@@ -368,6 +368,7 @@ static int npu_qmul_params_valid(const npu_qmul_params_t *params,
 
 static int npu_qrequant_params_valid(
     const npu_qrequant_params_t *params,
+    npu_dtype_t input_dtype,
     npu_dtype_t dtype)
 {
     int32_t value_min;
@@ -376,7 +377,13 @@ static int npu_qrequant_params_valid(
 
     if (params->magic != NPU_QREQUANT_PARAMS_MAGIC ||
         params->output_multiplier < 0 ||
-        params->output_shift < -31 || params->output_shift > 0) {
+        params->output_shift < -31 ||
+        (input_dtype == NPU_DTYPE_INT8 && params->output_shift > 23) ||
+        (input_dtype == NPU_DTYPE_INT16 && params->output_shift > 15) ||
+        (input_dtype == NPU_DTYPE_INT32 && params->output_shift > 0) ||
+        (input_dtype != NPU_DTYPE_INT8 &&
+         input_dtype != NPU_DTYPE_INT16 &&
+         input_dtype != NPU_DTYPE_INT32)) {
         return 0;
     }
     for (index = 0u; index < 10u; index++) {
@@ -1603,7 +1610,7 @@ static npu_status_t npu_complex_validate(const npu_model_t *model,
                 return status;
             }
             if (!npu_qrequant_params_valid(
-                    &qrequant_params, desc->dst.dtype)) {
+                    &qrequant_params, desc->src0.dtype, desc->dst.dtype)) {
                 return NPU_STATUS_BAD_DESC;
             }
         } else if (desc->quantized_activation != 0u) {

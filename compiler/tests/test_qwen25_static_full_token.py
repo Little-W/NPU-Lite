@@ -131,6 +131,18 @@ class Qwen25StaticFullTokenTests(unittest.TestCase):
         self.assertFalse(metadata["runtime_cpu_tensor_math"])
         self.assertFalse(metadata["runtime_cpu_float_math"])
         self.assertFalse(metadata["runtime_dynamic_scale"])
+        self.assertEqual(metadata["diagnostic_decode"], "greedy_argmax")
+        self.assertFalse(metadata["release_sampling_executable"])
+        self.assertEqual(
+            metadata["release_sampling_required"],
+            {
+                "temperature": 0.7,
+                "top_p": 0.8,
+                "top_k": 20,
+                "repetition_penalty": 1.1,
+                "seed": 42,
+            },
+        )
         self.assertEqual(len(metadata["attention_static_scales"]), 24)
         self.assertEqual(metadata["runtime_cpu_large_tensor_bytes_per_token"], 0)
         self.assertEqual(

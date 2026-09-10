@@ -1660,3 +1660,40 @@ python3 soc/tools/lfm2_static_decode_ddr_image.py verify \
   逐 token 验收语义，日志为
   `.work/logs/qwen25_cpu_three_turn_sampled_1023_20260910.log`。定点 sampler focused test 和
   RV64 `-O3 -Werror` 裸机构建均通过；Complex top-20 数据面接通前不宣称完整对话可执行。
+
+## 2026-09-11：CPU 参考后端与 CModel 量化合同同步
+
+- 明确四级验证边界：Python CPU/GPU 是原生 AWQ/浮点语义 oracle；C++ CPU 是与 NPU
+  composition 同步的快速量化模拟；CModel 执行真实指令并统计功能/周期；RTL SoC 负责
+  RV64、DDR、中断和 NPU RTL 的最终验收。CPU 后端不再作为另一套独立浮点参考。
+- CPU package marker 升级为 2，并改名为
+  `qwen25_npu_quantized_cpu_reference.npu`。导出器从正式 attention calibration 和 v7
+  composition 生成固定形状 `npu.quantization.contract.v1`，逐层携带 embedding、residual、
+  Norm、Q/K/V、score、probability、context、o_proj、MLP 和 lm_head 的静态 scale。旧 marker
+  包在 `--require-awq --backend cpu` 下 fail-closed，避免 CPU 与 CModel 使用不同量化边界。
+- Decoder 的七类 Linear 改为 INT8 activation、官方 affine INT4 code/zero point、逐 AWQ
+  group INT32 dot、Matrix 同款定点 multiplier、nearest-even shift、INT32 累加饱和、bias
+  融合和 INT16 输出饱和。Embedding、两次 residual、两次 Norm、Q/K RoPE、score、Softmax、
+  context、SiLU/SwiGLU、最终 Norm 与 logits 均在 CModel 对应的静态边界重新量化。
+- 修复完整静态图的宽 residual NORM 合同：QNORM 恢复输入、gamma、输出 dtype 必须一致；
+  INT16 Norm 后显式执行 INT16→INT8 REQUANT，而不是让 NORM 向 INT8 缓冲区写 INT16。
+  同时修复 attention、Q/K requant、o_proj 和 FFN 参数块把 32-bit word 数误当 byte 数的
+  DMA 长度问题。QREQUIANT 只对不会溢出 INT32 乘法输入的 INT8/INT16 正 shift 放行。
+- CPU 快速验证输入“你好”：greedy 首 token 为 **108386（“你好”）**，与 Python oracle
+  一致；正式采样参数下输出“你好，请问什么可以帮助您？”，无乱码、无复读并正常终止。
+  Python 原生路径输出“你好！很高兴为您服务……”，说明量化路径保持语义可用，但整段采样
+  措辞不要求逐 token 等同浮点路径。
+- 修复后的 position-0 完整 CModel 图完成 **94,714 条命令、54,247,429 cycle**，其中 DMA
+  active 45,455,864、Matrix MAC active 8,403,456。该 isolated position-0 回归不包含
+  “你好”的 30-token ChatML prefix，所以其 token 仅用于图执行诊断，不能冒充对话语义结果。
+  CModel **43/43**、相关 Python **29 项**回归及 C++ `-O3 -Werror` 构建通过。
+- 首次连续位置测试进一步发现宽 residual 参数布局使 history KV index 少跳过一条 64-byte
+  Norm 输出 REQUANT 记录，GATHER 因而把 RoPE 数据解释成 KV record index。地址公式修正为
+  gamma 后跳过三条 Norm/Requant 记录，加入 position=1 专项回归；修复后的两位置 persistent
+  KV 图完整通过，共 **192,692 条命令、113,663,042 cycle**，没有在位置边界复位 KV。
+- 修复后完成“你好”的完整 30-token ChatML prefix：4,261,260 条命令连续执行，position 29
+  输出 **108386（“你好”）**，与 Python 原生路径及量化 CPU 路径一致。总 prefill 为
+  **3,875,843,528 cycle**，最后位置为 204,143,167 cycle；DMA active 3,568,880,594，
+  Matrix MAC active 293,028,480。结果证明完整 NPU 数值路径和 persistent KV 功能闭环，
+  同时表明逐 prompt position 重放完整权重流仍远离性能目标，后续必须缓存 prefix 状态并减少
+  重复 DMA，不能把本次功能周期登记成 2 token/s 达标结果。

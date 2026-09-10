@@ -8,11 +8,13 @@ from compiler.tvm_backend.qwen25_static_vertical_slice import (
     ATTENTION_CONTEXT_L1,
     LAYER0_OUTPUT_L1,
     K_PROJ_OUTPUT_L1,
+    NORM_PARAMETER_BYTES,
     O_PROJ_OUTPUT_L1,
     POST_ATTENTION_RESIDUAL_L1,
     Q_PROJ_INPUT_L1,
     Q_PROJ_OUTPUT_L1,
     V_PROJ_OUTPUT_L1,
+    QWEN25_HIDDEN,
     Qwen25VerticalSliceError,
     _layer0_kv_record_indices,
     _rope_coefficient_record,
@@ -177,6 +179,31 @@ class Qwen25StaticVerticalSliceTests(unittest.TestCase):
                 position=0,
                 kv_capacity=4096,
             )
+
+    def test_wide_residual_history_indices_follow_all_norm_records(self) -> None:
+        documents = (
+            _minimal_q_projection(),
+            _minimal_kv_projection("k"),
+            _minimal_kv_projection("v"),
+        )
+        segments = [
+            {"weight_image": {"offset": 0}, "parameter_image": {"offset": 0}}
+            for _ in documents
+        ]
+        constants = 4096
+        document = build_document(
+            *documents,
+            projection_segments=segments,
+            constants_parameter_bytes=constants,
+            position=1,
+            kv_capacity=1129,
+            wide_residual=True,
+        )
+        first = document["tensors"]["full_attention_history_indices_ddr_0"]
+        second = document["tensors"]["full_attention_history_indices_ddr_1"]
+        expected = constants + QWEN25_HIDDEN * 2 + NORM_PARAMETER_BYTES * 3 + 136
+        self.assertEqual(first["addr"], expected)
+        self.assertEqual(second["addr"], expected + 8)
 
     def test_position_zero_consumes_attention_with_o_proj_and_residual(self) -> None:
         documents = (

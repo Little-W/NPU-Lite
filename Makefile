@@ -64,8 +64,9 @@ QWEN25_AWQ_CHECKPOINT ?= $(PROJECT_ROOT)/.work/models/qwen25_awq
 QWEN25_TOKENIZER ?= $(PROJECT_ROOT)/.work/models/qwen25_tokenizer
 QWEN25_AWQ_MANIFEST ?= $(PROJECT_ROOT)/.work/qwen2_5_0_5b_int4/qwen25_awq_safetensors_manifest.json
 QWEN25_AWQ_CALIBRATION ?= $(PROJECT_ROOT)/.work/qwen2_5_0_5b_int4/qwen25_w4a8_calibration.json
+QWEN25_ATTENTION_CALIBRATION ?= $(PROJECT_ROOT)/.work/qwen2_5_0_5b_int4/qwen25_w4a8_attention_calibration.json
 QWEN25_NPU_COMPOSITION ?= $(PROJECT_ROOT)/.work/qwen2_5_0_5b_int4/qwen25_awq_w4a8_composition_v7
-QWEN25_PACKAGE ?= $(PROJECT_ROOT)/.work/qwen2_5_0_5b_int4/qwen25_awq_cpu_reference.npu
+QWEN25_PACKAGE ?= $(PROJECT_ROOT)/.work/qwen2_5_0_5b_int4/qwen25_npu_quantized_cpu_reference.npu
 QWEN25_SOC_ACTIVATIONS ?= $(PROJECT_ROOT)/.work/qwen2_5_0_5b_int4/qwen25_soc_staged_activations_v5.json
 QWEN25_SOC_PACKAGE ?= $(PROJECT_ROOT)/.work/qwen2_5_0_5b_int4/qwen25_soc_staged_token_v7.bin
 QWEN35_MODEL ?= $(PROJECT_ROOT)/.work/models/qwen3_5_0_8b
@@ -272,6 +273,7 @@ $(QWEN25_NPU_COMPOSITION)/composition.json: \
 $(QWEN25_PACKAGE): compiler/examples/qwen3_int8/export_awq_cpu_package.py \
 		compiler/examples/qwen3_int8/run.py \
 		compiler/tvm_backend/qwen25_tokenizer.py \
+		$(QWEN25_ATTENTION_CALIBRATION) \
 		$(QWEN25_AWQ_CHECKPOINT)/model.safetensors \
 		$(QWEN25_AWQ_CHECKPOINT)/config.json
 	conda run -n tf_2_18 env \
@@ -279,6 +281,8 @@ $(QWEN25_PACKAGE): compiler/examples/qwen3_int8/export_awq_cpu_package.py \
 		PYTHONPATH="$(PROJECT_ROOT):$(TVM_COMPILER_DIR):$(TRADITIONAL_COMPILER_DIR):$(TVM_PYTHON_SITE)" \
 		python compiler/examples/qwen3_int8/export_awq_cpu_package.py \
 			--awq-checkpoint "$(QWEN25_AWQ_CHECKPOINT)" \
+			--calibration "$(QWEN25_ATTENTION_CALIBRATION)" \
+			--composition "$(QWEN25_NPU_COMPOSITION)" \
 			--tokenizer "$(QWEN25_TOKENIZER)" --output "$@"
 
 qwen25-awq-cpu-package: $(QWEN25_PACKAGE)

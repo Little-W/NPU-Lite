@@ -14,10 +14,10 @@ SoC 执行。Embedding、RMSNorm、RoPE、Attention/Softmax、SwiGLU、残差和
 节点提供给各 Linear 的 INT8 输入。因此 staged 包只能作为 Linear 数据面和控制通路
 微基准，不能作为完整 token、完整模型算子硬件化或多 token 对话闭环的性能结论。
 
-正式 producer 已能编译 24 层、169 个 Linear、436 个 segment、最终 RMSNorm、LM Head
-和流式 Argmax 的完整指令拓扑，共 92,641 条 cmd128。它当前仍在
-`layer_1_input_rmsnorm_static_parameters` fail-closed；完成剩余层参数记录、RoPE/KV
-常量和地址窗口重排并通过数值验证后，才能生成 `Q25FUL1` SoC 包。
+正式 producer 已能为每个 position 编译 24 层、169 个 Linear、436 个 segment、RMSNorm、
+RoPE、Attention/Softmax、KV、SwiGLU、残差、LM Head 和流式 Argmax 的完整指令图。
+`qwen25_static_prompt_bundle.py` 将连续 position 的命令、编译期参数和同一个 persistent KV
+ring 打成一组 CModel 制品；当前尚未把该制品封装为可交互的 `Q25FUL1` SoC 包。
 
 面向用户的完整对话不使用 greedy。正式 Q25FUL1 还必须实现发布参数
 `temperature=0.7、top_p=0.8、top_k=20、repetition_penalty=1.1、seed=42`。规划的
@@ -90,6 +90,24 @@ staged_simulated_token_s_at_100mhz=2.5230085131
 CModel 读取 280,986,240 byte，DMA active 为 39,630,006 cycle，Matrix MAC active
 为 130,144 cycle。周期模型用于检查指令和存储调度预算，不替代 RTL SoC 结果。
 
+## 完整 ChatML prompt 的 CModel 功能门禁
+
+完整门禁使用 tokenizer 生成的 30-token ChatML “你好”前缀，逐 position 执行静态全图，
+所有 position 共用一个 KV ring。2026-09-11 修复宽 residual 参数布局后，30 个位置全部完成：
+
+```text
+QWEN25_PROMPT_POSITION position=29 input=198 output=108386 \
+  commands=189370 cycles=204143167 cumulative=3875843528
+QWEN25_STATIC_PROMPT_CMODEL_PASS positions=30 output=108386 \
+  cycles=3875843528 core_active=3875843528 \
+  dma_active=3568880594 matrix_mac_active=293028480
+```
+
+最终 token `108386` 解码为“你好”，与 Python 原生路径和量化 CPU 路径的首回答 token
+一致。总 prompt prefill 为 3,875,843,528 cycle；position 0 为 54,247,429 cycle，
+position 29 为 204,143,167 cycle。当前图为每个 prompt position 重放完整权重流，数据用于
+功能闭环与瓶颈定位，不满足 2 token/s 性能目标，也不能替代后续完整多 token 对话终端。
+
 ## 构建与运行 RTL SoC staged 首 token
 
 以下目标先重跑 CModel、导出与 composition SHA 绑定的 activation bundle，再生成连续
@@ -131,11 +149,27 @@ Matrix L1 stall 为 0。
 
 ## 参考路径与后续验收
 
-Python GPU 与 C++ CPU 必须使用同一 AWQ checkpoint。交互式终端默认读取该 checkpoint
-配套 `generation_config.json` 的发布参数：`temperature=0.7`、`top_p=0.8`、`top_k=20`、
-`repetition_penalty=1.1`，并以 seed 42 保证单后端回归可复现。对“你好”的 greedy 前 8 token
-参考为 `[108386, 6313, 112169, 102804, 47874, 1773, 109194, 87026]`，文本开头为
-“你好！很高兴为您服务。请问您”。严格 token 对齐时须显式关闭采样：
+四个验证层次的职责固定如下，后续不得再把 CPU 后端恢复为另一套独立的浮点实现：
+
+| 后端 | 数值路径 | 用途 |
+| --- | --- | --- |
+| Python CPU/GPU | Transformers 原生 AWQ/浮点算子 | 未量化语义 oracle 和量化误差基准 |
+| C++ CPU | 与静态 NPU 图同源的 scale、W4A8 Linear、zero point、定点乘数、RNE、饱和及张量边界 | 快速验证量化设计能否正常对话 |
+| CModel | 真实 NPU 指令、L1/DMA/Matrix/Complex 状态和周期模型 | 指令功能、硬件合同及性能验证 |
+| RTL SoC | RV64、DDR 时序模型、NPU RTL 和中断/FIFO 软件栈 | 最终系统功能和 100 MHz 性能验收 |
+
+C++ CPU 包不再使用旧的 `qwen25_awq_cpu_reference.npu`。新包名为
+`qwen25_npu_quantized_cpu_reference.npu`，其中 `npu.quantization.contract.v1` 表由正式
+attention calibration 与 NPU composition 生成，保存 embedding、逐层 residual、Norm、
+Q/K/V、Softmax、context、MLP 和最终 logits 的静态 scale。Decoder Linear 使用 INT8
+activation、官方 affine INT4 code/zero point、逐 group 定点重量化和 INT16 输出边界。
+运行时若 `--require-awq` 读取旧 marker 包会直接报错，防止量化配置与 CModel 静默漂移。
+
+Python GPU 与 C++ CPU 仍使用同一 AWQ checkpoint，但只有 Python 是原生浮点语义参考。
+交互式终端默认读取 checkpoint 配套 `generation_config.json` 的发布参数：
+`temperature=0.7`、`top_p=0.8`、`top_k=20`、`repetition_penalty=1.1`，并以 seed 42
+保证单后端回归可复现。对“你好”的 greedy 首 token 均为 `108386`，解码为“你好”。
+严格 token 对齐时须显式关闭采样：
 
 ```sh
 make qwen25-awq-cpu-package
@@ -147,6 +181,11 @@ make qwen25-python-gpu \
   QWEN25_SAMPLING_ARGS="--greedy" \
   QWEN25_CHAT_PYTHON_ARGS="--max-new-tokens 64 --max-context-tokens 512"
 ```
+
+2026-09-11 使用正式采样参数的实测语义结果如下。量化 CPU 输出“你好，请问什么可以帮助
+您？”，Python 原生路径输出“你好！很高兴为您服务……”。两条路径措辞可以不同；验收要求
+量化路径无乱码、无异常复读、能正常终止且回答与输入语义相关。严格逐 token 相等只用于
+首 token、确定性算子定位及量化边界回归，不能作为整段采样对话的唯一质量标准。
 
 `qwen25-cpu-chat` 只读取 `QWEN25_CHAT_ARGS`。`QWEN3_CHAT_ARGS` 只用于 `qwen3-chat`，传给
 Qwen2.5 目标时 Makefile 会报错并提示正确变量名，避免静默回退到 1-token/64-context 默认值。

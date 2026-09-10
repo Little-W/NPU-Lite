@@ -14,15 +14,20 @@ import argparse
 import copy
 import hashlib
 import json
+import math
 import os
+import struct
 import tempfile
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
-from compiler.traditional import npu_assembler
+from safetensors import safe_open
+
+from compiler.traditional import integer_requant, npu_assembler
 from compiler.tvm_backend import qwen25_static_vertical_slice as vertical
 from compiler.tvm_backend import qwen25_w4a8_calibration as calibration_api
+from compiler.tvm_backend import qwen25_weight_window_repacker as window_repacker
 
 
 FORMAT = "transformer_npu.qwen25_static_full_token_structure.v1"
@@ -30,8 +35,14 @@ QWEN25_LINEAR_COUNT = vertical.QWEN25_LAYERS * 7 + 1
 ARGMAX_RESULT_L1 = 0x17FC0
 LM_HEAD_WINDOW_L1 = vertical.Q_PROJ_OUTPUT_L1
 FINAL_NORM_GAMMA_L1 = vertical.NORM_GAMMA_L1
-FINAL_NORM_PARAMS_L1 = vertical.NORM_PARAMS_L1
+FINAL_NORM_PARAMS_L1 = vertical.WIDE_NORM_PARAMS_L1
+FINAL_NORM_REQUANT_PARAMS_L1 = vertical.EMBEDDING_REQUANT_PARAMS_L1
+FINAL_NORM_INT16_OUTPUT_L1 = vertical.EMBEDDING_L1
 FINAL_NORM_OUTPUT_L1 = vertical.Q_PROJ_INPUT_L1
+Q_REQUANT_PARAMS_L1 = 0x57500
+K_REQUANT_PARAMS_L1 = 0x57540
+GADDR_WINDOW_BYTES = 1 << 24
+INT8_TO_INT16_SCALE = 127.0 / 32767.0
 
 
 class Qwen25StaticFullTokenError(ValueError):
@@ -40,6 +51,14 @@ class Qwen25StaticFullTokenError(ValueError):
 
 def _sha256(payload: bytes) -> str:
     return hashlib.sha256(payload).hexdigest()
+
+
+def _sha256_file(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as source:
+        for chunk in iter(lambda: source.read(8 * 1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
 
 
 def _read_json(path: Path) -> dict[str, Any]:
@@ -148,6 +167,432 @@ def _segments_by_linear(
     return result
 
 
+def _plan_repacked_segments(
+    loaded: Sequence[tuple[dict[str, Any], dict[str, Any]]]
+) -> tuple[list[tuple[dict[str, Any], dict[str, Any]]], int, int]:
+    """Place every segment wholly within one 16 MiB AREF window."""
+
+    cursors = {"weight_image": 0, "parameter_image": 0}
+    planned: list[tuple[dict[str, Any], dict[str, Any]]] = []
+    for source_segment, document in loaded:
+        segment = copy.deepcopy(source_segment)
+        for key in cursors:
+            size = int(segment[key]["size_bytes"])
+            if size <= 0 or size > GADDR_WINDOW_BYTES:
+                raise Qwen25StaticFullTokenError(
+                    f"{segment.get('name')} {key} cannot fit one GADDR window"
+                )
+            cursor = cursors[key]
+            if cursor % GADDR_WINDOW_BYTES + size > GADDR_WINDOW_BYTES:
+                cursor = (
+                    (cursor + GADDR_WINDOW_BYTES - 1) // GADDR_WINDOW_BYTES
+                ) * GADDR_WINDOW_BYTES
+            segment[key]["offset"] = cursor
+            cursors[key] = cursor + size
+        planned.append((segment, document))
+    if cursors["weight_image"] > 16 * GADDR_WINDOW_BYTES:
+        raise Qwen25StaticFullTokenError("repacked weights exceed 16 hardware windows")
+    if cursors["parameter_image"] > 3 * GADDR_WINDOW_BYTES:
+        raise Qwen25StaticFullTokenError("repacked parameters exceed three selectors")
+    return planned, cursors["weight_image"], cursors["parameter_image"]
+
+
+def _relocate_shared_tensors(
+    tensors: Mapping[str, dict[str, Any]], repack: Mapping[str, Any]
+) -> dict[str, int]:
+    """Bind composition weight and MQR1 AREFs to the authenticated shared image."""
+
+    placements = repack.get("segments")
+    if not isinstance(placements, list):
+        raise Qwen25StaticFullTokenError("weight-window repack has no segment map")
+    ranges: dict[str, list[tuple[int, int, Mapping[str, Any]]]] = {
+        "weight": [], "work": []
+    }
+    for placement in placements:
+        for selector, label in (("weight", "weight"), ("work", "parameter")):
+            source = placement["source"][label]
+            start = int(source["offset"])
+            ranges[selector].append(
+                (start, start + int(source["size_bytes"]), placement[label])
+            )
+    windows: dict[str, int] = {}
+    for name, tensor in tensors.items():
+        selector = tensor.get("base_select")
+        if tensor.get("space") != "ddr" or selector not in ranges or "_full_" in name:
+            continue
+        address = int(tensor.get("addr", 0))
+        matches = [item for item in ranges[selector] if item[0] <= address < item[1]]
+        if len(matches) != 1:
+            raise Qwen25StaticFullTokenError(
+                f"{name} has no unique shared-image relocation"
+            )
+        start, _stop, target = matches[0]
+        tensor["addr"] = int(target["byte_offset"]) + address - start
+        tensor["base_select"] = str(target["base_select"])
+        window = target.get("weight_window")
+        if window is not None:
+            windows[name] = int(window)
+    return windows
+
+
+def _map_layer_arefs(
+    tensors: Mapping[str, dict[str, Any]], *, kv_ring_offset: int,
+    shared_repack: bool = False,
+) -> dict[str, int]:
+    weight_windows: dict[str, int] = {}
+    for name, tensor in tensors.items():
+        if tensor.get("space") != "ddr":
+            continue
+        if name.endswith("full_kv_ring_ddr"):
+            tensor["base_select"] = "output"
+            tensor["addr"] = kv_ring_offset
+        elif "_full_" in name and tensor.get("base_select") == "work":
+            tensor["base_select"] = "kv"
+        elif tensor.get("base_select") == "weight":
+            if shared_repack:
+                continue
+            logical = int(tensor.get("addr", 0))
+            weight_windows[name] = logical // GADDR_WINDOW_BYTES
+            tensor["addr"] = logical % GADDR_WINDOW_BYTES
+    return weight_windows
+
+
+def _referenced_names(value: Any) -> set[str]:
+    if isinstance(value, str):
+        return {value}
+    if isinstance(value, Mapping):
+        result: set[str] = set()
+        for item in value.values():
+            result.update(_referenced_names(item))
+        return result
+    if isinstance(value, Sequence) and not isinstance(value, (str, bytes)):
+        result = set()
+        for item in value:
+            result.update(_referenced_names(item))
+        return result
+    return set()
+
+
+def _insert_weight_window_controls(
+    operations: Sequence[dict[str, Any]], weight_windows: Mapping[str, int]
+) -> list[dict[str, Any]]:
+    result: list[dict[str, Any]] = []
+    current_window = 0
+    transitions = 0
+    for operation in operations:
+        required = {
+            weight_windows[name]
+            for name in _referenced_names(operation.get("fields", {}))
+            if name in weight_windows
+        }
+        if len(required) > 1:
+            raise Qwen25StaticFullTokenError(
+                f"{operation['name']} references multiple weight windows"
+            )
+        if required:
+            window = next(iter(required))
+            if window != current_window:
+                result.append(
+                    {
+                        "name": f"full.weight_window.{transitions}.w{window}",
+                        "engine": "control",
+                        "opcode": "SET_WEIGHT_WINDOW",
+                        "fields": {"control": {"weight_window": window}},
+                        "flags": {"ordered": True},
+                    }
+                )
+                transitions += 1
+                current_window = window
+        result.append(operation)
+    if current_window != 0:
+        result.append(
+            {
+                "name": f"full.weight_window.{transitions}.restore_w0",
+                "engine": "control",
+                "opcode": "SET_WEIGHT_WINDOW",
+                "fields": {"control": {"weight_window": 0}},
+                "flags": {"ordered": True},
+            }
+        )
+    return result
+
+
+def _calibration_scale(calibration: Mapping[str, Any], name: str) -> float:
+    try:
+        return vertical._calibration_scale(calibration, name)
+    except vertical.Qwen25VerticalSliceError as error:
+        raise Qwen25StaticFullTokenError(str(error)) from error
+
+
+def _build_static_parameter_image(
+    checkpoint: Path,
+    calibration: Mapping[str, Any],
+    composition: Mapping[str, Any],
+    *,
+    logical_base: int,
+    position: int,
+) -> tuple[bytes, list[dict[str, Any]], dict[str, int]]:
+    """Create every layer's compile-time Complex parameter records."""
+
+    config = _read_json(checkpoint / "config.json")
+    epsilon = float(config.get("rms_norm_eps", 0.0))
+    theta = float(config.get("rope_theta", 0.0))
+    if epsilon <= 0.0 or theta <= 0.0:
+        raise Qwen25StaticFullTokenError("checkpoint RMSNorm/RoPE config is invalid")
+    linears = composition["linears"]
+    payload = bytearray()
+    layouts: list[dict[str, Any]] = []
+
+    def align64() -> None:
+        payload.extend(bytes((-len(payload)) & 63))
+
+    with safe_open(checkpoint / "model.safetensors", framework="np") as handle:
+        for layer in range(vertical.QWEN25_LAYERS):
+            align64()
+            start = logical_base + len(payload)
+            root = f"model.layers.{layer}"
+            input_scale = _calibration_scale(calibration, f"{root}.input")
+            residual_input_scale = input_scale * INT8_TO_INT16_SCALE
+            norm_scale = _calibration_scale(
+                calibration, f"{root}.input_layernorm.output"
+            )
+            norm_wide_scale = norm_scale * INT8_TO_INT16_SCALE
+            gamma, gamma_scale, _error = vertical._quantize_gamma_int16(
+                handle.get_tensor(f"{root}.input_layernorm.weight")
+            )
+            payload.extend(gamma)
+            payload.extend(
+                integer_requant.prepare_qnorm_parameters(
+                    residual_input_scale, 0, gamma_scale, 0, norm_wide_scale, 0,
+                    "int16", epsilon=epsilon,
+                ).pack()
+            )
+            payload.extend(
+                integer_requant.prepare_qrequant_parameters(
+                    input_scale, residual_input_scale, 0, "int16",
+                    input_dtype="int8",
+                ).pack()
+            )
+            payload.extend(
+                integer_requant.prepare_qrequant_parameters(
+                    norm_wide_scale, norm_scale, 0, "int8",
+                    input_dtype="int16",
+                ).pack()
+            )
+            key_record = position * vertical.QWEN25_LAYERS * 2 + layer * 2
+            payload.extend(vertical._rope_coefficient_record(position, theta))
+            payload.extend(struct.pack("<II", key_record, key_record + 1))
+            for history_position in range(position + 1):
+                history_record = (
+                    history_position * vertical.QWEN25_LAYERS * 2 + layer * 2
+                )
+                payload.extend(
+                    struct.pack("<II", history_record, history_record + 1)
+                )
+            align64()
+            attention_offset = logical_base + len(payload)
+            static_attention = calibration_api.attention_static_scales(
+                calibration, layer
+            )
+            linear_base = layer * 7
+            q_raw = float(linears[linear_base]["output_scale"])
+            k_raw = float(linears[linear_base + 1]["output_scale"])
+            v_raw = float(linears[linear_base + 2]["output_scale"])
+            # QREQUANT currently implements multipliers below one.  When the
+            # measured static scale is marginally finer than the composition
+            # output scale, choose the next coarser representable scale.  It
+            # still covers the calibrated range and avoids runtime scaling.
+            q_scale = max(
+                static_attention["query_post_rope"], q_raw * 1.000001
+            )
+            k_scale = max(
+                static_attention["key_post_rope"], k_raw * 1.000001
+            )
+            score_scale = static_attention["qk_score"]
+            probability_scale = static_attention["softmax_probability"]
+            context_scale = static_attention["pv_context"]
+            for record in (
+                integer_requant.prepare_qrequant_parameters(
+                    q_scale * k_scale / math.sqrt(vertical.QWEN25_HEAD_DIM),
+                    score_scale, 0, "int16",
+                ),
+                integer_requant.prepare_qsoftmax_parameters(
+                    score_scale, 0, probability_scale, 0, "int16",
+                ),
+                integer_requant.prepare_qrequant_parameters(
+                    probability_scale * v_raw, context_scale, 0, "int8",
+                ),
+            ):
+                payload.extend(record.pack())
+            o_output_scale = _calibration_scale(
+                calibration, f"{root}.self_attn.o_proj.output"
+            )
+            o_output_scale *= INT8_TO_INT16_SCALE
+            residual_scale = _calibration_scale(
+                calibration, f"{root}.post_attention_layernorm.input"
+            )
+            residual_scale *= INT8_TO_INT16_SCALE
+            payload.extend(
+                integer_requant.prepare_qrequant_parameters(
+                    float(linears[linear_base + 3]["output_scale"]),
+                    o_output_scale, 0, "int16",
+                    input_dtype="int16",
+                ).pack()
+            )
+            payload.extend(
+                integer_requant.prepare_qadd_parameters(
+                    residual_input_scale, 0, o_output_scale, 0,
+                    residual_scale, 0, "int16",
+                ).pack()
+            )
+            payload.extend(
+                integer_requant.prepare_qrequant_parameters(
+                    q_raw, q_scale, 0, "int16", input_dtype="int16"
+                ).pack()
+            )
+            payload.extend(
+                integer_requant.prepare_qrequant_parameters(
+                    k_raw, k_scale, 0, "int16", input_dtype="int16"
+                ).pack()
+            )
+            align64()
+            ffn_offset = logical_base + len(payload)
+            post_norm_scale = _calibration_scale(
+                calibration, f"{root}.post_attention_layernorm.output"
+            )
+            post_norm_wide_scale = post_norm_scale * INT8_TO_INT16_SCALE
+            post_gamma, post_gamma_scale, _error = vertical._quantize_gamma_int16(
+                handle.get_tensor(f"{root}.post_attention_layernorm.weight")
+            )
+            payload.extend(post_gamma)
+            payload.extend(
+                integer_requant.prepare_qnorm_parameters(
+                    residual_scale, 0, post_gamma_scale, 0,
+                    post_norm_wide_scale, 0, "int16", epsilon=epsilon,
+                ).pack()
+            )
+            payload.extend(
+                integer_requant.prepare_qrequant_parameters(
+                    post_norm_wide_scale, post_norm_scale, 0, "int8",
+                    input_dtype="int16",
+                ).pack()
+            )
+            gate_scale = _calibration_scale(
+                calibration, f"{root}.mlp.gate_proj.output"
+            )
+            up_scale = _calibration_scale(
+                calibration, f"{root}.mlp.up_proj.output"
+            )
+            silu_scale = _calibration_scale(
+                calibration, f"{root}.mlp.act_fn.output"
+            )
+            product_scale = _calibration_scale(
+                calibration, f"{root}.mlp.down_proj.input"
+            )
+            down_scale = _calibration_scale(
+                calibration, f"{root}.mlp.down_proj.output"
+            ) * INT8_TO_INT16_SCALE
+            output_scale = _calibration_scale(calibration, f"{root}.output")
+            output_scale *= INT8_TO_INT16_SCALE
+            records = (
+                integer_requant.prepare_qrequant_parameters(
+                    float(linears[linear_base + 4]["output_scale"]),
+                    gate_scale, 0, "int8",
+                    input_dtype="int16",
+                ),
+                integer_requant.prepare_qrequant_parameters(
+                    float(linears[linear_base + 5]["output_scale"]),
+                    up_scale, 0, "int8",
+                    input_dtype="int16",
+                ),
+                integer_requant.prepare_qactivation_parameters(
+                    gate_scale, 0, silu_scale, 0, "int8",
+                    record_magic=integer_requant.QACT_LUT_PARAMS_MAGIC,
+                ),
+                integer_requant.prepare_qmul_parameters(
+                    silu_scale, 0, up_scale, 0,
+                    product_scale, 0, "int8",
+                ),
+                integer_requant.prepare_qrequant_parameters(
+                    float(linears[linear_base + 6]["output_scale"]),
+                    down_scale, 0, "int16",
+                    input_dtype="int16",
+                ),
+                integer_requant.prepare_qadd_parameters(
+                    residual_scale, 0, down_scale, 0,
+                    output_scale, 0, "int16",
+                ),
+            )
+            for record in records:
+                payload.extend(record.pack())
+            layouts.append(
+                {
+                    "constants": start,
+                    "attention": attention_offset,
+                    "qk_requant": attention_offset + 5 * 64,
+                    "ffn": ffn_offset,
+                    "query_post_rope_scale": q_scale,
+                    "key_post_rope_scale": k_scale,
+                }
+            )
+        align64()
+        final_start = logical_base + len(payload)
+        gamma, gamma_scale, _error = vertical._quantize_gamma_int16(
+            handle.get_tensor("model.norm.weight")
+        )
+        payload.extend(gamma)
+        final_input_scale = _calibration_scale(
+            calibration, f"model.layers.{vertical.QWEN25_LAYERS - 1}.output"
+        ) * INT8_TO_INT16_SCALE
+        final_output_scale = _calibration_scale(calibration, "model.norm.output")
+        final_output_wide_scale = final_output_scale * INT8_TO_INT16_SCALE
+        payload.extend(
+            integer_requant.prepare_qnorm_parameters(
+                final_input_scale, 0, gamma_scale, 0,
+                final_output_wide_scale, 0, "int16", epsilon=epsilon,
+            ).pack()
+        )
+        payload.extend(
+            integer_requant.prepare_qrequant_parameters(
+                final_output_wide_scale, final_output_scale, 0, "int8",
+                input_dtype="int16",
+            ).pack()
+        )
+    return bytes(payload), layouts, {"constants": final_start}
+
+
+def _write_repacked_image(
+    source_path: Path,
+    original: Sequence[tuple[dict[str, Any], dict[str, Any]]],
+    planned: Sequence[tuple[dict[str, Any], dict[str, Any]]],
+    key: str,
+    destination: Path,
+    *,
+    final_bytes: int,
+    appended_offset: int | None = None,
+    appended_payload: bytes = b"",
+) -> None:
+    if len(original) != len(planned):
+        raise Qwen25StaticFullTokenError("repack segment tables differ")
+    with source_path.open("rb") as source, destination.open("wb") as output:
+        for (old_segment, _), (new_segment, _) in zip(
+            original, planned, strict=True
+        ):
+            size = int(old_segment[key]["size_bytes"])
+            source.seek(int(old_segment[key]["offset"]))
+            payload = source.read(size)
+            if len(payload) != size:
+                raise Qwen25StaticFullTokenError(
+                    f"{source_path} is truncated while repacking {old_segment.get('name')}"
+                )
+            output.seek(int(new_segment[key]["offset"]))
+            output.write(payload)
+        if appended_offset is not None:
+            output.seek(appended_offset)
+            output.write(appended_payload)
+        output.truncate(final_bytes)
+
+
 def _rename_first_activation(
     document: Mapping[str, Any], expected_name: str | None
 ) -> dict[str, Any]:
@@ -197,16 +642,7 @@ def _layer_projection_inputs(
         None,
         None,
     )
-    # The wire AREF carries a 24-bit offset.  This structural artifact keeps
-    # the exact segment identity while recording offsets within its future
-    # weight/parameter window; executable production will insert the audited
-    # SET_WEIGHT_WINDOW schedule and pack the parameter windows.
-    segments = []
-    for segment, _document in flat:
-        relocated = copy.deepcopy(segment)
-        for key in ("weight_image", "parameter_image"):
-            relocated[key]["offset"] = 0
-        segments.append(relocated)
+    segments = [segment for segment, _document in flat]
     documents = [
         _rename_first_activation(document, activation_name)
         for (_segment, document), activation_name in zip(
@@ -231,6 +667,9 @@ def _namespace_layer_document(
             operation
             for operation in source_operations
             if operation.get("name") != "full.embedding.gather"
+            and not str(operation.get("name", "")).startswith(
+                "full.embedding.requant."
+            )
         ]
     operation_names: dict[str, str] = {}
     for operation in source_operations:
@@ -288,19 +727,94 @@ def _append_ordered(
     )
 
 
+def _bind_qk_requant(
+    document: dict[str, Any], qk_parameter_offset: int
+) -> None:
+    document["tensors"].update(
+        {
+            "full_qk_requant_params_ddr": {
+                "addr": qk_parameter_offset,
+                "space": "ddr",
+                "base_select": "work",
+                "dtype": "int32",
+                "region_bytes": 128,
+            },
+            "full_q_requant_params_l1": {
+                "addr": Q_REQUANT_PARAMS_L1,
+                "space": "l1",
+                "dtype": "int32",
+                "region_bytes": 64,
+            },
+            "full_k_requant_params_l1": {
+                "addr": K_REQUANT_PARAMS_L1,
+                "space": "l1",
+                "dtype": "int32",
+                "region_bytes": 64,
+            },
+        }
+    )
+    insertion = next(
+        index
+        for index, operation in enumerate(document["operations"])
+        if operation["name"] == "full.layer0.q_rope.head0"
+    )
+    added: list[dict[str, Any]] = [
+        {
+            "name": "full.layer0.attention.qk_requant_parameters",
+            "engine": "dma",
+            "opcode": "COPY_1D",
+            "fields": {
+                "common": {
+                    "src0": "full_qk_requant_params_ddr",
+                    "dst": "full_q_requant_params_l1",
+                },
+                "dma": {"shape": [128], "count": 128},
+            },
+            "flags": {"ordered": True},
+        }
+    ]
+    for name, address, length, parameter in (
+        ("q", vertical.Q_PACKED_L1, vertical.QWEN25_HIDDEN, "full_q_requant_params_l1"),
+        ("k", vertical.K_PACKED_L1, vertical.QWEN25_KV_HEADS * vertical.QWEN25_HEAD_DIM, "full_k_requant_params_l1"),
+    ):
+        for start in range(0, length, 256):
+            count = min(256, length - start)
+            added.append(
+                {
+                    "name": f"full.layer0.attention.{name}_requant.{start}",
+                    "engine": "complex",
+                    "opcode": "REQUANTIZE",
+                    "fields": {
+                        "common": {
+                            "src0": {"addr": address + start * 2, "space": "l1", "dtype": "int16"},
+                            "dst": {"addr": address + start * 2, "space": "l1", "dtype": "int16"},
+                            "quant_params": parameter,
+                        },
+                        "complex": {"rows": 1, "length": count},
+                    },
+                    "flags": {"ordered": True},
+                }
+            )
+    document["operations"][insertion:insertion] = added
+
+
 def build_structural_document(
     composition: Mapping[str, Any],
     loaded: Sequence[tuple[dict[str, Any], dict[str, Any]]],
     calibration: Mapping[str, Any],
     *,
+    window_repack: Mapping[str, Any] | None = None,
+    static_layouts: Sequence[Mapping[str, int]] | None = None,
+    final_layout: Mapping[str, int] | None = None,
+    kv_ring_offset: int = 0,
     position: int = 0,
     kv_capacity: int = 1129,
 ) -> dict[str, Any]:
     """Build the complete topology while keeping unvalidated scales fail-closed."""
 
-    if position != 0:
+    if position < 0 or position >= kv_capacity:
         raise Qwen25StaticFullTokenError(
-            "first structural milestone supports position zero only"
+            "position must address a resident KV-ring slot"
         )
     actual_names = [
         item.get("name") if isinstance(item, Mapping) else None
@@ -320,11 +834,20 @@ def build_structural_document(
         raise Qwen25StaticFullTokenError(
             f"static attention calibration is incomplete: {error}"
         ) from error
-    grouped = _segments_by_linear(composition, loaded)
+    if window_repack is None:
+        planned, repacked_weight_bytes, repacked_parameter_bytes = (
+            _plan_repacked_segments(loaded)
+        )
+    else:
+        planned = list(loaded)
+        repacked_weight_bytes = int(window_repack["shared_image"]["size_bytes"])
+        repacked_parameter_bytes = 0
+    grouped = _segments_by_linear(composition, planned)
     if len(grouped) != QWEN25_LINEAR_COUNT:
         raise Qwen25StaticFullTokenError("composition must contain 169 Linears")
     tensors: dict[str, Any] = {}
     operations: list[dict[str, Any]] = []
+    weight_windows: dict[str, int] = {}
     for layer in range(vertical.QWEN25_LAYERS):
         segments, documents = _layer_projection_inputs(grouped, layer)
         layer_document = vertical.build_document(
@@ -334,13 +857,34 @@ def build_structural_document(
             documents[3],
             ffn_projections=documents[4:],
             projection_segments=segments,
-            constants_parameter_bytes=layer * 0x10000,
-            ffn_parameter_offset=layer * 0x10000 + 0x4000,
-            position=0,
+            constants_parameter_bytes=(
+                int(static_layouts[layer]["constants"])
+                if static_layouts is not None else layer * 0x10000
+            ),
+            ffn_parameter_offset=(
+                int(static_layouts[layer]["ffn"])
+                if static_layouts is not None else layer * 0x10000 + 0x4000
+            ),
+            position=position,
             kv_capacity=kv_capacity,
+            wide_residual=True,
         )
+        if static_layouts is not None:
+            _bind_qk_requant(
+                layer_document, int(static_layouts[layer]["qk_requant"])
+            )
         layer_tensors, layer_operations = _namespace_layer_document(
             layer_document, layer
+        )
+        if window_repack is not None:
+            weight_windows.update(
+                _relocate_shared_tensors(layer_tensors, window_repack)
+            )
+        weight_windows.update(
+            _map_layer_arefs(
+                layer_tensors, kv_ring_offset=kv_ring_offset,
+                shared_repack=window_repack is not None,
+            )
         )
         collisions = set(tensors) & set(layer_tensors)
         if collisions:
@@ -353,20 +897,37 @@ def build_structural_document(
     tensors.update(
         {
             "full_final_norm_gamma_ddr": {
-                "addr": 0x180000,
+                "addr": (
+                    int(final_layout["constants"])
+                    if final_layout is not None else 0x180000
+                ),
                 "space": "ddr",
                 "base_select": "work",
-                "dtype": "int8",
+                "dtype": "int16",
+                "region_bytes": vertical.QWEN25_HIDDEN * 2 + 128,
             },
             "full_final_norm_gamma_l1": {
                 "addr": FINAL_NORM_GAMMA_L1,
                 "space": "l1",
-                "dtype": "int8",
+                "dtype": "int16",
+                "region_bytes": vertical.QWEN25_HIDDEN * 2 + 128,
             },
             "full_final_norm_params_l1": {
                 "addr": FINAL_NORM_PARAMS_L1,
                 "space": "l1",
                 "dtype": "int32",
+            },
+            "full_final_norm_requant_params_l1": {
+                "addr": FINAL_NORM_REQUANT_PARAMS_L1,
+                "space": "l1",
+                "dtype": "int32",
+                "region_bytes": 64,
+            },
+            "full_final_norm_int16_output_l1": {
+                "addr": FINAL_NORM_INT16_OUTPUT_L1,
+                "space": "l1",
+                "dtype": "int16",
+                "region_bytes": vertical.QWEN25_HIDDEN * 2,
             },
             "full_final_norm_output_l1": {
                 "addr": FINAL_NORM_OUTPUT_L1,
@@ -380,6 +941,7 @@ def build_structural_document(
             },
         }
     )
+    tensors["full_final_norm_gamma_ddr"]["base_select"] = "kv"
     _append_ordered(
         operations,
         "full.final_norm.parameters",
@@ -390,7 +952,10 @@ def build_structural_document(
                 "src0": "full_final_norm_gamma_ddr",
                 "dst": "full_final_norm_gamma_l1",
             },
-            "dma": {"shape": [vertical.QWEN25_HIDDEN + 64], "count": vertical.QWEN25_HIDDEN + 64},
+            "dma": {
+                "shape": [vertical.QWEN25_HIDDEN * 2 + 128],
+                "count": vertical.QWEN25_HIDDEN * 2 + 128,
+            },
         },
     )
     roles = ["reduce0_partial"] * 3 + ["reduce0_final"] + ["output_partial"] * 3 + ["output_final"]
@@ -404,12 +969,40 @@ def build_structural_document(
             "NORM",
             {
                 "common": {
-                    "src0": {"addr": vertical.LAYER0_OUTPUT_L1 + start, "space": "l1", "dtype": "int8"},
-                    "src1": {"addr": FINAL_NORM_GAMMA_L1 + start, "space": "l1", "dtype": "int8"},
-                    "dst": {"addr": FINAL_NORM_OUTPUT_L1 + start, "space": "l1", "dtype": "int8"},
+                    "src0": {"addr": vertical.LAYER0_OUTPUT_L1 + start * 2, "space": "l1", "dtype": "int16"},
+                    "src1": {"addr": FINAL_NORM_GAMMA_L1 + start * 2, "space": "l1", "dtype": "int16"},
+                    "dst": {
+                        "addr": FINAL_NORM_INT16_OUTPUT_L1 + start * 2,
+                        "space": "l1",
+                        "dtype": "int16",
+                    },
                     "quant_params": "full_final_norm_params_l1",
                 },
                 "complex": {"rows": 1, "length": length, "function": "rmsnorm", "slice_role": role},
+            },
+        )
+    for start in range(0, vertical.QWEN25_HIDDEN, 256):
+        length = min(256, vertical.QWEN25_HIDDEN - start)
+        _append_ordered(
+            operations,
+            f"full.final_norm.requant.{start}",
+            "complex",
+            "REQUANTIZE",
+            {
+                "common": {
+                    "src0": {
+                        "addr": FINAL_NORM_INT16_OUTPUT_L1 + start * 2,
+                        "space": "l1",
+                        "dtype": "int16",
+                    },
+                    "dst": {
+                        "addr": FINAL_NORM_OUTPUT_L1 + start,
+                        "space": "l1",
+                        "dtype": "int8",
+                    },
+                    "quant_params": "full_final_norm_requant_params_l1",
+                },
+                "complex": {"rows": 1, "length": length},
             },
         )
 
@@ -433,8 +1026,8 @@ def build_structural_document(
             prefix=f"lm{segment_index}_",
             expected_activation_dma=expected_dma,
             output_delta=output_delta,
-            weight_offset=0,
-            parameter_offset=0,
+            weight_offset=int(segment["weight_image"]["offset"]),
+            parameter_offset=int(segment["parameter_image"]["offset"]),
             activation_l1_addr=FINAL_NORM_OUTPUT_L1,
         )
         collisions = set(tensors) & set(segment_tensors)
@@ -443,6 +1036,16 @@ def build_structural_document(
                 f"LM-head tensor collision: {sorted(collisions)[:3]}"
             )
         tensors.update(segment_tensors)
+        if window_repack is not None:
+            weight_windows.update(
+                _relocate_shared_tensors(segment_tensors, window_repack)
+            )
+        weight_windows.update(
+            _map_layer_arefs(
+                segment_tensors, kv_ring_offset=kv_ring_offset,
+                shared_repack=window_repack is not None,
+            )
+        )
         for operation in segment_operations:
             operation["name"] = f"full.lm_head.segment{segment_index}.{operation['name']}"
             operation.pop("depends_on", None)
@@ -477,8 +1080,18 @@ def build_structural_document(
             )
             local_offset += length
 
+    operations = _insert_weight_window_controls(operations, weight_windows)
     for index, operation in enumerate(operations):
         operation["command_id"] = index % (npu_assembler.MAX_COMMAND_ID + 1)
+    executable_bindings = (
+        ["full_24_layer_cmodel_numeric_validation"]
+        if static_layouts is not None
+        else [
+            "layer_1_through_layer_23_nonlinear_parameter_records",
+            "final_norm_parameter_record",
+            "per_layer_rope_and_kv_index_constant_records",
+        ]
+    )
     return {
         "schema_version": 1,
         "target": {
@@ -495,6 +1108,8 @@ def build_structural_document(
             "model_layers": vertical.QWEN25_LAYERS,
             "composition_linear_count": len(composition["linears"]),
             "composition_segment_count": len(loaded),
+            "repacked_weight_bytes": repacked_weight_bytes,
+            "repacked_parameter_bytes": repacked_parameter_bytes,
             "whole_token_executable": False,
             "structural_compile_only": True,
             "activation_replay": False,
@@ -502,11 +1117,15 @@ def build_structural_document(
             "runtime_cpu_tensor_math": False,
             "runtime_cpu_float_math": False,
             "runtime_cpu_large_tensor_bytes_per_token": 0,
-            "fail_closed_at": "layer_1_input_rmsnorm_static_parameters",
-            "next_validation": "layer_1_attention_and_mlp_numeric_calibration",
+            "fail_closed_at": (
+                "full_24_layer_cmodel_numeric_validation"
+                if static_layouts is not None
+                else "layer_1_input_rmsnorm_static_parameters"
+            ),
+            "next_validation": "full_24_layer_cmodel_numeric_validation",
             "runtime_dynamic_scale": False,
             "attention_static_scales": attention_scales,
-            "window_schedule_executable": False,
+            "weight_window_schedule_executable": True,
             "lm_head_streaming_argmax": True,
             "argmax_result_l1": ARGMAX_RESULT_L1,
             "real_npu_structure": {
@@ -519,27 +1138,74 @@ def build_structural_document(
                     for operation in operations
                 ),
             },
-            "unresolved_executable_bindings": [
-                "layer_1_through_layer_23_nonlinear_parameter_records",
-                "final_norm_parameter_record",
-                "weight_and_parameter_window_repack_schedule",
-                "per_layer_rope_and_kv_index_constant_records",
-            ],
+            "unresolved_executable_bindings": executable_bindings,
+            "diagnostic_decode": "greedy_argmax",
+            "release_sampling_required": {
+                "temperature": 0.7,
+                "top_p": 0.8,
+                "top_k": 20,
+                "repetition_penalty": 1.1,
+                "seed": 42,
+            },
+            "release_sampling_executable": False,
         },
     }
 
 
 def produce(
-    composition_dir: Path, calibration_path: Path, output_dir: Path
+    checkpoint: Path,
+    composition_dir: Path,
+    calibration_path: Path,
+    output_dir: Path,
 ) -> dict[str, Any]:
     composition, loaded = load_composition_documents(composition_dir)
     calibration = _read_json(calibration_path)
-    document = build_structural_document(composition, loaded, calibration)
+    repack_plan, _source_weights, _source_parameters = (
+        window_repacker.plan_repack(composition_dir)
+    )
+    static_parameters, static_layouts, final_layout = _build_static_parameter_image(
+        checkpoint,
+        calibration,
+        composition,
+        logical_base=0,
+        position=0,
+    )
+    kv_file_offset = (len(static_parameters) + 63) & ~63
+    kv_ring_offset = 0
+    if 1129 * 12288 > GADDR_WINDOW_BYTES:
+        raise Qwen25StaticFullTokenError(
+            "position-zero KV ring does not fit selector output"
+        )
+    document = build_structural_document(
+        composition,
+        loaded,
+        calibration,
+        window_repack=repack_plan,
+        static_layouts=static_layouts,
+        final_layout=final_layout,
+        kv_ring_offset=kv_ring_offset,
+    )
     compiled, command_image = npu_assembler.compile_document(document)
+    operation_names = [str(operation["name"]) for operation in document["operations"]]
+    layer_checkpoint_indices = [
+        operation_names.index(f"full.layer{layer}.ffn.residual.768")
+        for layer in range(vertical.QWEN25_LAYERS)
+    ]
+    checkpoint_image = struct.pack(
+        f"<{vertical.QWEN25_LAYERS}I", *layer_checkpoint_indices
+    )
+    with safe_open(checkpoint / "model.safetensors", framework="np") as handle:
+        embedding = vertical._quantize_embedding_table(
+            handle.get_tensor("model.embed_tokens.weight"),
+            _calibration_scale(calibration, "model.embed_tokens.output"),
+        )
     output_dir.mkdir(parents=True, exist_ok=True)
     payloads = {
         "document": ("full-token.structure.npuasm.json", (json.dumps(document, sort_keys=True, separators=(",", ":")) + "\n").encode()),
         "commands": ("full-token.structure.cmd128.bin", command_image),
+        "static_parameters": ("full-token.static-parameters.bin", static_parameters),
+        "embedding": ("full-token.embedding.i8.bin", embedding),
+        "layer_checkpoints": ("full-token.layer-checkpoints.u32.bin", checkpoint_image),
     }
     artifacts: dict[str, Any] = {}
     for name, (filename, payload) in payloads.items():
@@ -548,9 +1214,28 @@ def produce(
             temporary_path = Path(temporary.name)
         os.replace(temporary_path, output_dir / filename)
         artifacts[name] = {"file": filename, "bytes": len(payload), "sha256": _sha256(payload)}
+    repack_dir = output_dir / "weight-window-repack"
+    materialized_repack = window_repacker.repack(composition_dir, repack_dir)
+    repacked_weights = repack_dir / window_repacker.IMAGE_NAME
+    parameter_image = output_dir / "full-token.parameters-kv.bin"
+    parameter_kv_bytes = kv_file_offset + 1129 * 12288
+    with parameter_image.open("wb") as output:
+        output.write(static_parameters)
+        output.seek(parameter_kv_bytes - 1)
+        output.write(b"\0")
+    for name, path in (
+        ("weights", repacked_weights),
+        ("parameters_kv", parameter_image),
+    ):
+        artifacts[name] = {
+            "file": str(path.relative_to(output_dir)),
+            "bytes": path.stat().st_size,
+            "sha256": _sha256_file(path),
+        }
     manifest = {
         "format": FORMAT,
         "whole_token_executable": False,
+        "release_sampling_executable": False,
         "structural_compile_only": True,
         "activation_replay": False,
         "runtime_cpu_tensor_math": False,
@@ -562,6 +1247,25 @@ def produce(
         "composition_linear_count": len(composition["linears"]),
         "composition_segment_count": len(loaded),
         "runtime_dynamic_scale": False,
+        "diagnostic_decode": "greedy_argmax",
+        "release_sampling_required": document["metadata"]["release_sampling_required"],
+        "layer_output_command_indices": layer_checkpoint_indices,
+        "layer_output_l1": vertical.LAYER0_OUTPUT_L1,
+        "argmax_result_l1": ARGMAX_RESULT_L1,
+        "kv_ring_output_selector_offset": kv_ring_offset,
+        "kv_ring_file_offset": kv_file_offset,
+        "global_base_file_offsets": {
+            "weight": 0,
+            "work": 16 * GADDR_WINDOW_BYTES,
+            "kv": 0,
+            "output": kv_file_offset,
+        },
+        "weight_window_switch_count": len(
+            materialized_repack["addressing"]["window_switches"]
+        ),
+        "weight_window_repack_manifest": str(
+            Path("weight-window-repack") / window_repacker.MANIFEST_NAME
+        ),
         "calibration_sha256": calibration.get("calibration_sha256"),
         "artifacts": artifacts,
     }
@@ -575,11 +1279,14 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--composition", type=Path, required=True)
     parser.add_argument("--calibration", type=Path, required=True)
+    parser.add_argument("--checkpoint", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args(argv)
     print(
         json.dumps(
-            produce(args.composition, args.calibration, args.output),
+            produce(
+                args.checkpoint, args.composition, args.calibration, args.output
+            ),
             sort_keys=True,
         )
     )

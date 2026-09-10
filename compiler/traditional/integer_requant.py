@@ -550,6 +550,7 @@ def prepare_qrequant_parameters(
     output_zero_point: int,
     dtype: str,
     *,
+    input_dtype: str = "int32",
     activation_min: int | None = None,
     activation_max: int | None = None,
 ) -> QRequantParameters:
@@ -578,14 +579,22 @@ def prepare_qrequant_parameters(
     )
     if clamp_min > clamp_max:
         raise IntegerRequantError("activation_min must not exceed activation_max")
+    normalized_input_dtype = str(input_dtype).lower()
+    maximum_shift = {"int8": 23, "int16": 15, "int32": 0}.get(
+        normalized_input_dtype
+    )
+    if maximum_shift is None:
+        raise IntegerRequantError("requantization input supports int8, int16 or int32")
     real_multiplier = scale_in / scale_out
-    if real_multiplier >= 1.0:
+    if normalized_input_dtype == "int32" and real_multiplier >= 1.0:
         raise IntegerRequantError(
             "requantization accumulator_scale/output_scale must be less than one"
         )
-    output_multiplier, output_shift = quantize_multiplier_smaller_than_one(
-        real_multiplier
-    )
+    output_multiplier, output_shift = quantize_multiplier(real_multiplier)
+    if output_shift > maximum_shift:
+        raise IntegerRequantError(
+            "requantization scale can overflow the supported INT32 multiplier input"
+        )
     return QRequantParameters(
         output_offset=zero_out,
         output_multiplier=output_multiplier,

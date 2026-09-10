@@ -135,6 +135,18 @@ class IntegerRequantTests(unittest.TestCase):
                 1.0, 0.5, 0, "int8"
             )
 
+    def test_narrow_input_requantization_allows_safe_left_shift(self) -> None:
+        params = integer_requant.prepare_qrequant_parameters(
+            1.0,
+            1.0 / 258.0,
+            0,
+            "int16",
+            input_dtype="int8",
+        )
+        self.assertGreater(params.output_shift, 0)
+        self.assertEqual(integer_requant.reference_qrequant(1, params), 258)
+        self.assertEqual(integer_requant.reference_qrequant(-120, params), -30960)
+
     def test_int32_accumulator_requantizes_to_int4_limits(self) -> None:
         params = integer_requant.prepare_qrequant_parameters(
             0.25, 1.0, 0, "int4"

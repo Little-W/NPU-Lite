@@ -1804,7 +1804,13 @@ module npu_complex_controller (
           end else if (qrequant_mode) begin
             if (qparam_q[0] != 32'h3151_5251 ||
                 qparam_q[2] < 0 ||
-                qparam_q[3] < -31 || qparam_q[3] > 0 ||
+                $signed(qparam_q[3]) < -31 ||
+                (src0_dtype == NPU_DTYPE_INT8 &&
+                 $signed(qparam_q[3]) > 23) ||
+                (src0_dtype == NPU_DTYPE_INT16 &&
+                 $signed(qparam_q[3]) > 15) ||
+                (src0_dtype == NPU_DTYPE_INT32 &&
+                 $signed(qparam_q[3]) > 0) ||
                 qparam_q[6] != 0 || qparam_q[7] != 0 ||
                 qparam_q[8] != 0 || qparam_q[9] != 0 ||
                 qparam_q[10] != 0 || qparam_q[11] != 0 ||

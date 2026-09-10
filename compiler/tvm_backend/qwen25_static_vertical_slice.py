@@ -32,6 +32,10 @@ TOKEN_INDEX_L1 = 0x10000
 EMBEDDING_L1 = 0x11000
 NORM_GAMMA_L1 = 0x12000
 NORM_PARAMS_L1 = 0x12380
+WIDE_NORM_PARAMS_L1 = 0x12700
+EMBEDDING_REQUANT_PARAMS_L1 = 0x12740
+NORM_OUTPUT_REQUANT_PARAMS_L1 = 0x12780
+NORM_INT16_OUTPUT_L1 = 0x13000
 Q_PROJ_INPUT_L1 = 0x1000
 Q_PROJ_OUTPUT_L1 = 0x50000
 K_PROJ_OUTPUT_L1 = 0x50E00
@@ -50,18 +54,29 @@ ATTENTION_K_PANEL_L1 = 0x53A00
 ATTENTION_MATRIX_C_L1 = 0x54200
 ATTENTION_SCORE_L1 = 0x54300
 ATTENTION_PROBABILITY_L1 = 0x54700
+# DIRECT_GEMM requires each scalar A tile to start on a 64-byte boundary.
+# Expand the contiguous softmax row into aligned scalar slots once per head;
+# the matrix engine can then consume the whole PV history without alignment
+# fixups or CPU-side gathers.
+ATTENTION_PROBABILITY_PANEL_L1 = 0x40000
 ATTENTION_V_PANEL_L1 = 0x54B00
 ATTENTION_CONTEXT_L1 = 0x54C00
+ATTENTION_ACCUM_L1 = 0x55000
 O_PROJ_OUTPUT_L1 = 0x56000
 O_PROJ_INT8_L1 = 0x57000
+O_PROJ_INT16_L1 = 0x48000
 O_PROJ_REQUANT_PARAMS_L1 = 0x57400
 ATTENTION_RESIDUAL_PARAMS_L1 = 0x57440
 POST_ATTENTION_RESIDUAL_L1 = 0x57800
 O_PROJ_PACKED_L1 = 0x58000
 POST_NORM_GAMMA_L1 = 0x58C00
 POST_NORM_PARAMS_L1 = 0x58F80
+WIDE_POST_NORM_PARAMS_L1 = 0x59300
+POST_NORM_REQUANT_PARAMS_L1 = 0x59340
 FFN_PARAMS_L1 = 0x59400
+WIDE_FFN_PARAMS_L1 = 0x59380
 POST_NORM_OUTPUT_L1 = 0x59800
+POST_NORM_INT16_OUTPUT_L1 = O_PROJ_OUTPUT_L1
 GATE_RAW_L1 = 0x60000
 UP_RAW_L1 = 0x65000
 GATE_PACKED_L1 = 0x6A000
@@ -73,6 +88,7 @@ FFN_PRODUCT_INT8_L1 = 0x74000
 DOWN_RAW_L1 = 0x76000
 DOWN_PACKED_L1 = 0x77000
 DOWN_INT8_L1 = 0x77800
+DOWN_INT16_L1 = 0x78400
 LAYER0_OUTPUT_L1 = 0x77C00
 QWEN25_HIDDEN = 896
 QWEN25_VOCAB = 151936
@@ -211,6 +227,18 @@ def _quantize_gamma(weight: np.ndarray) -> tuple[bytes, float, float]:
     return codes.tobytes(), scale, error
 
 
+def _quantize_gamma_int16(weight: np.ndarray) -> tuple[bytes, float, float]:
+    values = np.asarray(weight, dtype=np.float32)
+    if values.shape != (QWEN25_HIDDEN,) or not np.all(np.isfinite(values)):
+        raise Qwen25VerticalSliceError("RMSNorm gamma is invalid")
+    scale = float(
+        np.float32(max(float(np.max(np.abs(values))) / 32767.0, 2.0**-24))
+    )
+    codes = np.clip(np.rint(values / scale), -32767, 32767).astype("<i2")
+    error = float(np.max(np.abs(values - codes.astype(np.float32) * scale)))
+    return codes.tobytes(), scale, error
+
+
 def _rope_coefficient_record(position: int, theta: float) -> bytes:
     if position < 0 or not math.isfinite(theta) or theta <= 0.0:
         raise Qwen25VerticalSliceError("invalid RoPE position or theta")
@@ -318,6 +346,7 @@ def build_document(
     ffn_parameter_offset: int = 0,
     position: int | None = None,
     kv_capacity: int = 1024,
+    wide_residual: bool = False,
 ) -> dict[str, Any]:
     """Connect embedding through the complete position-zero layer-0 graph."""
 
@@ -327,9 +356,9 @@ def build_document(
     if k_projection is not None and v_projection is not None:
         documents.extend([k_projection, v_projection])
     if o_projection is not None:
-        if k_projection is None or v_projection is None or position != 0:
+        if k_projection is None or v_projection is None or position is None:
             raise Qwen25VerticalSliceError(
-                "o_proj requires the complete position-zero Attention producer"
+                "o_proj requires the complete position-specialized Attention producer"
             )
         documents.append(o_projection)
     ffn_documents = list(ffn_projections or [])
@@ -348,6 +377,14 @@ def build_document(
     if len(segments) != expected_segment_count:
         raise Qwen25VerticalSliceError("projection segment/document count mismatch")
 
+    norm_params_l1 = WIDE_NORM_PARAMS_L1 if wide_residual else NORM_PARAMS_L1
+    o_requant_l1 = O_PROJ_INT16_L1 if wide_residual else O_PROJ_INT8_L1
+    post_norm_params_l1 = (
+        WIDE_POST_NORM_PARAMS_L1 if wide_residual else POST_NORM_PARAMS_L1
+    )
+    ffn_params_l1 = WIDE_FFN_PARAMS_L1 if wide_residual else FFN_PARAMS_L1
+    down_requant_l1 = DOWN_INT16_L1 if wide_residual else DOWN_INT8_L1
+
     tensors: dict[str, Any] = {
         "full_token_index": {"addr": TOKEN_INDEX_L1, "space": "l1", "dtype": "int32"},
         "full_embedding_ddr": {
@@ -359,29 +396,64 @@ def build_document(
         "full_embedding_l1": {
             "addr": EMBEDDING_L1,
             "space": "l1",
-            "dtype": "int8",
-            "region_bytes": QWEN25_HIDDEN,
+            "dtype": "int16" if wide_residual else "int8",
+            "region_bytes": QWEN25_HIDDEN * (2 if wide_residual else 1),
         },
         "full_norm_gamma_ddr": {
             "addr": constants_parameter_bytes,
             "space": "ddr",
             "base_select": "work",
-            "dtype": "int8",
-            "region_bytes": QWEN25_HIDDEN + NORM_PARAMETER_BYTES,
+            "dtype": "int16" if wide_residual else "int8",
+            "region_bytes": (
+                QWEN25_HIDDEN * 2 + 3 * NORM_PARAMETER_BYTES
+                if wide_residual else QWEN25_HIDDEN + NORM_PARAMETER_BYTES
+            ),
         },
         "full_norm_gamma_l1": {
             "addr": NORM_GAMMA_L1,
             "space": "l1",
-            "dtype": "int8",
-            "region_bytes": QWEN25_HIDDEN + NORM_PARAMETER_BYTES,
+            "dtype": "int16" if wide_residual else "int8",
+            "region_bytes": (
+                QWEN25_HIDDEN * 2 + 3 * NORM_PARAMETER_BYTES
+                if wide_residual else QWEN25_HIDDEN + NORM_PARAMETER_BYTES
+            ),
         },
         "full_norm_params_l1": {
-            "addr": NORM_PARAMS_L1,
+            "addr": norm_params_l1,
             "space": "l1",
             "dtype": "int32",
             "region_bytes": NORM_PARAMETER_BYTES,
         },
     }
+    if wide_residual:
+        tensors.update(
+            {
+                "full_embedding_int8_l1": {
+                    "addr": Q_PROJ_INPUT_L1,
+                    "space": "l1",
+                    "dtype": "int8",
+                    "region_bytes": QWEN25_HIDDEN,
+                },
+                "full_embedding_requant_params_l1": {
+                    "addr": EMBEDDING_REQUANT_PARAMS_L1,
+                    "space": "l1",
+                    "dtype": "int32",
+                    "region_bytes": NORM_PARAMETER_BYTES,
+                },
+                "full_norm_output_requant_params_l1": {
+                    "addr": NORM_OUTPUT_REQUANT_PARAMS_L1,
+                    "space": "l1",
+                    "dtype": "int32",
+                    "region_bytes": NORM_PARAMETER_BYTES,
+                },
+                "full_norm_int16_output_l1": {
+                    "addr": NORM_INT16_OUTPUT_L1,
+                    "space": "l1",
+                    "dtype": "int16",
+                    "region_bytes": QWEN25_HIDDEN * 2,
+                },
+            }
+        )
     if position is not None:
         if position < 0 or kv_capacity <= 0:
             raise Qwen25VerticalSliceError("position and KV capacity must be positive")
@@ -394,8 +466,8 @@ def build_document(
             {
                 "full_rope_index_constants_ddr": {
                     "addr": constants_parameter_bytes
-                    + QWEN25_HIDDEN
-                    + NORM_PARAMETER_BYTES,
+                    + QWEN25_HIDDEN * (2 if wide_residual else 1)
+                    + NORM_PARAMETER_BYTES * (3 if wide_residual else 1),
                     "space": "ddr",
                     "base_select": "work",
                     "dtype": "int8",
@@ -457,12 +529,13 @@ def build_document(
                 },
             }
         )
-        if position == 0:
+        if position is not None:
             attention_parameter_offset = _align64(
                 constants_parameter_bytes
-                + QWEN25_HIDDEN
-                + NORM_PARAMETER_BYTES
+                + QWEN25_HIDDEN * (2 if wide_residual else 1)
+                + NORM_PARAMETER_BYTES * (3 if wide_residual else 1)
                 + 136
+                + (position + 1) * 8
             )
             tensors.update(
                 {
@@ -505,6 +578,12 @@ def build_document(
                         "dtype": "int16",
                         "region_bytes": 2 * KV_RECORD_BYTES,
                     },
+                    "full_attention_accum_l1": {
+                        "addr": ATTENTION_ACCUM_L1,
+                        "space": "l1",
+                        "dtype": "int32",
+                        "region_bytes": QWEN25_QUERY_HEADS * 4 * 64,
+                    },
                     "full_attention_q_panel_l1": {
                         "addr": ATTENTION_Q_PANEL_L1,
                         "space": "l1",
@@ -537,6 +616,12 @@ def build_document(
                         "region_bytes": QWEN25_QUERY_HEADS
                         * ATTENTION_SCORE_STRIDE_BYTES,
                     },
+                    "full_attention_probability_panel_l1": {
+                        "addr": ATTENTION_PROBABILITY_PANEL_L1,
+                        "space": "l1",
+                        "dtype": "int16",
+                        "region_bytes": QWEN25_QUERY_HEADS * 32 * 64,
+                    },
                     "full_attention_v_panel_l1": {
                         "addr": ATTENTION_V_PANEL_L1,
                         "space": "l1",
@@ -550,10 +635,10 @@ def build_document(
                         "region_bytes": QWEN25_HIDDEN,
                     },
                     "full_o_proj_int8_l1": {
-                        "addr": O_PROJ_INT8_L1,
+                        "addr": o_requant_l1,
                         "space": "l1",
-                        "dtype": "int8",
-                        "region_bytes": QWEN25_HIDDEN,
+                        "dtype": "int16" if wide_residual else "int8",
+                        "region_bytes": QWEN25_HIDDEN * (2 if wide_residual else 1),
                     },
                     "full_o_proj_requant_params_l1": {
                         "addr": O_PROJ_REQUANT_PARAMS_L1,
@@ -570,8 +655,8 @@ def build_document(
                     "full_post_attention_residual_l1": {
                         "addr": POST_ATTENTION_RESIDUAL_L1,
                         "space": "l1",
-                        "dtype": "int8",
-                        "region_bytes": QWEN25_HIDDEN,
+                        "dtype": "int16" if wide_residual else "int8",
+                        "region_bytes": QWEN25_HIDDEN * (2 if wide_residual else 1),
                     },
                     "full_o_proj_packed_l1": {
                         "addr": O_PROJ_PACKED_L1,
@@ -581,6 +666,18 @@ def build_document(
                     },
                 }
             )
+            for history_position in range(position + 1):
+                tensors[f"full_attention_history_indices_ddr_{history_position}"] = {
+                    "addr": constants_parameter_bytes
+                    + QWEN25_HIDDEN * (2 if wide_residual else 1)
+                    + NORM_PARAMETER_BYTES * (3 if wide_residual else 1)
+                    + 136
+                    + history_position * 8,
+                    "space": "ddr",
+                    "base_select": "work",
+                    "dtype": "int32",
+                    "region_bytes": 8,
+                }
             if ffn_documents:
                 tensors.update(
                     {
@@ -588,11 +685,14 @@ def build_document(
                             "addr": ffn_parameter_offset,
                             "space": "ddr",
                             "base_select": "work",
-                            "dtype": "int8",
-                            "region_bytes": QWEN25_HIDDEN + 64,
+                            "dtype": "int16" if wide_residual else "int8",
+                            "region_bytes": QWEN25_HIDDEN * (2 if wide_residual else 1)
+                            + NORM_PARAMETER_BYTES * (2 if wide_residual else 1),
                         },
                         "full_layer0_ffn_parameters_ddr": {
-                            "addr": ffn_parameter_offset + QWEN25_HIDDEN + 64,
+                            "addr": ffn_parameter_offset
+                            + QWEN25_HIDDEN * (2 if wide_residual else 1)
+                            + NORM_PARAMETER_BYTES * (2 if wide_residual else 1),
                             "space": "ddr",
                             "base_select": "work",
                             "dtype": "int32",
@@ -601,14 +701,26 @@ def build_document(
                         "full_layer0_post_norm_gamma_l1": {
                             "addr": POST_NORM_GAMMA_L1,
                             "space": "l1",
-                            "dtype": "int8",
-                            "region_bytes": QWEN25_HIDDEN + 64,
+                            "dtype": "int16" if wide_residual else "int8",
+                            "region_bytes": QWEN25_HIDDEN * (2 if wide_residual else 1) + 64,
                         },
                         "full_layer0_post_norm_params_l1": {
-                            "addr": POST_NORM_PARAMS_L1,
+                            "addr": post_norm_params_l1,
                             "space": "l1",
                             "dtype": "int32",
                             "region_bytes": 64,
+                        },
+                        "full_layer0_post_norm_requant_params_l1": {
+                            "addr": POST_NORM_REQUANT_PARAMS_L1,
+                            "space": "l1",
+                            "dtype": "int32",
+                            "region_bytes": 64,
+                        },
+                        "full_layer0_post_norm_int16_output_l1": {
+                            "addr": POST_NORM_INT16_OUTPUT_L1,
+                            "space": "l1",
+                            "dtype": "int16",
+                            "region_bytes": QWEN25_HIDDEN * 2,
                         },
                         "full_layer0_post_norm_output_l1": {
                             "addr": POST_NORM_OUTPUT_L1,
@@ -617,7 +729,7 @@ def build_document(
                             "region_bytes": QWEN25_HIDDEN,
                         },
                         "full_layer0_ffn_params_l1": {
-                            "addr": FFN_PARAMS_L1,
+                            "addr": ffn_params_l1,
                             "space": "l1",
                             "dtype": "int32",
                             "region_bytes": 6 * 64,
@@ -635,8 +747,16 @@ def build_document(
                     ("product_int8", FFN_PRODUCT_INT8_L1, "int8", 4864),
                     ("down_raw", DOWN_RAW_L1, "int16", QWEN25_HIDDEN * 4),
                     ("down_packed", DOWN_PACKED_L1, "int16", QWEN25_HIDDEN * 2),
-                    ("down_int8", DOWN_INT8_L1, "int8", QWEN25_HIDDEN),
-                    ("output", LAYER0_OUTPUT_L1, "int8", QWEN25_HIDDEN),
+                    (
+                        "down_int8", down_requant_l1,
+                        "int16" if wide_residual else "int8",
+                        QWEN25_HIDDEN * (2 if wide_residual else 1),
+                    ),
+                    (
+                        "output", LAYER0_OUTPUT_L1,
+                        "int16" if wide_residual else "int8",
+                        QWEN25_HIDDEN * (2 if wide_residual else 1),
+                    ),
                 ):
                     tensors[f"full_layer0_{name}_l1"] = {
                         "addr": addr,
@@ -667,7 +787,11 @@ def build_document(
         "dma",
         "GATHER_ND",
         {
-            "common": {"src0": "full_embedding_ddr", "aux0": "full_token_index", "dst": "full_embedding_l1"},
+            "common": {
+                "src0": "full_embedding_ddr",
+                "aux0": "full_token_index",
+                "dst": "full_embedding_int8_l1" if wide_residual else "full_embedding_l1",
+            },
             "dma": {"block_count": 1, "block_bytes": QWEN25_HIDDEN},
         },
     )
@@ -677,9 +801,29 @@ def build_document(
         "COPY_1D",
         {
             "common": {"src0": "full_norm_gamma_ddr", "dst": "full_norm_gamma_l1"},
-            "dma": {"shape": [QWEN25_HIDDEN + NORM_PARAMETER_BYTES], "count": QWEN25_HIDDEN + NORM_PARAMETER_BYTES},
+            "dma": {
+                "shape": [QWEN25_HIDDEN * (2 if wide_residual else 1)
+                          + NORM_PARAMETER_BYTES * (3 if wide_residual else 1)],
+                "count": QWEN25_HIDDEN * (2 if wide_residual else 1)
+                         + NORM_PARAMETER_BYTES * (3 if wide_residual else 1),
+            },
         },
     )
+    if wide_residual:
+        for start in range(0, QWEN25_HIDDEN, 256):
+            length = min(256, QWEN25_HIDDEN - start)
+            append(
+                f"full.embedding.requant.{start}",
+                "complex", "REQUANTIZE",
+                {
+                    "common": {
+                        "src0": {"addr": Q_PROJ_INPUT_L1 + start, "space": "l1", "dtype": "int8"},
+                        "dst": {"addr": EMBEDDING_L1 + start * 2, "space": "l1", "dtype": "int16"},
+                        "quant_params": "full_embedding_requant_params_l1",
+                    },
+                    "complex": {"rows": 1, "length": length},
+                },
+            )
     roles = ["reduce0_partial"] * 3 + ["reduce0_final"] + ["output_partial"] * 3 + ["output_final"]
     for phase, role in enumerate(roles):
         start = (phase % 4) * 256
@@ -690,14 +834,45 @@ def build_document(
             "NORM",
             {
                 "common": {
-                    "src0": {"addr": EMBEDDING_L1 + start, "space": "l1", "dtype": "int8"},
-                    "src1": {"addr": NORM_GAMMA_L1 + start, "space": "l1", "dtype": "int8"},
-                    "dst": {"addr": Q_PROJ_INPUT_L1 + start, "space": "l1", "dtype": "int8"},
+                    "src0": {"addr": EMBEDDING_L1 + start * (2 if wide_residual else 1), "space": "l1", "dtype": "int16" if wide_residual else "int8"},
+                    "src1": {"addr": NORM_GAMMA_L1 + start * (2 if wide_residual else 1), "space": "l1", "dtype": "int16" if wide_residual else "int8"},
+                    "dst": {
+                        "addr": (
+                            NORM_INT16_OUTPUT_L1 + start * 2
+                            if wide_residual else Q_PROJ_INPUT_L1 + start
+                        ),
+                        "space": "l1",
+                        "dtype": "int16" if wide_residual else "int8",
+                    },
                     "quant_params": "full_norm_params_l1",
                 },
                 "complex": {"rows": 1, "length": length, "function": "rmsnorm", "slice_role": role},
             },
         )
+    if wide_residual:
+        for start in range(0, QWEN25_HIDDEN, 256):
+            length = min(256, QWEN25_HIDDEN - start)
+            append(
+                f"full.layer0.input_norm.requant.{start}",
+                "complex",
+                "REQUANTIZE",
+                {
+                    "common": {
+                        "src0": {
+                            "addr": NORM_INT16_OUTPUT_L1 + start * 2,
+                            "space": "l1",
+                            "dtype": "int16",
+                        },
+                        "dst": {
+                            "addr": Q_PROJ_INPUT_L1 + start,
+                            "space": "l1",
+                            "dtype": "int8",
+                        },
+                        "quant_params": "full_norm_output_requant_params_l1",
+                    },
+                    "complex": {"rows": 1, "length": length},
+                },
+            )
 
     projection_specs = (
         ("q_", "l0_q_proj_c0_896.activation_dma", 0, Q_PROJ_INPUT_L1),
@@ -817,7 +992,12 @@ def build_document(
         coverage.extend(
             ["layer_0_q_rope", "layer_0_k_rope", "layer_0_kv_ring_update"]
         )
-        if position == 0:
+        if position is not None and o_projection is not None:
+            context_length = position + 1
+            if context_length > ATTENTION_SCORE_STRIDE_BYTES // 2:
+                raise Qwen25VerticalSliceError(
+                    "first streaming Attention schedule supports at most 32 tokens"
+                )
             append(
                 "full.layer0.attention.parameters",
                 "dma",
@@ -828,77 +1008,81 @@ def build_document(
                         "dst": "full_attention_score_requant_l1",
                     },
                     "dma": {
-                        "shape": [ATTENTION_PARAMETER_BYTES // 4],
-                        "count": ATTENTION_PARAMETER_BYTES // 4,
-                    },
-                },
-            )
-            append(
-                "full.layer0.attention.kv_ring_gather",
-                "dma",
-                "GATHER_ND",
-                {
-                    "common": {
-                        "src0": "full_kv_ring_ddr",
-                        "aux0": "full_kv_indices_l1",
-                        "dst": "full_attention_kv_pair_l1",
-                    },
-                    "dma": {
-                        "block_count": 2,
-                        "block_bytes": KV_RECORD_BYTES,
+                        "shape": [ATTENTION_PARAMETER_BYTES],
+                        "count": ATTENTION_PARAMETER_BYTES,
                     },
                 },
             )
             query_heads_per_kv_head = QWEN25_QUERY_HEADS // QWEN25_KV_HEADS
-            for kv_head in range(QWEN25_KV_HEADS):
+            # Stream one historical K/V pair through the small panels.  The
+            # command stream carries every index; CPU never gathers KV data.
+            # A 64-byte staging slot per history position preserves the Complex
+            # destination alignment; DMA PACK then forms the contiguous score row.
+            for query_head in range(QWEN25_QUERY_HEADS):
+                kv_head = query_head // query_heads_per_kv_head
                 append(
-                    f"full.layer0.attention.qk.k{kv_head}_panel",
+                    f"full.layer0.attention.qk.q{query_head}_panel",
                     "dma",
                     "SPLIT",
                     {
                         "common": {
                             "src0": {
-                                "addr": ATTENTION_KV_PAIR_L1
-                                + kv_head * QWEN25_HEAD_DIM * 2,
-                                "space": "l1",
-                                "dtype": "int16",
+                                "addr": Q_ROPE_L1 + query_head * QWEN25_HEAD_DIM * 2,
+                                "space": "l1", "dtype": "int16",
                             },
-                            "dst": "full_attention_k_panel_l1",
+                            "dst": "full_attention_q_panel_l1",
                         },
                         "dma": {
                             "segment_count": QWEN25_HEAD_DIM,
-                            "segment_bytes": 2,
-                            "segment_stride": 32,
+                            "segment_bytes": 2, "segment_stride": 8,
                         },
                     },
                 )
-                for subhead in range(query_heads_per_kv_head):
-                    query_head = kv_head * query_heads_per_kv_head + subhead
+                for history_position in range(context_length):
                     append(
-                        f"full.layer0.attention.qk.q{query_head}_panel",
-                        "dma",
-                        "SPLIT",
+                        f"full.layer0.attention.qk.q{query_head}.h{history_position}.indices",
+                        "dma", "COPY_1D",
+                        {
+                            "common": {
+                                "src0": f"full_attention_history_indices_ddr_{history_position}",
+                                "dst": "full_kv_indices_l1",
+                            },
+                            "dma": {"shape": [2], "count": 2},
+                        },
+                    )
+                    append(
+                        f"full.layer0.attention.qk.q{query_head}.h{history_position}.gather",
+                        "dma", "GATHER_ND",
+                        {
+                            "common": {
+                                "src0": "full_kv_ring_ddr",
+                                "aux0": "full_kv_indices_l1",
+                                "dst": "full_attention_kv_pair_l1",
+                            },
+                            "dma": {"block_count": 2, "block_bytes": KV_RECORD_BYTES},
+                        },
+                    )
+                    append(
+                        f"full.layer0.attention.qk.q{query_head}.h{history_position}.k_panel",
+                        "dma", "SPLIT",
                         {
                             "common": {
                                 "src0": {
-                                    "addr": Q_ROPE_L1
-                                    + query_head * QWEN25_HEAD_DIM * 2,
-                                    "space": "l1",
-                                    "dtype": "int16",
+                                    "addr": ATTENTION_KV_PAIR_L1
+                                    + kv_head * QWEN25_HEAD_DIM * 2,
+                                    "space": "l1", "dtype": "int16",
                                 },
-                                "dst": "full_attention_q_panel_l1",
+                                "dst": "full_attention_k_panel_l1",
                             },
                             "dma": {
                                 "segment_count": QWEN25_HEAD_DIM,
-                                "segment_bytes": 2,
-                                "segment_stride": 8,
+                                "segment_bytes": 2, "segment_stride": 32,
                             },
                         },
                     )
                     append(
-                        f"full.layer0.attention.qk.head{query_head}",
-                        "matrix",
-                        "DIRECT_GEMM",
+                        f"full.layer0.attention.qk.q{query_head}.h{history_position}",
+                        "matrix", "DIRECT_GEMM",
                         {
                             "common": {
                                 "src0": "full_attention_q_panel_l1",
@@ -906,36 +1090,46 @@ def build_document(
                                 "dst": "full_attention_matrix_c_l1",
                             },
                             "matrix": {
-                                "m": 1,
-                                "n": 1,
-                                "k": QWEN25_HEAD_DIM,
-                                "requant_shift": 0,
-                                "accumulate_c": False,
-                                "compact_a": True,
-                                "compact_c": True,
-                                "final_output": True,
-                                "overflow_mode": "saturate",
+                                "m": 1, "n": 1, "k": QWEN25_HEAD_DIM,
+                                "requant_shift": 0, "accumulate_c": False,
+                                "compact_a": True, "compact_c": True,
+                                "final_output": True, "overflow_mode": "saturate",
                             },
                         },
                     )
                     append(
-                        f"full.layer0.attention.score_requant.head{query_head}",
-                        "complex",
-                        "REQUANTIZE",
+                        f"full.layer0.attention.score_requant.q{query_head}.h{history_position}",
+                        "complex", "REQUANTIZE",
                         {
                             "common": {
                                 "src0": "full_attention_matrix_c_l1",
                                 "dst": {
-                                    "addr": ATTENTION_SCORE_L1
-                                    + query_head * ATTENTION_SCORE_STRIDE_BYTES,
-                                    "space": "l1",
-                                    "dtype": "int16",
+                                    "addr": ATTENTION_ACCUM_L1 + history_position * 64,
+                                    "space": "l1", "dtype": "int16",
                                 },
                                 "quant_params": "full_attention_score_requant_l1",
                             },
                             "complex": {"rows": 1, "length": 1},
                         },
                     )
+                append(
+                    f"full.layer0.attention.score_pack.head{query_head}",
+                    "dma", "PACK",
+                    {
+                        "common": {
+                            "src0": {"addr": ATTENTION_ACCUM_L1, "space": "l1", "dtype": "int16"},
+                            "dst": {
+                                "addr": ATTENTION_SCORE_L1
+                                + query_head * ATTENTION_SCORE_STRIDE_BYTES,
+                                "space": "l1", "dtype": "int16",
+                            },
+                        },
+                        "dma": {
+                            "segment_count": context_length,
+                            "segment_bytes": 2, "segment_stride": 64,
+                        },
+                    },
+                )
             for query_head in range(QWEN25_QUERY_HEADS):
                 append(
                     f"full.layer0.attention.softmax.head{query_head}",
@@ -946,102 +1140,143 @@ def build_document(
                             "src0": {
                                 "addr": ATTENTION_SCORE_L1
                                 + query_head * ATTENTION_SCORE_STRIDE_BYTES,
-                                "space": "l1",
-                                "dtype": "int16",
+                                "space": "l1", "dtype": "int16",
                             },
                             "dst": {
                                 "addr": ATTENTION_PROBABILITY_L1
                                 + query_head * ATTENTION_SCORE_STRIDE_BYTES,
-                                "space": "l1",
-                                "dtype": "int16",
+                                "space": "l1", "dtype": "int16",
                             },
                             "quant_params": "full_attention_softmax_l1",
                         },
                         "complex": {
-                            "rows": 1,
-                            "length": 1,
-                            "valid_length": 1,
-                            "function": "softmax",
-                            "mask_mode": "none",
+                            "rows": 1, "length": context_length,
+                            "valid_length": context_length,
+                            "function": "softmax", "mask_mode": "none",
                         },
                     },
                 )
-            for kv_head in range(QWEN25_KV_HEADS):
-                for output_start in range(0, QWEN25_HEAD_DIM, 16):
-                    append(
-                        f"full.layer0.attention.pv.v{kv_head}.c{output_start}",
-                        "dma",
-                        "COPY_1D",
-                        {
-                            "common": {
-                                "src0": {
-                                    "addr": ATTENTION_KV_PAIR_L1
-                                    + KV_RECORD_BYTES
-                                    + kv_head * QWEN25_HEAD_DIM * 2
-                                    + output_start * 2,
-                                    "space": "l1",
-                                    "dtype": "int16",
-                                },
-                                "dst": "full_attention_v_panel_l1",
+                append(
+                    f"full.layer0.attention.probability_split.head{query_head}",
+                    "dma",
+                    "SPLIT",
+                    {
+                        "common": {
+                            "src0": {
+                                "addr": ATTENTION_PROBABILITY_L1
+                                + query_head * ATTENTION_SCORE_STRIDE_BYTES,
+                                "space": "l1", "dtype": "int16",
                             },
-                            "dma": {"shape": [32], "count": 32},
+                            "dst": {
+                                "addr": ATTENTION_PROBABILITY_PANEL_L1
+                                + query_head * 32 * 64,
+                                "space": "l1", "dtype": "int16",
+                            },
                         },
-                    )
-                    for subhead in range(query_heads_per_kv_head):
-                        query_head = kv_head * query_heads_per_kv_head + subhead
+                        "dma": {
+                            "segment_count": context_length,
+                            "segment_bytes": 2, "segment_stride": 64,
+                        },
+                    },
+                )
+            for history_position in range(context_length):
+                append(
+                    f"full.layer0.attention.pv.history{history_position}.indices",
+                    "dma",
+                    "COPY_1D",
+                    {
+                        "common": {
+                            "src0": f"full_attention_history_indices_ddr_{history_position}",
+                            "dst": "full_kv_indices_l1",
+                        },
+                        "dma": {"shape": [2], "count": 2},
+                    },
+                )
+                append(
+                    f"full.layer0.attention.pv.history{history_position}.gather",
+                    "dma",
+                    "GATHER_ND",
+                    {
+                        "common": {
+                            "src0": "full_kv_ring_ddr", "aux0": "full_kv_indices_l1",
+                            "dst": "full_attention_kv_pair_l1",
+                        },
+                        "dma": {"block_count": 2, "block_bytes": KV_RECORD_BYTES},
+                    },
+                )
+                for kv_head in range(QWEN25_KV_HEADS):
+                    for output_start in range(0, QWEN25_HEAD_DIM, 16):
                         append(
-                            f"full.layer0.attention.pv.head{query_head}.c{output_start}",
-                            "matrix",
-                            "DIRECT_GEMM",
+                            f"full.layer0.attention.pv.h{history_position}.v{kv_head}.c{output_start}",
+                            "dma",
+                            "COPY_1D",
                             {
                                 "common": {
                                     "src0": {
-                                        "addr": ATTENTION_PROBABILITY_L1
-                                        + query_head * ATTENTION_SCORE_STRIDE_BYTES,
-                                        "space": "l1",
-                                        "dtype": "int16",
+                                        "addr": ATTENTION_KV_PAIR_L1 + KV_RECORD_BYTES
+                                        + kv_head * QWEN25_HEAD_DIM * 2 + output_start * 2,
+                                        "space": "l1", "dtype": "int16",
                                     },
-                                    "src1": "full_attention_v_panel_l1",
-                                    "dst": "full_attention_matrix_c_l1",
+                                    "dst": "full_attention_v_panel_l1",
                                 },
-                                "matrix": {
-                                    "m": 1,
-                                    "n": 16,
-                                    "k": 1,
-                                    "requant_shift": 0,
-                                    "accumulate_c": False,
-                                    "compact_a": True,
-                                    "compact_c": True,
-                                    "final_output": True,
-                                    "overflow_mode": "saturate",
-                                },
+                                "dma": {"shape": [32], "count": 32},
                             },
                         )
-                        append(
-                            f"full.layer0.attention.context_requant.head{query_head}.c{output_start}",
-                            "complex",
-                            "REQUANTIZE",
-                            {
-                                "common": {
-                                    "src0": "full_attention_matrix_c_l1",
-                                    "dst": {
-                                        "addr": ATTENTION_CONTEXT_L1
-                                        + query_head * QWEN25_HEAD_DIM
-                                        + output_start,
-                                        "space": "l1",
-                                        "dtype": "int8",
+                        for subhead in range(query_heads_per_kv_head):
+                            query_head = kv_head * query_heads_per_kv_head + subhead
+                            accumulator = ATTENTION_ACCUM_L1 + (
+                                query_head * 4 + output_start // 16
+                            ) * 64
+                            append(
+                                f"full.layer0.attention.pv.h{history_position}.head{query_head}.c{output_start}",
+                                "matrix",
+                                "DIRECT_GEMM",
+                                {
+                                    "common": {
+                                        "src0": {
+                                            "addr": ATTENTION_PROBABILITY_PANEL_L1
+                                            + (query_head * 32 + history_position) * 64,
+                                            "space": "l1", "dtype": "int16",
+                                        },
+                                        "src1": "full_attention_v_panel_l1",
+                                        "dst": {
+                                            "addr": accumulator,
+                                            "space": "l1", "dtype": "int32",
+                                        },
                                     },
-                                    "quant_params": "full_attention_context_requant_l1",
+                                    "matrix": {
+                                        "m": 1, "n": 16, "k": 1,
+                                        "requant_shift": 0,
+                                        "accumulate_c": history_position != 0,
+                                        "compact_a": True, "compact_c": True,
+                                        "final_output": True, "overflow_mode": "saturate",
+                                    },
                                 },
-                                "complex": {"rows": 1, "length": 16},
+                            )
+            for query_head in range(QWEN25_QUERY_HEADS):
+                for output_start in range(0, QWEN25_HEAD_DIM, 16):
+                    accumulator = ATTENTION_ACCUM_L1 + (
+                        query_head * 4 + output_start // 16
+                    ) * 64
+                    append(
+                        f"full.layer0.attention.context_requant.head{query_head}.c{output_start}",
+                        "complex",
+                        "REQUANTIZE",
+                        {
+                            "common": {
+                                "src0": {"addr": accumulator, "space": "l1", "dtype": "int32"},
+                                "dst": {
+                                    "addr": ATTENTION_CONTEXT_L1
+                                    + query_head * QWEN25_HEAD_DIM + output_start,
+                                    "space": "l1", "dtype": "int8",
+                                },
+                                "quant_params": "full_attention_context_requant_l1",
                             },
-                        )
+                            "complex": {"rows": 1, "length": 16},
+                        },
+                    )
             coverage.extend(
-                [
-                    "layer_0_attention_qk",
-                    "layer_0_attention_softmax",
-                    "layer_0_attention_pv",
-                ]
+                ["layer_0_attention_qk", "layer_0_attention_softmax", "layer_0_attention_pv"]
             )
             if o_projection is not None:
                 o_segment = segments[3]
@@ -1080,7 +1315,7 @@ def build_document(
                             "src0": "full_attention_output_parameters_ddr",
                             "dst": "full_o_proj_requant_params_l1",
                         },
-                        "dma": {"shape": [32], "count": 32},
+                        "dma": {"shape": [128], "count": 128},
                     },
                 )
                 append(
@@ -1117,9 +1352,9 @@ def build_document(
                                     "dtype": "int16",
                                 },
                                 "dst": {
-                                    "addr": O_PROJ_INT8_L1 + start,
+                                    "addr": o_requant_l1 + start * (2 if wide_residual else 1),
                                     "space": "l1",
-                                    "dtype": "int8",
+                                    "dtype": "int16" if wide_residual else "int8",
                                 },
                                 "quant_params": "full_o_proj_requant_params_l1",
                             },
@@ -1138,19 +1373,19 @@ def build_document(
                         {
                             "common": {
                                 "src0": {
-                                    "addr": EMBEDDING_L1 + start,
+                                    "addr": EMBEDDING_L1 + start * (2 if wide_residual else 1),
                                     "space": "l1",
-                                    "dtype": "int8",
+                                    "dtype": "int16" if wide_residual else "int8",
                                 },
                                 "src1": {
-                                    "addr": O_PROJ_INT8_L1 + start,
+                                    "addr": o_requant_l1 + start * (2 if wide_residual else 1),
                                     "space": "l1",
-                                    "dtype": "int8",
+                                    "dtype": "int16" if wide_residual else "int8",
                                 },
                                 "dst": {
-                                    "addr": POST_ATTENTION_RESIDUAL_L1 + start,
+                                    "addr": POST_ATTENTION_RESIDUAL_L1 + start * (2 if wide_residual else 1),
                                     "space": "l1",
-                                    "dtype": "int8",
+                                    "dtype": "int16" if wide_residual else "int8",
                                 },
                                 "quant_params": "full_attention_residual_params_l1",
                             },
@@ -1171,8 +1406,10 @@ def build_document(
                                 "dst": "full_layer0_post_norm_gamma_l1",
                             },
                             "dma": {
-                                "shape": [QWEN25_HIDDEN + 64],
-                                "count": QWEN25_HIDDEN + 64,
+                                "shape": [QWEN25_HIDDEN * (2 if wide_residual else 1)
+                                          + NORM_PARAMETER_BYTES * (2 if wide_residual else 1)],
+                                "count": QWEN25_HIDDEN * (2 if wide_residual else 1)
+                                         + NORM_PARAMETER_BYTES * (2 if wide_residual else 1),
                             },
                         },
                     )
@@ -1185,7 +1422,7 @@ def build_document(
                                 "src0": "full_layer0_ffn_parameters_ddr",
                                 "dst": "full_layer0_ffn_params_l1",
                             },
-                            "dma": {"shape": [6 * 16], "count": 6 * 16},
+                            "dma": {"shape": [6 * 64], "count": 6 * 64},
                         },
                     )
                     roles = (
@@ -1204,19 +1441,24 @@ def build_document(
                             {
                                 "common": {
                                     "src0": {
-                                        "addr": POST_ATTENTION_RESIDUAL_L1 + start,
+                                        "addr": POST_ATTENTION_RESIDUAL_L1
+                                        + start * (2 if wide_residual else 1),
                                         "space": "l1",
-                                        "dtype": "int8",
+                                        "dtype": "int16" if wide_residual else "int8",
                                     },
                                     "src1": {
-                                        "addr": POST_NORM_GAMMA_L1 + start,
+                                        "addr": POST_NORM_GAMMA_L1
+                                        + start * (2 if wide_residual else 1),
                                         "space": "l1",
-                                        "dtype": "int8",
+                                        "dtype": "int16" if wide_residual else "int8",
                                     },
                                     "dst": {
-                                        "addr": POST_NORM_OUTPUT_L1 + start,
+                                        "addr": (
+                                            POST_NORM_INT16_OUTPUT_L1 + start * 2
+                                            if wide_residual else POST_NORM_OUTPUT_L1 + start
+                                        ),
                                         "space": "l1",
-                                        "dtype": "int8",
+                                        "dtype": "int16" if wide_residual else "int8",
                                     },
                                     "quant_params": "full_layer0_post_norm_params_l1",
                                 },
@@ -1228,6 +1470,31 @@ def build_document(
                                 },
                             },
                         )
+
+                    if wide_residual:
+                        for start in range(0, QWEN25_HIDDEN, 256):
+                            length = min(256, QWEN25_HIDDEN - start)
+                            append(
+                                f"full.layer0.post_attention_norm.requant.{start}",
+                                "complex",
+                                "REQUANTIZE",
+                                {
+                                    "common": {
+                                        "src0": {
+                                            "addr": POST_NORM_INT16_OUTPUT_L1 + start * 2,
+                                            "space": "l1",
+                                            "dtype": "int16",
+                                        },
+                                        "dst": {
+                                            "addr": POST_NORM_OUTPUT_L1 + start,
+                                            "space": "l1",
+                                            "dtype": "int8",
+                                        },
+                                        "quant_params": "full_layer0_post_norm_requant_params_l1",
+                                    },
+                                    "complex": {"rows": 1, "length": length},
+                                },
+                            )
 
                     ffn_specs = (
                         ("gate0_", "l0_gate_proj_c0_1344.activation_dma", POST_NORM_OUTPUT_L1, GATE_RAW_L1),
@@ -1295,7 +1562,7 @@ def build_document(
 
                     def ffn_param(index: int) -> dict[str, Any]:
                         return {
-                            "addr": FFN_PARAMS_L1 + index * 64,
+                            "addr": ffn_params_l1 + index * 64,
                             "space": "l1",
                             "dtype": "int32",
                         }
@@ -1438,9 +1705,10 @@ def build_document(
                                         "dtype": "int16",
                                     },
                                     "dst": {
-                                        "addr": DOWN_INT8_L1 + start,
+                                        "addr": down_requant_l1
+                                        + start * (2 if wide_residual else 1),
                                         "space": "l1",
-                                        "dtype": "int8",
+                                        "dtype": "int16" if wide_residual else "int8",
                                     },
                                     "quant_params": ffn_param(4),
                                 },
@@ -1454,19 +1722,22 @@ def build_document(
                             {
                                 "common": {
                                     "src0": {
-                                        "addr": POST_ATTENTION_RESIDUAL_L1 + start,
+                                        "addr": POST_ATTENTION_RESIDUAL_L1
+                                        + start * (2 if wide_residual else 1),
                                         "space": "l1",
-                                        "dtype": "int8",
+                                        "dtype": "int16" if wide_residual else "int8",
                                     },
                                     "src1": {
-                                        "addr": DOWN_INT8_L1 + start,
+                                        "addr": down_requant_l1
+                                        + start * (2 if wide_residual else 1),
                                         "space": "l1",
-                                        "dtype": "int8",
+                                        "dtype": "int16" if wide_residual else "int8",
                                     },
                                     "dst": {
-                                        "addr": LAYER0_OUTPUT_L1 + start,
+                                        "addr": LAYER0_OUTPUT_L1
+                                        + start * (2 if wide_residual else 1),
                                         "space": "l1",
-                                        "dtype": "int8",
+                                        "dtype": "int16" if wide_residual else "int8",
                                     },
                                     "quant_params": ffn_param(5),
                                 },

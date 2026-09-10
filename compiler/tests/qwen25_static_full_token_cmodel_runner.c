@@ -1,0 +1,247 @@
+/* Execute the real 24-layer, position-zero Qwen2.5 diagnostic graph. */
+
+#include "npu_cmodel.h"
+
+#include <inttypes.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#define L1_BYTES (1024u * 1024u)
+#define TOKEN_INDEX_L1 0x10000u
+#define LAYER_OUTPUT_L1 0x77c00u
+#define ARGMAX_RESULT_L1 0x17fc0u
+#define HIDDEN 896u
+#define LAYERS 24u
+#define WINDOW_BYTES (16u * 1024u * 1024u)
+#define CMD_BYTES 16u
+#define SET_WEIGHT_WINDOW_OPCODE 44u
+
+static uint8_t *read_file(const char *path, size_t *bytes)
+{
+    FILE *stream = fopen(path, "rb");
+    long size;
+    uint8_t *data;
+    if (stream == NULL || fseek(stream, 0, SEEK_END) != 0) return NULL;
+    size = ftell(stream);
+    if (size <= 0 || fseek(stream, 0, SEEK_SET) != 0) {
+        fclose(stream);
+        return NULL;
+    }
+    data = (uint8_t *)malloc((size_t)size);
+    if (data == NULL || fread(data, 1u, (size_t)size, stream) != (size_t)size) {
+        free(data);
+        fclose(stream);
+        return NULL;
+    }
+    fclose(stream);
+    *bytes = (size_t)size;
+    return data;
+}
+
+static int write_file(const char *path, const uint8_t *data, size_t bytes)
+{
+    FILE *stream = fopen(path, "wb");
+    int status = -1;
+    if (stream != NULL && fwrite(data, 1u, bytes, stream) == bytes &&
+        fclose(stream) == 0) status = 0;
+    else if (stream != NULL) fclose(stream);
+    return status;
+}
+
+static uint64_t load_u64(const uint8_t *source)
+{
+    uint64_t value = 0u;
+    uint32_t index;
+    for (index = 0u; index < 8u; ++index)
+        value |= (uint64_t)source[index] << (index * 8u);
+    return value;
+}
+
+static uint32_t load_u32(const uint8_t *source)
+{
+    return (uint32_t)source[0] | ((uint32_t)source[1] << 8u) |
+           ((uint32_t)source[2] << 16u) | ((uint32_t)source[3] << 24u);
+}
+
+static uint32_t opcode_field(const uint8_t *command)
+{
+    return (uint32_t)(load_u64(command + 8u) >> 58u) & 0x3fu;
+}
+
+static size_t align64(size_t value) { return (value + 63u) & ~(size_t)63u; }
+
+int main(int argc, char **argv)
+{
+    uint8_t *commands = NULL, *embedding = NULL, *weights = NULL;
+    uint8_t *parameters = NULL, *checkpoint_raw = NULL;
+    uint8_t *ddr = NULL, *l1 = NULL, *output = NULL;
+    size_t command_bytes = 0u, embedding_bytes = 0u, weight_bytes = 0u;
+    size_t parameter_bytes = 0u, checkpoint_bytes = 0u;
+    size_t weight_base, parameter_base, ddr_bytes;
+    uint64_t bases[6] = {0u};
+    npu_config_t config;
+    npu_model_t model;
+    uint32_t token_id, command_count, command_start, index;
+    uint32_t next_checkpoint = 0u;
+    uint32_t debug_stop = UINT32_MAX;
+    int exit_code = 1;
+
+    if (argc != 9 && argc != 11) {
+        fprintf(stderr, "usage: runner CMD EMBED WEIGHT PARAM_KV CHECKPOINTS KV_OFFSET TOKEN OUTPUT [STOP_COMMAND L1_OUTPUT]\n");
+        return 2;
+    }
+    commands = read_file(argv[1], &command_bytes);
+    embedding = read_file(argv[2], &embedding_bytes);
+    weights = read_file(argv[3], &weight_bytes);
+    parameters = read_file(argv[4], &parameter_bytes);
+    checkpoint_raw = read_file(argv[5], &checkpoint_bytes);
+    token_id = (uint32_t)strtoul(argv[7], NULL, 0);
+    if (argc == 11) debug_stop = (uint32_t)strtoul(argv[9], NULL, 0);
+    if (commands == NULL || embedding == NULL || weights == NULL ||
+        parameters == NULL || checkpoint_raw == NULL ||
+        command_bytes % CMD_BYTES != 0u || checkpoint_bytes != LAYERS * 4u ||
+        embedding_bytes != (size_t)151936u * HIDDEN ||
+        parameter_bytes <= LAYERS * HIDDEN) {
+        fprintf(stderr, "cannot load full-token images\n");
+        goto cleanup;
+    }
+    command_count = (uint32_t)(command_bytes / CMD_BYTES);
+    for (index = 0u; index < LAYERS; ++index) {
+        uint32_t checkpoint = load_u32(checkpoint_raw + index * 4u);
+        if (checkpoint >= command_count || (index != 0u &&
+            checkpoint <= load_u32(checkpoint_raw + (index - 1u) * 4u))) {
+            fprintf(stderr, "invalid checkpoint table\n");
+            goto cleanup;
+        }
+    }
+    weight_base = align64(embedding_bytes);
+    parameter_base = align64(weight_base + weight_bytes);
+    ddr_bytes = align64(parameter_base + parameter_bytes + 8u);
+    ddr = (uint8_t *)calloc(1u, ddr_bytes);
+    l1 = (uint8_t *)calloc(1u, L1_BYTES);
+    output = (uint8_t *)calloc(1u, 4u + LAYERS * HIDDEN * 2u);
+    if (ddr == NULL || l1 == NULL || output == NULL) {
+        fprintf(stderr, "cannot allocate full-token memory\n");
+        goto cleanup;
+    }
+    memcpy(ddr, embedding, embedding_bytes);
+    memcpy(ddr + weight_base, weights, weight_bytes);
+    memcpy(ddr + parameter_base, parameters, parameter_bytes);
+    memcpy(l1 + TOKEN_INDEX_L1, &token_id, sizeof(token_id));
+    bases[1] = 0u;
+    bases[2] = (uint64_t)weight_base;
+    bases[3] = (uint64_t)(weight_base + 16u * WINDOW_BYTES);
+    bases[5] = (uint64_t)parameter_base;
+    bases[4] = (uint64_t)(parameter_base + strtoull(argv[6], NULL, 0));
+
+    npu_config_reference(&config);
+    config.l1_bytes = L1_BYTES;
+    if (npu_model_init(&model, &config, l1, L1_BYTES, ddr, ddr_bytes) !=
+            NPU_STATUS_SUCCESS ||
+        npu_model_set_global_address_config(
+            &model, bases, 0u, ddr_bytes - 8u) != NPU_STATUS_SUCCESS) {
+        fprintf(stderr, "cannot initialize full-token CModel\n");
+        goto cleanup;
+    }
+    for (command_start = 0u; command_start < command_count;) {
+        uint32_t batch = command_count - command_start;
+        uint32_t checkpoint = next_checkpoint < LAYERS
+                                  ? load_u32(checkpoint_raw + next_checkpoint * 4u)
+                                  : UINT32_MAX;
+        if (batch > config.task_entries) batch = config.task_entries;
+        if (batch > NPU_MAX_TASKS) batch = NPU_MAX_TASKS;
+        if (checkpoint >= command_start && checkpoint < command_start + batch)
+            batch = checkpoint - command_start + 1u;
+        if (debug_stop >= command_start && debug_stop < command_start + batch)
+            batch = debug_stop - command_start + 1u;
+        /* Global address windows are sampled while inline commands decode.
+         * Finish all preceding tasks, execute SET_WEIGHT_WINDOW alone, then
+         * decode the following DMA commands against the new root. */
+        for (index = 0u; index < batch; ++index) {
+            const uint8_t *command = commands +
+                (size_t)(command_start + index) * CMD_BYTES;
+            if (opcode_field(command) == SET_WEIGHT_WINDOW_OPCODE) {
+                batch = index == 0u ? 1u : index;
+                break;
+            }
+        }
+        for (index = 0u; index < batch; ++index) {
+            const uint8_t *command = commands +
+                (size_t)(command_start + index) * CMD_BYTES;
+            npu_status_t status = npu_model_submit_wire(
+                &model, load_u64(command), load_u64(command + 8u));
+            if (status != NPU_STATUS_SUCCESS) {
+                fprintf(stderr, "submit failed command=%u status=%u\n",
+                        command_start + index, (unsigned)status);
+                goto cleanup;
+            }
+        }
+        if (npu_model_run(&model, UINT64_C(1000000000)) != NPU_STATUS_SUCCESS) {
+            fprintf(stderr, "full token timed out command=%u cycles=%" PRIu64 "\n",
+                    command_start, model.cycle);
+            goto cleanup;
+        }
+        for (index = 0u; index < batch; ++index) {
+            const uint8_t *command = commands +
+                (size_t)(command_start + index) * CMD_BYTES;
+            uint16_t command_id = (uint16_t)((load_u64(command + 8u) >> 48u) &
+                                              UINT64_C(0x3ff));
+            npu_task_result_t result = {0};
+            npu_status_t status = npu_model_query(&model, command_id, 1, &result);
+            if (status != NPU_STATUS_SUCCESS || result.status != NPU_STATUS_SUCCESS) {
+                fprintf(stderr, "task failed command=%u id=%u query=%u status=%u "
+                        "fault=0x%" PRIx64 " error=0x%" PRIx32 "\n",
+                        command_start + index, (unsigned)command_id,
+                        (unsigned)status, (unsigned)result.status,
+                        result.fault_addr, result.error_info);
+                goto cleanup;
+            }
+        }
+        command_start += batch;
+        if (command_start == debug_stop + 1u) {
+            if (write_file(argv[10], l1, L1_BYTES) != 0) {
+                fprintf(stderr, "cannot write L1 diagnostic image\n");
+                goto cleanup;
+            }
+            printf("QWEN25_STATIC_FULL_L1_DUMP command=%u cycles=%" PRIu64 "\n",
+                   debug_stop, model.cycle);
+            exit_code = 0;
+            goto cleanup;
+        }
+        if (next_checkpoint < LAYERS &&
+            command_start == load_u32(checkpoint_raw + next_checkpoint * 4u) + 1u) {
+            memcpy(output + 4u + next_checkpoint * HIDDEN * 2u,
+                   l1 + LAYER_OUTPUT_L1, HIDDEN * 2u);
+            printf("QWEN25_FULL_LAYER layer=%u command=%u cycles=%" PRIu64 "\n",
+                   next_checkpoint, command_start, model.cycle);
+            fflush(stdout);
+            next_checkpoint++;
+        }
+    }
+    memcpy(output, l1 + ARGMAX_RESULT_L1, 4u);
+    if (next_checkpoint != LAYERS ||
+        write_file(argv[8], output, 4u + LAYERS * HIDDEN * 2u) != 0) {
+        fprintf(stderr, "cannot write full-token checkpoints\n");
+        goto cleanup;
+    }
+    printf("QWEN25_STATIC_FULL_CMODEL_PASS token=%u output=%u commands=%u "
+           "cycles=%" PRIu64 " core_active=%" PRIu64 " dma_active=%" PRIu64
+           " matrix_mac_active=%" PRIu64 "\n",
+           token_id, load_u32(output), command_count, model.cycle,
+           model.perf.core_active_cycles, model.perf.dma_active_cycles,
+           model.perf.matrix_mac_active_cycles);
+    exit_code = 0;
+
+cleanup:
+    free(commands);
+    free(embedding);
+    free(weights);
+    free(parameters);
+    free(checkpoint_raw);
+    free(ddr);
+    free(l1);
+    free(output);
+    return exit_code;
+}

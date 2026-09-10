@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""Export an AWQ-only Qwen2.5 package for the native C++ CPU oracle.
+"""Export the Qwen2.5 NPU-quantized CPU reference package.
 
-The package preserves AutoAWQ GEMM codes, zero points and per-group scales.
-It never reads dense Linear weights and deliberately contains no NPU command
-templates: its purpose is to validate tokenizer, transformer control flow and
-AWQ numerics before the static W4A8 command composition is executed.
+The package preserves AutoAWQ GEMM codes, zero points and per-group scales and
+embeds the exact static activation-scale contract consumed by the CModel
+command graph.  Python remains the native floating-point oracle; this package
+is the fast CPU implementation of the NPU quantized design.
 """
 
 from __future__ import annotations
@@ -62,7 +62,10 @@ TENSOR_FLOAT32 = 3
 TENSOR_DIRECT_INT4 = 7
 TENSOR_INT8 = 8
 TENSOR_FLOAT16 = 9
-AWQ_CPU_PACKAGE_MARKER = 1
+NPU_QUANTIZED_CPU_PACKAGE_MARKER = 2
+QUANT_CONTRACT_NAME = "npu.quantization.contract.v1"
+QUANT_CONTRACT_COLUMNS = 24
+INT8_TO_INT16_SCALE = 127.0 / 32767.0
 
 
 def _f16_bytes(value: np.ndarray) -> bytes:
@@ -84,6 +87,127 @@ def _write_tensor(
     return offset
 
 
+def _read_json(path: Path, label: str) -> dict[str, object]:
+    try:
+        value = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as error:
+        raise QwenInt8Error(f"cannot read {label} {path}: {error}") from error
+    if not isinstance(value, dict):
+        raise QwenInt8Error(f"{label} must be a JSON object")
+    return value
+
+
+def _calibration_scale(calibration: dict[str, object], name: str) -> float:
+    tensors = calibration.get("tensors")
+    if not isinstance(tensors, list):
+        raise QwenInt8Error("calibration has no tensors array")
+    matches = [item for item in tensors if isinstance(item, dict) and item.get("name") == name]
+    if len(matches) != 1:
+        raise QwenInt8Error(f"calibration must contain exactly one {name}")
+    quantization = matches[0].get("quantization")
+    if not isinstance(quantization, dict) or quantization.get("zero_point") != 0:
+        raise QwenInt8Error(f"{name} must use symmetric static quantization")
+    try:
+        scale = float(quantization["scale"])
+    except (KeyError, TypeError, ValueError) as error:
+        raise QwenInt8Error(f"{name} has no valid scale") from error
+    if not math.isfinite(scale) or scale <= 0.0:
+        raise QwenInt8Error(f"{name} scale must be positive and finite")
+    return scale
+
+
+def _quant_contract(
+    calibration: dict[str, object], composition: dict[str, object], layers: int
+) -> np.ndarray:
+    linears = composition.get("linears")
+    if not isinstance(linears, list):
+        raise QwenInt8Error("NPU composition has no linears array")
+    by_name = {
+        item.get("name"): item
+        for item in linears
+        if isinstance(item, dict) and isinstance(item.get("name"), str)
+    }
+    rows = np.zeros((layers + 1, QUANT_CONTRACT_COLUMNS), dtype="<f4")
+    rows[0, 0] = _calibration_scale(calibration, "model.embed_tokens.output")
+    rows[0, 1] = (
+        _calibration_scale(calibration, f"model.layers.{layers - 1}.output")
+        * INT8_TO_INT16_SCALE
+    )
+    rows[0, 2] = _calibration_scale(calibration, "model.norm.output")
+    rows[0, 3] = _calibration_scale(calibration, "lm_head.output")
+    rows[0, 4] = INT8_TO_INT16_SCALE
+    attention = calibration.get("attention")
+    if not isinstance(attention, dict) or not isinstance(attention.get("layers"), list):
+        raise QwenInt8Error("calibration has no static attention scale table")
+    attention_by_layer = {
+        item.get("layer"): item.get("tensors")
+        for item in attention["layers"]
+        if isinstance(item, dict)
+    }
+
+    def linear_output(root: str, projection: str) -> float:
+        item = by_name.get(f"{root}.{projection}")
+        if not isinstance(item, dict):
+            raise QwenInt8Error(f"composition is missing {root}.{projection}")
+        try:
+            result = float(item["output_scale"])
+        except (KeyError, TypeError, ValueError) as error:
+            raise QwenInt8Error(f"composition output scale is invalid for {root}.{projection}") from error
+        if not math.isfinite(result) or result <= 0.0:
+            raise QwenInt8Error(f"composition output scale is invalid for {root}.{projection}")
+        return result
+
+    for layer in range(layers):
+        root = f"model.layers.{layer}"
+        attn = attention_by_layer.get(layer)
+        if not isinstance(attn, dict):
+            raise QwenInt8Error(f"attention calibration is missing layer {layer}")
+
+        def attn_scale(role: str) -> float:
+            item = attn.get(role)
+            quantization = item.get("quantization") if isinstance(item, dict) else None
+            try:
+                value = float(quantization["scale"])
+            except (TypeError, KeyError, ValueError) as error:
+                raise QwenInt8Error(
+                    f"attention layer {layer} role {role} has no valid scale"
+                ) from error
+            if not math.isfinite(value) or value <= 0.0:
+                raise QwenInt8Error(
+                    f"attention layer {layer} role {role} has no valid scale"
+                )
+            return value
+
+        row = rows[layer + 1]
+        row[0] = _calibration_scale(calibration, f"{root}.input") * INT8_TO_INT16_SCALE
+        row[1] = _calibration_scale(calibration, f"{root}.input_layernorm.output")
+        row[2] = linear_output(f"{root}.self_attn", "q_proj")
+        row[3] = linear_output(f"{root}.self_attn", "k_proj")
+        row[4] = linear_output(f"{root}.self_attn", "v_proj")
+        row[5] = max(attn_scale("query_post_rope"), float(row[2]) * 1.000001)
+        row[6] = max(attn_scale("key_post_rope"), float(row[3]) * 1.000001)
+        row[7] = attn_scale("qk_score")
+        row[8] = attn_scale("softmax_probability")
+        row[9] = attn_scale("pv_context")
+        row[10] = linear_output(f"{root}.self_attn", "o_proj")
+        row[11] = (
+            _calibration_scale(calibration, f"{root}.post_attention_layernorm.input")
+            * INT8_TO_INT16_SCALE
+        )
+        row[12] = _calibration_scale(calibration, f"{root}.post_attention_layernorm.output")
+        row[13] = linear_output(f"{root}.mlp", "gate_proj")
+        row[14] = linear_output(f"{root}.mlp", "up_proj")
+        row[15] = _calibration_scale(calibration, f"{root}.mlp.gate_proj.output")
+        row[16] = _calibration_scale(calibration, f"{root}.mlp.up_proj.output")
+        row[17] = _calibration_scale(calibration, f"{root}.mlp.act_fn.output")
+        row[18] = _calibration_scale(calibration, f"{root}.mlp.down_proj.input")
+        row[19] = linear_output(f"{root}.mlp", "down_proj")
+        row[20] = _calibration_scale(calibration, f"{root}.output") * INT8_TO_INT16_SCALE
+    if not np.all(np.isfinite(rows[:, :21])) or np.any(rows[:, :21] < 0.0):
+        raise QwenInt8Error("NPU quantization contract contains invalid values")
+    return rows
+
+
 def export(args: argparse.Namespace) -> None:
     try:
         from safetensors import safe_open
@@ -98,6 +222,8 @@ def export(args: argparse.Namespace) -> None:
     if not model_path.is_file():
         raise QwenInt8Error(f"AWQ tensor file is missing: {model_path}")
     raw_config = json.loads((checkpoint / "config.json").read_text(encoding="utf-8"))
+    calibration = _read_json(args.calibration.resolve(), "calibration")
+    composition = _read_json(args.composition.resolve() / "composition.json", "composition")
     config = Qwen3Config.load(checkpoint, allow_quantized=True)
     if config.model_type != "qwen2" or raw_config.get("model_type") != "qwen2":
         raise QwenInt8Error("AWQ CPU package currently requires a Qwen2 checkpoint")
@@ -130,7 +256,7 @@ def export(args: argparse.Namespace) -> None:
     ]
     chunk_count = math.ceil(config.vocab_size / args.vocab_chunk)
     tensor_count = (
-        1
+        2
         + sum(1 for _ in norm_names(config))
         + 3 * sum(1 for _ in linear_names(config.num_hidden_layers))
         + len(bias_names)
@@ -168,6 +294,13 @@ def export(args: argparse.Namespace) -> None:
             embedding_offset = _write_tensor(
                 writer, records, "model.embed_tokens.weight", TENSOR_FLOAT16,
                 tuple(int(item) for item in embedding.shape), _f16_bytes(embedding),
+            )
+            contract = _quant_contract(
+                calibration, composition, config.num_hidden_layers
+            )
+            _write_tensor(
+                writer, records, QUANT_CONTRACT_NAME, TENSOR_FLOAT32,
+                tuple(int(item) for item in contract.shape), contract.tobytes(),
             )
             for name in norm_names(config):
                 value = tensor(name)
@@ -248,7 +381,7 @@ def export(args: argparse.Namespace) -> None:
         struct.pack_into("<II", header, 152, 0, 0)
         struct.pack_into("<I", header, 160, group_size)
         struct.pack_into("<I", header, 164, 1)
-        struct.pack_into("<I", header, 168, AWQ_CPU_PACKAGE_MARKER)
+        struct.pack_into("<I", header, 168, NPU_QUANTIZED_CPU_PACKAGE_MARKER)
         writer.write_at(0, bytes(header))
         writer.write_at(tensor_table_offset, b"".join(records))
         writer.write_at(vocab_table_offset, b"".join(vocab_records))
@@ -264,7 +397,7 @@ def export(args: argparse.Namespace) -> None:
         raise
     writer.close()
     print(
-        f"wrote AWQ-only CPU reference package {args.output} "
+        f"wrote NPU-quantized CPU reference package {args.output} "
         f"({file_bytes} bytes, group_size={group_size})"
     )
 
@@ -274,6 +407,8 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--awq-checkpoint", type=Path, required=True)
     parser.add_argument("--tokenizer", required=True)
     parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--calibration", type=Path, required=True)
+    parser.add_argument("--composition", type=Path, required=True)
     parser.add_argument("--vocab-chunk", type=int, default=4096)
     args = parser.parse_args()
     if args.vocab_chunk < 8 or args.vocab_chunk > 4096 or args.vocab_chunk % 8:

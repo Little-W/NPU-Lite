@@ -65,6 +65,9 @@ constexpr std::uint32_t kDirectInt8 = 6;
 constexpr std::uint32_t kDirectInt4 = 7;
 constexpr std::uint32_t kInt8 = 8;
 constexpr std::uint32_t kFloat16 = 9;
+constexpr std::string_view kQuantContractName =
+    "npu.quantization.contract.v1";
+constexpr std::size_t kQuantContractColumns = 24U;
 constexpr std::size_t kTemplateHeaderBytes = 128;
 constexpr std::size_t kAlignment = 64;
 constexpr float kNegativeInfinity = -std::numeric_limits<float>::infinity();
@@ -310,6 +313,7 @@ struct Config {
   std::uint32_t decode_columns = 0;
   std::uint32_t quant_group_size = 0;
   bool awq_cpu_reference = false;
+  bool quantized_cpu_reference = false;
   bool has_qk_norm = true;
   bool has_thinking_tokens = true;
   float epsilon = 0.0F;
@@ -399,7 +403,12 @@ public:
     config_.prefill_columns = u32(header, 152);
     config_.decode_columns = u32(header, 156);
     config_.quant_group_size = u32(header, 160);
-    config_.awq_cpu_reference = u32(header, 168) == 1U;
+    const std::uint32_t cpu_reference_marker = u32(header, 168);
+    if (cpu_reference_marker > 2U) {
+      fail("deployment package has an unknown CPU reference marker");
+    }
+    config_.awq_cpu_reference = cpu_reference_marker != 0U;
+    config_.quantized_cpu_reference = cpu_reference_marker == 2U;
     const std::uint32_t architecture = u32(header, 164);
     if (architecture == 0U || architecture == 2U) {
       // 0 is the historical Qwen3 package encoding; 2 is the explicit
@@ -428,6 +437,17 @@ public:
     const std::uint64_t byte_tokens_offset = u64(header, 144);
     validate_config(vocab_count);
     load_tensors(tensor_offset, tensor_count);
+    if (config_.quantized_cpu_reference) {
+      const TensorView &contract = tensor(
+          std::string(kQuantContractName), kFloat32);
+      if (contract.rank != 2U ||
+          contract.shape[0] != config_.layer_count + 1U ||
+          contract.shape[1] != kQuantContractColumns ||
+          contract.bytes != static_cast<std::size_t>(contract.shape[0]) *
+                                kQuantContractColumns * sizeof(float)) {
+        fail("NPU quantized CPU reference contract has the wrong shape");
+      }
+    }
     load_vocab(vocab_offset, vocab_count);
     load_merges(merge_offset, merge_count);
     load_templates(template_offset, template_count);
@@ -488,6 +508,17 @@ public:
     return iterator != tensors_.end() && iterator->second.kind == kind;
   }
 
+  float quant_global(std::size_t column) const {
+    return quant_contract(0U, column);
+  }
+
+  float quant_layer(std::size_t layer, std::size_t column) const {
+    if (layer >= config_.layer_count) {
+      fail("NPU quantization layer index is outside the model");
+    }
+    return quant_contract(layer + 1U, column);
+  }
+
   TemplateView &matrix_template(std::uint32_t rows, std::uint32_t inner,
                                 std::uint32_t columns,
                                 std::uint32_t linear_bits) {
@@ -516,6 +547,20 @@ public:
   }
 
 private:
+  float quant_contract(std::size_t row, std::size_t column) const {
+    if (!config_.quantized_cpu_reference || column >= kQuantContractColumns) {
+      fail("NPU quantization contract is unavailable");
+    }
+    const TensorView &contract = tensor(
+        std::string(kQuantContractName), kFloat32);
+    const float value = load_scalar<float>(
+        contract.data + (row * kQuantContractColumns + column) * sizeof(float));
+    if (!std::isfinite(value) || value <= 0.0F) {
+      fail("NPU quantization contract contains an invalid scale");
+    }
+    return value;
+  }
+
   static std::uint32_t u32(const std::uint8_t *data, std::size_t offset) {
     return load_scalar<std::uint32_t>(data + offset);
   }
@@ -1268,6 +1313,29 @@ public:
     return rtl_platform_ == nullptr ? "cmodel" : "rtl_sim";
   }
 
+  bool quantized_cpu_reference() const {
+    return !use_npu_ && package_.config().quantized_cpu_reference;
+  }
+
+  void quantize_static(std::vector<float> &values, float scale,
+                       int bits) const {
+    if (!std::isfinite(scale) || scale <= 0.0F ||
+        (bits != 8 && bits != 16)) {
+      fail("invalid static quantization boundary");
+    }
+    const double lower = bits == 8 ? -128.0 : -32768.0;
+    const double upper = bits == 8 ? 127.0 : 32767.0;
+    for (float &value : values) {
+      if (!std::isfinite(value)) {
+        fail("non-finite value at static quantization boundary");
+      }
+      const double code = std::max(
+          lower, std::min(
+              upper, std::nearbyint(static_cast<double>(value) / scale)));
+      value = static_cast<float>(code * scale);
+    }
+  }
+
   std::vector<float> linear(const std::vector<float> &source, std::size_t rows,
                             const std::string &weight_name) {
     const TensorView &weight = package_.tensor(weight_name);
@@ -1296,10 +1364,16 @@ public:
       if (use_npu_) {
         fail("the AWQ CPU reference package cannot execute on an NPU backend");
       }
-      std::vector<float> result = execute_awq(
-          weight_name, weight, scale, source, rows,
-          group_size, group_count, bits);
-      apply_bias(weight_name, result, weight.shape[0]);
+      std::vector<float> result = package_.config().quantized_cpu_reference
+          ? execute_quantized_awq(
+                weight_name, weight, scale, source, rows,
+                group_size, group_count, bits)
+          : execute_awq(
+                weight_name, weight, scale, source, rows,
+                group_size, group_count, bits);
+      if (!package_.config().quantized_cpu_reference) {
+        apply_bias(weight_name, result, weight.shape[0]);
+      }
       return result;
     }
     if (rows == 0 || source.size() != rows * inner || weight.rank != 2U ||
@@ -1808,6 +1882,155 @@ private:
         total += partial * weight_scales[group * columns + column];
       }
       result[output] = static_cast<float>(total);
+    }
+    return result;
+  }
+
+  static std::int64_t round_shift_nearest_even(std::int64_t value,
+                                                int shift) {
+    if (shift <= 0) {
+      if (shift < -31) fail("fixed-point left shift is outside contract");
+      return value * (INT64_C(1) << -shift);
+    }
+    if (shift > 63) fail("fixed-point right shift is outside contract");
+    const bool negative = value < 0;
+    const std::uint64_t magnitude = negative
+        ? static_cast<std::uint64_t>(-(value + 1)) + 1U
+        : static_cast<std::uint64_t>(value);
+    const std::uint64_t quotient = shift == 64 ? 0U : magnitude >> shift;
+    const std::uint64_t mask = (UINT64_C(1) << shift) - 1U;
+    const std::uint64_t remainder = magnitude & mask;
+    const std::uint64_t halfway = UINT64_C(1) << (shift - 1);
+    const std::uint64_t rounded = quotient +
+        static_cast<std::uint64_t>(
+            remainder > halfway ||
+            (remainder == halfway && (quotient & 1U) != 0U));
+    return negative ? -static_cast<std::int64_t>(rounded)
+                    : static_cast<std::int64_t>(rounded);
+  }
+
+  static std::pair<std::int32_t, int> matrix_fixed_point(double value) {
+    if (!std::isfinite(value) || value <= 0.0) {
+      fail("invalid Matrix requantization multiplier");
+    }
+    int exponent = 0;
+    const double significand = std::frexp(value, &exponent);
+    std::int64_t multiplier = static_cast<std::int64_t>(
+        std::floor(significand * 2147483648.0 + 0.5));
+    if (multiplier == INT64_C(2147483648)) {
+      multiplier >>= 1;
+      ++exponent;
+    }
+    const int shift = 31 - exponent;
+    if (shift < 1 || shift > 63) {
+      fail("Matrix requantization multiplier is outside the hardware range");
+    }
+    return {static_cast<std::int32_t>(multiplier), shift};
+  }
+
+  std::pair<float, float> quantized_linear_scales(
+      const std::string &weight_name) const {
+    if (weight_name.rfind("model.layers.", 0U) != 0U) {
+      fail("NPU quantized CPU reference encountered an unsupported Linear");
+    }
+    const std::size_t layer_start = std::string("model.layers.").size();
+    const std::size_t layer_end = weight_name.find('.', layer_start);
+    if (layer_end == std::string::npos) fail("invalid layer Linear name");
+    const std::size_t layer = static_cast<std::size_t>(
+        std::stoul(weight_name.substr(layer_start, layer_end - layer_start)));
+    std::size_t input_column = 0U;
+    std::size_t output_column = 0U;
+    if (weight_name.find(".self_attn.q_proj.weight") != std::string::npos) {
+      input_column = 1U; output_column = 2U;
+    } else if (weight_name.find(".self_attn.k_proj.weight") != std::string::npos) {
+      input_column = 1U; output_column = 3U;
+    } else if (weight_name.find(".self_attn.v_proj.weight") != std::string::npos) {
+      input_column = 1U; output_column = 4U;
+    } else if (weight_name.find(".self_attn.o_proj.weight") != std::string::npos) {
+      input_column = 9U; output_column = 10U;
+    } else if (weight_name.find(".mlp.gate_proj.weight") != std::string::npos) {
+      input_column = 12U; output_column = 13U;
+    } else if (weight_name.find(".mlp.up_proj.weight") != std::string::npos) {
+      input_column = 12U; output_column = 14U;
+    } else if (weight_name.find(".mlp.down_proj.weight") != std::string::npos) {
+      input_column = 18U; output_column = 19U;
+    } else {
+      fail("NPU quantized CPU reference encountered an unknown projection");
+    }
+    return {package_.quant_layer(layer, input_column),
+            package_.quant_layer(layer, output_column)};
+  }
+
+  std::vector<float> execute_quantized_awq(
+      const std::string &weight_name, const TensorView &weight,
+      const TensorView &scale, const std::vector<float> &source,
+      std::size_t rows, std::size_t group_size,
+      std::size_t group_count, std::size_t bits) {
+    const TensorView &zero = package_.tensor(weight_name + ":zero", kInt8);
+    const std::size_t columns = weight.shape[0];
+    const std::size_t inner = weight.shape[1];
+    if (bits != 4U || weight.rank != 2U || source.size() != rows * inner ||
+        zero.rank != 2U || zero.shape[0] != group_count ||
+        zero.shape[1] != columns || scale.rank != 2U ||
+        scale.shape[0] != group_count || scale.shape[1] != columns) {
+      fail("NPU quantized AWQ Linear dimensions do not match");
+    }
+    const auto [input_scale, output_scale] =
+        quantized_linear_scales(weight_name);
+    std::vector<std::int8_t> activation(source.size());
+    for (std::size_t index = 0; index < source.size(); ++index) {
+      activation[index] = static_cast<std::int8_t>(std::max(
+          -128.0, std::min(127.0,
+              std::nearbyint(static_cast<double>(source[index]) /
+                             input_scale))));
+    }
+    const CpuWeight &codes = cpu_weight(weight_name, weight, bits);
+    const auto *weight_scales = reinterpret_cast<const float *>(scale.data);
+    const auto *zero_points = reinterpret_cast<const std::int8_t *>(zero.data);
+    std::vector<float> result(rows * columns);
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static)
+#endif
+    for (std::int64_t output_signed = 0;
+         output_signed < static_cast<std::int64_t>(result.size());
+         ++output_signed) {
+      const std::size_t output = static_cast<std::size_t>(output_signed);
+      const std::size_t row = output / columns;
+      const std::size_t column = output % columns;
+      std::int64_t prior = 0;
+      const std::string bias_name =
+          weight_name.substr(0, weight_name.size() - 6U) + "bias";
+      if (package_.has_tensor(bias_name, kFloat16)) {
+        const TensorView &bias = package_.tensor(bias_name, kFloat16);
+        prior = static_cast<std::int64_t>(std::nearbyint(
+            float16_to_float(bias.data + column * 2U) / output_scale));
+      }
+      for (std::size_t group = 0; group < group_count; ++group) {
+        const std::size_t first = group * group_size;
+        const std::size_t stop = std::min(inner, first + group_size);
+        const std::int32_t zero_point =
+            zero_points[group * columns + column];
+        std::int32_t accumulator = 0;
+        for (std::size_t item = first; item < stop; ++item) {
+          accumulator += static_cast<std::int32_t>(
+              activation[row * inner + item]) *
+              (static_cast<std::int32_t>(codes.values[column * inner + item]) -
+               zero_point);
+        }
+        const auto fixed = matrix_fixed_point(
+            static_cast<double>(input_scale) *
+            weight_scales[group * columns + column] / output_scale);
+        const std::int64_t scaled = round_shift_nearest_even(
+            static_cast<std::int64_t>(accumulator) * fixed.first,
+            fixed.second);
+        prior = std::max<std::int64_t>(
+            std::numeric_limits<std::int32_t>::min(),
+            std::min<std::int64_t>(
+                std::numeric_limits<std::int32_t>::max(), prior + scaled));
+      }
+      const std::int64_t code = std::max<std::int64_t>(
+          -32768, std::min<std::int64_t>(32767, prior));
+      result[output] = static_cast<float>(code * output_scale);
     }
     return result;
   }
@@ -2442,6 +2665,10 @@ public:
     const Config &config = package_.config();
     const std::size_t rows = token_ids.size();
     std::vector<float> values = embedding(token_ids);
+    if (linear_.quantized_cpu_reference()) {
+      linear_.quantize_static(values, package_.quant_global(0U), 8);
+      linear_.quantize_static(values, package_.quant_layer(0U, 0U), 16);
+    }
     const char *profile_setting = std::getenv("QWEN3_PROFILE_LAYERS");
     const bool profile_layers = profile_setting != nullptr &&
         profile_setting[0] != '\0' && profile_setting[0] != '0';
@@ -2462,20 +2689,32 @@ public:
       }
       std::vector<float> normalized = values;
       linear_.rms_norm(normalized, rows, config.hidden_size,
-                        weight(prefix + ".input_layernorm.weight"),
+                        norm_weight(prefix + ".input_layernorm.weight"),
                         config.epsilon);
+      if (linear_.quantized_cpu_reference()) {
+        linear_.quantize_static(
+            normalized, package_.quant_layer(layer, 1U), 8);
+      }
       const auto input_norm_stop = std::chrono::steady_clock::now();
       const std::uint64_t input_norm_cycles = linear_.rtl_cycles();
       std::vector<float> attention_result = attention(normalized, rows, layer);
       const auto attention_stop = std::chrono::steady_clock::now();
       const std::uint64_t attention_cycles = linear_.rtl_cycles();
       linear_.residual(values, attention_result, config.hidden_size);
+      if (linear_.quantized_cpu_reference()) {
+        linear_.quantize_static(
+            values, package_.quant_layer(layer, 11U), 16);
+      }
       const auto attention_residual_stop = std::chrono::steady_clock::now();
       const std::uint64_t attention_residual_cycles = linear_.rtl_cycles();
       normalized = values;
       linear_.rms_norm(normalized, rows, config.hidden_size,
-                        weight(prefix + ".post_attention_layernorm.weight"),
+                        norm_weight(prefix + ".post_attention_layernorm.weight"),
                         config.epsilon);
+      if (linear_.quantized_cpu_reference()) {
+        linear_.quantize_static(
+            normalized, package_.quant_layer(layer, 12U), 8);
+      }
       const auto post_norm_stop = std::chrono::steady_clock::now();
       const std::uint64_t post_norm_cycles = linear_.rtl_cycles();
       std::vector<float> feed_forward_result =
@@ -2483,6 +2722,10 @@ public:
       const auto feed_forward_stop = std::chrono::steady_clock::now();
       const std::uint64_t feed_forward_cycles = linear_.rtl_cycles();
       linear_.residual(values, feed_forward_result, config.hidden_size);
+      if (linear_.quantized_cpu_reference()) {
+        linear_.quantize_static(
+            values, package_.quant_layer(layer, 20U), 16);
+      }
       const auto layer_stop = std::chrono::steady_clock::now();
       const std::uint64_t layer_cycles = linear_.rtl_cycles();
       if (report_progress) {
@@ -2533,7 +2776,10 @@ public:
       }
     }
     linear_.rms_norm(values, rows, config.hidden_size,
-                      weight("model.norm.weight"), config.epsilon);
+                      norm_weight("model.norm.weight"), config.epsilon);
+    if (linear_.quantized_cpu_reference()) {
+      linear_.quantize_static(values, package_.quant_global(2U), 8);
+    }
     position_ += rows;
     return logits(values, rows);
   }
@@ -2546,6 +2792,20 @@ private:
     }
     auto inserted = float_weights_.emplace(
         name, float_tensor(package_.tensor(name)));
+    return inserted.first->second;
+  }
+
+  const std::vector<float> &norm_weight(const std::string &name) {
+    if (!linear_.quantized_cpu_reference()) return weight(name);
+    const auto iterator = quantized_norm_weights_.find(name);
+    if (iterator != quantized_norm_weights_.end()) return iterator->second;
+    std::vector<float> values = float_tensor(package_.tensor(name));
+    float maximum = 0.0F;
+    for (const float value : values) maximum = std::max(maximum, std::fabs(value));
+    const float scale = std::max(
+        maximum / 32767.0F, std::ldexp(1.0F, -24));
+    linear_.quantize_static(values, scale, 16);
+    auto inserted = quantized_norm_weights_.emplace(name, std::move(values));
     return inserted.first->second;
   }
 
@@ -2627,6 +2887,10 @@ private:
         linear_.linear(source, rows, prefix + ".k_proj.weight");
     std::vector<float> value =
         linear_.linear(source, rows, prefix + ".v_proj.weight");
+    if (linear_.quantized_cpu_reference()) {
+      linear_.quantize_static(query, package_.quant_layer(layer, 5U), 16);
+      linear_.quantize_static(key, package_.quant_layer(layer, 6U), 16);
+    }
     if (config.has_qk_norm) {
       head_norm_and_rope(query, rows, config.head_count,
                          weight(prefix + ".q_norm.weight"));
@@ -2635,6 +2899,10 @@ private:
     } else {
       apply_rope(query, rows, config.head_count);
       apply_rope(key, rows, config.kv_head_count);
+    }
+    if (linear_.quantized_cpu_reference()) {
+      linear_.quantize_static(query, package_.quant_layer(layer, 5U), 16);
+      linear_.quantize_static(key, package_.quant_layer(layer, 6U), 16);
     }
     LayerCache &cache = caches_[layer];
     const std::size_t old_tokens = cache.tokens;
@@ -2661,10 +2929,16 @@ private:
           }
           scores[token] = dot * factor;
         }
+        if (linear_.quantized_cpu_reference()) {
+          linear_.quantize_static(scores, package_.quant_layer(layer, 7U), 16);
+        }
         linear_.causal_softmax(
             scores,
             static_cast<std::int64_t>(old_tokens + row),
             cache.tokens);
+        if (linear_.quantized_cpu_reference()) {
+          linear_.quantize_static(scores, package_.quant_layer(layer, 8U), 16);
+        }
         float *destination =
             context.data() + (row * config.head_count + head) * dimension;
         for (std::size_t token = 0; token < visible; ++token) {
@@ -2677,6 +2951,9 @@ private:
         }
       }
     }
+    if (linear_.quantized_cpu_reference()) {
+      linear_.quantize_static(context, package_.quant_layer(layer, 9U), 8);
+    }
     return linear_.linear(context, rows, prefix + ".o_proj.weight");
   }
 
@@ -2687,7 +2964,21 @@ private:
         linear_.linear(source, rows, prefix + ".gate_proj.weight");
     std::vector<float> up =
         linear_.linear(source, rows, prefix + ".up_proj.weight");
-    linear_.swiglu(gate, up, package_.config().intermediate_size);
+    if (linear_.quantized_cpu_reference()) {
+      linear_.quantize_static(gate, package_.quant_layer(layer, 15U), 8);
+      linear_.quantize_static(up, package_.quant_layer(layer, 16U), 8);
+      for (float &value : gate) {
+        value = value / (1.0F + std::exp(
+            -std::max(-80.0F, std::min(80.0F, value))));
+      }
+      linear_.quantize_static(gate, package_.quant_layer(layer, 17U), 8);
+      for (std::size_t index = 0; index < gate.size(); ++index) {
+        gate[index] *= up[index];
+      }
+      linear_.quantize_static(gate, package_.quant_layer(layer, 18U), 8);
+    } else {
+      linear_.swiglu(gate, up, package_.config().intermediate_size);
+    }
     return linear_.linear(gate, rows, prefix + ".down_proj.weight");
   }
 
@@ -2703,6 +2994,9 @@ private:
       const std::string name = "lm_head." + three_digits(chunk_index);
       std::vector<float> chunk = linear_.linear(last, 1, name);
       result.insert(result.end(), chunk.begin(), chunk.end());
+    }
+    if (linear_.quantized_cpu_reference()) {
+      linear_.quantize_static(result, package_.quant_global(3U), 8);
     }
     (void)rows;
     return result;
@@ -2721,6 +3015,7 @@ private:
   LinearEngine &linear_;
   std::vector<LayerCache> caches_;
   std::unordered_map<std::string, std::vector<float>> float_weights_;
+  std::unordered_map<std::string, std::vector<float>> quantized_norm_weights_;
   std::size_t position_ = 0;
 };
 
@@ -2743,6 +3038,10 @@ public:
     if (options_.require_awq && !package_.config().awq_cpu_reference) {
       fail("Qwen2.5 chat requires an AWQ-derived package; dense/W4A4 fallback is disabled");
     }
+    if (options_.backend == "cpu" && options_.require_awq &&
+        !package_.config().quantized_cpu_reference) {
+      fail("Qwen2.5 CPU validation requires the synchronized NPU quantization contract; rebuild the package");
+    }
     if (options_.do_sample && options_.backend != "cpu") {
       fail("sampled decoding is currently limited to the CPU reference backend; NPU deployments must use the hardware token-selection path");
     }
@@ -2756,8 +3055,11 @@ public:
     if (options_.backend == "rtl_sim") {
       return "VCS RTL NPU + Host C++";
     }
+    if (package_.config().quantized_cpu_reference) {
+      return "C++ synchronized NPU quantized reference";
+    }
     if (package_.config().awq_cpu_reference) {
-      return "C++ AWQ affine reference";
+      return "legacy C++ AWQ reference";
     }
     return "C++ integer reference";
   }
