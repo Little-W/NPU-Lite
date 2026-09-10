@@ -8,6 +8,7 @@ from pathlib import Path
 from compiler.examples.qwen3_int8.qwen25_awq_cmodel_decode import (
     CModelDecodeError,
     _load_quant_cpu_reference,
+    _select_official_sample,
     _semantic_validation,
 )
 from compiler.examples.qwen3_int8.qwen25_quant_cpu_first_token import (
@@ -148,6 +149,33 @@ class Qwen25CModelSemanticGateTests(unittest.TestCase):
         self.assertTrue(result["has_replacement_character"])
         self.assertFalse(result["decoded_text_valid_unicode"])
         self.assertFalse(result["passed"])
+
+    def test_official_cmodel_sampler_is_seeded_and_applies_repetition_penalty(self) -> None:
+        import random
+
+        import numpy as np
+
+        logits = np.asarray([10.0, 9.0, 8.0, 7.0], dtype=np.float32)
+        first = _select_official_sample(
+            logits, [0], random.Random(42), top_k=4
+        )
+        second = _select_official_sample(
+            logits, [0], random.Random(42), top_k=4
+        )
+        self.assertEqual(first, second)
+        self.assertIn(first, (1, 2, 3))
+
+    def test_official_cmodel_sampler_rejects_nonfinite_logits(self) -> None:
+        import random
+
+        import numpy as np
+
+        with self.assertRaises(CModelDecodeError):
+            _select_official_sample(
+                np.asarray([0.0, np.nan], dtype=np.float32),
+                [],
+                random.Random(42),
+            )
 
 
 if __name__ == "__main__":

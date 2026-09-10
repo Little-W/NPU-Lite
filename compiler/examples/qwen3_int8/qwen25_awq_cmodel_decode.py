@@ -15,6 +15,7 @@ import argparse
 import hashlib
 import json
 import os
+import random
 import struct
 import subprocess
 import sys
@@ -37,7 +38,10 @@ for _compiler_path in (
     if str(_compiler_path) not in sys.path:
         sys.path.insert(0, str(_compiler_path))
 
-from compiler.examples.qwen3_int8.chat_python_worker import load_awq_model
+from compiler.examples.qwen3_int8.chat_python_worker import (
+    generation_stop_tokens,
+    load_awq_model,
+)
 from compiler.examples.qwen3_int8.export_deployment import rope_coefficients
 from compiler.examples.qwen3_int8.host_kernels import (
     ARGMAX,
@@ -178,6 +182,55 @@ def _semantic_validation(
         "python_oracle_match": actual_token == oracle_token,
         "passed": decoded_text_valid and reference_match,
     }
+
+
+def _select_official_sample(
+    logits: np.ndarray,
+    history: Sequence[int],
+    rng: random.Random,
+    *,
+    temperature: float = 0.7,
+    top_p: float = 0.8,
+    top_k: int = 20,
+    repetition_penalty: float = 1.1,
+) -> int:
+    """Apply the checkpoint sampling policy to one CModel logit vector."""
+
+    values = np.asarray(logits, dtype=np.float64).reshape(-1).copy()
+    if values.size == 0 or not np.isfinite(values).all():
+        raise CModelDecodeError("CModel sampling logits are empty or non-finite")
+    if temperature <= 0.0 or not 0.0 < top_p <= 1.0 or top_k <= 0:
+        raise CModelDecodeError("invalid CModel sampling policy")
+    if repetition_penalty < 1.0:
+        raise CModelDecodeError("repetition penalty must be at least one")
+    if repetition_penalty != 1.0 and history:
+        indices = np.fromiter(sorted(set(int(item) for item in history)), dtype=np.int64)
+        scores = values[indices]
+        values[indices] = np.where(
+            scores < 0.0,
+            scores * repetition_penalty,
+            scores / repetition_penalty,
+        )
+    values /= temperature
+    count = min(top_k, values.size)
+    candidates = np.argpartition(values, -count)[-count:]
+    candidates = np.asarray(
+        sorted((int(item) for item in candidates), key=lambda item: (-values[item], item)),
+        dtype=np.int64,
+    )
+    selected = values[candidates]
+    probabilities = np.exp(selected - selected[0])
+    total = float(probabilities.sum())
+    if not np.isfinite(total) or total <= 0.0:
+        raise CModelDecodeError("CModel sampling probabilities are invalid")
+    probabilities /= total
+    cumulative = np.cumsum(probabilities)
+    keep = int(np.searchsorted(cumulative, top_p, side="left")) + 1
+    keep = min(keep, count)
+    kept = probabilities[:keep]
+    draw = rng.random() * float(kept.sum())
+    choice = int(np.searchsorted(np.cumsum(kept), draw, side="right"))
+    return int(candidates[min(choice, keep - 1)])
 
 
 def _read_exact(stream: BinaryIO, size: int) -> bytes:
@@ -885,6 +938,20 @@ def _arguments(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--prompt", default="你好")
     parser.add_argument("--system-prompt", default=_DEFAULT_SYSTEM_PROMPT)
     parser.add_argument(
+        "--max-new-tokens",
+        type=int,
+        default=1,
+        help="generate this many response tokens; values above one require full prompt CModel",
+    )
+    parser.add_argument(
+        "--official-sampling",
+        action="store_true",
+        help=(
+            "sample with temperature=0.7, top-p=0.8, top-k=20, repetition "
+            "penalty=1.1 and seed 42 instead of diagnostic greedy argmax"
+        ),
+    )
+    parser.add_argument(
         "--expected-quant-report",
         type=Path,
         help=(
@@ -946,6 +1013,12 @@ def _arguments(argv: Sequence[str] | None = None) -> argparse.Namespace:
     args = parser.parse_args(argv)
     if args.full_prompt_cmodel:
         args.full_cmodel_operators = True
+    if args.max_new_tokens <= 0:
+        parser.error("--max-new-tokens must be positive")
+    if args.max_new_tokens > 1 and not args.full_prompt_cmodel:
+        parser.error("multi-token generation requires --full-prompt-cmodel")
+    if args.official_sampling and args.expected_quant_report is not None:
+        parser.error("official sampling cannot use a greedy first-token report")
     if args.max_cycles <= 0:
         parser.error("--max-cycles must be positive")
     if not 1 <= args.cmodel_ddr_read_latency <= 65535:
@@ -1017,6 +1090,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     substitution = LinearCModelSubstitution(model, torch, stream, document)
     operators: FullCModelOperators | None = None
     operator_counters: dict[str, int] | None = None
+    generated_tokens: list[int] = []
+    generated_text = ""
+    prefill_cycles = 0
+    prefill_stream_cycles = 0
+    terminated_by_stop = False
     try:
         with substitution:
             if args.full_cmodel_operators:
@@ -1049,12 +1127,13 @@ def main(argv: Sequence[str] | None = None) -> int:
                         for _ in range(int(model.config.num_hidden_layers))
                     ]
                     actual_token = -1
+                    last_logits: np.ndarray | None = None
                     for position, token_id in enumerate(prompt_ids):
                         substitution.begin_token()
                         token_tensor = torch.tensor(
                             [[token_id]], dtype=torch.long, device=device
                         )
-                        actual_token, _, cmodel_cache = _full_cmodel_decode(
+                        actual_token, last_logits, cmodel_cache = _full_cmodel_decode(
                             model,
                             torch,
                             token_tensor,
@@ -1070,6 +1149,54 @@ def main(argv: Sequence[str] | None = None) -> int:
                             file=sys.stderr,
                             flush=True,
                         )
+                    prefill_stream_cycles = stream.cycles
+                    prefill_cycles = stream.cycles + operators.counters()["cycles"]
+                    if last_logits is None:
+                        raise CModelDecodeError("full prompt produced no logits")
+                    stop_tokens = set(generation_stop_tokens(args.model, tokenizer))
+                    history = list(prompt_ids)
+                    rng = random.Random(42)
+                    for generated_index in range(args.max_new_tokens):
+                        if args.official_sampling:
+                            next_token = _select_official_sample(
+                                last_logits, history, rng
+                            )
+                        else:
+                            next_token = int(actual_token)
+                        generated_tokens.append(next_token)
+                        history.append(next_token)
+                        piece = tokenizer.decode(
+                            [next_token], skip_special_tokens=False
+                        )
+                        print(
+                            "QWEN25_FULL_CMODEL_TOKEN "
+                            f"index={generated_index} token_id={next_token} "
+                            f"text={json.dumps(piece, ensure_ascii=False)}",
+                            file=sys.stderr,
+                            flush=True,
+                        )
+                        if next_token in stop_tokens:
+                            terminated_by_stop = True
+                            break
+                        if generated_index + 1 == args.max_new_tokens:
+                            break
+                        substitution.begin_token()
+                        token_tensor = torch.tensor(
+                            [[next_token]], dtype=torch.long, device=device
+                        )
+                        actual_token, last_logits, cmodel_cache = _full_cmodel_decode(
+                            model,
+                            torch,
+                            token_tensor,
+                            cmodel_cache,
+                            len(prompt_ids) + generated_index,
+                            substitution,
+                            operators,
+                        )
+                    actual_token = generated_tokens[0]
+                    generated_text = tokenizer.decode(
+                        generated_tokens, skip_special_tokens=True
+                    )
                 else:
                     substitution.begin_token()
                     actual_token, _, _ = _full_cmodel_decode(
@@ -1090,14 +1217,24 @@ def main(argv: Sequence[str] | None = None) -> int:
                         return_dict=True,
                     )
                 actual_token = int(torch.argmax(result.logits[0, -1]).item())
+                generated_tokens = [actual_token]
+                generated_text = tokenizer.decode(
+                    generated_tokens, skip_special_tokens=True
+                )
     finally:
         if operators is not None:
             operator_counters = operators.counters()
             operators.close()
         stream.close()
+    if not generated_tokens:
+        generated_tokens = [actual_token]
+        generated_text = tokenizer.decode(
+            generated_tokens, skip_special_tokens=True
+        )
     wall_seconds = time.monotonic() - started
     expected_linears = len(document["linears"]) * (
-        len(prompt_ids) if args.full_prompt_cmodel else 1
+        (len(prompt_ids) + max(0, len(generated_tokens) - 1))
+        if args.full_prompt_cmodel else 1
     )
     if len(substitution.executed) != expected_linears:
         raise CModelDecodeError(
@@ -1110,7 +1247,13 @@ def main(argv: Sequence[str] | None = None) -> int:
     full_cmodel_cycles = stream.cycles + (
         0 if operator_counters is None else operator_counters["cycles"]
     )
-    budget_cycles = full_cmodel_cycles if args.full_cmodel_operators else stream.cycles
+    decode_cmodel_cycles = max(0, full_cmodel_cycles - prefill_cycles)
+    if args.full_prompt_cmodel and len(generated_tokens) > 1:
+        budget_cycles = decode_cmodel_cycles // (len(generated_tokens) - 1)
+    else:
+        budget_cycles = (
+            full_cmodel_cycles if args.full_cmodel_operators else stream.cycles
+        )
     actual_token_text = tokenizer.decode([actual_token], skip_special_tokens=False)
     oracle_token_text = tokenizer.decode([oracle_token], skip_special_tokens=False)
     semantic_validation = _semantic_validation(
@@ -1121,6 +1264,30 @@ def main(argv: Sequence[str] | None = None) -> int:
         expected_quant_token,
         expected_quant_text,
     )
+    if args.official_sampling:
+        full_text_has_replacement = "\ufffd" in generated_text
+        full_text_has_forbidden_control = any(
+            unicodedata.category(character) == "Cc"
+            and character not in "\t\n\r"
+            for character in generated_text
+        )
+        full_text_valid = (
+            bool(generated_text.strip())
+            and not full_text_has_replacement
+            and not full_text_has_forbidden_control
+        )
+        semantic_validation["reference"] = "official_sampling_full_text_review"
+        semantic_validation["python_oracle_match"] = None
+        semantic_validation["full_text_nonempty"] = bool(generated_text.strip())
+        semantic_validation["full_text_valid_unicode"] = full_text_valid
+        semantic_validation["full_text_has_replacement_character"] = (
+            full_text_has_replacement
+        )
+        semantic_validation["full_text_has_forbidden_control"] = (
+            full_text_has_forbidden_control
+        )
+        semantic_validation["passed"] = full_text_valid
+        semantic_validation["requires_full_text_semantic_review"] = True
     if quant_reference_metadata is not None:
         semantic_validation["quant_cpu_reference"] = quant_reference_metadata
     report = {
@@ -1144,6 +1311,24 @@ def main(argv: Sequence[str] | None = None) -> int:
         "prompt_tokens": len(prompt_ids),
         "full_cmodel_operators": args.full_cmodel_operators,
         "full_prompt_cmodel": args.full_prompt_cmodel,
+        "decode_policy": (
+            "official_sampling" if args.official_sampling else "greedy_argmax"
+        ),
+        "generated_token_ids": generated_tokens,
+        "generated_text": generated_text,
+        "generated_tokens": len(generated_tokens),
+        "termination_reason": (
+            "stop_token" if terminated_by_stop else "max_new_tokens"
+        ),
+        "prefill_cmodel_cycles": prefill_cycles,
+        "prefill_stream_cycles": prefill_stream_cycles,
+        "decode_cmodel_cycles": decode_cmodel_cycles,
+        "decode_simulated_token_s_at_100mhz": (
+            0.0
+            if len(generated_tokens) <= 1 or decode_cmodel_cycles == 0
+            else (len(generated_tokens) - 1) * 100_000_000.0
+            / decode_cmodel_cycles
+        ),
         "staged_top1_match": actual_token == oracle_token,
         "semantic_validation": semantic_validation,
         "staged_cycle_budget": args.max_cycles,

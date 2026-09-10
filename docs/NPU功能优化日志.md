@@ -1893,3 +1893,19 @@ python3 soc/tools/lfm2_static_decode_ddr_image.py verify \
 - 验收结果直接返回三轮实际文字和已审核轮数，性能报告必须把这些文字随周期、token/s、KV
   与 PE 计数一并保存。这样即使量化分支不逐 token 复制 Python 浮点路径，也不能用数值测试
   或高吞吐掩盖语义退化。
+
+## 2026-09-11：CModel 正式采样连续生成入口
+
+- `make qwen25-cmodel-chat` 已由占位报错改为真实连续生成入口。它使用同一个 MQR2
+  composition，把 prompt 和后续 decode 的全部 Linear、RMSNorm、RoPE、QK/PV、Softmax、
+  SwiGLU、残差和 Argmax 送入 CModel，并在一个会话内持续维护 KV cache。
+- 对话路径采用 checkpoint 参数：temperature 0.7、top-p 0.8、top-k 20、repetition penalty
+  1.1、seed 42。日志逐 token 保存 ID 和解码片段，最终 JSON 保存完整文字、终止原因、prefill/
+  decode 周期及 100 MHz token/s。当前 Python 仅承担调度、tokenizer 和开发期采样；最终 SoC
+  仍需由 NPU 输出 bounded Top-K 候选，RV64 只处理 20 条候选，不能扫描完整词表。
+- “你好”两 token 冒烟实测输出 `108386, 37945`，文字为“你好，请”，开头语义和 Unicode
+  正常。首 token 后的一个 decode step 为 **48,102,302 cycle / 2.0789 token/s**，低于
+  CModel 2.7 token/s 目标；该短输出因达到测试上限而不是 stop token，只能证明连续生成路径
+  可运行，不能登记为完整语义通过。64-token 后台测试使用
+  `.work/logs/qwen25_cmodel_official_chat_nihao_64_20260911.log` 保存逐 token 文字和最终报告，
+  完成后再记录全文语义结论。

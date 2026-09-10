@@ -53,8 +53,8 @@ RMSNorm 权重。
   scheduler event table 使用独立 clear；命令完成与 abort 同拍以及重复 completion 均有
   RTL 回归覆盖。
 
-当前 v7 composition 内容 SHA-256 是
-`0e0abd5e6c40cef9a4b28bed3c626afb26e8d9a20d35817de7a0fed06cee22dc`，包含
+当前 v7 composition 已按 MQR2 重建，内容 SHA-256 是
+`2f876290b80410b7df37537538943920e784e6d73df681a5ee51e2c87c171dee`，包含
 169 个 Linear、388 个 segment、28,504 条 Matrix 指令和总计 32,613 条 segment 内指令；
 完整静态图还会加入 RMSNorm、Attention、KV、SwiGLU、残差、LM Head Argmax 和事件管理指令。
 
@@ -108,6 +108,21 @@ QWEN25_STATIC_PROMPT_CMODEL_PASS positions=30 output=108386 \
 一致。总 prompt prefill 为 3,875,843,528 cycle；position 0 为 54,247,429 cycle，
 position 29 为 204,143,167 cycle。当前图为每个 prompt position 重放完整权重流，数据用于
 功能闭环与瓶颈定位，不满足 2 token/s 性能目标，也不能替代后续完整多 token 对话终端。
+
+连续生成的 CModel 开发入口使用正式采样参数并打印逐 token 文字：
+
+```sh
+make qwen25-cmodel-chat \
+  QWEN25_CMODEL_PROMPT='你好' \
+  QWEN25_CMODEL_CHAT_ARGS='--max-new-tokens 64 --max-cycles 1000000000'
+```
+
+该路径将所有数值算子送入 CModel，在同一进程内维护 KV cache；Python 负责模型调度、
+tokenizer 和开发期正式采样。两 token 冒烟结果为 `108386, 37945`，解码文字是“你好，请”；
+首 token 后 decode 为 48,102,302 cycle，即 2.0789 token/s@100 MHz。由于输出在两 token
+上限处截断，这只证明连续生成循环和语义开头正常。完整语义验收必须等待模型生成 stop token，
+并检查最终中文回答的相关性、上下文承接和异常复读。最终 SoC 版本还需由 NPU 输出 Top-K
+候选，使 RV64 不扫描完整词表。
 
 ## 构建与运行 RTL SoC staged 首 token
 

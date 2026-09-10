@@ -78,6 +78,7 @@ QWEN25_CHAT_ARGS ?= --max-new-tokens 1 --max-context-tokens 64
 # not accidentally fall back to greedy decoding and enter repetition loops.
 QWEN25_SAMPLING_ARGS ?= --do-sample --temperature 0.7 --top-p 0.8 --top-k 20 --repetition-penalty 1.1 --seed 42
 QWEN25_CMODEL_FIRST_TOKEN_ARGS ?=
+QWEN25_CMODEL_CHAT_ARGS ?= --max-new-tokens 64 --max-cycles 1000000000
 QWEN25_CMODEL_PROMPT ?= 你好
 QWEN25_CHAT_PYTHON_ARGS ?= --max-new-tokens 8 --max-context-tokens 256
 QWEN25_CHAT_PYTHON ?= $(PYTHON_ENV_EXECUTABLE)
@@ -346,9 +347,20 @@ qwen25-cpu-chat: qwen25-cpu-chat-build $(QWEN25_PACKAGE)
 		--model-label Qwen2.5-0.5B-Instruct --require-awq \
 		$(QWEN25_SAMPLING_ARGS) $(QWEN25_CHAT_ARGS)
 
-qwen25-cmodel-chat:
-	@echo "qwen25-cmodel-chat: full AWQ transformer graph is not available; qwen25-deploy-package currently emits the 168-Linear NPU composition only" >&2
-	@exit 2
+qwen25-cmodel-chat: qwen25-deploy-package
+	$(MAKE) -C cmodel build/libnpu_cmodel.a
+	$(QWEN25_CHAT_CC) -std=c11 -O3 -Wall -Wextra -Werror -Wpedantic \
+		-Icmodel/include compiler/tests/qwen25_awq_stream_cmodel_runner.c \
+		cmodel/build/libnpu_cmodel.a -lm -o "$(QWEN25_AWQ_STREAM_RUNNER)"
+	conda run --no-capture-output -n tf_2_18 env PYTHONPATH="$(PROJECT_ROOT)" \
+		python compiler/examples/qwen3_int8/qwen25_awq_cmodel_decode.py \
+			--model "$(QWEN25_AWQ_CHECKPOINT)" \
+			--tokenizer "$(QWEN25_TOKENIZER)" \
+			--composition "$(QWEN25_NPU_COMPOSITION)" \
+			--runner "$(QWEN25_AWQ_STREAM_RUNNER)" \
+			--prompt "$(QWEN25_CMODEL_PROMPT)" \
+			--full-prompt-cmodel --official-sampling \
+			$(QWEN25_CMODEL_CHAT_ARGS)
 
 qwen25-cmodel-first-token: qwen25-deploy-package qwen25-quant-cpu-first-token
 	$(MAKE) -C cmodel build/libnpu_cmodel.a
