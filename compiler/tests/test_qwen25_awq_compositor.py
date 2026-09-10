@@ -21,6 +21,7 @@ from compiler.tvm_backend.awq_w4a8_lowering import AWQ_REVERSE_ORDER
 from compiler.tvm_backend.qwen25_awq_compositor import (
     CompositionArtifactReader,
     Qwen25AwqCompositionError,
+    WEIGHT_L1_BASE,
     compose_model,
     plan_model_composition,
     verify_composition_hash,
@@ -49,9 +50,11 @@ def _pack_autoawq_words(logical: np.ndarray) -> np.ndarray:
     return words.view(np.int32)
 
 
-def _write_fixture(directory: Path) -> tuple[dict, dict]:
+def _write_fixture(
+    directory: Path, *, k: int = 256, n: int = 24, group_size: int = 128
+) -> tuple[dict, dict]:
     name = "model.layers.0.mlp.gate_proj"
-    k, n, group_size = 256, 24, 128
+    group_count = k // group_size
     codes = np.fromfunction(
         lambda row, column: (row * 3 + column * 5 + 1) % 16,
         (k, n),
@@ -59,13 +62,13 @@ def _write_fixture(directory: Path) -> tuple[dict, dict]:
     ).astype(np.uint8)
     zero_points = np.fromfunction(
         lambda group, column: (group * 7 + column * 3 + 2) % 16,
-        (2, n),
+        (group_count, n),
         dtype=int,
     ).astype(np.uint8)
     tensors = {
         f"{name}.qweight": _pack_autoawq_words(codes),
         f"{name}.qzeros": _pack_autoawq_words(zero_points),
-        f"{name}.scales": np.full((2, n), 0.125, dtype=np.float16),
+        f"{name}.scales": np.full((group_count, n), 0.125, dtype=np.float16),
         f"{name}.bias": np.linspace(-0.2, 0.2, n, dtype=np.float16),
         "model.embed_tokens.weight": np.zeros((32, 16), dtype=np.float16),
         "lm_head.weight": np.ones((32, 16), dtype=np.float16),
@@ -248,8 +251,8 @@ class Qwen25AwqCompositorTests(unittest.TestCase):
             ]
             self.assertTrue(any(name.endswith("activation_dma") for name in dma_names))
             self.assertEqual(sum(name.endswith("bias_dma") for name in dma_names), 1)
-            self.assertEqual(sum(name.endswith("weight_dma") for name in dma_names), 2)
-            self.assertEqual(sum(name.endswith("mqr1_dma") for name in dma_names), 2)
+            self.assertEqual(sum(name.endswith("weight_dma") for name in dma_names), 1)
+            self.assertEqual(sum(name.endswith("mqr1_dma") for name in dma_names), 1)
             self.assertEqual(sum(name.endswith("output_dma") for name in dma_names), 0)
             operation_names = [op["name"] for op in document["operations"]]
             first_matrix_index = next(
@@ -257,16 +260,20 @@ class Qwen25AwqCompositorTests(unittest.TestCase):
                 for index, op in enumerate(document["operations"])
                 if op["engine"] == "matrix"
             )
-            second_weight_index = operation_names.index(
-                next(name for name in dma_names if ".t1.weight_dma" in name)
+            weight_index = operation_names.index(
+                next(name for name in dma_names if ".wb0.weight_dma" in name)
             )
             second_matrix_index = next(
                 index
                 for index, op in enumerate(document["operations"])
                 if op["engine"] == "matrix" and index > first_matrix_index
             )
-            self.assertLess(first_matrix_index, second_weight_index)
-            self.assertLess(second_weight_index, second_matrix_index)
+            self.assertLess(weight_index, first_matrix_index)
+            self.assertLess(first_matrix_index, second_matrix_index)
+            self.assertEqual(
+                document["tensors"]["weight_l1_wb0"]["region_bytes"],
+                (output_dir / "weights.w4.bin").stat().st_size,
+            )
             self.assertEqual(
                 (output_dir / "segments.cmd128.bin").stat().st_size,
                 len(document["operations"]) * 16,
@@ -309,6 +316,52 @@ class Qwen25AwqCompositorTests(unittest.TestCase):
                     result["artifacts"][artifact]["sha256"],
                 )
 
+    def test_weight_blocks_use_ping_pong_l1_and_prefetch_next_block(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            checkpoint = root / "checkpoint"
+            checkpoint.mkdir()
+            manifest, calibration = _write_fixture(checkpoint, k=4096, n=128)
+            output_dir = root / "composition"
+            result = compose_model(
+                checkpoint,
+                manifest,
+                calibration,
+                output_dir,
+                expected_linear_count=1,
+                expected_layer_count=1,
+            )
+
+            self.assertEqual(result["segments"][0]["operation_counts"]["weight_dma"], 2)
+            documents = [
+                json.loads(line)
+                for line in (output_dir / "segments.npuasm.jsonl")
+                .read_text(encoding="utf-8")
+                .splitlines()
+            ]
+            first = documents[0]
+            operation_names = [operation["name"] for operation in first["operations"]]
+            first_matrix = next(
+                index
+                for index, operation in enumerate(first["operations"])
+                if operation["engine"] == "matrix"
+            )
+            second_weight = operation_names.index(
+                next(name for name in operation_names if ".wb1.weight_dma" in name)
+            )
+            second_matrix = next(
+                index
+                for index, operation in enumerate(first["operations"])
+                if operation["engine"] == "matrix" and index > first_matrix
+            )
+            self.assertLess(first_matrix, second_weight)
+            self.assertLess(second_weight, second_matrix)
+            self.assertEqual(
+                first["tensors"]["weight_l1_wb0"]["addr"], WEIGHT_L1_BASE
+            )
+            self.assertGreater(
+                first["tensors"]["weight_l1_wb1"]["addr"], WEIGHT_L1_BASE
+            )
     def test_model_plan_rejects_tampered_calibration(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             checkpoint = Path(temporary)

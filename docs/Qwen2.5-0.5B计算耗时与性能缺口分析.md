@@ -365,5 +365,46 @@ Matrix 上界，必须用 staged SoC token 重新测量应用周期。
 按同一 Linear 内相同 activation 版本、L1 基址和 K 合并后，652 个复用域只需读取
 676,352 byte，可消除 30,196,224 byte（97.81%）和理论 4,246,344 个装载状态周期。
 实现时应使用约 8 KiB 的规范 RAM，并由新配置寄存器明确给出 cache base、length、valid
-或 generation；编译器在 activation DMA 覆盖前显式失效。当前 DIRECT payload 已占满，
-不能复用 M/N 高位或 6-bit requant profile，也不能依靠地址相同猜测数据版本。
+或 generation；编译器在 activation DMA 覆盖前显式失效，不能依靠地址相同猜测数据版本。
+M/N 的有效尺寸各只需 4 bit，其原高位已在本轮用于把 requant profile 扩展为
+10 bit，因此 A-cache 控制应使用配置寄存器或新控制指令，不再占用这些字段。
+
+## 14 权重与 MQR profile 块驻留实测
+
+v9 compositor 将逐 tile 权重和 MQR1 参数搬运改为成对的 resident block。每个 weight
+block 不超过约 128 KiB，其对应的 profile records 一次搬入 64 KiB parameter window；
+两套 L1 block 轮换，使当前 block 的多条 Matrix 与下一 block 预取并行。为容纳一个
+block 的 profile，`DIRECT_GEMM` 使用 M/N 字段未使用高位把 profile 索引扩展到 10 bit；
+W4 grouped K 上限同步提高到 4864，使 down projection 的 38 个 AWQ group 可由一条
+Matrix 命令连续处理。
+
+| 指标 | v7 后台 FIFO | v9 resident block | 变化 |
+| --- | ---: | ---: | ---: |
+| 总命令 | 84,397 | 32,613 | -61.36% |
+| weight DMA | 28,504 | 2,160 | -92.42% |
+| MQR1 DMA | 23,116 | 1,708 | -92.61% |
+| Matrix 命令 | 32,536 | 28,504 | -12.39% |
+| AXI read request | 191,503 | 145,628 | -23.96% |
+| AXI read beat | 35,293,262 | 35,189,694 | -0.29% |
+| 应用周期 | 49,702,529 | **46,484,238** | -6.47% |
+| 100 MHz token/s | 2.011970 | **2.151268** | +6.92% |
+
+v9 staged CModel 先以 token 108386 通过，周期为 38,582,667（2.591837 token/s）。精确
+SoC 随后输出相同 token，应用周期比 2.1 token/s 门限少 **1,134,809 cycle**。SoC 中
+DMA active 为 38,647,399 cycle，Matrix active 为 34,819,432 cycle，交集为
+28,433,321 cycle，即 Matrix active 的 81.66%；任一引擎 active 为 45,851,358 cycle，
+说明块放大显著减少 DMA 启动空档，同时仍保持大部分 Matrix 与 DMA 重叠。
+
+本 composition 有 241,192 个 128-K AWQ group。每组产生 256 个物理 PE issue slot，
+理论 active/available slot 为 **61,745,152/61,745,152（100%）**；所有 169 个 Linear
+的有效 M/N/K 均按 8-PE/16-lane tile 整除，因而 493,961,216 个 MAC 全部为非 padding
+有效 MAC。当前 SoC 硬件计数在内部 group 的 `accum_clear` 上重置，只报告
+7,297,024/7,297,024，比例仍能证明最后 group 无气泡，但绝对值不足以验收整 token；
+后续用任务级 perf clear 修复后，应直接观测上述 61,745,152 slots。
+
+制品 composition hash 为
+`0e0abd5e6c40cef9a4b28bed3c626afb26e8d9a20d35817de7a0fed06cee22dc`，staged package
+hash 为 `cae38a495167c14c0d43e6ea7fe1bb906c543c2da8d0cc3d4d4b5e097e463d5a`。精确 SoC
+日志为 `.work/qwen25_profile_block_v9_soc_exact.log`。这些数据属于 activation staged
+微基准；最终结论仍要求完整数值图在同一 SoC 会话连续生成三轮 token，并与官方 AWQ
+greedy oracle 逐项硬比较。

@@ -142,8 +142,8 @@ module npu_matrix_direct_array_controller (
   logic q4_block_partials_q;
   logic q6_block_partials_q;
   logic awq_grouped_requant_q;
-  logic [3:0] awq_group_index_q;
-  logic [3:0] awq_group_count_q;
+  logic [5:0] awq_group_index_q;
+  logic [5:0] awq_group_count_q;
   logic requant_enable_q;
   logic [19:0] requant_addr_q;
   logic [12:0] logical_k_q;
@@ -257,13 +257,13 @@ module npu_matrix_direct_array_controller (
    * rather than silently overflowing an internal lane. */
   wire incoming_k_supported = incoming_a_dtype == NPU_DTYPE_INT4
     ? incoming_k <= 32'd511
-    : (incoming_w4a8 ? incoming_k <= 32'd4096
+    : (incoming_w4a8 ? incoming_k <= 32'd4864
                      : (incoming_w6a8 ? incoming_k <= 32'd2048 : 1'b1));
   wire incoming_awq_grouped_valid = !incoming_awq_grouped_requant ||
     (incoming_w4a8 && incoming_m == 32'd1 && incoming_compact_c &&
      incoming_requant_enable && !incoming_q4_block_partials &&
      !incoming_q6_block_partials && incoming_k >= 32'd256 &&
-     incoming_k <= 32'd1280 && incoming_k[6:0] == 7'd0 &&
+     incoming_k <= 32'd4864 && incoming_k[6:0] == 7'd0 &&
      ({12'd0, incoming_requant_addr} +
       (((incoming_k >> 7) - 1'b1) * 32'd192)) <= 32'h000f_ff40);
   wire incoming_dimensions_supported =
@@ -660,8 +660,8 @@ module npu_matrix_direct_array_controller (
       q4_block_partials_q <= 1'b0;
       q6_block_partials_q <= 1'b0;
       awq_grouped_requant_q <= 1'b0;
-      awq_group_index_q <= 4'd0;
-      awq_group_count_q <= 4'd1;
+      awq_group_index_q <= 6'd0;
+      awq_group_count_q <= 6'd1;
       requant_enable_q <= 1'b0;
       requant_addr_q <= 20'd0;
       logical_k_q <= 13'd0;
@@ -720,9 +720,9 @@ module npu_matrix_direct_array_controller (
               q4_block_partials_q <= incoming_q4_block_partials;
               q6_block_partials_q <= incoming_q6_block_partials;
               awq_grouped_requant_q <= incoming_awq_grouped_requant;
-              awq_group_index_q <= 4'd0;
+              awq_group_index_q <= 6'd0;
               awq_group_count_q <= incoming_awq_grouped_requant
-                ? incoming_k[10:7] : 4'd1;
+                ? incoming_k[12:7] : 6'd1;
               requant_enable_q <= incoming_requant_enable;
               requant_addr_q <= incoming_requant_addr;
               logical_k_q <= incoming_awq_grouped_requant

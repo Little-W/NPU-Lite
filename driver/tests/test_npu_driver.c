@@ -750,10 +750,10 @@ static int test_references_and_payload(void)
               0x40u, 0x80u, 0xc0u, NPU_DRV_DTYPE_INT4,
               2u, 16u, 32u, 0u, 1u, 1u, &payload) == NPU_DRV_EINVAL);
     CHECK(npu_drv_matrix_direct_gemm_w4a8_payload_encode(
-              0x40u, 0x80u, 0xc0u, 1u, 16u, 4096u,
+              0x40u, 0x80u, 0xc0u, 1u, 16u, 4864u,
               0u, 1u, 1u, &payload) == NPU_DRV_OK);
     CHECK(((payload.lo >> 3u) & 1u) == 1u);
-    CHECK(((payload.lo >> 12u) & 0x3fffu) == 4095u);
+    CHECK(((payload.lo >> 12u) & 0x3fffu) == 4863u);
     CHECK(npu_drv_matrix_direct_gemm_w4a8_block_partials_payload_encode(
               0x40u, 0x80u, 0xc0u, 16u, 65u, 1u, &payload) ==
           NPU_DRV_OK);
@@ -775,12 +775,17 @@ static int test_references_and_payload(void)
               &payload, 0u) == NPU_DRV_OK);
     CHECK(((payload.lo >> 6u) & 0x3fu) == 0u);
     CHECK(npu_drv_matrix_direct_requant_profile_set(
-              &payload, 64u) == NPU_DRV_EINVAL);
+              &payload, 777u) == NPU_DRV_OK);
+    CHECK((((payload.lo >> 36u) & 0x3u) << 8u |
+           ((payload.lo >> 30u) & 0x3u) << 6u |
+           ((payload.lo >> 6u) & 0x3fu)) == 777u);
+    CHECK(npu_drv_matrix_direct_requant_profile_set(
+              &payload, 1024u) == NPU_DRV_EINVAL);
     CHECK(npu_drv_matrix_direct_gemm_w6a8_block_partials_payload_encode(
               0x40u, 0x80u, 0xc0u, 16u, 2049u, 1u, &payload) ==
           NPU_DRV_EINVAL);
     CHECK(npu_drv_matrix_direct_gemm_w4a8_payload_encode(
-              0x40u, 0x80u, 0xc0u, 1u, 16u, 4097u,
+              0x40u, 0x80u, 0xc0u, 1u, 16u, 4865u,
               0u, 1u, 1u, &payload) == NPU_DRV_EINVAL);
     CHECK(npu_drv_matrix_direct_gemm_payload_encode(
               0x40u, 0x80u, 0xc0u, NPU_DRV_DTYPE_INT8,
@@ -1095,11 +1100,11 @@ static int test_driver(void)
     CHECK(npu_drv_set_base(
               &driver,
               NPU_DRV_REG_PARAM_L1_LIMIT,
-              UINT64_C(0x00000000000ffff8)) == NPU_DRV_OK);
+              UINT64_C(0x000000000017fff8)) == NPU_DRV_OK);
     CHECK(npu_drv_set_base(
               &driver,
               NPU_DRV_REG_PARAM_L1_LIMIT,
-              UINT64_C(0x0000000000100000)) == NPU_DRV_ERANGE);
+              UINT64_C(0x0000000000180000)) == NPU_DRV_ERANGE);
     (void)memset(&address_config, 0, sizeof(address_config));
     address_config.gaddr_bases[1] = UINT64_C(0x00100000);
     address_config.gaddr_bases[2] = UINT64_C(0x00110000);

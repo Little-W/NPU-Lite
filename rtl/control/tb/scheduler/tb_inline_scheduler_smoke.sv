@@ -986,6 +986,18 @@ module tb_inline_scheduler_smoke;
         decode_desc[16'ha8 * 8 +: 32] != 32'd192)
       $fatal(1, "direct Matrix requant profile expansion is incorrect");
 
+    /* M/N use only their low four bits.  Their formerly unused high bits
+     * extend the requant profile without changing the 16x16 shape. */
+    decode_cmd[37:36] = 2'd3;
+    decode_cmd[31:30] = 2'd0;
+    decode_cmd[11:6] = 6'd9;
+    #1;
+    if (!decode_valid ||
+        decode_desc[16'h40 * 8 +: 32] != 32'd16 ||
+        decode_desc[16'h44 * 8 +: 32] != 32'd16 ||
+        decode_desc[16'h30 * 8 +: 64] != 64'h0000_0000_0000_ca40)
+      $fatal(1, "direct Matrix 10-bit requant profile expansion is incorrect");
+
     decode_cmd = make_command(
       6'd35, 10'h003, NPU_DTYPE_INT8, payload_for_opcode(6'd35)
     );

@@ -974,7 +974,7 @@ static npu_status_t npu_matrix_validate(const npu_model_t *model,
             (desc->a.dtype == NPU_DTYPE_INT4
                  ? desc->k > 511u
                  : (desc->direct_b_int4 != 0u
-                        ? desc->k > 4096u
+                        ? desc->k > 4864u
                         : (desc->direct_b_q6 != 0u
                                ? desc->k > 2048u
                                : desc->k > 16384u))) ||
@@ -1001,7 +1001,7 @@ static npu_status_t npu_matrix_validate(const npu_model_t *model,
         }
         if (desc->direct_awq_grouped_requant != 0u &&
             (desc->requant_enable == 0u || desc->k < 256u ||
-             desc->k > 1280u || (desc->k & 127u) != 0u)) {
+             desc->k > 4864u || (desc->k & 127u) != 0u)) {
             return NPU_STATUS_BAD_DESC;
         }
         if (desc->direct_compact_c != 0u &&

@@ -903,9 +903,9 @@ int npu_drv_matrix_direct_gemm_payload_encode_ex(
             NPU_DRV_OK ||
         npu_drv_payload_field_set(payload, 38u, 14u, c_ref) !=
             NPU_DRV_OK ||
-        npu_drv_payload_field_set(payload, 32u, 6u, m - 1u) !=
+        npu_drv_payload_field_set(payload, 32u, 4u, m - 1u) !=
             NPU_DRV_OK ||
-        npu_drv_payload_field_set(payload, 26u, 6u, n - 1u) !=
+        npu_drv_payload_field_set(payload, 26u, 4u, n - 1u) !=
             NPU_DRV_OK ||
         npu_drv_payload_field_set(payload, 12u, 14u, k - 1u) !=
             NPU_DRV_OK ||
@@ -935,7 +935,7 @@ int npu_drv_matrix_direct_gemm_w4a8_payload_encode(
 {
     int result;
 
-    if (k == 0u || k > 4096u) {
+    if (k == 0u || k > 4864u) {
         return NPU_DRV_EINVAL;
     }
     result = npu_drv_matrix_direct_gemm_payload_encode_ex(
@@ -1002,13 +1002,19 @@ int npu_drv_matrix_direct_gemm_w6a8_block_partials_payload_encode(
 
 int npu_drv_matrix_direct_requant_profile_set(
     npu_drv_payload80_t *payload,
-    uint8_t requant_profile)
+    uint16_t requant_profile)
 {
-    if (payload == (npu_drv_payload80_t *)0 || requant_profile > 63u) {
+    if (payload == (npu_drv_payload80_t *)0 || requant_profile > 1023u) {
         return NPU_DRV_EINVAL;
     }
-    payload->lo &= ~(UINT64_C(0x3f) << 6u);
-    payload->lo |= (uint64_t)requant_profile << 6u;
+    payload->lo &= ~((UINT64_C(0x3f) << 6u) |
+                     (UINT64_C(0x3) << 30u) |
+                     (UINT64_C(0x3) << 36u));
+    payload->lo |= ((uint64_t)requant_profile & UINT64_C(0x3f)) << 6u;
+    payload->lo |= (((uint64_t)requant_profile >> 6u) & UINT64_C(0x3))
+                   << 30u;
+    payload->lo |= (((uint64_t)requant_profile >> 8u) & UINT64_C(0x3))
+                   << 36u;
     return NPU_DRV_OK;
 }
 

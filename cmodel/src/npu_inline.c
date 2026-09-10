@@ -709,8 +709,8 @@ static npu_status_t npu_inline_decode_matrix(
         uint64_t b_tile_bytes;
 
         desc->batch_count = 1u;
-        desc->m = (uint32_t)npu_inline_bits(cmd, 32u, 6u) + 1u;
-        desc->n = (uint32_t)npu_inline_bits(cmd, 26u, 6u) + 1u;
+        desc->m = (uint32_t)npu_inline_bits(cmd, 32u, 4u) + 1u;
+        desc->n = (uint32_t)npu_inline_bits(cmd, 26u, 4u) + 1u;
         desc->k = (uint32_t)npu_inline_bits(cmd, 12u, 14u) + 1u;
         a_dtype = cmd->inline_dtype;
         desc->direct_b_int4 =
@@ -724,7 +724,10 @@ static npu_status_t npu_inline_decode_matrix(
             (uint8_t)npu_inline_bits(cmd, 1u, 1u);
         desc->direct_compact_c =
             (uint8_t)npu_inline_bits(cmd, 2u, 1u);
-        requant_profile = (uint32_t)npu_inline_bits(cmd, 6u, 6u);
+        requant_profile =
+            ((uint32_t)npu_inline_bits(cmd, 36u, 2u) << 8u) |
+            ((uint32_t)npu_inline_bits(cmd, 30u, 2u) << 6u) |
+            (uint32_t)npu_inline_bits(cmd, 6u, 6u);
         desc->direct_q4_block_partials = requant_profile == 0u
             ? (uint8_t)npu_inline_bits(cmd, 4u, 1u) : 0u;
         desc->direct_awq_grouped_requant = requant_profile != 0u
@@ -744,7 +747,7 @@ static npu_status_t npu_inline_decode_matrix(
             (a_dtype == NPU_DTYPE_INT4
                  ? desc->k > 511u
                  : (desc->direct_b_int4 != 0u
-                        ? desc->k > 4096u
+                        ? desc->k > 4864u
                         : (desc->direct_b_q6 != 0u
                                ? desc->k > 2048u
                                : desc->k > 16384u)))) {
@@ -762,9 +765,9 @@ static npu_status_t npu_inline_decode_matrix(
         if (desc->direct_awq_grouped_requant != 0u &&
             (desc->direct_b_int4 == 0u || desc->m != 1u ||
              desc->direct_compact_c == 0u || requant_profile == 0u ||
-             desc->k < 256u || desc->k > 1280u ||
+             desc->k < 256u || desc->k > 4864u ||
              (desc->k & 127u) != 0u ||
-             requant_profile + (desc->k / 128u - 1u) * 3u > 63u)) {
+             requant_profile + (desc->k / 128u - 1u) * 3u > 1023u)) {
             return NPU_STATUS_BAD_DESC;
         }
         if (desc->direct_b_q6 != 0u &&

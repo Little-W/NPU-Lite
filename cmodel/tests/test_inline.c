@@ -1115,7 +1115,26 @@ static int inline_test_direct_matrix_w4a8(
     TEST_CHECK(request.desc.matrix.requant_count == 16u);
     TEST_CHECK(request.desc.matrix.requant_region_bytes == 192u);
 
+    inline_payload_set(payload, 36u, 2u, 3u);
+    inline_payload_set(payload, 30u, 2u, 0u);
+    inline_payload_set(payload, 6u, 6u, 9u);
+    cmd = inline_command(
+        payload, 36u, NPU_ENGINE_MATRIX,
+        NPU_MATRIX_DIRECT_GEMM, NPU_DTYPE_INT8);
+    inline_wire(&cmd, wire, &low, &high);
+    TEST_CHECK_STATUS(
+        npu_wire_decode_task(
+            wire, sizeof(wire), (const uint8_t *)0, 0u,
+            limits, &request, &meta),
+        NPU_STATUS_SUCCESS);
+    TEST_CHECK(request.desc.matrix.m == 1u);
+    TEST_CHECK(request.desc.matrix.n == direct_n);
+    TEST_CHECK(request.desc.matrix.requant_addr ==
+               (uint64_t)limits->param_l1_base + 777u * 64u);
+
     /* Restore the legacy INT32 path for the existing arithmetic check. */
+    inline_payload_set(payload, 36u, 2u, 0u);
+    inline_payload_set(payload, 30u, 2u, 0u);
     inline_payload_set(payload, 6u, 6u, 0u);
     cmd = inline_command(
         payload, 36u, NPU_ENGINE_MATRIX,

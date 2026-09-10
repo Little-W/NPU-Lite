@@ -37,7 +37,7 @@ from compiler.tvm_backend.quantization_contract import (
 AWQ_BITS = 4
 AWQ_VALUES_PER_WORD = 32 // AWQ_BITS
 AWQ_REVERSE_ORDER = (0, 4, 1, 5, 2, 6, 3, 7)
-MATRIX_REQUANT_PROFILE_MAX = 63
+MATRIX_REQUANT_PROFILE_MAX = 1023
 MATRIX_REQUANT_PROFILE_LAST_START = (
     MATRIX_REQUANT_PROFILE_MAX + 1 - MATRIX_REQUANT_RECORD_SLOTS
 )
@@ -104,7 +104,7 @@ class AwqGemmWeights:
 
 @dataclasses.dataclass(frozen=True)
 class MatrixRequantProfileWindow:
-    """Validated L1 profile window addressed by six-bit 64-byte slots."""
+    """Validated L1 profile window addressed by ten-bit 64-byte slots."""
 
     param_l1_base: int
     param_l1_limit: int
@@ -133,7 +133,7 @@ class MatrixRequantProfileWindow:
             or not 1 <= profile_slot <= MATRIX_REQUANT_PROFILE_LAST_START
         ):
             raise QuantizationContractError(
-                "fixed MQR1 profile start slot must be in 1..61"
+                "fixed MQR1 profile start slot must be in 1..1021"
             )
         address = self.param_l1_base + profile_slot * MATRIX_REQUANT_SLOT_BYTES
         if address + MATRIX_REQUANT_RECORD_BYTES > self.param_l1_limit:

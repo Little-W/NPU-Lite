@@ -104,9 +104,9 @@ class AwqW4A8LoweringTests(unittest.TestCase):
         window = MatrixRequantProfileWindow(0x1000, 0x2000)
         self.assertEqual(window.allocate_static(3), (1, 4, 7))
         self.assertEqual(window.allocate_static(21)[-1], 61)
-        with self.assertRaisesRegex(QuantizationContractError, "1..61"):
+        with self.assertRaisesRegex(QuantizationContractError, "PARAM_L1_LIMIT"):
             window.allocate_static(22)
-        with self.assertRaisesRegex(QuantizationContractError, "1..61"):
+        with self.assertRaisesRegex(QuantizationContractError, "PARAM_L1_LIMIT"):
             window.record_address(62)
         with self.assertRaisesRegex(QuantizationContractError, "PARAM_L1_LIMIT"):
             MatrixRequantProfileWindow(0x1000, 0x11B8).allocate_static(2)

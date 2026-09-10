@@ -1117,7 +1117,7 @@ def encode_matrix_payload(
             fields.get("requant_profile", 0),
             f"{location}.requant_profile",
             0,
-            63,
+            1023,
         )
         if requant_profile == 0 and c_dtype != "int32":
             raise fail(
@@ -1134,7 +1134,7 @@ def encode_matrix_payload(
         if a_dtype == "int4":
             maximum_k = 511
         elif direct_w4a8:
-            maximum_k = 4096
+            maximum_k = 4864
         elif direct_w6a8:
             maximum_k = 2048
         else:
@@ -1192,13 +1192,13 @@ def encode_matrix_payload(
             or requant_profile == 0
             or q4_block_partials
             or k < 256
-            or k > 1280
+            or k > 4864
             or k % 128 != 0
-            or requant_profile + ((k // 128) - 1) * 3 > 63
+            or requant_profile + ((k // 128) - 1) * 3 > 1023
         ):
             raise fail(
                 f"{location}.awq_grouped_requant",
-                "requires W4A8 M=1 compact-C, 2..10 complete K=128 AWQ "
+                "requires W4A8 M=1 compact-C, 2..38 complete K=128 AWQ "
                 "groups, and consecutive three-slot MQR1 profiles",
             )
         if direct_w6a8 and (
@@ -1210,8 +1210,8 @@ def encode_matrix_payload(
                 "q4_block_partials=false",
             )
         for value, lsb, width, name in (
-            (m - 1, 32, 6, "m"),
-            (n - 1, 26, 6, "n"),
+            (m - 1, 32, 4, "m"),
+            (n - 1, 26, 4, "n"),
             (k - 1, 12, 14, "k"),
         ):
             payload = pack_field(payload, value, lsb, width, f"{location}.{name}")
@@ -1259,10 +1259,24 @@ def encode_matrix_payload(
         )
         payload = pack_field(
             payload,
-            requant_profile,
+            requant_profile & 63,
             6,
             6,
             f"{location}.requant_profile",
+        )
+        payload = pack_field(
+            payload,
+            (requant_profile >> 8) & 3,
+            36,
+            2,
+            f"{location}.requant_profile[9:8]",
+        )
+        payload = pack_field(
+            payload,
+            (requant_profile >> 6) & 3,
+            30,
+            2,
+            f"{location}.requant_profile[7:6]",
         )
     elif opcode_name == "BMM":
         if bias:

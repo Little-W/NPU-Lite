@@ -66,6 +66,7 @@ module npu_inline_desc_decode (
   logic [31:0] direct_n;
   logic [31:0] direct_k;
   logic [31:0] direct_group_count;
+  logic [9:0]  direct_requant_profile;
   logic [20:0] direct_requant_addr;
   logic [8:0]  gather_block_count;
   logic [12:0] gather_block_bytes;
@@ -260,11 +261,13 @@ module npu_inline_desc_decode (
   endfunction
 
   always_comb begin
-    direct_m = {26'd0, cmd_i[37:32]} + 1'b1;
-    direct_n = {26'd0, cmd_i[31:26]} + 1'b1;
+    direct_m = {28'd0, cmd_i[35:32]} + 1'b1;
+    direct_n = {28'd0, cmd_i[29:26]} + 1'b1;
     direct_k = {18'd0, cmd_i[25:12]} + 1'b1;
+    direct_requant_profile =
+      {cmd_i[37:36], cmd_i[31:30], cmd_i[11:6]};
     direct_requant_addr = {1'b0, param_l1_base_i} +
-      {9'd0, cmd_i[11:6], 6'd0};
+      {5'd0, direct_requant_profile, 6'd0};
     unique case (cmd_i[81:80])
       NPU_DTYPE_INT4:
         direct_group_count = (direct_k + 32'd15) >> 4;
@@ -814,7 +817,7 @@ module npu_inline_desc_decode (
           direct_k != 0 &&
           ((src_dtype == NPU_DTYPE_INT4 && direct_k <= 32'd511) ||
            (src_dtype == NPU_DTYPE_INT8 && payload[3] &&
-            direct_k <= 32'd4096) ||
+            direct_k <= 32'd4864) ||
            (src_dtype == NPU_DTYPE_INT8 && payload[5] &&
             direct_k <= 32'd2048) ||
            (src_dtype != NPU_DTYPE_INT4 && !payload[3] && !payload[5] &&
@@ -822,18 +825,18 @@ module npu_inline_desc_decode (
           (!payload[3] || src_dtype == NPU_DTYPE_INT8) &&
           (!payload[5] || src_dtype == NPU_DTYPE_INT8) &&
           !(payload[3] && payload[5]) &&
-          (payload[11:6] == 6'd0 ||
+          (direct_requant_profile == 10'd0 ||
            (!direct_requant_addr[20] &&
             direct_requant_addr[19:0] <= 20'hfff40)) &&
           (!payload[2] || direct_m == 32'd1) &&
           (!payload[4] ||
            (payload[3] && payload[2] && direct_m == 32'd1 &&
-            ((payload[11:6] == 6'd0 && !payload[0]) ||
-             (payload[11:6] != 6'd0 &&
-              direct_k >= 32'd256 && direct_k <= 32'd1280 &&
+            ((direct_requant_profile == 10'd0 && !payload[0]) ||
+             (direct_requant_profile != 10'd0 &&
+              direct_k >= 32'd256 && direct_k <= 32'd4864 &&
               direct_k[6:0] == 7'd0 &&
-              ({26'd0, payload[11:6]} +
-               (((direct_k >> 7) - 1'b1) * 32'd3)) <= 32'd63)))) &&
+              ({22'd0, direct_requant_profile} +
+               (((direct_k >> 7) - 1'b1) * 32'd3)) <= 32'd1023)))) &&
           (!payload[5] ||
            (payload[2] && !payload[0] && !payload[4] &&
             direct_m == 32'd1));
@@ -842,7 +845,7 @@ module npu_inline_desc_decode (
         desc_flat_o[64 +: 64] = lref14_addr(payload[79:66]);
         desc_flat_o[128 +: 64] = lref14_addr(payload[65:52]);
         desc_flat_o[256 +: 64] = lref14_addr(payload[51:38]);
-        desc_flat_o[384 +: 64] = payload[11:6] == 6'd0
+        desc_flat_o[384 +: 64] = direct_requant_profile == 10'd0
           ? 64'd0 : {44'd0, direct_requant_addr[19:0]};
         desc_flat_o[448 +: 32] = numeric_cfg;
         desc_flat_o[16'h40 * 8 +: 32] = direct_m;
@@ -860,13 +863,13 @@ module npu_inline_desc_decode (
             desc_flat_o[16'h58 * 8 +: 32] = 32'd1;
         endcase
         matrix_flags = 32'h0000_0080;
-        matrix_flags[5] = payload[11:6] != 6'd0;
+        matrix_flags[5] = direct_requant_profile != 10'd0;
         matrix_flags[6] = payload[0];
         matrix_flags[8] = payload[1];
         matrix_flags[9] = payload[2];
-        matrix_flags[10] = payload[4] && payload[11:6] == 6'd0;
+        matrix_flags[10] = payload[4] && direct_requant_profile == 10'd0;
         matrix_flags[11] = payload[5];
-        matrix_flags[12] = payload[4] && payload[11:6] != 6'd0;
+        matrix_flags[12] = payload[4] && direct_requant_profile != 10'd0;
         desc_flat_o[16'h5c * 8 +: 32] = matrix_flags;
         if (!payload[1]) begin
           desc_flat_o[16'h60 * 8 +: 32] = direct_group_count << 7;
@@ -900,9 +903,9 @@ module npu_inline_desc_decode (
               ? (((direct_k + 32'd31) >> 5) << 6)
               : (payload[2] ? 32'd64 : 32'd1024));
         desc_flat_o[16'h6c * 8 +: 32] = 32'd4;
-        desc_flat_o[16'h9c * 8 +: 32] = payload[11:6] == 6'd0
+        desc_flat_o[16'h9c * 8 +: 32] = direct_requant_profile == 10'd0
           ? 32'd0 : 32'd16;
-        desc_flat_o[16'ha8 * 8 +: 32] = payload[11:6] == 6'd0
+        desc_flat_o[16'ha8 * 8 +: 32] = direct_requant_profile == 10'd0
           ? 32'd0 : 32'd192;
         desc_flat_o[16'h90 * 8 +: 8] = payload[3]
           ? 8'd12 : (src_dtype == NPU_DTYPE_INT16 ? 8'd9 : 8'd7);

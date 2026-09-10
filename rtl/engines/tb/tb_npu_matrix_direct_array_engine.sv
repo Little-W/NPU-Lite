@@ -474,7 +474,7 @@ module tb_npu_matrix_direct_array_engine;
          * before the next group's parameter fetch proceeds.  Distinct
          * column data catches an off-by-one response/pair association. */
         if (!checked_intermediate && k_size >= 256 &&
-            dut.u_controller.awq_group_index_q == 4'd1 &&
+            dut.u_controller.awq_group_index_q == 6'd1 &&
             dut.u_controller.state_q >= 1 &&
             dut.u_controller.state_q <= 5) begin
           for (integer col = 0; col < 16; col++) begin
@@ -1304,6 +1304,7 @@ module tb_npu_matrix_direct_array_engine;
     run_w4a8_grouped_requant_case(896, "qwen_k896");
     run_w4a8_grouped_requant_case(1024, "qwen_k1024");
     run_w4a8_grouped_requant_case(1280, "qwen_k1280");
+    run_w4a8_grouped_requant_case(4864, "qwen_down_proj_k4864");
     run_case(npu_engine_pkg::NPU_DTYPE_INT4, 1, 16, 32, 0, 1'b1, 1'b1,
              "int4_decode_m1_compact_a");
     run_case(npu_engine_pkg::NPU_DTYPE_INT4, 1, 13, 17, -12345, 1'b1, 1'b1,

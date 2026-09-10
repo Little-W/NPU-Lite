@@ -1241,3 +1241,34 @@ python3 soc/tools/lfm2_static_decode_ddr_image.py verify \
   的完整 image 并在 CModel/SoC 对齐 token 108386；覆盖完整 prompt 和同 session 后续
   position；固化可重放三轮 prompt delta；最后在 timed SoC 上逐轮报告 token、cycle、
   PE 槽位利用率，三轮平均达到 2 token/s 后再扩大到四轮。
+
+## 2026-09-10：Qwen2.5 AWQ 权重与重量化参数块驻留
+
+- `DIRECT_GEMM` 在保持 W6 bit5 语义不变的前提下，复用 M/N 字段原先恒零的高位，
+  将重量化 profile 从 6 bit 扩展到 10 bit：`profile[9:8]=payload[37:36]`、
+  `profile[7:6]=payload[31:30]`、`profile[5:0]=payload[11:6]`。旧命令高位为零，
+  因而保持原有 64-profile 编码兼容。assembler、driver、inline RTL/CModel 与测试采用
+  相同编码；W4A8 grouped K 上限提高到 4864，即单命令最多连续处理 38 个 AWQ group。
+- L1 软件布局调整为 64 KiB parameter 区、A 基址 `0x10000`、双 weight block 基址
+  `0x14000`、output 基址 `0x60000`。编译器把相邻 tile 的权重按不超过约 128 KiB
+  合并，并把对应 MQR1 records 合并到 profile block；两套 block 交替预取，当前 block
+  的 Matrix 已开始后才提交下一 block DMA，避免整层数据预装。
+- Qwen2.5 v9 composition 从 84,397 条命令降至 **32,613**：weight DMA
+  **28,504→2,160（-92.42%）**，MQR1 DMA **23,116→1,708（-92.61%）**，
+  `DIRECT_GEMM` **32,536→28,504**。模型数据读字节不删减；变化来自连续块合并和
+  down projection 的 K=4864 单命令调度。
+- staged CModel 输出 token **108386（“你好”）**，38,582,667 cycle，等效
+  **2.591837 token/s**。8 PE、INT16 Decoder staged SoC 也输出 token 108386，应用
+  **46,484,238 cycle，即 2.151268 token/s@100 MHz**，首次低于 2.1 token/s 的
+  47,619,047-cycle 门限。SoC telemetry 为 DMA/Matrix/Complex 完成
+  4,109/28,504/594，AXI read request/beat 145,628/35,189,694，DMA active
+  38,647,399 cycle，Matrix active 34,819,432 cycle，二者重叠 28,433,321 cycle。
+- 本轮暴露出 grouped 命令性能计数在每个内部 128-K group 的 `accum_clear` 上清零，
+  SoC 原始 `7,297,024/7,297,024` 只累计各命令最后一个 group，不能代表整 token 的
+  绝对 PE slot。由 composition 精确推导共有 241,192 个内部 group，期望 active/
+  available slot 为 **61,745,152/61,745,152**，有效 MAC 为 **493,961,216**，且本模型
+  所有 Matrix M/N/K 均无需 padding。计数清零语义将由独立、经回归的 telemetry 修改
+  修复，不能用当前绝对计数虚高或低估利用率。
+- 上述仍是 oracle activation staged 性能验收，证明 resident DMA 调度与硬件数据通路
+  正确且跨过单 token 周期门限；它不替代从 prompt/KV 状态连续执行完整数值图的三轮会话
+  验收。
