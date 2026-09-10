@@ -1441,3 +1441,11 @@ python3 soc/tools/lfm2_static_decode_ddr_image.py verify \
   `layer_0_attention_qk`，本项没有宣称完整 token、SoC 或性能通过。
 - 验证器自行加入仓库根目录到 Python 模块搜索路径，可从仓库根目录直接运行，不再依赖调用者
   预先设置 `PYTHONPATH`；直接生成的计划确认 343 个连续 position 和 343-token KV 下限。
+
+## 2026-09-10：Qwen2.5 对话参数防误用
+
+- `qwen25-cpu-chat` 的参数变量是 `QWEN25_CHAT_ARGS`。目标现在检测命令行传入的
+  `QWEN3_CHAT_ARGS` 并明确报错，防止用户设置 512-token/4096-context 后仍静默执行默认的
+  1-token/64-context 配置。
+- Qwen2.5 包不包含 Qwen3 thinking token，部署文档明确不再给该模型添加
+  `--enable-thinking`；普通长对话继续使用 4096-token context。

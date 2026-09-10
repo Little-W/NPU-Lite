@@ -309,6 +309,10 @@ $(QWEN25_CHAT_BIN): Makefile compiler/examples/qwen3_int8/chat.cpp \
 qwen25-cpu-chat-build: $(QWEN25_CHAT_BIN)
 
 qwen25-cpu-chat: qwen25-cpu-chat-build $(QWEN25_PACKAGE)
+	@if [ "$(origin QWEN3_CHAT_ARGS)" = "command line" ]; then \
+		echo "qwen25-cpu-chat uses QWEN25_CHAT_ARGS; QWEN3_CHAT_ARGS only configures qwen3-chat" >&2; \
+		exit 2; \
+	fi
 	@test -f "$(QWEN25_PACKAGE)" || \
 		{ echo "missing $(QWEN25_PACKAGE); run 'make qwen25-awq-cpu-package' first" >&2; exit 1; }
 	"$(QWEN25_CHAT_BIN)" --package "$(QWEN25_PACKAGE)" --backend cpu \

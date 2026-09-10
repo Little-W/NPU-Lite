@@ -133,6 +133,16 @@ make qwen25-python-gpu \
   QWEN25_CHAT_PYTHON_ARGS="--max-new-tokens 64 --max-context-tokens 512"
 ```
 
+`qwen25-cpu-chat` 只读取 `QWEN25_CHAT_ARGS`。`QWEN3_CHAT_ARGS` 只用于 `qwen3-chat`，传给
+Qwen2.5 目标时 Makefile 会报错并提示正确变量名，避免静默回退到 1-token/64-context 默认值。
+Qwen2.5-0.5B-Instruct 没有 Qwen3 的 `<think>`/`</think>` 模板，`--enable-thinking` 不能为
+该模型增加思考模式。512-token、4096-context 的 CPU 对话命令为：
+
+```sh
+make qwen25-cpu-chat \
+  QWEN25_CHAT_ARGS="--max-new-tokens 512 --max-context-tokens 4096"
+```
+
 下一阶段需把 oracle 提供的非 Linear 节点逐项替换为静态 Matrix/Complex/DMA 指令，
 并保持同一 token ID 和 50M SoC 周期门槛。完成动态 causal mask、KV 更新和连续 token
 状态后，再以多 token UART 逐 token 输出作为完整对话验收。
