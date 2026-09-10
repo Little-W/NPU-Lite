@@ -1575,3 +1575,17 @@ python3 soc/tools/lfm2_static_decode_ddr_image.py verify \
   可复现常量，但不宣称已经覆盖 4K 长上下文分布。新增 focused tests 覆盖 RoPE/GQA/
   causal mask/PV 重建、五类 scale、禁止动态 scale 的 consumer 门禁和 hook 覆盖；校准与
   AWQ compositor 共 **17 项**回归通过。
+
+## 2026-09-10：完整对话性能基准计时与日志门禁
+
+- Q25FUL1 裸机程序为每个输出 token 新增 `TOKEN_PERF` 记录，包含 turn、token index、
+  已保留 context 长度和本次完整 NPU position program 的周期。每轮结束同时记录首 token
+  program、后续 decode 和二者合计周期，避免把整轮 prompt prefill 平均进 decode
+  token/s，也避免用主机仿真耗时代表 100 MHz 芯片性能。
+- 新增 `soc/tools/analyze_qwen25_full_benchmark.py`。分析器只接受同时出现裸机
+  `SOC_QWEN25_FULL_PASS` 和 Verilator `VERILATOR_SOC_QWEN25_FULL_PASS` 的三轮日志，
+  并检查三轮、每 token context、各级周期和 token 数一致。Q25STG1 或未完成日志会
+  fail-closed，已有 staged 2.177302 token/s 不会进入正式完整部署结果。
+- 正式报告将分开给出 generation token/s、首 token 后的稳态 decode token/s，以及包含
+  prompt prefill 的端到端 token/s，并保留逐 token 的最慢速度和 context 范围。当前仅完成
+  计时工具和裸机 O3 构建验证；在 24 层静态 producer 生成真实 Q25FUL1 之前不填写性能值。

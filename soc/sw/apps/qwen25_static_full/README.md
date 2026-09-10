@@ -40,7 +40,7 @@ compact-C outputs in nonoverlapping L1 regions.  DMA `PACK` removes each
 program then scatters the contiguous K-RoPE/V pair to
 `position % kv_capacity` without a CPU KV copy.  Its manifest always carries
 `whole_token_executable=false` and currently
-`fail_closed_at=layer_0_attention_qk`, so the `Q25FUL1` packager rejects it.
+`fail_closed_at=layer_1_input_rmsnorm`, so the `Q25FUL1` packager rejects it.
 The CPU writes only the 32-bit token ID; it does not quantize or move the
 896-element activation.
 
@@ -63,7 +63,19 @@ The current vertical slice limits its KV ring to one 16 MiB GADDR window; its
 1,024-token ring uses 12,582,912 bytes for 24-layer INT16 K/V records.  Wider
 rings require explicit KV window selection in each position program.
 
-Attention, layer-0 residual/MLP, the remaining 23 layers, final normalization,
-LM head, and Argmax are still missing.  Until that complete image
+The remaining 23 layers, final normalization, LM head, and Argmax are still
+missing.  Until that complete image
 passes CModel and timed SoC token checks, this directory remains an ABI/runtime
 milestone rather than evidence of a working full-model SoC deployment.
+
+Once a three-turn DDR SoC run reaches both Q25FUL1 pass markers, generate its
+performance report with:
+
+```sh
+make -C soc qwen25-full-report \
+  QWEN25_FULL_LOG=.work/logs/qwen25_soc_full_three_turn.log
+```
+
+The report keeps prompt prefill, first-token execution, and subsequent decode
+separate.  It also checks that all per-token position-program cycles add up to
+the turn totals before reporting 100 MHz token/s.

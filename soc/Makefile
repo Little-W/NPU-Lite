@@ -65,6 +65,8 @@ QWEN25_FULL_ORACLE ?= $(PROJECT_ROOT)/compiler/tests/data/qwen25_awq_oracle_thre
 QWEN25_FULL_ORACLE_SOURCE ?= $(PROJECT_ROOT)/.work/logs/qwen25_python_gpu_three_turn_1023_trace_20260910.log
 QWEN25_FULL_MAX_CYCLES ?= 1000000000000
 QWEN25_FULL_PROGRESS_CYCLES ?= 1000000
+QWEN25_FULL_LOG ?= $(PROJECT_ROOT)/.work/logs/qwen25_soc_full_three_turn.log
+QWEN25_FULL_REPORT ?= $(QWEN25_FULL_LOG).benchmark.json
 SOC_CHAT_VCS_DIR := $(PROJECT_ROOT)/.work/soc_npu_chat_vcs
 SOC_CHAT_VCS_SIMV := $(SOC_CHAT_VCS_DIR)/simv
 SOC_CHAT_VCS_FGP_DIR := $(PROJECT_ROOT)/.work/soc_npu_chat_vcs_fgp
@@ -120,7 +122,7 @@ ALKAID_DEFINES := -DXLEN=64 -DALKAID_RV64=1
 	qwen25-staged-software lint-qwen25-staged sim-qwen25-staged-build \
 	sim-qwen25-staged \
 	qwen25-full-software qwen25-full-preflight lint-qwen25-full \
-	sim-qwen25-full-build sim-qwen25-full \
+	sim-qwen25-full-build sim-qwen25-full qwen25-full-report \
 	sim-chat-build sim-chat sim-chat-vcs-build sim-chat-vcs \
 	sim-chat-vcs-fgp-build sim-chat-vcs-fgp \
 	qwen-profile-tools-test \
@@ -379,6 +381,11 @@ sim-qwen25-full: sim-qwen25-full-build
 		NPU_SOC_MAX_CYCLES=$(QWEN25_FULL_MAX_CYCLES) \
 		NPU_SOC_PROGRESS_CYCLES=$(QWEN25_FULL_PROGRESS_CYCLES) \
 		$(SOC_QWEN25_FULL_OBJ)/Vtb_npu_rv64_soc_chat
+
+qwen25-full-report:
+	cd $(PROJECT_ROOT) && $(PYTHON) \
+		soc/tools/analyze_qwen25_full_benchmark.py \
+		"$(QWEN25_FULL_LOG)" --output "$(QWEN25_FULL_REPORT)"
 
 # This deliberately stops after state init and the first decode instruction.
 # Prefer the packager's contiguous image manifest when it is present.  Without

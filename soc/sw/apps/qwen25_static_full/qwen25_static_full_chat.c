@@ -278,6 +278,20 @@ static void phase_end(uint32_t turn, const char *phase, uint64_t wall_cycles,
     puts_uart("\n");
 }
 
+static void token_perf(uint32_t turn, uint32_t index, uint32_t context_length,
+                       uint64_t program_cycles)
+{
+    puts_uart("SOC_QWEN25_FULL_TOKEN_PERF turn=");
+    put_u64(turn);
+    puts_uart(" index=");
+    put_u64(index);
+    puts_uart(" context_length=");
+    put_u64(context_length);
+    puts_uart(" program_cycles=");
+    put_u64(program_cycles);
+    puts_uart("\n");
+}
+
 int main(void)
 {
     const void *package = (const void *)(uintptr_t)QWEN25_PACKAGE_BASE;
@@ -315,6 +329,9 @@ int main(void)
         const qwen25_oracle_turn_t *oracle = &qwen25_oracle_turns[turn];
         uint64_t phase_started;
         uint64_t program_started;
+        uint64_t first_token_cycles;
+        uint64_t decode_cycles;
+        uint64_t token_started;
         uint32_t program_count_started;
         uint32_t index;
         uint32_t output = 0u;
@@ -348,14 +365,17 @@ int main(void)
         device.oracle_armed = 1u;
         device.comparison_mode = 1u;
         device.oracle_mismatch = 0u;
+        first_token_cycles = session.turn_cycles;
         result = qwen25_full_run_token(
             &session, oracle->prompt_tokens[oracle->prompt_token_count - 1u],
             1u, &output);
+        first_token_cycles = session.turn_cycles - first_token_cycles;
         device.oracle_armed = 0u;
         if (result != QWEN25_FULL_OK || device.oracle_mismatch != 0u ||
             output != oracle->expected_tokens[0]) {
             fail(2000u + turn, result == 0u ? QWEN25_FULL_ETOKEN : result);
         }
+        token_perf(turn + 1u, 0u, session.absolute_position, first_token_cycles);
         generated_total++;
         generated_this_turn++;
         phase_end(turn + 1u, "prefill", cycle_counter() - phase_started,
@@ -381,6 +401,7 @@ int main(void)
             device.allowed_tokens = oracle->tie_allowed_tokens;
             device.allowed_token_count = oracle->tie_allowed_token_count;
             device.oracle_mismatch = 0u;
+            token_started = session.turn_cycles;
             result = qwen25_full_run_token(
                 &session, output, 1u, &output);
             device.oracle_armed = 0u;
@@ -388,6 +409,8 @@ int main(void)
                 fail(3000u + generated_total,
                      result == 0u ? QWEN25_FULL_ETOKEN : result);
             }
+            token_perf(turn + 1u, index, session.absolute_position,
+                       session.turn_cycles - token_started);
             generated_total++;
             generated_this_turn++;
             if (generated_total > QWEN25_ORACLE_GENERATED_LIMIT) {
@@ -410,6 +433,7 @@ int main(void)
         phase_end(turn + 1u, "decode", cycle_counter() - phase_started,
                   session.turn_cycles - program_started,
                   device.program_count - program_count_started, &session);
+        decode_cycles = session.turn_cycles - program_started;
         result = qwen25_full_end_turn(&session);
         if (result != QWEN25_FULL_OK) fail(5000u + turn, result);
         puts_uart("SOC_QWEN25_FULL_TURN_END turn=");
@@ -426,6 +450,12 @@ int main(void)
         put_u64(device.soc.npu_irq_sequence);
         puts_uart(" programs=");
         put_u64(device.program_count);
+        puts_uart(" first_token_cycles=");
+        put_u64(first_token_cycles);
+        puts_uart(" decode_cycles=");
+        put_u64(decode_cycles);
+        puts_uart(" generation_cycles=");
+        put_u64(first_token_cycles + decode_cycles);
         puts_uart("\n");
     }
     if ((any_tie_diverged == 0u && generated_total != UINT32_C(238)) ||
