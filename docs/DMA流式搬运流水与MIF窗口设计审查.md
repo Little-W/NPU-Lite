@@ -111,7 +111,7 @@ T_i = A_i + F_i + B_i + G_i + P_i + D_i + H_i
 T_i = F_i + B_i + O(L1 pipeline tail + controller transition)
 ```
 
-这说明一个 64 beat burst 的 R→FIFO→L1 write 可以一拍一 beat；它不说明真实 DDR 一拍一 beat。当前带时序 DDR 仿真模型设置 `DDR_T_CCD=2` 时连续上限为 4 byte/cycle，低于上述 5.274670 byte/cycle 的绝对下限。现有 LFM static SoC harness 的 `DDR_SIM_ENABLE_TIMING=0`，只能用于功能路径，不能作为 2 token/s 的 DDR 性能证据。
+这说明一个 64 beat burst 的 R→FIFO→L1 write 可以一拍一 beat；它不说明真实 DDR 一拍一 beat。本文初版审查曾以 `DDR_T_CCD=2` 和关闭 LFM static DDR timing 的旧配置估算，该条件的连续上限只有 4 byte/cycle，不能作为 2 token/s 性能证据。2026-09-10 起所有模型 SoC 性能测试统一强制 `ENABLE_DDR_SIM=1`、`DDR_SIM_ENABLE_TIMING=1` 和 `DDR_T_CCD=1`，启动日志必须打印 `SOC_DDR_MODEL enabled=1 timing=1 ... t_ccd=1`。该行为模型的连续数据拍上限为 8 byte/cycle，但仍须用完整 token telemetry 计入首拍、换行、仲裁和回压；它不等同于板级 DDR 实测。
 
 真双 read window 在外部目标确实支持多 AR、顺序连续回包、且 L1 每拍接收一项时，可将多数 `F_i` 隐藏在前一 64 beat burst 的传输内。仅按 CModel 的 `26N=13,397,540` cycle 首拍/transaction 参考项，理论上有足够头寸；这不是 SoC 加速承诺，物理 DDR/互连和 L1 的实际 telemetry 才决定收益。
 
@@ -224,7 +224,7 @@ first-response latency of first burst + Q raw beats + terminal tail
 | FIFO 深度 | 人为插入 1..N 拍 L1 request stall，记录 high-water、R backpressure 和恢复 | 小于 credit 的气泡不产生 R backpressure；超过 credit 时以 AXI handshake 安全暂停，恢复后顺序正确。不得把“FIFO 不溢出”误报为持续吞吐。 |
 | 双 stream context | 旧 context 延迟 L1 completion、新 context 零延迟 R；旧 context R/L1 error | 无死锁；新 context 不会在旧 context 错误后写 L1；reserved/committed counter 不越界且最终 fault 地址和旧语义一致。 |
 | 真双窗口 | 随机 ARREADY、RVALID/RREADY；两笔 AR 在首笔 RLAST 前受理；同 ID 顺序回包、错误/尾拍、program 2 beat 与 DMA 64 beat 争用 | tag、beat 数、RLAST、owner、地址和 payload 一一对应；窗口 high-water 不超过 2；无错误时数据与单窗口逐字一致。 |
-| SoC 功能 | `ENABLE_NPU_AXI=1` 的完整静态 token；分别运行理想 RAM 与 timing-enabled DDR 模型 | 理想 RAM 仅报告功能完成和 raw telemetry；timing-enabled 数据单独报告，不能混用。 |
+| SoC 功能 | `ENABLE_NPU_AXI=1` 的完整静态 token；模型性能测试强制运行 timing-enabled DDR，理想 RAM 仅允许独立功能调试 | 性能日志必须包含 `SOC_DDR_MODEL enabled=1 timing=1 ...`；理想 RAM 结果不得用于 token/s 门禁。 |
 | 时序/资源 | DMA、MIF、L1 局部综合后全 SoC 100 MHz 综合 | WNS 为正；RREADY 不新增跨 L1 bank 仲裁的长组合路径；FIFO/context RAM 推断符合预期。 |
 
 性能门禁应直接使用 telemetry 而不是 CModel 分类项：
