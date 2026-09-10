@@ -22,6 +22,7 @@ CFLAGS := -march=$(ARCH) -mabi=$(ABI) -mcmodel=medany -msmall-data-limit=0 \
 	-I$(PROJECT_ROOT)/driver/include \
 	-I$(PROJECT_ROOT)/soc/sw/bsp/include \
 	-I$(PROJECT_ROOT)/soc/sw/platform
+CFLAGS += $(EXTRA_CFLAGS)
 LDFLAGS := -nostartfiles -nostdlib -static \
 	-T$(PROJECT_ROOT)/soc/sw/bsp/npu_smoke.ld \
 	-Wl,--gc-sections,-Map,$(MAP)

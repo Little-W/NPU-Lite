@@ -24,6 +24,14 @@
 #define QWEN25_FLAG_NPU_POSTPROCESS UINT32_C(8)
 #define QWEN25_ARGMAX_RESULT_L1 UINT32_C(0x17fc0)
 
+#ifndef QWEN25_STAGED_SEGMENT_LIMIT
+#define QWEN25_STAGED_SEGMENT_LIMIT UINT32_C(0)
+#endif
+
+#ifndef QWEN25_USE_PROGRAM_IRQ
+#define QWEN25_USE_PROGRAM_IRQ 1
+#endif
+
 typedef struct {
     uint64_t magic;
     uint32_t version;
@@ -123,6 +131,11 @@ static void fail(uint32_t step, int result)
 
 void npu_smoke_trap(uint64_t cause, uint64_t pc)
 {
+#if QWEN25_USE_PROGRAM_IRQ
+    if (npu_soc_npu_irq_dispatch(&qwen25_platform, cause) == NPU_DRV_OK) {
+        return;
+    }
+#endif
     (void)pc;
     puts_uart("SOC_QWEN25_STAGED_FAIL trap=");
     put_u64(cause);
@@ -132,20 +145,9 @@ void npu_smoke_trap(uint64_t cause, uint64_t pc)
     }
 }
 
-static uint64_t cycle_counter(void)
-{
-    uint64_t value;
-    __asm__ volatile ("rdcycle %0" : "=r"(value));
-    return value;
-}
+static uint64_t cycle_counter(void);
 
-/*
- * PROGRAM_STATUS is level-held until PROGRAM_CLEAR, so sparse polling cannot
- * lose a completion.  A 256-cycle interval adds at most 255 cycles per
- * segment while reducing CPU/MMIO control work and completion-detection
- * traffic.  NPU M_AXI telemetry does not include these MMIO reads, so their
- * effect is assessed only from the end-to-end application cycle count.
- */
+#if !QWEN25_USE_PROGRAM_IRQ
 static int wait_program_sparse(npu_drv_program_status_t *status)
 {
     uint32_t poll;
@@ -164,6 +166,14 @@ static int wait_program_sparse(npu_drv_program_status_t *status)
     }
     return NPU_DRV_ETIMEOUT;
 }
+#endif
+
+static uint64_t cycle_counter(void)
+{
+    uint64_t value;
+    __asm__ volatile ("rdcycle %0" : "=r"(value));
+    return value;
+}
 
 static int run_segment(const qwen25_header_t *header,
                        const qwen25_segment_t *segment,
@@ -171,6 +181,7 @@ static int run_segment(const qwen25_header_t *header,
 {
     npu_drv_global_address_config_t addresses = {{0u}, {0u}, 0u, 0u};
     npu_drv_program_status_t status;
+    uint32_t irq_ticket;
     int result;
 
     addresses.gaddr_bases[1] = QWEN25_PACKAGE_BASE + segment->activation_offset;
@@ -218,12 +229,23 @@ static int run_segment(const qwen25_header_t *header,
             addresses.gaddr_bases[3]);
         if (result != NPU_DRV_OK) return result;
     }
+#if QWEN25_USE_PROGRAM_IRQ
+    result = npu_soc_npu_irq_arm(&qwen25_platform, &irq_ticket);
+    if (result != NPU_DRV_OK) return result;
+#else
+    (void)irq_ticket;
+#endif
     result = npu_drv_program_launch(
         &qwen25_driver,
         QWEN25_PACKAGE_BASE + segment->command_offset,
         segment->command_count);
     if (result != NPU_DRV_OK) return result;
+#if QWEN25_USE_PROGRAM_IRQ
+    result = npu_soc_npu_irq_wait_program(
+        &qwen25_platform, irq_ticket, &status);
+#else
     result = wait_program_sparse(&status);
+#endif
     if (result != NPU_DRV_OK) {
         puts_uart("SOC_QWEN25_STAGED_PROGRAM_ERROR status=");
         put_u64(status.error_status);
@@ -284,6 +306,10 @@ int main(void)
     segments = (const qwen25_segment_t *)(uintptr_t)(
         QWEN25_PACKAGE_BASE + header->table_offset);
     npu_soc_platform_init(&qwen25_platform, &qwen25_driver, QWEN25_POLL_LIMIT);
+#if QWEN25_USE_PROGRAM_IRQ
+    result = npu_soc_npu_irq_enable(&qwen25_platform, &qwen25_driver);
+    if (result != NPU_DRV_OK) fail(5u, result);
+#endif
     started = cycle_counter();
     for (segment_index = 0u; segment_index < header->segment_count; ++segment_index) {
         const qwen25_segment_t *segment = &segments[segment_index];
@@ -307,7 +333,22 @@ int main(void)
             put_u64(cycle_counter() - started);
             puts_uart("\n");
         }
+        if (QWEN25_STAGED_SEGMENT_LIMIT != 0u &&
+            segment_index + 1u == QWEN25_STAGED_SEGMENT_LIMIT) {
+            puts_uart("SOC_QWEN25_STAGED_IRQ_SMOKE segments=");
+            put_u64(segment_index + 1u);
+            puts_uart(" interrupts=");
+            put_u64(qwen25_platform.npu_irq_sequence);
+            puts_uart(" cycles=");
+            put_u64(cycle_counter() - started);
+            puts_uart("\nSOC_QWEN25_STAGED_PASS\n");
+            return 0;
+        }
     }
+#if QWEN25_USE_PROGRAM_IRQ
+    result = npu_soc_npu_irq_disable(&qwen25_platform);
+    if (result != NPU_DRV_OK) fail(6u, result);
+#endif
     result = read_npu_argmax(&token);
     if (result != NPU_DRV_OK) fail(3u, result);
     elapsed = cycle_counter() - started;

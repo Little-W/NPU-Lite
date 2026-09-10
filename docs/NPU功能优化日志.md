@@ -1152,3 +1152,24 @@ python3 soc/tools/lfm2_static_decode_ddr_image.py verify \
 - 本结果仍是 staged activation 微基准。下一项主优化是由编译器将逐 tile 权重 DMA 合并
   为约 128 KiB resident block，并用两个 L1 bank 交替预取；完整数值图三轮会话仍需单独
   验收。
+
+## 2026-09-10：SoC NPU program completion 中断与 WFI 等待
+
+- 裸机 SoC 平台新增 NPU program completion 中断接口。NPU 汇总中断继续使用 PLIC
+  source 12；启动时清除旧状态并打开 done/exception/error，程序 launch 前取得 sequence
+  ticket，CPU 进入 `WFI`。Machine external ISR 直接读取并 ACK `IRQ_STATUS`，随后由
+  `PROGRAM_STATUS` 校验整段 command 的 submitted/completed/error 终态。中断只负责唤醒，
+  不替代硬件 program 完成状态。
+- 最小启动 trap 现保存全部 caller-saved RV64 寄存器，允许 ISR 返回后以 `mret` 恢复被
+  中断代码。Qwen2.5 staged 应用默认采用该路径，同时保留编译期开关用于与 256-cycle
+  稀疏轮询做同一 RTL、同一 package 的 A/B。
+- 单 segment 实测 170 条命令完成后恰好产生 1 次 program IRQ，应用周期为 86,766；
+  8 segment 连续 arm/ACK/WFI 实测 1,304 条命令、8 次 IRQ 全部完成，输出物理 PE slot
+  为 **110,592/110,592（100%）**。DMA/Matrix 完成数为 872/432，说明中断切换没有丢失
+  command 或破坏阵列利用率。
+- direct-MMIO ISR 的 8-segment 应用周期为 **617,331**，比通用 driver callback 版本
+  618,597 少 1,266 cycle；同条件稀疏轮询为 615,691 cycle，中断仍多 1,640 cycle，约
+  205 cycle/segment。另一方面 600k-cycle 采样中 retired CPU instructions 从轮询的
+  423,146 降至约 340.9k，减少约 **19.4%**，CPU 等待期可完全休眠。当前 439 个小程序
+  会放大 ISR 固定成本；需结合 resident weight block 和 program/segment 合并后再做完整
+  token 周期验收。

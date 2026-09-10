@@ -3,6 +3,8 @@
 #include "npu_soc.h"
 #include "soc_dma.h"
 #include "npu_tvm_runtime.h"
+#include "int_handler.h"
+#include "plic.h"
 #include "uart.h"
 
 #include <stddef.h>
@@ -19,9 +21,31 @@ enum {
     NPU_SOC_CMD_ALIAS_SUBMIT = 0x020090u
 };
 
+enum {
+    NPU_SOC_MSTATUS_MIE = 1u << 3,
+    NPU_SOC_MIE_MEIE = 1u << 11
+};
+
+#define NPU_SOC_MACHINE_EXTERNAL_CAUSE \
+    (UINT64_C(1) << 63u | UINT64_C(11))
+
 static inline void npu_soc_fence(void)
 {
     __asm__ volatile ("fence rw, rw" ::: "memory");
+}
+
+static inline void npu_soc_machine_external_enable(void)
+{
+    const uintptr_t meie = NPU_SOC_MIE_MEIE;
+    const uintptr_t mie = NPU_SOC_MSTATUS_MIE;
+    __asm__ volatile ("csrs mie, %0" : : "r"(meie) : "memory");
+    __asm__ volatile ("csrs mstatus, %0" : : "r"(mie) : "memory");
+}
+
+static inline void npu_soc_machine_external_disable(void)
+{
+    const uintptr_t meie = NPU_SOC_MIE_MEIE;
+    __asm__ volatile ("csrc mie, %0" : : "r"(meie) : "memory");
 }
 
 static volatile uint64_t *npu_soc_reg(npu_soc_platform_t *platform,
@@ -267,6 +291,9 @@ void npu_soc_platform_init(npu_soc_platform_t *platform,
     platform->dma_arena = (void *)0;
     platform->dma_arena_bytes = 0u;
     platform->dma_arena_in_use = 0u;
+    platform->irq_driver = (npu_driver_t *)0;
+    platform->npu_irq_sequence = 0u;
+    platform->npu_irq_causes = 0u;
     operations.context = platform;
     operations.mmio_read64 = npu_soc_mmio_read64;
     operations.mmio_write64 = npu_soc_mmio_write64;
@@ -279,6 +306,122 @@ void npu_soc_platform_init(npu_soc_platform_t *platform,
     operations.cache_invalidate = npu_soc_cache_invalidate;
     operations.relax = npu_soc_relax;
     (void)npu_drv_init(driver, &operations);
+}
+
+int npu_soc_npu_irq_enable(npu_soc_platform_t *platform,
+                           npu_driver_t *driver)
+{
+    int result;
+
+    if (platform == (npu_soc_platform_t *)0 ||
+        driver == (npu_driver_t *)0) {
+        return NPU_DRV_EINVAL;
+    }
+    platform->irq_driver = driver;
+    platform->npu_irq_sequence = 0u;
+    platform->npu_irq_causes = 0u;
+    result = npu_drv_irq_ack(driver, NPU_DRV_IRQ_ALL);
+    if (result != NPU_DRV_OK) return result;
+    result = npu_drv_irq_enable(driver, NPU_DRV_IRQ_ALL);
+    if (result != NPU_DRV_OK) return result;
+
+    /* PLIC source 12 is the combined NPU done/exception/error level. */
+    PLIC->int_pri[NPU_IRQn] = 1u;
+    PLIC->int_en |= UINT32_C(1) << NPU_IRQn;
+    npu_soc_fence();
+    npu_soc_machine_external_enable();
+    return NPU_DRV_OK;
+}
+
+int npu_soc_npu_irq_arm(npu_soc_platform_t *platform, uint32_t *ticket)
+{
+    if (platform == (npu_soc_platform_t *)0 || ticket == (uint32_t *)0 ||
+        platform->irq_driver == (npu_driver_t *)0) {
+        return NPU_DRV_EINVAL;
+    }
+    /* The ISR ACKs every observed cause.  Avoid another device MMIO write at
+     * each program boundary; clearing the software latch is sufficient. */
+    platform->npu_irq_causes = 0u;
+    npu_soc_fence();
+    *ticket = platform->npu_irq_sequence;
+    return NPU_DRV_OK;
+}
+
+int npu_soc_npu_irq_dispatch(npu_soc_platform_t *platform, uint64_t cause)
+{
+    uint64_t irq_status;
+
+    if (platform == (npu_soc_platform_t *)0 ||
+        platform->irq_driver == (npu_driver_t *)0 ||
+        cause != NPU_SOC_MACHINE_EXTERNAL_CAUSE) {
+        return NPU_DRV_EINVAL;
+    }
+    /* This is the latency-critical ISR path.  Use the SoC MMIO aperture
+     * directly instead of traversing the generic driver callback table. */
+    irq_status = *npu_soc_reg(platform, NPU_DRV_REG_IRQ_STATUS)
+               & NPU_DRV_IRQ_ALL;
+    if (irq_status == 0u) {
+        /* A registered PLIC level may survive briefly after device ACK. */
+        return NPU_DRV_OK;
+    }
+    *npu_soc_reg(platform, NPU_DRV_REG_IRQ_STATUS) = irq_status;
+    platform->npu_irq_causes |= irq_status;
+    platform->npu_irq_sequence++;
+    npu_soc_fence();
+    return NPU_DRV_OK;
+}
+
+int npu_soc_npu_irq_wait_program(npu_soc_platform_t *platform,
+                                 uint32_t ticket,
+                                 npu_drv_program_status_t *status)
+{
+    if (platform == (npu_soc_platform_t *)0 ||
+        platform->irq_driver == (npu_driver_t *)0 ||
+        status == (npu_drv_program_status_t *)0) {
+        return NPU_DRV_EINVAL;
+    }
+    for (;;) {
+        int result;
+        uint64_t causes;
+
+        while (platform->npu_irq_sequence == ticket) {
+            __asm__ volatile ("wfi" ::: "memory");
+        }
+        ticket = platform->npu_irq_sequence;
+        causes = platform->npu_irq_causes;
+        result = npu_drv_program_status(platform->irq_driver, status);
+        if (result != NPU_DRV_OK) return result;
+        if (status->done != 0u) {
+            if (status->error != 0u ||
+                (causes & (NPU_DRV_IRQ_EXCEPTION | NPU_DRV_IRQ_ERROR)) != 0u) {
+                return NPU_DRV_EDEVICE;
+            }
+            return NPU_DRV_OK;
+        }
+        if ((causes & (NPU_DRV_IRQ_EXCEPTION | NPU_DRV_IRQ_ERROR)) != 0u) {
+            return NPU_DRV_EDEVICE;
+        }
+        platform->npu_irq_causes = 0u;
+    }
+}
+
+int npu_soc_npu_irq_disable(npu_soc_platform_t *platform)
+{
+    int result;
+
+    if (platform == (npu_soc_platform_t *)0 ||
+        platform->irq_driver == (npu_driver_t *)0) {
+        return NPU_DRV_EINVAL;
+    }
+    npu_soc_machine_external_disable();
+    PLIC->int_en &= ~(UINT32_C(1) << NPU_IRQn);
+    npu_soc_fence();
+    result = npu_drv_irq_enable(platform->irq_driver, 0u);
+    if (result == NPU_DRV_OK) {
+        result = npu_drv_irq_ack(platform->irq_driver, NPU_DRV_IRQ_ALL);
+    }
+    platform->irq_driver = (npu_driver_t *)0;
+    return result;
 }
 
 int npu_soc_tvm_runtime_register(npu_soc_platform_t *platform,
