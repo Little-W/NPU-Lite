@@ -15,6 +15,7 @@ module npu_reconfigurable_matrix_vector_array_probe (
   input  logic [16*64-1:0]  b_root_operands_i,
   input  logic              accum_clear_i,
   input  logic              accum_load_valid_i,
+  output logic              accum_load_ready_o,
   input  logic [3:0]        accum_control_context_i,
   input  logic [3:0]        accum_read_context_i,
   input  logic [15:0]       accum_load_mask_i,
@@ -28,6 +29,8 @@ module npu_reconfigurable_matrix_vector_array_probe (
   input  logic              b_advance_i,
   input  logic [15:0]       pe_enable_i,
   output logic [16*48-1:0]  accums_o,
+  output logic              physical_step_active_o,
+  output logic [4:0]        physical_active_pe_count_o,
   output logic              pipeline_pending_o
 );
 
@@ -50,6 +53,7 @@ module npu_reconfigurable_matrix_vector_array_probe (
     .b_root_operands_i(b_root_operands_i),
     .accum_clear_i(accum_clear_i),
     .accum_load_valid_i(accum_load_valid_i),
+    .accum_load_ready_o(accum_load_ready_o),
     .accum_control_context_i(accum_control_context_i),
     .accum_read_context_i(accum_read_context_i),
     .accum_load_mask_i(accum_load_mask_i),
@@ -63,6 +67,8 @@ module npu_reconfigurable_matrix_vector_array_probe (
     .b_advance_i(b_advance_i),
     .pe_enable_i(pe_enable_i),
     .accums_o(accums_o),
+    .physical_step_active_o(physical_step_active_o),
+    .physical_active_pe_count_o(physical_active_pe_count_o),
     .pipeline_pending_o(pipeline_pending_o)
   );
 

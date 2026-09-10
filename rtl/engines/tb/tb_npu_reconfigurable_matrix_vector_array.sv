@@ -23,6 +23,7 @@ module tb_npu_reconfigurable_matrix_vector_array;
   logic [16*64-1:0] b_roots;
   logic accum_clear;
   logic accum_load_valid;
+  logic accum_load_ready;
   logic [3:0] accum_control_context;
   logic [3:0] accum_read_context;
   logic [15:0] accum_load_mask;
@@ -36,6 +37,8 @@ module tb_npu_reconfigurable_matrix_vector_array;
   logic b_advance;
   logic [15:0] pe_enable;
   logic [16*48-1:0] accums;
+  logic physical_step_active;
+  logic [4:0] physical_active_pe_count;
   logic pipeline_pending;
 
   longint signed expected [0:15];
@@ -60,6 +63,7 @@ module tb_npu_reconfigurable_matrix_vector_array;
     .b_root_operands_i(b_roots),
     .accum_clear_i(accum_clear),
     .accum_load_valid_i(accum_load_valid),
+    .accum_load_ready_o(accum_load_ready),
     .accum_control_context_i(accum_control_context),
     .accum_read_context_i(accum_read_context),
     .accum_load_mask_i(accum_load_mask),
@@ -73,6 +77,8 @@ module tb_npu_reconfigurable_matrix_vector_array;
     .b_advance_i(b_advance),
     .pe_enable_i(pe_enable),
     .accums_o(accums),
+    .physical_step_active_o(physical_step_active),
+    .physical_active_pe_count_o(physical_active_pe_count),
     .pipeline_pending_o(pipeline_pending)
   );
 
@@ -163,17 +169,18 @@ module tb_npu_reconfigurable_matrix_vector_array;
       a_valid = 1'b0;
       b_valid = 1'b0;
 
-      /* Two K panels, sixteen spatial contexts each.  The second panel is
-       * inserted on the same edge that consumes the first, so every one of
-       * the 32 compute cycles must be accepted without an intervening gap. */
+      /* Two K panels, sixteen spatial contexts each.  Eight physical PEs
+       * accept one logical sixteen-lane step every two cycles. */
       for (integer panel = 0; panel < 2; panel++) begin
         for (integer context_index = 0;
              context_index < 16; context_index++) begin
           @(negedge clk);
-          if (!step_ready)
-            $fatal(1,
-              "full tile underrun dtype=%0d panel=%0d context=%0d",
-              selected_dtype, panel, context_index);
+          while (!step_ready) begin
+            step_valid = 1'b0;
+            @(posedge clk);
+            #1;
+            @(negedge clk);
+          end
           step_valid = 1'b1;
           step_context = context_index[3:0];
           a_group = context_index / 4;
@@ -209,10 +216,10 @@ module tb_npu_reconfigurable_matrix_vector_array;
 
       @(negedge clk);
       step_valid = 1'b0;
-      @(posedge clk);
-      #1;
-      if (pipeline_pending)
-        $fatal(1, "full tile context pipeline did not drain");
+      while (pipeline_pending) begin
+        @(posedge clk);
+        #1;
+      end
 
       for (integer context_index = 0;
            context_index < 16; context_index++) begin
@@ -330,9 +337,12 @@ module tb_npu_reconfigurable_matrix_vector_array;
 
       for (integer step = 0; step < 12; step++) begin
         @(negedge clk);
-        if (!step_ready)
-          $fatal(1, "operand double buffer underrun topology=%0d step=%0d",
-                 selected_topology, step);
+        while (!step_ready) begin
+          step_valid = 1'b0;
+          @(posedge clk);
+          #1;
+          @(negedge clk);
+        end
         step_valid = 1'b1;
         a_advance = selected_topology != TOPOLOGY_1X16 || step == 11;
         b_advance = 1'b1;
@@ -358,11 +368,10 @@ module tb_npu_reconfigurable_matrix_vector_array;
       end
       @(negedge clk);
       step_valid = 1'b0;
-      @(posedge clk);
-      #1;
-      if (pipeline_pending)
-        $fatal(1, "pipeline did not drain topology=%0d dtype=%0d",
-               selected_topology, selected_dtype);
+      while (pipeline_pending) begin
+        @(posedge clk);
+        #1;
+      end
       check_accums("continuous stream");
     end
   endtask
@@ -448,8 +457,13 @@ module tb_npu_reconfigurable_matrix_vector_array;
       #1;
 
       @(negedge clk);
-      if (!step_ready)
-        $fatal(1, "prefilled second pair did not sustain the compute window");
+      while (!step_ready) begin
+        step_valid = 1'b0;
+        @(posedge clk);
+        #1;
+        @(negedge clk);
+      end
+      step_valid = 1'b1;
       a_roots = second_a;
       b_roots = second_b;
       add_expected();
@@ -458,8 +472,10 @@ module tb_npu_reconfigurable_matrix_vector_array;
 
       @(negedge clk);
       step_valid = 1'b0;
-      @(posedge clk);
-      #1;
+      while (pipeline_pending) begin
+        @(posedge clk);
+        #1;
+      end
       check_accums("arbitrated double-buffer prefill");
     end
   endtask

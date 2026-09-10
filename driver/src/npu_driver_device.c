@@ -139,7 +139,7 @@ int npu_drv_set_base(npu_driver_t *driver,
             return NPU_DRV_ERANGE;
         }
     } else if (npu_drv_l1_address_register(register_offset)) {
-        if ((address & ~NPU_DRV_L1_ADDR_MASK) != 0u) {
+        if (address > NPU_DRV_L1_ADDR_MAX) {
             return NPU_DRV_ERANGE;
         }
     } else {

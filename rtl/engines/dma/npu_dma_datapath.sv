@@ -240,10 +240,10 @@ module npu_dma_datapath (
   wire [9:0] fast_page_beats_left =
     10'((13'd4096 - {1'b0, current_src_addr_q[11:0]}) >> 3);
   wire source_addr_fits_space =
-    src_space == 0 ? (current_src_addr_q[48:20] == 0)
+    src_space == 0 ? (current_src_addr_q[48:21] == 0)
                    : (current_src_addr_q[48] == 0);
   wire destination_addr_fits_space =
-    dst_space == 0 ? (current_dst_addr_q[48:20] == 0)
+    dst_space == 0 ? (current_dst_addr_q[48:21] == 0)
                    : (current_dst_addr_q[48] == 0);
 
   always_comb begin
@@ -378,7 +378,7 @@ module npu_dma_datapath (
     gather_mul_sum = gather_mul_accum_q +
       (gather_mul_multiplier_q[0] ? gather_mul_multiplicand_q : 49'd0);
     gather_index_addr_wide =
-      {1'b0, index_base[19:0]} + {10'd0, gather_block_index_q, 2'd0};
+      index_base[20:0] + {10'd0, gather_block_index_q, 2'd0};
   end
 
   always_comb begin
@@ -490,7 +490,7 @@ module npu_dma_datapath (
   assign progress_o = progress_q;
   assign gather_index_addr_o = gather_index_addr_wide;
   assign gather_index_in_range_o =
-    index_base[63:20] == 0 && gather_index_addr_wide <= 21'h0f_fffc;
+    index_base[63:21] == 0 && gather_index_addr_wide <= 21'h17_fffc;
   assign gather_mul_last_o = gather_mul_bit_q == 4'd12;
 
   always_comb begin

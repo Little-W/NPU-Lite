@@ -3,7 +3,7 @@ package npu_rtl_pkg;
   /* verilator lint_off UNUSEDPARAM */
   localparam int unsigned NPU_DATA_W         = 64;
   localparam int unsigned NPU_GADDR_W        = 48;
-  localparam int unsigned NPU_L1_ADDR_W      = 20;
+  localparam int unsigned NPU_L1_ADDR_W      = 21;
   localparam int unsigned NPU_CMD_W          = 128;
   localparam int unsigned NPU_DESC_W         = 2048;
   localparam int unsigned NPU_DESC_MAX_BYTES = NPU_DESC_W / 8;

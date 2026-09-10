@@ -242,7 +242,7 @@ module npu_inline_desc_decode (
         {25'd0, reference[23:0]};
       if (!reference[27])
         return (reference[26:24] == 3'd0) &&
-               (reference[23:20] == 4'd0);
+               (reference[23:21] == 3'd0);
       return (reference[26:24] <= 3'd5) && !address_sum[48];
     end
   endfunction
@@ -251,7 +251,7 @@ module npu_inline_desc_decode (
     logic [47:0] address_sum;
     begin
       if (!reference[27])
-        return {44'd0, reference[19:0]};
+        return {43'd0, reference[20:0]};
       address_sum =
         aref_base(reference[26:24]) +
         {24'd0, reference[23:0]};

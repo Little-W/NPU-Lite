@@ -16,7 +16,7 @@ module npu_dma_controller (
   output logic          l1_req_valid_o,
   input  logic          l1_req_ready_i,
   output logic          l1_req_write_o,
-  output logic [19:0]   l1_req_addr_o,
+  output logic [20:0]   l1_req_addr_o,
   output logic [63:0]   l1_req_wdata_o,
   output logic [7:0]    l1_req_wstrb_o,
   input  logic          l1_rsp_valid_i,
@@ -150,11 +150,11 @@ module npu_dma_controller (
   wire [31:0] segment_stride = desc_q[16'hac * 8 +: 32];
   wire unused_command_id = ^command_id_i;
   wire unused_desc_fields = ^{
-    src_base[19:0],
+    src_base[20:0],
     numeric_cfg[16:10],
     numeric_cfg[5:2],
     shape_packed[159:32],
-    index_base[19:0],
+    index_base[20:0],
     dp_current_src_addr_i[48],
     dp_current_dst_addr_i[48]
   };
@@ -197,11 +197,11 @@ module npu_dma_controller (
     desc_q[16'h46 * 8 + 7 -: 7] == 0 &&
     desc_q[16'h47 * 8 + 7 -: 7] == 0 &&
     !src_reserved_bit && !dst_reserved_bit &&
-    !((src_space == 0 && src_base[63:20] != 0 &&
+    !((src_space == 0 && src_base[63:21] != 0 &&
        opcode_q != NPU_DMA_FILL) ||
       (src_space == 1 && src_base[63:48] != 0 &&
        opcode_q != NPU_DMA_FILL) ||
-      (dst_space == 0 && dst_base[63:20] != 0) ||
+      (dst_space == 0 && dst_base[63:21] != 0) ||
       (dst_space == 1 && dst_base[63:48] != 0)) &&
     !(opcode_q == NPU_DMA_COPY_1D && rank != 1) &&
     !(opcode_q == NPU_DMA_TRANSPOSE_2D &&
@@ -215,7 +215,7 @@ module npu_dma_controller (
       (rank != 1 ||
        src_space != (scatter_mode ? 8'd0 : 8'd1) ||
        dst_space != (scatter_mode ? 8'd1 : 8'd0) ||
-       index_base[63:20] != 0 || convert_mode != 0 ||
+       index_base[63:21] != 0 || convert_mode != 0 ||
        src_dtype != dst_dtype || numeric_cfg[3:2] != NPU_DTYPE_INT32 ||
        segment_count == 0 || segment_count > 16'd256 ||
        segment_bytes == 0 || segment_bytes > 16'd4096 ||
@@ -312,7 +312,7 @@ module npu_dma_controller (
 
     l1_req_valid_o = 1'b0;
     l1_req_write_o = 1'b0;
-    l1_req_addr_o = 20'd0;
+    l1_req_addr_o = 21'd0;
     l1_req_wdata_o = 64'd0;
     l1_req_wstrb_o = 8'd0;
     l1_rsp_ready_o = 1'b0;
@@ -327,7 +327,7 @@ module npu_dma_controller (
 
     if (state_q == ST_GATHER_INDEX_REQ) begin
       l1_req_valid_o = dp_gather_index_in_range_i;
-      l1_req_addr_o = {dp_gather_index_addr_i[19:3], 3'b000};
+      l1_req_addr_o = {dp_gather_index_addr_i[20:3], 3'b000};
     end
 
     if (state_q == ST_GATHER_INDEX_RSP)
@@ -336,7 +336,7 @@ module npu_dma_controller (
     if (state_q == ST_READ_REQ) begin
       if (dp_src_space_i == 0) begin
         l1_req_valid_o = 1'b1;
-        l1_req_addr_o = {dp_current_src_addr_i[19:3], 3'b000};
+        l1_req_addr_o = {dp_current_src_addr_i[20:3], 3'b000};
       end else begin
         mif_req_valid_o = 1'b1;
         mif_req_addr_o = {dp_current_src_addr_i[47:3], 3'b000};
@@ -349,7 +349,7 @@ module npu_dma_controller (
     if (state_q == ST_RMW_REQ) begin
       if (dp_dst_space_i == 0) begin
         l1_req_valid_o = 1'b1;
-        l1_req_addr_o = {dp_current_dst_addr_i[19:3], 3'b000};
+        l1_req_addr_o = {dp_current_dst_addr_i[20:3], 3'b000};
       end else begin
         mif_req_valid_o = 1'b1;
         mif_req_addr_o = {dp_current_dst_addr_i[47:3], 3'b000};
@@ -360,7 +360,7 @@ module npu_dma_controller (
       if (dp_dst_space_i == 0) begin
         l1_req_valid_o = 1'b1;
         l1_req_write_o = 1'b1;
-        l1_req_addr_o = {dp_current_dst_addr_i[19:3], 3'b000};
+        l1_req_addr_o = {dp_current_dst_addr_i[20:3], 3'b000};
         l1_req_wdata_o = dp_write_data_i;
         l1_req_wstrb_o = dp_write_strb_i;
       end else begin
@@ -437,11 +437,11 @@ module npu_dma_controller (
             fail_task(NPU_STATUS_BAD_DESC, 48'd0);
           else if (src_reserved_bit != 1'b0 || dst_reserved_bit != 1'b0)
             fail_task(NPU_STATUS_BAD_DESC, 48'd0);
-          else if ((src_space == 0 && src_base[63:20] != 0 &&
+          else if ((src_space == 0 && src_base[63:21] != 0 &&
                     opcode_q != NPU_DMA_FILL) ||
                    (src_space == 1 && src_base[63:48] != 0 &&
                     opcode_q != NPU_DMA_FILL) ||
-                   (dst_space == 0 && dst_base[63:20] != 0) ||
+                   (dst_space == 0 && dst_base[63:21] != 0) ||
                    (dst_space == 1 && dst_base[63:48] != 0))
             fail_task(NPU_STATUS_ADDR_FAULT, 48'd0);
           else if (opcode_q == NPU_DMA_COPY_1D && rank != 1)
@@ -459,7 +459,7 @@ module npu_dma_controller (
                    (rank != 1 ||
                     src_space != (scatter_mode ? 8'd0 : 8'd1) ||
                     dst_space != (scatter_mode ? 8'd1 : 8'd0) ||
-                    index_base[63:20] != 0 || convert_mode != 0 ||
+                    index_base[63:21] != 0 || convert_mode != 0 ||
                     src_dtype != dst_dtype ||
                     numeric_cfg[3:2] != NPU_DTYPE_INT32 ||
                     segment_count == 0 || segment_count > 16'd256 ||

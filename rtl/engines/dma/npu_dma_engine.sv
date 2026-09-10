@@ -17,7 +17,7 @@ module npu_dma_engine (
   output logic          l1_req_valid_o,
   input  logic          l1_req_ready_i,
   output logic          l1_req_write_o,
-  output logic [19:0]   l1_req_addr_o,
+  output logic [20:0]   l1_req_addr_o,
   output logic [63:0]   l1_req_wdata_o,
   output logic [7:0]    l1_req_wstrb_o,
   input  logic          l1_rsp_valid_i,
@@ -95,7 +95,7 @@ module npu_dma_engine (
 
   logic ctrl_l1_req_valid;
   logic ctrl_l1_req_write;
-  logic [19:0] ctrl_l1_req_addr;
+  logic [20:0] ctrl_l1_req_addr;
   logic [63:0] ctrl_l1_req_wdata;
   logic [7:0] ctrl_l1_req_wstrb;
   logic ctrl_l1_rsp_ready;
@@ -108,7 +108,7 @@ module npu_dma_engine (
   logic ctrl_mif_rsp_ready;
   logic stream_l1_req_valid;
   logic stream_l1_req_write;
-  logic [19:0] stream_l1_req_addr;
+  logic [20:0] stream_l1_req_addr;
   logic [63:0] stream_l1_req_wdata;
   logic [7:0] stream_l1_req_wstrb;
   logic stream_l1_rsp_ready;
@@ -251,7 +251,7 @@ module npu_dma_engine (
     .clk_i(clk_i),
     .reset_n(reset_n),
     .start_i(stream_start),
-    .dst_addr_i(dp_current_dst_addr[19:0]),
+    .dst_addr_i(dp_current_dst_addr[20:0]),
     .src_addr_i(dp_current_src_addr[47:0]),
     .beats_i(dp_fast_beats_remaining),
     .active_o(stream_active),

@@ -384,10 +384,10 @@ module tb_npu_matrix_direct_array_engine;
       for (integer index = 0; index < MEM_BYTES; index++)
         l1.mem[index] = 8'd0;
       for (integer k = 0; k < K_SIZE; k++) begin
-        l1.mem[A_BASE + k] = a_value(NPU_DTYPE_INT8, 0, k);
+        l1.mem[A_BASE + k] = 8'(a_value(NPU_DTYPE_INT8, 0, k));
         for (integer col = 0; col < 16; col++) begin
           address = B_BASE + (k / 8) * 64 + (k % 8) * 8 + col / 2;
-          write_int4(address, col, b_value(NPU_DTYPE_INT8, k, col));
+          write_int4(address, col, 4'(b_value(NPU_DTYPE_INT8, k, col)));
         end
       end
       for (integer group = 0; group < 2; group++) begin
@@ -946,9 +946,9 @@ module tb_npu_matrix_direct_array_engine;
         $fatal(1, "%s status=%0d fault=%h", label, done_status,
                done_fault_addr);
       if (done_progress != (q6_block_partials
-          ? ((k_size + 15) / 16) * n_size
+          ? ((64'(k_size) + 15) / 16) * n_size
           : (q4_block_partials
-              ? ((k_size + 31) / 32) * n_size : m_size * n_size)))
+              ? ((64'(k_size) + 31) / 32) * n_size : m_size * n_size)))
         $fatal(1, "%s progress=%0d", label, done_progress);
       if (compute_cycles != expected_groups * expected_contexts)
         $fatal(1, "%s physical PE steps=%0d expected=%0d",
@@ -958,21 +958,25 @@ module tb_npu_matrix_direct_array_engine;
         $fatal(1, "%s accepted PE steps=%0d expected=%0d",
                label, dut.u_datapath.active_step_cycles_o,
                expected_groups * expected_contexts);
-      if (!panel_gaps && dut.u_datapath.compute_window_cycles_o !=
-          dut.u_datapath.active_step_cycles_o)
-        $fatal(1, "%s PE compute window stalled active=%0d window=%0d",
-               label, dut.u_datapath.active_step_cycles_o,
-               dut.u_datapath.compute_window_cycles_o);
+      if (!panel_gaps &&
+          (dut.u_datapath.compute_window_cycles_o <
+             expected_groups * expected_contexts ||
+           dut.u_datapath.compute_window_cycles_o >
+             expected_groups * expected_contexts * 2))
+        $fatal(1, "%s eight-PE compute window=%0d outside [%0d,%0d]",
+               label, dut.u_datapath.compute_window_cycles_o,
+               expected_groups * expected_contexts,
+               expected_groups * expected_contexts * 2);
       if (dut.u_datapath.active_pe_slots_o !=
           expected_groups * m_size * n_size)
         $fatal(1, "%s active PE slots=%0d expected=%0d", label,
                dut.u_datapath.active_pe_slots_o,
                expected_groups * m_size * n_size);
       if (dut.u_datapath.available_pe_slots_o !=
-          dut.u_datapath.compute_window_cycles_o * 16)
+          dut.u_datapath.compute_window_cycles_o * 8)
         $fatal(1, "%s available PE slots=%0d window-derived=%0d", label,
                dut.u_datapath.available_pe_slots_o,
-               dut.u_datapath.compute_window_cycles_o * 16);
+               dut.u_datapath.compute_window_cycles_o * 8);
       if ((dtype == npu_engine_pkg::NPU_DTYPE_INT4 || b_int4 ||
            q6_block_partials) &&
           m_size == 1) begin
@@ -997,7 +1001,8 @@ module tb_npu_matrix_direct_array_engine;
                  k < (block + 1) * (q6_block_partials ? 16 : 32); k++)
               expected += a_value(dtype, 0, k) *
                 (q6_block_partials
-                  ? q6_b_value(k, col) : b_value(dtype, k, col));
+                  ? 64'(q6_b_value(k, col))
+                  : 64'(b_value(dtype, k, col)));
             address = C_BASE + block * 64 + col * 4;
             if (read_s32(address) != $signed(expected[31:0]))
               $fatal(1, "%s block=%0d col=%0d got=%0d expected=%0d",
@@ -1096,10 +1101,11 @@ module tb_npu_matrix_direct_array_engine;
       end
       if (!array_uop_rsp_valid)
         $fatal(1, "array micro-op response timeout");
-      if (cycle_count - accept_cycle != 5)
+      if (cycle_count - accept_cycle < 5 ||
+          cycle_count - accept_cycle > 6)
         $fatal(
           1,
-          "array micro-op latency=%0d expected 5 cycles",
+          "array micro-op latency=%0d expected 5..6 cycles",
           cycle_count - accept_cycle
         );
     end

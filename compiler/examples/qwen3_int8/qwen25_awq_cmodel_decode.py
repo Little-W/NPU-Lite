@@ -530,6 +530,39 @@ class FullCModelOperators:
         self._record_error(name, actual, a @ b)
         return actual
 
+    def matmul_rows_shared_right(
+        self, name: str, left: np.ndarray, right: np.ndarray
+    ) -> np.ndarray:
+        """Run several independent rows while loading the shared B matrix once.
+
+        GQA heads that select the same KV head share an identical key/value
+        matrix.  Quantizing A per row preserves the former per-head numeric
+        contract, while one Direct Matrix invocation avoids loading B once
+        for every query head.
+        """
+        a = np.asarray(left, dtype=np.float32)
+        b = np.asarray(right, dtype=np.float32)
+        if a.ndim != 2 or b.ndim != 2 or a.shape[1] != b.shape[0]:
+            raise CModelDecodeError(f"{name} has invalid grouped Matrix dimensions")
+        qa = np.empty(a.shape, dtype=np.int8)
+        row_scales = np.empty((a.shape[0], 1), dtype=np.float32)
+        for row in range(a.shape[0]):
+            encoded, scale = self._quantize(a[row], 127)
+            qa[row] = encoded.astype(np.int8)
+            row_scales[row, 0] = np.float32(scale)
+        qb16, b_scale = self._quantize(b, 127)
+        qb = qb16.astype(np.int8)
+        template = self.matmul_templates.get(a.shape[0], a.shape[1], b.shape[1])
+        constants = template.constant_image(pack_matrix_b(qb, dtype="int8"))
+        accumulator = self.runtime.invoke(template, constants, qa)
+        self._accumulate_counters("matrix")
+        self.invocations["matrix"] += 1
+        actual = accumulator.astype(np.float32) * (
+            row_scales * np.float32(b_scale)
+        )
+        self._record_error(name, actual, a @ b)
+        return actual
+
     def softmax(self, name: str, values: np.ndarray) -> np.ndarray:
         source = np.asarray(values, dtype=np.float32).reshape(-1)
         bucket = next(
@@ -665,21 +698,26 @@ def _full_cmodel_decode(
         values = np.concatenate((prefix_value, value[:, None, :]), axis=1)
         updated_cache.append((keys, values))
         context = np.empty((head_count, head_dim), dtype=np.float32)
-        for head in range(head_count):
-            kv_head = head // repeats
-            scores = operators.matmul(
-                f"layer{layer_index}.qk.h{head}",
-                query[head : head + 1],
+        for kv_head in range(kv_head_count):
+            head_start = kv_head * repeats
+            head_stop = head_start + repeats
+            scores = operators.matmul_rows_shared_right(
+                f"layer{layer_index}.qk.kv{kv_head}",
+                query[head_start:head_stop],
                 keys[kv_head].T,
-            ).reshape(-1) * np.float32(head_dim ** -0.5)
-            probability = operators.softmax(
-                f"layer{layer_index}.softmax.h{head}", scores
-            )
-            context[head] = operators.matmul(
-                f"layer{layer_index}.pv.h{head}",
-                probability.reshape(1, -1),
+            ) * np.float32(head_dim ** -0.5)
+            probability = np.empty_like(scores)
+            for local_head in range(repeats):
+                head = head_start + local_head
+                probability[local_head] = operators.softmax(
+                    f"layer{layer_index}.softmax.h{head}",
+                    scores[local_head],
+                )
+            context[head_start:head_stop] = operators.matmul_rows_shared_right(
+                f"layer{layer_index}.pv.kv{kv_head}",
+                probability,
                 values[kv_head],
-            ).reshape(-1)
+            )
         attention = linear(layer.self_attn.o_proj, context.reshape(-1))
         hidden = operators.residual(
             f"layer{layer_index}.residual0", residual0, attention

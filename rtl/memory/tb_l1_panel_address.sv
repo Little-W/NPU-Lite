@@ -12,7 +12,7 @@ module tb_l1_panel_address;
   logic [14:0] group_index;
   logic [2:0] status;
   logic normal_valid, normal_ready, normal_write, normal_rsp_valid;
-  logic [19:0] normal_addr;
+  logic [20:0] normal_addr;
   logic [63:0] normal_wdata, normal_rdata;
   logic [2:0] normal_status;
   logic [1023:0] panel_wdata;
@@ -58,7 +58,7 @@ module tb_l1_panel_address;
   task automatic normal_access(input logic wr, input logic [19:0] address,
                                input logic [63:0] data);
     @(negedge clk);
-    normal_valid = 1; normal_write = wr; normal_addr = address; normal_wdata = data;
+    normal_valid = 1; normal_write = wr; normal_addr = {1'b0, address}; normal_wdata = data;
     do @(posedge clk); while (!normal_ready);
     @(negedge clk); normal_valid = 0;
     while (!normal_rsp_valid) @(negedge clk);
@@ -91,7 +91,7 @@ module tb_l1_panel_address;
       // BRAM output registers that currently carry the panel response.
       normal_valid = 1;
       normal_write = 0;
-      normal_addr = 20'h2000;
+      normal_addr = 21'h2000;
       normal_wdata = 0;
       do @(posedge clk); while (!normal_ready);
       @(negedge clk);
@@ -130,7 +130,7 @@ module tb_l1_panel_address;
     group_index = 15'd32767;
     check(NPU_L1_ADDR_FAULT);
     group_index = 15'd0; a_base = 20'hfff88;
-    check(NPU_L1_ADDR_FAULT);
+    check(NPU_L1_OK);
     a_base = 20'hfff80;
     check(NPU_L1_OK);
     a_base = 20'h00001;
@@ -138,7 +138,7 @@ module tb_l1_panel_address;
     write_access = 1; c_base = 20'hfff80;
     check(NPU_L1_OK);
     c_base = 20'hfff88;
-    check(NPU_L1_ADDR_FAULT);
+    check(NPU_L1_OK);
     // Every start bank, all AB widths and a nonzero group exercise bank
     // wrap and row carry. Address-derived words detect lane permutations.
     for (int word_index = 0; word_index < 64; word_index++) begin

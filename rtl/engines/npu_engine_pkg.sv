@@ -26,7 +26,6 @@ package npu_engine_pkg;
   localparam int unsigned NPU_DMA_FAST_BEAT_COUNT_W = 9;
   localparam logic [NPU_DMA_FAST_BEAT_COUNT_W-1:0]
     NPU_DMA_FAST_MAX_BEATS = 9'd256;
-  localparam logic [7:0] NPU_DMA_FAST_MAX_BEATS_MINUS1 = 8'd255;
 
   localparam logic [7:0] NPU_MATRIX_GEMM       = 8'h40;
   localparam logic [7:0] NPU_MATRIX_BMM        = 8'h41;

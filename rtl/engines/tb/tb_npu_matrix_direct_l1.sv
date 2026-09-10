@@ -51,7 +51,7 @@ module tb_npu_matrix_direct_l1;
   logic [CLIENTS-1:0] l1_req_valid;
   logic [CLIENTS-1:0] l1_req_ready;
   logic [CLIENTS-1:0] l1_req_write;
-  logic [CLIENTS*20-1:0] l1_req_addr;
+  logic [CLIENTS*21-1:0] l1_req_addr;
   logic [CLIENTS*64-1:0] l1_req_wdata;
   logic [CLIENTS*8-1:0] l1_req_wstrb;
   logic [CLIENTS-1:0] l1_rsp_valid;
@@ -304,7 +304,7 @@ module tb_npu_matrix_direct_l1;
 
   assign l1_req_valid = {direct_req_valid, bfm_req_valid};
   assign l1_req_write = {direct_req_write, bfm_req_write};
-  assign l1_req_addr = {direct_req_addr, bfm_req_addr};
+  assign l1_req_addr = {{1'b0, direct_req_addr}, {1'b0, bfm_req_addr}};
   assign l1_req_wdata = {direct_req_wdata, bfm_req_wdata};
   assign l1_req_wstrb = {direct_req_wstrb, bfm_req_wstrb};
   assign l1_rsp_ready = {direct_rsp_ready, 1'b1};
@@ -549,14 +549,14 @@ module tb_npu_matrix_direct_l1;
              GROUPS);
     if (issue_count != GROUPS)
       $fatal(1, "array issues=%0d expected=%0d", issue_count, GROUPS);
-    if (last_issue_cycle - first_issue_cycle + 1 != GROUPS)
-      $fatal(1, "array issue window has bubbles first=%0d last=%0d count=%0d",
+    if (last_issue_cycle - first_issue_cycle + 1 != GROUPS * 2 - 1)
+      $fatal(1, "two-phase array issue spacing mismatch first=%0d last=%0d count=%0d",
              first_issue_cycle, last_issue_cycle, issue_count);
-    if (dut.u_datapath.compute_window_cycles_o != 64'(GROUPS) ||
+    if (dut.u_datapath.compute_window_cycles_o != 64'(GROUPS * 2) ||
         dut.u_datapath.active_step_cycles_o != 64'(GROUPS))
       $fatal(1, "compute counters window=%0d active=%0d expected=%0d",
              dut.u_datapath.compute_window_cycles_o,
-             dut.u_datapath.active_step_cycles_o, GROUPS);
+             dut.u_datapath.active_step_cycles_o, GROUPS * 2);
     if (dut.u_datapath.active_pe_slots_o != GROUPS * 16 ||
         dut.u_datapath.available_pe_slots_o != GROUPS * 16)
       $fatal(1, "PE slots active=%0d available=%0d expected=%0d",

@@ -1031,3 +1031,26 @@ python3 soc/tools/lfm2_static_decode_ddr_image.py verify \
 - 新增 `docs/Qwen2.5-0.5B计算耗时与性能缺口分析.md`，记录 CModel、staged SoC 的实测
   周期、占比、2.7/2.1 token/s 差距，以及 8-PE、1536 KiB L1 和减少 30% DMA 的计算
   收益与实施条件。
+
+## 2026-09-10：8 PE、1536 KiB L1 与 Qwen2.5 分组 GQA 复用
+
+- 统一 Matrix/Vector 阵列由 16 个物理 PE 改为 **8 个物理 PE**，保留每 PE 的 16 个
+  INT4 乘法叶。逻辑 16-lane step 分为低、高两个连续物理 phase，32 个 accumulator
+  context 保存两组逻辑 lane；上半 enable mask 为空时跳过高 phase。100 MHz 理论峰值
+  为 INT4/INT8/INT16 **25.6/6.4/1.6 GOPS**。
+- 真实 L1 回归的 M=1、N=16、K=511 INT4 命令为 149 cycle，32 个逻辑 step 对应
+  64 个连续物理 slot，physical steady occupancy 为 **100%**，L1 wait 为 0。Direct
+  Matrix 的 INT4/INT8/INT16/W4A8/Q6、尾块、累加、重量化和 backpressure 回归通过。
+- L1BUF 容量由 1024 KiB 扩为 **1536 KiB**，保留 16 个 1R1W bank。物理 L1、DMA、
+  top-level client、Driver、CModel 和编译器目标容量同步到 21-bit 地址；DMA 定向测试在
+  `0x100200` 和 `0x100300` 覆盖高 512 KiB。inline Matrix/Vector/Complex local
+  reference 仍为 20-bit byte address，高窗口目前供 DMA 驻留及允许跨 1 MiB 边界的
+  Direct panel 使用，后续用 local-address page 配置开放任意高窗口计算张量。
+- Qwen2.5 的 14 个 Query Head 按两个 KV Head 分为两组。每组 7 行 QK 只装入一次 K，
+  每组 7 行 PV 只装入一次 V，行间保持独立 activation scale。QK/PV Matrix 调用由
+  672 次降为 **96 次**。
+- 输入“你好”、使用官方 prefix KV 的全数值 CModel 输出仍为 **108386（“你好”）**。
+  总周期由 81,595,577 降为 **48,023,109 cycle**，100 MHz 等效由 1.225557 提升为
+  **2.082331 token/s**。DMA active 由 81,352,064 降为 **47,100,800 cycle**，减少
+  **42.10%**，超过 30% 专项目标；但仍占总周期 98.08%，尚未通过 2.7 token/s 的
+  37,037,037-cycle CModel 门限。

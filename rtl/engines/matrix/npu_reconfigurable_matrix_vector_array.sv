@@ -1,17 +1,14 @@
 /*
- * Sixteen full-rate PEs shared by tiled Matrix and Vector dot-product work.
+ * Eight physical PEs implement the sixteen-lane logical Matrix/Vector array.
  *
- * A physical PE always retains sixteen 4x4 multiplier leaves, so INT4,
- * INT8 and INT16 execute 16, 4 and 1 MAC per PE per accepted step.  The
- * topology only changes how the sixteen PEs consume the buffered roots:
- *   4x4  : four selected A rows by four selected B columns;
- *   2x8  : two selected A rows by eight selected B columns;
- *   1x16 : one selected A row by all sixteen B columns.
+ * Every logical step is issued in two physical phases. Phase zero computes
+ * logical lanes 0..7 and phase one computes lanes 8..15. Each PE keeps two
+ * banks of sixteen accumulator contexts, so the external sixteen-lane result
+ * and command interface remain unchanged while multiplier count is halved.
  *
- * A and B have independent two-entry FIFOs and independent advance controls.
- * One complete 16-root panel may therefore be held while its spatial groups
- * are issued.  Sixteen accumulator contexts let a logical 16x16 tile visit
- * all sixteen 4x4 subtiles for every K group without rereading the panel.
+ * A and B use independent two-entry FIFOs. Their heads are removed only
+ * after phase one, which keeps both operands stable throughout a logical
+ * step even when the L1 ingress is arbitrated.
  */
 module npu_reconfigurable_matrix_vector_array (
   input  logic              clk_i,
@@ -35,6 +32,7 @@ module npu_reconfigurable_matrix_vector_array (
 
   input  logic              accum_clear_i,
   input  logic              accum_load_valid_i,
+  output logic              accum_load_ready_o,
   input  logic [3:0]        accum_control_context_i,
   input  logic [3:0]        accum_read_context_i,
   input  logic [15:0]       accum_load_mask_i,
@@ -49,13 +47,15 @@ module npu_reconfigurable_matrix_vector_array (
   input  logic [15:0]       pe_enable_i,
 
   output logic [16*48-1:0]  accums_o,
+  output logic              physical_step_active_o,
+  output logic [4:0]        physical_active_pe_count_o,
   output logic              pipeline_pending_o
 );
 
   import npu_engine_pkg::*;
 
-  localparam logic [1:0] TOPOLOGY_4X4  = 2'd0;
-  localparam logic [1:0] TOPOLOGY_2X8  = 2'd1;
+  localparam logic [1:0] TOPOLOGY_4X4 = 2'd0;
+  localparam logic [1:0] TOPOLOGY_2X8 = 2'd1;
   localparam logic [1:0] TOPOLOGY_ELEMENTWISE = 2'd3;
 
   logic [1:0] topology_q;
@@ -66,8 +66,24 @@ module npu_reconfigurable_matrix_vector_array (
   logic [16*64-1:0] b_buffer_head;
   logic a_buffer_valid;
   logic b_buffer_valid;
-  logic [15:0] pipeline_pending;
+
+  logic step_high_phase_q;
+  logic [3:0] step_context_q;
+  logic [3:0] a_group_q;
+  logic [1:0] b_group_q;
+  logic a_advance_q;
+  logic b_advance_q;
+  logic [7:0] pe_enable_high_q;
+
+  logic load_high_phase_q;
+  logic [3:0] load_context_q;
+  logic [7:0] load_mask_high_q;
+  logic [8*48-1:0] load_data_high_q;
+
+  logic [7:0] pe_pipeline_pending;
   wire step_accept = step_valid_i && step_ready_o;
+  wire load_accept = accum_load_valid_i && accum_load_ready_o;
+  wire step_finishes_low = step_accept && pe_enable_i[15:8] == 8'd0;
 
   always_ff @(posedge clk_i or negedge reset_n) begin
     if (!reset_n) begin
@@ -94,7 +110,8 @@ module npu_reconfigurable_matrix_vector_array (
     .s_ready_o(a_ready_o),
     .s_data_i(a_root_operands_i),
     .m_valid_o(a_buffer_valid),
-    .m_ready_i(step_accept && a_advance_i),
+    .m_ready_i((step_high_phase_q && a_advance_q) ||
+      (step_finishes_low && a_advance_i)),
     .m_data_o(a_buffer_head),
     .empty_after_o(a_empty_after_o)
   );
@@ -110,81 +127,170 @@ module npu_reconfigurable_matrix_vector_array (
     .s_ready_o(b_ready_o),
     .s_data_i(b_root_operands_i),
     .m_valid_o(b_buffer_valid),
-    .m_ready_i(step_accept && b_advance_i),
+    .m_ready_i((step_high_phase_q && b_advance_q) ||
+      (step_finishes_low && b_advance_i)),
     .m_data_o(b_buffer_head),
     .empty_after_o(b_empty_after_o)
   );
 
-  assign step_ready_o = a_buffer_valid && b_buffer_valid && !operand_clear_i;
+  assign step_ready_o = a_buffer_valid && b_buffer_valid &&
+    !operand_clear_i && !step_high_phase_q && !load_high_phase_q &&
+    !accum_load_valid_i;
+  assign accum_load_ready_o = !step_high_phase_q && !load_high_phase_q &&
+    !step_valid_i && !operand_clear_i;
 
-  for (genvar pe = 0; pe < 16; pe++) begin : g_pe
-    localparam integer ROW_4X4 = pe / 4;
-    localparam integer COL_4X4 = pe % 4;
-    localparam integer ROW_2X8 = pe / 8;
-    localparam integer COL_2X8 = pe % 8;
-    logic signed [47:0] accum;
+  always_ff @(posedge clk_i or negedge reset_n) begin
+    if (!reset_n) begin
+      step_high_phase_q <= 1'b0;
+      step_context_q <= 4'd0;
+      a_group_q <= 4'd0;
+      b_group_q <= 2'd0;
+      a_advance_q <= 1'b0;
+      b_advance_q <= 1'b0;
+      pe_enable_high_q <= 8'd0;
+      load_high_phase_q <= 1'b0;
+      load_context_q <= 4'd0;
+      load_mask_high_q <= 8'd0;
+      load_data_high_q <= '0;
+    end else if (operand_clear_i || accum_clear_i) begin
+      step_high_phase_q <= 1'b0;
+      load_high_phase_q <= 1'b0;
+    end else begin
+      if (step_high_phase_q)
+        step_high_phase_q <= 1'b0;
+      else if (step_accept) begin
+        step_high_phase_q <= pe_enable_i[15:8] != 8'd0;
+        step_context_q <= step_context_i;
+        a_group_q <= a_group_i;
+        b_group_q <= b_group_i;
+        a_advance_q <= a_advance_i;
+        b_advance_q <= b_advance_i;
+        pe_enable_high_q <= pe_enable_i[15:8];
+      end
+
+      if (load_high_phase_q)
+        load_high_phase_q <= 1'b0;
+      else if (load_accept) begin
+        load_high_phase_q <= accum_load_mask_i[15:8] != 8'd0;
+        load_context_q <= accum_control_context_i;
+        load_mask_high_q <= accum_load_mask_i[15:8];
+        load_data_high_q <= accum_load_data_i[16*48-1:8*48];
+      end
+    end
+  end
+
+  for (genvar pe = 0; pe < 8; pe++) begin : g_pe
+    logic signed [47:0] accum_low;
+    logic signed [47:0] accum_high;
     logic signed [23:0] unused_int8_accum;
     logic signed [47:0] unused_int16_accum;
     logic [63:0] operand_a;
     logic [63:0] operand_b;
+    logic [4:0] control_context;
+    logic pe_load;
+    logic pe_step;
+    logic [3:0] active_a_group;
+    logic [1:0] active_b_group;
+    integer logical_pe;
     integer a_index;
     integer b_index;
+    integer row_4x4;
+    integer col_4x4;
+    integer row_2x8;
+    integer col_2x8;
 
     always @* begin
-      a_index = {28'd0, a_group_i};
-      b_index = pe;
+      active_a_group = step_high_phase_q ? a_group_q : a_group_i;
+      active_b_group = step_high_phase_q ? b_group_q : b_group_i;
+      logical_pe = pe + (step_high_phase_q ? 8 : 0);
+      row_4x4 = logical_pe / 4;
+      col_4x4 = logical_pe % 4;
+      row_2x8 = logical_pe / 8;
+      col_2x8 = logical_pe % 8;
+      a_index = {28'd0, active_a_group};
+      b_index = logical_pe;
       case (topology_q)
         TOPOLOGY_4X4: begin
-          a_index = a_group_i[1:0] * 4 + ROW_4X4;
-          b_index = b_group_i * 4 + COL_4X4;
+          a_index = active_a_group[1:0] * 4 + row_4x4;
+          b_index = active_b_group * 4 + col_4x4;
         end
         TOPOLOGY_2X8: begin
-          a_index = a_group_i[2:0] * 2 + ROW_2X8;
-          b_index = b_group_i[0] * 8 + COL_2X8;
+          a_index = active_a_group[2:0] * 2 + row_2x8;
+          b_index = active_b_group[0] * 8 + col_2x8;
         end
         TOPOLOGY_ELEMENTWISE: begin
-          a_index = pe;
-          b_index = pe;
+          a_index = logical_pe;
+          b_index = logical_pe;
         end
         default: begin
-          a_index = {28'd0, a_group_i};
-          b_index = pe;
+          a_index = {28'd0, active_a_group};
+          b_index = logical_pe;
         end
       endcase
       operand_a = a_buffer_head[a_index*64 +: 64];
       operand_b = b_buffer_head[b_index*64 +: 64];
+
+      pe_step = step_high_phase_q
+        ? pe_enable_high_q[pe] : (step_accept && pe_enable_i[pe]);
+      pe_load = load_high_phase_q
+        ? load_mask_high_q[pe] : (load_accept && accum_load_mask_i[pe]);
+      if (load_high_phase_q)
+        control_context = {1'b1, load_context_q};
+      else if (load_accept)
+        control_context = {1'b0, accum_control_context_i};
+      else if (step_high_phase_q)
+        control_context = {1'b1, step_context_q};
+      else
+        control_context = {1'b0, step_context_i};
     end
 
     npu_matrix_outer_pe #(
       .PIPELINED_PRODUCT(1'b1),
-      .ACCUM_CONTEXTS(16)
+      .ACCUM_CONTEXTS(32)
     ) u_pe (
       .clk_i(clk_i),
       .reset_n(reset_n),
       .accum_clear_i(accum_clear_i),
-      .accum_load_i(accum_load_valid_i && accum_load_mask_i[pe]),
-      .accum_control_context_i(
-        accum_load_valid_i ? accum_control_context_i : step_context_i
-      ),
-      .accum_read_context_i(accum_read_context_i),
-      .accum_load_value_i(accum_load_data_i[pe*48 +: 48]),
+      .accum_load_i(pe_load),
+      .accum_control_context_i(control_context),
+      .accum_read_context_i({1'b0, accum_read_context_i}),
+      .accum_read_alt_context_i({1'b1, accum_read_context_i}),
+      .accum_load_value_i(load_high_phase_q
+        ? load_data_high_q[pe*48 +: 48]
+        : accum_load_data_i[pe*48 +: 48]),
       .output_shift_i(1'b0),
       .output_shift_value_i(48'sd0),
-      .step_valid_i(step_accept && pe_enable_i[pe]),
+      .step_valid_i(pe_step),
       .dtype_i(dtype_q),
       .w4a8_i(w4a8_q),
       .w6a8_i(w6a8_q),
       .operand_a_i(operand_a),
       .operand_b_i(operand_b),
-      .accum_o(accum),
+      .accum_o(accum_low),
+      .accum_alt_o(accum_high),
       .int8_accum_o(unused_int8_accum),
       .int16_accum_o(unused_int16_accum),
-      .pipeline_pending_o(pipeline_pending[pe])
+      .pipeline_pending_o(pe_pipeline_pending[pe])
     );
 
-    assign accums_o[pe*48 +: 48] = accum;
+    assign accums_o[pe*48 +: 48] = accum_low;
+    assign accums_o[(pe+8)*48 +: 48] = accum_high;
   end
 
-  assign pipeline_pending_o = |pipeline_pending;
+  assign pipeline_pending_o = step_high_phase_q || load_high_phase_q ||
+    (|pe_pipeline_pending);
+  assign physical_step_active_o = step_accept || step_high_phase_q;
+
+  always @* begin
+    physical_active_pe_count_o = 5'd0;
+    for (integer lane = 0; lane < 8; lane++) begin
+      if (step_high_phase_q)
+        physical_active_pe_count_o = physical_active_pe_count_o +
+          {4'd0, pe_enable_high_q[lane]};
+      else if (step_accept)
+        physical_active_pe_count_o = physical_active_pe_count_o +
+          {4'd0, pe_enable_i[lane]};
+    end
+  end
 
 endmodule

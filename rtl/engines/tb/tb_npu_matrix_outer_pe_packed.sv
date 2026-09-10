@@ -19,6 +19,7 @@ module tb_npu_matrix_outer_pe_packed;
   logic [63:0] operand_a;
   logic [63:0] operand_b;
   logic signed [47:0] accum;
+  logic signed [47:0] unused_alt_accum;
   logic signed [23:0] int8_accum;
   logic signed [47:0] int16_accum;
   logic pipeline_pending;
@@ -37,6 +38,7 @@ module tb_npu_matrix_outer_pe_packed;
     .accum_load_i(accum_load),
     .accum_control_context_i(1'b0),
     .accum_read_context_i(1'b0),
+    .accum_read_alt_context_i(1'b0),
     .accum_load_value_i(accum_load_value),
     .output_shift_i(output_shift),
     .output_shift_value_i(output_shift_value),
@@ -47,6 +49,7 @@ module tb_npu_matrix_outer_pe_packed;
     .operand_a_i(operand_a),
     .operand_b_i(operand_b),
     .accum_o(accum),
+    .accum_alt_o(unused_alt_accum),
     .int8_accum_o(int8_accum),
     .int16_accum_o(int16_accum),
     .pipeline_pending_o(pipeline_pending)

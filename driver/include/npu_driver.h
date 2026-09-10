@@ -17,7 +17,7 @@ extern "C" {
 #define NPU_DRV_PAYLOAD_HI_MASK UINT16_C(0xffff)
 #define NPU_DRV_PHYS_ADDR_BITS 40u
 #define NPU_DRV_PHYS_ADDR_MASK UINT64_C(0x000000ffffffffff)
-#define NPU_DRV_L1_ADDR_MASK UINT64_C(0x00000000000fffff)
+#define NPU_DRV_L1_ADDR_MAX UINT64_C(0x000000000017ffff)
 
 #define NPU_DRV_HEADER_IRQ_SUCCESS UINT8_C(0x08)
 #define NPU_DRV_HEADER_IRQ_ERROR UINT8_C(0x04)
@@ -102,7 +102,7 @@ extern "C" {
  * values such as a decode token ID.  It is not a substitute for bulk DMA.
  */
 #define NPU_DRV_L1BUF_HOST_WINDOW UINT32_C(0x100000)
-#define NPU_DRV_L1BUF_BYTES UINT32_C(0x100000)
+#define NPU_DRV_L1BUF_BYTES UINT32_C(0x180000)
 
 #define NPU_DRV_CTL_WAIT UINT8_C(0x01)
 #define NPU_DRV_CTL_QUERY UINT8_C(0x02)

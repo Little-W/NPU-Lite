@@ -8,12 +8,12 @@ module tb_l1_bank_parallel;
   always #5 clk = !clk;
   logic reset_n = 0;
   logic [C-1:0] req_valid, req_ready, req_write, rsp_valid, rsp_ready;
-  logic [C*20-1:0] req_addr;
+  logic [C*21-1:0] req_addr;
   logic [C*64-1:0] req_wdata, rsp_rdata;
   logic [C*8-1:0] req_wstrb;
   logic [C*3-1:0] rsp_status;
   wire unused_panel_ready, unused_panel_rsp_valid;
-  wire [1535:0] unused_panel_rdata;
+  wire [2047:0] unused_panel_rdata;
   wire [2:0] unused_panel_status;
   logic idle;
   logic [C-1:0] write_pending;
@@ -51,7 +51,7 @@ module tb_l1_bank_parallel;
 
   task automatic write_word(input int address, input logic [63:0] data);
     @(negedge clk);
-    req_valid = 1; req_write = 1; req_addr = '0; req_addr[19:0] = 20'(address);
+    req_valid = 1; req_write = 1; req_addr = '0; req_addr[20:0] = 21'(address);
     req_wdata = '0; req_wdata[63:0] = data; req_wstrb = '1;
     do @(posedge clk); while (!req_ready[0]);
     @(negedge clk); req_valid = '0;
@@ -66,7 +66,7 @@ module tb_l1_bank_parallel;
     @(negedge clk);
     for (int c=0;c<C;c++) begin sent[c]=0;received[c]=0; end
     req_valid='0; req_write='0; req_write[1:0]=writes;
-    req_addr='0; req_addr[19:0]=20'(a0);req_addr[39:20]=20'(a1);
+    req_addr='0; req_addr[20:0]=21'(a0);req_addr[41:21]=21'(a1);
     req_wdata='0; req_wdata[63:0]=64'h1357;req_wdata[127:64]=64'h1357;
     req_wstrb='1; rsp_ready='1; cycles=0;
     while (received[0] < N || received[1] < N) begin
@@ -107,9 +107,9 @@ module tb_l1_bank_parallel;
           req_valid[c]=sent[c]<N && ($urandom_range(0,3)!=0);
           // Disjoint client regions keep the software scoreboard independent
           // of arbitration while exercising all bank indices and byte masks.
-          req_addr[c*20+:20]=20'(c*512+$urandom_range(0,63)*8);
-          if(sent[c]%29==5) req_addr[c*20+:20]=20'(BYTES+8*c);
-          if(sent[c]%31==7) req_addr[c*20+:20]=20'(c*512+3);
+          req_addr[c*21+:21]=21'(c*512+$urandom_range(0,63)*8);
+          if(sent[c]%29==5) req_addr[c*21+:21]=21'(BYTES+8*c);
+          if(sent[c]%31==7) req_addr[c*21+:21]=21'(c*512+3);
           req_write[c]=$urandom_range(0,1)!=0;
           req_wdata[c*64+:64]={$urandom,$urandom};
           req_wstrb[c*8+:8]=8'($urandom);
@@ -125,7 +125,7 @@ module tb_l1_bank_parallel;
                             || rsp_status[c*3+:3]!==held_status[c]))
           $fatal(1,"response changed under backpressure client=%0d",c);
         if(accepted[c]) begin
-          address=int'(req_addr[c*20+:20]);
+          address=int'(req_addr[c*21+:21]);
           expected_status[c][sent[c]]=address%8 != 0 ? NPU_L1_PROTOCOL_ERROR
               : address>=BYTES ? NPU_L1_ADDR_FAULT : NPU_L1_OK;
           expected[c][sent[c]]=0;

@@ -17,7 +17,7 @@ module tb_npu_dma_engine;
   logic l1_req_valid;
   logic l1_req_ready;
   logic l1_req_write;
-  logic [19:0] l1_req_addr;
+  logic [20:0] l1_req_addr;
   logic [63:0] l1_req_wdata;
   logic [7:0] l1_req_wstrb;
   logic l1_rsp_valid;
@@ -85,7 +85,7 @@ module tb_npu_dma_engine;
   );
 
   npu_single_beat_memory_model #(
-    .ADDR_W(20),
+    .ADDR_W(21),
     .MEM_BYTES(32768)
   ) l1 (
     .clk_i(clk),

@@ -352,7 +352,7 @@ static int npu_tvm_model_validate(
         model->ddr_region_capacity_bytes >
             NPU_DRV_GADDR_REGION_OFFSET_BYTES ||
         model->l1_bytes < 8u ||
-        model->l1_bytes > (NPU_DRV_L1_ADDR_MASK + 1u) ||
+        model->l1_bytes > (NPU_DRV_L1_ADDR_MAX + 1u) ||
         (model->l1_bytes & 7u) != 0u ||
         (model->l1_base & 7u) != 0u ||
         model->l1_base >= model->l1_bytes ||

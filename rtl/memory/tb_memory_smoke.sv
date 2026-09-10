@@ -9,7 +9,7 @@ module tb_memory_smoke;
   logic [L1_CLIENTS-1:0] l1_req_valid;
   logic [L1_CLIENTS-1:0] l1_req_ready;
   logic [L1_CLIENTS-1:0] l1_req_write;
-  logic [L1_CLIENTS*20-1:0] l1_req_addr;
+  logic [L1_CLIENTS*21-1:0] l1_req_addr;
   logic [L1_CLIENTS*64-1:0] l1_req_wdata;
   logic [L1_CLIENTS*8-1:0] l1_req_wstrb;
   logic [L1_CLIENTS-1:0] l1_rsp_valid;
@@ -299,7 +299,7 @@ module tb_memory_smoke;
     begin
       @(negedge clk);
       l1_req_write[client] = write_access;
-      l1_req_addr[client*20 +: 20] = address;
+      l1_req_addr[client*21 +: 21] = {1'b0, address};
       l1_req_wdata[client*64 +: 64] = data;
       l1_req_wstrb[client*8 +: 8] = strobe;
       l1_req_valid[client] = 1'b1;
@@ -417,7 +417,7 @@ module tb_memory_smoke;
       l1_send_request(read_client, 1'b0, read_address, 64'd0, 8'd0);
 
       l1_req_write[request_client] = 1'b1;
-      l1_req_addr[request_client*20 +: 20] = write_address;
+      l1_req_addr[request_client*21 +: 21] = {1'b0, write_address};
       l1_req_wdata[request_client*64 +: 64] = write_data;
       l1_req_wstrb[request_client*8 +: 8] = 8'hff;
       l1_req_valid[request_client] = 1'b1;
@@ -496,8 +496,8 @@ module tb_memory_smoke;
       for (int unsigned beat = 0;
            beat < PIPELINE_BEATS; beat++) begin
         l1_req_write[client] = 1'b1;
-        l1_req_addr[client*20 +: 20] =
-            base_address + 20'(beat * 8);
+        l1_req_addr[client*21 +: 21] =
+            {1'b0, base_address} + 21'(beat * 8);
         l1_req_wdata[client*64 +: 64] =
             64'h4400_0000_0000_0000 + 64'(beat);
         l1_req_wstrb[client*8 +: 8] = 8'hff;
@@ -546,8 +546,8 @@ module tb_memory_smoke;
       for (int unsigned beat = 0;
            beat < PIPELINE_BEATS; beat++) begin
         l1_req_write[client] = 1'b0;
-        l1_req_addr[client*20 +: 20] =
-            base_address + 20'(beat * 8);
+        l1_req_addr[client*21 +: 21] =
+            {1'b0, base_address} + 21'(beat * 8);
         l1_req_wdata[client*64 +: 64] = 64'd0;
         l1_req_wstrb[client*8 +: 8] = 8'd0;
         l1_req_valid[client] = 1'b1;

@@ -4,7 +4,7 @@ module tb_npu_dma_system_to_l1_stream;
   localparam integer TRANSFER_BEATS = 256;
   localparam integer ERROR_BEAT = 17;
   localparam logic [47:0] SOURCE_BASE = 48'h0000_0000_1000;
-  localparam logic [19:0] DESTINATION_BASE = 20'h00200;
+  localparam logic [20:0] DESTINATION_BASE = 21'h100200;
   localparam logic [2:0] MIF_STATUS_OK = 3'd0;
   localparam logic [2:0] MIF_STATUS_SLVERR = 3'd3;
   localparam logic [47:0] ERROR_ADDRESS =
@@ -29,7 +29,7 @@ module tb_npu_dma_system_to_l1_stream;
   logic l1_req_valid;
   logic l1_req_ready;
   logic l1_req_write;
-  logic [19:0] l1_req_addr;
+  logic [20:0] l1_req_addr;
   logic [63:0] l1_req_wdata;
   logic [7:0] l1_req_wstrb;
   logic l1_rsp_valid;
@@ -39,7 +39,7 @@ module tb_npu_dma_system_to_l1_stream;
   integer l1_response_count;
   logic [63:0] l1_written_data [0:TRANSFER_BEATS-1];
 
-  function automatic logic [19:0] expected_l1_address(
+  function automatic logic [20:0] expected_l1_address(
     input logic [16:0] write_index
   );
     return DESTINATION_BASE + {write_index, 3'b000};

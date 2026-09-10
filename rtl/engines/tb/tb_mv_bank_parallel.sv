@@ -67,7 +67,8 @@ module tb_mv_bank_parallel;
   end
   npu_l1buf #(.CLIENTS(2), .L1_BYTES(4096)) l1 (
     .clk_i(clk), .reset_n(reset_n), .req_valid_i(buffered_valid),
-    .req_ready_o(buffered_ready), .req_write_i(buffered_write), .req_addr_i(buffered_addr),
+    .req_ready_o(buffered_ready), .req_write_i(buffered_write),
+    .req_addr_i({1'b0, buffered_addr[39:20], 1'b0, buffered_addr[19:0]}),
     .req_wdata_i(buffered_wdata), .req_wstrb_i(buffered_wstrb), .rsp_valid_o(rsp_valid),
     .rsp_ready_i(rsp_ready), .rsp_rdata_o(rsp_rdata), .rsp_status_o(rsp_status),
     .panel_req_valid_i(1'b0), .panel_req_ready_o(unused_panel_ready), .panel_req_write_i(1'b0),

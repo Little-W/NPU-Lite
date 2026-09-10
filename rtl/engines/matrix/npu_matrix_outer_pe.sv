@@ -10,6 +10,7 @@ module npu_matrix_outer_pe #(
   input  logic         accum_load_i,
   input  logic [ACCUM_CONTEXT_W-1:0] accum_control_context_i,
   input  logic [ACCUM_CONTEXT_W-1:0] accum_read_context_i,
+  input  logic [ACCUM_CONTEXT_W-1:0] accum_read_alt_context_i,
   input  logic signed [47:0] accum_load_value_i,
   input  logic         output_shift_i,
   input  logic signed [47:0] output_shift_value_i,
@@ -20,6 +21,7 @@ module npu_matrix_outer_pe #(
   input  logic [63:0]  operand_a_i,
   input  logic [63:0]  operand_b_i,
   output logic signed [47:0] accum_o,
+  output logic signed [47:0] accum_alt_o,
   output logic signed [23:0] int8_accum_o,
   output logic signed [47:0] int16_accum_o,
   output logic               pipeline_pending_o
@@ -60,7 +62,9 @@ module npu_matrix_outer_pe #(
   logic signed [47:0] seed_q [0:ACCUM_CONTEXTS-1];
   logic [63:0] active_lane_accum;
   logic [63:0] read_lane_accum;
+  logic [63:0] read_alt_lane_accum;
   logic signed [47:0] read_seed;
+  logic signed [47:0] read_alt_seed;
   logic [63:0] lane_accum_sum;
   logic [63:0] active_contribution;
   logic [1:0] active_dtype;
@@ -72,6 +76,11 @@ module npu_matrix_outer_pe #(
   logic signed [17:0] int4_total;
   logic signed [32:0] int8_total;
   logic signed [47:0] normalized_value;
+  logic signed [16:0] alt_int4_pair01;
+  logic signed [16:0] alt_int4_pair23;
+  logic signed [17:0] alt_int4_total;
+  logic signed [32:0] alt_int8_total;
+  logic signed [47:0] alt_normalized_value;
 
   always @* begin
     for (integer index = 0; index < 16; index++) begin
@@ -330,7 +339,9 @@ module npu_matrix_outer_pe #(
   always @* begin
     active_lane_accum = lane_accum_q[active_context];
     read_lane_accum = lane_accum_q[accum_read_context_i];
+    read_alt_lane_accum = lane_accum_q[accum_read_alt_context_i];
     read_seed = seed_q[accum_read_context_i];
+    read_alt_seed = seed_q[accum_read_alt_context_i];
   end
 
   npu_matrix_segmented_adder64 u_accum_adder (
@@ -356,20 +367,42 @@ module npu_matrix_outer_pe #(
     int8_total =
       $signed({read_lane_accum[31], read_lane_accum[31:0]}) +
       $signed({read_lane_accum[63], read_lane_accum[63:32]});
+    alt_int4_pair01 =
+      $signed({read_alt_lane_accum[15], read_alt_lane_accum[15:0]}) +
+      $signed({read_alt_lane_accum[31], read_alt_lane_accum[31:16]});
+    alt_int4_pair23 =
+      $signed({read_alt_lane_accum[47], read_alt_lane_accum[47:32]}) +
+      $signed({read_alt_lane_accum[63], read_alt_lane_accum[63:48]});
+    alt_int4_total =
+      $signed({alt_int4_pair01[16], alt_int4_pair01}) +
+      $signed({alt_int4_pair23[16], alt_int4_pair23});
+    alt_int8_total =
+      $signed({read_alt_lane_accum[31], read_alt_lane_accum[31:0]}) +
+      $signed({read_alt_lane_accum[63], read_alt_lane_accum[63:32]});
 
     normalized_value = read_seed;
+    alt_normalized_value = read_alt_seed;
     case (dtype_i)
-      NPU_DTYPE_INT4:
+      NPU_DTYPE_INT4: begin
         normalized_value = read_seed +
           {{30{int4_total[17]}}, int4_total};
-      NPU_DTYPE_INT8:
+        alt_normalized_value = read_alt_seed +
+          {{30{alt_int4_total[17]}}, alt_int4_total};
+      end
+      NPU_DTYPE_INT8: begin
         normalized_value = read_seed +
           {{15{int8_total[32]}}, int8_total};
-      default:
+        alt_normalized_value = read_alt_seed +
+          {{15{alt_int8_total[32]}}, alt_int8_total};
+      end
+      default: begin
         normalized_value = read_seed + read_lane_accum[47:0];
+        alt_normalized_value = read_alt_seed + read_alt_lane_accum[47:0];
+      end
     endcase
 
     accum_o = normalized_value[47:0];
+    accum_alt_o = alt_normalized_value[47:0];
     int8_accum_o = normalized_value[23:0];
     int16_accum_o = normalized_value[47:0];
   end

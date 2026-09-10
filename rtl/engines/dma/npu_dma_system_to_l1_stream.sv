@@ -3,7 +3,7 @@ module npu_dma_system_to_l1_stream (
   input  logic          reset_n,
 
   input  logic          start_i,
-  input  logic [19:0]   dst_addr_i,
+  input  logic [20:0]   dst_addr_i,
   input  logic [47:0]   src_addr_i,
   input  logic [npu_engine_pkg::NPU_DMA_FAST_BEAT_COUNT_W-1:0] beats_i,
 
@@ -21,7 +21,7 @@ module npu_dma_system_to_l1_stream (
   output logic          l1_req_valid_o,
   input  logic          l1_req_ready_i,
   output logic          l1_req_write_o,
-  output logic [19:0]   l1_req_addr_o,
+  output logic [20:0]   l1_req_addr_o,
   output logic [63:0]   l1_req_wdata_o,
   output logic [7:0]    l1_req_wstrb_o,
   input  logic          l1_rsp_valid_i,
@@ -32,7 +32,7 @@ module npu_dma_system_to_l1_stream (
   import npu_engine_pkg::*;
 
   logic          active_q;
-  logic [19:0]   dst_addr_q;
+  logic [20:0]   dst_addr_q;
   logic [47:0]   src_addr_q;
   logic [NPU_DMA_FAST_BEAT_COUNT_W-1:0] beats_q;
   logic [NPU_DMA_FAST_BEAT_COUNT_W-1:0] read_count_q;
@@ -99,13 +99,13 @@ module npu_dma_system_to_l1_stream (
     (mif_rsp_fire && mif_rsp_status_i != 3'd0
       ? src_addr_q + {36'd0, read_count_q, 3'b000}
       : (l1_rsp_fire && l1_rsp_status_i != 3'd0
-        ? {28'd0, dst_addr_q} + {36'd0, write_completed_q, 3'b000}
+        ? {27'd0, dst_addr_q} + {36'd0, write_completed_q, 3'b000}
         : 48'd0));
 
   always_ff @(posedge clk_i or negedge reset_n) begin
     if (!reset_n) begin
       active_q <= 1'b0;
-      dst_addr_q <= 20'd0;
+      dst_addr_q <= 21'd0;
       src_addr_q <= 48'd0;
       beats_q <= 9'd0;
       read_count_q <= 9'd0;
@@ -147,7 +147,7 @@ module npu_dma_system_to_l1_stream (
                      !error_valid_q) begin
           error_valid_q <= 1'b1;
           error_status_q <= l1_rsp_status_i;
-          error_addr_q <= {28'd0, dst_addr_q} +
+          error_addr_q <= {27'd0, dst_addr_q} +
             {36'd0, write_completed_q, 3'b000};
         end
 

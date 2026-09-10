@@ -37,6 +37,7 @@ Softmax、残差、SwiGLU 和 Argmax 经过 NPU CModel。Embedding 查表、张�
 | --- | --- | --- |
 | 官方 Python 与 C++ CPU 四轮对话 | 两端生成的 47 个 token ID 逐个一致 | 参考后端数值一致；该模型在给定历史中把“2+3”回答为“4”，属于检查点本身的回答质量，CPU 后端未引入额外差异 |
 | CModel 单个最终位置，全数值算子执行 | 输出 108386，与官方结果一致 | 功能通过；Embedding 和 scale 计算在 Python 侧，并使用官方 prefix KV，因此还不是独立完成 prompt 的结果 |
+| CModel 单个最终位置，8 PE 与分组 GQA | 48,023,109 cycle，输出 108386 | 功能通过；100 MHz 等效 2.082331 token/s，尚未通过 37,037,037-cycle 的 2.7 token/s 门限 |
 | CModel 完整 30-token prompt | 最终输出 102056“如果你”，官方输出为 108386“你好” | 未通过，CModel 自己生成的 KV 状态仍产生累计误差 |
 | SoC staged 首 token | 49,660,750 cycle，输出 108386 | 功能通过，速度为 2.0136627 token/s；非 Linear 输入来自离线采集，未达到完整模型验收范围 |
 | 完整 SoC 首 token | 尚无包含 prompt、KV、全部 Linear 与非 Linear 算子的连续程序证据 | 未完成 |
@@ -92,20 +93,50 @@ Linear 读取 280,986,240 byte。DDR 首响应延迟设为 6 cycle 时，stream 
 输入和常量、运行、搬出结果并复位 NPU。该方式验证了单个算子的数值，但与目标静态指令
 流差异很大。
 
+### 3.3 8 PE 与分组 GQA 复用实测
+
+将 14 个 Query Head 按两个 KV Head 分为两组，每组 7 个 Query Head。QK 阶段让组内
+7 行 Query 共用一次 K 面板，PV 阶段让 7 行概率共用一次 V 面板。A 的量化 scale 仍按
+行独立计算，保持原逐 Head 数值合同。每个 token 的 QK/PV Matrix 调用由 672 次降为
+**96 次**，避免同一个 K/V 面板被重复装入 7 次。
+
+同一次修改将物理 PE 从 16 个减为 8 个；逻辑 16-lane step 分为低、高两个物理 phase，
+每个 PE 保存两组逻辑 lane 的 accumulator context。若高 8 lane 的 enable mask 为空，
+RTL 会跳过高 phase，因此 M=1 等窄形状不会无条件多耗一拍。
+
+表 3  分组 GQA 后的单位置全数值周期
+
+| 阶段 | 调用次数 | cycle | 总周期占比 |
+| --- | ---: | ---: | ---: |
+| 169 个 Linear，包含 LM Head | 169 | 37,128,842 | 77.315% |
+| 分组 Attention QK/PV Matrix | 96 | 5,766,720 | 12.008% |
+| 其余 Complex 算子 | 842 | 5,127,547 | 10.677% |
+| 合计 | 1107 | **48,023,109** | 100.000% |
+
+结果仍为 token ID **108386（“你好”）**。100 MHz 等效 **2.082331 token/s**，相对
+81,595,577-cycle 基线减少 **41.14%**。DMA active 由 81,352,064 降为
+**47,100,800 cycle，减少 42.10%**，已经超过“减少 30% DMA 搬运”的专项指标；但它仍占
+总周期 **98.08%**。距离 2.7 token/s 门限还差 10,986,072 cycle，需要再减少当前总
+周期的 22.88%。
+
+该测量说明分组复用方向有效，也说明 1536 KiB L1 本身不能消除每层约 10 MB 以上的
+权重流。下一阶段必须让 Linear 输出、Q/K/V、Softmax 概率和残差在同一静态指令流内直接
+留在 L1，并将逐算子 Runtime soft reset 与输入/输出 DMA 合并掉。
+
 ## 4 PE 数量与 1536 KiB L1 方案
 
-当前统一 Matrix/Vector 阵列包含 16 个物理 PE。每个 PE 保留 16 个 4×4 乘法叶，INT4、
-INT8 和 INT16 每拍分别完成 16、4 和 1 次 MAC。当前单位置测得的 Matrix MAC active
-合计为 138208 cycle。若物理 PE 从 16 个减为 8 个，并按最保守的线性关系假定 Matrix
-计算周期翻倍，新增约 138208 cycle，只占当前总周期 **0.169%**。因此在当前搬运受限
-条件下，8-PE 方案具有合理性，但必须保留 INT4 每 PE 每拍 16 MAC 的乘法叶组织方式，
-并通过 RTL 回归确认 8-PE 调度没有增加 L1 等待。
+当前统一 Matrix/Vector 阵列已经改为 8 个物理 PE。每个 PE 保留 16 个 4×4 乘法叶，
+INT4、INT8 和 INT16 每拍分别完成 16、4 和 1 次 MAC。100 MHz 的理论峰值依次为
+**25.6、6.4、1.6 GOPS**。逻辑 16-lane 接口保持不变，由两个连续物理 phase 完成。
+真实 L1 的 M=1、N=16、K=511 INT4 回归用 149 cycle 完成命令，32 个逻辑计算 step
+对应 64 个连续物理 PE slot，稳态 physical occupancy 为 **100%**，L1 等待为 0。
 
-当前 L1BUF 容量为 1024 KiB、16 个 1R1W bank，普通端口和 panel 地址均为 20 bit。
-容量提高到 1536 KiB 后，需要至少 21 bit 内部地址；仅修改 `L1_BYTES` 会使 1 MiB 以上
-区域不可访问。硬件、指令解码、Driver、CModel、编译器布局和 SoC 主机窗口必须同步
-扩展，或者增加由指令控制的 L1 高地址页寄存器。缓存内容与 A/B/中间结果位置仍由编译器
-分配，硬件不固化模型专用区域。
+L1BUF 已扩展为 **1536 KiB、16 个 1R1W bank**。物理 L1 与 DMA 地址扩为 21 bit，
+RTL、Driver、CModel、编译器目标容量和能力寄存器同步更新；高地址 DMA 定向测试覆盖
+`0x100200` 与 `0x100300`。Matrix/Vector/Complex 的 inline local reference 仍只能编码
+20-bit byte address，因此编译器当前把 1 MiB 以上空间用于 DMA 驻留和从低地址开始、
+允许跨过 1 MiB 边界的 Direct panel。普通计算张量的起始地址不得直接放到高窗口；完整
+利用高窗口仍需增加由配置寄存器选择的 local-address page。
 
 若 1536 KiB L1 和编译器驻留策略能够将当前全部 DMA active 理想减少 30%，且其他周期
 不变，计算值如下：
@@ -140,7 +171,7 @@ INT8 和 INT16 每拍分别完成 16、4 和 1 次 MAC。当前单位置测得�
 49,660,750，测试台结束周期为 49,672,790。NPU session active 为 48,823,879 cycle，
 任一 NPU 引擎 active 为 47,691,466 cycle，Matrix L1 stall 为 0。
 
-表 3  staged SoC 周期构成
+表 4  staged SoC 周期构成
 
 | 项目 | cycle | 应用周期占比 |
 | --- | ---: | ---: |
@@ -177,13 +208,12 @@ L1 数据驻留、成组 Attention 和真实 KV cache 为前提。
 
 1. 修复完整 prompt 的 KV 与 Attention 数值，使“你好”的最终 token ID 稳定为 108386；
 2. 把非 Linear 周期改为逐次累计并加入自动回归，禁止再次用最后一次调用的计数代替总和；
-3. 将 L1 地址能力扩展至 1536 KiB，编译器以存活区间安排 activation、KV 和中间结果；
-4. 将阵列改为 8 个物理 PE，保留 INT4 乘法叶并测量真实 Matrix 周期与 L1 等待；
-5. 生成连续整图 NPU 程序，先在 CModel 达到正确 token 和不超过 37,037,037 cycle；
-6. 在启用 DDR 时序模型的 SoC 上输出相同 token，不超过 47,619,048 cycle；
-7. 在下一 token 推理启动后，由 CPU 经 UART 输出上一个 token，使串口输出与 NPU 工作
+3. 增加 local-address page 配置，使计算引擎能够直接消费 1 MiB 以上的驻留张量；
+4. 生成连续整图 NPU 程序，先在 CModel 达到正确 token 和不超过 37,037,037 cycle；
+5. 在启用 DDR 时序模型的 SoC 上输出相同 token，不超过 47,619,048 cycle；
+6. 在下一 token 推理启动后，由 CPU 经 UART 输出上一个 token，使串口输出与 NPU 工作
    重叠；
-8. 使用可复用 KV cache 连续完成四轮对话，分别记录首 token、后续 token、上下文增长和
+7. 使用可复用 KV cache 连续完成四轮对话，分别记录首 token、后续 token、上下文增长和
    UART 周期，四轮平均速度保持不低于 2 token/s。
 
 Qwen2.5 验收完成后，再建立 Qwen3.5-0.8B INT4 导出与测试。该模型需要单独实现 Gated
@@ -204,6 +234,7 @@ make qwen25-cmodel-full-token 2>&1 | \
 主要证据文件如下：
 
 - `.work/logs/qwen25_full_cmodel_nihao_v6_tcl6_by_stage.log`：修正后的单位置分阶段周期；
+- `.work/logs/qwen25_full_cmodel_8pe_grouped_gqa_20260910.log`：8 PE 与分组 GQA 后的正确 token 和周期统计；
 - `.work/logs/qwen25_full_prompt_cmodel_nihao_v6_tcl6.log`：30-token prompt 的逐位置结果；
 - `.work/logs/qwen25_awq_python_gpu_multiturn_4x32.log`：官方 Python 四轮 token 序列；
 - `.work/logs/qwen25_awq_cpu_multiturn_4x32.log`：C++ CPU 四轮 token 序列；

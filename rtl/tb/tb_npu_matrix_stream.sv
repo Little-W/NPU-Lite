@@ -93,7 +93,7 @@ module tb_npu_matrix_stream;
   logic [CLIENTS-1:0] l1_req_valid;
   logic [CLIENTS-1:0] l1_req_ready;
   logic [CLIENTS-1:0] l1_req_write;
-  logic [CLIENTS*20-1:0] l1_req_addr;
+  logic [CLIENTS*21-1:0] l1_req_addr;
   logic [CLIENTS*64-1:0] l1_req_wdata;
   logic [CLIENTS*8-1:0] l1_req_wstrb;
   logic [CLIENTS-1:0] l1_rsp_valid;
@@ -454,8 +454,8 @@ module tb_npu_matrix_stream;
     bfm_req_write
   };
   assign l1_req_addr = {
-    matrix_l1_req_addr,
-    bfm_req_addr
+    {1'b0, matrix_l1_req_addr},
+    {1'b0, bfm_req_addr}
   };
   assign l1_req_wdata = {
     matrix_l1_req_wdata,
@@ -947,21 +947,21 @@ module tb_npu_matrix_stream;
       if (
         u_matrix.g_outer_engine.u_multi_dtype_outer_engine
           .u_controller.state_q inside {
-          4'd1, 4'd2, 4'd3, 4'd4
+          5'd1, 5'd2, 5'd3, 5'd4
         }
       )
         outer_load_cycles <= outer_load_cycles + 1;
       if (
         u_matrix.g_outer_engine.u_multi_dtype_outer_engine
           .u_controller.state_q inside {
-          4'd6, 4'd7
+          5'd6, 5'd7
         }
       )
         outer_epilogue_cycles <= outer_epilogue_cycles + 1;
       if (
         u_matrix.g_outer_engine.u_multi_dtype_outer_engine
           .u_controller.state_q inside {
-          4'd8, 4'd9
+          5'd8, 5'd9
         }
       )
         outer_c_access_cycles <= outer_c_access_cycles + 1;
@@ -1014,7 +1014,7 @@ module tb_npu_matrix_stream;
     end
 
     timeout = 0;
-    while (done_count < TOTAL_TASKS && timeout < 1000000) begin
+    while (done_count < TOTAL_TASKS && timeout < 1100000) begin
       @(posedge clk);
       timeout++;
     end
@@ -1047,6 +1047,11 @@ module tb_npu_matrix_stream;
         u_l1.rsp_valid_o,
         bfm_rsp_valid
       );
+      $display("Scalar progress row=%0d col=%0d k=%0d progress=%0d",
+        u_matrix.g_scalar_engine.u_scalar_engine.row_q,
+        u_matrix.g_scalar_engine.u_scalar_engine.col_q,
+        u_matrix.g_scalar_engine.u_scalar_engine.k_q,
+        u_matrix.g_scalar_engine.u_scalar_engine.progress_q);
       $fatal(
         1,
         "Matrix stream timeout: accepted=%0d dispatch=%0d done=%0d",

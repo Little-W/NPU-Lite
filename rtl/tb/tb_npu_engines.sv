@@ -15,7 +15,7 @@ module tb_npu_engines;
     logic [CLIENTS-1:0] l1_req_valid;
     logic [CLIENTS-1:0] l1_req_ready;
     logic [CLIENTS-1:0] l1_req_write;
-    logic [CLIENTS*20-1:0] l1_req_addr;
+    logic [CLIENTS*21-1:0] l1_req_addr;
     logic [CLIENTS*64-1:0] l1_req_wdata;
     logic [CLIENTS*8-1:0] l1_req_wstrb;
     logic [CLIENTS-1:0] l1_rsp_valid;
@@ -36,7 +36,7 @@ module tb_npu_engines;
     logic bfm_req_valid;
     logic bfm_req_ready;
     logic bfm_req_write;
-    logic [19:0] bfm_req_addr;
+    logic [20:0] bfm_req_addr;
     logic [63:0] bfm_req_wdata;
     logic [7:0] bfm_req_wstrb;
     logic bfm_rsp_valid;
@@ -56,7 +56,7 @@ module tb_npu_engines;
     logic dma_l1_req_valid;
     logic dma_l1_req_ready;
     logic dma_l1_req_write;
-    logic [19:0] dma_l1_req_addr;
+    logic [20:0] dma_l1_req_addr;
     logic [63:0] dma_l1_req_wdata;
     logic [7:0] dma_l1_req_wstrb;
     logic dma_l1_rsp_valid;
@@ -178,8 +178,8 @@ module tb_npu_engines;
         matrix_l1_req_write, dma_l1_req_write, bfm_req_write
     };
     assign l1_req_addr = {
-        20'd0, complex_l1_req_addr, vector_l1_req_addr,
-        matrix_l1_req_addr, dma_l1_req_addr, bfm_req_addr
+        21'd0, {1'b0, complex_l1_req_addr}, {1'b0, vector_l1_req_addr},
+        {1'b0, matrix_l1_req_addr}, dma_l1_req_addr, bfm_req_addr
     };
     assign l1_req_wdata = {
         64'd0, complex_l1_req_wdata, vector_l1_req_wdata,
@@ -237,7 +237,7 @@ module tb_npu_engines;
     wire panel_write_pending;
     npu_l1buf #(
         .CLIENTS(CLIENTS),
-        .L1_BYTES(1 << 20),
+        .L1_BYTES(1536 * 1024),
         .BANKS(16)
     ) u_l1 (
         .clk_i,
@@ -582,7 +582,7 @@ module tb_npu_engines;
     endtask
 
     task automatic l1_write_word(
-        input logic [19:0] addr,
+        input logic [20:0] addr,
         input logic [63:0] data,
         input logic [7:0] strb
     );
@@ -605,7 +605,7 @@ module tb_npu_engines;
     endtask
 
     task automatic l1_read_word(
-        input logic [19:0] addr,
+        input logic [20:0] addr,
         output logic [63:0] data
     );
         begin
@@ -668,17 +668,17 @@ module tb_npu_engines;
         logic saw_clip;
         begin
             l1_write_word(
-                20'h01100, {56'd0, a_value[7:0]}, 8'h01
+                21'h01100, {56'd0, a_value[7:0]}, 8'h01
             );
             l1_write_word(
-                20'h01108, {56'd0, b_value[7:0]}, 8'h01
+                21'h01108, {56'd0, b_value[7:0]}, 8'h01
             );
             l1_write_word(
-                20'h01110,
+                21'h01110,
                 {24'd0, shift_value[7:0], multiplier},
                 8'hff
             );
-            l1_write_word(20'h01118, 64'd0, 8'hff);
+            l1_write_word(21'h01118, 64'd0, 8'hff);
 
             numeric = 32'h0000_0065;
             numeric[11:10] = rounding;
@@ -778,7 +778,7 @@ module tb_npu_engines;
                 matrix_done_progress == 64'd1,
                 $sformatf("%s progress mismatch", case_name)
             );
-            l1_read_word(20'h01118, output_word);
+            l1_read_word(21'h01118, output_word);
             check(
                 $signed(output_word[7:0]) == expected_output,
                 $sformatf(
@@ -824,7 +824,7 @@ module tb_npu_engines;
         reset_n = 1'b0;
         bfm_req_valid = 1'b0;
         bfm_req_write = 1'b0;
-        bfm_req_addr = 20'd0;
+        bfm_req_addr = 21'd0;
         bfm_req_wdata = 64'd0;
         bfm_req_wstrb = 8'd0;
         bfm_rsp_ready = 1'b0;
@@ -962,17 +962,45 @@ module tb_npu_engines;
         check(dma_done_status == 8'h00, "DMA returned a failure status");
         check(dma_done_fault_addr == 0, "DMA reported an unexpected fault");
         check(dma_done_progress == 8, "DMA progress byte count mismatch");
-        l1_read_word(20'h00300, read_word);
+        l1_read_word(21'h00300, read_word);
         check(read_word == 64'h0a07_0301_00ff_fcf8,
               "DMA_COPY_1D numeric result mismatch");
         check(mif_handshakes_q == 1,
               "DMA did not issue one full-width read");
 
+        // The extra 512 KiB residency window is DMA-accessible even though
+        // Matrix/Vector/Complex keep their compact 20-bit operand addresses.
+        system_mem[13'h1002] = 64'h8877_6655_4433_2211;
+        init_common(
+            dma_desc, 8'h01, 16'd256,
+            64'h8010, 64'd0, 64'd0, 64'h100300, 32'h0000_0055
+        );
+        put_u8(dma_desc, 16'h40, 8'd1);
+        put_u8(dma_desc, 16'h41, 8'd1);
+        put_u8(dma_desc, 16'h42, 8'd0);
+        put_u8(dma_desc, 16'h43, 8'd0);
+        put_u8(dma_desc, 16'h44, 8'd15);
+        put_u8(dma_desc, 16'h45, 8'd8);
+        put_u32(dma_desc, 16'h48, 32'd8);
+        put_u64(dma_desc, 16'h98, 64'd8);
+        put_u64(dma_desc, 16'ha0, 64'd8);
+        start_dma();
+        do @(posedge clk_i); while (!dma_done_valid);
+        check(dma_done_status == 8'h00,
+              "DMA upper L1 window returned a failure status");
+        check(dma_done_progress == 8,
+              "DMA upper L1 window progress mismatch");
+        l1_read_word(21'h100300, read_word);
+        check(read_word == 64'h8877_6655_4433_2211,
+              "DMA upper L1 window data mismatch");
+        check(mif_handshakes_q == 2,
+              "DMA upper L1 window did not issue one full-width read");
+
         // DMA_GATHER_ND reads UINT32 L1 indices and fetches opaque records.
         system_mem[13'h1200] = 64'h0706_0504_0302_0100;
         system_mem[13'h1201] = 64'h1716_1514_1312_1110;
         system_mem[13'h1202] = 64'h2726_2524_2322_2120;
-        l1_write_word(20'h00340, 64'h0000_0000_0000_0002, 8'hff);
+        l1_write_word(21'h00340, 64'h0000_0000_0000_0002, 8'hff);
         init_common(
             dma_desc, 8'h01, 16'd256,
             64'h9000, 64'h0340, 64'd0, 64'h0380, 32'h0000_0049
@@ -995,17 +1023,17 @@ module tb_npu_engines;
               "DMA_GATHER_ND returned a failure status");
         check(dma_done_progress == 16,
               "DMA_GATHER_ND progress byte count mismatch");
-        l1_read_word(20'h00380, read_word);
+        l1_read_word(21'h00380, read_word);
         check(read_word == 64'h2726_2524_2322_2120,
               "DMA_GATHER_ND first record mismatch");
-        l1_read_word(20'h00388, read_word);
+        l1_read_word(21'h00388, read_word);
         check(read_word == 64'h0706_0504_0302_0100,
               "DMA_GATHER_ND second record mismatch");
         dma_opcode = 8'h20;
 
         // GEMM 2x3 by 3x2 produces four exact INT32 outputs.
-        l1_write_word(20'h00100, 64'h0000_0204_ff03_0201, 8'h3f);
-        l1_write_word(20'h00200, 64'h0000_04fe_0103_ff02, 8'h3f);
+        l1_write_word(21'h00100, 64'h0000_0204_ff03_0201, 8'h3f);
+        l1_write_word(21'h00200, 64'h0000_04fe_0103_ff02, 8'h3f);
         init_common(
             matrix_desc, 8'h02, 16'd256,
             64'h0100, 64'h0200, 64'd0, 64'h0600, 32'h0000_00a5
@@ -1031,15 +1059,15 @@ module tb_npu_engines;
               "GEMM reported an unexpected fault");
         check(matrix_done_progress == 4,
               "GEMM progress element count mismatch");
-        l1_read_word(20'h00600, read_word);
+        l1_read_word(21'h00600, read_word);
         check(read_word == 64'h0000_000d_0000_0002,
               "GEMM output row 0 mismatch");
-        l1_read_word(20'h00608, read_word);
+        l1_read_word(21'h00608, read_word);
         check(read_word == 64'h0000_000d_0000_0006,
               "GEMM output row 1 mismatch");
 
         // VADD consumes the DMA result and checks every output byte.
-        l1_write_word(20'h00400, 64'h0101_0101_0101_0101, 8'hff);
+        l1_write_word(21'h00400, 64'h0101_0101_0101_0101, 8'hff);
         init_common(
             vector_desc, 8'h03, 16'd192,
             64'h0300, 64'h0400, 64'd0, 64'h0500, 32'h0000_0055
@@ -1060,12 +1088,12 @@ module tb_npu_engines;
               "VADD reported an unexpected fault");
         check(vector_done_progress == 8,
               "VADD progress element count mismatch");
-        l1_read_word(20'h00500, read_word);
+        l1_read_word(21'h00500, read_word);
         check(read_word == 64'h0b08_0402_0100_fdf9,
               "VADD numeric result mismatch");
 
         // VACT/Tanh performs integer to internal math to integer conversion.
-        l1_write_word(20'h00700, 64'h0000_0000_0400_fffc, 8'h0f);
+        l1_write_word(21'h00700, 64'h0000_0000_0400_fffc, 8'h0f);
         init_common(
             complex_desc, 8'h04, 16'd256,
             64'h0700, 64'd0, 64'd0, 64'h0800, 32'h0001_3055
@@ -1090,7 +1118,7 @@ module tb_npu_engines;
               "Complex ACT reported an unexpected fault");
         check(complex_done_progress == 4,
               "Complex ACT progress element count mismatch");
-        l1_read_word(20'h00800, read_word);
+        l1_read_word(21'h00800, read_word);
         check((read_word & 64'hffff_ffff) == 64'h0100_ffff,
               "Complex Tanh numeric result mismatch");
 
@@ -1099,7 +1127,7 @@ module tb_npu_engines;
          * clipping range applies to x-max, not to x itself.  Inputs above the
          * positive clipping value therefore remain distinguishable.
          */
-        l1_write_word(20'h00900, 64'h0000_0000_1d1e_1f20, 8'h0f);
+        l1_write_word(21'h00900, 64'h0000_0000_1d1e_1f20, 8'h0f);
         init_common(
             complex_desc, 8'h04, 16'd256,
             64'h0900, 64'd0, 64'd0, 64'h0a00, 32'h0001_30d5
@@ -1123,7 +1151,7 @@ module tb_npu_engines;
               "Complex Softmax returned a failure status");
         check(complex_done_progress == 4,
               "Complex Softmax progress element count mismatch");
-        l1_read_word(20'h00a00, read_word);
+        l1_read_word(21'h00a00, read_word);
         check(read_word == 64'h0020_0057_00ed_0284,
               "Complex Softmax lane sum or reciprocal mismatch");
 
@@ -1131,9 +1159,9 @@ module tb_npu_engines;
          * LayerNorm mode 0 uses one pass for the lane-wise mean, one pass for
          * squared deviations, and a final pass for gamma/beta and output.
          */
-        l1_write_word(20'h00b00, 64'h0000_0000_0301_fffd, 8'h0f);
-        l1_write_word(20'h00c00, 64'h0000_0000_01ff_0201, 8'h0f);
-        l1_write_word(20'h00d00, 64'h0000_0000_0002_ff01, 8'h0f);
+        l1_write_word(21'h00b00, 64'h0000_0000_0301_fffd, 8'h0f);
+        l1_write_word(21'h00c00, 64'h0000_0000_01ff_0201, 8'h0f);
+        l1_write_word(21'h00d00, 64'h0000_0000_0002_ff01, 8'h0f);
         init_common(
             complex_desc, 8'h04, 16'd256,
             64'h0b00, 64'h0c00, 64'h0d00, 64'h0e00,
@@ -1159,14 +1187,14 @@ module tb_npu_engines;
               "Complex LayerNorm returned a failure status");
         check(complex_done_progress == 4,
               "Complex LayerNorm progress element count mismatch");
-        l1_read_word(20'h00e00, read_word);
+        l1_read_word(21'h00e00, read_word);
         check(read_word == 64'h0086_009b_ff43_ffde,
               "Complex LayerNorm two-pass result mismatch");
 
         // Two rows exercise row-state reset and shared gamma/beta addressing.
-        l1_write_word(20'h00f00, 64'h0300_03fe_ff03_ff03, 8'hff);
-        l1_write_word(20'h00f40, 64'h0000_0000_0a08_0604, 8'h0f);
-        l1_write_word(20'h00f80, 64'h0000_0000_fc05_fe03, 8'h0f);
+        l1_write_word(21'h00f00, 64'h0300_03fe_ff03_ff03, 8'hff);
+        l1_write_word(21'h00f40, 64'h0000_0000_0a08_0604, 8'h0f);
+        l1_write_word(21'h00f80, 64'h0000_0000_fc05_fe03, 8'h0f);
         init_common(
             complex_desc, 8'h04, 16'd256,
             64'h0f00, 64'h0f40, 64'h0f80, 64'h1000,
@@ -1191,7 +1219,7 @@ module tb_npu_engines;
               "Complex two-row LayerNorm returned a failure status");
         check(complex_done_progress == 8,
               "Complex two-row LayerNorm progress mismatch");
-        l1_read_word(20'h01000, read_word);
+        l1_read_word(21'h01000, read_word);
         check(read_word == 64'h0501_04fd_f20d_f807,
               "Complex two-row LayerNorm row reset mismatch");
 
@@ -1199,18 +1227,18 @@ module tb_npu_engines;
         // format consumed by the shared Matrix/Vector array.  The second row
         // starts immediately after three bytes, and each odd tail must clear
         // the unused high nibble.
-        l1_write_word(20'h01a00, 64'hfffa_0006_fffe_0002, 8'hff);
-        l1_write_word(20'h01a08, 64'h0008_fffc_0004_000e, 8'hff);
-        l1_write_word(20'h01a10, 64'h0000_0000_0010_fff8, 8'h0f);
-        l1_write_word(20'h01b00, 64'h0000_0000_3151_5251, 8'hff);
-        l1_write_word(20'h01b08, 64'h0000_0000_4000_0000, 8'hff);
-        l1_write_word(20'h01b10, 64'h0000_0007_ffff_fff8, 8'hff);
-        l1_write_word(20'h01b18, 64'd0, 8'hff);
-        l1_write_word(20'h01b20, 64'd0, 8'hff);
-        l1_write_word(20'h01b28, 64'd0, 8'hff);
-        l1_write_word(20'h01b30, 64'd0, 8'hff);
-        l1_write_word(20'h01b38, 64'd0, 8'hff);
-        l1_write_word(20'h01c00, 64'hffff_ffff_ffff_ffff, 8'hff);
+        l1_write_word(21'h01a00, 64'hfffa_0006_fffe_0002, 8'hff);
+        l1_write_word(21'h01a08, 64'h0008_fffc_0004_000e, 8'hff);
+        l1_write_word(21'h01a10, 64'h0000_0000_0010_fff8, 8'h0f);
+        l1_write_word(21'h01b00, 64'h0000_0000_3151_5251, 8'hff);
+        l1_write_word(21'h01b08, 64'h0000_0000_4000_0000, 8'hff);
+        l1_write_word(21'h01b10, 64'h0000_0007_ffff_fff8, 8'hff);
+        l1_write_word(21'h01b18, 64'd0, 8'hff);
+        l1_write_word(21'h01b20, 64'd0, 8'hff);
+        l1_write_word(21'h01b28, 64'd0, 8'hff);
+        l1_write_word(21'h01b30, 64'd0, 8'hff);
+        l1_write_word(21'h01b38, 64'd0, 8'hff);
+        l1_write_word(21'h01c00, 64'hffff_ffff_ffff_ffff, 8'hff);
         init_common(
             complex_desc, 8'h04, 16'd256,
             64'h1a00, 64'd0, 64'd0, 64'h1c00, 32'h0000_9003
@@ -1231,7 +1259,7 @@ module tb_npu_engines;
               "Complex packed INT4 requantize returned a failure status");
         check(complex_done_progress == 10,
               "Complex packed INT4 requantize progress mismatch");
-        l1_read_word(20'h01c00, read_word);
+        l1_read_word(21'h01c00, read_word);
         check(read_word == 64'hffff_07c4_e207_d3f1,
               "Complex packed INT4 requantize layout mismatch");
 

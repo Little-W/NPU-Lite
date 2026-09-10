@@ -5,7 +5,7 @@ module npu_single_core_top #(
     parameter int unsigned AXI_S_ADDR_W = 24,
     parameter int unsigned AXI_M_ID_W   = 8,
     parameter int unsigned AXI_M_ADDR_W = 40,
-    parameter int unsigned L1_BYTES     = 1 << 20,
+    parameter int unsigned L1_BYTES     = 1536 * 1024,
     parameter int unsigned L1_BANKS     = 16,
     parameter int unsigned TASK_SLOTS   = 8,
     parameter int unsigned EVENT_COUNT  = 255,
@@ -235,7 +235,7 @@ module npu_single_core_top #(
     logic dma_l1_req_valid;
     logic dma_l1_req_ready;
     logic dma_l1_req_write;
-    logic [19:0] dma_l1_req_addr;
+    logic [20:0] dma_l1_req_addr;
     logic [63:0] dma_l1_req_wdata;
     logic [7:0] dma_l1_req_wstrb;
     logic dma_l1_rsp_valid;
@@ -305,7 +305,7 @@ module npu_single_core_top #(
     logic [L1_CLIENTS-1:0] l1_req_valid;
     logic [L1_CLIENTS-1:0] l1_req_ready;
     logic [L1_CLIENTS-1:0] l1_req_write;
-    logic [L1_CLIENTS*20-1:0] l1_req_addr;
+    logic [L1_CLIENTS*21-1:0] l1_req_addr;
     logic [L1_CLIENTS*64-1:0] l1_req_wdata;
     logic [L1_CLIENTS*8-1:0] l1_req_wstrb;
     logic [L1_CLIENTS-1:0] l1_rsp_valid;
@@ -465,7 +465,7 @@ module npu_single_core_top #(
         logic [2:0] write_candidates;
         write_candidates = {
             complex_write_intent,
-            dma_l1_req_valid && dma_l1_req_write,
+            dma_l1_req_valid && dma_l1_req_write && !dma_l1_req_addr[20],
             fe_l1_req_valid && fe_l1_req_write
         };
         mv_external_write_hazard_valid = 1'b0;
@@ -479,7 +479,7 @@ module npu_single_core_top #(
             mv_external_write_hazard_addr = fe_l1_req_addr;
         end else if (write_candidates[1]) begin
             mv_external_write_hazard_valid = 1'b1;
-            mv_external_write_hazard_addr = dma_l1_req_addr;
+            mv_external_write_hazard_addr = dma_l1_req_addr[19:0];
         end else if (write_candidates[2]) begin
             mv_external_write_hazard_valid = 1'b1;
             mv_external_write_hazard_addr = complex_write_intent_addr;
@@ -587,10 +587,10 @@ module npu_single_core_top #(
             end else if (
                 dma_l1_req_valid &&
                 dma_l1_req_ready &&
-                dma_l1_req_write
+                dma_l1_req_write && !dma_l1_req_addr[20]
             ) begin
                 mv_external_write_valid_q <= 1'b1;
-                mv_external_write_addr_q <= dma_l1_req_addr;
+                mv_external_write_addr_q <= dma_l1_req_addr[19:0];
                 mv_external_write_wstrb_q <= dma_l1_req_wstrb;
             end else if (
                 complex_l1_req_valid &&
@@ -1182,10 +1182,11 @@ module npu_single_core_top #(
         fe_l1_req_write
     };
     assign l1_req_addr = {
-        complex_l1_req_addr,
-        mv_l1_req_addr,
+        1'b0, complex_l1_req_addr,
+        1'b0, mv_l1_req_addr[39:20],
+        1'b0, mv_l1_req_addr[19:0],
         dma_l1_req_addr,
-        fe_l1_req_addr
+        1'b0, fe_l1_req_addr
     };
     assign l1_req_wdata = {
         complex_l1_req_wdata,

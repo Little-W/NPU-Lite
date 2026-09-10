@@ -32,7 +32,7 @@ endmodule
 
 module npu_l1buf #(
   parameter int unsigned CLIENTS   = 6,
-  parameter int unsigned L1_BYTES  = 1 << 20,
+  parameter int unsigned L1_BYTES  = 1536 * 1024,
   parameter int unsigned BANKS     = 16,
   parameter int unsigned PANEL_LANES = 32,
   localparam int unsigned CLIENT_W = (CLIENTS <= 1) ? 1 : $clog2(CLIENTS),
@@ -47,7 +47,7 @@ module npu_l1buf #(
   input  logic [CLIENTS-1:0]      req_valid_i,
   output logic [CLIENTS-1:0]      req_ready_o,
   input  logic [CLIENTS-1:0]      req_write_i,
-  input  logic [CLIENTS*20-1:0]   req_addr_i,
+  input  logic [CLIENTS*21-1:0]   req_addr_i,
   input  logic [CLIENTS*64-1:0]   req_wdata_i,
   input  logic [CLIENTS*8-1:0]    req_wstrb_i,
 
@@ -87,11 +87,11 @@ module npu_l1buf #(
   logic [CLIENTS-1:0] request_push, request_head_q, request_tail_q;
   logic [1:0] request_count_q [CLIENTS], reserved_count_q [CLIENTS];
   logic request_write_mem [CLIENTS][2];
-  logic [19:0] request_addr_mem [CLIENTS][2];
+  logic [20:0] request_addr_mem [CLIENTS][2];
   logic [63:0] request_wdata_mem [CLIENTS][2];
   logic [7:0] request_wstrb_mem [CLIENTS][2];
   logic [CLIENTS-1:0] request_write_q;
-  logic [19:0] request_addr_q [CLIENTS];
+  logic [20:0] request_addr_q [CLIENTS];
   logic [63:0] request_wdata_q [CLIENTS];
   logic [7:0] request_wstrb_q [CLIENTS];
   logic [BANK_W-1:0] request_bank [CLIENTS];
@@ -167,11 +167,11 @@ module npu_l1buf #(
     assign request_addr_q[client] = request_addr_mem[client][request_head_q[client]];
     assign request_wdata_q[client] = request_wdata_mem[client][request_head_q[client]];
     assign request_wstrb_q[client] = request_wstrb_mem[client][request_head_q[client]];
-    assign request_bank[client] = BANK_W'(request_addr_q[client][19:3] % BANKS);
-    assign request_row[client] = ROW_W'(request_addr_q[client][19:3] / BANKS);
+    assign request_bank[client] = BANK_W'(request_addr_q[client][20:3] % BANKS);
+    assign request_row[client] = ROW_W'(request_addr_q[client][20:3] / BANKS);
     assign request_status[client] = request_addr_q[client][2:0] != 0
         ? NPU_L1_PROTOCOL_ERROR
-        : request_addr_q[client] > 20'(L1_BYTES - 8)
+        : request_addr_q[client] > 21'(L1_BYTES - 8)
           ? NPU_L1_ADDR_FAULT : NPU_L1_OK;
     assign rsp_read_slot[client] = rsp_count_q[client] - 1'b1;
     assign rsp_valid_o[client] = rsp_count_q[client] != 0;
@@ -226,7 +226,7 @@ module npu_l1buf #(
       end else begin
         if (request_push[client]) begin
           request_write_mem[client][request_tail_q[client]] <= req_write_i[client];
-          request_addr_mem[client][request_tail_q[client]] <= req_addr_i[client*20 +: 20];
+          request_addr_mem[client][request_tail_q[client]] <= req_addr_i[client*21 +: 21];
           request_wdata_mem[client][request_tail_q[client]] <= req_wdata_i[client*64 +: 64];
           request_wstrb_mem[client][request_tail_q[client]] <= req_wstrb_i[client*8 +: 8];
           request_tail_q[client] <= !request_tail_q[client];
@@ -557,7 +557,7 @@ module npu_l1buf #(
   end
 
   initial begin
-    if (CLIENTS < 1 || L1_BYTES < 128 || L1_BYTES > (1 << 20)
+    if (CLIENTS < 1 || L1_BYTES < 128 || L1_BYTES > (1536 * 1024)
         || L1_BYTES % (BANKS * 8) != 0 || BANKS != 16 || PANEL_LANES != 32)
       $error("L1BUF requires 16 1R1W banks, 32 panel lanes and an integral bank depth");
   end

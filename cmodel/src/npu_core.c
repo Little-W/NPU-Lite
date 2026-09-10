@@ -1401,20 +1401,47 @@ static uint64_t npu_matrix_timing(const npu_model_t *model,
         return npu_matrix_accum_timing(model, opcode, desc);
     }
     if (opcode == NPU_MATRIX_DIRECT_GEMM) {
-        uint64_t groups = desc->a.dtype == NPU_DTYPE_INT8
-            ? npu_ceil_div_u64(desc->k, 4u)
-            : desc->k;
-        uint64_t tiles = npu_timing_mul_limit(
-            desc->m / 16u, desc->n / 16u);
-        uint64_t per_tile = npu_timing_add_limit(groups, 14u);
+        uint64_t groups;
+        uint64_t spatial_contexts;
+        uint64_t physical_steps;
+        uint64_t seed_row_groups;
+        uint64_t seed_phases;
+        uint64_t per_tile;
+
+        if (desc->a.dtype == NPU_DTYPE_INT4) {
+            groups = npu_ceil_div_u64(desc->k, 16u);
+        } else if (desc->a.dtype == NPU_DTYPE_INT8) {
+            groups = npu_ceil_div_u64(
+                desc->k, desc->direct_b_int4 != 0u ? 8u : 4u);
+        } else {
+            groups = desc->k;
+        }
+        if (desc->m == 1u) {
+            spatial_contexts = npu_ceil_div_u64(desc->n, 16u);
+            seed_row_groups = 1u;
+        } else if (desc->m == 2u) {
+            spatial_contexts = npu_ceil_div_u64(desc->n, 8u);
+            seed_row_groups = 1u;
+        } else {
+            seed_row_groups = npu_ceil_div_u64(desc->m, 4u);
+            spatial_contexts = npu_timing_mul_limit(
+                seed_row_groups, npu_ceil_div_u64(desc->n, 4u));
+        }
+        /* Eight physical PEs issue the sixteen logical lanes in two phases. */
+        physical_steps = npu_timing_mul_limit(
+            npu_timing_mul_limit(groups, spatial_contexts), 2u);
+        per_tile = npu_timing_add_limit(physical_steps, 12u);
 
         if (desc->direct_accumulate_c != 0u) {
-            /* Eight packed C seed reads precede each K-block update. */
-            per_tile = npu_timing_add_limit(per_tile, 9u);
+            /* Every packed C pair is loaded across the same two PE phases. */
+            seed_phases = npu_timing_mul_limit(
+                npu_timing_mul_limit(
+                    npu_ceil_div_u64(desc->n, 2u), seed_row_groups),
+                2u);
+            per_tile = npu_timing_add_limit(per_tile, seed_phases);
         }
         /* One Direct-controller terminal cycle and two path-select cycles. */
-        return npu_timing_add_limit(
-            npu_timing_mul_limit(tiles, per_tile), 3u);
+        return npu_timing_add_limit(per_tile, 3u);
     }
     m_tiles = npu_ceil_div_u64(desc->m, model->config.mt);
     n_tiles = npu_ceil_div_u64(desc->n, model->config.nt);

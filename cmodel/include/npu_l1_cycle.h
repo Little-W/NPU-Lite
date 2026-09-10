@@ -8,7 +8,7 @@
 extern "C" {
 #endif
 
-#define NPU_L1_CYCLE_BYTES (1024u * 1024u)
+#define NPU_L1_CYCLE_BYTES (1536u * 1024u)
 #define NPU_L1_CYCLE_WORD_BYTES 8u
 #define NPU_L1_CYCLE_WORDS \
     (NPU_L1_CYCLE_BYTES / NPU_L1_CYCLE_WORD_BYTES)
