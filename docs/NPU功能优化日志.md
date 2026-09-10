@@ -1589,3 +1589,24 @@ python3 soc/tools/lfm2_static_decode_ddr_image.py verify \
 - 正式报告将分开给出 generation token/s、首 token 后的稳态 decode token/s，以及包含
   prompt prefill 的端到端 token/s，并保留逐 token 的最慢速度和 context 范围。当前仅完成
   计时工具和裸机 O3 构建验证；在 24 层静态 producer 生成真实 Q25FUL1 之前不填写性能值。
+
+## 2026-09-10：Qwen2.5 正式 full-token producer 结构里程碑
+
+- 新建 `qwen25_static_full_token.py`，不再扩展或复制垂直切片文件。Producer 直接复用已完成
+  数值验证的 layer 构建 helper，并按 composition Linear 名称严格匹配 24 层，每层依次包含
+  Q/K/V/o_proj、gate/up/down 共 15 个 AWQ segment；最后连接 final RMSNorm、76 段真实
+  AWQ lm_head 和 603 条流式 Complex `ARGMAX` 分片。151,936 个 logits 不整体驻留 L1，
+  每个 lm_head segment 复用 compact-C 窗口并通过 `reduce0_partial/final` 保留全局最大值。
+- 真实 v7 composition 的 **169 个 Linear、436 个 segment** 已全部装载并校验 JSONL
+  SHA-256；生成图共 **92,641 条 cmd128、1,482,256 byte**，assembler 结构编译通过。
+  图中的 Matrix composition、DMA、RMSNorm、RoPE、QK/Softmax/PV、SiLU/SwiGLU、residual、
+  lm_head 和 Argmax 均为真实 NPU opcode，且明确禁止 activation replay、oracle activation、
+  CPU tensor math、CPU float math 和运行时动态 scale。
+- Producer CLI 必须显式传入 attention calibration。它逐层调用 `attention_static_scales()`，
+  本次消费的 calibration 内容 SHA-256 为
+  `75650b87bb03c8d99572e16e1c4bfe1f1aedc6668da5c38ba4616e8f6bbae64e`；缺少任一层或允许
+  dynamic scale 都会在汇编前停止。
+- 当前 artifact 固定 `structural_compile_only=true`、`whole_token_executable=false`，并在
+  `layer_1_input_rmsnorm_static_parameters` fail-closed。尚未生成 layer 1..23 非线性参数、
+  final Norm 参数、逐层 RoPE/KV index 常量和可执行 weight/parameter window 重排调度，
+  因此本里程碑只证明完整拓扑和真实指令结构可编译，不宣称首 token、SoC 或性能通过。
