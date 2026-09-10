@@ -40,7 +40,6 @@ ADDRESS_OFFSET_MAX = ADDRESS_WINDOW_BYTES - 1
 ALIGNMENT = 64
 DYNAMIC_WEIGHT_WINDOWS = 16
 EXPECTED_LINEAR_COUNT = 169
-EXPECTED_SEGMENT_COUNT = 436
 
 # Selector 2 is affected by SET_WEIGHT_WINDOW.  Selector 3 supplies the one
 # overflow window required by v7 without consuming the tokenizer or KV roots.
@@ -234,7 +233,7 @@ def plan_repack(
     address_window_bytes: int = ADDRESS_WINDOW_BYTES,
     roots: Sequence[Mapping[str, Any]] = DEFAULT_ROOTS,
     expected_linear_count: int = EXPECTED_LINEAR_COUNT,
-    expected_segment_count: int = EXPECTED_SEGMENT_COUNT,
+    expected_segment_count: int | None = None,
 ) -> tuple[dict[str, Any], Path, Path]:
     """Authenticate and place all v7 segment constants without writing output."""
 
@@ -260,7 +259,12 @@ def plan_repack(
         raise Qwen25WeightWindowRepackError(
             f"composition must contain {expected_linear_count} Linears"
         )
-    if not isinstance(segments, list) or len(segments) != expected_segment_count:
+    if not isinstance(segments, list) or not segments:
+        raise Qwen25WeightWindowRepackError("composition has no segments")
+    if (
+        expected_segment_count is not None
+        and len(segments) != expected_segment_count
+    ):
         raise Qwen25WeightWindowRepackError(
             f"composition must contain {expected_segment_count} segments"
         )
@@ -692,7 +696,7 @@ def repack(
     address_window_bytes: int = ADDRESS_WINDOW_BYTES,
     roots: Sequence[Mapping[str, Any]] = DEFAULT_ROOTS,
     expected_linear_count: int = EXPECTED_LINEAR_COUNT,
-    expected_segment_count: int = EXPECTED_SEGMENT_COUNT,
+    expected_segment_count: int | None = None,
 ) -> dict[str, Any]:
     """Write an authenticated shared image and its complete relocation map."""
 

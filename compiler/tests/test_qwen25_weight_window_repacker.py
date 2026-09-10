@@ -183,7 +183,12 @@ class Qwen25WeightWindowRepackerTest(unittest.TestCase):
     def test_real_v7_fits_seventeen_roots_and_is_reversible(self) -> None:
         plan, _weight, _parameter = plan_repack(REAL_V7)
         self.assertEqual(plan["coverage"]["linear_count"], 169)
-        self.assertEqual(plan["coverage"]["segment_count"], 436)
+        composition = json.loads(
+            (REAL_V7 / "composition.json").read_text(encoding="utf-8")
+        )
+        self.assertEqual(
+            plan["coverage"]["segment_count"], len(composition["segments"])
+        )
         self.assertEqual(plan["shared_image"]["window_count"], 17)
         self.assertEqual(len(plan["addressing"]["roots"]), 2)
         self.assertTrue(

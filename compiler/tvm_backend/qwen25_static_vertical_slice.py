@@ -37,59 +37,59 @@ EMBEDDING_REQUANT_PARAMS_L1 = 0x12740
 NORM_OUTPUT_REQUANT_PARAMS_L1 = 0x12780
 NORM_INT16_OUTPUT_L1 = 0x13000
 Q_PROJ_INPUT_L1 = 0x1000
-Q_PROJ_OUTPUT_L1 = 0x50000
-K_PROJ_OUTPUT_L1 = 0x50E00
-V_PROJ_OUTPUT_L1 = 0x51000
-Q_PACKED_L1 = 0x52000
-Q_ROPE_L1 = 0x52800
-K_PACKED_L1 = 0x53000
-K_ROPE_L1 = 0x53200
-V_PACKED_L1 = 0x53300
-ROPE_COEFFICIENT_L1 = 0x53400
-KV_INDEX_L1 = 0x53480
-ATTENTION_PARAMS_L1 = 0x53500
-ATTENTION_KV_PAIR_L1 = 0x53600
-ATTENTION_Q_PANEL_L1 = 0x53800
-ATTENTION_K_PANEL_L1 = 0x53A00
-ATTENTION_MATRIX_C_L1 = 0x54200
-ATTENTION_SCORE_L1 = 0x54300
-ATTENTION_PROBABILITY_L1 = 0x54700
+Q_PROJ_OUTPUT_L1 = 0xB0000
+K_PROJ_OUTPUT_L1 = 0xB0E00
+V_PROJ_OUTPUT_L1 = 0xB1000
+Q_PACKED_L1 = 0xB2000
+Q_ROPE_L1 = 0xB2800
+K_PACKED_L1 = 0xB3000
+K_ROPE_L1 = 0xB3200
+V_PACKED_L1 = 0xB3300
+ROPE_COEFFICIENT_L1 = 0xB3400
+KV_INDEX_L1 = 0xB3480
+ATTENTION_PARAMS_L1 = 0xB3500
+ATTENTION_KV_PAIR_L1 = 0xB3600
+ATTENTION_Q_PANEL_L1 = 0xB3800
+ATTENTION_K_PANEL_L1 = 0xB3A00
+ATTENTION_MATRIX_C_L1 = 0xB4200
+ATTENTION_SCORE_L1 = 0xB4300
+ATTENTION_PROBABILITY_L1 = 0xB4700
 # DIRECT_GEMM requires each scalar A tile to start on a 64-byte boundary.
 # Expand the contiguous softmax row into aligned scalar slots once per head;
 # the matrix engine can then consume the whole PV history without alignment
 # fixups or CPU-side gathers.
-ATTENTION_PROBABILITY_PANEL_L1 = 0x40000
-ATTENTION_V_PANEL_L1 = 0x54B00
-ATTENTION_CONTEXT_L1 = 0x54C00
-ATTENTION_ACCUM_L1 = 0x55000
-O_PROJ_OUTPUT_L1 = 0x56000
-O_PROJ_INT8_L1 = 0x57000
-O_PROJ_INT16_L1 = 0x48000
-O_PROJ_REQUANT_PARAMS_L1 = 0x57400
-ATTENTION_RESIDUAL_PARAMS_L1 = 0x57440
-POST_ATTENTION_RESIDUAL_L1 = 0x57800
-O_PROJ_PACKED_L1 = 0x58000
-POST_NORM_GAMMA_L1 = 0x58C00
-POST_NORM_PARAMS_L1 = 0x58F80
-WIDE_POST_NORM_PARAMS_L1 = 0x59300
-POST_NORM_REQUANT_PARAMS_L1 = 0x59340
-FFN_PARAMS_L1 = 0x59400
-WIDE_FFN_PARAMS_L1 = 0x59380
-POST_NORM_OUTPUT_L1 = 0x59800
+ATTENTION_PROBABILITY_PANEL_L1 = 0xA0000
+ATTENTION_V_PANEL_L1 = 0xB4B00
+ATTENTION_CONTEXT_L1 = 0xB4C00
+ATTENTION_ACCUM_L1 = 0xB5000
+O_PROJ_OUTPUT_L1 = 0xB6000
+O_PROJ_INT8_L1 = 0xB7000
+O_PROJ_INT16_L1 = 0xA8000
+O_PROJ_REQUANT_PARAMS_L1 = 0xB7400
+ATTENTION_RESIDUAL_PARAMS_L1 = 0xB7440
+POST_ATTENTION_RESIDUAL_L1 = 0xB7800
+O_PROJ_PACKED_L1 = 0xB8000
+POST_NORM_GAMMA_L1 = 0xB8C00
+POST_NORM_PARAMS_L1 = 0xB8F80
+WIDE_POST_NORM_PARAMS_L1 = 0xB9300
+POST_NORM_REQUANT_PARAMS_L1 = 0xB9340
+FFN_PARAMS_L1 = 0xB9400
+WIDE_FFN_PARAMS_L1 = 0xB9380
+POST_NORM_OUTPUT_L1 = 0xB9800
 POST_NORM_INT16_OUTPUT_L1 = O_PROJ_OUTPUT_L1
-GATE_RAW_L1 = 0x60000
-UP_RAW_L1 = 0x65000
-GATE_PACKED_L1 = 0x6A000
-UP_PACKED_L1 = 0x6D000
-GATE_INT8_L1 = 0x70000
-UP_INT8_L1 = 0x71400
-SILU_INT8_L1 = 0x72800
-FFN_PRODUCT_INT8_L1 = 0x74000
-DOWN_RAW_L1 = 0x76000
-DOWN_PACKED_L1 = 0x77000
-DOWN_INT8_L1 = 0x77800
-DOWN_INT16_L1 = 0x78400
-LAYER0_OUTPUT_L1 = 0x77C00
+GATE_RAW_L1 = 0xC0000
+UP_RAW_L1 = 0xC5000
+GATE_PACKED_L1 = 0xCA000
+UP_PACKED_L1 = 0xCD000
+GATE_INT8_L1 = 0xD0000
+UP_INT8_L1 = 0xD1400
+SILU_INT8_L1 = 0xD2800
+FFN_PRODUCT_INT8_L1 = 0xD4000
+DOWN_RAW_L1 = 0xD6000
+DOWN_PACKED_L1 = 0xD7000
+DOWN_INT8_L1 = 0xD7800
+DOWN_INT16_L1 = 0xD8400
+LAYER0_OUTPUT_L1 = 0xD7C00
 QWEN25_HIDDEN = 896
 QWEN25_VOCAB = 151936
 QWEN25_LAYERS = 24
@@ -145,55 +145,71 @@ def _load_projection_segments(
     linears = composition.get("linears")
     if not isinstance(segments, list) or not segments or not isinstance(linears, list):
         raise Qwen25VerticalSliceError("composition has no Linear segments")
-    expected = (
-        ("model.layers.0.self_attn.q_proj", QWEN25_HIDDEN),
-        ("model.layers.0.self_attn.k_proj", 128),
-        ("model.layers.0.self_attn.v_proj", 128),
-        ("model.layers.0.self_attn.o_proj", QWEN25_HIDDEN),
-        ("model.layers.0.mlp.gate_proj", 1344),
-        ("model.layers.0.mlp.gate_proj", 2688),
-        ("model.layers.0.mlp.gate_proj", 4032),
-        ("model.layers.0.mlp.gate_proj", 4864),
-        ("model.layers.0.mlp.up_proj", 1344),
-        ("model.layers.0.mlp.up_proj", 2688),
-        ("model.layers.0.mlp.up_proj", 4032),
-        ("model.layers.0.mlp.up_proj", 4864),
-        ("model.layers.0.mlp.down_proj", 416),
-        ("model.layers.0.mlp.down_proj", 832),
-        ("model.layers.0.mlp.down_proj", 896),
+    expected_names = (
+        "model.layers.0.self_attn.q_proj",
+        "model.layers.0.self_attn.k_proj",
+        "model.layers.0.self_attn.v_proj",
+        "model.layers.0.self_attn.o_proj",
+        "model.layers.0.mlp.gate_proj",
+        "model.layers.0.mlp.up_proj",
+        "model.layers.0.mlp.down_proj",
     )
+    actual_names = [
+        item.get("name") if isinstance(item, Mapping) else None
+        for item in linears[: len(expected_names)]
+    ]
+    if actual_names != list(expected_names):
+        raise Qwen25VerticalSliceError(
+            "composition layer-0 Linear order does not match Qwen2.5"
+        )
     result: list[tuple[dict[str, Any], dict[str, Any]]] = []
-    column_starts = (0, 0, 0, 0, 0, 1344, 2688, 4032,
-                     0, 1344, 2688, 4032, 0, 416, 832)
-    for index, (expected_name, columns) in enumerate(expected):
-        segment = segments[index]
-        linear = linears[int(segment.get("linear_index", -1))]
-        if linear.get("name") != expected_name:
+    for linear_index, expected_name in enumerate(expected_names):
+        expected_start = 0
+        linear_segments = [
+            segment
+            for segment in segments
+            if int(segment.get("linear_index", -1)) == linear_index
+        ]
+        if not linear_segments or (linear_index < 4 and len(linear_segments) != 1):
             raise Qwen25VerticalSliceError(
-                f"composition segment {index} is not {expected_name}"
+                f"{expected_name} has an unsupported segment count"
             )
-        if [int(value) for value in segment.get("columns", [])] != [
-            column_starts[index], columns
-        ]:
+        for segment in linear_segments:
+            columns = [int(value) for value in segment.get("columns", [])]
+            if (
+                len(columns) != 2
+                or columns[0] != expected_start
+                or columns[1] <= columns[0]
+                or columns[1] > int(linears[linear_index].get("n", -1))
+            ):
+                raise Qwen25VerticalSliceError(
+                    f"{expected_name} has a discontinuous column range"
+                )
+            expected_start = columns[1]
+            record = segment.get("assembler_document")
+            if not isinstance(record, Mapping):
+                raise Qwen25VerticalSliceError(
+                    f"{expected_name} has no assembler document"
+                )
+            path = composition_dir / str(record["file"])
+            try:
+                with path.open("rb") as source:
+                    source.seek(int(record["offset"]))
+                    raw = source.read(int(record["size_bytes"]))
+            except OSError as error:
+                raise Qwen25VerticalSliceError(
+                    f"cannot read {expected_name} document: {error}"
+                ) from error
+            # JSONL records are hashed before their line terminator is appended.
+            if _sha256(raw.rstrip(b"\n")) != str(record["sha256"]):
+                raise Qwen25VerticalSliceError(
+                    f"{expected_name} document SHA-256 mismatch"
+                )
+            result.append((segment, json.loads(raw)))
+        if expected_start != int(linears[linear_index].get("n", -1)):
             raise Qwen25VerticalSliceError(
-                f"{expected_name} must be one complete {columns}-column segment"
+                f"{expected_name} segment coverage is incomplete"
             )
-        record = segment.get("assembler_document")
-        if not isinstance(record, Mapping):
-            raise Qwen25VerticalSliceError(f"{expected_name} has no assembler document")
-        path = composition_dir / str(record["file"])
-        try:
-            with path.open("rb") as source:
-                source.seek(int(record["offset"]))
-                raw = source.read(int(record["size_bytes"]))
-        except OSError as error:
-            raise Qwen25VerticalSliceError(
-                f"cannot read {expected_name} document: {error}"
-            ) from error
-        # JSONL records are hashed before their line terminator is appended.
-        if _sha256(raw.rstrip(b"\n")) != str(record["sha256"]):
-            raise Qwen25VerticalSliceError(f"{expected_name} document SHA-256 mismatch")
-        result.append((segment, json.loads(raw)))
     return composition, result
 
 
@@ -296,8 +312,21 @@ def _prepare_projection(
         raise Qwen25VerticalSliceError(
             f"projection does not start with {expected_activation_dma}"
         )
-    if int(source_tensors.get("activation_l1", {}).get("addr", -1)) != Q_PROJ_INPUT_L1:
-        raise Qwen25VerticalSliceError("projection activation L1 binding changed")
+    source_activation_l1 = int(
+        source_tensors.get("activation_l1", {}).get("addr", -1)
+    )
+    if source_activation_l1 < 0:
+        raise Qwen25VerticalSliceError("projection has no activation L1 binding")
+    output_addresses = [
+        int(tensor["addr"])
+        for name, tensor in source_tensors.items()
+        if tensor.get("space") == "l1"
+        and (name.startswith("output_i32_t") or name.startswith("output_l1_t"))
+    ]
+    if not output_addresses:
+        raise Qwen25VerticalSliceError("projection has no output L1 binding")
+    source_output_l1 = min(output_addresses)
+    target_output_l1 = Q_PROJ_OUTPUT_L1 + output_delta
     source_tensors.pop("activation_ddr", None)
     names = {name: f"{prefix}{name}" for name in source_tensors}
     tensors: dict[str, Any] = {}
@@ -314,12 +343,14 @@ def _prepare_projection(
             or old_name.startswith("output_i32_t")
             or old_name.startswith("output_l1_t")
         ):
-            tensor["addr"] = int(tensor["addr"]) + output_delta
+            tensor["addr"] = (
+                target_output_l1 + int(tensor["addr"]) - source_output_l1
+            )
         if tensor.get("space") == "l1" and old_name.startswith("activation_l1"):
             tensor["addr"] = (
                 activation_l1_addr
                 + int(tensor["addr"])
-                - Q_PROJ_INPUT_L1
+                - source_activation_l1
             )
         tensors[names[old_name]] = tensor
 
@@ -341,6 +372,7 @@ def build_document(
     o_projection: Mapping[str, Any] | None = None,
     *,
     ffn_projections: Sequence[Mapping[str, Any]] | None = None,
+    ffn_segment_counts: Sequence[int] | None = None,
     projection_segments: Sequence[Mapping[str, Any]] | None = None,
     constants_parameter_bytes: int = 0,
     ffn_parameter_offset: int = 0,
@@ -362,10 +394,26 @@ def build_document(
             )
         documents.append(o_projection)
     ffn_documents = list(ffn_projections or [])
-    if ffn_documents and (o_projection is None or len(ffn_documents) != 11):
-        raise Qwen25VerticalSliceError(
-            "layer-0 FFN requires o_proj plus eleven composition segments"
-        )
+    if ffn_documents:
+        if ffn_segment_counts is None:
+            ffn_counts = (4, 4, 3)
+        else:
+            ffn_counts = tuple(int(value) for value in ffn_segment_counts)
+        if (
+            o_projection is None
+            or len(ffn_counts) != 3
+            or any(value < 1 for value in ffn_counts)
+            or sum(ffn_counts) != len(ffn_documents)
+        ):
+            raise Qwen25VerticalSliceError(
+                "layer-0 FFN requires gate/up/down segment counts matching its documents"
+            )
+    else:
+        if ffn_segment_counts not in (None, (), []):
+            raise Qwen25VerticalSliceError(
+                "FFN segment counts require FFN projection documents"
+            )
+        ffn_counts = (0, 0, 0)
     expected_segment_count = len(documents) + len(ffn_documents)
     if projection_segments is None:
         segments: Sequence[Mapping[str, Any]] = [
@@ -1496,16 +1544,26 @@ def build_document(
                                 },
                             )
 
-                    ffn_specs = (
-                        ("gate0_", "l0_gate_proj_c0_1344.activation_dma", POST_NORM_OUTPUT_L1, GATE_RAW_L1),
-                        ("gate1_", None, POST_NORM_OUTPUT_L1, GATE_RAW_L1),
-                        ("gate2_", None, POST_NORM_OUTPUT_L1, GATE_RAW_L1),
-                        ("gate3_", None, POST_NORM_OUTPUT_L1, GATE_RAW_L1),
-                        ("up0_", "l0_up_proj_c0_1344.activation_dma", POST_NORM_OUTPUT_L1, UP_RAW_L1),
-                        ("up1_", None, POST_NORM_OUTPUT_L1, UP_RAW_L1),
-                        ("up2_", None, POST_NORM_OUTPUT_L1, UP_RAW_L1),
-                        ("up3_", None, POST_NORM_OUTPUT_L1, UP_RAW_L1),
-                    )
+                    gate_count, up_count, down_count = ffn_counts
+                    ffn_specs: list[tuple[str, str | None, int, int]] = []
+                    document_offset = 0
+                    for label, count, output_addr in (
+                        ("gate", gate_count, GATE_RAW_L1),
+                        ("up", up_count, UP_RAW_L1),
+                    ):
+                        first_name = str(
+                            ffn_documents[document_offset]["operations"][0]["name"]
+                        )
+                        ffn_specs.extend(
+                            (
+                                f"{label}{index}_",
+                                first_name if index == 0 else None,
+                                POST_NORM_OUTPUT_L1,
+                                output_addr,
+                            )
+                            for index in range(count)
+                        )
+                        document_offset += count
                     for local_index, spec in enumerate(ffn_specs):
                         prefix, activation_dma, activation_addr, output_addr = spec
                         segment = segments[4 + local_index]
@@ -1646,15 +1704,17 @@ def build_document(
                             },
                         )
 
-                    for local_index in range(8, 11):
+                    down_offset = gate_count + up_count
+                    down_activation_dma = str(
+                        ffn_documents[down_offset]["operations"][0]["name"]
+                    )
+                    for down_index in range(down_count):
+                        local_index = down_offset + down_index
                         segment = segments[4 + local_index]
-                        activation_dma = (
-                            "l0_down_proj_c0_416.activation_dma"
-                            if local_index == 8 else None
-                        )
+                        activation_dma = down_activation_dma if down_index == 0 else None
                         segment_tensors, segment_ops, _removed = _prepare_projection(
                             ffn_documents[local_index],
-                            prefix=f"down{local_index - 8}_",
+                            prefix=f"down{down_index}_",
                             expected_activation_dma=activation_dma,
                             output_delta=DOWN_RAW_L1 - Q_PROJ_OUTPUT_L1,
                             weight_offset=int(segment["weight_image"]["offset"]),
@@ -1812,6 +1872,14 @@ def produce(
 ) -> dict[str, Any]:
     calibration = _read_json(calibration_path)
     composition, projections = _load_projection_segments(composition_dir)
+    projection_counts = tuple(
+        sum(int(segment["linear_index"]) == linear_index for segment, _ in projections)
+        for linear_index in range(7)
+    )
+    if projection_counts[:4] != (1, 1, 1, 1):
+        raise Qwen25VerticalSliceError(
+            "layer-0 Q/K/V/O projections must each use one composition segment"
+        )
     embedding_scale = _calibration_scale(calibration, "model.embed_tokens.output")
     norm_output_scale = _calibration_scale(calibration, "model.layers.0.input_layernorm.output")
     projection_names = ("q_proj", "k_proj", "v_proj")
@@ -1901,7 +1969,7 @@ def produce(
     qnorm = integer_requant.prepare_qnorm_parameters(
         embedding_scale, 0, gamma_scale, 0, norm_output_scale, 0, "int8", epsilon=epsilon
     ).pack()
-    active_projection_count = 15 if position == 0 else 3
+    active_projection_count = len(projections) if position == 0 else 3
     last_segment = projections[active_projection_count - 1][0]
     parameter_end = int(last_segment["parameter_image"]["offset"]) + int(
         last_segment["parameter_image"]["size_bytes"]
@@ -2076,8 +2144,9 @@ def produce(
         projections[2][1],
         projections[3][1] if position == 0 else None,
         ffn_projections=(
-            [item[1] for item in projections[4:15]] if position == 0 else None
+            [item[1] for item in projections[4:]] if position == 0 else None
         ),
+        ffn_segment_counts=projection_counts[4:] if position == 0 else None,
         projection_segments=[
             item[0] for item in projections[:active_projection_count]
         ],

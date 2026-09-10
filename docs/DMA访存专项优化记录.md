@@ -291,3 +291,15 @@ Qwen2.5 v9 staged SoC 的 **46,484,238 cycle、2.151268 token/s@100 MHz** 结果
 上述 DDR timing 模式下取得；本次修改把此前仍关闭 timing 的其他 SoC 测试台统一到同一
 配置，不改变该结果。该模型包含 bank/row/突发延迟，但不包含具体 FPGA 板卡 DDR PHY、
 MIG 校准、刷新和板级争用，因此报告中仍须标为行为级 DDR 仿真，不能写成板上实测带宽。
+
+## 19. Qwen2.5 完整静态图恢复 DMA/计算事件流水
+
+完整静态图合并曾删除 composition 的 `depends_on` 并强制 ordered，使 profile/weight 双
+bank 预取完全失效。现按 Decoder layer 和 LM Head segment 分配局部 event ID，在生命周期
+末尾用 `EVENT_REARM` 回收后跨层复用。388-segment position-0 CModel 的 DMA active 和 DDR
+读取量均未改变，DMA/计算 overlap 从 0 增至 1,684,227 cycle，总周期从 52,977,375 降至
+51,317,372（-3.13%），输出逐 byte 相同。完整日志为
+`.work/logs/qwen25_static_full_current388_pipeline_position0_20260911.log`。
+
+该结果说明事件依赖恢复有效，但 44,318,846 个 DMA active cycle 中仍只有约 1.68M cycle
+被计算覆盖；后续要从相邻 segment/投影的提前预取和 MQR1 参数压缩继续扩大重叠窗口。

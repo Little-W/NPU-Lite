@@ -32,15 +32,15 @@ from compiler.tvm_backend import qwen25_weight_window_repacker as window_repacke
 
 FORMAT = "transformer_npu.qwen25_static_full_token_structure.v1"
 QWEN25_LINEAR_COUNT = vertical.QWEN25_LAYERS * 7 + 1
-ARGMAX_RESULT_L1 = 0x17FC0
+ARGMAX_RESULT_L1 = 0xE0000
 LM_HEAD_WINDOW_L1 = vertical.Q_PROJ_OUTPUT_L1
 FINAL_NORM_GAMMA_L1 = vertical.NORM_GAMMA_L1
 FINAL_NORM_PARAMS_L1 = vertical.WIDE_NORM_PARAMS_L1
 FINAL_NORM_REQUANT_PARAMS_L1 = vertical.EMBEDDING_REQUANT_PARAMS_L1
 FINAL_NORM_INT16_OUTPUT_L1 = vertical.EMBEDDING_L1
 FINAL_NORM_OUTPUT_L1 = vertical.Q_PROJ_INPUT_L1
-Q_REQUANT_PARAMS_L1 = 0x57500
-K_REQUANT_PARAMS_L1 = 0x57540
+Q_REQUANT_PARAMS_L1 = vertical.ATTENTION_RESIDUAL_PARAMS_L1 + 0xC0
+K_REQUANT_PARAMS_L1 = Q_REQUANT_PARAMS_L1 + 0x40
 GADDR_WINDOW_BYTES = 1 << 24
 INT8_TO_INT16_SCALE = 127.0 / 32767.0
 
@@ -616,32 +616,21 @@ def _rename_first_activation(
 def _layer_projection_inputs(
     grouped: Sequence[Sequence[tuple[dict[str, Any], dict[str, Any]]]],
     layer: int,
-) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]], tuple[int, int, int]]:
     base = layer * 7
-    expected_counts = (1, 1, 1, 1, 4, 4, 3)
     rows = [grouped[base + offset] for offset in range(7)]
-    if tuple(len(row) for row in rows) != expected_counts:
+    counts = tuple(len(row) for row in rows)
+    if counts[:4] != (1, 1, 1, 1) or any(count < 1 for count in counts[4:]):
         raise Qwen25StaticFullTokenError(
-            f"layer {layer} composition segment shape is not 1/1/1/1/4/4/3"
+            f"layer {layer} has unsupported composition segment counts {counts}"
         )
     flat = [item for row in rows for item in row]
-    activation_names = (
+    activation_names: tuple[str | None, ...] = (
         "l0_q_proj_c0_896.activation_dma",
         "l0_k_proj_c0_128.activation_dma",
         "l0_v_proj_c0_128.activation_dma",
         "l0_o_proj_c0_896.activation_dma",
-        "l0_gate_proj_c0_1344.activation_dma",
-        None,
-        None,
-        None,
-        "l0_up_proj_c0_1344.activation_dma",
-        None,
-        None,
-        None,
-        "l0_down_proj_c0_416.activation_dma",
-        None,
-        None,
-    )
+    ) + (None,) * sum(counts[4:])
     segments = [segment for segment, _document in flat]
     documents = [
         _rename_first_activation(document, activation_name)
@@ -649,7 +638,7 @@ def _layer_projection_inputs(
             flat, activation_names, strict=True
         )
     ]
-    return segments, documents
+    return segments, documents, counts[4:]
 
 
 def _namespace_layer_document(
@@ -688,8 +677,29 @@ def _namespace_layer_document(
         operation["fields"] = vertical._rewrite_tensor_references(
             operation["fields"], tensor_names
         )
-        operation.pop("depends_on", None)
-        operation["flags"] = {"ordered": True}
+        dependencies: list[str] = []
+        for dependency in operation.get("depends_on", []):
+            dependency_name = str(dependency)
+            if dependency_name in operation_names:
+                dependencies.append(operation_names[dependency_name])
+            elif layer and (
+                dependency_name == "full.embedding.gather"
+                or dependency_name.startswith("full.embedding.requant.")
+            ):
+                # The per-layer EVENT_REARM barrier makes the preceding
+                # layer's residual output terminal before this layer starts.
+                # Layer 1+ therefore has no embedding producer to name.
+                continue
+            else:
+                raise Qwen25StaticFullTokenError(
+                    f"layer {layer} operation {old_name} depends on missing "
+                    f"producer {dependency_name}"
+                )
+        if dependencies:
+            operation["depends_on"] = dependencies
+        else:
+            operation.pop("depends_on", None)
+        operation.pop("signal_event", None)
         operation.pop("command_id", None)
         if (
             layer
@@ -707,6 +717,49 @@ def _namespace_layer_document(
             )
         operations.append(operation)
     return tensors, operations
+
+
+def _append_reusable_event_pool(
+    operations: list[dict[str, Any]], scope: str
+) -> None:
+    """Lower name dependencies to one event generation, then release it.
+
+    Each decoder layer and LM-head segment is a natural event lifetime.  An
+    ordered EVENT_REARM is admitted only after older tasks drain, so the same
+    numeric IDs can be reused by the next lifetime without serializing tasks
+    inside the current layer.
+    """
+
+    by_name = {str(operation["name"]): operation for operation in operations}
+    if len(by_name) != len(operations):
+        raise Qwen25StaticFullTokenError(f"{scope} has duplicate operation names")
+    dependency_names: list[str] = []
+    for operation in operations:
+        for dependency in operation.get("depends_on", []):
+            name = str(dependency)
+            if name not in by_name:
+                raise Qwen25StaticFullTokenError(
+                    f"{scope} has cross-lifetime dependency {name}"
+                )
+            if name not in dependency_names:
+                dependency_names.append(name)
+    if len(dependency_names) > npu_assembler.MAX_EVENT_ID + 1:
+        raise Qwen25StaticFullTokenError(
+            f"{scope} needs {len(dependency_names)} event IDs"
+        )
+    for event_id, producer in enumerate(dependency_names):
+        by_name[producer]["signal_event"] = event_id
+    for event_id in range(len(dependency_names)):
+        operations.append(
+            {
+                "name": f"{scope}.event_rearm.{event_id}",
+                "engine": "control",
+                "opcode": "EVENT_REARM",
+                "fields": {"control": {}},
+                "flags": {"ordered": True},
+                "signal_event": event_id,
+            }
+        )
 
 
 def _append_ordered(
@@ -849,13 +902,16 @@ def build_structural_document(
     operations: list[dict[str, Any]] = []
     weight_windows: dict[str, int] = {}
     for layer in range(vertical.QWEN25_LAYERS):
-        segments, documents = _layer_projection_inputs(grouped, layer)
+        segments, documents, ffn_segment_counts = _layer_projection_inputs(
+            grouped, layer
+        )
         layer_document = vertical.build_document(
             documents[0],
             documents[1],
             documents[2],
             documents[3],
             ffn_projections=documents[4:],
+            ffn_segment_counts=ffn_segment_counts,
             projection_segments=segments,
             constants_parameter_bytes=(
                 int(static_layouts[layer]["constants"])
@@ -875,6 +931,9 @@ def build_structural_document(
             )
         layer_tensors, layer_operations = _namespace_layer_document(
             layer_document, layer
+        )
+        _append_reusable_event_pool(
+            layer_operations, f"full.layer{layer}"
         )
         if window_repack is not None:
             weight_windows.update(
@@ -1047,11 +1106,41 @@ def build_structural_document(
             )
         )
         for operation in segment_operations:
-            operation["name"] = f"full.lm_head.segment{segment_index}.{operation['name']}"
-            operation.pop("depends_on", None)
-            operation["flags"] = {"ordered": True}
+            old_name = str(operation["name"])
+            operation["name"] = (
+                f"full.lm_head.segment{segment_index}.{old_name}"
+            )
             operation.pop("command_id", None)
-            operations.append(operation)
+        segment_names = {
+            str(operation["name"]).removeprefix(
+                f"full.lm_head.segment{segment_index}."
+            ): str(operation["name"])
+            for operation in segment_operations
+        }
+        for operation in segment_operations:
+            dependencies: list[str] = []
+            for dependency in operation.get("depends_on", []):
+                dependency_name = str(dependency)
+                if dependency_name in segment_names:
+                    dependencies.append(segment_names[dependency_name])
+                elif dependency_name.endswith("activation_dma"):
+                    # The final-Norm output is already resident in L1 and an
+                    # ordered segment boundary protects its lifetime.
+                    continue
+                else:
+                    raise Qwen25StaticFullTokenError(
+                        f"LM-head segment {segment_index} depends on missing "
+                        f"producer {dependency_name}"
+                    )
+            if dependencies:
+                operation["depends_on"] = dependencies
+            else:
+                operation.pop("depends_on", None)
+            operation.pop("signal_event", None)
+        _append_reusable_event_pool(
+            segment_operations, f"full.lm_head.segment{segment_index}"
+        )
+        operations.extend(segment_operations)
         local_offset = 0
         while column_start + local_offset < column_end:
             length = min(256, column_end - column_start - local_offset)

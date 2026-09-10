@@ -549,3 +549,28 @@ Decoder layer 均完成，单层在 **1,757,885～1,783,095 cycle**，24 层累�
 小事件池加 `EVENT_REARM`，或由 Program Sequencer 链接多个可清 event table 的子程序，
 同时保持 CPU 只启动一次并通过一次中断收尾。完整证据为
 `.work/logs/qwen25_static_full_position0_per_layer_profile_20260911.log`。
+
+## 19 完整静态图事件流水实测
+
+编译器已按 Decoder layer 和 LM Head segment 划分事件生命周期，保留 composition 的
+`depends_on`，并在每个生命周期末尾用 `EVENT_REARM` 排空和复用硬件 event ID。当前
+388-segment composition 生成 55,052 条命令；增加的是无张量搬运的事件回收控制命令，用来
+换取层内 DMA、Matrix 和 Complex 并行。
+
+| 指标 | 388-segment 串行基线 | 事件流水 | 变化 |
+| --- | ---: | ---: | ---: |
+| 总周期 | 52,977,375 | **51,317,372** | -1,660,003（-3.13%） |
+| 100 MHz 诊断 token/s | 1.887598 | **1.948658** | +3.24% |
+| DMA active | 44,318,846 | 44,318,846 | 不变 |
+| Matrix MAC active | 8,274,432 | 8,274,432 | 不变 |
+| DMA/计算 overlap | 0 | **1,684,227** | +1,684,227 |
+| DDR read bytes | 281,016,832 | 281,016,832 | 不变 |
+| DDR read transactions | 141,278 | 141,278 | 不变 |
+
+流水版与基线的输出文件逐 byte 相同，SHA-256 均为
+`c6dcd9118a19a5c35544f1cfa2bdcd09809249ff886f3cc902e7db22a3fe6de6`，诊断 token 均为
+319。周期下降与新增 overlap 基本相等，证明收益来自恢复真实并行，而非删减计算或访存。
+当前 overlap 只覆盖 Matrix active 的 20.35%，DDR 估算周期仍为 38,800,332，单靠事件恢复
+无法达到 37,037,037-cycle 的 2.7 token/s CModel目标。下一步应扩大相邻 segment 的预取
+距离，并降低 MQR1/profile 的 DDR 事务量。该 position-0 测试没有完整 ChatML prompt，不能
+用于宣布中文对话 token 正确；文字语义仍由同步量化 CPU 与完整 prompt CModel 门禁验证。

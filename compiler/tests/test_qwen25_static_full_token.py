@@ -155,6 +155,28 @@ class Qwen25StaticFullTokenTests(unittest.TestCase):
         self.assertIn("full.final_norm.7", names)
         self.assertIn("full.argmax.c151712", names)
         self.assertFalse(any(name.endswith("activation_dma") for name in names))
+        rearm = [
+            operation
+            for operation in document["operations"]
+            if operation["opcode"] == "EVENT_REARM"
+        ]
+        self.assertTrue(rearm)
+        self.assertTrue(
+            any(
+                operation.get("depends_on")
+                for operation in document["operations"]
+            )
+        )
+        self.assertTrue(
+            any(
+                not operation.get("flags", {}).get("ordered", False)
+                for operation in document["operations"]
+                if operation["engine"] != "control"
+            )
+        )
+        self.assertTrue(
+            all(0 <= int(operation["signal_event"]) <= 254 for operation in rearm)
+        )
         argmax = [
             operation
             for operation in document["operations"]

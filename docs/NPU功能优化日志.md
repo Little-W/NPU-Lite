@@ -1801,3 +1801,21 @@ python3 soc/tools/lfm2_static_decode_ddr_image.py verify \
   `b7cc437bef1c4b09b50d31f7dedf891f8a6f660948ca57b6e8ce95adf3e8265e`。实际输入“你好”
   仍得到 token `108386` 和文字“你好”，说明增加代际绑定没有改变量化数值结果。证据日志为
   `.work/logs/qwen25_quant_cpu_synced_contract_v2_20260911.log`。
+
+## 2026-09-11：完整静态图恢复层内指令流水
+
+- `qwen25_static_full_token.py` 不再在合并 Decoder layer 和 LM Head 时删除 composition
+  的 `depends_on` 并强制所有任务 ordered。编译器现在保留原始生产者/消费者关系，以每层和
+  每个 LM Head segment 为事件生命周期，分配不超过 255 的局部 event ID；生命周期末尾用
+  ordered `EVENT_REARM` 排空任务并回收 ID。下一层继续使用同一组硬件事件号，避免全 token
+  事件表容量随 55k 条命令增长。
+- CModel 整图 runner 把 `EVENT_REARM` 与 `SET_WEIGHT_WINDOW` 一样作为单独提交的 sequencer
+  边界。层间 residual、LM Head 分段覆盖和 weight-window 切换顺序保持不变，层内双 profile/
+  weight bank 的 DMA 与 Matrix 重新允许并行。编译器同时取消 436 个 segment 的历史固定值，
+  当前 388-segment composition 可以直接生成垂直切片、weight repack 和完整静态图。
+- position-0 实测输出镜像 SHA-256 仍为
+  `c6dcd9118a19a5c35544f1cfa2bdcd09809249ff886f3cc902e7db22a3fe6de6`，诊断 token 保持
+  `319`。总周期从 52,977,375 降至 **51,317,372**，减少 1,660,003（3.13%）；DMA/计算
+  overlap 从 0 增至 **1,684,227 cycle**，100 MHz 诊断吞吐从 1.887598 提升至
+  **1.948658 token/s**。这仍是 position-0 结构数值测试，不是完整 ChatML 对话语义验收。
+  证据日志为 `.work/logs/qwen25_static_full_current388_pipeline_position0_20260911.log`。
