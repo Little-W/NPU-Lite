@@ -20,6 +20,7 @@ if str(ROOT) not in sys.path:
 
 from compiler.tvm_backend.awq_w4a8_lowering import load_awq_gemm_safetensors
 from compiler.tvm_backend.qwen25_static_vertical_slice import FORMAT, QWEN25_HIDDEN
+from compiler.traditional import integer_requant
 
 
 def _cosine(left: np.ndarray, right: np.ndarray) -> float:
@@ -52,6 +53,12 @@ def validate(
     manifest = json.loads((artifact_dir / "manifest.json").read_text(encoding="utf-8"))
     if manifest.get("format") != FORMAT or manifest.get("whole_token_executable") is not False:
         raise ValueError("input is not a fail-closed Qwen2.5 vertical slice")
+    required_coverage = {
+        "layer_0_attention_o_proj",
+        "layer_0_attention_residual",
+    }
+    if not required_coverage.issubset(set(manifest.get("coverage", []))):
+        raise ValueError("vertical slice predates the o_proj/residual numeric gate")
     command = _verified_artifact(artifact_dir, manifest["artifacts"]["commands"])
     embedding = _verified_artifact(artifact_dir, manifest["artifacts"]["embedding"])
     constants = _verified_artifact(artifact_dir, manifest["artifacts"]["constants"])
@@ -74,6 +81,9 @@ def validate(
         attention_score_path = temporary / "attention_score.i16.bin"
         attention_probability_path = temporary / "attention_probability.i16.bin"
         attention_context_path = temporary / "attention_context.i8.bin"
+        o_proj_path = temporary / "o_proj.i16.bin"
+        o_proj_int8_path = temporary / "o_proj.i8.bin"
+        residual_path = temporary / "post_attention_residual.i8.bin"
         runner = temporary / "runner"
         with (composition_dir / "weights.w4.bin").open("rb") as source:
             source.seek(int(weight_record["offset"]))
@@ -94,6 +104,7 @@ def validate(
                 str(k_path), str(v_path), str(q_rope_path), str(k_rope_path),
                 str(kv_pair_path), str(attention_score_path),
                 str(attention_probability_path), str(attention_context_path),
+                str(o_proj_path), str(o_proj_int8_path), str(residual_path),
             ],
             cwd=ROOT,
             check=False,
@@ -121,6 +132,9 @@ def validate(
         attention_context = np.fromfile(
             attention_context_path, dtype=np.int8
         ).astype(np.float32)
+        actual_o_proj_codes = np.fromfile(o_proj_path, dtype="<i2")
+        actual_o_proj_int8 = np.fromfile(o_proj_int8_path, dtype=np.int8)
+        actual_residual = np.fromfile(residual_path, dtype=np.int8)
 
     profile = manifest["fixed_quantization_profile"]
     with safe_open(checkpoint / "model.safetensors", framework="np") as handle:
@@ -207,19 +221,121 @@ def validate(
         attention_context * np.float32(attention_profile["context_output_scale"]),
         expected_context,
     )
+    o_proj_name = "model.layers.0.self_attn.o_proj"
+    o_weights = load_awq_gemm_safetensors(
+        checkpoint, o_proj_name, group_size=128
+    )
+    o_dense = np.empty((o_weights.k, o_weights.n), dtype=np.float32)
+    for group in range(o_weights.group_count):
+        start = group * o_weights.group_size
+        stop = min(start + o_weights.group_size, o_weights.k)
+        o_dense[start:stop] = (
+            o_weights.codes[start:stop].astype(np.float32)
+            - o_weights.zero_points[group].astype(np.float32)
+        ) * o_weights.scales[group].astype(np.float32)
+    with safe_open(checkpoint / "model.safetensors", framework="np") as handle:
+        bias_name = o_proj_name + ".bias"
+        o_bias = (
+            np.asarray(handle.get_tensor(bias_name), dtype=np.float32)
+            if bias_name in handle.keys()
+            else np.zeros(QWEN25_HIDDEN, dtype=np.float32)
+        )
+    hardware_context = attention_context * np.float32(
+        attention_profile["context_output_scale"]
+    )
+    expected_o_proj = hardware_context @ o_dense + o_bias
+    raw_o_scale = np.float32(attention_profile["o_proj_raw_output_scale"])
+    o_proj_metrics = _metrics(
+        actual_o_proj_codes.astype(np.float32) * raw_o_scale,
+        expected_o_proj,
+    )
+    o_requant_params = integer_requant.prepare_qrequant_parameters(
+        float(raw_o_scale),
+        float(attention_profile["o_proj_output_scale"]),
+        0,
+        "int8",
+    )
+    expected_o_proj_int8 = np.asarray(
+        [
+            integer_requant.reference_qrequant(int(value), o_requant_params)
+            for value in actual_o_proj_codes
+        ],
+        dtype=np.int8,
+    )
+    if not np.array_equal(actual_o_proj_int8, expected_o_proj_int8):
+        mismatch = int(np.flatnonzero(actual_o_proj_int8 != expected_o_proj_int8)[0])
+        raise ValueError(
+            "o_proj requant differs from integer reference at "
+            f"{mismatch}: actual={int(actual_o_proj_int8[mismatch])} "
+            f"expected={int(expected_o_proj_int8[mismatch])}"
+        )
+    residual_params = integer_requant.prepare_qadd_parameters(
+        float(attention_profile["residual_input_scale"]),
+        0,
+        float(attention_profile["o_proj_output_scale"]),
+        0,
+        float(attention_profile["residual_output_scale"]),
+        0,
+        "int8",
+    )
+    embedding_codes = np.rint(
+        embedding_row / np.float32(attention_profile["residual_input_scale"])
+    )
+    embedding_codes = np.clip(embedding_codes, -127, 127).astype(np.int8)
+    expected_residual_codes = np.asarray(
+        [
+            integer_requant.reference_qadd(int(left), int(right), residual_params)
+            for left, right in zip(
+                embedding_codes, actual_o_proj_int8, strict=True
+            )
+        ],
+        dtype=np.int8,
+    )
+    if not np.array_equal(actual_residual, expected_residual_codes):
+        mismatch = int(np.flatnonzero(actual_residual != expected_residual_codes)[0])
+        raise ValueError(
+            "attention residual differs from integer reference at "
+            f"{mismatch}: actual={int(actual_residual[mismatch])} "
+            f"expected={int(expected_residual_codes[mismatch])}"
+        )
+    expected_residual_hardware = (
+        embedding_codes.astype(np.float32)
+        * np.float32(attention_profile["residual_input_scale"])
+        + actual_o_proj_int8.astype(np.float32)
+        * np.float32(attention_profile["o_proj_output_scale"])
+    )
+    residual_metrics = _metrics(
+        actual_residual.astype(np.float32)
+        * np.float32(attention_profile["residual_output_scale"]),
+        expected_residual_hardware,
+    )
+    residual_float_metrics = _metrics(
+        actual_residual.astype(np.float32)
+        * np.float32(attention_profile["residual_output_scale"]),
+        embedding_row + expected_o_proj,
+    )
     norm_metrics = _metrics(actual_norm, expected_norm)
-    if norm_metrics["cosine"] < 0.999 or any(
-        metrics["cosine"] < 0.9995 for metrics in projection_metrics.values()
-    ) or any(metrics["cosine"] < 0.9995 for metrics in rope_metrics.values()) \
-            or score_metrics["cosine"] < 0.999 \
-            or float(np.max(np.abs(probability_values - 1.0))) > 1.0e-3 \
-            or context_metrics["cosine"] < 0.999:
+    if (
+        norm_metrics["cosine"] < 0.999
+        or any(
+            metrics["cosine"] < 0.9995
+            for metrics in projection_metrics.values()
+        )
+        or any(metrics["cosine"] < 0.9995 for metrics in rope_metrics.values())
+        or score_metrics["cosine"] < 0.999
+        or float(np.max(np.abs(probability_values - 1.0))) > 1.0e-3
+        or context_metrics["cosine"] < 0.999
+        or o_proj_metrics["cosine"] < 0.9995
+        or residual_metrics["cosine"] < 0.99
+        or residual_float_metrics["cosine"] < 0.98
+    ):
         raise ValueError(
             f"numeric gate failed: norm={norm_metrics}, projections={projection_metrics}, "
             f"scores={score_metrics}, actual_scores={attention_scores.tolist()}, "
             f"expected_scores={expected_scores.tolist()}, "
             f"probability={probability_values.tolist()}, "
-            f"context={context_metrics}"
+            f"context={context_metrics}, o_proj={o_proj_metrics}, "
+            f"residual={residual_metrics}, residual_float={residual_float_metrics}"
         )
     return {
         "status": "QWEN25_STATIC_VERTICAL_NUMERIC_PASS",
@@ -234,6 +350,11 @@ def validate(
             np.max(np.abs(probability_values - 1.0))
         ),
         "attention_context": context_metrics,
+        "attention_o_proj": o_proj_metrics,
+        "attention_o_proj_requant_exact": True,
+        "attention_residual": residual_metrics,
+        "attention_residual_vs_float": residual_float_metrics,
+        "attention_residual_integer_exact": True,
         "kv_ring_exact_codes": True,
         "cmodel": completed.stdout.strip(),
     }

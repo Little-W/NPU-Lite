@@ -1502,3 +1502,27 @@ python3 soc/tools/lfm2_static_decode_ddr_image.py verify \
   **0.000740**。KV ring 保持 K-RoPE/V INT16 code 逐元素一致。
 - 该切片实测 **146,004 cycles**，其中 core active 146,004、DMA active 138,008、Matrix MAC
   active 21,456。该数据仅用于定位完整图的搬运与流水问题，不能换算成完整 token/s。
+
+## 2026-09-10：Qwen2.5 layer-0 Attention o_proj 与第一次 residual
+
+- position 0 垂直切片接入 composition 的第 4 个真实 AWQ linear
+  `model.layers.0.self_attn.o_proj`。PV 生成的 896-byte INT8 context 直接绑定为 activation；
+  56 个 INT8×INT4 Matrix tile 使用原 weight、zero point、group scale 和 bias 参数，不从
+  DDR 回放 activation，也没有 CPU tensor math。compact-C 输出先由 DMA `PACK` 去 padding，
+  再由 4 条 Complex `REQUANTIZE` 转成校准的 INT8 o_proj 输出。
+- 第一次 residual 使用 4 条 Complex `ADD_RESCALE`，把保留在 L1 的 embedding residual 与
+  o_proj INT8 输出合并，参数由编译器根据 `model.layers.0.input`、
+  `self_attn.o_proj.output` 和 `post_attention_layernorm.input` 三个标准对称 INT8 scale 固化。
+  CModel 回读的 o_proj 重量化结果和 residual 结果均与 `integer_requant` 参考逐元素完全一致。
+- “你好”校准 token 151644 的真实图为 **608 条 cmd128、9,728 byte、228,303 CModel
+  cycle**；core active 228,303、DMA active 206,271、Matrix MAC active 34,896。o_proj 对
+  真实 AWQ 浮点参考的 cosine/RMSE/max error 为 **0.9999996424 / 0.0000116333 /
+  0.0000357199**。Residual 对硬件可见量化输入的 cosine/RMSE/max error 为
+  **0.9924470782 / 0.0012210025 / 0.0021051485**，对原始浮点分支的 cosine 为
+  **0.9854847789**；逐元素整数结果完全一致，剩余误差来自既有
+  `post_attention_layernorm.input` INT8 输出尺度。
+- Q/K/V 三个 composition 文档仍保留原 Event 依赖图。当前 assembler 不自动回收一个大
+  document 内分配的 256 个 public Event ID，因此第 4 个 o_proj 在该功能切片中按原指令顺序
+  设置 `ordered`；后续完整图需以显式 Event window/rearm 恢复 DMA/Matrix 重叠。artifact
+  继续固定 `whole_token_executable=false`，fail-closed 边界前移到
+  `layer_0_post_attention_layernorm`，不代表完整 token 或 SoC 性能通过。

@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""Build the first activation-replay-free Qwen2.5 AWQ command slice.
+"""Build an activation-replay-free Qwen2.5 AWQ layer-0 command slice.
 
 The emitted program accepts one scalar token ID in L1 and executes an INT8
-embedding lookup, layer-0 input RMSNorm, and the complete layer-0 q_proj on
-the NPU.  It deliberately identifies itself as a partial vertical slice and
-cannot be packed as a ``Q25FUL1`` whole-token program.
+embedding lookup through position-zero Attention o_proj and its first
+residual on the NPU.  It deliberately identifies itself as a partial vertical
+slice and cannot be packed as a ``Q25FUL1`` whole-token program.
 """
 
 from __future__ import annotations
@@ -52,6 +52,12 @@ ATTENTION_SCORE_L1 = 0x54300
 ATTENTION_PROBABILITY_L1 = 0x54700
 ATTENTION_V_PANEL_L1 = 0x54B00
 ATTENTION_CONTEXT_L1 = 0x54C00
+O_PROJ_OUTPUT_L1 = 0x56000
+O_PROJ_INT8_L1 = 0x57000
+O_PROJ_REQUANT_PARAMS_L1 = 0x57400
+ATTENTION_RESIDUAL_PARAMS_L1 = 0x57440
+POST_ATTENTION_RESIDUAL_L1 = 0x57800
+O_PROJ_PACKED_L1 = 0x58000
 QWEN25_HIDDEN = 896
 QWEN25_VOCAB = 151936
 QWEN25_LAYERS = 24
@@ -111,6 +117,7 @@ def _load_projection_segments(
         ("model.layers.0.self_attn.q_proj", QWEN25_HIDDEN),
         ("model.layers.0.self_attn.k_proj", 128),
         ("model.layers.0.self_attn.v_proj", 128),
+        ("model.layers.0.self_attn.o_proj", QWEN25_HIDDEN),
     )
     result: list[tuple[dict[str, Any], dict[str, Any]]] = []
     for index, (expected_name, columns) in enumerate(expected):
@@ -219,6 +226,7 @@ def _prepare_projection(
     output_delta: int,
     weight_offset: int,
     parameter_offset: int,
+    activation_l1_addr: int = Q_PROJ_INPUT_L1,
 ) -> tuple[dict[str, Any], list[dict[str, Any]], str]:
     operations = copy.deepcopy(list(document.get("operations", [])))
     source_tensors = copy.deepcopy(dict(document.get("tensors", {})))
@@ -245,6 +253,8 @@ def _prepare_projection(
             or old_name.startswith("output_l1_t")
         ):
             tensor["addr"] = int(tensor["addr"]) + output_delta
+        if tensor.get("space") == "l1" and old_name.startswith("activation_l1"):
+            tensor["addr"] = activation_l1_addr
         tensors[names[old_name]] = tensor
 
     removed = str(operations[0]["name"])
@@ -262,6 +272,7 @@ def build_document(
     q_projection: Mapping[str, Any],
     k_projection: Mapping[str, Any] | None = None,
     v_projection: Mapping[str, Any] | None = None,
+    o_projection: Mapping[str, Any] | None = None,
     *,
     projection_segments: Sequence[Mapping[str, Any]] | None = None,
     constants_parameter_bytes: int = 0,
@@ -275,6 +286,12 @@ def build_document(
         raise Qwen25VerticalSliceError("K and V projection documents are inseparable")
     if k_projection is not None and v_projection is not None:
         documents.extend([k_projection, v_projection])
+    if o_projection is not None:
+        if k_projection is None or v_projection is None or position != 0:
+            raise Qwen25VerticalSliceError(
+                "o_proj requires the complete position-zero Attention producer"
+            )
+        documents.append(o_projection)
     if projection_segments is None:
         segments: Sequence[Mapping[str, Any]] = [
             {"weight_image": {"offset": 0}, "parameter_image": {"offset": 0}}
@@ -410,6 +427,14 @@ def build_document(
                         "dtype": "int32",
                         "region_bytes": ATTENTION_PARAMETER_BYTES,
                     },
+                    "full_attention_output_parameters_ddr": {
+                        "addr": attention_parameter_offset
+                        + ATTENTION_PARAMETER_BYTES,
+                        "space": "ddr",
+                        "base_select": "work",
+                        "dtype": "int32",
+                        "region_bytes": 128,
+                    },
                     "full_attention_score_requant_l1": {
                         "addr": ATTENTION_PARAMS_L1,
                         "space": "l1",
@@ -478,6 +503,36 @@ def build_document(
                         "dtype": "int8",
                         "region_bytes": QWEN25_HIDDEN,
                     },
+                    "full_o_proj_int8_l1": {
+                        "addr": O_PROJ_INT8_L1,
+                        "space": "l1",
+                        "dtype": "int8",
+                        "region_bytes": QWEN25_HIDDEN,
+                    },
+                    "full_o_proj_requant_params_l1": {
+                        "addr": O_PROJ_REQUANT_PARAMS_L1,
+                        "space": "l1",
+                        "dtype": "int32",
+                        "region_bytes": 64,
+                    },
+                    "full_attention_residual_params_l1": {
+                        "addr": ATTENTION_RESIDUAL_PARAMS_L1,
+                        "space": "l1",
+                        "dtype": "int32",
+                        "region_bytes": 64,
+                    },
+                    "full_post_attention_residual_l1": {
+                        "addr": POST_ATTENTION_RESIDUAL_L1,
+                        "space": "l1",
+                        "dtype": "int8",
+                        "region_bytes": QWEN25_HIDDEN,
+                    },
+                    "full_o_proj_packed_l1": {
+                        "addr": O_PROJ_PACKED_L1,
+                        "space": "l1",
+                        "dtype": "int16",
+                        "region_bytes": QWEN25_HIDDEN * 2,
+                    },
                 }
             )
     operations: list[dict[str, Any]] = []
@@ -536,13 +591,18 @@ def build_document(
         )
 
     projection_specs = (
-        ("q_", "l0_q_proj_c0_896.activation_dma", 0),
-        ("k_", "l0_k_proj_c0_128.activation_dma", K_PROJ_OUTPUT_L1 - Q_PROJ_OUTPUT_L1),
-        ("v_", "l0_v_proj_c0_128.activation_dma", V_PROJ_OUTPUT_L1 - Q_PROJ_OUTPUT_L1),
+        ("q_", "l0_q_proj_c0_896.activation_dma", 0, Q_PROJ_INPUT_L1),
+        ("k_", "l0_k_proj_c0_128.activation_dma", K_PROJ_OUTPUT_L1 - Q_PROJ_OUTPUT_L1, Q_PROJ_INPUT_L1),
+        ("v_", "l0_v_proj_c0_128.activation_dma", V_PROJ_OUTPUT_L1 - Q_PROJ_OUTPUT_L1, Q_PROJ_INPUT_L1),
+        ("o_", "l0_o_proj_c0_896.activation_dma", O_PROJ_OUTPUT_L1 - Q_PROJ_OUTPUT_L1, ATTENTION_CONTEXT_L1),
     )
     terminal = operations[-1]["name"]
-    for document, segment, (prefix, activation_dma, output_delta) in zip(
-        documents, segments, projection_specs[: len(documents)], strict=True
+    initial_projection_count = 3 if o_projection is not None else len(documents)
+    for document, segment, (prefix, activation_dma, output_delta, activation_addr) in zip(
+        documents[:initial_projection_count],
+        segments[:initial_projection_count],
+        projection_specs[:initial_projection_count],
+        strict=True,
     ):
         projection_tensors, projection_ops, removed = _prepare_projection(
             document,
@@ -551,6 +611,7 @@ def build_document(
             output_delta=output_delta,
             weight_offset=int(segment["weight_image"]["offset"]),
             parameter_offset=int(segment["parameter_image"]["offset"]),
+            activation_l1_addr=activation_addr,
         )
         collisions = set(tensors) & set(projection_tensors)
         if collisions:
@@ -564,7 +625,7 @@ def build_document(
             operations.append(operation)
         terminal = operations[-1]["name"]
 
-    qkv = len(documents) == 3
+    qkv = len(documents) >= 3
     coverage = ["embedding_lookup", "layer_0_input_rmsnorm", "layer_0_q_proj"]
     if qkv:
         coverage.extend(["layer_0_k_proj", "layer_0_v_proj"])
@@ -873,6 +934,123 @@ def build_document(
                     "layer_0_attention_pv",
                 ]
             )
+            if o_projection is not None:
+                o_segment = segments[3]
+                o_tensors, o_ops, _removed = _prepare_projection(
+                    o_projection,
+                    prefix="o_",
+                    expected_activation_dma="l0_o_proj_c0_896.activation_dma",
+                    output_delta=O_PROJ_OUTPUT_L1 - Q_PROJ_OUTPUT_L1,
+                    weight_offset=int(o_segment["weight_image"]["offset"]),
+                    parameter_offset=int(o_segment["parameter_image"]["offset"]),
+                    activation_l1_addr=ATTENTION_CONTEXT_L1,
+                )
+                collisions = set(tensors) & set(o_tensors)
+                if collisions:
+                    raise Qwen25VerticalSliceError(
+                        f"o_proj tensor collision: {sorted(collisions)}"
+                    )
+                tensors.update(o_tensors)
+                for operation in o_ops:
+                    # The current wire format has 256 public Event IDs and
+                    # the assembler does not recycle automatically allocated
+                    # dependency events inside one document.  Q/K/V already
+                    # consume that budget.  Keep this functional vertical
+                    # slice deterministic by serializing the fourth real AWQ
+                    # document; later full-graph scheduling can window and
+                    # explicitly rearm its original dependency graph.
+                    operation.pop("depends_on", None)
+                    operation["flags"] = {"ordered": True}
+                    operations.append(operation)
+                append(
+                    "full.layer0.attention.output_parameters",
+                    "dma",
+                    "COPY_1D",
+                    {
+                        "common": {
+                            "src0": "full_attention_output_parameters_ddr",
+                            "dst": "full_o_proj_requant_params_l1",
+                        },
+                        "dma": {"shape": [32], "count": 32},
+                    },
+                )
+                append(
+                    "full.layer0.attention.o_proj_pack",
+                    "dma",
+                    "PACK",
+                    {
+                        "common": {
+                            "src0": {
+                                "addr": O_PROJ_OUTPUT_L1,
+                                "space": "l1",
+                                "dtype": "int16",
+                            },
+                            "dst": "full_o_proj_packed_l1",
+                        },
+                        "dma": {
+                            "segment_count": QWEN25_HIDDEN // 16,
+                            "segment_bytes": 32,
+                            "segment_stride": 64,
+                        },
+                    },
+                )
+                for start in range(0, QWEN25_HIDDEN, 256):
+                    length = min(256, QWEN25_HIDDEN - start)
+                    append(
+                        f"full.layer0.attention.o_proj_requant.{start}",
+                        "complex",
+                        "REQUANTIZE",
+                        {
+                            "common": {
+                                "src0": {
+                                    "addr": O_PROJ_PACKED_L1 + start * 2,
+                                    "space": "l1",
+                                    "dtype": "int16",
+                                },
+                                "dst": {
+                                    "addr": O_PROJ_INT8_L1 + start,
+                                    "space": "l1",
+                                    "dtype": "int8",
+                                },
+                                "quant_params": "full_o_proj_requant_params_l1",
+                            },
+                            "complex": {
+                                "rows": 1,
+                                "length": length,
+                            },
+                        },
+                    )
+                for start in range(0, QWEN25_HIDDEN, 256):
+                    length = min(256, QWEN25_HIDDEN - start)
+                    append(
+                        f"full.layer0.attention.residual.{start}",
+                        "complex",
+                        "ADD_RESCALE",
+                        {
+                            "common": {
+                                "src0": {
+                                    "addr": EMBEDDING_L1 + start,
+                                    "space": "l1",
+                                    "dtype": "int8",
+                                },
+                                "src1": {
+                                    "addr": O_PROJ_INT8_L1 + start,
+                                    "space": "l1",
+                                    "dtype": "int8",
+                                },
+                                "dst": {
+                                    "addr": POST_ATTENTION_RESIDUAL_L1 + start,
+                                    "space": "l1",
+                                    "dtype": "int8",
+                                },
+                                "quant_params": "full_attention_residual_params_l1",
+                            },
+                            "complex": {"rows": 1, "length": length},
+                        },
+                    )
+                coverage.extend(
+                    ["layer_0_attention_o_proj", "layer_0_attention_residual"]
+                )
 
     return {
         "schema_version": 1,
@@ -888,7 +1066,8 @@ def build_document(
             "artifact_kind": "qwen25_activation_replay_free_vertical_slice",
             "coverage": coverage,
             "next_missing_operator": (
-                "layer_0_attention_o_proj" if position == 0
+                "layer_0_post_attention_layernorm" if o_projection is not None
+                else "layer_0_attention_o_proj" if position == 0
                 else "layer_0_attention_qk" if position is not None
                 else "layer_0_q_rope" if qkv
                 else "layer_0_k_proj"
@@ -948,6 +1127,17 @@ def produce(
         raise Qwen25VerticalSliceError(
             "composition o_proj input scale does not match calibration"
         )
+    layer_input_scale = _calibration_scale(calibration, "model.layers.0.input")
+    if layer_input_scale != embedding_scale:
+        raise Qwen25VerticalSliceError(
+            "layer-0 residual input scale does not match embedding producer"
+        )
+    o_proj_output_scale = _calibration_scale(
+        calibration, "model.layers.0.self_attn.o_proj.output"
+    )
+    post_attention_residual_scale = _calibration_scale(
+        calibration, "model.layers.0.post_attention_layernorm.input"
+    )
     config = _read_json(checkpoint / "config.json")
     if int(config.get("hidden_size", -1)) != QWEN25_HIDDEN or int(config.get("vocab_size", -1)) != QWEN25_VOCAB:
         raise Qwen25VerticalSliceError("checkpoint is not Qwen2.5-0.5B")
@@ -970,7 +1160,8 @@ def produce(
     qnorm = integer_requant.prepare_qnorm_parameters(
         embedding_scale, 0, gamma_scale, 0, norm_output_scale, 0, "int8", epsilon=epsilon
     ).pack()
-    last_segment = projections[-1][0]
+    active_projection_count = 4 if position == 0 else 3
+    last_segment = projections[active_projection_count - 1][0]
     parameter_end = int(last_segment["parameter_image"]["offset"]) + int(
         last_segment["parameter_image"]["size_bytes"]
     )
@@ -1013,9 +1204,30 @@ def produce(
             0,
             "int8",
         ).pack()
+        o_proj_requant = integer_requant.prepare_qrequant_parameters(
+            float(composition["linears"][3]["output_scale"]),
+            o_proj_output_scale,
+            0,
+            "int8",
+        ).pack()
+        attention_residual = integer_requant.prepare_qadd_parameters(
+            embedding_scale,
+            0,
+            o_proj_output_scale,
+            0,
+            post_attention_residual_scale,
+            0,
+            "int8",
+        ).pack()
         attention_offset = _align64(len(constants_image))
         constants_image += bytes(attention_offset - len(constants_image))
-        constants_image += score_requant + softmax + context_requant
+        constants_image += (
+            score_requant
+            + softmax
+            + context_requant
+            + o_proj_requant
+            + attention_residual
+        )
         attention_profile = {
             "score_scale": score_scale,
             "score_zero_point": 0,
@@ -1023,6 +1235,14 @@ def produce(
             "probability_zero_point": 0,
             "context_output_scale": attention_output_scale,
             "context_output_zero_point": 0,
+            "o_proj_raw_output_scale": float(
+                composition["linears"][3]["output_scale"]
+            ),
+            "o_proj_output_scale": o_proj_output_scale,
+            "o_proj_output_zero_point": 0,
+            "residual_input_scale": embedding_scale,
+            "residual_output_scale": post_attention_residual_scale,
+            "residual_output_zero_point": 0,
         }
     minimum_constants = parameter_end + QWEN25_HIDDEN + NORM_PARAMETER_BYTES + 136
     if len(constants_image) < minimum_constants:
@@ -1031,7 +1251,10 @@ def produce(
         projections[0][1],
         projections[1][1],
         projections[2][1],
-        projection_segments=[item[0] for item in projections],
+        projections[3][1] if position == 0 else None,
+        projection_segments=[
+            item[0] for item in projections[:active_projection_count]
+        ],
         constants_parameter_bytes=parameter_end,
         position=position,
         kv_capacity=kv_capacity,
@@ -1067,7 +1290,7 @@ def produce(
         "format_version": 1,
         "whole_token_executable": False,
         "fail_closed_at": (
-            "layer_0_attention_o_proj" if position == 0
+            "layer_0_post_attention_layernorm" if position == 0
             else "layer_0_attention_qk"
         ),
         "coverage": document["metadata"]["coverage"],
@@ -1091,6 +1314,15 @@ def produce(
             "kv_token_stride_bytes": QWEN25_LAYERS * 2 * KV_RECORD_BYTES,
             "attention_context_l1_addr": (
                 ATTENTION_CONTEXT_L1 if position == 0 else None
+            ),
+            "attention_o_proj_l1_addr": (
+                O_PROJ_OUTPUT_L1 if position == 0 else None
+            ),
+            "attention_o_proj_int8_l1_addr": (
+                O_PROJ_INT8_L1 if position == 0 else None
+            ),
+            "post_attention_residual_l1_addr": (
+                POST_ATTENTION_RESIDUAL_L1 if position == 0 else None
             ),
             "command_count": len(compiled),
             "global_base_selectors": {

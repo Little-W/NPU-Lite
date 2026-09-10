@@ -5,7 +5,10 @@ import unittest
 
 from compiler.traditional import npu_assembler
 from compiler.tvm_backend.qwen25_static_vertical_slice import (
+    ATTENTION_CONTEXT_L1,
     K_PROJ_OUTPUT_L1,
+    O_PROJ_OUTPUT_L1,
+    POST_ATTENTION_RESIDUAL_L1,
     Q_PROJ_INPUT_L1,
     Q_PROJ_OUTPUT_L1,
     V_PROJ_OUTPUT_L1,
@@ -68,6 +71,16 @@ def _minimal_kv_projection(projection: str) -> dict:
     document["operations"][0]["name"] = new_prefix + ".activation_dma"
     document["operations"][1]["name"] = projection + "_projection.marker"
     document["operations"][1]["depends_on"] = [new_prefix + ".activation_dma"]
+    return document
+
+
+def _minimal_o_projection() -> dict:
+    document = _minimal_q_projection()
+    document["operations"][0]["name"] = "l0_o_proj_c0_896.activation_dma"
+    document["operations"][1]["name"] = "o_projection.marker"
+    document["operations"][1]["depends_on"] = [
+        "l0_o_proj_c0_896.activation_dma"
+    ]
     return document
 
 
@@ -151,6 +164,50 @@ class Qwen25StaticVerticalSliceTests(unittest.TestCase):
                 position=0,
                 kv_capacity=4096,
             )
+
+    def test_position_zero_consumes_attention_with_o_proj_and_residual(self) -> None:
+        documents = (
+            _minimal_q_projection(),
+            _minimal_kv_projection("k"),
+            _minimal_kv_projection("v"),
+            _minimal_o_projection(),
+        )
+        segments = [
+            {"weight_image": {"offset": index * 4096},
+             "parameter_image": {"offset": index * 1024}}
+            for index in range(len(documents))
+        ]
+        document = build_document(
+            *documents,
+            projection_segments=segments,
+            constants_parameter_bytes=4096,
+            position=0,
+            kv_capacity=1129,
+        )
+        names = [operation["name"] for operation in document["operations"]]
+        self.assertNotIn("l0_o_proj_c0_896.activation_dma", names)
+        self.assertIn("full.layer0.attention.o_proj_pack", names)
+        self.assertIn("full.layer0.attention.residual.768", names)
+        self.assertEqual(
+            document["tensors"]["o_activation_l1"]["addr"],
+            ATTENTION_CONTEXT_L1,
+        )
+        self.assertEqual(
+            document["tensors"]["o_output_i32_t0"]["addr"],
+            O_PROJ_OUTPUT_L1,
+        )
+        self.assertEqual(
+            document["metadata"]["next_missing_operator"],
+            "layer_0_post_attention_layernorm",
+        )
+        residual = document["operations"][-1]
+        self.assertEqual(residual["opcode"], "ADD_RESCALE")
+        self.assertEqual(
+            residual["fields"]["common"]["dst"]["addr"],
+            POST_ATTENTION_RESIDUAL_L1 + 768,
+        )
+        compiled, image = npu_assembler.compile_document(document)
+        self.assertEqual(len(image), len(compiled) * 16)
 
 
 if __name__ == "__main__":

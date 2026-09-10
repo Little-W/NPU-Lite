@@ -20,6 +20,9 @@
 #define ATTENTION_SCORE_L1 0x54300u
 #define ATTENTION_PROBABILITY_L1 0x54700u
 #define ATTENTION_CONTEXT_L1 0x54c00u
+#define O_PROJ_OUTPUT_L1 0x56000u
+#define O_PROJ_INT8_L1 0x57000u
+#define POST_ATTENTION_RESIDUAL_L1 0x57800u
 #define HIDDEN 896u
 #define KV_WIDTH 128u
 #define QUERY_HEADS 14u
@@ -99,8 +102,8 @@ int main(int argc, char **argv)
     uint32_t token_id, command_count, command_start, index;
     int exit_code = 1;
 
-    if (argc != 13 && argc != 16) {
-        fprintf(stderr, "usage: runner CMD EMBED WEIGHT CONST TOKEN NORM Q K V QROPE KROPE KVPAIR [SCORE PROB CONTEXT]\n");
+    if (argc != 13 && argc != 16 && argc != 19) {
+        fprintf(stderr, "usage: runner CMD EMBED WEIGHT CONST TOKEN NORM Q K V QROPE KROPE KVPAIR [SCORE PROB CONTEXT [O_RAW O_INT8 RESIDUAL]]\n");
         return 2;
     }
     commands = read_file(argv[1], &command_bytes);
@@ -201,7 +204,7 @@ int main(int argc, char **argv)
         fprintf(stderr, "cannot write vertical slice outputs\n");
         goto cleanup;
     }
-    if (argc == 16 &&
+    if (argc >= 16 &&
         (write_file(argv[13], l1 + ATTENTION_SCORE_L1,
                     ATTENTION_SCORE_BYTES) != 0 ||
          write_file(argv[14], l1 + ATTENTION_PROBABILITY_L1,
@@ -209,6 +212,16 @@ int main(int argc, char **argv)
          write_file(argv[15], l1 + ATTENTION_CONTEXT_L1, HIDDEN) != 0)) {
         fprintf(stderr, "cannot write position-zero Attention outputs\n");
         goto cleanup;
+    }
+    if (argc == 19) {
+        uint8_t o_output[HIDDEN * 2u];
+        read_compact_i16(l1, O_PROJ_OUTPUT_L1, o_output, HIDDEN);
+        if (write_file(argv[16], o_output, sizeof(o_output)) != 0 ||
+            write_file(argv[17], l1 + O_PROJ_INT8_L1, HIDDEN) != 0 ||
+            write_file(argv[18], l1 + POST_ATTENTION_RESIDUAL_L1, HIDDEN) != 0) {
+            fprintf(stderr, "cannot write o_proj/residual outputs\n");
+            goto cleanup;
+        }
     }
     printf("QWEN25_STATIC_VERTICAL_CMODEL_PASS token=%u commands=%u cycles=%" PRIu64
            " core_active=%" PRIu64 " dma_active=%" PRIu64 " matrix_mac_active=%" PRIu64 "\n",
