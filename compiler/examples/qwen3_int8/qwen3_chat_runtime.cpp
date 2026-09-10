@@ -451,6 +451,33 @@ public:
     load_vocab(vocab_offset, vocab_count);
     load_merges(merge_offset, merge_count);
     load_templates(template_offset, template_count);
+    if (config_.quantized_cpu_reference) {
+      if (!has_tensor("rope.coefficients", kInt16)) {
+        fail("NPU quantized CPU reference has no compiled RoPE table");
+      }
+      std::vector<std::size_t> widths{config_.hidden_size};
+      for (std::size_t start = 0; start < config_.intermediate_size;
+           start += 4096U) {
+        widths.push_back(std::min<std::size_t>(
+            4096U, config_.intermediate_size - start));
+      }
+      for (const std::size_t width : widths) {
+        for (std::uint32_t kind = 1U; kind <= 5U; ++kind) {
+          if (!has_host_template(kind, width)) {
+            fail("NPU quantized CPU reference is missing a shared integer kernel");
+          }
+        }
+      }
+      for (const std::size_t width :
+           {16U, 32U, 64U, 128U, 256U, 512U, 1024U, 2048U, 4096U}) {
+        if (!has_host_template(6U, width)) {
+          fail("NPU quantized CPU reference is missing a Softmax kernel");
+        }
+      }
+      if (!has_host_template(7U, config_.head_dim)) {
+        fail("NPU quantized CPU reference is missing a RoPE kernel");
+      }
+    }
     const std::uint8_t *byte_tokens = file_.at(byte_tokens_offset, 256U * 4U);
     for (std::size_t index = 0; index < byte_token_ids_.size(); ++index) {
       byte_token_ids_[index] = u32(byte_tokens, index * 4U);
@@ -805,7 +832,9 @@ private:
                  (value.inputs.size() != 3U && value.inputs.size() != 4U) :
                  value.inputs.size() != ((statistic || softmax || argmax) ? 1U :
                                          (head_norm_rope ? 3U : 2U))) ||
-            value.segments.size() != expected_segments)
+            (softmax
+                 ? value.segments.size() > 1U
+                 : value.segments.size() != expected_segments))
           fail("invalid integer Host kernel layout");
         for (std::size_t input_index = 0;
              input_index < value.inputs.size(); ++input_index) {
@@ -830,7 +859,9 @@ private:
                      (rms_gamma &&
                       (binding.rank != 1 ||
                        binding.shape[0] != value.inner)) ||
-                     binding.dtype != NPU_DRV_DTYPE_INT16) {
+                     (binding.dtype != NPU_DRV_DTYPE_INT16 &&
+                      !(value.operation_kind == 4U &&
+                        binding.dtype == NPU_DRV_DTYPE_INT8))) {
             fail("invalid integer Host input binding");
           }
         }
@@ -838,8 +869,13 @@ private:
         if (output.rank != 2 ||
             output.shape[0] != (fp32_mac ? value.rows : 1U) ||
             output.shape[1] != ((statistic || argmax) ? 1U : value.inner) ||
-            output.dtype != ((statistic || fp32_mac || argmax) ?
-                              NPU_DRV_DTYPE_INT32 : NPU_DRV_DTYPE_INT16))
+            output.dtype != ((statistic || fp32_mac || argmax)
+                                  ? NPU_DRV_DTYPE_INT32
+                                  : (value.operation_kind == 4U &&
+                                             value.inputs.front().dtype ==
+                                                 NPU_DRV_DTYPE_INT8
+                                         ? NPU_DRV_DTYPE_INT8
+                                         : NPU_DRV_DTYPE_INT16)))
           fail("invalid integer Host output binding");
         for (const auto &segment : value.segments) {
           if (segment.bytes != 64 || segment.offset % 64 != 0 ||
@@ -1270,15 +1306,19 @@ void causal_softmax_in_place(
 
 class LinearEngine {
 public:
+  using QParams = std::array<std::int32_t, 16>;
+
   LinearEngine(Package &package, const std::string &backend)
-      : package_(package), use_npu_(backend != "cpu") {
+      : package_(package), use_npu_(backend != "cpu"),
+        use_shared_integer_kernels_(
+            backend == "cpu" && package.config().quantized_cpu_reference) {
     if (use_npu_ && package_.config().awq_cpu_reference) {
       fail("the AWQ CPU reference package has no complete NPU command graph; use the AWQ composition for staged Matrix validation");
     }
-    if (backend == "cmodel") {
+    if (backend == "cmodel" || use_shared_integer_kernels_) {
 #ifdef QWEN3_CMODEL_PLATFORM
       if (tvm_npu_test_platform_init() != 0) {
-        fail("cannot initialize the driver/CModel runtime platform");
+        fail("cannot initialize the shared integer CModel platform");
       }
       owns_platform_ = true;
 #else
@@ -1309,6 +1349,7 @@ public:
   }
 
   const char *profile_backend_name() const {
+    if (use_shared_integer_kernels_) return "quant_cpu";
     if (!use_npu_) return "cpu";
     return rtl_platform_ == nullptr ? "cmodel" : "rtl_sim";
   }
@@ -1333,6 +1374,103 @@ public:
           lower, std::min(
               upper, std::nearbyint(static_cast<double>(value) / scale)));
       value = static_cast<float>(code * scale);
+    }
+  }
+
+  void rms_norm_static(std::vector<float> &values, std::size_t rows,
+                       std::size_t width, const std::vector<float> &gamma,
+                       float input_scale, float output_scale,
+                       float epsilon) {
+    if (!use_shared_integer_kernels_ || width == 0U ||
+        values.size() != rows * width || gamma.size() != width ||
+        !package_.has_host_template(5U, width)) {
+      fail("static quantized RMSNorm kernel is unavailable");
+    }
+    float gamma_maximum = 0.0F;
+    for (const float value : gamma) {
+      gamma_maximum = std::max(gamma_maximum, std::fabs(value));
+    }
+    const float gamma_scale = std::max(
+        gamma_maximum / 32767.0F, std::ldexp(1.0F, -24));
+    std::vector<std::int16_t> gamma_codes(width);
+    for (std::size_t index = 0; index < width; ++index) {
+      gamma_codes[index] = static_cast<std::int16_t>(std::max(
+          -32767.0, std::min(32767.0,
+              std::nearbyint(static_cast<double>(gamma[index]) /
+                             gamma_scale))));
+    }
+    QParams params{};
+    params[0] = 0x314d4e51;
+    params[1] = float_word(input_scale);
+    params[2] = float_word(gamma_scale);
+    params[4] = float_word(output_scale);
+    params[5] = float_word(epsilon);
+    for (std::size_t row = 0; row < rows; ++row) {
+      std::vector<std::int16_t> input(width);
+      std::vector<std::int16_t> output(width);
+      for (std::size_t index = 0; index < width; ++index) {
+        input[index] = static_cast<std::int16_t>(std::max(
+            -32768.0, std::min(32767.0,
+                std::nearbyint(
+                    static_cast<double>(values[row * width + index]) /
+                    input_scale))));
+      }
+      execute_host(
+          5U, width, {input.data(), gamma_codes.data()}, {params},
+          output.data());
+      for (std::size_t index = 0; index < width; ++index) {
+        values[row * width + index] =
+            static_cast<float>(output[index]) * output_scale;
+      }
+    }
+  }
+
+  void residual_static(std::vector<float> &values,
+                       const std::vector<float> &other, std::size_t width,
+                       float input0_scale, float input1_scale,
+                       float output_scale) {
+    if (!use_shared_integer_kernels_ || values.size() != other.size() ||
+        width == 0U || values.size() % width != 0U ||
+        !package_.has_host_template(2U, width)) {
+      fail("static quantized residual kernel is unavailable");
+    }
+    const double twice_max =
+        2.0 * std::max<double>(input0_scale, input1_scale);
+    const auto multiplier0 = q31(input0_scale / twice_max);
+    const auto multiplier1 = q31(input1_scale / twice_max);
+    const auto output_multiplier = q31(
+        twice_max / (32768.0 * static_cast<double>(output_scale)));
+    QParams params{};
+    params[0] = 0x31444151;
+    params[4] = multiplier0.first;
+    params[5] = multiplier1.first;
+    params[6] = output_multiplier.first;
+    params[7] = multiplier0.second;
+    params[8] = multiplier1.second;
+    params[9] = output_multiplier.second;
+    params[10] = 15;
+    params[11] = -32768;
+    params[12] = 32767;
+    for (std::size_t start = 0; start < values.size(); start += width) {
+      std::vector<std::int16_t> input0(width);
+      std::vector<std::int16_t> input1(width);
+      std::vector<std::int16_t> output(width);
+      for (std::size_t index = 0; index < width; ++index) {
+        input0[index] = static_cast<std::int16_t>(std::max(
+            -32768.0, std::min(32767.0,
+                std::nearbyint(static_cast<double>(values[start + index]) /
+                               input0_scale))));
+        input1[index] = static_cast<std::int16_t>(std::max(
+            -32768.0, std::min(32767.0,
+                std::nearbyint(static_cast<double>(other[start + index]) /
+                               input1_scale))));
+      }
+      execute_host(
+          2U, width, {input0.data(), input1.data()}, {params}, output.data());
+      for (std::size_t index = 0; index < width; ++index) {
+        values[start + index] =
+            static_cast<float>(output[index]) * output_scale;
+      }
     }
   }
 
@@ -1631,6 +1769,59 @@ public:
     }
   }
 
+  void swiglu_static(std::vector<float> &gate,
+                     const std::vector<float> &up, std::size_t width,
+                     float gate_scale, float up_scale, float silu_scale,
+                     float output_scale) {
+    if (!use_shared_integer_kernels_ || width == 0U ||
+        gate.size() != up.size() || gate.size() % width != 0U) {
+      fail("static quantized SwiGLU dimensions are invalid");
+    }
+    QParams activation{};
+    activation[0] = 0x31544c51;
+    activation[1] = float_word(gate_scale);
+    activation[2] = float_word(silu_scale);
+    activation[5] = float_word(-16.0F);
+    activation[6] = float_word(16.0F);
+    const auto multiplier = q31_general(
+        static_cast<double>(silu_scale) * up_scale / output_scale);
+    QParams multiply{};
+    multiply[0] = 0x314c4d51;
+    multiply[4] = multiplier.first;
+    multiply[5] = multiplier.second;
+    multiply[6] = -128;
+    multiply[7] = 127;
+    for (std::size_t row_start = 0; row_start < gate.size();
+         row_start += width) {
+      for (std::size_t offset = 0; offset < width; offset += 4096U) {
+        const std::size_t count =
+            std::min<std::size_t>(4096U, width - offset);
+        std::vector<std::int8_t> gate_codes(count);
+        std::vector<std::int8_t> up_codes(count);
+        std::vector<std::int8_t> output(count);
+        for (std::size_t index = 0; index < count; ++index) {
+          gate_codes[index] = static_cast<std::int8_t>(std::max(
+              -128.0, std::min(127.0,
+                  std::nearbyint(
+                      static_cast<double>(gate[row_start + offset + index]) /
+                      gate_scale))));
+          up_codes[index] = static_cast<std::int8_t>(std::max(
+              -128.0, std::min(127.0,
+                  std::nearbyint(
+                      static_cast<double>(up[row_start + offset + index]) /
+                      up_scale))));
+        }
+        execute_host_i8(
+            4U, count, {gate_codes.data(), up_codes.data()},
+            {activation, multiply}, output.data());
+        for (std::size_t index = 0; index < count; ++index) {
+          gate[row_start + offset + index] =
+              static_cast<float>(output[index]) * output_scale;
+        }
+      }
+    }
+  }
+
   void causal_softmax(
       std::vector<float> &scores,
       std::int64_t query_position,
@@ -1673,11 +1864,133 @@ public:
           -32767.0F, std::min(32767.0F, scaled)));
     }
     std::vector<std::int16_t> output(bucket);
-    execute_host(6, bucket, {input.data()}, {}, output.data());
+    QParams parameters{};
+    parameters[0] = 0x314d5351;
+    parameters[1] = float_word(input_scale);
+    parameters[2] = float_word(output_scale);
+    const auto &program = package_.host_template(6U, bucket);
+    execute_host(
+        6, bucket, {input.data()},
+        program.segments.empty() ? std::vector<QParams>{}
+                                 : std::vector<QParams>{parameters},
+        output.data());
     for (std::size_t index = 0; index < visible; ++index) {
       scores[index] = static_cast<float>(output[index]) * output_scale;
     }
     std::fill(scores.begin() + visible, scores.end(), 0.0F);
+  }
+
+  void causal_softmax_static(
+      std::vector<float> &scores, std::int64_t query_position,
+      std::size_t valid_length, float input_scale, float output_scale) {
+    if (!use_shared_integer_kernels_ || query_position < -1 ||
+        valid_length > scores.size()) {
+      fail("static quantized Softmax bounds are invalid");
+    }
+    const std::size_t visible = query_position < 0
+        ? 0U
+        : std::min<std::uint64_t>(
+              valid_length, static_cast<std::uint64_t>(query_position) + 1U);
+    if (visible == 0U) {
+      std::fill(scores.begin(), scores.end(), 0.0F);
+      return;
+    }
+    std::size_t bucket = 0U;
+    for (const std::size_t candidate :
+         {16U, 32U, 64U, 128U, 256U, 512U, 1024U, 2048U, 4096U}) {
+      if (candidate >= scores.size() &&
+          package_.has_host_template(6U, candidate)) {
+        bucket = candidate;
+        break;
+      }
+    }
+    if (bucket == 0U) fail("static quantized Softmax kernel is unavailable");
+    std::vector<std::int16_t> input(
+        bucket, std::numeric_limits<std::int16_t>::min());
+    std::vector<std::int16_t> output(bucket);
+    for (std::size_t index = 0; index < visible; ++index) {
+      input[index] = static_cast<std::int16_t>(std::max(
+          -32767.0, std::min(32767.0,
+              std::nearbyint(static_cast<double>(scores[index]) /
+                             input_scale))));
+    }
+    QParams parameters{};
+    parameters[0] = 0x314d5351;
+    parameters[1] = float_word(input_scale);
+    parameters[2] = float_word(output_scale);
+    execute_host(
+        6U, bucket, {input.data()}, {parameters}, output.data());
+    for (std::size_t index = 0; index < visible; ++index) {
+      scores[index] = static_cast<float>(output[index]) * output_scale;
+    }
+    std::fill(scores.begin() + visible, scores.end(), 0.0F);
+  }
+
+  float qk_score_static(const float *query, const float *key,
+                        std::size_t width, float query_scale,
+                        float key_scale, float output_scale) const {
+    if (!use_shared_integer_kernels_ || query == nullptr || key == nullptr ||
+        width == 0U || !std::isfinite(query_scale) || query_scale <= 0.0F ||
+        !std::isfinite(key_scale) || key_scale <= 0.0F ||
+        !std::isfinite(output_scale) || output_scale <= 0.0F) {
+      fail("static quantized QK dimensions or scales are invalid");
+    }
+    std::int64_t accumulator = 0;
+    for (std::size_t index = 0; index < width; ++index) {
+      const std::int32_t query_code = quantized_code(query[index], query_scale,
+                                                     -32768, 32767);
+      const std::int32_t key_code = quantized_code(key[index], key_scale,
+                                                   -32768, 32767);
+      accumulator = saturating_accumulate(accumulator,
+          static_cast<std::int64_t>(query_code) * key_code);
+    }
+    const auto fixed = q31_general(
+        static_cast<double>(query_scale) * key_scale /
+        std::sqrt(static_cast<double>(width)) / output_scale);
+    const std::int32_t code = std::max(
+        -32768, std::min(32767, multiply_quantized(
+            static_cast<std::int32_t>(accumulator), fixed.first,
+            fixed.second)));
+    return static_cast<float>(code) * output_scale;
+  }
+
+  void pv_context_static(float *destination,
+                         const std::vector<float> &probabilities,
+                         const std::vector<float> &value_cache,
+                         std::size_t visible, std::size_t value_stride,
+                         std::size_t value_offset, std::size_t width,
+                         float probability_scale, float value_scale,
+                         float output_scale) const {
+    if (!use_shared_integer_kernels_ || destination == nullptr ||
+        visible > probabilities.size() || value_stride < width ||
+        (visible != 0U &&
+         (visible - 1U) * value_stride + value_offset + width >
+             value_cache.size()) ||
+        !std::isfinite(probability_scale) || probability_scale <= 0.0F ||
+        !std::isfinite(value_scale) || value_scale <= 0.0F ||
+        !std::isfinite(output_scale) || output_scale <= 0.0F) {
+      fail("static quantized PV dimensions or scales are invalid");
+    }
+    const auto fixed = q31_general(
+        static_cast<double>(probability_scale) * value_scale / output_scale);
+    for (std::size_t item = 0; item < width; ++item) {
+      std::int64_t accumulator = 0;
+      for (std::size_t token = 0; token < visible; ++token) {
+        const std::int32_t probability_code = quantized_code(
+            probabilities[token], probability_scale, -32768, 32767);
+        const std::int32_t value_code = quantized_code(
+            value_cache[token * value_stride + value_offset + item],
+            value_scale, -32768, 32767);
+        accumulator = saturating_accumulate(
+            accumulator,
+            static_cast<std::int64_t>(probability_code) * value_code);
+      }
+      const std::int32_t code = std::max(
+          -128, std::min(127, multiply_quantized(
+              static_cast<std::int32_t>(accumulator), fixed.first,
+              fixed.second)));
+      destination[item] = static_cast<float>(code) * output_scale;
+    }
   }
 
   bool rope(std::vector<float> &values, std::size_t rows,
@@ -1687,7 +2000,8 @@ public:
         (width & 1U) != 0U || values.size() != rows * heads * width) {
       fail("invalid RoPE dimensions");
     }
-    if (!use_npu_ || !package_.has_host_template(7, width) ||
+    if ((!use_npu_ && !use_shared_integer_kernels_) ||
+        !package_.has_host_template(7, width) ||
         !package_.has_tensor("rope.coefficients", kInt16)) {
       return false;
     }
@@ -1729,7 +2043,8 @@ public:
         gamma.size() != width || !std::isfinite(epsilon) || epsilon <= 0) {
       fail("invalid fused RMSNorm/RoPE dimensions");
     }
-    if (!use_npu_ || !package_.has_host_template(8, width) ||
+    if ((!use_npu_ && !use_shared_integer_kernels_) ||
+        !package_.has_host_template(8, width) ||
         !package_.has_tensor("rope.coefficients", kInt16)) {
       return false;
     }
@@ -2035,7 +2350,6 @@ private:
     return result;
   }
 
-  using QParams = std::array<std::int32_t, 16>;
   struct HostQuantized {
     std::vector<std::int16_t> values;
     double scale;
@@ -2085,6 +2399,88 @@ private:
     return {static_cast<std::int32_t>(multiplier), shift};
   }
 
+  static std::pair<std::int32_t, std::int32_t> q31_general(double value) {
+    if (!std::isfinite(value) || value < 0.0) {
+      fail("invalid general fixed-point multiplier");
+    }
+    if (value == 0.0) return {0, 0};
+    int shift = 0;
+    const double significand = std::frexp(value, &shift);
+    std::int64_t multiplier = static_cast<std::int64_t>(
+        std::floor(significand * 2147483648.0 + 0.5));
+    if (multiplier == INT64_C(2147483648)) {
+      multiplier >>= 1;
+      ++shift;
+    }
+    if (shift < -31) return {0, 0};
+    if (shift > 30) fail("general fixed-point multiplier shift is too large");
+    return {static_cast<std::int32_t>(multiplier), shift};
+  }
+
+  static std::int32_t quantized_code(float value, float scale,
+                                     std::int32_t lower,
+                                     std::int32_t upper) {
+    if (!std::isfinite(value)) fail("non-finite static quantized input");
+    return static_cast<std::int32_t>(std::max(
+        static_cast<double>(lower), std::min(static_cast<double>(upper),
+            std::nearbyint(static_cast<double>(value) / scale))));
+  }
+
+  static std::int64_t saturating_accumulate(std::int64_t accumulator,
+                                            std::int64_t term) {
+    return std::max<std::int64_t>(
+        std::numeric_limits<std::int32_t>::min(),
+        std::min<std::int64_t>(std::numeric_limits<std::int32_t>::max(),
+                               accumulator + term));
+  }
+
+  static std::int32_t rounding_high_mul(std::int32_t left,
+                                        std::int32_t right) {
+    if (left == std::numeric_limits<std::int32_t>::min() &&
+        right == std::numeric_limits<std::int32_t>::min()) {
+      return std::numeric_limits<std::int32_t>::max();
+    }
+    const std::int64_t product = static_cast<std::int64_t>(left) * right;
+    const std::int64_t nudge =
+        product >= 0 ? (INT64_C(1) << 30) : 1 - (INT64_C(1) << 30);
+    return static_cast<std::int32_t>((product + nudge) /
+                                     (INT64_C(1) << 31));
+  }
+
+  static std::int32_t rounding_divide_by_power_of_two(
+      std::int32_t value, std::int32_t exponent) {
+    if (exponent < 0 || exponent > 31) {
+      fail("fixed-point division exponent is invalid");
+    }
+    if (exponent == 0) return value;
+    const std::uint32_t mask = (UINT32_C(1) << exponent) - 1U;
+    const std::uint32_t remainder =
+        static_cast<std::uint32_t>(value) & mask;
+    const std::uint32_t threshold =
+        (mask >> 1U) + (value < 0 ? 1U : 0U);
+    return (value >> exponent) + (remainder > threshold ? 1 : 0);
+  }
+
+  static std::int32_t multiply_quantized(std::int32_t value,
+                                         std::int32_t multiplier,
+                                         std::int32_t shift) {
+    if (shift < -31 || shift > 30) {
+      fail("fixed-point multiplier shift is invalid");
+    }
+    if (shift > 0) {
+      const std::int64_t shifted =
+          static_cast<std::int64_t>(value) * (INT64_C(1) << shift);
+      if (shifted < std::numeric_limits<std::int32_t>::min() ||
+          shifted > std::numeric_limits<std::int32_t>::max()) {
+        fail("fixed-point left shift overflows INT32");
+      }
+      value = static_cast<std::int32_t>(shifted);
+      shift = 0;
+    }
+    return rounding_divide_by_power_of_two(
+        rounding_high_mul(value, multiplier), std::max(-shift, 0));
+  }
+
   static QParams multiply_params(double left_scale, double right_scale, double output_scale) {
     QParams params{};
     const auto multiplier = q31(left_scale * right_scale / output_scale);
@@ -2126,6 +2522,49 @@ private:
     program.model.weights = nullptr;
     if (status != 0) fail("integer Host kernel " + std::to_string(kind) + " failed: " + std::to_string(status) +
                          (rtl_platform_ == nullptr ? std::string() : rtl_platform_->failure_detail()));
+  }
+
+  void execute_host_i8(std::uint32_t kind, std::size_t width,
+                       const std::vector<const std::int8_t *> &sources,
+                       const std::vector<QParams> &parameters,
+                       std::int8_t *output) {
+    auto &program = package_.host_template(kind, width);
+    if (sources.size() != program.inputs.size() ||
+        parameters.size() != program.segments.size() ||
+        program.outputs.front().dtype != NPU_DRV_DTYPE_INT8) {
+      fail("INT8 shared integer kernel argument mismatch");
+    }
+    std::vector<std::uint8_t> constants(program.constant_bytes, 0);
+    for (const auto &patch : program.patches) {
+      if (patch.offset >= constants.size()) {
+        fail("INT8 shared integer kernel patch is out of bounds");
+      }
+      constants[patch.offset] = patch.value;
+    }
+    for (std::size_t index = 0; index < parameters.size(); ++index) {
+      std::memcpy(
+          constants.data() + program.segments[index].offset,
+          parameters[index].data(), 64U);
+    }
+    std::array<std::int64_t, 2> shape{
+        1, static_cast<std::int64_t>(width)};
+    std::vector<DLTensor> tensors(sources.size());
+    std::vector<DLTensor *> pointers(sources.size());
+    for (std::size_t index = 0; index < sources.size(); ++index) {
+      tensors[index] = make_tensor(
+          const_cast<std::int8_t *>(sources[index]), shape.data(), 2, 8);
+      pointers[index] = &tensors[index];
+    }
+    DLTensor result = make_tensor(output, shape.data(), 2, 8);
+    DLTensor *result_pointer = &result;
+    program.model.weights = constants.data();
+    const int status = npu_tvm_runtime_invoke(
+        &program.model, pointers.data(), pointers.size(), &result_pointer, 1);
+    program.model.weights = nullptr;
+    if (status != 0) {
+      fail("INT8 shared integer kernel " + std::to_string(kind) +
+           " failed: " + std::to_string(status));
+    }
   }
 
   void execute_fp32_mac(std::size_t rows, std::size_t width,
@@ -2583,6 +3022,7 @@ private:
   std::unordered_map<std::string, std::vector<float>> cpu_biases_;
   std::unique_ptr<RtlSimPlatform> rtl_platform_;
   bool use_npu_ = false;
+  bool use_shared_integer_kernels_ = false;
   bool owns_platform_ = false;
 };
 
@@ -2688,32 +3128,52 @@ public:
                   << " state=start rows=" << rows << '\n' << std::flush;
       }
       std::vector<float> normalized = values;
-      linear_.rms_norm(normalized, rows, config.hidden_size,
-                        norm_weight(prefix + ".input_layernorm.weight"),
-                        config.epsilon);
       if (linear_.quantized_cpu_reference()) {
+        linear_.rms_norm_static(
+            normalized, rows, config.hidden_size,
+            norm_weight(prefix + ".input_layernorm.weight"),
+            package_.quant_layer(layer, 0U),
+            package_.quant_layer(layer, 1U) * package_.quant_global(4U),
+            config.epsilon);
         linear_.quantize_static(
             normalized, package_.quant_layer(layer, 1U), 8);
+      } else {
+        linear_.rms_norm(normalized, rows, config.hidden_size,
+                          norm_weight(prefix + ".input_layernorm.weight"),
+                          config.epsilon);
       }
       const auto input_norm_stop = std::chrono::steady_clock::now();
       const std::uint64_t input_norm_cycles = linear_.rtl_cycles();
       std::vector<float> attention_result = attention(normalized, rows, layer);
       const auto attention_stop = std::chrono::steady_clock::now();
       const std::uint64_t attention_cycles = linear_.rtl_cycles();
-      linear_.residual(values, attention_result, config.hidden_size);
       if (linear_.quantized_cpu_reference()) {
         linear_.quantize_static(
-            values, package_.quant_layer(layer, 11U), 16);
+            attention_result, package_.quant_layer(layer, 21U), 16);
+        linear_.residual_static(
+            values, attention_result, config.hidden_size,
+            package_.quant_layer(layer, 0U),
+            package_.quant_layer(layer, 21U),
+            package_.quant_layer(layer, 11U));
+      } else {
+        linear_.residual(values, attention_result, config.hidden_size);
       }
       const auto attention_residual_stop = std::chrono::steady_clock::now();
       const std::uint64_t attention_residual_cycles = linear_.rtl_cycles();
       normalized = values;
-      linear_.rms_norm(normalized, rows, config.hidden_size,
-                        norm_weight(prefix + ".post_attention_layernorm.weight"),
-                        config.epsilon);
       if (linear_.quantized_cpu_reference()) {
+        linear_.rms_norm_static(
+            normalized, rows, config.hidden_size,
+            norm_weight(prefix + ".post_attention_layernorm.weight"),
+            package_.quant_layer(layer, 11U),
+            package_.quant_layer(layer, 12U) * package_.quant_global(4U),
+            config.epsilon);
         linear_.quantize_static(
             normalized, package_.quant_layer(layer, 12U), 8);
+      } else {
+        linear_.rms_norm(normalized, rows, config.hidden_size,
+                          norm_weight(prefix + ".post_attention_layernorm.weight"),
+                          config.epsilon);
       }
       const auto post_norm_stop = std::chrono::steady_clock::now();
       const std::uint64_t post_norm_cycles = linear_.rtl_cycles();
@@ -2721,10 +3181,16 @@ public:
           feed_forward(normalized, rows, layer);
       const auto feed_forward_stop = std::chrono::steady_clock::now();
       const std::uint64_t feed_forward_cycles = linear_.rtl_cycles();
-      linear_.residual(values, feed_forward_result, config.hidden_size);
       if (linear_.quantized_cpu_reference()) {
         linear_.quantize_static(
-            values, package_.quant_layer(layer, 20U), 16);
+            feed_forward_result, package_.quant_layer(layer, 22U), 16);
+        linear_.residual_static(
+            values, feed_forward_result, config.hidden_size,
+            package_.quant_layer(layer, 11U),
+            package_.quant_layer(layer, 22U),
+            package_.quant_layer(layer, 20U));
+      } else {
+        linear_.residual(values, feed_forward_result, config.hidden_size);
       }
       const auto layer_stop = std::chrono::steady_clock::now();
       const std::uint64_t layer_cycles = linear_.rtl_cycles();
@@ -2775,10 +3241,16 @@ public:
             << '\n';
       }
     }
-    linear_.rms_norm(values, rows, config.hidden_size,
-                      norm_weight("model.norm.weight"), config.epsilon);
     if (linear_.quantized_cpu_reference()) {
+      linear_.rms_norm_static(
+          values, rows, config.hidden_size, norm_weight("model.norm.weight"),
+          package_.quant_global(1U),
+          package_.quant_global(2U) * package_.quant_global(4U),
+          config.epsilon);
       linear_.quantize_static(values, package_.quant_global(2U), 8);
+    } else {
+      linear_.rms_norm(values, rows, config.hidden_size,
+                        norm_weight("model.norm.weight"), config.epsilon);
     }
     position_ += rows;
     return logits(values, rows);
@@ -2923,30 +3395,49 @@ private:
         for (std::size_t token = 0; token < visible; ++token) {
           const float *k = cache.key.data() +
                            (token * config.kv_head_count + kv_head) * dimension;
-          float dot = 0.0F;
-          for (std::size_t item = 0; item < dimension; ++item) {
-            dot += q[item] * k[item];
+          if (linear_.quantized_cpu_reference()) {
+            scores[token] = linear_.qk_score_static(
+                q, k, dimension, package_.quant_layer(layer, 5U),
+                package_.quant_layer(layer, 6U),
+                package_.quant_layer(layer, 7U));
+          } else {
+            float dot = 0.0F;
+            for (std::size_t item = 0; item < dimension; ++item) {
+              dot += q[item] * k[item];
+            }
+            scores[token] = dot * factor;
           }
-          scores[token] = dot * factor;
         }
         if (linear_.quantized_cpu_reference()) {
           linear_.quantize_static(scores, package_.quant_layer(layer, 7U), 16);
         }
-        linear_.causal_softmax(
-            scores,
-            static_cast<std::int64_t>(old_tokens + row),
-            cache.tokens);
         if (linear_.quantized_cpu_reference()) {
-          linear_.quantize_static(scores, package_.quant_layer(layer, 8U), 16);
+          linear_.causal_softmax_static(
+              scores, static_cast<std::int64_t>(old_tokens + row),
+              cache.tokens, package_.quant_layer(layer, 7U),
+              package_.quant_layer(layer, 8U));
+        } else {
+          linear_.causal_softmax(
+              scores, static_cast<std::int64_t>(old_tokens + row),
+              cache.tokens);
         }
         float *destination =
             context.data() + (row * config.head_count + head) * dimension;
-        for (std::size_t token = 0; token < visible; ++token) {
-          const float probability = scores[token];
-          const float *v = cache.value.data() +
-                           (token * config.kv_head_count + kv_head) * dimension;
-          for (std::size_t item = 0; item < dimension; ++item) {
-            destination[item] += probability * v[item];
+        if (linear_.quantized_cpu_reference()) {
+          linear_.pv_context_static(
+              destination, scores, cache.value, visible,
+              config.kv_head_count * dimension, kv_head * dimension,
+              dimension, package_.quant_layer(layer, 8U),
+              package_.quant_layer(layer, 4U),
+              package_.quant_layer(layer, 9U));
+        } else {
+          for (std::size_t token = 0; token < visible; ++token) {
+            const float probability = scores[token];
+            const float *v = cache.value.data() +
+                             (token * config.kv_head_count + kv_head) * dimension;
+            for (std::size_t item = 0; item < dimension; ++item) {
+              destination[item] += probability * v[item];
+            }
           }
         }
       }
@@ -2967,15 +3458,12 @@ private:
     if (linear_.quantized_cpu_reference()) {
       linear_.quantize_static(gate, package_.quant_layer(layer, 15U), 8);
       linear_.quantize_static(up, package_.quant_layer(layer, 16U), 8);
-      for (float &value : gate) {
-        value = value / (1.0F + std::exp(
-            -std::max(-80.0F, std::min(80.0F, value))));
-      }
-      linear_.quantize_static(gate, package_.quant_layer(layer, 17U), 8);
-      for (std::size_t index = 0; index < gate.size(); ++index) {
-        gate[index] *= up[index];
-      }
-      linear_.quantize_static(gate, package_.quant_layer(layer, 18U), 8);
+      linear_.swiglu_static(
+          gate, up, package_.config().intermediate_size,
+          package_.quant_layer(layer, 15U),
+          package_.quant_layer(layer, 16U),
+          package_.quant_layer(layer, 17U),
+          package_.quant_layer(layer, 18U));
     } else {
       linear_.swiglu(gate, up, package_.config().intermediate_size);
     }
@@ -3056,7 +3544,7 @@ public:
       return "VCS RTL NPU + Host C++";
     }
     if (package_.config().quantized_cpu_reference) {
-      return "C++ synchronized NPU quantized reference";
+      return "CPU NPU-quant simulator + shared CModel kernels";
     }
     if (package_.config().awq_cpu_reference) {
       return "legacy C++ AWQ reference";
@@ -3093,6 +3581,7 @@ public:
       cached_tokens_.insert(cached_tokens_.end(), uncached.begin(),
                             uncached.end());
       std::string rendered;
+      std::string pending_utf8;
       std::vector<std::uint32_t> generated;
       generated.reserve(options_.max_new_tokens);
       std::size_t generated_tokens = 0;
@@ -3121,12 +3610,21 @@ public:
         ++generated_tokens;
         rendered += piece;
         if (on_token && !piece.empty()) {
-          on_token(piece);
+          pending_utf8 += piece;
+          const std::size_t complete =
+              detail::complete_utf8_prefix(pending_utf8);
+          if (complete != 0U) {
+            on_token(std::string_view(pending_utf8).substr(0U, complete));
+            pending_utf8.erase(0U, complete);
+          }
         }
         if (index + 1U < options_.max_new_tokens) {
           logits = session_->forward({token});
           cached_tokens_.push_back(token);
         }
+      }
+      if (on_token && !pending_utf8.empty()) {
+        fail("model output ended with incomplete UTF-8");
       }
       messages_.push_back(
           Message{"assistant", rendered, std::move(generated)});

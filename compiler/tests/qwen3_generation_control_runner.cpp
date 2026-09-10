@@ -1,6 +1,7 @@
 #include "qwen3_chat_runtime.hpp"
 
 #include <cstdint>
+#include <string>
 
 int main()
 {
@@ -13,6 +14,15 @@ int main()
         !qwen3::detail::cached_tokens_are_prefix(prefix, prompt) ||
         qwen3::detail::cached_tokens_are_prefix(mismatch, prompt) ||
         qwen3::detail::cached_tokens_are_prefix(longer, prompt)) {
+        return 1;
+    }
+
+    const std::string split_chinese{" \xe5\x80\xbe"};
+    if (qwen3::detail::complete_utf8_prefix(
+            std::string_view(split_chinese).substr(0U, 2U)) != 1U ||
+        qwen3::detail::complete_utf8_prefix(split_chinese) !=
+            split_chinese.size() ||
+        qwen3::detail::complete_utf8_prefix("plain ASCII") != 11U) {
         return 1;
     }
 

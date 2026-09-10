@@ -153,19 +153,25 @@ Matrix L1 stall 为 0。
 
 | 后端 | 数值路径 | 用途 |
 | --- | --- | --- |
-| Python CPU/GPU | Transformers 原生 AWQ/浮点算子 | 未量化语义 oracle 和量化误差基准 |
-| C++ CPU | 与静态 NPU 图同源的 scale、W4A8 Linear、zero point、定点乘数、RNE、饱和及张量边界 | 快速验证量化设计能否正常对话 |
+| Python CPU/GPU | Transformers 原生 AWQ 算子；量化权重按官方实现反量化后进入浮点算子 | 不加入 NPU activation 定点边界的语义 oracle 和量化误差基准 |
+| CPU NPU-quant simulator | 与静态 NPU 图同源的 W4A8 Linear、scale、zero point、定点乘数、累加/舍入/饱和顺序，并直接复用 CModel Complex 模板 | 快速验证量化设计能否正常对话 |
 | CModel | 真实 NPU 指令、L1/DMA/Matrix/Complex 状态和周期模型 | 指令功能、硬件合同及性能验证 |
 | RTL SoC | RV64、DDR 时序模型、NPU RTL 和中断/FIFO 软件栈 | 最终系统功能和 100 MHz 性能验收 |
 
-C++ CPU 包不再使用旧的 `qwen25_awq_cpu_reference.npu`。新包名为
+CPU NPU-quant simulator 不再使用旧的 `qwen25_awq_cpu_reference.npu`。新包名为
 `qwen25_npu_quantized_cpu_reference.npu`，其中 `npu.quantization.contract.v1` 表由正式
 attention calibration 与 NPU composition 生成，保存 embedding、逐层 residual、Norm、
 Q/K/V、Softmax、context、MLP 和最终 logits 的静态 scale。Decoder Linear 使用 INT8
 activation、官方 affine INT4 code/zero point、逐 group 定点重量化和 INT16 输出边界。
 运行时若 `--require-awq` 读取旧 marker 包会直接报错，防止量化配置与 CModel 静默漂移。
 
-Python GPU 与 C++ CPU 仍使用同一 AWQ checkpoint，但只有 Python 是原生浮点语义参考。
+marker=2 包还必须包含 25 个编译后整数模板和 RoPE 定点系数。CPU simulator 的 RMSNorm、
+residual、INT8 SwiGLU、Softmax 与 RoPE 直接调用这些 CModel 模板；Attention QK/PV 使用与
+静态 CModel 图一致的 INT16 乘法、INT32 饱和累加和定点重量化顺序。缺少模板会在加载阶段
+报错，不能回退到 CPU 浮点算子。Python 后端不读取这些模板，始终保留原生 AWQ 算子路径。
+
+Python GPU 与 CPU simulator 仍使用同一 AWQ checkpoint，但只有 Python 使用原生 AWQ
+浮点算子语义。
 交互式终端默认读取 checkpoint 配套 `generation_config.json` 的发布参数：
 `temperature=0.7`、`top_p=0.8`、`top_k=20`、`repetition_penalty=1.1`，并以 seed 42
 保证单后端回归可复现。对“你好”的 greedy 首 token 均为 `108386`，解码为“你好”。
@@ -186,6 +192,12 @@ make qwen25-python-gpu \
 您？”，Python 原生路径输出“你好！很高兴为您服务……”。两条路径措辞可以不同；验收要求
 量化路径无乱码、无异常复读、能正常终止且回答与输入语义相关。严格逐 token 相等只用于
 首 token、确定性算子定位及量化边界回归，不能作为整段采样对话的唯一质量标准。
+
+进一步对齐 QK/PV 后，greedy 首 token 仍为 `108386`。3×48-token 中文回归中，CPU
+simulator 已无乱码和短周期复读，但第二轮对 NPU 问题回答过于泛化，第三轮没有准确总结
+前文，因此当前只证明量化路径可连续生成中文，不代表三轮语义验收通过。相同提示下 Python
+原生 AWQ 路径的第二轮也缺少 NPU 细节，但第三轮总结更完整；下一阶段以两条路径的逐层
+checkpoint 差异定位量化误差，不能用小模型本身的弱指令跟随掩盖数值偏移。
 
 `qwen25-cpu-chat` 只读取 `QWEN25_CHAT_ARGS`。`QWEN3_CHAT_ARGS` 只用于 `qwen3-chat`，传给
 Qwen2.5 目标时 Makefile 会报错并提示正确变量名，避免静默回退到 1-token/64-context 默认值。

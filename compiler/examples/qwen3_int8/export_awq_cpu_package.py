@@ -24,16 +24,21 @@ try:
         HEADER_BYTES,
         MAGIC,
         MERGE_RECORD_BYTES,
+        TEMPLATE_INDEX_BYTES,
         TENSOR_RECORD_BYTES,
         VOCAB_RECORD_BYTES,
         PackageWriter,
+        complex_elementwise_slices,
         deployment_generation_token_ids,
         linear_names,
         norm_names,
         pack_direct_grouped_matrix_b,
+        rope_coefficients,
         tensor_record,
         tokenizer_tables,
+        write_template,
     )
+    from .host_kernels import compile_host_template
     from .run import Qwen3Config, QwenInt8Error
     from ...tvm_backend.awq_w4a8_lowering import unpack_awq_gemm
     from ...tvm_backend.qwen25_tokenizer import resolve_qwen25_tokenizer
@@ -43,22 +48,28 @@ except ImportError:
         HEADER_BYTES,
         MAGIC,
         MERGE_RECORD_BYTES,
+        TEMPLATE_INDEX_BYTES,
         TENSOR_RECORD_BYTES,
         VOCAB_RECORD_BYTES,
         PackageWriter,
+        complex_elementwise_slices,
         deployment_generation_token_ids,
         linear_names,
         norm_names,
         pack_direct_grouped_matrix_b,
+        rope_coefficients,
         tensor_record,
         tokenizer_tables,
+        write_template,
     )
+    from host_kernels import compile_host_template  # type: ignore[no-redef]
     from run import Qwen3Config, QwenInt8Error  # type: ignore[no-redef]
     from compiler.tvm_backend.awq_w4a8_lowering import unpack_awq_gemm
     from compiler.tvm_backend.qwen25_tokenizer import resolve_qwen25_tokenizer
 
 
 TENSOR_FLOAT32 = 3
+TENSOR_INT16 = 5
 TENSOR_DIRECT_INT4 = 7
 TENSOR_INT8 = 8
 TENSOR_FLOAT16 = 9
@@ -66,6 +77,32 @@ NPU_QUANTIZED_CPU_PACKAGE_MARKER = 2
 QUANT_CONTRACT_NAME = "npu.quantization.contract.v1"
 QUANT_CONTRACT_COLUMNS = 24
 INT8_TO_INT16_SCALE = 127.0 / 32767.0
+
+
+def _cpu_host_templates(config: Qwen3Config) -> list[object]:
+    """Build the integer Complex programs shared with the CModel path."""
+
+    templates: list[object] = []
+    templates.extend(
+        compile_host_template(kind, config.hidden_size, epsilon=config.rms_norm_eps)
+        for kind in range(1, 6)
+    )
+    for width in sorted(complex_elementwise_slices(config.intermediate_size)):
+        templates.extend(
+            compile_host_template(kind, width, epsilon=config.rms_norm_eps)
+            for kind in (1, 2, 3, 5)
+        )
+        templates.append(
+            compile_host_template(
+                4, width, epsilon=config.rms_norm_eps, dtype="int8"
+            )
+        )
+    templates.extend(
+        compile_host_template(6, width, runtime_parameters=True)
+        for width in (16, 32, 64, 128, 256, 512, 1024, 2048, 4096)
+    )
+    templates.append(compile_host_template(7, config.head_dim))
+    return templates
 
 
 def _f16_bytes(value: np.ndarray) -> bytes:
@@ -203,7 +240,15 @@ def _quant_contract(
         row[18] = _calibration_scale(calibration, f"{root}.mlp.down_proj.input")
         row[19] = linear_output(f"{root}.mlp", "down_proj")
         row[20] = _calibration_scale(calibration, f"{root}.output") * INT8_TO_INT16_SCALE
-    if not np.all(np.isfinite(rows[:, :21])) or np.any(rows[:, :21] < 0.0):
+        row[21] = (
+            _calibration_scale(calibration, f"{root}.self_attn.o_proj.output")
+            * INT8_TO_INT16_SCALE
+        )
+        row[22] = (
+            _calibration_scale(calibration, f"{root}.mlp.down_proj.output")
+            * INT8_TO_INT16_SCALE
+        )
+    if not np.all(np.isfinite(rows[:, :23])) or np.any(rows[:, :23] < 0.0):
         raise QwenInt8Error("NPU quantization contract contains invalid values")
     return rows
 
@@ -254,9 +299,10 @@ def export(args: argparse.Namespace) -> None:
         for layer in range(config.num_hidden_layers)
         for projection in ("q_proj", "k_proj", "v_proj")
     ]
+    templates = _cpu_host_templates(config)
     chunk_count = math.ceil(config.vocab_size / args.vocab_chunk)
     tensor_count = (
-        2
+        3
         + sum(1 for _ in norm_names(config))
         + 3 * sum(1 for _ in linear_names(config.num_hidden_layers))
         + len(bias_names)
@@ -269,10 +315,27 @@ def export(args: argparse.Namespace) -> None:
         tensor_table_offset = writer.reserve(tensor_count * TENSOR_RECORD_BYTES)
         vocab_table_offset = writer.reserve(len(vocab) * VOCAB_RECORD_BYTES)
         merge_table_offset = writer.reserve(len(merges) * MERGE_RECORD_BYTES)
-        template_table_offset = writer.tell()
+        template_table_offset = writer.reserve(
+            len(templates) * TEMPLATE_INDEX_BYTES
+        )
         writer.pad()
         byte_tokens_offset = writer.tell()
         writer.stream.write(struct.pack("<256I", *byte_ids))
+
+        template_indexes: list[bytes] = []
+        for template in templates:
+            offset, byte_count = write_template(writer, template)
+            template_indexes.append(
+                struct.pack(
+                    "<IIIIQQ",
+                    template.rows,
+                    template.inner,
+                    template.columns,
+                    template.operation_kind,
+                    offset,
+                    byte_count,
+                )
+            )
 
         vocab_records: list[bytes] = []
         for token_id, token in enumerate(vocab):
@@ -301,6 +364,11 @@ def export(args: argparse.Namespace) -> None:
             _write_tensor(
                 writer, records, QUANT_CONTRACT_NAME, TENSOR_FLOAT32,
                 tuple(int(item) for item in contract.shape), contract.tobytes(),
+            )
+            rope = rope_coefficients(4096, config.head_dim, config.rope_theta)
+            _write_tensor(
+                writer, records, "rope.coefficients", TENSOR_INT16,
+                tuple(int(item) for item in rope.shape), rope.tobytes(),
             )
             for name in norm_names(config):
                 value = tensor(name)
@@ -372,7 +440,7 @@ def export(args: argparse.Namespace) -> None:
         struct.pack_into("<d", header, 72, config.rope_theta)
         struct.pack_into(
             "<8I", header, 80, stop_ids[0], stop_ids[1], im_start, im_end,
-            tensor_count, len(vocab), len(merges), 0,
+            tensor_count, len(vocab), len(merges), len(templates),
         )
         struct.pack_into(
             "<5Q", header, 112, tensor_table_offset, vocab_table_offset,
@@ -389,6 +457,7 @@ def export(args: argparse.Namespace) -> None:
             merge_table_offset,
             b"".join(struct.pack("<4I", *row) for row in merges),
         )
+        writer.write_at(template_table_offset, b"".join(template_indexes))
         writer.stream.flush()
         os.fsync(writer.stream.fileno())
     except Exception:
@@ -398,7 +467,8 @@ def export(args: argparse.Namespace) -> None:
     writer.close()
     print(
         f"wrote NPU-quantized CPU reference package {args.output} "
-        f"({file_bytes} bytes, group_size={group_size})"
+        f"({file_bytes} bytes, group_size={group_size}, "
+        f"shared_integer_templates={len(templates)})"
     )
 
 

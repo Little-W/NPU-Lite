@@ -48,7 +48,8 @@ def rms_integer_limit(width: int) -> int:
 
 
 def compile_host_template(
-    kind: int, width: int, *, epsilon: float = 1.0e-6, rows: int = 1
+    kind: int, width: int, *, epsilon: float = 1.0e-6, rows: int = 1,
+    dtype: str = "int16", runtime_parameters: bool = False,
 ) -> HostTemplate:
     if rows != 1 and kind != FP32_MAC:
         raise ValueError("only FP32_MAC Host templates support multiple rows")
@@ -60,9 +61,11 @@ def compile_host_template(
         limit = 0
     else:
         limit = rms_integer_limit(width)
+    if dtype not in ("int8", "int16") or (dtype == "int8" and kind != SWIGLU):
+        raise ValueError("INT8 Host templates are reserved for static SwiGLU")
     document = {
         "schema_version": 1, "model": {"name": f"qwen_host_{kind}_{width}"},
-        "inputs": [{"name": "x", "shape": [1, width], "dtype": "int16"}],
+        "inputs": [{"name": "x", "shape": [1, width], "dtype": dtype}],
         "constants": [], "operators": [], "outputs": ["out"],
     }
     parameter_names = []
@@ -112,22 +115,24 @@ def compile_host_template(
     elif kind == SUMSQ:
         op("sum_squares", "ReduceSumSquare", ["x"], "out", {"input_abs_max": limit})
     elif kind == SOFTMAX:
-        document["constants"].append(
-            {
-                "name": "qsoftmax",
-                "shape": [16],
-                "dtype": "int32",
-                "data": list(
-                    quant.prepare_qsoftmax_parameters(
-                        1.0 / 256.0,
-                        0,
-                        1.0 / 32767.0,
-                        0,
-                        "int16",
-                    ).words()
-                ),
-            }
-        )
+        values = quant.prepare_qsoftmax_parameters(
+            1.0 / 256.0,
+            0,
+            1.0 / 32767.0,
+            0,
+            "int16",
+        ).words()
+        if runtime_parameters:
+            params("qsoftmax", values)
+        else:
+            document["constants"].append(
+                {
+                    "name": "qsoftmax",
+                    "shape": [16],
+                    "dtype": "int32",
+                    "data": list(values),
+                }
+            )
         op(
             "softmax",
             "Softmax",
@@ -144,7 +149,7 @@ def compile_host_template(
                     if kind in (RMSNORM, HEAD_NORM_ROPE)
                     else [1, width]
                 ),
-                "dtype": "int16",
+                "dtype": dtype,
             }
         )
         if kind == ROPE:
@@ -192,10 +197,13 @@ def compile_host_template(
             source = "x"
             if kind == SWIGLU:
                 params("qact", quant.prepare_qactivation_parameters(
-                    1., 0, 1., 0, "int16", clip_min=-80., clip_max=80.).words())
+                    1., 0, 1., 0, dtype, clip_min=-80., clip_max=80.).words())
                 op("silu", "SiLU", ["x"], "activated", {"quant_params": "qact"})
                 source = "activated"
-            params("qmul", quant.prepare_qmul_parameters(1., 0, 1., 0, 32767., 0, "int16").words())
+            params("qmul", quant.prepare_qmul_parameters(
+                1., 0, 1., 0, 32767. if dtype == "int16" else 127., 0,
+                dtype,
+            ).words())
             op("multiply", "Mul", [source, "y"], "out", {"quant_params": "qmul"})
         else:
             raise ValueError("unknown Qwen Host kernel")

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import sys
+import types
 import unittest
 from pathlib import Path
 
@@ -14,6 +15,32 @@ from compiler.tvm_backend import qwen25_w4a8_calibration as calibration_api
 
 
 class Qwen25QuantizedCpuContractTests(unittest.TestCase):
+    def test_cpu_reference_embeds_cmodel_integer_operator_programs(self) -> None:
+        config = types.SimpleNamespace(
+            hidden_size=896,
+            intermediate_size=4864,
+            head_dim=64,
+            rms_norm_eps=1.0e-6,
+        )
+        templates = exporter._cpu_host_templates(config)
+        inventory = {
+            (int(template.operation_kind), int(template.inner))
+            for template in templates
+        }
+        for width in (768, 896, 4096):
+            for kind in range(1, 6):
+                self.assertIn((kind, width), inventory)
+        for width in (16, 32, 64, 128, 256, 512, 1024, 2048, 4096):
+            self.assertIn((6, width), inventory)
+        self.assertIn((7, 64), inventory)
+        for template in templates:
+            if template.operation_kind == 4 and template.inner in (768, 4096):
+                self.assertEqual(
+                    template.result.runtime["inputs"][0]["dtype"], "int8"
+                )
+            if template.operation_kind == 6:
+                self.assertEqual(len(template.parameter_segments), 1)
+
     def test_contract_carries_the_cmodel_static_scale_boundaries(self) -> None:
         root = "model.layers.0"
         names = {
@@ -24,10 +51,12 @@ class Qwen25QuantizedCpuContractTests(unittest.TestCase):
             f"{root}.input_layernorm.output",
             f"{root}.post_attention_layernorm.input",
             f"{root}.post_attention_layernorm.output",
+            f"{root}.self_attn.o_proj.output",
             f"{root}.mlp.gate_proj.output",
             f"{root}.mlp.up_proj.output",
             f"{root}.mlp.act_fn.output",
             f"{root}.mlp.down_proj.input",
+            f"{root}.mlp.down_proj.output",
             f"{root}.output",
         }
         calibration = {
@@ -82,6 +111,8 @@ class Qwen25QuantizedCpuContractTests(unittest.TestCase):
         self.assertAlmostEqual(float(contract[1, 2]), 0.01)
         self.assertAlmostEqual(float(contract[1, 7]), 0.125)
         self.assertAlmostEqual(float(contract[1, 20]), 0.25 * exporter.INT8_TO_INT16_SCALE)
+        self.assertAlmostEqual(float(contract[1, 21]), 0.25 * exporter.INT8_TO_INT16_SCALE)
+        self.assertAlmostEqual(float(contract[1, 22]), 0.25 * exporter.INT8_TO_INT16_SCALE)
 
 
 if __name__ == "__main__":

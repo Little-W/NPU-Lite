@@ -163,7 +163,7 @@ int main(int argc, char **argv) {
     std::cout << options.model_label
               << (linear_bits == 4U ? " INT4" : " INT8")
               << " 终端对话已就绪（" << runtime->backend_name()
-              << "，纯 C++ Runtime）。\n"
+              << "，本机 Runtime）。\n"
               << "输入 /help 查看命令。\n";
     std::string input;
     for (;;) {

@@ -1697,3 +1697,35 @@ python3 soc/tools/lfm2_static_decode_ddr_image.py verify \
   Matrix MAC active 293,028,480。结果证明完整 NPU 数值路径和 persistent KV 功能闭环，
   同时表明逐 prompt position 重放完整权重流仍远离性能目标，后续必须缓存 prefix 状态并减少
   重复 DMA，不能把本次功能周期登记成 2 token/s 达标结果。
+
+## 2026-09-11：CPU 量化模拟改为复用 CModel 整数算子
+
+- 固定后端职责：Python CPU/GPU 只运行 checkpoint 原生 AWQ 算子，作为未加入 NPU 定点
+  边界的语义基准；CPU 量化后端用于快速判断编译器量化方案能否对话；CModel 负责真实指令
+  功能和周期；RTL SoC 负责最终系统验收。CPU 量化后端不再保留一套独立的浮点 RMSNorm、
+  Softmax、SwiGLU、残差或 RoPE 实现。
+- CPU package 新增 **25 个与 CModel 共用的编译后整数模板**：hidden=896 的五类 Host 算子、
+  FFN 4096/768 分片的 RMSNorm/ADD/MUL/SwiGLU/SUMSQ、16～4096 的九档 Softmax 以及
+  head_dim=64 的 RoPE。marker=2 包若缺少任一必需模板、RoPE 定点表或静态 scale 会在装载时
+  fail-closed，不能静默退回浮点函数。
+- 两次 RMSNorm、两次 residual、INT8 SwiGLU、分段 Softmax 和 RoPE 直接提交同一份 CModel
+  command/template。Attention 的 QK 与 PV 也改为硬件顺序：INT16×INT16、INT32 饱和累加、
+  TFLite 定点 multiplier/shift、目标 dtype 饱和；QK 输出为 INT16，PV 输出为 INT8。七类
+  AWQ Linear 继续使用逐 group affine INT4 zero point、INT8 activation、INT32 dot 和 Matrix
+  同款定点重量化。因而 CPU 快速路径和 CModel 的差异只应来自执行介质及尚未纳入硬件的
+  token 采样控制，不应来自模型内部另一套浮点算子。
+- 直接把动态 scale Host 算子套入 CPU 路径的候选实现会把“你好”的 greedy 首 token 从
+  `108386` 改成错误的 `102104`，已拒绝。采用编译期固定 scale 后，完整量化路径首 token
+  恢复并保持 `108386`（“你好”）。共享整数核 **28 项**回归、C++ `-O3 -Werror` 构建通过。
+- 修复逐 token 回调把同一中文字符的三个 byte token 分开打印为 `�` 的问题。终端现在只在
+  UTF-8 code point 完整后回调；模型返回的 token 序列不变。本轮 3×48-token 中文测试无乱码、
+  无短周期复读且三轮均保持中文，但第二轮对“NPU 设计”的回答过于泛化，第三轮虽列出三条
+  建议却没有准确总结前文，故量化质量门禁记为“可对话、指令跟随未通过”，不能登记为完整
+  三轮质量通过。对照 Python 原生 AWQ 路径同样在第二轮回避 NPU 细节，说明主要限制包含
+  0.5B 模型能力；Python 第三轮总结仍明显优于量化路径，后续需用 per-layer checkpoint 定位
+  累积量化误差。
+- 证据日志：首 token 为
+  `.work/logs/qwen25_quant_cpu_integer_attention_first_token_20260911.log`，CPU 三轮为
+  `.work/logs/qwen25_quant_cpu_integer_attention_three_turn_144_20260911.log`，Python 对照为
+  `.work/logs/qwen25_python_native_three_turn_144_20260911.log`。更早的 3×341-token CPU 测试
+  出现后两轮语义漂移和复读，其“1023 token 已通过”结论由本节撤销。

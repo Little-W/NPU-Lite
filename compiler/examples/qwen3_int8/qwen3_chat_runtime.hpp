@@ -15,6 +15,47 @@ namespace qwen3 {
 
 namespace detail {
 
+inline std::size_t complete_utf8_prefix(std::string_view value) {
+  std::size_t offset = 0;
+  while (offset < value.size()) {
+    const auto first = static_cast<unsigned char>(value[offset]);
+    std::size_t bytes = 0;
+    if (first < 0x80U) {
+      bytes = 1;
+    } else if (first >= 0xc2U && first <= 0xdfU) {
+      bytes = 2;
+    } else if (first >= 0xe0U && first <= 0xefU) {
+      bytes = 3;
+    } else if (first >= 0xf0U && first <= 0xf4U) {
+      bytes = 4;
+    } else {
+      return offset;
+    }
+    if (value.size() - offset < bytes) {
+      break;
+    }
+    for (std::size_t index = 1; index < bytes; ++index) {
+      const auto continuation =
+          static_cast<unsigned char>(value[offset + index]);
+      if ((continuation & 0xc0U) != 0x80U) {
+        return offset;
+      }
+    }
+    if ((bytes == 3U && first == 0xe0U &&
+         static_cast<unsigned char>(value[offset + 1U]) < 0xa0U) ||
+        (bytes == 3U && first == 0xedU &&
+         static_cast<unsigned char>(value[offset + 1U]) >= 0xa0U) ||
+        (bytes == 4U && first == 0xf0U &&
+         static_cast<unsigned char>(value[offset + 1U]) < 0x90U) ||
+        (bytes == 4U && first == 0xf4U &&
+         static_cast<unsigned char>(value[offset + 1U]) >= 0x90U)) {
+      return offset;
+    }
+    offset += bytes;
+  }
+  return offset;
+}
+
 inline bool cached_tokens_are_prefix(
     const std::vector<std::uint32_t> &cached,
     const std::vector<std::uint32_t> &prompt) {

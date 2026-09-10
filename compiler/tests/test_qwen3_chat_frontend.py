@@ -86,7 +86,7 @@ class Qwen3ChatFrontendTests(unittest.TestCase):
                 timeout=10,
             )
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("Qwen3 INT8 终端对话已就绪（native-test，纯 C++ Runtime）", result.stdout)
+        self.assertIn("Qwen3 INT8 终端对话已就绪（native-test，本机 Runtime）", result.stdout)
         self.assertNotIn("正在计算首个 token", result.stdout)
         self.assertEqual(result.stdout.count("Qwen> 回声：你好"), 1)
         self.assertIn("聊天历史已清除。", result.stdout)
