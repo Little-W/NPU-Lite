@@ -341,3 +341,29 @@ padding 有效 MAC 数。`pe_issues` 只表示逻辑发射次数，不再单独�
 轮直接减少数据 DMA 命令：按真实 tile 边界把连续权重合并为不超过 128 KiB 的 resident
 block，在两个 L1 bank 间轮换，并在当前 block 首条 Matrix 发出后预取下一 block。该路径
 必须继续保持上述 100% 物理 slot 利用率和 DMA-Matrix 重叠。
+
+## 13 Matrix grouped AWQ 逐状态周期画像
+
+Qwen2.5 v7 composition 的 32,536 条 Matrix 命令全部为 M=1、N=16 grouped W4A8：
+K896 有 27,160 条、K1024 有 1,344 条、K1280 有 4,032 条。无 panel gap 的 Direct
+定向画像如下；`quant` 包含 issue、drain、store 和最终 response wait。
+
+| K / group 数 | param | A-cache | compute+drain | quant 优化前 | quant 优化后 | 总周期优化前 | 总周期优化后 |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 896 / 7 | 35 | 126 | 238 | 410 | 116 | 838 | 544 |
+| 1024 / 8 | 40 | 144 | 272 | 474 | 131 | 963 | 620 |
+| 1280 / 10 | 50 | 180 | 340 | 602 | 161 | 1213 | 772 |
+
+旧实现的量化收尾占单条命令约 49%：INT32 分块规则使每个中间 group 的 8 个 pair 各自
+排空一次六级 MQR1 pipeline。8 pair 连续发射后只排空一次，每个中间 group 减少
+49 cycle；对真实命令分布求和，Direct Matrix 状态周期理论上减少 10,224,144，定向
+命令缩短 35.1%～36.4%。这个数值尚未扣除 SoC 中与 DMA 并行的周期，因此只能作为
+Matrix 上界，必须用 staged SoC token 重新测量应用周期。
+
+现有 A-cache 画像也给出下一项硬件机会。每条 grouped 命令按 128-byte group 重新从 L1
+装载 A，v7 一共读取 30,872,576 byte activation，并占 4,341,456 个 A-cache 状态周期。
+按同一 Linear 内相同 activation 版本、L1 基址和 K 合并后，652 个复用域只需读取
+676,352 byte，可消除 30,196,224 byte（97.81%）和理论 4,246,344 个装载状态周期。
+实现时应使用约 8 KiB 的规范 RAM，并由新配置寄存器明确给出 cache base、length、valid
+或 generation；编译器在 activation DMA 覆盖前显式失效。当前 DIRECT payload 已占满，
+不能复用 M/N 高位或 6-bit requant profile，也不能依靠地址相同猜测数据版本。

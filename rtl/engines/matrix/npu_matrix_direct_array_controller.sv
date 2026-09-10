@@ -415,6 +415,16 @@ module npu_matrix_direct_array_controller (
         quant_output_pair = quant_chunk_q;
       end
     endcase
+    /* Intermediate AWQ groups never write a packed output chunk.  They only
+     * feed the sixteen column partials back into prior_result_q.  Treat all
+     * eight output pairs as one internal chunk so the fully pipelined MQR1
+     * datapath accepts one pair per cycle, then drains once.  The ordinary
+     * dtype-dependent chunking remains unchanged for the final L1 write. */
+    if (awq_group_intermediate) begin
+      quant_pairs_per_chunk_minus1 = 3'd7;
+      quant_chunk_count_minus1 = 3'd0;
+      quant_output_pair = quant_response_count_q[2:0];
+    end
   end
 
   assign quant_input_valid = state_q == ST_QUANT_ISSUE;

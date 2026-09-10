@@ -78,6 +78,7 @@ module tb_npu_matrix_direct_array_engine;
   integer cycle_count;
   integer l1_read_request_count;
   integer b_only_request_count;
+  integer state_cycle_count [0:31];
   logic matrix_array_issue;
   logic [63:0] compute_window_cycles;
   logic [63:0] active_step_cycles;
@@ -303,10 +304,16 @@ module tb_npu_matrix_direct_array_engine;
   end
 
   always_ff @(posedge clk or negedge reset_n) begin
-    if (!reset_n)
+    if (!reset_n) begin
       l1_read_request_count <= 0;
-    else if (l1_req_valid && l1_req_ready && !l1_req_write)
+      for (integer state_index = 0; state_index < 32; state_index++)
+        state_cycle_count[state_index] <= 0;
+    end else begin
+      state_cycle_count[dut.u_controller.state_q] <=
+        state_cycle_count[dut.u_controller.state_q] + 1;
+      if (l1_req_valid && l1_req_ready && !l1_req_write)
       l1_read_request_count <= l1_read_request_count + 1;
+    end
   end
 
   always #5 clk = ~clk;
@@ -383,32 +390,44 @@ module tb_npu_matrix_direct_array_engine;
     end
   endtask
 
-  task automatic run_w4a8_grouped_requant_case;
-    localparam integer K_SIZE = 256;
+  task automatic run_w4a8_grouped_requant_case(
+    input integer k_size,
+    input string label
+  );
     integer address;
     integer timeout;
     integer expected;
+    integer expected_partial;
+    bit checked_intermediate;
+    integer state_before [0:31];
     begin
+      checked_intermediate = 1'b0;
+      for (integer state_index = 0; state_index < 32; state_index++)
+        state_before[state_index] = state_cycle_count[state_index];
       for (integer index = 0; index < MEM_BYTES; index++)
         l1.mem[index] = 8'd0;
-      for (integer k = 0; k < K_SIZE; k++) begin
+      for (integer k = 0; k < k_size; k++) begin
         l1.mem[A_BASE + k] = 8'(a_value(NPU_DTYPE_INT8, 0, k));
         for (integer col = 0; col < 16; col++) begin
           address = B_BASE + (k / 8) * 64 + (k % 8) * 8 + col / 2;
           write_int4(address, col, 4'(b_value(NPU_DTYPE_INT8, k, col)));
         end
       end
-      for (integer group = 0; group < 2; group++) begin
+      for (integer group = 0; group < k_size / 128; group++) begin
         address = PARAM_BASE + group * 192;
         write_mem_word(address + 0, 32'h3152_514d);
         write_mem_word(address + 4,
-                       group == 0 ? 32'd6 : 32'd5);
+                       group + 1 < k_size / 128 ? 32'd6 : 32'd5);
         write_mem_word(address + 8, 32'd0);
         write_mem_word(address + 12, 32'd0);
+        /* Partial groups retain the full INT32 domain.  Only the final
+         * group applies the descriptor's INT8 output clamp. */
         write_mem_word(address + 16,
-                       group == 0 ? 32'h8000_0000 : 32'(-128));
+                       group + 1 < k_size / 128
+                         ? 32'h8000_0000 : 32'(-128));
         write_mem_word(address + 20,
-                       group == 0 ? 32'h7fff_ffff : 32'd127);
+                       group + 1 < k_size / 128
+                         ? 32'h7fff_ffff : 32'd127);
         write_mem_word(address + 24, 32'd128);
         write_mem_word(address + 28, 32'd16);
         write_mem_word(address + 32, 32'd64);
@@ -431,7 +450,7 @@ module tb_npu_matrix_direct_array_engine;
                       NPU_DTYPE_INT4, NPU_DTYPE_INT8});
       set_word('h40, 32'd1);
       set_word('h44, 32'd16);
-      set_word('h48, 32'(K_SIZE));
+      set_word('h48, 32'(k_size));
       set_word('h4c, 32'd1);
       set_word('h5c, 32'h0000_13a0);
       set_word('h60, 32'd256);
@@ -451,6 +470,26 @@ module tb_npu_matrix_direct_array_engine;
       while (!done_valid && timeout < 10000) begin
         @(posedge clk);
         timeout++;
+        /* The first intermediate response batch must update every column
+         * before the next group's parameter fetch proceeds.  Distinct
+         * column data catches an off-by-one response/pair association. */
+        if (!checked_intermediate && k_size >= 256 &&
+            dut.u_controller.awq_group_index_q == 4'd1 &&
+            dut.u_controller.state_q >= 1 &&
+            dut.u_controller.state_q <= 5) begin
+          for (integer col = 0; col < 16; col++) begin
+            expected_partial = 0;
+            for (integer k = 0; k < 128; k++)
+              expected_partial += a_value(NPU_DTYPE_INT8, 0, k) *
+                                  b_value(NPU_DTYPE_INT8, k, col);
+            if (dut.u_controller.prior_result_q[col] != expected_partial)
+              $fatal(1,
+                     "grouped intermediate col=%0d got=%0d expected=%0d",
+                     col, dut.u_controller.prior_result_q[col],
+                     expected_partial);
+          end
+          checked_intermediate = 1'b1;
+        end
       end
       if (!done_valid || done_status != NPU_STATUS_SUCCESS) begin
         $display("grouped debug magic=%h reserved=%h entrybytes=%0d groupsize=%0d count=%0d dtype=%0d perout=%b min=%0d max=%0d entry15=%h",
@@ -480,9 +519,30 @@ module tb_npu_matrix_direct_array_engine;
                dut.u_controller.requant_entry_q[0],
                dut.u_controller.logical_k_q);
       end
+      $display("DIRECT_ARRAY_W4A8_GROUPED_PROFILE %s K=%0d cycles=%0d param=%0d setup=%0d acache=%0d prime=%0d panel_wait=%0d compute=%0d compute_drain=%0d outprep=%0d quant_issue=%0d quant_drain=%0d quant_store=%0d quant_wait=%0d done=%0d pe_window=%0d pe_step=%0d pe_active=%0d pe_available=%0d",
+               label, k_size, timeout,
+               state_cycle_count[1]-state_before[1] +
+                 state_cycle_count[2]-state_before[2] +
+                 state_cycle_count[3]-state_before[3] +
+                 state_cycle_count[4]-state_before[4] +
+                 state_cycle_count[5]-state_before[5],
+               state_cycle_count[6]-state_before[6],
+               state_cycle_count[8]-state_before[8],
+               state_cycle_count[9]-state_before[9],
+               state_cycle_count[10]-state_before[10],
+               state_cycle_count[11]-state_before[11],
+               state_cycle_count[12]-state_before[12],
+               state_cycle_count[13]-state_before[13],
+               state_cycle_count[16]-state_before[16],
+               state_cycle_count[17]-state_before[17],
+               state_cycle_count[18]-state_before[18],
+               state_cycle_count[19]-state_before[19],
+               state_cycle_count[21]-state_before[21],
+               compute_window_cycles, active_step_cycles,
+               active_pe_slots, available_pe_slots);
       for (integer col = 0; col < 16; col++) begin
         expected = 0;
-        for (integer k = 0; k < K_SIZE; k++)
+        for (integer k = 0; k < k_size; k++)
           expected += a_value(NPU_DTYPE_INT8, 0, k) *
                       b_value(NPU_DTYPE_INT8, k, col);
         if (expected > 127)
@@ -490,12 +550,24 @@ module tb_npu_matrix_direct_array_engine;
         else if (expected < -128)
           expected = -128;
         if (32'($signed(l1.mem[C_BASE + col])) != expected)
-          $fatal(1, "grouped W4A8 requant col=%0d got=%0d expected=%0d",
-                 col, $signed(l1.mem[C_BASE + col]), expected);
+          $fatal(1, "grouped W4A8 requant %s col=%0d got=%0d expected=%0d",
+                 label, col, $signed(l1.mem[C_BASE + col]), expected);
       end
+      if (!checked_intermediate)
+        $fatal(1, "grouped W4A8 %s did not verify intermediate result",
+               label);
       if (done_progress != 64'd16)
         $fatal(1, "grouped W4A8 requant progress=%0d", done_progress);
-      $display("DIRECT_ARRAY_W4A8_GROUPED_REQUANT_PASS cycles=%0d", timeout);
+      if (active_step_cycles != 64'd16 ||
+          active_pe_slots != 64'd256 ||
+          (!panel_gaps && (compute_window_cycles != 64'd32 ||
+                           available_pe_slots != 64'd256)) ||
+          (panel_gaps && available_pe_slots < active_pe_slots))
+        $fatal(1,
+               "grouped W4A8 %s PE counters window=%0d step=%0d active=%0d available=%0d",
+               label, compute_window_cycles, active_step_cycles,
+               active_pe_slots, available_pe_slots);
+      $display("DIRECT_ARRAY_W4A8_GROUPED_REQUANT_PASS %s", label);
       @(negedge clk);
     end
   endtask
@@ -1199,6 +1271,14 @@ module tb_npu_matrix_direct_array_engine;
     repeat (4) @(posedge clk);
     reset_n = 1'b1;
 
+    if ($test$plusargs("only_grouped_profile")) begin
+      run_w4a8_grouped_requant_case(256, "grouped_k256");
+      run_w4a8_grouped_requant_case(896, "qwen_k896");
+      run_w4a8_grouped_requant_case(1024, "qwen_k1024");
+      run_w4a8_grouped_requant_case(1280, "qwen_k1280");
+      $finish;
+    end
+
     if ($test$plusargs("only_int8_m1_k1")) begin
       run_case(npu_engine_pkg::NPU_DTYPE_INT8, 1, 16, 1, 37, 1'b1, 1'b1,
                "int8_decode_m1_k1_compact_c_accumulate");
@@ -1220,7 +1300,10 @@ module tb_npu_matrix_direct_array_engine;
     run_array_uop_mask_case();
     run_array_uop_int16_case();
     run_w4a8_requant_case();
-    run_w4a8_grouped_requant_case();
+    run_w4a8_grouped_requant_case(256, "grouped_k256");
+    run_w4a8_grouped_requant_case(896, "qwen_k896");
+    run_w4a8_grouped_requant_case(1024, "qwen_k1024");
+    run_w4a8_grouped_requant_case(1280, "qwen_k1280");
     run_case(npu_engine_pkg::NPU_DTYPE_INT4, 1, 16, 32, 0, 1'b1, 1'b1,
              "int4_decode_m1_compact_a");
     run_case(npu_engine_pkg::NPU_DTYPE_INT4, 1, 13, 17, -12345, 1'b1, 1'b1,

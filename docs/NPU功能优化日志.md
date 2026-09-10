@@ -1173,3 +1173,27 @@ python3 soc/tools/lfm2_static_decode_ddr_image.py verify \
   423,146 降至约 340.9k，减少约 **19.4%**，CPU 等待期可完全休眠。当前 439 个小程序
   会放大 ISR 固定成本；需结合 resident weight block 和 program/segment 合并后再做完整
   token 周期验收。
+
+## 2026-09-10：Matrix grouped AWQ 中间结果连续重量化
+
+- `DIRECT_GEMM` 的 grouped W4A8 路径原来按照 INT32 最终输出的分块规则处理每个
+  中间 AWQ group：16 列结果被拆为 8 个 pair，每个 pair 发射后都等待六级 MQR1
+  pipeline 排空，再经过一次 store 状态。中间 group 实际只更新内部
+  `prior_result_q[0:15]`，不会写 L1，因此这七次重复排空没有数据依赖。
+- 控制器现在把中间 group 的 8 个 pair 连续发射到现有 32-lane MQR1 pipeline，只在
+  最后一拍后排空一次；最终 group 仍按输出 dtype 原有规则分块和写回，指令、descriptor
+  和 MQR1 ABI 均未改变。pipeline 没有输出 backpressure 接口，响应保持固定延迟、同序、
+  每周期一拍；控制器以 response count 关联 pair。
+- 定向测试使用不同列数据逐列检查首个中间 group 的 16 个 `prior_result_q`，并对
+  K=256/896/1024/1280 的最终 16 列作严格 golden 比较。全部 Matrix dtype、W4、W6、
+  requant、C accumulate、随机 panel 请求/响应背压和真实 L1 回归通过。无背压时每个
+  最终 K=128 group 的计数均为 compute window 32 cycle、active step 16 cycle、
+  active/available PE slot **256/256（100%）**。
+- 无背压定向周期为：K896 **838→544**、K1024 **963→620**、K1280
+  **1213→772**，每个中间 group 精确减少 49 cycle。Qwen2.5 v7 composition 含
+  208,656 个中间 group，按命令逐项求和可减少 **10,224,144 Matrix state cycle**；
+  SoC 端实际 token 收益仍取决于这些周期与 DMA 的重叠，不能直接等同于应用周期收益。
+- `xc7a200tfbg484-3`、10 ns 时钟、0.2 ns uncertainty 的 Direct controller OOC
+  `synth_design + opt_design` 结果为 **WNS +0.370 ns、TNS 0**，满足 100 MHz；资源为
+  6,883 LUT、4,194 FF、22 DSP。新增逻辑只位于量化发射/响应 pair 选择控制，不进入 PE
+  乘累加路径。
