@@ -252,3 +252,39 @@ make qwen3-chat \
 7. 精度策略应由一个公共函数定义，并由 NumPy、CModel、导出器和原生 Runtime 共同使用或按包内记录执行，避免软件组件之间出现不一致。
 8. 每次 CModel 调用都与独立 INT32 点积比较，可以把整数计算错误与深层网络误差分开，显著缩短定位时间。
 9. 先恢复数值正确性，再压缩调用次数和 Host 开销。把多个变化同时加入，会使错误来源无法区分。
+
+## 11. W4A4 实用性与 PE 叶乘法器决策
+
+项目内已有结果只能否定“未经校准的全层统一 W4A4”，不能否定 W4A4 数据通路本身：
+
+- 全层 W4A4 使用整 K 单 scale 时 logits cosine 为 -0.341887；将 K group 从 256 缩小到
+  2 仍未恢复首 token，说明直接把 activation 压到 INT4 不适合作为默认部署策略。
+- 按层选择后，Attention Q/K/V/O 与 LM Head 使用 W4A4、SwiGLU MLP 保留 W8A8，曾恢复
+  正确首 token。这证明至少存在可工作的混合使用范围，但单 token 证据不足以批准长对话发布。
+- 公开研究同样表明 W4A4 不是天然不可用，但通常依赖细粒度分组、动态 activation scale、
+  离群通道高精度保留、旋转或量化感知优化。Atom、QuaRot、SpinQuant 和 LO-BCQ 均报告了
+  可用的 W4A4 结果；QServe 则选择 W4A8KV4，代表更容易工程化的精度/吞吐折中。
+
+因此第一版 release 的 Matrix 默认路径确定为 **W4A8**，W4A4 仅在模型级校准和完整多轮
+token gate 通过后按算子启用。当前不把 `npu_matrix_base_mul4` 从 4×4 改为 4×8：每个 PE
+的 4×4 叶乘法器已经被 W4A4、W4A8、INT8 和 INT16 共用，W4A8 会在现有网络中把 INT8
+activation 拆成两个 nibble 与 INT4 weight 相乘，并不存在一套只服务 W4A4 的独立乘法阵列。
+同数量 4×8 叶单元通常增加部分积逻辑；为控制面积而减少叶单元数量又会降低 W4A4 峰值并
+要求重做 INT8/INT16 组合网络，不能仅凭接口看起来更直接就认定面积更小。
+
+只有候选 4×8 实现同时满足以下条件，才重新讨论替换：
+
+1. 保持当前 W4A8、INT8、INT16 的每周期有效 MAC 吞吐和指令 ABI；
+2. Direct engine 在同一器件、同一约束下 LUT/FF 明确下降，且 100 MHz WNS 为正；
+3. Qwen2.5 与 Qwen3.5 的三轮中文长对话、最多 1,024 个生成 token 验证表明所有可部署
+   W4A4 候选均无法满足逐 token 正确性和误差门限；
+4. 删除 W4A4 不会破坏其他小模型、逐元素或 packed INT4 ABI。
+
+参考文献：
+
+- [Understanding INT4 Quantization for Language Models（ICML 2023）](https://proceedings.mlr.press/v202/wu23k.html)
+- [Atom: Low-bit Quantization for Efficient and Accurate LLM Serving](https://arxiv.org/abs/2310.19102)
+- [QuaRot: Outlier-Free 4-Bit Inference in Rotated LLMs](https://arxiv.org/abs/2404.00456)
+- [SpinQuant: LLM Quantization with Learned Rotations](https://arxiv.org/abs/2405.16406)
+- [BCQ: Block Clustered Quantization for 4-bit W4A4 LLM Inference](https://arxiv.org/abs/2502.05376)
+- [QServe: W4A8KV4 Quantization and System Co-design](https://arxiv.org/abs/2405.04532)
