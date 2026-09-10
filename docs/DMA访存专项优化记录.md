@@ -277,3 +277,17 @@ RTL 复用 Gather 的索引读取、13-cycle 移位加法乘法和已有 DMA 数
 RTL 都用索引 `[2, 0]` 验证记录落点；Driver、汇编器、CModel、DMA RTL 和完整
 control 回归通过。当前写方向仍采用单个 64-bit beat 的保守 AXI 事务，功能闭环后
 将结合 per-layer 计数决定是否增加 L1→DDR burst 聚合。
+
+## 18. SoC 性能仿真的 DDR 时序门禁
+
+所有用于报告模型 token/s 的 RV64 SoC 仿真统一打开 `ENABLE_DDR_SIM=1` 和
+`DDR_SIM_ENABLE_TIMING=1`。Verilator Qwen/Qwen2.5、LFM2 静态模型、通用 LLM 以及
+VCS chat 测试台采用相同的行为级 DDR 参数：8 bank、8192-byte row、
+`tRCD/tCL/tRP=6 cycle`；突发首拍按 open-page 的 row hit/closed/conflict 状态等待，
+后续 64-bit AXI beat 以 `tCCD=1 cycle` 连续返回。每次仿真启动打印
+`SOC_DDR_MODEL enabled=1 timing=1 ...`，使日志能够直接证明性能测试没有退回理想 RAM。
+
+Qwen2.5 v9 staged SoC 的 **46,484,238 cycle、2.151268 token/s@100 MHz** 结果原本已在
+上述 DDR timing 模式下取得；本次修改把此前仍关闭 timing 的其他 SoC 测试台统一到同一
+配置，不改变该结果。该模型包含 bank/row/突发延迟，但不包含具体 FPGA 板卡 DDR PHY、
+MIG 校准、刷新和板级争用，因此报告中仍须标为行为级 DDR 仿真，不能写成板上实测带宽。

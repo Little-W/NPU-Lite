@@ -13,7 +13,8 @@ module tb_npu_rv64_soc_llm (
     npu_rv64_soc_top #(
         .ENABLE_NPU_AXI(1'b1),
         .ENABLE_DDR_SIM(1'b1),
-        .DDR_SIM_ENABLE_TIMING(1'b0),
+        .DDR_SIM_ENABLE_TIMING(1'b1),
+        .DDR_SIM_T_CCD(1),
         .INIT_ITCM(1'b1),
         .ITCM_INIT_FILE(
             "soc/sw/apps/qwen3_checkpoint/build/qwen3_checkpoint_itcm.mem"),
@@ -31,6 +32,10 @@ module tb_npu_rv64_soc_llm (
         .npu_wdt_reset_req_o(),
         .npu_irq_o()
     );
+
+    initial begin
+        $display("SOC_DDR_MODEL enabled=1 timing=1 banks=8 row_bytes=8192 t_rcd=6 t_cl=6 t_rp=6 t_ccd=1");
+    end
 
     assign cpu_if_pc_o = u_dut.u_soc.u_core.u_ifu.u_ifu_ifetch.pc_o;
     assign cpu_mcause_o = u_dut.u_soc.u_core.u_csr.mcause;

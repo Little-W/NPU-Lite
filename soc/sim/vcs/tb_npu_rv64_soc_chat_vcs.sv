@@ -41,7 +41,8 @@ module tb_npu_rv64_soc_chat_vcs;
     npu_rv64_soc_top #(
         .ENABLE_NPU_AXI(1'b1),
         .ENABLE_DDR_SIM(1'b1),
-        .DDR_SIM_ENABLE_TIMING(1'b0),
+        .DDR_SIM_ENABLE_TIMING(1'b1),
+        .DDR_SIM_T_CCD(1),
         .INIT_ITCM(1'b1),
         .ITCM_INIT_FILE(
             "soc/sw/apps/qwen3_chat/build/qwen3_chat_itcm.mem"),
@@ -59,6 +60,10 @@ module tb_npu_rv64_soc_chat_vcs;
         .npu_wdt_reset_req_o(npu_wdt_reset_req),
         .npu_irq_o(npu_irq)
     );
+
+    initial begin
+        $display("SOC_DDR_MODEL enabled=1 timing=1 banks=8 row_bytes=8192 t_rcd=6 t_cl=6 t_rp=6 t_ccd=1");
+    end
 
     initial begin
         clk = 1'b0;

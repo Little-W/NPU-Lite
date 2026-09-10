@@ -8,9 +8,9 @@ evidence check separate from performance presentation: a timeout, a partial
 run, a missing stage, or a missing UART marker is rejected rather than turned
 into a seemingly complete timing report.
 
-The simulator currently has ``DDR_SIM_ENABLE_TIMING=0``.  The generated
-report labels 100 MHz conversions as an RTL scheduling timeline and does not
-claim them as board-level DDR-constrained token throughput.
+The SoC performance harness enables the behavioural DDR timing model.  The
+generated report identifies this as a bank/row/burst timing simulation rather
+than a measured board-level DDR result.
 """
 
 from __future__ import annotations
@@ -275,8 +275,9 @@ def render_markdown(profile: CompletedProfile) -> str:
         "- 完成证据：`VERILATOR_SOC_LFM2_STATIC_FULL_PASS` 与 UART 完整行 "
         f"`{profile.uart_line}` 均已出现。",
         f"- Token 静态程序：{commands:,} 条命令；终端 completed={_value(full, 'completed'):,}。",
-        "- 计时口径：100 MHz RTL 调度时间线；当前仿真关闭 "
-        "`DDR_SIM_ENABLE_TIMING`，不能将其直接解释为带真实 DDR 限制的板级 token/s。",
+        "- 计时口径：100 MHz RTL 调度时间线；SoC harness 启用 "
+        "`DDR_SIM_ENABLE_TIMING=1`，使用 8 bank、8192-byte row、"
+        "tRCD/tCL/tRP=6、tCCD=1 的行为级模型；结果仍不是板级 DDR 实测。",
         "",
         "## 完整首 Token 时间线",
         "",
