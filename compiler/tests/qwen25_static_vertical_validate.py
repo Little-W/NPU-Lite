@@ -57,7 +57,6 @@ def validate(
     constants = _verified_artifact(artifact_dir, manifest["artifacts"]["constants"])
     composition = json.loads((composition_dir / "composition.json").read_text(encoding="utf-8"))
     weight_record = manifest["external_ranges"]["projection_weights"]
-    parameter_record = manifest["external_ranges"]["projection_parameters"]
     token_id = int(manifest["validation_target"]["token_id"])
     if token_id < 0:
         raise ValueError("manifest has no validation token")
@@ -65,18 +64,17 @@ def validate(
     with tempfile.TemporaryDirectory(dir=ROOT / ".work/tmp") as temporary_name:
         temporary = Path(temporary_name)
         weight_path = temporary / "q_proj.weights.bin"
-        parameter_path = temporary / "q_proj.parameters.bin"
         norm_path = temporary / "norm.i8.bin"
         q_path = temporary / "q_proj.i16.bin"
         k_path = temporary / "k_proj.i16.bin"
         v_path = temporary / "v_proj.i16.bin"
+        q_rope_path = temporary / "q_rope.i16.bin"
+        k_rope_path = temporary / "k_rope.i16.bin"
+        kv_pair_path = temporary / "kv_pair.i16.bin"
         runner = temporary / "runner"
         with (composition_dir / "weights.w4.bin").open("rb") as source:
             source.seek(int(weight_record["offset"]))
             weight_path.write_bytes(source.read(int(weight_record["size_bytes"])))
-        with (composition_dir / "parameters.mqr1_bias_i32.bin").open("rb") as source:
-            source.seek(int(parameter_record["offset"]))
-            parameter_path.write_bytes(source.read(int(parameter_record["size_bytes"])))
         subprocess.run(
             [
                 "cc", "-std=c11", "-O3", "-Wall", "-Wextra", "-Werror", "-Wpedantic",
@@ -89,8 +87,9 @@ def validate(
         completed = subprocess.run(
             [
                 str(runner), str(command), str(embedding), str(weight_path),
-                str(parameter_path), str(constants), str(token_id), str(norm_path),
-                str(q_path), str(k_path), str(v_path),
+                str(constants), str(token_id), str(norm_path), str(q_path),
+                str(k_path), str(v_path), str(q_rope_path), str(k_rope_path),
+                str(kv_pair_path),
             ],
             cwd=ROOT,
             check=True,
@@ -101,6 +100,9 @@ def validate(
         actual_q = np.fromfile(q_path, dtype="<i2").astype(np.float32)
         actual_k = np.fromfile(k_path, dtype="<i2").astype(np.float32)
         actual_v = np.fromfile(v_path, dtype="<i2").astype(np.float32)
+        actual_q_rope = np.fromfile(q_rope_path, dtype="<i2").astype(np.float32)
+        actual_k_rope = np.fromfile(k_rope_path, dtype="<i2").astype(np.float32)
+        kv_pair = np.fromfile(kv_pair_path, dtype="<i2")
 
     profile = manifest["fixed_quantization_profile"]
     with safe_open(checkpoint / "model.safetensors", framework="np") as handle:
@@ -112,6 +114,7 @@ def validate(
     actual_norm *= np.float32(profile["norm_output_scale"])
     actual_outputs = (actual_q, actual_k, actual_v)
     projection_metrics: dict[str, dict[str, float]] = {}
+    expected_outputs: dict[str, np.ndarray] = {}
     for index, projection_name in enumerate(("q_proj", "k_proj", "v_proj")):
         tensor_name = f"model.layers.0.self_attn.{projection_name}"
         weights = load_awq_gemm_safetensors(checkpoint, tensor_name, group_size=128)
@@ -126,14 +129,43 @@ def validate(
         with safe_open(checkpoint / "model.safetensors", framework="np") as handle:
             bias = np.asarray(handle.get_tensor(tensor_name + ".bias"), dtype=np.float32)
         expected = expected_norm @ dense + bias
+        expected_outputs[projection_name] = expected
         actual = actual_outputs[index] * np.float32(
             composition["linears"][index]["output_scale"]
         )
         projection_metrics[projection_name] = _metrics(actual, expected)
+
+    def rotate(values: np.ndarray, heads: int) -> np.ndarray:
+        result = values.reshape(heads, 64).copy()
+        half = 32
+        pair = np.arange(half, dtype=np.float64)
+        angle = float(manifest["runtime"]["fixed_position"]) * (
+            float(profile["rope_theta"]) ** (-2.0 * pair / 64.0)
+        )
+        cosine = np.cos(angle).astype(np.float32)
+        sine = np.sin(angle).astype(np.float32)
+        left = result[:, :half].copy()
+        right = result[:, half:].copy()
+        result[:, :half] = left * cosine - right * sine
+        result[:, half:] = right * cosine + left * sine
+        return result.reshape(-1)
+
+    q_scale = np.float32(composition["linears"][0]["output_scale"])
+    k_scale = np.float32(composition["linears"][1]["output_scale"])
+    rope_metrics = {
+        "q_rope": _metrics(actual_q_rope * q_scale, rotate(expected_outputs["q_proj"], 14)),
+        "k_rope": _metrics(actual_k_rope * k_scale, rotate(expected_outputs["k_proj"], 2)),
+    }
+    raw_k_rope = actual_k_rope.astype(np.int16)
+    raw_v = actual_v.astype(np.int16)
+    if not np.array_equal(kv_pair[:128], raw_k_rope) or not np.array_equal(
+        kv_pair[128:], raw_v
+    ):
+        raise ValueError("KV ring does not contain exact K-RoPE/V projection codes")
     norm_metrics = _metrics(actual_norm, expected_norm)
     if norm_metrics["cosine"] < 0.999 or any(
         metrics["cosine"] < 0.9995 for metrics in projection_metrics.values()
-    ):
+    ) or any(metrics["cosine"] < 0.9995 for metrics in rope_metrics.values()):
         raise ValueError(
             f"numeric gate failed: norm={norm_metrics}, projections={projection_metrics}"
         )
@@ -144,6 +176,8 @@ def validate(
         "fail_closed_at": manifest["fail_closed_at"],
         "norm": norm_metrics,
         "projections": projection_metrics,
+        "rope": rope_metrics,
+        "kv_ring_exact_codes": True,
         "cmodel": completed.stdout.strip(),
     }
 

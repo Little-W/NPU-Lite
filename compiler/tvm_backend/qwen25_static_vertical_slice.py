@@ -13,7 +13,9 @@ import argparse
 import copy
 import hashlib
 import json
+import math
 import os
+import struct
 import tempfile
 from collections.abc import Mapping, Sequence
 from pathlib import Path
@@ -34,8 +36,19 @@ Q_PROJ_INPUT_L1 = 0x1000
 Q_PROJ_OUTPUT_L1 = 0x50000
 K_PROJ_OUTPUT_L1 = 0x50E00
 V_PROJ_OUTPUT_L1 = 0x51000
+Q_PACKED_L1 = 0x52000
+Q_ROPE_L1 = 0x52800
+K_PACKED_L1 = 0x53000
+K_ROPE_L1 = 0x53200
+V_PACKED_L1 = 0x53300
+ROPE_COEFFICIENT_L1 = 0x53400
+KV_INDEX_L1 = 0x53480
 QWEN25_HIDDEN = 896
 QWEN25_VOCAB = 151936
+QWEN25_LAYERS = 24
+QWEN25_KV_HEADS = 2
+QWEN25_HEAD_DIM = 64
+KV_RECORD_BYTES = QWEN25_KV_HEADS * QWEN25_HEAD_DIM * 2
 NORM_PARAMETER_BYTES = 64
 
 
@@ -144,6 +157,31 @@ def _quantize_gamma(weight: np.ndarray) -> tuple[bytes, float, float]:
     return codes.tobytes(), scale, error
 
 
+def _rope_coefficient_record(position: int, theta: float) -> bytes:
+    if position < 0 or not math.isfinite(theta) or theta <= 0.0:
+        raise Qwen25VerticalSliceError("invalid RoPE position or theta")
+
+    def q15(value: float) -> int:
+        return max(-32768, min(32767, int(round(value * 32768.0))))
+
+    cosine: list[int] = []
+    sine: list[int] = []
+    for pair in range(QWEN25_HEAD_DIM // 2):
+        frequency = theta ** (-(2.0 * pair) / QWEN25_HEAD_DIM)
+        angle = float(position) * frequency
+        cosine.append(q15(math.cos(angle)))
+        sine.append(q15(math.sin(angle)))
+    return struct.pack(f"<{QWEN25_HEAD_DIM}h", *(cosine + sine))
+
+
+def _layer0_kv_record_indices(position: int, capacity: int) -> tuple[int, int]:
+    if position < 0 or capacity <= 0:
+        raise Qwen25VerticalSliceError("position and KV capacity are invalid")
+    slot = position % capacity
+    key = slot * QWEN25_LAYERS * 2
+    return key, key + 1
+
+
 def _rewrite_tensor_references(value: Any, names: Mapping[str, str]) -> Any:
     if isinstance(value, str):
         return names.get(value, value)
@@ -210,6 +248,9 @@ def build_document(
     v_projection: Mapping[str, Any] | None = None,
     *,
     projection_segments: Sequence[Mapping[str, Any]] | None = None,
+    constants_parameter_bytes: int = 0,
+    position: int | None = None,
+    kv_capacity: int = 1024,
 ) -> dict[str, Any]:
     """Connect embedding and Norm to complete Q/K/V AWQ projections."""
 
@@ -243,9 +284,9 @@ def build_document(
             "region_bytes": QWEN25_HIDDEN,
         },
         "full_norm_gamma_ddr": {
-            "addr": 0,
+            "addr": constants_parameter_bytes,
             "space": "ddr",
-            "base_select": "output",
+            "base_select": "work",
             "dtype": "int8",
             "region_bytes": QWEN25_HIDDEN + NORM_PARAMETER_BYTES,
         },
@@ -262,6 +303,81 @@ def build_document(
             "region_bytes": NORM_PARAMETER_BYTES,
         },
     }
+    if position is not None:
+        if position < 0 or kv_capacity <= 0:
+            raise Qwen25VerticalSliceError("position and KV capacity must be positive")
+        kv_bytes = kv_capacity * QWEN25_LAYERS * 2 * KV_RECORD_BYTES
+        if kv_bytes > 16 * 1024 * 1024:
+            raise Qwen25VerticalSliceError(
+                "vertical-slice KV ring exceeds one 16 MiB global window"
+            )
+        tensors.update(
+            {
+                "full_rope_index_constants_ddr": {
+                    "addr": constants_parameter_bytes
+                    + QWEN25_HIDDEN
+                    + NORM_PARAMETER_BYTES,
+                    "space": "ddr",
+                    "base_select": "work",
+                    "dtype": "int8",
+                    "region_bytes": 136,
+                },
+                "full_rope_index_constants_l1": {
+                    "addr": ROPE_COEFFICIENT_L1,
+                    "space": "l1",
+                    "dtype": "int8",
+                    "region_bytes": 136,
+                },
+                "full_rope_coeff_l1": {
+                    "addr": ROPE_COEFFICIENT_L1,
+                    "space": "l1",
+                    "dtype": "int16",
+                    "region_bytes": 128,
+                },
+                "full_kv_indices_l1": {
+                    "addr": KV_INDEX_L1,
+                    "space": "l1",
+                    "dtype": "int32",
+                    "region_bytes": 8,
+                },
+                "full_q_packed_l1": {
+                    "addr": Q_PACKED_L1,
+                    "space": "l1",
+                    "dtype": "int16",
+                    "region_bytes": QWEN25_HIDDEN * 2,
+                },
+                "full_q_rope_l1": {
+                    "addr": Q_ROPE_L1,
+                    "space": "l1",
+                    "dtype": "int16",
+                    "region_bytes": QWEN25_HIDDEN * 2,
+                },
+                "full_k_packed_l1": {
+                    "addr": K_PACKED_L1,
+                    "space": "l1",
+                    "dtype": "int16",
+                    "region_bytes": KV_RECORD_BYTES,
+                },
+                "full_k_rope_l1": {
+                    "addr": K_ROPE_L1,
+                    "space": "l1",
+                    "dtype": "int16",
+                    "region_bytes": KV_RECORD_BYTES,
+                },
+                "full_v_packed_l1": {
+                    "addr": V_PACKED_L1,
+                    "space": "l1",
+                    "dtype": "int16",
+                    "region_bytes": KV_RECORD_BYTES,
+                },
+                "full_kv_ring_ddr": {
+                    "addr": 0,
+                    "space": "ddr",
+                    "base_select": "output",
+                    "dtype": "int16",
+                },
+            }
+        )
     operations: list[dict[str, Any]] = []
 
     def append(name: str, engine: str, opcode: str, fields: dict[str, Any]) -> None:
@@ -345,6 +461,85 @@ def build_document(
     if qkv:
         coverage.extend(["layer_0_k_proj", "layer_0_v_proj"])
 
+    if position is not None:
+        if not qkv:
+            raise Qwen25VerticalSliceError("RoPE/KV scatter requires Q/K/V projections")
+        append(
+            "full.layer0.rope_and_kv_indices.parameters",
+            "dma",
+            "COPY_1D",
+            {
+                "common": {
+                    "src0": "full_rope_index_constants_ddr",
+                    "dst": "full_rope_index_constants_l1",
+                },
+                "dma": {"shape": [136], "count": 136},
+            },
+        )
+        for name, source, destination, segments_count in (
+            ("q", Q_PROJ_OUTPUT_L1, Q_PACKED_L1, 56),
+            ("k", K_PROJ_OUTPUT_L1, K_PACKED_L1, 8),
+            ("v", V_PROJ_OUTPUT_L1, V_PACKED_L1, 8),
+        ):
+            append(
+                f"full.layer0.{name}_compact_c_pack",
+                "dma",
+                "PACK",
+                {
+                    "common": {
+                        "src0": {"addr": source, "space": "l1", "dtype": "int16"},
+                        "dst": {"addr": destination, "space": "l1", "dtype": "int16"},
+                    },
+                    "dma": {
+                        "segment_count": segments_count,
+                        "segment_bytes": 32,
+                        "segment_stride": 64,
+                    },
+                },
+            )
+        for name, source, destination, heads in (
+            ("q", Q_PACKED_L1, Q_ROPE_L1, 14),
+            ("k", K_PACKED_L1, K_ROPE_L1, QWEN25_KV_HEADS),
+        ):
+            for head in range(heads):
+                append(
+                    f"full.layer0.{name}_rope.head{head}",
+                    "complex",
+                    "ROPE",
+                    {
+                        "common": {
+                            "src0": {
+                                "addr": source + head * QWEN25_HEAD_DIM * 2,
+                                "space": "l1",
+                                "dtype": "int16",
+                            },
+                            "src1": "full_rope_coeff_l1",
+                            "dst": {
+                                "addr": destination + head * QWEN25_HEAD_DIM * 2,
+                                "space": "l1",
+                                "dtype": "int16",
+                            },
+                        },
+                        "complex": {"rows": 1, "length": QWEN25_HEAD_DIM},
+                    },
+                )
+        append(
+            "full.layer0.kv_ring_scatter",
+            "dma",
+            "SCATTER_ND",
+            {
+                "common": {
+                    "src0": "full_k_rope_l1",
+                    "aux0": "full_kv_indices_l1",
+                    "dst": "full_kv_ring_ddr",
+                },
+                "dma": {"block_count": 2, "block_bytes": KV_RECORD_BYTES},
+            },
+        )
+        coverage.extend(
+            ["layer_0_q_rope", "layer_0_k_rope", "layer_0_kv_ring_update"]
+        )
+
     return {
         "schema_version": 1,
         "target": {
@@ -358,7 +553,11 @@ def build_document(
         "metadata": {
             "artifact_kind": "qwen25_activation_replay_free_vertical_slice",
             "coverage": coverage,
-            "next_missing_operator": "layer_0_q_rope" if qkv else "layer_0_k_proj",
+            "next_missing_operator": (
+                "layer_0_attention_qk" if position is not None
+                else "layer_0_q_rope" if qkv
+                else "layer_0_k_proj"
+            ),
             "whole_token_executable": False,
             "activation_replay": False,
             "runtime_cpu_scalar_bytes_per_token": 4,
@@ -369,6 +568,13 @@ def build_document(
             "k_proj_output_l1_addr": K_PROJ_OUTPUT_L1 if qkv else None,
             "v_proj_output_l1_addr": V_PROJ_OUTPUT_L1 if qkv else None,
             "compact_c_tile_stride_bytes": 64,
+            "fixed_position": position,
+            "kv_capacity": kv_capacity if position is not None else None,
+            "kv_write_slot": position % kv_capacity if position is not None else None,
+            "kv_token_stride_bytes": (
+                QWEN25_LAYERS * 2 * KV_RECORD_BYTES
+                if position is not None else None
+            ),
         },
     }
 
@@ -378,6 +584,9 @@ def produce(
     calibration_path: Path,
     composition_dir: Path,
     output_dir: Path,
+    *,
+    position: int | None = None,
+    kv_capacity: int = 1024,
 ) -> dict[str, Any]:
     calibration = _read_json(calibration_path)
     composition, projections = _load_projection_segments(composition_dir)
@@ -403,6 +612,15 @@ def produce(
     epsilon = float(config.get("rms_norm_eps", 0.0))
     if epsilon <= 0.0:
         raise Qwen25VerticalSliceError("checkpoint has no RMSNorm epsilon")
+    theta = float(config.get("rope_theta", 0.0))
+    if theta <= 0.0:
+        raise Qwen25VerticalSliceError("checkpoint has no RoPE theta")
+    prompt = calibration.get("prompt", {})
+    prompt_ids = prompt.get("token_ids", []) if isinstance(prompt, Mapping) else []
+    if position is None:
+        position = len(prompt_ids) - 1
+    if position < 0 or position >= int(config.get("max_position_embeddings", 0)):
+        raise Qwen25VerticalSliceError("fixed position is outside the checkpoint context")
 
     with safe_open(checkpoint / "model.safetensors", framework="np") as handle:
         embedding_image = _quantize_embedding_table(handle.get_tensor("model.embed_tokens.weight"), embedding_scale)
@@ -410,14 +628,30 @@ def produce(
     qnorm = integer_requant.prepare_qnorm_parameters(
         embedding_scale, 0, gamma_scale, 0, norm_output_scale, 0, "int8", epsilon=epsilon
     ).pack()
-    constants_image = gamma_image + qnorm
-    if len(constants_image) != QWEN25_HIDDEN + NORM_PARAMETER_BYTES:
+    last_segment = projections[-1][0]
+    parameter_end = int(last_segment["parameter_image"]["offset"]) + int(
+        last_segment["parameter_image"]["size_bytes"]
+    )
+    with (composition_dir / "parameters.mqr1_bias_i32.bin").open("rb") as source:
+        projection_parameters = source.read(parameter_end)
+    if len(projection_parameters) != parameter_end:
+        raise Qwen25VerticalSliceError("projection parameter image is truncated")
+    kv_slot = position % kv_capacity
+    key_record, value_record = _layer0_kv_record_indices(position, kv_capacity)
+    rope_and_indices = _rope_coefficient_record(position, theta) + struct.pack(
+        "<II", key_record, value_record
+    )
+    constants_image = projection_parameters + gamma_image + qnorm + rope_and_indices
+    if len(constants_image) != parameter_end + QWEN25_HIDDEN + NORM_PARAMETER_BYTES + 136:
         raise AssertionError("unexpected constants image size")
     document = build_document(
         projections[0][1],
         projections[1][1],
         projections[2][1],
         projection_segments=[item[0] for item in projections],
+        constants_parameter_bytes=parameter_end,
+        position=position,
+        kv_capacity=kv_capacity,
     )
     compiled, command_image = npu_assembler.compile_document(document)
 
@@ -425,7 +659,7 @@ def produce(
     artifacts = {
         "commands": ("vertical.cmd128.bin", command_image),
         "embedding": ("embedding.fixed_i8.bin", embedding_image),
-        "constants": ("layer0_input_norm.fixed.bin", constants_image),
+        "constants": ("layer0.fixed_constants.bin", constants_image),
         "document": ("vertical.npuasm.json", (json.dumps(document, sort_keys=True, separators=(",", ":")) + "\n").encode()),
     }
     records: dict[str, Any] = {}
@@ -437,25 +671,19 @@ def produce(
         os.replace(temporary_path, destination)
         records[name] = {"file": filename, "bytes": len(payload), "sha256": _sha256(payload)}
     first_segment = projections[0][0]
-    last_segment = projections[-1][0]
     weight_end = int(last_segment["weight_image"]["offset"]) + int(
         last_segment["weight_image"]["size_bytes"]
     )
-    parameter_end = int(last_segment["parameter_image"]["offset"]) + int(
-        last_segment["parameter_image"]["size_bytes"]
-    )
-    prompt = calibration.get("prompt", {})
-    prompt_ids = prompt.get("token_ids", []) if isinstance(prompt, Mapping) else []
     validation_target = {
         "prompt_text": str(prompt.get("text", "")) if isinstance(prompt, Mapping) else "",
-        "position": len(prompt_ids) - 1,
-        "token_id": int(prompt_ids[-1]) if prompt_ids else -1,
+        "position": position,
+        "token_id": int(prompt_ids[position]) if position < len(prompt_ids) else -1,
     }
     manifest: dict[str, Any] = {
         "format": FORMAT,
         "format_version": 1,
         "whole_token_executable": False,
-        "fail_closed_at": "layer_0_q_rope",
+        "fail_closed_at": "layer_0_attention_qk",
         "coverage": document["metadata"]["coverage"],
         "activation_replay": False,
         "host_dynamic_quantization": False,
@@ -468,13 +696,20 @@ def produce(
             "q_proj_output_l1_addr": Q_PROJ_OUTPUT_L1,
             "k_proj_output_l1_addr": K_PROJ_OUTPUT_L1,
             "v_proj_output_l1_addr": V_PROJ_OUTPUT_L1,
+            "q_rope_output_l1_addr": Q_ROPE_L1,
+            "k_rope_output_l1_addr": K_ROPE_L1,
             "compact_c_tile_stride_bytes": 64,
+            "fixed_position": position,
+            "kv_capacity": kv_capacity,
+            "kv_write_slot": kv_slot,
+            "kv_token_stride_bytes": QWEN25_LAYERS * 2 * KV_RECORD_BYTES,
             "command_count": len(compiled),
             "global_base_selectors": {
                 "embedding": 1,
                 "projection_weights": 2,
                 "projection_parameters": 3,
-                "norm_constants": 4,
+                "kv_ring": 4,
+                "tokenizer_reserved": 5,
             },
         },
         "fixed_quantization_profile": {
@@ -484,6 +719,7 @@ def produce(
             "norm_output_scale": norm_output_scale,
             "norm_output_zero_point": 0,
             "epsilon": epsilon,
+            "rope_theta": theta,
             "gamma_max_abs_error": gamma_error,
         },
         "artifacts": records,
@@ -492,11 +728,6 @@ def produce(
                 "file": "weights.w4.bin",
                 "offset": int(first_segment["weight_image"]["offset"]),
                 "size_bytes": weight_end,
-            },
-            "projection_parameters": {
-                "file": "parameters.mqr1_bias_i32.bin",
-                "offset": int(first_segment["parameter_image"]["offset"]),
-                "size_bytes": parameter_end,
             },
         },
     }
@@ -511,8 +742,17 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--calibration", type=Path, required=True)
     parser.add_argument("--composition", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--position", type=int)
+    parser.add_argument("--kv-capacity", type=int, default=1024)
     args = parser.parse_args(argv)
-    manifest = produce(args.checkpoint, args.calibration, args.composition, args.output)
+    manifest = produce(
+        args.checkpoint,
+        args.calibration,
+        args.composition,
+        args.output,
+        position=args.position,
+        kv_capacity=args.kv_capacity,
+    )
     print(json.dumps({"format": manifest["format"], "coverage": manifest["coverage"], "whole_token_executable": False, "commands": manifest["runtime"]["command_count"]}, sort_keys=True))
     return 0
 

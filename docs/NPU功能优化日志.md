@@ -1362,3 +1362,29 @@ python3 soc/tools/lfm2_static_decode_ddr_image.py verify \
 - 本结果验证的是同一官方 oracle activation 的 staged 性能包，只能证明静态命令调度、
   DDR/DMA、Matrix 与 argmax 数据通路达到门限。它没有从 prompt/KV 状态连续执行完整数值
   图，也没有完成保留 history/KV 的三轮对话，不能作为最终多轮 SoC 验收。
+
+## 2026-09-10：layer-0 RoPE 与 ring-aware KV scatter
+
+- compact-C projection 每 16 个 INT16 有效值占一个 64-byte tile，后 32 byte 是 padding。
+  新图没有把该区域误当连续张量：先以 DMA `PACK` 将 Q/K/V 的 56/8/8 个 tile 按
+  `segment_bytes=32, segment_stride=64` 去 padding，得到连续 896/128/128 元素 INT16。
+  Q 与 K 随后分别按 14/2 个 head、每 head 64 元素执行 NPU `ROPE`；position=29 的
+  split-half Q1.15 cos/sin 在编译期由 checkpoint `rope_theta=1e6` 固化，运行时没有 CPU
+  三角函数或浮点计算。
+- KV 使用 token-major、layer-major 的 256-byte record，单 token stride 为
+  `24 layers × 2(K/V) × 256 = 12,288 byte`。position-specialized 常量保存
+  `key_record=(position % capacity)×48` 和相邻 value record；一条 `SCATTER_ND` 以两个
+  index 将连续 K-RoPE/V 写入相同物理 ring slot。本里程碑 capacity=1,024，总 KV
+  **12,582,912 byte**，保持在一个 16 MiB GADDR window 内；更大 ring 需要 position
+  program 显式切换 KV window，当前生成器会拒绝而不是静默越界。
+- position=29、token=198 的真实图为 **250 条 cmd128、4,000 byte、126,474 CModel
+  cycle**；core active 126,474、DMA active 122,972、Matrix MAC active 18,432。Q-RoPE
+  对官方 AWQ FP32 参考的 cosine/RMSE/max error 为 **0.9999998212 / 0.005765360 /
+  0.032608986**，K-RoPE 为 **1.0000000000 / 0.005775219 / 0.020980835**。CModel 回读
+  ring slot 后，K record 与 NPU K-RoPE codes、V record 与 packed V codes 均逐 INT16
+  完全一致。focused test 另覆盖 position 1025 在 1,024 ring 中回绕到 slot 1、record
+  index 48/49，以及 position 0 的 identity coefficient。
+- projection parameters、Norm/RoPE/index 常量已合并到 selector 3，KV ring 使用 selector
+  4，与 `Q25FUL1` 的 embedding=1、weights=2、constants=3、KV=4 ABI 对齐。artifact 仍
+  固定 `whole_token_executable=false` 并在 `layer_0_attention_qk` fail-closed；这些结果
+  不代表 attention、完整 layer、首 token、SoC 或多轮性能通过。

@@ -14,8 +14,11 @@
 #define Q_OUTPUT_L1 0x50000u
 #define K_OUTPUT_L1 0x50e00u
 #define V_OUTPUT_L1 0x51000u
+#define Q_ROPE_L1 0x52800u
+#define K_ROPE_L1 0x53200u
 #define HIDDEN 896u
 #define KV_WIDTH 128u
+#define KV_BYTES (16u * 1024u * 1024u)
 #define CMD_BYTES 16u
 
 static uint8_t *read_file(const char *path, size_t *bytes)
@@ -76,38 +79,39 @@ static void read_compact_i16(const uint8_t *l1, size_t base,
 int main(int argc, char **argv)
 {
     uint8_t *commands = NULL, *embedding = NULL, *weights = NULL;
-    uint8_t *parameters = NULL, *constants = NULL, *ddr = NULL, *l1 = NULL;
+    uint8_t *constants = NULL, *ddr = NULL, *l1 = NULL;
     uint8_t norm[HIDDEN], q_output[HIDDEN * 2u];
     uint8_t k_output[KV_WIDTH * 2u], v_output[KV_WIDTH * 2u];
+    uint8_t q_rope[HIDDEN * 2u], k_rope[KV_WIDTH * 2u];
+    uint8_t kv_pair[KV_WIDTH * 4u];
     size_t command_bytes = 0u, embedding_bytes = 0u, weight_bytes = 0u;
-    size_t parameter_bytes = 0u, constant_bytes = 0u;
-    size_t weight_base, parameter_base, constant_base, ddr_bytes;
+    size_t constant_bytes = 0u;
+    size_t weight_base, constant_base, kv_base, ddr_bytes;
     uint64_t bases[6] = {0u};
     npu_config_t config;
     npu_model_t model;
     uint32_t token_id, command_count, command_start, index;
     int exit_code = 1;
 
-    if (argc != 11) {
-        fprintf(stderr, "usage: runner CMD EMBED WEIGHT PARAM CONST TOKEN NORM_OUT Q_OUT K_OUT V_OUT\n");
+    if (argc != 13) {
+        fprintf(stderr, "usage: runner CMD EMBED WEIGHT CONST TOKEN NORM Q K V QROPE KROPE KVPAIR\n");
         return 2;
     }
     commands = read_file(argv[1], &command_bytes);
     embedding = read_file(argv[2], &embedding_bytes);
     weights = read_file(argv[3], &weight_bytes);
-    parameters = read_file(argv[4], &parameter_bytes);
-    constants = read_file(argv[5], &constant_bytes);
-    token_id = (uint32_t)strtoul(argv[6], NULL, 0);
+    constants = read_file(argv[4], &constant_bytes);
+    token_id = (uint32_t)strtoul(argv[5], NULL, 0);
     if (commands == NULL || embedding == NULL || weights == NULL ||
-        parameters == NULL || constants == NULL || command_bytes % CMD_BYTES != 0u ||
-        embedding_bytes != (size_t)151936u * HIDDEN || constant_bytes != HIDDEN + 64u) {
+        constants == NULL || command_bytes % CMD_BYTES != 0u ||
+        embedding_bytes != (size_t)151936u * HIDDEN || constant_bytes < HIDDEN + 200u) {
         fprintf(stderr, "cannot load vertical slice images\n");
         goto cleanup;
     }
     weight_base = align64(embedding_bytes);
-    parameter_base = align64(weight_base + weight_bytes);
-    constant_base = align64(parameter_base + parameter_bytes);
-    ddr_bytes = align64(constant_base + constant_bytes + 8u);
+    constant_base = align64(weight_base + weight_bytes);
+    kv_base = align64(constant_base + constant_bytes);
+    ddr_bytes = align64(kv_base + KV_BYTES + 8u);
     ddr = (uint8_t *)calloc(1u, ddr_bytes);
     l1 = (uint8_t *)calloc(1u, L1_BYTES);
     if (ddr == NULL || l1 == NULL) {
@@ -116,13 +120,12 @@ int main(int argc, char **argv)
     }
     memcpy(ddr, embedding, embedding_bytes);
     memcpy(ddr + weight_base, weights, weight_bytes);
-    memcpy(ddr + parameter_base, parameters, parameter_bytes);
     memcpy(ddr + constant_base, constants, constant_bytes);
     memcpy(l1 + TOKEN_INDEX_L1, &token_id, sizeof(token_id));
     bases[1] = 0u;
     bases[2] = (uint64_t)weight_base;
-    bases[3] = (uint64_t)parameter_base;
-    bases[4] = (uint64_t)constant_base;
+    bases[3] = (uint64_t)constant_base;
+    bases[4] = (uint64_t)kv_base;
 
     npu_config_reference(&config);
     config.l1_bytes = L1_BYTES;
@@ -166,10 +169,29 @@ int main(int argc, char **argv)
     read_compact_i16(l1, Q_OUTPUT_L1, q_output, HIDDEN);
     read_compact_i16(l1, K_OUTPUT_L1, k_output, KV_WIDTH);
     read_compact_i16(l1, V_OUTPUT_L1, v_output, KV_WIDTH);
-    if (write_file(argv[7], norm, sizeof(norm)) != 0 ||
-        write_file(argv[8], q_output, sizeof(q_output)) != 0 ||
-        write_file(argv[9], k_output, sizeof(k_output)) != 0 ||
-        write_file(argv[10], v_output, sizeof(v_output)) != 0) {
+    memcpy(q_rope, l1 + Q_ROPE_L1, sizeof(q_rope));
+    memcpy(k_rope, l1 + K_ROPE_L1, sizeof(k_rope));
+    {
+        uint32_t key_index = 0u, value_index = 0u;
+        memcpy(&key_index, constants + constant_bytes - 8u, sizeof(key_index));
+        memcpy(&value_index, constants + constant_bytes - 4u, sizeof(value_index));
+        if ((uint64_t)value_index * KV_WIDTH * 2u + KV_WIDTH * 2u > KV_BYTES) {
+            fprintf(stderr, "KV output index is outside runner ring\n");
+            goto cleanup;
+        }
+        memcpy(kv_pair, ddr + kv_base + (size_t)key_index * KV_WIDTH * 2u,
+               KV_WIDTH * 2u);
+        memcpy(kv_pair + KV_WIDTH * 2u,
+               ddr + kv_base + (size_t)value_index * KV_WIDTH * 2u,
+               KV_WIDTH * 2u);
+    }
+    if (write_file(argv[6], norm, sizeof(norm)) != 0 ||
+        write_file(argv[7], q_output, sizeof(q_output)) != 0 ||
+        write_file(argv[8], k_output, sizeof(k_output)) != 0 ||
+        write_file(argv[9], v_output, sizeof(v_output)) != 0 ||
+        write_file(argv[10], q_rope, sizeof(q_rope)) != 0 ||
+        write_file(argv[11], k_rope, sizeof(k_rope)) != 0 ||
+        write_file(argv[12], kv_pair, sizeof(kv_pair)) != 0) {
         fprintf(stderr, "cannot write vertical slice outputs\n");
         goto cleanup;
     }
@@ -183,7 +205,6 @@ cleanup:
     free(commands);
     free(embedding);
     free(weights);
-    free(parameters);
     free(constants);
     free(ddr);
     free(l1);

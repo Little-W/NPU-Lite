@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import struct
 import unittest
 
 from compiler.traditional import npu_assembler
@@ -8,6 +9,9 @@ from compiler.tvm_backend.qwen25_static_vertical_slice import (
     Q_PROJ_INPUT_L1,
     Q_PROJ_OUTPUT_L1,
     V_PROJ_OUTPUT_L1,
+    Qwen25VerticalSliceError,
+    _layer0_kv_record_indices,
+    _rope_coefficient_record,
     build_document,
 )
 
@@ -106,6 +110,47 @@ class Qwen25StaticVerticalSliceTests(unittest.TestCase):
         compiled, image = npu_assembler.compile_document(document)
         self.assertEqual(len(compiled), 13)
         self.assertEqual(len(image), 13 * 16)
+
+    def test_rope_pack_and_ring_scatter_are_position_specialized(self) -> None:
+        documents = (
+            _minimal_q_projection(),
+            _minimal_kv_projection("k"),
+            _minimal_kv_projection("v"),
+        )
+        segments = [
+            {"weight_image": {"offset": 0}, "parameter_image": {"offset": 0}}
+            for _ in documents
+        ]
+        document = build_document(
+            *documents,
+            projection_segments=segments,
+            constants_parameter_bytes=1024,
+            position=1025,
+            kv_capacity=1024,
+        )
+        self.assertEqual(document["metadata"]["kv_write_slot"], 1)
+        self.assertEqual(_layer0_kv_record_indices(1025, 1024), (48, 49))
+        opcodes = [operation["opcode"] for operation in document["operations"]]
+        self.assertEqual(opcodes.count("PACK"), 3)
+        self.assertEqual(opcodes.count("ROPE"), 16)
+        self.assertEqual(opcodes.count("SCATTER_ND"), 1)
+        scatter = document["operations"][-1]
+        self.assertEqual(scatter["fields"]["dma"], {"block_count": 2, "block_bytes": 256})
+        self.assertEqual(scatter["fields"]["common"]["dst"], "full_kv_ring_ddr")
+        compiled, image = npu_assembler.compile_document(document)
+        self.assertEqual(len(image), len(compiled) * 16)
+
+        position_zero = struct.unpack("<64h", _rope_coefficient_record(0, 1.0e6))
+        self.assertEqual(position_zero[:32], (32767,) * 32)
+        self.assertEqual(position_zero[32:], (0,) * 32)
+        with self.assertRaisesRegex(Qwen25VerticalSliceError, "16 MiB"):
+            build_document(
+                *documents,
+                projection_segments=segments,
+                constants_parameter_bytes=1024,
+                position=0,
+                kv_capacity=4096,
+            )
 
 
 if __name__ == "__main__":

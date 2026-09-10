@@ -35,11 +35,14 @@ as integer parts per million to keep soft floating-point out of RV64 code.
 producer milestone.  It replaces the staged activation input with a fixed,
 calibrated INT8 embedding table and connects NPU `GATHER_ND` to the layer-0
 input RMSNorm and complete layer-0 Q/K/V projections.  Q, K, and V retain their
-compact-C outputs in nonoverlapping L1 regions.  Its manifest always carries
+compact-C outputs in nonoverlapping L1 regions.  DMA `PACK` removes each
+64-byte tile's padding before per-head Q/K RoPE.  The position-specialized
+program then scatters the contiguous K-RoPE/V pair to
+`position % kv_capacity` without a CPU KV copy.  Its manifest always carries
 `whole_token_executable=false` and currently
-`fail_closed_at=layer_0_q_rope`, so the `Q25FUL1` packager rejects it.  The CPU
-writes only the 32-bit token ID; it does not quantize or move the 896-element
-activation.
+`fail_closed_at=layer_0_attention_qk`, so the `Q25FUL1` packager rejects it.
+The CPU writes only the 32-bit token ID; it does not quantize or move the
+896-element activation.
 
 The real-checkpoint gate can be reproduced after building the CModel library:
 
@@ -48,14 +51,19 @@ python -m compiler.tvm_backend.qwen25_static_vertical_slice \
   --checkpoint .work/models/qwen25_awq \
   --calibration .work/qwen2_5_0_5b_int4/qwen25_w4a8_calibration.json \
   --composition .work/qwen2_5_0_5b_int4/qwen25_awq_w4a8_composition_v7 \
-  --output .work/tmp/qwen25_static_vertical_v1
+  --output .work/tmp/qwen25_static_vertical_v1 \
+  --position 29 --kv-capacity 1024
 python compiler/tests/qwen25_static_vertical_validate.py \
   --artifact .work/tmp/qwen25_static_vertical_v1 \
   --checkpoint .work/models/qwen25_awq \
   --composition .work/qwen2_5_0_5b_int4/qwen25_awq_w4a8_composition_v7
 ```
 
-The complete embedding through 24 layers, persistent KV attention, final
-normalization, LM head, and Argmax producer is still missing.  Until that image
+The current vertical slice limits its KV ring to one 16 MiB GADDR window; its
+1,024-token ring uses 12,582,912 bytes for 24-layer INT16 K/V records.  Wider
+rings require explicit KV window selection in each position program.
+
+Attention, layer-0 residual/MLP, the remaining 23 layers, final normalization,
+LM head, and Argmax are still missing.  Until that complete image
 passes CModel and timed SoC token checks, this directory remains an ABI/runtime
 milestone rather than evidence of a working full-model SoC deployment.
