@@ -30,8 +30,21 @@
   },
   "validation": {
     "require_q25ful1_whole_token_executable": true,
-    "strict_token_equality": true,
+    "strict_token_equality": false,
+    "token_policy": "strict_high_margin_with_approved_tie_branches",
     "session_resets_allowed": 0,
+    "approved_ties": [
+      {
+        "turn": 3,
+        "token_index": 4,
+        "candidate_token_ids": [20412, 99461],
+        "official_gpu_token": 20412,
+        "candidate_text": {"20412": "是", "99461": "已经"},
+        "python_gpu_fp16_logits": {"20412": 18.6875, "99461": 18.6875},
+        "cpu_logit_delta": 0.0033149,
+        "approval": "equal FP16 logits; both continuations are semantically valid in context"
+      }
+    ],
     "required_telemetry": [
       "per_turn_prefill_cycles",
       "per_turn_decode_cycles",

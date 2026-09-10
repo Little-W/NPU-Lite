@@ -26,7 +26,12 @@ class Qwen25MultiturnContractTests(unittest.TestCase):
         self.assertEqual(oracle.expected_generated_tokens_total, 238)
         self.assertEqual(oracle.maximum_generated_tokens_total, 1024)
         self.assertTrue(oracle.require_whole_token_executable)
-        self.assertTrue(oracle.strict_token_equality)
+        self.assertFalse(oracle.strict_token_equality)
+        self.assertEqual(
+            oracle.token_policy,
+            "strict_high_margin_with_approved_tie_branches",
+        )
+        self.assertEqual(oracle.approved_ties[0].candidate_tokens, {20412, 99461})
         self.assertEqual(len(contract.execution_plan(oracle)), 343)
 
         plan = validation.build_validation_plan(oracle)
@@ -40,7 +45,8 @@ class Qwen25MultiturnContractTests(unittest.TestCase):
             [(turn["first_position"], turn["last_position"]) for turn in plan["turns"]],
             [(0, 105), (106, 220), (221, 342)],
         )
-        self.assertEqual(plan["minimum_kv_capacity_tokens"], 343)
+        self.assertEqual(plan["official_reference_position_programs"], 343)
+        self.assertEqual(plan["minimum_kv_capacity_tokens"], 1129)
         self.assertEqual(plan["reference_divergence"]["official_gpu_token"], 20412)
 
     def test_long_session_gate_rejects_partial_graph_and_small_kv(self) -> None:
@@ -70,11 +76,11 @@ class Qwen25MultiturnContractTests(unittest.TestCase):
                 "cpu_tensor_math": False,
                 "cpu_large_tensor_bytes_per_token": 0,
             },
-            "bounded_position_range": {"first": 0, "last": 342},
-            "kv_ring": {"capacity_tokens": 343},
+            "bounded_position_range": {"first": 0, "last": 1128},
+            "kv_ring": {"capacity_tokens": 1129},
         }
         validation.require_full_package(package, plan)
-        package["kv_ring"]["capacity_tokens"] = 342
+        package["kv_ring"]["capacity_tokens"] = 1128
         with self.assertRaisesRegex(
             validation.Qwen25FullSessionValidationError,
             "retain every prompt and generated token",
@@ -97,8 +103,8 @@ class Qwen25MultiturnContractTests(unittest.TestCase):
                 "cpu_tensor_math": False,
                 "cpu_large_tensor_bytes_per_token": 0,
             },
-            "bounded_position_range": {"first": 0, "last": 342},
-            "kv_ring": {"capacity_tokens": 343},
+            "bounded_position_range": {"first": 0, "last": 1128},
+            "kv_ring": {"capacity_tokens": 1129},
         }
         turns = []
         for expected, planned in zip(oracle.turns, plan["turns"], strict=True):
@@ -133,8 +139,31 @@ class Qwen25MultiturnContractTests(unittest.TestCase):
         }
         self.assertEqual(
             validation.validate_trace(trace, oracle, package)["status"],
-            "QWEN25_FULL_THREE_TURN_STRICT_PASS",
+            "QWEN25_FULL_THREE_TURN_EXACT_PASS",
         )
+        trace["turns"][2]["generated_token_ids"] = [
+            *oracle.turns[2].expected_tokens[:4],
+            99461,
+            151645,
+        ]
+        trace["turns"][2]["termination_reason"] = "stop_token"
+        trace["turns"][2]["semantic_validation"] = {
+            "status": "pass",
+            "method": "human_and_rule",
+            "error_or_gibberish": False,
+        }
+        trace["full_trace_retained"] = True
+        trace["first_divergence"] = {
+            "turn": 3,
+            "token_index": 4,
+            "logits": {"20412": 18.6875, "99461": 18.6875},
+            "tensor_checkpoints": [{"name": "layer_0.residual", "sha256": "x"}],
+        }
+        tie_result = validation.validate_trace(trace, oracle, package)
+        self.assertEqual(
+            tie_result["status"], "QWEN25_FULL_THREE_TURN_APPROVED_TIE_PASS"
+        )
+        self.assertEqual(tie_result["approved_tie_branch"]["actual_token"], 99461)
 
     def test_checked_in_three_and_four_turn_oracles(self) -> None:
         data = ROOT / "tests/data"

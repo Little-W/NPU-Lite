@@ -1426,17 +1426,21 @@ python3 soc/tools/lfm2_static_decode_ddr_image.py verify \
 - 将 Python GPU 原生 AWQ 的三轮中文 greedy trace 固化为可机读 oracle。三轮输出分别为
   **61 / 83 / 94** token，共 **238** token，均以 151645 结束；总生成上限为 **1,024**。
   三段 prompt delta 长度是 **46 / 33 / 29**，完整输入和 decode 需要 **343** 次连续
-  token-image launch，覆盖 position 0..342，因此全图 package 的 KV capacity 下限为 343。
+  token-image launch，覆盖 position 0..342。若输出用满 1,024-token 总上限，保留所有
+  prompt/生成状态需要覆盖 position 0..1128，KV capacity 下限为 **1,129**。
 - GPU oracle 日志 SHA-256 是
   `2f3e651838f4f64d54ed85aa82648c02c4840e5d5b4b7b430c1070d60146f0d3`。CPU AWQ trace
   的第一、二轮完全一致，第三轮共同前缀为 4，随后 CPU token 99461 与官方 GPU token
-  20412 首次分歧；CPU 日志 SHA-256 是
-  `57bc9962a0f2c39d873b1d7c9c74e393a366a0b8ed5e3cb177bddf7b203e0d0c`。门禁只接受 GPU
-  的 238-token 序列。
+  20412 首次分歧；两者对应“已经”与“是”，Python FP16 logits 同为 18.6875，CPU 差
+  0.0033149。CPU 日志 SHA-256 是
+  `57bc9962a0f2c39d873b1d7c9c74e393a366a0b8ed5e3cb177bddf7b203e0d0c`。首 token 108386
+  与 tie 前位置保持严格；第三轮 index 4 允许 {20412, 99461}。走 99461 分支后必须正常
+  stop、保留完整 trace，并通过人工或规则语义检查与错误/乱码检查。
 - `qwen25_full_session_validation.py` 要求完整 `Q25FUL1`、无 activation replay、同一
-  persistent session、CPU 大张量字节为 0、连续 position 0..342 和至少 343-token KV。
+  persistent session、CPU 大张量字节为 0、连续 position 0..1128 和至少 1,129-token KV。
   每轮 trace 必须含 prefill/decode cycle、按 context length 的 token/s、KV 驻留/读/写字节、
-  PE issued/occupied slots；首个分歧还必须保存 logits 和非空逐层 tensor checkpoints。
+  PE issued/occupied slots；首个分歧还必须保存 logits 和非空逐层 tensor checkpoints，
+  未批准的高 margin 分歧仍 fail-closed。
   当前垂直切片会因 package 格式与 `whole_token_executable=false` 在运行前 fail-closed，仍停在
   `layer_0_attention_qk`，本项没有宣称完整 token、SoC 或性能通过。
 - 验证器自行加入仓库根目录到 Python 模块搜索路径，可从仓库根目录直接运行，不再依赖调用者

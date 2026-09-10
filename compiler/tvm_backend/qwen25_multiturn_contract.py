@@ -59,6 +59,14 @@ class OracleTurn:
 
 
 @dataclass(frozen=True)
+class ApprovedTie:
+    turn: int
+    token_index: int
+    candidate_tokens: frozenset[int]
+    official_gpu_token: int
+
+
+@dataclass(frozen=True)
 class OracleContract:
     path: Path
     model: str
@@ -68,8 +76,11 @@ class OracleContract:
     runnable_prompt_tokens: bool
     maximum_generated_tokens_total: int | None
     expected_generated_tokens_total: int
+    stop_token_ids: frozenset[int]
     require_whole_token_executable: bool
     strict_token_equality: bool
+    token_policy: str
+    approved_ties: tuple[ApprovedTie, ...]
     required_telemetry: frozenset[str]
 
 
@@ -168,6 +179,7 @@ def load_contract(path: Path, *, expected_turns: int | None = None) -> OracleCon
     expected_total = sum(len(turn.expected_tokens) for turn in turns)
     generation = raw.get("generation")
     maximum_total: int | None = None
+    stop_tokens: frozenset[int] = frozenset()
     if generation is not None:
         generation = _mapping(generation, "generation")
         maximum_total = _integer(
@@ -186,12 +198,12 @@ def load_contract(path: Path, *, expected_turns: int | None = None) -> OracleCon
             raise Qwen25MultiturnContractError(
                 "generation expected total does not match turn tokens"
             )
-        stop_tokens = {
+        stop_tokens = frozenset(
             _integer(value, "generation.stop_token_ids")
             for value in _array(
                 generation.get("stop_token_ids"), "generation.stop_token_ids"
             )
-        }
+        )
         if not stop_tokens or any(
             turn.expected_tokens[-1] not in stop_tokens for turn in turns
         ):
@@ -201,14 +213,26 @@ def load_contract(path: Path, *, expected_turns: int | None = None) -> OracleCon
     validation = raw.get("validation")
     require_full = False
     strict_tokens = False
+    token_policy = "exact_tokens"
+    approved_ties: list[ApprovedTie] = []
     telemetry: frozenset[str] = frozenset()
     if validation is not None:
         validation = _mapping(validation, "validation")
         require_full = validation.get("require_q25ful1_whole_token_executable") is True
         strict_tokens = validation.get("strict_token_equality") is True
-        if not require_full or not strict_tokens:
+        token_policy = str(validation.get("token_policy", "exact_tokens"))
+        if not require_full or token_policy not in (
+            "exact_tokens",
+            "strict_high_margin_with_approved_tie_branches",
+        ):
             raise Qwen25MultiturnContractError(
-                "long-session validation must require Q25FUL1 and exact tokens"
+                "long-session validation must require Q25FUL1 and a supported token policy"
+            )
+        if token_policy == "exact_tokens" and not strict_tokens:
+            raise Qwen25MultiturnContractError("exact token policy must be strict")
+        if token_policy != "exact_tokens" and strict_tokens:
+            raise Qwen25MultiturnContractError(
+                "approved tie branches cannot claim strict token equality"
             )
         if (
             _integer(validation.get("session_resets_allowed"), "session_resets_allowed")
@@ -226,6 +250,40 @@ def load_contract(path: Path, *, expected_turns: int | None = None) -> OracleCon
             raise Qwen25MultiturnContractError(
                 "long-session contract lacks telemetry: "
                 + ", ".join(sorted(missing_telemetry))
+            )
+        for index, value in enumerate(
+            _array(validation.get("approved_ties", []), "validation.approved_ties")
+        ):
+            tie = _mapping(value, f"validation.approved_ties[{index}]")
+            turn_index = _integer(tie.get("turn"), "approved_tie.turn", minimum=1)
+            token_index = _integer(tie.get("token_index"), "approved_tie.token_index")
+            if turn_index > len(turns) or token_index >= len(
+                turns[turn_index - 1].expected_tokens
+            ):
+                raise Qwen25MultiturnContractError("approved tie lies outside oracle")
+            candidates = frozenset(
+                _integer(token, "approved_tie.candidate_token_ids")
+                for token in _array(
+                    tie.get("candidate_token_ids"), "approved_tie.candidate_token_ids"
+                )
+            )
+            official = _integer(
+                tie.get("official_gpu_token"), "approved_tie.official_gpu_token"
+            )
+            if (
+                len(candidates) < 2
+                or official != turns[turn_index - 1].expected_tokens[token_index]
+                or official not in candidates
+            ):
+                raise Qwen25MultiturnContractError(
+                    "approved tie must include the official oracle and another candidate"
+                )
+            approved_ties.append(
+                ApprovedTie(turn_index, token_index, candidates, official)
+            )
+        if token_policy != "exact_tokens" and not approved_ties:
+            raise Qwen25MultiturnContractError(
+                "approved-tie token policy requires at least one tie"
             )
     divergence = raw.get("reference_divergence")
     if divergence is not None:
@@ -261,8 +319,11 @@ def load_contract(path: Path, *, expected_turns: int | None = None) -> OracleCon
         runnable_prompt_tokens=runnable,
         maximum_generated_tokens_total=maximum_total,
         expected_generated_tokens_total=expected_total,
+        stop_token_ids=stop_tokens,
         require_whole_token_executable=require_full,
         strict_token_equality=strict_tokens,
+        token_policy=token_policy,
+        approved_ties=tuple(approved_ties),
         required_telemetry=telemetry,
     )
 

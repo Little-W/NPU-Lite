@@ -53,7 +53,8 @@ def build_validation_plan(contract: OracleContract) -> dict[str, Any]:
         or contract.maximum_generated_tokens_total is None
         or contract.maximum_generated_tokens_total > 1024
         or not contract.require_whole_token_executable
-        or not contract.strict_token_equality
+        or contract.token_policy
+        not in ("exact_tokens", "strict_high_margin_with_approved_tie_branches")
         or not LONG_SESSION_REQUIRED_TELEMETRY.issubset(contract.required_telemetry)
     ):
         raise Qwen25FullSessionValidationError(
@@ -79,14 +80,31 @@ def build_validation_plan(contract: OracleContract) -> dict[str, Any]:
             }
         )
         cursor += programs
+    prompt_tokens = sum(len(turn["prompt_delta_token_ids"]) for turn in raw["turns"])
+    retained_capacity = (
+        prompt_tokens
+        + contract.maximum_generated_tokens_total
+        - len(contract.turns)
+    )
     return {
         "oracle": str(contract.path),
         "turns": turns,
-        "required_position_programs": cursor,
+        "official_reference_position_programs": cursor,
+        "required_position_programs": retained_capacity,
         "expected_generated_tokens_total": contract.expected_generated_tokens_total,
         "maximum_generated_tokens_total": contract.maximum_generated_tokens_total,
-        "minimum_kv_capacity_tokens": cursor,
-        "strict_token_equality": True,
+        "minimum_kv_capacity_tokens": retained_capacity,
+        "strict_token_equality": contract.strict_token_equality,
+        "token_policy": contract.token_policy,
+        "approved_ties": [
+            {
+                "turn": tie.turn,
+                "token_index": tie.token_index,
+                "candidate_token_ids": sorted(tie.candidate_tokens),
+                "official_gpu_token": tie.official_gpu_token,
+            }
+            for tie in contract.approved_ties
+        ],
         "session_resets_allowed": 0,
         "required_telemetry": sorted(contract.required_telemetry),
         "reference_divergence": raw.get("reference_divergence"),
@@ -143,6 +161,8 @@ def validate_trace(
     trace_turns = trace.get("turns")
     if not isinstance(trace_turns, list) or len(trace_turns) != 3:
         raise Qwen25FullSessionValidationError("trace must contain three turns")
+    observed_generated_total = 0
+    approved_branch: dict[str, int] | None = None
     for expected_turn, measured, planned in zip(
         contract.turns, trace_turns, plan["turns"], strict=True
     ):
@@ -153,6 +173,7 @@ def validate_trace(
         if not isinstance(tokens, list):
             raise Qwen25FullSessionValidationError("generated_token_ids must be an array")
         actual = tuple(_integer(token, "generated token") for token in tokens)
+        observed_generated_total += len(actual)
         if actual != expected_turn.expected_tokens:
             mismatch = next(
                 (
@@ -177,9 +198,51 @@ def validate_trace(
                 raise Qwen25FullSessionValidationError(
                     "token mismatch lacks logits/tensor first-divergence diagnostics"
                 )
-            raise Qwen25FullSessionValidationError(
-                f"turn {expected_turn.index} token {mismatch} differs from official GPU oracle"
+            approved = next(
+                (
+                    tie
+                    for tie in contract.approved_ties
+                    if tie.turn == expected_turn.index
+                    and tie.token_index == mismatch
+                    and mismatch < len(actual)
+                    and actual[mismatch] in tie.candidate_tokens
+                ),
+                None,
             )
+            if approved is None:
+                raise Qwen25FullSessionValidationError(
+                    f"turn {expected_turn.index} token {mismatch} differs at a high-margin position"
+                )
+            if trace.get("full_trace_retained") is not True:
+                raise Qwen25FullSessionValidationError(
+                    "approved tie branch must retain its complete trace"
+                )
+            if (
+                measured.get("termination_reason") != "stop_token"
+                or not actual
+                or actual[-1] not in contract.stop_token_ids
+            ):
+                raise Qwen25FullSessionValidationError(
+                    "approved tie branch must terminate normally at a stop token"
+                )
+            semantic = _mapping(
+                measured.get("semantic_validation"), "turn.semantic_validation"
+            )
+            if (
+                semantic.get("status") != "pass"
+                or semantic.get("method")
+                not in ("human", "rule", "human_and_rule")
+                or semantic.get("error_or_gibberish") is not False
+            ):
+                raise Qwen25FullSessionValidationError(
+                    "approved tie branch failed semantic/error/gibberish review"
+                )
+            approved_branch = {
+                "turn": expected_turn.index,
+                "token_index": mismatch,
+                "official_gpu_token": approved.official_gpu_token,
+                "actual_token": actual[mismatch],
+            }
         telemetry = _mapping(measured.get("telemetry"), "turn.telemetry")
         for name in (
             "prefill_cycles",
@@ -199,13 +262,27 @@ def validate_trace(
             != planned["prefill_tokens"]
         ):
             raise Qwen25FullSessionValidationError("trace prefill count does not match oracle")
-    if trace.get("first_divergence") is not None:
+    maximum = _integer(
+        contract.maximum_generated_tokens_total,
+        "maximum_generated_tokens_total",
+        1,
+    )
+    if observed_generated_total > maximum:
+        raise Qwen25FullSessionValidationError(
+            "trace exceeds the total generated-token cap"
+        )
+    if approved_branch is None and trace.get("first_divergence") is not None:
         raise Qwen25FullSessionValidationError("exact trace must report no first divergence")
     return {
-        "status": "QWEN25_FULL_THREE_TURN_STRICT_PASS",
-        "generated_tokens": contract.expected_generated_tokens_total,
-        "position_programs": plan["required_position_programs"],
+        "status": (
+            "QWEN25_FULL_THREE_TURN_APPROVED_TIE_PASS"
+            if approved_branch is not None
+            else "QWEN25_FULL_THREE_TURN_EXACT_PASS"
+        ),
+        "generated_tokens": observed_generated_total,
+        "position_programs": plan["official_reference_position_programs"],
         "turns": len(contract.turns),
+        "approved_tie_branch": approved_branch,
     }
 
 
