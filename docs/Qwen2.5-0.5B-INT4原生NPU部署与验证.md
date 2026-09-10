@@ -176,9 +176,17 @@ residual、INT8 SwiGLU、Softmax 与 RoPE 直接调用这些 CModel 模板；Att
 
 CPU 首 token 参考产物同时绑定量化 `.npu` 包 SHA-256 和 composition 的
 `composition_sha256`。CModel 只接受同一代 composition 产生的 CPU 结果；任一方重新导出后，
-旧参考会以 `different generations` 失败，必须重跑 CPU 量化参考。由此 CPU 和 CModel 的
-差别仅限执行载体：前者快速模拟编译后的量化数值图，后者执行真实指令、DMA、L1 和引擎
-状态机。Python 输出允许与二者使用不同 token，只用于判断量化前后的语义质量。
+旧参考会以 `different generations` 失败，必须重跑 CPU 量化参考。CPU 快速模拟编译后的
+量化数值图，CModel 执行真实指令、DMA、L1 和引擎状态机。Python 输出允许与二者使用不同
+token，只用于判断量化前后的语义质量。
+
+这里的“同步”指量化合同、权重、静态 scale/zero point、Q31 重量化和整数算子实现同源，
+终端会显示 `CPU synchronized NPU quant graph + shared CModel kernels`。它不再宣称所有内部
+张量天然逐 bit 相等；需要定位差异时，可用 `QWEN25_CMODEL_COMMAND_L1_DUMP_INDEX` 与
+`QWEN25_CMODEL_COMMAND_L1_DUMP` 在指定命令完成后保存完整 L1，也可用
+`QWEN25_CMODEL_LAYER0_L1_DUMP` 保存最终位置的 layer-0 快照。当前两 token 前缀的 Embedding
+输入逐值一致，第一层 RMSNorm 只有 2/896 个 INT8 元素相差 1 LSB；完整“你好”prompt 的最终
+token/text 则必须与量化 CPU 参考严格一致。
 
 Python GPU 与 CPU simulator 仍使用同一 AWQ checkpoint，但只有 Python 使用原生 AWQ
 浮点算子语义。

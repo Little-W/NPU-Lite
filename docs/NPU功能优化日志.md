@@ -1834,6 +1834,11 @@ python3 soc/tools/lfm2_static_decode_ddr_image.py verify \
   顺序，覆盖 input/post Norm、Q/K RoPE 输入、O/down residual 输入和 final Norm。修复前这些
   边界用 `nearbyint` 重新从 float 量化，可能在临界值偏离硬件。新增可选的逐层和算子边界
   dump，用于比较 CPU 与真实指令图，而不改变正常对话输出。
+- CPU 终端的后端说明改为 `CPU synchronized NPU quant graph + shared CModel kernels`，避免把
+  “量化合同和整数 kernel 同源”误写成所有中间张量都已逐 bit 相等。完整 prompt 的 token/text
+  是强制门禁；调试 runner 新增命令边界和 layer-0 全 L1 快照。两 token 前缀审查确认 Embedding
+  INT8→INT16 输入逐值一致，第一次 input RMSNorm 的 896 个 INT8 输出仅有 2 个元素相差 1 LSB；
+  该差异会继续作为中间层定位项，不能据此绕过最终 token、文字语义和 Unicode 检查。
 - 完整静态图同时修复三处 L1 布局错误：Norm 输出从会被 MQR profile 覆盖的 `0x1000`
   移至 `0x6000`；Gate/Up/Down 的分段 compact-C 输出按全局列偏移落到各自连续结果区；
   LM Head 的所有词表分段则统一流过 `0xB0000` 共享窗口，供随后的流式 Argmax 立即消费。

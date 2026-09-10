@@ -56,6 +56,18 @@ static uint32_t opcode_field(const uint8_t *command)
 
 static size_t align64(size_t value) { return (value + 63u) & ~(size_t)63u; }
 
+static int write_file(const char *path, const uint8_t *data, size_t bytes)
+{
+    FILE *stream;
+    int failed;
+    if (path == NULL || path[0] == '\0') return 0;
+    stream = fopen(path, "wb");
+    if (stream == NULL) return 1;
+    failed = fwrite(data, 1u, bytes, stream) != bytes;
+    if (fclose(stream) != 0) failed = 1;
+    return failed;
+}
+
 static int run_program(npu_model_t *model, const npu_config_t *config,
                        const uint8_t *commands, uint32_t command_count,
                        uint64_t *cycles, const uint8_t *checkpoints,
@@ -63,7 +75,21 @@ static int run_program(npu_model_t *model, const npu_config_t *config,
 {
     uint32_t command_start;
     uint32_t next_checkpoint = 0u;
+    const char *command_dump_path = getenv("QWEN25_CMODEL_COMMAND_L1_DUMP");
+    const char *command_dump_index_text =
+        getenv("QWEN25_CMODEL_COMMAND_L1_DUMP_INDEX");
+    uint32_t command_dump_index = UINT32_MAX;
     uint64_t started = model->cycle;
+    if (checkpoints != NULL && command_dump_path != NULL &&
+        command_dump_path[0] != '\0' && command_dump_index_text != NULL &&
+        command_dump_index_text[0] != '\0') {
+        char *end = NULL;
+        unsigned long parsed = strtoul(command_dump_index_text, &end, 0);
+        if (end != command_dump_index_text && *end == '\0' &&
+            parsed < command_count) {
+            command_dump_index = (uint32_t)parsed;
+        }
+    }
     for (command_start = 0u; command_start < command_count;) {
         uint32_t batch = command_count - command_start;
         uint32_t index;
@@ -73,6 +99,10 @@ static int run_program(npu_model_t *model, const npu_config_t *config,
             uint32_t checkpoint = load_u32(checkpoints + next_checkpoint * 4u);
             if (checkpoint >= command_start && checkpoint < command_start + batch)
                 batch = checkpoint - command_start + 1u;
+        }
+        if (command_dump_index >= command_start &&
+            command_dump_index < command_start + batch) {
+            batch = command_dump_index - command_start + 1u;
         }
         for (index = 0u; index < batch; ++index) {
             const uint8_t *command = commands + (size_t)(command_start + index) * CMD_BYTES;
@@ -113,10 +143,24 @@ static int run_program(npu_model_t *model, const npu_config_t *config,
             }
         }
         command_start += batch;
+        if (command_dump_index != UINT32_MAX &&
+            command_start == command_dump_index + 1u) {
+            if (write_file(command_dump_path, model->l1, L1_BYTES) != 0) {
+                fprintf(stderr, "cannot write command L1 checkpoint\n");
+                return 1;
+            }
+            command_dump_index = UINT32_MAX;
+        }
         if (checkpoints != NULL && next_checkpoint < LAYERS &&
             command_start == load_u32(checkpoints + next_checkpoint * 4u) + 1u) {
             memcpy(layer_outputs + next_checkpoint * HIDDEN * 2u,
                    model->l1 + LAYER_OUTPUT_L1, HIDDEN * 2u);
+            if (next_checkpoint == 0u &&
+                write_file(getenv("QWEN25_CMODEL_LAYER0_L1_DUMP"),
+                           model->l1, L1_BYTES) != 0) {
+                fprintf(stderr, "cannot write layer-0 L1 checkpoint\n");
+                return 1;
+            }
             ++next_checkpoint;
         }
     }

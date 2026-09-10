@@ -3768,7 +3768,7 @@ public:
       return "VCS RTL NPU + Host C++";
     }
     if (package_.config().quantized_cpu_reference) {
-      return "CPU bit-exact NPU quant graph + shared CModel kernels";
+      return "CPU synchronized NPU quant graph + shared CModel kernels";
     }
     if (package_.config().awq_cpu_reference) {
       return "legacy C++ AWQ reference";
