@@ -4,7 +4,10 @@ import unittest
 
 from compiler.traditional import npu_assembler
 from compiler.tvm_backend.qwen25_static_vertical_slice import (
+    K_PROJ_OUTPUT_L1,
     Q_PROJ_INPUT_L1,
+    Q_PROJ_OUTPUT_L1,
+    V_PROJ_OUTPUT_L1,
     build_document,
 )
 
@@ -23,7 +26,7 @@ def _minimal_q_projection() -> dict:
                 "space": "l1",
                 "dtype": "int8",
             },
-            "q_marker": {
+            "output_i32_t0": {
                 "addr": 0x50000,
                 "space": "l1",
                 "dtype": "int32",
@@ -46,12 +49,22 @@ def _minimal_q_projection() -> dict:
                 "opcode": "FILL",
                 "depends_on": ["l0_q_proj_c0_896.activation_dma"],
                 "fields": {
-                    "common": {"dst": "q_marker", "dst_dtype": "int32"},
+                    "common": {"dst": "output_i32_t0", "dst_dtype": "int32"},
                     "dma": {"shape": [1], "count": 1, "fill_value": 7},
                 },
             },
         ],
     }
+
+
+def _minimal_kv_projection(projection: str) -> dict:
+    document = _minimal_q_projection()
+    old_prefix = "l0_q_proj_c0_896"
+    new_prefix = f"l0_{projection}_proj_c0_128"
+    document["operations"][0]["name"] = new_prefix + ".activation_dma"
+    document["operations"][1]["name"] = projection + "_projection.marker"
+    document["operations"][1]["depends_on"] = [new_prefix + ".activation_dma"]
+    return document
 
 
 class Qwen25StaticVerticalSliceTests(unittest.TestCase):
@@ -71,6 +84,28 @@ class Qwen25StaticVerticalSliceTests(unittest.TestCase):
         compiled, image = npu_assembler.compile_document(document)
         self.assertEqual(len(compiled), 11)
         self.assertEqual(len(image), 11 * 16)
+
+    def test_qkv_outputs_do_not_overlap_and_projections_are_chained(self) -> None:
+        segments = [
+            {"weight_image": {"offset": 0}, "parameter_image": {"offset": 0}},
+            {"weight_image": {"offset": 401408}, "parameter_image": {"offset": 78848}},
+            {"weight_image": {"offset": 458752}, "parameter_image": {"offset": 90112}},
+        ]
+        document = build_document(
+            _minimal_q_projection(),
+            _minimal_kv_projection("k"),
+            _minimal_kv_projection("v"),
+            projection_segments=segments,
+        )
+        self.assertEqual(document["tensors"]["q_output_i32_t0"]["addr"], Q_PROJ_OUTPUT_L1)
+        self.assertEqual(document["tensors"]["k_output_i32_t0"]["addr"], K_PROJ_OUTPUT_L1)
+        self.assertEqual(document["tensors"]["v_output_i32_t0"]["addr"], V_PROJ_OUTPUT_L1)
+        self.assertEqual(document["metadata"]["next_missing_operator"], "layer_0_q_rope")
+        self.assertEqual(document["operations"][-2]["depends_on"], ["q_projection.marker"])
+        self.assertEqual(document["operations"][-1]["depends_on"], ["k_projection.marker"])
+        compiled, image = npu_assembler.compile_document(document)
+        self.assertEqual(len(compiled), 13)
+        self.assertEqual(len(image), 13 * 16)
 
 
 if __name__ == "__main__":

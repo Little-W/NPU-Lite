@@ -12,7 +12,10 @@
 #define TOKEN_INDEX_L1 0x10000u
 #define NORM_OUTPUT_L1 0x1000u
 #define Q_OUTPUT_L1 0x50000u
+#define K_OUTPUT_L1 0x50e00u
+#define V_OUTPUT_L1 0x51000u
 #define HIDDEN 896u
+#define KV_WIDTH 128u
 #define CMD_BYTES 16u
 
 static uint8_t *read_file(const char *path, size_t *bytes)
@@ -58,11 +61,24 @@ static uint64_t load_u64(const uint8_t *source)
 
 static size_t align64(size_t value) { return (value + 63u) & ~(size_t)63u; }
 
+static void read_compact_i16(const uint8_t *l1, size_t base,
+                             uint8_t *output, uint32_t elements)
+{
+    uint32_t index;
+    for (index = 0u; index < elements; ++index) {
+        size_t source = base + (size_t)(index / 16u) * 64u +
+                        (size_t)(index % 16u) * 2u;
+        output[index * 2u] = l1[source];
+        output[index * 2u + 1u] = l1[source + 1u];
+    }
+}
+
 int main(int argc, char **argv)
 {
     uint8_t *commands = NULL, *embedding = NULL, *weights = NULL;
     uint8_t *parameters = NULL, *constants = NULL, *ddr = NULL, *l1 = NULL;
     uint8_t norm[HIDDEN], q_output[HIDDEN * 2u];
+    uint8_t k_output[KV_WIDTH * 2u], v_output[KV_WIDTH * 2u];
     size_t command_bytes = 0u, embedding_bytes = 0u, weight_bytes = 0u;
     size_t parameter_bytes = 0u, constant_bytes = 0u;
     size_t weight_base, parameter_base, constant_base, ddr_bytes;
@@ -72,8 +88,8 @@ int main(int argc, char **argv)
     uint32_t token_id, command_count, command_start, index;
     int exit_code = 1;
 
-    if (argc != 9) {
-        fprintf(stderr, "usage: runner CMD EMBED WEIGHT PARAM CONST TOKEN NORM_OUT Q_OUT\n");
+    if (argc != 11) {
+        fprintf(stderr, "usage: runner CMD EMBED WEIGHT PARAM CONST TOKEN NORM_OUT Q_OUT K_OUT V_OUT\n");
         return 2;
     }
     commands = read_file(argv[1], &command_bytes);
@@ -147,13 +163,13 @@ int main(int argc, char **argv)
         command_start += batch;
     }
     memcpy(norm, l1 + NORM_OUTPUT_L1, HIDDEN);
-    for (index = 0u; index < HIDDEN; ++index) {
-        size_t source = Q_OUTPUT_L1 + (size_t)(index / 16u) * 64u + (size_t)(index % 16u) * 2u;
-        q_output[index * 2u] = l1[source];
-        q_output[index * 2u + 1u] = l1[source + 1u];
-    }
+    read_compact_i16(l1, Q_OUTPUT_L1, q_output, HIDDEN);
+    read_compact_i16(l1, K_OUTPUT_L1, k_output, KV_WIDTH);
+    read_compact_i16(l1, V_OUTPUT_L1, v_output, KV_WIDTH);
     if (write_file(argv[7], norm, sizeof(norm)) != 0 ||
-        write_file(argv[8], q_output, sizeof(q_output)) != 0) {
+        write_file(argv[8], q_output, sizeof(q_output)) != 0 ||
+        write_file(argv[9], k_output, sizeof(k_output)) != 0 ||
+        write_file(argv[10], v_output, sizeof(v_output)) != 0) {
         fprintf(stderr, "cannot write vertical slice outputs\n");
         goto cleanup;
     }

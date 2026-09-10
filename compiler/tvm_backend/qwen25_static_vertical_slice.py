@@ -25,13 +25,15 @@ from safetensors import safe_open
 from compiler.traditional import integer_requant, npu_assembler
 
 
-FORMAT = "transformer_npu.qwen25_static_vertical_slice.v1"
+FORMAT = "transformer_npu.qwen25_static_qkv_vertical_slice.v1"
 TOKEN_INDEX_L1 = 0x10000
 EMBEDDING_L1 = 0x11000
 NORM_GAMMA_L1 = 0x12000
 NORM_PARAMS_L1 = 0x12380
 Q_PROJ_INPUT_L1 = 0x1000
 Q_PROJ_OUTPUT_L1 = 0x50000
+K_PROJ_OUTPUT_L1 = 0x50E00
+V_PROJ_OUTPUT_L1 = 0x51000
 QWEN25_HIDDEN = 896
 QWEN25_VOCAB = 151936
 NORM_PARAMETER_BYTES = 64
@@ -68,33 +70,57 @@ def _calibration_scale(calibration: Mapping[str, Any], name: str) -> float:
     return scale
 
 
-def _load_first_segment(composition_dir: Path) -> tuple[dict[str, Any], dict[str, Any]]:
+def _load_projection_segments(
+    composition_dir: Path,
+) -> tuple[dict[str, Any], list[tuple[dict[str, Any], dict[str, Any]]]]:
     composition = _read_json(composition_dir / "composition.json")
     segments = composition.get("segments")
     linears = composition.get("linears")
     if not isinstance(segments, list) or not segments or not isinstance(linears, list):
         raise Qwen25VerticalSliceError("composition has no Linear segments")
-    segment = segments[0]
-    linear = linears[int(segment.get("linear_index", -1))]
-    if linear.get("name") != "model.layers.0.self_attn.q_proj":
-        raise Qwen25VerticalSliceError("first composition segment is not layer-0 q_proj")
-    if [int(value) for value in segment.get("columns", [])] != [0, QWEN25_HIDDEN]:
-        raise Qwen25VerticalSliceError("layer-0 q_proj must be one complete 896-column segment")
-    record = segment.get("assembler_document")
-    if not isinstance(record, Mapping):
-        raise Qwen25VerticalSliceError("first segment has no assembler document")
-    path = composition_dir / str(record["file"])
-    try:
-        with path.open("rb") as source:
-            source.seek(int(record["offset"]))
-            raw = source.read(int(record["size_bytes"]))
-    except OSError as error:
-        raise Qwen25VerticalSliceError(f"cannot read q_proj document: {error}") from error
-    # JSONL records are hashed before their line terminator is appended.
-    if _sha256(raw.rstrip(b"\n")) != str(record["sha256"]):
-        raise Qwen25VerticalSliceError("q_proj document SHA-256 mismatch")
-    document = json.loads(raw)
-    return composition, document
+    expected = (
+        ("model.layers.0.self_attn.q_proj", QWEN25_HIDDEN),
+        ("model.layers.0.self_attn.k_proj", 128),
+        ("model.layers.0.self_attn.v_proj", 128),
+    )
+    result: list[tuple[dict[str, Any], dict[str, Any]]] = []
+    for index, (expected_name, columns) in enumerate(expected):
+        segment = segments[index]
+        linear = linears[int(segment.get("linear_index", -1))]
+        if linear.get("name") != expected_name:
+            raise Qwen25VerticalSliceError(
+                f"composition segment {index} is not {expected_name}"
+            )
+        if [int(value) for value in segment.get("columns", [])] != [0, columns]:
+            raise Qwen25VerticalSliceError(
+                f"{expected_name} must be one complete {columns}-column segment"
+            )
+        record = segment.get("assembler_document")
+        if not isinstance(record, Mapping):
+            raise Qwen25VerticalSliceError(f"{expected_name} has no assembler document")
+        path = composition_dir / str(record["file"])
+        try:
+            with path.open("rb") as source:
+                source.seek(int(record["offset"]))
+                raw = source.read(int(record["size_bytes"]))
+        except OSError as error:
+            raise Qwen25VerticalSliceError(
+                f"cannot read {expected_name} document: {error}"
+            ) from error
+        # JSONL records are hashed before their line terminator is appended.
+        if _sha256(raw.rstrip(b"\n")) != str(record["sha256"]):
+            raise Qwen25VerticalSliceError(f"{expected_name} document SHA-256 mismatch")
+        result.append((segment, json.loads(raw)))
+    return composition, result
+
+
+def _load_first_segment(
+    composition_dir: Path,
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Compatibility helper used by the focused q-only structural test."""
+
+    composition, projections = _load_projection_segments(composition_dir)
+    return composition, projections[0][1]
 
 
 def _quantize_embedding_table(weight: np.ndarray, scale: float) -> bytes:
@@ -118,16 +144,89 @@ def _quantize_gamma(weight: np.ndarray) -> tuple[bytes, float, float]:
     return codes.tobytes(), scale, error
 
 
-def build_document(q_projection: Mapping[str, Any]) -> dict[str, Any]:
-    """Connect fixed L1 allocations to an existing complete q_proj document."""
+def _rewrite_tensor_references(value: Any, names: Mapping[str, str]) -> Any:
+    if isinstance(value, str):
+        return names.get(value, value)
+    if isinstance(value, list):
+        return [_rewrite_tensor_references(item, names) for item in value]
+    if isinstance(value, dict):
+        return {
+            key: _rewrite_tensor_references(item, names)
+            for key, item in value.items()
+        }
+    return value
 
-    source_ops = copy.deepcopy(list(q_projection.get("operations", [])))
-    source_tensors = copy.deepcopy(dict(q_projection.get("tensors", {})))
-    if not source_ops or source_ops[0].get("name") != "l0_q_proj_c0_896.activation_dma":
-        raise Qwen25VerticalSliceError("q_proj document does not start with activation replay DMA")
+
+def _prepare_projection(
+    document: Mapping[str, Any],
+    *,
+    prefix: str,
+    expected_activation_dma: str,
+    output_delta: int,
+    weight_offset: int,
+    parameter_offset: int,
+) -> tuple[dict[str, Any], list[dict[str, Any]], str]:
+    operations = copy.deepcopy(list(document.get("operations", [])))
+    source_tensors = copy.deepcopy(dict(document.get("tensors", {})))
+    if not operations or operations[0].get("name") != expected_activation_dma:
+        raise Qwen25VerticalSliceError(
+            f"projection does not start with {expected_activation_dma}"
+        )
     if int(source_tensors.get("activation_l1", {}).get("addr", -1)) != Q_PROJ_INPUT_L1:
-        raise Qwen25VerticalSliceError("q_proj activation L1 binding changed")
+        raise Qwen25VerticalSliceError("projection activation L1 binding changed")
     source_tensors.pop("activation_ddr", None)
+    names = {name: f"{prefix}{name}" for name in source_tensors}
+    tensors: dict[str, Any] = {}
+    for old_name, tensor in source_tensors.items():
+        tensor = copy.deepcopy(tensor)
+        if tensor.get("space") == "ddr":
+            selector = tensor.get("base_select")
+            if selector == "weight":
+                tensor["addr"] = int(tensor.get("addr", 0)) + weight_offset
+            elif selector == "work":
+                tensor["addr"] = int(tensor.get("addr", 0)) + parameter_offset
+        if tensor.get("space") == "l1" and (
+            old_name == "bias_l1"
+            or old_name.startswith("output_i32_t")
+            or old_name.startswith("output_l1_t")
+        ):
+            tensor["addr"] = int(tensor["addr"]) + output_delta
+        tensors[names[old_name]] = tensor
+
+    removed = str(operations[0]["name"])
+    rewritten: list[dict[str, Any]] = []
+    for operation in operations[1:]:
+        operation["fields"] = _rewrite_tensor_references(
+            operation["fields"], names
+        )
+        operation.pop("command_id", None)
+        rewritten.append(operation)
+    return tensors, rewritten, removed
+
+
+def build_document(
+    q_projection: Mapping[str, Any],
+    k_projection: Mapping[str, Any] | None = None,
+    v_projection: Mapping[str, Any] | None = None,
+    *,
+    projection_segments: Sequence[Mapping[str, Any]] | None = None,
+) -> dict[str, Any]:
+    """Connect embedding and Norm to complete Q/K/V AWQ projections."""
+
+    documents = [q_projection]
+    if (k_projection is None) != (v_projection is None):
+        raise Qwen25VerticalSliceError("K and V projection documents are inseparable")
+    if k_projection is not None and v_projection is not None:
+        documents.extend([k_projection, v_projection])
+    if projection_segments is None:
+        segments: Sequence[Mapping[str, Any]] = [
+            {"weight_image": {"offset": 0}, "parameter_image": {"offset": 0}}
+            for _ in documents
+        ]
+    else:
+        segments = projection_segments
+    if len(segments) != len(documents):
+        raise Qwen25VerticalSliceError("projection segment/document count mismatch")
 
     tensors: dict[str, Any] = {
         "full_token_index": {"addr": TOKEN_INDEX_L1, "space": "l1", "dtype": "int32"},
@@ -163,11 +262,6 @@ def build_document(q_projection: Mapping[str, Any]) -> dict[str, Any]:
             "region_bytes": NORM_PARAMETER_BYTES,
         },
     }
-    collisions = set(tensors) & set(source_tensors)
-    if collisions:
-        raise Qwen25VerticalSliceError(f"tensor collision: {sorted(collisions)}")
-    tensors.update(source_tensors)
-
     operations: list[dict[str, Any]] = []
 
     def append(name: str, engine: str, opcode: str, fields: dict[str, Any]) -> None:
@@ -217,13 +311,39 @@ def build_document(q_projection: Mapping[str, Any]) -> dict[str, Any]:
             },
         )
 
-    removed = str(source_ops[0]["name"])
+    projection_specs = (
+        ("q_", "l0_q_proj_c0_896.activation_dma", 0),
+        ("k_", "l0_k_proj_c0_128.activation_dma", K_PROJ_OUTPUT_L1 - Q_PROJ_OUTPUT_L1),
+        ("v_", "l0_v_proj_c0_128.activation_dma", V_PROJ_OUTPUT_L1 - Q_PROJ_OUTPUT_L1),
+    )
     terminal = operations[-1]["name"]
-    for operation in source_ops[1:]:
-        dependencies = [terminal if value == removed else value for value in operation.get("depends_on", [])]
-        operation["depends_on"] = dependencies
-        operation.pop("command_id", None)
-        operations.append(operation)
+    for document, segment, (prefix, activation_dma, output_delta) in zip(
+        documents, segments, projection_specs[: len(documents)], strict=True
+    ):
+        projection_tensors, projection_ops, removed = _prepare_projection(
+            document,
+            prefix=prefix,
+            expected_activation_dma=activation_dma,
+            output_delta=output_delta,
+            weight_offset=int(segment["weight_image"]["offset"]),
+            parameter_offset=int(segment["parameter_image"]["offset"]),
+        )
+        collisions = set(tensors) & set(projection_tensors)
+        if collisions:
+            raise Qwen25VerticalSliceError(f"tensor collision: {sorted(collisions)}")
+        tensors.update(projection_tensors)
+        for operation in projection_ops:
+            operation["depends_on"] = [
+                terminal if value == removed else value
+                for value in operation.get("depends_on", [])
+            ]
+            operations.append(operation)
+        terminal = operations[-1]["name"]
+
+    qkv = len(documents) == 3
+    coverage = ["embedding_lookup", "layer_0_input_rmsnorm", "layer_0_q_proj"]
+    if qkv:
+        coverage.extend(["layer_0_k_proj", "layer_0_v_proj"])
 
     return {
         "schema_version": 1,
@@ -237,8 +357,8 @@ def build_document(q_projection: Mapping[str, Any]) -> dict[str, Any]:
         "operations": operations,
         "metadata": {
             "artifact_kind": "qwen25_activation_replay_free_vertical_slice",
-            "coverage": ["embedding_lookup", "layer_0_input_rmsnorm", "layer_0_q_proj"],
-            "next_missing_operator": "layer_0_k_proj",
+            "coverage": coverage,
+            "next_missing_operator": "layer_0_q_rope" if qkv else "layer_0_k_proj",
             "whole_token_executable": False,
             "activation_replay": False,
             "runtime_cpu_scalar_bytes_per_token": 4,
@@ -246,6 +366,9 @@ def build_document(q_projection: Mapping[str, Any]) -> dict[str, Any]:
             "runtime_cpu_float_math": False,
             "token_id_l1_addr": TOKEN_INDEX_L1,
             "q_proj_output_l1_addr": Q_PROJ_OUTPUT_L1,
+            "k_proj_output_l1_addr": K_PROJ_OUTPUT_L1 if qkv else None,
+            "v_proj_output_l1_addr": V_PROJ_OUTPUT_L1 if qkv else None,
+            "compact_c_tile_stride_bytes": 64,
         },
     }
 
@@ -257,15 +380,23 @@ def produce(
     output_dir: Path,
 ) -> dict[str, Any]:
     calibration = _read_json(calibration_path)
-    composition, q_document = _load_first_segment(composition_dir)
+    composition, projections = _load_projection_segments(composition_dir)
     embedding_scale = _calibration_scale(calibration, "model.embed_tokens.output")
     norm_output_scale = _calibration_scale(calibration, "model.layers.0.input_layernorm.output")
-    q_input_scale = _calibration_scale(calibration, "model.layers.0.self_attn.q_proj.input")
-    if norm_output_scale != q_input_scale:
-        raise Qwen25VerticalSliceError("RMSNorm producer scale does not equal q_proj consumer scale")
-    linear = composition["linears"][0]
-    if float(linear["activation_scale"]) != q_input_scale:
-        raise Qwen25VerticalSliceError("composition q_proj scale does not match calibration")
+    projection_names = ("q_proj", "k_proj", "v_proj")
+    for index, projection_name in enumerate(projection_names):
+        input_scale = _calibration_scale(
+            calibration,
+            f"model.layers.0.self_attn.{projection_name}.input",
+        )
+        if norm_output_scale != input_scale:
+            raise Qwen25VerticalSliceError(
+                f"RMSNorm producer scale does not equal {projection_name} consumer scale"
+            )
+        if float(composition["linears"][index]["activation_scale"]) != input_scale:
+            raise Qwen25VerticalSliceError(
+                f"composition {projection_name} scale does not match calibration"
+            )
     config = _read_json(checkpoint / "config.json")
     if int(config.get("hidden_size", -1)) != QWEN25_HIDDEN or int(config.get("vocab_size", -1)) != QWEN25_VOCAB:
         raise Qwen25VerticalSliceError("checkpoint is not Qwen2.5-0.5B")
@@ -282,7 +413,12 @@ def produce(
     constants_image = gamma_image + qnorm
     if len(constants_image) != QWEN25_HIDDEN + NORM_PARAMETER_BYTES:
         raise AssertionError("unexpected constants image size")
-    document = build_document(q_document)
+    document = build_document(
+        projections[0][1],
+        projections[1][1],
+        projections[2][1],
+        projection_segments=[item[0] for item in projections],
+    )
     compiled, command_image = npu_assembler.compile_document(document)
 
     output_dir.mkdir(parents=True, exist_ok=True)
@@ -300,7 +436,14 @@ def produce(
             temporary_path = Path(temporary.name)
         os.replace(temporary_path, destination)
         records[name] = {"file": filename, "bytes": len(payload), "sha256": _sha256(payload)}
-    first_segment = composition["segments"][0]
+    first_segment = projections[0][0]
+    last_segment = projections[-1][0]
+    weight_end = int(last_segment["weight_image"]["offset"]) + int(
+        last_segment["weight_image"]["size_bytes"]
+    )
+    parameter_end = int(last_segment["parameter_image"]["offset"]) + int(
+        last_segment["parameter_image"]["size_bytes"]
+    )
     prompt = calibration.get("prompt", {})
     prompt_ids = prompt.get("token_ids", []) if isinstance(prompt, Mapping) else []
     validation_target = {
@@ -312,8 +455,8 @@ def produce(
         "format": FORMAT,
         "format_version": 1,
         "whole_token_executable": False,
-        "fail_closed_at": "layer_0_k_proj",
-        "coverage": ["embedding_lookup", "layer_0_input_rmsnorm", "layer_0_q_proj"],
+        "fail_closed_at": "layer_0_q_rope",
+        "coverage": document["metadata"]["coverage"],
         "activation_replay": False,
         "host_dynamic_quantization": False,
         "validation_target": validation_target,
@@ -323,8 +466,16 @@ def produce(
             "cpu_float_math": False,
             "token_id_l1_addr": TOKEN_INDEX_L1,
             "q_proj_output_l1_addr": Q_PROJ_OUTPUT_L1,
+            "k_proj_output_l1_addr": K_PROJ_OUTPUT_L1,
+            "v_proj_output_l1_addr": V_PROJ_OUTPUT_L1,
+            "compact_c_tile_stride_bytes": 64,
             "command_count": len(compiled),
-            "global_base_selectors": {"embedding": 1, "q_proj_weights": 2, "q_proj_parameters": 3, "norm_constants": 4},
+            "global_base_selectors": {
+                "embedding": 1,
+                "projection_weights": 2,
+                "projection_parameters": 3,
+                "norm_constants": 4,
+            },
         },
         "fixed_quantization_profile": {
             "embedding_scale": embedding_scale,
@@ -337,8 +488,16 @@ def produce(
         },
         "artifacts": records,
         "external_ranges": {
-            "q_proj_weights": {"file": "weights.w4.bin", **first_segment["weight_image"]},
-            "q_proj_parameters": {"file": "parameters.mqr1_bias_i32.bin", **first_segment["parameter_image"]},
+            "projection_weights": {
+                "file": "weights.w4.bin",
+                "offset": int(first_segment["weight_image"]["offset"]),
+                "size_bytes": weight_end,
+            },
+            "projection_parameters": {
+                "file": "parameters.mqr1_bias_i32.bin",
+                "offset": int(first_segment["parameter_image"]["offset"]),
+                "size_bytes": parameter_end,
+            },
         },
     }
     manifest_raw = (json.dumps(manifest, indent=2, sort_keys=True) + "\n").encode()

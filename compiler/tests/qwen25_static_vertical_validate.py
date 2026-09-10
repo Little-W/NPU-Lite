@@ -56,9 +56,8 @@ def validate(
     embedding = _verified_artifact(artifact_dir, manifest["artifacts"]["embedding"])
     constants = _verified_artifact(artifact_dir, manifest["artifacts"]["constants"])
     composition = json.loads((composition_dir / "composition.json").read_text(encoding="utf-8"))
-    segment = composition["segments"][0]
-    weight_record = segment["weight_image"]
-    parameter_record = segment["parameter_image"]
+    weight_record = manifest["external_ranges"]["projection_weights"]
+    parameter_record = manifest["external_ranges"]["projection_parameters"]
     token_id = int(manifest["validation_target"]["token_id"])
     if token_id < 0:
         raise ValueError("manifest has no validation token")
@@ -69,6 +68,8 @@ def validate(
         parameter_path = temporary / "q_proj.parameters.bin"
         norm_path = temporary / "norm.i8.bin"
         q_path = temporary / "q_proj.i16.bin"
+        k_path = temporary / "k_proj.i16.bin"
+        v_path = temporary / "v_proj.i16.bin"
         runner = temporary / "runner"
         with (composition_dir / "weights.w4.bin").open("rb") as source:
             source.seek(int(weight_record["offset"]))
@@ -88,7 +89,8 @@ def validate(
         completed = subprocess.run(
             [
                 str(runner), str(command), str(embedding), str(weight_path),
-                str(parameter_path), str(constants), str(token_id), str(norm_path), str(q_path),
+                str(parameter_path), str(constants), str(token_id), str(norm_path),
+                str(q_path), str(k_path), str(v_path),
             ],
             cwd=ROOT,
             check=True,
@@ -97,40 +99,51 @@ def validate(
         )
         actual_norm = np.fromfile(norm_path, dtype=np.int8).astype(np.float32)
         actual_q = np.fromfile(q_path, dtype="<i2").astype(np.float32)
+        actual_k = np.fromfile(k_path, dtype="<i2").astype(np.float32)
+        actual_v = np.fromfile(v_path, dtype="<i2").astype(np.float32)
 
     profile = manifest["fixed_quantization_profile"]
     with safe_open(checkpoint / "model.safetensors", framework="np") as handle:
         embedding_row = np.asarray(handle.get_tensor("model.embed_tokens.weight")[token_id], dtype=np.float32)
         gamma = np.asarray(handle.get_tensor("model.layers.0.input_layernorm.weight"), dtype=np.float32)
-        bias = np.asarray(handle.get_tensor("model.layers.0.self_attn.q_proj.bias"), dtype=np.float32)
     expected_norm = embedding_row / np.sqrt(
         np.mean(embedding_row * embedding_row, dtype=np.float32) + np.float32(profile["epsilon"])
     ) * gamma
     actual_norm *= np.float32(profile["norm_output_scale"])
-    weights = load_awq_gemm_safetensors(
-        checkpoint, "model.layers.0.self_attn.q_proj", group_size=128
-    )
-    dense = np.empty((QWEN25_HIDDEN, QWEN25_HIDDEN), dtype=np.float32)
-    for group in range(weights.group_count):
-        start = group * weights.group_size
-        stop = min(start + weights.group_size, weights.k)
-        dense[start:stop] = (
-            weights.codes[start:stop].astype(np.float32)
-            - weights.zero_points[group].astype(np.float32)
-        ) * weights.scales[group].astype(np.float32)
-    expected_q = expected_norm @ dense + bias
-    actual_q *= np.float32(composition["linears"][0]["output_scale"])
+    actual_outputs = (actual_q, actual_k, actual_v)
+    projection_metrics: dict[str, dict[str, float]] = {}
+    for index, projection_name in enumerate(("q_proj", "k_proj", "v_proj")):
+        tensor_name = f"model.layers.0.self_attn.{projection_name}"
+        weights = load_awq_gemm_safetensors(checkpoint, tensor_name, group_size=128)
+        dense = np.empty((weights.k, weights.n), dtype=np.float32)
+        for group in range(weights.group_count):
+            start = group * weights.group_size
+            stop = min(start + weights.group_size, weights.k)
+            dense[start:stop] = (
+                weights.codes[start:stop].astype(np.float32)
+                - weights.zero_points[group].astype(np.float32)
+            ) * weights.scales[group].astype(np.float32)
+        with safe_open(checkpoint / "model.safetensors", framework="np") as handle:
+            bias = np.asarray(handle.get_tensor(tensor_name + ".bias"), dtype=np.float32)
+        expected = expected_norm @ dense + bias
+        actual = actual_outputs[index] * np.float32(
+            composition["linears"][index]["output_scale"]
+        )
+        projection_metrics[projection_name] = _metrics(actual, expected)
     norm_metrics = _metrics(actual_norm, expected_norm)
-    q_metrics = _metrics(actual_q, expected_q)
-    if norm_metrics["cosine"] < 0.999 or q_metrics["cosine"] < 0.9999:
-        raise ValueError(f"numeric gate failed: norm={norm_metrics}, q_proj={q_metrics}")
+    if norm_metrics["cosine"] < 0.999 or any(
+        metrics["cosine"] < 0.9995 for metrics in projection_metrics.values()
+    ):
+        raise ValueError(
+            f"numeric gate failed: norm={norm_metrics}, projections={projection_metrics}"
+        )
     return {
         "status": "QWEN25_STATIC_VERTICAL_NUMERIC_PASS",
         "validation_target": manifest["validation_target"],
         "coverage": manifest["coverage"],
         "fail_closed_at": manifest["fail_closed_at"],
         "norm": norm_metrics,
-        "q_proj": q_metrics,
+        "projections": projection_metrics,
         "cmodel": completed.stdout.strip(),
     }
 

@@ -1316,3 +1316,25 @@ python3 soc/tools/lfm2_static_decode_ddr_image.py verify \
   108386、KV 连续会话或三轮性能已通过。下一缺口仍为同一 layer 的 K/V projection、RoPE、
   ring-aware KV update、attention、residual/MLP，以及后续 23 层和 LM Head/Argmax 的完整
   Event/L1 图；完成这些覆盖后才开始真实首 token 和三轮平均吞吐验收。
+
+## 2026-09-10：layer-0 Q/K/V 投影保活
+
+- 首个数值垂直切片继续接入 layer-0 K/V 两个完整 AWQ segment。三个 projection 只消费
+  同一份位于 `0x1000` 的 NPU Norm 输出，不再重复执行或从 DDR 回放 activation。各 segment
+  的 weight/work tensor 地址分别加入 composition 中的全局 artifact offset，因此 selector
+  2/3 可直接绑定共享的 `weights.w4.bin` 与 `parameters.mqr1_bias_i32.bin` 根。
+- compact-C 的 bias seed 与最终 INT16 输出必须整体保活。Q 使用
+  `[0x50000,0x50e00)` 的 56×64-byte tile，K 使用 `[0x50e00,0x51000)` 的 8 个 tile，V
+  使用 `[0x51000,0x51200)` 的 8 个 tile；K/V 文档中的 `bias_l1`、`output_i32_t*` 和
+  `output_l1_t*` 分别统一平移 `0xe00`、`0x1000`。三段共享 weight L1 scratch，故当前依赖
+  链明确按 Q→K→V 串行，避免下一段 DMA 提前覆盖前一段 weight buffer。
+- position=29、token=198 的真实 CModel 图现为 **229 条 cmd128、3,664 byte、115,498
+  cycle**，core active 115,498、DMA active 112,396、Matrix MAC active 18,432。官方 AWQ
+  FP32 参考下，Q/K/V cosine 分别为 **0.9999997616 / 1.0000000000 /
+  0.9998822808**，RMSE 分别为 **0.005772065 / 0.005668789 / 0.000578502**，最大绝对
+  误差为 **0.032438278 / 0.020305634 / 0.001757015**。结构回归还校验三路输出地址互斥、
+  activation DMA 删除和 projection 间依赖。
+- artifact 格式升级为 `transformer_npu.qwen25_static_qkv_vertical_slice.v1`，仍固定
+  `whole_token_executable=false`，并在 `layer_0_q_rope` fail-closed。当前数据只能证明
+  embedding→Norm→Q/K/V 的真实数值链，不能证明 RoPE、KV cache、attention、完整 layer、
+  首 token 或多轮吞吐。

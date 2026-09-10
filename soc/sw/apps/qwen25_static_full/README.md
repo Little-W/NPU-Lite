@@ -34,10 +34,12 @@ as integer parts per million to keep soft floating-point out of RV64 code.
 `compiler/tvm_backend/qwen25_static_vertical_slice.py` is the first executable
 producer milestone.  It replaces the staged activation input with a fixed,
 calibrated INT8 embedding table and connects NPU `GATHER_ND` to the layer-0
-input RMSNorm and complete layer-0 q_proj.  Its manifest always carries
-`whole_token_executable=false` and `fail_closed_at=layer_0_k_proj`, so the
-`Q25FUL1` packager rejects it.  The CPU writes only the 32-bit token ID; it does
-not quantize or move the 896-element activation.
+input RMSNorm and complete layer-0 Q/K/V projections.  Q, K, and V retain their
+compact-C outputs in nonoverlapping L1 regions.  Its manifest always carries
+`whole_token_executable=false` and currently
+`fail_closed_at=layer_0_q_rope`, so the `Q25FUL1` packager rejects it.  The CPU
+writes only the 32-bit token ID; it does not quantize or move the 896-element
+activation.
 
 The real-checkpoint gate can be reproduced after building the CModel library:
 
