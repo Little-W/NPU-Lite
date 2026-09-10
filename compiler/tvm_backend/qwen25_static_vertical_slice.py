@@ -43,13 +43,25 @@ K_ROPE_L1 = 0x53200
 V_PACKED_L1 = 0x53300
 ROPE_COEFFICIENT_L1 = 0x53400
 KV_INDEX_L1 = 0x53480
+ATTENTION_PARAMS_L1 = 0x53500
+ATTENTION_KV_PAIR_L1 = 0x53600
+ATTENTION_Q_PANEL_L1 = 0x53800
+ATTENTION_K_PANEL_L1 = 0x53A00
+ATTENTION_MATRIX_C_L1 = 0x54200
+ATTENTION_SCORE_L1 = 0x54300
+ATTENTION_PROBABILITY_L1 = 0x54700
+ATTENTION_V_PANEL_L1 = 0x54B00
+ATTENTION_CONTEXT_L1 = 0x54C00
 QWEN25_HIDDEN = 896
 QWEN25_VOCAB = 151936
 QWEN25_LAYERS = 24
+QWEN25_QUERY_HEADS = 14
 QWEN25_KV_HEADS = 2
 QWEN25_HEAD_DIM = 64
 KV_RECORD_BYTES = QWEN25_KV_HEADS * QWEN25_HEAD_DIM * 2
 NORM_PARAMETER_BYTES = 64
+ATTENTION_PARAMETER_BYTES = 3 * 64
+ATTENTION_SCORE_STRIDE_BYTES = 64
 
 
 class Qwen25VerticalSliceError(ValueError):
@@ -58,6 +70,10 @@ class Qwen25VerticalSliceError(ValueError):
 
 def _sha256(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
+
+
+def _align64(value: int) -> int:
+    return (value + 63) & ~63
 
 
 def _read_json(path: Path) -> dict[str, Any]:
@@ -378,6 +394,92 @@ def build_document(
                 },
             }
         )
+        if position == 0:
+            attention_parameter_offset = _align64(
+                constants_parameter_bytes
+                + QWEN25_HIDDEN
+                + NORM_PARAMETER_BYTES
+                + 136
+            )
+            tensors.update(
+                {
+                    "full_attention_parameters_ddr": {
+                        "addr": attention_parameter_offset,
+                        "space": "ddr",
+                        "base_select": "work",
+                        "dtype": "int32",
+                        "region_bytes": ATTENTION_PARAMETER_BYTES,
+                    },
+                    "full_attention_score_requant_l1": {
+                        "addr": ATTENTION_PARAMS_L1,
+                        "space": "l1",
+                        "dtype": "int32",
+                        "region_bytes": 64,
+                    },
+                    "full_attention_softmax_l1": {
+                        "addr": ATTENTION_PARAMS_L1 + 64,
+                        "space": "l1",
+                        "dtype": "int32",
+                        "region_bytes": 64,
+                    },
+                    "full_attention_context_requant_l1": {
+                        "addr": ATTENTION_PARAMS_L1 + 128,
+                        "space": "l1",
+                        "dtype": "int32",
+                        "region_bytes": 64,
+                    },
+                    "full_attention_kv_pair_l1": {
+                        "addr": ATTENTION_KV_PAIR_L1,
+                        "space": "l1",
+                        "dtype": "int16",
+                        "region_bytes": 2 * KV_RECORD_BYTES,
+                    },
+                    "full_attention_q_panel_l1": {
+                        "addr": ATTENTION_Q_PANEL_L1,
+                        "space": "l1",
+                        "dtype": "int16",
+                        "region_bytes": QWEN25_HEAD_DIM * 8,
+                    },
+                    "full_attention_k_panel_l1": {
+                        "addr": ATTENTION_K_PANEL_L1,
+                        "space": "l1",
+                        "dtype": "int16",
+                        "region_bytes": QWEN25_HEAD_DIM * 32,
+                    },
+                    "full_attention_matrix_c_l1": {
+                        "addr": ATTENTION_MATRIX_C_L1,
+                        "space": "l1",
+                        "dtype": "int32",
+                        "region_bytes": 64,
+                    },
+                    "full_attention_scores_l1": {
+                        "addr": ATTENTION_SCORE_L1,
+                        "space": "l1",
+                        "dtype": "int16",
+                        "region_bytes": QWEN25_QUERY_HEADS
+                        * ATTENTION_SCORE_STRIDE_BYTES,
+                    },
+                    "full_attention_probabilities_l1": {
+                        "addr": ATTENTION_PROBABILITY_L1,
+                        "space": "l1",
+                        "dtype": "int16",
+                        "region_bytes": QWEN25_QUERY_HEADS
+                        * ATTENTION_SCORE_STRIDE_BYTES,
+                    },
+                    "full_attention_v_panel_l1": {
+                        "addr": ATTENTION_V_PANEL_L1,
+                        "space": "l1",
+                        "dtype": "int16",
+                        "region_bytes": 32,
+                    },
+                    "full_attention_context_l1": {
+                        "addr": ATTENTION_CONTEXT_L1,
+                        "space": "l1",
+                        "dtype": "int8",
+                        "region_bytes": QWEN25_HIDDEN,
+                    },
+                }
+            )
     operations: list[dict[str, Any]] = []
 
     def append(name: str, engine: str, opcode: str, fields: dict[str, Any]) -> None:
@@ -386,7 +488,13 @@ def build_document(
             "engine": engine,
             "opcode": opcode,
             "fields": fields,
-            "depends_on": [] if not operations else [operations[-1]["name"]],
+            # These control/Complex glue operations form a deliberately
+            # serial vertical slice.  ``ordered`` makes the scheduler drain
+            # every older task before admitting the operation and avoids
+            # consuming one permanent event ID per step in a long static
+            # program.  The large GEMM documents retain their own bounded
+            # dependency graph and can still overlap DMA with Matrix work.
+            "flags": {"ordered": True},
         }
         operations.append(operation)
 
@@ -539,6 +647,232 @@ def build_document(
         coverage.extend(
             ["layer_0_q_rope", "layer_0_k_rope", "layer_0_kv_ring_update"]
         )
+        if position == 0:
+            append(
+                "full.layer0.attention.parameters",
+                "dma",
+                "COPY_1D",
+                {
+                    "common": {
+                        "src0": "full_attention_parameters_ddr",
+                        "dst": "full_attention_score_requant_l1",
+                    },
+                    "dma": {
+                        "shape": [ATTENTION_PARAMETER_BYTES // 4],
+                        "count": ATTENTION_PARAMETER_BYTES // 4,
+                    },
+                },
+            )
+            append(
+                "full.layer0.attention.kv_ring_gather",
+                "dma",
+                "GATHER_ND",
+                {
+                    "common": {
+                        "src0": "full_kv_ring_ddr",
+                        "aux0": "full_kv_indices_l1",
+                        "dst": "full_attention_kv_pair_l1",
+                    },
+                    "dma": {
+                        "block_count": 2,
+                        "block_bytes": KV_RECORD_BYTES,
+                    },
+                },
+            )
+            query_heads_per_kv_head = QWEN25_QUERY_HEADS // QWEN25_KV_HEADS
+            for kv_head in range(QWEN25_KV_HEADS):
+                append(
+                    f"full.layer0.attention.qk.k{kv_head}_panel",
+                    "dma",
+                    "SPLIT",
+                    {
+                        "common": {
+                            "src0": {
+                                "addr": ATTENTION_KV_PAIR_L1
+                                + kv_head * QWEN25_HEAD_DIM * 2,
+                                "space": "l1",
+                                "dtype": "int16",
+                            },
+                            "dst": "full_attention_k_panel_l1",
+                        },
+                        "dma": {
+                            "segment_count": QWEN25_HEAD_DIM,
+                            "segment_bytes": 2,
+                            "segment_stride": 32,
+                        },
+                    },
+                )
+                for subhead in range(query_heads_per_kv_head):
+                    query_head = kv_head * query_heads_per_kv_head + subhead
+                    append(
+                        f"full.layer0.attention.qk.q{query_head}_panel",
+                        "dma",
+                        "SPLIT",
+                        {
+                            "common": {
+                                "src0": {
+                                    "addr": Q_ROPE_L1
+                                    + query_head * QWEN25_HEAD_DIM * 2,
+                                    "space": "l1",
+                                    "dtype": "int16",
+                                },
+                                "dst": "full_attention_q_panel_l1",
+                            },
+                            "dma": {
+                                "segment_count": QWEN25_HEAD_DIM,
+                                "segment_bytes": 2,
+                                "segment_stride": 8,
+                            },
+                        },
+                    )
+                    append(
+                        f"full.layer0.attention.qk.head{query_head}",
+                        "matrix",
+                        "DIRECT_GEMM",
+                        {
+                            "common": {
+                                "src0": "full_attention_q_panel_l1",
+                                "src1": "full_attention_k_panel_l1",
+                                "dst": "full_attention_matrix_c_l1",
+                            },
+                            "matrix": {
+                                "m": 1,
+                                "n": 1,
+                                "k": QWEN25_HEAD_DIM,
+                                "requant_shift": 0,
+                                "accumulate_c": False,
+                                "compact_a": True,
+                                "compact_c": True,
+                                "final_output": True,
+                                "overflow_mode": "saturate",
+                            },
+                        },
+                    )
+                    append(
+                        f"full.layer0.attention.score_requant.head{query_head}",
+                        "complex",
+                        "REQUANTIZE",
+                        {
+                            "common": {
+                                "src0": "full_attention_matrix_c_l1",
+                                "dst": {
+                                    "addr": ATTENTION_SCORE_L1
+                                    + query_head * ATTENTION_SCORE_STRIDE_BYTES,
+                                    "space": "l1",
+                                    "dtype": "int16",
+                                },
+                                "quant_params": "full_attention_score_requant_l1",
+                            },
+                            "complex": {"rows": 1, "length": 1},
+                        },
+                    )
+            for query_head in range(QWEN25_QUERY_HEADS):
+                append(
+                    f"full.layer0.attention.softmax.head{query_head}",
+                    "complex",
+                    "SOFTMAX",
+                    {
+                        "common": {
+                            "src0": {
+                                "addr": ATTENTION_SCORE_L1
+                                + query_head * ATTENTION_SCORE_STRIDE_BYTES,
+                                "space": "l1",
+                                "dtype": "int16",
+                            },
+                            "dst": {
+                                "addr": ATTENTION_PROBABILITY_L1
+                                + query_head * ATTENTION_SCORE_STRIDE_BYTES,
+                                "space": "l1",
+                                "dtype": "int16",
+                            },
+                            "quant_params": "full_attention_softmax_l1",
+                        },
+                        "complex": {
+                            "rows": 1,
+                            "length": 1,
+                            "valid_length": 1,
+                            "function": "softmax",
+                            "mask_mode": "none",
+                        },
+                    },
+                )
+            for kv_head in range(QWEN25_KV_HEADS):
+                for output_start in range(0, QWEN25_HEAD_DIM, 16):
+                    append(
+                        f"full.layer0.attention.pv.v{kv_head}.c{output_start}",
+                        "dma",
+                        "COPY_1D",
+                        {
+                            "common": {
+                                "src0": {
+                                    "addr": ATTENTION_KV_PAIR_L1
+                                    + KV_RECORD_BYTES
+                                    + kv_head * QWEN25_HEAD_DIM * 2
+                                    + output_start * 2,
+                                    "space": "l1",
+                                    "dtype": "int16",
+                                },
+                                "dst": "full_attention_v_panel_l1",
+                            },
+                            "dma": {"shape": [32], "count": 32},
+                        },
+                    )
+                    for subhead in range(query_heads_per_kv_head):
+                        query_head = kv_head * query_heads_per_kv_head + subhead
+                        append(
+                            f"full.layer0.attention.pv.head{query_head}.c{output_start}",
+                            "matrix",
+                            "DIRECT_GEMM",
+                            {
+                                "common": {
+                                    "src0": {
+                                        "addr": ATTENTION_PROBABILITY_L1
+                                        + query_head * ATTENTION_SCORE_STRIDE_BYTES,
+                                        "space": "l1",
+                                        "dtype": "int16",
+                                    },
+                                    "src1": "full_attention_v_panel_l1",
+                                    "dst": "full_attention_matrix_c_l1",
+                                },
+                                "matrix": {
+                                    "m": 1,
+                                    "n": 16,
+                                    "k": 1,
+                                    "requant_shift": 0,
+                                    "accumulate_c": False,
+                                    "compact_a": True,
+                                    "compact_c": True,
+                                    "final_output": True,
+                                    "overflow_mode": "saturate",
+                                },
+                            },
+                        )
+                        append(
+                            f"full.layer0.attention.context_requant.head{query_head}.c{output_start}",
+                            "complex",
+                            "REQUANTIZE",
+                            {
+                                "common": {
+                                    "src0": "full_attention_matrix_c_l1",
+                                    "dst": {
+                                        "addr": ATTENTION_CONTEXT_L1
+                                        + query_head * QWEN25_HEAD_DIM
+                                        + output_start,
+                                        "space": "l1",
+                                        "dtype": "int8",
+                                    },
+                                    "quant_params": "full_attention_context_requant_l1",
+                                },
+                                "complex": {"rows": 1, "length": 16},
+                            },
+                        )
+            coverage.extend(
+                [
+                    "layer_0_attention_qk",
+                    "layer_0_attention_softmax",
+                    "layer_0_attention_pv",
+                ]
+            )
 
     return {
         "schema_version": 1,
@@ -554,7 +888,8 @@ def build_document(
             "artifact_kind": "qwen25_activation_replay_free_vertical_slice",
             "coverage": coverage,
             "next_missing_operator": (
-                "layer_0_attention_qk" if position is not None
+                "layer_0_attention_o_proj" if position == 0
+                else "layer_0_attention_qk" if position is not None
                 else "layer_0_q_rope" if qkv
                 else "layer_0_k_proj"
             ),
@@ -606,6 +941,13 @@ def produce(
             raise Qwen25VerticalSliceError(
                 f"composition {projection_name} scale does not match calibration"
             )
+    attention_output_scale = _calibration_scale(
+        calibration, "model.layers.0.self_attn.o_proj.input"
+    )
+    if float(composition["linears"][3]["activation_scale"]) != attention_output_scale:
+        raise Qwen25VerticalSliceError(
+            "composition o_proj input scale does not match calibration"
+        )
     config = _read_json(checkpoint / "config.json")
     if int(config.get("hidden_size", -1)) != QWEN25_HIDDEN or int(config.get("vocab_size", -1)) != QWEN25_VOCAB:
         raise Qwen25VerticalSliceError("checkpoint is not Qwen2.5-0.5B")
@@ -642,7 +984,48 @@ def produce(
         "<II", key_record, value_record
     )
     constants_image = projection_parameters + gamma_image + qnorm + rope_and_indices
-    if len(constants_image) != parameter_end + QWEN25_HIDDEN + NORM_PARAMETER_BYTES + 136:
+    attention_profile: dict[str, float] | None = None
+    if position == 0:
+        q_scale = float(composition["linears"][0]["output_scale"])
+        k_scale = float(composition["linears"][1]["output_scale"])
+        v_scale = float(composition["linears"][2]["output_scale"])
+        # The position-zero QK dot products already exceed the signed INT16
+        # range at 1/256.  Keep enough headroom for the calibrated layer-0
+        # range so clipping does not distort the following softmax.
+        score_scale = 1.0 / 32.0
+        probability_scale = 1.0 / 32767.0
+        score_requant = integer_requant.prepare_qrequant_parameters(
+            q_scale * k_scale / math.sqrt(QWEN25_HEAD_DIM),
+            score_scale,
+            0,
+            "int16",
+        ).pack()
+        softmax = integer_requant.prepare_qsoftmax_parameters(
+            score_scale,
+            0,
+            probability_scale,
+            0,
+            "int16",
+        ).pack()
+        context_requant = integer_requant.prepare_qrequant_parameters(
+            probability_scale * v_scale,
+            attention_output_scale,
+            0,
+            "int8",
+        ).pack()
+        attention_offset = _align64(len(constants_image))
+        constants_image += bytes(attention_offset - len(constants_image))
+        constants_image += score_requant + softmax + context_requant
+        attention_profile = {
+            "score_scale": score_scale,
+            "score_zero_point": 0,
+            "probability_scale": probability_scale,
+            "probability_zero_point": 0,
+            "context_output_scale": attention_output_scale,
+            "context_output_zero_point": 0,
+        }
+    minimum_constants = parameter_end + QWEN25_HIDDEN + NORM_PARAMETER_BYTES + 136
+    if len(constants_image) < minimum_constants:
         raise AssertionError("unexpected constants image size")
     document = build_document(
         projections[0][1],
@@ -683,7 +1066,10 @@ def produce(
         "format": FORMAT,
         "format_version": 1,
         "whole_token_executable": False,
-        "fail_closed_at": "layer_0_attention_qk",
+        "fail_closed_at": (
+            "layer_0_attention_o_proj" if position == 0
+            else "layer_0_attention_qk"
+        ),
         "coverage": document["metadata"]["coverage"],
         "activation_replay": False,
         "host_dynamic_quantization": False,
@@ -703,6 +1089,9 @@ def produce(
             "kv_capacity": kv_capacity,
             "kv_write_slot": kv_slot,
             "kv_token_stride_bytes": QWEN25_LAYERS * 2 * KV_RECORD_BYTES,
+            "attention_context_l1_addr": (
+                ATTENTION_CONTEXT_L1 if position == 0 else None
+            ),
             "command_count": len(compiled),
             "global_base_selectors": {
                 "embedding": 1,
@@ -721,6 +1110,7 @@ def produce(
             "epsilon": epsilon,
             "rope_theta": theta,
             "gamma_max_abs_error": gamma_error,
+            "position_zero_attention": attention_profile,
         },
         "artifacts": records,
         "external_ranges": {

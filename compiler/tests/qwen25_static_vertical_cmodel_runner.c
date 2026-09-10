@@ -16,8 +16,14 @@
 #define V_OUTPUT_L1 0x51000u
 #define Q_ROPE_L1 0x52800u
 #define K_ROPE_L1 0x53200u
+#define KV_INDEX_L1 0x53480u
+#define ATTENTION_SCORE_L1 0x54300u
+#define ATTENTION_PROBABILITY_L1 0x54700u
+#define ATTENTION_CONTEXT_L1 0x54c00u
 #define HIDDEN 896u
 #define KV_WIDTH 128u
+#define QUERY_HEADS 14u
+#define ATTENTION_SCORE_BYTES (QUERY_HEADS * 64u)
 #define KV_BYTES (16u * 1024u * 1024u)
 #define CMD_BYTES 16u
 
@@ -93,8 +99,8 @@ int main(int argc, char **argv)
     uint32_t token_id, command_count, command_start, index;
     int exit_code = 1;
 
-    if (argc != 13) {
-        fprintf(stderr, "usage: runner CMD EMBED WEIGHT CONST TOKEN NORM Q K V QROPE KROPE KVPAIR\n");
+    if (argc != 13 && argc != 16) {
+        fprintf(stderr, "usage: runner CMD EMBED WEIGHT CONST TOKEN NORM Q K V QROPE KROPE KVPAIR [SCORE PROB CONTEXT]\n");
         return 2;
     }
     commands = read_file(argv[1], &command_bytes);
@@ -173,8 +179,8 @@ int main(int argc, char **argv)
     memcpy(k_rope, l1 + K_ROPE_L1, sizeof(k_rope));
     {
         uint32_t key_index = 0u, value_index = 0u;
-        memcpy(&key_index, constants + constant_bytes - 8u, sizeof(key_index));
-        memcpy(&value_index, constants + constant_bytes - 4u, sizeof(value_index));
+        memcpy(&key_index, l1 + KV_INDEX_L1, sizeof(key_index));
+        memcpy(&value_index, l1 + KV_INDEX_L1 + 4u, sizeof(value_index));
         if ((uint64_t)value_index * KV_WIDTH * 2u + KV_WIDTH * 2u > KV_BYTES) {
             fprintf(stderr, "KV output index is outside runner ring\n");
             goto cleanup;
@@ -193,6 +199,15 @@ int main(int argc, char **argv)
         write_file(argv[11], k_rope, sizeof(k_rope)) != 0 ||
         write_file(argv[12], kv_pair, sizeof(kv_pair)) != 0) {
         fprintf(stderr, "cannot write vertical slice outputs\n");
+        goto cleanup;
+    }
+    if (argc == 16 &&
+        (write_file(argv[13], l1 + ATTENTION_SCORE_L1,
+                    ATTENTION_SCORE_BYTES) != 0 ||
+         write_file(argv[14], l1 + ATTENTION_PROBABILITY_L1,
+                    ATTENTION_SCORE_BYTES) != 0 ||
+         write_file(argv[15], l1 + ATTENTION_CONTEXT_L1, HIDDEN) != 0)) {
+        fprintf(stderr, "cannot write position-zero Attention outputs\n");
         goto cleanup;
     }
     printf("QWEN25_STATIC_VERTICAL_CMODEL_PASS token=%u commands=%u cycles=%" PRIu64

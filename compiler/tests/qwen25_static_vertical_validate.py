@@ -71,6 +71,9 @@ def validate(
         q_rope_path = temporary / "q_rope.i16.bin"
         k_rope_path = temporary / "k_rope.i16.bin"
         kv_pair_path = temporary / "kv_pair.i16.bin"
+        attention_score_path = temporary / "attention_score.i16.bin"
+        attention_probability_path = temporary / "attention_probability.i16.bin"
+        attention_context_path = temporary / "attention_context.i8.bin"
         runner = temporary / "runner"
         with (composition_dir / "weights.w4.bin").open("rb") as source:
             source.seek(int(weight_record["offset"]))
@@ -89,13 +92,19 @@ def validate(
                 str(runner), str(command), str(embedding), str(weight_path),
                 str(constants), str(token_id), str(norm_path), str(q_path),
                 str(k_path), str(v_path), str(q_rope_path), str(k_rope_path),
-                str(kv_pair_path),
+                str(kv_pair_path), str(attention_score_path),
+                str(attention_probability_path), str(attention_context_path),
             ],
             cwd=ROOT,
-            check=True,
+            check=False,
             capture_output=True,
             text=True,
         )
+        if completed.returncode != 0:
+            raise ValueError(
+                "vertical-slice CModel failed: "
+                + completed.stderr.strip()
+            )
         actual_norm = np.fromfile(norm_path, dtype=np.int8).astype(np.float32)
         actual_q = np.fromfile(q_path, dtype="<i2").astype(np.float32)
         actual_k = np.fromfile(k_path, dtype="<i2").astype(np.float32)
@@ -103,6 +112,15 @@ def validate(
         actual_q_rope = np.fromfile(q_rope_path, dtype="<i2").astype(np.float32)
         actual_k_rope = np.fromfile(k_rope_path, dtype="<i2").astype(np.float32)
         kv_pair = np.fromfile(kv_pair_path, dtype="<i2")
+        attention_scores = np.fromfile(
+            attention_score_path, dtype="<i2"
+        ).reshape(14, 32)[:, 0].astype(np.float32)
+        attention_probabilities = np.fromfile(
+            attention_probability_path, dtype="<i2"
+        ).reshape(14, 32)[:, 0].astype(np.float32)
+        attention_context = np.fromfile(
+            attention_context_path, dtype=np.int8
+        ).astype(np.float32)
 
     profile = manifest["fixed_quantization_profile"]
     with safe_open(checkpoint / "model.safetensors", framework="np") as handle:
@@ -152,6 +170,7 @@ def validate(
 
     q_scale = np.float32(composition["linears"][0]["output_scale"])
     k_scale = np.float32(composition["linears"][1]["output_scale"])
+    v_scale = np.float32(composition["linears"][2]["output_scale"])
     rope_metrics = {
         "q_rope": _metrics(actual_q_rope * q_scale, rotate(expected_outputs["q_proj"], 14)),
         "k_rope": _metrics(actual_k_rope * k_scale, rotate(expected_outputs["k_proj"], 2)),
@@ -162,12 +181,45 @@ def validate(
         kv_pair[128:], raw_v
     ):
         raise ValueError("KV ring does not contain exact K-RoPE/V projection codes")
+    attention_profile = profile["position_zero_attention"]
+    q_heads = actual_q_rope.reshape(14, 64) * q_scale
+    k_heads = actual_k_rope.reshape(2, 64) * k_scale
+    expected_scores = np.empty(14, dtype=np.float32)
+    for query_head in range(14):
+        expected_scores[query_head] = np.dot(
+            q_heads[query_head], k_heads[query_head // 7]
+        ) / np.sqrt(np.float32(64.0))
+    score_metrics = _metrics(
+        attention_scores * np.float32(attention_profile["score_scale"]),
+        expected_scores,
+    )
+    probability_values = attention_probabilities * np.float32(
+        attention_profile["probability_scale"]
+    )
+    # Position zero has a one-element softmax, so PV must reproduce the
+    # quantized V codes exactly (modulo the programmed output requantizer).
+    # Compare against that hardware-visible tensor; V-vs-float error is
+    # already covered independently by the projection metric above.
+    expected_context = np.repeat(
+        (actual_v.reshape(2, 64) * v_scale), 7, axis=0
+    ).reshape(-1)
+    context_metrics = _metrics(
+        attention_context * np.float32(attention_profile["context_output_scale"]),
+        expected_context,
+    )
     norm_metrics = _metrics(actual_norm, expected_norm)
     if norm_metrics["cosine"] < 0.999 or any(
         metrics["cosine"] < 0.9995 for metrics in projection_metrics.values()
-    ) or any(metrics["cosine"] < 0.9995 for metrics in rope_metrics.values()):
+    ) or any(metrics["cosine"] < 0.9995 for metrics in rope_metrics.values()) \
+            or score_metrics["cosine"] < 0.999 \
+            or float(np.max(np.abs(probability_values - 1.0))) > 1.0e-3 \
+            or context_metrics["cosine"] < 0.999:
         raise ValueError(
-            f"numeric gate failed: norm={norm_metrics}, projections={projection_metrics}"
+            f"numeric gate failed: norm={norm_metrics}, projections={projection_metrics}, "
+            f"scores={score_metrics}, actual_scores={attention_scores.tolist()}, "
+            f"expected_scores={expected_scores.tolist()}, "
+            f"probability={probability_values.tolist()}, "
+            f"context={context_metrics}"
         )
     return {
         "status": "QWEN25_STATIC_VERTICAL_NUMERIC_PASS",
@@ -177,6 +229,11 @@ def validate(
         "norm": norm_metrics,
         "projections": projection_metrics,
         "rope": rope_metrics,
+        "attention_scores": score_metrics,
+        "attention_probability_max_abs_error": float(
+            np.max(np.abs(probability_values - 1.0))
+        ),
+        "attention_context": context_metrics,
         "kv_ring_exact_codes": True,
         "cmodel": completed.stdout.strip(),
     }

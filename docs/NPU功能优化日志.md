@@ -1488,3 +1488,17 @@ python3 soc/tools/lfm2_static_decode_ddr_image.py verify \
   优化到目标值。现有 2.177302 token/s 仍只代表 staged 单 token，不能作为完整部署的
   2.1 token/s 结论。当前 `Q25FUL1` 生产器尚未完成全图，所以本项没有宣称三轮 RTL
   仿真已经启动或通过。
+
+## 2026-09-10：Qwen2.5 layer-0 Attention 数值垂直切片
+
+- 首个无 activation replay 的静态垂直切片已从 Q/K/V、RoPE 和 KV 写入继续推进到
+  `QK -> Softmax -> PV`，覆盖 430 条真实 NPU 指令；未实现边界前移到
+  `layer_0_attention_o_proj`，仍保持 `whole_token_executable=false`。
+- 修正 Attention 参数块的 INT32 DMA 语义、KV index 的 L1 读取位置、Direct Matrix compact-C
+  输出布局以及 score/probability/context 缓冲区重叠。QK 的 INT16 scale 从 1/256 调整为
+  1/32，避免真实首位置 score 在进入 Softmax 前饱和。
+- `tf_2_18` CModel 数值门禁通过：QK score 余弦 **1.0**、最大绝对误差 **0.015015**；
+  position 0 的 Softmax 概率最大绝对误差 **0**；PV context 余弦 **0.999788**、RMSE
+  **0.000740**。KV ring 保持 K-RoPE/V INT16 code 逐元素一致。
+- 该切片实测 **146,004 cycles**，其中 core active 146,004、DMA active 138,008、Matrix MAC
+  active 21,456。该数据仅用于定位完整图的搬运与流水问题，不能换算成完整 token/s。
