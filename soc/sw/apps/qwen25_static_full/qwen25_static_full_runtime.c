@@ -1,0 +1,311 @@
+/* Persistent Qwen2.5 full-token session.  CPU work is scalar control only. */
+
+#include "qwen25_static_full_runtime.h"
+
+#define QWEN25_FULL_FLAG_POSITION_SPECIALIZED UINT32_C(1)
+#define QWEN25_FULL_FLAG_KV_RING UINT32_C(2)
+
+static void zero_bytes(void *raw, size_t bytes)
+{
+    volatile uint8_t *destination = (volatile uint8_t *)raw;
+    while (bytes != 0u) {
+        *destination++ = 0u;
+        --bytes;
+    }
+}
+
+static uint32_t load_le32(const uint8_t *source)
+{
+    return (uint32_t)source[0] | ((uint32_t)source[1] << 8u) |
+           ((uint32_t)source[2] << 16u) | ((uint32_t)source[3] << 24u);
+}
+
+static uint64_t load_le64(const uint8_t *source)
+{
+    uint64_t value = 0u;
+    uint32_t index;
+    for (index = 0u; index < 8u; ++index) {
+        value |= (uint64_t)source[index] << (index * 8u);
+    }
+    return value;
+}
+
+static void decode_header(const uint8_t *source,
+                          qwen25_full_package_header_t *header)
+{
+    uint32_t index;
+    zero_bytes(header, sizeof(*header));
+    header->magic = load_le64(source);
+    header->version = load_le32(source + 8u);
+    header->header_bytes = load_le32(source + 12u);
+    header->position_record_bytes = load_le32(source + 16u);
+    header->position_count = load_le32(source + 20u);
+    header->first_position = load_le32(source + 24u);
+    header->kv_capacity_tokens = load_le32(source + 28u);
+    header->vocabulary_size = load_le32(source + 32u);
+    header->layer_count = load_le32(source + 36u);
+    header->kv_head_count = load_le32(source + 40u);
+    header->head_dim = load_le32(source + 44u);
+    header->kv_element_bytes = load_le32(source + 48u);
+    header->kv_token_stride_bytes = load_le32(source + 52u);
+    header->input_token_l1 = load_le32(source + 56u);
+    header->output_token_l1 = load_le32(source + 60u);
+    header->flags = load_le32(source + 64u);
+    header->reserved0 = load_le32(source + 68u);
+    header->total_bytes = load_le64(source + 72u);
+    header->position_table_offset = load_le64(source + 80u);
+    header->commands_offset = load_le64(source + 88u);
+    header->embedding_offset = load_le64(source + 96u);
+    header->weights_offset = load_le64(source + 104u);
+    header->constants_offset = load_le64(source + 112u);
+    header->tokenizer_offset = load_le64(source + 120u);
+    header->initial_kv_offset = load_le64(source + 128u);
+    for (index = 0u; index < 32u; ++index) {
+        header->package_digest[index] = source[136u + index];
+    }
+}
+
+static void decode_position(const qwen25_full_session_t *session, uint32_t index,
+                            qwen25_full_position_record_t *record)
+{
+    const uint8_t *source = session->package_bytes +
+        session->package.position_table_offset +
+        (uint64_t)index * QWEN25_FULL_POSITION_RECORD_BYTES;
+    uint32_t byte;
+    zero_bytes(record, sizeof(*record));
+    record->position = load_le32(source);
+    record->valid_tokens = load_le32(source + 4u);
+    record->command_offset = load_le64(source + 8u);
+    record->command_count = load_le32(source + 16u);
+    record->kv_write_slot = load_le32(source + 20u);
+    record->max_cycles = load_le64(source + 24u);
+    for (byte = 0u; byte < 32u; ++byte) {
+        record->command_sha256[byte] = source[32u + byte];
+    }
+}
+
+static int checked_range(uint64_t offset, uint64_t bytes, uint64_t total)
+{
+    return offset <= total && bytes <= total - offset;
+}
+
+static uint32_t add_pe(qwen25_full_pe_counters_t *total,
+                       const qwen25_full_pe_counters_t *before,
+                       const qwen25_full_pe_counters_t *after)
+{
+    if (after->active_cycles < before->active_cycles ||
+        after->issued_slots < before->issued_slots ||
+        after->occupied_slots < before->occupied_slots) {
+        return QWEN25_FULL_EDEVICE;
+    }
+    total->active_cycles += after->active_cycles - before->active_cycles;
+    total->issued_slots += after->issued_slots - before->issued_slots;
+    total->occupied_slots += after->occupied_slots - before->occupied_slots;
+    return QWEN25_FULL_OK;
+}
+
+uint32_t qwen25_full_session_init(qwen25_full_session_t *session,
+                                  const void *package_cpu,
+                                  uint64_t package_physical,
+                                  const qwen25_full_platform_t *platform)
+{
+    const qwen25_full_package_header_t *header;
+    const uint8_t *package_bytes = package_cpu;
+    uint64_t table_bytes;
+    uint32_t index;
+
+    if (session == NULL || package_cpu == NULL || platform == NULL ||
+        platform->configure_session == NULL || platform->write_l1_u32 == NULL ||
+        platform->launch_and_wait == NULL ||
+        platform->read_l1_u32 == NULL || platform->uart_token == NULL ||
+        platform->read_pe_counters == NULL ||
+        package_physical > UINT64_MAX - QWEN25_FULL_PACKAGE_HEADER_BYTES) {
+        return QWEN25_FULL_EINVAL;
+    }
+    zero_bytes(session, sizeof(*session));
+    decode_header(package_bytes, &session->package);
+    header = &session->package;
+    if (header->magic != QWEN25_FULL_PACKAGE_MAGIC ||
+        header->version != QWEN25_FULL_PACKAGE_VERSION ||
+        header->header_bytes != QWEN25_FULL_PACKAGE_HEADER_BYTES ||
+        header->position_record_bytes != QWEN25_FULL_POSITION_RECORD_BYTES ||
+        header->position_count == 0u || header->first_position != 0u ||
+        header->kv_capacity_tokens == 0u ||
+        header->vocabulary_size == 0u || header->layer_count == 0u ||
+        header->kv_head_count == 0u || header->head_dim == 0u ||
+        header->kv_element_bytes == 0u || header->kv_token_stride_bytes == 0u ||
+        header->total_bytes < QWEN25_FULL_PACKAGE_HEADER_BYTES ||
+        (header->flags & (QWEN25_FULL_FLAG_POSITION_SPECIALIZED |
+                          QWEN25_FULL_FLAG_KV_RING)) !=
+            (QWEN25_FULL_FLAG_POSITION_SPECIALIZED | QWEN25_FULL_FLAG_KV_RING)) {
+        return QWEN25_FULL_EPACKAGE;
+    }
+    table_bytes = (uint64_t)header->position_count * header->position_record_bytes;
+    if (!checked_range(header->position_table_offset, table_bytes,
+                       header->total_bytes) ||
+        header->commands_offset < header->position_table_offset + table_bytes) {
+        return QWEN25_FULL_EPACKAGE;
+    }
+    session->package_bytes = package_bytes;
+    session->platform = *platform;
+    session->package_physical = package_physical;
+    session->absolute_position = header->first_position;
+    session->retained_first_position = header->first_position;
+    session->next_kv_write_slot = header->first_position % header->kv_capacity_tokens;
+    for (index = 0u; index < header->position_count; ++index) {
+        qwen25_full_position_record_t record;
+        uint64_t command_bytes;
+        uint32_t expected_position = header->first_position + index;
+        uint32_t expected_valid = expected_position + 1u;
+        decode_position(session, index, &record);
+        command_bytes = (uint64_t)record.command_count * 16u;
+        if (expected_valid > header->kv_capacity_tokens) {
+            expected_valid = header->kv_capacity_tokens;
+        }
+        if (record.position != expected_position ||
+            record.valid_tokens != expected_valid || record.command_count == 0u ||
+            record.kv_write_slot != expected_position % header->kv_capacity_tokens ||
+            record.max_cycles == 0u ||
+            !checked_range(record.command_offset, command_bytes,
+                           header->total_bytes)) {
+            zero_bytes(session, sizeof(*session));
+            return QWEN25_FULL_EPACKAGE;
+        }
+    }
+    if (session->platform.configure_session(
+            session->platform.context, package_physical, header) != 0u) {
+        zero_bytes(session, sizeof(*session));
+        return QWEN25_FULL_EDEVICE;
+    }
+    session->initialized = 1u;
+    return QWEN25_FULL_OK;
+}
+
+uint32_t qwen25_full_begin_turn(qwen25_full_session_t *session)
+{
+    if (session == NULL || session->initialized == 0u || session->turn_open != 0u) {
+        return QWEN25_FULL_EINVAL;
+    }
+    session->turn_index++;
+    session->turn_token_index = 0u;
+    session->turn_cycles = 0u;
+    zero_bytes(&session->turn_pe, sizeof(session->turn_pe));
+    session->turn_open = 1u;
+    return QWEN25_FULL_OK;
+}
+
+uint32_t qwen25_full_run_token(qwen25_full_session_t *session,
+                               uint32_t input_token,
+                               uint32_t emit_uart,
+                               uint32_t *output_token)
+{
+    const qwen25_full_package_header_t *header;
+    qwen25_full_position_record_t record;
+    qwen25_full_pe_counters_t before = {0u, 0u, 0u};
+    qwen25_full_pe_counters_t after = {0u, 0u, 0u};
+    qwen25_full_pe_counters_t delta = {0u, 0u, 0u};
+    uint64_t cycles = 0u;
+    uint32_t index;
+    uint32_t token;
+
+    if (session == NULL || session->initialized == 0u ||
+        session->turn_open == 0u || output_token == NULL) {
+        return QWEN25_FULL_EINVAL;
+    }
+    header = &session->package;
+    if (input_token >= header->vocabulary_size ||
+        session->absolute_position < header->first_position) {
+        return QWEN25_FULL_ETOKEN;
+    }
+    index = session->absolute_position - header->first_position;
+    if (index >= header->position_count) {
+        return QWEN25_FULL_EPOSITION;
+    }
+    decode_position(session, index, &record);
+    if (record.kv_write_slot != session->next_kv_write_slot) {
+        return QWEN25_FULL_EPOSITION;
+    }
+    if (emit_uart > 1u ||
+        session->platform.read_pe_counters(session->platform.context, &before) != 0u) {
+        return QWEN25_FULL_EDEVICE;
+    }
+    if (session->platform.write_l1_u32(
+            session->platform.context, header->input_token_l1, input_token) != 0u) {
+        return QWEN25_FULL_EDEVICE;
+    }
+    if (session->platform.launch_and_wait(
+            session->platform.context,
+            session->package_physical + record.command_offset,
+            record.command_count, &cycles) != 0u) {
+        return QWEN25_FULL_EDEVICE;
+    }
+    if (cycles > record.max_cycles) {
+        return QWEN25_FULL_ECYCLES;
+    }
+    if (session->platform.read_l1_u32(
+            session->platform.context, header->output_token_l1, &token) != 0u) {
+        return QWEN25_FULL_EDEVICE;
+    }
+    if (token >= header->vocabulary_size) {
+        return QWEN25_FULL_ETOKEN;
+    }
+    if (session->platform.read_pe_counters(session->platform.context, &after) != 0u ||
+        add_pe(&delta, &before, &after) != QWEN25_FULL_OK) {
+        return QWEN25_FULL_EDEVICE;
+    }
+    session->turn_pe.active_cycles += delta.active_cycles;
+    session->turn_pe.issued_slots += delta.issued_slots;
+    session->turn_pe.occupied_slots += delta.occupied_slots;
+    session->total_pe.active_cycles += delta.active_cycles;
+    session->total_pe.issued_slots += delta.issued_slots;
+    session->total_pe.occupied_slots += delta.occupied_slots;
+
+    /* The completed NPU program has already written K/V to record.kv_write_slot.
+     * Only logical ring metadata changes here; CPU never reads or copies KV. */
+    session->absolute_position++;
+    if (session->retained_token_count < header->kv_capacity_tokens) {
+        session->retained_token_count++;
+    } else {
+        session->retained_first_position++;
+    }
+    session->next_kv_write_slot =
+        session->absolute_position % header->kv_capacity_tokens;
+    session->total_cycles += cycles;
+    session->turn_cycles += cycles;
+    if (emit_uart != 0u) {
+        session->platform.uart_token(session->platform.context, session->turn_index,
+                                     session->turn_token_index, token);
+        session->turn_token_index++;
+    }
+    *output_token = token;
+    return QWEN25_FULL_OK;
+}
+
+uint32_t qwen25_full_end_turn(qwen25_full_session_t *session)
+{
+    if (session == NULL || session->initialized == 0u || session->turn_open == 0u) {
+        return QWEN25_FULL_EINVAL;
+    }
+    session->turn_open = 0u;
+    return QWEN25_FULL_OK;
+}
+
+uint32_t qwen25_full_pe_slot_utilization_ppm(
+    const qwen25_full_pe_counters_t *counters)
+{
+    uint64_t divisor;
+    uint64_t numerator;
+    uint64_t denominator;
+    if (counters == NULL || counters->issued_slots == 0u ||
+        counters->occupied_slots > counters->issued_slots) {
+        return 0u;
+    }
+    if (counters->occupied_slots == counters->issued_slots) return 1000000u;
+    /* Scale both operands before multiplying.  This bounds the product while
+     * keeping the long-session result within one ppm of the exact ratio. */
+    divisor = counters->issued_slots / UINT64_C(1000000) + 1u;
+    numerator = counters->occupied_slots / divisor;
+    denominator = counters->issued_slots / divisor;
+    if (denominator == 0u) return 0u;
+    return (uint32_t)((numerator * UINT64_C(1000000)) / denominator);
+}

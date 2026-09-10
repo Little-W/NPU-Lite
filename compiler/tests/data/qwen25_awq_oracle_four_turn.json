@@ -1,0 +1,22 @@
+{
+  "format": "transformer_npu.qwen25_multiturn_oracle_tokens.v1",
+  "model": "Qwen2.5-0.5B-Instruct-AWQ",
+  "vocabulary_size": 151936,
+  "decode": "greedy",
+  "history_policy": "append_prompt_and_generated_tokens_without_session_reset",
+  "runnable_prompt_tokens": false,
+  "source": {
+    "kind": "matching_official_awq_python_and_cpp_logs",
+    "python_log": ".work/logs/qwen25_awq_python_gpu_multiturn_4x32.log",
+    "python_sha256": "ea1cd6cf378742e12b60500bdec3297b87b6adf4bab69e29f91c90b64727b61f",
+    "cpp_log": ".work/logs/qwen25_awq_cpu_multiturn_4x32.log",
+    "cpp_sha256": "0cd586b16ba29c4fa59b3a9b754e8f1b9ab2c49fc0f9379d115250dbc69cb6a9",
+    "limitation": "The archived logs contain output token IDs but not the four input prompt strings."
+  },
+  "turns": [
+    {"turn": 1, "prompt": null, "expected_token_ids": [108386, 6313, 112169, 102804, 47874, 1773, 109194, 87026, 104139, 86119, 57191, 85106, 100364, 101037, 11319, 151645]},
+    {"turn": 2, "prompt": null, "expected_token_ids": [35946, 99882, 48, 16948, 3837, 20412, 102661, 99718, 102014, 104491, 71304, 105483, 102064, 104949, 3837, 73670, 102104, 86119, 5373, 104223, 87335, 3837, 100636, 71817, 105051, 1773, 151645]},
+    {"turn": 3, "prompt": null, "expected_token_ids": [19, 151645]},
+    {"turn": 4, "prompt": null, "expected_token_ids": [19, 151645]}
+  ]
+}

@@ -1200,3 +1200,44 @@ python3 soc/tools/lfm2_static_decode_ddr_image.py verify \
   `synth_design + opt_design` 结果为 **WNS +0.370 ns、TNS 0**，满足 100 MHz；资源为
   6,883 LUT、4,194 FF、22 DSP。新增逻辑只位于量化发射/响应 pair 选择控制，不进入 PE
   乘累加路径。
+
+## 2026-09-10：Qwen2.5 静态全图 package 与多轮 KV session 契约
+
+- 审计确认 `qwen25_soc_staged_package.py` 的 `Q25STG1` 记录为每个 Linear 保存
+  `activation_offset/activation_bytes`，裸机应用在每段启动前把 INPUT root 指向对应的
+  oracle activation。因此该路径即使执行全部 Linear、LM Head 和 NPU Argmax，也仍是
+  activation replay。`qwen25_awq_cmodel_decode.py --full-cmodel-operators` 虽然让数值算子
+  进入 CModel，但 embedding、逐层调用顺序、KV 的 NumPy 拼接和量化边界仍由 Python
+  编排，不能直接作为静态裸机整图 image。
+- 新增独立的 `Q25FUL1` package ABI。生成器只接受 position-specialized 的完整 token
+  artifact，并强制校验 embedding、RMSNorm、QKV、RoPE、KV update、QK/Softmax/PV、
+  residual、SwiGLU、LM Head 和 Argmax 均属于 NPU 覆盖；`activation_replay`、oracle
+  activation、CPU tensor/float math 或每 token 大张量传输任一存在时立即拒绝。命令、
+  embedding、AWQ weights、constants、tokenizer 和初始 KV image 进入同一个 64-byte
+  对齐的 DDR package，位置表逐条记录命令 SHA-256、cycle 门限和 KV write slot。
+- Qwen2.5 静态 full runtime 维持一个 session，不在 turn 边界重置 NPU 或 KV。每个 token
+  只交接一个 32-bit input、启动并等待一个完整命令 image、读取一个 32-bit Argmax；
+  只有生成 token 才立即触发 UART callback。KV ring 使用
+  `slot = absolute_position % capacity`，满环后仅推进逻辑 retained-first，实际 K/V 写入
+  必须由命令 image 完成，CPU 不读写 KV tensor。package header 和 position record 使用
+  显式 little-endian 字节解码，避免依赖裸机编译器结构体 padding。
+- 每轮验收接口同时采集 Matrix PE `active_cycles/issued_slots/occupied_slots` 的前后差值，
+  runtime 以整数 ppm 报告槽位利用率，不在 RV64 裸机 token 路径引入软浮点。host runner
+  已覆盖三轮、五个连续位置、capacity=3 的 wrap/sliding、逐轮 cycle、逐轮 PE 计数和
+  UART turn/token index；新增 package/contract/runtime 定向回归共 **7/7** 通过。runtime
+  另以 `rv64im_zicsr/lp64`、freestanding、`-Werror` 交叉编译通过，目标文件没有未解析的
+  `memset` 或软浮点符号。
+- 提交了三轮 24-token 与四轮 47-token 的 greedy oracle contract。四轮 Python GPU 与
+  C++ AWQ 日志逐 token 一致；但历史日志没有保存四个输入 prompt，故该 contract 明确
+  标为 `runnable_prompt_tokens=false`，只能校验输出 trace，不能冒充可重放输入。三轮日志
+  保存了 prompt 文本，已按已记录 SHA-256 的官方 tokenizer 固化每轮增量 token IDs；第二、
+  三轮增量的首 token 分别是上一轮尚未被模型消费的最终输出 87026、102064，随后才是
+  assistant 结束标记和新 user prompt，避免在持久 KV session 中丢失轮末 token。该
+  contract 可直接展开为 **81** 次连续 token-image launch，其中 24 次结果进入 UART；
+  三轮分别需要 37、23、21 个 position program。
+- 当前尚无满足 `Q25FUL1` 门禁的 Qwen2.5 完整静态 cmd128 producer，也没有真实 full-token
+  SoC 首 token 或多轮周期。因此已有约 2 token/s 的 staged SoC 数据与 48,023,109-cycle
+  full-operator CModel 数据都不作为本路径的性能通过。下一里程碑依次是：生成 position 0
+  的完整 image 并在 CModel/SoC 对齐 token 108386；覆盖完整 prompt 和同 session 后续
+  position；固化可重放三轮 prompt delta；最后在 timed SoC 上逐轮报告 token、cycle、
+  PE 槽位利用率，三轮平均达到 2 token/s 后再扩大到四轮。

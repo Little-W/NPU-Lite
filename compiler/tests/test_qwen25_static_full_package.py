@@ -1,0 +1,158 @@
+"""Fail-closed tests for the Qwen2.5 full-token SoC package boundary."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import struct
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "tvm_backend"))
+
+import qwen25_static_full_package as package
+
+
+def _sha(payload: bytes) -> str:
+    return hashlib.sha256(payload).hexdigest()
+
+
+class Qwen25StaticFullPackageTests(unittest.TestCase):
+    def _fixture(self, root: Path, count: int = 4) -> list[Path]:
+        shared_payloads = {
+            "embedding": b"E" * 80,
+            "weights": b"W" * 96,
+            "constants": b"C" * 64,
+            "tokenizer": b"T" * 72,
+            # 3 slots * (24 layers * K/V * 2 heads * 64 dims * int16).
+            "initial_kv": bytes(3 * 12288),
+        }
+        shared = {}
+        for name, payload in shared_payloads.items():
+            filename = f"{name}.bin"
+            (root / filename).write_bytes(payload)
+            shared[name] = {
+                "file": filename,
+                "bytes": len(payload),
+                "sha256": _sha(payload),
+            }
+        variants = []
+        for position in range(count):
+            command = bytes([position + 1]) * 32
+            command_name = f"position-{position}.cmd128"
+            (root / command_name).write_bytes(command)
+            valid = min(position + 1, 3)
+            document = {
+                "format": package.TOKEN_ARTIFACT_FORMAT,
+                "whole_token_executable": True,
+                "npu_updates_kv": True,
+                "npu_argmax": True,
+                "position_specialized": True,
+                "activation_replay": False,
+                "oracle_activation_input": False,
+                "runtime_cpu_tensor_math": False,
+                "runtime_cpu_float_math": False,
+                "runtime_cpu_large_tensor_bytes_per_token": 0,
+                "runtime_cpu_scalar_bytes_per_token": 8,
+                "npu_operator_coverage": sorted(package.REQUIRED_NPU_OPERATORS),
+                "position": position,
+                "valid_tokens": valid,
+                "max_cycles": 49_999_999,
+                "command_count": 2,
+                "command": {
+                    "file": command_name,
+                    "bytes": len(command),
+                    "sha256": _sha(command),
+                },
+                "model": {
+                    "name": "Qwen2.5-0.5B-Instruct-AWQ",
+                    "vocabulary": 151936,
+                    "hidden_size": 896,
+                    "layers": 24,
+                    "attention_heads": 14,
+                    "kv_heads": 2,
+                    "head_dim": 64,
+                },
+                "scalar_interface": {
+                    "input_token_l1": 0,
+                    "output_token_l1": 0x17FC0,
+                },
+                "global_address_selectors": dict(package.GLOBAL_ADDRESS_SELECTORS),
+                "kv_ring": {
+                    "capacity_tokens": 3,
+                    "element_bytes": 2,
+                    "token_stride_bytes": 12288,
+                    "layout": "token-layer-kv-head-dimension",
+                    "write_slot": position % 3,
+                    "logical_first_position": position + 1 - valid,
+                },
+                "shared_artifacts": shared,
+            }
+            path = root / f"position-{position}.json"
+            path.write_text(json.dumps(document), encoding="utf-8")
+            variants.append(path)
+        return variants
+
+    def test_builds_wrapped_bounded_full_graph_package(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            variants = self._fixture(root)
+            output = root / "qwen25-full.bin"
+            result = package.build_static_full_package(variants, output)
+
+            self.assertEqual(result["format"], package.FORMAT)
+            self.assertFalse(result["staged_activation_replay"])
+            self.assertEqual(result["bounded_position_range"], {"first": 0, "last": 3})
+            self.assertEqual([row["kv_write_slot"] for row in result["positions"]], [0, 1, 2, 0])
+            self.assertEqual(result["runtime"]["cpu_large_tensor_bytes_per_token"], 0)
+            raw = output.read_bytes()
+            header = package.HEADER.unpack_from(raw)
+            self.assertEqual(header[0], package.MAGIC)
+            self.assertEqual(header[1], package.VERSION)
+            self.assertEqual(header[4], 4)
+            first = package.POSITION_RECORD.unpack_from(raw, package.HEADER_BYTES)
+            last = package.POSITION_RECORD.unpack_from(
+                raw, package.HEADER_BYTES + 3 * package.POSITION_RECORD_BYTES
+            )
+            self.assertEqual((first[0], first[1], first[4]), (0, 1, 0))
+            self.assertEqual((last[0], last[1], last[4]), (3, 3, 0))
+            self.assertEqual(len(first[6]), 32)
+            self.assertEqual(len(raw), result["package_bytes"])
+
+    def test_rejects_staged_activation_replay(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            variants = self._fixture(root, 1)
+            document = json.loads(variants[0].read_text(encoding="utf-8"))
+            document["activation_replay"] = True
+            variants[0].write_text(json.dumps(document), encoding="utf-8")
+            with self.assertRaisesRegex(package.Qwen25StaticFullPackageError,
+                                        "forbidden activation_replay"):
+                package.build_static_full_package(variants, root / "bad.bin")
+
+    def test_rejects_missing_npu_operator_and_bad_kv_slot(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            variants = self._fixture(root, 2)
+            document = json.loads(variants[0].read_text(encoding="utf-8"))
+            document["npu_operator_coverage"].remove("softmax")
+            variants[0].write_text(json.dumps(document), encoding="utf-8")
+            with self.assertRaisesRegex(package.Qwen25StaticFullPackageError,
+                                        "lacks required NPU operators: softmax"):
+                package.build_static_full_package(variants, root / "bad.bin")
+
+            variants = self._fixture(root, 2)
+            document = json.loads(variants[1].read_text(encoding="utf-8"))
+            document["kv_ring"]["write_slot"] = 0
+            variants[1].write_text(json.dumps(document), encoding="utf-8")
+            with self.assertRaisesRegex(package.Qwen25StaticFullPackageError,
+                                        "wrong KV write slot"):
+                package.build_static_full_package(variants, root / "bad.bin")
+
+
+if __name__ == "__main__":
+    unittest.main()

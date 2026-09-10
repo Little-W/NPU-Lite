@@ -1,0 +1,35 @@
+{
+  "format": "transformer_npu.qwen25_multiturn_oracle_tokens.v1",
+  "model": "Qwen2.5-0.5B-Instruct-AWQ",
+  "vocabulary_size": 151936,
+  "decode": "greedy",
+  "history_policy": "append_prompt_and_generated_tokens_without_session_reset",
+  "runnable_prompt_tokens": true,
+  "source": {
+    "kind": "official_awq_python_oracle_log",
+    "path": ".work/logs/qwen25_three_turn_awq_oracle_20260910.log",
+    "sha256": "faa2c3c6729302b1e7d4888cfe8f06e6f492b2cfd611ae7a48b17586dd363bd6",
+    "tokenizer_json_sha256": "c0382117ea329cdf097041132f6d735924b697924d6f6fc3945713e96ce87539",
+    "tokenizer_config_sha256": "5b5d4f65d0acd3b2d56a35b56d374a36cbc1c8fa5cf3b3febbbfabf22f359583"
+  },
+  "turns": [
+    {
+      "turn": 1,
+      "prompt": "你好",
+      "prompt_delta_token_ids": [151644, 8948, 198, 2610, 525, 1207, 16948, 11, 3465, 553, 54364, 14817, 13, 1446, 525, 264, 10950, 17847, 13, 151645, 198, 151644, 872, 198, 108386, 151645, 198, 151644, 77091, 198],
+      "expected_token_ids": [108386, 6313, 112169, 102804, 47874, 1773, 109194, 87026]
+    },
+    {
+      "turn": 2,
+      "prompt": "请用一句话介绍你自己",
+      "prompt_delta_token_ids": [87026, 151645, 198, 151644, 872, 198, 14880, 11622, 105321, 100157, 107828, 151645, 198, 151644, 77091, 198],
+      "expected_token_ids": [104198, 101919, 102661, 99718, 9370, 71304, 105483, 102064]
+    },
+    {
+      "turn": 3,
+      "prompt": "谢谢，再见",
+      "prompt_delta_token_ids": [102064, 151645, 198, 151644, 872, 198, 102570, 3837, 111811, 151645, 198, 151644, 77091, 198],
+      "expected_token_ids": [14880, 102422, 107666, 3837, 105351, 110121, 102804, 106185]
+    }
+  ]
+}
