@@ -140,12 +140,11 @@ static uint64_t cycle_counter(void)
 }
 
 /*
- * PROGRAM_STATUS is reached through the CPU AXI master.  Reading it on every
- * loop iteration competes with the NPU command sequencer and weight DMA for
- * the shared fabric.  The program completion state is level-held until
- * PROGRAM_CLEAR, so sparse polling cannot lose a completion.  A 256-cycle
- * interval adds at most 255 cycles per segment (well below the segment setup
- * cost) while removing nearly all status traffic from the weight stream.
+ * PROGRAM_STATUS is level-held until PROGRAM_CLEAR, so sparse polling cannot
+ * lose a completion.  A 256-cycle interval adds at most 255 cycles per
+ * segment while reducing CPU/MMIO control work and completion-detection
+ * traffic.  NPU M_AXI telemetry does not include these MMIO reads, so their
+ * effect is assessed only from the end-to-end application cycle count.
  */
 static int wait_program_sparse(npu_drv_program_status_t *status)
 {

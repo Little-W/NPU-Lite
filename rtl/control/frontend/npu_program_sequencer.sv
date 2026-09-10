@@ -9,8 +9,15 @@
 module npu_program_sequencer #(
   parameter int unsigned MAX_OUTSTANDING = 8,
   parameter int unsigned CMD_FIFO_DEPTH = 8,
+  parameter int unsigned PREFETCH_COMMANDS = 8,
   localparam int unsigned OUTSTANDING_W =
-    (MAX_OUTSTANDING <= 1) ? 1 : $clog2(MAX_OUTSTANDING + 1)
+    (MAX_OUTSTANDING <= 1) ? 1 : $clog2(MAX_OUTSTANDING + 1),
+  localparam int unsigned PREFETCH_INDEX_W =
+    (PREFETCH_COMMANDS <= 1) ? 1 : $clog2(PREFETCH_COMMANDS),
+  localparam int unsigned PREFETCH_COUNT_W =
+    $clog2(PREFETCH_COMMANDS + 1),
+  localparam int unsigned PREFETCH_BEAT_W =
+    $clog2((PREFETCH_COMMANDS * 2) + 1)
 ) (
   input  logic        clk_i,
   input  logic        reset_n,
@@ -61,16 +68,15 @@ module npu_program_sequencer #(
   typedef enum logic [3:0] {
     SEQ_IDLE,
     SEQ_FETCH_REQUEST,
-    SEQ_FETCH_LOW,
-    SEQ_FETCH_HIGH,
-    SEQ_ABORT_DRAIN_LOW,
-    SEQ_FETCH_DISCARD_HIGH,
+    SEQ_FETCH_BURST,
+    SEQ_LOAD_COMMAND,
     SEQ_SEND_LOW,
     SEQ_SEND_HIGH,
     SEQ_WAIT_RESPONSE,
     SEQ_WAIT_SLOT,
     SEQ_WAIT_BARRIER_BEFORE,
     SEQ_WAIT_BARRIER_AFTER,
+    SEQ_ABORT_DRAIN_MIF,
     SEQ_WAIT_DRAIN
   } sequencer_state_e;
 
@@ -84,6 +90,12 @@ module npu_program_sequencer #(
   logic [31:0] submitted_count_q;
   logic [31:0] completed_count_q;
   logic [OUTSTANDING_W-1:0] outstanding_q;
+  logic [127:0] command_buffer_q [0:PREFETCH_COMMANDS-1];
+  logic [PREFETCH_COUNT_W-1:0] fetch_command_count_q;
+  logic [PREFETCH_COUNT_W-1:0] buffered_count_q;
+  logic [PREFETCH_INDEX_W-1:0] buffered_index_q;
+  logic [PREFETCH_BEAT_W-1:0] fetch_beats_remaining_q;
+  logic [PREFETCH_BEAT_W-1:0] fetch_beat_index_q;
   logic [63:0] command_low_q;
   logic [63:0] command_high_q;
   logic barrier_command_q;
@@ -99,6 +111,11 @@ module npu_program_sequencer #(
   logic task_ack_fire;
   logic ack_pending_after_events;
   logic [OUTSTANDING_W:0] outstanding_after_events;
+  logic [31:0] remaining_command_count;
+  logic [8:0] commands_to_4k_boundary;
+  logic [PREFETCH_COUNT_W-1:0] next_fetch_command_count;
+  logic loaded_command_is_barrier;
+  logic buffered_command_remains;
 
   assign program_last_byte =
     {1'b0, program_addr_i}
@@ -113,6 +130,19 @@ module npu_program_sequencer #(
   assign submitted_count_o = submitted_count_q;
   assign completed_count_o = completed_count_q;
 
+  assign remaining_command_count = total_count_q - submitted_count_q;
+  assign commands_to_4k_boundary =
+    9'((13'd4096 - {1'b0, cursor_q[11:0]}) >> 4);
+  always_comb begin
+    next_fetch_command_count = PREFETCH_COUNT_W'(PREFETCH_COMMANDS);
+    if (remaining_command_count < PREFETCH_COMMANDS) begin
+      next_fetch_command_count = PREFETCH_COUNT_W'(remaining_command_count);
+    end
+    if (commands_to_4k_boundary < 9'(next_fetch_command_count)) begin
+      next_fetch_command_count = PREFETCH_COUNT_W'(commands_to_4k_boundary);
+    end
+  end
+
   assign mif_req_valid_o = busy_q && !halted_q
                          && !abort_i
                          && (state_q == SEQ_FETCH_REQUEST)
@@ -122,11 +152,11 @@ module npu_program_sequencer #(
   assign mif_req_addr_o = cursor_q;
   assign mif_req_wdata_o = 64'd0;
   assign mif_req_wstrb_o = 8'd0;
-  assign mif_req_burst_len_o = 8'd1;
-  assign mif_rsp_ready_o = busy_q && (state_q inside {
-    SEQ_FETCH_LOW, SEQ_FETCH_HIGH, SEQ_ABORT_DRAIN_LOW,
-    SEQ_FETCH_DISCARD_HIGH
-  });
+  assign mif_req_burst_len_o =
+    ({4'd0, next_fetch_command_count} << 1) - 1'b1;
+  assign mif_rsp_ready_o = busy_q &&
+    ((state_q == SEQ_FETCH_BURST) ||
+     (state_q == SEQ_ABORT_DRAIN_MIF));
 
   always_comb begin
     cmd_valid_o = 1'b0;
@@ -152,6 +182,18 @@ module npu_program_sequencer #(
     && (cmd_rsp_data_i[11:0] == {2'd0, command_high_q[57:48]})
     && (cmd_rsp_data_i[27:20] <= 8'(CMD_FIFO_DEPTH))
     && (cmd_rsp_data_i[63:28] == 0);
+
+  assign loaded_command_is_barrier =
+    (npu_cmd_engine(command_buffer_q[buffered_index_q]) ==
+     NPU_ENGINE_CONTROL) &&
+    ((npu_cmd_opcode(command_buffer_q[buffered_index_q]) ==
+      NPU_OPCODE_EVENT_REARM) ||
+     (npu_cmd_opcode(command_buffer_q[buffered_index_q]) ==
+      NPU_OPCODE_SET_WEIGHT_WINDOW) ||
+     (npu_cmd_opcode(command_buffer_q[buffered_index_q]) ==
+      NPU_OPCODE_SET_KV_WINDOW));
+  assign buffered_command_remains =
+    (PREFETCH_COUNT_W'(buffered_index_q) + 1'b1) < buffered_count_q;
 
   /*
    * Scheduler ACK becomes legal one cycle after the terminal completion is
@@ -198,6 +240,11 @@ module npu_program_sequencer #(
       submitted_count_q <= 32'd0;
       completed_count_q <= 32'd0;
       outstanding_q <= '0;
+      fetch_command_count_q <= '0;
+      buffered_count_q <= '0;
+      buffered_index_q <= '0;
+      fetch_beats_remaining_q <= '0;
+      fetch_beat_index_q <= '0;
       command_low_q <= 64'd0;
       command_high_q <= 64'd0;
       barrier_command_q <= 1'b0;
@@ -220,6 +267,11 @@ module npu_program_sequencer #(
         submitted_count_q <= 32'd0;
         completed_count_q <= 32'd0;
         outstanding_q <= '0;
+        fetch_command_count_q <= '0;
+        buffered_count_q <= '0;
+        buffered_index_q <= '0;
+        fetch_beats_remaining_q <= '0;
+        fetch_beat_index_q <= '0;
         halted_q <= 1'b0;
         ack_pending_q <= 1'b0;
         barrier_command_q <= 1'b0;
@@ -255,17 +307,20 @@ module npu_program_sequencer #(
           error_status_q <= NPU_STATUS_ABORTED;
         end
         halted_q <= 1'b1;
-        unique case (state_q)
-          SEQ_FETCH_LOW: begin
-            state_q <= (mif_rsp_valid_i && mif_rsp_ready_o)
-              ? SEQ_FETCH_DISCARD_HIGH : SEQ_ABORT_DRAIN_LOW;
+        if (state_q == SEQ_FETCH_BURST) begin
+          if (mif_rsp_valid_i && mif_rsp_ready_o &&
+              (fetch_beats_remaining_q == 1)) begin
+            fetch_beats_remaining_q <= '0;
+            state_q <= SEQ_WAIT_DRAIN;
+          end else begin
+            if (mif_rsp_valid_i && mif_rsp_ready_o) begin
+              fetch_beats_remaining_q <= fetch_beats_remaining_q - 1'b1;
+            end
+            state_q <= SEQ_ABORT_DRAIN_MIF;
           end
-          SEQ_FETCH_HIGH, SEQ_FETCH_DISCARD_HIGH: begin
-            state_q <= (mif_rsp_valid_i && mif_rsp_ready_o)
-              ? SEQ_WAIT_DRAIN : SEQ_FETCH_DISCARD_HIGH;
-          end
-          default: state_q <= SEQ_WAIT_DRAIN;
-        endcase
+        end else begin
+          state_q <= SEQ_WAIT_DRAIN;
+        end
       end else if (busy_q) begin
         outstanding_q <= outstanding_after_events[OUTSTANDING_W-1:0];
         ack_pending_q <= ack_pending_after_events;
@@ -299,77 +354,68 @@ module npu_program_sequencer #(
                          OUTSTANDING_W'(MAX_OUTSTANDING)) begin
               state_q <= SEQ_WAIT_SLOT;
             end else if (mif_req_valid_o && mif_req_ready_i) begin
-              state_q <= SEQ_FETCH_LOW;
+              fetch_command_count_q <= next_fetch_command_count;
+              fetch_beats_remaining_q <=
+                PREFETCH_BEAT_W'(next_fetch_command_count << 1);
+              fetch_beat_index_q <= '0;
+              cursor_q <= cursor_q + 48'(next_fetch_command_count << 4);
+              state_q <= SEQ_FETCH_BURST;
             end
           end
 
-          SEQ_FETCH_LOW: begin
+          SEQ_FETCH_BURST: begin
             if (mif_rsp_valid_i && mif_rsp_ready_o) begin
+              fetch_beats_remaining_q <= fetch_beats_remaining_q - 1'b1;
+              fetch_beat_index_q <= fetch_beat_index_q + 1'b1;
               if (mif_rsp_status_i != NPU_MEM_OK) begin
                 error_q <= 1'b1;
                 if (!error_q) begin
-                  error_status_q <= npu_mem_to_task_status(
-                    mif_rsp_status_i
-                  );
+                  error_status_q <= npu_mem_to_task_status(mif_rsp_status_i);
                 end
                 halted_q <= 1'b1;
-                state_q <= SEQ_FETCH_DISCARD_HIGH;
+                buffered_count_q <= '0;
+                state_q <= (fetch_beats_remaining_q == 1)
+                  ? SEQ_WAIT_DRAIN : SEQ_ABORT_DRAIN_MIF;
               end else begin
-                command_low_q <= mif_rsp_rdata_i;
-                state_q <= SEQ_FETCH_HIGH;
-              end
-            end
-          end
-
-          SEQ_FETCH_HIGH: begin
-            if (mif_rsp_valid_i && mif_rsp_ready_o) begin
-              if (mif_rsp_status_i != NPU_MEM_OK) begin
-                error_q <= 1'b1;
-                if (!error_q) begin
-                  error_status_q <= npu_mem_to_task_status(
-                    mif_rsp_status_i
-                  );
-                end
-                halted_q <= 1'b1;
-                state_q <= SEQ_WAIT_DRAIN;
-              end else begin
-                command_high_q <= mif_rsp_rdata_i;
-                barrier_command_q <=
-                  (npu_cmd_engine({mif_rsp_rdata_i, command_low_q}) ==
-                   NPU_ENGINE_CONTROL) &&
-                  ((npu_cmd_opcode({mif_rsp_rdata_i, command_low_q}) ==
-                    NPU_OPCODE_EVENT_REARM) ||
-                   (npu_cmd_opcode({mif_rsp_rdata_i, command_low_q}) ==
-                    NPU_OPCODE_SET_WEIGHT_WINDOW) ||
-                   (npu_cmd_opcode({mif_rsp_rdata_i, command_low_q}) ==
-                    NPU_OPCODE_SET_KV_WINDOW));
-                if ((npu_cmd_engine({mif_rsp_rdata_i, command_low_q}) ==
-                     NPU_ENGINE_CONTROL) &&
-                    ((npu_cmd_opcode({mif_rsp_rdata_i, command_low_q}) ==
-                      NPU_OPCODE_EVENT_REARM) ||
-                     (npu_cmd_opcode({mif_rsp_rdata_i, command_low_q}) ==
-                      NPU_OPCODE_SET_WEIGHT_WINDOW) ||
-                     (npu_cmd_opcode({mif_rsp_rdata_i, command_low_q}) ==
-                      NPU_OPCODE_SET_KV_WINDOW)) &&
-                    ((outstanding_after_events != 0) ||
-                     ack_pending_after_events)) begin
-                  state_q <= SEQ_WAIT_BARRIER_BEFORE;
+                if (!fetch_beat_index_q[0]) begin
+                  command_buffer_q[
+                    fetch_beat_index_q[PREFETCH_INDEX_W:1]
+                  ][63:0]
+                    <= mif_rsp_rdata_i;
                 end else begin
-                  state_q <= SEQ_SEND_LOW;
+                  command_buffer_q[
+                    fetch_beat_index_q[PREFETCH_INDEX_W:1]
+                  ][127:64]
+                    <= mif_rsp_rdata_i;
+                end
+                if (fetch_beats_remaining_q == 1) begin
+                  buffered_count_q <= fetch_command_count_q;
+                  buffered_index_q <= '0;
+                  state_q <= SEQ_LOAD_COMMAND;
                 end
               end
             end
           end
 
-          SEQ_FETCH_DISCARD_HIGH: begin
+          SEQ_ABORT_DRAIN_MIF: begin
             if (mif_rsp_valid_i && mif_rsp_ready_o) begin
-              state_q <= SEQ_WAIT_DRAIN;
+              fetch_beats_remaining_q <= fetch_beats_remaining_q - 1'b1;
+              if (fetch_beats_remaining_q == 1) begin
+                state_q <= SEQ_WAIT_DRAIN;
+              end
             end
           end
 
-          SEQ_ABORT_DRAIN_LOW: begin
-            if (mif_rsp_valid_i && mif_rsp_ready_o) begin
-              state_q <= SEQ_FETCH_DISCARD_HIGH;
+          SEQ_LOAD_COMMAND: begin
+            command_low_q <= command_buffer_q[buffered_index_q][63:0];
+            command_high_q <= command_buffer_q[buffered_index_q][127:64];
+            barrier_command_q <= loaded_command_is_barrier;
+            if (loaded_command_is_barrier &&
+                ((outstanding_after_events != 0) ||
+                 ack_pending_after_events)) begin
+              state_q <= SEQ_WAIT_BARRIER_BEFORE;
+            end else begin
+              state_q <= SEQ_SEND_LOW;
             end
           end
 
@@ -407,7 +453,6 @@ module npu_program_sequencer #(
                 state_q <= SEQ_WAIT_DRAIN;
               end else begin
                 submitted_count_q <= submitted_count_q + 1'b1;
-                cursor_q <= cursor_q + 48'd16;
                 if (barrier_command_q) begin
                   state_q <= SEQ_WAIT_BARRIER_AFTER;
                 end else if (submitted_count_q + 1'b1 == total_count_q) begin
@@ -415,7 +460,11 @@ module npu_program_sequencer #(
                 end else if (outstanding_after_events >=
                              (OUTSTANDING_W + 1)'(MAX_OUTSTANDING)) begin
                   state_q <= SEQ_WAIT_SLOT;
+                end else if (buffered_command_remains) begin
+                  buffered_index_q <= buffered_index_q + 1'b1;
+                  state_q <= SEQ_LOAD_COMMAND;
                 end else begin
+                  buffered_count_q <= '0;
                   state_q <= SEQ_FETCH_REQUEST;
                 end
               end
@@ -427,7 +476,13 @@ module npu_program_sequencer #(
               state_q <= SEQ_WAIT_DRAIN;
             end else if (outstanding_after_events <
                          (OUTSTANDING_W + 1)'(MAX_OUTSTANDING)) begin
-              state_q <= SEQ_FETCH_REQUEST;
+              if (buffered_command_remains) begin
+                buffered_index_q <= buffered_index_q + 1'b1;
+                state_q <= SEQ_LOAD_COMMAND;
+              end else begin
+                buffered_count_q <= '0;
+                state_q <= SEQ_FETCH_REQUEST;
+              end
             end
           end
 
@@ -440,7 +495,11 @@ module npu_program_sequencer #(
                 state_q <= SEQ_IDLE;
                 busy_q <= 1'b0;
                 done_q <= 1'b1;
+              end else if (buffered_command_remains) begin
+                buffered_index_q <= buffered_index_q + 1'b1;
+                state_q <= SEQ_LOAD_COMMAND;
               end else begin
+                buffered_count_q <= '0;
                 state_q <= SEQ_FETCH_REQUEST;
               end
             end
@@ -473,6 +532,9 @@ module npu_program_sequencer #(
     end
     if ((CMD_FIFO_DEPTH == 0) || (CMD_FIFO_DEPTH > 255)) begin
       $error("CMD_FIFO_DEPTH must be in 1..255");
+    end
+    if ((PREFETCH_COMMANDS == 0) || (PREFETCH_COMMANDS > 8)) begin
+      $error("PREFETCH_COMMANDS must be in 1..8");
     end
   end
 

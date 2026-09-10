@@ -1101,3 +1101,20 @@ python3 soc/tools/lfm2_static_decode_ddr_image.py verify \
   51,861/32,536/594；该优化尚未达到 2.1 token/s 的 47,619,048-cycle 门限。
 - 本测试仍是 oracle activation staged 回放，只能度量控制与数据通路，不能代替从
   prompt、KV 状态连续执行完整数值图的 SoC 功能验收。
+
+## 2026-09-10：Program Sequencer 八命令突发取指
+
+- Program Sequencer 将连续 cmd128 合并为最多 8 条命令、16 个 64-bit beat 的 MIF
+  burst；尾段按真实剩余命令数缩短，并在 4 KiB 边界前截断。命令仍按原顺序提交，
+  `SET_WEIGHT_WINDOW`、`SET_KV_WINDOW` 和 `EVENT_REARM` 的任务排空屏障语义保持不变。
+- abort 和 MIF error 会继续接收并丢弃当前 burst 的剩余 beat，随后才报告终止；响应 ID
+  逐 beat 校验。定向测试覆盖 1032 条命令与 ID 回绕、跨页尾段、burst 中 abort 和
+  burst 中存储错误；完整 control 回归通过。
+- 8 PE、INT16 Decoder staged SoC 输出仍为 token **108386（“你好”）**。应用周期由原始
+  50,994,610 降至 **49,733,617**，减少 1,260,993 cycle（2.4728%），100 MHz 等效
+  **2.010697 token/s**；测试台结束于 49,745,675 cycle。AXI 读请求由 265,518 降至
+  **191,503**（减少 27.88%），读 beat 保持 35,293,262，证明收益来自合并命令短请求，
+  没有删减模型数据。
+- 当前实现按批次完成取指后再提交，尚未让取指生产者与命令消费者并行。下一步使用双 bank
+  或环形 FIFO，在消费当前批次时后台预取下一批；本结果仍是 staged activation 性能
+  微基准，不能代替完整数值图和连续三轮会话验收。

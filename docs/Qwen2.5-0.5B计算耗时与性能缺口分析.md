@@ -268,3 +268,34 @@ token 保持为 108386，应用周期降至 **50,549,677**，减少 **444,933 cy
 
 以上两组 SoC 数据均使用 staged activation package，不代表完整数值图。完整 SoC 验收
 还需从 prompt/KV 状态执行全图，并逐 token 与官方 AWQ oracle 比较。
+
+## 10 八命令突发取指实测
+
+Program Sequencer 把相邻 cmd128 合并为最多 8 条命令的 DDR burst 后，staged SoC 输出
+token 仍为 **108386**。应用周期为 **49,733,617**，即 **2.010697 token/s@100 MHz**；
+相对未优化的 50,994,610 cycle 减少 1,260,993 cycle（2.4728%），相对稀疏轮询版本的
+50,549,677 cycle 再减少 816,060 cycle。
+
+| 指标 | 未优化 | 八命令 burst | 变化 |
+| --- | ---: | ---: | ---: |
+| AXI 读请求 | 265,518 | 191,503 | -74,015（-27.88%） |
+| AXI 读 beat | 35,293,262 | 35,293,262 | 0 |
+| DMA active | 41,381,857 | 41,314,618 | -67,239 |
+| Matrix active | 35,061,352 | 35,061,352 | 0 |
+| 任一引擎 active | 49,126,230 | 48,287,362 | -838,868 |
+| NPU session active | 50,156,286 | 49,315,602 | -840,684 |
+
+2.1 token/s 的上限为 47,619,047 cycle；当前仍超出 **2,114,570 cycle（4.44%）**。
+读 beat 完全不变说明该优化只合并命令请求。当前 sequencer 在一批命令全部读完后才开始
+提交，尚未实现取指与调度的生产/消费重叠；后续需增加后台 FIFO 预填充，并把 segment
+内部的逐 tile 权重 DMA 和逐批 MQR1 DMA 改为 L1 大块驻留。
+
+v7 composition 当前只分配最多 77,824-byte weight 双缓冲和 4,096-byte parameter
+window，尽管物理 L1 已有 1536 KiB。436 个 segment 因而生成 28,504 条 weight DMA 和
+23,116 条 MQR1 DMA。下一阶段应给普通 Linear 分配约 0.5～0.8 MiB 连续权重区域，并给
+重量化参数保留至少 80 KiB；每个 resident block 只做少量 bulk DMA，再连续发出 GEMM。
+LM Head 的 607,744-byte输出区和本地地址编码限制需在分配器中单独处理。
+
+本节数据来自 oracle activation staged 回放，用于隔离 sequencer 和数据通路开销；它不
+是完整 SoC token。最终门禁仍要求同一裸机 SoC 会话保留 KV/history，连续三轮逐 token
+与官方 AWQ oracle 硬比较，并以全部生成 token 的总周期计算平均性能。
