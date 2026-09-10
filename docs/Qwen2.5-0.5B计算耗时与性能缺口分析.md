@@ -481,3 +481,36 @@ padding 虚增。完整日志为
 embedding 到 24 层 Transformer、KV 更新、采样和同一 SoC 会话三轮连续生成。最终验收
 必须对三轮全部 token 与官方 AWQ greedy oracle 硬比较，并以所有生成 token 的总周期
 计算平均 token/s。
+
+## 17 完整可对话基准优先与现实性能区间
+
+后续顺序调整为先完成完整静态图和连续对话，再在同一版本上建立性能基准。staged SoC 的
+45,928,406 cycle 已占 2.1 token/s 上限 47,619,048 cycle 的 **96.45%**，只剩
+1,690,642 cycle；因此 2.177302 token/s 不再作为完整部署性能结论，也不先启动只等待
+`Q25FUL1` 文件的后台任务。
+
+`tf_2_18` 下重新执行 v7 全 prompt CModel，“你好”的 30 个 ChatML token 均由全算子路径
+逐位置生成 KV，最终 token 为 **108386（“你好”）**，与官方 AWQ oracle 一致。累计执行
+5,070 个 Linear、13,080 个 segment 和 2,531,910 条命令。Linear 为 1,113,865,260 cycle；
+逐小算子 Runtime 模板另为 308,943,594 cycle。后者包含每个小算子的独立启动和数据往返，
+可用于数值回归，不能直接外推整图静态调度周期。摘要位于
+`.work/logs/qwen25_full_prompt_cmodel_v7_20260910.summary.log`。
+
+当前无 activation replay 的静态垂直切片已经执行至 layer 0 的 O projection 和第一次
+residual，fail-closed 边界为 `layer_0_post_attention_layernorm`。position 0 实测 608 条
+命令、228,303 CModel cycle；下一步依次接入 post-Norm、gate/up、SwiGLU、down、第二次
+residual，再扩展至 24 层、final Norm、LM Head 和 Argmax。
+
+按当前完整 Linear、timed DDR 和分组 Attention 数据，真实静态 SoC 的预计区间为：
+
+| 场景 | 预计 cycle/token | 100 MHz 预计速度 |
+| --- | ---: | ---: |
+| position 0 | 47M–49M | 2.04–2.13 token/s |
+| “你好”约 position 30 | 49M–52M | 1.92–2.04 token/s |
+| 三轮平均 context 约 172 | 50M–55M | 1.82–2.00 token/s |
+| position 343 | 52M–58M | 1.72–1.92 token/s |
+
+该区间用于安排完整基准后的优化优先级，不作为实测结果。要让三轮平均重新达到 2.1 token/s，
+至少需要把 QK/PV 按每个 KV head 的 7 个 query head 合并、让当前层计算覆盖下一 projection
+的 weight/MQR1 预取，并压缩或驻留 33.76 MB MQR1 参数。仅靠删除 CPU 控制空档没有足够
+裕量。
