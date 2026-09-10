@@ -145,9 +145,11 @@ static int run_segment(npu_model_t *model, npu_config_t *config, uint8_t *l1,
         for (index = 0u; index < batch; ++index) {
             uint32_t command_index = command_start + index;
             const uint8_t *command = commands + (size_t)command_index * 16u;
-            if (npu_model_submit_wire(
-                    model, load_u64(command), load_u64(command + 8u)) !=
-                NPU_STATUS_SUCCESS) return 20;
+            npu_status_t submit_status = npu_model_submit_wire(
+                model, load_u64(command), load_u64(command + 8u));
+            if (submit_status != NPU_STATUS_SUCCESS) {
+                return 20 + (int)submit_status;
+            }
         }
         if (npu_model_run(model, UINT64_C(1000000000)) != NPU_STATUS_SUCCESS)
             return 30;

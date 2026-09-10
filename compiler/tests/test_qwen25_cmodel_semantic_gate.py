@@ -1,13 +1,79 @@
 from __future__ import annotations
 
+import json
+import tempfile
 import unittest
+from pathlib import Path
 
 from compiler.examples.qwen3_int8.qwen25_awq_cmodel_decode import (
+    CModelDecodeError,
+    _load_quant_cpu_reference,
     _semantic_validation,
+)
+from compiler.examples.qwen3_int8.qwen25_quant_cpu_first_token import (
+    QuantCPUReferenceError,
+    _parse_first_token,
 )
 
 
+class _Tokenizer:
+    def decode(self, tokens: list[int], skip_special_tokens: bool = False) -> str:
+        del skip_special_tokens
+        return "你好" if tokens == [108386] else "错误"
+
+
 class Qwen25CModelSemanticGateTests(unittest.TestCase):
+    def test_parses_quantized_cpu_first_token_trace(self) -> None:
+        self.assertEqual(
+            _parse_first_token("QWEN_CHAT_TOKEN_TRACE index=0 token_id=108386\n"),
+            108386,
+        )
+
+    def test_rejects_missing_or_ambiguous_first_token_trace(self) -> None:
+        with self.assertRaises(QuantCPUReferenceError):
+            _parse_first_token("")
+        with self.assertRaises(QuantCPUReferenceError):
+            _parse_first_token(
+                "QWEN_CHAT_TOKEN_TRACE index=0 token_id=1\n"
+                "QWEN_CHAT_TOKEN_TRACE index=0 token_id=2\n"
+            )
+
+    def test_loads_prompt_matched_quantized_cpu_report(self) -> None:
+        document = {
+            "format": "transformer_npu.qwen25_quant_cpu_first_token.v1",
+            "backend": "synchronized_quantized_cpu",
+            "decode": "greedy",
+            "prompt": "你好",
+            "token_id": 108386,
+            "token_text": "你好",
+            "package": "/tmp/model.npu",
+            "package_sha256": "ab" * 32,
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "reference.json"
+            path.write_text(json.dumps(document), encoding="utf-8")
+            token, text, metadata = _load_quant_cpu_reference(
+                path, "你好", _Tokenizer()
+            )
+        self.assertEqual(token, 108386)
+        self.assertEqual(text, "你好")
+        self.assertEqual(metadata["package_sha256"], "ab" * 32)
+
+    def test_rejects_reference_for_another_prompt(self) -> None:
+        document = {
+            "format": "transformer_npu.qwen25_quant_cpu_first_token.v1",
+            "backend": "synchronized_quantized_cpu",
+            "decode": "greedy",
+            "prompt": "别的输入",
+            "token_id": 108386,
+            "token_text": "你好",
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "reference.json"
+            path.write_text(json.dumps(document), encoding="utf-8")
+            with self.assertRaises(CModelDecodeError):
+                _load_quant_cpu_reference(path, "你好", _Tokenizer())
+
     def test_accepts_synchronized_quantized_cpu_text(self) -> None:
         result = _semantic_validation(
             108386, "你好", 108386, "你好", 108386, "你好"

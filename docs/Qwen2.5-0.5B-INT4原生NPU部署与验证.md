@@ -188,20 +188,22 @@ make qwen25-python-gpu \
   QWEN25_CHAT_PYTHON_ARGS="--max-new-tokens 64 --max-context-tokens 512"
 ```
 
-固定“你好”门禁还会把量化 CPU 参考的 `108386/你好` 传给 CModel。输出 JSON 的
-`semantic_validation.passed` 只有在 token、实际解码文字和 Unicode 合法性全部通过时才为
-`true`。测试其他提示时，先运行量化 CPU 路径取得期望首 token，再覆盖参考参数，例如：
+运行 CModel 门禁前，Make 会先用当前同步量化 CPU 后端、当前 `.npu` 包和相同 prompt 自动
+生成 greedy 首 token JSON；其中包含 token ID、实际解码文字和模型包 SHA-256。CModel 随后
+读取该产物，`semantic_validation.passed` 只有在 token、文字、prompt 和 Unicode 合法性全部
+通过时才为 `true`。测试其他提示时只需统一覆盖 prompt：
 
 ```sh
 make qwen25-cmodel-full-token \
-  QWEN25_CMODEL_QUANT_REFERENCE_ARGS="--expected-quant-token-id ID --expected-quant-token-text TEXT" \
-  QWEN25_CMODEL_FIRST_TOKEN_ARGS="--prompt PROMPT --device cpu"
+  QWEN25_CMODEL_PROMPT="PROMPT" \
+  QWEN25_CMODEL_FIRST_TOKEN_ARGS="--device cpu"
 ```
 
-2026-09-11 的固定门禁实测输出 `108386（你好）`，量化 CPU、CModel 和 Python 三者在这个
-确定性首 token 上一致；CModel 完整算子周期为 48,023,109，即 2.0823308 token/s@100 MHz。
+2026-09-11 按当前源码重建 composition、CPU 包和 CModel runner 后，自动门禁实测输出
+`108386（你好）`，量化 CPU、CModel 和 Python 三者在这个确定性首 token 上一致；CModel
+完整算子周期为 49,476,934，即 2.0211438 token/s@100 MHz。
 该结果通过功能和单 token 文字语义门禁，尚未通过 37,037,037-cycle 的 2.7 token/s 性能
-门禁。日志为 `.work/logs/qwen25_cmodel_full_operator_semantic_nihao_20260911.log`。
+门禁。日志为 `.work/logs/qwen25_cmodel_semantic_auto_reference_20260911.log`。
 
 2026-09-11 使用正式采样参数的实测语义结果如下。量化 CPU 输出“你好，请问什么可以帮助
 您？”，Python 原生路径输出“你好！很高兴为您服务……”。两条路径措辞可以不同；验收要求

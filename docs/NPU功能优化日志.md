@@ -1759,3 +1759,24 @@ python3 soc/tools/lfm2_static_decode_ddr_image.py verify \
   54,247,429；DDR 读取 281,016,832 byte、177,663 个事务，估算 39,746,342 cycle，
   `dma_compute_overlap=0`、`l1_bank_stall=0`。逐层日志确认当前瓶颈来自完整图合并时丢失
   composition 依赖、全量改为 ordered，而非 PE 或 L1 bank stall。
+
+## 2026-09-11：CModel 语义门禁改为自动跟随量化 CPU
+
+- 新增 `qwen25_quant_cpu_first_token.py`。它直接启动当前 C++ 量化 CPU 后端，以 greedy
+  模式运行同一模型包和输入“你好”，从 token trace 取得首 token，再用当前 tokenizer
+  解码并生成带模型包 SHA-256 的 JSON 参考产物。模型包更新后 Make 会自动重建该产物，
+  不再在 Makefile 中长期写死 `108386/你好`。
+- 三个 `qwen25-cmodel-*token` 目标默认读取上述参考产物。CModel 会校验参考格式、后端类型、
+  greedy 模式、prompt、token 范围以及 token/text 的 tokenizer 一致性；随后检查 CModel 实际
+  token ID、实际解码文字、Unicode replacement character 和非法控制字符。Python 原生 AWQ
+  token 仍独立报告，作为浮点质量 oracle，不要求量化后逐 token 完全相同。
+- composition 增量规则新增先暂存、成功后替换的 `--replace-existing` 路径；量化 CPU 包显式
+  依赖 `composition.json`。因此编译器或分块方式更新后会依次重建 composition、CPU 包和
+  首 token 参考，不会因目标目录已存在而失败，也不会让 CPU/CModel 使用不同代产物。
+- 本轮自动参考与完整算子 CModel 均以“你好”为输入，二者输出均为
+  **108386（“你好”）**，`semantic_validation.passed=true`；所用 CPU 量化包 SHA-256 为
+  `92e273bfe4b4a68398017abc7f21b73bc03100d26224cc1e9df6f20ca16b587d`。按当前源码重建后的
+  composition 为 169 个 Linear、388 个 segment；完整算子为
+  **49,476,934 cycle、2.0211438 token/s@100 MHz**，本项只收紧功能/文字校验，不登记为
+  2.7 token/s 性能达标。证据日志为
+  `.work/logs/qwen25_cmodel_semantic_auto_reference_20260911.log`。

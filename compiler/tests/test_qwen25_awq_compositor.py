@@ -315,6 +315,20 @@ class Qwen25AwqCompositorTests(unittest.TestCase):
                     repeated["artifacts"][artifact]["sha256"],
                     result["artifacts"][artifact]["sha256"],
                 )
+            (output_dir / "stale-marker").write_text("stale", encoding="utf-8")
+            replaced = compose_model(
+                checkpoint,
+                manifest,
+                calibration,
+                output_dir,
+                expected_linear_count=1,
+                expected_layer_count=1,
+                replace_existing=True,
+            )
+            self.assertEqual(
+                replaced["composition_sha256"], result["composition_sha256"]
+            )
+            self.assertFalse((output_dir / "stale-marker").exists())
 
     def test_weight_blocks_use_ping_pong_l1_and_prefetch_next_block(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:

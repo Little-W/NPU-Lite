@@ -1265,6 +1265,7 @@ def compose_model(
     expected_linear_count: int = EXPECTED_LINEAR_COUNT,
     expected_layer_count: int = EXPECTED_LAYER_COUNT,
     include_lm_head: bool = False,
+    replace_existing: bool = False,
 ) -> dict[str, Any]:
     """Write deterministic segmented images and assembler documents."""
 
@@ -1281,7 +1282,7 @@ def compose_model(
     lm_head = _lm_head_plan(plan, reader) if include_lm_head else None
     emitted_linears = plan.linears + (() if lm_head is None else (lm_head[0],))
     destination = Path(output_directory).resolve()
-    if destination.exists():
+    if destination.exists() and not replace_existing:
         raise Qwen25AwqCompositionError(f"output directory already exists: {destination}")
     destination.parent.mkdir(parents=True, exist_ok=True)
     staging = Path(
@@ -1572,7 +1573,22 @@ def compose_model(
         (staging / "composition.json").write_text(
             _canonical_json(output, indent=2) + "\n", encoding="utf-8"
         )
-        os.replace(staging, destination)
+        if destination.exists():
+            backup = destination.with_name(destination.name + ".previous")
+            if backup.exists():
+                if backup.is_dir():
+                    shutil.rmtree(backup)
+                else:
+                    backup.unlink()
+            os.replace(destination, backup)
+            try:
+                os.replace(staging, destination)
+            except BaseException:
+                os.replace(backup, destination)
+                raise
+            shutil.rmtree(backup)
+        else:
+            os.replace(staging, destination)
         return output
     except BaseException:
         shutil.rmtree(staging, ignore_errors=True)
@@ -1590,6 +1606,11 @@ def _parse_arguments(argv: Sequence[str] | None = None) -> argparse.Namespace:
         action="store_true",
         help="offline-quantize the dense tied LM Head into native W4A8",
     )
+    parser.add_argument(
+        "--replace-existing",
+        action="store_true",
+        help="replace an existing completed composition after staging succeeds",
+    )
     return parser.parse_args(argv)
 
 
@@ -1602,6 +1623,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             arguments.calibration,
             arguments.output_dir,
             include_lm_head=arguments.include_lm_head,
+            replace_existing=arguments.replace_existing,
         )
     except Qwen25AwqCompositionError as error:
         print(f"qwen25_awq_compositor: {error}", file=sys.stderr)

@@ -21,6 +21,7 @@ export TEMP := $(TEMP_ROOT)
 	qwen25-int4-test qwen25-deploy-package qwen25-cpu-chat-build qwen25-cpu-chat \
 	qwen25-cmodel-chat qwen25-python-gpu-build qwen25-python-gpu \
 	qwen25-native-ir qwen25-awq-cpu-package qwen25-w4a8-calibrate qwen25-cmodel-first-token \
+	qwen25-quant-cpu-first-token \
 	qwen25-cmodel-full-token qwen25-cmodel-full-prompt-token \
 	qwen25-soc-staged-package qwen25-soc-first-token \
 	qwen35-native-plan \
@@ -77,7 +78,7 @@ QWEN25_CHAT_ARGS ?= --max-new-tokens 1 --max-context-tokens 64
 # not accidentally fall back to greedy decoding and enter repetition loops.
 QWEN25_SAMPLING_ARGS ?= --do-sample --temperature 0.7 --top-p 0.8 --top-k 20 --repetition-penalty 1.1 --seed 42
 QWEN25_CMODEL_FIRST_TOKEN_ARGS ?=
-QWEN25_CMODEL_QUANT_REFERENCE_ARGS ?= --expected-quant-token-id 108386 --expected-quant-token-text 你好
+QWEN25_CMODEL_PROMPT ?= 你好
 QWEN25_CHAT_PYTHON_ARGS ?= --max-new-tokens 8 --max-context-tokens 256
 QWEN25_CHAT_PYTHON ?= $(PYTHON_ENV_EXECUTABLE)
 QWEN25_CHAT_CXX ?= c++
@@ -89,6 +90,8 @@ QWEN25_CHAT_BIN := $(QWEN25_CHAT_DIR)/qwen25_chat
 QWEN25_CHAT_PYTHON_BIN := $(QWEN25_CHAT_DIR)/qwen25_chat_python
 QWEN25_CHAT_CMODEL_LIB := $(QWEN25_CHAT_DIR)/libqwen25_cmodel.so
 QWEN25_AWQ_STREAM_RUNNER := $(QWEN25_CHAT_DIR)/qwen25_awq_stream_cmodel_runner
+QWEN25_QUANT_CPU_FIRST_TOKEN_REPORT ?= $(QWEN25_CHAT_DIR)/qwen25_quant_cpu_first_token.json
+QWEN25_CMODEL_QUANT_REFERENCE_ARGS ?= --expected-quant-report "$(QWEN25_QUANT_CPU_FIRST_TOKEN_REPORT)"
 
 # LFM2.5 development-host chat backends.  The reference target is native
 # GGUF Q4_0/Q6_K decoded with PyTorch float32; it is an oracle, not the
@@ -269,7 +272,7 @@ $(QWEN25_NPU_COMPOSITION)/composition.json: \
 			--checkpoint "$(QWEN25_AWQ_CHECKPOINT)" \
 			--awq-manifest "$(QWEN25_AWQ_MANIFEST)" \
 			--calibration "$(QWEN25_AWQ_CALIBRATION)" \
-			--output-dir "$(QWEN25_NPU_COMPOSITION)" --include-lm-head
+			--output-dir "$(QWEN25_NPU_COMPOSITION)" --include-lm-head --replace-existing
 
 $(QWEN25_PACKAGE): compiler/examples/qwen3_int8/export_awq_cpu_package.py \
 		compiler/examples/qwen3_int8/export_deployment.py \
@@ -278,6 +281,7 @@ $(QWEN25_PACKAGE): compiler/examples/qwen3_int8/export_awq_cpu_package.py \
 		compiler/traditional/integer_requant.py \
 		compiler/tvm_backend/qwen25_tokenizer.py \
 		$(QWEN25_ATTENTION_CALIBRATION) \
+		$(QWEN25_NPU_COMPOSITION)/composition.json \
 		$(QWEN25_AWQ_CHECKPOINT)/model.safetensors \
 		$(QWEN25_AWQ_CHECKPOINT)/config.json
 	conda run -n tf_2_18 env \
@@ -320,6 +324,15 @@ $(QWEN25_CHAT_BIN): Makefile compiler/examples/qwen3_int8/chat.cpp \
 
 qwen25-cpu-chat-build: $(QWEN25_CHAT_BIN)
 
+qwen25-quant-cpu-first-token: $(QWEN25_CHAT_BIN) $(QWEN25_PACKAGE) \
+		compiler/examples/qwen3_int8/qwen25_quant_cpu_first_token.py \
+		$(QWEN25_TOKENIZER)/tokenizer.json
+	conda run --no-capture-output -n tf_2_18 env PYTHONPATH="$(PROJECT_ROOT)" \
+		python compiler/examples/qwen3_int8/qwen25_quant_cpu_first_token.py \
+			--chat "$(QWEN25_CHAT_BIN)" --package "$(QWEN25_PACKAGE)" \
+			--tokenizer "$(QWEN25_TOKENIZER)" --prompt "$(QWEN25_CMODEL_PROMPT)" \
+			--output "$(QWEN25_QUANT_CPU_FIRST_TOKEN_REPORT)"
+
 qwen25-cpu-chat: qwen25-cpu-chat-build $(QWEN25_PACKAGE)
 	@if [ "$(origin QWEN3_CHAT_ARGS)" = "command line" ]; then \
 		echo "qwen25-cpu-chat uses QWEN25_CHAT_ARGS; QWEN3_CHAT_ARGS only configures qwen3-chat" >&2; \
@@ -335,7 +348,7 @@ qwen25-cmodel-chat:
 	@echo "qwen25-cmodel-chat: full AWQ transformer graph is not available; qwen25-deploy-package currently emits the 168-Linear NPU composition only" >&2
 	@exit 2
 
-qwen25-cmodel-first-token: qwen25-deploy-package
+qwen25-cmodel-first-token: qwen25-deploy-package qwen25-quant-cpu-first-token
 	$(MAKE) -C cmodel build/libnpu_cmodel.a
 	$(QWEN25_CHAT_CC) -std=c11 -O3 -Wall -Wextra -Werror -Wpedantic \
 		-Icmodel/include compiler/tests/qwen25_awq_stream_cmodel_runner.c \
@@ -346,10 +359,11 @@ qwen25-cmodel-first-token: qwen25-deploy-package
 			--tokenizer "$(QWEN25_TOKENIZER)" \
 			--composition "$(QWEN25_NPU_COMPOSITION)" \
 			--runner "$(QWEN25_AWQ_STREAM_RUNNER)" \
+			--prompt "$(QWEN25_CMODEL_PROMPT)" \
 			$(QWEN25_CMODEL_QUANT_REFERENCE_ARGS) \
 			$(QWEN25_CMODEL_FIRST_TOKEN_ARGS)
 
-qwen25-cmodel-full-token: qwen25-deploy-package
+qwen25-cmodel-full-token: qwen25-deploy-package qwen25-quant-cpu-first-token
 	$(MAKE) -C cmodel build/libnpu_cmodel.a
 	$(QWEN25_CHAT_CC) -std=c11 -O3 -Wall -Wextra -Werror -Wpedantic \
 		-Icmodel/include compiler/tests/qwen25_awq_stream_cmodel_runner.c \
@@ -360,12 +374,13 @@ qwen25-cmodel-full-token: qwen25-deploy-package
 			--tokenizer "$(QWEN25_TOKENIZER)" \
 			--composition "$(QWEN25_NPU_COMPOSITION)" \
 			--runner "$(QWEN25_AWQ_STREAM_RUNNER)" \
+			--prompt "$(QWEN25_CMODEL_PROMPT)" \
 			--max-cycles 37037037 --cmodel-ddr-read-latency 6 \
 			--full-cmodel-operators \
 			$(QWEN25_CMODEL_QUANT_REFERENCE_ARGS) \
 			$(QWEN25_CMODEL_FIRST_TOKEN_ARGS)
 
-qwen25-cmodel-full-prompt-token: qwen25-deploy-package
+qwen25-cmodel-full-prompt-token: qwen25-deploy-package qwen25-quant-cpu-first-token
 	$(MAKE) -C cmodel build/libnpu_cmodel.a
 	$(QWEN25_CHAT_CC) -std=c11 -O3 -Wall -Wextra -Werror -Wpedantic \
 		-Icmodel/include compiler/tests/qwen25_awq_stream_cmodel_runner.c \
@@ -376,6 +391,7 @@ qwen25-cmodel-full-prompt-token: qwen25-deploy-package
 			--tokenizer "$(QWEN25_TOKENIZER)" \
 			--composition "$(QWEN25_NPU_COMPOSITION)" \
 			--runner "$(QWEN25_AWQ_STREAM_RUNNER)" \
+			--prompt "$(QWEN25_CMODEL_PROMPT)" \
 			--max-cycles 1200000000 --cmodel-ddr-read-latency 6 \
 			--full-prompt-cmodel \
 			$(QWEN25_CMODEL_QUANT_REFERENCE_ARGS) \
