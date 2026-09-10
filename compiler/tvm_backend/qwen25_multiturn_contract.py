@@ -12,6 +12,21 @@ from typing import Any
 
 
 FORMAT = "transformer_npu.qwen25_multiturn_oracle_tokens.v1"
+LONG_SESSION_REQUIRED_TELEMETRY = frozenset(
+    {
+        "per_turn_prefill_cycles",
+        "per_turn_decode_cycles",
+        "tokens_per_second_by_context_length",
+        "kv_bytes_resident",
+        "kv_read_bytes",
+        "kv_write_bytes",
+        "pe_issued_slots",
+        "pe_occupied_slots",
+        "first_divergence_token",
+        "first_divergence_logits",
+        "first_divergence_tensor_checkpoints",
+    }
+)
 
 
 class Qwen25MultiturnContractError(ValueError):
@@ -51,6 +66,11 @@ class OracleContract:
     history_policy: str
     turns: tuple[OracleTurn, ...]
     runnable_prompt_tokens: bool
+    maximum_generated_tokens_total: int | None
+    expected_generated_tokens_total: int
+    require_whole_token_executable: bool
+    strict_token_equality: bool
+    required_telemetry: frozenset[str]
 
 
 @dataclass(frozen=True)
@@ -145,6 +165,93 @@ def load_contract(path: Path, *, expected_turns: int | None = None) -> OracleCon
         raise Qwen25MultiturnContractError(
             "runnable_prompt_tokens must exactly describe prompt_delta_token_ids availability"
         )
+    expected_total = sum(len(turn.expected_tokens) for turn in turns)
+    generation = raw.get("generation")
+    maximum_total: int | None = None
+    if generation is not None:
+        generation = _mapping(generation, "generation")
+        maximum_total = _integer(
+            generation.get("maximum_generated_tokens_total"),
+            "generation.maximum_generated_tokens_total",
+            minimum=1,
+        )
+        if maximum_total > 1024 or expected_total > maximum_total:
+            raise Qwen25MultiturnContractError(
+                "generated-token total must fit the <=1024 session cap"
+            )
+        if _integer(
+            generation.get("expected_generated_tokens_total"),
+            "generation.expected_generated_tokens_total",
+        ) != expected_total:
+            raise Qwen25MultiturnContractError(
+                "generation expected total does not match turn tokens"
+            )
+        stop_tokens = {
+            _integer(value, "generation.stop_token_ids")
+            for value in _array(
+                generation.get("stop_token_ids"), "generation.stop_token_ids"
+            )
+        }
+        if not stop_tokens or any(
+            turn.expected_tokens[-1] not in stop_tokens for turn in turns
+        ):
+            raise Qwen25MultiturnContractError(
+                "every complete turn must end in a declared stop token"
+            )
+    validation = raw.get("validation")
+    require_full = False
+    strict_tokens = False
+    telemetry: frozenset[str] = frozenset()
+    if validation is not None:
+        validation = _mapping(validation, "validation")
+        require_full = validation.get("require_q25ful1_whole_token_executable") is True
+        strict_tokens = validation.get("strict_token_equality") is True
+        if not require_full or not strict_tokens:
+            raise Qwen25MultiturnContractError(
+                "long-session validation must require Q25FUL1 and exact tokens"
+            )
+        if (
+            _integer(validation.get("session_resets_allowed"), "session_resets_allowed")
+            != 0
+        ):
+            raise Qwen25MultiturnContractError("long-session validation forbids session reset")
+        telemetry = frozenset(
+            str(value)
+            for value in _array(
+                validation.get("required_telemetry"), "validation.required_telemetry"
+            )
+        )
+        missing_telemetry = LONG_SESSION_REQUIRED_TELEMETRY - telemetry
+        if missing_telemetry:
+            raise Qwen25MultiturnContractError(
+                "long-session contract lacks telemetry: "
+                + ", ".join(sorted(missing_telemetry))
+            )
+    divergence = raw.get("reference_divergence")
+    if divergence is not None:
+        divergence = _mapping(divergence, "reference_divergence")
+        turn_index = _integer(
+            divergence.get("turn"), "reference_divergence.turn", minimum=1
+        )
+        token_index = _integer(
+            divergence.get("token_index"), "reference_divergence.token_index"
+        )
+        if (
+            turn_index > len(turns)
+            or token_index >= len(turns[turn_index - 1].expected_tokens)
+        ):
+            raise Qwen25MultiturnContractError("reference divergence location is outside oracle")
+        if (
+            _integer(divergence.get("official_gpu_token"), "official_gpu_token")
+            != turns[turn_index - 1].expected_tokens[token_index]
+        ):
+            raise Qwen25MultiturnContractError("reference divergence GPU token is not the oracle")
+        if (
+            _integer(divergence.get("cpu_token"), "cpu_token")
+            == turns[turn_index - 1].expected_tokens[token_index]
+        ):
+            raise Qwen25MultiturnContractError("reference divergence CPU token does not diverge")
+
     return OracleContract(
         path=path,
         model=str(raw.get("model")),
@@ -152,6 +259,11 @@ def load_contract(path: Path, *, expected_turns: int | None = None) -> OracleCon
         history_policy=history_policy,
         turns=tuple(turns),
         runnable_prompt_tokens=runnable,
+        maximum_generated_tokens_total=maximum_total,
+        expected_generated_tokens_total=expected_total,
+        require_whole_token_executable=require_full,
+        strict_token_equality=strict_tokens,
+        required_telemetry=telemetry,
     )
 
 
@@ -214,6 +326,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         "contract": str(contract.path),
         "turns": len(contract.turns),
         "expected_tokens": sum(len(turn.expected_tokens) for turn in contract.turns),
+        "maximum_generated_tokens_total": contract.maximum_generated_tokens_total,
         "runnable_prompt_tokens": contract.runnable_prompt_tokens,
         "required_position_programs": required_programs,
         "history_policy": contract.history_policy,

@@ -201,3 +201,24 @@ greedy bring-up 阶段仍以逐 token 一致为硬条件。
 4. [SpinQuant: LLM Quantization with Learned Rotations](https://arxiv.org/abs/2405.16406)
 5. [BCQ: Block Clustered Quantization for 4-bit W4A4 LLM Inference](https://arxiv.org/abs/2502.05376)
 6. [QServe: W4A8KV4 Quantization and System Co-design](https://arxiv.org/abs/2405.04532)
+## 9. Qwen2.5 三轮长会话严格门禁（2026-09-10）
+
+`qwen25_awq_oracle_three_turn_long.json` 固化 Python GPU 原生 AWQ 的三轮中文 greedy
+trace。三轮分别生成 **61 / 83 / 94** token，共 **238** token，均以 151645 结束；runner
+总生成上限是 **1,024**，不是每轮 1,024。三段 prompt delta 分别包含 **46 / 33 / 29**
+个待消费 token，连同每轮后续 decode，需要连续执行 **343** 个 position program，覆盖
+position 0..342，故不丢弃历史的 KV 最小容量也是 343 token。
+
+官方 oracle 日志 SHA-256 为
+`2f3e651838f4f64d54ed85aa82648c02c4840e5d5b4b7b430c1070d60146f0d3`。CPU AWQ
+trace 的前两轮与其完全一致，第三轮前 4 个 token 一致，随后 CPU 产生 99461，而 GPU
+oracle 产生 20412；CPU 日志 SHA-256 为
+`57bc9962a0f2c39d873b1d7c9c74e393a366a0b8ed5e3cb177bddf7b203e0d0c`。完整图验收因此
+逐 token 严格采用 GPU trace，不能用 CPU 第三轮替代。
+
+`qwen25_full_session_validation.py` 只接受完整 `Q25FUL1` package：禁止 activation replay，
+要求同一 persistent session、CPU 大张量搬运为 0、position 0..342 连续可执行且 KV capacity
+不少于 343。trace 必须逐轮记录 prefill/decode cycle、随 context length 的 token/s、KV
+驻留/读/写字节和 PE issued/occupied slots；首个 token 分歧必须附 logits 与非空逐层 tensor
+checkpoint。当前 Q/K/V/RoPE/scatter 垂直切片会在进入 NPU 前被该门禁拒绝，真实图仍
+fail-closed 于 `layer_0_attention_qk`，尚未获得完整 token 或多轮性能结果。

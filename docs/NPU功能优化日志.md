@@ -1420,3 +1420,22 @@ python3 soc/tools/lfm2_static_decode_ddr_image.py verify \
 - “仅在最终 argmax 前把 CPU logits 转 FP16”的候选在第一轮 index 15 产生新分叉，已回退且
   未提交。后续需要对齐完整前向精度/算子次序，并继续以 Python 238-token trace 作为确定性
   CModel/SoC contract。
+
+## 2026-09-10：Qwen2.5 三轮长会话可执行合同
+
+- 将 Python GPU 原生 AWQ 的三轮中文 greedy trace 固化为可机读 oracle。三轮输出分别为
+  **61 / 83 / 94** token，共 **238** token，均以 151645 结束；总生成上限为 **1,024**。
+  三段 prompt delta 长度是 **46 / 33 / 29**，完整输入和 decode 需要 **343** 次连续
+  token-image launch，覆盖 position 0..342，因此全图 package 的 KV capacity 下限为 343。
+- GPU oracle 日志 SHA-256 是
+  `2f3e651838f4f64d54ed85aa82648c02c4840e5d5b4b7b430c1070d60146f0d3`。CPU AWQ trace
+  的第一、二轮完全一致，第三轮共同前缀为 4，随后 CPU token 99461 与官方 GPU token
+  20412 首次分歧；CPU 日志 SHA-256 是
+  `57bc9962a0f2c39d873b1d7c9c74e393a366a0b8ed5e3cb177bddf7b203e0d0c`。门禁只接受 GPU
+  的 238-token 序列。
+- `qwen25_full_session_validation.py` 要求完整 `Q25FUL1`、无 activation replay、同一
+  persistent session、CPU 大张量字节为 0、连续 position 0..342 和至少 343-token KV。
+  每轮 trace 必须含 prefill/decode cycle、按 context length 的 token/s、KV 驻留/读/写字节、
+  PE issued/occupied slots；首个分歧还必须保存 logits 和非空逐层 tensor checkpoints。
+  当前垂直切片会因 package 格式与 `whole_token_executable=false` 在运行前 fail-closed，仍停在
+  `layer_0_attention_qk`，本项没有宣称完整 token、SoC 或性能通过。

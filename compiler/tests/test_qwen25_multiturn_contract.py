@@ -10,10 +10,132 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tvm_backend"))
 
+import qwen25_full_session_validation as validation
 import qwen25_multiturn_contract as contract
 
 
 class Qwen25MultiturnContractTests(unittest.TestCase):
+    def test_long_three_turn_gpu_oracle_and_position_plan(self) -> None:
+        oracle = contract.load_contract(
+            ROOT / "tests/data/qwen25_awq_oracle_three_turn_long.json",
+            expected_turns=3,
+        )
+        self.assertEqual(
+            [len(turn.expected_tokens) for turn in oracle.turns], [61, 83, 94]
+        )
+        self.assertEqual(oracle.expected_generated_tokens_total, 238)
+        self.assertEqual(oracle.maximum_generated_tokens_total, 1024)
+        self.assertTrue(oracle.require_whole_token_executable)
+        self.assertTrue(oracle.strict_token_equality)
+        self.assertEqual(len(contract.execution_plan(oracle)), 343)
+
+        plan = validation.build_validation_plan(oracle)
+        self.assertEqual(
+            [turn["prefill_tokens"] for turn in plan["turns"]], [46, 33, 29]
+        )
+        self.assertEqual(
+            [turn["decode_programs"] for turn in plan["turns"]], [60, 82, 93]
+        )
+        self.assertEqual(
+            [(turn["first_position"], turn["last_position"]) for turn in plan["turns"]],
+            [(0, 105), (106, 220), (221, 342)],
+        )
+        self.assertEqual(plan["minimum_kv_capacity_tokens"], 343)
+        self.assertEqual(plan["reference_divergence"]["official_gpu_token"], 20412)
+
+    def test_long_session_gate_rejects_partial_graph_and_small_kv(self) -> None:
+        oracle = contract.load_contract(
+            ROOT / "tests/data/qwen25_awq_oracle_three_turn_long.json",
+            expected_turns=3,
+        )
+        plan = validation.build_validation_plan(oracle)
+        with self.assertRaisesRegex(
+            validation.Qwen25FullSessionValidationError, "Q25FUL1"
+        ):
+            validation.require_full_package(
+                {
+                    "format": "transformer_npu.qwen25_static_qkv_vertical_slice.v1",
+                    "whole_token_executable": False,
+                },
+                plan,
+            )
+
+        package = {
+            "format": validation.PACKAGE_FORMAT,
+            "validation_scope": "complete numerical token graph; no activation replay",
+            "staged_activation_replay": False,
+            "runtime": {
+                "persistent_session": True,
+                "address_roots_configured_once": True,
+                "cpu_tensor_math": False,
+                "cpu_large_tensor_bytes_per_token": 0,
+            },
+            "bounded_position_range": {"first": 0, "last": 342},
+            "kv_ring": {"capacity_tokens": 343},
+        }
+        validation.require_full_package(package, plan)
+        package["kv_ring"]["capacity_tokens"] = 342
+        with self.assertRaisesRegex(
+            validation.Qwen25FullSessionValidationError,
+            "retain every prompt and generated token",
+        ):
+            validation.require_full_package(package, plan)
+
+    def test_long_session_exact_trace_gate(self) -> None:
+        oracle = contract.load_contract(
+            ROOT / "tests/data/qwen25_awq_oracle_three_turn_long.json",
+            expected_turns=3,
+        )
+        plan = validation.build_validation_plan(oracle)
+        package = {
+            "format": validation.PACKAGE_FORMAT,
+            "validation_scope": "complete numerical token graph; no activation replay",
+            "staged_activation_replay": False,
+            "runtime": {
+                "persistent_session": True,
+                "address_roots_configured_once": True,
+                "cpu_tensor_math": False,
+                "cpu_large_tensor_bytes_per_token": 0,
+            },
+            "bounded_position_range": {"first": 0, "last": 342},
+            "kv_ring": {"capacity_tokens": 343},
+        }
+        turns = []
+        for expected, planned in zip(oracle.turns, plan["turns"], strict=True):
+            turns.append(
+                {
+                    "turn": expected.index,
+                    "prefill_tokens": planned["prefill_tokens"],
+                    "generated_token_ids": list(expected.expected_tokens),
+                    "telemetry": {
+                        "prefill_cycles": 1,
+                        "decode_cycles": 1,
+                        "kv_bytes_resident": 1,
+                        "kv_read_bytes": 1,
+                        "kv_write_bytes": 1,
+                        "pe_issued_slots": 1,
+                        "pe_occupied_slots": 1,
+                        "tokens_per_second_by_context_length": [
+                            {
+                                "context_length": planned["kv_tokens_after_turn"],
+                                "tokens_per_second": 1,
+                            }
+                        ],
+                    },
+                }
+            )
+        trace = {
+            "format": validation.TRACE_FORMAT,
+            "generation_cap_total": 1024,
+            "session_reset_count": 0,
+            "turns": turns,
+            "first_divergence": None,
+        }
+        self.assertEqual(
+            validation.validate_trace(trace, oracle, package)["status"],
+            "QWEN25_FULL_THREE_TURN_STRICT_PASS",
+        )
+
     def test_checked_in_three_and_four_turn_oracles(self) -> None:
         data = ROOT / "tests/data"
         three = contract.load_contract(
