@@ -319,3 +319,25 @@ window 的 50% 比例来自 8 个物理 PE 对一个 16-lane 逻辑 step 的低�
 作为气泡率。后续比较优化时同时报告：`active_pe_slots / available_pe_slots`、Matrix
 active/token、DMA-Matrix overlap/token，以及由 composition 的真实 M/N/K 推导的非
 padding 有效 MAC 数。`pe_issues` 只表示逻辑发射次数，不再单独作为利用率结论。
+
+## 12 后台指令 FIFO 实测
+
+在八命令 burst 基础上，将取指 reader 和 dispatcher 改为独立 producer/consumer，并用
+16-command 环形 FIFO 容纳当前与下一批命令。staged SoC 的 token 继续为 **108386**，
+应用周期从 49,733,617 降至 **49,702,529**，即 **2.011970 token/s@100 MHz**。本轮只再
+减少 31,088 cycle（0.0625%），证明命令短请求合并已经取得大部分收益，后台预填充不能
+单独填补 2.1 token/s 缺口。
+
+| 指标 | 后台 FIFO 实测 | 比例 |
+| --- | ---: | ---: |
+| active/available PE slot | 8,329,216 / 8,329,216 | **100%** |
+| active step / compute window | 520,576 / 1,041,152 | 50%（两个物理 phase） |
+| Matrix active / token cycle | 35,061,352 / 49,702,529 | 70.54% |
+| DMA-Matrix overlap / Matrix active | 28,957,137 / 35,061,352 | 82.59% |
+| DMA-Matrix overlap / DMA active | 28,957,137 / 41,325,395 | 70.07% |
+| AXI read request / beat | 191,503 / 35,293,262 | 与仅 burst 版本相同 |
+
+2.1 token/s 门限为 47,619,047 cycle，当前仍超出 **2,083,482 cycle（4.38%）**。因此下一
+轮直接减少数据 DMA 命令：按真实 tile 边界把连续权重合并为不超过 128 KiB 的 resident
+block，在两个 L1 bank 间轮换，并在当前 block 首条 Matrix 发出后预取下一 block。该路径
+必须继续保持上述 100% 物理 slot 利用率和 DMA-Matrix 重叠。

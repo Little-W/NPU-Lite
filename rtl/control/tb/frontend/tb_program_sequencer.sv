@@ -388,7 +388,8 @@ module tb_program_sequencer;
     wait (submitted_count == WINDOW);
     repeat (20) @(posedge clk);
     if (!busy || done || error || completed_count != 0 ||
-        submitted_count != WINDOW || memory_request_count_q != 1 ||
+        submitted_count != WINDOW || memory_request_count_q != 2 ||
+        dut.fetched_count_q != 16 ||
         max_outstanding_q != WINDOW) begin
       $fatal(1,
         "sequencer window mismatch busy=%0d done=%0d error=%0d completed=%0d submitted=%0d requests=%0d max=%0d state=%0d",
@@ -455,7 +456,8 @@ module tb_program_sequencer;
     launch(PROGRAM_BASE, 8);
     wait (done);
     if (!error || error_status != NPU_STATUS_BUS_SLVERR ||
-        submitted_count != 0 || memory_pending_q) begin
+        submitted_count > memory_error_command ||
+        completed_count != submitted_count || memory_pending_q) begin
       $fatal(1, "MIF failure was not drained and reported");
     end
     memory_error_enable = 1'b0;

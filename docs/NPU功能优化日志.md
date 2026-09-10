@@ -1134,3 +1134,21 @@ python3 soc/tools/lfm2_static_decode_ddr_image.py verify \
   MAC 利用率仍需结合编译器的 M/N/K 逻辑尺寸计算，不能用补零后的 PE issue 数虚高。
   Direct-array 全 dtype、W4A8/grouped requant 和 backpressure 回归通过；SoC lint/build
   通过，lint 剩余告警来自同步的 Alkaid CPU RTL 基线。
+
+## 2026-09-10：Program Sequencer 后台生产/消费 FIFO
+
+- Program Sequencer 的 MIF reader 与命令 dispatcher 拆为独立状态机。reader 向
+  16-command 环形 FIFO 以最多 8 条 cmd128 的 burst 持续补充，dispatcher 同时向前端
+  提交；调度器 backpressure 不再停止下一批命令取指。尾批、4 KiB 边界、控制屏障、
+  command ID 回绕、abort 和 MIF error drain 均由定向回归覆盖，完整 control 回归通过。
+- 8 PE、INT16 Decoder staged SoC 仍输出 **108386（“你好”）**。应用周期由仅批量取指的
+  49,733,617 降至 **49,702,529 cycle**，100 MHz 等效 **2.011970 token/s**；收益为
+  31,088 cycle（0.0625%）。AXI 请求/beat 为 191,503/35,293,262，说明主要短请求已由
+  上一轮 burst 合并，本轮只隐藏剩余的取指等待。
+- active/available PE slot 为 8,329,216/8,329,216，即物理 8 PE 发射利用率 **100%**；
+  active-step/compute-window 为 520,576/1,041,152，对应 8 PE 执行 16-lane step 的两个
+  phase。Matrix active 占应用周期 70.54%，DMA-Matrix 重叠占 Matrix active 82.59%。
+  本轮没有降低 PE slot 利用率，但距 2.1 token/s 门限仍差 2,083,482 cycle。
+- 本结果仍是 staged activation 微基准。下一项主优化是由编译器将逐 tile 权重 DMA 合并
+  为约 128 KiB resident block，并用两个 L1 bank 交替预取；完整数值图三轮会话仍需单独
+  验收。
