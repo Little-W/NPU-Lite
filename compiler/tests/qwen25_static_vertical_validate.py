@@ -56,6 +56,7 @@ def validate(
     required_coverage = {
         "layer_0_attention_o_proj",
         "layer_0_attention_residual",
+        "layer_0_output_residual",
     }
     if not required_coverage.issubset(set(manifest.get("coverage", []))):
         raise ValueError("vertical slice predates the o_proj/residual numeric gate")
@@ -84,6 +85,16 @@ def validate(
         o_proj_path = temporary / "o_proj.i16.bin"
         o_proj_int8_path = temporary / "o_proj.i8.bin"
         residual_path = temporary / "post_attention_residual.i8.bin"
+        post_norm_path = temporary / "post_attention_norm.i8.bin"
+        gate_path = temporary / "gate.i16.bin"
+        gate_int8_path = temporary / "gate.i8.bin"
+        up_path = temporary / "up.i16.bin"
+        up_int8_path = temporary / "up.i8.bin"
+        silu_path = temporary / "silu.i8.bin"
+        product_path = temporary / "swiglu.i8.bin"
+        down_path = temporary / "down.i16.bin"
+        down_int8_path = temporary / "down.i8.bin"
+        layer0_output_path = temporary / "layer0_output.i8.bin"
         runner = temporary / "runner"
         with (composition_dir / "weights.w4.bin").open("rb") as source:
             source.seek(int(weight_record["offset"]))
@@ -105,6 +116,10 @@ def validate(
                 str(kv_pair_path), str(attention_score_path),
                 str(attention_probability_path), str(attention_context_path),
                 str(o_proj_path), str(o_proj_int8_path), str(residual_path),
+                str(post_norm_path), str(gate_path), str(gate_int8_path),
+                str(up_path), str(up_int8_path), str(silu_path),
+                str(product_path), str(down_path), str(down_int8_path),
+                str(layer0_output_path),
             ],
             cwd=ROOT,
             check=False,
@@ -135,6 +150,16 @@ def validate(
         actual_o_proj_codes = np.fromfile(o_proj_path, dtype="<i2")
         actual_o_proj_int8 = np.fromfile(o_proj_int8_path, dtype=np.int8)
         actual_residual = np.fromfile(residual_path, dtype=np.int8)
+        actual_post_norm = np.fromfile(post_norm_path, dtype=np.int8)
+        actual_gate_codes = np.fromfile(gate_path, dtype="<i2")
+        actual_gate_int8 = np.fromfile(gate_int8_path, dtype=np.int8)
+        actual_up_codes = np.fromfile(up_path, dtype="<i2")
+        actual_up_int8 = np.fromfile(up_int8_path, dtype=np.int8)
+        actual_silu = np.fromfile(silu_path, dtype=np.int8)
+        actual_product = np.fromfile(product_path, dtype=np.int8)
+        actual_down_codes = np.fromfile(down_path, dtype="<i2")
+        actual_down_int8 = np.fromfile(down_int8_path, dtype=np.int8)
+        actual_layer0_output = np.fromfile(layer0_output_path, dtype=np.int8)
 
     profile = manifest["fixed_quantization_profile"]
     with safe_open(checkpoint / "model.safetensors", framework="np") as handle:
@@ -314,6 +339,140 @@ def validate(
         * np.float32(attention_profile["residual_output_scale"]),
         embedding_row + expected_o_proj,
     )
+    ffn_profile = profile["layer0_ffn"]
+    residual_values = actual_residual.astype(np.float32) * np.float32(
+        attention_profile["residual_output_scale"]
+    )
+    with safe_open(checkpoint / "model.safetensors", framework="np") as handle:
+        post_gamma = np.asarray(
+            handle.get_tensor("model.layers.0.post_attention_layernorm.weight"),
+            dtype=np.float32,
+        )
+    expected_post_norm = residual_values / np.sqrt(
+        np.mean(residual_values * residual_values, dtype=np.float32)
+        + np.float32(profile["epsilon"])
+    ) * post_gamma
+    post_norm_values = actual_post_norm.astype(np.float32) * np.float32(
+        ffn_profile["post_norm_output_scale"]
+    )
+    post_norm_metrics = _metrics(post_norm_values, expected_post_norm)
+
+    def awq_linear(name: str, source: np.ndarray) -> np.ndarray:
+        weights = load_awq_gemm_safetensors(
+            checkpoint, name, group_size=128
+        )
+        dense = np.empty((weights.k, weights.n), dtype=np.float32)
+        for group in range(weights.group_count):
+            start = group * weights.group_size
+            stop = min(start + weights.group_size, weights.k)
+            dense[start:stop] = (
+                weights.codes[start:stop].astype(np.float32)
+                - weights.zero_points[group].astype(np.float32)
+            ) * weights.scales[group].astype(np.float32)
+        with safe_open(checkpoint / "model.safetensors", framework="np") as handle:
+            bias_name = name + ".bias"
+            bias = (
+                np.asarray(handle.get_tensor(bias_name), dtype=np.float32)
+                if bias_name in handle.keys()
+                else np.zeros(weights.n, dtype=np.float32)
+            )
+        return source @ dense + bias
+
+    gate_expected = awq_linear("model.layers.0.mlp.gate_proj", post_norm_values)
+    up_expected = awq_linear("model.layers.0.mlp.up_proj", post_norm_values)
+    gate_raw_scale = np.float32(ffn_profile["gate_raw_output_scale"])
+    up_raw_scale = np.float32(ffn_profile["up_raw_output_scale"])
+    gate_metrics = _metrics(
+        actual_gate_codes.astype(np.float32) * gate_raw_scale, gate_expected
+    )
+    up_metrics = _metrics(
+        actual_up_codes.astype(np.float32) * up_raw_scale, up_expected
+    )
+
+    def exact_requant(
+        raw: np.ndarray, actual: np.ndarray, raw_scale: float,
+        output_scale: float, label: str,
+    ) -> None:
+        params = integer_requant.prepare_qrequant_parameters(
+            raw_scale, output_scale, 0, "int8"
+        )
+        expected = np.asarray(
+            [integer_requant.reference_qrequant(int(value), params) for value in raw],
+            dtype=np.int8,
+        )
+        if not np.array_equal(actual, expected):
+            mismatch = int(np.flatnonzero(actual != expected)[0])
+            raise ValueError(
+                f"{label} requant differs at {mismatch}: "
+                f"actual={int(actual[mismatch])} expected={int(expected[mismatch])}"
+            )
+
+    exact_requant(
+        actual_gate_codes, actual_gate_int8, float(gate_raw_scale),
+        float(ffn_profile["gate_output_scale"]), "gate_proj",
+    )
+    exact_requant(
+        actual_up_codes, actual_up_int8, float(up_raw_scale),
+        float(ffn_profile["up_output_scale"]), "up_proj",
+    )
+    gate_values = actual_gate_int8.astype(np.float32) * np.float32(
+        ffn_profile["gate_output_scale"]
+    )
+    expected_silu = gate_values / (np.float32(1.0) + np.exp(-gate_values))
+    silu_values = actual_silu.astype(np.float32) * np.float32(
+        ffn_profile["silu_output_scale"]
+    )
+    silu_metrics = _metrics(silu_values, expected_silu)
+    product_params = integer_requant.prepare_qmul_parameters(
+        float(ffn_profile["silu_output_scale"]), 0,
+        float(ffn_profile["up_output_scale"]), 0,
+        float(ffn_profile["product_output_scale"]), 0, "int8",
+    )
+    expected_product = np.asarray(
+        [
+            integer_requant.reference_qmul(int(left), int(right), product_params)
+            for left, right in zip(actual_silu, actual_up_int8, strict=True)
+        ],
+        dtype=np.int8,
+    )
+    if not np.array_equal(actual_product, expected_product):
+        mismatch = int(np.flatnonzero(actual_product != expected_product)[0])
+        raise ValueError(f"SwiGLU integer result differs at {mismatch}")
+    product_values = actual_product.astype(np.float32) * np.float32(
+        ffn_profile["product_output_scale"]
+    )
+    down_expected = awq_linear("model.layers.0.mlp.down_proj", product_values)
+    down_raw_scale = np.float32(ffn_profile["down_raw_output_scale"])
+    down_metrics = _metrics(
+        actual_down_codes.astype(np.float32) * down_raw_scale,
+        down_expected,
+    )
+    exact_requant(
+        actual_down_codes, actual_down_int8, float(down_raw_scale),
+        float(ffn_profile["down_output_scale"]), "down_proj",
+    )
+    output_residual_params = integer_requant.prepare_qadd_parameters(
+        float(attention_profile["residual_output_scale"]), 0,
+        float(ffn_profile["down_output_scale"]), 0,
+        float(ffn_profile["layer0_output_scale"]), 0, "int8",
+    )
+    expected_layer0_output = np.asarray(
+        [
+            integer_requant.reference_qadd(int(left), int(right), output_residual_params)
+            for left, right in zip(actual_residual, actual_down_int8, strict=True)
+        ],
+        dtype=np.int8,
+    )
+    if not np.array_equal(actual_layer0_output, expected_layer0_output):
+        mismatch = int(np.flatnonzero(actual_layer0_output != expected_layer0_output)[0])
+        raise ValueError(f"layer-0 output residual differs at {mismatch}")
+    layer0_output_values = actual_layer0_output.astype(np.float32) * np.float32(
+        ffn_profile["layer0_output_scale"]
+    )
+    layer0_output_metrics = _metrics(
+        layer0_output_values,
+        residual_values + down_expected,
+    )
     norm_metrics = _metrics(actual_norm, expected_norm)
     if (
         norm_metrics["cosine"] < 0.999
@@ -328,6 +487,12 @@ def validate(
         or o_proj_metrics["cosine"] < 0.9995
         or residual_metrics["cosine"] < 0.99
         or residual_float_metrics["cosine"] < 0.98
+        or post_norm_metrics["cosine"] < 0.999
+        or gate_metrics["cosine"] < 0.999
+        or up_metrics["cosine"] < 0.999
+        or silu_metrics["cosine"] < 0.99
+        or down_metrics["cosine"] < 0.999
+        or layer0_output_metrics["cosine"] < 0.98
     ):
         raise ValueError(
             f"numeric gate failed: norm={norm_metrics}, projections={projection_metrics}, "
@@ -336,6 +501,8 @@ def validate(
             f"probability={probability_values.tolist()}, "
             f"context={context_metrics}, o_proj={o_proj_metrics}, "
             f"residual={residual_metrics}, residual_float={residual_float_metrics}"
+            f", post_norm={post_norm_metrics}, gate={gate_metrics}, up={up_metrics}, "
+            f"silu={silu_metrics}, down={down_metrics}, output={layer0_output_metrics}"
         )
     return {
         "status": "QWEN25_STATIC_VERTICAL_NUMERIC_PASS",
@@ -355,6 +522,16 @@ def validate(
         "attention_residual": residual_metrics,
         "attention_residual_vs_float": residual_float_metrics,
         "attention_residual_integer_exact": True,
+        "post_attention_norm": post_norm_metrics,
+        "ffn_gate_proj": gate_metrics,
+        "ffn_up_proj": up_metrics,
+        "ffn_gate_up_requant_exact": True,
+        "ffn_silu": silu_metrics,
+        "ffn_swiglu_integer_exact": True,
+        "ffn_down_proj": down_metrics,
+        "ffn_down_requant_exact": True,
+        "layer0_output": layer0_output_metrics,
+        "layer0_output_residual_integer_exact": True,
         "kv_ring_exact_codes": True,
         "cmodel": completed.stdout.strip(),
     }

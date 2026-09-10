@@ -6,6 +6,7 @@ import unittest
 from compiler.traditional import npu_assembler
 from compiler.tvm_backend.qwen25_static_vertical_slice import (
     ATTENTION_CONTEXT_L1,
+    LAYER0_OUTPUT_L1,
     K_PROJ_OUTPUT_L1,
     O_PROJ_OUTPUT_L1,
     POST_ATTENTION_RESIDUAL_L1,
@@ -81,6 +82,18 @@ def _minimal_o_projection() -> dict:
     document["operations"][1]["depends_on"] = [
         "l0_o_proj_c0_896.activation_dma"
     ]
+    return document
+
+
+def _minimal_ffn_projection(label: str, activation_dma: str | None) -> dict:
+    document = _minimal_q_projection()
+    document["operations"][1]["name"] = f"{label}.marker"
+    if activation_dma is None:
+        document["operations"] = [document["operations"][1]]
+        document["operations"][0]["depends_on"] = []
+    else:
+        document["operations"][0]["name"] = activation_dma
+        document["operations"][1]["depends_on"] = [activation_dma]
     return document
 
 
@@ -208,6 +221,82 @@ class Qwen25StaticVerticalSliceTests(unittest.TestCase):
         )
         compiled, image = npu_assembler.compile_document(document)
         self.assertEqual(len(image), len(compiled) * 16)
+
+    def test_position_zero_executes_complete_layer_zero_ffn(self) -> None:
+        documents = (
+            _minimal_q_projection(),
+            _minimal_kv_projection("k"),
+            _minimal_kv_projection("v"),
+            _minimal_o_projection(),
+        )
+        ffn_documents = tuple(
+            _minimal_ffn_projection(label, activation_dma)
+            for label, activation_dma in (
+                ("gate0", "l0_gate_proj_c0_1344.activation_dma"),
+                ("gate1", None),
+                ("gate2", None),
+                ("gate3", None),
+                ("up0", "l0_up_proj_c0_1344.activation_dma"),
+                ("up1", None),
+                ("up2", None),
+                ("up3", None),
+                ("down0", "l0_down_proj_c0_416.activation_dma"),
+                ("down1", None),
+                ("down2", None),
+            )
+        )
+        segments = [
+            {
+                "weight_image": {"offset": index * 4096},
+                "parameter_image": {"offset": index * 1024},
+            }
+            for index in range(len(documents) + len(ffn_documents))
+        ]
+        document = build_document(
+            *documents,
+            ffn_projections=ffn_documents,
+            projection_segments=segments,
+            constants_parameter_bytes=4096,
+            ffn_parameter_offset=8192,
+            position=0,
+            kv_capacity=1129,
+        )
+        names = [operation["name"] for operation in document["operations"]]
+        self.assertIn("full.layer0.post_attention_norm.7", names)
+        self.assertIn("full.layer0.ffn.gate_requant.4608", names)
+        self.assertIn("full.layer0.ffn.up_requant.4608", names)
+        self.assertIn("full.layer0.ffn.silu.4608", names)
+        self.assertIn("full.layer0.ffn.swiglu.4608", names)
+        self.assertIn("full.layer0.ffn.down_pack", names)
+        self.assertEqual(
+            document["metadata"]["next_missing_operator"],
+            "layer_1_input_rmsnorm",
+        )
+        self.assertEqual(
+            document["metadata"]["coverage"][-7:],
+            [
+                "layer_0_post_attention_rmsnorm",
+                "layer_0_mlp_gate_proj",
+                "layer_0_mlp_up_proj",
+                "layer_0_mlp_silu",
+                "layer_0_mlp_swiglu",
+                "layer_0_mlp_down_proj",
+                "layer_0_output_residual",
+            ],
+        )
+        residual = document["operations"][-1]
+        self.assertEqual(residual["name"], "full.layer0.ffn.residual.768")
+        self.assertEqual(residual["opcode"], "ADD_RESCALE")
+        self.assertEqual(
+            residual["fields"]["common"]["dst"]["addr"],
+            LAYER0_OUTPUT_L1 + 768,
+        )
+        compiled, image = npu_assembler.compile_document(document)
+        self.assertEqual(len(image), len(compiled) * 16)
+        self.assertEqual(
+            [operation["command_id"] for operation in document["operations"]],
+            [index % 1024 for index in range(len(document["operations"]))],
+        )
 
 
 if __name__ == "__main__":

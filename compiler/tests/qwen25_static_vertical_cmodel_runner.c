@@ -23,9 +23,20 @@
 #define O_PROJ_OUTPUT_L1 0x56000u
 #define O_PROJ_INT8_L1 0x57000u
 #define POST_ATTENTION_RESIDUAL_L1 0x57800u
+#define POST_NORM_OUTPUT_L1 0x59800u
+#define GATE_RAW_L1 0x60000u
+#define UP_RAW_L1 0x65000u
+#define GATE_INT8_L1 0x70000u
+#define UP_INT8_L1 0x71400u
+#define SILU_INT8_L1 0x72800u
+#define FFN_PRODUCT_INT8_L1 0x74000u
+#define DOWN_RAW_L1 0x76000u
+#define DOWN_INT8_L1 0x77800u
+#define LAYER0_OUTPUT_L1 0x77c00u
 #define HIDDEN 896u
 #define KV_WIDTH 128u
 #define QUERY_HEADS 14u
+#define INTERMEDIATE 4864u
 #define ATTENTION_SCORE_BYTES (QUERY_HEADS * 64u)
 #define KV_BYTES (16u * 1024u * 1024u)
 #define CMD_BYTES 16u
@@ -102,8 +113,8 @@ int main(int argc, char **argv)
     uint32_t token_id, command_count, command_start, index;
     int exit_code = 1;
 
-    if (argc != 13 && argc != 16 && argc != 19) {
-        fprintf(stderr, "usage: runner CMD EMBED WEIGHT CONST TOKEN NORM Q K V QROPE KROPE KVPAIR [SCORE PROB CONTEXT [O_RAW O_INT8 RESIDUAL]]\n");
+    if (argc != 13 && argc != 16 && argc != 19 && argc != 29) {
+        fprintf(stderr, "usage: runner CMD EMBED WEIGHT CONST TOKEN NORM Q K V QROPE KROPE KVPAIR [SCORE PROB CONTEXT [O_RAW O_INT8 RESIDUAL [POSTNORM GATE_RAW GATE_I8 UP_RAW UP_I8 SILU PRODUCT DOWN_RAW DOWN_I8 OUTPUT]]]\n");
         return 2;
     }
     commands = read_file(argv[1], &command_bytes);
@@ -213,7 +224,7 @@ int main(int argc, char **argv)
         fprintf(stderr, "cannot write position-zero Attention outputs\n");
         goto cleanup;
     }
-    if (argc == 19) {
+    if (argc >= 19) {
         uint8_t o_output[HIDDEN * 2u];
         read_compact_i16(l1, O_PROJ_OUTPUT_L1, o_output, HIDDEN);
         if (write_file(argv[16], o_output, sizeof(o_output)) != 0 ||
@@ -222,6 +233,37 @@ int main(int argc, char **argv)
             fprintf(stderr, "cannot write o_proj/residual outputs\n");
             goto cleanup;
         }
+    }
+    if (argc == 29) {
+        uint8_t *gate_output = (uint8_t *)malloc(INTERMEDIATE * 2u);
+        uint8_t *up_output = (uint8_t *)malloc(INTERMEDIATE * 2u);
+        uint8_t down_output[HIDDEN * 2u];
+        if (gate_output == NULL || up_output == NULL) {
+            free(gate_output);
+            free(up_output);
+            fprintf(stderr, "cannot allocate FFN output buffers\n");
+            goto cleanup;
+        }
+        read_compact_i16(l1, GATE_RAW_L1, gate_output, INTERMEDIATE);
+        read_compact_i16(l1, UP_RAW_L1, up_output, INTERMEDIATE);
+        read_compact_i16(l1, DOWN_RAW_L1, down_output, HIDDEN);
+        if (write_file(argv[19], l1 + POST_NORM_OUTPUT_L1, HIDDEN) != 0 ||
+            write_file(argv[20], gate_output, INTERMEDIATE * 2u) != 0 ||
+            write_file(argv[21], l1 + GATE_INT8_L1, INTERMEDIATE) != 0 ||
+            write_file(argv[22], up_output, INTERMEDIATE * 2u) != 0 ||
+            write_file(argv[23], l1 + UP_INT8_L1, INTERMEDIATE) != 0 ||
+            write_file(argv[24], l1 + SILU_INT8_L1, INTERMEDIATE) != 0 ||
+            write_file(argv[25], l1 + FFN_PRODUCT_INT8_L1, INTERMEDIATE) != 0 ||
+            write_file(argv[26], down_output, HIDDEN * 2u) != 0 ||
+            write_file(argv[27], l1 + DOWN_INT8_L1, HIDDEN) != 0 ||
+            write_file(argv[28], l1 + LAYER0_OUTPUT_L1, HIDDEN) != 0) {
+            free(gate_output);
+            free(up_output);
+            fprintf(stderr, "cannot write layer-0 FFN outputs\n");
+            goto cleanup;
+        }
+        free(gate_output);
+        free(up_output);
     }
     printf("QWEN25_STATIC_VERTICAL_CMODEL_PASS token=%u commands=%u cycles=%" PRIu64
            " core_active=%" PRIu64 " dma_active=%" PRIu64 " matrix_mac_active=%" PRIu64 "\n",

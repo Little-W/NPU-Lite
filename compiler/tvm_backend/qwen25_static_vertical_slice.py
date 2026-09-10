@@ -58,6 +58,22 @@ O_PROJ_REQUANT_PARAMS_L1 = 0x57400
 ATTENTION_RESIDUAL_PARAMS_L1 = 0x57440
 POST_ATTENTION_RESIDUAL_L1 = 0x57800
 O_PROJ_PACKED_L1 = 0x58000
+POST_NORM_GAMMA_L1 = 0x58C00
+POST_NORM_PARAMS_L1 = 0x58F80
+FFN_PARAMS_L1 = 0x59400
+POST_NORM_OUTPUT_L1 = 0x59800
+GATE_RAW_L1 = 0x60000
+UP_RAW_L1 = 0x65000
+GATE_PACKED_L1 = 0x6A000
+UP_PACKED_L1 = 0x6D000
+GATE_INT8_L1 = 0x70000
+UP_INT8_L1 = 0x71400
+SILU_INT8_L1 = 0x72800
+FFN_PRODUCT_INT8_L1 = 0x74000
+DOWN_RAW_L1 = 0x76000
+DOWN_PACKED_L1 = 0x77000
+DOWN_INT8_L1 = 0x77800
+LAYER0_OUTPUT_L1 = 0x77C00
 QWEN25_HIDDEN = 896
 QWEN25_VOCAB = 151936
 QWEN25_LAYERS = 24
@@ -118,8 +134,21 @@ def _load_projection_segments(
         ("model.layers.0.self_attn.k_proj", 128),
         ("model.layers.0.self_attn.v_proj", 128),
         ("model.layers.0.self_attn.o_proj", QWEN25_HIDDEN),
+        ("model.layers.0.mlp.gate_proj", 1344),
+        ("model.layers.0.mlp.gate_proj", 2688),
+        ("model.layers.0.mlp.gate_proj", 4032),
+        ("model.layers.0.mlp.gate_proj", 4864),
+        ("model.layers.0.mlp.up_proj", 1344),
+        ("model.layers.0.mlp.up_proj", 2688),
+        ("model.layers.0.mlp.up_proj", 4032),
+        ("model.layers.0.mlp.up_proj", 4864),
+        ("model.layers.0.mlp.down_proj", 416),
+        ("model.layers.0.mlp.down_proj", 832),
+        ("model.layers.0.mlp.down_proj", 896),
     )
     result: list[tuple[dict[str, Any], dict[str, Any]]] = []
+    column_starts = (0, 0, 0, 0, 0, 1344, 2688, 4032,
+                     0, 1344, 2688, 4032, 0, 416, 832)
     for index, (expected_name, columns) in enumerate(expected):
         segment = segments[index]
         linear = linears[int(segment.get("linear_index", -1))]
@@ -127,7 +156,9 @@ def _load_projection_segments(
             raise Qwen25VerticalSliceError(
                 f"composition segment {index} is not {expected_name}"
             )
-        if [int(value) for value in segment.get("columns", [])] != [0, columns]:
+        if [int(value) for value in segment.get("columns", [])] != [
+            column_starts[index], columns
+        ]:
             raise Qwen25VerticalSliceError(
                 f"{expected_name} must be one complete {columns}-column segment"
             )
@@ -222,7 +253,7 @@ def _prepare_projection(
     document: Mapping[str, Any],
     *,
     prefix: str,
-    expected_activation_dma: str,
+    expected_activation_dma: str | None,
     output_delta: int,
     weight_offset: int,
     parameter_offset: int,
@@ -230,7 +261,10 @@ def _prepare_projection(
 ) -> tuple[dict[str, Any], list[dict[str, Any]], str]:
     operations = copy.deepcopy(list(document.get("operations", [])))
     source_tensors = copy.deepcopy(dict(document.get("tensors", {})))
-    if not operations or operations[0].get("name") != expected_activation_dma:
+    if not operations or (
+        expected_activation_dma is not None
+        and operations[0].get("name") != expected_activation_dma
+    ):
         raise Qwen25VerticalSliceError(
             f"projection does not start with {expected_activation_dma}"
         )
@@ -254,12 +288,16 @@ def _prepare_projection(
         ):
             tensor["addr"] = int(tensor["addr"]) + output_delta
         if tensor.get("space") == "l1" and old_name.startswith("activation_l1"):
-            tensor["addr"] = activation_l1_addr
+            tensor["addr"] = (
+                activation_l1_addr
+                + int(tensor["addr"])
+                - Q_PROJ_INPUT_L1
+            )
         tensors[names[old_name]] = tensor
 
-    removed = str(operations[0]["name"])
+    removed = str(operations[0]["name"]) if expected_activation_dma else ""
     rewritten: list[dict[str, Any]] = []
-    for operation in operations[1:]:
+    for operation in operations[1 if expected_activation_dma else 0:]:
         operation["fields"] = _rewrite_tensor_references(
             operation["fields"], names
         )
@@ -274,12 +312,14 @@ def build_document(
     v_projection: Mapping[str, Any] | None = None,
     o_projection: Mapping[str, Any] | None = None,
     *,
+    ffn_projections: Sequence[Mapping[str, Any]] | None = None,
     projection_segments: Sequence[Mapping[str, Any]] | None = None,
     constants_parameter_bytes: int = 0,
+    ffn_parameter_offset: int = 0,
     position: int | None = None,
     kv_capacity: int = 1024,
 ) -> dict[str, Any]:
-    """Connect embedding and Norm to complete Q/K/V AWQ projections."""
+    """Connect embedding through the complete position-zero layer-0 graph."""
 
     documents = [q_projection]
     if (k_projection is None) != (v_projection is None):
@@ -292,14 +332,20 @@ def build_document(
                 "o_proj requires the complete position-zero Attention producer"
             )
         documents.append(o_projection)
+    ffn_documents = list(ffn_projections or [])
+    if ffn_documents and (o_projection is None or len(ffn_documents) != 11):
+        raise Qwen25VerticalSliceError(
+            "layer-0 FFN requires o_proj plus eleven composition segments"
+        )
+    expected_segment_count = len(documents) + len(ffn_documents)
     if projection_segments is None:
         segments: Sequence[Mapping[str, Any]] = [
             {"weight_image": {"offset": 0}, "parameter_image": {"offset": 0}}
-            for _ in documents
+            for _ in range(expected_segment_count)
         ]
     else:
         segments = projection_segments
-    if len(segments) != len(documents):
+    if len(segments) != expected_segment_count:
         raise Qwen25VerticalSliceError("projection segment/document count mismatch")
 
     tensors: dict[str, Any] = {
@@ -535,6 +581,69 @@ def build_document(
                     },
                 }
             )
+            if ffn_documents:
+                tensors.update(
+                    {
+                        "full_layer0_post_norm_constants_ddr": {
+                            "addr": ffn_parameter_offset,
+                            "space": "ddr",
+                            "base_select": "work",
+                            "dtype": "int8",
+                            "region_bytes": QWEN25_HIDDEN + 64,
+                        },
+                        "full_layer0_ffn_parameters_ddr": {
+                            "addr": ffn_parameter_offset + QWEN25_HIDDEN + 64,
+                            "space": "ddr",
+                            "base_select": "work",
+                            "dtype": "int32",
+                            "region_bytes": 6 * 64,
+                        },
+                        "full_layer0_post_norm_gamma_l1": {
+                            "addr": POST_NORM_GAMMA_L1,
+                            "space": "l1",
+                            "dtype": "int8",
+                            "region_bytes": QWEN25_HIDDEN + 64,
+                        },
+                        "full_layer0_post_norm_params_l1": {
+                            "addr": POST_NORM_PARAMS_L1,
+                            "space": "l1",
+                            "dtype": "int32",
+                            "region_bytes": 64,
+                        },
+                        "full_layer0_post_norm_output_l1": {
+                            "addr": POST_NORM_OUTPUT_L1,
+                            "space": "l1",
+                            "dtype": "int8",
+                            "region_bytes": QWEN25_HIDDEN,
+                        },
+                        "full_layer0_ffn_params_l1": {
+                            "addr": FFN_PARAMS_L1,
+                            "space": "l1",
+                            "dtype": "int32",
+                            "region_bytes": 6 * 64,
+                        },
+                    }
+                )
+                for name, addr, dtype, size in (
+                    ("gate_raw", GATE_RAW_L1, "int16", 4864 * 4),
+                    ("up_raw", UP_RAW_L1, "int16", 4864 * 4),
+                    ("gate_packed", GATE_PACKED_L1, "int16", 4864 * 2),
+                    ("up_packed", UP_PACKED_L1, "int16", 4864 * 2),
+                    ("gate_int8", GATE_INT8_L1, "int8", 4864),
+                    ("up_int8", UP_INT8_L1, "int8", 4864),
+                    ("silu_int8", SILU_INT8_L1, "int8", 4864),
+                    ("product_int8", FFN_PRODUCT_INT8_L1, "int8", 4864),
+                    ("down_raw", DOWN_RAW_L1, "int16", QWEN25_HIDDEN * 4),
+                    ("down_packed", DOWN_PACKED_L1, "int16", QWEN25_HIDDEN * 2),
+                    ("down_int8", DOWN_INT8_L1, "int8", QWEN25_HIDDEN),
+                    ("output", LAYER0_OUTPUT_L1, "int8", QWEN25_HIDDEN),
+                ):
+                    tensors[f"full_layer0_{name}_l1"] = {
+                        "addr": addr,
+                        "space": "l1",
+                        "dtype": dtype,
+                        "region_bytes": size,
+                    }
     operations: list[dict[str, Any]] = []
 
     def append(name: str, engine: str, opcode: str, fields: dict[str, Any]) -> None:
@@ -1051,6 +1160,333 @@ def build_document(
                 coverage.extend(
                     ["layer_0_attention_o_proj", "layer_0_attention_residual"]
                 )
+                if ffn_documents:
+                    append(
+                        "full.layer0.post_attention_norm.constants",
+                        "dma",
+                        "COPY_1D",
+                        {
+                            "common": {
+                                "src0": "full_layer0_post_norm_constants_ddr",
+                                "dst": "full_layer0_post_norm_gamma_l1",
+                            },
+                            "dma": {
+                                "shape": [QWEN25_HIDDEN + 64],
+                                "count": QWEN25_HIDDEN + 64,
+                            },
+                        },
+                    )
+                    append(
+                        "full.layer0.ffn.parameters",
+                        "dma",
+                        "COPY_1D",
+                        {
+                            "common": {
+                                "src0": "full_layer0_ffn_parameters_ddr",
+                                "dst": "full_layer0_ffn_params_l1",
+                            },
+                            "dma": {"shape": [6 * 16], "count": 6 * 16},
+                        },
+                    )
+                    roles = (
+                        ["reduce0_partial"] * 3
+                        + ["reduce0_final"]
+                        + ["output_partial"] * 3
+                        + ["output_final"]
+                    )
+                    for phase, role in enumerate(roles):
+                        start = (phase % 4) * 256
+                        length = min(256, QWEN25_HIDDEN - start)
+                        append(
+                            f"full.layer0.post_attention_norm.{phase}",
+                            "complex",
+                            "NORM",
+                            {
+                                "common": {
+                                    "src0": {
+                                        "addr": POST_ATTENTION_RESIDUAL_L1 + start,
+                                        "space": "l1",
+                                        "dtype": "int8",
+                                    },
+                                    "src1": {
+                                        "addr": POST_NORM_GAMMA_L1 + start,
+                                        "space": "l1",
+                                        "dtype": "int8",
+                                    },
+                                    "dst": {
+                                        "addr": POST_NORM_OUTPUT_L1 + start,
+                                        "space": "l1",
+                                        "dtype": "int8",
+                                    },
+                                    "quant_params": "full_layer0_post_norm_params_l1",
+                                },
+                                "complex": {
+                                    "rows": 1,
+                                    "length": length,
+                                    "function": "rmsnorm",
+                                    "slice_role": role,
+                                },
+                            },
+                        )
+
+                    ffn_specs = (
+                        ("gate0_", "l0_gate_proj_c0_1344.activation_dma", POST_NORM_OUTPUT_L1, GATE_RAW_L1),
+                        ("gate1_", None, POST_NORM_OUTPUT_L1, GATE_RAW_L1),
+                        ("gate2_", None, POST_NORM_OUTPUT_L1, GATE_RAW_L1),
+                        ("gate3_", None, POST_NORM_OUTPUT_L1, GATE_RAW_L1),
+                        ("up0_", "l0_up_proj_c0_1344.activation_dma", POST_NORM_OUTPUT_L1, UP_RAW_L1),
+                        ("up1_", None, POST_NORM_OUTPUT_L1, UP_RAW_L1),
+                        ("up2_", None, POST_NORM_OUTPUT_L1, UP_RAW_L1),
+                        ("up3_", None, POST_NORM_OUTPUT_L1, UP_RAW_L1),
+                    )
+                    for local_index, spec in enumerate(ffn_specs):
+                        prefix, activation_dma, activation_addr, output_addr = spec
+                        segment = segments[4 + local_index]
+                        segment_tensors, segment_ops, _removed = _prepare_projection(
+                            ffn_documents[local_index],
+                            prefix=prefix,
+                            expected_activation_dma=activation_dma,
+                            output_delta=output_addr - Q_PROJ_OUTPUT_L1,
+                            weight_offset=int(segment["weight_image"]["offset"]),
+                            parameter_offset=int(segment["parameter_image"]["offset"]),
+                            activation_l1_addr=activation_addr,
+                        )
+                        collisions = set(tensors) & set(segment_tensors)
+                        if collisions:
+                            raise Qwen25VerticalSliceError(
+                                f"FFN tensor collision: {sorted(collisions)}"
+                            )
+                        tensors.update(segment_tensors)
+                        for operation in segment_ops:
+                            operation.pop("depends_on", None)
+                            operation["flags"] = {"ordered": True}
+                            operations.append(operation)
+
+                    for name, raw_addr, packed_addr in (
+                        ("gate", GATE_RAW_L1, GATE_PACKED_L1),
+                        ("up", UP_RAW_L1, UP_PACKED_L1),
+                    ):
+                        for segment_start in range(0, 4864 // 16, 64):
+                            segment_count = min(64, 4864 // 16 - segment_start)
+                            append(
+                                f"full.layer0.ffn.{name}_pack.{segment_start}",
+                                "dma",
+                                "PACK",
+                                {
+                                    "common": {
+                                        "src0": {
+                                            "addr": raw_addr + segment_start * 64,
+                                            "space": "l1",
+                                            "dtype": "int16",
+                                        },
+                                        "dst": {
+                                            "addr": packed_addr + segment_start * 32,
+                                            "space": "l1",
+                                            "dtype": "int16",
+                                        },
+                                    },
+                                    "dma": {
+                                        "segment_count": segment_count,
+                                        "segment_bytes": 32,
+                                        "segment_stride": 64,
+                                    },
+                                },
+                            )
+
+                    def ffn_param(index: int) -> dict[str, Any]:
+                        return {
+                            "addr": FFN_PARAMS_L1 + index * 64,
+                            "space": "l1",
+                            "dtype": "int32",
+                        }
+
+                    for start in range(0, 4864, 256):
+                        length = min(256, 4864 - start)
+                        for name, source, destination, parameter_index in (
+                            ("gate", GATE_PACKED_L1, GATE_INT8_L1, 0),
+                            ("up", UP_PACKED_L1, UP_INT8_L1, 1),
+                        ):
+                            append(
+                                f"full.layer0.ffn.{name}_requant.{start}",
+                                "complex",
+                                "REQUANTIZE",
+                                {
+                                    "common": {
+                                        "src0": {
+                                            "addr": source + start * 2,
+                                            "space": "l1",
+                                            "dtype": "int16",
+                                        },
+                                        "dst": {
+                                            "addr": destination + start,
+                                            "space": "l1",
+                                            "dtype": "int8",
+                                        },
+                                        "quant_params": ffn_param(parameter_index),
+                                    },
+                                    "complex": {"rows": 1, "length": length},
+                                },
+                            )
+                        append(
+                            f"full.layer0.ffn.silu.{start}",
+                            "complex",
+                            "ACT",
+                            {
+                                "common": {
+                                    "src0": {
+                                        "addr": GATE_INT8_L1 + start,
+                                        "space": "l1",
+                                        "dtype": "int8",
+                                    },
+                                    "dst": {
+                                        "addr": SILU_INT8_L1 + start,
+                                        "space": "l1",
+                                        "dtype": "int8",
+                                    },
+                                    "quant_params": ffn_param(2),
+                                },
+                                "complex": {
+                                    "rows": 1,
+                                    "length": length,
+                                    "function": "silu",
+                                },
+                            },
+                        )
+                        append(
+                            f"full.layer0.ffn.swiglu.{start}",
+                            "complex",
+                            "MUL_RESCALE",
+                            {
+                                "common": {
+                                    "src0": {
+                                        "addr": SILU_INT8_L1 + start,
+                                        "space": "l1",
+                                        "dtype": "int8",
+                                    },
+                                    "src1": {
+                                        "addr": UP_INT8_L1 + start,
+                                        "space": "l1",
+                                        "dtype": "int8",
+                                    },
+                                    "dst": {
+                                        "addr": FFN_PRODUCT_INT8_L1 + start,
+                                        "space": "l1",
+                                        "dtype": "int8",
+                                    },
+                                    "quant_params": ffn_param(3),
+                                },
+                                "complex": {"rows": 1, "length": length},
+                            },
+                        )
+
+                    for local_index in range(8, 11):
+                        segment = segments[4 + local_index]
+                        activation_dma = (
+                            "l0_down_proj_c0_416.activation_dma"
+                            if local_index == 8 else None
+                        )
+                        segment_tensors, segment_ops, _removed = _prepare_projection(
+                            ffn_documents[local_index],
+                            prefix=f"down{local_index - 8}_",
+                            expected_activation_dma=activation_dma,
+                            output_delta=DOWN_RAW_L1 - Q_PROJ_OUTPUT_L1,
+                            weight_offset=int(segment["weight_image"]["offset"]),
+                            parameter_offset=int(segment["parameter_image"]["offset"]),
+                            activation_l1_addr=FFN_PRODUCT_INT8_L1,
+                        )
+                        collisions = set(tensors) & set(segment_tensors)
+                        if collisions:
+                            raise Qwen25VerticalSliceError(
+                                f"down_proj tensor collision: {sorted(collisions)}"
+                            )
+                        tensors.update(segment_tensors)
+                        for operation in segment_ops:
+                            operation.pop("depends_on", None)
+                            operation["flags"] = {"ordered": True}
+                            operations.append(operation)
+                    append(
+                        "full.layer0.ffn.down_pack",
+                        "dma",
+                        "PACK",
+                        {
+                            "common": {
+                                "src0": {
+                                    "addr": DOWN_RAW_L1,
+                                    "space": "l1",
+                                    "dtype": "int16",
+                                },
+                                "dst": "full_layer0_down_packed_l1",
+                            },
+                            "dma": {
+                                "segment_count": QWEN25_HIDDEN // 16,
+                                "segment_bytes": 32,
+                                "segment_stride": 64,
+                            },
+                        },
+                    )
+                    for start in range(0, QWEN25_HIDDEN, 256):
+                        length = min(256, QWEN25_HIDDEN - start)
+                        append(
+                            f"full.layer0.ffn.down_requant.{start}",
+                            "complex",
+                            "REQUANTIZE",
+                            {
+                                "common": {
+                                    "src0": {
+                                        "addr": DOWN_PACKED_L1 + start * 2,
+                                        "space": "l1",
+                                        "dtype": "int16",
+                                    },
+                                    "dst": {
+                                        "addr": DOWN_INT8_L1 + start,
+                                        "space": "l1",
+                                        "dtype": "int8",
+                                    },
+                                    "quant_params": ffn_param(4),
+                                },
+                                "complex": {"rows": 1, "length": length},
+                            },
+                        )
+                        append(
+                            f"full.layer0.ffn.residual.{start}",
+                            "complex",
+                            "ADD_RESCALE",
+                            {
+                                "common": {
+                                    "src0": {
+                                        "addr": POST_ATTENTION_RESIDUAL_L1 + start,
+                                        "space": "l1",
+                                        "dtype": "int8",
+                                    },
+                                    "src1": {
+                                        "addr": DOWN_INT8_L1 + start,
+                                        "space": "l1",
+                                        "dtype": "int8",
+                                    },
+                                    "dst": {
+                                        "addr": LAYER0_OUTPUT_L1 + start,
+                                        "space": "l1",
+                                        "dtype": "int8",
+                                    },
+                                    "quant_params": ffn_param(5),
+                                },
+                                "complex": {"rows": 1, "length": length},
+                            },
+                        )
+                    coverage.extend(
+                        [
+                            "layer_0_post_attention_rmsnorm",
+                            "layer_0_mlp_gate_proj",
+                            "layer_0_mlp_up_proj",
+                            "layer_0_mlp_silu",
+                            "layer_0_mlp_swiglu",
+                            "layer_0_mlp_down_proj",
+                            "layer_0_output_residual",
+                        ]
+                    )
+
+    for command_index, operation in enumerate(operations):
+        operation["command_id"] = command_index % (npu_assembler.MAX_COMMAND_ID + 1)
 
     return {
         "schema_version": 1,
@@ -1066,7 +1502,8 @@ def build_document(
             "artifact_kind": "qwen25_activation_replay_free_vertical_slice",
             "coverage": coverage,
             "next_missing_operator": (
-                "layer_0_post_attention_layernorm" if o_projection is not None
+                "layer_1_input_rmsnorm" if ffn_documents
+                else "layer_0_post_attention_layernorm" if o_projection is not None
                 else "layer_0_attention_o_proj" if position == 0
                 else "layer_0_attention_qk" if position is not None
                 else "layer_0_q_rope" if qkv
@@ -1138,6 +1575,36 @@ def produce(
     post_attention_residual_scale = _calibration_scale(
         calibration, "model.layers.0.post_attention_layernorm.input"
     )
+    post_norm_output_scale = _calibration_scale(
+        calibration, "model.layers.0.post_attention_layernorm.output"
+    )
+    gate_output_scale = _calibration_scale(
+        calibration, "model.layers.0.mlp.gate_proj.output"
+    )
+    up_output_scale = _calibration_scale(
+        calibration, "model.layers.0.mlp.up_proj.output"
+    )
+    silu_output_scale = _calibration_scale(
+        calibration, "model.layers.0.mlp.act_fn.output"
+    )
+    product_output_scale = _calibration_scale(
+        calibration, "model.layers.0.mlp.down_proj.input"
+    )
+    down_output_scale = _calibration_scale(
+        calibration, "model.layers.0.mlp.down_proj.output"
+    )
+    layer0_output_scale = _calibration_scale(
+        calibration, "model.layers.0.output"
+    )
+    for linear_index in (4, 5):
+        if float(composition["linears"][linear_index]["activation_scale"]) != post_norm_output_scale:
+            raise Qwen25VerticalSliceError(
+                "composition gate/up input scale does not match post-Attention Norm"
+            )
+    if float(composition["linears"][6]["activation_scale"]) != product_output_scale:
+        raise Qwen25VerticalSliceError(
+            "composition down_proj input scale does not match SwiGLU output"
+        )
     config = _read_json(checkpoint / "config.json")
     if int(config.get("hidden_size", -1)) != QWEN25_HIDDEN or int(config.get("vocab_size", -1)) != QWEN25_VOCAB:
         raise Qwen25VerticalSliceError("checkpoint is not Qwen2.5-0.5B")
@@ -1157,10 +1624,13 @@ def produce(
     with safe_open(checkpoint / "model.safetensors", framework="np") as handle:
         embedding_image = _quantize_embedding_table(handle.get_tensor("model.embed_tokens.weight"), embedding_scale)
         gamma_image, gamma_scale, gamma_error = _quantize_gamma(handle.get_tensor("model.layers.0.input_layernorm.weight"))
+        post_gamma_image, post_gamma_scale, post_gamma_error = _quantize_gamma(
+            handle.get_tensor("model.layers.0.post_attention_layernorm.weight")
+        )
     qnorm = integer_requant.prepare_qnorm_parameters(
         embedding_scale, 0, gamma_scale, 0, norm_output_scale, 0, "int8", epsilon=epsilon
     ).pack()
-    active_projection_count = 4 if position == 0 else 3
+    active_projection_count = 15 if position == 0 else 3
     last_segment = projections[active_projection_count - 1][0]
     parameter_end = int(last_segment["parameter_image"]["offset"]) + int(
         last_segment["parameter_image"]["size_bytes"]
@@ -1176,6 +1646,8 @@ def produce(
     )
     constants_image = projection_parameters + gamma_image + qnorm + rope_and_indices
     attention_profile: dict[str, float] | None = None
+    ffn_profile: dict[str, float] | None = None
+    ffn_parameter_offset = 0
     if position == 0:
         q_scale = float(composition["linears"][0]["output_scale"])
         k_scale = float(composition["linears"][1]["output_scale"])
@@ -1244,6 +1716,86 @@ def produce(
             "residual_output_scale": post_attention_residual_scale,
             "residual_output_zero_point": 0,
         }
+        post_norm = integer_requant.prepare_qnorm_parameters(
+            post_attention_residual_scale,
+            0,
+            post_gamma_scale,
+            0,
+            post_norm_output_scale,
+            0,
+            "int8",
+            epsilon=epsilon,
+        ).pack()
+        gate_requant = integer_requant.prepare_qrequant_parameters(
+            float(composition["linears"][4]["output_scale"]),
+            gate_output_scale,
+            0,
+            "int8",
+        ).pack()
+        up_requant = integer_requant.prepare_qrequant_parameters(
+            float(composition["linears"][5]["output_scale"]),
+            up_output_scale,
+            0,
+            "int8",
+        ).pack()
+        silu = integer_requant.prepare_qactivation_parameters(
+            gate_output_scale,
+            0,
+            silu_output_scale,
+            0,
+            "int8",
+            record_magic=integer_requant.QACT_LUT_PARAMS_MAGIC,
+        ).pack()
+        swiglu = integer_requant.prepare_qmul_parameters(
+            silu_output_scale,
+            0,
+            up_output_scale,
+            0,
+            product_output_scale,
+            0,
+            "int8",
+        ).pack()
+        down_requant = integer_requant.prepare_qrequant_parameters(
+            float(composition["linears"][6]["output_scale"]),
+            down_output_scale,
+            0,
+            "int8",
+        ).pack()
+        output_residual = integer_requant.prepare_qadd_parameters(
+            post_attention_residual_scale,
+            0,
+            down_output_scale,
+            0,
+            layer0_output_scale,
+            0,
+            "int8",
+        ).pack()
+        ffn_parameter_offset = _align64(len(constants_image))
+        constants_image += bytes(ffn_parameter_offset - len(constants_image))
+        constants_image += (
+            post_gamma_image
+            + post_norm
+            + gate_requant
+            + up_requant
+            + silu
+            + swiglu
+            + down_requant
+            + output_residual
+        )
+        ffn_profile = {
+            "post_norm_gamma_scale": post_gamma_scale,
+            "post_norm_gamma_max_abs_error": post_gamma_error,
+            "post_norm_output_scale": post_norm_output_scale,
+            "gate_raw_output_scale": float(composition["linears"][4]["output_scale"]),
+            "gate_output_scale": gate_output_scale,
+            "up_raw_output_scale": float(composition["linears"][5]["output_scale"]),
+            "up_output_scale": up_output_scale,
+            "silu_output_scale": silu_output_scale,
+            "product_output_scale": product_output_scale,
+            "down_raw_output_scale": float(composition["linears"][6]["output_scale"]),
+            "down_output_scale": down_output_scale,
+            "layer0_output_scale": layer0_output_scale,
+        }
     minimum_constants = parameter_end + QWEN25_HIDDEN + NORM_PARAMETER_BYTES + 136
     if len(constants_image) < minimum_constants:
         raise AssertionError("unexpected constants image size")
@@ -1252,10 +1804,14 @@ def produce(
         projections[1][1],
         projections[2][1],
         projections[3][1] if position == 0 else None,
+        ffn_projections=(
+            [item[1] for item in projections[4:15]] if position == 0 else None
+        ),
         projection_segments=[
             item[0] for item in projections[:active_projection_count]
         ],
         constants_parameter_bytes=parameter_end,
+        ffn_parameter_offset=ffn_parameter_offset,
         position=position,
         kv_capacity=kv_capacity,
     )
@@ -1290,7 +1846,7 @@ def produce(
         "format_version": 1,
         "whole_token_executable": False,
         "fail_closed_at": (
-            "layer_0_post_attention_layernorm" if position == 0
+            "layer_1_input_rmsnorm" if position == 0
             else "layer_0_attention_qk"
         ),
         "coverage": document["metadata"]["coverage"],
@@ -1324,6 +1880,7 @@ def produce(
             "post_attention_residual_l1_addr": (
                 POST_ATTENTION_RESIDUAL_L1 if position == 0 else None
             ),
+            "layer0_output_l1_addr": LAYER0_OUTPUT_L1 if position == 0 else None,
             "command_count": len(compiled),
             "global_base_selectors": {
                 "embedding": 1,
@@ -1343,6 +1900,7 @@ def produce(
             "rope_theta": theta,
             "gamma_max_abs_error": gamma_error,
             "position_zero_attention": attention_profile,
+            "layer0_ffn": ffn_profile,
         },
         "artifacts": records,
         "external_ranges": {

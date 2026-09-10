@@ -1526,3 +1526,26 @@ python3 soc/tools/lfm2_static_decode_ddr_image.py verify \
   设置 `ordered`；后续完整图需以显式 Event window/rearm 恢复 DMA/Matrix 重叠。artifact
   继续固定 `whole_token_executable=false`，fail-closed 边界前移到
   `layer_0_post_attention_layernorm`，不代表完整 token 或 SoC 性能通过。
+
+## 2026-09-10：Qwen2.5 layer-0 MLP 与第二次 residual
+
+- position 0 垂直切片继续执行 post-attention RMSNorm，以及 composition 中真实的 gate/up/down
+  AWQ linear。Gate 与 up 各按 1,344/1,344/1,344/832 列组成四段，down 按
+  416/416/64 输出列组成三段；down 的四个 K-group activation L1 区域保留原始偏移，避免
+  不同 1,280 元素分组错误复用同一输入。所有 Matrix 输入均来自上一条 NPU 算子的 L1 结果，
+  没有 activation replay 或 CPU tensor math。
+- gate/up 的 compact-C 结果由 DMA `PACK` 去 padding，再由 Complex `REQUANTIZE` 转为
+  INT8；Complex `ACT` 执行 SiLU，`MUL_RESCALE` 执行 SwiGLU。真实 down_proj 后再执行
+  `REQUANTIZE` 与 `ADD_RESCALE`，形成 layer-0 最终 residual。对应比例、零点、SiLU LUT、
+  RMSNorm gamma 和 epsilon 都在编译期固化为参数记录。
+- token 151644、position 0 的真实图为 **3,041 条 cmd128、48,656 byte、1,559,495
+  CModel cycle**；core active 1,559,495、DMA active 1,308,220、Matrix MAC active
+  255,184。Gate/up/down 对真实 AWQ 浮点参考的 cosine 分别为
+  **1.0000000000 / 0.9999999404 / 0.9999999404**，最大绝对误差分别为
+  **0.000525445 / 0.000540257 / 0.000517756**。Gate/up 重量化、SwiGLU 定点乘法、down
+  重量化及第二次 residual 均与整数参考逐元素完全一致；SiLU cosine 为
+  **0.9998437166**，最终 layer-0 输出 cosine/RMSE/max error 为
+  **0.9995857477 / 0.009472743 / 0.023440629**。
+- artifact 仍固定 `whole_token_executable=false`，但 fail-closed 边界已从
+  `layer_0_post_attention_layernorm` 前移到 `layer_1_input_rmsnorm`。本结果证明完整
+  layer-0 数值链正确，不代表 24 层首 token、SoC 或多轮性能已经通过。
