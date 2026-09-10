@@ -1388,3 +1388,16 @@ python3 soc/tools/lfm2_static_decode_ddr_image.py verify \
   4，与 `Q25FUL1` 的 embedding=1、weights=2、constants=3、KV=4 ABI 对齐。artifact 仍
   固定 `whole_token_executable=false` 并在 `layer_0_attention_qk` fail-closed；这些结果
   不代表 attention、完整 layer、首 token、SoC 或多轮性能通过。
+
+## 2026-09-10：Qwen2.5 三轮长对话 CPU/Python 精度门禁
+
+- 相同三轮中文 prompt、greedy、`max_new_tokens=341`、`max_context_tokens=1024` 下，C++
+  AWQ affine CPU 与 Python GPU 官方 AWQ 路径的前两轮分别生成 61/83 token，逐 token
+  完全一致。第三轮前四个 token 一致，从 index 4 开始出现 CPU `99461`、Python `20412`
+  的首个分歧；Python 在 94 token 正常终止，CPU 达到 341-token 上限。
+- 三轮实际 CPU/Python 生成总量为 485/238，均不超过 1,024-token 验证上限。由于第三轮
+  已漂移，本轮长对话精度门禁判定为未通过；后续 NPU 以 Python 的 238-token trace 为
+  oracle，不能用 CPU 第三轮的可读中文替代 token 正确性。
+- 详细 prompt、package/log SHA-256、分歧位置和逐层定位计划见
+  `docs/Qwen2.5三轮长对话量化精度核验.md`。当前 Q25FUL1 仍在 layer-0 attention QK 前
+  fail-closed，因此该 CPU/Python 结果不构成 CModel 或 SoC 完整三轮已运行的声明。

@@ -1,0 +1,73 @@
+# Qwen2.5 三轮长对话量化精度核验
+
+**日期：** 2026-09-10  
+**模型：** Qwen2.5-0.5B-Instruct-AWQ  
+**范围：** Python GPU 官方 AWQ 路径与 C++ AWQ affine CPU 参考路径；本报告不把尚未完成的 NPU 全图视为已验证。
+
+## 1. 测试配置
+
+三轮提示在同一聊天 session 中连续执行，不调用 `/clear`：
+
+1. `你好，请用约300字介绍你自己，并说明你能帮助我做什么。`
+2. `请结合上一轮内容，用约300字解释人工智能加速器如何提高大模型推理速度。`
+3. `请总结前两轮，并给出五条NPU设计建议，每条说明原因。`
+
+CPU 与 Python GPU 均采用 greedy argmax、`max_new_tokens=341` 和
+`max_context_tokens=1024`。三个 turn 的理论生成上限为 1,023 token，小于用户规定的
+1,024-token 上限；实际 Python oracle 生成 238 token，CPU 参考生成 485 token。
+
+CPU package SHA-256：
+
+```text
+e603afe433dce12719bc055100e2ea2fabc0e411d436fdb5cb26035f07a665fd
+```
+
+## 2. 逐 token 对照结果
+
+| 轮次 | CPU token 数 | Python GPU token 数 | 相同前缀 | 结果 |
+| ---: | ---: | ---: | ---: | --- |
+| 1 | 61 | 61 | 61 | 完全一致，均正常输出 `<|im_end|>` |
+| 2 | 83 | 83 | 83 | 完全一致，证明两条路径在该长度前保持相同 history |
+| 3 | 341 | 94 | 4 | 第 5 个生成 token 开始分歧；CPU 达到上限，GPU 正常终止 |
+
+第三轮首个分歧为：
+
+```text
+turn=3, generated_index=4
+CPU token_id=99461
+Python GPU token_id=20412
+```
+
+由于前两轮和第三轮前四个 token 完全一致，聊天模板、三轮 prompt 文本、历史拼接和第三轮
+起始 KV 序列至少在分歧前保持一致。现有证据仍不能把根因限定为某一个算子；可能来源包括
+W4A8 activation 重量化、RMSNorm/Softmax/RoPE 数值近似、KV 保存精度或很接近的 top-2
+logit 被整数误差翻转。必须在该位置保存两条路径的 logits margin 和逐层检查点后才能定责。
+
+本次长对话精度门禁判定为 **未通过**。第一、二轮一致不能替代第三轮和更长上下文验证；
+CPU 第三轮虽然仍产生可读中文，但不能作为 NPU 的正确 token oracle。后续 CModel 和 SoC
+必须以 Python GPU 的 238-token 序列为基准，并在第三轮 index 4 前后重点采集检查点。
+
+## 3. 可复核日志
+
+| 文件 | SHA-256 | 用途 |
+| --- | --- | --- |
+| `.work/logs/qwen25_cpu_three_turn_1023_trace_20260910.log` | `57bc9962a0f2c39d873b1d7c9c74e393a366a0b8ed5e3cb177bddf7b203e0d0c` | CPU 逐 token trace |
+| `.work/logs/qwen25_python_gpu_three_turn_1023_trace_20260910.log` | `2f3e651838f4f64d54ed85aa82648c02c4840e5d5b4b7b430c1070d60146f0d3` | Python GPU AWQ oracle trace |
+| `.work/logs/qwen25_cpu_vs_python_three_turn_1023_20260910.json` | 运行时生成 | 每轮长度和首个分歧摘要 |
+
+日志是本机运行制品，不进入 Git。长期回归需要把 Python token IDs、prompt delta IDs、模型与
+tokenizer hash 固化成测试 contract；contract 必须限制三轮生成 token 总数不超过 1,024，
+并拒绝 activation-staged package。
+
+## 4. 下一步定位与验收
+
+1. 用官方 Python AWQ 路径固化三轮 token contract，并保存第三轮 index 3/4 的 top-k logits
+   及 top-1/top-2 margin。
+2. 在 CPU 路径对相同绝对 position 保存每层 RMSNorm、Q/K/V、RoPE、Attention output、
+   residual、MLP 和最终 logits；先找首个超出误差门限的层，再修改量化策略。
+3. 分别 A/B W4A8 activation group、敏感层 INT16、KV INT16/INT8 和 Softmax/RMS 参数；禁止
+   通过修改采样规则掩盖 logits 错误。
+4. Q25FUL1 producer 覆盖完整 24 层后，CModel 与 SoC 使用同一 contract 逐 token 比较；
+   同时记录上下文长度、每 token 周期、DDR/KV 流量和 PE 利用率，验证 KV 增长造成的性能下降。
+5. 最终 release 要求三轮 token 全部通过、总生成量不超过 1,024，并单独报告达到上限而截断
+   与模型正常输出 `<|im_end|>` 的差别。
