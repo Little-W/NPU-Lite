@@ -68,6 +68,16 @@ missing.  Until that complete image
 passes CModel and timed SoC token checks, this directory remains an ABI/runtime
 milestone rather than evidence of a working full-model SoC deployment.
 
+The release chat policy uses the checkpoint defaults: temperature 0.7,
+top-p 0.8, top-k 20, repetition penalty 1.1, and seed 42 for reproducible
+validation.  `qwen25_fixed_sampler.c` is the freestanding RV64 half of this
+path.  The NPU must first reduce the complete vocabulary to 20 descending
+`{score_q12, token_id}` records after repetition penalty; the CPU reads only
+those 160 bytes and performs integer-only temperature/top-p sampling.  The CPU
+never scans the vocabulary logits.  Candidate selection and UART output are
+scheduled against the next token's invariant command and weight prefetch, so
+their wall time is reported separately from the NPU position program.
+
 Once a three-turn DDR SoC run reaches both Q25FUL1 pass markers, generate its
 performance report with:
 

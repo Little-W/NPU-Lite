@@ -34,6 +34,7 @@ SOURCES := \
 	$(PROJECT_ROOT)/soc/sw/bsp/npu_smoke_startup.S \
 	$(PROJECT_ROOT)/soc/sw/bsp/lib/uart.c \
 	$(PROJECT_ROOT)/soc/sw/platform/npu_soc_platform.c \
+	$(CURDIR)/qwen25_fixed_sampler.c \
 	$(CURDIR)/qwen25_static_full_runtime.c \
 	$(CURDIR)/qwen25_static_full_chat.c \
 	$(PROJECT_ROOT)/driver/src/npu_driver_device.c

@@ -1645,3 +1645,18 @@ python3 soc/tools/lfm2_static_decode_ddr_image.py verify \
 - 新增 3 项 focused tests，覆盖三窗口小型实际物化、动态窗口恢复、静态 overflow root、
   packed-byte 篡改拒绝，以及真实 v7 的 17-window/436-segment/24-bit/零 activation-copy
   合同。完整真实镜像另执行一次 materialize + verify-only，结果与上述 SHA-256 一致。
+
+## 2026-09-10：官方采样的 RV64 定点后端与 CPU/NPU 并行边界
+
+- 新增裸机可用的 `qwen25_fixed_sampler.c`。输入固定为 NPU 对完整词表执行 repetition
+  penalty 和流式 top-k 后生成的 20 条降序 `{score_q12, token_id}`，CPU 每 token 只读取
+  **160 byte**，用 Q20/Q31 常量执行 temperature 0.7、top-p 0.8 和 seed 42 的确定性采样；
+  全路径不调用浮点库，也不扫描 151,936 项 logits。
+- CPU 可并行承担命令 FIFO 补充、候选采样、tokenizer 解码、UART 和遥测；与此同时 NPU/DMA
+  预取下一 token 与 token ID 无关的命令、常量和权重。当前 token 的采样依赖当前 logits，
+  因而只允许用下一 token 的静态预取隐藏这段延时，性能报告不得把这种依赖错误标成零延时。
+- 官方参数 CPU 参考三轮长对话实际生成 **65 / 181 / 341 token**，三轮均保持中文语义和
+  上下文关联；第三轮达到配置的 341-token 单轮上限后返回终端。该结果用于替换旧 greedy
+  逐 token 验收语义，日志为
+  `.work/logs/qwen25_cpu_three_turn_sampled_1023_20260910.log`。定点 sampler focused test 和
+  RV64 `-O3 -Werror` 裸机构建均通过；Complex top-20 数据面接通前不宣称完整对话可执行。
