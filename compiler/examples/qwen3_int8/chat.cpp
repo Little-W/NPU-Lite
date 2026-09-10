@@ -53,7 +53,7 @@ void print_usage(std::ostream &stream, const char *program) {
          << "  --package PATH             离线生成的 Qwen NPU 部署包\n"
          << "  --model-label TEXT         终端显示的模型名称\n"
          << "  --backend cmodel|cpu|rtl_sim\n"
-         << "                             量化线性层执行后端\n"
+         << "                             cpu 为 NPU 量化图逐算子参考，cmodel 为指令/周期模型\n"
          << "  --max-new-tokens N         每轮最多生成 token 数\n"
          << "  --max-context-tokens N     聊天模板最大上下文 token 数\n"
          << "  --do-sample                启用 temperature/top-k/top-p 采样\n"

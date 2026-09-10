@@ -13,6 +13,7 @@ from compiler.examples.qwen3_int8.qwen25_awq_cmodel_decode import (
 from compiler.examples.qwen3_int8.qwen25_quant_cpu_first_token import (
     QuantCPUReferenceError,
     _parse_first_token,
+    _validate_package_composition,
 )
 
 
@@ -38,22 +39,40 @@ class Qwen25CModelSemanticGateTests(unittest.TestCase):
                 "QWEN_CHAT_TOKEN_TRACE index=0 token_id=2\n"
             )
 
+    def test_package_is_bound_to_same_composition(self) -> None:
+        composition_sha256 = "cd" * 32
+        header = bytearray(192)
+        header[:8] = b"QNPUAOT\0"
+        header[168:172] = (3).to_bytes(4, "little")
+        header[172:192] = bytes.fromhex(composition_sha256)[:20]
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "model.npu"
+            path.write_bytes(header)
+            _validate_package_composition(path, composition_sha256)
+            with self.assertRaisesRegex(
+                QuantCPUReferenceError, "different generations"
+            ):
+                _validate_package_composition(path, "ef" * 32)
+
     def test_loads_prompt_matched_quantized_cpu_report(self) -> None:
         document = {
-            "format": "transformer_npu.qwen25_quant_cpu_first_token.v1",
+            "format": "transformer_npu.qwen25_quant_cpu_first_token.v2",
             "backend": "synchronized_quantized_cpu",
+            "numeric_path": "compiler_npu_quantized_graph",
+            "reference_role": "quantized_functional_oracle",
             "decode": "greedy",
             "prompt": "你好",
             "token_id": 108386,
             "token_text": "你好",
             "package": "/tmp/model.npu",
             "package_sha256": "ab" * 32,
+            "composition_sha256": "cd" * 32,
         }
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "reference.json"
             path.write_text(json.dumps(document), encoding="utf-8")
             token, text, metadata = _load_quant_cpu_reference(
-                path, "你好", _Tokenizer()
+                path, "你好", _Tokenizer(), "cd" * 32
             )
         self.assertEqual(token, 108386)
         self.assertEqual(text, "你好")
@@ -61,18 +80,43 @@ class Qwen25CModelSemanticGateTests(unittest.TestCase):
 
     def test_rejects_reference_for_another_prompt(self) -> None:
         document = {
-            "format": "transformer_npu.qwen25_quant_cpu_first_token.v1",
+            "format": "transformer_npu.qwen25_quant_cpu_first_token.v2",
             "backend": "synchronized_quantized_cpu",
+            "numeric_path": "compiler_npu_quantized_graph",
+            "reference_role": "quantized_functional_oracle",
             "decode": "greedy",
             "prompt": "别的输入",
             "token_id": 108386,
             "token_text": "你好",
+            "composition_sha256": "cd" * 32,
         }
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "reference.json"
             path.write_text(json.dumps(document), encoding="utf-8")
             with self.assertRaises(CModelDecodeError):
-                _load_quant_cpu_reference(path, "你好", _Tokenizer())
+                _load_quant_cpu_reference(
+                    path, "你好", _Tokenizer(), "cd" * 32
+                )
+
+    def test_rejects_reference_from_another_composition(self) -> None:
+        document = {
+            "format": "transformer_npu.qwen25_quant_cpu_first_token.v2",
+            "backend": "synchronized_quantized_cpu",
+            "numeric_path": "compiler_npu_quantized_graph",
+            "reference_role": "quantized_functional_oracle",
+            "decode": "greedy",
+            "prompt": "你好",
+            "token_id": 108386,
+            "token_text": "你好",
+            "composition_sha256": "cd" * 32,
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "reference.json"
+            path.write_text(json.dumps(document), encoding="utf-8")
+            with self.assertRaisesRegex(CModelDecodeError, "different generations"):
+                _load_quant_cpu_reference(
+                    path, "你好", _Tokenizer(), "ef" * 32
+                )
 
     def test_accepts_synchronized_quantized_cpu_text(self) -> None:
         result = _semantic_validation(

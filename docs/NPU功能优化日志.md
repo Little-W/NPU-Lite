@@ -1780,3 +1780,24 @@ python3 soc/tools/lfm2_static_decode_ddr_image.py verify \
   **49,476,934 cycle、2.0211438 token/s@100 MHz**，本项只收紧功能/文字校验，不登记为
   2.7 token/s 性能达标。证据日志为
   `.work/logs/qwen25_cmodel_semantic_auto_reference_20260911.log`。
+
+## 2026-09-11：CPU 参考后端固定为 CModel 同源量化数值图
+
+- Qwen2.5 的 CPU reference 职责固定为快速验证编译后量化设计。量化包 marker 升级为 3，
+  header 额外保存当前 composition SHA-256 的 160-bit 标识；运行时和参考生成器均拒绝未绑定
+  composition 的旧 marker=2 包。它读取 marker=3 的
+  W4A8 包，并按 CModel 相同的 activation scale、AWQ affine INT4 code/zero point、INT32
+  累加、定点重量化、舍入和饱和顺序执行；RMSNorm、RoPE、QK/PV、Softmax、残差与 SwiGLU
+  使用同一套编译期参数和共享整数 kernel。CPU reference 不再代表另一套浮点模型。
+- 首 token 参考格式升级为 `qwen25_quant_cpu_first_token.v2`。报告除量化包 SHA-256 外新增
+  composition 路径、`composition_sha256` 和 manifest SHA-256。CModel 加载参考时强制检查
+  当前 composition 代际；量化包、分块、校准或指令图更新后，旧 CPU 结果不能继续用于验收。
+- Python CPU/GPU 后端独立保留为浮点语义基线：它从当前 AWQ checkpoint 按 affine 参数
+  反量化权重后执行原生浮点算子，不加入 NPU activation 定点边界。Python 与量化 CPU/CModel
+  的 token 可以不同，量化 CPU 才是 CModel 功能和文字语义的直接参考。
+- marker=3 包按当前 composition 重导出后，header 标识为
+  `0e0abd5e6c40cef9a4b28bed3c626afb26e8d9a2`，与 composition SHA-256 前 160 bit 一致；
+  完整包 SHA-256 为
+  `b7cc437bef1c4b09b50d31f7dedf891f8a6f660948ca57b6e8ce95adf3e8265e`。实际输入“你好”
+  仍得到 token `108386` 和文字“你好”，说明增加代际绑定没有改变量化数值结果。证据日志为
+  `.work/logs/qwen25_quant_cpu_synced_contract_v2_20260911.log`。

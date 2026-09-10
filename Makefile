@@ -330,6 +330,7 @@ qwen25-quant-cpu-first-token: $(QWEN25_CHAT_BIN) $(QWEN25_PACKAGE) \
 	conda run --no-capture-output -n tf_2_18 env PYTHONPATH="$(PROJECT_ROOT)" \
 		python compiler/examples/qwen3_int8/qwen25_quant_cpu_first_token.py \
 			--chat "$(QWEN25_CHAT_BIN)" --package "$(QWEN25_PACKAGE)" \
+			--composition "$(QWEN25_NPU_COMPOSITION)" \
 			--tokenizer "$(QWEN25_TOKENIZER)" --prompt "$(QWEN25_CMODEL_PROMPT)" \
 			--output "$(QWEN25_QUANT_CPU_FIRST_TOKEN_REPORT)"
 

@@ -61,7 +61,7 @@ import integer_requant
 _INDEX_MAGIC = b"QWIX1\0\0\0"
 _REQUEST_MAGIC = 0x31525751
 _RESPONSE_MAGIC = 0x31535051
-_QUANT_CPU_REFERENCE_FORMAT = "transformer_npu.qwen25_quant_cpu_first_token.v1"
+_QUANT_CPU_REFERENCE_FORMAT = "transformer_npu.qwen25_quant_cpu_first_token.v2"
 _DEFAULT_SYSTEM_PROMPT = (
     "You are Qwen, created by Alibaba Cloud. You are a helpful assistant."
 )
@@ -72,7 +72,7 @@ class CModelDecodeError(RuntimeError):
 
 
 def _load_quant_cpu_reference(
-    path: Path, prompt: str, tokenizer: Any
+    path: Path, prompt: str, tokenizer: Any, composition_sha256: str
 ) -> tuple[int, str, dict[str, Any]]:
     """Load and validate a reference emitted by the synchronized CPU backend."""
 
@@ -84,11 +84,19 @@ def _load_quant_cpu_reference(
         raise CModelDecodeError("quantized CPU reference has an unsupported format")
     if document.get("backend") != "synchronized_quantized_cpu":
         raise CModelDecodeError("quantized CPU reference has the wrong backend")
+    if document.get("numeric_path") != "compiler_npu_quantized_graph":
+        raise CModelDecodeError("quantized CPU reference has the wrong numeric path")
+    if document.get("reference_role") != "quantized_functional_oracle":
+        raise CModelDecodeError("quantized CPU reference has the wrong role")
     if document.get("decode") != "greedy":
         raise CModelDecodeError("quantized CPU reference must use greedy decoding")
     if document.get("prompt") != prompt:
         raise CModelDecodeError(
             "quantized CPU reference prompt does not match the CModel prompt"
+        )
+    if document.get("composition_sha256") != composition_sha256:
+        raise CModelDecodeError(
+            "quantized CPU reference and CModel composition are from different generations"
         )
     token = document.get("token_id")
     text = document.get("token_text")
@@ -105,6 +113,11 @@ def _load_quant_cpu_reference(
         "report": str(path.resolve()),
         "package": document.get("package"),
         "package_sha256": document.get("package_sha256"),
+        "composition": document.get("composition"),
+        "composition_sha256": document.get("composition_sha256"),
+        "composition_manifest_sha256": document.get(
+            "composition_manifest_sha256"
+        ),
     }
     return token, text, metadata
 
@@ -973,7 +986,10 @@ def main(argv: Sequence[str] | None = None) -> int:
             expected_quant_text,
             quant_reference_metadata,
         ) = _load_quant_cpu_reference(
-            args.expected_quant_report, args.prompt, tokenizer
+            args.expected_quant_report,
+            args.prompt,
+            tokenizer,
+            str(document.get("composition_sha256", "")),
         )
     messages = [
         {"role": "system", "content": args.system_prompt},

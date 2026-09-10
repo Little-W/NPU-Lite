@@ -14,8 +14,13 @@ from pathlib import Path
 from typing import Sequence
 
 
-FORMAT = "transformer_npu.qwen25_quant_cpu_first_token.v1"
+FORMAT = "transformer_npu.qwen25_quant_cpu_first_token.v2"
 _TRACE = re.compile(r"^QWEN_CHAT_TOKEN_TRACE index=0 token_id=([0-9]+)$", re.MULTILINE)
+_PACKAGE_MAGIC = b"QNPUAOT\0"
+_PACKAGE_HEADER_BYTES = 192
+_PACKAGE_MARKER_OFFSET = 168
+_PACKAGE_COMPOSITION_ID_OFFSET = 172
+_PACKAGE_COMPOSITION_ID_BYTES = 20
 
 
 class QuantCPUReferenceError(RuntimeError):
@@ -28,6 +33,63 @@ def _sha256(path: Path) -> str:
         for chunk in iter(lambda: stream.read(1024 * 1024), b""):
             digest.update(chunk)
     return digest.hexdigest()
+
+
+def _load_composition_contract(path: Path) -> dict[str, str]:
+    """Return the exact compiler contract shared by CPU and CModel.
+
+    The CPU executable consumes the compact ``.npu`` package while the staged
+    CModel consumes the composition directory.  Recording both identities in
+    the semantic reference prevents a rebuilt CModel image from being checked
+    against a token produced by an older quantization/layout generation.
+    """
+
+    manifest = path / "composition.json"
+    try:
+        document = json.loads(manifest.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as error:
+        raise QuantCPUReferenceError(
+            f"invalid NPU composition manifest: {manifest}"
+        ) from error
+    composition_sha256 = document.get("composition_sha256")
+    if (
+        not isinstance(composition_sha256, str)
+        or not re.fullmatch(r"[0-9a-f]{64}", composition_sha256)
+    ):
+        raise QuantCPUReferenceError(
+            "NPU composition has no valid composition_sha256"
+        )
+    return {
+        "composition": str(path.resolve()),
+        "composition_sha256": composition_sha256,
+        "composition_manifest_sha256": _sha256(manifest),
+    }
+
+
+def _validate_package_composition(path: Path, composition_sha256: str) -> None:
+    try:
+        with path.open("rb") as stream:
+            header = stream.read(_PACKAGE_HEADER_BYTES)
+    except OSError as error:
+        raise QuantCPUReferenceError(f"cannot read quantized package: {path}") from error
+    if len(header) != _PACKAGE_HEADER_BYTES or header[:8] != _PACKAGE_MAGIC:
+        raise QuantCPUReferenceError("quantized package header is invalid")
+    marker = int.from_bytes(
+        header[_PACKAGE_MARKER_OFFSET:_PACKAGE_MARKER_OFFSET + 4], "little"
+    )
+    if marker != 3:
+        raise QuantCPUReferenceError(
+            "quantized package is not bound to an NPU composition; rebuild it"
+        )
+    expected = bytes.fromhex(composition_sha256)[:_PACKAGE_COMPOSITION_ID_BYTES]
+    actual = header[
+        _PACKAGE_COMPOSITION_ID_OFFSET:
+        _PACKAGE_COMPOSITION_ID_OFFSET + _PACKAGE_COMPOSITION_ID_BYTES
+    ]
+    if actual != expected:
+        raise QuantCPUReferenceError(
+            "quantized package and NPU composition are from different generations"
+        )
 
 
 def _parse_first_token(stderr: str) -> int:
@@ -46,6 +108,7 @@ def _arguments(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser()
     parser.add_argument("--chat", type=Path, required=True)
     parser.add_argument("--package", type=Path, required=True)
+    parser.add_argument("--composition", type=Path, required=True)
     parser.add_argument("--tokenizer", type=Path, required=True)
     parser.add_argument("--prompt", default="你好")
     parser.add_argument("--output", type=Path, required=True)
@@ -65,6 +128,10 @@ def main(argv: Sequence[str] | None = None) -> int:
             raise QuantCPUReferenceError(f"{label} is missing: {path}")
     if not args.tokenizer.is_dir():
         raise QuantCPUReferenceError(f"tokenizer directory is missing: {args.tokenizer}")
+    composition_contract = _load_composition_contract(args.composition)
+    _validate_package_composition(
+        args.package, composition_contract["composition_sha256"]
+    )
 
     environment = os.environ.copy()
     environment["QWEN_CHAT_TOKEN_TRACE"] = "1"
@@ -104,6 +171,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     report = {
         "format": FORMAT,
         "backend": "synchronized_quantized_cpu",
+        "numeric_path": "compiler_npu_quantized_graph",
+        "reference_role": "quantized_functional_oracle",
         "decode": "greedy",
         "model_label": "Qwen2.5-0.5B-Instruct",
         "package": str(args.package.resolve()),
@@ -111,6 +180,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         "prompt": args.prompt,
         "token_id": token,
         "token_text": text,
+        **composition_contract,
     }
     args.output.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.NamedTemporaryFile(

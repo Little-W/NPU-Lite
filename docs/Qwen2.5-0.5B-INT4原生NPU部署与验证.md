@@ -153,8 +153,8 @@ Matrix L1 stall 为 0。
 
 | 后端 | 数值路径 | 用途 |
 | --- | --- | --- |
-| Python CPU/GPU | Transformers 原生 AWQ 算子；量化权重按官方实现反量化后进入浮点算子 | 不加入 NPU activation 定点边界的语义 oracle 和量化误差基准 |
-| CPU NPU-quant simulator | 与静态 NPU 图同源的 W4A8 Linear、scale、zero point、定点乘数、累加/舍入/饱和顺序，并直接复用 CModel Complex 模板 | 快速验证量化设计能否正常对话 |
+| Python CPU/GPU | 从当前 AWQ checkpoint 按官方 affine 参数反量化权重，随后所有模型算子均走原生浮点计算；不加入 NPU activation 定点边界 | 浮点语义基线和量化误差对照，不作为 CModel 功能金标准 |
+| CPU NPU-quant simulator | 与静态 NPU 图同源的 W4A8 Linear、scale、zero point、定点乘数、累加/舍入/饱和顺序，并直接复用 CModel Complex 模板 | 快速验证量化设计能否正常对话；是 CModel 的功能/语义金标准 |
 | CModel | 真实 NPU 指令、L1/DMA/Matrix/Complex 状态和周期模型 | 指令功能、硬件合同及性能验证 |
 | RTL SoC | RV64、DDR 时序模型、NPU RTL 和中断/FIFO 软件栈 | 最终系统功能和 100 MHz 性能验收 |
 
@@ -165,10 +165,17 @@ Q/K/V、Softmax、context、MLP 和最终 logits 的静态 scale。Decoder Linea
 activation、官方 affine INT4 code/zero point、逐 group 定点重量化和 INT16 输出边界。
 运行时若 `--require-awq` 读取旧 marker 包会直接报错，防止量化配置与 CModel 静默漂移。
 
-marker=2 包还必须包含 25 个编译后整数模板和 RoPE 定点系数。CPU simulator 的 RMSNorm、
+marker=3 包还必须包含 25 个编译后整数模板、RoPE 定点系数，以及当前 composition SHA-256
+的 160-bit 标识。CPU simulator 的 RMSNorm、
 residual、INT8 SwiGLU、Softmax 与 RoPE 直接调用这些 CModel 模板；Attention QK/PV 使用与
 静态 CModel 图一致的 INT16 乘法、INT32 饱和累加和定点重量化顺序。缺少模板会在加载阶段
 报错，不能回退到 CPU 浮点算子。Python 后端不读取这些模板，始终保留原生 AWQ 算子路径。
+
+CPU 首 token 参考产物同时绑定量化 `.npu` 包 SHA-256 和 composition 的
+`composition_sha256`。CModel 只接受同一代 composition 产生的 CPU 结果；任一方重新导出后，
+旧参考会以 `different generations` 失败，必须重跑 CPU 量化参考。由此 CPU 和 CModel 的
+差别仅限执行载体：前者快速模拟编译后的量化数值图，后者执行真实指令、DMA、L1 和引擎
+状态机。Python 输出允许与二者使用不同 token，只用于判断量化前后的语义质量。
 
 Python GPU 与 CPU simulator 仍使用同一 AWQ checkpoint，但只有 Python 使用原生 AWQ
 浮点算子语义。

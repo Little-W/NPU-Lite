@@ -314,6 +314,7 @@ struct Config {
   std::uint32_t quant_group_size = 0;
   bool awq_cpu_reference = false;
   bool quantized_cpu_reference = false;
+  bool composition_bound_quant_reference = false;
   bool has_qk_norm = true;
   bool has_thinking_tokens = true;
   float epsilon = 0.0F;
@@ -404,11 +405,17 @@ public:
     config_.decode_columns = u32(header, 156);
     config_.quant_group_size = u32(header, 160);
     const std::uint32_t cpu_reference_marker = u32(header, 168);
-    if (cpu_reference_marker > 2U) {
+    if (cpu_reference_marker > 3U) {
       fail("deployment package has an unknown CPU reference marker");
     }
     config_.awq_cpu_reference = cpu_reference_marker != 0U;
-    config_.quantized_cpu_reference = cpu_reference_marker == 2U;
+    config_.quantized_cpu_reference = cpu_reference_marker >= 2U;
+    config_.composition_bound_quant_reference = cpu_reference_marker == 3U;
+    if (config_.composition_bound_quant_reference &&
+        std::all_of(header + 172, header + 192,
+                    [](std::uint8_t value) { return value == 0U; })) {
+      fail("deployment package has an empty NPU composition identity");
+    }
     const std::uint32_t architecture = u32(header, 164);
     if (architecture == 0U || architecture == 2U) {
       // 0 is the historical Qwen3 package encoding; 2 is the explicit
@@ -3530,6 +3537,10 @@ public:
         !package_.config().quantized_cpu_reference) {
       fail("Qwen2.5 CPU validation requires the synchronized NPU quantization contract; rebuild the package");
     }
+    if (options_.backend == "cpu" && options_.require_awq &&
+        !package_.config().composition_bound_quant_reference) {
+      fail("Qwen2.5 CPU validation requires a composition-bound quantized package; rebuild the package");
+    }
     if (options_.do_sample && options_.backend != "cpu") {
       fail("sampled decoding is currently limited to the CPU reference backend; NPU deployments must use the hardware token-selection path");
     }
@@ -3544,7 +3555,7 @@ public:
       return "VCS RTL NPU + Host C++";
     }
     if (package_.config().quantized_cpu_reference) {
-      return "CPU NPU-quant simulator + shared CModel kernels";
+      return "CPU bit-exact NPU quant graph + shared CModel kernels";
     }
     if (package_.config().awq_cpu_reference) {
       return "legacy C++ AWQ reference";

@@ -73,7 +73,8 @@ TENSOR_INT16 = 5
 TENSOR_DIRECT_INT4 = 7
 TENSOR_INT8 = 8
 TENSOR_FLOAT16 = 9
-NPU_QUANTIZED_CPU_PACKAGE_MARKER = 2
+NPU_QUANTIZED_CPU_PACKAGE_MARKER = 3
+COMPOSITION_ID_BYTES = 20
 QUANT_CONTRACT_NAME = "npu.quantization.contract.v1"
 QUANT_CONTRACT_COLUMNS = 24
 INT8_TO_INT16_SCALE = 127.0 / 32767.0
@@ -132,6 +133,19 @@ def _read_json(path: Path, label: str) -> dict[str, object]:
     if not isinstance(value, dict):
         raise QwenInt8Error(f"{label} must be a JSON object")
     return value
+
+
+def _composition_id(composition: dict[str, object]) -> bytes:
+    value = composition.get("composition_sha256")
+    if not isinstance(value, str) or len(value) != 64:
+        raise QwenInt8Error("NPU composition has no valid composition_sha256")
+    try:
+        digest = bytes.fromhex(value)
+    except ValueError as error:
+        raise QwenInt8Error(
+            "NPU composition has no valid composition_sha256"
+        ) from error
+    return digest[:COMPOSITION_ID_BYTES]
 
 
 def _calibration_scale(calibration: dict[str, object], name: str) -> float:
@@ -269,6 +283,7 @@ def export(args: argparse.Namespace) -> None:
     raw_config = json.loads((checkpoint / "config.json").read_text(encoding="utf-8"))
     calibration = _read_json(args.calibration.resolve(), "calibration")
     composition = _read_json(args.composition.resolve() / "composition.json", "composition")
+    composition_id = _composition_id(composition)
     config = Qwen3Config.load(checkpoint, allow_quantized=True)
     if config.model_type != "qwen2" or raw_config.get("model_type") != "qwen2":
         raise QwenInt8Error("AWQ CPU package currently requires a Qwen2 checkpoint")
@@ -450,6 +465,7 @@ def export(args: argparse.Namespace) -> None:
         struct.pack_into("<I", header, 160, group_size)
         struct.pack_into("<I", header, 164, 1)
         struct.pack_into("<I", header, 168, NPU_QUANTIZED_CPU_PACKAGE_MARKER)
+        header[172:172 + COMPOSITION_ID_BYTES] = composition_id
         writer.write_at(0, bytes(header))
         writer.write_at(tensor_table_offset, b"".join(records))
         writer.write_at(vocab_table_offset, b"".join(vocab_records))
