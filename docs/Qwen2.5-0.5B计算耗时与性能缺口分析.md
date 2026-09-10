@@ -251,3 +251,20 @@ make qwen25-cmodel-full-token 2>&1 | \
 - `.work/logs/qwen25_awq_cpu_multiturn_4x32.log`：C++ CPU 四轮 token 序列；
 - `docs/Qwen2.5-0.5B-INT4原生NPU部署与验证.md`：已提交的 staged SoC 结果与复现命令；
 - Git 提交 `0439b58`：49,660,750-cycle staged SoC 基线。
+
+## 9 8 PE INT16 staged SoC 控制开销实验
+
+8 PE、INT16 Decoder 制品在未优化裸机上的精确周期为 50,994,610，对应
+1.960991 token/s；完整 telemetry 为 DMA 51,861、Matrix 32,536、Complex 594，AXI
+读取请求 265,518 次、读取 beat 35,293,262 个。DMA active 为 41,381,857 cycle，
+Matrix active 为 35,061,352 cycle，任一 NPU 引擎 active 为 49,126,230 cycle。
+
+复用同一 NPU session 的固定配置，并把 Program 状态查询间隔改为 256 cycle 后，输出
+token 保持为 108386，应用周期降至 **50,549,677**，减少 **444,933 cycle（0.8725%）**，
+即 **1.978252 token/s@100 MHz**。任务数和 AXI 主端读流量不变，证明该收益来自 CPU
+控制访问与 segment 间空档缩短。距 2.1 token/s 上限仍差 **2,930,629 cycle（6.16%）**；
+下一项可独立测量的优化是把 84,397 条 cmd128 从逐命令 2-beat 读请求改为最多 8 条命令
+的突发预取，同时保持 4 KiB 边界及控制指令屏障语义。
+
+以上两组 SoC 数据均使用 staged activation package，不代表完整数值图。完整 SoC 验收
+还需从 prompt/KV 状态执行全图，并逐 token 与官方 AWQ oracle 比较。

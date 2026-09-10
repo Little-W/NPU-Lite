@@ -19,6 +19,7 @@
 #define QWEN25_HEADER_BYTES UINT32_C(192)
 #define QWEN25_RECORD_BYTES UINT32_C(72)
 #define QWEN25_POLL_LIMIT UINT32_C(1000000000)
+#define QWEN25_PROGRAM_POLL_INTERVAL UINT32_C(256)
 #define QWEN25_FLAG_LM_HEAD UINT32_C(4)
 #define QWEN25_FLAG_NPU_POSTPROCESS UINT32_C(8)
 #define QWEN25_ARGMAX_RESULT_L1 UINT32_C(0x17fc0)
@@ -138,6 +139,33 @@ static uint64_t cycle_counter(void)
     return value;
 }
 
+/*
+ * PROGRAM_STATUS is reached through the CPU AXI master.  Reading it on every
+ * loop iteration competes with the NPU command sequencer and weight DMA for
+ * the shared fabric.  The program completion state is level-held until
+ * PROGRAM_CLEAR, so sparse polling cannot lose a completion.  A 256-cycle
+ * interval adds at most 255 cycles per segment (well below the segment setup
+ * cost) while removing nearly all status traffic from the weight stream.
+ */
+static int wait_program_sparse(npu_drv_program_status_t *status)
+{
+    uint32_t poll;
+
+    for (poll = 0u; poll < QWEN25_POLL_LIMIT; ++poll) {
+        const uint64_t wait_until =
+            cycle_counter() + QWEN25_PROGRAM_POLL_INTERVAL;
+        int result = npu_drv_program_status(&qwen25_driver, status);
+        if (result != NPU_DRV_OK) return result;
+        if (status->done != 0u) {
+            return status->error == 0u ? NPU_DRV_OK : NPU_DRV_EDEVICE;
+        }
+        while (cycle_counter() < wait_until) {
+            __asm__ volatile ("nop");
+        }
+    }
+    return NPU_DRV_ETIMEOUT;
+}
+
 static int run_segment(const qwen25_header_t *header,
                        const qwen25_segment_t *segment,
                        uint8_t reset_device)
@@ -163,22 +191,40 @@ static int run_segment(const qwen25_header_t *header,
         result = npu_drv_soft_reset_wait(&qwen25_driver, QWEN25_POLL_LIMIT);
         if (result != NPU_DRV_OK) return result;
     }
-    result = npu_drv_configure_global_addresses(&qwen25_driver, &addresses);
-    if (result != NPU_DRV_OK) return result;
-    result = npu_drv_set_base(
-        &qwen25_driver, NPU_DRV_REG_PARAM_L1_BASE, header->l1_param_base);
-    if (result != NPU_DRV_OK) return result;
-    result = npu_drv_set_base(
-        &qwen25_driver, NPU_DRV_REG_PARAM_L1_LIMIT, header->l1_param_limit);
-    if (result != NPU_DRV_OK) return result;
-    result = npu_drv_start(&qwen25_driver);
-    if (result != NPU_DRV_OK) return result;
+    if (reset_device != 0u) {
+        result = npu_drv_configure_global_addresses(&qwen25_driver, &addresses);
+        if (result != NPU_DRV_OK) return result;
+        result = npu_drv_set_base(
+            &qwen25_driver, NPU_DRV_REG_PARAM_L1_BASE, header->l1_param_base);
+        if (result != NPU_DRV_OK) return result;
+        result = npu_drv_set_base(
+            &qwen25_driver, NPU_DRV_REG_PARAM_L1_LIMIT, header->l1_param_limit);
+        if (result != NPU_DRV_OK) return result;
+        result = npu_drv_start(&qwen25_driver);
+        if (result != NPU_DRV_OK) return result;
+    } else {
+        /* The package and M_AXI bounds are session invariant.  A completed
+         * program has drained every task, so only the three relocatable
+         * segment roots need to change before the next launch. */
+        result = npu_drv_set_base(
+            &qwen25_driver, NPU_DRV_REG_INPUT_BASE,
+            addresses.gaddr_bases[1]);
+        if (result != NPU_DRV_OK) return result;
+        result = npu_drv_set_base(
+            &qwen25_driver, NPU_DRV_REG_WEIGHT_BASE,
+            addresses.gaddr_bases[2]);
+        if (result != NPU_DRV_OK) return result;
+        result = npu_drv_set_base(
+            &qwen25_driver, NPU_DRV_REG_WORK_BASE,
+            addresses.gaddr_bases[3]);
+        if (result != NPU_DRV_OK) return result;
+    }
     result = npu_drv_program_launch(
         &qwen25_driver,
         QWEN25_PACKAGE_BASE + segment->command_offset,
         segment->command_count);
     if (result != NPU_DRV_OK) return result;
-    result = npu_drv_program_wait(&qwen25_driver, QWEN25_POLL_LIMIT, &status);
+    result = wait_program_sparse(&status);
     if (result != NPU_DRV_OK) {
         puts_uart("SOC_QWEN25_STAGED_PROGRAM_ERROR status=");
         put_u64(status.error_status);

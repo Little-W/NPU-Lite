@@ -1088,3 +1088,16 @@ python3 soc/tools/lfm2_static_decode_ddr_image.py verify \
   逐 token 正确性验证。
 - 新增 `docs/Qwen3.5-0.8B-INT4与GatedDeltaNet部署设计.md`，记录递推公式、
   精确流量、硬件宏操作、`CQ32` 格式和 2/1.8 token/s 验收顺序。
+
+## 2026-09-10：Qwen2.5 staged SoC 稀疏轮询与会话配置复用
+
+- 裸机程序只在首个 segment 配置完整 NPU 全局地址、L1 参数范围并启动 Core。后续
+  segment 在前一程序完全排空后仅更新 INPUT、WEIGHT、WORK 三个可重定位根地址。
+- Program 完成状态在 `PROGRAM_CLEAR` 前保持为电平，等待循环改为每 256 cycle 查询
+  一次，避免 CPU 对状态寄存器的高频读取持续占用共享互连。
+- 8 PE、INT16 Decoder staged SoC 的 token 仍为 **108386（“你好”）**。应用周期从
+  50,994,610 降至 **50,549,677 cycle**，减少 444,933 cycle（0.8725%），100 MHz
+  等效性能由 1.960991 提升至 **1.978252 token/s**。DMA/Matrix/Complex 完成数保持
+  51,861/32,536/594；该优化尚未达到 2.1 token/s 的 47,619,048-cycle 门限。
+- 本测试仍是 oracle activation staged 回放，只能度量控制与数据通路，不能代替从
+  prompt、KV 状态连续执行完整数值图的 SoC 功能验收。
