@@ -125,6 +125,16 @@ class Qwen25MultiturnContractTests(unittest.TestCase):
                     "turn": expected.index,
                     "prefill_tokens": planned["prefill_tokens"],
                     "generated_token_ids": list(expected.expected_tokens),
+                    "decoded_text": f"第 {expected.index} 轮语义正确的中文回答",
+                    "termination_reason": "stop_token",
+                    "semantic_validation": {
+                        "status": "pass",
+                        "method": "human_and_rule",
+                        "error_or_gibberish": False,
+                        "abnormal_repetition": False,
+                        "prompt_relevant": True,
+                        "context_consistent": True,
+                    },
                     "telemetry": {
                         "prefill_cycles": 1,
                         "decode_cycles": 1,
@@ -153,6 +163,10 @@ class Qwen25MultiturnContractTests(unittest.TestCase):
             validation.validate_trace(trace, oracle, package)["status"],
             "QWEN25_FULL_THREE_TURN_EXACT_PASS",
         )
+        self.assertEqual(
+            validation.validate_trace(trace, oracle, package)["semantic_reviewed_turns"],
+            3,
+        )
         trace["turns"][2]["generated_token_ids"] = [
             *oracle.turns[2].expected_tokens[:4],
             99461,
@@ -163,6 +177,9 @@ class Qwen25MultiturnContractTests(unittest.TestCase):
             "status": "pass",
             "method": "human_and_rule",
             "error_or_gibberish": False,
+            "abnormal_repetition": False,
+            "prompt_relevant": True,
+            "context_consistent": True,
         }
         trace["full_trace_retained"] = True
         trace["first_divergence"] = {
@@ -176,6 +193,77 @@ class Qwen25MultiturnContractTests(unittest.TestCase):
             tie_result["status"], "QWEN25_FULL_THREE_TURN_APPROVED_TIE_PASS"
         )
         self.assertEqual(tie_result["approved_tie_branch"]["actual_token"], 99461)
+
+        trace["turns"][0].pop("decoded_text")
+        with self.assertRaisesRegex(
+            validation.Qwen25FullSessionValidationError, "decoded_text"
+        ):
+            validation.validate_trace(trace, oracle, package)
+
+    def test_long_session_rejects_bad_semantic_review(self) -> None:
+        oracle = contract.load_contract(
+            ROOT / "tests/data/qwen25_awq_oracle_three_turn_long.json",
+            expected_turns=3,
+        )
+        plan = validation.build_validation_plan(oracle)
+        package = {
+            "format": validation.PACKAGE_FORMAT,
+            "validation_scope": "complete numerical token graph; no activation replay",
+            "staged_activation_replay": False,
+            "generation_policy": dict(validation.OFFICIAL_SAMPLING_POLICY),
+            "runtime": {
+                "persistent_session": True,
+                "address_roots_configured_once": True,
+                "cpu_tensor_math": False,
+                "cpu_large_tensor_bytes_per_token": 0,
+                "cpu_candidate_bytes_per_token": 160,
+                "cpu_fixed_point_candidate_sampling": True,
+                "sampling_overlap": "next_token_invariant_prefetch",
+            },
+            "bounded_position_range": {"first": 0, "last": 1128},
+            "kv_ring": {"capacity_tokens": 1129},
+        }
+        turns = []
+        for expected, planned in zip(oracle.turns, plan["turns"], strict=True):
+            turns.append({
+                "turn": expected.index,
+                "prefill_tokens": planned["prefill_tokens"],
+                "generated_token_ids": list(expected.expected_tokens),
+                "decoded_text": "重复。重复。重复。",
+                "termination_reason": "stop_token",
+                "semantic_validation": {
+                    "status": "fail",
+                    "method": "human_and_rule",
+                    "error_or_gibberish": False,
+                    "abnormal_repetition": True,
+                    "prompt_relevant": False,
+                    "context_consistent": False,
+                },
+                "telemetry": {
+                    "prefill_cycles": 1,
+                    "decode_cycles": 1,
+                    "kv_bytes_resident": 1,
+                    "kv_read_bytes": 1,
+                    "kv_write_bytes": 1,
+                    "pe_issued_slots": 1,
+                    "pe_occupied_slots": 1,
+                    "tokens_per_second_by_context_length": [{
+                        "context_length": planned["kv_tokens_after_turn"],
+                        "tokens_per_second": 1,
+                    }],
+                },
+            })
+        trace = {
+            "format": validation.TRACE_FORMAT,
+            "generation_cap_total": 1024,
+            "session_reset_count": 0,
+            "turns": turns,
+            "first_divergence": None,
+        }
+        with self.assertRaisesRegex(
+            validation.Qwen25FullSessionValidationError, "failed semantic"
+        ):
+            validation.validate_trace(trace, oracle, package)
 
     def test_checked_in_three_and_four_turn_oracles(self) -> None:
         data = ROOT / "tests/data"

@@ -110,5 +110,22 @@ CPU reference 都出现重复句式并达到长度上限；这排除了 CPU KV c
 temperature 0.7、top-p 0.8、top-k 20、repetition penalty 1.1 后，CPU 与 Python 都生成完整
 多段中文并正常停止。日志位于 `.work/logs/qwen25_sampling_20260910_200458/`。
 
-该采样结果用于交互质量门禁，不替代上述 greedy logits/逐层数值门禁。SoC 三轮精度与性能
-测试仍使用 greedy 固定 oracle；未来交互式 SoC 采样必须由 NPU token-selection 路径完成。
+该采样结果用于交互质量门禁，不替代上述 greedy logits/逐层数值门禁。greedy 固定 oracle
+只保留作确定性的数值定位；发布用 CModel/SoC 三轮对话采用 checkpoint 的正式采样参数，并
+由 NPU token-selection 路径完成。每轮必须保存实际解码原文，检查问题相关性、上下文承接、
+异常复读、UTF-8 和正常 stop token；不要求与浮点路径逐 token 完全一致。
+
+## 6. CModel 逐轮语义门禁
+
+`qwen25_full_session_validation.py` 已把语义检查提升为所有三轮的必选项，而不是仅在第三轮
+批准的近似并列分支上触发。每轮 trace 需要同时提供 `generated_token_ids`、`decoded_text`、
+`termination_reason=stop_token` 和结构化 `semantic_validation`。后者必须确认：
+
+1. 输出不是乱码或错误文本；
+2. 没有异常复读；
+3. 回答与本轮提示相关；
+4. 后续轮次正确承接之前的上下文。
+
+门禁会拒绝空文字、Unicode 替换字符、非法控制字符、达到上限却没有 stop token，以及语义
+检查未通过的结果。通过结果返回三轮实际解码文字，后续 CModel 性能日志必须保留这些字段，
+才能同时审查计算正确性、吞吐和中文语义质量。

@@ -6,6 +6,7 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+import unicodedata
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
@@ -47,6 +48,59 @@ def _integer(value: Any, location: str, minimum: int = 0) -> int:
             f"{location} must be an integer >= {minimum}"
         )
     return value
+
+
+def _require_semantic_turn(
+    measured: Mapping[str, Any], stop_token_ids: frozenset[int]
+) -> str:
+    """Require reviewable decoded text for every CModel conversation turn."""
+
+    text = measured.get("decoded_text")
+    if not isinstance(text, str) or not text.strip():
+        raise Qwen25FullSessionValidationError(
+            "each turn must retain nonempty decoded_text for semantic review"
+        )
+    try:
+        text.encode("utf-8", errors="strict")
+    except UnicodeEncodeError as error:
+        raise Qwen25FullSessionValidationError(
+            "turn decoded_text is not valid UTF-8"
+        ) from error
+    if "\ufffd" in text or any(
+        unicodedata.category(character) == "Cc" and character not in "\t\n\r"
+        for character in text
+    ):
+        raise Qwen25FullSessionValidationError(
+            "turn decoded_text contains replacement or forbidden control characters"
+        )
+    tokens = measured.get("generated_token_ids")
+    if (
+        measured.get("termination_reason") != "stop_token"
+        or not isinstance(tokens, list)
+        or not tokens
+        or tokens[-1] not in stop_token_ids
+    ):
+        raise Qwen25FullSessionValidationError(
+            "each semantic turn must terminate normally at a stop token"
+        )
+    semantic = _mapping(measured.get("semantic_validation"), "turn.semantic_validation")
+    if (
+        semantic.get("status") != "pass"
+        or semantic.get("method") not in ("human", "rule", "human_and_rule")
+        or semantic.get("error_or_gibberish") is not False
+        or semantic.get("abnormal_repetition") is not False
+        or semantic.get("prompt_relevant") is not True
+        or semantic.get("context_consistent") is not True
+    ):
+        raise Qwen25FullSessionValidationError(
+            "turn failed semantic, relevance, context, repetition, or gibberish review"
+        )
+    reviewed_text = semantic.get("decoded_text")
+    if reviewed_text is not None and reviewed_text != text:
+        raise Qwen25FullSessionValidationError(
+            "semantic review text does not match the retained decoded_text"
+        )
+    return text
 
 
 def build_validation_plan(contract: OracleContract) -> dict[str, Any]:
@@ -177,6 +231,7 @@ def validate_trace(
         raise Qwen25FullSessionValidationError("trace must contain three turns")
     observed_generated_total = 0
     approved_branch: dict[str, int] | None = None
+    decoded_turns: list[str] = []
     for expected_turn, measured, planned in zip(
         contract.turns, trace_turns, plan["turns"], strict=True
     ):
@@ -188,6 +243,7 @@ def validate_trace(
             raise Qwen25FullSessionValidationError("generated_token_ids must be an array")
         actual = tuple(_integer(token, "generated token") for token in tokens)
         observed_generated_total += len(actual)
+        decoded_turns.append(_require_semantic_turn(measured, contract.stop_token_ids))
         if actual != expected_turn.expected_tokens:
             mismatch = next(
                 (
@@ -230,26 +286,6 @@ def validate_trace(
             if trace.get("full_trace_retained") is not True:
                 raise Qwen25FullSessionValidationError(
                     "approved tie branch must retain its complete trace"
-                )
-            if (
-                measured.get("termination_reason") != "stop_token"
-                or not actual
-                or actual[-1] not in contract.stop_token_ids
-            ):
-                raise Qwen25FullSessionValidationError(
-                    "approved tie branch must terminate normally at a stop token"
-                )
-            semantic = _mapping(
-                measured.get("semantic_validation"), "turn.semantic_validation"
-            )
-            if (
-                semantic.get("status") != "pass"
-                or semantic.get("method")
-                not in ("human", "rule", "human_and_rule")
-                or semantic.get("error_or_gibberish") is not False
-            ):
-                raise Qwen25FullSessionValidationError(
-                    "approved tie branch failed semantic/error/gibberish review"
                 )
             approved_branch = {
                 "turn": expected_turn.index,
@@ -296,6 +332,8 @@ def validate_trace(
         "generated_tokens": observed_generated_total,
         "position_programs": plan["official_reference_position_programs"],
         "turns": len(contract.turns),
+        "decoded_turns": decoded_turns,
+        "semantic_reviewed_turns": len(decoded_turns),
         "approved_tie_branch": approved_branch,
     }
 

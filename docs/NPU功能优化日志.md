@@ -1881,3 +1881,15 @@ python3 soc/tools/lfm2_static_decode_ddr_image.py verify \
 - 回归覆盖 60 项 Python/assembler 测试与 13 个子测试、43 项 CModel 测试、真实 layer-0
   Q projection CModel、完整 position-0 图，以及 Matrix Direct RTL 正常/反压仿真。性能日志
   为 `.work/logs/qwen25_static_full_mqr2_position0_20260911.log`。
+
+## 2026-09-11：完整 CModel 会话强制逐轮语义验收
+
+- `qwen25_full_session_validation.py` 不再只在批准的 token 并列分支上检查语义。精确 token
+  分支和允许的近似分支现在都必须保存每轮 `decoded_text`，并确认文字非空、可严格编码为
+  UTF-8、无替换字符和非法控制字符。
+- 每轮都必须由规则、人审或二者联合给出结构化结论，明确确认无乱码/错误、无异常复读、
+  回答与本轮问题相关并能承接前文；同时必须由模型正常生成 stop token。达到长度上限被截断
+  的输出会保留为诊断日志，但不能登记为完整对话通过。
+- 验收结果直接返回三轮实际文字和已审核轮数，性能报告必须把这些文字随周期、token/s、KV
+  与 PE 计数一并保存。这样即使量化分支不逐 token 复制 Python 浮点路径，也不能用数值测试
+  或高吞吐掩盖语义退化。
