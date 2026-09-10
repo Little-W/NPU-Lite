@@ -1927,3 +1927,10 @@ python3 soc/tools/lfm2_static_decode_ddr_image.py verify \
   原始间隔为 4.5499，组合式 CModel 只有 2.9531。代码审查发现组合式 CModel 仍使用浮点
   embedding 和动态非线性量化，而 CPU 使用静态全图 contract；因此前者降级为性能/算子
   诊断路径，不能再作为同步语义验收。静态全图的 CPU/CModel 共用边界将作为后续唯一门禁。
+- 消除编译链的双校准默认值：composition 与量化 CPU 包现在统一读取带 Attention 表的
+  `qwen25_w4a8_attention_calibration.json`。重建后 composition 的 source calibration SHA
+  为 `75650b87bb03c8d99572e16e1c4bfe1f1aedc6668da5c38ba4616e8f6bbae64e`，避免后续
+  Linear 与 Attention 使用不同代 scale。统一校准没有改变当前 64-token CPU 输出的语义退化，
+  因此该退化不是两个校准文件现有数值差异造成的，后续仍需扩大校准覆盖并检查 PV/KV。
+- CPU 包导出改为同目录临时文件完整写入、`fsync` 后原子替换。中断或会话回收不再留下
+  header 无效但 mtime 最新的半包，防止 Make 将截断制品误判为可复用结果。

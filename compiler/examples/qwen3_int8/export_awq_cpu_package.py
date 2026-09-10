@@ -14,6 +14,7 @@ import json
 import math
 import os
 import struct
+import tempfile
 from pathlib import Path
 
 import numpy as np
@@ -331,7 +332,16 @@ def export(args: argparse.Namespace) -> None:
         + len(bias_names)
         + 3 * chunk_count
     )
-    writer = PackageWriter(args.output)
+    destination = args.output.resolve()
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile(
+        dir=destination.parent,
+        prefix=f".{destination.name}.",
+        suffix=".tmp",
+        delete=False,
+    ) as temporary:
+        temporary_path = Path(temporary.name)
+    writer = PackageWriter(temporary_path)
     records: list[bytes] = []
     try:
         writer.reserve(HEADER_BYTES)
@@ -518,11 +528,16 @@ def export(args: argparse.Namespace) -> None:
         os.fsync(writer.stream.fileno())
     except Exception:
         writer.close()
-        args.output.unlink(missing_ok=True)
+        temporary_path.unlink(missing_ok=True)
         raise
     writer.close()
+    try:
+        os.replace(temporary_path, destination)
+    except Exception:
+        temporary_path.unlink(missing_ok=True)
+        raise
     print(
-        f"wrote NPU-quantized CPU reference package {args.output} "
+        f"wrote NPU-quantized CPU reference package {destination} "
         f"({file_bytes} bytes, group_size={group_size}, "
         f"shared_integer_templates={len(templates)})"
     )

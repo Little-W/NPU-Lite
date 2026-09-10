@@ -291,3 +291,15 @@ contract；CPU 快速参考与静态 CModel 必须共享 embedding、每个量�
 Top-20 CModel/CPU 日志 SHA-256 分别为
 `34ff9fd8d766d6c898963ee45f5cab1ea67fecfce7c27e095db69a1902c5dba0` 和
 `b9778cbc9b2cfd8a901b48ab18e7461f2475439ba8f4cfdf10af03e0aeb26cbe`。
+
+编译链此前让 composition 和 CPU package 分别引用不带/带 Attention 表的两个校准文件。
+二者现有 531 个 Linear scale 相同，但工具版本、内容 SHA 和完整性不同，存在后续静默漂移
+风险。默认值已合并为带 Attention 表的单一校准文档；重建后 composition 绑定 calibration
+SHA `75650b87bb03c8d99572e16e1c4bfe1f1aedc6668da5c38ba4616e8f6bbae64e`。
+统一后用相同 seed 重跑 64-token CPU，token 序列和上述退化文本没有改善，故该问题不能归因
+于旧、新校准文件当前的 Linear 数值差异。下一轮应使用覆盖多类中文 prompt、参考回答 token
+和长位置的标定集，并分别统计每层边界、KV 与 PV 的饱和率；在这些指标完成前不调整采样参数
+来掩盖数值误差。重建后的 composition/CPU package SHA-256 分别为
+`e0dd477c9ef98d7b704954a3719fe118879b7dae4a4201862792bc91c5f60234` 和
+`313c55e546e3339d7a5d234f73b44fe9526b2ad472fa03fcc73978dc05d144f1`；CPU 语义日志
+SHA-256 为 `e72ed2d41b32ca43093a4d943fd9dda068a015bc249446cb028e3950f9e7fffb`。

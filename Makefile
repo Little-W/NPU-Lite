@@ -64,8 +64,11 @@ QWEN25_AWQ_CHECKPOINT ?= $(PROJECT_ROOT)/.work/models/qwen25_awq
 # model input is QWEN25_AWQ_CHECKPOINT.
 QWEN25_TOKENIZER ?= $(PROJECT_ROOT)/.work/models/qwen25_tokenizer
 QWEN25_AWQ_MANIFEST ?= $(PROJECT_ROOT)/.work/qwen2_5_0_5b_int4/qwen25_awq_safetensors_manifest.json
-QWEN25_AWQ_CALIBRATION ?= $(PROJECT_ROOT)/.work/qwen2_5_0_5b_int4/qwen25_w4a8_calibration.json
-QWEN25_ATTENTION_CALIBRATION ?= $(PROJECT_ROOT)/.work/qwen2_5_0_5b_int4/qwen25_w4a8_attention_calibration.json
+# One authenticated calibration document owns every Linear and Attention
+# boundary.  Separate defaults previously allowed the composition and CPU
+# reference package to bind different calibration generations.
+QWEN25_AWQ_CALIBRATION ?= $(PROJECT_ROOT)/.work/qwen2_5_0_5b_int4/qwen25_w4a8_attention_calibration.json
+QWEN25_ATTENTION_CALIBRATION ?= $(QWEN25_AWQ_CALIBRATION)
 QWEN25_NPU_COMPOSITION ?= $(PROJECT_ROOT)/.work/qwen2_5_0_5b_int4/qwen25_awq_w4a8_composition_v7
 QWEN25_PACKAGE ?= $(PROJECT_ROOT)/.work/qwen2_5_0_5b_int4/qwen25_npu_quantized_cpu_reference.npu
 QWEN25_SOC_ACTIVATIONS ?= $(PROJECT_ROOT)/.work/qwen2_5_0_5b_int4/qwen25_soc_staged_activations_v5.json
@@ -263,6 +266,7 @@ qwen25-w4a8-calibrate:
 qwen25-deploy-package: $(QWEN25_NPU_COMPOSITION)/composition.json
 
 $(QWEN25_NPU_COMPOSITION)/composition.json: \
+		Makefile \
 		$(QWEN25_AWQ_CHECKPOINT)/model.safetensors \
 		$(QWEN25_AWQ_MANIFEST) $(QWEN25_AWQ_CALIBRATION) \
 		compiler/tvm_backend/qwen25_awq_compositor.py
