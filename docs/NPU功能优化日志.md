@@ -1439,3 +1439,5 @@ python3 soc/tools/lfm2_static_decode_ddr_image.py verify \
   PE issued/occupied slots；首个分歧还必须保存 logits 和非空逐层 tensor checkpoints。
   当前垂直切片会因 package 格式与 `whole_token_executable=false` 在运行前 fail-closed，仍停在
   `layer_0_attention_qk`，本项没有宣称完整 token、SoC 或性能通过。
+- 验证器自行加入仓库根目录到 Python 模块搜索路径，可从仓库根目录直接运行，不再依赖调用者
+  预先设置 `PYTHONPATH`；直接生成的计划确认 343 个连续 position 和 343-token KV 下限。
