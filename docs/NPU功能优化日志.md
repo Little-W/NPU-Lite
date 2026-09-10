@@ -1401,3 +1401,11 @@ python3 soc/tools/lfm2_static_decode_ddr_image.py verify \
 - 详细 prompt、package/log SHA-256、分歧位置和逐层定位计划见
   `docs/Qwen2.5三轮长对话量化精度核验.md`。当前 Q25FUL1 仍在 layer-0 attention QK 前
   fail-closed，因此该 CPU/Python 结果不构成 CModel 或 SoC 完整三轮已运行的声明。
+
+## 2026-09-10：建立 LLM 量化推理统一记录
+
+- 新建 `docs/LLM量化推理优化.md`，统一记录 W4A8 发布基线、W4A4 使用条件、AWQ 仿射参数
+  处理、三轮长对话门槛、首个分歧点检查项和跨模型实验计划。Qwen2.5、Qwen3 的专项记录继续
+  保留原始数据，新文档作为 Qwen3.5 与后续模型共用的结论入口。
+- 当前设计继续保留 4×4 叶乘法器。它同时服务 W4A4、W4A8、INT8 和 INT16；只有 4×8
+  候选在相同吞吐、ABI、综合约束和多模型精度门槛下证明更优，才允许替换。
