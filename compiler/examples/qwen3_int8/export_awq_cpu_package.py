@@ -367,10 +367,10 @@ def _channel_smooth_maps(
 def _output_reconstruction_scales(
     path: Path | None, *, layers: int, group_size: int,
     channel_smooth_profile: Path | None,
-) -> dict[str, np.ndarray]:
+) -> tuple[dict[str, np.ndarray], dict[str, float]]:
     """Load fixed-code output-aware AWQ scale replacements from an NPZ profile."""
     if path is None:
-        return {}
+        return {}, {}
     try:
         with np.load(path.resolve(), allow_pickle=False) as archive:
             if "metadata_json" not in archive.files:
@@ -378,6 +378,7 @@ def _output_reconstruction_scales(
             metadata = json.loads(str(archive["metadata_json"].item()))
             model = metadata.get("model") if isinstance(metadata, dict) else None
             weights = metadata.get("weights") if isinstance(metadata, dict) else None
+            algorithm = metadata.get("algorithm") if isinstance(metadata, dict) else None
             bound_smooth = metadata.get("channel_smooth") if isinstance(metadata, dict) else None
             if (
                 not isinstance(metadata, dict)
@@ -389,6 +390,14 @@ def _output_reconstruction_scales(
                 or not weights
             ):
                 raise QwenInt8Error("output reconstruction profile geometry is invalid")
+            default_clipping = (
+                algorithm.get("clipping_ratio", 1.0)
+                if isinstance(algorithm, dict) else 1.0
+            )
+            if (not isinstance(default_clipping, (int, float))
+                    or not math.isfinite(float(default_clipping))
+                    or not 0.0 < float(default_clipping) <= 1.0):
+                raise QwenInt8Error("output reconstruction clipping ratio is invalid")
             if bound_smooth is None:
                 if channel_smooth_profile is not None:
                     raise QwenInt8Error(
@@ -404,6 +413,7 @@ def _output_reconstruction_scales(
                     "output reconstruction profile is bound to a different channel SmoothQuant profile"
                 )
             result: dict[str, np.ndarray] = {}
+            clipping: dict[str, float] = {}
             for item in weights:
                 if not isinstance(item, dict):
                     raise QwenInt8Error("output reconstruction profile weight is invalid")
@@ -420,6 +430,7 @@ def _output_reconstruction_scales(
                 ):
                     raise QwenInt8Error("output reconstruction profile weight is invalid")
                 scale = np.asarray(archive[key], dtype=np.float32)
+                clip = item.get("activation_clipping_ratio", default_clipping)
                 expected_shape = tuple(int(value) for value in shape)
                 if (
                     scale.shape != expected_shape
@@ -427,14 +438,18 @@ def _output_reconstruction_scales(
                     or scale.shape[1] == 0
                     or not np.all(np.isfinite(scale))
                     or np.any(scale <= 0.0)
+                    or not isinstance(clip, (int, float))
+                    or not math.isfinite(float(clip))
+                    or not 0.0 < float(clip) <= 1.0
                 ):
                     raise QwenInt8Error("output reconstruction scale is invalid")
                 result[name] = np.ascontiguousarray(scale)
+                clipping[name] = float(clip)
     except (OSError, ValueError, json.JSONDecodeError) as error:
         raise QwenInt8Error(
             f"cannot read output reconstruction profile {path}: {error}"
         ) from error
-    return result
+    return result, clipping
 
 
 def _requantize_smoothed_awq(weights: object, factors: np.ndarray) -> object:
@@ -685,7 +700,7 @@ def export(args: argparse.Namespace) -> None:
         hidden_size=config.hidden_size,
         group_size=group_size,
     )
-    output_reconstruction = _output_reconstruction_scales(
+    output_reconstruction, output_reconstruction_clipping = _output_reconstruction_scales(
         args.output_reconstruction_profile,
         layers=config.num_hidden_layers,
         group_size=group_size,
@@ -712,11 +727,23 @@ def export(args: argparse.Namespace) -> None:
     ]
     templates = _cpu_host_templates(config)
     chunk_count = math.ceil(config.vocab_size / args.vocab_chunk)
+    all_linear_names = tuple(linear_names(config.num_hidden_layers))
+    unknown_reconstruction = set(output_reconstruction) - set(all_linear_names)
+    if unknown_reconstruction:
+        raise QwenInt8Error(
+            "output reconstruction has unknown Linear weights: "
+            + ", ".join(sorted(unknown_reconstruction))
+        )
+    clipping_tensors = {
+        name: ratio for name, ratio in output_reconstruction_clipping.items()
+        if ratio < 1.0
+    }
     tensor_count = (
         3
         + int(smooth_tensor is not None)
         + sum(1 for _ in norm_names(config))
-        + 3 * sum(1 for _ in linear_names(config.num_hidden_layers))
+        + 3 * len(all_linear_names)
+        + len(clipping_tensors)
         + len(bias_names)
         + 3 * chunk_count
     )
@@ -824,7 +851,7 @@ def export(args: argparse.Namespace) -> None:
                     tuple(int(item) for item in value.shape), _f16_bytes(value),
                 )
 
-            for weight_name in linear_names(config.num_hidden_layers):
+            for weight_name in all_linear_names:
                 prefix = weight_name.removesuffix(".weight")
                 weights = unpack_awq_gemm(
                     tensor(prefix + ".qweight"),
@@ -870,6 +897,14 @@ def export(args: argparse.Namespace) -> None:
                     writer, records, weight_name + ":scale", TENSOR_FLOAT32,
                     tuple(int(item) for item in scales.shape), scales.tobytes(),
                 )
+                if weight_name in clipping_tensors:
+                    clip = np.asarray(
+                        [clipping_tensors[weight_name]], dtype="<f4"
+                    )
+                    _write_tensor(
+                        writer, records, weight_name + ":clip", TENSOR_FLOAT32,
+                        (1,), clip.tobytes(),
+                    )
 
             lm_head = tensor("lm_head.weight")
             if lm_head.shape != embedding.shape or not np.array_equal(lm_head, embedding):

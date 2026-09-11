@@ -3,6 +3,8 @@ from __future__ import annotations
 import sys
 import types
 import unittest
+import json
+import tempfile
 from pathlib import Path
 
 import numpy as np
@@ -18,6 +20,32 @@ from compiler.tvm_backend import qwen25_w4a8_calibration as calibration_api
 
 
 class Qwen25QuantizedCpuContractTests(unittest.TestCase):
+    def test_reconstruction_profile_carries_per_linear_clipping(self) -> None:
+        metadata = {
+            "format": exporter.OUTPUT_RECONSTRUCTION_FORMAT,
+            "model": {"layers": 1, "group_size": 4},
+            "algorithm": {"clipping_ratio": 0.98},
+            "channel_smooth": None,
+            "weights": [{
+                "name": "model.layers.0.mlp.down_proj.weight",
+                "array": "scale_0",
+                "shape": [2, 3],
+            }],
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "profile.npz"
+            np.savez_compressed(
+                path,
+                metadata_json=np.asarray(json.dumps(metadata)),
+                scale_0=np.full((2, 3), 0.25, dtype=np.float32),
+            )
+            scales, clipping = exporter._output_reconstruction_scales(
+                path, layers=1, group_size=4, channel_smooth_profile=None
+            )
+        name = "model.layers.0.mlp.down_proj.weight"
+        self.assertEqual(scales[name].shape, (2, 3))
+        self.assertAlmostEqual(clipping[name], 0.98)
+
     def test_channel_smooth_identity_preserves_awq_grid(self) -> None:
         weights = AwqGemmWeights(
             codes=np.asarray([[1, 4], [6, 9], [10, 12], [15, 3]], dtype=np.uint8),

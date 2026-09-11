@@ -501,6 +501,7 @@ def build_profile(args: argparse.Namespace) -> tuple[dict[str, Any], dict[str, n
         record = {
             "name": name + ".weight",
             "shape": [int(value) for value in fitted.shape],
+            "activation_clipping_ratio": args.clipping_ratio,
             "train_rows": int(train_inputs.shape[0]),
             "validation_rows": int(validation_inputs.shape[0]),
             "train": train_metrics,

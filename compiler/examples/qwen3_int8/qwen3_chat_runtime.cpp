@@ -637,6 +637,21 @@ public:
     return (quant_flags(layer + 1U) & flag) != 0U;
   }
 
+  float quant_linear_activation_clipping(const std::string &weight_name) const {
+    const std::string clip_name = weight_name + ":clip";
+    if (!has_tensor(clip_name, kFloat32)) return 1.0F;
+    const TensorView &clip = tensor(clip_name, kFloat32);
+    if (clip.rank != 1U || clip.shape[0] != 1U ||
+        clip.bytes != sizeof(float)) {
+      fail("NPU Linear activation clipping tensor has the wrong shape");
+    }
+    const float value = load_scalar<float>(clip.data);
+    if (!std::isfinite(value) || value <= 0.0F || value > 1.0F) {
+      fail("NPU Linear activation clipping ratio is invalid");
+    }
+    return value;
+  }
+
   TemplateView &matrix_template(std::uint32_t rows, std::uint32_t inner,
                                 std::uint32_t columns,
                                 std::uint32_t linear_bits) {
@@ -2416,6 +2431,7 @@ private:
   struct QuantizedLinearContract {
     float input_scale;
     float output_scale;
+    float activation_clipping_ratio;
     bool dynamic_activation_scale;
     bool group_dynamic_activation_scale;
     bool single_round_group_accumulation;
@@ -2429,6 +2445,7 @@ private:
     if (weight_name.rfind("lm_head.", 0U) == 0U) {
       return {
           package_.quant_global(2U), package_.quant_global(3U),
+          package_.quant_linear_activation_clipping(weight_name),
           package_.quant_global_flag(kQuantFlagDynamicLinearA8),
           package_.quant_global_flag(kQuantFlagGroupDynamicLinearA8),
           package_.quant_global_flag(kQuantFlagSingleRoundGroupAccum),
@@ -2467,6 +2484,7 @@ private:
     return {
         package_.quant_layer(layer, input_column),
         package_.quant_layer(layer, output_column),
+        package_.quant_linear_activation_clipping(weight_name),
         package_.quant_layer_flag(layer, kQuantFlagDynamicLinearA8),
         package_.quant_layer_flag(
             layer, kQuantFlagGroupDynamicLinearA8),
@@ -2513,7 +2531,8 @@ private:
               std::fabs(static_cast<double>(source[row * inner + item])));
         }
         activation_scales[row * activation_scale_groups] = std::max(
-            maximum / 127.0, std::ldexp(1.0, -24));
+            maximum * contract.activation_clipping_ratio / 127.0,
+            std::ldexp(1.0, -24));
       }
       if (contract.group_dynamic_activation_scale) {
         for (std::size_t group = 0; group < group_count; ++group) {
@@ -2526,7 +2545,8 @@ private:
                 std::fabs(static_cast<double>(source[row * inner + item])));
           }
           activation_scales[row * activation_scale_groups + group] =
-              std::max(maximum / 127.0, std::ldexp(1.0, -24));
+              std::max(maximum * contract.activation_clipping_ratio / 127.0,
+                       std::ldexp(1.0, -24));
         }
       }
       for (std::size_t item = 0; item < inner; ++item) {
