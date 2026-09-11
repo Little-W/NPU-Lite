@@ -2111,3 +2111,10 @@ python3 soc/tools/lfm2_static_decode_ddr_image.py verify \
   完整匹配 token 151644 对应的 896-byte embedding，随后第 0 层的 896 个 INT16
   输出也全部匹配 CModel；该修复同时纠正所有 `GATHER_ND`/`SCATTER_ND` 的非零索引
   地址传递。完整 24 层检查仍作为 SoC 首 token 数值验收继续执行。
+- 逐层诊断在每个 segment 完成后需要 `PROGRAM_CLEAR`，该操作会主动清空 Event 表。
+  因此下一 segment 开头由连续整图生成的 `EVENT_REARM` 不再合法。诊断 runtime 现在仅跳过
+  segment 起始处连续的 rearm barrier，层内 rearm 原样执行，并在日志记录跳过数量；正式
+  单次整图路径不执行该处理。修正后 layer 1 跳过 87 条段首 rearm，并以 3,154,026 cycle
+  完成，其 896 个 INT16 输出继续逐字匹配 CModel。设备失败日志同时增加 program 地址、
+  command 数、driver 返回码、硬件 error status 和 submitted/completed 计数，便于区分数值
+  分歧、事件协议错误和总线错误。

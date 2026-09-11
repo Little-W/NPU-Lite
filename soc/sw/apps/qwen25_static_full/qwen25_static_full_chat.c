@@ -18,6 +18,7 @@
 #define QWEN25_NUMERIC_DEBUG_VERSION UINT32_C(1)
 #define QWEN25_NUMERIC_DEBUG_HEADER_BYTES UINT32_C(64)
 #define QWEN25_NUMERIC_LAYER_OUTPUT_L1 UINT32_C(0xd7c00)
+#define QWEN25_INLINE_EVENT_REARM_OPCODE UINT32_C(2)
 
 typedef struct {
     npu_soc_platform_t soc;
@@ -208,7 +209,7 @@ static uint32_t launch_and_wait(void *raw, uint64_t command_address,
                                 uint32_t command_count, uint64_t *cycles)
 {
     qwen25_device_t *current = (qwen25_device_t *)raw;
-    npu_drv_program_status_t status;
+    npu_drv_program_status_t status = {0u, 0u, 0u, 0u, 0u, 0u, 0u};
     uint32_t ticket;
     uint64_t started;
     int result;
@@ -227,7 +228,24 @@ static uint32_t launch_and_wait(void *raw, uint64_t command_address,
     result = npu_soc_npu_irq_wait_program(&current->soc, ticket, &status);
     *cycles = cycle_counter() - started;
     if (result != NPU_DRV_OK || status.submitted_count != command_count ||
-        status.completed_count != command_count) return 1u;
+        status.completed_count != command_count) {
+        puts_uart("SOC_QWEN25_PROGRAM_FAIL address=");
+        put_u64(command_address);
+        puts_uart(" commands=");
+        put_u64(command_count);
+        puts_uart(" driver_rc=");
+        put_u64((uint32_t)result);
+        puts_uart(" raw=");
+        put_u64(status.raw);
+        puts_uart(" error_status=");
+        put_u64(status.error_status);
+        puts_uart(" submitted=");
+        put_u64(status.submitted_count);
+        puts_uart(" completed=");
+        put_u64(status.completed_count);
+        puts_uart("\n");
+        return 1u;
+    }
     current->program_count++;
     return npu_drv_program_clear(&current->driver) == NPU_DRV_OK ? 0u : 1u;
 }
@@ -483,11 +501,25 @@ static uint32_t run_numeric_layer_diagnostic(qwen25_full_session_t *session,
         uint32_t checkpoint = package_load_u32(
             package + checkpoints_offset + (uint64_t)layer * 4u);
         uint32_t command_end = checkpoint + 1u;
+        uint32_t skipped_rearms = 0u;
         uint64_t segment_cycles = 0u;
         uint32_t word;
         if (checkpoint >= command_count ||
-            (layer != 0u && checkpoint <= previous_checkpoint) ||
-            command_end <= command_start ||
+            (layer != 0u && checkpoint <= previous_checkpoint)) {
+            return QWEN25_FULL_EPACKAGE;
+        }
+        /* PROGRAM_CLEAR resets the Event table between diagnostic segments.
+         * A normal unsplit program needs the compiler-emitted leading
+         * EVENT_REARM barrier, while a freshly cleared table is already free.
+         * Skip only the contiguous barrier at this artificial segment edge;
+         * keep all later rearm operations in the layer unchanged. */
+        while (command_start < command_end &&
+               (package[command_offset + (uint64_t)command_start * 16u + 15u]
+                    >> 2u) == QWEN25_INLINE_EVENT_REARM_OPCODE) {
+            ++command_start;
+            ++skipped_rearms;
+        }
+        if (command_end <= command_start ||
             session->platform.launch_and_wait(
                 session->platform.context,
                 session->package_physical + command_offset +
@@ -528,6 +560,8 @@ static uint32_t run_numeric_layer_diagnostic(qwen25_full_session_t *session,
         put_u64(layer);
         puts_uart(" command_end=");
         put_u64(command_end);
+        puts_uart(" skipped_rearms=");
+        put_u64(skipped_rearms);
         puts_uart(" segment_cycles=");
         put_u64(segment_cycles);
         puts_uart(" program_cycles=");
