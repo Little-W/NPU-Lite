@@ -334,6 +334,18 @@ FP32；候选包 SHA-256 为
 最终压缩；项目已有 `FP32_MAC` 可按组在 FP32 域完成 `INT32 partial × sx × sw + prior`，
 因此该验证不要求改变 W4A8 乘法阵列。
 
+### 6.7  FP32 group 累加和无平滑反例
+
+v7 将 CPU Linear 的跨 group 合并改为与 NPU `FP32_MAC` 相同的
+`INT32 partial × row scale × feature scale + FP32 prior`，保留 W4×A8 组内乘加。平滑 v7
+通过三轮事实门禁。10 条独立提示的首 token 对照中，Python top-1 命中率为 8/10，与 v6
+相同；共同 top-8 token 的相对 logit-gap MAE 从 0.7964 降到 0.7268。
+
+无 channel smooth 的严格 A/B 没有改善总体数值：top-1 命中降为 7/10，logit-gap MAE 升到
+0.9005，且事实门禁把 `314159` 错成 `1234567891`。这说明“二次 W4 编码必然是当前主误差”
+不成立；当前平滑带来的 A8 outlier 抑制收益大于其重编码损失。v7 的单次开放采样仍发生 QWQ/
+QQQ 退化，尚未满足发布条件。
+
 ## 7  文献与开源实现提供的依据
 
 SmoothQuant 通过数学等价的逐通道变换把 activation outlier 转移到权重，证明多类 LLM 的

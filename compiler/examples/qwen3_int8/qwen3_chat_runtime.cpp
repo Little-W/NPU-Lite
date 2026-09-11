@@ -75,10 +75,12 @@ constexpr std::uint32_t kQuantFlagGroupDynamicLinearA8 = 1U << 3U;
 constexpr std::uint32_t kQuantFlagSingleRoundGroupAccum = 1U << 4U;
 constexpr std::uint32_t kQuantFlagFp32Attention = 1U << 5U;
 constexpr std::uint32_t kQuantFlagFp32BlockOps = 1U << 6U;
+constexpr std::uint32_t kQuantFlagFp32GroupAccum = 1U << 7U;
 constexpr std::uint32_t kQuantKnownFlags = kQuantFlagDynamicLinearA8 |
     kQuantFlagFp32SwiGlu | kQuantFlagLmHeadInt16 |
     kQuantFlagGroupDynamicLinearA8 | kQuantFlagSingleRoundGroupAccum |
-    kQuantFlagFp32Attention | kQuantFlagFp32BlockOps;
+    kQuantFlagFp32Attention | kQuantFlagFp32BlockOps |
+    kQuantFlagFp32GroupAccum;
 
 __extension__ typedef __int128 WideInteger;
 __extension__ typedef unsigned __int128 WideUnsigned;
@@ -2380,6 +2382,7 @@ private:
     bool dynamic_activation_scale;
     bool group_dynamic_activation_scale;
     bool single_round_group_accumulation;
+    bool fp32_group_accumulation;
   };
 
   QuantizedLinearContract quantized_linear_contract(
@@ -2390,6 +2393,7 @@ private:
           package_.quant_global_flag(kQuantFlagDynamicLinearA8),
           package_.quant_global_flag(kQuantFlagGroupDynamicLinearA8),
           package_.quant_global_flag(kQuantFlagSingleRoundGroupAccum),
+          package_.quant_global_flag(kQuantFlagFp32GroupAccum),
       };
     }
     if (weight_name.rfind("model.layers.", 0U) != 0U) {
@@ -2426,6 +2430,7 @@ private:
         package_.quant_layer_flag(
             layer, kQuantFlagGroupDynamicLinearA8),
         package_.quant_layer_flag(layer, kQuantFlagSingleRoundGroupAccum),
+        package_.quant_layer_flag(layer, kQuantFlagFp32GroupAccum),
     };
   }
 
@@ -2507,16 +2512,25 @@ private:
       const std::size_t row = output / columns;
       const std::size_t column = output % columns;
       std::int64_t prior = 0;
+      double fp32_prior = 0.0;
       const std::string bias_name =
           weight_name.substr(0, weight_name.size() - 6U) + "bias";
       if (package_.has_tensor(bias_name, kFloat16)) {
         const TensorView &bias = package_.tensor(bias_name, kFloat16);
-        prior = static_cast<std::int64_t>(std::nearbyint(
-            float16_to_float(bias.data + column * 2U) / output_scale));
+        if (contract.fp32_group_accumulation) {
+          fp32_prior = float16_to_float(bias.data + column * 2U);
+        } else {
+          prior = static_cast<std::int64_t>(std::nearbyint(
+              float16_to_float(bias.data + column * 2U) / output_scale));
+        }
       }
       std::vector<std::pair<std::int32_t, int>> fixed_points;
       int common_shift = 0;
       WideInteger wide_accumulator = 0;
+      if (contract.single_round_group_accumulation &&
+          contract.fp32_group_accumulation) {
+        fail("Linear group accumulation modes are mutually exclusive");
+      }
       if (contract.single_round_group_accumulation) {
         fixed_points.reserve(group_count);
         for (std::size_t group = 0; group < group_count; ++group) {
@@ -2543,6 +2557,14 @@ private:
               (static_cast<std::int32_t>(codes.values[column * inner + item]) -
                zero_point);
         }
+        if (contract.fp32_group_accumulation) {
+          const double activation_scale = activation_scales[
+              row * activation_scale_groups +
+              (contract.group_dynamic_activation_scale ? group : 0U)];
+          fp32_prior += static_cast<double>(accumulator) * activation_scale *
+              weight_scales[group * columns + column];
+          continue;
+        }
         const auto fixed = contract.single_round_group_accumulation
             ? fixed_points[group]
             : matrix_fixed_point(
@@ -2568,6 +2590,10 @@ private:
       }
       if (contract.single_round_group_accumulation) {
         prior = round_shift_nearest_even_wide(wide_accumulator, common_shift);
+      }
+      if (contract.fp32_group_accumulation) {
+        result[output] = static_cast<float>(fp32_prior);
+        continue;
       }
       const std::int64_t code = std::max<std::int64_t>(
           -32768, std::min<std::int64_t>(32767, prior));
@@ -4015,14 +4041,18 @@ private:
       result.insert(result.end(), chunk.begin(), chunk.end());
     }
     if (linear_.quantized_cpu_reference()) {
-      const bool int16_logits =
-          package_.quant_global_flag(kQuantFlagLmHeadInt16);
-      linear_.quantize_static(
-          result, package_.quant_global(3U), int16_logits ? 16 : 8);
-      dump_quantized_checkpoint(
-          "QWEN_NPU_QUANT_LOGITS_DUMP", result, 1U,
-          config.vocab_size, 0U, package_.quant_global(3U),
-          int16_logits ? 16 : 8);
+      const bool fp32_group_accum =
+          package_.quant_global_flag(kQuantFlagFp32GroupAccum);
+      if (!fp32_group_accum) {
+        const bool int16_logits =
+            package_.quant_global_flag(kQuantFlagLmHeadInt16);
+        linear_.quantize_static(
+            result, package_.quant_global(3U), int16_logits ? 16 : 8);
+        dump_quantized_checkpoint(
+            "QWEN_NPU_QUANT_LOGITS_DUMP", result, 1U,
+            config.vocab_size, 0U, package_.quant_global(3U),
+            int16_logits ? 16 : 8);
+      }
     }
     dump_cpu_diagnostic_checkpoint(
         "logits", result, 1U, config.vocab_size, config.layer_count);

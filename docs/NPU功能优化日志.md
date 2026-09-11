@@ -2275,3 +2275,16 @@ python3 soc/tools/lfm2_static_decode_ddr_image.py verify \
   DDR，第三轮均包含“星河”“山海”、DDR 和 KV Cache。v6 仍有额外复读和概念偏移，因此
   只登记为定位精度损失的正向里程碑，不登记为长对话精度完成。下一步对齐 CModel 已使用的
   `FP32_MAC` 分组累加语义，取消 CPU Linear 输出的统一 INT16 截断。
+
+## 2026-09-11：CPU W4A8 与 NPU FP32 group 累加合同对齐
+
+- 新增 `llm-w4a8-fp32-group-accum-v7`。CPU 参考不再把各 AWQ group 合并到统一 INT16
+  Linear 输出，而是复用 NPU 已具备的 `FP32_MAC` 数学合同，在 W4×A8、INT32 组内累加后
+  乘逐行/逐输出 scale 并累加 FP32 prior；LM head 同样保留 FP32 logits。
+- 平滑 v7 三轮事实门禁与 Python AWQ 基线逐字一致。10 条独立提示的 top-8 对照中，Python
+  top-1 命中保持 8/10，共同 token 的相对 logit-gap MAE 相对 v6 从 0.7964 降到 0.7268。
+  候选包 SHA-256 为
+  `01b39b989fcdb7da23a153764756f5d35cb501a3b824f86177a397ef589849e6`。
+- 无 channel smooth 的严格 A/B 在事实门禁中把 `314159` 错成 `1234567891`，top-1 命中降到
+  7/10，logit-gap MAE 升到 0.9005，故判负。平滑 v7 的单次开放三轮仍出现 QWQ/QQQ 概念
+  退化，当前只作为软硬件合同和数值误差的正向里程碑，不登记为长对话精度完成。

@@ -96,6 +96,7 @@ QUANT_FLAG_GROUP_DYNAMIC_LINEAR_A8 = 1 << 3
 QUANT_FLAG_SINGLE_ROUND_GROUP_ACCUM = 1 << 4
 QUANT_FLAG_FP32_ATTENTION = 1 << 5
 QUANT_FLAG_FP32_BLOCK_OPS = 1 << 6
+QUANT_FLAG_FP32_GROUP_ACCUM = 1 << 7
 QUANT_PROFILE_FLAGS = {
     "static-v1": 0,
     # Decode rows use a runtime A8 scale, retain the producer's INT16 value
@@ -145,6 +146,17 @@ QUANT_PROFILE_FLAGS = {
         | QUANT_FLAG_SINGLE_ROUND_GROUP_ACCUM
         | QUANT_FLAG_FP32_ATTENTION
         | QUANT_FLAG_FP32_BLOCK_OPS
+    ),
+    # Match the native NPU grouped execution contract: Matrix emits an INT32
+    # partial for each AWQ group and Complex FP32_MAC applies the row and
+    # feature scales while accumulating groups.  Linear inputs remain A8 and
+    # weights remain W4; only the cross-group/output domain stays FP32.
+    "llm-w4a8-fp32-group-accum-v7": (
+        QUANT_FLAG_GROUP_DYNAMIC_LINEAR_A8
+        | QUANT_FLAG_FP32_SWIGLU
+        | QUANT_FLAG_FP32_ATTENTION
+        | QUANT_FLAG_FP32_BLOCK_OPS
+        | QUANT_FLAG_FP32_GROUP_ACCUM
     ),
 }
 
@@ -497,6 +509,7 @@ def _quant_contract(
                 | QUANT_FLAG_SINGLE_ROUND_GROUP_ACCUM
                 | QUANT_FLAG_FP32_ATTENTION
                 | QUANT_FLAG_FP32_BLOCK_OPS
+                | QUANT_FLAG_FP32_GROUP_ACCUM
             )
         )
     if not np.all(np.isfinite(rows[:, :23])) or np.any(rows[:, :23] < 0.0):

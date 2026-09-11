@@ -296,5 +296,21 @@ class Qwen25QuantizedCpuContractTests(unittest.TestCase):
         )
         self.assertEqual(flags & exporter.QUANT_FLAG_DYNAMIC_LINEAR_A8, 0)
 
+    def test_fp32_group_accum_profile_matches_native_group_contract(self) -> None:
+        flags = exporter.QUANT_PROFILE_FLAGS[
+            "llm-w4a8-fp32-group-accum-v7"
+        ]
+        self.assertEqual(
+            flags,
+            exporter.QUANT_FLAG_GROUP_DYNAMIC_LINEAR_A8
+            | exporter.QUANT_FLAG_FP32_SWIGLU
+            | exporter.QUANT_FLAG_FP32_ATTENTION
+            | exporter.QUANT_FLAG_FP32_BLOCK_OPS
+            | exporter.QUANT_FLAG_FP32_GROUP_ACCUM,
+        )
+        self.assertEqual(flags & exporter.QUANT_FLAG_DYNAMIC_LINEAR_A8, 0)
+        self.assertEqual(flags & exporter.QUANT_FLAG_LM_HEAD_INT16, 0)
+        self.assertEqual(flags & exporter.QUANT_FLAG_SINGLE_ROUND_GROUP_ACCUM, 0)
+
 if __name__ == "__main__":
     unittest.main()

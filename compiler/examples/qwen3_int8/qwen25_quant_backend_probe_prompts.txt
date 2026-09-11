@@ -1,0 +1,20 @@
+你好
+/clear
+请用一句话介绍人工智能。
+/clear
+2加3等于多少？只回答数字。
+/clear
+中国的首都是哪里？
+/clear
+用一句话解释矩阵乘法。
+/clear
+将“星河”翻译成英文。
+/clear
+请列出三种常见编程语言。
+/clear
+什么是DDR内存？
+/clear
+简述KV Cache的作用。
+/clear
+写一句鼓励学习的话。
+/exit

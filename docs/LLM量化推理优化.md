@@ -807,6 +807,31 @@ Python，仍不能通过开放语义验收。
 FP32。下一候选应让 CPU 参考复用相同公式，取消 Linear 输出的统一 INT16 截断，再进行同组
 Python/CPU 三轮比较。这是现有硬件指令可表达的 W4A8 路径，不是额外的浮点 Linear。
 
+### 10.11  FP32 group 累加与原生 W4 无平滑 A/B
+
+`llm-w4a8-fp32-group-accum-v7` 让 CPU 参考与现有 NPU 分组路径使用相同公式：Matrix 组内
+执行 W4×A8 并产生 INT32 partial，随后按组计算
+$p_g\,s_{x,g}\,s_{w,g,j}$ 并在 FP32 中累加。该 profile 不再把 Linear 输出截到统一 INT16
+scale，也不对 LM head logits 做静态 INT16 编码。Norm、Attention、SwiGLU 和 residual 延续
+v6 的 FP32 block 边界。
+
+平滑 v7 包 SHA-256 为
+`01b39b989fcdb7da23a153764756f5d35cb501a3b824f86177a397ef589849e6`，修订后的三轮事实门禁
+继续与 Python 基线逐字一致。对 10 条独立中文提示分别清空上下文，并在生成前比较 top-8
+logits：v6 和 v7 的 Python top-1 命中率均为 8/10、平均 top-8 重合均为 4.7/8；共同 token
+相对 top-1 的 logit-gap MAE 从 v6 的 0.7964 降为 v7 的 0.7268，改善 8.74%。探针语料固定在
+`compiler/examples/qwen3_int8/qwen25_quant_backend_probe_prompts.txt`。
+
+单次开放 3×128-token 采样中，v7 第一轮正常，第二轮把“山海”改成 QWQ，第三轮退化为 QQQ
+枚举；该随机轨迹比 v6 差。因此 v7 只能登记为数值和软硬件合同的正向候选，不能据此通过
+开放语义或长对话门禁。后续需用固定 teacher token 比较逐位置 logits，再用多 seed 采样统计
+质量，避免把一条采样分叉当作总体结论。
+
+为检验二次 W4 重编码是否是主因，又导出了不应用 channel smooth 的 v7。无平滑包 SHA-256
+为 `38055120d3459a329e37a1aada02c53c8ef7ff73b0cc883d3d96934dcc616599`，10 条探针 top-1 降到
+7/10，top-8 重合升到 5.3/8，但 logit-gap MAE 恶化到 0.9005；三轮事实第二轮把 `314159`
+输出为 `1234567891`，第三轮继续传播错误数字。该候选判负，当前不能直接移除平滑。
+
 新增原始资料：
 
 10. [ZeroQuant（NeurIPS 2022）](https://proceedings.neurips.cc/paper_files/paper/2022/file/adf7fa39d65e2983d724ff7da57f00ac-Paper-Conference.pdf)
