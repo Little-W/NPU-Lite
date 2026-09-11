@@ -2150,9 +2150,9 @@ python3 soc/tools/lfm2_static_decode_ddr_image.py verify \
   发生源码变化的本机可执行文件，并检查已显式导出的量化包存在；模型更新继续由
   `make qwen25-awq-cpu-package` 管理。这样编译器文件时间戳变化不会在每次聊天前触发
   0.5B 权重重排。
-- CPU 同步量化路径在多 token prefill 时默认输出 `QWEN_PREFILL_PROGRESS`，起始、每四个
-  prompt token 和完成点均立即刷新。生成阶段保持逐 token 解码与 `stdout` flush；首 token
-  前的 24 层 prefill 与后续 token 流式输出由日志明确区分。
+- CPU 同步量化路径可通过 `QWEN_NPU_PREFILL_PROGRESS=1` 输出
+  `QWEN_PREFILL_PROGRESS`，起始、每四个 prompt token 和完成点均立即刷新；交互终端默认
+  不显示诊断进度。生成阶段始终保持逐 token 解码与 `stdout` flush。
 - 实测输入“你好”时 prefill 为 30 个 ChatML token，进度从 `0/30` 连续推进至 `30/30`，
   随后立即输出“你好”。再次执行的 `make -n qwen25-cpu-chat` 不包含 compositor 或模型包
   导出命令；7 项 C++ 对话前端回归通过。

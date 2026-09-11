@@ -3821,14 +3821,20 @@ public:
         // time and preserves the KV ring between programs.  Keep the fast
         // CPU oracle on that same state transition; earlier prompt logits do
         // not affect KV and can be skipped.
-        if (uncached.size() > 1U) {
+        const char *prefill_progress_setting =
+            std::getenv("QWEN_NPU_PREFILL_PROGRESS");
+        const bool report_prefill_progress =
+            prefill_progress_setting != nullptr &&
+            prefill_progress_setting[0] != '\0' &&
+            prefill_progress_setting[0] != '0';
+        if (report_prefill_progress && uncached.size() > 1U) {
           std::cerr << "QWEN_PREFILL_PROGRESS backend=cpu tokens=0/"
                     << uncached.size() << " state=start\n" << std::flush;
         }
         for (std::size_t index = 0; index < uncached.size(); ++index) {
           logits = session_->forward(
               {uncached[index]}, index + 1U == uncached.size());
-          if (uncached.size() > 1U &&
+          if (report_prefill_progress && uncached.size() > 1U &&
               (((index + 1U) % 4U) == 0U || index + 1U == uncached.size())) {
             std::cerr << "QWEN_PREFILL_PROGRESS backend=cpu tokens="
                       << index + 1U << '/' << uncached.size()
