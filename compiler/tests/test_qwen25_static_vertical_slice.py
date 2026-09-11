@@ -6,6 +6,7 @@ import unittest
 from compiler.traditional import npu_assembler
 from compiler.tvm_backend.qwen25_static_vertical_slice import (
     ATTENTION_CONTEXT_L1,
+    ATTENTION_KV_HISTORY_L1,
     LAYER0_OUTPUT_L1,
     K_PROJ_OUTPUT_L1,
     NORM_PARAMETER_BYTES,
@@ -249,6 +250,62 @@ class Qwen25StaticVerticalSliceTests(unittest.TestCase):
         compiled, image = npu_assembler.compile_document(document)
         self.assertEqual(len(image), len(compiled) * 16)
 
+    def test_gqa_history_pair_is_gathered_once_per_position(self) -> None:
+        documents = (
+            _minimal_q_projection(),
+            _minimal_kv_projection("k"),
+            _minimal_kv_projection("v"),
+            _minimal_o_projection(),
+        )
+        segments = [
+            {"weight_image": {"offset": index * 4096},
+             "parameter_image": {"offset": index * 1024}}
+            for index in range(len(documents))
+        ]
+        document = build_document(
+            *documents,
+            projection_segments=segments,
+            constants_parameter_bytes=4096,
+            position=1,
+            kv_capacity=1129,
+        )
+        operations = document["operations"]
+        history_gathers = [
+            operation
+            for operation in operations
+            if ".attention.kv_history." in operation["name"]
+            and operation["opcode"] == "GATHER_ND"
+        ]
+        self.assertEqual(len(history_gathers), 2)
+        self.assertFalse(
+            any(
+                ".attention.qk." in operation["name"]
+                and operation["opcode"] == "GATHER_ND"
+                for operation in operations
+            )
+        )
+        self.assertFalse(
+            any(
+                ".attention.pv." in operation["name"]
+                and operation["opcode"] == "GATHER_ND"
+                for operation in operations
+            )
+        )
+        destinations = [
+            operation["fields"]["common"]["dst"]["addr"]
+            for operation in history_gathers
+        ]
+        self.assertEqual(
+            destinations,
+            [ATTENTION_KV_HISTORY_L1, ATTENTION_KV_HISTORY_L1 + 512],
+        )
+        self.assertEqual(
+            document["tensors"]["full_attention_kv_history_l1"]["region_bytes"],
+            1024,
+        )
+        compiled, image = npu_assembler.compile_document(document)
+        self.assertEqual(len(image), len(compiled) * 16)
+
     def test_position_zero_executes_complete_layer_zero_ffn(self) -> None:
         documents = (
             _minimal_q_projection(),
@@ -272,10 +329,17 @@ class Qwen25StaticVerticalSliceTests(unittest.TestCase):
                 ("down2", None),
             )
         )
+        column_starts = [
+            0, 0, 0, 0,
+            0, 1344, 2688, 4032,
+            0, 1344, 2688, 4032,
+            0, 416, 832,
+        ]
         segments = [
             {
                 "weight_image": {"offset": index * 4096},
                 "parameter_image": {"offset": index * 1024},
+                "columns": [column_starts[index], column_starts[index] + 16],
             }
             for index in range(len(documents) + len(ffn_documents))
         ]

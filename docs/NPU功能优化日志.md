@@ -1979,3 +1979,23 @@ python3 soc/tools/lfm2_static_decode_ddr_image.py verify \
   Complex 流式分段归约，并消除每 position 重复的权重 DMA；未完成这两项前，
   不启动 SoC 三轮性能验收。证据日志为
   `.work/logs/qwen25_static_full_prompt_decode1_cmodel_20260911.log`。
+
+## 2026-09-11：GQA K/V 单次读取与 L1 历史复用
+
+- 定位出原调度对每层、每个历史 position 执行 14 次 QK `GATHER_ND`
+  和 1 次 PV `GATHER_ND`。Qwen2.5 的 14 个 Query Head 只共享 2 个 KV Head，同一
+  512-byte K/V pair 因此被重复从 DDR 读取 15 次。新调度在每层开始时将
+  每个历史 K/V pair 只 gather 一次到 L1 `0xF0000` 起始的连续区域，后续 QK
+  和 PV 共用该副本。1129 条记录最高占用 578,048 byte，末地址低于
+  1536 KiB L1BUF 上限。
+- 每层、每个历史 position 删除 14 条重复 `COPY_1D` 和 14 条重复
+  `GATHER_ND`。position-0 完整 24 层图的命令数从 55,038 降至 **54,366**，
+  减少 672 条。输出 token 保持 `49653`，输出镜像 SHA-256 保持
+  `ad96433c7fc22b2b41436617a2185a32e7a7ae6c2474bebb371cb25cb8a139af`，与 MQR2
+  基线逐 byte 相同。
+- CModel 周期从 49,759,702 降至 **45,048,646**，减少 4,711,056 cycle
+  （**9.47%**）；100 MHz 诊断吞吐从 2.0097 提升至 **2.2198 token/s**。
+  DMA active 从 42,765,276 降至 38,054,220 cycle，Matrix MAC active 保持
+  8,274,432 cycle。该结果证明用 L1 容量换取 GQA 历史数据复用能够直接
+  降低调度周期；下一步继续合并 QK/PV 的 1×1×64 和 1×16×1 小 GEMM。
+  证据日志为 `.work/logs/qwen25_static_full_gqa_kv_l1_position0_20260911.log`。

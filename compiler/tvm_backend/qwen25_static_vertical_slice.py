@@ -52,7 +52,6 @@ V_PACKED_L1 = 0xB3300
 ROPE_COEFFICIENT_L1 = 0xB3400
 KV_INDEX_L1 = 0xB3480
 ATTENTION_PARAMS_L1 = 0xB3500
-ATTENTION_KV_PAIR_L1 = 0xB3600
 ATTENTION_Q_PANEL_L1 = 0xB3800
 ATTENTION_K_PANEL_L1 = 0xB3A00
 ATTENTION_MATRIX_C_L1 = 0xB4200
@@ -66,6 +65,11 @@ ATTENTION_PROBABILITY_PANEL_L1 = 0xA0000
 ATTENTION_V_PANEL_L1 = 0xB4B00
 ATTENTION_CONTEXT_L1 = 0xB4C00
 ATTENTION_ACCUM_L1 = 0xB5000
+# Cache each history position's complete K/V pair once.  Qwen2.5 GQA has
+# fourteen query heads sharing two KV heads; gathering the same 512-byte pair
+# once per query head wastes DDR bandwidth and dominates longer contexts.
+# 0xF0000..0x17d1ff holds all 1129 configured records inside the 1536-KiB L1.
+ATTENTION_KV_HISTORY_L1 = 0xF0000
 O_PROJ_OUTPUT_L1 = 0xB6000
 O_PROJ_INT8_L1 = 0xB7000
 O_PROJ_INT16_L1 = 0xA8000
@@ -624,11 +628,11 @@ def build_document(
                         "dtype": "int32",
                         "region_bytes": 64,
                     },
-                    "full_attention_kv_pair_l1": {
-                        "addr": ATTENTION_KV_PAIR_L1,
+                    "full_attention_kv_history_l1": {
+                        "addr": ATTENTION_KV_HISTORY_L1,
                         "space": "l1",
                         "dtype": "int16",
-                        "region_bytes": 2 * KV_RECORD_BYTES,
+                        "region_bytes": (position + 1) * 2 * KV_RECORD_BYTES,
                     },
                     "full_attention_accum_l1": {
                         "addr": ATTENTION_ACCUM_L1,
@@ -1066,8 +1070,38 @@ def build_document(
                 },
             )
             query_heads_per_kv_head = QWEN25_QUERY_HEADS // QWEN25_KV_HEADS
-            # Stream one historical K/V pair through the small panels.  The
-            # command stream carries every index; CPU never gathers KV data.
+            # Gather every historical K/V pair once into L1.  Fourteen query
+            # heads then share the cached pair instead of issuing fourteen
+            # identical DDR reads.  The command stream still carries every
+            # ring index; CPU never gathers or copies KV data.
+            for history_position in range(context_length):
+                append(
+                    f"full.layer0.attention.kv_history.h{history_position}.indices",
+                    "dma", "COPY_1D",
+                    {
+                        "common": {
+                            "src0": f"full_attention_history_indices_ddr_{history_position}",
+                            "dst": "full_kv_indices_l1",
+                        },
+                        "dma": {"shape": [2], "count": 2},
+                    },
+                )
+                append(
+                    f"full.layer0.attention.kv_history.h{history_position}.gather",
+                    "dma", "GATHER_ND",
+                    {
+                        "common": {
+                            "src0": "full_kv_ring_ddr",
+                            "aux0": "full_kv_indices_l1",
+                            "dst": {
+                                "addr": ATTENTION_KV_HISTORY_L1
+                                + history_position * 2 * KV_RECORD_BYTES,
+                                "space": "l1", "dtype": "int16",
+                            },
+                        },
+                        "dma": {"block_count": 2, "block_bytes": KV_RECORD_BYTES},
+                    },
+                )
             # A 64-byte staging slot per history position preserves the Complex
             # destination alignment; DMA PACK then forms the contiguous score row.
             for query_head in range(QWEN25_QUERY_HEADS):
@@ -1092,35 +1126,13 @@ def build_document(
                 )
                 for history_position in range(context_length):
                     append(
-                        f"full.layer0.attention.qk.q{query_head}.h{history_position}.indices",
-                        "dma", "COPY_1D",
-                        {
-                            "common": {
-                                "src0": f"full_attention_history_indices_ddr_{history_position}",
-                                "dst": "full_kv_indices_l1",
-                            },
-                            "dma": {"shape": [2], "count": 2},
-                        },
-                    )
-                    append(
-                        f"full.layer0.attention.qk.q{query_head}.h{history_position}.gather",
-                        "dma", "GATHER_ND",
-                        {
-                            "common": {
-                                "src0": "full_kv_ring_ddr",
-                                "aux0": "full_kv_indices_l1",
-                                "dst": "full_attention_kv_pair_l1",
-                            },
-                            "dma": {"block_count": 2, "block_bytes": KV_RECORD_BYTES},
-                        },
-                    )
-                    append(
                         f"full.layer0.attention.qk.q{query_head}.h{history_position}.k_panel",
                         "dma", "SPLIT",
                         {
                             "common": {
                                 "src0": {
-                                    "addr": ATTENTION_KV_PAIR_L1
+                                    "addr": ATTENTION_KV_HISTORY_L1
+                                    + history_position * 2 * KV_RECORD_BYTES
                                     + kv_head * QWEN25_HEAD_DIM * 2,
                                     "space": "l1", "dtype": "int16",
                                 },
@@ -1232,30 +1244,6 @@ def build_document(
                     },
                 )
             for history_position in range(context_length):
-                append(
-                    f"full.layer0.attention.pv.history{history_position}.indices",
-                    "dma",
-                    "COPY_1D",
-                    {
-                        "common": {
-                            "src0": f"full_attention_history_indices_ddr_{history_position}",
-                            "dst": "full_kv_indices_l1",
-                        },
-                        "dma": {"shape": [2], "count": 2},
-                    },
-                )
-                append(
-                    f"full.layer0.attention.pv.history{history_position}.gather",
-                    "dma",
-                    "GATHER_ND",
-                    {
-                        "common": {
-                            "src0": "full_kv_ring_ddr", "aux0": "full_kv_indices_l1",
-                            "dst": "full_attention_kv_pair_l1",
-                        },
-                        "dma": {"block_count": 2, "block_bytes": KV_RECORD_BYTES},
-                    },
-                )
                 for kv_head in range(QWEN25_KV_HEADS):
                     for output_start in range(0, QWEN25_HEAD_DIM, 16):
                         append(
@@ -1265,7 +1253,9 @@ def build_document(
                             {
                                 "common": {
                                     "src0": {
-                                        "addr": ATTENTION_KV_PAIR_L1 + KV_RECORD_BYTES
+                                        "addr": ATTENTION_KV_HISTORY_L1
+                                        + history_position * 2 * KV_RECORD_BYTES
+                                        + KV_RECORD_BYTES
                                         + kv_head * QWEN25_HEAD_DIM * 2 + output_start * 2,
                                         "space": "l1", "dtype": "int16",
                                     },
