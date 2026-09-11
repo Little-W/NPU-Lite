@@ -479,10 +479,24 @@ def build_profile(args: argparse.Namespace) -> tuple[dict[str, Any], dict[str, n
             "baseline_relative_l2": float(np.linalg.norm(baseline - validation_outputs) / denominator),
             "fitted_relative_l2": float(np.linalg.norm(reconstructed - validation_outputs) / denominator),
         }
+        # A scale refit is valid only when its unreconstructed integer feature
+        # model already represents the same Linear contract as the hooked
+        # teacher.  Otherwise ridge can reduce an incompatible local loss by
+        # changing scales, while the exported Matrix path is numerically a
+        # different operator.  This was observed for Q/K/V after applying a
+        # SmoothQuant profile: their baseline error was far beyond normal
+        # W4A8 quantization noise and the resulting package collapsed.
+        baseline_compatible = (
+            validation_metrics["baseline_relative_l2"]
+            <= args.maximum_baseline_relative_l2
+        )
         accepted = (
-            not args.accept_validation_improvement
-            or validation_metrics["fitted_relative_l2"]
-            < validation_metrics["baseline_relative_l2"]
+            baseline_compatible
+            and (
+                not args.accept_validation_improvement
+                or validation_metrics["fitted_relative_l2"]
+                < validation_metrics["baseline_relative_l2"]
+            )
         )
         record = {
             "name": name + ".weight",
@@ -491,6 +505,7 @@ def build_profile(args: argparse.Namespace) -> tuple[dict[str, Any], dict[str, n
             "validation_rows": int(validation_inputs.shape[0]),
             "train": train_metrics,
             "validation": validation_metrics,
+            "baseline_compatible": baseline_compatible,
             "accepted": accepted,
         }
         evaluations.append(record)
@@ -558,6 +573,10 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--ridge", type=float, default=1.0e-3)
     parser.add_argument("--minimum-ratio", type=float, default=0.5)
     parser.add_argument("--maximum-ratio", type=float, default=1.5)
+    parser.add_argument(
+        "--maximum-baseline-relative-l2", type=float, default=0.25,
+        help="reject a projection whose unmodified A8 feature model does not match its teacher",
+    )
     parser.add_argument("--clipping-ratio", type=float, default=1.0)
     parser.add_argument(
         "--channel-smooth-profile", type=Path,
@@ -575,6 +594,9 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         parser.error("--ridge must be finite and non-negative")
     if not 0.0 < args.minimum_ratio <= args.maximum_ratio:
         parser.error("scale ratio range is invalid")
+    if (not math.isfinite(args.maximum_baseline_relative_l2)
+            or args.maximum_baseline_relative_l2 <= 0.0):
+        parser.error("--maximum-baseline-relative-l2 must be positive and finite")
     if not 0.0 < args.clipping_ratio <= 1.0:
         parser.error("--clipping-ratio must be in (0, 1]")
     return args

@@ -1005,6 +1005,20 @@ Attention/Softmax 和 SwiGLU 都已经走 float reference。它不能用于证�
 `0.49081→0.40637`。这只是候选生成的必要条件；随后仍须以 teacher-forced logits 和三轮开放
 对话门禁决定是否可部署，不能将局部下降宣称为端到端质量通过。
 
+该必要条件在 v14 反例中得到验证。把上述 136 个 scale 导出为同一 `wide-output-v11` 合同的包
+（SHA-256 `be2265ae797b605f88d97e88ea0d417c0816a652d3445210774ad1db0dcf407c`）后，三轮事实
+门禁全部失败：首轮起即生成“该机、该条是”的循环，三轮都未正常停止。报告为
+`.work/logs/qwen25_cpu_v14_all_linear_fact_gate_remote_20260912.json`，总 wall time 为
+259.11 秒。故 v14 明确判负，不进入默认导出。
+
+根因不是 W4 code/zp 格式变化，而是 Q/K/V 的 reconstruction feature 与实际导出的 Matrix
+合同并不一致：在相同 held-out 集上，未经重构的 Q、K、V baseline relative-L2 已分别高达
+`0.83560`、`0.59817`、`0.49081`。此时 ridge 虽可降低这个错误目标，却不能代表 runtime 的
+原始 Linear；把拟合 scale 写回会把错误放大。工具因此增加 baseline-compatibility gate：只有
+未重构的 A8 partial-sum model 已与 teacher 的 held-out relative-L2 不大于 `0.25` 时，scale
+才允许写入 profile。这个阈值是防止 ABI/feature 失配的安全门，而不是精度通过线；Q/K/V 的
+正确 reconstruction 仍需先统一 teacher hook、SmoothQuant 变换和导出 Matrix 的 feature 定义。
+
 新增原始资料：
 
 10. [ZeroQuant（NeurIPS 2022）](https://proceedings.neurips.cc/paper_files/paper/2022/file/adf7fa39d65e2983d724ff7da57f00ac-Paper-Conference.pdf)

@@ -105,6 +105,16 @@ class OutputReconstructionTests(unittest.TestCase):
         parsed = parse_args(arguments)
         self.assertEqual(parsed.projection[-1], "mlp.down_proj")
         self.assertEqual(len(parsed.projection), 7)
+        self.assertEqual(parsed.maximum_baseline_relative_l2, 0.25)
+
+    def test_incompatible_baseline_limit_is_rejected(self) -> None:
+        with self.assertRaises(SystemExit):
+            parse_args([
+                "--checkpoint", "checkpoint", "--tokenizer", "tokenizer",
+                "--corpus", "corpus.json", "--output", "profile.npz",
+                "--report", "profile.json",
+                "--maximum-baseline-relative-l2", "0",
+            ])
 
 
 if __name__ == "__main__":
