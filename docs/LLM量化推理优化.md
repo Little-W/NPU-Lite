@@ -394,3 +394,144 @@ INT16 候选和 CPU 浮点 SwiGLU 日志 SHA-256 分别为
 `ebc3f94bd8109972afb5572d8cb2dd5aed9cd11be7b25b3d4a15a50126b19823`、
 `6cbacfe7fbfa1a00bf26743ad95984bf193a9d6223ec5d55f5a52c0435e58e13` 和
 `06d599678475b6b5d1da63d6f5a64ba88958f7b08b0d9e7a14cfc5f4f0b8228f`。
+
+## 2026-09-11：重量化 Profile 校准方法调研与落地设计
+
+### 当前实现缺口
+
+当前 Qwen2.5 校准器只用一段“你好”ChatML prompt，所有 prompt position 共用一个静态
+profile。每个张量取全局绝对最大值，再乘 1.05 headroom，并以对称 INT8、zero point 0
+生成 scale。默认校准文件明确记录为 `calibration_samples=1`、
+`quantization=symmetric_per_tensor`、`range=absolute_maximum`。这会同时产生两类误差：
+
+- 少量异常通道决定整个张量的量化步长，普通通道只使用很少的有效量化级；
+- prefill、短 decode 和长上下文 decode 的分布被压进同一个静态范围，扩大校准语料后，
+  绝对最大值反而可能继续变大并降低常见 token 的分辨率。
+
+现有 MQR3 记录虽然为 16 个输出 lane 分别保存 multiplier/shift，但这些 lane 参数用于补偿
+AWQ 的每 K-group、每输出通道权重 scale：
+
+$$
+m_{g,j}\approx\frac{s_x s_{w,g,j}}{s_y}.
+$$
+
+当前每个 Linear 的 $s_y$ 仍是单一标量。因此 `per_output_channel=true` 不能解释为已经完成
+“逐输出通道激活校准”。如果令 $s_{y,j}$ 独立变化，下一层 GEMM 会在 K 维对这些通道求和，
+不能在求和后再消除各通道 scale；必须把等价逆变换折叠进下一层权重，或在消费者之前执行
+逐通道缩放。
+
+本地 A/B 与这个判断一致。AWQ 浮点 CPU 三轮门禁依次输出“已记住。”、`314159` 和
+`Qwen+314159`。早期静态 W4A8 候选在相同事实门禁失败；当前量化包已经能依次输出
+“已记住”、`314159` 和“Qwen+算+题+上的+数+是：314159”，通过最低事实保持和停止符
+检查，但第三轮有明显不自然分词，尚不能替代开放式长对话验收。临时按 token/row 动态选择
+INT8 activation scale 能恢复简单问候语义；把 Linear activation 扩大到 INT16 且 Complex
+使用浮点后，也能恢复第二轮事实回忆。这说明 Linear 静态 scale 和非线性定点近似是两个
+独立误差源，不能只调整全局 headroom。
+
+### 文献与开源实现结论
+
+本轮检索截至 2026-09-11，纳入直接讨论 LLM 权重/激活量化粒度、异常值迁移、profile
+搜索和硬件融合的论文与作者官方实现。
+
+| 方法 | 与本项目直接相关的做法 | 采用判断 |
+| --- | --- | --- |
+| ZeroQuant | activation 在运行时按 token 求 min/max；权重按组量化；把量化融合进前一算子，把 INT32 输出缩放融合进 GEMM，避免额外内存往返 | 作为 M=1 decode 的首选基线 |
+| SmoothQuant | 用逐输入通道等价变换 $\hat X=X\operatorname{diag}(s)^{-1}$、$\hat W=\operatorname{diag}(s)W$ 把 activation 异常值迁移到权重；$s_j=\max|X_j|^\alpha/\max|W_j|^{1-\alpha}$ | 用于 Q/K/V、gate/up 等共享输入 Linear；离线搜索 $\alpha$ |
+| AWQ | 使用 activation 统计识别重要权重通道，并以等价缩放保护它们；官方实现按模块输出重构 MSE 搜索 scale，而不是只最小化单个张量的量化误差 | 保留原生 affine INT4 group-128 权重，并用 block 输出误差选择额外变换 |
+| Outlier Suppression+ | 同时使用逐通道 shift 处理不对称分布、scale 收缩异常通道，并把变换迁移到相邻模块 | 对 RMSNorm 后仍明显偏斜的层作为 SmoothQuant 增强候选 |
+| OmniQuant | 通过 block-wise reconstruction 学习权重 clipping 和等价变换，官方量化器支持 per-token/per-group 动态 activation | 当纯 PTQ 搜索不能通过长对话门禁时使用，避免直接进入全模型 QAT |
+| QServe/QoQ | 采用 W4A8KV4，并以 progressive group quantization 兼顾 INT4 权重精度与 INT8 计算吞吐 | 支持继续以 W4A8 为主路径；不支持朴素 W4A4 |
+
+SmoothQuant 论文还明确指出，GEMM 高吞吐路径可在外维使用 token scale 和 output-channel
+weight scale，而不能在 K 内维任意插入 activation channel scale。作者实现用 512 条 Pile
+validation 句子统计 channel maxima；近期 Llama 系列示例会按模型搜索不同 $\alpha$，说明
+不能把论文中的单一经验值机械写死。ZeroQuant 的消融显示，在其 W4/8A8 设置中，加入
+token-wise activation quantization 带来显著准确率恢复，并要求与前后算子融合以消除搬运
+开销。这两条正好对应本项目“静态单 profile 失真”和“不能牺牲总线吞吐”的约束。
+
+主要原始资料：
+
+1. [SmoothQuant 论文（ICML 2023）](https://proceedings.mlr.press/v202/xiao23c/xiao23c.pdf)
+2. [SmoothQuant 作者官方实现](https://github.com/mit-han-lab/smoothquant)
+3. [ZeroQuant 论文（NeurIPS 2022）](https://proceedings.neurips.cc/paper_files/paper/2022/file/adf7fa39d65e2983d724ff7da57f00ac-Paper-Conference.pdf)
+4. [AWQ 论文](https://arxiv.org/abs/2306.00978)
+5. [AWQ 作者官方 scale 搜索实现](https://github.com/mit-han-lab/llm-awq/blob/main/awq/quantize/auto_scale.py)
+6. [Outlier Suppression+ 论文](https://arxiv.org/abs/2304.09145)
+7. [OmniQuant 论文（ICLR 2024）](https://arxiv.org/abs/2308.13137)
+8. [OmniQuant 作者官方实现](https://github.com/OpenGVLab/OmniQuant)
+9. [QServe/QoQ 论文](https://arxiv.org/abs/2405.04532)
+
+### 推荐的 Profile 生成流程
+
+第一版 profile 优化按以下顺序实施，每一步都必须与 AWQ 浮点 CPU oracle 比较，不能只看
+量化张量自身的 RMSE。
+
+1. **建立代表性校准集。** 至少包含短问候、事实记忆、长回答、代码/数字、三轮中文会话，
+   分开记录 prefill、首个 decode、稳定 decode 和长位置 decode。校准 artifact 固化每条
+   prompt token、模型/tokenizer hash 和位置范围。
+2. **记录逐通道统计。** 对每个 Linear 输入和输出记录 channel min/max、绝对最大值、
+   percentile、饱和率；对 QK、PV、SwiGLU product、residual 和 KV 另设角色统计，避免用
+   Linear output 范围替代实际消费者输入范围。
+3. **搜索等价通道变换。** Q/K/V 共用一套 input smoothing，gate/up 共用一套；对
+   $\alpha$ 和可选 channel shift 做离线网格搜索。目标函数以整个 Attention/MLP block 的
+   输出 MSE、cosine、下游 logits KL 和 top-k margin 组合，不以局部 activation MSE 单独
+   决策。变换能折叠进 RMSNorm gamma/下一层权重时，运行时不增加指令。
+4. **选择 activation 量化粒度。** 静态 per-tensor 通过门禁的层继续使用现有低开销模式；
+   敏感层在 NPU 内使用 per-token 动态 INT8。动态 scale 归约应与 RMSNorm、SiLU/product
+   或 residual 输出流水融合，scale 由硬件根据当前数据生成，CPU 仍只提交编译期静态指令。
+5. **生成 GEMM 重量化参数。** 对每个 K group、输出 lane 计算
+   $s_xs_{w,g,j}/s_y$ 的 Q31 multiplier/shift，并继续在 INT32 域累计所有 group，只在最后
+   group 饱和到目标类型。`s_y` 先按 tensor 或可硬件高效处理的 output-channel group 搜索；
+   真正逐通道 $s_{y,j}$ 只有在下一消费者的逆 scale 已经折叠后才能启用。
+6. **敏感边界升级。** 若平滑加动态 A8 仍失败，按层选择 W4A16；RMSNorm、Softmax、RoPE、
+   SiLU/SwiGLU 和 residual 的 FP32/INT16 选择单独搜索。LM head 保持较高 activation 精度，
+   以免小 logit margin 被重量化翻转。
+7. **用端到端门禁选 profile。** 依次检查 block reconstruction、完整首 token、三轮事实门禁、
+   多类采样对话、CModel 数值一致性和 DDR SoC 周期。任何候选只改善局部 cosine 而改变高
+   margin token，立即判负。
+
+### 对编译器和硬件的具体约束
+
+- calibration schema 需要把 `input_activation_scale`、AWQ `weight_scale/zero_point`、
+  `accumulator_scale`、`output_activation_scale/zero_point` 分开命名，禁止继续用一个含糊的
+  `scale` 字段跨边界传播。
+- 每个 profile 绑定 layer、operator role、prefill/decode phase、position bucket、dtype、
+  channel/group axis、校准算法和数据集 hash；导出器遇到缺 profile 必须 fail-closed。
+- Matrix 动态 per-token 模式至少需要一个当前 row scale 状态，并在 8-PE 输出重量化流水中
+  与每 lane 的 AWQ scale 合成。实现前分别比较“完整 Q31 row scale”与“共享幂次移位”的
+  精度/面积，不能预先假定幂次近似足够。
+- profile 参数预取和双缓冲应与权重 DMA 重叠；不得为改进精度给每个 8-lane 输出额外发一条
+  标量 Complex 指令。
+- 输出采用逐通道 scale 时，package 必须显式记录消费者侧 fold 关系；链接器校验生产者与
+  消费者的 scale 向量和轴，否则拒绝生成模型。
+
+当前建议不是简单把“每层每通道输出”全部打开，而是采用 **AWQ group-128 + SmoothQuant/OS+
+等价通道变换 + 敏感层 NPU per-token A8 + MQR3 每输出 lane 权重补偿 + 少量 W4A16/FP32
+边界**。这与现有硬件最接近，也最可能同时满足长对话精度与 2.1 token/s 的 SoC 目标。
+
+本轮已经先补齐观测基础：校准器 1.4.0 对每个量化 Linear 输入/输出记录逐通道 min/max、
+absolute max 和对称 INT8 scale candidate，并明确写入 `runtime_selected=false`。这批数据只
+供后续 smoothing/profile 搜索，不改变当前运行时 scale。对应 12 项校准器测试通过。用真实
+Qwen2.5 AWQ checkpoint 重新校准后得到 336 个 Linear 边界的逐通道数据，artifact 为
+`.work/qwen2_5_0_5b_int4/qwen25_w4a8_channel_stats_candidate.json`，校准 SHA-256 为
+`e8e94a839e8c415fa590c6f8b67ee84e61a9c2639d9614ed3e80e8613a44168f`。最严重边界如下：
+
+| 边界 | max/median channel amax | p99/median | 结论 |
+| --- | ---: | ---: | --- |
+| layer 21 down-proj output | 867.32 | 21.28 | per-tensor INT8 下中位通道峰值仅约 0.14 quant step |
+| layer 3 down-proj output | 649.77 | 18.57 | 输出在残差相加前已严重丢失普通通道 |
+| layer 2 down-proj output | 371.48 | 10.34 | 与已观测的 layer 2 SwiGLU/Down 精度塌缩一致 |
+| layer 21 down-proj input | 344.82 | 7.07 | 应在 SwiGLU 输出与 down-proj 权重之间做等价平滑 |
+| layer 2 down-proj input | 277.64 | 7.74 | 单一全张量 absmax 不适合作为运行时 profile |
+| layer 3 gate/up input | 93.53 | 2.44 | gate/up 可共用一套 RMSNorm 后平滑向量 |
+
+`down_proj.output` 还要与 residual 相加，不能只改该输出的通道 scale；要么同时缩放 residual
+分支并把逆变换迁移到后续 RMSNorm/Linear，要么把这些边界保留为 INT16/FP32。该统计也说明
+下一轮优先级应是 layer 2、3、21 的 MLP block reconstruction，而不是继续全模型扫描统一
+headroom。
+
+三轮浮点与量化门禁报告分别为
+`.work/logs/qwen25_cpu_float_multiturn_precision.json` 和
+`.work/logs/qwen25_cpu_quant_multiturn_precision.json`；package SHA-256 分别为
+`e603afe433dce12719bc055100e2ea2fabc0e411d436fdb5cb26035f07a665fd` 和
+`a0f3a529e7e55d196e9c7e8533c4e3f04477e72962bbfcd52ef8fb2d40adbffa`。

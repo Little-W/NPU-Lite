@@ -37,7 +37,7 @@ if str(_REPOSITORY_ROOT) not in sys.path:
 
 FORMAT = "transformer_npu.qwen25_w4a8_calibration.v2"
 FORMAT_VERSION = 2
-TOOL_VERSION = "1.3.0"
+TOOL_VERSION = "1.4.0"
 ATTENTION_FORMAT = "transformer_npu.qwen25_attention_static_calibration.v1"
 ATTENTION_FORMAT_VERSION = 1
 ATTENTION_TENSOR_ROLES = (
@@ -117,6 +117,8 @@ class _ObservedRange:
     source_dtype: str
     minimum: float
     maximum: float
+    channel_minimum: tuple[float, ...] | None = None
+    channel_maximum: tuple[float, ...] | None = None
     observations: int = 1
 
     @property
@@ -131,6 +133,8 @@ class _ObservedRange:
         source_dtype: str,
         minimum: float,
         maximum: float,
+        channel_minimum: tuple[float, ...] | None,
+        channel_maximum: tuple[float, ...] | None,
         name: str,
     ) -> None:
         if role != self.role or shape != self.shape or source_dtype != self.source_dtype:
@@ -139,6 +143,38 @@ class _ObservedRange:
             )
         self.minimum = min(self.minimum, minimum)
         self.maximum = max(self.maximum, maximum)
+        if (channel_minimum is None) != (channel_maximum is None):
+            raise Qwen25CalibrationError(
+                f"tensor {name!r} has incomplete per-channel statistics"
+            )
+        if channel_minimum is not None:
+            if self.channel_minimum is None or self.channel_maximum is None:
+                raise Qwen25CalibrationError(
+                    f"tensor {name!r} changed per-channel statistics coverage"
+                )
+            if (
+                len(channel_minimum) != len(self.channel_minimum)
+                or len(channel_maximum) != len(self.channel_maximum)
+            ):
+                raise Qwen25CalibrationError(
+                    f"tensor {name!r} changed channel count during calibration"
+                )
+            self.channel_minimum = tuple(
+                min(old, new)
+                for old, new in zip(
+                    self.channel_minimum, channel_minimum, strict=True
+                )
+            )
+            self.channel_maximum = tuple(
+                max(old, new)
+                for old, new in zip(
+                    self.channel_maximum, channel_maximum, strict=True
+                )
+            )
+        elif self.channel_minimum is not None or self.channel_maximum is not None:
+            raise Qwen25CalibrationError(
+                f"tensor {name!r} changed per-channel statistics coverage"
+            )
         self.observations += 1
 
 
@@ -169,6 +205,22 @@ class ActivationRangeRecorder:
             raise Qwen25CalibrationError(f"hook {name!r} observed NaN or infinity")
         shape = tuple(int(dimension) for dimension in tensor.shape)
         source_dtype = str(tensor.dtype).removeprefix("torch.")
+        channel_minimum: tuple[float, ...] | None = None
+        channel_maximum: tuple[float, ...] | None = None
+        if role in ("quantized_linear_input", "quantized_linear_output"):
+            reduction_dimensions = tuple(range(max(0, detached.ndim - 1)))
+            if reduction_dimensions:
+                channel_low = torch.amin(detached, dim=reduction_dimensions)
+                channel_high = torch.amax(detached, dim=reduction_dimensions)
+            else:
+                channel_low = detached
+                channel_high = detached
+            channel_minimum = tuple(
+                float(value) for value in channel_low.reshape(-1).cpu().tolist()
+            )
+            channel_maximum = tuple(
+                float(value) for value in channel_high.reshape(-1).cpu().tolist()
+            )
         current = self._ranges.get(name)
         if current is None:
             self._ranges[name] = _ObservedRange(
@@ -177,6 +229,8 @@ class ActivationRangeRecorder:
                 source_dtype=source_dtype,
                 minimum=minimum_value,
                 maximum=maximum_value,
+                channel_minimum=channel_minimum,
+                channel_maximum=channel_maximum,
             )
         else:
             current.update(
@@ -185,6 +239,8 @@ class ActivationRangeRecorder:
                 source_dtype=source_dtype,
                 minimum=minimum_value,
                 maximum=maximum_value,
+                channel_minimum=channel_minimum,
+                channel_maximum=channel_maximum,
                 name=name,
             )
 
@@ -192,26 +248,51 @@ class ActivationRangeRecorder:
         profiles: list[dict[str, Any]] = []
         for name, observed in sorted(self._ranges.items()):
             layer = _layer_index(name)
-            profiles.append(
-                {
-                    "absolute_maximum": _f32(observed.absolute_maximum),
-                    "layer": layer,
-                    "maximum": _f32(observed.maximum),
-                    "minimum": _f32(observed.minimum),
-                    "name": name,
-                    "observation_count": observed.observations,
-                    "quantization": {
-                        "dtype": "int8",
-                        "scale": symmetric_int8_scale(
-                            observed.absolute_maximum, headroom
-                        ),
-                        "zero_point": 0,
-                    },
-                    "role": observed.role,
-                    "shape": list(observed.shape),
-                    "source_dtype": observed.source_dtype,
+            profile: dict[str, Any] = {
+                "absolute_maximum": _f32(observed.absolute_maximum),
+                "layer": layer,
+                "maximum": _f32(observed.maximum),
+                "minimum": _f32(observed.minimum),
+                "name": name,
+                "observation_count": observed.observations,
+                "quantization": {
+                    "dtype": "int8",
+                    "scale": symmetric_int8_scale(
+                        observed.absolute_maximum, headroom
+                    ),
+                    "zero_point": 0,
+                },
+                "role": observed.role,
+                "shape": list(observed.shape),
+                "source_dtype": observed.source_dtype,
+            }
+            if (
+                observed.channel_minimum is not None
+                and observed.channel_maximum is not None
+            ):
+                channel_absolute_maximum = tuple(
+                    max(abs(low), abs(high))
+                    for low, high in zip(
+                        observed.channel_minimum,
+                        observed.channel_maximum,
+                        strict=True,
+                    )
+                )
+                profile["channel_statistics"] = {
+                    "axis": -1,
+                    "count": len(channel_absolute_maximum),
+                    "minimum": [_f32(value) for value in observed.channel_minimum],
+                    "maximum": [_f32(value) for value in observed.channel_maximum],
+                    "absolute_maximum": [
+                        _f32(value) for value in channel_absolute_maximum
+                    ],
+                    "symmetric_int8_scale_candidate": [
+                        symmetric_int8_scale(value, headroom)
+                        for value in channel_absolute_maximum
+                    ],
+                    "runtime_selected": False,
                 }
-            )
+            profiles.append(profile)
         return profiles
 
     @property
@@ -1092,6 +1173,9 @@ def calibrate(
             "model_dtype": "float32_dequantized_from_awq_codes",
             "quantization": "symmetric_per_tensor",
             "range": "absolute_maximum",
+            "channel_statistics": (
+                "linear_input_and_output_minmax_with_symmetric_int8_candidate"
+            ),
             "rounding": "nearest_even",
             "target_max": TARGET_MAX,
             "target_min": TARGET_MIN,

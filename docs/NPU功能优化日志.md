@@ -2202,3 +2202,21 @@ python3 soc/tools/lfm2_static_decode_ddr_image.py verify \
   无背压/带 panel gap 测试均通过；RTL 逐通道 MQR3 输出与整数参考一致。inline decoder
   测试确认 profile 257 映射为 64-byte region 和 L1 地址 `0x04840`。该结果距离
   2.7 token/s 的 37,037,037-cycle 门槛仍差 857,804 cycle，不能登记为目标达成。
+
+## 2026-09-11：Qwen2.5 重量化 Profile 观测与三轮 CPU 门禁
+
+- 校准器在保持现有 per-tensor runtime profile 不变的前提下，为全部量化 Linear 输入和
+  输出增加逐通道 min/max、absolute max 和对称 INT8 scale candidate。候选字段明确标记
+  `runtime_selected=false`，用于后续 SmoothQuant/Outlier Suppression 等价变换和 block
+  reconstruction 搜索，不能被导出器误当成已经批准的运行时逐通道 scale。
+- 新增 AWQ 浮点与同步量化 CPU 共用的三轮事实保持门禁。固定采样参数、token trace、模型包
+  SHA 和停止符检查，依次验证“记住 314159”“只回答 314159”“同时保留 Qwen 与 314159”。
+  浮点包三轮全部通过，耗时 91.18 s；当前量化包也通过最低语义门槛，耗时 334.58 s，第三轮
+  文本存在不自然的加号分词，因此仍需开放式长对话质量测试。
+- 校准器 12 项单元测试通过，覆盖逐通道统计的维度、跨观测 elementwise 合并、binary32
+  scale 和非 Linear 边界不扩张。profile 算法调研、公式、硬件约束和下一步搜索流程记录在
+  `docs/LLM量化推理优化.md`。
+- 真实 Qwen2.5 AWQ 校准生成 336 个 Linear 边界的逐通道统计并通过 SHA 校验。layer 21、3、
+  2 的 down-proj output 最大/中位 channel amax 分别达到 867.32、649.77、371.48；layer 21
+  和 2 down-proj input 达到 344.82、277.64。该数据确认全张量 absolute-max profile 会让
+  普通通道只占不到一个量化步长，下一轮优先对这些 MLP block 搜索平滑和混合精度方案。

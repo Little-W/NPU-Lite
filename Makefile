@@ -20,6 +20,7 @@ export TEMP := $(TEMP_ROOT)
 	qwen3-chat-python-build qwen3-chat-python qwen3-chat-force \
 	qwen25-int4-test qwen25-deploy-package qwen25-cpu-chat-build qwen25-cpu-chat \
 	qwen25-cpu-float-package qwen25-cpu-float-chat \
+	qwen25-cpu-float-multiturn-gate qwen25-cpu-quant-multiturn-gate \
 	qwen25-cmodel-chat qwen25-cmodel-composition-diagnostic \
 	qwen25-cmodel-static-position0 qwen25-cmodel-static-decode \
 	qwen25-python-gpu-build qwen25-python-gpu \
@@ -77,6 +78,7 @@ QWEN25_CALIBRATION_MESSAGES ?=
 QWEN25_NPU_COMPOSITION ?= $(PROJECT_ROOT)/.work/qwen2_5_0_5b_int4/qwen25_awq_w4a8_composition_v7
 QWEN25_PACKAGE ?= $(PROJECT_ROOT)/.work/qwen2_5_0_5b_int4/qwen25_npu_quantized_cpu_reference.npu
 QWEN25_FLOAT_CPU_PACKAGE ?= $(PROJECT_ROOT)/.work/qwen2_5_0_5b_int4/qwen25_awq_float_cpu_reference.npu
+QWEN25_PRECISION_LOG_DIR ?= $(PROJECT_ROOT)/.work/logs
 QWEN25_SOC_ACTIVATIONS ?= $(PROJECT_ROOT)/.work/qwen2_5_0_5b_int4/qwen25_soc_staged_activations_v5.json
 QWEN25_SOC_PACKAGE ?= $(PROJECT_ROOT)/.work/qwen2_5_0_5b_int4/qwen25_soc_staged_token_v7.bin
 QWEN25_SOC_NUMERIC_PACKAGE ?= $(PROJECT_ROOT)/.work/qwen2_5_0_5b_int4/qwen25_static_numeric_position0.bin
@@ -394,6 +396,24 @@ qwen25-cpu-float-chat: qwen25-cpu-chat-build
 	"$(QWEN25_CHAT_BIN)" --package "$(QWEN25_FLOAT_CPU_PACKAGE)" --backend cpu \
 		--model-label Qwen2.5-0.5B-Instruct-AWQ-Float --require-awq-float-reference \
 		$(QWEN25_SAMPLING_ARGS) $(QWEN25_FLOAT_CHAT_ARGS)
+
+qwen25-cpu-float-multiturn-gate: qwen25-cpu-chat-build
+	@test -f "$(QWEN25_FLOAT_CPU_PACKAGE)" || \
+		{ echo "missing $(QWEN25_FLOAT_CPU_PACKAGE); run 'make qwen25-cpu-float-package' first" >&2; exit 1; }
+	conda run --no-capture-output -n tf_2_18 env PYTHONPATH="$(PROJECT_ROOT)" \
+		python compiler/examples/qwen3_int8/qwen25_cpu_multiturn_precision_gate.py \
+			--chat "$(QWEN25_CHAT_BIN)" --package "$(QWEN25_FLOAT_CPU_PACKAGE)" \
+			--tokenizer "$(QWEN25_TOKENIZER)" --reference-kind float \
+			--output "$(QWEN25_PRECISION_LOG_DIR)/qwen25_cpu_float_multiturn_precision.json"
+
+qwen25-cpu-quant-multiturn-gate: qwen25-cpu-chat-build
+	@test -f "$(QWEN25_PACKAGE)" || \
+		{ echo "missing $(QWEN25_PACKAGE); run 'make qwen25-awq-cpu-package' first" >&2; exit 1; }
+	conda run --no-capture-output -n tf_2_18 env PYTHONPATH="$(PROJECT_ROOT)" \
+		python compiler/examples/qwen3_int8/qwen25_cpu_multiturn_precision_gate.py \
+			--chat "$(QWEN25_CHAT_BIN)" --package "$(QWEN25_PACKAGE)" \
+			--tokenizer "$(QWEN25_TOKENIZER)" --reference-kind quantized \
+			--output "$(QWEN25_PRECISION_LOG_DIR)/qwen25_cpu_quant_multiturn_precision.json"
 
 qwen25-cmodel-chat: $(QWEN25_STATIC_PROMPT_RUNNER)
 	conda run --no-capture-output -n tf_2_18 env PYTHONPATH="$(PROJECT_ROOT)" \

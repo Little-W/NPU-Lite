@@ -206,6 +206,45 @@ class Qwen25W4A8CalibrationTests(unittest.TestCase):
             self.assertEqual(quantization["zero_point"], 0)
             self.assertGreater(quantization["scale"], 0.0)
             self.assertTrue(math.isfinite(quantization["scale"]))
+            if entry["role"] in (
+                "quantized_linear_input",
+                "quantized_linear_output",
+            ):
+                channels = entry["channel_statistics"]
+                self.assertEqual(channels["axis"], -1)
+                self.assertEqual(channels["count"], entry["shape"][-1])
+                self.assertEqual(
+                    len(channels["symmetric_int8_scale_candidate"]),
+                    channels["count"],
+                )
+                self.assertFalse(channels["runtime_selected"])
+            else:
+                self.assertNotIn("channel_statistics", entry)
+
+    def test_linear_channel_statistics_accumulate_elementwise_ranges(self) -> None:
+        recorder = ActivationRangeRecorder()
+        recorder.observe(
+            "model.layers.0.self_attn.q_proj.output",
+            "quantized_linear_output",
+            torch.tensor([[[-2.0, 1.0], [3.0, -4.0]]]),
+        )
+        recorder.observe(
+            "model.layers.0.self_attn.q_proj.output",
+            "quantized_linear_output",
+            torch.tensor([[[-5.0, 2.0], [1.0, 6.0]]]),
+        )
+        profile = recorder.tensor_profiles(headroom=1.0)[0]
+        channels = profile["channel_statistics"]
+        self.assertEqual(channels["minimum"], [-5.0, -4.0])
+        self.assertEqual(channels["maximum"], [3.0, 6.0])
+        self.assertEqual(channels["absolute_maximum"], [5.0, 6.0])
+        self.assertAlmostEqual(
+            channels["symmetric_int8_scale_candidate"][0], 5.0 / 127.0
+        )
+        self.assertAlmostEqual(
+            channels["symmetric_int8_scale_candidate"][1], 6.0 / 127.0
+        )
+        self.assertEqual(profile["observation_count"], 2)
 
     def test_nonfinite_hook_value_is_rejected(self) -> None:
         recorder = ActivationRangeRecorder()
