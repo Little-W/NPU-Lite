@@ -952,6 +952,34 @@ teacher-forced logits** 的双门禁选择；更大的代表性校准语料、�
 仅对确实改善端到端 logits 的 layer-rescue 是下一轮条件。`FP32_MAC` 仍只作为少数无法通过
 该门禁的边界回退。
 
+### 10.15  持久会话校准扩展与开放三轮复核
+
+输出重构工具随后支持直接读取
+`transformer_npu.qwen25_multiturn_oracle_tokens.v1`：将官方 persistent-session oracle 的
+每一轮转换为独立的 ChatML 历史前缀，使用其实际生成 token 解码出的 assistant 文本继续后续
+轮次。扩展 profile 使用 8 条基础语料、3 条 oracle 前缀和 1 条中文技术多轮 transcript；最后
+两条长上下文作为 held-out 样本。$\alpha=1$、同一 smooth profile 下，16 个 Linear 通过局部
+筛选，平均 held-out Linear 相对 L2 从 `0.02455818` 降至 `0.02420543`。
+
+该扩展候选 `v13` 的包 SHA-256 为
+`d6d14ca25367b4ad2db5b4a0a51afb56d0d42d29ca2cb5939ef982c5b77bb8a6`。固定“你好”30-token
+轨迹为 **25/30** top-1 一致、**23.9333/32** 平均 top-32 重合：top-1 与 v11 相同，候选集
+重合高于 v11 的 23.6/32。三轮事实门禁仍通过并正常停止，依次输出“已记住。”、`314159`、
+`Qwen 314159`。
+
+然而正式 sampling 参数、每轮最多 341 token、总上限 1023 的中文三轮开放会话仍未通过语义
+验收。v13 前两轮能给出相关中文且都自然停止；第三轮虽然结束，却重复“超大规模语言模型”
+及“引入一种新的计算方式”的模板，五条建议也不完整。日志为
+`.work/logs/qwen25_cpu_v13_extended_open_three_turn_1023_remote_20260912.log`。相同输入下，
+保持 W4×A8 Linear、将 Norm/Attention/SwiGLU/residual 全部留在 FP32 的 v6 候选在第二轮
+进入“NPU有一种称为……”循环并在 token 上限截断，日志为
+`.work/logs/qwen25_cpu_v6_fp32_block_open_three_turn_1023_remote_20260912.log`。因此不能把
+全块 FP32 回退当作精度修复方案；v13 也尚不构成 CPU 长对话功能完成。
+
+下一步的量化选择门禁必须覆盖 persistent history 的实际 logits 与 block 输出，而不只是孤立
+Linear MSE。优先项是：为每 Linear 传递 clipping $\alpha$、按 block 做 output reconstruction，
+再以端到端改善确定极少数 layer-rescue；不可因为局部浮点回退而牺牲吞吐或绕过 Matrix 合同。
+
 新增原始资料：
 
 10. [ZeroQuant（NeurIPS 2022）](https://proceedings.neurips.cc/paper_files/paper/2022/file/adf7fa39d65e2983d724ff7da57f00ac-Paper-Conference.pdf)
