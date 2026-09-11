@@ -93,6 +93,7 @@ QUANT_FLAG_DYNAMIC_LINEAR_A8 = 1 << 0
 QUANT_FLAG_FP32_SWIGLU = 1 << 1
 QUANT_FLAG_LM_HEAD_INT16 = 1 << 2
 QUANT_FLAG_GROUP_DYNAMIC_LINEAR_A8 = 1 << 3
+QUANT_FLAG_SINGLE_ROUND_GROUP_ACCUM = 1 << 4
 QUANT_PROFILE_FLAGS = {
     "static-v1": 0,
     # Decode rows use a runtime A8 scale, retain the producer's INT16 value
@@ -112,6 +113,15 @@ QUANT_PROFILE_FLAGS = {
         QUANT_FLAG_GROUP_DYNAMIC_LINEAR_A8
         | QUANT_FLAG_FP32_SWIGLU
         | QUANT_FLAG_LM_HEAD_INT16
+    ),
+    # Accuracy-isolation candidate: keep the v3 activation and nonlinear
+    # contract, align all K-group fixed-point products in one wide domain,
+    # and perform only one nearest-even rounding per output element.
+    "llm-group-single-round-v4": (
+        QUANT_FLAG_GROUP_DYNAMIC_LINEAR_A8
+        | QUANT_FLAG_FP32_SWIGLU
+        | QUANT_FLAG_LM_HEAD_INT16
+        | QUANT_FLAG_SINGLE_ROUND_GROUP_ACCUM
     ),
 }
 
@@ -461,6 +471,7 @@ def _quant_contract(
                 QUANT_FLAG_DYNAMIC_LINEAR_A8
                 | QUANT_FLAG_GROUP_DYNAMIC_LINEAR_A8
                 | QUANT_FLAG_FP32_SWIGLU
+                | QUANT_FLAG_SINGLE_ROUND_GROUP_ACCUM
             )
         )
     if not np.all(np.isfinite(rows[:, :23])) or np.any(rows[:, :23] < 0.0):

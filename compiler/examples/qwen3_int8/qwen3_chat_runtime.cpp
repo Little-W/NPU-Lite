@@ -72,9 +72,13 @@ constexpr std::uint32_t kQuantFlagDynamicLinearA8 = 1U << 0U;
 constexpr std::uint32_t kQuantFlagFp32SwiGlu = 1U << 1U;
 constexpr std::uint32_t kQuantFlagLmHeadInt16 = 1U << 2U;
 constexpr std::uint32_t kQuantFlagGroupDynamicLinearA8 = 1U << 3U;
+constexpr std::uint32_t kQuantFlagSingleRoundGroupAccum = 1U << 4U;
 constexpr std::uint32_t kQuantKnownFlags = kQuantFlagDynamicLinearA8 |
     kQuantFlagFp32SwiGlu | kQuantFlagLmHeadInt16 |
-    kQuantFlagGroupDynamicLinearA8;
+    kQuantFlagGroupDynamicLinearA8 | kQuantFlagSingleRoundGroupAccum;
+
+__extension__ typedef __int128 WideInteger;
+__extension__ typedef unsigned __int128 WideUnsigned;
 constexpr std::size_t kTemplateHeaderBytes = 128;
 constexpr std::size_t kAlignment = 64;
 constexpr float kNegativeInfinity = -std::numeric_limits<float>::infinity();
@@ -2318,6 +2322,36 @@ private:
                     : static_cast<std::int64_t>(rounded);
   }
 
+  static std::int64_t round_shift_nearest_even_wide(WideInteger value,
+                                                     int shift) {
+    if (shift <= 0 || shift > 63) {
+      fail("wide fixed-point rounding shift is outside contract");
+    }
+    const bool negative = value < 0;
+    const WideUnsigned magnitude = negative
+        ? static_cast<WideUnsigned>(-(value + 1)) + 1U
+        : static_cast<WideUnsigned>(value);
+    const WideUnsigned quotient = magnitude >> shift;
+    const WideUnsigned mask = (static_cast<WideUnsigned>(1U) << shift) - 1U;
+    const WideUnsigned remainder = magnitude & mask;
+    const WideUnsigned halfway = static_cast<WideUnsigned>(1U) << (shift - 1);
+    const WideUnsigned rounded = quotient + static_cast<WideUnsigned>(
+        remainder > halfway ||
+        (remainder == halfway && (quotient & 1U) != 0U));
+    const WideUnsigned positive_limit =
+        static_cast<WideUnsigned>(std::numeric_limits<std::int64_t>::max());
+    const WideUnsigned negative_limit = positive_limit + 1U;
+    if ((!negative && rounded > positive_limit) ||
+        (negative && rounded > negative_limit)) {
+      fail("single-round group accumulator exceeds INT64 output range");
+    }
+    if (negative && rounded == negative_limit) {
+      return std::numeric_limits<std::int64_t>::min();
+    }
+    const auto signed_rounded = static_cast<std::int64_t>(rounded);
+    return negative ? -signed_rounded : signed_rounded;
+  }
+
   static std::pair<std::int32_t, int> matrix_fixed_point(double value) {
     if (!std::isfinite(value) || value <= 0.0) {
       fail("invalid Matrix requantization multiplier");
@@ -2342,6 +2376,7 @@ private:
     float output_scale;
     bool dynamic_activation_scale;
     bool group_dynamic_activation_scale;
+    bool single_round_group_accumulation;
   };
 
   QuantizedLinearContract quantized_linear_contract(
@@ -2351,6 +2386,7 @@ private:
           package_.quant_global(2U), package_.quant_global(3U),
           package_.quant_global_flag(kQuantFlagDynamicLinearA8),
           package_.quant_global_flag(kQuantFlagGroupDynamicLinearA8),
+          package_.quant_global_flag(kQuantFlagSingleRoundGroupAccum),
       };
     }
     if (weight_name.rfind("model.layers.", 0U) != 0U) {
@@ -2386,6 +2422,7 @@ private:
         package_.quant_layer_flag(layer, kQuantFlagDynamicLinearA8),
         package_.quant_layer_flag(
             layer, kQuantFlagGroupDynamicLinearA8),
+        package_.quant_layer_flag(layer, kQuantFlagSingleRoundGroupAccum),
     };
   }
 
@@ -2474,6 +2511,23 @@ private:
         prior = static_cast<std::int64_t>(std::nearbyint(
             float16_to_float(bias.data + column * 2U) / output_scale));
       }
+      std::vector<std::pair<std::int32_t, int>> fixed_points;
+      int common_shift = 0;
+      WideInteger wide_accumulator = 0;
+      if (contract.single_round_group_accumulation) {
+        fixed_points.reserve(group_count);
+        for (std::size_t group = 0; group < group_count; ++group) {
+          const auto fixed = matrix_fixed_point(
+              activation_scales[
+                  row * activation_scale_groups +
+                  (contract.group_dynamic_activation_scale ? group : 0U)] *
+              weight_scales[group * columns + column] / output_scale);
+          common_shift = std::max(common_shift, fixed.second);
+          fixed_points.push_back(fixed);
+        }
+        wide_accumulator = static_cast<WideInteger>(prior) *
+            (static_cast<WideInteger>(1U) << common_shift);
+      }
       for (std::size_t group = 0; group < group_count; ++group) {
         const std::size_t first = group * group_size;
         const std::size_t stop = std::min(inner, first + group_size);
@@ -2486,18 +2540,31 @@ private:
               (static_cast<std::int32_t>(codes.values[column * inner + item]) -
                zero_point);
         }
-        const auto fixed = matrix_fixed_point(
-            activation_scales[
-                row * activation_scale_groups +
-                (contract.group_dynamic_activation_scale ? group : 0U)] *
-            weight_scales[group * columns + column] / output_scale);
-        const std::int64_t scaled = round_shift_nearest_even(
-            static_cast<std::int64_t>(accumulator) * fixed.first,
-            fixed.second);
-        prior = std::max<std::int64_t>(
-            std::numeric_limits<std::int32_t>::min(),
-            std::min<std::int64_t>(
-                std::numeric_limits<std::int32_t>::max(), prior + scaled));
+        const auto fixed = contract.single_round_group_accumulation
+            ? fixed_points[group]
+            : matrix_fixed_point(
+                  activation_scales[
+                      row * activation_scale_groups +
+                      (contract.group_dynamic_activation_scale ? group : 0U)] *
+                  weight_scales[group * columns + column] / output_scale);
+        if (contract.single_round_group_accumulation) {
+          const int alignment_shift = common_shift - fixed.second;
+          const WideInteger product = static_cast<WideInteger>(accumulator) *
+              static_cast<WideInteger>(fixed.first);
+          wide_accumulator += product *
+              (static_cast<WideInteger>(1U) << alignment_shift);
+        } else {
+          const std::int64_t scaled = round_shift_nearest_even(
+              static_cast<std::int64_t>(accumulator) * fixed.first,
+              fixed.second);
+          prior = std::max<std::int64_t>(
+              std::numeric_limits<std::int32_t>::min(),
+              std::min<std::int64_t>(
+                  std::numeric_limits<std::int32_t>::max(), prior + scaled));
+        }
+      }
+      if (contract.single_round_group_accumulation) {
+        prior = round_shift_nearest_even_wide(wide_accumulator, common_shift);
       }
       const std::int64_t code = std::max<std::int64_t>(
           -32768, std::min<std::int64_t>(32767, prior));

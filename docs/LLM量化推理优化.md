@@ -768,6 +768,19 @@ Linear 边界按通道合并范围，Attention 在每条样本上独立重建 QK
 可合并分位数摘要，并以真实 $XW$、block output、logits KL 和语义门禁联合选择 clipping
 ratio。
 
+### 10.9  分组缩放单次舍入 CPU Golden
+
+`llm-group-single-round-v4` 保持 v3 的所有权重、激活和非线性设置，只改变 K-group 结果合并
+方式。每组仍使用相同 Q31 multiplier/shift，但先对齐到公共指数，在 128 bit CPU 中间域中
+与 bias code 一起累加，最后执行一次 nearest-even 舍入。128 bit 是诊断实现的安全上限，
+不是预定的 RTL 位宽。
+
+相同 8 样本 absolute-max profile 下，多次舍入 v3 的事实门禁第三轮丢失 `314159`；单次舍入
+v4 第三轮输出“Qwen’s favorite number is 314159.”，全部四项检查通过。包 SHA-256 为
+`9a85f833ed4f71c8a185e45805b89d6273cdc515a9bb4158c5c28b977888f41d`，门禁记录为
+`.work/logs/qwen25_cpu_group_single_round_v4_multiturn_precision.json`。该结果建立了因果证据，
+但尚未完成开放三轮及固定 token 序列 logits 验收，所以暂不替换默认 profile。
+
 新增原始资料：
 
 10. [ZeroQuant（NeurIPS 2022）](https://proceedings.neurips.cc/paper_files/paper/2022/file/adf7fa39d65e2983d724ff7da57f00ac-Paper-Conference.pdf)

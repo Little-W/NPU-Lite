@@ -2248,3 +2248,15 @@ python3 soc/tools/lfm2_static_decode_ddr_image.py verify \
 - 基于全样本 absolute maximum 的候选第三轮丢失 `314159`，故没有替换默认 profile。该负向
   数值结果记录在量化专题与专家审查报告中；本次合入范围仅为可复核的多样本校准能力、语料
   和测试，下一步转向百分位裁剪与 block 输出重构。
+
+## 2026-09-11：W4A8 K-group 单次最终舍入候选
+
+- 新增 `llm-group-single-round-v4` CPU 同步量化合同。它保持 v3 的 W4、逐 group A8、FP32
+  SwiGLU 和 INT16 logits，只将各 group 的 Q31 乘积对齐到 128 bit 公共指数域，完成全部
+  累加后执行一次 nearest-even 舍入；默认 profile 不变。
+- 在同一 8 样本 calibration 下，v3 三轮事实门禁第三轮丢失 `314159`，v4 完整输出
+  “Qwen’s favorite number is 314159.”，四项检查全部通过且三轮正常停止。候选包 SHA-256
+  为 `9a85f833ed4f71c8a185e45805b89d6273cdc515a9bb4158c5c28b977888f41d`。
+- `-O3 -Werror -Wpedantic` CPU 构建和 8 项量化合同测试通过。该候选仍需开放三轮语义和
+  teacher-forced logits 验收；RTL 累加器位宽须由真实范围统计决定，不能直接采用 CPU 的
+  128 bit 诊断宽度。

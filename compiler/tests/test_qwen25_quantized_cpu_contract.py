@@ -258,5 +258,16 @@ class Qwen25QuantizedCpuContractTests(unittest.TestCase):
             0,
         )
 
+    def test_single_round_profile_extends_group_dynamic_contract(self) -> None:
+        flags = exporter.QUANT_PROFILE_FLAGS["llm-group-single-round-v4"]
+        self.assertEqual(
+            flags,
+            exporter.QUANT_FLAG_GROUP_DYNAMIC_LINEAR_A8
+            | exporter.QUANT_FLAG_FP32_SWIGLU
+            | exporter.QUANT_FLAG_LM_HEAD_INT16
+            | exporter.QUANT_FLAG_SINGLE_ROUND_GROUP_ACCUM,
+        )
+        self.assertEqual(flags & exporter.QUANT_FLAG_DYNAMIC_LINEAR_A8, 0)
+
 if __name__ == "__main__":
     unittest.main()

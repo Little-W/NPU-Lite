@@ -300,6 +300,25 @@ W4、逐 token/逐 group 动态 A8 和重新生成的平滑 profile，包 SHA-25
 样本并取更大 amax 即可恢复精度”的方案，下一轮必须记录分布并联合搜索百分位裁剪、饱和率
 和 block 输出误差。
 
+### 6.5  K-group 单次最终舍入实验
+
+保持 6.4 节候选的 W4 codes、zero point、scale、多样本 calibration、逐 group 动态 A8、
+FP32 SwiGLU 和 INT16 logits 不变，只把每个 Linear 的分组缩放结果改为公共指数域累加，并在
+全部 group 合并后执行一次 nearest-even 舍入。CPU golden 使用 128 bit 中间值和显式溢出
+检查，避免在尚未测量范围前预设 RTL 位宽。
+
+single-round v4 候选包 SHA-256 为
+`9a85f833ed4f71c8a185e45805b89d6273cdc515a9bb4158c5c28b977888f41d`。相同三轮事实门禁中，
+前两轮继续输出“已记住”和 `314159`，第三轮由多次舍入 v3 的
+“Qwen, the most beautiful number in the world!”改善为
+“Qwen’s favorite number is 314159.”，三轮均正常停止。门禁 wall time 从 127.80 s 降为
+85.96 s；wall time 受主机执行波动影响，只作为附带观测，不用于推导 SoC 性能。
+
+该严格单变量实验说明分组多次舍入确实是当前语义误差源。候选还需通过相同开放三轮测试和
+teacher-forced logits 检查，才可替换默认 profile；RTL 位宽必须根据实际累加范围另行确定。
+机器可读结果见
+`.work/logs/qwen25_cpu_group_single_round_v4_multiturn_precision.json`。
+
 ## 7  文献与开源实现提供的依据
 
 SmoothQuant 通过数学等价的逐通道变换把 activation outlier 转移到权重，证明多类 LLM 的
