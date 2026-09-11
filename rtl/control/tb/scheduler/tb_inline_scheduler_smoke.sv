@@ -1467,12 +1467,14 @@ module tb_inline_scheduler_smoke;
     scheduler_kv_base = 48'h000a_0000;
     scheduler_param_l1_base = 20'h01000;
 
+    /* Exercise GATHER_ND's nonzero index_base through the scheduler's
+     * compact DMA descriptor staging.  COPY_1D does not consume descriptor
+     * bits [191:128], so it cannot detect accidental removal of this field. */
     dma_payload = {
-      28'h900_0100, 28'hc00_0200, 20'd4,
-      NPU_DTYPE_INT8, 1'b0, 1'b0
+      28'h900_0100, 16'h1000, 16'h0600, 8'd0, 12'd895
     };
     submit(make_command(
-      6'd5, 10'h3ff, NPU_DTYPE_INT8, dma_payload
+      6'd11, 10'h3ff, NPU_DTYPE_INT8, dma_payload
     ));
 
     matrix_payload = payload_for_opcode(6'd35);
@@ -1502,13 +1504,14 @@ module tb_inline_scheduler_smoke;
           vector_task_valid && complex_task_valid);
     repeat (2) @(posedge clk);
 
-    if (dma_task_opcode != NPU_OPCODE_DMA_COPY_1D ||
+    if (dma_task_opcode != NPU_OPCODE_DMA_GATHER_ND ||
         dma_task_command_id != 12'h3ff ||
         dma_task_desc[15:8] != {4'd0, NPU_ENGINE_DMA} ||
         dma_task_desc[64 +: 64] != 64'h6_0100 ||
-        dma_task_desc[256 +: 64] != 64'h9_0200 ||
-        dma_task_desc[16'h44 * 8 +: 8] != 8'd255 ||
-        dma_task_desc[16'h48 * 8 +: 32] != 32'd4)
+        dma_task_desc[128 +: 64] != 64'h1_0000 ||
+        dma_task_desc[256 +: 64] != 64'h6000 ||
+        dma_task_desc[16'h44 * 8 +: 8] != 8'd15 ||
+        dma_task_desc[16'h48 * 8 +: 32] != 32'd896)
       $fatal(1, "DMA command expansion mismatch");
     if (matrix_task_opcode != NPU_OPCODE_DIRECT_GEMM ||
         matrix_task_command_id != 12'h013 ||

@@ -14,6 +14,10 @@
 #define QWEN25_PARAM_L1_BASE UINT32_C(0)
 #define QWEN25_PARAM_L1_LIMIT UINT32_C(0x10000)
 #define QWEN25_GADDR_WINDOW_BYTES UINT32_C(0x1000000)
+#define QWEN25_NUMERIC_DEBUG_MAGIC UINT64_C(0x0031474244353251)
+#define QWEN25_NUMERIC_DEBUG_VERSION UINT32_C(1)
+#define QWEN25_NUMERIC_DEBUG_HEADER_BYTES UINT32_C(64)
+#define QWEN25_NUMERIC_LAYER_OUTPUT_L1 UINT32_C(0xd7c00)
 
 typedef struct {
     npu_soc_platform_t soc;
@@ -70,6 +74,28 @@ static uint64_t cycle_counter(void)
     uint64_t value;
     __asm__ volatile ("rdcycle %0" : "=r"(value));
     return value;
+}
+
+static uint32_t package_load_u32(const uint8_t *source)
+{
+    return (uint32_t)source[0] | ((uint32_t)source[1] << 8u) |
+           ((uint32_t)source[2] << 16u) | ((uint32_t)source[3] << 24u);
+}
+
+static uint64_t package_load_u64(const uint8_t *source)
+{
+    uint64_t value = 0u;
+    uint32_t byte;
+    for (byte = 0u; byte < 8u; ++byte) {
+        value |= (uint64_t)source[byte] << (byte * 8u);
+    }
+    return value;
+}
+
+static uint32_t package_range_valid(uint64_t offset, uint64_t bytes,
+                                    uint64_t total)
+{
+    return offset <= total && bytes <= total - offset;
 }
 
 static void fail(uint32_t step, uint32_t result)
@@ -303,6 +329,245 @@ static void token_perf(uint32_t turn, uint32_t index, uint32_t context_length,
     puts_uart("\n");
 }
 
+/* Execute the one-position numerical image at compiler-emitted layer
+ * boundaries and compare every INT16 residual value with the CModel image.
+ * This is a diagnostic path: repeated program stops and host L1 reads are not
+ * used for the final throughput result. */
+static uint32_t run_numeric_layer_diagnostic(qwen25_full_session_t *session,
+                                             uint32_t input_token,
+                                             uint32_t *output_token)
+{
+    const uint8_t *package = session->package_bytes;
+    const qwen25_full_package_header_t *header = &session->package;
+    const uint64_t record_offset = header->position_table_offset;
+    const uint64_t debug_offset = record_offset + header->position_record_bytes;
+    const uint8_t *record;
+    const uint8_t *debug;
+    uint64_t command_offset;
+    uint64_t checkpoints_offset;
+    uint64_t expected_offset;
+    uint64_t expected_bytes;
+    uint64_t probes_offset;
+    uint64_t maximum_cycles;
+    uint64_t total_cycles = 0u;
+    uint32_t command_count;
+    uint32_t layer_count;
+    uint32_t hidden_size;
+    uint32_t element_bytes;
+    uint32_t probe_count;
+    uint32_t command_start = 0u;
+    uint32_t previous_checkpoint = 0u;
+    uint32_t layer;
+    uint32_t token;
+
+    if (!package_range_valid(record_offset, header->position_record_bytes,
+                             header->total_bytes) ||
+        !package_range_valid(debug_offset, QWEN25_NUMERIC_DEBUG_HEADER_BYTES,
+                             header->commands_offset)) {
+        return QWEN25_FULL_EPACKAGE;
+    }
+    record = package + record_offset;
+    debug = package + debug_offset;
+    command_offset = package_load_u64(record + 8u);
+    command_count = package_load_u32(record + 16u);
+    maximum_cycles = package_load_u64(record + 24u);
+    layer_count = package_load_u32(debug + 16u);
+    hidden_size = package_load_u32(debug + 20u);
+    element_bytes = package_load_u32(debug + 24u);
+    probe_count = package_load_u32(debug + 28u);
+    checkpoints_offset = package_load_u64(debug + 32u);
+    expected_offset = package_load_u64(debug + 40u);
+    expected_bytes = package_load_u64(debug + 48u);
+    probes_offset = package_load_u64(debug + 56u);
+    if (package_load_u64(debug) != QWEN25_NUMERIC_DEBUG_MAGIC ||
+        package_load_u32(debug + 8u) != QWEN25_NUMERIC_DEBUG_VERSION ||
+        package_load_u32(debug + 12u) != QWEN25_NUMERIC_DEBUG_HEADER_BYTES ||
+        layer_count != header->layer_count || layer_count == 0u ||
+        hidden_size == 0u || (hidden_size & 1u) != 0u || element_bytes != 2u ||
+        probe_count > 1u ||
+        expected_bytes != (uint64_t)layer_count * hidden_size * element_bytes ||
+        command_offset != header->commands_offset || command_count == 0u ||
+        !package_range_valid(checkpoints_offset, (uint64_t)layer_count * 4u,
+                             header->commands_offset) ||
+        !package_range_valid(expected_offset, expected_bytes,
+                             header->commands_offset) ||
+        (probe_count != 0u &&
+         !package_range_valid(probes_offset, 32u, header->commands_offset))) {
+        return QWEN25_FULL_EPACKAGE;
+    }
+    if (session->platform.write_l1_u32(session->platform.context,
+                                       header->input_token_l1,
+                                       input_token) != 0u) {
+        return QWEN25_FULL_EDEVICE;
+    }
+    {
+        uint32_t readback = 0u;
+        if (session->platform.read_l1_u32(session->platform.context,
+                                          header->input_token_l1,
+                                          &readback) != 0u ||
+            readback != input_token) {
+            puts_uart("SOC_QWEN25_NUMERIC_INPUT_FAIL expected=");
+            put_u64(input_token);
+            puts_uart(" actual=");
+            put_u64(readback);
+            puts_uart(" l1_address=");
+            put_u64(header->input_token_l1);
+            puts_uart("\n");
+            return QWEN25_FULL_EDEVICE;
+        }
+        puts_uart("SOC_QWEN25_NUMERIC_INPUT_PASS token=");
+        put_u64(readback);
+        puts_uart(" l1_address=");
+        put_u64(header->input_token_l1);
+        puts_uart("\n");
+    }
+    if (probe_count != 0u) {
+        const uint8_t *probe = package + probes_offset;
+        uint32_t command_end = package_load_u32(probe);
+        uint32_t l1_address = package_load_u32(probe + 4u);
+        uint32_t byte_count = package_load_u32(probe + 8u);
+        uint64_t probe_expected_offset = package_load_u64(probe + 16u);
+        uint64_t segment_cycles = 0u;
+        uint32_t word;
+        if (command_end == 0u || command_end > command_count ||
+            byte_count == 0u || (byte_count & 3u) != 0u ||
+            (l1_address & 3u) != 0u ||
+            (uint64_t)l1_address + byte_count > 1536u * 1024u ||
+            !package_range_valid(probe_expected_offset, byte_count,
+                                 header->commands_offset) ||
+            session->platform.launch_and_wait(
+                session->platform.context,
+                session->package_physical + command_offset,
+                command_end, &segment_cycles) != 0u) {
+            return QWEN25_FULL_EDEVICE;
+        }
+        total_cycles += segment_cycles;
+        for (word = 0u; word < byte_count / 4u; ++word) {
+            uint32_t actual;
+            uint32_t expected = package_load_u32(
+                package + probe_expected_offset + (uint64_t)word * 4u);
+            if (session->platform.read_l1_u32(
+                    session->platform.context, l1_address + word * 4u,
+                    &actual) != 0u) {
+                return QWEN25_FULL_EDEVICE;
+            }
+            if (actual != expected) {
+                puts_uart("SOC_QWEN25_NUMERIC_PROBE_FAIL command_end=");
+                put_u64(command_end);
+                puts_uart(" l1_address=");
+                put_u64(l1_address + word * 4u);
+                puts_uart(" word=");
+                put_u64(word);
+                puts_uart(" expected=");
+                put_u64(expected);
+                puts_uart(" actual=");
+                put_u64(actual);
+                puts_uart(" program_cycles=");
+                put_u64(total_cycles);
+                puts_uart("\n");
+                return QWEN25_FULL_ETOKEN;
+            }
+        }
+        puts_uart("SOC_QWEN25_NUMERIC_PROBE_PASS command_end=");
+        put_u64(command_end);
+        puts_uart(" l1_address=");
+        put_u64(l1_address);
+        puts_uart(" bytes=");
+        put_u64(byte_count);
+        puts_uart(" program_cycles=");
+        put_u64(total_cycles);
+        puts_uart("\n");
+        command_start = command_end;
+    }
+    for (layer = 0u; layer < layer_count; ++layer) {
+        uint32_t checkpoint = package_load_u32(
+            package + checkpoints_offset + (uint64_t)layer * 4u);
+        uint32_t command_end = checkpoint + 1u;
+        uint64_t segment_cycles = 0u;
+        uint32_t word;
+        if (checkpoint >= command_count ||
+            (layer != 0u && checkpoint <= previous_checkpoint) ||
+            command_end <= command_start ||
+            session->platform.launch_and_wait(
+                session->platform.context,
+                session->package_physical + command_offset +
+                    (uint64_t)command_start * 16u,
+                command_end - command_start, &segment_cycles) != 0u) {
+            return QWEN25_FULL_EDEVICE;
+        }
+        total_cycles += segment_cycles;
+        for (word = 0u; word < (hidden_size + 1u) / 2u; ++word) {
+            uint32_t actual;
+            uint32_t expected = package_load_u32(
+                package + expected_offset +
+                ((uint64_t)layer * hidden_size * 2u) + (uint64_t)word * 4u);
+            if (session->platform.read_l1_u32(
+                    session->platform.context,
+                    QWEN25_NUMERIC_LAYER_OUTPUT_L1 + word * 4u,
+                    &actual) != 0u) {
+                return QWEN25_FULL_EDEVICE;
+            }
+            if (actual != expected) {
+                puts_uart("SOC_QWEN25_NUMERIC_LAYER_FAIL layer=");
+                put_u64(layer);
+                puts_uart(" command_end=");
+                put_u64(command_end);
+                puts_uart(" word=");
+                put_u64(word);
+                puts_uart(" expected=");
+                put_u64(expected);
+                puts_uart(" actual=");
+                put_u64(actual);
+                puts_uart(" program_cycles=");
+                put_u64(total_cycles);
+                puts_uart("\n");
+                return QWEN25_FULL_ETOKEN;
+            }
+        }
+        puts_uart("SOC_QWEN25_NUMERIC_LAYER_PASS layer=");
+        put_u64(layer);
+        puts_uart(" command_end=");
+        put_u64(command_end);
+        puts_uart(" segment_cycles=");
+        put_u64(segment_cycles);
+        puts_uart(" program_cycles=");
+        put_u64(total_cycles);
+        puts_uart("\n");
+        previous_checkpoint = checkpoint;
+        command_start = command_end;
+    }
+    if (command_start < command_count) {
+        uint64_t segment_cycles = 0u;
+        if (session->platform.launch_and_wait(
+                session->platform.context,
+                session->package_physical + command_offset +
+                    (uint64_t)command_start * 16u,
+                command_count - command_start, &segment_cycles) != 0u) {
+            return QWEN25_FULL_EDEVICE;
+        }
+        total_cycles += segment_cycles;
+    }
+    if (total_cycles > maximum_cycles ||
+        session->platform.read_l1_u32(session->platform.context,
+                                      header->output_token_l1,
+                                      &token) != 0u) {
+        return total_cycles > maximum_cycles
+                   ? QWEN25_FULL_ECYCLES : QWEN25_FULL_EDEVICE;
+    }
+    if (token >= header->vocabulary_size) return QWEN25_FULL_ETOKEN;
+    session->absolute_position++;
+    session->retained_token_count++;
+    session->next_kv_write_slot =
+        session->absolute_position % header->kv_capacity_tokens;
+    session->total_cycles += total_cycles;
+    session->turn_cycles += total_cycles;
+    session->platform.uart_token(session->platform.context, session->turn_index,
+                                 session->turn_token_index, token);
+    session->turn_token_index++;
+    *output_token = token;
+    return QWEN25_FULL_OK;
+}
+
 int main(void)
 {
     const void *package = (const void *)(uintptr_t)QWEN25_PACKAGE_BASE;
@@ -349,8 +614,8 @@ int main(void)
         device.comparison_mode = 1u;
         device.oracle_mismatch = 0u;
         started = cycle_counter();
-        result = qwen25_full_run_token(
-            &session, UINT32_C(151644), 1u, &output);
+        result = run_numeric_layer_diagnostic(
+            &session, UINT32_C(151644), &output);
         device.oracle_armed = 0u;
         if (result != QWEN25_FULL_OK || device.oracle_mismatch != 0u ||
             output != session.package.reserved0) {

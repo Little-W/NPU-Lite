@@ -2093,3 +2093,21 @@ python3 soc/tools/lfm2_static_decode_ddr_image.py verify \
   流水并行。数值与周期证据为
   `.work/logs/qwen25_static_full_parallel_projection_v2_position0_20260911.log`。该结果尚未达到
   2.7 token/s，且最终性能仍以 DDR timing SoC 的 2.1 token/s 门槛判定。
+
+## 2026-09-11：SoC/CModel 逐层数值校验与 Gather 索引修复
+
+- position-0 数值包现在携带 24 个编译器层检查点，以及同一静态图 CModel 产生的
+  `24 × 896` 个 INT16 层输出。RV64 裸机诊断程序按检查点分段启动原生 NPU 指令，
+  每层逐 32 bit 比较 L1BUF 输出；包格式同时支持单个首层内部探针，用于在不运行完整
+  token 的情况下二分定位首次分歧。所有期望值均来自 CModel 实际执行结果，包生成器会
+  校验 output token、尺寸、命令边界和 SHA-256，避免手写 oracle 掩盖错误。
+- 首次诊断表明第 0 条 embedding `GATHER_ND` 已经分歧：软件向 L1 `0x10000` 写入
+  token `151644`，RTL 却从索引地址 0 读取 token 0。根因是 scheduler 的紧凑 DMA
+  描述符 staging 将 `[255:128]` 全部置零，误删了 Gather 使用的
+  `index_base[191:128]`。修复保留 `[191:128]`、仅清零未使用的 `[255:192]`，紧凑
+  描述符仍为 1512 bit，没有增加寄存器位宽或调度周期。
+- 新增非零 `index_base=0x10000` 的 inline scheduler 回归，验证描述符经过解码、同步
+  命令 RAM、紧凑 staging 和 DMA 派发后仍保持正确。修复后的 DDR timing SoC 探针
+  完整匹配 token 151644 对应的 896-byte embedding，随后第 0 层的 896 个 INT16
+  输出也全部匹配 CModel；该修复同时纠正所有 `GATHER_ND`/`SCATTER_ND` 的非零索引
+  地址传递。完整 24 层检查仍作为 SoC 首 token 数值验收继续执行。

@@ -422,10 +422,12 @@ qwen25-cmodel-static-position0: $(QWEN25_STATIC_FULL_DIR)/manifest.json \
 		"$(QWEN25_STATIC_FULL_DIR)/position0.out.bin"
 
 qwen25-soc-numeric-package: $(QWEN25_STATIC_FULL_DIR)/manifest.json
+	@test -f "$(QWEN25_STATIC_FULL_DIR)/position0.out.bin"
 	conda run --no-capture-output -n tf_2_18 env PYTHONPATH="$(PROJECT_ROOT)" \
 		python -m compiler.tvm_backend.qwen25_static_numeric_soc_package \
 			--artifact "$(QWEN25_STATIC_FULL_DIR)" \
 			--output "$(QWEN25_SOC_NUMERIC_PACKAGE)" \
+			--cmodel-output "$(QWEN25_STATIC_FULL_DIR)/position0.out.bin" \
 			--expected-output-token "$(QWEN25_SOC_NUMERIC_EXPECTED_TOKEN)"
 
 $(QWEN25_STATIC_PROMPT_DIR)/manifest.json: Makefile \

@@ -24,6 +24,7 @@ class Qwen25StaticNumericSocPackageTests(unittest.TestCase):
                 "embedding": b"E" * 48,
                 "weights": b"W" * 80,
                 "parameters_kv": b"P" * 24 + bytes(3 * 16),
+                "layer_checkpoints": (1).to_bytes(4, "little"),
             }
             artifacts = {}
             names = {
@@ -31,6 +32,7 @@ class Qwen25StaticNumericSocPackageTests(unittest.TestCase):
                 "embedding": "embedding.bin",
                 "weights": "weights.bin",
                 "parameters_kv": "parameters.bin",
+                "layer_checkpoints": "layer-checkpoints.bin",
             }
             for name, payload in payloads.items():
                 path = root / names[name]
@@ -46,6 +48,7 @@ class Qwen25StaticNumericSocPackageTests(unittest.TestCase):
                         "format": "transformer_npu.qwen25_static_full_token_structure.v1",
                         "activation_replay": False,
                         "command_count": 2,
+                        "model_layers": 1,
                         "kv_ring_file_offset": 24,
                         "artifacts": artifacts,
                     }
@@ -53,17 +56,38 @@ class Qwen25StaticNumericSocPackageTests(unittest.TestCase):
                 encoding="utf-8",
             )
             output = root / "numeric.bin"
+            cmodel_output = root / "position0.out.bin"
+            cmodel_output.write_bytes((77).to_bytes(4, "little") + bytes(8))
+            probe = root / "probe.bin"
+            probe.write_bytes(b"PROBE123")
             with (
                 mock.patch.object(numeric, "WEIGHT_WINDOW_BYTES", 64),
                 mock.patch.object(numeric, "KV_CAPACITY", 3),
                 mock.patch.object(numeric, "KV_TOKEN_STRIDE_BYTES", 16),
+                mock.patch.object(numeric, "LAYER_COUNT", 1),
+                mock.patch.object(numeric, "HIDDEN_SIZE", 4),
             ):
                 result = numeric.build(
-                    root, output, expected_output_token=77, maximum_cycles=1234
+                    root, output, cmodel_output=cmodel_output,
+                    expected_output_token=77, maximum_cycles=1234,
+                    probe_stop_command=0, probe_l1_address=16,
+                    probe_expected=probe,
                 )
             self.assertFalse(result["three_turn_acceptance"])
             self.assertFalse(result["release_sampling_executable"])
             self.assertEqual(result["expected_output_token_id"], 77)
+            self.assertTrue(result["layer_checkpoint_diagnostic"])
+            self.assertEqual(result["layer_checkpoint_commands"], [1])
+            self.assertEqual(
+                result["diagnostic_probe"],
+                {
+                    "stop_command": 0,
+                    "command_end": 1,
+                    "l1_address": 16,
+                    "bytes": 8,
+                    "sha256": _sha(probe),
+                },
+            )
             raw = output.read_bytes()
             header = full_package.HEADER.unpack_from(raw)
             self.assertEqual(header[0], full_package.MAGIC)
@@ -93,7 +117,10 @@ class Qwen25StaticNumericSocPackageTests(unittest.TestCase):
             with self.assertRaisesRegex(
                 numeric.Qwen25StaticNumericPackageError, "activation replay"
             ):
-                numeric.build(root, root / "bad.bin", expected_output_token=1)
+                numeric.build(
+                    root, root / "bad.bin", cmodel_output=root / "missing.bin",
+                    expected_output_token=1
+                )
 
 
 if __name__ == "__main__":

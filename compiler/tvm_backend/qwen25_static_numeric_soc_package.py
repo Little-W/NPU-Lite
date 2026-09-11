@@ -13,6 +13,7 @@ import argparse
 import hashlib
 import json
 import os
+import struct
 from pathlib import Path
 from typing import BinaryIO, Sequence
 
@@ -24,6 +25,13 @@ WEIGHT_WINDOW_BYTES = 16 * 16 * 1024 * 1024
 INPUT_TOKEN = 151644
 KV_CAPACITY = 1129
 KV_TOKEN_STRIDE_BYTES = 12288
+LAYER_COUNT = 24
+HIDDEN_SIZE = 896
+LAYER_ELEMENT_BYTES = 2
+DEBUG_MAGIC = b"Q25DBG1\0"
+DEBUG_VERSION = 1
+DEBUG_HEADER = struct.Struct("<8s6I4Q")
+DEBUG_PROBE = struct.Struct("<4I2Q")
 
 
 class Qwen25StaticNumericPackageError(ValueError):
@@ -68,8 +76,12 @@ def build(
     artifact_dir: Path,
     output_path: Path,
     *,
+    cmodel_output: Path,
     expected_output_token: int,
     maximum_cycles: int = 120_000_000,
+    probe_stop_command: int | None = None,
+    probe_l1_address: int | None = None,
+    probe_expected: Path | None = None,
 ) -> dict:
     root = artifact_dir.resolve()
     manifest_path = root / "manifest.json"
@@ -88,18 +100,77 @@ def build(
     embedding = _artifact(root, source_manifest, "embedding")
     weights = _artifact(root, source_manifest, "weights")
     parameters = _artifact(root, source_manifest, "parameters_kv")
+    checkpoints = _artifact(root, source_manifest, "layer_checkpoints")
     command_count = int(source_manifest.get("command_count", 0))
     kv_file_offset = int(source_manifest.get("kv_ring_file_offset", -1))
     kv_bytes = KV_CAPACITY * KV_TOKEN_STRIDE_BYTES
     if commands.stat().st_size != command_count * 16 or command_count <= 0:
         raise Qwen25StaticNumericPackageError("command image/count mismatch")
+    if checkpoints.stat().st_size != LAYER_COUNT * 4:
+        raise Qwen25StaticNumericPackageError("layer checkpoint table size mismatch")
+    checkpoint_values = struct.unpack(
+        f"<{LAYER_COUNT}I", checkpoints.read_bytes()
+    )
+    if any(
+        value >= command_count
+        or (index != 0 and value <= checkpoint_values[index - 1])
+        for index, value in enumerate(checkpoint_values)
+    ):
+        raise Qwen25StaticNumericPackageError("invalid layer checkpoint table")
+    try:
+        cmodel_bytes = cmodel_output.resolve().read_bytes()
+    except OSError as error:
+        raise Qwen25StaticNumericPackageError("cannot read CModel checkpoint output") from error
+    expected_layer_bytes = LAYER_COUNT * HIDDEN_SIZE * LAYER_ELEMENT_BYTES
+    if len(cmodel_bytes) != 4 + expected_layer_bytes:
+        raise Qwen25StaticNumericPackageError("CModel checkpoint output size mismatch")
+    if int.from_bytes(cmodel_bytes[:4], "little") != expected_output_token:
+        raise Qwen25StaticNumericPackageError(
+            "CModel output token differs from expected output token"
+        )
+    expected_layers = cmodel_bytes[4:]
+    probe_arguments = (probe_stop_command, probe_l1_address, probe_expected)
+    if any(value is not None for value in probe_arguments):
+        if any(value is None for value in probe_arguments):
+            raise Qwen25StaticNumericPackageError(
+                "probe stop command, L1 address and expected image are required together"
+            )
+        assert probe_stop_command is not None
+        assert probe_l1_address is not None
+        assert probe_expected is not None
+        if not 0 <= probe_stop_command < checkpoint_values[0]:
+            raise Qwen25StaticNumericPackageError(
+                "diagnostic probe must stop before the first layer checkpoint"
+            )
+        try:
+            probe_bytes = probe_expected.resolve().read_bytes()
+        except OSError as error:
+            raise Qwen25StaticNumericPackageError(
+                "cannot read diagnostic probe image"
+            ) from error
+        if (not probe_bytes or len(probe_bytes) % 4 != 0 or
+                probe_l1_address < 0 or probe_l1_address % 4 != 0 or
+                probe_l1_address + len(probe_bytes) > 1536 * 1024):
+            raise Qwen25StaticNumericPackageError("invalid diagnostic probe range")
+    else:
+        probe_bytes = b""
     if weights.stat().st_size <= WEIGHT_WINDOW_BYTES:
         raise Qwen25StaticNumericPackageError("shared weight/constants image is truncated")
     if kv_file_offset <= 0 or parameters.stat().st_size != kv_file_offset + kv_bytes:
         raise Qwen25StaticNumericPackageError("parameter/KV image layout mismatch")
 
     table_offset = package.HEADER_BYTES
-    commands_offset = package._align(table_offset + package.POSITION_RECORD_BYTES)
+    debug_offset = table_offset + package.POSITION_RECORD_BYTES
+    checkpoints_offset = debug_offset + DEBUG_HEADER.size
+    expected_layers_offset = package._align(
+        checkpoints_offset + checkpoints.stat().st_size
+    )
+    probes_offset = package._align(expected_layers_offset + len(expected_layers))
+    probe_expected_offset = probes_offset + DEBUG_PROBE.size if probe_bytes else 0
+    commands_offset = package._align(
+        probe_expected_offset + len(probe_bytes)
+        if probe_bytes else probes_offset
+    )
     embedding_offset = package._align(commands_offset + commands.stat().st_size)
     weights_offset = package._align(embedding_offset + embedding.stat().st_size)
     constants_offset = weights_offset + WEIGHT_WINDOW_BYTES
@@ -116,7 +187,7 @@ def build(
         0,
         KV_CAPACITY,
         151936,
-        24,
+        LAYER_COUNT,
         2,
         64,
         2,
@@ -139,6 +210,30 @@ def build(
         0, 1, commands_offset, command_count, 0, maximum_cycles,
         bytes.fromhex(command_sha),
     )
+    debug_header = DEBUG_HEADER.pack(
+        DEBUG_MAGIC,
+        DEBUG_VERSION,
+        DEBUG_HEADER.size,
+        LAYER_COUNT,
+        HIDDEN_SIZE,
+        LAYER_ELEMENT_BYTES,
+        1 if probe_bytes else 0,
+        checkpoints_offset,
+        expected_layers_offset,
+        len(expected_layers),
+        probes_offset if probe_bytes else 0,
+    )
+    debug_probe = (
+        DEBUG_PROBE.pack(
+            int(probe_stop_command) + 1,
+            int(probe_l1_address),
+            len(probe_bytes),
+            0,
+            probe_expected_offset,
+            0,
+        )
+        if probe_bytes else b""
+    )
     output_path = output_path.resolve()
     output_path.parent.mkdir(parents=True, exist_ok=True)
     temporary = output_path.with_name(output_path.name + ".tmp")
@@ -147,6 +242,17 @@ def build(
             output.write(header)
             package._write_padding(output, table_offset)
             output.write(record)
+            package._write_padding(output, debug_offset)
+            output.write(debug_header)
+            package._write_padding(output, checkpoints_offset)
+            _copy_range(output, checkpoints, 0, checkpoints.stat().st_size)
+            package._write_padding(output, expected_layers_offset)
+            output.write(expected_layers)
+            if probe_bytes:
+                package._write_padding(output, probes_offset)
+                output.write(debug_probe)
+                package._write_padding(output, probe_expected_offset)
+                output.write(probe_bytes)
             package._write_padding(output, commands_offset)
             _copy_range(output, commands, 0, commands.stat().st_size)
             package._write_padding(output, embedding_offset)
@@ -182,6 +288,22 @@ def build(
         "expected_output_token_id": expected_output_token,
         "maximum_cycles": maximum_cycles,
         "command_count": command_count,
+        "layer_checkpoint_diagnostic": True,
+        "layer_checkpoint_count": LAYER_COUNT,
+        "layer_checkpoint_commands": list(checkpoint_values),
+        "expected_layers_sha256": hashlib.sha256(expected_layers).hexdigest(),
+        "cmodel_output": str(cmodel_output.resolve()),
+        "cmodel_output_sha256": _sha256_file(cmodel_output.resolve()),
+        "diagnostic_probe": (
+            {
+                "stop_command": probe_stop_command,
+                "command_end": int(probe_stop_command) + 1,
+                "l1_address": probe_l1_address,
+                "bytes": len(probe_bytes),
+                "sha256": hashlib.sha256(probe_bytes).hexdigest(),
+            }
+            if probe_bytes else None
+        ),
         "ddr_timing_required": True,
         "release_sampling_executable": False,
         "three_turn_acceptance": False,
@@ -199,14 +321,22 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--artifact", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--cmodel-output", type=Path, required=True)
     parser.add_argument("--expected-output-token", type=int, required=True)
     parser.add_argument("--maximum-cycles", type=int, default=120_000_000)
+    parser.add_argument("--probe-stop-command", type=int)
+    parser.add_argument("--probe-l1-address", type=lambda value: int(value, 0))
+    parser.add_argument("--probe-expected", type=Path)
     args = parser.parse_args(argv)
     print(json.dumps(build(
         args.artifact,
         args.output,
+        cmodel_output=args.cmodel_output,
         expected_output_token=args.expected_output_token,
         maximum_cycles=args.maximum_cycles,
+        probe_stop_command=args.probe_stop_command,
+        probe_l1_address=args.probe_l1_address,
+        probe_expected=args.probe_expected,
     ), ensure_ascii=False, sort_keys=True))
     return 0
 

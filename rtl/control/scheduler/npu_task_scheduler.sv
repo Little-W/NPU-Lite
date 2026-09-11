@@ -1738,7 +1738,8 @@ module npu_task_scheduler #(
             dispatch_decode_desc_flat[511:448],
             128'd0,
             dispatch_decode_desc_flat[319:256],
-            128'd0,
+            64'd0,
+            dispatch_decode_desc_flat[191:128],
             dispatch_decode_desc_flat[127:64],
             dispatch_decode_desc_flat[39:0]
           };
