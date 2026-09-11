@@ -16,6 +16,7 @@ from compiler.tvm_backend.qwen25_w4a8_output_reconstruction import (
     load_reconstruction_corpora,
     parse_args,
     refit_group_scales,
+    select_clipping_reconstruction,
 )
 
 
@@ -66,6 +67,36 @@ class OutputReconstructionTests(unittest.TestCase):
                 group_size=2, clipping_ratio=1.01,
             )
 
+    def test_held_out_clipping_search_selects_projection_local_alpha(self) -> None:
+        generator = np.random.default_rng(20260912)
+        inputs = generator.normal(size=(24, 4))
+        # Make clipping observable: each row contains a large but differently
+        # located outlier, so a group scale cannot absorb the changed A8 codes.
+        inputs[:, 0] *= 12.0
+        inputs[::2, 1] *= 7.0
+        codes = generator.integers(0, 16, size=(4, 3), dtype=np.uint8)
+        zeros = generator.integers(4, 12, size=(2, 3), dtype=np.uint8)
+        expected = generator.uniform(0.05, 0.25, size=(2, 3))
+        teacher = np.einsum(
+            "rgn,gn->rn",
+            dynamic_a8_group_partials(
+                inputs, codes, zeros, group_size=2, clipping_ratio=0.85,
+            ),
+            expected,
+        )
+        _, selected = select_clipping_reconstruction(
+            inputs[:16], teacher[:16], inputs[16:], teacher[16:], codes, zeros,
+            expected * 0.8, group_size=2, clipping_candidates=(1.0, 0.85),
+            ridge=1.0e-9, minimum_ratio=0.25, maximum_ratio=2.0,
+            maximum_baseline_relative_l2=1.0, require_improvement=True,
+        )
+        self.assertEqual(selected["activation_clipping_ratio"], 0.85)
+        self.assertTrue(selected["accepted"])
+        self.assertLess(
+            selected["validation"]["fitted_relative_l2"],
+            selected["validation"]["baseline_relative_l2"],
+        )
+
     def test_persistent_oracle_becomes_prefix_calibration_samples(self) -> None:
         class Tokenizer:
             def decode(self, ids: list[int], *, skip_special_tokens: bool) -> str:
@@ -106,6 +137,22 @@ class OutputReconstructionTests(unittest.TestCase):
         self.assertEqual(parsed.projection[-1], "mlp.down_proj")
         self.assertEqual(len(parsed.projection), 7)
         self.assertEqual(parsed.maximum_baseline_relative_l2, 0.25)
+        self.assertEqual(parsed.clipping_candidates, (1.0,))
+
+    def test_clipping_candidates_parse_and_validate(self) -> None:
+        parsed = parse_args([
+            "--checkpoint", "checkpoint", "--tokenizer", "tokenizer",
+            "--corpus", "corpus.json", "--output", "profile.npz",
+            "--report", "profile.json", "--clipping-candidate", "0.95",
+            "--clipping-candidate", "0.80",
+        ])
+        self.assertEqual(parsed.clipping_candidates, (0.95, 0.80))
+        with self.assertRaises(SystemExit):
+            parse_args([
+                "--checkpoint", "checkpoint", "--tokenizer", "tokenizer",
+                "--corpus", "corpus.json", "--output", "profile.npz",
+                "--report", "profile.json", "--clipping-candidate", "0",
+            ])
 
     def test_incompatible_baseline_limit_is_rejected(self) -> None:
         with self.assertRaises(SystemExit):

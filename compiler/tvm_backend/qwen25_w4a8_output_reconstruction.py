@@ -259,6 +259,109 @@ def refit_group_scales(
     }
 
 
+def select_clipping_reconstruction(
+    train_inputs: np.ndarray,
+    train_outputs: np.ndarray,
+    validation_inputs: np.ndarray,
+    validation_outputs: np.ndarray,
+    codes: np.ndarray,
+    zero_points: np.ndarray,
+    original_scales: np.ndarray,
+    *,
+    group_size: int,
+    clipping_candidates: Sequence[float],
+    ridge: float,
+    minimum_ratio: float,
+    maximum_ratio: float,
+    maximum_baseline_relative_l2: float,
+    require_improvement: bool,
+) -> tuple[np.ndarray, dict[str, Any]]:
+    """Fit and select a projection-local A8 clipping threshold.
+
+    Each threshold receives an independent scale fit using only training rows.
+    Selection then uses only held-out rows.  This is deliberately performed per
+    Linear projection, rather than per Transformer layer: Q/K/V, O and each
+    MLP input have materially different activation distributions even within
+    one block.
+    """
+
+    if not clipping_candidates or any(
+            not math.isfinite(candidate) or not 0.0 < candidate <= 1.0
+            for candidate in clipping_candidates):
+        raise OutputReconstructionError("invalid clipping reconstruction candidates")
+    if not math.isfinite(maximum_baseline_relative_l2) or \
+            maximum_baseline_relative_l2 <= 0.0:
+        raise OutputReconstructionError("invalid clipping reconstruction baseline limit")
+
+    denominator = max(
+        float(np.linalg.norm(validation_outputs)), np.finfo(np.float64).tiny
+    )
+    candidates: list[dict[str, Any]] = []
+    for clipping_ratio in clipping_candidates:
+        train_partials = dynamic_a8_group_partials(
+            train_inputs, codes, zero_points, group_size=group_size,
+            clipping_ratio=clipping_ratio,
+        )
+        fitted, train_metrics = refit_group_scales(
+            train_partials, train_outputs, original_scales, ridge=ridge,
+            minimum_ratio=minimum_ratio, maximum_ratio=maximum_ratio,
+        )
+        validation_partials = dynamic_a8_group_partials(
+            validation_inputs, codes, zero_points, group_size=group_size,
+            clipping_ratio=clipping_ratio,
+        )
+        baseline = np.einsum(
+            "rgn,gn->rn", validation_partials, original_scales, optimize=True
+        )
+        reconstructed = np.einsum(
+            "rgn,gn->rn", validation_partials, fitted, optimize=True
+        )
+        validation_metrics = {
+            "baseline_relative_l2": float(
+                np.linalg.norm(baseline - validation_outputs) / denominator
+            ),
+            "fitted_relative_l2": float(
+                np.linalg.norm(reconstructed - validation_outputs) / denominator
+            ),
+        }
+        baseline_compatible = (
+            validation_metrics["baseline_relative_l2"]
+            <= maximum_baseline_relative_l2
+        )
+        accepted = baseline_compatible and (
+            not require_improvement
+            or validation_metrics["fitted_relative_l2"]
+            < validation_metrics["baseline_relative_l2"]
+        )
+        candidates.append({
+            "activation_clipping_ratio": float(clipping_ratio),
+            "fitted": fitted,
+            "train": train_metrics,
+            "validation": validation_metrics,
+            "baseline_compatible": baseline_compatible,
+            "accepted": accepted,
+        })
+
+    compatible = [item for item in candidates if item["baseline_compatible"]]
+    # Keep a deterministic diagnostic record even if this projection cannot be
+    # exported.  An incompatible candidate must never win merely because its
+    # scale fit hides a different mathematical operator.
+    selection_pool = compatible or candidates
+    selected = min(
+        selection_pool,
+        key=lambda item: (
+            item["validation"]["fitted_relative_l2"],
+            item["activation_clipping_ratio"],
+        ),
+    )
+    report_candidates = [{
+        key: value for key, value in item.items() if key != "fitted"
+    } for item in candidates]
+    return selected["fitted"], {
+        key: value for key, value in selected.items() if key != "fitted"
+    } | {"clipping_candidates": report_candidates}
+
+
 @dataclass
 class _LinearSamples:
     name: str
@@ -455,59 +558,25 @@ def build_profile(args: argparse.Namespace) -> tuple[dict[str, Any], dict[str, n
         train_outputs = np.concatenate(item.train_outputs, axis=0)
         validation_inputs = np.concatenate(item.validation_inputs, axis=0)
         validation_outputs = np.concatenate(item.validation_outputs, axis=0)
-        train_partials = dynamic_a8_group_partials(
-            train_inputs, item.codes, item.zero_points, group_size=item.group_size,
-            clipping_ratio=args.clipping_ratio,
-        )
-        fitted, train_metrics = refit_group_scales(
-            train_partials, train_outputs, item.scales, ridge=args.ridge,
+        fitted, selection = select_clipping_reconstruction(
+            train_inputs, train_outputs, validation_inputs, validation_outputs,
+            item.codes, item.zero_points, item.scales, group_size=item.group_size,
+            clipping_candidates=args.clipping_candidates, ridge=args.ridge,
             minimum_ratio=args.minimum_ratio, maximum_ratio=args.maximum_ratio,
-        )
-        validation_partials = dynamic_a8_group_partials(
-            validation_inputs, item.codes, item.zero_points, group_size=item.group_size,
-            clipping_ratio=args.clipping_ratio,
-        )
-        # Evaluate strictly held-out rows without fitting validation data.
-        baseline = np.einsum(
-            "rgn,gn->rn", validation_partials, item.scales, optimize=True
-        )
-        reconstructed = np.einsum(
-            "rgn,gn->rn", validation_partials, fitted, optimize=True
-        )
-        denominator = max(float(np.linalg.norm(validation_outputs)), np.finfo(np.float64).tiny)
-        validation_metrics = {
-            "baseline_relative_l2": float(np.linalg.norm(baseline - validation_outputs) / denominator),
-            "fitted_relative_l2": float(np.linalg.norm(reconstructed - validation_outputs) / denominator),
-        }
-        # A scale refit is valid only when its unreconstructed integer feature
-        # model already represents the same Linear contract as the hooked
-        # teacher.  Otherwise ridge can reduce an incompatible local loss by
-        # changing scales, while the exported Matrix path is numerically a
-        # different operator.  This was observed for Q/K/V after applying a
-        # SmoothQuant profile: their baseline error was far beyond normal
-        # W4A8 quantization noise and the resulting package collapsed.
-        baseline_compatible = (
-            validation_metrics["baseline_relative_l2"]
-            <= args.maximum_baseline_relative_l2
-        )
-        accepted = (
-            baseline_compatible
-            and (
-                not args.accept_validation_improvement
-                or validation_metrics["fitted_relative_l2"]
-                < validation_metrics["baseline_relative_l2"]
-            )
+            maximum_baseline_relative_l2=args.maximum_baseline_relative_l2,
+            require_improvement=args.accept_validation_improvement,
         )
         record = {
             "name": name + ".weight",
             "shape": [int(value) for value in fitted.shape],
-            "activation_clipping_ratio": args.clipping_ratio,
+            "activation_clipping_ratio": selection["activation_clipping_ratio"],
             "train_rows": int(train_inputs.shape[0]),
             "validation_rows": int(validation_inputs.shape[0]),
-            "train": train_metrics,
-            "validation": validation_metrics,
-            "baseline_compatible": baseline_compatible,
-            "accepted": accepted,
+            "train": selection["train"],
+            "validation": selection["validation"],
+            "baseline_compatible": selection["baseline_compatible"],
+            "accepted": selection["accepted"],
+            "clipping_candidates": selection["clipping_candidates"],
         }
         evaluations.append(record)
         if accepted:
@@ -523,7 +592,7 @@ def build_profile(args: argparse.Namespace) -> tuple[dict[str, Any], dict[str, n
         "algorithm": {
             "name": "fixed_awq_code_zero_output_aware_group_scale_ridge",
             "activation_quantization": "symmetric_dynamic_per_token_int8",
-            "clipping_ratio": args.clipping_ratio,
+            "clipping_candidates": list(args.clipping_candidates),
             "ridge": args.ridge,
             "scale_ratio_range": [args.minimum_ratio, args.maximum_ratio],
             "runtime_contract": "wide_integer_group_accumulation_one_final_rne",
@@ -580,6 +649,11 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     )
     parser.add_argument("--clipping-ratio", type=float, default=1.0)
     parser.add_argument(
+        "--clipping-candidate", type=float, action="append", default=[],
+        help=("candidate per-token A8 clipping alpha; repeat to search per "
+              "projection on held-out rows. Defaults to --clipping-ratio."),
+    )
+    parser.add_argument(
         "--channel-smooth-profile", type=Path,
         help="optional SmoothQuant profile whose exact transformed teacher is fitted",
     )
@@ -600,6 +674,15 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         parser.error("--maximum-baseline-relative-l2 must be positive and finite")
     if not 0.0 < args.clipping_ratio <= 1.0:
         parser.error("--clipping-ratio must be in (0, 1]")
+    if any(not 0.0 < candidate <= 1.0 or not math.isfinite(candidate)
+           for candidate in args.clipping_candidate):
+        parser.error("--clipping-candidate values must be finite and in (0, 1]")
+    # A tuple is immutable after parsing and makes the profile builder's
+    # selection contract explicit. Keep the legacy one-value option fully
+    # compatible with existing exporter commands.
+    args.clipping_candidates = tuple(
+        args.clipping_candidate or [args.clipping_ratio]
+    )
     return args
 
 

@@ -1048,6 +1048,26 @@ $$
 没有总结前两轮或给出 NPU 设计建议，而是编造 `NLU/NDA/NMT/NPA/NPP` 并多次重复“提供一个统一的
 数据源”，最终在“利用超……”处达到上限。故 v15 开放三轮语义门禁仍失败，不能转入 CModel/SoC。
 
+### 10.18  每投影 held-out clipping 搜索
+
+固定的全局 $\alpha=0.98$ 只能证明 clipping 已接入 Matrix 路径，不能说明它同时适合
+attention 输出、SwiGLU 两个输入和 down projection。它们即使位于同一 Transformer block，输入
+分布和 downstream 灵敏度也不同。output-aware profile builder 因而新增可重复的
+`--clipping-candidate` 参数；给出多个候选时，工具对每个 Linear 分别执行：
+
+1. 仅在训练 token rows 上，以候选 $\alpha$ 重新生成真实 per-token A8 partial sum 并拟合
+   group scale；
+2. 仅在 held-out rows 上比较拟合后的 relative-L2；
+3. 先施加已有的 Matrix-contract compatibility gate（未经重构的特征必须与 AWQ teacher
+   relative-L2 $\le0.25$），再在合格候选中选择误差最低的 $\alpha$；
+4. 把选中的值写入该权重记录和最终包的 `weight:clip`，而不是使用 layer 全局运行时开关。
+
+这保持 W4 affine code、zero-point、group-128 布局与 Matrix 指令不变；运行时仍只读取一个
+静态 clip 常量并计算 token absmax。候选、训练和保留集指标都会写进 profile，保证后续结果可
+复核。单元测试覆盖了不同 outlier 行分布下的 held-out 选择、旧 `--clipping-ratio` 兼容行为和
+非法阈值拒绝。下一轮将以扩大后的持久会话 corpus 运行 `$\{0.95,0.97,0.98,0.99,0.995,1.0\}$`
+搜索；只有同时改善 teacher-forced logits 和三轮开放语义的包才允许进入默认候选。
+
 新增原始资料：
 
 10. [ZeroQuant（NeurIPS 2022）](https://proceedings.neurips.cc/paper_files/paper/2022/file/adf7fa39d65e2983d724ff7da57f00ac-Paper-Conference.pdf)
