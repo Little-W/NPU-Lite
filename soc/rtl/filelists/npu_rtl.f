@@ -30,11 +30,12 @@ rtl/memory/npu_axi_mif_master.sv
 rtl/memory/npu_l1buf.sv
 rtl/engines/complex/npu_complex_controller.sv
 rtl/engines/complex/npu_complex_datapath.sv
-rtl/engines/complex/npu_fp32_add_pipeline.sv
-rtl/engines/complex/npu_fp32_mul_pipeline.sv
+rtl/engines/complex/npu_mixed_fma_pipeline.sv
 rtl/engines/complex/npu_complex_fp32_add_stream.sv
 rtl/engines/complex/npu_complex_fp32_mac_stream.sv
 rtl/engines/complex/npu_complex_fp32_sum_stream.sv
+rtl/engines/complex/npu_complex_fp16_sum_stream.sv
+rtl/engines/complex/npu_complex_mixed_fma_stream.sv
 rtl/engines/complex/npu_complex_rope_pipeline.sv
 rtl/engines/complex/npu_complex_rope_stream.sv
 rtl/engines/complex/npu_complex_engine.sv

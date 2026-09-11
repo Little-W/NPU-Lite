@@ -79,9 +79,9 @@ class CommandTests(unittest.TestCase):
             ),
             16,
         )
-        with self.assertRaisesRegex(npu_assembler.CompileError, "0..46"):
+        with self.assertRaisesRegex(npu_assembler.CompileError, "0..47"):
             npu_assembler.encode_command128(
-                0, 1, 47, 1, 0, 0, "none", "none", "none"
+                0, 1, 48, 1, 0, 0, "none", "none", "none"
             )
         self.assertEqual(
             len(npu_assembler.encode_command128(
@@ -989,7 +989,7 @@ class AssemblerTests(unittest.TestCase):
         ):
             npu_assembler.compile_document(document)
 
-    def test_fp32_add_uses_raw_int32_tensors_and_zero_metadata(self) -> None:
+    def test_fp_add_selects_fp32_or_fp16_and_zero_metadata(self) -> None:
         document = {
             "schema_version": 1,
             "target": {"command_format": npu_assembler.COMMAND_FORMAT},
@@ -1024,8 +1024,14 @@ class AssemblerTests(unittest.TestCase):
         self.assertEqual((payload >> 19) & 0xFF, 254)
         self.assertEqual(payload & 0x7FFFF, 0)
 
-        document["tensors"]["b"]["dtype"] = "int16"
-        with self.assertRaisesRegex(npu_assembler.CompileError, "raw binary32"):
+        for tensor in document["tensors"].values():
+            tensor["dtype"] = "int16"
+        operations, _commands = npu_assembler.compile_document(document)
+        _low, high = struct.unpack("<QQ", operations[0].command)
+        self.assertEqual((high >> 16) & 0x3, 3)
+
+        document["tensors"]["b"]["dtype"] = "int32"
+        with self.assertRaisesRegex(npu_assembler.CompileError, "match src0"):
             npu_assembler.compile_document(document)
 
     def test_fp32_sum_encodes_reduction_slice_role(self) -> None:
@@ -1065,6 +1071,57 @@ class AssemblerTests(unittest.TestCase):
             npu_assembler.CompileError, "sliced Complex.*rows=1"
         ):
             npu_assembler.compile_document(document)
+
+        document["operations"][0]["fields"]["complex"] = {
+            "rows": 1,
+            "length": 256,
+        }
+        document["tensors"]["x"]["dtype"] = "int16"
+        document["tensors"]["sum"]["dtype"] = "int16"
+        operations, _commands = npu_assembler.compile_document(document)
+        _low, high = struct.unpack("<QQ", operations[0].command)
+        self.assertEqual((high >> 16) & 0x3, 3)
+
+    def test_mixed_fma_encodes_fp16_and_fp32_modes(self) -> None:
+        for dtype, dtype_code in (("int16", 3), ("int32", 2)):
+            document = {
+                "schema_version": 1,
+                "target": {"command_format": npu_assembler.COMMAND_FORMAT},
+                "tensors": {
+                    "a": {"addr": 0x2000, "space": "l1", "dtype": dtype},
+                    "b": {"addr": 0x2400, "space": "l1", "dtype": dtype},
+                    "c": {"addr": 0x2800, "space": "l1", "dtype": dtype},
+                },
+                "operations": [{
+                    "name": f"mixed_fma_{dtype}",
+                    "engine": "complex",
+                    "opcode": "MIXED_FMA",
+                    "fields": {
+                        "common": {"src0": "a", "src1": "b", "dst": "c"},
+                        "complex": {"rows": 3, "length": 255},
+                    },
+                }],
+            }
+            operations, _commands = npu_assembler.compile_document(document)
+            operation = operations[0]
+            _low, high = struct.unpack("<QQ", operation.command)
+            self.assertEqual(operation.engine_opcode, 0x8F)
+            self.assertEqual((high >> 58) & 0x3F, 47)
+            self.assertEqual((high >> 16) & 0x3, dtype_code)
+            self.assertEqual((operation.payload >> 64) & 0xFFFF, 0x200)
+            self.assertEqual((operation.payload >> 48) & 0xFFFF, 0x240)
+            self.assertEqual((operation.payload >> 32) & 0xFFFF, 0x280)
+            self.assertEqual(operation.payload & 0x7FFFF, 0)
+
+            document["operations"][0]["fields"]["complex"].update({
+                "input_fixed": True,
+                "output_fixed": True,
+                "input_fraction_bits": 4,
+                "output_fraction_bits": 7,
+            })
+            operations, _commands = npu_assembler.compile_document(document)
+            self.assertEqual(operations[0].payload & 0x7FFFF,
+                             3 | (4 << 2) | (7 << 7))
 
     def test_fp32_mac_encodes_int32_source_mode(self) -> None:
         document = {
@@ -1121,6 +1178,17 @@ class AssemblerTests(unittest.TestCase):
         document["operations"][0]["fields"]["complex"]["src0_i32"] = "yes"
         with self.assertRaisesRegex(npu_assembler.CompileError, "true or false"):
             npu_assembler.compile_document(document)
+
+        document["operations"][0]["fields"]["complex"] = {
+            "rows": 3,
+            "length": 255,
+        }
+        common.pop("src2")
+        for name in ("matrix_acc", "scale", "acc"):
+            document["tensors"][name]["dtype"] = "int16"
+        operations, _commands = npu_assembler.compile_document(document)
+        _low, high = struct.unpack("<QQ", operations[0].command)
+        self.assertEqual((high >> 16) & 0x3, 3)
 
     def test_fp32_requantize_encodes_parameter_record_and_output_dtype(
         self,
@@ -1398,7 +1466,7 @@ class AssemblerTests(unittest.TestCase):
         with self.assertRaisesRegex(npu_assembler.CompileError, "1..256"):
             npu_assembler.compile_document(document)
 
-    def test_rope_recip_and_add_rescale_slots_are_preserved(self) -> None:
+    def test_rope_i2f_and_add_rescale_slots_are_preserved(self) -> None:
         document = {
             "schema_version": 1,
             "target": {"command_format": npu_assembler.COMMAND_FORMAT},
@@ -1421,15 +1489,28 @@ class AssemblerTests(unittest.TestCase):
                     },
                 },
                 {
-                    "name": "recip",
+                    "name": "i2f",
                     "engine": "complex",
-                    "opcode": "RECIP",
+                    "opcode": "I2F",
                     "fields": {
                         "common": {"src0": "x", "dst": "y"},
                         "complex": {
                             "rows": 1,
                             "length": 8,
-                            "p1_meta": 0,
+                            "fraction_bits": 4,
+                        },
+                    },
+                },
+                {
+                    "name": "f2i",
+                    "engine": "complex",
+                    "opcode": "F2I",
+                    "fields": {
+                        "common": {"src0": "x", "dst": "y"},
+                        "complex": {
+                            "rows": 1,
+                            "length": 8,
+                            "fraction_bits": 4,
                         },
                     },
                 },
@@ -1453,12 +1534,15 @@ class AssemblerTests(unittest.TestCase):
         operations, _commands = npu_assembler.compile_document(document)
         self.assertEqual(
             [operation.opcode for operation in operations],
-            [29, 31, 32],
+            [29, 31, 31, 32],
         )
-        for operation, expected in zip(operations, (29, 31, 32)):
+        self.assertEqual(operations[1].payload & 0x3F, 4)
+        self.assertEqual(operations[2].payload & 0x3F, 0x24)
+        for operation, expected in zip(operations, (29, 31, 31, 32)):
             _low, high = struct.unpack("<QQ", operation.command)
             self.assertEqual((high >> 58) & 0x3F, expected)
         self.assertEqual(operations[0].payload & ((1 << 19) - 1), 0)
+        self.assertEqual(operations[1].payload & ((1 << 19) - 1), 4)
         document["operations"][0]["fields"]["complex"]["length"] = 7
         with self.assertRaisesRegex(npu_assembler.CompileError, "must be even"):
             npu_assembler.compile_document(document)

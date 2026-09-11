@@ -700,7 +700,7 @@ Matrix/Vector Engine 内的 Integer Vector 支持 `VECTOR_ADD`、`VECTOR_SUB`、
 
 Complex Math Engine 不是 Vector 的附属 Special Function Unit，而是独立的任务执行单元。它从 L1BUF 读取 INT8、INT16 或 INT32。`ACT`、`SOFTMAX`、`NORM` 和 ADD_RESCALE 幂指数模式在内部转换为 FP32；ADD_RESCALE、MUL_RESCALE 与 REQUANTIZE 的整数定点模式使用 offset、Q31 乘数和二进制移位。两条共享 FP32 加法流水和两条共享 FP32 乘法流水由 FP32_ADD、FP32_SUM、FP32_MAC 及复合函数互斥使用，避免为每条指令复制浮点运算器。`ACT` 覆盖 Sigmoid、Tanh、GELU 和 SiLU；Exp、Reciprocal 与 ReciprocalSqrt 仅作为 CME 内部数学操作。`SOFTMAX`、LayerNorm 与 RMSNorm 的行长度、地址、格式与缩放均受任务字段检查。REQUANTIZE 用于把 Matrix 产生的 INT32 累加值转换为 INT8 或 INT16。常规 Complex 结果饱和写回整数格式，显式 FP32 指令通过 INT32 容器写回 binary32 位型。
 
-NPU 没有 Vector 浮点数据格式、`VRECIP`、`VRSQRT`、`VROPE`、通用逐维 Reduce 指令或可编程 SFU 近似档位。软件需要把未被上述操作码覆盖的模型步骤拆为多个已支持任务，或留在 CPU 侧处理。Softmax 的因果模式不被 Complex Task 接受；因果 mask 需要由软件预处理或使用可支持的任务组织方式表达。
+NPU 没有 Vector 浮点数据格式、公开倒数/平方根、通用逐维 Reduce 指令或可编程 SFU 近似档位。Complex 提供 RoPE、同宽 I2F、FP32 重量化和 mixed FMA 的隐式定点边界转换；未被这些操作码覆盖的模型步骤仍需拆为多个已支持任务，或留在 CPU 侧处理。Softmax 的因果模式不被 Complex Task 接受；因果 mask 需要由软件预处理或使用可支持的任务组织方式表达。
 
 ### 4.4 DMA 与片上 SRAM
 
@@ -1207,11 +1207,11 @@ Complex Math Engine 支持 Exp、Sigmoid、Tanh、GELU、SiLU、Softmax 与 Norm
 | 5～11、45 | DMA | `DMA_COPY_1D`、`DMA_COPY_ND`、`DMA_FILL`、`DMA_TRANSPOSE_2D`、`DMA_PACK`、`DMA_SPLIT`、`DMA_GATHER_ND`、`DMA_SCATTER_ND` | Gather 从 DDR 读取固定记录，Scatter 按 L1 索引写回 DDR；其他 ND 访问由编译器拆分 |
 | 12～15、33、34 | Matrix | `GEMM`、`BMM`、`GEMM_ACCUM`、`GEMM_ZERO`、`GEMM_ZERO_LOCAL`、`GEMM_ACCUM_HOLD` | 公开 Matrix 操作走 Scalar 路径，输入只接受 INT8/INT16 |
 | 16～25 | Integer Vector | ADD、SUB、MUL、FMA、MAX、MIN、CMP、SELECT、CLAMP、RELU | 不提供通用浮点、倒数或逐维 Reduce 指令 |
-| 26～30、32、36～43 | Complex | ACT、SOFTMAX、NORM、ROPE、STAT、ADD_RESCALE、MUL_RESCALE、REQUANTIZE、FP32_ADD、FP32_SUM、FP32_MAC、FP32_REQUANTIZE、ARGMAX、FP32_REDUCE_MAC | 常规张量为整数；FP32 指令使用 INT32 容器承载 raw binary32 位型或 Matrix 累加值；FP32_SUM 和整数 ARGMAX 支持编译期静态分片；FP32_MAC 使用静态 scale 向量；FP32_REQUANTIZE 直接生成连续 INT8/INT16；RoPE 使用 INT16 与静态 Q1.15 系数；MUL_RESCALE 与 REQUANTIZE 使用整数定点路径；因果 Softmax 返回 `BAD_DESC` |
+| 26～32、36～43、47 | Complex | ACT、SOFTMAX、NORM、ROPE、STAT、I2F、ADD_RESCALE、MUL_RESCALE、REQUANTIZE、FP32_ADD、FP32_SUM、FP32_MAC、FP32_REQUANTIZE、ARGMAX、FP32_REDUCE_MAC、MIXED_FMA | 常规张量为整数；I2F 把 signed Q INT16/INT32 转为同宽浮点位型；MIXED_FMA 支持 INT32/binary32×2 或 INT16/binary16×8，并可隐式转换定点输入/输出；FP32_REQUANTIZE 生成定点输出；RoPE 使用 INT16 与静态 Q1.15 系数；因果 Softmax 返回 `BAD_DESC` |
 | 35 | Direct Matrix | `DIRECT_GEMM` | M/N 固定为 16，K 为 1～16384，A/B 为 INT8/INT16、C 为 INT32；可选择载入旧 C 后续算 |
 | 44 | Control | `SET_WEIGHT_WINDOW` | 有序切换 16 MiB 权重窗口；切换前后形成程序屏障 |
 | 46 | Control | `SET_KV_WINDOW` | 有序切换 16 MiB KV 窗口；切换前后形成程序屏障 |
-| 31、47～63 | 保留或关闭 | — | 返回 `ILLEGAL_OPCODE`，不得发起数据访问 |
+| 48～63 | 保留 | — | 返回 `ILLEGAL_OPCODE`，不得发起数据访问 |
 
 指令选择执行部分，而非选择模型类型。QKV、FFN、循环门控、残差、Norm、Softmax 和 RoPE 由编译器在上述操作的约束内拆分。固定记录宽度的 Gather/Scatter 已可提交；专用 Attention、硬件循环模板和通用 KV 块表解析仍没有对应指令。
 
@@ -1306,7 +1306,7 @@ Integer Vector 使用 L1BUF 中的连续二维向量段，命令字段给出源�
 | `VECTOR_MAX`、`VECTOR_MIN`、`VECTOR_CLAMP`、`VECTOR_RELU` | 整数向量 | 最大/最小、立即数范围裁剪或 `max(x,0)` |
 | `VECTOR_CMP`、`VECTOR_SELECT` | 两输入和可选 INT8 mask | 比较类型为 EQ、NE、LT、LE、GT、GE；SELECT 按 mask 选输入 |
 
-Complex Math Engine 以独立任务处理 `COMPLEX_ACT`、`COMPLEX_SOFTMAX`、`COMPLEX_NORM`、`COMPLEX_ROPE`、`COMPLEX_STAT`、`COMPLEX_ADD_RESCALE`、`COMPLEX_MUL_RESCALE`、`COMPLEX_REQUANTIZE`、`COMPLEX_FP32_ADD`、`COMPLEX_FP32_SUM` 和 `COMPLEX_FP32_MAC`。它从 L1BUF 读整数或 INT32 容器中的 binary32 位型；激活、Softmax、Norm 和加法幂指数模式使用内部 FP32 数学序列，显式 FP32 指令和复合函数复用两条加法与两条乘法流水。RoPE 使用 INT16 两级弹性流水，整数定点加法、乘法与 INT32 累加结果重量化使用 offset、Q31 乘数和二进制移位。ACT 支持 Sigmoid、Tanh、GELU 和 SiLU；Exp 只作为 CME 内部操作供 Softmax 和复合函数调用。STAT 对每行输出 SUM、MAX 或 SUMSQ 的 INT32 结果；NORM 支持 LayerNorm 和 RMSNorm。`COMPLEX_RECIP` 仍为非法操作码。
+Complex Math Engine 以独立任务处理 `COMPLEX_ACT`、`COMPLEX_SOFTMAX`、`COMPLEX_NORM`、`COMPLEX_ROPE`、`COMPLEX_STAT`、`COMPLEX_I2F`、定点缩放、显式 FP32 运算和 `COMPLEX_MIXED_FMA`。两个 mixed FMA 单元分别支持一路 FP32 或四路 FP16，合计形成 FP32×2/FP16×8；旧加法、乘法和复合数学运算共享这些单元。MIXED_FMA 可在元数据中声明输入/输出 signed Q 小数位数，I2F 复用其输入转换路径，FP32_REQUANTIZE 提供带 scale/zero-point 的专用 F2I。ACT 支持 Sigmoid、Tanh、GELU 和 SiLU；Exp、Reciprocal 和 ReciprocalSqrt 仅作为复合函数内部数学操作。
 
 ### 9.8 控制、同步和异常处理
 
@@ -1364,7 +1364,7 @@ Event 依赖由 `wait0`、`wait1` 和 `signal` 表达。下面给出一个无因
 
 | CMD 位域 | 字段 | 设计规定 |
 | ---: | --- | --- |
-| `[127:122]` | `opcode` | 软件可见 6-bit 操作码；0～46 中只有表内有效值可提交，47～63 返回 `ILLEGAL_OPCODE` |
+| `[127:122]` | `opcode` | 软件可见 6-bit 操作码；0～47 中只有表内有效值可提交，48～63 返回 `ILLEGAL_OPCODE` |
 | `[121:112]` | `command_id` | 10-bit 命令编号；从接收成功起占用，直到软件 ACK 终态任务后才能复用 |
 | `[111:104]`、`[103:96]` | `wait0`、`wait1` | 两个等待 Event ID；`8'hff` 表示不用 |
 | `[95:88]` | `signal` | 任务终态时更新的 Event ID；`8'hff` 表示不用 |
@@ -1384,9 +1384,8 @@ Task Scheduler 在 CMD 被接收时读取 Event Table 的当前代次，把事�
 | 5～11 | `DMA_COPY_1D`、`DMA_COPY_ND`、`DMA_FILL`、`DMA_TRANSPOSE_2D`、`DMA_PACK`、`DMA_SPLIT`、`DMA_GATHER_ND` | DMA | 受限连续搬运、固定记录索引和布局整理；`DMA_COPY_ND` 不带 rank、shape 或 stride |
 | 12～15、33、34 | `GEMM`、`BMM`、`GEMM_ACCUM`、`GEMM_ZERO`、`GEMM_ZERO_LOCAL`、`GEMM_ACCUM_HOLD` | Scalar Matrix | INT8/INT16 输入；公开 Matrix 操作走 Scalar 路径，可使用 INT32 bias 或局部部分和流程 |
 | 16～25 | `VECTOR_ADD`、`SUB`、`MUL`、`FMA`、`MAX`、`MIN`、`CMP`、`SELECT`、`CLAMP`、`RELU` | Integer Vector | 基本整数逐元素操作；MUL/FMA 使用独立 Vector Multiply Unit |
-| 26～30、32、36～41 | `COMPLEX_ACT`、`SOFTMAX`、`NORM`、`ROPE`、`STAT`、`ADD_RESCALE`、`MUL_RESCALE`、`REQUANTIZE`、`FP32_ADD`、`FP32_SUM`、`FP32_MAC`、`FP32_REQUANTIZE` | Complex | 常规张量为整数；FP32 指令使用 INT32 位型容器，MAC 可直接转换 Matrix INT32 累加值并使用编译期 scale，FP32_REQUANTIZE 直接生成连续 INT8/INT16；RoPE 使用 INT16 与静态 Q1.15 系数 |
+| 26～32、36～43、47 | `COMPLEX_ACT`、`SOFTMAX`、`NORM`、`ROPE`、`STAT`、`I2F`、`ADD_RESCALE`、`MUL_RESCALE`、`REQUANTIZE`、`FP32_ADD`、`FP32_SUM`、`FP32_MAC`、`FP32_REQUANTIZE`、`ARGMAX`、`FP32_REDUCE_MAC`、`MIXED_FMA` | Complex | 常规张量为整数；I2F 与 MIXED_FMA 支持 signed Q 小数位参数，FP32_REQUANTIZE 提供专用输出重量化；FP32×2/FP16×8 FMA 共享执行资源 |
 | 35 | `DIRECT_GEMM` | Direct Matrix Array | 专用 16×16 阵列；只接受指定的对齐 INT8/INT16 GEMM |
-| 31 | `COMPLEX_RECIP` | — | 非法操作码，必须返回 `ILLEGAL_OPCODE`，且不得访问目标数据 |
 
 #### 9.11.2 地址引用、DMA 与 L1BUF
 

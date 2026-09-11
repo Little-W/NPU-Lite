@@ -80,11 +80,10 @@ module npu_complex_datapath (
   logic [16:0] pending_word_q;
   logic [63:0] memory_response_data;
   wire cache_hit = |cache_hit_bits;
-  wire immediate_hit = !pending_valid_q && mem_req_valid_i && cache_hit;
-  wire response_hit = pending_valid_q ? pending_hit_q : immediate_hit;
-  wire [2:0] response_kind = pending_valid_q ? pending_kind_q : mem_req_kind_i;
-  wire [2:0] response_lane = pending_valid_q ? pending_lane_q : mem_req_addr_i[2:0];
-  wire [1:0] response_dtype = pending_valid_q ? pending_dtype_q : mem_req_dtype_i;
+  wire response_hit = pending_hit_q;
+  wire [2:0] response_kind = pending_kind_q;
+  wire [2:0] response_lane = pending_lane_q;
+  wire [1:0] response_dtype = pending_dtype_q;
   wire memory_request_accept = mem_req_valid_i && mem_req_ready_o;
   wire memory_response_accept = mem_rsp_valid_o && mem_rsp_ready_i;
 
@@ -106,7 +105,12 @@ module npu_complex_datapath (
     if (memory_request_accept) pending_word_q <= mem_req_addr_i[19:3];
 
   assign mem_req_ready_o = !pending_valid_q && (cache_hit || l1_req_ready_i);
-  assign mem_rsp_valid_o = pending_valid_q ? (pending_hit_q || l1_rsp_valid_i) : immediate_hit;
+  // Cache hits are returned from the registered pending record on the next
+  // cycle.  The former same-cycle hit response formed a combinational loop
+  // from controller request/state logic through cache lookup and back into
+  // controller response/error/next-state logic.
+  assign mem_rsp_valid_o = pending_valid_q &&
+      (pending_hit_q || l1_rsp_valid_i);
   assign mem_rsp_status_o = response_hit ? 3'd0 : l1_rsp_status_i;
   always_comb begin
     memory_response_data = l1_rsp_rdata_i;

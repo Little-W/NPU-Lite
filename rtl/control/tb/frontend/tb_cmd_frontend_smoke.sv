@@ -531,16 +531,21 @@ module tb_cmd_frontend_smoke;
     @(negedge clk);
     ts_cmd_ready = 1'b0;
 
-    command[127:122] = 6'd31;
-    command[121:112] = 10'h03d;
-    send_cmd_beat(command[63:0], 1'b1, 1'b0);
-    send_cmd_beat(command[127:64], 1'b0, 1'b1);
-    wait (cmd_rsp_valid);
-    check_cmd_response(12'h03d, NPU_STATUS_ILLEGAL_OPCODE);
-    if (ts_cmd_valid) begin
-      $fatal(1, "disabled opcode 31 reached the scheduler output");
-    end
+    command_payload = {
+      16'h0010, 16'h0000, 16'h0020, 5'd0, 8'd1, 19'd4
+    };
+    command = make_command(
+      6'd31, 10'h03d, NPU_DTYPE_INT32, command_payload
+    );
+    submit_command(command, NPU_STATUS_SUCCESS, 8'd7);
+    wait (ts_cmd_valid);
+    if (ts_cmd != command)
+      $fatal(1, "enabled I2F opcode changed before scheduler output");
+    @(negedge clk);
+    ts_cmd_ready = 1'b1;
     @(posedge clk);
+    @(negedge clk);
+    ts_cmd_ready = 1'b0;
 
     /* Opcode 35 is the aligned DIRECT_GEMM form.  Submit a complete
      * instruction here so the command FIFO test covers the newly valid
@@ -592,8 +597,8 @@ module tb_cmd_frontend_smoke;
 
     @(negedge clk);
 
-    if (!cfe_idle || (cmd_accepted_count != 20)
-        || (cfe_error_count != 5)) begin
+    if (!cfe_idle || (cmd_accepted_count != 21)
+        || (cfe_error_count != 4)) begin
       $fatal(
         1,
         "CFE state/count error: cfe_idle=%0b accepted=%0d errors=%0d",

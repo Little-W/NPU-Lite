@@ -165,7 +165,8 @@ typedef enum {
     NPU_COMPLEX_NORM = 0x82,
     NPU_COMPLEX_ROPE = 0x83,
     NPU_COMPLEX_STAT = 0x84,
-    NPU_COMPLEX_RECIP = 0x85,
+    NPU_COMPLEX_I2F = 0x85,
+    NPU_COMPLEX_F2I = 0x85,
     NPU_COMPLEX_ADD_RESCALE = 0x86,
     NPU_COMPLEX_MUL_RESCALE = 0x87,
     NPU_COMPLEX_REQUANTIZE = 0x88,
@@ -174,7 +175,8 @@ typedef enum {
     NPU_COMPLEX_FP32_MAC = 0x8b,
     NPU_COMPLEX_FP32_REQUANTIZE = 0x8c,
     NPU_COMPLEX_ARGMAX = 0x8d,
-    NPU_COMPLEX_FP32_REDUCE_MAC = 0x8e
+    NPU_COMPLEX_FP32_REDUCE_MAC = 0x8e,
+    NPU_COMPLEX_MIXED_FMA = 0x8f
 } npu_complex_opcode_t;
 
 typedef enum {
@@ -221,7 +223,10 @@ typedef enum {
     NPU_FUNC_FP32_SUM = 17,
     NPU_FUNC_FP32_MAC = 18,
     NPU_FUNC_FP32_REQUANTIZE = 19,
-    NPU_FUNC_ARGMAX = 20
+    NPU_FUNC_ARGMAX = 20,
+    NPU_FUNC_MIXED_FMA = 21,
+    NPU_FUNC_I2F = 22,
+    NPU_FUNC_F2I = 22
 } npu_function_t;
 
 typedef enum {
@@ -584,6 +589,10 @@ typedef struct {
     uint8_t fp32_argmax_input;
     uint8_t matrix_tiled_c_input;
     uint8_t matrix_compact_a;
+    uint8_t mixed_input_fixed;
+    uint8_t mixed_output_fixed;
+    uint8_t mixed_input_fraction_bits;
+    uint8_t mixed_output_fraction_bits;
 } npu_complex_desc_t;
 
 typedef union {

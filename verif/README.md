@@ -53,8 +53,8 @@ remain zero. Generated model commands are checked before any binary or hex
 artifact is written.
 
 The five standard model artifacts may use implemented opcodes `0..34`. The
-generator rejects the assigned-but-disabled opcodes `11` (`DMA_GATHER_ND`),
-`29` (`VROPE`), and `31` (`VRECIP`). Opcode `35` is reserved for the separate
+generator rejects opcodes outside this legacy artifact profile, including
+`11` (`DMA_GATHER_ND`), `29` (`VROPE`), and `31` (`I2F`). Opcode `35` is reserved for the separate
 Direct GEMM fixture, where it denotes `DIRECT_GEMM`; values `36..63` are
 rejected. Opcodes `33` and `34` are the implemented `GEMM_ZERO_LOCAL` and
 `GEMM_ACCUM_HOLD` operations.

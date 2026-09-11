@@ -406,6 +406,74 @@ int npu_drv_complex_fp32_add_payload_encode(
     return NPU_DRV_OK;
 }
 
+int npu_drv_complex_mixed_fma_payload_encode(
+    uint16_t source0_ref,
+    uint16_t source1_ref,
+    uint16_t destination_ref,
+    uint8_t rows,
+    uint16_t length,
+    npu_drv_payload80_t *payload)
+{
+    return npu_drv_complex_mixed_fma_q_payload_encode(
+        source0_ref, source1_ref, destination_ref, rows, length,
+        0u, 0u, 0u, 0u, payload);
+}
+
+int npu_drv_complex_mixed_fma_q_payload_encode(
+    uint16_t source0_ref,
+    uint16_t source1_ref,
+    uint16_t destination_ref,
+    uint8_t rows,
+    uint16_t length,
+    uint8_t input_fixed,
+    uint8_t output_fixed,
+    uint8_t input_fraction_bits,
+    uint8_t output_fraction_bits,
+    npu_drv_payload80_t *payload)
+{
+    uint32_t metadata;
+    int status;
+
+    if (input_fixed > 1u || output_fixed > 1u ||
+        input_fraction_bits > 31u || output_fraction_bits > 31u) {
+        return NPU_DRV_EINVAL;
+    }
+    status = npu_drv_complex_fp32_add_payload_encode(
+        source0_ref, source1_ref, destination_ref, rows, length, payload);
+    if (status != NPU_DRV_OK) {
+        return status;
+    }
+    metadata = (uint32_t)input_fixed |
+        ((uint32_t)output_fixed << 1u) |
+        ((uint32_t)input_fraction_bits << 2u) |
+        ((uint32_t)output_fraction_bits << 7u);
+    return npu_drv_payload_field_set(payload, 0u, 19u, metadata);
+}
+
+int npu_drv_complex_i2f_payload_encode(
+    uint16_t source_ref,
+    uint16_t destination_ref,
+    uint8_t rows,
+    uint16_t length,
+    uint8_t fraction_bits,
+    npu_drv_payload80_t *payload)
+{
+    if (payload == (npu_drv_payload80_t *)0 || rows == 0u || rows > 32u ||
+        length == 0u || length > 256u || fraction_bits > 31u) {
+        return NPU_DRV_EINVAL;
+    }
+    memset(payload, 0, sizeof(*payload));
+    if (npu_drv_payload_field_set(payload, 64u, 16u, source_ref) != NPU_DRV_OK ||
+        npu_drv_payload_field_set(payload, 32u, 16u, destination_ref) != NPU_DRV_OK ||
+        npu_drv_payload_field_set(payload, 27u, 5u, rows - 1u) != NPU_DRV_OK ||
+        npu_drv_payload_field_set(payload, 19u, 8u, length - 1u) != NPU_DRV_OK ||
+        npu_drv_payload_field_set(payload, 0u, 5u, fraction_bits) != NPU_DRV_OK) {
+        memset(payload, 0, sizeof(*payload));
+        return NPU_DRV_EINVAL;
+    }
+    return NPU_DRV_OK;
+}
+
 int npu_drv_complex_fp32_mac_payload_encode(
     uint16_t source0_ref,
     uint16_t source1_ref,
@@ -1028,7 +1096,7 @@ int npu_drv_cmd128_encode(const npu_drv_cmd_fields_t *fields,
     if (fields == (const npu_drv_cmd_fields_t *)0 ||
         command == (npu_drv_cmd128_t *)0 ||
         fields->command_id > NPU_DRV_MAX_COMMAND_ID ||
-        fields->opcode > NPU_DRV_OPCODE_CONTROL_SET_KV_WINDOW ||
+        fields->opcode > NPU_DRV_OPCODE_COMPLEX_MIXED_FMA ||
         !npu_drv_dtype_is_active(fields->dtype) ||
         fields->timeout_class > 3u ||
         (fields->header_flags & (uint8_t)~NPU_DRV_HEADER_FLAGS_MASK) != 0u ||
@@ -1081,7 +1149,7 @@ int npu_drv_cmd128_decode(const npu_drv_cmd128_t *command,
     fields->opcode =
         (npu_drv_opcode_t)(
             (command->hi >> 58u) & UINT64_C(0x3f));
-    if (fields->opcode > NPU_DRV_OPCODE_CONTROL_SET_KV_WINDOW ||
+    if (fields->opcode > NPU_DRV_OPCODE_COMPLEX_MIXED_FMA ||
         !npu_drv_dtype_is_active(fields->dtype) ||
         npu_drv_event_decode(wait0, &fields->wait_event[0]) != NPU_DRV_OK ||
         npu_drv_event_decode(wait1, &fields->wait_event[1]) != NPU_DRV_OK ||

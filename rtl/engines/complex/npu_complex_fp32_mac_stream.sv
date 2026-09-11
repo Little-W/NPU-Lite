@@ -46,47 +46,29 @@ module npu_complex_fp32_mac_stream (
   input  logic [63:0]   l1_rsp_rdata_i,
   input  logic [2:0]    l1_rsp_status_i,
 
-  output logic          mul0_req_valid_o,
-  input  logic          mul0_req_ready_i,
-  output logic [31:0]   mul0_req_lhs_o,
-  output logic [31:0]   mul0_req_rhs_o,
-  output logic          mul0_req_lhs_i32_o,
-  output logic [53:0]   mul0_req_tag_o,
-  input  logic          mul0_rsp_valid_i,
-  output logic          mul0_rsp_ready_o,
-  input  logic [31:0]   mul0_rsp_result_i,
-  input  logic [53:0]   mul0_rsp_tag_i,
+  output logic          fma0_req_valid_o,
+  input  logic          fma0_req_ready_i,
+  output logic [31:0]   fma0_req_a_o,
+  output logic [31:0]   fma0_req_b_o,
+  output logic [31:0]   fma0_req_c_o,
+  output logic          fma0_req_a_i32_o,
+  output logic [22:0]   fma0_req_tag_o,
+  input  logic          fma0_rsp_valid_i,
+  output logic          fma0_rsp_ready_o,
+  input  logic [31:0]   fma0_rsp_result_i,
+  input  logic [22:0]   fma0_rsp_tag_i,
 
-  output logic          mul1_req_valid_o,
-  input  logic          mul1_req_ready_i,
-  output logic [31:0]   mul1_req_lhs_o,
-  output logic [31:0]   mul1_req_rhs_o,
-  output logic          mul1_req_lhs_i32_o,
-  output logic [53:0]   mul1_req_tag_o,
-  input  logic          mul1_rsp_valid_i,
-  output logic          mul1_rsp_ready_o,
-  input  logic [31:0]   mul1_rsp_result_i,
-  input  logic [53:0]   mul1_rsp_tag_i,
-
-  output logic          add0_req_valid_o,
-  input  logic          add0_req_ready_i,
-  output logic [31:0]   add0_req_lhs_o,
-  output logic [31:0]   add0_req_rhs_o,
-  output logic [21:0]   add0_req_tag_o,
-  input  logic          add0_rsp_valid_i,
-  output logic          add0_rsp_ready_o,
-  input  logic [31:0]   add0_rsp_result_i,
-  input  logic [21:0]   add0_rsp_tag_i,
-
-  output logic          add1_req_valid_o,
-  input  logic          add1_req_ready_i,
-  output logic [31:0]   add1_req_lhs_o,
-  output logic [31:0]   add1_req_rhs_o,
-  output logic [21:0]   add1_req_tag_o,
-  input  logic          add1_rsp_valid_i,
-  output logic          add1_rsp_ready_o,
-  input  logic [31:0]   add1_rsp_result_i,
-  input  logic [21:0]   add1_rsp_tag_i
+  output logic          fma1_req_valid_o,
+  input  logic          fma1_req_ready_i,
+  output logic [31:0]   fma1_req_a_o,
+  output logic [31:0]   fma1_req_b_o,
+  output logic [31:0]   fma1_req_c_o,
+  output logic          fma1_req_a_i32_o,
+  output logic [22:0]   fma1_req_tag_o,
+  input  logic          fma1_rsp_valid_i,
+  output logic          fma1_rsp_ready_o,
+  input  logic [31:0]   fma1_rsp_result_i,
+  input  logic [22:0]   fma1_rsp_tag_i
 );
   import npu_engine_pkg::*;
 
@@ -268,88 +250,58 @@ module npu_complex_fp32_mac_stream (
       end
     end
   end
-  wire mul_pair_ready = mul0_req_ready_i && mul1_req_ready_i;
-  wire mul_source_valid = state_q == ST_RUN && !error_q && ready_slot_valid;
-  assign mul0_req_valid_o = mul_source_valid && mul_pair_ready;
-  assign mul1_req_valid_o = mul_source_valid && mul_pair_ready;
+  wire fma_pair_ready = fma0_req_ready_i && fma1_req_ready_i;
+  wire fma_source_valid = state_q == ST_RUN && !error_q && ready_slot_valid;
+  assign fma0_req_valid_o = fma_source_valid && fma_pair_ready;
+  assign fma1_req_valid_o = fma_source_valid && fma_pair_ready;
   wire [21:0] common_s_tag = {
     slot_count_q[ready_slot], slot_dst_q[ready_slot]
   };
-  wire [53:0] second0_tag = {
-    2'd0, slot_data_q[ready_slot][2][31:0],
-    slot_count_q[ready_slot], slot_dst_q[ready_slot][19:3], 1'b1
-  };
-  wire [53:0] second1_tag = {
-    2'd0, slot_data_q[ready_slot][2][63:32],
-    slot_count_q[ready_slot], slot_dst_q[ready_slot][19:3], 1'b1
-  };
-  assign mul0_req_lhs_o = ready_slot_is_second
+  wire [22:0] final_tag = {1'b1, common_s_tag};
+  assign fma0_req_a_o = ready_slot_is_second
       ? slot_product_q[ready_slot][31:0]
       : slot_data_q[ready_slot][0][31:0];
-  assign mul0_req_rhs_o = ready_slot_is_second
+  assign fma0_req_b_o = ready_slot_is_second
       ? slot_data_q[ready_slot][3][31:0]
       : slot_data_q[ready_slot][1][31:0];
-  assign mul0_req_lhs_i32_o = ready_slot_is_second ? 1'b0 : src0_i32_q;
-  assign mul0_req_tag_o = row_scale_enable_q
-      ? (ready_slot_is_second ? second0_tag : {51'd0, ready_slot, 1'b0})
-      : {slot_data_q[ready_slot][2][31:0], common_s_tag};
-  assign mul1_req_lhs_o = ready_slot_is_second
+  assign fma0_req_c_o = row_scale_enable_q && !ready_slot_is_second
+      ? 32'd0 : slot_data_q[ready_slot][2][31:0];
+  assign fma0_req_a_i32_o = ready_slot_is_second ? 1'b0 : src0_i32_q;
+  assign fma0_req_tag_o = row_scale_enable_q && !ready_slot_is_second
+      ? {20'd0, ready_slot, 1'b0} : final_tag;
+  assign fma1_req_a_o = ready_slot_is_second
       ? slot_product_q[ready_slot][63:32]
       : slot_data_q[ready_slot][0][63:32];
-  assign mul1_req_rhs_o = ready_slot_is_second
+  assign fma1_req_b_o = ready_slot_is_second
       ? slot_data_q[ready_slot][3][63:32]
       : slot_data_q[ready_slot][1][63:32];
-  assign mul1_req_lhs_i32_o = ready_slot_is_second ? 1'b0 : src0_i32_q;
-  assign mul1_req_tag_o = row_scale_enable_q
-      ? (ready_slot_is_second ? second1_tag : {51'd0, ready_slot, 1'b0})
-      : {slot_data_q[ready_slot][2][63:32], common_s_tag};
+  assign fma1_req_c_o = row_scale_enable_q && !ready_slot_is_second
+      ? 32'd0 : slot_data_q[ready_slot][2][63:32];
+  assign fma1_req_a_i32_o = ready_slot_is_second ? 1'b0 : src0_i32_q;
+  assign fma1_req_tag_o = fma0_req_tag_o;
 
-  wire mul_input_fire = mul0_req_valid_o;
-  wire mul_first_input_fire = mul_input_fire && !ready_slot_is_second;
-  wire mul_second_input_fire = mul_input_fire && ready_slot_is_second;
-  wire mul_output_valid = mul0_rsp_valid_i && mul1_rsp_valid_i;
-  wire mul_tags_match = row_scale_enable_q
-      ? mul0_rsp_tag_i[19:0] == mul1_rsp_tag_i[19:0]
-      : mul0_rsp_tag_i[21:0] == mul1_rsp_tag_i[21:0];
-  wire mul_output_is_second = row_scale_enable_q && mul0_rsp_tag_i[0];
-  wire add_pair_ready = add0_req_ready_i && add1_req_ready_i;
-  assign add0_req_valid_o = mul_output_valid && mul_tags_match && !error_q &&
-                            (!row_scale_enable_q || mul_output_is_second) &&
-                            add_pair_ready;
-  assign add1_req_valid_o = add0_req_valid_o;
-  assign add0_req_lhs_o = mul0_rsp_result_i;
-  assign add0_req_rhs_o = row_scale_enable_q
-      ? mul0_rsp_tag_i[51:20] : mul0_rsp_tag_i[53:22];
-  assign add0_req_tag_o = row_scale_enable_q
-      ? {mul0_rsp_tag_i[19:18], mul0_rsp_tag_i[17:1], 3'b000}
-      : mul0_rsp_tag_i[21:0];
-  assign add1_req_lhs_o = mul1_rsp_result_i;
-  assign add1_req_rhs_o = row_scale_enable_q
-      ? mul1_rsp_tag_i[51:20] : mul1_rsp_tag_i[53:22];
-  assign add1_req_tag_o = row_scale_enable_q
-      ? {mul1_rsp_tag_i[19:18], mul1_rsp_tag_i[17:1], 3'b000}
-      : mul1_rsp_tag_i[21:0];
-  wire mul_rsp_pair_ready = error_q ||
-      (mul_output_valid && (!mul_tags_match ||
-       (row_scale_enable_q && !mul_output_is_second) || add_pair_ready));
-  assign mul0_rsp_ready_o = mul_rsp_pair_ready;
-  assign mul1_rsp_ready_o = mul_rsp_pair_ready;
-
-  wire add_output_valid = add0_rsp_valid_i && add1_rsp_valid_i;
-  wire add_tags_match = add0_rsp_tag_i == add1_rsp_tag_i;
-  assign out_s_valid = add_output_valid && add_tags_match && !error_q;
+  wire fma_input_fire = fma0_req_valid_o;
+  wire fma_first_input_fire = fma_input_fire && !ready_slot_is_second;
+  wire fma_second_input_fire = fma_input_fire && ready_slot_is_second;
+  wire fma_output_valid = fma0_rsp_valid_i && fma1_rsp_valid_i;
+  wire fma_tags_match = fma0_rsp_tag_i == fma1_rsp_tag_i;
+  wire fma_output_final = fma0_rsp_tag_i[22];
+  assign out_s_valid = fma_output_valid && fma_output_final &&
+                       fma_tags_match && !error_q;
   assign out_s_data = {
-    add0_rsp_tag_i[21:20],
-    add0_rsp_tag_i[19:0],
-    add0_rsp_tag_i[21:20] == 2'd2 ? 8'hff : 8'h0f,
-    add1_rsp_result_i,
-    add0_rsp_result_i
+    fma0_rsp_tag_i[21:20],
+    fma0_rsp_tag_i[19:0],
+    fma0_rsp_tag_i[21:20] == 2'd2 ? 8'hff : 8'h0f,
+    fma1_rsp_result_i,
+    fma0_rsp_result_i
   };
-  wire add_rsp_pair_ready = error_q ||
-      (add_output_valid && (!add_tags_match || out_s_ready));
-  assign add0_rsp_ready_o = add_rsp_pair_ready;
-  assign add1_rsp_ready_o = add_rsp_pair_ready;
-  wire add_output_fire = add_output_valid && add_rsp_pair_ready;
+  wire fma_rsp_pair_ready = error_q ||
+      (fma_output_valid &&
+       (!fma_tags_match || !fma_output_final || out_s_ready));
+  assign fma0_rsp_ready_o = fma_rsp_pair_ready;
+  assign fma1_rsp_ready_o = fma_rsp_pair_ready;
+  wire fma_output_fire = fma_output_valid && fma_rsp_pair_ready;
+  wire fma_final_output_fire = fma_output_fire && fma_output_final;
 
   logic [3:0] compute_inflight_q;
   wire all_slots_idle =
@@ -515,37 +467,30 @@ module npu_complex_fp32_mac_stream (
           end
         end
 
-        if (mul_first_input_fire)
+        if (fma_first_input_fire)
           slot_state_q[ready_slot] <= row_scale_enable_q
               ? SLOT_MUL1_WAIT : SLOT_FREE;
-        if (mul_second_input_fire)
+        if (fma_second_input_fire)
           slot_state_q[ready_slot] <= SLOT_FREE;
 
-        if (mul_output_valid && mul_rsp_pair_ready && mul_tags_match &&
-            row_scale_enable_q && !mul_output_is_second) begin
-          slot_product_q[mul0_rsp_tag_i[2:1]] <= {
-            mul1_rsp_result_i, mul0_rsp_result_i
+        if (fma_output_fire && fma_tags_match && !fma_output_final) begin
+          slot_product_q[fma0_rsp_tag_i[2:1]] <= {
+            fma1_rsp_result_i, fma0_rsp_result_i
           };
-          slot_state_q[mul0_rsp_tag_i[2:1]] <= SLOT_MUL2_READY;
+          slot_state_q[fma0_rsp_tag_i[2:1]] <= SLOT_MUL2_READY;
         end
 
-        unique case ({mul_first_input_fire, add_output_fire})
+        unique case ({fma_first_input_fire, fma_final_output_fire})
           2'b10: compute_inflight_q <= compute_inflight_q + 1'b1;
           2'b01: compute_inflight_q <= compute_inflight_q - 1'b1;
           default: begin end
         endcase
 
-        if (add_output_fire && !add_tags_match && !error_q) begin
+        if (fma_output_valid && fma_rsp_pair_ready &&
+            !fma_tags_match && !error_q) begin
           error_q <= 1'b1;
           status_q <= NPU_STATUS_BAD_DESC;
-          fault_addr_q <= {28'd0, add0_rsp_tag_i[19:0]};
-        end
-
-        if (mul_output_valid && mul_rsp_pair_ready &&
-            !mul_tags_match && !error_q) begin
-          error_q <= 1'b1;
-          status_q <= NPU_STATUS_BAD_DESC;
-          fault_addr_q <= {28'd0, mul0_rsp_tag_i[19:0]};
+          fault_addr_q <= {28'd0, fma0_rsp_tag_i[19:0]};
         end
 
         // Once every accepted L1 request has returned, an error may complete

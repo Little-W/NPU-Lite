@@ -2,6 +2,7 @@
 #include "npu_engine_data_cycle.h"
 
 #include <limits.h>
+#include <math.h>
 #include <string.h>
 
 typedef union {
@@ -1013,6 +1014,12 @@ static int npu_complex_opcode_matches(uint8_t opcode,
     if (opcode == NPU_COMPLEX_FP32_REDUCE_MAC) {
         return function == NPU_FUNC_FP32_MAC;
     }
+    if (opcode == NPU_COMPLEX_MIXED_FMA) {
+        return function == NPU_FUNC_MIXED_FMA;
+    }
+    if (opcode == NPU_COMPLEX_I2F) {
+        return function == NPU_FUNC_I2F;
+    }
     if (opcode == NPU_COMPLEX_FP32_REQUANTIZE) {
         return function == NPU_FUNC_FP32_REQUANTIZE;
     }
@@ -1026,8 +1033,16 @@ static npu_status_t npu_complex_fp32_add_validate(
     const npu_complex_desc_t *desc)
 {
     uint32_t padded_row_bytes;
+    uint32_t element_bytes;
 
-    padded_row_bytes = ((desc->length + 1u) / 2u) * 8u;
+    if (desc->src0.dtype != NPU_DTYPE_INT16 &&
+        desc->src0.dtype != NPU_DTYPE_INT32) {
+        return NPU_STATUS_BAD_DESC;
+    }
+    padded_row_bytes = desc->src0.dtype == NPU_DTYPE_INT16
+        ? ((desc->length + 7u) / 8u) * 16u
+        : ((desc->length + 1u) / 2u) * 8u;
+    element_bytes = desc->src0.dtype == NPU_DTYPE_INT16 ? 2u : 4u;
     if (desc->rows == 0u || desc->rows > 32u ||
         desc->length == 0u || desc->length > 256u ||
         desc->valid_length != desc->length) {
@@ -1036,15 +1051,14 @@ static npu_status_t npu_complex_fp32_add_validate(
     if (desc->src0.space != NPU_SPACE_L1 ||
         desc->src1.space != NPU_SPACE_L1 ||
         desc->dst.space != NPU_SPACE_L1 ||
-        desc->src0.dtype != NPU_DTYPE_INT32 ||
-        desc->src1.dtype != NPU_DTYPE_INT32 ||
-        desc->dst.dtype != NPU_DTYPE_INT32 ||
+        desc->src1.dtype != desc->src0.dtype ||
+        desc->dst.dtype != desc->src0.dtype ||
         desc->src0.row_stride_bytes != padded_row_bytes ||
         desc->src1.row_stride_bytes != padded_row_bytes ||
         desc->dst.row_stride_bytes != padded_row_bytes ||
-        desc->src0.elem_stride_bytes != 4u ||
-        desc->src1.elem_stride_bytes != 4u ||
-        desc->dst.elem_stride_bytes != 4u) {
+        desc->src0.elem_stride_bytes != element_bytes ||
+        desc->src1.elem_stride_bytes != element_bytes ||
+        desc->dst.elem_stride_bytes != element_bytes) {
         return NPU_STATUS_BAD_DESC;
     }
     if (desc->round_mode != NPU_ROUND_NEAREST_EVEN ||
@@ -1079,12 +1093,152 @@ static npu_status_t npu_complex_fp32_add_validate(
     return NPU_STATUS_SUCCESS;
 }
 
+static npu_status_t npu_complex_mixed_fma_validate(
+    const npu_complex_desc_t *desc)
+{
+    uint32_t padded_row_bytes;
+    uint32_t element_bytes;
+
+    if (desc->src0.dtype != NPU_DTYPE_INT16 &&
+        desc->src0.dtype != NPU_DTYPE_INT32) {
+        return NPU_STATUS_BAD_DESC;
+    }
+    padded_row_bytes = desc->src0.dtype == NPU_DTYPE_INT16
+        ? ((desc->length + 7u) / 8u) * 16u
+        : ((desc->length + 1u) / 2u) * 8u;
+    element_bytes = desc->src0.dtype == NPU_DTYPE_INT16 ? 2u : 4u;
+    if (desc->rows == 0u || desc->rows > 32u ||
+        desc->length == 0u || desc->length > 256u ||
+        desc->valid_length != desc->length) {
+        return NPU_STATUS_BAD_SHAPE;
+    }
+    if (desc->src0.space != NPU_SPACE_L1 ||
+        desc->src1.space != NPU_SPACE_L1 ||
+        desc->dst.space != NPU_SPACE_L1 ||
+        desc->src1.dtype != desc->src0.dtype ||
+        desc->dst.dtype != desc->src0.dtype ||
+        desc->src0.row_stride_bytes != padded_row_bytes ||
+        desc->src1.row_stride_bytes != padded_row_bytes ||
+        desc->dst.row_stride_bytes != padded_row_bytes ||
+        desc->src0.elem_stride_bytes != element_bytes ||
+        desc->src1.elem_stride_bytes != element_bytes ||
+        desc->dst.elem_stride_bytes != element_bytes) {
+        return NPU_STATUS_BAD_DESC;
+    }
+    if (desc->round_mode != NPU_ROUND_NEAREST_EVEN ||
+        desc->overflow_mode != NPU_OVERFLOW_SATURATE ||
+        desc->scale_mode != NPU_SCALE_NONE ||
+        desc->mask_mode != NPU_MASK_NONE ||
+        desc->all_mask_mode != NPU_ALL_MASK_WRITE_ZERO ||
+        desc->src1_broadcast != NPU_BROADCAST_NONE ||
+        desc->slice_role != NPU_COMPLEX_SLICE_SINGLE ||
+        desc->scratch_request_elems != 0u ||
+        desc->approx_mode != 0u || desc->stats_mode != 0u ||
+        desc->beta_enable != 0u || desc->strict_numeric != 0u ||
+        desc->fp32_src0_i32 != 0u ||
+        desc->fp32_row_scale_enable != 0u ||
+        desc->quantized_add != 0u || desc->quantized_mul != 0u ||
+        desc->quantized_requant != 0u ||
+        desc->quantized_activation != 0u ||
+        desc->quantized_softmax != 0u || desc->quantized_norm != 0u) {
+        return NPU_STATUS_BAD_DESC;
+    }
+    if (desc->src0_scale != 0.0f || desc->src1_scale != 0.0f ||
+        desc->src2_scale != 0.0f || desc->dst_scale != 0.0f ||
+        desc->src0_zero_point != 0 || desc->src1_zero_point != 0 ||
+        desc->src2_zero_point != 0 || desc->dst_zero_point != 0 ||
+        desc->epsilon != 0.0f || desc->input_clip_min != 0.0f ||
+        desc->input_clip_max != 0.0f ||
+        desc->src0_scale_table_addr != 0u ||
+        desc->dst_scale_table_addr != 0u ||
+        desc->quant_params_addr != 0u || desc->src2.addr != 0u) {
+        return NPU_STATUS_BAD_DESC;
+    }
+    return NPU_STATUS_SUCCESS;
+}
+
+static npu_status_t npu_complex_i2f_validate(
+    const npu_complex_desc_t *desc)
+{
+    uint32_t padded_row_bytes;
+    uint32_t element_bytes;
+
+    if (desc->src0.dtype != NPU_DTYPE_INT16 &&
+        desc->src0.dtype != NPU_DTYPE_INT32) {
+        return NPU_STATUS_BAD_DESC;
+    }
+    padded_row_bytes = desc->src0.dtype == NPU_DTYPE_INT16
+        ? ((desc->length + 7u) / 8u) * 16u
+        : ((desc->length + 1u) / 2u) * 8u;
+    element_bytes = desc->src0.dtype == NPU_DTYPE_INT16 ? 2u : 4u;
+    if (desc->rows == 0u || desc->rows > 32u ||
+        desc->length == 0u || desc->length > 256u ||
+        desc->valid_length != desc->length) {
+        return NPU_STATUS_BAD_SHAPE;
+    }
+    if (desc->src0.space != NPU_SPACE_L1 ||
+        desc->dst.space != NPU_SPACE_L1 ||
+        desc->dst.dtype != desc->src0.dtype ||
+        desc->src0.row_stride_bytes != padded_row_bytes ||
+        desc->dst.row_stride_bytes != padded_row_bytes ||
+        desc->src0.elem_stride_bytes != element_bytes ||
+        desc->dst.elem_stride_bytes != element_bytes ||
+        desc->src1.addr != 0u || desc->src2.addr != 0u) {
+        return NPU_STATUS_BAD_DESC;
+    }
+    if (desc->round_mode != NPU_ROUND_NEAREST_EVEN ||
+        desc->overflow_mode != NPU_OVERFLOW_SATURATE ||
+        desc->scale_mode != NPU_SCALE_NONE ||
+        desc->mask_mode != NPU_MASK_NONE ||
+        desc->all_mask_mode != NPU_ALL_MASK_WRITE_ZERO ||
+        desc->src1_broadcast != NPU_BROADCAST_NONE ||
+        desc->slice_role != NPU_COMPLEX_SLICE_SINGLE ||
+        desc->scratch_request_elems != 0u ||
+        desc->approx_mode != 0u || desc->stats_mode != 0u ||
+        desc->beta_enable != 0u || desc->strict_numeric != 0u ||
+        desc->fp32_src0_i32 != 0u ||
+        desc->fp32_row_scale_enable != 0u ||
+        (desc->mixed_input_fixed + desc->mixed_output_fixed) != 1u ||
+        desc->mixed_input_fraction_bits > 31u ||
+        desc->mixed_output_fraction_bits > 31u ||
+        (desc->mixed_input_fixed != 0u &&
+         desc->mixed_output_fraction_bits != 0u) ||
+        (desc->mixed_output_fixed != 0u &&
+         desc->mixed_input_fraction_bits != 0u) ||
+        desc->quantized_add != 0u || desc->quantized_mul != 0u ||
+        desc->quantized_requant != 0u ||
+        desc->quantized_activation != 0u ||
+        desc->quantized_softmax != 0u || desc->quantized_norm != 0u) {
+        return NPU_STATUS_BAD_DESC;
+    }
+    if (desc->src0_scale != 0.0f || desc->src1_scale != 0.0f ||
+        desc->src2_scale != 0.0f || desc->dst_scale != 0.0f ||
+        desc->src0_zero_point != 0 || desc->src1_zero_point != 0 ||
+        desc->src2_zero_point != 0 || desc->dst_zero_point != 0 ||
+        desc->epsilon != 0.0f || desc->input_clip_min != 0.0f ||
+        desc->input_clip_max != 0.0f ||
+        desc->src0_scale_table_addr != 0u ||
+        desc->dst_scale_table_addr != 0u ||
+        desc->quant_params_addr != 0u) {
+        return NPU_STATUS_BAD_DESC;
+    }
+    return NPU_STATUS_SUCCESS;
+}
+
 static npu_status_t npu_complex_fp32_sum_validate(
     const npu_complex_desc_t *desc)
 {
     uint32_t padded_row_bytes;
+    uint32_t element_bytes;
 
-    padded_row_bytes = ((desc->length + 1u) / 2u) * 8u;
+    if (desc->src0.dtype != NPU_DTYPE_INT16 &&
+        desc->src0.dtype != NPU_DTYPE_INT32) {
+        return NPU_STATUS_BAD_DESC;
+    }
+    padded_row_bytes = desc->src0.dtype == NPU_DTYPE_INT16
+        ? ((desc->length + 7u) / 8u) * 16u
+        : ((desc->length + 1u) / 2u) * 8u;
+    element_bytes = desc->src0.dtype == NPU_DTYPE_INT16 ? 2u : 4u;
     if (desc->rows == 0u || desc->rows > 32u ||
         desc->length == 0u || desc->length > 256u ||
         desc->valid_length != desc->length ||
@@ -1095,12 +1249,11 @@ static npu_status_t npu_complex_fp32_sum_validate(
     }
     if (desc->src0.space != NPU_SPACE_L1 ||
         desc->dst.space != NPU_SPACE_L1 ||
-        desc->src0.dtype != NPU_DTYPE_INT32 ||
-        desc->dst.dtype != NPU_DTYPE_INT32 ||
+        desc->dst.dtype != desc->src0.dtype ||
         desc->src0.row_stride_bytes != padded_row_bytes ||
         desc->dst.row_stride_bytes != 8u ||
-        desc->src0.elem_stride_bytes != 4u ||
-        desc->dst.elem_stride_bytes != 4u) {
+        desc->src0.elem_stride_bytes != element_bytes ||
+        desc->dst.elem_stride_bytes != element_bytes) {
         return NPU_STATUS_BAD_DESC;
     }
     if (desc->round_mode != NPU_ROUND_NEAREST_EVEN ||
@@ -1155,7 +1308,15 @@ static npu_status_t npu_complex_fp32_mac_validate(
          desc->src1_broadcast != NPU_BROADCAST_NONE)) {
         return NPU_STATUS_BAD_DESC;
     }
-    padded_row_bytes = ((desc->length + 1u) / 2u) * 8u;
+    if (desc->src0.dtype == NPU_DTYPE_INT16 &&
+        (reduce_rows != 0 || desc->fp32_src0_i32 != 0u ||
+         desc->fp32_row_scale_enable != 0u ||
+         desc->src1_broadcast != NPU_BROADCAST_NONE)) {
+        return NPU_STATUS_BAD_DESC;
+    }
+    padded_row_bytes = desc->src0.dtype == NPU_DTYPE_INT16
+        ? ((desc->length + 7u) / 8u) * 16u
+        : ((desc->length + 1u) / 2u) * 8u;
     if (reduce_rows != 0 && padded_row_bytes < 64u) {
         padded_row_bytes = 64u;
     }
@@ -1163,8 +1324,9 @@ static npu_status_t npu_complex_fp32_mac_validate(
     fp32_desc.fp32_src0_i32 = 0u;
     fp32_desc.fp32_row_scale_enable = 0u;
     fp32_desc.src1_broadcast = NPU_BROADCAST_NONE;
-    fp32_desc.src0.row_stride_bytes =
-        ((desc->length + 1u) / 2u) * 8u;
+    fp32_desc.src0.row_stride_bytes = desc->src0.dtype == NPU_DTYPE_INT16
+        ? ((desc->length + 7u) / 8u) * 16u
+        : ((desc->length + 1u) / 2u) * 8u;
     fp32_desc.src1.row_stride_bytes = fp32_desc.src0.row_stride_bytes;
     fp32_desc.dst.row_stride_bytes = fp32_desc.src0.row_stride_bytes;
     memset(&fp32_desc.src2, 0, sizeof(fp32_desc.src2));
@@ -1337,9 +1499,17 @@ static npu_status_t npu_complex_validate(const npu_model_t *model,
     npu_status_t status;
 
     if (!npu_complex_opcode_matches(opcode, desc->function)) {
-        if (opcode == NPU_COMPLEX_RECIP) {
-            return NPU_STATUS_ILLEGAL_OPCODE;
-        }
+        return NPU_STATUS_BAD_DESC;
+    }
+    if (desc->mixed_input_fraction_bits > 31u ||
+        desc->mixed_output_fraction_bits > 31u ||
+        desc->mixed_input_fixed > 1u || desc->mixed_output_fixed > 1u ||
+        ((desc->function != NPU_FUNC_MIXED_FMA &&
+          desc->function != NPU_FUNC_I2F) &&
+         (desc->mixed_input_fixed != 0u ||
+          desc->mixed_output_fixed != 0u ||
+          desc->mixed_input_fraction_bits != 0u ||
+          desc->mixed_output_fraction_bits != 0u))) {
         return NPU_STATUS_BAD_DESC;
     }
     if (desc->matrix_compact_a > 1u ||
@@ -1359,6 +1529,12 @@ static npu_status_t npu_complex_validate(const npu_model_t *model,
     }
     if (desc->function == NPU_FUNC_FP32_ADD) {
         return npu_complex_fp32_add_validate(desc);
+    }
+    if (desc->function == NPU_FUNC_MIXED_FMA) {
+        return npu_complex_mixed_fma_validate(desc);
+    }
+    if (desc->function == NPU_FUNC_I2F) {
+        return npu_complex_i2f_validate(desc);
     }
     if (desc->function == NPU_FUNC_FP32_SUM) {
         return npu_complex_fp32_sum_validate(desc);
@@ -3325,7 +3501,8 @@ static npu_status_t npu_complex_preflight(
                 if (status != NPU_STATUS_SUCCESS) {
                     return status;
                 }
-            } else if (desc->function == NPU_FUNC_FP32_ADD ||
+            } else if (desc->function == NPU_FUNC_MIXED_FMA ||
+                       desc->function == NPU_FUNC_FP32_ADD ||
                        desc->function == NPU_FUNC_FP32_MAC) {
                 status = npu_tensor_read(model, &desc->src1, 0u,
                                          row, element, &value);
@@ -3552,52 +3729,8 @@ static uint32_t npu_complex_i32_to_fp32_bits(int32_t value)
     return result.bits;
 }
 
-static uint32_t npu_complex_fp32_mul_bits(uint32_t lhs_bits,
-                                          uint32_t rhs_bits)
-{
-    npu_complex_float_bits_t lhs;
-    npu_complex_float_bits_t rhs;
-    npu_complex_float_bits_t result;
-    volatile float rounded;
-    int lhs_nan;
-    int rhs_nan;
-    int lhs_inf;
-    int rhs_inf;
-
-    lhs_nan = (lhs_bits & UINT32_C(0x7f800000)) ==
-                  UINT32_C(0x7f800000) &&
-              (lhs_bits & UINT32_C(0x007fffff)) != 0u;
-    rhs_nan = (rhs_bits & UINT32_C(0x7f800000)) ==
-                  UINT32_C(0x7f800000) &&
-              (rhs_bits & UINT32_C(0x007fffff)) != 0u;
-    lhs_inf = (lhs_bits & UINT32_C(0x7fffffff)) ==
-              UINT32_C(0x7f800000);
-    rhs_inf = (rhs_bits & UINT32_C(0x7fffffff)) ==
-              UINT32_C(0x7f800000);
-    if (lhs_nan || rhs_nan ||
-        (lhs_inf && (rhs_bits & UINT32_C(0x7fffffff)) == 0u) ||
-        (rhs_inf && (lhs_bits & UINT32_C(0x7fffffff)) == 0u)) {
-        return UINT32_C(0x7fc00000);
-    }
-    if (lhs_inf || rhs_inf) {
-        return ((lhs_bits ^ rhs_bits) & UINT32_C(0x80000000)) |
-               UINT32_C(0x7f800000);
-    }
-    if ((lhs_bits & UINT32_C(0x7fffffff)) == 0u ||
-        (rhs_bits & UINT32_C(0x7fffffff)) == 0u) {
-        return (lhs_bits ^ rhs_bits) & UINT32_C(0x80000000);
-    }
-    lhs.bits = lhs_bits;
-    rhs.bits = rhs_bits;
-    rounded = lhs.value * rhs.value;
-    result.value = rounded;
-    if ((result.bits & UINT32_C(0x7f800000)) ==
-            UINT32_C(0x7f800000) &&
-        (result.bits & UINT32_C(0x007fffff)) != 0u) {
-        return UINT32_C(0x7fc00000);
-    }
-    return result.bits;
-}
+static float npu_complex_fp16_to_float(uint16_t bits);
+static uint16_t npu_complex_float_to_fp16(float value);
 
 static npu_status_t npu_complex_fp32_add(
     npu_model_t *model,
@@ -3623,13 +3756,323 @@ static npu_status_t npu_complex_fp32_add(
             if (status != NPU_STATUS_SUCCESS) {
                 return status;
             }
-            result = npu_complex_fp32_add_bits(
-                (uint32_t)lhs, (uint32_t)rhs);
+            if (desc->src0.dtype == NPU_DTYPE_INT16) {
+                volatile float rounded =
+                    npu_complex_fp16_to_float((uint16_t)lhs) +
+                    npu_complex_fp16_to_float((uint16_t)rhs);
+                result = (uint32_t)npu_complex_float_to_fp16(rounded);
+            } else {
+                result = npu_complex_fp32_add_bits(
+                    (uint32_t)lhs, (uint32_t)rhs);
+            }
             status = npu_tensor_write(model, &desc->dst, 0u,
                                       row, element, (int32_t)result);
             if (status != NPU_STATUS_SUCCESS) {
                 return status;
             }
+            (*progress)++;
+        }
+    }
+    return NPU_STATUS_SUCCESS;
+}
+
+static float npu_complex_fp16_to_float(uint16_t bits)
+{
+    npu_complex_float_bits_t result;
+    uint32_t sign = ((uint32_t)bits & UINT32_C(0x8000)) << 16u;
+    uint32_t exponent = ((uint32_t)bits >> 10u) & UINT32_C(0x1f);
+    uint32_t fraction = (uint32_t)bits & UINT32_C(0x03ff);
+
+    if (exponent == 0u) {
+        uint32_t shift = 0u;
+        if (fraction == 0u) {
+            result.bits = sign;
+            return result.value;
+        }
+        while ((fraction & UINT32_C(0x0400)) == 0u) {
+            fraction <<= 1u;
+            shift++;
+        }
+        fraction &= UINT32_C(0x03ff);
+        result.bits = sign | ((UINT32_C(113) - shift) << 23u) |
+                      (fraction << 13u);
+        return result.value;
+    }
+    if (exponent == 31u) {
+        result.bits = sign | UINT32_C(0x7f800000) | (fraction << 13u);
+        if (fraction != 0u) {
+            result.bits |= UINT32_C(0x00400000);
+        }
+        return result.value;
+    }
+    result.bits = sign | ((exponent + UINT32_C(112)) << 23u) |
+                  (fraction << 13u);
+    return result.value;
+}
+
+static uint16_t npu_complex_float_to_fp16(float value)
+{
+    npu_complex_float_bits_t source;
+    uint32_t sign;
+    uint32_t exponent;
+    uint32_t fraction;
+    int32_t unbiased;
+
+    source.value = value;
+    sign = (source.bits >> 16u) & UINT32_C(0x8000);
+    exponent = (source.bits >> 23u) & UINT32_C(0xff);
+    fraction = source.bits & UINT32_C(0x007fffff);
+    if (exponent == 255u) {
+        if (fraction != 0u) {
+            return UINT16_C(0x7e00);
+        }
+        return (uint16_t)(sign | UINT32_C(0x7c00));
+    }
+    unbiased = (int32_t)exponent - 127;
+    if (unbiased > 15) {
+        return (uint16_t)(sign | UINT32_C(0x7c00));
+    }
+    if (unbiased >= -14) {
+        uint32_t rounded = ((uint32_t)(unbiased + 15) << 10u) |
+                           (fraction >> 13u);
+        uint32_t remainder = fraction & UINT32_C(0x1fff);
+        if (remainder > UINT32_C(0x1000) ||
+            (remainder == UINT32_C(0x1000) && (rounded & 1u) != 0u)) {
+            rounded++;
+        }
+        if (rounded >= UINT32_C(0x7c00)) {
+            rounded = UINT32_C(0x7c00);
+        }
+        return (uint16_t)(sign | rounded);
+    }
+    {
+        uint32_t significand = UINT32_C(0x00800000) | fraction;
+        uint32_t shift = (uint32_t)(-unbiased - 1);
+        uint32_t rounded = shift < 32u ? significand >> shift : 0u;
+        uint32_t remainder = shift < 32u
+            ? significand & ((UINT32_C(1) << shift) - 1u)
+            : significand;
+        uint32_t halfway = shift < 32u
+            ? UINT32_C(1) << (shift - 1u) : UINT32_MAX;
+        if (remainder > halfway ||
+            (remainder == halfway && (rounded & 1u) != 0u)) {
+            rounded++;
+        }
+        return (uint16_t)(sign | rounded);
+    }
+}
+
+static uint16_t npu_complex_fp16_add_bits(uint16_t lhs, uint16_t rhs)
+{
+    volatile float rounded = npu_complex_fp16_to_float(lhs) +
+                             npu_complex_fp16_to_float(rhs);
+    return npu_complex_float_to_fp16(rounded);
+}
+
+static uint32_t npu_complex_fp32_fma_bits(uint32_t a_bits,
+                                           uint32_t b_bits,
+                                           uint32_t c_bits)
+{
+    npu_complex_float_bits_t a;
+    npu_complex_float_bits_t b;
+    npu_complex_float_bits_t c;
+    npu_complex_float_bits_t result;
+    volatile float rounded;
+
+    a.bits = a_bits;
+    b.bits = b_bits;
+    c.bits = c_bits;
+    rounded = fmaf(a.value, b.value, c.value);
+    result.value = rounded;
+    if ((result.bits & UINT32_C(0x7f800000)) == UINT32_C(0x7f800000) &&
+        (result.bits & UINT32_C(0x007fffff)) != 0u) {
+        return UINT32_C(0x7fc00000);
+    }
+    return result.bits;
+}
+
+static float npu_complex_fixed_to_float(int32_t value,
+                                        npu_dtype_t dtype,
+                                        uint8_t fraction_bits)
+{
+    volatile float scaled;
+
+    scaled = scalbnf((float)value, -(int)fraction_bits);
+    if (dtype == NPU_DTYPE_INT16) {
+        return npu_complex_fp16_to_float(
+            npu_complex_float_to_fp16(scaled));
+    }
+    return scaled;
+}
+
+static uint32_t npu_complex_float_to_bits(float value)
+{
+    npu_complex_float_bits_t bits;
+
+    bits.value = value;
+    return bits.bits;
+}
+
+static int32_t npu_complex_float_to_fixed(float value,
+                                          npu_dtype_t dtype,
+                                          uint8_t fraction_bits)
+{
+    double scaled;
+    double base;
+    double remainder;
+    double minimum = dtype == NPU_DTYPE_INT16
+        ? (double)INT16_MIN : (double)INT32_MIN;
+    double maximum = dtype == NPU_DTYPE_INT16
+        ? (double)INT16_MAX : (double)INT32_MAX;
+
+    if (isnan(value)) {
+        return 0;
+    }
+    if (isinf(value)) {
+        return signbit(value) ? (int32_t)minimum : (int32_t)maximum;
+    }
+    scaled = scalbn((double)value, (int)fraction_bits);
+    if (scaled <= minimum) {
+        return (int32_t)minimum;
+    }
+    if (scaled >= maximum) {
+        return (int32_t)maximum;
+    }
+    base = floor(scaled);
+    remainder = scaled - base;
+    if (remainder > 0.5 ||
+        (remainder == 0.5 && fmod(fabs(base), 2.0) == 1.0)) {
+        base += 1.0;
+    }
+    return (int32_t)base;
+}
+
+static npu_status_t npu_complex_mixed_fma(
+    npu_model_t *model,
+    const npu_complex_desc_t *desc,
+    uint64_t *progress)
+{
+    uint32_t row;
+    uint32_t element;
+    int32_t a;
+    int32_t b;
+    int32_t c;
+    uint32_t result;
+    float a_value;
+    float b_value;
+    float c_value;
+    float fma_value;
+    npu_status_t status;
+
+    for (row = 0u; row < desc->rows; row++) {
+        for (element = 0u; element < desc->length; element++) {
+            status = npu_tensor_read(model, &desc->src0, 0u, row, element, &a);
+            if (status != NPU_STATUS_SUCCESS) return status;
+            status = npu_tensor_read(model, &desc->src1, 0u, row, element, &b);
+            if (status != NPU_STATUS_SUCCESS) return status;
+            status = npu_tensor_read(model, &desc->dst, 0u, row, element, &c);
+            if (status != NPU_STATUS_SUCCESS) return status;
+            if (desc->mixed_input_fixed != 0u) {
+                a_value = npu_complex_fixed_to_float(
+                    a, desc->src0.dtype,
+                    desc->mixed_input_fraction_bits);
+                b_value = npu_complex_fixed_to_float(
+                    b, desc->src0.dtype,
+                    desc->mixed_input_fraction_bits);
+                c_value = npu_complex_fixed_to_float(
+                    c, desc->src0.dtype,
+                    desc->mixed_input_fraction_bits);
+                fma_value = fmaf(a_value, b_value, c_value);
+                if (desc->src0.dtype == NPU_DTYPE_INT16) {
+                    fma_value = npu_complex_fp16_to_float(
+                        npu_complex_float_to_fp16(fma_value));
+                }
+                if (desc->mixed_output_fixed != 0u) {
+                    result = (uint32_t)npu_complex_float_to_fixed(
+                        fma_value, desc->src0.dtype,
+                        desc->mixed_output_fraction_bits);
+                } else if (desc->src0.dtype == NPU_DTYPE_INT16) {
+                    result = (uint32_t)npu_complex_float_to_fp16(fma_value);
+                } else {
+                    result = npu_complex_float_to_bits(fma_value);
+                }
+            } else if (desc->src0.dtype == NPU_DTYPE_INT32) {
+                result = npu_complex_fp32_fma_bits(
+                    (uint32_t)a, (uint32_t)b, (uint32_t)c);
+            } else {
+                float rounded = fmaf(
+                    npu_complex_fp16_to_float((uint16_t)a),
+                    npu_complex_fp16_to_float((uint16_t)b),
+                    npu_complex_fp16_to_float((uint16_t)c));
+                result = npu_complex_float_to_fp16(rounded);
+            }
+            if (desc->mixed_output_fixed != 0u &&
+                desc->mixed_input_fixed == 0u) {
+                if (desc->src0.dtype == NPU_DTYPE_INT32) {
+                    npu_complex_float_bits_t bits;
+                    bits.bits = result;
+                    result = (uint32_t)npu_complex_float_to_fixed(
+                        bits.value, desc->src0.dtype,
+                        desc->mixed_output_fraction_bits);
+                } else {
+                    result = (uint32_t)npu_complex_float_to_fixed(
+                        npu_complex_fp16_to_float((uint16_t)result),
+                        desc->src0.dtype,
+                        desc->mixed_output_fraction_bits);
+                }
+            }
+            status = npu_tensor_write(
+                model, &desc->dst, 0u, row, element, (int32_t)result);
+            if (status != NPU_STATUS_SUCCESS) return status;
+            (*progress)++;
+        }
+    }
+    return NPU_STATUS_SUCCESS;
+}
+
+static npu_status_t npu_complex_i2f_tensor(
+    npu_model_t *model,
+    const npu_complex_desc_t *desc,
+    uint64_t *progress)
+{
+    uint32_t row;
+    uint32_t element;
+    int32_t input;
+    uint32_t result;
+    npu_status_t status;
+
+    for (row = 0u; row < desc->rows; row++) {
+        for (element = 0u; element < desc->length; element++) {
+            npu_complex_float_bits_t bits;
+            float converted;
+
+            status = npu_tensor_read(
+                model, &desc->src0, 0u, row, element, &input);
+            if (status != NPU_STATUS_SUCCESS) return status;
+            if (desc->mixed_output_fixed != 0u) {
+                if (desc->src0.dtype == NPU_DTYPE_INT16) {
+                    converted = npu_complex_fp16_to_float((uint16_t)input);
+                } else {
+                    bits.bits = (uint32_t)input;
+                    converted = bits.value;
+                }
+                result = (uint32_t)npu_complex_float_to_fixed(
+                    converted, desc->src0.dtype,
+                    desc->mixed_output_fraction_bits);
+            } else {
+                converted = npu_complex_fixed_to_float(
+                    input, desc->src0.dtype,
+                    desc->mixed_input_fraction_bits);
+                if (desc->src0.dtype == NPU_DTYPE_INT16) {
+                    result = npu_complex_float_to_fp16(converted);
+                } else {
+                    bits.value = converted;
+                    result = bits.bits;
+                }
+            }
+            status = npu_tensor_write(
+                model, &desc->dst, 0u, row, element, (int32_t)result);
+            if (status != NPU_STATUS_SUCCESS) return status;
             (*progress)++;
         }
     }
@@ -3682,17 +4125,35 @@ static npu_status_t npu_complex_fp32_mac(
             if (status != NPU_STATUS_SUCCESS) {
                 return status;
             }
+            if (desc->src0.dtype == NPU_DTYPE_INT16) {
+                volatile float rounded = fmaf(
+                    npu_complex_fp16_to_float((uint16_t)src0),
+                    npu_complex_fp16_to_float((uint16_t)src1),
+                    npu_complex_fp16_to_float((uint16_t)accumulator));
+                result_bits = (uint32_t)npu_complex_float_to_fp16(rounded);
+                status = npu_tensor_write(
+                    model, &desc->dst, 0u, row, element,
+                    (int32_t)result_bits);
+                if (status != NPU_STATUS_SUCCESS) {
+                    return status;
+                }
+                (*progress)++;
+                continue;
+            }
             lhs_bits = desc->fp32_src0_i32 != 0u
                 ? npu_complex_i32_to_fp32_bits(src0)
                 : (uint32_t)src0;
-            product_bits = npu_complex_fp32_mul_bits(
-                lhs_bits, (uint32_t)src1);
             if (desc->fp32_row_scale_enable != 0u) {
-                product_bits = npu_complex_fp32_mul_bits(
-                    product_bits, (uint32_t)row_scale);
+                product_bits = npu_complex_fp32_fma_bits(
+                    lhs_bits, (uint32_t)src1, 0u);
+                result_bits = npu_complex_fp32_fma_bits(
+                    product_bits, (uint32_t)row_scale,
+                    (uint32_t)accumulator);
+            } else {
+                result_bits = npu_complex_fp32_fma_bits(
+                    lhs_bits, (uint32_t)src1,
+                    (uint32_t)accumulator);
             }
-            result_bits = npu_complex_fp32_add_bits(
-                product_bits, (uint32_t)accumulator);
             status = npu_tensor_write(model, &desc->dst, 0u,
                                       opcode == NPU_COMPLEX_FP32_REDUCE_MAC
                                           ? 0u : row,
@@ -3715,6 +4176,7 @@ static npu_status_t npu_complex_fp32_sum(
 {
     uint32_t accum[8];
     uint32_t work[8];
+    uint16_t pair16[4];
     uint32_t row;
     uint32_t beat;
     uint32_t lane;
@@ -3751,44 +4213,80 @@ static npu_status_t npu_complex_fp32_sum(
     }
 
     for (row = 0u; row < desc->rows; row++) {
-        for (lane = 0u; lane < 8u; lane++) {
-            accum[lane] = 0u;
-        }
-        for (beat = 0u; beat < (desc->length + 1u) / 2u; beat++) {
-            status = npu_tensor_read(model, &desc->src0, 0u,
-                                     row, beat * 2u, &value);
-            if (status != NPU_STATUS_SUCCESS) {
-                return status;
+        if (desc->src0.dtype == NPU_DTYPE_INT16) {
+            sum = 0u;
+            for (beat = 0u; beat < (desc->length + 7u) / 8u; beat++) {
+                for (lane = 0u; lane < 4u; lane++) {
+                    uint32_t element = beat * 8u + lane * 2u;
+                    lhs = 0u;
+                    rhs = 0u;
+                    if (element < desc->length) {
+                        status = npu_tensor_read(
+                            model, &desc->src0, 0u, row, element, &value);
+                        if (status != NPU_STATUS_SUCCESS) return status;
+                        lhs = (uint16_t)value;
+                    }
+                    if (element + 1u < desc->length) {
+                        status = npu_tensor_read(
+                            model, &desc->src0, 0u, row, element + 1u,
+                            &value);
+                        if (status != NPU_STATUS_SUCCESS) return status;
+                        rhs = (uint16_t)value;
+                    }
+                    pair16[lane] = npu_complex_fp16_add_bits(
+                        (uint16_t)lhs, (uint16_t)rhs);
+                }
+                lhs = npu_complex_fp16_add_bits(pair16[0], pair16[1]);
+                rhs = npu_complex_fp16_add_bits(pair16[2], pair16[3]);
+                pair = npu_complex_fp16_add_bits(
+                    (uint16_t)lhs, (uint16_t)rhs);
+                sum = npu_complex_fp16_add_bits(
+                    (uint16_t)sum, (uint16_t)pair);
             }
-            lhs = (uint32_t)value;
-            rhs = 0u;
-            if (beat * 2u + 1u < desc->length) {
+        } else {
+            for (lane = 0u; lane < 8u; lane++) {
+                accum[lane] = 0u;
+            }
+            for (beat = 0u; beat < (desc->length + 1u) / 2u; beat++) {
                 status = npu_tensor_read(model, &desc->src0, 0u,
-                                         row, beat * 2u + 1u, &value);
+                                         row, beat * 2u, &value);
                 if (status != NPU_STATUS_SUCCESS) {
                     return status;
                 }
-                rhs = (uint32_t)value;
+                lhs = (uint32_t)value;
+                rhs = 0u;
+                if (beat * 2u + 1u < desc->length) {
+                    status = npu_tensor_read(model, &desc->src0, 0u,
+                                             row, beat * 2u + 1u, &value);
+                    if (status != NPU_STATUS_SUCCESS) {
+                        return status;
+                    }
+                    rhs = (uint32_t)value;
+                }
+                pair = npu_complex_fp32_add_bits(lhs, rhs);
+                lane = beat & 7u;
+                accum[lane] = npu_complex_fp32_add_bits(accum[lane], pair);
             }
-            pair = npu_complex_fp32_add_bits(lhs, rhs);
-            lane = beat & 7u;
-            accum[lane] = npu_complex_fp32_add_bits(accum[lane], pair);
-        }
-        for (lane = 0u; lane < 8u; lane++) {
-            work[lane] = accum[lane];
-        }
-        for (count = 8u; count > 1u; count >>= 1u) {
-            for (lane = 0u; lane < count / 2u; lane++) {
-                work[lane] = npu_complex_fp32_add_bits(
-                    work[lane * 2u], work[lane * 2u + 1u]);
+            for (lane = 0u; lane < 8u; lane++) {
+                work[lane] = accum[lane];
             }
+            for (count = 8u; count > 1u; count >>= 1u) {
+                for (lane = 0u; lane < count / 2u; lane++) {
+                    work[lane] = npu_complex_fp32_add_bits(
+                        work[lane * 2u], work[lane * 2u + 1u]);
+                }
+            }
+            sum = work[0];
         }
-        sum = work[0];
 
         if (desc->slice_role == NPU_COMPLEX_SLICE_REDUCE0_PARTIAL) {
             if (model->cme_slice_active != 0u) {
-                sum = npu_complex_fp32_add_bits(
-                    model->cme_slice_fp32_sum_bits, sum);
+                sum = desc->src0.dtype == NPU_DTYPE_INT16
+                    ? npu_complex_fp16_add_bits(
+                        (uint16_t)model->cme_slice_fp32_sum_bits,
+                        (uint16_t)sum)
+                    : npu_complex_fp32_add_bits(
+                        model->cme_slice_fp32_sum_bits, sum);
             } else {
                 model->cme_slice_active = 1u;
                 model->cme_slice_opcode = opcode;
@@ -3801,8 +4299,12 @@ static npu_status_t npu_complex_fp32_sum(
             return NPU_STATUS_SUCCESS;
         }
         if (desc->slice_role == NPU_COMPLEX_SLICE_REDUCE0_FINAL) {
-            sum = npu_complex_fp32_add_bits(
-                model->cme_slice_fp32_sum_bits, sum);
+            sum = desc->src0.dtype == NPU_DTYPE_INT16
+                ? npu_complex_fp16_add_bits(
+                    (uint16_t)model->cme_slice_fp32_sum_bits,
+                    (uint16_t)sum)
+                : npu_complex_fp32_add_bits(
+                    model->cme_slice_fp32_sum_bits, sum);
         }
         status = npu_tensor_write(model, &desc->dst, 0u,
                                   row, 0u, (int32_t)sum);
@@ -3979,6 +4481,12 @@ npu_status_t npu_complex_execute(npu_model_t *model,
     }
     if (desc->function == NPU_FUNC_FP32_ADD) {
         return npu_complex_fp32_add(model, desc, progress);
+    }
+    if (desc->function == NPU_FUNC_MIXED_FMA) {
+        return npu_complex_mixed_fma(model, desc, progress);
+    }
+    if (desc->function == NPU_FUNC_I2F) {
+        return npu_complex_i2f_tensor(model, desc, progress);
     }
     if (desc->function == NPU_FUNC_FP32_MAC) {
         return npu_complex_fp32_mac(model, opcode, desc, progress);

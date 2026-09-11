@@ -21,17 +21,13 @@ module tb_npu_complex_fp32_mac_stream;
   logic rsp_valid, rsp_ready;
   logic [63:0] rsp_rdata;
   logic [2:0] rsp_status;
-  logic mul0_req_valid, mul0_req_ready, mul0_req_i32;
-  logic mul1_req_valid, mul1_req_ready, mul1_req_i32;
-  logic mul0_rsp_valid, mul0_rsp_ready, mul1_rsp_valid, mul1_rsp_ready;
-  logic [31:0] mul0_req_lhs, mul0_req_rhs, mul0_rsp_result;
-  logic [31:0] mul1_req_lhs, mul1_req_rhs, mul1_rsp_result;
-  logic [53:0] mul0_req_tag, mul0_rsp_tag, mul1_req_tag, mul1_rsp_tag;
-  logic add0_req_valid, add0_req_ready, add0_rsp_valid, add0_rsp_ready;
-  logic add1_req_valid, add1_req_ready, add1_rsp_valid, add1_rsp_ready;
-  logic [31:0] add0_req_lhs, add0_req_rhs, add0_rsp_result;
-  logic [31:0] add1_req_lhs, add1_req_rhs, add1_rsp_result;
-  logic [21:0] add0_req_tag, add0_rsp_tag, add1_req_tag, add1_rsp_tag;
+  logic fma0_req_valid, fma0_req_ready, fma0_req_i32;
+  logic fma1_req_valid, fma1_req_ready, fma1_req_i32;
+  logic fma0_rsp_valid, fma0_rsp_ready, fma1_rsp_valid, fma1_rsp_ready;
+  logic [31:0] fma0_req_a, fma0_req_b, fma0_req_c, fma0_rsp_result;
+  logic [31:0] fma1_req_a, fma1_req_b, fma1_req_c, fma1_rsp_result;
+  logic [63:0] fma0_rsp_result_wide, fma1_rsp_result_wide;
+  logic [53:0] fma0_req_tag, fma0_rsp_tag, fma1_req_tag, fma1_rsp_tag;
   integer index, row, request_count, cycle_count;
   logic [31:0] expected [0:29];
 
@@ -90,58 +86,43 @@ module tb_npu_complex_fp32_mac_stream;
     .l1_req_wdata_o(req_wdata), .l1_req_wstrb_o(req_wstrb),
     .l1_rsp_valid_i(rsp_valid), .l1_rsp_ready_o(rsp_ready),
     .l1_rsp_rdata_i(rsp_rdata), .l1_rsp_status_i(rsp_status),
-    .mul0_req_valid_o(mul0_req_valid), .mul0_req_ready_i(mul0_req_ready),
-    .mul0_req_lhs_o(mul0_req_lhs), .mul0_req_rhs_o(mul0_req_rhs),
-    .mul0_req_lhs_i32_o(mul0_req_i32), .mul0_req_tag_o(mul0_req_tag),
-    .mul0_rsp_valid_i(mul0_rsp_valid), .mul0_rsp_ready_o(mul0_rsp_ready),
-    .mul0_rsp_result_i(mul0_rsp_result), .mul0_rsp_tag_i(mul0_rsp_tag),
-    .mul1_req_valid_o(mul1_req_valid), .mul1_req_ready_i(mul1_req_ready),
-    .mul1_req_lhs_o(mul1_req_lhs), .mul1_req_rhs_o(mul1_req_rhs),
-    .mul1_req_lhs_i32_o(mul1_req_i32), .mul1_req_tag_o(mul1_req_tag),
-    .mul1_rsp_valid_i(mul1_rsp_valid), .mul1_rsp_ready_o(mul1_rsp_ready),
-    .mul1_rsp_result_i(mul1_rsp_result), .mul1_rsp_tag_i(mul1_rsp_tag),
-    .add0_req_valid_o(add0_req_valid), .add0_req_ready_i(add0_req_ready),
-    .add0_req_lhs_o(add0_req_lhs), .add0_req_rhs_o(add0_req_rhs),
-    .add0_req_tag_o(add0_req_tag), .add0_rsp_valid_i(add0_rsp_valid),
-    .add0_rsp_ready_o(add0_rsp_ready),
-    .add0_rsp_result_i(add0_rsp_result), .add0_rsp_tag_i(add0_rsp_tag),
-    .add1_req_valid_o(add1_req_valid), .add1_req_ready_i(add1_req_ready),
-    .add1_req_lhs_o(add1_req_lhs), .add1_req_rhs_o(add1_req_rhs),
-    .add1_req_tag_o(add1_req_tag), .add1_rsp_valid_i(add1_rsp_valid),
-    .add1_rsp_ready_o(add1_rsp_ready),
-    .add1_rsp_result_i(add1_rsp_result), .add1_rsp_tag_i(add1_rsp_tag)
+    .fma0_req_valid_o(fma0_req_valid), .fma0_req_ready_i(fma0_req_ready),
+    .fma0_req_a_o(fma0_req_a), .fma0_req_b_o(fma0_req_b),
+    .fma0_req_c_o(fma0_req_c), .fma0_req_a_i32_o(fma0_req_i32),
+    .fma0_req_tag_o(fma0_req_tag), .fma0_rsp_valid_i(fma0_rsp_valid),
+    .fma0_rsp_ready_o(fma0_rsp_ready), .fma0_rsp_result_i(fma0_rsp_result),
+    .fma0_rsp_tag_i(fma0_rsp_tag),
+    .fma1_req_valid_o(fma1_req_valid), .fma1_req_ready_i(fma1_req_ready),
+    .fma1_req_a_o(fma1_req_a), .fma1_req_b_o(fma1_req_b),
+    .fma1_req_c_o(fma1_req_c), .fma1_req_a_i32_o(fma1_req_i32),
+    .fma1_req_tag_o(fma1_req_tag), .fma1_rsp_valid_i(fma1_rsp_valid),
+    .fma1_rsp_ready_o(fma1_rsp_ready), .fma1_rsp_result_i(fma1_rsp_result),
+    .fma1_rsp_tag_i(fma1_rsp_tag)
   );
 
-  npu_fp32_mul_pipeline #(.TAG_WIDTH(54)) mul_lane0 (
+  npu_mixed_fma_pipeline #(.TAG_WIDTH(54)) fma_lane0 (
     .clk_i(clk), .reset_n(reset_n), .clear_i(task_valid && task_ready),
-    .s_valid_i(mul0_req_valid), .s_ready_o(mul0_req_ready),
-    .s_lhs_i(mul0_req_lhs), .s_rhs_i(mul0_req_rhs),
-    .s_lhs_i32_i(mul0_req_i32), .s_tag_i(mul0_req_tag),
-    .m_valid_o(mul0_rsp_valid), .m_ready_i(mul0_rsp_ready),
-    .m_result_o(mul0_rsp_result), .m_tag_o(mul0_rsp_tag)
+    .s_valid_i(fma0_req_valid), .s_ready_o(fma0_req_ready), .s_fp16_i(1'b0),
+    .s_a_i({32'd0, fma0_req_a}), .s_b_i({32'd0, fma0_req_b}),
+    .s_c_i({32'd0, fma0_req_c}), .s_a_i32_i(fma0_req_i32),
+    .s_a_fraction_bits_i(5'd0),
+    .s_tag_i(fma0_req_tag), .m_valid_o(fma0_rsp_valid),
+    .m_ready_i(fma0_rsp_ready), .m_result_o(fma0_rsp_result_wide),
+    .m_tag_o(fma0_rsp_tag)
   );
-  npu_fp32_mul_pipeline #(.TAG_WIDTH(54)) mul_lane1 (
+  npu_mixed_fma_pipeline #(.TAG_WIDTH(54)) fma_lane1 (
     .clk_i(clk), .reset_n(reset_n), .clear_i(task_valid && task_ready),
-    .s_valid_i(mul1_req_valid), .s_ready_o(mul1_req_ready),
-    .s_lhs_i(mul1_req_lhs), .s_rhs_i(mul1_req_rhs),
-    .s_lhs_i32_i(mul1_req_i32), .s_tag_i(mul1_req_tag),
-    .m_valid_o(mul1_rsp_valid), .m_ready_i(mul1_rsp_ready),
-    .m_result_o(mul1_rsp_result), .m_tag_o(mul1_rsp_tag)
+    .s_valid_i(fma1_req_valid), .s_ready_o(fma1_req_ready), .s_fp16_i(1'b0),
+    .s_a_i({32'd0, fma1_req_a}), .s_b_i({32'd0, fma1_req_b}),
+    .s_c_i({32'd0, fma1_req_c}), .s_a_i32_i(fma1_req_i32),
+    .s_a_fraction_bits_i(5'd0),
+    .s_tag_i(fma1_req_tag), .m_valid_o(fma1_rsp_valid),
+    .m_ready_i(fma1_rsp_ready), .m_result_o(fma1_rsp_result_wide),
+    .m_tag_o(fma1_rsp_tag)
   );
-  npu_fp32_add_pipeline #(.TAG_WIDTH(22)) add_lane0 (
-    .clk_i(clk), .reset_n(reset_n), .clear_i(task_valid && task_ready),
-    .s_valid_i(add0_req_valid), .s_ready_o(add0_req_ready),
-    .s_lhs_i(add0_req_lhs), .s_rhs_i(add0_req_rhs), .s_tag_i(add0_req_tag),
-    .m_valid_o(add0_rsp_valid), .m_ready_i(add0_rsp_ready),
-    .m_result_o(add0_rsp_result), .m_tag_o(add0_rsp_tag)
-  );
-  npu_fp32_add_pipeline #(.TAG_WIDTH(22)) add_lane1 (
-    .clk_i(clk), .reset_n(reset_n), .clear_i(task_valid && task_ready),
-    .s_valid_i(add1_req_valid), .s_ready_o(add1_req_ready),
-    .s_lhs_i(add1_req_lhs), .s_rhs_i(add1_req_rhs), .s_tag_i(add1_req_tag),
-    .m_valid_o(add1_rsp_valid), .m_ready_i(add1_rsp_ready),
-    .m_result_o(add1_rsp_result), .m_tag_o(add1_rsp_tag)
-  );
+
+  assign fma0_rsp_result = fma0_rsp_result_wide[31:0];
+  assign fma1_rsp_result = fma1_rsp_result_wide[31:0];
 
   npu_pipelined_memory_model #(
     .ADDR_W(20), .MEM_BYTES(4096), .QUEUE_DEPTH(16), .RESPONSE_LATENCY(2)
@@ -289,8 +270,7 @@ module tb_npu_complex_fp32_mac_stream;
     if (write_intent && (!req_valid || !req_write ||
                          write_intent_addr != req_addr))
       $fatal(1, "write-intent does not match issued write");
-    if (mul0_rsp_valid != mul1_rsp_valid ||
-        add0_rsp_valid != add1_rsp_valid)
+    if (fma0_rsp_valid != fma1_rsp_valid)
       $fatal(1, "FP32 MAC arithmetic lanes lost lockstep");
   end
 

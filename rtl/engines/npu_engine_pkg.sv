@@ -51,6 +51,8 @@ package npu_engine_pkg;
   localparam logic [7:0] NPU_COMPLEX_NORM        = 8'h82;
   localparam logic [7:0] NPU_COMPLEX_ROPE        = 8'h83;
   localparam logic [7:0] NPU_COMPLEX_STAT        = 8'h84;
+  localparam logic [7:0] NPU_COMPLEX_I2F         = 8'h85;
+  localparam logic [7:0] NPU_COMPLEX_F2I         = 8'h85;
   localparam logic [7:0] NPU_COMPLEX_ADD_RESCALE = 8'h86;
   localparam logic [7:0] NPU_COMPLEX_MUL_RESCALE = 8'h87;
   localparam logic [7:0] NPU_COMPLEX_REQUANTIZE   = 8'h88;
@@ -60,6 +62,7 @@ package npu_engine_pkg;
   localparam logic [7:0] NPU_COMPLEX_FP32_REQUANTIZE = 8'h8c;
   localparam logic [7:0] NPU_COMPLEX_ARGMAX      = 8'h8d;
   localparam logic [7:0] NPU_COMPLEX_FP32_REDUCE_MAC = 8'h8e;
+  localparam logic [7:0] NPU_COMPLEX_MIXED_FMA = 8'h8f;
 
   localparam logic [1:0] NPU_DTYPE_INT4  = 2'd0;
   // Descriptor fields are only two bits wide.  Opcodes that do not consume

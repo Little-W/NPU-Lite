@@ -126,7 +126,8 @@ package npu_rtl_pkg;
   localparam logic [7:0] NPU_OPCODE_VNORM_I          = 8'h82;
   localparam logic [7:0] NPU_OPCODE_VROPE_I          = 8'h83;
   localparam logic [7:0] NPU_OPCODE_VSTAT_I          = 8'h84;
-  localparam logic [7:0] NPU_OPCODE_VRECIP_I         = 8'h85;
+  localparam logic [7:0] NPU_OPCODE_I2F_I            = 8'h85;
+  localparam logic [7:0] NPU_OPCODE_F2I_I            = 8'h85;
   localparam logic [7:0] NPU_OPCODE_VADD_RESCALE_I   = 8'h86;
   localparam logic [7:0] NPU_OPCODE_VMUL_RESCALE_I   = 8'h87;
   localparam logic [7:0] NPU_OPCODE_REQUANTIZE_I     = 8'h88;
@@ -136,11 +137,12 @@ package npu_rtl_pkg;
   localparam logic [7:0] NPU_OPCODE_FP32_REQUANT_I   = 8'h8c;
   localparam logic [7:0] NPU_OPCODE_ARGMAX_I         = 8'h8d;
   localparam logic [7:0] NPU_OPCODE_FP32_REDUCE_MAC_I = 8'h8e;
+  localparam logic [7:0] NPU_OPCODE_MIXED_FMA_I       = 8'h8f;
 
   function automatic logic npu_cmd_opcode_valid(
     input logic [5:0] opcode_field
   );
-    return opcode_field <= 6'd46 && opcode_field != 6'd31;
+    return opcode_field <= 6'd47;
   endfunction
 
   function automatic logic [3:0] npu_cmd_engine_from_opcode(
@@ -189,7 +191,7 @@ package npu_rtl_pkg;
       6'd28: return NPU_OPCODE_VNORM_I;
       6'd29: return NPU_OPCODE_VROPE_I;
       6'd30: return NPU_OPCODE_VSTAT_I;
-      6'd31: return NPU_OPCODE_VRECIP_I;
+      6'd31: return NPU_OPCODE_I2F_I;
       6'd32: return NPU_OPCODE_VADD_RESCALE_I;
       6'd33: return NPU_OPCODE_GEMM_ZERO_LOCAL;
       6'd34: return NPU_OPCODE_GEMM_ACCUM_HOLD;
@@ -202,6 +204,7 @@ package npu_rtl_pkg;
       6'd41: return NPU_OPCODE_FP32_REQUANT_I;
       6'd42: return NPU_OPCODE_ARGMAX_I;
       6'd43: return NPU_OPCODE_FP32_REDUCE_MAC_I;
+      6'd47: return NPU_OPCODE_MIXED_FMA_I;
       6'd44: return NPU_OPCODE_SET_WEIGHT_WINDOW;
       6'd45: return NPU_OPCODE_DMA_SCATTER_ND;
       6'd46: return NPU_OPCODE_SET_KV_WINDOW;
@@ -357,13 +360,15 @@ package npu_rtl_pkg;
             NPU_OPCODE_VNORM_I,
             NPU_OPCODE_VROPE_I,
             NPU_OPCODE_VSTAT_I,
+            NPU_OPCODE_I2F_I,
             NPU_OPCODE_VADD_RESCALE_I,
             NPU_OPCODE_VMUL_RESCALE_I,
             NPU_OPCODE_REQUANTIZE_I,
             NPU_OPCODE_FP32_ADD_I,
             NPU_OPCODE_FP32_SUM_I,
             NPU_OPCODE_FP32_MAC_I,
-            NPU_OPCODE_FP32_REQUANT_I
+            NPU_OPCODE_FP32_REQUANT_I,
+            NPU_OPCODE_MIXED_FMA_I
           };
         end
         default: return 1'b0;

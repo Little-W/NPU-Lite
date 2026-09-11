@@ -214,7 +214,8 @@ typedef enum {
     NPU_DRV_OPCODE_COMPLEX_NORM = 28,
     NPU_DRV_OPCODE_COMPLEX_ROPE = 29,
     NPU_DRV_OPCODE_COMPLEX_STAT = 30,
-    NPU_DRV_OPCODE_COMPLEX_RECIP = 31,
+    NPU_DRV_OPCODE_COMPLEX_I2F = 31,
+    NPU_DRV_OPCODE_COMPLEX_F2I = 31,
     NPU_DRV_OPCODE_COMPLEX_ADD_RESCALE = 32,
     NPU_DRV_OPCODE_MATRIX_GEMM_ZERO_LOCAL = 33,
     NPU_DRV_OPCODE_MATRIX_GEMM_ACCUM_HOLD = 34,
@@ -229,7 +230,8 @@ typedef enum {
     NPU_DRV_OPCODE_COMPLEX_FP32_REDUCE_MAC = 43,
     NPU_DRV_OPCODE_CONTROL_SET_WEIGHT_WINDOW = 44,
     NPU_DRV_OPCODE_DMA_SCATTER_ND = 45,
-    NPU_DRV_OPCODE_CONTROL_SET_KV_WINDOW = 46
+    NPU_DRV_OPCODE_CONTROL_SET_KV_WINDOW = 46,
+    NPU_DRV_OPCODE_COMPLEX_MIXED_FMA = 47
 } npu_drv_opcode_t;
 
 typedef enum {
@@ -559,6 +561,31 @@ int npu_drv_complex_fp32_add_payload_encode(
     uint16_t destination_ref,
     uint8_t rows,
     uint16_t length,
+    npu_drv_payload80_t *payload);
+int npu_drv_complex_mixed_fma_payload_encode(
+    uint16_t source0_ref,
+    uint16_t source1_ref,
+    uint16_t destination_ref,
+    uint8_t rows,
+    uint16_t length,
+    npu_drv_payload80_t *payload);
+int npu_drv_complex_mixed_fma_q_payload_encode(
+    uint16_t source0_ref,
+    uint16_t source1_ref,
+    uint16_t destination_ref,
+    uint8_t rows,
+    uint16_t length,
+    uint8_t input_fixed,
+    uint8_t output_fixed,
+    uint8_t input_fraction_bits,
+    uint8_t output_fraction_bits,
+    npu_drv_payload80_t *payload);
+int npu_drv_complex_i2f_payload_encode(
+    uint16_t source_ref,
+    uint16_t destination_ref,
+    uint8_t rows,
+    uint16_t length,
+    uint8_t fraction_bits,
     npu_drv_payload80_t *payload);
 int npu_drv_complex_fp32_mac_payload_encode(
     uint16_t source0_ref,

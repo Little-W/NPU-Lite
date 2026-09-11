@@ -63,7 +63,7 @@ module tb_npu_complex_rope_pipeline;
     s_valid = 1'b0;
     while (output_count != 8) @(posedge clk);
 
-    // Fill both elastic stages and verify backpressure and stable output.
+    // Fill all four elastic stages and verify backpressure and stable output.
     @(negedge clk);
     clear = 1'b1;
     output_count = 0;
@@ -83,6 +83,16 @@ module tb_npu_complex_rope_pipeline;
     @(negedge clk);
     x0 = 16'sd3000;
     x1 = -16'sd1500;
+    dst0_addr = 20'h104;
+    dst1_addr = 20'h204;
+    @(negedge clk);
+    x0 = 16'sd4000;
+    x1 = -16'sd2000;
+    dst0_addr = 20'h106;
+    dst1_addr = 20'h206;
+    @(negedge clk);
+    x0 = 16'sd5000;
+    x1 = -16'sd2500;
     if (s_ready)
       $fatal(1, "RoPE pipeline failed to backpressure a full pipe");
     s_valid = 1'b0;
@@ -97,7 +107,7 @@ module tb_npu_complex_rope_pipeline;
         $fatal(1, "RoPE pipeline changed a blocked result");
     end
     m_ready = 1'b1;
-    repeat (4) @(posedge clk);
+    while (output_count != 4) @(posedge clk);
     $display("tb_npu_complex_rope_pipeline PASS");
     $finish;
   end
