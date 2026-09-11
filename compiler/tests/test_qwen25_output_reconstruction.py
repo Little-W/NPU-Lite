@@ -3,13 +3,17 @@
 
 from __future__ import annotations
 
+import json
+import tempfile
 import unittest
+from pathlib import Path
 
 import numpy as np
 
 from compiler.tvm_backend.qwen25_w4a8_output_reconstruction import (
     OutputReconstructionError,
     dynamic_a8_group_partials,
+    load_reconstruction_corpora,
     refit_group_scales,
 )
 
@@ -60,6 +64,30 @@ class OutputReconstructionTests(unittest.TestCase):
                 np.ones((1, 2)), np.ones((2, 1)), np.zeros((1, 1)),
                 group_size=2, clipping_ratio=1.01,
             )
+
+    def test_persistent_oracle_becomes_prefix_calibration_samples(self) -> None:
+        class Tokenizer:
+            def decode(self, ids: list[int], *, skip_special_tokens: bool) -> str:
+                if not skip_special_tokens:
+                    raise AssertionError("oracle decode must skip special tokens")
+                return "answer-" + "-".join(str(token) for token in ids)
+
+        document = {
+            "format": "transformer_npu.qwen25_multiturn_oracle_tokens.v1",
+            "turns": [
+                {"turn": 1, "prompt": "first", "expected_token_ids": [4, 5]},
+                {"turn": 2, "prompt": "second", "expected_token_ids": [6]},
+            ],
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "oracle.json"
+            path.write_text(json.dumps(document), encoding="utf-8")
+            samples, provenance = load_reconstruction_corpora([path], Tokenizer())
+        self.assertEqual(len(samples), 2)
+        self.assertEqual(samples[0][-1], {"role": "user", "content": "first"})
+        self.assertEqual(samples[1][-2], {"role": "assistant", "content": "answer-4-5"})
+        self.assertEqual(samples[1][-1], {"role": "user", "content": "second"})
+        self.assertEqual(provenance[0]["kind"], "qwen25_awq_persistent_oracle")
 
 
 if __name__ == "__main__":

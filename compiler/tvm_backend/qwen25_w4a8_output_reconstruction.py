@@ -63,6 +63,69 @@ def _first_tensor(value: Any) -> Any:
     return value
 
 
+def _oracle_calibration_samples(document: dict[str, Any], tokenizer: Any) -> list[list[dict[str, str]]]:
+    """Turn a persistent AWQ token oracle into independent chat-prefix samples."""
+    turns = document.get("turns")
+    if (
+        document.get("format") != "transformer_npu.qwen25_multiturn_oracle_tokens.v1"
+        or not isinstance(turns, list)
+        or not turns
+    ):
+        raise OutputReconstructionError("Qwen2.5 oracle has an invalid format")
+    history: list[dict[str, str]] = [{
+        "role": "system",
+        "content": "You are Qwen, created by Alibaba Cloud. You are a helpful assistant.",
+    }]
+    samples: list[list[dict[str, str]]] = []
+    for expected_turn, turn in enumerate(turns, start=1):
+        if (
+            not isinstance(turn, dict)
+            or turn.get("turn") != expected_turn
+            or not isinstance(turn.get("prompt"), str)
+            or not isinstance(turn.get("expected_token_ids"), list)
+            or not all(isinstance(token, int) and token >= 0 for token in turn["expected_token_ids"])
+        ):
+            raise OutputReconstructionError("Qwen2.5 oracle turn is invalid")
+        history.append({"role": "user", "content": turn["prompt"]})
+        samples.append([dict(message) for message in history])
+        answer = tokenizer.decode(turn["expected_token_ids"], skip_special_tokens=True).strip()
+        if not answer:
+            raise OutputReconstructionError("Qwen2.5 oracle has an empty decoded answer")
+        history.append({"role": "assistant", "content": answer})
+    return samples
+
+
+def load_reconstruction_corpora(paths: Sequence[Path], tokenizer: Any) -> tuple[list[list[dict[str, str]]], list[dict[str, str]]]:
+    """Load ordinary calibration transcripts and native persistent-session oracles."""
+    prompts: list[list[dict[str, str]]] = []
+    provenance: list[dict[str, str]] = []
+    for path in paths:
+        resolved = path.resolve()
+        try:
+            document = json.loads(resolved.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError) as error:
+            raise OutputReconstructionError(
+                f"cannot read reconstruction corpus {resolved}: {error}"
+            ) from error
+        if isinstance(document, dict) and document.get("format") == \
+                "transformer_npu.qwen25_multiturn_oracle_tokens.v1":
+            source = _oracle_calibration_samples(document, tokenizer)
+            kind = "qwen25_awq_persistent_oracle"
+        else:
+            source = normalize_calibration_corpus(document)
+            kind = "chat_transcript"
+        prompts.extend(source)
+        provenance.append({
+            "path": str(resolved),
+            "sha256": _sha256(resolved),
+            "kind": kind,
+            "samples": str(len(source)),
+        })
+    if not prompts:
+        raise OutputReconstructionError("reconstruction corpus is empty")
+    return prompts, provenance
+
+
 def dynamic_a8_group_partials(
     inputs: np.ndarray,
     codes: np.ndarray,
@@ -280,7 +343,7 @@ def build_profile(args: argparse.Namespace) -> tuple[dict[str, Any], dict[str, n
     from compiler.examples.qwen3_int8.chat_python_worker import load_awq_model
 
     checkpoint = args.checkpoint.resolve()
-    corpus_path = args.corpus.resolve()
+    corpus_paths = [args.corpus.resolve(), *(path.resolve() for path in args.additional_corpus)]
     tokenizer_path = args.tokenizer.resolve()
     config_path = checkpoint / "config.json"
     model_path = checkpoint / "model.safetensors"
@@ -292,11 +355,10 @@ def build_profile(args: argparse.Namespace) -> tuple[dict[str, Any], dict[str, n
     layers = int(config.get("num_hidden_layers", 0))
     if group_size <= 0 or layers <= 0:
         raise OutputReconstructionError("AWQ checkpoint geometry is invalid")
-    raw_corpus = json.loads(corpus_path.read_text(encoding="utf-8"))
-    prompts = normalize_calibration_corpus(raw_corpus)
+    tokenizer = AutoTokenizer.from_pretrained(tokenizer_path, local_files_only=True)
+    prompts, corpus_provenance = load_reconstruction_corpora(corpus_paths, tokenizer)
     if len(prompts) <= args.validation_samples:
         raise OutputReconstructionError("corpus must contain training and validation samples")
-    tokenizer = AutoTokenizer.from_pretrained(tokenizer_path, local_files_only=True)
     token_rows = [
         chat_template_token_ids(
             tokenizer.apply_chat_template(
@@ -445,8 +507,7 @@ def build_profile(args: argparse.Namespace) -> tuple[dict[str, Any], dict[str, n
             "group_size": group_size,
         },
         "corpus": {
-            "path": str(corpus_path),
-            "sha256": _sha256(corpus_path),
+            "sources": corpus_provenance,
             "samples": len(prompts),
             "validation_samples": args.validation_samples,
             "rows_per_sample": args.rows_per_sample,
@@ -469,6 +530,10 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--checkpoint", type=Path, required=True)
     parser.add_argument("--tokenizer", type=Path, required=True)
     parser.add_argument("--corpus", type=Path, required=True)
+    parser.add_argument(
+        "--additional-corpus", type=Path, action="append", default=[],
+        help="additional transcript or Qwen2.5 persistent-session oracle",
+    )
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--report", type=Path, required=True)
     parser.add_argument("--projection", action="append", choices=DEFAULT_PROJECTIONS)
