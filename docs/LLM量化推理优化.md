@@ -1086,6 +1086,23 @@ CPU 给下一轮校准；日志为
 “将 MLP 两个输入 projection 的逐 Linear ridge 与全局 clipping 一并写回”判负：它不能替代
 block/logit 目标，也不进入默认 package。
 
+### 10.20  Per-projection $\alpha$ 搜索 v17 反例
+
+v17 使用 15 条真实会话前缀，最后三个 1024-token persistent-history 前缀只作 held-out；对每个
+Linear 在 $\{1.0,0.995,0.99,0.98,0.97,0.95\}$ 中独立选择 $\alpha$。82/96 个投影通过门禁：
+O 为 15/24、gate/up 都为 24/24、down 为 19/24。gate/up 多数选择 $0.99\sim1.0$，而 down
+主要选择 $0.95\sim0.99$，验证了统一 clip 参数不合理。候选包 SHA-256 为
+`464a57dd56c6540ac843836236d95db231c8273016cb6e6320b0a8a9c40828ac`，三轮事实门禁仍全部通过，
+wall time 为 22.39 s。
+
+但开放会话否定该候选：第一轮未自然停止、开始罗列无关的“情感智能机器人”等能力；第二轮把
+NPU 加速器回答为不存在的“倒数压缩”“条件表达式”。第三轮前已达到明确语义失败条件，进程停止
+以避免无效 token 计算，日志为
+`.work/logs/qwen25_cpu_v17_projection_clip_search_open_three_turn_1023_remote_20260912.log`。因此
+逐 Linear 的 held-out XW 误差即便改善，也不能替代 block/logit 门禁。下一轮必须使用量化 gate/up
+输出经过 SiLU 和逐 token A8 后得到的 **实际 down 输入** 拟合 down scale，而不能继续使用 teacher
+SwiGLU 输入。
+
 新增原始资料：
 
 10. [ZeroQuant（NeurIPS 2022）](https://proceedings.neurips.cc/paper_files/paper/2022/file/adf7fa39d65e2983d724ff7da57f00ac-Paper-Conference.pdf)
