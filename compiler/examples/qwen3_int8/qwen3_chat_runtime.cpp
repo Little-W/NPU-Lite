@@ -73,9 +73,12 @@ constexpr std::uint32_t kQuantFlagFp32SwiGlu = 1U << 1U;
 constexpr std::uint32_t kQuantFlagLmHeadInt16 = 1U << 2U;
 constexpr std::uint32_t kQuantFlagGroupDynamicLinearA8 = 1U << 3U;
 constexpr std::uint32_t kQuantFlagSingleRoundGroupAccum = 1U << 4U;
+constexpr std::uint32_t kQuantFlagFp32Attention = 1U << 5U;
+constexpr std::uint32_t kQuantFlagFp32BlockOps = 1U << 6U;
 constexpr std::uint32_t kQuantKnownFlags = kQuantFlagDynamicLinearA8 |
     kQuantFlagFp32SwiGlu | kQuantFlagLmHeadInt16 |
-    kQuantFlagGroupDynamicLinearA8 | kQuantFlagSingleRoundGroupAccum;
+    kQuantFlagGroupDynamicLinearA8 | kQuantFlagSingleRoundGroupAccum |
+    kQuantFlagFp32Attention | kQuantFlagFp32BlockOps;
 
 __extension__ typedef __int128 WideInteger;
 __extension__ typedef unsigned __int128 WideUnsigned;
@@ -3329,7 +3332,9 @@ public:
     const Config &config = package_.config();
     const std::size_t rows = token_ids.size();
     std::vector<float> values = embedding(token_ids);
-    if (linear_.quantized_cpu_reference()) {
+    const bool fp32_block_ops = linear_.quantized_cpu_reference() &&
+        package_.quant_global_flag(kQuantFlagFp32BlockOps);
+    if (linear_.quantized_cpu_reference() && !fp32_block_ops) {
       linear_.quantize_static(values, package_.quant_global(0U), 8);
       linear_.requantize_static(
           values, package_.quant_global(0U), package_.quant_layer(0U, 0U),
@@ -3354,7 +3359,7 @@ public:
                   << " state=start rows=" << rows << '\n' << std::flush;
       }
       std::vector<float> normalized = values;
-      if (linear_.quantized_cpu_reference()) {
+      if (linear_.quantized_cpu_reference() && !fp32_block_ops) {
         const bool group_dynamic = package_.quant_layer_flag(
             layer, kQuantFlagGroupDynamicLinearA8);
         const float norm_int16_scale =
@@ -3376,6 +3381,10 @@ public:
             group_dynamic ? norm_int16_scale
                           : package_.quant_layer(layer, 1U),
             group_dynamic ? 16 : 8);
+      } else if (fp32_block_ops) {
+        rms_norm_in_place(
+            normalized, rows, config.hidden_size,
+            norm_weight(prefix + ".input_layernorm.weight"), config.epsilon);
       } else {
         linear_.rms_norm(normalized, rows, config.hidden_size,
                           norm_weight(prefix + ".input_layernorm.weight"),
@@ -3391,7 +3400,7 @@ public:
           layer);
       const auto attention_stop = std::chrono::steady_clock::now();
       const std::uint64_t attention_cycles = linear_.rtl_cycles();
-      if (linear_.quantized_cpu_reference()) {
+      if (linear_.quantized_cpu_reference() && !fp32_block_ops) {
         linear_.requantize_static(
             attention_result, package_.quant_layer(layer, 10U),
             package_.quant_layer(layer, 21U), 16, 16);
@@ -3403,6 +3412,8 @@ public:
         dump_quantized_checkpoint(
             "QWEN_NPU_QUANT_ATTENTION_RESIDUAL_DUMP", values, rows,
             config.hidden_size, layer, package_.quant_layer(layer, 11U), 16);
+      } else if (fp32_block_ops) {
+        add_in_place(values, attention_result);
       } else {
         linear_.residual(values, attention_result, config.hidden_size);
       }
@@ -3411,7 +3422,7 @@ public:
       const auto attention_residual_stop = std::chrono::steady_clock::now();
       const std::uint64_t attention_residual_cycles = linear_.rtl_cycles();
       normalized = values;
-      if (linear_.quantized_cpu_reference()) {
+      if (linear_.quantized_cpu_reference() && !fp32_block_ops) {
         const bool group_dynamic = package_.quant_layer_flag(
             layer, kQuantFlagGroupDynamicLinearA8);
         const float norm_int16_scale =
@@ -3433,6 +3444,11 @@ public:
             group_dynamic ? norm_int16_scale
                           : package_.quant_layer(layer, 12U),
             group_dynamic ? 16 : 8);
+      } else if (fp32_block_ops) {
+        rms_norm_in_place(
+            normalized, rows, config.hidden_size,
+            norm_weight(prefix + ".post_attention_layernorm.weight"),
+            config.epsilon);
       } else {
         linear_.rms_norm(normalized, rows, config.hidden_size,
                           norm_weight(prefix + ".post_attention_layernorm.weight"),
@@ -3450,7 +3466,7 @@ public:
           layer);
       const auto feed_forward_stop = std::chrono::steady_clock::now();
       const std::uint64_t feed_forward_cycles = linear_.rtl_cycles();
-      if (linear_.quantized_cpu_reference()) {
+      if (linear_.quantized_cpu_reference() && !fp32_block_ops) {
         linear_.requantize_static(
             feed_forward_result, package_.quant_layer(layer, 19U),
             package_.quant_layer(layer, 22U), 16, 16);
@@ -3462,6 +3478,8 @@ public:
         dump_quantized_checkpoint(
             "QWEN_NPU_QUANT_LAYER_DUMP", values, rows, config.hidden_size,
             layer, package_.quant_layer(layer, 20U), 16);
+      } else if (fp32_block_ops) {
+        add_in_place(values, feed_forward_result);
       } else {
         linear_.residual(values, feed_forward_result, config.hidden_size);
       }
@@ -3516,7 +3534,7 @@ public:
             << '\n';
       }
     }
-    if (linear_.quantized_cpu_reference()) {
+    if (linear_.quantized_cpu_reference() && !fp32_block_ops) {
       const bool group_dynamic = package_.quant_global_flag(
           kQuantFlagGroupDynamicLinearA8);
       const float norm_int16_scale =
@@ -3536,6 +3554,10 @@ public:
           config.hidden_size, 0U,
           group_dynamic ? norm_int16_scale : package_.quant_global(2U),
           group_dynamic ? 16 : 8);
+    } else if (fp32_block_ops) {
+      rms_norm_in_place(
+          values, rows, config.hidden_size, norm_weight("model.norm.weight"),
+          config.epsilon);
     } else {
       linear_.rms_norm(values, rows, config.hidden_size,
                         norm_weight("model.norm.weight"), config.epsilon);
@@ -3757,7 +3779,9 @@ private:
     std::vector<float> value =
         linear_.linear(source, rows, prefix + ".v_proj.weight");
     const std::size_t dimension = config.head_dim;
-    if (linear_.quantized_cpu_reference()) {
+    const bool fp32_attention = linear_.quantized_cpu_reference() &&
+        package_.quant_layer_flag(layer, kQuantFlagFp32Attention);
+    if (linear_.quantized_cpu_reference() && !fp32_attention) {
       linear_.requantize_static(
           query, package_.quant_layer(layer, 2U),
           package_.quant_layer(layer, 5U), 16, 16);
@@ -3793,7 +3817,7 @@ private:
       apply_rope(query, rows, config.head_count);
       apply_rope(key, rows, config.kv_head_count);
     }
-    if (linear_.quantized_cpu_reference()) {
+    if (linear_.quantized_cpu_reference() && !fp32_attention) {
       linear_.quantize_static(query, package_.quant_layer(layer, 5U), 16);
       linear_.quantize_static(key, package_.quant_layer(layer, 6U), 16);
       dump_quantized_checkpoint(
@@ -3827,7 +3851,7 @@ private:
         for (std::size_t token = 0; token < visible; ++token) {
           const float *k = cache.key.data() +
                            (token * config.kv_head_count + kv_head) * dimension;
-          if (linear_.quantized_cpu_reference()) {
+          if (linear_.quantized_cpu_reference() && !fp32_attention) {
             scores[token] = linear_.qk_score_static(
                 q, k, dimension, package_.quant_layer(layer, 5U),
                 package_.quant_layer(layer, 6U),
@@ -3840,10 +3864,10 @@ private:
             scores[token] = dot * factor;
           }
         }
-        if (linear_.quantized_cpu_reference()) {
+        if (linear_.quantized_cpu_reference() && !fp32_attention) {
           linear_.quantize_static(scores, package_.quant_layer(layer, 7U), 16);
         }
-        if (linear_.quantized_cpu_reference()) {
+        if (linear_.quantized_cpu_reference() && !fp32_attention) {
           linear_.causal_softmax_static(
               scores, static_cast<std::int64_t>(old_tokens + row),
               cache.tokens, package_.quant_layer(layer, 7U),
@@ -3855,7 +3879,7 @@ private:
         }
         float *destination =
             context.data() + (row * config.head_count + head) * dimension;
-        if (linear_.quantized_cpu_reference()) {
+        if (linear_.quantized_cpu_reference() && !fp32_attention) {
           const bool group_dynamic = package_.quant_layer_flag(
               layer, kQuantFlagGroupDynamicLinearA8);
           const float context_scale = group_dynamic
@@ -3879,7 +3903,7 @@ private:
         }
       }
     }
-    if (linear_.quantized_cpu_reference()) {
+    if (linear_.quantized_cpu_reference() && !fp32_attention) {
       const bool group_dynamic = package_.quant_layer_flag(
           layer, kQuantFlagGroupDynamicLinearA8);
       const float context_scale = group_dynamic

@@ -94,6 +94,8 @@ QUANT_FLAG_FP32_SWIGLU = 1 << 1
 QUANT_FLAG_LM_HEAD_INT16 = 1 << 2
 QUANT_FLAG_GROUP_DYNAMIC_LINEAR_A8 = 1 << 3
 QUANT_FLAG_SINGLE_ROUND_GROUP_ACCUM = 1 << 4
+QUANT_FLAG_FP32_ATTENTION = 1 << 5
+QUANT_FLAG_FP32_BLOCK_OPS = 1 << 6
 QUANT_PROFILE_FLAGS = {
     "static-v1": 0,
     # Decode rows use a runtime A8 scale, retain the producer's INT16 value
@@ -122,6 +124,27 @@ QUANT_PROFILE_FLAGS = {
         | QUANT_FLAG_FP32_SWIGLU
         | QUANT_FLAG_LM_HEAD_INT16
         | QUANT_FLAG_SINGLE_ROUND_GROUP_ACCUM
+    ),
+    # Keep projection GEMMs on the W4A8 single-round path while retaining
+    # RoPE, QK, Softmax and PV in FP32.  This isolates the accuracy cost of
+    # narrowing attention intermediates independently from Linear W4A8.
+    "llm-group-single-round-fp32-attention-v5": (
+        QUANT_FLAG_GROUP_DYNAMIC_LINEAR_A8
+        | QUANT_FLAG_FP32_SWIGLU
+        | QUANT_FLAG_LM_HEAD_INT16
+        | QUANT_FLAG_SINGLE_ROUND_GROUP_ACCUM
+        | QUANT_FLAG_FP32_ATTENTION
+    ),
+    # Standard W4A8 boundary candidate: every Linear still consumes A8 and
+    # W4, while normalization, residual paths, attention and layer-to-layer
+    # state remain FP32 until the next Linear performs dynamic A8 quantization.
+    "llm-w4a8-fp32-block-v6": (
+        QUANT_FLAG_GROUP_DYNAMIC_LINEAR_A8
+        | QUANT_FLAG_FP32_SWIGLU
+        | QUANT_FLAG_LM_HEAD_INT16
+        | QUANT_FLAG_SINGLE_ROUND_GROUP_ACCUM
+        | QUANT_FLAG_FP32_ATTENTION
+        | QUANT_FLAG_FP32_BLOCK_OPS
     ),
 }
 
@@ -472,6 +495,8 @@ def _quant_contract(
                 | QUANT_FLAG_GROUP_DYNAMIC_LINEAR_A8
                 | QUANT_FLAG_FP32_SWIGLU
                 | QUANT_FLAG_SINGLE_ROUND_GROUP_ACCUM
+                | QUANT_FLAG_FP32_ATTENTION
+                | QUANT_FLAG_FP32_BLOCK_OPS
             )
         )
     if not np.all(np.isfinite(rows[:, :23])) or np.any(rows[:, :23] < 0.0):

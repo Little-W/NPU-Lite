@@ -319,6 +319,21 @@ teacher-forced logits 检查，才可替换默认 profile；RTL 位宽必须根�
 机器可读结果见
 `.work/logs/qwen25_cpu_group_single_round_v4_multiturn_precision.json`。
 
+### 6.6  块级 FP32 边界与 Python 成对验收
+
+事实门禁第三问已改为无歧义格式要求。Python AWQ 基线和
+`llm-w4a8-fp32-block-v6` CPU 后端均逐字输出“已记住。”、`314159`、`Qwen 314159`，三轮
+全部停止。v6 保留 W4A8 Linear，仅把 Norm、Attention、SwiGLU、残差和层间状态恢复为
+FP32；候选包 SHA-256 为
+`4e7f6568e4c03cc10b11990b32e6b65677cd96cfd438ce2ba55b7974cb5691cb`。
+
+在相同 tokenizer、chat template、采样参数、seed 和 3×128-token 提示下，两侧均能保留
+“星河”“山海”，均在第二轮漏写 DDR，并在第三轮包含全部指定关键词。共同漏项属于模型或
+提示词表现，不能计为量化误差。CPU v6 仍出现 Python 基线没有的重复短语及更严重概念偏移，
+说明剩余量化误差没有消除。下一隔离变量是 Linear 各 group 到统一 INT16 output scale 的
+最终压缩；项目已有 `FP32_MAC` 可按组在 FP32 域完成 `INT32 partial × sx × sw + prior`，
+因此该验证不要求改变 W4A8 乘法阵列。
+
 ## 7  文献与开源实现提供的依据
 
 SmoothQuant 通过数学等价的逐通道变换把 activation outlier 转移到权重，证明多类 LLM 的

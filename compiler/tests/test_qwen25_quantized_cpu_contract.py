@@ -269,5 +269,32 @@ class Qwen25QuantizedCpuContractTests(unittest.TestCase):
         )
         self.assertEqual(flags & exporter.QUANT_FLAG_DYNAMIC_LINEAR_A8, 0)
 
+    def test_fp32_attention_profile_keeps_w4a8_single_round_contract(self) -> None:
+        flags = exporter.QUANT_PROFILE_FLAGS[
+            "llm-group-single-round-fp32-attention-v5"
+        ]
+        self.assertEqual(
+            flags,
+            exporter.QUANT_FLAG_GROUP_DYNAMIC_LINEAR_A8
+            | exporter.QUANT_FLAG_FP32_SWIGLU
+            | exporter.QUANT_FLAG_LM_HEAD_INT16
+            | exporter.QUANT_FLAG_SINGLE_ROUND_GROUP_ACCUM
+            | exporter.QUANT_FLAG_FP32_ATTENTION,
+        )
+        self.assertEqual(flags & exporter.QUANT_FLAG_DYNAMIC_LINEAR_A8, 0)
+
+    def test_fp32_block_profile_quantizes_only_linear_inputs(self) -> None:
+        flags = exporter.QUANT_PROFILE_FLAGS["llm-w4a8-fp32-block-v6"]
+        self.assertEqual(
+            flags,
+            exporter.QUANT_FLAG_GROUP_DYNAMIC_LINEAR_A8
+            | exporter.QUANT_FLAG_FP32_SWIGLU
+            | exporter.QUANT_FLAG_LM_HEAD_INT16
+            | exporter.QUANT_FLAG_SINGLE_ROUND_GROUP_ACCUM
+            | exporter.QUANT_FLAG_FP32_ATTENTION
+            | exporter.QUANT_FLAG_FP32_BLOCK_OPS,
+        )
+        self.assertEqual(flags & exporter.QUANT_FLAG_DYNAMIC_LINEAR_A8, 0)
+
 if __name__ == "__main__":
     unittest.main()

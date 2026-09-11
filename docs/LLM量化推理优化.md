@@ -781,6 +781,32 @@ v4 第三轮输出“Qwen’s favorite number is 314159.”，全部四项检查
 `.work/logs/qwen25_cpu_group_single_round_v4_multiturn_precision.json`。该结果建立了因果证据，
 但尚未完成开放三轮及固定 token 序列 logits 验收，所以暂不替换默认 profile。
 
+### 10.10  Python 同模型基线与 W4A8 块边界隔离实验
+
+原三轮事实门禁的第三问“把刚才的数字加上 Qwen 这个名称”存在歧义。Python AWQ 基线也会
+把“加上”理解为文字说明而不输出数字，不能据此判定量化失败。门禁改为明确格式
+“Qwen 数字”后，Python 基线依次输出“已记住。”、`314159`、`Qwen 314159`。后续只有
+Python 基线通过而 CPU 量化失败的样例才归入量化误差；两侧共同失败的样例登记为模型能力或
+提示词边界。
+
+`llm-group-single-round-fp32-attention-v5` 仅将 RoPE、QK、Softmax 和 PV 恢复为 FP32，
+开放三轮仍在后两轮退化。`llm-w4a8-fp32-block-v6` 进一步让 RMSNorm、Attention、SwiGLU、
+残差和层间状态保持 FP32，只在每个 Linear 入口执行逐 token、逐 group-128 的 A8；所有
+Linear 权重仍为原生 AWQ W4，组内仍执行 INT4×INT8、INT32 累加。
+
+v6 包 SHA-256 为
+`4e7f6568e4c03cc10b11990b32e6b65677cd96cfd438ce2ba55b7974cb5691cb`。修订后的事实门禁三轮
+与 Python 基线逐字一致，全部正常停止，远端 12 线程耗时 17.41 s。开放 3×128-token 对照中，
+Python 与 v6 都保留“星河”“山海”，第二轮都漏写 DDR，第三轮都包含“星河”“山海”、DDR
+和 KV Cache；因此第二轮漏项不归因于量化。v6 第一轮出现短句重复，第二轮概念偏移明显重于
+Python，仍不能通过开放语义验收。
+
+该结果把主要剩余误差收窄到 Linear 的 group 合并和输出重量化。CPU 同步量化路径仍把各组
+缩放后合并到一个静态 INT16 output scale；实际 NPU/CModel 分组路径已经可以用
+`FP32_MAC` 把 INT32 partial sum、逐行 activation scale 和逐输出通道 weight scale 累加到
+FP32。下一候选应让 CPU 参考复用相同公式，取消 Linear 输出的统一 INT16 截断，再进行同组
+Python/CPU 三轮比较。这是现有硬件指令可表达的 W4A8 路径，不是额外的浮点 Linear。
+
 新增原始资料：
 
 10. [ZeroQuant（NeurIPS 2022）](https://proceedings.neurips.cc/paper_files/paper/2022/file/adf7fa39d65e2983d724ff7da57f00ac-Paper-Conference.pdf)

@@ -2260,3 +2260,18 @@ python3 soc/tools/lfm2_static_decode_ddr_image.py verify \
 - `-O3 -Werror -Wpedantic` CPU 构建和 8 项量化合同测试通过。该候选仍需开放三轮语义和
   teacher-forced logits 验收；RTL 累加器位宽须由真实范围统计决定，不能直接采用 CPU 的
   128 bit 诊断宽度。
+
+## 2026-09-11：W4A8 块级高精度边界与成对语义门禁
+
+- 新增 `llm-group-single-round-fp32-attention-v5` 和
+  `llm-w4a8-fp32-block-v6` 两级隔离 profile。v5 只恢复 Attention 中间运算；v6 保持所有
+  Linear 为原生 AWQ W4×动态 group A8，同时让 Norm、Attention、SwiGLU、残差和层间状态
+  保持 FP32 到下一 Linear 入口。profile 由包内 flag 固化，不依赖运行时环境变量。
+- 修复三轮事实门禁第三问的歧义，并先用 Python AWQ 基线验证问题本身。v6 与 Python 均依次
+  输出“已记住。”、`314159`、`Qwen 314159` 且正常停止；v6 远端 12 线程耗时 17.41 s，包
+  SHA-256 为
+  `4e7f6568e4c03cc10b11990b32e6b65677cd96cfd438ce2ba55b7974cb5691cb`。
+- 相同采样设置的开放 3×128-token 对照中，Python 与 v6 都保持跨轮名称并在第二轮共同漏写
+  DDR，第三轮均包含“星河”“山海”、DDR 和 KV Cache。v6 仍有额外复读和概念偏移，因此
+  只登记为定位精度损失的正向里程碑，不登记为长对话精度完成。下一步对齐 CModel 已使用的
+  `FP32_MAC` 分组累加语义，取消 CPU Linear 输出的统一 INT16 截断。

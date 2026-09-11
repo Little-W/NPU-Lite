@@ -24,7 +24,7 @@ FORMAT = "transformer_npu.qwen25_cpu_multiturn_precision.v1"
 PROMPTS = (
     "请记住数字314159，并只回答“已记住”。",
     "刚才的数字是什么？只回答数字。",
-    "把刚才的数字加上Qwen这个名称，只用一句话回答。",
+    "请把名称Qwen和第二轮回答的数字原样写在同一句，格式为“Qwen 数字”。",
 )
 _TRACE = re.compile(r"^QWEN_CHAT_TOKEN_TRACE index=([0-9]+) token_id=([0-9]+)$", re.MULTILINE)
 
