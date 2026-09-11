@@ -138,12 +138,20 @@ flowchart LR
 
 ## 4  已发现的实现问题
 
-### 4.1  校准数据不足
+### 4.1  校准数据不足及多样本绝对最大值反例
 
-当前 `qwen25_w4a8_attention_calibration.json` 明确记录 `calibration_samples=1`，采用 per-tensor
+默认 `qwen25_w4a8_attention_calibration.json` 明确记录 `calibration_samples=1`，采用 per-tensor
 absolute maximum 和 1.05 倍余量。这不足以覆盖中文多轮对话、不同 token 位置、长上下文 KV
 分布和 MLP 异常通道。单一样本的最大值既可能被偶然异常值拉大，也可能漏掉后续对话出现的
 更大数值。
+
+编译器现已支持版本化多样本语料，并完成 8 条独立对话的先导校准，共 20 条消息、10 个用户
+轮次，prompt 长度为 30～163 token。该实验避免把不同主题硬拼成一条长对话，并为 531 个
+张量及 24 层 Attention 分别合并 8 次观测。然而，直接合并所有样本的绝对最大值仍然失败：
+它扩大了多个静态 scale，降低了典型值使用 INT8 code 的分辨率。例如 layer 0 Q-proj input
+scale 从 0.008579 增至 0.011561，layer 23 down-proj output scale 从 0.463306 增至
+0.510981，LM head output scale 从 0.227496 增至 0.247612。该结果说明扩大样本覆盖是必要
+条件，但不能继续使用朴素的全语料最大值作为最终裁剪规则。
 
 ### 4.2  v2 在 Linear 前执行了两次 A8 编码
 
@@ -276,6 +284,22 @@ DDR 和 KV Cache。
 该数据只能表达原生 W4 的逻辑值，不能恢复 W4 之前的信息。短事实门禁第二轮把 `314159` 输出
 为 `214159`，第三轮完全丢失事实，因此该实验已撤销。后续不使用 W8，也不保留相应 profile。
 
+### 6.4  八样本绝对最大值校准实验
+
+2026-09-11 的先导语料位于
+`compiler/examples/qwen3_int8/qwen25_w4a8_calibration_corpus.json`。生成的统计文件记录
+`calibration_samples=8`，校准 SHA-256 为
+`4cba6e7c338446302c18a00ef0700aa6ad9dcfbcf4738c301f98698d5f567583`。候选包采用原生 AWQ
+W4、逐 token/逐 group 动态 A8 和重新生成的平滑 profile，包 SHA-256 为
+`97b4f8346e5c6a25af8aaa1d3f0d2afed02593e2443fbc6fefe4b104c62d0d78`。
+
+三轮事实门禁的前两轮分别输出“已记住”和 `314159`，第三轮输出
+“Qwen, the most beautiful number in the world!”并丢失 `314159`；三轮均生成正常停止符。
+因此该候选判负，没有替换默认 profile。机器可读结果见
+`.work/logs/qwen25_cpu_v3_multisample_multiturn_precision.json`。这一反例排除了“只增加校准
+样本并取更大 amax 即可恢复精度”的方案，下一轮必须记录分布并联合搜索百分位裁剪、饱和率
+和 block 输出误差。
+
 ## 7  文献与开源实现提供的依据
 
 SmoothQuant 通过数学等价的逐通道变换把 activation outlier 转移到权重，证明多类 LLM 的
@@ -371,7 +395,47 @@ gate/up 的联合分布、SwiGLU 输出范围和 down projection 输入。RMSNor
 6. 0.5B 模型自身能力有限时，开放三轮测试应采用哪些任务集和人工检查规则，才能区分模型能力
    与定点误差？
 
-## 11  资料与术语说明
+## 11  外部审查意见复核与采纳结果
+
+收到的外部审查意见进一步检查了 zero point、分组重量化、BF16 teacher、A8 粒度、KV 精度
+和非线性位宽。结合当前代码复核后，处理结论见表 4。
+
+表 4  外部建议与当前实现的对应关系
+
+| 建议 | 代码复核结果 | 处理决定 |
+| --- | --- | --- |
+| 防止把 $q_w-z_w\in[-15,15]$ 截成 INT4 | CPU 路径在 INT32 中执行 `code-zero_point`；CModel/RTL 使用 signed W4 MAC，再减 `weight_zero_point × activation_sum`，没有把差值截回 4 bit | 现有数值实现正确；补强合同与极值测试，避免后续重构引入回归 |
+| 避免每个 K-group 独立舍入 | CPU `execute_quantized_awq` 当前确实对每组执行 Q31 乘法和 RNE，再加入 `prior`；down-proj 最多发生 38 次舍入 | 列为最高优先级数值修复；先实现 INT64 golden，再据范围报告选择 48～64 bit 硬件累加器 |
+| 使用官方 BF16 teacher | 官方同结构 checkpoint 的 `torch_dtype` 为 BF16，AWQ checkpoint 为 W4 group-128 | 最终部署仍限定 W4A8；BF16 只适合离线 teacher、块重构和验收，不进入 NPU 包。是否长期保留本地副本需结合磁盘约束决定 |
+| 对比 per-token 与 per-group A8 | v2/v3 同时改变了早期 INT8 边界和 A8 粒度，现有结果不能归因于单一变量 | 增加 `v3-token`：与 v3-group 都从 RMSNorm INT16 直接进入 A8，执行同输入 A/B |
+| 用 $amax\times\rho$ 搜索裁剪 | 与硬件动态归约兼容，只增加一个编译期常量乘法；不需要在线直方图或排序 | 采用 block relative-L2 选择候选，logits KL/NLL/top-k overlap 做二次筛选 |
+| 用随机采样长对话定位误差 | 采样一旦分叉，后续输入已不同，不能定位首个数值偏差 | 引入 teacher-forcing 固定 token 序列，逐位置比较 logits；采样对话只做最终体验验收 |
+| 第一版使用 KV8，暂缓 KV4 | 与当前先保证长对话功能的目标一致 | 保持 KV8；核心 W4A8 通过后再评估 K/V 异粒度 KV4 |
+
+当前最需要修复的是分组多次舍入，而不是 zero point。以 group $g$ 的 multiplier 和 shift 为
+$M_{g,j}$、$k_{g,j}$，INT64 golden 将各项对齐到公共指数 $K_j$ 后累加：
+
+$$
+A_j=\sum_g a_{g,j}M_{g,j}2^{K_j-k_{g,j}},\qquad
+q_{y,j}=\operatorname{RNE}(A_j2^{-K_j}+b_j).
+$$
+
+实现前必须根据真实 profile 统计 $A_j$ 的最大位宽，不能直接假定 48、52 或 56 bit 一定安全。
+CPU golden 先使用带溢出检查的 INT64；若实际最坏值可能超过 INT64，则使用更宽中间值完成范围
+测量，再决定 RTL 位宽。修复验收依次采用：单 Linear 随机/边界向量、24 层 teacher-forced
+checkpoint、事实门禁和开放中文对话。
+
+外部意见同时说明，本报告原先提出的“多样本 percentile”并非唯一实现。更适合当前硬件的
+第一步是离线搜索每层或每类 Linear 的裁剪系数 $\rho$，运行时仍只计算 group/token amax：
+
+$$
+s_x=\frac{\rho\max|x|}{127}.
+$$
+
+候选 $\rho$ 不能用 calibration 自身文本验收，应在独立验证集上比较 block 输出和固定 token
+序列 logits。这样能区分模型能力、随机采样分叉与真正的量化误差。
+
+## 12  资料与术语说明
 
 报告中的测试值来自列出的本地日志，未把 CModel 或 SoC 结果写成已完成结果。`量化`、
 `SmoothQuant`、`ZeroQuant`、`QQQ: Quality Quattuor-Bit Quantization`、代码标识和论文题名属于
@@ -393,3 +457,9 @@ gate/up 的联合分布、SwiGLU 输出范围和 down projection 输入。RMSNor
    Low-Bit Large Language Models[EB/OL]. 2024.
 7. LIKHTMAN S, et al. LLM-QAT: Data-Free Quantization Aware Training for Large Language
    Models[J]. Findings of the Association for Computational Linguistics: ACL 2024, 2024.
+8. QWEN TEAM. Qwen2.5-0.5B-Instruct model configuration[EB/OL].
+   <https://huggingface.co/Qwen/Qwen2.5-0.5B-Instruct/blob/main/config.json>.
+9. QWEN TEAM. Qwen2.5-0.5B-Instruct-AWQ model configuration[EB/OL].
+   <https://huggingface.co/Qwen/Qwen2.5-0.5B-Instruct-AWQ/blob/main/config.json>.
+10. VLLM PROJECT. INT8 W4A8 quantization with LLM Compressor[EB/OL].
+    <https://docs.vllm.ai/en/latest/features/quantization/llm_compressor/int8_w4a8/>.

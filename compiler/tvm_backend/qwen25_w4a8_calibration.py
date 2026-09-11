@@ -2,9 +2,10 @@
 """Calibrate static W4A8 activations from the official Qwen2.5 AWQ model.
 
 The default calibration input is a single ChatML user turn containing ``你好``.
-An explicit JSON message transcript may be supplied to cover assistant and
-later-user activation distributions without changing the static-scale runtime
-contract.  Calibration uses affine INT4 AWQ weights from
+An explicit JSON message transcript or a corpus of independent transcripts may
+be supplied to cover different prompt lengths, subjects, languages, assistant
+history, and later-user activation distributions without changing the
+static-scale runtime contract.  Calibration uses affine INT4 AWQ weights from
 ``Qwen/Qwen2.5-0.5B-Instruct-AWQ``, deterministic CPU float32 evaluation of
 those dequantized AWQ codes, and one greedy next-token decision after the last
 message.  Tokenizer files are resolved separately
@@ -37,7 +38,8 @@ if str(_REPOSITORY_ROOT) not in sys.path:
 
 FORMAT = "transformer_npu.qwen25_w4a8_calibration.v2"
 FORMAT_VERSION = 2
-TOOL_VERSION = "1.4.0"
+TOOL_VERSION = "1.5.0"
+CALIBRATION_CORPUS_FORMAT = "transformer_npu.qwen25_calibration_corpus.v1"
 ATTENTION_FORMAT = "transformer_npu.qwen25_attention_static_calibration.v1"
 ATTENTION_FORMAT_VERSION = 1
 ATTENTION_TENSOR_ROLES = (
@@ -137,10 +139,19 @@ class _ObservedRange:
         channel_maximum: tuple[float, ...] | None,
         name: str,
     ) -> None:
-        if role != self.role or shape != self.shape or source_dtype != self.source_dtype:
+        shape_compatible = (
+            len(shape) == len(self.shape)
+            and bool(shape)
+            and shape[-1] == self.shape[-1]
+        )
+        if role != self.role or not shape_compatible or source_dtype != self.source_dtype:
             raise Qwen25CalibrationError(
                 f"tensor {name!r} changed role, shape, or dtype during calibration"
             )
+        # Independent prompts have different sequence lengths.  Preserve the
+        # largest observed extent while requiring the feature/channel axis to
+        # remain invariant.
+        self.shape = tuple(max(old, new) for old, new in zip(self.shape, shape, strict=True))
         self.minimum = min(self.minimum, minimum)
         self.maximum = max(self.maximum, maximum)
         if (channel_minimum is None) != (channel_maximum is None):
@@ -574,6 +585,80 @@ class AttentionRangeRecorder:
                 }
             )
         return profiles
+
+
+def merge_attention_profile_samples(
+    samples: Sequence[Sequence[Mapping[str, Any]]], headroom: float
+) -> list[dict[str, Any]]:
+    """Merge independently derived attention ranges into static layer scales."""
+
+    if not samples:
+        raise Qwen25CalibrationError("attention calibration has no samples")
+    layer_count = len(samples[0])
+    if any(len(sample) != layer_count for sample in samples):
+        raise Qwen25CalibrationError("attention calibration layer counts differ")
+    merged: list[dict[str, Any]] = []
+    for layer_index in range(layer_count):
+        rows = [sample[layer_index] for sample in samples]
+        if any(int(row.get("layer", -1)) != layer_index for row in rows):
+            raise Qwen25CalibrationError("attention calibration layer order differs")
+        tensors: dict[str, Any] = {}
+        for role in ATTENTION_TENSOR_ROLES:
+            source_rows = [row["tensors"][role] for row in rows]
+            dtypes = {str(row["quantization"]["dtype"]) for row in source_rows}
+            source_dtypes = {str(row["source_dtype"]) for row in source_rows}
+            if len(dtypes) != 1 or len(source_dtypes) != 1:
+                raise Qwen25CalibrationError(
+                    f"attention layer {layer_index} role {role!r} dtype differs"
+                )
+            minimum = min(float(row["minimum"]) for row in source_rows)
+            maximum = max(float(row["maximum"]) for row in source_rows)
+            absolute_maximum = max(abs(minimum), abs(maximum))
+            dtype = next(iter(dtypes))
+            if role == "softmax_probability":
+                scale = _f32(1.0 / 32767.0)
+                scale_source = "semantic_range"
+            else:
+                quantized_maximum = 127 if dtype == "int8" else 32767
+                scale = _symmetric_scale(absolute_maximum, quantized_maximum, headroom)
+                scale_source = "observed_absolute_maximum_with_headroom"
+            shapes = [tuple(int(value) for value in row["shape"]) for row in source_rows]
+            if len({len(shape) for shape in shapes}) != 1:
+                raise Qwen25CalibrationError(
+                    f"attention layer {layer_index} role {role!r} rank differs"
+                )
+            tensors[role] = {
+                "absolute_maximum": _f32(absolute_maximum),
+                "maximum": _f32(maximum),
+                "minimum": _f32(minimum),
+                "observed_element_count": sum(
+                    int(row["observed_element_count"]) for row in source_rows
+                ),
+                "quantization": {
+                    "dtype": dtype,
+                    "scale": scale,
+                    "scale_source": scale_source,
+                    "zero_point": 0,
+                },
+                "shape": [max(values) for values in zip(*shapes, strict=True)],
+                "source_dtype": next(iter(source_dtypes)),
+            }
+        first = rows[0]
+        merged.append(
+            {
+                "calibration_sample_count": len(rows),
+                "context_consistency_max_abs_error": _f32(
+                    max(float(row["context_consistency_max_abs_error"]) for row in rows)
+                ),
+                "head_dimension": int(first["head_dimension"]),
+                "key_value_heads": int(first["key_value_heads"]),
+                "layer": layer_index,
+                "query_heads": int(first["query_heads"]),
+                "sequence_length": max(int(row["sequence_length"]) for row in rows),
+                "tensors": tensors,
+            }
+        )
+    return merged
 
 
 def install_attention_calibration_hooks(
@@ -1012,15 +1097,61 @@ def load_calibration_messages(path: str | Path) -> list[dict[str, str]]:
     return normalize_calibration_messages(document)
 
 
+def normalize_calibration_corpus(
+    document: Any,
+) -> list[list[dict[str, str]]]:
+    """Normalize one legacy transcript or a versioned transcript corpus."""
+
+    if document is None:
+        return [normalize_calibration_messages(None)]
+    if isinstance(document, Mapping):
+        if set(document) != {"format", "samples"}:
+            raise Qwen25CalibrationError(
+                "calibration corpus must contain only format and samples"
+            )
+        if document.get("format") != CALIBRATION_CORPUS_FORMAT:
+            raise Qwen25CalibrationError(
+                "unsupported calibration corpus format: "
+                f"{document.get('format')!r}"
+            )
+        samples = document.get("samples")
+        if isinstance(samples, (str, bytes)) or not isinstance(samples, Sequence):
+            raise Qwen25CalibrationError(
+                "calibration corpus samples must be a non-empty JSON array"
+            )
+        if not samples:
+            raise Qwen25CalibrationError("calibration corpus must not be empty")
+        return [normalize_calibration_messages(sample) for sample in samples]
+    if isinstance(document, Sequence) and not isinstance(document, (str, bytes)):
+        if document and isinstance(document[0], Mapping):
+            return [normalize_calibration_messages(document)]
+        if document:
+            return [normalize_calibration_messages(sample) for sample in document]
+    return [normalize_calibration_messages(document)]
+
+
+def load_calibration_corpus(path: str | Path) -> list[list[dict[str, str]]]:
+    """Load one legacy transcript or a versioned UTF-8 JSON corpus."""
+
+    source = Path(path)
+    try:
+        document = json.loads(source.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as error:
+        raise Qwen25CalibrationError(
+            f"cannot read calibration messages {source}: {error}"
+        ) from error
+    return normalize_calibration_corpus(document)
+
+
 def calibrate(
     model_source: str = MODEL_REPOSITORY,
     *,
     tokenizer_source: str = TOKENIZER_REPOSITORY,
     local_files_only: bool = False,
     headroom: float = DEFAULT_HEADROOM,
-    messages: Sequence[Mapping[str, Any]] | None = None,
+    messages: Any = None,
 ) -> dict[str, Any]:
-    """Run one static-scale CPU calibration sequence and return a manifest."""
+    """Run static-scale CPU calibration sequences and return one manifest."""
 
     _require_tf_2_18()
     model_dir = _resolve_source(
@@ -1056,16 +1187,19 @@ def calibrate(
 
     transformers_logging.disable_progress_bar()
     tokenizer = AutoTokenizer.from_pretrained(tokenizer_dir, local_files_only=True)
-    calibration_messages = normalize_calibration_messages(messages)
-    prompt_token_ids = chat_template_token_ids(
-        tokenizer.apply_chat_template(
-            calibration_messages,
-            tokenize=True,
-            add_generation_prompt=True,
-            enable_thinking=False,
-            return_dict=True,
+    calibration_corpus = normalize_calibration_corpus(messages)
+    prompt_token_id_samples = [
+        chat_template_token_ids(
+            tokenizer.apply_chat_template(
+                sample,
+                tokenize=True,
+                add_generation_prompt=True,
+                enable_thinking=False,
+                return_dict=True,
+            )
         )
-    )
+        for sample in calibration_corpus
+    ]
 
     from compiler.examples.qwen3_int8.chat_python_worker import load_awq_model
 
@@ -1082,27 +1216,42 @@ def calibrate(
     # M=1 decode.  Calibrating only the last prompt row clips earlier rows and
     # corrupts the KV cache before the first generated token is evaluated.
     recorder = ActivationRangeRecorder(decode_position_only=False)
-    attention_recorder = AttentionRangeRecorder()
     handles, quantized_linears = install_calibration_hooks(model, recorder)
-    attention_handles = install_attention_calibration_hooks(model, attention_recorder)
+    attention_profile_samples: list[list[dict[str, Any]]] = []
+    token_ids: list[int] = []
+    token_texts: list[str] = []
     try:
         with torch.inference_mode():
-            output = model(
-                input_ids=torch.tensor([prompt_token_ids], dtype=torch.long),
-                use_cache=False,
-                return_dict=True,
-            )
+            for prompt_token_ids in prompt_token_id_samples:
+                attention_recorder = AttentionRangeRecorder()
+                attention_handles = install_attention_calibration_hooks(
+                    model, attention_recorder
+                )
+                try:
+                    output = model(
+                        input_ids=torch.tensor([prompt_token_ids], dtype=torch.long),
+                        use_cache=False,
+                        return_dict=True,
+                    )
+                finally:
+                    remove_calibration_hooks(attention_handles)
+                attention_profile_samples.append(
+                    attention_recorder.layer_profiles(model.config, headroom)
+                )
+                token_id = int(torch.argmax(output.logits[0, -1]).item())
+                token_text = tokenizer.decode(
+                    [token_id],
+                    skip_special_tokens=False,
+                    clean_up_tokenization_spaces=False,
+                )
+                token_ids.append(token_id)
+                token_texts.append(token_text)
+                del output
     finally:
-        remove_calibration_hooks(attention_handles)
         remove_calibration_hooks(handles)
 
-    attention_layers = attention_recorder.layer_profiles(model.config, headroom)
-
-    token_id = int(torch.argmax(output.logits[0, -1]).item())
-    token_text = tokenizer.decode(
-        [token_id],
-        skip_special_tokens=False,
-        clean_up_tokenization_spaces=False,
+    attention_layers = merge_attention_profile_samples(
+        attention_profile_samples, headroom
     )
     expected_linear_count = _EXPECTED_GEOMETRY["num_hidden_layers"] * len(
         _QUANTIZED_LINEAR_LEAVES
@@ -1145,27 +1294,42 @@ def calibrate(
         },
         "prompt": {
             "chat_template": "tokenizer.apply_chat_template(add_generation_prompt=True)",
-            "messages": calibration_messages,
-            "role": calibration_messages[-1]["role"],
+            "messages": calibration_corpus[0],
+            "role": calibration_corpus[0][-1]["role"],
             "system": next(
                 (
                     message["content"]
-                    for message in calibration_messages
+                    for message in calibration_corpus[0]
                     if message["role"] == "system"
                 ),
                 "",
             ),
-            "text": calibration_messages[-1]["content"],
-            "token_ids": prompt_token_ids,
-            "utf8_hex": calibration_messages[-1]["content"].encode("utf-8").hex(),
+            "text": calibration_corpus[0][-1]["content"],
+            "token_ids": prompt_token_id_samples[0],
+            "utf8_hex": calibration_corpus[0][-1]["content"].encode("utf-8").hex(),
         },
+        "prompts": [
+            {
+                "messages": sample,
+                "role": sample[-1]["role"],
+                "text": sample[-1]["content"],
+                "token_count": len(prompt_token_ids),
+                "token_ids": prompt_token_ids,
+                "utf8_hex": sample[-1]["content"].encode("utf-8").hex(),
+            }
+            for sample, prompt_token_ids in zip(
+                calibration_corpus, prompt_token_id_samples, strict=True
+            )
+        ],
         "method": {
             "activation_dtype": "int8",
             "checkpoint_quantization": "awq_affine_int4_group128",
-            "calibration_samples": 1,
-            "calibration_message_count": len(calibration_messages),
+            "calibration_samples": len(calibration_corpus),
+            "calibration_message_count": sum(map(len, calibration_corpus)),
             "calibration_user_turns": sum(
-                message["role"] == "user" for message in calibration_messages
+                message["role"] == "user"
+                for sample in calibration_corpus
+                for message in sample
             ),
             "position_selection": "all_prompt_positions_for_prefill_and_m1_decode",
             "device": "cpu",
@@ -1213,10 +1377,19 @@ def calibrate(
         },
         "reference_first_token": {
             "decode": "greedy_argmax",
-            "id": token_id,
-            "text": token_text,
-            "utf8_hex": token_text.encode("utf-8").hex(),
+            "id": token_ids[0],
+            "text": token_texts[0],
+            "utf8_hex": token_texts[0].encode("utf-8").hex(),
         },
+        "reference_first_tokens": [
+            {
+                "decode": "greedy_argmax",
+                "id": token_id,
+                "text": token_text,
+                "utf8_hex": token_text.encode("utf-8").hex(),
+            }
+            for token_id, token_text in zip(token_ids, token_texts, strict=True)
+        ],
     }
     return attach_calibration_hash(document)
 
@@ -1230,7 +1403,10 @@ def _parse_arguments(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser.add_argument(
         "--messages-json",
         type=Path,
-        help="one system/user/assistant transcript ending in a user message",
+        help=(
+            "one transcript, or a transformer_npu.qwen25_calibration_corpus.v1 "
+            "document containing independent transcripts"
+        ),
     )
     parser.add_argument("--output", required=True, type=Path)
     return parser.parse_args(argv)
@@ -1245,7 +1421,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             local_files_only=arguments.local_files_only,
             headroom=arguments.headroom,
             messages=(
-                load_calibration_messages(arguments.messages_json)
+                load_calibration_corpus(arguments.messages_json)
                 if arguments.messages_json is not None
                 else None
             ),
@@ -1275,6 +1451,7 @@ __all__ = [
     "ATTENTION_FORMAT",
     "ATTENTION_FORMAT_VERSION",
     "ATTENTION_TENSOR_ROLES",
+    "CALIBRATION_CORPUS_FORMAT",
     "DEFAULT_HEADROOM",
     "DEFAULT_PROMPT",
     "DEFAULT_SYSTEM_PROMPT",
@@ -1292,6 +1469,9 @@ __all__ = [
     "install_attention_calibration_hooks",
     "install_calibration_hooks",
     "load_calibration_messages",
+    "load_calibration_corpus",
+    "merge_attention_profile_samples",
+    "normalize_calibration_corpus",
     "normalize_calibration_messages",
     "remove_calibration_hooks",
     "render_calibration",

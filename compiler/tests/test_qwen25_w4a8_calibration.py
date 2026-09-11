@@ -13,6 +13,7 @@ import torch
 from compiler.tvm_backend.qwen25_w4a8_calibration import (
     ATTENTION_FORMAT,
     ATTENTION_FORMAT_VERSION,
+    CALIBRATION_CORPUS_FORMAT,
     ActivationRangeRecorder,
     AttentionRangeRecorder,
     Qwen25CalibrationError,
@@ -21,7 +22,10 @@ from compiler.tvm_backend.qwen25_w4a8_calibration import (
     chat_template_token_ids,
     install_attention_calibration_hooks,
     install_calibration_hooks,
+    load_calibration_corpus,
     load_calibration_messages,
+    merge_attention_profile_samples,
+    normalize_calibration_corpus,
     normalize_calibration_messages,
     remove_calibration_hooks,
     render_calibration,
@@ -134,6 +138,41 @@ class Qwen25W4A8CalibrationTests(unittest.TestCase):
             path.write_text(json.dumps(transcript, ensure_ascii=False), encoding="utf-8")
             self.assertEqual(load_calibration_messages(path), transcript)
 
+    def test_versioned_calibration_corpus_preserves_independent_samples(self) -> None:
+        first = [{"role": "user", "content": "你好"}]
+        second = [
+            {"role": "system", "content": "请保留上下文。"},
+            {"role": "user", "content": "记住314159。"},
+            {"role": "assistant", "content": "已记住。"},
+            {"role": "user", "content": "数字是什么？"},
+        ]
+        document = {
+            "format": CALIBRATION_CORPUS_FORMAT,
+            "samples": [first, second],
+        }
+        self.assertEqual(normalize_calibration_corpus(document), [first, second])
+        # The already-normalized representation is accepted by calibrate too.
+        self.assertEqual(normalize_calibration_corpus([first, second]), [first, second])
+        with tempfile.TemporaryDirectory() as temporary:
+            path = Path(temporary) / "corpus.json"
+            path.write_text(json.dumps(document, ensure_ascii=False), encoding="utf-8")
+            self.assertEqual(load_calibration_corpus(path), [first, second])
+
+    def test_legacy_transcript_is_one_calibration_corpus_sample(self) -> None:
+        transcript = [{"role": "user", "content": "你好"}]
+        self.assertEqual(normalize_calibration_corpus(transcript), [transcript])
+
+    def test_rejects_empty_or_unknown_calibration_corpus(self) -> None:
+        invalid = (
+            {"format": CALIBRATION_CORPUS_FORMAT, "samples": []},
+            {"format": "unknown", "samples": [[{"role": "user", "content": "你好"}]]},
+            {"format": CALIBRATION_CORPUS_FORMAT, "samples": [], "extra": True},
+        )
+        for document in invalid:
+            with self.subTest(document=document):
+                with self.assertRaises(Qwen25CalibrationError):
+                    normalize_calibration_corpus(document)
+
     def test_rejects_invalid_calibration_message_order(self) -> None:
         invalid = (
             [],
@@ -245,6 +284,76 @@ class Qwen25W4A8CalibrationTests(unittest.TestCase):
             channels["symmetric_int8_scale_candidate"][1], 6.0 / 127.0
         )
         self.assertEqual(profile["observation_count"], 2)
+
+    def test_activation_ranges_accept_different_prompt_lengths(self) -> None:
+        recorder = ActivationRangeRecorder()
+        recorder.observe(
+            "model.layers.0.self_attn.q_proj.input",
+            "quantized_linear_input",
+            torch.tensor([[[-2.0, 1.0], [3.0, -4.0]]]),
+        )
+        recorder.observe(
+            "model.layers.0.self_attn.q_proj.input",
+            "quantized_linear_input",
+            torch.tensor([[[-5.0, 6.0]]]),
+        )
+        profile = recorder.tensor_profiles(headroom=1.0)[0]
+        self.assertEqual(profile["shape"], [1, 2, 2])
+        self.assertEqual(profile["observation_count"], 2)
+        self.assertEqual(profile["channel_statistics"]["minimum"], [-5.0, -4.0])
+        self.assertEqual(profile["channel_statistics"]["maximum"], [3.0, 6.0])
+
+    def test_attention_profiles_merge_independent_prompt_ranges(self) -> None:
+        def tensor(low: float, high: float, dtype: str) -> dict[str, object]:
+            return {
+                "minimum": low,
+                "maximum": high,
+                "absolute_maximum": max(abs(low), abs(high)),
+                "observed_element_count": 4,
+                "quantization": {"dtype": dtype, "scale": 1.0, "zero_point": 0},
+                "shape": [1, 1, 4],
+                "source_dtype": "float32",
+            }
+
+        def layer(scale: float, length: int) -> dict[str, object]:
+            tensors = {
+                role: tensor(-scale, scale, "int8" if role == "pv_context" else "int16")
+                for role in (
+                    "query_post_rope",
+                    "key_post_rope",
+                    "qk_score",
+                    "softmax_probability",
+                    "pv_context",
+                )
+            }
+            for value in tensors.values():
+                value["shape"] = [1, length, 4]
+            tensors["softmax_probability"]["minimum"] = 0.0
+            tensors["softmax_probability"]["maximum"] = 1.0
+            return {
+                "context_consistency_max_abs_error": scale / 1000.0,
+                "head_dimension": 4,
+                "key_value_heads": 1,
+                "layer": 0,
+                "query_heads": 1,
+                "sequence_length": length,
+                "tensors": tensors,
+            }
+
+        merged = merge_attention_profile_samples(
+            [[layer(1.0, 2)], [layer(3.0, 5)]], 1.0
+        )
+        self.assertEqual(merged[0]["calibration_sample_count"], 2)
+        self.assertEqual(merged[0]["sequence_length"], 5)
+        self.assertEqual(merged[0]["tensors"]["qk_score"]["maximum"], 3.0)
+        self.assertAlmostEqual(
+            merged[0]["tensors"]["qk_score"]["quantization"]["scale"],
+            3.0 / 32767.0,
+        )
+        self.assertAlmostEqual(
+            merged[0]["tensors"]["softmax_probability"]["quantization"]["scale"],
+            1.0 / 32767.0,
+        )
 
     def test_nonfinite_hook_value_is_rejected(self) -> None:
         recorder = ActivationRangeRecorder()

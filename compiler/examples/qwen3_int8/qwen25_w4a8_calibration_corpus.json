@@ -1,0 +1,101 @@
+{
+  "format": "transformer_npu.qwen25_calibration_corpus.v1",
+  "samples": [
+    [
+      {
+        "role": "system",
+        "content": "You are Qwen, created by Alibaba Cloud. You are a helpful assistant."
+      },
+      {
+        "role": "user",
+        "content": "你好"
+      }
+    ],
+    [
+      {
+        "role": "system",
+        "content": "请准确保留用户给出的名称、数字和上下文。"
+      },
+      {
+        "role": "user",
+        "content": "请记住名称NPU和数字314159。"
+      },
+      {
+        "role": "assistant",
+        "content": "已记住名称NPU和数字314159。"
+      },
+      {
+        "role": "user",
+        "content": "我刚才要求你记住的名称和数字分别是什么？"
+      }
+    ],
+    [
+      {
+        "role": "system",
+        "content": "你是一个严谨、简洁的技术助手。"
+      },
+      {
+        "role": "user",
+        "content": "解释分块外积如何复用权重，并说明L1缓存、DMA预取和双缓冲之间的关系。"
+      }
+    ],
+    [
+      {
+        "role": "system",
+        "content": "你是一个可靠的中文助手。"
+      },
+      {
+        "role": "user",
+        "content": "用不超过三百字概述人工智能从符号主义、专家系统、机器学习、深度学习到大语言模型的发展历程。"
+      }
+    ],
+    [
+      {
+        "role": "system",
+        "content": "请逐步完成计算，并准确解释代码。"
+      },
+      {
+        "role": "user",
+        "content": "计算(27+15)*3，并解释函数 int clamp(int x){ return x<0?0:(x>127?127:x); } 的作用。"
+      }
+    ],
+    [
+      {
+        "role": "system",
+        "content": "Answer technical questions accurately and preserve identifiers verbatim."
+      },
+      {
+        "role": "user",
+        "content": "Compare W4A8 and W8A8 inference. Mention activation outliers, per-channel scales, INT32 accumulation, and requantization."
+      }
+    ],
+    [
+      {
+        "role": "system",
+        "content": "阅读上下文后回答最后的问题，不要丢失限定条件。"
+      },
+      {
+        "role": "user",
+        "content": "项目使用100 MHz时钟，矩阵阵列有8个物理PE，权重采用原生AWQ INT4，激活采用INT8。外存是主要瓶颈，因此编译器要让权重尽可能只从DDR读取一次，并用L1缓存保存可复用面板和部分和。"
+      },
+      {
+        "role": "assistant",
+        "content": "已记录这些硬件和数据流约束。"
+      },
+      {
+        "role": "user",
+        "content": "在不改变权重位宽的前提下，列出两个最直接的吞吐优化方向。"
+      }
+    ],
+    [
+      {
+        "role": "system",
+        "content": "你是一个善于归纳长文本的助手。"
+      },
+      {
+        "role": "user",
+        "content": "某嵌入式推理系统由RV64处理器、NPU、片上L1缓存和DDR组成。NPU包含矩阵与向量共享阵列、Complex流水单元、指令FIFO和DMA。编译器负责矩阵分块、权重重排、量化参数生成、地址分配、依赖分析和静态指令调度。运行时只负责提交已经生成的命令、处理中断和流式输出token。为减少外存流量，系统使用权重驻留、A/B面板双缓冲、部分和缓存、KV cache分页和读写并行。请归纳这套系统中编译器、NPU和CPU各自承担的主要工作。"
+      }
+    ]
+  ]
+}

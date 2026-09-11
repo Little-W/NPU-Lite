@@ -2236,3 +2236,15 @@ python3 soc/tools/lfm2_static_decode_ddr_image.py verify \
 - 平滑后静态 scale 收缩和 Norm INT16 保留两类候选均在三轮门禁退化，未进入默认路径。
   开放式知识回答仍存在明显事实幻觉，本里程碑只确认短对话和跨轮事实保持，不登记为长对话
   精度完成，也不开始 CModel/SoC 性能验收。
+
+## 2026-09-11：Qwen2.5 W4A8 多样本校准语料
+
+- 校准器支持版本化的独立对话语料，同时兼容旧单 transcript 输入。一次模型加载可依次处理
+  不同长度的 prompt，合并 Linear 逐通道范围及逐样本 Attention QK/Softmax/PV 统计；产物
+  同时保留首样本兼容字段和完整 `prompts`、`reference_first_tokens` 清单。
+- 首轮语料覆盖 8 个样本、20 条消息、10 个用户轮次和 30～163 token 长度，真实模型校准
+  完成 531 个张量与 24 层 Attention 的 8 样本观测，校准 SHA-256 为
+  `4cba6e7c338446302c18a00ef0700aa6ad9dcfbcf4738c301f98698d5f567583`。
+- 基于全样本 absolute maximum 的候选第三轮丢失 `314159`，故没有替换默认 profile。该负向
+  数值结果记录在量化专题与专家审查报告中；本次合入范围仅为可复核的多样本校准能力、语料
+  和测试，下一步转向百分位裁剪与 block 输出重构。

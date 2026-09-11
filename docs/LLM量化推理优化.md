@@ -752,6 +752,22 @@ block reconstruction 和必要的逐层蒸馏。
 详细设计、数据与专家评审问题见
 [`Qwen2.5-W4A8定点推理设计与问题审查报告.md`](Qwen2.5-W4A8定点推理设计与问题审查报告.md)。
 
+### 10.8  多样本校准基础设施与绝对最大值反例
+
+校准器新增 `transformer_npu.qwen25_calibration_corpus.v1`，允许一个文件保存多条相互独立的
+ChatML 对话；旧的单 transcript JSON 保持兼容。模型只加载一次，每条样本分别执行前向，
+Linear 边界按通道合并范围，Attention 在每条样本上独立重建 QK/Softmax/PV 后再合并静态
+范围。首轮先导语料包含 8 个样本、20 条消息和 10 个用户轮次，长度覆盖 30～163 token；
+531 个张量与 24 层 Attention 均记录 8 次样本覆盖。
+
+直接对 8 个样本取绝对最大值的 `llm-group-dynamic-v3` 候选没有通过三轮事实门禁：前两轮
+准确输出“已记住”和 `314159`，第三轮保留 `Qwen` 但丢失数字，三轮停止行为正常。新校准
+使 layer 0 Q-proj input、layer 23 down-proj output 和 LM head output 的 scale 分别从
+0.008579、0.463306、0.227496 增至 0.011561、0.510981、0.247612。该结果表明单纯增加
+样本并用全局最大值会被离群值支配。候选不进入默认 profile；后续统计器需增加直方图或
+可合并分位数摘要，并以真实 $XW$、block output、logits KL 和语义门禁联合选择 clipping
+ratio。
+
 新增原始资料：
 
 10. [ZeroQuant（NeurIPS 2022）](https://proceedings.neurips.cc/paper_files/paper/2022/file/adf7fa39d65e2983d724ff7da57f00ac-Paper-Conference.pdf)
