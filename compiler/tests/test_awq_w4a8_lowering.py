@@ -18,6 +18,9 @@ from compiler.tvm_backend.quantization_contract import (
     MATRIX_COMPACT_REQUANT_RECORD_BYTES,
     MATRIX_REQUANT_MAGIC,
     MATRIX_REQUANT_RECORD_BYTES,
+    MATRIX_ULTRA_COMPACT_MULTIPLIER_SHIFT,
+    MATRIX_ULTRA_COMPACT_REQUANT_RECORD_BYTES,
+    MATRIX_ULTRA_COMPACT_SHIFT_MIN,
     MatrixRequantEntry,
     MatrixRequantHeader,
     QuantizationContractError,
@@ -233,6 +236,141 @@ class AwqW4A8LoweringTests(unittest.TestCase):
         ]
         self.assertEqual(len(matrix_payloads), 4)
         self.assertTrue(all(((payload >> 5) & 1) == 1 for payload in matrix_payloads))
+
+    def test_lowering_stages_ultra_compact_mqr3_profiles(self) -> None:
+        _, _, weights = self._fixture()
+        lowering = lower_awq_w4a8_linear(
+            "projection",
+            weights,
+            activation_scale=0.25,
+            activation_zero_point=0,
+            output_scale=0.125,
+            output_zero_point=0,
+            parameter_ddr_base=0x80000000,
+            profile_window=MatrixRequantProfileWindow(0x1000, 0x20000),
+            profile_slots=(0x101, 0x102),
+            compact_requant_profile=True,
+            ultra_compact_requant_profile=True,
+        )
+        self.assertEqual(lowering.requant_record_format, "MQR3")
+        self.assertEqual(
+            len(lowering.mqr1_ddr_image),
+            4 * MATRIX_ULTRA_COMPACT_REQUANT_RECORD_BYTES,
+        )
+        self.assertEqual(
+            [item.requant_profile for item in lowering.matrix_commands],
+            [0x101, 0x102, 0x101, 0x102],
+        )
+        self.assertTrue(all(
+            item.compact_requant_profile and item.ultra_compact_requant_profile
+            for item in lowering.matrix_commands
+        ))
+        self.assertEqual(
+            [item.ddr_address for item in lowering.parameter_dmas],
+            [0x80000000 + index * 64 for index in range(4)],
+        )
+        for record_offset in range(0, len(lowering.mqr1_ddr_image), 64):
+            record = lowering.mqr1_ddr_image[record_offset : record_offset + 64]
+            self.assertEqual(len(record), 64)
+            for lane in range(16):
+                word = struct.unpack_from("<I", record, lane * 4)[0]
+                self.assertNotEqual(word & 0x003FFFFF, 0)
+                shift = ((word >> 22) & 0xF) + MATRIX_ULTRA_COMPACT_SHIFT_MIN
+                self.assertGreaterEqual(shift, MATRIX_ULTRA_COMPACT_SHIFT_MIN)
+                self.assertLessEqual(shift, MATRIX_ULTRA_COMPACT_SHIFT_MIN + 15)
+
+        document = lowering.assembler_document(
+            activation_l1_base=0x4000,
+            weight_l1_base=0x5000,
+            output_l1_base=0x7000,
+            target={
+                "axi_addr_bits": 40,
+                "gaddr_bases": {"weight": 0x80000000},
+            },
+        )
+        compiled, _image = npu_assembler.compile_document(document)
+        matrix_payloads = [
+            operation.payload for operation in compiled
+            if operation.engine == "matrix"
+        ]
+        self.assertEqual(len(matrix_payloads), 4)
+        self.assertTrue(all(((payload >> 5) & 1) == 1 for payload in matrix_payloads))
+        self.assertEqual(
+            [
+                ((payload >> 6) & 0x3F)
+                | (((payload >> 30) & 0x3) << 6)
+                | (((payload >> 36) & 0x3) << 8)
+                for payload in matrix_payloads
+            ],
+            [0x101, 0x102, 0x101, 0x102],
+        )
+
+    def test_mqr3_multiplier_rounding_stays_within_one_output_unit(self) -> None:
+        _, _, weights = self._fixture()
+        common = dict(
+            name="projection",
+            weights=weights,
+            activation_scale=0.25,
+            activation_zero_point=0,
+            output_scale=0.125,
+            output_zero_point=0,
+            parameter_ddr_base=0x80000000,
+            profile_window=MatrixRequantProfileWindow(0x1000, 0x20000),
+            compact_requant_profile=True,
+        )
+        mqr2 = lower_awq_w4a8_linear(
+            **common,
+            profile_slots=(1, 3),
+        )
+        mqr3 = lower_awq_w4a8_linear(
+            **common,
+            profile_slots=(0x101, 0x102),
+            ultra_compact_requant_profile=True,
+        )
+        for record_index in range(4):
+            record2 = mqr2.mqr1_ddr_image[record_index * 128 : (record_index + 1) * 128]
+            record3 = mqr3.mqr1_ddr_image[record_index * 64 : (record_index + 1) * 64]
+            for lane in range(16):
+                multiplier2, encoded_shift, _zero, _weight_sum = struct.unpack_from(
+                    "<IBBh", record2, lane * 8
+                )
+                shift2 = encoded_shift & 0x3F
+                word = struct.unpack_from("<I", record3, lane * 4)[0]
+                multiplier3 = (word & 0x003FFFFF) << MATRIX_ULTRA_COMPACT_MULTIPLIER_SHIFT
+                shift3 = ((word >> 22) & 0xF) + MATRIX_ULTRA_COMPACT_SHIFT_MIN
+                for accumulator in (-262144, -65537, -1, 0, 1, 65537, 262144):
+                    self.assertLessEqual(
+                        abs(
+                            _rne_product(accumulator, multiplier2, shift2)
+                            - _rne_product(accumulator, multiplier3, shift3)
+                        ),
+                        1,
+                    )
+
+    def test_compact_profile_slot_bit_selects_mqr2_or_mqr3(self) -> None:
+        _, _, weights = self._fixture()
+        common = dict(
+            name="projection",
+            weights=weights,
+            activation_scale=0.25,
+            activation_zero_point=0,
+            output_scale=0.125,
+            output_zero_point=0,
+            parameter_ddr_base=0x80000000,
+            profile_window=MatrixRequantProfileWindow(0x1000, 0x20000),
+            compact_requant_profile=True,
+        )
+        with self.assertRaisesRegex(QuantizationContractError, "slot bit 8"):
+            lower_awq_w4a8_linear(
+                **common,
+                profile_slots=(0x101, 0x103),
+            )
+        with self.assertRaisesRegex(QuantizationContractError, "slot bit 8"):
+            lower_awq_w4a8_linear(
+                **common,
+                profile_slots=(1, 2),
+                ultra_compact_requant_profile=True,
+            )
 
     def test_mqr1_cmodel_equation_matches_affine_group_sum(self) -> None:
         _, _, weights = self._fixture()

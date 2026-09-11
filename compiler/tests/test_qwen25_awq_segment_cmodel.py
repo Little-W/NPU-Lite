@@ -80,7 +80,9 @@ def _expected_segment(
     document = json.loads((COMPOSITION / "composition.json").read_text(encoding="utf-8"))
     linear = document["linears"][segment["linear_index"]]
     requant = segment.get("matrix_requant", {})
-    compact_requant = requant.get("record_format") == "MQR2"
+    record_format = requant.get("record_format")
+    compact_requant = record_format in ("MQR2", "MQR3")
+    ultra_compact_requant = record_format == "MQR3"
     record_bytes = int(requant.get("record_bytes", 192))
     name = linear["name"]
     weights = load_awq_gemm_safetensors(
@@ -94,10 +96,12 @@ def _expected_segment(
         output_scale=float(linear["output_scale"]),
         output_zero_point=int(linear["output_zero_point"]),
         parameter_ddr_base=0,
-        profile_window=MatrixRequantProfileWindow(0, 0x200),
+        profile_window=MatrixRequantProfileWindow(0, 0x10000),
         output_dtype=str(segment["runtime_io"]["output"]["dtype"]),
-        profile_slots=(1, 3) if compact_requant else (1, 4),
+        profile_slots=(0x101, 0x102) if ultra_compact_requant
+        else (1, 3) if compact_requant else (1, 4),
         compact_requant_profile=compact_requant,
+        ultra_compact_requant_profile=ultra_compact_requant,
     )
     with __import__("safetensors").safe_open(
         CHECKPOINT / "model.safetensors", framework="np"
@@ -132,7 +136,24 @@ def _expected_segment(
             end = min(start + weights.group_size, weights.k)
             record = records[((column // 16) * 16, group)]
             lane = column % 16
-            if compact_requant:
+            if ultra_compact_requant:
+                word = struct.unpack_from("<I", record, lane * 4)[0]
+                multiplier = (word & 0x003FFFFF) << 9
+                shift = ((word >> 22) & 0x0F) + 23
+                weight_zero = (word >> 26) & 0x0F
+                if weight_zero >= 8:
+                    weight_zero -= 16
+                output_code = word >> 30
+                limits = {
+                    0: (-8, 7), 1: (-128, 127),
+                    2: (-(1 << 31), (1 << 31) - 1),
+                    3: (-32768, 32767),
+                }
+                weight_sum = 0
+                input_zero = 0
+                output_zero = 0
+                clamp_min, clamp_max = limits[output_code]
+            elif compact_requant:
                 multiplier, encoded_shift, encoded_zero, weight_sum = (
                     struct.unpack_from("<IBBh", record, lane * 8)
                 )

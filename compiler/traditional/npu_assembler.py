@@ -1195,6 +1195,22 @@ def encode_matrix_payload(
                 f"{location}.compact_requant_profile",
                 "requires W4A8 M=1 compact-C with a requant profile",
             )
+        ultra_compact_requant_profile = fields.get(
+            "ultra_compact_requant_profile", False
+        )
+        if not isinstance(ultra_compact_requant_profile, bool):
+            raise fail(
+                f"{location}.ultra_compact_requant_profile",
+                "must be true or false",
+            )
+        encoded_ultra_compact = (
+            compact_requant_profile and (requant_profile & 0x100) != 0
+        )
+        if ultra_compact_requant_profile != encoded_ultra_compact:
+            raise fail(
+                f"{location}.ultra_compact_requant_profile",
+                "must agree with compact profile slot bit 8",
+            )
         awq_grouped_requant = fields.get("awq_grouped_requant", False)
         if not isinstance(awq_grouped_requant, bool):
             raise fail(
@@ -1211,13 +1227,14 @@ def encode_matrix_payload(
             or k > 4864
             or k % 128 != 0
             or requant_profile + ((k // 128) - 1) * (
-                2 if compact_requant_profile else 3
+                1 if ultra_compact_requant_profile
+                else 2 if compact_requant_profile else 3
             ) > 1023
         ):
             raise fail(
                 f"{location}.awq_grouped_requant",
                 "requires W4A8 M=1 compact-C, 2..38 complete K=128 AWQ "
-                "groups, and consecutive MQR1/MQR2 profiles",
+                "groups, and consecutive MQR1/MQR2/MQR3 profiles",
             )
         if direct_w6a8 and (
             m != 1 or not compact_c or accumulate_c or q4_block_partials

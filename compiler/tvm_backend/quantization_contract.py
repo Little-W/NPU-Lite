@@ -38,6 +38,11 @@ MATRIX_COMPACT_REQUANT_RECORD_SLOTS = (
     MATRIX_COMPACT_REQUANT_RECORD_BYTES // MATRIX_REQUANT_SLOT_BYTES
 )
 MATRIX_COMPACT_REQUANT_MARKER = 0xA0
+MATRIX_ULTRA_COMPACT_REQUANT_RECORD_BYTES = 64
+MATRIX_ULTRA_COMPACT_REQUANT_RECORD_SLOTS = 1
+MATRIX_ULTRA_COMPACT_MULTIPLIER_SHIFT = 9
+MATRIX_ULTRA_COMPACT_SHIFT_MIN = 23
+MATRIX_ULTRA_COMPACT_SHIFT_MAX = 38
 
 
 class QuantizationContractError(ValueError):
@@ -323,6 +328,87 @@ def pack_matrix_compact_requant_record(
         packed[5] = MATRIX_COMPACT_REQUANT_MARKER | (packed[5] & 0x0F)
         result.extend(packed)
     assert len(result) == MATRIX_COMPACT_REQUANT_RECORD_BYTES
+    return bytes(result)
+
+
+def _round_divide_even_positive(value: int, divisor: int) -> int:
+    quotient, remainder = divmod(value, divisor)
+    halfway = divisor // 2
+    return quotient + int(
+        remainder > halfway or (remainder == halfway and (quotient & 1) != 0)
+    )
+
+
+def pack_matrix_ultra_compact_requant_record(
+    header: MatrixRequantHeader,
+    entries: list[MatrixRequantEntry] | tuple[MatrixRequantEntry, ...],
+) -> bytes:
+    """Pack the Qwen decode ``MQR3`` profile into one 64-byte L1 slot.
+
+    MQR3 retains one 32-bit word per output lane.  It stores a 22-bit positive
+    multiplier at Q31 bit 9 precision, a four-bit shift in 23..38, the signed
+    INT4 weight zero point and the output dtype.  A shift of 39 is normalized
+    to 38 by halving the multiplier before quantization.  Symmetric INT8
+    activations make every weight-sum correction zero, so omitting that field
+    does not alter the affine equation used by this profile class.
+    """
+
+    limits = {
+        "int4": (-8, 7),
+        "int8": (-128, 127),
+        "int16": (-32768, 32767),
+        "int32": (-(1 << 31), (1 << 31) - 1),
+    }
+    dtype_codes = {"int4": 0, "int8": 1, "int32": 2, "int16": 3}
+    if header.output_dtype not in dtype_codes:
+        raise QuantizationContractError("unsupported ultra-compact Matrix output dtype")
+    if (
+        header.input_zero_point != 0
+        or header.output_zero_point != 0
+        or (header.activation_min, header.activation_max)
+        != limits[header.output_dtype]
+        or header.entry_count != MATRIX_REQUANT_CHANNELS
+        or not header.per_output_channel
+    ):
+        raise QuantizationContractError(
+            "ultra-compact Matrix requantization requires symmetric full-range "
+            "per-output parameters"
+        )
+    values = tuple(entries)
+    if len(values) != MATRIX_REQUANT_CHANNELS:
+        raise QuantizationContractError(
+            "ultra-compact Matrix requantization requires sixteen entries"
+        )
+    result = bytearray()
+    for entry in values:
+        if entry.weight_sum != 0:
+            raise QuantizationContractError(
+                "ultra-compact Matrix requantization requires zero weight_sum"
+            )
+        multiplier = entry.multiplier
+        shift = entry.shift
+        while shift > MATRIX_ULTRA_COMPACT_SHIFT_MAX:
+            multiplier = _round_divide_even_positive(multiplier, 2)
+            shift -= 1
+        if not MATRIX_ULTRA_COMPACT_SHIFT_MIN <= shift <= MATRIX_ULTRA_COMPACT_SHIFT_MAX:
+            raise QuantizationContractError(
+                "ultra-compact Matrix shift cannot be represented"
+            )
+        encoded_multiplier = _round_divide_even_positive(
+            multiplier, 1 << MATRIX_ULTRA_COMPACT_MULTIPLIER_SHIFT
+        )
+        if not 0 < encoded_multiplier < (1 << 22):
+            raise QuantizationContractError(
+                "ultra-compact Matrix multiplier cannot be represented"
+            )
+        word = (
+            encoded_multiplier
+            | ((shift - MATRIX_ULTRA_COMPACT_SHIFT_MIN) << 22)
+            | ((entry.weight_zero_point & 0xF) << 26)
+            | (dtype_codes[header.output_dtype] << 30)
+        )
+        result.extend(struct.pack("<I", word))
+    assert len(result) == MATRIX_ULTRA_COMPACT_REQUANT_RECORD_BYTES
     return bytes(result)
 
 

@@ -7,6 +7,9 @@
 #define NPU_MATRIX_REQUANT_ENTRY_BYTES 8u
 #define NPU_MATRIX_COMPACT_REQUANT_BYTES 128u
 #define NPU_MATRIX_COMPACT_REQUANT_MARKER 0xa0u
+#define NPU_MATRIX_ULTRA_COMPACT_REQUANT_BYTES 64u
+#define NPU_MATRIX_ULTRA_COMPACT_MULTIPLIER_SHIFT 9u
+#define NPU_MATRIX_ULTRA_COMPACT_SHIFT_MIN 23u
 
 typedef struct {
     uint8_t output_dtype;
@@ -448,6 +451,41 @@ static npu_status_t npu_matrix_direct_read_requant_header(
         uint8_t encoded_shift;
         uint8_t encoded_zero;
 
+        if (desc->direct_ultra_compact_requant != 0u) {
+            uint32_t encoded_entry;
+            if (desc->requant_region_bytes <
+                NPU_MATRIX_ULTRA_COMPACT_REQUANT_BYTES) {
+                return NPU_STATUS_BAD_DESC;
+            }
+            status = npu_memory_read_u32(
+                model, NPU_SPACE_L1, desc->requant_addr, &encoded_entry);
+            if (status != NPU_STATUS_SUCCESS) {
+                return status;
+            }
+            header->output_dtype = (uint8_t)(encoded_entry >> 30u);
+            header->per_output = 1u;
+            header->input_zero_point = 0;
+            header->output_zero_point = 0;
+            header->group_size = desc->k;
+            header->entry_count = 16u;
+            if (header->output_dtype == NPU_DTYPE_INT4) {
+                header->activation_min = -8;
+                header->activation_max = 7;
+            } else if (header->output_dtype == NPU_DTYPE_INT8) {
+                header->activation_min = -128;
+                header->activation_max = 127;
+            } else if (header->output_dtype == NPU_DTYPE_INT16) {
+                header->activation_min = -32768;
+                header->activation_max = 32767;
+            } else if (header->output_dtype == NPU_DTYPE_INT32) {
+                header->activation_min = INT32_MIN;
+                header->activation_max = INT32_MAX;
+            } else {
+                return NPU_STATUS_BAD_DESC;
+            }
+            return NPU_STATUS_SUCCESS;
+        }
+
         if (desc->requant_region_bytes < NPU_MATRIX_COMPACT_REQUANT_BYTES) {
             return NPU_STATUS_BAD_DESC;
         }
@@ -558,6 +596,32 @@ static npu_status_t npu_matrix_direct_read_requant_entry(
     uint8_t weight_zero_point;
     int32_t weight_sum;
     npu_status_t status;
+
+    if (desc->direct_ultra_compact_requant != 0u) {
+        uint32_t encoded_entry;
+        uint32_t encoded_zero;
+        status = npu_memory_read_u32(
+            model, NPU_SPACE_L1,
+            desc->requant_addr + (uint64_t)index * 4u,
+            &encoded_entry);
+        if (status != NPU_STATUS_SUCCESS) {
+            return status;
+        }
+        if ((encoded_entry >> 30u) != header->output_dtype) {
+            return NPU_STATUS_BAD_DESC;
+        }
+        multiplier = (encoded_entry & 0x003fffffu) <<
+            NPU_MATRIX_ULTRA_COMPACT_MULTIPLIER_SHIFT;
+        shift = (uint8_t)(((encoded_entry >> 22u) & 0x0fu) +
+                          NPU_MATRIX_ULTRA_COMPACT_SHIFT_MIN);
+        encoded_zero = (encoded_entry >> 26u) & 0x0fu;
+        entry->multiplier = multiplier;
+        entry->shift = shift;
+        entry->weight_zero_point = encoded_zero < 8u
+            ? (int8_t)encoded_zero : (int8_t)(encoded_zero - 16u);
+        entry->weight_sum = 0;
+        return multiplier != 0u ? NPU_STATUS_SUCCESS : NPU_STATUS_BAD_DESC;
+    }
 
     status = npu_memory_read_u32(
         model, NPU_SPACE_L1, addr, &multiplier);
@@ -974,7 +1038,9 @@ static npu_status_t npu_matrix_direct_grouped_requant_execute(
         group_desc.b.addr = desc->b.addr + (uint64_t)group * 1024u;
         group_desc.b.region_bytes = 1024u;
         group_desc.requant_addr = desc->requant_addr + (uint64_t)group *
-            (desc->direct_compact_requant != 0u ? 128u : 192u);
+            (desc->direct_ultra_compact_requant != 0u
+                 ? 64u
+                 : (desc->direct_compact_requant != 0u ? 128u : 192u));
         group_desc.direct_awq_grouped_requant = 0u;
         if (group != 0u) {
             group_desc.direct_accumulate_c = 1u;
@@ -1012,7 +1078,8 @@ static npu_status_t npu_matrix_validate(const npu_model_t *model,
         desc->direct_b_q6 > 1u ||
         desc->direct_q4_block_partials > 1u ||
         desc->direct_awq_grouped_requant > 1u ||
-        desc->direct_compact_requant > 1u) {
+        desc->direct_compact_requant > 1u ||
+        desc->direct_ultra_compact_requant > 1u) {
         return NPU_STATUS_BAD_DESC;
     }
     if ((desc->direct_b_int4 != 0u && desc->direct_b_q6 != 0u) ||
@@ -1055,10 +1122,12 @@ static npu_status_t npu_matrix_validate(const npu_model_t *model,
              desc->inline_requant_enable != 0u ||
              desc->requant_count != 16u ||
              desc->requant_region_bytes <
-                 (desc->direct_compact_requant != 0u
+                 (desc->direct_ultra_compact_requant != 0u
+                      ? NPU_MATRIX_ULTRA_COMPACT_REQUANT_BYTES
+                      : (desc->direct_compact_requant != 0u
                       ? NPU_MATRIX_COMPACT_REQUANT_BYTES
                       : NPU_MATRIX_REQUANT_HEADER_BYTES +
-                            16u * NPU_MATRIX_REQUANT_ENTRY_BYTES) ||
+                            16u * NPU_MATRIX_REQUANT_ENTRY_BYTES)) ||
              (desc->requant_addr & 7u) != 0u)) {
             return NPU_STATUS_BAD_DESC;
         }
@@ -1140,10 +1209,12 @@ static npu_status_t npu_matrix_validate(const npu_model_t *model,
         if (direct_requant != 0u) {
             if (desc->requant_count != 16u ||
                 desc->requant_region_bytes <
-                    (desc->direct_compact_requant != 0u
+                    (desc->direct_ultra_compact_requant != 0u
+                         ? NPU_MATRIX_ULTRA_COMPACT_REQUANT_BYTES
+                         : (desc->direct_compact_requant != 0u
                          ? NPU_MATRIX_COMPACT_REQUANT_BYTES
                          : NPU_MATRIX_REQUANT_HEADER_BYTES +
-                               16u * NPU_MATRIX_REQUANT_ENTRY_BYTES) ||
+                               16u * NPU_MATRIX_REQUANT_ENTRY_BYTES)) ||
                 desc->inline_requant_enable != 0u ||
                 desc->inline_requant_multiplier != 0u ||
                 desc->inline_requant_shift != 0) {

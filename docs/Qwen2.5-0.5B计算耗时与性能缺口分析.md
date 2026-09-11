@@ -601,3 +601,27 @@ MQR2 已把 DDR 估算周期压到接近 2.7 token/s 的 37,037,037-cycle 边界
 单 position 静态图诊断值。完整 CModel 对话仍须在正式采样下检查三轮中文原文、上下文承接、
 复读和停止语义，不能用数值图吞吐替代语义质量结论。证据为
 `.work/logs/qwen25_static_full_mqr2_position0_20260911.log`。
+
+## 21 MQR3 与 CModel 2.7 token/s 剩余缺口
+
+在首块预取、投影内部事件流水和 streaming command feeder 均启用的同一版本上，重新对照
+MQR2 与 MQR3。MQR3 将对称 16-lane grouped requant profile 从 128 byte 压为 64 byte，
+完整输出镜像保持逐 byte 一致。
+
+| 指标 | MQR2 | MQR3 | 变化 |
+| --- | ---: | ---: | ---: |
+| 命令数 | 74,330 | 74,338 | +8 |
+| 总周期 | 39,422,765 | **37,894,841** | -1,527,924（-3.876%） |
+| 100 MHz 诊断 token/s | 2.536605 | **2.638882** | +4.032% |
+| DMA active | 38,054,220 | 36,519,058 | -1,535,162 |
+| Matrix MAC active | 8,274,432 | 8,274,432 | 不变 |
+| Complex active | 353,747 | 353,747 | 不变 |
+| DDR read bytes | 269,798,016 | 258,581,888 | -11,216,128 |
+| DDR estimated cycles | 37,237,690 | 35,702,528 | -1,535,162 |
+| DMA/compute overlap | 7,354,108 | 7,346,886 | -7,222 |
+
+2.7 token/s 对应 37,037,037 cycle/token，当前仍超出 **857,804 cycle（2.316%）**。
+DDR estimated 已低于该门槛，说明下一步需要再覆盖约 0.86M 的 Matrix/Complex 尾部或控制
+空档。当前 telemetry 中 `matrix_overlap=0`、`matrix_complex_overlap=0`、
+`matrix_operand_stall=0`，优先项是跨 Linear 的下一权重块预取和 LM Head 尾部流水。该数字
+是 position-0 CModel 诊断吞吐；SoC 2.1 token/s 仍须用开启 DDR timing 的 RTL 仿真单独验收。

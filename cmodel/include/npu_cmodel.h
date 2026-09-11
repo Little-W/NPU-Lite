@@ -487,6 +487,7 @@ typedef struct {
     uint8_t direct_q4_block_partials;
     uint8_t direct_awq_grouped_requant;
     uint8_t direct_compact_requant;
+    uint8_t direct_ultra_compact_requant;
     uint8_t transpose_a;
     uint8_t transpose_b;
     uint8_t bias_enable;

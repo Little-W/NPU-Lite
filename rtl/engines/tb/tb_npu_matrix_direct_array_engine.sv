@@ -843,6 +843,48 @@ module tb_npu_matrix_direct_array_engine;
         $fatal(1, "W4A8 compact MQR2 progress=%0d", done_progress);
       $display("DIRECT_ARRAY_W4A8_COMPACT_MQR2_PASS cycles=%0d", timeout);
       @(negedge clk);
+
+      /* MQR3 stores the same symmetric affine parameters in one 32-bit word
+       * per lane.  The test multiplier reconstructs exactly to 0x40000000. */
+      for (integer col = 0; col < 16; col++) begin
+        write_mem_word(PARAM_BASE + col * 4, 32'h79e0_0000);
+        l1.mem[C_BASE + col] = 8'd0;
+      end
+      set_word('h5c, 32'h0000_63a0);
+      set_word('ha8, 32'd64);
+      #1;
+      if (!task_supported || !direct_array_candidate)
+        $fatal(1, "W4A8 ultra-compact MQR3 descriptor was not accepted");
+      @(negedge clk);
+      task_valid = 1'b1;
+      @(negedge clk);
+      task_valid = 1'b0;
+      timeout = 0;
+      while (!done_valid && timeout < 2000) begin
+        @(posedge clk);
+        timeout++;
+      end
+      if (!done_valid || done_status != NPU_STATUS_SUCCESS)
+        $fatal(1, "W4A8 ultra-compact MQR3 failed status=%0d state=%0d fault=%h",
+               done_status, dut.u_controller.state_q, done_fault_addr);
+      for (integer col = 0; col < 16; col++) begin
+        dot = 0;
+        for (integer k = 0; k < K_SIZE; k++)
+          dot += a_value(NPU_DTYPE_INT8, 0, k) *
+                 b_value(NPU_DTYPE_INT8, k, col);
+        expected = dot - weight_zero_point * activation_sum;
+        if (expected > 127)
+          expected = 127;
+        else if (expected < -128)
+          expected = -128;
+        if (32'($signed(l1.mem[C_BASE + col])) != expected)
+          $fatal(1, "W4A8 ultra-compact MQR3 col=%0d got=%0d expected=%0d",
+                 col, $signed(l1.mem[C_BASE + col]), expected);
+      end
+      if (done_progress != 64'd16)
+        $fatal(1, "W4A8 ultra-compact MQR3 progress=%0d", done_progress);
+      $display("DIRECT_ARRAY_W4A8_ULTRA_COMPACT_MQR3_PASS cycles=%0d", timeout);
+      @(negedge clk);
     end
   endtask
 

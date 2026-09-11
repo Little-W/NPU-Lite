@@ -303,3 +303,29 @@ bank 预取完全失效。现按 Decoder layer 和 LM Head segment 分配局部 
 
 该结果说明事件依赖恢复有效，但 44,318,846 个 DMA active cycle 中仍只有约 1.68M cycle
 被计算覆盖；后续要从相邻 segment/投影的提前预取和 MQR1 参数压缩继续扩大重叠窗口。
+
+## 20. MQR3 重量化参数单槽搬运
+
+MQR3 针对对称 W4A8 grouped requant 删除 MQR2 中不再需要的 16-bit `weight_sum`、重复
+marker 以及 multiplier 的 9 个低有效位，把每 16 路记录从 128 byte 压到 64 byte。
+multiplier 采用 nearest-even 舍入后存 22 bit，硬件读取时左移 9 位；shift 存储范围为
+23～38。编译器仅在 zero point、clamp、通道数和 `weight_sum` 满足该紧凑契约时生成格式，
+无法表达的记录会直接报错。
+
+在相同 position-0 完整图、streaming feeder 和投影事件流水上重跑得到：
+
+| 指标 | MQR2 | MQR3 | 变化 |
+| --- | ---: | ---: | ---: |
+| weight/profile repack 镜像 | 272,051,712 B | 260,694,400 B | -11,357,312 B（-4.17%） |
+| DDR read bytes | 269,798,016 B | 258,581,888 B | -11,216,128 B（-4.16%） |
+| DDR transactions | 135,113 | 129,992 | -5,121（-3.79%） |
+| DDR estimated cycles | 37,237,690 | 35,702,528 | -1,535,162（-4.12%） |
+| DMA active | 38,054,220 | 36,519,058 | -1,535,162（-4.03%） |
+| DMA/compute overlap | 7,354,108 | 7,346,886 | -7,222 |
+| total cycles | 39,422,765 | **37,894,841** | -1,527,924（-3.88%） |
+
+两版输出文件逐 byte 相同，说明周期收益来自参数搬运量下降。MQR3 日志为
+`.work/logs/qwen25_static_full_mqr3_position0_recheck_20260911.log`，SHA-256 为
+`94248d6c427268719f1b086934dd708d96595a5f036be0164beec843f2337b11`；同条件 MQR2
+日志为 `.work/logs/qwen25_static_full_mqr2_prefetch_position0_recheck_20260911.log`，
+SHA-256 为 `012b7ce1bc2c08c3aa4b574e4d84694ab74a1ad19e004b4c9eb357816af7103a`。

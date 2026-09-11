@@ -1092,6 +1092,20 @@ module tb_inline_scheduler_smoke;
       $fatal(1, "direct compact MQR2 expansion is incorrect");
     end
 
+    decode_cmd[36] = 1'b1;
+    #1;
+    if (!decode_valid ||
+        decode_desc[16'h5c * 8 + 13] != 1'b1 ||
+        decode_desc[16'h5c * 8 + 14] != 1'b1 ||
+        decode_desc[16'ha8 * 8 +: 32] != 32'd64 ||
+        decode_desc[384 +: 20] != 20'h04840) begin
+      $fatal(1,
+             "direct ultra-compact MQR3 expansion is incorrect valid=%0b flags=%08x region=%0d addr=%05x profile=%0d",
+             decode_valid, decode_desc[16'h5c * 8 +: 32],
+             decode_desc[16'ha8 * 8 +: 32], decode_desc[384 +: 20],
+             {decode_cmd[37:36], decode_cmd[31:30], decode_cmd[11:6]});
+    end
+
     decode_cmd = make_command(
       6'd35, 10'h004, NPU_DTYPE_INT4, payload_for_opcode(6'd35)
     );

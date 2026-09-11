@@ -28,12 +28,15 @@ from compiler.tvm_backend.quantization_contract import (
     MATRIX_REQUANT_RECORD_BYTES,
     MATRIX_REQUANT_RECORD_SLOTS,
     MATRIX_REQUANT_SLOT_BYTES,
+    MATRIX_ULTRA_COMPACT_REQUANT_RECORD_BYTES,
+    MATRIX_ULTRA_COMPACT_REQUANT_RECORD_SLOTS,
     MatrixRequantEntry,
     MatrixRequantHeader,
     QuantizationContractError,
     matrix_fixed_point,
     pack_matrix_compact_requant_record,
     pack_matrix_requant_record,
+    pack_matrix_ultra_compact_requant_record,
 )
 
 
@@ -133,7 +136,9 @@ class MatrixRequantProfileWindow:
         self, profile_slot: int, *, record_bytes: int = MATRIX_REQUANT_RECORD_BYTES
     ) -> int:
         if record_bytes not in (
-            MATRIX_REQUANT_RECORD_BYTES, MATRIX_COMPACT_REQUANT_RECORD_BYTES
+            MATRIX_REQUANT_RECORD_BYTES,
+            MATRIX_COMPACT_REQUANT_RECORD_BYTES,
+            MATRIX_ULTRA_COMPACT_REQUANT_RECORD_BYTES,
         ):
             raise QuantizationContractError("unsupported Matrix profile size")
         record_slots = record_bytes // MATRIX_REQUANT_SLOT_BYTES
@@ -230,6 +235,7 @@ class DirectMatrixRequantCommand:
     wait_for: tuple[str, ...]
     completion_event: str
     compact_requant_profile: bool = False
+    ultra_compact_requant_profile: bool = False
 
     def as_dict(self) -> dict[str, Any]:
         return {
@@ -273,6 +279,7 @@ class DirectMatrixRequantCommand:
                 "accumulate_c": self.accumulate_c,
                 "requant_profile": self.requant_profile,
                 "compact_requant_profile": self.compact_requant_profile,
+                "ultra_compact_requant_profile": self.ultra_compact_requant_profile,
             },
             "planning": {
                 "awq_group_index": self.group_index,
@@ -560,6 +567,7 @@ def lower_awq_w4a8_linear(
     activation_min: int | None = None,
     activation_max: int | None = None,
     compact_requant_profile: bool = False,
+    ultra_compact_requant_profile: bool = False,
 ) -> AwqW4A8Lowering:
     """Produce Direct W4A8 commands and ping-pong-staged ``MQR1`` records.
 
@@ -600,11 +608,23 @@ def lower_awq_w4a8_linear(
         raise QuantizationContractError("MQR1 DDR base must be 64-byte aligned")
     if not isinstance(compact_requant_profile, bool):
         raise QuantizationContractError("compact_requant_profile must be a boolean")
+    if not isinstance(ultra_compact_requant_profile, bool):
+        raise QuantizationContractError(
+            "ultra_compact_requant_profile must be a boolean"
+        )
+    if ultra_compact_requant_profile and not compact_requant_profile:
+        raise QuantizationContractError(
+            "ultra_compact_requant_profile requires compact_requant_profile"
+        )
     record_bytes = (
+        MATRIX_ULTRA_COMPACT_REQUANT_RECORD_BYTES
+        if ultra_compact_requant_profile else
         MATRIX_COMPACT_REQUANT_RECORD_BYTES
         if compact_requant_profile else MATRIX_REQUANT_RECORD_BYTES
     )
     record_slots = (
+        MATRIX_ULTRA_COMPACT_REQUANT_RECORD_SLOTS
+        if ultra_compact_requant_profile else
         MATRIX_COMPACT_REQUANT_RECORD_SLOTS
         if compact_requant_profile else MATRIX_REQUANT_RECORD_SLOTS
     )
@@ -613,6 +633,13 @@ def lower_awq_w4a8_linear(
     )
     if not staging_slots:
         raise QuantizationContractError("at least one Matrix staging profile is required")
+    if compact_requant_profile and any(
+        bool(slot & 0x100) != ultra_compact_requant_profile
+        for slot in staging_slots
+    ):
+        raise QuantizationContractError(
+            "compact Matrix profile slot bit 8 must select the requested MQR2/MQR3 format"
+        )
     if weights.group_size % MATRIX_REQUANT_SLOT_BYTES:
         raise QuantizationContractError(
             "AWQ group_size must be a multiple of 64 for aligned Direct A slices"
@@ -686,7 +713,9 @@ def lower_awq_w4a8_linear(
                 per_output_channel=True,
             )
             records.extend(
-                pack_matrix_compact_requant_record(header, entries)
+                pack_matrix_ultra_compact_requant_record(header, entries)
+                if ultra_compact_requant_profile
+                else pack_matrix_compact_requant_record(header, entries)
                 if compact_requant_profile
                 else pack_matrix_requant_record(header, entries)
             )
@@ -736,6 +765,7 @@ def lower_awq_w4a8_linear(
                 wait_for=tuple(matrix_wait),
                 completion_event=f"{matrix_name}.done",
                 compact_requant_profile=compact_requant_profile,
+                ultra_compact_requant_profile=ultra_compact_requant_profile,
             ))
             previous_slot_consumer[slot] = matrix_name
             previous_group_consumer[tile_index] = matrix_name
@@ -751,7 +781,10 @@ def lower_awq_w4a8_linear(
         profile_window=profile_window,
         parameter_dmas=tuple(dmas),
         matrix_commands=tuple(commands),
-        requant_record_format="MQR2" if compact_requant_profile else "MQR1",
+        requant_record_format=(
+            "MQR3" if ultra_compact_requant_profile else
+            "MQR2" if compact_requant_profile else "MQR1"
+        ),
         requant_record_bytes=record_bytes,
         requant_record_slots=record_slots,
     )

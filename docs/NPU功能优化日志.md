@@ -2181,3 +2181,24 @@ python3 soc/tools/lfm2_static_decode_ddr_image.py verify \
 - CPU 真正浮点 SwiGLU 对照能恢复 `108386` 且 top-1/top-2 间隔为 4.586811。后续优先
   增加可流水的浮点 SiLU/SwiGLU 语义或经过训练/平滑的量化方案，并继续复用 Complex 共享
   FP32 乘加资源；任何方案先过完整 ChatML token 门禁再评价周期。
+
+## 2026-09-11：MQR3 单槽对称重量化参数
+
+- 为 Qwen2.5 对称 W4A8 的 Matrix grouped requant 增加 `MQR3`。每个 16-lane profile
+  由 MQR2 的 128 byte 压到一个 64-byte L1 槽：每 lane 使用 32 bit，包含 22-bit
+  multiplier、相对 23 的 4-bit shift、signed INT4 weight zero point 和 2-bit output
+  dtype。它仅用于 input/output zero point 均为 0、全 dtype 范围 clamp、16 路
+  per-output、`weight_sum=0` 的对称路径；一般 affine 量化继续使用 MQR1/MQR2。
+- 128-bit Matrix 指令复用 `requant_profile[8]` 选择 MQR3，不增加指令宽度。汇编器同时
+  校验显式格式字段与槽位 bit 8 一致，编译器在 lowering 阶段提前拒绝不匹配的槽位，避免
+  将 64-byte profile 误按 128-byte 解释。CModel、inline decoder 和 Matrix controller
+  均按相同布局解码。
+- 同一 streaming feeder、首块预取及投影内部事件流水下，position-0 完整 24 层图从
+  MQR2 的 39,422,765 cycle 降到 **37,894,841 cycle**，减少 1,527,924 cycle
+  （3.876%）；100 MHz 诊断吞吐从 2.5366 提升到 **2.6389 token/s**。输出 token 均为
+  `49653`，完整输出镜像 SHA-256 均为
+  `ad96433c7fc22b2b41436617a2185a32e7a7ae6c2474bebb371cb25cb8a139af`。
+- Python lowering/assembler、真实 AWQ segment CModel、CModel 43 项完整回归、Matrix RTL
+  无背压/带 panel gap 测试均通过；RTL 逐通道 MQR3 输出与整数参考一致。inline decoder
+  测试确认 profile 257 映射为 64-byte region 和 L1 地址 `0x04840`。该结果距离
+  2.7 token/s 的 37,037,037-cycle 门槛仍差 857,804 cycle，不能登记为目标达成。

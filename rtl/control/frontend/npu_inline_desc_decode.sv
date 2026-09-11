@@ -70,6 +70,8 @@ module npu_inline_desc_decode (
   logic [20:0] direct_requant_addr;
   wire         direct_compact_requant = cmd_i[3] && cmd_i[5] &&
     ({cmd_i[37:36], cmd_i[31:30], cmd_i[11:6]} != 10'd0);
+  wire         direct_ultra_compact_requant = direct_compact_requant &&
+    direct_requant_profile[8];
   logic [8:0]  gather_block_count;
   logic [12:0] gather_block_bytes;
   logic [20:0] gather_total_bytes;
@@ -830,7 +832,8 @@ module npu_inline_desc_decode (
           (direct_requant_profile == 10'd0 ||
            (!direct_requant_addr[20] &&
             direct_requant_addr[19:0] <=
-              (direct_compact_requant ? 20'hfff80 : 20'hfff40))) &&
+              (direct_ultra_compact_requant ? 20'hfffc0 :
+               direct_compact_requant ? 20'hfff80 : 20'hfff40))) &&
           (!payload[2] || direct_m == 32'd1) &&
           (!payload[4] ||
            (payload[3] && payload[2] && direct_m == 32'd1 &&
@@ -840,7 +843,8 @@ module npu_inline_desc_decode (
               direct_k[6:0] == 7'd0 &&
               ({22'd0, direct_requant_profile} +
                (((direct_k >> 7) - 1'b1) *
-                (direct_compact_requant ? 32'd2 : 32'd3))) <= 32'd1023)))) &&
+                (direct_ultra_compact_requant ? 32'd1 :
+                 direct_compact_requant ? 32'd2 : 32'd3))) <= 32'd1023)))) &&
           (!payload[5] ||
            (payload[3]
              ? direct_compact_requant
@@ -877,6 +881,7 @@ module npu_inline_desc_decode (
         matrix_flags[11] = payload[5] && !payload[3];
         matrix_flags[12] = payload[4] && direct_requant_profile != 10'd0;
         matrix_flags[13] = direct_compact_requant;
+        matrix_flags[14] = direct_ultra_compact_requant;
         desc_flat_o[16'h5c * 8 +: 32] = matrix_flags;
         if (!payload[1]) begin
           desc_flat_o[16'h60 * 8 +: 32] = direct_group_count << 7;
@@ -913,7 +918,8 @@ module npu_inline_desc_decode (
         desc_flat_o[16'h9c * 8 +: 32] = direct_requant_profile == 10'd0
           ? 32'd0 : 32'd16;
         desc_flat_o[16'ha8 * 8 +: 32] = direct_requant_profile == 10'd0
-          ? 32'd0 : (direct_compact_requant ? 32'd128 : 32'd192);
+          ? 32'd0 : (direct_ultra_compact_requant ? 32'd64 :
+                     direct_compact_requant ? 32'd128 : 32'd192);
         desc_flat_o[16'h90 * 8 +: 8] = payload[3]
           ? 8'd12 : (src_dtype == NPU_DTYPE_INT16 ? 8'd9 : 8'd7);
         desc_flat_o[16'h91 * 8 +: 8] = payload[3]
