@@ -521,6 +521,9 @@ weight multiplier/shift 宽累加，再在末端应用一次动态 activation sc
    语义验收。
 
 v11 目前仅是 CPU golden，尚未成为公开 NPU ABI，也没有完成 RTL、CModel 或 SoC 验收。
+使用官方 sampling 参数执行 3×128-token 开放中文对话后，v11 未能在第二轮重复“星河、山海”，
+第三轮还出现“哨河”和“DRA”等偏移，故长对话质量没有通过。该结果说明动态输出 scale 修复了
+短门禁和主要算术误差，但还不足以免除 block reconstruction、裁剪搜索或敏感层混合精度。
 
 ## 12  资料与术语说明
 

@@ -2314,3 +2314,5 @@ python3 soc/tools/lfm2_static_decode_ddr_image.py verify \
 - 本里程碑只合入编译器 profile、CPU golden 与合同测试。RTL 后续需实现 per-token scale
   旁路、约 72-bit 候选宽累加、末端一次 RNE 和动态输出归一化；在硬件验证前不登记为
   CModel/SoC 已支持。
+- 后续 3×128-token 开放中文对话未通过：第二轮丢失跨轮词语，第三轮出现“哨河”“DRA”等
+  偏移。因此该 profile 不替换默认部署 profile；负向语义结果详见量化专题文档。

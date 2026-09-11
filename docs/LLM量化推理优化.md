@@ -913,6 +913,14 @@ W4 group-128 的静态 per-output multiplier/shift；各 group 的未舍入定�
 累加；末端应用一次 token scale、bias、动态输出归一化和 RNE。`FP32_MAC` 继续作为数值上界
 与敏感算子的选择性回退，不进入常规 GEMM group 循环。
 
+随后使用官方 sampling 参数对 v11 执行 3×128-token 开放中文对话。第一轮没有遵守“只回答
+已记住”，而是输出“星河, 山海”；第二轮解释 DDR，但没有按要求重复两个词；第三轮把“星河”
+写成“哨河”，并把 DDR 写成 DRA，说明开放语义门禁没有通过。完整输出保存在
+`.work/logs/qwen25_cpu_v11_open_three_turn_remote_20260911.log`。此前同类 Python AWQ 开放
+对照可以保留“星河”“山海”并正确出现 DDR 与 KV Cache，因此不能把本次差异全部归因于
+0.5B 模型能力。v11 的结论限定为“per-token A8 整数 Matrix 数值合同正向”，不能替代开放
+长对话验收；下一步仍需做 block reconstruction、clipping 搜索或敏感层混合精度。
+
 新增原始资料：
 
 10. [ZeroQuant（NeurIPS 2022）](https://proceedings.neurips.cc/paper_files/paper/2022/file/adf7fa39d65e2983d724ff7da57f00ac-Paper-Conference.pdf)
