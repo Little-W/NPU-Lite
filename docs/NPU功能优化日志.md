@@ -2167,3 +2167,6 @@ python3 soc/tools/lfm2_static_decode_ddr_image.py verify \
 - 输入“你好，请简短介绍你自己。”可正确输出 Qwen/阿里云身份介绍，与同模型 Python GPU
   输出语义一致；greedy 32-token 输出前缀进一步做到逐字一致。该结果建立量化精度排查
   基线，不计入 CModel 或 SoC 性能验收。
+- 三轮、每轮最多 256 token 的 CPU/GPU 对照均能完成自我介绍和人工智能发展概述，并同样
+  无法正确执行第三轮复杂历史总结。该共同失败登记为 0.5B AWQ 模型能力边界，不能误判为
+  C++ AWQ 解包误差；KV 精度门禁改用浮点基线可以完成的历史承接提示。
