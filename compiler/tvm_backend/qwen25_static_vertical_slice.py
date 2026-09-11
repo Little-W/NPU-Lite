@@ -373,6 +373,21 @@ def _prepare_projection(
     return tensors, rewritten, removed
 
 
+def _drop_removed_dependency(
+    operation: dict[str, Any], removed_producer: str
+) -> None:
+    if not removed_producer:
+        return
+    dependencies = [
+        value for value in operation.get("depends_on", [])
+        if str(value) != removed_producer
+    ]
+    if dependencies:
+        operation["depends_on"] = dependencies
+    else:
+        operation.pop("depends_on", None)
+
+
 def build_document(
     q_projection: Mapping[str, Any],
     k_projection: Mapping[str, Any] | None = None,
@@ -387,6 +402,7 @@ def build_document(
     position: int | None = None,
     kv_capacity: int = 1024,
     wide_residual: bool = False,
+    serialize_extra_projections: bool = True,
 ) -> dict[str, Any]:
     """Connect embedding through the complete position-zero layer-0 graph."""
 
@@ -1345,8 +1361,11 @@ def build_document(
                     # slice deterministic by serializing the fourth real AWQ
                     # document; later full-graph scheduling can window and
                     # explicitly rearm its original dependency graph.
-                    operation.pop("depends_on", None)
-                    operation["flags"] = {"ordered": True}
+                    if serialize_extra_projections:
+                        operation.pop("depends_on", None)
+                        operation["flags"] = {"ordered": True}
+                    else:
+                        _drop_removed_dependency(operation, _removed)
                     operations.append(operation)
                 append(
                     "full.layer0.attention.output_parameters",
@@ -1581,8 +1600,11 @@ def build_document(
                             )
                         tensors.update(segment_tensors)
                         for operation in segment_ops:
-                            operation.pop("depends_on", None)
-                            operation["flags"] = {"ordered": True}
+                            if serialize_extra_projections:
+                                operation.pop("depends_on", None)
+                                operation["flags"] = {"ordered": True}
+                            else:
+                                _drop_removed_dependency(operation, _removed)
                             operations.append(operation)
 
                     for name, raw_addr, packed_addr in (
@@ -1730,8 +1752,11 @@ def build_document(
                             )
                         tensors.update(segment_tensors)
                         for operation in segment_ops:
-                            operation.pop("depends_on", None)
-                            operation["flags"] = {"ordered": True}
+                            if serialize_extra_projections:
+                                operation.pop("depends_on", None)
+                                operation["flags"] = {"ordered": True}
+                            else:
+                                _drop_removed_dependency(operation, _removed)
                             operations.append(operation)
                     append(
                         "full.layer0.ffn.down_pack",

@@ -199,6 +199,18 @@ class Qwen25StaticFullTokenTests(unittest.TestCase):
                 if operation["engine"] != "control"
             )
         )
+        projection_markers = [
+            operation for operation in document["operations"]
+            if operation["name"].startswith("full.layer0.composition.segment")
+            and operation["name"].endswith(".marker")
+        ]
+        self.assertEqual(len(projection_markers), 15)
+        self.assertTrue(
+            all(
+                not item.get("flags", {}).get("ordered", False)
+                for item in projection_markers[3:]
+            )
+        )
         self.assertTrue(
             all(0 <= int(operation["signal_event"]) <= 254 for operation in rearm)
         )

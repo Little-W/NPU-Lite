@@ -1,15 +1,20 @@
 from __future__ import annotations
 
 import unittest
+from pathlib import Path
+from unittest import mock
 
 from compiler.examples.qwen3_int8.qwen25_static_cmodel_chat import (
     Qwen25StaticCModelChatError,
     _cache_key,
     _generated_token,
+    _stop_token_ids,
+    _visible_response,
 )
 from compiler.tvm_backend.qwen25_static_full_prompt import (
     DYNAMIC_INPUT_TOKEN,
     Qwen25StaticFullPromptError,
+    _conversation_tokens,
     position_input_schedule,
 )
 
@@ -35,6 +40,57 @@ class Qwen25StaticFullPromptTests(unittest.TestCase):
             position_input_schedule([151644, 872], 2, kv_capacity=4),
             [151644, 872, DYNAMIC_INPUT_TOKEN, DYNAMIC_INPUT_TOKEN],
         )
+
+    def test_multiturn_template_and_visible_stop(self) -> None:
+        class FakeTokenizer:
+            eos_token_id = 9
+
+            def apply_chat_template(self, messages, **kwargs):
+                self.messages = messages
+                self.kwargs = kwargs
+                return [1, 2, 3]
+
+            def convert_tokens_to_ids(self, token):
+                return 8 if token == "<|im_end|>" else -1
+
+            def decode(self, tokens, **kwargs):
+                return "".join(chr(64 + token) for token in tokens)
+
+        tokenizer = FakeTokenizer()
+        with mock.patch(
+            "transformers.AutoTokenizer.from_pretrained", return_value=tokenizer
+        ):
+            tokens = _conversation_tokens(
+                Path("tokenizer"),
+                "system",
+                [
+                    {"role": "user", "content": "第一轮"},
+                    {"role": "assistant", "content": "回答"},
+                    {"role": "user", "content": "第二轮"},
+                ],
+            )
+        self.assertEqual(tokens, [1, 2, 3])
+        self.assertEqual(
+            [item["role"] for item in tokenizer.messages],
+            ["system", "user", "assistant", "user"],
+        )
+        stop = _stop_token_ids(tokenizer)
+        self.assertEqual(stop, {8, 9})
+        self.assertEqual(_visible_response(tokenizer, [1, 2, 8, 3], stop), "AB")
+        self.assertNotEqual(
+            _cache_key("你好", 2),
+            _cache_key([{"role": "user", "content": "你好"}], 2),
+        )
+
+        with self.assertRaises(Qwen25StaticFullPromptError):
+            with mock.patch(
+                "transformers.AutoTokenizer.from_pretrained", return_value=tokenizer
+            ):
+                _conversation_tokens(
+                    Path("tokenizer"),
+                    "system",
+                    [{"role": "assistant", "content": "invalid"}],
+                )
 
     def test_schedule_rejects_invalid_bounds(self) -> None:
         for prompt, decode, capacity in (

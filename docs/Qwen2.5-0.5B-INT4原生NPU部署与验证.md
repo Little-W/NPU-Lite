@@ -130,12 +130,23 @@ make qwen25-cmodel-composition-diagnostic \
 
 ```sh
 make qwen25-cmodel-chat \
-  QWEN25_CMODEL_PROMPT='你好' \
-  QWEN25_CMODEL_CHAT_ARGS='--max-new-tokens 2 --max-context-tokens 32'
+  QWEN25_CMODEL_CHAT_ARGS='--max-new-tokens 2 --max-context-tokens 1129'
 ```
 
-该命令通过一个 persistent CModel 实例执行完整 ChatML prefill 和后续 position，保留 KV，
-并逐 token 解码文字。静态图当前输出 Argmax，所以它用于量化数值与连续 KV 功能核验；
+命令启动后进入 `你>` 交互循环，支持 `/help`、`/clear` 和 `/exit`。多轮 user/assistant
+历史通过同一 ChatML 模板重新编译；单轮生成过程通过一个 persistent CModel 实例执行
+完整 prefill 和后续 position，保留该轮 KV，并逐 token 解码文字。当前实现会在新一轮用户
+输入后重建完整历史，因此它是数值验证终端，还不是低延迟运行时。
+
+自动化或单轮非交互测试使用独立变量：
+
+```sh
+make qwen25-cmodel-chat \
+  QWEN25_CMODEL_CHAT_PROMPT='你好' \
+  QWEN25_CMODEL_CHAT_ARGS='--max-new-tokens 2 --max-context-tokens 1129'
+```
+
+静态图当前输出 Argmax，所以该入口用于量化数值与连续 KV 功能核验；
 正式三轮 SoC 验收仍使用 NPU Top-K 加官方采样参数，不能用此入口的 greedy 文字评价发布质量。
 
 当前可用的真实静态量化 CModel 性能/功能入口是 position-0 整图：

@@ -2060,7 +2060,36 @@ python3 soc/tools/lfm2_static_decode_ddr_image.py verify \
   编码窗口；完整 embedding、权重和 KV backing object 仍由 package-wide AXI 范围保护，
   `SET_WEIGHT_WINDOW`/`SET_KV_WINDOW` 负责翻页。修复前驱动在会话初始化返回
   `QWEN25_FULL_EDEVICE`；修复后已进入完整图执行并持续保持 8 项任务表满载。
-- DDR timing 基准保护值为包内 120,000,000 cycle、仿真 150,000,000 cycle；性能通过线
-  仍固定为 **47,619,047 cycle/token（2.1 token/s@100 MHz）**。进行中的首 token 日志为
-  `.work/logs/qwen25_static_numeric_soc_ddr_position0_20260911.log`，完成前不登记吞吐或
-  数值通过结论。
+- DDR timing 首次完整执行在 **87,957,848 cycle** 结束，折合 100 MHz 下约
+  **1.137 token/s**，低于 47,619,047 cycle/token（2.1 token/s）门槛。RTL 输出 token
+  为 `99430`，与同一静态图 CModel 的 `49653` 不一致，因此该轮只证明完整 SoC 图能够
+  执行至输出，不能登记为数值验证通过。85,000,000 cycle 采样时 Matrix active PE slot
+  利用率约 99.45%（57,480,192/57,800,064），主要缺口在 DDR 搬运、图级流水和 RTL/CModel
+  数值一致性；下一步按层检查点定位首次分歧。证据日志为
+  `.work/logs/qwen25_static_numeric_soc_ddr_position0_20260911.log`。
+
+## 2026-09-11：Qwen2.5 静态 CModel 交互终端
+
+- `make qwen25-cmodel-chat` 默认进入 `你>` 交互循环，支持 `/help`、`/clear`、`/exit`。
+  每轮保留 user/assistant 历史并使用同一 ChatML 模板生成下一轮静态图；单轮 prefill 与
+  decode 共用一个 CModel 和 KV ring，逐 token 输出可见文字。
+- `<|im_end|>` 和 tokenizer EOS 之后的内部有界解码结果不再打印或加入对话文字。自动化
+  单轮测试改用 `QWEN25_CMODEL_CHAT_PROMPT` 显式传入 prompt，避免交互入口被 Makefile
+  默认值静默改成一次性测试。
+- 当前每次新 user turn 会重新编译和执行完整历史，这保证多轮量化语义可验证，但启动延迟
+  仍高。默认上下文上限设为硬件 KV 容量 1129，避免入口仍因旧的 32-token 测试默认值无法
+  开始第二轮；后续正式 SoC runtime 使用预编译 position program 和持久 KV，不采用逐轮重编译。
+
+## 2026-09-11：恢复各投影内部 DMA/Matrix 依赖图
+
+- 完整图不再把 O-Proj、Gate-Proj、Up-Proj 和 Down-Proj 的全部操作强制改为
+  `ordered`。编译器保留各 compact-panel GEMM 原始依赖，通过 ordered 边界把单层 921 个
+  依赖生产者切成不超过 255 个 Event 的复用池；无需扩大硬件 Event 表。
+- position-0 完整 24 层 CModel 的输出 token 保持 `49653`。周期从 44,499,903 降到
+  **40,927,564**，减少 3,572,339 cycle（**8.03%**）；100 MHz 诊断吞吐从
+  2.2472 提升到 **2.4433 token/s**。DMA active 保持 38,054,220，Matrix MAC active
+  保持 8,274,432，DMA/计算重叠由 2,237,042 增至 **5,849,173 cycle**。
+- 事件复用使命令数由 54,366 增至 74,262；新增命令是显式 EVENT_REARM，换取投影内部
+  流水并行。数值与周期证据为
+  `.work/logs/qwen25_static_full_parallel_projection_v2_position0_20260911.log`。该结果尚未达到
+  2.7 token/s，且最终性能仍以 DDR timing SoC 的 2.1 token/s 门槛判定。

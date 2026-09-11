@@ -86,8 +86,9 @@ QWEN25_CHAT_ARGS ?= --max-new-tokens 1 --max-context-tokens 64
 # not accidentally fall back to greedy decoding and enter repetition loops.
 QWEN25_SAMPLING_ARGS ?= --do-sample --temperature 0.7 --top-p 0.8 --top-k 20 --repetition-penalty 1.1 --seed 42
 QWEN25_CMODEL_FIRST_TOKEN_ARGS ?=
-QWEN25_CMODEL_CHAT_ARGS ?= --max-new-tokens 2 --max-context-tokens 32
+QWEN25_CMODEL_CHAT_ARGS ?= --max-new-tokens 2 --max-context-tokens 1129
 QWEN25_CMODEL_PROMPT ?= 你好
+QWEN25_CMODEL_CHAT_PROMPT ?=
 QWEN25_STATIC_FULL_DIR ?= $(QWEN25_CHAT_DIR)/qwen25_static_full_position0
 QWEN25_STATIC_FULL_RUNNER ?= $(QWEN25_CHAT_DIR)/qwen25_static_full_token_cmodel_runner
 QWEN25_STATIC_FULL_INPUT_TOKEN ?= 151644
@@ -372,7 +373,7 @@ qwen25-cmodel-chat: $(QWEN25_STATIC_PROMPT_RUNNER)
 			--calibration "$(QWEN25_AWQ_CALIBRATION)" \
 			--runner "$(QWEN25_STATIC_PROMPT_RUNNER)" \
 			--work-root "$(QWEN25_CHAT_DIR)/static_cmodel_chat" \
-			--prompt "$(QWEN25_CMODEL_PROMPT)" \
+			$(if $(strip $(QWEN25_CMODEL_CHAT_PROMPT)),--prompt "$(QWEN25_CMODEL_CHAT_PROMPT)",) \
 			$(QWEN25_CMODEL_CHAT_ARGS)
 
 qwen25-cmodel-composition-diagnostic: qwen25-deploy-package

@@ -762,6 +762,62 @@ def _append_reusable_event_pool(
         )
 
 
+def _partition_reusable_event_pools(
+    operations: list[dict[str, Any]], scope: str
+) -> None:
+    """Reuse the 255 public events across ordered dependency lifetimes.
+
+    Projection documents carry a useful DMA/Matrix dependency graph, but a
+    complete decoder layer has more producers than the public event table can
+    name at once.  Ordered glue operations are already full barriers.  Split
+    only at those barriers (or before a dependency set would overflow), rearm
+    the events, then reuse the same IDs in the following lifetime.
+    """
+
+    result: list[dict[str, Any]] = []
+    pending: list[dict[str, Any]] = []
+    pool_index = 0
+
+    def flush() -> None:
+        nonlocal pending, pool_index
+        if not pending:
+            return
+        local_names = {str(item["name"]) for item in pending}
+        for item in pending:
+            dependencies = [
+                dependency for dependency in item.get("depends_on", [])
+                if str(dependency) in local_names
+            ]
+            if dependencies:
+                item["depends_on"] = dependencies
+            else:
+                item.pop("depends_on", None)
+        _append_reusable_event_pool(
+            pending, f"{scope}.event_pool{pool_index}"
+        )
+        result.extend(pending)
+        pending = []
+        pool_index += 1
+
+    for operation in operations:
+        ordered = bool(operation.get("flags", {}).get("ordered"))
+        if ordered:
+            flush()
+            result.append(operation)
+            continue
+        candidate = [*pending, operation]
+        dependency_names = {
+            str(dependency)
+            for item in candidate
+            for dependency in item.get("depends_on", [])
+        }
+        if len(dependency_names) > npu_assembler.MAX_EVENT_ID + 1:
+            flush()
+        pending.append(operation)
+    flush()
+    operations[:] = result
+
+
 def _append_ordered(
     operations: list[dict[str, Any]],
     name: str,
@@ -924,6 +980,7 @@ def build_structural_document(
             position=position,
             kv_capacity=kv_capacity,
             wide_residual=True,
+            serialize_extra_projections=False,
         )
         if static_layouts is not None:
             _bind_qk_requant(
@@ -932,7 +989,7 @@ def build_structural_document(
         layer_tensors, layer_operations = _namespace_layer_document(
             layer_document, layer
         )
-        _append_reusable_event_pool(
+        _partition_reusable_event_pools(
             layer_operations, f"full.layer{layer}"
         )
         if window_repack is not None:

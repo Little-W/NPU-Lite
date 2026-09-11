@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run one Qwen2.5 prompt through the compiler-produced static CModel graph."""
+"""Interactive Qwen2.5 terminal backed by compiler-produced static CModel graphs."""
 
 from __future__ import annotations
 
@@ -9,7 +9,7 @@ import json
 import subprocess
 import sys
 from pathlib import Path
-from typing import Sequence
+from typing import Mapping, Sequence
 
 from transformers import AutoTokenizer
 
@@ -20,9 +20,11 @@ class Qwen25StaticCModelChatError(RuntimeError):
     """The static graph could not produce a complete bounded response."""
 
 
-def _cache_key(prompt: str, maximum_new_tokens: int) -> str:
+def _cache_key(
+    conversation: str | Sequence[Mapping[str, str]], maximum_new_tokens: int
+) -> str:
     payload = json.dumps(
-        {"prompt": prompt, "maximum_new_tokens": maximum_new_tokens},
+        {"conversation": conversation, "maximum_new_tokens": maximum_new_tokens},
         ensure_ascii=False,
         sort_keys=True,
     ).encode("utf-8")
@@ -53,6 +55,7 @@ def _run(
     tokenizer: object,
     maximum_new_tokens: int,
     *,
+    stop_token_ids: set[int],
     verbose: bool,
 ) -> list[int]:
     manifest = json.loads((artifact / "manifest.json").read_text(encoding="utf-8"))
@@ -78,6 +81,7 @@ def _run(
     assert process.stdout is not None
     tokens: list[int] = []
     saw_pass = False
+    visible = True
     print("Qwen> ", end="", flush=True)
     for raw_line in process.stdout:
         line = raw_line.rstrip("\n")
@@ -85,8 +89,11 @@ def _run(
         if token is not None:
             if len(tokens) < maximum_new_tokens:
                 tokens.append(token)
-                text = tokenizer.decode([token], skip_special_tokens=False)
-                print(text, end="", flush=True)
+                if token in stop_token_ids:
+                    visible = False
+                elif visible:
+                    text = tokenizer.decode([token], skip_special_tokens=True)
+                    print(text, end="", flush=True)
             continue
         if line.startswith("QWEN25_STATIC_PROMPT_CMODEL_PASS "):
             saw_pass = True
@@ -105,6 +112,66 @@ def _run(
     return tokens
 
 
+def _visible_response(
+    tokenizer: object, tokens: Sequence[int], stop_token_ids: set[int]
+) -> str:
+    visible: list[int] = []
+    for token in tokens:
+        if token in stop_token_ids:
+            break
+        visible.append(int(token))
+    return str(tokenizer.decode(visible, skip_special_tokens=True)).strip()
+
+
+def _stop_token_ids(tokenizer: object) -> set[int]:
+    result: set[int] = set()
+    eos = getattr(tokenizer, "eos_token_id", None)
+    if isinstance(eos, int) and eos >= 0:
+        result.add(eos)
+    convert = getattr(tokenizer, "convert_tokens_to_ids", None)
+    if callable(convert):
+        token = convert("<|im_end|>")
+        if isinstance(token, int) and token >= 0:
+            result.add(token)
+    return result
+
+
+def _run_turn(
+    args: argparse.Namespace,
+    tokenizer: object,
+    messages: Sequence[Mapping[str, str]],
+) -> str:
+    prompt_tokens = qwen25_static_full_prompt._conversation_tokens(
+        args.tokenizer, args.system_prompt, messages
+    )
+    required_positions = len(prompt_tokens) + args.max_new_tokens - 1
+    if required_positions > args.max_context_tokens:
+        raise Qwen25StaticCModelChatError(
+            f"当前对话需要 {required_positions} 个位置，超过 "
+            f"--max-context-tokens={args.max_context_tokens}；请使用 /clear 清空历史"
+        )
+    artifact = args.work_root / _cache_key(messages, args.max_new_tokens)
+    qwen25_static_full_prompt.produce(
+        args.checkpoint,
+        args.tokenizer,
+        args.composition,
+        args.calibration,
+        artifact,
+        messages=messages,
+        system_prompt=args.system_prompt,
+        decode_positions=args.max_new_tokens - 1,
+    )
+    tokens = _run(
+        args.runner,
+        artifact,
+        tokenizer,
+        args.max_new_tokens,
+        stop_token_ids=_stop_token_ids(tokenizer),
+        verbose=args.verbose,
+    )
+    return _visible_response(tokenizer, tokens, _stop_token_ids(tokenizer))
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--checkpoint", type=Path, required=True)
@@ -113,49 +180,58 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--calibration", type=Path, required=True)
     parser.add_argument("--runner", type=Path, required=True)
     parser.add_argument("--work-root", type=Path, required=True)
-    parser.add_argument("--prompt", default="你好")
+    parser.add_argument("--prompt")
+    parser.add_argument(
+        "--system-prompt", default=qwen25_static_full_prompt.DEFAULT_SYSTEM_PROMPT
+    )
     parser.add_argument("--max-new-tokens", type=int, default=2)
     parser.add_argument("--max-context-tokens", type=int, default=32)
     parser.add_argument("--verbose", action="store_true")
     args = parser.parse_args(argv)
 
-    if not args.prompt.strip():
+    if args.prompt is not None and not args.prompt.strip():
         parser.error("--prompt must not be empty")
     if args.max_new_tokens < 1:
         parser.error("--max-new-tokens must be positive")
     tokenizer = AutoTokenizer.from_pretrained(args.tokenizer, local_files_only=True)
-    prompt_tokens = qwen25_static_full_prompt._prompt_tokens(
-        args.tokenizer,
-        qwen25_static_full_prompt.DEFAULT_SYSTEM_PROMPT,
-        args.prompt,
-    )
-    required_positions = len(prompt_tokens) + args.max_new_tokens - 1
-    if required_positions > args.max_context_tokens:
-        parser.error(
-            f"prompt plus response needs {required_positions} positions, exceeding "
-            f"--max-context-tokens={args.max_context_tokens}"
+    if args.prompt is not None:
+        _run_turn(
+            args, tokenizer, [{"role": "user", "content": args.prompt}]
         )
-    artifact = args.work_root / _cache_key(args.prompt, args.max_new_tokens)
-    qwen25_static_full_prompt.produce(
-        args.checkpoint,
-        args.tokenizer,
-        args.composition,
-        args.calibration,
-        artifact,
-        prompt=args.prompt,
-        decode_positions=args.max_new_tokens - 1,
-    )
+        return 0
+
     print(
-        "Qwen2.5-0.5B-Instruct 静态量化 CModel 对话已启动"
-        f"（prompt_tokens={len(prompt_tokens)}，max_new_tokens={args.max_new_tokens}）。"
+        "Qwen2.5-0.5B-Instruct 静态量化 CModel 对话终端已就绪。\n"
+        "输入 /help 查看命令。"
     )
-    _run(
-        args.runner,
-        artifact,
-        tokenizer,
-        args.max_new_tokens,
-        verbose=args.verbose,
-    )
+    messages: list[dict[str, str]] = []
+    while True:
+        try:
+            prompt = input("你> ").strip()
+        except (EOFError, KeyboardInterrupt):
+            print()
+            break
+        if not prompt:
+            continue
+        if prompt == "/exit":
+            break
+        if prompt == "/clear":
+            messages.clear()
+            print("对话历史已清除。")
+            continue
+        if prompt == "/help":
+            print("/clear 清除聊天历史\n/exit 退出")
+            continue
+        candidate = [*messages, {"role": "user", "content": prompt}]
+        try:
+            response = _run_turn(args, tokenizer, candidate)
+        except (Qwen25StaticCModelChatError,
+                qwen25_static_full_prompt.Qwen25StaticFullPromptError) as error:
+            print(f"Qwen2.5 CModel 错误: {error}")
+            continue
+        messages = [
+            *candidate, {"role": "assistant", "content": response}
+        ]
     return 0
 
 

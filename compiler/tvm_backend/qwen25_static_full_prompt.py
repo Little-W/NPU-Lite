@@ -17,7 +17,7 @@ import os
 import struct
 import tempfile
 from pathlib import Path
-from typing import Any, Sequence
+from typing import Any, Mapping, Sequence
 
 from safetensors import safe_open
 
@@ -65,17 +65,43 @@ def _atomic_write(path: Path, payload: bytes) -> None:
 
 
 def _prompt_tokens(tokenizer_dir: Path, system_prompt: str, prompt: str) -> list[int]:
+    return _conversation_tokens(
+        tokenizer_dir,
+        system_prompt,
+        [{"role": "user", "content": prompt}],
+    )
+
+
+def _conversation_tokens(
+    tokenizer_dir: Path,
+    system_prompt: str,
+    messages: Sequence[Mapping[str, str]],
+) -> list[int]:
     from transformers import AutoTokenizer
 
+    normalized: list[dict[str, str]] = [
+        {"role": "system", "content": system_prompt}
+    ]
+    expected_role = "user"
+    for index, message in enumerate(messages):
+        role = str(message.get("role", ""))
+        content = str(message.get("content", ""))
+        if role != expected_role or (role == "user" and not content.strip()):
+            raise Qwen25StaticFullPromptError(
+                f"conversation message {index} must be a valid {expected_role} turn"
+            )
+        normalized.append({"role": role, "content": content})
+        expected_role = "assistant" if role == "user" else "user"
+    if not messages or expected_role != "assistant":
+        raise Qwen25StaticFullPromptError(
+            "conversation must end with a non-empty user turn"
+        )
     tokenizer = AutoTokenizer.from_pretrained(
         tokenizer_dir, local_files_only=True
     )
     tokens = chat_template_token_ids(
         tokenizer,
-        [
-            {"role": "system", "content": system_prompt},
-            {"role": "user", "content": prompt},
-        ],
+        normalized,
         enable_thinking=False,
     )
     if not tokens or len(tokens) > KV_CAPACITY:
@@ -114,18 +140,33 @@ def produce(
     calibration_path: Path,
     output_dir: Path,
     *,
-    prompt: str,
+    prompt: str | None = None,
+    messages: Sequence[Mapping[str, str]] | None = None,
     system_prompt: str = DEFAULT_SYSTEM_PROMPT,
     decode_positions: int = 0,
 ) -> dict[str, Any]:
-    if not prompt.strip():
-        raise Qwen25StaticFullPromptError("prompt must not be empty")
+    if messages is None:
+        if prompt is None or not prompt.strip():
+            raise Qwen25StaticFullPromptError("prompt must not be empty")
+        conversation = [{"role": "user", "content": prompt}]
+    else:
+        if prompt is not None:
+            raise Qwen25StaticFullPromptError(
+                "prompt and conversation messages are mutually exclusive"
+            )
+        conversation = [
+            {"role": str(item.get("role", "")),
+             "content": str(item.get("content", ""))}
+            for item in messages
+        ]
     composition, loaded = full_token.load_composition_documents(composition_dir)
     calibration = full_token._read_json(calibration_path)
     repack_plan, _source_weights, _source_parameters = (
         window_repacker.plan_repack(composition_dir)
     )
-    prompt_tokens = _prompt_tokens(tokenizer_dir, system_prompt, prompt)
+    prompt_tokens = _conversation_tokens(
+        tokenizer_dir, system_prompt, conversation
+    )
     input_schedule = position_input_schedule(prompt_tokens, decode_positions)
     position_count = len(input_schedule)
 
@@ -254,7 +295,8 @@ def produce(
         "runtime_cpu_tensor_math": False,
         "runtime_cpu_float_math": False,
         "composition_sha256": composition["composition_sha256"],
-        "prompt": prompt,
+        "prompt": conversation[-1]["content"],
+        "conversation_messages": conversation,
         "system_prompt": system_prompt,
         "prompt_token_ids": prompt_tokens,
         "prompt_token_count": len(prompt_tokens),
