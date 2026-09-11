@@ -1999,3 +1999,20 @@ python3 soc/tools/lfm2_static_decode_ddr_image.py verify \
   8,274,432 cycle。该结果证明用 L1 容量换取 GQA 历史数据复用能够直接
   降低调度周期；下一步继续合并 QK/PV 的 1×1×64 和 1×16×1 小 GEMM。
   证据日志为 `.work/logs/qwen25_static_full_gqa_kv_l1_position0_20260911.log`。
+
+## 2026-09-11：CModel 32 项任务表连续补槽
+
+- 静态全图 runner 不再每提交 32 条命令就等待全核空闲。新模式先填满
+  32-entry task table，每当任务完成并回收槽位时立即提交后续命令，只在
+  `EVENT_REARM`、全局地址窗口切换和逐层诊断检查点排空。该行为对应 SoC
+  上 CPU 在 NPU 运行时持续预填指令 FIFO；环境变量
+  `QWEN25_CMODEL_BATCH_DRAIN=1` 保留旧的逐 32 条排空对照模式。
+- 在 GQA K/V L1 复用图上，连续补槽将 position-0 周期从 45,048,646 降至
+  **44,499,903**，减少 548,743 cycle（**1.22%**），100 MHz 吞吐提升至
+  **2.2472 token/s**。DMA/Matrix 重叠从 1,689,799 提升至 2,237,042 cycle。
+  输出 token 仍为 `49653`，输出镜像 SHA-256 与旧提交模式逐 byte 一致。
+  证据日志为
+  `.work/logs/qwen25_static_full_gqa_kv_l1_stream_position0_20260911.log`。
+- 连续补槽只额外挽回 1.22%，说明主要性能缺口仍在权重读取和细粒度
+  Matrix 指令间的依赖。距离 2.7 token/s 的 37,037,037-cycle 上限仍需减少
+  7,462,866 cycle。

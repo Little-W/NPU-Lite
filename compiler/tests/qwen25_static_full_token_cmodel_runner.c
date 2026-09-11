@@ -71,7 +71,80 @@ static uint32_t opcode_field(const uint8_t *command)
     return (uint32_t)(load_u64(command + 8u) >> 58u) & 0x3fu;
 }
 
+static uint16_t command_id_field(const uint8_t *command)
+{
+    return (uint16_t)((load_u64(command + 8u) >> 48u) & UINT64_C(0x3ff));
+}
+
 static size_t align64(size_t value) { return (value + 63u) & ~(size_t)63u; }
+
+/* Keep the 32-entry task table full while a non-barrier command range runs.
+ * This models the SoC command feeder refilling freed slots concurrently with
+ * NPU execution instead of draining the complete table every 32 commands. */
+static int run_streaming_range(npu_model_t *model, const uint8_t *commands,
+                               uint32_t command_start, uint32_t command_count,
+                               uint64_t max_cycles)
+{
+    uint32_t pending_commands[NPU_MAX_TASKS];
+    uint32_t pending_count = 0u;
+    uint32_t submitted = 0u;
+    uint64_t start_cycle = model->cycle;
+
+    while (submitted < command_count || pending_count != 0u) {
+        while (submitted < command_count &&
+               pending_count < model->config.task_entries) {
+            uint32_t absolute = command_start + submitted;
+            const uint8_t *command = commands + (size_t)absolute * CMD_BYTES;
+            npu_status_t status = npu_model_submit_wire(
+                model, load_u64(command), load_u64(command + 8u));
+            if (status == NPU_STATUS_BUSY) break;
+            if (status != NPU_STATUS_SUCCESS) {
+                fprintf(stderr, "submit failed command=%u status=%u\n",
+                        absolute, (unsigned)status);
+                return 1;
+            }
+            pending_commands[pending_count++] = absolute;
+            ++submitted;
+        }
+        if (pending_count == 0u) {
+            fprintf(stderr, "stream feeder made no progress command=%u\n",
+                    command_start + submitted);
+            return 1;
+        }
+        npu_model_step(model, 1u);
+        if (model->cycle - start_cycle > max_cycles) {
+            fprintf(stderr, "stream range timed out command=%u cycles=%" PRIu64 "\n",
+                    command_start + submitted, model->cycle);
+            return 1;
+        }
+        {
+            uint32_t pending = 0u;
+            while (pending < pending_count) {
+                uint32_t absolute = pending_commands[pending];
+                const uint8_t *command = commands + (size_t)absolute * CMD_BYTES;
+                uint16_t command_id = command_id_field(command);
+                npu_task_result_t result = {0};
+                npu_status_t status = npu_model_query(model, command_id, 1, &result);
+                if (status == NPU_STATUS_BUSY) {
+                    ++pending;
+                    continue;
+                }
+                if (status != NPU_STATUS_SUCCESS ||
+                    result.status != NPU_STATUS_SUCCESS) {
+                    fprintf(stderr,
+                            "task failed command=%u id=%u query=%u status=%u "
+                            "fault=0x%" PRIx64 " error=0x%" PRIx32 "\n",
+                            absolute, (unsigned)command_id, (unsigned)status,
+                            (unsigned)result.status, result.fault_addr,
+                            result.error_info);
+                    return 1;
+                }
+                pending_commands[pending] = pending_commands[--pending_count];
+            }
+        }
+    }
+    return 0;
+}
 
 int main(int argc, char **argv)
 {
@@ -90,6 +163,7 @@ int main(int argc, char **argv)
     uint64_t previous_layer_cycle = 0u;
     uint64_t previous_layer_dma = 0u;
     uint64_t previous_layer_matrix_mac = 0u;
+    int stream_submit = getenv("QWEN25_CMODEL_BATCH_DRAIN") == NULL;
     int exit_code = 1;
 
     if (argc != 9 && argc != 11) {
@@ -154,8 +228,9 @@ int main(int argc, char **argv)
         uint32_t checkpoint = next_checkpoint < LAYERS
                                   ? load_u32(checkpoint_raw + next_checkpoint * 4u)
                                   : UINT32_MAX;
-        if (batch > config.task_entries) batch = config.task_entries;
-        if (batch > NPU_MAX_TASKS) batch = NPU_MAX_TASKS;
+        if (!stream_submit && batch > config.task_entries)
+            batch = config.task_entries;
+        if (!stream_submit && batch > NPU_MAX_TASKS) batch = NPU_MAX_TASKS;
         if (checkpoint >= command_start && checkpoint < command_start + batch)
             batch = checkpoint - command_start + 1u;
         if (debug_stop >= command_start && debug_stop < command_start + batch)
@@ -173,38 +248,9 @@ int main(int argc, char **argv)
                 break;
             }
         }
-        for (index = 0u; index < batch; ++index) {
-            const uint8_t *command = commands +
-                (size_t)(command_start + index) * CMD_BYTES;
-            npu_status_t status = npu_model_submit_wire(
-                &model, load_u64(command), load_u64(command + 8u));
-            if (status != NPU_STATUS_SUCCESS) {
-                fprintf(stderr, "submit failed command=%u status=%u\n",
-                        command_start + index, (unsigned)status);
-                goto cleanup;
-            }
-        }
-        if (npu_model_run(&model, UINT64_C(1000000000)) != NPU_STATUS_SUCCESS) {
-            fprintf(stderr, "full token timed out command=%u cycles=%" PRIu64 "\n",
-                    command_start, model.cycle);
+        if (run_streaming_range(&model, commands, command_start, batch,
+                                UINT64_C(1000000000)) != 0)
             goto cleanup;
-        }
-        for (index = 0u; index < batch; ++index) {
-            const uint8_t *command = commands +
-                (size_t)(command_start + index) * CMD_BYTES;
-            uint16_t command_id = (uint16_t)((load_u64(command + 8u) >> 48u) &
-                                              UINT64_C(0x3ff));
-            npu_task_result_t result = {0};
-            npu_status_t status = npu_model_query(&model, command_id, 1, &result);
-            if (status != NPU_STATUS_SUCCESS || result.status != NPU_STATUS_SUCCESS) {
-                fprintf(stderr, "task failed command=%u id=%u query=%u status=%u "
-                        "fault=0x%" PRIx64 " error=0x%" PRIx32 "\n",
-                        command_start + index, (unsigned)command_id,
-                        (unsigned)status, (unsigned)result.status,
-                        result.fault_addr, result.error_info);
-                goto cleanup;
-            }
-        }
         command_start += batch;
         if (command_start == debug_stop + 1u) {
             if (write_file(argv[10], l1, L1_BYTES) != 0) {
@@ -246,7 +292,8 @@ int main(int argc, char **argv)
            " post_layer_dma=%" PRIu64 " post_layer_matrix_mac=%" PRIu64
            " ddr_read_bytes=%" PRIu64 " ddr_read_transactions=%" PRIu64
            " ddr_read_estimated_cycles=%" PRIu64
-           " dma_compute_overlap=%" PRIu64 " l1_bank_stall=%" PRIu64 "\n",
+           " dma_compute_overlap=%" PRIu64 " l1_bank_stall=%" PRIu64
+           " stream_submit=%u\n",
            token_id, load_u32(output), command_count, model.cycle,
            model.perf.core_active_cycles, model.perf.dma_active_cycles,
            model.perf.matrix_mac_active_cycles,
@@ -257,7 +304,7 @@ int main(int argc, char **argv)
            model.perf.dma_stream_read_transactions,
            model.perf.dma_stream_read_estimated_cycles,
            model.perf.dma_compute_overlap_cycles,
-           model.perf.l1_bank_stall_cycles);
+           model.perf.l1_bank_stall_cycles, (unsigned)stream_submit);
     exit_code = 0;
 
 cleanup:
