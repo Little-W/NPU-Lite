@@ -2156,3 +2156,14 @@ python3 soc/tools/lfm2_static_decode_ddr_image.py verify \
 - 实测输入“你好”时 prefill 为 30 个 ChatML token，进度从 `0/30` 连续推进至 `30/30`，
   随后立即输出“你好”。再次执行的 `make -n qwen25-cpu-chat` 不包含 compositor 或模型包
   导出命令；7 项 C++ 对话前端回归通过。
+
+## 2026-09-11：恢复 Qwen2.5 AWQ 浮点算子 CPU 对照后端
+
+- 新增 `make qwen25-cpu-float-package` 和 `make qwen25-cpu-float-chat`。它们使用当前
+  INT4 AWQ checkpoint，不读取旧 dense 模型；线性层反量化后参与浮点运算，FP16
+  embedding/共享 lm_head 保持原模型语义。
+- 新 package marker=1 与静态 W4A8 marker=3 分离。`--require-awq-float-reference` 会拒绝
+  composition-bound 静态包和非 CPU 后端，避免参考结果来源混淆。
+- 输入“你好，请简短介绍你自己。”可正确输出 Qwen/阿里云身份介绍，与同模型 Python GPU
+  输出语义一致；greedy 32-token 输出前缀进一步做到逐字一致。该结果建立量化精度排查
+  基线，不计入 CModel 或 SoC 性能验收。

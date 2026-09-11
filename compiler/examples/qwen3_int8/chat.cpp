@@ -66,6 +66,8 @@ void print_usage(std::ostream &stream, const char *program) {
          << "  --system-prompt TEXT       可选 system 消息\n"
          << "  --enable-thinking          启用 Qwen thinking 模板\n"
          << "  --require-awq              拒绝非 AWQ 派生部署包\n"
+         << "  --require-awq-float-reference\n"
+         << "                             要求 AWQ 权重与浮点算子参考包\n"
          << "终端命令: /help, /clear, /exit\n";
 }
 
@@ -111,6 +113,9 @@ qwen3::RuntimeOptions parse_options(int argc, char **argv) {
       options.enable_thinking = true;
     } else if (argument == "--require-awq") {
       options.require_awq = true;
+    } else if (argument == "--require-awq-float-reference") {
+      options.require_awq = true;
+      options.require_awq_float_reference = true;
     } else {
       fail("unknown option: " + argument);
     }

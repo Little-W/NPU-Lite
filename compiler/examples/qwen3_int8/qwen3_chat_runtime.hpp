@@ -92,6 +92,7 @@ struct RuntimeOptions {
   std::uint64_t seed = 42;
   bool do_sample = false;
   bool enable_thinking = false;
+  bool require_awq_float_reference = false;
 #if defined(QWEN25_REQUIRE_AWQ)
   // The Qwen2.5 binary must remain AWQ-only outside its Makefile wrapper.
   bool require_awq = true;

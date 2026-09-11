@@ -326,3 +326,37 @@ scale 最大放大 3.616 倍，Attention scale 最大放大 2.575 倍；CPU 正�
 均不合格。该候选被拒绝，不替换默认校准。结果表明简单对长 transcript 取统一绝对最大值
 会牺牲 decode 分辨率，后续应分别设计 prefill/decode profile，并对 QK、PV、residual 等
 角色做受约束的独立校准。
+
+## 2026-09-11：恢复 AWQ 浮点算子 CPU 基线
+
+新增 `qwen25-cpu-float-package` 和 `qwen25-cpu-float-chat`，恢复早期精度较好的 CPU
+参考路径。该路径仍读取当前 Qwen2.5-0.5B-Instruct AWQ checkpoint：大线性层保存原生
+affine UINT4 code、零点和 group-size=128 scale，并在 CPU 上反量化；embedding、共享
+lm_head 和 norm 参数保持 checkpoint 的 FP16，RMSNorm、RoPE、Softmax、SwiGLU、残差及
+KV 运算使用浮点参考语义。它不是已删除的 dense 浮点模型，也不作为硬件性能结果。
+
+使用 checkpoint 官方采样参数，输入“你好，请简短介绍你自己。”，恢复后的 CPU 路径输出：
+
+> 你好，我是Qwen，一个由阿里云开发的AI助手。我的名字是Qwen，我将用我的知识和能力为用户提供帮助。
+
+同一 AWQ checkpoint 的 Python GPU 路径输出也正确介绍 Qwen 和阿里云，说明 AWQ 权重本身
+可用。CPU 日志为 `.work/logs/qwen25_cpu_float_chat_nihao_20260911.log`，GPU 日志为
+`.work/logs/qwen25_python_gpu_nihao_20260911.log`。相比之下，当前静态 W4A8 图仍存在显著
+语义误差，因此后续逐层排查必须同时对照该 CPU 基线和 Python GPU 基线。
+
+在 `--greedy`、`--max-new-tokens 32` 下，两条路径逐字输出相同前缀：“你好，我是Qwen，
+由阿里云创建的AI助手。我是一个语言模型，可以回答问题、提供信息、进行对话等。我的目标”。
+这表明恢复路径已经正确连接 tokenizer、AWQ 解包、Transformer 和共享 lm_head；静态 W4A8
+与它的第一次逐层分歧才是后续修复对象。
+
+CPU reference package、CPU 对话日志和 GPU 对话日志的 SHA-256 分别为
+`e603afe433dce12719bc055100e2ea2fabc0e411d436fdb5cb26035f07a665fd`、
+`0811631dff1e38161920047f0bce8e027c25740d0eeb8d29553c47c7e5bc9b52` 和
+`19d573cc54fb37f8b753758484323d765089b6b664e6ff764b18f5b2ade36685`。
+greedy CPU/GPU 日志 SHA-256 分别为
+`f70d1c54537c83431ac1db41102420cf36157849c2f941c6b8887609682a429a` 和
+`68b131d89a0d5a565e461cd67682228c9d3b7a3ab4e1da0889e02585a5d35570`。
+
+恢复包使用独立 marker=1，运行时通过 `--require-awq-float-reference` 拒绝静态定点包或
+非 CPU 后端；静态 W4A8 `qwen25-cpu-chat` 继续要求 composition-bound marker=3。两者不会
+因路径名称相近而静默互换。

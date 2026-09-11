@@ -3746,11 +3746,20 @@ public:
     if (options_.require_awq && !package_.config().awq_cpu_reference) {
       fail("Qwen2.5 chat requires an AWQ-derived package; dense/W4A4 fallback is disabled");
     }
+    if (options_.require_awq_float_reference && options_.backend != "cpu") {
+      fail("AWQ floating reference packages require the CPU backend");
+    }
+    if (options_.require_awq_float_reference &&
+        package_.config().quantized_cpu_reference) {
+      fail("AWQ floating reference requires package marker 1; static quantized package supplied");
+    }
     if (options_.backend == "cpu" && options_.require_awq &&
+        !options_.require_awq_float_reference &&
         !package_.config().quantized_cpu_reference) {
       fail("Qwen2.5 CPU validation requires the synchronized NPU quantization contract; rebuild the package");
     }
     if (options_.backend == "cpu" && options_.require_awq &&
+        !options_.require_awq_float_reference &&
         !package_.config().composition_bound_quant_reference) {
       fail("Qwen2.5 CPU validation requires a composition-bound quantized package; rebuild the package");
     }
@@ -3771,7 +3780,7 @@ public:
       return "CPU synchronized NPU quant graph + shared CModel kernels";
     }
     if (package_.config().awq_cpu_reference) {
-      return "legacy C++ AWQ reference";
+      return "CPU AWQ W4 weights + floating operators";
     }
     return "C++ integer reference";
   }

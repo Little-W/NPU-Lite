@@ -19,6 +19,7 @@ export TEMP := $(TEMP_ROOT)
 	qwen3-rtl-sim-benchmark \
 	qwen3-chat-python-build qwen3-chat-python qwen3-chat-force \
 	qwen25-int4-test qwen25-deploy-package qwen25-cpu-chat-build qwen25-cpu-chat \
+	qwen25-cpu-float-package qwen25-cpu-float-chat \
 	qwen25-cmodel-chat qwen25-cmodel-composition-diagnostic \
 	qwen25-cmodel-static-position0 qwen25-cmodel-static-decode \
 	qwen25-python-gpu-build qwen25-python-gpu \
@@ -75,6 +76,7 @@ QWEN25_ATTENTION_CALIBRATION ?= $(QWEN25_AWQ_CALIBRATION)
 QWEN25_CALIBRATION_MESSAGES ?=
 QWEN25_NPU_COMPOSITION ?= $(PROJECT_ROOT)/.work/qwen2_5_0_5b_int4/qwen25_awq_w4a8_composition_v7
 QWEN25_PACKAGE ?= $(PROJECT_ROOT)/.work/qwen2_5_0_5b_int4/qwen25_npu_quantized_cpu_reference.npu
+QWEN25_FLOAT_CPU_PACKAGE ?= $(PROJECT_ROOT)/.work/qwen2_5_0_5b_int4/qwen25_awq_float_cpu_reference.npu
 QWEN25_SOC_ACTIVATIONS ?= $(PROJECT_ROOT)/.work/qwen2_5_0_5b_int4/qwen25_soc_staged_activations_v5.json
 QWEN25_SOC_PACKAGE ?= $(PROJECT_ROOT)/.work/qwen2_5_0_5b_int4/qwen25_soc_staged_token_v7.bin
 QWEN25_SOC_NUMERIC_PACKAGE ?= $(PROJECT_ROOT)/.work/qwen2_5_0_5b_int4/qwen25_static_numeric_position0.bin
@@ -82,6 +84,7 @@ QWEN25_SOC_NUMERIC_EXPECTED_TOKEN ?= 49653
 QWEN35_MODEL ?= $(PROJECT_ROOT)/.work/models/qwen3_5_0_8b
 QWEN35_PLAN_DIR ?= $(PROJECT_ROOT)/.work/qwen3_5_0_8b_int4
 QWEN25_CHAT_ARGS ?= --max-new-tokens 1 --max-context-tokens 64
+QWEN25_FLOAT_CHAT_ARGS ?= --max-new-tokens 1 --max-context-tokens 64
 # The checkpoint's generation_config.json uses these values.  Keep them in a
 # separate variable so callers that only replace length/context arguments do
 # not accidentally fall back to greedy decoding and enter repetition loops.
@@ -315,6 +318,23 @@ $(QWEN25_PACKAGE): compiler/examples/qwen3_int8/export_awq_cpu_package.py \
 
 qwen25-awq-cpu-package: $(QWEN25_PACKAGE)
 
+$(QWEN25_FLOAT_CPU_PACKAGE): \
+		compiler/examples/qwen3_int8/export_awq_float_cpu_package.py \
+		compiler/examples/qwen3_int8/export_deployment.py \
+		compiler/examples/qwen3_int8/run.py \
+		compiler/tvm_backend/awq_w4a8_lowering.py \
+		compiler/tvm_backend/qwen25_tokenizer.py \
+		$(QWEN25_AWQ_CHECKPOINT)/model.safetensors \
+		$(QWEN25_AWQ_CHECKPOINT)/config.json
+	conda run -n tf_2_18 env \
+		TMPDIR="$(TEMP_ROOT)" TEMP="$(TEMP_ROOT)" TMP="$(TEMP_ROOT)" \
+		PYTHONPATH="$(PROJECT_ROOT):$(TVM_COMPILER_DIR):$(TRADITIONAL_COMPILER_DIR):$(TVM_PYTHON_SITE)" \
+		python compiler/examples/qwen3_int8/export_awq_float_cpu_package.py \
+			--awq-checkpoint "$(QWEN25_AWQ_CHECKPOINT)" \
+			--tokenizer "$(QWEN25_TOKENIZER)" --output "$@"
+
+qwen25-cpu-float-package: $(QWEN25_FLOAT_CPU_PACKAGE)
+
 qwen25-native-ir:
 	PYTHONPATH="$(PROJECT_ROOT)" "$(QWEN25_CHAT_PYTHON)" \
 		compiler/tvm_backend/llm_native_frontend.py \
@@ -367,6 +387,13 @@ qwen25-cpu-chat: qwen25-cpu-chat-build
 	"$(QWEN25_CHAT_BIN)" --package "$(QWEN25_PACKAGE)" --backend cpu \
 		--model-label Qwen2.5-0.5B-Instruct --require-awq \
 		$(QWEN25_SAMPLING_ARGS) $(QWEN25_CHAT_ARGS)
+
+qwen25-cpu-float-chat: qwen25-cpu-chat-build
+	@test -f "$(QWEN25_FLOAT_CPU_PACKAGE)" || \
+		{ echo "missing $(QWEN25_FLOAT_CPU_PACKAGE); run 'make qwen25-cpu-float-package' first" >&2; exit 1; }
+	"$(QWEN25_CHAT_BIN)" --package "$(QWEN25_FLOAT_CPU_PACKAGE)" --backend cpu \
+		--model-label Qwen2.5-0.5B-Instruct-AWQ-Float --require-awq-float-reference \
+		$(QWEN25_SAMPLING_ARGS) $(QWEN25_FLOAT_CHAT_ARGS)
 
 qwen25-cmodel-chat: $(QWEN25_STATIC_PROMPT_RUNNER)
 	conda run --no-capture-output -n tf_2_18 env PYTHONPATH="$(PROJECT_ROOT)" \
