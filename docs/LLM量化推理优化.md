@@ -865,6 +865,54 @@ multiplier/shift；所有 group 的定点乘积先对齐到公共指数域并宽
 饱和。`FP32_MAC` 保留为精度基线和少量无法通过整数门禁的敏感边界，不作为每个 AWQ group
 的默认缩放通路。
 
+### 10.13  Per-token dynamic A8 与宽定点输出实验
+
+QQQ 的 W4A8 合同把激活量化定义为对称 per-token，权重则允许 per-channel 或 per-group；
+论文还把 Atom 的 per-group activation 与 QQQ 及其他主流 per-token 路径明确区分。官方实现
+默认使用 token-wise activation fake quant，并为 W4 权重保留 group-size 选项。因此下一版
+正式候选改为 **W4 group-128 + A8 per-token dynamic**。这一选择不等于直接把现有
+per-group A8 标志改成 per-token：Matrix 的 group 合并和输出重量化也必须同步修改。
+
+对同一 AWQ 权重、同一 prompt 和同一块级 FP32 边界进行了四组隔离实验：
+
+| Profile | A8 粒度 | Group 合并 | Linear 输出 | 三轮事实门禁 |
+| --- | --- | --- | --- | --- |
+| v8 `token-dynamic-matrix` | per-token | 公共 shift 宽整数、一次 RNE | 静态 INT16 scale | 第三轮丢失 `314159` |
+| v9 `token-dynamic-fp32-group` | per-token | FP32 group 累加 | FP32 | 通过，输出 `Qwen 314159` |
+| v10 `token-dynamic-wide` | per-token | 独立 group shift 对齐、宽整数、一次 RNE | 静态 INT16 scale | 第三轮丢失 `314159` |
+| v11 `token-dynamic-wide-output` | per-token | 独立 group shift 对齐、宽整数、一次 RNE | 动态 2 的幂 INT16 scale | 通过，输出 `Qwen 314159` |
+
+v11 包 SHA-256 为
+`726a3b5b3c0f528ea112b8701cf40f3f8d5733792cb3ea6d8e8a28f677833518`，事实门禁记录为
+`.work/logs/qwen25_cpu_v11_token_dynamic_wide_output_fact_gate_remote_20260911.json`。输入
+“你好”的 30-position teacher-forced 对照中，v11 与 Python AWQ 为 25/30 top-1 一致，
+平均 top-32 重合为 23.6/32；v11 与 v7 FP32-group 基线为 29/30 top-1 一致，平均 top-32
+重合为 29.3667/32。结果说明 per-token A8 本身可用，v8/v10 的失败主要来自静态 Linear
+输出 scale，而不是必须依赖每个 group 的 FP32 缩放。
+
+per-token A8 对硬件最关键的简化是同一 token row 只含一个激活 scale $s^A_t$。令
+$P_{g,j}$ 为 group $g$ 对输出通道 $j$ 的 INT32 部分和，编译器将静态
+$s^W_{g,j}/s^Y$ 近似成 $M^W_{g,j}2^{-N^W_{g,j}}$，硬件可执行：
+
+$$
+T_j=\sum_g P_{g,j}M^W_{g,j}2^{-N^W_{g,j}},
+\qquad
+q^Y_j=\operatorname{RNE}\!\left(
+T_jM^A_t2^{-N^A_t}+\frac{b_j}{s^Y}
+\right).
+$$
+
+$s^A_t$ 只在所有 weight group 合并后应用一次；down projection 的 38 个 group 不再需要
+38 次动态 FP32 scale 和 38 次独立舍入。v11 CPU golden 使用 128-bit 中间值验证数学合同，
+并用 row absmax、LZC/shift 等价的 2 的幂输出 scale 完成一次 INT16 归一化。它还不是 RTL、
+CModel 或 SoC 已完成功能。按现有 MQR3 multiplier/shift 范围保守估算，宽累加器上界约为
+72 bit；最终 RTL 位宽仍须用真实 profile 的逐层极值报告收紧和证明。
+
+因此正式落地方向为：Norm/输入量化流水在线生成一个 per-token A8 scale；Matrix 保留
+W4 group-128 的静态 per-output multiplier/shift；各 group 的未舍入定点乘积在宽域对齐并
+累加；末端应用一次 token scale、bias、动态输出归一化和 RNE。`FP32_MAC` 继续作为数值上界
+与敏感算子的选择性回退，不进入常规 GEMM group 循环。
+
 新增原始资料：
 
 10. [ZeroQuant（NeurIPS 2022）](https://proceedings.neurips.cc/paper_files/paper/2022/file/adf7fa39d65e2983d724ff7da57f00ac-Paper-Conference.pdf)
@@ -872,3 +920,4 @@ multiplier/shift；所有 group 的定点乘积先对齐到公共指数域并宽
 12. [I-LLM: Efficient Integer-Only Inference](https://arxiv.org/abs/2405.17849)
 13. [QServe 官方实现](https://github.com/mit-han-lab/omniserve)
 14. [LLM-QAT（ACL Findings 2024）](https://aclanthology.org/2024.findings-acl.26/)
+15. [QQQ 官方实现](https://github.com/HandH1998/QQQ)

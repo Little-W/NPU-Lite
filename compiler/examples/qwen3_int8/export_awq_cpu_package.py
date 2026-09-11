@@ -97,6 +97,8 @@ QUANT_FLAG_SINGLE_ROUND_GROUP_ACCUM = 1 << 4
 QUANT_FLAG_FP32_ATTENTION = 1 << 5
 QUANT_FLAG_FP32_BLOCK_OPS = 1 << 6
 QUANT_FLAG_FP32_GROUP_ACCUM = 1 << 7
+QUANT_FLAG_MATRIX_COMMON_SHIFT_ACCUM = 1 << 8
+QUANT_FLAG_DYNAMIC_LINEAR_OUTPUT = 1 << 9
 QUANT_PROFILE_FLAGS = {
     "static-v1": 0,
     # Decode rows use a runtime A8 scale, retain the producer's INT16 value
@@ -157,6 +159,53 @@ QUANT_PROFILE_FLAGS = {
         | QUANT_FLAG_FP32_ATTENTION
         | QUANT_FLAG_FP32_BLOCK_OPS
         | QUANT_FLAG_FP32_GROUP_ACCUM
+    ),
+    # Hardware-oriented integer Linear candidate.  One symmetric activation
+    # scale is measured for the complete token row, while W4 retains its AWQ
+    # group-128 scales.  All AWQ groups of one output channel share a fixed-
+    # point shift, so Matrix can accumulate unrounded accumulator*multiplier
+    # products in one wide integer domain and round only after the final group.
+    "llm-w4a8-token-dynamic-matrix-v8": (
+        QUANT_FLAG_DYNAMIC_LINEAR_A8
+        | QUANT_FLAG_FP32_SWIGLU
+        | QUANT_FLAG_LM_HEAD_INT16
+        | QUANT_FLAG_SINGLE_ROUND_GROUP_ACCUM
+        | QUANT_FLAG_FP32_ATTENTION
+        | QUANT_FLAG_FP32_BLOCK_OPS
+        | QUANT_FLAG_MATRIX_COMMON_SHIFT_ACCUM
+    ),
+    # Diagnostic twin of v8: keep the same per-token A8 codes but accumulate
+    # group scales in FP32.  Comparing it with v8 isolates activation-granule
+    # error from the integer Matrix epilogue.
+    "llm-w4a8-token-dynamic-fp32-group-v9": (
+        QUANT_FLAG_DYNAMIC_LINEAR_A8
+        | QUANT_FLAG_FP32_SWIGLU
+        | QUANT_FLAG_FP32_ATTENTION
+        | QUANT_FLAG_FP32_BLOCK_OPS
+        | QUANT_FLAG_FP32_GROUP_ACCUM
+    ),
+    # Exact fixed-point form of the proposed Matrix epilogue: retain one
+    # multiplier/shift pair per W4 group, align every unrounded product in a
+    # wide accumulator, and perform one final RNE conversion.
+    "llm-w4a8-token-dynamic-wide-v10": (
+        QUANT_FLAG_DYNAMIC_LINEAR_A8
+        | QUANT_FLAG_FP32_SWIGLU
+        | QUANT_FLAG_LM_HEAD_INT16
+        | QUANT_FLAG_SINGLE_ROUND_GROUP_ACCUM
+        | QUANT_FLAG_FP32_ATTENTION
+        | QUANT_FLAG_FP32_BLOCK_OPS
+    ),
+    # Integer-only per-token boundary candidate.  Matrix retains each output
+    # in the wide fixed-point domain, reduces the row maximum, then performs
+    # one power-of-two INT16 normalization and one RNE conversion.
+    "llm-w4a8-token-dynamic-wide-output-v11": (
+        QUANT_FLAG_DYNAMIC_LINEAR_A8
+        | QUANT_FLAG_FP32_SWIGLU
+        | QUANT_FLAG_LM_HEAD_INT16
+        | QUANT_FLAG_SINGLE_ROUND_GROUP_ACCUM
+        | QUANT_FLAG_FP32_ATTENTION
+        | QUANT_FLAG_FP32_BLOCK_OPS
+        | QUANT_FLAG_DYNAMIC_LINEAR_OUTPUT
     ),
 }
 
@@ -510,6 +559,8 @@ def _quant_contract(
                 | QUANT_FLAG_FP32_ATTENTION
                 | QUANT_FLAG_FP32_BLOCK_OPS
                 | QUANT_FLAG_FP32_GROUP_ACCUM
+                | QUANT_FLAG_MATRIX_COMMON_SHIFT_ACCUM
+                | QUANT_FLAG_DYNAMIC_LINEAR_OUTPUT
             )
         )
     if not np.all(np.isfinite(rows[:, :23])) or np.any(rows[:, :23] < 0.0):

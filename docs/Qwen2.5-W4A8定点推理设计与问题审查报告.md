@@ -381,7 +381,7 @@ W4A8”这两个假设。
 短 prefill、长 prefill 和 4K 位置附近的 decode。建议先用 128～512 条代表性序列完成第一轮
 搜索；该数量是实验起点，不是已验证的最低样本数。
 
-每个候选至少记录：逐 token/group amax、percentile、裁剪率、零值比例、scale 分布、逐层
+每个候选至少记录：逐 token amax（per-group 只作诊断 A/B）、percentile、裁剪率、零值比例、scale 分布、逐层
 cosine、relative L2、block 输出误差、最终 logits KL、top-1/top-2 margin 和停止 token 比例。
 
 ### 8.2  用块输出目标重新优化 W4A8
@@ -394,15 +394,16 @@ cosine、relative L2、block 输出误差、最终 logits KL、top-1/top-2 margi
 4. 对误差敏感层加入 Hessian 加权或轻量逐层蒸馏；
 5. 只有完整 block 和对话质量改善时才接受参数，不能仅按权重 MSE 接受。
 
-### 8.3  保留 group-dynamic A8，但修正合同
+### 8.3  采用 per-token dynamic A8，并修正 group 合并合同
 
-v3 的逐 token、group-128 A8 与硬件部分和组织相容，且第 3～4 层误差优于 v2，应作为后续搜索
-的实验基础。需要把以下行为写入统一合同：
+后续 v8～v11 隔离实验已取代本节早期的 group-dynamic 候选。激活采用每个 token row 一个
+对称 A8 scale，W4 继续使用 group-128 scale。该方式与 QQQ 的 W4A8 定义一致，并允许把
+动态 activation scale 提到全部 group 求和之后应用。需要把以下行为写入统一合同：
 
 - RMSNorm 结果保持 INT16 到 GEMM 输入端；
-- 每组装载 A-panel 时同步计算 amax 和 A8 scale；
-- 每组 INT32 partial sum 使用独立 $s_xs_w/s_y$；
-- group 结果在 INT32/更高精度域合并，最终才输出 INT16；
+- 每个 token row 在装载 A-panel 时计算一次 amax 和 A8 scale；
+- 每组 INT32 partial sum 只使用静态 weight/output multiplier 与 shift；
+- group 结果在宽定点域对齐合并，最后统一应用 token scale 并输出动态范围 INT16；
 - 输入全零时使用确定的最小 scale，所有舍入采用 nearest-even；
 - 编译器、CPU 参考、CModel 和 RTL 使用相同 saturation 与 zero point 规则。
 
@@ -432,8 +433,8 @@ gate/up 的联合分布、SwiGLU 输出范围和 down projection 输入。RMSNor
 
 1. 在只有原生 AWQ W4 checkpoint、没有未压缩权重参与部署的条件下，是否应采用 QQQ 风格的
    block reconstruction 重新优化 W4 codes/scale，还是应进行少量 QAT/蒸馏？
-2. 对 hidden=896、group=128 的矩阵，逐 token/group 动态 A8 是否是精度、参数量和硬件吞吐的
-   合理折中？
+2. 对 hidden=896、W4 group=128 的矩阵，per-token dynamic A8 配合动态 2 的幂输出 scale
+   是否是精度、参数量和硬件吞吐的合理折中？
 3. activation clipping 的目标应优先使用 block MSE、Hessian 加权误差、logits KL，还是混合
    目标？各项目标建议采用什么权重？
 4. KV 应保存 INT8、INT16 还是分组低位格式？Q/K 与 V 是否应采用不同 scale 粒度？
@@ -496,6 +497,31 @@ $$
 候选 $\rho$ 不能用 calibration 自身文本验收，应在独立验证集上比较 block 输出和固定 token
 序列 logits。这样能区分模型能力、随机采样分叉与真正的量化误差。
 
+### 11.2 QQQ per-token A8 复核与整数 Matrix 候选
+
+QQQ 明确采用对称 per-token activation quantization，W4 权重使用 per-channel 或 per-group
+量化；官方代码也以 token-wise activation fake quant 为默认路径。该证据支持把当前候选从
+逐 token/group A8 收敛到 **W4 group-128 + A8 per-token dynamic**。per-token 的价值不只
+是减少 scale 数量：一个 token row 的 $s^A_t$ 可以提出 group 求和，使 Matrix 先用静态
+weight multiplier/shift 宽累加，再在末端应用一次动态 activation scale。
+
+四组 CPU 同输入 A/B 表明，per-token A8 配合 FP32 group 累加能够通过事实门禁；配合宽整数
+但继续使用静态 INT16 output scale 时失败；加入动态 2 的幂输出 scale 后，纯整数 group 合并
+重新通过，输出依次为“已记住。”、`314159`、`Qwen 314159`。该 v11 候选与 v7 FP32-group
+基线的 30-position teacher-forced top-1 一致率为 29/30。因而当前证据不支持“per-token A8
+必须依赖 FP32_MAC”，而支持“宽定点单次舍入还必须配合合适的输出动态范围”。
+
+建议专家重点评审以下硬件合同：
+
+1. 每个 token 在线计算一个对称 A8 scale，并以 row metadata 旁路给 Matrix；
+2. W4 group-128 的 multiplier/shift 保持编译期静态、按输出通道组织；
+3. group 乘积在约 72-bit 的候选宽域中对齐累加，末端只做一次 RNE；
+4. 用 row absmax 与 LZC 选择 2 的幂 INT16 输出 scale，避免静态 scale clipping；
+5. 对宽度、动态 scale 近似和开放长对话分别做 profile 极值证明、固定 token logits 和多 seed
+   语义验收。
+
+v11 目前仅是 CPU golden，尚未成为公开 NPU ABI，也没有完成 RTL、CModel 或 SoC 验收。
+
 ## 12  资料与术语说明
 
 报告中的测试值来自列出的本地日志，未把 CModel 或 SoC 结果写成已完成结果。`量化`、
@@ -524,3 +550,5 @@ $$
    <https://huggingface.co/Qwen/Qwen2.5-0.5B-Instruct-AWQ/blob/main/config.json>.
 10. VLLM PROJECT. INT8 W4A8 quantization with LLM Compressor[EB/OL].
     <https://docs.vllm.ai/en/latest/features/quantization/llm_compressor/int8_w4a8/>.
+11. ZHANG Y, ZHAO L, CAO S, et al. QQQ official implementation[CP/OL].
+    <https://github.com/HandH1998/QQQ>.

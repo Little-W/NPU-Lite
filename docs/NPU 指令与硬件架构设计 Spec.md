@@ -5525,6 +5525,13 @@ activation scale 的在线标定。CPU 量化参考中的 decode per-token A8 �
 动态 profile 环形区的基址、容量和生产/消费索引。M=1 时为每个输入元素单独生成 scale 会退化
 成逐乘积反缩放，禁止把这种所谓“动态 per-channel A8”作为高吞吐 GEMM 路径。
 
+W4A8 的规划合同采用 W4 group-128 与 A8 per-token dynamic。一个 token row 共享激活 scale，
+因此 Matrix 应先按 W4 group 的静态 multiplier/shift 对未舍入部分和做宽定点累加，再于最后
+一个 group 后应用一次 row activation scale、bias、输出归一化和最近偶数舍入。输出动态范围
+优先采用 row absmax 与 LZC 可生成的 2 的幂 INT16 scale。该合同已在 CPU golden 中通过短程
+事实门禁，但当前 RTL、公开指令编码和 CModel 尚未实现；在 ABI 分配前不得由编译器发射。
+宽累加器暂按 72 bit 候选上界开展范围统计，最终宽度由真实模型 profile 的极值证明确定。
+
 `PARAM_L1_BASE`、`PARAM_L1_LIMIT` 和 `PARAM_LOCK` 只保存参数区配置，不参与执行单元或 L1BUF 的写检查。软件应按以下方式避免参数被覆盖：
 
 1. 设置参数区地址并用 DMA 写入所需参数；

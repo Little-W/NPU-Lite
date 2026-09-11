@@ -2300,3 +2300,17 @@ python3 soc/tools/lfm2_static_decode_ddr_image.py verify \
 - 远端执行 22 项量化/worker 测试通过，`-O3 -fopenmp -march=native` CPU 对话程序构建通过。
   固定 W4 码本的简单 scale-only 权重拟合在三轮事实门禁失败，负向数值结论记入量化专题，
   不作为功能里程碑合入。
+
+## 2026-09-11：Per-token A8 宽定点 Matrix CPU Golden
+
+- 新增 `llm-w4a8-token-dynamic-*` 四组实验 profile，把 A8 改为整行 per-token dynamic，W4
+  保持原生 AWQ group-128。v9 FP32 group 对照通过三轮事实门禁，证明 per-token A8 粒度可用。
+- v8 公共 shift 与 v10 独立 shift 宽累加在静态 INT16 output scale 下均于第三轮丢失
+  `314159`；v11 增加 row absmax 驱动的动态 2 的幂 INT16 输出 scale 后，三轮依次正确输出
+  “已记住。”、`314159`、`Qwen 314159` 并正常停止。v11 包 SHA-256 为
+  `726a3b5b3c0f528ea112b8701cf40f3f8d5733792cb3ea6d8e8a28f677833518`。
+- “你好”30-position 固定轨迹中，v11 与 Python AWQ 的 top-1 一致率为 25/30，与 v7
+  FP32-group 基线为 29/30；说明动态输出范围使整数宽累加接近 FP32 group 数值路径。
+- 本里程碑只合入编译器 profile、CPU golden 与合同测试。RTL 后续需实现 per-token scale
+  旁路、约 72-bit 候选宽累加、末端一次 RNE 和动态输出归一化；在硬件验证前不登记为
+  CModel/SoC 已支持。

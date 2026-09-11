@@ -76,11 +76,14 @@ constexpr std::uint32_t kQuantFlagSingleRoundGroupAccum = 1U << 4U;
 constexpr std::uint32_t kQuantFlagFp32Attention = 1U << 5U;
 constexpr std::uint32_t kQuantFlagFp32BlockOps = 1U << 6U;
 constexpr std::uint32_t kQuantFlagFp32GroupAccum = 1U << 7U;
+constexpr std::uint32_t kQuantFlagMatrixCommonShiftAccum = 1U << 8U;
+constexpr std::uint32_t kQuantFlagDynamicLinearOutput = 1U << 9U;
 constexpr std::uint32_t kQuantKnownFlags = kQuantFlagDynamicLinearA8 |
     kQuantFlagFp32SwiGlu | kQuantFlagLmHeadInt16 |
     kQuantFlagGroupDynamicLinearA8 | kQuantFlagSingleRoundGroupAccum |
     kQuantFlagFp32Attention | kQuantFlagFp32BlockOps |
-    kQuantFlagFp32GroupAccum;
+    kQuantFlagFp32GroupAccum | kQuantFlagMatrixCommonShiftAccum |
+    kQuantFlagDynamicLinearOutput;
 
 __extension__ typedef __int128 WideInteger;
 __extension__ typedef unsigned __int128 WideUnsigned;
@@ -2417,6 +2420,8 @@ private:
     bool group_dynamic_activation_scale;
     bool single_round_group_accumulation;
     bool fp32_group_accumulation;
+    bool matrix_common_shift_accumulation;
+    bool dynamic_output_scale;
   };
 
   QuantizedLinearContract quantized_linear_contract(
@@ -2428,6 +2433,8 @@ private:
           package_.quant_global_flag(kQuantFlagGroupDynamicLinearA8),
           package_.quant_global_flag(kQuantFlagSingleRoundGroupAccum),
           package_.quant_global_flag(kQuantFlagFp32GroupAccum),
+          package_.quant_global_flag(kQuantFlagMatrixCommonShiftAccum),
+          package_.quant_global_flag(kQuantFlagDynamicLinearOutput),
       };
     }
     if (weight_name.rfind("model.layers.", 0U) != 0U) {
@@ -2465,6 +2472,8 @@ private:
             layer, kQuantFlagGroupDynamicLinearA8),
         package_.quant_layer_flag(layer, kQuantFlagSingleRoundGroupAccum),
         package_.quant_layer_flag(layer, kQuantFlagFp32GroupAccum),
+        package_.quant_layer_flag(layer, kQuantFlagMatrixCommonShiftAccum),
+        package_.quant_layer_flag(layer, kQuantFlagDynamicLinearOutput),
     };
   }
 
@@ -2536,6 +2545,12 @@ private:
     const auto *weight_scales = reinterpret_cast<const float *>(scale.data);
     const auto *zero_points = reinterpret_cast<const std::int8_t *>(zero.data);
     std::vector<float> result(rows * columns);
+    std::vector<WideInteger> dynamic_output_accumulators;
+    std::vector<int> dynamic_output_shifts;
+    if (contract.dynamic_output_scale) {
+      dynamic_output_accumulators.resize(result.size());
+      dynamic_output_shifts.resize(result.size());
+    }
 #ifdef _OPENMP
 #pragma omp parallel for schedule(static)
 #endif
@@ -2547,15 +2562,17 @@ private:
       const std::size_t column = output % columns;
       std::int64_t prior = 0;
       double fp32_prior = 0.0;
+      double bias_value = 0.0;
       const std::string bias_name =
           weight_name.substr(0, weight_name.size() - 6U) + "bias";
       if (package_.has_tensor(bias_name, kFloat16)) {
         const TensorView &bias = package_.tensor(bias_name, kFloat16);
+        bias_value = float16_to_float(bias.data + column * 2U);
         if (contract.fp32_group_accumulation) {
-          fp32_prior = float16_to_float(bias.data + column * 2U);
-        } else {
+          fp32_prior = bias_value;
+        } else if (!contract.dynamic_output_scale) {
           prior = static_cast<std::int64_t>(std::nearbyint(
-              float16_to_float(bias.data + column * 2U) / output_scale));
+              bias_value / output_scale));
         }
       }
       std::vector<std::pair<std::int32_t, int>> fixed_points;
@@ -2565,6 +2582,15 @@ private:
           contract.fp32_group_accumulation) {
         fail("Linear group accumulation modes are mutually exclusive");
       }
+      if (contract.matrix_common_shift_accumulation &&
+          !contract.single_round_group_accumulation) {
+        fail("Matrix common-shift accumulation requires single-round mode");
+      }
+      if (contract.dynamic_output_scale &&
+          (!contract.single_round_group_accumulation ||
+           contract.fp32_group_accumulation)) {
+        fail("Dynamic Matrix output requires integer single-round mode");
+      }
       if (contract.single_round_group_accumulation) {
         fixed_points.reserve(group_count);
         for (std::size_t group = 0; group < group_count; ++group) {
@@ -2572,9 +2598,33 @@ private:
               activation_scales[
                   row * activation_scale_groups +
                   (contract.group_dynamic_activation_scale ? group : 0U)] *
-              weight_scales[group * columns + column] / output_scale);
+              weight_scales[group * columns + column] /
+              (contract.dynamic_output_scale ? 1.0 : output_scale));
           common_shift = std::max(common_shift, fixed.second);
           fixed_points.push_back(fixed);
+        }
+        if (contract.matrix_common_shift_accumulation) {
+          common_shift = std::numeric_limits<int>::max();
+          for (const auto &fixed : fixed_points) {
+            common_shift = std::min(common_shift, fixed.second);
+          }
+          for (std::size_t group = 0; group < group_count; ++group) {
+            const double real_multiplier =
+                activation_scales[
+                    row * activation_scale_groups +
+                    (contract.group_dynamic_activation_scale ? group : 0U)] *
+                weight_scales[group * columns + column] /
+                (contract.dynamic_output_scale ? 1.0 : output_scale);
+            const double rounded =
+                std::nearbyint(std::ldexp(real_multiplier, common_shift));
+            if (!std::isfinite(rounded) || rounded < 1.0 ||
+                rounded > static_cast<double>(
+                    std::numeric_limits<std::int32_t>::max())) {
+              fail("Matrix common-shift multiplier is outside signed31");
+            }
+            fixed_points[group] = {
+                static_cast<std::int32_t>(rounded), common_shift};
+          }
         }
         wide_accumulator = static_cast<WideInteger>(prior) *
             (static_cast<WideInteger>(1U) << common_shift);
@@ -2605,13 +2655,18 @@ private:
                   activation_scales[
                       row * activation_scale_groups +
                       (contract.group_dynamic_activation_scale ? group : 0U)] *
-                  weight_scales[group * columns + column] / output_scale);
+                  weight_scales[group * columns + column] /
+                  (contract.dynamic_output_scale ? 1.0 : output_scale));
         if (contract.single_round_group_accumulation) {
-          const int alignment_shift = common_shift - fixed.second;
           const WideInteger product = static_cast<WideInteger>(accumulator) *
               static_cast<WideInteger>(fixed.first);
-          wide_accumulator += product *
-              (static_cast<WideInteger>(1U) << alignment_shift);
+          if (contract.matrix_common_shift_accumulation) {
+            wide_accumulator += product;
+          } else {
+            const int alignment_shift = common_shift - fixed.second;
+            wide_accumulator += product *
+                (static_cast<WideInteger>(1U) << alignment_shift);
+          }
         } else {
           const std::int64_t scaled = round_shift_nearest_even(
               static_cast<std::int64_t>(accumulator) * fixed.first,
@@ -2623,6 +2678,20 @@ private:
         }
       }
       if (contract.single_round_group_accumulation) {
+        if (contract.dynamic_output_scale) {
+          const long double scaled_bias = std::ldexp(
+              static_cast<long double>(bias_value), common_shift);
+          const long double wide_limit = std::ldexp(1.0L, 126);
+          if (!std::isfinite(scaled_bias) ||
+              std::fabs(scaled_bias) >= wide_limit) {
+            fail("Dynamic Matrix bias exceeds wide accumulator range");
+          }
+          wide_accumulator += static_cast<WideInteger>(
+              std::nearbyint(scaled_bias));
+          dynamic_output_accumulators[output] = wide_accumulator;
+          dynamic_output_shifts[output] = common_shift;
+          continue;
+        }
         prior = round_shift_nearest_even_wide(wide_accumulator, common_shift);
       }
       if (contract.fp32_group_accumulation) {
@@ -2632,6 +2701,47 @@ private:
       const std::int64_t code = std::max<std::int64_t>(
           -32768, std::min<std::int64_t>(32767, prior));
       result[output] = static_cast<float>(code * output_scale);
+    }
+    if (contract.dynamic_output_scale) {
+      for (std::size_t row = 0; row < rows; ++row) {
+        int row_shift = 0;
+        for (std::size_t column = 0; column < columns; ++column) {
+          row_shift = std::max(
+              row_shift, dynamic_output_shifts[row * columns + column]);
+        }
+        WideUnsigned maximum = 0;
+        for (std::size_t column = 0; column < columns; ++column) {
+          const std::size_t output = row * columns + column;
+          const WideInteger aligned = dynamic_output_accumulators[output] *
+              (static_cast<WideInteger>(1U) <<
+               (row_shift - dynamic_output_shifts[output]));
+          const WideUnsigned magnitude = aligned < 0
+              ? static_cast<WideUnsigned>(-(aligned + 1)) + 1U
+              : static_cast<WideUnsigned>(aligned);
+          maximum = std::max(maximum, magnitude);
+          dynamic_output_accumulators[output] = aligned;
+        }
+        int output_shift = 1;
+        while (output_shift < 63 &&
+               maximum >
+                   (static_cast<WideUnsigned>(32767U) << output_shift)) {
+          ++output_shift;
+        }
+        if (output_shift == 63 &&
+            maximum > (static_cast<WideUnsigned>(32767U) << output_shift)) {
+          fail("Dynamic Matrix output exceeds INT16 normalization range");
+        }
+        const float dynamic_scale = static_cast<float>(
+            std::ldexp(1.0, output_shift - row_shift));
+        for (std::size_t column = 0; column < columns; ++column) {
+          const std::size_t output = row * columns + column;
+          const std::int64_t rounded = round_shift_nearest_even_wide(
+              dynamic_output_accumulators[output], output_shift);
+          const std::int64_t code = std::max<std::int64_t>(
+              -32768, std::min<std::int64_t>(32767, rounded));
+          result[output] = static_cast<float>(code) * dynamic_scale;
+        }
+      }
     }
     return result;
   }

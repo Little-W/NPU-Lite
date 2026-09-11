@@ -312,5 +312,44 @@ class Qwen25QuantizedCpuContractTests(unittest.TestCase):
         self.assertEqual(flags & exporter.QUANT_FLAG_LM_HEAD_INT16, 0)
         self.assertEqual(flags & exporter.QUANT_FLAG_SINGLE_ROUND_GROUP_ACCUM, 0)
 
+    def test_token_dynamic_matrix_profile_uses_common_integer_shift(self) -> None:
+        flags = exporter.QUANT_PROFILE_FLAGS[
+            "llm-w4a8-token-dynamic-matrix-v8"
+        ]
+        self.assertTrue(flags & exporter.QUANT_FLAG_DYNAMIC_LINEAR_A8)
+        self.assertFalse(flags & exporter.QUANT_FLAG_GROUP_DYNAMIC_LINEAR_A8)
+        self.assertTrue(flags & exporter.QUANT_FLAG_SINGLE_ROUND_GROUP_ACCUM)
+        self.assertTrue(flags & exporter.QUANT_FLAG_MATRIX_COMMON_SHIFT_ACCUM)
+        self.assertFalse(flags & exporter.QUANT_FLAG_FP32_GROUP_ACCUM)
+
+    def test_token_dynamic_fp32_profile_is_arithmetic_control(self) -> None:
+        flags = exporter.QUANT_PROFILE_FLAGS[
+            "llm-w4a8-token-dynamic-fp32-group-v9"
+        ]
+        self.assertTrue(flags & exporter.QUANT_FLAG_DYNAMIC_LINEAR_A8)
+        self.assertTrue(flags & exporter.QUANT_FLAG_FP32_GROUP_ACCUM)
+        self.assertFalse(flags & exporter.QUANT_FLAG_GROUP_DYNAMIC_LINEAR_A8)
+        self.assertFalse(flags & exporter.QUANT_FLAG_SINGLE_ROUND_GROUP_ACCUM)
+        self.assertFalse(flags & exporter.QUANT_FLAG_MATRIX_COMMON_SHIFT_ACCUM)
+
+    def test_token_dynamic_wide_profile_retains_group_shifts(self) -> None:
+        flags = exporter.QUANT_PROFILE_FLAGS[
+            "llm-w4a8-token-dynamic-wide-v10"
+        ]
+        self.assertTrue(flags & exporter.QUANT_FLAG_DYNAMIC_LINEAR_A8)
+        self.assertTrue(flags & exporter.QUANT_FLAG_SINGLE_ROUND_GROUP_ACCUM)
+        self.assertFalse(flags & exporter.QUANT_FLAG_GROUP_DYNAMIC_LINEAR_A8)
+        self.assertFalse(flags & exporter.QUANT_FLAG_FP32_GROUP_ACCUM)
+        self.assertFalse(flags & exporter.QUANT_FLAG_MATRIX_COMMON_SHIFT_ACCUM)
+
+    def test_token_dynamic_wide_output_profile_has_no_fp32_group_accum(self) -> None:
+        flags = exporter.QUANT_PROFILE_FLAGS[
+            "llm-w4a8-token-dynamic-wide-output-v11"
+        ]
+        self.assertTrue(flags & exporter.QUANT_FLAG_DYNAMIC_LINEAR_A8)
+        self.assertTrue(flags & exporter.QUANT_FLAG_SINGLE_ROUND_GROUP_ACCUM)
+        self.assertTrue(flags & exporter.QUANT_FLAG_DYNAMIC_LINEAR_OUTPUT)
+        self.assertFalse(flags & exporter.QUANT_FLAG_FP32_GROUP_ACCUM)
+
 if __name__ == "__main__":
     unittest.main()
