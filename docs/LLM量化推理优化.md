@@ -1068,6 +1068,24 @@ attention 输出、SwiGLU 两个输入和 down projection。它们即使位于�
 非法阈值拒绝。下一轮将以扩大后的持久会话 corpus 运行 `$\{0.95,0.97,0.98,0.99,0.995,1.0\}$`
 搜索；只有同时改善 teacher-forced logits 和三轮开放语义的包才允许进入默认候选。
 
+### 10.19  MLP 输入投影扩展的 v16 反例
+
+为验证仅重构输出投影是否遗漏 SwiGLU 的主要误差源，v16 在同一固定 AWQ code/zero、
+per-token A8、wide fixed-point 与一次 RNE 合同下，加入兼容的 `gate_proj`、`up_proj`，并保留
+`o_proj/down_proj`。12 条会话前缀、160 条训练行和 32 条 held-out 行中，共 **66/96** 个投影
+通过兼容性与局部改进门禁：O 为 10/24、gate 为 24/24、up 为 24/24、down 为 8/24；全局
+$\alpha=0.98$。包 SHA-256 为
+`6729a3e34a39fee0dddd92399037a2b0e8108e1c4d2635a5790f3da2f2700b92`。
+
+短事实门禁仍输出“已记住。”、`314159`、`Qwen 314159`；“你好”固定 30 token 对照为
+**25/30** top-1、**24.0/32** 平均 top-32 重合，和 v15 没有端到端增益。更关键的是，正式采样
+的三轮中文会话第二轮把加速器解释退化为反复的“超大规模训练”，第三轮的五条 NPU 建议均变成
+“对超大规模数据集进行预处理”等同义句。语义失败在第三轮中段已经明确，验证进程被终止以释放
+CPU 给下一轮校准；日志为
+`.work/logs/qwen25_cpu_v16_mlp_inputs_clip098_open_three_turn_1023_remote_20260912.log`。因此
+“将 MLP 两个输入 projection 的逐 Linear ridge 与全局 clipping 一并写回”判负：它不能替代
+block/logit 目标，也不进入默认 package。
+
 新增原始资料：
 
 10. [ZeroQuant（NeurIPS 2022）](https://proceedings.neurips.cc/paper_files/paper/2022/file/adf7fa39d65e2983d724ff7da57f00ac-Paper-Conference.pdf)

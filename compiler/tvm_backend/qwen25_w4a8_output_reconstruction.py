@@ -579,7 +579,7 @@ def build_profile(args: argparse.Namespace) -> tuple[dict[str, Any], dict[str, n
             "clipping_candidates": selection["clipping_candidates"],
         }
         evaluations.append(record)
-        if accepted:
+        if record["accepted"]:
             key = f"scale_{index}"
             arrays[key] = fitted.astype("<f4", copy=False)
             records.append({**record, "array": key})
