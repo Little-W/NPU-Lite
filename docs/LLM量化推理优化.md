@@ -1042,9 +1042,11 @@ $$
 `.work/logs/qwen25_cpu_v15_clip098_fact_gate_remote_20260912.json`。相同 Python AWQ 强制历史的
 30-position 对照仍是 **25/30** top-1 一致，但 top-32 平均重合从 v13 的 `23.9333/32` 增至
 **24.0000/32**，错位位置仍为 `[2,17,24,25,26]`。这证明 $\alpha$ 已进入实际运行路径且没有破坏
-短会话；改善幅度不足以替代开放三轮语义门禁，v15 正在以同一 3×341-token sampling 合同运行
-长对话验证，日志目标为
-`.work/logs/qwen25_cpu_v15_clip098_open_three_turn_1023_remote_20260912.log`。
+短会话；改善幅度不足以替代开放三轮语义门禁。v15 已以同一 3×341-token sampling 合同完成
+开放对话，日志为 `.work/logs/qwen25_cpu_v15_clip098_open_three_turn_1023_remote_20260912.log`。首轮
+自我介绍自然结束且语义相关；第二轮仍讨论加速器，但反复把重点错误放在“调整超参数”；第三轮
+没有总结前两轮或给出 NPU 设计建议，而是编造 `NLU/NDA/NMT/NPA/NPP` 并多次重复“提供一个统一的
+数据源”，最终在“利用超……”处达到上限。故 v15 开放三轮语义门禁仍失败，不能转入 CModel/SoC。
 
 新增原始资料：
 
