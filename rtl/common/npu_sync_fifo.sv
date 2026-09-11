@@ -4,7 +4,11 @@
  */
 module npu_sync_fifo #(
   parameter int unsigned WIDTH = 64,
-  parameter int unsigned DEPTH = 2
+  parameter int unsigned DEPTH = 2,
+  // When set, a full two-entry FIFO does not expose the downstream ready
+  // signal at its input. This deliberately trades one upstream stall at the
+  // full-to-not-full transition for a hard combinational timing boundary.
+  parameter bit CUT_READY = 1'b0
 ) (
   input  logic             clk_i,
   input  logic             reset_n,
@@ -42,7 +46,7 @@ module npu_sync_fifo #(
     wire push = s_valid_i && s_ready_o;
     wire pop = valid_q && m_ready_i;
 
-    assign s_ready_o = !full_q || pop;
+    assign s_ready_o = !full_q || (!CUT_READY && pop);
     assign m_valid_o = valid_q;
     assign m_data_o = head_q;
     assign empty_after_o = !push && (!valid_q || (pop && !full_q));

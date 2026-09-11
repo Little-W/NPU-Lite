@@ -123,7 +123,7 @@ NPU_DRV_HEADER_STRICT_NUMERIC
 NPU_DRV_HEADER_ORDERED
 ```
 
-`opcode` 字段宽度为 6 bit。`dtype` 编码 0、1、2、3 分别表示 packed INT4、INT8、INT32、INT16。`npu_drv_cmd128_encode()` 检查 command ID、操作码、数据类型、超时组、事件 ID 和 signal/wait 冲突。`npu_drv_cmd128_decode()` 进行反向检查。当前定义的操作码数值为 0～46，其中 31 的功能位关闭；47～63 会返回 `NPU_DRV_EINVAL`。操作码 44 和 46 分别用 4-bit 指令参数切换权重与 KV 的 16 MiB 地址窗口。`COMPLEX_FP32_ADD`、`COMPLEX_FP32_SUM`、`COMPLEX_FP32_MAC` 和 `COMPLEX_FP32_REQUANTIZE` 的命令头使用 INT32 编码承载原始 IEEE-754 binary32 位型或 signed INT32 Matrix 累加值，软件不执行浮点计算。`npu_drv_complex_argmax_payload_encode()` 编码整数 Argmax 的 L1 引用、行数、分片长度和 `PARTIAL/FINAL` 角色；最终结果为首个最大值的 INT32 全局索引。
+`opcode` 字段宽度为 6 bit。`dtype` 编码 0、1、2、3 分别表示 packed INT4、INT8、INT32、INT16。`npu_drv_cmd128_encode()` 检查 command ID、操作码、数据类型、超时组、事件 ID 和 signal/wait 冲突。`npu_drv_cmd128_decode()` 进行反向检查。当前定义的操作码数值为 0～47；48～63 会返回 `NPU_DRV_EINVAL`。操作码 31 由 `COMPLEX_I2F`/`COMPLEX_F2I` 共用，metadata bit 5 选择 signed Q 与同宽 binary16/binary32 的转换方向。操作码 44 和 46 分别用 4-bit 指令参数切换权重与 KV 的 16 MiB 地址窗口。操作码 47 `COMPLEX_MIXED_FMA` 以 INT32 容器执行两路 binary32 FMA，或以 INT16 容器执行八路 binary16 FMA，计算 `dst = src0 * src1 + dst`，并可在元数据中夹带输入 I2F 与输出定点重量化参数。兼容名称 `COMPLEX_FP32_ADD/SUM/MAC` 的普通形式也由 dtype 选择 FP32×2 或 FP16×8。`COMPLEX_FP32_REQUANTIZE` 保留为带 scale/zero-point 参数记录的专用 F2I 指令。
 
 ## 4. 事件
 
@@ -204,6 +204,10 @@ npu_drv_lref_encode(
 ### 5.7 FP32 乘加 payload
 
 `npu_drv_complex_fp32_mac_payload_encode()` 编码 `src0`、静态 binary32 scale 向量 `src1`、binary32 累加目标 `dst`、行数、长度和 `src0_i32`。该标志为 1 时，CME 先把 Matrix 的 signed INT32 累加值转换为 binary32；为 0 时，`src0` 直接保存 raw binary32。`npu_drv_complex_fp32_mac_row_scaled_payload_encode()` 进一步编码每行 16-byte activation-scale 记录 `src2`，并可让 `src1` 作为单行特征向量沿行广播。计算顺序为 `((src0 × src1) × src2) + dst`，每一级执行一次 IEEE-754 最近偶数舍入。地址和所有 scale 由模型编译器确定，驱动只提交 payload。
+
+### 5.8 混合 FMA 与格式转换 payload
+
+`npu_drv_complex_mixed_fma_q_payload_encode()` 在普通 mixed FMA 地址和尺寸之外编码 `input_fixed`、`output_fixed`、5-bit 输入小数位数和 5-bit 输出小数位数。输入转换对 A、B、C 使用同一 Q 格式，输出采用最近偶数舍入并饱和到 INT16/INT32；两个开关为零时与 `npu_drv_complex_mixed_fma_payload_encode()` 完全等价。`npu_drv_complex_i2f_payload_encode()` 编码专用同宽 I2F；同一 opcode 31 的 `COMPLEX_F2I` 别名通过 metadata bit 5 选择反向转换。需要任意 scale/zero-point 或 INT4/INT8 目标时使用 `npu_drv_complex_fp32_requantize_payload_encode()`。兼容名称 `COMPLEX_FP32_ADD/SUM/MAC` 的基本形式可把 command dtype 改为 INT16，选择 FP16 SIMD×8；INT32 选择 FP32 SIMD×2。
 
 ## 6. GEMM 构造示例
 
@@ -367,12 +371,11 @@ npu_tvm_runtime_unregister_platform();
 NPU_DRV_OPCODE_DMA_GATHER_ND  /* 11 */
 NPU_DRV_OPCODE_DMA_SCATTER_ND /* 45 */
 NPU_DRV_OPCODE_COMPLEX_ROPE   /* 29 */
-NPU_DRV_OPCODE_COMPLEX_RECIP  /* 31 */
+NPU_DRV_OPCODE_COMPLEX_I2F    /* 31 */
 ```
 
-当前设备开启 `DMA_GATHER_ND`、`DMA_SCATTER_ND` 和 `COMPLEX_ROPE`，只关闭
-`COMPLEX_RECIP`；提交关闭的操作码会返回 `ILLEGAL_OPCODE`。驱动仍能编码、
-解码并提交这些指令。`VSTAT=30`，`VADD_RESCALE=32`，`VMUL_RESCALE=36`，`VREQUANTIZE=37`。
+当前设备开启 `DMA_GATHER_ND`、`DMA_SCATTER_ND`、`COMPLEX_ROPE` 和
+`COMPLEX_I2F`。`VSTAT=30`，`VADD_RESCALE=32`，`VMUL_RESCALE=36`，`VREQUANTIZE=37`。
 
 ## 9. 构建与测试
 

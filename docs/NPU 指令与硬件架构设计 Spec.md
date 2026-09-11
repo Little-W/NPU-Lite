@@ -296,9 +296,9 @@ $$
 > [!important] Matrix 内没有 FP32 数据通路
 > \(s_A\)、\(s_W\) 和 \(s_Y\) 只供编译器分析数值范围。Matrix 运行时只做整数乘法、整数累加、整数右移、舍入与裁剪。需要复杂函数或两个不同 scale 张量相加时，编译器发射 CME 任务。
 
-#### 2.3.5 复杂函数不得拆成软件可见的 FP 张量
+#### 2.3.5 复杂函数内部阶段与显式格式边界
 
-`I2F` 和 `F2I` 是执行单元内部步骤，不设置“把 FP 张量写入 L1BUF”的独立指令。例如 Softmax 不能先把 Exp 的 FP32 结果写回 L1BUF，再由另一条任务读取；它应由一条行级任务完成多遍整数读取和内部 FP32 统计：
+Softmax 等复合函数的中间 `I2F`/`F2I` 仍属于单条任务内部阶段，不能把 Exp 等内部结果拆成软件可见张量。为连接定点与显式浮点算术，ISA 另以字段 31 提供同宽双向 `I2F/F2I`、以 `FP32_REQUANTIZE` 提供任意 scale/zero-point 重量化，且 `MIXED_FMA` 可隐式携带输入/输出 Q 格式参数。例如 Softmax 仍应由一条行级任务完成多遍整数读取和内部 FP32 统计：
 
 1. 第一遍读取整数输入并计算行最大值；
 2. 第二遍重新读取整数输入，计算 $\exp(x_i-m)$ 并累加分母；
@@ -901,7 +901,7 @@ AXI Slave 前端会为每对 beat 产生内部 `first/last` 标志：低 word �
 
 | CMD bit | 字段 | 位宽 | 说明 |
 | ---: | --- | ---: | --- |
-| `[127:122]` | `opcode` | 6 | 软件可见操作码，已定义 0～46；其中 31 为已分配但关闭的操作 |
+| `[127:122]` | `opcode` | 6 | 软件可见操作码，已定义 0～47；其中 31 为已分配但关闭的操作 |
 | `[121:112]` | `command_id` | 10 | 命令编号，取值 0～1023 |
 | `[111:104]` | `wait0` | 8 | 第一个等待 Event ID，`8'hff` 表示不用 |
 | `[103:96]` | `wait1` | 8 | 第二个等待 Event ID，`8'hff` 表示不用 |
@@ -1042,24 +1042,34 @@ GEMM 的 A、B 和 C 使用 `LREF14`；bias 使用 `LREF12`。在 GEMM 中，bia
 | `28` | `0x82` | `COMPLEX_NORM` | CME | 有效 | `src0`、gamma/beta 参数区、`dst`、rows、length、Norm 类型、epsilon、scale 指数、目标 dtype，或数值参数引用与分片角色 | 执行 LayerNorm 或 RMSNorm；数值参数模式支持跨指令保存归约状态并分片输出。 |
 | `29` | `0x83` | `COMPLEX_ROPE` | CME | 有效 | INT16 `src0`、INT16 Q1.15 系数表 `aux`、INT16 `dst`、rows、偶数 length | 执行 Qwen split-half RoPE；系数由模型编译器预计算，CME 以弹性两级流水连续处理旋转对。 |
 | `30` | `0x84` | `COMPLEX_STAT` | CME | 有效 | `src0`、`dst`、rows、length、统计方式与分片角色 | 按行或跨多条分片指令计算 SUM、MAX 或 SUMSQ，最终指令写一个 INT32。 |
-| `31` | `0x85` | `COMPLEX_RECIP` | — | 非法操作码 | — | 返回 `ILLEGAL_OPCODE`，不得启动 CME 或写目标张量。 |
+| `31` | `0x85` | `COMPLEX_I2F/F2I` | CME | 有效 | 同宽 signed Q 与 binary16/binary32 `src0/dst`、rows、length、5-bit 小数位数、方向 | bit 5 选择双向转换；复用 mixed FMA 的输入转换或输出舍入/饱和流水。 |
 | `32` | `0x86` | `COMPLEX_ADD_RESCALE` | CME | 有效 | `src0`、第二输入、`dst`、rows、length、幂指数模式或整数定点参数引用 | 对两个不同 scale 的输入执行逐元素加法，支持内部 FP32 幂指数路径和兼容 scale、zero point 的整数定点路径。 |
 | `33` | `0x44` | `GEMM_ZERO_LOCAL` | Matrix | 有效 | C `LREF14`、M/N；其余计算字段必须为 0 | 在 Scalar Matrix 建立本地部分和区域并清除有效数据状态，不读取或写回 L1 中的 C。 |
 | `34` | `0x45` | `GEMM_ACCUM_HOLD` | Matrix | 有效 | 与 `GEMM_ACCUM` 相同 | 把新的乘加结果保存到 Scalar Matrix 的本地部分和 RAM，不提交最终 C。 |
 | `35` | `0x46` | `DIRECT_GEMM` | Matrix | 有效 | A/B/C `LREF14`、M/N/K、W4A8/W6A8、紧凑 A、M=1 紧凑 C、原生 Q4_0/Q6_K 分块部分和、C 累加使能、Matrix requant profile | 共享可重构 PE 的直接矩阵控制路径。A/B 可为同类型 INT4、INT8、INT16，A=INT8/B=INT4，或 A=INT8/B=byte-contained signed Q6；profile 0 写 INT32，非零 profile 由 Matrix epilogue 按 `MQR1` 或 `MQR2` 写量化结果；M、N 为 1～16，同类型 INT4 K 为 1～511，W4A8 K 为 1～4864，W6A8 K 为 1～2048，INT8/INT16 K 为 1～16384；W4A8、M=1 可按每 32 个 K 输出一行部分和，W6A8 固定按每 16 个 K 输出一行部分和；不支持 bias 和旧式整数右移。 |
 | `36` | `0x87` | `COMPLEX_MUL_RESCALE` | CME | 有效 | `src0`、第二输入、`dst`、rows、length、整数定点参数引用 | 按 scale 和 zero point 执行逐元素乘法、定点重量化和限幅；输入与输出均为相同的 INT8 或 INT16 数据格式。 |
 | `37` | `0x88` | `COMPLEX_REQUANTIZE` | CME | 有效 | INT8/INT16/INT32 `src0`、`dst`、rows、length、目标 dtype、整数定点参数引用 | 按 Q31 乘数、移位和输出 zero point 重量化为 INT4、INT8 或 INT16，并执行目标限幅；INT4 逐行成对打包。 |
-| `38` | `0x89` | `COMPLEX_FP32_ADD` | CME | 有效 | raw binary32 `src0`、`src1`、`dst`、rows、length | 以 INT32 张量作为 binary32 位型容器执行逐元素 FP32 加法；两个 32-bit lane 并行，L1 读取、共享五级加法流水和写回重叠执行。 |
-| `39` | `0x8a` | `COMPLEX_FP32_SUM` | CME | 有效 | raw binary32 `src0`、`dst`、rows、length、分片角色 | 逐行 FP32 求和；每个 64-bit L1 beat 含两个元素，读扫描可连续一拍一 beat，长行由分片指令在 CME 内保留部分和。 |
-| `40` | `0x8b` | `COMPLEX_FP32_MAC` | CME | 有效 | INT32/raw binary32 `src0`、binary32 `src1`/`dst`、可选逐行 `src2`、rows、length、广播与源模式 | 逐元素执行 `dst=src0×src1+dst` 或 `dst=(src0×src1)×src2[row]+dst`；可直接转换 Matrix signed INT32 累加值，复用共享八级乘法流水和共享五级加法流水。 |
+| `38` | `0x89` | `COMPLEX_FP32_ADD` | CME | 有效 | 同格式 `src0`、`src1`、`dst`、rows、length | 兼容名称；INT32 选择两路 binary32，INT16 选择八路 binary16，均通过 mixed FMA 执行 `src0×1+src1`。 |
+| `39` | `0x8a` | `COMPLEX_FP32_SUM` | CME | 有效 | binary32/binary16 `src0`、同格式标量 `dst`、rows、length、分片角色 | INT32 以两路输入归约，INT16 以八路二叉树归约；长行可由分片指令保留部分和。 |
+| `40` | `0x8b` | `COMPLEX_FP32_MAC` | CME | 有效 | 同格式 `src0/src1/dst`，或 FP32 扩展 scale 参数 | 普通形式在 INT32/INT16 下分别执行两路/八路 fused MAC；`src0_i32`、row-scale、广播和 reduce 扩展保持 FP32。 |
 | `41` | `0x8c` | `COMPLEX_FP32_REQUANTIZE` | CME | 有效 | raw binary32 `src0`、INT4/INT8/INT16 `dst`、rows、length、64-byte 编译期量化参数记录 | 逐元素执行最近偶数舍入的 `clamp(round(src0/output_scale)+zero_point)`，把 FP32 累加结果留在 L1BUF 内并直接转换为后继定点算子的输入。 |
 | `42` | `0x8d` | `COMPLEX_ARGMAX` | CME | 有效 | INT8/INT16/INT32 `src0`，或 INT32 容器中的 raw binary32；INT32 `dst`、rows、length、分片角色 | 单条指令逐行返回首个最大值的列索引；多条 `REDUCE0_PARTIAL/FINAL` 指令可对一行连续分片归约并返回全局索引。 |
 | `43` | `0x8e` | `COMPLEX_FP32_REDUCE_MAC` | CME | 有效 | 逐行 INT32 `src0`、逐行 raw binary32 `src1`、单行 raw binary32 `dst`、rows、length | 连续执行 `dst[j] += fp32(src0[r,j]) × src1[r,j]`，把最多 32 行 Matrix Q4_0 部分和及原生 block scale 归约到同一输出行；复用 `FP32_MAC` 的乘法和加法流水。 |
 | `44` | `0x05` | `SET_WEIGHT_WINDOW` | Control | 有效 | `weight_window`；其余 payload 和三个 Event 字段必须为 0/none | 把后续权重 `AREF28` 的地址根切换到 `WEIGHT_BASE + weight_window × 16 MiB`；该命令强制按 ordered 屏障执行。 |
 | `45` | `0x29` | `DMA_SCATTER_ND` | DMA | 有效 | 全局目标 `AREF28`、L1 UINT32 索引表、L1 连续源、块数、每块字节数 | 从 L1 连续读取固定大小记录，按索引写入 DDR；同 dtype 原始字节复制，支持 packed INT4。 |
 | `46` | `0x06` | `SET_KV_WINDOW` | Control | 有效 | `kv_window`；其余 payload 和三个 Event 字段必须为 0/none | 把后续 KV `AREF28` 的地址根切换到 `KV_BASE + kv_window × 16 MiB`；该命令强制按 ordered 屏障执行。 |
+| `47` | `0x8f` | `COMPLEX_MIXED_FMA` | CME | 有效 | 同格式 `src0`、`src1`、原地 `dst/C`、rows、length、可选输入/输出 Q 格式参数 | 执行单次舍入的 `dst=fma(src0,src1,dst)`；INT32 容器每拍两路 binary32，INT16 容器每次八路 binary16；可隐式执行三输入 I2F 和输出重量化。 |
 
-数值 47～63 未定义，必须返回 `ILLEGAL_OPCODE`。`COMPLEX_RECIP` 同样返回 `ILLEGAL_OPCODE`。
+数值 48～63 未定义，必须返回 `ILLEGAL_OPCODE`。
+
+`COMPLEX_MIXED_FMA` 的 19-bit metadata 中，bit 0 为 `input_fixed`，bit 1 为
+`output_fixed`，bits `[6:2]` 和 `[11:7]` 分别为输入、输出 signed Q 格式的
+小数位数，bits `[18:12]` 保留为零。输入开关作用于 A、B 和原地 C；输出开关在
+FMA 后执行最近偶数舍入并饱和到 INT16/INT32。NaN 转为 0，正负无穷转为目标
+上下限。所有 metadata 位为零时保持 raw binary16/binary32 语义。
+`COMPLEX_I2F/F2I` 的 metadata `[4:0]` 为定点小数位数，bit 5 为 0 时执行 I2F、
+为 1 时执行 F2I，bits `[18:6]` 为零。F2I 使用最近偶数舍入并饱和到同宽 signed
+INT16/INT32；NaN 转 0，无穷转对应上下限。
 
 #### 6.6.1 Qwen 纯 NPU 执行扩展
 
@@ -1350,11 +1360,11 @@ STAT 的 `stat_mode` 为 0、1、2 时分别计算 SUM、MAX、SUMSQ，编码 3 
 
 `COMPLEX_REQUANTIZE` 只使用整数定点模式，命令头 `dtype` 必须为 INT8、INT16 或 INT32，`dst_dtype` 必须为 INT4、INT8 或 INT16，`[0]` 必须为 1。`src0` 和目标张量均为 `[rows][length]`；`aux` 必须为 0。INT4 只允许作为目标格式，每行独立按两个元素一字节打包，奇数长度行的末字节高半字节写 0。`qparams` 必须指向一个 64-byte 对齐且完全落在 L1BUF 内的重量化参数记录。该指令不得选择广播、幂指数模式或软件可见 FP32 张量。
 
-`COMPLEX_FP32_ADD` 的三路张量均使用命令头 INT32 编码保存原始 IEEE-754 binary32 位型；这只是存储和指令编码约定，不表示执行整数加法。三路基址按 16 byte 对齐，元素步长固定为 4 byte；每行步长固定为 `ceil(length/2) × 8` byte。奇数长度行的最后一个高 32-bit lane 由编译器填充，硬件只对目标 beat 的低四字节置写使能。两路输入不得发生危险重叠，目标允许与任一输入完全同址就地更新。该指令不接受广播、量化参数或分片角色。
+`COMPLEX_FP32_ADD` 保留旧名称和操作码，但精度由命令头选择。INT32 容器保存 raw binary32，每个 64-bit beat 含两个 lane；INT16 容器保存 raw binary16，每个 16-byte block 含八个 lane。硬件在 mixed FMA 后端执行 `src0×1+src1`。各张量行步长分别为 `ceil(length/2)×8` 或 `ceil(length/8)×16` byte；尾部通过写 strobe 保留无效 lane。两路输入不得发生危险重叠，目标允许与任一输入完全同址就地更新。该指令不接受广播、量化参数或分片角色。
 
-`COMPLEX_FP32_SUM` 使用相同的 INT32 容器保存 binary32 位型，输入基址按 16 byte 对齐，输入行步长为 `ceil(length/2) × 8` byte，目标行步长固定为 8 byte且只写低 32 bit。`SINGLE` 可处理 1～32 行；`REDUCE0_PARTIAL/FINAL` 固定单行。扫描阶段先对一个 L1 beat 内的两项求和，再轮转写入八路部分和，以覆盖五级 FP32 加法延迟；扫描结束后复用加法器完成 8→4→2→1 归并。PARTIAL 把结果保存在 CME 内并报告零个输出，FINAL 合并暂存结果后写回。编译器必须让同一分片事务连续占用 CME 的逻辑归约状态，不能在 PARTIAL 与 FINAL 之间插入另一条 CME 事务。
+`COMPLEX_FP32_SUM` 同样由命令头选择 binary32 或 binary16。FP32 输入行步长为 `ceil(length/2)×8` byte；FP16 输入行步长为 `ceil(length/8)×16` byte。目标行步长固定为 8 byte，只在低 32/16 bit 写出同格式标量。FP32 路径先归约每个双 lane beat；FP16 路径用两个 mixed FMA 单元把八 lane 按固定二叉树归成块标量，再以寄存反馈累加整行。`SINGLE` 可处理 1～32 行；`REDUCE0_PARTIAL/FINAL` 固定单行并保持同精度状态。编译器必须让同一分片事务连续占用 CME 的逻辑归约状态，不能在 PARTIAL 与 FINAL 之间插入另一条 CME 事务。
 
-`COMPLEX_FP32_MAC` 的 `src1` 和 `dst` 使用 INT32 容器保存 raw binary32。`src0_i32=0` 时 `src0` 同样保存 raw binary32；`src0_i32=1` 时 `src0` 保存 Matrix 产生的 signed INT32 累加值，CME 在乘法前完成最近偶数的 INT32→FP32 转换。基本形式按 `FP32_ADD(FP32_MUL(src0, src1), dst)` 运算。`row_scale_enable=1` 时，`src2` 指向逐行 activation scale：每行记录为 16 byte，首个 raw binary32 word 有效；运算变为 `FP32_ADD(FP32_MUL(FP32_MUL(src0, src1), src2[row]), dst)`。`src1_feature_broadcast=1` 时，单行 `src1` weight-scale 向量沿所有行广播。实现把同一组两条 FP32 乘法流水先后用于两次乘法，不例化第二组运算器。每级运算独立舍入，因此不等同于 fused FMA。数据基址按 16 byte 对齐，普通行步长为 `ceil(length/2) × 8` byte，目标不得与任一输入区间重叠；奇数长度只写最后一个 beat 的低 32 bit。该指令不保留跨指令状态；超过 256 个元素由编译器沿行和特征轴拆分，广播 `src1` 只推进特征地址，`src2` 只推进逐行记录地址。所有 scale、初值、地址和命令在模型编译阶段确定，CPU 不生成浮点中间值。
+`COMPLEX_FP32_MAC` 的普通形式允许 INT32 raw binary32 或 INT16 raw binary16，分别通过两个 mixed FMA 单元执行 `dst=fma(src0,src1,dst)`，只在末端进行一次最近偶数舍入。FP16 行步长为 `ceil(length/8)×16` byte，尾部按 lane 屏蔽。旧的 FP32 扩展形式保持兼容：`src0_i32=1` 时把 Matrix signed INT32 累加值转换为 binary32；`row_scale_enable=1` 时增加逐行 activation scale；`src1_feature_broadcast=1` 时广播单行 weight scale。扩展形式计算 `fma(fma(src0,src1,0),src2,dst)`，两个 FMA 边界分别舍入；这些扩展标志和 `FP32_REDUCE_MAC` 不允许与 INT16 模式组合。所有地址、scale 和初值仍由模型编译阶段确定，CPU 不生成浮点中间值。
 
 `COMPLEX_FP32_REDUCE_MAC` 复用上述 INT32→FP32、两 lane FP32 乘法和两 lane FP32 加法流水。第 `r` 个源行执行 `dst[j] = FP32_ADD(FP32_MUL(fp32(src0[r,j]), src1[r,j]), dst[j])`，所有行使用同一目标行。`src0_i32` 固定为 1，禁止 `src1` 广播、逐行 activation scale、分片状态和量化参数。部分和、scale 与目标的行步长固定为 `max(ceil(length/2) × 8, 64)` byte，以直接匹配 Matrix 的 16-lane、64-byte Q4_0 记录；目标区域只有一行。硬件在开始下一源行前排空当前行的读、算、写请求，保证目标读写依赖精确。单条指令最多处理 32 行，因此 K=4096 的 128 个 Q4_0 block 使用 4 条归约命令，而非 128 条逐块 `FP32_MAC`。跨命令目标地址保持不变，命令与地址均由编译器静态生成。
 
@@ -1531,9 +1541,9 @@ CFE 只在 `CFE_IDLE` 接受 `first=1,last=0` 的低 beat。低 beat 握手后�
 
 固定字段检查使用第 6 章的指令定义：
 
-- `opcode=0～46` 中已经启用的值可以继续处理；
+- `opcode=0～47` 中已经启用的值可以继续处理；
 - 未启用的 31 返回 `ILLEGAL_OPCODE`；
-- `opcode=47～63` 返回 `ILLEGAL_OPCODE`；
+- `opcode=48～63` 返回 `ILLEGAL_OPCODE`；
 - `command_id` 只取 CMD bit `[121:112]`，范围为 0～1023；
 - CFE 先检查本地 FIFO 中的相同编号，再通过查询接口检查 TS 中所有未 ACK 的任务以及已经离开 CFE、尚未写入任务表的命令接纳项。该接纳项也占用 `command_id`，因此 FIFO 出队与任务表写入之间不会出现重复编号检查空档。
 
@@ -3777,13 +3787,13 @@ Matrix 成功写回的 64-bit beat 会在 Matrix-Vector 存储路径中保存写
 
 ![Complex Math Engine 子模块连接](./_assets/npu_complex_submodules.svg)
 
-Complex Math Engine（CME）接收整数张量或使用 INT32 dtype 编码的 binary32 位型容器。激活函数、Softmax、Norm 和 ADD_RESCALE 幂指数模式，以及激活函数、Softmax 和 Norm 数值参数模式，把元素转换成内部 IEEE 754 binary32 后计算；整数定点 ADD_RESCALE、MUL_RESCALE 和 REQUANTIZE 则使用 offset、Q31 乘数和二进制移位计算。FP32_ADD、FP32_SUM 和 FP32_MAC 允许把 binary32 结果写入 INT32 容器，FP32_REQUANTIZE 使用编译期参数把该结果转回 INT4/INT8/INT16；软件只复制和提交原始位型，不在 CPU 上执行浮点运算。
+Complex Math Engine（CME）接收整数张量，也接收由 INT32/INT16 dtype 分别编码的 binary32/binary16 位型容器。激活函数、Softmax、Norm 和 ADD_RESCALE 幂指数模式把元素转换成内部 binary32 后计算；整数定点 ADD_RESCALE、MUL_RESCALE 和 REQUANTIZE 则使用 offset、Q31 乘数和二进制移位计算。兼容名称 FP32_ADD、FP32_SUM 和 FP32_MAC 由命令 dtype 选择 FP32 SIMD×2 或 FP16 SIMD×8；I2F/F2I 可显式转换，MIXED_FMA 也可夹带转换参数。软件只复制和提交原始位型，不在 CPU 上执行浮点运算。
 
-CME 只实例化两条 FP32 加法流水和两条 FP32 乘法流水。Complex 每次只运行一个任务，因此 FP32_ADD 使用两条加法 lane，FP32_SUM 使用 lane0 完成输入对归约并使用 lane1 完成交错部分和累加，FP32_MAC 使用两条乘法 lane 后接两条加法 lane；通用复合函数通过微状态使用 lane0。SUB 在发给加法流水前翻转第二操作数符号。该组织不复制每个 opcode 的浮点运算器，也不降低各流式路径原有的发射率。
+CME 只实例化两个相同的 mixed FMA 流水。每个单元可重构为一条 FP32 FMA 或四条独立 FP16 FMA，因此合计为 FP32 SIMD×2/FP16 SIMD×8。ADD 通过 `A×1+B`、乘法通过 `A×B+0` 映射到同一后端；SUM、MAC、显式转换及通用复合函数均由顶层仲裁复用它。通用复合函数通过微状态使用单元 0 的 FP32 模式，不再保留独立浮点乘法器或加法器。
 
-加法流水固定五级，按分类和幅值排序、尾数对齐、加减、规格化、舍入与打包分段；乘法流水固定八级，包含请求捕获、可选 signed INT32 转换准备与舍入、输入分类和次正规规格化、尾数乘法、乘积尺度选择、乘积舍入准备以及结果打包。两类流水都是弹性 ready/valid 结构，在输出无反压时每拍可接受一项 lane 运算。乘法允许综合器在 FPGA 上自动映射 DSP，但 RTL 不依赖 DSP 专用 wrapper，ASIC 实现可替换为标准单元乘法网络。
+mixed FMA 依次寄存输入/分类、可选 I2F 归一化与舍入、指数对齐、四个 12×12 乘法 tile、FP32 部分积重构、加减、LZC、规格化移位及末端舍入/打包。FP32 将 24×24 尾数拆为四个 tile，FP16 把四个 tile 分配给四个 11×11 lane；加法、LZC 和移位逻辑按模式共享控制边界。流水采用全局弹性使能和 ready/valid，输出阻塞时保持全部级间寄存器。RTL 不使用 `max_fanout`、`keep` 或 `dont_touch` 等综合属性，时序只依靠代码结构、寄存切分与 FIFO 隔离收敛。
 
-RoPE、FP32_ADD、FP32_SUM 和 FP32_MAC 使用各自的流式访存前端；请求槽、地址标签 FIFO、共享算术流水与写回 FIFO 允许 L1 访问、计算和写回重叠。FP32_MAC 每拍最多向共享算术核提交一个包含两个元素的计算块，其端到端吞吐仍由单个共享 L1 端口决定。
+RoPE、ADD/SUM/MAC 和 MIXED_FMA 使用流式访存前端；请求槽、地址标签 FIFO、共享算术流水与写回 FIFO 允许 L1 访问、计算和写回重叠。算术核可每拍接收一个 FP32×2 或 FP16×8 计算块，端到端吞吐仍受单个共享 L1 端口的读写流量限制。
 
 ### 13.2 模块级信号
 
@@ -4804,13 +4814,13 @@ L1BUF、MIF 和 program sequencer 全部空闲时接受。LSC 在产生启动脉
 第 6 章生成对应的指令字段；指令没有独立的命令头版本字段。不接受的设备
 主版本必须在提交任务前由软件报错。
 
-`ISA_FEATURE` 固定读 `0x63`，表示 `DMA_GATHER_ND=1`、`VROPE_I=1`、`DMA_SCATTER_ND=1`、`SET_KV_WINDOW=1`。其余可选功能位保持 0：
+`ISA_FEATURE` 固定读 `0x67`，表示 `DMA_GATHER_ND=1`、`VROPE_I=1`、`I2F_I=1`、`DMA_SCATTER_ND=1`、`SET_KV_WINDOW=1`。其余可选功能位保持 0：
 
 | Bit | 名称 | 为 1 时的能力 |
 | ---: | --- | --- |
 | 0 | `DMA_GATHER_ND` | 接受 DMA opcode `0x28` |
 | 1 | `VROPE_I` | 接受 Complex opcode `0x83` |
-| 2 | `VRECIP_I` | 接受 Complex opcode `0x85` |
+| 2 | `I2F_I` | 接受 Complex opcode `0x85` |
 | 3 | `CAUSAL_SOFTMAX` | 接受 `VSOFTMAX_I` 的 `mask_mode=CAUSAL` |
 | 4 | `DESCRIPTOR_CRC` | 接受外部描述符 CRC 校验；当前为 0 |
 | 5 | `DMA_SCATTER_ND` | 接受 DMA opcode `0x29` |

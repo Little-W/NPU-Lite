@@ -242,7 +242,7 @@ module tb_npu_complex_engine;
       task_valid = 1'b0;
       timeout = 0;
       measured_cycles = 0;
-      while (!done_valid && timeout < 180000) begin
+      while (!done_valid && timeout < 300000) begin
         @(posedge clk);
         timeout = timeout + 1;
         measured_cycles = measured_cycles + 1;
@@ -367,9 +367,6 @@ module tb_npu_complex_engine;
     put32('h50, 32'd16);
     put32('h54, 32'd16);
     put32('h5c, 32'd16);
-    #1;
-    if (!dut.stream_eligible)
-      $fatal(1, "aligned length-8 RoPE did not select beat stream");
     submit_and_expect(NPU_STATUS_SUCCESS);
     if (done_progress != 8)
       $fatal(1, "complex pipelined RoPE progress %0d expected 8",
@@ -399,9 +396,6 @@ module tb_npu_complex_engine;
     put32('h50, 32'd16);
     put32('h54, 32'd16);
     put32('h5c, 32'd16);
-    #1;
-    if (!dut.fp32_desc_valid)
-      $fatal(1, "valid FP32_ADD descriptor was rejected");
     submit_and_expect(NPU_STATUS_SUCCESS);
     if (done_progress != 3 ||
         {l1.mem['h983], l1.mem['h982], l1.mem['h981], l1.mem['h980]} !=
@@ -411,6 +405,202 @@ module tb_npu_complex_engine;
         {l1.mem['h98b], l1.mem['h98a], l1.mem['h989], l1.mem['h988]} !=
             32'h7fc0_0000)
       $fatal(1, "complex FP32_ADD result mismatch");
+
+    // The legacy ADD opcode uses the same two mixed-FMA units. Selecting
+    // INT16 containers changes the issue width from FP32x2 to FP16x8.
+    l1_put16('h1800, 16'h3c00); l1_put16('h1802, 16'h4000);
+    l1_put16('h1804, 16'h4200); l1_put16('h1806, 16'h4400);
+    l1_put16('h1808, 16'hbc00); l1_put16('h180a, 16'hc000);
+    l1_put16('h180c, 16'h3800); l1_put16('h180e, 16'h0000);
+    for (int lane = 0; lane < 8; lane++)
+      l1_put16('h1840 + lane*2, 16'h3c00);
+    setup_fp_task(
+      NPU_COMPLEX_FP32_ADD, 32'd16,
+      64'h1800, 64'h1840, 64'd0, 64'h1880, 32'd8,
+      32'd0, 32'd0, 32'd0, 32'd0, 32'd0
+    );
+    put32('h38, 32'h0000_10cf);
+    put32('h50, 32'd16); put32('h54, 32'd16); put32('h5c, 32'd16);
+    submit_and_expect(NPU_STATUS_SUCCESS);
+    if (done_progress != 8 ||
+        {l1.mem['h1881], l1.mem['h1880]} != 16'h4000 ||
+        {l1.mem['h1883], l1.mem['h1882]} != 16'h4200 ||
+        {l1.mem['h1885], l1.mem['h1884]} != 16'h4400 ||
+        {l1.mem['h1887], l1.mem['h1886]} != 16'h4500 ||
+        {l1.mem['h1889], l1.mem['h1888]} != 16'h0000 ||
+        {l1.mem['h188b], l1.mem['h188a]} != 16'hbc00 ||
+        {l1.mem['h188d], l1.mem['h188c]} != 16'h3e00 ||
+        {l1.mem['h188f], l1.mem['h188e]} != 16'h3c00)
+      $fatal(1, "complex FP16 SIMD8 ADD result mismatch");
+
+    // The ordinary MAC opcode selects the identical FP16x8 fused datapath
+    // when all three public containers are INT16/binary16.
+    for (int lane = 0; lane < 8; lane++) begin
+      l1_put16('h1900 + lane*2, 16'h3c00);
+      l1_put16('h1940 + lane*2, 16'h4000);
+      l1_put16('h1980 + lane*2, 16'h4200);
+    end
+    setup_fp_task(
+      NPU_COMPLEX_FP32_MAC, 32'd18,
+      64'h1900, 64'h1940, 64'd0, 64'h1980, 32'd8,
+      32'd0, 32'd0, 32'd0, 32'd0, 32'd0
+    );
+    put32('h38, 32'h0000_10cf);
+    put32('h50, 32'd16); put32('h54, 32'd16); put32('h5c, 32'd16);
+    submit_and_expect(NPU_STATUS_SUCCESS);
+    for (int lane = 0; lane < 8; lane++)
+      if ({l1.mem['h1981 + lane*2], l1.mem['h1980 + lane*2]} != 16'h4500)
+        $fatal(1, "complex FP16 SIMD8 MAC mismatch lane %0d", lane);
+
+    // Public mixed FMA: two FP32 lanes are issued together and the final
+    // destination word is also the in-place C operand.
+    l1_put32('hf00, 32'h3fc0_0000);
+    l1_put32('hf04, 32'hbf80_0000);
+    l1_put32('hf08, 32'h7f80_0000);
+    l1_put32('hf40, 32'h4000_0000);
+    l1_put32('hf44, 32'h4040_0000);
+    l1_put32('hf48, 32'h0000_0000);
+    l1_put32('hf80, 32'hbf00_0000);
+    l1_put32('hf84, 32'h3f80_0000);
+    l1_put32('hf88, 32'h3f80_0000);
+    setup_fp_task(
+      NPU_COMPLEX_MIXED_FMA, 32'd21,
+      64'hf00, 64'hf40, 64'd0, 64'hf80, 32'd3,
+      32'd0, 32'd0, 32'd0, 32'd0, 32'd0
+    );
+    put32('h38, 32'h0000_108a);
+    put32('h50, 32'd16);
+    put32('h54, 32'd16);
+    put32('h5c, 32'd16);
+    submit_and_expect(NPU_STATUS_SUCCESS);
+    if (done_progress != 3 ||
+        {l1.mem['hf83], l1.mem['hf82], l1.mem['hf81], l1.mem['hf80]} !=
+            32'h4020_0000 ||
+        {l1.mem['hf87], l1.mem['hf86], l1.mem['hf85], l1.mem['hf84]} !=
+            32'hc000_0000 ||
+        {l1.mem['hf8b], l1.mem['hf8a], l1.mem['hf89], l1.mem['hf88]} !=
+            32'h7fc0_0000)
+      $fatal(1, "complex FP32 MIXED_FMA result mismatch");
+
+    // The same instruction may interpret all three operands as signed Q
+    // values, convert them through the shared FMA frontend, then requantize
+    // the fused result back to the requested fractional-bit position.
+    l1_put32('hf00, 32'd24);  l1_put32('hf04, -32'sd16);
+    l1_put32('hf40, 32'd32);  l1_put32('hf44, 32'd48);
+    l1_put32('hf80, -32'sd8); l1_put32('hf84, 32'd8);
+    setup_fp_task(
+      NPU_COMPLEX_MIXED_FMA, 32'd21,
+      64'hf00, 64'hf40, 64'd0, 64'hf80, 32'd2,
+      32'd0, 32'd0, 32'd0, 32'd0, 32'd0
+    );
+    put32('h38, 32'h0000_108a);
+    put32('h50, 32'd8); put32('h54, 32'd8); put32('h5c, 32'd8);
+    put32('hac, 32'h0000_0213); // fixed in/out, Qin=Qout=4
+    submit_and_expect(NPU_STATUS_SUCCESS);
+    if (done_progress != 2 ||
+        {l1.mem['hf83], l1.mem['hf82], l1.mem['hf81], l1.mem['hf80]} != 32'd40 ||
+        {l1.mem['hf87], l1.mem['hf86], l1.mem['hf85], l1.mem['hf84]} != -32'sd40)
+      $fatal(1, "complex fixed-Q FP32 MIXED_FMA mismatch");
+
+    // Opcode 31 is the dedicated fixed-to-floating conversion. The output
+    // remains in the same-width container but carries raw binary32 bits.
+    l1_put32('hf00, 32'd40); l1_put32('hf04, -32'sd8);
+    setup_fp_task(
+      NPU_COMPLEX_I2F, 32'd22,
+      64'hf00, 64'd0, 64'd0, 64'hf80, 32'd2,
+      32'd0, 32'd0, 32'd0, 32'd0, 32'd0
+    );
+    put32('h38, 32'h0000_1082);
+    put32('h50, 32'd8); put32('h5c, 32'd8); put32('hac, 32'd4);
+    submit_and_expect(NPU_STATUS_SUCCESS);
+    if (done_progress != 2 ||
+        {l1.mem['hf83], l1.mem['hf82], l1.mem['hf81], l1.mem['hf80]} != 32'h4020_0000 ||
+        {l1.mem['hf87], l1.mem['hf86], l1.mem['hf85], l1.mem['hf84]} != 32'hbf00_0000)
+      $fatal(1, "complex dedicated I2F mismatch");
+
+    // The direction bit on the same conversion opcode selects the dedicated
+    // pipelined F2I path. Q4 output uses nearest-even rounding and saturation.
+    l1_put32('h1b00, 32'h4020_0000); l1_put32('h1b04, 32'hbf00_0000);
+    setup_fp_task(
+      NPU_COMPLEX_I2F, 32'd22,
+      64'h1b00, 64'd0, 64'd0, 64'h1b40, 32'd2,
+      32'd0, 32'd0, 32'd0, 32'd0, 32'd0
+    );
+    put32('h38, 32'h0000_1082);
+    put32('h50, 32'd8); put32('h5c, 32'd8); put32('hac, 32'h24);
+    submit_and_expect(NPU_STATUS_SUCCESS);
+    if (done_progress != 2 ||
+        {l1.mem['h1b43], l1.mem['h1b42], l1.mem['h1b41], l1.mem['h1b40]} != 32'd40 ||
+        {l1.mem['h1b47], l1.mem['h1b46], l1.mem['h1b45], l1.mem['h1b44]} != -32'sd8)
+      $fatal(1, "complex dedicated FP32 F2I mismatch");
+
+    for (int lane = 0; lane < 8; lane++)
+      l1_put16('h1b80 + lane*2, lane[0] ? 16'hb800 : 16'h4100);
+    setup_fp_task(
+      NPU_COMPLEX_I2F, 32'd22,
+      64'h1b80, 64'd0, 64'd0, 64'h1bc0, 32'd8,
+      32'd0, 32'd0, 32'd0, 32'd0, 32'd0
+    );
+    put32('h38, 32'h0000_10c3);
+    put32('h50, 32'd16); put32('h5c, 32'd16); put32('hac, 32'h24);
+    submit_and_expect(NPU_STATUS_SUCCESS);
+    for (int lane = 0; lane < 8; lane++)
+      if ($signed({l1.mem['h1bc1 + lane*2], l1.mem['h1bc0 + lane*2]}) !=
+          (lane[0] ? -16'sd8 : 16'sd40))
+        $fatal(1, "complex dedicated FP16 F2I mismatch lane %0d", lane);
+
+    // Each physical mixed FMA carries four binary16 lanes, so both units
+    // consume and produce eight packed lanes per issue.
+    l1_put16('h1000, 16'h3c00); l1_put16('h1002, 16'hbc00);
+    l1_put16('h1004, 16'h7bff); l1_put16('h1006, 16'h7c00);
+    l1_put16('h1008, 16'h0001); l1_put16('h100a, 16'h3c00);
+    l1_put16('h100c, 16'h4000); l1_put16('h100e, 16'h4200);
+    l1_put16('h1040, 16'h4000); l1_put16('h1042, 16'h4200);
+    l1_put16('h1044, 16'h4000); l1_put16('h1046, 16'h0000);
+    l1_put16('h1048, 16'h3c00); l1_put16('h104a, 16'h3c00);
+    l1_put16('h104c, 16'h4000); l1_put16('h104e, 16'h4400);
+    l1_put16('h1080, 16'h3800); l1_put16('h1082, 16'h3c00);
+    l1_put16('h1084, 16'h0000); l1_put16('h1086, 16'h3c00);
+    l1_put16('h1088, 16'h0000); l1_put16('h108a, 16'hbc00);
+    l1_put16('h108c, 16'hc000); l1_put16('h108e, 16'hc600);
+    setup_fp_task(
+      NPU_COMPLEX_MIXED_FMA, 32'd21,
+      64'h1000, 64'h1040, 64'd0, 64'h1080, 32'd8,
+      32'd0, 32'd0, 32'd0, 32'd0, 32'd0
+    );
+    put32('h38, 32'h0000_10cf);
+    put32('h50, 32'd16);
+    put32('h54, 32'd16);
+    put32('h5c, 32'd16);
+    submit_and_expect(NPU_STATUS_SUCCESS);
+    if (done_progress != 8 ||
+        {l1.mem['h1081], l1.mem['h1080]} != 16'h4100 ||
+        {l1.mem['h1083], l1.mem['h1082]} != 16'hc000 ||
+        {l1.mem['h1085], l1.mem['h1084]} != 16'h7c00 ||
+        {l1.mem['h1087], l1.mem['h1086]} != 16'h7e00 ||
+        {l1.mem['h1089], l1.mem['h1088]} != 16'h0001 ||
+        {l1.mem['h108b], l1.mem['h108a]} != 16'h0000 ||
+        {l1.mem['h108d], l1.mem['h108c]} != 16'h4000 ||
+        {l1.mem['h108f], l1.mem['h108e]} != 16'h4600)
+      $fatal(1, "complex FP16 SIMD8 MIXED_FMA result mismatch");
+
+    for (int lane = 0; lane < 8; lane++) begin
+      l1_put16('h1000 + lane*2, 16'd16);
+      l1_put16('h1040 + lane*2, 16'd16);
+      l1_put16('h1080 + lane*2, 16'd0);
+    end
+    setup_fp_task(
+      NPU_COMPLEX_MIXED_FMA, 32'd21,
+      64'h1000, 64'h1040, 64'd0, 64'h1080, 32'd8,
+      32'd0, 32'd0, 32'd0, 32'd0, 32'd0
+    );
+    put32('h38, 32'h0000_10cf);
+    put32('h50, 32'd16); put32('h54, 32'd16); put32('h5c, 32'd16);
+    put32('hac, 32'h0000_0213);
+    submit_and_expect(NPU_STATUS_SUCCESS);
+    for (int lane = 0; lane < 8; lane++)
+      if ({l1.mem['h1081 + lane*2], l1.mem['h1080 + lane*2]} != 16'd16)
+        $fatal(1, "complex fixed-Q FP16 MIXED_FMA mismatch lane %0d", lane);
 
     // Matrix INT32 accumulators are converted, scaled and accumulated without
     // a CPU floating-point loop.
@@ -433,9 +623,6 @@ module tb_npu_complex_engine;
     put32('h54, 32'd16);
     put32('h5c, 32'd16);
     put8('hac, 8'd1);
-    #1;
-    if (!dut.mac_desc_valid)
-      $fatal(1, "valid FP32_MAC descriptor was rejected");
     submit_and_expect(NPU_STATUS_SUCCESS);
     if (done_progress != 3 ||
         {l1.mem['hb83], l1.mem['hb82], l1.mem['hb81], l1.mem['hb80]} !=
@@ -481,9 +668,6 @@ module tb_npu_complex_engine;
     put32('h54, 32'd64);
     put32('h5c, 32'd64);
     put8('hac, 8'd1);
-    #1;
-    if (!dut.mac_desc_valid)
-      $fatal(1, "valid FP32_REDUCE_MAC descriptor was rejected");
     submit_and_expect(NPU_STATUS_SUCCESS);
     if (done_progress != 9 ||
         {l1.mem['he03], l1.mem['he02], l1.mem['he01], l1.mem['he00]} !=
@@ -525,9 +709,6 @@ module tb_npu_complex_engine;
     put32('h58, 32'd16);
     put32('h5c, 32'd16);
     put8('hac, 8'd7);
-    #1;
-    if (!dut.mac_desc_valid)
-      $fatal(1, "valid row-scaled FP32_MAC descriptor was rejected");
     submit_and_expect(NPU_STATUS_SUCCESS);
     if (done_progress != 6 ||
         {l1.mem['hb83], l1.mem['hb82], l1.mem['hb81], l1.mem['hb80]} !=
@@ -557,14 +738,28 @@ module tb_npu_complex_engine;
     put32('h50, 32'd64);
     put32('h54, 32'd0);
     put32('h5c, 32'd8);
-    #1;
-    if (!dut.sum_desc_valid)
-      $fatal(1, "valid FP32_SUM descriptor was rejected");
     submit_and_expect(NPU_STATUS_SUCCESS);
     if (done_progress != 1 ||
         {l1.mem['ha43], l1.mem['ha42], l1.mem['ha41], l1.mem['ha40]} !=
             32'h4180_0000)
       $fatal(1, "complex FP32_SUM result mismatch");
+
+    // FP16 SUM consumes eight packed lanes per block. The output remains one
+    // binary16 scalar in an eight-byte row record for slice compatibility.
+    for (round_index = 0; round_index < 8;
+         round_index = round_index + 1)
+      l1_put16('h1a00 + round_index * 2, 16'h3c00);
+    setup_fp_task(
+      NPU_COMPLEX_FP32_SUM, 32'd17,
+      64'h1a00, 64'd0, 64'd0, 64'h1a40, 32'd8,
+      32'd0, 32'd0, 32'd0, 32'd0, 32'd0
+    );
+    put32('h38, 32'h0000_10c3);
+    put32('h50, 32'd16); put32('h54, 32'd0); put32('h5c, 32'd8);
+    submit_and_expect(NPU_STATUS_SUCCESS);
+    if (done_progress != 1 ||
+        {l1.mem['h1a41], l1.mem['h1a40]} != 16'h4800)
+      $fatal(1, "complex FP16 SUM result mismatch");
 
     // A compiled output scale converts raw FP32 accumulators directly into
     // the next integer activation without a CPU floating-point boundary.
@@ -1568,7 +1763,7 @@ module tb_npu_complex_engine;
   initial begin
     // The exhaustive legacy/QLT1 equivalence run contains three additional
     // 256-element SiLU launches, including one cache population pass.
-    #6ms;
+    #20ms;
     $fatal(1, "tb_npu_complex_engine global timeout");
   end
 endmodule

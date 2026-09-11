@@ -82,8 +82,7 @@ internal interface; bits 11 and 10 are always zero for an inline instruction.
 | `[81:80]` | `dtype` | `0=packed INT4`, `1=INT8`, `2=INT32`, `3=INT16` |
 | `[79:0]` | `payload` | Operation-specific inline parameters |
 
-The six-bit opcode has the following decode. Value 31 is feature-disabled;
-values 46 through 63 are illegal.
+The six-bit opcode has the following decode. Values 48 through 63 are illegal.
 
 | Values | Engine | Operations |
 | --- | --- | --- |
@@ -91,17 +90,20 @@ values 46 through 63 are illegal.
 | 5–11 | DMA | COPY_1D, COPY_ND, FILL, TRANSPOSE_2D, PACK, SPLIT, GATHER_ND |
 | 12–15 | Matrix | GEMM, BMM, GEMM_ACCUM, GEMM_ZERO |
 | 16–25 | Vector | ADD, SUB, MUL, FMA, MAX, MIN, CMP, SELECT, CLAMP, RELU |
-| 26–32 | Complex | ACT, SOFTMAX, NORM, ROPE, STAT, RECIP, ADD_RESCALE |
+| 26–32 | Complex | ACT, SOFTMAX, NORM, ROPE, STAT, I2F, ADD_RESCALE |
 | 33–34 | Matrix | GEMM_ZERO_LOCAL, GEMM_ACCUM_HOLD |
 | 35 | Matrix | DIRECT_GEMM |
 | 36–43 | Complex | MUL_RESCALE, REQUANTIZE, FP32_ADD, FP32_SUM, FP32_MAC, FP32_REQUANTIZE, ARGMAX, FP32_REDUCE_MAC |
 | 44 | Control | SET_WEIGHT_WINDOW |
 | 45 | DMA | SCATTER_ND |
+| 46 | Control | SET_KV_WINDOW |
+| 47 | Complex | MIXED_FMA |
 
 GATHER_ND and SCATTER_ND are enabled and expand their shared indexed-record
 payload into opposite-direction DMA descriptors. Scatter reads packed records
 sequentially from L1 and writes each record to the indexed DDR destination.
-RECIP remains disabled, so opcode 31 returns `ILLEGAL_OPCODE`.
+I2F uses opcode 31 and copies its five-bit fractional-width parameter into the
+Complex descriptor. MIXED_FMA copies its 19-bit fixed-input/fixed-output metadata.
 
 ## Inline payload expansion
 
@@ -273,7 +275,7 @@ distinct memory status values.
 
 ## Implemented limits
 
-- The RTL capability register advertises `DMA_GATHER_ND`, `DMA_SCATTER_ND`, and `VROPE_I`; RECIP remains disabled.
+- The RTL capability register advertises `DMA_GATHER_ND`, `DMA_SCATTER_ND`, `VROPE_I`, and `I2F_I`.
 - Instruction shape fields limit Matrix `M`, `N`, `K`, and BMM batch values to 1 through
   64 per instruction. The compiler splits larger work.
 - Vector length is 1 through 32 and rows are 1 through 32 per instruction.
@@ -298,7 +300,7 @@ The regression includes:
 
 - atomic command-pair assembly and partial-command timeout;
 - command ID `10'h3ff`, disabled opcode value 31, and illegal opcode values
-  46 through 63;
+  48 through 63;
 - 128-bit instruction decode for all engine classes;
 - zero Descriptor Fetch Unit requests during inline task submission;
 - positive and negative payload checks;

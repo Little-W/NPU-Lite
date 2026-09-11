@@ -253,6 +253,7 @@ static int npu_wire_opcode_valid(npu_engine_t engine, uint8_t opcode)
                opcode == NPU_COMPLEX_NORM ||
                opcode == NPU_COMPLEX_ROPE ||
                opcode == NPU_COMPLEX_STAT ||
+               opcode == NPU_COMPLEX_I2F ||
                opcode == NPU_COMPLEX_ADD_RESCALE ||
                opcode == NPU_COMPLEX_MUL_RESCALE ||
                opcode == NPU_COMPLEX_REQUANTIZE ||
@@ -261,7 +262,8 @@ static int npu_wire_opcode_valid(npu_engine_t engine, uint8_t opcode)
                opcode == NPU_COMPLEX_FP32_MAC ||
                opcode == NPU_COMPLEX_FP32_REQUANTIZE ||
                opcode == NPU_COMPLEX_ARGMAX ||
-               opcode == NPU_COMPLEX_FP32_REDUCE_MAC;
+               opcode == NPU_COMPLEX_FP32_REDUCE_MAC ||
+               opcode == NPU_COMPLEX_MIXED_FMA;
     }
     return 0;
 }
@@ -2265,6 +2267,12 @@ static int npu_wire_complex_function_matches(uint8_t opcode,
     if (opcode == NPU_COMPLEX_FP32_REDUCE_MAC) {
         return function == NPU_FUNC_FP32_MAC;
     }
+    if (opcode == NPU_COMPLEX_MIXED_FMA) {
+        return function == NPU_FUNC_MIXED_FMA;
+    }
+    if (opcode == NPU_COMPLEX_I2F) {
+        return function == NPU_FUNC_I2F;
+    }
     if (opcode == NPU_COMPLEX_FP32_REQUANTIZE) {
         return function == NPU_FUNC_FP32_REQUANTIZE;
     }
@@ -2325,6 +2333,7 @@ static npu_status_t npu_wire_decode_complex(
     uint32_t rotary_dim = npu_wire_u32(wire, 0xa0u);
     uint32_t position_base = npu_wire_u32(wire, 0xa4u);
     uint32_t position_step = npu_wire_u32(wire, 0xa8u);
+    uint32_t operation_meta = npu_wire_u32(wire, 0xacu) & 0x7ffffu;
     uint8_t pair_mode = wire[0xacu];
     uint64_t valid_length_addr = npu_wire_u64(wire, 0xc0u);
     uint32_t valid_length_stride = npu_wire_u32(wire, 0xc8u);
@@ -2346,11 +2355,16 @@ static npu_status_t npu_wire_decode_complex(
         return NPU_STATUS_DTYPE_UNSUPPORTED;
     }
 
-    if (!npu_wire_zero_range(wire, 0xadu, 0xb0u) ||
+    if (wire[0xafu] != 0u ||
+        (cmd->opcode == NPU_COMPLEX_MIXED_FMA
+             ? (operation_meta & ~UINT32_C(0xfff)) != 0u
+             : cmd->opcode == NPU_COMPLEX_I2F
+                 ? (operation_meta & ~UINT32_C(0x1f)) != 0u
+                 : (operation_meta & ~UINT32_C(0xff)) != 0u) ||
         !npu_wire_zero_range(wire, 0xccu,
                              NPU_WIRE_COMPLEX_DESC_BYTES) ||
         (common->op_flags & 0x3fu) != 0u ||
-        function_raw > NPU_FUNC_ARGMAX ||
+        function_raw > NPU_FUNC_I2F ||
         mask_mode > NPU_MASK_VALID_LENGTH ||
         mask_mode == NPU_MASK_CAUSAL ||
         overflow_mode > NPU_OVERFLOW_WRAP ||
@@ -2360,7 +2374,8 @@ static npu_status_t npu_wire_decode_complex(
         (cmd->opcode != NPU_COMPLEX_FP32_SUM &&
          cmd->opcode != NPU_COMPLEX_ARGMAX &&
          cmd->opcode != NPU_COMPLEX_FP32_MAC &&
-         cmd->opcode != NPU_COMPLEX_FP32_REDUCE_MAC && pair_mode != 0u) ||
+         cmd->opcode != NPU_COMPLEX_FP32_REDUCE_MAC &&
+         cmd->opcode != NPU_COMPLEX_I2F && pair_mode != 0u) ||
         ((cmd->opcode == NPU_COMPLEX_FP32_SUM ||
           cmd->opcode == NPU_COMPLEX_ARGMAX) && pair_mode > 2u) ||
         (cmd->opcode == NPU_COMPLEX_FP32_MAC && pair_mode > 7u) ||
@@ -2418,6 +2433,18 @@ static npu_status_t npu_wire_decode_complex(
     desc->fp32_row_scale_enable =
         cmd->opcode == NPU_COMPLEX_FP32_MAC
             ? (uint8_t)((pair_mode >> 1u) & 1u) : 0u;
+    if (cmd->opcode == NPU_COMPLEX_MIXED_FMA) {
+        desc->mixed_input_fixed = (uint8_t)(operation_meta & 1u);
+        desc->mixed_output_fixed =
+            (uint8_t)((operation_meta >> 1u) & 1u);
+        desc->mixed_input_fraction_bits =
+            (uint8_t)((operation_meta >> 2u) & 0x1fu);
+        desc->mixed_output_fraction_bits =
+            (uint8_t)((operation_meta >> 7u) & 0x1fu);
+    } else if (cmd->opcode == NPU_COMPLEX_I2F) {
+        desc->mixed_input_fixed = 1u;
+        desc->mixed_input_fraction_bits = (uint8_t)operation_meta;
+    }
     if (cmd->opcode == NPU_COMPLEX_FP32_MAC &&
         (pair_mode & 4u) != 0u) {
         desc->src1_broadcast = NPU_BROADCAST_FEATURE;
@@ -2469,6 +2496,8 @@ static npu_status_t npu_wire_decode_complex(
          cmd->opcode == NPU_COMPLEX_ROPE ||
          cmd->opcode == NPU_COMPLEX_STAT ||
          cmd->opcode == NPU_COMPLEX_ARGMAX ||
+         cmd->opcode == NPU_COMPLEX_I2F ||
+         cmd->opcode == NPU_COMPLEX_MIXED_FMA ||
          cmd->opcode == NPU_COMPLEX_FP32_ADD ||
          cmd->opcode == NPU_COMPLEX_FP32_SUM ||
          cmd->opcode == NPU_COMPLEX_FP32_MAC ||
@@ -2488,12 +2517,16 @@ static npu_status_t npu_wire_decode_complex(
     fp_function = cmd->opcode != NPU_COMPLEX_STAT &&
                   cmd->opcode != NPU_COMPLEX_ARGMAX &&
                   cmd->opcode != NPU_COMPLEX_ROPE &&
+                  cmd->opcode != NPU_COMPLEX_I2F &&
+                  cmd->opcode != NPU_COMPLEX_MIXED_FMA &&
                   cmd->opcode != NPU_COMPLEX_FP32_ADD &&
                   cmd->opcode != NPU_COMPLEX_FP32_SUM &&
                   cmd->opcode != NPU_COMPLEX_FP32_MAC &&
                   cmd->opcode != NPU_COMPLEX_FP32_REDUCE_MAC &&
                   cmd->opcode != NPU_COMPLEX_FP32_REQUANTIZE;
-    if (((cmd->opcode == NPU_COMPLEX_FP32_ADD ||
+    if (((cmd->opcode == NPU_COMPLEX_I2F ||
+          cmd->opcode == NPU_COMPLEX_MIXED_FMA ||
+          cmd->opcode == NPU_COMPLEX_FP32_ADD ||
           cmd->opcode == NPU_COMPLEX_FP32_SUM ||
           cmd->opcode == NPU_COMPLEX_FP32_MAC ||
           cmd->opcode == NPU_COMPLEX_FP32_REDUCE_MAC ||
@@ -2532,6 +2565,7 @@ static npu_status_t npu_wire_decode_complex(
     src1_used = cmd->opcode == NPU_COMPLEX_NORM ||
                 cmd->opcode == NPU_COMPLEX_ROPE ||
                 cmd->opcode == NPU_COMPLEX_ADD_RESCALE ||
+                cmd->opcode == NPU_COMPLEX_MIXED_FMA ||
                 cmd->opcode == NPU_COMPLEX_FP32_ADD ||
                 cmd->opcode == NPU_COMPLEX_FP32_MAC ||
                 cmd->opcode == NPU_COMPLEX_FP32_REDUCE_MAC;
@@ -2540,6 +2574,7 @@ static npu_status_t npu_wire_decode_complex(
                  desc->fp32_row_scale_enable != 0u);
     src1_rows = (cmd->opcode == NPU_COMPLEX_ADD_RESCALE ||
                  cmd->opcode == NPU_COMPLEX_ROPE ||
+                 cmd->opcode == NPU_COMPLEX_MIXED_FMA ||
                  cmd->opcode == NPU_COMPLEX_FP32_ADD ||
                  cmd->opcode == NPU_COMPLEX_FP32_MAC ||
                  cmd->opcode == NPU_COMPLEX_FP32_REDUCE_MAC)
@@ -2599,6 +2634,56 @@ static npu_status_t npu_wire_decode_complex(
             common->src1_dtype != NPU_DTYPE_RESERVED ||
             common->src2_dtype != NPU_DTYPE_RESERVED ||
             stats_mode != 0u) {
+            return NPU_STATUS_BAD_DESC;
+        }
+    } else if (cmd->opcode == NPU_COMPLEX_I2F) {
+        uint32_t padded_row = common->src0_dtype == NPU_DTYPE_INT16
+            ? ((desc->length + 7u) / 8u) * 16u
+            : ((desc->length + 1u) / 2u) * 8u;
+        if (desc->rows > 32u || desc->length > 256u ||
+            (common->src0_dtype != NPU_DTYPE_INT16 &&
+             common->src0_dtype != NPU_DTYPE_INT32) ||
+            common->src1_dtype != NPU_DTYPE_RESERVED ||
+            common->src2_dtype != NPU_DTYPE_RESERVED ||
+            common->dst_dtype != common->src0_dtype ||
+            common->src1_addr != 0u || common->src2_addr != 0u ||
+            src1_row != 0u || src2_row != 0u ||
+            src0_row != padded_row || dst_row != padded_row ||
+            common->aux0_addr != 0u || common->aux1_addr != 0u ||
+            mask_addr != 0u || mask_row != 0u ||
+            mask_mode != NPU_MASK_NONE ||
+            valid_length_addr != 0u || valid_length_stride != 0u ||
+            src0_scale_bits != 0u || src1_scale_bits != 0u ||
+            src2_scale_bits != 0u || dst_scale_bits != 0u ||
+            epsilon_bits != 0u || clip_min_bits != 0u ||
+            clip_max_bits != 0u || stats_mode != 0u ||
+            common->zero_point_enable != 0u ||
+            common->round_mode != NPU_ROUND_NEAREST_EVEN) {
+            return NPU_STATUS_BAD_DESC;
+        }
+    } else if (cmd->opcode == NPU_COMPLEX_MIXED_FMA) {
+        uint32_t padded_row = common->src0_dtype == NPU_DTYPE_INT16
+            ? ((desc->length + 7u) / 8u) * 16u
+            : ((desc->length + 1u) / 2u) * 8u;
+        if (desc->rows > 32u || desc->length > 256u ||
+            (common->src0_dtype != NPU_DTYPE_INT16 &&
+             common->src0_dtype != NPU_DTYPE_INT32) ||
+            common->src1_dtype != common->src0_dtype ||
+            common->src2_dtype != NPU_DTYPE_RESERVED ||
+            common->dst_dtype != common->src0_dtype ||
+            common->src2_addr != 0u || src2_row != 0u ||
+            src0_row != padded_row || src1_row != padded_row ||
+            dst_row != padded_row ||
+            common->aux0_addr != 0u || common->aux1_addr != 0u ||
+            mask_addr != 0u || mask_row != 0u ||
+            mask_mode != NPU_MASK_NONE ||
+            valid_length_addr != 0u || valid_length_stride != 0u ||
+            src0_scale_bits != 0u || src1_scale_bits != 0u ||
+            src2_scale_bits != 0u || dst_scale_bits != 0u ||
+            epsilon_bits != 0u || clip_min_bits != 0u ||
+            clip_max_bits != 0u || stats_mode != 0u ||
+            common->zero_point_enable != 0u ||
+            common->round_mode != NPU_ROUND_NEAREST_EVEN) {
             return NPU_STATUS_BAD_DESC;
         }
     } else if (cmd->opcode == NPU_COMPLEX_FP32_ADD) {

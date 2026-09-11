@@ -1,4 +1,10 @@
-module npu_complex_controller (
+module npu_complex_controller #(
+  // The engine-level route stage retains the descriptor and opcode for the
+  // complete task.  Its instance can therefore bypass this controller's
+  // duplicate 204-byte holding register; standalone users keep the original
+  // input-capture behavior by default.
+  parameter bit INPUT_STABLE_FOR_TASK = 1'b0
+) (
   input  logic          clk_i,
   input  logic          reset_n,
 
@@ -100,9 +106,18 @@ module npu_complex_controller (
   typedef enum logic [5:0] {
     ST_IDLE,
     ST_CHECK,
+    ST_CHECK_FUNCTION,
+    ST_CHECK_MISC,
+    ST_CHECK_ADDR,
+    ST_CHECK_MODE,
+    ST_CHECK_SLICE,
     ST_QPARAM_REQ,
     ST_QPARAM_RSP,
     ST_QPARAM_CHECK,
+    ST_QPARAM_CHECK_ADD,
+    ST_QPARAM_CHECK_ACT,
+    ST_QPARAM_ACT_CACHE,
+    ST_QPARAM_CHECK_NORM,
     ST_ROW_INIT,
     ST_VLEN_CHECK,
     ST_VLEN_REQ,
@@ -123,12 +138,16 @@ module npu_complex_controller (
     ST_COMPUTE,
     ST_QPREP,
     ST_QMULT,
+    ST_QHIGH_INCREMENT,
     ST_QROUND,
     ST_QCLAMP,
     ST_STAT_SQUARE,
     ST_STAT_ACCUM,
+    ST_STAT_FINISH,
     ST_MATH_REQ,
     ST_MATH_RSP,
+    ST_F2I_PREP,
+    ST_F2I_ALIGN,
     ST_F2I_ROUND,
     ST_F2I_MAG,
     ST_F2I_SIGN,
@@ -178,10 +197,12 @@ module npu_complex_controller (
 
   state_t state_q;
   logic [3:0] phase_q;
-  logic [1631:0] desc_q;
-  logic [7:0] opcode_q;
-  logic [31:0] row_q;
-  (* extract_reset = "no" *) logic [31:0] col_q;
+  logic [1631:0] desc_storage_q;
+  logic [7:0] opcode_storage_q;
+  wire [1631:0] desc_q = INPUT_STABLE_FOR_TASK ? desc_i : desc_storage_q;
+  wire [7:0] opcode_q = INPUT_STABLE_FOR_TASK ? opcode_i : opcode_storage_q;
+  logic [5:0] row_q;
+  logic [8:0] col_q;
   logic [31:0] row_key_length_q;
   logic [20:0] src0_row_addr_q;
   logic [20:0] src1_row_addr_q;
@@ -519,14 +540,14 @@ module npu_complex_controller (
     endcase
   endfunction
 
-  wire [31:0] active_columns =
-    (row_q + 1 == rows) ? valid_length : length;
+  wire [8:0] active_columns =
+    (row_q + 1'b1 == rows[5:0]) ? valid_length[8:0] : length[8:0];
   wire packed_int4_defer_write =
     packed_int4_dst && !col_q[0] && col_q + 1 < active_columns;
   wire [20:0] src0_addr = matrix_tiled_c_input
     ? src0_row_addr_q + {11'd0, col_q[7:4], 6'd0} +
       {17'd0, col_q[3:0]}
-    : element_addr(src0_row_addr_q, col_q[19:0], src0_dtype);
+    : element_addr(src0_row_addr_q, {11'd0, col_q}, src0_dtype);
   wire norm_parameter_phase =
     opcode_q == NPU_COMPLEX_NORM && phase_q == PH_NORM_OUT;
   wire [20:0] src1_addr = element_addr(
@@ -534,52 +555,52 @@ module npu_complex_controller (
     {1'b0, src1_base[19:0]} : src1_row_addr_q,
     (qadd_mode || qmul_mode) &&
     (src1_broadcast == 1 || src1_broadcast == 2) ?
-      20'd0 : col_q[19:0],
+      20'd0 : {11'd0, col_q},
     src1_dtype
   );
   wire [20:0] src2_addr = element_addr(
     norm_parameter_phase ?
     {1'b0, src2_base[19:0]} : src2_row_addr_q,
-    col_q[19:0], src2_dtype
+    {11'd0, col_q}, src2_dtype
   );
   wire [20:0] normal_dst_addr = packed_int4_dst
-    ? dst_row_addr_q + {2'd0, col_q[19:1]}
+    ? dst_row_addr_q + {12'd0, col_q[8:1]}
     : matrix_compact_a_dst
-      ? dst_row_addr_q + {col_q[19:2], 3'b000} +
+      ? dst_row_addr_q + {11'd0, col_q[8:2], 3'b000} +
         {19'd0, col_q[1:0]}
-    : element_addr(dst_row_addr_q, col_q[19:0], dst_dtype);
+    : element_addr(dst_row_addr_q, {11'd0, col_q}, dst_dtype);
   wire [20:0] current_dst_addr =
     phase_q == PH_STAT_OUT ?
     stat_dst_addr_q : normal_dst_addr;
   wire [20:0] mask_addr =
-    mask_row_addr_q + {1'b0, col_q[19:0]};
+    mask_row_addr_q + {11'd0, col_q};
   wire [19:0] rope_half = length[20:1];
   wire [20:0] rope_src0_first_addr = element_addr(
-    src0_row_addr_q, col_q[19:0], NPU_DTYPE_INT16
+    src0_row_addr_q, {11'd0, col_q}, NPU_DTYPE_INT16
   );
   wire [20:0] rope_src0_second_addr = element_addr(
-    src0_row_addr_q, col_q[19:0] + rope_half, NPU_DTYPE_INT16
+    src0_row_addr_q, {11'd0, col_q} + rope_half, NPU_DTYPE_INT16
   );
   wire [20:0] rope_cos_addr = element_addr(
-    src1_row_addr_q, col_q[19:0], NPU_DTYPE_INT16
+    src1_row_addr_q, {11'd0, col_q}, NPU_DTYPE_INT16
   );
   wire [20:0] rope_sin_addr = element_addr(
-    src1_row_addr_q, col_q[19:0] + rope_half, NPU_DTYPE_INT16
+    src1_row_addr_q, {11'd0, col_q} + rope_half, NPU_DTYPE_INT16
   );
   wire [20:0] rope_dst_first_addr = element_addr(
-    dst_row_addr_q, col_q[19:0], NPU_DTYPE_INT16
+    dst_row_addr_q, {11'd0, col_q}, NPU_DTYPE_INT16
   );
   wire [20:0] rope_dst_second_addr = element_addr(
-    dst_row_addr_q, col_q[19:0] + rope_half, NPU_DTYPE_INT16
+    dst_row_addr_q, {11'd0, col_q} + rope_half, NPU_DTYPE_INT16
   );
 
   wire causal_valid =
-    key_position_base + col_q <=
+    key_position_base + {23'd0, col_q} <=
     causal_query_position_q;
   wire derived_mask_valid =
     mask_mode == 0 ? 1'b1 :
     mask_mode == 2 ? causal_valid :
-    mask_mode == 3 ? col_q < row_key_length_q :
+    mask_mode == 3 ? {23'd0, col_q} < row_key_length_q :
     mask_value_q;
 
   function automatic logic crosses_beat(
@@ -684,6 +705,9 @@ module npu_complex_controller (
   logic [31:0] fp_tmp2_q;
   logic [31:0] fp_lane_selected;
   logic [32:0] f2i_quotient_q;
+  logic [31:0] f2i_input_q;
+  logic [23:0] f2i_significand_q;
+  logic signed [9:0] f2i_unbiased_q;
   logic [23:0] f2i_remainder_q;
   logic [23:0] f2i_halfway_q;
   logic [32:0] f2i_magnitude_q;
@@ -715,7 +739,7 @@ module npu_complex_controller (
       (slice_role_phase == SLICE_PHASE_REDUCE0 ?
         slice_total_count_q[1:0] : slice_phase_count_q[1:0]) : 2'd0);
   wire [31:0] normalization_count =
-    slice_mode ? slice_total_count_q : active_columns;
+    slice_mode ? slice_total_count_q : {23'd0, active_columns};
 
   always_comb begin
     case (slice_lane_index)
@@ -822,7 +846,7 @@ module npu_complex_controller (
       end
       MA_WELFORD_COUNT_FP: begin
         math_operation = MATH_I2F_MUL;
-        math_operand0 = col_q + 32'd1;
+        math_operand0 = {23'd0, col_q} + 32'd1;
         math_operand1 = 32'h3f80_0000;
       end
       MA_WELFORD_COUNT_INV,
@@ -1023,6 +1047,9 @@ module npu_complex_controller (
   logic [$bits(stat_square_last_q)-1:0] stat_square_last_d;
   logic [$bits(stat_square_overflow_mode_q)-1:0] stat_square_overflow_mode_d;
   logic [$bits(f2i_quotient_q)-1:0] f2i_quotient_d;
+  logic [$bits(f2i_input_q)-1:0] f2i_input_d;
+  logic [$bits(f2i_significand_q)-1:0] f2i_significand_d;
+  logic signed [$bits(f2i_unbiased_q)-1:0] f2i_unbiased_d;
   logic [$bits(f2i_remainder_q)-1:0] f2i_remainder_d;
   logic [$bits(f2i_halfway_q)-1:0] f2i_halfway_d;
   logic [$bits(f2i_sign_q)-1:0] f2i_sign_d;
@@ -1130,14 +1157,13 @@ module npu_complex_controller (
     endcase
   end
 
-  // STAT square and Q31 scaling run in disjoint states. Reuse the same
-  // signed 32x32 multiplier without changing either state sequence.
-  wire signed [31:0] qmult_left = state_q == ST_STAT_SQUARE
-    ? stat_square_operand : (qraw_q ? qvalue0_q : qleft_q);
-  wire signed [31:0] qmult_right = state_q == ST_STAT_SQUARE
-    ? stat_square_operand : (qraw_q ? qvalue1_q : qright_q);
-  wire signed [62:0] qfull_product = 63'(qmult_left * qmult_right);
-  wire signed [31:0] qrounded = qadd_rounding_divide_by_pot(qhigh_q + {31'd0, qhigh_increment_q}, qexponent_q);
+  // STAT square, raw integer multiply, and Q31 scaling run in disjoint
+  // states. Load their operands into qleft/qright before reaching the shared
+  // multiplier. This removes a state-controlled mux from both DSP inputs and
+  // keeps the multiplier-to-register path within one pipeline stage.
+  wire signed [62:0] qfull_product = 63'($signed(qleft_q) * $signed(qright_q));
+  wire signed [31:0] qrounded =
+    qadd_rounding_divide_by_pot(qhigh_q, qexponent_q);
 
   // One next-state process owns all control decisions. Only architectural
   // control receives asynchronous reset; inactive payload stays reset-free.
@@ -1146,14 +1172,12 @@ module npu_complex_controller (
     logic signed [63:0] valid_length_value;
     logic [31:0] activation_value;
     logic [31:0] softmax_difference;
-    logic [23:0] f2i_significand;
     logic [32:0] f2i_quotient;
     logic [23:0] f2i_remainder;
     logic [23:0] f2i_remainder_mask;
     logic [23:0] f2i_halfway;
     logic f2i_force_limit;
     logic f2i_increment;
-    integer f2i_unbiased;
     integer f2i_shift_amount;
     logic output_overflow;
     logic current_valid;
@@ -1162,8 +1186,11 @@ module npu_complex_controller (
     math_action_d = math_action_q;
     state_d = state_q;
     math_force_zero_d = math_force_zero_q;
-    status_d = status_q;
-    fault_addr_d = fault_addr_q;
+    // Status and fault address are only architecturally observed in ST_DONE.
+    // Defaulting them removes a 48-bit feedback input from the large error
+    // mux; ST_DONE explicitly retains the completed record under backpressure.
+    status_d = NPU_STATUS_SUCCESS;
+    fault_addr_d = 48'd0;
     row_d = row_q;
     col_d = col_q;
     src0_row_addr_d = src0_row_addr_q;
@@ -1261,6 +1288,9 @@ module npu_complex_controller (
     stat_square_last_d = stat_square_last_q;
     stat_square_overflow_mode_d = stat_square_overflow_mode_q;
     f2i_quotient_d = f2i_quotient_q;
+    f2i_input_d = f2i_input_q;
+    f2i_significand_d = f2i_significand_q;
+    f2i_unbiased_d = f2i_unbiased_q;
     f2i_remainder_d = f2i_remainder_q;
     f2i_halfway_d = f2i_halfway_q;
     f2i_sign_d = f2i_sign_q;
@@ -1280,21 +1310,19 @@ module npu_complex_controller (
     activation_value = '0;
     softmax_difference = '0;
 
-    f2i_significand = '0;
     f2i_quotient = '0;
     f2i_remainder = '0;
     f2i_remainder_mask = '0;
     f2i_halfway = '0;
     f2i_force_limit = '0;
     f2i_increment = '0;
-    f2i_unbiased = '0;
     f2i_shift_amount = '0;
     output_overflow = '0;
     current_valid = '0;
     qinput = '0;
     qshift = '0;
     begin
-      case (state_q)
+      unique case (state_q)
         ST_IDLE: begin
           status_d = NPU_STATUS_SUCCESS;
           fault_addr_d = 48'd0;
@@ -1325,8 +1353,25 @@ module npu_complex_controller (
                    numeric_cfg[9:8] != 0 ||
                    numeric_cfg[31:18] != 0)
             begin status_d = NPU_STATUS_BAD_DESC; fault_addr_d = 48'd0; state_d = ST_DONE; end
-          else if (!function_matches(opcode_q, function_mode) ||
-                   approx_mode != 0 || overflow_mode > 2 ||
+          else
+            state_d = ST_CHECK_FUNCTION;
+        end
+
+        // Keep the full 32-bit function comparison out of the remaining
+        // descriptor predicate tree.  This is a real pipeline boundary:
+        // malformed functions finish here, valid functions advance one
+        // cycle before miscellaneous mode checks are evaluated.
+        ST_CHECK_FUNCTION: begin
+          status_d = NPU_STATUS_BAD_DESC;
+          if (!function_matches(opcode_q, function_mode))
+            begin status_d = NPU_STATUS_BAD_DESC; fault_addr_d = 48'd0; state_d = ST_DONE; end
+          else
+            state_d = ST_CHECK_MISC;
+        end
+
+        ST_CHECK_MISC: begin
+          status_d = NPU_STATUS_BAD_DESC;
+          if (approx_mode != 0 || overflow_mode > 2 ||
                    all_mask_mode > 1 || stats_mode > 1 ||
                    mask_mode > 3 || scratch_request_elems > 4096 ||
                    src1_broadcast > 3 ||
@@ -1345,7 +1390,16 @@ module npu_complex_controller (
                    src0_zero_point != 0 || src1_zero_point != 0 ||
                    src2_zero_point != 0 || dst_zero_point != 0)
             begin status_d = NPU_STATUS_BAD_DESC; fault_addr_d = 48'd0; state_d = ST_DONE; end
-          else if (stats_mode != 0 &&
+          else
+            state_d = ST_CHECK_ADDR;
+        end
+
+        // Keep generic address/shape validation in a separate cycle from the
+        // opcode/function decoder.  Besides making descriptor errors retain
+        // their original priority, this prevents the 32-bit function field
+        // from feeding the complete validation/status priority chain.
+        ST_CHECK_ADDR: begin
+          if (stats_mode != 0 &&
                    !(opcode_q == NPU_COMPLEX_NORM &&
                      function_mode == 5))
             begin status_d = NPU_STATUS_BAD_DESC; fault_addr_d = 48'd0; state_d = ST_DONE; end
@@ -1411,7 +1465,16 @@ module npu_complex_controller (
                      opcode_q == NPU_COMPLEX_REQUANTIZE ||
                      opcode_q == NPU_COMPLEX_FP32_REQUANTIZE))
             begin status_d = NPU_STATUS_BAD_SHAPE; fault_addr_d = 48'd0; state_d = ST_DONE; end
-          else if ((opcode_q == NPU_COMPLEX_STAT ||
+          else
+            state_d = ST_CHECK_MODE;
+        end
+
+        ST_CHECK_MODE: begin
+          // All failures below are BAD_DESC except the leading result-dtype
+          // check.  Preload the common code so the long opcode-specific
+          // predicate chain controls only the state transition.
+          status_d = NPU_STATUS_BAD_DESC;
+          if ((opcode_q == NPU_COMPLEX_STAT ||
                     opcode_q == NPU_COMPLEX_ARGMAX) &&
                    dst_dtype != NPU_DTYPE_INT32)
             begin status_d = NPU_STATUS_DTYPE_UNSUPPORTED; fault_addr_d = 48'd0; state_d = ST_DONE; end
@@ -1606,7 +1669,26 @@ module npu_complex_controller (
           else if (opcode_q == NPU_COMPLEX_NORM &&
                    function_mode == 6 && src2_base != 0)
             begin status_d = NPU_STATUS_BAD_DESC; fault_addr_d = 48'd0; state_d = ST_DONE; end
-          else if (desc_q[16'hac * 8 + 3 +: 5] != 0 ||
+          else
+            state_d = ST_CHECK_SLICE;
+        end
+
+        ST_CHECK_SLICE: begin
+          // Initialize task-local iterators in their own validation stage.
+          // Invalid/empty commands never observe these payload registers, so
+          // making the load unconditional removes descriptor predicates from
+          // the row/address register enable cones.
+          row_d = '0;
+          col_d = '0;
+          src0_row_addr_d = {1'b0, src0_base[19:0]};
+          src1_row_addr_d = {1'b0, src1_base[19:0]};
+          src2_row_addr_d = {1'b0, src2_base[19:0]};
+          dst_row_addr_d = {1'b0, dst_base[19:0]};
+          mask_row_addr_d = {1'b0, mask_base[19:0]};
+          valid_length_row_addr_d = {1'b0, valid_length_base[19:0]};
+          causal_query_position_d = query_position_base;
+          stat_dst_addr_d = {1'b0, dst_base[19:0]};
+          if (desc_q[16'hac * 8 + 3 +: 5] != 0 ||
                    slice_role > SLICE_OUTPUT_FINAL ||
                    (slice_mode && rows != 1) ||
                    (slice_mode &&
@@ -1727,43 +1809,41 @@ module npu_complex_controller (
           end
 
         ST_QPARAM_CHECK: begin
-          if (qadd_mode) begin
-            if (qparam_q[0] != 32'h3144_4151 ||
-                qparam_q[13] != 0 || qparam_q[14] != 0 ||
-                qparam_q[15] != 0 ||
-                qparam_q[4] < 0 || qparam_q[5] < 0 ||
-                qparam_q[6] < 0 ||
-                qparam_q[7] < -31 || qparam_q[7] > 0 ||
-                qparam_q[8] < -31 || qparam_q[8] > 0 ||
-                qparam_q[9] < -31 || qparam_q[9] > 0 ||
-                (qparam_q[7] == 0 &&
-                 qparam_q[4] > 32'sh4000_0000) ||
-                (qparam_q[8] == 0 &&
-                 qparam_q[5] > 32'sh4000_0000))
-              begin status_d = NPU_STATUS_BAD_DESC; fault_addr_d = {28'd0, qparams_base[19:0]}; state_d = ST_DONE; end
-            else if (src0_dtype != NPU_DTYPE_INT32 &&
-                     (!fits_shifted_zero_point(qparam_q[1], src0_dtype) ||
-                      !fits_shifted_zero_point(qparam_q[2], src0_dtype) ||
-                      !fits_signed_dtype(qparam_q[3], src0_dtype) ||
-                      qparam_q[10] !=
-                        (src0_dtype == NPU_DTYPE_INT16 ? 15 : 20) ||
-                      !fits_signed_dtype(qparam_q[11], src0_dtype) ||
-                      !fits_signed_dtype(qparam_q[12], src0_dtype) ||
-                      qparam_q[11] > qparam_q[12]))
-              begin status_d = NPU_STATUS_BAD_DESC; fault_addr_d = {28'd0, qparams_base[19:0]}; state_d = ST_DONE; end
-            else
-              begin row_d = 0;
-      col_d = 0;
-      src0_row_addr_d = {1'b0, src0_base[19:0]};
-      src1_row_addr_d = {1'b0, src1_base[19:0]};
-      src2_row_addr_d = {1'b0, src2_base[19:0]};
-      dst_row_addr_d = {1'b0, dst_base[19:0]};
-      mask_row_addr_d = {1'b0, mask_base[19:0]};
-      valid_length_row_addr_d = {1'b0, valid_length_base[19:0]};
-      causal_query_position_d = query_position_base;
-      stat_dst_addr_d = {1'b0, dst_base[19:0]};
-      state_d = ST_ROW_INIT; end
-          end else if (qmul_mode) begin
+          // QPARAM validity controls only the next state/status. Iterators
+          // are initialized regardless, cutting the wide QPARAM predicate
+          // tree away from their D/reset pins.
+          row_d = '0;
+          col_d = '0;
+          src0_row_addr_d = {1'b0, src0_base[19:0]};
+          src1_row_addr_d = {1'b0, src1_base[19:0]};
+          src2_row_addr_d = {1'b0, src2_base[19:0]};
+          dst_row_addr_d = {1'b0, dst_base[19:0]};
+          mask_row_addr_d = {1'b0, mask_base[19:0]};
+          valid_length_row_addr_d = {1'b0, valid_length_base[19:0]};
+          causal_query_position_d = query_position_base;
+          stat_dst_addr_d = {1'b0, dst_base[19:0]};
+          // Every format error in this state reports the QPARAM record base.
+          // Preloading it is harmless on the valid path and removes the
+          // large validation predicate from all 48 fault-address data bits.
+          status_d = NPU_STATUS_BAD_DESC;
+          fault_addr_d = {28'd0, qparams_base[19:0]};
+          // Preload the first QACT micro-operation independently of the
+          // parameter-validity decision.  On an invalid descriptor this
+          // value is unobservable because the command goes directly to
+          // ST_DONE; on a cache hit it is overwritten before use.  Keeping
+          // the assignment outside the validation tree prevents hundreds
+          // of QPARAM bits from feeding math_action_q's control pins.
+          if (qact_mode) begin
+            math_force_zero_d = 1'b0;
+            math_action_d = MA_SRC0_I2F;
+          end
+          if (qact_mode)
+            state_d = ST_QPARAM_CHECK_ACT;
+          else if (qnorm_mode)
+            state_d = ST_QPARAM_CHECK_NORM;
+          else if (qadd_mode)
+            state_d = ST_QPARAM_CHECK_ADD;
+          else if (qmul_mode) begin
             if (qparam_q[0] != 32'h314c_4d51 ||
                 qparam_q[4] < 0 ||
                 qparam_q[5] < -31 ||
@@ -1790,17 +1870,7 @@ module npu_complex_controller (
                       qparam_q[6] > qparam_q[7]))
               begin status_d = NPU_STATUS_BAD_DESC; fault_addr_d = {28'd0, qparams_base[19:0]}; state_d = ST_DONE; end
             else
-              begin row_d = 0;
-      col_d = 0;
-      src0_row_addr_d = {1'b0, src0_base[19:0]};
-      src1_row_addr_d = {1'b0, src1_base[19:0]};
-      src2_row_addr_d = {1'b0, src2_base[19:0]};
-      dst_row_addr_d = {1'b0, dst_base[19:0]};
-      mask_row_addr_d = {1'b0, mask_base[19:0]};
-      valid_length_row_addr_d = {1'b0, valid_length_base[19:0]};
-      causal_query_position_d = query_position_base;
-      stat_dst_addr_d = {1'b0, dst_base[19:0]};
-      state_d = ST_ROW_INIT; end
+              state_d = ST_ROW_INIT;
           end else if (qrequant_mode) begin
             if (qparam_q[0] != 32'h3151_5251 ||
                 qparam_q[2] < 0 ||
@@ -1824,17 +1894,7 @@ module npu_complex_controller (
                       qparam_q[4] > qparam_q[5]))
               begin status_d = NPU_STATUS_BAD_DESC; fault_addr_d = {28'd0, qparams_base[19:0]}; state_d = ST_DONE; end
             else
-              begin row_d = 0;
-      col_d = 0;
-      src0_row_addr_d = {1'b0, src0_base[19:0]};
-      src1_row_addr_d = {1'b0, src1_base[19:0]};
-      src2_row_addr_d = {1'b0, src2_base[19:0]};
-      dst_row_addr_d = {1'b0, dst_base[19:0]};
-      mask_row_addr_d = {1'b0, mask_base[19:0]};
-      valid_length_row_addr_d = {1'b0, valid_length_base[19:0]};
-      causal_query_position_d = query_position_base;
-      stat_dst_addr_d = {1'b0, dst_base[19:0]};
-      state_d = ST_ROW_INIT; end
+              state_d = ST_ROW_INIT;
           end else if (qfp32_requant_mode) begin
             if (qparam_q[0] != 32'h3152_4651 ||
                 !fp32_finite_positive(qparam_q[1]) ||
@@ -1850,46 +1910,9 @@ module npu_complex_controller (
                 $signed(qparam_q[3]) > $signed(qparam_q[4]))
               begin status_d = NPU_STATUS_BAD_DESC; fault_addr_d = {28'd0, qparams_base[19:0]}; state_d = ST_DONE; end
             else begin
-              row_d = 0;
-              col_d = 0;
-              src0_row_addr_d = {1'b0, src0_base[19:0]};
-              src1_row_addr_d = {1'b0, src1_base[19:0]};
-              src2_row_addr_d = {1'b0, src2_base[19:0]};
-              dst_row_addr_d = {1'b0, dst_base[19:0]};
-              mask_row_addr_d = {1'b0, mask_base[19:0]};
-              valid_length_row_addr_d =
-                {1'b0, valid_length_base[19:0]};
-              causal_query_position_d = query_position_base;
-              stat_dst_addr_d = {1'b0, dst_base[19:0]};
               state_d = ST_ROW_INIT;
             end
-          end else if (qact_mode &&
-                       ((qparam_q[0] != QACT_PARAMS_MAGIC &&
-                         qparam_q[0] != QACT_LUT_PARAMS_MAGIC) ||
-                       (qparam_q[0] == QACT_LUT_PARAMS_MAGIC &&
-                        (function_mode != 3 ||
-                         src0_dtype != NPU_DTYPE_INT8 ||
-                         dst_dtype != NPU_DTYPE_INT8 ||
-                         // The cached value includes float-to-int rounding;
-                         // restrict QLT1 to the static compiler's RNE ABI
-                         // rather than reusing a table across rounding modes.
-                         round_mode != 0)) ||
-                       qparam_q[7] != 0 || qparam_q[8] != 0 ||
-                       qparam_q[9] != 0 || qparam_q[10] != 0 ||
-                       qparam_q[11] != 0 || qparam_q[12] != 0 ||
-                       qparam_q[13] != 0 || qparam_q[14] != 0 ||
-                       qparam_q[15] != 0 ||
-                       !fp32_finite_positive(qparam_q[1]) ||
-                       !fp32_finite_positive(qparam_q[2]) ||
-                       qparam_q[5][30:23] == 8'hff ||
-                       qparam_q[6][30:23] == 8'hff ||
-                       !fp32_less_than(qparam_q[5], qparam_q[6])))
-            begin status_d = NPU_STATUS_BAD_DESC; fault_addr_d = {28'd0, qparams_base[19:0]}; state_d = ST_DONE; end
-          else if (qact_mode && src0_dtype != NPU_DTYPE_INT32 &&
-                   (!fits_signed_dtype(qparam_q[3], src0_dtype) ||
-                    !fits_signed_dtype(qparam_q[4], src0_dtype)))
-            begin status_d = NPU_STATUS_BAD_DESC; fault_addr_d = {28'd0, qparams_base[19:0]}; state_d = ST_DONE; end
-          else if (qsoftmax_mode &&
+          end else if (qsoftmax_mode &&
                    (qparam_q[0] != 32'h314d_5351 ||
                     qparam_q[5] != 0 || qparam_q[6] != 0 ||
                     qparam_q[7] != 0 || qparam_q[8] != 0 ||
@@ -1904,60 +1927,116 @@ module npu_complex_controller (
                    (!fits_signed_dtype(qparam_q[3], src0_dtype) ||
                     !fits_signed_dtype(qparam_q[4], src0_dtype)))
             begin status_d = NPU_STATUS_BAD_DESC; fault_addr_d = {28'd0, qparams_base[19:0]}; state_d = ST_DONE; end
-          else if (qnorm_mode &&
-                   (qparam_q[0] != 32'h314d_4e51 ||
-                    qparam_q[10] != 0 || qparam_q[11] != 0 ||
-                    qparam_q[12] != 0 || qparam_q[13] != 0 ||
-                    qparam_q[14] != 0 || qparam_q[15] != 0 ||
-                    !fp32_finite_positive(qparam_q[1]) ||
-                    !fp32_finite_positive(qparam_q[2]) ||
-                    !fp32_finite_positive(qparam_q[4]) ||
-                    !fp32_finite_positive(qparam_q[5]) ||
-                    (function_mode == 5 &&
-                     !fp32_finite_positive(qparam_q[3])) ||
-                    (function_mode == 6 &&
-                     (qparam_q[3] != 0 || qparam_q[8] != 0))))
+          else
+            state_d = ST_ROW_INIT;
+        end
+
+        ST_QPARAM_CHECK_ACT: begin
+          status_d = NPU_STATUS_BAD_DESC;
+          fault_addr_d = {28'd0, qparams_base[19:0]};
+          if ((qparam_q[0] != QACT_PARAMS_MAGIC &&
+               qparam_q[0] != QACT_LUT_PARAMS_MAGIC) ||
+              (qparam_q[0] == QACT_LUT_PARAMS_MAGIC &&
+               (function_mode != 3 ||
+                src0_dtype != NPU_DTYPE_INT8 ||
+                dst_dtype != NPU_DTYPE_INT8 || round_mode != 0)) ||
+              qparam_q[7] != 0 || qparam_q[8] != 0 ||
+              qparam_q[9] != 0 || qparam_q[10] != 0 ||
+              qparam_q[11] != 0 || qparam_q[12] != 0 ||
+              qparam_q[13] != 0 || qparam_q[14] != 0 ||
+              qparam_q[15] != 0 ||
+              !fp32_finite_positive(qparam_q[1]) ||
+              !fp32_finite_positive(qparam_q[2]) ||
+              qparam_q[5][30:23] == 8'hff ||
+              qparam_q[6][30:23] == 8'hff ||
+              !fp32_less_than(qparam_q[5], qparam_q[6]))
+            state_d = ST_DONE;
+          else if (src0_dtype != NPU_DTYPE_INT32 &&
+                   (!fits_signed_dtype(qparam_q[3], src0_dtype) ||
+                    !fits_signed_dtype(qparam_q[4], src0_dtype)))
+            state_d = ST_DONE;
+          else
+            state_d = ST_QPARAM_ACT_CACHE;
+        end
+
+        // Cache comparison is isolated from QACT record validation.  Both
+        // paths already have their row/address payload initialized by the
+        // dispatch state, so only the microcode launch decision remains.
+        ST_QPARAM_ACT_CACHE: begin
+          qact_lut_build_active_d = 1'b0;
+          if (qact_lut_params &&
+              !(qact_lut_cache_valid_q && qact_lut_cache_key_matches)) begin
+            qact_lut_build_active_d = 1'b1;
+            qact_lut_build_index_d = 8'd0;
+            qact_lut_cache_valid_d = 1'b0;
+            phase_d = PH_ELEMENT;
+            state_d = ST_MATH_REQ;
+          end else
+            state_d = ST_ROW_INIT;
+        end
+
+        // QADD has a second, dtype-dependent group of range checks.  Isolate
+        // it from the QPARAM format dispatcher so one QADD payload bit cannot
+        // traverse every other format's selection/status mux in the same
+        // cycle.
+        ST_QPARAM_CHECK_ADD: begin
+          status_d = NPU_STATUS_BAD_DESC;
+          fault_addr_d = {28'd0, qparams_base[19:0]};
+          if (qparam_q[0] != 32'h3144_4151 ||
+              qparam_q[13] != 0 || qparam_q[14] != 0 ||
+              qparam_q[15] != 0 ||
+              qparam_q[4] < 0 || qparam_q[5] < 0 ||
+              qparam_q[6] < 0 ||
+              qparam_q[7] < -31 || qparam_q[7] > 0 ||
+              qparam_q[8] < -31 || qparam_q[8] > 0 ||
+              qparam_q[9] < -31 || qparam_q[9] > 0 ||
+              (qparam_q[7] == 0 &&
+               qparam_q[4] > 32'sh4000_0000) ||
+              (qparam_q[8] == 0 &&
+               qparam_q[5] > 32'sh4000_0000))
             begin status_d = NPU_STATUS_BAD_DESC; fault_addr_d = {28'd0, qparams_base[19:0]}; state_d = ST_DONE; end
-          else if (qnorm_mode && src0_dtype != NPU_DTYPE_INT32 &&
+          else if (src0_dtype != NPU_DTYPE_INT32 &&
+                   (!fits_shifted_zero_point(qparam_q[1], src0_dtype) ||
+                    !fits_shifted_zero_point(qparam_q[2], src0_dtype) ||
+                    !fits_signed_dtype(qparam_q[3], src0_dtype) ||
+                    qparam_q[10] !=
+                      (src0_dtype == NPU_DTYPE_INT16 ? 15 : 20) ||
+                    !fits_signed_dtype(qparam_q[11], src0_dtype) ||
+                    !fits_signed_dtype(qparam_q[12], src0_dtype) ||
+                    qparam_q[11] > qparam_q[12]))
+            begin status_d = NPU_STATUS_BAD_DESC; fault_addr_d = {28'd0, qparams_base[19:0]}; state_d = ST_DONE; end
+          else
+            state_d = ST_ROW_INIT;
+        end
+
+        // NORM has the only QPARAM checks controlled by function_mode.
+        // Keeping them in a dedicated cycle prevents the function decoder
+        // from crossing the validators for every other quantized operation.
+        ST_QPARAM_CHECK_NORM: begin
+          status_d = NPU_STATUS_BAD_DESC;
+          fault_addr_d = {28'd0, qparams_base[19:0]};
+          if (qparam_q[0] != 32'h314d_4e51 ||
+              qparam_q[10] != 0 || qparam_q[11] != 0 ||
+              qparam_q[12] != 0 || qparam_q[13] != 0 ||
+              qparam_q[14] != 0 || qparam_q[15] != 0 ||
+              !fp32_finite_positive(qparam_q[1]) ||
+              !fp32_finite_positive(qparam_q[2]) ||
+              !fp32_finite_positive(qparam_q[4]) ||
+              !fp32_finite_positive(qparam_q[5]) ||
+              (function_mode == 5 &&
+               !fp32_finite_positive(qparam_q[3])) ||
+              (function_mode == 6 &&
+               (qparam_q[3] != 0 || qparam_q[8] != 0)))
+            state_d = ST_DONE;
+          else if (src0_dtype != NPU_DTYPE_INT32 &&
                    (!fits_signed_dtype(qparam_q[6], src0_dtype) ||
                     !fits_signed_dtype(qparam_q[7], src0_dtype) ||
                     !fits_signed_dtype(qparam_q[9], src0_dtype) ||
                     (function_mode == 5 &&
                      !fits_signed_dtype(qparam_q[8], src0_dtype))))
-            begin status_d = NPU_STATUS_BAD_DESC; fault_addr_d = {28'd0, qparams_base[19:0]}; state_d = ST_DONE; end
-          else begin
-            // Both the cache-build and cache-hit paths must begin the
-            // architected command at its descriptor bases.  The table build
-            // runs before ST_ROW_INIT, so leaving these fields at a previous
-            // command's values would correctly build the table yet write the
-            // following user request to stale addresses.
-            row_d = 0;
-            col_d = 0;
-            src0_row_addr_d = {1'b0, src0_base[19:0]};
-            src1_row_addr_d = {1'b0, src1_base[19:0]};
-            src2_row_addr_d = {1'b0, src2_base[19:0]};
-            dst_row_addr_d = {1'b0, dst_base[19:0]};
-            mask_row_addr_d = {1'b0, mask_base[19:0]};
-            valid_length_row_addr_d = {1'b0, valid_length_base[19:0]};
-            causal_query_position_d = query_position_base;
-            stat_dst_addr_d = {1'b0, dst_base[19:0]};
-            qact_lut_build_active_d = 1'b0;
-            if (qact_lut_params &&
-                !(qact_lut_cache_valid_q && qact_lut_cache_key_matches)) begin
-              // Build from the exact shared FP microcode once per distinct
-              // static QACT record.  This keeps the cache bit-identical to
-              // legacy RTL without depending on a host float implementation.
-              qact_lut_build_active_d = 1'b1;
-              qact_lut_build_index_d = 8'd0;
-              qact_lut_cache_valid_d = 1'b0;
-              phase_d = PH_ELEMENT;
-              math_force_zero_d = 1'b0;
-              math_action_d = MA_SRC0_I2F;
-              state_d = ST_MATH_REQ;
-            end else begin
-              state_d = ST_ROW_INIT;
-            end
-          end
+            state_d = ST_DONE;
+          else
+            state_d = ST_ROW_INIT;
         end
 
         ST_ROW_INIT: begin
@@ -2163,9 +2242,11 @@ module npu_complex_controller (
                 else
                   state_d = ST_SRC1_REQ;
               end else if (phase_q == PH_STAT_ACC &&
-                           function_mode == 9)
+                           function_mode == 9) begin
+                qleft_d = stat_square_operand;
+                qright_d = stat_square_operand;
                 state_d = ST_STAT_SQUARE;
-              else
+              end else
                 state_d = ST_COMPUTE;
             end
           end
@@ -2264,12 +2345,12 @@ module npu_complex_controller (
           if (rope_req_ready_i) begin
             rope_enqueue_pending_d = 1'b0;
             rope_submitted_d = rope_submitted_q + 1'b1;
-            if (col_q + 1 < {12'd0, rope_half}) begin
+            if (col_q + 1'b1 < rope_half[8:0]) begin
               col_d = col_q + 1'b1;
               state_d = ST_ELEMENT_BEGIN;
-            end else if (row_q + 1 < rows) begin
+            end else if (row_q + 1'b1 < rows[5:0]) begin
               row_d = row_q + 1'b1;
-              col_d = 32'd0;
+              col_d = '0;
               src0_row_addr_d =
                 src0_row_addr_q + {1'b0, src0_row_stride};
               src1_row_addr_d =
@@ -2321,11 +2402,17 @@ module npu_complex_controller (
             qoffset_d = qparam_q[qrequant_mode ? 1 : 3];
             qmin_d = qparam_q[qadd_mode ? 11 : (qmul_mode ? 6 : 4)];
             qmax_d = qparam_q[qadd_mode ? 12 : (qmul_mode ? 7 : 5)];
+            if (qmul_mode) begin
+              qleft_d = $signed(src0_value_q[31:0]) + qparam_q[1];
+              qright_d = $signed(src1_value_q[31:0]) + qparam_q[2];
+            end
             state_d = ST_QPREP;
           end else if (phase_q == PH_STAT_ACC) begin
-            if (function_mode == 9)
+            if (function_mode == 9) begin
+              qleft_d = stat_square_operand;
+              qright_d = stat_square_operand;
               state_d = ST_STAT_SQUARE;
-            else begin
+            end else begin
               if (function_mode == 7)
                 next_stat = stat_sum_q + src0_stat_value;
               else if (function_mode == 20 && internal_fp32_enable)
@@ -2352,7 +2439,8 @@ module npu_complex_controller (
                                  fp_row_max_q, src0_value_q[31:0])) begin
                     fp_row_max_d = src0_value_q[31:0];
                     stat_argmax_index_d =
-                      (slice_mode ? slice_total_count_q : 32'd0) + col_q;
+                      (slice_mode ? slice_total_count_q : 32'd0) +
+                      {23'd0, col_q};
                   end
                 end else
                   stat_max_d = next_stat;
@@ -2362,44 +2450,55 @@ module npu_complex_controller (
                      (slice_mode && slice_total_count_q == 0 && col_q == 0) ||
                      src0_stat_value > stat_max_q))
                   stat_argmax_index_d =
-                    (slice_mode ? slice_total_count_q : 32'd0) + col_q;
+                    (slice_mode ? slice_total_count_q : 32'd0) +
+                    {23'd0, col_q};
               end
 
               if (state_d != ST_DONE && col_q + 1 == active_columns) begin
                 if (slice_mode)
                   slice_total_count_d =
-                    slice_total_count_q + active_columns;
-                output_overflow = function_mode == 20 ? 1'b0 :
-                  next_stat < dtype_min(NPU_DTYPE_INT32) ||
-                  next_stat > dtype_max(NPU_DTYPE_INT32);
+                    slice_total_count_q + {23'd0, active_columns};
                 if (slice_mode && !slice_role_final) begin
                   status_d = NPU_STATUS_SUCCESS;
                   state_d = ST_DONE;
-                end else if (output_overflow && overflow_mode == 1)
-                  begin status_d = NPU_STATUS_NUMERIC_EXCEPTION; fault_addr_d = {27'd0, stat_dst_addr_q}; state_d = ST_DONE; end
-                else begin
-                  if (function_mode == 20)
-                    result_d = {32'd0, stat_argmax_index_d};
-                  else
-                    result_d = overflow_mode == 2 ?
-                      wrap_to_dtype(
-                        next_stat[31:0], NPU_DTYPE_INT32
-                      ) :
-                      clip_to_dtype(next_stat, NPU_DTYPE_INT32);
-                  phase_d = PH_STAT_OUT;
-                  current_dst_addr_d = stat_dst_addr_q;
-                  if (crosses_beat(
-                        stat_dst_addr_q[2:0], NPU_DTYPE_INT32
-                      ))
-                    begin status_d = NPU_STATUS_ADDR_FAULT; fault_addr_d = {27'd0, stat_dst_addr_q}; state_d = ST_DONE; end
-                  else
-                    state_d = ST_WRITE_REQ;
-                end
+                end else
+                  state_d = ST_STAT_FINISH;
               end else
                 state_d = ST_ADVANCE;
             end
           end else begin
             begin math_action_d = MA_SRC0_I2F; state_d = ST_MATH_REQ; end
+          end
+        end
+
+        ST_STAT_FINISH: begin
+          next_stat = function_mode == 7 ? stat_sum_q :
+              function_mode == 9 ? stat_sumsq_q : stat_max_q;
+          output_overflow = function_mode == 20 ? 1'b0 :
+              function_mode == 9 ? stat_sumsq_overflow_q :
+              next_stat < dtype_min(NPU_DTYPE_INT32) ||
+              next_stat > dtype_max(NPU_DTYPE_INT32);
+          if (output_overflow &&
+              (function_mode == 9
+                 ? stat_square_overflow_mode_q : overflow_mode) == 1)
+            begin status_d = NPU_STATUS_NUMERIC_EXCEPTION; fault_addr_d = {27'd0, stat_dst_addr_q}; state_d = ST_DONE; end
+          else begin
+            if (function_mode == 20)
+              result_d = {32'd0, stat_argmax_index_q};
+            else if (function_mode == 9 && output_overflow &&
+                     stat_square_overflow_mode_q != 2)
+              result_d = dtype_max(NPU_DTYPE_INT32);
+            else
+              result_d = (function_mode == 9
+                  ? stat_square_overflow_mode_q : overflow_mode) == 2 ?
+                wrap_to_dtype(next_stat[31:0], NPU_DTYPE_INT32) :
+                clip_to_dtype(next_stat, NPU_DTYPE_INT32);
+            phase_d = PH_STAT_OUT;
+            current_dst_addr_d = stat_dst_addr_q;
+            if (crosses_beat(stat_dst_addr_q[2:0], NPU_DTYPE_INT32))
+              begin status_d = NPU_STATUS_ADDR_FAULT; fault_addr_d = {27'd0, stat_dst_addr_q}; state_d = ST_DONE; end
+            else
+              state_d = ST_WRITE_REQ;
           end
         end
 
@@ -2432,11 +2531,17 @@ module npu_complex_controller (
           // SRDHM equals the high product plus its rounding bit, including
           // negative halfway values. The sole saturating case is MIN * MIN.
           // Keep the long multiply cone separate from the 32-bit rounding
-          // carry. The existing QROUND state consumes both saved fields.
+          // carry and the following variable shift.
           qhigh_d = qleft_q == 32'sh8000_0000 && qright_q == 32'sh8000_0000
               ? 32'sh7fff_ffff : $signed(qfull_product[62:31]);
           qhigh_increment_d = !(qleft_q == 32'sh8000_0000 && qright_q == 32'sh8000_0000)
               && qfull_product[30];
+          state_d = ST_QHIGH_INCREMENT;
+        end
+
+        ST_QHIGH_INCREMENT: begin
+          qhigh_d = qhigh_q + {31'd0, qhigh_increment_q};
+          qhigh_increment_d = 1'b0;
           state_d = ST_QROUND;
         end
 
@@ -2481,34 +2586,12 @@ module npu_complex_controller (
           if (stat_square_last_q) begin
             if (slice_mode)
               slice_total_count_d =
-                slice_total_count_q + active_columns;
+                slice_total_count_q + {23'd0, active_columns};
             if (slice_mode && !slice_role_final) begin
               status_d = NPU_STATUS_SUCCESS;
               state_d = ST_DONE;
-            end else if (output_overflow &&
-                stat_square_overflow_mode_q == 1)
-              begin status_d = NPU_STATUS_NUMERIC_EXCEPTION; fault_addr_d = {27'd0, stat_dst_addr_q}; state_d = ST_DONE; end
-            else begin
-              if (stat_square_overflow_mode_q == 2)
-                result_d = wrap_to_dtype(
-                  next_stat[31:0], NPU_DTYPE_INT32
-                );
-              else if (output_overflow)
-                result_d = dtype_max(NPU_DTYPE_INT32);
-              else
-                result_d = clip_to_dtype(
-                  next_stat, NPU_DTYPE_INT32
-                );
-              phase_d = PH_STAT_OUT;
-              current_dst_addr_d = stat_dst_addr_q;
-              if (crosses_beat(
-                    stat_dst_addr_q[2:0],
-                    NPU_DTYPE_INT32
-                  ))
-                begin status_d = NPU_STATUS_ADDR_FAULT; fault_addr_d = {27'd0, stat_dst_addr_q}; state_d = ST_DONE; end
-              else
-                state_d = ST_WRITE_REQ;
-            end
+            end else
+              state_d = ST_STAT_FINISH;
           end else
             state_d = ST_ADVANCE;
         end
@@ -2725,7 +2808,7 @@ module npu_complex_controller (
                 fp_lane_sum_d[2] = 32'd0;
                 fp_lane_sum_d[3] = 32'd0;
                 phase_d = PH_NORM_VAR;
-                col_d = 32'd0;
+                col_d = '0;
                 if (slice_mode) begin
                   slice_phase_d = SLICE_PHASE_REDUCE1;
                   slice_phase_count_d = 32'd0;
@@ -2752,48 +2835,69 @@ module npu_complex_controller (
                   state_d = ST_DONE;
                 end else begin
                   phase_d = PH_NORM_OUT;
-                  col_d = 32'd0;
+                  col_d = '0;
                   state_d = ST_ELEMENT_BEGIN;
                 end
               end
 
               MA_F2I: begin
-                f2i_significand =
-                  math_rsp_result[30:23] == 0 ?
-                  {1'b0, math_rsp_result[22:0]} :
-                  {1'b1, math_rsp_result[22:0]};
-                f2i_unbiased =
-                  math_rsp_result[30:23] == 0 ?
-                  -126 :
-                  {24'd0, math_rsp_result[30:23]} - 127;
+                f2i_input_d = math_rsp_result;
+                f2i_sign_d = math_rsp_result[31];
+                f2i_round_mode_d = round_mode;
+                f2i_dst_dtype_d = dst_dtype;
+                f2i_overflow_mode_d = overflow_mode;
+                f2i_phase_d = phase_q;
+                f2i_dst_addr_d = current_dst_addr_q;
+                state_d = ST_F2I_PREP;
+              end
+
+              default:
+                begin status_d = NPU_STATUS_BAD_DESC; fault_addr_d = {27'd0, current_dst_addr_q}; state_d = ST_DONE; end
+            endcase
+          end
+
+        ST_F2I_PREP: begin
+                f2i_significand_d =
+                  f2i_input_q[30:23] == 0 ?
+                  {1'b0, f2i_input_q[22:0]} :
+                  {1'b1, f2i_input_q[22:0]};
+                f2i_unbiased_d =
+                  f2i_input_q[30:23] == 0 ?
+                  -10'sd126 :
+                  $signed({2'd0, f2i_input_q[30:23]}) - 10'sd127;
+                f2i_force_limit_d = fp32_is_inf(f2i_input_q);
+                f2i_exceptional_d =
+                  fp32_is_nan(f2i_input_q) || fp32_is_inf(f2i_input_q);
+                state_d = ST_F2I_ALIGN;
+        end
+
+        ST_F2I_ALIGN: begin
                 f2i_quotient = 33'd0;
                 f2i_remainder = 24'd0;
                 f2i_halfway = 24'd0;
-                f2i_force_limit = 1'b0;
+                f2i_force_limit = f2i_force_limit_q;
 
-                if (fp32_is_inf(math_rsp_result))
-                  f2i_force_limit = 1'b1;
-                else if (!fp32_is_nan(math_rsp_result) &&
-                         !fp32_is_zero(math_rsp_result)) begin
-                  if (f2i_unbiased >= 32)
+                if (!f2i_exceptional_q && f2i_significand_q != 0) begin
+                  if (f2i_unbiased_q >= 10'sd32)
                     f2i_force_limit = 1'b1;
-                  else if (f2i_unbiased >= 23)
+                  else if (f2i_unbiased_q >= 10'sd23)
                     f2i_quotient =
-                      {9'd0, f2i_significand} <<
-                      (f2i_unbiased - 23);
+                      {9'd0, f2i_significand_q} <<
+                      (f2i_unbiased_q - 10'sd23);
                   else begin
-                    f2i_shift_amount = 23 - f2i_unbiased;
+                    f2i_shift_amount = 32'sd23 -
+                        32'($signed(f2i_unbiased_q));
                     if (f2i_shift_amount >= 25) begin
-                      f2i_remainder = f2i_significand;
+                      f2i_remainder = f2i_significand_q;
                       f2i_halfway = 24'hff_ffff;
                     end else begin
                       f2i_quotient =
-                        {9'd0, f2i_significand} >>
+                        {9'd0, f2i_significand_q} >>
                         f2i_shift_amount;
                       f2i_remainder_mask =
                         (24'd1 << f2i_shift_amount) - 1;
                       f2i_remainder =
-                        f2i_significand & f2i_remainder_mask;
+                        f2i_significand_q & f2i_remainder_mask;
                       f2i_halfway =
                         24'd1 << (f2i_shift_amount - 1);
                     end
@@ -2803,23 +2907,9 @@ module npu_complex_controller (
                 f2i_quotient_d = f2i_quotient;
                 f2i_remainder_d = f2i_remainder;
                 f2i_halfway_d = f2i_halfway;
-                f2i_sign_d = math_rsp_result[31];
                 f2i_force_limit_d = f2i_force_limit;
-                f2i_exceptional_d =
-                  fp32_is_nan(math_rsp_result) ||
-                  fp32_is_inf(math_rsp_result);
-                f2i_round_mode_d = round_mode;
-                f2i_dst_dtype_d = dst_dtype;
-                f2i_overflow_mode_d = overflow_mode;
-                f2i_phase_d = phase_q;
-                f2i_dst_addr_d = current_dst_addr_q;
                 state_d = ST_F2I_ROUND;
-              end
-
-              default:
-                begin status_d = NPU_STATUS_BAD_DESC; fault_addr_d = {27'd0, current_dst_addr_q}; state_d = ST_DONE; end
-            endcase
-          end
+        end
 
         ST_F2I_ROUND: begin
           f2i_increment = 1'b0;
@@ -2972,7 +3062,7 @@ module npu_complex_controller (
                   begin status_d = NPU_STATUS_NUMERIC_EXCEPTION; fault_addr_d = dst_base[47:0]; state_d = ST_DONE; end
                 else if (slice_mode) begin
                   slice_total_count_d =
-                    slice_total_count_q + active_columns;
+                    slice_total_count_q + {23'd0, active_columns};
                   if (slice_role_final) begin
                     slice_phase_d = SLICE_PHASE_REDUCE1;
                     slice_phase_count_d = 32'd0;
@@ -2999,7 +3089,7 @@ module npu_complex_controller (
               PH_SOFT_SUM: begin
                 if (slice_mode) begin
                   slice_phase_count_d =
-                    slice_phase_count_q + active_columns;
+                    slice_phase_count_q + {23'd0, active_columns};
                   if (slice_role_final)
                     begin math_action_d = MA_TOTAL_01; state_d = ST_MATH_REQ; end
                   else begin
@@ -3012,7 +3102,7 @@ module npu_complex_controller (
               PH_NORM_ACC: begin
                 if (slice_mode) begin
                   slice_total_count_d =
-                    slice_total_count_q + active_columns;
+                    slice_total_count_q + {23'd0, active_columns};
                   if (slice_role_final)
                     begin math_action_d = MA_TOTAL_01; state_d = ST_MATH_REQ; end
                   else begin
@@ -3028,7 +3118,7 @@ module npu_complex_controller (
               PH_NORM_VAR: begin
                 if (slice_mode) begin
                   slice_phase_count_d =
-                    slice_phase_count_q + active_columns;
+                    slice_phase_count_q + {23'd0, active_columns};
                   if (slice_role_final)
                     begin math_action_d = MA_TOTAL_01; state_d = ST_MATH_REQ; end
                   else begin
@@ -3065,7 +3155,7 @@ module npu_complex_controller (
                   slice_active_d = 1'b0;
                   status_d = NPU_STATUS_SUCCESS;
                   state_d = ST_DONE;
-                end else if (row_q + 1 < rows) begin
+                end else if (row_q + 1'b1 < rows[5:0]) begin
                   row_d = row_q + 1;
                   src0_row_addr_d =
                     src0_row_addr_q +
@@ -3118,7 +3208,7 @@ module npu_complex_controller (
               end else if (col_q + 1 < active_columns) begin
                 col_d = col_q + 1;
                 state_d = ST_ELEMENT_BEGIN;
-              end else if (row_q + 1 < rows) begin
+              end else if (row_q + 1'b1 < rows[5:0]) begin
                 row_d = row_q + 1;
                 src0_row_addr_d =
                   src0_row_addr_q +
@@ -3147,7 +3237,7 @@ module npu_complex_controller (
                     (phase_q == PH_SOFT_OUT ||
                      phase_q == PH_NORM_OUT)) begin
                   slice_output_count_d =
-                    slice_output_count_q + active_columns;
+                    slice_output_count_q + {23'd0, active_columns};
                   if (slice_role_final)
                     slice_active_d = 1'b0;
                 end
@@ -3158,6 +3248,8 @@ module npu_complex_controller (
           end
 
         ST_DONE: begin
+          status_d = status_q;
+          fault_addr_d = fault_addr_q;
           if (status_q != NPU_STATUS_SUCCESS)
             slice_active_d = 1'b0;
           if (done_ready_i)
@@ -3272,8 +3364,8 @@ module npu_complex_controller (
       row_q <= row_d;
       col_q <= col_d;
       stat_dst_addr_q <= stat_dst_addr_d;
-      desc_q <= desc_d;
-      opcode_q <= opcode_d;
+      desc_storage_q <= desc_d;
+      opcode_storage_q <= opcode_d;
       for (int index = 0; index < 16; index++) qparam_q[index] <= qparam_d[index];
       valid_seen_q <= valid_seen_d;
       stat_sum_q <= stat_sum_d;
@@ -3322,6 +3414,9 @@ module npu_complex_controller (
       stat_square_last_q <= stat_square_last_d;
       stat_square_overflow_mode_q <= stat_square_overflow_mode_d;
       f2i_quotient_q <= f2i_quotient_d;
+      f2i_input_q <= f2i_input_d;
+      f2i_significand_q <= f2i_significand_d;
+      f2i_unbiased_q <= f2i_unbiased_d;
       f2i_remainder_q <= f2i_remainder_d;
       f2i_halfway_q <= f2i_halfway_d;
       f2i_sign_q <= f2i_sign_d;

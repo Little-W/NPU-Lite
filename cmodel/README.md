@@ -38,7 +38,7 @@ Task Context，再把字段展开给 DMA、Matrix、IVE 或 CME。
 | 每个 group 的基础乘法器 | 4 个直接 INT8×INT8 乘法器 |
 | 独立乘法单元固定响应延迟 | 3 cycles |
 | IVE lane 数 | 8 |
-| CME FP32 lane 数 | 4 |
+| CME mixed FMA lane 数 | FP32×2 或 FP16×8 |
 | CME 私有暂存 | 4096 FP32 元素 |
 | Task 项数 | 32 |
 | Event 项数 | 255 |
@@ -222,21 +222,31 @@ dtype 编码 0 只允许出现在未使用且保持为零的操作数字段中�
 Event ID 0xff 表示 none。Event 字段只携带 ID；TS 在接收命令时从 Event
 Table 取得 generation 并写入内部 Task Context。
 
-`opcode` 字段宽度为 6 bit。当前定义的数值 0～46 依次为：
+`opcode` 字段宽度为 6 bit。当前定义的数值 0～47 依次为：
 
 ```text
 NOP SIGNAL REARM JOIN FENCE
 COPY1D COPYND FILL TRANSPOSE PACK SPLIT GATHER_ND
 GEMM BMM ACCUM ZERO
 ADD SUB MUL FMA MAX MIN CMP SELECT CLAMP RELU
-ACT SOFTMAX NORM ROPE STAT RECIP ADD_RESCALE
+ACT SOFTMAX NORM ROPE STAT I2F F2I ADD_RESCALE
 GEMM_ZERO_LOCAL GEMM_ACCUM_HOLD DIRECT_GEMM
 MUL_RESCALE REQUANTIZE FP32_ADD FP32_SUM FP32_MAC FP32_REQUANTIZE ARGMAX
-FP32_REDUCE_MAC SET_WEIGHT_WINDOW SCATTER_ND SET_KV_WINDOW
+FP32_REDUCE_MAC SET_WEIGHT_WINDOW SCATTER_ND SET_KV_WINDOW MIXED_FMA
 ```
 
-数值 47～63 尚未定义；RECIP 的数值 31 已分配但功能位为 0。上述操作解码时
-返回 `NPU_STATUS_ILLEGAL_OPCODE`。
+数值 48～63 尚未定义。I2F 与 F2I 共用数值 31，低 5-bit 元数据携带 signed Q
+小数位数，bit 5 为 0/1 时分别选择 I2F/F2I。
+
+`MIXED_FMA` 原地计算 `dst = src0 * src1 + dst`。命令头为 INT32 时每个
+64-bit beat 含两个 binary32 lane；为 INT16 时每个 16-byte block 含八个
+binary16 lane。两种模式均为单次舍入的 fused 语义，并使用 canonical quiet NaN。
+其 19-bit 元数据还可声明 A/B/C 为同一 signed Q 格式，并将结果重量化回 signed
+Q INT16/INT32；CModel 与 RTL 均采用最近偶数舍入、饱和，NaN 转 0、无穷转上下限。
+
+兼容名称 `FP32_ADD/SUM/MAC` 由 dtype 决定实际格式：INT32 执行 FP32 SIMD×2，
+INT16 执行 FP16 SIMD×8。FP16 SUM 按与 RTL 相同的二叉树次序归约每个八元素块；
+FP16 MAC 只开放无 `src0_i32`、row-scale、广播和 reduce 扩展的普通 fused 形式。
 
 ARGMAX 接受 L1BUF 中的 INT8、INT16 或 INT32 输入并输出 INT32 索引。单条指令
 可逐行处理最多 256 个元素；更长的一行由连续的 `REDUCE0_PARTIAL/FINAL`

@@ -78,7 +78,8 @@ OPCODES = {
         "NORM": 0x82,
         "ROPE": 0x83,
         "STAT": 0x84,
-        "RECIP": 0x85,
+        "I2F": 0x85,
+        "F2I": 0x85,
         "ADD_RESCALE": 0x86,
         "MUL_RESCALE": 0x87,
         "REQUANTIZE": 0x88,
@@ -88,6 +89,7 @@ OPCODES = {
         "FP32_REQUANTIZE": 0x8C,
         "ARGMAX": 0x8D,
         "FP32_REDUCE_MAC": 0x8E,
+        "MIXED_FMA": 0x8F,
     },
 }
 
@@ -123,7 +125,7 @@ _OPCODE_NAMES = (
     ("complex", "NORM"),
     ("complex", "ROPE"),
     ("complex", "STAT"),
-    ("complex", "RECIP"),
+    ("complex", "I2F"),
     ("complex", "ADD_RESCALE"),
     ("matrix", "GEMM_ZERO_LOCAL"),
     ("matrix", "GEMM_ACCUM_HOLD"),
@@ -139,10 +141,12 @@ _OPCODE_NAMES = (
     ("control", "SET_WEIGHT_WINDOW"),
     ("dma", "SCATTER_ND"),
     ("control", "SET_KV_WINDOW"),
+    ("complex", "MIXED_FMA"),
 )
 OPCODE_FIELDS = {
     pair: opcode for opcode, pair in enumerate(_OPCODE_NAMES)
 }
+OPCODE_FIELDS[("complex", "F2I")] = OPCODE_FIELDS[("complex", "I2F")]
 
 DTYPE_CODES = {"int4": 0, "int8": 1, "int32": 2, "int16": 3}
 DTYPE_BITS = {"int4": 4, "int8": 8, "int32": 32, "int16": 16}
@@ -1735,19 +1739,65 @@ def encode_complex_payload(
                 "ROPE metadata is reserved and must be zero",
             )
         meta = 0
+    elif opcode_name == "MIXED_FMA":
+        if slice_role != COMPLEX_SLICE_ROLE_CODES["single"]:
+            raise fail(location, "MIXED_FMA does not retain slice state")
+        if source_dtype not in ("int16", "int32") or (
+            destination_dtype != source_dtype
+        ):
+            raise fail(
+                location,
+                "MIXED_FMA requires matching INT16 (binary16) or INT32 (binary32) containers",
+            )
+        src1 = resolve_tensor(common.get("src1"), tensors, f"{location}.src1")
+        if tensor_dtype(src1, source_dtype, f"{location}.src1") != source_dtype:
+            raise fail(f"{location}.src1.dtype", "must match src0 and dst")
+        if common.get("src2") is not None or common.get("aux0") is not None:
+            raise fail(location, "MIXED_FMA accepts exactly src0, src1, and dst")
+        if common.get("quant_params") is not None:
+            raise fail(location, "MIXED_FMA does not use quantization parameters")
+        input_fixed = fields.get("input_fixed", False)
+        output_fixed = fields.get("output_fixed", False)
+        if not isinstance(input_fixed, bool) or not isinstance(output_fixed, bool):
+            raise fail(location, "MIXED_FMA conversion enables must be boolean")
+        input_fraction_bits = parse_int(
+            fields.get("input_fraction_bits", 0),
+            f"{location}.input_fraction_bits", 0, 31,
+        )
+        output_fraction_bits = parse_int(
+            fields.get("output_fraction_bits", 0),
+            f"{location}.output_fraction_bits", 0, 31,
+        )
+        expected_meta = (
+            int(input_fixed)
+            | (int(output_fixed) << 1)
+            | (input_fraction_bits << 2)
+            | (output_fraction_bits << 7)
+        )
+        if "p1_meta" in fields and parse_int(
+            fields["p1_meta"], f"{location}.p1_meta", 0, (1 << 19) - 1
+        ) != expected_meta:
+            raise fail(
+                f"{location}.p1_meta",
+                "MIXED_FMA metadata is derived from fixed-point conversion fields",
+            )
+        aux_ref = encode_lref(src1, 4, 16, f"{location}.src1")
+        meta = expected_meta
     elif opcode_name == "FP32_ADD":
         if slice_role != COMPLEX_SLICE_ROLE_CODES["single"]:
             raise fail(location, "FP32_ADD does not retain slice state")
-        if source_dtype != "int32" or destination_dtype != "int32":
+        if source_dtype not in ("int16", "int32") or (
+            destination_dtype != source_dtype
+        ):
             raise fail(
                 location,
-                "FP32_ADD uses INT32 tensors as raw binary32 bit containers",
+                "FP32_ADD requires matching INT16/binary16 or INT32/binary32 containers",
             )
         src1 = resolve_tensor(common.get("src1"), tensors, f"{location}.src1")
-        if tensor_dtype(src1, source_dtype, f"{location}.src1") != "int32":
+        if tensor_dtype(src1, source_dtype, f"{location}.src1") != source_dtype:
             raise fail(
                 f"{location}.src1.dtype",
-                "must be int32 raw binary32 bits",
+                "must match src0 and dst",
             )
         if common.get("src2") is not None or common.get("aux0") is not None:
             raise fail(location, "FP32_ADD accepts exactly src0, src1, and dst")
@@ -1763,10 +1813,12 @@ def encode_complex_payload(
         aux_ref = encode_lref(src1, 4, 16, f"{location}.src1")
         meta = 0
     elif opcode_name == "FP32_SUM":
-        if source_dtype != "int32" or destination_dtype != "int32":
+        if source_dtype not in ("int16", "int32") or (
+            destination_dtype != source_dtype
+        ):
             raise fail(
                 location,
-                "FP32_SUM uses INT32 tensors as raw binary32 bit containers",
+                "FP32_SUM requires matching INT16/binary16 or INT32/binary32 containers",
             )
         if (
             common.get("src1") is not None
@@ -1831,14 +1883,16 @@ def encode_complex_payload(
     elif opcode_name == "FP32_MAC":
         if slice_role != COMPLEX_SLICE_ROLE_CODES["single"]:
             raise fail(location, "FP32_MAC does not retain slice state")
-        if source_dtype != "int32" or destination_dtype != "int32":
+        if source_dtype not in ("int16", "int32") or (
+            destination_dtype != source_dtype
+        ):
             raise fail(
                 location,
-                "FP32_MAC uses INT32 tensors as numeric INT32 or raw binary32 containers",
+                "FP32_MAC requires matching INT16/binary16 or INT32/binary32 containers",
             )
         src1 = resolve_tensor(common.get("src1"), tensors, f"{location}.src1")
-        if tensor_dtype(src1, source_dtype, f"{location}.src1") != "int32":
-            raise fail(f"{location}.src1.dtype", "must contain raw binary32 scales")
+        if tensor_dtype(src1, source_dtype, f"{location}.src1") != source_dtype:
+            raise fail(f"{location}.src1.dtype", "must match src0 and dst")
         if common.get("aux0") is not None:
             raise fail(location, "FP32_MAC does not use aux0")
         if common.get("quant_params") is not None:
@@ -1857,6 +1911,13 @@ def encode_complex_payload(
         row_scale_value = common.get("src2")
         row_scale_ref = 0
         row_scale_enable = row_scale_value is not None
+        if source_dtype == "int16" and (
+            source0_is_int32 or row_scale_enable or source1_broadcast != "none"
+        ):
+            raise fail(
+                location,
+                "FP16 SIMD MAC does not accept INT32 conversion, row scale, or broadcast",
+            )
         if row_scale_enable:
             row_scale = resolve_tensor(
                 row_scale_value, tensors, f"{location}.src2"
@@ -1946,19 +2007,20 @@ def encode_complex_payload(
                 "FP32_REQUANTIZE metadata is derived from quant_params and dst",
             )
         meta = expected_meta
-    elif opcode_name == "RECIP":
-        aux_value = common.get("src1", common.get("aux0"))
-        if aux_value is not None:
-            aux = resolve_tensor(aux_value, tensors, f"{location}.aux")
-            aux_ref = encode_lref(aux, 4, 16, f"{location}.aux")
-        if "p1_meta" not in fields:
-            raise fail(
-                f"{location}.p1_meta",
-                f"{opcode_name} is a P1 opcode and requires its 19-bit P1 metadata",
-            )
-        meta = parse_int(
-            fields["p1_meta"], f"{location}.p1_meta", 0, (1 << 19) - 1
+    elif opcode_name in ("I2F", "F2I"):
+        if source_dtype not in ("int16", "int32") or destination_dtype != source_dtype:
+            raise fail(location, f"{opcode_name} requires matching INT16 or INT32 containers")
+        if any(common.get(name) is not None for name in
+               ("src1", "src2", "aux0", "quant_params")):
+            raise fail(location, f"{opcode_name} accepts exactly src0 and dst")
+        fraction_bits = parse_int(
+            fields.get("fraction_bits", 0), f"{location}.fraction_bits", 0, 31
         )
+        if "p1_meta" in fields and parse_int(
+            fields["p1_meta"], f"{location}.p1_meta", 0, (1 << 19) - 1
+        ) != (fraction_bits | (0x20 if opcode_name == "F2I" else 0)):
+            raise fail(location, f"{opcode_name} metadata is derived from fraction_bits")
+        meta = fraction_bits | (0x20 if opcode_name == "F2I" else 0)
     elif opcode_name == "STAT":
         function = enum_value(
             STAT_FUNCTION_CODES, fields.get("function"), f"{location}.function"
@@ -2114,7 +2176,7 @@ def encode_complex_payload(
             )
         meta = expected_meta
     if opcode_name in (
-        "ACT", "ROPE", "RECIP", "FP32_ADD", "FP32_MAC",
+        "ACT", "ROPE", "I2F", "F2I", "MIXED_FMA", "FP32_ADD", "FP32_MAC",
         "FP32_REDUCE_MAC"
     ) and slice_role != 0:
         raise fail(location, f"{opcode_name} does not retain reduction state")

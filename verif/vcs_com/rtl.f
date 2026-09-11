@@ -21,10 +21,12 @@
 
 /home/etc/FPGA/Transformer_NPU/rtl/engines/complex/npu_complex_math_seq.sv
 /home/etc/FPGA/Transformer_NPU/rtl/engines/complex/npu_complex_datapath.sv
-/home/etc/FPGA/Transformer_NPU/rtl/engines/complex/npu_fp32_add_pipeline.sv
-/home/etc/FPGA/Transformer_NPU/rtl/engines/complex/npu_fp32_mul_pipeline.sv
+/home/etc/FPGA/Transformer_NPU/rtl/engines/complex/npu_mixed_fma_pipeline.sv
 /home/etc/FPGA/Transformer_NPU/rtl/engines/complex/npu_complex_fp32_add_stream.sv
 /home/etc/FPGA/Transformer_NPU/rtl/engines/complex/npu_complex_fp32_mac_stream.sv
+/home/etc/FPGA/Transformer_NPU/rtl/engines/complex/npu_complex_fp32_sum_stream.sv
+/home/etc/FPGA/Transformer_NPU/rtl/engines/complex/npu_complex_fp16_sum_stream.sv
+/home/etc/FPGA/Transformer_NPU/rtl/engines/complex/npu_complex_mixed_fma_stream.sv
 /home/etc/FPGA/Transformer_NPU/rtl/engines/complex/npu_complex_rope_pipeline.sv
 /home/etc/FPGA/Transformer_NPU/rtl/engines/complex/npu_complex_rope_stream.sv
 /home/etc/FPGA/Transformer_NPU/rtl/engines/complex/npu_complex_controller.sv

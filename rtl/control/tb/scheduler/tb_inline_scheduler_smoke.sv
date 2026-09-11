@@ -206,6 +206,14 @@ module tb_inline_scheduler_smoke;
             16'h0010, 16'h0000, 16'h0020, 5'd0, 8'd0,
             2'd0, 17'd0
           };
+        6'd31: begin
+          result[79:64] = 16'h0010;
+          result[63:48] = 16'h0000;
+          result[47:32] = 16'h0080;
+          result[31:27] = 5'd1;
+          result[26:19] = 8'd14;
+          result[18:0] = 19'd4;
+        end
         6'd32:
           result = {
             16'h0010, 16'h0040, 16'h0020, 5'd0, 8'd0,
@@ -280,6 +288,14 @@ module tb_inline_scheduler_smoke;
           result[26:19] = 8'd14;
           result[18:1] = 18'd0;
           result[0] = 1'b1;
+        end
+        6'd47: begin
+          result[79:64] = 16'h0010;
+          result[63:48] = 16'h0040;
+          result[47:32] = 16'h0080;
+          result[31:27] = 5'd1;
+          result[26:19] = 8'd14;
+          result[18:0] = 19'd0;
         end
         default: begin
         end
@@ -457,10 +473,10 @@ module tb_inline_scheduler_smoke;
     reset_n = 1'b1;
     repeat (2) @(posedge clk);
 
-    for (int unsigned opcode_index = 0; opcode_index <= 46; opcode_index++) begin
+    for (int unsigned opcode_index = 0; opcode_index <= 47; opcode_index++) begin
       decode_cmd = make_command(
         6'(opcode_index), 10'h3ff,
-        (opcode_index >= 37) ? NPU_DTYPE_INT32 :
+        (opcode_index >= 37 || opcode_index == 31) ? NPU_DTYPE_INT32 :
         opcode_index == 29 ? NPU_DTYPE_INT16 : NPU_DTYPE_INT8,
         payload_for_opcode(6'(opcode_index))
       );
@@ -472,28 +488,16 @@ module tb_inline_scheduler_smoke;
         decode_cmd[95:88] = 8'h03;
       end
       #1;
-      if (opcode_index == 31) begin
-        if (decode_valid ||
-            npu_cmd_engine_from_opcode(6'(opcode_index)) != 4'hf ||
-            npu_cmd_expanded_opcode(6'(opcode_index)) != 8'hff) begin
-          $fatal(
-            1,
-            "disabled opcode %0d did not produce invalid decode values",
-            opcode_index
-          );
-        end
-      end else begin
-        if (!decode_valid ||
-            decode_engine != npu_cmd_engine_from_opcode(6'(opcode_index)) ||
-            decode_opcode != npu_cmd_expanded_opcode(6'(opcode_index)) ||
-            decode_desc[15:8] !=
-              {4'd0, npu_cmd_engine_from_opcode(6'(opcode_index))} ||
-            decode_desc[31:16] !=
-              npu_desc_bytes_for_engine(
-                npu_cmd_engine_from_opcode(6'(opcode_index))) ||
-            decode_desc[511:480] != 32'h0000_03ff) begin
-          $fatal(1, "128-bit instruction expansion failed for opcode %0d", opcode_index);
-        end
+      if (!decode_valid ||
+          decode_engine != npu_cmd_engine_from_opcode(6'(opcode_index)) ||
+          decode_opcode != npu_cmd_expanded_opcode(6'(opcode_index)) ||
+          decode_desc[15:8] !=
+            {4'd0, npu_cmd_engine_from_opcode(6'(opcode_index))} ||
+          decode_desc[31:16] !=
+            npu_desc_bytes_for_engine(
+              npu_cmd_engine_from_opcode(6'(opcode_index))) ||
+          decode_desc[511:480] != 32'h0000_03ff) begin
+        $fatal(1, "128-bit instruction expansion failed for opcode %0d", opcode_index);
       end
     end
 
@@ -534,6 +538,15 @@ module tb_inline_scheduler_smoke;
         decode_desc[16'h5c * 8 +: 32] != 32'd64)
       $fatal(1, "raw FP32_ADD instruction expansion is incorrect");
 
+    decode_cmd[81:80] = NPU_DTYPE_INT16;
+    decode_cmd[18:0] = 19'd0;
+    #1;
+    if (!decode_valid || decode_desc[448 +: 32] != 32'h0000_10cf ||
+        decode_desc[16'h50 * 8 +: 32] != 32'd32 ||
+        decode_desc[16'h54 * 8 +: 32] != 32'd32 ||
+        decode_desc[16'h5c * 8 +: 32] != 32'd32)
+      $fatal(1, "raw FP16 SIMD ADD instruction expansion is incorrect");
+
     decode_cmd = make_command(
       6'd39, 10'h026, NPU_DTYPE_INT32, payload_for_opcode(6'd39)
     );
@@ -548,6 +561,14 @@ module tb_inline_scheduler_smoke;
         decode_desc[16'hac * 8 +: 8] != 8'd0)
       $fatal(1, "raw FP32_SUM instruction expansion is incorrect");
 
+    decode_cmd[81:80] = NPU_DTYPE_INT16;
+    #1;
+    if (!decode_valid || decode_desc[448 +: 32] != 32'h0000_10c3 ||
+        decode_desc[16'h50 * 8 +: 32] != 32'd32 ||
+        decode_desc[16'h54 * 8 +: 32] != 32'd0 ||
+        decode_desc[16'h5c * 8 +: 32] != 32'd8)
+      $fatal(1, "raw FP16 SIMD SUM instruction expansion is incorrect");
+
     decode_cmd = make_command(
       6'd40, 10'h027, NPU_DTYPE_INT32, payload_for_opcode(6'd40)
     );
@@ -561,6 +582,15 @@ module tb_inline_scheduler_smoke;
         decode_desc[16'h5c * 8 +: 32] != 32'd64 ||
         decode_desc[16'hac * 8 +: 8] != 8'd1)
       $fatal(1, "FP32_MAC instruction expansion is incorrect");
+
+    decode_cmd[81:80] = NPU_DTYPE_INT16;
+    decode_cmd[18:0] = 19'd0;
+    #1;
+    if (!decode_valid || decode_desc[448 +: 32] != 32'h0000_10cf ||
+        decode_desc[16'h50 * 8 +: 32] != 32'd32 ||
+        decode_desc[16'h54 * 8 +: 32] != 32'd32 ||
+        decode_desc[16'h5c * 8 +: 32] != 32'd32)
+      $fatal(1, "FP16 SIMD MAC instruction expansion is incorrect");
 
     decode_cmd = make_command(
       6'd41, 10'h028, NPU_DTYPE_INT32, payload_for_opcode(6'd41)
@@ -896,14 +926,57 @@ module tb_inline_scheduler_smoke;
     end
 
     decode_cmd = make_command(
-      6'd47, 10'h001, NPU_DTYPE_INT8, payload_for_opcode(6'd0)
+      6'd47, 10'h001, NPU_DTYPE_INT32, payload_for_opcode(6'd47)
     );
     #1;
-    if (decode_valid ||
-        npu_cmd_engine_from_opcode(6'd47) != 4'hf ||
-        npu_cmd_expanded_opcode(6'd47) != 8'hff) begin
-      $fatal(1, "opcode 47 did not produce invalid decode values");
-    end
+    if (!decode_valid || decode_engine != NPU_ENGINE_COMPLEX ||
+        decode_opcode != NPU_OPCODE_MIXED_FMA_I ||
+        decode_desc[448 +: 32] != 32'h0000_108a ||
+        decode_desc[16'h4c * 8 +: 32] != 32'd21 ||
+        decode_desc[16'h50 * 8 +: 32] != 32'd64 ||
+        decode_desc[16'h54 * 8 +: 32] != 32'd64 ||
+        decode_desc[16'h5c * 8 +: 32] != 32'd64)
+      $fatal(1, "FP32 MIXED_FMA instruction expansion is incorrect");
+
+    decode_cmd[81:80] = NPU_DTYPE_INT16;
+    #1;
+    if (!decode_valid || decode_desc[448 +: 32] != 32'h0000_10cf ||
+        decode_desc[16'h50 * 8 +: 32] != 32'd32 ||
+        decode_desc[16'h54 * 8 +: 32] != 32'd32 ||
+        decode_desc[16'h5c * 8 +: 32] != 32'd32)
+      $fatal(1, "FP16 MIXED_FMA instruction expansion is incorrect");
+
+    decode_cmd = make_command(
+      6'd31, 10'h001, NPU_DTYPE_INT32, payload_for_opcode(6'd31)
+    );
+    #1;
+    if (!decode_valid || decode_engine != NPU_ENGINE_COMPLEX ||
+        decode_opcode != NPU_OPCODE_I2F_I ||
+        decode_desc[16'h4c * 8 +: 32] != 32'd22 ||
+        decode_desc[16'hac * 8 +: 19] != 19'd4 ||
+        decode_desc[16'h50 * 8 +: 32] != 32'd64 ||
+        decode_desc[16'h5c * 8 +: 32] != 32'd64)
+      $fatal(1, "FP32 I2F instruction expansion is incorrect");
+
+    decode_cmd[81:80] = NPU_DTYPE_INT16;
+    decode_cmd[18:0] = 19'h024;
+    #1;
+    if (!decode_valid || decode_opcode != NPU_OPCODE_F2I_I ||
+        decode_desc[448 +: 32] != 32'h0000_10c3 ||
+        decode_desc[16'hac * 8 +: 19] != 19'h024 ||
+        decode_desc[16'h50 * 8 +: 32] != 32'd32 ||
+        decode_desc[16'h5c * 8 +: 32] != 32'd32)
+      $fatal(1, "FP16 SIMD F2I instruction expansion is incorrect");
+
+    decode_cmd = make_command(
+      6'd47, 10'h001, NPU_DTYPE_INT16, payload_for_opcode(6'd47)
+    );
+    decode_cmd[18:0] = 19'(1 | (1 << 1) | (4 << 2) | (7 << 7));
+    #1;
+    if (!decode_valid ||
+        decode_desc[16'hac * 8 +: 19] !=
+          19'(1 | (1 << 1) | (4 << 2) | (7 << 7)))
+      $fatal(1, "MIXED_FMA fixed-point metadata was not preserved");
 
     begin
       logic [79:0] qadd_payload;

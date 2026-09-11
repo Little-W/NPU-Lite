@@ -346,7 +346,7 @@ Qwen3-0.6B 的完整 next-token 参考工作可通过 `make qwen3-int8-test` 运
 
 | bit | 字段 | 说明 |
 |---:|---|---|
-| 127:122 | `opcode` | 6-bit 操作码字段；定义 0～46（31 保留为非法） |
+| 127:122 | `opcode` | 6-bit 操作码字段；定义 0～47（31 保留为非法） |
 | 121:112 | `command_id` | 10-bit，范围 0～1023 |
 | 111:104 | `wait_event0` | 等待事件 ID，`0xFF` 表示不等待 |
 | 103:96 | `wait_event1` | 第二个等待事件 ID |
@@ -367,7 +367,7 @@ ID 的新生产者。高层编译器会生成满足这一顺序要求的批次�
 
 ## 3. 操作码
 
-`opcode` 字段宽度为 6 bit。定义数值 0～46；31 和 47～63 未定义，汇编器、
+`opcode` 字段宽度为 6 bit。定义数值 0～47；31 和 48～63 未定义，汇编器、
 驱动和硬件均应拒绝。
 
 | 数值 | 名称 | 状态 |
@@ -403,28 +403,29 @@ ID 的新生产者。高层编译器会生成满足这一顺序要求的批次�
 | 28 | VNORM | P0 |
 | 29 | VROPE | P0，INT16 split-half，静态 Q1.15 系数表 |
 | 30 | VSTAT | P0 |
-| 31 | VRECIP | P1，功能位关闭 |
+| 31 | I2F/F2I | P0，同宽 signed Q 与 binary16/binary32 双向转换 |
 | 32 | VADD_RESCALE | P0 |
 | 33 | GEMM_ZERO_LOCAL | P0 |
 | 34 | GEMM_ACCUM_HOLD | P0 |
 | 35 | DIRECT_GEMM | P0 |
 | 36 | VMUL_RESCALE | P0 |
 | 37 | VREQUANTIZE | P0 |
-| 38 | VFP32_ADD | P0，INT32 容器承载 raw binary32 位型 |
-| 39 | VFP32_SUM | P0，支持编译期静态分片归约 |
-| 40 | VFP32_MAC | P0，Matrix INT32 或 raw binary32 乘静态 scale 后累加 |
+| 38 | VFP32_ADD | P0，兼容名称；INT32=binary32×2，INT16=binary16×8 |
+| 39 | VFP32_SUM | P0，FP32/FP16 可切换，支持编译期静态分片归约 |
+| 40 | VFP32_MAC | P0，普通模式 FP32/FP16 可切换；扩展 scale 模式为 FP32 |
 | 41 | VFP32_REQUANTIZE | P0，按编译期 scale 把 raw binary32 转成 packed INT4、INT8 或 INT16 |
 | 42 | VARGMAX | P0，整数输入的首个最大值索引，支持编译期静态分片归约 |
 | 43 | VFP32_REDUCE_MAC | P0，批量应用原生 Q4_0/Q6_K scale |
 | 44 | SET_WEIGHT_WINDOW | P0，切换 16 MiB 权重窗口并形成静态程序屏障 |
 | 45 | DMA_SCATTER_ND | P0，功能位开启；按 L1 UINT32 索引把连续记录写入 DDR |
 | 46 | SET_KV_WINDOW | P0，切换 16 MiB KV 窗口并形成静态程序屏障 |
+| 47 | MIXED_FMA | P0，INT32 容器为 binary32×2，INT16 容器为 binary16×8 |
 
 DMA_GATHER_ND 和 DMA_SCATTER_ND 共用紧凑 payload：一个全局地址引用、L1
 UINT32 索引表、一个 L1 连续区、块数和每块字节数。Gather 按
 `src + index[i] * block_bytes` 读 DDR，Scatter 按
 `dst + index[i] * block_bytes` 写 DDR；两者都原样复制记录，packed INT4 无需
-解包。VRECIP 的功能位仍关闭，提交后返回 `ILLEGAL_OPCODE`。
+解包。I2F/F2I 的低 5-bit 元数据给出定点小数位数，bit 5 选择 F2I 方向。
 
 ## 4. 地址压缩
 
@@ -765,7 +766,20 @@ CModel 的 `matrix_complex_overlap_cycles` 计数器用于验证实际执行重�
 
 Softmax、RMSNorm 和 FP32_SUM 的分片链属于一个有状态的 Complex 事务。编译器在准入排序中保持同一 `complex_slice_group` 连续，其他引擎仍可并行执行，但另一条 Complex 指令不能插入 PARTIAL 与 FINAL 之间。各片的源地址、参数地址和输出地址均在编译期确定，运行时只提交生成的 cmd128 和事件关系。
 
-`FP32_MAC` 的基本形式计算 `dst[row,i] = FP32_ADD(FP32_MUL(src0[row,i], src1[row,i]), dst[row,i])`。命令头继续使用 INT32 dtype；`src1` 和 `dst` 保存 raw binary32，`src0_i32=true` 时 `src0` 是 Matrix 产生的 signed INT32 累加值，否则也保存 raw binary32。四输入形式增加 `src2[row,0]` 作为每行 activation scale，并允许 `src1[0,i]` 沿行广播，计算顺序变为 `FP32_ADD(FP32_MUL(FP32_MUL(src0, src1), src2), dst)`。`src2` 每行占一个 16-byte 记录，只有第一个 raw binary32 word 有效。scale 张量、初始累加值、地址和命令均由模型编译阶段生成，CPU 不转换或运算浮点值。每级运算独立执行最近偶数舍入，不等同于 fused FMA。元素长度超过 256 时，编译器沿行和特征轴拆分，并同步推进相关地址；特征广播的 `src1` 只沿特征轴推进，`src2` 只沿行推进。
+`FP32_MAC` 的基本形式计算 `dst[row,i] = fma(src0[row,i], src1[row,i], dst[row,i])`，乘加只进行一次最近偶数舍入。命令头继续使用 INT32 dtype；`src1` 和 `dst` 保存 raw binary32，`src0_i32=true` 时 `src0` 是 Matrix 产生的 signed INT32 累加值，否则也保存 raw binary32。四输入形式增加 `src2[row,0]` 作为每行 activation scale，并允许 `src1[0,i]` 沿行广播，计算顺序变为 `fma(fma(src0, src1, 0), src2, dst)`；两个 FMA 边界分别舍入。`src2` 每行占一个 16-byte 记录，只有第一个 raw binary32 word 有效。scale 张量、初始累加值、地址和命令均由模型编译阶段生成，CPU 不转换或运算浮点值。元素长度超过 256 时，编译器沿行和特征轴拆分，并同步推进相关地址；特征广播的 `src1` 只沿特征轴推进，`src2` 只沿行推进。
+
+`MIXED_FMA` 是公开的三操作数原地融合指令：`dst = fma(src0, src1, dst)`。
+源与目的 dtype 必须一致；INT32 表示 raw binary32，INT16 表示 raw binary16。
+单条命令支持 1～32 行、每行 1～256 个元素，尾 lane 由写 strobe 屏蔽。
+可选字段 `input_fixed`、`output_fixed`、`input_fraction_bits` 和
+`output_fraction_bits` 直接编码进指令元数据；输入模式会先把 A、B、C 从同一
+signed Q 格式转成目标浮点格式，输出模式则执行最近偶数舍入和饱和重量化。独立
+`I2F` 和 `F2I` 操作只需 `src0`、`dst` 和 `fraction_bits`，共享字段 31，方向由
+metadata bit 5 编码；任意 scale/zero-point 或窄目标格式仍由
+`FP32_REQUANTIZE` 表达。兼容名称 `FP32_ADD/SUM/MAC` 的普通三张量形式同样接受
+INT16：分别执行八路 binary16 加法、八路普通 FMA，或以八路输入树归约成每行一个
+binary16；INT32 维持两路 binary32。FP16 MAC 不接受 `src0_i32`、逐行 scale、
+特征广播或 reduce-MAC 扩展。
 
 兼容 Direct Array 的 C 结果采用 16×16 tile-major、列对交织的 panel 布局，不能直接伪装成普通行主序张量。编译器对 `Requantize` 以及布局无关的逐元素后缀 `SiLU/GELU/Sigmoid/Tanh` 建立安全的 panel 原地流水：每个 1,024-byte C tile 完成后由 Event 直接唤醒 INT32→INT4/INT8/INT16 重量化和后续 Complex 指令；静态量化参数随 Matrix 操作数预取，同一 panel 的指令连续准入，后一 Matrix tile 可与前一 Complex tile 同时运行。Runtime panel 记录保存最终输出 dtype，在保持 1,024-byte 物理 tile 步长的同时将窄位宽结果恢复为普通行主序输出；旧记录的保留值 0 继续解释为 INT32。自然 packed INT4 的 M=1 计划使用连续 64-byte 紧凑 C，Complex 或 NPU DMA 直接按行消费，完全跳过 Runtime C restore。归约、RoPE 和转置仍需明确的布局转换，编译器不会错误解释这些布局。32×16×32 INT8 `Direct MatMul→Requantize→SiLU` 回归与普通路径逐元素一致，并观测到 26 个 Matrix/Complex 同时活跃周期；M=1 INT4 紧凑 C 回归同时覆盖 Matrix→INT4 Requantize 和奇数 N 尾部打包。
 
