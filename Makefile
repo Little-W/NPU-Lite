@@ -25,6 +25,7 @@ export TEMP := $(TEMP_ROOT)
 	qwen25-cmodel-static-position0 qwen25-cmodel-static-decode \
 	qwen25-python-gpu-build qwen25-python-gpu \
 	qwen25-native-ir qwen25-awq-cpu-package qwen25-w4a8-calibrate qwen25-cmodel-first-token \
+	qwen25-w4a8-channel-calibrate qwen25-channel-smooth-profile \
 	qwen25-quant-cpu-first-token \
 	qwen25-cmodel-full-token qwen25-cmodel-full-prompt-token \
 	qwen25-soc-staged-package qwen25-soc-first-token qwen25-soc-numeric-package \
@@ -75,6 +76,12 @@ QWEN25_AWQ_MANIFEST ?= $(PROJECT_ROOT)/.work/qwen2_5_0_5b_int4/qwen25_awq_safete
 QWEN25_AWQ_CALIBRATION ?= $(PROJECT_ROOT)/.work/qwen2_5_0_5b_int4/qwen25_w4a8_attention_calibration.json
 QWEN25_ATTENTION_CALIBRATION ?= $(QWEN25_AWQ_CALIBRATION)
 QWEN25_CALIBRATION_MESSAGES ?=
+QWEN25_QUANT_PROFILE ?= llm-balanced-v2
+QWEN25_CHANNEL_CALIBRATION_MESSAGES ?= $(PROJECT_ROOT)/compiler/examples/qwen3_int8/qwen25_w4a8_calibration_messages.json
+QWEN25_CHANNEL_CALIBRATION ?= $(PROJECT_ROOT)/.work/qwen2_5_0_5b_int4/qwen25_w4a8_diverse_channel_stats.json
+QWEN25_CHANNEL_SMOOTH_PROFILE ?= $(PROJECT_ROOT)/.work/qwen2_5_0_5b_int4/qwen25_channel_smooth_profile.json
+QWEN25_CHANNEL_SMOOTH_ALPHA ?= 0.5
+QWEN25_CHANNEL_SMOOTH_MAX_FACTOR ?= 8.0
 QWEN25_NPU_COMPOSITION ?= $(PROJECT_ROOT)/.work/qwen2_5_0_5b_int4/qwen25_awq_w4a8_composition_v7
 QWEN25_PACKAGE ?= $(PROJECT_ROOT)/.work/qwen2_5_0_5b_int4/qwen25_npu_quantized_cpu_reference.npu
 QWEN25_FLOAT_CPU_PACKAGE ?= $(PROJECT_ROOT)/.work/qwen2_5_0_5b_int4/qwen25_awq_float_cpu_reference.npu
@@ -282,6 +289,38 @@ qwen25-w4a8-calibrate:
 			$(if $(strip $(QWEN25_CALIBRATION_MESSAGES)),--messages-json "$(QWEN25_CALIBRATION_MESSAGES)") \
 			--output "$(QWEN25_AWQ_CALIBRATION)"
 
+$(QWEN25_CHANNEL_CALIBRATION): \
+		compiler/tvm_backend/qwen25_w4a8_calibration.py \
+		$(QWEN25_CHANNEL_CALIBRATION_MESSAGES) \
+		$(QWEN25_AWQ_CHECKPOINT)/model.safetensors \
+		$(QWEN25_AWQ_CHECKPOINT)/config.json
+	conda run --no-capture-output -n tf_2_18 env \
+		TMPDIR="$(TEMP_ROOT)" TEMP="$(TEMP_ROOT)" TMP="$(TEMP_ROOT)" \
+		PYTHONPATH="$(PROJECT_ROOT)" \
+		python compiler/tvm_backend/qwen25_w4a8_calibration.py \
+			--model "$(QWEN25_AWQ_CHECKPOINT)" \
+			--tokenizer "$(QWEN25_TOKENIZER)" --local-files-only \
+			--messages-json "$(QWEN25_CHANNEL_CALIBRATION_MESSAGES)" \
+			--output "$@"
+
+qwen25-w4a8-channel-calibrate: $(QWEN25_CHANNEL_CALIBRATION)
+
+$(QWEN25_CHANNEL_SMOOTH_PROFILE): \
+		compiler/tvm_backend/qwen25_channel_smooth_profile.py \
+		$(QWEN25_CHANNEL_CALIBRATION) \
+		$(QWEN25_AWQ_CHECKPOINT)/model.safetensors \
+		$(QWEN25_AWQ_CHECKPOINT)/config.json
+	conda run --no-capture-output -n tf_2_18 env \
+		PYTHONPATH="$(PROJECT_ROOT)" \
+		python compiler/tvm_backend/qwen25_channel_smooth_profile.py \
+			--checkpoint "$(QWEN25_AWQ_CHECKPOINT)" \
+			--calibration "$(QWEN25_CHANNEL_CALIBRATION)" \
+			--alpha "$(QWEN25_CHANNEL_SMOOTH_ALPHA)" \
+			--maximum-factor "$(QWEN25_CHANNEL_SMOOTH_MAX_FACTOR)" \
+			--output "$@"
+
+qwen25-channel-smooth-profile: $(QWEN25_CHANNEL_SMOOTH_PROFILE)
+
 qwen25-deploy-package: $(QWEN25_NPU_COMPOSITION)/composition.json
 
 $(QWEN25_NPU_COMPOSITION)/composition.json: \
@@ -304,7 +343,9 @@ $(QWEN25_PACKAGE): compiler/examples/qwen3_int8/export_awq_cpu_package.py \
 		compiler/examples/qwen3_int8/run.py \
 		compiler/traditional/integer_requant.py \
 		compiler/tvm_backend/qwen25_awq_compositor.py \
+		compiler/tvm_backend/qwen25_channel_smooth_profile.py \
 		compiler/tvm_backend/qwen25_tokenizer.py \
+		$(QWEN25_CHANNEL_SMOOTH_PROFILE) \
 		$(QWEN25_ATTENTION_CALIBRATION) \
 		$(QWEN25_NPU_COMPOSITION)/composition.json \
 		$(QWEN25_AWQ_CHECKPOINT)/model.safetensors \
@@ -316,7 +357,10 @@ $(QWEN25_PACKAGE): compiler/examples/qwen3_int8/export_awq_cpu_package.py \
 			--awq-checkpoint "$(QWEN25_AWQ_CHECKPOINT)" \
 			--calibration "$(QWEN25_ATTENTION_CALIBRATION)" \
 			--composition "$(QWEN25_NPU_COMPOSITION)" \
-			--tokenizer "$(QWEN25_TOKENIZER)" --output "$@"
+			--tokenizer "$(QWEN25_TOKENIZER)" \
+			--quant-profile "$(QWEN25_QUANT_PROFILE)" \
+			--channel-smooth-profile "$(QWEN25_CHANNEL_SMOOTH_PROFILE)" \
+			--output "$@"
 
 qwen25-awq-cpu-package: $(QWEN25_PACKAGE)
 

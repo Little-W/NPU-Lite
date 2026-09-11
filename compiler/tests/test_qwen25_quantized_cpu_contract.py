@@ -13,10 +13,39 @@ sys.path.insert(0, str(ROOT / "compiler" / "traditional"))
 sys.path.insert(0, str(ROOT / "compiler" / "examples" / "qwen3_int8"))
 
 from compiler.examples.qwen3_int8 import export_awq_cpu_package as exporter
+from compiler.tvm_backend.awq_w4a8_lowering import AwqGemmWeights
 from compiler.tvm_backend import qwen25_w4a8_calibration as calibration_api
 
 
 class Qwen25QuantizedCpuContractTests(unittest.TestCase):
+    def test_channel_smooth_identity_preserves_awq_grid(self) -> None:
+        weights = AwqGemmWeights(
+            codes=np.asarray([[1, 4], [6, 9], [10, 12], [15, 3]], dtype=np.uint8),
+            zero_points=np.asarray([[7, 8]], dtype=np.uint8),
+            scales=np.asarray([[0.25, 0.125]], dtype=np.float32),
+            group_size=4,
+        )
+        transformed = exporter._requantize_smoothed_awq(
+            weights, np.ones(4, dtype=np.float32)
+        )
+        np.testing.assert_array_equal(transformed.codes, weights.codes)
+        np.testing.assert_array_equal(transformed.zero_points, weights.zero_points)
+        np.testing.assert_allclose(transformed.scales, weights.scales, rtol=1e-6)
+
+    def test_channel_smooth_group_constant_is_exactly_folded(self) -> None:
+        weights = AwqGemmWeights(
+            codes=np.asarray([[1, 4], [6, 9], [10, 12], [15, 3]], dtype=np.uint8),
+            zero_points=np.asarray([[7, 8]], dtype=np.uint8),
+            scales=np.asarray([[0.25, 0.125]], dtype=np.float32),
+            group_size=4,
+        )
+        transformed = exporter._requantize_smoothed_awq(
+            weights, np.full(4, 2.0, dtype=np.float32)
+        )
+        np.testing.assert_array_equal(transformed.codes, weights.codes)
+        np.testing.assert_array_equal(transformed.zero_points, weights.zero_points)
+        np.testing.assert_allclose(transformed.scales, weights.scales * 2.0, rtol=1e-6)
+
     def test_lm_head_quantization_uses_composition_shared_scale_blocks(self) -> None:
         values = np.ones(
             (exporter.LM_HEAD_SHARED_REQUANT_COLUMNS + 1, 64),
@@ -136,7 +165,85 @@ class Qwen25QuantizedCpuContractTests(unittest.TestCase):
         self.assertAlmostEqual(float(contract[1, 20]), 0.25 * exporter.INT8_TO_INT16_SCALE)
         self.assertAlmostEqual(float(contract[1, 21]), 0.25 * exporter.INT8_TO_INT16_SCALE)
         self.assertAlmostEqual(float(contract[1, 22]), 0.25 * exporter.INT8_TO_INT16_SCALE)
+        self.assertAlmostEqual(
+            float(contract[0, 3]), 0.25 * exporter.INT8_TO_INT16_SCALE
+        )
+        self.assertEqual(
+            int(contract[0, 23]),
+            exporter.QUANT_PROFILE_FLAGS["llm-balanced-v2"],
+        )
+        self.assertEqual(
+            int(contract[1, 23]),
+            exporter.QUANT_FLAG_DYNAMIC_LINEAR_A8
+            | exporter.QUANT_FLAG_FP32_SWIGLU,
+        )
 
+    def test_static_profile_preserves_legacy_precision_contract(self) -> None:
+        root = "model.layers.0"
+        names = {
+            "model.embed_tokens.output",
+            "model.norm.output",
+            "lm_head.output",
+            f"{root}.input",
+            f"{root}.input_layernorm.output",
+            f"{root}.post_attention_layernorm.input",
+            f"{root}.post_attention_layernorm.output",
+            f"{root}.self_attn.o_proj.output",
+            f"{root}.mlp.gate_proj.output",
+            f"{root}.mlp.up_proj.output",
+            f"{root}.mlp.act_fn.output",
+            f"{root}.mlp.down_proj.input",
+            f"{root}.mlp.down_proj.output",
+            f"{root}.output",
+        }
+        calibration = {
+            "tensors": [
+                {
+                    "name": name,
+                    "quantization": {"scale": 0.25, "zero_point": 0},
+                }
+                for name in sorted(names)
+            ],
+            "attention": {
+                "layers": [
+                    {
+                        "layer": 0,
+                        "tensors": {
+                            role: {
+                                "quantization": {
+                                    "scale": 0.125,
+                                    "zero_point": 0,
+                                }
+                            }
+                            for role in calibration_api.ATTENTION_TENSOR_ROLES
+                        },
+                    }
+                ]
+            },
+        }
+        composition = {
+            "linears": [
+                {
+                    "name": f"{root}.{section}.{projection}",
+                    "output_scale": 0.01,
+                }
+                for section, projection in (
+                    ("self_attn", "q_proj"),
+                    ("self_attn", "k_proj"),
+                    ("self_attn", "v_proj"),
+                    ("self_attn", "o_proj"),
+                    ("mlp", "gate_proj"),
+                    ("mlp", "up_proj"),
+                    ("mlp", "down_proj"),
+                )
+            ]
+        }
+        contract = exporter._quant_contract(
+            calibration, composition, 1, quant_profile="static-v1"
+        )
+        self.assertAlmostEqual(float(contract[0, 3]), 0.25)
+        self.assertEqual(int(contract[0, 23]), 0)
+        self.assertEqual(int(contract[1, 23]), 0)
 
 if __name__ == "__main__":
     unittest.main()

@@ -5510,6 +5510,21 @@ FP32 scale、$\epsilon$ 和函数系数是 CME 的只读参数，不是模型张
 
 DMA 搬运 FP32 参数表时使用“raw 32-bit copy”模式，数据通路按 INT32 宽度原样复制位模式，不执行整数算术或 scale 处理。
 
+量化参数按“LSC 定义窗口、L1BUF 保存记录、指令选择记录”三级传递。LSC 只保存
+`PARAM_L1_BASE`、`PARAM_L1_LIMIT` 和 `PARAM_LOCK`，不得为每层或每通道展开 scale、zero
+point 寄存器。Matrix 的 MQR1/MQR2/MQR3 分别以 192/128/64-byte 记录保存 16 个输出 lane
+所需的 multiplier、shift、weight zero point 和输出格式；编译器把静态记录放入 DDR，DMA
+在使用前预取到参数窗口，`DIRECT_GEMM.matrix_requant_profile` 只传 10-bit slot。需要在相邻
+token 或 tile 间更新大量参数时，软件使用两个或多个 L1 profile slot 做 ping-pong，并以 Event
+保证“DMA 写完后消费、消费结束后覆盖”，不通过 MMIO 逐项改写 LSC。
+
+当前 RTL 的 Matrix profile 支持静态 per-output-channel 重量化，但没有实现任意 per-channel
+activation scale 的在线标定。CPU 量化参考中的 decode per-token A8 是量化方案验证能力，不得
+解释为现有硬件 ABI 已经支持。后续硬件化应由 Norm/激活量化流水对当前 row 求最大值并产生
+一个 row scale，通过执行单元内部旁路或 L1BUF 小型动态 profile 交给 Matrix；LSC 至多增加
+动态 profile 环形区的基址、容量和生产/消费索引。M=1 时为每个输入元素单独生成 scale 会退化
+成逐乘积反缩放，禁止把这种所谓“动态 per-channel A8”作为高吞吐 GEMM 路径。
+
 `PARAM_L1_BASE`、`PARAM_L1_LIMIT` 和 `PARAM_LOCK` 只保存参数区配置，不参与执行单元或 L1BUF 的写检查。软件应按以下方式避免参数被覆盖：
 
 1. 设置参数区地址并用 DMA 写入所需参数；

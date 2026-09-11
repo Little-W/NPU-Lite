@@ -1,7 +1,7 @@
 # LLM 量化推理优化
 
 > 文档类型：数值方案与部署验证总记录  
-> 最近更新：2026-09-10  
+> 最近更新：2026-09-11
 > 适用对象：Qwen2.5、Qwen3、Qwen3.5、LFM2.5 及后续由通用 LLM 编译器导出的模型
 
 ## 1. 目标与记录范围
@@ -530,8 +530,50 @@ Qwen2.5 AWQ checkpoint 重新校准后得到 336 个 Linear 边界的逐通道�
 下一轮优先级应是 layer 2、3、21 的 MLP block reconstruction，而不是继续全模型扫描统一
 headroom。
 
+### 2026-09-11：多轮校准的 per-channel SmoothQuant 正向结果
+
+编译器新增 Qwen2.5 per-channel SmoothQuant profile 生成与 AWQ W4 重重量化。校准 transcript
+包含 271 个 ChatML prompt token、3 个用户轮次，覆盖中文叙述、数字记忆、代码和算术；相比
+旧的单句“你好”校准，它能观测历史承接阶段实际激活的通道。每个 RMSNorm 后的 Q/K/V 共用
+一套输入通道 factor，gate/up 共用另一套：
+
+$$
+s_j=\frac{\max|X_j|^\alpha}{\max|W_j|^{1-\alpha}},\qquad
+X'_j=X_j/s_j,\quad W'_j=s_jW_j,
+$$
+
+其中 $\alpha=0.5$，factor 以几何均值归一并限制在 $[1/8,8]$。$X'$ 通过修改 RMSNorm gamma
+得到，$W'$ 在每个 AWQ group-128 内重新搜索 affine UINT4 code、zero point 和 scale；导出器
+在原 zero point/scale 邻域和 min/max 候选间按重构 MSE 逐输出列选择，因此 factor 全为 1 时
+逐码保持原 AWQ 权重。
+
+实测注意力输入的 channel amax 最大值/中位数全层均值由 12.67 降至 4.74，MLP 输入由
+12.92 降至 4.45。运行时仍仅为每个 token/row 求一个动态 A8 scale，不在 K 维携带逐通道
+scale。默认量化包 SHA-256 为
+`e92664a24602d4672a4825721525d4e3f781035d58b939fa1e2662b4cb999f7c`，三轮事实门禁依次输出
+“已记住”、`314159`、`Qwen+314159=Qwen214159`，名称、数字和停止符检查全部通过；输入
+“你好”可自然输出“你好！有什么问题需要我帮忙？请告诉我你想了解什么信息。”。
+
+两种看似更高精度的候选被实测否决。把平滑后 RMSNorm 直接改用更小的静态 A8 scale 会在
+校准外生成 token 上饱和，第二轮退化为 `123456`；保留 Norm INT16 到动态量化入口但沿用旧
+范围会因 factor 小于 1 的通道被放大而截断，第二轮变成 `20211211`。同时更新范围并保留
+INT16 后能保存 `314159`，但把名称扰动为 `QWERTY`。因此当前批准组合保留原有保守边界
+scale，只采用离线 per-channel 平滑、AWQ 重重量化、Linear per-token A8、FP32 SwiGLU 和
+INT16 logits。开放式知识回答仍比 AWQ 浮点参考有更明显事实漂移，尚未完成长对话精度验收。
+
+随后以同一三轮门禁比较统一 `alpha=0.4/0.5/0.6`。0.4 的第三轮退化为“Q系统”，0.6 的
+第二轮只输出 `7`；只有 0.5 保留数字和名称。按通道离群比选择性关闭 layer 0
+attention/MLP 与 layer 8 attention 平滑也失败，第三轮丢失数字。激活能量加权的 W4
+重重量化虽然降低局部加权 MSE，但第三轮同样退化为“Q系统”。这些结果确认 profile 不能按
+单层 amax 或 MSE 贪心选择，必须用端到端 token 门禁约束。
+
+RoPE 后按 token、按 head 动态生成 Q/K INT16 scale 的候选也被否决：第二轮输出
+`1234567891`。该实验只改变 Q/K，却沿用固定 attention-score、Softmax 与 PV profile，破坏了
+整条 attention 链的联合标定。后续若启用动态 Q/K，必须联合生成 Q/K、score、Softmax、PV
+参数，并把 K scale 与对应 KV 数据一起打包；不能把单个动态边界作为独立精度补丁。
+
 三轮浮点与量化门禁报告分别为
 `.work/logs/qwen25_cpu_float_multiturn_precision.json` 和
 `.work/logs/qwen25_cpu_quant_multiturn_precision.json`；package SHA-256 分别为
 `e603afe433dce12719bc055100e2ea2fabc0e411d436fdb5cb26035f07a665fd` 和
-`a0f3a529e7e55d196e9c7e8533c4e3f04477e72962bbfcd52ef8fb2d40adbffa`。
+`e92664a24602d4672a4825721525d4e3f781035d58b939fa1e2662b4cb999f7c`。

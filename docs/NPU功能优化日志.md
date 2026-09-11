@@ -2220,3 +2220,19 @@ python3 soc/tools/lfm2_static_decode_ddr_image.py verify \
   2 的 down-proj output 最大/中位 channel amax 分别达到 867.32、649.77、371.48；layer 21
   和 2 down-proj input 达到 344.82、277.64。该数据确认全张量 absolute-max profile 会让
   普通通道只占不到一个量化步长，下一轮优先对这些 MLP block 搜索平滑和混合精度方案。
+
+## 2026-09-11：Qwen2.5 多轮 per-channel A8 平滑
+
+- 新增 271-token、3 用户轮次的代表性校准 transcript，以及独立的 channel calibration 和
+  SmoothQuant profile Make 目标。profile 绑定模型与校准 SHA、层号、算子角色和完整通道
+  factor；默认 AWQ 包导出现在显式依赖该 profile，缺失时由 Make 先生成。
+- Q/K/V 与 gate/up 分别共享 RMSNorm 后的 per-channel 等价变换。factor 折叠进 Norm gamma，
+  consumer 权重按原生 group-128 affine UINT4 重新量化；运行时 GEMM 继续使用一个动态
+  per-token A8 scale，因此没有逐通道运行时乘法或额外 NPU 指令。
+- 默认量化包 SHA-256 为
+  `e92664a24602d4672a4825721525d4e3f781035d58b939fa1e2662b4cb999f7c`。三轮事实门禁全部
+  通过，依次输出“已记住”、`314159` 和 `Qwen+314159=Qwen214159`；“你好”可输出自然完整
+  问候并正常停止。21 项量化/校准单元测试以及 `-O3 -fopenmp -march=native` CPU 构建通过。
+- 平滑后静态 scale 收缩和 Norm INT16 保留两类候选均在三轮门禁退化，未进入默认路径。
+  开放式知识回答仍存在明显事实幻觉，本里程碑只确认短对话和跨轮事实保持，不登记为长对话
+  精度完成，也不开始 CModel/SoC 性能验收。
