@@ -63,7 +63,7 @@ soc/rtl/alkaid/fabric/cache/axi_lite_rw_cache_tag_valid_ram.sv
 soc/rtl/alkaid/fabric/cache/tag_ram_sync.sv
 soc/rtl/alkaid/fabric/axi2apb.sv
 soc/rtl/alkaid/fabric/axi_interconnect.sv
-soc/rtl/alkaid/fabric/axi_full_fifo.sv
+soc/rtl/alkaid/fabric/axi_full_pingpong.sv
 soc/rtl/alkaid/fabric/bus_trans_cnt.sv
 soc/rtl/alkaid/fabric/npu_axi_master_boundary.sv
 soc/rtl/alkaid/memory/ddr_sim_axi_controller.sv
