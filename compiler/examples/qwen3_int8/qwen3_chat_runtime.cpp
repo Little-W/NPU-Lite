@@ -71,8 +71,10 @@ constexpr std::size_t kQuantContractColumns = 24U;
 constexpr std::uint32_t kQuantFlagDynamicLinearA8 = 1U << 0U;
 constexpr std::uint32_t kQuantFlagFp32SwiGlu = 1U << 1U;
 constexpr std::uint32_t kQuantFlagLmHeadInt16 = 1U << 2U;
+constexpr std::uint32_t kQuantFlagGroupDynamicLinearA8 = 1U << 3U;
 constexpr std::uint32_t kQuantKnownFlags = kQuantFlagDynamicLinearA8 |
-    kQuantFlagFp32SwiGlu | kQuantFlagLmHeadInt16;
+    kQuantFlagFp32SwiGlu | kQuantFlagLmHeadInt16 |
+    kQuantFlagGroupDynamicLinearA8;
 constexpr std::size_t kTemplateHeaderBytes = 128;
 constexpr std::size_t kAlignment = 64;
 constexpr float kNegativeInfinity = -std::numeric_limits<float>::infinity();
@@ -2049,7 +2051,7 @@ public:
                          std::size_t visible, std::size_t value_stride,
                          std::size_t value_offset, std::size_t width,
                          float probability_scale, float value_scale,
-                         float output_scale) const {
+                         float output_scale, int output_bits = 8) const {
     if (!use_shared_integer_kernels_ || destination == nullptr ||
         visible > probabilities.size() || value_stride < width ||
         (visible != 0U &&
@@ -2057,7 +2059,8 @@ public:
              value_cache.size()) ||
         !std::isfinite(probability_scale) || probability_scale <= 0.0F ||
         !std::isfinite(value_scale) || value_scale <= 0.0F ||
-        !std::isfinite(output_scale) || output_scale <= 0.0F) {
+        !std::isfinite(output_scale) || output_scale <= 0.0F ||
+        (output_bits != 8 && output_bits != 16)) {
       fail("static quantized PV dimensions or scales are invalid");
     }
     const auto fixed = q31_general(
@@ -2074,8 +2077,10 @@ public:
             accumulator,
             static_cast<std::int64_t>(probability_code) * value_code);
       }
+      const std::int32_t lower = output_bits == 8 ? -128 : -32768;
+      const std::int32_t upper = output_bits == 8 ? 127 : 32767;
       const std::int32_t code = std::max(
-          -128, std::min(127, multiply_quantized(
+          lower, std::min(upper, multiply_quantized(
               static_cast<std::int32_t>(accumulator), fixed.first,
               fixed.second)));
       destination[item] = static_cast<float>(code) * output_scale;
@@ -2336,6 +2341,7 @@ private:
     float input_scale;
     float output_scale;
     bool dynamic_activation_scale;
+    bool group_dynamic_activation_scale;
   };
 
   QuantizedLinearContract quantized_linear_contract(
@@ -2344,6 +2350,7 @@ private:
       return {
           package_.quant_global(2U), package_.quant_global(3U),
           package_.quant_global_flag(kQuantFlagDynamicLinearA8),
+          package_.quant_global_flag(kQuantFlagGroupDynamicLinearA8),
       };
     }
     if (weight_name.rfind("model.layers.", 0U) != 0U) {
@@ -2377,6 +2384,8 @@ private:
         package_.quant_layer(layer, input_column),
         package_.quant_layer(layer, output_column),
         package_.quant_layer_flag(layer, kQuantFlagDynamicLinearA8),
+        package_.quant_layer_flag(
+            layer, kQuantFlagGroupDynamicLinearA8),
     };
   }
 
@@ -2399,7 +2408,14 @@ private:
     const float input_scale = contract.input_scale;
     const float output_scale = contract.output_scale;
     std::vector<std::int8_t> activation(source.size());
-    std::vector<double> activation_scales(rows, input_scale);
+    if (contract.dynamic_activation_scale &&
+        contract.group_dynamic_activation_scale) {
+      fail("Linear activation scale modes are mutually exclusive");
+    }
+    const std::size_t activation_scale_groups =
+        contract.group_dynamic_activation_scale ? group_count : 1U;
+    std::vector<double> activation_scales(
+        rows * activation_scale_groups, input_scale);
     for (std::size_t row = 0; row < rows; ++row) {
       if (contract.dynamic_activation_scale) {
         double maximum = 0.0;
@@ -2408,15 +2424,33 @@ private:
               maximum,
               std::fabs(static_cast<double>(source[row * inner + item])));
         }
-        activation_scales[row] = std::max(
+        activation_scales[row * activation_scale_groups] = std::max(
             maximum / 127.0, std::ldexp(1.0, -24));
       }
+      if (contract.group_dynamic_activation_scale) {
+        for (std::size_t group = 0; group < group_count; ++group) {
+          const std::size_t first = group * group_size;
+          const std::size_t stop = std::min(inner, first + group_size);
+          double maximum = 0.0;
+          for (std::size_t item = first; item < stop; ++item) {
+            maximum = std::max(
+                maximum,
+                std::fabs(static_cast<double>(source[row * inner + item])));
+          }
+          activation_scales[row * activation_scale_groups + group] =
+              std::max(maximum / 127.0, std::ldexp(1.0, -24));
+        }
+      }
       for (std::size_t item = 0; item < inner; ++item) {
+        const std::size_t group = item / group_size;
+        const double activation_scale = activation_scales[
+            row * activation_scale_groups +
+            (contract.group_dynamic_activation_scale ? group : 0U)];
         activation[row * inner + item] = static_cast<std::int8_t>(std::max(
             -128.0, std::min(127.0,
                 std::nearbyint(
                     static_cast<double>(source[row * inner + item]) /
-                    activation_scales[row]))));
+                    activation_scale))));
       }
     }
     const CpuWeight &codes = cpu_weight(weight_name, weight, bits);
@@ -2453,7 +2487,9 @@ private:
                zero_point);
         }
         const auto fixed = matrix_fixed_point(
-            activation_scales[row] *
+            activation_scales[
+                row * activation_scale_groups +
+                (contract.group_dynamic_activation_scale ? group : 0U)] *
             weight_scales[group * columns + column] / output_scale);
         const std::int64_t scaled = round_shift_nearest_even(
             static_cast<std::int64_t>(accumulator) * fixed.first,
@@ -3252,6 +3288,8 @@ public:
       }
       std::vector<float> normalized = values;
       if (linear_.quantized_cpu_reference()) {
+        const bool group_dynamic = package_.quant_layer_flag(
+            layer, kQuantFlagGroupDynamicLinearA8);
         const float norm_int16_scale =
             package_.quant_layer(layer, 1U) * package_.quant_global(4U);
         linear_.rms_norm_static(
@@ -3260,20 +3298,30 @@ public:
             package_.quant_layer(layer, 0U),
             norm_int16_scale,
             config.epsilon);
-        linear_.requantize_static(
-            normalized, norm_int16_scale,
-            package_.quant_layer(layer, 1U), 16, 8);
+        if (!group_dynamic) {
+          linear_.requantize_static(
+              normalized, norm_int16_scale,
+              package_.quant_layer(layer, 1U), 16, 8);
+        }
         dump_quantized_checkpoint(
             "QWEN_NPU_QUANT_INPUT_NORM_DUMP", normalized, rows,
-            config.hidden_size, layer, package_.quant_layer(layer, 1U), 8);
+            config.hidden_size, layer,
+            group_dynamic ? norm_int16_scale
+                          : package_.quant_layer(layer, 1U),
+            group_dynamic ? 16 : 8);
       } else {
         linear_.rms_norm(normalized, rows, config.hidden_size,
                           norm_weight(prefix + ".input_layernorm.weight"),
                           config.epsilon);
       }
+      dump_cpu_diagnostic_checkpoint(
+          "input_norm", normalized, rows, config.hidden_size, layer);
       const auto input_norm_stop = std::chrono::steady_clock::now();
       const std::uint64_t input_norm_cycles = linear_.rtl_cycles();
       std::vector<float> attention_result = attention(normalized, rows, layer);
+      dump_cpu_diagnostic_checkpoint(
+          "attention_output", attention_result, rows, config.hidden_size,
+          layer);
       const auto attention_stop = std::chrono::steady_clock::now();
       const std::uint64_t attention_cycles = linear_.rtl_cycles();
       if (linear_.quantized_cpu_reference()) {
@@ -3291,10 +3339,14 @@ public:
       } else {
         linear_.residual(values, attention_result, config.hidden_size);
       }
+      dump_cpu_diagnostic_checkpoint(
+          "attention_residual", values, rows, config.hidden_size, layer);
       const auto attention_residual_stop = std::chrono::steady_clock::now();
       const std::uint64_t attention_residual_cycles = linear_.rtl_cycles();
       normalized = values;
       if (linear_.quantized_cpu_reference()) {
+        const bool group_dynamic = package_.quant_layer_flag(
+            layer, kQuantFlagGroupDynamicLinearA8);
         const float norm_int16_scale =
             package_.quant_layer(layer, 12U) * package_.quant_global(4U);
         linear_.rms_norm_static(
@@ -3303,21 +3355,32 @@ public:
             package_.quant_layer(layer, 11U),
             norm_int16_scale,
             config.epsilon);
-        linear_.requantize_static(
-            normalized, norm_int16_scale,
-            package_.quant_layer(layer, 12U), 16, 8);
+        if (!group_dynamic) {
+          linear_.requantize_static(
+              normalized, norm_int16_scale,
+              package_.quant_layer(layer, 12U), 16, 8);
+        }
         dump_quantized_checkpoint(
             "QWEN_NPU_QUANT_POST_NORM_DUMP", normalized, rows,
-            config.hidden_size, layer, package_.quant_layer(layer, 12U), 8);
+            config.hidden_size, layer,
+            group_dynamic ? norm_int16_scale
+                          : package_.quant_layer(layer, 12U),
+            group_dynamic ? 16 : 8);
       } else {
         linear_.rms_norm(normalized, rows, config.hidden_size,
                           norm_weight(prefix + ".post_attention_layernorm.weight"),
                           config.epsilon);
       }
+      dump_cpu_diagnostic_checkpoint(
+          "post_attention_norm", normalized, rows, config.hidden_size,
+          layer);
       const auto post_norm_stop = std::chrono::steady_clock::now();
       const std::uint64_t post_norm_cycles = linear_.rtl_cycles();
       std::vector<float> feed_forward_result =
           feed_forward(normalized, rows, layer);
+      dump_cpu_diagnostic_checkpoint(
+          "mlp_output", feed_forward_result, rows, config.hidden_size,
+          layer);
       const auto feed_forward_stop = std::chrono::steady_clock::now();
       const std::uint64_t feed_forward_cycles = linear_.rtl_cycles();
       if (linear_.quantized_cpu_reference()) {
@@ -3335,6 +3398,8 @@ public:
       } else {
         linear_.residual(values, feed_forward_result, config.hidden_size);
       }
+      dump_cpu_diagnostic_checkpoint(
+          "layer_output", values, rows, config.hidden_size, layer);
       const auto layer_stop = std::chrono::steady_clock::now();
       const std::uint64_t layer_cycles = linear_.rtl_cycles();
       if (report_progress) {
@@ -3385,27 +3450,74 @@ public:
       }
     }
     if (linear_.quantized_cpu_reference()) {
+      const bool group_dynamic = package_.quant_global_flag(
+          kQuantFlagGroupDynamicLinearA8);
+      const float norm_int16_scale =
+          package_.quant_global(2U) * package_.quant_global(4U);
       linear_.rms_norm_static(
           values, rows, config.hidden_size, norm_weight("model.norm.weight"),
           package_.quant_global(1U),
-          package_.quant_global(2U) * package_.quant_global(4U),
+          norm_int16_scale,
           config.epsilon);
-      linear_.requantize_static(
-          values,
-          package_.quant_global(2U) * package_.quant_global(4U),
-          package_.quant_global(2U), 16, 8);
+      if (!group_dynamic) {
+        linear_.requantize_static(
+            values, norm_int16_scale,
+            package_.quant_global(2U), 16, 8);
+      }
       dump_quantized_checkpoint(
           "QWEN_NPU_QUANT_FINAL_NORM_DUMP", values, rows,
-          config.hidden_size, 0U, package_.quant_global(2U), 8);
+          config.hidden_size, 0U,
+          group_dynamic ? norm_int16_scale : package_.quant_global(2U),
+          group_dynamic ? 16 : 8);
     } else {
       linear_.rms_norm(values, rows, config.hidden_size,
                         norm_weight("model.norm.weight"), config.epsilon);
     }
+    dump_cpu_diagnostic_checkpoint(
+        "final_norm", values, rows, config.hidden_size, config.layer_count);
     position_ += rows;
     return produce_logits ? logits(values, rows) : std::vector<float>{};
   }
 
 private:
+  void dump_cpu_diagnostic_checkpoint(
+      const char *stage, const std::vector<float> &values,
+      std::size_t rows, std::size_t width, std::size_t layer) const {
+    const char *directory = std::getenv("QWEN_CPU_DIAGNOSTIC_DIR");
+    if (directory == nullptr || directory[0] == '\0') return;
+    if (rows == 0U || width == 0U || values.size() != rows * width) {
+      fail("cannot dump an invalid CPU diagnostic checkpoint");
+    }
+    std::ostringstream name;
+    name << directory << '/' << stage << "_position" << position_
+         << "_rows" << rows << "_layer" << layer << ".f32";
+    const int descriptor = ::open(
+        name.str().c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    if (descriptor < 0) {
+      fail("cannot open CPU diagnostic checkpoint: " +
+           std::string(std::strerror(errno)));
+    }
+    const float *source = values.data() + (rows - 1U) * width;
+    const std::size_t bytes = width * sizeof(float);
+    const std::uint8_t *payload =
+        reinterpret_cast<const std::uint8_t *>(source);
+    std::size_t written = 0U;
+    while (written < bytes) {
+      const ssize_t count =
+          ::write(descriptor, payload + written, bytes - written);
+      if (count <= 0) {
+        const int saved_errno = errno;
+        ::close(descriptor);
+        fail("cannot write CPU diagnostic checkpoint: " +
+             std::string(std::strerror(saved_errno)));
+      }
+      written += static_cast<std::size_t>(count);
+    }
+    if (::close(descriptor) != 0) {
+      fail("cannot close CPU diagnostic checkpoint");
+    }
+  }
+
   static void dump_quantized_checkpoint(
       const char *environment_name, const std::vector<float> &values,
       std::size_t rows, std::size_t width, std::size_t layer, float scale,
@@ -3598,6 +3710,13 @@ private:
           config.kv_head_count * dimension, layer,
           package_.quant_layer(layer, 4U), 16);
     }
+    dump_cpu_diagnostic_checkpoint(
+        "q_pre_rope", query, rows, config.head_count * dimension, layer);
+    dump_cpu_diagnostic_checkpoint(
+        "k_pre_rope", key, rows, config.kv_head_count * dimension, layer);
+    dump_cpu_diagnostic_checkpoint(
+        "v_projection", value, rows, config.kv_head_count * dimension,
+        layer);
     if (config.has_qk_norm) {
       head_norm_and_rope(query, rows, config.head_count,
                          weight(prefix + ".q_norm.weight"));
@@ -3619,6 +3738,10 @@ private:
           config.kv_head_count * dimension, layer,
           package_.quant_layer(layer, 6U), 16);
     }
+    dump_cpu_diagnostic_checkpoint(
+        "q_post_rope", query, rows, config.head_count * dimension, layer);
+    dump_cpu_diagnostic_checkpoint(
+        "k_post_rope", key, rows, config.kv_head_count * dimension, layer);
     LayerCache &cache = caches_[layer];
     const std::size_t old_tokens = cache.tokens;
     cache.key.insert(cache.key.end(), key.begin(), key.end());
@@ -3666,12 +3789,17 @@ private:
         float *destination =
             context.data() + (row * config.head_count + head) * dimension;
         if (linear_.quantized_cpu_reference()) {
+          const bool group_dynamic = package_.quant_layer_flag(
+              layer, kQuantFlagGroupDynamicLinearA8);
+          const float context_scale = group_dynamic
+              ? package_.quant_layer(layer, 9U) * package_.quant_global(4U)
+              : package_.quant_layer(layer, 9U);
           linear_.pv_context_static(
               destination, scores, cache.value, visible,
               config.kv_head_count * dimension, kv_head * dimension,
               dimension, package_.quant_layer(layer, 8U),
               package_.quant_layer(layer, 4U),
-              package_.quant_layer(layer, 9U));
+              context_scale, group_dynamic ? 16 : 8);
         } else {
           for (std::size_t token = 0; token < visible; ++token) {
             const float probability = scores[token];
@@ -3685,12 +3813,22 @@ private:
       }
     }
     if (linear_.quantized_cpu_reference()) {
-      linear_.quantize_static(context, package_.quant_layer(layer, 9U), 8);
+      const bool group_dynamic = package_.quant_layer_flag(
+          layer, kQuantFlagGroupDynamicLinearA8);
+      const float context_scale = group_dynamic
+          ? package_.quant_layer(layer, 9U) * package_.quant_global(4U)
+          : package_.quant_layer(layer, 9U);
+      if (!group_dynamic) {
+        linear_.quantize_static(context, context_scale, 8);
+      }
       dump_quantized_checkpoint(
           "QWEN_NPU_QUANT_ATTENTION_CONTEXT_DUMP", context, rows,
-          config.head_count * dimension, layer,
-          package_.quant_layer(layer, 9U), 8);
+          config.head_count * dimension, layer, context_scale,
+          group_dynamic ? 16 : 8);
     }
+    dump_cpu_diagnostic_checkpoint(
+        "attention_context", context, rows,
+        config.head_count * dimension, layer);
     std::vector<float> output =
         linear_.linear(context, rows, prefix + ".o_proj.weight");
     if (linear_.quantized_cpu_reference()) {
@@ -3698,6 +3836,8 @@ private:
           "QWEN_NPU_QUANT_O_PROJECTION_DUMP", output, rows,
           config.hidden_size, layer, package_.quant_layer(layer, 10U), 16);
     }
+    dump_cpu_diagnostic_checkpoint(
+        "o_projection", output, rows, config.hidden_size, layer);
     return output;
   }
 
@@ -3708,6 +3848,12 @@ private:
         linear_.linear(source, rows, prefix + ".gate_proj.weight");
     std::vector<float> up =
         linear_.linear(source, rows, prefix + ".up_proj.weight");
+    dump_cpu_diagnostic_checkpoint(
+        "gate_projection", gate, rows,
+        package_.config().intermediate_size, layer);
+    dump_cpu_diagnostic_checkpoint(
+        "up_projection", up, rows,
+        package_.config().intermediate_size, layer);
     if (linear_.quantized_cpu_reference()) {
       dump_quantized_checkpoint(
           "QWEN_NPU_QUANT_GATE_PROJECTION_DUMP", gate, rows,
@@ -3748,6 +3894,8 @@ private:
     } else {
       linear_.swiglu(gate, up, package_.config().intermediate_size);
     }
+    dump_cpu_diagnostic_checkpoint(
+        "swiglu", gate, rows, package_.config().intermediate_size, layer);
     std::vector<float> output =
         linear_.linear(gate, rows, prefix + ".down_proj.weight");
     if (linear_.quantized_cpu_reference()) {
@@ -3756,6 +3904,9 @@ private:
           package_.config().hidden_size, layer,
           package_.quant_layer(layer, 19U), 16);
     }
+    dump_cpu_diagnostic_checkpoint(
+        "down_projection", output, rows, package_.config().hidden_size,
+        layer);
     return output;
   }
 
@@ -3782,6 +3933,8 @@ private:
           config.vocab_size, 0U, package_.quant_global(3U),
           int16_logits ? 16 : 8);
     }
+    dump_cpu_diagnostic_checkpoint(
+        "logits", result, 1U, config.vocab_size, config.layer_count);
     (void)rows;
     return result;
   }

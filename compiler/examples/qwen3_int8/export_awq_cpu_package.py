@@ -92,6 +92,7 @@ INT8_TO_INT16_SCALE = 127.0 / 32767.0
 QUANT_FLAG_DYNAMIC_LINEAR_A8 = 1 << 0
 QUANT_FLAG_FP32_SWIGLU = 1 << 1
 QUANT_FLAG_LM_HEAD_INT16 = 1 << 2
+QUANT_FLAG_GROUP_DYNAMIC_LINEAR_A8 = 1 << 3
 QUANT_PROFILE_FLAGS = {
     "static-v1": 0,
     # Decode rows use a runtime A8 scale, retain the producer's INT16 value
@@ -100,6 +101,15 @@ QUANT_PROFILE_FLAGS = {
     # package contract so CPU validation never depends on environment knobs.
     "llm-balanced-v2": (
         QUANT_FLAG_DYNAMIC_LINEAR_A8
+        | QUANT_FLAG_FP32_SWIGLU
+        | QUANT_FLAG_LM_HEAD_INT16
+    ),
+    # CPU feasibility candidate for the next hardware contract.  Preserve
+    # producer INT16 until the GEMM boundary and derive one A8 scale for each
+    # AWQ K-group.  The group partial sum already has an independent weight
+    # scale, so the activation scale can be fused into the same requant step.
+    "llm-group-dynamic-v3": (
+        QUANT_FLAG_GROUP_DYNAMIC_LINEAR_A8
         | QUANT_FLAG_FP32_SWIGLU
         | QUANT_FLAG_LM_HEAD_INT16
     ),
@@ -449,6 +459,7 @@ def _quant_contract(
             profile_flags
             & (
                 QUANT_FLAG_DYNAMIC_LINEAR_A8
+                | QUANT_FLAG_GROUP_DYNAMIC_LINEAR_A8
                 | QUANT_FLAG_FP32_SWIGLU
             )
         )

@@ -577,3 +577,185 @@ RoPE 后按 token、按 head 动态生成 Q/K INT16 scale 的候选也被否决�
 `.work/logs/qwen25_cpu_quant_multiturn_precision.json`；package SHA-256 分别为
 `e603afe433dce12719bc055100e2ea2fabc0e411d436fdb5cb26035f07a665fd` 和
 `e92664a24602d4672a4825721525d4e3f781035d58b939fa1e2662b4cb999f7c`。
+
+## 10. 纯定点 LLM 的可行性与误差稳定性分析（2026-09-11）
+
+### 10.1 问题范围与证据边界
+
+本节回答两个不同的问题：一是有限位宽整数是否能完成 LLM 的全部数值运算，二是本项目当前
+的 W4A8 PTQ 是否足以保持三轮长对话语义。前者已有论文原型和开源系统支持；后者仍需针对
+Qwen2.5-0.5B 的逐层、逐 token 实测，不能由其他模型的平均困惑度直接推出。
+
+检索截至 2026-09-11，使用 `integer-only LLM`、`W4A8`、`dynamic per-token activation`、
+`adaptive smoothing`、`block reconstruction`、`KV quantization` 等组合检索 arXiv、
+OpenReview、ACL Anthology 和作者官方仓库。纳入能够说明权重/激活量化粒度、非线性整数化、
+误差补偿或端到端推理的原始论文和官方实现；仅讨论 weight-only W4、没有激活量化结果的工作
+只作为基线。I-LLM 的公开稿给出了算法和实验，但当前可检索的仓库是非官方复刻，因此其结果
+可证明技术路线存在，不作为本项目可直接复用代码的依据。
+
+### 10.2 单个算子的误差不会自动消失
+
+对对称均匀量化器
+
+$$
+Q_\Delta(x)=\Delta\,\operatorname{clip}\!\left(\operatorname{round}(x/\Delta)\right),
+$$
+
+没有发生饱和时，每个元素的舍入误差满足 $|Q_\Delta(x)-x|\leq\Delta/2$；一旦校准范围过小，
+饱和误差不再受 $\Delta/2$ 限制。设 Linear 的量化输入为 $x+e_x$，量化权重为 $W+E_W$，则
+
+$$
+\hat y-y=W e_x+E_Wx+E_We_x+e_{acc}+e_{req},
+$$
+
+从而
+
+$$
+\|\hat y-y\|\leq
+\|W\|\|e_x\|+\|E_W\|\|x\|+\|E_W\|\|e_x\|
++\|e_{acc}\|+\|e_{req}\|.
+$$
+
+这个式子说明误差大小同时取决于 activation scale、权重量化误差、矩阵谱范数、累加位宽和
+输出重量化，不能通过单独降低某个 activation 张量的 MSE 保证最终 token 正确。AWQ 权重是
+针对 weight-only 路径优化的；在其后额外加入 A8 时，必须重新优化 $XW$ 或整个 block 的输出
+误差。
+
+### 10.3 残差网络没有无条件的“误差收敛”保证
+
+Pre-Norm Transformer block 可写为
+
+$$
+x_{l+1}=x_l+F_l(\operatorname{RMSNorm}(x_l)).
+$$
+
+令定点实现的局部算子误差上界为 $\varepsilon_l$，则一个保守递推界为
+
+$$
+\|e_{l+1}\|\leq
+\left(1+L_{F_l}L_{N_l}\right)\|e_l\|+\varepsilon_l.
+$$
+
+其中 RMSNorm 的 Jacobian 范数可由
+$L_{N_l}\leq\|\gamma_l\|_\infty/
+\sqrt{\operatorname{mean}(x_l^2)+\epsilon}$ 控制。RMSNorm 会约束进入 Attention/MLP 分支的
+尺度，因而常能抑制幅值爆炸；残差中的恒等路径仍使上述最坏情况系数至少为 1，不能据此证明
+误差逐层收敛到 0。只有实际 block 的局部 Jacobian、量化误差相关性和饱和行为共同满足稳定
+条件时，误差才可能保持有界。
+
+若把量化误差理想化为零均值且层间不相关，方差可能近似相加，典型误差范数按
+$O(\sqrt L)$ 增长；实际 PTQ 的裁剪、固定 scale 和近似非线性会产生有偏且相关的误差，可能
+按 $O(L)$ 累积，保守 Lipschitz 界甚至允许指数放大。Block reconstruction、Hessian 补偿和
+量化感知训练的作用，正是让各算子误差在真实输入分布下相互补偿，而不是依赖舍入误差自然
+抵消。
+
+Attention 也需要分开看。缩放点积的扰动为
+
+$$
+\delta s=\frac{e_q^Tk+q^Te_k+e_q^Te_k}{\sqrt d}.
+$$
+
+Softmax Jacobian 为 $\operatorname{diag}(p)-pp^T$，二范数最大不超过 $1/2$，所以 Softmax
+本身对 logit 小扰动不是任意放大器；但 Q/K 范数、长序列上的近似 exp/sum、KV 中持续保存的
+有偏误差仍会改变注意力分布。更关键的是 token 选择是离散操作：当 top-1/top-2 margin 很小
+时，任意微小数值差都可能选择另一个 token，之后自回归输入已经改变，后续 token 不再具有
+逐项收敛到浮点轨迹的数学保证。因此长对话验收应同时检查困惑度/任务质量、文本语义和异常
+复读，不能要求采样文本永久逐 token 相等。
+
+### 10.4 公开结果证明“可以做”，也说明朴素 W4A8 不够
+
+| 工作 | 已完成的证据 | 对本项目的约束 |
+| --- | --- | --- |
+| SmoothQuant（ICML 2023） | 通过等价逐通道变换把 activation outlier 迁移到权重，实现多类 LLM 的 W8A8 | 离线逐通道平滑可用，但运行时仍应按 token 处理范围差异 |
+| ZeroQuant（NeurIPS 2022） | activation 逐 token 动态量化、weight 分组量化；W4/8A8 中 Attention 权重保留 INT8，FFN 权重使用 INT4，并用逐层蒸馏恢复精度 | 不能默认所有 Attention Linear 都适合 W4；动态量化需与前后算子融合 |
+| QQQ | W4A8 采用异常通道选择性平滑，并以 $\|Q(X/s)Q(sW)-XW\|^2$ 和 Hessian 补偿优化权重 | 当前只按 amax 公式统一平滑，缺少 product/block 目标和二阶补偿 |
+| QServe/QoQ | 公开 W4A8KV4 量化与端到端服务实现，并把分组 scale、权重重排和 GEMM 融合共同设计 | W4A8 可工程部署；scale/zero point 处理必须进入 GEMM 主数据流 |
+| I-LLM | 提出 FSBR、动态整数 MatMul 以及整数 Softmax、Exp、Norm，在公开稿中报告低位全整数结果 | 纯整数非线性可行，但需要整块重构和动态整数 scale，不能只替换数据类型 |
+| LLM-QAT（ACL Findings 2024） | 用无原始训练数据蒸馏改善低位权重、激活和 KV 量化 | PTQ 若仍失败，少量 block/QAT 校正是有证据的后备方案 |
+
+因此，有限位宽定点当然可以实现 LLM 推理：只要位宽足够，定点对有限范围连续运算可达到任意
+所需精度；公开工作进一步证明 8-bit activation 甚至更低位也能工作。但 **当前全 Attention
+W4 + 所有 Linear A8 + 静态中间 profile** 没有获得上述论文方法的完整补偿，三轮语义失败并
+不构成“定点不可行”的证据，而是说明当前量化算法不完整。
+
+### 10.5 为什么不采用真正的逐输入通道动态 A8
+
+若每个输入通道都有运行时 scale，点积为
+
+$$
+y_j=\sum_i s_{x,i}s_{w,i,j}q_{x,i}q_{w,i,j}.
+$$
+
+$s_{x,i}$ 位于 K 维，不能从求和中提出。硬件要么对每个乘积缩放，要么为每个 scale 域保存
+部分和后再合并；前者会破坏 PE 吞吐，后者在逐通道时需要 896 或 4864 个 scale 域。适合本
+设计的粒度是 **离线逐通道等价平滑 + 运行时逐 token、逐 K-group 动态 A8**：
+
+$$
+y_j=\sum_g s_{x,g}s_{w,g,j}
+\left(\sum_{i\in g}q_{x,i}q_{w,i,j}\right).
+$$
+
+这里 $g$ 与 AWQ group-128 对齐。hidden=896 时每 token 只有 7 个 activation scale，
+intermediate=4864 时为 38 个；每组 INT32 部分和可用该组 Q31/dyadic multiplier 缩放后加入
+高精度总和。scale 归约与 A panel 载入内部双缓冲融合，DDR 只读一次，不要求 CPU 动态生成
+参数。这个方案比逐通道动态量化更符合现有 8-PE 阵列、L1BUF 和 Matrix 重量化流水。
+
+### 10.6 当前实现审计与下一轮可证伪实验
+
+当前 `llm-balanced-v2` 存在一个合同与执行不一致的高风险点：合同声明 RMSNorm 结果保持
+INT16 到 GEMM 入口再做动态 A8，但 CPU 路径仍先按静态 scale 执行 INT16→INT8，再由 Linear
+重新计算逐 token scale。第二次动态量化无法恢复第一次静态量化丢失的信息。此前单独“保留
+INT16 + 单一逐 token scale”的候选会改变事实 token，说明仅删除这次重量化仍不足；下一轮
+必须把它与 group-128 动态 scale 作为一个完整候选测试，不能再次只改一个边界。
+
+按以下顺序执行，每一步均先在 CPU 量化路径验证，不提前进入 CModel/SoC：
+
+1. 固化当前 `e92664…` 包的同提示 3×64-token 与最终 3×341-token 基线，记录每轮文本、停止
+   原因、重复率、事实保持和包 SHA-256。
+2. 增加不改变运算的 float/quant 逐层 residual、Attention 和 MLP checkpoint 对比，定位首个
+   cosine/RMSE 明显转折层；不能只看最终 token。
+3. 实现 `group-dynamic-a8` CPU 候选：RMSNorm/FP32 SwiGLU/final Norm 保留高精度到 Linear
+   入口，activation 按 token、按 AWQ group-128 求动态 scale；PV context 先保留 INT16，再在
+   O-proj 入口量化。所有组内点积仍是 INT4×INT8、INT32 累加。
+4. 候选必须依次通过“你好”greedy 首 token、三轮事实门禁、同提示 3×64-token 语义对照；
+   只有均不弱于 AWQ 浮点基线，才运行 3×341-token 正式门禁并固化为 profile v3。
+5. 若 group 动态 A8 仍失败，保持全部 Linear 为原生 W4 权重，转向 QQQ 风格的选择性平滑、
+   activation clipping 和 product/block reconstruction；若 PTQ 仍不够，再采用轻量逐 block
+   蒸馏或 QAT。不得用原生 W4 解码后派生的 W8 冒充更高精度权重。
+
+该顺序把“定点是否可行”转化为可测量的工程问题：每个候选都报告饱和率、组 scale 分布、
+逐层误差、最终 logit margin 和长对话语义。任何方案只改善局部 MSE、却增加异常复读或丢失
+跨轮事实，都立即判负并回退。
+
+### 10.7  2026-09-11 W4A8 隔离实验结果
+
+`llm-group-dynamic-v3` 已在 CPU 参考路径实现逐 token、逐 AWQ group-128 的动态 A8。RMSNorm
+与 PV context 保持 INT16 到下一个 Linear 输入端，Linear 内部仍为原生 W4×A8、INT32 分组
+累加。该候选不改变默认 `llm-balanced-v2`。
+
+同一“你好”输入与 AWQ 浮点算子路径比较时，v2/v3 的 layer 3 output cosine 分别为
+0.9024/0.9473，relative L2 分别为 0.468/0.328；layer 4 为 0.8994/0.9513 和
+0.442/0.309；最终 logits cosine 为 0.8848/0.8866，relative L2 为 0.576/0.540。v3 改善了
+早期层误差，但不足以修复三轮开放对话。
+
+有平滑 v3 和无平滑 v3 均通过三轮简短事实门禁。开放 3×64-token 测试中，有平滑 v3 只在
+第一轮保留 `NPU314159` 与 `KV271828`，后两轮丢失代号并偏离 DDR/权重复用问题；无平滑 v3
+后两轮同样丢失代号，第三轮出现无关 `OPTIONS` 文本。两者三轮都达到长度上限而没有生成停止
+token，因此均不得作为发布 profile。
+
+为隔离 SmoothQuant 后第二次 W4 重编码的误差，曾临时把 Attention 的平滑后逻辑权重编码为
+W8，FFN 保持 W4。该 W8 由原生 W4 解码所得，不能恢复 W4 之前的信息；事实门禁中第二轮把
+`314159` 输出为 `214159`，第三轮完全丢失事实，故实验代码和 profile 已撤销。后续固定使用
+原生 AWQ W4 权重与 A8 activation，优化重点转为代表性校准集、activation clipping、W4A8
+block reconstruction 和必要的逐层蒸馏。
+
+详细设计、数据与专家评审问题见
+[`Qwen2.5-W4A8定点推理设计与问题审查报告.md`](Qwen2.5-W4A8定点推理设计与问题审查报告.md)。
+
+新增原始资料：
+
+10. [ZeroQuant（NeurIPS 2022）](https://proceedings.neurips.cc/paper_files/paper/2022/file/adf7fa39d65e2983d724ff7da57f00ac-Paper-Conference.pdf)
+11. [QQQ: Quality Quattuor-Bit Quantization](https://arxiv.org/abs/2406.09904)
+12. [I-LLM: Efficient Integer-Only Inference](https://arxiv.org/abs/2405.17849)
+13. [QServe 官方实现](https://github.com/mit-han-lab/omniserve)
+14. [LLM-QAT（ACL Findings 2024）](https://aclanthology.org/2024.findings-acl.26/)

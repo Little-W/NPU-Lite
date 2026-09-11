@@ -245,5 +245,18 @@ class Qwen25QuantizedCpuContractTests(unittest.TestCase):
         self.assertEqual(int(contract[0, 23]), 0)
         self.assertEqual(int(contract[1, 23]), 0)
 
+    def test_group_dynamic_profile_uses_one_exclusive_activation_scale_mode(self) -> None:
+        self.assertEqual(
+            exporter.QUANT_PROFILE_FLAGS["llm-group-dynamic-v3"],
+            exporter.QUANT_FLAG_GROUP_DYNAMIC_LINEAR_A8
+            | exporter.QUANT_FLAG_FP32_SWIGLU
+            | exporter.QUANT_FLAG_LM_HEAD_INT16,
+        )
+        self.assertEqual(
+            exporter.QUANT_PROFILE_FLAGS["llm-group-dynamic-v3"]
+            & exporter.QUANT_FLAG_DYNAMIC_LINEAR_A8,
+            0,
+        )
+
 if __name__ == "__main__":
     unittest.main()
