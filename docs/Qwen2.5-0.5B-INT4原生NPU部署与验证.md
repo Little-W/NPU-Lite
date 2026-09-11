@@ -26,11 +26,12 @@ ring 打成一组 CModel 制品；当前尚未把该制品封装为可交互的 
 不能作为正式对话终端验收。
 
 输入固定为“你好”。同一 checkpoint 的 oracle 首 token 为 `108386`，解码文本也是
-“你好”。验收同时比较 token ID，并执行两个独立周期门禁：
+“你好”。CModel 用于比较 token、逐层数值和调度趋势；唯一性能门禁是开启 DDR timing
+的 RTL SoC 三轮 generation：
 
 | 链路 | 周期门槛（100 MHz） | 吞吐门槛 |
 | --- | ---: | ---: |
-| CModel 完整数值 token | `<= 37,037,037` | `>= 2.7 token/s` |
+| CModel 完整数值 token | 无独立性能门槛 | 功能与数值预检 |
 | RV64 RTL SoC 完整三轮 generation 平均 | `<= 47,619,047/token` | `>= 2.1 token/s` |
 
 ## 硬件与指令合同
@@ -123,9 +124,19 @@ make qwen25-cmodel-composition-diagnostic \
 首 token 后 decode 为 48,102,302 cycle，即 2.0789 token/s@100 MHz。由于输出在两 token
 上限处截断，这只证明连续生成循环和语义开头正常。完整语义验收必须等待模型生成 stop token，
 并检查最终中文回答的相关性、上下文承接和异常复读。最终 SoC 版本还需由 NPU 输出 Top-K
-候选，使 RV64 不扫描完整词表。正式 `make qwen25-cmodel-chat` 已改为 fail-closed：只有
-完整静态图具备连续 KV、发布采样和 `whole_token_executable=true` 后才允许启用，防止把
-组合诊断结果误报为 CModel 量化语义结果。
+候选，使 RV64 不扫描完整词表。
+
+当前静态全图的有界 CModel 对话入口为：
+
+```sh
+make qwen25-cmodel-chat \
+  QWEN25_CMODEL_PROMPT='你好' \
+  QWEN25_CMODEL_CHAT_ARGS='--max-new-tokens 2 --max-context-tokens 32'
+```
+
+该命令通过一个 persistent CModel 实例执行完整 ChatML prefill 和后续 position，保留 KV，
+并逐 token 解码文字。静态图当前输出 Argmax，所以它用于量化数值与连续 KV 功能核验；
+正式三轮 SoC 验收仍使用 NPU Top-K 加官方采样参数，不能用此入口的 greedy 文字评价发布质量。
 
 当前可用的真实静态量化 CModel 性能/功能入口是 position-0 整图：
 

@@ -84,7 +84,7 @@ QWEN25_CHAT_ARGS ?= --max-new-tokens 1 --max-context-tokens 64
 # not accidentally fall back to greedy decoding and enter repetition loops.
 QWEN25_SAMPLING_ARGS ?= --do-sample --temperature 0.7 --top-p 0.8 --top-k 20 --repetition-penalty 1.1 --seed 42
 QWEN25_CMODEL_FIRST_TOKEN_ARGS ?=
-QWEN25_CMODEL_CHAT_ARGS ?= --max-new-tokens 64 --max-cycles 1000000000
+QWEN25_CMODEL_CHAT_ARGS ?= --max-new-tokens 2 --max-context-tokens 32
 QWEN25_CMODEL_PROMPT ?= 你好
 QWEN25_STATIC_FULL_DIR ?= $(QWEN25_CHAT_DIR)/qwen25_static_full_position0
 QWEN25_STATIC_FULL_RUNNER ?= $(QWEN25_CHAT_DIR)/qwen25_static_full_token_cmodel_runner
@@ -361,11 +361,17 @@ qwen25-cpu-chat: qwen25-cpu-chat-build $(QWEN25_PACKAGE)
 		--model-label Qwen2.5-0.5B-Instruct --require-awq \
 		$(QWEN25_SAMPLING_ARGS) $(QWEN25_CHAT_ARGS)
 
-qwen25-cmodel-chat:
-	@echo "qwen25-cmodel-chat requires an executable static full-token/Q25FUL1 graph" >&2
-	@echo "current position-specialized graph is structural_compile_only; use qwen25-cpu-chat for quantized semantic validation" >&2
-	@echo "use qwen25-cmodel-composition-diagnostic only for component/cycle diagnosis; it is not the synchronized quantized graph" >&2
-	@exit 2
+qwen25-cmodel-chat: $(QWEN25_STATIC_PROMPT_RUNNER)
+	conda run --no-capture-output -n tf_2_18 env PYTHONPATH="$(PROJECT_ROOT)" \
+		python compiler/examples/qwen3_int8/qwen25_static_cmodel_chat.py \
+			--checkpoint "$(QWEN25_AWQ_CHECKPOINT)" \
+			--tokenizer "$(QWEN25_TOKENIZER)" \
+			--composition "$(QWEN25_NPU_COMPOSITION)" \
+			--calibration "$(QWEN25_AWQ_CALIBRATION)" \
+			--runner "$(QWEN25_STATIC_PROMPT_RUNNER)" \
+			--work-root "$(QWEN25_CHAT_DIR)/static_cmodel_chat" \
+			--prompt "$(QWEN25_CMODEL_PROMPT)" \
+			$(QWEN25_CMODEL_CHAT_ARGS)
 
 qwen25-cmodel-composition-diagnostic: qwen25-deploy-package
 	$(MAKE) -C cmodel build/libnpu_cmodel.a

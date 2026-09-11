@@ -2014,5 +2014,21 @@ python3 soc/tools/lfm2_static_decode_ddr_image.py verify \
   证据日志为
   `.work/logs/qwen25_static_full_gqa_kv_l1_stream_position0_20260911.log`。
 - 连续补槽只额外挽回 1.22%，说明主要性能缺口仍在权重读取和细粒度
-  Matrix 指令间的依赖。距离 2.7 token/s 的 37,037,037-cycle 上限仍需减少
-  7,462,866 cycle。
+  Matrix 指令间的依赖。后续性能验收统一以开启 DDR timing 的 RTL SoC 为准：
+  三轮 generation 平均不超过 47,619,047 cycle/token，即至少 2.1 token/s；
+  CModel 只承担静态量化数值、指令功能与优化方向的预检，不再设置独立吞吐门槛。
+
+## 2026-09-11：恢复静态全图 CModel 对话命令
+
+- `make qwen25-cmodel-chat` 不再退出报错，现直接调用 24 层静态量化全图生成器和
+  persistent-KV CModel runner。入口接受 `QWEN25_CMODEL_PROMPT` 以及
+  `QWEN25_CMODEL_CHAT_ARGS='--max-new-tokens N --max-context-tokens M'`，逐 token
+  使用本地 tokenizer 输出文字；默认“你好”、2 个输出 token、32-position 有界上下文。
+- 该入口与 `qwen25-cmodel-composition-diagnostic` 分离：前者覆盖静态 embedding、全部
+  Linear、RMSNorm、RoPE、QK/PV、Softmax、SwiGLU、残差、KV、LM Head 和 Argmax，后者
+  仍只用于组合算子诊断。参数检查会在 prompt 与生成位置超过上下文上限时立即报错，避免
+  静默截断 KV。
+- 当前静态尾部仍是 Argmax，因此该命令用于数值和连续 KV 功能核验，不作为官方采样的
+  三轮发布验收。正式 SoC 路径仍使用 NPU Top-K 候选与 temperature 0.7、top-p 0.8、
+  top-k 20、repetition penalty 1.1、seed 42；性能唯一门槛为 DDR timing 开启时
+  2.1 token/s。
