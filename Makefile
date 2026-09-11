@@ -354,7 +354,10 @@ qwen25-quant-cpu-first-token: $(QWEN25_CHAT_BIN) $(QWEN25_PACKAGE) \
 			--tokenizer "$(QWEN25_TOKENIZER)" --prompt "$(QWEN25_CMODEL_PROMPT)" \
 			--output "$(QWEN25_QUANT_CPU_FIRST_TOKEN_REPORT)"
 
-qwen25-cpu-chat: qwen25-cpu-chat-build $(QWEN25_PACKAGE)
+# Interactive launch consumes the last explicitly exported package.  Keeping
+# package export as an implicit prerequisite made every compiler edit trigger
+# a complete 0.5B weight recomposition before the terminal could open.
+qwen25-cpu-chat: qwen25-cpu-chat-build
 	@if [ "$(origin QWEN3_CHAT_ARGS)" = "command line" ]; then \
 		echo "qwen25-cpu-chat uses QWEN25_CHAT_ARGS; QWEN3_CHAT_ARGS only configures qwen3-chat" >&2; \
 		exit 2; \
