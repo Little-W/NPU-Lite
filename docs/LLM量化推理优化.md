@@ -980,6 +980,31 @@ teacher-forced logits** 的双门禁选择；更大的代表性校准语料、�
 Linear MSE。优先项是：为每 Linear 传递 clipping $\alpha$、按 block 做 output reconstruction，
 再以端到端改善确定极少数 layer-rescue；不可因为局部浮点回退而牺牲吞吐或绕过 Matrix 合同。
 
+### 10.16  v13 的逐层对照：重构范围必须覆盖输入投影
+
+为区分浮点算子边界与 Matrix W4A8 本身的误差，对同一 ChatML “你好”前缀做了终点检查点对照。
+float-AWQ reference 一次处理 30 个 prefill token；v13 按 token 流式写入 KV。两者比较的是同一
+第 30 个 token 的输出向量，float package SHA-256 为
+`e603afe433dce12719bc055100e2ea2fabc0e411d436fdb5cb26035f07a665fd`，完整机器可读结果为
+`.work/logs/qwen25_v13_vs_float_last_prefill_layer_diagnostic_nihao_20260912.json`。
+
+该包的全局 quant flag 为 `631`，其中包括 `FP32BlockOps`；所以 v13 的 RMSNorm、残差、
+Attention/Softmax 和 SwiGLU 都已经走 float reference。它不能用于证明整数 Complex 边界已经
+正确，但可以明确隔离 Matrix 线性路径的误差。第 0 层 `q_proj`、`k_proj` 的 relative-L2 仅为
+`0.004`、`0.001`，而 `v_proj` 已为 `0.090`，attention output 为 `0.059`，layer output 为
+`0.073`。误差随后累积：第 23 层 layer output 为 `0.404`，final norm 为 `0.360`，最终 logits
+为 `0.547`（cosine `0.89978`）。这否定了“主要误差来自静态 Norm/Residual 边界”的假设；当前
+首要矛盾是尚未被重构的 W4A8 Linear，特别是 V、Q/K 和 SwiGLU 输入投影。
+
+原 reconstruction 工具默认只拟合 `self_attn.o_proj` 与 `mlp.down_proj`。为避免让错误的输入投影
+穿过 RoPE、注意力和 SiLU 后再期待输出投影补偿，工具新增了可选的完整投影集：
+`q_proj/k_proj/v_proj/o_proj/gate_proj/up_proj/down_proj`。默认仍保持后两者，以免日常校准无意扩大；
+全投影实验显式选择七类投影。相同 12 条会话前缀、160 条训练行、32 条保留行、同一 scale ratio
+`[0.75, 1.25]` 下，136/168 个 Linear 通过独立保留集筛选：Q、K、V 分别为 24/24、24/24、24/24，
+其平均保留 relative-L2 分别从 `0.83560→0.79475`、`0.59817→0.53895`、
+`0.49081→0.40637`。这只是候选生成的必要条件；随后仍须以 teacher-forced logits 和三轮开放
+对话门禁决定是否可部署，不能将局部下降宣称为端到端质量通过。
+
 新增原始资料：
 
 10. [ZeroQuant（NeurIPS 2022）](https://proceedings.neurips.cc/paper_files/paper/2022/file/adf7fa39d65e2983d724ff7da57f00ac-Paper-Conference.pdf)

@@ -40,7 +40,20 @@ from compiler.examples.qwen3_int8.export_awq_cpu_package import (
 
 FORMAT = "transformer_npu.qwen25_awq_output_reconstruction.v1"
 MINIMUM_A8_SCALE = float(2.0**-24)
+# The default remains deliberately small so routine reconstruction is cheap.
+# A full W4A8 diagnostic must also be able to fit the Q/K/V and SwiGLU input
+# projections: their local errors propagate through RoPE, attention and SiLU
+# before either output projection can compensate them.
 DEFAULT_PROJECTIONS = ("self_attn.o_proj", "mlp.down_proj")
+SUPPORTED_PROJECTIONS = (
+    "self_attn.q_proj",
+    "self_attn.k_proj",
+    "self_attn.v_proj",
+    "self_attn.o_proj",
+    "mlp.gate_proj",
+    "mlp.up_proj",
+    "mlp.down_proj",
+)
 
 
 class OutputReconstructionError(ValueError):
@@ -536,7 +549,10 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     )
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--report", type=Path, required=True)
-    parser.add_argument("--projection", action="append", choices=DEFAULT_PROJECTIONS)
+    parser.add_argument(
+        "--projection", action="append", choices=SUPPORTED_PROJECTIONS,
+        help="repeat to fit an explicit projection set; defaults to O and down",
+    )
     parser.add_argument("--rows-per-sample", type=int, default=8)
     parser.add_argument("--validation-samples", type=int, default=2)
     parser.add_argument("--ridge", type=float, default=1.0e-3)

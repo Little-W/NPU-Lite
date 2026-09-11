@@ -14,6 +14,7 @@ from compiler.tvm_backend.qwen25_w4a8_output_reconstruction import (
     OutputReconstructionError,
     dynamic_a8_group_partials,
     load_reconstruction_corpora,
+    parse_args,
     refit_group_scales,
 )
 
@@ -88,6 +89,22 @@ class OutputReconstructionTests(unittest.TestCase):
         self.assertEqual(samples[1][-2], {"role": "assistant", "content": "answer-4-5"})
         self.assertEqual(samples[1][-1], {"role": "user", "content": "second"})
         self.assertEqual(provenance[0]["kind"], "qwen25_awq_persistent_oracle")
+
+    def test_all_linear_projection_roles_are_accepted(self) -> None:
+        arguments = [
+            "--checkpoint", "checkpoint", "--tokenizer", "tokenizer",
+            "--corpus", "corpus.json", "--output", "profile.npz",
+            "--report", "profile.json",
+        ]
+        for projection in (
+            "self_attn.q_proj", "self_attn.k_proj", "self_attn.v_proj",
+            "self_attn.o_proj", "mlp.gate_proj", "mlp.up_proj",
+            "mlp.down_proj",
+        ):
+            arguments.extend(("--projection", projection))
+        parsed = parse_args(arguments)
+        self.assertEqual(parsed.projection[-1], "mlp.down_proj")
+        self.assertEqual(len(parsed.projection), 7)
 
 
 if __name__ == "__main__":
