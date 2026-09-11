@@ -159,6 +159,20 @@ make qwen25-cmodel-static-position0
 不提供对话循环；其结果可用于逐层数值定位和周期分析。2026-09-11 重跑得到 output token
 `49653`、49,759,702 cycle，输出镜像与既有 MQR2 基线逐 byte 一致。
 
+SoC 逐层数值定位与连续性能执行使用两个明确入口：
+
+```sh
+# 携带逐层 CModel golden，逐层停机并比较 896 个 INT16 输出
+make qwen25-soc-numeric-package
+
+# 保留最终 token 校验，整条命令流只提交一次，用于 DDR timing 周期测量
+make qwen25-soc-numeric-performance-package
+make -C soc sim-qwen25-numeric VERILATOR_BUILD_JOBS=12
+```
+
+连续模式不包含逐层 Program clear、Event 重建、L1 检查点读取和 UART 层日志，因此只有
+该模式的 `program_cycles` 可用于 2.1 token/s 门限判断。
+
 ## 构建与运行 RTL SoC staged 首 token
 
 以下目标先重跑 CModel、导出与 composition SHA 绑定的 activation bundle，再生成连续

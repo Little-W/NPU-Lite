@@ -26,6 +26,7 @@ export TEMP := $(TEMP_ROOT)
 	qwen25-quant-cpu-first-token \
 	qwen25-cmodel-full-token qwen25-cmodel-full-prompt-token \
 	qwen25-soc-staged-package qwen25-soc-first-token qwen25-soc-numeric-package \
+	qwen25-soc-numeric-performance-package \
 	qwen35-native-plan \
 	lfm2-reference-chat lfm2-cmodel-chat-build lfm2-cmodel-chat clean
 
@@ -429,6 +430,16 @@ qwen25-soc-numeric-package: $(QWEN25_STATIC_FULL_DIR)/manifest.json
 			--output "$(QWEN25_SOC_NUMERIC_PACKAGE)" \
 			--cmodel-output "$(QWEN25_STATIC_FULL_DIR)/position0.out.bin" \
 			--expected-output-token "$(QWEN25_SOC_NUMERIC_EXPECTED_TOKEN)"
+
+qwen25-soc-numeric-performance-package: $(QWEN25_STATIC_FULL_DIR)/manifest.json
+	@test -f "$(QWEN25_STATIC_FULL_DIR)/position0.out.bin"
+	conda run --no-capture-output -n tf_2_18 env PYTHONPATH="$(PROJECT_ROOT)" \
+		python -m compiler.tvm_backend.qwen25_static_numeric_soc_package \
+			--artifact "$(QWEN25_STATIC_FULL_DIR)" \
+			--output "$(QWEN25_SOC_NUMERIC_PACKAGE)" \
+			--cmodel-output "$(QWEN25_STATIC_FULL_DIR)/position0.out.bin" \
+			--expected-output-token "$(QWEN25_SOC_NUMERIC_EXPECTED_TOKEN)" \
+			--continuous
 
 $(QWEN25_STATIC_PROMPT_DIR)/manifest.json: Makefile \
 		compiler/tvm_backend/qwen25_static_full_prompt.py \

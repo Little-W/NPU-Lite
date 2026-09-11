@@ -79,6 +79,7 @@ def build(
     cmodel_output: Path,
     expected_output_token: int,
     maximum_cycles: int = 120_000_000,
+    layer_diagnostic: bool = True,
     probe_stop_command: int | None = None,
     probe_l1_address: int | None = None,
     probe_expected: Path | None = None,
@@ -159,18 +160,29 @@ def build(
     if kv_file_offset <= 0 or parameters.stat().st_size != kv_file_offset + kv_bytes:
         raise Qwen25StaticNumericPackageError("parameter/KV image layout mismatch")
 
+    if probe_bytes and not layer_diagnostic:
+        raise Qwen25StaticNumericPackageError(
+            "diagnostic probes require layer diagnostic mode"
+        )
     table_offset = package.HEADER_BYTES
     debug_offset = table_offset + package.POSITION_RECORD_BYTES
-    checkpoints_offset = debug_offset + DEBUG_HEADER.size
-    expected_layers_offset = package._align(
-        checkpoints_offset + checkpoints.stat().st_size
-    )
-    probes_offset = package._align(expected_layers_offset + len(expected_layers))
-    probe_expected_offset = probes_offset + DEBUG_PROBE.size if probe_bytes else 0
-    commands_offset = package._align(
-        probe_expected_offset + len(probe_bytes)
-        if probe_bytes else probes_offset
-    )
+    if layer_diagnostic:
+        checkpoints_offset = debug_offset + DEBUG_HEADER.size
+        expected_layers_offset = package._align(
+            checkpoints_offset + checkpoints.stat().st_size
+        )
+        probes_offset = package._align(expected_layers_offset + len(expected_layers))
+        probe_expected_offset = probes_offset + DEBUG_PROBE.size if probe_bytes else 0
+        commands_offset = package._align(
+            probe_expected_offset + len(probe_bytes)
+            if probe_bytes else probes_offset
+        )
+    else:
+        checkpoints_offset = 0
+        expected_layers_offset = 0
+        probes_offset = 0
+        probe_expected_offset = 0
+        commands_offset = package._align(debug_offset)
     embedding_offset = package._align(commands_offset + commands.stat().st_size)
     weights_offset = package._align(embedding_offset + embedding.stat().st_size)
     constants_offset = weights_offset + WEIGHT_WINDOW_BYTES
@@ -242,17 +254,18 @@ def build(
             output.write(header)
             package._write_padding(output, table_offset)
             output.write(record)
-            package._write_padding(output, debug_offset)
-            output.write(debug_header)
-            package._write_padding(output, checkpoints_offset)
-            _copy_range(output, checkpoints, 0, checkpoints.stat().st_size)
-            package._write_padding(output, expected_layers_offset)
-            output.write(expected_layers)
-            if probe_bytes:
-                package._write_padding(output, probes_offset)
-                output.write(debug_probe)
-                package._write_padding(output, probe_expected_offset)
-                output.write(probe_bytes)
+            if layer_diagnostic:
+                package._write_padding(output, debug_offset)
+                output.write(debug_header)
+                package._write_padding(output, checkpoints_offset)
+                _copy_range(output, checkpoints, 0, checkpoints.stat().st_size)
+                package._write_padding(output, expected_layers_offset)
+                output.write(expected_layers)
+                if probe_bytes:
+                    package._write_padding(output, probes_offset)
+                    output.write(debug_probe)
+                    package._write_padding(output, probe_expected_offset)
+                    output.write(probe_bytes)
             package._write_padding(output, commands_offset)
             _copy_range(output, commands, 0, commands.stat().st_size)
             package._write_padding(output, embedding_offset)
@@ -288,10 +301,16 @@ def build(
         "expected_output_token_id": expected_output_token,
         "maximum_cycles": maximum_cycles,
         "command_count": command_count,
-        "layer_checkpoint_diagnostic": True,
-        "layer_checkpoint_count": LAYER_COUNT,
-        "layer_checkpoint_commands": list(checkpoint_values),
-        "expected_layers_sha256": hashlib.sha256(expected_layers).hexdigest(),
+        "execution_mode": "layer_diagnostic" if layer_diagnostic else "continuous",
+        "layer_checkpoint_diagnostic": layer_diagnostic,
+        "layer_checkpoint_count": LAYER_COUNT if layer_diagnostic else 0,
+        "layer_checkpoint_commands": (
+            list(checkpoint_values) if layer_diagnostic else []
+        ),
+        "expected_layers_sha256": (
+            hashlib.sha256(expected_layers).hexdigest()
+            if layer_diagnostic else None
+        ),
         "cmodel_output": str(cmodel_output.resolve()),
         "cmodel_output_sha256": _sha256_file(cmodel_output.resolve()),
         "diagnostic_probe": (
@@ -324,6 +343,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--cmodel-output", type=Path, required=True)
     parser.add_argument("--expected-output-token", type=int, required=True)
     parser.add_argument("--maximum-cycles", type=int, default=120_000_000)
+    parser.add_argument(
+        "--continuous", action="store_true",
+        help="run the complete command stream once without layer stop/readback overhead",
+    )
     parser.add_argument("--probe-stop-command", type=int)
     parser.add_argument("--probe-l1-address", type=lambda value: int(value, 0))
     parser.add_argument("--probe-expected", type=Path)
@@ -334,6 +357,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         cmodel_output=args.cmodel_output,
         expected_output_token=args.expected_output_token,
         maximum_cycles=args.maximum_cycles,
+        layer_diagnostic=not args.continuous,
         probe_stop_command=args.probe_stop_command,
         probe_l1_address=args.probe_l1_address,
         probe_expected=args.probe_expected,

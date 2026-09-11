@@ -2089,6 +2089,17 @@ python3 soc/tools/lfm2_static_decode_ddr_image.py verify \
   **40,927,564**，减少 3,572,339 cycle（**8.03%**）；100 MHz 诊断吞吐从
   2.2472 提升到 **2.4433 token/s**。DMA active 保持 38,054,220，Matrix MAC active
   保持 8,274,432，DMA/计算重叠由 2,237,042 增至 **5,849,173 cycle**。
+
+## 2026-09-11：分离 SoC 单 token 逐层诊断与连续性能执行
+
+- `qwen25_static_numeric_soc_package.py` 新增 `--continuous`。逐层诊断包继续携带
+  24 个层边界和 24×896 个 INT16 CModel golden；连续包仍校验同一个 CModel 输出
+  token、命令 SHA、权重及参数镜像，但不嵌入检查点载荷。
+- 裸机固件根据包中 `Q25DBG1` 头选择执行方式：有诊断头时逐层停机并逐元素比较；无诊断
+  头时调用生产路径 `qwen25_full_run_token()`，完整命令流只提交一次。这样最终周期不再包含
+  24 次人为的 Program clear、Event 重建、L1 读取和 UART 层日志开销。
+- 新增 `make qwen25-soc-numeric-performance-package` 生成连续执行包。单元测试覆盖两种
+  包布局，3 项 package 测试通过；RV64 `-O3 -Werror` 裸机程序重新构建通过。
 - 事件复用使命令数由 54,366 增至 74,262；新增命令是显式 EVENT_REARM，换取投影内部
   流水并行。数值与周期证据为
   `.work/logs/qwen25_static_full_parallel_projection_v2_position0_20260911.log`。该结果尚未达到

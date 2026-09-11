@@ -347,6 +347,21 @@ static void token_perf(uint32_t turn, uint32_t index, uint32_t context_length,
     puts_uart("\n");
 }
 
+static uint32_t numeric_package_has_layer_diagnostic(
+    const qwen25_full_session_t *session)
+{
+    const uint64_t offset = session->package.position_table_offset +
+                            session->package.position_record_bytes;
+    if (!package_range_valid(offset, QWEN25_NUMERIC_DEBUG_HEADER_BYTES,
+                             session->package.commands_offset)) {
+        return 0u;
+    }
+    return package_load_u64(session->package_bytes + offset) ==
+               QWEN25_NUMERIC_DEBUG_MAGIC &&
+           package_load_u32(session->package_bytes + offset + 8u) ==
+               QWEN25_NUMERIC_DEBUG_VERSION;
+}
+
 /* Execute the one-position numerical image at compiler-emitted layer
  * boundaries and compare every INT16 residual value with the CModel image.
  * This is a diagnostic path: repeated program stops and host L1 reads are not
@@ -648,8 +663,13 @@ int main(void)
         device.comparison_mode = 1u;
         device.oracle_mismatch = 0u;
         started = cycle_counter();
-        result = run_numeric_layer_diagnostic(
-            &session, UINT32_C(151644), &output);
+        if (numeric_package_has_layer_diagnostic(&session)) {
+            result = run_numeric_layer_diagnostic(
+                &session, UINT32_C(151644), &output);
+        } else {
+            result = qwen25_full_run_token(
+                &session, UINT32_C(151644), 1u, &output);
+        }
         device.oracle_armed = 0u;
         if (result != QWEN25_FULL_OK || device.oracle_mismatch != 0u ||
             output != session.package.reserved0) {
