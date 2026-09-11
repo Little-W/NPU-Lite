@@ -192,6 +192,18 @@ def dynamic_a8_group_partials(
     return result
 
 
+def quantized_linear_float(
+    inputs: np.ndarray, codes: np.ndarray, zero_points: np.ndarray,
+    scales: np.ndarray, *, group_size: int, clipping_ratio: float,
+) -> np.ndarray:
+    """Emulate the deployed A8×W4 linear value before Matrix output packing."""
+    partials = dynamic_a8_group_partials(
+        inputs, codes, zero_points, group_size=group_size,
+        clipping_ratio=clipping_ratio,
+    )
+    return np.einsum("rgn,gn->rn", partials, scales, optimize=True).astype(np.float32)
+
+
 def refit_group_scales(
     partials: np.ndarray,
     targets: np.ndarray,
@@ -550,7 +562,14 @@ def build_profile(args: argparse.Namespace) -> tuple[dict[str, Any], dict[str, n
     arrays: dict[str, np.ndarray] = {}
     records: list[dict[str, Any]] = []
     evaluations: list[dict[str, Any]] = []
-    for index, name in enumerate(sorted(samples)):
+    fitted_by_name: dict[str, tuple[np.ndarray, float]] = {}
+    def reconstruction_order(item: str) -> tuple[str, int]:
+        if item.endswith(".mlp.down_proj"):
+            return item.removesuffix(".mlp.down_proj"), 2
+        if item.endswith(".mlp.gate_proj") or item.endswith(".mlp.up_proj"):
+            return item.rsplit(".mlp.", 1)[0], 1
+        return item, 0
+    for index, name in enumerate(sorted(samples, key=reconstruction_order)):
         item = samples[name]
         if not item.train_inputs or not item.validation_inputs:
             raise OutputReconstructionError(f"{name} has no train/validation samples")
@@ -558,6 +577,18 @@ def build_profile(args: argparse.Namespace) -> tuple[dict[str, Any], dict[str, n
         train_outputs = np.concatenate(item.train_outputs, axis=0)
         validation_inputs = np.concatenate(item.validation_inputs, axis=0)
         validation_outputs = np.concatenate(item.validation_outputs, axis=0)
+        if args.block_aware_mlp_down and name.endswith(".mlp.down_proj"):
+            root = name.removesuffix(".mlp.down_proj")
+            gate = fitted_by_name.get(root + ".mlp.gate_proj")
+            up = fitted_by_name.get(root + ".mlp.up_proj")
+            if gate is not None and up is not None:
+                gate_item, up_item = samples[root + ".mlp.gate_proj"], samples[root + ".mlp.up_proj"]
+                def swiglu_input(source: np.ndarray) -> np.ndarray:
+                    g = quantized_linear_float(source, gate_item.codes, gate_item.zero_points, gate[0], group_size=gate_item.group_size, clipping_ratio=gate[1])
+                    u = quantized_linear_float(source, up_item.codes, up_item.zero_points, up[0], group_size=up_item.group_size, clipping_ratio=up[1])
+                    return (g / (1.0 + np.exp(-g)) * u).astype(np.float32)
+                train_inputs = swiglu_input(np.concatenate(gate_item.train_inputs, axis=0))
+                validation_inputs = swiglu_input(np.concatenate(gate_item.validation_inputs, axis=0))
         fitted, selection = select_clipping_reconstruction(
             train_inputs, train_outputs, validation_inputs, validation_outputs,
             item.codes, item.zero_points, item.scales, group_size=item.group_size,
@@ -579,6 +610,7 @@ def build_profile(args: argparse.Namespace) -> tuple[dict[str, Any], dict[str, n
             "clipping_candidates": selection["clipping_candidates"],
         }
         evaluations.append(record)
+        fitted_by_name[name] = (fitted, selection["activation_clipping_ratio"])
         if record["accepted"]:
             key = f"scale_{index}"
             arrays[key] = fitted.astype("<f4", copy=False)
@@ -648,6 +680,10 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         help="reject a projection whose unmodified A8 feature model does not match its teacher",
     )
     parser.add_argument("--clipping-ratio", type=float, default=1.0)
+    parser.add_argument(
+        "--block-aware-mlp-down", action="store_true",
+        help="fit down_proj against quantized gate/up SwiGLU inputs",
+    )
     parser.add_argument(
         "--clipping-candidate", type=float, action="append", default=[],
         help=("candidate per-token A8 clipping alpha; repeat to search per "

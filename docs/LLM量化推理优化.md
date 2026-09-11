@@ -1103,6 +1103,13 @@ NPU 加速器回答为不存在的“倒数压缩”“条件表达式”。第�
 输出经过 SiLU 和逐 token A8 后得到的 **实际 down 输入** 拟合 down scale，而不能继续使用 teacher
 SwiGLU 输入。
 
+### 10.21  Block-aware MLP down 候选
+
+新增 `--block-aware-mlp-down`。它先使用同层 gate/up 的 A8×W4 重构 scale 生成量化输出，计算
+`SiLU(gate)×up` 后再量化为 down 的真实输入；down 的 ridge target 仍是 AWQ teacher 的 MLP 输出。
+默认路径不变。该候选消除了 v17 中“用 teacher SwiGLU 输入拟合 runtime down”的主要合同失配，
+仍须经 held-out、logit 与开放会话三重门禁。
+
 新增原始资料：
 
 10. [ZeroQuant（NeurIPS 2022）](https://proceedings.neurips.cc/paper_files/paper/2022/file/adf7fa39d65e2983d724ff7da57f00ac-Paper-Conference.pdf)
