@@ -16,6 +16,10 @@
 
 `timescale 1ns/1ps
 
+// This model is a simulation-only target.  Hardware builds use the external
+// DDR AXI target, whose implementation is supplied by the Vivado MIG flow.
+`ifndef SYNTHESIS
+
 // -----------------------------------------------------------------------------
 // Sparse AXI4-Full DDR simulation target
 // -----------------------------------------------------------------------------
@@ -491,3 +495,5 @@ module ddr_sim_axi_controller #(
                           S_AXI_ARPROT, S_AXI_ARQOS};
 
 endmodule
+
+`endif

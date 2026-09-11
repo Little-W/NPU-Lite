@@ -179,42 +179,30 @@ module idu_id_pipe #(
     );
     assign csr_we_o = visible_inst_valid && csr_we;
 
-    // 译码信息总线的字段只在对应指令有效时被下游使用
-    // 因此所有字段共用 payload_update_en 作为写入使能
-    // FPGA 综合时显式使用 FDRE 的 R=0，使 RV32 中固定为零的译码位仍走 D 输入，不把指令 FIFO 的数据路径接入更严格的异步复位约束
-    // 该选择只改变寄存器的实现方式，不增加流水级，也不依赖五级流水配置
+    // 译码信息总线的字段只在对应指令有效时被下游使用，因此所有字段
+    // 共用 payload_update_en 作为写入使能。保持标准 RTL 描述，避免将
+    // Xilinx 专用触发器原语固定到该流水级。
     wire [`DECINFO_WIDTH-1:0] dec_info_bus_dnxt = dec_info_bus_i;
     wire [`DECINFO_WIDTH-1:0] dec_info_bus;
-`ifdef SYNTHESIS
+    generate
     for (genvar dec_info_bit = 0;
          dec_info_bit < `DECINFO_WIDTH;
-         dec_info_bit = dec_info_bit + 1) begin : gen_dec_info_force_d
+         dec_info_bit = dec_info_bit + 1) begin : gen_dec_info_payload
         // RV32 不使用 RV64 专用 WORD 和 ZEXT32 译码位，这两位直接接零，不实例化无效寄存器
         if (!ENABLE_RV64 &&
             ((dec_info_bit == `DECINFO_ALU_WORD) ||
              (dec_info_bit == `DECINFO_ALU_ZEXT32))) begin : gen_rv32_const
             assign dec_info_bus[dec_info_bit] = 1'b0;
         end else begin : gen_payload_ff
-            FDRE #(
-                .INIT(1'b0)
-            ) dec_info_bus_ff (
-                .C (clk),
-                .CE(payload_update_en),
-                .D (dec_info_bus_dnxt[dec_info_bit]),
-                .R (1'b0),
-                .Q (dec_info_bus[dec_info_bit])
+            gnrl_dffl #(1) dec_info_bus_ff (
+                .clk (clk),
+                .lden(payload_update_en),
+                .dnxt(dec_info_bus_dnxt[dec_info_bit]),
+                .qout(dec_info_bus[dec_info_bit])
             );
         end
     end
-`else
-    // 仿真模型保持通用寄存器；FPGA 的硬件实现在上面显式选定
-    gnrl_dffl #(`DECINFO_WIDTH) dec_info_bus_ff (
-        clk,
-        payload_update_en,
-        dec_info_bus_dnxt,
-        dec_info_bus
-    );
-`endif
+    endgenerate
     assign dec_info_bus_o = dec_info_bus;
 
     // 立即数传递

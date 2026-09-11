@@ -2359,6 +2359,7 @@ module axi_interconnect #(
     // peripheral targets.  ENABLE_DDR_SIM only affects address decode; the
     // dormant model is otherwise isolated from CPU timing and synthesis paths.
     generate
+`ifndef SYNTHESIS
     if (ENABLE_DDR_SIM) begin : gen_ddr_sim_target
     ddr_sim_axi_controller #(
         .C_S_AXI_ID_WIDTH  (C_AXI_ID_WIDTH),
@@ -2405,9 +2406,24 @@ module axi_interconnect #(
         assign ddr_sim_AXI_RID     = '0;
         assign ddr_sim_AXI_RDATA   = '0;
         assign ddr_sim_AXI_RRESP   = 2'b00;
+    assign ddr_sim_AXI_RLAST   = 1'b1;
+    assign ddr_sim_AXI_RVALID  = 1'b0;
+    end
+`else
+    begin : gen_no_ddr_sim_target
+        assign ddr_sim_AXI_AWREADY = 1'b0;
+        assign ddr_sim_AXI_WREADY  = 1'b0;
+        assign ddr_sim_AXI_BID     = '0;
+        assign ddr_sim_AXI_BRESP   = 2'b00;
+        assign ddr_sim_AXI_BVALID  = 1'b0;
+        assign ddr_sim_AXI_ARREADY = 1'b0;
+        assign ddr_sim_AXI_RID     = '0;
+        assign ddr_sim_AXI_RDATA   = '0;
+        assign ddr_sim_AXI_RRESP   = 2'b00;
         assign ddr_sim_AXI_RLAST   = 1'b1;
         assign ddr_sim_AXI_RVALID  = 1'b0;
     end
+`endif
     endgenerate
 
     // Every crossbar target gets the same complete AXI4-Full boundary.  The
