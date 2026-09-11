@@ -10,6 +10,7 @@ is the fast CPU implementation of the NPU quantized design.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import math
 import os
@@ -87,6 +88,7 @@ COMPOSITION_ID_BYTES = 20
 QUANT_CONTRACT_NAME = "npu.quantization.contract.v1"
 CHANNEL_SMOOTH_TENSOR_NAME = "npu.quantization.channel_smooth.v1"
 CHANNEL_SMOOTH_FORMAT = "transformer_npu.qwen25_awq_channel_smooth.v1"
+OUTPUT_RECONSTRUCTION_FORMAT = "transformer_npu.qwen25_awq_output_reconstruction.v1"
 QUANT_CONTRACT_COLUMNS = 24
 INT8_TO_INT16_SCALE = 127.0 / 32767.0
 QUANT_FLAG_DYNAMIC_LINEAR_A8 = 1 << 0
@@ -297,6 +299,14 @@ def _calibration_scale(calibration: dict[str, object], name: str) -> float:
     return scale
 
 
+def _sha256_file(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as stream:
+        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
 def _channel_smooth_maps(
     path: Path | None, *, layers: int, hidden_size: int, group_size: int
 ) -> tuple[dict[str, np.ndarray], dict[str, np.ndarray], np.ndarray | None]:
@@ -352,6 +362,79 @@ def _channel_smooth_maps(
             for name in consumers:
                 weight_factors[name] = factors
     return norm_factors, weight_factors, encoded
+
+
+def _output_reconstruction_scales(
+    path: Path | None, *, layers: int, group_size: int,
+    channel_smooth_profile: Path | None,
+) -> dict[str, np.ndarray]:
+    """Load fixed-code output-aware AWQ scale replacements from an NPZ profile."""
+    if path is None:
+        return {}
+    try:
+        with np.load(path.resolve(), allow_pickle=False) as archive:
+            if "metadata_json" not in archive.files:
+                raise QwenInt8Error("output reconstruction profile has no metadata")
+            metadata = json.loads(str(archive["metadata_json"].item()))
+            model = metadata.get("model") if isinstance(metadata, dict) else None
+            weights = metadata.get("weights") if isinstance(metadata, dict) else None
+            bound_smooth = metadata.get("channel_smooth") if isinstance(metadata, dict) else None
+            if (
+                not isinstance(metadata, dict)
+                or metadata.get("format") != OUTPUT_RECONSTRUCTION_FORMAT
+                or not isinstance(model, dict)
+                or model.get("layers") != layers
+                or model.get("group_size") != group_size
+                or not isinstance(weights, list)
+                or not weights
+            ):
+                raise QwenInt8Error("output reconstruction profile geometry is invalid")
+            if bound_smooth is None:
+                if channel_smooth_profile is not None:
+                    raise QwenInt8Error(
+                        "output reconstruction profile was fitted without channel SmoothQuant"
+                    )
+            elif (
+                not isinstance(bound_smooth, dict)
+                or not isinstance(bound_smooth.get("sha256"), str)
+                or channel_smooth_profile is None
+                or bound_smooth["sha256"] != _sha256_file(channel_smooth_profile)
+            ):
+                raise QwenInt8Error(
+                    "output reconstruction profile is bound to a different channel SmoothQuant profile"
+                )
+            result: dict[str, np.ndarray] = {}
+            for item in weights:
+                if not isinstance(item, dict):
+                    raise QwenInt8Error("output reconstruction profile weight is invalid")
+                name = item.get("name")
+                key = item.get("array")
+                shape = item.get("shape")
+                if (
+                    not isinstance(name, str)
+                    or not isinstance(key, str)
+                    or not isinstance(shape, list)
+                    or len(shape) != 2
+                    or key not in archive.files
+                    or name in result
+                ):
+                    raise QwenInt8Error("output reconstruction profile weight is invalid")
+                scale = np.asarray(archive[key], dtype=np.float32)
+                expected_shape = tuple(int(value) for value in shape)
+                if (
+                    scale.shape != expected_shape
+                    or scale.shape[0] == 0
+                    or scale.shape[1] == 0
+                    or not np.all(np.isfinite(scale))
+                    or np.any(scale <= 0.0)
+                ):
+                    raise QwenInt8Error("output reconstruction scale is invalid")
+                result[name] = np.ascontiguousarray(scale)
+    except (OSError, ValueError, json.JSONDecodeError) as error:
+        raise QwenInt8Error(
+            f"cannot read output reconstruction profile {path}: {error}"
+        ) from error
+    return result
 
 
 def _requantize_smoothed_awq(weights: object, factors: np.ndarray) -> object:
@@ -602,6 +685,12 @@ def export(args: argparse.Namespace) -> None:
         hidden_size=config.hidden_size,
         group_size=group_size,
     )
+    output_reconstruction = _output_reconstruction_scales(
+        args.output_reconstruction_profile,
+        layers=config.num_hidden_layers,
+        group_size=group_size,
+        channel_smooth_profile=args.channel_smooth_profile,
+    )
 
     vocab, byte_ids, merges, special_ids = tokenizer_tables(
         tokenizer_dir, config.vocab_size
@@ -750,6 +839,18 @@ def export(args: argparse.Namespace) -> None:
                             f"channel SmoothQuant weight shape mismatch for {weight_name}"
                         )
                     weights = _requantize_smoothed_awq(weights, factors)
+                fitted_scales = output_reconstruction.get(weight_name)
+                if fitted_scales is not None:
+                    if fitted_scales.shape != weights.scales.shape:
+                        raise QwenInt8Error(
+                            f"output reconstruction scale shape mismatch for {weight_name}"
+                        )
+                    weights = type(weights)(
+                        codes=weights.codes,
+                        zero_points=weights.zero_points,
+                        scales=fitted_scales,
+                        group_size=weights.group_size,
+                    )
                 signed_codes = weights.signed_codes
                 packed = pack_direct_grouped_matrix_b(
                     signed_codes, group_size, dtype="int4"
@@ -861,7 +962,8 @@ def export(args: argparse.Namespace) -> None:
         f"({file_bytes} bytes, group_size={group_size}, "
         f"shared_integer_templates={len(templates)}, "
         f"quant_profile={args.quant_profile}, "
-        f"channel_smooth={args.channel_smooth_profile is not None})"
+        f"channel_smooth={args.channel_smooth_profile is not None}, "
+        f"output_reconstruction={args.output_reconstruction_profile is not None})"
     )
 
 
@@ -883,6 +985,11 @@ def parse_args() -> argparse.Namespace:
         "--channel-smooth-profile",
         type=Path,
         help="optional per-channel SmoothQuant/requantization profile",
+    )
+    parser.add_argument(
+        "--output-reconstruction-profile",
+        type=Path,
+        help="optional fixed-code output-aware AWQ group-scale NPZ profile",
     )
     args = parser.parse_args()
     if args.vocab_chunk < 8 or args.vocab_chunk > 4096 or args.vocab_chunk % 8:

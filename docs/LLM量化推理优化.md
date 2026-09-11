@@ -921,6 +921,37 @@ W4 group-128 的静态 per-output multiplier/shift；各 group 的未舍入定�
 0.5B 模型能力。v11 的结论限定为“per-token A8 整数 Matrix 数值合同正向”，不能替代开放
 长对话验收；下一步仍需做 block reconstruction、clipping 搜索或敏感层混合精度。
 
+### 10.14  固定 W4 码本的 output-aware ridge reconstruction 首轮判读
+
+依据外部审查建议，实现了
+`compiler/tvm_backend/qwen25_w4a8_output_reconstruction.py`。该工具不改动 AWQ 的
+INT4 code、affine zero point、group-128 边界或存储 ABI；它从应用同一份 channel-smooth
+profile 的 AWQ teacher 中采集 `o_proj`、`down_proj` 的真实输入和输出，将 runtime 的
+per-token symmetric A8 partial sum 作为特征，并对每个 group/output-channel 的 W4 scale
+作有界 ridge 拟合。拟合范围限制为原 scale 的 `[0.75, 1.25]`，独立保留两条 calibration
+样本；未降低该 Linear 保留集误差的 scale 不写入候选 profile。
+
+该实验验证了方案的一个必要条件：拟合依据是量化后的 $P_{g,j}$，不是静态权重元素 MSE；group
+累加仍遵循公共指数宽定点、末端一次 RNE 的 Matrix 合同。基线 $\alpha=1.0$ 中有 12 个投影
+通过 Linear 保留集筛选，平均相对 L2 从 `0.02488169` 降至 `0.02483280`；候选包 `v12` 的
+SHA-256 为 `d479204a781d238edef0308dbd65cadcc58fc37896cb11f3274064d558e7ffcd`，短事实门禁
+四项均通过。
+
+但是端到端固定历史否定了把这项局部收益直接部署。以 Python AWQ 的“你好”30-token 轨迹写入
+相同 KV 后，v12 是 **24/30** top-1 一致、top-32 平均重合 **23.7/32**；v11 原基线为
+**25/30**、**23.6/32**。只替换后层 4 个投影的消融同样为 **24/30**、**23.77/32**。因此
+该校准集和“逐 Linear 相对 L2”目标不足以预测 token logits；v12 仅作为否定实验保存，不进入
+默认导出路径。
+
+同步测试了 $\alpha=0.98$ 和 $\alpha=0.95$。它们的局部保留集指标分别为
+`0.02514087 → 0.02465754`（16 个投影）和 `0.02849886 → 0.02582122`（30 个投影），说明
+clipping 与输出重构存在可利用的联合空间。但当前 CPU/Matrix 量化合同尚未传递 layer 的
+$\alpha$，实际 runtime 仍以 $\alpha=1$ 生成 A8 scale；这些数值不能直接用于部署。后续
+必须先把 $\alpha$ 作为每 Linear 的静态 Matrix 配置传递，并用 held-out **block output +
+teacher-forced logits** 的双门禁选择；更大的代表性校准语料、按 block 的 reconstruction 和
+仅对确实改善端到端 logits 的 layer-rescue 是下一轮条件。`FP32_MAC` 仍只作为少数无法通过
+该门禁的边界回退。
+
 新增原始资料：
 
 10. [ZeroQuant（NeurIPS 2022）](https://proceedings.neurips.cc/paper_files/paper/2022/file/adf7fa39d65e2983d724ff7da57f00ac-Paper-Conference.pdf)

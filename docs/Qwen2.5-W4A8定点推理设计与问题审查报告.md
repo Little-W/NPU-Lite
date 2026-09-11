@@ -525,6 +525,20 @@ v11 目前仅是 CPU golden，尚未成为公开 NPU ABI，也没有完成 RTL�
 第三轮还出现“哨河”和“DRA”等偏移，故长对话质量没有通过。该结果说明动态输出 scale 修复了
 短门禁和主要算术误差，但还不足以免除 block reconstruction、裁剪搜索或敏感层混合精度。
 
+### 11.3  对 output-aware 固定码本方案的首轮实验结论
+
+按本报告建议实现的 output-aware ridge 工具保持 AWQ W4 code/zero point 不变，以真实
+per-token A8 partial sum 拟合 `o_proj` 和 `down_proj` 的 group/output scale。它在独立的
+Linear 保留集上获得小幅误差下降，却没有通过更关键的端到端门禁：固定“你好”的 30-token
+Python AWQ 历史下，全部通过局部筛选的候选为 24/30 top-1 一致、23.7/32 top-32 重合，低于
+v11 的 25/30、23.6/32；只启用后层 4 个投影同为 24/30。由此确认该方案值得保留为主线架构，
+但“逐 Linear MSE 下降”不能作为 profile 的接受标准。
+
+`alpha=0.98`、`0.95` 的 clipping 搜索也在 Linear 保留集上显示更大改善，但当前 Matrix
+合同未将每层 alpha 传递到运行时，不能将其误当成部署结果。下一版必须先增加该静态配置，再以
+代表性扩充语料、held-out block output、teacher-forced logits 和开放多轮语义四级门禁共同选择
+scale、alpha 和 layer-rescue。详见 `LLM量化推理优化.md` 第 10.14 节。
+
 ## 12  资料与术语说明
 
 报告中的测试值来自列出的本地日志，未把 CModel 或 SoC 结果写成已完成结果。`量化`、
