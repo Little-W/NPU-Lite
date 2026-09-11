@@ -471,6 +471,21 @@ CPU golden 先使用带溢出检查的 INT64；若实际最坏值可能超过 IN
 测量，再决定 RTL 位宽。修复验收依次采用：单 Linear 随机/边界向量、24 层 teacher-forced
 checkpoint、事实门禁和开放中文对话。
 
+### 11.1 固定轨迹证据与 scale-only 折叠边界
+
+新增的跨后端 teacher-forcing 使用同一条 Python 生成 token 序列驱动 Python AWQ 与 CPU
+W4A8，两端均在强制 token 写入 KV 前记录 top-32 logits。“你好”的 30 个生成位置中，v7
+有 26 个位置保持相同 top-1，强制 token 在 CPU top-32 中为 30/30；首次翻转时参考 token
+仍位于 CPU 第 3 名。该结果支持“局部 logit 排序误差经采样放大”的判断，也给后续 scale
+优化提供了不受采样分叉干扰的验收方式。
+
+保持 W4 code/zero point、仅按静态权重最小二乘改变 group scale 的候选没有通过事实门禁。
+根因是 AWQ 每个 group/output 只有一个 scale，无法表达 SmoothQuant 在同一 group 内施加的
+不同逐输入通道 factor；继续把 Norm gamma 除以这些 factor 会破坏原模型等价关系。因而
+“只改 scale”仍可采用，但优化目标必须是代表性激活上的完整 Linear/block 输出，而不能是
+逐权重重构。正式硬件候选使用 Matrix multiplier/shift 的公共指数宽累加和一次最终舍入，
+避免把每组部分和送往 Complex `FP32_MAC`；后者只作为精度上界与选择性兜底。
+
 外部意见同时说明，本报告原先提出的“多样本 percentile”并非唯一实现。更适合当前硬件的
 第一步是离线搜索每层或每类 Linear 的裁剪系数 $\rho$，运行时仍只计算 group/token amax：
 

@@ -30,6 +30,7 @@ except ImportError:
 
 
 MAX_FRAME_BYTES = 16 * 1024 * 1024
+MAX_TEACHER_FORCE_TOKENS = 4096
 
 
 def requested_logit_topk() -> int:
@@ -47,6 +48,30 @@ def requested_logit_topk() -> int:
     if not 1 <= value <= 32:
         raise QwenInt8Error("QWEN_CHAT_LOGITS_TOPK must be an integer in 1..32")
     return value
+
+
+def requested_teacher_force_ids() -> tuple[int, ...]:
+    """Return an optional fixed token path for cross-backend logit probes."""
+
+    setting = os.environ.get("QWEN_CHAT_TEACHER_FORCE_IDS")
+    if setting is None or setting == "":
+        return ()
+    fields = setting.split(",")
+    if not 1 <= len(fields) <= MAX_TEACHER_FORCE_TOKENS:
+        raise QwenInt8Error(
+            "QWEN_CHAT_TEACHER_FORCE_IDS must contain 1..4096 token IDs"
+        )
+    result: list[int] = []
+    for field in fields:
+        if not field.isascii() or not field.isdecimal():
+            raise QwenInt8Error(
+                "QWEN_CHAT_TEACHER_FORCE_IDS must be comma-separated unsigned integers"
+            )
+        value = int(field, 10)
+        if value > 0xFFFFFFFF:
+            raise QwenInt8Error("teacher-forced token ID exceeds uint32")
+        result.append(value)
+    return tuple(result)
 
 
 def trace_logit_topk(torch_module: Any, logits: Any, index: int, position: int) -> None:
@@ -195,6 +220,7 @@ class CudaConversationEngine:
         self.repetition_penalty = repetition_penalty
         self.seed = seed
         self.random = random.Random(seed)
+        self.teacher_force_ids = requested_teacher_force_ids()
         self.reset()
 
     def reset(self) -> None:
@@ -289,14 +315,27 @@ class CudaConversationEngine:
                 )
                 cache = outputs.past_key_values
                 logits = outputs.logits[:, -1, :]
-                for token_index in range(self.max_new_tokens):
+                generation_limit = (
+                    min(self.max_new_tokens, len(self.teacher_force_ids))
+                    if self.teacher_force_ids
+                    else self.max_new_tokens
+                )
+                for token_index in range(generation_limit):
                     trace_logit_topk(
                         self.torch,
                         logits,
                         token_index,
                         len(prompt_ids) + token_index,
                     )
-                    token_id = self._select_token(logits, prompt_ids + generated)
+                    token_id = (
+                        self.teacher_force_ids[token_index]
+                        if self.teacher_force_ids
+                        else self._select_token(logits, prompt_ids + generated)
+                    )
+                    if token_id >= int(logits.shape[-1]):
+                        raise QwenInt8Error(
+                            f"teacher-forced token ID {token_id} exceeds vocabulary"
+                        )
                     if os.environ.get("QWEN_CHAT_TOKEN_TRACE") is not None:
                         print(
                             "QWEN_PYTHON_TOKEN_TRACE "
@@ -314,7 +353,7 @@ class CudaConversationEngine:
                     )
                     if on_token is not None:
                         on_token(rendered)
-                    if token_index + 1 < self.max_new_tokens:
+                    if token_index + 1 < generation_limit:
                         next_token = self.torch.tensor(
                             [[token_id]], dtype=self.torch.long, device=self.device
                         )

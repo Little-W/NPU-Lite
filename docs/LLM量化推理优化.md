@@ -832,6 +832,39 @@ logits：v6 和 v7 的 Python top-1 命中率均为 8/10、平均 top-8 重合�
 7/10，top-8 重合升到 5.3/8，但 logit-gap MAE 恶化到 0.9005；三轮事实第二轮把 `314159`
 输出为 `1234567891`，第三轮继续传播错误数字。该候选判负，当前不能直接移除平滑。
 
+### 10.12  固定 token 诊断与保持 W4 码本的 scale-only 反例
+
+Python 与 CPU 对话后端新增相同的 teacher-forcing 诊断入口。环境变量
+`QWEN_CHAT_TEACHER_FORCE_IDS` 固定两端每一步写入 KV 的 token，`QWEN_CHAT_LOGITS_TOPK` 在写入
+前导出候选 logits；因此后续位置始终使用相同历史，不会把第一次采样分叉误判为量化误差继续
+增长。对“你好”的 Python 30-token 轨迹执行固定历史后，v7 在 30 个位置中有 26 个 top-1
+与 Python 相同，目标 token 在 CPU top-32 中为 30/30，平均 top-32 重合为 24.2/32。第一次
+top-1 翻转发生在第 3 个生成位置：Python 的 token `112169` 在 CPU 中仍排第 3。共同 token
+相对各自 top-1 的 logit-gap MAE 均值为 1.2731。结果表明当前主要问题是相近候选的局部排序
+误差被自由采样放大，不是 tokenizer、上下文或模型结构整体失效。详细逐位置数据保存在
+`.work/logs/qwen25_v7_nihao_teacher30_comparison_20260911.json`。
+
+随后验证了保持全部 W4 code 和 zero point、只按固定码本最小二乘拟合 AWQ group scale 的
+候选。对一个 group 内的逐输入通道平滑因子 $f_i$，固定
+$c_i=q_i-z$ 时采用
+
+$$
+s'_w=s_w\frac{\sum_i c_i^2f_i}{\sum_i c_i^2}.
+$$
+
+候选包 SHA-256 为
+`ad49c5d4bb0ef6bd1503c9f87f84d5f5b85df1fb0686d80363a47e08717c45b9`。它虽然避免了二次 W4
+编码，却无法精确表示 group 内不同的 $f_i$；同时 Norm gamma 已除以逐通道 factor，近似权重
+不能恢复等价变换。三轮事实门禁立即退化为“回答问题/回答该”循环，全部四项检查失败且没有
+停止，因此该简单 scale-only 折叠判负，实验接口不进入正式导出器。
+
+后续保持原生 W4 码本的可行方向改为**校准激活上的输出重构**：以实际 group-dynamic A8
+部分和作为回归特征，直接拟合每个 group/output-channel 的 scale，使完整 $XW$ 或 block 输出
+逼近 Python/AWQ teacher，而不是只拟合静态权重元素。正式 SoC 路径优先采用 Matrix Q31
+multiplier/shift；所有 group 的定点乘积先对齐到公共指数域并宽累加，最后只执行一次 RNE 和
+饱和。`FP32_MAC` 保留为精度基线和少量无法通过整数门禁的敏感边界，不作为每个 AWQ group
+的默认缩放通路。
+
 新增原始资料：
 
 10. [ZeroQuant（NeurIPS 2022）](https://proceedings.neurips.cc/paper_files/paper/2022/file/adf7fa39d65e2983d724ff7da57f00ac-Paper-Conference.pdf)

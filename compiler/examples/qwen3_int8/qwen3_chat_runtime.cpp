@@ -111,6 +111,40 @@ std::size_t requested_logit_topk() {
   return static_cast<std::size_t>(value);
 }
 
+std::vector<std::uint32_t> requested_teacher_force_ids() {
+  const char *setting = std::getenv("QWEN_CHAT_TEACHER_FORCE_IDS");
+  if (setting == nullptr || setting[0] == '\0') {
+    return {};
+  }
+  constexpr std::size_t kMaximumTokens = 4096U;
+  std::vector<std::uint32_t> result;
+  const char *cursor = setting;
+  while (*cursor != '\0') {
+    if (*cursor < '0' || *cursor > '9') {
+      fail("QWEN_CHAT_TEACHER_FORCE_IDS must be comma-separated unsigned integers");
+    }
+    char *end = nullptr;
+    errno = 0;
+    const unsigned long value = std::strtoul(cursor, &end, 10);
+    if (errno != 0 || end == cursor ||
+        value > std::numeric_limits<std::uint32_t>::max()) {
+      fail("QWEN_CHAT_TEACHER_FORCE_IDS contains an invalid token ID");
+    }
+    result.push_back(static_cast<std::uint32_t>(value));
+    if (result.size() > kMaximumTokens) {
+      fail("QWEN_CHAT_TEACHER_FORCE_IDS exceeds 4096 token IDs");
+    }
+    if (*end == '\0') {
+      break;
+    }
+    if (*end != ',' || end[1] == '\0') {
+      fail("QWEN_CHAT_TEACHER_FORCE_IDS must be comma-separated unsigned integers");
+    }
+    cursor = end + 1;
+  }
+  return result;
+}
+
 void trace_logit_topk(const std::vector<float> &logits, std::size_t index,
                       std::size_t position) {
   const std::size_t count = std::min(requested_logit_topk(), logits.size());
@@ -4211,16 +4245,26 @@ public:
       std::string pending_utf8;
       std::vector<std::uint32_t> generated;
       generated.reserve(options_.max_new_tokens);
+      const std::vector<std::uint32_t> teacher_force_ids =
+          requested_teacher_force_ids();
+      const std::size_t generation_limit = teacher_force_ids.empty()
+          ? options_.max_new_tokens
+          : std::min(options_.max_new_tokens, teacher_force_ids.size());
       std::size_t generated_tokens = 0;
       const std::uint32_t think_start = package_.config().has_thinking_tokens
           ? package_.token_id("<think>") : 0U;
       const std::uint32_t think_end = package_.config().has_thinking_tokens
           ? package_.token_id("</think>") : 0U;
-      for (std::size_t index = 0; index < options_.max_new_tokens; ++index) {
+      for (std::size_t index = 0; index < generation_limit; ++index) {
         trace_logit_topk(logits, index, cached_tokens_.size());
-        const std::uint32_t token = options_.do_sample
-            ? sampler_.select(logits, cached_tokens_, options_)
-            : linear_.argmax(logits);
+        const std::uint32_t token = !teacher_force_ids.empty()
+            ? teacher_force_ids[index]
+            : options_.do_sample
+                  ? sampler_.select(logits, cached_tokens_, options_)
+                  : linear_.argmax(logits);
+        if (token >= logits.size()) {
+          fail("teacher-forced token ID exceeds vocabulary");
+        }
         if (std::getenv("QWEN_CHAT_TOKEN_TRACE") != nullptr) {
           std::cerr << "QWEN_CHAT_TOKEN_TRACE index=" << index
                     << " token_id=" << token << '\n';
@@ -4245,7 +4289,7 @@ public:
             pending_utf8.erase(0U, complete);
           }
         }
-        if (index + 1U < options_.max_new_tokens) {
+        if (index + 1U < generation_limit) {
           logits = session_->forward({token});
           cached_tokens_.push_back(token);
         }

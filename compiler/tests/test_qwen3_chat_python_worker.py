@@ -7,15 +7,18 @@ import types
 import unittest
 from contextlib import nullcontext
 from pathlib import Path
+from unittest.mock import patch
 
 import numpy as np
 
 from compiler.examples.qwen3_int8.chat_python_worker import (
     ChatProtocolError,
     CudaConversationEngine,
+    QwenInt8Error,
     generation_stop_tokens,
     parse_args,
     read_frame,
+    requested_teacher_force_ids,
     write_frame,
 )
 
@@ -84,6 +87,36 @@ class Qwen3ChatPythonWorkerTests(unittest.TestCase):
         self.assertEqual(options.top_k, 20)
         self.assertEqual(options.repetition_penalty, 1.1)
         self.assertEqual(options.seed, 42)
+
+    def test_teacher_force_ids_are_strict_and_bounded(self) -> None:
+        with patch.dict(
+            "os.environ", {"QWEN_CHAT_TEACHER_FORCE_IDS": "108386,151645"}
+        ):
+            self.assertEqual(requested_teacher_force_ids(), (108386, 151645))
+        for invalid in ("1,", "-1", "1,,2", "4294967296"):
+            with self.subTest(invalid=invalid), patch.dict(
+                "os.environ", {"QWEN_CHAT_TEACHER_FORCE_IDS": invalid}
+            ):
+                with self.assertRaisesRegex(QwenInt8Error, "teacher|TEACHER"):
+                    requested_teacher_force_ids()
+
+    def test_teacher_force_follows_fixed_token_path(self) -> None:
+        model = _FakeModel()
+        with patch.dict("os.environ", {"QWEN_CHAT_TEACHER_FORCE_IDS": "2,1,9"}):
+            engine = CudaConversationEngine(
+                _FakeTokenizer(),
+                model,
+                _FakeTorch(),
+                "cuda:0",
+                max_new_tokens=4,
+                max_context_tokens=16,
+                enable_thinking=False,
+                system_prompt=None,
+            )
+        self.assertEqual(engine.ask("你好"), "好你")
+        self.assertEqual(model.calls[0], ([[5, 6]], None))
+        self.assertEqual(model.calls[1], ([[2]], "cache-1"))
+        self.assertEqual(model.calls[2], ([[1]], "cache-2"))
 
     def test_utf8_frame_round_trip(self) -> None:
         stream = io.BytesIO()

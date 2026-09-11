@@ -2288,3 +2288,15 @@ python3 soc/tools/lfm2_static_decode_ddr_image.py verify \
 - 无 channel smooth 的严格 A/B 在事实门禁中把 `314159` 错成 `1234567891`，top-1 命中降到
   7/10，logit-gap MAE 升到 0.9005，故判负。平滑 v7 的单次开放三轮仍出现 QWQ/QQQ 概念
   退化，当前只作为软硬件合同和数值误差的正向里程碑，不登记为长对话精度完成。
+
+## 2026-09-11：跨后端固定 token logits 诊断
+
+- Python AWQ 与 CPU W4A8 对话后端支持通过 `QWEN_CHAT_TEACHER_FORCE_IDS` 接收相同的强制
+  token 序列，并在每步强制写入 KV 前输出 top-k logits。输入校验拒绝空列表、非数字、越界
+  token 和超过 4096 项的序列；自由采样行为保持不变。
+- “你好”30-token 固定轨迹中，v7 与 Python 的 top-1 一致率为 26/30，强制 token 在 CPU
+  top-32 中为 30/30，平均 top-32 重合为 24.2/32。该工具能够定位第一次量化排序翻转，后续
+  量化候选不再用分叉后的自由采样 logits 判断误差积累。
+- 远端执行 22 项量化/worker 测试通过，`-O3 -fopenmp -march=native` CPU 对话程序构建通过。
+  固定 W4 码本的简单 scale-only 权重拟合在三轮事实门禁失败，负向数值结论记入量化专题，
+  不作为功能里程碑合入。
