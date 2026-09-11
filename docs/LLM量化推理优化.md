@@ -1019,6 +1019,33 @@ Attention/Softmax 和 SwiGLU 都已经走 float reference。它不能用于证�
 才允许写入 profile。这个阈值是防止 ABI/feature 失配的安全门，而不是精度通过线；Q/K/V 的
 正确 reconstruction 仍需先统一 teacher hook、SmoothQuant 变换和导出 Matrix 的 feature 定义。
 
+### 10.17  将 clipping $\alpha$ 接入实际 Matrix A8 路径
+
+此前 $\alpha=0.98/0.95$ 只在离线 feature 中生效，CPU Matrix runtime 仍按 `amax/127` 量化，
+所以不能构成部署实验。本轮将 output-reconstruction profile 的每个 Linear `activation_clipping_ratio`
+导出成可选的 `weight:clip` FP32 标量 tensor；未配置该 tensor 的旧 package 默认 $\alpha=1$，保持
+ABI 行为。CPU Matrix 读取该静态配置后用
+
+$$
+s^A_t=\max(\alpha\max_i|x_{t,i}|/127,2^{-24}),
+\qquad q^A_{t,i}=\operatorname{clip}_{[-128,127]}(
+\operatorname{RNE}(x_{t,i}/s^A_t)).
+$$
+
+因此 clipping 只改变 A8 scale 和饱和点，不增加每元素浮点运算；后续硬件可将相同静态 $\alpha$
+存入 Linear 配置表，由 Matrix A8 scale/LZC 流水读取。实现提交为 `0d9d70a`，远端单元测试与
+`-O3` C++ 编译均通过。
+
+使用原 $\alpha=0.98$、仅包含兼容 `o_proj/down_proj` 的 profile 导出 v15，包 SHA-256 为
+`008a7c607ab9a7eb60028c6b7d7a6882ae53971350dacef505c8f5d71851a9ba`。三轮事实门禁通过，输出
+“已记住。”、`314159`、`Qwen 314159` 并全部自然停止，报告为
+`.work/logs/qwen25_cpu_v15_clip098_fact_gate_remote_20260912.json`。相同 Python AWQ 强制历史的
+30-position 对照仍是 **25/30** top-1 一致，但 top-32 平均重合从 v13 的 `23.9333/32` 增至
+**24.0000/32**，错位位置仍为 `[2,17,24,25,26]`。这证明 $\alpha$ 已进入实际运行路径且没有破坏
+短会话；改善幅度不足以替代开放三轮语义门禁，v15 正在以同一 3×341-token sampling 合同运行
+长对话验证，日志目标为
+`.work/logs/qwen25_cpu_v15_clip098_open_three_turn_1023_remote_20260912.log`。
+
 新增原始资料：
 
 10. [ZeroQuant（NeurIPS 2022）](https://proceedings.neurips.cc/paper_files/paper/2022/file/adf7fa39d65e2983d724ff7da57f00ac-Paper-Conference.pdf)
