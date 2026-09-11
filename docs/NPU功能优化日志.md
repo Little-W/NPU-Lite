@@ -2032,3 +2032,16 @@ python3 soc/tools/lfm2_static_decode_ddr_image.py verify \
   三轮发布验收。正式 SoC 路径仍使用 NPU Top-K 候选与 temperature 0.7、top-p 0.8、
   top-k 20、repetition penalty 1.1、seed 42；性能唯一门槛为 DDR timing 开启时
   2.1 token/s。
+
+### SoC 2.1 token/s 定向性能计数
+
+- 完整 token CModel runner 新增 DMA stall、Matrix 任务重叠、Matrix/Complex 重叠、
+  Matrix hazard/operand stall 和 Complex active 计数。对同一 GQA-L1/连续补槽图复跑后，
+  输出 token `49653` 和总周期 **44,499,903** 均保持不变。
+- 计数结果为 DMA active 38,054,220、DDR 读取 269,798,016 byte/135,113 次事务、
+  DMA/compute overlap 2,237,042、Complex active 353,747；DMA stall、Matrix hazard stall、
+  Matrix operand stall 和 L1 bank stall 均为 0。说明当前 CModel 内没有局部握手阻塞，
+  性能主要受大量短 DDR 事务和图级顺序依赖限制。按 100 MHz 折合 2.2472 token/s，
+  相对 SoC 2.1 门槛仅有 3,119,144 cycle（6.55%）余量，必须以 DDR timing RTL 实测确认。
+  证据日志为
+  `.work/logs/qwen25_static_full_gqa_kv_l1_stream_telemetry_position0_20260911.log`。

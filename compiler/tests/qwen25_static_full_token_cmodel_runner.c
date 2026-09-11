@@ -292,7 +292,10 @@ int main(int argc, char **argv)
            " post_layer_dma=%" PRIu64 " post_layer_matrix_mac=%" PRIu64
            " ddr_read_bytes=%" PRIu64 " ddr_read_transactions=%" PRIu64
            " ddr_read_estimated_cycles=%" PRIu64
-           " dma_compute_overlap=%" PRIu64 " l1_bank_stall=%" PRIu64
+           " dma_compute_overlap=%" PRIu64 " dma_stall=%" PRIu64
+           " matrix_overlap=%" PRIu64 " matrix_complex_overlap=%" PRIu64
+           " matrix_hazard_stall=%" PRIu64 " matrix_operand_stall=%" PRIu64
+           " complex_active=%" PRIu64 " l1_bank_stall=%" PRIu64
            " stream_submit=%u\n",
            token_id, load_u32(output), command_count, model.cycle,
            model.perf.core_active_cycles, model.perf.dma_active_cycles,
@@ -304,6 +307,12 @@ int main(int argc, char **argv)
            model.perf.dma_stream_read_transactions,
            model.perf.dma_stream_read_estimated_cycles,
            model.perf.dma_compute_overlap_cycles,
+           model.perf.dma_stall_cycles,
+           model.perf.matrix_overlap_cycles,
+           model.perf.matrix_complex_overlap_cycles,
+           model.perf.matrix_hazard_stall_cycles,
+           model.perf.matrix_operand_stall_cycles,
+           model.perf.cme_fp_active_cycles,
            model.perf.l1_bank_stall_cycles, (unsigned)stream_submit);
     exit_code = 0;
 
