@@ -2045,3 +2045,22 @@ python3 soc/tools/lfm2_static_decode_ddr_image.py verify \
   相对 SoC 2.1 门槛仅有 3,119,144 cycle（6.55%）余量，必须以 DDR timing RTL 实测确认。
   证据日志为
   `.work/logs/qwen25_static_full_gqa_kv_l1_stream_telemetry_position0_20260911.log`。
+
+## 2026-09-11：DDR 时序 SoC 完整数值图基准入口
+
+- 新增 `qwen25-soc-numeric-package`、`sim-qwen25-numeric-build` 和
+  `sim-qwen25-numeric`。该路径把已由 CModel 验证的 position-0 完整 24 层静态图装入
+  `Q25FUL1` 内存布局，并通过正式 RV64 裸机 runtime、NPU AXI 和开启时序的 DDR 模型
+  执行。manifest 明确标记 `release_sampling_executable=false` 和
+  `three_turn_acceptance=false`，所以单位置 Argmax 数值基准不能冒充正式三轮采样验收。
+- 数值包逐项校验源 artifact 的长度和 SHA-256，拒绝 activation replay；固件从 header
+  读取 CModel 预期 token，并在完整 NPU 图结束后逐 token 比较。当前 position-0 包输入
+  token 为 `151644`，CModel 预期输出为 `49653`，命令数为 54,366。
+- 修正 SoC 全局地址配置对 24-bit AREF 窗口的解释。`region_bytes` 现在描述单个 16 MiB
+  编码窗口；完整 embedding、权重和 KV backing object 仍由 package-wide AXI 范围保护，
+  `SET_WEIGHT_WINDOW`/`SET_KV_WINDOW` 负责翻页。修复前驱动在会话初始化返回
+  `QWEN25_FULL_EDEVICE`；修复后已进入完整图执行并持续保持 8 项任务表满载。
+- DDR timing 基准保护值为包内 120,000,000 cycle、仿真 150,000,000 cycle；性能通过线
+  仍固定为 **47,619,047 cycle/token（2.1 token/s@100 MHz）**。进行中的首 token 日志为
+  `.work/logs/qwen25_static_numeric_soc_ddr_position0_20260911.log`，完成前不登记吞吐或
+  数值通过结论。

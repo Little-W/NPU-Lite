@@ -58,6 +58,7 @@ NPU_SOC_QWEN25_PACKAGE ?= $(PROJECT_ROOT)/.work/qwen2_5_0_5b_int4/qwen25_soc_sta
 QWEN25_STAGED_MAX_CYCLES ?= 50000000
 QWEN25_STAGED_PROGRESS_CYCLES ?= 1000000
 SOC_QWEN25_FULL_OBJ := $(PROJECT_ROOT)/.work/soc_qwen25_full_obj
+SOC_QWEN25_NUMERIC_OBJ := $(PROJECT_ROOT)/.work/soc_qwen25_numeric_obj
 SOC_QWEN25_FULL_APP := soc/sw/apps/qwen25_static_full
 NPU_SOC_QWEN25_FULL_PACKAGE ?= $(PROJECT_ROOT)/.work/qwen2_5_0_5b_int4/qwen25_static_full_three_turn.bin
 NPU_SOC_QWEN25_FULL_MANIFEST ?= $(NPU_SOC_QWEN25_FULL_PACKAGE).json
@@ -67,6 +68,9 @@ QWEN25_FULL_MAX_CYCLES ?= 1000000000000
 QWEN25_FULL_PROGRESS_CYCLES ?= 1000000
 QWEN25_FULL_LOG ?= $(PROJECT_ROOT)/.work/logs/qwen25_soc_full_three_turn.log
 QWEN25_FULL_REPORT ?= $(QWEN25_FULL_LOG).benchmark.json
+NPU_SOC_QWEN25_NUMERIC_PACKAGE ?= $(PROJECT_ROOT)/.work/qwen2_5_0_5b_int4/qwen25_static_numeric_position0.bin
+QWEN25_NUMERIC_MAX_CYCLES ?= 150000000
+QWEN25_NUMERIC_PROGRESS_CYCLES ?= 1000000
 SOC_CHAT_VCS_DIR := $(PROJECT_ROOT)/.work/soc_npu_chat_vcs
 SOC_CHAT_VCS_SIMV := $(SOC_CHAT_VCS_DIR)/simv
 SOC_CHAT_VCS_FGP_DIR := $(PROJECT_ROOT)/.work/soc_npu_chat_vcs_fgp
@@ -123,6 +127,7 @@ ALKAID_DEFINES := -DXLEN=64 -DALKAID_RV64=1
 	sim-qwen25-staged \
 	qwen25-full-software qwen25-full-preflight lint-qwen25-full \
 	sim-qwen25-full-build sim-qwen25-full qwen25-full-report \
+	sim-qwen25-numeric-build sim-qwen25-numeric \
 	sim-chat-build sim-chat sim-chat-vcs-build sim-chat-vcs \
 	sim-chat-vcs-fgp-build sim-chat-vcs-fgp \
 	qwen-profile-tools-test \
@@ -381,6 +386,30 @@ sim-qwen25-full: sim-qwen25-full-build
 		NPU_SOC_MAX_CYCLES=$(QWEN25_FULL_MAX_CYCLES) \
 		NPU_SOC_PROGRESS_CYCLES=$(QWEN25_FULL_PROGRESS_CYCLES) \
 		$(SOC_QWEN25_FULL_OBJ)/Vtb_npu_rv64_soc_chat
+
+sim-qwen25-numeric-build: qwen25-full-software
+	@test -f "$(NPU_SOC_QWEN25_NUMERIC_PACKAGE)"
+	@test -f "$(NPU_SOC_QWEN25_NUMERIC_PACKAGE).json"
+	@mkdir -p $(SOC_QWEN25_NUMERIC_OBJ)
+	cd $(PROJECT_ROOT) && $(VERILATOR) --cc --exe --build --sv --timing \
+		$(VERILATOR_OPT_FLAGS) \
+		-Wall -Wno-fatal -Wno-DECLFILENAME -Wno-TIMESCALEMOD \
+		-Wno-UNUSEDSIGNAL -Wno-UNUSEDPARAM -Wno-PINCONNECTEMPTY \
+		--error-limit 50 $(ALKAID_DEFINES) -DNPU_SOC_DDR_DPI \
+		-DNPU_SOC_QWEN25_FULL \
+		-j $(VERILATOR_BUILD_JOBS) --threads $(VERILATOR_THREADS) \
+		--top-module tb_npu_rv64_soc_chat --Mdir $(SOC_QWEN25_NUMERIC_OBJ) \
+		-f $(INTEGRATION_FILELIST) $(SOC_CHAT_TB) $(SOC_CHAT_CPP) \
+		-CFLAGS "$(VERILATOR_CFLAGS) -DNPU_SOC_QWEN25_FULL" \
+		-LDFLAGS "$(VERILATOR_LDFLAGS)" \
+		-MAKEFLAGS "$(VERILATOR_MAKE_FLAGS)"
+
+sim-qwen25-numeric: sim-qwen25-numeric-build
+	cd $(PROJECT_ROOT) && \
+		NPU_SOC_QWEN25_FULL_PACKAGE="$(NPU_SOC_QWEN25_NUMERIC_PACKAGE)" \
+		NPU_SOC_MAX_CYCLES=$(QWEN25_NUMERIC_MAX_CYCLES) \
+		NPU_SOC_PROGRESS_CYCLES=$(QWEN25_NUMERIC_PROGRESS_CYCLES) \
+		$(SOC_QWEN25_NUMERIC_OBJ)/Vtb_npu_rv64_soc_chat
 
 qwen25-full-report:
 	cd $(PROJECT_ROOT) && $(PYTHON) \

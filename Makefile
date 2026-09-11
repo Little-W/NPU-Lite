@@ -25,7 +25,7 @@ export TEMP := $(TEMP_ROOT)
 	qwen25-native-ir qwen25-awq-cpu-package qwen25-w4a8-calibrate qwen25-cmodel-first-token \
 	qwen25-quant-cpu-first-token \
 	qwen25-cmodel-full-token qwen25-cmodel-full-prompt-token \
-	qwen25-soc-staged-package qwen25-soc-first-token \
+	qwen25-soc-staged-package qwen25-soc-first-token qwen25-soc-numeric-package \
 	qwen35-native-plan \
 	lfm2-reference-chat lfm2-cmodel-chat-build lfm2-cmodel-chat clean
 
@@ -76,6 +76,8 @@ QWEN25_NPU_COMPOSITION ?= $(PROJECT_ROOT)/.work/qwen2_5_0_5b_int4/qwen25_awq_w4a
 QWEN25_PACKAGE ?= $(PROJECT_ROOT)/.work/qwen2_5_0_5b_int4/qwen25_npu_quantized_cpu_reference.npu
 QWEN25_SOC_ACTIVATIONS ?= $(PROJECT_ROOT)/.work/qwen2_5_0_5b_int4/qwen25_soc_staged_activations_v5.json
 QWEN25_SOC_PACKAGE ?= $(PROJECT_ROOT)/.work/qwen2_5_0_5b_int4/qwen25_soc_staged_token_v7.bin
+QWEN25_SOC_NUMERIC_PACKAGE ?= $(PROJECT_ROOT)/.work/qwen2_5_0_5b_int4/qwen25_static_numeric_position0.bin
+QWEN25_SOC_NUMERIC_EXPECTED_TOKEN ?= 49653
 QWEN35_MODEL ?= $(PROJECT_ROOT)/.work/models/qwen3_5_0_8b
 QWEN35_PLAN_DIR ?= $(PROJECT_ROOT)/.work/qwen3_5_0_8b_int4
 QWEN25_CHAT_ARGS ?= --max-new-tokens 1 --max-context-tokens 64
@@ -417,6 +419,13 @@ qwen25-cmodel-static-position0: $(QWEN25_STATIC_FULL_DIR)/manifest.json \
 		"$(QWEN25_STATIC_FULL_DIR)/full-token.layer-checkpoints.u32.bin" \
 		"$$kv_offset" "$(QWEN25_STATIC_FULL_INPUT_TOKEN)" \
 		"$(QWEN25_STATIC_FULL_DIR)/position0.out.bin"
+
+qwen25-soc-numeric-package: $(QWEN25_STATIC_FULL_DIR)/manifest.json
+	conda run --no-capture-output -n tf_2_18 env PYTHONPATH="$(PROJECT_ROOT)" \
+		python -m compiler.tvm_backend.qwen25_static_numeric_soc_package \
+			--artifact "$(QWEN25_STATIC_FULL_DIR)" \
+			--output "$(QWEN25_SOC_NUMERIC_PACKAGE)" \
+			--expected-output-token "$(QWEN25_SOC_NUMERIC_EXPECTED_TOKEN)"
 
 $(QWEN25_STATIC_PROMPT_DIR)/manifest.json: Makefile \
 		compiler/tvm_backend/qwen25_static_full_prompt.py \
