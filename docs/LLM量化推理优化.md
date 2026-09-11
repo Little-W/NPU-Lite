@@ -1110,6 +1110,13 @@ SwiGLU 输入。
 默认路径不变。该候选消除了 v17 中“用 teacher SwiGLU 输入拟合 runtime down”的主要合同失配，
 仍须经 held-out、logit 与开放会话三重门禁。
 
+v18 保持 v17 语料、clip 搜索和 scale ratio 不变，仅启用该输入替换，82/96 个投影仍通过筛选；
+但 19 个 accepted down 的 held-out fitted relative-L2 平均为 `0.03318408`，反而差于 v17 的
+`0.03030709`。其 baseline 也从 `0.03279202` 增为 `0.03757142`，说明 gate/up 的独立重构误差
+经过 SiLU 相乘后已改变 down 的特征空间，单独重拟合 down 不能恢复 teacher block。v18 判负，
+不导出 package。下一步必须把 gate、up、down 的 scale 作为一个 MLP block 联合变量，以
+block-output/logit 而不是独立 Linear loss 做优化。
+
 新增原始资料：
 
 10. [ZeroQuant（NeurIPS 2022）](https://proceedings.neurips.cc/paper_files/paper/2022/file/adf7fa39d65e2983d724ff7da57f00ac-Paper-Conference.pdf)
