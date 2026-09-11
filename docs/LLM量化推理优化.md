@@ -369,3 +369,28 @@ greedy CPU/GPU 日志 SHA-256 分别为
 误差。CPU/GPU 三轮日志 SHA-256 分别为
 `2858e9ee7d993cf19aa4f82f400253c0504d6901c6a267e2c5a9eb3e151b3aa4` 和
 `ea49741ef2492797e0873958eeaf97abc7770aa5dbf84f03898f02a9fc52b0bf`。
+
+## 2026-09-11：SwiGLU 精度路径 A/B
+
+逐边界对比首先在 layer 2 发现明显塌缩：gate、up 相对 AWQ 浮点参考的 cosine 分别约为
+0.9782、0.9628，经过静态 INT8 SiLU/SwiGLU 后降至约 0.2957，down-projection 保持约
+0.2933。CPU 量化模拟中临时保留 gate/up 浮点值，仅在 down-projection 输入处执行既有静态
+INT8 量化后，输入“你好，请简短介绍你自己。”的首 token 从错误候选恢复为
+`108386（你好）`，top-1 logit 24.622591，第二名 20.035780，间隔 4.586811。说明
+SiLU 与乘法前的过早 INT8 截断是首要敏感边界之一。
+
+随后使用现有 Complex INT16 QACT/QMUL 做纯 NPU 候选：Matrix gate/up INT16 输出直接进入
+INT16 SiLU 和 INT16 乘法，只在 W4A8 down-projection 前重量化一次 INT8。单 token 人工输入
+的 24 层平均 cosine 从 0.972710 提升到 0.972920，末层从 0.691356 提升到 0.695385；周期从
+37,894,841 降至 37,861,553。然而完整 30-position“你好”ChatML A/B 中，原 INT8 基线输出
+正确首 token `108386（你好）`，INT16 候选却输出 `102104（回答）`，下一 token 为
+`31991（此）`。候选总周期 1,437,143,178，基线为 1,438,206,726，只快约 0.074%，不足以
+抵消 token 错误，因此代码已回退。
+
+该实验否定“仅把静态 QACT/QMUL 位宽扩大到 INT16 即可修复”的方案，但支持继续验证真正的
+浮点 SiLU/SwiGLU，或采用按 token/通道平滑、校准/训练得到的量化参数。下一候选必须先通过
+完整 ChatML 首 token，再扩展到整段文本；不得再用单层 cosine 上升替代 token 门禁。基线、
+INT16 候选和 CPU 浮点 SwiGLU 日志 SHA-256 分别为
+`ebc3f94bd8109972afb5572d8cb2dd5aed9cd11be7b25b3d4a15a50126b19823`、
+`6cbacfe7fbfa1a00bf26743ad95984bf193a9d6223ec5d55f5a52c0435e58e13` 和
+`06d599678475b6b5d1da63d6f5a64ba88958f7b08b0d9e7a14cfc5f4f0b8228f`。

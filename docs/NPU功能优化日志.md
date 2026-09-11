@@ -2170,3 +2170,14 @@ python3 soc/tools/lfm2_static_decode_ddr_image.py verify \
 - 三轮、每轮最多 256 token 的 CPU/GPU 对照均能完成自我介绍和人工智能发展概述，并同样
   无法正确执行第三轮复杂历史总结。该共同失败登记为 0.5B AWQ 模型能力边界，不能误判为
   C++ AWQ 解包误差；KV 精度门禁改用浮点基线可以完成的历史承接提示。
+
+## 2026-09-11：INT16 SwiGLU 候选回退
+
+- 候选删除 gate/up 的 INT16→INT8 早期重量化，复用现有 Complex INT16 QACT/QMUL，并在
+  down-projection 前统一转为 INT8。完整图命令减少 456 条，position-0 周期减少 33,288。
+- 相同 MQR3 composition、calibration、ChatML“你好”和 persistent KV 下，原 INT8 路径
+  输出 `108386（你好）`；INT16 候选输出 `102104（回答）`。完整 prompt 总周期仅降低
+  0.074%，但首 token 错误，故候选 RTL/编译器代码全部回退，不形成正向实现提交。
+- CPU 真正浮点 SwiGLU 对照能恢复 `108386` 且 top-1/top-2 间隔为 4.586811。后续优先
+  增加可流水的浮点 SiLU/SwiGLU 语义或经过训练/平滑的量化方案，并继续复用 Complex 共享
+  FP32 乘加资源；任何方案先过完整 ChatML token 门禁再评价周期。
