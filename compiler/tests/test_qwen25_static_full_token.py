@@ -117,6 +117,48 @@ def _calibration() -> dict:
 
 
 class Qwen25StaticFullTokenTests(unittest.TestCase):
+    def test_projection_prefetch_drops_future_phase_dependency(self) -> None:
+        operations = [
+            {
+                "name": "phase.0", "engine": "complex", "opcode": "NORM",
+                "flags": {"ordered": True},
+            },
+            {
+                "name": "phase.1", "engine": "complex", "opcode": "NORM",
+                "depends_on": ["phase.0"],
+            },
+            {
+                "name": "projection.bias", "engine": "dma", "opcode": "COPY_1D",
+                "depends_on": ["phase.1"],
+            },
+            {
+                "name": "projection.weight", "engine": "dma", "opcode": "COPY_1D",
+                "depends_on": ["projection.bias"],
+            },
+            {
+                "name": "projection.gemm", "engine": "matrix",
+                "opcode": "DIRECT_GEMM", "depends_on": ["projection.weight"],
+            },
+        ]
+
+        self.assertTrue(
+            full_token._overlap_first_projection_panel(
+                operations,
+                phase_prefix="phase.",
+                projection_prefix="projection.",
+            )
+        )
+        by_name = {operation["name"]: operation for operation in operations}
+        self.assertNotIn("depends_on", by_name["projection.bias"])
+        self.assertEqual(
+            by_name["projection.weight"]["depends_on"], ["projection.bias"]
+        )
+        self.assertTrue(by_name["projection.gemm"]["flags"]["ordered"])
+        self.assertLess(
+            operations.index(by_name["projection.bias"]),
+            operations.index(by_name["phase.1"]),
+        )
+
     def test_projection_input_does_not_overlap_awq_parameter_buffers(self) -> None:
         input_start = vertical.Q_PROJ_INPUT_L1
         input_stop = input_start + vertical.QWEN25_HIDDEN

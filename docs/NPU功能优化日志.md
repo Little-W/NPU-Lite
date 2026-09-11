@@ -2129,3 +2129,17 @@ python3 soc/tools/lfm2_static_decode_ddr_image.py verify \
   完成，其 896 个 INT16 输出继续逐字匹配 CModel。设备失败日志同时增加 program 地址、
   command 数、driver 返回码、硬件 error status 和 submitted/completed 计数，便于区分数值
   分歧、事件协议错误和总线错误。
+
+## 2026-09-11：Complex 阶段内预取首个投影面板
+
+- 完整 token 编译器把 Q/O/Gate/Down 投影开头的 bias、首块权重和重量化参数 DMA 链
+  移入前置 Complex 阶段。移动后的 DMA 只保留链内依赖，第一条 Matrix 指令作为 ordered
+  汇合点，同时等待 Complex 结果与预取数据；由此避免形成指向后续 Complex 指令的反向依赖。
+- 真实 24 层 AWQ 图完成汇编，74,330 条命令的依赖顺序检查通过。position-0 完整 CModel
+  输出 token 保持 `49653`，24 个层输出均执行完成；周期从 40,927,564 降至
+  **40,921,622**，减少 5,942 cycle（0.0145%），100 MHz 下为 **2.4437 token/s**。
+  该首块预取只验证跨引擎依赖改写可行，距离 2.7 token/s 的 37,037,037 cycle 门槛仍差
+  3,884,585 cycle；下一步需将同类预取扩展成投影面板双缓冲流水。
+- 单元测试覆盖预取链去除未来依赖、保留链内依赖和 Matrix ordered 汇合；5 项完整图结构
+  测试通过。CModel 证据由候选目录
+  `.work/tmp/qwen25_prefetch_candidate_20260911/` 保存。

@@ -719,6 +719,122 @@ def _namespace_layer_document(
     return tensors, operations
 
 
+def _overlap_first_projection_panel(
+    operations: list[dict[str, Any]],
+    *,
+    phase_prefix: str,
+    projection_prefix: str,
+) -> bool:
+    """Prefetch one projection panel while the preceding Complex phase runs.
+
+    The projection templates start with an independent weight/profile DMA
+    chain followed by their first Matrix command.  Their L1 weight banks are
+    no longer live once the preceding projection has completed.  Move that
+    first chain behind the first Complex command in the following glue phase,
+    then make the first Matrix command the ordered join.  This preserves all
+    buffer lifetimes while allowing DMA and Complex to run concurrently.
+    """
+
+    phase = [
+        index for index, operation in enumerate(operations)
+        if str(operation["name"]).startswith(phase_prefix)
+        and operation.get("engine") == "complex"
+    ]
+    if len(phase) < 2:
+        return False
+    projection_start = next(
+        (
+            index for index in range(phase[-1] + 1, len(operations))
+            if str(operations[index]["name"]).startswith(projection_prefix)
+        ),
+        None,
+    )
+    if projection_start is None:
+        return False
+    projection_join = projection_start
+    while (
+        projection_join < len(operations)
+        and str(operations[projection_join]["name"]).startswith(projection_prefix)
+        and operations[projection_join].get("engine") == "dma"
+    ):
+        projection_join += 1
+    if (
+        projection_join == projection_start
+        or projection_join >= len(operations)
+        or not str(operations[projection_join]["name"]).startswith(projection_prefix)
+        or operations[projection_join].get("engine") != "matrix"
+    ):
+        return False
+
+    prefetch = operations[projection_start:projection_join]
+    moved_names = {str(operation["name"]) for operation in prefetch}
+    for operation in prefetch:
+        dependencies = [
+            str(value) for value in operation.get("depends_on", [])
+            if str(value) in moved_names
+        ]
+        if dependencies:
+            operation["depends_on"] = dependencies
+        else:
+            operation.pop("depends_on", None)
+    del operations[projection_start:projection_join]
+    phase = [
+        index for index, operation in enumerate(operations)
+        if str(operation["name"]).startswith(phase_prefix)
+        and operation.get("engine") == "complex"
+    ]
+    for previous, current in zip(phase, phase[1:], strict=False):
+        operation = operations[current]
+        operation.pop("flags", None)
+        dependencies = [str(value) for value in operation.get("depends_on", [])]
+        predecessor = str(operations[previous]["name"])
+        if predecessor not in dependencies:
+            dependencies.append(predecessor)
+        operation["depends_on"] = dependencies
+    insertion = phase[0] + 1
+    operations[insertion:insertion] = prefetch
+
+    join = next(
+        index for index, operation in enumerate(operations)
+        if str(operation["name"]).startswith(projection_prefix)
+        and operation.get("engine") == "matrix"
+    )
+    operations[join]["flags"] = {"ordered": True}
+    operations[join].pop("depends_on", None)
+    for operation in operations[join + 1:]:
+        if not str(operation["name"]).startswith(projection_prefix):
+            break
+        dependencies = [
+            str(value) for value in operation.get("depends_on", [])
+            if str(value) not in moved_names
+        ]
+        if dependencies:
+            operation["depends_on"] = dependencies
+        else:
+            operation.pop("depends_on", None)
+    return True
+
+
+def _overlap_layer_projection_prefetch(
+    operations: list[dict[str, Any]], layer: int
+) -> None:
+    scope = f"full.layer{layer}"
+    pairs = (
+        (f"{scope}.input_norm.", f"{scope}.composition.l0_q_proj_"),
+        (f"{scope}.attention.context_requant.",
+         f"{scope}.composition.l0_o_proj_"),
+        (f"{scope}.post_attention_norm.",
+         f"{scope}.composition.l0_gate_proj_"),
+        (f"{scope}.ffn.", f"{scope}.composition.l0_down_proj_"),
+    )
+    for phase_prefix, projection_prefix in pairs:
+        _overlap_first_projection_panel(
+            operations,
+            phase_prefix=phase_prefix,
+            projection_prefix=projection_prefix,
+        )
+
+
 def _append_reusable_event_pool(
     operations: list[dict[str, Any]], scope: str
 ) -> None:
@@ -989,6 +1105,7 @@ def build_structural_document(
         layer_tensors, layer_operations = _namespace_layer_document(
             layer_document, layer
         )
+        _overlap_layer_projection_prefetch(layer_operations, layer)
         _partition_reusable_event_pools(
             layer_operations, f"full.layer{layer}"
         )
