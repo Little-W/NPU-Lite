@@ -17,6 +17,7 @@ rtl/common/npu_sync_fifo.sv
 rtl/control/frontend/npu_cmd_fifo_payload_ram.sv
 rtl/control/frontend/npu_cmd_frontend.sv
 rtl/control/frontend/npu_inline_desc_decode.sv
+rtl/control/frontend/npu_program_sequencer.sv
 rtl/control/scheduler/npu_event_table_sync.sv
 rtl/control/scheduler/npu_task_cmd_sync_mem.sv
 rtl/control/scheduler/npu_scheduler_status_ram.sv
@@ -27,6 +28,7 @@ rtl/control/system/npu_lsc.sv
 rtl/control/system/npu_crg.sv
 rtl/control/system/npu_wdt.sv
 rtl/memory/npu_axi_mif_master.sv
+rtl/memory/npu_mif_arbiter.sv
 rtl/memory/npu_l1buf.sv
 rtl/engines/complex/npu_complex_controller.sv
 rtl/engines/complex/npu_complex_datapath.sv
