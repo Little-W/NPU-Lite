@@ -93,6 +93,13 @@ make qwen3-chat \
   QWEN3_CHAT_ARGS='--backend cpu --max-new-tokens 24 --max-context-tokens 64'
 ```
 
+`--backend cmodel` 读取 v20 MQR4 包时，Linear 已按真实指令顺序执行 field 50
+`DYNAMIC_A8`、field 48 的 `ACCUM/REDUCE/FINAL`，并用 DMA sign-extend 与 Complex
+`FP32_MAC` 完成 `INT16 code × dynamic row scale + FP32 bias`。激活、wide/shift spill、
+bias 和 epilogue 常量均通过 CModel DMA 命令搬运；当前 weight/profile tile 仍由 Runtime
+直接写入 L1 后再提交 Matrix 命令。因此该路径可用于逐位数值核对，但其 cycle 统计尚不包含
+weight/profile DMA，不能作为 token/s 或带宽结论。
+
 CPU 参考后端会在首次使用各线性层时将 Matrix-B 排列转换为连续的输出通道点积布局，并在后续 token 和对话轮次中复用。主机构建默认使用本机指令集；交叉构建或生成可移植二进制时必须通过 `QWEN3_CHAT_ARCH_FLAGS` 指定目标架构参数，或将其置空。
 
 设置 `QWEN3_PROFILE_LAYERS=1` 可输出每层 Host 墙钟时间和 RTL 周期。CPU 冷启动与同一会话的热态 decode 应分开观察：

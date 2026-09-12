@@ -3120,6 +3120,24 @@ bit-exact 用例，二者均经过真实 8 物理 PE Direct 子任务。CModel �
   当前单 scale 通路仍是整 token 性能风险，后续需要在综合面积和 100 MHz 时序约束下评估多 lane
   或复用 PE 加法链，不能仅依据单 Linear 的 20.47% 改善宣称达到 2.1 token/s。
 
+### Native chat 切换到 MQR4 v2 功能指令链
+
+- Native chat 的 CModel Linear 已删除 v1 `FULL` descriptor 和 Host
+  `std::fma(code, scale, bias)`。每个 decode row 先提交 field 50 `DYNAMIC_A8`，再按输出 tile
+  提交 field 48 `ACCUM`、一次 `REDUCE` 和逐 tile `FINAL`；`REDUCE` 的完成进度按 summary
+  tile 数核对。输出通过 DMA 从 INT16 sign-extend 到 INT32，随后提交与编译器
+  `mqr4_bias_epilogue` 相同的 row-scaled Complex `FP32_MAC`，计算顺序为
+  `((code × 1.0) × dynamic_scale) + FP32 bias`。q/k/v 的 FP16 checkpoint bias 在构建
+  artifact 时转换为 FP32 常量并由 DMA 预载，Host 不再执行该 tensor 算术。
+- v20 CPU oracle 同步采用 Matrix 先对无 bias 的宽累加结果做动态 INT16 归一化、再加 FP32 bias
+  的顺序。真实 409,186,560-byte v20 package 上，layer0 的 q/k/v/o/gate/down 以及 LM-head
+  首块和末块单行结果均与 CPU oracle 逐 bit 相同。功能周期分别为 q/o 133,323，k/v 20,469，
+  gate 716,402，down 257,923，LM-head 首块 603,522、末块 58,087。
+- source、wide/shift spill、bias/ones preload 和 epilogue widening 已走实际 CModel DMA command；
+  weight/profile tile 仍由 Runtime 直接复制到 L1。上述周期因而只证明功能指令链可执行，尚未计入
+  weight/profile DMA、完整首 token 调度或 DDR 带宽，不能外推 token/s。完整首 token 在 120 秒
+  Host timeout 内未完成，当前里程碑明确保持 performance-incomplete。
+
 ### MQR4 scale 并行度与 8 个物理 PE 对齐
 
 - Matrix 默认配置新增 **8 条**独立 radix-4 scale lane，与 8 个物理 PE 的列并行度一致；
