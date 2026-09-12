@@ -2687,3 +2687,46 @@ MQR4 无 trace 的连续内存快路径进一步按 16 列输出 panel 并行。
 提供帮助吗？”，未出现首 token 或短语义回归。这个数值只说明 OpenMP 快路径已经把长对话的
 主机仿真等待压到可用范围；当前 v1 FULL 路径的 Complex 仍由同步 C++ FP32 block 执行，且
 没有显式 DDR staging，所以不能作为最终 CModel 100 MHz 性能验收结果。
+
+### MQR4 REDUCE 零移位边界修复
+
+`npu_matrix_mqr4_summary_reduce` 原先从 output shift=1 开始搜索，导致全行最大宽累加值已经落在
+INT16 范围时仍额外右移一位。现在按 CModel 合同从 0 开始选择满足范围的最小 shift，并补齐
+SystemVerilog 宽度转换，消除相关 Verilator width 警告。回归同时覆盖 max=600 与 max=100、
+row shift=4 的零 output-shift 情形，输出 scale 均为 `2^(0-4)=0.0625`
+（FP32 `0x3d800000`）。远端 Verilator 5.048 仿真通过；该修复避免了小幅值行无条件丢失一位
+有效精度。
+
+### Complex DYNAMIC_A8 两遍执行通路
+
+Complex `DYNAMIC_A8`（外部 field 50、内部 opcode `0x91`）从预留路由升级为可执行 RTL。
+该命令只接受外部 256-B descriptor，不接受 inline payload；专用 validator 独立支持
+`K=1..4864`，没有复用普通 Complex 的 `length<=256` 限制。冻结合同为 `src0=FP32 raw bits`
+（dtype 字段编码 INT32）、`src1=M4TS v2 state`、`dst=A8`，`numeric_cfg=0x00011046`、
+`rows=1`、`function=24`，三者均位于 1 MiB L1。src/state/dst stride 分别为
+`ceil(K/2)*8`、64 和 `ceil(K/8)*8`。
+
+执行器先读取并校验 64-B M4TS 的 magic/version、初始 flags、total_tiles 和 clip ratio，清除
+发布位后完成两遍处理：第一遍按每个 64-bit beat 两个 FP32 扫描 finite/absmax；随后经既有
+`npu_complex_math_seq` 及 Complex 的两条共享 FMA lane 计算
+
+$$
+s_A=\max(\alpha\max_i|x_i|/127,2^{-24}),\qquad r_A=1/s_A;
+$$
+
+第二遍每次把两个 FP32 乘以 $r_A$，按 RNE 转成饱和 INT8，并按八个 A8 一拍打包写回。
+实现没有增加独立 FP 乘法器、加法器或倒数单元；动态 A8 与其他 Complex 指令互斥复用原有
+两条 mixed-FMA pipeline。M4TS 写入 FP32 diagnostic scale、规范化 Q31 的 `M_A/N_A`，清零
+Matrix summary/count/final 区域。全部 A8 和其余 state 写响应完成后，最后以 state+8 的一个
+64-bit beat 原子发布 `{total_tiles, A8_READY}`。NaN/Inf 返回 `NUMERIC_EXCEPTION`，不会置
+`A8_READY` 或写 A8。
+
+`make -C rtl/engines complex` 的精确门禁覆盖：17 元素、奇数尾部、正负 0.5/2.5/3.5 的
+ties-to-even、INT8 饱和边界、scale=1 的 Q31 状态、ready 最后发布、NaN fail-closed，以及
+专用 validator 的 `K=4864` 上界和全零行 `2^-24` scale floor。`verilator --lint-only` 对新增
+模块无 warning；现有 FP16 stream 的未使用高 32 bit 与历史同步/异步 reset warning 保持不变。
+
+当前 Complex 仍只有一个 L1 request channel，第二遍的 A8 写会和后续 FP32 读在该端口仲裁，
+因此“每拍读两个 FP32”是读阶段的发射宽度，不代表读写能在同一拍并发。若后续要求整行无写入
+气泡，需要把 L1 接口升级为独立读写端口或增加足以缓存整行 A8 的本地 RAM；本轮未复制存储或
+FP 资源来掩盖该结构限制。

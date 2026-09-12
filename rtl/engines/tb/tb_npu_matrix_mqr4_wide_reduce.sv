@@ -87,14 +87,35 @@ module tb_npu_matrix_mqr4_wide_reduce;
     finish = 1'b0;
     wait (result_valid);
     if (overflow || global_shift != 8'd4 || global_max != 128'd600 ||
-        output_shift != 8'd1 || output_scale_bits != 32'h3e00_0000)
+        output_shift != 8'd0 || output_scale_bits != 32'h3d80_0000)
       $fatal(1, "summary reduce mismatch overflow=%0b shift=%0d max=%0d out_shift=%0d scale=%08x",
              overflow, global_shift, global_max, output_shift, output_scale_bits);
     /* abs(-52)<<2 = 208; 208/8 = 26, exactly representable. */
     if (final_overflow || final_saturated || final_code != -16'sd26)
       $fatal(1, "final RNE mismatch code=%0d sat=%0b overflow=%0b",
              final_code, final_saturated, final_overflow);
+    @(negedge clk);
     result_ready = 1'b1;
+    @(posedge clk);
+    @(negedge clk);
+    result_ready = 1'b0;
+    start = 1'b1;
+    @(posedge clk);
+    @(negedge clk);
+    start = 1'b0;
+    send_summary(8'd4, 128'd100);
+    @(negedge clk);
+    finish = 1'b1;
+    @(posedge clk);
+    @(negedge clk);
+    finish = 1'b0;
+    wait (result_valid);
+    /* A maximum already fitting INT16 must not lose an extra bit. */
+    if (overflow || global_shift != 8'd4 || global_max != 128'd100 ||
+        output_shift != 8'd0 || output_scale_bits != 32'h3d80_0000)
+      $fatal(1, "zero-shift reduce mismatch overflow=%0b shift=%0d max=%0d out_shift=%0d scale=%08x",
+             overflow, global_shift, global_max, output_shift,
+             output_scale_bits);
     $display("PASS: MQR4 wide summary/reduce/final-RNE");
     $finish;
   end

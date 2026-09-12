@@ -74,17 +74,16 @@ module npu_matrix_mqr4_summary_reduce (
    * numerical contract. */
   always @* begin
     output_shift_o = 8'd63;
-    for (output_shift_index = 1; output_shift_index < 63;
+    for (output_shift_index = 0; output_shift_index < 63;
          output_shift_index = output_shift_index + 1) begin
       if (max_abs_q <= (128'd32767 << output_shift_index) &&
           output_shift_o == 8'd63)
-        output_shift_o = output_shift_index;
+        output_shift_o = 8'(output_shift_index);
     end
     output_scale_bits_o = 32'd0;
-    output_scale_exponent = $signed({1'b0, output_shift_o}) -
-      $signed({1'b0, row_shift_q});
+    output_scale_exponent = integer'(output_shift_o) - integer'(row_shift_q);
     if (output_scale_exponent >= -126 && output_scale_exponent <= 127)
-      output_scale_bits_o[30:23] = output_scale_exponent + 127;
+      output_scale_bits_o[30:23] = 8'(output_scale_exponent + 127);
   end
 
   always_ff @(posedge clk_i or negedge reset_n) begin
