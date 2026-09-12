@@ -2918,3 +2918,33 @@ bit-exact 用例，二者均经过真实 8 物理 PE Direct 子任务。CModel �
   CModel 回归由此前遗留的 DMA timing 断言失败恢复为全部通过。
 - 本项不触碰 MQR4 Matrix controller、external descriptor loader、1 MiB L1 或模型编译器。
   当前单 MIF master 仍按事务串行读写，真正的结果写回/权重读取全双工仍是后续独立工作。
+
+### Q25M4S1 单 Linear SoC DDR 时序仿真闭环
+
+- `Q25M4S1` 包新增独立 CPU golden 区，保存所选 Linear 的预期 INT16 输出和动态 FP32
+  输出 scale。golden 只用于 smoke 验证，不是模型运行时张量或完整 Qwen2.5 ABI 的一部分。
+  包生成器按最终 W4 panel、定点 profile、FP32 source、per-token A8、宽累加与一次 RNE
+  数值合同计算 golden；独立 C runner 只解析最终二进制 section，自行重算并逐元素核对，
+  同时将合法 `output_shift` 范围与 RTL/CModel 统一为 `0..126`。
+- 新增裸机 `qwen25_mqr4_smoke`。CPU 从包头读取 `command_count` 和各 section offset，配置
+  source/weight/work/output 全局地址根，通过 program sequencer 提交整个命令流，以 PLIC 中断
+  等待结束，再逐字节检查 INT16 输出和 scale。命令数没有硬编码，因此兼容 wide/shift 常驻
+  L1 后从 509 条缩减到 285 条的图。Verilator loader 要求包基址与最终重定位的 40-bit
+  descriptor 地址一致；缺包、错魔数、错版本、错长度或错基址均 fail-closed。
+- 小型 `K=256,N=17` fixture 在完整 RV64+NPU RTL、1 MiB L1 和 DDR timing 模型下通过：
+  15 条命令、6 个外部 descriptor；裸机测得 NPU program 为 8018 cycle，等待完整 UART
+  PASS 行的仿真终点为 24271 cycle。DDR 发生 21 次读请求/7360 B 和
+  10 次写请求/80 B。输出 17 个 INT16 和 scale 与 golden 完全一致。记录为
+  `.work/logs/qwen25_mqr4_soc_k256_n17_20260912.log`。
+- 真实 `model.layers.0.self_attn.o_proj` 稠密输入（`K=896,N=896`）也通过相同门禁。
+  CModel 为 285 条命令、117770 cycle；SoC 裸机测得 NPU program 为 523462 cycle，等待完整
+  UART PASS 行的仿真终点为 584086 cycle；共接受 285 条命令，
+  完成 171 次 DMA、113 次 Matrix 和 1 次 Complex，DDR 读取 588 次/492560 B、写入
+  228 次/1824 B。896 个 INT16 与 scale 均精确匹配独立 golden；日志分别为
+  `.work/logs/qwen25_mqr4_v2_o_proj_cmodel_dense_run_20260912.log` 和
+  `.work/logs/qwen25_mqr4_soc_o_proj_dense_k896_n896_20260912.log`。Matrix 有效 step 内
+  `28928/28928` 个 PE slot 被使用，但当前命令流的 DMA/Matrix overlap 仍为 0，说明后续
+  双缓冲和跨命令重叠仍是明确性能缺口。
+- 上述结果仅证明一个无 bias Linear 的最终包、裸机提交、外部 descriptor、DDR 时序和数值
+  输出闭环。它不代表首 token 或完整对话已执行，`Q25FUL1` 的 MQR4 完整模型 capability
+  继续关闭；bias、非线性、残差、24 层 workspace 生命周期与完整模型包绑定完成前不得放开。

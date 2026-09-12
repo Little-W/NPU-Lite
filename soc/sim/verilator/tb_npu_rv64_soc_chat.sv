@@ -62,7 +62,9 @@ module tb_npu_rv64_soc_chat (
         .DDR_SIM_T_CCD(1),
         .INIT_ITCM(1'b1),
         .ITCM_INIT_FILE(
-`ifdef NPU_SOC_QWEN25_STAGED
+`ifdef NPU_SOC_QWEN25_MQR4_SMOKE
+            "soc/sw/apps/qwen25_mqr4_smoke/build/qwen25_mqr4_smoke_itcm.mem"),
+`elsif NPU_SOC_QWEN25_STAGED
             "soc/sw/apps/qwen25_staged_token/build/qwen25_staged_token_itcm.mem"),
 `elsif NPU_SOC_QWEN25_FULL
             "soc/sw/apps/qwen25_static_full/build/qwen25_static_full_chat_itcm.mem"),
@@ -73,7 +75,9 @@ module tb_npu_rv64_soc_chat (
 `endif
         .INIT_DTCM(1'b1),
         .DTCM_INIT_FILE(
-`ifdef NPU_SOC_QWEN25_STAGED
+`ifdef NPU_SOC_QWEN25_MQR4_SMOKE
+            "soc/sw/apps/qwen25_mqr4_smoke/build/qwen25_mqr4_smoke_dtcm.mem")
+`elsif NPU_SOC_QWEN25_STAGED
             "soc/sw/apps/qwen25_staged_token/build/qwen25_staged_token_dtcm.mem")
 `elsif NPU_SOC_QWEN25_FULL
             "soc/sw/apps/qwen25_static_full/build/qwen25_static_full_chat_dtcm.mem")

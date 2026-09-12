@@ -57,6 +57,12 @@ SOC_QWEN25_STAGED_APP := soc/sw/apps/qwen25_staged_token
 NPU_SOC_QWEN25_PACKAGE ?= $(PROJECT_ROOT)/.work/qwen2_5_0_5b_int4/qwen25_soc_staged_token_v7.bin
 QWEN25_STAGED_MAX_CYCLES ?= 50000000
 QWEN25_STAGED_PROGRESS_CYCLES ?= 1000000
+SOC_QWEN25_MQR4_OBJ := $(PROJECT_ROOT)/.work/soc_qwen25_mqr4_obj
+SOC_QWEN25_MQR4_APP := soc/sw/apps/qwen25_mqr4_smoke
+QWEN25_MQR4_FIXTURE_DIR := $(PROJECT_ROOT)/.work/qwen25_mqr4_soc_fixture
+NPU_SOC_QWEN25_MQR4_PACKAGE ?= $(QWEN25_MQR4_FIXTURE_DIR)/linear.q25m4s1
+QWEN25_MQR4_MAX_CYCLES ?= 20000000
+QWEN25_MQR4_PROGRESS_CYCLES ?= 1000000
 SOC_QWEN25_FULL_OBJ := $(PROJECT_ROOT)/.work/soc_qwen25_full_obj
 SOC_QWEN25_NUMERIC_OBJ := $(PROJECT_ROOT)/.work/soc_qwen25_numeric_obj
 SOC_QWEN25_FULL_APP := soc/sw/apps/qwen25_static_full
@@ -125,6 +131,8 @@ ALKAID_DEFINES := -DXLEN=64 -DALKAID_RV64=1
 	sim-chat-profile \
 	qwen25-staged-software lint-qwen25-staged sim-qwen25-staged-build \
 	sim-qwen25-staged \
+	qwen25-mqr4-fixture qwen25-mqr4-package qwen25-mqr4-software lint-qwen25-mqr4 \
+	sim-qwen25-mqr4-build sim-qwen25-mqr4 \
 	qwen25-full-software qwen25-full-preflight lint-qwen25-full \
 	sim-qwen25-full-build sim-qwen25-full qwen25-full-report \
 	sim-qwen25-numeric-build sim-qwen25-numeric \
@@ -344,6 +352,56 @@ sim-qwen25-staged: sim-qwen25-staged-build
 		NPU_SOC_MAX_CYCLES=$(QWEN25_STAGED_MAX_CYCLES) \
 		NPU_SOC_PROGRESS_CYCLES=$(QWEN25_STAGED_PROGRESS_CYCLES) \
 		$(SOC_QWEN25_STAGED_OBJ)/Vtb_npu_rv64_soc_chat
+
+qwen25-mqr4-fixture:
+	@mkdir -p $(QWEN25_MQR4_FIXTURE_DIR)
+	cd $(PROJECT_ROOT) && $(PYTHON) -m \
+		compiler.tests.generate_qwen25_mqr4_v2_soc_fixture \
+		--work "$(QWEN25_MQR4_FIXTURE_DIR)/composition" \
+		--output "$(NPU_SOC_QWEN25_MQR4_PACKAGE)" \
+		--ddr-base 0x0000001000000000
+
+qwen25-mqr4-package:
+	@if [ ! -f "$(NPU_SOC_QWEN25_MQR4_PACKAGE)" ]; then \
+		if [ "$(NPU_SOC_QWEN25_MQR4_PACKAGE)" = "$(QWEN25_MQR4_FIXTURE_DIR)/linear.q25m4s1" ]; then \
+			$(MAKE) qwen25-mqr4-fixture; \
+		else \
+			echo "missing Q25M4S1 package: $(NPU_SOC_QWEN25_MQR4_PACKAGE)" >&2; \
+			exit 1; \
+		fi; \
+	fi
+
+qwen25-mqr4-software:
+	$(MAKE) -C $(PROJECT_ROOT)/$(SOC_QWEN25_MQR4_APP) all
+
+lint-qwen25-mqr4: qwen25-mqr4-software
+	cd $(PROJECT_ROOT) && $(VERILATOR) $(LINT_COMMON) $(ALKAID_DEFINES) \
+		-DNPU_SOC_DDR_DPI -DNPU_SOC_QWEN25_MQR4_SMOKE \
+		--top-module tb_npu_rv64_soc_chat \
+		-f $(INTEGRATION_FILELIST) $(SOC_CHAT_TB)
+
+sim-qwen25-mqr4-build: qwen25-mqr4-package qwen25-mqr4-software
+	@test -f "$(NPU_SOC_QWEN25_MQR4_PACKAGE)"
+	@mkdir -p $(SOC_QWEN25_MQR4_OBJ)
+	cd $(PROJECT_ROOT) && $(VERILATOR) --cc --exe --build --sv --timing \
+		$(VERILATOR_OPT_FLAGS) \
+		-Wall -Wno-fatal -Wno-DECLFILENAME -Wno-TIMESCALEMOD \
+		-Wno-UNUSEDSIGNAL -Wno-UNUSEDPARAM -Wno-PINCONNECTEMPTY \
+		--error-limit 50 $(ALKAID_DEFINES) -DNPU_SOC_DDR_DPI \
+		-DNPU_SOC_QWEN25_MQR4_SMOKE \
+		-j $(VERILATOR_BUILD_JOBS) --threads $(VERILATOR_THREADS) \
+		--top-module tb_npu_rv64_soc_chat --Mdir $(SOC_QWEN25_MQR4_OBJ) \
+		-f $(INTEGRATION_FILELIST) $(SOC_CHAT_TB) $(SOC_CHAT_CPP) \
+		-CFLAGS "$(VERILATOR_CFLAGS) -DNPU_SOC_QWEN25_MQR4_SMOKE" \
+		-LDFLAGS "$(VERILATOR_LDFLAGS)" \
+		-MAKEFLAGS "$(VERILATOR_MAKE_FLAGS)"
+
+sim-qwen25-mqr4: sim-qwen25-mqr4-build
+	cd $(PROJECT_ROOT) && \
+		NPU_SOC_QWEN25_MQR4_PACKAGE="$(NPU_SOC_QWEN25_MQR4_PACKAGE)" \
+		NPU_SOC_MAX_CYCLES=$(QWEN25_MQR4_MAX_CYCLES) \
+		NPU_SOC_PROGRESS_CYCLES=$(QWEN25_MQR4_PROGRESS_CYCLES) \
+		$(SOC_QWEN25_MQR4_OBJ)/Vtb_npu_rv64_soc_chat
 
 qwen25-full-software:
 	$(MAKE) -C $(PROJECT_ROOT)/$(SOC_QWEN25_FULL_APP) all

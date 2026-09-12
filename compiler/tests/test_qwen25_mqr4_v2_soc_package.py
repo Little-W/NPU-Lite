@@ -172,6 +172,16 @@ class Qwen25Mqr4V2SocPackageTests(unittest.TestCase):
             self.assertIn(
                 (1, package.SELECTORS["work"], scale_offset), destination_arefs
             )
+            golden = manifest["sections"]["cpu_golden"]
+            golden_output, golden_scale = package._mqr4_cpu_golden(
+                weights, source, 0.98
+            )
+            self.assertEqual(
+                raw[golden["offset"]:golden["offset"] + golden["bytes"]],
+                golden_output + golden_scale,
+            )
+            self.assertEqual(golden["offset"],
+                             (command_stop + 63) & ~63)
 
     def test_rejects_bias_until_post_final_complex_add_is_bound(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:

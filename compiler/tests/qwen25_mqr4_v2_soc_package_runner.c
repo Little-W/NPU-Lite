@@ -198,7 +198,7 @@ static int check_cpu_golden(const uint8_t *ddr, uint32_t k, uint32_t n,
     scaled_maximum = maximum_wide * (uint32_t)activation_multiplier;
     while (output_shift < 126u &&
            scaled_maximum > ((uint128_t)32767u << output_shift)) output_shift++;
-    if (output_shift > 63u) goto done;
+    if (scaled_maximum > ((uint128_t)32767u << output_shift)) goto done;
     {
         float expected_scale = (float)ldexp(
             1.0, (int)output_shift - ((int)row_shift + (int)activation_shift));

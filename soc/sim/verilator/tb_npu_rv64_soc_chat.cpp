@@ -20,7 +20,12 @@
 
 namespace {
 
-#ifdef NPU_SOC_QWEN25_FULL
+#ifdef NPU_SOC_QWEN25_MQR4_SMOKE
+constexpr const char *kPackageEnvironment = "NPU_SOC_QWEN25_MQR4_PACKAGE";
+constexpr const char *kPassMarker = "SOC_QWEN25_MQR4_PASS ";
+constexpr const char *kFailMarker = "SOC_QWEN25_MQR4_FAIL";
+constexpr const char *kLogPrefix = "VERILATOR_SOC_QWEN25_MQR4";
+#elif defined(NPU_SOC_QWEN25_FULL)
 constexpr const char *kPackageEnvironment = "NPU_SOC_QWEN25_FULL_PACKAGE";
 constexpr const char *kPassMarker = "SOC_QWEN25_FULL_PASS ";
 constexpr const char *kFailMarker = "SOC_QWEN25_FULL_FAIL";
@@ -125,7 +130,13 @@ public:
 
     bool passed() const
     {
-        return transcript_.find(kPassMarker) != std::string::npos;
+        const auto marker = transcript_.find(kPassMarker);
+#ifdef NPU_SOC_QWEN25_MQR4_SMOKE
+        return marker != std::string::npos &&
+            transcript_.find('\n', marker) != std::string::npos;
+#else
+        return marker != std::string::npos;
+#endif
     }
 
     bool failed() const
@@ -138,7 +149,9 @@ public:
 
     std::uint64_t token_count() const
     {
-#ifdef NPU_SOC_QWEN25_FULL
+#ifdef NPU_SOC_QWEN25_MQR4_SMOKE
+        return 0;
+#elif defined(NPU_SOC_QWEN25_FULL)
         const std::string marker = "SOC_QWEN25_FULL_PASS generated_tokens=";
         const auto position = transcript_.find(marker);
         return position == std::string::npos ? 0 :
@@ -233,6 +246,18 @@ void map_package()
     ::close(descriptor);
     if (mapping == MAP_FAILED) throw std::runtime_error("cannot mmap Qwen package");
     package_data = static_cast<const std::uint8_t *>(mapping);
+#ifdef NPU_SOC_QWEN25_MQR4_SMOKE
+    static constexpr char kMqr4Magic[8] = {'Q', '2', '5', 'M', '4', 'S', '1', '\0'};
+    constexpr std::uint64_t kPackageBase = UINT64_C(0x0000001000000000);
+    if (package_bytes < 256 ||
+        std::memcmp(package_data, kMqr4Magic, sizeof(kMqr4Magic)) != 0 ||
+        load_le32(package_data + 8) != 1 ||
+        load_le32(package_data + 12) != 256 ||
+        load_le64(package_data + 52) != kPackageBase ||
+        load_le64(package_data + 60) != package_bytes) {
+        throw std::runtime_error("package is not a loadable Q25M4S1 image");
+    }
+#endif
 #ifdef NPU_SOC_QWEN25_FULL
     static constexpr char kFullMagic[8] = {'Q', '2', '5', 'F', 'U', 'L', '1', '\0'};
     static constexpr char kStagedMagic[8] = {'Q', '2', '5', 'S', 'T', 'G', '1', '\0'};
@@ -646,12 +671,19 @@ int main(int argc, char **argv)
         if (uart.passed()) {
             const double wall_seconds = std::chrono::duration<double>(
                 std::chrono::steady_clock::now() - wall_start).count();
+#ifndef NPU_SOC_QWEN25_MQR4_SMOKE
             const auto tokens = uart.token_count();
+#endif
             std::cout << std::fixed << std::setprecision(6)
                       << kLogPrefix << "_PASS sim_cycles=" << cycle
                       << " host_wall_seconds=" << wall_seconds
+#ifdef NPU_SOC_QWEN25_MQR4_SMOKE
+                      << " host_linear_per_s="
+                      << (wall_seconds == 0.0 ? 0.0 : 1.0 / wall_seconds)
+#else
                       << " host_token_per_s="
                       << (wall_seconds == 0.0 ? 0.0 : tokens / wall_seconds)
+#endif
                       << " ddr_reads=" << ddr_reads
                       << " ddr_read_requests=" << ddr_bursts.read_requests
                       << " ddr_read_bytes=" << ddr_bursts.read_bytes

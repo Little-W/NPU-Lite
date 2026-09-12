@@ -20,6 +20,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import math
 import os
 import struct
 from collections.abc import Mapping, Sequence
@@ -39,6 +40,7 @@ from compiler.tvm_backend.awq_w4a8_lowering import (
     load_awq_gemm_safetensors,
 )
 from compiler.tvm_backend.qwen25_awq_compositor import FORMAT as COMPOSITION_FORMAT
+from compiler.tvm_backend.quantization_contract import matrix_fixed_point
 from compiler.tvm_backend.qwen25_mqr4_v2_linear_graph import L1_LAYOUT
 
 
@@ -49,6 +51,7 @@ HEADER_BYTES = 256
 ALIGNMENT = 64
 FLAG_ABSOLUTE_DESCRIPTOR_POINTERS = 1 << 0
 FLAG_DYNAMIC_OUTPUT_SCALE = 1 << 1
+FLAG_EMBEDDED_CPU_GOLDEN = 1 << 2
 
 # magic, 11 uint32 fields, 14 uint64 fields and the package digest.  The
 # remaining bytes up to HEADER_BYTES are reserved and must be zero.
@@ -195,6 +198,80 @@ def _expected_tile_major_panel(weights: AwqGemmWeights) -> bytes:
     return bytes(result)
 
 
+def _round_shift_nearest_even(value: int, shift: int) -> int:
+    magnitude = abs(value)
+    quotient, remainder = divmod(magnitude, 1 << shift)
+    halfway = 1 << (shift - 1)
+    if remainder > halfway or (remainder == halfway and quotient & 1):
+        quotient += 1
+    return -quotient if value < 0 else quotient
+
+
+def _mqr4_cpu_golden(
+    weights: AwqGemmWeights, source: np.ndarray, clipping_ratio: float,
+) -> tuple[bytes, bytes]:
+    """Evaluate the frozen integer MQR4-v2 contract without CModel calls."""
+
+    maximum = max(abs(float(value)) for value in source)
+    activation_scale = np.float32(max(
+        maximum * float(np.float32(clipping_ratio)) / 127.0, 2.0 ** -24
+    ))
+    activation_multiplier, activation_shift = matrix_fixed_point(
+        float(activation_scale)
+    )
+    activation = np.rint(source.astype(np.float64) / float(activation_scale))
+    activation = np.clip(activation, -128, 127).astype(np.int16)
+    multipliers = np.empty(weights.scales.shape, dtype=np.int64)
+    shifts = np.empty(weights.scales.shape, dtype=np.uint8)
+    for group in range(weights.group_count):
+        for column in range(weights.n):
+            multiplier, shift = matrix_fixed_point(
+                float(weights.scales[group, column])
+            )
+            multipliers[group, column] = multiplier
+            shifts[group, column] = shift
+    wide: list[int] = []
+    common_shifts: list[int] = []
+    for column in range(weights.n):
+        common_shift = int(np.max(shifts[:, column]))
+        accumulated = 0
+        for group in range(weights.group_count):
+            first = group * weights.group_size
+            stop = first + weights.group_size
+            partial = int(np.dot(
+                activation[first:stop].astype(np.int64),
+                (weights.signed_codes[first:stop, column].astype(np.int64) -
+                 int(weights.signed_zero_points[group, column])),
+            ))
+            accumulated += partial * int(multipliers[group, column]) << (
+                common_shift - int(shifts[group, column])
+            )
+        wide.append(accumulated)
+        common_shifts.append(common_shift)
+    row_shift = max(common_shifts)
+    maximum_wide = max(
+        abs(value << (row_shift - shift))
+        for value, shift in zip(wide, common_shifts, strict=True)
+    )
+    scaled_maximum = maximum_wide * activation_multiplier
+    output_shift = 0
+    while output_shift < 126 and scaled_maximum > 32767 << output_shift:
+        output_shift += 1
+    if scaled_maximum > 32767 << output_shift:
+        raise Qwen25Mqr4V2SocPackageError(
+            "MQR4-v2 CPU golden requires output_shift above the RTL limit"
+        )
+    output = np.empty(weights.n, dtype="<i2")
+    for column, (value, shift) in enumerate(zip(wide, common_shifts, strict=True)):
+        scaled = (value << (row_shift - shift)) * activation_multiplier
+        rounded = _round_shift_nearest_even(scaled, output_shift)
+        output[column] = max(-32768, min(32767, rounded))
+    output_scale = np.float32(math.ldexp(
+        1.0, output_shift - (row_shift + activation_shift)
+    ))
+    return output.tobytes(), output_scale.tobytes()
+
+
 def _ordered_document(document: dict[str, Any]) -> dict[str, Any]:
     result = dict(document)
     result["target"] = {
@@ -281,6 +358,9 @@ def build_composition_linear_soc_package(
             f"source_fp32 must contain exactly {k} finite values"
         )
     source_bytes = source.tobytes()
+    golden_output, golden_scale = _mqr4_cpu_golden(
+        awq_weights, source, clipping_ratio
+    )
     profile, _profile_offsets = pack_mqr4_v2_tiled_profiles(
         awq_weights.scales, awq_weights.signed_zero_points
     )
@@ -354,11 +434,14 @@ def build_composition_linear_soc_package(
     if len(descriptor_operations) != descriptor_count:
         raise Qwen25Mqr4V2SocPackageError("descriptor count changed during assembly")
     command_bytes = len(command_image)
-    total_bytes = _align(command_offset + command_bytes)
+    golden_offset = _align(command_offset + command_bytes)
+    golden_bytes = len(golden_output) + len(golden_scale)
+    total_bytes = _align(golden_offset + golden_bytes)
     if ddr_base + total_bytes > (1 << 40):
         raise Qwen25Mqr4V2SocPackageError("package exceeds the 40-bit AXI address space")
 
-    flags = FLAG_ABSOLUTE_DESCRIPTOR_POINTERS | FLAG_DYNAMIC_OUTPUT_SCALE
+    flags = (FLAG_ABSOLUTE_DESCRIPTOR_POINTERS |
+             FLAG_DYNAMIC_OUTPUT_SCALE | FLAG_EMBEDDED_CPU_GOLDEN)
     header_values = (
         MAGIC, VERSION, HEADER_BYTES, flags, linear_index, k, n, groups, tiles,
         len(compiled), descriptor_count, 0,
@@ -388,6 +471,9 @@ def build_composition_linear_soc_package(
             stream.write(bytes(n * 2))
             _write_padding(stream, command_offset)
             stream.write(command_image)
+            _write_padding(stream, golden_offset)
+            stream.write(golden_output)
+            stream.write(golden_scale)
             _write_padding(stream, total_bytes)
             stream.flush()
             stream.seek(0)
@@ -429,6 +515,7 @@ def build_composition_linear_soc_package(
             "work": {"offset": work_offset, "bytes": work_bytes},
             "output_int16": {"offset": output_offset, "bytes": n * 2},
             "commands": {"offset": command_offset, "bytes": command_bytes},
+            "cpu_golden": {"offset": golden_offset, "bytes": golden_bytes},
         },
         "work_layout": {
             "profile": {"offset": work_profile, "bytes": len(profile)},
