@@ -2948,3 +2948,18 @@ bit-exact 用例，二者均经过真实 8 物理 PE Direct 子任务。CModel �
 - 上述结果仅证明一个无 bias Linear 的最终包、裸机提交、外部 descriptor、DDR 时序和数值
   输出闭环。它不代表首 token 或完整对话已执行，`Q25FUL1` 的 MQR4 完整模型 capability
   继续关闭；bias、非线性、残差、24 层 workspace 生命周期与完整模型包绑定完成前不得放开。
+
+### SoC DDR 模型支持一笔有序读预取
+
+- SoC DDR timing model 原先只有当前读 burst，一个 burst 返回完毕前会持续拉低
+  `ARREADY`。这会屏蔽 NPU MIF 已实现的双 AR lookahead，使 SoC 仿真无法覆盖真实的
+  预取握手和有序返回行为。
+- DDR 模型新增一项 pending read command：当前 burst 返回期间可以再接收一笔 AR，第二笔
+  仍在第一笔 `RLAST` 握手后按接收顺序启动，因而不改变 AXI ID、数据顺序或 DDR 首拍延迟
+  语义。pending 已占用时拒绝第三笔请求。
+- 新增独立定向 testbench，验证第二笔 AR 在第一拍读数据之前已被接受，随后按 `4+3` beats
+  顺序返回两个 ID 和两个 `RLAST`，并检查单项 pending 容量不会误收第三笔请求。测试输出为
+  `PASS: DDR read lookahead queue accepts two AR and returns 4+3 beats in order`。
+- 小型 Q25M4S1 SoC smoke 在该模型下仍为 8018 个 NPU program cycle，最终 INT16 与 scale
+  保持逐 bit 正确。本修改完善了 SoC 仿真保真度；它本身不宣称单 Linear 已获得性能提升，
+  实际收益仍取决于编译器生成可重叠的连续读 burst 和后续跨命令流水。
