@@ -370,6 +370,7 @@ static int mqr4_test_static_descriptor(void)
     TEST_CHECK(request.desc.matrix_mqr4.n == QWEN25_MQR4_FIXTURE_N);
     TEST_CHECK(request.desc.matrix_mqr4.weights.space == NPU_SPACE_DDR);
     TEST_CHECK(request.desc.matrix_mqr4.source.space == NPU_SPACE_L1);
+    TEST_CHECK(npu_estimate_task_cycles(&mqr4_test_model, &request) == 194u);
     TEST_CHECK_STATUS(
         npu_model_submit(&mqr4_test_model, &request),
         NPU_STATUS_SUCCESS);

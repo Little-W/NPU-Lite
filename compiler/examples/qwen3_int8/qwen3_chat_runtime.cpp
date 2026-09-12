@@ -1520,6 +1520,7 @@ public:
   }
 
   std::uint64_t rtl_cycles() const {
+    if (mqr4_cmodel_) return mqr4_estimated_cycles_;
     return rtl_platform_ == nullptr ? 0U : rtl_platform_->cycles();
   }
 
@@ -1529,7 +1530,7 @@ public:
   }
 
   const char *profile_backend_name() const {
-    if (mqr4_cmodel_) return "cmodel_mqr4";
+    if (mqr4_cmodel_) return "cmodel_mqr4_golden_estimate";
     if (use_shared_integer_kernels_) return "quant_cpu";
     if (!use_npu_) return "cpu";
     return rtl_platform_ == nullptr ? "cmodel" : "rtl_sim";
@@ -2848,6 +2849,9 @@ private:
     std::size_t columns = 0U;
     std::size_t inner = 0U;
     bool bias_enabled = false;
+    std::vector<std::uint8_t> l1;
+    npu_model_t model{};
+    bool model_initialized = false;
   };
 
   static std::size_t align64(std::size_t value) {
@@ -3010,23 +3014,27 @@ private:
         inner > NPU_REF_L1_BYTES - activation_offset) {
       fail("MQR4 source and activation codes exceed the 1 MiB L1");
     }
-    std::vector<std::uint8_t> l1(NPU_REF_L1_BYTES, 0U);
-    std::vector<float> result(rows * columns);
-    for (std::size_t row = 0U; row < rows; ++row) {
-      std::memcpy(l1.data(), source.data() + row * inner,
-                  inner * sizeof(float));
+    if (!artifact.model_initialized) {
+      artifact.l1.assign(NPU_REF_L1_BYTES, 0U);
       npu_config_t config{};
-      npu_model_t model{};
-      npu_matrix_mqr4_desc_t descriptor{};
-      npu_matrix_mqr4_trace_t trace{};
-      std::uint64_t progress = 0U;
       npu_config_reference(&config);
       config.l1_bytes = NPU_REF_L1_BYTES;
       if (npu_model_init(
-              &model, &config, l1.data(), l1.size(), artifact.ddr.data(),
-              artifact.ddr.size()) != NPU_STATUS_SUCCESS) {
-        fail("cannot initialize the MQR4 CModel");
+              &artifact.model, &config,
+              artifact.l1.data(), artifact.l1.size(),
+              artifact.ddr.data(), artifact.ddr.size()) !=
+          NPU_STATUS_SUCCESS) {
+        fail("cannot initialize the persistent MQR4 CModel");
       }
+      artifact.model_initialized = true;
+    }
+    std::vector<float> result(rows * columns);
+    for (std::size_t row = 0U; row < rows; ++row) {
+      std::memcpy(artifact.l1.data(), source.data() + row * inner,
+                  inner * sizeof(float));
+      npu_matrix_mqr4_desc_t descriptor{};
+      npu_matrix_mqr4_trace_t trace{};
+      std::uint64_t progress = 0U;
       descriptor.rows = 1U;
       descriptor.n = static_cast<std::uint32_t>(columns);
       descriptor.k = static_cast<std::uint32_t>(inner);
@@ -3057,8 +3065,24 @@ private:
       descriptor.output_scale_space = NPU_SPACE_DDR;
       descriptor.output_scale_addr = artifact.output_scale_offset;
       descriptor.output_scale_region_bytes = sizeof(float);
+      descriptor.tile_column_base = 0U;
+      descriptor.tile_columns = static_cast<std::uint32_t>(columns);
+      descriptor.phase = 0U;
+      npu_task_request_t request{};
+      request.cmd.engine = NPU_ENGINE_MATRIX;
+      request.cmd.opcode = NPU_MATRIX_MQR4_GEMM;
+      request.cmd.inline_format = 0U;
+      request.desc.matrix_mqr4 = descriptor;
+      const std::uint64_t estimated =
+          npu_estimate_task_cycles(&artifact.model, &request);
+      if (estimated > std::numeric_limits<std::uint64_t>::max() -
+                          mqr4_estimated_cycles_) {
+        mqr4_estimated_cycles_ = std::numeric_limits<std::uint64_t>::max();
+      } else {
+        mqr4_estimated_cycles_ += estimated;
+      }
       const npu_status_t status = npu_matrix_mqr4_wide_dynamic_execute(
-          &model, &descriptor, &trace, &progress);
+          &artifact.model, &descriptor, &trace, &progress);
       if (status != NPU_STATUS_SUCCESS || progress != columns) {
         fail("MQR4 CModel Linear failed with status " +
              std::to_string(static_cast<unsigned>(status)) + " while executing " +
@@ -3760,6 +3784,7 @@ private:
   bool use_shared_integer_kernels_ = false;
   bool owns_platform_ = false;
   bool mqr4_cmodel_ = false;
+  std::uint64_t mqr4_estimated_cycles_ = 0U;
 };
 
 void rms_norm_in_place(std::vector<float> &values, std::size_t rows,
@@ -4634,7 +4659,7 @@ public:
 
   std::string backend_name() const override {
     if (linear_.mqr4_cmodel()) {
-      return "MQR4 CModel Linear + synchronized FP32 block runtime";
+      return "MQR4 CModel golden Linear + synchronized FP32 block runtime (non-RTL-isomorphic)";
     }
     if (options_.backend == "cmodel") {
       return "driver/CModel NPU templates + C++ control";

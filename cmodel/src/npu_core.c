@@ -1656,9 +1656,37 @@ uint64_t npu_estimate_task_cycles(const npu_model_t *model,
         if (request->cmd.opcode == NPU_MATRIX_MQR4_GEMM) {
             const npu_matrix_mqr4_desc_t *desc =
                 &request->desc.matrix_mqr4;
-            engine_cycles = npu_timing_add_limit(
-                npu_timing_mul_limit(desc->n, desc->k),
-                npu_timing_mul_limit(desc->n, 24u));
+            uint64_t group_count = npu_ceil_div_u64(
+                desc->k, NPU_MATRIX_MQR4_GROUP_SIZE);
+            uint64_t mac_issue = npu_timing_mul_limit(
+                npu_timing_mul_limit(
+                    npu_ceil_div_u64(desc->k, 8u),
+                    npu_ceil_div_u64(desc->n, 16u)),
+                2u);
+            uint64_t activation_phase = npu_timing_add_limit(
+                npu_timing_mul_limit(
+                    npu_ceil_div_u64(desc->k, 8u), 2u),
+                8u);
+            uint64_t scale_phase = npu_timing_mul_limit(
+                npu_ceil_div_u64(
+                    npu_timing_mul_limit(desc->n, group_count), 8u),
+                2u);
+            uint64_t output_phase = npu_timing_add_limit(
+                npu_timing_mul_limit(
+                    npu_ceil_div_u64(desc->n, 8u), 6u),
+                15u);
+
+            /*
+             * Match the existing eight-PE Direct W4A8 issue contract:
+             * sixteen logical columns are issued in two physical phases,
+             * with eight K activations consumed per step.  Activation,
+             * profile-scale, wide-reduce and final-RNE controller work is
+             * charged separately.  DMA staging is accounted by explicit
+             * DMA commands and must not be folded into Matrix active time.
+             */
+            engine_cycles = npu_timing_add_limit(mac_issue,
+                npu_timing_add_limit(activation_phase,
+                    npu_timing_add_limit(scale_phase, output_phase)));
         } else {
             engine_cycles = npu_matrix_timing(
                 model, request->cmd.opcode, &request->desc.matrix);
