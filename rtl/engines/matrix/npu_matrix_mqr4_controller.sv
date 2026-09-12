@@ -78,6 +78,8 @@ module npu_matrix_mqr4_controller #(
   logic [7:0] activation_shift_q, row_shift_q, output_shift_q;
   logic [5:0] group_count_q, group_q;
   logic [4:0] column_q;
+  logic [4:0] profile_req_q, profile_rsp_q;
+  logic profile_error_q;
   logic [3:0] beat_q;
   logic [15:0] reduce_tile_q;
   logic [2:0] header_q;
@@ -125,6 +127,16 @@ module npu_matrix_mqr4_controller #(
 
   wire [31:0] tile_index = desc_tile_base >> 4;
   wire task_fire = task_valid_i && task_ready_o;
+  wire profile_req_fire = state_q == PROF_ENTRY && l1_req_valid_o &&
+                          l1_req_ready_i;
+  wire profile_rsp_fire = state_q == PROF_ENTRY && l1_rsp_valid_i &&
+                          l1_rsp_ready_o;
+  wire [19:0] profile_stream_addr = profile_addr+20'd64+
+    20'((({26'd0,group_q}*desc_tile_cols+{27'd0,profile_req_q})<<3));
+  wire profile_entry_invalid = l1_rsp_rdata_i[31] ||
+    l1_rsp_rdata_i[30:0] == 0 || l1_rsp_rdata_i[39:32] == 0 ||
+    l1_rsp_rdata_i[39:32] > 63 || $signed(l1_rsp_rdata_i[47:40]) < -8 ||
+    $signed(l1_rsp_rdata_i[47:40]) > 7 || l1_rsp_rdata_i[63:48] != 0;
   wire unused_command_id = ^{command_id_i, output_bytes[63:6]};
 
   /* Only the fields consumed by the executor are named here; descriptor
@@ -173,12 +185,18 @@ module npu_matrix_mqr4_controller #(
   assign done_status_o = status_q;
   assign done_fault_addr_o = fault_q;
   assign done_progress_o = progress_q;
-  assign l1_req_valid_o = state_q == MEM_REQ;
-  assign l1_req_write_o = mem_write_q;
-  assign l1_req_addr_o = mem_addr_q;
-  assign l1_req_wdata_o = mem_wdata_q;
-  assign l1_req_wstrb_o = mem_wstrb_q;
-  assign l1_rsp_ready_o = state_q == MEM_WAIT;
+  /* Profile entries are an ordered 64-bit stream.  The ordinary L1 port can
+   * retain multiple accepted requests, so keep requests flowing while the
+   * preceding responses fill the 16-entry register file.  All other controller
+   * traffic keeps the conservative single-outstanding MEM_REQ/MEM_WAIT path. */
+  assign l1_req_valid_o = state_q == MEM_REQ ||
+                          (state_q == PROF_ENTRY && !profile_error_q &&
+                           profile_req_q < desc_tile_cols[4:0]);
+  assign l1_req_write_o = state_q == PROF_ENTRY ? 1'b0 : mem_write_q;
+  assign l1_req_addr_o = state_q == PROF_ENTRY ? profile_stream_addr : mem_addr_q;
+  assign l1_req_wdata_o = state_q == PROF_ENTRY ? 64'd0 : mem_wdata_q;
+  assign l1_req_wstrb_o = state_q == PROF_ENTRY ? 8'd0 : mem_wstrb_q;
+  assign l1_rsp_ready_o = state_q == MEM_WAIT || state_q == PROF_ENTRY;
   assign direct_task_valid_o = state_q == DIRECT_REQ;
   assign direct_done_ready_o = state_q == DIRECT_WAIT;
   assign direct_active_o = state_q == DIRECT_REQ || state_q == DIRECT_WAIT;
@@ -236,6 +254,9 @@ module npu_matrix_mqr4_controller #(
       group_count_q <= '0;
       group_q <= '0;
       column_q <= '0;
+      profile_req_q <= '0;
+      profile_rsp_q <= '0;
+      profile_error_q <= 1'b0;
       beat_q <= '0;
       reduce_tile_q <= '0;
       header_q <= '0;
@@ -378,9 +399,10 @@ module npu_matrix_mqr4_controller #(
             status_q <= NPU_STATUS_BAD_DESC;
             state_q <= DONE;
           end else if (header_q == 7) begin
-            mem_addr_q <= profile_addr+20'd64;
-            mem_resume_q <= PROF_ENTRY;
-            state_q <= MEM_REQ;
+            profile_req_q <= 0;
+            profile_rsp_q <= 0;
+            profile_error_q <= 1'b0;
+            state_q <= PROF_ENTRY;
           end else begin
             header_q <= header_q+1'b1;
             mem_addr_q <= profile_addr+(({17'd0,header_q}+1'b1)<<3);
@@ -389,28 +411,44 @@ module npu_matrix_mqr4_controller #(
           end
         end
         PROF_ENTRY: begin
-          if (mem_rdata_q[31] || mem_rdata_q[30:0] == 0 ||
-              mem_rdata_q[39:32] == 0 || mem_rdata_q[39:32] > 63 ||
-              $signed(mem_rdata_q[47:40]) < -8 ||
-              $signed(mem_rdata_q[47:40]) > 7 || mem_rdata_q[63:48] != 0) begin
-            status_q <= NPU_STATUS_BAD_DESC;
-            state_q <= DONE;
-          end else begin
-            weight_multiplier_q[column_q[3:0]] <= mem_rdata_q[30:0];
-            weight_shift_q[column_q[3:0]] <= mem_rdata_q[39:32];
-            weight_zero_q[column_q[3:0]] <= mem_rdata_q[47:40];
-            if (column_q+1'b1 >= desc_tile_cols) begin
+          if (profile_req_fire)
+            profile_req_q <= profile_req_q+1'b1;
+          if (profile_rsp_fire) begin
+            profile_rsp_q <= profile_rsp_q+1'b1;
+            if (!profile_error_q) begin
+              if (l1_rsp_status_i != 0) begin
+                status_q <= memory_status_to_task(l1_rsp_status_i);
+                fault_q <= {28'd0,profile_addr+20'd64+
+                  20'((({26'd0,group_q}*desc_tile_cols+
+                         {27'd0,profile_rsp_q})<<3))};
+                profile_error_q <= 1'b1;
+              end else if (profile_entry_invalid) begin
+                status_q <= NPU_STATUS_BAD_DESC;
+                profile_error_q <= 1'b1;
+              end else begin
+                weight_multiplier_q[profile_rsp_q[3:0]] <=
+                  l1_rsp_rdata_i[30:0];
+                weight_shift_q[profile_rsp_q[3:0]] <=
+                  l1_rsp_rdata_i[39:32];
+                weight_zero_q[profile_rsp_q[3:0]] <=
+                  l1_rsp_rdata_i[47:40];
+              end
+            end
+
+            /* A bad response may coincide with one final accepted request.
+             * Stop issuing immediately after that edge and drain every already
+             * accepted response before DONE, preserving the shared L1 stream. */
+            if (profile_error_q || l1_rsp_status_i != 0 ||
+                profile_entry_invalid) begin
+              if (profile_rsp_q+1'b1 ==
+                  profile_req_q+{4'd0,profile_req_fire})
+                state_q <= DONE;
+            end else if (profile_rsp_q+5'd1 >= desc_tile_cols[4:0]) begin
               column_q <= 0;
               beat_q <= 0;
               activation_sum_q <= 0;
               mem_addr_q <= activation_addr+({14'd0,group_q}<<7);
               mem_resume_q <= ACT_SUM;
-              state_q <= MEM_REQ;
-            end else begin
-              column_q <= column_q+1'b1;
-              mem_addr_q <= profile_addr+20'd64+
-                (({26'd0,group_q}*desc_tile_cols+column_q+1'b1)<<3);
-              mem_resume_q <= PROF_ENTRY;
               state_q <= MEM_REQ;
             end
           end
@@ -484,10 +522,10 @@ module npu_matrix_mqr4_controller #(
               end else begin
                 group_q <= group_q+1'b1;
                 column_q <= 0;
-                mem_addr_q <= profile_addr+20'd64+
-                  (({26'd0,group_q+1'b1}*desc_tile_cols)<<3);
-                mem_resume_q <= PROF_ENTRY;
-                state_q <= MEM_REQ;
+                profile_req_q <= 0;
+                profile_rsp_q <= 0;
+                profile_error_q <= 1'b0;
+                state_q <= PROF_ENTRY;
               end
             end else begin
               column_q <= column_q+SCALE_LANE_COUNT;

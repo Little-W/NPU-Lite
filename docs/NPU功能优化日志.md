@@ -3313,6 +3313,45 @@ bit-exact 用例，二者均经过真实 8 物理 PE Direct 子任务。CModel �
   这些都是 CModel scheduler 架构周期；在完整首 token 正确结束并计入非 Linear阶段前，
   不据此宣称达到 2.7 token/s。
 
+### RTL MQR4 profile entry 连续加载与整段 PE 利用率审计
+
+- 当前 RTL 对一个 `K=128/Ntile=16` group 的关键路径可以按控制状态精确拆分。旧 profile
+  路径的每个 64-bit entry 都经过 `MEM_REQ/MEM_WAIT/PROF_ENTRY`，无背压且响应延迟一拍时为
+  `16×3=48` cycles；activation sum 同样为 `16×3=48`，scratch partial 为 `8×3=24`；
+  Direct 为 `DIRECT_REQ` 1 cycle 加已有 SoC 实测 `DIRECT_WAIT` 98 cycles；8-lane scale 为两批
+  `2×(ACC_MUL_REQ 1 + ACC_MUL_WAIT 17)=36` cycles。group 级明确下界因此为 255 cycles，
+  其中只有 Direct 点积窗口产生 64 MAC/cycle。profile header、M4TS、tile wide/shift/summary
+  收尾和实际 L1 仲裁延迟在 group 下界之外单独计入。
+- 普通 L1 client 已有两项 request queue 和有序 response FIFO。本轮将 profile entry 改为独立
+  ordered stream：request index 与 response index 分开推进，`ready` 连续时 16 个地址逐拍接受，
+  同时把前拍响应写入原有 multiplier/shift/zero-point 寄存器。首请求到末响应为 17 cycles，
+  相对旧 48-cycle 下界每组减少 31 cycles；任何 memory/profile 错误会立即停止新请求，并在
+  发布失败完成前排空已经接受的 lookahead，避免残留响应进入下一任务。ABI、profile 布局和
+  数值运算均未改变。
+- 既有 fresh RTL SoC `o_proj M=1,K=N=896` 基线包含 56 tiles、每 tile 7 groups，即 392 个
+  group 和 6,272 个 profile entries；ACCUM/REDUCE/FINAL 分别为 190,512/1,673/19,656
+  cycles，NPU program 为 297,993 cycles。Direct wait 为 `392×98=38,416` cycles；scale
+  为 ACCUM `392×2×18=14,112`、REDUCE 18、FINAL `56×2×18=2,016`，合计 16,146。
+  旧 profile 的无背压下界为 `392×48=18,816`；新 stream 下界为 `392×17=6,664`，理论
+  可去除 12,152 cycles。这个差值是协议下界，完整 SoC 的实际收益仍由 L1 仲裁回归测量。
+- 整段利用率使用有效 MAC 除以墙钟周期和 64-MAC/cycle 峰值。上述 RTL SoC 基线的
+  802,816 MAC 在 ACCUM 内为 **6.5844%**，计入全部 MQR4 Matrix phases 后为 **5.9214%**，
+  计入完整 297,993-cycle program 后为 **4.2095%**。原 `28,928/28,928` 只说明 Direct
+  datapath 已进入 compute window 时 physical slot 没有气泡，不能表示 whole Linear 达到
+  100% PE 利用率。只扣除 profile 协议下界时，三项分别投影为 7.0330%、6.2818% 和
+  4.3885%；这些投影不替代新的 DDR timing SoC 实测。上节 17.0199% 是 wide/shift 驻留后的
+  CModel scheduler 结果，统计边界与该 RTL SoC 基线不同。
+- 新增定向 RTL 测试用可每拍接收请求、前拍有序返回的合法 L1 模型，检查 16 个地址连续无
+  气泡、全部 profile 字段逐 bit 写入正确，并注入第 3 项坏 entry，确认仅接受一项同拍
+  lookahead 后停止且排空。原 `K=256,N=17` 端到端引擎回归继续覆盖非零 zero-point、16 列
+  整 tile、1 列尾 tile、128-bit wide 累加和 FINAL RNE，输出逐 bit 通过。
+- 下一步 group 流水的最低风险结构是两个 64-byte Direct scratch bank，加两套 group context
+  保存 activation sum、16 项 profile 和 group id；Direct producer 写 bank `g+1` 时，scale
+  consumer 只读 bank `g`，bank 覆盖由 consumer-done credit 保护。这样先保留现有每组 Direct
+  描述符合同也能重叠 PE 与 scale。进一步消除每组 Direct task 启停，需要 Direct engine 暴露
+  有序 group-partial completion，或新增 tile 内 group loop；该接口改动和 activation-sum
+  sidecar 留在后续独立里程碑。
+
 ### Native MQR4 v20 完整首 token 与 phase breakdown
 
 - 使用一个未缓存 prompt token、greedy、`max-new-tokens=1` 完成真实 v20 package 全部 24 层
