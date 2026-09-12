@@ -370,6 +370,16 @@ module npu_single_core_top #(
     logic [63:0] mif_req_wdata;
     logic [7:0] mif_req_wstrb;
     logic [7:0] mif_req_burst_len;
+    logic mif_master_req_valid;
+    logic mif_master_req_ready;
+    logic mif_master_req_write;
+    logic [47:0] mif_master_req_addr;
+    logic [63:0] mif_master_req_wdata;
+    logic [7:0] mif_master_req_wstrb;
+    logic [7:0] mif_master_req_burst_len;
+    logic [128:0] mif_req_payload;
+    logic [128:0] mif_master_req_payload;
+    logic unused_mif_req_empty;
     logic mif_rsp_valid;
     logic mif_rsp_ready;
     logic [63:0] mif_rsp_rdata;
@@ -1313,19 +1323,50 @@ module npu_single_core_top #(
         .mif_rsp_status_i(mif_rsp_status)
     );
 
+    // Register the arbiter's complete request descriptor before AXI address
+    // validation and issue.  The MIF arbiter retains ownership until the
+    // response returns, so this queue changes neither response routing nor
+    // steady-state transfer rate while cutting the program/DMA address cone.
+    assign mif_req_payload = {
+        mif_req_write, mif_req_addr, mif_req_wdata, mif_req_wstrb,
+        mif_req_burst_len
+    };
+
+    npu_sync_fifo #(
+        .WIDTH(129),
+        .DEPTH(2),
+        .CUT_READY(1'b1)
+    ) u_mif_request_fifo (
+        .clk_i(core_clk_i),
+        .reset_n(functional_reset_n),
+        .clear_i(1'b0),
+        .s_valid_i(mif_req_valid),
+        .s_ready_o(mif_req_ready),
+        .s_data_i(mif_req_payload),
+        .m_valid_o(mif_master_req_valid),
+        .m_ready_i(mif_master_req_ready),
+        .m_data_o(mif_master_req_payload),
+        .empty_after_o(unused_mif_req_empty)
+    );
+
+    assign {
+        mif_master_req_write, mif_master_req_addr, mif_master_req_wdata,
+        mif_master_req_wstrb, mif_master_req_burst_len
+    } = mif_master_req_payload;
+
     npu_axi_mif_master #(
         .AXI_ADDR_W(AXI_M_ADDR_W),
         .AXI_ID_W(AXI_M_ID_W)
     ) u_axi_mif_master (
         .clk_i(core_clk_i),
         .reset_n(functional_reset_n),
-        .req_valid_i(mif_req_valid),
-        .req_ready_o(mif_req_ready),
-        .req_write_i(mif_req_write),
-        .req_addr_i(mif_req_addr),
-        .req_wdata_i(mif_req_wdata),
-        .req_wstrb_i(mif_req_wstrb),
-        .req_burst_len_i(mif_req_burst_len),
+        .req_valid_i(mif_master_req_valid),
+        .req_ready_o(mif_master_req_ready),
+        .req_write_i(mif_master_req_write),
+        .req_addr_i(mif_master_req_addr),
+        .req_wdata_i(mif_master_req_wdata),
+        .req_wstrb_i(mif_master_req_wstrb),
+        .req_burst_len_i(mif_master_req_burst_len),
         .rsp_valid_o(mif_rsp_valid),
         .rsp_ready_i(mif_rsp_ready),
         .rsp_rdata_o(mif_rsp_rdata),
