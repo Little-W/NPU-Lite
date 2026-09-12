@@ -251,10 +251,10 @@ module npu_dma_datapath (
          : (fast_remaining_elements >> 1));
   wire [9:0] fast_page_beats_left =
     10'((13'd4096 - {1'b0, current_src_addr_q[11:0]}) >> 3);
-  wire [48:0] fast_prefetch_src_addr = current_src_addr_q +
-    {36'd0, fast_beats_remaining_q, 3'b000};
+  wire [11:0] fast_prefetch_src_page_offset = current_src_addr_q[11:0] +
+    {fast_beats_remaining_q, 3'b000};
   wire [9:0] fast_prefetch_page_beats_left_wire =
-    10'((13'd4096 - {1'b0, fast_prefetch_src_addr[11:0]}) >> 3);
+    10'((13'd4096 - {1'b0, fast_prefetch_src_page_offset}) >> 3);
   wire source_addr_fits_space =
     src_space == 0 ? (current_src_addr_q[48:21] == 0)
                    : (current_src_addr_q[48] == 0);
@@ -348,15 +348,6 @@ module npu_dma_datapath (
 
     case (transfer_src_dtype)
       NPU_DTYPE_INT8:
-        fast_prefetch_elements = {23'd0, fast_prefetch_limit} << 3;
-      NPU_DTYPE_INT16:
-        fast_prefetch_elements = {23'd0, fast_prefetch_limit} << 2;
-      default:
-        fast_prefetch_elements = {23'd0, fast_prefetch_limit} << 1;
-    endcase
-
-    case (transfer_src_dtype)
-      NPU_DTYPE_INT8:
         stream_completed_elements = {22'd0, stream_completed_beats_i} << 3;
       NPU_DTYPE_INT16:
         stream_completed_elements = {22'd0, stream_completed_beats_i} << 2;
@@ -414,22 +405,33 @@ module npu_dma_datapath (
       fast_prefetch_row_beats = 32'd0;
     end
     fast_prefetch_src_region_beats_left =
-      fast_src_region_beats_left > fast_beats_remaining_q
-        ? fast_src_region_beats_left - fast_beats_remaining_q : 46'd0;
+      fast_src_region_beats_left > {37'd0, fast_beats_remaining_q}
+        ? fast_src_region_beats_left - {37'd0, fast_beats_remaining_q}
+        : 46'd0;
     fast_prefetch_dst_region_beats_left =
-      fast_dst_region_beats_left > fast_beats_remaining_q
-        ? fast_dst_region_beats_left - fast_beats_remaining_q : 46'd0;
+      fast_dst_region_beats_left > {37'd0, fast_beats_remaining_q}
+        ? fast_dst_region_beats_left - {37'd0, fast_beats_remaining_q}
+        : 46'd0;
     fast_prefetch_page_beats_left = fast_prefetch_page_beats_left_wire;
     fast_prefetch_limit = fast_requested_beats;
-    if (fast_prefetch_row_beats < fast_prefetch_limit)
+    if (fast_prefetch_row_beats < {23'd0, fast_prefetch_limit})
       fast_prefetch_limit = {1'b0, fast_prefetch_row_beats[7:0]};
-    if (fast_prefetch_src_region_beats_left < fast_prefetch_limit)
+    if (fast_prefetch_src_region_beats_left < {37'd0, fast_prefetch_limit})
       fast_prefetch_limit = {1'b0, fast_prefetch_src_region_beats_left[7:0]};
-    if (fast_prefetch_dst_region_beats_left < fast_prefetch_limit)
+    if (fast_prefetch_dst_region_beats_left < {37'd0, fast_prefetch_limit})
       fast_prefetch_limit = {1'b0, fast_prefetch_dst_region_beats_left[7:0]};
     if (src_space == 1 && dst_space == 0 &&
-        fast_prefetch_page_beats_left < fast_prefetch_limit)
+        fast_prefetch_page_beats_left < {1'b0, fast_prefetch_limit})
       fast_prefetch_limit = {1'b0, fast_prefetch_page_beats_left[7:0]};
+
+    case (transfer_src_dtype)
+      NPU_DTYPE_INT8:
+        fast_prefetch_elements = {23'd0, fast_prefetch_limit} << 3;
+      NPU_DTYPE_INT16:
+        fast_prefetch_elements = {23'd0, fast_prefetch_limit} << 2;
+      default:
+        fast_prefetch_elements = {23'd0, fast_prefetch_limit} << 1;
+    endcase
 
     fast_selected_limit = fast_burst_limit_q;
     if (fast_row_limit_q < fast_selected_limit)

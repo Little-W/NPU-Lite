@@ -312,6 +312,7 @@ module tb_npu_engines;
     // This bench exercises the ordinary Matrix/PE interface. The direct
     // panel interface is covered by the dedicated Direct Array tests.
     wire [1108:0] unused_matrix_panel_outputs;
+    wire [255:0] unused_matrix_perf_outputs;
     npu_matrix_engine #(
         .BASE_MUL_ROWS(BASE_MUL_ROWS),
         .BASE_MUL_COLS(BASE_MUL_COLS)
@@ -326,6 +327,10 @@ module tb_npu_engines;
         .task_outer_supported_o(matrix_outer_supported),
         .local_psum_valid_o(matrix_local_psum_valid),
         .matrix_pe_issue_o(matrix_pe_issue),
+        .matrix_compute_window_cycles_o(unused_matrix_perf_outputs[63:0]),
+        .matrix_active_step_cycles_o(unused_matrix_perf_outputs[127:64]),
+        .matrix_active_pe_slots_o(unused_matrix_perf_outputs[191:128]),
+        .matrix_available_pe_slots_o(unused_matrix_perf_outputs[255:192]),
         .shared_pe_req_valid_i(vector_pe_req_valid),
         .shared_pe_req_ready_o(vector_pe_req_ready),
         .shared_pe_req_local_tag_i(vector_pe_req_tag),

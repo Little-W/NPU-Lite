@@ -277,7 +277,6 @@ module npu_dma_engine (
     .src_addr_i(dp_current_src_addr[47:0]),
     .beats_i(dp_fast_beats_remaining),
     .prefetch_fire_i(stream_prefetch_fire),
-    .prefetch_src_addr_i(ctrl_stream_prefetch_addr),
     .prefetch_beats_i(ctrl_stream_prefetch_beats),
     .prefetch_issued_o(stream_prefetch_issued),
     .completed_beats_o(stream_completed_beats),
@@ -316,7 +315,7 @@ module npu_dma_engine (
     mif_req_wdata_o = stream_active ? 64'd0 : ctrl_mif_req_wdata;
     mif_req_wstrb_o = stream_active ? 8'd0 : ctrl_mif_req_wstrb;
     mif_req_burst_len_o = stream_active
-      ? ctrl_stream_prefetch_beats - 9'd1 : ctrl_mif_req_burst_len;
+      ? ctrl_stream_prefetch_beats[7:0] - 8'd1 : ctrl_mif_req_burst_len;
     mif_rsp_ready_o = stream_active ? stream_mif_rsp_ready : ctrl_mif_rsp_ready;
   end
 

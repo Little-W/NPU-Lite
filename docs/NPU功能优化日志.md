@@ -2391,10 +2391,20 @@ python3 soc/tools/lfm2_static_decode_ddr_image.py verify \
   深度 2、`CUT_READY=1` 的同步 FIFO，再进入 L1 panel 网络；MIF 仲裁后的 129-bit 请求也先
   进入相同类型的两项 FIFO，再送 AXI MIF master。两处都保持顺序和每周期一请求的稳态吞吐，
   并切断 controller/arbiter 到分布式 L1/AXI ready 的组合路径。
-- 主仓库的 `L1_BYTES=1 MiB` 默认值保持不变，没有带入源工作区文件中残留的 1536 KiB
-  默认值。补齐 `tb_npu_single_core` 对四个 Matrix 利用率计数输出的观测线，使顶层回归重新
-  可编译，并将这些观测量并入 unused reduction，避免新增测试台 unused 警告。
-- 远端验证通过 `make -C rtl -j12 engine-test memory-test`、`make -C rtl system-test` 和
-  `make -C soc lint-integration`。远端 Vivado 因缺少 xc7k325t Synthesis license 无法产生新的
-  时序报告；源仓库最近一版 125 MHz 报告为 WNS `-1.840 ns`，所以本项只登记为功能回归通过的
-  时序候选，100/125 MHz WNS 与新增 FIFO 的 FF/LUT 代价仍需在可用许可证环境复核。
+- 主仓库的 `L1_BYTES=1 MiB` 默认值保持不变，没有恢复 1536 KiB 配置。补齐
+  `tb_npu_single_core` 对四个 Matrix 利用率计数输出的观测线，使顶层回归重新可编译并避免
+  新增测试台 unused 告警。
+- 合并 DMA ordered-read lookahead 后，将 fast-path 页内地址计算收窄到 12 bit，显式扩展
+  region/beat 比较和错误地址运算，删除未使用的 prefetch 地址端口，并补齐模块级测试的
+  telemetry 连接。定向 lint 不再产生本轮引入的 `WIDTHEXPAND`、`ALWCOMBORDER`、
+  `UNUSEDSIGNAL` 和端口缺失告警。
+- 远端回归通过：DMA engine/stream、Matrix Direct Array（含 `+panel_gaps`）、engine/memory
+  smoke、全核 `system-test` 和 SoC integration lint 均通过。DMA 8 KiB 快速突发从 16-beat
+  的 4007 周期降到 256-beat 的 3167 周期，减少 840 周期；全核结果为 `TB_SYSTEM_PASS`。
+- 源工作区随后出现的 Direct Array compute-command FIFO 候选没有同步入主分支。无 panel
+  gap 的完整 Direct Array 回归通过，但 `+panel_gaps` 在首个 W4A8 requant 用例停在
+  `COMPUTE_DRAIN`，表明命令与独立 operand 流尚未在反压下保持一致；该候选在修复并通过
+  panel-gap 门禁前判为负向实验。
+- 远端 Vivado 能启动，但因缺少 xc7k325t Synthesis/device license 无法产生新报告。源仓库
+  最近一版 125 MHz 报告为 WNS `-1.840 ns`，所以本项只登记为功能回归通过的时序候选；
+  100/125 MHz WNS 与新增 FIFO 的 FF/LUT 代价仍需在有许可环境复测。
