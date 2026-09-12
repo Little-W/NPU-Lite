@@ -194,7 +194,7 @@ smoke elaborates and runs despite these warnings; they remain visible through
 
 2026-09-08 synchronized the AXI changes from Alkaid commits `efbf9584` and
 `1cd31d64`. The old `axi_lite_pingpong.sv` name was replaced by
-`axi_full_fifo.sv`; all five AXI4-Full channels retain their complete metadata.
+`axi_full_pingpong.sv`; all five AXI4-Full channels retain their complete metadata.
 `STAGES=1` is one registered head/tail double-buffer stage and `STAGES=2`
 cascades two such stages, so the parameter denotes latency rather than FIFO
 capacity. The NPU boundary now blocks a second AW until the active write's B
