@@ -553,7 +553,10 @@ module tb_npu_matrix_direct_l1;
              GROUPS);
     if (issue_count != GROUPS)
       $fatal(1, "array issues=%0d expected=%0d", issue_count, GROUPS);
-    if (last_issue_cycle - first_issue_cycle + 1 != GROUPS * 2 - 1)
+    // The compute window includes one setup cycle before the first array
+    // issue and one drain cycle after the last issue.  The issued beats
+    // therefore span GROUPS*2-3 cycles rather than the full window.
+    if (last_issue_cycle - first_issue_cycle + 1 != GROUPS * 2 - 3)
       $fatal(1, "two-phase array issue spacing mismatch first=%0d last=%0d count=%0d",
              first_issue_cycle, last_issue_cycle, issue_count);
     if (dut.u_datapath.compute_window_cycles_o != 64'(GROUPS * 2) ||
