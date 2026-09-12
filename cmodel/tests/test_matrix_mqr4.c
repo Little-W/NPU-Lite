@@ -29,6 +29,12 @@
 #define MQR4_V2_OUTPUT_L1 0x15200u
 #define MQR4_V2_SHIFT_L1 0x15300u
 #define MQR4_V2_SCALE_L1 0x15400u
+#define MQR4_EPILOGUE_CODE_L1 0x15600u
+#define MQR4_EPILOGUE_WIDE_L1 0x15700u
+#define MQR4_EPILOGUE_ONES_L1 0x15800u
+#define MQR4_EPILOGUE_BIAS_L1 0x15900u
+#define MQR4_EPILOGUE_ONES_DDR 0x24000u
+#define MQR4_EPILOGUE_BIAS_DDR 0x24100u
 
 typedef union {
     float value;
@@ -48,6 +54,12 @@ static void mqr4_test_put_u32(uint8_t *memory, uint64_t address, uint32_t value)
     for (byte = 0u; byte < 4u; byte++) {
         memory[address + byte] = (uint8_t)(value >> (byte * 8u));
     }
+}
+
+static void mqr4_test_put_u16(uint8_t *memory, uint64_t address, uint16_t value)
+{
+    memory[address] = (uint8_t)value;
+    memory[address + 1u] = (uint8_t)(value >> 8u);
 }
 
 static void mqr4_test_put_u64(uint8_t *memory, uint64_t address, uint64_t value)
@@ -121,6 +133,112 @@ static float mqr4_test_source(uint32_t inner)
         return -9.0f;
     }
     return (float)value / 16.0f;
+}
+
+static int mqr4_test_bias_epilogue(void)
+{
+    static const int16_t codes[5] = {
+        INT16_MIN, -3, 0, 7, 30480
+    };
+    static const uint32_t biases[5] = {
+        UINT32_C(0x3f800000), UINT32_C(0xc0000000),
+        UINT32_C(0x3f000000), UINT32_C(0x40400000),
+        UINT32_C(0xbe800000)
+    };
+    static const uint32_t expected[5] = {
+        UINT32_C(0xc5fff800), UINT32_C(0xc0300000),
+        UINT32_C(0x3f000000), UINT32_C(0x40980000),
+        UINT32_C(0x45ee1e00)
+    };
+    npu_dma_desc_t dma = {0};
+    npu_complex_desc_t complex = {0};
+    uint64_t progress;
+    uint32_t index;
+
+    for (index = 0u; index < 5u; index++) {
+        mqr4_test_put_u16(
+            mqr4_test_l1, MQR4_EPILOGUE_CODE_L1 + index * 2u,
+            (uint16_t)codes[index]);
+        mqr4_test_put_u32(
+            mqr4_test_ddr, MQR4_EPILOGUE_BIAS_DDR + index * 4u,
+            biases[index]);
+        mqr4_test_put_u32(
+            mqr4_test_ddr, MQR4_EPILOGUE_ONES_DDR + index * 4u,
+            UINT32_C(0x3f800000));
+    }
+    mqr4_test_put_u32(
+        mqr4_test_l1, MQR4_V2_SCALE_L1, UINT32_C(0x3e800000));
+
+    dma.rank = 1u;
+    dma.src_space = NPU_SPACE_L1;
+    dma.dst_space = NPU_SPACE_L1;
+    dma.src_dtype = NPU_DTYPE_INT16;
+    dma.dst_dtype = NPU_DTYPE_INT32;
+    dma.convert_mode = NPU_DMA_SIGN_EXTEND;
+    dma.src_addr = MQR4_EPILOGUE_CODE_L1;
+    dma.dst_addr = MQR4_EPILOGUE_WIDE_L1;
+    dma.src_region_bytes = 10u;
+    dma.dst_region_bytes = 20u;
+    dma.shape[0] = 5u;
+    dma.burst_beats = NPU_REF_DMA_MAX_BURST_BEATS;
+    dma.max_outstanding = NPU_REF_DMA_OUTSTANDING;
+    TEST_CHECK_STATUS(
+        npu_dma_execute(&mqr4_test_model, NPU_DMA_COPY_1D, &dma, &progress),
+        NPU_STATUS_SUCCESS);
+    TEST_CHECK(progress == 20u);
+
+    dma.src_space = NPU_SPACE_DDR;
+    dma.src_dtype = NPU_DTYPE_INT32;
+    dma.convert_mode = NPU_DMA_CONVERT_NONE;
+    dma.src_addr = MQR4_EPILOGUE_ONES_DDR;
+    dma.dst_addr = MQR4_EPILOGUE_ONES_L1;
+    dma.src_region_bytes = 20u;
+    dma.dst_region_bytes = 20u;
+    TEST_CHECK_STATUS(
+        npu_dma_execute(&mqr4_test_model, NPU_DMA_COPY_1D, &dma, &progress),
+        NPU_STATUS_SUCCESS);
+    TEST_CHECK(progress == 20u);
+    dma.src_addr = MQR4_EPILOGUE_BIAS_DDR;
+    dma.dst_addr = MQR4_EPILOGUE_BIAS_L1;
+    TEST_CHECK_STATUS(
+        npu_dma_execute(&mqr4_test_model, NPU_DMA_COPY_1D, &dma, &progress),
+        NPU_STATUS_SUCCESS);
+    TEST_CHECK(progress == 20u);
+
+    complex.rows = 1u;
+    complex.length = 5u;
+    complex.valid_length = 5u;
+    complex.function = NPU_FUNC_FP32_MAC;
+    complex.round_mode = NPU_ROUND_NEAREST_EVEN;
+    complex.overflow_mode = NPU_OVERFLOW_SATURATE;
+    complex.src0 = test_tensor(
+        NPU_DTYPE_INT32, MQR4_EPILOGUE_WIDE_L1, 20u, 24u);
+    complex.src0.elem_stride_bytes = 4u;
+    complex.src1 = test_tensor(
+        NPU_DTYPE_INT32, MQR4_EPILOGUE_ONES_L1, 20u, 0u);
+    complex.src1.elem_stride_bytes = 4u;
+    complex.src2 = test_tensor(
+        NPU_DTYPE_INT32, MQR4_V2_SCALE_L1, 16u, 16u);
+    complex.src2.elem_stride_bytes = 4u;
+    complex.dst = test_tensor(
+        NPU_DTYPE_INT32, MQR4_EPILOGUE_BIAS_L1, 20u, 24u);
+    complex.dst.elem_stride_bytes = 4u;
+    complex.src1_broadcast = NPU_BROADCAST_FEATURE;
+    complex.fp32_src0_i32 = 1u;
+    complex.fp32_row_scale_enable = 1u;
+    TEST_CHECK_STATUS(
+        npu_complex_execute(
+            &mqr4_test_model, NPU_COMPLEX_FP32_MAC,
+            &complex, &progress),
+        NPU_STATUS_SUCCESS);
+    TEST_CHECK(progress == 5u);
+    for (index = 0u; index < 5u; index++) {
+        TEST_CHECK(mqr4_test_get_u32(
+                       mqr4_test_l1,
+                       MQR4_EPILOGUE_BIAS_L1 + index * 4u) ==
+                   expected[index]);
+    }
+    return 0;
 }
 
 static int32_t mqr4_test_weight(uint32_t inner, uint32_t column)
@@ -927,6 +1045,10 @@ int test_matrix_mqr4(void)
             mqr4_test_l1, sizeof(mqr4_test_l1),
             mqr4_test_ddr, sizeof(mqr4_test_ddr)),
         NPU_STATUS_SUCCESS);
+    line = mqr4_test_bias_epilogue();
+    if (line != 0) {
+        return line;
+    }
     line = mqr4_test_matches_cpu_v11();
     if (line != 0) {
         return line;

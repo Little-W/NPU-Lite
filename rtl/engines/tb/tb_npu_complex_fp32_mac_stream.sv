@@ -210,6 +210,59 @@ module tb_npu_complex_fp32_mac_stream;
     end
   endtask
 
+  task automatic run_mqr4_bias_case;
+    logic [31:0] code_value, bias_value, expected_value;
+    begin
+      wait (task_ready);
+      src0_i32 = 1'b1;
+      row_scale_enable = 1'b1;
+      reduce_rows = 1'b0;
+      src0_base = 20'h100;
+      src1_base = 20'h300;
+      row_scale_base = 20'h700;
+      dst_base = 20'h500;
+      row_stride = 20'd24;
+      src1_row_stride = 20'd0;
+      length = 9'd5;
+      rows = 6'd1;
+      request_count = 0;
+      put32('h700, 32'h3e80_0000); // MQR4 dynamic output scale = 0.25
+      for (index = 0; index < 5; index++) begin
+        case (index)
+          0: begin code_value = 32'hffff_8000; bias_value = 32'h3f80_0000;
+                   expected_value = 32'hc5ff_f800; end
+          1: begin code_value = 32'hffff_fffd; bias_value = 32'hc000_0000;
+                   expected_value = 32'hc030_0000; end
+          2: begin code_value = 32'h0000_0000; bias_value = 32'h3f00_0000;
+                   expected_value = 32'h3f00_0000; end
+          3: begin code_value = 32'h0000_0007; bias_value = 32'h4040_0000;
+                   expected_value = 32'h4098_0000; end
+          default: begin code_value = 32'h0000_7710; bias_value = 32'hbe80_0000;
+                   expected_value = 32'h45ee_1e00; end
+        endcase
+        put32('h100 + index * 4, code_value);
+        put32('h300 + index * 4, 32'h3f80_0000); // shared FP32 1.0
+        put32('h500 + index * 4, bias_value);
+        expected[index] = expected_value;
+      end
+      @(negedge clk);
+      task_valid = 1'b1;
+      @(negedge clk);
+      task_valid = 1'b0;
+      wait (done_valid);
+      if (done_status != NPU_STATUS_SUCCESS || done_fault_addr != 0 ||
+          done_progress != 64'd5)
+        $fatal(1, "MQR4 bias completion mismatch status=%0d progress=%0d",
+               done_status, done_progress);
+      for (index = 0; index < 5; index++) begin
+        if (get32('h500 + index * 4) !== expected[index])
+          $fatal(1, "MQR4 bias result index=%0d got=%08x expected=%08x",
+                 index, get32('h500 + index * 4), expected[index]);
+      end
+      @(posedge clk);
+    end
+  endtask
+
   task automatic run_reduce_case;
     logic [31:0] partial_value, scale_value, accumulator_value;
     begin
@@ -299,6 +352,7 @@ module tb_npu_complex_fp32_mac_stream;
     run_case(1'b0, 1'b0);
     run_case(1'b1, 1'b0);
     run_case(1'b1, 1'b1);
+    run_mqr4_bias_case();
     run_reduce_case();
     $display("tb_npu_complex_fp32_mac_stream PASS cycles=%0d", cycle_count);
 

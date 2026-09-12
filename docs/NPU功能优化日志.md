@@ -2963,3 +2963,28 @@ bit-exact 用例，二者均经过真实 8 物理 PE Direct 子任务。CModel �
 - 小型 Q25M4S1 SoC smoke 在该模型下仍为 8018 个 NPU program cycle，最终 INT16 与 scale
   保持逐 bit 正确。本修改完善了 SoC 仿真保真度；它本身不宣称单 Linear 已获得性能提升，
   实际收益仍取决于编译器生成可重叠的连续读 burst 和后续跨命令流水。
+
+### MQR4 FINAL 后 FP32 bias 硬件 epilogue
+
+- MQR4 v2 的 Matrix descriptor 继续保持冻结且 bias 地址、长度均为零。编译器新增独立
+  epilogue lowering，把每个 FINAL tile 的 INT16 code 先通过 DMA `SIGN_EXTEND` 扩展为
+  INT32，再预载编译期 FP32 bias，最后复用 Complex `FP32_MAC` 的 `src0_i32`、动态
+  row-scale 和 feature-broadcast 模式计算
+
+  $$
+  y_j=\operatorname{fma}
+  \left(\operatorname{fma}(q_j,1.0,0),s^Y_t,b_j\right).
+  $$
+
+  其中 $s^Y_t$ 是 MQR4 REDUCE 已写入 L1 的动态 power-of-two 输出 scale；CPU 不参与
+  tensor 数值处理。16 路 FP32 `1.0` 作为所有 tile 共享的静态常量，Q/K/V bias 则在
+  模型编译期直接打包为 raw FP32。
+- 编译器门禁覆盖 Qwen2.5 的 Q 投影 `K=896,N=896` 以及 K/V 投影
+  `K=896,N=128`。逐 tile 检查 DMA command 的 INT16 源/INT32 目标、Complex meta
+  `src0_i32|row_scale|feature_broadcast=0b111`、16-byte scale LREF 和 FP32 写回；同时
+  解析所有 Matrix 外部 descriptor，确认原 bias address/size 字段仍为零。
+- CModel 与 RTL 使用同一组 `{INT16_MIN,-3,0,7,30480}` code、`0.25` 动态 scale 和
+  五个非零 bias，得到逐 bit 相同的 FP32 结果
+  `{c5fff800,c0300000,3f000000,40980000,45ee1e00}`。CModel 完整 44 项回归为零失败；
+  RTL `complex-fp32-mac-stream` 专项通过。该链路解决 Q/K/V bias 的指令可执行性，完整
+  decoder 对 epilogue 的地址分配和静态 section 绑定仍由模型 package composer 完成。
