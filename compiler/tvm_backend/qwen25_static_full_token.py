@@ -56,7 +56,9 @@ K_REQUANT_PARAMS_L1 = Q_REQUANT_PARAMS_L1 + 0x40
 GADDR_WINDOW_BYTES = 1 << 24
 L1_BYTES = 1 << 20
 INT8_TO_INT16_SCALE = 127.0 / 32767.0
-MQR4_LAYER0_COUNT = 7
+MQR4_LINEARS_PER_LAYER = 7
+MQR4_DECODER_LINEAR_COUNT = vertical.QWEN25_LAYERS * MQR4_LINEARS_PER_LAYER
+MQR4_LAYER0_COUNT = MQR4_LINEARS_PER_LAYER
 MQR4_LAYER0_PROJECTIONS = (
     "q_proj", "k_proj", "v_proj", "o_proj",
     "gate_proj", "up_proj", "down_proj",
@@ -773,6 +775,134 @@ def _decode_composition_mqr3_profile(
     return scales, zero_points, max_ratio_error
 
 
+def audit_decoder_mqr4_sources(
+    composition_dir: Path,
+    composition: Mapping[str, Any],
+) -> dict[str, Any]:
+    """Audit all decoder W4/MQR3 sources before a 24-layer static link.
+
+    This intentionally does not claim that the resulting address plan is a
+    runnable mixed decoder/LM-head image.  It proves that every decoder
+    Linear can enter MQR4 without W4 recoding and that its effective MQR3
+    scale/zero-point contract is recoverable.  The independent compact-window
+    plan gives the later physical linker a checked baseline.
+    """
+
+    linears = composition.get("linears")
+    artifacts = composition.get("artifacts")
+    if not isinstance(linears, list) or len(linears) != QWEN25_LINEAR_COUNT:
+        raise Qwen25StaticFullTokenError("composition must contain 169 Linears")
+    if [item.get("name") for item in linears] != _expected_linear_names():
+        raise Qwen25StaticFullTokenError(
+            "composition Linear order is not the Qwen2.5 24-layer contract"
+        )
+    if not isinstance(artifacts, Mapping):
+        raise Qwen25StaticFullTokenError("composition has no artifact table")
+    weight_artifact = artifacts.get("weights")
+    parameter_artifact = artifacts.get("parameters")
+    if (
+        not isinstance(weight_artifact, Mapping)
+        or not isinstance(parameter_artifact, Mapping)
+    ):
+        raise Qwen25StaticFullTokenError("composition has no weight/parameter artifact")
+    weight_path = composition_dir / str(weight_artifact.get("file", ""))
+    parameter_path = composition_dir / str(parameter_artifact.get("file", ""))
+    if not weight_path.is_file() or not parameter_path.is_file():
+        raise Qwen25StaticFullTokenError("composition weight/parameter artifact is missing")
+
+    records: list[dict[str, Any]] = []
+    packed_cursor = 0
+    raw_weight_bytes = 0
+    max_ratio_error = 0.0
+    with weight_path.open("rb") as weights:
+        for linear_index, linear in enumerate(linears[:MQR4_DECODER_LINEAR_COUNT]):
+            name = str(linear["name"])
+            scales, zero_points, ratio_error = _decode_composition_mqr3_profile(
+                composition, linear_index, linear, parameter_path
+            )
+            ranges = linear.get("artifact_ranges")
+            if (
+                not isinstance(ranges, Mapping)
+                or not isinstance(ranges.get("weights"), Mapping)
+            ):
+                raise Qwen25StaticFullTokenError(f"{name} has no weight artifact range")
+            source_range = ranges["weights"]
+            weights.seek(int(source_range["offset"]))
+            group_major = weights.read(int(source_range["size_bytes"]))
+            k, n = int(linear["k"]), int(linear["n"])
+            group_count = int(linear["group_count"])
+            if len(group_major) != k * n // 2:
+                raise Qwen25StaticFullTokenError(f"{name} W4 panel is truncated")
+            tile_major = reorder_mqr4_v2_weight_panels(
+                group_major, group_count=group_count, n=n
+            )
+            tiles = (n + 15) // 16
+            roundtrip = bytearray(len(tile_major))
+            for tile in range(tiles):
+                for group in range(group_count):
+                    source = (tile * group_count + group) * 1024
+                    target = (group * tiles + tile) * 1024
+                    roundtrip[target:target + 1024] = tile_major[source:source + 1024]
+            if bytes(roundtrip) != group_major:
+                raise Qwen25StaticFullTokenError(
+                    f"{name} MQR4 panel permutation does not preserve W4 codes"
+                )
+
+            candidate = (packed_cursor + 63) & ~63
+            if candidate // GADDR_WINDOW_BYTES != (
+                candidate + len(tile_major) - 1
+            ) // GADDR_WINDOW_BYTES:
+                candidate = (
+                    (candidate // GADDR_WINDOW_BYTES) + 1
+                ) * GADDR_WINDOW_BYTES
+            records.append({
+                "linear_index": linear_index,
+                "layer": linear_index // MQR4_LINEARS_PER_LAYER,
+                "projection": name.rsplit(".", 1)[-1],
+                "name": name,
+                "k": k,
+                "n": n,
+                "group_count": group_count,
+                "weight_offset": candidate,
+                "weight_window": candidate // GADDR_WINDOW_BYTES,
+                "weight_window_offset": candidate % GADDR_WINDOW_BYTES,
+                "weight_bytes": len(tile_major),
+                "composition_weight_sha256": _sha256(group_major),
+                "tile_major_weight_sha256": _sha256(tile_major),
+                "weight_code_roundtrip_exact": True,
+                "weight_zero_point_min": int(np.min(zero_points)),
+                "weight_zero_point_max": int(np.max(zero_points)),
+                "recovered_scale_min": float(np.min(scales)),
+                "recovered_scale_max": float(np.max(scales)),
+                "mqr3_ratio_recovery_max_abs_error": float(ratio_error),
+            })
+            packed_cursor = candidate + len(tile_major)
+            raw_weight_bytes += len(group_major)
+            max_ratio_error = max(max_ratio_error, ratio_error)
+
+    return {
+        "schema": "transformer_npu.qwen25_decoder_mqr4_source_audit.v1",
+        "decoder_layers": vertical.QWEN25_LAYERS,
+        "linear_count": len(records),
+        "projection_order": list(MQR4_LAYER0_PROJECTIONS),
+        "source_profile": "composition_mqr3_fixed_ratio_recovered",
+        "weight_code_transform": "panel_order_only_no_requantization",
+        "all_weight_code_roundtrips_exact": all(
+            record["weight_code_roundtrip_exact"] for record in records
+        ),
+        "raw_weight_bytes": raw_weight_bytes,
+        "compact_windowed_weight_bytes": packed_cursor,
+        "compact_weight_window_count": (
+            (packed_cursor + GADDR_WINDOW_BYTES - 1) // GADDR_WINDOW_BYTES
+        ),
+        "fits_sixteen_weight_windows": packed_cursor <= 16 * GADDR_WINDOW_BYTES,
+        "mqr3_ratio_recovery_max_abs_error": float(max_ratio_error),
+        "records": records,
+        "executable": False,
+        "fail_closed_at": "mixed_decoder_lm_head_weight_image_binding",
+    }
+
+
 def _layer0_mqr4_static_link(
     checkpoint: Path,
     composition_dir: Path,
@@ -1195,6 +1325,8 @@ def _layer0_mqr4_static_link(
         "parameter_physical_base": parameter_base,
         "fragments": fragments,
         "bindings": descriptor_records,
+        "layer_count": 1,
+        "real_weight_profile_binding": True,
         "scratch_l1_ranges": {
             name: {"start": start, "end": stop, "bytes": stop - start}
             for name, (start, stop) in scratch_ranges.items()
@@ -1328,28 +1460,32 @@ def _namespace_layer_document(
     return tensors, operations
 
 
-def _replace_layer0_linears_with_mqr4(
+def _replace_layer_linears_with_mqr4(
     tensors: dict[str, Any],
     operations: list[dict[str, Any]],
     fragments: Sequence[Mapping[str, Any]],
+    *,
+    layer: int,
 ) -> tuple[dict[str, int], list[dict[str, Any]]]:
-    """Put seven MQR4 fragments on the real layer-0 execution path."""
+    """Put seven MQR4 fragments on one decoder layer's execution path."""
 
-    if len(fragments) != MQR4_LAYER0_COUNT:
-        raise Qwen25StaticFullTokenError("layer0 MQR4 link must contain seven Linears")
+    if len(fragments) != MQR4_LINEARS_PER_LAYER:
+        raise Qwen25StaticFullTokenError(
+            f"layer{layer} MQR4 link must contain seven Linears"
+        )
     projections = MQR4_LAYER0_PROJECTIONS
     linked: dict[str, list[dict[str, Any]]] = {}
     weight_windows: dict[str, int] = {}
     bindings: list[dict[str, Any]] = []
     for projection, fragment in zip(projections, fragments, strict=True):
-        prefix = f"full.layer0.mqr4.{projection}"
+        prefix = f"full.layer{layer}.mqr4.{projection}"
         local_tensors, local_operations, _ = mqr4_v2_graph._namespace_fragment(
             fragment, prefix, None
         )
         collisions = set(tensors) & set(local_tensors)
         if collisions:
             raise Qwen25StaticFullTokenError(
-                f"layer0 MQR4 tensor collision: {sorted(collisions)[:3]}"
+                f"layer{layer} MQR4 tensor collision: {sorted(collisions)[:3]}"
             )
         tensors.update(local_tensors)
         window = int(fragment["metadata"]["weight_window"])
@@ -1360,21 +1496,22 @@ def _replace_layer0_linears_with_mqr4(
         bindings.append(dict(fragment["metadata"]))
 
     def obsolete(name: str) -> bool:
+        root = f"full.layer{layer}"
         return (
-            name.startswith("full.layer0.composition.")
+            name.startswith(f"{root}.composition.")
             or name in {
-                "full.layer0.q_compact_c_pack",
-                "full.layer0.k_compact_c_pack",
-                "full.layer0.v_compact_c_pack",
-                "full.layer0.attention.o_proj_pack",
-                "full.layer0.ffn.down_pack",
+                f"{root}.q_compact_c_pack",
+                f"{root}.k_compact_c_pack",
+                f"{root}.v_compact_c_pack",
+                f"{root}.attention.o_proj_pack",
+                f"{root}.ffn.down_pack",
             }
-            or name.startswith("full.layer0.attention.o_proj_requant.")
-            or name.startswith("full.layer0.ffn.gate_pack.")
-            or name.startswith("full.layer0.ffn.up_pack.")
-            or name.startswith("full.layer0.ffn.gate_requant.")
-            or name.startswith("full.layer0.ffn.up_requant.")
-            or name.startswith("full.layer0.ffn.down_requant.")
+            or name.startswith(f"{root}.attention.o_proj_requant.")
+            or name.startswith(f"{root}.ffn.gate_pack.")
+            or name.startswith(f"{root}.ffn.up_pack.")
+            or name.startswith(f"{root}.ffn.gate_requant.")
+            or name.startswith(f"{root}.ffn.up_requant.")
+            or name.startswith(f"{root}.ffn.down_requant.")
         )
 
     result: list[dict[str, Any]] = []
@@ -1383,16 +1520,16 @@ def _replace_layer0_linears_with_mqr4(
         if obsolete(name):
             continue
         result.append(operation)
-        if name == "full.layer0.input_norm.requant.768":
+        if name == f"full.layer{layer}.input_norm.requant.768":
             result.extend(linked["q_proj"])
             result.extend(linked["k_proj"])
             result.extend(linked["v_proj"])
-        elif name == "full.layer0.attention.context_requant.head13.c48":
+        elif name == f"full.layer{layer}.attention.context_requant.head13.c48":
             result.extend(linked["o_proj"])
-        elif name == "full.layer0.post_attention_norm.requant.768":
+        elif name == f"full.layer{layer}.post_attention_norm.requant.768":
             result.extend(linked["gate_proj"])
             result.extend(linked["up_proj"])
-        elif name == "full.layer0.ffn.swiglu.4608":
+        elif name == f"full.layer{layer}.ffn.swiglu.4608":
             result.extend(linked["down_proj"])
 
     names = {str(item["name"]) for item in result}
@@ -1406,6 +1543,18 @@ def _replace_layer0_linears_with_mqr4(
         else:
             operation.pop("depends_on", None)
     return weight_windows, bindings, result
+
+
+def _replace_layer0_linears_with_mqr4(
+    tensors: dict[str, Any],
+    operations: list[dict[str, Any]],
+    fragments: Sequence[Mapping[str, Any]],
+) -> tuple[dict[str, int], list[dict[str, Any]]]:
+    """Compatibility wrapper for the first-layer MQR4 milestone."""
+
+    return _replace_layer_linears_with_mqr4(
+        tensors, operations, fragments, layer=0
+    )
 
 
 def _overlap_first_projection_panel(
@@ -1751,8 +1900,37 @@ def build_structural_document(
     position: int = 0,
     kv_capacity: int = 1129,
     mqr4_layer0_link: Mapping[str, Any] | None = None,
+    mqr4_decoder_link: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Build the complete topology while keeping unvalidated scales fail-closed."""
+
+    if mqr4_layer0_link is not None and mqr4_decoder_link is not None:
+        raise Qwen25StaticFullTokenError(
+            "provide either mqr4_layer0_link or mqr4_decoder_link, not both"
+        )
+    mqr4_link = mqr4_decoder_link or mqr4_layer0_link
+    mqr4_layer_count = 0
+    mqr4_real_binding = False
+    if mqr4_link is not None:
+        fragments = mqr4_link.get("fragments", [])
+        if (
+            not isinstance(fragments, Sequence)
+            or len(fragments) % MQR4_LINEARS_PER_LAYER
+        ):
+            raise Qwen25StaticFullTokenError(
+                "MQR4 decoder link must contain complete seven-Linear layers"
+            )
+        mqr4_layer_count = len(fragments) // MQR4_LINEARS_PER_LAYER
+        if mqr4_layer_count < 1 or mqr4_layer_count > vertical.QWEN25_LAYERS:
+            raise Qwen25StaticFullTokenError("MQR4 decoder layer count is invalid")
+        declared_layer_count = int(
+            mqr4_link.get("layer_count", mqr4_layer_count)
+        )
+        if declared_layer_count != mqr4_layer_count:
+            raise Qwen25StaticFullTokenError("MQR4 decoder layer count disagrees with fragments")
+        mqr4_real_binding = bool(
+            mqr4_link.get("real_weight_profile_binding", mqr4_layer0_link is not None)
+        )
 
     if position < 0 or position >= kv_capacity:
         raise Qwen25StaticFullTokenError(
@@ -1824,14 +2002,18 @@ def build_structural_document(
         layer_tensors, layer_operations = _namespace_layer_document(
             layer_document, layer
         )
-        if layer == 0 and mqr4_layer0_link is not None:
-            local_windows, mqr4_bindings, layer_operations = (
-                _replace_layer0_linears_with_mqr4(
+        if layer < mqr4_layer_count:
+            fragment_start = layer * MQR4_LINEARS_PER_LAYER
+            fragment_stop = fragment_start + MQR4_LINEARS_PER_LAYER
+            local_windows, layer_bindings, layer_operations = (
+                _replace_layer_linears_with_mqr4(
                     layer_tensors,
                     layer_operations,
-                    mqr4_layer0_link.get("fragments", []),
+                    mqr4_link.get("fragments", [])[fragment_start:fragment_stop],
+                    layer=layer,
                 )
             )
+            mqr4_bindings.extend(layer_bindings)
             weight_windows.update(local_windows)
         else:
             _overlap_layer_projection_prefetch(layer_operations, layer)
@@ -2074,17 +2256,18 @@ def build_structural_document(
     operations = _insert_weight_window_controls(operations, weight_windows)
     for index, operation in enumerate(operations):
         operation["command_id"] = index % (npu_assembler.MAX_COMMAND_ID + 1)
-    mqr4_layer0_operations = [
+    mqr4_operations = [
         operation for operation in operations
-        if str(operation.get("name", "")).startswith("full.layer0.mqr4.")
+        if ".mqr4." in str(operation.get("name", ""))
+        and str(operation.get("name", "")).startswith("full.layer")
     ]
     mqr4_gemm_command_count = sum(
         operation.get("opcode") == "MQR4_GEMM"
-        for operation in mqr4_layer0_operations
+        for operation in mqr4_operations
     )
     dynamic_a8_command_count = sum(
         operation.get("opcode") == "DYNAMIC_A8"
-        for operation in mqr4_layer0_operations
+        for operation in mqr4_operations
     )
     descriptor_count = sum(
         int(binding.get("descriptor_count", 0))
@@ -2094,11 +2277,15 @@ def build_structural_document(
         int(binding.get("descriptor_bytes", 0))
         for binding in mqr4_bindings
     )
-    if mqr4_layer0_link is not None:
-        binding_names = tuple(
+    if mqr4_link is not None:
+        binding_names = [
             str(binding.get("name", "")).rsplit(".", 1)[-1]
             for binding in mqr4_bindings
-        )
+        ]
+        expected_binding_names = list(MQR4_LAYER0_PROJECTIONS) * mqr4_layer_count
+        binding_indices = [
+            int(binding.get("linear_index", -1)) for binding in mqr4_bindings
+        ]
         expected_mqr4_commands = sum(
             int(binding.get("mqr4_gemm_command_count", 0))
             for binding in mqr4_bindings
@@ -2108,31 +2295,52 @@ def build_structural_document(
             for binding in mqr4_bindings
         )
         if (
-            len(mqr4_bindings) != MQR4_LAYER0_COUNT
-            or binding_names != MQR4_LAYER0_PROJECTIONS
+            len(mqr4_bindings)
+            != mqr4_layer_count * MQR4_LINEARS_PER_LAYER
+            or binding_names != expected_binding_names
+            or binding_indices != list(range(len(mqr4_bindings)))
             or mqr4_gemm_command_count != expected_mqr4_commands
             or dynamic_a8_command_count != expected_dynamic_commands
-            or dynamic_a8_command_count != MQR4_LAYER0_COUNT
+            or dynamic_a8_command_count
+            != mqr4_layer_count * MQR4_LINEARS_PER_LAYER
             or descriptor_bytes != descriptor_count * 256
             or descriptor_count != mqr4_gemm_command_count + dynamic_a8_command_count
         ):
             raise Qwen25StaticFullTokenError(
-                "layer0 MQR4 binding/descriptor manifest is inconsistent"
+                "decoder MQR4 binding/descriptor manifest is inconsistent"
             )
-    executable_bindings = (
-        ([
-            "layer_1_through_layer_23_mqr4_v2_binding",
-            "soc_external_descriptor_pointer_relocation",
-            "full_24_layer_cmodel_numeric_validation",
-        ] if mqr4_layer0_link is not None else
-         ["full_24_layer_cmodel_numeric_validation"])
-        if static_layouts is not None
-        else [
+    if static_layouts is None:
+        executable_bindings = [
             "layer_1_through_layer_23_nonlinear_parameter_records",
             "final_norm_parameter_record",
             "per_layer_rope_and_kv_index_constant_records",
         ]
-    )
+        fail_closed_at = "layer_1_input_rmsnorm_static_parameters"
+    elif mqr4_link is None:
+        executable_bindings = ["full_24_layer_cmodel_numeric_validation"]
+        fail_closed_at = executable_bindings[0]
+    elif mqr4_layer_count < vertical.QWEN25_LAYERS:
+        executable_bindings = [
+            f"layer_{mqr4_layer_count}_through_layer_23_mqr4_v2_binding",
+            "soc_external_descriptor_pointer_relocation",
+            "full_24_layer_cmodel_numeric_validation",
+        ]
+        fail_closed_at = executable_bindings[0]
+    elif not mqr4_real_binding:
+        executable_bindings = [
+            "all_decoder_mqr4_real_weight_profile_binding",
+            "mixed_decoder_lm_head_weight_image_binding",
+            "soc_external_descriptor_pointer_relocation",
+            "full_24_layer_cmodel_numeric_validation",
+        ]
+        fail_closed_at = executable_bindings[0]
+    else:
+        executable_bindings = [
+            "mixed_decoder_lm_head_weight_image_binding",
+            "soc_external_descriptor_pointer_relocation",
+            "full_24_layer_cmodel_numeric_validation",
+        ]
+        fail_closed_at = executable_bindings[0]
     return {
         "schema_version": 1,
         "target": {
@@ -2158,17 +2366,13 @@ def build_structural_document(
             "runtime_cpu_tensor_math": False,
             "runtime_cpu_float_math": False,
             "runtime_cpu_large_tensor_bytes_per_token": 0,
-            "fail_closed_at": (
-                ("layer_1_through_layer_23_mqr4_v2_binding"
-                 if mqr4_layer0_link is not None else
-                 "full_24_layer_cmodel_numeric_validation")
-                if static_layouts is not None
-                else "layer_1_input_rmsnorm_static_parameters"
-            ),
+            "fail_closed_at": fail_closed_at,
             "next_validation": "full_24_layer_cmodel_numeric_validation",
-            "runtime_dynamic_scale": mqr4_layer0_link is not None,
+            "runtime_dynamic_scale": mqr4_link is not None,
             "attention_static_scales": attention_scales,
-            "weight_window_schedule_executable": True,
+            "weight_window_schedule_executable": not (
+                mqr4_layer_count == vertical.QWEN25_LAYERS
+            ),
             "lm_head_streaming_argmax": True,
             "argmax_result_l1": ARGMAX_RESULT_L1,
             "real_npu_structure": {
@@ -2182,22 +2386,25 @@ def build_structural_document(
                 ),
             },
             "main_graph_mqr4_v2": {
-                "enabled": mqr4_layer0_link is not None,
-                "layer_count": 1 if mqr4_layer0_link is not None else 0,
+                "enabled": mqr4_link is not None,
+                "layer_count": mqr4_layer_count,
                 "linear_count": len(mqr4_bindings),
                 "linears": mqr4_bindings,
-                "operation_count": len(mqr4_layer0_operations),
+                "operation_count": len(mqr4_operations),
                 "mqr4_gemm_command_count": mqr4_gemm_command_count,
                 "dynamic_a8_command_count": dynamic_a8_command_count,
                 "descriptor_count": descriptor_count,
                 "descriptor_bytes": descriptor_bytes,
-                "real_weight_profile_binding": mqr4_layer0_link is not None,
-                "nonlinear_l1_edges_bound": mqr4_layer0_link is not None,
-                "descriptor_pointer_layout": "cmodel_full_token_physical",
-                "soc_descriptor_relocation_required": mqr4_layer0_link is not None,
+                "real_weight_profile_binding": mqr4_real_binding,
+                "nonlinear_l1_edges_bound": mqr4_link is not None,
+                "descriptor_pointer_layout": (
+                    "cmodel_full_token_physical"
+                    if mqr4_real_binding else "unresolved_until_real_binding"
+                ),
+                "soc_descriptor_relocation_required": mqr4_link is not None,
                 "scratch_l1_ranges": (
-                    mqr4_layer0_link.get("scratch_l1_ranges", {})
-                    if mqr4_layer0_link is not None else {}
+                    mqr4_link.get("scratch_l1_ranges", {})
+                    if mqr4_link is not None else {}
                 ),
                 "output_scale_l1": mqr4_v2_graph.L1_LAYOUT["output_scale"],
                 "output_scale_record_bytes": 16,

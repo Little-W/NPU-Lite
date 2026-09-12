@@ -3091,12 +3091,15 @@ bit-exact 用例，二者均经过真实 8 物理 PE Direct 子任务。CModel �
   绝对误差为 `2.842170943040401e-14`。
 - 按 Linear 执行顺序且禁止单块跨 16 MiB 窗口的 decoder-only 地址审计占 198,541,312 byte、
   12 个 weight window，处于 16-window 硬件上限内。它不等同于完整物理镜像：LM-head 仍需和
-  decoder 权重联合装箱，MQR4 profile/descriptor 也需补齐 KV window 调度。因此 24 层结构候选
+  decoder 权重联合装箱；两者原始 W4 合计 246,980,608 byte，再加 LM-head 原 MQR3 参数为
+  247,014,656 byte，若沿用 decoder 顺序装箱产生的窗口空洞会越过 256 MiB，必须跨两类权重做
+  联合装箱。MQR4 profile/descriptor 也需补齐 KV window 调度。因此 24 层结构候选
   仍保持 `whole_token_executable=false`、`whole_token_capability=false`；未绑定真实全层片段时
   在 `all_decoder_mqr4_real_weight_profile_binding` 失败关闭，即使真实片段齐全也会继续在
   `mixed_decoder_lm_head_weight_image_binding` 失败关闭，不能越过 SoC descriptor relocation 与
   24 层 CModel 数值验证。
-- 定向单元测试 11 项全部通过，覆盖 layer0 兼容路径、24 层 168-Linear 替换、精确清单计数、
+- static-full-token 定向单元测试 11 项、连同 MQR4 graph/bias/SoC relocation/full-package 的
+  相关回归 34 项全部通过，覆盖 layer0 兼容路径、24 层 168-Linear 替换、精确清单计数、
   非连续索引拒绝及原有结构编译。真实审计保存在
   `.work/logs/qwen25_all_decoder_mqr4_source_audit_20260912.json`。
 

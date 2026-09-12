@@ -121,44 +121,57 @@ def _calibration() -> dict:
     }
 
 
-def _synthetic_layer0_mqr4_link(composition: dict) -> dict:
+def _synthetic_mqr4_link(composition: dict, layer_count: int = 1) -> dict:
     fragments = []
-    for index, projection in enumerate(full_token.MQR4_LAYER0_PROJECTIONS):
-        linear = composition["linears"][index]
-        n = int(linear["n"])
-        tiles = (n + 15) // 16
-        mqr4_count = 2 * tiles + 1
-        operations = [
-            {
-                "name": f"{projection}_dynamic",
-                "engine": "complex",
-                "opcode": "DYNAMIC_A8",
-                "fields": {},
-            }
-        ] + [
-            {
-                "name": f"{projection}_mqr4_{command}",
-                "engine": "matrix",
-                "opcode": "MQR4_GEMM",
-                "fields": {},
-            }
-            for command in range(mqr4_count)
-        ]
-        descriptor_count = mqr4_count + 1
-        fragments.append({
-            "tensors": {},
-            "operations": operations,
-            "metadata": {
-                "linear_index": index,
-                "name": linear["name"],
-                "weight_window": 15,
-                "descriptor_count": descriptor_count,
-                "descriptor_bytes": descriptor_count * 256,
-                "mqr4_gemm_command_count": mqr4_count,
-                "dynamic_a8_command_count": 1,
-            },
-        })
-    return {"fragments": fragments, "scratch_l1_ranges": {}}
+    for layer in range(layer_count):
+        for projection_offset, projection in enumerate(
+            full_token.MQR4_LAYER0_PROJECTIONS
+        ):
+            index = layer * full_token.MQR4_LINEARS_PER_LAYER + projection_offset
+            linear = composition["linears"][index]
+            n = int(linear["n"])
+            tiles = (n + 15) // 16
+            mqr4_count = 2 * tiles + 1
+            operations = [
+                {
+                    "name": f"{projection}_dynamic",
+                    "engine": "complex",
+                    "opcode": "DYNAMIC_A8",
+                    "fields": {},
+                }
+            ] + [
+                {
+                    "name": f"{projection}_mqr4_{command}",
+                    "engine": "matrix",
+                    "opcode": "MQR4_GEMM",
+                    "fields": {},
+                }
+                for command in range(mqr4_count)
+            ]
+            descriptor_count = mqr4_count + 1
+            fragments.append({
+                "tensors": {},
+                "operations": operations,
+                "metadata": {
+                    "linear_index": index,
+                    "name": linear["name"],
+                    "weight_window": 15,
+                    "descriptor_count": descriptor_count,
+                    "descriptor_bytes": descriptor_count * 256,
+                    "mqr4_gemm_command_count": mqr4_count,
+                    "dynamic_a8_command_count": 1,
+                },
+            })
+    return {
+        "fragments": fragments,
+        "layer_count": layer_count,
+        "real_weight_profile_binding": layer_count == 1,
+        "scratch_l1_ranges": {},
+    }
+
+
+def _synthetic_layer0_mqr4_link(composition: dict) -> dict:
+    return _synthetic_mqr4_link(composition)
 
 
 class Qwen25StaticFullTokenTests(unittest.TestCase):
@@ -313,6 +326,102 @@ class Qwen25StaticFullTokenTests(unittest.TestCase):
                 name.startswith(f"full.layer0.mqr4.{projection}.")
                 for name in names
             ))
+
+    def test_all_24_layers_bind_seven_mqr4_linears_and_fail_closed(self) -> None:
+        composition, loaded = _fixture()
+        static_layouts = [
+            {"constants": layer * 0x10000,
+             "ffn": layer * 0x10000 + 0x4000,
+             "qk_requant": layer * 0x10000 + 0x3000}
+            for layer in range(vertical.QWEN25_LAYERS)
+        ]
+        link = _synthetic_mqr4_link(composition, vertical.QWEN25_LAYERS)
+        document = full_token.build_structural_document(
+            composition,
+            loaded,
+            _calibration(),
+            static_layouts=static_layouts,
+            final_layout={"constants": 0x180000},
+            mqr4_decoder_link=link,
+        )
+        metadata = document["metadata"]
+        binding = metadata["main_graph_mqr4_v2"]
+        self.assertEqual(binding["layer_count"], 24)
+        self.assertEqual(binding["linear_count"], 168)
+        self.assertEqual(binding["dynamic_a8_command_count"], 168)
+        self.assertEqual(binding["mqr4_gemm_command_count"], 1591 * 24)
+        self.assertEqual(binding["descriptor_count"], 1598 * 24)
+        self.assertEqual(binding["descriptor_bytes"], 1598 * 24 * 256)
+        self.assertFalse(binding["real_weight_profile_binding"])
+        self.assertFalse(binding["whole_token_capability"])
+        self.assertFalse(metadata["weight_window_schedule_executable"])
+        self.assertEqual(
+            binding["descriptor_pointer_layout"],
+            "unresolved_until_real_binding",
+        )
+        self.assertEqual(
+            metadata["fail_closed_at"],
+            "all_decoder_mqr4_real_weight_profile_binding",
+        )
+        self.assertEqual(
+            metadata["unresolved_executable_bindings"],
+            [
+                "all_decoder_mqr4_real_weight_profile_binding",
+                "mixed_decoder_lm_head_weight_image_binding",
+                "soc_external_descriptor_pointer_relocation",
+                "full_24_layer_cmodel_numeric_validation",
+            ],
+        )
+        names = [operation["name"] for operation in document["operations"]]
+        for layer in range(vertical.QWEN25_LAYERS):
+            self.assertFalse(any(
+                name.startswith(f"full.layer{layer}.composition.")
+                for name in names
+            ))
+            for projection in full_token.MQR4_LAYER0_PROJECTIONS:
+                self.assertTrue(any(
+                    name.startswith(f"full.layer{layer}.mqr4.{projection}.")
+                    for name in names
+                ))
+
+        link["real_weight_profile_binding"] = True
+        real_bound = full_token.build_structural_document(
+            composition,
+            loaded,
+            _calibration(),
+            static_layouts=static_layouts,
+            final_layout={"constants": 0x180000},
+            mqr4_decoder_link=link,
+        )
+        self.assertEqual(
+            real_bound["metadata"]["fail_closed_at"],
+            "mixed_decoder_lm_head_weight_image_binding",
+        )
+        self.assertFalse(
+            real_bound["metadata"]["main_graph_mqr4_v2"]["whole_token_capability"]
+        )
+
+    def test_all_layer_link_rejects_noncontiguous_linear_indices(self) -> None:
+        composition, loaded = _fixture()
+        link = _synthetic_mqr4_link(composition, 2)
+        link["fragments"][7]["metadata"]["linear_index"] = 8
+        with self.assertRaisesRegex(
+            full_token.Qwen25StaticFullTokenError,
+            "binding/descriptor manifest is inconsistent",
+        ):
+            full_token.build_structural_document(
+                composition,
+                loaded,
+                _calibration(),
+                static_layouts=[
+                    {"constants": layer * 0x10000,
+                     "ffn": layer * 0x10000 + 0x4000,
+                     "qk_requant": layer * 0x10000 + 0x3000}
+                    for layer in range(vertical.QWEN25_LAYERS)
+                ],
+                final_layout={"constants": 0x180000},
+                mqr4_decoder_link=link,
+            )
 
     def test_projection_prefetch_drops_future_phase_dependency(self) -> None:
         operations = [
