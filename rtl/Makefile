@@ -514,6 +514,10 @@ engine-test:
 		engines/matrix/npu_matrix_direct_array_controller.sv \
 		engines/matrix/npu_matrix_direct_array_engine.sv \
 		engines/matrix/npu_matrix_base_mul4.sv \
+		engines/matrix/npu_matrix_mqr4_desc_decode.sv \
+		engines/matrix/npu_matrix_mqr4_summary_reduce.sv \
+		engines/matrix/npu_matrix_mqr4_final_rne.sv \
+		engines/matrix/npu_matrix_mqr4_controller.sv \
 		engines/matrix/npu_matrix_engine.sv \
 		engines/vector/npu_vector_engine.sv \
 		engines/vector/npu_vector_exec_pipeline.sv \
@@ -621,6 +625,10 @@ matrix-stream-test:
 		engines/matrix/npu_matrix_direct_array_controller.sv \
 		engines/matrix/npu_matrix_direct_array_engine.sv \
 		engines/matrix/npu_matrix_base_mul4.sv \
+		engines/matrix/npu_matrix_mqr4_desc_decode.sv \
+		engines/matrix/npu_matrix_mqr4_summary_reduce.sv \
+		engines/matrix/npu_matrix_mqr4_final_rne.sv \
+		engines/matrix/npu_matrix_mqr4_controller.sv \
 		engines/matrix/npu_matrix_engine.sv \
 		tb/tb_npu_matrix_stream.sv
 	mkdir -p $(BUILD_DIR)/matrix_stream

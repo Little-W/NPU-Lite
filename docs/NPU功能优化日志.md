@@ -2778,3 +2778,16 @@ DMA command 统计，不再使用错误的 `N*K` 标量计算周期。
 - Qwen2.5 静态 full-token 与 persistent-prompt runner 改用该接口。数千万周期的 DMA/Matrix 等待不再在主机上逐周期递减计数器，任务的功能计算仍只在原定完成周期执行，没有绕过 descriptor、event、FIFO 或数据相关性。
 - Scheduler 回归加入 exact-step 与 event-step 对照，检查总周期、任务开始/结束周期、core active 和 Vector active 计数一致。CModel 44 项回归中本项通过，仍只有既有 `test_ops.c:559` DMA timing 断言失败。
 - 该优化缩短的是 CModel 主机墙钟时间，不改变 100 MHz 预测周期，也不把静态图中未实现的 DMA/Matrix/Complex 并行自动视为已经获得；硬件利用率仍由编译器生成的事件依赖图决定。
+
+## 2026-09-12：MQR4 SoC 与综合源清单闭环
+
+- 将 `npu_matrix_mqr4_desc_decode`、`npu_matrix_mqr4_controller`、
+  `npu_matrix_mqr4_summary_reduce` 和 `npu_matrix_mqr4_final_rne` 同时加入 SoC、VCS、
+  FPGA/ASIC 综合 snapshot filelist，并补齐 `rtl/Makefile` 中会例化 Matrix engine 的模块级
+  构建目标。此前 Dynamic A8 已进入这些清单，而 MQR4 Matrix 依赖仍缺失，增量构建可能被旧
+  仿真对象掩盖，全量 elaboration 则无法形成一致的最新指令集。
+- `make -C soc filelist-check lint-integration` 已使用 178 个模块完成 `npu_rv64_soc_top`
+  全量 elaboration。当前输出只含 Alkaid CPU、AXI 位宽和既有同步/异步 reset 警告，没有
+  MQR4 缺模块、端口或层级错误。
+- 该里程碑只证明 SoC 编译输入与核心 RTL 同步；MQR4 controller 的 phase 算术执行仍须通过
+  专用 bit-exact RTL 测试后，才能宣称 SoC 已具备 MQR4 首 token 功能。
