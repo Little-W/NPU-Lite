@@ -3366,3 +3366,16 @@ bit-exact 用例，二者均经过真实 8 物理 PE Direct 子任务。CModel �
   2.7 token/s 对应的 37,037,037 cycles/token。并且 RMSNorm、RoPE、attention、residual、
   SwiGLU 等 FP32 block ops 当前仍由 Host 执行且没有架构周期，因此 2.3065 也不能当作完整
   硬件 token/s 宣称；下一步必须继续减少真实 DMA/尾部串行周期并把非 Linear 阶段纳入命令图。
+
+### Native MQR4 首 token DMA 对象级字节账本
+
+- 同一 bit-exact 首 token 的 DMA 方向计数为 DDR read 282,634,112 B、DDR write 0 B、
+  L1→L1 2,280,320 B。DDR read 按对象分为 weight 246,980,608 B、profile
+  32,696,832 B、activation 1,119,232 B、bias/FP32 seed 1,824,256 B、constants
+  13,184 B；wide 与 shift 均为 0 B。output widening 为 1,824,256 B L1→L1。
+- 首次请求创建的 unique weight/profile payload 分别为 246,980,608 B 与 32,696,832 B，
+  与实际搬运量完全相等，倍率均为 1.0000。当前没有重复 weight/profile DMA 可删除；要把
+  DDR beat 至少降低 8%，必须改变 profile 表示或跨 token 驻留，而不能省略真实搬运。
+- DDR write 为 0 暴露了仍未计费的边界：最终 FP32 结果目前由 Host 从 L1 读取。该结果继续
+  明确标记为 performance-incomplete；补齐 output DMA 会增加而不是减少周期，不能在补齐前
+  用 43,356,387 cycles 宣称完整硬件吞吐。

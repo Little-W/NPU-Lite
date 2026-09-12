@@ -195,3 +195,13 @@ reports 43,356,387 Linear program cycles.  This is 2.3065 token/s at 100 MHz
 for the modeled Linear commands alone; FP32 block operators are still Host
 code and have no architectural cycle charge, so it is neither a complete
 hardware throughput number nor evidence for the 2.7 token/s target.
+
+The token profile also reports DMA direction and object bytes.  On the same
+first-token run it reads 282,634,112 bytes from DDR: 246,980,608 weight,
+32,696,832 profile, 1,119,232 activation, 1,824,256 bias/FP32 seed, and 13,184
+constant bytes.  Wide/shift DDR traffic is zero after L1 residency.  Both
+weight and profile transferred bytes equal their unique payload bytes
+(1.0000x), so removing duplicate commands cannot meet the remaining bandwidth
+budget.  DDR write bytes are currently zero because final FP32 values are read
+from L1 by Host control; throughput remains performance-incomplete until the
+output boundary is represented by commands and charged.

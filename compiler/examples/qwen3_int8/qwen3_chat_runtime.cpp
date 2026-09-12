@@ -1475,6 +1475,19 @@ public:
     std::uint64_t fp32_mac_active_cycles = 0U;
     std::uint64_t active_pe_slots = 0U;
     std::uint64_t available_pe_slots = 0U;
+    std::uint64_t dma_ddr_read_bytes = 0U;
+    std::uint64_t dma_ddr_write_bytes = 0U;
+    std::uint64_t dma_l1_to_l1_bytes = 0U;
+    std::uint64_t dma_weight_bytes = 0U;
+    std::uint64_t dma_profile_bytes = 0U;
+    std::uint64_t dma_activation_bytes = 0U;
+    std::uint64_t dma_wide_bytes = 0U;
+    std::uint64_t dma_shift_bytes = 0U;
+    std::uint64_t dma_output_bytes = 0U;
+    std::uint64_t dma_bias_bytes = 0U;
+    std::uint64_t dma_constant_bytes = 0U;
+    std::uint64_t unique_weight_bytes = 0U;
+    std::uint64_t unique_profile_bytes = 0U;
   };
 
   LinearEngine(Package &package, const std::string &backend)
@@ -1539,6 +1552,8 @@ public:
   Mqr4CycleBreakdown mqr4_cycle_breakdown() const {
     Mqr4CycleBreakdown result = mqr4_cycle_breakdown_;
     result.program_cycles = mqr4_estimated_cycles_;
+    result.unique_weight_bytes = mqr4_unique_weight_bytes_;
+    result.unique_profile_bytes = mqr4_unique_profile_bytes_;
     return result;
   }
 
@@ -3121,6 +3136,16 @@ private:
       found = mqr4_artifacts_.emplace(
           weight_name,
           build_mqr4_artifact(weight_name, weight, scale, group_count)).first;
+      if (found->second.weight_bytes >
+              std::numeric_limits<std::uint64_t>::max() -
+                  mqr4_unique_weight_bytes_ ||
+          found->second.profile_bytes >
+              std::numeric_limits<std::uint64_t>::max() -
+                  mqr4_unique_profile_bytes_) {
+        fail("MQR4 unique payload byte count overflows");
+      }
+      mqr4_unique_weight_bytes_ += found->second.weight_bytes;
+      mqr4_unique_profile_bytes_ += found->second.profile_bytes;
     }
     Mqr4Artifact &artifact = found->second;
     if (artifact.columns != columns || artifact.inner != inner) {
@@ -3166,6 +3191,17 @@ private:
       kFinal,
       kFp32Mac,
     };
+    enum class Mqr4DmaObject {
+      kNone,
+      kWeight,
+      kProfile,
+      kActivation,
+      kWide,
+      kShift,
+      kOutput,
+      kBias,
+      kConstant,
+    };
     const auto add_cycles = [](std::uint64_t cycles,
                                std::uint64_t *counter) {
       if (cycles > std::numeric_limits<std::uint64_t>::max() - *counter)
@@ -3196,6 +3232,45 @@ private:
           break;
       }
       add_cycles(cycles, counter);
+    };
+    const auto account_dma = [&](Mqr4DmaObject object, std::uint64_t bytes,
+                                 bool source_ddr, bool destination_ddr) {
+      if (source_ddr)
+        add_cycles(bytes, &mqr4_cycle_breakdown_.dma_ddr_read_bytes);
+      if (destination_ddr)
+        add_cycles(bytes, &mqr4_cycle_breakdown_.dma_ddr_write_bytes);
+      if (!source_ddr && !destination_ddr)
+        add_cycles(bytes, &mqr4_cycle_breakdown_.dma_l1_to_l1_bytes);
+      std::uint64_t *counter = nullptr;
+      switch (object) {
+        case Mqr4DmaObject::kNone:
+          return;
+        case Mqr4DmaObject::kWeight:
+          counter = &mqr4_cycle_breakdown_.dma_weight_bytes;
+          break;
+        case Mqr4DmaObject::kProfile:
+          counter = &mqr4_cycle_breakdown_.dma_profile_bytes;
+          break;
+        case Mqr4DmaObject::kActivation:
+          counter = &mqr4_cycle_breakdown_.dma_activation_bytes;
+          break;
+        case Mqr4DmaObject::kWide:
+          counter = &mqr4_cycle_breakdown_.dma_wide_bytes;
+          break;
+        case Mqr4DmaObject::kShift:
+          counter = &mqr4_cycle_breakdown_.dma_shift_bytes;
+          break;
+        case Mqr4DmaObject::kOutput:
+          counter = &mqr4_cycle_breakdown_.dma_output_bytes;
+          break;
+        case Mqr4DmaObject::kBias:
+          counter = &mqr4_cycle_breakdown_.dma_bias_bytes;
+          break;
+        case Mqr4DmaObject::kConstant:
+          counter = &mqr4_cycle_breakdown_.dma_constant_bytes;
+          break;
+      }
+      add_cycles(bytes, counter);
     };
     const auto submit_command = [&](npu_drv_opcode_t opcode,
                                     npu_drv_dtype_t dtype,
@@ -3289,12 +3364,14 @@ private:
                                 npu_drv_dtype_t source_dtype,
                                 npu_drv_dtype_t destination_dtype,
                                 std::uint32_t count,
-                                std::uint64_t expected_progress) {
+                                std::uint64_t expected_progress,
+                                Mqr4DmaObject object) {
       npu_drv_payload80_t payload{};
       encode_dma(source_addr, source_ddr, destination_addr, destination_ddr,
                  destination_dtype, count, &payload);
       submit_command(NPU_DRV_OPCODE_DMA_COPY_1D, source_dtype, payload,
                      false, expected_progress, Mqr4Stage::kDma);
+      account_dma(object, expected_progress, source_ddr, destination_ddr);
     };
     const auto submit_fp32_epilogue = [&](std::size_t tile_columns) {
       std::uint16_t widened_ref = 0U;
@@ -3325,6 +3402,9 @@ private:
         std::uint16_t command_id;
         std::uint64_t expected_progress;
         Mqr4Stage stage;
+        Mqr4DmaObject dma_object;
+        bool source_ddr;
+        bool destination_ddr;
       };
       std::array<Pending, 3> pending{};
       std::size_t pending_count = 0U;
@@ -3333,7 +3413,9 @@ private:
                              npu_drv_dtype_t dtype,
                              const npu_drv_payload80_t &payload,
                              std::uint64_t expected_progress,
-                             Mqr4Stage stage) {
+                             Mqr4Stage stage,
+                             Mqr4DmaObject dma_object,
+                             bool source_ddr, bool destination_ddr) {
         npu_drv_cmd_fields_t fields{};
         npu_drv_cmd128_t command{};
         fields.command_id = command_id;
@@ -3349,7 +3431,9 @@ private:
                 NPU_STATUS_SUCCESS) {
           fail("cannot queue an overlapped MQR4 command for " + weight_name);
         }
-        pending[pending_count++] = {command_id, expected_progress, stage};
+        pending[pending_count++] = {
+            command_id, expected_progress, stage, dma_object,
+            source_ddr, destination_ddr};
       };
 
       const std::size_t tile_columns = std::min<std::size_t>(
@@ -3364,7 +3448,7 @@ private:
       }
       queue(1U, NPU_DRV_OPCODE_MATRIX_MQR4_GEMM,
             NPU_DRV_DTYPE_INT32, matrix_payload, tile_columns,
-            Mqr4Stage::kAccum);
+            Mqr4Stage::kAccum, Mqr4DmaObject::kNone, false, false);
       add_cycles(((inner + 7U) / 8U) * tile_columns,
                  &mqr4_cycle_breakdown_.active_pe_slots);
       add_cycles(((inner + 7U) / 8U) * ((tile_columns + 7U) / 8U) * 8U,
@@ -3392,10 +3476,11 @@ private:
                        artifact.profile_tile_bytes[next]),
                    &profile_payload);
         queue(2U, NPU_DRV_OPCODE_DMA_COPY_1D, NPU_DRV_DTYPE_INT8,
-              weight_payload, group_count * 1024U, Mqr4Stage::kDma);
+              weight_payload, group_count * 1024U, Mqr4Stage::kDma,
+              Mqr4DmaObject::kWeight, true, false);
         queue(3U, NPU_DRV_OPCODE_DMA_COPY_1D, NPU_DRV_DTYPE_INT8,
               profile_payload, artifact.profile_tile_bytes[next],
-              Mqr4Stage::kDma);
+              Mqr4Stage::kDma, Mqr4DmaObject::kProfile, true, false);
       }
 
       const std::uint64_t cycle_start = artifact.model.cycle;
@@ -3415,6 +3500,10 @@ private:
         if (status == NPU_STATUS_SUCCESS) {
           account_stage(pending[index].stage,
                         task_result.end_cycle - task_result.start_cycle);
+          account_dma(pending[index].dma_object,
+                      pending[index].expected_progress,
+                      pending[index].source_ddr,
+                      pending[index].destination_ddr);
         }
       }
       if (status != NPU_STATUS_SUCCESS) {
@@ -3445,20 +3534,21 @@ private:
       if (!artifact.epilogue_constants_loaded) {
         submit_dma(static_cast<std::uint32_t>(artifact.ones_offset), true,
                    kMqr4OnesL1, false, NPU_DRV_DTYPE_INT32,
-                   NPU_DRV_DTYPE_INT32, 16U, 64U);
+                   NPU_DRV_DTYPE_INT32, 16U, 64U,
+                   Mqr4DmaObject::kConstant);
         artifact.epilogue_constants_loaded = true;
       }
       submit_dma(static_cast<std::uint32_t>(artifact.source_offset), true,
                  kMqr4SourceL1, false, NPU_DRV_DTYPE_INT32,
                  NPU_DRV_DTYPE_INT32, static_cast<std::uint32_t>(inner),
-                 inner * sizeof(float));
+                 inner * sizeof(float), Mqr4DmaObject::kActivation);
       submit_descriptor(0U, NPU_DRV_OPCODE_COMPLEX_DYNAMIC_A8, false, inner,
                         Mqr4Stage::kDynamicA8);
       submit_dma(static_cast<std::uint32_t>(artifact.weight_offset), true,
                  kMqr4WeightL1, false, NPU_DRV_DTYPE_INT8,
                  NPU_DRV_DTYPE_INT8,
                  static_cast<std::uint32_t>(group_count * 1024U),
-                 group_count * 1024U);
+                 group_count * 1024U, Mqr4DmaObject::kWeight);
       submit_dma(static_cast<std::uint32_t>(
                      artifact.profile_offset +
                      artifact.profile_tile_offsets[0U]), true,
@@ -3466,7 +3556,8 @@ private:
                  NPU_DRV_DTYPE_INT8,
                  static_cast<std::uint32_t>(
                      artifact.profile_tile_bytes[0U]),
-                 artifact.profile_tile_bytes[0U]);
+                 artifact.profile_tile_bytes[0U],
+                 Mqr4DmaObject::kProfile);
       for (std::size_t tile = 0U; tile < artifact.tiles; ++tile) {
         submit_accum_with_prefetch(tile);
       }
@@ -3489,13 +3580,14 @@ private:
         submit_dma(kMqr4OutputL1, false, kMqr4WidenedL1, false,
                    NPU_DRV_DTYPE_INT16, NPU_DRV_DTYPE_INT32,
                    static_cast<std::uint32_t>(tile_columns),
-                   tile_columns * sizeof(std::int32_t));
+                   tile_columns * sizeof(std::int32_t),
+                   Mqr4DmaObject::kOutput);
         submit_dma(static_cast<std::uint32_t>(
                        artifact.bias_offset + base * sizeof(float)), true,
                    kMqr4Fp32OutputL1, false, NPU_DRV_DTYPE_INT32,
                    NPU_DRV_DTYPE_INT32,
                    static_cast<std::uint32_t>(tile_columns),
-                   tile_columns * sizeof(float));
+                   tile_columns * sizeof(float), Mqr4DmaObject::kBias);
         submit_fp32_epilogue(tile_columns);
         for (std::size_t local = 0U; local < tile_columns; ++local) {
           const std::size_t column = base + local;
@@ -4185,6 +4277,8 @@ private:
   bool owns_platform_ = false;
   bool mqr4_cmodel_ = false;
   std::uint64_t mqr4_estimated_cycles_ = 0U;
+  std::uint64_t mqr4_unique_weight_bytes_ = 0U;
+  std::uint64_t mqr4_unique_profile_bytes_ = 0U;
   Mqr4CycleBreakdown mqr4_cycle_breakdown_{};
 };
 
@@ -5293,6 +5387,45 @@ public:
             << " fp32_mac_active="
             << delta(finish.fp32_mac_active_cycles,
                      mqr4_profile_start.fp32_mac_active_cycles)
+            << " ddr_read_bytes="
+            << delta(finish.dma_ddr_read_bytes,
+                     mqr4_profile_start.dma_ddr_read_bytes)
+            << " ddr_write_bytes="
+            << delta(finish.dma_ddr_write_bytes,
+                     mqr4_profile_start.dma_ddr_write_bytes)
+            << " l1_to_l1_bytes="
+            << delta(finish.dma_l1_to_l1_bytes,
+                     mqr4_profile_start.dma_l1_to_l1_bytes)
+            << " weight_bytes="
+            << delta(finish.dma_weight_bytes,
+                     mqr4_profile_start.dma_weight_bytes)
+            << " profile_bytes="
+            << delta(finish.dma_profile_bytes,
+                     mqr4_profile_start.dma_profile_bytes)
+            << " activation_bytes="
+            << delta(finish.dma_activation_bytes,
+                     mqr4_profile_start.dma_activation_bytes)
+            << " wide_bytes="
+            << delta(finish.dma_wide_bytes,
+                     mqr4_profile_start.dma_wide_bytes)
+            << " shift_bytes="
+            << delta(finish.dma_shift_bytes,
+                     mqr4_profile_start.dma_shift_bytes)
+            << " output_bytes="
+            << delta(finish.dma_output_bytes,
+                     mqr4_profile_start.dma_output_bytes)
+            << " bias_bytes="
+            << delta(finish.dma_bias_bytes,
+                     mqr4_profile_start.dma_bias_bytes)
+            << " constant_bytes="
+            << delta(finish.dma_constant_bytes,
+                     mqr4_profile_start.dma_constant_bytes)
+            << " unique_weight_bytes="
+            << delta(finish.unique_weight_bytes,
+                     mqr4_profile_start.unique_weight_bytes)
+            << " unique_profile_bytes="
+            << delta(finish.unique_profile_bytes,
+                     mqr4_profile_start.unique_profile_bytes)
             << " active_pe_slots=" << active_pe_slots
             << " available_pe_slots=" << available_pe_slots
             << " local_slot_utilization=" << std::fixed
