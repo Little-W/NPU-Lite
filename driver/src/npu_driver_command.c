@@ -1180,17 +1180,24 @@ int npu_drv_cmd128_decode(const npu_drv_cmd128_t *command,
 
 static int npu_drv_mqr4_l1_range(uint64_t address, uint64_t bytes);
 
-int npu_drv_mqr4_command_payload_encode(
+int npu_drv_external_desc_payload_encode(
     uint64_t descriptor_gaddr, npu_drv_payload80_t *payload)
 {
     if (payload == (npu_drv_payload80_t *)0 ||
-        descriptor_gaddr >= (UINT64_C(1) << 40u) ||
+        descriptor_gaddr >=
+            (UINT64_C(1) << NPU_DRV_EXTERNAL_DESC_ADDR_BITS) ||
         (descriptor_gaddr & 63u) != 0u) {
         return NPU_DRV_EINVAL;
     }
     payload->lo = descriptor_gaddr;
     payload->hi = 0u;
     return NPU_DRV_OK;
+}
+
+int npu_drv_mqr4_command_payload_encode(
+    uint64_t descriptor_gaddr, npu_drv_payload80_t *payload)
+{
+    return npu_drv_external_desc_payload_encode(descriptor_gaddr, payload);
 }
 
 int npu_drv_dynamic_a8_descriptor_encode(

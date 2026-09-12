@@ -1065,6 +1065,8 @@ static int test_command(void)
 
     CHECK(npu_drv_mqr4_command_payload_encode(
               UINT64_C(0x12341), &fields.payload) == NPU_DRV_EINVAL);
+    CHECK(npu_drv_external_desc_payload_encode(
+              UINT64_C(0x10000000000), &fields.payload) == NPU_DRV_EINVAL);
 
     fields.dtype = (npu_drv_dtype_t)4;
     CHECK(npu_drv_cmd128_encode(&fields, &command) == NPU_DRV_EINVAL);
@@ -1075,7 +1077,7 @@ static int test_command(void)
 
     fields.opcode = NPU_DRV_OPCODE_COMPLEX_DYNAMIC_A8;
     fields.dtype = NPU_DRV_DTYPE_INT32;
-    CHECK(npu_drv_mqr4_command_payload_encode(
+    CHECK(npu_drv_external_desc_payload_encode(
               UINT64_C(0x12400), &fields.payload) == NPU_DRV_OK);
     CHECK(npu_drv_cmd128_encode(&fields, &command) == NPU_DRV_OK);
     CHECK(((command.hi >> 58u) & 0x3fu) == 50u);
@@ -1262,11 +1264,26 @@ static int test_driver(void)
     npu_drv_program_status_t program_status;
     uint64_t raw;
     uint64_t irq_status;
+    uint64_t isa_features;
     uint32_t mmio_reads_before;
 
     fake_platform_reset(&fake);
     operations = fake_operations(&fake);
     CHECK(npu_drv_init(&driver, &operations) == NPU_DRV_OK);
+    fake.registers[NPU_DRV_REG_ISA_FEATURE / 8u] = UINT64_C(0x3e7);
+    CHECK(npu_drv_require_isa_features(
+              &driver,
+              NPU_DRV_ISA_DMA_GATHER_ND | NPU_DRV_ISA_DMA_SCATTER_ND,
+              &isa_features) == NPU_DRV_OK);
+    CHECK(isa_features == UINT64_C(0x3e7));
+    CHECK(npu_drv_require_isa_features(
+              &driver,
+              NPU_DRV_ISA_EXTERNAL_DESC_256 |
+                  NPU_DRV_ISA_MQR4_V2 | NPU_DRV_ISA_DYNAMIC_A8,
+              (uint64_t *)0) == NPU_DRV_OK);
+    CHECK(npu_drv_require_isa_features(
+              &driver, UINT64_C(1) << 10u,
+              &isa_features) == NPU_DRV_ENOTSUP);
     CHECK(npu_drv_set_timeout(&driver, 3u, 1000u) == NPU_DRV_OK);
     CHECK(fake.registers[
               (NPU_DRV_REG_TIMEOUT_BASE + 3u * 8u) / 8u] == 1000u);

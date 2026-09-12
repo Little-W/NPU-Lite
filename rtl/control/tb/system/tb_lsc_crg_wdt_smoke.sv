@@ -291,6 +291,12 @@ module tb_lsc_crg_wdt_smoke;
     end
     dvfs_req = 1'b0;
 
+    csr_access(1'b0, 16'h0008, 64'd0, read_data, response_status);
+    if ((response_status != 2'b00) ||
+        (read_data != 64'h0000_0000_0000_03e7)) begin
+      $fatal(1, "LSC descriptor/MQR4/Dynamic-A8 ISA features are incorrect");
+    end
+
     csr_access(1'b0, 16'h0020, 64'd0, read_data, response_status);
     if ((response_status != 2'b00)
         || (read_data != {36'd0, 4'b1011, 8'd8, 8'd16, 8'd8})) begin

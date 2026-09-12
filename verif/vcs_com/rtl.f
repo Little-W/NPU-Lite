@@ -6,8 +6,10 @@
 /home/etc/FPGA/Transformer_NPU/rtl/control/frontend/npu_cmd_fifo_payload_ram.sv
 /home/etc/FPGA/Transformer_NPU/rtl/control/frontend/npu_cmd_frontend.sv
 /home/etc/FPGA/Transformer_NPU/rtl/control/frontend/npu_inline_desc_decode.sv
+/home/etc/FPGA/Transformer_NPU/rtl/control/frontend/npu_external_desc_loader.sv
 /home/etc/FPGA/Transformer_NPU/rtl/control/scheduler/npu_event_table_sync.sv
 /home/etc/FPGA/Transformer_NPU/rtl/control/scheduler/npu_task_cmd_sync_mem.sv
+/home/etc/FPGA/Transformer_NPU/rtl/control/scheduler/npu_task_desc_sync_mem.sv
 /home/etc/FPGA/Transformer_NPU/rtl/control/scheduler/npu_scheduler_status_ram.sv
 /home/etc/FPGA/Transformer_NPU/rtl/control/scheduler/npu_scheduler_result_ram.sv
 /home/etc/FPGA/Transformer_NPU/rtl/control/scheduler/npu_scheduler_result_store.sv

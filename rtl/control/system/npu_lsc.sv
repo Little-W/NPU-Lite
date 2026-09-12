@@ -248,7 +248,12 @@ module npu_lsc #(
     if (!reg_req_space_i) begin
       unique case (reg_req_addr_i)
         16'h0000: csr_read_data = 64'h0000_0001_0001_0001;
-        16'h0008: csr_read_data = 64'h0000_0000_0000_0067;
+        /*
+         * Base ISA plus external 256-byte descriptor fetch, MQR4 v2 and
+         * Dynamic-A8.  Software must check these bits before submitting
+         * descriptor-only opcode fields 48/50.
+         */
+        16'h0008: csr_read_data = 64'h0000_0000_0000_03e7;
         16'h0010: csr_read_data = {32'd0, 8'd8, 8'd40, 8'd48, 8'd64};
         16'h0018: csr_read_data = {16'd0, 8'd2, 8'd16, 32'(L1_BYTES)};
         16'h0020: csr_read_data = {36'd0, 4'b1011, 8'd8, 8'd16, 8'd8};

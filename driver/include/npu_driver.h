@@ -79,6 +79,19 @@ extern "C" {
 #define NPU_DRV_REG_PROGRAM_SUBMITTED UINT32_C(0x0320)
 #define NPU_DRV_REG_PROGRAM_COMPLETED UINT32_C(0x0328)
 
+#define NPU_DRV_ISA_DMA_GATHER_ND (UINT64_C(1) << 0u)
+#define NPU_DRV_ISA_VROPE (UINT64_C(1) << 1u)
+#define NPU_DRV_ISA_I2F (UINT64_C(1) << 2u)
+#define NPU_DRV_ISA_CAUSAL_SOFTMAX (UINT64_C(1) << 3u)
+#define NPU_DRV_ISA_DESCRIPTOR_CRC (UINT64_C(1) << 4u)
+#define NPU_DRV_ISA_DMA_SCATTER_ND (UINT64_C(1) << 5u)
+#define NPU_DRV_ISA_SET_KV_WINDOW (UINT64_C(1) << 6u)
+/* Opcodes 48..50 carry a final 40-bit physical pointer to a 256-byte
+ * descriptor.  This capability does not imply any one descriptor ABI. */
+#define NPU_DRV_ISA_EXTERNAL_DESC_256 (UINT64_C(1) << 7u)
+#define NPU_DRV_ISA_MQR4_V2 (UINT64_C(1) << 8u)
+#define NPU_DRV_ISA_DYNAMIC_A8 (UINT64_C(1) << 9u)
+
 #define NPU_DRV_CORE_START UINT64_C(0x1)
 #define NPU_DRV_CORE_STOP UINT64_C(0x2)
 #define NPU_DRV_CORE_SOFT_RESET UINT64_C(0x4)
@@ -238,6 +251,8 @@ typedef enum {
 } npu_drv_opcode_t;
 
 #define NPU_DRV_MQR4_DESC_BYTES 256u
+#define NPU_DRV_EXTERNAL_DESC_BYTES 256u
+#define NPU_DRV_EXTERNAL_DESC_ADDR_BITS 40u
 #define NPU_DRV_MQR4_PHASE_FULL 0u
 #define NPU_DRV_MQR4_DESC_VERSION_TILED 2u
 #define NPU_DRV_MQR4_PHASE_PREP 0u
@@ -842,6 +857,10 @@ int npu_drv_cmd128_decode(const npu_drv_cmd128_t *command,
 int npu_drv_mqr4_descriptor_encode(
     const npu_drv_mqr4_desc_fields_t *fields,
     npu_drv_mqr4_descriptor_t *descriptor);
+/* Descriptor-only commands carry one aligned physical address in cmd[39:0].
+ * Every other payload bit, cmd[79:40], is zero. */
+int npu_drv_external_desc_payload_encode(
+    uint64_t descriptor_gaddr, npu_drv_payload80_t *payload);
 int npu_drv_mqr4_command_payload_encode(
     uint64_t descriptor_gaddr, npu_drv_payload80_t *payload);
 int npu_drv_dynamic_a8_descriptor_encode(
@@ -860,6 +879,9 @@ int npu_drv_reg_read(npu_driver_t *driver,
 int npu_drv_reg_write(npu_driver_t *driver,
                       uint32_t offset,
                       uint64_t value);
+int npu_drv_require_isa_features(npu_driver_t *driver,
+                                 uint64_t required_features,
+                                 uint64_t *observed_features);
 int npu_drv_l1_host_access_enable(npu_driver_t *driver, uint8_t enable);
 int npu_drv_l1_read64(npu_driver_t *driver,
                       uint32_t l1_byte_address,

@@ -4,9 +4,11 @@ This directory contains the synthesizable control and storage foundation for
 one NPU core. Software-visible buses and internal storage transfers use 64-bit
 beats. Every local active-low reset input is named `reset_n`.
 
-Each 128-bit instruction carries an 80-bit operation payload containing task addresses, sizes,
-data types, and function options. Every command uses this inline format. A
-submitted task does not fetch a parameter block from system memory.
+Most 128-bit instructions carry an 80-bit inline operation payload containing
+task addresses, sizes, data types, and function options. Descriptor-only
+opcode fields 48 through 50 instead carry one 64-byte-aligned physical pointer
+in `cmd[39:0]`; `cmd[79:40]` is zero. The frontend fetches the complete
+256-byte descriptor through MIF before scheduler admission.
 
 ## Source files
 
@@ -16,8 +18,10 @@ submitted task does not fetch a parameter block from system memory.
 | `frontend/npu_cmd_fifo_payload_ram.sv` | Stores assembled 128-bit commands in two synchronous payload banks |
 | `frontend/npu_cmd_frontend.sv` | Reassembles two 64-bit beats into one instruction, checks the header and duplicate command IDs, and manages the command FIFO |
 | `frontend/npu_inline_desc_decode.sv` | Checks the inline payload and expands it into the internal engine request structure |
+| `frontend/npu_external_desc_loader.sv` | Fetches descriptor-only 256-byte records through MIF, splitting bursts at 4 KiB boundaries |
 | `scheduler/npu_event_table_sync.sv` | Implements the five-read-port Event Table as replicated synchronous memories with one common write |
 | `scheduler/npu_task_cmd_sync_mem.sv` | Stores accepted 128-bit command payloads for the task table |
+| `scheduler/npu_task_desc_sync_mem.sv` | Stores the complete 2048-bit record for each accepted external-descriptor task |
 | `scheduler/npu_scheduler_status_ram.sv` | Stores one engine bank's compact four-bit terminal-status shadow for FENCE scanning |
 | `scheduler/npu_scheduler_result_ram.sv` | Stores one engine bank's terminal result payload in three asynchronous-read replicas |
 | `scheduler/npu_scheduler_result_store.sv` | Combines four engine-local result banks and four compact FENCE-status banks |
@@ -82,7 +86,7 @@ internal interface; bits 11 and 10 are always zero for an inline instruction.
 | `[81:80]` | `dtype` | `0=packed INT4`, `1=INT8`, `2=INT32`, `3=INT16` |
 | `[79:0]` | `payload` | Operation-specific inline parameters |
 
-The six-bit opcode has the following decode. Values 48 through 63 are illegal.
+The six-bit opcode has the following decode. Values 51 through 63 are illegal.
 
 | Values | Engine | Operations |
 | --- | --- | --- |
@@ -98,6 +102,9 @@ The six-bit opcode has the following decode. Values 48 through 63 are illegal.
 | 45 | DMA | SCATTER_ND |
 | 46 | Control | SET_KV_WINDOW |
 | 47 | Complex | MIXED_FMA |
+| 48 | Matrix | MQR4_GEMM v2, external 256-byte descriptor |
+| 49 | Complex | ONLINE_SOFTMAX_PV, external 256-byte descriptor |
+| 50 | Complex | DYNAMIC_A8, external 256-byte descriptor |
 
 GATHER_ND and SCATTER_ND are enabled and expand their shared indexed-record
 payload into opposite-direction DMA descriptors. Scatter reads packed records
@@ -107,10 +114,18 @@ Complex descriptor. MIXED_FMA copies its 19-bit fixed-input/fixed-output metadat
 
 ## Inline payload expansion
 
-`npu_inline_desc_decode` converts the command fields to the internal
+`npu_inline_desc_decode` converts inline command fields to the internal
 `task_desc_flat[2047:0]` request used by the execution engines. This is a local
 implementation interface. It is not an external array and does not create MIF
 traffic.
+
+For opcode fields 48 through 50, `npu_external_desc_loader` interprets only
+`cmd[39:0]` as a physical 40-bit byte address. It rejects nonzero
+`cmd[79:40]` or non-64-byte-aligned addresses, fetches exactly 32 64-bit beats,
+and never issues a burst across a 4 KiB boundary. A failed MIF beat invalidates
+the whole descriptor. The scheduler then records a `BAD_DESC` terminal task
+without dispatching partial data. Valid records are stored and dispatched as
+the complete 2048-bit value.
 
 The address references use the following units:
 

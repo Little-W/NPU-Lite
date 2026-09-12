@@ -2817,3 +2817,27 @@ DMA 将下一块读取与 Matrix 执行、结果写回重叠。manifest 因此�
 full-token/prompt manifest 仅在 `diagnostic_mqr4_v2_linear_graph` 下记录 field `48/50`、Matrix descriptor version 2、1 MiB L1、64 B Direct scratch 和 `mqr3_fallback=false`，同时固定 `diagnostic_only=true`、`executable_with_full_token_graph=false`、`real_weight_profile_binding=false`、`nonlinear_l1_edges_bound=false` 和 `descriptor_pointer_relocation_bound=false`。诊断 cmd 中的 40-bit descriptor 地址仍是规划地址，尚未按 Q25FUL1 最终 section offset 重定位，因此它不得写入 `execution_capabilities`。Q25FUL1 package 也暂不设置 MQR4 v2/Dynamic-A8 能力位；若 token artifact 提前声称该能力，packager 会 fail-closed 拒绝。只有最终 position command artifact 本身通过 field48/50、每个 descriptor pointer 均落在 package 实际 descriptor section、且无旧 Matrix Linear 的检查后，才允许冻结并启用新的包头能力位。
 
 回归覆盖 position0 单层 descriptor 的逐字段检查、完整 24 层诊断图生成与编译、诊断图无 MQR3、所有 Matrix v2 operand 的 L1 门禁、package 对未验证 capability 声明的拒绝，以及三轮裸机 session runtime。完整 24 层诊断图编译得到 2748128 B cmd128 与 9818112 B descriptor 镜像。下一阶段必须把 v20 W4 tile-major 权重、8-byte 固定 profile 和 M4TS 初始状态按上述 14-window layout 实际物化，并将 FP32 Complex nonlinear 主图接到同一 Linear source/output 边界；在此之前 producer 继续标记为非 whole-token executable。
+
+## 2026-09-12：SoC 外部 256-byte descriptor 取指与完整派发
+
+- `cmd128` 的 descriptor-only 合同固定为：软件 opcode field `48/49/50` 的
+  `cmd[39:0]` 是 64-byte 对齐的 **40-bit 物理字节地址**，`cmd[79:40]` 必须为零。
+  `npu_external_desc_loader` 在 TaskScheduler 接收命令前，通过现有 MIF/AXI master
+  读取 32 个 64-bit beat；每次 burst 最多 16 beat，并在 4 KiB 边界拆分。地址格式
+  非法或任一 MIF response 失败时，整份 descriptor 无效，任务以 `BAD_DESC` 结束，
+  不会把部分读取内容派发到 Matrix/Complex。
+- TaskScheduler 为每个 task slot 增加同步 descriptor RAM，保存完整 2048 bit；Matrix
+  与 Complex 的 dispatch holding register 也保留完整 2048 bit，包括 ABI 尾部保留区，
+  避免外部 descriptor 在排队或 backpressure 下被 inline compact 路径截断。inline-only
+  DMA/Vector 仍使用原紧凑派发寄存器。abort 期间 loader 会继续 drain 已接受的 MIF burst，
+  防止上层 arbiter 丢失 response owner。
+- `npu_single_core_top` 把 loader 接在 CFE 与 scheduler 之间，并用第二级两客户 MIF
+  arbiter接入 descriptor read；原 DMA 与 program fetch 的 owner 规则保持不变。
+  SoC、VCS 和综合 filelist 均加入 loader 与 descriptor RAM。
+- `ISA_FEATURE` 更新为 `0x3e7`，其中 bit 7/8/9 分别声明
+  `EXTERNAL_DESC_256/MQR4_V2/DYNAMIC_A8`。driver 新增通用
+  `npu_drv_external_desc_payload_encode()` 与 `npu_drv_require_isa_features()`；旧
+  MQR4 payload helper 保留为兼容入口并复用同一 40-bit 地址检查。
+- 外部 descriptor 集成 smoke 已验证 opcode 48/50、跨 4 KiB 的 `8+16+8` beat
+  请求、完整 2048-bit Matrix/Complex 派发、非法版本和 MIF 地址错误 fail-closed。
+  driver 全量测试通过；control 与 SoC 全量回归结果随本提交记录。
