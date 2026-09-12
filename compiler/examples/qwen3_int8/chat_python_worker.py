@@ -346,13 +346,20 @@ class CudaConversationEngine:
                     if token_id in self.stop_tokens:
                         break
                     generated.append(token_id)
-                    rendered = self.tokenizer.decode(
+                    updated = self.tokenizer.decode(
                         generated,
                         skip_special_tokens=True,
                         clean_up_tokenization_spaces=False,
                     )
                     if on_token is not None:
-                        on_token(rendered)
+                        if not updated.startswith(rendered):
+                            raise QwenInt8Error(
+                                "incremental tokenizer output changed its emitted prefix"
+                            )
+                        piece = updated[len(rendered):]
+                        if piece:
+                            on_token(piece)
+                    rendered = updated
                     if token_index + 1 < generation_limit:
                         next_token = self.torch.tensor(
                             [[token_id]], dtype=self.torch.long, device=self.device
@@ -377,6 +384,7 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser()
     parser.add_argument("--model", default="Qwen/Qwen3-0.6B")
     parser.add_argument("--tokenizer")
+    parser.add_argument("--device", choices=("cpu", "cuda"), default="cuda")
     parser.add_argument("--max-new-tokens", type=int, default=8)
     parser.add_argument("--max-context-tokens", type=int, default=64)
     parser.add_argument("--do-sample", action="store_true")
@@ -482,27 +490,28 @@ def run_worker(args: argparse.Namespace) -> int:
             from transformers.utils import logging as transformers_logging
         except ImportError as error:
             raise QwenInt8Error(
-                "PyTorch and Transformers are required for GPU terminal chat"
+                "PyTorch and Transformers are required for Python terminal chat"
             ) from error
-        if not torch.cuda.is_available():
+        if args.device == "cuda" and not torch.cuda.is_available():
             raise QwenInt8Error("the Qwen GPU reference backend requires a CUDA GPU")
         transformers_logging.disable_progress_bar()
         tokenizer = AutoTokenizer.from_pretrained(
             tokenizer_dir,
             local_files_only=True,
         )
-        device = torch.device("cuda:0")
+        device = torch.device("cuda:0" if args.device == "cuda" else "cpu")
         config_document = json.loads((model_dir / "config.json").read_text(encoding="utf-8"))
         is_awq = isinstance(config_document.get("quantization_config"), dict) and \
             config_document["quantization_config"].get("quant_method") == "awq"
         if args.require_awq and not is_awq:
             raise QwenInt8Error("dense Qwen fallback is disabled; an AWQ checkpoint is required")
         if is_awq:
-            model_dtype = torch.float16
-            model = load_awq_model(model_dir, torch, device)
+            model_dtype = torch.float16 if args.device == "cuda" else torch.float32
+            model = load_awq_model(model_dir, torch, device, dtype=model_dtype)
         else:
             model_dtype = (
-                torch.bfloat16 if torch.cuda.is_bf16_supported() else torch.float16
+                (torch.bfloat16 if torch.cuda.is_bf16_supported() else torch.float16)
+                if args.device == "cuda" else torch.float32
             )
             model = AutoModelForCausalLM.from_pretrained(
                 model_dir,
@@ -530,7 +539,7 @@ def run_worker(args: argparse.Namespace) -> int:
 
     ready = json.dumps(
         {
-            "backend": "cuda",
+            "backend": args.device,
             "device": str(device),
             "dtype": str(model_dtype),
             "max_context_tokens": args.max_context_tokens,

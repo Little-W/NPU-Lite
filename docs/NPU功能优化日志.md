@@ -2535,3 +2535,18 @@ python3 soc/tools/lfm2_static_decode_ddr_image.py verify \
 - 本轮只修正周期可信度，不把 native MQR4 C++ 直接 API 的墙钟解释为 RTL 周期。
   MQR4/v20 仍需新增静态 Matrix descriptor 路径；现有 DIRECT MQR1/MQR2/MQR3 per-group
   结果，不能替代跨 group 128-bit 宽累加和整行一次动态 INT16 scale。
+
+## 2026-09-12：Python AWQ 参考终端补齐 CPU 与逐 token 流式输出
+
+- Python 原生参考终端新增显式 `--device cpu|cuda`，并增加
+  `make qwen25-python-cpu`。CPU 路径直接读取同一官方 AWQ checkpoint，以 FP32
+  解量化计算作为语义参考；它不复用定点 CPU/CModel runtime，因此可用于区分模型
+  本身能力与 W4A8 数值合同误差。
+- worker 的 `TOKEN` 帧改为只发送本次新增的 UTF-8 文本片段，frontend 收到后立即
+  输出并刷新；不再反复发送累计字符串。若 tokenizer 后续解码改变已经输出的前缀，
+  worker 会立即报错，避免终端静默覆盖文字。
+- 远端 13 项 worker/frontend 回归全部通过。官方 sampling 参数下输入“你好”、最多
+  2 token，终端连续输出“你好！”；32-token 对照也生成连贯中文回答。两 token 日志为
+  `.work/logs/qwen25_python_awq_cpu_nihao_two_token_stream_20260912.log`。
+- 该结果只建立 Python/AWQ 参考基线，不代表 MQR4 CModel 已通过。CModel 必须在相同
+  prompt、权重、采样合同下完成逐层数值对照和完整 token 生成后，才可进入 SoC 对话验证。

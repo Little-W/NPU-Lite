@@ -24,7 +24,7 @@ export TEMP := $(TEMP_ROOT)
 	qwen25-cmodel-chat qwen25-cmodel-static-chat qwen25-cmodel-composition-diagnostic \
 	qwen25-cmodel-session-chat qwen25-cmodel-session-three-turn \
 	qwen25-cmodel-static-position0 qwen25-cmodel-static-decode \
-	qwen25-python-gpu-build qwen25-python-gpu \
+	qwen25-python-gpu-build qwen25-python-gpu qwen25-python-cpu \
 	qwen25-native-ir qwen25-awq-cpu-package qwen25-w4a8-calibrate qwen25-cmodel-first-token \
 	qwen25-w4a8-channel-calibrate qwen25-channel-smooth-profile \
 	qwen25-quant-cpu-first-token \
@@ -714,6 +714,21 @@ qwen25-python-gpu: qwen25-python-gpu-build
 			--worker "$(PROJECT_ROOT)/compiler/examples/qwen3_int8/chat_python_worker.py" \
 			--model "$(QWEN25_AWQ_CHECKPOINT)" \
 			--tokenizer "$(QWEN25_TOKENIZER)" --require-awq \
+			--device cuda \
+			--model-label Qwen2.5-0.5B-Instruct \
+			$(QWEN25_SAMPLING_ARGS) $(QWEN25_CHAT_PYTHON_ARGS)
+
+qwen25-python-cpu: qwen25-python-gpu-build
+	env \
+		TMPDIR="$(TEMP_ROOT)" TEMP="$(TEMP_ROOT)" TMP="$(TEMP_ROOT)" \
+		PYTHONPATH="$(PROJECT_ROOT):$(PROJECT_ROOT)/.work/tvm_ffi_runtime:$(PROJECT_ROOT)/compiler/apache-tvm/python:$(TVM_COMPILER_DIR):$(TRADITIONAL_COMPILER_DIR):$(PROJECT_ROOT)/compiler:$(TVM_PYTHON_SITE)" \
+		LD_LIBRARY_PATH="$(PROJECT_ROOT)/.work/tvm_build/lib" \
+		"$(QWEN25_CHAT_PYTHON_BIN)" \
+			--python "$(QWEN25_CHAT_PYTHON)" \
+			--worker "$(PROJECT_ROOT)/compiler/examples/qwen3_int8/chat_python_worker.py" \
+			--model "$(QWEN25_AWQ_CHECKPOINT)" \
+			--tokenizer "$(QWEN25_TOKENIZER)" --require-awq \
+			--device cpu \
 			--model-label Qwen2.5-0.5B-Instruct \
 			$(QWEN25_SAMPLING_ARGS) $(QWEN25_CHAT_PYTHON_ARGS)
 

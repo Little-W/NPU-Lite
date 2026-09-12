@@ -57,7 +57,7 @@ class Qwen3ChatPythonFrontendTests(unittest.TestCase):
                 timeout=10,
             )
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("Qwen3 GPU 终端对话已就绪（CUDA）", result.stdout)
+        self.assertIn("Qwen3 Python 参考对话已就绪（CUDA）", result.stdout)
         self.assertIn("Qwen> 回声：你好", result.stdout)
         self.assertIn("聊天历史已清除。", result.stdout)
         self.assertIn("Qwen> 回声：再见", result.stdout)
@@ -96,6 +96,24 @@ class Qwen3ChatPythonFrontendTests(unittest.TestCase):
             )
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("unknown option: --backend", result.stderr)
+
+    def test_cpu_device_is_forwarded_and_reported(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            executable = Path(temporary) / "qwen3_chat_python"
+            subprocess.run(
+                ["c++", "-std=c++17", str(FRONTEND), "-o", str(executable)],
+                check=True,
+            )
+            result = subprocess.run(
+                [
+                    str(executable), "--python", sys.executable,
+                    "--worker", str(FAKE_WORKER), "--device", "cpu",
+                ],
+                input="/exit\n", capture_output=True, text=True, timeout=10,
+                check=False,
+            )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("Python 参考对话已就绪（CPU）", result.stdout)
 
 
 if __name__ == "__main__":

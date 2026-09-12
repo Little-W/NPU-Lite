@@ -88,6 +88,12 @@ class Qwen3ChatPythonWorkerTests(unittest.TestCase):
         self.assertEqual(options.repetition_penalty, 1.1)
         self.assertEqual(options.seed, 42)
 
+    def test_python_reference_device_is_explicit(self) -> None:
+        self.assertEqual(parse_args([]).device, "cuda")
+        self.assertEqual(parse_args(["--device", "cpu"]).device, "cpu")
+        with self.assertRaises(SystemExit):
+            parse_args(["--device", "host"])
+
     def test_teacher_force_ids_are_strict_and_bounded(self) -> None:
         with patch.dict(
             "os.environ", {"QWEN_CHAT_TEACHER_FORCE_IDS": "108386,151645"}
@@ -156,7 +162,7 @@ class Qwen3ChatPythonWorkerTests(unittest.TestCase):
         )
         streamed: list[str] = []
         self.assertEqual(engine.ask("你好", streamed.append), "你好")
-        self.assertEqual(streamed, ["你", "你好"])
+        self.assertEqual(streamed, ["你", "好"])
         self.assertEqual(model.calls[0], ([[5, 6]], None))
         self.assertEqual(model.calls[1], ([[1]], "cache-1"))
         self.assertEqual(model.calls[2], ([[2]], "cache-2"))
