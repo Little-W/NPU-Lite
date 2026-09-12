@@ -2405,6 +2405,11 @@ python3 soc/tools/lfm2_static_decode_ddr_image.py verify \
   gap 的完整 Direct Array 回归通过，但 `+panel_gaps` 在首个 W4A8 requant 用例停在
   `COMPUTE_DRAIN`，表明命令与独立 operand 流尚未在反压下保持一致；该候选在修复并通过
   panel-gap 门禁前判为负向实验。
+- 后续再次审查源分支 `2321fc8`：其中 129-bit MIF 请求 FIFO 与主仓库 `4092a63`
+  的实现一致，只是源分支仍保留 1536 KiB L1 默认值。为避免重复提交并误恢复旧容量，
+  不再挑选该提交；主仓库继续以 1 MiB L1 为唯一基线。源工作区尝试追加的 datapath
+  step FIFO 随后已撤回，未形成新的可同步提交。至此源分支相对主仓库没有尚未合入且通过
+  功能门禁的 mixed-FMA、Matrix 或 SoC RTL 修改。
 - 远端 Vivado 能启动，但因缺少 xc7k325t Synthesis/device license 无法产生新报告。源仓库
   最近一版 125 MHz 报告为 WNS `-1.840 ns`，所以本项只登记为功能回归通过的时序候选；
   100/125 MHz WNS 与新增 FIFO 的 FF/LUT 代价仍需在有许可环境复测。
