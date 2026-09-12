@@ -3448,19 +3448,20 @@ bit-exact 用例，二者均经过真实 8 物理 PE Direct 子任务。CModel �
   low7 合同不成立，不能复用该压缩/乘法数据通路。当前 CModel 先赋值到 FP32
   `activation_scale.value` 再生成 fixed pair，数学前提成立；正式 ABI 仍需增加显式门禁测试。
 
-### MQR4 Q31 有效位收缩的第一阶段实现
+### MQR4 Q31 有效位实验与宽通路反例
 
 - 对规范化 FP32 scale，现有 Q31 编码可精确写成
-  `Q31 = (2^23 + residue23) << 7`。最高有效位与最低 7 个零均不需要进入可变乘法网络；
-  最高位对应的乘积由固定左移 30 位加入，radix-4 Booth 循环只处理 23-bit residue。
-- `npu_matrix_mqr4_scale_mul` 保持原 31-bit Q31 输入与 128-bit 结果接口，因而不改变当前
-  descriptor/state ABI 和一次 RNE 数值合同；内部 multiplier register 从 31 bit 收缩至
-  23 bit，循环从 16 拍降到 12 拍。bit30 非 1 或低 7 bit 非零的输入会返回错误，禁止静默
-  截断非规范 scale。
-- 定向 RTL 覆盖 948 个正负、极值、随机和八 lane 并发 case，全部与原始
-  `value * Q31` 逐 bit 一致；MQR4 Direct/scale group 流水在替换后也通过三种反压/错误场景，
-  Direct 启动间隔从 `92/97/168` 改善为 `92/92/154` cycles。实现提交为 `dd555b8`。
-- 这一步消除了 multiplier 字段和 4 个迭代拍的冗余，但仍保留原控制器的 128/160-bit
-  通路，不能据此宣称 Matrix 已满足 60k LUT。第二阶段将 ACCUM 改为 32×24、64-bit wide
-  state，并用两个 32×24 limb 复用完成 FINAL 的 64×24；完成后必须重新执行完整数值回归和
-  Vivado OOC/全 Matrix 100 MHz 综合。
+  `Q31 = (2^23 + residue23) << 7`。最高有效位可用固定移位加法实现，最低 7 个零不进入
+  可变乘法网络；保留 24 个有效尾数 bit 可与现有 Q31/RNE 合同逐 bit 等价。
+- 首个候选保持 128-bit 输入和 160-bit Booth 加法器，只把 multiplier register 收缩到
+  23-bit residue，并把循环从 16 拍改为 12 拍。948 个定向/随机 RTL case 与 group 流水通过，
+  但同一 `xc7a200t-3`、100 MHz OOC 综合由旧核的 1,357 LUT/455 FF、WNS +0.649 ns退化为
+  1,883 LUT/450 FF、WNS +0.305 ns。固定最高位的 128-bit 预置移位和宽 mux 抵消了字段收缩，
+  因而该结构判负；`d286078` 已恢复旧核，`dd555b8` 只保留为实验历史。
+- 32×24 窄 limb 原型通过 1,003 个 signed/unsigned 随机与极值乘法，OOC 为
+  **566 LUT/175 FF、WNS +2.340 ns、0 DSP**。它相对旧宽核减少 791 LUT（58.29%），且时序
+  裕量增加 1.691 ns，证明面积收益来自收窄被乘数和累加器，而不是继续截短 scale 尾数。
+- 正式第二阶段采用 24-bit 有效 scale 精度：ACCUM 用 32×24，wide state 收紧到 signed64；
+  FINAL 由两个共享 32×24 limb 组成 64×24。低于 24 bit 会成为新的近似量化，必须先通过
+  persistent-logit 与三轮语义门禁；当前 scale 核不是面积主因时，不以降低模型精度换取少量
+  multiplier register/迭代拍。
