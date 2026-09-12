@@ -361,3 +361,17 @@ MQR4 性能结果，也不声称已完成 1024-token 全图执行。
 在 MQR4 opcode 尚未落地时伪造 Matrix 指令，却已固定了静态 event 图的正确偏序。对
 1024-token、8 B/cycle 的传输下界为 131,072 cycle（1 MiB K/V 读取两次）；该值不含
 DMA 启动、DDR 仲裁、Matrix 或 Complex，不能用于 token/s 宣称。
+
+为判定“一次读取”是否可行，composer 加入确定性 Python reference，验证在线 recurrence
+
+$$
+m'=\max(m,\max s),\quad
+z'=z e^{m-m'}+\sum_i e^{s_i-m'},\quad
+n'=n e^{m-m'}+\sum_i e^{s_i-m'}v_i
+$$
+
+与完整 materialized Softmax-PV 在 $10^{-13}$ absolute tolerance 内一致。该算法要求为每个
+head 持久保存 running max、sum 和 64-lane numerator，并在 max 更新时缩放已有 numerator。
+现有 `COMPLEX_STAT` 只有独立 SUM/MAX/SUMSQ，sliced Softmax 也不导出可供 PV 合并的
+numerator state；所以当前 RTL 不具备一次 KV read 的正确实现。MQR4 static composer 在此状态
+硬件化前必须采用 QK/PV 两次连续读取，不能以错误的单读路径换取带宽数据。

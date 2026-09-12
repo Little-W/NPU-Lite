@@ -433,6 +433,45 @@ def tiled_attention_dma_lower_bound_cycles(
     )
 
 
+def online_softmax_pv_reference(
+    score_chunks: Sequence[np.ndarray], value_chunks: Sequence[np.ndarray]
+) -> np.ndarray:
+    """Reference the one-read online-softmax/PV recurrence for one head.
+
+    This is a compiler test oracle, not a CPU fallback in a generated model.
+    For chunk score vector ``s`` and values ``V``, the running state is
+    ``(m, z, n)`` where ``m=max(s)``, ``z=sum(exp(s-m))`` and ``n`` is the
+    unnormalised PV numerator.  Recentring both old terms when the chunk max
+    changes gives the same result as materialising all scores then Softmax.
+    """
+
+    if len(score_chunks) != len(value_chunks) or not score_chunks:
+        raise Qwen25VerticalSliceError("online Softmax requires matched non-empty chunks")
+    running_max = -math.inf
+    running_sum = 0.0
+    numerator: np.ndarray | None = None
+    for scores, values in zip(score_chunks, value_chunks, strict=True):
+        score = np.asarray(scores, dtype=np.float64)
+        value = np.asarray(values, dtype=np.float64)
+        if score.ndim != 1 or value.ndim != 2 or value.shape[0] != score.size:
+            raise Qwen25VerticalSliceError("online Softmax chunk shape is invalid")
+        if score.size == 0 or not np.isfinite(score).all() or not np.isfinite(value).all():
+            raise Qwen25VerticalSliceError("online Softmax chunk must be finite and non-empty")
+        if numerator is None:
+            numerator = np.zeros(value.shape[1], dtype=np.float64)
+        elif value.shape[1] != numerator.size:
+            raise Qwen25VerticalSliceError("online Softmax value widths differ")
+        chunk_max = float(np.max(score))
+        merged_max = max(running_max, chunk_max)
+        old_scale = 0.0 if running_sum == 0.0 else math.exp(running_max - merged_max)
+        weights = np.exp(score - merged_max)
+        numerator = numerator * old_scale + weights @ value
+        running_sum = running_sum * old_scale + float(np.sum(weights))
+        running_max = merged_max
+    assert numerator is not None and running_sum > 0.0
+    return numerator / running_sum
+
+
 def _rewrite_tensor_references(value: Any, names: Mapping[str, str]) -> Any:
     if isinstance(value, str):
         return names.get(value, value)

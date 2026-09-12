@@ -3,6 +3,8 @@ from __future__ import annotations
 import struct
 import unittest
 
+import numpy as np
+
 from compiler.traditional import npu_assembler
 from compiler.tvm_backend.qwen25_static_vertical_slice import (
     ATTENTION_CONTEXT_L1,
@@ -21,6 +23,7 @@ from compiler.tvm_backend.qwen25_static_vertical_slice import (
     _rope_coefficient_record,
     build_document,
     kv_history_dma_plan,
+    online_softmax_pv_reference,
     tiled_attention_dma_lower_bound_cycles,
     tiled_attention_schedule,
 )
@@ -145,6 +148,18 @@ class Qwen25StaticVerticalSliceTests(unittest.TestCase):
         first_pv_copy = next(item for item in streamed if item["name"] == "pv_copy_0")
         self.assertEqual(first_pv_copy["depends_on"], ["softmax_finalize"])
         self.assertEqual(tiled_attention_dma_lower_bound_cycles(1023, 1129, layer=23), 131072)
+
+    def test_online_softmax_pv_matches_materialized_reference(self) -> None:
+        rng = np.random.default_rng(20260912)
+        scores = rng.normal(0.0, 2.0, size=17)
+        values = rng.normal(0.0, 1.0, size=(17, 8))
+        chunks = (slice(0, 5), slice(5, 16), slice(16, 17))
+        actual = online_softmax_pv_reference(
+            [scores[item] for item in chunks], [values[item] for item in chunks]
+        )
+        weights = np.exp(scores - scores.max())
+        expected = weights @ values / weights.sum()
+        np.testing.assert_allclose(actual, expected, rtol=0.0, atol=1e-13)
 
     def test_slice_removes_activation_replay_and_compiles(self) -> None:
         document = build_document(_minimal_q_projection())
