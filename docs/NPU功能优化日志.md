@@ -2453,6 +2453,9 @@ python3 soc/tools/lfm2_static_decode_ddr_image.py verify \
   `100@2, 30@4, 300@3 -> 600@4` 及负数最终 RNE。Icarus 编译、运行通过，且写法不触发
   `always_*` constant-select 警告。该提交仅提供宽域 REDUCE/FINAL primitive；FP32-to-A8
   前端、W4 group partial、descriptor v2 state 和 Matrix controller 仍待按同一合同接入。
+- REDUCE 同时从归约后的最大绝对值选择最小的 `output_shift`，并直接构造
+  `2^(output_shift-row_shift)` 的 IEEE-754 binary32 scale bits；这一步没有调用 CPU 或
+  FP32 multiply/divide。测试覆盖 `max=600,row_shift=4 -> output_shift=1,scale=0.125`。
 
 ## 2026-09-12：mixed_fma SoC 高扇出请求边界同步
 

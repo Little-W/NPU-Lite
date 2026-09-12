@@ -20,6 +20,8 @@ module npu_matrix_mqr4_summary_reduce (
   input  logic         result_ready_i,
   output logic [7:0]   global_row_shift_o,
   output logic [127:0] global_max_abs_o,
+  output logic [7:0]   output_shift_o,
+  output logic [31:0]  output_scale_bits_o,
   output logic         overflow_o
 );
   localparam logic [127:0] WIDE_MAX = {1'b0, {127{1'b1}}};
@@ -35,6 +37,8 @@ module npu_matrix_mqr4_summary_reduce (
   logic [127:0] shifted_incoming;
   logic shift_existing_overflow;
   logic shift_incoming_overflow;
+  integer output_shift_index;
+  integer signed output_scale_exponent;
 
   always @* begin
     shift_delta = 8'd0;
@@ -63,6 +67,25 @@ module npu_matrix_mqr4_summary_reduce (
   assign global_row_shift_o = row_shift_q;
   assign global_max_abs_o = max_abs_q;
   assign overflow_o = overflow_q;
+
+  /* CModel starts at one and chooses the smallest power-of-two INT16
+   * normalization shift.  This is only evaluated from registered reduce
+   * state; a controller may pipeline it before FINAL without changing the
+   * numerical contract. */
+  always @* begin
+    output_shift_o = 8'd63;
+    for (output_shift_index = 1; output_shift_index < 63;
+         output_shift_index = output_shift_index + 1) begin
+      if (max_abs_q <= (128'd32767 << output_shift_index) &&
+          output_shift_o == 8'd63)
+        output_shift_o = output_shift_index;
+    end
+    output_scale_bits_o = 32'd0;
+    output_scale_exponent = $signed({1'b0, output_shift_o}) -
+      $signed({1'b0, row_shift_q});
+    if (output_scale_exponent >= -126 && output_scale_exponent <= 127)
+      output_scale_bits_o[30:23] = output_scale_exponent + 127;
+  end
 
   always_ff @(posedge clk_i or negedge reset_n) begin
     if (!reset_n) begin

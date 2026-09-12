@@ -13,6 +13,8 @@ module tb_npu_matrix_mqr4_wide_reduce;
   logic result_ready;
   logic [7:0] global_shift;
   logic [127:0] global_max;
+  logic [7:0] output_shift;
+  logic [31:0] output_scale_bits;
   logic overflow;
   logic signed [15:0] final_code;
   logic final_saturated;
@@ -24,7 +26,8 @@ module tb_npu_matrix_mqr4_wide_reduce;
     .summary_max_abs_i(summary_max), .finish_i(finish),
     .summary_ready_o(summary_ready), .result_valid_o(result_valid),
     .result_ready_i(result_ready), .global_row_shift_o(global_shift),
-    .global_max_abs_o(global_max), .overflow_o(overflow)
+    .global_max_abs_o(global_max), .output_shift_o(output_shift),
+    .output_scale_bits_o(output_scale_bits), .overflow_o(overflow)
   );
   npu_matrix_mqr4_final_rne u_final (
     .raw_i(-128'sd52), .common_shift_i(8'd2),
@@ -83,9 +86,10 @@ module tb_npu_matrix_mqr4_wide_reduce;
     @(negedge clk);
     finish = 1'b0;
     wait (result_valid);
-    if (overflow || global_shift != 8'd4 || global_max != 128'd600)
-      $fatal(1, "summary reduce mismatch overflow=%0b shift=%0d max=%0d",
-             overflow, global_shift, global_max);
+    if (overflow || global_shift != 8'd4 || global_max != 128'd600 ||
+        output_shift != 8'd1 || output_scale_bits != 32'h3e00_0000)
+      $fatal(1, "summary reduce mismatch overflow=%0b shift=%0d max=%0d out_shift=%0d scale=%08x",
+             overflow, global_shift, global_max, output_shift, output_scale_bits);
     /* abs(-52)<<2 = 208; 208/8 = 26, exactly representable. */
     if (final_overflow || final_saturated || final_code != -16'sd26)
       $fatal(1, "final RNE mismatch code=%0d sat=%0b overflow=%0b",
