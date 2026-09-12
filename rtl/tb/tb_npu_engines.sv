@@ -237,7 +237,7 @@ module tb_npu_engines;
     wire panel_write_pending;
     npu_l1buf #(
         .CLIENTS(CLIENTS),
-        .L1_BYTES(1536 * 1024),
+        .L1_BYTES(1024 * 1024),
         .BANKS(16)
     ) u_l1 (
         .clk_i,

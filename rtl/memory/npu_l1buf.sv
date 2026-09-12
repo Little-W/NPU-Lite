@@ -32,7 +32,7 @@ endmodule
 
 module npu_l1buf #(
   parameter int unsigned CLIENTS   = 6,
-  parameter int unsigned L1_BYTES  = 1536 * 1024,
+  parameter int unsigned L1_BYTES  = 1024 * 1024,
   parameter int unsigned BANKS     = 16,
   parameter int unsigned PANEL_LANES = 32,
   localparam int unsigned CLIENT_W = (CLIENTS <= 1) ? 1 : $clog2(CLIENTS),
@@ -557,7 +557,7 @@ module npu_l1buf #(
   end
 
   initial begin
-    if (CLIENTS < 1 || L1_BYTES < 128 || L1_BYTES > (1536 * 1024)
+    if (CLIENTS < 1 || L1_BYTES < 128 || L1_BYTES > (1024 * 1024)
         || L1_BYTES % (BANKS * 8) != 0 || BANKS != 16 || PANEL_LANES != 32)
       $error("L1BUF requires 16 1R1W banks, 32 panel lanes and an integral bank depth");
   end

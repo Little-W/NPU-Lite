@@ -102,7 +102,7 @@ extern "C" {
  * values such as a decode token ID.  It is not a substitute for bulk DMA.
  */
 #define NPU_DRV_L1BUF_HOST_WINDOW UINT32_C(0x100000)
-#define NPU_DRV_L1BUF_BYTES UINT32_C(0x180000)
+#define NPU_DRV_L1BUF_BYTES UINT32_C(0x100000)
 
 #define NPU_DRV_CTL_WAIT UINT8_C(0x01)
 #define NPU_DRV_CTL_QUERY UINT8_C(0x02)

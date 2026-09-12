@@ -620,7 +620,7 @@ class EndToEndCompilerTests(unittest.TestCase):
         self,
     ) -> None:
         target = compiler.TargetConfig()
-        self.assertEqual(target.l1_bytes, 1536 * 1024)
+        self.assertEqual(target.l1_bytes, 1024 * 1024)
         self.assertEqual(target.l1_banks, 16)
         self.assertEqual(target.base_mul_rows, 16)
         self.assertEqual(target.base_mul_cols, 16)
@@ -1438,7 +1438,7 @@ class EndToEndCompilerTests(unittest.TestCase):
                 {"l1_bytes": 0x1018, "l1_banks": 2},
                 "l1_banks",
             ),
-            ({"l1_bytes": (1536 * 1024) + 8}, "l1_bytes"),
+            ({"l1_bytes": (1024 * 1024) + 8}, "l1_bytes"),
         ):
             with self.subTest(fields=fields):
                 with self.assertRaisesRegex(

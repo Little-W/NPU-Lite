@@ -12,6 +12,21 @@
 - 只有完整 SoC 仿真或板级实测才能声明 SoC 性能；CModel cycle 只说明参考模型中的指令/存储语义和周期口径。
 - 本文于 2026-09-09 从原混合记录中迁入所有功能、编译器、RTL 功能、SoC/CModel 与部署条目。条目中的综合数字若出现，仅用于说明该功能变更的可实现性，不构成面积验收结论。
 
+## 2026-09-12：L1BUF 收敛为 1 MiB
+
+- 面向 K325T 的 SoC 顶层将 `NPU_L1_BYTES` 固定为 **1 MiB**，并把该值传入 NPU Core；
+  LSC capability CSR 改为报告实例化容量，避免软件继续读取旧的固定 1536 KiB 数值。
+- RTL 默认值与容量上限、CModel 三套 L1 配置、Driver 边界、传统编译器目标配置、AREF
+  检查、Qwen2.5 runner/SoC package 边界和 Qwen3.5 planner 默认值统一为
+  `1048576` bytes。L1 仍为 16 个 1R1W bank，软件可见地址范围为
+  `0x00000..0xFFFFF`；bank 数、端口结构和 packed INT4 ABI 不变。
+- Qwen2.5 当前 Attention 流式实现最多处理 32 个上下文 token，其 L1 K/V staging 位于
+  `0xF0000..0xF3FFF`，可在 1 MiB 内执行；DDR 中的 1129-token KV ring 容量不因本次修改
+  缩小。要完成 1024-token 持续会话，后续必须把 Attention 改为固定窗口的 DDR→L1 分块
+  流水，不能把完整 K/V history 常驻 L1。
+- 先前 1536 KiB 配置下得到的 2.638882 token/s CModel 数据只保留为历史对照。当前性能
+  门禁必须重新生成 1 MiB artifact，并在相同 DDR 时序模型下复测后才能登记。
+
 ## 迁移索引
 
 下表保留原记录主题，避免将早期功能事实藏在面积日志的历史版本中；后续更新应直接追加到对应日期的功能段。

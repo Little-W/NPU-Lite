@@ -465,7 +465,7 @@ static uint32_t run_numeric_layer_diagnostic(qwen25_full_session_t *session,
         if (command_end == 0u || command_end > command_count ||
             byte_count == 0u || (byte_count & 3u) != 0u ||
             (l1_address & 3u) != 0u ||
-            (uint64_t)l1_address + byte_count > 1536u * 1024u ||
+            (uint64_t)l1_address + byte_count > 1024u * 1024u ||
             !package_range_valid(probe_expected_offset, byte_count,
                                  header->commands_offset) ||
             session->platform.launch_and_wait(

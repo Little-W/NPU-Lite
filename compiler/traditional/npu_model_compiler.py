@@ -101,7 +101,7 @@ class OperatorInfo:
 @dataclass(frozen=True)
 class TargetConfig:
     l1_base: int = 0x1000
-    l1_bytes: int = 1536 * 1024
+    l1_bytes: int = 1024 * 1024
     l1_banks: int = 16
     ddr_bytes: int = 2 * 1024 * 1024
     axi_addr_bits: int = npu_assembler.AXI_ADDR_BITS
@@ -1996,12 +1996,12 @@ def validate_target(target: TargetConfig) -> None:
             raise fail(f"target.{name}", "must be nonnegative")
     if (
         target.l1_bytes < 8
-        or target.l1_bytes > (1536 * 1024)
+        or target.l1_bytes > (1024 * 1024)
         or target.l1_bytes % 8
     ):
         raise fail(
             "target.l1_bytes",
-            "must be a multiple of 8 in 8..1572864",
+            "must be a multiple of 8 in 8..1048576",
         )
     if target.l1_base >= target.l1_bytes:
         raise fail("target.l1_base", "must be below the L1 capacity")

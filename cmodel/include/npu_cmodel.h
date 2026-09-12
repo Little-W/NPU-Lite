@@ -13,7 +13,7 @@ extern "C" {
 
 #define NPU_REF_BUS_DATA_BITS 64u
 #define NPU_REF_BUS_BYTES 8u
-#define NPU_REF_L1_BYTES (1536u * 1024u)
+#define NPU_REF_L1_BYTES (1024u * 1024u)
 #define NPU_REF_L1_BANKS 16u
 #define NPU_REF_L1_RD_LATENCY 2u
 #define NPU_REF_MT 8u

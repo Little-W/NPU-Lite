@@ -1,5 +1,5 @@
 module npu_lsc #(
-  parameter int unsigned L1_BYTES = 1536 * 1024
+  parameter int unsigned L1_BYTES = 1024 * 1024
 ) (
   input  logic        clk_i,
   input  logic        reset_n,

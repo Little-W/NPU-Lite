@@ -556,10 +556,10 @@ def encode_aref(
     address = tensor_addr(tensor, location)
     space = str(tensor.get("space", "l1")).lower()
     if space == "l1":
-        if address > 0x17FFFF:
+        if address > 0x0FFFFF:
             raise fail(
                 f"{location}.addr",
-                "L1 AREF uses a 21-bit byte address within 1536 KiB",
+                "L1 AREF uses a byte address within 1024 KiB",
             )
         return address
     if space != "ddr":

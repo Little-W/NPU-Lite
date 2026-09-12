@@ -8,7 +8,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-#define L1_BYTES (1536u * 1024u)
+#define L1_BYTES (1024u * 1024u)
 #define TOKEN_INDEX_L1 0x10000u
 #define ARGMAX_RESULT_L1 0xe0000u
 #define LAYER_OUTPUT_L1 0xd7c00u

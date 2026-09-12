@@ -8,7 +8,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-#define L1_BYTES (1536u * 1024u)
+#define L1_BYTES (1024u * 1024u)
 #define REGION_BYTES (1024u * 1024u)
 #define DDR_BYTES (5u * REGION_BYTES)
 #define INDEX_HEADER_BYTES 16u

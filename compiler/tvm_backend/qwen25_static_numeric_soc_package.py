@@ -151,7 +151,7 @@ def build(
             ) from error
         if (not probe_bytes or len(probe_bytes) % 4 != 0 or
                 probe_l1_address < 0 or probe_l1_address % 4 != 0 or
-                probe_l1_address + len(probe_bytes) > 1536 * 1024):
+                probe_l1_address + len(probe_bytes) > 1024 * 1024):
             raise Qwen25StaticNumericPackageError("invalid diagnostic probe range")
     else:
         probe_bytes = b""

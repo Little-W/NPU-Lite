@@ -68,7 +68,9 @@ ATTENTION_ACCUM_L1 = 0xB5000
 # Cache each history position's complete K/V pair once.  Qwen2.5 GQA has
 # fourteen query heads sharing two KV heads; gathering the same 512-byte pair
 # once per query head wastes DDR bandwidth and dominates longer contexts.
-# 0xF0000..0x17d1ff holds all 1129 configured records inside the 1536-KiB L1.
+# The 1-MiB implementation leaves 0xF0000..0xFFFFF as a 64-KiB staging
+# window.  The current streaming schedule is capped at 32 tokens, so its
+# 16-KiB K/V working set fits without changing the DDR-resident KV capacity.
 ATTENTION_KV_HISTORY_L1 = 0xF0000
 O_PROJ_OUTPUT_L1 = 0xB6000
 O_PROJ_INT8_L1 = 0xB7000

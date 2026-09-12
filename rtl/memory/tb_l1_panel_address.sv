@@ -130,7 +130,7 @@ module tb_l1_panel_address;
     group_index = 15'd32767;
     check(NPU_L1_ADDR_FAULT);
     group_index = 15'd0; a_base = 20'hfff88;
-    check(NPU_L1_OK);
+    check(NPU_L1_ADDR_FAULT);
     a_base = 20'hfff80;
     check(NPU_L1_OK);
     a_base = 20'h00001;
@@ -138,7 +138,7 @@ module tb_l1_panel_address;
     write_access = 1; c_base = 20'hfff80;
     check(NPU_L1_OK);
     c_base = 20'hfff88;
-    check(NPU_L1_OK);
+    check(NPU_L1_ADDR_FAULT);
     // Every start bank, all AB widths and a nonzero group exercise bank
     // wrap and row carry. Address-derived words detect lane permutations.
     for (int word_index = 0; word_index < 64; word_index++) begin
