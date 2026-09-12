@@ -57,6 +57,56 @@ def _add_epilogue(document: dict, name: str, n: int) -> dict:
 
 
 class Mqr4BiasEpilogueTests(unittest.TestCase):
+    def test_double_buffered_wave_exposes_matrix_complex_overlap(self) -> None:
+        name = "q_proj"
+        original = build_mqr4_v2_tiled_document(
+            name=name, k=896, n=48,
+            source_ddr=0x10000, weight_ddr=0x20000,
+            profile_ddr=0x100000, state_ddr=0x180000,
+            output_ddr=0x190000, descriptor_ddr=0x200000,
+            wide_spill_ddr=0x300000, shift_spill_ddr=0x400000,
+            source_l1=0x10000, weight_l1=0x16000,
+            profile_l1=0x1F800, state_l1=0x20B40,
+            codes_l1=0x14C00, wide_l1=0x20B80,
+            shifts_l1=0x33B80, summaries_l1=0x34E80,
+            output_l1=0x37480, output_l1_alt=0x37500,
+            output_scale_l1=0x374C0,
+        )
+        document = add_mqr4_v2_bias_epilogue(
+            original, name=name, n=48,
+            bias_ddr=0x500000, ones_ddr=0x600000,
+            output_ddr=0x700000, widened_l1=0x38000,
+            fp32_output_l1=0x38100, ones_l1=0x38200,
+            widened_l1_alt=0x38300, fp32_output_l1_alt=0x38400,
+        )
+        tensors = document["tensors"]
+        self.assertEqual(tensors["output_0"]["addr"], 0x37480)
+        self.assertEqual(tensors["output_1"]["addr"], 0x37500)
+        self.assertEqual(
+            tensors["q_proj_bias_epilogue_fp32_output_alt"]["addr"],
+            0x38400,
+        )
+        operations = {item["name"]: item for item in document["operations"]}
+        self.assertEqual(
+            operations["q_proj_final_1"]["depends_on"],
+            ["q_proj_final_0"],
+        )
+        self.assertEqual(
+            operations["q_proj_final_2"]["depends_on"],
+            ["q_proj_final_1", "q_proj_bias_epilogue_widen_0"],
+        )
+        self.assertEqual(
+            operations["q_proj_bias_epilogue_widen_2"]["depends_on"],
+            ["q_proj_final_2", "q_proj_bias_epilogue_mac_0"],
+        )
+        self.assertEqual(
+            operations["q_proj_bias_epilogue_preload_2"]["depends_on"],
+            ["q_proj_bias_epilogue_widen_2", "q_proj_dma_output_0"],
+        )
+        self.assertTrue(
+            document["metadata"]["mqr4_bias_epilogue"]["double_buffered"]
+        )
+
     def test_qkv_compile_to_dma_widen_and_existing_fp32_mac(self) -> None:
         for name, n in (("q_proj", 896), ("k_proj", 128), ("v_proj", 128)):
             with self.subTest(name=name):
@@ -141,6 +191,18 @@ class Mqr4BiasEpilogueTests(unittest.TestCase):
         ]
         with self.assertRaisesRegex(Mqr4BiasEpilogueError, "expected 2"):
             _add_epilogue(document, "q_proj", 17)
+
+        document = _document("q_proj", 17)
+        with self.assertRaisesRegex(
+            Mqr4BiasEpilogueError, "distinct Matrix output buffers"
+        ):
+            add_mqr4_v2_bias_epilogue(
+                document, name="q_proj", n=17,
+                bias_ddr=0x500000, ones_ddr=0x600000,
+                output_ddr=0x700000, widened_l1=0x38000,
+                fp32_output_l1=0x38100, ones_l1=0x38200,
+                widened_l1_alt=0x38300, fp32_output_l1_alt=0x38400,
+            )
 
 
 if __name__ == "__main__":

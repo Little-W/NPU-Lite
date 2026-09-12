@@ -554,3 +554,16 @@ profile stream 和 group pipeline 回归通过。
 和 1 RAMB18，时序裕量不变。该缓存减少的是 L1 重读和 Matrix 尾部周期，不直接减少 DDR bytes；
 完整模型收益仍需在 CModel 估算器同步该驻留合同后复测。Matrix 面积仍超过 60k LUT，后续面积
 压缩不能删除这项已验证的数据复用语义。
+
+## 29. 静态 MQR4 尾处理三引擎波前
+
+24 层静态图补齐与 native runtime 相同的奇偶 FINAL、widened 和 FP32 output buffer，并用事件
+表达跨两 tile 的最后读者寿命。数值输出保持 token `51080` 不变；总周期由 38,831,647 降到
+**37,222,519**，DMA/计算重叠由 15,580,804 增到 **16,701,652 cycle**，Matrix/Complex
+首次得到 **486,696 overlap cycle**。DDR read 和 DMA active 分别保持 260,993,216 B 与
+35,254,414 cycle，说明 4.14% 收益来自隐藏尾处理延迟，没有删除搬运或改变 DDR 模型。
+
+DMA 活跃窗口带宽为 **7.403 B/cycle（92.54%）**；按整 token 墙钟为
+**7.012 B/cycle（87.65%）**。后者仍未达到整程序 90%，而当前 workload 没有 DDR write，
+因此也不构成全双工验收。全双工仍须拆分 MIF 的 AR/R 与 AW/W/B owner、响应 credit 和 DMA
+上下文，并在含 KV/result writeback 的 DDR timing SoC 程序上测量。

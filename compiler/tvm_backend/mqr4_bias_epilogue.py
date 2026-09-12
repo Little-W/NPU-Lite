@@ -81,29 +81,50 @@ def add_mqr4_v2_bias_epilogue(
     widened_l1: int,
     fp32_output_l1: int,
     ones_l1: int,
+    widened_l1_alt: int | None = None,
+    fp32_output_l1_alt: int | None = None,
 ) -> dict[str, Any]:
     """Replace each INT16 tile store with a hardware FP32 bias epilogue.
 
     ``document`` must be the result of ``build_mqr4_v2_tiled_document`` for
     the same ``name``.  The input mapping is copied; callers may reuse the
     original INT16-only fragment.  Bias values and the 16-element FP32 ones
-    vector are compiler-produced static tensors in DDR.
+    vector are compiler-produced static tensors in DDR.  When both alternate
+    addresses are supplied, FINAL, widening DMA, and FP32 MAC use two banks
+    with explicit last-reader dependencies, exposing a three-engine wave to
+    the scheduler without weakening buffer lifetime ordering.
     """
 
     if not isinstance(n, int) or isinstance(n, bool) or n <= 0:
         raise Mqr4BiasEpilogueError("n must be a positive integer")
-    for label, address in {
+    if (widened_l1_alt is None) != (fp32_output_l1_alt is None):
+        raise Mqr4BiasEpilogueError(
+            "alternate widened/FP32 buffers must be configured together"
+        )
+    pipelined = widened_l1_alt is not None
+    addresses = {
         "bias_ddr": bias_ddr,
         "ones_ddr": ones_ddr,
         "output_ddr": output_ddr,
         "widened_l1": widened_l1,
         "fp32_output_l1": fp32_output_l1,
         "ones_l1": ones_l1,
-    }.items():
+    }
+    if pipelined:
+        addresses["widened_l1_alt"] = int(widened_l1_alt)
+        addresses["fp32_output_l1_alt"] = int(fp32_output_l1_alt)
+    for label, address in addresses.items():
         if not isinstance(address, int) or isinstance(address, bool) or address < 0:
             raise Mqr4BiasEpilogueError(f"{label} must be a non-negative integer")
         if address & 0x3f:
             raise Mqr4BiasEpilogueError(f"{label} must be 64-byte aligned")
+    if pipelined and (
+        int(widened_l1_alt) == widened_l1
+        or int(fp32_output_l1_alt) == fp32_output_l1
+    ):
+        raise Mqr4BiasEpilogueError(
+            "alternate epilogue buffers must have distinct addresses"
+        )
 
     tensors = {
         str(key): dict(value)
@@ -113,6 +134,13 @@ def add_mqr4_v2_bias_epilogue(
     if not tensors or not operations:
         raise Mqr4BiasEpilogueError("MQR4 document must contain tensors and operations")
     tiles = (n + 15) // 16
+    if pipelined and tiles > 1 and (
+        int(tensors.get("output_0", {}).get("addr", -1)) ==
+        int(tensors.get("output_1", {}).get("addr", -1))
+    ):
+        raise Mqr4BiasEpilogueError(
+            "double-buffered epilogue requires distinct Matrix output buffers"
+        )
     output_scale = tensors.get("output_scale")
     if output_scale is None or output_scale.get("space") != "l1" or \
             int(output_scale.get("addr", -1)) & 0xf:
@@ -130,6 +158,19 @@ def add_mqr4_v2_bias_epilogue(
     tensors[fp32_output_name] = _tensor(
         fp32_output_l1, "l1", "int32", 64
     )
+    widened_alt_name = f"{name}_bias_epilogue_widened_alt"
+    fp32_output_alt_name = f"{name}_bias_epilogue_fp32_output_alt"
+    if pipelined:
+        tensors[widened_alt_name] = _tensor(
+            int(widened_l1_alt), "l1", "int32", 64
+        )
+        tensors[fp32_output_alt_name] = _tensor(
+            int(fp32_output_l1_alt), "l1", "int32", 64
+        )
+        if any("_reload_" in str(item.get("name", "")) for item in operations):
+            raise Mqr4BiasEpilogueError(
+                "double-buffered epilogue requires resident MQR4 wide state"
+            )
 
     by_name = {str(item.get("name")): index for index, item in enumerate(operations)}
     final0 = f"{name}_final_0"
@@ -182,16 +223,33 @@ def add_mqr4_v2_bias_epilogue(
         widen_name = f"{name}_bias_epilogue_widen_{tile}"
         preload_name = f"{name}_bias_epilogue_preload_{tile}"
         mac_name = f"{name}_bias_epilogue_mac_{tile}"
+        tile_widened_name = (
+            widened_alt_name if pipelined and tile & 1 else widened_name
+        )
+        tile_fp32_output_name = (
+            fp32_output_alt_name if pipelined and tile & 1
+            else fp32_output_name
+        )
+        widen_dependencies = [final_name]
+        preload_dependencies = [widen_name]
+        if pipelined and tile >= 2:
+            # A two-tile distance reuses the same output, widened, and FP32
+            # banks.  Wait only for the last reader of each bank; Matrix,
+            # DMA, and Complex may otherwise execute the wave concurrently.
+            widen_dependencies.append(
+                f"{name}_bias_epilogue_mac_{tile - 2}"
+            )
+            preload_dependencies.append(f"{name}_dma_output_{tile - 2}")
         rewritten.extend([
             {
                 "name": widen_name,
                 "engine": "dma",
                 "opcode": "COPY_1D",
-                "depends_on": [final_name],
+                "depends_on": widen_dependencies,
                 "fields": {
                     "common": {
                         "src0": f"output_{tile}",
-                        "dst": widened_name,
+                        "dst": tile_widened_name,
                     },
                     "dma": {"shape": [columns], "count": columns},
                 },
@@ -200,11 +258,11 @@ def add_mqr4_v2_bias_epilogue(
                 "name": preload_name,
                 "engine": "dma",
                 "opcode": "COPY_1D",
-                "depends_on": [widen_name],
+                "depends_on": preload_dependencies,
                 "fields": {
                     "common": {
                         "src0": bias_name,
-                        "dst": fp32_output_name,
+                        "dst": tile_fp32_output_name,
                     },
                     "dma": {"shape": [columns], "count": columns},
                 },
@@ -216,10 +274,10 @@ def add_mqr4_v2_bias_epilogue(
                 "depends_on": [preload_name],
                 "fields": {
                     "common": {
-                        "src0": widened_name,
+                        "src0": tile_widened_name,
                         "src1": ones_l1_name,
                         "src2": "output_scale",
-                        "dst": fp32_output_name,
+                        "dst": tile_fp32_output_name,
                     },
                     "complex": {
                         "rows": 1,
@@ -237,7 +295,7 @@ def add_mqr4_v2_bias_epilogue(
                 "depends_on": [mac_name],
                 "fields": {
                     "common": {
-                        "src0": fp32_output_name,
+                        "src0": tile_fp32_output_name,
                         "dst": output_name,
                     },
                     "dma": {"shape": [columns], "count": columns},
@@ -249,6 +307,19 @@ def add_mqr4_v2_bias_epilogue(
         raise Mqr4BiasEpilogueError(
             f"replaced {replaced} output tiles, expected {tiles}"
         )
+
+    if pipelined:
+        by_rewritten_name = {
+            str(item.get("name")): item for item in rewritten
+        }
+        for tile in range(1, tiles):
+            final = by_rewritten_name[f"{name}_final_{tile}"]
+            dependencies = [f"{name}_final_{tile - 1}"]
+            if tile >= 2:
+                dependencies.append(
+                    f"{name}_bias_epilogue_widen_{tile - 2}"
+                )
+            final["depends_on"] = dependencies
 
     result = dict(document)
     result["tensors"] = tensors
@@ -262,6 +333,7 @@ def add_mqr4_v2_bias_epilogue(
         "bias_dtype": "fp32",
         "ones_fp32_bits": 0x3F800000,
         "tiles": tiles,
+        "double_buffered": pipelined,
     }
     result["metadata"] = metadata
     return result

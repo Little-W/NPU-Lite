@@ -3867,3 +3867,29 @@ MQR3 token 是 `49653`，v_proj cosine 为 `-0.094932`，随后 attention contex
 子图；下一步要把 v20 的动态 Linear 输出与 FP32 Complex block 数值合同接入静态图，而不是
 把 `51080` 作为正确结果。诊断日志为
 `.work/logs/qwen25_static_full_mqr4v3_embeddingfix_20260913.log`。
+
+## 2026-09-13：静态 MQR4 FINAL/Complex 双缓冲波前
+
+此前 native v20 runtime 已经使用奇偶 tile epilogue buffer，但 24 层静态指令图仍把每个
+tile 排成 `FINAL -> widen DMA -> bias DMA -> FP32_MAC -> FP32_REQUANTIZE` 的单缓冲链，
+导致 Matrix/Complex overlap 始终为 0。静态 MQR4 lowering 现在允许 FINAL 输出选择奇偶
+L1 buffer，并为 widened INT32 与 FP32 输出各增加一套 64 B buffer。事件依赖分别锁定三个
+最后读者：下一次同 bank FINAL 等待旧结果 widen，下一次 widen 等待旧 FP32_MAC，下一次
+bias preload 等待旧 FP32_REQUANTIZE。除此之外相邻 FINAL、DMA 和 Complex 可以同时执行，
+没有依赖 CPU 屏障。
+
+34 项 MQR4/static-full 编译器测试通过；完整 24 层制品包含 **332,502** 条命令，命令 SHA-256
+为 `1e5830fa07ea911e53e341601621fa17ca59cf6b9bc0d93fd157c31edacbedaa`。同一输入 token
+`151644` 的输出仍为 `51080`，证明调度改写没有进一步改变数值。总周期从 **38,831,647**
+降为 **37,222,519**，减少 **1,609,128（4.14%）**，100 MHz 结构性能从 2.575 提升为
+**2.6865 token/s**。`matrix_complex_overlap` 从 0 增至 **486,696 cycle**，
+`dma_compute_overlap` 从 15,580,804 增至 **16,701,652 cycle**。
+
+DDR read 保持 260,993,216 B，DMA active 保持 35,254,414 cycle；DMA 活跃窗口内有效吞吐为
+**7.403 B/cycle（92.54%）**，而按整 token 墙钟为 **7.012 B/cycle（87.65%）**。所以本结果
+通过了 DMA 活跃窗口 90% 门槛，但尚未通过整程序 90% 门槛；2.7 token/s 仍差约 185,482
+cycle。Complex 的 486,696 overlap 占其 841,667 active cycle 的 57.83%，也不能宣称
+Complex 计算窗口利用率达到 95%。更关键的是，输出 `51080` 仍与高精度参考不符，manifest
+继续保持 fail-closed。性能日志为
+`.work/logs/qwen25_static_full_mqr4v3_wave2_run_20260913.log`，生成日志为
+`.work/logs/qwen25_static_full_mqr4v3_wave2_regenerate_20260913.log`。

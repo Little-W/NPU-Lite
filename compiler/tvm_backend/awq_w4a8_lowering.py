@@ -306,13 +306,16 @@ def build_mqr4_v2_tiled_document(
     output_scale_l1: int,
     weight_l1_alt: int | None = None,
     profile_l1_alt: int | None = None,
+    output_l1_alt: int | None = None,
     profile_entry_bytes: int = MQR4_V2_ENTRY_BYTES,
 ) -> dict[str, Any]:
     """Create an assembler-ready, explicit-DMA MQR4 v2 M=1 graph.
 
     The graph stages every Matrix boundary tensor in L1, runs external
     Complex DYNAMIC_A8, then ACCUM tiles, one REDUCE, FINAL tiles, and an
-    explicit output DMA.  Wide accumulators and common shifts stay resident
+    explicit output DMA.  ``output_l1_alt`` lets a downstream epilogue keep
+    alternating FINAL results live while Matrix advances to the next tile.
+    Wide accumulators and common shifts stay resident
     in L1 for the whole Linear whenever the complete arrays fit.  Very wide
     outputs such as LM-head retain the tile-local DDR spill fallback through
     ``wide_spill_ddr`` and ``shift_spill_ddr``.  No CPU summary reduction is
@@ -406,9 +409,13 @@ def build_mqr4_v2_tiled_document(
                    "l1", "int8", columns)
             tensor(f"shifts_ddr_{tile}_bytes", shift_spill_ddr + base,
                    "ddr", "int8", columns)
-        tensor(f"output_{tile}", output_l1, "l1", "int16",
+        tile_output_l1 = (
+            int(output_l1_alt) if output_l1_alt is not None and tile & 1
+            else output_l1
+        )
+        tensor(f"output_{tile}", tile_output_l1, "l1", "int16",
                MQR4_V2_DIRECT_SCRATCH_BYTES)
-        tensor(f"output_l1_{tile}_bytes", output_l1, "l1", "int8",
+        tensor(f"output_l1_{tile}_bytes", tile_output_l1, "l1", "int8",
                MQR4_V2_DIRECT_SCRATCH_BYTES)
         tensor(f"output_ddr_{tile}_bytes", output_ddr + base * 2,
                "ddr", "int8", columns * 2)

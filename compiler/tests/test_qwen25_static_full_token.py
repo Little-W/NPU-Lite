@@ -274,6 +274,9 @@ class Qwen25StaticFullTokenTests(unittest.TestCase):
             (full_token.MQR4_ONES_L1, 64),
             (full_token.MQR4_OUTPUT_WIDENED_L1, 64),
             (full_token.MQR4_OUTPUT_FP32_L1, 64),
+            (full_token.MQR4_OUTPUT_WIDENED_ALT_L1, 64),
+            (full_token.MQR4_OUTPUT_FP32_ALT_L1, 64),
+            (full_token.MQR4_OUTPUT_ALT_L1, 64),
         ))
         previous_end = 0
         for address, size in ranges:
@@ -292,7 +295,15 @@ class Qwen25StaticFullTokenTests(unittest.TestCase):
             "output_widened": (full_token.MQR4_OUTPUT_WIDENED_L1,
                                full_token.MQR4_OUTPUT_WIDENED_L1 + 64),
             "output_fp32": (full_token.MQR4_OUTPUT_FP32_L1,
-                            full_token.MQR4_OUTPUT_FP32_L1 + 64),
+                               full_token.MQR4_OUTPUT_FP32_L1 + 64),
+            "output_widened_alt": (
+                full_token.MQR4_OUTPUT_WIDENED_ALT_L1,
+                full_token.MQR4_OUTPUT_WIDENED_ALT_L1 + 64),
+            "output_fp32_alt": (
+                full_token.MQR4_OUTPUT_FP32_ALT_L1,
+                full_token.MQR4_OUTPUT_FP32_ALT_L1 + 64),
+            "output_alt": (full_token.MQR4_OUTPUT_ALT_L1,
+                           full_token.MQR4_OUTPUT_ALT_L1 + 64),
         }
         with self.assertRaisesRegex(
             full_token.Qwen25StaticFullTokenError, "overlaps requant scratch"

@@ -70,6 +70,9 @@ MQR4_REQUANT_PARAMS_L1 = 0xF1800
 MQR4_ONES_L1 = 0xF1840
 MQR4_OUTPUT_WIDENED_L1 = 0xF1880
 MQR4_OUTPUT_FP32_L1 = 0xF18C0
+MQR4_OUTPUT_WIDENED_ALT_L1 = 0xF1900
+MQR4_OUTPUT_FP32_ALT_L1 = 0xF1940
+MQR4_OUTPUT_ALT_L1 = 0xF1980
 MQR4_SHARED_DYNAMIC_STATE_L1 = 0xF1C00
 
 # q/k/v consume one quantization of the input RMSNorm row; gate/up consume one
@@ -896,6 +899,8 @@ def _validate_mqr4_fragment_l1(
         f"{name}_bias_epilogue_ones_l1": "ones",
         f"{name}_bias_epilogue_widened": "output_widened",
         f"{name}_bias_epilogue_fp32_output": "output_fp32",
+        f"{name}_bias_epilogue_widened_alt": "output_widened_alt",
+        f"{name}_bias_epilogue_fp32_output_alt": "output_fp32_alt",
         "shared_dynamic_state": "shared_dynamic_state",
         "shared_dynamic_ready": "shared_dynamic_state",
         "shared_dynamic_runtime": "shared_dynamic_state",
@@ -920,6 +925,13 @@ def _validate_mqr4_fragment_l1(
             )
         maximum_end = max(maximum_end, stop)
         scratch_key = scratch_tensor_keys.get(tensor_name)
+        if (
+            scratch_key is None
+            and (tensor_name.startswith("output_") or
+                 tensor_name.startswith("output_l1_"))
+            and address == scratch_ranges["output_alt"][0]
+        ):
+            scratch_key = "output_alt"
         if scratch_key is not None:
             scratch_start, scratch_stop = scratch_ranges[scratch_key]
             if address < scratch_start or stop > scratch_stop:
@@ -1290,6 +1302,13 @@ def _layer0_mqr4_static_link(
         "ones": (MQR4_ONES_L1, MQR4_ONES_L1 + 64),
         "output_widened": (MQR4_OUTPUT_WIDENED_L1, MQR4_OUTPUT_WIDENED_L1 + 64),
         "output_fp32": (MQR4_OUTPUT_FP32_L1, MQR4_OUTPUT_FP32_L1 + 64),
+        "output_widened_alt": (
+            MQR4_OUTPUT_WIDENED_ALT_L1, MQR4_OUTPUT_WIDENED_ALT_L1 + 64
+        ),
+        "output_fp32_alt": (
+            MQR4_OUTPUT_FP32_ALT_L1, MQR4_OUTPUT_FP32_ALT_L1 + 64
+        ),
+        "output_alt": (MQR4_OUTPUT_ALT_L1, MQR4_OUTPUT_ALT_L1 + 64),
         "shared_dynamic_state": (
             MQR4_SHARED_DYNAMIC_STATE_L1,
             MQR4_SHARED_DYNAMIC_STATE_L1 + 64,
@@ -1422,6 +1441,7 @@ def _layer0_mqr4_static_link(
             shifts_l1=mqr4_v2_graph.L1_LAYOUT["shift"],
             summaries_l1=mqr4_v2_graph.L1_LAYOUT["summary"],
             output_l1=mqr4_v2_graph.L1_LAYOUT["output"],
+            output_l1_alt=MQR4_OUTPUT_ALT_L1,
             output_scale_l1=mqr4_v2_graph.L1_LAYOUT["output_scale"],
             profile_entry_bytes=MQR4_V3_ENTRY_BYTES,
         )
@@ -1484,6 +1504,8 @@ def _layer0_mqr4_static_link(
             ones_ddr=ones_offset % GADDR_WINDOW_BYTES,
             output_ddr=0, widened_l1=MQR4_OUTPUT_WIDENED_L1,
             fp32_output_l1=MQR4_OUTPUT_FP32_L1, ones_l1=MQR4_ONES_L1,
+            widened_l1_alt=MQR4_OUTPUT_WIDENED_ALT_L1,
+            fp32_output_l1_alt=MQR4_OUTPUT_FP32_ALT_L1,
         )
         for tensor_name, tensor in fragment["tensors"].items():
             if tensor.get("space") != "ddr":
@@ -1517,9 +1539,10 @@ def _layer0_mqr4_static_link(
             columns = min(16, n - tile * 16)
             operation["engine"] = "complex"
             operation["opcode"] = "FP32_REQUANTIZE"
+            fp32_source = operation["fields"]["common"]["src0"]
             operation["fields"] = {
                 "common": {
-                    "src0": f"{short}_bias_epilogue_fp32_output",
+                    "src0": fp32_source,
                     "dst": {"addr": target_l1 + tile * 16 * (1 if record["output_dtype"] == "int8" else 2),
                             "space": "l1", "dtype": record["output_dtype"]},
                     "quant_params": "requant_l1",
