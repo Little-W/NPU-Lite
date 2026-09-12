@@ -2848,6 +2848,13 @@ full-token/prompt manifest 仅在 `diagnostic_mqr4_v2_linear_graph` 下记录 fi
 - `test_matrix_mqr4` 在原有 field 48 提交覆盖之外，新增 field 50 通过真实 `npu_model_submit_wire` 读取 DDR Descriptor、执行并查询结果的门禁，并确认篡改 numeric config 的 Dynamic-A8 Descriptor 返回 `BAD_DESC`。field 49 `ONLINE_SOFTMAX_PV` 仍是现行 ISA 的 inline 指令，不被错误归入外部 Descriptor 路径；其 inline 解码/执行覆盖继续由 `test_inline` 保持。
 - `make -C cmodel test -j2` 中 `matrix_mqr4`、`frontend`、`wire`、`inline` 均通过；全套仍只有既有 `test_ops.c:559` DMA timing 断言失败，该失败不在本次前端修改范围内。
 
+### Qwen2.5 MQR4-v2 单 Linear 最终 DDR 包绑定
+
+- 新增独立的 `Q25M4S1` 单 Linear smoke 包，未复用 `Q25FUL1` 魔数，也没有打开 full-token execution capability。链接器直接读取 composition 中所选 Linear 的真实 W4 panel，并用 checkpoint 的 `AwqGemmWeights` 重建 tile-major panel 后逐字节比对；任何 W4 code/zero 布局不一致立即拒绝。当前 MQR4-v2 Descriptor 不含 bias，因此带 bias 的 Q/K/V Linear 也会 fail-closed，直到 FINAL 后的 Complex bias add 已进入同一命令流。
+- 最终 DDR 镜像连续包含 256-byte 外部 Descriptor、FP32 source、真实 W4 weight、MQR4 定点 profile/M4TS/wide/shift 工作区、INT16 output、动态 FP32 output scale 和 128-bit commands。field 48/50 在最终链接后重定位为 `ddr_base + descriptor_offset` 的绝对 40-bit 物理地址；测试直接解析最终二进制命令和 Descriptor 内容，检查地址范围、真实 tensor offset、DMA AREF 根选择及 INT16+scale 写回，不依赖旁挂 manifest 判断可执行性。
+- 真实 `model.layers.0.self_attn.o_proj`（K=896、N=896、56 tiles）包含 509 条命令和 114 个 Descriptor。以一个非零稀疏 FP32 输入执行完整 CModel wire 命令流，用时 416,922 cycle；输出 896 个 INT16 值及 `9.53674316e-07` scale 与独立读取最终包 W4/profile/source 的标量 CPU golden 完全一致。非零物理基址镜像用于 SoC relocation 门禁，CModel 使用相同 section offset 的 base-zero 镜像执行，因为当前 CModel DDR 数组地址从 0 编址。
+- 该结果只是单 Linear 可执行边界里程碑。稠密 ramp 输入在 REDUCE（command 283）返回 `NUMERIC_EXCEPTION`：真实 profile 的缩放范围要求超过当前 RTL/CModel 冻结的 `output_shift <= 63`。在解决该动态范围问题、FINAL 后 bias/非线性/残差衔接以及 24 层工作区生命周期前，不扩展为完整 Qwen2.5 包，也不声明 `Q25FUL1` 已具备完整执行能力。
+
 ## 2026-09-12：Matrix MQR4 v2 RTL 整数执行闭环
 
 Matrix `MQR4_GEMM` 已从只校验 descriptor 的 fail-closed 骨架升级为可执行的
