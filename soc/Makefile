@@ -39,6 +39,8 @@ SOC_DMA_RTL := soc/rtl/alkaid/memory/soc_dma_burst_buffer.sv \
 SOC_DMA_TB := soc/sim/verilator/tb_apb_soc_dma.sv
 PDRAM_OBJ := $(PROJECT_ROOT)/.work/soc_pdram_obj_make
 PDRAM_TB := soc/sim/verilator/tb_pdram_axi_controller.sv
+DDR_READ_QUEUE_OBJ := $(PROJECT_ROOT)/.work/soc_ddr_read_queue_obj_make
+DDR_READ_QUEUE_TB := soc/sim/verilator/tb_ddr_sim_axi_read_queue.sv
 SOC_SMOKE_OBJ := $(PROJECT_ROOT)/.work/soc_npu_smoke_obj
 SOC_SMOKE_TB := soc/sim/verilator/tb_npu_rv64_soc.sv
 SOC_SMOKE_CPP := soc/sim/verilator/tb_npu_rv64_soc.cpp
@@ -125,7 +127,7 @@ ALKAID_DEFINES := -DXLEN=64 -DALKAID_RV64=1
 
 .PHONY: all check manifest-check filelist-check npu-source-guard \
 	lint lint-alkaid lint-integration lint-write-adapter sim-write-adapter \
-	sim-soc-dma sim-pdram npu-header-check smoke-software lint-smoke sim-smoke \
+	sim-soc-dma sim-pdram sim-ddr-read-queue npu-header-check smoke-software lint-smoke sim-smoke \
 	llm-software lint-llm sim-llm-package chat-software lint-chat \
 	chat-profile-software lint-chat-profile sim-chat-profile-build \
 	sim-chat-profile \
@@ -146,7 +148,7 @@ ALKAID_DEFINES := -DXLEN=64 -DALKAID_RV64=1
 all: check
 
 check: manifest-check filelist-check npu-source-guard lint-write-adapter \
-	sim-write-adapter sim-soc-dma sim-pdram npu-header-check lint-alkaid \
+	sim-write-adapter sim-soc-dma sim-pdram sim-ddr-read-queue npu-header-check lint-alkaid \
 	lint-integration qwen-profile-tools-test
 
 qwen-profile-tools-test:
@@ -212,6 +214,19 @@ sim-pdram:
 		-CFLAGS "$(VERILATOR_CFLAGS)" -LDFLAGS "$(VERILATOR_LDFLAGS)" \
 		-MAKEFLAGS "$(VERILATOR_MAKE_FLAGS)"
 	$(PDRAM_OBJ)/Vtb_pdram_axi_controller
+
+sim-ddr-read-queue:
+	@mkdir -p $(DDR_READ_QUEUE_OBJ)
+	cd $(PROJECT_ROOT) && $(VERILATOR) --binary --sv --timing -Wall -j 1 \
+		$(VERILATOR_OPT_FLAGS) -Wno-fatal -Wno-UNUSEDSIGNAL \
+		-Wno-PINCONNECTEMPTY -Wno-PROCASSINIT -Wno-SYNCASYNCNET \
+		--top-module tb_ddr_sim_axi_read_queue \
+		--Mdir $(DDR_READ_QUEUE_OBJ) \
+		soc/rtl/alkaid/memory/ddr_sim_axi_controller.sv \
+		$(DDR_READ_QUEUE_TB) \
+		-CFLAGS "$(VERILATOR_CFLAGS)" -LDFLAGS "$(VERILATOR_LDFLAGS)" \
+		-MAKEFLAGS "$(VERILATOR_MAKE_FLAGS)"
+	$(DDR_READ_QUEUE_OBJ)/Vtb_ddr_sim_axi_read_queue
 
 npu-header-check:
 	cd $(PROJECT_ROOT) && $(CC) -std=c11 -Wall -Wextra -Werror \
