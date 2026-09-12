@@ -2380,3 +2380,21 @@ python3 soc/tools/lfm2_static_decode_ddr_image.py verify \
   上述 v11 运行时算术。当前 MQR4 为 CModel 数值 golden API，线上指令、编译器降低、
   驱动提交和 RTL 尚需按同一版本合同接入；本里程碑不登记为完整对话或 2.7 token/s
   性能验收通过。
+
+## 2026-09-12：mixed_fma SoC 高扇出请求边界同步
+
+- 复核 `/media/proj_tmp/Transformer_NPU_mixed_fma_20260911` 后确认，其全部已提交的
+  mixed FMA、CModel、驱动和 SoC 修改均已进入主仓库；源分支 `a4cc45d` 的 Matrix
+  response pipeline 与主仓库 `3c3df87` 的 RTL 内容相同，主仓库还包含相应测试和验证记录，
+  因此不重复挑选该提交。
+- 同步源工作区尚未提交的两个请求边界：Matrix Direct panel 的完整 1107-bit 请求先进入
+  深度 2、`CUT_READY=1` 的同步 FIFO，再进入 L1 panel 网络；MIF 仲裁后的 129-bit 请求也先
+  进入相同类型的两项 FIFO，再送 AXI MIF master。两处都保持顺序和每周期一请求的稳态吞吐，
+  并切断 controller/arbiter 到分布式 L1/AXI ready 的组合路径。
+- 主仓库的 `L1_BYTES=1 MiB` 默认值保持不变，没有带入源工作区文件中残留的 1536 KiB
+  默认值。补齐 `tb_npu_single_core` 对四个 Matrix 利用率计数输出的观测线，使顶层回归重新
+  可编译，并将这些观测量并入 unused reduction，避免新增测试台 unused 警告。
+- 远端验证通过 `make -C rtl -j12 engine-test memory-test`、`make -C rtl system-test` 和
+  `make -C soc lint-integration`。远端 Vivado 因缺少 xc7k325t Synthesis license 无法产生新的
+  时序报告；源仓库最近一版 125 MHz 报告为 WNS `-1.840 ns`，所以本项只登记为功能回归通过的
+  时序候选，100/125 MHz WNS 与新增 FIFO 的 FF/LUT 代价仍需在可用许可证环境复核。

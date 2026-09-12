@@ -126,6 +126,10 @@ module tb_npu_single_core;
     logic irq_done_o;
     logic irq_exception_o;
     logic irq_error_o;
+    logic [63:0] matrix_compute_window_cycles_o;
+    logic [63:0] matrix_active_step_cycles_o;
+    logic [63:0] matrix_active_pe_slots_o;
+    logic [63:0] matrix_available_pe_slots_o;
 
     logic [AXI_S_ID_W-1:0] s_axi_awid_i;
     logic [AXI_S_ADDR_W-1:0] s_axi_awaddr_i;
@@ -414,7 +418,11 @@ module tb_npu_single_core;
         soft_reset_done_o,
         power_down_ack_o,
         core_idle_o,
-        module_clk_active_o
+        module_clk_active_o,
+        matrix_compute_window_cycles_o,
+        matrix_active_step_cycles_o,
+        matrix_active_pe_slots_o,
+        matrix_available_pe_slots_o
     };
 `ifdef NPU_LARGE_TRANSFORMER_E2E
     always_ff @(posedge core_clk_i or negedge reset_n) begin

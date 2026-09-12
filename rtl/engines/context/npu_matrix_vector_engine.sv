@@ -184,6 +184,28 @@ module npu_matrix_vector_engine #(
   logic [L1_PORTS*8-1:0] mv_l1_req_wstrb;
   logic output_fifo_pending_write_hazard;
 
+  // The panel port fans into all L1 bank staging and arbitration logic.
+  // Keep the Direct Array controller's request state local by registering the
+  // complete request before it enters that distributed network.  The two
+  // entries preserve one-request-per-cycle throughput while CUT_READY avoids
+  // exposing the L1 ready cone back into the matrix controller.
+  localparam int unsigned PANEL_REQ_W = 1107;
+  logic raw_panel_req_valid;
+  logic raw_panel_req_ready;
+  logic raw_panel_req_write;
+  logic raw_panel_req_b_only;
+  logic raw_panel_req_compact_a;
+  logic [1:0] raw_panel_req_dtype;
+  logic [19:0] raw_panel_req_a_base;
+  logic [19:0] raw_panel_req_b_base;
+  logic [19:0] raw_panel_req_c_base;
+  logic [14:0] raw_panel_req_group;
+  logic [2:0] raw_panel_req_pair;
+  logic [16*64-1:0] raw_panel_req_wdata;
+  logic [PANEL_REQ_W-1:0] raw_panel_req_payload;
+  logic [PANEL_REQ_W-1:0] panel_req_payload;
+  logic unused_panel_req_empty;
+
   initial begin : check_array_parameters
     if (BASE_MUL_ROWS == 0)
       $fatal(1, "BASE_MUL_ROWS must be positive");
@@ -263,23 +285,54 @@ module npu_matrix_vector_engine #(
     .l1_rsp_ready_o(matrix_l1_rsp_ready),
     .l1_rsp_rdata_i(matrix_l1_rsp_rdata),
     .l1_rsp_status_i(matrix_l1_rsp_status),
-    .panel_req_valid_o(panel_req_valid_o),
-    .panel_req_ready_i(panel_req_ready_i),
-    .panel_req_write_o(panel_req_write_o),
-    .panel_req_b_only_o(panel_req_b_only_o),
-    .panel_req_compact_a_o(panel_req_compact_a_o),
-    .panel_req_dtype_o(panel_req_dtype_o),
-    .panel_req_a_base_o(panel_req_a_base_o),
-    .panel_req_b_base_o(panel_req_b_base_o),
-    .panel_req_c_base_o(panel_req_c_base_o),
-    .panel_req_group_o(panel_req_group_o),
-    .panel_req_pair_o(panel_req_pair_o),
-    .panel_req_wdata_o(panel_req_wdata_o),
+    .panel_req_valid_o(raw_panel_req_valid),
+    .panel_req_ready_i(raw_panel_req_ready),
+    .panel_req_write_o(raw_panel_req_write),
+    .panel_req_b_only_o(raw_panel_req_b_only),
+    .panel_req_compact_a_o(raw_panel_req_compact_a),
+    .panel_req_dtype_o(raw_panel_req_dtype),
+    .panel_req_a_base_o(raw_panel_req_a_base),
+    .panel_req_b_base_o(raw_panel_req_b_base),
+    .panel_req_c_base_o(raw_panel_req_c_base),
+    .panel_req_group_o(raw_panel_req_group),
+    .panel_req_pair_o(raw_panel_req_pair),
+    .panel_req_wdata_o(raw_panel_req_wdata),
     .panel_rsp_valid_i(panel_rsp_valid_i),
     .panel_rsp_ready_o(panel_rsp_ready_o),
     .panel_rsp_rdata_i(panel_rsp_rdata_i),
     .panel_rsp_status_i(panel_rsp_status_i)
   );
+
+  assign raw_panel_req_payload = {
+    raw_panel_req_write, raw_panel_req_b_only, raw_panel_req_compact_a,
+    raw_panel_req_dtype, raw_panel_req_a_base, raw_panel_req_b_base,
+    raw_panel_req_c_base, raw_panel_req_group, raw_panel_req_pair,
+    raw_panel_req_wdata
+  };
+
+  npu_sync_fifo #(
+    .WIDTH(PANEL_REQ_W),
+    .DEPTH(2),
+    .CUT_READY(1'b1)
+  ) u_panel_request_fifo (
+    .clk_i(clk_i),
+    .reset_n(reset_n),
+    .clear_i(1'b0),
+    .s_valid_i(raw_panel_req_valid),
+    .s_ready_o(raw_panel_req_ready),
+    .s_data_i(raw_panel_req_payload),
+    .m_valid_o(panel_req_valid_o),
+    .m_ready_i(panel_req_ready_i),
+    .m_data_o(panel_req_payload),
+    .empty_after_o(unused_panel_req_empty)
+  );
+
+  assign {
+    panel_req_write_o, panel_req_b_only_o, panel_req_compact_a_o,
+    panel_req_dtype_o, panel_req_a_base_o, panel_req_b_base_o,
+    panel_req_c_base_o, panel_req_group_o, panel_req_pair_o,
+    panel_req_wdata_o
+  } = panel_req_payload;
 
   assign pe_conflict_cycle_count_o = 32'd0;
 
