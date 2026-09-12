@@ -85,6 +85,7 @@ def produce(
         block, layouts, final = full._build_static_parameter_image(
             checkpoint, calibration, composition,
             logical_base=parameter_cursor, position=position,
+            kv_capacity=kv_capacity,
         )
         padded = (len(block) + 63) & ~63
         parameter_offsets.append(parameter_cursor)

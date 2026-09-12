@@ -76,6 +76,11 @@ ATTENTION_ACCUM_L1 = 0xB5000
 # A dynamic decode schedule must explicitly cap its resident history against
 # ``L1_BYTES`` below; it may not silently rely on the former 1536-KiB L1.
 ATTENTION_KV_HISTORY_L1 = 0xF0000
+# The upper 64 KiB is reserved for a layer's contiguous K/V history.  A K/V
+# record is 512 B, so a full pre-Softmax history resident in this arena holds
+# 128 tokens.  Longer contexts use contiguous chunks; the score/PV streaming
+# composer owns the second pass after Softmax.
+ATTENTION_KV_HISTORY_BYTES = L1_BYTES - ATTENTION_KV_HISTORY_L1
 O_PROJ_OUTPUT_L1 = 0xB6000
 O_PROJ_INT8_L1 = 0xB7000
 O_PROJ_INT16_L1 = 0xA8000
@@ -286,12 +291,64 @@ def _rope_coefficient_record(position: int, theta: float) -> bytes:
     return struct.pack(f"<{QWEN25_HEAD_DIM}h", *(cosine + sine))
 
 
-def _layer0_kv_record_indices(position: int, capacity: int) -> tuple[int, int]:
-    if position < 0 or capacity <= 0:
-        raise Qwen25VerticalSliceError("position and KV capacity are invalid")
+def _layer0_kv_record_indices(
+    position: int, capacity: int, *, layer: int = 0
+) -> tuple[int, int]:
+    """Return adjacent K/V record indices in the layer-major KV ring.
+
+    Each layer owns a circular, token-contiguous K/V region.  This permits a
+    decoder layer to fetch its complete resident history with one DMA burst;
+    the former token-major layout required one indexed transaction per history
+    token and layer.  K and V stay adjacent so the existing SCATTER_ND write
+    ABI remains unchanged.
+    """
+
+    if position < 0 or capacity <= 0 or not 0 <= layer < QWEN25_LAYERS:
+        raise Qwen25VerticalSliceError("position, KV capacity or layer is invalid")
     slot = position % capacity
-    key = slot * QWEN25_LAYERS * 2
+    key = (layer * capacity + slot) * 2
     return key, key + 1
+
+
+def kv_history_dma_plan(
+    position: int, capacity: int, *, layer: int
+) -> tuple[tuple[str, int, int], ...]:
+    """Plan layer-major contiguous KV DMA reads without exceeding 1 MiB L1.
+
+    Each tuple is ``(phase, ring_byte_offset, byte_count)``.  Contexts that
+    fit the 64-KiB history arena are retained across QK and PV and therefore
+    need one read.  Longer contexts are streamed in 128-token chunks: QK
+    consumes every chunk before Softmax and PV reloads the same chunks after
+    Softmax.  The plan is pure compiler metadata and is deliberately usable
+    for long-context address/command tests before the MQR4 Matrix opcode is
+    lowered into the static composer.
+    """
+
+    if position < 0 or capacity <= 0 or position >= capacity:
+        raise Qwen25VerticalSliceError("KV history position is outside the ring")
+    if not 0 <= layer < QWEN25_LAYERS:
+        raise Qwen25VerticalSliceError("KV history layer is outside the decoder")
+    if ATTENTION_KV_HISTORY_BYTES % (2 * KV_RECORD_BYTES):
+        raise Qwen25VerticalSliceError("KV history L1 arena is not record aligned")
+    context_length = position + 1
+    token_bytes = 2 * KV_RECORD_BYTES
+    resident_tokens = ATTENTION_KV_HISTORY_BYTES // token_bytes
+    layer_base = layer * capacity * token_bytes
+    if context_length <= resident_tokens:
+        return (("resident", layer_base, context_length * token_bytes),)
+    chunks = tuple(
+        (start, min(resident_tokens, context_length - start))
+        for start in range(0, context_length, resident_tokens)
+    )
+    qk = tuple(
+        ("qk", layer_base + start * token_bytes, count * token_bytes)
+        for start, count in chunks
+    )
+    pv = tuple(
+        ("pv", layer_base + start * token_bytes, count * token_bytes)
+        for start, count in chunks
+    )
+    return qk + pv
 
 
 def _rewrite_tensor_references(value: Any, names: Mapping[str, str]) -> Any:
@@ -407,12 +464,15 @@ def build_document(
     ffn_parameter_offset: int = 0,
     position: int | None = None,
     kv_capacity: int = 1024,
+    kv_layer: int = 0,
     wide_residual: bool = False,
     serialize_extra_projections: bool = True,
 ) -> dict[str, Any]:
     """Connect embedding through the complete position-zero layer-0 graph."""
 
     documents = [q_projection]
+    if not 0 <= kv_layer < QWEN25_LAYERS:
+        raise Qwen25VerticalSliceError("KV layer is outside the decoder range")
     if (k_projection is None) != (v_projection is None):
         raise Qwen25VerticalSliceError("K and V projection documents are inseparable")
     if k_projection is not None and v_projection is not None:
@@ -694,17 +754,22 @@ def build_document(
                         "region_bytes": QWEN25_QUERY_HEADS
                         * ATTENTION_SCORE_STRIDE_BYTES,
                     },
-                    "full_attention_probability_panel_l1": {
+                    # The two 2-KiB buffers turn a contiguous <=16-token
+                    # history tile into DIRECT_GEMM's [K][N] int16 B panel.
+                    # They are live only before Softmax, so they reuse the
+                    # former probability-panel arena below the O-proj buffer.
+                    "full_attention_history_stage_l1": {
                         "addr": ATTENTION_PROBABILITY_PANEL_L1,
                         "space": "l1",
                         "dtype": "int16",
-                        "region_bytes": QWEN25_QUERY_HEADS * 32 * 64,
+                        "region_bytes": 16 * QWEN25_HEAD_DIM * 2,
                     },
-                    "full_attention_v_panel_l1": {
-                        "addr": ATTENTION_V_PANEL_L1,
+                    "full_attention_history_transpose_l1": {
+                        "addr": ATTENTION_PROBABILITY_PANEL_L1
+                        + 16 * QWEN25_HEAD_DIM * 2,
                         "space": "l1",
                         "dtype": "int16",
-                        "region_bytes": 32,
+                        "region_bytes": 16 * QWEN25_HEAD_DIM * 2,
                     },
                     "full_attention_context_l1": {
                         "addr": ATTENTION_CONTEXT_L1,
@@ -744,18 +809,6 @@ def build_document(
                     },
                 }
             )
-            for history_position in range(position + 1):
-                tensors[f"full_attention_history_indices_ddr_{history_position}"] = {
-                    "addr": constants_parameter_bytes
-                    + QWEN25_HIDDEN * (2 if wide_residual else 1)
-                    + NORM_PARAMETER_BYTES * (3 if wide_residual else 1)
-                    + 136
-                    + history_position * 8,
-                    "space": "ddr",
-                    "base_select": "work",
-                    "dtype": "int32",
-                    "region_bytes": 8,
-                }
             if ffn_documents:
                 tensors.update(
                     {
@@ -1099,130 +1152,168 @@ def build_document(
                 },
             )
             query_heads_per_kv_head = QWEN25_QUERY_HEADS // QWEN25_KV_HEADS
-            # Gather every historical K/V pair once into L1.  Fourteen query
-            # heads then share the cached pair instead of issuing fourteen
-            # identical DDR reads.  The command stream still carries every
-            # ring index; CPU never gathers or copies KV data.
-            for history_position in range(context_length):
-                append(
-                    f"full.layer0.attention.kv_history.h{history_position}.indices",
-                    "dma", "COPY_1D",
-                    {
-                        "common": {
-                            "src0": f"full_attention_history_indices_ddr_{history_position}",
-                            "dst": "full_kv_indices_l1",
-                        },
-                        "dma": {"shape": [2], "count": 2},
-                    },
+            # The layer-major ring makes all resident K/V records for this
+            # decoder layer token-contiguous.  Fetch them in one DMA command
+            # instead of the former 24 * context indexed transactions.  The
+            # compiler still emits SCATTER_ND for the current K/V pair, so no
+            # new hardware addressing mode or CPU-side copy is introduced.
+            history_dma = kv_history_dma_plan(position, kv_capacity, layer=kv_layer)
+            # The current score buffer covers 32 tokens, which is below the
+            # 128-token resident limit.  Keep the long-context plan explicit
+            # so the future MQR4 streaming composer cannot silently create an
+            # L1-overflowing one-shot DMA.
+            if len(history_dma) != 1 or history_dma[0][0] != "resident":
+                raise Qwen25VerticalSliceError(
+                    "long-context KV DMA requires the tiled MQR4 attention composer"
                 )
-                append(
-                    f"full.layer0.attention.kv_history.h{history_position}.gather",
-                    "dma", "GATHER_ND",
-                    {
-                        "common": {
-                            "src0": "full_kv_ring_ddr",
-                            "aux0": "full_kv_indices_l1",
-                            "dst": {
-                                "addr": ATTENTION_KV_HISTORY_L1
-                                + history_position * 2 * KV_RECORD_BYTES,
-                                "space": "l1", "dtype": "int16",
-                            },
+            _history_phase, history_ddr_offset, history_bytes = history_dma[0]
+            append(
+                "full.layer0.attention.kv_history.copy",
+                "dma",
+                "COPY_1D",
+                {
+                    "common": {
+                        "src0": {
+                            "addr": history_ddr_offset,
+                            "space": "ddr",
+                            "base_select": "output",
+                            "dtype": "int16",
                         },
-                        "dma": {"block_count": 2, "block_bytes": KV_RECORD_BYTES},
-                    },
-                )
-            # A 64-byte staging slot per history position preserves the Complex
-            # destination alignment; DMA PACK then forms the contiguous score row.
-            for query_head in range(QWEN25_QUERY_HEADS):
-                kv_head = query_head // query_heads_per_kv_head
-                append(
-                    f"full.layer0.attention.qk.q{query_head}_panel",
-                    "dma",
-                    "SPLIT",
-                    {
-                        "common": {
-                            "src0": {
-                                "addr": Q_ROPE_L1 + query_head * QWEN25_HEAD_DIM * 2,
-                                "space": "l1", "dtype": "int16",
-                            },
-                            "dst": "full_attention_q_panel_l1",
-                        },
-                        "dma": {
-                            "segment_count": QWEN25_HEAD_DIM,
-                            "segment_bytes": 2, "segment_stride": 8,
+                        "dst": {
+                            "addr": ATTENTION_KV_HISTORY_L1,
+                            "space": "l1", "dtype": "int16",
                         },
                     },
-                )
-                for history_position in range(context_length):
+                    "dma": {
+                        "shape": [history_bytes],
+                        "count": history_bytes,
+                    },
+                },
+            )
+            # Batch the history dimension in native 16-column Direct panels.
+            # Before this schedule, every QK scalar and every PV vector issued
+            # a separate DIRECT_GEMM for each history token.  The panel ABI is
+            # already able to express N,K up to 16: rows are collected into a
+            # contiguous stage, transposed for QK, then split into the 32-byte
+            # B-panel row stride.  One matrix command now handles a complete
+            # history tile while preserving the old int32 accumulation order.
+            history_tiles = [
+                (start, min(16, context_length - start))
+                for start in range(0, context_length, 16)
+            ]
+            history_stage = ATTENTION_PROBABILITY_PANEL_L1
+            history_transpose = history_stage + 16 * QWEN25_HEAD_DIM * 2
+
+            # The Direct A panel is shared storage, so each Q row is packed
+            # immediately before its GEMM.  It remains independent of DDR and
+            # costs one local DMA per (query-head, history-tile).
+
+            # Each GQA KV head owns seven query heads.  A K tile is fetched
+            # from the resident history once, transformed to [K][N], then
+            # reused by all seven Q rows.
+            for tile_index, (history_start, history_count) in enumerate(history_tiles):
+                for kv_head in range(QWEN25_KV_HEADS):
                     append(
-                        f"full.layer0.attention.qk.q{query_head}.h{history_position}.k_panel",
-                        "dma", "SPLIT",
+                        f"full.layer0.attention.qk.t{tile_index}.kv{kv_head}.stage",
+                        "dma", "PACK",
                         {
                             "common": {
                                 "src0": {
                                     "addr": ATTENTION_KV_HISTORY_L1
-                                    + history_position * 2 * KV_RECORD_BYTES
+                                    + history_start * 2 * KV_RECORD_BYTES
                                     + kv_head * QWEN25_HEAD_DIM * 2,
                                     "space": "l1", "dtype": "int16",
                                 },
+                                "dst": "full_attention_history_stage_l1",
+                            },
+                            "dma": {
+                                "segment_count": history_count,
+                                "segment_bytes": QWEN25_HEAD_DIM * 2,
+                                "segment_stride": 2 * KV_RECORD_BYTES,
+                            },
+                        },
+                    )
+                    append(
+                        f"full.layer0.attention.qk.t{tile_index}.kv{kv_head}.transpose",
+                        "dma", "TRANSPOSE_2D",
+                        {
+                            "common": {
+                                "src0": "full_attention_history_stage_l1",
+                                "dst": "full_attention_history_transpose_l1",
+                            },
+                            "dma": {"shape": [history_count, QWEN25_HEAD_DIM]},
+                        },
+                    )
+                    append(
+                        f"full.layer0.attention.qk.t{tile_index}.kv{kv_head}.b_panel",
+                        "dma", "SPLIT",
+                        {
+                            "common": {
+                                "src0": "full_attention_history_transpose_l1",
                                 "dst": "full_attention_k_panel_l1",
                             },
                             "dma": {
                                 "segment_count": QWEN25_HEAD_DIM,
-                                "segment_bytes": 2, "segment_stride": 32,
+                                "segment_bytes": history_count * 2,
+                                "segment_stride": 32,
                             },
                         },
                     )
-                    append(
-                        f"full.layer0.attention.qk.q{query_head}.h{history_position}",
-                        "matrix", "DIRECT_GEMM",
-                        {
-                            "common": {
-                                "src0": "full_attention_q_panel_l1",
-                                "src1": "full_attention_k_panel_l1",
-                                "dst": "full_attention_matrix_c_l1",
-                            },
-                            "matrix": {
-                                "m": 1, "n": 1, "k": QWEN25_HEAD_DIM,
-                                "requant_shift": 0, "accumulate_c": False,
-                                "compact_a": True, "compact_c": True,
-                                "final_output": True, "overflow_mode": "saturate",
-                            },
-                        },
-                    )
-                    append(
-                        f"full.layer0.attention.score_requant.q{query_head}.h{history_position}",
-                        "complex", "REQUANTIZE",
-                        {
-                            "common": {
-                                "src0": "full_attention_matrix_c_l1",
-                                "dst": {
-                                    "addr": ATTENTION_ACCUM_L1 + history_position * 64,
-                                    "space": "l1", "dtype": "int16",
+                    for subhead in range(query_heads_per_kv_head):
+                        query_head = kv_head * query_heads_per_kv_head + subhead
+                        append(
+                            f"full.layer0.attention.qk.t{tile_index}.q{query_head}_panel",
+                            "dma", "SPLIT",
+                            {
+                                "common": {
+                                    "src0": {
+                                        "addr": Q_ROPE_L1
+                                        + query_head * QWEN25_HEAD_DIM * 2,
+                                        "space": "l1", "dtype": "int16",
+                                    },
+                                    "dst": "full_attention_q_panel_l1",
                                 },
-                                "quant_params": "full_attention_score_requant_l1",
+                                "dma": {
+                                    "segment_count": QWEN25_HEAD_DIM,
+                                    "segment_bytes": 2, "segment_stride": 8,
+                                },
                             },
-                            "complex": {"rows": 1, "length": 1},
-                        },
-                    )
-                append(
-                    f"full.layer0.attention.score_pack.head{query_head}",
-                    "dma", "PACK",
-                    {
-                        "common": {
-                            "src0": {"addr": ATTENTION_ACCUM_L1, "space": "l1", "dtype": "int16"},
-                            "dst": {
-                                "addr": ATTENTION_SCORE_L1
-                                + query_head * ATTENTION_SCORE_STRIDE_BYTES,
-                                "space": "l1", "dtype": "int16",
+                        )
+                        append(
+                            f"full.layer0.attention.qk.t{tile_index}.q{query_head}",
+                            "matrix", "DIRECT_GEMM",
+                            {
+                                "common": {
+                                    "src0": "full_attention_q_panel_l1",
+                                    "src1": "full_attention_k_panel_l1",
+                                    "dst": "full_attention_matrix_c_l1",
+                                },
+                                "matrix": {
+                                    "m": 1, "n": history_count, "k": QWEN25_HEAD_DIM,
+                                    "requant_shift": 0, "accumulate_c": False,
+                                    "compact_a": True, "compact_c": True,
+                                    "final_output": True, "overflow_mode": "saturate",
+                                },
                             },
-                        },
-                        "dma": {
-                            "segment_count": context_length,
-                            "segment_bytes": 2, "segment_stride": 64,
-                        },
-                    },
-                )
+                        )
+                        append(
+                            f"full.layer0.attention.score_requant.t{tile_index}.q{query_head}",
+                            "complex", "REQUANTIZE",
+                            {
+                                "common": {
+                                    "src0": "full_attention_matrix_c_l1",
+                                    "dst": {
+                                        "addr": ATTENTION_SCORE_L1
+                                        + query_head * ATTENTION_SCORE_STRIDE_BYTES
+                                        + history_start * 2,
+                                        "space": "l1", "dtype": "int16",
+                                    },
+                                    "quant_params": "full_attention_score_requant_l1",
+                                },
+                                "complex": {"rows": 1, "length": history_count},
+                            },
+                        )
+
             for query_head in range(QWEN25_QUERY_HEADS):
                 append(
                     f"full.layer0.attention.softmax.head{query_head}",
@@ -1249,48 +1340,56 @@ def build_document(
                         },
                     },
                 )
-                append(
-                    f"full.layer0.attention.probability_split.head{query_head}",
-                    "dma",
-                    "SPLIT",
-                    {
-                        "common": {
-                            "src0": {
-                                "addr": ATTENTION_PROBABILITY_L1
-                                + query_head * ATTENTION_SCORE_STRIDE_BYTES,
-                                "space": "l1", "dtype": "int16",
+
+            # PV consumes the same <=16-token tiles.  The V tile is already
+            # [K][16], so it only needs a PACK into the Direct B panel; each
+            # query probability row is split into its compact A panel.
+            for tile_index, (history_start, history_count) in enumerate(history_tiles):
+                for query_head in range(QWEN25_QUERY_HEADS):
+                    append(
+                        f"full.layer0.attention.pv.t{tile_index}.q{query_head}_a_panel",
+                        "dma", "SPLIT",
+                        {
+                            "common": {
+                                "src0": {
+                                    "addr": ATTENTION_PROBABILITY_L1
+                                    + query_head * ATTENTION_SCORE_STRIDE_BYTES
+                                    + history_start * 2,
+                                    "space": "l1", "dtype": "int16",
+                                },
+                                "dst": {
+                                    "addr": ATTENTION_PROBABILITY_PANEL_L1
+                                    + query_head * 128,
+                                    "space": "l1", "dtype": "int16",
+                                },
                             },
-                            "dst": {
-                                "addr": ATTENTION_PROBABILITY_PANEL_L1
-                                + query_head * 32 * 64,
-                                "space": "l1", "dtype": "int16",
+                            "dma": {
+                                "segment_count": history_count,
+                                "segment_bytes": 2, "segment_stride": 8,
                             },
                         },
-                        "dma": {
-                            "segment_count": context_length,
-                            "segment_bytes": 2, "segment_stride": 64,
-                        },
-                    },
-                )
-            for history_position in range(context_length):
+                    )
                 for kv_head in range(QWEN25_KV_HEADS):
                     for output_start in range(0, QWEN25_HEAD_DIM, 16):
                         append(
-                            f"full.layer0.attention.pv.h{history_position}.v{kv_head}.c{output_start}",
-                            "dma",
-                            "COPY_1D",
+                            f"full.layer0.attention.pv.t{tile_index}.kv{kv_head}.c{output_start}_b_panel",
+                            "dma", "PACK",
                             {
                                 "common": {
                                     "src0": {
                                         "addr": ATTENTION_KV_HISTORY_L1
-                                        + history_position * 2 * KV_RECORD_BYTES
+                                        + history_start * 2 * KV_RECORD_BYTES
                                         + KV_RECORD_BYTES
                                         + kv_head * QWEN25_HEAD_DIM * 2 + output_start * 2,
                                         "space": "l1", "dtype": "int16",
                                     },
-                                    "dst": "full_attention_v_panel_l1",
+                                    "dst": "full_attention_k_panel_l1",
                                 },
-                                "dma": {"shape": [32], "count": 32},
+                                "dma": {
+                                    "segment_count": history_count,
+                                    "segment_bytes": 32,
+                                    "segment_stride": 2 * KV_RECORD_BYTES,
+                                },
                             },
                         )
                         for subhead in range(query_heads_per_kv_head):
@@ -1299,26 +1398,25 @@ def build_document(
                                 query_head * 4 + output_start // 16
                             ) * 64
                             append(
-                                f"full.layer0.attention.pv.h{history_position}.head{query_head}.c{output_start}",
-                                "matrix",
-                                "DIRECT_GEMM",
+                                f"full.layer0.attention.pv.t{tile_index}.head{query_head}.c{output_start}",
+                                "matrix", "DIRECT_GEMM",
                                 {
                                     "common": {
                                         "src0": {
-                                            "addr": ATTENTION_PROBABILITY_PANEL_L1
-                                            + (query_head * 32 + history_position) * 64,
+                                            "addr": ATTENTION_Q_PANEL_L1
+                                            + query_head * 128,
                                             "space": "l1", "dtype": "int16",
                                         },
-                                        "src1": "full_attention_v_panel_l1",
+                                        "src1": "full_attention_k_panel_l1",
                                         "dst": {
                                             "addr": accumulator,
                                             "space": "l1", "dtype": "int32",
                                         },
                                     },
                                     "matrix": {
-                                        "m": 1, "n": 16, "k": 1,
+                                        "m": 1, "n": 16, "k": history_count,
                                         "requant_shift": 0,
-                                        "accumulate_c": history_position != 0,
+                                        "accumulate_c": tile_index != 0,
                                         "compact_a": True, "compact_c": True,
                                         "final_output": True, "overflow_mode": "saturate",
                                     },
@@ -1893,9 +1991,10 @@ def build_document(
             "fixed_position": position,
             "kv_capacity": kv_capacity if position is not None else None,
             "kv_write_slot": position % kv_capacity if position is not None else None,
-            "kv_token_stride_bytes": (
-                QWEN25_LAYERS * 2 * KV_RECORD_BYTES
-                if position is not None else None
+            "kv_layout": "layer_major_token_interleaved_kv",
+            "kv_token_stride_bytes": 2 * KV_RECORD_BYTES if position is not None else None,
+            "kv_layer_stride_bytes": (
+                kv_capacity * 2 * KV_RECORD_BYTES if position is not None else None
             ),
         },
     }

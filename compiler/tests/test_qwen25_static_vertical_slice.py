@@ -20,6 +20,7 @@ from compiler.tvm_backend.qwen25_static_vertical_slice import (
     _layer0_kv_record_indices,
     _rope_coefficient_record,
     build_document,
+    kv_history_dma_plan,
 )
 
 
@@ -101,6 +102,29 @@ def _minimal_ffn_projection(label: str, activation_dma: str | None) -> dict:
 
 
 class Qwen25StaticVerticalSliceTests(unittest.TestCase):
+    def test_layer_major_history_plan_keeps_one_mib_l1_and_tiles_long_context(self) -> None:
+        token_bytes = 512
+        self.assertEqual(
+            kv_history_dma_plan(0, 1129, layer=0),
+            (("resident", 0, token_bytes),),
+        )
+        self.assertEqual(
+            kv_history_dma_plan(16, 1129, layer=3),
+            (("resident", 3 * 1129 * token_bytes, 17 * token_bytes),),
+        )
+        long_plan = kv_history_dma_plan(1023, 1129, layer=23)
+        self.assertEqual(len(long_plan), 16)
+        self.assertEqual(long_plan[0], ("qk", 23 * 1129 * token_bytes, 128 * token_bytes))
+        self.assertEqual(
+            long_plan[7], ("qk", (23 * 1129 + 896) * token_bytes, 128 * token_bytes)
+        )
+        self.assertEqual(
+            long_plan[8], ("pv", 23 * 1129 * token_bytes, 128 * token_bytes)
+        )
+        self.assertTrue(all(item[2] <= 128 * token_bytes for item in long_plan))
+        with self.assertRaises(Qwen25VerticalSliceError):
+            kv_history_dma_plan(1129, 1129, layer=0)
+
     def test_slice_removes_activation_replay_and_compiles(self) -> None:
         document = build_document(_minimal_q_projection())
         names = [operation["name"] for operation in document["operations"]]
@@ -158,7 +182,7 @@ class Qwen25StaticVerticalSliceTests(unittest.TestCase):
             kv_capacity=1024,
         )
         self.assertEqual(document["metadata"]["kv_write_slot"], 1)
-        self.assertEqual(_layer0_kv_record_indices(1025, 1024), (48, 49))
+        self.assertEqual(_layer0_kv_record_indices(1025, 1024), (2, 3))
         opcodes = [operation["opcode"] for operation in document["operations"]]
         self.assertEqual(opcodes.count("PACK"), 3)
         self.assertEqual(opcodes.count("ROPE"), 16)
@@ -181,30 +205,41 @@ class Qwen25StaticVerticalSliceTests(unittest.TestCase):
                 kv_capacity=4096,
             )
 
-    def test_wide_residual_history_indices_follow_all_norm_records(self) -> None:
+    def test_wide_residual_history_is_one_layer_major_dma_copy(self) -> None:
         documents = (
             _minimal_q_projection(),
             _minimal_kv_projection("k"),
             _minimal_kv_projection("v"),
+            _minimal_o_projection(),
         )
         segments = [
             {"weight_image": {"offset": 0}, "parameter_image": {"offset": 0}}
             for _ in documents
         ]
-        constants = 4096
         document = build_document(
             *documents,
             projection_segments=segments,
-            constants_parameter_bytes=constants,
+            constants_parameter_bytes=4096,
             position=1,
             kv_capacity=1129,
+            kv_layer=3,
             wide_residual=True,
         )
-        first = document["tensors"]["full_attention_history_indices_ddr_0"]
-        second = document["tensors"]["full_attention_history_indices_ddr_1"]
-        expected = constants + QWEN25_HIDDEN * 2 + NORM_PARAMETER_BYTES * 3 + 136
-        self.assertEqual(first["addr"], expected)
-        self.assertEqual(second["addr"], expected + 8)
+        copies = [
+            operation for operation in document["operations"]
+            if operation["name"] == "full.layer0.attention.kv_history.copy"
+        ]
+        self.assertEqual(len(copies), 1)
+        self.assertEqual(
+            copies[0]["fields"]["common"]["src0"]["addr"],
+            3 * 1129 * 2 * 256,
+        )
+        self.assertEqual(copies[0]["fields"]["dma"]["count"], 2 * 2 * 256)
+        self.assertFalse(any(
+            ".attention.kv_history." in operation["name"]
+            and operation["opcode"] == "GATHER_ND"
+            for operation in document["operations"]
+        ))
 
     def test_position_zero_consumes_attention_with_o_proj_and_residual(self) -> None:
         documents = (
@@ -250,7 +285,7 @@ class Qwen25StaticVerticalSliceTests(unittest.TestCase):
         compiled, image = npu_assembler.compile_document(document)
         self.assertEqual(len(image), len(compiled) * 16)
 
-    def test_gqa_history_pair_is_gathered_once_per_position(self) -> None:
+    def test_gqa_history_is_one_layer_major_copy(self) -> None:
         documents = (
             _minimal_q_projection(),
             _minimal_kv_projection("k"),
@@ -270,13 +305,12 @@ class Qwen25StaticVerticalSliceTests(unittest.TestCase):
             kv_capacity=1129,
         )
         operations = document["operations"]
-        history_gathers = [
+        history_copies = [
             operation
             for operation in operations
-            if ".attention.kv_history." in operation["name"]
-            and operation["opcode"] == "GATHER_ND"
+            if operation["name"] == "full.layer0.attention.kv_history.copy"
         ]
-        self.assertEqual(len(history_gathers), 2)
+        self.assertEqual(len(history_copies), 1)
         self.assertFalse(
             any(
                 ".attention.qk." in operation["name"]
@@ -291,14 +325,11 @@ class Qwen25StaticVerticalSliceTests(unittest.TestCase):
                 for operation in operations
             )
         )
-        destinations = [
-            operation["fields"]["common"]["dst"]["addr"]
-            for operation in history_gathers
-        ]
         self.assertEqual(
-            destinations,
-            [ATTENTION_KV_HISTORY_L1, ATTENTION_KV_HISTORY_L1 + 512],
+            history_copies[0]["fields"]["common"]["dst"]["addr"],
+            ATTENTION_KV_HISTORY_L1,
         )
+        self.assertEqual(history_copies[0]["fields"]["dma"]["count"], 1024)
         self.assertEqual(
             document["tensors"]["full_attention_kv_history_l1"]["region_bytes"],
             1024,

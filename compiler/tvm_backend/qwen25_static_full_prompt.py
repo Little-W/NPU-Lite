@@ -183,6 +183,7 @@ def produce(
                 composition,
                 logical_base=logical_base,
                 position=position,
+                kv_capacity=KV_CAPACITY,
             )
         )
         static_image.extend(payload)
@@ -308,7 +309,10 @@ def produce(
         "command_count": sum(row["command_count"] for row in position_rows),
         "position_programs": position_rows,
         "kv_capacity_tokens": KV_CAPACITY,
-        "kv_token_stride_bytes": KV_TOKEN_BYTES,
+        "kv_layout": "layer_major_token_interleaved_kv",
+        "kv_token_stride_bytes": 2 * full_token.vertical.KV_RECORD_BYTES,
+        "kv_layer_stride_bytes": KV_CAPACITY * 2 * full_token.vertical.KV_RECORD_BYTES,
+        "kv_total_bytes_per_token": KV_TOKEN_BYTES,
         "kv_ring_file_offset": kv_file_offset,
         "input_token_l1": full_token.vertical.TOKEN_INDEX_L1,
         "output_token_l1": full_token.ARGMAX_RESULT_L1,

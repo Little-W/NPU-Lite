@@ -332,6 +332,7 @@ def _build_static_parameter_image(
     *,
     logical_base: int,
     position: int,
+    kv_capacity: int = 1129,
 ) -> tuple[bytes, list[dict[str, Any]], dict[str, int]]:
     """Create every layer's compile-time Complex parameter records."""
 
@@ -340,6 +341,8 @@ def _build_static_parameter_image(
     theta = float(config.get("rope_theta", 0.0))
     if epsilon <= 0.0 or theta <= 0.0:
         raise Qwen25StaticFullTokenError("checkpoint RMSNorm/RoPE config is invalid")
+    if kv_capacity <= 0:
+        raise Qwen25StaticFullTokenError("KV capacity must be positive")
     linears = composition["linears"]
     payload = bytearray()
     layouts: list[dict[str, Any]] = []
@@ -380,15 +383,19 @@ def _build_static_parameter_image(
                     input_dtype="int16",
                 ).pack()
             )
-            key_record = position * vertical.QWEN25_LAYERS * 2 + layer * 2
+            key_record, value_record = vertical._layer0_kv_record_indices(
+                position, kv_capacity, layer=layer
+            )
             payload.extend(vertical._rope_coefficient_record(position, theta))
-            payload.extend(struct.pack("<II", key_record, key_record + 1))
+            payload.extend(struct.pack("<II", key_record, value_record))
             for history_position in range(position + 1):
-                history_record = (
-                    history_position * vertical.QWEN25_LAYERS * 2 + layer * 2
+                history_record, history_value_record = (
+                    vertical._layer0_kv_record_indices(
+                        history_position, kv_capacity, layer=layer
+                    )
                 )
                 payload.extend(
-                    struct.pack("<II", history_record, history_record + 1)
+                    struct.pack("<II", history_record, history_value_record)
                 )
             align64()
             attention_offset = logical_base + len(payload)
@@ -1123,6 +1130,7 @@ def build_structural_document(
             ),
             position=position,
             kv_capacity=kv_capacity,
+            kv_layer=layer,
             wide_residual=True,
             serialize_extra_projections=False,
         )

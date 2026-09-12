@@ -329,3 +329,28 @@ multiplier 采用 nearest-even 舍入后存 22 bit，硬件读取时左移 9 位
 `94248d6c427268719f1b086934dd708d96595a5f036be0164beec843f2337b11`；同条件 MQR2
 日志为 `.work/logs/qwen25_static_full_mqr2_prefetch_position0_recheck_20260911.log`，
 SHA-256 为 `012b7ce1bc2c08c3aa4b574e4d84694ab74a1ad19e004b4c9eb357816af7103a`。
+
+## 21. MQR4 静态 composer 的 layer-major KV 连续读取 ABI
+
+为消除 decode 中随历史长度线性增加的 `COPY index + GATHER_ND` 短事务，静态
+composer 的 KV ring 改用 `layer_major_token_interleaved_kv`：第 `l` 层、第 `t`
+个 token 的相邻 K/V 记录地址为
+
+$$
+\operatorname{offset}(l,t)=(l\cdot C+t)\cdot512\ \mathrm{B},
+$$
+
+其中 $C$ 是 KV capacity。现有 `SCATTER_ND` 仍写入相邻 K/V 记录，因此不需要新
+DMA opcode 或 CPU 搬运；读取端可以由一条 `COPY_1D` 将同一层连续 history 搬到
+L1。1 MiB L1 的 history arena 固定为 `0xF0000..0xFFFFF`，容量 64 KiB，即 128
+token 的 K/V 对。
+
+生成器单测覆盖 position 0、16、1023：position 0 和 16 分别生成一条 resident
+DMA；position 1023 被规划为 8 个 128-token QK 连续 burst 与 Softmax 后重读的 8 个
+PV burst，共 16 条，每条不超过 64 KiB。这样长上下文增长按 128-token 边界增加，而
+不是每个 token、每层增加 indexed transaction。
+
+该布局已接入现有静态 composer 的短上下文路径，并通过 assembler 与 12 项 Python
+单测。它是 MQR4 static command ABI 的访存基础；当前 MQR4 仍缺少 cmd128 Matrix
+opcode/descriptor 和 RTL 同构 CModel 路径，故本节不将旧 MQR1/MQR3 CModel 周期作为
+MQR4 性能结果，也不声称已完成 1024-token 全图执行。
