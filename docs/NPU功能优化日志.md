@@ -3706,3 +3706,29 @@ bit-exact 用例，二者均经过真实 8 物理 PE Direct 子任务。CModel �
   后续必须把 Q/K/V、gate/up 等共享输入的 Linear 组成一个带事件依赖的命令流，并把下一
   Linear 的首 payload 提前放入空闲 ping-pong bank，单纯继续缩短当前 tile epilogue 已无法达到
   2.7 token/s。
+
+## 2026-09-13：DDR 四事务有序读窗口
+
+- AXI MIF 的单个 lookahead 槽扩展为 **4 个有序读 burst**。四项地址和长度保存在小型环形
+  寄存器中，所有 AR 继续使用 ID 0，因此 R 通道保持严格的发出顺序；当前 burst 返回期间可连续
+  发出后续 AR，窗口释放后可滚动补入新读事务。MIF arbiter 同步允许 DMA 一次占用四个读 burst，
+  并把 response credit 扩为 11 bit，覆盖最坏的 `4×256=1024` 个返回 beat。写事务和其他 MIF
+  client 仍只在有序读流完全排空后切换所有权，避免响应归属歧义。
+- CModel DDR timing 合同按 `min(descriptor_outstanding, mif_outstanding, 4)` 计算读请求窗口；
+  1 KiB 微基准中，16-beat burst 从 **155 cycle** 降至 **143 cycle**，跨 4 KiB 边界形成的
+  3 个 burst 从 **143 cycle** 降至 **137 cycle**。CModel 完整 **44/44**、MIF arbiter、
+  四事务/滚动第五事务和 memory smoke 均通过；后者报告 `ar=5, ordered_r=12, write=1`。
+- 同一 v20 package、“你好”和固定 sampling 参数继续输出 token **108386/6313**（“你好！”）。
+  日志为 `.work/logs/qwen25_cmodel_mif_window4_nihao_first_token_20260913.log` 与
+  `.work/logs/qwen25_cmodel_mif_window4_nihao_two_token_20260913.log`。首 token program cycles
+  为 **859,507,253**；两 token总周期为 **898,897,996**，差分 decode 为
+  **39,390,743 cycle，即 2.539 token/s**。相对前一版 40,269,413 cycle 减少 878,670
+  （2.18%）。decode DDR read 保持 265,470,976 B，DMA active 从 36,926,668 降到
+  **36,040,146 cycle**，有效 64-bit DDR 吞吐达到 **7.366 B/cycle（92.07%）**，超过 90%
+  门槛。计算期 PE slot 利用率仍为 100%，含 DMA 的全 token 利用率为 39.19%。
+- `xc7a200t-3`、10 ns、0.2 ns uncertainty 的 fresh OOC 中，MIF master 从
+  **362 LUT / 427 FF / WNS +2.531 ns** 变为 **478 LUT / 573 FF / WNS +2.105 ns**；MIF
+  arbiter 从 **218 LUT / 14 FF / WNS +5.730 ns** 变为 **204 LUT / 17 FF /
+  WNS +5.751 ns**。两者合计增加 102 LUT、149 FF，100 MHz 均保持正时序。该结果仍不是
+  完整 SoC 实现时序；同时当前写通道仍与读窗口互斥，真正的 AXI 读写全双工需要拆分响应归属和
+  DMA 读写上下文，不能由本次读窗口结果替代。

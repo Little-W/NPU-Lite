@@ -5,11 +5,21 @@ module tb_npu_axi_mif_read_lookahead;
 
   localparam logic [47:0] FIRST_ADDR = 48'h0000_0000_1000;
   localparam logic [47:0] SECOND_ADDR = 48'h0000_0000_1020;
+  localparam logic [47:0] THIRD_ADDR = 48'h0000_0000_1038;
+  localparam logic [47:0] FOURTH_ADDR = 48'h0000_0000_1048;
+  localparam logic [47:0] FIFTH_ADDR = 48'h0000_0000_1050;
   localparam int unsigned FIRST_BEATS = 4;
   localparam int unsigned SECOND_BEATS = 3;
-  localparam int unsigned TOTAL_BEATS = FIRST_BEATS + SECOND_BEATS;
+  localparam int unsigned THIRD_BEATS = 2;
+  localparam int unsigned FOURTH_BEATS = 1;
+  localparam int unsigned FIFTH_BEATS = 2;
+  localparam int unsigned TOTAL_BEATS = FIRST_BEATS + SECOND_BEATS +
+      THIRD_BEATS + FOURTH_BEATS + FIFTH_BEATS;
   localparam logic [7:0] FIRST_LEN = 8'(FIRST_BEATS - 1);
   localparam logic [7:0] SECOND_LEN = 8'(SECOND_BEATS - 1);
+  localparam logic [7:0] THIRD_LEN = 8'(THIRD_BEATS - 1);
+  localparam logic [7:0] FOURTH_LEN = 8'(FOURTH_BEATS - 1);
+  localparam logic [7:0] FIFTH_LEN = 8'(FIFTH_BEATS - 1);
 
   logic clk;
   logic reset_n;
@@ -202,8 +212,26 @@ module tb_npu_axi_mif_read_lookahead;
           $fatal(1, "lookahead AR mismatch addr=%x len=%0d",
                  axi_araddr, axi_arlen);
         end
-        if (ar_accept_count >= 2)
-          $fatal(1, "more than two ordered ARs were accepted");
+        if (ar_accept_count == 2 &&
+            (axi_araddr != THIRD_ADDR[39:0] ||
+             axi_arlen != THIRD_LEN)) begin
+          $fatal(1, "third lookahead AR mismatch addr=%x len=%0d",
+                 axi_araddr, axi_arlen);
+        end
+        if (ar_accept_count == 3 &&
+            (axi_araddr != FOURTH_ADDR[39:0] ||
+             axi_arlen != FOURTH_LEN)) begin
+          $fatal(1, "fourth lookahead AR mismatch addr=%x len=%0d",
+                 axi_araddr, axi_arlen);
+        end
+        if (ar_accept_count == 4 &&
+            (axi_araddr != FIFTH_ADDR[39:0] ||
+             axi_arlen != FIFTH_LEN)) begin
+          $fatal(1, "rolling-window AR mismatch addr=%x len=%0d",
+                 axi_araddr, axi_arlen);
+        end
+        if (ar_accept_count >= 5)
+          $fatal(1, "more than five ordered ARs were accepted");
         ar_accept_count <= ar_accept_count + 1;
       end
 
@@ -261,13 +289,17 @@ module tb_npu_axi_mif_read_lookahead;
     wait (ar_accept_count == 1);
     issue_request(1'b0, SECOND_ADDR, SECOND_LEN, 64'd0, 8'd0);
     wait (ar_accept_count == 2);
+    issue_request(1'b0, THIRD_ADDR, THIRD_LEN, 64'd0, 8'd0);
+    wait (ar_accept_count == 3);
+    issue_request(1'b0, FOURTH_ADDR, FOURTH_LEN, 64'd0, 8'd0);
+    wait (ar_accept_count == 4);
 
-    /* Both ARs have been accepted before the first R beat.  The single
-     * lookahead slot must reject a third request, including a write. */
+    /* Four ARs have been accepted before the first R beat.  The full ordered
+     * read window must reject a fifth request, including a write. */
     @(negedge clk);
     req_valid = 1'b1;
     req_write = 1'b1;
-    req_addr = 48'h0000_0000_1040;
+    req_addr = 48'h0000_0000_1060;
     req_burst_len = 8'd0;
     req_wdata = 64'h0123_4567_89ab_cdef;
     req_wstrb = 8'hff;
@@ -283,19 +315,40 @@ module tb_npu_axi_mif_read_lookahead;
       send_read_beat(64'h5100_0000_0000_0000 + 64'(beat),
                      beat == FIRST_BEATS - 1);
     end
+    /* Completion of the first burst immediately releases one ring entry;
+     * refill it before any response from the second burst arrives. */
+    issue_request(1'b0, FIFTH_ADDR, FIFTH_LEN, 64'd0, 8'd0);
+    wait (ar_accept_count == 5);
     for (int unsigned beat = 0; beat < SECOND_BEATS; beat++) begin
       send_read_beat(64'h5100_0000_0000_0000 +
                      64'(FIRST_BEATS) + 64'(beat),
                      beat == SECOND_BEATS - 1);
     end
+    for (int unsigned beat = 0; beat < THIRD_BEATS; beat++) begin
+      send_read_beat(64'h5100_0000_0000_0000 +
+                     64'(FIRST_BEATS + SECOND_BEATS) + 64'(beat),
+                     beat == THIRD_BEATS - 1);
+    end
+    for (int unsigned beat = 0; beat < FOURTH_BEATS; beat++) begin
+      send_read_beat(64'h5100_0000_0000_0000 +
+                     64'(FIRST_BEATS) + 64'(SECOND_BEATS) +
+                     64'(THIRD_BEATS) +
+                     64'(beat), beat == FOURTH_BEATS - 1);
+    end
+    for (int unsigned beat = 0; beat < FIFTH_BEATS; beat++) begin
+      send_read_beat(64'h5100_0000_0000_0000 +
+                     64'(FIRST_BEATS) + 64'(SECOND_BEATS) +
+                     64'(THIRD_BEATS) + 64'(FOURTH_BEATS) + 64'(beat),
+                     beat == FIFTH_BEATS - 1);
+    end
     wait (read_rsp_count == TOTAL_BEATS);
     wait (mif_idle);
 
     write_phase = 1'b1;
-    issue_request(1'b1, 48'h0000_0000_1040, 8'd0,
+    issue_request(1'b1, 48'h0000_0000_1060, 8'd0,
                   64'h0123_4567_89ab_cdef, 8'hff);
     wait (aw_accept_count == 1 && w_accept_count == 1);
-    if (axi_awid != 8'd0 || axi_awaddr != 40'h1040 || axi_awlen != 0 ||
+    if (axi_awid != 8'd0 || axi_awaddr != 40'h1060 || axi_awlen != 0 ||
         axi_awsize != 3'd3 || axi_awburst != 2'b01 || axi_awlock ||
         axi_awcache != 4'b0011 || axi_awprot != 3'b000 || axi_awqos != 0 ||
         axi_wdata != 64'h0123_4567_89ab_cdef || axi_wstrb != 8'hff ||
@@ -310,7 +363,7 @@ module tb_npu_axi_mif_read_lookahead;
     wait (write_rsp_count == 1);
     wait (mif_idle);
 
-    if (ar_accept_count != 2 || read_rsp_count != TOTAL_BEATS ||
+    if (ar_accept_count != 5 || read_rsp_count != TOTAL_BEATS ||
         aw_accept_count != 1 || w_accept_count != 1 ||
         write_rsp_count != 1 || error_valid || error_addr != 0 ||
         error_status != NPU_MEM_OK) begin

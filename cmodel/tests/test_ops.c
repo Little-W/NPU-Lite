@@ -322,8 +322,8 @@ static int test_dma_burst_timing(void)
     request.desc.dma = desc;
     page_split_cycles = npu_estimate_task_cycles(&test_model, &request);
 
-    /* A descriptor may disable the second ordered AR.  This is the exact
-     * pre-lookahead timing baseline for the same addresses and payload. */
+    /* A descriptor may disable the ordered read window.  This is the exact
+     * serialized timing baseline for the same addresses and payload. */
     desc.max_outstanding = 1u;
     desc.src_addr = 0x2000u;
     desc.burst_beats = 64u;
@@ -343,14 +343,14 @@ static int test_dma_burst_timing(void)
     /*
      * 1,024 bytes are 128 beats.  With the configured five-cycle read
      * latency, the streaming RTL overlaps AXI response, FIFO, L1 write and
-     * element cursor stages.  One lookahead slot groups two bursts into an
-     * issue window: aligned 64-beat traffic drops from 143 to 137 cycles;
-     * 16-beat traffic drops from 179 to 155.  Starting at 0xff0 produces
-     * three bursts, so one remains serialized and drops from 149 to 143.
+     * element cursor stages.  The four-entry ordered window groups up to four
+     * bursts into one issue window: aligned 64-beat traffic drops from 143 to
+     * 137 cycles; 16-beat traffic drops from 179 to 143.  Starting at 0xff0
+     * produces three bursts, so all three share one window and take 137.
      */
     TEST_CHECK(burst64_cycles == 137u);
-    TEST_CHECK(burst16_cycles == 155u);
-    TEST_CHECK(page_split_cycles == 143u);
+    TEST_CHECK(burst16_cycles == 143u);
+    TEST_CHECK(page_split_cycles == 137u);
     TEST_CHECK(serialized_burst64_cycles == 143u);
     TEST_CHECK(serialized_burst16_cycles == 179u);
     TEST_CHECK(serialized_page_split_cycles == 149u);
@@ -358,7 +358,7 @@ static int test_dma_burst_timing(void)
     TEST_CHECK(burst16_cycles < serialized_burst16_cycles);
     TEST_CHECK(page_split_cycles < serialized_page_split_cycles);
     TEST_CHECK(burst64_cycles < burst16_cycles);
-    TEST_CHECK(page_split_cycles > burst64_cycles);
+    TEST_CHECK(page_split_cycles == burst64_cycles);
 
     desc = test_dma_base();
     desc.src_space = NPU_SPACE_L1;
