@@ -32,7 +32,7 @@ class Qwen25Mqr4V2LinearGraphTests(unittest.TestCase):
     def test_position0_layer0_uses_external_v2_descriptors_only(self) -> None:
         document = graph.build_decoder_linear_document(_composition(), layer_count=1)
         metadata = document["metadata"]
-        self.assertEqual(metadata["capability"], graph.CAPABILITY)
+        self.assertEqual(metadata["diagnostic_contract"], graph.CAPABILITY)
         self.assertEqual(metadata["linear_count"], 7)
         self.assertFalse(metadata["mqr3_fallback"])
         self.assertEqual(metadata["required_command_fields"], [48, 50])
@@ -40,6 +40,7 @@ class Qwen25Mqr4V2LinearGraphTests(unittest.TestCase):
         self.assertEqual(metadata["output_scratch_bytes"], 64)
         self.assertTrue(metadata["performance_baseline_only"])
         self.assertFalse(metadata["performance_target_validated"])
+        self.assertFalse(metadata["descriptor_pointer_relocation_bound"])
 
         source = document["operations"]
         self.assertFalse(any(item.get("opcode") == "DIRECT_GEMM" for item in source))

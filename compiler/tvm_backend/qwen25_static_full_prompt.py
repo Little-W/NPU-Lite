@@ -269,10 +269,10 @@ def produce(
                 f"<{len(final_checkpoints)}I", *final_checkpoints
             ),
         ),
-        "mqr4_v2_linear_commands": (
+        "diagnostic_mqr4_v2_linear_commands": (
             "full-prompt.mqr4-v2-linear.cmd128.bin", mqr4_commands
         ),
-        "mqr4_v2_linear_descriptors": (
+        "diagnostic_mqr4_v2_linear_descriptors": (
             "full-prompt.mqr4-v2-linear.desc256.bin", mqr4_descriptors
         ),
     }
@@ -315,17 +315,7 @@ def produce(
         "dynamic_input_token_sentinel": DYNAMIC_INPUT_TOKEN,
         "greedy_decode_executable": decode_positions > 0,
         "release_sampling_executable": False,
-        "execution_capabilities": {
-            "contract": full_token.mqr4_v2_graph.CAPABILITY,
-            "mqr4_v2_tile_local": True,
-            "dynamic_a8_external_descriptor": True,
-            "matrix_descriptor_version": 2,
-            "required_command_fields": [48, 50],
-            "mqr3_fallback": False,
-            "l1_bytes": full_token.L1_BYTES,
-            "direct_output_scratch_bytes": 64,
-        },
-        "mqr4_v2_linear_graph": {
+        "diagnostic_mqr4_v2_linear_graph": {
             key: mqr4_document["metadata"][key]
             for key in (
                 "layer_count", "linear_count", "command_count",
@@ -333,6 +323,9 @@ def produce(
                 "command_field_counts", "max_l1_end", "peak_linear_l1_bytes",
                 "performance_baseline_only", "performance_target_validated",
                 "required_performance_work",
+                "diagnostic_only", "executable_with_full_token_graph",
+                "real_weight_profile_binding", "nonlinear_l1_edges_bound",
+                "descriptor_pointer_relocation_bound",
             )
         },
         "command_count": sum(row["command_count"] for row in position_rows),

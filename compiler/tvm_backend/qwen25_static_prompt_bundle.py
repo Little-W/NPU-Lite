@@ -165,26 +165,16 @@ def produce(
             "embedding": {"file": "prompt.embedding.i8.bin", "sha256": _sha256(embedding)},
             "parameters_kv": {"file": "prompt.parameters-kv.bin", "sha256": _sha256_file(parameter_kv)},
             "weights": {"file": str(weight_image.relative_to(output_dir)), "sha256": _sha256_file(weight_image)},
-            "mqr4_v2_linear_commands": {
+            "diagnostic_mqr4_v2_linear_commands": {
                 "file": "prompt.mqr4-v2-linear.cmd128.bin",
                 "bytes": len(mqr4_commands), "sha256": _sha256(mqr4_commands),
             },
-            "mqr4_v2_linear_descriptors": {
+            "diagnostic_mqr4_v2_linear_descriptors": {
                 "file": "prompt.mqr4-v2-linear.desc256.bin",
                 "bytes": len(mqr4_descriptors), "sha256": _sha256(mqr4_descriptors),
             },
         },
-        "execution_capabilities": {
-            "contract": full.mqr4_v2_graph.CAPABILITY,
-            "mqr4_v2_tile_local": True,
-            "dynamic_a8_external_descriptor": True,
-            "matrix_descriptor_version": 2,
-            "required_command_fields": [48, 50],
-            "mqr3_fallback": False,
-            "l1_bytes": full.L1_BYTES,
-            "direct_output_scratch_bytes": 64,
-        },
-        "mqr4_v2_linear_graph": {
+        "diagnostic_mqr4_v2_linear_graph": {
             key: mqr4_document["metadata"][key]
             for key in (
                 "layer_count", "linear_count", "command_count",
@@ -192,6 +182,9 @@ def produce(
                 "command_field_counts", "max_l1_end", "peak_linear_l1_bytes",
                 "performance_baseline_only", "performance_target_validated",
                 "required_performance_work",
+                "diagnostic_only", "executable_with_full_token_graph",
+                "real_weight_profile_binding", "nonlinear_l1_edges_bound",
+                "descriptor_pointer_relocation_bound",
             )
         },
         "weight_window_switch_count_per_program": len(materialized["addressing"]["window_switches"]),

@@ -1508,13 +1508,13 @@ def produce(
         "static_parameters": ("full-token.static-parameters.bin", static_parameters),
         "embedding": ("full-token.embedding.i8.bin", embedding),
         "layer_checkpoints": ("full-token.layer-checkpoints.u32.bin", checkpoint_image),
-        "mqr4_v2_linear_commands": (
+        "diagnostic_mqr4_v2_linear_commands": (
             "full-token.mqr4-v2-linear.cmd128.bin", mqr4_commands
         ),
-        "mqr4_v2_linear_descriptors": (
+        "diagnostic_mqr4_v2_linear_descriptors": (
             "full-token.mqr4-v2-linear.desc256.bin", mqr4_descriptors
         ),
-        "mqr4_v2_linear_plan": (
+        "diagnostic_mqr4_v2_linear_plan": (
             "full-token.mqr4-v2-linear.plan.json",
             (json.dumps(mqr4_document["metadata"], sort_keys=True,
                         separators=(",", ":")) + "\n").encode(),
@@ -1586,17 +1586,7 @@ def produce(
         "composition_linear_count": len(composition["linears"]),
         "composition_segment_count": len(loaded),
         "runtime_dynamic_scale": False,
-        "execution_capabilities": {
-            "contract": mqr4_v2_graph.CAPABILITY,
-            "mqr4_v2_tile_local": True,
-            "dynamic_a8_external_descriptor": True,
-            "matrix_descriptor_version": 2,
-            "required_command_fields": [48, 50],
-            "mqr3_fallback": False,
-            "l1_bytes": L1_BYTES,
-            "direct_output_scratch_bytes": 64,
-        },
-        "mqr4_v2_linear_graph": {
+        "diagnostic_mqr4_v2_linear_graph": {
             key: mqr4_document["metadata"][key]
             for key in (
                 "layer_count", "linear_count", "command_count",
@@ -1604,6 +1594,9 @@ def produce(
                 "command_field_counts", "max_l1_end", "peak_linear_l1_bytes",
                 "performance_baseline_only", "performance_target_validated",
                 "required_performance_work",
+                "diagnostic_only", "executable_with_full_token_graph",
+                "real_weight_profile_binding", "nonlinear_l1_edges_bound",
+                "descriptor_pointer_relocation_bound",
             )
         },
         "diagnostic_decode": "greedy_argmax",

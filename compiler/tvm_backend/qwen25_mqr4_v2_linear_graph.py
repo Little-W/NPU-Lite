@@ -292,7 +292,12 @@ def build_decoder_linear_document(
         "tensors": tensors,
         "operations": operations,
         "metadata": {
-            "capability": CAPABILITY,
+            "diagnostic_contract": CAPABILITY,
+            "diagnostic_only": True,
+            "executable_with_full_token_graph": False,
+            "real_weight_profile_binding": False,
+            "nonlinear_l1_edges_bound": False,
+            "descriptor_pointer_relocation_bound": False,
             "layer_count": layer_count,
             "linear_count": len(records),
             "matrix_descriptor_version": 2,

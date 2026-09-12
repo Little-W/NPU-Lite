@@ -2794,7 +2794,7 @@ DMA command 统计，不再使用错误的 `N*K` 标量计算周期。
 
 ## 2026-09-12：Qwen2.5 full-token 的 MQR4 v2 Linear 静态图接入
 
-Qwen2.5 position-0 full-token、persistent prompt 与 prompt bundle producer 现在都会强制生成一份共同的 decoder Linear capability 图。该图覆盖 24 层、每层七个 Linear，共 168 个 Linear；每个 Linear 都由外部 256-byte Complex `DYNAMIC_A8` descriptor 开始，随后只包含 Matrix v2 `ACCUM/REDUCE/FINAL`、显式 NPU DMA 和必要的 `SET_WEIGHT_WINDOW`。图中没有 `DIRECT_GEMM` 或 MQR3 回退，也没有 CPU tensor 搬运。原有尚待数值迁移的 nonlinear 主结构仍保持 fail-closed，不能因本次 Linear capability 图生成成功而宣称完整 token 已具备 MQR4 v2 数值闭环。
+Qwen2.5 position-0 full-token、persistent prompt 与 prompt bundle producer 现在都会生成一份共同的 decoder Linear **诊断图**。该图覆盖 24 层、每层七个 Linear，共 168 个 Linear；每个 Linear 都由外部 256-byte Complex `DYNAMIC_A8` descriptor 开始，随后只包含 Matrix v2 `ACCUM/REDUCE/FINAL`、显式 NPU DMA 和必要的 `SET_WEIGHT_WINDOW`。诊断图中没有 `DIRECT_GEMM` 或 MQR3 回退，也没有 CPU tensor 搬运。它尚未绑定 composition 的真实 weight/profile image，也没有把 FP32 nonlinear 前后沿接到其 L1 source/output，因而不能作为 full-token 可执行程序。producer 继续以旧结构图作为 fail-closed 数值诊断，并只把本图列入 `diagnostic_*` artifact。
 
 MQR4 v2 图使用一套可复用的 tile-local L1 scratch。最大 descriptor 地址末端为 `144132`，最大单 Linear 工作集为 `70356 B`，均位于 1 MiB L1 内；Matrix output operand 固定保留 64 B Direct scratch，输出 DMA 只传有效 `tile_columns*2` 字节。decoder 的静态 weight/profile/state 规划总量为 `220558912 B`，分布在 14 个 16 MiB weight window；wide/shift spill 和输出均由显式 DMA 完成。24 层真实生成统计如下：
 
@@ -2814,6 +2814,6 @@ DMA 将下一块读取与 Matrix 执行、结果写回重叠。manifest 因此�
 `performance_baseline_only=true` 和 `performance_target_validated=false`，防止 SoC 测试把本图的
 功能通过误报为吞吐目标通过。
 
-full-token/prompt manifest 新增 `execution_capabilities.contract=qwen25.mqr4_v2.dynamic_a8.tile_local.v1`，并明确记录 field `48/50`、Matrix descriptor version 2、1 MiB L1、64 B Direct scratch 和 `mqr3_fallback=false`。Q25FUL1 SoC package 头新增 bit2 `MQR4_V2_TILE_LOCAL` 与 bit3 `DYNAMIC_A8_EXTERNAL`；裸机 runtime 初始化时必须同时看到原 bit0/bit1 和新 bit2/bit3，否则按旧 MQR3/未知包拒绝执行。
+full-token/prompt manifest 仅在 `diagnostic_mqr4_v2_linear_graph` 下记录 field `48/50`、Matrix descriptor version 2、1 MiB L1、64 B Direct scratch 和 `mqr3_fallback=false`，同时固定 `diagnostic_only=true`、`executable_with_full_token_graph=false`、`real_weight_profile_binding=false`、`nonlinear_l1_edges_bound=false` 和 `descriptor_pointer_relocation_bound=false`。诊断 cmd 中的 40-bit descriptor 地址仍是规划地址，尚未按 Q25FUL1 最终 section offset 重定位，因此它不得写入 `execution_capabilities`。Q25FUL1 package 也暂不设置 MQR4 v2/Dynamic-A8 能力位；若 token artifact 提前声称该能力，packager 会 fail-closed 拒绝。只有最终 position command artifact 本身通过 field48/50、每个 descriptor pointer 均落在 package 实际 descriptor section、且无旧 Matrix Linear 的检查后，才允许冻结并启用新的包头能力位。
 
-回归覆盖 position0 单层 descriptor 的逐字段检查、完整 24 层生成与编译、全图无 MQR3、所有 Matrix v2 operand 的 L1 门禁、package 缺少 capability 的拒绝，以及三轮裸机 session runtime。完整 24 层编译得到 2748128 B cmd128 与 9818112 B descriptor 镜像。下一阶段必须把 v20 W4 tile-major 权重、8-byte 固定 profile 和 M4TS 初始状态按上述 14-window layout 实际物化，并将 FP32 Complex nonlinear 主图接到同一 Linear source/output 边界；在此之前 producer 继续标记为非 whole-token executable。
+回归覆盖 position0 单层 descriptor 的逐字段检查、完整 24 层诊断图生成与编译、诊断图无 MQR3、所有 Matrix v2 operand 的 L1 门禁、package 对未验证 capability 声明的拒绝，以及三轮裸机 session runtime。完整 24 层诊断图编译得到 2748128 B cmd128 与 9818112 B descriptor 镜像。下一阶段必须把 v20 W4 tile-major 权重、8-byte 固定 profile 和 M4TS 初始状态按上述 14-window layout 实际物化，并将 FP32 Complex nonlinear 主图接到同一 Linear source/output 边界；在此之前 producer 继续标记为非 whole-token executable。

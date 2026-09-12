@@ -114,7 +114,7 @@ int main(void)
     package.header.kv_token_stride_bytes = 12288u;
     package.header.input_token_l1 = 0x100u;
     package.header.output_token_l1 = 0x200u;
-    package.header.flags = QWEN25_FULL_REQUIRED_FLAGS;
+    package.header.flags = 15u;
     package.header.total_bytes = sizeof(package);
     package.header.position_table_offset = QWEN25_FULL_PACKAGE_HEADER_BYTES;
     package.header.commands_offset = QWEN25_FULL_PACKAGE_HEADER_BYTES +
@@ -130,6 +130,9 @@ int main(void)
         package.positions[cursor].kv_write_slot = cursor % 3u;
         package.positions[cursor].max_cycles = 200u;
     }
+    if (qwen25_full_session_init(&session, &package, UINT64_C(0x1000000000),
+                                 &platform) != QWEN25_FULL_EPACKAGE) return 9;
+    package.header.flags = 3u;
     if (qwen25_full_session_init(&session, &package, UINT64_C(0x1000000000),
                                  &platform) != QWEN25_FULL_OK) return 10;
     cursor = 0u;
