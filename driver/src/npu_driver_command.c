@@ -1329,7 +1329,10 @@ int npu_drv_mqr4_descriptor_encode(
             return NPU_DRV_EINVAL;
         }
         groups = fields->k / 128u;
-        profile_min = 64u + (uint64_t)groups * fields->tile_columns * 8u;
+        /* Header validation in Matrix selects the exact 4-byte compact or
+         * 8-byte legacy profile bound.  The descriptor gate accepts the
+         * smaller lossless profile so software can stage either version. */
+        profile_min = 64u + (uint64_t)groups * fields->tile_columns * 4u;
         if (fields->operand_ddr_mask != 0u || fields->extra_ddr_mask != 0u ||
             fields->first_tile > 1u || fields->last_tile > 1u ||
             fields->phase == NPU_DRV_MQR4_PHASE_PREP ||

@@ -51,6 +51,12 @@ typedef struct {
     int8_t zero_point;
 } npu_matrix_mqr4_fixed_entry_t;
 
+typedef struct {
+    uint8_t version;
+    uint8_t entry_bytes;
+    uint8_t base_shift;
+} npu_matrix_mqr4_fixed_format_t;
+
 static int32_t npu_matrix_u32_as_i32(uint32_t value)
 {
     return value <= (uint32_t)INT32_MAX
@@ -2248,8 +2254,43 @@ static npu_status_t npu_matrix_mqr4_state_read_activation_scale(
     return status;
 }
 
+static npu_status_t npu_matrix_mqr4_read_fixed_format(
+    const npu_model_t *model, const npu_matrix_mqr4_desc_t *desc,
+    npu_matrix_mqr4_fixed_format_t *format)
+{
+    uint32_t version;
+    uint32_t base_shift;
+    uint32_t entry_bytes;
+    npu_status_t status;
+
+    if (format == (npu_matrix_mqr4_fixed_format_t *)0) {
+        return NPU_STATUS_BAD_DESC;
+    }
+    status = npu_memory_read_u32(
+        model, desc->profile_space, desc->profile_addr + 4u, &version);
+    if (status != NPU_STATUS_SUCCESS) return status;
+    status = npu_memory_read_u32(
+        model, desc->profile_space, desc->profile_addr + 20u, &base_shift);
+    if (status != NPU_STATUS_SUCCESS) return status;
+    status = npu_memory_read_u32(
+        model, desc->profile_space, desc->profile_addr + 28u, &entry_bytes);
+    if (status != NPU_STATUS_SUCCESS) return status;
+    if ((version == NPU_MATRIX_MQR4_FIXED_PROFILE_VERSION &&
+         entry_bytes == NPU_MATRIX_MQR4_ENTRY_BYTES && base_shift == 0u) ||
+        (version == NPU_MATRIX_MQR4_COMPACT_PROFILE_VERSION &&
+         entry_bytes == NPU_MATRIX_MQR4_COMPACT_ENTRY_BYTES &&
+         base_shift >= 1u && base_shift <= 63u)) {
+        format->version = (uint8_t)version;
+        format->entry_bytes = (uint8_t)entry_bytes;
+        format->base_shift = (uint8_t)base_shift;
+        return NPU_STATUS_SUCCESS;
+    }
+    return NPU_STATUS_BAD_DESC;
+}
+
 static npu_status_t npu_matrix_mqr4_read_fixed_entry(
     const npu_model_t *model, const npu_matrix_mqr4_desc_t *desc,
+    const npu_matrix_mqr4_fixed_format_t *format,
     uint32_t group, uint32_t column, npu_matrix_mqr4_fixed_entry_t *entry)
 {
     uint64_t index;
@@ -2267,10 +2308,10 @@ static npu_status_t npu_matrix_mqr4_read_fixed_entry(
     index = (uint64_t)group * desc->tile_columns +
         (column - desc->tile_column_base);
     offset = NPU_MATRIX_MQR4_HEADER_BYTES +
-        index * NPU_MATRIX_MQR4_ENTRY_BYTES;
+        index * format->entry_bytes;
     if (entry == (npu_matrix_mqr4_fixed_entry_t *)0 ||
         offset > desc->profile_region_bytes ||
-        NPU_MATRIX_MQR4_ENTRY_BYTES > desc->profile_region_bytes - offset ||
+        format->entry_bytes > desc->profile_region_bytes - offset ||
         UINT64_MAX - desc->profile_addr < offset) {
         return NPU_STATUS_ADDR_FAULT;
     }
@@ -2278,25 +2319,39 @@ static npu_status_t npu_matrix_mqr4_read_fixed_entry(
         model, desc->profile_space, desc->profile_addr + offset,
         &raw_multiplier);
     if (status != NPU_STATUS_SUCCESS) return status;
-    status = npu_memory_read_u8(
-        model, desc->profile_space, desc->profile_addr + offset + 4u,
-        &entry->shift);
-    if (status != NPU_STATUS_SUCCESS) return status;
-    status = npu_memory_read_u8(
-        model, desc->profile_space, desc->profile_addr + offset + 5u,
-        &raw_zero);
-    if (status != NPU_STATUS_SUCCESS) return status;
-    for (byte = 6u; byte < NPU_MATRIX_MQR4_ENTRY_BYTES; byte++) {
+    if (format->version == NPU_MATRIX_MQR4_COMPACT_PROFILE_VERSION) {
+        if ((raw_multiplier & UINT32_C(0x00800000)) != 0u) {
+            return NPU_STATUS_BAD_DESC;
+        }
+        entry->multiplier = (int32_t)(
+            UINT32_C(0x40000000) |
+            ((raw_multiplier & UINT32_C(0x007fffff)) << 7u));
+        raw_zero = (uint8_t)((raw_multiplier >> 24u) & 0x0fu);
+        entry->zero_point = (raw_zero & 0x08u) != 0u
+            ? (int8_t)(raw_zero | 0xf0u) : (int8_t)raw_zero;
+        entry->shift = (uint8_t)(
+            format->base_shift + (uint8_t)(raw_multiplier >> 28u));
+    } else {
         status = npu_memory_read_u8(
-            model, desc->profile_space, desc->profile_addr + offset + byte,
-            &reserved);
+            model, desc->profile_space, desc->profile_addr + offset + 4u,
+            &entry->shift);
         if (status != NPU_STATUS_SUCCESS) return status;
-        if (reserved != 0u) return NPU_STATUS_BAD_DESC;
+        status = npu_memory_read_u8(
+            model, desc->profile_space, desc->profile_addr + offset + 5u,
+            &raw_zero);
+        if (status != NPU_STATUS_SUCCESS) return status;
+        for (byte = 6u; byte < format->entry_bytes; byte++) {
+            status = npu_memory_read_u8(
+                model, desc->profile_space, desc->profile_addr + offset + byte,
+                &reserved);
+            if (status != NPU_STATUS_SUCCESS) return status;
+            if (reserved != 0u) return NPU_STATUS_BAD_DESC;
+        }
+        entry->multiplier = npu_matrix_u32_as_i32(raw_multiplier);
+        entry->zero_point = (raw_zero & 0x80u) != 0u
+            ? (int8_t)(-1 - (int32_t)(0xffu - raw_zero))
+            : (int8_t)raw_zero;
     }
-    entry->multiplier = npu_matrix_u32_as_i32(raw_multiplier);
-    entry->zero_point = (raw_zero & 0x80u) != 0u
-        ? (int8_t)(-1 - (int32_t)(0xffu - raw_zero))
-        : (int8_t)raw_zero;
     if (entry->multiplier <= 0 || entry->shift == 0u || entry->shift > 63u ||
         entry->zero_point < -8 || entry->zero_point > 7) {
         return NPU_STATUS_BAD_DESC;
@@ -2313,6 +2368,7 @@ static npu_status_t npu_matrix_mqr4_tiled_validate(
     uint64_t profile_bytes;
     uint64_t weight_bytes;
     npu_matrix_mqr4_fixed_entry_t entry;
+    npu_matrix_mqr4_fixed_format_t format;
     npu_status_t status;
 
     if (model == (const npu_model_t *)0 ||
@@ -2374,9 +2430,10 @@ static npu_status_t npu_matrix_mqr4_tiled_validate(
     if (desc->phase != NPU_MATRIX_MQR4_PHASE_ACCUM) {
         return npu_matrix_mqr4_state_check(model, desc);
     }
+    status = npu_matrix_mqr4_read_fixed_format(model, desc, &format);
+    if (status != NPU_STATUS_SUCCESS) return status;
     profile_bytes = NPU_MATRIX_MQR4_HEADER_BYTES +
-        (uint64_t)group_count * desc->tile_columns *
-            NPU_MATRIX_MQR4_ENTRY_BYTES;
+        (uint64_t)group_count * desc->tile_columns * format.entry_bytes;
     weight_bytes = (uint64_t)group_count * 1024u;
     if (desc->profile_region_bytes < profile_bytes ||
         desc->weights.region_bytes < weight_bytes) return NPU_STATUS_BAD_DESC;
@@ -2387,18 +2444,19 @@ static npu_status_t npu_matrix_mqr4_tiled_validate(
         if (status != NPU_STATUS_SUCCESS) return status;
     }
     if (word[0] != NPU_MATRIX_MQR4_MAGIC ||
-        word[1] != NPU_MATRIX_MQR4_FIXED_PROFILE_VERSION ||
+        word[1] != format.version ||
         word[2] != NPU_MATRIX_MQR4_GROUP_SIZE ||
         word[3] != group_count || word[4] != desc->n ||
-        word[5] != 0u || word[7] != NPU_MATRIX_MQR4_ENTRY_BYTES) {
+        word[5] != format.base_shift || word[7] != format.entry_bytes) {
         return NPU_STATUS_BAD_DESC;
     }
     for (index = 6u; index < 16u; index++) {
-        if (index != 7u && word[index] != 0u) return NPU_STATUS_BAD_DESC;
+        if (index != 7u && index != 5u && word[index] != 0u)
+            return NPU_STATUS_BAD_DESC;
     }
     for (index = 0u; index < group_count * desc->tile_columns; index++) {
         status = npu_matrix_mqr4_read_fixed_entry(
-            model, desc, index / desc->tile_columns,
+            model, desc, &format, index / desc->tile_columns,
             desc->tile_column_base + index % desc->tile_columns, &entry);
         if (status != NPU_STATUS_SUCCESS) return status;
     }
@@ -2418,7 +2476,10 @@ static npu_status_t npu_matrix_mqr4_tiled_accum(
     uint8_t tile_shift = 0u;
     npu_matrix_mqr4_uwide_t tile_max = 0u;
     npu_status_t status;
+    npu_matrix_mqr4_fixed_format_t format;
 
+    status = npu_matrix_mqr4_read_fixed_format(model, desc, &format);
+    if (status != NPU_STATUS_SUCCESS) return status;
     status = npu_matrix_mqr4_state_u32(
         model, &desc->state, 48u, &accum_tiles);
     if (status != NPU_STATUS_SUCCESS || accum_tiles != tile_index ||
@@ -2433,7 +2494,7 @@ static npu_status_t npu_matrix_mqr4_tiled_accum(
         for (group = 0u; group < group_count; group++) {
             npu_matrix_mqr4_fixed_entry_t entry;
             status = npu_matrix_mqr4_read_fixed_entry(
-                model, desc, group, column, &entry);
+                model, desc, &format, group, column, &entry);
             if (status != NPU_STATUS_SUCCESS) return status;
             if (entry.shift > weight_common_shift) {
                 weight_common_shift = entry.shift;
@@ -2444,7 +2505,7 @@ static npu_status_t npu_matrix_mqr4_tiled_accum(
             int32_t partial = 0;
             npu_matrix_mqr4_wide_t product;
             status = npu_matrix_mqr4_read_fixed_entry(
-                model, desc, group, column, &entry);
+                model, desc, &format, group, column, &entry);
             if (status != NPU_STATUS_SUCCESS) return status;
             for (inner = 0u; inner < NPU_MATRIX_MQR4_GROUP_SIZE; inner++) {
                 uint8_t activation_raw;

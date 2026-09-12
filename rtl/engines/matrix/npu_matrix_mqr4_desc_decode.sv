@@ -115,8 +115,10 @@ module npu_matrix_mqr4_desc_decode (
     summary_stride_o = desc_i[32'hd4*8 +: 32];
     group_count = k_o[12:7];
     weights_min_bytes = {group_count,10'd0};
+    /* The profile header selects legacy 8-byte or compact 4-byte entries.
+     * The controller performs the exact post-header bound check. */
     profile_min_bytes = 16'd64+
-      (({5'd0,group_count}*{6'd0,tile_cols_o[4:0]}) << 3);
+      (({5'd0,group_count}*{6'd0,tile_cols_o[4:0]}) << 2);
     wide_min_bytes = {tile_cols_o[5:0],4'd0};
     output_min_bytes = {tile_cols_o[4:0],1'b0};
     expected_tiles = (n_o+32'd15) >> 4;

@@ -450,3 +450,30 @@ descriptor 与 MIF 都允许至少两个 outstanding 时应用双 AR 公式：
 这项修改没有改变 AXI AW/W/B 端口或写事务数值语义，但当前 `npu_axi_mif_master` 的单一事务
 状态机仍会在活动读期间拒绝写请求。因此现状不能表述为“同一 MIF 上读写真正同时进行”；若
 MQR4 要把结果写回与下一块权重读取完全重叠，后续仍需拆成独立读/写请求队列及 response owner。
+
+## 24. MQR4 profile v3：无损减半参数搬运
+
+MQR4 的 Q31 scale 来自规范化 FP32，实际 v20 profile 的 multiplier 均满足最高位固定为 1、
+最低 7 bit 为 0；同一 tile 的 shift span 不超过 8。v3 用 header 保存 base shift，每个 4-byte
+entry 保存 23-bit multiplier residue、4-bit signed zero point 和 4-bit shift delta，RTL 每个
+64-bit L1 response 解码两列。它保持 W4 code/zp、24-bit scale 有效精度、common-exponent
+宽累加和末端一次 RNE 不变。
+
+| 项目 | legacy v2 | compact v3 | 变化 |
+| --- | ---: | ---: | ---: |
+| profile entry | 8 B | 4 B | -50% |
+| 16-column/group L1 response | 16 beat | 8 beat | -50% |
+| v20 首 token profile DDR bytes | 32,696,832 B | 17,260,544 B | -15,436,288 B |
+| 8 B/cycle 理想传输周期 | 4,087,104 | 2,157,568 | -1,929,536 |
+
+compiler、assembler、driver、CModel 和 RTL 已使用同一 `profile_entry_bytes=4` 合同；测试发现并
+修复了 composer 生成 v3 payload、assembler 却仍按 8 B 计算 tile offset 的跨层错误。独立真实
+Linear 包执行 15 条命令、2,640 cycle，compact-v3 与标量 golden 逐 bit 一致；CModel 44/44、
+driver、compiler focused 和 RTL profile stream 均通过。
+
+该改动只减少 profile 流量。当前 MQR4 runtime 已把 tile 计算与下一 tile weight/profile 预取放进
+同一调度窗口，但 activation DMA、dynamic A8、首 tile weight/profile、REDUCE、FINAL、bias DMA
+及 FP32 epilogue 仍串行。基于旧完整首 token 的乐观下界只有 2.410 token/s，说明达到 2.7 token/s
+还需将这些阶段组成跨 tile/跨 Linear 的事件流水，并在 AXI MIF 中实现独立读写通道。DDR 90%
+与 Matrix/Complex 95% 必须用带 DDR timing 的方向性 active-cycle 计数器验收，不能用 payload
+字节减少比例代替。

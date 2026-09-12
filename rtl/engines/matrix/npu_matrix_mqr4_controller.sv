@@ -66,7 +66,7 @@ module npu_matrix_mqr4_controller (
   logic [19:0] weights_addr, profile_addr, output_addr, activation_addr;
   logic [19:0] wide_addr, shift_addr, output_scale_addr;
   logic [19:0] state_addr, summary_addr;
-  logic [63:0] output_bytes;
+  logic [63:0] output_bytes, profile_bytes;
 
   logic [31:0] state_flags_q, state_total_q;
   logic [31:0] accum_count_q, reduce_count_q, final_count_q;
@@ -84,6 +84,8 @@ module npu_matrix_mqr4_controller (
   logic [4:0] column_q;
   logic [4:0] profile_req_q, profile_rsp_q;
   logic profile_error_q;
+  logic profile_compact_q;
+  logic [7:0] profile_base_shift_q;
   logic [3:0] beat_q;
   logic [15:0] reduce_tile_q;
   logic [2:0] header_q;
@@ -154,13 +156,33 @@ module npu_matrix_mqr4_controller (
                           l1_req_ready_i;
   wire profile_rsp_fire = state_q == PROF_ENTRY && l1_rsp_valid_i &&
                           l1_rsp_ready_o;
+  wire [4:0] profile_beat_count = profile_compact_q
+    ? ((desc_tile_cols[4:0]+5'd1)>>1) : desc_tile_cols[4:0];
   wire [19:0] profile_stream_addr = profile_addr+20'd64+
-    20'((({26'd0,group_q}*desc_tile_cols+{27'd0,profile_req_q})<<3));
-  wire profile_entry_invalid = l1_rsp_rdata_i[31] ||
+    20'((({26'd0,group_q}*{27'd0,profile_beat_count}+
+           {27'd0,profile_req_q})<<3));
+  wire [7:0] compact_shift0 = profile_base_shift_q+
+    {4'd0,l1_rsp_rdata_i[31:28]};
+  wire [7:0] compact_shift1 = profile_base_shift_q+
+    {4'd0,l1_rsp_rdata_i[63:60]};
+  wire compact_entry0_invalid = l1_rsp_rdata_i[23] ||
+    compact_shift0 == 0 || compact_shift0 > 63;
+  wire compact_entry1_invalid = l1_rsp_rdata_i[55] ||
+    compact_shift1 == 0 || compact_shift1 > 63;
+  wire legacy_entry_invalid = l1_rsp_rdata_i[31] ||
     !l1_rsp_rdata_i[30] || l1_rsp_rdata_i[6:0] != 7'd0 ||
     l1_rsp_rdata_i[39:32] == 0 ||
     l1_rsp_rdata_i[39:32] > 63 || $signed(l1_rsp_rdata_i[47:40]) < -8 ||
     $signed(l1_rsp_rdata_i[47:40]) > 7 || l1_rsp_rdata_i[63:48] != 0;
+  wire compact_has_entry1 =
+    ({profile_rsp_q,1'b1} < {1'b0,desc_tile_cols[4:0]});
+  wire [63:0] required_profile_bytes = 64'd64+
+    ({58'd0,group_count_q}*{32'd0,desc_tile_cols}*
+     (profile_compact_q ? 64'd4 : 64'd8));
+  wire profile_entry_invalid = profile_compact_q
+    ? (compact_entry0_invalid ||
+       (compact_has_entry1 && compact_entry1_invalid))
+    : legacy_entry_invalid;
   wire unused_command_id = ^{command_id_i, output_bytes[63:6]};
 
   /* Only the fields consumed by the executor are named here; descriptor
@@ -177,7 +199,7 @@ module npu_matrix_mqr4_controller (
     .wide_addr_o(wide_addr), .common_shift_addr_o(shift_addr),
     .bias_addr_o(), .output_scale_addr_o(output_scale_addr),
     .state_addr_o(state_addr), .summary_addr_o(summary_addr),
-    .source_bytes_o(), .weights_bytes_o(), .profile_bytes_o(),
+    .source_bytes_o(), .weights_bytes_o(), .profile_bytes_o(profile_bytes),
     .output_bytes_o(output_bytes), .activation_bytes_o(), .wide_bytes_o(),
     .state_bytes_o(), .summary_bytes_o(), .summary_stride_o()
   );
@@ -218,7 +240,7 @@ module npu_matrix_mqr4_controller (
    * traffic keeps the conservative single-outstanding MEM_REQ/MEM_WAIT path. */
   assign l1_req_valid_o = state_q == MEM_REQ ||
                           (state_q == PROF_ENTRY && !profile_error_q &&
-                           profile_req_q < desc_tile_cols[4:0]);
+                           profile_req_q < profile_beat_count);
   assign l1_req_write_o = state_q == PROF_ENTRY ? 1'b0 : mem_write_q;
   assign l1_req_addr_o = state_q == PROF_ENTRY ? profile_stream_addr : mem_addr_q;
   assign l1_req_wdata_o = state_q == PROF_ENTRY ? 64'd0 : mem_wdata_q;
@@ -298,6 +320,8 @@ module npu_matrix_mqr4_controller (
       profile_req_q <= '0;
       profile_rsp_q <= '0;
       profile_error_q <= 1'b0;
+      profile_compact_q <= 1'b0;
+      profile_base_shift_q <= '0;
       beat_q <= '0;
       reduce_tile_q <= '0;
       header_q <= '0;
@@ -473,13 +497,19 @@ module npu_matrix_mqr4_controller (
         end
         PROF_HEAD: begin
           if ((header_q == 0 && (mem_rdata_q[31:0] != MQR4_MAGIC ||
-                                mem_rdata_q[63:32] != 32'd2)) ||
+                                (mem_rdata_q[63:32] != 32'd2 &&
+                                 mem_rdata_q[63:32] != 32'd3))) ||
               (header_q == 1 && (mem_rdata_q[31:0] != 32'd128 ||
                                 mem_rdata_q[63:32] != {26'd0,group_count_q})) ||
               (header_q == 2 && (mem_rdata_q[31:0] != desc_n ||
-                                mem_rdata_q[63:32] != 0)) ||
+                                (profile_compact_q
+                                  ? (mem_rdata_q[63:32] == 0 ||
+                                     mem_rdata_q[63:32] > 63)
+                                  : mem_rdata_q[63:32] != 0))) ||
               (header_q == 3 && (mem_rdata_q[31:0] != 0 ||
-                                mem_rdata_q[63:32] != 32'd8)) ||
+                                mem_rdata_q[63:32] !=
+                                  (profile_compact_q ? 32'd4 : 32'd8) ||
+                                profile_bytes < required_profile_bytes)) ||
               (header_q >= 4 && mem_rdata_q != 0)) begin
             status_q <= NPU_STATUS_BAD_DESC;
             state_q <= DONE;
@@ -489,6 +519,10 @@ module npu_matrix_mqr4_controller (
             profile_error_q <= 1'b0;
             state_q <= PROF_ENTRY;
           end else begin
+            if (header_q == 0)
+              profile_compact_q <= mem_rdata_q[63:32] == 32'd3;
+            if (header_q == 2)
+              profile_base_shift_q <= mem_rdata_q[39:32];
             header_q <= header_q+1'b1;
             mem_addr_q <= profile_addr+(({17'd0,header_q}+1'b1)<<3);
             mem_resume_q <= PROF_HEAD;
@@ -504,19 +538,36 @@ module npu_matrix_mqr4_controller (
               if (l1_rsp_status_i != 0) begin
                 status_q <= memory_status_to_task(l1_rsp_status_i);
                 fault_q <= {28'd0,profile_addr+20'd64+
-                  20'((({26'd0,group_q}*desc_tile_cols+
+                  20'((({26'd0,group_q}*{27'd0,profile_beat_count}+
                          {27'd0,profile_rsp_q})<<3))};
                 profile_error_q <= 1'b1;
               end else if (profile_entry_invalid) begin
                 status_q <= NPU_STATUS_BAD_DESC;
                 profile_error_q <= 1'b1;
               end else begin
-                weight_multiplier_q[profile_rsp_q[3:0]] <=
-                  l1_rsp_rdata_i[30:0];
-                weight_shift_q[profile_rsp_q[3:0]] <=
-                  l1_rsp_rdata_i[39:32];
-                weight_zero_q[profile_rsp_q[3:0]] <=
-                  l1_rsp_rdata_i[47:40];
+                if (profile_compact_q) begin
+                  weight_multiplier_q[{profile_rsp_q[2:0],1'b0}] <=
+                    {1'b1,l1_rsp_rdata_i[22:0],7'd0};
+                  weight_shift_q[{profile_rsp_q[2:0],1'b0}] <=
+                    compact_shift0;
+                  weight_zero_q[{profile_rsp_q[2:0],1'b0}] <=
+                    {{4{l1_rsp_rdata_i[27]}},l1_rsp_rdata_i[27:24]};
+                  if (compact_has_entry1) begin
+                    weight_multiplier_q[{profile_rsp_q[2:0],1'b0}+1'b1] <=
+                      {1'b1,l1_rsp_rdata_i[54:32],7'd0};
+                    weight_shift_q[{profile_rsp_q[2:0],1'b0}+1'b1] <=
+                      compact_shift1;
+                    weight_zero_q[{profile_rsp_q[2:0],1'b0}+1'b1] <=
+                      {{4{l1_rsp_rdata_i[59]}},l1_rsp_rdata_i[59:56]};
+                  end
+                end else begin
+                  weight_multiplier_q[profile_rsp_q[3:0]] <=
+                    l1_rsp_rdata_i[30:0];
+                  weight_shift_q[profile_rsp_q[3:0]] <=
+                    l1_rsp_rdata_i[39:32];
+                  weight_zero_q[profile_rsp_q[3:0]] <=
+                    l1_rsp_rdata_i[47:40];
+                end
               end
             end
 
@@ -532,7 +583,7 @@ module npu_matrix_mqr4_controller (
                   state_q <= PIPE_ABORT;
                 end else state_q <= DONE;
               end
-            end else if (profile_rsp_q+5'd1 >= desc_tile_cols[4:0]) begin
+            end else if (profile_rsp_q+5'd1 >= profile_beat_count) begin
               column_q <= 0;
               beat_q <= 0;
               activation_sum_q <= 0;

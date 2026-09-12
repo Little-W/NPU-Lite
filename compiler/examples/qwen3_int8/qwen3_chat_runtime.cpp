@@ -1563,7 +1563,8 @@ public:
   }
 
   const char *profile_backend_name() const {
-    if (mqr4_cmodel_) return "cmodel_mqr4_v2_complete_dma_prefetch";
+    if (mqr4_cmodel_)
+      return "cmodel_mqr4_compact_v3_complete_dma_prefetch";
     if (use_shared_integer_kernels_) return "quant_cpu";
     if (!use_npu_) return "cpu";
     return rtl_platform_ == nullptr ? "cmodel" : "rtl_sim";
@@ -2941,7 +2942,7 @@ private:
       artifact.profile_tile_offsets.push_back(artifact.profile_bytes);
       artifact.profile_tile_bytes.push_back(
           NPU_MATRIX_MQR4_HEADER_BYTES +
-          group_count * tile_columns * NPU_MATRIX_MQR4_ENTRY_BYTES);
+          group_count * tile_columns * NPU_MATRIX_MQR4_COMPACT_ENTRY_BYTES);
       artifact.profile_bytes += artifact.profile_tile_bytes.back();
     }
     const std::string suffix = ".weight";
@@ -2980,26 +2981,52 @@ private:
           std::min<std::size_t>(16U, columns - base);
       const std::size_t profile = artifact.profile_offset +
           artifact.profile_tile_offsets[tile];
+      std::vector<std::pair<std::int32_t, int>> tile_fixed(
+          group_count * tile_columns);
+      int base_shift = 64;
+      int maximum_shift = 0;
+      for (std::size_t group = 0U; group < group_count; ++group) {
+        for (std::size_t local_column = 0U;
+             local_column < tile_columns; ++local_column) {
+          const std::size_t column = base + local_column;
+          const float weight_scale = load_scalar<float>(
+              scale.data + (group * columns + column) * sizeof(float));
+          const auto fixed = matrix_fixed_point(weight_scale);
+          if ((static_cast<std::uint32_t>(fixed.first) &
+               UINT32_C(0x4000007f)) != UINT32_C(0x40000000)) {
+            fail("MQR4 compact profile requires normalized M24 scale");
+          }
+          tile_fixed[group * tile_columns + local_column] = fixed;
+          base_shift = std::min(base_shift, fixed.second);
+          maximum_shift = std::max(maximum_shift, fixed.second);
+        }
+      }
+      if (maximum_shift - base_shift > 15) {
+        fail("MQR4 compact profile shift span exceeds four bits");
+      }
       put_u32(profile, NPU_MATRIX_MQR4_MAGIC);
-      put_u32(profile + 4U, 2U);
+      put_u32(profile + 4U, NPU_MATRIX_MQR4_COMPACT_PROFILE_VERSION);
       put_u32(profile + 8U, NPU_MATRIX_MQR4_GROUP_SIZE);
       put_u32(profile + 12U, static_cast<std::uint32_t>(group_count));
       put_u32(profile + 16U, static_cast<std::uint32_t>(columns));
-      put_u32(profile + 28U, NPU_MATRIX_MQR4_ENTRY_BYTES);
+      put_u32(profile + 20U, static_cast<std::uint32_t>(base_shift));
+      put_u32(profile + 28U, NPU_MATRIX_MQR4_COMPACT_ENTRY_BYTES);
       for (std::size_t group = 0U; group < group_count; ++group) {
         for (std::size_t local_column = 0U;
              local_column < tile_columns; ++local_column) {
           const std::size_t column = base + local_column;
           const std::size_t entry = profile + NPU_MATRIX_MQR4_HEADER_BYTES +
               (group * tile_columns + local_column) *
-                  NPU_MATRIX_MQR4_ENTRY_BYTES;
-          const float weight_scale = load_scalar<float>(
-              scale.data + (group * columns + column) * sizeof(float));
-          const auto fixed = matrix_fixed_point(weight_scale);
-          std::memcpy(artifact.ddr.data() + entry, &fixed.first,
-                      sizeof(fixed.first));
-          artifact.ddr[entry + 4U] = static_cast<std::uint8_t>(fixed.second);
-          artifact.ddr[entry + 5U] = zero.data[group * columns + column];
+                  NPU_MATRIX_MQR4_COMPACT_ENTRY_BYTES;
+          const auto fixed =
+              tile_fixed[group * tile_columns + local_column];
+          const std::uint32_t packed =
+              ((static_cast<std::uint32_t>(fixed.first) >> 7U) &
+               UINT32_C(0x007fffff)) |
+              ((static_cast<std::uint32_t>(
+                    zero.data[group * columns + column]) & 0x0fU) << 24U) |
+              (static_cast<std::uint32_t>(fixed.second - base_shift) << 28U);
+          put_u32(entry, packed);
         }
         for (std::size_t local_inner = 0U;
              local_inner < NPU_MATRIX_MQR4_GROUP_SIZE; ++local_inner) {
@@ -3155,11 +3182,11 @@ private:
         kMqr4CodesL1 + inner > kMqr4WeightL1 ||
         kMqr4WeightL1 + group_count * 1024U > kMqr4ProfileL1 ||
         kMqr4ProfileL1 + NPU_MATRIX_MQR4_HEADER_BYTES +
-                group_count * 16U * NPU_MATRIX_MQR4_ENTRY_BYTES >
+                group_count * 16U * NPU_MATRIX_MQR4_COMPACT_ENTRY_BYTES >
             kMqr4StateL1 ||
         kMqr4WeightL1Alt + group_count * 1024U > kMqr4ProfileL1Alt ||
         kMqr4ProfileL1Alt + NPU_MATRIX_MQR4_HEADER_BYTES +
-                group_count * 16U * NPU_MATRIX_MQR4_ENTRY_BYTES >
+                group_count * 16U * NPU_MATRIX_MQR4_COMPACT_ENTRY_BYTES >
             kMqr4WideL1 ||
         kMqr4SummaryL1 + artifact.tiles * NPU_DRV_MQR4_SUMMARY_BYTES >
             kMqr4WideL1 ||
@@ -5154,7 +5181,7 @@ public:
 
   std::string backend_name() const override {
     if (linear_.mqr4_cmodel()) {
-      return "MQR4 v2 DYNAMIC_A8 + tiled ACCUM/REDUCE/FINAL + FP32_MAC Linear (complete DMA; ping-pong ACCUM prefetch)";
+      return "MQR4 compact-v3 DYNAMIC_A8 + tiled ACCUM/REDUCE/FINAL + FP32_MAC Linear (complete DMA; ping-pong ACCUM prefetch)";
     }
     if (options_.backend == "cmodel") {
       return "driver/CModel NPU templates + C++ control";
@@ -5366,7 +5393,7 @@ public:
         const double global_slot_utilization =
             program_cycles == 0U ? 0.0 :
             100.0 * static_cast<double>(active_pe_slots) /
-                (static_cast<double>(program_cycles) * 8.0);
+                (static_cast<double>(program_cycles) * 4.0);
         std::cerr
             << "QWEN_MQR4_TOKEN_PROFILE program_cycles=" << program_cycles
             << " dma_active="

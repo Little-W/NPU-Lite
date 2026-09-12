@@ -14,7 +14,7 @@ import numpy as np
 from compiler.traditional.npu_model_compiler import pack_direct_panel_b_values
 from compiler.tvm_backend.awq_w4a8_lowering import (
     AwqGemmWeights,
-    pack_mqr4_v2_tiled_profiles,
+    pack_mqr4_v3_tiled_profiles,
 )
 from compiler.tvm_backend.qwen25_awq_compositor import FORMAT as COMPOSITION_FORMAT
 from compiler.tvm_backend import qwen25_mqr4_v2_soc_package as package
@@ -138,7 +138,7 @@ class Qwen25Mqr4V2SocPackageTests(unittest.TestCase):
                 raw[header["weight_offset"]:header["weight_offset"] + header["weight_bytes"]],
                 panel,
             )
-            expected_profile, _ = pack_mqr4_v2_tiled_profiles(
+            expected_profile, _ = pack_mqr4_v3_tiled_profiles(
                 weights.scales, weights.signed_zero_points
             )
             work = header["work_offset"]

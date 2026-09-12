@@ -3549,3 +3549,40 @@ bit-exact 用例，二者均经过真实 8 物理 PE Direct 子任务。CModel �
   通过。以上是 MQR4 Controller OOC 结果；Matrix 顶层和完整 SoC 的 100 MHz WNS 仍须分别
   综合，DDR 90%、whole-operation PE 95% 与最终 token/s 也仍须用带 DDR timing 的系统计数器
   验收，不能从本次局部结果外推。
+
+## 2026-09-13：MQR4 profile v3 无损 4-byte 编码
+
+- 对 Qwen2.5 v20 实际 profile 验证 `M31[30]=1`、`M31[6:0]=0`、shift 位于
+  `32..42`、zero point 位于 `-8..7`。v3 entry 因此只保存 23-bit 尾数、4-bit
+  signed zero point 和相对 header base shift 的 4-bit delta；解码恢复
+  `M31={1'b1,residue23,7'b0}`。每项由 8 B 缩为 **4 B**，一个 64-bit L1 beat
+  同时提供两列参数，数学值、RNE 和饱和合同不变。
+- compiler packer、静态图 producer、assembler、driver、CModel、RTL descriptor/controller
+  和 CPU 对话 runtime 已同步支持 v3；legacy v2 仍可读。assembler 现在按文档中的
+  `profile_entry_bytes` 计算每 tile 偏移，修复了初版仍按 8 B 跨 tile、导致第二个 ACCUM
+  `BAD_DESC` 的 ABI 错配。
+- compact profile 单元测试覆盖普通 shift 和 dense-shift fixture；CModel legacy/v3 输出
+  逐 bit 一致，完整 CModel **44/44**、driver 全量及 24 项 compiler focused 回归通过。
+  `linear.q25m4s1` 独立包执行 15 条命令、2,640 cycle，与标量 golden 逐 bit 一致；RTL
+  profile stream 用 8 个 beat 解码 16 项并通过坏 entry 排空测试。
+- 按 v20 首 token 的 32,696,832 B profile 流量计算，v3 减少 15,436,288 B，8 B/cycle
+  理想下界减少 1,929,536 cycle。基于旧 43,356,387-cycle MQR4 实测的乐观 roofline 为
+  41,496,803 cycle，即 **2.410 token/s**；它仍低于 2.7 token/s，且不是 compact-v3
+  完整首 token 实测，后续必须继续消除激活、首 tile、reduce/final/bias epilogue 的串行区间。
+- 交互 runtime 的全局 PE slot 分母同步从旧 8-PE 改为当前 **4-PE** 物理容量，避免把
+  利用率错误减半。该修正只改变观测，不改变功能或周期。
+
+## 2026-09-13：Matrix 顶层时序瓶颈迁移
+
+- compact-v3 与首级 Direct validation register 合入后的 fresh Matrix OOC 为
+  **76,889 LUT / 60,162 FF / 5 BRAM36 / 42 DSP，WNS -2.384 ns**。相对同设置基线
+  76,517 LUT / 60,148 FF / 5 BRAM36 / 42 DSP、WNS -4.281 ns，WNS 改善 1.897 ns；
+  但 60k LUT 和 100 MHz 两项门禁均未通过。
+- 新最差路径是 `active_path_q` 到 Direct 的 `incoming_direct_valid_q`，其中 AWQ profile
+  范围检查被综合成两级 DSP。范围校验继续拆到独立验证拍，并将 64/128/192 B stride
+  改写成移位加法；Direct 全量及反压回归通过。fresh OOC 为
+  **75,868 LUT / 60,189 FF / 5 BRAM36 / 40 DSP，WNS -2.162 ns**：相对上一个候选减少
+  1,021 LUT、2 DSP，WNS 再改善 0.222 ns。最差路径已经迁移到 MQR4 Controller 的
+  descriptor/profile 长度计算到状态跳转，包含两级 DSP 和 11 级 CARRY4；后续需将长度
+  计算结果寄存后再校验，不能继续在状态跳转拍组合计算。Matrix 顶层仍未通过 60k LUT 与
+  100 MHz 门禁。

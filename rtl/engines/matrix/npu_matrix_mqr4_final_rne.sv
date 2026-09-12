@@ -86,7 +86,7 @@ module npu_matrix_mqr4_final_rne (
   end
 
   assign round_up = guard_q && (sticky_q || quotient_q[0]);
-  assign rounded_magnitude = {1'b0,quotient_q}+round_up;
+  assign rounded_magnitude = {1'b0,quotient_q}+{95'd0,round_up};
 
   always_ff @(posedge clk_i or negedge reset_n) begin
     if (!reset_n) begin

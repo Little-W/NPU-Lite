@@ -102,6 +102,8 @@ module npu_matrix_direct_array_controller (
 
   typedef enum logic [4:0] {
     ST_IDLE,
+    ST_VALIDATE,
+    ST_VALIDATE_AWQ,
     ST_PARAM_REQ0,
     ST_PARAM_WAIT0,
     ST_PARAM_REQ1,
@@ -126,6 +128,7 @@ module npu_matrix_direct_array_controller (
   } state_t;
 
   state_t state_q;
+  logic incoming_base_valid_q;
   logic [7:0] status_q;
   logic [47:0] fault_addr_q;
   logic [63:0] progress_q;
@@ -259,24 +262,19 @@ module npu_matrix_direct_array_controller (
     incoming_a_dtype == NPU_DTYPE_INT16;
   wire incoming_k_supported = incoming_w4a8 ? incoming_k <= 32'd4864
     : (incoming_w6a8 ? incoming_k <= 32'd2048 : 1'b1);
-  wire incoming_awq_grouped_valid = !incoming_awq_grouped_requant ||
+  wire incoming_awq_grouped_shape_valid =
+    !incoming_awq_grouped_requant ||
     (incoming_w4a8 && incoming_m == 32'd1 && incoming_compact_c &&
      incoming_requant_enable && !incoming_q4_block_partials &&
      !incoming_q6_block_partials && incoming_k >= 32'd256 &&
-     incoming_k <= 32'd4864 && incoming_k[6:0] == 7'd0 &&
-     ({12'd0, incoming_requant_addr} +
-      (((incoming_k >> 7) - 1'b1) *
-       (incoming_ultra_compact_requant ? 32'd64 :
-        incoming_compact_requant ? 32'd128 : 32'd192))) <=
-      (incoming_ultra_compact_requant ? 32'h000f_ffc0 :
-       incoming_compact_requant ? 32'h000f_ff80 : 32'h000f_ff40));
+     incoming_k <= 32'd4864 && incoming_k[6:0] == 7'd0);
   wire incoming_dimensions_supported =
     incoming_m >= 32'd1 && incoming_m <= 32'd16 &&
     incoming_n >= 32'd1 && incoming_n <= 32'd16 && incoming_k != 32'd0;
-  wire incoming_direct_valid = incoming_direct_opcode &&
+  wire incoming_base_valid = incoming_direct_opcode &&
     incoming_dtype_supported && incoming_dimensions_supported &&
     incoming_k_supported &&
-    incoming_awq_grouped_valid &&
+    incoming_awq_grouped_shape_valid &&
     (!incoming_compact_c || incoming_m == 32'd1) &&
     (!incoming_q4_block_partials ||
      (incoming_w4a8 && incoming_m == 32'd1 && incoming_compact_c &&
@@ -292,6 +290,22 @@ module npu_matrix_direct_array_controller (
     (!incoming_compact_requant ||
      (incoming_w4a8 && incoming_requant_enable)) &&
     (!incoming_ultra_compact_requant || incoming_compact_requant);
+
+  /* The AWQ profile range check is deliberately performed from registered
+   * fields in its own validation cycle.  The three legal strides are powers
+   * of two or their sum, so no general multiplier belongs in this control
+   * path. */
+  wire [19:0] awq_group_offset = ultra_compact_requant_q
+    ? ({14'd0, awq_group_count_q - 1'b1} << 6)
+    : compact_requant_q
+      ? ({14'd0, awq_group_count_q - 1'b1} << 7)
+      : (({14'd0, awq_group_count_q - 1'b1} << 7) +
+         ({14'd0, awq_group_count_q - 1'b1} << 6));
+  wire [20:0] awq_profile_end =
+    {1'b0, requant_addr_q} + {1'b0, awq_group_offset};
+  wire [20:0] awq_profile_limit = ultra_compact_requant_q
+    ? 21'h0f_ffc0 : compact_requant_q ? 21'h0f_ff80 : 21'h0f_ff40;
+  wire awq_profile_range_valid = awq_profile_end <= awq_profile_limit;
 
   wire request_more_panel = request_group_q < group_count_q;
   wire awq_group_intermediate = awq_grouped_requant_q &&
@@ -679,6 +693,7 @@ module npu_matrix_direct_array_controller (
   always_ff @(posedge clk_i or negedge reset_n) begin
     if (!reset_n) begin
       state_q <= ST_IDLE;
+      incoming_base_valid_q <= 1'b0;
       status_q <= NPU_STATUS_SUCCESS;
       fault_addr_q <= 48'd0;
       progress_q <= 64'd0;
@@ -738,10 +753,10 @@ module npu_matrix_direct_array_controller (
           fault_addr_q <= 48'd0;
           progress_q <= 64'd0;
           if (task_valid_i) begin
-            if (!incoming_direct_valid) begin
-              status_q <= NPU_STATUS_BAD_DESC;
-              state_q <= ST_DONE;
-            end else begin
+              /* Capture first, validate on the following cycle.  This keeps
+               * descriptor arithmetic out of every state/data register CE
+               * cone while preserving fail-closed standalone behavior. */
+              incoming_base_valid_q <= incoming_base_valid;
               dtype_q <= incoming_a_dtype;
               w4a8_q <= incoming_w4a8;
               w6a8_q <= incoming_w6a8;
@@ -798,12 +813,28 @@ module npu_matrix_direct_array_controller (
               a_cache_request_count_q <= 10'd0;
               a_cache_response_count_q <= 10'd0;
               partial_block_q <= 7'd0;
-              if (incoming_requant_enable)
-                state_q <= ST_PARAM_REQ0;
-              else
-                state_q <= ST_TILE_SETUP;
-            end
+              state_q <= ST_VALIDATE;
           end
+        end
+        ST_VALIDATE: begin
+          if (!incoming_base_valid_q) begin
+            status_q <= NPU_STATUS_BAD_DESC;
+            state_q <= ST_DONE;
+          end else if (awq_grouped_requant_q)
+            state_q <= ST_VALIDATE_AWQ;
+          else if (requant_enable_q)
+            state_q <= ST_PARAM_REQ0;
+          else
+            state_q <= ST_TILE_SETUP;
+        end
+        ST_VALIDATE_AWQ: begin
+          if (!awq_profile_range_valid) begin
+            status_q <= NPU_STATUS_BAD_DESC;
+            state_q <= ST_DONE;
+          end else if (requant_enable_q)
+            state_q <= ST_PARAM_REQ0;
+          else
+            state_q <= ST_TILE_SETUP;
         end
         ST_PARAM_REQ0: begin
           if (panel_req_valid_o && panel_req_ready_i)

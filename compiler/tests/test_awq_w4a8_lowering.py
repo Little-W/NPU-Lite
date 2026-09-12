@@ -17,6 +17,8 @@ from compiler.tvm_backend.awq_w4a8_lowering import (
     pack_m4ts_v2_initial_state,
     pack_mqr4_v2_fixed_profile,
     pack_mqr4_v2_tiled_profiles,
+    pack_mqr4_v3_fixed_profile,
+    pack_mqr4_v3_tiled_profiles,
     reorder_mqr4_v2_weight_panels,
     unpack_awq_gemm,
 )
@@ -598,6 +600,39 @@ class AwqW4A8LoweringTests(unittest.TestCase):
                 group_size=128,
                 g_idx=np.zeros(codes.shape[0], dtype=np.int32),
             )
+
+    def test_mqr4_v3_profile_is_lossless_and_two_entries_per_beat(self) -> None:
+        scales = np.asarray(
+            [[2.0 ** -8] * 16, [2.0 ** -9] * 16], dtype=np.float64
+        )
+        zeros = np.asarray(
+            [[column % 16 - 8 for column in range(16)], [3] * 16],
+            dtype=np.int8,
+        )
+        profile = pack_mqr4_v3_fixed_profile(scales, zeros, logical_n=17)
+        self.assertEqual(len(profile), 64 + 2 * 16 * 4)
+        self.assertEqual(
+            struct.unpack_from("<8I", profile, 0),
+            (0x3452514D, 3, 128, 2, 17, 38, 0, 4),
+        )
+        for group in range(2):
+            for column in range(16):
+                word = struct.unpack_from(
+                    "<I", profile, 64 + (group * 16 + column) * 4
+                )[0]
+                multiplier = (1 << 30) | ((word & 0x7FFFFF) << 7)
+                zero = (word >> 24) & 0xF
+                zero = zero - 16 if zero & 8 else zero
+                shift = 38 + (word >> 28)
+                expected_shift = 38 if group == 0 else 39
+                self.assertEqual((multiplier, shift), (1 << 30, expected_shift))
+                self.assertEqual(zero, int(zeros[group, column]))
+        tiled, offsets = pack_mqr4_v3_tiled_profiles(
+            np.concatenate((scales, scales[:, :1]), axis=1),
+            np.concatenate((zeros, zeros[:, :1]), axis=1),
+        )
+        self.assertEqual(offsets, (0, 192))
+        self.assertEqual(len(tiled), 264)
 
     def test_mqr4_v2_profile_state_and_explicit_dma_graph(self) -> None:
         scales = np.asarray([[0.0035] * 17, [0.00475] * 17], dtype=np.float64)

@@ -27,9 +27,10 @@ from safetensors import safe_open
 
 from compiler.traditional import integer_requant, npu_assembler
 from compiler.tvm_backend.awq_w4a8_lowering import (
+    MQR4_V3_ENTRY_BYTES,
     build_mqr4_v2_tiled_document,
     pack_m4ts_v2_initial_state,
-    pack_mqr4_v2_tiled_profiles,
+    pack_mqr4_v3_tiled_profiles,
     reorder_mqr4_v2_weight_panels,
 )
 from compiler.tvm_backend.mqr4_bias_epilogue import (
@@ -1311,7 +1312,7 @@ def _layer0_mqr4_static_link(
         for record in records:
             linear = record["linear"]
             name = str(linear["name"])
-            profile, _ = pack_mqr4_v2_tiled_profiles(
+            profile, _ = pack_mqr4_v3_tiled_profiles(
                 record["weight_scales"], record["weight_zero_points"]
             )
             state = pack_m4ts_v2_initial_state(
@@ -1415,6 +1416,7 @@ def _layer0_mqr4_static_link(
             summaries_l1=mqr4_v2_graph.L1_LAYOUT["summary"],
             output_l1=mqr4_v2_graph.L1_LAYOUT["output"],
             output_scale_l1=mqr4_v2_graph.L1_LAYOUT["output_scale"],
+            profile_entry_bytes=MQR4_V3_ENTRY_BYTES,
         )
         _share_mqr4_dynamic_a8(
             fragment,

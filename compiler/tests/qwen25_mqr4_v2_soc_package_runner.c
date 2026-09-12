@@ -104,13 +104,12 @@ static int check_cpu_golden(const uint8_t *ddr, uint32_t k, uint32_t n,
                             uint64_t work_offset, uint64_t output_offset,
                             float actual_scale)
 {
-    uint64_t profile_bytes = (uint64_t)tiles * 64u +
-        (uint64_t)groups * n * 8u;
-    uint64_t state_offset = align64(profile_bytes);
+    uint64_t profile_bytes = 0u;
+    uint64_t state_offset;
     const uint8_t *source = ddr + source_offset;
     const uint8_t *weights = ddr + weight_offset;
     const uint8_t *profile = ddr + work_offset;
-    const uint8_t *state = ddr + work_offset + state_offset;
+    const uint8_t *state;
     int8_t *activation = NULL;
     int128_t *wide = NULL;
     uint8_t *common_shift = NULL;
@@ -127,6 +126,19 @@ static int check_cpu_golden(const uint8_t *ddr, uint32_t k, uint32_t n,
     uint64_t profile_cursor = 0u;
     int ok = 0;
 
+    for (tile = 0u; tile < tiles; ++tile) {
+        uint32_t columns = n - tile * 16u;
+        uint32_t version;
+        uint32_t entry_bytes;
+        if (columns > 16u) columns = 16u;
+        version = load_u32(profile + profile_bytes + 4u);
+        entry_bytes = load_u32(profile + profile_bytes + 28u);
+        if (!((version == 2u && entry_bytes == 8u) ||
+              (version == 3u && entry_bytes == 4u))) goto done;
+        profile_bytes += 64u + (uint64_t)groups * columns * entry_bytes;
+    }
+    state_offset = align64(profile_bytes);
+    state = ddr + work_offset + state_offset;
     memcpy(&clipping, state + 20u, sizeof(clipping));
     if (!(clipping > 0.0f) || clipping > 1.0f || !isfinite(clipping)) goto done;
     activation = (int8_t *)malloc(k);
@@ -154,24 +166,40 @@ static int check_cpu_golden(const uint8_t *ddr, uint32_t k, uint32_t n,
     }
     for (tile = 0u; tile < tiles; ++tile) {
         uint32_t columns = n - tile * 16u;
+        uint32_t version = load_u32(profile + profile_cursor + 4u);
+        uint32_t base_shift = load_u32(profile + profile_cursor + 20u);
+        uint32_t entry_bytes = load_u32(profile + profile_cursor + 28u);
         uint8_t tile_shift = 0u;
         if (columns > 16u) columns = 16u;
         for (uint32_t local = 0u; local < columns; ++local) {
             uint8_t shift = 0u;
             for (uint32_t group = 0u; group < groups; ++group) {
                 uint64_t entry = profile_cursor + 64u +
-                    ((uint64_t)group * columns + local) * 8u;
-                if (profile[entry + 4u] > shift) shift = profile[entry + 4u];
+                    ((uint64_t)group * columns + local) * entry_bytes;
+                uint32_t packed = load_u32(profile + entry);
+                uint8_t candidate_shift = version == 3u
+                    ? (uint8_t)(base_shift + (packed >> 28u))
+                    : profile[entry + 4u];
+                if (candidate_shift > shift) shift = candidate_shift;
             }
             common_shift[tile * 16u + local] = shift;
             if (shift > tile_shift) tile_shift = shift;
             for (uint32_t group = 0u; group < groups; ++group) {
                 uint64_t entry = profile_cursor + 64u +
-                    ((uint64_t)group * columns + local) * 8u;
-                int32_t multiplier = load_i32(profile + entry);
-                int32_t zero = (int8_t)profile[entry + 5u];
-                uint8_t shift = profile[entry + 4u];
+                    ((uint64_t)group * columns + local) * entry_bytes;
+                uint32_t packed = load_u32(profile + entry);
+                int32_t multiplier = version == 3u
+                    ? (int32_t)(UINT32_C(0x40000000) |
+                                ((packed & UINT32_C(0x007fffff)) << 7u))
+                    : load_i32(profile + entry);
+                int32_t zero = version == 3u
+                    ? (int32_t)((packed >> 24u) & 15u)
+                    : (int8_t)profile[entry + 5u];
+                uint8_t shift = version == 3u
+                    ? (uint8_t)(base_shift + (packed >> 28u))
+                    : profile[entry + 4u];
                 int32_t partial = 0;
+                if (version == 3u && (zero & 8) != 0) zero -= 16;
                 for (uint32_t inner = 0u; inner < 128u; ++inner) {
                     uint64_t packed_offset = (uint64_t)tile * groups * 1024u +
                         (uint64_t)group * 1024u + (uint64_t)(inner / 8u) * 64u +
@@ -188,7 +216,7 @@ static int check_cpu_golden(const uint8_t *ddr, uint32_t k, uint32_t n,
             }
         }
         if (tile_shift > row_shift) row_shift = tile_shift;
-        profile_cursor += 64u + (uint64_t)groups * columns * 8u;
+        profile_cursor += 64u + (uint64_t)groups * columns * entry_bytes;
     }
     for (uint32_t column = 0u; column < n; ++column) {
         uint128_t value = magnitude128(

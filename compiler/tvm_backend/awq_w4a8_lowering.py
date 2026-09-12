@@ -53,6 +53,8 @@ MQR4_V2_PROFILE_VERSION = 2
 MQR4_V2_GROUP_SIZE = 128
 MQR4_V2_HEADER_BYTES = 64
 MQR4_V2_ENTRY_BYTES = 8
+MQR4_V3_PROFILE_VERSION = 3
+MQR4_V3_ENTRY_BYTES = 4
 MQR4_V2_STATE_BYTES = 64
 MQR4_V2_SUMMARY_BYTES = 32
 MQR4_V2_DIRECT_SCRATCH_BYTES = 64
@@ -115,6 +117,87 @@ def pack_mqr4_v2_tiled_profiles(
     for base in range(0, n, 16):
         offsets.append(len(image))
         image.extend(pack_mqr4_v2_fixed_profile(
+            scales[:, base:base + 16], zero_points[:, base:base + 16],
+            logical_n=n,
+        ))
+    return bytes(image), tuple(offsets)
+
+
+def pack_mqr4_v3_fixed_profile(
+    weight_scales: np.ndarray, signed_zero_points: np.ndarray, *,
+    logical_n: int | None = None,
+) -> bytes:
+    """Pack the lossless 32-bit MQR4 fixed-point profile.
+
+    The profiled Q31 contract guarantees bit 30 is one and bits 6:0 are zero.
+    A tile-local base shift makes the remaining shift fit four bits.  Each
+    entry is ``{shift_delta[3:0], zp[3:0], 0, M[29:7]}``, preserving the exact
+    multiplier used by v2 while placing two output columns in one L1 beat.
+    """
+
+    scales = np.asarray(weight_scales, dtype=np.float64)
+    zero_points = np.asarray(signed_zero_points)
+    if scales.ndim != 2 or scales.shape != zero_points.shape or scales.size == 0:
+        raise QuantizationContractError(
+            "MQR4 v3 scales and zero points must have one common [groups,N] shape"
+        )
+    if not np.all(np.isfinite(scales)) or np.any(scales <= 0.0):
+        raise QuantizationContractError("MQR4 v3 scales must be positive and finite")
+    if np.any(zero_points < -8) or np.any(zero_points > 7):
+        raise QuantizationContractError("MQR4 v3 signed zero point must fit INT4")
+    groups, tile_columns = (int(scales.shape[0]), int(scales.shape[1]))
+    n = tile_columns if logical_n is None else int(logical_n)
+    if n < tile_columns:
+        raise QuantizationContractError("MQR4 v3 logical N cannot be smaller than its tile")
+    fixed = [
+        [matrix_fixed_point(float(scales[group, column]))
+         for column in range(tile_columns)]
+        for group in range(groups)
+    ]
+    shifts = [item[1] for row in fixed for item in row]
+    base_shift = min(shifts)
+    if max(shifts) - base_shift > 15:
+        raise QuantizationContractError(
+            "MQR4 v3 tile shift span exceeds the four-bit delta"
+        )
+    header = [
+        MQR4_V2_MAGIC, MQR4_V3_PROFILE_VERSION, MQR4_V2_GROUP_SIZE,
+        groups, n, base_shift, 0, MQR4_V3_ENTRY_BYTES,
+    ] + [0] * 8
+    result = bytearray(struct.pack("<16I", *header))
+    for group in range(groups):
+        for column in range(tile_columns):
+            multiplier, shift = fixed[group][column]
+            if (multiplier & (1 << 30)) == 0 or multiplier & 0x7F:
+                raise QuantizationContractError(
+                    "MQR4 v3 requires normalized Q31 with seven zero LSBs"
+                )
+            word = (
+                ((multiplier >> 7) & 0x7FFFFF)
+                | ((int(zero_points[group, column]) & 0xF) << 24)
+                | ((shift - base_shift) << 28)
+            )
+            result.extend(struct.pack("<I", word))
+    return bytes(result)
+
+
+def pack_mqr4_v3_tiled_profiles(
+    weight_scales: np.ndarray, signed_zero_points: np.ndarray
+) -> tuple[bytes, tuple[int, ...]]:
+    """Pack compact tile-local profiles in output-tile-major order."""
+
+    scales = np.asarray(weight_scales)
+    zero_points = np.asarray(signed_zero_points)
+    if scales.ndim != 2 or scales.shape != zero_points.shape or scales.size == 0:
+        raise QuantizationContractError(
+            "MQR4 v3 scales and zero points must have one common [groups,N] shape"
+        )
+    n = int(scales.shape[1])
+    image = bytearray()
+    offsets: list[int] = []
+    for base in range(0, n, 16):
+        offsets.append(len(image))
+        image.extend(pack_mqr4_v3_fixed_profile(
             scales[:, base:base + 16], zero_points[:, base:base + 16],
             logical_n=n,
         ))
@@ -215,6 +298,7 @@ def build_mqr4_v2_tiled_document(
     output_scale_l1: int,
     weight_l1_alt: int | None = None,
     profile_l1_alt: int | None = None,
+    profile_entry_bytes: int = MQR4_V2_ENTRY_BYTES,
 ) -> dict[str, Any]:
     """Create an assembler-ready, explicit-DMA MQR4 v2 M=1 graph.
 
@@ -231,11 +315,14 @@ def build_mqr4_v2_tiled_document(
         raise QuantizationContractError("MQR4 v2 requires a name and K=256..4864 divisible by 128")
     if n <= 0:
         raise QuantizationContractError("MQR4 v2 N must be positive")
+    if profile_entry_bytes not in (MQR4_V2_ENTRY_BYTES, MQR4_V3_ENTRY_BYTES):
+        raise QuantizationContractError("MQR4 profile entry must be 4 or 8 bytes")
     tiles = (n + 15) // 16
     groups = k // 128
     weight_bytes = groups * tiles * 1024
     profile_tile_bytes = [
-        MQR4_V2_HEADER_BYTES + groups * min(16, n - tile * 16) * 8
+        MQR4_V2_HEADER_BYTES +
+        groups * min(16, n - tile * 16) * profile_entry_bytes
         for tile in range(tiles)
     ]
     profile_offsets: list[int] = []
@@ -352,6 +439,7 @@ def build_mqr4_v2_tiled_document(
                 "descriptor_version": 2,
                 "descriptor_addr": descriptor_ddr + 256 * descriptor_index,
                 "n": n, "k": k, "phase": phase_name,
+                "profile_entry_bytes": profile_entry_bytes,
                 "tile_column_base": base, "tile_columns": columns,
                 "first_tile": tile == 0, "last_tile": tile + 1 == tiles,
                 "total_tiles": tiles, "common_shifts": f"shifts_{tile}",

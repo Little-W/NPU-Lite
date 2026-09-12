@@ -467,11 +467,36 @@ static npu_matrix_mqr4_desc_t mqr4_test_n17_desc(void)
     return desc;
 }
 
-static void mqr4_test_stage_v2_tile(
-    uint32_t tile, uint32_t tile_columns)
+static void mqr4_test_stage_fixed_tile(
+    uint32_t tile, uint32_t tile_columns, uint8_t compact)
 {
     uint32_t group;
     uint32_t local_column;
+    uint8_t base_shift = UINT8_MAX;
+    uint32_t entry_bytes = compact != 0u
+        ? NPU_MATRIX_MQR4_COMPACT_ENTRY_BYTES
+        : NPU_MATRIX_MQR4_ENTRY_BYTES;
+
+    if (compact != 0u) {
+        for (group = 0u; group < 2u; group++) {
+            for (local_column = 0u; local_column < tile_columns;
+                 local_column++) {
+                uint32_t global_column = tile * 16u + local_column;
+                uint64_t source_entry = MQR4_PROFILE_DDR +
+                    NPU_MATRIX_MQR4_HEADER_BYTES +
+                    ((uint64_t)group * MQR4_V2_N + global_column) *
+                        NPU_MATRIX_MQR4_ENTRY_BYTES;
+                mqr4_test_float_bits_t scale;
+                int32_t multiplier;
+                uint8_t shift;
+
+                scale.bits = mqr4_test_get_u32(
+                    mqr4_test_ddr, source_entry);
+                mqr4_test_fixed_point(scale.value, &multiplier, &shift);
+                if (shift < base_shift) base_shift = shift;
+            }
+        }
+    }
 
     for (group = 0u; group < 2u; group++) {
         uint64_t source_panel = MQR4_WEIGHT_DDR +
@@ -484,19 +509,22 @@ static void mqr4_test_stage_v2_tile(
     }
     test_clear_bytes(&mqr4_test_l1[MQR4_V2_PROFILE_L1],
                      NPU_MATRIX_MQR4_HEADER_BYTES +
-                         2u * tile_columns *
-                             NPU_MATRIX_MQR4_ENTRY_BYTES);
+                         2u * tile_columns * entry_bytes);
     mqr4_test_put_u32(mqr4_test_l1, MQR4_V2_PROFILE_L1,
                       NPU_MATRIX_MQR4_MAGIC);
     mqr4_test_put_u32(mqr4_test_l1, MQR4_V2_PROFILE_L1 + 4u,
-                      NPU_MATRIX_MQR4_FIXED_PROFILE_VERSION);
+                      compact != 0u
+                          ? NPU_MATRIX_MQR4_COMPACT_PROFILE_VERSION
+                          : NPU_MATRIX_MQR4_FIXED_PROFILE_VERSION);
     mqr4_test_put_u32(mqr4_test_l1, MQR4_V2_PROFILE_L1 + 8u,
                       NPU_MATRIX_MQR4_GROUP_SIZE);
     mqr4_test_put_u32(mqr4_test_l1, MQR4_V2_PROFILE_L1 + 12u, 2u);
     mqr4_test_put_u32(mqr4_test_l1, MQR4_V2_PROFILE_L1 + 16u,
                       MQR4_V2_N);
+    mqr4_test_put_u32(mqr4_test_l1, MQR4_V2_PROFILE_L1 + 20u,
+                      compact != 0u ? base_shift : 0u);
     mqr4_test_put_u32(mqr4_test_l1, MQR4_V2_PROFILE_L1 + 28u,
-                      NPU_MATRIX_MQR4_ENTRY_BYTES);
+                      entry_bytes);
     for (group = 0u; group < 2u; group++) {
         for (local_column = 0u; local_column < tile_columns;
              local_column++) {
@@ -508,24 +536,33 @@ static void mqr4_test_stage_v2_tile(
             uint64_t target_entry = MQR4_V2_PROFILE_L1 +
                 NPU_MATRIX_MQR4_HEADER_BYTES +
                 ((uint64_t)group * tile_columns + local_column) *
-                    NPU_MATRIX_MQR4_ENTRY_BYTES;
+                    entry_bytes;
             mqr4_test_float_bits_t scale;
             int32_t multiplier;
             uint8_t shift;
 
             scale.bits = mqr4_test_get_u32(mqr4_test_ddr, source_entry);
             mqr4_test_fixed_point(scale.value, &multiplier, &shift);
-            mqr4_test_put_u32(mqr4_test_l1, target_entry,
-                              (uint32_t)multiplier);
-            mqr4_test_l1[target_entry + 4u] = shift;
-            mqr4_test_l1[target_entry + 5u] =
-                mqr4_test_ddr[source_entry + 4u];
+            if (compact != 0u) {
+                uint32_t zero = mqr4_test_ddr[source_entry + 4u] & 0x0fu;
+                uint32_t packed =
+                    (((uint32_t)multiplier >> 7u) & UINT32_C(0x007fffff)) |
+                    (zero << 24u) |
+                    ((uint32_t)(shift - base_shift) << 28u);
+                mqr4_test_put_u32(mqr4_test_l1, target_entry, packed);
+            } else {
+                mqr4_test_put_u32(mqr4_test_l1, target_entry,
+                                  (uint32_t)multiplier);
+                mqr4_test_l1[target_entry + 4u] = shift;
+                mqr4_test_l1[target_entry + 5u] =
+                    mqr4_test_ddr[source_entry + 4u];
+            }
         }
     }
 }
 
 static int mqr4_test_tiled_n17_matches_monolithic(
-    uint8_t minimum_output_shift)
+    uint8_t minimum_output_shift, uint8_t compact)
 {
     npu_matrix_mqr4_desc_t golden = mqr4_test_n17_desc();
     npu_matrix_mqr4_desc_t tiled;
@@ -621,10 +658,12 @@ static int mqr4_test_tiled_n17_matches_monolithic(
     for (tile = 0u; tile < 2u; tile++) {
         uint32_t tile_columns = tile == 0u ? 16u : 1u;
 
-        mqr4_test_stage_v2_tile(tile, tile_columns);
+        mqr4_test_stage_fixed_tile(tile, tile_columns, compact);
         tiled.weights.region_bytes = 2u * 1024u;
         tiled.profile_region_bytes = NPU_MATRIX_MQR4_HEADER_BYTES +
-            2u * tile_columns * NPU_MATRIX_MQR4_ENTRY_BYTES;
+            2u * tile_columns * (compact != 0u
+                ? NPU_MATRIX_MQR4_COMPACT_ENTRY_BYTES
+                : NPU_MATRIX_MQR4_ENTRY_BYTES);
         tiled.output.region_bytes = (uint64_t)tile_columns * 2u;
         tiled.common_shifts.region_bytes = tile_columns;
         tiled.wide_accumulators.region_bytes =
@@ -679,7 +718,7 @@ static int mqr4_test_tiled_n17_matches_monolithic(
     for (tile = 0u; tile < 2u; tile++) {
         uint32_t tile_columns = tile == 0u ? 16u : 1u;
 
-        mqr4_test_stage_v2_tile(tile, tile_columns);
+        mqr4_test_stage_fixed_tile(tile, tile_columns, compact);
         (void)memcpy(&mqr4_test_l1[MQR4_V2_WIDE_L1],
                      &mqr4_test_ddr[MQR4_WIDE_DDR +
                                     (uint64_t)tile * 16u *
@@ -690,7 +729,9 @@ static int mqr4_test_tiled_n17_matches_monolithic(
                      tile_columns);
         tiled.weights.region_bytes = 2u * 1024u;
         tiled.profile_region_bytes = NPU_MATRIX_MQR4_HEADER_BYTES +
-            2u * tile_columns * NPU_MATRIX_MQR4_ENTRY_BYTES;
+            2u * tile_columns * (compact != 0u
+                ? NPU_MATRIX_MQR4_COMPACT_ENTRY_BYTES
+                : NPU_MATRIX_MQR4_ENTRY_BYTES);
         tiled.output.region_bytes = (uint64_t)tile_columns * 2u;
         tiled.common_shifts.region_bytes = tile_columns;
         tiled.wide_accumulators.region_bytes =
@@ -1170,12 +1211,22 @@ int test_matrix_mqr4(void)
         return line;
     }
     mqr4_test_build_n17_fixture();
-    line = mqr4_test_tiled_n17_matches_monolithic(0u);
+    line = mqr4_test_tiled_n17_matches_monolithic(0u, 0u);
+    if (line != 0) {
+        return line;
+    }
+    mqr4_test_build_n17_fixture();
+    line = mqr4_test_tiled_n17_matches_monolithic(0u, 1u);
     if (line != 0) {
         return line;
     }
     mqr4_test_build_n17_dense_fixture();
-    line = mqr4_test_tiled_n17_matches_monolithic(64u);
+    line = mqr4_test_tiled_n17_matches_monolithic(64u, 0u);
+    if (line != 0) {
+        return line;
+    }
+    mqr4_test_build_n17_dense_fixture();
+    line = mqr4_test_tiled_n17_matches_monolithic(64u, 1u);
     if (line != 0) {
         return line;
     }

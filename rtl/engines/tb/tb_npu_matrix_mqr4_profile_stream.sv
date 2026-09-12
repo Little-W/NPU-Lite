@@ -127,23 +127,23 @@ module tb_npu_matrix_mqr4_profile_stream;
     desc = '0;
     for (integer index=0; index<4096; index++) mem[index] = 8'd0;
 
-    /* One-tile READY state and two K=128 groups.  This test stops when the
-     * first group's 16 entries have been loaded. */
+    /* One-tile READY state and two K=128 groups.  Compact v3 carries two
+     * output-column entries in each 64-bit L1 response. */
     write_u32(STATE_BASE+0,32'h5354_344d);
     write_u32(STATE_BASE+4,32'd2);
     write_u32(STATE_BASE+8,32'd1);
     write_u32(STATE_BASE+12,32'd1);
     write_u64(STATE_BASE+24,64'h0000_001e_4000_0000);
     write_u32(PROFILE_BASE+0,32'h3452_514d);
-    write_u32(PROFILE_BASE+4,32'd2);
+    write_u32(PROFILE_BASE+4,32'd3);
     write_u32(PROFILE_BASE+8,32'd128);
     write_u32(PROFILE_BASE+12,32'd2);
     write_u32(PROFILE_BASE+16,32'd16);
-    write_u32(PROFILE_BASE+28,32'd8);
+    write_u32(PROFILE_BASE+20,32'd30);
+    write_u32(PROFILE_BASE+28,32'd4);
     for (integer column=0; column<16; column++) begin
-      write_u32(PROFILE_BASE+64+column*8,32'h4000_0000+column*128);
-      mem[PROFILE_BASE+68+column*8] = 8'(30+column%4);
-      mem[PROFILE_BASE+69+column*8] = 8'(column%16-8);
+      write_u32(PROFILE_BASE+64+column*4,
+        32'(((column%4)<<28) | (((column%16-8)&15)<<24) | column));
     end
 
     put8('h00,8'd2); put8('h01,8'd2); put16('h02,16'd256);
@@ -153,7 +153,7 @@ module tb_npu_matrix_mqr4_profile_stream;
     put32('h40,32'd1); put32('h44,32'd16); put32('h48,32'd256);
     put32('h50,32'd0); put32('h54,32'd16); put32('h58,32'd1);
     put32('h5c,32'd3); put64('h60,64'd1024); put64('h68,64'd2048);
-    put64('h70,64'd320); put64('h78,64'd64); put64('h80,64'd256);
+    put64('h70,64'd192); put64('h78,64'd64); put64('h80,64'd256);
     put64('h88,64'd256); put64('h90,64'(SHIFT_BASE));
     put64('ha0,64'(SCALE_BASE)); put32('ha8,32'd16);
     put32('hb0,32'd1); put64('hb8,64'(STATE_BASE)); put32('hc0,32'd64);
@@ -173,8 +173,8 @@ module tb_npu_matrix_mqr4_profile_stream;
     if (timeout == 200)
       $fatal(1,"profile stream did not advance to activation reads count=%0d state=%0d status=%0d",
              profile_req_count,dut.state_q,done_status);
-    if (profile_req_count != 16)
-      $fatal(1,"profile request count=%0d expected=16",profile_req_count);
+    if (profile_req_count != 8)
+      $fatal(1,"profile request count=%0d expected=8",profile_req_count);
     for (integer column=0; column<16; column++) begin
       if (dut.weight_multiplier_q[column] !==
             31'(32'h4000_0000+column*128) ||
@@ -184,14 +184,14 @@ module tb_npu_matrix_mqr4_profile_stream;
                column,dut.weight_multiplier_q[column],
                dut.weight_shift_q[column],dut.weight_zero_q[column]);
     end
-    $display("PASS: MQR4 profile stream accepted 16 ordered entries in 16 cycles");
+    $display("PASS: compact MQR4 profile accepted 16 entries in 8 beats");
 
     /* Invalid entry 2 is observed while entry 3 is accepted.  The controller
      * must stop there, consume entry 3's already committed response, and only
      * then report BAD_DESC so the shared response FIFO is empty. */
     reset_n = 1'b0;
     repeat (3) @(posedge clk);
-    write_u32(PROFILE_BASE+64+2*8,32'd0);
+    write_u32(PROFILE_BASE+64+2*4,32'h0080_0000);
     reset_n = 1'b1;
     @(negedge clk); task_valid = 1'b1;
     @(negedge clk); task_valid = 1'b0;
@@ -203,8 +203,8 @@ module tb_npu_matrix_mqr4_profile_stream;
     if (!done_valid || done_status != NPU_STATUS_BAD_DESC)
       $fatal(1,"bad profile did not fail closed status=%0d state=%0d",
              done_status,dut.state_q);
-    if (profile_req_count != 4 || rsp_valid)
-      $fatal(1,"bad profile drain count=%0d rsp_valid=%0b expected=4/0",
+    if (profile_req_count != 3 || rsp_valid)
+      $fatal(1,"bad profile drain count=%0d rsp_valid=%0b expected=3/0",
              profile_req_count,rsp_valid);
     $display("PASS: bad profile stops issue and drains accepted lookahead");
     $finish;

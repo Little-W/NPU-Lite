@@ -1132,11 +1132,20 @@ def encode_mqr4_descriptor(
         )
         if state_bytes < 64 or summary_bytes < total_tiles * 32:
             raise fail(location, "v2 requires a 64-byte state and one 32-byte summary per tile")
-        groups = k // 128
-        if phase == 1:
-            minimums = {
-                "weights": groups * 1024,
-                "profile": 64 + groups * columns * 8,
+            groups = k // 128
+            profile_entry_bytes = parse_int(
+                fields.get("profile_entry_bytes", 8),
+                f"{location}.profile_entry_bytes", 4, 8,
+            )
+            if profile_entry_bytes not in (4, 8):
+                raise fail(
+                    f"{location}.profile_entry_bytes",
+                    "must be 4 (compact v3) or 8 (legacy v2)",
+                )
+            if phase == 1:
+                minimums = {
+                    "weights": groups * 1024,
+                    "profile": 64 + groups * columns * profile_entry_bytes,
                 "activation_codes": k,
                 "wide_accumulators": columns * 16,
                 "common_shifts": columns,

@@ -34,8 +34,9 @@ from compiler.traditional.npu_model_compiler import pack_direct_panel_b_values
 from compiler.tvm_backend.awq_w4a8_lowering import (
     AwqGemmWeights,
     MQR4_V2_STATE_BYTES,
+    MQR4_V3_ENTRY_BYTES,
     pack_m4ts_v2_initial_state,
-    pack_mqr4_v2_tiled_profiles,
+    pack_mqr4_v3_tiled_profiles,
     build_mqr4_v2_tiled_document,
     load_awq_gemm_safetensors,
 )
@@ -361,7 +362,7 @@ def build_composition_linear_soc_package(
     golden_output, golden_scale = _mqr4_cpu_golden(
         awq_weights, source, clipping_ratio
     )
-    profile, _profile_offsets = pack_mqr4_v2_tiled_profiles(
+    profile, _profile_offsets = pack_mqr4_v3_tiled_profiles(
         awq_weights.scales, awq_weights.signed_zero_points
     )
     tiles = (n + 15) // 16
@@ -399,6 +400,7 @@ def build_composition_linear_soc_package(
         shifts_l1=L1_LAYOUT["shift"], summaries_l1=L1_LAYOUT["summary"],
         output_l1=L1_LAYOUT["output"],
         output_scale_l1=L1_LAYOUT["output_scale"],
+        profile_entry_bytes=MQR4_V3_ENTRY_BYTES,
     )
     _bind_ddr_selectors(document)
     document["tensors"]["output_scale_ddr"] = {
