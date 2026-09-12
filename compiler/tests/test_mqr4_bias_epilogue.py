@@ -1,0 +1,147 @@
+"""Frozen-ISA tests for the MQR4 v2 FP32 bias epilogue."""
+
+from __future__ import annotations
+
+import struct
+import unittest
+
+from compiler.traditional import npu_assembler
+from compiler.tvm_backend.awq_w4a8_lowering import (
+    build_mqr4_v2_tiled_document,
+)
+from compiler.tvm_backend.mqr4_bias_epilogue import (
+    Mqr4BiasEpilogueError,
+    add_mqr4_v2_bias_epilogue,
+    pack_mqr4_bias_epilogue_constants,
+)
+
+
+def _document(name: str, n: int) -> dict:
+    return build_mqr4_v2_tiled_document(
+        name=name,
+        k=896,
+        n=n,
+        source_ddr=0x0001_0000,
+        weight_ddr=0x0002_0000,
+        profile_ddr=0x0010_0000,
+        state_ddr=0x0018_0000,
+        output_ddr=0x0019_0000,
+        descriptor_ddr=0x0020_0000,
+        wide_spill_ddr=0x0030_0000,
+        shift_spill_ddr=0x0040_0000,
+        source_l1=0x10000,
+        weight_l1=0x16000,
+        profile_l1=0x1F800,
+        state_l1=0x20B40,
+        codes_l1=0x14C00,
+        wide_l1=0x20B80,
+        shifts_l1=0x33B80,
+        summaries_l1=0x34E80,
+        output_l1=0x37480,
+        output_scale_l1=0x374C0,
+    )
+
+
+def _add_epilogue(document: dict, name: str, n: int) -> dict:
+    return add_mqr4_v2_bias_epilogue(
+        document,
+        name=name,
+        n=n,
+        bias_ddr=0x0050_0000,
+        ones_ddr=0x0060_0000,
+        output_ddr=0x0070_0000,
+        widened_l1=0x38000,
+        fp32_output_l1=0x38100,
+        ones_l1=0x38200,
+    )
+
+
+class Mqr4BiasEpilogueTests(unittest.TestCase):
+    def test_qkv_compile_to_dma_widen_and_existing_fp32_mac(self) -> None:
+        for name, n in (("q_proj", 896), ("k_proj", 128), ("v_proj", 128)):
+            with self.subTest(name=name):
+                original = _document(name, n)
+                document = _add_epilogue(original, name, n)
+                # The full-token composer uses this frozen in-order stream
+                # form so a wide projection does not consume one event ID
+                # per edge of a hundreds-command Linear chain.
+                for operation in document["operations"]:
+                    operation.pop("depends_on", None)
+                    operation["flags"] = {"ordered": True}
+                compiled, image = npu_assembler.compile_document(document)
+                tiles = (n + 15) // 16
+
+                self.assertEqual(original["tensors"]["output_scale"]["region_bytes"], 4)
+                self.assertEqual(document["tensors"]["output_scale"]["region_bytes"], 16)
+                self.assertEqual(len(image), 16 * len(compiled))
+                self.assertEqual(
+                    document["metadata"]["mqr4_bias_epilogue"]["contract"],
+                    "int16-sign-extend.fp32-mac-row-scale-bias.v1",
+                )
+                self.assertFalse(
+                    document["metadata"]["mqr4_bias_epilogue"][
+                        "matrix_descriptor_extended"
+                    ]
+                )
+
+                matrix = [item for item in compiled if item.engine_opcode == 0x47]
+                self.assertTrue(matrix)
+                # The legacy bias address/size slots remain zero in every MQR4
+                # descriptor; the epilogue does not alter the Matrix ABI.
+                self.assertTrue(
+                    all(struct.unpack_from("<Q", item.descriptor, 0x98)[0] == 0
+                        for item in matrix)
+                )
+                self.assertTrue(
+                    all(struct.unpack_from("<I", item.descriptor, 0xAC)[0] == 0
+                        for item in matrix)
+                )
+
+                by_name = {item.name: item for item in compiled}
+                for tile in range(tiles):
+                    widen = by_name[f"{name}_bias_epilogue_widen_{tile}"]
+                    _low, high = struct.unpack("<QQ", widen.command)
+                    self.assertEqual((high >> 16) & 0x3, 3)  # INT16 source
+                    self.assertEqual((widen.payload >> 2) & 0x3, 2)  # INT32 dest
+
+                    mac = by_name[f"{name}_bias_epilogue_mac_{tile}"]
+                    self.assertEqual(mac.engine_opcode, 0x8B)
+                    self.assertEqual(mac.payload & 0x7, 0x7)
+                    self.assertEqual(
+                        (mac.payload >> 3) & 0xFFFF,
+                        document["tensors"]["output_scale"]["addr"] >> 4,
+                    )
+                    store = by_name[f"{name}_dma_output_{tile}"]
+                    _low, high = struct.unpack("<QQ", store.command)
+                    self.assertEqual((high >> 16) & 0x3, 2)
+                    self.assertEqual((store.payload >> 2) & 0x3, 2)
+
+    def test_compile_time_constants_are_raw_finite_fp32(self) -> None:
+        bias, ones = pack_mqr4_bias_epilogue_constants(
+            [1.0, -2.0, 0.5, 3.0, -0.25]
+        )
+        self.assertEqual(
+            struct.unpack("<5I", bias),
+            (0x3F800000, 0xC0000000, 0x3F000000, 0x40400000, 0xBE800000),
+        )
+        self.assertEqual(struct.unpack("<16I", ones), (0x3F800000,) * 16)
+        with self.assertRaisesRegex(Mqr4BiasEpilogueError, "finite FP32"):
+            pack_mqr4_bias_epilogue_constants([float("inf")])
+
+    def test_rejects_misaligned_scale_or_missing_final_store(self) -> None:
+        document = _document("q_proj", 17)
+        document["tensors"]["output_scale"]["addr"] += 4
+        with self.assertRaisesRegex(Mqr4BiasEpilogueError, "output_scale"):
+            _add_epilogue(document, "q_proj", 17)
+
+        document = _document("q_proj", 17)
+        document["operations"] = [
+            item for item in document["operations"]
+            if item["name"] != "q_proj_dma_output_1"
+        ]
+        with self.assertRaisesRegex(Mqr4BiasEpilogueError, "expected 2"):
+            _add_epilogue(document, "q_proj", 17)
+
+
+if __name__ == "__main__":
+    unittest.main()
