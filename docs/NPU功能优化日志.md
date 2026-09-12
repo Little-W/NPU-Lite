@@ -3072,3 +3072,47 @@ bit-exact 用例，二者均经过真实 8 物理 PE Direct 子任务。CModel �
   完成 285 条命令和 896 个输出，NPU program 为 **416,321 cycles**、仿真端点为
   **475,138 cycles**。后者和修复前能够侥幸避开该握手时序的成功样例周期完全相同，因此修复
   消除了响应时序相关死锁，没有降低正常路径吞吐。
+
+### Q25FUL1 全 24 层七投影 MQR4 主图结构绑定
+
+- 完整 token 主图的 MQR4 替换逻辑已从 layer0 泛化为任意连续 decoder 层；24 层结构门禁逐层
+  将 `q/k/v/o/gate/up/down` 七类 Linear 插入同层 Norm、Attention、SwiGLU 和 residual 的既有
+  L1 边界，并删除对应旧 composition/pack/requant 操作。全层结构回归确认 168 个绑定的
+  `linear_index` 为 `0..167`、每层投影顺序固定，所有层旧 `full.layer*.composition.*` 运算均为
+  0，避免 MQR3 与 MQR4 重复执行。
+- 全图清单按实际片段汇总为 168 条 `DYNAMIC_A8`、38,184 条 `MQR4_GEMM` 和 38,352 个外部
+  descriptor（9,818,112 byte）；descriptor 数严格等于动态量化与矩阵命令之和。任一层缺少
+  投影、绑定索引不连续、命令/descriptor 数不符都会拒绝生成。共享 MQR4 scratch 沿用 layer0
+  已验证的 1 MiB L1 布局：最大声明终点 `0xF1900`，各层按执行顺序复用，不为 24 层复制空间。
+- 对真实 v7 composition 的全部 168 个 decoder Linear 进行了独立源数据审计。原始 W4 共
+  178,913,280 byte；每块仅作 `[group,tile] -> [tile,group]` 的 1 KiB panel 置换后再反向置换，
+  168/168 均逐 byte 恢复原始 code，未重新量化。静态 scale/zero-point 仍从各自 MQR3 record
+  恢复，`activation_scale * recovered_weight_scale / output_scale` 与原编码 ratio 的全局最大
+  绝对误差为 `2.842170943040401e-14`。
+- 按 Linear 执行顺序且禁止单块跨 16 MiB 窗口的 decoder-only 地址审计占 198,541,312 byte、
+  12 个 weight window，处于 16-window 硬件上限内。它不等同于完整物理镜像：LM-head 仍需和
+  decoder 权重联合装箱，MQR4 profile/descriptor 也需补齐 KV window 调度。因此 24 层结构候选
+  仍保持 `whole_token_executable=false`、`whole_token_capability=false`；未绑定真实全层片段时
+  在 `all_decoder_mqr4_real_weight_profile_binding` 失败关闭，即使真实片段齐全也会继续在
+  `mixed_decoder_lm_head_weight_image_binding` 失败关闭，不能越过 SoC descriptor relocation 与
+  24 层 CModel 数值验证。
+- 定向单元测试 11 项全部通过，覆盖 layer0 兼容路径、24 层 168-Linear 替换、精确清单计数、
+  非连续索引拒绝及原有结构编译。真实审计保存在
+  `.work/logs/qwen25_all_decoder_mqr4_source_audit_20260912.json`。
+
+### MQR4 定点 scale 乘法改为 radix-4 Booth
+
+- MQR4 宽定点合并原先使用 31 轮 radix-2 shift/add 完成一次 128×31 bit scale 乘法。该单通路
+  在真实 `o_proj K=896,N=896` 中占据 236,577 个状态周期，是 CModel 周期估计偏乐观、SoC
+  MQR4 吞吐偏低的主要来源之一。
+- scale 单元改为 16 轮 radix-4 modified Booth。每轮只选择 `0/±A/±2A` 并复用一个 160-bit
+  加减通路，不引入并行 128×31 乘法器或 DSP 依赖；符号、128-bit 饱和边界与结果位级合同保持
+  不变。新增 110 组边界及随机乘积回归，并把该目标加入 Matrix 引擎标准测试集合。
+- CModel 的 MQR4 tiled descriptor 周期模型同步为每次 scale 操作 16 个 Booth digit 加启动、结果
+  消费共 18 个控制周期，分别覆盖 ACCUM、REDUCE 和 FINAL 阶段，避免性能预算继续使用旧近似值。
+- 启用 DDR 时序的真实 `o_proj` SoC 回归仍逐元素 bit-exact，NPU program 从 **523,462** 降至
+  **416,321 cycles**，减少 **107,141 cycles（20.47%）**；仿真端点从 584,086 降至
+  475,138 cycles。阶段统计为 ACCUM 289,296、REDUCE 1,673、FINAL 39,256，其中 scale-mul
+  状态 129,042 cycles；Direct PE 活跃槽为 28,928/28,928，空间利用率 100%。这项优化确认了
+  当前单 scale 通路仍是整 token 性能风险，后续需要在综合面积和 100 MHz 时序约束下评估多 lane
+  或复用 PE 加法链，不能仅依据单 Linear 的 20.47% 改善宣称达到 2.1 token/s。

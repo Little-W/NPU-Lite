@@ -50,7 +50,7 @@ MV_ENGINE_SRCS := \
 	context/npu_mv_memory_path.sv \
 	context/npu_matrix_vector_engine.sv
 
-.PHONY: all test lint dma dma-engine dma-stream matrix matrix-direct-array matrix-requant matrix-mqr4-wide matrix-mqr4-exec matrix-mqr4-desc \
+.PHONY: all test lint dma dma-engine dma-stream matrix matrix-direct-array matrix-requant matrix-mqr4-wide matrix-mqr4-scale matrix-mqr4-exec matrix-mqr4-desc \
 	matrix-cache-credit base-mul \
 	outer-pe-packed vector vector-fast vector-serial complex \
 	complex-input-cache complex-rope-pipeline complex-rope-stream fp32-add-pipeline \
@@ -60,7 +60,7 @@ MV_ENGINE_SRCS := \
 
 all: test
 
-test: dma matrix matrix-direct-array matrix-cache-credit matrix-requant matrix-mqr4-wide matrix-mqr4-exec matrix-mqr4-desc base-mul outer-pe-packed \
+test: dma matrix matrix-direct-array matrix-cache-credit matrix-requant matrix-mqr4-wide matrix-mqr4-scale matrix-mqr4-exec matrix-mqr4-desc base-mul outer-pe-packed \
 	vector vector-serial complex complex-input-cache complex-rope-pipeline \
 	complex-rope-stream fp32-add-pipeline fp32-mul-pipeline mixed-fma-pipeline \
 	complex-fp32-add-stream complex-fp32-mac-stream mv-infra
@@ -158,6 +158,14 @@ matrix-mqr4-wide:
 		matrix/npu_matrix_mqr4_summary_reduce.sv matrix/npu_matrix_mqr4_final_rne.sv \
 		tb/tb_npu_matrix_mqr4_wide_reduce.sv
 	vvp $(OBJ_ROOT)/matrix-mqr4-wide/tb_npu_matrix_mqr4_wide_reduce.vvp
+
+matrix-mqr4-scale:
+	mkdir -p $(OBJ_ROOT)/matrix-mqr4-scale
+	iverilog -g2012 -s tb_npu_matrix_mqr4_scale_mul \
+		-o $(OBJ_ROOT)/matrix-mqr4-scale/tb_npu_matrix_mqr4_scale_mul.vvp \
+		matrix/npu_matrix_mqr4_scale_mul.sv \
+		tb/tb_npu_matrix_mqr4_scale_mul.sv
+	vvp $(OBJ_ROOT)/matrix-mqr4-scale/tb_npu_matrix_mqr4_scale_mul.vvp
 
 matrix-mqr4-exec:
 	mkdir -p $(OBJ_ROOT)/matrix-mqr4-exec

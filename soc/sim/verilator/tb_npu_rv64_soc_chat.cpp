@@ -2,6 +2,7 @@
 #include "verilated.h"
 
 #include <chrono>
+#include <array>
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
@@ -346,6 +347,10 @@ int main(int argc, char **argv)
     std::string previous_profile_line;
     AcceptanceSnapshot full_phase_previous;
     AcceptanceSnapshot full_turn_begin;
+#ifdef NPU_SOC_QWEN25_MQR4_SMOKE
+    std::array<std::uint64_t, 55> mqr4_state_cycles{};
+    std::array<std::uint64_t, 4> mqr4_phase_cycles{};
+#endif
     bool full_turn_started = false;
     std::string previous_full_control_line;
     const auto profile_snapshot = [&](std::uint64_t cycle) {
@@ -437,6 +442,14 @@ int main(int argc, char **argv)
         if (cycle == 100) top.reset_n_i = 1;
         top.eval();
         advance_half_cycle();
+#ifdef NPU_SOC_QWEN25_MQR4_SMOKE
+        if (top.npu_mqr4_state_o != 0U && top.npu_mqr4_state_o != 54U) {
+            if (top.npu_mqr4_state_o < mqr4_state_cycles.size())
+                ++mqr4_state_cycles[top.npu_mqr4_state_o];
+            if (top.npu_mqr4_phase_o < mqr4_phase_cycles.size())
+                ++mqr4_phase_cycles[top.npu_mqr4_phase_o];
+        }
+#endif
         top.clk_i = 1;
         top.eval();
         advance_half_cycle();
@@ -665,6 +678,10 @@ int main(int argc, char **argv)
                       << "/" << unsigned(top.npu_task_ack_ready_o)
                       << " ack_id=" << top.npu_task_ack_id_o
                       << " completion_id=" << top.npu_completion_id_o
+#ifdef NPU_SOC_QWEN25_MQR4_SMOKE
+                      << " mqr4_state=" << unsigned(top.npu_mqr4_state_o)
+                      << " mqr4_phase=" << unsigned(top.npu_mqr4_phase_o)
+#endif
                       << " pc=0x" << std::hex << top.cpu_if_pc_o << std::dec
                       << '\n' << std::flush;
         }
@@ -680,6 +697,14 @@ int main(int argc, char **argv)
 #ifdef NPU_SOC_QWEN25_MQR4_SMOKE
                       << " host_linear_per_s="
                       << (wall_seconds == 0.0 ? 0.0 : 1.0 / wall_seconds)
+                      << " mqr4_accum_cycles=" << mqr4_phase_cycles[1]
+                      << " mqr4_reduce_cycles=" << mqr4_phase_cycles[2]
+                      << " mqr4_final_cycles=" << mqr4_phase_cycles[3]
+                      << " mqr4_scale_mul_cycles="
+                      << (mqr4_state_cycles[16] + mqr4_state_cycles[17] +
+                          mqr4_state_cycles[34] + mqr4_state_cycles[35] +
+                          mqr4_state_cycles[48] + mqr4_state_cycles[49])
+                      << " mqr4_direct_wait_cycles=" << mqr4_state_cycles[14]
 #else
                       << " host_token_per_s="
                       << (wall_seconds == 0.0 ? 0.0 : tokens / wall_seconds)

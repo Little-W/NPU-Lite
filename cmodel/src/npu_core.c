@@ -1649,6 +1649,10 @@ static uint64_t npu_complex_timing(const npu_model_t *model,
 uint64_t npu_estimate_task_cycles(const npu_model_t *model,
                                   const npu_task_request_t *request)
 {
+    /* The RTL MQR4 scale unit is a 16-digit radix-4 Booth loop.  One start
+     * cycle and one result-consume cycle surround those digits, so every
+     * scalar fixed-point scale operation occupies 18 controller cycles. */
+    const uint64_t mqr4_scale_mul_cycles = 18u;
     uint64_t descriptor_cycles;
     uint64_t engine_cycles;
 
@@ -1699,15 +1703,24 @@ uint64_t npu_estimate_task_cycles(const npu_model_t *model,
                     uint64_t dot_issue = npu_timing_mul_limit(
                         npu_ceil_div_u64(desc->k, 8u), physical_columns);
                     uint64_t fixed_scale = npu_timing_mul_limit(
-                        group_count, physical_columns);
+                        npu_timing_mul_limit(group_count,
+                                             desc->tile_columns),
+                        mqr4_scale_mul_cycles);
                     engine_cycles = npu_timing_add_limit(
                         npu_timing_add_limit(dot_issue, fixed_scale), 12u);
                 } else if (desc->phase == NPU_MATRIX_MQR4_PHASE_REDUCE) {
                     engine_cycles = npu_timing_add_limit(
-                        npu_ceil_div_u64(desc->total_tiles, 8u), 10u);
+                        npu_timing_add_limit(
+                            npu_ceil_div_u64(desc->total_tiles, 8u),
+                            mqr4_scale_mul_cycles),
+                        10u);
                 } else if (desc->phase == NPU_MATRIX_MQR4_PHASE_FINAL) {
                     engine_cycles = npu_timing_add_limit(
-                        npu_timing_mul_limit(physical_columns, 6u), 9u);
+                        npu_timing_add_limit(
+                            npu_timing_mul_limit(desc->tile_columns,
+                                                 mqr4_scale_mul_cycles),
+                            npu_timing_mul_limit(physical_columns, 6u)),
+                        9u);
                 } else {
                     engine_cycles = 1u;
                 }

@@ -46,7 +46,9 @@ module tb_npu_rv64_soc_chat (
     output logic        npu_task_ack_valid_o,
     output logic        npu_task_ack_ready_o,
     output logic [11:0] npu_task_ack_id_o,
-    output logic [11:0] npu_completion_id_o
+    output logic [11:0] npu_completion_id_o,
+    output logic [6:0]  npu_mqr4_state_o,
+    output logic [1:0]  npu_mqr4_phase_o
 );
     logic dma_active_q;
     logic matrix_active_q;
@@ -123,6 +125,10 @@ module tb_npu_rv64_soc_chat (
     assign npu_task_ack_ready_o = u_dut.u_npu.task_ack_ready;
     assign npu_task_ack_id_o = u_dut.u_npu.program_task_ack_command_id;
     assign npu_completion_id_o = u_dut.u_npu.completion_command_id;
+    assign npu_mqr4_state_o =
+        u_dut.u_npu.u_matrix_vector_engine.u_matrix_engine.u_mqr4_controller.state_q;
+    assign npu_mqr4_phase_o =
+        u_dut.u_npu.u_matrix_vector_engine.u_matrix_engine.u_mqr4_controller.desc_phase;
     always_ff @(posedge clk_i or negedge reset_n_i) begin
         if (!reset_n_i) begin
             npu_command_accept_count_o <= 64'd0;

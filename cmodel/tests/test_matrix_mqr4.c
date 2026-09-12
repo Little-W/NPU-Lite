@@ -894,6 +894,18 @@ static int mqr4_test_static_descriptor(void)
     TEST_CHECK(request.desc.matrix_mqr4.weights.space == NPU_SPACE_DDR);
     TEST_CHECK(request.desc.matrix_mqr4.source.space == NPU_SPACE_L1);
     TEST_CHECK(npu_estimate_task_cycles(&mqr4_test_model, &request) == 194u);
+    request.desc.matrix_mqr4.descriptor_version =
+        NPU_MATRIX_MQR4_DESC_VERSION_TILED;
+    request.desc.matrix_mqr4.tile_columns = QWEN25_MQR4_FIXTURE_N;
+    request.desc.matrix_mqr4.total_tiles = 1u;
+    request.desc.matrix_mqr4.phase = NPU_MATRIX_MQR4_PHASE_ACCUM;
+    TEST_CHECK(npu_estimate_task_cycles(&mqr4_test_model, &request) == 187u);
+    request.desc.matrix_mqr4.phase = NPU_MATRIX_MQR4_PHASE_REDUCE;
+    TEST_CHECK(npu_estimate_task_cycles(&mqr4_test_model, &request) == 64u);
+    request.desc.matrix_mqr4.phase = NPU_MATRIX_MQR4_PHASE_FINAL;
+    TEST_CHECK(npu_estimate_task_cycles(&mqr4_test_model, &request) == 104u);
+    request.desc.matrix_mqr4.descriptor_version = 1u;
+    request.desc.matrix_mqr4.phase = 0u;
     (void)memcpy(mqr4_test_ddr + 0x4000u, wire, sizeof(wire));
     start_cycle = mqr4_test_model.cycle;
     TEST_CHECK_STATUS(
