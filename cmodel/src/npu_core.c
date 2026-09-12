@@ -1650,13 +1650,12 @@ static uint64_t npu_complex_timing(const npu_model_t *model,
 uint64_t npu_estimate_task_cycles(const npu_model_t *model,
                                   const npu_task_request_t *request)
 {
-    /* Four scale lanes match the four physical Matrix PEs.  The normalized
-     * Q31 contract removes seven fixed zero bits: a narrow INT32 partial uses
-     * twelve radix-4 digits plus launch/retire, while a signed 64-bit value
-     * reuses the same 32x24 limb datapath twice. */
-    const uint64_t mqr4_narrow_scale_cycles = 16u;
-    const uint64_t mqr4_wide_scale_cycles = 26u;
-    const uint64_t mqr4_final_scale_cycles = 31u;
+    /* Four scale lanes match the four physical Matrix PEs.  M24 is consumed
+     * by one shared 32x8 multiplier in three byte steps per 32-bit limb;
+     * combine/sign and controller launch/retire stages are included here. */
+    const uint64_t mqr4_narrow_scale_cycles = 9u;
+    const uint64_t mqr4_wide_scale_cycles = 10u;
+    const uint64_t mqr4_final_scale_cycles = 15u;
     const uint64_t mqr4_scale_lanes = 4u;
     uint64_t descriptor_cycles;
     uint64_t engine_cycles;

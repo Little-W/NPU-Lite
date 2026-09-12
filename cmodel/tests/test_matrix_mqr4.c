@@ -941,16 +941,16 @@ static int mqr4_test_static_descriptor(void)
     request.desc.matrix_mqr4.tile_columns = QWEN25_MQR4_FIXTURE_N;
     request.desc.matrix_mqr4.total_tiles = 1u;
     request.desc.matrix_mqr4.phase = NPU_MATRIX_MQR4_PHASE_ACCUM;
-    TEST_CHECK(npu_estimate_task_cycles(&mqr4_test_model, &request) == 95u);
+    TEST_CHECK(npu_estimate_task_cycles(&mqr4_test_model, &request) == 88u);
     request.desc.matrix_mqr4.phase = NPU_MATRIX_MQR4_PHASE_REDUCE;
-    TEST_CHECK(npu_estimate_task_cycles(&mqr4_test_model, &request) == 72u);
+    TEST_CHECK(npu_estimate_task_cycles(&mqr4_test_model, &request) == 56u);
     request.desc.matrix_mqr4.phase = NPU_MATRIX_MQR4_PHASE_FINAL;
-    TEST_CHECK(npu_estimate_task_cycles(&mqr4_test_model, &request) == 81u);
+    TEST_CHECK(npu_estimate_task_cycles(&mqr4_test_model, &request) == 65u);
     for (tile_columns = 1u; tile_columns <= 16u; tile_columns++) {
         uint64_t physical_batches = (tile_columns + 3u) / 4u;
         uint64_t scale_batches = (tile_columns + 3u) / 4u;
         uint64_t dot_cycles = 16u * physical_batches;
-        uint64_t scale_cycles = 16u * scale_batches;
+        uint64_t scale_cycles = 9u * scale_batches;
         request.desc.matrix_mqr4.tile_columns = tile_columns;
         request.desc.matrix_mqr4.phase = NPU_MATRIX_MQR4_PHASE_ACCUM;
         TEST_CHECK(npu_estimate_task_cycles(&mqr4_test_model, &request) ==
@@ -959,7 +959,7 @@ static int mqr4_test_static_descriptor(void)
                    47u);
         request.desc.matrix_mqr4.phase = NPU_MATRIX_MQR4_PHASE_FINAL;
         TEST_CHECK(npu_estimate_task_cycles(&mqr4_test_model, &request) ==
-                   31u * scale_batches + 6u * physical_batches + 44u);
+                   15u * scale_batches + 6u * physical_batches + 44u);
     }
     request.desc.matrix_mqr4.tile_columns = QWEN25_MQR4_FIXTURE_N;
     request.desc.matrix_mqr4.descriptor_version = 1u;

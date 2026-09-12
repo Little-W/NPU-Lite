@@ -3621,3 +3621,24 @@ bit-exact 用例，二者均经过真实 8 物理 PE Direct 子任务。CModel �
   **76,817 LUT / 60,299 FF / 5 BRAM36 / 38 DSP，WNS +0.355 ns**，setup 端点全部通过。
   当前变化完成了 Matrix 顶层 100 MHz 局部时序门禁，但 LUT 仍高于 60k；下一步须从
   MQR4 scale/final 和仍独立存在的 scalar path 回收面积，并用完整 SoC 实现复核 WNS。
+
+## 2026-09-13：MQR4 精确缩放器字节流水
+
+- MQR4 继续保持 `M31=M24<<7` 的逐 bit 精确合同，但每 lane 不再用 12 个 radix-4 周期
+  消费 24-bit 有效乘数。新数据通路复用一个 `32x8` 乘法器，按三个 byte cycle 形成一个
+  32-bit limb 的乘积；signed 64-bit 输入顺序处理低、高 limb，并在寄存的 combine/sign
+  阶段合并。物理乘法器任一操作数不超过 32 bit，也没有恢复已删除的 128-bit 乘法路径。
+- 1013 组随机与边界向量逐 bit 通过；narrow/wide 的 scale core 等待周期由 `13/25` 缩短为
+  **`6/9`**。CModel MQR4 周期合同同步为 ACCUM scale 9 cycle、wide scale 10 cycle、FINAL
+  scale 15 cycle，完整 CModel **44/44** 通过；RTL compact-profile 与完整
+  `K=256,N=17` 回归继续通过，Direct 复用计数保持 `direct=4, pe_issue=64`。
+- 独立 scale OOC 从 **684 LUT / 322 FF / 0 DSP、WNS +2.207 ns** 变为
+  **643 LUT / 448 FF / 2 DSP、WNS +0.967 ns**。同一 `xc7a200t-3`、10 ns 时钟、
+  0.2 ns uncertainty 的 fresh Matrix OOC 从上一里程碑的
+  **76,817 LUT / 60,299 FF / 5 BRAM36 / 38 DSP** 改为
+  **76,406 LUT / 60,795 FF / 5 BRAM36 / 46 DSP**，WNS 仍为 **+0.355 ns**；即整体减少
+  411 LUT，增加 496 FF 和 8 DSP。当前最差 setup 路径位于既有 Direct requant 的
+  `product_q` 到 `rounded_q` 37 级 carry 链，新 MQR4 scale 不再构成 100 MHz 瓶颈。
+- 本改动缩短了 MQR4 的 scale/final 串行阶段，但未改变 DDR 字节量。端到端 token 周期必须
+  与权重/profile 连续 DMA、Dynamic A8/首 tile 并行和 tile epilogue 流水一并实测，不能把
+  scale core 的局部周期比直接当作 token/s 提升。

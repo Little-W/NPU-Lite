@@ -46,7 +46,7 @@ module tb_npu_matrix_mqr4_scale_mul;
         wait_cycles = wait_cycles + 1;
         if (wait_cycles > 28) $fatal(1, "scale multiply timeout");
       end
-      if (wait_cycles != (narrow ? 13 : 25))
+      if (wait_cycles != (narrow ? 6 : 9))
         $fatal(1, "unexpected scale latency %0d narrow=%0d",
                wait_cycles,narrow);
       if (result_o !== expected_result || overflow_o)
