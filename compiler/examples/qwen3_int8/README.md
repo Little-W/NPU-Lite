@@ -97,9 +97,10 @@ make qwen3-chat \
 `DYNAMIC_A8`、field 48 的 `ACCUM/REDUCE/FINAL`，并用 DMA sign-extend 与 Complex
 `FP32_MAC` 完成 `INT16 code × dynamic row scale + FP32 bias`。激活、weight/profile、
 wide/shift spill、bias 和 epilogue 常量均通过 CModel DMA 命令搬运；weight/profile tile
-交替装入两套 L1 bank。当前 Runtime 会逐条等待命令完成，尚未让下一 tile 的 DMA 与本 tile
-Matrix 重叠，因此 cycle 已包含全部搬运，但仍是未优化的串行调度结果，不能作为最终 token/s
-结论。
+交替装入两套 L1 bank。ACCUM 阶段把当前 tile 的 Matrix 与下一 tile 的 weight/profile DMA
+同时提交给 CModel scheduler，待这一组任务完成后再复用 bank；周期统计包含全部搬运并扣除了
+实际调度重叠。REDUCE、FINAL 与 epilogue 当前仍逐条提交，完整 token 的最终吞吐还需以全图
+周期和输出门禁为准。
 
 CPU 参考后端会在首次使用各线性层时将 Matrix-B 排列转换为连续的输出通道点积布局，并在后续 token 和对话轮次中复用。主机构建默认使用本机指令集；交叉构建或生成可移植二进制时必须通过 `QWEN3_CHAT_ARCH_FLAGS` 指定目标架构参数，或将其置空。
 

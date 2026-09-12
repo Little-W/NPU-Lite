@@ -3179,6 +3179,22 @@ bit-exact 用例，二者均经过真实 8 物理 PE Direct 子任务。CModel �
   保护 bank 复用，在 Matrix 消费 tile `t` 时预取 tile `t+1`，并由同一个 scheduler run 得到
   重叠后的架构周期；在此之前不依据串行周期或 Host wall time报告 token/s。
 
+### Native chat MQR4 ACCUM 与下一 tile DMA 双缓冲重叠
+
+- tile 0 先装入 bank 0；随后每轮把 tile `t` 的 ACCUM Matrix task 与 tile `t+1` 的
+  weight/profile DMA tasks 一起提交给 CModel scheduler。下一轮只在该 task group 完成并查询
+  后继续，因此奇偶 bank 不会在 Matrix 消费结束前被覆盖。ACCUM 改走普通 cycle scheduler，
+  不再调用只能接受单一 live task 的 functional 快捷入口；总周期按 scheduler 实际推进量累计，
+  不把并行 task 的 `end-start` 重复相加。
+- 真实 v20 package 上 q/k/v/o/gate/up/down 与 LM-head 首尾块继续逐 bit 通过。q_proj 从
+  195,651 降至 166,998 cycles（-14.64%），down_proj 从 582,611 降至 438,018（-24.82%），
+  LM-head 首块从 888,450 降至 755,597（-14.95%），末块从 84,799 降至 72,818
+  （-14.13%）。这些差值来自同一 CModel task scheduler 内的 DMA/Matrix 重叠，不使用 Host
+  wall time，也没有省略 weight/profile 搬运。
+- 单 Linear 正向结果尚不等于完整首 token 门禁。后续仍需输出 Dynamic-A8、DMA、ACCUM、
+  REDUCE、FINAL、FP32_MAC 的 task-active 与 scheduler elapsed 分项，定位串行尾部，再完成
+  全 token 输出和周期核对后才能判断 2.7 token/s 目标。
+
 ### MQR4 scale 并行度与 8 个物理 PE 对齐
 
 - Matrix 默认配置新增 **8 条**独立 radix-4 scale lane，与 8 个物理 PE 的列并行度一致；
