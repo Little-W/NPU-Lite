@@ -3447,7 +3447,7 @@ private:
       bool source_ddr;
       bool destination_ddr;
     };
-    const auto queue_pending = [&](std::array<Pending, 3> &pending,
+    const auto queue_pending = [&](std::array<Pending, 4> &pending,
                                    std::size_t &pending_count,
                                    std::uint16_t command_id,
                                    npu_drv_opcode_t opcode,
@@ -3478,7 +3478,7 @@ private:
           command_id, expected_progress, stage, dma_object,
           source_ddr, destination_ddr};
     };
-    const auto run_pending = [&](const std::array<Pending, 3> &pending,
+    const auto run_pending = [&](const std::array<Pending, 4> &pending,
                                  std::size_t pending_count,
                                  const char *operation) {
       const std::uint64_t cycle_start = artifact.model.cycle;
@@ -3513,7 +3513,7 @@ private:
       add_cycles(artifact.model.cycle - cycle_start, &mqr4_estimated_cycles_);
     };
     const auto submit_dynamic_with_first_payload = [&]() {
-      std::array<Pending, 3> pending{};
+      std::array<Pending, 4> pending{};
       std::size_t pending_count = 0U;
       npu_drv_payload80_t dynamic_payload{};
       npu_drv_payload80_t dma_payload{};
@@ -3544,7 +3544,7 @@ private:
                  &mqr4_cycle_breakdown_.dma_profile_bytes);
     };
     const auto submit_accum_with_prefetch = [&](std::size_t tile) {
-      std::array<Pending, 3> pending{};
+      std::array<Pending, 4> pending{};
       std::size_t pending_count = 0U;
 
       const std::size_t tile_columns = std::min<std::size_t>(
@@ -3623,7 +3623,7 @@ private:
     };
     const auto submit_final_with_bias = [&](std::size_t tile,
                                              std::size_t tile_columns) {
-      std::array<Pending, 3> pending{};
+      std::array<Pending, 4> pending{};
       std::size_t pending_count = 0U;
       npu_drv_payload80_t matrix_payload{};
       npu_drv_payload80_t bias_payload{};
@@ -3644,7 +3644,7 @@ private:
     };
     const auto submit_widen_with_next_final = [&] (
         std::size_t tile, std::size_t tile_columns) {
-      std::array<Pending, 3> pending{};
+      std::array<Pending, 4> pending{};
       std::size_t pending_count = 0U;
       const std::uint32_t output_l1 = static_cast<std::uint32_t>(
           (tile & 1U) == 0U ? kMqr4OutputL1 : kMqr4OutputL1Alt);
@@ -3671,9 +3671,9 @@ private:
       }
       run_pending(pending, pending_count, "widen/next-FINAL");
     };
-    const auto submit_epilogue_with_next_bias = [&] (
+    const auto submit_epilogue_wave = [&] (
         std::size_t tile, std::size_t tile_columns) {
-      std::array<Pending, 3> pending{};
+      std::array<Pending, 4> pending{};
       std::size_t pending_count = 0U;
       npu_drv_payload80_t epilogue_payload{};
       encode_fp32_epilogue(tile, tile_columns, &epilogue_payload);
@@ -3694,8 +3694,34 @@ private:
                       NPU_DRV_OPCODE_DMA_COPY_1D, NPU_DRV_DTYPE_INT32,
                       bias_payload, next_columns * sizeof(float),
                       Mqr4Stage::kDma, bias_object, bias_source_ddr, false);
+
+        const std::uint32_t next_output_l1 = static_cast<std::uint32_t>(
+            (next & 1U) == 0U ? kMqr4OutputL1 : kMqr4OutputL1Alt);
+        const std::uint32_t next_widened_l1 = static_cast<std::uint32_t>(
+            (next & 1U) == 0U ? kMqr4WidenedL1 : kMqr4WidenedL1Alt);
+        npu_drv_payload80_t widen_payload{};
+        encode_dma(next_output_l1, false, next_widened_l1, false,
+                   NPU_DRV_DTYPE_INT32,
+                   static_cast<std::uint32_t>(next_columns), &widen_payload);
+        queue_pending(pending, pending_count, 3U,
+                      NPU_DRV_OPCODE_DMA_COPY_1D, NPU_DRV_DTYPE_INT16,
+                      widen_payload, next_columns * sizeof(std::int32_t),
+                      Mqr4Stage::kDma, Mqr4DmaObject::kOutput, false, false);
       }
-      run_pending(pending, pending_count, "epilogue/next-bias");
+      if (tile + 2U < artifact.tiles) {
+        const std::size_t following = tile + 2U;
+        const std::size_t following_columns = std::min<std::size_t>(
+            16U, columns - following * 16U);
+        npu_drv_payload80_t final_payload{};
+        encode_final(following, &final_payload);
+        queue_pending(pending, pending_count, 4U,
+                      NPU_DRV_OPCODE_MATRIX_MQR4_GEMM,
+                      NPU_DRV_DTYPE_INT32, final_payload,
+                      following_columns, Mqr4Stage::kFinal,
+                      Mqr4DmaObject::kNone, false, false);
+      }
+      run_pending(pending, pending_count,
+                  "epilogue/next-bias-widen/following-FINAL");
     };
     for (std::size_t row = 0U; row < rows; ++row) {
       std::memcpy(artifact.ddr.data() + artifact.source_offset,
@@ -3741,13 +3767,13 @@ private:
       if (artifact.tiles != 0U) {
         const std::size_t first_columns = std::min<std::size_t>(16U, columns);
         submit_final_with_bias(0U, first_columns);
+        submit_widen_with_next_final(0U, first_columns);
       }
       for (std::size_t tile = 0U; tile < artifact.tiles; ++tile) {
         const std::size_t base = tile * 16U;
         const std::size_t tile_columns =
             std::min<std::size_t>(16U, columns - base);
-        submit_widen_with_next_final(tile, tile_columns);
-        submit_epilogue_with_next_bias(tile, tile_columns);
+        submit_epilogue_wave(tile, tile_columns);
         const std::size_t fp32_output_l1 = (tile & 1U) == 0U
             ? kMqr4Fp32OutputL1 : kMqr4Fp32OutputL1Alt;
         for (std::size_t local = 0U; local < tile_columns; ++local) {
@@ -5315,7 +5341,7 @@ public:
 
   std::string backend_name() const override {
     if (linear_.mqr4_cmodel()) {
-      return "MQR4 compact-v3 DYNAMIC_A8 + tiled ACCUM/REDUCE/FINAL + FP32_MAC Linear (interleaved DMA; cross-engine front/epilogue pipeline)";
+      return "MQR4 compact-v3 DYNAMIC_A8 + tiled ACCUM/REDUCE/FINAL + FP32_MAC Linear (interleaved DMA; three-engine epilogue wave)";
     }
     if (options_.backend == "cmodel") {
       return "driver/CModel NPU templates + C++ control";

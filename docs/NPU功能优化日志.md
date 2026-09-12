@@ -3732,3 +3732,22 @@ bit-exact 用例，二者均经过真实 8 物理 PE Direct 子任务。CModel �
   WNS +5.751 ns**。两者合计增加 102 LUT、149 FF，100 MHz 均保持正时序。该结果仍不是
   完整 SoC 实现时序；同时当前写通道仍与读窗口互斥，真正的 AXI 读写全双工需要拆分响应归属和
   DMA 读写上下文，不能由本次读窗口结果替代。
+
+## 2026-09-13：MQR4 Matrix/DMA/Complex epilogue 波前
+
+- tile epilogue 从两个逐 tile 屏障改为三引擎滚动波前。完成首 tile 的 FINAL/bias 和
+  widen/下一 FINAL 启动后，每批同时运行 `FP32_MAC(i)`、DMA `bias(i+1)`、DMA
+  `widen(i+1)` 和 Matrix `FINAL(i+2)`；同引擎的两条 DMA 由 scheduler 队列串行，Matrix
+  与 Complex 同时推进。INT16、widened INT32 和 FP32 output 都保留奇偶双缓冲，跨两 tile
+  的 Matrix 写入不会覆盖当前 Complex 的输入或 CPU 即将读取的 FP32 结果。
+- 同一 v20 package、“你好”和固定 sampling 参数仍输出 token **108386/6313**（“你好！”）。
+  单 token与两 token日志分别为
+  `.work/logs/qwen25_cmodel_epilogue_wave_nihao_first_token_20260913.log`、
+  `.work/logs/qwen25_cmodel_epilogue_wave_nihao_two_token_20260913.log`。首 token program cycles
+  从 859,507,253 降至 **844,127,933**；差分 decode 从 39,390,743 降至
+  **38,641,343 cycle，即 2.588 token/s**，减少 749,400 cycle（1.90%）。DDR 字节和 DMA
+  active 保持不变，证明收益来自消除跨引擎屏障，不是少搬数据或删减计算。
+- decode 的 program-minus-DMA 从约 3.35M 收窄为 **2,601,197 cycle**，全 token PE slot
+  利用率由 39.19% 提高到 **39.95%**，计算期仍为 100%。距离 2.7 token/s 的
+  37,037,037-cycle 门槛仍差 1,604,306 cycle；后续要继续重叠相邻 Linear 的首 payload，
+  并提高 MQR4 FINAL 的列吞吐，不能把本次 2.588 token/s 作为目标完成。
