@@ -344,6 +344,7 @@ module npu_complex_engine (
   logic [19:0]          launch_row_stride_q, launch_src1_stride_q;
   logic [8:0]           launch_length_q;
   logic [12:0]          launch_dynamic_length_q;
+  logic                 launch_dynamic_source_int8_q;
   logic [5:0]           launch_rows_q;
   // Descriptor checks are captured in the existing route-to-validate stage.
   // Grouping them keeps the following launch cycle to a shallow selection
@@ -438,10 +439,14 @@ module npu_complex_engine (
   wire [24:0] route_sum_dst_end =
       {5'd0, route_dst_base[19:0]} + route_sum_dst_bytes;
   wire dynamic_opcode = opcode_route_q == NPU_COMPLEX_DYNAMIC_A8;
+  wire route_dynamic_source_int8 = route_numeric_cfg[1:0] == NPU_DTYPE_INT8;
   wire [12:0] route_dynamic_length = route_length[12:0];
   wire [12:0] route_dynamic_src_beats =
-      {1'b0, route_dynamic_length[12:1]} +
-      {12'd0, route_dynamic_length[0]};
+      route_dynamic_source_int8
+          ? ({3'd0, route_dynamic_length[12:3]} +
+             {12'd0, |route_dynamic_length[2:0]})
+          : ({1'b0, route_dynamic_length[12:1]} +
+             {12'd0, route_dynamic_length[0]});
   wire [9:0] route_dynamic_dst_beats =
       route_dynamic_length[12:3] +
       {9'd0, |route_dynamic_length[2:0]};
@@ -571,7 +576,8 @@ module npu_complex_engine (
   wire dynamic_format = dynamic_opcode &&
       desc_route_q[7:0] == 8'h01 && desc_route_q[15:8] == 8'h04 &&
       desc_route_q[31:16] == 16'd256 && desc_route_q[63:32] == 0 &&
-      route_numeric_cfg == 32'h0001_1046 && route_function == 32'd24 &&
+      (route_numeric_cfg == 32'h0001_1046 ||
+       route_numeric_cfg == 32'h0001_1045) && route_function == 32'd24 &&
       route_rows == 32'd1 && route_length >= 1 && route_length <= 4864 &&
       route_valid_length == route_length &&
       route_src0_stride == {16'd0, route_dynamic_src_beats, 3'b000} &&
@@ -711,6 +717,7 @@ module npu_complex_engine (
       launch_src1_stride_q <= 20'd0;
       launch_length_q <= 9'd0;
       launch_dynamic_length_q <= 13'd0;
+      launch_dynamic_source_int8_q <= 1'b0;
       launch_rows_q <= 6'd0;
       route_src0_end_q <= 25'd0;
       route_src1_end_q <= 25'd0;
@@ -799,6 +806,7 @@ module npu_complex_engine (
         launch_src1_stride_q <= route_src1_stride[19:0];
         launch_length_q <= route_length[8:0];
         launch_dynamic_length_q <= route_dynamic_length;
+        launch_dynamic_source_int8_q <= route_dynamic_source_int8;
         launch_rows_q <= route_rows[5:0];
       end else if (launch_q && launch_ready) begin
         launch_q <= 1'b0;
@@ -1501,6 +1509,7 @@ module npu_complex_engine (
     .clk_i(clk_i), .reset_n(reset_n),
     .task_valid_i(dynamic_task_valid), .task_ready_o(dynamic_task_ready),
     .desc_valid_i(launch_desc_valid_q),
+    .source_int8_i(launch_dynamic_source_int8_q),
     .src_base_i(launch_src0_base_q), .state_base_i(launch_src1_base_q),
     .dst_base_i(launch_dst_base_q), .length_i(launch_dynamic_length_q),
     .done_valid_o(dynamic_done_valid),

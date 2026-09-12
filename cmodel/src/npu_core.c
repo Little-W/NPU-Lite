@@ -1606,15 +1606,13 @@ static uint64_t npu_complex_timing(const npu_model_t *model,
         }
     }
     if (desc->function == NPU_FUNC_DYNAMIC_A8) {
-        uint64_t source_beats = npu_ceil_div_u64(elements, 2u);
+        uint64_t source_beats = npu_ceil_div_u64(
+            elements, desc->src0.dtype == NPU_DTYPE_INT8 ? 8u : 2u);
         uint64_t output_beats = npu_ceil_div_u64(elements, 8u);
 
-        /* The RTL has one 64-bit L1 request port.  Pass one reads two FP32
-         * elements per beat.  Pass two must arbitrate the same number of
-         * source reads with one packed INT8 write per eight elements, so its
-         * hardware lower bound is source_beats + output_beats regardless of
-         * CME lane count.  The fixed term retains the FP scale/reciprocal and
-         * controller overhead; Matrix ACCUM owns none of that FP work. */
+        /* One 64-bit L1 request port serves both passes and packed writes.
+         * FP32 handles two inputs per source beat; the fixed-source mode
+         * handles eight INT8 inputs and scales all eight in parallel. */
         return npu_timing_add_limit(
             npu_timing_add_limit(
                 npu_timing_mul_limit(source_beats, 2u), output_beats),

@@ -181,7 +181,10 @@ def mqr4_v2_l1_capacity(k: int, n: int) -> dict[str, int]:
     return components
 
 
-def pack_m4ts_v2_initial_state(*, total_tiles: int, clipping_ratio: float) -> bytes:
+def pack_m4ts_v2_initial_state(
+    *, total_tiles: int, clipping_ratio: float,
+    source_scale: float | None = None,
+) -> bytes:
     """Build the 64-byte pre-DYNAMIC_A8 M4TS image."""
 
     clip = float(clipping_ratio)
@@ -189,8 +192,14 @@ def pack_m4ts_v2_initial_state(*, total_tiles: int, clipping_ratio: float) -> by
         raise QuantizationContractError("M4TS total_tiles must be positive")
     if not math.isfinite(clip) or not 0.0 < clip <= 1.0:
         raise QuantizationContractError("M4TS clipping_ratio must be in (0,1]")
+    if source_scale is not None and (
+        not math.isfinite(float(source_scale)) or float(source_scale) <= 0.0
+    ):
+        raise QuantizationContractError("M4TS source_scale must be positive and finite")
     state = bytearray(MQR4_V2_STATE_BYTES)
     struct.pack_into("<IIII", state, 0, 0x5354344D, 2, 0, total_tiles)
+    if source_scale is not None:
+        struct.pack_into("<f", state, 16, float(source_scale))
     struct.pack_into("<f", state, 20, clip)
     return bytes(state)
 

@@ -2117,6 +2117,15 @@ class AssemblerTests(unittest.TestCase):
                          (1024, 64, 0, 256))
         self.assertEqual(descriptor[0x60:], bytes(0xA0))
 
+        document["tensors"]["source"].update(
+            {"dtype": "int8", "region_bytes": 256}
+        )
+        operations, _ = npu_assembler.compile_document(document)
+        descriptor = operations[0].descriptor
+        self.assertEqual(struct.unpack_from("<I", descriptor, 0x38)[0], 0x00011045)
+        self.assertEqual(struct.unpack_from("<IIII", descriptor, 0x50),
+                         (256, 64, 0, 256))
+
     def test_artifacts_have_no_descriptor_file_and_check_is_stable(self) -> None:
         for source_name in ("int8_regression.json", "int16_regression.json"):
             with self.subTest(source=source_name), tempfile.TemporaryDirectory() as temporary:

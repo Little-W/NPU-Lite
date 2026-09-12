@@ -644,6 +644,15 @@ class AwqW4A8LoweringTests(unittest.TestCase):
         self.assertAlmostEqual(struct.unpack_from("<f", state, 20)[0], 0.93)
         self.assertEqual(state[16:20], bytes(4))
         self.assertEqual(state[24:], bytes(40))
+        fixed_state = pack_m4ts_v2_initial_state(
+            total_tiles=2, clipping_ratio=0.95, source_scale=0.03125
+        )
+        self.assertEqual(struct.unpack_from("<f", fixed_state, 16)[0], 0.03125)
+        self.assertAlmostEqual(struct.unpack_from("<f", fixed_state, 20)[0], 0.95)
+        with self.assertRaisesRegex(QuantizationContractError, "source_scale"):
+            pack_m4ts_v2_initial_state(
+                total_tiles=2, clipping_ratio=1.0, source_scale=0.0
+            )
 
         document = build_mqr4_v2_tiled_document(
             name="n17k256", k=256, n=17,

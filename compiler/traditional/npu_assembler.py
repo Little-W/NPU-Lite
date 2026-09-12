@@ -1722,10 +1722,11 @@ def encode_dynamic_a8_descriptor(
     destination = resolve_tensor(common.get("dst"), tensors, f"{location}.dst")
     if not source or not state or not destination:
         raise fail(location, "DYNAMIC_A8 requires src0, src1 state, and dst")
+    source_dtype = tensor_dtype(source, "int32", f"{location}.src0")
+    if source_dtype not in ("int32", "int8"):
+        raise fail(f"{location}.src0.dtype", "must use FP32-in-INT32 or INT8")
     for name, tensor, dtype in (
-        ("src0", source, "int32"),
-        ("src1", state, "int8"),
-        ("dst", destination, "int8"),
+        ("src1", state, "int8"), ("dst", destination, "int8"),
     ):
         if tensor_dtype(tensor, dtype, f"{location}.{name}") != dtype:
             raise fail(f"{location}.{name}.dtype", f"must use {dtype}")
@@ -1739,7 +1740,7 @@ def encode_dynamic_a8_descriptor(
     destination_addr = tensor_addr(destination, f"{location}.dst")
     source_bytes = parse_int(
         source.get("region_bytes"), f"{location}.src0.region_bytes",
-        length * 4, (1 << 20),
+        length * (1 if source_dtype == "int8" else 4), (1 << 20),
     )
     state_bytes = parse_int(
         state.get("region_bytes"), f"{location}.src1.region_bytes", 64, (1 << 20),
@@ -1748,12 +1749,13 @@ def encode_dynamic_a8_descriptor(
         destination.get("region_bytes"), f"{location}.dst.region_bytes",
         length, (1 << 20),
     )
-    if source_bytes < length * 4 or state_bytes < 64 or destination_bytes < length:
+    source_span = length * (1 if source_dtype == "int8" else 4)
+    if source_bytes < source_span or state_bytes < 64 or destination_bytes < length:
         raise fail(location, "DYNAMIC_A8 tensor regions are smaller than the row/state")
     if state_addr % 64:
         raise fail(f"{location}.src1.addr", "M4TS state must be 64-byte aligned")
     for name, address, size in (
-        ("src0", source_addr, length * 4),
+        ("src0", source_addr, source_span),
         ("src1", state_addr, 64),
         ("dst", destination_addr, length),
     ):
@@ -1770,14 +1772,16 @@ def encode_dynamic_a8_descriptor(
     descriptor[0:4] = bytes((1, ENGINE_CODES["complex"], 0, 1))
     struct.pack_into("<QQQQQQ", descriptor, 0x08,
                      source_addr, state_addr, 0, destination_addr, 0, 0)
-    struct.pack_into("<II", descriptor, 0x38, 0x00011046,
+    numeric_cfg = 0x00011044 | DTYPE_CODES[source_dtype]
+    struct.pack_into("<II", descriptor, 0x38, numeric_cfg,
                      parse_int(fields.get("user_tag", 0),
                                f"{location}.user_tag", 0, 0xFFFFFFFF))
     struct.pack_into("<IIII", descriptor, 0x40, 1, length, length, 24)
     struct.pack_into("<IIII", descriptor, 0x50,
-                     ((length + 1) // 2) * 8, 64, 0,
+                     (((length + 7) // 8) * 8 if source_dtype == "int8"
+                      else ((length + 1) // 2) * 8), 64, 0,
                      ((length + 7) // 8) * 8)
-    return descriptor_addr, DTYPE_CODES["int32"], bytes(descriptor), descriptor_addr
+    return descriptor_addr, DTYPE_CODES[source_dtype], bytes(descriptor), descriptor_addr
 
 
 def encode_complex_payload(

@@ -228,8 +228,6 @@ class Qwen25StaticFullTokenTests(unittest.TestCase):
 
     def test_mqr4_static_scratch_is_aligned_disjoint_and_inside_l1(self) -> None:
         ranges = sorted((
-            (full_token.MQR4_CONVERT_I32_L1, 1024),
-            (full_token.MQR4_INPUT_SCALE_L1, 1024),
             (full_token.MQR4_REQUANT_PARAMS_L1, 64),
             (full_token.MQR4_ONES_L1, 64),
             (full_token.MQR4_OUTPUT_WIDENED_L1, 64),
@@ -245,12 +243,8 @@ class Qwen25StaticFullTokenTests(unittest.TestCase):
 
     def test_mqr4_fragment_l1_audit_rejects_scratch_alias(self) -> None:
         scratch = {
-            "input_widened": (full_token.MQR4_CONVERT_I32_L1,
-                              full_token.MQR4_CONVERT_I32_L1 + 1024),
-            "input_scale": (full_token.MQR4_INPUT_SCALE_L1,
-                            full_token.MQR4_INPUT_SCALE_L1 + 1024),
             "requant": (full_token.MQR4_REQUANT_PARAMS_L1,
-                        full_token.MQR4_REQUANT_PARAMS_L1 + 64),
+                         full_token.MQR4_REQUANT_PARAMS_L1 + 64),
             "ones": (full_token.MQR4_ONES_L1,
                      full_token.MQR4_ONES_L1 + 64),
             "output_widened": (full_token.MQR4_OUTPUT_WIDENED_L1,
@@ -259,13 +253,13 @@ class Qwen25StaticFullTokenTests(unittest.TestCase):
                             full_token.MQR4_OUTPUT_FP32_L1 + 64),
         }
         with self.assertRaisesRegex(
-            full_token.Qwen25StaticFullTokenError, "overlaps input_widened scratch"
+            full_token.Qwen25StaticFullTokenError, "overlaps requant scratch"
         ):
             full_token._validate_mqr4_fragment_l1(
                 "q_proj",
                 {
                     "core_tensor": {
-                        "addr": full_token.MQR4_CONVERT_I32_L1,
+                        "addr": full_token.MQR4_REQUANT_PARAMS_L1,
                         "space": "l1",
                         "dtype": "int32",
                         "region_bytes": 64,

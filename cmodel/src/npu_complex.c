@@ -3704,8 +3704,10 @@ static npu_status_t npu_complex_dynamic_a8_validate(
 
     if (desc->rows != 1u || desc->length == 0u || desc->length > 4864u ||
         desc->src0.space != NPU_SPACE_L1 ||
-        desc->src0.dtype != NPU_DTYPE_INT32 ||
-        desc->src0.region_bytes < (uint64_t)desc->length * 4u ||
+        (desc->src0.dtype != NPU_DTYPE_INT32 &&
+         desc->src0.dtype != NPU_DTYPE_INT8) ||
+        desc->src0.region_bytes < (uint64_t)desc->length *
+            (desc->src0.dtype == NPU_DTYPE_INT8 ? 1u : 4u) ||
         desc->src1.space != NPU_SPACE_L1 ||
         desc->src1.dtype != NPU_DTYPE_INT8 ||
         desc->src1.region_bytes < NPU_MATRIX_MQR4_STATE_BYTES ||
@@ -3730,6 +3732,16 @@ static npu_status_t npu_complex_dynamic_a8_validate(
     status = npu_memory_read_u32(
         model, NPU_SPACE_L1, desc->src1.addr + 20u, &clipping.bits);
     if (status != NPU_STATUS_SUCCESS) return status;
+    if (desc->src0.dtype == NPU_DTYPE_INT8) {
+        npu_complex_float_bits_t source_scale;
+        status = npu_memory_read_u32(
+            model, NPU_SPACE_L1, desc->src1.addr + 16u,
+            &source_scale.bits);
+        if (status != NPU_STATUS_SUCCESS) return status;
+        if (!npu_float_is_positive_finite(source_scale.value)) {
+            return NPU_STATUS_BAD_DESC;
+        }
+    }
     if (magic != NPU_MATRIX_MQR4_STATE_MAGIC ||
         version != NPU_MATRIX_MQR4_DESC_VERSION_TILED || flags != 0u ||
         total_tiles == 0u ||
@@ -3744,42 +3756,83 @@ static npu_status_t npu_complex_dynamic_a8(
     npu_model_t *model, const npu_complex_desc_t *desc, uint64_t *progress)
 {
     npu_complex_float_bits_t source;
+    npu_complex_float_bits_t source_scale;
     npu_complex_float_bits_t clipping;
     npu_complex_float_bits_t activation_scale;
     double maximum = 0.0;
     uint32_t index;
     int32_t multiplier;
+    int32_t code_multiplier = 0;
     uint8_t shift;
+    uint8_t code_shift = 0u;
     npu_status_t status;
 
     status = npu_memory_read_u32(
         model, NPU_SPACE_L1, desc->src1.addr + 20u, &clipping.bits);
     if (status != NPU_STATUS_SUCCESS) return status;
-    for (index = 0u; index < desc->length; index++) {
+    if (desc->src0.dtype == NPU_DTYPE_INT8) {
         status = npu_memory_read_u32(
-            model, NPU_SPACE_L1,
-            desc->src0.addr + (uint64_t)index * 4u, &source.bits);
+            model, NPU_SPACE_L1, desc->src1.addr + 16u,
+            &source_scale.bits);
         if (status != NPU_STATUS_SUCCESS) return status;
-        if (!npu_float_is_finite(source.value)) {
-            return NPU_STATUS_NUMERIC_EXCEPTION;
+        for (index = 0u; index < desc->length; index++) {
+            uint8_t raw;
+            int32_t code;
+            status = npu_memory_read_u8(
+                model, NPU_SPACE_L1, desc->src0.addr + index, &raw);
+            if (status != NPU_STATUS_SUCCESS) return status;
+            code = (int32_t)(int8_t)raw;
+            maximum = fmax(maximum, fabs((double)code));
         }
-        maximum = fmax(maximum, fabs((double)source.value));
+        activation_scale.value = (float)fmax(
+            (double)source_scale.value * maximum *
+                (double)clipping.value / 127.0,
+            ldexp(1.0, -24));
+        if (maximum != 0.0) {
+            status = npu_complex_positive_fixed_point(
+                127.0 / (maximum * (double)clipping.value),
+                &code_multiplier, &code_shift);
+            if (status != NPU_STATUS_SUCCESS) return status;
+        }
+    } else {
+        for (index = 0u; index < desc->length; index++) {
+            status = npu_memory_read_u32(
+                model, NPU_SPACE_L1,
+                desc->src0.addr + (uint64_t)index * 4u, &source.bits);
+            if (status != NPU_STATUS_SUCCESS) return status;
+            if (!npu_float_is_finite(source.value)) {
+                return NPU_STATUS_NUMERIC_EXCEPTION;
+            }
+            maximum = fmax(maximum, fabs((double)source.value));
+        }
+        activation_scale.value = (float)fmax(
+            maximum * (double)clipping.value / 127.0, ldexp(1.0, -24));
     }
-    activation_scale.value = (float)fmax(
-        maximum * (double)clipping.value / 127.0, ldexp(1.0, -24));
     status = npu_complex_positive_fixed_point(
         activation_scale.value, &multiplier, &shift);
     if (status != NPU_STATUS_SUCCESS) return status;
     for (index = 0u; index < desc->length; index++) {
         double quantized;
         int32_t code;
-        status = npu_memory_read_u32(
-            model, NPU_SPACE_L1,
-            desc->src0.addr + (uint64_t)index * 4u, &source.bits);
-        if (status != NPU_STATUS_SUCCESS) return status;
-        quantized = nearbyint((double)source.value / activation_scale.value);
-        code = quantized < -128.0 ? -128
-            : quantized > 127.0 ? 127 : (int32_t)quantized;
+        if (desc->src0.dtype == NPU_DTYPE_INT8) {
+            uint8_t raw;
+            int64_t fixed;
+            status = npu_memory_read_u8(
+                model, NPU_SPACE_L1, desc->src0.addr + index, &raw);
+            if (status != NPU_STATUS_SUCCESS) return status;
+            fixed = maximum == 0.0 ? 0 : npu_round_shift(
+                (int64_t)(int8_t)raw * code_multiplier,
+                code_shift, NPU_ROUND_NEAREST_EVEN);
+            code = fixed < -128 ? -128 : fixed > 127 ? 127 : (int32_t)fixed;
+        } else {
+            status = npu_memory_read_u32(
+                model, NPU_SPACE_L1,
+                desc->src0.addr + (uint64_t)index * 4u, &source.bits);
+            if (status != NPU_STATUS_SUCCESS) return status;
+            quantized = nearbyint((double)source.value / activation_scale.value);
+            code = quantized < -128.0 ? -128
+                : quantized > 127.0 ? 127 : (int32_t)quantized;
+        }
         status = npu_memory_write_u8(
             model, NPU_SPACE_L1, desc->dst.addr + index,
             (uint8_t)(int8_t)code);

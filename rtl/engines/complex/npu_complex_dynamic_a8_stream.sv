@@ -25,6 +25,7 @@ module npu_complex_dynamic_a8_stream (
   input  logic          task_valid_i,
   output logic          task_ready_o,
   input  logic          desc_valid_i,
+  input  logic          source_int8_i,
   input  logic [19:0]   src_base_i,
   input  logic [19:0]   state_base_i,
   input  logic [19:0]   dst_base_i,
@@ -84,7 +85,7 @@ module npu_complex_dynamic_a8_stream (
   localparam logic [1:0] FP_ALU_SUB = 2'd1;
   localparam logic [1:0] FP_ALU_MUL = 2'd2;
 
-  typedef enum logic [4:0] {
+  typedef enum logic [5:0] {
     ST_IDLE,
     ST_STATE0_REQ, ST_STATE0_RSP,
     ST_STATE1_REQ, ST_STATE1_RSP,
@@ -94,6 +95,7 @@ module npu_complex_dynamic_a8_stream (
     ST_CLIP_REQ, ST_CLIP_RSP,
     ST_SCALE_REQ, ST_SCALE_RSP,
     ST_RECIP_REQ, ST_RECIP_RSP,
+    ST_SOURCE_SCALE_REQ, ST_SOURCE_SCALE_RSP,
     ST_PASS2,
     ST_WRITE_SCALE_REQ, ST_WRITE_SCALE_RSP,
     ST_WRITE_Q31_REQ, ST_WRITE_Q31_RSP,
@@ -112,8 +114,11 @@ module npu_complex_dynamic_a8_stream (
   logic [9:0] output_beats_q;
   logic [31:0] flags_q, total_tiles_q, clipping_q;
   logic [31:0] absmax_q, clipped_max_q, scale_q, inverse_scale_q;
+  logic [31:0] source_scale_q, code_multiplier_q;
+  logic [8:0] int_absmax_q;
+  logic source_int8_q;
   logic [31:0] multiplier_q;
-  logic [7:0] exponent_q;
+  logic [7:0] exponent_q, code_exponent_q;
   logic [7:0] status_q;
   logic [47:0] fault_addr_q;
   logic [63:0] progress_q;
@@ -154,10 +159,82 @@ module npu_complex_dynamic_a8_stream (
   wire task_start = task_valid_i && task_ready_o;
   wire math_phase = state_q == ST_CLIP_REQ || state_q == ST_CLIP_RSP ||
       state_q == ST_SCALE_REQ || state_q == ST_SCALE_RSP ||
-      state_q == ST_RECIP_REQ || state_q == ST_RECIP_RSP;
+      state_q == ST_RECIP_REQ || state_q == ST_RECIP_RSP ||
+      state_q == ST_SOURCE_SCALE_REQ || state_q == ST_SOURCE_SCALE_RSP;
 
   function automatic logic fp32_invalid(input logic [7:0] exponent);
     return exponent == 8'hff;
+  endfunction
+
+  function automatic logic [31:0] uint8_magnitude_to_fp32(
+    input logic [8:0] value
+  );
+    logic [7:0] exponent;
+    logic [22:0] fraction;
+    logic [22:0] extended;
+    integer bit_index;
+    integer top;
+    begin
+      exponent = 0;
+      fraction = 0;
+      extended = {14'd0, value};
+      top = 0;
+      for (bit_index = 0; bit_index < 9; bit_index = bit_index + 1)
+        if (value[bit_index]) top = bit_index;
+      if (value != 0) begin
+        exponent = 8'(127 + top);
+        fraction = (extended - (23'd1 << top)) << (23 - top);
+      end
+      uint8_magnitude_to_fp32 = {1'b0, exponent, fraction};
+    end
+  endfunction
+
+  function automatic logic [8:0] int8_beat_absmax(
+    input logic [63:0] data,
+    input logic [3:0] valid_bytes
+  );
+    logic [8:0] magnitude;
+    logic [8:0] maximum;
+    logic [7:0] lane;
+    integer index;
+    begin
+      maximum = 0;
+      for (index = 0; index < 8; index = index + 1) begin
+        lane = data[index*8 +: 8];
+        magnitude = lane[7] ? {1'b0, (~lane) + 1'b1} : {1'b0, lane};
+        if (index < valid_bytes && magnitude > maximum)
+          maximum = magnitude;
+      end
+      int8_beat_absmax = maximum;
+    end
+  endfunction
+
+  function automatic logic [7:0] int8_scale_rne(
+    input logic [7:0] value,
+    input logic [31:0] multiplier,
+    input logic [7:0] shift
+  );
+    logic negative;
+    logic [7:0] magnitude8;
+    logic [39:0] product, magnitude, quotient, remainder, halfway;
+    begin
+      negative = value[7];
+      magnitude8 = negative ? (~value) + 1'b1 : value;
+      product = magnitude8 * multiplier;
+      magnitude = product;
+      quotient = shift >= 40 ? 0 : magnitude >> shift;
+      remainder = shift == 0 ? 0 :
+          (shift >= 40 ? magnitude : magnitude & ((40'd1 << shift) - 1'b1));
+      halfway = shift == 0 || shift > 40 ? 0 : 40'd1 << (shift - 1'b1);
+      if (shift != 0 && (remainder > halfway ||
+          (remainder == halfway && quotient[0])))
+        quotient = quotient + 1'b1;
+      if (negative) begin
+        if (quotient >= 128) int8_scale_rne = 8'h80;
+        else int8_scale_rne = (~quotient[7:0]) + 1'b1;
+      end else if (quotient >= 127) int8_scale_rne = 8'h7f;
+      else int8_scale_rne = quotient[7:0];
+    end
   endfunction
 
   function automatic logic fp32_positive_nonzero(input logic [31:0] value);
@@ -231,14 +308,15 @@ module npu_complex_dynamic_a8_stream (
   assign done_fault_addr_o = fault_addr_q;
   assign done_progress_o = progress_q;
 
-  npu_sync_fifo #(.WIDTH(14), .DEPTH(32)) u_request_tag_fifo (
+  npu_sync_fifo #(.WIDTH(14), .DEPTH(32), .CUT_READY(1'b1))
+      u_request_tag_fifo (
     .clk_i(clk_i), .reset_n(reset_n), .clear_i(task_start),
     .s_valid_i(tag_s_valid), .s_ready_o(tag_s_ready), .s_data_i(tag_s_data),
     .m_valid_o(tag_m_valid), .m_ready_i(tag_m_ready), .m_data_o(tag_m_data),
     .empty_after_o(unused_tag_empty_after)
   );
 
-  npu_sync_fifo #(.WIDTH(82), .DEPTH(8)) u_output_fifo (
+  npu_sync_fifo #(.WIDTH(82), .DEPTH(8), .CUT_READY(1'b1)) u_output_fifo (
     .clk_i(clk_i), .reset_n(reset_n), .clear_i(task_start),
     .s_valid_i(out_s_valid), .s_ready_o(out_s_ready), .s_data_i(out_s_data),
     .m_valid_o(out_m_valid), .m_ready_i(out_m_ready), .m_data_o(out_m_data),
@@ -271,7 +349,8 @@ module npu_complex_dynamic_a8_stream (
       ST_CLIP_REQ: begin
         math_req_valid = 1'b1;
         math_operation = MATH_MUL;
-        math_operand0 = absmax_q;
+        math_operand0 = source_int8_q
+            ? uint8_magnitude_to_fp32(int_absmax_q) : absmax_q;
         math_operand1 = clipping_q;
       end
       ST_SCALE_REQ: begin
@@ -285,7 +364,14 @@ module npu_complex_dynamic_a8_stream (
         math_operation = MATH_RECIP;
         math_operand0 = scale_q;
       end
-      ST_CLIP_RSP, ST_SCALE_RSP, ST_RECIP_RSP: math_rsp_ready = 1'b1;
+      ST_SOURCE_SCALE_REQ: begin
+        math_req_valid = 1'b1;
+        math_operation = MATH_MUL;
+        math_operand0 = source_scale_q;
+        math_operand1 = scale_q;
+      end
+      ST_CLIP_RSP, ST_SCALE_RSP, ST_RECIP_RSP,
+      ST_SOURCE_SCALE_RSP: math_rsp_ready = 1'b1;
       default: begin end
     endcase
   end
@@ -301,12 +387,13 @@ module npu_complex_dynamic_a8_stream (
       !tag_is_write && l1_rsp_valid_i;
   wire pass2_pair_ready = fma0_req_ready_i && fma1_req_ready_i;
   assign fma0_req_valid_o = math_phase ? math_alu_req_valid :
-      (pass2_read_response && l1_rsp_status_i == 0 && fma1_req_ready_i);
+      (!source_int8_q && pass2_read_response &&
+       l1_rsp_status_i == 0 && fma1_req_ready_i);
   assign fma0_req_a_o = math_phase ? math_alu_operand0 : l1_rsp_rdata_i[31:0];
   assign fma0_req_b_o = math_phase ? math_b : inverse_scale_q;
   assign fma0_req_c_o = math_phase ? math_c : 32'd0;
   assign fma0_req_tag_o = math_phase ? 23'h40_0000 : {10'd0, tag_beat};
-  assign fma1_req_valid_o = !math_phase && pass2_read_response &&
+  assign fma1_req_valid_o = !math_phase && !source_int8_q && pass2_read_response &&
       l1_rsp_status_i == 0 && fma0_req_ready_i;
   assign fma1_req_a_o = l1_rsp_rdata_i[63:32];
   assign fma1_req_b_o = inverse_scale_q;
@@ -316,7 +403,7 @@ module npu_complex_dynamic_a8_stream (
   assign math_alu_rsp_valid = math_phase && fma0_rsp_valid_i;
   assign math_alu_rsp_result = fma0_rsp_result_i;
 
-  wire pair_response_valid = state_q == ST_PASS2 &&
+  wire pair_response_valid = state_q == ST_PASS2 && !source_int8_q &&
       fma0_rsp_valid_i && fma1_rsp_valid_i;
   wire [8:0] quant0 = fp32_to_int8_rne(fma0_rsp_result_i);
   wire [8:0] quant1 = fp32_to_int8_rne(fma1_rsp_result_i);
@@ -329,8 +416,11 @@ module npu_complex_dynamic_a8_stream (
   assign fma1_rsp_ready_o = !math_phase && fma0_rsp_valid_i &&
       (!complete_pack || out_s_ready);
 
-  logic [63:0] pack_with_pair;
+  logic [63:0] pack_with_pair, int8_pack_data;
   logic [7:0] pack_strb;
+  logic [7:0] int8_pack_strb;
+  wire int8_read_response = source_int8_q && pass2_read_response;
+  integer int8_lane;
   always_comb begin
     pack_with_pair = pack_data_q;
     pack_with_pair[pack_pairs_q*16 +: 8] = quant0[7:0];
@@ -343,9 +433,22 @@ module npu_complex_dynamic_a8_stream (
       2'd2: pack_strb = result_last_beat && length_q[0] ? 8'h1f : 8'h3f;
       default: pack_strb = result_last_beat && length_q[0] ? 8'h7f : 8'hff;
     endcase
+    int8_pack_data = 0;
+    for (int8_lane = 0; int8_lane < 8; int8_lane = int8_lane + 1)
+      int8_pack_data[int8_lane*8 +: 8] = int8_scale_rne(
+          l1_rsp_rdata_i[int8_lane*8 +: 8],
+          code_multiplier_q, code_exponent_q);
+    if (tag_beat + 1'b1 == source_beats_q && |length_q[2:0])
+      int8_pack_strb = 8'((9'd1 << length_q[2:0]) - 1'b1);
+    else
+      int8_pack_strb = 8'hff;
   end
-  assign out_s_valid = accept_pair && complete_pack;
-  assign out_s_data = {pack_output_index_q, pack_strb, pack_with_pair};
+  assign out_s_valid = source_int8_q
+      ? (int8_read_response && l1_rsp_status_i == 0)
+      : (accept_pair && complete_pack);
+  assign out_s_data = source_int8_q
+      ? {tag_beat[9:0], int8_pack_strb, int8_pack_data}
+      : {pack_output_index_q, pack_strb, pack_with_pair};
 
   wire pass2_read_candidate = state_q == ST_PASS2 && !error_q &&
       pass2_issue_q < source_beats_q;
@@ -406,7 +509,8 @@ module npu_complex_dynamic_a8_stream (
             choose_pass2_write ? {3'd0, out_index} : pass2_issue_q};
         out_m_ready = tag_s_valid && choose_pass2_write;
         l1_rsp_ready_o = tag_m_valid &&
-            (tag_is_write || l1_rsp_status_i != 0 || pass2_pair_ready);
+            (tag_is_write || l1_rsp_status_i != 0 ||
+             (source_int8_q ? out_s_ready : pass2_pair_ready));
         tag_m_ready = l1_rsp_valid_i && l1_rsp_ready_o;
       end
       ST_WRITE_SCALE_REQ: begin
@@ -451,9 +555,12 @@ module npu_complex_dynamic_a8_stream (
       src_base_q <= 0; state_base_q <= 0; dst_base_q <= 0; length_q <= 0;
       source_beats_q <= 0; output_beats_q <= 0;
       flags_q <= 0; total_tiles_q <= 0; clipping_q <= 0;
+      source_scale_q <= 0; code_multiplier_q <= 0;
+      int_absmax_q <= 0; source_int8_q <= 1'b0;
       absmax_q <= 0; clipped_max_q <= 0; scale_q <= SCALE_FLOOR;
       inverse_scale_q <= SCALE_FLOOR_RECIP;
       multiplier_q <= 32'h4000_0000; exponent_q <= 8'd54;
+      code_exponent_q <= 8'd0;
       status_q <= NPU_STATUS_SUCCESS; fault_addr_q <= 0; progress_q <= 0;
       error_q <= 1'b0;
       pass1_issue_q <= 0; pass1_receive_q <= 0;
@@ -467,11 +574,17 @@ module npu_complex_dynamic_a8_stream (
         state_base_q <= state_base_i;
         dst_base_q <= dst_base_i;
         length_q <= length_i;
-        source_beats_q <= {1'b0, length_i[12:1]} + {12'd0, length_i[0]};
+        source_int8_q <= source_int8_i;
+        source_beats_q <= source_int8_i
+            ? ({3'd0, length_i[12:3]} + {12'd0, |length_i[2:0]})
+            : ({1'b0, length_i[12:1]} + {12'd0, length_i[0]});
         output_beats_q <= length_i[12:3] + {9'd0, |length_i[2:0]};
         status_q <= desc_valid_i ? NPU_STATUS_SUCCESS : NPU_STATUS_BAD_DESC;
         fault_addr_q <= 0; progress_q <= 0; error_q <= !desc_valid_i;
         absmax_q <= 0;
+        int_absmax_q <= 0;
+        code_multiplier_q <= 0;
+        code_exponent_q <= 0;
         pass1_issue_q <= 0; pass1_receive_q <= 0;
         pass2_issue_q <= 0; pass2_read_rsp_q <= 0;
         pass2_fma_issue_q <= 0; pass2_fma_rsp_q <= 0;
@@ -512,7 +625,11 @@ module npu_complex_dynamic_a8_stream (
           end else if (!fp32_positive_nonzero(l1_rsp_rdata_i[63:32]) ||
                        l1_rsp_rdata_i[63:32] > 32'h3f80_0000) begin
             status_q <= NPU_STATUS_BAD_DESC; state_q <= ST_DONE;
+          end else if (source_int8_q &&
+                       !fp32_positive_nonzero(l1_rsp_rdata_i[31:0])) begin
+            status_q <= NPU_STATUS_BAD_DESC; state_q <= ST_DONE;
           end else begin
+            source_scale_q <= l1_rsp_rdata_i[31:0];
             clipping_q <= l1_rsp_rdata_i[63:32];
             state_q <= ST_CLEAR_READY_REQ;
           end
@@ -533,12 +650,23 @@ module npu_complex_dynamic_a8_stream (
               fault_addr_q <= {28'd0, src_base_q +
                   {4'd0, pass1_receive_q, 3'b000}};
             end else if (l1_rsp_status_i == 0) begin
-          if (fp32_invalid(l1_rsp_rdata_i[30:23]) ||
+              if (!source_int8_q &&
+                  (fp32_invalid(l1_rsp_rdata_i[30:23]) ||
                   (!((pass1_receive_q + 1'b1 == source_beats_q) && length_q[0]) &&
-                   fp32_invalid(l1_rsp_rdata_i[62:55]))) begin
+                   fp32_invalid(l1_rsp_rdata_i[62:55])))) begin
                 error_q <= 1'b1; status_q <= NPU_STATUS_NUMERIC_EXCEPTION;
                 fault_addr_q <= {28'd0, src_base_q +
                     {4'd0, pass1_receive_q, 3'b000}};
+              end else if (source_int8_q) begin
+                if (int8_beat_absmax(
+                    l1_rsp_rdata_i,
+                    (pass1_receive_q + 1'b1 == source_beats_q &&
+                     |length_q[2:0]) ? {1'b0, length_q[2:0]} : 4'd8) >
+                    int_absmax_q)
+                  int_absmax_q <= int8_beat_absmax(
+                      l1_rsp_rdata_i,
+                      (pass1_receive_q + 1'b1 == source_beats_q &&
+                       |length_q[2:0]) ? {1'b0, length_q[2:0]} : 4'd8);
               end else begin
                 if (l1_rsp_rdata_i[30:0] > absmax_q[30:0])
                   absmax_q <= {1'b0, l1_rsp_rdata_i[30:0]};
@@ -551,11 +679,17 @@ module npu_complex_dynamic_a8_stream (
             end
             if (pass1_receive_q + 1'b1 == source_beats_q) begin
               if (error_q || l1_rsp_status_i != 0 ||
-                  fp32_invalid(l1_rsp_rdata_i[30:23]) ||
-                  (!length_q[0] && fp32_invalid(l1_rsp_rdata_i[62:55])))
+                  (!source_int8_q &&
+                   (fp32_invalid(l1_rsp_rdata_i[30:23]) ||
+                    (!length_q[0] && fp32_invalid(l1_rsp_rdata_i[62:55])))))
                 state_q <= ST_DONE;
-              else if (absmax_q == 0 && l1_rsp_rdata_i[30:0] == 0 &&
-                  (length_q[0] || l1_rsp_rdata_i[62:32] == 0)) begin
+              else if ((source_int8_q && int_absmax_q == 0 &&
+                        int8_beat_absmax(
+                          l1_rsp_rdata_i,
+                          |length_q[2:0] ? {1'b0, length_q[2:0]} : 4'd8) == 0) ||
+                       (!source_int8_q && absmax_q == 0 &&
+                        l1_rsp_rdata_i[30:0] == 0 &&
+                        (length_q[0] || l1_rsp_rdata_i[62:32] == 0))) begin
                 scale_q <= SCALE_FLOOR;
                 inverse_scale_q <= SCALE_FLOOR_RECIP;
                 multiplier_q <= 32'h4000_0000;
@@ -576,7 +710,8 @@ module npu_complex_dynamic_a8_stream (
         ST_SCALE_RSP: if (math_rsp_valid && math_rsp_ready) begin
           if (fp32_invalid(math_result[30:23])) begin
             status_q <= NPU_STATUS_NUMERIC_EXCEPTION; state_q <= ST_DONE;
-          end else if (math_result[30:0] < SCALE_FLOOR[30:0]) begin
+          end else if (!source_int8_q &&
+                       math_result[30:0] < SCALE_FLOOR[30:0]) begin
             scale_q <= SCALE_FLOOR;
             inverse_scale_q <= SCALE_FLOOR_RECIP;
             multiplier_q <= 32'h4000_0000;
@@ -584,7 +719,8 @@ module npu_complex_dynamic_a8_stream (
             state_q <= ST_PASS2;
           end else begin
             scale_q <= math_result;
-            q31_from_scale(math_result[30:0], multiplier_q, exponent_q);
+            if (!source_int8_q)
+              q31_from_scale(math_result[30:0], multiplier_q, exponent_q);
             state_q <= ST_RECIP_REQ;
           end
         end
@@ -592,8 +728,28 @@ module npu_complex_dynamic_a8_stream (
         ST_RECIP_RSP: if (math_rsp_valid && math_rsp_ready) begin
           if (fp32_invalid(math_result[30:23]) || math_result[30:0] == 0) begin
             status_q <= NPU_STATUS_NUMERIC_EXCEPTION; state_q <= ST_DONE;
+          end else if (source_int8_q) begin
+            q31_from_scale(
+                math_result[30:0], code_multiplier_q, code_exponent_q);
+            state_q <= ST_SOURCE_SCALE_REQ;
           end else begin
             inverse_scale_q <= math_result; state_q <= ST_PASS2;
+          end
+        end
+        ST_SOURCE_SCALE_REQ:
+          if (math_req_valid && math_req_ready) state_q <= ST_SOURCE_SCALE_RSP;
+        ST_SOURCE_SCALE_RSP: if (math_rsp_valid && math_rsp_ready) begin
+          if (fp32_invalid(math_result[30:23]) || math_result[30:0] == 0) begin
+            status_q <= NPU_STATUS_NUMERIC_EXCEPTION; state_q <= ST_DONE;
+          end else if (math_result[30:0] < SCALE_FLOOR[30:0]) begin
+            scale_q <= SCALE_FLOOR;
+            multiplier_q <= 32'h4000_0000;
+            exponent_q <= 8'd54;
+            state_q <= ST_PASS2;
+          end else begin
+            scale_q <= math_result;
+            q31_from_scale(math_result[30:0], multiplier_q, exponent_q);
+            state_q <= ST_PASS2;
           end
         end
         ST_PASS2: begin
@@ -613,11 +769,14 @@ module npu_complex_dynamic_a8_stream (
               pass2_write_rsp_q <= pass2_write_rsp_q + 1'b1;
             else begin
               pass2_read_rsp_q <= pass2_read_rsp_q + 1'b1;
-              if (l1_rsp_status_i == 0)
+              if (l1_rsp_status_i == 0) begin
                 pass2_fma_issue_q <= pass2_fma_issue_q + 1'b1;
+                if (source_int8_q)
+                  pass2_fma_rsp_q <= pass2_fma_rsp_q + 1'b1;
+              end
             end
           end
-          if (accept_pair) begin
+          if (!source_int8_q && accept_pair) begin
             pass2_fma_rsp_q <= pass2_fma_rsp_q + 1'b1;
             if (complete_pack) begin
               pack_data_q <= 0; pack_pairs_q <= 0;

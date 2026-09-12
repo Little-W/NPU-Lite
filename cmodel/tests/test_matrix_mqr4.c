@@ -1041,6 +1041,80 @@ static int mqr4_test_dynamic_a8_descriptor(void)
     TEST_CHECK(result.status == NPU_STATUS_SUCCESS);
     TEST_CHECK(result.progress == QWEN25_MQR4_FIXTURE_K);
 
+    /* INT8-source mode scans/scales eight lanes per 64-bit beat.  These cases
+     * cover deployment clipping candidates, signed extrema, saturation and
+     * max=2's exact 0.5 tie for nearest-even rounding. */
+    {
+        static const uint32_t clip_bits[4] = {
+            UINT32_C(0x3f800000), UINT32_C(0x3f7ae148),
+            UINT32_C(0x3f733333), UINT32_C(0x3f800000)
+        };
+        static const int8_t source_codes[4][8] = {
+            {1, -1, 0, 1, -1, 0, 1, -1},
+            {127, -127, 64, -64, 1, -1, 0, 32},
+            {-128, 127, 64, -64, 1, -1, 0, 32},
+            {2, -2, 1, -1, 0, 1, -1, 0}
+        };
+        static const double clips[4] = {1.0, 0.98, 0.95, 1.0};
+        static const double maxima[4] = {1.0, 127.0, 128.0, 2.0};
+        uint32_t scenario;
+
+        mqr4_test_put_u64(wire, 0x08u, UINT64_C(0x16000));
+        mqr4_test_put_u64(wire, 0x10u, UINT64_C(0x16100));
+        mqr4_test_put_u64(wire, 0x20u, UINT64_C(0x16200));
+        mqr4_test_put_u32(wire, 0x38u, UINT32_C(0x00011045));
+        mqr4_test_put_u32(wire, 0x44u, 8u);
+        mqr4_test_put_u32(wire, 0x48u, 8u);
+        mqr4_test_put_u32(wire, 0x50u, 8u);
+        mqr4_test_put_u32(wire, 0x5cu, 8u);
+        for (scenario = 0u; scenario < 4u; scenario++) {
+            uint32_t lane;
+            mqr4_test_float_bits_t expected_scale;
+
+            for (lane = 0u; lane < 8u; lane++) {
+                mqr4_test_l1[0x16000u + lane] =
+                    (uint8_t)source_codes[scenario][lane];
+                mqr4_test_l1[0x16200u + lane] = UINT8_C(0x5a);
+            }
+            test_clear_bytes(&mqr4_test_l1[0x16100u],
+                             NPU_MATRIX_MQR4_STATE_BYTES);
+            mqr4_test_put_u32(mqr4_test_l1, 0x16100u,
+                              NPU_MATRIX_MQR4_STATE_MAGIC);
+            mqr4_test_put_u32(mqr4_test_l1, 0x16104u,
+                              NPU_MATRIX_MQR4_DESC_VERSION_TILED);
+            mqr4_test_put_u32(mqr4_test_l1, 0x1610cu, 1u);
+            mqr4_test_put_u32(mqr4_test_l1, 0x16110u,
+                              UINT32_C(0x3d000000));
+            mqr4_test_put_u32(mqr4_test_l1, 0x16114u, clip_bits[scenario]);
+            TEST_CHECK_STATUS(
+                npu_wire_decode_task(command, sizeof(command), wire,
+                                     sizeof(wire), &limits, &request, &meta),
+                NPU_STATUS_SUCCESS);
+            TEST_CHECK(request.desc.complex.src0.dtype == NPU_DTYPE_INT8);
+            TEST_CHECK(npu_estimate_task_cycles(&mqr4_test_model, &request) ==
+                       52u);
+            progress = 0u;
+            TEST_CHECK_STATUS(
+                npu_complex_execute(&mqr4_test_model, request.cmd.opcode,
+                                    &request.desc.complex, &progress),
+                NPU_STATUS_SUCCESS);
+            TEST_CHECK(progress == 8u);
+            expected_scale.value = (float)(
+                (1.0 / 32.0) * maxima[scenario] * clips[scenario] / 127.0);
+            TEST_CHECK(mqr4_test_get_u32(mqr4_test_l1, 0x16110u) ==
+                       expected_scale.bits);
+            for (lane = 0u; lane < 8u; lane++) {
+                double golden = nearbyint(
+                    (double)source_codes[scenario][lane] * 127.0 /
+                    (maxima[scenario] * clips[scenario]));
+                int32_t saturated = golden < -128.0 ? -128 :
+                    golden > 127.0 ? 127 : (int32_t)golden;
+                TEST_CHECK((int8_t)mqr4_test_l1[0x16200u + lane] ==
+                           (int8_t)saturated);
+            }
+        }
+    }
+
     /* A fetched descriptor is still decoded fail-closed. */
     mqr4_test_put_u32(wire, 0x38u, UINT32_C(0x00011047));
     (void)memcpy(mqr4_test_ddr + 0x4500u, wire, sizeof(wire));

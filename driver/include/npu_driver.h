@@ -316,6 +316,7 @@ typedef struct {
     uint64_t destination_addr;
     uint32_t length;
     uint32_t user_tag;
+    npu_drv_dtype_t source_dtype;
 } npu_drv_dynamic_a8_desc_fields_t;
 
 typedef struct {
@@ -869,6 +870,14 @@ int npu_drv_dynamic_a8_descriptor_encode(
 int npu_drv_m4ts_state_init(uint32_t total_tiles,
                             uint32_t clipping_ratio_fp32_bits,
                             uint8_t state[NPU_DRV_MQR4_STATE_BYTES]);
+/* Initialize M4TS for DYNAMIC_A8 with an already quantized INT8 source.
+ * source_scale remains at state+16 until the engine atomically replaces it
+ * with the newly generated row scale while publishing A8_READY. */
+int npu_drv_m4ts_fixed_source_state_init(
+    uint32_t total_tiles,
+    uint32_t source_scale_fp32_bits,
+    uint32_t clipping_ratio_fp32_bits,
+    uint8_t state[NPU_DRV_MQR4_STATE_BYTES]);
 
 
 int npu_drv_init(npu_driver_t *driver,

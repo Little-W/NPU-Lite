@@ -1178,6 +1178,7 @@ static int test_mqr4_descriptor(void)
     dynamic_fields.destination_addr = 0x3000u;
     dynamic_fields.length = 256u;
     dynamic_fields.user_tag = 0x12345678u;
+    dynamic_fields.source_dtype = NPU_DRV_DTYPE_INT32;
     CHECK(npu_drv_dynamic_a8_descriptor_encode(
               &dynamic_fields, &dynamic_descriptor) == NPU_DRV_OK);
     CHECK(dynamic_descriptor.bytes[0] == 1u &&
@@ -1191,6 +1192,15 @@ static int test_mqr4_descriptor(void)
     CHECK(dynamic_descriptor.bytes[0x54] == 64u);
     CHECK(dynamic_descriptor.bytes[0x5c] == 0u &&
           dynamic_descriptor.bytes[0x5d] == 1u);
+    dynamic_fields.source_dtype = NPU_DRV_DTYPE_INT8;
+    CHECK(npu_drv_dynamic_a8_descriptor_encode(
+              &dynamic_fields, &dynamic_descriptor) == NPU_DRV_OK);
+    CHECK(dynamic_descriptor.bytes[0x38] == 0x45u);
+    CHECK(dynamic_descriptor.bytes[0x50] == 0u &&
+          dynamic_descriptor.bytes[0x51] == 1u);
+    dynamic_fields.source_dtype = NPU_DRV_DTYPE_INT4;
+    CHECK(npu_drv_dynamic_a8_descriptor_encode(
+              &dynamic_fields, &dynamic_descriptor) == NPU_DRV_EINVAL);
     CHECK(npu_drv_m4ts_state_init(
               2u, UINT32_C(0x3f7ae148), state) == NPU_DRV_OK);
     CHECK(state[0] == 'M' && state[1] == '4' &&
@@ -1198,6 +1208,21 @@ static int test_mqr4_descriptor(void)
     CHECK(state[4] == 2u && state[8] == 0u && state[12] == 2u);
     CHECK(state[20] == 0x48u && state[21] == 0xe1u &&
           state[22] == 0x7au && state[23] == 0x3fu);
+    CHECK(npu_drv_m4ts_fixed_source_state_init(
+              2u, UINT32_C(0x3f000000), UINT32_C(0x3f733333), state) ==
+          NPU_DRV_OK);
+    CHECK(state[16] == 0x00u && state[17] == 0x00u &&
+          state[18] == 0x00u && state[19] == 0x3fu);
+    CHECK(state[20] == 0x33u && state[21] == 0x33u &&
+          state[22] == 0x73u && state[23] == 0x3fu);
+    CHECK(npu_drv_m4ts_fixed_source_state_init(
+              2u, 0u, UINT32_C(0x3f800000), state) == NPU_DRV_EINVAL);
+    CHECK(npu_drv_m4ts_fixed_source_state_init(
+              2u, UINT32_C(0xbf000000), UINT32_C(0x3f800000), state) ==
+          NPU_DRV_EINVAL);
+    CHECK(npu_drv_m4ts_fixed_source_state_init(
+              2u, UINT32_C(0x7f800000), UINT32_C(0x3f800000), state) ==
+          NPU_DRV_EINVAL);
     return 0;
 }
 

@@ -65,10 +65,6 @@ MQR4_LAYER0_PROJECTIONS = (
     "q_proj", "k_proj", "v_proj", "o_proj",
     "gate_proj", "up_proj", "down_proj",
 )
-# Keep MQR4 conversion scratch disjoint from the attention KV staging range at
-# 0xF0000..0xF0200.  These buffers are reused sequentially by all seven Linears.
-MQR4_CONVERT_I32_L1 = 0xF1000
-MQR4_INPUT_SCALE_L1 = 0xF1400
 MQR4_REQUANT_PARAMS_L1 = 0xF1800
 MQR4_ONES_L1 = 0xF1840
 MQR4_OUTPUT_WIDENED_L1 = 0xF1880
@@ -1282,8 +1278,6 @@ def _layer0_mqr4_static_link(
         )
 
     scratch_ranges = {
-        "input_widened": (MQR4_CONVERT_I32_L1, MQR4_CONVERT_I32_L1 + 1024),
-        "input_scale": (MQR4_INPUT_SCALE_L1, MQR4_INPUT_SCALE_L1 + 1024),
         "requant": (MQR4_REQUANT_PARAMS_L1, MQR4_REQUANT_PARAMS_L1 + 64),
         "ones": (MQR4_ONES_L1, MQR4_ONES_L1 + 64),
         "output_widened": (MQR4_OUTPUT_WIDENED_L1, MQR4_OUTPUT_WIDENED_L1 + 64),
@@ -1321,7 +1315,8 @@ def _layer0_mqr4_static_link(
                 record["weight_scales"], record["weight_zero_points"]
             )
             state = pack_m4ts_v2_initial_state(
-                total_tiles=(int(linear["n"]) + 15) // 16, clipping_ratio=1.0
+                total_tiles=(int(linear["n"]) + 15) // 16, clipping_ratio=1.0,
+                source_scale=float(linear["activation_scale"]),
             )
             raw_bias = (
                 handle.get_tensor(f"{name}.bias").reshape(-1).tolist()
@@ -1333,9 +1328,6 @@ def _layer0_mqr4_static_link(
                 ones_offset = append_parameter(
                     parameter_suffix, static_parameter_bytes, local_ones
                 )
-            input_scale = struct.pack(
-                "<256f", *([float(linear["activation_scale"])] * 256)
-            )
             output_dtype = "int8" if name.endswith(("gate_proj", "up_proj")) else "int16"
             requant = integer_requant.prepare_qfp32_requant_parameters(
                 float(linear["output_scale"]), int(linear.get("output_zero_point", 0)),
@@ -1353,9 +1345,6 @@ def _layer0_mqr4_static_link(
                     parameter_suffix, static_parameter_bytes, bias
                 ),
                 "bias_bytes": len(bias),
-                "input_scale_offset": append_parameter(
-                    parameter_suffix, static_parameter_bytes, input_scale
-                ),
                 "requant_offset": append_parameter(
                     parameter_suffix, static_parameter_bytes, requant
                 ),
@@ -1432,10 +1421,9 @@ def _layer0_mqr4_static_link(
             name=short,
             projection_offset=projection_offset,
         )
-        # The source is already the preceding layer's L1 result.  Convert its
-        # static INT8 representation back to binary32 in descending chunks so
-        # expansion into the shared MQR4 source buffer cannot overwrite unread
-        # bytes.
+        # The source is already the preceding layer's static INT8 L1 result.
+        # DYNAMIC_A8 consumes it directly and derives eight output codes per
+        # 64-bit beat; state+16 supplies its compile-time source scale.
         fragment["operations"] = [
             item for item in fragment["operations"]
             if item["name"] != f"{short}_dma_source"
@@ -1446,20 +1434,6 @@ def _layer0_mqr4_static_link(
             "static_input": {
                 "addr": source_l1, "space": "l1", "dtype": "int8",
                 "region_bytes": k,
-            },
-            "input_widened": {
-                "addr": MQR4_CONVERT_I32_L1, "space": "l1", "dtype": "int32",
-                "region_bytes": 1024,
-            },
-            "input_scale_ddr": {
-                "addr": int(record["input_scale_offset"]) % GADDR_WINDOW_BYTES,
-                "kv_window": int(record["input_scale_offset"]) // GADDR_WINDOW_BYTES,
-                "space": "ddr",
-                "base_select": "kv", "dtype": "int32", "region_bytes": 1024,
-            },
-            "input_scale_l1": {
-                "addr": MQR4_INPUT_SCALE_L1, "space": "l1", "dtype": "int32",
-                "region_bytes": 1024,
             },
             "requant_ddr": {
                 "addr": int(record["requant_offset"]) % GADDR_WINDOW_BYTES,
@@ -1474,15 +1448,8 @@ def _layer0_mqr4_static_link(
         })
         prep: list[dict[str, Any]] = [
             {
-                "name": f"{short}_load_input_scale", "engine": "dma",
-                "opcode": "COPY_1D", "fields": {
-                    "common": {"src0": "input_scale_ddr", "dst": "input_scale_l1"},
-                    "dma": {"shape": [1024], "count": 1024},
-                },
-            },
-            {
                 "name": f"{short}_load_requant", "engine": "dma",
-                "opcode": "COPY_1D", "depends_on": [f"{short}_load_input_scale"],
+                "opcode": "COPY_1D",
                 "fields": {
                     "common": {"src0": "requant_ddr", "dst": "requant_l1"},
                     "dma": {"shape": [64], "count": 64},
@@ -1490,46 +1457,13 @@ def _layer0_mqr4_static_link(
             },
         ]
         previous = f"{short}_load_requant"
-        for start in reversed(range(0, k, 256)):
-            count = min(256, k - start)
-            widen = f"{short}_input_widen_{start}"
-            clear = f"{short}_input_clear_{start}"
-            convert = f"{short}_input_fp32_{start}"
-            prep.extend([
-                {
-                    "name": widen, "engine": "dma", "opcode": "COPY_1D",
-                    "depends_on": [previous], "fields": {
-                        "common": {
-                            "src0": {"addr": source_l1 + start, "space": "l1", "dtype": "int8"},
-                            "dst": "input_widened",
-                        },
-                        "dma": {"shape": [count], "count": count},
-                    },
-                },
-                {
-                    "name": clear, "engine": "dma", "opcode": "FILL",
-                    "depends_on": [widen], "fields": {
-                        "common": {
-                            "dst": {"addr": mqr4_v2_graph.L1_LAYOUT["source"] + start * 4,
-                                    "space": "l1", "dtype": "int32"},
-                            "dst_dtype": "int32",
-                        },
-                        "dma": {"shape": [count], "count": count, "fill_value": 0},
-                    },
-                },
-                {
-                    "name": convert, "engine": "complex", "opcode": "FP32_MAC",
-                    "depends_on": [clear], "fields": {
-                        "common": {
-                            "src0": "input_widened", "src1": "input_scale_l1",
-                            "dst": {"addr": mqr4_v2_graph.L1_LAYOUT["source"] + start * 4,
-                                    "space": "l1", "dtype": "int32"},
-                        },
-                        "complex": {"rows": 1, "length": count, "src0_i32": True},
-                    },
-                },
-            ])
-            previous = convert
+        dynamic = next(
+            (item for item in fragment["operations"]
+             if item["name"] == f"{short}_dynamic_a8"),
+            None,
+        )
+        if dynamic is not None:
+            dynamic["fields"]["common"]["src0"] = "static_input"
         for operation in fragment["operations"]:
             if operation["name"] == f"{short}_dma_state":
                 operation["depends_on"] = [previous]

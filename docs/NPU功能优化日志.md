@@ -3241,6 +3241,43 @@ bit-exact 用例，二者均经过真实 8 物理 PE Direct 子任务。CModel �
   tile-1 提前搬运依赖以及 24 层图编译。周期收益须在完整 MQR4 主图完成物理链接后用 DDR
   timing SoC 回归量化，当前不把结构并行能力写成已达到 token/s 目标。
 
+### Dynamic A8 的已量化 INT8 并行输入路径
+
+- field 50 `DYNAMIC_A8` 新增明确的源类型合同：numeric config
+  `0x00011046` 继续表示原有 FP32 bit-pattern 输入，`0x00011045` 表示已有静态 scale 的
+  INT8 输入。INT8 模式在 M4TS `state+16` 读取正有限的 `source_scale`，在 A8 payload、Q31
+  参数和其余状态均写完后，才用本行动态 `output_scale` 覆盖同一字段并最后发布
+  `A8_READY`。驱动新增 fixed-source state 初始化接口，避免调用者手写该覆盖语义。
+- 对输入码 $q_i$、静态比例 $s_X$、clip $\alpha$ 和
+  $m=\max_i|q_i|$，逐元素新码不需要还原 FP32：
+
+  $$
+  q_i^A=\operatorname{sat}_{[-128,127]}\!\left(
+  \operatorname{RNE}\!\left(q_i\frac{127}{\alpha m}\right)\right),
+  \qquad
+  s_A=\max\!\left(s_X\frac{\alpha m}{127},2^{-24}\right).
+  $$
+
+  第一遍每个 64-bit L1 beat 并行求 8 个 INT8 的绝对值与最大值；每行只借用共享标量浮点
+  通路计算 `alpha*max`、`/127`、倒数和 `source_scale*dynamic_scale`。第二遍将倒数转为一组
+  Q31 multiplier/shift，对 8 个 lane 并行执行带符号 ties-to-even RNE 和饱和；逐元素路径不再
+  经过 FP32 FMA。CModel、RTL、assembler、驱动的源 dtype、步长和状态语义已同步。
+- Qwen2.5 static-full MQR4 图删除了每个 Linear 的 1,024-byte 重复 scale DMA，以及每 256
+  元素一组的 INT8 DMA widen、FILL 和 `FP32_MAC` 还原链；96 个 Dynamic owner 直接读取其
+  上游 INT8 L1 row，共享 owner/consumer 与 1 MiB L1 地址合同保持不变。只计算 Dynamic
+  本体时，长度为 $K$ 的 FP32 路径至少产生 $K/2+K/2+K/8=9K/8$ 次 64-bit 数据事务；INT8
+  路径为 $K/8+K/8+K/8=3K/8$ 次。周期模型的固定开销为 49 cycles，因此 K=256 从 337
+  降到 145 cycles，K=896 从 1,057 降到 385 cycles，K=4,864 从 5,521 降到 1,873 cycles。
+  这是单 L1 端口下的事务/估算周期改善，不代表完整 token 已达到性能目标。
+- 定向验证覆盖 $\alpha=1/0.98/0.95$、$m=1/127/128$、正负数、饱和和 $\pm63.5$ 的
+  ties-to-even；CModel 以独立数学 golden 比较全部输出，RTL 比较 8-lane packed bit-exact
+  结果和最终 scale。为消除 Dynamic 内部 tag/output FIFO 的 ready 组合环，深 FIFO 启用
+  `CUT_READY`；只在 FIFO 满且同拍 pop 时插入一个上游停顿，不改变已接收数据或顺序。
+- 后续 activation-sum sidecar 采用固定派生地址方案：Dynamic 第二遍本来会看到全部 A8 code，
+  可同时按 128 元素累加并把每组 INT32 sum 写在 `dst+align64(K)`。MQR4 每个输出 tile/group
+  随后只读一个 sidecar，而不再重复 16 拍扫描同一 A8 group。该方案不占 descriptor 字段，
+  但本轮仅记录 ABI；待 MQR group 流水改造完成后再独立实现和测量，避免并发修改控制器。
+
 ### Native MQR4 whole-Linear 物理 PE 分母
 
 - 定向 runner 新增 scheduler `program_cycles`，并分别输出 DMA、Dynamic-A8、ACCUM、

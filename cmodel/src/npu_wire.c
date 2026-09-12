@@ -2557,10 +2557,16 @@ static npu_status_t npu_wire_decode_complex(
         uint32_t rows = npu_wire_u32(wire, 0x40u);
         uint32_t length = npu_wire_u32(wire, 0x44u);
         uint32_t valid_length = npu_wire_u32(wire, 0x48u);
-        uint32_t source_stride = ((length + 1u) / 2u) * 8u;
+        uint32_t source_element_bytes =
+            common->src0_dtype == NPU_DTYPE_INT8 ? 1u : 4u;
+        uint32_t source_stride =
+            common->src0_dtype == NPU_DTYPE_INT8
+                ? ((length + 7u) / 8u) * 8u
+                : ((length + 1u) / 2u) * 8u;
         uint32_t destination_stride = ((length + 7u) / 8u) * 8u;
 
-        if (common->numeric_cfg != UINT32_C(0x00011046) ||
+        if ((common->numeric_cfg != UINT32_C(0x00011046) &&
+             common->numeric_cfg != UINT32_C(0x00011045)) ||
             common->op_flags != 0u || rows != 1u ||
             length == 0u || length > 4864u || valid_length != length ||
             function_raw != NPU_FUNC_DYNAMIC_A8 ||
@@ -2574,7 +2580,8 @@ static npu_status_t npu_wire_decode_complex(
             return NPU_STATUS_BAD_DESC;
         }
         status = npu_wire_check_address(
-            NPU_SPACE_L1, common->src0_addr, (uint64_t)length * 4u,
+            NPU_SPACE_L1, common->src0_addr,
+            (uint64_t)length * source_element_bytes,
             limits, meta);
         if (status != NPU_STATUS_SUCCESS) return status;
         status = npu_wire_check_address(
@@ -2606,9 +2613,9 @@ static npu_status_t npu_wire_decode_complex(
         desc->overflow_mode = NPU_OVERFLOW_SATURATE;
         desc->scale_mode = NPU_SCALE_NONE;
         npu_wire_tensor_init(
-            &desc->src0, NPU_SPACE_L1, NPU_DTYPE_INT32,
-            common->src0_addr, (uint64_t)length * 4u,
-            source_stride, 4u, 0u);
+            &desc->src0, NPU_SPACE_L1, common->src0_dtype,
+            common->src0_addr, (uint64_t)length * source_element_bytes,
+            source_stride, source_element_bytes, 0u);
         npu_wire_tensor_init(
             &desc->src1, NPU_SPACE_L1, NPU_DTYPE_INT8,
             common->src1_addr, NPU_MATRIX_MQR4_STATE_BYTES,

@@ -371,6 +371,46 @@ module tb_npu_complex_engine;
     end
   endtask
 
+  task automatic check_dynamic_int8(
+    input logic [63:0] source_word,
+    input logic [31:0] source_scale_bits,
+    input logic [31:0] clipping_bits,
+    input logic [63:0] expected_word,
+    input logic [31:0] expected_scale_bits
+  );
+    begin
+      for (int lane = 0; lane < 8; lane++) begin
+        l1.mem['h26000 + lane] = source_word[lane*8 +: 8];
+        l1.mem['h28000 + lane] = 8'h5a;
+      end
+      l1_put32('h27000, 32'h5354_344d); l1_put32('h27004, 32'd2);
+      l1_put32('h27008, 32'd0); l1_put32('h2700c, 32'd1);
+      l1_put32('h27010, source_scale_bits);
+      l1_put32('h27014, clipping_bits);
+      for (int state_index = 'h27018; state_index < 'h27040;
+           state_index++)
+        l1.mem[state_index] = 8'ha5;
+      setup_fp_task(
+        NPU_COMPLEX_DYNAMIC_A8, 32'd24,
+        64'h26000, 64'h27000, 64'd0, 64'h28000, 32'd8,
+        32'd0, 32'd0, 32'd0, 32'd0, 32'd0
+      );
+      put32('h38, 32'h0001_1045);
+      put32('h50, 32'd8); put32('h54, 32'd64); put32('h5c, 32'd8);
+      submit_and_expect(NPU_STATUS_SUCCESS);
+      if (done_progress != 8 || l1_get32('h27008) !== 32'd1 ||
+          l1_get32('h27010) !== expected_scale_bits)
+        $fatal(1,
+               "DYNAMIC_A8 INT8 state/scale mismatch source=%016x clip=%08x got=%08x expected=%08x",
+               source_word, clipping_bits, l1_get32('h27010),
+               expected_scale_bits);
+      for (int lane = 0; lane < 8; lane++)
+        if (l1.mem['h28000 + lane] !== expected_word[lane*8 +: 8])
+          $fatal(1, "DYNAMIC_A8 INT8 lane %0d got %02x expected %02x",
+                 lane, l1.mem['h28000 + lane], expected_word[lane*8 +: 8]);
+    end
+  endtask
+
   initial begin
     clk = 1'b0;
     reset_n = 1'b0;
@@ -1870,6 +1910,27 @@ module tb_npu_complex_engine;
     for (int byte_index = 17; byte_index < 24; byte_index++)
       if (l1.mem['h25000 + byte_index] !== 8'h5a)
         $fatal(1, "DYNAMIC_A8 odd tail overwrote byte %0d", byte_index);
+
+    // Fixed-source mode keeps the source INT8 row packed, scans and scales
+    // eight lanes per 64-bit beat, and uses state+16 as source_scale until the
+    // final A8_READY publication overwrites it.  Cover the deployment alpha
+    // values, signed max=1/127/128, saturation, and +/-63.5 RNE ties.
+    check_dynamic_int8(
+      64'hff01_00ff_0100_ff01, 32'h3d00_0000, 32'h3f80_0000,
+      64'h817f_0081_7f00_817f, 32'h3981_0204
+    );
+    check_dynamic_int8(
+      64'h2000_ff01_c040_817f, 32'h3d00_0000, 32'h3f7a_e148,
+      64'h2100_ff01_bf41_807f, 32'h3cfa_e147
+    );
+    check_dynamic_int8(
+      64'h2000_ff01_c040_7f80, 32'h3d00_0000, 32'h3f73_3333,
+      64'h2100_ff01_bd43_7f80, 32'h3cf5_1d6e
+    );
+    check_dynamic_int8(
+      64'h00ff_0100_ff01_fe02, 32'h3d00_0000, 32'h3f80_0000,
+      64'h00c0_4000_c040_817f, 32'h3a01_0204
+    );
 
     // The dedicated validator deliberately exceeds the common Complex
     // length<=256 route.  Exercise its architectural K=4864 upper bound and
