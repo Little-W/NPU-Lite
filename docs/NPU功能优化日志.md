@@ -3025,3 +3025,30 @@ bit-exact 用例，二者均经过真实 8 物理 PE Direct 子任务。CModel �
   `8081176a8ccbf0f0f91c452e729e62c51d1eaee0ea00aed0e061f99bb7ea1e34`。
 - 本里程碑闭合了 MQR4 CModel 参数布局到 SoC DDR 包布局的地址链接，不代表尚未绑定的
   layer 1..23 或完整首 token 数值验证已经完成；对应 capability 继续保持关闭。
+
+### Q25FUL1 主图 layer0 七个 Linear 的 MQR4 v2 绑定
+
+- 完整 token 生成器已把 layer0 的 `q/k/v/o/gate/up/down` 七个真实 Linear 从原 MQR3
+  composition 片段替换为主命令流中的 `DYNAMIC_A8 + MQR4_GEMM + FP32 bias epilogue +
+  FP32_REQUANTIZE`。输入和输出直接绑定现有 Norm、Attention、SwiGLU 与 residual 的 L1
+  边界；layer0 中旧 `full.layer0.composition.*` 操作数为 0，避免同一 Linear 被重复执行。
+- W4 数据以 v7 composition 的 `weights.w4.bin` 为唯一来源，保持全部 code/zero-point；链接
+  只进行 `[group,tile] -> [tile,group]` 的 1 KiB panel 顺序变换，不重新量化。七个原始块与
+  最终块分别写入 SHA-256，生产包逐块反向审计均为 exact。MQR4 静态 weight scale/zero-point
+  则从同一 composition 的 MQR3 record 恢复，七个 Linear 的 scale-ratio 往返最大绝对误差为
+  `3.552713678800501e-15`，从而避免退回 checkpoint 的另一套 AWQ profile。
+- 真实 layer0 生成结果为 79,879 条全图命令，其中该七个 MQR4 fragment 共 6,507 条操作：
+  7 条 `DYNAMIC_A8`、1,591 条 `MQR4_GEMM`、3,239 条 DMA copy、835 条 FP32 MAC、792 条
+  FP32 requantize 和 43 条 fill。外部 descriptor 恰好为 1,598 个、409,088 byte；每个 Linear
+  的 descriptor 数均满足 `1 + (2*tile_count+1)`，实际参数镜像区间均在界且含非零内容。
+- 生成器现在按每个声明了 `region_bytes` 的 L1 tensor 检查完整区间终点，并逐 Linear 检查
+  MQR4 核心工作区不能侵入 conversion/bias scratch。1 MiB L1 下真实包最大声明终点为
+  `0xF1900`（989,440 byte），低于 `0x100000`；六个共享 scratch 64-byte 对齐、互不重叠，
+  且避开 `0xF0000..0xF0200` 的 attention KV staging。
+- 真实产物位于 `.work/qwen25_full_mqr4_layer0_validation_current`，机器可读审计为
+  `.work/logs/qwen25_full_mqr4_layer0_audit_20260912.json`。静态 full-token、MQR4 graph、bias
+  epilogue、numeric SoC package、full package 与 MQR4 SoC package 共 26 项定向测试通过。
+- capability 仍严格关闭：`whole_token_executable=false`、`whole_token_capability=false`，并在
+  `layer_1_through_layer_23_mqr4_v2_binding` 失败关闭。剩余工作仍包括 layer 1..23 的真实
+  MQR4 主图绑定、完整 24 层 CModel 数值验证；SoC descriptor relocation 已由最终链接阶段
+  实现，但本 layer0 结构产物继续保留 relocation-required 标志，不能单独宣称首 token 可执行。

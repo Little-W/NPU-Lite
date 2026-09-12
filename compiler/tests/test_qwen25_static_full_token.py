@@ -1,6 +1,11 @@
 from __future__ import annotations
 
+import struct
+import tempfile
 import unittest
+from pathlib import Path
+
+import numpy as np
 
 from compiler.traditional import npu_assembler
 from compiler.tvm_backend import qwen25_static_full_token as full_token
@@ -116,7 +121,199 @@ def _calibration() -> dict:
     }
 
 
+def _synthetic_layer0_mqr4_link(composition: dict) -> dict:
+    fragments = []
+    for index, projection in enumerate(full_token.MQR4_LAYER0_PROJECTIONS):
+        linear = composition["linears"][index]
+        n = int(linear["n"])
+        tiles = (n + 15) // 16
+        mqr4_count = 2 * tiles + 1
+        operations = [
+            {
+                "name": f"{projection}_dynamic",
+                "engine": "complex",
+                "opcode": "DYNAMIC_A8",
+                "fields": {},
+            }
+        ] + [
+            {
+                "name": f"{projection}_mqr4_{command}",
+                "engine": "matrix",
+                "opcode": "MQR4_GEMM",
+                "fields": {},
+            }
+            for command in range(mqr4_count)
+        ]
+        descriptor_count = mqr4_count + 1
+        fragments.append({
+            "tensors": {},
+            "operations": operations,
+            "metadata": {
+                "linear_index": index,
+                "name": linear["name"],
+                "weight_window": 15,
+                "descriptor_count": descriptor_count,
+                "descriptor_bytes": descriptor_count * 256,
+                "mqr4_gemm_command_count": mqr4_count,
+                "dynamic_a8_command_count": 1,
+            },
+        })
+    return {"fragments": fragments, "scratch_l1_ranges": {}}
+
+
 class Qwen25StaticFullTokenTests(unittest.TestCase):
+    def test_mqr3_profile_recovery_preserves_composition_contract(self) -> None:
+        words = []
+        for segment in range(2):
+            for group in range(2):
+                zero_point = -3 + group
+                word = (
+                    (1 << 20)
+                    | ((25 - 23) << 22)
+                    | ((zero_point & 0xF) << 26)
+                    | (3 << 30)
+                )
+                words.extend([word] * 16)
+        payload = struct.pack(f"<{len(words)}I", *words)
+        composition = {
+            "segments": [
+                {
+                    "linear_index": 0,
+                    "columns": [0, 16],
+                    "matrix_requant": {"record_format": "MQR3"},
+                    "parameter_image": {"offset": 0, "size_bytes": 128},
+                },
+                {
+                    "linear_index": 0,
+                    "columns": [16, 20],
+                    "matrix_requant": {"record_format": "MQR3"},
+                    "parameter_image": {"offset": 128, "size_bytes": 128},
+                },
+            ]
+        }
+        linear = {
+            "name": "model.layers.0.synthetic",
+            "n": 20,
+            "group_count": 2,
+            "activation_scale": 0.125,
+            "output_scale": 0.25,
+            "has_bias": False,
+        }
+        with tempfile.TemporaryDirectory() as temporary:
+            path = Path(temporary) / "parameters.bin"
+            path.write_bytes(payload)
+            scales, zero_points, error = full_token._decode_composition_mqr3_profile(
+                composition, 0, linear, path
+            )
+        # MQR3 ratio=(2^20 << 9)/2^25=16, hence sW=16*sY/sA=32.
+        np.testing.assert_array_equal(scales, np.full((2, 20), 32.0))
+        np.testing.assert_array_equal(
+            zero_points,
+            np.vstack((np.full(20, -3), np.full(20, -2))),
+        )
+        self.assertEqual(error, 0.0)
+
+    def test_mqr4_static_scratch_is_aligned_disjoint_and_inside_l1(self) -> None:
+        ranges = sorted((
+            (full_token.MQR4_CONVERT_I32_L1, 1024),
+            (full_token.MQR4_INPUT_SCALE_L1, 1024),
+            (full_token.MQR4_REQUANT_PARAMS_L1, 64),
+            (full_token.MQR4_ONES_L1, 64),
+            (full_token.MQR4_OUTPUT_WIDENED_L1, 64),
+            (full_token.MQR4_OUTPUT_FP32_L1, 64),
+        ))
+        previous_end = 0
+        for address, size in ranges:
+            self.assertEqual(address % 64, 0)
+            self.assertGreaterEqual(address, previous_end)
+            self.assertLessEqual(address + size, full_token.L1_BYTES)
+            self.assertTrue(address >= 0xF0200 or address + size <= 0xF0000)
+            previous_end = address + size
+
+    def test_mqr4_fragment_l1_audit_rejects_scratch_alias(self) -> None:
+        scratch = {
+            "input_widened": (full_token.MQR4_CONVERT_I32_L1,
+                              full_token.MQR4_CONVERT_I32_L1 + 1024),
+            "input_scale": (full_token.MQR4_INPUT_SCALE_L1,
+                            full_token.MQR4_INPUT_SCALE_L1 + 1024),
+            "requant": (full_token.MQR4_REQUANT_PARAMS_L1,
+                        full_token.MQR4_REQUANT_PARAMS_L1 + 64),
+            "ones": (full_token.MQR4_ONES_L1,
+                     full_token.MQR4_ONES_L1 + 64),
+            "output_widened": (full_token.MQR4_OUTPUT_WIDENED_L1,
+                               full_token.MQR4_OUTPUT_WIDENED_L1 + 64),
+            "output_fp32": (full_token.MQR4_OUTPUT_FP32_L1,
+                            full_token.MQR4_OUTPUT_FP32_L1 + 64),
+        }
+        with self.assertRaisesRegex(
+            full_token.Qwen25StaticFullTokenError, "overlaps input_widened scratch"
+        ):
+            full_token._validate_mqr4_fragment_l1(
+                "q_proj",
+                {
+                    "core_tensor": {
+                        "addr": full_token.MQR4_CONVERT_I32_L1,
+                        "space": "l1",
+                        "dtype": "int32",
+                        "region_bytes": 64,
+                    }
+                },
+                scratch,
+            )
+
+    def test_layer0_seven_linear_mqr4_manifest_stays_fail_closed(self) -> None:
+        composition, loaded = _fixture()
+        static_layouts = [
+            {"constants": layer * 0x10000,
+             "ffn": layer * 0x10000 + 0x4000,
+             "qk_requant": layer * 0x10000 + 0x3000}
+            for layer in range(vertical.QWEN25_LAYERS)
+        ]
+        document = full_token.build_structural_document(
+            composition,
+            loaded,
+            _calibration(),
+            static_layouts=static_layouts,
+            final_layout={"constants": 0x180000},
+            mqr4_layer0_link=_synthetic_layer0_mqr4_link(composition),
+        )
+        metadata = document["metadata"]
+        binding = metadata["main_graph_mqr4_v2"]
+        self.assertTrue(binding["enabled"])
+        self.assertEqual(binding["layer_count"], 1)
+        self.assertEqual(binding["linear_count"], 7)
+        self.assertEqual(binding["dynamic_a8_command_count"], 7)
+        self.assertEqual(binding["mqr4_gemm_command_count"], 1591)
+        self.assertEqual(binding["descriptor_count"], 1598)
+        self.assertEqual(binding["descriptor_bytes"], 1598 * 256)
+        self.assertEqual(
+            [item["name"].rsplit(".", 1)[-1] for item in binding["linears"]],
+            list(full_token.MQR4_LAYER0_PROJECTIONS),
+        )
+        self.assertFalse(metadata["whole_token_executable"])
+        self.assertFalse(binding["whole_token_capability"])
+        self.assertEqual(
+            metadata["fail_closed_at"],
+            "layer_1_through_layer_23_mqr4_v2_binding",
+        )
+        self.assertEqual(
+            metadata["unresolved_executable_bindings"],
+            [
+                "layer_1_through_layer_23_mqr4_v2_binding",
+                "soc_external_descriptor_pointer_relocation",
+                "full_24_layer_cmodel_numeric_validation",
+            ],
+        )
+        names = [operation["name"] for operation in document["operations"]]
+        self.assertFalse(any(
+            name.startswith("full.layer0.composition.") for name in names
+        ))
+        for projection in full_token.MQR4_LAYER0_PROJECTIONS:
+            self.assertTrue(any(
+                name.startswith(f"full.layer0.mqr4.{projection}.")
+                for name in names
+            ))
+
     def test_projection_prefetch_drops_future_phase_dependency(self) -> None:
         operations = [
             {

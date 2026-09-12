@@ -22,9 +22,20 @@ from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
+import numpy as np
 from safetensors import safe_open
 
 from compiler.traditional import integer_requant, npu_assembler
+from compiler.tvm_backend.awq_w4a8_lowering import (
+    build_mqr4_v2_tiled_document,
+    pack_m4ts_v2_initial_state,
+    pack_mqr4_v2_tiled_profiles,
+    reorder_mqr4_v2_weight_panels,
+)
+from compiler.tvm_backend.mqr4_bias_epilogue import (
+    add_mqr4_v2_bias_epilogue,
+    pack_mqr4_bias_epilogue_constants,
+)
 from compiler.tvm_backend import qwen25_static_vertical_slice as vertical
 from compiler.tvm_backend import qwen25_w4a8_calibration as calibration_api
 from compiler.tvm_backend import qwen25_weight_window_repacker as window_repacker
@@ -45,6 +56,19 @@ K_REQUANT_PARAMS_L1 = Q_REQUANT_PARAMS_L1 + 0x40
 GADDR_WINDOW_BYTES = 1 << 24
 L1_BYTES = 1 << 20
 INT8_TO_INT16_SCALE = 127.0 / 32767.0
+MQR4_LAYER0_COUNT = 7
+MQR4_LAYER0_PROJECTIONS = (
+    "q_proj", "k_proj", "v_proj", "o_proj",
+    "gate_proj", "up_proj", "down_proj",
+)
+# Keep MQR4 conversion scratch disjoint from the attention KV staging range at
+# 0xF0000..0xF0200.  These buffers are reused sequentially by all seven Linears.
+MQR4_CONVERT_I32_L1 = 0xF1000
+MQR4_INPUT_SCALE_L1 = 0xF1400
+MQR4_REQUANT_PARAMS_L1 = 0xF1800
+MQR4_ONES_L1 = 0xF1840
+MQR4_OUTPUT_WIDENED_L1 = 0xF1880
+MQR4_OUTPUT_FP32_L1 = 0xF18C0
 
 
 class Qwen25StaticFullTokenError(ValueError):
@@ -220,7 +244,12 @@ def _relocate_shared_tensors(
     windows: dict[str, int] = {}
     for name, tensor in tensors.items():
         selector = tensor.get("base_select")
-        if tensor.get("space") != "ddr" or selector not in ranges or "_full_" in name:
+        if (
+            tensor.get("space") != "ddr"
+            or selector not in ranges
+            or "_full_" in name
+            or ".mqr4." in name
+        ):
             continue
         address = int(tensor.get("addr", 0))
         matches = [item for item in ranges[selector] if item[0] <= address < item[1]]
@@ -602,6 +631,577 @@ def _write_repacked_image(
         output.truncate(final_bytes)
 
 
+def _append_aligned(image: bytearray, absolute_start: int, payload: bytes) -> int:
+    offset = (absolute_start + len(image) + 63) & ~63
+    image.extend(bytes(offset - absolute_start - len(image)))
+    image.extend(payload)
+    return offset
+
+
+def _validate_mqr4_fragment_l1(
+    name: str,
+    tensors: Mapping[str, Mapping[str, Any]],
+    scratch_ranges: Mapping[str, tuple[int, int]],
+) -> int:
+    """Validate declared MQR4 tensor extents against the one-MiB ABI.
+
+    Tile aliases within the core MQR4 workspace are intentional.  The six
+    conversion/epilogue scratch allocations, however, must remain disjoint
+    from every core tensor and each declared range must include its user.
+    """
+
+    scratch_tensor_keys = {
+        "input_widened": "input_widened",
+        "input_scale_l1": "input_scale",
+        "requant_l1": "requant",
+        f"{name}_bias_epilogue_ones_l1": "ones",
+        f"{name}_bias_epilogue_widened": "output_widened",
+        f"{name}_bias_epilogue_fp32_output": "output_fp32",
+    }
+    maximum_end = 0
+    for tensor_name, tensor in tensors.items():
+        if tensor.get("space") != "l1":
+            continue
+        address = tensor.get("addr")
+        size = tensor.get("region_bytes")
+        if (
+            isinstance(address, bool) or not isinstance(address, int)
+            or isinstance(size, bool) or not isinstance(size, int) or size <= 0
+        ):
+            raise Qwen25StaticFullTokenError(
+                f"{name} L1 tensor {tensor_name} has no valid declared extent"
+            )
+        stop = address + size
+        if address < 0 or stop > L1_BYTES:
+            raise Qwen25StaticFullTokenError(
+                f"{name} L1 tensor {tensor_name} exceeds 1 MiB"
+            )
+        maximum_end = max(maximum_end, stop)
+        scratch_key = scratch_tensor_keys.get(tensor_name)
+        if scratch_key is not None:
+            scratch_start, scratch_stop = scratch_ranges[scratch_key]
+            if address < scratch_start or stop > scratch_stop:
+                raise Qwen25StaticFullTokenError(
+                    f"{name} L1 tensor {tensor_name} exceeds {scratch_key} scratch"
+                )
+            continue
+        for scratch_name, (scratch_start, scratch_stop) in scratch_ranges.items():
+            if address < scratch_stop and stop > scratch_start:
+                raise Qwen25StaticFullTokenError(
+                    f"{name} L1 tensor {tensor_name} overlaps {scratch_name} scratch"
+                )
+    return maximum_end
+
+
+def _decode_composition_mqr3_profile(
+    composition: Mapping[str, Any], linear_index: int, linear: Mapping[str, Any],
+    parameter_path: Path,
+) -> tuple[np.ndarray, np.ndarray, float]:
+    """Recover static W scale/ZP from the exact MQR3 records used by v7.
+
+    The composition may contain SmoothQuant/output-reconstruction W4 codes and
+    scales which deliberately differ from the source checkpoint.  MQR3 stores
+    ``sA*sW/sY`` at Q31 bit-9 precision, so recovering ``sW`` from that record
+    keeps the deployed codebook and its effective scale contract together.
+    """
+
+    n = int(linear["n"])
+    group_count = int(linear["group_count"])
+    activation_scale = float(linear["activation_scale"])
+    output_scale = float(linear["output_scale"])
+    scales = np.zeros((group_count, n), dtype=np.float64)
+    zero_points = np.zeros((group_count, n), dtype=np.int8)
+    covered = np.zeros(n, dtype=np.bool_)
+    max_ratio_error = 0.0
+    segments = composition.get("segments")
+    if not isinstance(segments, list):
+        raise Qwen25StaticFullTokenError("composition has no segment table")
+    selected = [
+        segment for segment in segments
+        if int(segment.get("linear_index", -1)) == linear_index
+    ]
+    if not selected:
+        raise Qwen25StaticFullTokenError(f"{linear['name']} has no MQR3 segments")
+    with parameter_path.open("rb") as stream:
+        for segment in sorted(selected, key=lambda item: int(item["columns"][0])):
+            if segment.get("matrix_requant", {}).get("record_format") != "MQR3":
+                raise Qwen25StaticFullTokenError(
+                    f"{linear['name']} source profile is not MQR3"
+                )
+            column_start, column_stop = map(int, segment["columns"])
+            image = segment["parameter_image"]
+            cursor = int(image["offset"])
+            end = cursor + int(image["size_bytes"])
+            if bool(linear.get("has_bias")):
+                cursor += (column_stop - column_start) * 4
+            for tile_start in range(column_start, column_stop, 16):
+                columns = min(16, column_stop - tile_start)
+                for group in range(group_count):
+                    stream.seek(cursor)
+                    record = stream.read(64)
+                    if len(record) != 64:
+                        raise Qwen25StaticFullTokenError(
+                            f"{linear['name']} MQR3 record is truncated"
+                        )
+                    cursor += 64
+                    for lane, word in enumerate(struct.unpack("<16I", record)):
+                        if lane >= columns:
+                            break
+                        encoded_multiplier = word & ((1 << 22) - 1)
+                        shift = ((word >> 22) & 0xF) + 23
+                        zp = (word >> 26) & 0xF
+                        if zp & 0x8:
+                            zp -= 16
+                        column = tile_start + lane
+                        ratio = float(encoded_multiplier << 9) / float(1 << shift)
+                        scale = ratio * output_scale / activation_scale
+                        if not np.isfinite(scale) or scale <= 0.0:
+                            raise Qwen25StaticFullTokenError(
+                                f"{linear['name']} has invalid recovered W scale"
+                            )
+                        scales[group, column] = scale
+                        zero_points[group, column] = zp
+                        reconstructed = activation_scale * scale / output_scale
+                        max_ratio_error = max(max_ratio_error, abs(reconstructed - ratio))
+                covered[tile_start:tile_start + columns] = True
+            if cursor != end:
+                raise Qwen25StaticFullTokenError(
+                    f"{linear['name']} MQR3 segment layout mismatch: {cursor} != {end}"
+                )
+    if not bool(np.all(covered)):
+        raise Qwen25StaticFullTokenError(f"{linear['name']} MQR3 columns are incomplete")
+    return scales, zero_points, max_ratio_error
+
+
+def _layer0_mqr4_static_link(
+    checkpoint: Path,
+    composition_dir: Path,
+    composition: Mapping[str, Any],
+    *,
+    repacked_weight_bytes: int,
+    static_parameter_bytes: int,
+    embedding_bytes: int,
+) -> dict[str, Any]:
+    """Link seven real layer-0 AWQ Linears for the main command graph.
+
+    The returned weight/parameter suffixes are appended to the existing full
+    token images.  External descriptor pointers use the exact layout of the
+    CModel full-token runner; their parameter-relative offsets are retained so
+    a final SoC packager can relocate them instead of treating this partial
+    candidate as a release package.
+    """
+
+    linears = composition.get("linears")
+    if not isinstance(linears, list) or len(linears) != QWEN25_LINEAR_COUNT:
+        raise Qwen25StaticFullTokenError("composition must contain 169 Linears")
+    artifacts = composition.get("artifacts")
+    if not isinstance(artifacts, Mapping):
+        raise Qwen25StaticFullTokenError("composition has no artifact table")
+    weight_artifact = artifacts.get("weights")
+    parameter_artifact = artifacts.get("parameters")
+    if not isinstance(weight_artifact, Mapping) or not isinstance(parameter_artifact, Mapping):
+        raise Qwen25StaticFullTokenError("composition has no weight/parameter artifact")
+    weight_path = composition_dir / str(weight_artifact.get("file", ""))
+    parameter_path = composition_dir / str(parameter_artifact.get("file", ""))
+    if not weight_path.is_file() or not parameter_path.is_file():
+        raise Qwen25StaticFullTokenError("composition weight/parameter artifact is missing")
+
+    weight_suffix = bytearray()
+    records: list[dict[str, Any]] = []
+    for index, linear in enumerate(linears[:MQR4_LAYER0_COUNT]):
+        name = str(linear["name"])
+        scales, zero_points, max_ratio_error = _decode_composition_mqr3_profile(
+            composition, index, linear, parameter_path
+        )
+        ranges = linear.get("artifact_ranges")
+        if not isinstance(ranges, Mapping) or not isinstance(ranges.get("weights"), Mapping):
+            raise Qwen25StaticFullTokenError(f"{name} has no weight artifact range")
+        weight_range = ranges["weights"]
+        offset = int(weight_range["offset"])
+        size = int(weight_range["size_bytes"])
+        with weight_path.open("rb") as source:
+            source.seek(offset)
+            group_major = source.read(size)
+        k, n = int(linear["k"]), int(linear["n"])
+        group_count = int(linear["group_count"])
+        expected_bytes = k * n // 2
+        if len(group_major) != expected_bytes:
+            raise Qwen25StaticFullTokenError(
+                f"{name} W4 panel has {len(group_major)} bytes, expected {expected_bytes}"
+            )
+        tile_major = reorder_mqr4_v2_weight_panels(
+            group_major, group_count=group_count, n=n
+        )
+        current = repacked_weight_bytes + len(weight_suffix)
+        candidate = (current + 63) & ~63
+        if candidate // GADDR_WINDOW_BYTES != (
+            candidate + len(tile_major) - 1
+        ) // GADDR_WINDOW_BYTES:
+            candidate = ((candidate // GADDR_WINDOW_BYTES) + 1) * GADDR_WINDOW_BYTES
+        weight_suffix.extend(bytes(candidate - current))
+        weight_suffix.extend(tile_major)
+        records.append({
+            "linear_index": index,
+            "linear": linear,
+            "weight_scales": scales,
+            "weight_zero_points": zero_points,
+            "mqr3_ratio_recovery_max_abs_error": max_ratio_error,
+            "weight_offset": candidate,
+            "weight_bytes": len(tile_major),
+            # The only permitted transformation is the documented
+            # [group,tile] -> [tile,group] panel permutation.  Recording both
+            # digests makes accidental W4 recoding visible in the manifest.
+            "composition_weight_sha256": _sha256(group_major),
+            "tile_major_weight_sha256": _sha256(tile_major),
+        })
+    final_weight_bytes = repacked_weight_bytes + len(weight_suffix)
+    if final_weight_bytes > 16 * GADDR_WINDOW_BYTES:
+        raise Qwen25StaticFullTokenError(
+            "layer0 MQR4 weights exceed the sixteen weight windows"
+        )
+
+    scratch_ranges = {
+        "input_widened": (MQR4_CONVERT_I32_L1, MQR4_CONVERT_I32_L1 + 1024),
+        "input_scale": (MQR4_INPUT_SCALE_L1, MQR4_INPUT_SCALE_L1 + 1024),
+        "requant": (MQR4_REQUANT_PARAMS_L1, MQR4_REQUANT_PARAMS_L1 + 64),
+        "ones": (MQR4_ONES_L1, MQR4_ONES_L1 + 64),
+        "output_widened": (MQR4_OUTPUT_WIDENED_L1, MQR4_OUTPUT_WIDENED_L1 + 64),
+        "output_fp32": (MQR4_OUTPUT_FP32_L1, MQR4_OUTPUT_FP32_L1 + 64),
+    }
+    ordered_scratch = sorted(scratch_ranges.items(), key=lambda item: item[1][0])
+    for index, (name, (start, stop)) in enumerate(ordered_scratch):
+        if start % 64 or stop > L1_BYTES:
+            raise Qwen25StaticFullTokenError(f"MQR4 scratch {name} is outside 1 MiB L1")
+        if index and start < ordered_scratch[index - 1][1][1]:
+            raise Qwen25StaticFullTokenError("MQR4 scratch ranges overlap")
+        if start < 0xF0200 and stop > 0xF0000:
+            raise Qwen25StaticFullTokenError(
+                f"MQR4 scratch {name} overlaps attention KV staging"
+            )
+
+    parameter_suffix = bytearray()
+    parameter_start = (static_parameter_bytes + 63) & ~63
+    parameter_suffix.extend(bytes(parameter_start - static_parameter_bytes))
+    ones_offset: int | None = None
+    ones_blob: bytes | None = None
+    with safe_open(checkpoint / "model.safetensors", framework="np") as handle:
+        for record in records:
+            linear = record["linear"]
+            name = str(linear["name"])
+            profile, _ = pack_mqr4_v2_tiled_profiles(
+                record["weight_scales"], record["weight_zero_points"]
+            )
+            state = pack_m4ts_v2_initial_state(
+                total_tiles=(int(linear["n"]) + 15) // 16, clipping_ratio=1.0
+            )
+            raw_bias = (
+                handle.get_tensor(f"{name}.bias").reshape(-1).tolist()
+                if bool(linear.get("has_bias")) else [0.0] * int(linear["n"])
+            )
+            bias, local_ones = pack_mqr4_bias_epilogue_constants(raw_bias)
+            if ones_blob is None:
+                ones_blob = local_ones
+                ones_offset = _append_aligned(
+                    parameter_suffix, static_parameter_bytes, local_ones
+                )
+            input_scale = struct.pack(
+                "<256f", *([float(linear["activation_scale"])] * 256)
+            )
+            output_dtype = "int8" if name.endswith(("gate_proj", "up_proj")) else "int16"
+            requant = integer_requant.prepare_qfp32_requant_parameters(
+                float(linear["output_scale"]), int(linear.get("output_zero_point", 0)),
+                output_dtype,
+            ).pack()
+            record.update({
+                "profile_offset": _append_aligned(
+                    parameter_suffix, static_parameter_bytes, profile
+                ),
+                "profile_bytes": len(profile),
+                "state_offset": _append_aligned(
+                    parameter_suffix, static_parameter_bytes, state
+                ),
+                "bias_offset": _append_aligned(
+                    parameter_suffix, static_parameter_bytes, bias
+                ),
+                "bias_bytes": len(bias),
+                "input_scale_offset": _append_aligned(
+                    parameter_suffix, static_parameter_bytes, input_scale
+                ),
+                "requant_offset": _append_aligned(
+                    parameter_suffix, static_parameter_bytes, requant
+                ),
+                "output_dtype": output_dtype,
+            })
+    assert ones_offset is not None
+    for record in records:
+        tiles = (int(record["linear"]["n"]) + 15) // 16
+        descriptor_bytes = (2 + 2 * tiles) * 256
+        descriptor_offset = _append_aligned(
+            parameter_suffix, static_parameter_bytes, bytes(descriptor_bytes)
+        )
+        record["descriptor_offset"] = descriptor_offset
+        record["descriptor_bytes"] = descriptor_bytes
+
+    weight_base = (embedding_bytes + 63) & ~63
+    parameter_base = (weight_base + final_weight_bytes + 63) & ~63
+    fragments: list[dict[str, Any]] = []
+    input_l1 = (
+        vertical.Q_PROJ_INPUT_L1,
+        vertical.Q_PROJ_INPUT_L1,
+        vertical.Q_PROJ_INPUT_L1,
+        vertical.ATTENTION_CONTEXT_L1,
+        0xB9800,
+        0xB9800,
+        0xD4000,
+    )
+    output_l1 = (
+        vertical.Q_PACKED_L1,
+        vertical.K_PACKED_L1,
+        vertical.V_PACKED_L1,
+        0xA8000,
+        0xD0000,
+        0xD1400,
+        0xD8400,
+    )
+    descriptor_records: list[dict[str, Any]] = []
+    for record, source_l1, target_l1 in zip(
+        records, input_l1, output_l1, strict=True
+    ):
+        linear = record["linear"]
+        name = str(linear["name"])
+        short = name.rsplit(".", 1)[-1]
+        k, n = int(linear["k"]), int(linear["n"])
+        window = int(record["weight_offset"]) // GADDR_WINDOW_BYTES
+        descriptor_physical = parameter_base + int(record["descriptor_offset"])
+        fragment = build_mqr4_v2_tiled_document(
+            name=short, k=k, n=n,
+            source_ddr=0,
+            weight_ddr=int(record["weight_offset"]) % GADDR_WINDOW_BYTES,
+            profile_ddr=int(record["profile_offset"]),
+            state_ddr=int(record["state_offset"]), output_ddr=0,
+            descriptor_ddr=descriptor_physical,
+            wide_spill_ddr=0, shift_spill_ddr=0,
+            source_l1=mqr4_v2_graph.L1_LAYOUT["source"],
+            weight_l1=mqr4_v2_graph.L1_LAYOUT["weight"],
+            profile_l1=mqr4_v2_graph.L1_LAYOUT["profile"],
+            state_l1=mqr4_v2_graph.L1_LAYOUT["state"],
+            codes_l1=mqr4_v2_graph.L1_LAYOUT["codes"],
+            wide_l1=mqr4_v2_graph.L1_LAYOUT["wide"],
+            shifts_l1=mqr4_v2_graph.L1_LAYOUT["shift"],
+            summaries_l1=mqr4_v2_graph.L1_LAYOUT["summary"],
+            output_l1=mqr4_v2_graph.L1_LAYOUT["output"],
+            output_scale_l1=mqr4_v2_graph.L1_LAYOUT["output_scale"],
+        )
+        # The source is already the preceding layer's L1 result.  Convert its
+        # static INT8 representation back to binary32 in descending chunks so
+        # expansion into the shared MQR4 source buffer cannot overwrite unread
+        # bytes.
+        fragment["operations"] = [
+            item for item in fragment["operations"]
+            if item["name"] != f"{short}_dma_source"
+        ]
+        fragment["tensors"].pop("source_ddr_bytes", None)
+        fragment["tensors"].pop("source_l1_bytes", None)
+        fragment["tensors"].update({
+            "static_input": {
+                "addr": source_l1, "space": "l1", "dtype": "int8",
+                "region_bytes": k,
+            },
+            "input_widened": {
+                "addr": MQR4_CONVERT_I32_L1, "space": "l1", "dtype": "int32",
+                "region_bytes": 1024,
+            },
+            "input_scale_ddr": {
+                "addr": int(record["input_scale_offset"]), "space": "ddr",
+                "base_select": "kv", "dtype": "int32", "region_bytes": 1024,
+            },
+            "input_scale_l1": {
+                "addr": MQR4_INPUT_SCALE_L1, "space": "l1", "dtype": "int32",
+                "region_bytes": 1024,
+            },
+            "requant_ddr": {
+                "addr": int(record["requant_offset"]), "space": "ddr",
+                "base_select": "kv", "dtype": "int32", "region_bytes": 64,
+            },
+            "requant_l1": {
+                "addr": MQR4_REQUANT_PARAMS_L1, "space": "l1", "dtype": "int32",
+                "region_bytes": 64,
+            },
+        })
+        prep: list[dict[str, Any]] = [
+            {
+                "name": f"{short}_load_input_scale", "engine": "dma",
+                "opcode": "COPY_1D", "fields": {
+                    "common": {"src0": "input_scale_ddr", "dst": "input_scale_l1"},
+                    "dma": {"shape": [1024], "count": 1024},
+                },
+            },
+            {
+                "name": f"{short}_load_requant", "engine": "dma",
+                "opcode": "COPY_1D", "depends_on": [f"{short}_load_input_scale"],
+                "fields": {
+                    "common": {"src0": "requant_ddr", "dst": "requant_l1"},
+                    "dma": {"shape": [64], "count": 64},
+                },
+            },
+        ]
+        previous = f"{short}_load_requant"
+        for start in reversed(range(0, k, 256)):
+            count = min(256, k - start)
+            widen = f"{short}_input_widen_{start}"
+            clear = f"{short}_input_clear_{start}"
+            convert = f"{short}_input_fp32_{start}"
+            prep.extend([
+                {
+                    "name": widen, "engine": "dma", "opcode": "COPY_1D",
+                    "depends_on": [previous], "fields": {
+                        "common": {
+                            "src0": {"addr": source_l1 + start, "space": "l1", "dtype": "int8"},
+                            "dst": "input_widened",
+                        },
+                        "dma": {"shape": [count], "count": count},
+                    },
+                },
+                {
+                    "name": clear, "engine": "dma", "opcode": "FILL",
+                    "depends_on": [widen], "fields": {
+                        "common": {
+                            "dst": {"addr": mqr4_v2_graph.L1_LAYOUT["source"] + start * 4,
+                                    "space": "l1", "dtype": "int32"},
+                            "dst_dtype": "int32",
+                        },
+                        "dma": {"shape": [count], "count": count, "fill_value": 0},
+                    },
+                },
+                {
+                    "name": convert, "engine": "complex", "opcode": "FP32_MAC",
+                    "depends_on": [clear], "fields": {
+                        "common": {
+                            "src0": "input_widened", "src1": "input_scale_l1",
+                            "dst": {"addr": mqr4_v2_graph.L1_LAYOUT["source"] + start * 4,
+                                    "space": "l1", "dtype": "int32"},
+                        },
+                        "complex": {"rows": 1, "length": count, "src0_i32": True},
+                    },
+                },
+            ])
+            previous = convert
+        for operation in fragment["operations"]:
+            if operation["name"] == f"{short}_dma_state":
+                operation["depends_on"] = [previous]
+                break
+        fragment["operations"] = prep + fragment["operations"]
+        fragment = add_mqr4_v2_bias_epilogue(
+            fragment, name=short, n=n,
+            bias_ddr=int(record["bias_offset"]), ones_ddr=ones_offset,
+            output_ddr=0, widened_l1=MQR4_OUTPUT_WIDENED_L1,
+            fp32_output_l1=MQR4_OUTPUT_FP32_L1, ones_l1=MQR4_ONES_L1,
+        )
+        for tensor_name, tensor in fragment["tensors"].items():
+            if tensor.get("space") != "ddr":
+                continue
+            if tensor_name.startswith("weight_ddr_"):
+                tensor["base_select"] = "weight"
+            else:
+                tensor["base_select"] = "kv"
+        for tile in range((n + 15) // 16):
+            output_name = f"{short}_bias_epilogue_output_ddr_{tile}"
+            fragment["tensors"].pop(output_name, None)
+            op_name = f"{short}_dma_output_{tile}"
+            operation = next(item for item in fragment["operations"] if item["name"] == op_name)
+            columns = min(16, n - tile * 16)
+            operation["engine"] = "complex"
+            operation["opcode"] = "FP32_REQUANTIZE"
+            operation["fields"] = {
+                "common": {
+                    "src0": f"{short}_bias_epilogue_fp32_output",
+                    "dst": {"addr": target_l1 + tile * 16 * (1 if record["output_dtype"] == "int8" else 2),
+                            "space": "l1", "dtype": record["output_dtype"]},
+                    "quant_params": "requant_l1",
+                },
+                "complex": {"rows": 1, "length": columns},
+            }
+
+        l1_declared_region_end = _validate_mqr4_fragment_l1(
+            short, fragment["tensors"], scratch_ranges
+        )
+
+        ordered = copy.deepcopy(fragment)
+        ordered.setdefault("target", {})["compiler_managed_command_id_reuse"] = True
+        for command_id, operation in enumerate(ordered["operations"]):
+            operation.pop("depends_on", None)
+            operation["flags"] = {"ordered": True}
+            operation["command_id"] = command_id % 1024
+        compiled_fragment, _ = npu_assembler.compile_document(ordered)
+        descriptors = b"".join(
+            item.descriptor for item in compiled_fragment if item.descriptor
+        )
+        if len(descriptors) != int(record["descriptor_bytes"]):
+            raise Qwen25StaticFullTokenError(
+                f"{name} MQR4 descriptor byte count mismatch"
+            )
+        mqr4_command_count = sum(
+            item.get("opcode") == "MQR4_GEMM"
+            for item in fragment["operations"]
+        )
+        dynamic_a8_command_count = sum(
+            item.get("opcode") == "DYNAMIC_A8"
+            for item in fragment["operations"]
+        )
+        descriptor_count = len(descriptors) // 256
+        if dynamic_a8_command_count != 1 or descriptor_count != (
+            mqr4_command_count + dynamic_a8_command_count
+        ):
+            raise Qwen25StaticFullTokenError(
+                f"{name} MQR4 descriptor/command count mismatch"
+            )
+        relative = int(record["descriptor_offset"]) - static_parameter_bytes
+        parameter_suffix[relative:relative + len(descriptors)] = descriptors
+        fragment["metadata"] = {
+            "linear_index": int(record["linear_index"]),
+            "name": name,
+            "k": k,
+            "n": n,
+            "group_count": int(linear["group_count"]),
+            "tile_count": (n + 15) // 16,
+            "weight_window": window,
+            "weight_window_offset": int(record["weight_offset"]) % GADDR_WINDOW_BYTES,
+            "weight_bytes": int(record["weight_bytes"]),
+            "weight_code_transform": "panel_order_only_no_requantization",
+            "composition_weight_sha256": record["composition_weight_sha256"],
+            "tile_major_weight_sha256": record["tile_major_weight_sha256"],
+            "descriptor_parameter_offset": int(record["descriptor_offset"]),
+            "descriptor_bytes": len(descriptors),
+            "descriptor_count": descriptor_count,
+            "mqr4_gemm_command_count": mqr4_command_count,
+            "dynamic_a8_command_count": dynamic_a8_command_count,
+            "max_l1_declared_region_end": l1_declared_region_end,
+            "source_l1": source_l1,
+            "output_l1": target_l1,
+            "output_dtype": record["output_dtype"],
+            "profile_source": "composition_mqr3_fixed_ratio_recovered",
+            "mqr3_ratio_recovery_max_abs_error": float(
+                record["mqr3_ratio_recovery_max_abs_error"]
+            ),
+        }
+        fragments.append(fragment)
+        descriptor_records.append(dict(fragment["metadata"]))
+
+    return {
+        "weight_suffix": bytes(weight_suffix),
+        "parameter_suffix": bytes(parameter_suffix),
+        "final_weight_bytes": final_weight_bytes,
+        "final_parameter_bytes": static_parameter_bytes + len(parameter_suffix),
+        "parameter_physical_base": parameter_base,
+        "fragments": fragments,
+        "bindings": descriptor_records,
+        "scratch_l1_ranges": {
+            name: {"start": start, "end": stop, "bytes": stop - start}
+            for name, (start, stop) in scratch_ranges.items()
+        },
+    }
+
+
 def _rename_first_activation(
     document: Mapping[str, Any], expected_name: str | None
 ) -> dict[str, Any]:
@@ -726,6 +1326,86 @@ def _namespace_layer_document(
             )
         operations.append(operation)
     return tensors, operations
+
+
+def _replace_layer0_linears_with_mqr4(
+    tensors: dict[str, Any],
+    operations: list[dict[str, Any]],
+    fragments: Sequence[Mapping[str, Any]],
+) -> tuple[dict[str, int], list[dict[str, Any]]]:
+    """Put seven MQR4 fragments on the real layer-0 execution path."""
+
+    if len(fragments) != MQR4_LAYER0_COUNT:
+        raise Qwen25StaticFullTokenError("layer0 MQR4 link must contain seven Linears")
+    projections = MQR4_LAYER0_PROJECTIONS
+    linked: dict[str, list[dict[str, Any]]] = {}
+    weight_windows: dict[str, int] = {}
+    bindings: list[dict[str, Any]] = []
+    for projection, fragment in zip(projections, fragments, strict=True):
+        prefix = f"full.layer0.mqr4.{projection}"
+        local_tensors, local_operations, _ = mqr4_v2_graph._namespace_fragment(
+            fragment, prefix, None
+        )
+        collisions = set(tensors) & set(local_tensors)
+        if collisions:
+            raise Qwen25StaticFullTokenError(
+                f"layer0 MQR4 tensor collision: {sorted(collisions)[:3]}"
+            )
+        tensors.update(local_tensors)
+        window = int(fragment["metadata"]["weight_window"])
+        for name, tensor in local_tensors.items():
+            if tensor.get("space") == "ddr" and tensor.get("base_select") == "weight":
+                weight_windows[name] = window
+        linked[projection] = local_operations
+        bindings.append(dict(fragment["metadata"]))
+
+    def obsolete(name: str) -> bool:
+        return (
+            name.startswith("full.layer0.composition.")
+            or name in {
+                "full.layer0.q_compact_c_pack",
+                "full.layer0.k_compact_c_pack",
+                "full.layer0.v_compact_c_pack",
+                "full.layer0.attention.o_proj_pack",
+                "full.layer0.ffn.down_pack",
+            }
+            or name.startswith("full.layer0.attention.o_proj_requant.")
+            or name.startswith("full.layer0.ffn.gate_pack.")
+            or name.startswith("full.layer0.ffn.up_pack.")
+            or name.startswith("full.layer0.ffn.gate_requant.")
+            or name.startswith("full.layer0.ffn.up_requant.")
+            or name.startswith("full.layer0.ffn.down_requant.")
+        )
+
+    result: list[dict[str, Any]] = []
+    for operation in operations:
+        name = str(operation["name"])
+        if obsolete(name):
+            continue
+        result.append(operation)
+        if name == "full.layer0.input_norm.requant.768":
+            result.extend(linked["q_proj"])
+            result.extend(linked["k_proj"])
+            result.extend(linked["v_proj"])
+        elif name == "full.layer0.attention.context_requant.head13.c48":
+            result.extend(linked["o_proj"])
+        elif name == "full.layer0.post_attention_norm.requant.768":
+            result.extend(linked["gate_proj"])
+            result.extend(linked["up_proj"])
+        elif name == "full.layer0.ffn.swiglu.4608":
+            result.extend(linked["down_proj"])
+
+    names = {str(item["name"]) for item in result}
+    for operation in result:
+        dependencies = [
+            dependency for dependency in operation.get("depends_on", [])
+            if str(dependency) in names
+        ]
+        if dependencies:
+            operation["depends_on"] = dependencies
+        else:
+            operation.pop("depends_on", None)
+    return weight_windows, bindings, result
 
 
 def _overlap_first_projection_panel(
@@ -1070,6 +1750,7 @@ def build_structural_document(
     kv_ring_offset: int = 0,
     position: int = 0,
     kv_capacity: int = 1129,
+    mqr4_layer0_link: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Build the complete topology while keeping unvalidated scales fail-closed."""
 
@@ -1109,6 +1790,7 @@ def build_structural_document(
     tensors: dict[str, Any] = {}
     operations: list[dict[str, Any]] = []
     weight_windows: dict[str, int] = {}
+    mqr4_bindings: list[dict[str, Any]] = []
     for layer in range(vertical.QWEN25_LAYERS):
         segments, documents, ffn_segment_counts = _layer_projection_inputs(
             grouped, layer
@@ -1142,7 +1824,17 @@ def build_structural_document(
         layer_tensors, layer_operations = _namespace_layer_document(
             layer_document, layer
         )
-        _overlap_layer_projection_prefetch(layer_operations, layer)
+        if layer == 0 and mqr4_layer0_link is not None:
+            local_windows, mqr4_bindings, layer_operations = (
+                _replace_layer0_linears_with_mqr4(
+                    layer_tensors,
+                    layer_operations,
+                    mqr4_layer0_link.get("fragments", []),
+                )
+            )
+            weight_windows.update(local_windows)
+        else:
+            _overlap_layer_projection_prefetch(layer_operations, layer)
         if window_repack is not None:
             weight_windows.update(
                 _relocate_shared_tensors(layer_tensors, window_repack)
@@ -1382,8 +2074,58 @@ def build_structural_document(
     operations = _insert_weight_window_controls(operations, weight_windows)
     for index, operation in enumerate(operations):
         operation["command_id"] = index % (npu_assembler.MAX_COMMAND_ID + 1)
+    mqr4_layer0_operations = [
+        operation for operation in operations
+        if str(operation.get("name", "")).startswith("full.layer0.mqr4.")
+    ]
+    mqr4_gemm_command_count = sum(
+        operation.get("opcode") == "MQR4_GEMM"
+        for operation in mqr4_layer0_operations
+    )
+    dynamic_a8_command_count = sum(
+        operation.get("opcode") == "DYNAMIC_A8"
+        for operation in mqr4_layer0_operations
+    )
+    descriptor_count = sum(
+        int(binding.get("descriptor_count", 0))
+        for binding in mqr4_bindings
+    )
+    descriptor_bytes = sum(
+        int(binding.get("descriptor_bytes", 0))
+        for binding in mqr4_bindings
+    )
+    if mqr4_layer0_link is not None:
+        binding_names = tuple(
+            str(binding.get("name", "")).rsplit(".", 1)[-1]
+            for binding in mqr4_bindings
+        )
+        expected_mqr4_commands = sum(
+            int(binding.get("mqr4_gemm_command_count", 0))
+            for binding in mqr4_bindings
+        )
+        expected_dynamic_commands = sum(
+            int(binding.get("dynamic_a8_command_count", 0))
+            for binding in mqr4_bindings
+        )
+        if (
+            len(mqr4_bindings) != MQR4_LAYER0_COUNT
+            or binding_names != MQR4_LAYER0_PROJECTIONS
+            or mqr4_gemm_command_count != expected_mqr4_commands
+            or dynamic_a8_command_count != expected_dynamic_commands
+            or dynamic_a8_command_count != MQR4_LAYER0_COUNT
+            or descriptor_bytes != descriptor_count * 256
+            or descriptor_count != mqr4_gemm_command_count + dynamic_a8_command_count
+        ):
+            raise Qwen25StaticFullTokenError(
+                "layer0 MQR4 binding/descriptor manifest is inconsistent"
+            )
     executable_bindings = (
-        ["full_24_layer_cmodel_numeric_validation"]
+        ([
+            "layer_1_through_layer_23_mqr4_v2_binding",
+            "soc_external_descriptor_pointer_relocation",
+            "full_24_layer_cmodel_numeric_validation",
+        ] if mqr4_layer0_link is not None else
+         ["full_24_layer_cmodel_numeric_validation"])
         if static_layouts is not None
         else [
             "layer_1_through_layer_23_nonlinear_parameter_records",
@@ -1417,12 +2159,14 @@ def build_structural_document(
             "runtime_cpu_float_math": False,
             "runtime_cpu_large_tensor_bytes_per_token": 0,
             "fail_closed_at": (
-                "full_24_layer_cmodel_numeric_validation"
+                ("layer_1_through_layer_23_mqr4_v2_binding"
+                 if mqr4_layer0_link is not None else
+                 "full_24_layer_cmodel_numeric_validation")
                 if static_layouts is not None
                 else "layer_1_input_rmsnorm_static_parameters"
             ),
             "next_validation": "full_24_layer_cmodel_numeric_validation",
-            "runtime_dynamic_scale": False,
+            "runtime_dynamic_scale": mqr4_layer0_link is not None,
             "attention_static_scales": attention_scales,
             "weight_window_schedule_executable": True,
             "lm_head_streaming_argmax": True,
@@ -1436,6 +2180,28 @@ def build_structural_document(
                     operation["opcode"] == "ARGMAX"
                     for operation in operations
                 ),
+            },
+            "main_graph_mqr4_v2": {
+                "enabled": mqr4_layer0_link is not None,
+                "layer_count": 1 if mqr4_layer0_link is not None else 0,
+                "linear_count": len(mqr4_bindings),
+                "linears": mqr4_bindings,
+                "operation_count": len(mqr4_layer0_operations),
+                "mqr4_gemm_command_count": mqr4_gemm_command_count,
+                "dynamic_a8_command_count": dynamic_a8_command_count,
+                "descriptor_count": descriptor_count,
+                "descriptor_bytes": descriptor_bytes,
+                "real_weight_profile_binding": mqr4_layer0_link is not None,
+                "nonlinear_l1_edges_bound": mqr4_layer0_link is not None,
+                "descriptor_pointer_layout": "cmodel_full_token_physical",
+                "soc_descriptor_relocation_required": mqr4_layer0_link is not None,
+                "scratch_l1_ranges": (
+                    mqr4_layer0_link.get("scratch_l1_ranges", {})
+                    if mqr4_layer0_link is not None else {}
+                ),
+                "output_scale_l1": mqr4_v2_graph.L1_LAYOUT["output_scale"],
+                "output_scale_record_bytes": 16,
+                "whole_token_capability": False,
             },
             "unresolved_executable_bindings": executable_bindings,
             "diagnostic_decode": "greedy_argmax",
@@ -1469,7 +2235,16 @@ def produce(
         logical_base=0,
         position=0,
     )
-    kv_file_offset = (len(static_parameters) + 63) & ~63
+    embedding_bytes = 151936 * vertical.QWEN25_HIDDEN
+    mqr4_link = _layer0_mqr4_static_link(
+        checkpoint,
+        composition_dir,
+        composition,
+        repacked_weight_bytes=int(repack_plan["shared_image"]["size_bytes"]),
+        static_parameter_bytes=len(static_parameters),
+        embedding_bytes=embedding_bytes,
+    )
+    kv_file_offset = (int(mqr4_link["final_parameter_bytes"]) + 63) & ~63
     kv_ring_offset = 0
     if 1129 * 12288 > GADDR_WINDOW_BYTES:
         raise Qwen25StaticFullTokenError(
@@ -1483,11 +2258,9 @@ def produce(
         static_layouts=static_layouts,
         final_layout=final_layout,
         kv_ring_offset=kv_ring_offset,
+        mqr4_layer0_link=mqr4_link,
     )
     compiled, command_image = npu_assembler.compile_document(document)
-    mqr4_document, mqr4_commands, mqr4_descriptors = (
-        mqr4_v2_graph.compile_decoder_linear_images(composition)
-    )
     operation_names = [str(operation["name"]) for operation in document["operations"]]
     layer_checkpoint_indices = [
         operation_names.index(f"full.layer{layer}.ffn.residual.768")
@@ -1508,17 +2281,6 @@ def produce(
         "static_parameters": ("full-token.static-parameters.bin", static_parameters),
         "embedding": ("full-token.embedding.i8.bin", embedding),
         "layer_checkpoints": ("full-token.layer-checkpoints.u32.bin", checkpoint_image),
-        "diagnostic_mqr4_v2_linear_commands": (
-            "full-token.mqr4-v2-linear.cmd128.bin", mqr4_commands
-        ),
-        "diagnostic_mqr4_v2_linear_descriptors": (
-            "full-token.mqr4-v2-linear.desc256.bin", mqr4_descriptors
-        ),
-        "diagnostic_mqr4_v2_linear_plan": (
-            "full-token.mqr4-v2-linear.plan.json",
-            (json.dumps(mqr4_document["metadata"], sort_keys=True,
-                        separators=(",", ":")) + "\n").encode(),
-        ),
     }
     artifacts: dict[str, Any] = {}
     for name, (filename, payload) in payloads.items():
@@ -1530,10 +2292,37 @@ def produce(
     repack_dir = output_dir / "weight-window-repack"
     materialized_repack = window_repacker.repack(composition_dir, repack_dir)
     repacked_weights = repack_dir / window_repacker.IMAGE_NAME
+    with repacked_weights.open("ab") as output:
+        output.write(mqr4_link["weight_suffix"])
+    if repacked_weights.stat().st_size != int(mqr4_link["final_weight_bytes"]):
+        raise Qwen25StaticFullTokenError("layer0 MQR4 weight append size mismatch")
+    # The repack manifest remains the authoritative description of the shared
+    # image.  Extend its authenticated image record instead of leaving a stale
+    # size/SHA that would make the generated artifact fail its own verifier.
+    repack_manifest_path = repack_dir / window_repacker.MANIFEST_NAME
+    repack_manifest = json.loads(repack_manifest_path.read_text(encoding="utf-8"))
+    repack_manifest["shared_image"]["size_bytes"] = repacked_weights.stat().st_size
+    repack_manifest["shared_image"]["window_count"] = (
+        repacked_weights.stat().st_size + GADDR_WINDOW_BYTES - 1
+    ) // GADDR_WINDOW_BYTES
+    repack_manifest["shared_image"]["sha256"] = _sha256_file(repacked_weights)
+    repack_manifest["coverage"]["main_graph_mqr4_extension_bytes"] = len(
+        mqr4_link["weight_suffix"]
+    )
+    repack_manifest.pop("manifest_sha256", None)
+    repack_manifest["manifest_sha256"] = hashlib.sha256(
+        window_repacker._canonical_bytes(repack_manifest)
+    ).hexdigest()
+    repack_manifest_path.write_text(
+        json.dumps(repack_manifest, ensure_ascii=False, indent=2, sort_keys=True) + "\n",
+        encoding="utf-8",
+    )
+    materialized_repack = window_repacker.verify_repack(composition_dir, repack_dir)
     parameter_image = output_dir / "full-token.parameters-kv.bin"
     parameter_kv_bytes = kv_file_offset + 1129 * 12288
     with parameter_image.open("wb") as output:
         output.write(static_parameters)
+        output.write(mqr4_link["parameter_suffix"])
         output.seek(parameter_kv_bytes - 1)
         output.write(b"\0")
     for name, path in (
@@ -1546,11 +2335,20 @@ def produce(
             "sha256": _sha256_file(path),
         }
     used_l1_addresses: list[int] = []
+    used_l1_region_ends: list[int] = []
 
     def collect_l1_bases(value: Any) -> None:
         if isinstance(value, Mapping):
             if value.get("space") == "l1" and isinstance(value.get("addr"), int):
-                used_l1_addresses.append(int(value["addr"]))
+                address = int(value["addr"])
+                used_l1_addresses.append(address)
+                region_bytes = value.get("region_bytes")
+                if isinstance(region_bytes, int) and not isinstance(region_bytes, bool):
+                    if region_bytes <= 0:
+                        raise Qwen25StaticFullTokenError(
+                            "L1 tensor region_bytes must be positive"
+                        )
+                    used_l1_region_ends.append(address + region_bytes)
             for child in value.values():
                 collect_l1_bases(child)
         elif isinstance(value, list):
@@ -1563,10 +2361,12 @@ def produce(
     for operation in document["operations"]:
         collect_l1_bases(operation["fields"])
     max_l1_address = max(used_l1_addresses, default=0)
-    if max_l1_address >= L1_BYTES:
+    max_l1_region_end = max(used_l1_region_ends, default=max_l1_address + 1)
+    if max_l1_address >= L1_BYTES or max_l1_region_end > L1_BYTES:
         raise Qwen25StaticFullTokenError(
             "static position graph exceeds 1 MiB L1BUF: "
-            f"max descriptor base 0x{max_l1_address:x}"
+            f"max descriptor base 0x{max_l1_address:x}, "
+            f"max declared end 0x{max_l1_region_end:x}"
         )
 
     manifest = {
@@ -1583,22 +2383,11 @@ def produce(
         "model_layers": vertical.QWEN25_LAYERS,
         "l1_bytes": L1_BYTES,
         "max_l1_descriptor_base": max_l1_address,
+        "max_l1_declared_region_end": max_l1_region_end,
         "composition_linear_count": len(composition["linears"]),
         "composition_segment_count": len(loaded),
-        "runtime_dynamic_scale": False,
-        "diagnostic_mqr4_v2_linear_graph": {
-            key: mqr4_document["metadata"][key]
-            for key in (
-                "layer_count", "linear_count", "command_count",
-                "descriptor_count", "descriptor_ddr_base", "descriptor_bytes",
-                "command_field_counts", "max_l1_end", "peak_linear_l1_bytes",
-                "performance_baseline_only", "performance_target_validated",
-                "required_performance_work",
-                "diagnostic_only", "executable_with_full_token_graph",
-                "real_weight_profile_binding", "nonlinear_l1_edges_bound",
-                "descriptor_pointer_relocation_bound",
-            )
-        },
+        "runtime_dynamic_scale": bool(document["metadata"]["runtime_dynamic_scale"]),
+        "main_graph_mqr4_v2": document["metadata"]["main_graph_mqr4_v2"],
         "diagnostic_decode": "greedy_argmax",
         "release_sampling_required": document["metadata"]["release_sampling_required"],
         "layer_output_command_indices": layer_checkpoint_indices,
