@@ -26,8 +26,19 @@ proc npu_add_ethernet_rx_ip {} {
       CONFIG.HAS_TLAST {1}] [get_ips npu_eth_rx_axis_width]
   }
 
-  generate_target all [get_ips {npu_tri_mode_ethernet_mac npu_eth_rx_axis_width}]
-  puts "NPU Ethernet RX IP generated. Connect MAC RX AXIS -> npu_eth_rx_axis_width -> eth_rx_axis_* top ports."
+  # Ethernet RX normally runs in the MAC clock domain while the SoC endpoint
+  # runs on clk_i.  Keep the CDC in the Vivado interconnect rather than
+  # sampling MAC-domain AXIS signals directly in the DMA clock domain.
+  if {[llength [get_ips -quiet npu_eth_rx_async_fifo]] == 0} {
+    create_ip -name axis_data_fifo -vendor xilinx.com -library ip \
+      -module_name npu_eth_rx_async_fifo
+    set_property -dict [list \
+      CONFIG.IS_ACLK_ASYNC {1} \
+      CONFIG.FIFO_DEPTH {1024}] [get_ips npu_eth_rx_async_fifo]
+  }
+
+  generate_target all [get_ips {npu_tri_mode_ethernet_mac npu_eth_rx_axis_width npu_eth_rx_async_fifo}]
+  puts "NPU Ethernet RX IP generated. Connect MAC RX AXIS -> width converter -> async FIFO -> eth_rx_axis_* top ports."
 }
 
 npu_add_ethernet_rx_ip

@@ -14,6 +14,8 @@ AXI4-Stream 写入已有 DMA MIF AXI master 所访问的全局内存。它是 RX
 会映射为既有总线错误状态。
 
 SoC 顶层暴露 `eth_rx_axis_*` 64-bit AXI-Stream 端口。Vivado IP 创建脚本位于
-`soc/vivado/add_ethernet_rx_ip.tcl`，创建 `tri_mode_ethernet_mac` 与 8-bit 到 64-bit
-`axis_dwidth_converter`。MAC 的 PHY 类型、引脚约束、时钟和复位必须由具体板卡工程决定，
-因此不在通用 SoC RTL 中臆定。
+`soc/vivado/add_ethernet_rx_ip.tcl`，创建 `tri_mode_ethernet_mac`、8-bit 到 64-bit
+`axis_dwidth_converter` 和 1024-word 异步 `axis_data_fifo`。板级连接顺序是 MAC RX →
+width converter → async FIFO → `eth_rx_axis_*`，FIFO 的 M clock/reset 必须接 SoC 的
+`clk_i/reset_n_i`，避免 MAC RX 时钟域被 DMA 直接采样。MAC 的 PHY 类型、引脚约束以及 MAC
+侧时钟/复位必须由具体板卡工程决定，因此不在通用 SoC RTL 中臆定。
