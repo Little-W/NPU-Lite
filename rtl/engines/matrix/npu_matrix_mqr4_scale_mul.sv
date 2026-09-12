@@ -1,12 +1,15 @@
 /*
  * One shared MQR4 fixed-point scale multiplier.
  *
- * MQR4 uses a positive normalized Q31 multiplier for every static weight
- * scale and once more for the dynamic activation scale. A radix-4 modified
- * Booth loop consumes two multiplier bits per cycle while retaining one
- * shared 160-bit add/sub datapath. The numeric result is identical to the
- * previous 31-cycle radix-2 implementation; no DSP or parallel multiplier is
- * inferred.
+ * The external state/profile ABI retains a positive normalized Q31 word, but
+ * every MQR4 scale is first rounded to FP32.  Consequently bit 30 is one and
+ * bits 6:0 are zero.  Only M24=Q31[30:7] carries information.  Its leading one
+ * is implemented as a fixed shift-add, so the Booth loop stores only the
+ * remaining 23-bit residue.  This core keeps the old Q31 product at its output
+ * by shifting every residue partial left by seven.
+ * The radix-4 loop therefore takes 12 rather than 16 cycles.  Inputs outside
+ * that exact M24 contract are rejected through overflow_o instead of silently
+ * truncating scale precision.
  */
 module npu_matrix_mqr4_scale_mul (
   input  logic                clk_i,
@@ -22,11 +25,11 @@ module npu_matrix_mqr4_scale_mul (
   logic busy_q;
   logic sign_q;
   logic [127:0] magnitude_q;
-  logic [30:0] multiplier_q;
+  logic [22:0] multiplier_q;
   logic [3:0] digit_q;
   logic signed [159:0] accumulator_q;
-  logic [32:0] multiplier_ext;
-  logic [5:0] booth_bit_index;
+  logic [24:0] multiplier_ext;
+  logic [4:0] booth_bit_index;
   logic [2:0] booth_code;
   logic [159:0] booth_magnitude;
   logic booth_subtract;
@@ -36,7 +39,7 @@ module npu_matrix_mqr4_scale_mul (
 
   assign ready_o = !busy_q && !result_valid_o;
   assign multiplier_ext = {1'b0, multiplier_q, 1'b0};
-  assign booth_bit_index = {1'b0,digit_q,1'b0};
+  assign booth_bit_index = {digit_q,1'b0};
   assign booth_code = multiplier_ext[booth_bit_index +: 3];
   assign positive_limit = {33'd0, {127{1'b1}}};
   assign negative_limit = {32'd0, 1'b1, 127'd0};
@@ -46,15 +49,19 @@ module npu_matrix_mqr4_scale_mul (
     booth_subtract = 1'b0;
     case (booth_code)
       3'b001, 3'b010:
-        booth_magnitude = ({32'd0,magnitude_q} << {digit_q,1'b0});
+        booth_magnitude = ({32'd0,magnitude_q} <<
+                           ({digit_q,1'b0}+4'd7));
       3'b011:
-        booth_magnitude = ({32'd0,magnitude_q} << ({digit_q,1'b0}+1'b1));
+        booth_magnitude = ({32'd0,magnitude_q} <<
+                           ({digit_q,1'b0}+4'd8));
       3'b100: begin
-        booth_magnitude = ({32'd0,magnitude_q} << ({digit_q,1'b0}+1'b1));
+        booth_magnitude = ({32'd0,magnitude_q} <<
+                           ({digit_q,1'b0}+4'd8));
         booth_subtract = 1'b1;
       end
       3'b101, 3'b110: begin
-        booth_magnitude = ({32'd0,magnitude_q} << {digit_q,1'b0});
+        booth_magnitude = ({32'd0,magnitude_q} <<
+                           ({digit_q,1'b0}+4'd7));
         booth_subtract = 1'b1;
       end
       default: begin
@@ -73,7 +80,7 @@ module npu_matrix_mqr4_scale_mul (
       busy_q <= 1'b0;
       sign_q <= 1'b0;
       magnitude_q <= 128'd0;
-      multiplier_q <= 31'd0;
+      multiplier_q <= 23'd0;
       digit_q <= 4'd0;
       accumulator_q <= 160'sd0;
       result_valid_o <= 1'b0;
@@ -83,15 +90,23 @@ module npu_matrix_mqr4_scale_mul (
       if (result_valid_o)
         result_valid_o <= 1'b0;
       if (start_i && ready_o) begin
-        busy_q <= 1'b1;
-        sign_q <= value_i[127];
-        magnitude_q <= value_i[127] ? (~value_i + 1'b1) : value_i;
-        multiplier_q <= multiplier_i;
-        digit_q <= 4'd0;
-        accumulator_q <= 160'sd0;
-        overflow_o <= 1'b0;
+        if (!multiplier_i[30] || |multiplier_i[6:0]) begin
+          busy_q <= 1'b0;
+          result_valid_o <= 1'b1;
+          result_o <= 128'sd0;
+          overflow_o <= 1'b1;
+        end else begin
+          busy_q <= 1'b1;
+          sign_q <= value_i[127];
+          magnitude_q <= value_i[127] ? (~value_i + 1'b1) : value_i;
+          multiplier_q <= multiplier_i[29:7];
+          digit_q <= 4'd0;
+          accumulator_q <= $signed({32'd0,
+              value_i[127] ? (~value_i + 1'b1) : value_i}) <<< 6'd30;
+          overflow_o <= 1'b0;
+        end
       end else if (busy_q) begin
-        if (digit_q == 4'd15) begin
+        if (digit_q == 4'd11) begin
           busy_q <= 1'b0;
           result_valid_o <= 1'b1;
           overflow_o <= completed_product[159] || (sign_q
