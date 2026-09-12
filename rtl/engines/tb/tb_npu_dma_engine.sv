@@ -36,6 +36,11 @@ module tb_npu_dma_engine;
   logic mif_rsp_ready;
   logic [63:0] mif_rsp_rdata;
   logic [2:0] mif_rsp_status;
+  logic [63:0] s_axis_eth_rx_tdata;
+  logic [7:0] s_axis_eth_rx_tkeep;
+  logic s_axis_eth_rx_tlast;
+  logic s_axis_eth_rx_tvalid;
+  logic s_axis_eth_rx_tready;
   longint unsigned cycle_count;
   longint unsigned transfer_start_cycle;
   longint unsigned burst16_cycles;
@@ -81,7 +86,12 @@ module tb_npu_dma_engine;
     .mif_rsp_valid_i(mif_rsp_valid),
     .mif_rsp_ready_o(mif_rsp_ready),
     .mif_rsp_rdata_i(mif_rsp_rdata),
-    .mif_rsp_status_i(mif_rsp_status)
+    .mif_rsp_status_i(mif_rsp_status),
+    .s_axis_eth_rx_tdata_i(s_axis_eth_rx_tdata),
+    .s_axis_eth_rx_tkeep_i(s_axis_eth_rx_tkeep),
+    .s_axis_eth_rx_tlast_i(s_axis_eth_rx_tlast),
+    .s_axis_eth_rx_tvalid_i(s_axis_eth_rx_tvalid),
+    .s_axis_eth_rx_tready_o(s_axis_eth_rx_tready)
   );
 
   npu_single_beat_memory_model #(
@@ -245,8 +255,15 @@ module tb_npu_dma_engine;
     opcode = NPU_DMA_COPY_1D;
     command_id = 12'h201;
     desc = '0;
+    s_axis_eth_rx_tdata = 64'd0;
+    s_axis_eth_rx_tkeep = 8'd0;
+    s_axis_eth_rx_tlast = 1'b0;
+    s_axis_eth_rx_tvalid = 1'b0;
     repeat (4) @(posedge clk);
     reset_n = 1'b1;
+
+    if (s_axis_eth_rx_tready !== 1'b0)
+      $fatal(1, "DMA stream RX must remain back-pressured while idle");
 
     l1.mem['h100] = 8'h81;
     l1.mem['h101] = 8'h02;

@@ -35,7 +35,12 @@ module npu_dma_engine (
   input  logic          mif_rsp_valid_i,
   output logic          mif_rsp_ready_o,
   input  logic [63:0]   mif_rsp_rdata_i,
-  input  logic [2:0]    mif_rsp_status_i
+  input  logic [2:0]    mif_rsp_status_i,
+  input  logic [63:0]   s_axis_eth_rx_tdata_i,
+  input  logic [7:0]    s_axis_eth_rx_tkeep_i,
+  input  logic          s_axis_eth_rx_tlast_i,
+  input  logic          s_axis_eth_rx_tvalid_i,
+  output logic          s_axis_eth_rx_tready_o
 );
 
   logic [4:0] dp_state;
@@ -113,6 +118,22 @@ module npu_dma_engine (
   logic [7:0] stream_l1_req_wstrb;
   logic stream_l1_rsp_ready;
   logic stream_mif_rsp_ready;
+  logic axis_rx_start;
+  logic [47:0] axis_rx_dst_addr;
+  logic [20:0] axis_rx_byte_count;
+  logic axis_rx_active;
+  logic axis_rx_done;
+  logic axis_rx_protocol_error;
+  logic axis_rx_bus_error;
+  logic [2:0] axis_rx_bus_error_status;
+  logic [47:0] axis_rx_fault_addr;
+  logic axis_rx_mif_req_valid;
+  logic axis_rx_mif_req_write;
+  logic [47:0] axis_rx_mif_req_addr;
+  logic [63:0] axis_rx_mif_req_wdata;
+  logic [7:0] axis_rx_mif_req_wstrb;
+  logic [7:0] axis_rx_mif_req_burst_len;
+  logic axis_rx_mif_rsp_ready;
 
   npu_dma_controller u_controller (
     .clk_i(clk_i),
@@ -132,10 +153,10 @@ module npu_dma_engine (
     .l1_req_addr_o(ctrl_l1_req_addr),
     .l1_req_wdata_o(ctrl_l1_req_wdata),
     .l1_req_wstrb_o(ctrl_l1_req_wstrb),
-    .l1_rsp_valid_i(stream_active ? 1'b0 : l1_rsp_valid_i),
+    .l1_rsp_valid_i((stream_active || axis_rx_active) ? 1'b0 : l1_rsp_valid_i),
     .l1_rsp_ready_o(ctrl_l1_rsp_ready),
-    .l1_rsp_rdata_i(stream_active ? 64'd0 : l1_rsp_rdata_i),
-    .l1_rsp_status_i(stream_active ? 3'd0 : l1_rsp_status_i),
+    .l1_rsp_rdata_i((stream_active || axis_rx_active) ? 64'd0 : l1_rsp_rdata_i),
+    .l1_rsp_status_i((stream_active || axis_rx_active) ? 3'd0 : l1_rsp_status_i),
     .mif_req_valid_o(ctrl_mif_req_valid),
     .mif_req_ready_i(mif_req_ready_i),
     .mif_req_write_o(ctrl_mif_req_write),
@@ -143,10 +164,10 @@ module npu_dma_engine (
     .mif_req_wdata_o(ctrl_mif_req_wdata),
     .mif_req_wstrb_o(ctrl_mif_req_wstrb),
     .mif_req_burst_len_o(ctrl_mif_req_burst_len),
-    .mif_rsp_valid_i(stream_active ? 1'b0 : mif_rsp_valid_i),
+    .mif_rsp_valid_i((stream_active || axis_rx_active) ? 1'b0 : mif_rsp_valid_i),
     .mif_rsp_ready_o(ctrl_mif_rsp_ready),
-    .mif_rsp_rdata_i(stream_active ? 64'd0 : mif_rsp_rdata_i),
-    .mif_rsp_status_i(stream_active ? 3'd0 : mif_rsp_status_i),
+    .mif_rsp_rdata_i((stream_active || axis_rx_active) ? 64'd0 : mif_rsp_rdata_i),
+    .mif_rsp_status_i((stream_active || axis_rx_active) ? 3'd0 : mif_rsp_status_i),
     .dp_state_o(dp_state),
     .dp_desc_o(dp_desc),
     .dp_opcode_o(dp_opcode),
@@ -171,6 +192,14 @@ module npu_dma_engine (
     .stream_error_i(stream_error),
     .stream_error_status_i(stream_error_status),
     .stream_error_addr_i(stream_error_addr),
+    .axis_rx_start_o(axis_rx_start),
+    .axis_rx_dst_addr_o(axis_rx_dst_addr),
+    .axis_rx_byte_count_o(axis_rx_byte_count),
+    .axis_rx_done_i(axis_rx_done),
+    .axis_rx_protocol_error_i(axis_rx_protocol_error),
+    .axis_rx_bus_error_i(axis_rx_bus_error),
+    .axis_rx_bus_error_status_i(axis_rx_bus_error_status),
+    .axis_rx_fault_addr_i(axis_rx_fault_addr),
     .dp_src_space_i(dp_src_space),
     .dp_dst_space_i(dp_dst_space),
     .dp_current_src_addr_i(dp_current_src_addr),
@@ -274,6 +303,35 @@ module npu_dma_engine (
     .l1_rsp_status_i(l1_rsp_status_i)
   );
 
+  npu_dma_axis_rx_stream u_axis_rx_stream (
+    .clk_i(clk_i),
+    .reset_n(reset_n),
+    .start_i(axis_rx_start),
+    .dst_addr_i(axis_rx_dst_addr),
+    .byte_count_i(axis_rx_byte_count),
+    .active_o(axis_rx_active),
+    .done_o(axis_rx_done),
+    .protocol_error_o(axis_rx_protocol_error),
+    .bus_error_o(axis_rx_bus_error),
+    .bus_error_status_o(axis_rx_bus_error_status),
+    .fault_addr_o(axis_rx_fault_addr),
+    .s_axis_tdata_i(s_axis_eth_rx_tdata_i),
+    .s_axis_tkeep_i(s_axis_eth_rx_tkeep_i),
+    .s_axis_tlast_i(s_axis_eth_rx_tlast_i),
+    .s_axis_tvalid_i(s_axis_eth_rx_tvalid_i),
+    .s_axis_tready_o(s_axis_eth_rx_tready_o),
+    .mif_req_valid_o(axis_rx_mif_req_valid),
+    .mif_req_ready_i(mif_req_ready_i),
+    .mif_req_write_o(axis_rx_mif_req_write),
+    .mif_req_addr_o(axis_rx_mif_req_addr),
+    .mif_req_wdata_o(axis_rx_mif_req_wdata),
+    .mif_req_wstrb_o(axis_rx_mif_req_wstrb),
+    .mif_req_burst_len_o(axis_rx_mif_req_burst_len),
+    .mif_rsp_valid_i(mif_rsp_valid_i),
+    .mif_rsp_ready_o(axis_rx_mif_rsp_ready),
+    .mif_rsp_status_i(mif_rsp_status_i)
+  );
+
   always_comb begin
     l1_req_valid_o = stream_active ? stream_l1_req_valid : ctrl_l1_req_valid;
     l1_req_write_o = stream_active ? stream_l1_req_write : ctrl_l1_req_write;
@@ -281,13 +339,14 @@ module npu_dma_engine (
     l1_req_wdata_o = stream_active ? stream_l1_req_wdata : ctrl_l1_req_wdata;
     l1_req_wstrb_o = stream_active ? stream_l1_req_wstrb : ctrl_l1_req_wstrb;
     l1_rsp_ready_o = stream_active ? stream_l1_rsp_ready : ctrl_l1_rsp_ready;
-    mif_req_valid_o = ctrl_mif_req_valid;
-    mif_req_write_o = ctrl_mif_req_write;
-    mif_req_addr_o = ctrl_mif_req_addr;
-    mif_req_wdata_o = ctrl_mif_req_wdata;
-    mif_req_wstrb_o = ctrl_mif_req_wstrb;
-    mif_req_burst_len_o = ctrl_mif_req_burst_len;
-    mif_rsp_ready_o = stream_active ? stream_mif_rsp_ready : ctrl_mif_rsp_ready;
+    mif_req_valid_o = axis_rx_active ? axis_rx_mif_req_valid : ctrl_mif_req_valid;
+    mif_req_write_o = axis_rx_active ? axis_rx_mif_req_write : ctrl_mif_req_write;
+    mif_req_addr_o = axis_rx_active ? axis_rx_mif_req_addr : ctrl_mif_req_addr;
+    mif_req_wdata_o = axis_rx_active ? axis_rx_mif_req_wdata : ctrl_mif_req_wdata;
+    mif_req_wstrb_o = axis_rx_active ? axis_rx_mif_req_wstrb : ctrl_mif_req_wstrb;
+    mif_req_burst_len_o = axis_rx_active ? axis_rx_mif_req_burst_len : ctrl_mif_req_burst_len;
+    mif_rsp_ready_o = axis_rx_active ? axis_rx_mif_rsp_ready :
+                      (stream_active ? stream_mif_rsp_ready : ctrl_mif_rsp_ready);
   end
 
   assign done_progress_o = dp_progress;

@@ -154,6 +154,33 @@ int npu_drv_dma_scatter_nd_payload_encode(
         block_count, block_bytes, payload);
 }
 
+int npu_drv_dma_stream_rx_payload_encode(
+    uint32_t destination_aref,
+    uint32_t byte_count,
+    npu_drv_payload80_t *payload)
+{
+    uint8_t destination_base =
+        (uint8_t)((destination_aref >> 24u) & UINT32_C(0x7));
+    int result;
+
+    if (payload == (npu_drv_payload80_t *)0 ||
+        (destination_aref & UINT32_C(0xf0000000)) != 0u ||
+        (destination_aref & UINT32_C(0x08000000)) == 0u ||
+        destination_base >= 6u ||
+        (destination_aref & UINT32_C(0x7)) != 0u ||
+        byte_count == 0u || byte_count > UINT32_C(0x000fffff)) {
+        return NPU_DRV_EINVAL;
+    }
+    payload->lo = 0u;
+    payload->hi = 0u;
+    result = npu_drv_payload_field_set(payload, 52u, 28u,
+                                       destination_aref);
+    if (result != NPU_DRV_OK) {
+        return result;
+    }
+    return npu_drv_payload_field_set(payload, 32u, 20u, byte_count);
+}
+
 int npu_drv_vector_add_payload_encode(
     uint16_t source0_ref,
     uint16_t source1_ref,
@@ -1096,7 +1123,7 @@ int npu_drv_cmd128_encode(const npu_drv_cmd_fields_t *fields,
     if (fields == (const npu_drv_cmd_fields_t *)0 ||
         command == (npu_drv_cmd128_t *)0 ||
         fields->command_id > NPU_DRV_MAX_COMMAND_ID ||
-        fields->opcode > NPU_DRV_OPCODE_COMPLEX_MIXED_FMA ||
+        fields->opcode > NPU_DRV_OPCODE_DMA_STREAM_RX ||
         !npu_drv_dtype_is_active(fields->dtype) ||
         fields->timeout_class > 3u ||
         (fields->header_flags & (uint8_t)~NPU_DRV_HEADER_FLAGS_MASK) != 0u ||
@@ -1149,7 +1176,7 @@ int npu_drv_cmd128_decode(const npu_drv_cmd128_t *command,
     fields->opcode =
         (npu_drv_opcode_t)(
             (command->hi >> 58u) & UINT64_C(0x3f));
-    if (fields->opcode > NPU_DRV_OPCODE_COMPLEX_MIXED_FMA ||
+    if (fields->opcode > NPU_DRV_OPCODE_DMA_STREAM_RX ||
         !npu_drv_dtype_is_active(fields->dtype) ||
         npu_drv_event_decode(wait0, &fields->wait_event[0]) != NPU_DRV_OK ||
         npu_drv_event_decode(wait1, &fields->wait_event[1]) != NPU_DRV_OK ||

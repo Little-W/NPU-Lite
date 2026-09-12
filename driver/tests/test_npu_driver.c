@@ -951,6 +951,16 @@ static int test_command(void)
     CHECK(npu_drv_cmd128_decode(&command, &decoded) == NPU_DRV_OK);
     CHECK(decoded.opcode == NPU_DRV_OPCODE_DMA_GATHER_ND);
 
+    CHECK(npu_drv_dma_stream_rx_payload_encode(
+              UINT32_C(0x08000040), 13u, &fields.payload) == NPU_DRV_OK);
+    fields.opcode = NPU_DRV_OPCODE_DMA_STREAM_RX;
+    CHECK(npu_drv_cmd128_encode(&fields, &command) == NPU_DRV_OK);
+    CHECK(((command.hi >> 58u) & 0x3fu) == 48u);
+    CHECK(npu_drv_cmd128_decode(&command, &decoded) == NPU_DRV_OK);
+    CHECK(decoded.opcode == NPU_DRV_OPCODE_DMA_STREAM_RX);
+    CHECK(npu_drv_dma_stream_rx_payload_encode(
+              UINT32_C(0x08000041), 13u, &fields.payload) == NPU_DRV_EINVAL);
+
     fields.opcode = NPU_DRV_OPCODE_MATRIX_GEMM_ZERO_LOCAL;
     CHECK(npu_drv_cmd128_encode(&fields, &command) == NPU_DRV_OK);
     CHECK(((command.hi >> 58u) & 0x3fu) == 33u);
@@ -1049,7 +1059,7 @@ static int test_command(void)
     CHECK(npu_drv_cmd128_decode(&command, &decoded) == NPU_DRV_OK);
     CHECK(decoded.dtype == NPU_DRV_DTYPE_INT4);
 
-    fields.opcode = (npu_drv_opcode_t)48;
+    fields.opcode = (npu_drv_opcode_t)49;
     CHECK(npu_drv_cmd128_encode(&fields, &command) == NPU_DRV_EINVAL);
     fields.signal_event = fields.wait_event[0];
     CHECK(npu_drv_cmd128_encode(&fields, &command) == NPU_DRV_EINVAL);

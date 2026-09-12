@@ -104,6 +104,7 @@ package npu_rtl_pkg;
   localparam logic [7:0] NPU_OPCODE_DMA_SPLIT        = 8'h25;
   localparam logic [7:0] NPU_OPCODE_DMA_GATHER_ND    = 8'h28;
   localparam logic [7:0] NPU_OPCODE_DMA_SCATTER_ND   = 8'h29;
+  localparam logic [7:0] NPU_OPCODE_DMA_STREAM_RX    = 8'h2a;
   localparam logic [7:0] NPU_OPCODE_GEMM             = 8'h40;
   localparam logic [7:0] NPU_OPCODE_BMM              = 8'h41;
   localparam logic [7:0] NPU_OPCODE_GEMM_ACCUM       = 8'h42;
@@ -142,7 +143,7 @@ package npu_rtl_pkg;
   function automatic logic npu_cmd_opcode_valid(
     input logic [5:0] opcode_field
   );
-    return opcode_field <= 6'd47;
+    return opcode_field <= 6'd48;
   endfunction
 
   function automatic logic [3:0] npu_cmd_engine_from_opcode(
@@ -154,7 +155,7 @@ package npu_rtl_pkg;
       return NPU_ENGINE_MATRIX;
     if (opcode_field == 6'd44 || opcode_field == 6'd46)
       return NPU_ENGINE_CONTROL;
-    if (opcode_field == 6'd45)
+    if (opcode_field == 6'd45 || opcode_field == 6'd48)
       return NPU_ENGINE_DMA;
     if (opcode_field <= 6'd4)
       return NPU_ENGINE_CONTROL;
@@ -208,6 +209,7 @@ package npu_rtl_pkg;
       6'd44: return NPU_OPCODE_SET_WEIGHT_WINDOW;
       6'd45: return NPU_OPCODE_DMA_SCATTER_ND;
       6'd46: return NPU_OPCODE_SET_KV_WINDOW;
+      6'd48: return NPU_OPCODE_DMA_STREAM_RX;
       default: return 8'hff;
     endcase
   endfunction
@@ -325,7 +327,8 @@ package npu_rtl_pkg;
             NPU_OPCODE_DMA_PACK,
             NPU_OPCODE_DMA_SPLIT,
             NPU_OPCODE_DMA_GATHER_ND,
-            NPU_OPCODE_DMA_SCATTER_ND
+            NPU_OPCODE_DMA_SCATTER_ND,
+            NPU_OPCODE_DMA_STREAM_RX
           };
         end
         NPU_ENGINE_MATRIX: begin

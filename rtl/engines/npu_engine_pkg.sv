@@ -19,6 +19,7 @@ package npu_engine_pkg;
   localparam logic [7:0] NPU_DMA_SPLIT        = 8'h25;
   localparam logic [7:0] NPU_DMA_GATHER_ND    = 8'h28;
   localparam logic [7:0] NPU_DMA_SCATTER_ND   = 8'h29;
+  localparam logic [7:0] NPU_DMA_STREAM_RX    = 8'h2a;
 
   // GADDR-to-L1 aligned-copy fast path.  The count is inclusive so the
   // datapath can represent a full 256-beat (2-KiB) read as well as zero

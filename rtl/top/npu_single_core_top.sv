@@ -16,6 +16,14 @@ module npu_single_core_top #(
     input  logic                       noc_clk_i,
     input  logic                       reset_n,
 
+    // RX master output of the Vivado Ethernet subsystem.  DMA_STREAM_RX
+    // consumes this endpoint and writes it through the existing MIF master.
+    input  logic [63:0]                s_axis_eth_rx_tdata_i,
+    input  logic [7:0]                 s_axis_eth_rx_tkeep_i,
+    input  logic                       s_axis_eth_rx_tlast_i,
+    input  logic                       s_axis_eth_rx_tvalid_i,
+    output logic                       s_axis_eth_rx_tready_o,
+
     input  logic                       dvfs_prepare_req_i,
     output logic                       dvfs_prepare_ack_o,
     input  logic                       soft_reset_req_i,
@@ -1063,7 +1071,12 @@ module npu_single_core_top #(
         .mif_rsp_valid_i(dma_mem_rsp_valid),
         .mif_rsp_ready_o(dma_mem_rsp_ready),
         .mif_rsp_rdata_i(dma_mem_rsp_rdata),
-        .mif_rsp_status_i(dma_mem_rsp_status)
+        .mif_rsp_status_i(dma_mem_rsp_status),
+        .s_axis_eth_rx_tdata_i(s_axis_eth_rx_tdata_i),
+        .s_axis_eth_rx_tkeep_i(s_axis_eth_rx_tkeep_i),
+        .s_axis_eth_rx_tlast_i(s_axis_eth_rx_tlast_i),
+        .s_axis_eth_rx_tvalid_i(s_axis_eth_rx_tvalid_i),
+        .s_axis_eth_rx_tready_o(s_axis_eth_rx_tready_o)
     );
 
     npu_matrix_vector_engine #(

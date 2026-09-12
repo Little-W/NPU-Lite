@@ -13,6 +13,7 @@ module npu_rv64_soc_top #(
     parameter bit ENABLE_A = 1'b0,
     parameter bit ENABLE_MISALIGNED_DATA = 1'b1,
     parameter bit ENABLE_LSU_HOT_CACHE = 1'b1,
+
     parameter int LSU_HOT_CACHE_DEPTH = 64,
     parameter int LSU_HOT_CACHE_WAYS = 1,
     parameter int AXI_PINGPONG_MASTER_STAGES = 1,
@@ -46,6 +47,15 @@ module npu_rv64_soc_top #(
     input  logic low_speed_clk_i,
     input  logic uart0_rxd_i,
     output logic uart0_txd_o,
+
+    // Connect the RX AXI4-Stream master from the board-level Vivado Ethernet
+    // IP here.  The endpoint is 64-bit; use axis_dwidth_converter for MACs
+    // configured with a narrower data path.
+    input  logic [63:0] eth_rx_axis_tdata_i,
+    input  logic [7:0]  eth_rx_axis_tkeep_i,
+    input  logic        eth_rx_axis_tlast_i,
+    input  logic        eth_rx_axis_tvalid_i,
+    output logic        eth_rx_axis_tready_o,
 
     output logic npu_accept_new_cmd_o,
     output logic npu_core_idle_o,
@@ -358,6 +368,11 @@ module npu_rv64_soc_top #(
         .core_clk_i(clk_i),
         .noc_clk_i(clk_i),
         .reset_n(reset_n_i),
+        .s_axis_eth_rx_tdata_i(eth_rx_axis_tdata_i),
+        .s_axis_eth_rx_tkeep_i(eth_rx_axis_tkeep_i),
+        .s_axis_eth_rx_tlast_i(eth_rx_axis_tlast_i),
+        .s_axis_eth_rx_tvalid_i(eth_rx_axis_tvalid_i),
+        .s_axis_eth_rx_tready_o(eth_rx_axis_tready_o),
         .dvfs_prepare_req_i(1'b0),
         .dvfs_prepare_ack_o(unused_dvfs_prepare_ack),
         .soft_reset_req_i(1'b0),

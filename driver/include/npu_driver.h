@@ -195,6 +195,7 @@ typedef enum {
     NPU_DRV_OPCODE_DMA_PACK = 9,
     NPU_DRV_OPCODE_DMA_SPLIT = 10,
     NPU_DRV_OPCODE_DMA_GATHER_ND = 11,
+    NPU_DRV_OPCODE_DMA_STREAM_RX = 48,
     NPU_DRV_OPCODE_MATRIX_GEMM = 12,
     NPU_DRV_OPCODE_MATRIX_BMM = 13,
     NPU_DRV_OPCODE_MATRIX_GEMM_ACCUM = 14,
@@ -494,6 +495,12 @@ int npu_drv_dma_scatter_nd_payload_encode(
     uint16_t source_ref,
     uint16_t block_count,
     uint16_t block_bytes,
+    npu_drv_payload80_t *payload);
+
+/* DMA_STREAM_RX: Ethernet RX AXI4-Stream to a global-memory destination. */
+int npu_drv_dma_stream_rx_payload_encode(
+    uint32_t destination_aref,
+    uint32_t byte_count,
     npu_drv_payload80_t *payload);
 int npu_drv_vector_add_payload_encode(
     uint16_t source0_ref,

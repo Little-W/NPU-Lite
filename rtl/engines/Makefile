@@ -17,6 +17,7 @@ DMA_SRCS := \
 	../common/npu_sync_sdp_ram.sv \
 	../common/npu_sync_fifo.sv \
 	dma/npu_dma_datapath.sv \
+	dma/npu_dma_axis_rx_stream.sv \
 	dma/npu_dma_system_to_l1_stream.sv \
 	dma/npu_dma_controller.sv \
 	dma/npu_dma_engine.sv
@@ -46,7 +47,7 @@ MV_ENGINE_SRCS := \
 	context/npu_mv_memory_path.sv \
 	context/npu_matrix_vector_engine.sv
 
-.PHONY: all test lint dma dma-engine dma-stream matrix matrix-direct-array matrix-requant \
+.PHONY: all test lint dma dma-engine dma-stream dma-axis-rx-stream matrix matrix-direct-array matrix-requant \
 	matrix-cache-credit base-mul \
 	outer-pe-packed vector vector-fast vector-serial complex \
 	complex-input-cache complex-rope-pipeline complex-rope-stream fp32-add-pipeline \
@@ -77,7 +78,7 @@ mixed-fma-pipeline:
 		tb/tb_npu_mixed_fma_pipeline.sv
 	$(OBJ_ROOT)/mixed-fma-pipeline/Vtb_npu_mixed_fma_pipeline
 
-dma: dma-engine dma-stream
+dma: dma-engine dma-stream dma-axis-rx-stream
 
 dma-engine:
 	mkdir -p $(OBJ_ROOT)
@@ -93,6 +94,13 @@ dma-stream:
 		$(PKG) dma/npu_dma_system_to_l1_stream.sv \
 		tb/tb_npu_dma_system_to_l1_stream.sv
 	$(OBJ_ROOT)/dma-stream/Vtb_npu_dma_system_to_l1_stream
+
+dma-axis-rx-stream:
+	mkdir -p $(OBJ_ROOT)
+	$(VERILATOR) $(VFLAGS) --top-module tb_npu_dma_axis_rx_stream \
+		--Mdir $(OBJ_ROOT)/dma-axis-rx-stream \
+		dma/npu_dma_axis_rx_stream.sv tb/tb_npu_dma_axis_rx_stream.sv
+	$(OBJ_ROOT)/dma-axis-rx-stream/Vtb_npu_dma_axis_rx_stream
 
 matrix:
 	mkdir -p $(OBJ_ROOT)

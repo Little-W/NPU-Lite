@@ -685,6 +685,31 @@ module npu_inline_desc_decode (
         desc_flat_o[16'haa * 8 +: 16] = {3'd0, gather_block_bytes};
       end
 
+      // DMA_STREAM_RX has no memory source: a board-level Ethernet IP drives
+      // the AXI4-Stream endpoint and the DMA engine writes each received beat
+      // to the global destination selected here.
+      // payload[79:52] = global destination AREF, payload[51:32] = bytes.
+      6'd48: begin
+        dst_aref = payload[79:52];
+        dst_addr = aref_addr(dst_aref);
+        count = {12'd0, payload[51:32]};
+        numeric_cfg = 32'h0000_0055;
+        valid_o = valid_o && dst_aref[27] && aref_valid(dst_aref) &&
+                  (dst_addr[2:0] == 3'd0) && (count != 0) &&
+                  (header_dtype == NPU_DTYPE_INT8) &&
+                  (payload[31:0] == 32'd0);
+        desc_flat_o[39:32] = 8'h10;
+        desc_flat_o[256 +: 64] = dst_addr;
+        desc_flat_o[448 +: 32] = numeric_cfg;
+        desc_flat_o[16'h40 * 8 +: 8] = 8'd1;
+        desc_flat_o[16'h41 * 8 +: 8] = 8'd2;
+        desc_flat_o[16'h42 * 8 +: 8] = 8'd1;
+        desc_flat_o[16'h43 * 8 +: 8] = 8'd0;
+        desc_flat_o[16'h45 * 8 +: 8] = 8'd1;
+        desc_flat_o[16'h48 * 8 +: 32] = count;
+        desc_flat_o[16'ha0 * 8 +: 64] = {32'd0, count};
+      end
+
       6'd12, 6'd14, 6'd15, 6'd33, 6'd34: begin
         src_dtype = matrix_src_dtype;
         src1_dtype = matrix_src1_dtype;
