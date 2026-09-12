@@ -52,6 +52,7 @@ module npu_matrix_mqr4_desc_decode (
   logic [7:0] extra_space;
   logic operands_in_l1;
   logic l1_ranges_valid;
+  logic reserved_zero;
 
   function automatic logic l1_range_valid(
     input logic [63:0] address,
@@ -102,7 +103,15 @@ module npu_matrix_mqr4_desc_decode (
     summary_stride_o = desc_i[32'hd4*8 +: 32];
     extra_space = desc_i[32'hd8*8 +: 8];
     v2_o = version == 8'd2;
-    operands_in_l1 = op_flags[5:0] == 6'd0 && extra_space[1:0] == 2'd0;
+    /* Descriptor v2 reserves every byte outside the frozen map.  Checking
+     * these fields makes unknown ABI extensions fail closed and keeps unused
+     * descriptor bits from masking a layout error. */
+    reserved_zero = desc_i[2047:1736] == '0 &&
+      desc_i[1471:1300] == '0 && desc_i[1279:1236] == '0 &&
+      desc_i[1215:1172] == '0 && desc_i[639:608] == '0 &&
+      desc_i[511:448] == '0;
+    operands_in_l1 = op_flags[31:6] == 26'd0 && op_flags[5:0] == 6'd0 &&
+      extra_space[7:2] == 6'd0 && extra_space[1:0] == 2'd0;
     l1_ranges_valid =
       l1_range_valid(desc_i[32'h08*8 +: 64], source_bytes_o) &&
       l1_range_valid(desc_i[32'h10*8 +: 64], weights_bytes_o) &&
@@ -120,6 +129,7 @@ module npu_matrix_mqr4_desc_decode (
       tile_base_o < n_o && tile_cols_o <= n_o - tile_base_o &&
       state_bytes_o >= NPU_MQR4_STATE_BYTES &&
       summary_stride_o == NPU_MQR4_SUMMARY_BYTES &&
-      summary_bytes_o >= total_tiles_o * NPU_MQR4_SUMMARY_BYTES;
+      summary_bytes_o >= total_tiles_o * NPU_MQR4_SUMMARY_BYTES &&
+      reserved_zero;
   end
 endmodule

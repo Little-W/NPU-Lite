@@ -25,7 +25,7 @@ MATRIX_SRCS := \
 	../common/npu_sync_fifo.sv \
 	matrix/npu_matrix_mqr4_desc_decode.sv \
 	matrix/npu_matrix_mqr4_controller.sv \
-	matrix/npu_matrix_mqr4_wide_reduce.sv \
+	matrix/npu_matrix_mqr4_summary_reduce.sv matrix/npu_matrix_mqr4_final_rne.sv \
 	matrix/npu_matrix_base_mul4.sv \
 	matrix/npu_matrix_scalar_local_psum_ram.sv \
 	matrix/npu_matrix_scalar_datapath.sv \
@@ -154,7 +154,7 @@ matrix-mqr4-wide:
 	mkdir -p $(OBJ_ROOT)/matrix-mqr4-wide
 	iverilog -g2012 -s tb_npu_matrix_mqr4_wide_reduce \
 		-o $(OBJ_ROOT)/matrix-mqr4-wide/tb_npu_matrix_mqr4_wide_reduce.vvp \
-		matrix/npu_matrix_mqr4_wide_reduce.sv \
+		matrix/npu_matrix_mqr4_summary_reduce.sv matrix/npu_matrix_mqr4_final_rne.sv \
 		tb/tb_npu_matrix_mqr4_wide_reduce.sv
 	vvp $(OBJ_ROOT)/matrix-mqr4-wide/tb_npu_matrix_mqr4_wide_reduce.vvp
 
