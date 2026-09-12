@@ -3586,3 +3586,20 @@ bit-exact 用例，二者均经过真实 8 物理 PE Direct 子任务。CModel �
   descriptor/profile 长度计算到状态跳转，包含两级 DSP 和 11 级 CARRY4；后续需将长度
   计算结果寄存后再校验，不能继续在状态跳转拍组合计算。Matrix 顶层仍未通过 60k LUT 与
   100 MHz 门禁。
+
+## 2026-09-13：CModel MQR4 阵列广播建模与事件快进
+
+- MQR4 staged ACCUM 的功能模型改为 `group → inner-K → output-lane` 遍历。在一个
+  `<=16` 列 tile 内，每个激活码只取一次并广播到所有输出 lane，每个 packed W4 byte
+  只读取一次；各输出列的 group 累加顺序、compact-v3 profile 解码、宽定点对齐和最终
+  RNE 均保持不变。总线 trace 仍按物理源字节记录，避免旧标量列循环把同一个广播激活
+  重复追踪最多 16 次。
+- 通用 `npu_model_run` 和 driver backend 的等待循环使用既有的事件边界快进，跳过 DMA
+  等任务的无状态倒计时周期。补齐了失败依赖也是立即调度事件的条件，防止快进越过生产者
+  失败后 waiter 转入 `DEPENDENCY_FAILED` 的周期。CModel 完整 **44/44** 回归通过。
+- 对同一个 v20 compact-v3 包、同一“你好”输入和同一 sampling 参数，首 token 仍为
+  `108386`（“你好”），模型周期仍为 **961,215,843**，DDR/MQR4 字节与 PE slot 计数不变；
+  本机 wall time 从 **239.10 s** 降为 **117.995 s**，加速 **2.03×**。日志为
+  `.work/logs/qwen25_cmodel_mqr4_v3_fast_nihao_first_token_20260913.log`。这是仿真主机执行
+  加速，不改变 100 MHz 硬件 token/s；当前单进程仍约占一个 CPU 核，下一步要减少命令
+  解释次数并为 prefill 建立按层批处理/权重复用，不能靠主机线程数代替硬件并行。

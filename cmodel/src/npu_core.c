@@ -2982,6 +2982,12 @@ static uint64_t npu_model_next_event_distance(
             continue;
         }
         dependency = npu_task_dependencies(model, slot, &failure);
+        /* A failed dependency is also an immediate scheduler event.  If it
+         * is ignored here, bulk stepping can jump to the caller's complete
+         * cycle budget while the waiter remains pending. */
+        if (dependency < 0) {
+            return 1u;
+        }
         if (dependency != 1) {
             continue;
         }
@@ -3169,16 +3175,18 @@ uint64_t npu_model_step_to_event(npu_model_t *model,
 
 npu_status_t npu_model_run(npu_model_t *model, uint64_t max_cycles)
 {
-    uint64_t count;
+    uint64_t advanced = 0u;
 
     if (model == (npu_model_t *)0) {
         return NPU_STATUS_BAD_DESC;
     }
-    for (count = 0u; count < max_cycles; count++) {
-        if (!npu_model_has_work(model)) {
-            return NPU_STATUS_SUCCESS;
+    while (advanced < max_cycles && npu_model_has_work(model)) {
+        uint64_t delta = npu_model_step_to_event(
+            model, max_cycles - advanced);
+        if (delta == 0u) {
+            break;
         }
-        npu_model_step(model, 1u);
+        advanced += delta;
     }
     return npu_model_has_work(model)
                ? NPU_STATUS_TIMEOUT
