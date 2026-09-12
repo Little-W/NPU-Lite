@@ -968,12 +968,11 @@ module tb_npu_engines;
         check(mif_handshakes_q == 1,
               "DMA did not issue one full-width read");
 
-        // The extra 512 KiB residency window is DMA-accessible even though
-        // Matrix/Vector/Complex keep their compact 20-bit operand addresses.
+        // Exercise the upper part of the physical 1 MiB L1 window.
         system_mem[13'h1002] = 64'h8877_6655_4433_2211;
         init_common(
             dma_desc, 8'h01, 16'd256,
-            64'h8010, 64'd0, 64'd0, 64'h100300, 32'h0000_0055
+            64'h8010, 64'd0, 64'd0, 64'h0ff300, 32'h0000_0055
         );
         put_u8(dma_desc, 16'h40, 8'd1);
         put_u8(dma_desc, 16'h41, 8'd1);
@@ -990,7 +989,7 @@ module tb_npu_engines;
               "DMA upper L1 window returned a failure status");
         check(dma_done_progress == 8,
               "DMA upper L1 window progress mismatch");
-        l1_read_word(21'h100300, read_word);
+        l1_read_word(21'h0ff300, read_word);
         check(read_word == 64'h8877_6655_4433_2211,
               "DMA upper L1 window data mismatch");
         check(mif_handshakes_q == 2,

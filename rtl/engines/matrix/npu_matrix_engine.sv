@@ -166,6 +166,12 @@ module npu_matrix_engine #(
   logic [1:0] shared_pe_dtype_b_q;
   logic [3:0] shared_pe_group_enable_q;
   logic [4:0] shared_pe_element_count_q;
+  /* The direct array produces 48 bits per lane while the Vector client
+   * consumes the narrowed INT32 values.  Register the complete response at
+   * the array boundary so its accumulator/result-scatter cone cannot extend
+   * through Vector arithmetic into the Vector controller state update. */
+  logic shared_pe_response_pending_q;
+  logic [511:0] shared_pe_rsp_elements_q;
   logic shared_pe_request_supported;
   logic shared_pe_accept;
   logic [4:0] shared_pe_element_count;
@@ -277,8 +283,7 @@ module npu_matrix_engine #(
   assign shared_pe_accept =
     shared_pe_req_valid_i && shared_pe_req_ready_o;
 
-  assign shared_pe_rsp_valid_o =
-    shared_pe_busy_q && multi_dtype_outer_array_uop_rsp_valid;
+  assign shared_pe_rsp_valid_o = shared_pe_response_pending_q;
   assign shared_pe_rsp_local_tag_o = shared_pe_local_tag_q;
   assign shared_pe_rsp_elementwise_o = shared_pe_elementwise_q;
   assign shared_pe_rsp_dtype_a_o = shared_pe_dtype_a_q;
@@ -288,12 +293,7 @@ module npu_matrix_engine #(
   assign shared_pe_rsp_error_o = 1'b0;
   assign shared_pe_rsp_dot_contributions_o = 256'd0;
   assign shared_pe_rsp_element_count_o = shared_pe_element_count_q;
-  always_comb begin
-    shared_pe_rsp_elements_o = '0;
-    for (integer lane = 0; lane < 16; lane++)
-      shared_pe_rsp_elements_o[lane*32 +: 32] =
-        multi_dtype_outer_array_uop_rsp_low[lane*48 +: 32];
-  end
+  assign shared_pe_rsp_elements_o = shared_pe_rsp_elements_q;
   assign matrix_pe_issue_o =
     (active_path_q == PATH_OUTER && multi_dtype_outer_array_issue) ||
     (active_path_q == PATH_SCALAR && scalar_pe_req_valid &&
@@ -654,6 +654,8 @@ module npu_matrix_engine #(
       shared_pe_dtype_b_q <= NPU_DTYPE_INT16;
       shared_pe_group_enable_q <= 4'd0;
       shared_pe_element_count_q <= 5'd0;
+      shared_pe_response_pending_q <= 1'b0;
+      shared_pe_rsp_elements_q <= '0;
     end else begin
       if (shared_pe_accept) begin
         shared_pe_busy_q <= 1'b1;
@@ -663,8 +665,14 @@ module npu_matrix_engine #(
         shared_pe_dtype_b_q <= shared_pe_req_dtype_b_i;
         shared_pe_group_enable_q <= shared_pe_req_group_enable_i;
         shared_pe_element_count_q <= shared_pe_element_count;
-      end else if (shared_pe_rsp_valid_o) begin
+      end else if (shared_pe_busy_q && multi_dtype_outer_array_uop_rsp_valid) begin
+        shared_pe_response_pending_q <= 1'b1;
+        for (integer lane = 0; lane < 16; lane++)
+          shared_pe_rsp_elements_q[lane*32 +: 32] <=
+            multi_dtype_outer_array_uop_rsp_low[lane*48 +: 32];
+      end else if (shared_pe_response_pending_q) begin
         shared_pe_busy_q <= 1'b0;
+        shared_pe_response_pending_q <= 1'b0;
       end
       if (task_fire) begin
         if (choose_outer)

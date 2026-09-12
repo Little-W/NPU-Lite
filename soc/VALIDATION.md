@@ -214,6 +214,20 @@ SOC_NPU_SMOKE_PASS
 VERILATOR_SOC_SMOKE_PASS cycles=265022 accepted=4 dma_done=3 matrix_done=1
 ```
 
+## 1 MiB NPU L1 closure
+
+The K325T integration now instantiates exactly 1 MiB of NPU L1 storage. The
+RTL, CModel, compiler, driver and SoC software capability constants use the
+same limit. The engine smoke tests also exercise a DMA destination at
+`0x0ff300`, close to the upper boundary, so a test can no longer pass by
+silently relying on the former extra 512 KiB.
+
+The synchronized Matrix/Vector boundary additionally registers the complete
+16-lane shared-PE response. This inserts one response cycle and cuts the long
+array-accumulator-to-Vector-control combinational path. The dedicated
+Matrix/Vector concurrency test and the matrix stream test pass with unchanged
+grant counts and results.
+
 ## Scope remaining
 
 Compiler-generated use of the general DMA, physical external-memory-controller
