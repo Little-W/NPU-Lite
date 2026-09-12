@@ -1,0 +1,124 @@
+/* Descriptor decoder for MATRIX_MQR4_GEMM (external command field 48).
+ *
+ * MQR4 v2 deliberately uses only L1 addresses at the Matrix boundary.  A
+ * compiler-generated DMA command stages W4/profile/state/summary/wide tiles
+ * between DDR and the addresses decoded here.  Keeping that boundary explicit
+ * avoids adding an unarbitrated DDR master to the Matrix engine.
+ */
+module npu_matrix_mqr4_desc_decode (
+  input  logic [2047:0] desc_i,
+  output logic          valid_o,
+  output logic          v2_o,
+  output logic [1:0]    phase_o,
+  output logic          first_o,
+  output logic          last_o,
+  output logic [31:0]   rows_o,
+  output logic [31:0]   n_o,
+  output logic [31:0]   k_o,
+  output logic [31:0]   tile_base_o,
+  output logic [31:0]   tile_cols_o,
+  output logic [31:0]   total_tiles_o,
+  output logic [19:0]   source_addr_o,
+  output logic [19:0]   weights_addr_o,
+  output logic [19:0]   profile_addr_o,
+  output logic [19:0]   output_addr_o,
+  output logic [19:0]   activation_addr_o,
+  output logic [19:0]   wide_addr_o,
+  output logic [19:0]   common_shift_addr_o,
+  output logic [19:0]   bias_addr_o,
+  output logic [19:0]   output_scale_addr_o,
+  output logic [19:0]   state_addr_o,
+  output logic [19:0]   summary_addr_o,
+  output logic [63:0]   source_bytes_o,
+  output logic [63:0]   weights_bytes_o,
+  output logic [63:0]   profile_bytes_o,
+  output logic [63:0]   output_bytes_o,
+  output logic [63:0]   activation_bytes_o,
+  output logic [63:0]   wide_bytes_o,
+  output logic [31:0]   state_bytes_o,
+  output logic [31:0]   summary_bytes_o,
+  output logic [31:0]   summary_stride_o
+);
+  localparam logic [7:0] NPU_ENGINE_MATRIX = 8'd2;
+  localparam logic [31:0] NPU_MQR4_STATE_BYTES = 32'd64;
+  localparam logic [31:0] NPU_MQR4_SUMMARY_BYTES = 32'd24;
+
+  logic [7:0] version;
+  logic [7:0] engine;
+  logic [15:0] descriptor_bytes;
+  logic [31:0] op_flags;
+  logic [31:0] phase_flags;
+  logic [7:0] extra_space;
+  logic operands_in_l1;
+  logic l1_ranges_valid;
+
+  function automatic logic l1_range_valid(
+    input logic [63:0] address,
+    input logic [63:0] bytes
+  );
+    logic [64:0] end_address;
+    begin
+      end_address = {1'b0, address} + {1'b0, bytes};
+      l1_range_valid = address[63:20] == 44'd0 && bytes != 0 &&
+        end_address <= 65'd1048576;
+    end
+  endfunction
+
+  always @* begin
+    version = desc_i[7:0];
+    engine = desc_i[15:8];
+    descriptor_bytes = desc_i[31:16];
+    op_flags = desc_i[63:32];
+    rows_o = desc_i[32'h40*8 +: 32];
+    n_o = desc_i[32'h44*8 +: 32];
+    k_o = desc_i[32'h48*8 +: 32];
+    tile_base_o = desc_i[32'h50*8 +: 32];
+    tile_cols_o = desc_i[32'h54*8 +: 32];
+    phase_o = desc_i[32'h58*8 +: 2];
+    phase_flags = desc_i[32'h5c*8 +: 32];
+    first_o = phase_flags[0];
+    last_o = phase_flags[1];
+    source_addr_o = desc_i[32'h08*8 +: 20];
+    weights_addr_o = desc_i[32'h10*8 +: 20];
+    profile_addr_o = desc_i[32'h18*8 +: 20];
+    output_addr_o = desc_i[32'h20*8 +: 20];
+    activation_addr_o = desc_i[32'h28*8 +: 20];
+    wide_addr_o = desc_i[32'h30*8 +: 20];
+    common_shift_addr_o = desc_i[32'h90*8 +: 20];
+    bias_addr_o = desc_i[32'h98*8 +: 20];
+    output_scale_addr_o = desc_i[32'ha0*8 +: 20];
+    state_addr_o = desc_i[32'hb8*8 +: 20];
+    summary_addr_o = desc_i[32'hc8*8 +: 20];
+    source_bytes_o = desc_i[32'h60*8 +: 64];
+    weights_bytes_o = desc_i[32'h68*8 +: 64];
+    profile_bytes_o = desc_i[32'h70*8 +: 64];
+    output_bytes_o = desc_i[32'h78*8 +: 64];
+    activation_bytes_o = desc_i[32'h80*8 +: 64];
+    wide_bytes_o = desc_i[32'h88*8 +: 64];
+    state_bytes_o = desc_i[32'hc0*8 +: 32];
+    total_tiles_o = desc_i[32'hc4*8 +: 32];
+    summary_bytes_o = desc_i[32'hd0*8 +: 32];
+    summary_stride_o = desc_i[32'hd4*8 +: 32];
+    extra_space = desc_i[32'hd8*8 +: 8];
+    v2_o = version == 8'd2;
+    operands_in_l1 = op_flags[5:0] == 6'd0 && extra_space[1:0] == 2'd0;
+    l1_ranges_valid =
+      l1_range_valid(desc_i[32'h08*8 +: 64], source_bytes_o) &&
+      l1_range_valid(desc_i[32'h10*8 +: 64], weights_bytes_o) &&
+      l1_range_valid(desc_i[32'h18*8 +: 64], profile_bytes_o) &&
+      l1_range_valid(desc_i[32'h20*8 +: 64], output_bytes_o) &&
+      l1_range_valid(desc_i[32'h28*8 +: 64], activation_bytes_o) &&
+      l1_range_valid(desc_i[32'h30*8 +: 64], wide_bytes_o) &&
+      l1_range_valid(desc_i[32'hb8*8 +: 64], {32'd0, state_bytes_o}) &&
+      l1_range_valid(desc_i[32'hc8*8 +: 64], {32'd0, summary_bytes_o});
+    valid_o = engine == NPU_ENGINE_MATRIX && descriptor_bytes == 16'd256 &&
+      v2_o && operands_in_l1 && l1_ranges_valid && rows_o == 32'd1 &&
+      n_o != 0 && k_o != 0 && k_o[6:0] == 7'd0 &&
+      desc_i[32'h58*8 +: 32] <= 32'd3 && phase_flags[31:2] == 30'd0 &&
+      total_tiles_o != 0 && tile_cols_o != 0 && tile_cols_o <= 32'd16 &&
+      tile_base_o < n_o && tile_cols_o <= n_o - tile_base_o &&
+      state_bytes_o >= NPU_MQR4_STATE_BYTES &&
+      summary_stride_o == NPU_MQR4_SUMMARY_BYTES &&
+      summary_bytes_o >= total_tiles_o * NPU_MQR4_SUMMARY_BYTES;
+  end
+endmodule
