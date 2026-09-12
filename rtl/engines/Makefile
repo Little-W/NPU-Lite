@@ -24,6 +24,7 @@ MATRIX_SRCS := \
 	../common/npu_sync_sdp_ram.sv \
 	../common/npu_sync_fifo.sv \
 	matrix/npu_matrix_mqr4_desc_decode.sv \
+	matrix/npu_matrix_mqr4_controller.sv \
 	matrix/npu_matrix_mqr4_wide_reduce.sv \
 	matrix/npu_matrix_base_mul4.sv \
 	matrix/npu_matrix_scalar_local_psum_ram.sv \

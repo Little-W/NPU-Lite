@@ -2595,3 +2595,17 @@ reciprocal datapath 完成状态递推；两个 chunk 的逐 lane 结果与同�
 reference 误差小于 `1e-5`。为保持主线 MQR4 和 Mixed-FMA 功能，命令字段定为 49、Complex
 opcode 定为 `0x90`；MQR4 field48 与 32-B summary stride 不变。当前完成 compiler/driver/
 inline/CModel 合同，RTL Complex 流水尚待接入，故不计作 SoC 功能完成。
+
+### MQR4 v2 独立 Matrix phase 调度骨架
+
+- `NPU_MATRIX_MQR4_GEMM (0x47)` 现在通过 `npu_matrix_engine` 的独立 `PATH_MQR4` 路由到
+  `npu_matrix_mqr4_controller`。它不会进入 `NPU_MATRIX_DIRECT_GEMM (0x46)` 的 MQR3
+  controller，也不会复用其逐 group requant 完成语义。
+- controller 对 v2、L1-only descriptor 调用专用 decoder，锁存 `PREP/ACCUM/REDUCE/FINAL`
+  phase 和 tile progress；四个合法 phase 都得到确定的控制路径。尚未接入数值 datapath 的
+  phase 返回 `NPU_STATUS_DTYPE_UNSUPPORTED`，非法 descriptor 返回 `NPU_STATUS_BAD_DESC`，
+  防止当前骨架伪报一次-RNE结果已经产生。
+- `tb_npu_matrix_engine` 覆盖全部四个合法 phase、一个非法 phase，并检查 MQR4 路由计数增加、
+  Direct task 计数不变和任务完成后回到 idle。`make -C rtl/engines matrix` 通过。
+- 本项未实现 FP32 source 到 A8、profile scale/zero-point、8-PE ACCUM、state/summary/raw 的
+  L1 读写、REDUCE/FINAL primitive 连接或 DMA 阶段编排；因此不是 MQR4 数值/SoC 功能通过。

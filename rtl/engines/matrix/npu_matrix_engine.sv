@@ -95,6 +95,7 @@ module npu_matrix_engine #(
     PATH_IDLE,
     PATH_SCALAR,
     PATH_OUTER,
+    PATH_MQR4,
     PATH_REJECT
   } path_t;
 
@@ -154,6 +155,13 @@ module npu_matrix_engine #(
   logic multi_dtype_outer_array_uop_rsp_valid;
   logic [16*48-1:0] multi_dtype_outer_array_uop_rsp_low;
   logic [16*48-1:0] multi_dtype_outer_array_uop_rsp_high;
+  logic mqr4_task_valid;
+  logic mqr4_task_ready;
+  logic mqr4_task_supported;
+  logic mqr4_done_valid;
+  logic [7:0] mqr4_done_status;
+  logic [47:0] mqr4_done_fault_addr;
+  logic [63:0] mqr4_done_progress;
   logic [16*32-1:0] scalar_array_uop_row_operands;
   logic [16*32-1:0] scalar_array_uop_col_operands;
   logic [16*32-1:0] shared_array_uop_row_operands;
@@ -269,13 +277,20 @@ module npu_matrix_engine #(
     shared_pe_req_group_enable_i == 4'b0001 &&
     shared_pe_element_count != 5'd0;
 
+  wire choose_mqr4 = opcode_i == NPU_MATRIX_MQR4_GEMM;
   wire choose_outer =
     multi_dtype_outer_task_supported &&
     multi_dtype_outer_direct_array_candidate;
   wire idle_path = active_path_q == PATH_IDLE && !shared_pe_busy_q;
-  wire accept_scalar = idle_path && !choose_outer && SCALAR_ENABLE;
-  wire accept_outer = idle_path && choose_outer;
-  wire accept_reject = idle_path && !choose_outer && !SCALAR_ENABLE;
+  /* MQR4 is descriptor-only and must take an independent route before the
+   * existing Direct candidate selection.  In particular it must never enter
+   * the MQR3/per-group-requant controller. */
+  wire accept_mqr4 = idle_path && choose_mqr4;
+  wire accept_scalar =
+    idle_path && !choose_mqr4 && !choose_outer && SCALAR_ENABLE;
+  wire accept_outer = idle_path && !choose_mqr4 && choose_outer;
+  wire accept_reject =
+    idle_path && !choose_mqr4 && !choose_outer && !SCALAR_ENABLE;
   wire task_fire = task_valid_i && task_ready_o;
   assign shared_pe_req_ready_o =
     active_path_q == PATH_IDLE && !shared_pe_busy_q &&
@@ -308,6 +323,7 @@ module npu_matrix_engine #(
   };
   wire unused_outer_panel_inputs = ^{
     LOCAL_PSUM_ENABLE,
+    mqr4_task_supported,
     multi_dtype_outer_task_valid,
     unused_scalar_request_fields,
     scalar_array_narrow_pair,
@@ -327,7 +343,9 @@ module npu_matrix_engine #(
 
   assign scalar_task_valid = task_valid_i && accept_scalar;
   assign multi_dtype_outer_task_valid = task_valid_i && accept_outer;
+  assign mqr4_task_valid = task_valid_i && accept_mqr4;
   assign task_ready_o =
+    accept_mqr4 ? mqr4_task_ready :
     accept_outer ? multi_dtype_outer_task_ready :
     accept_scalar ? scalar_task_ready :
     accept_reject;
@@ -424,6 +442,22 @@ module npu_matrix_engine #(
       end
     end
   endgenerate
+
+  npu_matrix_mqr4_controller u_mqr4_controller (
+    .clk_i(clk_i),
+    .reset_n(reset_n),
+    .task_valid_i(mqr4_task_valid),
+    .task_ready_o(mqr4_task_ready),
+    .opcode_i(opcode_i),
+    .command_id_i(command_id_i),
+    .desc_i(desc_i),
+    .task_supported_o(mqr4_task_supported),
+    .done_valid_o(mqr4_done_valid),
+    .done_ready_i(done_ready_i && active_path_q == PATH_MQR4),
+    .done_status_o(mqr4_done_status),
+    .done_fault_addr_o(mqr4_done_fault_addr),
+    .done_progress_o(mqr4_done_progress)
+  );
 
   generate
     if (OUTER_ENABLE) begin : g_outer_engine
@@ -601,6 +635,13 @@ module npu_matrix_engine #(
         l1_rsp_ready_o = scalar_l1_rsp_ready;
       end
 
+      PATH_MQR4: begin
+        done_valid_o = mqr4_done_valid;
+        done_status_o = mqr4_done_status;
+        done_fault_addr_o = mqr4_done_fault_addr;
+        done_progress_o = mqr4_done_progress;
+      end
+
       PATH_OUTER: begin
         done_valid_o = multi_dtype_outer_done_valid;
         done_status_o = multi_dtype_outer_done_status;
@@ -637,10 +678,17 @@ module npu_matrix_engine #(
 `ifndef SYNTHESIS
   // Simulation-only route coverage; no software-visible counter exists.
   logic [31:0] multi_dtype_outer_task_count_q;
+  logic [31:0] mqr4_task_count_q;
   always_ff @(posedge clk_i or negedge reset_n) begin
-    if (!reset_n) multi_dtype_outer_task_count_q <= '0;
-    else if (task_fire && choose_outer)
-      multi_dtype_outer_task_count_q <= multi_dtype_outer_task_count_q + 1'b1;
+    if (!reset_n) begin
+      multi_dtype_outer_task_count_q <= '0;
+      mqr4_task_count_q <= '0;
+    end else begin
+      if (task_fire && choose_outer)
+        multi_dtype_outer_task_count_q <= multi_dtype_outer_task_count_q + 1'b1;
+      if (task_fire && choose_mqr4)
+        mqr4_task_count_q <= mqr4_task_count_q + 1'b1;
+    end
   end
 `endif
 
@@ -675,7 +723,9 @@ module npu_matrix_engine #(
         shared_pe_response_pending_q <= 1'b0;
       end
       if (task_fire) begin
-        if (choose_outer)
+        if (choose_mqr4)
+          active_path_q <= PATH_MQR4;
+        else if (choose_outer)
           active_path_q <= PATH_OUTER;
         else if (SCALAR_ENABLE)
           active_path_q <= PATH_SCALAR;
@@ -686,6 +736,8 @@ module npu_matrix_engine #(
          scalar_done_valid && done_ready_i) ||
         (active_path_q == PATH_OUTER &&
          multi_dtype_outer_done_valid && done_ready_i) ||
+        (active_path_q == PATH_MQR4 &&
+         mqr4_done_valid && done_ready_i) ||
         (active_path_q == PATH_REJECT && done_ready_i)
       ) begin
         active_path_q <= PATH_IDLE;
