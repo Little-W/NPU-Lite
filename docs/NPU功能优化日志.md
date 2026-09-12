@@ -2331,3 +2331,21 @@ python3 soc/tools/lfm2_static_decode_ddr_image.py verify \
   CModel/SoC 已支持。
 - 后续 3×128-token 开放中文对话未通过：第二轮丢失跨轮词语，第三轮出现“哨河”“DRA”等
   偏移。因此该 profile 不替换默认部署 profile；负向语义结果详见量化专题文档。
+
+## 2026-09-12：Qwen2.5 常驻 CModel token 会话闭环
+
+- `qwen25_static_prompt_cmodel_runner` 新增 `--session` 行协议。在进程初始化后，
+  `HOST_TOKEN <id>` 由宿主写入下一个绝对 position，`FEEDBACK_TOKEN` 则把上一个 NPU
+  Argmax token 写入下一个 position；CModel、L1、DDR、KV ring 与累计周期均不重建。每一步
+  立即输出并刷新 `QWEN25_CMODEL_SESSION_STEP`，可由终端逐 token 解码。
+- 新增 `qwen25_static_cmodel_session_chat.py` 与 Make 目标
+  `qwen25-cmodel-session-chat`、`qwen25-cmodel-session-three-turn`。前端只保留 ChatML
+  token 历史和待反馈 token；它不会在轮次之间调用静态 prompt 导出器。三轮目标复用既有
+  oracle 的三条中文 prompt，适合用 `nohup make qwen25-cmodel-session-three-turn ...` 后台执行。
+- 当前位置专用 prompt artifact 的 position 数决定会话上限。现有“你好”31-position artifact
+  可以验证真实首 token 和 feedback 闭环；1024-token 运行必须预先提供包含至少 1024 个连续
+  position program 的 artifact。由于现有编译器将 RoPE/KV history 索引静态展开，该长上下文
+  artifact 的常量规模仍是已知瓶颈；本次不把接口完成误报为 1024-token 性能或语义验收通过。
+- 三轮后台入口为：
+  `nohup make qwen25-cmodel-session-three-turn QWEN25_CMODEL_SESSION_ARTIFACT=/path/to/1024-position-artifact QWEN25_CMODEL_SESSION_THREE_TURN_ARGS='--max-new-tokens 341' > .work/logs/qwen25_cmodel_session_three_turn.log 2>&1 &`。
+  该命令在启动时一次加载 artifact；每轮之间仅输入 token 行，不会重新导出或重启 CModel。

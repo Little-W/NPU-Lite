@@ -1,7 +1,17 @@
-/* Execute consecutive position-specialized programs with one persistent KV ring. */
+/* Execute consecutive position-specialized programs with one persistent KV ring.
+ *
+ * The optional ``--session`` mode is a line-oriented process ABI for the chat
+ * frontend.  It retains the CModel, its L1 image, DDR image and KV ring after
+ * every completed position.  The host supplies only a uint32 token per line:
+ *
+ *   HOST_TOKEN <id>  write a tokenizer/ChatML token at the next position
+ *   FEEDBACK_TOKEN   write the previous Argmax token at the next position
+ *   QUIT             close the resident session cleanly
+ */
 
 #include "npu_cmodel.h"
 
+#include <errno.h>
 #include <inttypes.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -56,6 +66,138 @@ static uint32_t opcode_field(const uint8_t *command)
 }
 
 static size_t align64(size_t value) { return (value + 63u) & ~(size_t)63u; }
+
+static int run_program(npu_model_t *model, const npu_config_t *config,
+                       const uint8_t *commands, uint32_t command_count,
+                       uint64_t *cycles, const uint8_t *checkpoints,
+                       uint8_t *layer_outputs);
+
+static int flush_progress(void)
+{
+    if (fflush(stdout) == 0) return 0;
+    fputs("cannot flush CModel session progress\n", stderr);
+    return 1;
+}
+
+/* Return 0 for a host token, 1 for feedback, 2 for QUIT and -1 for malformed
+ * input.  Keep the protocol deliberately scalar: tokenization, text decoding
+ * and sampling policy remain in the frontend, while the CModel owns all NPU
+ * state. */
+static int parse_session_request(char *line, uint32_t vocabulary,
+                                 uint32_t *token)
+{
+    const char host_prefix[] = "HOST_TOKEN ";
+    char *cursor;
+    char *end = NULL;
+    unsigned long value;
+
+    if (line == NULL || token == NULL || vocabulary == 0u) return -1;
+    cursor = line;
+    while (*cursor == ' ' || *cursor == '\t') ++cursor;
+    if (strcmp(cursor, "QUIT") == 0) return 2;
+    if (strcmp(cursor, "FEEDBACK_TOKEN") == 0) return 1;
+    if (strncmp(cursor, host_prefix, sizeof(host_prefix) - 1u) != 0) return -1;
+    cursor += sizeof(host_prefix) - 1u;
+    if (*cursor == '\0') return -1;
+    errno = 0;
+    value = strtoul(cursor, &end, 0);
+    if (errno != 0 || end == cursor || *end != '\0' || value >= vocabulary) {
+        return -1;
+    }
+    *token = (uint32_t)value;
+    return 0;
+}
+
+static int run_resident_session(npu_model_t *model, const npu_config_t *config,
+                                const uint8_t *commands, size_t command_bytes,
+                                const uint8_t *records, uint32_t position_count,
+                                uint8_t *l1)
+{
+    char request[96];
+    uint32_t position = 0u;
+    uint32_t previous_output = 0u;
+    int have_previous_output = 0;
+
+    if (model == NULL || config == NULL || commands == NULL || records == NULL ||
+        l1 == NULL || position_count == 0u) {
+        return 1;
+    }
+    printf("QWEN25_CMODEL_SESSION_READY positions=%u absolute_position=0 "
+           "protocol=HOST_TOKEN_FEEDBACK_TOKEN\n", position_count);
+    if (flush_progress() != 0) return 1;
+    while (fgets(request, sizeof(request), stdin) != NULL) {
+        const uint8_t *record;
+        uint64_t offset;
+        uint32_t count;
+        uint32_t input = 0u;
+        uint64_t cycles;
+        int action;
+        const char *source;
+        size_t length = strlen(request);
+
+        while (length != 0u &&
+               (request[length - 1u] == '\n' || request[length - 1u] == '\r')) {
+            request[--length] = '\0';
+        }
+        action = parse_session_request(request, 151936u, &input);
+        if (action == 2) {
+            printf("QWEN25_CMODEL_SESSION_END positions=%u cycles=%" PRIu64 "\n",
+                   position, model->cycle);
+            return flush_progress();
+        }
+        if (action < 0) {
+            fprintf(stderr, "invalid session request: %s\n", request);
+            return 1;
+        }
+        if (position >= position_count) {
+            fprintf(stderr, "session position capacity exhausted position=%u capacity=%u\n",
+                    position, position_count);
+            return 1;
+        }
+        if (action == 1) {
+            if (!have_previous_output) {
+                fputs("FEEDBACK_TOKEN requested before an NPU output\n", stderr);
+                return 1;
+            }
+            input = previous_output;
+            source = "feedback";
+        } else {
+            source = "host";
+        }
+        record = records + (size_t)position * RECORD_BYTES;
+        offset = load_u64(record);
+        count = load_u32(record + 8u);
+        if (offset > command_bytes || count == 0u ||
+            (uint64_t)count * CMD_BYTES > command_bytes - offset) {
+            fprintf(stderr, "invalid session record position=%u\n", position);
+            return 1;
+        }
+        memcpy(l1 + TOKEN_INDEX_L1, &input, sizeof(input));
+        if (run_program(model, config, commands + offset, count, &cycles,
+                        NULL, NULL) != 0) {
+            return 1;
+        }
+        memcpy(&previous_output, l1 + ARGMAX_RESULT_L1, sizeof(previous_output));
+        if (previous_output >= 151936u) {
+            fprintf(stderr, "invalid Argmax token position=%u token=%u\n",
+                    position, previous_output);
+            return 1;
+        }
+        printf("QWEN25_CMODEL_SESSION_STEP position=%u source=%s input=%u "
+               "output=%u cycles=%" PRIu64 " cumulative=%" PRIu64 "\n",
+               position, source, input, previous_output, cycles, model->cycle);
+        if (flush_progress() != 0) return 1;
+        ++position;
+        have_previous_output = 1;
+    }
+    if (ferror(stdin)) {
+        fputs("cannot read CModel session request\n", stderr);
+        return 1;
+    }
+    printf("QWEN25_CMODEL_SESSION_END positions=%u cycles=%" PRIu64 " eof=1\n",
+           position, model->cycle);
+    return flush_progress();
+}
 
 static int write_file(const char *path, const uint8_t *data, size_t bytes)
 {
@@ -187,11 +329,14 @@ int main(int argc, char **argv)
     uint64_t prompt_cycles = 0u, decode_cycles = 0u;
     uint32_t position_count, position, output_token = 0u;
     uint32_t prompt_positions = 0u, decode_positions = 0u;
+    int session_mode = argc == 8 && strcmp(argv[7], "--session") == 0;
     int exit_code = 1;
 
     size_t checkpoint_bytes = 0u;
-    if (argc != 7 && argc != 9) {
-        fprintf(stderr, "usage: runner CMD EMBED WEIGHT PARAM_KV RECORDS KV_OFFSET [CHECKPOINTS OUTPUT]\n");
+    if (!session_mode && argc != 7 && argc != 9) {
+        fprintf(stderr, "usage: runner CMD EMBED WEIGHT PARAM_KV RECORDS KV_OFFSET "
+                "[CHECKPOINTS OUTPUT]\n"
+                "       runner CMD EMBED WEIGHT PARAM_KV RECORDS KV_OFFSET --session\n");
         return 2;
     }
     commands = read_file(argv[1], &command_bytes);
@@ -239,6 +384,14 @@ int main(int argc, char **argv)
         npu_model_set_global_address_config(&model, bases, 0u, ddr_bytes - 8u) !=
             NPU_STATUS_SUCCESS) {
         fprintf(stderr, "cannot initialize prompt CModel\n"); goto cleanup;
+    }
+    if (session_mode) {
+        if (run_resident_session(&model, &config, commands, command_bytes,
+                                 records, position_count, l1) != 0) {
+            goto cleanup;
+        }
+        exit_code = 0;
+        goto cleanup;
     }
     for (position = 0u; position < position_count; ++position) {
         const uint8_t *record = records + (size_t)position * RECORD_BYTES;

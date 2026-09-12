@@ -22,6 +22,7 @@ export TEMP := $(TEMP_ROOT)
 	qwen25-cpu-float-package qwen25-cpu-float-chat \
 	qwen25-cpu-float-multiturn-gate qwen25-cpu-quant-multiturn-gate \
 	qwen25-cmodel-chat qwen25-cmodel-composition-diagnostic \
+	qwen25-cmodel-session-chat qwen25-cmodel-session-three-turn \
 	qwen25-cmodel-static-position0 qwen25-cmodel-static-decode \
 	qwen25-python-gpu-build qwen25-python-gpu \
 	qwen25-native-ir qwen25-awq-cpu-package qwen25-w4a8-calibrate qwen25-cmodel-first-token \
@@ -107,6 +108,10 @@ QWEN25_STATIC_FULL_RUNNER ?= $(QWEN25_CHAT_DIR)/qwen25_static_full_token_cmodel_
 QWEN25_STATIC_FULL_INPUT_TOKEN ?= 151644
 QWEN25_STATIC_PROMPT_DIR ?= $(QWEN25_CHAT_DIR)/qwen25_static_full_prompt_decode
 QWEN25_STATIC_PROMPT_RUNNER ?= $(QWEN25_CHAT_DIR)/qwen25_static_prompt_cmodel_runner
+QWEN25_CMODEL_SESSION_ARTIFACT ?= $(QWEN25_STATIC_PROMPT_DIR)
+QWEN25_CMODEL_SESSION_CHAT_ARGS ?= --max-new-tokens 1
+QWEN25_CMODEL_SESSION_THREE_TURN_ARGS ?= --max-new-tokens 341
+QWEN25_CMODEL_SESSION_THREE_TURN_FILE ?= $(PROJECT_ROOT)/compiler/tests/data/qwen25_awq_oracle_three_turn_long.json
 QWEN25_STATIC_DECODE_POSITIONS ?= 1
 QWEN25_CHAT_PYTHON_ARGS ?= --max-new-tokens 8 --max-context-tokens 256
 QWEN25_CHAT_PYTHON ?= $(PYTHON_ENV_EXECUTABLE)
@@ -470,6 +475,31 @@ qwen25-cmodel-chat: $(QWEN25_STATIC_PROMPT_RUNNER)
 			--work-root "$(QWEN25_CHAT_DIR)/static_cmodel_chat" \
 			$(if $(strip $(QWEN25_CMODEL_CHAT_PROMPT)),--prompt "$(QWEN25_CMODEL_CHAT_PROMPT)",) \
 			$(QWEN25_CMODEL_CHAT_ARGS)
+
+# Unlike qwen25-cmodel-chat, this target never invokes the static-prompt
+# generator.  The selected artifact is loaded once and kept by one CModel
+# process across all terminal turns; it must therefore already contain enough
+# position-specialized programs for the requested session.
+qwen25-cmodel-session-chat: $(QWEN25_STATIC_PROMPT_RUNNER)
+	@test -f "$(QWEN25_CMODEL_SESSION_ARTIFACT)/manifest.json" || \
+		{ echo "missing resident CModel artifact: $(QWEN25_CMODEL_SESSION_ARTIFACT)" >&2; exit 1; }
+	conda run --no-capture-output -n tf_2_18 env PYTHONPATH="$(PROJECT_ROOT)" \
+		python compiler/examples/qwen3_int8/qwen25_static_cmodel_session_chat.py \
+			--runner "$(QWEN25_STATIC_PROMPT_RUNNER)" \
+			--artifact "$(QWEN25_CMODEL_SESSION_ARTIFACT)" \
+			--tokenizer "$(QWEN25_TOKENIZER)" \
+			$(QWEN25_CMODEL_SESSION_CHAT_ARGS)
+
+qwen25-cmodel-session-three-turn: $(QWEN25_STATIC_PROMPT_RUNNER)
+	@test -f "$(QWEN25_CMODEL_SESSION_ARTIFACT)/manifest.json" || \
+		{ echo "missing resident CModel artifact: $(QWEN25_CMODEL_SESSION_ARTIFACT)" >&2; exit 1; }
+	conda run --no-capture-output -n tf_2_18 env PYTHONPATH="$(PROJECT_ROOT)" \
+		python compiler/examples/qwen3_int8/qwen25_static_cmodel_session_chat.py \
+			--runner "$(QWEN25_STATIC_PROMPT_RUNNER)" \
+			--artifact "$(QWEN25_CMODEL_SESSION_ARTIFACT)" \
+			--tokenizer "$(QWEN25_TOKENIZER)" \
+			--three-turn-file "$(QWEN25_CMODEL_SESSION_THREE_TURN_FILE)" \
+			$(QWEN25_CMODEL_SESSION_THREE_TURN_ARGS)
 
 qwen25-cmodel-composition-diagnostic: qwen25-deploy-package
 	$(MAKE) -C cmodel build/libnpu_cmodel.a
