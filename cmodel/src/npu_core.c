@@ -1699,19 +1699,28 @@ uint64_t npu_estimate_task_cycles(const npu_model_t *model,
             if (desc->descriptor_version ==
                     NPU_MATRIX_MQR4_DESC_VERSION_TILED) {
                 uint64_t physical_columns = npu_ceil_div_u64(
-                    desc->tile_columns, 8u);
+                    desc->tile_columns, 4u);
 
                 if (desc->phase == NPU_MATRIX_MQR4_PHASE_ACCUM) {
-                    uint64_t dot_issue = npu_timing_mul_limit(
-                        npu_ceil_div_u64(desc->k, 8u), physical_columns);
-                    uint64_t fixed_scale = npu_timing_mul_limit(
-                        npu_timing_mul_limit(
-                            group_count,
-                            npu_ceil_div_u64(desc->tile_columns,
-                                             mqr4_scale_lanes)),
+                    uint64_t dot_per_group = npu_timing_mul_limit(
+                        npu_ceil_div_u64(NPU_MATRIX_MQR4_GROUP_SIZE, 8u),
+                        physical_columns);
+                    uint64_t scale_per_group = npu_timing_mul_limit(
+                        npu_ceil_div_u64(desc->tile_columns,
+                                         mqr4_scale_lanes),
                         mqr4_scale_mul_cycles);
+                    uint64_t steady_interval = dot_per_group > scale_per_group
+                        ? dot_per_group : scale_per_group;
+                    uint64_t pipeline_cycles = npu_timing_add_limit(
+                        dot_per_group, scale_per_group);
+                    if (group_count > 1u) {
+                        pipeline_cycles = npu_timing_add_limit(
+                            pipeline_cycles,
+                            npu_timing_mul_limit(
+                                group_count - 1u, steady_interval));
+                    }
                     engine_cycles = npu_timing_add_limit(
-                        npu_timing_add_limit(dot_issue, fixed_scale), 12u);
+                        pipeline_cycles, 12u);
                 } else if (desc->phase == NPU_MATRIX_MQR4_PHASE_REDUCE) {
                     engine_cycles = npu_timing_add_limit(
                         npu_timing_add_limit(

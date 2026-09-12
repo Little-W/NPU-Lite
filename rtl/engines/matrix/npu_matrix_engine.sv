@@ -173,6 +173,14 @@ module npu_matrix_engine #(
   logic [63:0] mqr4_l1_req_wdata;
   logic [7:0] mqr4_l1_req_wstrb;
   logic mqr4_l1_rsp_ready;
+  /* Ordinary L1 is shared while a tiled MQR4 group is in flight: Direct uses
+   * it for compact-A fill and compact-C stores, while the MQR4 controller can
+   * fetch the current group's profile/activation context during panel-only
+   * dot-product cycles.  Accepted responses remain ordered, so a small owner
+   * FIFO is sufficient to route them without duplicating either client. */
+  logic [31:0] mqr4_l1_owner_q;
+  logic [4:0] mqr4_l1_owner_wr_q, mqr4_l1_owner_rd_q;
+  logic [5:0] mqr4_l1_owner_count_q;
   logic [16*32-1:0] scalar_array_uop_row_operands;
   logic [16*32-1:0] scalar_array_uop_col_operands;
   logic [16*32-1:0] shared_array_uop_row_operands;
@@ -303,6 +311,20 @@ module npu_matrix_engine #(
   wire accept_reject =
     idle_path && !choose_mqr4 && !choose_outer && !SCALAR_ENABLE;
   wire task_fire = task_valid_i && task_ready_o;
+  wire mqr4_l1_owner_full = mqr4_l1_owner_count_q == 6'd32;
+  wire mqr4_l1_owner_empty = mqr4_l1_owner_count_q == 0;
+  wire mqr4_l1_head_direct =
+    mqr4_l1_owner_q[mqr4_l1_owner_rd_q];
+  /* Direct has priority during its short compact-A and compact-C bursts.
+   * The controller receives every otherwise-idle request slot. */
+  wire mqr4_l1_direct_grant = active_path_q == PATH_MQR4 &&
+    multi_dtype_outer_l1_req_valid;
+  wire mqr4_l1_ctrl_grant = active_path_q == PATH_MQR4 &&
+    !multi_dtype_outer_l1_req_valid && mqr4_l1_req_valid;
+  wire mqr4_l1_push = active_path_q == PATH_MQR4 &&
+    l1_req_valid_o && l1_req_ready_i;
+  wire mqr4_l1_pop = active_path_q == PATH_MQR4 &&
+    l1_rsp_valid_i && l1_rsp_ready_o;
   assign shared_pe_req_ready_o =
     active_path_q == PATH_IDLE && !shared_pe_busy_q &&
     !task_valid_i && multi_dtype_outer_array_uop_ready;
@@ -482,14 +504,14 @@ module npu_matrix_engine #(
     .done_fault_addr_o(mqr4_done_fault_addr),
     .done_progress_o(mqr4_done_progress),
     .l1_req_valid_o(mqr4_l1_req_valid),
-    .l1_req_ready_i(l1_req_ready_i && active_path_q == PATH_MQR4 &&
-                    !mqr4_direct_active),
+    .l1_req_ready_i(l1_req_ready_i && !mqr4_l1_owner_full &&
+                    mqr4_l1_ctrl_grant),
     .l1_req_write_o(mqr4_l1_req_write),
     .l1_req_addr_o(mqr4_l1_req_addr),
     .l1_req_wdata_o(mqr4_l1_req_wdata),
     .l1_req_wstrb_o(mqr4_l1_req_wstrb),
     .l1_rsp_valid_i(l1_rsp_valid_i && active_path_q == PATH_MQR4 &&
-                    !mqr4_direct_active),
+                    !mqr4_l1_owner_empty && !mqr4_l1_head_direct),
     .l1_rsp_ready_o(mqr4_l1_rsp_ready),
     .l1_rsp_rdata_i(l1_rsp_rdata_i),
     .l1_rsp_status_i(l1_rsp_status_i)
@@ -562,18 +584,18 @@ module npu_matrix_engine #(
         .done_progress_o(multi_dtype_outer_done_progress),
         .l1_req_valid_o(multi_dtype_outer_l1_req_valid),
         .l1_req_ready_i(
-          l1_req_ready_i &&
-          (active_path_q == PATH_OUTER ||
-           (active_path_q == PATH_MQR4 && mqr4_direct_active))
+          (active_path_q == PATH_OUTER && l1_req_ready_i) ||
+          (active_path_q == PATH_MQR4 && l1_req_ready_i &&
+           !mqr4_l1_owner_full && mqr4_l1_direct_grant)
         ),
         .l1_req_write_o(multi_dtype_outer_l1_req_write),
         .l1_req_addr_o(multi_dtype_outer_l1_req_addr),
         .l1_req_wdata_o(multi_dtype_outer_l1_req_wdata),
         .l1_req_wstrb_o(multi_dtype_outer_l1_req_wstrb),
         .l1_rsp_valid_i(
-          l1_rsp_valid_i &&
-          (active_path_q == PATH_OUTER ||
-           (active_path_q == PATH_MQR4 && mqr4_direct_active))
+          (active_path_q == PATH_OUTER && l1_rsp_valid_i) ||
+          (active_path_q == PATH_MQR4 && l1_rsp_valid_i &&
+           !mqr4_l1_owner_empty && mqr4_l1_head_direct)
         ),
         .l1_rsp_ready_o(multi_dtype_outer_l1_rsp_ready),
         .l1_rsp_rdata_i(l1_rsp_rdata_i),
@@ -683,14 +705,14 @@ module npu_matrix_engine #(
         done_status_o = mqr4_done_status;
         done_fault_addr_o = mqr4_done_fault_addr;
         done_progress_o = mqr4_done_progress;
-        if (mqr4_direct_active) begin
+        if (mqr4_l1_direct_grant) begin
           l1_req_valid_o = multi_dtype_outer_l1_req_valid;
           l1_req_write_o = multi_dtype_outer_l1_req_write;
           l1_req_addr_o = multi_dtype_outer_l1_req_addr;
           l1_req_wdata_o = multi_dtype_outer_l1_req_wdata;
           l1_req_wstrb_o = multi_dtype_outer_l1_req_wstrb;
           l1_rsp_ready_o = multi_dtype_outer_l1_rsp_ready;
-        end else begin
+        end else if (mqr4_l1_ctrl_grant) begin
           l1_req_valid_o = mqr4_l1_req_valid;
           l1_req_write_o = mqr4_l1_req_write;
           l1_req_addr_o = mqr4_l1_req_addr;
@@ -698,6 +720,11 @@ module npu_matrix_engine #(
           l1_req_wstrb_o = mqr4_l1_req_wstrb;
           l1_rsp_ready_o = mqr4_l1_rsp_ready;
         end
+        l1_req_valid_o = (mqr4_l1_direct_grant || mqr4_l1_ctrl_grant) &&
+                         !mqr4_l1_owner_full;
+        if (!mqr4_l1_owner_empty)
+          l1_rsp_ready_o = mqr4_l1_head_direct
+            ? multi_dtype_outer_l1_rsp_ready : mqr4_l1_rsp_ready;
         panel_req_valid_o = multi_dtype_outer_panel_req_valid;
         panel_req_write_o = multi_dtype_outer_panel_req_write;
         panel_req_b_only_o = multi_dtype_outer_panel_req_b_only;
@@ -773,7 +800,22 @@ module npu_matrix_engine #(
       shared_pe_element_count_q <= 5'd0;
       shared_pe_response_pending_q <= 1'b0;
       shared_pe_rsp_elements_q <= '0;
+      mqr4_l1_owner_q <= '0;
+      mqr4_l1_owner_wr_q <= '0;
+      mqr4_l1_owner_rd_q <= '0;
+      mqr4_l1_owner_count_q <= '0;
     end else begin
+      if (mqr4_l1_push) begin
+        mqr4_l1_owner_q[mqr4_l1_owner_wr_q] <= mqr4_l1_direct_grant;
+        mqr4_l1_owner_wr_q <= mqr4_l1_owner_wr_q + 1'b1;
+      end
+      if (mqr4_l1_pop)
+        mqr4_l1_owner_rd_q <= mqr4_l1_owner_rd_q + 1'b1;
+      case ({mqr4_l1_push,mqr4_l1_pop})
+        2'b10: mqr4_l1_owner_count_q <= mqr4_l1_owner_count_q + 1'b1;
+        2'b01: mqr4_l1_owner_count_q <= mqr4_l1_owner_count_q - 1'b1;
+        default: begin end
+      endcase
       if (shared_pe_accept) begin
         shared_pe_busy_q <= 1'b1;
         shared_pe_local_tag_q <= shared_pe_req_local_tag_i;

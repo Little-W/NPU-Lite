@@ -50,7 +50,7 @@ MV_ENGINE_SRCS := \
 	context/npu_mv_memory_path.sv \
 	context/npu_matrix_vector_engine.sv
 
-.PHONY: all test lint dma dma-engine dma-stream matrix matrix-direct-array matrix-requant matrix-mqr4-wide matrix-mqr4-scale matrix-mqr4-exec matrix-mqr4-profile matrix-mqr4-desc \
+.PHONY: all test lint dma dma-engine dma-stream matrix matrix-direct-array matrix-requant matrix-mqr4-wide matrix-mqr4-scale matrix-mqr4-exec matrix-mqr4-profile matrix-mqr4-group-pipeline matrix-mqr4-desc \
 	matrix-cache-credit base-mul \
 	outer-pe-packed vector vector-fast vector-serial complex \
 	complex-input-cache complex-rope-pipeline complex-rope-stream fp32-add-pipeline \
@@ -60,7 +60,7 @@ MV_ENGINE_SRCS := \
 
 all: test
 
-test: dma matrix matrix-direct-array matrix-cache-credit matrix-requant matrix-mqr4-wide matrix-mqr4-scale matrix-mqr4-exec matrix-mqr4-desc base-mul outer-pe-packed \
+test: dma matrix matrix-direct-array matrix-cache-credit matrix-requant matrix-mqr4-wide matrix-mqr4-scale matrix-mqr4-exec matrix-mqr4-group-pipeline matrix-mqr4-desc base-mul outer-pe-packed \
 	vector vector-serial complex complex-input-cache complex-rope-pipeline \
 	complex-rope-stream fp32-add-pipeline fp32-mul-pipeline mixed-fma-pipeline \
 	complex-fp32-add-stream complex-fp32-mac-stream mv-infra
@@ -187,6 +187,18 @@ matrix-mqr4-profile:
 		matrix/npu_matrix_mqr4_controller.sv \
 		tb/tb_npu_matrix_mqr4_profile_stream.sv
 	$(OBJ_ROOT)/matrix-mqr4-profile/Vtb_npu_matrix_mqr4_profile_stream
+
+matrix-mqr4-group-pipeline:
+	mkdir -p $(OBJ_ROOT)/matrix-mqr4-group-pipeline
+	$(VERILATOR) $(VFLAGS) --top-module tb_npu_matrix_mqr4_group_pipeline \
+		--Mdir $(OBJ_ROOT)/matrix-mqr4-group-pipeline \
+		../npu_rtl_pkg.sv $(PKG) \
+		matrix/npu_matrix_mqr4_desc_decode.sv \
+		matrix/npu_matrix_mqr4_scale_mul.sv \
+		matrix/npu_matrix_mqr4_final_rne.sv \
+		matrix/npu_matrix_mqr4_controller.sv \
+		tb/tb_npu_matrix_mqr4_group_pipeline.sv
+	$(OBJ_ROOT)/matrix-mqr4-group-pipeline/Vtb_npu_matrix_mqr4_group_pipeline
 
 matrix-mqr4-desc:
 	mkdir -p $(OBJ_ROOT)/matrix-mqr4-desc

@@ -1242,17 +1242,30 @@ static void npu_engine_data_prepare_compute(
             if (mqr4->descriptor_version ==
                     NPU_MATRIX_MQR4_DESC_VERSION_TILED) {
                 physical_columns = npu_engine_data_ceil_div(
-                    mqr4->tile_columns, 8u);
+                    mqr4->tile_columns, 4u);
                 if (mqr4->phase == NPU_MATRIX_MQR4_PHASE_ACCUM) {
-                    groups = npu_engine_data_mul_limit(
-                        npu_engine_data_ceil_div(mqr4->k, 8u),
+                    uint64_t group_count = npu_engine_data_ceil_div(
+                        mqr4->k, NPU_MATRIX_MQR4_GROUP_SIZE);
+                    uint64_t dot_per_group = npu_engine_data_mul_limit(
+                        npu_engine_data_ceil_div(
+                            NPU_MATRIX_MQR4_GROUP_SIZE, 8u),
                         physical_columns);
-                    groups = npu_engine_data_add_limit(
-                        groups,
+                    uint64_t scale_per_group =
                         npu_engine_data_mul_limit(
                             npu_engine_data_ceil_div(
-                                mqr4->k, NPU_MATRIX_MQR4_GROUP_SIZE),
-                            physical_columns));
+                                mqr4->tile_columns, 8u),
+                            18u);
+                    uint64_t steady_interval = dot_per_group > scale_per_group
+                        ? dot_per_group : scale_per_group;
+
+                    groups = npu_engine_data_add_limit(
+                        dot_per_group, scale_per_group);
+                    if (group_count > 1u) {
+                        groups = npu_engine_data_add_limit(
+                            groups,
+                            npu_engine_data_mul_limit(
+                                group_count - 1u, steady_interval));
+                    }
                     groups = npu_engine_data_add_limit(groups, 12u);
                 } else if (mqr4->phase == NPU_MATRIX_MQR4_PHASE_REDUCE) {
                     groups = npu_engine_data_add_limit(

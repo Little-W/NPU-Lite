@@ -40,6 +40,7 @@ module npu_matrix_mqr4_controller #(
     IDLE, CHECK, MEM_REQ, MEM_WAIT, STATE0, STATE1, STATE2,
     STATE_COUNTS, STATE_FINAL,
     ACC_CHECK, PROF_HEAD, PROF_ENTRY, ACT_SUM, DIRECT_REQ, DIRECT_WAIT,
+    PIPE_WAIT, PIPE_ABORT,
     SCRATCH, ACC_MUL_REQ, ACC_MUL_WAIT, TILE_SHIFT, TILE_MAX,
     WIDE_LO, WIDE_HI, SHIFT_WR, SUM0, SUM1, SUM2, SUM3,
     ACC_COUNT_WR, ACC_FINISH,
@@ -77,6 +78,12 @@ module npu_matrix_mqr4_controller #(
   logic [30:0] activation_multiplier_q;
   logic [7:0] activation_shift_q, row_shift_q, output_shift_q;
   logic [5:0] group_count_q, group_q;
+  logic [5:0] direct_group_q;
+  logic pipe_direct_pending_q, pipe_direct_inflight_q;
+  logic pipe_direct_done_q;
+  logic [7:0] pipe_direct_status_q;
+  logic [47:0] pipe_direct_fault_q;
+  logic context_after_scratch_q;
   logic [4:0] column_q;
   logic [4:0] profile_req_q, profile_rsp_q;
   logic profile_error_q;
@@ -197,9 +204,11 @@ module npu_matrix_mqr4_controller #(
   assign l1_req_wdata_o = state_q == PROF_ENTRY ? 64'd0 : mem_wdata_q;
   assign l1_req_wstrb_o = state_q == PROF_ENTRY ? 8'd0 : mem_wstrb_q;
   assign l1_rsp_ready_o = state_q == MEM_WAIT || state_q == PROF_ENTRY;
-  assign direct_task_valid_o = state_q == DIRECT_REQ;
-  assign direct_done_ready_o = state_q == DIRECT_WAIT;
-  assign direct_active_o = state_q == DIRECT_REQ || state_q == DIRECT_WAIT;
+  assign direct_task_valid_o = state_q == DIRECT_REQ ||
+                               pipe_direct_pending_q;
+  assign direct_done_ready_o = state_q == DIRECT_WAIT ||
+                               pipe_direct_inflight_q;
+  assign direct_active_o = direct_task_valid_o || direct_done_ready_o;
 
   always @* begin
     direct_desc_o = '0;
@@ -207,9 +216,13 @@ module npu_matrix_mqr4_controller #(
     direct_desc_o[15:8] = 8'd2;
     direct_desc_o[31:16] = 16'd256;
     direct_desc_o[16'h08*8 +: 64] =
-      {44'd0, activation_addr + ({14'd0,group_q} << 7)};
+      {44'd0, activation_addr +
+       ({14'd0,(pipe_direct_pending_q || pipe_direct_inflight_q
+                         ? direct_group_q : group_q)} << 7)};
     direct_desc_o[16'h10*8 +: 64] =
-      {44'd0, weights_addr + ({14'd0,group_q} << 10)};
+      {44'd0, weights_addr +
+       ({14'd0,(pipe_direct_pending_q || pipe_direct_inflight_q
+                         ? direct_group_q : group_q)} << 10)};
     direct_desc_o[16'h20*8 +: 64] = {44'd0, output_addr};
     direct_desc_o[16'h38*8 +: 32] = 32'h0000_00a1;
     direct_desc_o[16'h40*8 +: 32] = 32'd1;
@@ -253,6 +266,13 @@ module npu_matrix_mqr4_controller #(
       output_shift_q <= '0;
       group_count_q <= '0;
       group_q <= '0;
+      direct_group_q <= '0;
+      pipe_direct_pending_q <= 1'b0;
+      pipe_direct_inflight_q <= 1'b0;
+      pipe_direct_done_q <= 1'b0;
+      pipe_direct_status_q <= NPU_STATUS_SUCCESS;
+      pipe_direct_fault_q <= '0;
+      context_after_scratch_q <= 1'b0;
       column_q <= '0;
       profile_req_q <= '0;
       profile_rsp_q <= '0;
@@ -278,12 +298,31 @@ module npu_matrix_mqr4_controller #(
         output_code_q[lane] <= '0;
       end
     end else begin
+      /* After the current group's compact-C image has been captured, the
+       * Direct array may produce the following group while the single scale
+       * bank consumes the captured partials.  Keep the child transaction
+       * state independent from the main FSM so task and completion
+       * backpressure cannot lose either handshake. */
+      if (pipe_direct_pending_q && direct_task_ready_i) begin
+        pipe_direct_pending_q <= 1'b0;
+        pipe_direct_inflight_q <= 1'b1;
+      end
+      if (pipe_direct_inflight_q && direct_done_valid_i) begin
+        pipe_direct_inflight_q <= 1'b0;
+        pipe_direct_done_q <= 1'b1;
+        pipe_direct_status_q <= direct_done_status_i;
+        pipe_direct_fault_q <= direct_done_fault_addr_i;
+      end
       case (state_q)
         IDLE: begin
           status_q <= NPU_STATUS_SUCCESS;
           fault_q <= '0;
           progress_q <= '0;
           mem_write_q <= 1'b0;
+          pipe_direct_pending_q <= 1'b0;
+          pipe_direct_inflight_q <= 1'b0;
+          pipe_direct_done_q <= 1'b0;
+          context_after_scratch_q <= 1'b0;
           if (task_fire) begin
             desc_q <= desc_i;
             state_q <= CHECK;
@@ -307,7 +346,10 @@ module npu_matrix_mqr4_controller #(
           if (l1_rsp_status_i != 0) begin
             status_q <= memory_status_to_task(l1_rsp_status_i);
             fault_q <= {28'd0,mem_addr_q};
-            state_q <= DONE;
+            if (pipe_direct_pending_q || pipe_direct_inflight_q) begin
+              pipe_direct_pending_q <= 1'b0;
+              state_q <= PIPE_ABORT;
+            end else state_q <= DONE;
           end else begin
             mem_rdata_q <= l1_rsp_rdata_i;
             state_q <= mem_resume_q;
@@ -441,8 +483,12 @@ module npu_matrix_mqr4_controller #(
             if (profile_error_q || l1_rsp_status_i != 0 ||
                 profile_entry_invalid) begin
               if (profile_rsp_q+1'b1 ==
-                  profile_req_q+{4'd0,profile_req_fire})
-                state_q <= DONE;
+                  profile_req_q+{4'd0,profile_req_fire}) begin
+                if (pipe_direct_pending_q || pipe_direct_inflight_q) begin
+                  pipe_direct_pending_q <= 1'b0;
+                  state_q <= PIPE_ABORT;
+                end else state_q <= DONE;
+              end
             end else if (profile_rsp_q+5'd1 >= desc_tile_cols[4:0]) begin
               column_q <= 0;
               beat_q <= 0;
@@ -463,7 +509,13 @@ module npu_matrix_mqr4_controller #(
             {{24{mem_rdata_q[47]}},mem_rdata_q[47:40]}+
             {{24{mem_rdata_q[55]}},mem_rdata_q[55:48]}+
             {{24{mem_rdata_q[63]}},mem_rdata_q[63:56]};
-          if (beat_q == 15) state_q <= DIRECT_REQ;
+          if (beat_q == 15) begin
+            if (context_after_scratch_q) begin
+              column_q <= 0;
+              context_after_scratch_q <= 1'b0;
+              state_q <= ACC_MUL_REQ;
+            end else state_q <= DIRECT_REQ;
+          end
           else begin
             beat_q <= beat_q+1'b1;
             mem_addr_q <= activation_addr+({14'd0,group_q}<<7)+
@@ -488,13 +540,26 @@ module npu_matrix_mqr4_controller #(
             mem_write_q <= 0;
             mem_addr_q <= output_addr;
             mem_resume_q <= SCRATCH;
+            context_after_scratch_q <= 1'b0;
             state_q <= MEM_REQ;
           end
         end
         SCRATCH: begin
           partial_q[{beat_q[2:0],1'b0}] <= $signed(mem_rdata_q[31:0]);
           partial_q[{beat_q[2:0],1'b0}+1'b1] <= $signed(mem_rdata_q[63:32]);
-          if (beat_q == 7) begin column_q <= 0; state_q <= ACC_MUL_REQ; end
+          if (beat_q == 7) begin
+            column_q <= 0;
+            if (group_q+1'b1 < group_count_q) begin
+              direct_group_q <= group_q+1'b1;
+              pipe_direct_pending_q <= 1'b1;
+            end
+            if (context_after_scratch_q) begin
+              profile_req_q <= 0;
+              profile_rsp_q <= 0;
+              profile_error_q <= 1'b0;
+              state_q <= PROF_ENTRY;
+            end else state_q <= ACC_MUL_REQ;
+          end
           else begin
             beat_q <= beat_q+1'b1;
             mem_addr_q <= output_addr+(({16'd0,beat_q}+1'b1)<<3);
@@ -504,10 +569,13 @@ module npu_matrix_mqr4_controller #(
         end
         ACC_MUL_REQ: if (mul_issue_ready) state_q <= ACC_MUL_WAIT;
         ACC_MUL_WAIT: if (mul_response_valid) begin
-          if (|(mul_overflow & mul_lane_active) ||
+            if (|(mul_overflow & mul_lane_active) ||
               |(accum_overflow & mul_lane_active)) begin
             status_q <= NPU_STATUS_NUMERIC_EXCEPTION;
-            state_q <= DONE;
+            if (pipe_direct_pending_q || pipe_direct_inflight_q) begin
+              pipe_direct_pending_q <= 1'b0;
+              state_q <= PIPE_ABORT;
+            end else state_q <= DONE;
           end else begin
             for (integer lane=0; lane<SCALE_LANES; lane=lane+1)
               if (mul_lane_active[lane]) begin
@@ -522,15 +590,41 @@ module npu_matrix_mqr4_controller #(
               end else begin
                 group_q <= group_q+1'b1;
                 column_q <= 0;
-                profile_req_q <= 0;
-                profile_rsp_q <= 0;
-                profile_error_q <= 1'b0;
-                state_q <= PROF_ENTRY;
+                state_q <= PIPE_WAIT;
               end
             end else begin
               column_q <= column_q+SCALE_LANE_COUNT;
               state_q <= ACC_MUL_REQ;
             end
+          end
+        end
+        PIPE_WAIT: begin
+          if (pipe_direct_done_q) begin
+            if (pipe_direct_status_q != NPU_STATUS_SUCCESS) begin
+              status_q <= pipe_direct_status_q;
+              fault_q <= pipe_direct_fault_q;
+              pipe_direct_done_q <= 1'b0;
+              state_q <= DONE;
+            end else begin
+              beat_q <= 0;
+              mem_write_q <= 0;
+              mem_addr_q <= output_addr;
+              mem_resume_q <= SCRATCH;
+              context_after_scratch_q <= 1'b1;
+              pipe_direct_done_q <= 1'b0;
+              state_q <= MEM_REQ;
+            end
+          end
+        end
+        /* Once a child task has been accepted it must be retired even when
+         * concurrent context/scale work fails.  The original failure remains
+         * authoritative; the child completion is drained only to restore the
+         * shared Direct/L1 boundary before publishing DONE. */
+        PIPE_ABORT: begin
+          pipe_direct_pending_q <= 1'b0;
+          if (!pipe_direct_inflight_q) begin
+            pipe_direct_done_q <= 1'b0;
+            state_q <= DONE;
           end
         end
         TILE_SHIFT: begin
