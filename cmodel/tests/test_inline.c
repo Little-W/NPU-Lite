@@ -285,7 +285,9 @@ static int inline_test_vector_and_header(npu_model_t *model,
             (high & ~(UINT64_C(0x3f) << 58u)) |
                 (UINT64_C(50) << 58u),
             &decoded),
-        NPU_STATUS_ILLEGAL_OPCODE);
+        NPU_STATUS_SUCCESS);
+    TEST_CHECK(decoded.engine == NPU_ENGINE_COMPLEX);
+    TEST_CHECK(decoded.opcode == NPU_COMPLEX_DYNAMIC_A8);
 
     TEST_CHECK_STATUS(
         npu_wire_decode_task(

@@ -2730,3 +2730,43 @@ ties-to-even、INT8 饱和边界、scale=1 的 Q31 状态、ready 最后发布�
 因此“每拍读两个 FP32”是读阶段的发射宽度，不代表读写能在同一拍并发。若后续要求整行无写入
 气泡，需要把 L1 接口升级为独立读写端口或增加足以缓存整行 A8 的本地 RAM；本轮未复制存储或
 FP 资源来掩盖该结构限制。
+## 2026-09-12：MQR4 v2 tile-local 静态命令与整数一次舍入合同
+
+MQR4 v2 的软件、driver 和 CModel ABI 已冻结为“Complex 先量化激活，Matrix 只执行整数
+ACCUM/REDUCE/FINAL”。`cmd128` field 50（内部 opcode `0x91`）仅携带 DDR 中 256-byte
+Complex descriptor 的地址，不提供 inline payload。其 descriptor 使用
+`src0@0x08=FP32 row(L1)`、`src1@0x10=M4TS(L1)`、`dst@0x20=A8 codes(L1)`，
+`numeric_cfg=0x00011046`、`rows=1`、`length=valid_length=K<=4864`、`function=24`；
+四个 stride 依次为 `ceil(K/2)*8,64,0,ceil(K/8)*8`。DYNAMIC_A8 先检查全部 FP32
+输入为 finite 并求 absmax，再执行 RNE/饱和量化；零行使用 `scale=2^-24`。A8 codes 和
+M4TS 数值字段全部完成后，最后发布 flags 字。
+
+M4TS 是严格 little-endian 64-byte 状态：`@0 magic='M4TS' u32`、`@4 version=2 u32`、
+`@8 flags u32(A8_READY/REDUCED)`、`@12 total_tiles u32`、`@16 activation_scale FP32`
+（只作诊断）、`@20 clipping_ratio FP32`、`@24 M_A i32`、`@28 N_A u8`、
+`@29 row_shift u8`、`@30 output_shift u8`、`@32 max_abs u128`、`@48/@52/@56`
+分别为 accum/reduce/final count，`@60 output_scale FP32`（只作诊断）。数值路径只使用
+归一化 Q31 的 `M_A/N_A`，Matrix phase 0 PREP 明确拒绝。Matrix v2 profile entry 固定为
+8 byte：`{M_W:i32,N_W:u8,zp:i8,reserved[2]}`；bias 被禁止，后续由 Complex add 完成。
+ACCUM 只把各 group 的 `P_g*M_W*2^-N_W` 对齐到静态 weight-scale 域；FINAL 才把
+`M_A/N_A` 对每个输出应用一次并执行唯一一次 RNE。CModel 对 `128-bit wide * M_A`
+做显式溢出检查，避免 C signed overflow。
+
+所有 Matrix v2 边界 operand 必须位于 1 MiB L1。descriptor 中 `N/tile_column_base/
+total_tiles` 保留逻辑全局坐标，且 `tile_column_base` 必须 16 列对齐；buffer region 均采用
+当前 tile 的局部坐标：weights 为 `groups*1024`，profile 为
+`64+groups*tile_columns*8`，wide 为 `tile_columns*16`，common shift 为
+`tile_columns`，output 为 `tile_columns*2`。离线权重从 `[group,tile]` 重排为
+`[tile,group]` 连续 panel，profile 也按 tile 分别带 64-byte header 打包。ACCUM 每 tile
+显式 DMA 载入 weight/profile，完成后把 wide/shift DMA spill 到 DDR；全部 tile 完成后
+REDUCE 只读取 L1 中的完整 summary row；FINAL 每 tile 先从 DDR reload wide/shift，再输出
+并 DMA 写回对应全局列。CPU 不参与 summary reduction，也没有 MQR3 回退。
+
+容量门禁按峰值 tile-local 工作集计算：`K=4864,N=896` 为 70,324 byte；LM-head
+`K=896,N=151936` 为 316,852 byte，其中完整 summary row 为 303,872 byte，二者均可装入
+1 MiB L1。`K=256,N=17` 的静态图包含 16 条显式 DMA、1 条 DYNAMIC_A8、2 条 ACCUM、
+1 条 REDUCE 和 2 条 FINAL；v2 tile-local 输出与原 MQR4 v1 monolithic golden 逐 bit 相同。
+周期模型按 8-PE issue 合同分 phase 计数，ACCUM 为
+`ceil(K/8)*ceil(tile_columns/8)+groups*ceil(tile_columns/8)+12`，REDUCE 为
+`ceil(total_tiles/8)+10`，FINAL 为 `6*ceil(tile_columns/8)+9`；DMA byte/cycle 只由显式
+DMA command 统计，不再使用错误的 `N*K` 标量计算周期。

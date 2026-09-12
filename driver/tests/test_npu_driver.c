@@ -1073,7 +1073,16 @@ static int test_command(void)
     CHECK(npu_drv_cmd128_decode(&command, &decoded) == NPU_DRV_OK);
     CHECK(decoded.dtype == NPU_DRV_DTYPE_INT4);
 
-    fields.opcode = (npu_drv_opcode_t)50;
+    fields.opcode = NPU_DRV_OPCODE_COMPLEX_DYNAMIC_A8;
+    fields.dtype = NPU_DRV_DTYPE_INT32;
+    CHECK(npu_drv_mqr4_command_payload_encode(
+              UINT64_C(0x12400), &fields.payload) == NPU_DRV_OK);
+    CHECK(npu_drv_cmd128_encode(&fields, &command) == NPU_DRV_OK);
+    CHECK(((command.hi >> 58u) & 0x3fu) == 50u);
+    CHECK(command.lo == UINT64_C(0x12400));
+    CHECK(npu_drv_cmd128_decode(&command, &decoded) == NPU_DRV_OK);
+    CHECK(decoded.opcode == NPU_DRV_OPCODE_COMPLEX_DYNAMIC_A8);
+    fields.opcode = (npu_drv_opcode_t)51;
     CHECK(npu_drv_cmd128_encode(&fields, &command) == NPU_DRV_EINVAL);
     fields.signal_event = fields.wait_event[0];
     CHECK(npu_drv_cmd128_encode(&fields, &command) == NPU_DRV_EINVAL);
@@ -1084,6 +1093,9 @@ static int test_mqr4_descriptor(void)
 {
     npu_drv_mqr4_desc_fields_t fields;
     npu_drv_mqr4_descriptor_t descriptor;
+    npu_drv_dynamic_a8_desc_fields_t dynamic_fields;
+    npu_drv_dynamic_a8_descriptor_t dynamic_descriptor;
+    uint8_t state[NPU_DRV_MQR4_STATE_BYTES];
 
     memset(&fields, 0, sizeof(fields));
     fields.source_addr = 0x1000u;
@@ -1122,6 +1134,68 @@ static int test_mqr4_descriptor(void)
     fields.tile_columns = 8u;
     CHECK(npu_drv_mqr4_descriptor_encode(
               &fields, &descriptor) == NPU_DRV_EINVAL);
+
+    fields.descriptor_version = NPU_DRV_MQR4_DESC_VERSION_TILED;
+    fields.n = 17u;
+    fields.tile_column_base = 16u;
+    fields.tile_columns = 1u;
+    fields.phase = NPU_DRV_MQR4_PHASE_FINAL;
+    fields.first_tile = 0u;
+    fields.last_tile = 1u;
+    fields.operand_ddr_mask = 0u;
+    fields.extra_ddr_mask = 0u;
+    fields.weights_bytes = 4096u;
+    fields.profile_bytes = 336u;
+    fields.output_bytes = 34u;
+    fields.wide_accumulators_bytes = 272u;
+    fields.common_shifts_bytes = 17u;
+    fields.bias_addr = 0u;
+    fields.bias_bytes = 0u;
+    fields.state_addr = 0xa000u;
+    fields.state_bytes = NPU_DRV_MQR4_STATE_BYTES;
+    fields.summary_addr = 0xa100u;
+    fields.summary_bytes = 2u * NPU_DRV_MQR4_SUMMARY_BYTES;
+    fields.summary_stride = NPU_DRV_MQR4_SUMMARY_BYTES;
+    fields.total_tiles = 2u;
+    CHECK(npu_drv_mqr4_descriptor_encode(
+              &fields, &descriptor) == NPU_DRV_OK);
+    CHECK(descriptor.bytes[0] == 2u);
+    CHECK(descriptor.bytes[0x58] == NPU_DRV_MQR4_PHASE_FINAL);
+    CHECK(descriptor.bytes[0x5c] == 2u);
+    CHECK(descriptor.bytes[0xc0] == NPU_DRV_MQR4_STATE_BYTES);
+    CHECK(descriptor.bytes[0xc4] == 2u);
+    CHECK(descriptor.bytes[0xd0] == 64u);
+    CHECK(descriptor.bytes[0xd4] == NPU_DRV_MQR4_SUMMARY_BYTES);
+    fields.operand_ddr_mask = 1u;
+    CHECK(npu_drv_mqr4_descriptor_encode(
+              &fields, &descriptor) == NPU_DRV_EINVAL);
+
+    memset(&dynamic_fields, 0, sizeof(dynamic_fields));
+    dynamic_fields.source_addr = 0x1000u;
+    dynamic_fields.state_addr = 0x2000u;
+    dynamic_fields.destination_addr = 0x3000u;
+    dynamic_fields.length = 256u;
+    dynamic_fields.user_tag = 0x12345678u;
+    CHECK(npu_drv_dynamic_a8_descriptor_encode(
+              &dynamic_fields, &dynamic_descriptor) == NPU_DRV_OK);
+    CHECK(dynamic_descriptor.bytes[0] == 1u &&
+          dynamic_descriptor.bytes[1] == 4u);
+    CHECK(dynamic_descriptor.bytes[0x38] == 0x46u &&
+          dynamic_descriptor.bytes[0x39] == 0x10u &&
+          dynamic_descriptor.bytes[0x3a] == 0x01u);
+    CHECK(dynamic_descriptor.bytes[0x4c] == 24u);
+    CHECK(dynamic_descriptor.bytes[0x50] == 0u &&
+          dynamic_descriptor.bytes[0x51] == 4u);
+    CHECK(dynamic_descriptor.bytes[0x54] == 64u);
+    CHECK(dynamic_descriptor.bytes[0x5c] == 0u &&
+          dynamic_descriptor.bytes[0x5d] == 1u);
+    CHECK(npu_drv_m4ts_state_init(
+              2u, UINT32_C(0x3f7ae148), state) == NPU_DRV_OK);
+    CHECK(state[0] == 'M' && state[1] == '4' &&
+          state[2] == 'T' && state[3] == 'S');
+    CHECK(state[4] == 2u && state[8] == 0u && state[12] == 2u);
+    CHECK(state[20] == 0x48u && state[21] == 0xe1u &&
+          state[22] == 0x7au && state[23] == 0x3fu);
     return 0;
 }
 

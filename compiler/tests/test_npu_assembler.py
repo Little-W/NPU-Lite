@@ -85,9 +85,9 @@ class CommandTests(unittest.TestCase):
             )),
             16,
         )
-        with self.assertRaisesRegex(npu_assembler.CompileError, "0..49"):
+        with self.assertRaisesRegex(npu_assembler.CompileError, "0..50"):
             npu_assembler.encode_command128(
-                0, 1, 50, 1, 0, 0, "none", "none", "none"
+                0, 1, 51, 1, 0, 0, "none", "none", "none"
             )
         self.assertEqual(
             len(npu_assembler.encode_command128(
@@ -2081,6 +2081,41 @@ class AssemblerTests(unittest.TestCase):
             ))
             self.assertEqual(manifest["external_descriptor_bytes"], 256)
             self.assertEqual(manifest["operations"][0]["descriptor_addr"], "0x0000004000")
+
+    def test_dynamic_a8_is_external_descriptor_only(self) -> None:
+        document = {
+            "schema_version": 1,
+            "target": {"command_format": "cmd128"},
+            "tensors": {
+                "source": {"addr": 0x1000, "space": "l1", "dtype": "int32",
+                           "region_bytes": 1024},
+                "state": {"addr": 0x2000, "space": "l1", "dtype": "int8",
+                          "region_bytes": 64},
+                "codes": {"addr": 0x3000, "space": "l1", "dtype": "int8",
+                          "region_bytes": 256},
+            },
+            "operations": [{
+                "name": "dynamic_a8", "engine": "complex",
+                "opcode": "DYNAMIC_A8",
+                "fields": {
+                    "common": {"src0": "source", "src1": "state", "dst": "codes"},
+                    "complex": {"descriptor_addr": 0x8000, "rows": 1,
+                                "length": 256, "user_tag": 0x12345678},
+                },
+            }],
+        }
+        operations, commands = npu_assembler.compile_document(document)
+        low, high = struct.unpack("<QQ", commands)
+        descriptor = operations[0].descriptor
+        self.assertEqual(low, 0x8000)
+        self.assertEqual((high >> 58) & 0x3F, 50)
+        self.assertEqual(descriptor[:4], bytes((1, 4, 0, 1)))
+        self.assertEqual(struct.unpack_from("<I", descriptor, 0x38)[0], 0x00011046)
+        self.assertEqual(struct.unpack_from("<IIII", descriptor, 0x40),
+                         (1, 256, 256, 24))
+        self.assertEqual(struct.unpack_from("<IIII", descriptor, 0x50),
+                         (1024, 64, 0, 256))
+        self.assertEqual(descriptor[0x60:], bytes(0xA0))
 
     def test_artifacts_have_no_descriptor_file_and_check_is_stable(self) -> None:
         for source_name in ("int8_regression.json", "int16_regression.json"):

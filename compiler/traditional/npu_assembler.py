@@ -87,6 +87,7 @@ OPCODES = {
         "FP32_REDUCE_MAC": 0x8E,
         "MIXED_FMA": 0x8F,
         "ONLINE_SOFTMAX_PV": 0x90,
+        "DYNAMIC_A8": 0x91,
     },
 }
 
@@ -141,6 +142,7 @@ _OPCODE_NAMES = (
     ("complex", "MIXED_FMA"),
     ("matrix", "MQR4_GEMM"),
     ("complex", "ONLINE_SOFTMAX_PV"),
+    ("complex", "DYNAMIC_A8"),
 )
 OPCODE_FIELDS = {
     pair: opcode for opcode, pair in enumerate(_OPCODE_NAMES)
@@ -1016,6 +1018,10 @@ def encode_mqr4_descriptor(
     tensors: Mapping[str, Mapping[str, Any]],
     location: str,
 ) -> tuple[int, int, bytes, int]:
+    version = parse_int(
+        fields.get("descriptor_version", 1),
+        f"{location}.descriptor_version", 1, 2,
+    )
     roles = {
         "source": resolve_tensor(common.get("src0"), tensors, f"{location}.src0"),
         "weights": resolve_tensor(common.get("src1"), tensors, f"{location}.src1"),
@@ -1027,6 +1033,13 @@ def encode_mqr4_descriptor(
         "bias": resolve_tensor(fields.get("bias"), tensors, f"{location}.bias"),
         "output_scale": resolve_tensor(fields.get("output_scale"), tensors, f"{location}.output_scale"),
     }
+    if version == 2:
+        roles["state"] = resolve_tensor(
+            fields.get("state"), tensors, f"{location}.state"
+        )
+        roles["summaries"] = resolve_tensor(
+            fields.get("summaries"), tensors, f"{location}.summaries"
+        )
     for role, tensor in roles.items():
         if not tensor and role != "bias":
             raise fail(f"{location}.{role}", "tensor reference is required")
@@ -1037,9 +1050,10 @@ def encode_mqr4_descriptor(
         "output": "int16", "activation_codes": "int8",
         "wide_accumulators": "int32", "common_shifts": "int8",
         "bias": "int32", "output_scale": "int32",
+        "state": "int8", "summaries": "int32",
     }
-    for role, dtype in expected_dtype.items():
-        tensor = roles[role]
+    for role, tensor in roles.items():
+        dtype = expected_dtype[role]
         if tensor and tensor_dtype(tensor, dtype, f"{location}.{role}") != dtype:
             raise fail(f"{location}.{role}.dtype", f"must use {dtype}")
     if str(roles["source"].get("space", "l1")).lower() != "l1" or \
@@ -1051,16 +1065,107 @@ def encode_mqr4_descriptor(
         raise fail(f"{location}.k", "must be divisible by group size 128")
     base = parse_int(fields.get("tile_column_base", 0), f"{location}.tile_column_base", 0, n - 1)
     columns = parse_int(fields.get("tile_columns", n), f"{location}.tile_columns", 1, n)
-    phase = parse_int(fields.get("phase", 0), f"{location}.phase", 0, 2)
-    if base != 0 or columns != n or phase != 0:
-        raise fail(location, "descriptor v1 supports only FULL phase with the complete output row")
+    raw_phase = fields.get("phase", 0)
+    phase_names = {"prep": 0, "accum": 1, "reduce": 2, "final": 3, "full": 0}
+    if isinstance(raw_phase, str):
+        try:
+            phase = phase_names[raw_phase.lower()]
+        except KeyError as exc:
+            raise fail(f"{location}.phase", "use PREP, ACCUM, REDUCE or FINAL") from exc
+    else:
+        phase = parse_int(raw_phase, f"{location}.phase", 0, 3 if version == 2 else 0)
+    if version == 1:
+        if base != 0 or columns != n or phase != 0:
+            raise fail(location, "descriptor v1 supports only FULL phase with the complete output row")
+        first = False
+        last = False
+        total_tiles = 0
+    else:
+        if phase == 0:
+            raise fail(
+                f"{location}.phase",
+                "descriptor v2 rejects PREP; use Complex DYNAMIC_A8 before Matrix ACCUM",
+            )
+        if roles["bias"]:
+            raise fail(
+                f"{location}.bias",
+                "descriptor v2 forbids bias; schedule a Complex add after FINAL",
+            )
+        if columns > 16 or columns > n - base:
+            raise fail(location, "descriptor v2 tile must contain 1..16 columns within N")
+        if base % 16:
+            raise fail(
+                f"{location}.tile_column_base",
+                "descriptor v2 tile base must be a multiple of 16",
+            )
+        if any(str(tensor.get("space", "l1")).lower() != "l1"
+               for tensor in roles.values() if tensor):
+            raise fail(location, "descriptor v2 requires every Matrix operand in the 1 MiB L1")
+        for role, tensor in roles.items():
+            if not tensor:
+                continue
+            address = tensor_addr(tensor, f"{location}.{role}")
+            size = parse_int(
+                tensor["region_bytes"], f"{location}.{role}.region_bytes",
+                1, 1 << 20,
+            )
+            if address == 0 or address + size > (1 << 20):
+                raise fail(
+                    f"{location}.{role}.addr",
+                    "operand region must fit in the 1 MiB L1",
+                )
+        first = fields.get("first_tile", False)
+        last = fields.get("last_tile", False)
+        if not isinstance(first, bool) or not isinstance(last, bool):
+            raise fail(location, "first_tile and last_tile must be true or false")
+        total_tiles = parse_int(
+            fields.get("total_tiles"), f"{location}.total_tiles", 1, (1 << 20)
+        )
+        if total_tiles != (n + 15) // 16:
+            raise fail(f"{location}.total_tiles", "must equal ceil(N/16)")
+        state_bytes = parse_int(
+            roles["state"]["region_bytes"], f"{location}.state.region_bytes", 64, 0xFFFFFFFF
+        )
+        summary_bytes = parse_int(
+            roles["summaries"]["region_bytes"],
+            f"{location}.summaries.region_bytes", total_tiles * 32, 0xFFFFFFFF,
+        )
+        if state_bytes < 64 or summary_bytes < total_tiles * 32:
+            raise fail(location, "v2 requires a 64-byte state and one 32-byte summary per tile")
+        groups = k // 128
+        if phase == 1:
+            minimums = {
+                "weights": groups * 1024,
+                "profile": 64 + groups * columns * 8,
+                "activation_codes": k,
+                "wide_accumulators": columns * 16,
+                "common_shifts": columns,
+            }
+        elif phase == 2:
+            minimums = {"output_scale": 4}
+        else:
+            minimums = {
+                "output": columns * 2,
+                "wide_accumulators": columns * 16,
+                "common_shifts": columns,
+            }
+        for role, minimum in minimums.items():
+            actual = parse_int(
+                roles[role]["region_bytes"],
+                f"{location}.{role}.region_bytes", 1, 1 << 20,
+            )
+            if actual < minimum:
+                raise fail(
+                    f"{location}.{role}.region_bytes",
+                    f"must be at least {minimum} bytes for this v2 phase",
+                )
     descriptor_addr = parse_int(
         fields.get("descriptor_addr"), f"{location}.descriptor_addr", 0, AXI_ADDR_LIMIT - 256
     )
     if descriptor_addr % 64:
         raise fail(f"{location}.descriptor_addr", "must be 64-byte aligned")
     descriptor = bytearray(256)
-    descriptor[0:4] = bytes((1, ENGINE_CODES["matrix"], 0, 1))
+    descriptor[0:4] = bytes((version, ENGINE_CODES["matrix"], 0, 1))
     ordered = ("source", "weights", "profile", "output", "activation_codes", "wide_accumulators")
     flags = sum(
         (1 << index)
@@ -1074,13 +1179,15 @@ def encode_mqr4_descriptor(
     struct.pack_into("<I", descriptor, 0x3C, parse_int(fields.get("user_tag", 0), f"{location}.user_tag", 0, 0xFFFFFFFF))
     struct.pack_into("<III", descriptor, 0x40, 1, n, k)
     struct.pack_into("<III", descriptor, 0x50, base, columns, phase)
+    if version == 2:
+        struct.pack_into("<I", descriptor, 0x5C, int(first) | (int(last) << 1))
     for offset, role in zip((0x60, 0x68, 0x70, 0x78, 0x80, 0x88), ordered):
-        struct.pack_into("<Q", descriptor, offset, parse_int(roles[role]["region_bytes"], f"{location}.{role}.region_bytes", 0, (1 << 48) - 1))
+        struct.pack_into("<Q", descriptor, offset, parse_int(roles[role]["region_bytes"], f"{location}.{role}.region_bytes", 1, (1 << 48) - 1))
     extras = ("common_shifts", "bias", "output_scale")
     for offset, role in zip((0x90, 0x98, 0xA0), extras):
         struct.pack_into("<Q", descriptor, offset, tensor_addr(roles[role], f"{location}.{role}"))
     for offset, role in zip((0xA8, 0xAC, 0xB0), extras):
-        size = 0 if not roles[role] else parse_int(roles[role]["region_bytes"], f"{location}.{role}.region_bytes", 0, 0xFFFFFFFF)
+        size = 0 if not roles[role] else parse_int(roles[role]["region_bytes"], f"{location}.{role}.region_bytes", 1, 0xFFFFFFFF)
         struct.pack_into("<I", descriptor, offset, size)
     extra_spaces = sum(
         (1 << index)
@@ -1088,8 +1195,16 @@ def encode_mqr4_descriptor(
         if roles[role] and str(roles[role].get("space", "l1")).lower() == "ddr"
     )
     struct.pack_into("<I", descriptor, 0xB4, extra_spaces)
+    if version == 2:
+        struct.pack_into("<Q", descriptor, 0xB8, tensor_addr(roles["state"], f"{location}.state"))
+        struct.pack_into("<II", descriptor, 0xC0,
+                         parse_int(roles["state"]["region_bytes"], f"{location}.state.region_bytes", 64, 0xFFFFFFFF),
+                         total_tiles)
+        struct.pack_into("<Q", descriptor, 0xC8, tensor_addr(roles["summaries"], f"{location}.summaries"))
+        struct.pack_into("<II", descriptor, 0xD0,
+                         parse_int(roles["summaries"]["region_bytes"], f"{location}.summaries.region_bytes", total_tiles * 32, 0xFFFFFFFF),
+                         32)
     return descriptor_addr, DTYPE_CODES["int32"], bytes(descriptor), descriptor_addr
-
 
 def encode_matrix_payload(
     opcode_name: str,
@@ -1594,6 +1709,75 @@ def encode_vector_payload(
     ):
         payload = pack_field(payload, value, lsb, width, f"{location}.{name}")
     return payload, DTYPE_CODES[dtype]
+
+
+def encode_dynamic_a8_descriptor(
+    common: Mapping[str, Any],
+    fields: Mapping[str, Any],
+    tensors: Mapping[str, Mapping[str, Any]],
+    location: str,
+) -> tuple[int, int, bytes, int]:
+    source = resolve_tensor(common.get("src0"), tensors, f"{location}.src0")
+    state = resolve_tensor(common.get("src1"), tensors, f"{location}.src1")
+    destination = resolve_tensor(common.get("dst"), tensors, f"{location}.dst")
+    if not source or not state or not destination:
+        raise fail(location, "DYNAMIC_A8 requires src0, src1 state, and dst")
+    for name, tensor, dtype in (
+        ("src0", source, "int32"),
+        ("src1", state, "int8"),
+        ("dst", destination, "int8"),
+    ):
+        if tensor_dtype(tensor, dtype, f"{location}.{name}") != dtype:
+            raise fail(f"{location}.{name}.dtype", f"must use {dtype}")
+        if str(tensor.get("space", "l1")).lower() != "l1":
+            raise fail(f"{location}.{name}.space", "must reside in the 1 MiB L1")
+    length = parse_int(fields.get("length"), f"{location}.length", 1, 4864)
+    rows = parse_int(fields.get("rows", 1), f"{location}.rows", 1, 1)
+    del rows
+    source_addr = tensor_addr(source, f"{location}.src0")
+    state_addr = tensor_addr(state, f"{location}.src1")
+    destination_addr = tensor_addr(destination, f"{location}.dst")
+    source_bytes = parse_int(
+        source.get("region_bytes"), f"{location}.src0.region_bytes",
+        length * 4, (1 << 20),
+    )
+    state_bytes = parse_int(
+        state.get("region_bytes"), f"{location}.src1.region_bytes", 64, (1 << 20),
+    )
+    destination_bytes = parse_int(
+        destination.get("region_bytes"), f"{location}.dst.region_bytes",
+        length, (1 << 20),
+    )
+    if source_bytes < length * 4 or state_bytes < 64 or destination_bytes < length:
+        raise fail(location, "DYNAMIC_A8 tensor regions are smaller than the row/state")
+    if state_addr % 64:
+        raise fail(f"{location}.src1.addr", "M4TS state must be 64-byte aligned")
+    for name, address, size in (
+        ("src0", source_addr, length * 4),
+        ("src1", state_addr, 64),
+        ("dst", destination_addr, length),
+    ):
+        if address == 0 or address + size > (1 << 20):
+            raise fail(f"{location}.{name}.addr", "operand must fit in the 1 MiB L1")
+    descriptor_addr = parse_int(
+        fields.get("descriptor_addr"), f"{location}.descriptor_addr",
+        0, AXI_ADDR_LIMIT - 256,
+    )
+    if descriptor_addr % 64:
+        raise fail(f"{location}.descriptor_addr", "must be 64-byte aligned")
+
+    descriptor = bytearray(256)
+    descriptor[0:4] = bytes((1, ENGINE_CODES["complex"], 0, 1))
+    struct.pack_into("<QQQQQQ", descriptor, 0x08,
+                     source_addr, state_addr, 0, destination_addr, 0, 0)
+    struct.pack_into("<II", descriptor, 0x38, 0x00011046,
+                     parse_int(fields.get("user_tag", 0),
+                               f"{location}.user_tag", 0, 0xFFFFFFFF))
+    struct.pack_into("<IIII", descriptor, 0x40, 1, length, length, 24)
+    struct.pack_into("<IIII", descriptor, 0x50,
+                     ((length + 1) // 2) * 8, 64, 0,
+                     ((length + 7) // 8) * 8)
+    return descriptor_addr, DTYPE_CODES["int32"], bytes(descriptor), descriptor_addr
 
 
 def encode_complex_payload(
@@ -2538,13 +2722,20 @@ def compile_document(
                 f"{location}.fields.vector",
             )
         else:
-            payload, dtype = encode_complex_payload(
-                opcode_name,
-                common,
-                engine_fields,
-                tensors,
-                f"{location}.fields.complex",
-            )
+            if opcode_name == "DYNAMIC_A8":
+                payload, dtype, descriptor, descriptor_addr = \
+                    encode_dynamic_a8_descriptor(
+                        common, engine_fields, tensors,
+                        f"{location}.fields.complex",
+                    )
+            else:
+                payload, dtype = encode_complex_payload(
+                    opcode_name,
+                    common,
+                    engine_fields,
+                    tensors,
+                    f"{location}.fields.complex",
+                )
         flags, timeout = header_flags(
             object_value(operation.get("flags", {}), f"{location}.flags"),
             f"{location}.flags",

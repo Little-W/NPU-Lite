@@ -55,7 +55,8 @@ enum {
     NPU_CMD_OPCODE_SET_KV_WINDOW = 46,
     NPU_CMD_OPCODE_COMPLEX_MIXED_FMA = 47,
     NPU_CMD_OPCODE_MATRIX_MQR4_GEMM = 48,
-    NPU_CMD_OPCODE_COMPLEX_ONLINE_SOFTMAX_PV = 49
+    NPU_CMD_OPCODE_COMPLEX_ONLINE_SOFTMAX_PV = 49,
+    NPU_CMD_OPCODE_COMPLEX_DYNAMIC_A8 = 50
 };
 
 static uint64_t npu_inline_mask(uint32_t width)
@@ -1998,10 +1999,13 @@ int npu_inline_opcode_decode(uint8_t opcode_field,
                              uint8_t *opcode)
 {
     if (engine == (npu_engine_t *)0 || opcode == (uint8_t *)0 ||
-        opcode_field > NPU_CMD_OPCODE_COMPLEX_ONLINE_SOFTMAX_PV) {
+        opcode_field > NPU_CMD_OPCODE_COMPLEX_DYNAMIC_A8) {
         return 0;
     }
-    if (opcode_field == NPU_CMD_OPCODE_COMPLEX_ONLINE_SOFTMAX_PV) {
+    if (opcode_field == NPU_CMD_OPCODE_COMPLEX_DYNAMIC_A8) {
+        *engine = NPU_ENGINE_COMPLEX;
+        *opcode = NPU_COMPLEX_DYNAMIC_A8;
+    } else if (opcode_field == NPU_CMD_OPCODE_COMPLEX_ONLINE_SOFTMAX_PV) {
         *engine = NPU_ENGINE_COMPLEX;
         *opcode = NPU_COMPLEX_ONLINE_SOFTMAX_PV;
     } else if (opcode_field == NPU_CMD_OPCODE_MATRIX_MQR4_GEMM) {
@@ -2235,6 +2239,10 @@ int npu_inline_opcode_encode(npu_engine_t engine,
         }
         if (opcode == NPU_COMPLEX_ONLINE_SOFTMAX_PV) {
             *opcode_field = NPU_CMD_OPCODE_COMPLEX_ONLINE_SOFTMAX_PV;
+            return 1;
+        }
+        if (opcode == NPU_COMPLEX_DYNAMIC_A8) {
+            *opcode_field = NPU_CMD_OPCODE_COMPLEX_DYNAMIC_A8;
             return 1;
         }
     }

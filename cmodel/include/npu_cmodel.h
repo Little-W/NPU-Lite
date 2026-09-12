@@ -42,10 +42,24 @@ extern "C" {
 /* Versioned token-dynamic W4A8 Matrix profile (little-endian ``MQR4``). */
 #define NPU_MATRIX_MQR4_MAGIC UINT32_C(0x3452514d)
 #define NPU_MATRIX_MQR4_VERSION 1u
+#define NPU_MATRIX_MQR4_FIXED_PROFILE_VERSION 2u
+#define NPU_MATRIX_MQR4_DESC_VERSION_TILED 2u
 #define NPU_MATRIX_MQR4_GROUP_SIZE 128u
 #define NPU_MATRIX_MQR4_HEADER_BYTES 64u
 #define NPU_MATRIX_MQR4_ENTRY_BYTES 8u
 #define NPU_MATRIX_MQR4_WIDE_BYTES 16u
+#define NPU_MATRIX_MQR4_STATE_BYTES 64u
+#define NPU_MATRIX_MQR4_SUMMARY_BYTES 32u
+#define NPU_MATRIX_MQR4_STATE_MAGIC UINT32_C(0x5354344d)
+#define NPU_MATRIX_MQR4_STATE_A8_READY (1u << 0)
+#define NPU_MATRIX_MQR4_STATE_REDUCED (1u << 1)
+
+typedef enum {
+    NPU_MATRIX_MQR4_PHASE_PREP = 0,
+    NPU_MATRIX_MQR4_PHASE_ACCUM = 1,
+    NPU_MATRIX_MQR4_PHASE_REDUCE = 2,
+    NPU_MATRIX_MQR4_PHASE_FINAL = 3
+} npu_matrix_mqr4_phase_t;
 
 #define NPU_DONE_PARTIAL_DEST (1u << 0)
 #define NPU_DONE_FAULT_ADDR_IS_L1 (1u << 1)
@@ -186,7 +200,8 @@ typedef enum {
     NPU_COMPLEX_ARGMAX = 0x8d,
     NPU_COMPLEX_FP32_REDUCE_MAC = 0x8e,
     NPU_COMPLEX_MIXED_FMA = 0x8f,
-    NPU_COMPLEX_ONLINE_SOFTMAX_PV = 0x90
+    NPU_COMPLEX_ONLINE_SOFTMAX_PV = 0x90,
+    NPU_COMPLEX_DYNAMIC_A8 = 0x91
 } npu_complex_opcode_t;
 
 typedef enum {
@@ -237,7 +252,8 @@ typedef enum {
     NPU_FUNC_MIXED_FMA = 21,
     NPU_FUNC_I2F = 22,
     NPU_FUNC_F2I = 22,
-    NPU_FUNC_ONLINE_SOFTMAX_PV = 23
+    NPU_FUNC_ONLINE_SOFTMAX_PV = 23,
+    NPU_FUNC_DYNAMIC_A8 = 24
 } npu_function_t;
 
 typedef enum {
@@ -551,6 +567,10 @@ typedef struct {
  * Flag bit zero selects a separate binary32 bias vector.
  */
 typedef struct {
+    uint8_t descriptor_version;
+    uint8_t first_tile;
+    uint8_t last_tile;
+    uint8_t reserved;
     uint32_t rows;
     uint32_t n;
     uint32_t k;
@@ -572,6 +592,9 @@ typedef struct {
     uint32_t tile_column_base;
     uint32_t tile_columns;
     uint32_t phase;
+    uint32_t total_tiles;
+    npu_tensor_t state;
+    npu_tensor_t summaries;
 } npu_matrix_mqr4_desc_t;
 
 typedef struct {
@@ -996,6 +1019,11 @@ npu_status_t npu_matrix_execute(npu_model_t *model,
                                 const npu_matrix_desc_t *desc,
                                 uint64_t *progress);
 npu_status_t npu_matrix_mqr4_wide_dynamic_execute(
+    npu_model_t *model,
+    const npu_matrix_mqr4_desc_t *desc,
+    npu_matrix_mqr4_trace_t *trace,
+    uint64_t *progress);
+npu_status_t npu_matrix_mqr4_tiled_execute(
     npu_model_t *model,
     const npu_matrix_mqr4_desc_t *desc,
     npu_matrix_mqr4_trace_t *trace,

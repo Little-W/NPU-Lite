@@ -233,13 +233,30 @@ typedef enum {
     NPU_DRV_OPCODE_CONTROL_SET_KV_WINDOW = 46,
     NPU_DRV_OPCODE_COMPLEX_MIXED_FMA = 47,
     NPU_DRV_OPCODE_MATRIX_MQR4_GEMM = 48,
-    NPU_DRV_OPCODE_COMPLEX_ONLINE_SOFTMAX_PV = 49
+    NPU_DRV_OPCODE_COMPLEX_ONLINE_SOFTMAX_PV = 49,
+    NPU_DRV_OPCODE_COMPLEX_DYNAMIC_A8 = 50
 } npu_drv_opcode_t;
 
 #define NPU_DRV_MQR4_DESC_BYTES 256u
 #define NPU_DRV_MQR4_PHASE_FULL 0u
+#define NPU_DRV_MQR4_DESC_VERSION_TILED 2u
+#define NPU_DRV_MQR4_PHASE_PREP 0u
+#define NPU_DRV_MQR4_PHASE_ACCUM 1u
+#define NPU_DRV_MQR4_PHASE_REDUCE 2u
+#define NPU_DRV_MQR4_PHASE_FINAL 3u
+#define NPU_DRV_MQR4_STATE_BYTES 64u
+#define NPU_DRV_MQR4_SUMMARY_BYTES 32u
+#define NPU_DRV_DYNAMIC_A8_DESC_BYTES 256u
+#define NPU_DRV_M4TS_MAGIC UINT32_C(0x5354344d)
+#define NPU_DRV_M4TS_VERSION 2u
+#define NPU_DRV_M4TS_A8_READY 0x01u
+#define NPU_DRV_M4TS_REDUCED 0x02u
 
 typedef struct {
+    uint8_t descriptor_version;
+    uint8_t first_tile;
+    uint8_t last_tile;
+    uint8_t reserved;
     uint64_t source_addr;
     uint64_t weights_addr;
     uint64_t profile_addr;
@@ -266,11 +283,29 @@ typedef struct {
     uint32_t user_tag;
     uint8_t operand_ddr_mask;
     uint8_t extra_ddr_mask;
+    uint64_t state_addr;
+    uint64_t summary_addr;
+    uint32_t state_bytes;
+    uint32_t summary_bytes;
+    uint32_t summary_stride;
+    uint32_t total_tiles;
 } npu_drv_mqr4_desc_fields_t;
 
 typedef struct {
     uint8_t bytes[NPU_DRV_MQR4_DESC_BYTES];
 } npu_drv_mqr4_descriptor_t;
+
+typedef struct {
+    uint64_t source_addr;
+    uint64_t state_addr;
+    uint64_t destination_addr;
+    uint32_t length;
+    uint32_t user_tag;
+} npu_drv_dynamic_a8_desc_fields_t;
+
+typedef struct {
+    uint8_t bytes[NPU_DRV_DYNAMIC_A8_DESC_BYTES];
+} npu_drv_dynamic_a8_descriptor_t;
 
 typedef enum {
     NPU_DRV_TASK_FREE = 0,
@@ -809,6 +844,13 @@ int npu_drv_mqr4_descriptor_encode(
     npu_drv_mqr4_descriptor_t *descriptor);
 int npu_drv_mqr4_command_payload_encode(
     uint64_t descriptor_gaddr, npu_drv_payload80_t *payload);
+int npu_drv_dynamic_a8_descriptor_encode(
+    const npu_drv_dynamic_a8_desc_fields_t *fields,
+    npu_drv_dynamic_a8_descriptor_t *descriptor);
+int npu_drv_m4ts_state_init(uint32_t total_tiles,
+                            uint32_t clipping_ratio_fp32_bits,
+                            uint8_t state[NPU_DRV_MQR4_STATE_BYTES]);
+
 
 int npu_drv_init(npu_driver_t *driver,
                  const npu_drv_platform_ops_t *operations);

@@ -14,6 +14,7 @@ from __future__ import annotations
 import dataclasses
 import json
 import math
+import struct
 from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
@@ -47,6 +48,325 @@ MATRIX_REQUANT_PROFILE_MAX = 1023
 MATRIX_REQUANT_PROFILE_LAST_START = (
     MATRIX_REQUANT_PROFILE_MAX + 1 - MATRIX_REQUANT_RECORD_SLOTS
 )
+MQR4_V2_MAGIC = 0x3452514D
+MQR4_V2_PROFILE_VERSION = 2
+MQR4_V2_GROUP_SIZE = 128
+MQR4_V2_HEADER_BYTES = 64
+MQR4_V2_ENTRY_BYTES = 8
+MQR4_V2_STATE_BYTES = 64
+MQR4_V2_SUMMARY_BYTES = 32
+
+
+def pack_mqr4_v2_fixed_profile(
+    weight_scales: np.ndarray, signed_zero_points: np.ndarray, *,
+    logical_n: int | None = None,
+) -> bytes:
+    """Pack the integer-only MQR4 v2 static weight-scale profile.
+
+    Entries are little-endian ``{int32 M_W, uint8 N_W, int8 zp, 0, 0}``.
+    The activation scale is deliberately absent: DYNAMIC_A8 publishes its
+    Q31 ``M_A/N_A`` once per token in M4TS.
+    """
+
+    scales = np.asarray(weight_scales, dtype=np.float64)
+    zero_points = np.asarray(signed_zero_points)
+    if scales.ndim != 2 or scales.shape != zero_points.shape or scales.size == 0:
+        raise QuantizationContractError(
+            "MQR4 v2 scales and zero points must have one common [groups,N] shape"
+        )
+    if not np.all(np.isfinite(scales)) or np.any(scales <= 0.0):
+        raise QuantizationContractError("MQR4 v2 scales must be positive and finite")
+    if np.any(zero_points < -8) or np.any(zero_points > 7):
+        raise QuantizationContractError("MQR4 v2 signed zero point must fit INT4")
+    groups, tile_columns = (int(scales.shape[0]), int(scales.shape[1]))
+    n = tile_columns if logical_n is None else int(logical_n)
+    if n < tile_columns:
+        raise QuantizationContractError("MQR4 v2 logical N cannot be smaller than its tile")
+    header = [
+        MQR4_V2_MAGIC, MQR4_V2_PROFILE_VERSION, MQR4_V2_GROUP_SIZE,
+        groups, n, 0, 0, MQR4_V2_ENTRY_BYTES,
+    ] + [0] * 8
+    result = bytearray(struct.pack("<16I", *header))
+    for group in range(groups):
+        for column in range(tile_columns):
+            multiplier, shift = matrix_fixed_point(float(scales[group, column]))
+            result.extend(struct.pack(
+                "<iBbBB", multiplier, shift,
+                int(zero_points[group, column]), 0, 0,
+            ))
+    return bytes(result)
+
+
+def pack_mqr4_v2_tiled_profiles(
+    weight_scales: np.ndarray, signed_zero_points: np.ndarray
+) -> tuple[bytes, tuple[int, ...]]:
+    """Pack independent tile-local profiles in output-tile-major order."""
+
+    scales = np.asarray(weight_scales)
+    zero_points = np.asarray(signed_zero_points)
+    if scales.ndim != 2 or scales.shape != zero_points.shape or scales.size == 0:
+        raise QuantizationContractError(
+            "MQR4 v2 scales and zero points must have one common [groups,N] shape"
+        )
+    n = int(scales.shape[1])
+    image = bytearray()
+    offsets: list[int] = []
+    for base in range(0, n, 16):
+        offsets.append(len(image))
+        image.extend(pack_mqr4_v2_fixed_profile(
+            scales[:, base:base + 16], zero_points[:, base:base + 16],
+            logical_n=n,
+        ))
+    return bytes(image), tuple(offsets)
+
+
+def reorder_mqr4_v2_weight_panels(
+    group_major_panels: bytes, *, group_count: int, n: int
+) -> bytes:
+    """Reorder 1 KiB panels from ``[group,tile]`` to ``[tile,group]``."""
+
+    if group_count <= 0 or n <= 0:
+        raise QuantizationContractError("MQR4 v2 weight shape must be positive")
+    tiles = (n + 15) // 16
+    expected = group_count * tiles * 1024
+    if len(group_major_panels) != expected:
+        raise QuantizationContractError(
+            f"MQR4 v2 panel image must contain exactly {expected} bytes"
+        )
+    result = bytearray(expected)
+    target = 0
+    for tile in range(tiles):
+        for group in range(group_count):
+            source = (group * tiles + tile) * 1024
+            result[target:target + 1024] = group_major_panels[source:source + 1024]
+            target += 1024
+    return bytes(result)
+
+
+def mqr4_v2_l1_capacity(k: int, n: int) -> dict[str, int]:
+    """Return the peak tile-local MQR4 v2 L1 allocation and its components."""
+
+    if k < 256 or k > 4864 or k % 128 or n <= 0:
+        raise QuantizationContractError("invalid MQR4 v2 K/N capacity query")
+    groups = k // 128
+    tiles = (n + 15) // 16
+    components = {
+        "source": k * 4,
+        "activation_codes": k,
+        "weights": groups * 1024,
+        "profile": MQR4_V2_HEADER_BYTES + groups * min(n, 16) * 8,
+        "wide": min(n, 16) * 16,
+        "common_shifts": min(n, 16),
+        "output": min(n, 16) * 2,
+        "state": MQR4_V2_STATE_BYTES,
+        "summaries": tiles * MQR4_V2_SUMMARY_BYTES,
+        "output_scale": 4,
+    }
+    components["total"] = sum(components.values())
+    components["fits_one_mib"] = int(components["total"] <= (1 << 20))
+    return components
+
+
+def pack_m4ts_v2_initial_state(*, total_tiles: int, clipping_ratio: float) -> bytes:
+    """Build the 64-byte pre-DYNAMIC_A8 M4TS image."""
+
+    clip = float(clipping_ratio)
+    if isinstance(total_tiles, bool) or not isinstance(total_tiles, int) or total_tiles <= 0:
+        raise QuantizationContractError("M4TS total_tiles must be positive")
+    if not math.isfinite(clip) or not 0.0 < clip <= 1.0:
+        raise QuantizationContractError("M4TS clipping_ratio must be in (0,1]")
+    state = bytearray(MQR4_V2_STATE_BYTES)
+    struct.pack_into("<IIII", state, 0, 0x5354344D, 2, 0, total_tiles)
+    struct.pack_into("<f", state, 20, clip)
+    return bytes(state)
+
+
+def build_mqr4_v2_tiled_document(
+    *, name: str, k: int, n: int,
+    source_ddr: int, weight_ddr: int, profile_ddr: int,
+    state_ddr: int, output_ddr: int, descriptor_ddr: int,
+    wide_spill_ddr: int, shift_spill_ddr: int,
+    source_l1: int, weight_l1: int, profile_l1: int,
+    state_l1: int, codes_l1: int, wide_l1: int,
+    shifts_l1: int, summaries_l1: int, output_l1: int,
+    output_scale_l1: int,
+) -> dict[str, Any]:
+    """Create an assembler-ready, explicit-DMA MQR4 v2 M=1 graph.
+
+    The graph stages every Matrix boundary tensor in L1, runs external
+    Complex DYNAMIC_A8, then ACCUM tiles, one REDUCE, FINAL tiles, and an
+    explicit output DMA.  No CPU summary reduction is represented.
+    """
+
+    if not name or k < 256 or k > 4864 or k % MQR4_V2_GROUP_SIZE:
+        raise QuantizationContractError("MQR4 v2 requires a name and K=256..4864 divisible by 128")
+    if n <= 0:
+        raise QuantizationContractError("MQR4 v2 N must be positive")
+    tiles = (n + 15) // 16
+    groups = k // 128
+    weight_bytes = groups * tiles * 1024
+    profile_tile_bytes = [
+        MQR4_V2_HEADER_BYTES + groups * min(16, n - tile * 16) * 8
+        for tile in range(tiles)
+    ]
+    profile_offsets: list[int] = []
+    profile_bytes = 0
+    for size in profile_tile_bytes:
+        profile_offsets.append(profile_bytes)
+        profile_bytes += size
+    if not mqr4_v2_l1_capacity(k, n)["fits_one_mib"]:
+        raise QuantizationContractError("MQR4 v2 tile-local working set exceeds 1 MiB L1")
+    tensors: dict[str, dict[str, Any]] = {}
+
+    def tensor(key: str, address: int, space: str, dtype: str, size: int) -> None:
+        tensors[key] = {"addr": address, "space": space, "dtype": dtype,
+                        "region_bytes": size}
+
+    # Byte aliases make DMA counts unambiguous while Matrix consumes the
+    # same addresses with their architectural dtypes.
+    for suffix, ddr, l1, size in (
+        ("source", source_ddr, source_l1, k * 4),
+        ("state", state_ddr, state_l1, MQR4_V2_STATE_BYTES),
+    ):
+        tensor(f"{suffix}_ddr_bytes", ddr, "ddr", "int8", size)
+        tensor(f"{suffix}_l1_bytes", l1, "l1", "int8", size)
+    tensor("source", source_l1, "l1", "int32", k * 4)
+    tensor("state", state_l1, "l1", "int8", MQR4_V2_STATE_BYTES)
+    tensor("codes", codes_l1, "l1", "int8", k)
+    tensor("summaries", summaries_l1, "l1", "int32", tiles * MQR4_V2_SUMMARY_BYTES)
+    tensor("output_scale", output_scale_l1, "l1", "int32", 4)
+    for tile in range(tiles):
+        columns = min(16, n - tile * 16)
+        base = tile * 16
+        tensor(f"weight_ddr_{tile}_bytes", weight_ddr + tile * groups * 1024,
+               "ddr", "int8", groups * 1024)
+        tensor(f"weight_l1_{tile}_bytes", weight_l1, "l1", "int8", groups * 1024)
+        tensor(f"weight_{tile}", weight_l1, "l1", "int4", groups * 1024)
+        tensor(f"profile_ddr_{tile}_bytes", profile_ddr + profile_offsets[tile],
+               "ddr", "int8", profile_tile_bytes[tile])
+        tensor(f"profile_l1_{tile}_bytes", profile_l1, "l1", "int8", profile_tile_bytes[tile])
+        tensor(f"profile_{tile}", profile_l1, "l1", "int4", profile_tile_bytes[tile])
+        tensor(f"wide_{tile}", wide_l1, "l1", "int32", columns * 16)
+        tensor(f"wide_l1_{tile}_bytes", wide_l1, "l1", "int8", columns * 16)
+        tensor(f"wide_ddr_{tile}_bytes", wide_spill_ddr + base * 16,
+               "ddr", "int8", columns * 16)
+        tensor(f"shifts_{tile}", shifts_l1, "l1", "int8", columns)
+        tensor(f"shifts_l1_{tile}_bytes", shifts_l1, "l1", "int8", columns)
+        tensor(f"shifts_ddr_{tile}_bytes", shift_spill_ddr + base,
+               "ddr", "int8", columns)
+        tensor(f"output_{tile}", output_l1, "l1", "int16", columns * 2)
+        tensor(f"output_l1_{tile}_bytes", output_l1, "l1", "int8", columns * 2)
+        tensor(f"output_ddr_{tile}_bytes", output_ddr + base * 2,
+               "ddr", "int8", columns * 2)
+
+    operations: list[dict[str, Any]] = []
+    previous_dma: str | None = None
+    for suffix, size in (("source", k * 4), ("state", 64)):
+        operation: dict[str, Any] = {
+            "name": f"{name}_dma_{suffix}", "engine": "dma", "opcode": "COPY_1D",
+            "fields": {"common": {"src0": f"{suffix}_ddr_bytes",
+                                    "dst": f"{suffix}_l1_bytes"},
+                       "dma": {"shape": [size], "count": size}},
+        }
+        if previous_dma is not None:
+            operation["depends_on"] = [previous_dma]
+        operations.append(operation)
+        previous_dma = operation["name"]
+    operations.append({
+        "name": f"{name}_dynamic_a8", "engine": "complex", "opcode": "DYNAMIC_A8",
+        "depends_on": [f"{name}_dma_state"],
+        "fields": {"common": {"src0": "source", "src1": "state", "dst": "codes"},
+                   "complex": {"descriptor_addr": descriptor_ddr,
+                               "rows": 1, "length": k}},
+    })
+    previous = f"{name}_dynamic_a8"
+    def matrix_phase(phase_name: str, tile: int, descriptor_index: int,
+                     depends: list[str]) -> dict[str, Any]:
+        base = tile * 16
+        columns = min(16, n - base)
+        matrix_common = {
+            "src0": "source", "src1": f"weight_{tile}",
+            "src2": f"profile_{tile}", "dst": f"output_{tile}",
+            "aux0": "codes", "aux1": f"wide_{tile}",
+        }
+        return {
+            "name": f"{name}_{phase_name}_{tile}", "engine": "matrix",
+            "opcode": "MQR4_GEMM", "depends_on": depends,
+            "fields": {"common": dict(matrix_common), "matrix": {
+                "descriptor_version": 2,
+                "descriptor_addr": descriptor_ddr + 256 * descriptor_index,
+                "n": n, "k": k, "phase": phase_name,
+                "tile_column_base": base, "tile_columns": columns,
+                "first_tile": tile == 0, "last_tile": tile + 1 == tiles,
+                "total_tiles": tiles, "common_shifts": f"shifts_{tile}",
+                "output_scale": "output_scale", "state": "state",
+                "summaries": "summaries",
+            }},
+        }
+
+    for tile in range(tiles):
+        columns = min(16, n - tile * 16)
+        for suffix, count in (("weight", groups * 1024),
+                              ("profile", profile_tile_bytes[tile])):
+            op = {
+                "name": f"{name}_dma_{suffix}_{tile}", "engine": "dma",
+                "opcode": "COPY_1D", "depends_on": [previous],
+                "fields": {"common": {
+                    "src0": f"{suffix}_ddr_{tile}_bytes",
+                    "dst": f"{suffix}_l1_{tile}_bytes"},
+                    "dma": {"shape": [count], "count": count}},
+            }
+            operations.append(op)
+            previous = op["name"]
+        operations.append(matrix_phase("accum", tile, 1 + tile, [previous]))
+        previous = f"{name}_accum_{tile}"
+        for suffix, count in (("wide", columns * 16), ("shifts", columns)):
+            op = {
+                "name": f"{name}_dma_{suffix}_spill_{tile}", "engine": "dma",
+                "opcode": "COPY_1D", "depends_on": [previous],
+                "fields": {"common": {
+                    "src0": f"{suffix}_l1_{tile}_bytes",
+                    "dst": f"{suffix}_ddr_{tile}_bytes"},
+                    "dma": {"shape": [count], "count": count}},
+            }
+            operations.append(op)
+            previous = op["name"]
+    reduce_op = matrix_phase(
+        "reduce", 0, 1 + tiles, [previous]
+    )
+    reduce_op["fields"]["matrix"]["first_tile"] = True
+    reduce_op["fields"]["matrix"]["last_tile"] = True
+    operations.append(reduce_op)
+    previous = f"{name}_reduce_0"
+    for tile in range(tiles):
+        columns = min(16, n - tile * 16)
+        for suffix, count in (("wide", columns * 16), ("shifts", columns)):
+            op = {
+                "name": f"{name}_dma_{suffix}_reload_{tile}", "engine": "dma",
+                "opcode": "COPY_1D", "depends_on": [previous],
+                "fields": {"common": {
+                    "src0": f"{suffix}_ddr_{tile}_bytes",
+                    "dst": f"{suffix}_l1_{tile}_bytes"},
+                    "dma": {"shape": [count], "count": count}},
+            }
+            operations.append(op)
+            previous = op["name"]
+        operations.append(matrix_phase(
+            "final", tile, 2 + tiles + tile, [previous]
+        ))
+        previous = f"{name}_final_{tile}"
+        output_bytes = columns * 2
+        operations.append({
+            "name": f"{name}_dma_output_{tile}", "engine": "dma",
+            "opcode": "COPY_1D", "depends_on": [previous],
+            "fields": {"common": {
+                "src0": f"output_l1_{tile}_bytes",
+                "dst": f"output_ddr_{tile}_bytes"},
+                "dma": {"shape": [output_bytes], "count": output_bytes}},
+        })
+        previous = f"{name}_dma_output_{tile}"
+    return {"schema_version": 1, "target": {"axi_addr_bits": 40},
+            "tensors": tensors, "operations": operations}
 
 
 @dataclasses.dataclass(frozen=True)

@@ -1237,7 +1237,39 @@ static void npu_engine_data_prepare_compute(
         if (model->engine.opcode == NPU_MATRIX_MQR4_GEMM) {
             const npu_matrix_mqr4_desc_t *mqr4 =
                 &model->engine.request.desc.matrix_mqr4;
-            groups = npu_engine_data_mul_limit(mqr4->n, mqr4->k);
+            uint64_t physical_columns;
+
+            if (mqr4->descriptor_version ==
+                    NPU_MATRIX_MQR4_DESC_VERSION_TILED) {
+                physical_columns = npu_engine_data_ceil_div(
+                    mqr4->tile_columns, 8u);
+                if (mqr4->phase == NPU_MATRIX_MQR4_PHASE_ACCUM) {
+                    groups = npu_engine_data_mul_limit(
+                        npu_engine_data_ceil_div(mqr4->k, 8u),
+                        physical_columns);
+                    groups = npu_engine_data_add_limit(
+                        groups,
+                        npu_engine_data_mul_limit(
+                            npu_engine_data_ceil_div(
+                                mqr4->k, NPU_MATRIX_MQR4_GROUP_SIZE),
+                            physical_columns));
+                    groups = npu_engine_data_add_limit(groups, 12u);
+                } else if (mqr4->phase == NPU_MATRIX_MQR4_PHASE_REDUCE) {
+                    groups = npu_engine_data_add_limit(
+                        npu_engine_data_ceil_div(mqr4->total_tiles, 8u),
+                        10u);
+                } else if (mqr4->phase == NPU_MATRIX_MQR4_PHASE_FINAL) {
+                    groups = npu_engine_data_add_limit(
+                        npu_engine_data_mul_limit(physical_columns, 6u),
+                        9u);
+                } else {
+                    groups = 0u;
+                }
+            } else {
+                groups = npu_engine_data_mul_limit(
+                    npu_engine_data_ceil_div(mqr4->k, 8u),
+                    npu_engine_data_ceil_div(mqr4->n, 8u));
+            }
             if (groups != 0u) {
                 model->compute_stage = NPU_ENGINE_DATA_COMPUTE_ME;
                 model->compute_stage_remaining = groups;
@@ -1318,7 +1350,8 @@ static void npu_engine_data_prepare_compute(
             model->engine.functional_model
                 ->config.cme_lanes;
 
-        if (desc->function == NPU_FUNC_MIXED_FMA) {
+        if (desc->function == NPU_FUNC_MIXED_FMA ||
+            desc->function == NPU_FUNC_DYNAMIC_A8) {
             uint64_t engine_cycles =
                 model->engine.estimated_total_cycles;
 
@@ -1329,7 +1362,11 @@ static void npu_engine_data_prepare_compute(
              * reuse that interval for activity accounting while the replay
              * model supplies any external L1 backpressure.
              */
-            lanes = desc->src0.dtype == NPU_DTYPE_INT16 ? 8u : 2u;
+            if (desc->function == NPU_FUNC_DYNAMIC_A8) {
+                lanes = model->engine.functional_model->config.cme_lanes;
+            } else {
+                lanes = desc->src0.dtype == NPU_DTYPE_INT16 ? 8u : 2u;
+            }
             elements = npu_engine_data_active_elements(
                 desc->rows, desc->length, desc->valid_length);
             groups = npu_engine_data_ceil_div(elements, lanes);

@@ -61,7 +61,8 @@ static uint8_t npu_engine_opcode_valid(npu_engine_t engine,
                        opcode == NPU_COMPLEX_ARGMAX ||
                        opcode == NPU_COMPLEX_FP32_REDUCE_MAC ||
                        opcode == NPU_COMPLEX_MIXED_FMA ||
-                       opcode == NPU_COMPLEX_ONLINE_SOFTMAX_PV
+                       opcode == NPU_COMPLEX_ONLINE_SOFTMAX_PV ||
+                       opcode == NPU_COMPLEX_DYNAMIC_A8
                    ? 1u
                    : 0u;
     }
@@ -595,10 +596,16 @@ static void npu_engine_execute(npu_engine_cycle_t *adapter)
     } else if (adapter->engine == NPU_ENGINE_MATRIX) {
         if (adapter->opcode == NPU_MATRIX_MQR4_GEMM) {
             npu_matrix_mqr4_trace_t trace;
-            status = npu_matrix_mqr4_wide_dynamic_execute(
-                adapter->functional_model,
-                &adapter->request.desc.matrix_mqr4,
-                &trace, &progress);
+            status = adapter->request.desc.matrix_mqr4.descriptor_version ==
+                    NPU_MATRIX_MQR4_DESC_VERSION_TILED
+                ? npu_matrix_mqr4_tiled_execute(
+                    adapter->functional_model,
+                    &adapter->request.desc.matrix_mqr4,
+                    &trace, &progress)
+                : npu_matrix_mqr4_wide_dynamic_execute(
+                    adapter->functional_model,
+                    &adapter->request.desc.matrix_mqr4,
+                    &trace, &progress);
         } else {
             status = npu_matrix_execute(
                 adapter->functional_model, adapter->opcode,

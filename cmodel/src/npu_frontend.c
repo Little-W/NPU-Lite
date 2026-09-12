@@ -64,7 +64,8 @@ static int npu_frontend_descriptor_opcode_valid(
                opcode == NPU_COMPLEX_ARGMAX ||
                opcode == NPU_COMPLEX_FP32_REDUCE_MAC ||
                opcode == NPU_COMPLEX_MIXED_FMA ||
-               opcode == NPU_COMPLEX_ONLINE_SOFTMAX_PV;
+               opcode == NPU_COMPLEX_ONLINE_SOFTMAX_PV ||
+               opcode == NPU_COMPLEX_DYNAMIC_A8;
     }
     return 0;
 }

@@ -383,7 +383,8 @@ static int npu_opcode_valid(npu_engine_t engine, uint8_t opcode)
                opcode == NPU_COMPLEX_ARGMAX ||
                opcode == NPU_COMPLEX_FP32_REDUCE_MAC ||
                opcode == NPU_COMPLEX_MIXED_FMA ||
-               opcode == NPU_COMPLEX_ONLINE_SOFTMAX_PV;
+               opcode == NPU_COMPLEX_ONLINE_SOFTMAX_PV ||
+               opcode == NPU_COMPLEX_DYNAMIC_A8;
     }
     return 0;
 }
@@ -1604,6 +1605,16 @@ static uint64_t npu_complex_timing(const npu_model_t *model,
             return cycles;
         }
     }
+    if (desc->function == NPU_FUNC_DYNAMIC_A8) {
+        uint64_t simd_groups = npu_ceil_div_u64(
+            elements, model->config.cme_lanes);
+
+        /* Pass one computes finite/absmax; pass two emits RNE/saturated A8.
+         * Matrix ACCUM consumes the published state and owns no FP work. */
+        return npu_timing_add_limit(
+            npu_timing_mul_limit(simd_groups, 2u),
+            npu_timing_add_limit(model->config.l1_read_latency, 12u));
+    }
     groups = npu_ceil_div_u64(elements, model->config.cme_lanes);
     function_latency = 1u;
     passes = 1u;
@@ -1679,6 +1690,28 @@ uint64_t npu_estimate_task_cycles(const npu_model_t *model,
                     npu_ceil_div_u64(desc->n, 8u), 6u),
                 15u);
 
+            if (desc->descriptor_version ==
+                    NPU_MATRIX_MQR4_DESC_VERSION_TILED) {
+                uint64_t physical_columns = npu_ceil_div_u64(
+                    desc->tile_columns, 8u);
+
+                if (desc->phase == NPU_MATRIX_MQR4_PHASE_ACCUM) {
+                    uint64_t dot_issue = npu_timing_mul_limit(
+                        npu_ceil_div_u64(desc->k, 8u), physical_columns);
+                    uint64_t fixed_scale = npu_timing_mul_limit(
+                        group_count, physical_columns);
+                    engine_cycles = npu_timing_add_limit(
+                        npu_timing_add_limit(dot_issue, fixed_scale), 12u);
+                } else if (desc->phase == NPU_MATRIX_MQR4_PHASE_REDUCE) {
+                    engine_cycles = npu_timing_add_limit(
+                        npu_ceil_div_u64(desc->total_tiles, 8u), 10u);
+                } else if (desc->phase == NPU_MATRIX_MQR4_PHASE_FINAL) {
+                    engine_cycles = npu_timing_add_limit(
+                        npu_timing_mul_limit(physical_columns, 6u), 9u);
+                } else {
+                    engine_cycles = 1u;
+                }
+            } else {
             /*
              * Match the existing eight-PE Direct W4A8 issue contract:
              * sixteen logical columns are issued in two physical phases,
@@ -1690,6 +1723,7 @@ uint64_t npu_estimate_task_cycles(const npu_model_t *model,
             engine_cycles = npu_timing_add_limit(mac_issue,
                 npu_timing_add_limit(activation_phase,
                     npu_timing_add_limit(scale_phase, output_phase)));
+            }
         } else {
             engine_cycles = npu_matrix_timing(
                 model, request->cmd.opcode, &request->desc.matrix);
@@ -1791,9 +1825,14 @@ npu_status_t npu_execute_task(npu_model_t *model,
                 : 0u;
         if (opcode == NPU_MATRIX_MQR4_GEMM) {
             npu_matrix_mqr4_trace_t trace;
-            status = npu_matrix_mqr4_wide_dynamic_execute(
-                model, &slot->request.desc.matrix_mqr4,
-                &trace, &progress);
+            status = slot->request.desc.matrix_mqr4.descriptor_version ==
+                    NPU_MATRIX_MQR4_DESC_VERSION_TILED
+                ? npu_matrix_mqr4_tiled_execute(
+                    model, &slot->request.desc.matrix_mqr4,
+                    &trace, &progress)
+                : npu_matrix_mqr4_wide_dynamic_execute(
+                    model, &slot->request.desc.matrix_mqr4,
+                    &trace, &progress);
         } else {
             status = npu_matrix_execute(model, opcode,
                                         &slot->request.desc.matrix,

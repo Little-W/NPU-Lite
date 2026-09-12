@@ -11,7 +11,13 @@ from compiler.traditional import npu_assembler
 from compiler.tvm_backend.awq_w4a8_lowering import (
     AWQ_REVERSE_ORDER,
     MatrixRequantProfileWindow,
+    build_mqr4_v2_tiled_document,
     lower_awq_w4a8_linear,
+    mqr4_v2_l1_capacity,
+    pack_m4ts_v2_initial_state,
+    pack_mqr4_v2_fixed_profile,
+    pack_mqr4_v2_tiled_profiles,
+    reorder_mqr4_v2_weight_panels,
     unpack_awq_gemm,
 )
 from compiler.tvm_backend.quantization_contract import (
@@ -592,6 +598,103 @@ class AwqW4A8LoweringTests(unittest.TestCase):
                 group_size=128,
                 g_idx=np.zeros(codes.shape[0], dtype=np.int32),
             )
+
+    def test_mqr4_v2_profile_state_and_explicit_dma_graph(self) -> None:
+        scales = np.asarray([[0.0035] * 17, [0.00475] * 17], dtype=np.float64)
+        zeros = np.asarray([[-3] * 17, [2] * 17], dtype=np.int8)
+        profile = pack_mqr4_v2_fixed_profile(scales, zeros)
+        self.assertEqual(len(profile), 64 + 2 * 17 * 8)
+        self.assertEqual(struct.unpack_from("<8I", profile, 0),
+                         (0x3452514D, 2, 128, 2, 17, 0, 0, 8))
+        multiplier, shift, zero, reserved0, reserved1 = struct.unpack_from(
+            "<iBbBB", profile, 64
+        )
+        self.assertGreaterEqual(multiplier, 1 << 30)
+        self.assertLess(multiplier, 1 << 31)
+        self.assertGreater(shift, 0)
+        self.assertEqual((zero, reserved0, reserved1), (-3, 0, 0))
+        tiled_profile, profile_offsets = pack_mqr4_v2_tiled_profiles(
+            scales, zeros
+        )
+        self.assertEqual(profile_offsets, (0, 320))
+        self.assertEqual(len(tiled_profile), 400)
+        self.assertEqual(struct.unpack_from("<I", tiled_profile, 16)[0], 17)
+        self.assertEqual(struct.unpack_from("<I", tiled_profile, 320 + 16)[0], 17)
+        panels = b"".join(bytes((index,)) * 1024 for index in range(4))
+        reordered = reorder_mqr4_v2_weight_panels(
+            panels, group_count=2, n=17
+        )
+        self.assertEqual(
+            [reordered[index * 1024] for index in range(4)], [0, 2, 1, 3]
+        )
+
+        down_capacity = mqr4_v2_l1_capacity(4864, 896)
+        lm_head_capacity = mqr4_v2_l1_capacity(896, 151936)
+        self.assertEqual(down_capacity["weights"], 38 * 1024)
+        self.assertEqual(lm_head_capacity["summaries"], 9496 * 32)
+        self.assertTrue(down_capacity["fits_one_mib"])
+        self.assertTrue(lm_head_capacity["fits_one_mib"])
+
+        state = pack_m4ts_v2_initial_state(total_tiles=2, clipping_ratio=0.93)
+        self.assertEqual(len(state), 64)
+        self.assertEqual(struct.unpack_from("<IIII", state),
+                         (0x5354344D, 2, 0, 2))
+        self.assertAlmostEqual(struct.unpack_from("<f", state, 20)[0], 0.93)
+        self.assertEqual(state[16:20], bytes(4))
+        self.assertEqual(state[24:], bytes(40))
+
+        document = build_mqr4_v2_tiled_document(
+            name="n17k256", k=256, n=17,
+            source_ddr=0x100000, weight_ddr=0x110000,
+            profile_ddr=0x120000, state_ddr=0x130000,
+            output_ddr=0x140000, descriptor_ddr=0x150000,
+            wide_spill_ddr=0x160000, shift_spill_ddr=0x170000,
+            source_l1=0x1000, weight_l1=0x10000,
+            profile_l1=0x12000, state_l1=0x14000,
+            codes_l1=0x14100, wide_l1=0x15000,
+            shifts_l1=0x15200, summaries_l1=0x15300,
+            output_l1=0x15400, output_scale_l1=0x15500,
+        )
+        operations, commands = npu_assembler.compile_document(document)
+        self.assertEqual(len(commands), 22 * 16)
+        self.assertEqual(sum(item.engine == "dma" for item in operations), 16)
+        self.assertEqual(sum(item.engine == "complex" for item in operations), 1)
+        self.assertEqual(sum(item.engine == "matrix" for item in operations), 5)
+        self.assertEqual(operations[2].engine_opcode, 0x91)
+        self.assertTrue(all(
+            item.engine_opcode == 0x20
+            for item in operations if item.engine == "dma"
+        ))
+        self.assertTrue(all(
+            item.engine_opcode == 0x47
+            for item in operations if item.engine == "matrix"
+        ))
+        self.assertEqual(len({item.descriptor_addr for item in operations
+                              if item.descriptor}), 6)
+        dynamic = operations[2].descriptor
+        self.assertEqual(struct.unpack_from("<I", dynamic, 0x38)[0], 0x11046)
+        self.assertEqual(struct.unpack_from("<IIII", dynamic, 0x40),
+                         (1, 256, 256, 24))
+        matrix_descriptors = [
+            item.descriptor for item in operations if item.engine == "matrix"
+        ]
+        self.assertEqual([struct.unpack_from("<I", item, 0x58)[0]
+                          for item in matrix_descriptors], [1, 1, 2, 3, 3])
+        self.assertTrue(all(struct.unpack_from("<I", item, 0xB4)[0] == 0
+                            for item in matrix_descriptors))
+        self.assertEqual(
+            [struct.unpack_from("<Q", item, 0x68)[0]
+             for item in matrix_descriptors[:2]], [2048, 2048]
+        )
+        self.assertEqual(
+            [struct.unpack_from("<Q", item, 0x70)[0]
+             for item in matrix_descriptors[:2]], [320, 80]
+        )
+        names = [item.name for item in operations]
+        self.assertLess(names.index("n17k256_dma_wide_spill_0"),
+                        names.index("n17k256_reduce_0"))
+        self.assertLess(names.index("n17k256_reduce_0"),
+                        names.index("n17k256_dma_wide_reload_0"))
 
 
 if __name__ == "__main__":
