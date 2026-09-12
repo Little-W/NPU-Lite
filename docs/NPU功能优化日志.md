@@ -3407,7 +3407,8 @@ bit-exact 用例，二者均经过真实 8 物理 PE Direct 子任务。CModel �
   28,126,301 cycles，仍低于 exact-4B profile 后约 37,905,678 DMA-active cycles。
 - `o_proj` 的 8-PE Direct compute 为 12,544 cycles；4 PE 后为 25,088。ACCUM
   task-active 由 29,344 增至约 41,888，加 REDUCE 70 与 FINAL 5,152 后 Matrix 为
-  47,110 cycles，满足 Matrix <60k。其 profile 由 53,760 B 减到 28,672 B，理想节省
+  47,110 cycles。该数值是单个 Linear 的周期，不是 LUT 面积，不能用于判断 Matrix 是否满足
+  `<60,000 LUT`。其 profile 由 53,760 B 减到 28,672 B，理想节省
   3,136 DDR cycles；compact-profile DMA active 约 62,980，仍长于 Matrix，因此 tile
   主体可继续隐藏 Direct。最后一个 tile 没有下一块 DMA 遮蔽，计入 224-cycle Direct tail 后，
   whole Linear 乐观估算为 70,790 cycles：11.3408 MAC/cycle，即 32-MAC 峰值的 35.44%。
@@ -3418,8 +3419,9 @@ bit-exact 用例，二者均经过真实 8 物理 PE Direct 子任务。CModel �
   493,961,216 MAC 对应 11.9036 MAC/cycle、32-MAC 峰值的 37.20%。该值仍比
   37,037,037-cycle 门槛高 4,459,766 cycles，而且尚未计入 Host FP32 block ops 与输出边界。
 - 以上是基于已测 task-active、逐 tile DMA 主导关系和 exact-4B 字节数的 roofline，不是新
-  CModel/RTL 实测。若 4-PE 版本同时把 scale lane 从 8 减到 4，scale task-active 还会增加，
-  该乐观下界需相应上调。
+  CModel/RTL 实测，也没有提供 4 PE Matrix 的综合面积结论。若采用四个 radix-4 32x24
+  scale 核，单次乘法按 12 拍、16 列按四 lane 分四批共 48 拍，仍可隐藏在 4 PE Direct 的
+  64 拍/group 内；最终结论必须由实现后的 CModel 周期和 Vivado LUT/WNS 共同确认。
 
 ### MQR4 M24 等价数学合同
 
