@@ -823,21 +823,18 @@ module npu_inline_desc_decode (
         numeric_cfg[7:6] = dst_dtype;
         numeric_cfg[12] = 1'b1;
 
-        /* Packed INT4 is a Direct-array-only Matrix contract.  Ordinary
-         * Matrix opcodes continue to use matrix_mul_input_dtype_valid(),
-         * which deliberately accepts only INT8 and INT16. */
+        /* W4A8 keeps packed INT4 exclusively on B.  Matrix activations use
+         * INT8 or INT16; the former same-dtype W4A4 contract is retired. */
         valid_o = valid_o &&
-          (matrix_mul_input_dtype_valid(src_dtype) ||
-           src_dtype == NPU_DTYPE_INT4) &&
+          matrix_mul_input_dtype_valid(src_dtype) &&
           direct_m >= 32'd1 && direct_m <= 32'd16 &&
           direct_n >= 32'd1 && direct_n <= 32'd16 &&
           direct_k != 0 &&
-          ((src_dtype == NPU_DTYPE_INT4 && direct_k <= 32'd511) ||
-           (src_dtype == NPU_DTYPE_INT8 && payload[3] &&
+          ((src_dtype == NPU_DTYPE_INT8 && payload[3] &&
             direct_k <= 32'd4864) ||
            (src_dtype == NPU_DTYPE_INT8 && !payload[3] && payload[5] &&
             direct_k <= 32'd2048) ||
-           (src_dtype != NPU_DTYPE_INT4 && !payload[3] && !payload[5] &&
+           (!payload[3] && !payload[5] &&
             direct_k <= 32'd16384)) &&
           (!payload[3] || src_dtype == NPU_DTYPE_INT8) &&
           (!payload[5] || src_dtype == NPU_DTYPE_INT8) &&
@@ -878,8 +875,6 @@ module npu_inline_desc_decode (
         desc_flat_o[16'h50 * 8 +: 32] = 32'd16;
         desc_flat_o[16'h54 * 8 +: 32] = 32'd16;
         unique case (src_dtype)
-          NPU_DTYPE_INT4:
-            desc_flat_o[16'h58 * 8 +: 32] = 32'd16;
           NPU_DTYPE_INT8:
             desc_flat_o[16'h58 * 8 +: 32] = payload[3] ? 32'd8 : 32'd4;
           default:
@@ -900,9 +895,6 @@ module npu_inline_desc_decode (
           desc_flat_o[16'h60 * 8 +: 32] = direct_group_count << 7;
         end else begin
           unique case (src_dtype)
-            NPU_DTYPE_INT4:
-              desc_flat_o[16'h60 * 8 +: 32] =
-                (direct_group_count * direct_m) << 3;
             NPU_DTYPE_INT8:
               desc_flat_o[16'h60 * 8 +: 32] = direct_group_count *
                 (payload[3]
@@ -915,8 +907,6 @@ module npu_inline_desc_decode (
           endcase
         end
         unique case (src_dtype)
-          NPU_DTYPE_INT4:
-            desc_flat_o[16'h64 * 8 +: 32] = direct_group_count << 7;
           NPU_DTYPE_INT8:
             desc_flat_o[16'h64 * 8 +: 32] = direct_group_count << 6;
           default:

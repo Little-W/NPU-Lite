@@ -986,7 +986,7 @@ class EndToEndCompilerTests(unittest.TestCase):
             operation["planning"]["w4a8"]
             and operation["planning"]["dtype"] == "int8"
             and operation["planning"]["weight_dtype"] == "int4"
-            and operation["planning"]["logical_macs_per_cycle"] == 128
+            and operation["planning"]["logical_macs_per_cycle"] == 32
             for operation in matrix_operations
         ))
         assembled = [
@@ -1094,50 +1094,10 @@ class EndToEndCompilerTests(unittest.TestCase):
             ],
             "outputs": ["y"],
         }
-        result = compiler.compile_model_document(
-            document, compiler.TargetConfig()
-        )
-        matrix_operations = [
-            operation
-            for operation in result.runtime["operations"]
-            if operation["engine"] == "matrix"
-        ]
-        self.assertEqual(len(matrix_operations), 2)
-        self.assertTrue(all(
-            operation["planning"]["selection_reason"]
-            == "decode_m1_int4_uses_compact_a"
-            for operation in matrix_operations
-        ))
-        self.assertTrue(all(
-            operation["planning"]["compact_a"]
-            for operation in matrix_operations
-        ))
-        self.assertTrue(all(
-            operation["planning"]["compact_c"]
-            for operation in matrix_operations
-        ))
-        self.assertEqual(result.runtime["direct_panels"], [])
-        compact = result.tensors["__direct_projection_a"]
-        self.assertEqual(compact.layout, "direct_compact_a")
-        self.assertEqual(compact.storage_bytes, 16)
-        self.assertEqual(compact.ddr_region, result.tensors["x"].ddr_region)
-        self.assertEqual(compact.ddr_offset, result.tensors["x"].ddr_offset)
-        compact_c = result.tensors["__direct_projection_c"]
-        self.assertEqual(compact_c.layout, "direct_compact_c")
-        self.assertEqual(compact_c.storage_bytes, 128)
-        self.assertIsNone(compact_c.ddr_region)
-        self.assertIsNone(compact_c.ddr_offset)
-        self.assertIsNotNone(result.tensors["y"].l1_addr)
-        linearize = [
-            operation
-            for operation in result.runtime["operations"]
-            if operation["name"] == "__direct_linearize_projection_c"
-        ]
-        self.assertEqual(len(linearize), 1)
-        self.assertEqual(
-            linearize[0]["planning"]["layout_conversion"],
-            "direct_compact_c_to_linear",
-        )
+        with self.assertRaises(npu_assembler.CompileError):
+            compiler.compile_model_document(
+                document, compiler.TargetConfig()
+            )
 
     def test_direct_only_io_does_not_limit_qwen_column_reuse(self) -> None:
         document = {
@@ -3469,8 +3429,8 @@ class EndToEndCompilerTests(unittest.TestCase):
                 "arithmetic_group_rows": 4,
                 "arithmetic_group_columns": 2,
                 "arithmetic_group_count": 8,
-                "outer_pe_count": 8,
-                "outer_base_multiplier_count": 128,
+                "outer_pe_count": 4,
+                "outer_base_multiplier_count": 64,
                 "task_entries": 10,
             }
             for name, value in expected.items():
@@ -3516,8 +3476,8 @@ class EndToEndCompilerTests(unittest.TestCase):
                 "#define MODEL_MODEL_BASE_MUL_ROWS 16u",
                 "#define MODEL_MODEL_BASE_MUL_COLS 8u",
                 "#define MODEL_MODEL_ARITHMETIC_GROUP_COUNT 8u",
-                "#define MODEL_MODEL_OUTER_PE_COUNT 8u",
-                "#define MODEL_MODEL_OUTER_BASE_MULTIPLIER_COUNT 128u",
+                "#define MODEL_MODEL_OUTER_PE_COUNT 4u",
+                "#define MODEL_MODEL_OUTER_BASE_MULTIPLIER_COUNT 64u",
                 "#define MODEL_MODEL_TASK_ENTRIES 10u",
             ):
                 self.assertIn(text, header)
@@ -3534,10 +3494,10 @@ class EndToEndCompilerTests(unittest.TestCase):
             self.assertEqual(
                 manifest["target_config"]["arithmetic_group_count"], 8
             )
-            self.assertEqual(manifest["target_config"]["outer_pe_count"], 8)
+            self.assertEqual(manifest["target_config"]["outer_pe_count"], 4)
             self.assertEqual(
                 manifest["target_config"]["outer_base_multiplier_count"],
-                128,
+                64,
             )
             self.assertEqual(
                 manifest["target_config"]["ddr_bytes"], 0x300000

@@ -3465,3 +3465,12 @@ bit-exact 用例，二者均经过真实 8 物理 PE Direct 子任务。CModel �
   FINAL 由两个共享 32×24 limb 组成 64×24。低于 24 bit 会成为新的近似量化，必须先通过
   persistent-logit 与三轮语义门禁；当前 scale 核不是面积主因时，不以降低模型精度换取少量
   multiplier register/迭代拍。
+
+## 2026-09-12：Matrix 最小合同收敛为 W4A8，并缩减为 4 个物理 PE
+
+- 删除同类型 W4A4 Matrix 数据路径及其四条 signed16 K 累加 lane；保留 packed INT4 存储 ABI、W4A8/W6A8 权重读取、INT4 输出重量化以及 Integer Vector 的 INT4 功能。Direct、inline decode、driver、CModel 和编译器现在都拒绝 A/B 同为 INT4，Matrix 的最小乘法合同为 A=INT8、B=packed INT4 的 W4A8。
+- 每个物理 PE 继续复用 16 个 4×4 叶乘法器：W4A8/W6A8/同类型 INT8 使用两条 signed32 累加 lane，INT16 使用一条 signed64 lane。W4A8 在 K=4864 时最坏绝对累加值为 4,980,736，signed32 有充分裕量；没有为了节省面积引入会在 K=128 或 K=4864 溢出的 signed16 跨 K 累加。INT16 内部累加虽为 signed64，当前归一化和阵列输出仍为 signed48，该接口上限作为后续设计缺口保留。
+- 物理阵列由 8 PE 改为 4 PE；一个 16-lane 逻辑 step 分四个连续物理 phase 执行，每个 PE 保存四组逻辑 context bank，外部 N=16、4×4/2×8/1×16 拓扑和结果格式不变。100 MHz 峰值调整为 W4A8 32、W8A8 16、W16A16 4 MAC/cycle；W6A8 为 16 MAC/cycle。CModel Direct/MQR4 周期模型和编译器制品中的 PE/leaf/峰值元数据同步更新。
+- 分段累加器比较了显式四段 16-bit 串接与单条 64-bit carry-chain 加 lane-boundary mask 两种写法。`xc7a200t-3`、100 MHz、单 PE `ACCUM_CONTEXTS=1` OOC：显式 slice 为 758 LUT/227 FF、WNS +0.466 ns；mask 写法为 755 LUT/227 FF、WNS +2.491 ns，因此保留 mask 写法。该 probe 不包含阵列 64-context 的四读口 mux，不能据此宣称 Direct 或全 Matrix 面积线性减半。
+- A/B FIFO 只在第四物理 phase 真正消费时发出 pop；A-cache reservation 也只按该实际 pop 释放。Direct 的结果捕获从旧两 phase 对应的 3 级延迟扩展为 5 级，保证 phase3 的 PE product 写回后才采样 16-lane 结果。该修复消除了 W4A8 Direct/MQR4 从逻辑列 8 开始的提前采样误差。
+- 定向验证通过：分段加法器 100k 随机向量/模式、PE 400k 随机周期、4-PE 四相位阵列、Direct A-cache credit、完整 Direct array、MQR4 K=256/N=17 和 Matrix wrapper 均通过；CModel 44 项、driver 全量及 compiler Target/Direct 回归通过。MQR4 executable 记录 `direct=4`、`pe_issue=64`，并通过 dense shift=64 边界。

@@ -1,7 +1,7 @@
 `timescale 1ns/1ps
 
-/* End-to-end MQR4 v2 execution test.  The Matrix wrapper owns eight physical
- * 4x4 base multipliers (8x16 logical base shape); MQR4 must issue the existing
+/* End-to-end MQR4 v2 execution test.  The Matrix wrapper owns four physical
+ * PEs behind a sixteen-lane logical interface; MQR4 must issue the existing
  * Direct W4A8 path rather than instantiate a second multiply array. */
 module tb_npu_matrix_mqr4_engine;
   import npu_engine_pkg::*;

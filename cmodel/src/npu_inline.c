@@ -754,18 +754,15 @@ static npu_status_t npu_inline_decode_matrix(
             (desc->direct_b_int4 != 0u && desc->direct_b_q6 != 0u) ||
             (desc->direct_b_int4 != 0u && a_dtype != NPU_DTYPE_INT8) ||
             (desc->direct_b_q6 != 0u && a_dtype != NPU_DTYPE_INT8) ||
-            !((a_dtype == NPU_DTYPE_INT4) ||
-              (a_dtype == NPU_DTYPE_INT8) ||
+            !((a_dtype == NPU_DTYPE_INT8) ||
               (a_dtype == NPU_DTYPE_INT16)) ||
             desc->m == 0u || desc->m > 16u ||
             desc->n == 0u || desc->n > 16u || desc->k == 0u ||
-            (a_dtype == NPU_DTYPE_INT4
-                 ? desc->k > 511u
-                 : (desc->direct_b_int4 != 0u
+            (desc->direct_b_int4 != 0u
                         ? desc->k > 4864u
                         : (desc->direct_b_q6 != 0u
                                ? desc->k > 2048u
-                               : desc->k > 16384u)))) {
+                               : desc->k > 16384u))) {
             return NPU_STATUS_BAD_DESC;
         }
         if (desc->direct_compact_c != 0u && desc->m != 1u) {
@@ -797,17 +794,14 @@ static npu_status_t npu_inline_decode_matrix(
         }
         group_count = desc->direct_b_int4 != 0u
             ? (desc->k + 7u) / 8u
-            : (a_dtype == NPU_DTYPE_INT4
-            ? (desc->k + 15u) / 16u
             : (a_dtype == NPU_DTYPE_INT8
-                   ? (desc->k + 3u) / 4u : desc->k));
+                   ? (desc->k + 3u) / 4u : desc->k);
         a_tiles = ((uint64_t)desc->m + 15u) / 16u;
         b_tiles = ((uint64_t)desc->n + 15u) / 16u;
         c_tiles = a_tiles * b_tiles;
         if (desc->direct_compact_a == 0u) {
             a_tile_bytes = (uint64_t)group_count * 128u;
-        } else if (desc->direct_b_int4 != 0u ||
-                   a_dtype == NPU_DTYPE_INT4) {
+        } else if (desc->direct_b_int4 != 0u) {
             a_tile_bytes = (uint64_t)group_count * desc->m * 8u;
         } else if (a_dtype == NPU_DTYPE_INT8) {
             a_tile_bytes = (uint64_t)group_count *
@@ -819,9 +813,7 @@ static npu_status_t npu_inline_decode_matrix(
         b_tile_bytes = (uint64_t)group_count *
             (desc->direct_b_int4 != 0u
                  ? 64u
-                 : (a_dtype == NPU_DTYPE_INT4
-                        ? 128u
-                        : (a_dtype == NPU_DTYPE_INT8 ? 64u : 32u)));
+                 : (a_dtype == NPU_DTYPE_INT8 ? 64u : 32u));
         region_a = a_tiles * a_tile_bytes;
         region_b = b_tiles * b_tile_bytes;
         region_c = (desc->direct_q4_block_partials != 0u ||

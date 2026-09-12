@@ -136,10 +136,12 @@ module npu_matrix_direct_array_datapath (
   logic [2:0] accum_load_pair_q;
   logic [16*64-1:0] accum_load_data_q;
 
-  logic [2:0] result_capture_valid_q;
-  logic [3:0] result_capture_context_q [0:2];
-  logic [3:0] result_capture_a_group_q [0:2];
-  logic [1:0] result_capture_b_group_q [0:2];
+  /* Four physical phases plus the PE product register must retire before
+   * the logical sixteen-lane result is sampled. */
+  logic [4:0] result_capture_valid_q;
+  logic [3:0] result_capture_context_q [0:4];
+  logic [3:0] result_capture_a_group_q [0:4];
+  logic [1:0] result_capture_b_group_q [0:4];
   logic signed [47:0] result_tile_q [0:255];
 
   logic [1:0] accum_load_last_a_group;
@@ -152,7 +154,6 @@ module npu_matrix_direct_array_datapath (
   logic a_cache_ingress_push;
 
   wire uop_dtype_supported =
-    array_uop_dtype_i == NPU_DTYPE_INT4 ||
     array_uop_dtype_i == NPU_DTYPE_INT8 ||
     array_uop_dtype_i == NPU_DTYPE_INT16;
   wire uop_outer_request_supported =
@@ -178,14 +179,7 @@ module npu_matrix_direct_array_datapath (
   always @* begin
     panel_a_roots = '0;
     panel_b_roots = '0;
-    if (dtype_i == NPU_DTYPE_INT4) begin
-      for (integer row = 0; row < 16; row++)
-        panel_a_roots[row*64 +: 64] =
-          operand_panel_data_i[row*64 +: 64];
-      for (integer col = 0; col < 16; col++)
-        panel_b_roots[col*64 +: 64] =
-          operand_panel_data_i[(16+col)*64 +: 64];
-    end else if (dtype_i == NPU_DTYPE_INT8 && w4a8_i) begin
+    if (dtype_i == NPU_DTYPE_INT8 && w4a8_i) begin
       for (integer row = 0; row < 16; row++)
         panel_a_roots[row*64 +: 64] =
           operand_panel_data_i[row*64 +: 64];
@@ -292,7 +286,7 @@ module npu_matrix_direct_array_datapath (
     array_pe_enable = 16'd0;
     array_accum_load_valid = accum_load_active_q;
     array_accum_control_context = 4'd0;
-    array_accum_read_context = result_capture_context_q[2];
+    array_accum_read_context = result_capture_context_q[4];
     array_accum_load_mask = 16'd0;
     array_accum_load_data = '0;
 
@@ -472,12 +466,15 @@ module npu_matrix_direct_array_datapath (
    * FIFO entries plus that staged/in-flight response.  This restores the
    * three-group prefetch needed to hide L1 response latency without relying
    * on controller request distance as a safety proof. */
-  assign a_cache_array_pop = use_a_cache_i && direct_step_accept &&
-    compute_last_context_i;
   assign a_cache_ingress_push = use_a_cache_i && array_a_valid &&
     array_a_ready;
-  assign a_cache_read_ready_o =
-    a_cache_reservation_count_q < 2'd3 || a_cache_array_pop;
+  /* Do not spend a pop credit combinationally.  The array FIFO's ready path
+   * is intentionally cut, so a root popped this edge may not free its input
+   * slot until the following edge.  Issuing a replacement read at count=3
+   * could therefore return while the single response staging slot is still
+   * occupied.  The registered count observes the pop one cycle later and
+   * reopens issue without risking a second staging entry. */
+  assign a_cache_read_ready_o = a_cache_reservation_count_q < 2'd3;
 
   always @* begin
     array_uop_rsp_low_o = '0;
@@ -563,7 +560,9 @@ module npu_matrix_direct_array_datapath (
     .accums_o(array_accums),
     .physical_step_active_o(array_physical_step_active),
     .physical_active_pe_count_o(array_physical_active_pe_count),
-    .pipeline_pending_o(array_pipeline_pending)
+    .pipeline_pending_o(array_pipeline_pending),
+    .a_pop_o(a_cache_array_pop),
+    .b_pop_o()
   );
 
   /* The cache RAM is synchronous.  The cycle after an accepted B-only
@@ -644,16 +643,22 @@ module npu_matrix_direct_array_datapath (
 
   always_ff @(posedge clk_i or negedge reset_n) begin
     if (!reset_n) begin
-      result_capture_valid_q <= 3'b000;
+      result_capture_valid_q <= 5'b00000;
       result_capture_context_q[0] <= 4'd0;
       result_capture_context_q[1] <= 4'd0;
       result_capture_context_q[2] <= 4'd0;
+      result_capture_context_q[3] <= 4'd0;
+      result_capture_context_q[4] <= 4'd0;
       result_capture_a_group_q[0] <= 4'd0;
       result_capture_a_group_q[1] <= 4'd0;
       result_capture_a_group_q[2] <= 4'd0;
+      result_capture_a_group_q[3] <= 4'd0;
+      result_capture_a_group_q[4] <= 4'd0;
       result_capture_b_group_q[0] <= 2'd0;
       result_capture_b_group_q[1] <= 2'd0;
       result_capture_b_group_q[2] <= 2'd0;
+      result_capture_b_group_q[3] <= 2'd0;
+      result_capture_b_group_q[4] <= 2'd0;
       for (integer element = 0; element < 256; element++)
         result_tile_q[element] <= 48'sd0;
     end else begin
@@ -661,6 +666,8 @@ module npu_matrix_direct_array_datapath (
         direct_step_accept && compute_capture_result_i;
       result_capture_valid_q[1] <= result_capture_valid_q[0];
       result_capture_valid_q[2] <= result_capture_valid_q[1];
+      result_capture_valid_q[3] <= result_capture_valid_q[2];
+      result_capture_valid_q[4] <= result_capture_valid_q[3];
       if (direct_step_accept && compute_capture_result_i) begin
         result_capture_context_q[0] <= compute_context_i;
         result_capture_a_group_q[0] <= compute_a_group_i;
@@ -677,13 +684,23 @@ module npu_matrix_direct_array_datapath (
         result_capture_b_group_q[2] <= result_capture_b_group_q[1];
       end
       if (result_capture_valid_q[2]) begin
+        result_capture_context_q[3] <= result_capture_context_q[2];
+        result_capture_a_group_q[3] <= result_capture_a_group_q[2];
+        result_capture_b_group_q[3] <= result_capture_b_group_q[2];
+      end
+      if (result_capture_valid_q[3]) begin
+        result_capture_context_q[4] <= result_capture_context_q[3];
+        result_capture_a_group_q[4] <= result_capture_a_group_q[3];
+        result_capture_b_group_q[4] <= result_capture_b_group_q[3];
+      end
+      if (result_capture_valid_q[4]) begin
         case (topology_i)
           TOPOLOGY_4X4: begin
             for (integer local_row = 0; local_row < 4; local_row++) begin
               for (integer local_col = 0; local_col < 4; local_col++) begin
                 result_tile_q[
-                  (result_capture_a_group_q[2]*4+local_row)*16+
-                  result_capture_b_group_q[2]*4+local_col
+                  (result_capture_a_group_q[4]*4+local_row)*16+
+                  result_capture_b_group_q[4]*4+local_col
                 ] <= array_accums[(local_row*4+local_col)*48 +: 48];
               end
             end
@@ -692,15 +709,15 @@ module npu_matrix_direct_array_datapath (
             for (integer local_row = 0; local_row < 2; local_row++) begin
               for (integer local_col = 0; local_col < 8; local_col++) begin
                 result_tile_q[
-                  (result_capture_a_group_q[2]*2+local_row)*16+
-                  result_capture_b_group_q[2]*8+local_col
+                  (result_capture_a_group_q[4]*2+local_row)*16+
+                  result_capture_b_group_q[4]*8+local_col
                 ] <= array_accums[(local_row*8+local_col)*48 +: 48];
               end
             end
           end
           TOPOLOGY_1X16: begin
             for (integer local_col = 0; local_col < 16; local_col++) begin
-              result_tile_q[result_capture_a_group_q[2]*16+local_col] <=
+              result_tile_q[result_capture_a_group_q[4]*16+local_col] <=
                 array_accums[local_col*48 +: 48];
             end
           end
@@ -709,7 +726,7 @@ module npu_matrix_direct_array_datapath (
         endcase
       end
       if (accum_clear_i)
-        result_capture_valid_q <= 3'b000;
+        result_capture_valid_q <= 5'b00000;
     end
   end
 
@@ -770,7 +787,7 @@ module npu_matrix_direct_array_datapath (
       available_pe_slots_o <= 64'd0;
     end else if (compute_step_i || array_physical_step_active) begin
       compute_window_cycles_o <= compute_window_cycles_o + 1'b1;
-      available_pe_slots_o <= available_pe_slots_o + 64'd8;
+      available_pe_slots_o <= available_pe_slots_o + 64'd4;
       if (direct_step_accept) begin
         active_step_cycles_o <= active_step_cycles_o + 1'b1;
       end

@@ -1426,9 +1426,7 @@ static uint64_t npu_matrix_timing(const npu_model_t *model,
         uint64_t seed_phases;
         uint64_t per_tile;
 
-        if (desc->a.dtype == NPU_DTYPE_INT4) {
-            groups = npu_ceil_div_u64(desc->k, 16u);
-        } else if (desc->a.dtype == NPU_DTYPE_INT8) {
+        if (desc->a.dtype == NPU_DTYPE_INT8) {
             groups = npu_ceil_div_u64(
                 desc->k, desc->direct_b_int4 != 0u ? 8u : 4u);
         } else {
@@ -1445,17 +1443,17 @@ static uint64_t npu_matrix_timing(const npu_model_t *model,
             spatial_contexts = npu_timing_mul_limit(
                 seed_row_groups, npu_ceil_div_u64(desc->n, 4u));
         }
-        /* Eight physical PEs issue the sixteen logical lanes in two phases. */
+        /* Four physical PEs issue the sixteen logical lanes in four phases. */
         physical_steps = npu_timing_mul_limit(
-            npu_timing_mul_limit(groups, spatial_contexts), 2u);
+            npu_timing_mul_limit(groups, spatial_contexts), 4u);
         per_tile = npu_timing_add_limit(physical_steps, 12u);
 
         if (desc->direct_accumulate_c != 0u) {
-            /* Every packed C pair is loaded across the same two PE phases. */
+            /* Every packed C pair is loaded across four PE phases. */
             seed_phases = npu_timing_mul_limit(
                 npu_timing_mul_limit(
                     npu_ceil_div_u64(desc->n, 2u), seed_row_groups),
-                2u);
+                4u);
             per_tile = npu_timing_add_limit(per_tile, seed_phases);
         }
         /* One Direct-controller terminal cycle and two path-select cycles. */
@@ -1684,7 +1682,7 @@ uint64_t npu_estimate_task_cycles(const npu_model_t *model,
                 npu_timing_mul_limit(
                     npu_ceil_div_u64(desc->k, 8u),
                     npu_ceil_div_u64(desc->n, 16u)),
-                2u);
+                4u);
             uint64_t activation_phase = npu_timing_add_limit(
                 npu_timing_mul_limit(
                     npu_ceil_div_u64(desc->k, 8u), 2u),
@@ -1734,8 +1732,8 @@ uint64_t npu_estimate_task_cycles(const npu_model_t *model,
                 }
             } else {
             /*
-             * Match the existing eight-PE Direct W4A8 issue contract:
-             * sixteen logical columns are issued in two physical phases,
+             * Match the four-PE Direct W4A8 issue contract:
+             * sixteen logical columns are issued in four physical phases,
              * with eight K activations consumed per step.  Activation,
              * profile-scale, wide-reduce and final-RNE controller work is
              * charged separately.  DMA staging is accounted by explicit

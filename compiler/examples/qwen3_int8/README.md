@@ -163,7 +163,8 @@ conda run -n tf_2_18 python compiler/examples/qwen3_int8/run.py \
 
 ### Whole-Linear CModel PE utilization
 
-The named-weight runtime runner reports scheduler program cycles, overlapping
+The following figures are the archived eight-PE baseline; the current four-PE
+configuration requires a fresh end-to-end profile.  The named-weight runtime runner reports scheduler program cycles, overlapping
 per-stage task-active cycles, and the two physical-PE utilization denominators.
 For the real v20 layer-0 `o_proj` (`K=N=896`, one row), the complete-DMA
 ping-pong path is bit exact and executes 802,816 MACs in 166,998 program cycles:
@@ -184,7 +185,7 @@ spills and reloads those values through DDR between the two phases.  The real
 weight/profile streams remain explicit DMA commands and retain their ping-pong
 prefetch schedule.  On the real package, `o_proj` drops from 166,998 to 73,702
 architectural cycles and remains bit exact; its whole-Linear 64-MAC peak
-utilization rises from 7.5115% to 17.0199%.  This is a Linear milestone, not a
+utilization rose from 7.5115% to 17.0199% in that baseline.  This is a historical Linear milestone, not a
 complete-token throughput claim.
 
 Set `QWEN_MQR4_TOKEN_PROFILE=1` to print cumulative CModel Linear scheduler

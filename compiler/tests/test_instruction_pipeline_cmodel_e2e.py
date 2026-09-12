@@ -186,7 +186,7 @@ def _direct_matrix_requant_silu_description(rows: int) -> dict:
     }
 
 
-def _direct_matrix_int4_requant_description() -> tuple[dict, object]:
+def _direct_matrix_w4a8_requant_description() -> tuple[dict, object]:
     inner = 32
     columns = 17
     requant = integer_requant.prepare_qrequant_parameters(
@@ -194,9 +194,9 @@ def _direct_matrix_int4_requant_description() -> tuple[dict, object]:
     )
     return ({
         "schema_version": 1,
-        "model": {"name": "direct_matrix_int4_compact_c"},
+        "model": {"name": "direct_matrix_w4a8_compact_c"},
         "inputs": [
-            {"name": "x", "shape": [1, inner], "dtype": "int4"}
+            {"name": "x", "shape": [1, inner], "dtype": "int8"}
         ],
         "constants": [
             {
@@ -239,10 +239,10 @@ def _direct_matrix_int4_requant_description() -> tuple[dict, object]:
 
 
 class InstructionPipelineCModelEndToEndTests(unittest.TestCase):
-    def test_direct_m1_int4_compact_c_requantizes_without_host_panel(
+    def test_direct_m1_w4a8_compact_c_requantizes_without_host_panel(
         self,
     ) -> None:
-        description, requant = _direct_matrix_int4_requant_description()
+        description, requant = _direct_matrix_w4a8_requant_description()
         result = npu_model_compiler.compile_model_document(
             description,
             npu_model_compiler.TargetConfig(direct_array_enable=True),
@@ -264,7 +264,7 @@ class InstructionPipelineCModelEndToEndTests(unittest.TestCase):
             output = runtime.invoke_many(
                 result,
                 result.constant_image,
-                [pack_int4_rows(source)],
+                [source],
             )[0]
 
         np.testing.assert_array_equal(output, pack_int4_rows(expected))

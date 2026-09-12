@@ -223,8 +223,6 @@ module npu_matrix_direct_array_controller (
   endfunction
   always @* begin
     case (incoming_a_dtype)
-      NPU_DTYPE_INT4:
-        incoming_group_count = 15'((incoming_k + 32'd15) >> 4);
       NPU_DTYPE_INT8:
         incoming_group_count = incoming_w4a8
           ? 15'((incoming_k + 32'd7) >> 3)
@@ -256,13 +254,11 @@ module npu_matrix_direct_array_controller (
    * classifies the already-decoded direct opcode.
    */
   wire incoming_direct_opcode = opcode_i == NPU_MATRIX_DIRECT_GEMM;
-  /* Four signed16 INT4 lanes hold at most 128 products apiece.  Commands
-   * with larger K must be split by software and chained with accumulate_c,
-   * rather than silently overflowing an internal lane. */
-  wire incoming_k_supported = incoming_a_dtype == NPU_DTYPE_INT4
-    ? incoming_k <= 32'd511
-    : (incoming_w4a8 ? incoming_k <= 32'd4864
-                     : (incoming_w6a8 ? incoming_k <= 32'd2048 : 1'b1));
+  wire incoming_dtype_supported =
+    incoming_a_dtype == NPU_DTYPE_INT8 ||
+    incoming_a_dtype == NPU_DTYPE_INT16;
+  wire incoming_k_supported = incoming_w4a8 ? incoming_k <= 32'd4864
+    : (incoming_w6a8 ? incoming_k <= 32'd2048 : 1'b1);
   wire incoming_awq_grouped_valid = !incoming_awq_grouped_requant ||
     (incoming_w4a8 && incoming_m == 32'd1 && incoming_compact_c &&
      incoming_requant_enable && !incoming_q4_block_partials &&
@@ -278,7 +274,8 @@ module npu_matrix_direct_array_controller (
     incoming_m >= 32'd1 && incoming_m <= 32'd16 &&
     incoming_n >= 32'd1 && incoming_n <= 32'd16 && incoming_k != 32'd0;
   wire incoming_direct_valid = incoming_direct_opcode &&
-    incoming_dimensions_supported && incoming_k_supported &&
+    incoming_dtype_supported && incoming_dimensions_supported &&
+    incoming_k_supported &&
     incoming_awq_grouped_valid &&
     (!incoming_compact_c || incoming_m == 32'd1) &&
     (!incoming_q4_block_partials ||
@@ -486,8 +483,7 @@ module npu_matrix_direct_array_controller (
     .valid_o(quant_output_valid),
     .result_o(quant_result)
   );
-  wire use_a_cache = topology_q == TOPOLOGY_1X16 &&
-                     (dtype_q == NPU_DTYPE_INT4 || w4a8_q || w6a8_q);
+  wire use_a_cache = topology_q == TOPOLOGY_1X16 && (w4a8_q || w6a8_q);
   /* Limit B-panel distance for latency hiding.  It is deliberately not the
    * A-cache safety proof: actual B-only admission below also reserves the
    * datapath-owned cached-A ingress credit. */
@@ -496,8 +492,8 @@ module npu_matrix_direct_array_controller (
        compute_last_context_o &&
        request_group_q == compute_group_q + 15'd3);
 
-  /* Keep the opcode routed to this controller so an out-of-range INT4 K
-   * completes with BAD_DESC instead of falling through to another engine. */
+  /* Keep the opcode routed to this controller so malformed Direct commands
+   * complete with BAD_DESC instead of falling through to another engine. */
   assign task_supported_o = incoming_direct_opcode;
   assign task_ready_o = state_q == ST_IDLE;
   assign done_valid_o = state_q == ST_DONE;
@@ -778,8 +774,6 @@ module npu_matrix_direct_array_controller (
                 prior_result_q[entry_index] <= 32'sd0;
               end
               case (incoming_a_dtype)
-                NPU_DTYPE_INT4:
-                  compact_a_group_bytes_q <= {incoming_m[4:0], 3'b000};
                 NPU_DTYPE_INT8:
                   compact_a_group_bytes_q <= incoming_w4a8
                     ? {incoming_m[4:0], 3'b000}

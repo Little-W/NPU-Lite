@@ -39,6 +39,8 @@ module tb_npu_matrix_outer_pe_packed;
     .accum_control_context_i(1'b0),
     .accum_read_context_i(1'b0),
     .accum_read_alt_context_i(1'b0),
+    .accum_read_third_context_i(1'b0),
+    .accum_read_fourth_context_i(1'b0),
     .accum_load_value_i(accum_load_value),
     .output_shift_i(output_shift),
     .output_shift_value_i(output_shift_value),
@@ -50,6 +52,8 @@ module tb_npu_matrix_outer_pe_packed;
     .operand_b_i(operand_b),
     .accum_o(accum),
     .accum_alt_o(unused_alt_accum),
+    .accum_third_o(),
+    .accum_fourth_o(),
     .int8_accum_o(int8_accum),
     .int16_accum_o(int16_accum),
     .pipeline_pending_o(pipeline_pending)
@@ -70,13 +74,6 @@ module tb_npu_matrix_outer_pe_packed;
     begin
       total = 0;
       case (mode)
-        NPU_DTYPE_INT4: begin
-          for (integer lane = 0; lane < 16; lane++) begin
-            av = $signed({{28{a[lane*4+3]}}, a[lane*4 +: 4]});
-            bv = $signed({{28{b[lane*4+3]}}, b[lane*4 +: 4]});
-            total = total + av * bv;
-          end
-        end
         NPU_DTYPE_INT8: begin
           for (integer lane = 0; lane < (mixed_w4a8 ? 8 : 4); lane++) begin
             av = $signed({{24{a[lane*8+7]}}, a[lane*8 +: 8]});
@@ -108,7 +105,7 @@ module tb_npu_matrix_outer_pe_packed;
     output_shift = 1'b0;
     output_shift_value = 48'sd0;
     step_valid = 1'b0;
-    dtype = NPU_DTYPE_INT4;
+    dtype = NPU_DTYPE_INT8;
     w4a8 = 1'b0;
     w6a8 = 1'b0;
     operand_a = 64'd0;
@@ -134,14 +131,13 @@ module tb_npu_matrix_outer_pe_packed;
         accum_clear = 1'b1;
         w4a8 = 1'b0;
         w6a8 = 1'b0;
-        case ((cycle / 127) % 5)
-          0: dtype = NPU_DTYPE_INT4;
-          1: begin
+        case ((cycle / 127) % 4)
+          0: begin
             dtype = NPU_DTYPE_INT8;
             w4a8 = 1'b1;
           end
-          2: dtype = NPU_DTYPE_INT8;
-          3: begin
+          1: dtype = NPU_DTYPE_INT8;
+          2: begin
             dtype = NPU_DTYPE_INT8;
             w6a8 = 1'b1;
           end

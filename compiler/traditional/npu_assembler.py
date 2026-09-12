@@ -1243,12 +1243,10 @@ def encode_matrix_payload(
     )
     b_dtype = tensor_dtype(b, common.get("src1_dtype", a_dtype), f"{location}.src1")
     c_dtype = tensor_dtype(c, common.get("dst_dtype", a_dtype), f"{location}.dst")
-    if a_dtype not in ("int8", "int16") and not (
-        opcode_name == "DIRECT_GEMM" and a_dtype == "int4"
-    ):
+    if a_dtype not in ("int8", "int16"):
         raise fail(
             f"{location}.src0.dtype",
-            "matrix input A must use int8 or int16; DIRECT_GEMM also accepts int4",
+            "matrix input A must use int8 or int16; use INT8 A and INT4 B for W4A8",
         )
     direct_w4a8 = (
         opcode_name == "DIRECT_GEMM"
@@ -1332,9 +1330,7 @@ def encode_matrix_payload(
             )
         m = parse_int(fields.get("m"), f"{location}.m", 1, 16)
         n = parse_int(fields.get("n"), f"{location}.n", 1, 16)
-        if a_dtype == "int4":
-            maximum_k = 511
-        elif direct_w4a8:
+        if direct_w4a8:
             maximum_k = 4864
         elif direct_w6a8:
             maximum_k = 2048

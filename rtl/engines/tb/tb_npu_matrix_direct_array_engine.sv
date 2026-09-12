@@ -561,7 +561,7 @@ module tb_npu_matrix_direct_array_engine;
       if (active_step_cycles != 64'((k_size / 128) * 16) ||
           active_pe_slots != 64'((k_size / 128) * 256) ||
           (!panel_gaps &&
-           (compute_window_cycles != 64'((k_size / 128) * 32) ||
+           (compute_window_cycles != 64'((k_size / 128) * 64) ||
             available_pe_slots != 64'((k_size / 128) * 256))) ||
           (panel_gaps && available_pe_slots < active_pe_slots))
         $fatal(1,
@@ -1135,21 +1135,21 @@ module tb_npu_matrix_direct_array_engine;
                expected_groups * expected_contexts);
       if (!panel_gaps &&
           (compute_window_cycles <
-             expected_groups * expected_contexts ||
+             expected_groups * expected_contexts * 4 ||
            compute_window_cycles >
-             expected_groups * expected_contexts * 2))
-        $fatal(1, "%s eight-PE compute window=%0d outside [%0d,%0d]",
+             expected_groups * expected_contexts * 5))
+        $fatal(1, "%s four-PE compute window=%0d outside [%0d,%0d]",
                label, compute_window_cycles,
-               expected_groups * expected_contexts,
-               expected_groups * expected_contexts * 2);
+               expected_groups * expected_contexts * 4,
+               expected_groups * expected_contexts * 5);
       if (active_pe_slots !=
           expected_groups * m_size * n_size)
         $fatal(1, "%s active PE slots=%0d expected=%0d", label,
                active_pe_slots,
                expected_groups * m_size * n_size);
-      if (available_pe_slots != compute_window_cycles * 8)
+      if (available_pe_slots != compute_window_cycles * 4)
         $fatal(1, "%s available PE slots=%0d window-derived=%0d", label,
-               available_pe_slots, compute_window_cycles * 8);
+               available_pe_slots, compute_window_cycles * 4);
       if ((dtype == npu_engine_pkg::NPU_DTYPE_INT4 || b_int4 ||
            q6_block_partials) &&
           m_size == 1) begin
@@ -1219,7 +1219,7 @@ module tb_npu_matrix_direct_array_engine;
     end
   endtask
 
-  task automatic run_int4_k_limit_reject;
+  task automatic run_w4a4_contract_reject;
     integer timeout;
     begin
       desc = '0;
@@ -1228,10 +1228,10 @@ module tb_npu_matrix_direct_array_engine;
                       npu_engine_pkg::NPU_DTYPE_INT32,
                       npu_engine_pkg::NPU_DTYPE_INT4,
                       npu_engine_pkg::NPU_DTYPE_INT4});
-      set_word('h48, 32'd512);
+      set_word('h48, 32'd17);
       #1;
       if (!task_supported)
-        $fatal(1, "INT4 K limit descriptor escaped Direct routing");
+        $fatal(1, "retired W4A4 descriptor escaped Direct routing");
       @(negedge clk);
       task_valid = 1'b1;
       @(negedge clk);
@@ -1242,8 +1242,8 @@ module tb_npu_matrix_direct_array_engine;
         timeout++;
       end
       if (!done_valid || done_status != npu_engine_pkg::NPU_STATUS_BAD_DESC)
-        $fatal(1, "INT4 K=512 was not rejected status=%0d", done_status);
-      $display("DIRECT_ARRAY_INT4_K_LIMIT_PASS");
+        $fatal(1, "W4A4 descriptor was not rejected status=%0d", done_status);
+      $display("DIRECT_ARRAY_W4A4_REJECT_PASS");
       @(negedge clk);
     end
   endtask
@@ -1273,11 +1273,11 @@ module tb_npu_matrix_direct_array_engine;
       end
       if (!array_uop_rsp_valid)
         $fatal(1, "array micro-op response timeout");
-      if (cycle_count - accept_cycle < 5 ||
-          cycle_count - accept_cycle > 6)
+      if (cycle_count - accept_cycle < 7 ||
+          cycle_count - accept_cycle > 8)
         $fatal(
           1,
-          "array micro-op latency=%0d expected 5..6 cycles",
+          "array micro-op latency=%0d expected 7..8 cycles",
           cycle_count - accept_cycle
         );
     end
@@ -1400,12 +1400,6 @@ module tb_npu_matrix_direct_array_engine;
     run_w4a8_grouped_requant_case(1024, "qwen_k1024");
     run_w4a8_grouped_requant_case(1280, "qwen_k1280");
     run_w4a8_grouped_requant_case(4864, "qwen_down_proj_k4864");
-    run_case(npu_engine_pkg::NPU_DTYPE_INT4, 1, 16, 32, 0, 1'b1, 1'b1,
-             "int4_decode_m1_compact_a");
-    run_case(npu_engine_pkg::NPU_DTYPE_INT4, 1, 13, 17, -12345, 1'b1, 1'b1,
-             "int4_decode_m1_compact_c_accumulate");
-    run_case(npu_engine_pkg::NPU_DTYPE_INT4, 4, 13, 17, 0, 1'b1, 1'b0,
-             "int4_general_compact_a");
     run_case(npu_engine_pkg::NPU_DTYPE_INT8, 7, 11, 9, 0, 1'b1, 1'b0,
              "int8_general_compact_a");
     run_case(npu_engine_pkg::NPU_DTYPE_INT8, 4, 13, 17, 0, 1'b1, 1'b0,
@@ -1422,26 +1416,11 @@ module tb_npu_matrix_direct_array_engine;
              "q6_native_w6a8_block_partials", 1'b0, 1'b0, 1'b1);
     run_case(npu_engine_pkg::NPU_DTYPE_INT16, 5, 9, 3, 0, 1'b1, 1'b0,
              "int16_general_compact_a");
-    run_case(npu_engine_pkg::NPU_DTYPE_INT4, 1, 16, 511, 0, 1'b0, 1'b0,
-             "int4_decode_m1_1x16");
-    run_case(npu_engine_pkg::NPU_DTYPE_INT4, 1, 16, 17, -12345, 1'b0, 1'b0,
-             "int4_decode_m1_accumulate");
     run_case(npu_engine_pkg::NPU_DTYPE_INT8, 2, 16, 33, 0, 1'b0, 1'b0,
              "int8_m2_2x8");
     run_case(npu_engine_pkg::NPU_DTYPE_INT8, 2, 16, 9, 12345, 1'b0, 1'b0,
              "int8_m2_accumulate");
-    run_case(npu_engine_pkg::NPU_DTYPE_INT4, 16, 16, 1, 0, 1'b0, 1'b0,
-             "int4_tail_k1");
-    run_case(npu_engine_pkg::NPU_DTYPE_INT4, 16, 16, 15, 0, 1'b0, 1'b0,
-             "int4_tail_k15");
-    run_case(npu_engine_pkg::NPU_DTYPE_INT4, 16, 16, 16, 0, 1'b0, 1'b0,
-             "int4_full_group_k16");
-    run_case(npu_engine_pkg::NPU_DTYPE_INT4, 16, 16, 17, -123456789, 1'b0,
-             1'b0,
-             "int4_accumulate_tail_k17");
-    run_case(npu_engine_pkg::NPU_DTYPE_INT4, 16, 16, 511, 0, 1'b0, 1'b0,
-             "int4_max_k511");
-    run_int4_k_limit_reject();
+    run_w4a4_contract_reject();
     run_case(npu_engine_pkg::NPU_DTYPE_INT8, 16, 16, 5, 0, 1'b0, 1'b0,
              "int8_single_tile_tail_k");
     run_case(npu_engine_pkg::NPU_DTYPE_INT8, 16, 16, 5, 37, 1'b0, 1'b0,

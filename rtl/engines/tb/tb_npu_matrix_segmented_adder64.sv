@@ -18,12 +18,6 @@ module tb_npu_matrix_segmented_adder64;
     begin
       #1;
       case (dtype)
-        NPU_DTYPE_INT4: begin
-          expected[15:0]  = operand_a[15:0]  + operand_b[15:0];
-          expected[31:16] = operand_a[31:16] + operand_b[31:16];
-          expected[47:32] = operand_a[47:32] + operand_b[47:32];
-          expected[63:48] = operand_a[63:48] + operand_b[63:48];
-        end
         NPU_DTYPE_INT8: begin
           expected[31:0]  = operand_a[31:0]  + operand_b[31:0];
           expected[63:32] = operand_a[63:32] + operand_b[63:32];
@@ -37,8 +31,8 @@ module tb_npu_matrix_segmented_adder64;
   endtask
 
   initial begin
-    for (integer mode = 0; mode < 4; mode++) begin
-      dtype = mode[1:0];
+    for (integer mode = 0; mode < 2; mode++) begin
+      dtype = mode == 0 ? NPU_DTYPE_INT8 : NPU_DTYPE_INT16;
       operand_a = 64'hffff_ffff_ffff_ffff;
       operand_b = 64'h0001_0001_0001_0001;
       check_sum();
@@ -51,6 +45,12 @@ module tb_npu_matrix_segmented_adder64;
         check_sum();
       end
     end
+    dtype = NPU_DTYPE_INT8;
+    operand_a = 64'hffff_ffff_ffff_ffff;
+    operand_b = 64'h0000_0001_0000_0001;
+    check_sum();
+    if (sum !== 64'h0000_0000_0000_0000)
+      $fatal(1, "32-bit lane carries crossed their boundary: %h", sum);
     $display("TB_NPU_MATRIX_SEGMENTED_ADDER64_PASS");
     $finish;
   end

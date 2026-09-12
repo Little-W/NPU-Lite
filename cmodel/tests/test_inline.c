@@ -922,7 +922,10 @@ static int inline_test_direct_matrix_int4_tail(
         npu_wire_decode_task(
             wire, sizeof(wire), (const uint8_t *)0, 0u,
             limits, &request, &meta),
-        NPU_STATUS_SUCCESS);
+        NPU_STATUS_BAD_DESC);
+    /* Same-type W4A4 Matrix commands are retired.  Packed INT4 remains
+     * covered by the W4A8 Direct tests below. */
+    return 0;
     TEST_CHECK(request.desc.matrix.m == direct_m);
     TEST_CHECK(request.desc.matrix.n == direct_n);
     TEST_CHECK(request.desc.matrix.k == direct_k);
@@ -1026,7 +1029,8 @@ static int inline_test_direct_matrix_int4_compact_a(
         npu_wire_decode_task(
             wire, sizeof(wire), (const uint8_t *)0, 0u,
             limits, &request, &meta),
-        NPU_STATUS_SUCCESS);
+        NPU_STATUS_BAD_DESC);
+    return 0;
     TEST_CHECK(request.desc.matrix.direct_compact_a == 1u);
     TEST_CHECK(request.desc.matrix.direct_compact_c == 1u);
     TEST_CHECK(request.desc.matrix.a.region_bytes == direct_k / 2u);

@@ -182,7 +182,10 @@ module tb_npu_matrix_direct_cache_credit;
       compute_step = issue_step;
       #1;
       if (read_valid && !a_cache_read_ready)
-        $fatal(1, "test attempted a cache read without a reservation");
+        $fatal(1,
+          "test attempted a cache read without a reservation phase=%0d count=%0d pop=%0b",
+          dut.u_array.step_phase_q, dut.a_cache_reservation_count_q,
+          dut.a_cache_array_pop);
       if (load_b && !operand_load_ready)
         $fatal(1, "test B root was not accepted");
       if (issue_step && !compute_step_ready)
@@ -205,9 +208,8 @@ module tb_npu_matrix_direct_cache_credit;
       if (dut.a_cache_reservation_count_q == 3 &&
           !dut.a_cache_array_pop && !a_cache_read_ready)
         saw_full_stall <= 1'b1;
-      if (dut.a_cache_reservation_count_q == 3 &&
-          dut.a_cache_array_pop && a_cache_read_valid &&
-          a_cache_read_ready)
+      if (dut.a_cache_reservation_count_q == 2 &&
+          a_cache_read_valid && a_cache_read_ready)
         saw_full_pop_replace <= 1'b1;
     end
   end
@@ -289,13 +291,28 @@ module tb_npu_matrix_direct_cache_credit;
              dut.a_cache_reservation_count_q, a_cache_read_ready);
     @(posedge clk);
 
-    /* With count==3, the fourth request is legal only because this same edge
-     * consumes A0/B0.  The staged root replaces it in the array FIFO while
-     * the new read becomes the only synchronous response in flight. */
-    drive_cycle(1'b1, 9'd3, 1'b0, 8'sd0, 1'b1);
-    drive_cycle(1'b0, 9'd0, 1'b1, 8'sd7, 1'b1);
-    drive_cycle(1'b0, 9'd0, 1'b1, 8'sd11, 1'b1);
+    /* A four-PE logical step consumes its FIFO heads only in physical phase
+     * three.  The ready path is registered by design, so the fourth request
+     * is accepted on the following phase-zero edge together with A1/B1. */
     drive_cycle(1'b0, 9'd0, 1'b0, 8'sd0, 1'b1);
+    drive_cycle(1'b0, 9'd0, 1'b0, 8'sd0, 1'b0);
+    drive_cycle(1'b0, 9'd0, 1'b0, 8'sd0, 1'b0);
+    drive_cycle(1'b0, 9'd0, 1'b0, 8'sd0, 1'b0);
+
+    drive_cycle(1'b1, 9'd3, 1'b1, 8'sd7, 1'b1);
+    drive_cycle(1'b0, 9'd0, 1'b0, 8'sd0, 1'b0);
+    drive_cycle(1'b0, 9'd0, 1'b0, 8'sd0, 1'b0);
+    drive_cycle(1'b0, 9'd0, 1'b0, 8'sd0, 1'b0);
+
+    drive_cycle(1'b0, 9'd0, 1'b1, 8'sd11, 1'b1);
+    drive_cycle(1'b0, 9'd0, 1'b0, 8'sd0, 1'b0);
+    drive_cycle(1'b0, 9'd0, 1'b0, 8'sd0, 1'b0);
+    drive_cycle(1'b0, 9'd0, 1'b0, 8'sd0, 1'b0);
+
+    drive_cycle(1'b0, 9'd0, 1'b0, 8'sd0, 1'b1);
+    drive_cycle(1'b0, 9'd0, 1'b0, 8'sd0, 1'b0);
+    drive_cycle(1'b0, 9'd0, 1'b0, 8'sd0, 1'b0);
+    drive_cycle(1'b0, 9'd0, 1'b0, 8'sd0, 1'b0);
 
     @(negedge clk);
     a_cache_read_valid = 1'b0;
@@ -319,7 +336,7 @@ module tb_npu_matrix_direct_cache_credit;
         $fatal(1, "cached-A root/B ordering PE=%0d got=%0d expected=129",
                pe, $signed(dut.u_array.accums_o[pe*48 +: 48]));
     end
-    if (active_step_cycles != 64'd4 || compute_window_cycles != 64'd4 ||
+    if (active_step_cycles != 64'd4 || compute_window_cycles != 64'd16 ||
         active_pe_slots != 64'd64 || available_pe_slots != 64'd64)
       $fatal(1, "cached-A PE accounting window=%0d active=%0d slots=%0d/%0d",
              compute_window_cycles, active_step_cycles,

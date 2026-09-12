@@ -1640,48 +1640,8 @@ module tb_npu_matrix_engine;
       inline_cmd[81:80] = NPU_DTYPE_INT4;
       inline_cmd[79:0] = payload;
       #1;
-      if (!inline_decode_valid ||
-          inline_decode_engine != 4'd2 ||
-          inline_decode_opcode != NPU_MATRIX_DIRECT_GEMM)
-        $fatal(1, "inline packed INT4 Direct decode failed");
-      if (inline_decode_desc[448 +: 2] != NPU_DTYPE_INT4 ||
-          inline_decode_desc[16'h48 * 8 +: 32] != 32'd17 ||
-          inline_decode_desc[16'h58 * 8 +: 32] != 32'd16 ||
-          inline_decode_desc[16'h60 * 8 +: 32] != 32'd256 ||
-          inline_decode_desc[16'h64 * 8 +: 32] != 32'd256 ||
-          inline_decode_desc[16'h90 * 8 +: 8] != 8'd7 ||
-          inline_decode_desc[16'h91 * 8 +: 8] != 8'd8 ||
-          inline_decode_desc[16'h92 * 8 +: 8] != 8'd11 ||
-          !inline_decode_desc[16'h5c * 8 + 6])
-        $fatal(1, "inline packed INT4 Direct descriptor fields invalid");
-
-      inline_cmd[37:32] = 6'd0;
-      inline_cmd[25:12] = 14'd31;
-      inline_cmd[1] = 1'b1;
-      inline_cmd[0] = 1'b0;
-      #1;
-      if (!inline_decode_valid ||
-          !inline_decode_desc[16'h5c * 8 + 8] ||
-          inline_decode_desc[16'h60 * 8 +: 32] != 32'd16)
-        $fatal(1, "inline compact-A INT4 Direct decode failed");
-      inline_cmd[25:12] = 14'd16;
-      #1;
-      if (!inline_decode_valid ||
-          inline_decode_desc[16'h48 * 8 +: 32] != 32'd17 ||
-          inline_decode_desc[16'h60 * 8 +: 32] != 32'd16)
-        $fatal(1, "inline compact-A INT4 tail group decode failed");
-      inline_cmd[1] = 1'b0;
-
-      /* INT4 K=511 is the largest safe four-lane accumulation, while K=512
-       * must be split in software and chained through accumulate_c. */
-      inline_cmd[25:12] = 14'd510;
-      #1;
-      if (!inline_decode_valid)
-        $fatal(1, "inline packed INT4 Direct K=511 rejected");
-      inline_cmd[25:12] = 14'd511;
-      #1;
       if (inline_decode_valid)
-        $fatal(1, "inline packed INT4 Direct K=512 accepted");
+        $fatal(1, "inline Direct unexpectedly accepted W4A4");
 
       /* The ordinary Matrix instruction remains INT8/INT16 only. */
       payload = {
@@ -1698,7 +1658,7 @@ module tb_npu_matrix_engine;
       #1;
       if (inline_decode_valid)
         $fatal(1, "ordinary inline Matrix unexpectedly accepted INT4");
-      $display("inline packed INT4 Direct-only decode boundary PASS");
+      $display("inline W4A4 Matrix rejection PASS");
     end
   endtask
 
