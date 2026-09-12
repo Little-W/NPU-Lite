@@ -3397,3 +3397,26 @@ bit-exact 用例，二者均经过真实 8 物理 PE Direct 子任务。CModel �
   门槛；紧凑 ABI 还必须结合输出边界补齐、无 bias seed 的 DDR 消除及更深的阶段重叠。
 - 本轮只提交 package 分布/可逆性 probe 与预算，不修改正在并行开发的 MQR4 RTL/CModel
   decoder。现有运行路径继续使用 8-byte profile，不能把原型预算当作已获得周期。
+
+### 4 PE / 32 MAC/cycle 下的 exact-4B profile roofline
+
+- 新目标按 4 个物理 PE、每 PE 每拍 8 MAC，即 32 MAC/cycle 计算，不再沿用前述 64-MAC
+  峰值。DDR 权重/profile 字节与 PE 数无关；Direct dot compute 则从 8 PE 的
+  7,718,144 cycles 翻倍到 15,436,288。保持现有 8 条 scale lane 时，ACCUM task-active
+  由 17,769,248 估算为 25,487,392；加 REDUCE/FINAL 后 Matrix active 约
+  28,126,301 cycles，仍低于 exact-4B profile 后约 37,905,678 DMA-active cycles。
+- `o_proj` 的 8-PE Direct compute 为 12,544 cycles；4 PE 后为 25,088。ACCUM
+  task-active 由 29,344 增至约 41,888，加 REDUCE 70 与 FINAL 5,152 后 Matrix 为
+  47,110 cycles，满足 Matrix <60k。其 profile 由 53,760 B 减到 28,672 B，理想节省
+  3,136 DDR cycles；compact-profile DMA active 约 62,980，仍长于 Matrix，因此 tile
+  主体可继续隐藏 Direct。最后一个 tile 没有下一块 DMA 遮蔽，计入 224-cycle Direct tail 后，
+  whole Linear 乐观估算为 70,790 cycles：11.3408 MAC/cycle，即 32-MAC 峰值的 35.44%。
+- 全 token 共有 206 个 Linear；4-PE 下最后一个 ACCUM tile 的额外未遮蔽 Direct tail 为
+  24×(6×224+1,216)+38×224=69,952 cycles。把 exact-4B profile 的 1,929,536-cycle
+  理想收益全部视为 critical-path 收益后，program 乐观下界为
+  43,356,387-1,929,536+69,952=41,496,803 cycles，即 100 MHz 下 2.410 token/s；
+  493,961,216 MAC 对应 11.9036 MAC/cycle、32-MAC 峰值的 37.20%。该值仍比
+  37,037,037-cycle 门槛高 4,459,766 cycles，而且尚未计入 Host FP32 block ops 与输出边界。
+- 以上是基于已测 task-active、逐 tile DMA 主导关系和 exact-4B 字节数的 roofline，不是新
+  CModel/RTL 实测。若 4-PE 版本同时把 scale lane 从 8 减到 4，scale task-active 还会增加，
+  该乐观下界需相应上调。
