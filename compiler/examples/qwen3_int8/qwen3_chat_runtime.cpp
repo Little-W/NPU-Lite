@@ -1465,6 +1465,18 @@ class LinearEngine {
 public:
   using QParams = std::array<std::int32_t, 16>;
 
+  struct Mqr4CycleBreakdown {
+    std::uint64_t program_cycles = 0U;
+    std::uint64_t dma_active_cycles = 0U;
+    std::uint64_t dynamic_a8_active_cycles = 0U;
+    std::uint64_t accum_active_cycles = 0U;
+    std::uint64_t reduce_active_cycles = 0U;
+    std::uint64_t final_active_cycles = 0U;
+    std::uint64_t fp32_mac_active_cycles = 0U;
+    std::uint64_t active_pe_slots = 0U;
+    std::uint64_t available_pe_slots = 0U;
+  };
+
   LinearEngine(Package &package, const std::string &backend)
       : package_(package), use_npu_(backend != "cpu"),
         use_shared_integer_kernels_(
@@ -1524,13 +1536,19 @@ public:
     return rtl_platform_ == nullptr ? 0U : rtl_platform_->cycles();
   }
 
+  Mqr4CycleBreakdown mqr4_cycle_breakdown() const {
+    Mqr4CycleBreakdown result = mqr4_cycle_breakdown_;
+    result.program_cycles = mqr4_estimated_cycles_;
+    return result;
+  }
+
   std::uint64_t rtl_eval_nanoseconds() const {
     return rtl_platform_ == nullptr ? 0U
                                     : rtl_platform_->eval_nanoseconds();
   }
 
   const char *profile_backend_name() const {
-    if (mqr4_cmodel_) return "cmodel_mqr4_v2_functional_incomplete_dma";
+    if (mqr4_cmodel_) return "cmodel_mqr4_v2_complete_dma_prefetch";
     if (use_shared_integer_kernels_) return "quant_cpu";
     if (!use_npu_) return "cpu";
     return rtl_platform_ == nullptr ? "cmodel" : "rtl_sim";
@@ -3142,11 +3160,51 @@ private:
       artifact.model_initialized = true;
     }
     std::vector<float> result(rows * columns);
+    enum class Mqr4Stage {
+      kDma,
+      kDynamicA8,
+      kAccum,
+      kReduce,
+      kFinal,
+      kFp32Mac,
+    };
+    const auto add_cycles = [](std::uint64_t cycles,
+                               std::uint64_t *counter) {
+      if (cycles > std::numeric_limits<std::uint64_t>::max() - *counter)
+        *counter = std::numeric_limits<std::uint64_t>::max();
+      else
+        *counter += cycles;
+    };
+    const auto account_stage = [&](Mqr4Stage stage, std::uint64_t cycles) {
+      std::uint64_t *counter = nullptr;
+      switch (stage) {
+        case Mqr4Stage::kDma:
+          counter = &mqr4_cycle_breakdown_.dma_active_cycles;
+          break;
+        case Mqr4Stage::kDynamicA8:
+          counter = &mqr4_cycle_breakdown_.dynamic_a8_active_cycles;
+          break;
+        case Mqr4Stage::kAccum:
+          counter = &mqr4_cycle_breakdown_.accum_active_cycles;
+          break;
+        case Mqr4Stage::kReduce:
+          counter = &mqr4_cycle_breakdown_.reduce_active_cycles;
+          break;
+        case Mqr4Stage::kFinal:
+          counter = &mqr4_cycle_breakdown_.final_active_cycles;
+          break;
+        case Mqr4Stage::kFp32Mac:
+          counter = &mqr4_cycle_breakdown_.fp32_mac_active_cycles;
+          break;
+      }
+      add_cycles(cycles, counter);
+    };
     const auto submit_command = [&](npu_drv_opcode_t opcode,
                                     npu_drv_dtype_t dtype,
                                     const npu_drv_payload80_t &payload,
                                     bool functional_matrix,
-                                    std::uint64_t expected_progress) {
+                                    std::uint64_t expected_progress,
+                                    Mqr4Stage stage) {
       npu_drv_cmd_fields_t command_fields{};
       npu_drv_cmd128_t command{};
       npu_task_result_t task_result{};
@@ -3186,16 +3244,14 @@ private:
       }
       const std::uint64_t cycles =
           task_result.end_cycle - task_result.start_cycle;
-      if (cycles > std::numeric_limits<std::uint64_t>::max() -
-                       mqr4_estimated_cycles_)
-        mqr4_estimated_cycles_ = std::numeric_limits<std::uint64_t>::max();
-      else
-        mqr4_estimated_cycles_ += cycles;
+      add_cycles(cycles, &mqr4_estimated_cycles_);
+      account_stage(stage, cycles);
     };
     const auto submit_descriptor = [&](std::size_t descriptor_index,
                                        npu_drv_opcode_t opcode,
                                        bool functional_matrix,
-                                       std::uint64_t expected_progress) {
+                                       std::uint64_t expected_progress,
+                                       Mqr4Stage stage) {
       npu_drv_payload80_t payload{};
       const std::uint64_t descriptor_addr = artifact.descriptor_offset +
           descriptor_index * NPU_DRV_MQR4_DESC_BYTES;
@@ -3203,7 +3259,7 @@ private:
               descriptor_addr, &payload) != NPU_DRV_OK)
         fail("cannot encode an MQR4 v2 descriptor pointer for " + weight_name);
       submit_command(opcode, NPU_DRV_DTYPE_INT32, payload,
-                     functional_matrix, expected_progress);
+                     functional_matrix, expected_progress, stage);
     };
     const auto encode_dma = [&](std::uint32_t source_addr, bool source_ddr,
                                 std::uint32_t destination_addr,
@@ -3240,7 +3296,7 @@ private:
       encode_dma(source_addr, source_ddr, destination_addr, destination_ddr,
                  destination_dtype, count, &payload);
       submit_command(NPU_DRV_OPCODE_DMA_COPY_1D, source_dtype, payload,
-                     false, expected_progress);
+                     false, expected_progress, Mqr4Stage::kDma);
     };
     const auto submit_fp32_epilogue = [&](std::size_t tile_columns) {
       std::uint16_t widened_ref = 0U;
@@ -3263,12 +3319,14 @@ private:
         fail("cannot encode the MQR4 FP32 bias epilogue for " + weight_name);
       }
       submit_command(NPU_DRV_OPCODE_COMPLEX_FP32_MAC,
-                     NPU_DRV_DTYPE_INT32, payload, false, tile_columns);
+                     NPU_DRV_DTYPE_INT32, payload, false, tile_columns,
+                     Mqr4Stage::kFp32Mac);
     };
     const auto submit_accum_with_prefetch = [&](std::size_t tile) {
       struct Pending {
         std::uint16_t command_id;
         std::uint64_t expected_progress;
+        Mqr4Stage stage;
       };
       std::array<Pending, 3> pending{};
       std::size_t pending_count = 0U;
@@ -3276,7 +3334,8 @@ private:
                              npu_drv_opcode_t opcode,
                              npu_drv_dtype_t dtype,
                              const npu_drv_payload80_t &payload,
-                             std::uint64_t expected_progress) {
+                             std::uint64_t expected_progress,
+                             Mqr4Stage stage) {
         npu_drv_cmd_fields_t fields{};
         npu_drv_cmd128_t command{};
         fields.command_id = command_id;
@@ -3292,7 +3351,7 @@ private:
                 NPU_STATUS_SUCCESS) {
           fail("cannot queue an overlapped MQR4 command for " + weight_name);
         }
-        pending[pending_count++] = {command_id, expected_progress};
+        pending[pending_count++] = {command_id, expected_progress, stage};
       };
 
       const std::size_t tile_columns = std::min<std::size_t>(
@@ -3306,7 +3365,12 @@ private:
              weight_name);
       }
       queue(1U, NPU_DRV_OPCODE_MATRIX_MQR4_GEMM,
-            NPU_DRV_DTYPE_INT32, matrix_payload, tile_columns);
+            NPU_DRV_DTYPE_INT32, matrix_payload, tile_columns,
+            Mqr4Stage::kAccum);
+      add_cycles(((inner + 7U) / 8U) * tile_columns,
+                 &mqr4_cycle_breakdown_.active_pe_slots);
+      add_cycles(((inner + 7U) / 8U) * ((tile_columns + 7U) / 8U) * 8U,
+                 &mqr4_cycle_breakdown_.available_pe_slots);
 
       if (tile + 1U < artifact.tiles) {
         const std::size_t next = tile + 1U;
@@ -3330,9 +3394,10 @@ private:
                        artifact.profile_tile_bytes[next]),
                    &profile_payload);
         queue(2U, NPU_DRV_OPCODE_DMA_COPY_1D, NPU_DRV_DTYPE_INT8,
-              weight_payload, group_count * 1024U);
+              weight_payload, group_count * 1024U, Mqr4Stage::kDma);
         queue(3U, NPU_DRV_OPCODE_DMA_COPY_1D, NPU_DRV_DTYPE_INT8,
-              profile_payload, artifact.profile_tile_bytes[next]);
+              profile_payload, artifact.profile_tile_bytes[next],
+              Mqr4Stage::kDma);
       }
 
       const std::uint64_t cycle_start = artifact.model.cycle;
@@ -3349,6 +3414,10 @@ private:
           status = task_result.status == NPU_STATUS_SUCCESS
               ? NPU_STATUS_BAD_DESC : task_result.status;
         }
+        if (status == NPU_STATUS_SUCCESS) {
+          account_stage(pending[index].stage,
+                        task_result.end_cycle - task_result.start_cycle);
+        }
       }
       if (status != NPU_STATUS_SUCCESS) {
         fail("overlapped MQR4 ACCUM/prefetch failed with status " +
@@ -3356,12 +3425,7 @@ private:
              " while executing " + weight_name);
       }
       const std::uint64_t elapsed = artifact.model.cycle - cycle_start;
-      if (elapsed > std::numeric_limits<std::uint64_t>::max() -
-                        mqr4_estimated_cycles_) {
-        mqr4_estimated_cycles_ = std::numeric_limits<std::uint64_t>::max();
-      } else {
-        mqr4_estimated_cycles_ += elapsed;
-      }
+      add_cycles(elapsed, &mqr4_estimated_cycles_);
     };
     for (std::size_t row = 0U; row < rows; ++row) {
       std::memcpy(artifact.ddr.data() + artifact.source_offset,
@@ -3390,7 +3454,8 @@ private:
                  kMqr4SourceL1, false, NPU_DRV_DTYPE_INT32,
                  NPU_DRV_DTYPE_INT32, static_cast<std::uint32_t>(inner),
                  inner * sizeof(float));
-      submit_descriptor(0U, NPU_DRV_OPCODE_COMPLEX_DYNAMIC_A8, false, inner);
+      submit_descriptor(0U, NPU_DRV_OPCODE_COMPLEX_DYNAMIC_A8, false, inner,
+                        Mqr4Stage::kDynamicA8);
       submit_dma(static_cast<std::uint32_t>(artifact.weight_offset), true,
                  kMqr4WeightL1, false, NPU_DRV_DTYPE_INT8,
                  NPU_DRV_DTYPE_INT8,
@@ -3422,7 +3487,7 @@ private:
       }
       submit_descriptor(1U + artifact.tiles,
                         NPU_DRV_OPCODE_MATRIX_MQR4_GEMM, true,
-                        artifact.tiles);
+                        artifact.tiles, Mqr4Stage::kReduce);
       float stored_scale = 0.0F;
       std::memcpy(&stored_scale, artifact.l1.data() + kMqr4OutputScaleL1,
                   sizeof(stored_scale));
@@ -3446,7 +3511,7 @@ private:
                    static_cast<std::uint32_t>(tile_columns), tile_columns);
         submit_descriptor(2U + artifact.tiles + tile,
                           NPU_DRV_OPCODE_MATRIX_MQR4_GEMM, true,
-                          tile_columns);
+                          tile_columns, Mqr4Stage::kFinal);
         submit_dma(kMqr4OutputL1, false, kMqr4WidenedL1, false,
                    NPU_DRV_DTYPE_INT16, NPU_DRV_DTYPE_INT32,
                    static_cast<std::uint32_t>(tile_columns),
@@ -4146,6 +4211,7 @@ private:
   bool owns_platform_ = false;
   bool mqr4_cmodel_ = false;
   std::uint64_t mqr4_estimated_cycles_ = 0U;
+  Mqr4CycleBreakdown mqr4_cycle_breakdown_{};
 };
 
 void rms_norm_in_place(std::vector<float> &values, std::size_t rows,

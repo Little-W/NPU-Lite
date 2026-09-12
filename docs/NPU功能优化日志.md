@@ -3240,3 +3240,20 @@ bit-exact 用例，二者均经过真实 8 物理 PE Direct 子任务。CModel �
 - `test_awq_w4a8_lowering` 与 `test_qwen25_mqr4_v2_linear_graph` 共 15 项通过，覆盖双缓冲地址、
   tile-1 提前搬运依赖以及 24 层图编译。周期收益须在完整 MQR4 主图完成物理链接后用 DDR
   timing SoC 回归量化，当前不把结构并行能力写成已达到 token/s 目标。
+
+### Native MQR4 whole-Linear 物理 PE 分母
+
+- 定向 runner 新增 scheduler `program_cycles`，并分别输出 DMA、Dynamic-A8、ACCUM、
+  REDUCE、FINAL、FP32_MAC 的 task-active 周期。task-active 可以在同一 scheduler run
+  内重叠，因此只用于定位，不相加冒充 program cycles。
+- 物理阵列同时输出 ACCUM descriptor 派生的 `active_pe_slots`、边缘补齐后的
+  `available_pe_slots`、`PE compute cycles=available_pe_slots/8`，并明确区分局部
+  `active/available` 与 whole-Linear `active/(program_cycles*8)`。真实 v20 layer0
+  `o_proj`（M=1,K=N=896）bit-exact：总计 802,816 MAC，166,998 program cycles，
+  4.8073 MAC/cycle，即 64-MAC/cycle 峰值的 7.5115%；计算窗口内 100,352/100,352
+  physical slots 活跃（100%），但 PE compute 仅覆盖 12,544/166,998 cycles
+  （7.5115%）。这证明阵列进入点积窗口后没有 PE slot 气泡，同时证明 64 MAC 峰值没有在
+  whole Linear 持续发挥；后续优化必须缩短 DMA、scale、归约和写回造成的窗口外周期。
+- 同次运行的 task-active 分项为 DMA 159,412、Dynamic-A8 1,057、ACCUM 29,344、
+  REDUCE 70、FINAL 5,152、FP32_MAC 672 cycles。DMA 与 ACCUM 已在同一 scheduler run
+  通过奇偶 weight/profile bank 重叠；这里没有省略搬运，也不使用 Host wall time推导 token/s。

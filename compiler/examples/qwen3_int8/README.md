@@ -160,3 +160,17 @@ conda run -n tf_2_18 python compiler/examples/qwen3_int8/run.py \
 官方 GPTQ checkpoint 使用 group-wise GPTQ 参数，不等同于本 NPU 的稠密 W4A4/W8A8 输入，本测试因此要求原始 dense checkpoint 并执行明确的对称转换。`--linear-bits 4` 会按文首策略保留 MLP W8A8，而不是强制所有权重为 INT4。完整 CModel 路径会提交 Qwen 全部线性层和分块词表投影，属于长时间测试，不纳入普通 `make test`。需要回归全模型 INT8 时使用 `make qwen3-int8-test`。
 
 整数 Host 算子卸载通过 `QWEN3_DEPLOY_ARGS='--integer-host-ops'` 显式启用。它使用 INT16 对称量化、受限整数范围的分段统计、明确 scale 的 QADD 残差加法、同一子图内的 SiLU→Mul 驻留、固定 Q7.8/Q0.15 的分片因果 Softmax，以及编译期 Q1.15 RoPE 系数表；不表示完整模型质量已验证。参数、包格式和限制见模型编译与部署文档的 7.7 节。
+
+### Whole-Linear CModel PE utilization
+
+The named-weight runtime runner reports scheduler program cycles, overlapping
+per-stage task-active cycles, and the two physical-PE utilization denominators.
+For the real v20 layer-0 `o_proj` (`K=N=896`, one row), the complete-DMA
+ping-pong path is bit exact and executes 802,816 MACs in 166,998 program cycles:
+4.8073 MAC/cycle, or 7.5115% of the 64-MAC/cycle architectural peak.  Its
+100,352 active slots equal all 100,352 available slots in the dot-product
+windows (100% local physical-slot utilization), while those slots occupy only
+12,544 of 166,998 whole-Linear cycles (7.5115% global PE-slot utilization).
+The task-active fields can overlap and therefore must not be summed as program
+cycles.  These numbers are CModel architectural cycles; host wall time is not a
+performance result.
