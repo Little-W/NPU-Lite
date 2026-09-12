@@ -842,6 +842,11 @@ typedef struct {
     npu_perf_t perf;
     npu_cfe_model_t cfe;
     uint8_t descriptor_diagnostic_mode;
+    uint8_t mqr4_validation_cache_enabled;
+    uint8_t mqr4_validation_cache_valid;
+    npu_matrix_mqr4_desc_t mqr4_validation_cache_desc;
+    float mqr4_validation_cache_clipping;
+    uint8_t mqr4_validation_cache_bias_enable;
 
     /*
      * Private Matrix Engine state for one M<=64, N<=64 INT32 partial-sum
@@ -959,6 +964,17 @@ void npu_model_cycle_io(npu_model_t *model,
                         npu_host_outputs_t *outputs);
 void npu_model_step(npu_model_t *model, uint64_t cycles);
 npu_status_t npu_model_run(npu_model_t *model, uint64_t max_cycles);
+/*
+ * Execute one already-submitted MATRIX_MQR4_GEMM task immediately through
+ * the decoded task slot.  This functional integration path advances the
+ * model clock by the task estimate but does not synthesize per-cycle overlap
+ * counters.  It requires that the selected task be the model's only live
+ * task and have no event dependencies, and acknowledges it before return.
+ */
+npu_status_t npu_model_execute_mqr4_functional(
+    npu_model_t *model,
+    uint16_t command_id,
+    npu_task_result_t *result);
 int npu_model_idle(const npu_model_t *model);
 npu_status_t npu_model_query(npu_model_t *model,
                              uint16_t command_id,

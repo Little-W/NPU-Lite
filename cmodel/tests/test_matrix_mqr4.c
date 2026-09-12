@@ -310,6 +310,7 @@ static int mqr4_test_static_descriptor(void)
     npu_wire_meta_t meta;
     npu_task_request_t request;
     npu_task_result_t result;
+    uint64_t start_cycle;
     uint64_t high =
         (UINT64_C(2) << 16u) |
         (UINT64_C(0xff) << 24u) |
@@ -371,17 +372,21 @@ static int mqr4_test_static_descriptor(void)
     TEST_CHECK(request.desc.matrix_mqr4.weights.space == NPU_SPACE_DDR);
     TEST_CHECK(request.desc.matrix_mqr4.source.space == NPU_SPACE_L1);
     TEST_CHECK(npu_estimate_task_cycles(&mqr4_test_model, &request) == 194u);
+    (void)memcpy(mqr4_test_ddr + 0x4000u, wire, sizeof(wire));
+    start_cycle = mqr4_test_model.cycle;
     TEST_CHECK_STATUS(
-        npu_model_submit(&mqr4_test_model, &request),
+        npu_model_submit_wire(
+            &mqr4_test_model, UINT64_C(0x4000), high),
         NPU_STATUS_SUCCESS);
     TEST_CHECK_STATUS(
-        npu_model_run(&mqr4_test_model, UINT64_C(100000)),
-        NPU_STATUS_SUCCESS);
-    TEST_CHECK_STATUS(
-        npu_model_query(&mqr4_test_model, 7u, 1, &result),
+        npu_model_execute_mqr4_functional(
+            &mqr4_test_model, 7u, &result),
         NPU_STATUS_SUCCESS);
     TEST_CHECK(result.status == NPU_STATUS_SUCCESS);
     TEST_CHECK(result.progress == QWEN25_MQR4_FIXTURE_N);
+    TEST_CHECK(result.end_cycle - result.start_cycle == 194u);
+    TEST_CHECK(mqr4_test_model.cycle - start_cycle == 194u);
+    TEST_CHECK(npu_model_idle(&mqr4_test_model));
     wire[0x58u] = 1u;
     TEST_CHECK_STATUS(
         npu_wire_decode_task(

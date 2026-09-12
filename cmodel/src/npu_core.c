@@ -213,6 +213,8 @@ void npu_model_reset(npu_model_t *model)
     }
     model->internal_fault_capture = (void *)0;
     model->internal_bus_trace = (void *)0;
+    model->mqr4_validation_cache_enabled = 0u;
+    model->mqr4_validation_cache_valid = 0u;
     model->cycle = 0u;
     model->next_submit_seq = 0u;
     model->weight_window = 0u;
@@ -2889,6 +2891,59 @@ npu_status_t npu_model_run(npu_model_t *model, uint64_t max_cycles)
     return npu_model_has_work(model)
                ? NPU_STATUS_TIMEOUT
                : NPU_STATUS_SUCCESS;
+}
+
+npu_status_t npu_model_execute_mqr4_functional(
+    npu_model_t *model,
+    uint16_t command_id,
+    npu_task_result_t *result)
+{
+    uint32_t index;
+    uint32_t selected = NPU_MAX_TASKS;
+    npu_task_slot_t *slot;
+    npu_status_t status;
+
+    if (model == (npu_model_t *)0 ||
+        result == (npu_task_result_t *)0) {
+        return NPU_STATUS_BAD_DESC;
+    }
+    for (index = 0u; index < model->config.task_entries; index++) {
+        if (model->tasks[index].state == NPU_TASK_FREE) {
+            continue;
+        }
+        if (model->tasks[index].state != NPU_TASK_WAITING ||
+            model->tasks[index].request.cmd.command_id != command_id ||
+            selected != NPU_MAX_TASKS) {
+            return NPU_STATUS_BUSY;
+        }
+        selected = index;
+    }
+    if (selected == NPU_MAX_TASKS) {
+        return NPU_STATUS_NOT_FOUND;
+    }
+    slot = &model->tasks[selected];
+    if (slot->request.cmd.engine != NPU_ENGINE_MATRIX ||
+        slot->request.cmd.opcode != NPU_MATRIX_MQR4_GEMM ||
+        !npu_event_is_none(slot->request.cmd.wait_event[0]) ||
+        !npu_event_is_none(slot->request.cmd.wait_event[1]) ||
+        !npu_event_is_none(slot->request.cmd.signal_event)) {
+        return NPU_STATUS_BAD_DESC;
+    }
+    slot->state = NPU_TASK_RUNNING;
+    slot->matrix_context = 0u;
+    model->matrix_active_slot[0] = (int16_t)selected;
+    npu_matrix_refresh_active_alias(model);
+    slot->result.start_cycle = model->cycle;
+    if (UINT64_MAX - model->cycle < slot->estimated_cycles) {
+        model->cycle = UINT64_MAX;
+    } else {
+        model->cycle += slot->estimated_cycles;
+    }
+    model->mqr4_validation_cache_enabled = 1u;
+    status = npu_execute_task(model, slot);
+    model->mqr4_validation_cache_enabled = 0u;
+    npu_task_finish(model, selected, status);
+    return npu_model_query(model, command_id, 1, result);
 }
 
 int npu_model_idle(const npu_model_t *model)

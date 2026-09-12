@@ -1530,7 +1530,7 @@ public:
   }
 
   const char *profile_backend_name() const {
-    if (mqr4_cmodel_) return "cmodel_mqr4_golden_estimate";
+    if (mqr4_cmodel_) return "cmodel_mqr4_static_functional_estimate";
     if (use_shared_integer_kernels_) return "quant_cpu";
     if (!use_npu_) return "cpu";
     return rtl_platform_ == nullptr ? "cmodel" : "rtl_sim";
@@ -2846,6 +2846,7 @@ private:
     std::size_t shift_offset = 0U;
     std::size_t wide_offset = 0U;
     std::size_t output_scale_offset = 0U;
+    std::size_t descriptor_offset = 0U;
     std::size_t columns = 0U;
     std::size_t inner = 0U;
     bool bias_enabled = false;
@@ -2859,20 +2860,6 @@ private:
       fail("MQR4 artifact size overflows");
     }
     return (value + 63U) & ~std::size_t{63U};
-  }
-
-  static npu_tensor_t mqr4_tensor(
-      npu_space_t space, npu_dtype_t dtype, std::size_t address,
-      std::size_t bytes, std::size_t row_stride = 0U) {
-    npu_tensor_t tensor{};
-    tensor.space = space;
-    tensor.dtype = dtype;
-    tensor.addr = address;
-    tensor.region_bytes = bytes;
-    tensor.row_stride_bytes = static_cast<std::uint32_t>(row_stride);
-    tensor.elem_stride_bytes = 0U;
-    tensor.batch_stride_bytes = 0U;
-    return tensor;
   }
 
   Mqr4Artifact build_mqr4_artifact(
@@ -2910,7 +2897,10 @@ private:
     artifact.wide_offset = align64(artifact.shift_offset + columns);
     artifact.output_scale_offset = align64(
         artifact.wide_offset + columns * NPU_MATRIX_MQR4_WIDE_BYTES);
-    artifact.ddr.assign(artifact.output_scale_offset + sizeof(float), 0U);
+    artifact.descriptor_offset = align64(
+        artifact.output_scale_offset + sizeof(float));
+    artifact.ddr.assign(
+        artifact.descriptor_offset + NPU_DRV_MQR4_DESC_BYTES, 0U);
 
     const auto put_u32 = [&artifact](std::size_t offset, std::uint32_t value) {
       std::memcpy(artifact.ddr.data() + offset, &value, sizeof(value));
@@ -2977,6 +2967,44 @@ private:
             &value, sizeof(value));
       }
     }
+    npu_drv_mqr4_desc_fields_t descriptor_fields{};
+    descriptor_fields.source_addr = 0U;
+    descriptor_fields.weights_addr = artifact.weight_offset;
+    descriptor_fields.profile_addr = artifact.profile_offset;
+    descriptor_fields.output_addr = artifact.output_offset;
+    descriptor_fields.activation_codes_addr =
+        align64(inner * sizeof(float));
+    descriptor_fields.wide_accumulators_addr = artifact.wide_offset;
+    descriptor_fields.common_shifts_addr = artifact.shift_offset;
+    descriptor_fields.bias_addr = artifact.bias_offset;
+    descriptor_fields.output_scale_addr = artifact.output_scale_offset;
+    descriptor_fields.source_bytes = inner * sizeof(float);
+    descriptor_fields.weights_bytes = artifact.weight_bytes;
+    descriptor_fields.profile_bytes = artifact.profile_bytes;
+    descriptor_fields.output_bytes = columns * sizeof(std::int16_t);
+    descriptor_fields.activation_codes_bytes = inner;
+    descriptor_fields.wide_accumulators_bytes =
+        columns * NPU_MATRIX_MQR4_WIDE_BYTES;
+    descriptor_fields.common_shifts_bytes =
+        static_cast<std::uint32_t>(columns);
+    descriptor_fields.bias_bytes =
+        static_cast<std::uint32_t>(artifact.bias_bytes);
+    descriptor_fields.output_scale_bytes = sizeof(float);
+    descriptor_fields.n = static_cast<std::uint32_t>(columns);
+    descriptor_fields.k = static_cast<std::uint32_t>(inner);
+    descriptor_fields.tile_column_base = 0U;
+    descriptor_fields.tile_columns = static_cast<std::uint32_t>(columns);
+    descriptor_fields.phase = NPU_DRV_MQR4_PHASE_FULL;
+    descriptor_fields.operand_ddr_mask = 0x2eU;
+    descriptor_fields.extra_ddr_mask = 0x07U;
+    npu_drv_mqr4_descriptor_t encoded_descriptor{};
+    if (npu_drv_mqr4_descriptor_encode(
+            &descriptor_fields, &encoded_descriptor) != NPU_DRV_OK) {
+      fail("cannot encode the static MQR4 descriptor for " + weight_name);
+    }
+    std::memcpy(
+        artifact.ddr.data() + artifact.descriptor_offset,
+        encoded_descriptor.bytes, sizeof(encoded_descriptor.bytes));
     return artifact;
   }
 
@@ -3032,58 +3060,36 @@ private:
     for (std::size_t row = 0U; row < rows; ++row) {
       std::memcpy(artifact.l1.data(), source.data() + row * inner,
                   inner * sizeof(float));
-      npu_matrix_mqr4_desc_t descriptor{};
-      npu_matrix_mqr4_trace_t trace{};
-      std::uint64_t progress = 0U;
-      descriptor.rows = 1U;
-      descriptor.n = static_cast<std::uint32_t>(columns);
-      descriptor.k = static_cast<std::uint32_t>(inner);
-      descriptor.source = mqr4_tensor(
-          NPU_SPACE_L1, NPU_DTYPE_INT32, 0U, inner * sizeof(float),
-          inner * sizeof(float));
-      descriptor.weights = mqr4_tensor(
-          NPU_SPACE_DDR, NPU_DTYPE_INT4, artifact.weight_offset,
-          artifact.weight_bytes);
-      descriptor.output = mqr4_tensor(
-          NPU_SPACE_DDR, NPU_DTYPE_INT16, artifact.output_offset,
-          columns * sizeof(std::int16_t), columns * sizeof(std::int16_t));
-      descriptor.activation_codes = mqr4_tensor(
-          NPU_SPACE_L1, NPU_DTYPE_INT8, activation_offset, inner, inner);
-      descriptor.common_shifts = mqr4_tensor(
-          NPU_SPACE_DDR, NPU_DTYPE_INT8, artifact.shift_offset,
-          columns, columns);
-      descriptor.wide_accumulators = mqr4_tensor(
-          NPU_SPACE_DDR, NPU_DTYPE_INT32, artifact.wide_offset,
-          columns * NPU_MATRIX_MQR4_WIDE_BYTES,
-          columns * NPU_MATRIX_MQR4_WIDE_BYTES);
-      descriptor.profile_space = NPU_SPACE_DDR;
-      descriptor.profile_addr = artifact.profile_offset;
-      descriptor.profile_region_bytes = artifact.profile_bytes;
-      descriptor.bias_space = NPU_SPACE_DDR;
-      descriptor.bias_addr = artifact.bias_offset;
-      descriptor.bias_region_bytes = artifact.bias_bytes;
-      descriptor.output_scale_space = NPU_SPACE_DDR;
-      descriptor.output_scale_addr = artifact.output_scale_offset;
-      descriptor.output_scale_region_bytes = sizeof(float);
-      descriptor.tile_column_base = 0U;
-      descriptor.tile_columns = static_cast<std::uint32_t>(columns);
-      descriptor.phase = 0U;
-      npu_task_request_t request{};
-      request.cmd.engine = NPU_ENGINE_MATRIX;
-      request.cmd.opcode = NPU_MATRIX_MQR4_GEMM;
-      request.cmd.inline_format = 0U;
-      request.desc.matrix_mqr4 = descriptor;
+      npu_drv_cmd_fields_t command_fields{};
+      npu_drv_cmd128_t command{};
+      npu_task_result_t task_result{};
+      command_fields.command_id = 1U;
+      command_fields.opcode = NPU_DRV_OPCODE_MATRIX_MQR4_GEMM;
+      command_fields.dtype = NPU_DRV_DTYPE_INT32;
+      command_fields.wait_event[0].id = NPU_DRV_EVENT_NONE;
+      command_fields.wait_event[1].id = NPU_DRV_EVENT_NONE;
+      command_fields.signal_event.id = NPU_DRV_EVENT_NONE;
+      if (npu_drv_mqr4_command_payload_encode(
+              artifact.descriptor_offset, &command_fields.payload) !=
+              NPU_DRV_OK ||
+          npu_drv_cmd128_encode(&command_fields, &command) != NPU_DRV_OK) {
+        fail("cannot encode the static MQR4 command for " + weight_name);
+      }
+      npu_status_t status = npu_model_submit_wire(
+          &artifact.model, command.lo, command.hi);
+      if (status == NPU_STATUS_SUCCESS) {
+        status = npu_model_execute_mqr4_functional(
+            &artifact.model, command_fields.command_id, &task_result);
+      }
       const std::uint64_t estimated =
-          npu_estimate_task_cycles(&artifact.model, &request);
+          task_result.end_cycle - task_result.start_cycle;
       if (estimated > std::numeric_limits<std::uint64_t>::max() -
                           mqr4_estimated_cycles_) {
         mqr4_estimated_cycles_ = std::numeric_limits<std::uint64_t>::max();
       } else {
         mqr4_estimated_cycles_ += estimated;
       }
-      const npu_status_t status = npu_matrix_mqr4_wide_dynamic_execute(
-          &artifact.model, &descriptor, &trace, &progress);
-      if (status != NPU_STATUS_SUCCESS || progress != columns) {
+      if (status != NPU_STATUS_SUCCESS || task_result.progress != columns) {
         fail("MQR4 CModel Linear failed with status " +
              std::to_string(static_cast<unsigned>(status)) + " while executing " +
              weight_name);
@@ -3092,8 +3098,8 @@ private:
       std::memcpy(&stored_scale,
                   artifact.ddr.data() + artifact.output_scale_offset,
                   sizeof(stored_scale));
-      if (stored_scale != trace.output_scale) {
-        fail("MQR4 output scale trace does not match artifact memory");
+      if (!std::isfinite(stored_scale) || stored_scale <= 0.0F) {
+        fail("MQR4 output scale artifact is invalid");
       }
       for (std::size_t column = 0U; column < columns; ++column) {
         std::int16_t code = 0;
@@ -3102,7 +3108,7 @@ private:
                         column * sizeof(code),
                     sizeof(code));
         result[row * columns + column] =
-            static_cast<float>(code) * trace.output_scale;
+            static_cast<float>(code) * stored_scale;
       }
     }
     return result;
@@ -4659,7 +4665,7 @@ public:
 
   std::string backend_name() const override {
     if (linear_.mqr4_cmodel()) {
-      return "MQR4 CModel golden Linear + synchronized FP32 block runtime (non-RTL-isomorphic)";
+      return "MQR4 opcode48 static-descriptor functional Linear + synchronized FP32 blocks (v1 FULL; incomplete RTL cycle graph)";
     }
     if (options_.backend == "cmodel") {
       return "driver/CModel NPU templates + C++ control";

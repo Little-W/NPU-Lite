@@ -163,10 +163,25 @@ npu_status_t npu_model_submit_wire(npu_model_t *model,
         if (status != NPU_STATUS_SUCCESS) {
             return status;
         }
-        status = npu_wire_decode_task(
-            cmd_wire, sizeof(cmd_wire),
-            (const uint8_t *)0, 0u,
-            &limits, &request, &meta);
+        if (command.inline_format == 0u &&
+            command.engine == NPU_ENGINE_MATRIX &&
+            command.opcode == NPU_MATRIX_MQR4_GEMM) {
+            descriptor_bytes = NPU_WIRE_MATRIX_DESC_BYTES;
+            if (command.desc_addr > model->ddr_size ||
+                descriptor_bytes >
+                    model->ddr_size - (size_t)command.desc_addr) {
+                return NPU_STATUS_ADDR_FAULT;
+            }
+            descriptor = &model->ddr[(size_t)command.desc_addr];
+            status = npu_wire_decode_descriptor(
+                &command, descriptor, descriptor_bytes,
+                &limits, &request, &meta);
+        } else {
+            status = npu_wire_decode_task(
+                cmd_wire, sizeof(cmd_wire),
+                (const uint8_t *)0, 0u,
+                &limits, &request, &meta);
+        }
     }
     if (status != NPU_STATUS_SUCCESS) {
         return status;

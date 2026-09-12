@@ -2609,3 +2609,46 @@ inline/CModel 合同，RTL Complex 流水尚待接入，故不计作 SoC 功能�
   Direct task 计数不变和任务完成后回到 idle。`make -C rtl/engines matrix` 通过。
 - 本项未实现 FP32 source 到 A8、profile scale/zero-point、8-PE ACCUM、state/summary/raw 的
   L1 读写、REDUCE/FINAL primitive 连接或 DMA 阶段编排；因此不是 MQR4 数值/SoC 功能通过。
+
+## 2026-09-12：MQR4 首 token 静态描述符功能闭环与 CModel 批量加速
+
+在相同 v20 包、相同 prompt 和官方采样参数下，native `qwen25-cmodel-chat` 的 Linear
+入口已由 C++ 直接调用 golden API 改为 `cmd128 field 48 -> DDR 256-B descriptor ->
+npu_model_submit_wire -> CModel task slot -> MATRIX_MQR4_GEMM`。task slot 通过专用 functional
+入口立即执行数值函数，同时按 Direct 8-PE issue 公式累计估算周期。该入口要求单一、无事件依赖
+的 MQR4 task，并在返回时 acknowledge；因此它验证了静态命令和 descriptor 合同，但仍不是逐周期
+RTL 仿真。
+
+CModel golden 保留带 bus trace 的逐字节通用路径。无 trace 且 descriptor 已严格校验时，新增连续
+L1/DDR 批量路径：profile header/entry 连续校验，按 W4 panel 的 16 列 tile 顺序计算，组内 K=128
+的每列加法顺序保持不变；静态 functional artifact 首次成功后缓存不可变 profile 的校验结果。
+公共 strict execute 仍逐次校验，故错误 profile fixture 和 trace/replay 行为不被放宽。
+
+门禁条件如下：
+
+- 包：`qwen25_mqr4_v20_bias_runtime.npu`，SHA256
+  `2f46548b72eea36e6266fcc244abbd4357cc5d03e087e5ba4228e3ff8699b41e`；
+- prompt 为“你好”，temperature=0.7、top-p=0.8、top-k=20、repetition penalty=1.1、
+  seed=42，最多生成 1 token；
+- 输出 token 为 `108386`，文本为“你好”，`context_tokens=30`、`kv_tokens=30`，与 CPU/v20
+  门禁精确一致；
+- 批量路径无 profile 日志墙钟为 30.705141331 s；prepared-profile 复跑为
+  30.758000956 s。相对持久实例基线 268.802937956 s，首 token 墙钟约改善 8.74 倍；
+- 打开 layer profile 的 prepared-profile 复跑为 32.008700079 s，共 720 个 layer profile，
+  Linear Matrix-only 估算周期合计=197,676,000，其中 attention Linear=25,142,400，
+  MLP Linear=172,533,600。该估算包含每条 descriptor 的 35-cycle fetch 和 MQR4
+  activation/profile/wide-output phase，不含 DMA。
+
+当前 Norm、RoPE、Attention、Softmax、SwiGLU 和 residual 仍走 C++ FP32 block runtime；
+Complex opcode、online-PV、DMA staging 和跨 engine 调度尚未组成静态 CModel task graph。
+v1 FULL descriptor 也不能把 LM-head 全 N 工作集放入 1 MiB L1；硬件目标仍需 Complex
+`DYNAMIC_A8` PREP 以及 MQR4 v2 ACCUM/REDUCE/FINAL 和显式 DMA 分块。因此
+197,676,000 只能标记为 Matrix-only estimate，不能换算完整 token/s，也不能据此声明达到
+2.7 token/s。
+
+证据日志：
+
+- `/media/proj_tmp/Transformer_NPU/.work/logs/qwen25_mqr4_v20_nihao_static_bulk_1token_{stdout,metrics}_20260912.log`；
+- `/media/proj_tmp/Transformer_NPU/.work/logs/qwen25_mqr4_v20_nihao_static_cached_noprofile_1token_{stdout,metrics}_20260912.log`；
+- `/media/proj_tmp/Transformer_NPU/.work/logs/qwen25_mqr4_v20_nihao_static_cached_1token_{stdout,metrics}_20260912.log`；
+- `/media/proj_tmp/Transformer_NPU/.work/logs/mqr4_static_cached_cmodel_{build,test}_20260912.log`。
