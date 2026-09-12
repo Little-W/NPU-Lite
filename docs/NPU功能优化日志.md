@@ -3850,3 +3850,20 @@ bit-exact 用例，二者均经过真实 8 物理 PE Direct 子任务。CModel �
   因此本结果只关闭 cmd128 ABI 和完整指令流阻塞，manifest 继续保持
   `whole_token_executable=false`、`structural_compile_only=true`。最新高精度量化图的数值接入、
   2.7 token/s 和完整对话仍未通过，不能以“完整执行”代替正确性验收。
+## 2026-09-13：修复 MQR4 全硬件图丢失 embedding 重量化桥
+
+24 层 MQR4 静态图在替换旧 MQR3 Linear 时，`_namespace_layer_document()` 将
+`full.embedding.requant.*` 错误放入 `full.layer0.composition.*` 命名空间，随后被
+“删除旧 composition Linear”过滤器一并删除。第 0 层 RMSNorm 因而读取未初始化的 INT16
+缓冲，导致此前 position-0 输出 token 为 `258`、第 0 层即出现大面积饱和。现在 layer 0 的
+四条 embedding INT8→INT16 重量化指令保留为独立前缀；layer 1～23 仍直接读取上一层 residual，
+不重复插入该桥。单元测试同时锁定四条操作的存在和它们位于首个 RMSNorm 之前。
+
+修复后 16 项 static-full/MQR4 link 测试通过。重新生成 333,294 条命令并运行完整 24 层 CModel：
+输出 token 从 `258` 改善为 `51080`；layer-0 q_proj 与旧 MQR3 packed 输出的 cosine 恢复到
+`0.979100`，k_proj 为 `0.999460`，且两者均无 INT16 饱和。完整运行仍为 fail-closed：参考
+MQR3 token 是 `49653`，v_proj cosine 为 `-0.094932`，随后 attention context 和 SwiGLU 继续
+放大误差。当前静态图仍将 MQR4 动态输出重新量化到旧静态 scale，并使用旧的定点 nonlinear
+子图；下一步要把 v20 的动态 Linear 输出与 FP32 Complex block 数值合同接入静态图，而不是
+把 `51080` 作为正确结果。诊断日志为
+`.work/logs/qwen25_static_full_mqr4v3_embeddingfix_20260913.log`。

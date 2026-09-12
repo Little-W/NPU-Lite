@@ -1701,7 +1701,15 @@ def _namespace_layer_document(
         old_name = str(operation["name"])
         if old_name.startswith("full.layer0."):
             new_name = old_name.replace("full.layer0.", f"full.layer{layer}.", 1)
-        elif old_name == "full.embedding.gather":
+        elif (
+            old_name == "full.embedding.gather"
+            or old_name.startswith("full.embedding.requant.")
+        ):
+            # Layer 0 still needs the embedding INT8 -> INT16 bridge before
+            # RMSNorm.  Keep it outside the ``composition`` namespace so the
+            # MQR4 Linear replacement does not discard it together with the
+            # obsolete MQR3 projection operations.  Layer 1+ removed these
+            # operations above and consumes the preceding residual directly.
             new_name = old_name
         else:
             new_name = f"full.layer{layer}.composition.{old_name}"
