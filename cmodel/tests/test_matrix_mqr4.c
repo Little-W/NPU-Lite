@@ -299,6 +299,39 @@ static void mqr4_test_build_n17_fixture(void)
     }
 }
 
+static void mqr4_test_build_n17_dense_fixture(void)
+{
+    uint32_t group;
+    uint32_t inner;
+    uint32_t column;
+
+    mqr4_test_build_n17_fixture();
+    test_clear_bytes(&mqr4_test_ddr[MQR4_WEIGHT_DDR], 4096u);
+    for (inner = 0u; inner < QWEN25_MQR4_FIXTURE_K; inner++) {
+        mqr4_test_float_bits_t source;
+
+        source.value = 127.0f;
+        mqr4_test_put_u32(
+            mqr4_test_l1, MQR4_SOURCE_L1 + (uint64_t)inner * 4u,
+            source.bits);
+    }
+    for (group = 0u; group < 2u; group++) {
+        for (column = 0u; column < MQR4_V2_N; column++) {
+            uint64_t entry = MQR4_PROFILE_DDR +
+                NPU_MATRIX_MQR4_HEADER_BYTES +
+                ((uint64_t)group * MQR4_V2_N + column) *
+                    NPU_MATRIX_MQR4_ENTRY_BYTES;
+
+            mqr4_test_put_u32(mqr4_test_ddr, entry, UINT32_C(0x3f800000));
+            mqr4_test_ddr[entry + 4u] = (uint8_t)(int8_t)-8;
+            for (inner = 0u; inner < NPU_MATRIX_MQR4_GROUP_SIZE; inner++) {
+                mqr4_test_pack_weight_n(
+                    MQR4_V2_N, group, inner, column, 7);
+            }
+        }
+    }
+}
+
 static npu_matrix_mqr4_desc_t mqr4_test_n17_desc(void)
 {
     npu_matrix_mqr4_desc_t desc = mqr4_test_desc();
@@ -373,7 +406,8 @@ static void mqr4_test_stage_v2_tile(
     }
 }
 
-static int mqr4_test_tiled_n17_matches_monolithic(void)
+static int mqr4_test_tiled_n17_matches_monolithic(
+    uint8_t minimum_output_shift)
 {
     npu_matrix_mqr4_desc_t golden = mqr4_test_n17_desc();
     npu_matrix_mqr4_desc_t tiled;
@@ -503,6 +537,27 @@ static int mqr4_test_tiled_n17_matches_monolithic(void)
         npu_matrix_mqr4_tiled_execute(
             &mqr4_test_model, &tiled, &trace, &progress),
         NPU_STATUS_SUCCESS);
+    TEST_CHECK(trace.output_shift >= minimum_output_shift);
+    {
+        mqr4_test_float_bits_t reduced_scale;
+
+        reduced_scale.value = trace.output_scale;
+        mqr4_test_put_u32(
+            mqr4_test_l1, MQR4_V2_STATE_L1 + 60u,
+            reduced_scale.bits | 1u);
+        tiled.phase = NPU_MATRIX_MQR4_PHASE_FINAL;
+        tiled.tile_column_base = 0u;
+        tiled.tile_columns = 16u;
+        tiled.first_tile = 1u;
+        tiled.last_tile = 0u;
+        TEST_CHECK_STATUS(
+            npu_matrix_mqr4_tiled_execute(
+                &mqr4_test_model, &tiled, &trace, &progress),
+            NPU_STATUS_BAD_DESC);
+        mqr4_test_put_u32(
+            mqr4_test_l1, MQR4_V2_STATE_L1 + 60u,
+            reduced_scale.bits);
+    }
     for (tile = 0u; tile < 2u; tile++) {
         uint32_t tile_columns = tile == 0u ? 16u : 1u;
 
@@ -889,7 +944,12 @@ int test_matrix_mqr4(void)
         return line;
     }
     mqr4_test_build_n17_fixture();
-    line = mqr4_test_tiled_n17_matches_monolithic();
+    line = mqr4_test_tiled_n17_matches_monolithic(0u);
+    if (line != 0) {
+        return line;
+    }
+    mqr4_test_build_n17_dense_fixture();
+    line = mqr4_test_tiled_n17_matches_monolithic(64u);
     if (line != 0) {
         return line;
     }

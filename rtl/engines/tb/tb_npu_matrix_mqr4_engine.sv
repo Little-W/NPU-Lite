@@ -283,6 +283,34 @@ module tb_npu_matrix_mqr4_engine;
     end
   endtask
 
+  task automatic load_dense_tile(input integer columns);
+    integer address;
+    begin
+      for (integer index=0; index<2304; index++)
+        l1.mem[WEIGHT_BASE+index] = 8'd0;
+      for (integer index=0; index<384; index++)
+        l1.mem[PROFILE_BASE+index] = 8'd0;
+      write_u32(PROFILE_BASE+0, 32'h3452_514d);
+      write_u32(PROFILE_BASE+4, 32'd2);
+      write_u32(PROFILE_BASE+8, 32'd128);
+      write_u32(PROFILE_BASE+12, 32'd2);
+      write_u32(PROFILE_BASE+16, 32'd17);
+      write_u32(PROFILE_BASE+28, 32'd8);
+      for (integer group=0; group<2; group++)
+        for (integer local_column=0; local_column<columns; local_column++) begin
+          address = PROFILE_BASE+64+(group*columns+local_column)*8;
+          write_u32(address, 32'h4000_0000);
+          l1.mem[address+4] = 8'd30;
+          l1.mem[address+5] = 8'hf8;
+          for (integer k=0; k<128; k++) begin
+            address = WEIGHT_BASE+group*1024+(k/8)*64+
+                      (k%8)*8+local_column/2;
+            write_int4(address, local_column, 4'sd7);
+          end
+        end
+    end
+  endtask
+
   task automatic make_desc(
     input integer phase, input integer base_column, input integer columns,
     input integer phase_flags, input integer wide_base, input integer shift_base
@@ -329,6 +357,27 @@ module tb_npu_matrix_mqr4_engine;
                done_fault_addr,dut.u_mqr4_controller.state_q);
       if (done_progress != 64'(expected_progress))
         $fatal(1,"MQR4 progress=%0d expected=%0d",done_progress,expected_progress);
+      @(posedge clk);
+    end
+  endtask
+
+  task automatic submit_status(input logic [7:0] expected_status);
+    integer timeout;
+    begin
+      timeout = 0;
+      while (!task_ready && timeout < 1000) begin
+        @(posedge clk); timeout++;
+      end
+      if (!task_ready) $fatal(1,"MQR4 task ready timeout");
+      @(negedge clk); task_valid = 1'b1;
+      @(negedge clk); task_valid = 1'b0;
+      timeout = 0;
+      while (!done_valid && timeout < 100000) begin
+        @(posedge clk); timeout++;
+      end
+      if (!done_valid || done_status != expected_status)
+        $fatal(1,"MQR4 status=%0d expected=%0d state=%0d",
+               done_status,expected_status,dut.u_mqr4_controller.state_q);
       @(posedge clk);
     end
   endtask
@@ -420,6 +469,48 @@ module tb_npu_matrix_mqr4_engine;
              direct_task_count,pe_issue_count);
     $display("PASS: MQR4 K=256 N=17 nonzero-zp Direct reuse direct=%0d pe_issue=%0d shift=%0d",
              direct_task_count,pe_issue_count,expected_shift);
+
+    /* A dense high-amplitude row needs output_shift=64.  This guards the
+     * 0..126 M4TS shift contract and catches the former artificial 63 limit. */
+    for (integer k=0; k<256; k++)
+      l1.mem[ACT_BASE+k] = 8'd127;
+    for (integer index=0; index<128; index++)
+      l1.mem[STATE_BASE+index] = 8'd0;
+    write_u32(STATE_BASE+0,32'h5354_344d);
+    write_u32(STATE_BASE+4,32'd2);
+    write_u32(STATE_BASE+8,32'd1);
+    write_u32(STATE_BASE+12,32'd2);
+    write_u32(STATE_BASE+20,32'h3f80_0000);
+    write_u64(STATE_BASE+24,64'h0000_001e_4000_0000);
+
+    load_dense_tile(16);
+    make_desc(1,0,16,1,WIDE0_BASE,SHIFT0_BASE);
+    submit_success(16);
+    load_dense_tile(1);
+    make_desc(1,16,1,2,WIDE1_BASE,SHIFT1_BASE);
+    submit_success(1);
+    make_desc(2,0,16,3,WIDE0_BASE,SHIFT0_BASE);
+    submit_success(2);
+    expected_shift = l1.mem[STATE_BASE+30];
+    if (expected_shift != 64)
+      $fatal(1,"dense MQR4 output shift=%0d expected=64",expected_shift);
+    write_u32(STATE_BASE+60,read_u32(STATE_BASE+60)|32'd1);
+    make_desc(3,0,16,1,WIDE0_BASE,SHIFT0_BASE);
+    submit_status(NPU_STATUS_BAD_DESC);
+    write_u32(STATE_BASE+60,32'h4180_0000);
+    make_desc(3,0,16,1,WIDE0_BASE,SHIFT0_BASE);
+    submit_success(16);
+    for (integer column=0; column<16; column++)
+      if (read_s16(SCRATCH_BASE+column*2) !== 16'sd30480)
+        $fatal(1,"dense FINAL col=%0d got=%0d expected=30480",
+               column,read_s16(SCRATCH_BASE+column*2));
+    make_desc(3,16,1,2,WIDE1_BASE,SHIFT1_BASE);
+    submit_success(1);
+    if (read_s16(SCRATCH_BASE) !== 16'sd30480)
+      $fatal(1,"dense FINAL tail got=%0d expected=30480",
+             read_s16(SCRATCH_BASE));
+    $display("PASS: dense MQR4 shift=%0d accepts state range 0..126",
+             expected_shift);
     $finish;
   end
 endmodule

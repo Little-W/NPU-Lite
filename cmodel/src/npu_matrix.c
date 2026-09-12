@@ -2097,11 +2097,15 @@ npu_status_t npu_matrix_mqr4_wide_dynamic_execute(
     }
 
     output_shift = 1u;
-    while (output_shift < 63u && maximum >
+    /* 32767 << 114 no longer fits in 128 bits.  At that point its
+     * mathematical value exceeds every representable 128-bit magnitude, so
+     * the normalization predicate is unconditionally true.  Keep the state
+     * ABI's 0..126 range without evaluating a wrapped C shift. */
+    while (output_shift < 126u && output_shift < 114u && maximum >
            ((npu_matrix_mqr4_uwide_t)32767u << output_shift)) {
         output_shift++;
     }
-    if (output_shift == 63u && maximum >
+    if (output_shift < 114u && maximum >
         ((npu_matrix_mqr4_uwide_t)32767u << output_shift)) {
         return NPU_STATUS_NUMERIC_EXCEPTION;
     }
@@ -2637,11 +2641,17 @@ static npu_status_t npu_matrix_mqr4_tiled_reduce(
         (uint32_t)activation_multiplier, &scaled_maximum);
     if (status != NPU_STATUS_SUCCESS) return status;
     maximum = (npu_matrix_mqr4_uwide_t)scaled_maximum;
-    while (output_shift < 126u &&
+    /* Shifts 114..126 necessarily fit an INT16 quotient for a 128-bit
+     * magnitude.  Avoid truncating the 141-bit comparison constant. */
+    while (output_shift < 126u && output_shift < 114u &&
            maximum > ((npu_matrix_mqr4_uwide_t)32767u << output_shift)) {
         output_shift++;
     }
-    if (output_shift > 63u) return NPU_STATUS_NUMERIC_EXCEPTION;
+    if (output_shift > 126u ||
+        (output_shift < 114u &&
+         maximum > ((npu_matrix_mqr4_uwide_t)32767u << output_shift))) {
+        return NPU_STATUS_NUMERIC_EXCEPTION;
+    }
     output_scale = (float)ldexp(
         1.0, (int)output_shift -
              ((int)row_shift + (int)activation_shift));
@@ -2727,12 +2737,19 @@ static npu_status_t npu_matrix_mqr4_tiled_final(
         model, NPU_SPACE_L1, desc->state.addr + 28u, &activation_shift);
     if (status != NPU_STATUS_SUCCESS || activation_multiplier <= 0 ||
         activation_shift == 0u || activation_shift > 63u ||
+        output_shift > 126u ||
         (uint32_t)row_shift + activation_shift > 126u) {
         return NPU_STATUS_BAD_DESC;
     }
     status = npu_matrix_mqr4_read_float(
         model, NPU_SPACE_L1, desc->state.addr + 60u, output_scale_out);
     if (status != NPU_STATUS_SUCCESS) return status;
+    if (!isfinite(*output_scale_out) || *output_scale_out <= 0.0f ||
+        *output_scale_out != (float)ldexp(
+            1.0, (int)output_shift -
+                 ((int)row_shift + (int)activation_shift))) {
+        return NPU_STATUS_BAD_DESC;
+    }
     for (column = desc->tile_column_base;
          column < desc->tile_column_base + desc->tile_columns; column++) {
         uint32_t local_column = column - desc->tile_column_base;

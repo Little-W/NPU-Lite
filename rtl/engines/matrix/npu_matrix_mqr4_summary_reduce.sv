@@ -73,11 +73,14 @@ module npu_matrix_mqr4_summary_reduce (
    * state; a controller may pipeline it before FINAL without changing the
    * numerical contract. */
   always @* begin
-    output_shift_o = 8'd63;
-    for (output_shift_index = 0; output_shift_index < 63;
+    /* 32767<<114 exceeds 128 bits.  From that shift onward any 128-bit
+     * magnitude is already normalizable, so do not use the truncated value. */
+    output_shift_o = 8'd127;
+    for (output_shift_index = 0; output_shift_index <= 126;
          output_shift_index = output_shift_index + 1) begin
-      if (max_abs_q <= (128'd32767 << output_shift_index) &&
-          output_shift_o == 8'd63)
+      if ((output_shift_index >= 114 ||
+           max_abs_q <= (128'd32767 << output_shift_index)) &&
+          output_shift_o == 8'd127)
         output_shift_o = 8'(output_shift_index);
     end
     output_scale_bits_o = 32'd0;

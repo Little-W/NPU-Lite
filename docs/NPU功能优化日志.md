@@ -2882,3 +2882,25 @@ FINAL reload 每个 tile，只在所有 group 合并后应用一次 $M_A$，完�
 现行 v2 ABI 明确禁止 Matrix bias；bias/residual add 必须由后续 Complex 指令完成。共享串行
 scale multiplier 优先控制面积，本里程碑证明功能与现有 PE 复用，尚未声明 MQR4 phase 周期已经
 达到最终吞吐预算。
+
+### MQR4 v2 高动态范围输出移位
+
+真实 Qwen2.5 `K=896/N=896` 稠密输入暴露出 REDUCE 的人为边界：128-bit 宽域结果需要
+`output_shift>63` 时，CModel 与 RTL 会返回 `NUMERIC_EXCEPTION`，尽管 M4TS state 的字段为
+8 bit，FINAL 的 RNE 实现也支持 128 bit 移位。现已把冻结合同统一为 `0..126`，REDUCE 搜索、
+FINAL state 校验、CModel 与独立 summary helper 均采用相同范围。state 中保存的 FP32
+`output_scale` 还必须是与
+
+$$
+2^{N_Y-(N_W+N_A)}
+$$
+
+完全一致的正 normal power-of-two；FINAL 会拒绝符号、尾数、指数或 shift 关系不一致的损坏
+state。由于 `32767<<114` 的数学结果超过 128 bit，RTL/CModel 对 `shift>=114` 明确判定为任何
+128-bit magnitude 均已可归一化，避免语言截断产生错误比较。
+
+新增的高幅稠密 `K=256/N=17` 用例使用 A8 code `127`、W4 code `7`、zero point `-8`，得到
+`output_shift=64` 和逐列 INT16 code `30480`。专用 RTL 测试同时保留原非零 zero-point
+bit-exact 用例，二者均经过真实 8 物理 PE Direct 子任务。CModel 的 monolithic golden 与 tiled
+`ACCUM/REDUCE/FINAL` 对同一高幅输入逐元素一致；全量 CModel 中 `matrix_mqr4` 通过，仍只有既有
+`test_ops.c:559` DMA timing 断言失败。

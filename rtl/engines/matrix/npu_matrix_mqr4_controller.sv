@@ -629,7 +629,7 @@ module npu_matrix_mqr4_controller (
           end else begin scaled_max_q <= mul_result; state_q <= RED_MAX0; end
         end
         RED_MAX0: begin
-          if (selected_output_shift > 63 ||
+          if (selected_output_shift > 126 ||
               {1'b0,global_shift_q}+{1'b0,activation_shift_q} > 9'd126) begin
             status_q <= NPU_STATUS_NUMERIC_EXCEPTION; state_q <= DONE;
           end else begin
@@ -691,7 +691,15 @@ module npu_matrix_mqr4_controller (
               reduce_count_q != desc_total_tiles ||
               final_count_q != tile_index ||
               desc_first != (tile_index == 0) ||
-              activation_shift_q+row_shift_q > 126) begin
+              output_shift_q > 126 ||
+              activation_shift_q+row_shift_q > 126 ||
+              output_scale_bits_q[31] ||
+              output_scale_bits_q[30:23] == 0 ||
+              output_scale_bits_q[30:23] == 8'hff ||
+              output_scale_bits_q[22:0] != 0 ||
+              integer'(output_scale_bits_q[30:23])-127 !=
+                integer'(output_shift_q)-integer'(row_shift_q)-
+                integer'(activation_shift_q)) begin
             status_q <= NPU_STATUS_BAD_DESC; state_q <= DONE;
           end else begin
             column_q <= 0;
@@ -862,10 +870,15 @@ module npu_matrix_mqr4_controller (
   end
 
   always @* begin
-    selected_output_shift = 8'd64;
-    for (shift_index=0; shift_index<=63; shift_index=shift_index+1)
-      if (selected_output_shift == 8'd64 &&
-          scaled_max_q <= (128'd32767 << shift_index))
+    /* For shift >= 114, the mathematical 32767<<shift threshold is wider
+     * than 128 bits and therefore every representable scaled maximum fits.
+     * Treat it as true explicitly instead of comparing against a truncated
+     * SystemVerilog constant. */
+    selected_output_shift = 8'd127;
+    for (shift_index=0; shift_index<=126; shift_index=shift_index+1)
+      if (selected_output_shift == 8'd127 &&
+          (shift_index >= 114 ||
+           scaled_max_q <= (128'd32767 << shift_index)))
         selected_output_shift = 8'(shift_index);
     scale_exponent = integer'(selected_output_shift) -
                      integer'(global_shift_q) -
