@@ -21,6 +21,8 @@ from compiler.tvm_backend.qwen25_static_vertical_slice import (
     _rope_coefficient_record,
     build_document,
     kv_history_dma_plan,
+    tiled_attention_dma_lower_bound_cycles,
+    tiled_attention_schedule,
 )
 
 
@@ -124,6 +126,25 @@ class Qwen25StaticVerticalSliceTests(unittest.TestCase):
         self.assertTrue(all(item[2] <= 128 * token_bytes for item in long_plan))
         with self.assertRaises(Qwen25VerticalSliceError):
             kv_history_dma_plan(1129, 1129, layer=0)
+
+    def test_tiled_attention_dependencies_and_dma_lower_bound(self) -> None:
+        resident = tiled_attention_schedule(16, 1129, layer=3)
+        resident_copies = [item for item in resident if item["opcode"] == "COPY_1D"]
+        self.assertEqual(len(resident_copies), 1)
+        finalize = next(item for item in resident if item["name"] == "softmax_finalize")
+        self.assertEqual(finalize["depends_on"], ["softmax_stat_0"])
+        self.assertEqual(resident[-1]["depends_on"], ["softmax_finalize"])
+
+        streamed = tiled_attention_schedule(1023, 1129, layer=23)
+        copies = [item for item in streamed if item["opcode"] == "COPY_1D"]
+        self.assertEqual(len(copies), 16)
+        stats = [item for item in streamed if item["opcode"] == "SOFTMAX_STAT"]
+        self.assertEqual(len(stats), 8)
+        finalize = next(item for item in streamed if item["name"] == "softmax_finalize")
+        self.assertEqual(finalize["depends_on"], [f"softmax_stat_{index}" for index in range(8)])
+        first_pv_copy = next(item for item in streamed if item["name"] == "pv_copy_0")
+        self.assertEqual(first_pv_copy["depends_on"], ["softmax_finalize"])
+        self.assertEqual(tiled_attention_dma_lower_bound_cycles(1023, 1129, layer=23), 131072)
 
     def test_slice_removes_activation_replay_and_compiles(self) -> None:
         document = build_document(_minimal_q_projection())

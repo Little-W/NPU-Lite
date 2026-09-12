@@ -354,3 +354,10 @@ PV burst，共 16 条，每条不超过 64 KiB。这样长上下文增长按 128
 单测。它是 MQR4 static command ABI 的访存基础；当前 MQR4 仍缺少 cmd128 Matrix
 opcode/descriptor 和 RTL 同构 CModel 路径，故本节不将旧 MQR1/MQR3 CModel 周期作为
 MQR4 性能结果，也不声称已完成 1024-token 全图执行。
+
+长上下文进一步增加独立的 tiled Attention dependency planner。每个 QK chunk 的连续
+`COPY_1D` 后接 `MATRIX_QK` 与局部 `SOFTMAX_STAT`；所有统计完成后才允许
+`SOFTMAX_FINALIZE`，PV chunk 的连续 DMA 和 `MATRIX_PV` 依赖该 finalize。这样不会
+在 MQR4 opcode 尚未落地时伪造 Matrix 指令，却已固定了静态 event 图的正确偏序。对
+1024-token、8 B/cycle 的传输下界为 131,072 cycle（1 MiB K/V 读取两次）；该值不含
+DMA 启动、DDR 仲裁、Matrix 或 Complex，不能用于 token/s 宣称。

@@ -351,6 +351,88 @@ def kv_history_dma_plan(
     return qk + pv
 
 
+def tiled_attention_schedule(
+    position: int, capacity: int, *, layer: int
+) -> tuple[dict[str, Any], ...]:
+    """Return the dependency skeleton for a layer-major tiled Attention pass.
+
+    It intentionally describes only history transport and attention phase
+    boundaries, so the planner is valid before a particular Matrix numeric
+    opcode (MQR3 or MQR4) is selected.  Each QK chunk produces a partial
+    online-Softmax statistic; the single finalization depends on all such
+    statistics.  PV chunks can start only after that finalization.  A resident
+    history chunk remains in L1 through PV, whereas streamed chunks are read
+    once for QK and once after Softmax for PV.
+    """
+
+    dma_plan = kv_history_dma_plan(position, capacity, layer=layer)
+    qk_reads = [entry for entry in dma_plan if entry[0] in ("resident", "qk")]
+    pv_reads = [entry for entry in dma_plan if entry[0] == "pv"]
+    schedule: list[dict[str, Any]] = []
+    qk_stats: list[str] = []
+    for index, (_phase, offset, byte_count) in enumerate(qk_reads):
+        copy_name = f"qk_copy_{index}"
+        gemm_name = f"qk_gemm_{index}"
+        stat_name = f"softmax_stat_{index}"
+        schedule.extend((
+            {
+                "name": copy_name, "phase": "qk", "opcode": "COPY_1D",
+                "ring_byte_offset": offset, "byte_count": byte_count,
+                "l1_addr": ATTENTION_KV_HISTORY_L1, "depends_on": [],
+            },
+            {
+                "name": gemm_name, "phase": "qk", "opcode": "MATRIX_QK",
+                "depends_on": [copy_name],
+            },
+            {
+                "name": stat_name, "phase": "softmax_stat",
+                "opcode": "SOFTMAX_STAT", "depends_on": [gemm_name],
+            },
+        ))
+        qk_stats.append(stat_name)
+    finalize_name = "softmax_finalize"
+    schedule.append({
+        "name": finalize_name, "phase": "softmax_finalize",
+        "opcode": "SOFTMAX_FINALIZE", "depends_on": qk_stats,
+    })
+    if not pv_reads:
+        pv_reads = [("resident", 0, 0)]
+    for index, (_phase, offset, byte_count) in enumerate(pv_reads):
+        dependencies = [finalize_name]
+        if _phase == "pv":
+            copy_name = f"pv_copy_{index}"
+            schedule.append({
+                "name": copy_name, "phase": "pv", "opcode": "COPY_1D",
+                "ring_byte_offset": offset, "byte_count": byte_count,
+                "l1_addr": ATTENTION_KV_HISTORY_L1, "depends_on": dependencies,
+            })
+            dependencies = [copy_name]
+        schedule.append({
+            "name": f"pv_gemm_{index}", "phase": "pv", "opcode": "MATRIX_PV",
+            "depends_on": dependencies,
+        })
+    return tuple(schedule)
+
+
+def tiled_attention_dma_lower_bound_cycles(
+    position: int, capacity: int, *, layer: int, bytes_per_cycle: int = 8
+) -> int:
+    """Return transfer-only cycles for the tiled history plan.
+
+    This deliberately excludes DMA launch/arbitration and Matrix/Complex work;
+    it is a lower bound used by compiler tests, not a CModel timing result.
+    """
+
+    if bytes_per_cycle <= 0:
+        raise Qwen25VerticalSliceError("DMA bytes per cycle must be positive")
+    return sum(
+        (byte_count + bytes_per_cycle - 1) // bytes_per_cycle
+        for _phase, _offset, byte_count in kv_history_dma_plan(
+            position, capacity, layer=layer
+        )
+    )
+
+
 def _rewrite_tensor_references(value: Any, names: Mapping[str, str]) -> Any:
     if isinstance(value, str):
         return names.get(value, value)
