@@ -3642,3 +3642,24 @@ bit-exact 用例，二者均经过真实 8 物理 PE Direct 子任务。CModel �
 - 本改动缩短了 MQR4 的 scale/final 串行阶段，但未改变 DDR 字节量。端到端 token 周期必须
   与权重/profile 连续 DMA、Dynamic A8/首 tile 并行和 tile epilogue 流水一并实测，不能把
   scale core 的局部周期比直接当作 token/s 提升。
+
+## 2026-09-13：MQR4 权重/profile 连续 tile payload
+
+- 编译器侧的每个 MQR4 tile 改为在 DDR 中按“全部 W4 weight panel，紧邻 compact-v3
+  profile”排布。两个 ping-pong L1 窗口也采用同一邻接布局，因此一次连续 `DMA_COPY_1D`
+  即可搬入一个 tile 的计算数据，去掉每个 tile 单独的小 profile DMA 命令和重复的 AXI
+  启动/首响应延迟。各 tile 起点继续按 64 B 对齐，保证下一个 weight panel 可直接形成对齐
+  burst；W4 code、zero point、profile entry 和 Matrix descriptor 数值合同均未改变。
+- 同一 v20 package、“你好”、30-token ChatML 上下文、固定 sampling 参数的完整首 token
+  回归仍输出 token **108386**（“你好”）。对齐版本日志为
+  `.work/logs/qwen25_cmodel_mqr4_scale_tile_payload_aligned_nihao_first_token_20260913.log`。
+  与连续 DMA 和精确 scale 尚未加入时的共同基线相比，program cycles 从
+  **961,215,843** 降为 **910,869,629**，减少 50,346,214（**5.24%**）；DMA active 从
+  **828,508,614** 降为 **816,063,594**，减少 12,445,020。其余主要字节计数保持一致：
+  DDR read 5,879,029,120 B、weight 5,435,465,728 B、profile 376,819,712 B，说明收益来自
+  消除短事务开销而非少算或漏搬数据。
+- 以总 DDR read bytes 除以 DMA active cycles，当前完整 prefill 的有效读吞吐为
+  **7.204 B/cycle**，相当于 64-bit 数据通路的 **90.05%**。该指标已经达到本阶段 90%
+  DDR 带宽利用率门槛；Matrix 的计算期 slot 利用率为 **100%**，但把 DMA 等待计入后的
+  global slot utilization 仅 **37.30%**。下一步应重叠 Dynamic A8 与首 tile DMA，并流水
+  FINAL、bias DMA、widen 和 Complex epilogue，以提高全操作利用率，而不是继续增加 PE。

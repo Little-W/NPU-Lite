@@ -2875,7 +2875,6 @@ private:
     std::size_t source_offset = 0U;
     std::size_t weight_offset = 0U;
     std::size_t weight_bytes = 0U;
-    std::size_t profile_offset = 0U;
     std::size_t profile_bytes = 0U;
     std::size_t descriptor_offset = 0U;
     std::size_t columns = 0U;
@@ -2884,6 +2883,7 @@ private:
     std::size_t tiles = 0U;
     bool bias_enabled = false;
     bool epilogue_constants_loaded = false;
+    std::vector<std::size_t> tile_payload_offsets;
     std::vector<std::size_t> profile_tile_offsets;
     std::vector<std::size_t> profile_tile_bytes;
     std::vector<std::uint8_t> l1;
@@ -2894,11 +2894,9 @@ private:
   static constexpr std::size_t kMqr4SourceL1 = 0x1000U;
   static constexpr std::size_t kMqr4CodesL1 = 0x6000U;
   static constexpr std::size_t kMqr4WeightL1 = 0x8000U;
-  static constexpr std::size_t kMqr4ProfileL1 = 0x12000U;
   static constexpr std::size_t kMqr4StateL1 = 0x14000U;
   static constexpr std::size_t kMqr4SummaryL1 = 0x14100U;
   static constexpr std::size_t kMqr4WeightL1Alt = 0x20000U;
-  static constexpr std::size_t kMqr4ProfileL1Alt = 0x30000U;
   static constexpr std::size_t kMqr4WideL1 = 0x60000U;
   static constexpr std::size_t kMqr4ShiftL1 = 0x74000U;
   static constexpr std::size_t kMqr4OutputL1 = 0x76000U;
@@ -2933,16 +2931,20 @@ private:
     artifact.weight_bytes = group_count * tiles * 1024U;
     artifact.weight_offset = align64(
         artifact.source_offset + inner * sizeof(float));
-    artifact.profile_offset = align64(
-        artifact.weight_offset + artifact.weight_bytes);
+    std::size_t tile_payload_bytes = 0U;
     artifact.profile_bytes = 0U;
     for (std::size_t tile = 0U; tile < tiles; ++tile) {
       const std::size_t tile_columns = std::min<std::size_t>(
           16U, columns - tile * 16U);
-      artifact.profile_tile_offsets.push_back(artifact.profile_bytes);
+      artifact.tile_payload_offsets.push_back(tile_payload_bytes);
+      artifact.profile_tile_offsets.push_back(
+          tile_payload_bytes + group_count * 1024U);
       artifact.profile_tile_bytes.push_back(
           NPU_MATRIX_MQR4_HEADER_BYTES +
           group_count * tile_columns * NPU_MATRIX_MQR4_COMPACT_ENTRY_BYTES);
+      tile_payload_bytes = align64(
+          tile_payload_bytes + group_count * 1024U +
+              artifact.profile_tile_bytes.back());
       artifact.profile_bytes += artifact.profile_tile_bytes.back();
     }
     const std::string suffix = ".weight";
@@ -2956,7 +2958,7 @@ private:
     artifact.bias_enabled = !bias_name.empty() &&
         package_.has_tensor(bias_name, kFloat16);
     artifact.descriptor_offset = align64(
-        artifact.profile_offset + artifact.profile_bytes);
+        artifact.weight_offset + tile_payload_bytes);
     const std::size_t descriptor_count = 2U + 2U * tiles;
     artifact.ddr.assign(
         artifact.descriptor_offset +
@@ -2979,7 +2981,7 @@ private:
       const std::size_t base = tile * 16U;
       const std::size_t tile_columns =
           std::min<std::size_t>(16U, columns - base);
-      const std::size_t profile = artifact.profile_offset +
+      const std::size_t profile = artifact.weight_offset +
           artifact.profile_tile_offsets[tile];
       std::vector<std::pair<std::int32_t, int>> tile_fixed(
           group_count * tile_columns);
@@ -3035,8 +3037,8 @@ private:
           for (std::size_t local_column = 0U;
                local_column < tile_columns; ++local_column) {
             const std::size_t column = base + local_column;
-            const std::size_t panel = tile * group_count + group;
-            const std::size_t offset = artifact.weight_offset + panel * 1024U +
+            const std::size_t offset = artifact.weight_offset +
+                artifact.tile_payload_offsets[tile] + group * 1024U +
                 (local_inner / 8U) * 64U + (local_inner % 8U) * 8U +
                 local_column / 2U;
             const std::uint8_t nibble = static_cast<std::uint8_t>(
@@ -3086,8 +3088,8 @@ private:
           std::min<std::size_t>(16U, columns - base);
       const std::size_t weight_l1 = (tile & 1U) == 0U
           ? kMqr4WeightL1 : kMqr4WeightL1Alt;
-      const std::size_t profile_l1 = (tile & 1U) == 0U
-          ? kMqr4ProfileL1 : kMqr4ProfileL1Alt;
+      const std::size_t profile_l1 =
+          weight_l1 + group_count * 1024U;
       npu_drv_mqr4_desc_fields_t fields{};
       fields.descriptor_version = NPU_DRV_MQR4_DESC_VERSION_TILED;
       fields.first_tile = first;
@@ -3180,12 +3182,12 @@ private:
     }
     if (kMqr4SourceL1 + inner * sizeof(float) > kMqr4CodesL1 ||
         kMqr4CodesL1 + inner > kMqr4WeightL1 ||
-        kMqr4WeightL1 + group_count * 1024U > kMqr4ProfileL1 ||
-        kMqr4ProfileL1 + NPU_MATRIX_MQR4_HEADER_BYTES +
+        kMqr4WeightL1 + group_count * 1024U +
+                NPU_MATRIX_MQR4_HEADER_BYTES +
                 group_count * 16U * NPU_MATRIX_MQR4_COMPACT_ENTRY_BYTES >
             kMqr4StateL1 ||
-        kMqr4WeightL1Alt + group_count * 1024U > kMqr4ProfileL1Alt ||
-        kMqr4ProfileL1Alt + NPU_MATRIX_MQR4_HEADER_BYTES +
+        kMqr4WeightL1Alt + group_count * 1024U +
+                NPU_MATRIX_MQR4_HEADER_BYTES +
                 group_count * 16U * NPU_MATRIX_MQR4_COMPACT_ENTRY_BYTES >
             kMqr4WideL1 ||
         kMqr4SummaryL1 + artifact.tiles * NPU_DRV_MQR4_SUMMARY_BYTES >
@@ -3485,29 +3487,18 @@ private:
         const std::size_t next = tile + 1U;
         const std::uint32_t weight_l1 = static_cast<std::uint32_t>(
             (next & 1U) == 0U ? kMqr4WeightL1 : kMqr4WeightL1Alt);
-        const std::uint32_t profile_l1 = static_cast<std::uint32_t>(
-            (next & 1U) == 0U ? kMqr4ProfileL1 : kMqr4ProfileL1Alt);
-        npu_drv_payload80_t weight_payload{};
-        npu_drv_payload80_t profile_payload{};
+        const std::uint32_t payload_l1 = weight_l1;
+        npu_drv_payload80_t payload{};
+        const std::size_t payload_bytes = group_count * 1024U +
+            artifact.profile_tile_bytes[next];
         encode_dma(static_cast<std::uint32_t>(
                        artifact.weight_offset +
-                       next * group_count * 1024U), true,
-                   weight_l1, false, NPU_DRV_DTYPE_INT8,
-                   static_cast<std::uint32_t>(group_count * 1024U),
-                   &weight_payload);
-        encode_dma(static_cast<std::uint32_t>(
-                       artifact.profile_offset +
-                       artifact.profile_tile_offsets[next]), true,
-                   profile_l1, false, NPU_DRV_DTYPE_INT8,
-                   static_cast<std::uint32_t>(
-                       artifact.profile_tile_bytes[next]),
-                   &profile_payload);
+                       artifact.tile_payload_offsets[next]), true,
+                   payload_l1, false, NPU_DRV_DTYPE_INT8,
+                   static_cast<std::uint32_t>(payload_bytes), &payload);
         queue(2U, NPU_DRV_OPCODE_DMA_COPY_1D, NPU_DRV_DTYPE_INT8,
-              weight_payload, group_count * 1024U, Mqr4Stage::kDma,
-              Mqr4DmaObject::kWeight, true, false);
-        queue(3U, NPU_DRV_OPCODE_DMA_COPY_1D, NPU_DRV_DTYPE_INT8,
-              profile_payload, artifact.profile_tile_bytes[next],
-              Mqr4Stage::kDma, Mqr4DmaObject::kProfile, true, false);
+              payload, payload_bytes, Mqr4Stage::kDma,
+              Mqr4DmaObject::kNone, true, false);
       }
 
       const std::uint64_t cycle_start = artifact.model.cycle;
@@ -3537,6 +3528,12 @@ private:
         fail("overlapped MQR4 ACCUM/prefetch failed with status " +
              std::to_string(static_cast<unsigned>(status)) +
              " while executing " + weight_name);
+      }
+      if (tile + 1U < artifact.tiles) {
+        add_cycles(group_count * 1024U,
+                   &mqr4_cycle_breakdown_.dma_weight_bytes);
+        add_cycles(artifact.profile_tile_bytes[tile + 1U],
+                   &mqr4_cycle_breakdown_.dma_profile_bytes);
       }
       const std::uint64_t elapsed = artifact.model.cycle - cycle_start;
       add_cycles(elapsed, &mqr4_estimated_cycles_);
@@ -3571,20 +3568,18 @@ private:
                  inner * sizeof(float), Mqr4DmaObject::kActivation);
       submit_descriptor(0U, NPU_DRV_OPCODE_COMPLEX_DYNAMIC_A8, false, inner,
                         Mqr4Stage::kDynamicA8);
-      submit_dma(static_cast<std::uint32_t>(artifact.weight_offset), true,
+      const std::size_t first_payload_bytes = group_count * 1024U +
+          artifact.profile_tile_bytes[0U];
+      submit_dma(static_cast<std::uint32_t>(artifact.weight_offset +
+                     artifact.tile_payload_offsets[0U]), true,
                  kMqr4WeightL1, false, NPU_DRV_DTYPE_INT8,
                  NPU_DRV_DTYPE_INT8,
-                 static_cast<std::uint32_t>(group_count * 1024U),
-                 group_count * 1024U, Mqr4DmaObject::kWeight);
-      submit_dma(static_cast<std::uint32_t>(
-                     artifact.profile_offset +
-                     artifact.profile_tile_offsets[0U]), true,
-                 kMqr4ProfileL1, false, NPU_DRV_DTYPE_INT8,
-                 NPU_DRV_DTYPE_INT8,
-                 static_cast<std::uint32_t>(
-                     artifact.profile_tile_bytes[0U]),
-                 artifact.profile_tile_bytes[0U],
-                 Mqr4DmaObject::kProfile);
+                 static_cast<std::uint32_t>(first_payload_bytes),
+                 first_payload_bytes, Mqr4DmaObject::kNone);
+      add_cycles(group_count * 1024U,
+                 &mqr4_cycle_breakdown_.dma_weight_bytes);
+      add_cycles(artifact.profile_tile_bytes[0U],
+                 &mqr4_cycle_breakdown_.dma_profile_bytes);
       for (std::size_t tile = 0U; tile < artifact.tiles; ++tile) {
         submit_accum_with_prefetch(tile);
       }
@@ -5181,7 +5176,7 @@ public:
 
   std::string backend_name() const override {
     if (linear_.mqr4_cmodel()) {
-      return "MQR4 compact-v3 DYNAMIC_A8 + tiled ACCUM/REDUCE/FINAL + FP32_MAC Linear (complete DMA; ping-pong ACCUM prefetch)";
+      return "MQR4 compact-v3 DYNAMIC_A8 + tiled ACCUM/REDUCE/FINAL + FP32_MAC Linear (interleaved weight/profile DMA; ping-pong ACCUM prefetch)";
     }
     if (options_.backend == "cmodel") {
       return "driver/CModel NPU templates + C++ control";
