@@ -2381,6 +2381,26 @@ python3 soc/tools/lfm2_static_decode_ddr_image.py verify \
   驱动提交和 RTL 尚需按同一版本合同接入；本里程碑不登记为完整对话或 2.7 token/s
   性能验收通过。
 
+## 2026-09-12：MQR4 原生 package 到完整首 token 闭环
+
+- 新增 `llm-w4a8-token-dynamic-mqr4-v20`，在 v11 的 per-token A8、W4
+  group-128、跨 group 宽累加、动态 INT16 输出基础上，显式启用每输出通道公共
+  fixed-point shift。保留既有 v11 profile，不用新语义覆盖历史实验结果。导出器只在量化
+  flags 与 v20 完全相等时写入 64 字节 `npu.mqr4.contract.v1`，其中固定记录 group-128、
+  1 MiB L1、binary32 source、Direct signed W4、128 bit accumulator 和动态 INT16 output。
+- native chat 的 `backend=cmodel` 读取并严格校验上述 artifact 合同，把 package 中的 Direct
+  INT4 权重一次性重排为 MQR4 panel，并逐 Linear 调用
+  `npu_matrix_mqr4_wide_dynamic_execute`。RoPE、RMSNorm、attention、residual 与 SwiGLU 按
+  v20 的 FP32 block 合同执行；`qwen25-cmodel-chat` 已切换到该真实 tokenizer/KV/session
+  入口，旧 position 静态图保留为 `qwen25-cmodel-static-chat`。
+- 远端以 `-O3 -Wall -Wextra -Werror -Wpedantic` 完成 C/C++ 构建。使用 v20 离线
+  reconstruction 数据、`QWEN_NPU_QUANT_PROMPT_PREFIX_TOKENS=1` 和输入“你好”执行完整
+  24 层首 token：CPU 与 CModel 都输出 `ascus`；410 个同名阶段检查点共 748,800 个
+  FP32 值逐元素一致，不一致数为 0，最大绝对误差为 0。
+- 同一远端运行的进程墙钟为 CPU 1.44 s、CModel 19.44 s；该数字包含 package 加载、首次
+  权重重排和终端启动开销，只用于证明最小闭环可执行，不登记为 2.7 token/s 性能达标。
+  下一步应将 MQR4 权重布局下沉到离线 artifact，并按 Linear 周期统计优化 CModel 热点。
+
 ## 2026-09-12：mixed_fma SoC 高扇出请求边界同步
 
 - 复核 `/media/proj_tmp/Transformer_NPU_mixed_fma_20260911` 后确认，其全部已提交的

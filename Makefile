@@ -21,7 +21,7 @@ export TEMP := $(TEMP_ROOT)
 	qwen25-int4-test qwen25-deploy-package qwen25-cpu-chat-build qwen25-cpu-chat \
 	qwen25-cpu-float-package qwen25-cpu-float-chat \
 	qwen25-cpu-float-multiturn-gate qwen25-cpu-quant-multiturn-gate \
-	qwen25-cmodel-chat qwen25-cmodel-composition-diagnostic \
+	qwen25-cmodel-chat qwen25-cmodel-static-chat qwen25-cmodel-composition-diagnostic \
 	qwen25-cmodel-session-chat qwen25-cmodel-session-three-turn \
 	qwen25-cmodel-static-position0 qwen25-cmodel-static-decode \
 	qwen25-python-gpu-build qwen25-python-gpu \
@@ -85,6 +85,8 @@ QWEN25_CHANNEL_SMOOTH_ALPHA ?= 0.5
 QWEN25_CHANNEL_SMOOTH_MAX_FACTOR ?= 8.0
 QWEN25_NPU_COMPOSITION ?= $(PROJECT_ROOT)/.work/qwen2_5_0_5b_int4/qwen25_awq_w4a8_composition_v7
 QWEN25_PACKAGE ?= $(PROJECT_ROOT)/.work/qwen2_5_0_5b_int4/qwen25_npu_quantized_cpu_reference.npu
+QWEN25_MQR4_PACKAGE ?= $(PROJECT_ROOT)/.work/qwen2_5_0_5b_int4/qwen25_mqr4_dynamic_reference.npu
+QWEN25_MQR4_QUANT_PROFILE ?= llm-w4a8-token-dynamic-mqr4-v20
 QWEN25_FLOAT_CPU_PACKAGE ?= $(PROJECT_ROOT)/.work/qwen2_5_0_5b_int4/qwen25_awq_float_cpu_reference.npu
 QWEN25_PRECISION_LOG_DIR ?= $(PROJECT_ROOT)/.work/logs
 QWEN25_SOC_ACTIVATIONS ?= $(PROJECT_ROOT)/.work/qwen2_5_0_5b_int4/qwen25_soc_staged_activations_v5.json
@@ -218,7 +220,7 @@ $(QWEN3_CHAT_BIN): qwen3-chat-force Makefile \
 	mkdir -p "$(dir $(QWEN3_CHAT_BIN))"
 	$(QWEN3_CHAT_CXX) $(QWEN3_CHAT_CXXFLAGS) $(QWEN3_CHAT_ARCH_FLAGS) \
 		-DQWEN3_CMODEL_PLATFORM \
-		-Idriver/include -Icompiler/examples/qwen3_int8 \
+		-Idriver/include -Icmodel/include -Icompiler/examples/qwen3_int8 \
 		compiler/examples/qwen3_int8/chat.cpp \
 		compiler/examples/qwen3_int8/qwen3_chat_runtime.cpp \
 		-L"$(dir $(QWEN3_CHAT_CMODEL_LIB))" -lqwen3_cmodel \
@@ -369,6 +371,13 @@ $(QWEN25_PACKAGE): compiler/examples/qwen3_int8/export_awq_cpu_package.py \
 
 qwen25-awq-cpu-package: $(QWEN25_PACKAGE)
 
+$(QWEN25_MQR4_PACKAGE): compiler/examples/qwen3_int8/export_awq_cpu_package.py \
+		$(QWEN25_NPU_COMPOSITION)/composition.json \
+		$(QWEN25_AWQ_CHECKPOINT)/model.safetensors
+	$(MAKE) qwen25-awq-cpu-package \
+		QWEN25_PACKAGE="$@" \
+		QWEN25_QUANT_PROFILE="$(QWEN25_MQR4_QUANT_PROFILE)"
+
 $(QWEN25_FLOAT_CPU_PACKAGE): \
 		compiler/examples/qwen3_int8/export_awq_float_cpu_package.py \
 		compiler/examples/qwen3_int8/export_deployment.py \
@@ -407,7 +416,7 @@ $(QWEN25_CHAT_BIN): Makefile compiler/examples/qwen3_int8/chat.cpp \
 	mkdir -p "$(dir $(QWEN25_CHAT_BIN))"
 	$(QWEN25_CHAT_CXX) $(QWEN25_CHAT_CXXFLAGS) $(QWEN25_CHAT_ARCH_FLAGS) \
 		-DQWEN3_CMODEL_PLATFORM -DQWEN25_REQUIRE_AWQ \
-		-Idriver/include -Icompiler/examples/qwen3_int8 \
+		-Idriver/include -Icmodel/include -Icompiler/examples/qwen3_int8 \
 		compiler/examples/qwen3_int8/chat.cpp \
 		compiler/examples/qwen3_int8/qwen3_chat_runtime.cpp \
 		-L"$(dir $(QWEN25_CHAT_CMODEL_LIB))" -lqwen25_cmodel \
@@ -464,7 +473,14 @@ qwen25-cpu-quant-multiturn-gate: qwen25-cpu-chat-build
 			--tokenizer "$(QWEN25_TOKENIZER)" --reference-kind quantized \
 			--output "$(QWEN25_PRECISION_LOG_DIR)/qwen25_cpu_quant_multiturn_precision.json"
 
-qwen25-cmodel-chat: $(QWEN25_STATIC_PROMPT_RUNNER)
+qwen25-cmodel-chat: $(QWEN25_CHAT_BIN) $(QWEN25_MQR4_PACKAGE)
+	@test -f "$(QWEN25_MQR4_PACKAGE)" || \
+		{ echo "missing MQR4 package: $(QWEN25_MQR4_PACKAGE)" >&2; exit 1; }
+	"$(QWEN25_CHAT_BIN)" --package "$(QWEN25_MQR4_PACKAGE)" --backend cmodel \
+		--model-label Qwen2.5-0.5B-Instruct-MQR4 --require-awq --greedy \
+		$(QWEN25_CMODEL_CHAT_ARGS)
+
+qwen25-cmodel-static-chat: $(QWEN25_STATIC_PROMPT_RUNNER)
 	conda run --no-capture-output -n tf_2_18 env PYTHONPATH="$(PROJECT_ROOT)" \
 		python compiler/examples/qwen3_int8/qwen25_static_cmodel_chat.py \
 			--checkpoint "$(QWEN25_AWQ_CHECKPOINT)" \

@@ -5,6 +5,7 @@ import types
 import unittest
 import json
 import tempfile
+import struct
 from pathlib import Path
 
 import numpy as np
@@ -20,6 +21,23 @@ from compiler.tvm_backend import qwen25_w4a8_calibration as calibration_api
 
 
 class Qwen25QuantizedCpuContractTests(unittest.TestCase):
+    def test_mqr4_artifact_contract_is_driver_versioned_and_one_mib(self) -> None:
+        payload = exporter._mqr4_artifact_contract(128)
+        self.assertEqual(len(payload), exporter.MQR4_ARTIFACT_BYTES)
+        words = struct.unpack("<16I", payload)
+        self.assertEqual(words[:6], (
+            exporter.MQR4_ARTIFACT_MAGIC,
+            exporter.MQR4_ARTIFACT_VERSION,
+            exporter.MQR4_ARTIFACT_BYTES,
+            exporter.MQR4_REQUIRED_FLAGS,
+            128,
+            1 << 20,
+        ))
+        self.assertEqual(words[6:10], (1, 1, 1, 128))
+        self.assertEqual(words[10:], (0,) * 6)
+        with self.assertRaisesRegex(Exception, "group size 128"):
+            exporter._mqr4_artifact_contract(64)
+
     def test_reconstruction_profile_carries_per_linear_clipping(self) -> None:
         metadata = {
             "format": exporter.OUTPUT_RECONSTRUCTION_FORMAT,
@@ -377,6 +395,18 @@ class Qwen25QuantizedCpuContractTests(unittest.TestCase):
         self.assertTrue(flags & exporter.QUANT_FLAG_DYNAMIC_LINEAR_A8)
         self.assertTrue(flags & exporter.QUANT_FLAG_SINGLE_ROUND_GROUP_ACCUM)
         self.assertTrue(flags & exporter.QUANT_FLAG_DYNAMIC_LINEAR_OUTPUT)
+        self.assertFalse(flags & exporter.QUANT_FLAG_FP32_GROUP_ACCUM)
+
+    def test_mqr4_v20_profile_matches_cmodel_staged_math(self) -> None:
+        flags = exporter.QUANT_PROFILE_FLAGS[
+            "llm-w4a8-token-dynamic-mqr4-v20"
+        ]
+        self.assertEqual(flags, exporter.MQR4_QUANT_FLAGS)
+        self.assertTrue(flags & exporter.QUANT_FLAG_DYNAMIC_LINEAR_A8)
+        self.assertTrue(flags & exporter.QUANT_FLAG_SINGLE_ROUND_GROUP_ACCUM)
+        self.assertTrue(flags & exporter.QUANT_FLAG_MATRIX_COMMON_SHIFT_ACCUM)
+        self.assertTrue(flags & exporter.QUANT_FLAG_DYNAMIC_LINEAR_OUTPUT)
+        self.assertFalse(flags & exporter.QUANT_FLAG_GROUP_DYNAMIC_LINEAR_A8)
         self.assertFalse(flags & exporter.QUANT_FLAG_FP32_GROUP_ACCUM)
 
 if __name__ == "__main__":

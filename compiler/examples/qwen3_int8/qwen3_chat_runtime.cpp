@@ -8,6 +8,14 @@
 #ifdef __cplusplus
 #undef _Static_assert
 #endif
+#include "npu_mqr4_contract.h"
+#ifdef __cplusplus
+#define _Static_assert static_assert
+#endif
+#include "npu_cmodel.h"
+#ifdef __cplusplus
+#undef _Static_assert
+#endif
 #include "qwen3_chat_runtime.hpp"
 
 #include <unicode/errorcode.h>
@@ -635,6 +643,34 @@ public:
       fail("NPU quantization layer index is outside the model");
     }
     return (quant_flags(layer + 1U) & flag) != 0U;
+  }
+
+  void require_mqr4_artifact_contract() const {
+    const TensorView &contract = tensor(NPU_MQR4_ARTIFACT_NAME, kInt8);
+    if (contract.rank != 1U || contract.shape[0] != NPU_MQR4_ARTIFACT_BYTES ||
+        contract.bytes != NPU_MQR4_ARTIFACT_BYTES) {
+      fail("MQR4 artifact contract has the wrong shape");
+    }
+    const auto word = [&contract](std::size_t index) {
+      return load_scalar<std::uint32_t>(contract.data + index * 4U);
+    };
+    if (word(0U) != NPU_MQR4_ARTIFACT_MAGIC ||
+        word(1U) != NPU_MQR4_ARTIFACT_VERSION ||
+        word(2U) != NPU_MQR4_ARTIFACT_BYTES ||
+        word(3U) != NPU_MQR4_REQUIRED_FLAGS ||
+        word(4U) != NPU_MATRIX_MQR4_GROUP_SIZE ||
+        word(5U) != NPU_REF_L1_BYTES ||
+        word(6U) != NPU_MQR4_SOURCE_IEEE754_BINARY32 ||
+        word(7U) != NPU_MQR4_WEIGHT_DIRECT_W4 ||
+        word(8U) != NPU_MQR4_OUTPUT_DYNAMIC_INT16 ||
+        word(9U) != 128U) {
+      fail("MQR4 artifact contract is incompatible with this CModel");
+    }
+    for (std::size_t index = 10U; index < 16U; ++index) {
+      if (word(index) != 0U) {
+        fail("MQR4 artifact contract reserved words are nonzero");
+      }
+    }
   }
 
   float quant_linear_activation_clipping(const std::string &weight_name) const {
@@ -1433,10 +1469,33 @@ public:
       : package_(package), use_npu_(backend != "cpu"),
         use_shared_integer_kernels_(
             backend == "cpu" && package.config().quantized_cpu_reference) {
-    if (use_npu_ && package_.config().awq_cpu_reference) {
+    mqr4_cmodel_ = backend == "cmodel" &&
+        package_.config().quantized_cpu_reference;
+    if (mqr4_cmodel_) {
+      if (package_.config().quant_group_size !=
+              NPU_MATRIX_MQR4_GROUP_SIZE ||
+          !package_.quant_global_flag(kQuantFlagDynamicLinearA8) ||
+          !package_.quant_global_flag(kQuantFlagFp32SwiGlu) ||
+          !package_.quant_global_flag(kQuantFlagLmHeadInt16) ||
+          !package_.quant_global_flag(kQuantFlagSingleRoundGroupAccum) ||
+          !package_.quant_global_flag(kQuantFlagFp32Attention) ||
+          !package_.quant_global_flag(kQuantFlagFp32BlockOps) ||
+          !package_.quant_global_flag(kQuantFlagDynamicLinearOutput) ||
+          package_.quant_global_flag(kQuantFlagGroupDynamicLinearA8) ||
+          package_.quant_global_flag(kQuantFlagFp32GroupAccum) ||
+          !package_.quant_global_flag(kQuantFlagMatrixCommonShiftAccum)) {
+        fail("the CModel MQR4 backend requires the v20 token-dynamic contract");
+      }
+      package_.require_mqr4_artifact_contract();
+      // MQR4 owns only Linear.  Leave RoPE, normalization, attention,
+      // residual and SwiGLU on the synchronized FP32 block implementation.
+      use_npu_ = false;
+    }
+    if (use_npu_ && package_.config().awq_cpu_reference && !mqr4_cmodel_) {
       fail("the AWQ CPU reference package has no complete NPU command graph; use the AWQ composition for staged Matrix validation");
     }
-    if (backend == "cmodel" || use_shared_integer_kernels_) {
+    if ((backend == "cmodel" && !mqr4_cmodel_) ||
+        use_shared_integer_kernels_) {
 #ifdef QWEN3_CMODEL_PLATFORM
       if (tvm_npu_test_platform_init() != 0) {
         fail("cannot initialize the shared integer CModel platform");
@@ -1447,7 +1506,7 @@ public:
 #endif
     } else if (backend == "rtl_sim") {
       rtl_platform_ = std::make_unique<RtlSimPlatform>();
-    } else if (backend != "cpu") {
+    } else if (backend != "cpu" && !mqr4_cmodel_) {
       fail("unknown linear execution backend: " + backend);
     }
   }
@@ -1470,14 +1529,18 @@ public:
   }
 
   const char *profile_backend_name() const {
+    if (mqr4_cmodel_) return "cmodel_mqr4";
     if (use_shared_integer_kernels_) return "quant_cpu";
     if (!use_npu_) return "cpu";
     return rtl_platform_ == nullptr ? "cmodel" : "rtl_sim";
   }
 
   bool quantized_cpu_reference() const {
-    return !use_npu_ && package_.config().quantized_cpu_reference;
+    return (!use_npu_ || mqr4_cmodel_) &&
+        package_.config().quantized_cpu_reference;
   }
+
+  bool mqr4_cmodel() const { return mqr4_cmodel_; }
 
   void quantize_static(std::vector<float> &values, float scale,
                        int bits) const {
@@ -1651,10 +1714,14 @@ public:
     const std::size_t group_count = (inner + group_size - 1U) / group_size;
     const bool legacy_scale = package_.config().quant_group_size == 0U;
     if (package_.config().awq_cpu_reference) {
-      if (use_npu_) {
+      if (use_npu_ && !mqr4_cmodel_) {
         fail("the AWQ CPU reference package cannot execute on an NPU backend");
       }
-      std::vector<float> result = package_.config().quantized_cpu_reference
+      std::vector<float> result = mqr4_cmodel_
+          ? execute_mqr4_awq(
+                weight_name, weight, scale, source, rows,
+                group_size, group_count, bits)
+          : package_.config().quantized_cpu_reference
           ? execute_quantized_awq(
                 weight_name, weight, scale, source, rows,
                 group_size, group_count, bits)
@@ -2766,6 +2833,257 @@ private:
     return result;
   }
 
+  struct Mqr4Artifact {
+    std::vector<std::uint8_t> ddr;
+    std::size_t weight_offset = 0U;
+    std::size_t weight_bytes = 0U;
+    std::size_t profile_offset = 0U;
+    std::size_t profile_bytes = 0U;
+    std::size_t bias_offset = 0U;
+    std::size_t bias_bytes = 0U;
+    std::size_t output_offset = 0U;
+    std::size_t shift_offset = 0U;
+    std::size_t wide_offset = 0U;
+    std::size_t output_scale_offset = 0U;
+    std::size_t columns = 0U;
+    std::size_t inner = 0U;
+    bool bias_enabled = false;
+  };
+
+  static std::size_t align64(std::size_t value) {
+    if (value > std::numeric_limits<std::size_t>::max() - 63U) {
+      fail("MQR4 artifact size overflows");
+    }
+    return (value + 63U) & ~std::size_t{63U};
+  }
+
+  static npu_tensor_t mqr4_tensor(
+      npu_space_t space, npu_dtype_t dtype, std::size_t address,
+      std::size_t bytes, std::size_t row_stride = 0U) {
+    npu_tensor_t tensor{};
+    tensor.space = space;
+    tensor.dtype = dtype;
+    tensor.addr = address;
+    tensor.region_bytes = bytes;
+    tensor.row_stride_bytes = static_cast<std::uint32_t>(row_stride);
+    tensor.elem_stride_bytes = 0U;
+    tensor.batch_stride_bytes = 0U;
+    return tensor;
+  }
+
+  Mqr4Artifact build_mqr4_artifact(
+      const std::string &weight_name, const TensorView &weight,
+      const TensorView &scale, std::size_t group_count) {
+    const TensorView &zero = package_.tensor(weight_name + ":zero", kInt8);
+    const std::size_t columns = weight.shape[0];
+    const std::size_t inner = weight.shape[1];
+    const std::size_t tiles = (columns + 15U) / 16U;
+    Mqr4Artifact artifact;
+    artifact.columns = columns;
+    artifact.inner = inner;
+    artifact.weight_bytes = group_count * tiles * 1024U;
+    artifact.profile_bytes = NPU_MATRIX_MQR4_HEADER_BYTES +
+        group_count * columns * NPU_MATRIX_MQR4_ENTRY_BYTES;
+    artifact.weight_offset = 0U;
+    artifact.profile_offset = align64(artifact.weight_bytes);
+    artifact.bias_offset = align64(
+        artifact.profile_offset + artifact.profile_bytes);
+    const std::string suffix = ".weight";
+    std::string bias_name;
+    if (weight_name.size() >= suffix.size() &&
+        weight_name.compare(weight_name.size() - suffix.size(),
+                            suffix.size(), suffix) == 0) {
+      bias_name = weight_name.substr(0U, weight_name.size() - suffix.size()) +
+          ".bias";
+    }
+    artifact.bias_enabled = !bias_name.empty() &&
+        package_.has_tensor(bias_name, kFloat16);
+    artifact.bias_bytes = artifact.bias_enabled ? columns * sizeof(float) : 0U;
+    artifact.output_offset = align64(
+        artifact.bias_offset + artifact.bias_bytes);
+    artifact.shift_offset = align64(
+        artifact.output_offset + columns * sizeof(std::int16_t));
+    artifact.wide_offset = align64(artifact.shift_offset + columns);
+    artifact.output_scale_offset = align64(
+        artifact.wide_offset + columns * NPU_MATRIX_MQR4_WIDE_BYTES);
+    artifact.ddr.assign(artifact.output_scale_offset + sizeof(float), 0U);
+
+    const auto put_u32 = [&artifact](std::size_t offset, std::uint32_t value) {
+      std::memcpy(artifact.ddr.data() + offset, &value, sizeof(value));
+    };
+    put_u32(artifact.profile_offset, NPU_MATRIX_MQR4_MAGIC);
+    put_u32(artifact.profile_offset + 4U, NPU_MATRIX_MQR4_VERSION);
+    put_u32(artifact.profile_offset + 8U, NPU_MATRIX_MQR4_GROUP_SIZE);
+    put_u32(artifact.profile_offset + 12U,
+            static_cast<std::uint32_t>(group_count));
+    put_u32(artifact.profile_offset + 16U,
+            static_cast<std::uint32_t>(columns));
+    put_u32(artifact.profile_offset + 20U,
+            artifact.bias_enabled ? 1U : 0U);
+    const float clipping =
+        quantized_linear_contract(weight_name).activation_clipping_ratio;
+    std::uint32_t clipping_bits = 0U;
+    std::memcpy(&clipping_bits, &clipping, sizeof(clipping_bits));
+    put_u32(artifact.profile_offset + 24U, clipping_bits);
+    put_u32(artifact.profile_offset + 28U, NPU_MATRIX_MQR4_ENTRY_BYTES);
+
+    for (std::size_t group = 0U; group < group_count; ++group) {
+      for (std::size_t column = 0U; column < columns; ++column) {
+        const std::size_t entry = artifact.profile_offset +
+            NPU_MATRIX_MQR4_HEADER_BYTES +
+            (group * columns + column) * NPU_MATRIX_MQR4_ENTRY_BYTES;
+        const float weight_scale = load_scalar<float>(
+            scale.data + (group * columns + column) * sizeof(float));
+        std::memcpy(artifact.ddr.data() + entry, &weight_scale,
+                    sizeof(weight_scale));
+        artifact.ddr[entry + 4U] =
+            zero.data[group * columns + column];
+      }
+      for (std::size_t local_inner = 0U;
+           local_inner < NPU_MATRIX_MQR4_GROUP_SIZE; ++local_inner) {
+        const std::size_t global_inner =
+            group * NPU_MATRIX_MQR4_GROUP_SIZE + local_inner;
+        for (std::size_t column = 0U; column < columns; ++column) {
+          const std::size_t panel = group * tiles + column / 16U;
+          const std::size_t offset = artifact.weight_offset + panel * 1024U +
+              (local_inner / 8U) * 64U + (local_inner % 8U) * 8U +
+              (column % 16U) / 2U;
+          const std::uint8_t nibble = static_cast<std::uint8_t>(
+              packed_value(weight, global_inner, column, 4U)) & 0x0FU;
+          if ((column & 1U) == 0U) {
+            artifact.ddr[offset] = static_cast<std::uint8_t>(
+                (artifact.ddr[offset] & 0xF0U) | nibble);
+          } else {
+            artifact.ddr[offset] = static_cast<std::uint8_t>(
+                (artifact.ddr[offset] & 0x0FU) | (nibble << 4U));
+          }
+        }
+      }
+    }
+    if (artifact.bias_enabled) {
+      const TensorView &bias = package_.tensor(bias_name, kFloat16);
+      if (bias.rank != 1U || bias.shape[0] != columns ||
+          bias.bytes != columns * 2U) {
+        fail("MQR4 bias tensor has the wrong shape");
+      }
+      for (std::size_t column = 0U; column < columns; ++column) {
+        const float value = float16_to_float(bias.data + column * 2U);
+        std::memcpy(
+            artifact.ddr.data() + artifact.bias_offset + column * 4U,
+            &value, sizeof(value));
+      }
+    }
+    return artifact;
+  }
+
+  std::vector<float> execute_mqr4_awq(
+      const std::string &weight_name, const TensorView &weight,
+      const TensorView &scale, const std::vector<float> &source,
+      std::size_t rows, std::size_t group_size,
+      std::size_t group_count, std::size_t bits) {
+    const TensorView &zero = package_.tensor(weight_name + ":zero", kInt8);
+    const std::size_t columns = weight.shape[0];
+    const std::size_t inner = weight.shape[1];
+    if (bits != 4U || group_size != NPU_MATRIX_MQR4_GROUP_SIZE ||
+        inner % group_size != 0U || source.size() != rows * inner ||
+        weight.rank != 2U || zero.rank != 2U ||
+        zero.shape[0] != group_count || zero.shape[1] != columns ||
+        scale.rank != 2U || scale.shape[0] != group_count ||
+        scale.shape[1] != columns ||
+        zero.bytes != group_count * columns ||
+        scale.bytes != group_count * columns * sizeof(float) ||
+        rows == 0U || rows > std::numeric_limits<std::uint32_t>::max()) {
+      fail("MQR4 Linear dimensions do not match the package");
+    }
+    auto found = mqr4_artifacts_.find(weight_name);
+    if (found == mqr4_artifacts_.end()) {
+      found = mqr4_artifacts_.emplace(
+          weight_name,
+          build_mqr4_artifact(weight_name, weight, scale, group_count)).first;
+    }
+    Mqr4Artifact &artifact = found->second;
+    if (artifact.columns != columns || artifact.inner != inner) {
+      fail("cached MQR4 artifact shape changed");
+    }
+    const std::size_t activation_offset = align64(inner * sizeof(float));
+    if (activation_offset > NPU_REF_L1_BYTES ||
+        inner > NPU_REF_L1_BYTES - activation_offset) {
+      fail("MQR4 source and activation codes exceed the 1 MiB L1");
+    }
+    std::vector<std::uint8_t> l1(NPU_REF_L1_BYTES, 0U);
+    std::vector<float> result(rows * columns);
+    for (std::size_t row = 0U; row < rows; ++row) {
+      std::memcpy(l1.data(), source.data() + row * inner,
+                  inner * sizeof(float));
+      npu_config_t config{};
+      npu_model_t model{};
+      npu_matrix_mqr4_desc_t descriptor{};
+      npu_matrix_mqr4_trace_t trace{};
+      std::uint64_t progress = 0U;
+      npu_config_reference(&config);
+      config.l1_bytes = NPU_REF_L1_BYTES;
+      if (npu_model_init(
+              &model, &config, l1.data(), l1.size(), artifact.ddr.data(),
+              artifact.ddr.size()) != NPU_STATUS_SUCCESS) {
+        fail("cannot initialize the MQR4 CModel");
+      }
+      descriptor.rows = 1U;
+      descriptor.n = static_cast<std::uint32_t>(columns);
+      descriptor.k = static_cast<std::uint32_t>(inner);
+      descriptor.source = mqr4_tensor(
+          NPU_SPACE_L1, NPU_DTYPE_INT32, 0U, inner * sizeof(float),
+          inner * sizeof(float));
+      descriptor.weights = mqr4_tensor(
+          NPU_SPACE_DDR, NPU_DTYPE_INT4, artifact.weight_offset,
+          artifact.weight_bytes);
+      descriptor.output = mqr4_tensor(
+          NPU_SPACE_DDR, NPU_DTYPE_INT16, artifact.output_offset,
+          columns * sizeof(std::int16_t), columns * sizeof(std::int16_t));
+      descriptor.activation_codes = mqr4_tensor(
+          NPU_SPACE_L1, NPU_DTYPE_INT8, activation_offset, inner, inner);
+      descriptor.common_shifts = mqr4_tensor(
+          NPU_SPACE_DDR, NPU_DTYPE_INT8, artifact.shift_offset,
+          columns, columns);
+      descriptor.wide_accumulators = mqr4_tensor(
+          NPU_SPACE_DDR, NPU_DTYPE_INT32, artifact.wide_offset,
+          columns * NPU_MATRIX_MQR4_WIDE_BYTES,
+          columns * NPU_MATRIX_MQR4_WIDE_BYTES);
+      descriptor.profile_space = NPU_SPACE_DDR;
+      descriptor.profile_addr = artifact.profile_offset;
+      descriptor.profile_region_bytes = artifact.profile_bytes;
+      descriptor.bias_space = NPU_SPACE_DDR;
+      descriptor.bias_addr = artifact.bias_offset;
+      descriptor.bias_region_bytes = artifact.bias_bytes;
+      descriptor.output_scale_space = NPU_SPACE_DDR;
+      descriptor.output_scale_addr = artifact.output_scale_offset;
+      descriptor.output_scale_region_bytes = sizeof(float);
+      const npu_status_t status = npu_matrix_mqr4_wide_dynamic_execute(
+          &model, &descriptor, &trace, &progress);
+      if (status != NPU_STATUS_SUCCESS || progress != columns) {
+        fail("MQR4 CModel Linear failed with status " +
+             std::to_string(static_cast<unsigned>(status)) + " while executing " +
+             weight_name);
+      }
+      float stored_scale = 0.0F;
+      std::memcpy(&stored_scale,
+                  artifact.ddr.data() + artifact.output_scale_offset,
+                  sizeof(stored_scale));
+      if (stored_scale != trace.output_scale) {
+        fail("MQR4 output scale trace does not match artifact memory");
+      }
+      for (std::size_t column = 0U; column < columns; ++column) {
+        std::int16_t code = 0;
+        std::memcpy(&code,
+                    artifact.ddr.data() + artifact.output_offset +
+                        column * sizeof(code),
+                    sizeof(code));
+        result[row * columns + column] =
+            static_cast<float>(code) * trace.output_scale;
+      }
+    }
+    return result;
+  }
+
   struct HostQuantized {
     std::vector<std::int16_t> values;
     double scale;
@@ -3436,10 +3754,12 @@ private:
   Package &package_;
   std::unordered_map<std::string, CpuWeight> cpu_weights_;
   std::unordered_map<std::string, std::vector<float>> cpu_biases_;
+  std::unordered_map<std::string, Mqr4Artifact> mqr4_artifacts_;
   std::unique_ptr<RtlSimPlatform> rtl_platform_;
   bool use_npu_ = false;
   bool use_shared_integer_kernels_ = false;
   bool owns_platform_ = false;
+  bool mqr4_cmodel_ = false;
 };
 
 void rms_norm_in_place(std::vector<float> &values, std::size_t rows,
@@ -3917,26 +4237,33 @@ private:
 
   void head_norm_and_rope(std::vector<float> &values, std::size_t rows,
                           std::size_t heads,
-                          const std::vector<float> &norm) const {
+                          const std::vector<float> &norm,
+                          bool force_fp32) const {
     const Config &config = package_.config();
     const std::size_t dimension = config.head_dim;
     if (norm.size() != dimension) {
       fail("attention head norm has the wrong width");
     }
-    if (linear_.rms_norm_rope(
+    if (!force_fp32 && linear_.rms_norm_rope(
             values, rows, heads, dimension, norm, config.epsilon,
             position_)) {
       return;
     }
-    linear_.rms_norm(values, rows * heads, dimension, norm, config.epsilon);
-    apply_rope(values, rows, heads);
+    if (force_fp32) {
+      rms_norm_in_place(
+          values, rows * heads, dimension, norm, config.epsilon);
+    } else {
+      linear_.rms_norm(values, rows * heads, dimension, norm, config.epsilon);
+    }
+    apply_rope(values, rows, heads, force_fp32);
   }
 
   void apply_rope(std::vector<float> &values, std::size_t rows,
-                  std::size_t heads) const {
+                  std::size_t heads, bool force_fp32 = false) const {
     const Config &config = package_.config();
     const std::size_t dimension = config.head_dim;
-    if (linear_.rope(values, rows, heads, dimension, position_)) {
+    if (!force_fp32 &&
+        linear_.rope(values, rows, heads, dimension, position_)) {
       return;
     }
     for (std::size_t row = 0; row < rows; ++row) {
@@ -4000,12 +4327,12 @@ private:
         layer);
     if (config.has_qk_norm) {
       head_norm_and_rope(query, rows, config.head_count,
-                         weight(prefix + ".q_norm.weight"));
+                         weight(prefix + ".q_norm.weight"), fp32_attention);
       head_norm_and_rope(key, rows, config.kv_head_count,
-                         weight(prefix + ".k_norm.weight"));
+                         weight(prefix + ".k_norm.weight"), fp32_attention);
     } else {
-      apply_rope(query, rows, config.head_count);
-      apply_rope(key, rows, config.kv_head_count);
+      apply_rope(query, rows, config.head_count, fp32_attention);
+      apply_rope(key, rows, config.kv_head_count, fp32_attention);
     }
     if (linear_.quantized_cpu_reference() && !fp32_attention) {
       linear_.quantize_static(query, package_.quant_layer(layer, 5U), 16);
@@ -4284,6 +4611,9 @@ public:
   }
 
   std::string backend_name() const override {
+    if (linear_.mqr4_cmodel()) {
+      return "MQR4 CModel Linear + synchronized FP32 block runtime";
+    }
     if (options_.backend == "cmodel") {
       return "driver/CModel NPU templates + C++ control";
     }

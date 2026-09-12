@@ -86,6 +86,11 @@ TENSOR_FLOAT16 = 9
 NPU_QUANTIZED_CPU_PACKAGE_MARKER = 3
 COMPOSITION_ID_BYTES = 20
 QUANT_CONTRACT_NAME = "npu.quantization.contract.v1"
+MQR4_ARTIFACT_NAME = "npu.mqr4.contract.v1"
+MQR4_ARTIFACT_MAGIC = 0x3452514D
+MQR4_ARTIFACT_VERSION = 1
+MQR4_ARTIFACT_BYTES = 64
+MQR4_REQUIRED_FLAGS = 0x3F
 CHANNEL_SMOOTH_TENSOR_NAME = "npu.quantization.channel_smooth.v1"
 CHANNEL_SMOOTH_FORMAT = "transformer_npu.qwen25_awq_channel_smooth.v1"
 OUTPUT_RECONSTRUCTION_FORMAT = "transformer_npu.qwen25_awq_output_reconstruction.v1"
@@ -101,6 +106,16 @@ QUANT_FLAG_FP32_BLOCK_OPS = 1 << 6
 QUANT_FLAG_FP32_GROUP_ACCUM = 1 << 7
 QUANT_FLAG_MATRIX_COMMON_SHIFT_ACCUM = 1 << 8
 QUANT_FLAG_DYNAMIC_LINEAR_OUTPUT = 1 << 9
+MQR4_QUANT_FLAGS = (
+    QUANT_FLAG_DYNAMIC_LINEAR_A8
+    | QUANT_FLAG_FP32_SWIGLU
+    | QUANT_FLAG_LM_HEAD_INT16
+    | QUANT_FLAG_SINGLE_ROUND_GROUP_ACCUM
+    | QUANT_FLAG_FP32_ATTENTION
+    | QUANT_FLAG_FP32_BLOCK_OPS
+    | QUANT_FLAG_MATRIX_COMMON_SHIFT_ACCUM
+    | QUANT_FLAG_DYNAMIC_LINEAR_OUTPUT
+)
 QUANT_PROFILE_FLAGS = {
     "static-v1": 0,
     # Decode rows use a runtime A8 scale, retain the producer's INT16 value
@@ -209,7 +224,47 @@ QUANT_PROFILE_FLAGS = {
         | QUANT_FLAG_FP32_BLOCK_OPS
         | QUANT_FLAG_DYNAMIC_LINEAR_OUTPUT
     ),
+    # Versioned MQR4 execution contract.  Keep one fixed-point shift for all
+    # group products of an output channel, accumulate those unrounded products
+    # in the wide integer domain, then normalize the complete output row once.
+    # This makes the CPU oracle and the MQR4 CModel use the same staged math.
+    "llm-w4a8-token-dynamic-mqr4-v20": (
+        QUANT_FLAG_DYNAMIC_LINEAR_A8
+        | QUANT_FLAG_FP32_SWIGLU
+        | QUANT_FLAG_LM_HEAD_INT16
+        | QUANT_FLAG_SINGLE_ROUND_GROUP_ACCUM
+        | QUANT_FLAG_FP32_ATTENTION
+        | QUANT_FLAG_FP32_BLOCK_OPS
+        | QUANT_FLAG_MATRIX_COMMON_SHIFT_ACCUM
+        | QUANT_FLAG_DYNAMIC_LINEAR_OUTPUT
+    ),
 }
+
+
+def _mqr4_artifact_contract(group_size: int) -> bytes:
+    """Return the driver-visible MQR4 v1 capability record."""
+
+    if group_size != 128:
+        raise QwenInt8Error("MQR4 requires W4 group size 128")
+    words = (
+        MQR4_ARTIFACT_MAGIC,
+        MQR4_ARTIFACT_VERSION,
+        MQR4_ARTIFACT_BYTES,
+        MQR4_REQUIRED_FLAGS,
+        group_size,
+        1 << 20,
+        1,  # IEEE-754 binary32 source words.
+        1,  # Direct signed W4 panels.
+        1,  # Dynamic INT16 output plus binary32 scale.
+        128,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+    )
+    return struct.pack("<16I", *words)
 
 
 def _cpu_host_templates(config: Qwen3Config) -> list[object]:
@@ -738,8 +793,10 @@ def export(args: argparse.Namespace) -> None:
         name: ratio for name, ratio in output_reconstruction_clipping.items()
         if ratio < 1.0
     }
+    mqr4_enabled = QUANT_PROFILE_FLAGS[args.quant_profile] == MQR4_QUANT_FLAGS
     tensor_count = (
         3
+        + int(mqr4_enabled)
         + int(smooth_tensor is not None)
         + sum(1 for _ in norm_names(config))
         + 3 * len(all_linear_names)
@@ -820,6 +877,12 @@ def export(args: argparse.Namespace) -> None:
                 writer, records, QUANT_CONTRACT_NAME, TENSOR_FLOAT32,
                 tuple(int(item) for item in contract.shape), contract.tobytes(),
             )
+            if mqr4_enabled:
+                mqr4_contract = _mqr4_artifact_contract(group_size)
+                _write_tensor(
+                    writer, records, MQR4_ARTIFACT_NAME, TENSOR_INT8,
+                    (len(mqr4_contract),), mqr4_contract,
+                )
             if smooth_tensor is not None:
                 _write_tensor(
                     writer, records, CHANNEL_SMOOTH_TENSOR_NAME, TENSOR_FLOAT32,
