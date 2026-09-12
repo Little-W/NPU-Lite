@@ -18,10 +18,13 @@
 漂移、术语错误或重复模板，因此当前高精度量化方案尚未通过长对话质量验收。v14 还证明：如果
 离线重构特征与真实 Matrix 数值合同不一致，局部 Linear 误差下降会使端到端结果明显恶化。
 
-截至本次记录，1 MiB L1、双 AR DDR 流和跨层 Q 预取下，完整静态 position-0 CModel 为
-36,147,372 cycle，即 **2.76645 token/s@100 MHz**，超过 2.7 token/s 单位置门限。完整
-30-token prefill、feedback decode 和 SoC DDR 首 token 仍在执行，因此不能把该单点结果表述为
-完整对话或 SoC 性能已经通过。当前 SoC 完整数值图已运行至第 21/24 层，尚未产生最终 token。
+截至本次记录，1 MiB L1、双 AR DDR 流和跨层 Q 预取下，旧 MQR3 静态 position-0 CModel 曾测得
+36,147,372 cycle，即 **2.76645 token/s@100 MHz**。该数据使用修正前的 MIXED_FMA 周期模型，
+只能作为历史调度基线，不能作为最新 CModel 已通过 2.7 token/s 的证据。DDR timing SoC 已完成
+一次旧 MQR3 数值首 token：实际 token 与同一
+artifact 的 expected token 均为 `49653`，程序周期为 87,821,021，对应 **1.13868 token/s**；
+包含复位与启动的 wall 周期为 89,884,253，对应 1.11254 token/s。因此首 token 功能门禁已通过，
+但距 2.1 token/s 仍有约 45.8% 的周期压缩需求，且不能据此声称 v20/MQR4 已在 SoC 落地。
 
 表 1  当前结论
 
@@ -32,9 +35,9 @@
 | group 合并 | 公共指数宽累加，末端一次 RNE | CPU 与 MQR4 CModel golden 已定义；静态包接入在验证 |
 | 短事实保持 | v20 三轮输出“已记住。”、`314159`、`Qwen 314159` | 通过 |
 | 开放三轮中文对话 | v20 第三轮发生重复模板 | 未通过 |
-| CModel 单位置速度 | 36,147,372 cycle，2.76645 token/s | 通过单位置门限 |
-| CModel 完整对话 | 30-token prefill 与 feedback 运行中 | 未完成 |
-| SoC DDR 首 token | 24 层连续图运行中 | 未完成 |
+| CModel 单位置速度 | 旧周期模型 36,147,372 cycle，2.76645 token/s | 待按最新 Complex 时序重测 |
+| CModel 完整对话 | v20/MQR4 对话入口尚未完成 1 MiB 分片闭环 | 未完成 |
+| SoC DDR 首 token | 旧 MQR3 actual=expected=`49653`；87,821,021 程序周期 | 功能通过，性能未达标 |
 | SoC 三轮 1024-token 平均速度 | 尚无完整测量 | 未完成 |
 
 ## 2 数值表示与运行合同
@@ -294,16 +297,25 @@ v20 三轮事实输出分别为“已记住。”、`314159` 和 `Qwen 314159`�
 | --- | ---: | ---: | --- | --- |
 | MQR2 position-0 | 39,422,765 | 2.5366 | 静态完整单位置 | 历史基线 |
 | MQR3 position-0 | 37,894,841 | 2.6389 | 静态完整单位置 | 未达 2.7 |
-| 双 AR、1 MiB position-0 | 36,147,372 | **2.76645** | 静态完整单位置 | 单位置达到 2.7 |
-| 相同图 position-1 | 36,493,118 | 2.74024 | prefill 第二位置 | 达到 2.7 |
+| 双 AR、1 MiB position-0 | 36,147,372 | **2.76645** | 旧 MIXED_FMA 周期模型 | 历史值，需重测 |
+| 相同图 position-1 | 36,493,118 | 2.74024 | 旧 MIXED_FMA 周期模型 | 历史值，需重测 |
 | 旧 feedback position-30 | 53,247,200 | 1.8780 | 带 30-position KV | 未达标 |
 | staged SoC | 49,660,750 | 2.0137 | 非 Linear 输入离线采集 | 不能作为整图验收 |
-| 旧完整 DDR SoC | 87,957,848 | 1.1369 | 24 层连续图 | 输出 token 不一致，判负 |
+| 完整 DDR SoC 首 token | 87,821,021 | 1.13868 | 旧 MQR3、24 层连续数值图 | actual=expected=`49653`，功能通过 |
 
 最新 CModel position-0 的阶段计数为：DMA active 34,838,658 cycle、Matrix MAC active
 8,274,432 cycle、Complex active 353,747 cycle、DDR read 258,581,888 byte。active 计数
 可以重叠，不能直接求和。按总周期归一化，DMA active 为 96.38%，Matrix MAC active 为
 22.89%，Complex active 为 0.98%；这说明阵列计算已与 DMA 部分重叠，外存读取仍决定上限。
+
+DDR SoC 首 token 的权威 telemetry 为：24 层合计 75,923,763 cycle，占程序周期 86.45%；
+LM head 与尾部为 11,897,258 cycle，占 13.55%。DMA active 为 44,779,911 cycle（50.99%），
+Matrix active 为 23,766,880 cycle（27.06%），Complex active 为 23,668,324 cycle（26.95%）；
+这些区间有重叠，不能相加。DMA/Matrix 同时 active 仅 5,957,126 cycle（6.78%），说明当前主要
+问题是引擎间流水重叠不足。DDR 读取 270,647,648 byte，按 64-bit 峰值只需 33,830,956 cycle，
+实际有效吞吐为 3.0818 byte/cycle，即 308.18 MB/s，仅为 800 MB/s 理论值的 38.52%。PE 在
+Matrix 计算窗口内为 61,788,160/62,108,032=**99.48%**，因此应优先减少重复读取、扩大连续
+burst 并增加 DMA/Matrix/Complex 并行。
 
 ### 5.3 历史阶段占比
 
@@ -313,7 +325,18 @@ Matrix 调用从 672 次降为 96 次，总周期降至 48,023,109；此时 Line
 占 12.01%，其余 Complex 占 10.68%。继续采用 L1 历史复用、跨投影依赖恢复、MQR3 参数压缩、
 跨层 Q 预取和双 AR 流后，position-0 降到约 36.15M cycle。
 
-表 4  主要阶段优化效果
+表 4  DDR SoC 首 token 阶段与利用率
+
+| 指标 | 实测值 | 对性能的含义 |
+| --- | ---: | --- |
+| 程序周期 | 87,821,021 | 1.13868 token/s@100 MHz |
+| 24 层主体 | 75,923,763（86.45%） | 主要优化对象 |
+| LM head/尾部 | 11,897,258（13.55%） | 需配合 MQR4 vocabulary 分片 |
+| DDR 有效吞吐 | 3.0818 byte/cycle | 仅达到理论带宽 38.52% |
+| DMA/Matrix overlap | 5,957,126（6.78%） | 指令流并行不足 |
+| PE 计算窗口利用率 | 99.48% | PE 内部已不是首要瓶颈 |
+
+表 5  主要阶段优化效果
 
 | 阶段 | 总周期 | 变化原因 |
 | --- | ---: | --- |
@@ -338,9 +361,13 @@ Matrix 调用从 672 次降为 96 次，总周期降至 48,023,109；此时 Line
 
 ### 6.2 尚需完成的同构部分
 
-MQR4 CModel 已定义 per-token A8、宽 group 累加、动态 INT16 输出的一致数值 API，但 CPU package
-到 CModel 的正式 ABI、静态命令降低和逐元素对照仍在完成中。现有 Matrix RTL 的 MQR1～MQR3
-仍可能在 group 之间窄化；在 MQR4 RTL 实现完成前，不能声称 SoC 已应用 v20 数值合同。
+MQR4 CModel 已形成 opcode 48、256-byte Descriptor v1 和 FULL golden 的静态最小闭环；driver、
+assembler 与 CModel 定向测试已经通过。v1 要求完整输出行的 A8 scratch、I128 accumulator 与
+输出归一化状态同时可见，因此不能承载 1 MiB L1 下的 vocabulary-wide LM head。Descriptor v2
+已冻结 PREP、ACCUM、REDUCE、FINAL 四阶段、64-byte persistent state 和 32-byte tile summary，
+RTL 已有 opcode 保留、descriptor decoder、128-bit summary reduction 与最终 RNE primitive；尚未
+接入完整 Matrix controller、DMA staging 和对话程序。在该闭环完成前，不能声称 SoC 已应用
+v20 数值合同。
 
 动态 INT16 输出还需要跨多个 N=16 tile 的 row absmax 归约。建议把宽结果先写入 L1 scratch，
 完成整行最大值后再执行一次流式压缩；若每个 tile 独立选择 scale，后续层无法使用一个一致的
@@ -368,11 +395,11 @@ token，平均不低于 2 token/s，并以单 token 2.1 token/s 作为优化目�
 
 ## 8 下一阶段执行顺序
 
-1. 完成 MQR4 CPU package 与 CModel 的逐元素 ABI 对照，确认 surrogate 与 runtime 相同；
-2. 完成当前 30-token prefill 与 feedback，测量 KV 增长对 2.7 token/s 的影响；
+1. 完成 MQR4 v2 PREP/ACCUM/REDUCE/FINAL controller、DMA staging 与逐元素 ABI 对照；
+2. 让 `qwen25-cmodel-chat` 真正执行 v20/MQR4，先完成“你好”首 token，再运行完整长对话；
 3. 用 M>1 分块 prefill，避免每个 prompt position 重读全部权重；
-4. 完成当前 SoC DDR 首 token，先要求 actual token 等于同一 CModel artifact 的 expected token；
-5. 按 SoC 分阶段 telemetry 优化 DDR 请求、Matrix/Complex/DMA 重叠和 CPU 空档；
+4. 以已通过的旧 MQR3 SoC 首 token 为性能基线，将同一数值图压到不高于 47,619,048 cycle；
+5. 按 telemetry 优先提升 DDR burst 效率与 DMA/Matrix overlap，再复测 MQR4 SoC 数值一致性；
 6. 增加 CPU UART token FIFO，使输出和下一 token 推理并行；
 7. 通过首 token 数值与 2.1 token/s 后，后台启动三轮完整中文对话并保存日志；
 8. 长对话精度若仍不合格，再进入 block 联合重构、少数敏感层混合精度或轻量 QAT，不再进行
@@ -384,7 +411,8 @@ token，平均不低于 2 token/s，并以单 token 2.1 token/s 作为优化目�
 - 当前完整 CModel：远端 `/tmp/transformer_npu_cmodel_27tps/.work/qwen25_static_prompt_batched_1m/full_prefill_feedback_batched.log`；
 - v20 事实测试：远端 `.work/logs/qwen25_cpu_v20_bias_runtime_fact_gate_remote_20260912.json`；
 - v20 开放三轮：远端 `.work/logs/qwen25_cpu_v20_bias_runtime_open_three_turn_1023_remote_20260912.log`；
-- 当前 SoC DDR 首 token：`.work/logs/qwen25_soc_numeric_ddr_first_token_20260912.log`；
+- 已完成 SoC DDR 首 token：`/media/proj_tmp/Transformer_NPU_soc_ddr_first_token/.work/logs/qwen25_soc_numeric_ddr_bc57eb9_local_20260912.log`；
+- Python AWQ CPU 两 token 流式参考：远端 `.work/logs/qwen25_python_awq_cpu_nihao_two_token_stream_20260912.log`；
 - 详细实验历史：[LLM量化推理优化.md](LLM量化推理优化.md)；
 - 周期演进：[Qwen2.5-0.5B计算耗时与性能缺口分析.md](Qwen2.5-0.5B计算耗时与性能缺口分析.md)；
 - 硬件差距：[Qwen2.5-W4A8硬件映射与性能风险审查.md](Qwen2.5-W4A8硬件映射与性能风险审查.md)。
