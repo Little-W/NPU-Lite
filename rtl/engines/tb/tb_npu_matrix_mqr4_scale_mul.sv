@@ -62,30 +62,12 @@ module tb_npu_matrix_mqr4_scale_mul;
         wait_cycles = wait_cycles + 1;
         if (wait_cycles > 20) $fatal(1, "scale multiply timeout");
       end
-      if (wait_cycles != 12)
-        $fatal(1, "unexpected M24 radix-4 latency %0d", wait_cycles);
+      if (wait_cycles != 16)
+        $fatal(1, "unexpected radix-4 latency %0d", wait_cycles);
       if (result_o !== expected_result || overflow_o !== expected_overflow)
         $fatal(1, "scale mismatch value=%h multiplier=%h got=%h/%b expected=%h/%b",
                value, multiplier, result_o, overflow_o,
                expected_result, expected_overflow);
-      cases = cases + 1;
-      @(posedge clk_i);
-    end
-  endtask
-
-  task automatic check_rejected_multiplier(input logic [30:0] multiplier);
-    begin
-      while (!ready_o) @(posedge clk_i);
-      @(negedge clk_i);
-      value_i = 128'sd7;
-      multiplier_i = multiplier;
-      start_i = 1'b1;
-      @(posedge clk_i);
-      @(negedge clk_i);
-      start_i = 1'b0;
-      if (!result_valid_o || !overflow_o || result_o !== 128'sd0)
-        $fatal(1, "invalid M24 contract was not rejected multiplier=%h",
-               multiplier);
       cases = cases + 1;
       @(posedge clk_i);
     end
@@ -106,8 +88,7 @@ module tb_npu_matrix_mqr4_scale_mul;
       for (integer lane=0; lane<active_lanes; lane++) begin
         bank_value[lane] = $signed({$urandom,$urandom,$urandom,$urandom}) >>>
                            ($urandom % 48);
-        bank_multiplier[lane] = 31'h4000_0000 |
-                                (($urandom & 31'h007f_ffff) << 7);
+        bank_multiplier[lane] = $urandom & 31'h7fff_ffff;
         sign = bank_value[lane][127];
         magnitude = sign ? (~bank_value[lane]+1'b1) : bank_value[lane];
         product = magnitude * bank_multiplier[lane];
@@ -128,7 +109,7 @@ module tb_npu_matrix_mqr4_scale_mul;
         wait_cycles++;
         if (wait_cycles > 20) $fatal(1,"parallel scale batch timeout");
       end
-      if (wait_cycles != 13)
+      if (wait_cycles != 17)
         $fatal(1,"parallel scale batch latency=%0d lanes=%0d",
                wait_cycles,active_lanes);
       for (integer lane=0; lane<active_lanes; lane++) begin
@@ -151,22 +132,19 @@ module tb_npu_matrix_mqr4_scale_mul;
     end
     repeat (3) @(posedge clk_i);
     reset_n = 1'b1;
-    check_product(128'sd0, 31'h40000000);
-    check_product(128'sd1, 31'h7fffff80);
-    check_product(-128'sd1, 31'h7fffff80);
-    check_product(128'sh0000000000000000123456789abcdef0, 31'h55555500);
-    check_product(-128'sh0000000000000000123456789abcdef0, 31'h6aaaaa80);
-    check_product(128'sh00000000000000007fffffffffffffff, 31'h7fffff80);
-    check_product(128'sh7fffffffffffffffffffffffffffffff, 31'h40000000);
-    check_product(-128'sh7fffffffffffffffffffffffffffffff, 31'h40000000);
-    check_product(128'sh40000000000000000000000000000000, 31'h40000000);
-    check_product(-128'sh40000000000000000000000000000000, 31'h40000000);
-    check_rejected_multiplier(31'h3fffff80);
-    check_rejected_multiplier(31'h40000001);
+    check_product(128'sd0, 31'd1);
+    check_product(128'sd1, 31'h7fffffff);
+    check_product(-128'sd1, 31'h7fffffff);
+    check_product(128'sh0000000000000000123456789abcdef0, 31'h55555555);
+    check_product(-128'sh0000000000000000123456789abcdef0, 31'h2aaaaaaa);
+    check_product(128'sh00000000000000007fffffffffffffff, 31'h7fffffff);
+    check_product(128'sh7fffffffffffffffffffffffffffffff, 31'd1);
+    check_product(-128'sh7fffffffffffffffffffffffffffffff, 31'd2);
+    check_product(128'sh40000000000000000000000000000000, 31'd4);
+    check_product(-128'sh40000000000000000000000000000000, 31'd4);
     for (integer index=0; index<100; index=index+1) begin
       check_product($signed({$urandom,$urandom,$urandom,$urandom}) >>> 35,
-                    31'h4000_0000 |
-                    (($urandom & 31'h007f_ffff) << 7));
+                    $urandom & 31'h7fffffff);
     end
     /* Exercise every tail width and eight simultaneous random streams. */
     for (integer lanes=1; lanes<=8; lanes++)
