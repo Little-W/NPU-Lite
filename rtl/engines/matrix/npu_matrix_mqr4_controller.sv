@@ -67,6 +67,12 @@ module npu_matrix_mqr4_controller (
   logic [19:0] wide_addr, shift_addr, output_scale_addr;
   logic [19:0] state_addr, summary_addr;
   logic [63:0] output_bytes, profile_bytes;
+  logic [63:0] profile_bytes_q;
+  logic [10:0] profile_entry_count_q;
+  logic [4:0] profile_tile_cols_q;
+  logic [4:0] profile_beat_count_q;
+  logic [19:0] profile_addr_q;
+  logic [19:0] profile_group_addr_q;
 
   logic [31:0] state_flags_q, state_total_q;
   logic [31:0] accum_count_q, reduce_count_q, final_count_q;
@@ -156,11 +162,11 @@ module npu_matrix_mqr4_controller (
                           l1_req_ready_i;
   wire profile_rsp_fire = state_q == PROF_ENTRY && l1_rsp_valid_i &&
                           l1_rsp_ready_o;
-  wire [4:0] profile_beat_count = profile_compact_q
-    ? ((desc_tile_cols[4:0]+5'd1)>>1) : desc_tile_cols[4:0];
-  wire [19:0] profile_stream_addr = profile_addr+20'd64+
-    20'((({26'd0,group_q}*{27'd0,profile_beat_count}+
-           {27'd0,profile_req_q})<<3));
+  /* Walk profile groups with a registered base.  Recomputing
+   * (group * beats_per_group + request) * 8 on every request put a variable
+   * multiplier and six carry blocks directly in the L1 address path. */
+  wire [19:0] profile_stream_addr = profile_group_addr_q+
+    ({15'd0,profile_req_q}<<3);
   wire [7:0] compact_shift0 = profile_base_shift_q+
     {4'd0,l1_rsp_rdata_i[31:28]};
   wire [7:0] compact_shift1 = profile_base_shift_q+
@@ -175,10 +181,16 @@ module npu_matrix_mqr4_controller (
     l1_rsp_rdata_i[39:32] > 63 || $signed(l1_rsp_rdata_i[47:40]) < -8 ||
     $signed(l1_rsp_rdata_i[47:40]) > 7 || l1_rsp_rdata_i[63:48] != 0;
   wire compact_has_entry1 =
-    ({profile_rsp_q,1'b1} < {1'b0,desc_tile_cols[4:0]});
-  wire [63:0] required_profile_bytes = 64'd64+
-    ({58'd0,group_count_q}*{32'd0,desc_tile_cols}*
-     (profile_compact_q ? 64'd4 : 64'd8));
+    ({profile_rsp_q,1'b1} < {1'b0,profile_tile_cols_q});
+  /* The descriptor limits this product to 38 groups by 16 columns.  Capture
+   * that narrow count before descriptor validation reaches the profile
+   * header, then use shifts for the 4/8-byte formats.  Keeping the original
+   * 64-bit expression here made Vivado build two DSP levels and a long carry
+   * chain directly into the FSM state register. */
+  wire [13:0] required_profile_bytes = 14'd64+
+    (profile_compact_q
+      ? {1'b0,profile_entry_count_q,2'b00}
+      : {profile_entry_count_q,3'b000});
   wire profile_entry_invalid = profile_compact_q
     ? (compact_entry0_invalid ||
        (compact_has_entry1 && compact_entry1_invalid))
@@ -239,8 +251,8 @@ module npu_matrix_mqr4_controller (
    * preceding responses fill the 16-entry register file.  All other controller
    * traffic keeps the conservative single-outstanding MEM_REQ/MEM_WAIT path. */
   assign l1_req_valid_o = state_q == MEM_REQ ||
-                          (state_q == PROF_ENTRY && !profile_error_q &&
-                           profile_req_q < profile_beat_count);
+                         (state_q == PROF_ENTRY && !profile_error_q &&
+                           profile_req_q < profile_beat_count_q);
   assign l1_req_write_o = state_q == PROF_ENTRY ? 1'b0 : mem_write_q;
   assign l1_req_addr_o = state_q == PROF_ENTRY ? profile_stream_addr : mem_addr_q;
   assign l1_req_wdata_o = state_q == PROF_ENTRY ? 64'd0 : mem_wdata_q;
@@ -322,6 +334,12 @@ module npu_matrix_mqr4_controller (
       profile_error_q <= 1'b0;
       profile_compact_q <= 1'b0;
       profile_base_shift_q <= '0;
+      profile_bytes_q <= '0;
+      profile_entry_count_q <= '0;
+      profile_tile_cols_q <= '0;
+      profile_beat_count_q <= '0;
+      profile_addr_q <= '0;
+      profile_group_addr_q <= '0;
       beat_q <= '0;
       reduce_tile_q <= '0;
       header_q <= '0;
@@ -390,6 +408,11 @@ module npu_matrix_mqr4_controller (
            * boundary; one setup cycle is immaterial beside tile execution. */
           desc_valid_q <= desc_valid;
           group_count_q <= desc_k[12:7];
+          profile_bytes_q <= profile_bytes;
+          profile_entry_count_q <=
+            desc_k[12:7] * desc_tile_cols[4:0];
+          profile_tile_cols_q <= desc_tile_cols[4:0];
+          profile_addr_q <= profile_addr;
           state_q <= VALIDATE;
         end
         VALIDATE: begin
@@ -490,7 +513,7 @@ module npu_matrix_mqr4_controller (
             for (integer lane=0; lane<SCALE_LANES; lane=lane+1)
               accum_shift_q[lane] <= 0;
             header_q <= 0;
-            mem_addr_q <= profile_addr;
+            mem_addr_q <= profile_addr_q;
             mem_resume_q <= PROF_HEAD;
             state_q <= MEM_REQ;
           end
@@ -509,7 +532,8 @@ module npu_matrix_mqr4_controller (
               (header_q == 3 && (mem_rdata_q[31:0] != 0 ||
                                 mem_rdata_q[63:32] !=
                                   (profile_compact_q ? 32'd4 : 32'd8) ||
-                                profile_bytes < required_profile_bytes)) ||
+                                profile_bytes_q <
+                                  {50'd0,required_profile_bytes})) ||
               (header_q >= 4 && mem_rdata_q != 0)) begin
             status_q <= NPU_STATUS_BAD_DESC;
             state_q <= DONE;
@@ -517,6 +541,9 @@ module npu_matrix_mqr4_controller (
             profile_req_q <= 0;
             profile_rsp_q <= 0;
             profile_error_q <= 1'b0;
+            profile_beat_count_q <= profile_compact_q
+              ? ((profile_tile_cols_q+5'd1)>>1) : profile_tile_cols_q;
+            profile_group_addr_q <= profile_addr_q+20'd64;
             state_q <= PROF_ENTRY;
           end else begin
             if (header_q == 0)
@@ -524,7 +551,7 @@ module npu_matrix_mqr4_controller (
             if (header_q == 2)
               profile_base_shift_q <= mem_rdata_q[39:32];
             header_q <= header_q+1'b1;
-            mem_addr_q <= profile_addr+(({17'd0,header_q}+1'b1)<<3);
+            mem_addr_q <= profile_addr_q+(({17'd0,header_q}+1'b1)<<3);
             mem_resume_q <= PROF_HEAD;
             state_q <= MEM_REQ;
           end
@@ -537,9 +564,8 @@ module npu_matrix_mqr4_controller (
             if (!profile_error_q) begin
               if (l1_rsp_status_i != 0) begin
                 status_q <= memory_status_to_task(l1_rsp_status_i);
-                fault_q <= {28'd0,profile_addr+20'd64+
-                  20'((({26'd0,group_q}*{27'd0,profile_beat_count}+
-                         {27'd0,profile_rsp_q})<<3))};
+                fault_q <= {28'd0,profile_group_addr_q+
+                  ({15'd0,profile_rsp_q}<<3)};
                 profile_error_q <= 1'b1;
               end else if (profile_entry_invalid) begin
                 status_q <= NPU_STATUS_BAD_DESC;
@@ -583,7 +609,7 @@ module npu_matrix_mqr4_controller (
                   state_q <= PIPE_ABORT;
                 end else state_q <= DONE;
               end
-            end else if (profile_rsp_q+5'd1 >= profile_beat_count) begin
+            end else if (profile_rsp_q+5'd1 >= profile_beat_count_q) begin
               column_q <= 0;
               beat_q <= 0;
               activation_sum_q <= 0;
@@ -699,6 +725,8 @@ module npu_matrix_mqr4_controller (
                 state_q <= TILE_MAX_PREP;
               end else begin
                 group_q <= group_q+1'b1;
+                profile_group_addr_q <= profile_group_addr_q+
+                  ({15'd0,profile_beat_count_q}<<3);
                 column_q <= 0;
                 state_q <= PIPE_WAIT;
               end

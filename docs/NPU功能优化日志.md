@@ -3603,3 +3603,21 @@ bit-exact 用例，二者均经过真实 8 物理 PE Direct 子任务。CModel �
   `.work/logs/qwen25_cmodel_mqr4_v3_fast_nihao_first_token_20260913.log`。这是仿真主机执行
   加速，不改变 100 MHz 硬件 token/s；当前单进程仍约占一个 CPU 核，下一步要减少命令
   解释次数并为 prefill 建立按层批处理/权重复用，不能靠主机线程数代替硬件并行。
+
+## 2026-09-13：Matrix 顶层 MQR4 profile 地址时序闭环
+
+- MQR4 profile 长度校验不再执行 64-bit `group_count*tile_cols*entry_bytes`；描述符通过
+  `CHECK` 后只保留 11-bit entry count，并用左移生成 4/8-byte profile 长度。中间 OOC
+  从 **75,868 LUT / 60,189 FF / 40 DSP、WNS -2.162 ns** 改善到
+  **75,549 LUT / 60,260 FF / 38 DSP、WNS -0.283 ns**，原 descriptor 到状态寄存器的
+  两级 DSP 长路径被消除。
+- profile 流地址进一步改为寄存的 group base 加 request beat offset；每完成一个 group，
+  base 按 `beats_per_group*8` 递增。这样 L1 请求端不再每拍计算
+  `(group*beats_per_group+request)*8`，移除了 tile-cols 到 L1 地址的可变乘法和六级
+  CARRY4 链。compact/legacy beat 数仍由 profile header 决定，存储 ABI 和数值合同不变。
+- compact profile 流和完整 MQR4 `K=256,N=17` 回归通过，后者保持
+  `direct=4, pe_issue=64, shift=61`，dense `shift=64` 边界也通过。同一
+  `xc7a200t-3`、10 ns 时钟、0.2 ns uncertainty 的 fresh Matrix OOC 最终为
+  **76,817 LUT / 60,299 FF / 5 BRAM36 / 38 DSP，WNS +0.355 ns**，setup 端点全部通过。
+  当前变化完成了 Matrix 顶层 100 MHz 局部时序门禁，但 LUT 仍高于 60k；下一步须从
+  MQR4 scale/final 和仍独立存在的 scalar path 回收面积，并用完整 SoC 实现复核 WNS。
