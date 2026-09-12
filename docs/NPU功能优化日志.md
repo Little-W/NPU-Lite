@@ -3663,3 +3663,24 @@ bit-exact 用例，二者均经过真实 8 物理 PE Direct 子任务。CModel �
   DDR 带宽利用率门槛；Matrix 的计算期 slot 利用率为 **100%**，但把 DMA 等待计入后的
   global slot utilization 仅 **37.30%**。下一步应重叠 Dynamic A8 与首 tile DMA，并流水
   FINAL、bias DMA、widen 和 Complex epilogue，以提高全操作利用率，而不是继续增加 PE。
+
+## 2026-09-13：Dynamic A8/首 tile 与 FINAL/bias 跨引擎重叠
+
+- source DMA 完成后，编译器现在同时向 Complex 提交 `DYNAMIC_A8`、向 DMA 提交首个连续
+  weight/profile payload；二者只读写各自的 L1 区域。每个输出 tile 也同时向 Matrix 提交
+  `FINAL`、向 DMA 提交 FP32 bias。任务通过不同 engine slot 并发，CPU 只在整个 batch 完成
+  后查询结果，不再在每条指令之间轮询。ACCUM 与下一 tile DMA 的既有 ping-pong 重叠保持不变。
+- 普通调度器执行的 MQR4 FINAL 与此前专用 functional 快捷路径逐 bit 一致。“你好”两 token
+  回归输出 **108386/6313**（“你好！”），没有发生 descriptor、L1 或事件依赖错误。日志为
+  `.work/logs/qwen25_cmodel_mqr4_overlap_nihao_two_token_20260913.log`；单 token 对照日志为
+  `.work/logs/qwen25_cmodel_mqr4_overlap_nihao_first_token_20260913.log`。
+- 30-token prefill 的 program cycles 从连续 DMA 版本的 **910,869,629** 降为
+  **882,149,909**，减少 28,719,720（**3.15%**）。两 token 总周期为 922,597,124，因此由
+  同一进程差分得到 position-30 的真实 decode 增量为 **40,447,215 cycle**，100 MHz 下为
+  **2.472 token/s**。它仍未达到 2.7 token/s；该 decode 的 DDR read 为 267,184,640 B、DMA
+  active 为 37,247,980 cycle，有效读吞吐 **7.173 B/cycle（89.66%）**。下一步需把无 bias
+  Linear 的零向量留在 L1，并将 FINAL、widen、Complex epilogue 跨 tile 双缓冲流水，目标是
+  把约 3.20M 非 DMA 尾部周期隐藏到 DDR 搬运后面。
+- 修正了性能账本：非 DMA 的 Matrix/Complex pending task 不再被误计成 L1-to-L1 字节；连续
+  weight/profile DMA 使用独立类别，同时保留总 DDR 字节及 weight/profile 子项。该修正不改变
+  功能和模型周期，只避免利用率分析把计算进度误当成内存流量。

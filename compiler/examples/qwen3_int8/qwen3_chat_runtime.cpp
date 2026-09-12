@@ -3222,6 +3222,7 @@ private:
     };
     enum class Mqr4DmaObject {
       kNone,
+      kCombinedWeightProfile,
       kWeight,
       kProfile,
       kActivation,
@@ -3264,6 +3265,8 @@ private:
     };
     const auto account_dma = [&](Mqr4DmaObject object, std::uint64_t bytes,
                                  bool source_ddr, bool destination_ddr) {
+      if (object == Mqr4DmaObject::kNone)
+        return;
       if (source_ddr)
         add_cycles(bytes, &mqr4_cycle_breakdown_.dma_ddr_read_bytes);
       if (destination_ddr)
@@ -3273,6 +3276,8 @@ private:
       std::uint64_t *counter = nullptr;
       switch (object) {
         case Mqr4DmaObject::kNone:
+          return;
+        case Mqr4DmaObject::kCombinedWeightProfile:
           return;
         case Mqr4DmaObject::kWeight:
           counter = &mqr4_cycle_breakdown_.dma_weight_bytes;
@@ -3426,81 +3431,48 @@ private:
                      NPU_DRV_DTYPE_INT32, payload, false, tile_columns,
                      Mqr4Stage::kFp32Mac);
     };
-    const auto submit_accum_with_prefetch = [&](std::size_t tile) {
-      struct Pending {
-        std::uint16_t command_id;
-        std::uint64_t expected_progress;
-        Mqr4Stage stage;
-        Mqr4DmaObject dma_object;
-        bool source_ddr;
-        bool destination_ddr;
-      };
-      std::array<Pending, 3> pending{};
-      std::size_t pending_count = 0U;
-      const auto queue = [&](std::uint16_t command_id,
-                             npu_drv_opcode_t opcode,
-                             npu_drv_dtype_t dtype,
-                             const npu_drv_payload80_t &payload,
-                             std::uint64_t expected_progress,
-                             Mqr4Stage stage,
-                             Mqr4DmaObject dma_object,
-                             bool source_ddr, bool destination_ddr) {
-        npu_drv_cmd_fields_t fields{};
-        npu_drv_cmd128_t command{};
-        fields.command_id = command_id;
-        fields.opcode = opcode;
-        fields.dtype = dtype;
-        fields.wait_event[0].id = NPU_DRV_EVENT_NONE;
-        fields.wait_event[1].id = NPU_DRV_EVENT_NONE;
-        fields.signal_event.id = NPU_DRV_EVENT_NONE;
-        fields.payload = payload;
-        if (npu_drv_cmd128_encode(&fields, &command) != NPU_DRV_OK ||
-            npu_model_submit_wire(
-                &artifact.model, command.lo, command.hi) !=
-                NPU_STATUS_SUCCESS) {
-          fail("cannot queue an overlapped MQR4 command for " + weight_name);
-        }
-        pending[pending_count++] = {
-            command_id, expected_progress, stage, dma_object,
-            source_ddr, destination_ddr};
-      };
-
-      const std::size_t tile_columns = std::min<std::size_t>(
-          16U, columns - tile * 16U);
-      npu_drv_payload80_t matrix_payload{};
-      if (npu_drv_external_desc_payload_encode(
-              artifact.descriptor_offset +
-                  (1U + tile) * NPU_DRV_MQR4_DESC_BYTES,
-              &matrix_payload) != NPU_DRV_OK) {
-        fail("cannot encode an overlapped MQR4 descriptor pointer for " +
-             weight_name);
+    struct Pending {
+      std::uint16_t command_id;
+      std::uint64_t expected_progress;
+      Mqr4Stage stage;
+      Mqr4DmaObject dma_object;
+      bool source_ddr;
+      bool destination_ddr;
+    };
+    const auto queue_pending = [&](std::array<Pending, 3> &pending,
+                                   std::size_t &pending_count,
+                                   std::uint16_t command_id,
+                                   npu_drv_opcode_t opcode,
+                                   npu_drv_dtype_t dtype,
+                                   const npu_drv_payload80_t &payload,
+                                   std::uint64_t expected_progress,
+                                   Mqr4Stage stage,
+                                   Mqr4DmaObject dma_object,
+                                   bool source_ddr,
+                                   bool destination_ddr) {
+      npu_drv_cmd_fields_t fields{};
+      npu_drv_cmd128_t command{};
+      if (pending_count >= pending.size())
+        fail("too many overlapped MQR4 commands for " + weight_name);
+      fields.command_id = command_id;
+      fields.opcode = opcode;
+      fields.dtype = dtype;
+      fields.wait_event[0].id = NPU_DRV_EVENT_NONE;
+      fields.wait_event[1].id = NPU_DRV_EVENT_NONE;
+      fields.signal_event.id = NPU_DRV_EVENT_NONE;
+      fields.payload = payload;
+      if (npu_drv_cmd128_encode(&fields, &command) != NPU_DRV_OK ||
+          npu_model_submit_wire(&artifact.model, command.lo, command.hi) !=
+              NPU_STATUS_SUCCESS) {
+        fail("cannot queue an overlapped MQR4 command for " + weight_name);
       }
-      queue(1U, NPU_DRV_OPCODE_MATRIX_MQR4_GEMM,
-            NPU_DRV_DTYPE_INT32, matrix_payload, tile_columns,
-            Mqr4Stage::kAccum, Mqr4DmaObject::kNone, false, false);
-      add_cycles(((inner + 7U) / 8U) * tile_columns,
-                 &mqr4_cycle_breakdown_.active_pe_slots);
-      add_cycles(((inner + 7U) / 8U) * ((tile_columns + 7U) / 8U) * 8U,
-                 &mqr4_cycle_breakdown_.available_pe_slots);
-
-      if (tile + 1U < artifact.tiles) {
-        const std::size_t next = tile + 1U;
-        const std::uint32_t weight_l1 = static_cast<std::uint32_t>(
-            (next & 1U) == 0U ? kMqr4WeightL1 : kMqr4WeightL1Alt);
-        const std::uint32_t payload_l1 = weight_l1;
-        npu_drv_payload80_t payload{};
-        const std::size_t payload_bytes = group_count * 1024U +
-            artifact.profile_tile_bytes[next];
-        encode_dma(static_cast<std::uint32_t>(
-                       artifact.weight_offset +
-                       artifact.tile_payload_offsets[next]), true,
-                   payload_l1, false, NPU_DRV_DTYPE_INT8,
-                   static_cast<std::uint32_t>(payload_bytes), &payload);
-        queue(2U, NPU_DRV_OPCODE_DMA_COPY_1D, NPU_DRV_DTYPE_INT8,
-              payload, payload_bytes, Mqr4Stage::kDma,
-              Mqr4DmaObject::kNone, true, false);
-      }
-
+      pending[pending_count++] = {
+          command_id, expected_progress, stage, dma_object,
+          source_ddr, destination_ddr};
+    };
+    const auto run_pending = [&](const std::array<Pending, 3> &pending,
+                                 std::size_t pending_count,
+                                 const char *operation) {
       const std::uint64_t cycle_start = artifact.model.cycle;
       npu_status_t status = npu_model_run(
           &artifact.model, UINT64_C(10000000));
@@ -3525,18 +3497,119 @@ private:
         }
       }
       if (status != NPU_STATUS_SUCCESS) {
-        fail("overlapped MQR4 ACCUM/prefetch failed with status " +
+        fail(std::string("overlapped MQR4 ") + operation +
+             " failed with status " +
              std::to_string(static_cast<unsigned>(status)) +
              " while executing " + weight_name);
       }
+      add_cycles(artifact.model.cycle - cycle_start, &mqr4_estimated_cycles_);
+    };
+    const auto submit_dynamic_with_first_payload = [&]() {
+      std::array<Pending, 3> pending{};
+      std::size_t pending_count = 0U;
+      npu_drv_payload80_t dynamic_payload{};
+      npu_drv_payload80_t dma_payload{};
+      if (npu_drv_external_desc_payload_encode(
+              artifact.descriptor_offset, &dynamic_payload) != NPU_DRV_OK) {
+        fail("cannot encode overlapped Dynamic A8 descriptor for " +
+             weight_name);
+      }
+      queue_pending(pending, pending_count, 1U,
+                    NPU_DRV_OPCODE_COMPLEX_DYNAMIC_A8,
+                    NPU_DRV_DTYPE_INT32, dynamic_payload, inner,
+                    Mqr4Stage::kDynamicA8, Mqr4DmaObject::kNone,
+                    false, false);
+      const std::size_t payload_bytes = group_count * 1024U +
+          artifact.profile_tile_bytes[0U];
+      encode_dma(static_cast<std::uint32_t>(artifact.weight_offset +
+                     artifact.tile_payload_offsets[0U]), true,
+                 kMqr4WeightL1, false, NPU_DRV_DTYPE_INT8,
+                 static_cast<std::uint32_t>(payload_bytes), &dma_payload);
+      queue_pending(pending, pending_count, 2U,
+                    NPU_DRV_OPCODE_DMA_COPY_1D, NPU_DRV_DTYPE_INT8,
+                    dma_payload, payload_bytes, Mqr4Stage::kDma,
+                    Mqr4DmaObject::kCombinedWeightProfile, true, false);
+      run_pending(pending, pending_count, "Dynamic A8/first-payload");
+      add_cycles(group_count * 1024U,
+                 &mqr4_cycle_breakdown_.dma_weight_bytes);
+      add_cycles(artifact.profile_tile_bytes[0U],
+                 &mqr4_cycle_breakdown_.dma_profile_bytes);
+    };
+    const auto submit_accum_with_prefetch = [&](std::size_t tile) {
+      std::array<Pending, 3> pending{};
+      std::size_t pending_count = 0U;
+
+      const std::size_t tile_columns = std::min<std::size_t>(
+          16U, columns - tile * 16U);
+      npu_drv_payload80_t matrix_payload{};
+      if (npu_drv_external_desc_payload_encode(
+              artifact.descriptor_offset +
+                  (1U + tile) * NPU_DRV_MQR4_DESC_BYTES,
+              &matrix_payload) != NPU_DRV_OK) {
+        fail("cannot encode an overlapped MQR4 descriptor pointer for " +
+             weight_name);
+      }
+      queue_pending(pending, pending_count, 1U,
+                    NPU_DRV_OPCODE_MATRIX_MQR4_GEMM,
+                    NPU_DRV_DTYPE_INT32, matrix_payload, tile_columns,
+                    Mqr4Stage::kAccum, Mqr4DmaObject::kNone, false, false);
+      add_cycles(((inner + 7U) / 8U) * tile_columns,
+                 &mqr4_cycle_breakdown_.active_pe_slots);
+      add_cycles(((inner + 7U) / 8U) * ((tile_columns + 7U) / 8U) * 8U,
+                 &mqr4_cycle_breakdown_.available_pe_slots);
+
+      if (tile + 1U < artifact.tiles) {
+        const std::size_t next = tile + 1U;
+        const std::uint32_t weight_l1 = static_cast<std::uint32_t>(
+            (next & 1U) == 0U ? kMqr4WeightL1 : kMqr4WeightL1Alt);
+        const std::uint32_t payload_l1 = weight_l1;
+        npu_drv_payload80_t payload{};
+        const std::size_t payload_bytes = group_count * 1024U +
+            artifact.profile_tile_bytes[next];
+        encode_dma(static_cast<std::uint32_t>(
+                       artifact.weight_offset +
+                       artifact.tile_payload_offsets[next]), true,
+                   payload_l1, false, NPU_DRV_DTYPE_INT8,
+                   static_cast<std::uint32_t>(payload_bytes), &payload);
+        queue_pending(pending, pending_count, 2U,
+                      NPU_DRV_OPCODE_DMA_COPY_1D, NPU_DRV_DTYPE_INT8,
+                      payload, payload_bytes, Mqr4Stage::kDma,
+                      Mqr4DmaObject::kCombinedWeightProfile, true, false);
+      }
+      run_pending(pending, pending_count, "ACCUM/prefetch");
       if (tile + 1U < artifact.tiles) {
         add_cycles(group_count * 1024U,
                    &mqr4_cycle_breakdown_.dma_weight_bytes);
         add_cycles(artifact.profile_tile_bytes[tile + 1U],
                    &mqr4_cycle_breakdown_.dma_profile_bytes);
       }
-      const std::uint64_t elapsed = artifact.model.cycle - cycle_start;
-      add_cycles(elapsed, &mqr4_estimated_cycles_);
+    };
+    const auto submit_final_with_bias = [&](std::size_t tile,
+                                             std::size_t tile_columns) {
+      std::array<Pending, 3> pending{};
+      std::size_t pending_count = 0U;
+      npu_drv_payload80_t matrix_payload{};
+      npu_drv_payload80_t bias_payload{};
+      if (npu_drv_external_desc_payload_encode(
+              artifact.descriptor_offset +
+                  (2U + artifact.tiles + tile) * NPU_DRV_MQR4_DESC_BYTES,
+              &matrix_payload) != NPU_DRV_OK) {
+        fail("cannot encode overlapped MQR4 FINAL descriptor for " +
+             weight_name);
+      }
+      queue_pending(pending, pending_count, 1U,
+                    NPU_DRV_OPCODE_MATRIX_MQR4_GEMM,
+                    NPU_DRV_DTYPE_INT32, matrix_payload, tile_columns,
+                    Mqr4Stage::kFinal, Mqr4DmaObject::kNone, false, false);
+      encode_dma(static_cast<std::uint32_t>(
+                     artifact.bias_offset + tile * 16U * sizeof(float)), true,
+                 kMqr4Fp32OutputL1, false, NPU_DRV_DTYPE_INT32,
+                 static_cast<std::uint32_t>(tile_columns), &bias_payload);
+      queue_pending(pending, pending_count, 2U,
+                    NPU_DRV_OPCODE_DMA_COPY_1D, NPU_DRV_DTYPE_INT32,
+                    bias_payload, tile_columns * sizeof(float),
+                    Mqr4Stage::kDma, Mqr4DmaObject::kBias, true, false);
+      run_pending(pending, pending_count, "FINAL/bias");
     };
     for (std::size_t row = 0U; row < rows; ++row) {
       std::memcpy(artifact.ddr.data() + artifact.source_offset,
@@ -3566,20 +3639,7 @@ private:
                  kMqr4SourceL1, false, NPU_DRV_DTYPE_INT32,
                  NPU_DRV_DTYPE_INT32, static_cast<std::uint32_t>(inner),
                  inner * sizeof(float), Mqr4DmaObject::kActivation);
-      submit_descriptor(0U, NPU_DRV_OPCODE_COMPLEX_DYNAMIC_A8, false, inner,
-                        Mqr4Stage::kDynamicA8);
-      const std::size_t first_payload_bytes = group_count * 1024U +
-          artifact.profile_tile_bytes[0U];
-      submit_dma(static_cast<std::uint32_t>(artifact.weight_offset +
-                     artifact.tile_payload_offsets[0U]), true,
-                 kMqr4WeightL1, false, NPU_DRV_DTYPE_INT8,
-                 NPU_DRV_DTYPE_INT8,
-                 static_cast<std::uint32_t>(first_payload_bytes),
-                 first_payload_bytes, Mqr4DmaObject::kNone);
-      add_cycles(group_count * 1024U,
-                 &mqr4_cycle_breakdown_.dma_weight_bytes);
-      add_cycles(artifact.profile_tile_bytes[0U],
-                 &mqr4_cycle_breakdown_.dma_profile_bytes);
+      submit_dynamic_with_first_payload();
       for (std::size_t tile = 0U; tile < artifact.tiles; ++tile) {
         submit_accum_with_prefetch(tile);
       }
@@ -3596,20 +3656,12 @@ private:
         const std::size_t base = tile * 16U;
         const std::size_t tile_columns =
             std::min<std::size_t>(16U, columns - base);
-        submit_descriptor(2U + artifact.tiles + tile,
-                          NPU_DRV_OPCODE_MATRIX_MQR4_GEMM, true,
-                          tile_columns, Mqr4Stage::kFinal);
+        submit_final_with_bias(tile, tile_columns);
         submit_dma(kMqr4OutputL1, false, kMqr4WidenedL1, false,
                    NPU_DRV_DTYPE_INT16, NPU_DRV_DTYPE_INT32,
                    static_cast<std::uint32_t>(tile_columns),
                    tile_columns * sizeof(std::int32_t),
                    Mqr4DmaObject::kOutput);
-        submit_dma(static_cast<std::uint32_t>(
-                       artifact.bias_offset + base * sizeof(float)), true,
-                   kMqr4Fp32OutputL1, false, NPU_DRV_DTYPE_INT32,
-                   NPU_DRV_DTYPE_INT32,
-                   static_cast<std::uint32_t>(tile_columns),
-                   tile_columns * sizeof(float), Mqr4DmaObject::kBias);
         submit_fp32_epilogue(tile_columns);
         for (std::size_t local = 0U; local < tile_columns; ++local) {
           const std::size_t column = base + local;
@@ -5176,7 +5228,7 @@ public:
 
   std::string backend_name() const override {
     if (linear_.mqr4_cmodel()) {
-      return "MQR4 compact-v3 DYNAMIC_A8 + tiled ACCUM/REDUCE/FINAL + FP32_MAC Linear (interleaved weight/profile DMA; ping-pong ACCUM prefetch)";
+      return "MQR4 compact-v3 DYNAMIC_A8 + tiled ACCUM/REDUCE/FINAL + FP32_MAC Linear (interleaved DMA; Dynamic-A8/first-tile and FINAL/bias overlap)";
     }
     if (options_.backend == "cmodel") {
       return "driver/CModel NPU templates + C++ control";
