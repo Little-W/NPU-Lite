@@ -131,6 +131,7 @@ static int run_resident_session(npu_model_t *model, const npu_config_t *config,
         uint32_t count;
         uint32_t input = 0u;
         uint64_t cycles;
+        npu_perf_t perf_before;
         int action;
         const char *source;
         size_t length = strlen(request);
@@ -173,6 +174,7 @@ static int run_resident_session(npu_model_t *model, const npu_config_t *config,
             return 1;
         }
         memcpy(l1 + TOKEN_INDEX_L1, &input, sizeof(input));
+        perf_before = model->perf;
         if (run_program(model, config, commands + offset, count, &cycles,
                         NULL, NULL) != 0) {
             return 1;
@@ -186,6 +188,31 @@ static int run_resident_session(npu_model_t *model, const npu_config_t *config,
         printf("QWEN25_CMODEL_SESSION_STEP position=%u source=%s input=%u "
                "output=%u cycles=%" PRIu64 " cumulative=%" PRIu64 "\n",
                position, source, input, previous_output, cycles, model->cycle);
+        printf("QWEN25_CMODEL_SESSION_PERF position=%u core_active=%" PRIu64
+               " dma_active=%" PRIu64 " dma_read_bytes=%" PRIu64
+               " dma_write_bytes=%" PRIu64 " dma_read_transactions=%" PRIu64
+               " dma_compute_overlap=%" PRIu64 " matrix_mac_active=%" PRIu64
+               " matrix_accum_active=%" PRIu64 " complex_fp_active=%" PRIu64
+               " l1_bank_stall=%" PRIu64 " matrix_operand_stall=%" PRIu64
+               "\n",
+               position,
+               model->perf.core_active_cycles - perf_before.core_active_cycles,
+               model->perf.dma_active_cycles - perf_before.dma_active_cycles,
+               model->perf.dma_read_bytes - perf_before.dma_read_bytes,
+               model->perf.dma_write_bytes - perf_before.dma_write_bytes,
+               model->perf.dma_stream_read_transactions
+                   - perf_before.dma_stream_read_transactions,
+               model->perf.dma_compute_overlap_cycles
+                   - perf_before.dma_compute_overlap_cycles,
+               model->perf.matrix_mac_active_cycles
+                   - perf_before.matrix_mac_active_cycles,
+               model->perf.matrix_accum_active_cycles
+                   - perf_before.matrix_accum_active_cycles,
+               model->perf.cme_fp_active_cycles - perf_before.cme_fp_active_cycles,
+               model->perf.l1_bank_stall_cycles
+                   - perf_before.l1_bank_stall_cycles,
+               model->perf.matrix_operand_stall_cycles
+                   - perf_before.matrix_operand_stall_cycles);
         if (flush_progress() != 0) return 1;
         ++position;
         have_previous_output = 1;

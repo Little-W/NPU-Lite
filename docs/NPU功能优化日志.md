@@ -2349,3 +2349,34 @@ python3 soc/tools/lfm2_static_decode_ddr_image.py verify \
 - 三轮后台入口为：
   `nohup make qwen25-cmodel-session-three-turn QWEN25_CMODEL_SESSION_ARTIFACT=/path/to/1024-position-artifact QWEN25_CMODEL_SESSION_THREE_TURN_ARGS='--max-new-tokens 341' > .work/logs/qwen25_cmodel_session_three_turn.log 2>&1 &`。
   该命令在启动时一次加载 artifact；每轮之间仅输入 token 行，不会重新导出或重启 CModel。
+
+### 常驻会话逐 token 性能证据
+
+- `--session` 每次执行前保存 `npu_perf_t`，执行后输出该 position 的
+  `core_active`、`dma_active`、DDR 读写字节、流式读事务数、DMA/计算重叠、
+  Matrix MAC/累加、Complex FP 以及 L1/Matrix 停顿。记录使用独立的
+  `QWEN25_CMODEL_SESSION_PERF` 行，与逐 token 文字输出同步刷新，可直接用于
+  31/1024-position 阶段耗时占比报告，不再用 position 0 的累计数推测长上下文。
+- 远端已用 `-std=c11 -O3 -Wall -Wextra -Werror -Wpedantic` 对更新后的
+  runner 完成编译；该修改只增加观测性，不改变任务提交、KV 保留或数值路径。
+
+## 2026-09-12：MQR4 per-token W4A8 CModel Golden
+
+- CModel 新增带 magic 和 version 的 `MQR4_WIDE_DYNAMIC` 直接功能路径，旧
+  MQR1/MQR2/MQR3 解析与执行保持不变。该路径与 CPU v11 运行时合同一致：每 token
+  以 `clip·absmax/127` 生成动态 A8 scale，下限为 `2^-24`；权重使用 W4 group-128
+  scale/zero-point；各 group 乘积在公共指数域中跨 group 宽累加，加入偏置后以整行
+  absmax 确定动态 INT16 输出 scale，最后只执行一次 nearest-even 舍入。
+- 路径不分配隐式堆内存，激活码、公共 shift 和 128 bit 宽累加临时区均由描述符
+  显式给出。1 MiB L1 下，`K=4864` 的 source+A8+scale 最小常驻量为
+  `19,456+4,864+4=24,324 B`。LM head 的 151,936 列宽累加区为 2,430,976 B，
+  INT16 输出为 303,872 B，因此宽累加区、输出和 shift 允许放在 DDR，不依赖
+  历史 1536 KiB L1 假设。
+- 共享 Python fixture 直接调用 v11 Matrix ABI 合同，在 `K=256, N=3`、两个 group
+  下逐阶段比对 A8 码、每列公共 shift、128 bit 对齐累加值、整行 shift、INT16 码
+  和输出 scale。本地优化构建、ASan/UBSan 构建均为 44/44 测试通过；远端
+  `-Werror -Wpedantic` 优化构建与 44/44 测试通过。
+- v19/v20 只应替换离线拟合得到的 float32 scale、clipping、bias 和包哈希，不改动
+  上述 v11 运行时算术。当前 MQR4 为 CModel 数值 golden API，线上指令、编译器降低、
+  驱动提交和 RTL 尚需按同一版本合同接入；本里程碑不登记为完整对话或 2.7 token/s
+  性能验收通过。
