@@ -3120,6 +3120,38 @@ bit-exact 用例，二者均经过真实 8 物理 PE Direct 子任务。CModel �
   当前单 scale 通路仍是整 token 性能风险，后续需要在综合面积和 100 MHz 时序约束下评估多 lane
   或复用 PE 加法链，不能仅依据单 Linear 的 20.47% 改善宣称达到 2.1 token/s。
 
+### MQR4 scale 并行度与 8 个物理 PE 对齐
+
+- Matrix 默认配置新增 **8 条**独立 radix-4 scale lane，与 8 个物理 PE 的列并行度一致；
+  ACCUM 的 W-scale 及 FINAL 的 activation-scale/RNE 均按最多 8 列同时启动，REDUCE 继续只启用
+  lane 0。参数门禁允许 1/2/4/8 lane，定向 lint 四种配置均通过；scale 单元回归覆盖 active
+  tail 1..7、完整 8-lane 批次及 100 组八路随机输入，共 946 个乘积。`K=256,N=17` 引擎回归
+  同时覆盖 16 列整 tile 和 1 列尾 tile，保持逐元素 bit-exact。
+- FINAL 不再为同一 64-bit packed shift word 的每一列重复发起读取。每批最多一次读取 8 个
+  shift byte；任意非对齐地址跨 beat 时最多补一次读取，随后仍通过单端口 L1 串行读取每列
+  128-bit wide accumulator 的两个 beat。真实 `o_proj` 因而每个 FINAL tile 从 16 次重复 shift
+  读取降为 2 次；全 Linear 的 FIN_SHIFT 批次为 112，wide 读取仍为 1,792 beat。ACCUM profile
+  受单端口和每项 64-bit ABI 限制，仍串行执行 6,272 次 PROF_ENTRY；仅这些 entry 自身占
+  6,272 状态周期，连同最少一拍 request/response 的硬件下界为 18,816 cycle。该串行流量没有
+  抵消 scale 并行收益，但仍是后续 L1 预取或 profile 布局优化的目标。
+- 启用 DDR timing 的 fresh SoC 回归中，小型 `K=256,N=17` fixture 完成 15 条命令和 17 个
+  输出，NPU program 从 **7,241** 降至 **6,387 cycles**，仿真端点从 23,449 降至 22,595；
+  真实 layer0 `o_proj K=896,N=896` 完成 285 条命令、896 个输出并与 CPU golden 逐元素
+  bit-exact。其 NPU program 从 **416,321** 降至 **297,993 cycles**，减少
+  **118,328 cycles（28.42%）**；仿真端点从 475,138 降至 356,810。ACCUM 从 289,296
+  降至 190,512，REDUCE 保持 1,673，FINAL 从 39,256 降至 19,656；scale-mul 状态从
+  129,042 降至 16,146，Direct wait 保持 38,416。DDR 流量保持 588 次读/492,560 B 和
+  228 次写/1,824 B，说明收益来自控制器计算和本地读取调度，而不是减少模型数据。
+- CModel 同步按 8-lane batch 估算 tiled ACCUM/FINAL，1..16 tile-columns 的回归覆盖所有尾批；
+  真实 dense `o_proj` package 运行结果为 **133,692 cycles** 且 CPU golden exact。另修正
+  Dynamic-A8 的乐观估算：64-bit L1 每拍只读两个 FP32，K=256 的 pass1/pass2/output 至少需要
+  128+128+32 次端口事务，因此外部 Descriptor 估算由 177 调整为 **337 cycles**。这是周期
+  模型纠偏，不是 RTL 性能提升。CModel 全量 **44/44** 通过。
+- 本轮完成 fresh Verilator elaboration、功能仿真与 DDR timing SoC 仿真，但尚未对新增八路
+  scale bank 运行新的 Vivado 综合或布局布线；因此 **100 MHz 时序仍是未关闭的验收项**，
+  当前周期收益不能作为频率收敛证据。八路复制没有加深单 lane 的 160-bit Booth 加法链，正式
+  验收仍须用同一 10 ns 约束检查 setup/hold、面积与布线扇出，必要时在累加/对齐边界加流水寄存。
+
 ### MQR4 tile 权重与 profile 双缓冲预取
 
 - MQR4 v2 Linear 图增加第二组 L1 weight/profile staging 区。偶数 tile 使用主缓冲，奇数

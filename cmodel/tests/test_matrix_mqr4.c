@@ -833,6 +833,7 @@ static int mqr4_test_static_descriptor(void)
     npu_task_request_t request;
     npu_task_result_t result;
     uint64_t start_cycle;
+    uint32_t tile_columns;
     uint64_t high =
         (UINT64_C(2) << 16u) |
         (UINT64_C(0xff) << 24u) |
@@ -899,11 +900,22 @@ static int mqr4_test_static_descriptor(void)
     request.desc.matrix_mqr4.tile_columns = QWEN25_MQR4_FIXTURE_N;
     request.desc.matrix_mqr4.total_tiles = 1u;
     request.desc.matrix_mqr4.phase = NPU_MATRIX_MQR4_PHASE_ACCUM;
-    TEST_CHECK(npu_estimate_task_cycles(&mqr4_test_model, &request) == 187u);
+    TEST_CHECK(npu_estimate_task_cycles(&mqr4_test_model, &request) == 115u);
     request.desc.matrix_mqr4.phase = NPU_MATRIX_MQR4_PHASE_REDUCE;
     TEST_CHECK(npu_estimate_task_cycles(&mqr4_test_model, &request) == 64u);
     request.desc.matrix_mqr4.phase = NPU_MATRIX_MQR4_PHASE_FINAL;
-    TEST_CHECK(npu_estimate_task_cycles(&mqr4_test_model, &request) == 104u);
+    TEST_CHECK(npu_estimate_task_cycles(&mqr4_test_model, &request) == 68u);
+    for (tile_columns = 1u; tile_columns <= 16u; tile_columns++) {
+        uint64_t batches = (tile_columns + 7u) / 8u;
+        request.desc.matrix_mqr4.tile_columns = tile_columns;
+        request.desc.matrix_mqr4.phase = NPU_MATRIX_MQR4_PHASE_ACCUM;
+        TEST_CHECK(npu_estimate_task_cycles(&mqr4_test_model, &request) ==
+                   32u * batches + 36u * batches + 47u);
+        request.desc.matrix_mqr4.phase = NPU_MATRIX_MQR4_PHASE_FINAL;
+        TEST_CHECK(npu_estimate_task_cycles(&mqr4_test_model, &request) ==
+                   24u * batches + 44u);
+    }
+    request.desc.matrix_mqr4.tile_columns = QWEN25_MQR4_FIXTURE_N;
     request.desc.matrix_mqr4.descriptor_version = 1u;
     request.desc.matrix_mqr4.phase = 0u;
     (void)memcpy(mqr4_test_ddr + 0x4000u, wire, sizeof(wire));
@@ -984,6 +996,7 @@ static int mqr4_test_dynamic_a8_descriptor(void)
         NPU_STATUS_SUCCESS);
     TEST_CHECK(request.cmd.opcode == NPU_COMPLEX_DYNAMIC_A8);
     TEST_CHECK(request.desc.complex.function == NPU_FUNC_DYNAMIC_A8);
+    TEST_CHECK(npu_estimate_task_cycles(&mqr4_test_model, &request) == 337u);
     TEST_CHECK_STATUS(
         npu_complex_execute(&mqr4_test_model, request.cmd.opcode,
                             &request.desc.complex, &progress),

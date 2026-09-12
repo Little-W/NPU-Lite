@@ -10,9 +10,25 @@ module tb_npu_matrix_mqr4_scale_mul;
   logic result_valid_o;
   logic signed [127:0] result_o;
   logic overflow_o;
+  logic [7:0] bank_start;
+  logic signed [127:0] bank_value [0:7];
+  logic [30:0] bank_multiplier [0:7];
+  logic [7:0] bank_ready, bank_valid, bank_overflow;
+  logic signed [127:0] bank_result [0:7];
   integer cases = 0;
 
   npu_matrix_mqr4_scale_mul dut (.*);
+  generate
+    for (genvar lane=0; lane<8; lane++) begin : g_bank
+      npu_matrix_mqr4_scale_mul lane_dut (
+        .clk_i(clk_i), .reset_n(reset_n), .start_i(bank_start[lane]),
+        .value_i(bank_value[lane]),
+        .multiplier_i(bank_multiplier[lane]),
+        .ready_o(bank_ready[lane]), .result_valid_o(bank_valid[lane]),
+        .result_o(bank_result[lane]), .overflow_o(bank_overflow[lane])
+      );
+    end
+  endgenerate
   always #5 clk_i = ~clk_i;
 
   task automatic check_product(
@@ -57,9 +73,63 @@ module tb_npu_matrix_mqr4_scale_mul;
     end
   endtask
 
+  task automatic check_parallel_batch(input integer active_lanes);
+    logic sign;
+    logic [127:0] magnitude;
+    logic [158:0] product;
+    logic expected_overflow [0:7];
+    logic signed [127:0] expected_result [0:7];
+    integer wait_cycles;
+    begin
+      while ((bank_ready & ((1 << active_lanes)-1)) !=
+             ((1 << active_lanes)-1)) @(posedge clk_i);
+      @(negedge clk_i);
+      bank_start = '0;
+      for (integer lane=0; lane<active_lanes; lane++) begin
+        bank_value[lane] = $signed({$urandom,$urandom,$urandom,$urandom}) >>>
+                           ($urandom % 48);
+        bank_multiplier[lane] = $urandom & 31'h7fff_ffff;
+        sign = bank_value[lane][127];
+        magnitude = sign ? (~bank_value[lane]+1'b1) : bank_value[lane];
+        product = magnitude * bank_multiplier[lane];
+        expected_overflow[lane] = sign
+          ? product > {31'd0,1'b1,127'd0}
+          : product > {32'd0,{127{1'b1}}};
+        expected_result[lane] = sign ? -$signed(product[127:0])
+                                     : $signed(product[127:0]);
+        bank_start[lane] = 1'b1;
+      end
+      @(posedge clk_i);
+      @(negedge clk_i);
+      bank_start = '0;
+      wait_cycles = 0;
+      while ((bank_valid & ((1 << active_lanes)-1)) !=
+             ((1 << active_lanes)-1)) begin
+        @(posedge clk_i);
+        wait_cycles++;
+        if (wait_cycles > 20) $fatal(1,"parallel scale batch timeout");
+      end
+      if (wait_cycles != 17)
+        $fatal(1,"parallel scale batch latency=%0d lanes=%0d",
+               wait_cycles,active_lanes);
+      for (integer lane=0; lane<active_lanes; lane++) begin
+        if (bank_result[lane] !== expected_result[lane] ||
+            bank_overflow[lane] !== expected_overflow[lane])
+          $fatal(1,"parallel lane=%0d mismatch",lane);
+        cases++;
+      end
+      @(posedge clk_i);
+    end
+  endtask
+
   initial begin
     value_i = 0;
     multiplier_i = 0;
+    bank_start = '0;
+    for (integer lane=0; lane<8; lane++) begin
+      bank_value[lane] = '0;
+      bank_multiplier[lane] = '0;
+    end
     repeat (3) @(posedge clk_i);
     reset_n = 1'b1;
     check_product(128'sd0, 31'd1);
@@ -76,6 +146,11 @@ module tb_npu_matrix_mqr4_scale_mul;
       check_product($signed({$urandom,$urandom,$urandom,$urandom}) >>> 35,
                     $urandom & 31'h7fffffff);
     end
+    /* Exercise every tail width and eight simultaneous random streams. */
+    for (integer lanes=1; lanes<=8; lanes++)
+      check_parallel_batch(lanes);
+    for (integer index=0; index<100; index++)
+      check_parallel_batch(8);
     $display("TB_NPU_MATRIX_MQR4_SCALE_MUL_PASS cases=%0d", cases);
     $finish;
   end

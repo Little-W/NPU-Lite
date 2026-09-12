@@ -1606,13 +1606,18 @@ static uint64_t npu_complex_timing(const npu_model_t *model,
         }
     }
     if (desc->function == NPU_FUNC_DYNAMIC_A8) {
-        uint64_t simd_groups = npu_ceil_div_u64(
-            elements, model->config.cme_lanes);
+        uint64_t source_beats = npu_ceil_div_u64(elements, 2u);
+        uint64_t output_beats = npu_ceil_div_u64(elements, 8u);
 
-        /* Pass one computes finite/absmax; pass two emits RNE/saturated A8.
-         * Matrix ACCUM consumes the published state and owns no FP work. */
+        /* The RTL has one 64-bit L1 request port.  Pass one reads two FP32
+         * elements per beat.  Pass two must arbitrate the same number of
+         * source reads with one packed INT8 write per eight elements, so its
+         * hardware lower bound is source_beats + output_beats regardless of
+         * CME lane count.  The fixed term retains the FP scale/reciprocal and
+         * controller overhead; Matrix ACCUM owns none of that FP work. */
         return npu_timing_add_limit(
-            npu_timing_mul_limit(simd_groups, 2u),
+            npu_timing_add_limit(
+                npu_timing_mul_limit(source_beats, 2u), output_beats),
             npu_timing_add_limit(model->config.l1_read_latency, 12u));
     }
     groups = npu_ceil_div_u64(elements, model->config.cme_lanes);
@@ -1649,10 +1654,11 @@ static uint64_t npu_complex_timing(const npu_model_t *model,
 uint64_t npu_estimate_task_cycles(const npu_model_t *model,
                                   const npu_task_request_t *request)
 {
-    /* The RTL MQR4 scale unit is a 16-digit radix-4 Booth loop.  One start
-     * cycle and one result-consume cycle surround those digits, so every
-     * scalar fixed-point scale operation occupies 18 controller cycles. */
+    /* The RTL MQR4 scale bank runs eight identical 16-digit radix-4 Booth
+     * lanes in lockstep.  One start cycle and one result-consume cycle
+     * surround each batch of up to eight fixed-point scale operations. */
     const uint64_t mqr4_scale_mul_cycles = 18u;
+    const uint64_t mqr4_scale_lanes = 8u;
     uint64_t descriptor_cycles;
     uint64_t engine_cycles;
 
@@ -1703,8 +1709,10 @@ uint64_t npu_estimate_task_cycles(const npu_model_t *model,
                     uint64_t dot_issue = npu_timing_mul_limit(
                         npu_ceil_div_u64(desc->k, 8u), physical_columns);
                     uint64_t fixed_scale = npu_timing_mul_limit(
-                        npu_timing_mul_limit(group_count,
-                                             desc->tile_columns),
+                        npu_timing_mul_limit(
+                            group_count,
+                            npu_ceil_div_u64(desc->tile_columns,
+                                             mqr4_scale_lanes)),
                         mqr4_scale_mul_cycles);
                     engine_cycles = npu_timing_add_limit(
                         npu_timing_add_limit(dot_issue, fixed_scale), 12u);
@@ -1717,8 +1725,10 @@ uint64_t npu_estimate_task_cycles(const npu_model_t *model,
                 } else if (desc->phase == NPU_MATRIX_MQR4_PHASE_FINAL) {
                     engine_cycles = npu_timing_add_limit(
                         npu_timing_add_limit(
-                            npu_timing_mul_limit(desc->tile_columns,
-                                                 mqr4_scale_mul_cycles),
+                            npu_timing_mul_limit(
+                                npu_ceil_div_u64(desc->tile_columns,
+                                                 mqr4_scale_lanes),
+                                mqr4_scale_mul_cycles),
                             npu_timing_mul_limit(physical_columns, 6u)),
                         9u);
                 } else {
