@@ -19,6 +19,7 @@ module tb_npu_matrix_mqr4_wide_reduce;
   logic signed [15:0] final_code;
   logic final_saturated;
   logic final_overflow;
+  logic final_ready, final_valid;
 
   npu_matrix_mqr4_summary_reduce u_reduce (
     .clk_i(clk), .reset_n(reset_n), .start_i(start),
@@ -30,8 +31,11 @@ module tb_npu_matrix_mqr4_wide_reduce;
     .output_scale_bits_o(output_scale_bits), .overflow_o(overflow)
   );
   npu_matrix_mqr4_final_rne u_final (
-    .raw_i(-128'sd52), .common_shift_i(8'd2),
-    .global_row_shift_i(8'd4), .output_shift_i(8'd3),
+    /* The controller aligns the signed64 wide value before the activation
+     * scale multiply, so FINAL RNE receives the already aligned product. */
+    .clk_i(clk), .reset_n(reset_n), .start_i(start),
+    .raw_i(-95'sd208), .output_shift_i(8'd3),
+    .ready_o(final_ready), .result_valid_o(final_valid),
     .code_o(final_code), .saturated_o(final_saturated),
     .overflow_o(final_overflow)
   );
@@ -91,7 +95,8 @@ module tb_npu_matrix_mqr4_wide_reduce;
       $fatal(1, "summary reduce mismatch overflow=%0b shift=%0d max=%0d out_shift=%0d scale=%08x",
              overflow, global_shift, global_max, output_shift, output_scale_bits);
     /* abs(-52)<<2 = 208; 208/8 = 26, exactly representable. */
-    if (final_overflow || final_saturated || final_code != -16'sd26)
+    if (!final_ready || final_overflow || final_saturated ||
+        final_code != -16'sd26)
       $fatal(1, "final RNE mismatch code=%0d sat=%0b overflow=%0b",
              final_code, final_saturated, final_overflow);
     @(negedge clk);

@@ -3448,6 +3448,40 @@ bit-exact 用例，二者均经过真实 8 物理 PE Direct 子任务。CModel �
   low7 合同不成立，不能复用该压缩/乘法数据通路。当前 CModel 先赋值到 FP32
   `activation_scale.value` 再生成 fixed pair，数学前提成立；正式 ABI 仍需增加显式门禁测试。
 
+### MQR4 Direct producer / scale consumer 组流水控制
+
+- ACCUM 在 64-byte compact-C scratch 的 8 个返回 beat 全部进入 `partial` 寄存器后，立即提交
+  group `g+1` 的 Direct 子任务，同时让唯一一套 scale bank 消费 group `g`。下一组地址由独立
+  在途 group id 保持，task-ready 与 done-valid 可任意反压；同期 context/scale 失败会取消未接受
+  请求并排空已接受 Direct，再发布父任务 DONE，避免子事务遗留到下一条 Matrix 命令。
+- 物理 L1 scratch 保持原 ABI 的单个 64-byte landing pad。新 Direct 只在旧值完整读入寄存器后
+  才能覆盖；consumer context 与 Direct 内部 producer context 同时存活，不需要移动紧邻 wide 区。
+  scale multiplier、FINAL RNE 和 wide accumulator 均未复制。新增面积只有少量在途状态，以及
+  Matrix 普通 L1 端口的 32-entry×1-bit response-owner FIFO与指针。Direct compact-A/compact-C
+  burst 优先，MQR4 profile/activation 请求使用 panel 计算期间的空闲槽，返回按接受顺序投递。
+- focused RTL 在 task/L1 周期性反压下，以 4 scale lane 和 64-cycle 假 Direct 覆盖 4-PE 控制点；
+  当前 M24 scale 核下四组 Direct 启动间隔为 92/93/160 cycles，观测到 3 次 scale batch 和 30 个 context L1 请求与
+  Direct 在途重叠。第二个 Direct 注入地址错误时，父任务原样返回 status 与 fault address；
+  context 读错误路径也会排空已接受 Direct 后再结束。`K=256,N=17` executable RTL 在 4-PE
+  阵列与 actual-pop A-cache credit 修复后逐 bit 通过，记录 `direct=4, pe_issue=64, shift=61`；
+  dense shift=64 的 state range 也通过。
+- CModel tiled ACCUM 使用两级流水公式
+  `producer+(groups-1)*max(producer,consumer)+consumer+fixed`，并同步 4-PE Direct 与当前
+  scale 核的 12 次 radix-4 迭代、首尾握手、校正与 commit，即每个四 lane batch 16 cycles。
+  K=256、3 列从旧 8-PE 串行模型的 115 cycles 更新为 95 cycles；1..4、5..8、9..12、13..16
+  列分别为 95/143/191/239 cycles。完整 CModel 44 项回归通过。显式 DMA 周期仍单独计费。
+- 下一阶段 4-PE 合同为 K=128、N=16 每组 2,048 MAC；32 MAC/cycle 峰值对应 64 cycles。
+  Q31 参数应逐位转换为 `M24=M31>>7, shift'=shift-7`；ACCUM 使用 32×24 和 signed64 wide，
+  FINAL 用 1–2 组共享 32×24 分片，禁止 128-bit multiplier。按实测 tile shift delta≤8，
+  `38*243840*(2^24-1)*2^8 < 2^55.15`；即使 delta≤15 也低于 `2^62.15`。4 个 radix-4 core
+  的 consumer 为 4 batches×16 cycles=64 cycles，可与 64-cycle Direct 匹配。本轮只提交控制，不把该理论值
+  当作 datapath/SoC 实测。
+- `o_proj` 为 56 tiles×7 groups。组内 4-PE Direct 合计 25,088 cycles；未来 48-cycle
+  consumer 的流水每 tile 为 `64+6*64+64=512`，相对串行 `7*(64+64)=896` 理论节省
+  384 cycles，56 tiles 共 21,504 cycles。DDR 仍搬运真实 weight/profile，末 tile drain、L1
+  仲裁、REDUCE/FINAL 和输出边界也仍存在；需收窄 datapath 后重跑 fresh SoC 才能报告真实
+  `o_proj` whole-Linear MAC/cycle。
+
 ### MQR4 Q31 有效位实验与宽通路反例
 
 - 对规范化 FP32 scale，现有 Q31 编码可精确写成
@@ -3474,3 +3508,44 @@ bit-exact 用例，二者均经过真实 8 物理 PE Direct 子任务。CModel �
 - 分段累加器比较了显式四段 16-bit 串接与单条 64-bit carry-chain 加 lane-boundary mask 两种写法。`xc7a200t-3`、100 MHz、单 PE `ACCUM_CONTEXTS=1` OOC：显式 slice 为 758 LUT/227 FF、WNS +0.466 ns；mask 写法为 755 LUT/227 FF、WNS +2.491 ns，因此保留 mask 写法。该 probe 不包含阵列 64-context 的四读口 mux，不能据此宣称 Direct 或全 Matrix 面积线性减半。
 - A/B FIFO 只在第四物理 phase 真正消费时发出 pop；A-cache reservation 也只按该实际 pop 释放。Direct 的结果捕获从旧两 phase 对应的 3 级延迟扩展为 5 级，保证 phase3 的 PE product 写回后才采样 16-lane 结果。该修复消除了 W4A8 Direct/MQR4 从逻辑列 8 开始的提前采样误差。
 - 定向验证通过：分段加法器 100k 随机向量/模式、PE 400k 随机周期、4-PE 四相位阵列、Direct A-cache credit、完整 Direct array、MQR4 K=256/N=17 和 Matrix wrapper 均通过；CModel 44 项、driver 全量及 compiler Target/Direct 回归通过。MQR4 executable 记录 `direct=4`、`pe_issue=64`，并通过 dense shift=64 边界。
+
+## 2026-09-13：MQR4 定点缩放控制器收窄与 100 MHz 时序闭环
+
+- MQR4 profile 的 Q31 multiplier 保持逐 bit 等价，按 `M31=M24<<7` 只计算 24 个有效位。
+  正式 scale 核以一个 32×24 radix-4 乘加通路复用两个 signed64 limb：INT32 partial 为
+  12 个 radix-4 周期，signed64 wide 值为两轮 12 周期；任一物理乘法操作数均不超过 32 bit，
+  不引入 64×32 或 128-bit multiplier。1,013 个随机、符号与极值用例逐 bit 通过。单 scale
+  核 OOC 为 **684 LUT / 322 FF / 0 DSP / WNS +2.207 ns**，相对旧 128-bit 核的
+  1,357 LUT / 455 FF / WNS +0.649 ns 减少 49.6% LUT。
+- Controller 内部 group common-exponent accumulator 从 signed128 收紧为 signed64，外部
+  MQR4 state ABI 仍保留两个 64-bit beat；高 beat 写成符号扩展，FINAL 读回时硬检查。所有
+  对齐网络只允许已 profile 证明的最大 15-bit exponent delta，并以 80 bit 检查溢出；REDUCE
+  scale 保存 95-bit 精确乘积。最终 RNE 改为三级顺序移位、guard/sticky 和 ties-to-even，避免
+  单周期 95-bit 可变移位、舍入与饱和链。
+- ACCUM 依次经过 `ACC_PREP → scale → ACC_COMMIT`。这既隔离 zero-point correction、scale
+  和 common-exponent add，也修复了并行预取下一 group 时 `ACT_SUM` 曾绕过 `ACC_PREP`、误用
+  上一组校正值的状态迁移问题。REDUCE 的异常分支也不再被同拍正常状态跳转覆盖。
+- tile shift 在每个 4-column `ACC_COMMIT` 中同步归并；tile maximum 改为 4 列并行对齐、寄存、
+  两级 max tree。原来 16 列逐列执行 `TILE_SHIFT` 再逐列执行 `TILE_MAX` 的 32-cycle 扫描缩为
+  4 批×2 cycle，即 8 cycles。FINAL 对齐增加一个寄存边界，每 4 列增加 1 cycle；CModel 的
+  ACCUM scale batch 更新为 16 cycles，FINAL batch 更新为 31 cycles。
+- 同一 `xc7a200t-3`、10 ns 时钟、0.2 ns uncertainty 的 fresh OOC 迭代如下。末版相对初始
+  完整控制器减少 **19,274 LUT（44.2%）**，并把 WNS 提升 **11.738 ns**：
+
+| 结构 | LUT | FF | DSP | WNS |
+| --- | ---: | ---: | ---: | ---: |
+| 初始 128/256-bit Controller | 43,565 | 8,402 | 14 | -11.284 ns |
+| signed64/80-bit 收窄 | 24,132 | 7,184 | 14 | -3.801 ns |
+| descriptor 边界寄存、窄地址计算 | 24,351 | 7,190 | 10 | -2.799 ns |
+| 三级 FINAL RNE | 23,035 | 8,013 | 10 | -2.360 ns |
+| zero-point correction 寄存 | 22,851 | 8,139 | 10 | -1.290 ns |
+| ACC result commit 寄存 | 22,869 | 8,429 | 10 | -0.731 ns |
+| 4-column tile max 流水 | 24,514 | 8,690 | 10 | -0.175 ns |
+| FINAL align 寄存 | **24,291** | **8,960** | **10** | **+0.454 ns** |
+
+- RTL 端到端继续通过 `K=256,N=17`、非零 zero-point、16-column 主 tile、1-column 尾 tile、
+  `shift=61` 及 dense `shift=64`；Direct 复用计数为 `direct=4, pe_issue=64`。profile 流在无
+  背压时 16 cycles 接收 16 entries，坏 entry 会停止并排空在途响应。CModel 全量 **44/44**
+  通过。以上是 MQR4 Controller OOC 结果；Matrix 顶层和完整 SoC 的 100 MHz WNS 仍须分别
+  综合，DDR 90%、whole-operation PE 95% 与最终 token/s 也仍须用带 DDR timing 的系统计数器
+  验收，不能从本次局部结果外推。

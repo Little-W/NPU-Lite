@@ -205,6 +205,13 @@ module tb_npu_matrix_mqr4_engine;
             l1.mem[address+1],l1.mem[address]};
   endfunction
 
+  function automatic logic [63:0] read_u64(input integer address);
+    return {l1.mem[address+7],l1.mem[address+6],
+            l1.mem[address+5],l1.mem[address+4],
+            l1.mem[address+3],l1.mem[address+2],
+            l1.mem[address+1],l1.mem[address]};
+  endfunction
+
   function automatic logic signed [15:0] read_s16(input integer address);
     return $signed({l1.mem[address+1],l1.mem[address]});
   endfunction
@@ -444,7 +451,12 @@ module tb_npu_matrix_mqr4_engine;
         maximum = expected_dot[column] < 0 ? -expected_dot[column] :
                   expected_dot[column];
     if (maximum != 48000 || expected_shift != 61)
-      $fatal(1,"reference maximum/shift got max=%0d shift=%0d",maximum,expected_shift);
+      $fatal(1,"reference maximum/shift got max=%0d shift=%0d global=%h s0=%h/%h s1=%h/%h scaled=%h threshold=%h",
+             maximum,expected_shift,dut.u_mqr4_controller.global_max_q,
+             read_u64(SUMMARY_BASE+16),read_u64(SUMMARY_BASE+24),
+             read_u64(SUMMARY_BASE+48),read_u64(SUMMARY_BASE+56),
+             dut.u_mqr4_controller.scaled_max_q,
+             dut.u_mqr4_controller.scale_threshold_q);
 
     make_desc(3,0,16,1,WIDE0_BASE,SHIFT0_BASE);
     submit_success(16);

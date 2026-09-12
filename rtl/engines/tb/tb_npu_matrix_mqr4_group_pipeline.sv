@@ -44,7 +44,7 @@ module tb_npu_matrix_mqr4_group_pipeline;
 
   /* Four scale lanes exercise the upcoming 4-PE/32x24 throughput point;
    * the control contract itself is independent of the multiplier shape. */
-  npu_matrix_mqr4_controller #(.SCALE_LANES(4)) dut (
+  npu_matrix_mqr4_controller dut (
     .clk_i(clk), .reset_n(reset_n),
     .task_valid_i(task_valid), .task_ready_o(task_ready),
     .opcode_i(NPU_MATRIX_MQR4_GEMM), .command_id_i(12'h456),
@@ -231,7 +231,10 @@ module tb_npu_matrix_mqr4_group_pipeline;
       @(posedge clk); timeout++;
     end
     if (direct_count_q != GROUPS)
-      $fatal(1,"pipeline stalled direct_count=%0d state=%0d",direct_count_q,dut.state_q);
+      $fatal(1,"pipeline stalled direct_count=%0d state=%0d done=%0b status=%0d parent=%0b/%0d group=%0d column=%0d mul_ov=%b acc_ov=%b",
+             direct_count_q,dut.state_q,done_valid,done_status,
+             parent_done_seen_q,parent_status_q,dut.group_q,
+             dut.column_q,dut.mul_overflow,dut.accum_overflow);
     if (scale_overlap_q < 2)
       $fatal(1,"Direct/scale did not overlap scale_starts=%0d",scale_overlap_q);
     if (context_overlap_q < 16)

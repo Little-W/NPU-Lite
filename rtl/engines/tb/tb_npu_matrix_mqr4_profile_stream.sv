@@ -37,7 +37,7 @@ module tb_npu_matrix_mqr4_profile_stream;
   logic [7:0] mem [0:4095];
   integer cycle_count, profile_req_count, last_profile_cycle;
 
-  npu_matrix_mqr4_controller #(.SCALE_LANES(8)) dut (
+  npu_matrix_mqr4_controller dut (
     .clk_i(clk), .reset_n(reset_n),
     .task_valid_i(task_valid), .task_ready_o(task_ready),
     .opcode_i(NPU_MATRIX_MQR4_GEMM), .command_id_i(12'h321),
@@ -141,7 +141,7 @@ module tb_npu_matrix_mqr4_profile_stream;
     write_u32(PROFILE_BASE+16,32'd16);
     write_u32(PROFILE_BASE+28,32'd8);
     for (integer column=0; column<16; column++) begin
-      write_u32(PROFILE_BASE+64+column*8,32'h4000_0000+column);
+      write_u32(PROFILE_BASE+64+column*8,32'h4000_0000+column*128);
       mem[PROFILE_BASE+68+column*8] = 8'(30+column%4);
       mem[PROFILE_BASE+69+column*8] = 8'(column%16-8);
     end
@@ -176,7 +176,8 @@ module tb_npu_matrix_mqr4_profile_stream;
     if (profile_req_count != 16)
       $fatal(1,"profile request count=%0d expected=16",profile_req_count);
     for (integer column=0; column<16; column++) begin
-      if (dut.weight_multiplier_q[column] !== 31'(32'h4000_0000+column) ||
+      if (dut.weight_multiplier_q[column] !==
+            31'(32'h4000_0000+column*128) ||
           dut.weight_shift_q[column] !== 8'(30+column%4) ||
           dut.weight_zero_q[column] !== 8'(column%16-8))
         $fatal(1,"profile payload mismatch column=%0d M=%h N=%0d Z=%0d",

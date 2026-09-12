@@ -1253,8 +1253,8 @@ static void npu_engine_data_prepare_compute(
                     uint64_t scale_per_group =
                         npu_engine_data_mul_limit(
                             npu_engine_data_ceil_div(
-                                mqr4->tile_columns, 8u),
-                            18u);
+                                mqr4->tile_columns, 4u),
+                            16u);
                     uint64_t steady_interval = dot_per_group > scale_per_group
                         ? dot_per_group : scale_per_group;
 
@@ -1270,11 +1270,13 @@ static void npu_engine_data_prepare_compute(
                 } else if (mqr4->phase == NPU_MATRIX_MQR4_PHASE_REDUCE) {
                     groups = npu_engine_data_add_limit(
                         npu_engine_data_ceil_div(mqr4->total_tiles, 8u),
-                        10u);
+                        26u);
                 } else if (mqr4->phase == NPU_MATRIX_MQR4_PHASE_FINAL) {
                     groups = npu_engine_data_add_limit(
-                        npu_engine_data_mul_limit(physical_columns, 6u),
-                        9u);
+                        npu_engine_data_mul_limit(physical_columns, 31u),
+                        npu_engine_data_add_limit(
+                            npu_engine_data_mul_limit(physical_columns, 6u),
+                            9u));
                 } else {
                     groups = 0u;
                 }

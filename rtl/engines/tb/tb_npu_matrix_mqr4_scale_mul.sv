@@ -4,154 +4,107 @@ module tb_npu_matrix_mqr4_scale_mul;
   logic clk_i = 0;
   logic reset_n = 0;
   logic start_i = 0;
-  logic signed [127:0] value_i;
+  logic narrow_i;
+  logic signed [63:0] value_i;
   logic [30:0] multiplier_i;
   logic ready_o;
   logic result_valid_o;
-  logic signed [127:0] result_o;
+  logic signed [94:0] result_o;
   logic overflow_o;
-  logic [7:0] bank_start;
-  logic signed [127:0] bank_value [0:7];
-  logic [30:0] bank_multiplier [0:7];
-  logic [7:0] bank_ready, bank_valid, bank_overflow;
-  logic signed [127:0] bank_result [0:7];
   integer cases = 0;
 
   npu_matrix_mqr4_scale_mul dut (.*);
-  generate
-    for (genvar lane=0; lane<8; lane++) begin : g_bank
-      npu_matrix_mqr4_scale_mul lane_dut (
-        .clk_i(clk_i), .reset_n(reset_n), .start_i(bank_start[lane]),
-        .value_i(bank_value[lane]),
-        .multiplier_i(bank_multiplier[lane]),
-        .ready_o(bank_ready[lane]), .result_valid_o(bank_valid[lane]),
-        .result_o(bank_result[lane]), .overflow_o(bank_overflow[lane])
-      );
-    end
-  endgenerate
   always #5 clk_i = ~clk_i;
 
   task automatic check_product(
-    input logic signed [127:0] value,
+    input logic narrow,
+    input logic signed [63:0] value,
     input logic [30:0] multiplier
   );
     logic sign;
-    logic [127:0] magnitude;
-    logic [158:0] product;
-    logic expected_overflow;
-    logic signed [127:0] expected_result;
+    logic [63:0] magnitude;
+    logic [94:0] product;
+    logic signed [94:0] expected_result;
     integer wait_cycles;
     begin
-      sign = value[127];
+      sign = value[63];
       magnitude = sign ? (~value + 1'b1) : value;
       product = magnitude * multiplier;
-      expected_overflow = sign
-        ? product > {31'd0,1'b1,127'd0}
-        : product > {32'd0,{127{1'b1}}};
-      expected_result = sign ? -$signed(product[127:0])
-                             : $signed(product[127:0]);
+      expected_result = sign ? -$signed(product) : $signed(product);
       while (!ready_o) @(posedge clk_i);
+      @(negedge clk_i);
+      narrow_i = narrow;
       value_i = value;
       multiplier_i = multiplier;
       start_i = 1'b1;
       @(posedge clk_i);
+      @(negedge clk_i);
       start_i = 1'b0;
       wait_cycles = 0;
       while (!result_valid_o) begin
         @(posedge clk_i);
         wait_cycles = wait_cycles + 1;
-        if (wait_cycles > 20) $fatal(1, "scale multiply timeout");
+        if (wait_cycles > 28) $fatal(1, "scale multiply timeout");
       end
-      if (wait_cycles != 16)
-        $fatal(1, "unexpected radix-4 latency %0d", wait_cycles);
-      if (result_o !== expected_result || overflow_o !== expected_overflow)
-        $fatal(1, "scale mismatch value=%h multiplier=%h got=%h/%b expected=%h/%b",
-               value, multiplier, result_o, overflow_o,
-               expected_result, expected_overflow);
+      if (wait_cycles != (narrow ? 13 : 25))
+        $fatal(1, "unexpected scale latency %0d narrow=%0d",
+               wait_cycles,narrow);
+      if (result_o !== expected_result || overflow_o)
+        $fatal(1, "scale mismatch narrow=%0d value=%h multiplier=%h got=%h/%b expected=%h",
+               narrow,value,multiplier,result_o,overflow_o,expected_result);
       cases = cases + 1;
       @(posedge clk_i);
     end
   endtask
 
-  task automatic check_parallel_batch(input integer active_lanes);
-    logic sign;
-    logic [127:0] magnitude;
-    logic [158:0] product;
-    logic expected_overflow [0:7];
-    logic signed [127:0] expected_result [0:7];
-    integer wait_cycles;
+  task automatic check_reject(
+    input logic narrow,
+    input logic signed [63:0] value,
+    input logic [30:0] multiplier
+  );
     begin
-      while ((bank_ready & ((1 << active_lanes)-1)) !=
-             ((1 << active_lanes)-1)) @(posedge clk_i);
+      while (!ready_o) @(posedge clk_i);
       @(negedge clk_i);
-      bank_start = '0;
-      for (integer lane=0; lane<active_lanes; lane++) begin
-        bank_value[lane] = $signed({$urandom,$urandom,$urandom,$urandom}) >>>
-                           ($urandom % 48);
-        bank_multiplier[lane] = $urandom & 31'h7fff_ffff;
-        sign = bank_value[lane][127];
-        magnitude = sign ? (~bank_value[lane]+1'b1) : bank_value[lane];
-        product = magnitude * bank_multiplier[lane];
-        expected_overflow[lane] = sign
-          ? product > {31'd0,1'b1,127'd0}
-          : product > {32'd0,{127{1'b1}}};
-        expected_result[lane] = sign ? -$signed(product[127:0])
-                                     : $signed(product[127:0]);
-        bank_start[lane] = 1'b1;
-      end
+      narrow_i = narrow;
+      value_i = value;
+      multiplier_i = multiplier;
+      start_i = 1'b1;
       @(posedge clk_i);
       @(negedge clk_i);
-      bank_start = '0;
-      wait_cycles = 0;
-      while ((bank_valid & ((1 << active_lanes)-1)) !=
-             ((1 << active_lanes)-1)) begin
-        @(posedge clk_i);
-        wait_cycles++;
-        if (wait_cycles > 20) $fatal(1,"parallel scale batch timeout");
-      end
-      if (wait_cycles != 17)
-        $fatal(1,"parallel scale batch latency=%0d lanes=%0d",
-               wait_cycles,active_lanes);
-      for (integer lane=0; lane<active_lanes; lane++) begin
-        if (bank_result[lane] !== expected_result[lane] ||
-            bank_overflow[lane] !== expected_overflow[lane])
-          $fatal(1,"parallel lane=%0d mismatch",lane);
-        cases++;
-      end
+      start_i = 1'b0;
+      if (!result_valid_o || !overflow_o || result_o != 0)
+        $fatal(1,"invalid scale contract was accepted");
+      cases = cases + 1;
       @(posedge clk_i);
     end
   endtask
 
   initial begin
+    narrow_i = 0;
     value_i = 0;
     multiplier_i = 0;
-    bank_start = '0;
-    for (integer lane=0; lane<8; lane++) begin
-      bank_value[lane] = '0;
-      bank_multiplier[lane] = '0;
-    end
     repeat (3) @(posedge clk_i);
     reset_n = 1'b1;
-    check_product(128'sd0, 31'd1);
-    check_product(128'sd1, 31'h7fffffff);
-    check_product(-128'sd1, 31'h7fffffff);
-    check_product(128'sh0000000000000000123456789abcdef0, 31'h55555555);
-    check_product(-128'sh0000000000000000123456789abcdef0, 31'h2aaaaaaa);
-    check_product(128'sh00000000000000007fffffffffffffff, 31'h7fffffff);
-    check_product(128'sh7fffffffffffffffffffffffffffffff, 31'd1);
-    check_product(-128'sh7fffffffffffffffffffffffffffffff, 31'd2);
-    check_product(128'sh40000000000000000000000000000000, 31'd4);
-    check_product(-128'sh40000000000000000000000000000000, 31'd4);
-    for (integer index=0; index<100; index=index+1) begin
-      check_product($signed({$urandom,$urandom,$urandom,$urandom}) >>> 35,
-                    $urandom & 31'h7fffffff);
-    end
-    /* Exercise every tail width and eight simultaneous random streams. */
-    for (integer lanes=1; lanes<=8; lanes++)
-      check_parallel_batch(lanes);
-    for (integer index=0; index<100; index++)
-      check_parallel_batch(8);
-    $display("TB_NPU_MATRIX_MQR4_SCALE_MUL_PASS cases=%0d", cases);
+    check_product(1, 64'sd0, 31'h4000_0000);
+    check_product(1, 64'sd1, 31'h7fff_ff80);
+    check_product(1, -64'sd1, 31'h7fff_ff80);
+    check_product(1, 64'sd2147483647, 31'h5555_5500);
+    check_product(1, -64'sd2147483648, 31'h6aaa_aa80);
+    check_product(0, 64'sh0123_4567_89ab_cdef, 31'h5555_5500);
+    check_product(0, -64'sh0123_4567_89ab_cdef, 31'h6aaa_aa80);
+    check_product(0, 64'sh7fff_ffff_ffff_ffff, 31'h7fff_ff80);
+    check_product(0, -64'sh7fff_ffff_ffff_ffff, 31'h4000_0000);
+    check_product(0, -64'sh8000_0000_0000_0000, 31'h7fff_ff80);
+    for (integer index=0; index<500; index=index+1)
+      check_product(1,$signed($urandom),
+                    31'h4000_0000|($urandom&31'h3fff_ff80));
+    for (integer index=0; index<500; index=index+1)
+      check_product(0,$signed({$urandom,$urandom}),
+                    31'h4000_0000|($urandom&31'h3fff_ff80));
+    check_reject(0,64'sd1,31'h3fff_ff80);
+    check_reject(0,64'sd1,31'h4000_0001);
+    check_reject(1,64'sh0000_0001_0000_0000,31'h4000_0000);
+    $display("TB_NPU_MATRIX_MQR4_SCALE_MUL_PASS cases=%0d",cases);
     $finish;
   end
 endmodule

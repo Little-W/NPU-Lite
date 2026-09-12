@@ -4,7 +4,6 @@ module npu_matrix_engine #(
   parameter bit OUTER_ENABLE = 1'b1,
   parameter int unsigned BASE_MUL_ROWS = 16,
   parameter int unsigned BASE_MUL_COLS = 16,
-  parameter int unsigned MQR4_SCALE_LANES = 8,
   localparam int unsigned GROUP_COUNT =
     (BASE_MUL_ROWS / 4) * (BASE_MUL_COLS / 4)
 ) (
@@ -479,9 +478,7 @@ module npu_matrix_engine #(
     end
   endgenerate
 
-  npu_matrix_mqr4_controller #(
-    .SCALE_LANES(MQR4_SCALE_LANES)
-  ) u_mqr4_controller (
+  npu_matrix_mqr4_controller u_mqr4_controller (
     .clk_i(clk_i),
     .reset_n(reset_n),
     .task_valid_i(mqr4_task_valid),
