@@ -1,5 +1,6 @@
 #include "test_util.h"
 #include "generated/qwen25_mqr4_fixture.h"
+#include "npu_wire.h"
 
 #include <string.h>
 
@@ -31,6 +32,15 @@ static void mqr4_test_put_u32(uint8_t *memory, uint64_t address, uint32_t value)
     uint32_t byte;
 
     for (byte = 0u; byte < 4u; byte++) {
+        memory[address + byte] = (uint8_t)(value >> (byte * 8u));
+    }
+}
+
+static void mqr4_test_put_u64(uint8_t *memory, uint64_t address, uint64_t value)
+{
+    uint32_t byte;
+
+    for (byte = 0u; byte < 8u; byte++) {
         memory[address + byte] = (uint8_t)(value >> (byte * 8u));
     }
 }
@@ -292,6 +302,94 @@ static int mqr4_test_one_mib_boundary(void)
     return 0;
 }
 
+static int mqr4_test_static_descriptor(void)
+{
+    uint8_t command[NPU_WIRE_CMD_BYTES] = {0};
+    uint8_t wire[NPU_WIRE_MATRIX_DESC_BYTES] = {0};
+    npu_wire_limits_t limits;
+    npu_wire_meta_t meta;
+    npu_task_request_t request;
+    npu_task_result_t result;
+    uint64_t high =
+        (UINT64_C(2) << 16u) |
+        (UINT64_C(0xff) << 24u) |
+        (UINT64_C(0xff) << 32u) |
+        (UINT64_C(0xff) << 40u) |
+        (UINT64_C(7) << 48u) |
+        (UINT64_C(48) << 58u);
+
+    mqr4_test_put_u64(command, 0u, UINT64_C(0x4000));
+    mqr4_test_put_u64(command, 8u, high);
+    wire[0] = 1u;
+    wire[1] = (uint8_t)NPU_ENGINE_MATRIX;
+    wire[2] = 0u;
+    wire[3] = 1u;
+    mqr4_test_put_u32(wire, 0x04u, 0x26u);
+    mqr4_test_put_u64(wire, 0x08u, MQR4_SOURCE_L1);
+    mqr4_test_put_u64(wire, 0x10u, MQR4_WEIGHT_DDR);
+    mqr4_test_put_u64(wire, 0x18u, MQR4_PROFILE_DDR);
+    mqr4_test_put_u64(wire, 0x20u, MQR4_OUTPUT_L1);
+    mqr4_test_put_u64(wire, 0x28u, MQR4_ACTIVATION_L1);
+    mqr4_test_put_u64(wire, 0x30u, MQR4_WIDE_DDR);
+    mqr4_test_put_u32(wire, 0x38u, 0x10c2u);
+    mqr4_test_put_u32(wire, 0x3cu, 0x1234u);
+    mqr4_test_put_u32(wire, 0x40u, 1u);
+    mqr4_test_put_u32(wire, 0x44u, QWEN25_MQR4_FIXTURE_N);
+    mqr4_test_put_u32(wire, 0x48u, QWEN25_MQR4_FIXTURE_K);
+    mqr4_test_put_u32(wire, 0x54u, QWEN25_MQR4_FIXTURE_N);
+    mqr4_test_put_u64(wire, 0x60u,
+                      QWEN25_MQR4_FIXTURE_K * 4u);
+    mqr4_test_put_u64(wire, 0x68u, 2048u);
+    mqr4_test_put_u64(
+        wire, 0x70u, NPU_MATRIX_MQR4_HEADER_BYTES +
+        2u * QWEN25_MQR4_FIXTURE_N * NPU_MATRIX_MQR4_ENTRY_BYTES);
+    mqr4_test_put_u64(wire, 0x78u,
+                      QWEN25_MQR4_FIXTURE_N * 2u);
+    mqr4_test_put_u64(wire, 0x80u, QWEN25_MQR4_FIXTURE_K);
+    mqr4_test_put_u64(
+        wire, 0x88u,
+        QWEN25_MQR4_FIXTURE_N * NPU_MATRIX_MQR4_WIDE_BYTES);
+    mqr4_test_put_u64(wire, 0x90u, MQR4_SHIFT_L1);
+    mqr4_test_put_u64(wire, 0x98u, MQR4_BIAS_DDR);
+    mqr4_test_put_u64(wire, 0xa0u, MQR4_OUTPUT_SCALE_L1);
+    mqr4_test_put_u32(wire, 0xa8u, QWEN25_MQR4_FIXTURE_N);
+    mqr4_test_put_u32(wire, 0xacu,
+                      QWEN25_MQR4_FIXTURE_N * 4u);
+    mqr4_test_put_u32(wire, 0xb0u, 4u);
+    mqr4_test_put_u32(wire, 0xb4u, 2u);
+
+    npu_wire_limits_reference(&limits);
+    TEST_CHECK_STATUS(
+        npu_wire_decode_task(
+            command, sizeof(command), wire, sizeof(wire),
+            &limits, &request, &meta),
+        NPU_STATUS_SUCCESS);
+    TEST_CHECK(request.cmd.inline_format == 0u);
+    TEST_CHECK(request.cmd.opcode == NPU_MATRIX_MQR4_GEMM);
+    TEST_CHECK(request.cmd.desc_addr == UINT64_C(0x4000));
+    TEST_CHECK(request.desc.matrix_mqr4.n == QWEN25_MQR4_FIXTURE_N);
+    TEST_CHECK(request.desc.matrix_mqr4.weights.space == NPU_SPACE_DDR);
+    TEST_CHECK(request.desc.matrix_mqr4.source.space == NPU_SPACE_L1);
+    TEST_CHECK_STATUS(
+        npu_model_submit(&mqr4_test_model, &request),
+        NPU_STATUS_SUCCESS);
+    TEST_CHECK_STATUS(
+        npu_model_run(&mqr4_test_model, UINT64_C(100000)),
+        NPU_STATUS_SUCCESS);
+    TEST_CHECK_STATUS(
+        npu_model_query(&mqr4_test_model, 7u, 1, &result),
+        NPU_STATUS_SUCCESS);
+    TEST_CHECK(result.status == NPU_STATUS_SUCCESS);
+    TEST_CHECK(result.progress == QWEN25_MQR4_FIXTURE_N);
+    wire[0x58u] = 1u;
+    TEST_CHECK_STATUS(
+        npu_wire_decode_task(
+            command, sizeof(command), wire, sizeof(wire),
+            &limits, &request, &meta),
+        NPU_STATUS_BAD_SHAPE);
+    return 0;
+}
+
 int test_matrix_mqr4(void)
 {
     npu_config_t config;
@@ -314,6 +412,10 @@ int test_matrix_mqr4(void)
         return line;
     }
     line = mqr4_test_one_mib_boundary();
+    if (line != 0) {
+        return line;
+    }
+    line = mqr4_test_static_descriptor();
     if (line != 0) {
         return line;
     }

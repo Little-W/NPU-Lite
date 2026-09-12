@@ -207,6 +207,32 @@ int test_bits(void)
     TEST_CHECK(npu_float_to_int(1.1f, NPU_ROUND_TO_POS_INF) == 2);
     TEST_CHECK(npu_float_to_int(-1.1f, NPU_ROUND_TO_NEG_INF) == -2);
 
+    /* RTL npu_complex_mixed_fma_stream no-stall sweep, 2026-09-12. */
+    (void)memset(&timing_request, 0, sizeof(timing_request));
+    timing_request.cmd.engine = NPU_ENGINE_COMPLEX;
+    timing_request.cmd.opcode = NPU_COMPLEX_MIXED_FMA;
+    timing_request.cmd.inline_format = 1u;
+    timing_request.desc.complex.function = NPU_FUNC_MIXED_FMA;
+    timing_request.desc.complex.rows = 1u;
+    timing_request.desc.complex.length = 256u;
+    timing_request.desc.complex.valid_length = 256u;
+    timing_request.desc.complex.src0.dtype = NPU_DTYPE_INT32;
+    TEST_CHECK(npu_estimate_task_cycles(
+                   &test_model, &timing_request) == 1047u);
+    timing_request.desc.complex.src0.dtype = NPU_DTYPE_INT16;
+    TEST_CHECK(npu_estimate_task_cycles(
+                   &test_model, &timing_request) == 529u);
+    timing_request.desc.complex.length = 64u;
+    timing_request.desc.complex.valid_length = 64u;
+    timing_request.desc.complex.mixed_input_fixed = 1u;
+    timing_request.desc.complex.mixed_output_fixed = 1u;
+    timing_request.desc.complex.src0.dtype = NPU_DTYPE_INT32;
+    TEST_CHECK(npu_estimate_task_cycles(
+                   &test_model, &timing_request) == 754u);
+    timing_request.desc.complex.src0.dtype = NPU_DTYPE_INT16;
+    TEST_CHECK(npu_estimate_task_cycles(
+                   &test_model, &timing_request) == 263u);
+
     (void)memset(&timing_request, 0, sizeof(timing_request));
     timing_request.cmd.engine = NPU_ENGINE_DMA;
     timing_request.cmd.opcode = NPU_DMA_COPY_1D;

@@ -151,7 +151,8 @@ typedef enum {
     NPU_MATRIX_GEMM_ZERO = 0x43,
     NPU_MATRIX_GEMM_ZERO_LOCAL = 0x44,
     NPU_MATRIX_GEMM_ACCUM_HOLD = 0x45,
-    NPU_MATRIX_DIRECT_GEMM = 0x46
+    NPU_MATRIX_DIRECT_GEMM = 0x46,
+    NPU_MATRIX_MQR4_GEMM = 0x47
 } npu_matrix_opcode_t;
 
 typedef enum {
@@ -552,6 +553,9 @@ typedef struct {
     npu_space_t output_scale_space;
     uint64_t output_scale_addr;
     uint64_t output_scale_region_bytes;
+    uint32_t tile_column_base;
+    uint32_t tile_columns;
+    uint32_t phase;
 } npu_matrix_mqr4_desc_t;
 
 typedef struct {
@@ -651,6 +655,7 @@ typedef union {
     npu_control_desc_t control;
     npu_dma_desc_t dma;
     npu_matrix_desc_t matrix;
+    npu_matrix_mqr4_desc_t matrix_mqr4;
     npu_vector_desc_t vector;
     npu_complex_desc_t complex;
 } npu_desc_u;

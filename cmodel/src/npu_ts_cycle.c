@@ -139,6 +139,10 @@ static uint8_t ts_matrix_dispatch_context(
     const npu_ts_task_entry_t *task)
 {
     uint8_t opcode = task->cmd.opcode;
+    if (opcode == NPU_MATRIX_MQR4_GEMM) {
+        return model->matrix_active_task[1] == NPU_TS_INVALID_INDEX
+                   ? 1u : NPU_TS_INVALID_INDEX;
+    }
     int outer_supported =
         npu_matrix_outer_supported(
             opcode, &task->request.desc.matrix);
@@ -279,7 +283,7 @@ static int ts_opcode_valid(npu_engine_t engine, uint8_t opcode)
     }
     if (engine == NPU_ENGINE_MATRIX) {
         return opcode >= NPU_MATRIX_GEMM &&
-               opcode <= NPU_MATRIX_DIRECT_GEMM;
+               opcode <= NPU_MATRIX_MQR4_GEMM;
     }
     if (engine == NPU_ENGINE_VECTOR) {
         return opcode >= NPU_VECTOR_ADD &&

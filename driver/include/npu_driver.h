@@ -231,8 +231,45 @@ typedef enum {
     NPU_DRV_OPCODE_CONTROL_SET_WEIGHT_WINDOW = 44,
     NPU_DRV_OPCODE_DMA_SCATTER_ND = 45,
     NPU_DRV_OPCODE_CONTROL_SET_KV_WINDOW = 46,
-    NPU_DRV_OPCODE_COMPLEX_MIXED_FMA = 47
+    NPU_DRV_OPCODE_COMPLEX_MIXED_FMA = 47,
+    NPU_DRV_OPCODE_MATRIX_MQR4_GEMM = 48
 } npu_drv_opcode_t;
+
+#define NPU_DRV_MQR4_DESC_BYTES 256u
+#define NPU_DRV_MQR4_PHASE_FULL 0u
+
+typedef struct {
+    uint64_t source_addr;
+    uint64_t weights_addr;
+    uint64_t profile_addr;
+    uint64_t output_addr;
+    uint64_t activation_codes_addr;
+    uint64_t wide_accumulators_addr;
+    uint64_t common_shifts_addr;
+    uint64_t bias_addr;
+    uint64_t output_scale_addr;
+    uint64_t source_bytes;
+    uint64_t weights_bytes;
+    uint64_t profile_bytes;
+    uint64_t output_bytes;
+    uint64_t activation_codes_bytes;
+    uint64_t wide_accumulators_bytes;
+    uint32_t common_shifts_bytes;
+    uint32_t bias_bytes;
+    uint32_t output_scale_bytes;
+    uint32_t n;
+    uint32_t k;
+    uint32_t tile_column_base;
+    uint32_t tile_columns;
+    uint32_t phase;
+    uint32_t user_tag;
+    uint8_t operand_ddr_mask;
+    uint8_t extra_ddr_mask;
+} npu_drv_mqr4_desc_fields_t;
+
+typedef struct {
+    uint8_t bytes[NPU_DRV_MQR4_DESC_BYTES];
+} npu_drv_mqr4_descriptor_t;
 
 typedef enum {
     NPU_DRV_TASK_FREE = 0,
@@ -766,6 +803,11 @@ int npu_drv_cmd128_encode(const npu_drv_cmd_fields_t *fields,
                           npu_drv_cmd128_t *command);
 int npu_drv_cmd128_decode(const npu_drv_cmd128_t *command,
                           npu_drv_cmd_fields_t *fields);
+int npu_drv_mqr4_descriptor_encode(
+    const npu_drv_mqr4_desc_fields_t *fields,
+    npu_drv_mqr4_descriptor_t *descriptor);
+int npu_drv_mqr4_command_payload_encode(
+    uint64_t descriptor_gaddr, npu_drv_payload80_t *payload);
 
 int npu_drv_init(npu_driver_t *driver,
                  const npu_drv_platform_ops_t *operations);

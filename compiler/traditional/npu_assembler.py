@@ -1,10 +1,5 @@
 #!/usr/bin/env python3
-"""Assemble the NPU low-level JSON IR into 128-bit instruction records.
-
-Every executable parameter is encoded in the 128-bit command.  The assembler
-therefore emits a command image and metadata, but never emits a separate
-Descriptor image.
-"""
+"""Assemble the NPU low-level JSON IR into 128-bit instruction records."""
 
 from __future__ import annotations
 
@@ -59,6 +54,7 @@ OPCODES = {
         "GEMM_ZERO_LOCAL": 0x44,
         "GEMM_ACCUM_HOLD": 0x45,
         "DIRECT_GEMM": 0x46,
+        "MQR4_GEMM": 0x47,
     },
     "vector": {
         "ADD": 0x60,
@@ -142,6 +138,7 @@ _OPCODE_NAMES = (
     ("dma", "SCATTER_ND"),
     ("control", "SET_KV_WINDOW"),
     ("complex", "MIXED_FMA"),
+    ("matrix", "MQR4_GEMM"),
 )
 OPCODE_FIELDS = {
     pair: opcode for opcode, pair in enumerate(_OPCODE_NAMES)
@@ -204,6 +201,8 @@ class CompiledOperation:
     wait_events: tuple[int, int]
     signal_event: int
     user_tag: int
+    descriptor: bytes
+    descriptor_addr: int
 
 
 def fail(location: str, message: str) -> CompileError:
@@ -1007,6 +1006,87 @@ def reject_true(fields: Mapping[str, Any], names: Sequence[str], location: str) 
             raise fail(f"{location}.{name}", "must be true or false")
         if value:
             raise fail(f"{location}.{name}", "is not encoded by this opcode")
+
+
+def encode_mqr4_descriptor(
+    common: Mapping[str, Any],
+    fields: Mapping[str, Any],
+    tensors: Mapping[str, Mapping[str, Any]],
+    location: str,
+) -> tuple[int, int, bytes, int]:
+    roles = {
+        "source": resolve_tensor(common.get("src0"), tensors, f"{location}.src0"),
+        "weights": resolve_tensor(common.get("src1"), tensors, f"{location}.src1"),
+        "profile": resolve_tensor(common.get("src2"), tensors, f"{location}.src2"),
+        "output": resolve_tensor(common.get("dst"), tensors, f"{location}.dst"),
+        "activation_codes": resolve_tensor(common.get("aux0"), tensors, f"{location}.aux0"),
+        "wide_accumulators": resolve_tensor(common.get("aux1"), tensors, f"{location}.aux1"),
+        "common_shifts": resolve_tensor(fields.get("common_shifts"), tensors, f"{location}.common_shifts"),
+        "bias": resolve_tensor(fields.get("bias"), tensors, f"{location}.bias"),
+        "output_scale": resolve_tensor(fields.get("output_scale"), tensors, f"{location}.output_scale"),
+    }
+    for role, tensor in roles.items():
+        if not tensor and role != "bias":
+            raise fail(f"{location}.{role}", "tensor reference is required")
+        if tensor and "region_bytes" not in tensor:
+            raise fail(f"{location}.{role}.region_bytes", "is required")
+    expected_dtype = {
+        "source": "int32", "weights": "int4", "profile": "int4",
+        "output": "int16", "activation_codes": "int8",
+        "wide_accumulators": "int32", "common_shifts": "int8",
+        "bias": "int32", "output_scale": "int32",
+    }
+    for role, dtype in expected_dtype.items():
+        tensor = roles[role]
+        if tensor and tensor_dtype(tensor, dtype, f"{location}.{role}") != dtype:
+            raise fail(f"{location}.{role}.dtype", f"must use {dtype}")
+    if str(roles["source"].get("space", "l1")).lower() != "l1" or \
+            str(roles["activation_codes"].get("space", "l1")).lower() != "l1":
+        raise fail(location, "source and activation_codes must reside in the 1 MiB L1")
+    n = parse_int(fields.get("n"), f"{location}.n", 1, 1 << 20)
+    k = parse_int(fields.get("k"), f"{location}.k", 256, 4864)
+    if k % 128:
+        raise fail(f"{location}.k", "must be divisible by group size 128")
+    base = parse_int(fields.get("tile_column_base", 0), f"{location}.tile_column_base", 0, n - 1)
+    columns = parse_int(fields.get("tile_columns", n), f"{location}.tile_columns", 1, n)
+    phase = parse_int(fields.get("phase", 0), f"{location}.phase", 0, 2)
+    if base != 0 or columns != n or phase != 0:
+        raise fail(location, "descriptor v1 supports only FULL phase with the complete output row")
+    descriptor_addr = parse_int(
+        fields.get("descriptor_addr"), f"{location}.descriptor_addr", 0, AXI_ADDR_LIMIT - 256
+    )
+    if descriptor_addr % 64:
+        raise fail(f"{location}.descriptor_addr", "must be 64-byte aligned")
+    descriptor = bytearray(256)
+    descriptor[0:4] = bytes((1, ENGINE_CODES["matrix"], 0, 1))
+    ordered = ("source", "weights", "profile", "output", "activation_codes", "wide_accumulators")
+    flags = sum(
+        (1 << index)
+        for index, role in enumerate(ordered)
+        if str(roles[role].get("space", "l1")).lower() == "ddr"
+    )
+    struct.pack_into("<I", descriptor, 0x04, flags)
+    for offset, role in zip((0x08, 0x10, 0x18, 0x20, 0x28, 0x30), ordered):
+        struct.pack_into("<Q", descriptor, offset, tensor_addr(roles[role], f"{location}.{role}"))
+    struct.pack_into("<I", descriptor, 0x38, 0x10C2)
+    struct.pack_into("<I", descriptor, 0x3C, parse_int(fields.get("user_tag", 0), f"{location}.user_tag", 0, 0xFFFFFFFF))
+    struct.pack_into("<III", descriptor, 0x40, 1, n, k)
+    struct.pack_into("<III", descriptor, 0x50, base, columns, phase)
+    for offset, role in zip((0x60, 0x68, 0x70, 0x78, 0x80, 0x88), ordered):
+        struct.pack_into("<Q", descriptor, offset, parse_int(roles[role]["region_bytes"], f"{location}.{role}.region_bytes", 0, (1 << 48) - 1))
+    extras = ("common_shifts", "bias", "output_scale")
+    for offset, role in zip((0x90, 0x98, 0xA0), extras):
+        struct.pack_into("<Q", descriptor, offset, tensor_addr(roles[role], f"{location}.{role}"))
+    for offset, role in zip((0xA8, 0xAC, 0xB0), extras):
+        size = 0 if not roles[role] else parse_int(roles[role]["region_bytes"], f"{location}.{role}.region_bytes", 0, 0xFFFFFFFF)
+        struct.pack_into("<I", descriptor, offset, size)
+    extra_spaces = sum(
+        (1 << index)
+        for index, role in enumerate(extras)
+        if roles[role] and str(roles[role].get("space", "l1")).lower() == "ddr"
+    )
+    struct.pack_into("<I", descriptor, 0xB4, extra_spaces)
+    return descriptor_addr, DTYPE_CODES["int32"], bytes(descriptor), descriptor_addr
 
 
 def encode_matrix_payload(
@@ -2388,6 +2468,8 @@ def compile_document(
             raise fail(f"{location}.command_id", "duplicate command ID")
         command_ids.add(command_id)
         common, engine_fields = operation_fields(operation, engine, location)
+        descriptor = b""
+        descriptor_addr = 0
         if engine == "control":
             payload = encode_control_payload(
                 opcode_name, engine_fields, f"{location}.fields.control"
@@ -2403,13 +2485,20 @@ def compile_document(
                 f"{location}.fields.dma",
             )
         elif engine == "matrix":
-            payload, dtype = encode_matrix_payload(
-                opcode_name,
-                common,
-                engine_fields,
-                tensors,
-                f"{location}.fields.matrix",
-            )
+            if opcode_name == "MQR4_GEMM":
+                payload, dtype, descriptor, descriptor_addr = \
+                    encode_mqr4_descriptor(
+                        common, engine_fields, tensors,
+                        f"{location}.fields.matrix",
+                    )
+            else:
+                payload, dtype = encode_matrix_payload(
+                    opcode_name,
+                    common,
+                    engine_fields,
+                    tensors,
+                    f"{location}.fields.matrix",
+                )
         elif engine == "vector":
             payload, dtype = encode_vector_payload(
                 opcode_name,
@@ -2491,6 +2580,8 @@ def compile_document(
                     0,
                     0xFFFFFFFF,
                 ),
+                descriptor=descriptor,
+                descriptor_addr=descriptor_addr,
             )
         )
     return compiled, bytes(command_image)
@@ -2506,6 +2597,8 @@ def build_output_manifest(
     operations: list[CompiledOperation],
     command_name: str,
     command_image: bytes,
+    descriptor_name: str | None,
+    descriptor_image: bytes,
 ) -> bytes:
     target = dict(source_document["target"])
     target.setdefault("axi_addr_bits", AXI_ADDR_BITS)
@@ -2519,7 +2612,7 @@ def build_output_manifest(
         "command_count": len(operations),
         "command_file": command_name,
         "command_sha256": sha256_bytes(command_image),
-        "external_descriptor_bytes": 0,
+        "external_descriptor_bytes": len(descriptor_image),
         "operations": [
             {
                 "name": operation.name,
@@ -2534,12 +2627,20 @@ def build_output_manifest(
                 ],
                 "signal_event": event_to_json(operation.signal_event),
                 "user_tag": operation.user_tag,
+                "descriptor_addr": (
+                    f"0x{operation.descriptor_addr:010x}"
+                    if operation.descriptor else None
+                ),
+                "descriptor_bytes": len(operation.descriptor),
                 "command_low": f"0x{struct.unpack_from('<Q', operation.command, 0)[0]:016x}",
                 "command_high": f"0x{struct.unpack_from('<Q', operation.command, 8)[0]:016x}",
             }
             for operation in operations
         ],
     }
+    if descriptor_name is not None:
+        output["descriptor_file"] = descriptor_name
+        output["descriptor_sha256"] = sha256_bytes(descriptor_image)
     return (
         json.dumps(output, indent=2, sort_keys=True, ensure_ascii=True, allow_nan=False)
         + "\n"
@@ -2561,7 +2662,9 @@ def c_array(content: bytes, name: str) -> str:
     )
 
 
-def build_c_header(stem: str, command_image: bytes) -> bytes:
+def build_c_header(
+    stem: str, command_image: bytes, descriptor_image: bytes = b""
+) -> bytes:
     symbol = "".join(character if character.isalnum() else "_" for character in stem)
     if not symbol or symbol[0].isdigit():
         symbol = f"model_{symbol}"
@@ -2569,6 +2672,8 @@ def build_c_header(stem: str, command_image: bytes) -> bytes:
     content = (
         f"#ifndef {guard}\n#define {guard}\n\n"
         + c_array(command_image, f"{symbol}_commands")
+        + ("\n" + c_array(descriptor_image, f"{symbol}_descriptors")
+           if descriptor_image else "")
         + f"\n#endif /* {guard} */\n"
     )
     return content.encode("ascii")
@@ -2595,20 +2700,30 @@ def output_artifacts(
         raise CompileError(f"{input_path}:{error.lineno}:{error.colno}: {error.msg}") from error
     document = object_value(value, "document")
     operations, command_image = compile_document(document)
+    descriptor_image = b"".join(
+        operation.descriptor for operation in operations
+    )
     stem = input_path.stem
     command_name = f"{stem}.cmd.bin"
+    descriptor_name = f"{stem}.desc.bin" if descriptor_image else None
     artifacts = [
         Artifact(output_dir / command_name, command_image),
         Artifact(
             output_dir / f"{stem}.manifest.json",
             build_output_manifest(
-                input_path, document, operations, command_name, command_image
+                input_path, document, operations, command_name, command_image,
+                descriptor_name, descriptor_image,
             ),
         ),
     ]
+    if descriptor_name is not None:
+        artifacts.append(Artifact(output_dir / descriptor_name, descriptor_image))
     if emit_c_header:
         artifacts.append(
-            Artifact(output_dir / f"{stem}.npu.h", build_c_header(stem, command_image))
+            Artifact(
+                output_dir / f"{stem}.npu.h",
+                build_c_header(stem, command_image, descriptor_image),
+            )
         )
     return artifacts, operations
 

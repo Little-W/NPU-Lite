@@ -33,7 +33,8 @@ static uint8_t npu_engine_opcode_valid(npu_engine_t engine,
     if (engine == NPU_ENGINE_MATRIX) {
         return (opcode >= NPU_MATRIX_GEMM &&
                 opcode <= NPU_MATRIX_GEMM_ACCUM_HOLD) ||
-                       opcode == NPU_MATRIX_DIRECT_GEMM
+                       opcode == NPU_MATRIX_DIRECT_GEMM ||
+                       opcode == NPU_MATRIX_MQR4_GEMM
                    ? 1u
                    : 0u;
     }
@@ -591,9 +592,17 @@ static void npu_engine_execute(npu_engine_cycle_t *adapter)
             adapter->functional_model, adapter->opcode,
             &adapter->request.desc.dma, &progress);
     } else if (adapter->engine == NPU_ENGINE_MATRIX) {
-        status = npu_matrix_execute(
-            adapter->functional_model, adapter->opcode,
-            &adapter->request.desc.matrix, &progress);
+        if (adapter->opcode == NPU_MATRIX_MQR4_GEMM) {
+            npu_matrix_mqr4_trace_t trace;
+            status = npu_matrix_mqr4_wide_dynamic_execute(
+                adapter->functional_model,
+                &adapter->request.desc.matrix_mqr4,
+                &trace, &progress);
+        } else {
+            status = npu_matrix_execute(
+                adapter->functional_model, adapter->opcode,
+                &adapter->request.desc.matrix, &progress);
+        }
     } else if (adapter->engine == NPU_ENGINE_VECTOR) {
         status = npu_vector_execute(
             adapter->functional_model, adapter->opcode,

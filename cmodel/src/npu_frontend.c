@@ -39,8 +39,9 @@ static int npu_frontend_descriptor_opcode_valid(
                opcode == NPU_DMA_SCATTER_ND;
     }
     if (engine == NPU_ENGINE_MATRIX) {
-        return opcode >= NPU_MATRIX_GEMM &&
-               opcode <= NPU_MATRIX_GEMM_ACCUM_HOLD;
+        return (opcode >= NPU_MATRIX_GEMM &&
+                opcode <= NPU_MATRIX_GEMM_ACCUM_HOLD) ||
+               opcode == NPU_MATRIX_MQR4_GEMM;
     }
     if (engine == NPU_ENGINE_VECTOR) {
         return opcode >= NPU_VECTOR_ADD &&

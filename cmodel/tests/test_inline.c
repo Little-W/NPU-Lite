@@ -270,7 +270,7 @@ static int inline_test_vector_and_header(npu_model_t *model,
         npu_cmd_decode(
             low,
             (high & ~(UINT64_C(0x3f) << 58u)) |
-                (UINT64_C(48) << 58u),
+                (UINT64_C(49) << 58u),
             &decoded),
         NPU_STATUS_ILLEGAL_OPCODE);
 

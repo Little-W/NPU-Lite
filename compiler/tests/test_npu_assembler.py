@@ -79,9 +79,9 @@ class CommandTests(unittest.TestCase):
             ),
             16,
         )
-        with self.assertRaisesRegex(npu_assembler.CompileError, "0..47"):
+        with self.assertRaisesRegex(npu_assembler.CompileError, "0..48"):
             npu_assembler.encode_command128(
-                0, 1, 48, 1, 0, 0, "none", "none", "none"
+                0, 1, 49, 1, 0, 0, "none", "none", "none"
             )
         self.assertEqual(
             len(npu_assembler.encode_command128(
@@ -1981,6 +1981,67 @@ class AssemblerTests(unittest.TestCase):
         operation["descriptor"] = operation.pop("fields")
         with self.assertRaisesRegex(npu_assembler.CompileError, "fields object"):
             npu_assembler.compile_document(document)
+
+    def test_mqr4_descriptor_artifact_and_opcode48(self) -> None:
+        tensors = {
+            "source": {"addr": 0x1000, "space": "l1", "dtype": "int32", "region_bytes": 1024},
+            "weights": {"addr": 0x10000, "space": "ddr", "dtype": "int4", "region_bytes": 2048},
+            "profile": {"addr": 0x20000, "space": "ddr", "dtype": "int4", "region_bytes": 112},
+            "output": {"addr": 0x3000, "space": "l1", "dtype": "int16", "region_bytes": 6},
+            "activation": {"addr": 0x2000, "space": "l1", "dtype": "int8", "region_bytes": 256},
+            "wide": {"addr": 0x21000, "space": "ddr", "dtype": "int32", "region_bytes": 48},
+            "shifts": {"addr": 0x3100, "space": "l1", "dtype": "int8", "region_bytes": 3},
+            "bias": {"addr": 0x22000, "space": "ddr", "dtype": "int32", "region_bytes": 12},
+            "scale": {"addr": 0x3200, "space": "l1", "dtype": "int32", "region_bytes": 4},
+        }
+        document = {
+            "schema_version": 1,
+            "target": {"command_format": "cmd128"},
+            "tensors": tensors,
+            "operations": [{
+                "name": "mqr4",
+                "engine": "matrix",
+                "opcode": "MQR4_GEMM",
+                "fields": {
+                    "common": {
+                        "src0": "source", "src1": "weights", "src2": "profile",
+                        "dst": "output", "aux0": "activation", "aux1": "wide",
+                    },
+                    "matrix": {
+                        "descriptor_addr": 0x4000, "n": 3, "k": 256,
+                        "common_shifts": "shifts", "bias": "bias",
+                        "output_scale": "scale",
+                    },
+                },
+            }],
+        }
+        operations, commands = npu_assembler.compile_document(document)
+        self.assertEqual(len(commands), 16)
+        low, high = struct.unpack("<QQ", commands)
+        self.assertEqual(low, 0x4000)
+        self.assertEqual((high >> 58) & 0x3F, 48)
+        self.assertEqual((high >> 16) & 3, 2)
+        descriptor = operations[0].descriptor
+        self.assertEqual(len(descriptor), 256)
+        self.assertEqual(descriptor[:4], bytes((1, 2, 0, 1)))
+        self.assertEqual(struct.unpack_from("<I", descriptor, 0x38)[0], 0x10C2)
+        self.assertEqual(struct.unpack_from("<III", descriptor, 0x40), (1, 3, 256))
+        self.assertEqual(struct.unpack_from("<III", descriptor, 0x50), (0, 3, 0))
+
+        with tempfile.TemporaryDirectory() as temporary:
+            source = Path(temporary) / "mqr4.json"
+            output = Path(temporary) / "out"
+            output.mkdir()
+            source.write_text(json.dumps(document), encoding="utf-8")
+            artifacts, _ = npu_assembler.output_artifacts(source, output, True)
+            names = {artifact.path.name for artifact in artifacts}
+            self.assertIn("mqr4.desc.bin", names)
+            manifest = json.loads(next(
+                artifact.content for artifact in artifacts
+                if artifact.path.name == "mqr4.manifest.json"
+            ))
+            self.assertEqual(manifest["external_descriptor_bytes"], 256)
+            self.assertEqual(manifest["operations"][0]["descriptor_addr"], "0x0000004000")
 
     def test_artifacts_have_no_descriptor_file_and_check_is_stable(self) -> None:
         for source_name in ("int8_regression.json", "int16_regression.json"):

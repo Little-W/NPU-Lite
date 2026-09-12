@@ -2486,3 +2486,49 @@ python3 soc/tools/lfm2_static_decode_ddr_image.py verify \
 - 远端 Vivado 能启动，但因缺少 xc7k325t Synthesis/device license 无法产生新报告。源仓库
   最近一版 125 MHz 报告为 WNS `-1.840 ns`，所以本项只登记为功能回归通过的时序候选；
   100/125 MHz WNS 与新增 FIFO 的 FF/LUT 代价仍需在有许可环境复测。
+
+## 2026-09-12：MIXED_FMA 周期模型门禁修正
+
+- opcode dispatch 已逐项核对：外部 cmd128 opcode 47、CModel/RTL 内部 opcode
+  `0x8f`、function 21 一致；INT32 容器选择 FP32×2，INT16 容器选择 FP16×8；
+  metadata bit 0/1 选择 fixed input/output，bit 2..6 与 7..11 分别为输入、输出
+  fractional bits。CModel 和 RTL 都执行 `dst=src0*src1+dst`，固定输出使用 RNE
+  与有符号饱和。
+- 发现旧 `npu_complex_timing()` 仍按通用四 lane、单周期函数估算，256 元素只给出
+  约 72 cycles；实际 `npu_complex_mixed_fma_stream` 只有一个 64-bit L1 端口，并包含
+  四个 resident slots、三路输入、原位写回、16 级 mixed-FMA pipeline 和可选逐 lane
+  固定输出转换。该差异会严重低估 Complex active，不能据此声明 2.7 token/s。
+- 远端 Verilator 在无 L1 反压下实测：256 元素 raw FP32 为 1,047 cycles、raw FP16
+  为 529 cycles；64 元素 fixed-input+fixed-output FP32 为 754 cycles、FP16 为
+  263 cycles。CModel 按 FP32×2/FP16×8 分路径更新估算，并把这些四个点加入回归；
+  详细 data-cycle 模型也把 MIXED_FMA 从旧通用 CME 流水分离，使用同一任务
+  时长登记 FP active，由总线 replay 叠加真实 L1 反压。
+
+## 2026-09-12：MQR4 静态指令最小闭环
+
+- 新增外部 cmd128 opcode 48，并映射到 Matrix 内部 opcode `0x47`。该命令的
+  80-bit payload 仅承载 40-bit、64-byte 对齐的 DDR Descriptor 地址；dtype 固定为
+  INT32，payload 高 40 bit 必须为零。旧 `DIRECT_GEMM` 35 和 MQR1/MQR2/MQR3
+  路径保持兼容。
+- Descriptor v1 为 256 byte，显式承载 FP32 source、W4 group-128 weights、MQR4
+  profile、动态 A8 scratch、跨 group I128 accumulator、per-column common shift、
+  bias、INT16 output 和 row output scale。source 与 A8 scratch 强制位于 1 MiB L1，
+  其他区域通过 space bit 区分 L1/DDR；保留 tile base、tile columns 和 phase 字段，
+  v1 只接受完整行 `FULL`，避免把 N=16 局部动态 scale 冒充 v20 全行 scale。
+- 编译器现在为 `MQR4_GEMM` 同时生成 `.cmd.bin` 与 `.desc.bin`，manifest 记录
+  Descriptor 地址、大小和 SHA-256；驱动提供相同布局的编码器。CModel 从命令
+  译码、Descriptor 校验、任务调度到 MQR4 golden 执行形成闭环，共享 fixture
+  与 CPU v11 的 A8 code、common shift、I128 accumulator、一次 RNE 后 INT16 输出
+  一致。
+- 远端验证：driver 全部测试通过，assembler 47 项通过；CModel 的新增
+  `matrix_mqr4` 和 `inline` 通过。全套 CModel 仍保留既有 DMA timing 断言失败
+  （`test_ops.c:559`），与本次 MQR4 变更无关。日志位于
+  `.work/logs/mqr4_opcode48_{driver,assembler,cmodel}_test_20260912.log`。
+- 1 MiB L1 下 vocabulary-wide I128 scratch 无法驻留。下一阶段 Descriptor v2
+  使用 PREP、ACCUM、REDUCE、FINAL 四阶段和 64-byte persistent state，由显式
+  DMA 在 L1 tile 与 DDR staging 间搬运；32-byte summary 保留完整 128-bit tile
+  maximum。RTL controller/MIF 完成前，v1 仅作为静态数值黄金路径，不能据此
+  声明 LM-head SoC 已落地或 2.7 token/s 达标。
+- 本轮只修正周期可信度，不把 native MQR4 C++ 直接 API 的墙钟解释为 RTL 周期。
+  MQR4/v20 仍需新增静态 Matrix descriptor 路径；现有 DIRECT MQR1/MQR2/MQR3 per-group
+  结果，不能替代跨 group 128-bit 宽累加和整行一次动态 INT16 scale。

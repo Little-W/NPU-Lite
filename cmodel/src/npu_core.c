@@ -357,7 +357,8 @@ static int npu_opcode_valid(npu_engine_t engine, uint8_t opcode)
     if (engine == NPU_ENGINE_MATRIX) {
         return (opcode >= NPU_MATRIX_GEMM &&
                 opcode <= NPU_MATRIX_GEMM_ACCUM_HOLD) ||
-               opcode == NPU_MATRIX_DIRECT_GEMM;
+               opcode == NPU_MATRIX_DIRECT_GEMM ||
+               opcode == NPU_MATRIX_MQR4_GEMM;
     }
     if (engine == NPU_ENGINE_VECTOR) {
         return opcode >= NPU_VECTOR_ADD &&
@@ -1543,6 +1544,62 @@ static uint64_t npu_complex_timing(const npu_model_t *model,
                 desc->rows - 1u, desc->length),
             desc->valid_length);
     }
+    if (desc->function == NPU_FUNC_MIXED_FMA) {
+        uint64_t blocks;
+        uint64_t cycles;
+
+        /*
+         * The mixed-FMA RTL owns one 64-bit L1 port and four resident
+         * stream slots.  An FP32 block carries two elements and transfers
+         * three input beats plus one output beat; an FP16 block carries
+         * eight elements in six input and two output beats.  The old CME
+         * estimate treated both modes as a four-lane one-cycle function,
+         * underestimating a 256-element task as 72 cycles instead of the
+         * measured 1,047/529 cycles.
+         *
+         * These equations are the reference no-stall task latencies of
+         * npu_complex_mixed_fma_stream.  Fixed input/output additionally
+         * traverse the shared FMA conversion phases and serial four-stage
+         * RNE/saturation pipe.  Keep partial fixed modes conservative until
+         * they acquire separate RTL sweep points.
+         */
+        if (desc->src0.dtype == NPU_DTYPE_INT32) {
+            blocks = npu_ceil_div_u64(elements, 2u);
+            if (desc->mixed_input_fixed != 0u ||
+                desc->mixed_output_fixed != 0u) {
+                cycles = npu_timing_add_limit(
+                    npu_ceil_div_u64(
+                        npu_timing_mul_limit(blocks, 45u), 2u),
+                    34u);
+                return cycles < 97u ? 97u : cycles;
+            }
+            cycles = npu_timing_add_limit(
+                npu_timing_mul_limit(blocks, 8u), 23u);
+            if ((elements & 1u) != 0u) {
+                cycles = npu_timing_add_limit(cycles, 2u);
+            }
+            return cycles;
+        }
+        if (desc->src0.dtype == NPU_DTYPE_INT16) {
+            blocks = npu_ceil_div_u64(elements, 8u);
+            if (desc->mixed_input_fixed != 0u ||
+                desc->mixed_output_fixed != 0u) {
+                cycles = npu_timing_add_limit(
+                    npu_timing_mul_limit(blocks, 22u), 87u);
+                return blocks == 1u
+                           ? npu_timing_add_limit(cycles, 2u)
+                           : cycles;
+            }
+            cycles = npu_timing_add_limit(
+                npu_timing_mul_limit(blocks, 16u), 17u);
+            if (blocks == 1u) {
+                cycles = npu_timing_add_limit(cycles, 10u);
+            } else if (blocks < 16u) {
+                cycles = npu_timing_add_limit(cycles, 2u);
+            }
+            return cycles;
+        }
+    }
     groups = npu_ceil_div_u64(elements, model->config.cme_lanes);
     function_latency = 1u;
     passes = 1u;
@@ -1595,8 +1652,16 @@ uint64_t npu_estimate_task_cycles(const npu_model_t *model,
                                        &request->desc.dma,
                                        (npu_dma_timing_profile_t *)0);
     } else if (request->cmd.engine == NPU_ENGINE_MATRIX) {
-        engine_cycles = npu_matrix_timing(model, request->cmd.opcode,
-                                          &request->desc.matrix);
+        if (request->cmd.opcode == NPU_MATRIX_MQR4_GEMM) {
+            const npu_matrix_mqr4_desc_t *desc =
+                &request->desc.matrix_mqr4;
+            engine_cycles = npu_timing_add_limit(
+                npu_timing_mul_limit(desc->n, desc->k),
+                npu_timing_mul_limit(desc->n, 24u));
+        } else {
+            engine_cycles = npu_matrix_timing(
+                model, request->cmd.opcode, &request->desc.matrix);
+        }
     } else if (request->cmd.engine == NPU_ENGINE_VECTOR) {
         engine_cycles = npu_vector_timing(model, &request->desc.vector);
     } else if (request->cmd.engine == NPU_ENGINE_COMPLEX) {
@@ -1692,9 +1757,16 @@ npu_status_t npu_execute_task(npu_model_t *model,
             slot->matrix_context < NPU_MATRIX_CONTEXT_COUNT
                 ? slot->matrix_context
                 : 0u;
-        status = npu_matrix_execute(model, opcode,
-                                    &slot->request.desc.matrix,
-                                    &progress);
+        if (opcode == NPU_MATRIX_MQR4_GEMM) {
+            npu_matrix_mqr4_trace_t trace;
+            status = npu_matrix_mqr4_wide_dynamic_execute(
+                model, &slot->request.desc.matrix_mqr4,
+                &trace, &progress);
+        } else {
+            status = npu_matrix_execute(model, opcode,
+                                        &slot->request.desc.matrix,
+                                        &progress);
+        }
     } else if (engine == NPU_ENGINE_VECTOR) {
         status = npu_vector_execute(model, opcode,
                                     &slot->request.desc.vector,
@@ -2021,9 +2093,9 @@ typedef struct {
 } npu_matrix_region_t;
 
 typedef struct {
-    npu_matrix_region_t reads[5];
+    npu_matrix_region_t reads[10];
     uint32_t read_count;
-    npu_matrix_region_t writes[1];
+    npu_matrix_region_t writes[5];
     uint32_t write_count;
 } npu_matrix_regions_t;
 
@@ -2178,6 +2250,51 @@ static int npu_matrix_collect_regions(
     const npu_task_slot_t *slot,
     npu_matrix_regions_t *regions)
 {
+    if (slot->request.cmd.opcode == NPU_MATRIX_MQR4_GEMM) {
+        const npu_matrix_mqr4_desc_t *mqr4 =
+            &slot->request.desc.matrix_mqr4;
+        npu_matrix_region_t *region;
+
+        regions->read_count = 0u;
+        regions->write_count = 0u;
+#define NPU_MQR4_READ(space_value, address, bytes) do { \
+            region = &regions->reads[regions->read_count++]; \
+            if (!npu_matrix_region_set( \
+                    region, (space_value), (address), (bytes))) return 0; \
+        } while (0)
+#define NPU_MQR4_WRITE(space_value, address, bytes) do { \
+            region = &regions->writes[regions->write_count++]; \
+            if (!npu_matrix_region_set( \
+                    region, (space_value), (address), (bytes))) return 0; \
+        } while (0)
+        NPU_MQR4_READ(mqr4->source.space, mqr4->source.addr,
+                      mqr4->source.region_bytes);
+        NPU_MQR4_READ(mqr4->weights.space, mqr4->weights.addr,
+                      mqr4->weights.region_bytes);
+        NPU_MQR4_READ(mqr4->profile_space, mqr4->profile_addr,
+                      mqr4->profile_region_bytes);
+        if (mqr4->bias_region_bytes != 0u) {
+            NPU_MQR4_READ(mqr4->bias_space, mqr4->bias_addr,
+                          mqr4->bias_region_bytes);
+        }
+        NPU_MQR4_WRITE(mqr4->activation_codes.space,
+                       mqr4->activation_codes.addr,
+                       mqr4->activation_codes.region_bytes);
+        NPU_MQR4_WRITE(mqr4->common_shifts.space,
+                       mqr4->common_shifts.addr,
+                       mqr4->common_shifts.region_bytes);
+        NPU_MQR4_WRITE(mqr4->wide_accumulators.space,
+                       mqr4->wide_accumulators.addr,
+                       mqr4->wide_accumulators.region_bytes);
+        NPU_MQR4_WRITE(mqr4->output_scale_space,
+                       mqr4->output_scale_addr,
+                       mqr4->output_scale_region_bytes);
+        NPU_MQR4_WRITE(mqr4->output.space, mqr4->output.addr,
+                       mqr4->output.region_bytes);
+#undef NPU_MQR4_READ
+#undef NPU_MQR4_WRITE
+        return 1;
+    }
     const npu_matrix_desc_t *desc =
         &slot->request.desc.matrix;
     int direct =

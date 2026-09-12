@@ -404,6 +404,19 @@ static uint8_t npu_engine_data_matrix_port(
     npu_space_t space,
     uint64_t addr)
 {
+    if (model->engine.opcode == NPU_MATRIX_MQR4_GEMM) {
+        const npu_matrix_mqr4_desc_t *mqr4 =
+            &model->engine.request.desc.matrix_mqr4;
+        if (npu_engine_data_range_hits_word(
+                mqr4->weights.space, mqr4->weights.addr,
+                mqr4->weights.region_bytes, space, addr) ||
+            npu_engine_data_range_hits_word(
+                mqr4->bias_space, mqr4->bias_addr,
+                mqr4->bias_region_bytes, space, addr)) {
+            return 1u;
+        }
+        return 0u;
+    }
     const npu_matrix_desc_t *desc =
         &model->engine.request.desc.matrix;
     uint32_t a_rows =
@@ -1153,6 +1166,18 @@ static void npu_engine_data_prepare_compute(
     npu_engine_data_clear_compute(model);
 
     if (model->engine.engine == NPU_ENGINE_MATRIX) {
+        if (model->engine.opcode == NPU_MATRIX_MQR4_GEMM) {
+            const npu_matrix_mqr4_desc_t *mqr4 =
+                &model->engine.request.desc.matrix_mqr4;
+            groups = npu_engine_data_mul_limit(mqr4->n, mqr4->k);
+            if (groups != 0u) {
+                model->compute_stage = NPU_ENGINE_DATA_COMPUTE_ME;
+                model->compute_stage_remaining = groups;
+                model->compute_groups = groups;
+                model->stream_compute = 1u;
+            }
+            return;
+        }
         const npu_matrix_desc_t *desc =
             &model->engine.request.desc.matrix;
         uint64_t groups_m;
@@ -1224,6 +1249,39 @@ static void npu_engine_data_prepare_compute(
         uint32_t lanes =
             model->engine.functional_model
                 ->config.cme_lanes;
+
+        if (desc->function == NPU_FUNC_MIXED_FMA) {
+            uint64_t engine_cycles =
+                model->engine.estimated_total_cycles;
+
+            /*
+             * The mixed-FMA RTL is a dedicated one-port streaming engine,
+             * rather than the legacy four-lane CME pipe represented below.
+             * Its task estimator includes the exact no-stall stream sweep;
+             * reuse that interval for activity accounting while the replay
+             * model supplies any external L1 backpressure.
+             */
+            lanes = desc->src0.dtype == NPU_DTYPE_INT16 ? 8u : 2u;
+            elements = npu_engine_data_active_elements(
+                desc->rows, desc->length, desc->valid_length);
+            groups = npu_engine_data_ceil_div(elements, lanes);
+            if (model->engine.descriptor_phase_cycles < engine_cycles) {
+                engine_cycles -= model->engine.descriptor_phase_cycles;
+            }
+            if (groups == 0u || engine_cycles == 0u) {
+                return;
+            }
+            model->compute_stage =
+                NPU_ENGINE_DATA_COMPUTE_CME_PIPELINE;
+            model->compute_stage_remaining = engine_cycles;
+            model->compute_total_cycles = engine_cycles;
+            model->compute_groups = groups;
+            model->compute_lanes = lanes;
+            model->cme_fp_start = 0u;
+            model->cme_fp_cycles = engine_cycles;
+            model->stream_compute = 1u;
+            return;
+        }
 
         if (lanes > NPU_REF_CME_LANES) {
             lanes = NPU_REF_CME_LANES;
