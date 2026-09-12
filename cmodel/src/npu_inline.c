@@ -54,7 +54,8 @@ enum {
     NPU_CMD_OPCODE_DMA_SCATTER_ND = 45,
     NPU_CMD_OPCODE_SET_KV_WINDOW = 46,
     NPU_CMD_OPCODE_COMPLEX_MIXED_FMA = 47,
-    NPU_CMD_OPCODE_MATRIX_MQR4_GEMM = 48
+    NPU_CMD_OPCODE_MATRIX_MQR4_GEMM = 48,
+    NPU_CMD_OPCODE_COMPLEX_ONLINE_SOFTMAX_PV = 49
 };
 
 static uint64_t npu_inline_mask(uint32_t width)
@@ -1725,6 +1726,33 @@ static npu_status_t npu_inline_decode_complex(
                 (uint8_t)(meta_bits & 0x1fu);
         }
         destination_dtype = source_dtype;
+    } else if (cmd->opcode == NPU_COMPLEX_ONLINE_SOFTMAX_PV) {
+        const uint8_t online_mode = (uint8_t)((meta_bits >> 17u) & 0x03u);
+        const uint64_t values_bytes = (uint64_t)desc->length *
+            NPU_ONLINE_SOFTMAX_PV_LANES * 4u;
+        const uint64_t state_address = (uint64_t)dst_ref << 4u;
+        if (source_dtype != NPU_DTYPE_INT32 ||
+            online_mode > NPU_ONLINE_SOFTMAX_PV_FINAL ||
+            (meta_bits & 0x1ffffu) != 0u || desc->rows != 1u ||
+            desc->length > 128u || (state_address & 63u) != 0u ||
+            !npu_inline_address_in_range(
+                NPU_SPACE_L1, state_address,
+                NPU_ONLINE_SOFTMAX_PV_STATE_BYTES, limits) ||
+            !npu_inline_address_in_range(
+                NPU_SPACE_L1, (uint64_t)aux_ref << 4u, values_bytes,
+                limits)) {
+            return NPU_STATUS_BAD_DESC;
+        }
+        desc->function = NPU_FUNC_ONLINE_SOFTMAX_PV;
+        desc->scale_mode = NPU_SCALE_NONE;
+        desc->stats_mode = online_mode;
+        npu_inline_tensor_init(&desc->src1, NPU_SPACE_L1, NPU_DTYPE_INT32,
+                               (uint64_t)aux_ref << 4u, values_bytes,
+                               NPU_ONLINE_SOFTMAX_PV_LANES * 4u, 4u, 0u);
+        npu_inline_tensor_init(&desc->dst, NPU_SPACE_L1, NPU_DTYPE_INT32,
+                               state_address,
+                               NPU_ONLINE_SOFTMAX_PV_STATE_BYTES, 4u, 4u, 0u);
+        destination_dtype = NPU_DTYPE_INT32;
     } else if (cmd->opcode == NPU_COMPLEX_MIXED_FMA) {
         if ((source_dtype != NPU_DTYPE_INT16 &&
              source_dtype != NPU_DTYPE_INT32) ||
@@ -1915,7 +1943,9 @@ static npu_status_t npu_inline_decode_complex(
     if (!npu_inline_dtype_valid(destination_dtype)) {
         return NPU_STATUS_DTYPE_UNSUPPORTED;
     }
-    if (desc->matrix_compact_a != 0u) {
+    if (cmd->opcode == NPU_COMPLEX_ONLINE_SOFTMAX_PV) {
+        status = NPU_STATUS_SUCCESS;
+    } else if (desc->matrix_compact_a != 0u) {
         status = npu_inline_complex_matrix_compact_a_tensor(
             &desc->dst, dst_ref, desc->length, limits);
     } else if (cmd->opcode == NPU_COMPLEX_MIXED_FMA ||
@@ -1968,10 +1998,13 @@ int npu_inline_opcode_decode(uint8_t opcode_field,
                              uint8_t *opcode)
 {
     if (engine == (npu_engine_t *)0 || opcode == (uint8_t *)0 ||
-        opcode_field > NPU_CMD_OPCODE_MATRIX_MQR4_GEMM) {
+        opcode_field > NPU_CMD_OPCODE_COMPLEX_ONLINE_SOFTMAX_PV) {
         return 0;
     }
-    if (opcode_field == NPU_CMD_OPCODE_MATRIX_MQR4_GEMM) {
+    if (opcode_field == NPU_CMD_OPCODE_COMPLEX_ONLINE_SOFTMAX_PV) {
+        *engine = NPU_ENGINE_COMPLEX;
+        *opcode = NPU_COMPLEX_ONLINE_SOFTMAX_PV;
+    } else if (opcode_field == NPU_CMD_OPCODE_MATRIX_MQR4_GEMM) {
         *engine = NPU_ENGINE_MATRIX;
         *opcode = NPU_MATRIX_MQR4_GEMM;
     } else if (opcode_field == NPU_CMD_OPCODE_COMPLEX_MIXED_FMA) {
@@ -2198,6 +2231,10 @@ int npu_inline_opcode_encode(npu_engine_t engine,
         }
         if (opcode == NPU_COMPLEX_MIXED_FMA) {
             *opcode_field = NPU_CMD_OPCODE_COMPLEX_MIXED_FMA;
+            return 1;
+        }
+        if (opcode == NPU_COMPLEX_ONLINE_SOFTMAX_PV) {
+            *opcode_field = NPU_CMD_OPCODE_COMPLEX_ONLINE_SOFTMAX_PV;
             return 1;
         }
     }

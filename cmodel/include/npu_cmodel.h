@@ -185,7 +185,8 @@ typedef enum {
     NPU_COMPLEX_FP32_REQUANTIZE = 0x8c,
     NPU_COMPLEX_ARGMAX = 0x8d,
     NPU_COMPLEX_FP32_REDUCE_MAC = 0x8e,
-    NPU_COMPLEX_MIXED_FMA = 0x8f
+    NPU_COMPLEX_MIXED_FMA = 0x8f,
+    NPU_COMPLEX_ONLINE_SOFTMAX_PV = 0x90
 } npu_complex_opcode_t;
 
 typedef enum {
@@ -235,7 +236,8 @@ typedef enum {
     NPU_FUNC_ARGMAX = 20,
     NPU_FUNC_MIXED_FMA = 21,
     NPU_FUNC_I2F = 22,
-    NPU_FUNC_F2I = 22
+    NPU_FUNC_F2I = 22,
+    NPU_FUNC_ONLINE_SOFTMAX_PV = 23
 } npu_function_t;
 
 typedef enum {
@@ -247,6 +249,20 @@ typedef enum {
     NPU_COMPLEX_SLICE_OUTPUT_PARTIAL = 5,
     NPU_COMPLEX_SLICE_OUTPUT_FINAL = 6
 } npu_complex_slice_role_t;
+
+/* Persistent Complex state for chunked causal attention.  src0 is raw
+ * binary32 QK scores; src1 is raw binary32 V rows at 64 lanes/256 bytes.
+ * UPDATE maintains max, sum and numerator in L1; FINAL normalizes once. */
+#define NPU_ONLINE_SOFTMAX_PV_LANES 64u
+#define NPU_ONLINE_SOFTMAX_PV_STATE_MAGIC UINT32_C(0x4f535056)
+#define NPU_ONLINE_SOFTMAX_PV_STATE_BYTES 320u
+#define NPU_ONLINE_SOFTMAX_PV_STATE_NUMERATOR_OFFSET 16u
+
+typedef enum {
+    NPU_ONLINE_SOFTMAX_PV_INIT_UPDATE = 0,
+    NPU_ONLINE_SOFTMAX_PV_UPDATE = 1,
+    NPU_ONLINE_SOFTMAX_PV_FINAL = 2
+} npu_online_softmax_pv_mode_t;
 
 typedef enum {
     NPU_MASK_NONE = 0,

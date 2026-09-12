@@ -2587,3 +2587,11 @@ python3 soc/tools/lfm2_static_decode_ddr_image.py verify \
 - CModel 日志为
   `.work/logs/qwen25_mqr4_v20_nihao_1token_{stdout,metrics}_20260912.log`；CPU 日志为
   `.work/logs/qwen25_mqr4_v20_nihao_cpu_1token_{stdout,metrics}_20260912.log`。
+## 2026-09-12：Complex 在线 Softmax–PV ABI 与 MQR4 兼容
+
+新增候选 `ONLINE_SOFTMAX_PV` 静态 Complex ABI。其 INIT/UPDATE/FINAL 三种模式把
+running max、sum 和 64-lane numerator 驻留 L1，CModel 使用既有 `npu_exp_approx` 与
+reciprocal datapath 完成状态递推；两个 chunk 的逐 lane 结果与同近似路径的 materialized
+reference 误差小于 `1e-5`。为保持主线 MQR4 和 Mixed-FMA 功能，命令字段定为 49、Complex
+opcode 定为 `0x90`；MQR4 field48 与 32-B summary stride 不变。当前完成 compiler/driver/
+inline/CModel 合同，RTL Complex 流水尚待接入，故不计作 SoC 功能完成。

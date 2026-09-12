@@ -60,7 +60,8 @@ static uint8_t npu_engine_opcode_valid(npu_engine_t engine,
                        opcode == NPU_COMPLEX_FP32_REQUANTIZE ||
                        opcode == NPU_COMPLEX_ARGMAX ||
                        opcode == NPU_COMPLEX_FP32_REDUCE_MAC ||
-                       opcode == NPU_COMPLEX_MIXED_FMA
+                       opcode == NPU_COMPLEX_MIXED_FMA ||
+                       opcode == NPU_COMPLEX_ONLINE_SOFTMAX_PV
                    ? 1u
                    : 0u;
     }

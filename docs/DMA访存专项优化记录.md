@@ -375,3 +375,21 @@ head 持久保存 running max、sum 和 64-lane numerator，并在 max 更新时
 现有 `COMPLEX_STAT` 只有独立 SUM/MAX/SUMSQ，sliced Softmax 也不导出可供 PV 合并的
 numerator state；所以当前 RTL 不具备一次 KV read 的正确实现。MQR4 static composer 在此状态
 硬件化前必须采用 QK/PV 两次连续读取，不能以错误的单读路径换取带宽数据。
+
+## 2026-09-12：在线 Softmax–PV 单读 KV ABI（与 MQR4 共存）
+
+为避免长上下文 Attention 在 QK 统计后重读同一块 V，候选 Complex 指令
+`ONLINE_SOFTMAX_PV` 以 L1 状态记录保存 running max、normalizer 与 64-lane PV
+numerator。每个 128-token 块依次执行连续 KV `COPY_1D`、QK 和状态 UPDATE；FINAL
+仅归一化 64 lane。位置 1023 的传输下界因此从 16 次 64 KiB 读取降为 8 次，即
+`131072 → 65536` cycle（8 B/cycle，仅传输下界）。
+
+主线 MQR4 已占用 Matrix command field 48，Complex `MIXED_FMA` 已占用 field 47/
+semantic opcode `0x8f`；为避免冲突，本 ABI 固定为 command field **49**、Complex
+semantic opcode **`0x90`**。MQR4 descriptor 的 summary stride 保持 **32 B**。在线
+PV 的 256 B 是独立的 64×FP32 value-row 物理 stride，不能误作 MQR4 summary stride。
+
+`src0` 是 raw-FP32 QK score，`src1` 是 256-B stride 的 raw-FP32 V 行，`dst` 是 64-B
+aligned 320-B L1 状态。CModel 周期模型分别计入 score max/exp、旧状态重标定、每项
+64-lane FMA 与 final divide；不以普通 elementwise Complex 周期替代。该 ABI 仍需 RTL
+Complex controller/datapath 接入后才能用于 SoC 性能宣称。

@@ -1112,7 +1112,7 @@ int npu_drv_cmd128_encode(const npu_drv_cmd_fields_t *fields,
     if (fields == (const npu_drv_cmd_fields_t *)0 ||
         command == (npu_drv_cmd128_t *)0 ||
         fields->command_id > NPU_DRV_MAX_COMMAND_ID ||
-        fields->opcode > NPU_DRV_OPCODE_MATRIX_MQR4_GEMM ||
+        fields->opcode > NPU_DRV_OPCODE_COMPLEX_ONLINE_SOFTMAX_PV ||
         !npu_drv_dtype_is_active(fields->dtype) ||
         fields->timeout_class > 3u ||
         (fields->header_flags & (uint8_t)~NPU_DRV_HEADER_FLAGS_MASK) != 0u ||
@@ -1165,7 +1165,7 @@ int npu_drv_cmd128_decode(const npu_drv_cmd128_t *command,
     fields->opcode =
         (npu_drv_opcode_t)(
             (command->hi >> 58u) & UINT64_C(0x3f));
-    if (fields->opcode > NPU_DRV_OPCODE_MATRIX_MQR4_GEMM ||
+    if (fields->opcode > NPU_DRV_OPCODE_COMPLEX_ONLINE_SOFTMAX_PV ||
         !npu_drv_dtype_is_active(fields->dtype) ||
         npu_drv_event_decode(wait0, &fields->wait_event[0]) != NPU_DRV_OK ||
         npu_drv_event_decode(wait1, &fields->wait_event[1]) != NPU_DRV_OK ||

@@ -79,9 +79,15 @@ class CommandTests(unittest.TestCase):
             ),
             16,
         )
-        with self.assertRaisesRegex(npu_assembler.CompileError, "0..48"):
-            npu_assembler.encode_command128(
+        self.assertEqual(
+            len(npu_assembler.encode_command128(
                 0, 1, 49, 1, 0, 0, "none", "none", "none"
+            )),
+            16,
+        )
+        with self.assertRaisesRegex(npu_assembler.CompileError, "0..49"):
+            npu_assembler.encode_command128(
+                0, 1, 50, 1, 0, 0, "none", "none", "none"
             )
         self.assertEqual(
             len(npu_assembler.encode_command128(
@@ -1304,6 +1310,39 @@ class AssemblerTests(unittest.TestCase):
             npu_assembler.CompileError, "requires rows=1"
         ):
             npu_assembler.compile_document(document)
+
+
+    def test_online_softmax_pv_encodes_l1_state_and_mode(self) -> None:
+        document = {
+            "schema_version": 1,
+            "target": {"command_format": npu_assembler.COMMAND_FORMAT},
+            "tensors": {
+                "scores": {"addr": 0x2000, "space": "l1", "dtype": "int32"},
+                "values": {"addr": 0x2400, "space": "l1", "dtype": "int32",
+                           "row_stride_bytes": 256},
+                "state": {"addr": 0x2800, "space": "l1", "dtype": "int32"},
+            },
+            "operations": [{
+                "name": "attention_online_init", "engine": "complex",
+                "opcode": "ONLINE_SOFTMAX_PV",
+                "fields": {"common": {"src0": "scores", "src1": "values", "dst": "state"},
+                           "complex": {"rows": 1, "length": 128,
+                                       "online_mode": "init"}},
+            }],
+        }
+        operations, _commands = npu_assembler.compile_document(document)
+        operation = operations[0]
+        _low, high = struct.unpack("<QQ", operation.command)
+        self.assertEqual(operation.engine_opcode, 0x90)
+        self.assertEqual((high >> 58) & 0x3F, 49)
+        self.assertEqual((operation.payload >> 64) & 0xFFFF, 0x200)
+        self.assertEqual((operation.payload >> 48) & 0xFFFF, 0x240)
+        self.assertEqual((operation.payload >> 32) & 0xFFFF, 0x280)
+        self.assertEqual((operation.payload >> 19) & 0xFF, 127)
+        self.assertEqual(operation.payload & 0x7FFFF, 0)
+        document["operations"][0]["fields"]["complex"]["online_mode"] = "final"
+        operations, _commands = npu_assembler.compile_document(document)
+        self.assertEqual((operations[0].payload >> 17) & 0x3, 2)
 
     def test_fp32_reduce_mac_encodes_native_q4_block_reduction(self) -> None:
         document = {

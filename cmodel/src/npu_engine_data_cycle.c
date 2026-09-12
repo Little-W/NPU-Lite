@@ -471,6 +471,24 @@ static uint8_t npu_engine_data_complex_port(
     const npu_complex_desc_t *desc =
         &model->engine.request.desc.complex;
 
+    if (desc->function == NPU_FUNC_ONLINE_SOFTMAX_PV) {
+        if (npu_engine_data_tensor_hits_word(
+                &desc->src0, 1u, 1u, desc->length, space, addr)) {
+            return 0u;
+        }
+        if (npu_engine_data_tensor_hits_word(
+                &desc->src1, 1u, desc->length,
+                NPU_ONLINE_SOFTMAX_PV_LANES, space, addr)) {
+            return 1u;
+        }
+        if (npu_engine_data_range_hits_word(
+                desc->dst.space, desc->dst.addr,
+                NPU_ONLINE_SOFTMAX_PV_STATE_BYTES, space, addr)) {
+            return 2u;
+        }
+        return NPU_BUS_TRACE_IGNORE_PORT;
+    }
+
     if (npu_engine_data_tensor_hits_word(
             &desc->src0, 1u, desc->rows,
             desc->length, space, addr)) {
@@ -969,6 +987,7 @@ static uint8_t npu_engine_data_cme_single_pass(
     const npu_complex_desc_t *desc)
 {
     return desc->function != NPU_FUNC_SOFTMAX &&
+                   desc->function != NPU_FUNC_ONLINE_SOFTMAX_PV &&
                    desc->function != NPU_FUNC_LAYERNORM &&
                    desc->function != NPU_FUNC_RMSNORM &&
                    desc->function != NPU_FUNC_STAT_SUM &&
@@ -991,6 +1010,55 @@ static void npu_engine_data_prepare_cme_compute(
     uint64_t fp_end;
     uint64_t f2i_end;
     uint64_t i2f_end;
+
+    /* Online attention is not the generic element-wise Complex path.  For
+     * UPDATE each score is consumed once, then a 64-lane value row feeds one
+     * FP32 FMA per lane.  m/l/n state is in L1; FINAL only divides 64 lanes.
+     * The stages are serial where the recurrence requires it, so this avoids
+     * the former optimistic ``ceil(score_count / cme_lanes)`` estimate. */
+    if (desc->function == NPU_FUNC_ONLINE_SOFTMAX_PV) {
+        uint64_t score_groups = npu_engine_data_ceil_div(
+            desc->length, lanes);
+        uint64_t state_groups = npu_engine_data_ceil_div(
+            NPU_ONLINE_SOFTMAX_PV_LANES, lanes);
+        uint64_t pv_groups = npu_engine_data_ceil_div(
+            npu_engine_data_mul_limit(desc->length,
+                                      NPU_ONLINE_SOFTMAX_PV_LANES), lanes);
+        if (desc->stats_mode == NPU_ONLINE_SOFTMAX_PV_FINAL) {
+            groups = state_groups;
+            i2f_launches = state_groups;
+            fp_prefix = npu_engine_data_pipeline_cycles(state_groups, 6u);
+            final_latency = 1u;
+        } else {
+            groups = pv_groups;
+            i2f_launches = npu_engine_data_add_limit(
+                npu_engine_data_add_limit(score_groups, pv_groups),
+                state_groups);
+            fp_prefix = npu_engine_data_pipeline_cycles(score_groups, 6u);
+            fp_prefix = npu_engine_data_add_limit(
+                fp_prefix, npu_engine_data_pipeline_cycles(score_groups, 8u));
+            fp_prefix = npu_engine_data_add_limit(
+                fp_prefix, npu_engine_data_pipeline_cycles(state_groups, 4u));
+            final_latency = 4u;
+        }
+        model->cme_i2f_start = 0u;
+        model->cme_i2f_cycles = npu_engine_data_pipeline_cycles(i2f_launches, 3u);
+        model->cme_fp_start = 3u;
+        model->cme_fp_cycles = npu_engine_data_add_limit(
+            fp_prefix, npu_engine_data_pipeline_cycles(groups, final_latency));
+        model->cme_f2i_start = 0u;
+        model->cme_f2i_cycles = 0u; /* raw binary32 L1 state, no F2I stage */
+        i2f_end = npu_engine_data_add_limit(model->cme_i2f_start,
+                                             model->cme_i2f_cycles);
+        fp_end = npu_engine_data_add_limit(model->cme_fp_start,
+                                            model->cme_fp_cycles);
+        model->compute_total_cycles = npu_engine_data_max_u64(i2f_end, fp_end);
+        model->compute_stage = NPU_ENGINE_DATA_COMPUTE_CME_PIPELINE;
+        model->compute_stage_remaining = model->compute_total_cycles;
+        model->compute_groups = groups;
+        model->compute_lanes = lanes;
+        return;
+    }
 
     /*
      * The direct-function case is one pipelined launch per four-element

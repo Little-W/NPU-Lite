@@ -90,7 +90,7 @@ static void inline_wire(const npu_cmd_t *cmd,
 
 static int inline_test_opcode_table(void)
 {
-    static const uint8_t opcode[48] = {
+    static const uint8_t opcode[50] = {
         NPU_CTRL_NOP,
         NPU_CTRL_EVENT_SIGNAL,
         NPU_CTRL_EVENT_REARM,
@@ -138,9 +138,11 @@ static int inline_test_opcode_table(void)
         NPU_CTRL_SET_WEIGHT_WINDOW,
         NPU_DMA_SCATTER_ND,
         NPU_CTRL_SET_KV_WINDOW,
-        NPU_COMPLEX_MIXED_FMA
+        NPU_COMPLEX_MIXED_FMA,
+        NPU_MATRIX_MQR4_GEMM,
+        NPU_COMPLEX_ONLINE_SOFTMAX_PV
     };
-    static const npu_engine_t engine[48] = {
+    static const npu_engine_t engine[50] = {
         NPU_ENGINE_CONTROL,
         NPU_ENGINE_CONTROL,
         NPU_ENGINE_CONTROL,
@@ -188,11 +190,13 @@ static int inline_test_opcode_table(void)
         NPU_ENGINE_CONTROL,
         NPU_ENGINE_DMA,
         NPU_ENGINE_CONTROL,
+        NPU_ENGINE_COMPLEX,
+        NPU_ENGINE_MATRIX,
         NPU_ENGINE_COMPLEX
     };
     uint32_t index;
 
-    for (index = 0u; index < 48u; index++) {
+    for (index = 0u; index < 50u; index++) {
         npu_engine_t decoded_engine = NPU_ENGINE_CONTROL;
         uint8_t decoded_opcode = 0u;
         uint8_t encoded_opcode = 0xffu;
@@ -271,6 +275,15 @@ static int inline_test_vector_and_header(npu_model_t *model,
             low,
             (high & ~(UINT64_C(0x3f) << 58u)) |
                 (UINT64_C(49) << 58u),
+            &decoded),
+        NPU_STATUS_SUCCESS);
+    TEST_CHECK(decoded.engine == NPU_ENGINE_COMPLEX);
+    TEST_CHECK(decoded.opcode == NPU_COMPLEX_ONLINE_SOFTMAX_PV);
+    TEST_CHECK_STATUS(
+        npu_cmd_decode(
+            low,
+            (high & ~(UINT64_C(0x3f) << 58u)) |
+                (UINT64_C(50) << 58u),
             &decoded),
         NPU_STATUS_ILLEGAL_OPCODE);
 
@@ -2837,6 +2850,94 @@ static int inline_test_complex(npu_model_t *model,
         }
         for (element = 3u; element < 8u; element++) {
             TEST_CHECK(inline_l1[0x2880u + element] == 0xa5u);
+        }
+    }
+    memset(payload, 0, sizeof(payload));
+    inline_payload_set(payload, 64u, 16u, 0x280u);
+    inline_payload_set(payload, 48u, 16u, 0x300u);
+    inline_payload_set(payload, 32u, 16u, 0x380u);
+    inline_payload_set(payload, 27u, 5u, 0u);
+    inline_payload_set(payload, 19u, 8u, 1u);
+    cmd = inline_command(payload, 49u, NPU_ENGINE_COMPLEX,
+                         NPU_COMPLEX_ONLINE_SOFTMAX_PV,
+                         NPU_DTYPE_INT32);
+    inline_wire(&cmd, wire, &low, &high);
+    TEST_CHECK_STATUS(npu_wire_decode_task(
+                          wire, sizeof(wire), (const uint8_t *)0, 0u,
+                          limits, &request, &meta), NPU_STATUS_SUCCESS);
+    TEST_CHECK(request.cmd.opcode == NPU_COMPLEX_ONLINE_SOFTMAX_PV);
+    TEST_CHECK(request.desc.complex.function == NPU_FUNC_ONLINE_SOFTMAX_PV);
+    TEST_CHECK(request.desc.complex.stats_mode ==
+               NPU_ONLINE_SOFTMAX_PV_INIT_UPDATE);
+    TEST_CHECK(request.desc.complex.src1.row_stride_bytes == 256u);
+    TEST_CHECK(request.desc.complex.dst.region_bytes ==
+               NPU_ONLINE_SOFTMAX_PV_STATE_BYTES);
+
+    {
+        npu_complex_desc_t online = {0};
+        union { float value; uint32_t bits; } bits;
+        float expected[NPU_ONLINE_SOFTMAX_PV_LANES] = {0.0f};
+        float scores[4] = {1.0f, 2.0f, 0.0f, 3.0f};
+        float values[4][NPU_ONLINE_SOFTMAX_PV_LANES];
+        float denominator = 0.0f;
+        float max_score = 3.0f;
+        uint32_t score_index;
+        uint32_t lane;
+
+        for (score_index = 0u; score_index < 4u; score_index++) {
+            for (lane = 0u; lane < NPU_ONLINE_SOFTMAX_PV_LANES; lane++) {
+                values[score_index][lane] =
+                    (float)((int32_t)(score_index + 1u) * (int32_t)lane - 7);
+                bits.value = values[score_index][lane];
+                memcpy(&inline_l1[0x3000u +
+                       (uint64_t)score_index * 256u + (uint64_t)lane * 4u],
+                       &bits.bits, sizeof(bits.bits));
+            }
+            bits.value = scores[score_index];
+            memcpy(&inline_l1[0x2800u + (uint64_t)score_index * 4u],
+                   &bits.bits, sizeof(bits.bits));
+            denominator += npu_exp_approx(scores[score_index] - max_score);
+            for (lane = 0u; lane < NPU_ONLINE_SOFTMAX_PV_LANES; lane++) {
+                expected[lane] += npu_exp_approx(scores[score_index] - max_score) *
+                    values[score_index][lane];
+            }
+        }
+        for (lane = 0u; lane < NPU_ONLINE_SOFTMAX_PV_LANES; lane++)
+            expected[lane] *= npu_reciprocal_approx(denominator);
+        online.rows = 1u;
+        online.length = 2u;
+        online.valid_length = 2u;
+        online.function = NPU_FUNC_ONLINE_SOFTMAX_PV;
+        online.src0 = (npu_tensor_t){NPU_SPACE_L1, NPU_DTYPE_INT32,
+            0x2800u, 8u, 8u, 4u, 0u};
+        online.src1 = (npu_tensor_t){NPU_SPACE_L1, NPU_DTYPE_INT32,
+            0x3000u, 4u * 256u, 256u, 4u, 0u};
+        online.dst = (npu_tensor_t){NPU_SPACE_L1, NPU_DTYPE_INT32,
+            0x3800u, NPU_ONLINE_SOFTMAX_PV_STATE_BYTES, 4u, 4u, 0u};
+        online.round_mode = NPU_ROUND_NEAREST_EVEN;
+        online.overflow_mode = NPU_OVERFLOW_SATURATE;
+        online.scale_mode = NPU_SCALE_NONE;
+        online.stats_mode = NPU_ONLINE_SOFTMAX_PV_INIT_UPDATE;
+        TEST_CHECK_STATUS(npu_complex_execute(
+                              model, NPU_COMPLEX_ONLINE_SOFTMAX_PV,
+                              &online, &progress), NPU_STATUS_SUCCESS);
+        online.src0.addr += 8u;
+        online.src1.addr += 2u * 256u;
+        online.src0.region_bytes = 8u;
+        online.src1.region_bytes = 2u * 256u;
+        online.stats_mode = NPU_ONLINE_SOFTMAX_PV_UPDATE;
+        TEST_CHECK_STATUS(npu_complex_execute(
+                              model, NPU_COMPLEX_ONLINE_SOFTMAX_PV,
+                              &online, &progress), NPU_STATUS_SUCCESS);
+        online.stats_mode = NPU_ONLINE_SOFTMAX_PV_FINAL;
+        TEST_CHECK_STATUS(npu_complex_execute(
+                              model, NPU_COMPLEX_ONLINE_SOFTMAX_PV,
+                              &online, &progress), NPU_STATUS_SUCCESS);
+        for (lane = 0u; lane < NPU_ONLINE_SOFTMAX_PV_LANES; lane++) {
+            memcpy(&bits.bits, &inline_l1[0x3800u +
+                   NPU_ONLINE_SOFTMAX_PV_STATE_NUMERATOR_OFFSET +
+                   (uint64_t)lane * 4u], sizeof(bits.bits));
+            TEST_CHECK(test_abs_float(bits.value - expected[lane]) < 1.0e-5f);
         }
     }
     return 0;

@@ -316,12 +316,11 @@ def kv_history_dma_plan(
     """Plan layer-major contiguous KV DMA reads without exceeding 1 MiB L1.
 
     Each tuple is ``(phase, ring_byte_offset, byte_count)``.  Contexts that
-    fit the 64-KiB history arena are retained across QK and PV and therefore
-    need one read.  Longer contexts are streamed in 128-token chunks: QK
-    consumes every chunk before Softmax and PV reloads the same chunks after
-    Softmax.  The plan is pure compiler metadata and is deliberately usable
-    for long-context address/command tests before the MQR4 Matrix opcode is
-    lowered into the static composer.
+    fit the 64-KiB history arena are retained through the single online
+    Softmax--PV instruction and therefore need one read.  Longer contexts are
+    streamed in 128-token chunks; every chunk feeds QK then ONLINE_SOFTMAX_PV
+    before its L1 window is reused.  The state record retains running max,
+    sum and 64-lane numerator, so PV never reloads the same K/V bytes.
     """
 
     if position < 0 or capacity <= 0 or position >= capacity:
@@ -340,77 +339,54 @@ def kv_history_dma_plan(
         (start, min(resident_tokens, context_length - start))
         for start in range(0, context_length, resident_tokens)
     )
-    qk = tuple(
-        ("qk", layer_base + start * token_bytes, count * token_bytes)
+    return tuple(
+        ("online", layer_base + start * token_bytes, count * token_bytes)
         for start, count in chunks
     )
-    pv = tuple(
-        ("pv", layer_base + start * token_bytes, count * token_bytes)
-        for start, count in chunks
-    )
-    return qk + pv
 
 
 def tiled_attention_schedule(
     position: int, capacity: int, *, layer: int
 ) -> tuple[dict[str, Any], ...]:
-    """Return the dependency skeleton for a layer-major tiled Attention pass.
+    """Return executable dependencies for one-read tiled Attention.
 
-    It intentionally describes only history transport and attention phase
-    boundaries, so the planner is valid before a particular Matrix numeric
-    opcode (MQR3 or MQR4) is selected.  Each QK chunk produces a partial
-    online-Softmax statistic; the single finalization depends on all such
-    statistics.  PV chunks can start only after that finalization.  A resident
-    history chunk remains in L1 through PV, whereas streamed chunks are read
-    once for QK and once after Softmax for PV.
+    Each chunk is copied once from the layer-major DDR KV ring.  Its QK scores
+    and resident V rows feed ``ONLINE_SOFTMAX_PV`` immediately.  The Complex
+    state is L1-resident and serialised by the preceding update event; FINAL
+    divides the 64-lane numerator only after the final chunk.  No CPU-side
+    score materialisation, state update or second PV DMA is permitted.
     """
 
     dma_plan = kv_history_dma_plan(position, capacity, layer=layer)
-    qk_reads = [entry for entry in dma_plan if entry[0] in ("resident", "qk")]
-    pv_reads = [entry for entry in dma_plan if entry[0] == "pv"]
     schedule: list[dict[str, Any]] = []
-    qk_stats: list[str] = []
-    for index, (_phase, offset, byte_count) in enumerate(qk_reads):
-        copy_name = f"qk_copy_{index}"
+    prior_update: list[str] = []
+    for index, (_phase, offset, byte_count) in enumerate(dma_plan):
+        copy_name = f"kv_copy_{index}"
         gemm_name = f"qk_gemm_{index}"
-        stat_name = f"softmax_stat_{index}"
+        update_name = f"online_softmax_pv_{index}"
         schedule.extend((
             {
-                "name": copy_name, "phase": "qk", "opcode": "COPY_1D",
+                "name": copy_name, "phase": "attention", "opcode": "COPY_1D",
                 "ring_byte_offset": offset, "byte_count": byte_count,
-                "l1_addr": ATTENTION_KV_HISTORY_L1, "depends_on": [],
+                "l1_addr": ATTENTION_KV_HISTORY_L1, "depends_on": prior_update,
             },
             {
                 "name": gemm_name, "phase": "qk", "opcode": "MATRIX_QK",
                 "depends_on": [copy_name],
             },
             {
-                "name": stat_name, "phase": "softmax_stat",
-                "opcode": "SOFTMAX_STAT", "depends_on": [gemm_name],
+                "name": update_name, "phase": "online_softmax_pv",
+                "opcode": "ONLINE_SOFTMAX_PV",
+                "online_mode": "init" if index == 0 else "update",
+                "depends_on": [gemm_name],
             },
         ))
-        qk_stats.append(stat_name)
-    finalize_name = "softmax_finalize"
+        prior_update = [update_name]
     schedule.append({
-        "name": finalize_name, "phase": "softmax_finalize",
-        "opcode": "SOFTMAX_FINALIZE", "depends_on": qk_stats,
+        "name": "online_softmax_pv_final", "phase": "online_softmax_pv",
+        "opcode": "ONLINE_SOFTMAX_PV", "online_mode": "final",
+        "depends_on": prior_update,
     })
-    if not pv_reads:
-        pv_reads = [("resident", 0, 0)]
-    for index, (_phase, offset, byte_count) in enumerate(pv_reads):
-        dependencies = [finalize_name]
-        if _phase == "pv":
-            copy_name = f"pv_copy_{index}"
-            schedule.append({
-                "name": copy_name, "phase": "pv", "opcode": "COPY_1D",
-                "ring_byte_offset": offset, "byte_count": byte_count,
-                "l1_addr": ATTENTION_KV_HISTORY_L1, "depends_on": dependencies,
-            })
-            dependencies = [copy_name]
-        schedule.append({
-            "name": f"pv_gemm_{index}", "phase": "pv", "opcode": "MATRIX_PV",
-            "depends_on": dependencies,
-        })
     return tuple(schedule)
 
 

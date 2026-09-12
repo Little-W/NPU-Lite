@@ -86,6 +86,7 @@ OPCODES = {
         "ARGMAX": 0x8D,
         "FP32_REDUCE_MAC": 0x8E,
         "MIXED_FMA": 0x8F,
+        "ONLINE_SOFTMAX_PV": 0x90,
     },
 }
 
@@ -139,6 +140,7 @@ _OPCODE_NAMES = (
     ("control", "SET_KV_WINDOW"),
     ("complex", "MIXED_FMA"),
     ("matrix", "MQR4_GEMM"),
+    ("complex", "ONLINE_SOFTMAX_PV"),
 )
 OPCODE_FIELDS = {
     pair: opcode for opcode, pair in enumerate(_OPCODE_NAMES)
@@ -1836,6 +1838,34 @@ def encode_complex_payload(
                 "ROPE metadata is reserved and must be zero",
             )
         meta = 0
+    elif opcode_name == "ONLINE_SOFTMAX_PV":
+        if source_dtype != "int32" or destination_dtype != "int32":
+            raise fail(location, "ONLINE_SOFTMAX_PV uses raw binary32 INT32 containers")
+        if rows != 1:
+            raise fail(f"{location}.rows", "ONLINE_SOFTMAX_PV supports one query/head per command")
+        state = resolve_tensor(common.get("dst"), tensors, f"{location}.dst")
+        if tensor_dtype(state, destination_dtype, f"{location}.dst") != "int32":
+            raise fail(f"{location}.dst.dtype", "online state must be raw binary32 INT32")
+        if tensor_addr(state, f"{location}.dst") % 64:
+            raise fail(f"{location}.dst.addr", "online state must be 64-byte aligned")
+        mode_name = str(fields.get("online_mode", "update")).lower()
+        mode_codes = {"init": 0, "update": 1, "final": 2}
+        if mode_name not in mode_codes:
+            raise fail(f"{location}.online_mode", "use init, update, or final")
+        if common.get("src2") is not None or common.get("quant_params") is not None:
+            raise fail(location, "ONLINE_SOFTMAX_PV uses src0, src1, and dst state only")
+        src1 = resolve_tensor(common.get("src1", common.get("aux0")), tensors, f"{location}.src1")
+        if tensor_dtype(src1, source_dtype, f"{location}.src1") != "int32":
+            raise fail(f"{location}.src1.dtype", "values must be raw binary32 INT32")
+        if mode_name != "final":
+            if length > 128:
+                raise fail(f"{location}.length", "ONLINE_SOFTMAX_PV chunk length is at most 128")
+            if int(src1.get("row_stride_bytes", 64 * 4)) != 64 * 4:
+                raise fail(f"{location}.src1.row_stride_bytes", "values require a 256-byte 64-lane row stride")
+        if "p1_meta" in fields and parse_int(fields["p1_meta"], f"{location}.p1_meta", 0, (1 << 19) - 1) != (mode_codes[mode_name] << 17):
+            raise fail(f"{location}.p1_meta", "ONLINE_SOFTMAX_PV metadata is derived from online_mode")
+        aux_ref = encode_lref(src1, 4, 16, f"{location}.src1")
+        meta = mode_codes[mode_name] << 17
     elif opcode_name == "MIXED_FMA":
         if slice_role != COMPLEX_SLICE_ROLE_CODES["single"]:
             raise fail(location, "MIXED_FMA does not retain slice state")
@@ -2273,7 +2303,7 @@ def encode_complex_payload(
             )
         meta = expected_meta
     if opcode_name in (
-        "ACT", "ROPE", "I2F", "F2I", "MIXED_FMA", "FP32_ADD", "FP32_MAC",
+        "ACT", "ROPE", "I2F", "F2I", "MIXED_FMA", "ONLINE_SOFTMAX_PV", "FP32_ADD", "FP32_MAC",
         "FP32_REDUCE_MAC"
     ) and slice_role != 0:
         raise fail(location, f"{opcode_name} does not retain reduction state")

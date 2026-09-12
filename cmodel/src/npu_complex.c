@@ -1017,6 +1017,9 @@ static int npu_complex_opcode_matches(uint8_t opcode,
     if (opcode == NPU_COMPLEX_MIXED_FMA) {
         return function == NPU_FUNC_MIXED_FMA;
     }
+    if (opcode == NPU_COMPLEX_ONLINE_SOFTMAX_PV) {
+        return function == NPU_FUNC_ONLINE_SOFTMAX_PV;
+    }
     if (opcode == NPU_COMPLEX_I2F) {
         return function == NPU_FUNC_I2F;
     }
@@ -1483,6 +1486,199 @@ static npu_status_t npu_complex_rope_validate(
     return NPU_STATUS_SUCCESS;
 }
 
+static npu_status_t npu_complex_online_softmax_pv_validate(
+    const npu_model_t *model,
+    const npu_complex_desc_t *desc)
+{
+    uint64_t scores_bytes;
+    uint64_t values_bytes;
+
+    if (desc->rows != 1u || desc->length == 0u || desc->length > 128u ||
+        desc->valid_length != desc->length ||
+        desc->function != NPU_FUNC_ONLINE_SOFTMAX_PV ||
+        desc->src0.space != NPU_SPACE_L1 ||
+        desc->src1.space != NPU_SPACE_L1 ||
+        desc->dst.space != NPU_SPACE_L1 ||
+        desc->src0.dtype != NPU_DTYPE_INT32 ||
+        desc->src1.dtype != NPU_DTYPE_INT32 ||
+        desc->dst.dtype != NPU_DTYPE_INT32 ||
+        desc->dst.addr % 64u != 0u ||
+        desc->dst.region_bytes < NPU_ONLINE_SOFTMAX_PV_STATE_BYTES ||
+        desc->stats_mode > NPU_ONLINE_SOFTMAX_PV_FINAL ||
+        desc->scale_mode != NPU_SCALE_NONE ||
+        desc->slice_role != NPU_COMPLEX_SLICE_SINGLE ||
+        desc->src0.elem_stride_bytes != 4u ||
+        desc->src1.elem_stride_bytes != 4u ||
+        desc->src1.row_stride_bytes != NPU_ONLINE_SOFTMAX_PV_LANES * 4u) {
+        return NPU_STATUS_BAD_DESC;
+    }
+    scores_bytes = (uint64_t)desc->length * 4u;
+    values_bytes = (uint64_t)desc->length *
+        NPU_ONLINE_SOFTMAX_PV_LANES * 4u;
+    if (desc->src0.region_bytes < scores_bytes ||
+        desc->src1.region_bytes < values_bytes ||
+        !npu_memory_range_valid(model, NPU_SPACE_L1, desc->src0.addr,
+                                scores_bytes) ||
+        !npu_memory_range_valid(model, NPU_SPACE_L1, desc->src1.addr,
+                                values_bytes) ||
+        !npu_memory_range_valid(model, NPU_SPACE_L1, desc->dst.addr,
+                                NPU_ONLINE_SOFTMAX_PV_STATE_BYTES)) {
+        return NPU_STATUS_ADDR_FAULT;
+    }
+    return NPU_STATUS_SUCCESS;
+}
+
+static npu_status_t npu_complex_online_softmax_pv(
+    npu_model_t *model,
+    const npu_complex_desc_t *desc,
+    uint64_t *progress)
+{
+    npu_complex_float_bits_t bits;
+    uint32_t raw;
+    int32_t integer;
+    uint32_t lane;
+    uint32_t index;
+    float running_max;
+    float running_sum;
+    float chunk_max;
+    float merged_max;
+    float old_scale;
+    float weight;
+    float numerator;
+    npu_status_t status;
+
+    if (desc->stats_mode == NPU_ONLINE_SOFTMAX_PV_FINAL) {
+        status = npu_memory_read_u32(model, NPU_SPACE_L1, desc->dst.addr,
+                                     &raw);
+        if (status != NPU_STATUS_SUCCESS) return status;
+        if (raw != NPU_ONLINE_SOFTMAX_PV_STATE_MAGIC) return NPU_STATUS_BAD_DESC;
+        status = npu_memory_read_u32(model, NPU_SPACE_L1,
+                                     desc->dst.addr + 12u, &raw);
+        if (status != NPU_STATUS_SUCCESS) return status;
+        bits.bits = raw;
+        if (!(bits.value > 0.0f) || !isfinite(bits.value)) {
+            return NPU_STATUS_NUMERIC_EXCEPTION;
+        }
+        running_sum = bits.value;
+        for (lane = 0u; lane < NPU_ONLINE_SOFTMAX_PV_LANES; lane++) {
+            status = npu_memory_read_u32(
+                model, NPU_SPACE_L1,
+                desc->dst.addr + NPU_ONLINE_SOFTMAX_PV_STATE_NUMERATOR_OFFSET +
+                    (uint64_t)lane * 4u, &raw);
+            if (status != NPU_STATUS_SUCCESS) return status;
+            bits.bits = raw;
+            bits.value = npu_fp32_mul_saturating(
+                model, bits.value,
+                npu_complex_reciprocal(model, running_sum));
+            status = npu_memory_write_i32(
+                model, NPU_SPACE_L1,
+                desc->dst.addr + NPU_ONLINE_SOFTMAX_PV_STATE_NUMERATOR_OFFSET +
+                    (uint64_t)lane * 4u, bits.bits);
+            if (status != NPU_STATUS_SUCCESS) return status;
+            (*progress)++;
+        }
+        return NPU_STATUS_SUCCESS;
+    }
+
+    if (desc->stats_mode == NPU_ONLINE_SOFTMAX_PV_INIT_UPDATE) {
+        running_max = -INFINITY;
+        running_sum = 0.0f;
+        for (lane = 0u; lane < NPU_ONLINE_SOFTMAX_PV_LANES; lane++) {
+            status = npu_memory_write_i32(
+                model, NPU_SPACE_L1,
+                desc->dst.addr + NPU_ONLINE_SOFTMAX_PV_STATE_NUMERATOR_OFFSET +
+                    (uint64_t)lane * 4u, 0u);
+            if (status != NPU_STATUS_SUCCESS) return status;
+        }
+    } else {
+        status = npu_memory_read_u32(model, NPU_SPACE_L1, desc->dst.addr,
+                                     &raw);
+        if (status != NPU_STATUS_SUCCESS) return status;
+        if (raw != NPU_ONLINE_SOFTMAX_PV_STATE_MAGIC) return NPU_STATUS_BAD_DESC;
+        status = npu_memory_read_u32(model, NPU_SPACE_L1,
+                                     desc->dst.addr + 8u, &raw);
+        if (status != NPU_STATUS_SUCCESS) return status;
+        bits.bits = raw;
+        running_max = bits.value;
+        status = npu_memory_read_u32(model, NPU_SPACE_L1,
+                                     desc->dst.addr + 12u, &raw);
+        if (status != NPU_STATUS_SUCCESS) return status;
+        bits.bits = raw;
+        running_sum = bits.value;
+    }
+    chunk_max = -INFINITY;
+    for (index = 0u; index < desc->length; index++) {
+        status = npu_tensor_read(model, &desc->src0, 0u, 0u, index,
+                                 &integer);
+        if (status != NPU_STATUS_SUCCESS) return status;
+        raw = (uint32_t)integer;
+        bits.bits = raw;
+        if (isnan(bits.value)) return NPU_STATUS_NUMERIC_EXCEPTION;
+        if (bits.value > chunk_max) chunk_max = bits.value;
+    }
+    merged_max = running_max > chunk_max ? running_max : chunk_max;
+    old_scale = running_sum == 0.0f ? 0.0f : npu_exp_approx(
+        npu_fp32_sub_saturating(model, running_max, merged_max));
+    for (lane = 0u; lane < NPU_ONLINE_SOFTMAX_PV_LANES; lane++) {
+        status = npu_memory_read_u32(
+            model, NPU_SPACE_L1,
+            desc->dst.addr + NPU_ONLINE_SOFTMAX_PV_STATE_NUMERATOR_OFFSET +
+                (uint64_t)lane * 4u, &raw);
+        if (status != NPU_STATUS_SUCCESS) return status;
+        bits.bits = raw;
+        numerator = bits.value * old_scale;
+        for (index = 0u; index < desc->length; index++) {
+            uint32_t score_raw;
+            status = npu_tensor_read(model, &desc->src0, 0u, 0u, index,
+                                     &integer);
+            if (status != NPU_STATUS_SUCCESS) return status;
+            score_raw = (uint32_t)integer;
+            bits.bits = score_raw;
+            weight = npu_exp_approx(
+                npu_fp32_sub_saturating(model, bits.value, merged_max));
+            status = npu_tensor_read(model, &desc->src1, 0u, index, lane,
+                                     &integer);
+            if (status != NPU_STATUS_SUCCESS) return status;
+            raw = (uint32_t)integer;
+            bits.bits = raw;
+            numerator = npu_fp32_add_saturating(
+                model, numerator,
+                npu_fp32_mul_saturating(model, weight, bits.value));
+        }
+        bits.value = numerator;
+        status = npu_memory_write_i32(
+            model, NPU_SPACE_L1,
+            desc->dst.addr + NPU_ONLINE_SOFTMAX_PV_STATE_NUMERATOR_OFFSET +
+                (uint64_t)lane * 4u, bits.bits);
+        if (status != NPU_STATUS_SUCCESS) return status;
+    }
+    running_sum *= old_scale;
+    for (index = 0u; index < desc->length; index++) {
+        status = npu_tensor_read(model, &desc->src0, 0u, 0u, index,
+                                 &integer);
+        if (status != NPU_STATUS_SUCCESS) return status;
+        raw = (uint32_t)integer;
+        bits.bits = raw;
+        running_sum = npu_fp32_add_saturating(
+            model, running_sum, npu_exp_approx(
+                npu_fp32_sub_saturating(model, bits.value, merged_max)));
+    }
+    bits.value = merged_max;
+    status = npu_memory_write_i32(model, NPU_SPACE_L1, desc->dst.addr + 8u,
+                                  bits.bits);
+    if (status != NPU_STATUS_SUCCESS) return status;
+    bits.value = running_sum;
+    status = npu_memory_write_i32(model, NPU_SPACE_L1, desc->dst.addr + 12u,
+                                  bits.bits);
+    if (status != NPU_STATUS_SUCCESS) return status;
+    status = npu_memory_write_i32(model, NPU_SPACE_L1, desc->dst.addr,
+                                  NPU_ONLINE_SOFTMAX_PV_STATE_MAGIC);
+    if (status != NPU_STATUS_SUCCESS) return status;
+    *progress += (uint64_t)desc->length *
+        (NPU_ONLINE_SOFTMAX_PV_LANES + 2u);
+    return NPU_STATUS_SUCCESS;
+}
+
 static npu_status_t npu_complex_validate(const npu_model_t *model,
                                          uint8_t opcode,
                                          const npu_complex_desc_t *desc)
@@ -1523,6 +1719,9 @@ static npu_status_t npu_complex_validate(const npu_model_t *model,
          (desc->function != NPU_FUNC_ARGMAX ||
           desc->src0.dtype != NPU_DTYPE_INT8 || desc->rows != 1u))) {
         return NPU_STATUS_BAD_DESC;
+    }
+    if (desc->function == NPU_FUNC_ONLINE_SOFTMAX_PV) {
+        return npu_complex_online_softmax_pv_validate(model, desc);
     }
     if (desc->function == NPU_FUNC_ROPE) {
         return npu_complex_rope_validate(desc);
@@ -4475,6 +4674,9 @@ npu_status_t npu_complex_execute(npu_model_t *model,
         model, read_capture);
     if (status != NPU_STATUS_SUCCESS) {
         return status;
+    }
+    if (desc->function == NPU_FUNC_ONLINE_SOFTMAX_PV) {
+        return npu_complex_online_softmax_pv(model, desc, progress);
     }
     if (desc->function == NPU_FUNC_ROPE) {
         return npu_complex_rope(model, desc, progress);

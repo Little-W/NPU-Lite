@@ -264,7 +264,8 @@ static int npu_wire_opcode_valid(npu_engine_t engine, uint8_t opcode)
                opcode == NPU_COMPLEX_FP32_REQUANTIZE ||
                opcode == NPU_COMPLEX_ARGMAX ||
                opcode == NPU_COMPLEX_FP32_REDUCE_MAC ||
-               opcode == NPU_COMPLEX_MIXED_FMA;
+               opcode == NPU_COMPLEX_MIXED_FMA ||
+               opcode == NPU_COMPLEX_ONLINE_SOFTMAX_PV;
     }
     return 0;
 }
@@ -2404,6 +2405,9 @@ static int npu_wire_complex_function_matches(uint8_t opcode,
     if (opcode == NPU_COMPLEX_MIXED_FMA) {
         return function == NPU_FUNC_MIXED_FMA;
     }
+    if (opcode == NPU_COMPLEX_ONLINE_SOFTMAX_PV) {
+        return function == NPU_FUNC_ONLINE_SOFTMAX_PV;
+    }
     if (opcode == NPU_COMPLEX_I2F) {
         return function == NPU_FUNC_I2F;
     }
@@ -2702,7 +2706,8 @@ static npu_status_t npu_wire_decode_complex(
                 cmd->opcode == NPU_COMPLEX_MIXED_FMA ||
                 cmd->opcode == NPU_COMPLEX_FP32_ADD ||
                 cmd->opcode == NPU_COMPLEX_FP32_MAC ||
-                cmd->opcode == NPU_COMPLEX_FP32_REDUCE_MAC;
+                cmd->opcode == NPU_COMPLEX_FP32_REDUCE_MAC ||
+                cmd->opcode == NPU_COMPLEX_ONLINE_SOFTMAX_PV;
     src2_used = desc->function == NPU_FUNC_LAYERNORM ||
                 (cmd->opcode == NPU_COMPLEX_FP32_MAC &&
                  desc->fp32_row_scale_enable != 0u);

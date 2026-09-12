@@ -118,13 +118,10 @@ class Qwen25StaticVerticalSliceTests(unittest.TestCase):
             (("resident", 3 * 1129 * token_bytes, 17 * token_bytes),),
         )
         long_plan = kv_history_dma_plan(1023, 1129, layer=23)
-        self.assertEqual(len(long_plan), 16)
-        self.assertEqual(long_plan[0], ("qk", 23 * 1129 * token_bytes, 128 * token_bytes))
+        self.assertEqual(len(long_plan), 8)
+        self.assertEqual(long_plan[0], ("online", 23 * 1129 * token_bytes, 128 * token_bytes))
         self.assertEqual(
-            long_plan[7], ("qk", (23 * 1129 + 896) * token_bytes, 128 * token_bytes)
-        )
-        self.assertEqual(
-            long_plan[8], ("pv", 23 * 1129 * token_bytes, 128 * token_bytes)
+            long_plan[7], ("online", (23 * 1129 + 896) * token_bytes, 128 * token_bytes)
         )
         self.assertTrue(all(item[2] <= 128 * token_bytes for item in long_plan))
         with self.assertRaises(Qwen25VerticalSliceError):
@@ -134,20 +131,21 @@ class Qwen25StaticVerticalSliceTests(unittest.TestCase):
         resident = tiled_attention_schedule(16, 1129, layer=3)
         resident_copies = [item for item in resident if item["opcode"] == "COPY_1D"]
         self.assertEqual(len(resident_copies), 1)
-        finalize = next(item for item in resident if item["name"] == "softmax_finalize")
-        self.assertEqual(finalize["depends_on"], ["softmax_stat_0"])
-        self.assertEqual(resident[-1]["depends_on"], ["softmax_finalize"])
+        update = next(item for item in resident if item["name"] == "online_softmax_pv_0")
+        self.assertEqual(update["online_mode"], "init")
+        self.assertEqual(resident[-1]["name"], "online_softmax_pv_final")
+        self.assertEqual(resident[-1]["depends_on"], ["online_softmax_pv_0"])
 
         streamed = tiled_attention_schedule(1023, 1129, layer=23)
         copies = [item for item in streamed if item["opcode"] == "COPY_1D"]
-        self.assertEqual(len(copies), 16)
-        stats = [item for item in streamed if item["opcode"] == "SOFTMAX_STAT"]
-        self.assertEqual(len(stats), 8)
-        finalize = next(item for item in streamed if item["name"] == "softmax_finalize")
-        self.assertEqual(finalize["depends_on"], [f"softmax_stat_{index}" for index in range(8)])
-        first_pv_copy = next(item for item in streamed if item["name"] == "pv_copy_0")
-        self.assertEqual(first_pv_copy["depends_on"], ["softmax_finalize"])
-        self.assertEqual(tiled_attention_dma_lower_bound_cycles(1023, 1129, layer=23), 131072)
+        self.assertEqual(len(copies), 8)
+        updates = [item for item in streamed if item["opcode"] == "ONLINE_SOFTMAX_PV"]
+        self.assertEqual(len(updates), 9)
+        self.assertEqual(updates[0]["online_mode"], "init")
+        self.assertEqual(updates[1]["depends_on"], ["qk_gemm_1"])
+        self.assertEqual(updates[-1]["online_mode"], "final")
+        self.assertEqual(updates[-1]["depends_on"], ["online_softmax_pv_7"])
+        self.assertEqual(tiled_attention_dma_lower_bound_cycles(1023, 1129, layer=23), 65536)
 
     def test_online_softmax_pv_matches_materialized_reference(self) -> None:
         rng = np.random.default_rng(20260912)

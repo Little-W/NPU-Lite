@@ -1054,6 +1054,15 @@ static int test_command(void)
           (UINT64_C(2) << 16u));
     CHECK(npu_drv_cmd128_decode(&command, &decoded) == NPU_DRV_OK);
     CHECK(decoded.opcode == NPU_DRV_OPCODE_MATRIX_MQR4_GEMM);
+
+    memset(&fields.payload, 0, sizeof(fields.payload));
+    fields.opcode = NPU_DRV_OPCODE_COMPLEX_ONLINE_SOFTMAX_PV;
+    fields.dtype = NPU_DRV_DTYPE_INT32;
+    CHECK(npu_drv_cmd128_encode(&fields, &command) == NPU_DRV_OK);
+    CHECK(((command.hi >> 58u) & 0x3fu) == 49u);
+    CHECK(npu_drv_cmd128_decode(&command, &decoded) == NPU_DRV_OK);
+    CHECK(decoded.opcode == NPU_DRV_OPCODE_COMPLEX_ONLINE_SOFTMAX_PV);
+
     CHECK(npu_drv_mqr4_command_payload_encode(
               UINT64_C(0x12341), &fields.payload) == NPU_DRV_EINVAL);
 
@@ -1064,7 +1073,7 @@ static int test_command(void)
     CHECK(npu_drv_cmd128_decode(&command, &decoded) == NPU_DRV_OK);
     CHECK(decoded.dtype == NPU_DRV_DTYPE_INT4);
 
-    fields.opcode = (npu_drv_opcode_t)49;
+    fields.opcode = (npu_drv_opcode_t)50;
     CHECK(npu_drv_cmd128_encode(&fields, &command) == NPU_DRV_EINVAL);
     fields.signal_event = fields.wait_event[0];
     CHECK(npu_drv_cmd128_encode(&fields, &command) == NPU_DRV_EINVAL);
