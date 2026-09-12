@@ -401,6 +401,34 @@ class Qwen25StaticFullTokenTests(unittest.TestCase):
             real_bound["metadata"]["main_graph_mqr4_v2"]["whole_token_capability"]
         )
 
+        link["mixed_decoder_lm_head_weight_image_binding"] = True
+        link["soc_descriptor_relocation_integrated"] = True
+        link["parameter_window_count"] = 3
+        physically_linked = full_token.build_structural_document(
+            composition,
+            loaded,
+            _calibration(),
+            static_layouts=static_layouts,
+            final_layout={"constants": 0x180000},
+            mqr4_decoder_link=link,
+        )
+        linked_metadata = physically_linked["metadata"]
+        self.assertEqual(
+            linked_metadata["fail_closed_at"],
+            "full_24_layer_cmodel_numeric_validation",
+        )
+        self.assertEqual(
+            linked_metadata["unresolved_executable_bindings"],
+            ["full_24_layer_cmodel_numeric_validation"],
+        )
+        self.assertTrue(linked_metadata["weight_window_schedule_executable"])
+        self.assertTrue(
+            linked_metadata["kv_parameter_window_schedule_executable"]
+        )
+        self.assertEqual(
+            linked_metadata["main_graph_mqr4_v2"]["parameter_window_count"], 3
+        )
+
     def test_all_layer_link_rejects_noncontiguous_linear_indices(self) -> None:
         composition, loaded = _fixture()
         link = _synthetic_mqr4_link(composition, 2)

@@ -38,6 +38,8 @@ from compiler.tvm_backend.mqr4_bias_epilogue import (
 )
 from compiler.tvm_backend import qwen25_static_vertical_slice as vertical
 from compiler.tvm_backend import qwen25_w4a8_calibration as calibration_api
+from compiler.tvm_backend import qwen25_mqr4_mixed_image as mixed_image
+from compiler.tvm_backend import qwen25_mqr4_soc_relocation as mqr4_relocation
 from compiler.tvm_backend import qwen25_weight_window_repacker as window_repacker
 from compiler.tvm_backend import qwen25_mqr4_v2_linear_graph as mqr4_v2_graph
 
@@ -71,6 +73,21 @@ MQR4_REQUANT_PARAMS_L1 = 0xF1800
 MQR4_ONES_L1 = 0xF1840
 MQR4_OUTPUT_WIDENED_L1 = 0xF1880
 MQR4_OUTPUT_FP32_L1 = 0xF18C0
+MQR4_SHARED_DYNAMIC_STATE_L1 = 0xF1C00
+
+# q/k/v consume one quantization of the input RMSNorm row; gate/up consume one
+# quantization of the post-attention RMSNorm row.  A compact state snapshot
+# preserves the runtime A8 scale while each consumer reloads its own
+# N-dependent total_tiles/count fields.
+MQR4_DYNAMIC_A8_OWNER = {
+    0: 0,
+    1: 0,
+    2: 0,
+    3: 3,
+    4: 4,
+    5: 4,
+    6: 6,
+}
 
 
 class Qwen25StaticFullTokenError(ValueError):
@@ -309,45 +326,93 @@ def _referenced_names(value: Any) -> set[str]:
 def _insert_weight_window_controls(
     operations: Sequence[dict[str, Any]], weight_windows: Mapping[str, int]
 ) -> list[dict[str, Any]]:
+    """Compatibility wrapper for a weight-only address-window schedule."""
+
+    return _insert_address_window_controls(operations, weight_windows, {})
+
+
+def _insert_address_window_controls(
+    operations: Sequence[dict[str, Any]],
+    weight_windows: Mapping[str, int],
+    kv_windows: Mapping[str, int],
+) -> list[dict[str, Any]]:
+    """Insert ordered selector changes for every DDR AREF in execution order."""
+
     result: list[dict[str, Any]] = []
-    current_window = 0
-    transitions = 0
+    current = {"weight": 0, "kv": 0}
+    transitions = {"weight": 0, "kv": 0}
     for operation in operations:
-        required = {
-            weight_windows[name]
-            for name in _referenced_names(operation.get("fields", {}))
-            if name in weight_windows
-        }
-        if len(required) > 1:
-            raise Qwen25StaticFullTokenError(
-                f"{operation['name']} references multiple weight windows"
-            )
-        if required:
-            window = next(iter(required))
-            if window != current_window:
+        referenced = _referenced_names(operation.get("fields", {}))
+        for selector, windows, opcode, field in (
+            ("weight", weight_windows, "SET_WEIGHT_WINDOW", "weight_window"),
+            ("kv", kv_windows, "SET_KV_WINDOW", "kv_window"),
+        ):
+            required = {windows[name] for name in referenced if name in windows}
+            if len(required) > 1:
+                raise Qwen25StaticFullTokenError(
+                    f"{operation['name']} references multiple {selector} windows"
+                )
+            if required and (window := next(iter(required))) != current[selector]:
                 result.append(
                     {
-                        "name": f"full.weight_window.{transitions}.w{window}",
+                        "name": (
+                            f"full.{selector}_window."
+                            f"{transitions[selector]}.w{window}"
+                        ),
                         "engine": "control",
-                        "opcode": "SET_WEIGHT_WINDOW",
-                        "fields": {"control": {"weight_window": window}},
+                        "opcode": opcode,
+                        "fields": {"control": {field: window}},
                         "flags": {"ordered": True},
                     }
                 )
-                transitions += 1
-                current_window = window
+                transitions[selector] += 1
+                current[selector] = window
         result.append(operation)
-    if current_window != 0:
-        result.append(
-            {
-                "name": f"full.weight_window.{transitions}.restore_w0",
-                "engine": "control",
-                "opcode": "SET_WEIGHT_WINDOW",
-                "fields": {"control": {"weight_window": 0}},
-                "flags": {"ordered": True},
-            }
-        )
+    for selector, opcode, field in (
+        ("weight", "SET_WEIGHT_WINDOW", "weight_window"),
+        ("kv", "SET_KV_WINDOW", "kv_window"),
+    ):
+        if current[selector] != 0:
+            result.append(
+                {
+                    "name": (
+                        f"full.{selector}_window."
+                        f"{transitions[selector]}.restore_w0"
+                    ),
+                    "engine": "control",
+                    "opcode": opcode,
+                    "fields": {"control": {field: 0}},
+                    "flags": {"ordered": True},
+                }
+            )
     return result
+
+
+def _audit_windowed_arefs(
+    tensors: Mapping[str, Mapping[str, Any]],
+    weight_windows: Mapping[str, int],
+    kv_windows: Mapping[str, int],
+) -> None:
+    """Prove every windowed DDR tensor fits its 24-bit AREF slice."""
+
+    for name, tensor in tensors.items():
+        if tensor.get("space") != "ddr":
+            continue
+        selector = tensor.get("base_select")
+        if selector not in {"weight", "kv"}:
+            continue
+        address = int(tensor.get("addr", -1))
+        size = int(tensor.get("region_bytes", 1))
+        if address < 0 or size <= 0 or address + size > GADDR_WINDOW_BYTES:
+            raise Qwen25StaticFullTokenError(
+                f"{name} crosses its 16 MiB {selector} AREF window"
+            )
+        windows = weight_windows if selector == "weight" else kv_windows
+        window = int(windows.get(name, 0))
+        if window < 0 or window >= 16:
+            raise Qwen25StaticFullTokenError(
+                f"{name} requests an invalid {selector} window {window}"
+            )
 
 
 def _calibration_scale(calibration: Mapping[str, Any], name: str) -> float:
@@ -640,6 +705,181 @@ def _append_aligned(image: bytearray, absolute_start: int, payload: bytes) -> in
     return offset
 
 
+def _append_window_aligned(
+    image: bytearray, absolute_start: int, payload: bytes
+) -> int:
+    """Append one 64-byte-aligned AREF object without crossing 16 MiB."""
+
+    offset = (absolute_start + len(image) + 63) & ~63
+    if offset // GADDR_WINDOW_BYTES != (
+        offset + len(payload) - 1
+    ) // GADDR_WINDOW_BYTES:
+        offset = ((offset // GADDR_WINDOW_BYTES) + 1) * GADDR_WINDOW_BYTES
+    image.extend(bytes(offset - absolute_start - len(image)))
+    image.extend(payload)
+    return offset
+
+
+def _share_mqr4_dynamic_a8(
+    fragment: dict[str, Any], *, name: str, projection_offset: int
+) -> None:
+    """Retain one DYNAMIC_A8 per distinct decoder activation row.
+
+    Owners snapshot the READY flag and runtime scale fields before Matrix
+    mutates its M4TS state.  A reuse consumer loads its own initial state (and
+    therefore its own ``total_tiles``), copies only the shared runtime fields,
+    then publishes READY.  Matrix descriptors move down by one slot when the
+    consumer's Complex descriptor is removed, keeping every declared external
+    descriptor range dense for final SoC relocation.
+    """
+
+    owner = MQR4_DYNAMIC_A8_OWNER[projection_offset]
+    operations = fragment["operations"]
+    tensors = fragment["tensors"]
+    dynamic_name = f"{name}_dynamic_a8"
+    dynamic_index = next(
+        (index for index, item in enumerate(operations)
+         if item.get("name") == dynamic_name),
+        None,
+    )
+    if dynamic_index is None:
+        raise Qwen25StaticFullTokenError(f"{name} has no DYNAMIC_A8 operation")
+
+    state_addr = int(tensors["state"]["addr"])
+    shared = MQR4_SHARED_DYNAMIC_STATE_L1
+    tensors.update({
+        "shared_dynamic_state": {
+            "addr": shared, "space": "l1", "dtype": "int8",
+            "region_bytes": 64,
+        },
+        "shared_dynamic_ready": {
+            "addr": shared + 8, "space": "l1", "dtype": "int8",
+            "region_bytes": 4,
+        },
+        "shared_dynamic_runtime": {
+            "addr": shared + 16, "space": "l1", "dtype": "int8",
+            "region_bytes": 16,
+        },
+        "state_ready": {
+            "addr": state_addr + 8, "space": "l1", "dtype": "int8",
+            "region_bytes": 4,
+        },
+        "state_runtime": {
+            "addr": state_addr + 16, "space": "l1", "dtype": "int8",
+            "region_bytes": 16,
+        },
+    })
+    if owner == projection_offset:
+        snapshot_name = f"{name}_snapshot_dynamic_state"
+        snapshot = {
+            "name": snapshot_name,
+            "engine": "dma",
+            "opcode": "COPY_1D",
+            "depends_on": [dynamic_name],
+            "fields": {
+                "common": {"src0": "state_l1_bytes", "dst": "shared_dynamic_state"},
+                "dma": {"shape": [64], "count": 64},
+            },
+        }
+        operations.insert(dynamic_index + 1, snapshot)
+        for operation in operations[dynamic_index + 2:]:
+            dependencies = list(operation.get("depends_on", []))
+            if dynamic_name in dependencies:
+                operation["depends_on"] = [
+                    snapshot_name if value == dynamic_name else value
+                    for value in dependencies
+                ]
+        fragment.setdefault("metadata", {})["dynamic_a8_role"] = "owner"
+        return
+
+    descriptor_addresses = []
+    for operation in operations:
+        if operation.get("opcode") != "MQR4_GEMM":
+            continue
+        fields = operation["fields"]["matrix"]
+        descriptor = int(fields["descriptor_addr"])
+        if descriptor < 256:
+            raise Qwen25StaticFullTokenError(
+                f"{name} MQR4 descriptor cannot drop the DYNAMIC_A8 slot"
+            )
+        fields["descriptor_addr"] = descriptor - 256
+        descriptor_addresses.append(descriptor - 256)
+    if not descriptor_addresses:
+        raise Qwen25StaticFullTokenError(f"{name} has no MQR4 descriptors")
+
+    operations.pop(dynamic_index)
+    dma_state_name = f"{name}_dma_state"
+    state_index = next(
+        (index for index, item in enumerate(operations)
+         if item.get("name") == dma_state_name),
+        None,
+    )
+    if state_index is None:
+        raise Qwen25StaticFullTokenError(f"{name} has no state load")
+    runtime_name = f"{name}_reuse_dynamic_runtime"
+    ready_name = f"{name}_reuse_dynamic_ready"
+    operations[state_index + 1:state_index + 1] = [
+        {
+            "name": runtime_name,
+            "engine": "dma",
+            "opcode": "COPY_1D",
+            "depends_on": [dma_state_name],
+            "fields": {
+                "common": {"src0": "shared_dynamic_runtime", "dst": "state_runtime"},
+                "dma": {"shape": [16], "count": 16},
+            },
+        },
+        {
+            "name": ready_name,
+            "engine": "dma",
+            "opcode": "COPY_1D",
+            "depends_on": [runtime_name],
+            "fields": {
+                "common": {"src0": "shared_dynamic_ready", "dst": "state_ready"},
+                "dma": {"shape": [4], "count": 4},
+            },
+        },
+    ]
+    for operation in operations[state_index + 3:]:
+        dependencies = list(operation.get("depends_on", []))
+        if dynamic_name in dependencies:
+            operation["depends_on"] = [
+                ready_name if value == dynamic_name else value
+                for value in dependencies
+            ]
+    fragment.setdefault("metadata", {}).update({
+        "dynamic_a8_role": "consumer",
+        "dynamic_a8_owner_projection_offset": owner,
+        "shared_codes_l1": int(tensors["codes"]["addr"]),
+        "shared_state_snapshot_l1": shared,
+    })
+
+
+def _validate_dynamic_a8_reuse_contracts(
+    linears: Sequence[Mapping[str, Any]], layer_count: int,
+) -> None:
+    """Require identical source quantization contracts within reuse groups."""
+
+    for layer in range(layer_count):
+        layer_linears = linears[
+            layer * MQR4_LINEARS_PER_LAYER:(layer + 1) * MQR4_LINEARS_PER_LAYER
+        ]
+        for offsets in ((0, 1, 2), (4, 5)):
+            source_contracts = {
+                (int(layer_linears[offset]["k"]),
+                 float(layer_linears[offset]["activation_scale"]),
+                 1.0)  # pack_m4ts_v2_initial_state clipping_ratio
+                for offset in offsets
+            }
+            if len(source_contracts) != 1:
+                names = ", ".join(
+                    str(layer_linears[offset]["name"]) for offset in offsets
+                )
+                raise Qwen25StaticFullTokenError(
+                    f"DYNAMIC_A8 reuse source/scale contract differs for {names}"
+                )
+
+
 def _validate_mqr4_fragment_l1(
     name: str,
     tensors: Mapping[str, Mapping[str, Any]],
@@ -659,6 +899,9 @@ def _validate_mqr4_fragment_l1(
         f"{name}_bias_epilogue_ones_l1": "ones",
         f"{name}_bias_epilogue_widened": "output_widened",
         f"{name}_bias_epilogue_fp32_output": "output_fp32",
+        "shared_dynamic_state": "shared_dynamic_state",
+        "shared_dynamic_ready": "shared_dynamic_state",
+        "shared_dynamic_runtime": "shared_dynamic_state",
     }
     maximum_end = 0
     for tensor_name, tensor in tensors.items():
@@ -911,8 +1154,10 @@ def _layer0_mqr4_static_link(
     repacked_weight_bytes: int,
     static_parameter_bytes: int,
     embedding_bytes: int,
+    layer_count: int = 1,
+    mixed_weight_plan: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Link seven real layer-0 AWQ Linears for the main command graph.
+    """Link real decoder AWQ Linears for the main command graph.
 
     The returned weight/parameter suffixes are appended to the existing full
     token images.  External descriptor pointers use the exact layout of the
@@ -936,9 +1181,28 @@ def _layer0_mqr4_static_link(
     if not weight_path.is_file() or not parameter_path.is_file():
         raise Qwen25StaticFullTokenError("composition weight/parameter artifact is missing")
 
+    if layer_count < 1 or layer_count > vertical.QWEN25_LAYERS:
+        raise Qwen25StaticFullTokenError("MQR4 link layer count is invalid")
+    linear_count = layer_count * MQR4_LINEARS_PER_LAYER
+    _validate_dynamic_a8_reuse_contracts(linears, layer_count)
+    mixed_placements: dict[int, Mapping[str, Any]] = {}
+    if mixed_weight_plan is not None:
+        values = mixed_weight_plan.get("decoder_linears")
+        if not isinstance(values, list) or len(values) < linear_count:
+            raise Qwen25StaticFullTokenError(
+                "mixed weight plan does not cover requested decoder Linears"
+            )
+        mixed_placements = {
+            int(value["linear_index"]): value for value in values
+        }
+        if sorted(mixed_placements)[:linear_count] != list(range(linear_count)):
+            raise Qwen25StaticFullTokenError(
+                "mixed weight plan decoder indices are not contiguous"
+            )
+
     weight_suffix = bytearray()
     records: list[dict[str, Any]] = []
-    for index, linear in enumerate(linears[:MQR4_LAYER0_COUNT]):
+    for index, linear in enumerate(linears[:linear_count]):
         name = str(linear["name"])
         scales, zero_points, max_ratio_error = _decode_composition_mqr3_profile(
             composition, index, linear, parameter_path
@@ -962,14 +1226,30 @@ def _layer0_mqr4_static_link(
         tile_major = reorder_mqr4_v2_weight_panels(
             group_major, group_count=group_count, n=n
         )
-        current = repacked_weight_bytes + len(weight_suffix)
-        candidate = (current + 63) & ~63
-        if candidate // GADDR_WINDOW_BYTES != (
-            candidate + len(tile_major) - 1
-        ) // GADDR_WINDOW_BYTES:
-            candidate = ((candidate // GADDR_WINDOW_BYTES) + 1) * GADDR_WINDOW_BYTES
-        weight_suffix.extend(bytes(candidate - current))
-        weight_suffix.extend(tile_major)
+        if mixed_weight_plan is None:
+            current = repacked_weight_bytes + len(weight_suffix)
+            candidate = (current + 63) & ~63
+            if candidate // GADDR_WINDOW_BYTES != (
+                candidate + len(tile_major) - 1
+            ) // GADDR_WINDOW_BYTES:
+                candidate = (
+                    (candidate // GADDR_WINDOW_BYTES) + 1
+                ) * GADDR_WINDOW_BYTES
+            weight_suffix.extend(bytes(candidate - current))
+            weight_suffix.extend(tile_major)
+        else:
+            placement = mixed_placements[index]
+            candidate = int(placement["weight"]["image_offset"])
+            if (
+                int(placement["weight"]["size_bytes"]) != len(tile_major)
+                or int(placement["weight"]["weight_window"])
+                != candidate // GADDR_WINDOW_BYTES
+                or int(placement["weight"]["byte_offset"])
+                != candidate % GADDR_WINDOW_BYTES
+            ):
+                raise Qwen25StaticFullTokenError(
+                    f"{name} mixed weight placement is inconsistent"
+                )
         records.append({
             "linear_index": index,
             "linear": linear,
@@ -983,8 +1263,19 @@ def _layer0_mqr4_static_link(
             # digests makes accidental W4 recoding visible in the manifest.
             "composition_weight_sha256": _sha256(group_major),
             "tile_major_weight_sha256": _sha256(tile_major),
+            "dynamic_a8_owner": (
+                MQR4_DYNAMIC_A8_OWNER[index % MQR4_LINEARS_PER_LAYER]
+                == index % MQR4_LINEARS_PER_LAYER
+            ),
+            "dynamic_a8_owner_projection_offset": MQR4_DYNAMIC_A8_OWNER[
+                index % MQR4_LINEARS_PER_LAYER
+            ],
         })
-    final_weight_bytes = repacked_weight_bytes + len(weight_suffix)
+    final_weight_bytes = (
+        int(mixed_weight_plan["shared_image"]["size_bytes"])
+        if mixed_weight_plan is not None
+        else repacked_weight_bytes + len(weight_suffix)
+    )
     if final_weight_bytes > 16 * GADDR_WINDOW_BYTES:
         raise Qwen25StaticFullTokenError(
             "layer0 MQR4 weights exceed the sixteen weight windows"
@@ -997,6 +1288,10 @@ def _layer0_mqr4_static_link(
         "ones": (MQR4_ONES_L1, MQR4_ONES_L1 + 64),
         "output_widened": (MQR4_OUTPUT_WIDENED_L1, MQR4_OUTPUT_WIDENED_L1 + 64),
         "output_fp32": (MQR4_OUTPUT_FP32_L1, MQR4_OUTPUT_FP32_L1 + 64),
+        "shared_dynamic_state": (
+            MQR4_SHARED_DYNAMIC_STATE_L1,
+            MQR4_SHARED_DYNAMIC_STATE_L1 + 64,
+        ),
     }
     ordered_scratch = sorted(scratch_ranges.items(), key=lambda item: item[1][0])
     for index, (name, (start, stop)) in enumerate(ordered_scratch):
@@ -1012,6 +1307,10 @@ def _layer0_mqr4_static_link(
     parameter_suffix = bytearray()
     parameter_start = (static_parameter_bytes + 63) & ~63
     parameter_suffix.extend(bytes(parameter_start - static_parameter_bytes))
+    append_parameter = (
+        _append_window_aligned
+        if mixed_weight_plan is not None else _append_aligned
+    )
     ones_offset: int | None = None
     ones_blob: bytes | None = None
     with safe_open(checkpoint / "model.safetensors", framework="np") as handle:
@@ -1031,7 +1330,7 @@ def _layer0_mqr4_static_link(
             bias, local_ones = pack_mqr4_bias_epilogue_constants(raw_bias)
             if ones_blob is None:
                 ones_blob = local_ones
-                ones_offset = _append_aligned(
+                ones_offset = append_parameter(
                     parameter_suffix, static_parameter_bytes, local_ones
                 )
             input_scale = struct.pack(
@@ -1043,21 +1342,21 @@ def _layer0_mqr4_static_link(
                 output_dtype,
             ).pack()
             record.update({
-                "profile_offset": _append_aligned(
+                "profile_offset": append_parameter(
                     parameter_suffix, static_parameter_bytes, profile
                 ),
                 "profile_bytes": len(profile),
-                "state_offset": _append_aligned(
+                "state_offset": append_parameter(
                     parameter_suffix, static_parameter_bytes, state
                 ),
-                "bias_offset": _append_aligned(
+                "bias_offset": append_parameter(
                     parameter_suffix, static_parameter_bytes, bias
                 ),
                 "bias_bytes": len(bias),
-                "input_scale_offset": _append_aligned(
+                "input_scale_offset": append_parameter(
                     parameter_suffix, static_parameter_bytes, input_scale
                 ),
-                "requant_offset": _append_aligned(
+                "requant_offset": append_parameter(
                     parameter_suffix, static_parameter_bytes, requant
                 ),
                 "output_dtype": output_dtype,
@@ -1065,8 +1364,10 @@ def _layer0_mqr4_static_link(
     assert ones_offset is not None
     for record in records:
         tiles = (int(record["linear"]["n"]) + 15) // 16
-        descriptor_bytes = (2 + 2 * tiles) * 256
-        descriptor_offset = _append_aligned(
+        descriptor_bytes = (
+            1 + 2 * tiles + int(bool(record["dynamic_a8_owner"]))
+        ) * 256
+        descriptor_offset = append_parameter(
             parameter_suffix, static_parameter_bytes, bytes(descriptor_bytes)
         )
         record["descriptor_offset"] = descriptor_offset
@@ -1094,9 +1395,10 @@ def _layer0_mqr4_static_link(
         0xD8400,
     )
     descriptor_records: list[dict[str, Any]] = []
-    for record, source_l1, target_l1 in zip(
-        records, input_l1, output_l1, strict=True
-    ):
+    for record in records:
+        projection_offset = int(record["linear_index"]) % MQR4_LINEARS_PER_LAYER
+        source_l1 = input_l1[projection_offset]
+        target_l1 = output_l1[projection_offset]
         linear = record["linear"]
         name = str(linear["name"])
         short = name.rsplit(".", 1)[-1]
@@ -1107,13 +1409,16 @@ def _layer0_mqr4_static_link(
             name=short, k=k, n=n,
             source_ddr=0,
             weight_ddr=int(record["weight_offset"]) % GADDR_WINDOW_BYTES,
-            profile_ddr=int(record["profile_offset"]),
-            state_ddr=int(record["state_offset"]), output_ddr=0,
+            profile_ddr=int(record["profile_offset"]) % GADDR_WINDOW_BYTES,
+            state_ddr=int(record["state_offset"]) % GADDR_WINDOW_BYTES,
+            output_ddr=0,
             descriptor_ddr=descriptor_physical,
             wide_spill_ddr=0, shift_spill_ddr=0,
             source_l1=mqr4_v2_graph.L1_LAYOUT["source"],
             weight_l1=mqr4_v2_graph.L1_LAYOUT["weight"],
+            weight_l1_alt=mqr4_v2_graph.L1_LAYOUT["weight_alt"],
             profile_l1=mqr4_v2_graph.L1_LAYOUT["profile"],
+            profile_l1_alt=mqr4_v2_graph.L1_LAYOUT["profile_alt"],
             state_l1=mqr4_v2_graph.L1_LAYOUT["state"],
             codes_l1=mqr4_v2_graph.L1_LAYOUT["codes"],
             wide_l1=mqr4_v2_graph.L1_LAYOUT["wide"],
@@ -1121,6 +1426,11 @@ def _layer0_mqr4_static_link(
             summaries_l1=mqr4_v2_graph.L1_LAYOUT["summary"],
             output_l1=mqr4_v2_graph.L1_LAYOUT["output"],
             output_scale_l1=mqr4_v2_graph.L1_LAYOUT["output_scale"],
+        )
+        _share_mqr4_dynamic_a8(
+            fragment,
+            name=short,
+            projection_offset=projection_offset,
         )
         # The source is already the preceding layer's L1 result.  Convert its
         # static INT8 representation back to binary32 in descending chunks so
@@ -1142,7 +1452,9 @@ def _layer0_mqr4_static_link(
                 "region_bytes": 1024,
             },
             "input_scale_ddr": {
-                "addr": int(record["input_scale_offset"]), "space": "ddr",
+                "addr": int(record["input_scale_offset"]) % GADDR_WINDOW_BYTES,
+                "kv_window": int(record["input_scale_offset"]) // GADDR_WINDOW_BYTES,
+                "space": "ddr",
                 "base_select": "kv", "dtype": "int32", "region_bytes": 1024,
             },
             "input_scale_l1": {
@@ -1150,7 +1462,9 @@ def _layer0_mqr4_static_link(
                 "region_bytes": 1024,
             },
             "requant_ddr": {
-                "addr": int(record["requant_offset"]), "space": "ddr",
+                "addr": int(record["requant_offset"]) % GADDR_WINDOW_BYTES,
+                "kv_window": int(record["requant_offset"]) // GADDR_WINDOW_BYTES,
+                "space": "ddr",
                 "base_select": "kv", "dtype": "int32", "region_bytes": 64,
             },
             "requant_l1": {
@@ -1223,7 +1537,8 @@ def _layer0_mqr4_static_link(
         fragment["operations"] = prep + fragment["operations"]
         fragment = add_mqr4_v2_bias_epilogue(
             fragment, name=short, n=n,
-            bias_ddr=int(record["bias_offset"]), ones_ddr=ones_offset,
+            bias_ddr=int(record["bias_offset"]) % GADDR_WINDOW_BYTES,
+            ones_ddr=ones_offset % GADDR_WINDOW_BYTES,
             output_ddr=0, widened_l1=MQR4_OUTPUT_WIDENED_L1,
             fp32_output_l1=MQR4_OUTPUT_FP32_L1, ones_l1=MQR4_ONES_L1,
         )
@@ -1232,8 +1547,25 @@ def _layer0_mqr4_static_link(
                 continue
             if tensor_name.startswith("weight_ddr_"):
                 tensor["base_select"] = "weight"
+                tensor["weight_window"] = window
             else:
                 tensor["base_select"] = "kv"
+                if tensor_name.startswith("profile_ddr_"):
+                    tensor["kv_window"] = (
+                        int(record["profile_offset"]) // GADDR_WINDOW_BYTES
+                    )
+                elif tensor_name == "state_ddr_bytes":
+                    tensor["kv_window"] = (
+                        int(record["state_offset"]) // GADDR_WINDOW_BYTES
+                    )
+                elif "bias_epilogue_bias_ddr_" in tensor_name:
+                    tensor["kv_window"] = (
+                        int(record["bias_offset"]) // GADDR_WINDOW_BYTES
+                    )
+                elif tensor_name.endswith("bias_epilogue_ones_ddr"):
+                    tensor["kv_window"] = ones_offset // GADDR_WINDOW_BYTES
+                else:
+                    tensor.setdefault("kv_window", 0)
         for tile in range((n + 15) // 16):
             output_name = f"{short}_bias_epilogue_output_ddr_{tile}"
             fragment["tensors"].pop(output_name, None)
@@ -1279,7 +1611,8 @@ def _layer0_mqr4_static_link(
             for item in fragment["operations"]
         )
         descriptor_count = len(descriptors) // 256
-        if dynamic_a8_command_count != 1 or descriptor_count != (
+        expected_dynamic_count = int(bool(record["dynamic_a8_owner"]))
+        if dynamic_a8_command_count != expected_dynamic_count or descriptor_count != (
             mqr4_command_count + dynamic_a8_command_count
         ):
             raise Qwen25StaticFullTokenError(
@@ -1301,10 +1634,21 @@ def _layer0_mqr4_static_link(
             "composition_weight_sha256": record["composition_weight_sha256"],
             "tile_major_weight_sha256": record["tile_major_weight_sha256"],
             "descriptor_parameter_offset": int(record["descriptor_offset"]),
+            "descriptor_kv_window": (
+                int(record["descriptor_offset"]) // GADDR_WINDOW_BYTES
+            ),
             "descriptor_bytes": len(descriptors),
             "descriptor_count": descriptor_count,
             "mqr4_gemm_command_count": mqr4_command_count,
             "dynamic_a8_command_count": dynamic_a8_command_count,
+            "dynamic_a8_role": (
+                "owner" if record["dynamic_a8_owner"] else "consumer"
+            ),
+            "dynamic_a8_owner_projection_offset": int(
+                record["dynamic_a8_owner_projection_offset"]
+            ),
+            "shared_codes_l1": mqr4_v2_graph.L1_LAYOUT["codes"],
+            "shared_state_snapshot_l1": MQR4_SHARED_DYNAMIC_STATE_L1,
             "max_l1_declared_region_end": l1_declared_region_end,
             "source_l1": source_l1,
             "output_l1": target_l1,
@@ -1325,8 +1669,16 @@ def _layer0_mqr4_static_link(
         "parameter_physical_base": parameter_base,
         "fragments": fragments,
         "bindings": descriptor_records,
-        "layer_count": 1,
+        "layer_count": layer_count,
         "real_weight_profile_binding": True,
+        "dynamic_a8_reuse_bound": True,
+        "dynamic_a8_owner_count": 4 * layer_count,
+        "mixed_decoder_lm_head_weight_image_binding": mixed_weight_plan is not None,
+        "soc_descriptor_relocation_integrated": mixed_weight_plan is not None,
+        "parameter_window_count": (
+            (static_parameter_bytes + len(parameter_suffix)
+             + GADDR_WINDOW_BYTES - 1) // GADDR_WINDOW_BYTES
+        ),
         "scratch_l1_ranges": {
             name: {"start": start, "end": stop, "bytes": stop - start}
             for name, (start, stop) in scratch_ranges.items()
@@ -1460,13 +1812,46 @@ def _namespace_layer_document(
     return tensors, operations
 
 
+def _namespace_static_mqr4_fragment(
+    fragment: Mapping[str, Any], prefix: str,
+) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    """Namespace one linked fragment while retaining its event DAG."""
+
+    tensor_names = {str(name) for name in fragment["tensors"]}
+    operation_names = {str(item["name"]) for item in fragment["operations"]}
+    names = {
+        name: f"{prefix}.{name}" for name in tensor_names | operation_names
+    }
+    tensors = {
+        names[str(name)]: vertical._rewrite_tensor_references(value, names)
+        for name, value in fragment["tensors"].items()
+    }
+    operations: list[dict[str, Any]] = []
+    for source in fragment["operations"]:
+        operation = copy.deepcopy(source)
+        operation["name"] = names[str(source["name"])]
+        operation["fields"] = vertical._rewrite_tensor_references(
+            operation["fields"], names
+        )
+        if "depends_on" in operation:
+            operation["depends_on"] = [
+                names.get(str(value), str(value))
+                for value in operation["depends_on"]
+            ]
+        operation.pop("signal_event", None)
+        operation.pop("command_id", None)
+        operation.pop("flags", None)
+        operations.append(operation)
+    return tensors, operations
+
+
 def _replace_layer_linears_with_mqr4(
     tensors: dict[str, Any],
     operations: list[dict[str, Any]],
     fragments: Sequence[Mapping[str, Any]],
     *,
     layer: int,
-) -> tuple[dict[str, int], list[dict[str, Any]]]:
+) -> tuple[dict[str, int], dict[str, int], list[dict[str, Any]], list[dict[str, Any]]]:
     """Put seven MQR4 fragments on one decoder layer's execution path."""
 
     if len(fragments) != MQR4_LINEARS_PER_LAYER:
@@ -1476,12 +1861,39 @@ def _replace_layer_linears_with_mqr4(
     projections = MQR4_LAYER0_PROJECTIONS
     linked: dict[str, list[dict[str, Any]]] = {}
     weight_windows: dict[str, int] = {}
+    kv_windows: dict[str, int] = {}
     bindings: list[dict[str, Any]] = []
-    for projection, fragment in zip(projections, fragments, strict=True):
+    previous_terminal: str | None = None
+    for projection_offset, (projection, fragment) in enumerate(
+        zip(projections, fragments, strict=True)
+    ):
         prefix = f"full.layer{layer}.mqr4.{projection}"
-        local_tensors, local_operations, _ = mqr4_v2_graph._namespace_fragment(
-            fragment, prefix, None
+        local_tensors, local_operations = _namespace_static_mqr4_fragment(
+            fragment, prefix
         )
+        role = str(fragment.get("metadata", {}).get("dynamic_a8_role", "owner"))
+        if role == "consumer":
+            if previous_terminal is None:
+                raise Qwen25StaticFullTokenError(
+                    f"layer{layer} {projection} has no shared-A8 producer"
+                )
+            local_operations[0]["depends_on"] = [previous_terminal]
+            ready_name = next(
+                str(item["name"]) for item in local_operations
+                if str(item["name"]).endswith("_reuse_dynamic_ready")
+            )
+            if not any(
+                ready_name in item.get("depends_on", [])
+                for item in local_operations
+                if item.get("opcode") == "MQR4_GEMM"
+            ):
+                raise Qwen25StaticFullTokenError(
+                    f"layer{layer} {projection} does not wait for shared A8 state"
+                )
+        elif projection_offset in (3, 6) and previous_terminal is not None:
+            # o/down start a new quantization row.  Wait for the final q/k/v
+            # or gate/up consumer before DYNAMIC_A8 overwrites shared codes.
+            local_operations[0]["depends_on"] = [previous_terminal]
         collisions = set(tensors) & set(local_tensors)
         if collisions:
             raise Qwen25StaticFullTokenError(
@@ -1490,10 +1902,15 @@ def _replace_layer_linears_with_mqr4(
         tensors.update(local_tensors)
         window = int(fragment["metadata"]["weight_window"])
         for name, tensor in local_tensors.items():
-            if tensor.get("space") == "ddr" and tensor.get("base_select") == "weight":
-                weight_windows[name] = window
+            if tensor.get("space") != "ddr":
+                continue
+            if tensor.get("base_select") == "weight":
+                weight_windows[name] = int(tensor.get("weight_window", window))
+            elif tensor.get("base_select") == "kv":
+                kv_windows[name] = int(tensor.get("kv_window", 0))
         linked[projection] = local_operations
         bindings.append(dict(fragment["metadata"]))
+        previous_terminal = str(local_operations[-1]["name"])
 
     def obsolete(name: str) -> bool:
         root = f"full.layer{layer}"
@@ -1542,19 +1959,26 @@ def _replace_layer_linears_with_mqr4(
             operation["depends_on"] = dependencies
         else:
             operation.pop("depends_on", None)
-    return weight_windows, bindings, result
+    referenced_tensors: set[str] = set()
+    for operation in result:
+        referenced_tensors.update(_referenced_names(operation.get("fields", {})))
+    for tensor_name in list(tensors):
+        if tensor_name not in referenced_tensors:
+            tensors.pop(tensor_name)
+    return weight_windows, kv_windows, bindings, result
 
 
 def _replace_layer0_linears_with_mqr4(
     tensors: dict[str, Any],
     operations: list[dict[str, Any]],
     fragments: Sequence[Mapping[str, Any]],
-) -> tuple[dict[str, int], list[dict[str, Any]]]:
+) -> tuple[dict[str, int], list[dict[str, Any]], list[dict[str, Any]]]:
     """Compatibility wrapper for the first-layer MQR4 milestone."""
 
-    return _replace_layer_linears_with_mqr4(
+    weight_windows, _kv_windows, bindings, operations = _replace_layer_linears_with_mqr4(
         tensors, operations, fragments, layer=0
     )
+    return weight_windows, bindings, operations
 
 
 def _overlap_first_projection_panel(
@@ -1911,6 +2335,8 @@ def build_structural_document(
     mqr4_link = mqr4_decoder_link or mqr4_layer0_link
     mqr4_layer_count = 0
     mqr4_real_binding = False
+    mixed_weight_binding = False
+    descriptor_relocation_integrated = False
     if mqr4_link is not None:
         fragments = mqr4_link.get("fragments", [])
         if (
@@ -1930,6 +2356,12 @@ def build_structural_document(
             raise Qwen25StaticFullTokenError("MQR4 decoder layer count disagrees with fragments")
         mqr4_real_binding = bool(
             mqr4_link.get("real_weight_profile_binding", mqr4_layer0_link is not None)
+        )
+        mixed_weight_binding = bool(
+            mqr4_link.get("mixed_decoder_lm_head_weight_image_binding", False)
+        )
+        descriptor_relocation_integrated = bool(
+            mqr4_link.get("soc_descriptor_relocation_integrated", False)
         )
 
     if position < 0 or position >= kv_capacity:
@@ -1968,6 +2400,7 @@ def build_structural_document(
     tensors: dict[str, Any] = {}
     operations: list[dict[str, Any]] = []
     weight_windows: dict[str, int] = {}
+    kv_windows: dict[str, int] = {}
     mqr4_bindings: list[dict[str, Any]] = []
     for layer in range(vertical.QWEN25_LAYERS):
         segments, documents, ffn_segment_counts = _layer_projection_inputs(
@@ -2005,7 +2438,7 @@ def build_structural_document(
         if layer < mqr4_layer_count:
             fragment_start = layer * MQR4_LINEARS_PER_LAYER
             fragment_stop = fragment_start + MQR4_LINEARS_PER_LAYER
-            local_windows, layer_bindings, layer_operations = (
+            local_weight_windows, local_kv_windows, layer_bindings, layer_operations = (
                 _replace_layer_linears_with_mqr4(
                     layer_tensors,
                     layer_operations,
@@ -2014,7 +2447,8 @@ def build_structural_document(
                 )
             )
             mqr4_bindings.extend(layer_bindings)
-            weight_windows.update(local_windows)
+            weight_windows.update(local_weight_windows)
+            kv_windows.update(local_kv_windows)
         else:
             _overlap_layer_projection_prefetch(layer_operations, layer)
         if window_repack is not None:
@@ -2253,7 +2687,10 @@ def build_structural_document(
             )
             local_offset += length
 
-    operations = _insert_weight_window_controls(operations, weight_windows)
+    _audit_windowed_arefs(tensors, weight_windows, kv_windows)
+    operations = _insert_address_window_controls(
+        operations, weight_windows, kv_windows
+    )
     for index, operation in enumerate(operations):
         operation["command_id"] = index % (npu_assembler.MAX_COMMAND_ID + 1)
     mqr4_operations = [
@@ -2294,6 +2731,15 @@ def build_structural_document(
             int(binding.get("dynamic_a8_command_count", 0))
             for binding in mqr4_bindings
         )
+        dynamic_reuse_bound = bool(mqr4_link.get("dynamic_a8_reuse_bound", False))
+        expected_roles = [
+            "owner", "consumer", "consumer", "owner",
+            "owner", "consumer", "owner",
+        ] * mqr4_layer_count
+        actual_roles = [
+            str(binding.get("dynamic_a8_role", ""))
+            for binding in mqr4_bindings
+        ]
         if (
             len(mqr4_bindings)
             != mqr4_layer_count * MQR4_LINEARS_PER_LAYER
@@ -2301,10 +2747,22 @@ def build_structural_document(
             or binding_indices != list(range(len(mqr4_bindings)))
             or mqr4_gemm_command_count != expected_mqr4_commands
             or dynamic_a8_command_count != expected_dynamic_commands
-            or dynamic_a8_command_count
-            != mqr4_layer_count * MQR4_LINEARS_PER_LAYER
             or descriptor_bytes != descriptor_count * 256
             or descriptor_count != mqr4_gemm_command_count + dynamic_a8_command_count
+            or (
+                dynamic_reuse_bound
+                and (
+                    dynamic_a8_command_count != 4 * mqr4_layer_count
+                    or actual_roles != expected_roles
+                    or any(
+                        int(binding.get("shared_codes_l1", -1))
+                        != mqr4_v2_graph.L1_LAYOUT["codes"]
+                        or int(binding.get("shared_state_snapshot_l1", -1))
+                        != MQR4_SHARED_DYNAMIC_STATE_L1
+                        for binding in mqr4_bindings
+                    )
+                )
+            )
         ):
             raise Qwen25StaticFullTokenError(
                 "decoder MQR4 binding/descriptor manifest is inconsistent"
@@ -2334,12 +2792,21 @@ def build_structural_document(
             "full_24_layer_cmodel_numeric_validation",
         ]
         fail_closed_at = executable_bindings[0]
-    else:
+    elif not mixed_weight_binding:
         executable_bindings = [
             "mixed_decoder_lm_head_weight_image_binding",
             "soc_external_descriptor_pointer_relocation",
             "full_24_layer_cmodel_numeric_validation",
         ]
+        fail_closed_at = executable_bindings[0]
+    elif not descriptor_relocation_integrated:
+        executable_bindings = [
+            "soc_external_descriptor_pointer_relocation",
+            "full_24_layer_cmodel_numeric_validation",
+        ]
+        fail_closed_at = executable_bindings[0]
+    else:
+        executable_bindings = ["full_24_layer_cmodel_numeric_validation"]
         fail_closed_at = executable_bindings[0]
     return {
         "schema_version": 1,
@@ -2370,8 +2837,21 @@ def build_structural_document(
             "next_validation": "full_24_layer_cmodel_numeric_validation",
             "runtime_dynamic_scale": mqr4_link is not None,
             "attention_static_scales": attention_scales,
-            "weight_window_schedule_executable": not (
-                mqr4_layer_count == vertical.QWEN25_LAYERS
+            "weight_window_schedule_executable": (
+                mqr4_layer_count < vertical.QWEN25_LAYERS
+                or mixed_weight_binding
+            ),
+            "kv_parameter_window_schedule_executable": (
+                mqr4_layer_count < vertical.QWEN25_LAYERS
+                or mixed_weight_binding
+            ),
+            "weight_window_switch_count": sum(
+                operation.get("opcode") == "SET_WEIGHT_WINDOW"
+                for operation in operations
+            ),
+            "kv_window_switch_count": sum(
+                operation.get("opcode") == "SET_KV_WINDOW"
+                for operation in operations
             ),
             "lm_head_streaming_argmax": True,
             "argmax_result_l1": ARGMAX_RESULT_L1,
@@ -2393,9 +2873,22 @@ def build_structural_document(
                 "operation_count": len(mqr4_operations),
                 "mqr4_gemm_command_count": mqr4_gemm_command_count,
                 "dynamic_a8_command_count": dynamic_a8_command_count,
+                "dynamic_a8_reuse_bound": (
+                    bool(mqr4_link.get("dynamic_a8_reuse_bound", False))
+                    if mqr4_link is not None else False
+                ),
+                "dynamic_a8_owner_count": dynamic_a8_command_count,
                 "descriptor_count": descriptor_count,
                 "descriptor_bytes": descriptor_bytes,
                 "real_weight_profile_binding": mqr4_real_binding,
+                "mixed_decoder_lm_head_weight_image_binding": mixed_weight_binding,
+                "soc_descriptor_relocation_integrated": (
+                    descriptor_relocation_integrated
+                ),
+                "parameter_window_count": (
+                    int(mqr4_link.get("parameter_window_count", 0))
+                    if mqr4_link is not None else 0
+                ),
                 "nonlinear_l1_edges_bound": mqr4_link is not None,
                 "descriptor_pointer_layout": (
                     "cmodel_full_token_physical"
@@ -2432,8 +2925,8 @@ def produce(
 ) -> dict[str, Any]:
     composition, loaded = load_composition_documents(composition_dir)
     calibration = _read_json(calibration_path)
-    repack_plan, _source_weights, _source_parameters = (
-        window_repacker.plan_repack(composition_dir)
+    repack_plan, _source_weights, _source_parameters = mixed_image.plan(
+        composition_dir
     )
     static_parameters, static_layouts, final_layout = _build_static_parameter_image(
         checkpoint,
@@ -2450,6 +2943,8 @@ def produce(
         repacked_weight_bytes=int(repack_plan["shared_image"]["size_bytes"]),
         static_parameter_bytes=len(static_parameters),
         embedding_bytes=embedding_bytes,
+        layer_count=vertical.QWEN25_LAYERS,
+        mixed_weight_plan=repack_plan,
     )
     kv_file_offset = (int(mqr4_link["final_parameter_bytes"]) + 63) & ~63
     kv_ring_offset = 0
@@ -2465,9 +2960,39 @@ def produce(
         static_layouts=static_layouts,
         final_layout=final_layout,
         kv_ring_offset=kv_ring_offset,
-        mqr4_layer0_link=mqr4_link,
+        mqr4_decoder_link=mqr4_link,
     )
     compiled, command_image = npu_assembler.compile_document(document)
+    try:
+        relocation_check = mqr4_relocation.relocate_external_descriptors(
+            command_image,
+            document,
+            source_parameter_base=int(mqr4_link["parameter_physical_base"]),
+            source_parameter_bytes=kv_file_offset,
+            target_parameter_base=int(mqr4_link["parameter_physical_base"]),
+            target_parameter_bytes=kv_file_offset,
+            axi_guard_base=0,
+            axi_guard_bytes=(
+                int(mqr4_link["parameter_physical_base"]) + kv_file_offset
+            ),
+        )
+    except mqr4_relocation.Qwen25Mqr4SocRelocationError as error:
+        raise Qwen25StaticFullTokenError(
+            f"MQR4 final descriptor relocation contract is invalid: {error}"
+        ) from error
+    if relocation_check.commands != command_image:
+        raise Qwen25StaticFullTokenError(
+            "identity descriptor relocation changed the command image"
+        )
+    document["metadata"]["main_graph_mqr4_v2"].update({
+        "descriptor_source_parameter_base": int(
+            mqr4_link["parameter_physical_base"]
+        ),
+        "descriptor_source_parameter_bytes": kv_file_offset,
+        "descriptor_relocation_validated_commands": (
+            relocation_check.relocated_commands
+        ),
+    })
     operation_names = [str(operation["name"]) for operation in document["operations"]]
     layer_checkpoint_indices = [
         operation_names.index(f"full.layer{layer}.ffn.residual.768")
@@ -2496,37 +3021,16 @@ def produce(
             temporary_path = Path(temporary.name)
         os.replace(temporary_path, output_dir / filename)
         artifacts[name] = {"file": filename, "bytes": len(payload), "sha256": _sha256(payload)}
-    repack_dir = output_dir / "weight-window-repack"
-    materialized_repack = window_repacker.repack(composition_dir, repack_dir)
-    repacked_weights = repack_dir / window_repacker.IMAGE_NAME
-    with repacked_weights.open("ab") as output:
-        output.write(mqr4_link["weight_suffix"])
+    repack_dir = output_dir / "mixed-weight-image"
+    materialized_repack = mixed_image.repack(composition_dir, repack_dir)
+    repacked_weights = repack_dir / mixed_image.IMAGE_NAME
     if repacked_weights.stat().st_size != int(mqr4_link["final_weight_bytes"]):
-        raise Qwen25StaticFullTokenError("layer0 MQR4 weight append size mismatch")
-    # The repack manifest remains the authoritative description of the shared
-    # image.  Extend its authenticated image record instead of leaving a stale
-    # size/SHA that would make the generated artifact fail its own verifier.
-    repack_manifest_path = repack_dir / window_repacker.MANIFEST_NAME
-    repack_manifest = json.loads(repack_manifest_path.read_text(encoding="utf-8"))
-    repack_manifest["shared_image"]["size_bytes"] = repacked_weights.stat().st_size
-    repack_manifest["shared_image"]["window_count"] = (
-        repacked_weights.stat().st_size + GADDR_WINDOW_BYTES - 1
-    ) // GADDR_WINDOW_BYTES
-    repack_manifest["shared_image"]["sha256"] = _sha256_file(repacked_weights)
-    repack_manifest["coverage"]["main_graph_mqr4_extension_bytes"] = len(
-        mqr4_link["weight_suffix"]
-    )
-    repack_manifest.pop("manifest_sha256", None)
-    repack_manifest["manifest_sha256"] = hashlib.sha256(
-        window_repacker._canonical_bytes(repack_manifest)
-    ).hexdigest()
-    repack_manifest_path.write_text(
-        json.dumps(repack_manifest, ensure_ascii=False, indent=2, sort_keys=True) + "\n",
-        encoding="utf-8",
-    )
-    materialized_repack = window_repacker.verify_repack(composition_dir, repack_dir)
+        raise Qwen25StaticFullTokenError("mixed MQR4 weight image size mismatch")
     parameter_image = output_dir / "full-token.parameters-kv.bin"
     parameter_kv_bytes = kv_file_offset + 1129 * 12288
+    source_image_end = int(mqr4_link["parameter_physical_base"]) + parameter_kv_bytes
+    if source_image_end > (1 << 40):
+        raise Qwen25StaticFullTokenError("full-token physical image exceeds 40-bit AXI")
     with parameter_image.open("wb") as output:
         output.write(static_parameters)
         output.write(mqr4_link["parameter_suffix"])
@@ -2608,11 +3112,22 @@ def produce(
             "kv": 0,
             "output": kv_file_offset,
         },
-        "weight_window_switch_count": len(
-            materialized_repack["addressing"]["window_switches"]
+        "weight_window_switch_count": document["metadata"][
+            "weight_window_switch_count"
+        ],
+        "kv_window_switch_count": document["metadata"]["kv_window_switch_count"],
+        "parameter_window_count": int(mqr4_link["parameter_window_count"]),
+        "descriptor_relocation_validated_commands": (
+            relocation_check.relocated_commands
         ),
+        "mixed_weight_payload_bytes": materialized_repack["coverage"][
+            "packed_payload_bytes"
+        ],
+        "mixed_weight_window_count": materialized_repack["shared_image"][
+            "window_count"
+        ],
         "weight_window_repack_manifest": str(
-            Path("weight-window-repack") / window_repacker.MANIFEST_NAME
+            Path("mixed-weight-image") / mixed_image.MANIFEST_NAME
         ),
         "calibration_sha256": calibration.get("calibration_sha256"),
         "artifacts": artifacts,
