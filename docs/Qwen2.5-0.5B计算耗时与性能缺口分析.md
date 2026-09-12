@@ -652,3 +652,62 @@ KV=$(python3 -c "import json; print(json.load(open('$ART/manifest.json'))['kv_ri
 候选。日志分别为 `.work/logs/qwen25_prefetch_candidate_20260911_cmodel_20260912.log` 和
 `.work/logs/qwen25_third_buffer_candidate_20260911_cmodel_20260912.log`。MQR3 本轮输出在
 `.work/qwen2_5_0_5b_int4/qwen25_static_full_position0_mqr3_candidate2/position0.cmodel_20260912.out.bin`。
+
+## 22. 1 MiB L1 约束下的全层首块预取复核
+
+本节起，Qwen2.5 static position-0 CModel 不再把 1536 KiB 的旧 runner 分配视为
+有效配置。性能 runner 固定传入 `l1_bytes=1048576`；导出 manifest 同时写入
+`l1_bytes=1048576` 与本图的 `max_l1_descriptor_base=983520 (0xF0300)`。CModel
+对每个 descriptor 的实际 span 做边界检查，因此该组合也验证了所有实际读写不越过
+1 MiB，而不只是检查 base address。
+
+这项收缩不改变 position-0 图的数值或周期：此图只会访问首个 512-byte KV history
+record。此前为 1129 个记录预留的 `0xF0000..0x17d1ff` L1 区间已不能默认使用；动态
+decode 生成器现在会按 1 MiB 检查其实际 resident KV history，长期 KV 必须留在 DDR
+并按 token/block 流式 gather。故本节不能用于宣称 1129-token L1-resident KV 的支持。
+
+同时修复了 static-full 合图预取 pass 错将每层 projection 写死为 `l0_*` 的问题。它现在
+按 `l{layer}_*` 选择 Q/O/gate/down 的首个 DMA panel，并把下一层 Q 的首 panel 放入上一层
+FFN Complex 尾部；为避免移动 producer 后 event ID 重叠，decoder 的 event pool 在跨层
+重排后统一划分。生成的候选仍是同一 W4A8/MQR3 数值合同，权重、参数和 embedding image
+不变。
+
+| 指标 | MQR3 历史 1536 KiB 基线 | 全层预取、1 MiB L1 |
+| --- | ---: | ---: |
+| 命令数 | 74,338 | 75,902 |
+| 总周期 | 37,894,841 | **37,802,703** |
+| 100 MHz 诊断 token/s | 2.638882 | **2.645313** |
+| DMA active | 36,519,058 | 36,519,058 |
+| DMA/compute overlap | 7,346,886 | **7,442,152** |
+| DDR read bytes / transactions | 258,581,888 / 129,992 | 相同 |
+| 输出 token | 49,653 | 49,653 |
+
+相对历史基线减少 **92,138 cycle（0.243%）**，但距 2.7 token/s 的
+37,037,037-cycle 门槛仍有 **765,666 cycle（2.067%）**。输出镜像 SHA-256 为
+`ad96433c7fc22b2b41436617a2185a32e7a7ae6c2474bebb371cb25cb8a139af`，与 MQR3
+baseline 完全相同。候选工件、manifest 与运行日志位于
+`.work/cmodel_27tps/mqr3_all_layer_cross_q_prefetch_1m/` 和
+`.work/cmodel_27tps/mqr3_all_layer_cross_q_prefetch.run_1m.log`。
+
+可复现命令如下；`ART` 目录中的 manifest 必须显示 `l1_bytes: 1048576`：
+
+```sh
+cd /media/proj_tmp/Transformer_NPU_cmodel_27tps
+make -C cmodel build/libnpu_cmodel.a
+cc -std=c11 -O3 -Wall -Wextra -Werror -Wpedantic -Icmodel/include \
+  compiler/tests/qwen25_static_full_token_cmodel_runner.c \
+  cmodel/build/libnpu_cmodel.a -lm \
+  -o .work/cmodel_27tps/qwen25_static_full_token_cmodel_runner_1m
+ART=.work/cmodel_27tps/mqr3_all_layer_cross_q_prefetch_1m
+.work/cmodel_27tps/qwen25_static_full_token_cmodel_runner_1m \
+  "$ART/full-token.structure.cmd128.bin" \
+  "$ART/full-token.embedding.i8.bin" \
+  "$ART/weight-window-repack/shared_weight_constants.bin" \
+  "$ART/full-token.parameters-kv.bin" \
+  "$ART/full-token.layer-checkpoints.u32.bin" \
+  120192 151644 "$ART/position0_1m.out.bin"
+```
+
+该候选的下一步不应通过放宽 L1 或改变量化数据来追周期；优先应在同一 1 MiB bank layout
+中验证 LM-head segment 的跨 segment 首 panel 预取，或减少 MQR3/weight 的 DDR transaction
+数，并在每次修改后保留上面的 full-token golden 检查。

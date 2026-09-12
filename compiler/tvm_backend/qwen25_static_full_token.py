@@ -42,6 +42,7 @@ FINAL_NORM_OUTPUT_L1 = vertical.Q_PROJ_INPUT_L1
 Q_REQUANT_PARAMS_L1 = vertical.ATTENTION_RESIDUAL_PARAMS_L1 + 0xC0
 K_REQUANT_PARAMS_L1 = Q_REQUANT_PARAMS_L1 + 0x40
 GADDR_WINDOW_BYTES = 1 << 24
+L1_BYTES = 1 << 20
 INT8_TO_INT16_SCALE = 127.0 / 32767.0
 
 
@@ -819,19 +820,46 @@ def _overlap_layer_projection_prefetch(
     operations: list[dict[str, Any]], layer: int
 ) -> None:
     scope = f"full.layer{layer}"
+    projection = f"l{layer}"
     pairs = (
-        (f"{scope}.input_norm.", f"{scope}.composition.l0_q_proj_"),
+        (f"{scope}.input_norm.", f"{scope}.composition.{projection}_q_proj_"),
         (f"{scope}.attention.context_requant.",
-         f"{scope}.composition.l0_o_proj_"),
+         f"{scope}.composition.{projection}_o_proj_"),
         (f"{scope}.post_attention_norm.",
-         f"{scope}.composition.l0_gate_proj_"),
-        (f"{scope}.ffn.", f"{scope}.composition.l0_down_proj_"),
+         f"{scope}.composition.{projection}_gate_proj_"),
+        (f"{scope}.ffn.", f"{scope}.composition.{projection}_down_proj_"),
     )
     for phase_prefix, projection_prefix in pairs:
         _overlap_first_projection_panel(
             operations,
             phase_prefix=phase_prefix,
             projection_prefix=projection_prefix,
+        )
+
+
+def _overlap_cross_layer_q_prefetch(operations: list[dict[str, Any]]) -> None:
+    """Fill the end-of-layer Complex window with the next Q panel.
+
+    A decoder layer ends with the down-projection Matrix operation followed by
+    ``down_requant`` and residual Complex operations.  Once that Matrix
+    operation retires, its weight banks are dead; the next layer's Q first
+    panel is independent of the current residual result and can occupy the
+    DMA engine while those Complex operations execute.  The next Q Matrix is
+    kept as an ordered join, so it cannot consume the panel before both the
+    residual and the DMA chain finish.
+
+    This pass deliberately runs before event IDs are assigned.  Otherwise a
+    moved next-layer producer could overlap the prior layer's event lifetime
+    and reuse its numeric event ID.
+    """
+
+    for layer in range(vertical.QWEN25_LAYERS - 1):
+        _overlap_first_projection_panel(
+            operations,
+            phase_prefix=f"full.layer{layer}.ffn.",
+            projection_prefix=(
+                f"full.layer{layer + 1}.composition.l{layer + 1}_q_proj_"
+            ),
         )
 
 
@@ -1106,9 +1134,6 @@ def build_structural_document(
             layer_document, layer
         )
         _overlap_layer_projection_prefetch(layer_operations, layer)
-        _partition_reusable_event_pools(
-            layer_operations, f"full.layer{layer}"
-        )
         if window_repack is not None:
             weight_windows.update(
                 _relocate_shared_tensors(layer_tensors, window_repack)
@@ -1126,6 +1151,9 @@ def build_structural_document(
             )
         tensors.update(layer_tensors)
         operations.extend(layer_operations)
+
+    _overlap_cross_layer_q_prefetch(operations)
+    _partition_reusable_event_pools(operations, "full.decoder")
 
     tensors.update(
         {
@@ -1494,6 +1522,30 @@ def produce(
             "bytes": path.stat().st_size,
             "sha256": _sha256_file(path),
         }
+    used_l1_addresses: list[int] = []
+
+    def collect_l1_bases(value: Any) -> None:
+        if isinstance(value, Mapping):
+            if value.get("space") == "l1" and isinstance(value.get("addr"), int):
+                used_l1_addresses.append(int(value["addr"]))
+            for child in value.values():
+                collect_l1_bases(child)
+        elif isinstance(value, list):
+            for child in value:
+                collect_l1_bases(child)
+
+    # Tensor bindings cover named operands; operation fields cover literal
+    # operand addresses introduced by attention, final Norm, and Argmax.
+    collect_l1_bases(document["tensors"])
+    for operation in document["operations"]:
+        collect_l1_bases(operation["fields"])
+    max_l1_address = max(used_l1_addresses, default=0)
+    if max_l1_address >= L1_BYTES:
+        raise Qwen25StaticFullTokenError(
+            "static position graph exceeds 1 MiB L1BUF: "
+            f"max descriptor base 0x{max_l1_address:x}"
+        )
+
     manifest = {
         "format": FORMAT,
         "whole_token_executable": False,
@@ -1506,6 +1558,8 @@ def produce(
         "fail_closed_at": document["metadata"]["fail_closed_at"],
         "command_count": len(compiled),
         "model_layers": vertical.QWEN25_LAYERS,
+        "l1_bytes": L1_BYTES,
+        "max_l1_descriptor_base": max_l1_address,
         "composition_linear_count": len(composition["linears"]),
         "composition_segment_count": len(loaded),
         "runtime_dynamic_scale": False,

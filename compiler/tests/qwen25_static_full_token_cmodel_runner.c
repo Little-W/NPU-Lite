@@ -8,6 +8,9 @@
 #include <stdlib.h>
 #include <string.h>
 
+/* The current NPU implementation exposes a 1 MiB L1BUF.  Keep the
+ * position-zero performance harness on that physical limit: increasing this
+ * allocation would hide an invalid compiler address layout. */
 #define L1_BYTES (1024u * 1024u)
 #define TOKEN_INDEX_L1 0x10000u
 #define LAYER_OUTPUT_L1 0xd7c00u

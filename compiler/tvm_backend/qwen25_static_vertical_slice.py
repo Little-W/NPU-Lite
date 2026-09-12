@@ -28,6 +28,7 @@ from compiler.traditional import integer_requant, npu_assembler
 
 
 FORMAT = "transformer_npu.qwen25_static_qkv_vertical_slice.v1"
+L1_BYTES = 1 << 20
 TOKEN_INDEX_L1 = 0x10000
 EMBEDDING_L1 = 0x11000
 NORM_GAMMA_L1 = 0x12000
@@ -71,6 +72,9 @@ ATTENTION_ACCUM_L1 = 0xB5000
 # The 1-MiB implementation leaves 0xF0000..0xFFFFF as a 64-KiB staging
 # window.  The current streaming schedule is capped at 32 tokens, so its
 # 16-KiB K/V working set fits without changing the DDR-resident KV capacity.
+# The static position-zero graph needs only the first record at this address.
+# A dynamic decode schedule must explicitly cap its resident history against
+# ``L1_BYTES`` below; it may not silently rely on the former 1536-KiB L1.
 ATTENTION_KV_HISTORY_L1 = 0xF0000
 O_PROJ_OUTPUT_L1 = 0xB6000
 O_PROJ_INT8_L1 = 0xB7000
@@ -1071,6 +1075,13 @@ def build_document(
             if context_length > ATTENTION_SCORE_STRIDE_BYTES // 2:
                 raise Qwen25VerticalSliceError(
                     "first streaming Attention schedule supports at most 32 tokens"
+                )
+            if (
+                ATTENTION_KV_HISTORY_L1 + context_length * 2 * KV_RECORD_BYTES
+                > L1_BYTES
+            ):
+                raise Qwen25VerticalSliceError(
+                    "streaming Attention KV history exceeds the 1 MiB L1BUF"
                 )
             append(
                 "full.layer0.attention.parameters",
