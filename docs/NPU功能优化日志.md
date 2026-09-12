@@ -2770,3 +2770,9 @@ REDUCE 只读取 L1 中的完整 summary row；FINAL 每 tile 先从 DDR reload 
 `ceil(K/8)*ceil(tile_columns/8)+groups*ceil(tile_columns/8)+12`，REDUCE 为
 `ceil(total_tiles/8)+10`，FINAL 为 `6*ceil(tile_columns/8)+9`；DMA byte/cycle 只由显式
 DMA command 统计，不再使用错误的 `N*K` 标量计算周期。
+## 2026-09-12：CModel 长周期事件跳转
+
+- 新增 `npu_model_step_to_event()`。接口先执行一个精确调度周期，再把任务完成、超时或新任务可派发之前的纯计数区间一次推进；模拟周期、任务完成顺序以及 DMA/Matrix/Complex/Vector 重叠计数保持不变。
+- Qwen2.5 静态 full-token 与 persistent-prompt runner 改用该接口。数千万周期的 DMA/Matrix 等待不再在主机上逐周期递减计数器，任务的功能计算仍只在原定完成周期执行，没有绕过 descriptor、event、FIFO 或数据相关性。
+- Scheduler 回归加入 exact-step 与 event-step 对照，检查总周期、任务开始/结束周期、core active 和 Vector active 计数一致。CModel 44 项回归中本项通过，仍只有既有 `test_ops.c:559` DMA timing 断言失败。
+- 该优化缩短的是 CModel 主机墙钟时间，不改变 100 MHz 预测周期，也不把静态图中未实现的 DMA/Matrix/Complex 并行自动视为已经获得；硬件利用率仍由编译器生成的事件依赖图决定。

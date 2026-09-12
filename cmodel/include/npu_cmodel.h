@@ -986,6 +986,16 @@ void npu_model_cycle_io(npu_model_t *model,
                         const npu_host_inputs_t *inputs,
                         npu_host_outputs_t *outputs);
 void npu_model_step(npu_model_t *model, uint64_t cycles);
+
+/*
+ * Advance at most max_cycles while stopping at the next scheduler-visible
+ * event.  Long, deterministic engine countdown intervals are collapsed into
+ * one host operation; cycle counters, overlap counters and completion order
+ * remain identical to repeated npu_model_step(model, 1).  The return value is
+ * the number of simulated cycles advanced.
+ */
+uint64_t npu_model_step_to_event(npu_model_t *model,
+                                 uint64_t max_cycles);
 npu_status_t npu_model_run(npu_model_t *model, uint64_t max_cycles);
 /*
  * Execute one already-submitted MATRIX_MQR4_GEMM task immediately through

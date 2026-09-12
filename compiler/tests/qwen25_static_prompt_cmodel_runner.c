@@ -103,7 +103,8 @@ static int run_streaming_range(npu_model_t *model, const uint8_t *commands,
                     command_start + submitted);
             return 1;
         }
-        npu_model_step(model, 1u);
+        (void)npu_model_step_to_event(
+            model, max_cycles - (model->cycle - start_cycle) + 1u);
         if (model->cycle - start_cycle > max_cycles) {
             fprintf(stderr, "stream range timed out command=%u cycles=%" PRIu64 "\n",
                     command_start + submitted, model->cycle);

@@ -2914,6 +2914,228 @@ void npu_model_step(npu_model_t *model, uint64_t cycles)
     }
 }
 
+static uint64_t npu_model_cycles_until_timeout(
+    const npu_model_t *model,
+    const npu_task_slot_t *slot)
+{
+    uint32_t timeout = model->config.timeout_cycles[
+        slot->request.cmd.timeout_class];
+    uint64_t elapsed;
+
+    if (timeout == 0u) {
+        return UINT64_MAX;
+    }
+    elapsed = model->cycle - slot->result.start_cycle;
+    if (elapsed > timeout) {
+        return 1u;
+    }
+    return (uint64_t)timeout - elapsed + 1u;
+}
+
+static uint64_t npu_model_next_event_distance(
+    const npu_model_t *model)
+{
+    uint64_t distance = UINT64_MAX;
+    uint32_t index;
+    uint32_t context;
+
+    /* A ready task on an idle engine must be dispatched on the next cycle.
+     * Keep that cycle explicit, including rare Matrix hazard-stall cases. */
+    for (index = 0u; index < model->config.task_entries; index++) {
+        const npu_task_slot_t *slot = &model->tasks[index];
+        npu_status_t failure;
+        int dependency;
+        int engine_idle;
+
+        if (slot->state != NPU_TASK_WAITING) {
+            continue;
+        }
+        dependency = npu_task_dependencies(model, slot, &failure);
+        if (dependency != 1) {
+            continue;
+        }
+        if (slot->request.cmd.engine == NPU_ENGINE_MATRIX) {
+            engine_idle = model->matrix_active_slot[0] < 0;
+        } else {
+            engine_idle = model->active_slot[
+                slot->request.cmd.engine] < 0;
+        }
+        if (engine_idle) {
+            return 1u;
+        }
+    }
+
+    if (model->matrix_accum_slot >= 0) {
+        const npu_task_slot_t *slot = &model->tasks[
+            (uint32_t)model->matrix_accum_slot];
+        if (slot->remaining_cycles != 0u &&
+            slot->remaining_cycles < distance) {
+            distance = slot->remaining_cycles;
+        }
+    } else {
+        for (context = 0u; context < NPU_MATRIX_CONTEXT_COUNT; context++) {
+            int16_t slot_index = model->matrix_active_slot[context];
+            const npu_task_slot_t *slot;
+
+            if (slot_index < 0) {
+                continue;
+            }
+            slot = &model->tasks[(uint32_t)slot_index];
+            if (slot->matrix_in_accum == 0u &&
+                slot->remaining_cycles != 0u &&
+                slot->remaining_cycles < distance) {
+                distance = slot->remaining_cycles;
+            }
+        }
+    }
+
+    for (index = 0u; index < NPU_ENGINE_COUNT; index++) {
+        int16_t slot_index;
+        const npu_task_slot_t *slot;
+        uint64_t timeout_distance;
+
+        if (index == NPU_ENGINE_MATRIX) {
+            continue;
+        }
+        slot_index = model->active_slot[index];
+        if (slot_index < 0) {
+            continue;
+        }
+        slot = &model->tasks[(uint32_t)slot_index];
+        if (!(slot->request.cmd.engine == NPU_ENGINE_CONTROL &&
+              slot->request.cmd.opcode == NPU_CTRL_GLOBAL_FENCE &&
+              npu_fence_incomplete(model, slot)) &&
+            slot->remaining_cycles != 0u &&
+            slot->remaining_cycles < distance) {
+            distance = slot->remaining_cycles;
+        }
+        timeout_distance = npu_model_cycles_until_timeout(model, slot);
+        if (timeout_distance < distance) {
+            distance = timeout_distance;
+        }
+    }
+
+    for (context = 0u; context < NPU_MATRIX_CONTEXT_COUNT; context++) {
+        int16_t slot_index = model->matrix_active_slot[context];
+        uint64_t timeout_distance;
+
+        if (slot_index < 0) {
+            continue;
+        }
+        timeout_distance = npu_model_cycles_until_timeout(
+            model, &model->tasks[(uint32_t)slot_index]);
+        if (timeout_distance < distance) {
+            distance = timeout_distance;
+        }
+    }
+    return distance;
+}
+
+static void npu_model_add_perf_interval(npu_model_t *model,
+                                        uint64_t cycles)
+{
+    uint32_t context;
+    int matrix_mac_active = 0;
+    int matrix_accum_active = model->matrix_accum_slot >= 0;
+    int dma_active = model->active_slot[NPU_ENGINE_DMA] >= 0;
+    int complex_active = model->active_slot[NPU_ENGINE_COMPLEX] >= 0;
+    int vector_active = model->active_slot[NPU_ENGINE_VECTOR] >= 0;
+
+    for (context = 0u; context < NPU_MATRIX_CONTEXT_COUNT; context++) {
+        int16_t slot_index = model->matrix_active_slot[context];
+        if (slot_index >= 0 &&
+            model->tasks[(uint32_t)slot_index].matrix_in_accum == 0u &&
+            model->tasks[(uint32_t)slot_index].remaining_cycles != 0u) {
+            matrix_mac_active = 1;
+            break;
+        }
+    }
+    if (matrix_mac_active) model->perf.matrix_mac_active_cycles += cycles;
+    if (matrix_accum_active) model->perf.matrix_accum_active_cycles += cycles;
+    if (matrix_mac_active && matrix_accum_active)
+        model->perf.matrix_overlap_cycles += cycles;
+    if (dma_active) model->perf.dma_active_cycles += cycles;
+    if (dma_active && (matrix_mac_active || matrix_accum_active ||
+                       vector_active || complex_active))
+        model->perf.dma_compute_overlap_cycles += cycles;
+    if ((matrix_mac_active || matrix_accum_active) && complex_active)
+        model->perf.matrix_complex_overlap_cycles += cycles;
+    if (vector_active) model->perf.ive_active_cycles += cycles;
+    if (complex_active) model->perf.cme_fp_active_cycles += cycles;
+}
+
+static void npu_model_bulk_countdown(npu_model_t *model,
+                                     uint64_t cycles)
+{
+    uint32_t engine;
+    uint32_t context;
+
+    if (!npu_model_idle(model)) {
+        model->perf.core_active_cycles += cycles;
+    }
+    npu_model_add_perf_interval(model, cycles);
+    if (model->matrix_accum_slot >= 0) {
+        npu_task_slot_t *slot = &model->tasks[
+            (uint32_t)model->matrix_accum_slot];
+        slot->remaining_cycles -= cycles;
+    } else {
+        for (context = 0u; context < NPU_MATRIX_CONTEXT_COUNT; context++) {
+            int16_t slot_index = model->matrix_active_slot[context];
+            npu_task_slot_t *slot;
+            if (slot_index < 0) continue;
+            slot = &model->tasks[(uint32_t)slot_index];
+            if (slot->matrix_in_accum == 0u &&
+                slot->remaining_cycles != 0u) {
+                slot->remaining_cycles -= cycles;
+            }
+        }
+    }
+    for (engine = 0u; engine < NPU_ENGINE_COUNT; engine++) {
+        int16_t slot_index;
+        npu_task_slot_t *slot;
+        if (engine == NPU_ENGINE_MATRIX) continue;
+        slot_index = model->active_slot[engine];
+        if (slot_index < 0) continue;
+        slot = &model->tasks[(uint32_t)slot_index];
+        if (slot->request.cmd.engine == NPU_ENGINE_CONTROL &&
+            slot->request.cmd.opcode == NPU_CTRL_GLOBAL_FENCE &&
+            npu_fence_incomplete(model, slot)) {
+            continue;
+        }
+        if (slot->remaining_cycles != 0u) {
+            slot->remaining_cycles -= cycles;
+        }
+    }
+    model->cycle += cycles;
+}
+
+uint64_t npu_model_step_to_event(npu_model_t *model,
+                                 uint64_t max_cycles)
+{
+    uint64_t started;
+    uint64_t distance;
+    uint64_t bulk;
+
+    if (model == (npu_model_t *)0 || max_cycles == 0u) {
+        return 0u;
+    }
+    started = model->cycle;
+    npu_model_step(model, 1u);
+    if (max_cycles == 1u || !npu_model_has_work(model)) {
+        return model->cycle - started;
+    }
+    distance = npu_model_next_event_distance(model);
+    if (distance <= 1u) {
+        return model->cycle - started;
+    }
+    bulk = distance - 1u;
+    if (bulk > max_cycles - 1u) {
+        bulk = max_cycles - 1u;
+    }
+    npu_model_bulk_countdown(model, bulk);
+    return model->cycle - started;
+}
+
 npu_status_t npu_model_run(npu_model_t *model, uint64_t max_cycles)
 {
     uint64_t count;

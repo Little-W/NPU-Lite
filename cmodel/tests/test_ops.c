@@ -2015,6 +2015,11 @@ int test_scheduler(void)
     npu_task_request_t join;
     npu_task_request_t rearm;
     npu_task_request_t timed;
+    npu_task_result_t exact_result;
+    npu_task_result_t event_result;
+    npu_perf_t exact_perf;
+    uint64_t exact_cycle;
+    uint32_t event_steps;
 
     TEST_CHECK(test_init_model());
     event.id = 3u;
@@ -2194,6 +2199,45 @@ int test_scheduler(void)
     TEST_CHECK_STATUS(npu_model_query(&test_model, 9u, 1,
                                       &producer_result),
                       NPU_STATUS_TIMEOUT);
+
+    /* Event stepping is an execution-speed optimization for long static
+     * model tests.  It must preserve the architectural cycle and overlap
+     * counters of the ordinary one-cycle scheduler. */
+    TEST_CHECK(test_init_model());
+    producer = test_base_request(NPU_ENGINE_VECTOR,
+                                 NPU_VECTOR_ADD, 10u);
+    producer.desc.vector = test_vector_base();
+    TEST_CHECK_STATUS(npu_model_submit(&test_model, &producer),
+                      NPU_STATUS_SUCCESS);
+    TEST_CHECK_STATUS(npu_model_run(&test_model, 1000u),
+                      NPU_STATUS_SUCCESS);
+    TEST_CHECK_STATUS(npu_model_query(&test_model, 10u, 0,
+                                      &exact_result),
+                      NPU_STATUS_SUCCESS);
+    exact_cycle = test_model.cycle;
+    exact_perf = test_model.perf;
+
+    TEST_CHECK(test_init_model());
+    TEST_CHECK_STATUS(npu_model_submit(&test_model, &producer),
+                      NPU_STATUS_SUCCESS);
+    for (event_steps = 0u; event_steps < 16u; event_steps++) {
+        npu_status_t query_status;
+        TEST_CHECK(npu_model_step_to_event(&test_model, 1000u) != 0u);
+        query_status = npu_model_query(&test_model, 10u, 0,
+                                       &event_result);
+        if (query_status != NPU_STATUS_BUSY) {
+            TEST_CHECK_STATUS(query_status, NPU_STATUS_SUCCESS);
+            break;
+        }
+    }
+    TEST_CHECK(event_steps < 16u);
+    TEST_CHECK(test_model.cycle == exact_cycle);
+    TEST_CHECK(event_result.start_cycle == exact_result.start_cycle);
+    TEST_CHECK(event_result.end_cycle == exact_result.end_cycle);
+    TEST_CHECK(test_model.perf.core_active_cycles ==
+               exact_perf.core_active_cycles);
+    TEST_CHECK(test_model.perf.ive_active_cycles ==
+               exact_perf.ive_active_cycles);
     return 0;
 }
 
