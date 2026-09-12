@@ -2865,6 +2865,8 @@ private:
   static constexpr std::size_t kMqr4ProfileL1 = 0x12000U;
   static constexpr std::size_t kMqr4StateL1 = 0x14000U;
   static constexpr std::size_t kMqr4SummaryL1 = 0x14100U;
+  static constexpr std::size_t kMqr4WeightL1Alt = 0x20000U;
+  static constexpr std::size_t kMqr4ProfileL1Alt = 0x30000U;
   static constexpr std::size_t kMqr4WideL1 = 0x60000U;
   static constexpr std::size_t kMqr4ShiftL1 = 0x60100U;
   static constexpr std::size_t kMqr4OutputL1 = 0x60200U;
@@ -3028,13 +3030,17 @@ private:
       const std::size_t base = tile * 16U;
       const std::size_t tile_columns =
           std::min<std::size_t>(16U, columns - base);
+      const std::size_t weight_l1 = (tile & 1U) == 0U
+          ? kMqr4WeightL1 : kMqr4WeightL1Alt;
+      const std::size_t profile_l1 = (tile & 1U) == 0U
+          ? kMqr4ProfileL1 : kMqr4ProfileL1Alt;
       npu_drv_mqr4_desc_fields_t fields{};
       fields.descriptor_version = NPU_DRV_MQR4_DESC_VERSION_TILED;
       fields.first_tile = first;
       fields.last_tile = last;
       fields.source_addr = kMqr4SourceL1;
-      fields.weights_addr = kMqr4WeightL1;
-      fields.profile_addr = kMqr4ProfileL1;
+      fields.weights_addr = weight_l1;
+      fields.profile_addr = profile_l1;
       fields.output_addr = kMqr4OutputL1;
       fields.activation_codes_addr = kMqr4CodesL1;
       fields.wide_accumulators_addr = kMqr4WideL1;
@@ -3112,6 +3118,10 @@ private:
         kMqr4ProfileL1 + NPU_MATRIX_MQR4_HEADER_BYTES +
                 group_count * 16U * NPU_MATRIX_MQR4_ENTRY_BYTES >
             kMqr4StateL1 ||
+        kMqr4WeightL1Alt + group_count * 1024U > kMqr4ProfileL1Alt ||
+        kMqr4ProfileL1Alt + NPU_MATRIX_MQR4_HEADER_BYTES +
+                group_count * 16U * NPU_MATRIX_MQR4_ENTRY_BYTES >
+            kMqr4WideL1 ||
         kMqr4SummaryL1 + artifact.tiles * NPU_DRV_MQR4_SUMMARY_BYTES >
             kMqr4WideL1 ||
         kMqr4Fp32OutputL1 + 64U > NPU_REF_L1_BYTES) {
@@ -3276,14 +3286,25 @@ private:
       for (std::size_t tile = 0U; tile < artifact.tiles; ++tile) {
         const std::size_t tile_columns =
             std::min<std::size_t>(16U, columns - tile * 16U);
-        std::memcpy(artifact.l1.data() + kMqr4WeightL1,
-                    artifact.ddr.data() + artifact.weight_offset +
-                        tile * group_count * 1024U,
-                    group_count * 1024U);
-        std::memcpy(artifact.l1.data() + kMqr4ProfileL1,
-                    artifact.ddr.data() + artifact.profile_offset +
-                        artifact.profile_tile_offsets[tile],
-                    artifact.profile_tile_bytes[tile]);
+        const std::uint32_t weight_l1 = static_cast<std::uint32_t>(
+            (tile & 1U) == 0U ? kMqr4WeightL1 : kMqr4WeightL1Alt);
+        const std::uint32_t profile_l1 = static_cast<std::uint32_t>(
+            (tile & 1U) == 0U ? kMqr4ProfileL1 : kMqr4ProfileL1Alt);
+        submit_dma(static_cast<std::uint32_t>(
+                       artifact.weight_offset +
+                       tile * group_count * 1024U), true,
+                   weight_l1, false, NPU_DRV_DTYPE_INT8,
+                   NPU_DRV_DTYPE_INT8,
+                   static_cast<std::uint32_t>(group_count * 1024U),
+                   group_count * 1024U);
+        submit_dma(static_cast<std::uint32_t>(
+                       artifact.profile_offset +
+                       artifact.profile_tile_offsets[tile]), true,
+                   profile_l1, false, NPU_DRV_DTYPE_INT8,
+                   NPU_DRV_DTYPE_INT8,
+                   static_cast<std::uint32_t>(
+                       artifact.profile_tile_bytes[tile]),
+                   artifact.profile_tile_bytes[tile]);
         submit_descriptor(1U + tile, NPU_DRV_OPCODE_MATRIX_MQR4_GEMM, true,
                           tile_columns);
         submit_dma(kMqr4WideL1, false,
@@ -4898,7 +4919,7 @@ public:
 
   std::string backend_name() const override {
     if (linear_.mqr4_cmodel()) {
-      return "MQR4 v2 DYNAMIC_A8 + tiled ACCUM/REDUCE/FINAL + FP32_MAC Linear (functional; weight/profile DMA incomplete)";
+      return "MQR4 v2 DYNAMIC_A8 + tiled ACCUM/REDUCE/FINAL + FP32_MAC Linear (complete serialized DMA; prefetch pending)";
     }
     if (options_.backend == "cmodel") {
       return "driver/CModel NPU templates + C++ control";

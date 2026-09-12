@@ -95,10 +95,11 @@ make qwen3-chat \
 
 `--backend cmodel` 读取 v20 MQR4 包时，Linear 已按真实指令顺序执行 field 50
 `DYNAMIC_A8`、field 48 的 `ACCUM/REDUCE/FINAL`，并用 DMA sign-extend 与 Complex
-`FP32_MAC` 完成 `INT16 code × dynamic row scale + FP32 bias`。激活、wide/shift spill、
-bias 和 epilogue 常量均通过 CModel DMA 命令搬运；当前 weight/profile tile 仍由 Runtime
-直接写入 L1 后再提交 Matrix 命令。因此该路径可用于逐位数值核对，但其 cycle 统计尚不包含
-weight/profile DMA，不能作为 token/s 或带宽结论。
+`FP32_MAC` 完成 `INT16 code × dynamic row scale + FP32 bias`。激活、weight/profile、
+wide/shift spill、bias 和 epilogue 常量均通过 CModel DMA 命令搬运；weight/profile tile
+交替装入两套 L1 bank。当前 Runtime 会逐条等待命令完成，尚未让下一 tile 的 DMA 与本 tile
+Matrix 重叠，因此 cycle 已包含全部搬运，但仍是未优化的串行调度结果，不能作为最终 token/s
+结论。
 
 CPU 参考后端会在首次使用各线性层时将 Matrix-B 排列转换为连续的输出通道点积布局，并在后续 token 和对话轮次中复用。主机构建默认使用本机指令集；交叉构建或生成可移植二进制时必须通过 `QWEN3_CHAT_ARCH_FLAGS` 指定目标架构参数，或将其置空。
 

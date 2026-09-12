@@ -3120,6 +3120,35 @@ bit-exact 用例，二者均经过真实 8 物理 PE Direct 子任务。CModel �
   当前单 scale 通路仍是整 token 性能风险，后续需要在综合面积和 100 MHz 时序约束下评估多 lane
   或复用 PE 加法链，不能仅依据单 Linear 的 20.47% 改善宣称达到 2.1 token/s。
 
+### Q25FUL1 全层 MQR4/LM-head 联合物理镜像与参数窗口链接
+
+- static full-token producer 已完成 24 层 168 个 decoder Linear 的真实 MQR4 fragment、profile、
+  state、bias、requant 与 external descriptor 物理链接。decoder 的 tile-major W4 与 LM-head 原
+  MQR3 weight/parameter 按块做联合 first-fit-decreasing 装箱：有效 payload 恰为
+  **247,014,656 byte**，含 640,192 byte 窗口填充后的镜像为 **247,654,848 byte**，占 15/16
+  个 16 MiB weight window；每块均保持在单一 24-bit AREF 窗口内并逐块 SHA-256/源范围回读。
+- decoder MQR4 参数镜像为 34,964,480 byte、跨 3 个 KV window。主图按 tensor 实际引用插入
+  117 条 `SET_WEIGHT_WINDOW` 和 116 条 `SET_KV_WINDOW`，末尾均恢复 window 0；所有 DDR
+  AREF 均检查 `offset+region_bytes<=16 MiB`。CModel 连续镜像中的 38,280 个 field 48/50
+  descriptor pointer 又通过 final SoC relocation 的 identity preflight，38,280/38,280 与
+  168 条 manifest range 一一对应，最终 packager 可按同一 parameter-relative offset 重定位。
+- 复核激活动态量化后，Q/K/V 仅由 Q 发布一份 A8 codes/runtime scale，gate/up 仅由 gate
+  发布一份；O、down 保持独立，因而 24 层 `DYNAMIC_A8` 从 168 条降为 **96 条**。共享前先
+  严格检查 K、activation scale 与 clip 合同一致；consumer 重新加载自己的 `total_tiles` 初始
+  state，只复制 snapshot 的 runtime 数值字段和 READY 位。consumer 的首个 ACCUM 通过事件
+  等待 READY，O/down 的新量化又等待上一共享组末消费者，防止 A8 codes/state 提前覆盖。
+  去重后 Matrix 仍为 38,184 条，descriptor 从 38,352 个降为 **38,280 个（9,799,680 byte）**。
+- 正式主图不再继承诊断图 `_namespace_fragment` 的全 `ordered` 行为，而是保留原 dependency
+  DAG；MQR4 fragment 已接入 weight/profile 双 bank。定向测试确认 tile 1 DMA 不带 ordered、
+  可在 tile 0 Matrix 时预取，tile 2 复用同 bank 前等待 tile 0 ACCUM 消费完成。新增测试同时
+  覆盖 mixed-image 全范围回读、篡改 relocation map 拒绝、DYNAMIC_A8 descriptor 压缩、
+  source/scale 不一致拒绝、共享 state 事件以及 weight/KV window 恢复。
+- 真实产物位于 `.work/qwen25_full_mqr4_mixed_validation_current`：339,910 条命令，最大 L1
+  声明终点为 `0xF1C40`（990,272 byte），完整连续物理布局通过 40-bit 地址检查。当前里程碑
+  已关闭全层真实绑定、联合权重镜像、参数窗口和 descriptor relocation 缺口，但尚未进行
+  24 层 CModel 数值验收，因此 `whole_token_executable=false`、`whole_token_capability=false`，
+  唯一失败关闭点保持 `full_24_layer_cmodel_numeric_validation`。
+
 ### Native chat 切换到 MQR4 v2 功能指令链
 
 - Native chat 的 CModel Linear 已删除 v1 `FULL` descriptor 和 Host
@@ -3137,6 +3166,18 @@ bit-exact 用例，二者均经过真实 8 物理 PE Direct 子任务。CModel �
   weight/profile tile 仍由 Runtime 直接复制到 L1。上述周期因而只证明功能指令链可执行，尚未计入
   weight/profile DMA、完整首 token 调度或 DDR 带宽，不能外推 token/s。完整首 token 在 120 秒
   Host timeout 内未完成，当前里程碑明确保持 performance-incomplete。
+
+### Native chat MQR4 weight/profile 切换到真实 DMA
+
+- 每个 MQR4 artifact 新增第二套 weight/profile L1 bank，tile 按奇偶选择 bank；Matrix descriptor
+  直接绑定对应地址。原先写入 L1 的两处 Host `memcpy` 已替换为 DDR→L1 `COPY_1D` 命令，
+  source、weight/profile、wide/shift、bias/ones 和 epilogue 数据路径至此全部由 CModel DMA 执行。
+- 真实 v20 package 的 q_proj、down_proj、LM-head 首块和末块继续与 CPU oracle 逐 bit 相同。
+  包含全部搬运后的串行功能周期分别为 195,651、582,611、888,450 和 84,799；相对上一阶段
+  分别增加 62,328、324,688、284,928 和 26,712 cycles，明确量出了原 Host 绕过所隐藏的开销。
+- 当前提交仍逐条运行并查询 DMA/Matrix，两个 bank 尚未形成执行重叠。下一阶段需要用 Event
+  保护 bank 复用，在 Matrix 消费 tile `t` 时预取 tile `t+1`，并由同一个 scheduler run 得到
+  重叠后的架构周期；在此之前不依据串行周期或 Host wall time报告 token/s。
 
 ### MQR4 scale 并行度与 8 个物理 PE 对齐
 
