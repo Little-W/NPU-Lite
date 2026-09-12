@@ -2550,3 +2550,18 @@ python3 soc/tools/lfm2_static_decode_ddr_image.py verify \
   `.work/logs/qwen25_python_awq_cpu_nihao_two_token_stream_20260912.log`。
 - 该结果只建立 Python/AWQ 参考基线，不代表 MQR4 CModel 已通过。CModel 必须在相同
   prompt、权重、采样合同下完成逐层数值对照和完整 token 生成后，才可进入 SoC 对话验证。
+
+## 2026-09-12：DDR timing SoC 首 token 数值闭环
+
+- 旧 MQR3 完整 24 层数值图已在 DDR timing SoC 仿真中完成。输入数值 token 为
+  `151644`，RTL actual token 与同一 artifact 内的 CModel expected token 均为 `49653`；
+  这修正了 2026-09-11 首轮 RTL token `99430` 的不一致，首 token 功能门禁现已通过。
+- 程序本体为 87,821,021 cycle，100 MHz 下为 1.13868 token/s；含复位和启动的 wall
+  周期为 89,884,253，对应 1.11254 token/s，仍未达到 2.1 token/s。
+- 24 层主体为 75,923,763 cycle（86.45%），LM head/尾部为 11,897,258 cycle（13.55%）。
+  DDR 读取 270,647,648 byte，有效吞吐 3.0818 byte/cycle，仅为 64-bit、100 MHz 理论带宽
+  的 38.52%；DMA/Matrix 同时 active 仅占 6.78%。Matrix 计算窗口内 PE 利用率为 99.48%，
+  后续优先提高连续 burst、数据复用和引擎重叠，而非继续缩减 PE。
+- 该结果使用旧 MQR3 图，只作为功能和性能基线；不能替代 v20/MQR4、完整中文对话或三轮
+  1024-token 验收。权威日志为
+  `/media/proj_tmp/Transformer_NPU_soc_ddr_first_token/.work/logs/qwen25_soc_numeric_ddr_bc57eb9_local_20260912.log`。
