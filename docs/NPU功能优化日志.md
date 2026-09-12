@@ -2841,3 +2841,9 @@ full-token/prompt manifest 仅在 `diagnostic_mqr4_v2_linear_graph` 下记录 fi
 - 外部 descriptor 集成 smoke 已验证 opcode 48/50、跨 4 KiB 的 `8+16+8` beat
   请求、完整 2048-bit Matrix/Complex 派发、非法版本和 MIF 地址错误 fail-closed。
   driver 全量测试通过；control 与 SoC 全量回归结果随本提交记录。
+
+### CModel field 48/50 外部 Descriptor 前端一致性
+
+- 修复 transaction-level `npu_model_submit_wire` 只为 Matrix field 48 读取外部 Descriptor、却把 Complex field 50 `DYNAMIC_A8` 误送入无 Descriptor 的 inline 解码路径的问题。前端现在对两类冻结的 descriptor-pointer 指令都按 engine 的 256-byte Descriptor 大小从 DDR 取数，再调用统一的 wire decode；越界或非法内容继续 fail-closed。
+- `test_matrix_mqr4` 在原有 field 48 提交覆盖之外，新增 field 50 通过真实 `npu_model_submit_wire` 读取 DDR Descriptor、执行并查询结果的门禁，并确认篡改 numeric config 的 Dynamic-A8 Descriptor 返回 `BAD_DESC`。field 49 `ONLINE_SOFTMAX_PV` 仍是现行 ISA 的 inline 指令，不被错误归入外部 Descriptor 路径；其 inline 解码/执行覆盖继续由 `test_inline` 保持。
+- `make -C cmodel test -j2` 中 `matrix_mqr4`、`frontend`、`wire`、`inline` 均通过；全套仍只有既有 `test_ops.c:559` DMA timing 断言失败，该失败不在本次前端修改范围内。

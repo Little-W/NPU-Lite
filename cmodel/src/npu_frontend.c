@@ -165,10 +165,13 @@ npu_status_t npu_model_submit_wire(npu_model_t *model,
             return status;
         }
         if (command.inline_format == 0u &&
-            command.engine == NPU_ENGINE_MATRIX &&
-            command.opcode == NPU_MATRIX_MQR4_GEMM) {
-            descriptor_bytes = NPU_WIRE_MATRIX_DESC_BYTES;
+            ((command.engine == NPU_ENGINE_MATRIX &&
+              command.opcode == NPU_MATRIX_MQR4_GEMM) ||
+             (command.engine == NPU_ENGINE_COMPLEX &&
+              command.opcode == NPU_COMPLEX_DYNAMIC_A8))) {
+            descriptor_bytes = npu_wire_descriptor_bytes(command.engine);
             if (command.desc_addr > model->ddr_size ||
+                descriptor_bytes == 0u ||
                 descriptor_bytes >
                     model->ddr_size - (size_t)command.desc_addr) {
                 return NPU_STATUS_ADDR_FAULT;

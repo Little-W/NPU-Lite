@@ -752,6 +752,7 @@ static int mqr4_test_dynamic_a8_descriptor(void)
     npu_wire_limits_t limits;
     npu_wire_meta_t meta;
     npu_task_request_t request;
+    npu_task_result_t result;
     uint64_t progress = 0u;
     uint64_t high =
         (UINT64_C(2) << 16u) |
@@ -814,6 +815,43 @@ static int mqr4_test_dynamic_a8_descriptor(void)
     TEST_CHECK(mqr4_test_get_u32(
                    mqr4_test_l1, MQR4_V2_STATE_L1 + 20u) ==
                QWEN25_MQR4_FIXTURE_CLIPPING_BITS);
+
+    /* The normal cmd128 frontend must fetch field-50's external Complex
+     * descriptor from DDR, just as it does for field-48 Matrix MQR4.  The
+     * direct npu_wire_decode_task check above cannot cover that integration
+     * boundary. */
+    test_clear_bytes(&mqr4_test_l1[MQR4_V2_STATE_L1],
+                     NPU_MATRIX_MQR4_STATE_BYTES);
+    mqr4_test_put_u32(mqr4_test_l1, MQR4_V2_STATE_L1,
+                      NPU_MATRIX_MQR4_STATE_MAGIC);
+    mqr4_test_put_u32(mqr4_test_l1, MQR4_V2_STATE_L1 + 4u,
+                      NPU_MATRIX_MQR4_DESC_VERSION_TILED);
+    mqr4_test_put_u32(mqr4_test_l1, MQR4_V2_STATE_L1 + 12u, 2u);
+    mqr4_test_put_u32(mqr4_test_l1, MQR4_V2_STATE_L1 + 20u,
+                      QWEN25_MQR4_FIXTURE_CLIPPING_BITS);
+    (void)memcpy(mqr4_test_ddr + 0x4400u, wire, sizeof(wire));
+    TEST_CHECK_STATUS(
+        npu_model_submit_wire(
+            &mqr4_test_model, UINT64_C(0x4400), high),
+        NPU_STATUS_SUCCESS);
+    TEST_CHECK_STATUS(
+        npu_model_run(&mqr4_test_model, UINT64_C(1000000)),
+        NPU_STATUS_SUCCESS);
+    TEST_CHECK_STATUS(
+        npu_model_query(&mqr4_test_model, 9u, 1, &result),
+        NPU_STATUS_SUCCESS);
+    TEST_CHECK(result.status == NPU_STATUS_SUCCESS);
+    TEST_CHECK(result.progress == QWEN25_MQR4_FIXTURE_K);
+
+    /* A fetched descriptor is still decoded fail-closed. */
+    mqr4_test_put_u32(wire, 0x38u, UINT32_C(0x00011047));
+    (void)memcpy(mqr4_test_ddr + 0x4500u, wire, sizeof(wire));
+    high &= ~(UINT64_C(0x3ff) << 48u);
+    high |= UINT64_C(10) << 48u;
+    TEST_CHECK_STATUS(
+        npu_model_submit_wire(
+            &mqr4_test_model, UINT64_C(0x4500), high),
+        NPU_STATUS_BAD_DESC);
     return 0;
 }
 
