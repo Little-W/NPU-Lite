@@ -376,7 +376,9 @@ package npu_rtl_pkg;
             NPU_OPCODE_FP32_SUM_I,
             NPU_OPCODE_FP32_MAC_I,
             NPU_OPCODE_FP32_REQUANT_I,
-            NPU_OPCODE_MIXED_FMA_I
+            NPU_OPCODE_MIXED_FMA_I,
+            NPU_OPCODE_ONLINE_SOFTMAX_PV_I,
+            NPU_OPCODE_DYNAMIC_A8_I
           };
         end
         default: return 1'b0;

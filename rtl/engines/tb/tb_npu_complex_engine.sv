@@ -29,6 +29,8 @@ module tb_npu_complex_engine;
   integer qact256_cycles;
   integer qact_lut_build_cycles;
   integer qact_lut_hit_cycles;
+  integer dynamic_ready_publish_count;
+  logic dynamic_monitor_enable;
 
   wire unused_complex_write_intent;
   wire [19:0] unused_complex_write_intent_addr;
@@ -157,6 +159,58 @@ module tb_npu_complex_engine;
     end
   endtask
 
+  function automatic logic [31:0] l1_get32(input integer address);
+    return {l1.mem[address + 3], l1.mem[address + 2],
+            l1.mem[address + 1], l1.mem[address]};
+  endfunction
+
+  function automatic logic [7:0] dynamic_expected_byte(input integer index);
+    case (index)
+      0: dynamic_expected_byte = 8'h7f;
+      1: dynamic_expected_byte = 8'h81;
+      2: dynamic_expected_byte = 8'h05;
+      3: dynamic_expected_byte = 8'hfb;
+      4: dynamic_expected_byte = 8'h01;
+      5: dynamic_expected_byte = 8'hff;
+      6, 7: dynamic_expected_byte = 8'h00; // +/-0.5: RNE tie to even.
+      8: dynamic_expected_byte = 8'h02;    // 2.5: RNE tie to even.
+      9: dynamic_expected_byte = 8'h04;    // 3.5: RNE tie to even.
+      10: dynamic_expected_byte = 8'h7e;
+      11: dynamic_expected_byte = 8'h82;
+      12, 13: dynamic_expected_byte = 8'h00;
+      14: dynamic_expected_byte = 8'h2a;
+      15: dynamic_expected_byte = 8'hd6;
+      default: dynamic_expected_byte = 8'h07;
+    endcase
+  endfunction
+
+  // A8_READY is the state ownership handoff.  At its request boundary all
+  // A8 payload and every other M4TS state beat must already be visible.
+  always @(posedge clk) begin
+    if (!reset_n) begin
+      dynamic_ready_publish_count <= 0;
+    end else if (dynamic_monitor_enable && l1_req_valid && l1_req_ready &&
+                 l1_req_write && l1_req_addr == 20'h24008 &&
+                 l1_req_wdata[0]) begin
+      dynamic_ready_publish_count <= dynamic_ready_publish_count + 1;
+      for (int byte_index = 0; byte_index < 17; byte_index++)
+        if (l1.mem['h25000 + byte_index] !==
+            dynamic_expected_byte(byte_index))
+          $fatal(1, "DYNAMIC_A8 published before byte %0d was ready",
+                 byte_index);
+      if (l1_get32('h24010) !== 32'h3f80_0000 ||
+          l1_get32('h24014) !== 32'h3f80_0000 ||
+          l1_get32('h24018) !== 32'h4000_0000 ||
+          l1.mem['h2401c] !== 8'd30)
+        $fatal(1, "DYNAMIC_A8 published before scale/Q31 state was ready");
+      for (int state_index = 'h24020; state_index < 'h24040;
+           state_index++)
+        if (l1.mem[state_index] !== 8'd0)
+          $fatal(1, "DYNAMIC_A8 published before state byte %05x cleared",
+                 state_index);
+    end
+  end
+
   task automatic submit_and_expect(input logic [7:0] expected_status);
     integer timeout;
     begin
@@ -177,7 +231,15 @@ module tb_npu_complex_engine;
         timeout = timeout + 1;
       end
       if (!done_valid)
-        $fatal(1, "complex done timeout");
+        $fatal(1, "complex done timeout dyn_state=%0d issue=%0d read=%0d fma_issue=%0d fma_rsp=%0d wr_rsp=%0d tags=%0b out=%0b",
+            dut.u_dynamic_a8_stream.state_q,
+            dut.u_dynamic_a8_stream.pass2_issue_q,
+            dut.u_dynamic_a8_stream.pass2_read_rsp_q,
+            dut.u_dynamic_a8_stream.pass2_fma_issue_q,
+            dut.u_dynamic_a8_stream.pass2_fma_rsp_q,
+            dut.u_dynamic_a8_stream.pass2_write_rsp_q,
+            dut.u_dynamic_a8_stream.tag_m_valid,
+            dut.u_dynamic_a8_stream.out_m_valid);
       if (done_status !== expected_status)
         $fatal(1, "complex status %02x expected %02x fault=%012x",
                done_status, expected_status, done_fault_addr);
@@ -317,6 +379,7 @@ module tb_npu_complex_engine;
     opcode = NPU_COMPLEX_ACT;
     command_id = 12'h401;
     desc = '0;
+    dynamic_monitor_enable = 1'b0;
     repeat (4) @(posedge clk);
     reset_n = 1'b1;
 
@@ -1755,6 +1818,107 @@ module tb_npu_complex_engine;
     @(negedge clk);
     done_ready = 1'b1;
     do @(posedge clk); while (!task_ready);
+
+    // Descriptor-only MQR4 DYNAMIC_A8.  absmax=127 and clip=1 make the
+    // binary32 scale and reciprocal exactly 1, so the full two-pass stream,
+    // shared FP lanes, RNE, packing and M4TS publication have exact goldens.
+    l1_put32('h20000, 32'h42fe_0000); l1_put32('h20004, 32'hc2fe_0000);
+    l1_put32('h20008, 32'h40a0_0000); l1_put32('h2000c, 32'hc0a0_0000);
+    l1_put32('h20010, 32'h3f80_0000); l1_put32('h20014, 32'hbf80_0000);
+    l1_put32('h20018, 32'h3f00_0000); l1_put32('h2001c, 32'hbf00_0000);
+    l1_put32('h20020, 32'h4020_0000); l1_put32('h20024, 32'h4060_0000);
+    l1_put32('h20028, 32'h42fd_0000); l1_put32('h2002c, 32'hc2fd_0000);
+    l1_put32('h20030, 32'h0000_0000); l1_put32('h20034, 32'h8000_0000);
+    l1_put32('h20038, 32'h4228_0000); l1_put32('h2003c, 32'hc228_0000);
+    l1_put32('h20040, 32'h40e0_0000);
+    l1_put32('h20044, 32'h7fc0_0000); // Odd-row padding is not consumed.
+    l1_put32('h24000, 32'h5354_344d); l1_put32('h24004, 32'd2);
+    l1_put32('h24008, 32'd0); l1_put32('h2400c, 32'd7);
+    l1_put32('h24010, 32'hdead_beef); l1_put32('h24014, 32'h3f80_0000);
+    for (int state_index = 'h24018; state_index < 'h24040;
+         state_index++)
+      l1.mem[state_index] = 8'ha5;
+    for (int byte_index = 0; byte_index < 24; byte_index++)
+      l1.mem['h25000 + byte_index] = 8'h5a;
+    setup_fp_task(
+      NPU_COMPLEX_DYNAMIC_A8, 32'd24,
+      64'h20000, 64'h24000, 64'd0, 64'h25000, 32'd17,
+      32'd0, 32'd0, 32'd0, 32'd0, 32'd0
+    );
+    put32('h38, 32'h0001_1046);
+    put32('h50, 32'd72); put32('h54, 32'd64); put32('h5c, 32'd24);
+    dynamic_ready_publish_count = 0;
+    dynamic_monitor_enable = 1'b1;
+    submit_and_expect(NPU_STATUS_SUCCESS);
+    dynamic_monitor_enable = 1'b0;
+    if (done_progress != 17 || dynamic_ready_publish_count != 1)
+      $fatal(1, "DYNAMIC_A8 progress/publication mismatch %0d/%0d",
+             done_progress, dynamic_ready_publish_count);
+    if (l1_get32('h24008) !== 32'd1 || l1_get32('h2400c) !== 32'd7 ||
+        l1_get32('h24010) !== 32'h3f80_0000 ||
+        l1_get32('h24014) !== 32'h3f80_0000 ||
+        l1_get32('h24018) !== 32'h4000_0000 ||
+        l1.mem['h2401c] !== 8'd30 || l1.mem['h2401d] !== 8'd0 ||
+        l1.mem['h2401e] !== 8'd0 || l1.mem['h2401f] !== 8'd0)
+      $fatal(1, "DYNAMIC_A8 final M4TS header mismatch");
+    for (int byte_index = 0; byte_index < 17; byte_index++)
+      if (l1.mem['h25000 + byte_index] !==
+          dynamic_expected_byte(byte_index))
+        $fatal(1, "DYNAMIC_A8 byte %0d got %02x expected %02x",
+               byte_index, l1.mem['h25000 + byte_index],
+               dynamic_expected_byte(byte_index));
+    for (int byte_index = 17; byte_index < 24; byte_index++)
+      if (l1.mem['h25000 + byte_index] !== 8'h5a)
+        $fatal(1, "DYNAMIC_A8 odd tail overwrote byte %0d", byte_index);
+
+    // The dedicated validator deliberately exceeds the common Complex
+    // length<=256 route.  Exercise its architectural K=4864 upper bound and
+    // the exact all-zero scale floor state.
+    for (int byte_index = 0; byte_index < 19456; byte_index++)
+      l1.mem['h60000 + byte_index] = 8'd0;
+    for (int byte_index = 0; byte_index < 4864; byte_index++)
+      l1.mem['h80000 + byte_index] = 8'h5a;
+    l1_put32('h70000, 32'h5354_344d); l1_put32('h70004, 32'd2);
+    l1_put32('h70008, 32'd0); l1_put32('h7000c, 32'd38);
+    l1_put32('h70010, 32'hdead_beef); l1_put32('h70014, 32'h3f80_0000);
+    for (int byte_index = 'h70018; byte_index < 'h70040; byte_index++)
+      l1.mem[byte_index] = 8'ha5;
+    setup_fp_task(
+      NPU_COMPLEX_DYNAMIC_A8, 32'd24,
+      64'h60000, 64'h70000, 64'd0, 64'h80000, 32'd4864,
+      32'd0, 32'd0, 32'd0, 32'd0, 32'd0
+    );
+    put32('h38, 32'h0001_1046);
+    put32('h50, 32'd19456); put32('h54, 32'd64);
+    put32('h5c, 32'd4864);
+    submit_and_expect(NPU_STATUS_SUCCESS);
+    if (done_progress != 4864 || l1_get32('h70008) !== 32'd1 ||
+        l1_get32('h7000c) !== 32'd38 ||
+        l1_get32('h70010) !== 32'h3380_0000 ||
+        l1_get32('h70014) !== 32'h3f80_0000 ||
+        l1_get32('h70018) !== 32'h4000_0000 ||
+        l1.mem['h7001c] !== 8'd54)
+      $fatal(1, "DYNAMIC_A8 K=4864 zero-row state mismatch");
+    for (int byte_index = 0; byte_index < 4864; byte_index++)
+      if (l1.mem['h80000 + byte_index] !== 8'd0)
+        $fatal(1, "DYNAMIC_A8 K=4864 byte %0d is not zero", byte_index);
+
+    // A non-finite source fails closed after clearing stale A8_READY and
+    // does not publish a new state or touch the destination.
+    l1_put32('h20000, 32'h7fc0_0000); l1_put32('h20004, 32'h0000_0000);
+    l1_put32('h24008, 32'd0); l1_put32('h2400c, 32'd7);
+    l1_put32('h24014, 32'h3f80_0000);
+    l1.mem['h25000] = 8'h5a;
+    setup_fp_task(
+      NPU_COMPLEX_DYNAMIC_A8, 32'd24,
+      64'h20000, 64'h24000, 64'd0, 64'h25000, 32'd2,
+      32'd0, 32'd0, 32'd0, 32'd0, 32'd0
+    );
+    put32('h38, 32'h0001_1046);
+    put32('h50, 32'd8); put32('h54, 32'd64); put32('h5c, 32'd8);
+    submit_and_expect_fault(NPU_STATUS_NUMERIC_EXCEPTION, 48'h20000);
+    if (l1_get32('h24008) !== 32'd0 || l1.mem['h25000] !== 8'h5a)
+      $fatal(1, "DYNAMIC_A8 numeric exception published or wrote A8");
 
     $display("tb_npu_complex_engine PASS");
     $finish;

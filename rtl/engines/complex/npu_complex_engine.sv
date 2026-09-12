@@ -220,6 +220,32 @@ module npu_complex_engine (
   logic [63:0]          mixed_fma0_rsp_result, mixed_fma1_rsp_result;
   logic [22:0]          mixed_fma0_rsp_tag, mixed_fma1_rsp_tag;
 
+  logic                 dynamic_task_ready, dynamic_done_valid;
+  logic [7:0]           dynamic_done_status;
+  logic [47:0]          dynamic_done_fault_addr;
+  logic [63:0]          dynamic_done_progress;
+  logic                 dynamic_l1_req_valid, dynamic_l1_req_ready;
+  logic                 dynamic_l1_req_write;
+  logic [19:0]          dynamic_l1_req_addr;
+  logic [63:0]          dynamic_l1_req_wdata;
+  logic [7:0]           dynamic_l1_req_wstrb;
+  logic                 dynamic_l1_rsp_valid, dynamic_l1_rsp_ready;
+  logic [63:0]          dynamic_l1_rsp_rdata;
+  logic [2:0]           dynamic_l1_rsp_status;
+  logic                 unused_dynamic_write_intent;
+  logic [19:0]          unused_dynamic_write_intent_addr;
+  logic                 dynamic_fma0_req_valid, dynamic_fma0_req_ready;
+  logic                 dynamic_fma1_req_valid, dynamic_fma1_req_ready;
+  logic [31:0]          dynamic_fma0_req_a, dynamic_fma0_req_b;
+  logic [31:0]          dynamic_fma0_req_c;
+  logic [31:0]          dynamic_fma1_req_a, dynamic_fma1_req_b;
+  logic [31:0]          dynamic_fma1_req_c;
+  logic [22:0]          dynamic_fma0_req_tag, dynamic_fma1_req_tag;
+  logic                 dynamic_fma0_rsp_valid, dynamic_fma0_rsp_ready;
+  logic                 dynamic_fma1_rsp_valid, dynamic_fma1_rsp_ready;
+  logic [31:0]          dynamic_fma0_rsp_result, dynamic_fma1_rsp_result;
+  logic [22:0]          dynamic_fma0_rsp_tag, dynamic_fma1_rsp_tag;
+
   logic                 fp_alu_req_valid;
   logic                 fp_alu_req_ready;
   logic [1:0]           fp_alu_operation;
@@ -301,6 +327,7 @@ module npu_complex_engine (
   logic                 sum_selected_q, sum_fp16_q;
   logic                 mac_selected_q;
   logic                 mixed_selected_q, mixed_fp16_q, mixed_add_q;
+  logic                 dynamic_selected_q;
   logic                 mixed_convert_only_q, mixed_f2i_only_q;
   logic                 mixed_input_fixed_q, mixed_output_fixed_q;
   logic [4:0]           mixed_input_fraction_bits_q;
@@ -316,6 +343,7 @@ module npu_complex_engine (
   logic [19:0]          launch_src2_base_q, launch_dst_base_q;
   logic [19:0]          launch_row_stride_q, launch_src1_stride_q;
   logic [8:0]           launch_length_q;
+  logic [12:0]          launch_dynamic_length_q;
   logic [5:0]           launch_rows_q;
   // Descriptor checks are captured in the existing route-to-validate stage.
   // Grouping them keeps the following launch cycle to a shallow selection
@@ -331,6 +359,7 @@ module npu_complex_engine (
   logic                 route_reserved_sum_mac_tail_q;
   logic                 route_reserved_mixed_tail_q;
   logic                 route_src2_stride_zero_q;
+  logic                 dynamic_format_q, dynamic_address_q;
   logic [24:0]          route_src0_end_q, route_src1_end_q, route_dst_end_q;
   logic [24:0]          route_mac_dst_end_q, route_src2_end_q;
   logic [24:0]          route_sum_dst_end_q;
@@ -408,6 +437,18 @@ module npu_complex_engine (
   wire [24:0] route_sum_dst_bytes = {16'd0, route_rows[5:0], 3'b000};
   wire [24:0] route_sum_dst_end =
       {5'd0, route_dst_base[19:0]} + route_sum_dst_bytes;
+  wire dynamic_opcode = opcode_route_q == NPU_COMPLEX_DYNAMIC_A8;
+  wire [12:0] route_dynamic_length = route_length[12:0];
+  wire [12:0] route_dynamic_src_beats =
+      {1'b0, route_dynamic_length[12:1]} +
+      {12'd0, route_dynamic_length[0]};
+  wire [9:0] route_dynamic_dst_beats =
+      route_dynamic_length[12:3] +
+      {9'd0, |route_dynamic_length[2:0]};
+  wire [24:0] route_dynamic_src_end = {5'd0, route_src0_base[19:0]} +
+      {9'd0, route_dynamic_src_beats, 3'b000};
+  wire [24:0] route_dynamic_dst_end = {5'd0, route_dst_base[19:0]} +
+      {12'd0, route_dynamic_dst_beats, 3'b000};
 
   wire fp32_opcode = opcode_route_q == NPU_COMPLEX_FP32_ADD;
   wire sum_opcode = opcode_route_q == NPU_COMPLEX_FP32_SUM;
@@ -527,6 +568,27 @@ module npu_complex_engine (
       route_dst_base[2:0] == 0 &&
       (i2f_opcode || (route_dst_base != route_src0_base &&
        route_dst_base != route_src1_base));
+  wire dynamic_format = dynamic_opcode &&
+      desc_route_q[7:0] == 8'h01 && desc_route_q[15:8] == 8'h04 &&
+      desc_route_q[31:16] == 16'd256 && desc_route_q[63:32] == 0 &&
+      route_numeric_cfg == 32'h0001_1046 && route_function == 32'd24 &&
+      route_rows == 32'd1 && route_length >= 1 && route_length <= 4864 &&
+      route_valid_length == route_length &&
+      route_src0_stride == {16'd0, route_dynamic_src_beats, 3'b000} &&
+      route_src1_stride == 32'd64 && route_src2_stride == 0 &&
+      route_dst_stride == {19'd0, route_dynamic_dst_beats, 3'b000};
+  wire dynamic_address = route_src0_base[63:20] == 0 &&
+      route_src1_base[63:20] == 0 && route_src2_base == 0 &&
+      route_dst_base[63:20] == 0 && route_src0_base[2:0] == 0 &&
+      route_src1_base[5:0] == 0 && route_dst_base[2:0] == 0 &&
+      route_dynamic_src_end <= 25'h10_0000 &&
+      ({5'd0, route_src1_base[19:0]} + 25'd64) <= 25'h10_0000 &&
+      route_dynamic_dst_end <= 25'h10_0000 &&
+      (route_dynamic_dst_end <= {5'd0, route_src0_base[19:0]} ||
+       route_dynamic_src_end <= {5'd0, route_dst_base[19:0]}) &&
+      (route_dynamic_dst_end <= {5'd0, route_src1_base[19:0]} ||
+       ({5'd0, route_src1_base[19:0]} + 25'd64) <=
+        {5'd0, route_dst_base[19:0]});
   wire routed_stream_eligible = route_common_desc_q && stream_format_q &&
       stream_address_q && route_src2_stride_zero_q &&
       route_reserved_common_q && route_reserved_full_tail_q &&
@@ -562,8 +624,11 @@ module npu_complex_engine (
       (i2f_opcode || route_src1_end_q <= 25'h10_0000) &&
       route_dst_end_q <= 25'h10_0000 &&
       (i2f_opcode || (route_dst_src0_safe && route_dst_src1_safe));
+  wire routed_dynamic_desc_valid = dynamic_format_q && dynamic_address_q &&
+      route_reserved_common_q && route_reserved_full_tail_q;
 
-  wire selected_done_valid = mixed_selected_q ? mixed_done_valid :
+  wire selected_done_valid = dynamic_selected_q ? dynamic_done_valid :
+      mixed_selected_q ? mixed_done_valid :
       mac_selected_q ? mac_done_valid :
       sum_selected_q ? (sum_fp16_q ? hsum_done_valid : sum_done_valid) :
       fp32_selected_q ? fp32_done_valid :
@@ -571,15 +636,17 @@ module npu_complex_engine (
   wire selected_done_ready = selected_done_valid && done_ready_i;
   wire slow_task_valid = launch_q && !stream_selected_q &&
       !fp32_selected_q && !sum_selected_q && !mac_selected_q &&
-      !mixed_selected_q;
+      !mixed_selected_q && !dynamic_selected_q;
   wire stream_task_valid = launch_q && stream_selected_q;
   wire fp32_task_valid = launch_q && fp32_selected_q;
   wire sum_task_valid = launch_q && sum_selected_q && !sum_fp16_q;
   wire hsum_task_valid = launch_q && sum_selected_q && sum_fp16_q;
   wire mac_task_valid = launch_q && mac_selected_q;
   wire mixed_task_valid = launch_q && mixed_selected_q;
+  wire dynamic_task_valid = launch_q && dynamic_selected_q;
   wire slow_task_start = slow_task_valid && slow_task_ready;
-  wire launch_ready = mixed_selected_q ? mixed_task_ready :
+  wire launch_ready = dynamic_selected_q ? dynamic_task_ready :
+      mixed_selected_q ? mixed_task_ready :
       mac_selected_q ? mac_task_ready :
       sum_selected_q ? (sum_fp16_q ? hsum_task_ready : sum_task_ready) :
       fp32_selected_q ? fp32_task_ready :
@@ -587,18 +654,21 @@ module npu_complex_engine (
 
   assign task_ready_o = !task_active_q;
   assign done_valid_o = task_active_q && selected_done_valid;
-  assign done_status_o = mixed_selected_q ? mixed_done_status :
+  assign done_status_o = dynamic_selected_q ? dynamic_done_status :
+      mixed_selected_q ? mixed_done_status :
       mac_selected_q ? mac_done_status :
       sum_selected_q ? (sum_fp16_q ? hsum_done_status : sum_done_status) :
       fp32_selected_q ? fp32_done_status :
       stream_selected_q ? stream_done_status : slow_done_status;
-  assign done_fault_addr_o = mixed_selected_q ? mixed_done_fault_addr :
+  assign done_fault_addr_o = dynamic_selected_q ? dynamic_done_fault_addr :
+      mixed_selected_q ? mixed_done_fault_addr :
       mac_selected_q ? mac_done_fault_addr :
       sum_selected_q ? (sum_fp16_q ? hsum_done_fault_addr :
                                       sum_done_fault_addr) :
       fp32_selected_q ? fp32_done_fault_addr :
       stream_selected_q ? stream_done_fault_addr : slow_done_fault_addr;
-  assign done_progress_o = mixed_selected_q ? mixed_done_progress :
+  assign done_progress_o = dynamic_selected_q ? dynamic_done_progress :
+      mixed_selected_q ? mixed_done_progress :
       mac_selected_q ? mac_done_progress :
       sum_selected_q ? (sum_fp16_q ? hsum_done_progress :
                                       sum_done_progress) :
@@ -614,6 +684,7 @@ module npu_complex_engine (
       sum_fp16_q <= 1'b0;
       mac_selected_q <= 1'b0;
       mixed_selected_q <= 1'b0;
+      dynamic_selected_q <= 1'b0;
       mixed_fp16_q <= 1'b0;
       mixed_add_q <= 1'b0;
       mixed_convert_only_q <= 1'b0;
@@ -639,6 +710,7 @@ module npu_complex_engine (
       launch_row_stride_q <= 20'd0;
       launch_src1_stride_q <= 20'd0;
       launch_length_q <= 9'd0;
+      launch_dynamic_length_q <= 13'd0;
       launch_rows_q <= 6'd0;
       route_src0_end_q <= 25'd0;
       route_src1_end_q <= 25'd0;
@@ -669,6 +741,8 @@ module npu_complex_engine (
         mac_address_q <= mac_address;
         mixed_format_q <= mixed_format;
         mixed_address_q <= mixed_address;
+        dynamic_format_q <= dynamic_format;
+        dynamic_address_q <= dynamic_address;
         route_reserved_common_q <= route_reserved_common_zero;
         route_reserved_full_tail_q <= route_reserved_full_tail_zero;
         route_reserved_sum_mac_tail_q <= route_reserved_sum_mac_tail_zero;
@@ -692,6 +766,7 @@ module npu_complex_engine (
         sum_fp16_q <= sum_opcode && route_mixed_fp16;
         mac_selected_q <= mac_opcode && !mac_fp16_mode;
         mixed_selected_q <= mixed_opcode;
+        dynamic_selected_q <= dynamic_opcode;
         mixed_fp16_q <= route_mixed_fp16;
         mixed_add_q <= fp32_opcode;
         mixed_convert_only_q <= i2f_opcode && !conversion_f2i;
@@ -702,7 +777,8 @@ module npu_complex_engine (
             ? route_complex_meta[4:0] : route_complex_meta[6:2];
         mixed_output_fraction_bits_q <= conversion_f2i
             ? route_complex_meta[4:0] : route_complex_meta[11:7];
-        launch_desc_valid_q <= (mixed_fma_opcode || i2f_opcode)
+        launch_desc_valid_q <= dynamic_opcode ? routed_dynamic_desc_valid :
+            (mixed_fma_opcode || i2f_opcode)
             ? routed_mixed_desc_valid :
             fp32_opcode ? routed_fp32_desc_valid :
             mac_opcode ? routed_mac_desc_valid :
@@ -722,6 +798,7 @@ module npu_complex_engine (
             route_src0_stride[19:0];
         launch_src1_stride_q <= route_src1_stride[19:0];
         launch_length_q <= route_length[8:0];
+        launch_dynamic_length_q <= route_dynamic_length;
         launch_rows_q <= route_rows[5:0];
       end else if (launch_q && launch_ready) begin
         launch_q <= 1'b0;
@@ -734,6 +811,7 @@ module npu_complex_engine (
         sum_fp16_q <= 1'b0;
         mac_selected_q <= 1'b0;
         mixed_selected_q <= 1'b0;
+        dynamic_selected_q <= 1'b0;
         mixed_fp16_q <= 1'b0;
         mixed_add_q <= 1'b0;
         mixed_convert_only_q <= 1'b0;
@@ -750,75 +828,91 @@ module npu_complex_engine (
   assign write_intent_o = l1_req_valid_o && l1_req_write_o;
   assign write_intent_addr_o = l1_req_addr_o;
 
-  assign l1_req_mux_valid = mixed_selected_q ? mixed_l1_req_valid :
+  assign l1_req_mux_valid = dynamic_selected_q ? dynamic_l1_req_valid :
+      mixed_selected_q ? mixed_l1_req_valid :
       mac_selected_q ? mac_l1_req_valid :
       sum_selected_q ? (sum_fp16_q ? hsum_l1_req_valid : sum_l1_req_valid) :
       fp32_selected_q ? fp32_l1_req_valid :
       stream_selected_q ? stream_l1_req_valid : slow_l1_req_valid;
-  assign l1_req_mux_write = mixed_selected_q ? mixed_l1_req_write :
+  assign l1_req_mux_write = dynamic_selected_q ? dynamic_l1_req_write :
+      mixed_selected_q ? mixed_l1_req_write :
       mac_selected_q ? mac_l1_req_write :
       sum_selected_q ? (sum_fp16_q ? hsum_l1_req_write : sum_l1_req_write) :
       fp32_selected_q ? fp32_l1_req_write :
       stream_selected_q ? stream_l1_req_write : slow_l1_req_write;
-  assign l1_req_mux_addr = mixed_selected_q ? mixed_l1_req_addr :
+  assign l1_req_mux_addr = dynamic_selected_q ? dynamic_l1_req_addr :
+      mixed_selected_q ? mixed_l1_req_addr :
       mac_selected_q ? mac_l1_req_addr :
       sum_selected_q ? (sum_fp16_q ? hsum_l1_req_addr : sum_l1_req_addr) :
       fp32_selected_q ? fp32_l1_req_addr :
       stream_selected_q ? stream_l1_req_addr : slow_l1_req_addr;
-  assign l1_req_mux_wdata = mixed_selected_q ? mixed_l1_req_wdata :
+  assign l1_req_mux_wdata = dynamic_selected_q ? dynamic_l1_req_wdata :
+      mixed_selected_q ? mixed_l1_req_wdata :
       mac_selected_q ? mac_l1_req_wdata :
       sum_selected_q ? (sum_fp16_q ? hsum_l1_req_wdata : sum_l1_req_wdata) :
       fp32_selected_q ? fp32_l1_req_wdata :
       stream_selected_q ? stream_l1_req_wdata : slow_l1_req_wdata;
-  assign l1_req_mux_wstrb = mixed_selected_q ? mixed_l1_req_wstrb :
+  assign l1_req_mux_wstrb = dynamic_selected_q ? dynamic_l1_req_wstrb :
+      mixed_selected_q ? mixed_l1_req_wstrb :
       mac_selected_q ? mac_l1_req_wstrb :
       sum_selected_q ? (sum_fp16_q ? hsum_l1_req_wstrb : sum_l1_req_wstrb) :
       fp32_selected_q ? fp32_l1_req_wstrb :
       stream_selected_q ? stream_l1_req_wstrb : slow_l1_req_wstrb;
   assign slow_l1_req_ready = !stream_selected_q && !fp32_selected_q &&
       !sum_selected_q && !mac_selected_q && !mixed_selected_q &&
-      l1_req_mux_ready;
+      !dynamic_selected_q && l1_req_mux_ready;
   assign stream_l1_req_ready = stream_selected_q && !sum_selected_q &&
       !mac_selected_q && !mixed_selected_q &&
-      l1_req_mux_ready;
+      !dynamic_selected_q && l1_req_mux_ready;
   assign fp32_l1_req_ready = fp32_selected_q && !sum_selected_q &&
       !mac_selected_q && !mixed_selected_q &&
-      l1_req_mux_ready;
+      !dynamic_selected_q && l1_req_mux_ready;
   assign sum_l1_req_ready = sum_selected_q && !sum_fp16_q && !mac_selected_q &&
-      !mixed_selected_q && l1_req_mux_ready;
+      !mixed_selected_q && !dynamic_selected_q && l1_req_mux_ready;
   assign hsum_l1_req_ready = sum_selected_q && sum_fp16_q &&
-      !mac_selected_q && !mixed_selected_q && l1_req_mux_ready;
-  assign mac_l1_req_ready = mac_selected_q && !mixed_selected_q &&
+      !mac_selected_q && !mixed_selected_q && !dynamic_selected_q &&
       l1_req_mux_ready;
-  assign mixed_l1_req_ready = mixed_selected_q && l1_req_mux_ready;
+  assign mac_l1_req_ready = mac_selected_q && !mixed_selected_q &&
+      !dynamic_selected_q &&
+      l1_req_mux_ready;
+  assign mixed_l1_req_ready = mixed_selected_q && !dynamic_selected_q &&
+      l1_req_mux_ready;
+  assign dynamic_l1_req_ready = dynamic_selected_q && l1_req_mux_ready;
   assign slow_l1_rsp_valid = !stream_selected_q && !fp32_selected_q &&
       !sum_selected_q && !mac_selected_q && !mixed_selected_q &&
-      l1_rsp_valid_i;
+      !dynamic_selected_q && l1_rsp_valid_i;
   assign stream_l1_rsp_valid = stream_selected_q && !sum_selected_q &&
       !mac_selected_q && !mixed_selected_q &&
-      l1_rsp_valid_i;
+      !dynamic_selected_q && l1_rsp_valid_i;
   assign fp32_l1_rsp_valid = fp32_selected_q && !sum_selected_q &&
       !mac_selected_q && !mixed_selected_q &&
-      l1_rsp_valid_i;
+      !dynamic_selected_q && l1_rsp_valid_i;
   assign sum_l1_rsp_valid = sum_selected_q && !sum_fp16_q && !mac_selected_q &&
-      !mixed_selected_q && l1_rsp_valid_i;
+      !mixed_selected_q && !dynamic_selected_q && l1_rsp_valid_i;
   assign hsum_l1_rsp_valid = sum_selected_q && sum_fp16_q &&
-      !mac_selected_q && !mixed_selected_q && l1_rsp_valid_i;
-  assign mac_l1_rsp_valid = mac_selected_q && !mixed_selected_q && l1_rsp_valid_i;
-  assign mixed_l1_rsp_valid = mixed_selected_q && l1_rsp_valid_i;
+      !mac_selected_q && !mixed_selected_q && !dynamic_selected_q &&
+      l1_rsp_valid_i;
+  assign mac_l1_rsp_valid = mac_selected_q && !mixed_selected_q &&
+      !dynamic_selected_q && l1_rsp_valid_i;
+  assign mixed_l1_rsp_valid = mixed_selected_q && !dynamic_selected_q &&
+      l1_rsp_valid_i;
+  assign dynamic_l1_rsp_valid = dynamic_selected_q && l1_rsp_valid_i;
   assign slow_l1_rsp_rdata = l1_rsp_rdata_i;
   assign stream_l1_rsp_rdata = l1_rsp_rdata_i;
   assign fp32_l1_rsp_rdata = l1_rsp_rdata_i;
   assign sum_l1_rsp_rdata = l1_rsp_rdata_i;
   assign mac_l1_rsp_rdata = l1_rsp_rdata_i;
   assign mixed_l1_rsp_rdata = l1_rsp_rdata_i;
+  assign dynamic_l1_rsp_rdata = l1_rsp_rdata_i;
   assign slow_l1_rsp_status = l1_rsp_status_i;
   assign stream_l1_rsp_status = l1_rsp_status_i;
   assign fp32_l1_rsp_status = l1_rsp_status_i;
   assign sum_l1_rsp_status = l1_rsp_status_i;
   assign mac_l1_rsp_status = l1_rsp_status_i;
   assign mixed_l1_rsp_status = l1_rsp_status_i;
-  assign l1_rsp_ready_o = mixed_selected_q ? mixed_l1_rsp_ready :
+  assign dynamic_l1_rsp_status = l1_rsp_status_i;
+  assign l1_rsp_ready_o = dynamic_selected_q ? dynamic_l1_rsp_ready :
+      mixed_selected_q ? mixed_l1_rsp_ready :
       mac_selected_q ? mac_l1_rsp_ready :
       sum_selected_q ? (sum_fp16_q ? hsum_l1_rsp_ready : sum_l1_rsp_ready) :
       fp32_selected_q ? fp32_l1_rsp_ready :
@@ -852,7 +946,7 @@ module npu_complex_engine (
   localparam logic [1:0] FP_ALU_MUL = 2'd2;
   wire slow_selected = task_active_q && !stream_selected_q &&
       !fp32_selected_q && !sum_selected_q && !mac_selected_q &&
-      !mixed_selected_q;
+      !mixed_selected_q && !dynamic_selected_q;
   // Keep arithmetic valids cleared for the entire idle interval.  This both
   // guarantees a clean task boundary and avoids feeding the wide descriptor
   // acceptance decode into every pipeline register's synchronous clear pin.
@@ -869,73 +963,87 @@ module npu_complex_engine (
   wire [31:0] slow_b = fp_alu_operation == FP_ALU_MUL
       ? fp_alu_operand1 : 32'h3f80_0000;
 
-  assign fma0_s_valid = mixed_selected_q ? mixed_fma0_req_valid :
+  assign fma0_s_valid = dynamic_selected_q ? dynamic_fma0_req_valid :
+      mixed_selected_q ? mixed_fma0_req_valid :
       mac_selected_q ? mac_fma0_req_valid :
       sum_selected_q ? (sum_fp16_q ? hsum_fma0_req_valid :
                                       sum_pair_req_valid) :
       fp32_selected_q ? fp32_add0_req_valid :
       (slow_add_request || slow_mul_request);
-  assign fma0_s_a = mixed_selected_q ? mixed_fma0_req_a :
+  assign fma0_s_a = dynamic_selected_q ? {32'd0, dynamic_fma0_req_a} :
+      mixed_selected_q ? mixed_fma0_req_a :
       mac_selected_q ? {32'd0, mac_fma0_req_a} :
       sum_selected_q ? (sum_fp16_q ? hsum_fma0_req_a :
                                       {32'd0, sum_pair_req_lhs}) :
       fp32_selected_q ? {32'd0, fp32_add0_req_lhs} :
                         {32'd0, fp_alu_operand0};
-  assign fma0_s_b = mixed_selected_q ? mixed_fma0_req_b :
+  assign fma0_s_b = dynamic_selected_q ? {32'd0, dynamic_fma0_req_b} :
+      mixed_selected_q ? mixed_fma0_req_b :
       mac_selected_q ? {32'd0, mac_fma0_req_b} :
       sum_selected_q ? (sum_fp16_q ? hsum_fma0_req_b :
                                       64'h0000_0000_3f80_0000) :
       fp32_selected_q ? 64'h0000_0000_3f80_0000 : {32'd0, slow_b};
-  assign fma0_s_c = mixed_selected_q ? mixed_fma0_req_c :
+  assign fma0_s_c = dynamic_selected_q ? {32'd0, dynamic_fma0_req_c} :
+      mixed_selected_q ? mixed_fma0_req_c :
       mac_selected_q ? {32'd0, mac_fma0_req_c} :
       sum_selected_q ? (sum_fp16_q ? hsum_fma0_req_c :
                                       {32'd0, sum_pair_req_rhs}) :
       fp32_selected_q ? {32'd0, fp32_add0_req_rhs} : {32'd0, slow_c};
-  assign fma0_s_a_i32 = mixed_selected_q ? mixed_fma0_req_a_i32 :
+  assign fma0_s_a_i32 = dynamic_selected_q ? 1'b0 :
+      mixed_selected_q ? mixed_fma0_req_a_i32 :
       (mac_selected_q && mac_fma0_req_a_i32);
-  assign fma0_s_a_fraction_bits = mixed_selected_q
+  assign fma0_s_a_fraction_bits = dynamic_selected_q ? 5'd0 : mixed_selected_q
       ? mixed_fma0_req_fraction_bits : 5'd0;
-  assign fma0_s_tag = mixed_selected_q ? mixed_fma0_req_tag :
+  assign fma0_s_tag = dynamic_selected_q ? dynamic_fma0_req_tag :
+      mixed_selected_q ? mixed_fma0_req_tag :
       mac_selected_q ? mac_fma0_req_tag :
       sum_selected_q ? (sum_fp16_q ? hsum_fma0_req_tag :
                                       {18'd0, sum_pair_req_tag}) :
       fp32_selected_q ? {1'b0, fp32_add0_req_tag} : 23'd0;
-  assign fma0_m_ready = mixed_selected_q ? mixed_fma0_rsp_ready :
+  assign fma0_m_ready = dynamic_selected_q ? dynamic_fma0_rsp_ready :
+      mixed_selected_q ? mixed_fma0_rsp_ready :
       mac_selected_q ? mac_fma0_rsp_ready :
       sum_selected_q ? (sum_fp16_q ? hsum_fma0_rsp_ready :
                                       sum_pair_rsp_ready) :
       fp32_selected_q ? fp32_add0_rsp_ready :
       slow_selected ? fp_alu_rsp_ready : 1'b1;
 
-  assign fma1_s_valid = mixed_selected_q ? mixed_fma1_req_valid :
+  assign fma1_s_valid = dynamic_selected_q ? dynamic_fma1_req_valid :
+      mixed_selected_q ? mixed_fma1_req_valid :
       mac_selected_q ? mac_fma1_req_valid :
       sum_selected_q ? (sum_fp16_q ? hsum_fma1_req_valid :
                                       sum_accum_req_valid) :
       fp32_selected_q ? fp32_add1_req_valid : 1'b0;
-  assign fma1_s_a = mixed_selected_q ? mixed_fma1_req_a :
+  assign fma1_s_a = dynamic_selected_q ? {32'd0, dynamic_fma1_req_a} :
+      mixed_selected_q ? mixed_fma1_req_a :
       mac_selected_q ? {32'd0, mac_fma1_req_a} :
       sum_selected_q ? (sum_fp16_q ? hsum_fma1_req_a :
                                       {32'd0, sum_accum_req_lhs}) :
       {32'd0, fp32_add1_req_lhs};
-  assign fma1_s_b = mixed_selected_q ? mixed_fma1_req_b :
+  assign fma1_s_b = dynamic_selected_q ? {32'd0, dynamic_fma1_req_b} :
+      mixed_selected_q ? mixed_fma1_req_b :
       mac_selected_q ? {32'd0, mac_fma1_req_b} :
       sum_selected_q && sum_fp16_q ? hsum_fma1_req_b :
       64'h0000_0000_3f80_0000;
-  assign fma1_s_c = mixed_selected_q ? mixed_fma1_req_c :
+  assign fma1_s_c = dynamic_selected_q ? {32'd0, dynamic_fma1_req_c} :
+      mixed_selected_q ? mixed_fma1_req_c :
       mac_selected_q ? {32'd0, mac_fma1_req_c} :
       sum_selected_q ? (sum_fp16_q ? hsum_fma1_req_c :
                                       {32'd0, sum_accum_req_rhs}) :
       {32'd0, fp32_add1_req_rhs};
-  assign fma1_s_a_i32 = mixed_selected_q ? mixed_fma1_req_a_i32 :
+  assign fma1_s_a_i32 = dynamic_selected_q ? 1'b0 :
+      mixed_selected_q ? mixed_fma1_req_a_i32 :
       (mac_selected_q && mac_fma1_req_a_i32);
-  assign fma1_s_a_fraction_bits = mixed_selected_q
+  assign fma1_s_a_fraction_bits = dynamic_selected_q ? 5'd0 : mixed_selected_q
       ? mixed_fma1_req_fraction_bits : 5'd0;
-  assign fma1_s_tag = mixed_selected_q ? mixed_fma1_req_tag :
+  assign fma1_s_tag = dynamic_selected_q ? dynamic_fma1_req_tag :
+      mixed_selected_q ? mixed_fma1_req_tag :
       mac_selected_q ? mac_fma1_req_tag :
       sum_selected_q ? (sum_fp16_q ? hsum_fma1_req_tag :
                                       {20'd0, sum_accum_req_tag}) :
       {1'b0, fp32_add1_req_tag};
-  assign fma1_m_ready = mixed_selected_q ? mixed_fma1_rsp_ready :
+  assign fma1_m_ready = dynamic_selected_q ? dynamic_fma1_rsp_ready :
+      mixed_selected_q ? mixed_fma1_rsp_ready :
       mac_selected_q ? mac_fma1_rsp_ready :
       sum_selected_q ? (sum_fp16_q ? hsum_fma1_rsp_ready :
                                       sum_accum_rsp_ready) :
@@ -985,6 +1093,15 @@ module npu_complex_engine (
   assign mixed_fma1_rsp_result = fma1_m_result;
   assign mixed_fma0_rsp_tag = fma0_m_tag;
   assign mixed_fma1_rsp_tag = fma1_m_tag;
+
+  assign dynamic_fma0_req_ready = dynamic_selected_q && fma0_s_ready;
+  assign dynamic_fma1_req_ready = dynamic_selected_q && fma1_s_ready;
+  assign dynamic_fma0_rsp_valid = dynamic_selected_q && fma0_m_valid;
+  assign dynamic_fma1_rsp_valid = dynamic_selected_q && fma1_m_valid;
+  assign dynamic_fma0_rsp_result = fma0_m_result[31:0];
+  assign dynamic_fma1_rsp_result = fma1_m_result[31:0];
+  assign dynamic_fma0_rsp_tag = fma0_m_tag;
+  assign dynamic_fma1_rsp_tag = fma1_m_tag;
 
   assign fp_alu_req_ready = slow_selected && fma0_s_ready;
   assign fp_alu_rsp_valid = slow_selected && fma0_m_valid;
@@ -1378,6 +1495,51 @@ module npu_complex_engine (
     .fma1_rsp_ready_o(mixed_fma1_rsp_ready),
     .fma1_rsp_result_i(mixed_fma1_rsp_result),
     .fma1_rsp_tag_i(mixed_fma1_rsp_tag)
+  );
+
+  npu_complex_dynamic_a8_stream u_dynamic_a8_stream (
+    .clk_i(clk_i), .reset_n(reset_n),
+    .task_valid_i(dynamic_task_valid), .task_ready_o(dynamic_task_ready),
+    .desc_valid_i(launch_desc_valid_q),
+    .src_base_i(launch_src0_base_q), .state_base_i(launch_src1_base_q),
+    .dst_base_i(launch_dst_base_q), .length_i(launch_dynamic_length_q),
+    .done_valid_o(dynamic_done_valid),
+    .done_ready_i(task_active_q && dynamic_selected_q && done_ready_i),
+    .done_status_o(dynamic_done_status),
+    .done_fault_addr_o(dynamic_done_fault_addr),
+    .done_progress_o(dynamic_done_progress),
+    .write_intent_o(unused_dynamic_write_intent),
+    .write_intent_addr_o(unused_dynamic_write_intent_addr),
+    .l1_req_valid_o(dynamic_l1_req_valid),
+    .l1_req_ready_i(dynamic_l1_req_ready),
+    .l1_req_write_o(dynamic_l1_req_write),
+    .l1_req_addr_o(dynamic_l1_req_addr),
+    .l1_req_wdata_o(dynamic_l1_req_wdata),
+    .l1_req_wstrb_o(dynamic_l1_req_wstrb),
+    .l1_rsp_valid_i(dynamic_l1_rsp_valid),
+    .l1_rsp_ready_o(dynamic_l1_rsp_ready),
+    .l1_rsp_rdata_i(dynamic_l1_rsp_rdata),
+    .l1_rsp_status_i(dynamic_l1_rsp_status),
+    .fma0_req_valid_o(dynamic_fma0_req_valid),
+    .fma0_req_ready_i(dynamic_fma0_req_ready),
+    .fma0_req_a_o(dynamic_fma0_req_a),
+    .fma0_req_b_o(dynamic_fma0_req_b),
+    .fma0_req_c_o(dynamic_fma0_req_c),
+    .fma0_req_tag_o(dynamic_fma0_req_tag),
+    .fma0_rsp_valid_i(dynamic_fma0_rsp_valid),
+    .fma0_rsp_ready_o(dynamic_fma0_rsp_ready),
+    .fma0_rsp_result_i(dynamic_fma0_rsp_result),
+    .fma0_rsp_tag_i(dynamic_fma0_rsp_tag),
+    .fma1_req_valid_o(dynamic_fma1_req_valid),
+    .fma1_req_ready_i(dynamic_fma1_req_ready),
+    .fma1_req_a_o(dynamic_fma1_req_a),
+    .fma1_req_b_o(dynamic_fma1_req_b),
+    .fma1_req_c_o(dynamic_fma1_req_c),
+    .fma1_req_tag_o(dynamic_fma1_req_tag),
+    .fma1_rsp_valid_i(dynamic_fma1_rsp_valid),
+    .fma1_rsp_ready_o(dynamic_fma1_rsp_ready),
+    .fma1_rsp_result_i(dynamic_fma1_rsp_result),
+    .fma1_rsp_tag_i(dynamic_fma1_rsp_tag)
   );
 
   npu_complex_fp32_sum_stream u_fp32_sum_stream (

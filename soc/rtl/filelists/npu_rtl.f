@@ -38,6 +38,7 @@ rtl/engines/complex/npu_complex_fp32_mac_stream.sv
 rtl/engines/complex/npu_complex_fp32_sum_stream.sv
 rtl/engines/complex/npu_complex_fp16_sum_stream.sv
 rtl/engines/complex/npu_complex_mixed_fma_stream.sv
+rtl/engines/complex/npu_complex_dynamic_a8_stream.sv
 rtl/engines/complex/npu_complex_rope_pipeline.sv
 rtl/engines/complex/npu_complex_rope_stream.sv
 rtl/engines/complex/npu_complex_engine.sv

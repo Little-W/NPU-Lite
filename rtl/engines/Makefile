@@ -296,6 +296,7 @@ complex:
 		complex/npu_complex_fp32_sum_stream.sv \
 		complex/npu_complex_fp16_sum_stream.sv \
 		complex/npu_complex_mixed_fma_stream.sv \
+		complex/npu_complex_dynamic_a8_stream.sv \
 		complex/npu_complex_rope_pipeline.sv \
 		complex/npu_complex_rope_stream.sv \
 		complex/npu_complex_controller.sv \
@@ -361,6 +362,7 @@ lint: mv-infra-lint
 		complex/npu_complex_fp32_sum_stream.sv \
 		complex/npu_complex_fp16_sum_stream.sv \
 		complex/npu_complex_mixed_fma_stream.sv \
+		complex/npu_complex_dynamic_a8_stream.sv \
 		complex/npu_complex_rope_pipeline.sv \
 		complex/npu_complex_rope_stream.sv \
 		complex/npu_complex_controller.sv \
