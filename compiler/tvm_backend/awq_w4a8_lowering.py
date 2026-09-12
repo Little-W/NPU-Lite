@@ -58,6 +58,8 @@ MQR4_V3_ENTRY_BYTES = 4
 MQR4_V2_STATE_BYTES = 64
 MQR4_V2_SUMMARY_BYTES = 32
 MQR4_V2_DIRECT_SCRATCH_BYTES = 64
+MQR4_TILED_DESC_VERSION = 3
+MQR4_TILED_WIDE_BYTES = 8
 
 
 def pack_mqr4_v2_fixed_profile(
@@ -245,7 +247,7 @@ def mqr4_v2_l1_capacity(k: int, n: int) -> dict[str, int]:
         "activation_codes": k,
         "weights": groups * 1024,
         "profile": MQR4_V2_HEADER_BYTES + groups * min(n, 16) * 8,
-        "wide": min(n, 16) * 16,
+        "wide": min(n, 16) * MQR4_TILED_WIDE_BYTES,
         "common_shifts": min(n, 16),
         # ACCUM reuses the 1x16 Direct engine and therefore needs its compact
         # INT32 C scratch (16 lanes x 4 bytes).  FINAL overwrites the leading
@@ -258,7 +260,8 @@ def mqr4_v2_l1_capacity(k: int, n: int) -> dict[str, int]:
     components["total"] = sum(components.values())
     components["fits_one_mib"] = int(components["total"] <= (1 << 20))
     resident_total = (components["total"] - components["wide"] -
-                      components["common_shifts"] + n * 16 + n)
+                      components["common_shifts"] +
+                      n * MQR4_TILED_WIDE_BYTES + n)
     components["resident_total"] = resident_total
     components["resident_fits_one_mib"] = int(resident_total <= (1 << 20))
     return components
@@ -379,17 +382,19 @@ def build_mqr4_v2_tiled_document(
                "l1", "int8", profile_tile_bytes[tile])
         tensor(f"profile_{tile}", tile_profile_l1,
                "l1", "int4", profile_tile_bytes[tile])
-        tile_wide_l1 = wide_l1 + base * 16 if resident_wide else wide_l1
+        tile_wide_l1 = (wide_l1 + base * MQR4_TILED_WIDE_BYTES
+                        if resident_wide else wide_l1)
         tile_shifts_l1 = shifts_l1 + base if resident_wide else shifts_l1
         tensor(f"wide_{tile}", tile_wide_l1,
-               "l1", "int32", columns * 16)
+               "l1", "int32", columns * MQR4_TILED_WIDE_BYTES)
         tensor(f"shifts_{tile}", tile_shifts_l1,
                "l1", "int8", columns)
         if not resident_wide:
             tensor(f"wide_l1_{tile}_bytes", wide_l1,
-                   "l1", "int8", columns * 16)
-            tensor(f"wide_ddr_{tile}_bytes", wide_spill_ddr + base * 16,
-                   "ddr", "int8", columns * 16)
+                   "l1", "int8", columns * MQR4_TILED_WIDE_BYTES)
+            tensor(f"wide_ddr_{tile}_bytes",
+                   wide_spill_ddr + base * MQR4_TILED_WIDE_BYTES,
+                   "ddr", "int8", columns * MQR4_TILED_WIDE_BYTES)
             tensor(f"shifts_l1_{tile}_bytes", shifts_l1,
                    "l1", "int8", columns)
             tensor(f"shifts_ddr_{tile}_bytes", shift_spill_ddr + base,
@@ -436,7 +441,7 @@ def build_mqr4_v2_tiled_document(
             "name": f"{name}_{phase_name}_{tile}", "engine": "matrix",
             "opcode": "MQR4_GEMM", "depends_on": depends,
             "fields": {"common": dict(matrix_common), "matrix": {
-                "descriptor_version": 2,
+                "descriptor_version": MQR4_TILED_DESC_VERSION,
                 "descriptor_addr": descriptor_ddr + 256 * descriptor_index,
                 "n": n, "k": k, "phase": phase_name,
                 "profile_entry_bytes": profile_entry_bytes,
@@ -485,7 +490,10 @@ def build_mqr4_v2_tiled_document(
             buffer_consumer[buffer_index] = f"{name}_accum_{tile}"
         previous = f"{name}_accum_{tile}"
         if not resident_wide:
-            for suffix, count in (("wide", columns * 16), ("shifts", columns)):
+            for suffix, count in (
+                ("wide", columns * MQR4_TILED_WIDE_BYTES),
+                ("shifts", columns),
+            ):
                 op = {
                     "name": f"{name}_dma_{suffix}_spill_{tile}", "engine": "dma",
                     "opcode": "COPY_1D", "depends_on": [previous],
@@ -506,7 +514,10 @@ def build_mqr4_v2_tiled_document(
     for tile in range(tiles):
         columns = min(16, n - tile * 16)
         if not resident_wide:
-            for suffix, count in (("wide", columns * 16), ("shifts", columns)):
+            for suffix, count in (
+                ("wide", columns * MQR4_TILED_WIDE_BYTES),
+                ("shifts", columns),
+            ):
                 op = {
                     "name": f"{name}_dma_{suffix}_reload_{tile}", "engine": "dma",
                     "opcode": "COPY_1D", "depends_on": [previous],

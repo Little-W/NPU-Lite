@@ -1252,6 +1252,85 @@ static npu_status_t npu_matrix_mqr4_read_wide(
     return NPU_STATUS_SUCCESS;
 }
 
+/* Descriptor v3 matches the RTL accumulator width and stores one signed
+ * 64-bit L1 beat per tile column.  Version 2 keeps the original 128-bit ABI
+ * so existing packages remain executable. */
+static npu_status_t npu_matrix_mqr4_tiled_write_wide(
+    npu_model_t *model,
+    const npu_matrix_mqr4_desc_t *desc,
+    uint32_t column,
+    npu_matrix_mqr4_wide_t value)
+{
+    uint64_t raw;
+    uint64_t offset;
+    uint32_t byte;
+    npu_status_t status;
+
+    if (desc->descriptor_version !=
+            NPU_MATRIX_MQR4_DESC_VERSION_COMPACT_WIDE) {
+        return npu_matrix_mqr4_write_wide(
+            model, &desc->wide_accumulators, column, value);
+    }
+    if (value < (npu_matrix_mqr4_wide_t)INT64_MIN ||
+        value > (npu_matrix_mqr4_wide_t)INT64_MAX) {
+        return NPU_STATUS_NUMERIC_EXCEPTION;
+    }
+    raw = (uint64_t)(int64_t)value;
+    offset = (uint64_t)column * NPU_MATRIX_MQR4_COMPACT_WIDE_BYTES;
+    if (offset > desc->wide_accumulators.region_bytes ||
+        NPU_MATRIX_MQR4_COMPACT_WIDE_BYTES >
+            desc->wide_accumulators.region_bytes - offset ||
+        UINT64_MAX - desc->wide_accumulators.addr < offset) {
+        return NPU_STATUS_ADDR_FAULT;
+    }
+    for (byte = 0u; byte < NPU_MATRIX_MQR4_COMPACT_WIDE_BYTES; byte++) {
+        status = npu_memory_write_u8(
+            model, desc->wide_accumulators.space,
+            desc->wide_accumulators.addr + offset + byte,
+            (uint8_t)(raw >> (byte * 8u)));
+        if (status != NPU_STATUS_SUCCESS) return status;
+    }
+    return NPU_STATUS_SUCCESS;
+}
+
+static npu_status_t npu_matrix_mqr4_tiled_read_wide(
+    const npu_model_t *model,
+    const npu_matrix_mqr4_desc_t *desc,
+    uint32_t column,
+    npu_matrix_mqr4_wide_t *value)
+{
+    uint64_t raw = 0u;
+    uint64_t offset;
+    uint32_t byte;
+    uint8_t part;
+    npu_status_t status;
+
+    if (desc->descriptor_version !=
+            NPU_MATRIX_MQR4_DESC_VERSION_COMPACT_WIDE) {
+        return npu_matrix_mqr4_read_wide(
+            model, &desc->wide_accumulators, column, value);
+    }
+    offset = (uint64_t)column * NPU_MATRIX_MQR4_COMPACT_WIDE_BYTES;
+    if (value == (npu_matrix_mqr4_wide_t *)0 ||
+        offset > desc->wide_accumulators.region_bytes ||
+        NPU_MATRIX_MQR4_COMPACT_WIDE_BYTES >
+            desc->wide_accumulators.region_bytes - offset ||
+        UINT64_MAX - desc->wide_accumulators.addr < offset) {
+        return NPU_STATUS_ADDR_FAULT;
+    }
+    for (byte = 0u; byte < NPU_MATRIX_MQR4_COMPACT_WIDE_BYTES; byte++) {
+        status = npu_memory_read_u8(
+            model, desc->wide_accumulators.space,
+            desc->wide_accumulators.addr + offset + byte, &part);
+        if (status != NPU_STATUS_SUCCESS) return status;
+        raw |= (uint64_t)part << (byte * 8u);
+    }
+    *value = (raw & (UINT64_C(1) << 63u)) == 0u
+        ? (npu_matrix_mqr4_wide_t)raw
+        : -1 - (npu_matrix_mqr4_wide_t)(~raw);
+    return NPU_STATUS_SUCCESS;
+}
+
 static npu_status_t npu_matrix_mqr4_read_float(
     const npu_model_t *model,
     npu_space_t space,
@@ -1392,7 +1471,9 @@ static npu_status_t npu_matrix_mqr4_read_weight(
     uint64_t lane = column % 16u;
     uint64_t panel = (uint64_t)group * n_tiles + tile;
 
-    if (desc->descriptor_version == NPU_MATRIX_MQR4_DESC_VERSION_TILED) {
+    if (desc->descriptor_version == NPU_MATRIX_MQR4_DESC_VERSION_TILED ||
+        desc->descriptor_version ==
+            NPU_MATRIX_MQR4_DESC_VERSION_COMPACT_WIDE) {
         if (column < desc->tile_column_base ||
             column >= desc->tile_column_base + desc->tile_columns) {
             return NPU_STATUS_BAD_DESC;
@@ -2373,7 +2454,9 @@ static npu_status_t npu_matrix_mqr4_tiled_validate(
 
     if (model == (const npu_model_t *)0 ||
         desc == (const npu_matrix_mqr4_desc_t *)0 ||
-        desc->descriptor_version != NPU_MATRIX_MQR4_DESC_VERSION_TILED ||
+        (desc->descriptor_version != NPU_MATRIX_MQR4_DESC_VERSION_TILED &&
+         desc->descriptor_version !=
+             NPU_MATRIX_MQR4_DESC_VERSION_COMPACT_WIDE) ||
         desc->phase == NPU_MATRIX_MQR4_PHASE_PREP ||
         desc->phase > NPU_MATRIX_MQR4_PHASE_FINAL ||
         desc->rows != 1u || desc->n == 0u || desc->k < 256u ||
@@ -2409,11 +2492,17 @@ static npu_status_t npu_matrix_mqr4_tiled_validate(
         return NPU_STATUS_BAD_DESC;
     }
     group_count = desc->k / NPU_MATRIX_MQR4_GROUP_SIZE;
+    {
+    uint64_t wide_bytes_per_column =
+        desc->descriptor_version ==
+                NPU_MATRIX_MQR4_DESC_VERSION_COMPACT_WIDE
+            ? NPU_MATRIX_MQR4_COMPACT_WIDE_BYTES
+            : NPU_MATRIX_MQR4_WIDE_BYTES;
     if (desc->phase == NPU_MATRIX_MQR4_PHASE_ACCUM &&
         (desc->activation_codes.region_bytes < desc->k ||
          desc->common_shifts.region_bytes < desc->tile_columns ||
          desc->wide_accumulators.region_bytes <
-             (uint64_t)desc->tile_columns * NPU_MATRIX_MQR4_WIDE_BYTES)) {
+             (uint64_t)desc->tile_columns * wide_bytes_per_column)) {
         return NPU_STATUS_BAD_DESC;
     }
     if (desc->phase == NPU_MATRIX_MQR4_PHASE_REDUCE &&
@@ -2424,8 +2513,9 @@ static npu_status_t npu_matrix_mqr4_tiled_validate(
         (desc->output.region_bytes < (uint64_t)desc->tile_columns * 2u ||
          desc->common_shifts.region_bytes < desc->tile_columns ||
          desc->wide_accumulators.region_bytes <
-             (uint64_t)desc->tile_columns * NPU_MATRIX_MQR4_WIDE_BYTES)) {
+             (uint64_t)desc->tile_columns * wide_bytes_per_column)) {
         return NPU_STATUS_BAD_DESC;
+    }
     }
     if (desc->phase != NPU_MATRIX_MQR4_PHASE_ACCUM) {
         return npu_matrix_mqr4_state_check(model, desc);
@@ -2592,8 +2682,8 @@ static npu_status_t npu_matrix_mqr4_tiled_accum_direct(
             model, NPU_SPACE_L1, desc->common_shifts.addr + lane,
             shifts[lane]);
         if (status != NPU_STATUS_SUCCESS) return status;
-        status = npu_matrix_mqr4_write_wide(
-            model, &desc->wide_accumulators, lane, accumulators[lane]);
+        status = npu_matrix_mqr4_tiled_write_wide(
+            model, desc, lane, accumulators[lane]);
         if (status != NPU_STATUS_SUCCESS) return status;
         if (shifts[lane] > tile_shift) tile_shift = shifts[lane];
     }
@@ -2760,8 +2850,8 @@ static npu_status_t npu_matrix_mqr4_tiled_accum(
             model, NPU_SPACE_L1, desc->common_shifts.addr + local_column,
             weight_common_shift);
         if (status != NPU_STATUS_SUCCESS) return status;
-        status = npu_matrix_mqr4_write_wide(
-            model, &desc->wide_accumulators, local_column,
+        status = npu_matrix_mqr4_tiled_write_wide(
+            model, desc, local_column,
             weight_accumulator);
         if (status != NPU_STATUS_SUCCESS) return status;
         if (weight_common_shift > tile_shift) tile_shift = weight_common_shift;
@@ -2772,8 +2862,8 @@ static npu_status_t npu_matrix_mqr4_tiled_accum(
         npu_matrix_mqr4_wide_t raw;
         npu_matrix_mqr4_wide_t aligned;
         uint8_t shift;
-        status = npu_matrix_mqr4_read_wide(
-            model, &desc->wide_accumulators, local_column, &raw);
+        status = npu_matrix_mqr4_tiled_read_wide(
+            model, desc, local_column, &raw);
         if (status != NPU_STATUS_SUCCESS) return status;
         status = npu_memory_read_u8(
             model, NPU_SPACE_L1,
@@ -3022,8 +3112,8 @@ static npu_status_t npu_matrix_mqr4_tiled_final(
         uint8_t common_shift;
         int64_t rounded;
         int32_t code;
-        status = npu_matrix_mqr4_read_wide(
-            model, &desc->wide_accumulators, local_column, &raw);
+        status = npu_matrix_mqr4_tiled_read_wide(
+            model, desc, local_column, &raw);
         if (status != NPU_STATUS_SUCCESS) return status;
         status = npu_memory_read_u8(
             model, NPU_SPACE_L1,

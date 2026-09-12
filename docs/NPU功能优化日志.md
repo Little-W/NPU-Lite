@@ -3776,3 +3776,33 @@ bit-exact 用例，二者均经过真实 8 物理 PE Direct 子任务。CModel �
   126 LUT、203 FF，100 MHz setup 仍全部通过。当前距离 2.7 token/s 的 37,037,037-cycle
   门槛还差 **974,586 cycle**，下一阶段继续消除 Matrix FINAL/Complex epilogue 与相邻
   Linear 首 payload 之间的串行尾部，不能用增加 PE 替代访存和流水优化。
+
+## 2026-09-13：MQR4 descriptor v3 紧凑宽状态与 2.7 token/s 阶段闭环
+
+- MQR4 的 common-exponent 累加器在真实 Qwen2.5 profile 下已经严格收敛到 signed 64 bit，
+  descriptor v2 却仍为每个输出列保存 low64 和冗余的符号扩展 high64。新增 descriptor v3
+  将外置宽状态改成每列一个 64-bit beat；v2 的 16 B/列布局和高位符号扩展检查继续保留，
+  driver、assembler、CModel 与 RTL 均可解码旧制品。v3 遇到超出 signed 64-bit 的结果会拒绝
+  写入，不能静默截断。
+- 编译器的正式 MQR4 图、SoC package 和 native chat runtime 统一发出 v3 descriptor，并将
+  resident/spill wide 区域从 16 B/列缩为 8 B/列。该修改保持 W4 code/zero point、24-bit
+  multiplier、公共指数宽累加和末端一次 RNE 的数值合同不变。
+- RTL `K=256,N=17` 定向对照中，16 列 ACCUM 从 701 降至 **653 cycle**，FINAL 从 208
+  降至 **160 cycle**，均为每列 3 cycle；REDUCE 保持不变。dense shift=64、Direct 复用和
+  compact-wide 结果均与 golden 一致。driver、CModel **44/44** 和 19 项相关 compiler/SoC
+  package 回归通过。
+- 同一 v20 package、“你好”和固定采样参数仍输出 token **108386/6313**（“你好！”）。日志为
+  `.work/logs/qwen25_cmodel_mqr4_desc_v3_compactwide_cycle_first_20260913.log` 与
+  `.work/logs/qwen25_cmodel_mqr4_desc_v3_compactwide_cycle_two_20260913.log`。相邻 token 差分
+  从 38,011,623 降至 **36,633,543 cycle**，减少 1,378,080 cycle（3.63%），100 MHz 下为
+  **2.7297 token/s**，越过 2.7 token/s 的短稳态 decode 阶段门槛。
+- decode DDR read 保持 **265,470,976 B**，DMA active 保持 **35,405,070 cycle**；按总程序
+  周期折算为 7.247 B/cycle，即 64-bit DDR 峰值的 **90.58%**。计算窗口内 PE slot 利用率
+  保持 **100%**，计入 DDR 等待后的全 token slot 利用率从约 40.61% 提高至 **42.14%**。
+  这说明当前木桶仍是权重/profile DMA；不能把局部 100% 当作全程 95% 已完成。
+- `xc7a200t-3`、10 ns、0.2 ns uncertainty 的 fresh Matrix 顶层 OOC 为 **75,828 LUT、
+  60,797 FF、5 RAMB36、46 DSP，WNS +0.355 ns**。相对上一基线 76,406 LUT 减少 578 LUT，
+  100 MHz 时序保持通过；Matrix 仍高于 60k LUT 面积目标。
+- 本结果完成的是完整模型相邻 token 的 CModel 周期和文字正确性检查。1024-token 三轮中文
+  对话、高精度量化的长期语义稳定性、Complex 计算窗口 95% 以及启用 DDR timing 的 SoC
+  2.1 token/s 仍须分别验收，不能由两 token 差分外推为最终完成。

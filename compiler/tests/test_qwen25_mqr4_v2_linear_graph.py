@@ -68,7 +68,7 @@ class Qwen25Mqr4V2LinearGraphTests(unittest.TestCase):
         matrix = [item for item in compiled if item.engine_opcode == 0x47]
         self.assertTrue(matrix)
         self.assertTrue(all(item.opcode == 48 for item in matrix))
-        self.assertTrue(all(item.descriptor[:4] == bytes((2, 2, 0, 1))
+        self.assertTrue(all(item.descriptor[:4] == bytes((3, 2, 0, 1))
                             for item in matrix))
         self.assertTrue(all(struct.unpack_from("<I", item.descriptor, 0xB4)[0] == 0
                             for item in matrix))
@@ -105,11 +105,11 @@ class Qwen25Mqr4V2LinearGraphTests(unittest.TestCase):
             set(item["fields"]["matrix"]["descriptor_version"]
                 for item in document["operations"]
                 if item["opcode"] == "MQR4_GEMM"),
-            {2},
+            {3},
         )
         for row in metadata["layouts"]:
             self.assertEqual(row["bytes"]["output"], row["n"] * 2)
-            self.assertEqual(row["bytes"]["wide"], row["n"] * 16)
+            self.assertEqual(row["bytes"]["wide"], row["n"] * 8)
         # Largest decoder shapes explicitly exercise both L1 pressure cases.
         self.assertTrue(any(row["k"] == 4864 and row["n"] == 896
                             for row in metadata["layouts"]))

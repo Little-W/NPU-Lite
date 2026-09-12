@@ -1,4 +1,4 @@
-/* Executable tiled MQR4 v2 controller.  Each 128-element W4A8 group is
+/* Executable tiled MQR4 controller.  Each 128-element W4A8 group is
  * evaluated by the existing Direct engine; this controller only performs
  * zero-point correction, shared scale multiplication and wide accumulation. */
 module npu_matrix_mqr4_controller (
@@ -59,7 +59,7 @@ module npu_matrix_mqr4_controller (
   logic [47:0] fault_q;
   logic [63:0] progress_q;
 
-  logic desc_valid, desc_first, desc_last;
+  logic desc_valid, desc_first, desc_last, desc_compact_wide;
   logic [1:0] desc_phase;
   logic [31:0] desc_n, desc_k, desc_tile_base, desc_tile_cols;
   logic [31:0] desc_total_tiles;
@@ -100,10 +100,9 @@ module npu_matrix_mqr4_controller (
   logic [30:0] weight_multiplier_q [0:15];
   logic [7:0] weight_shift_q [0:15];
   logic signed [7:0] weight_zero_q [0:15];
-  /* The external MQR4 state ABI retains two 64-bit beats per column, but the
-   * profiled W4A8 bound fits a signed 64-bit common-exponent accumulator.  The
-   * high beat is therefore only a checked sign extension, not another 64 bits
-   * of arithmetic state. */
+  /* Version 2 retains two 64-bit beats per column.  Version 3 stores the same
+   * profiled signed 64-bit accumulator in one beat, removing redundant sign
+   * extension traffic without changing the arithmetic. */
   logic signed [63:0] wide_q [0:15];
   logic [7:0] common_shift_q [0:15];
   logic [7:0] tile_shift_q, summary_shift_q, global_shift_q;
@@ -202,6 +201,7 @@ module npu_matrix_mqr4_controller (
   /* verilator lint_off PINCONNECTEMPTY */
   npu_matrix_mqr4_desc_decode u_desc_decode (
     .desc_i(desc_q), .valid_o(desc_valid), .v2_o(),
+    .compact_wide_o(desc_compact_wide),
     .phase_o(desc_phase), .first_o(desc_first), .last_o(desc_last),
     .rows_o(), .n_o(desc_n), .k_o(desc_k),
     .tile_base_o(desc_tile_base), .tile_cols_o(desc_tile_cols),
@@ -796,9 +796,28 @@ module npu_matrix_mqr4_controller (
           end
         end
         WIDE_LO: begin
-          mem_addr_q <= wide_addr+({15'd0,column_q}<<4)+20'd8;
-          mem_wdata_q <= {64{wide_q[column_q[3:0]][63]}};
-          mem_resume_q <= WIDE_HI;
+          if (desc_compact_wide) begin
+            if (column_q+1'b1 >= desc_tile_cols) begin
+              column_q <= 0;
+              shift_byte_address <= shift_addr;
+              mem_addr_q <= {shift_addr[19:3],3'd0};
+              mem_wdata_q <= 64'(common_shift_q[0]) <<
+                (shift_addr[2:0]*8);
+              mem_wstrb_q <= 8'b1 << shift_addr[2:0];
+              mem_resume_q <= SHIFT_WR;
+            end else begin
+              column_q <= column_q+1'b1;
+              mem_addr_q <= wide_addr+
+                ({15'd0,column_q+1'b1}<<3);
+              mem_wdata_q <= wide_q[column_q[3:0]+1'b1][63:0];
+              mem_wstrb_q <= 8'hff;
+              mem_resume_q <= WIDE_LO;
+            end
+          end else begin
+            mem_addr_q <= wide_addr+({15'd0,column_q}<<4)+20'd8;
+            mem_wdata_q <= {64{wide_q[column_q[3:0]][63]}};
+            mem_resume_q <= WIDE_HI;
+          end
           state_q <= MEM_REQ;
         end
         WIDE_HI: begin
@@ -1071,17 +1090,34 @@ module npu_matrix_mqr4_controller (
           end else begin
             shift_second_q <= 1'b0;
             scale_lane_q <= 0;
-            mem_addr_q <= wide_addr+({15'd0,column_q}<<4);
+            mem_addr_q <= wide_addr+
+              (desc_compact_wide
+                ? ({15'd0,column_q}<<3)
+                : ({15'd0,column_q}<<4));
             mem_resume_q <= FIN_WIDE0;
             state_q <= MEM_REQ;
           end
         end
         FIN_WIDE0: begin
           wide_q[column_q[3:0]+{1'b0,scale_lane_q}][63:0] <= mem_rdata_q;
-          mem_addr_q <= wide_addr+
-            (({15'd0,column_q}+20'(scale_lane_q))<<4)+20'd8;
-          mem_resume_q <= FIN_WIDE1;
-          state_q <= MEM_REQ;
+          if (desc_compact_wide) begin
+            if (column_q+scale_lane_q+1 >= desc_tile_cols ||
+                {1'b0,scale_lane_q}+1'b1 >= SCALE_LANE_COUNT) begin
+              scale_lane_q <= 0;
+              state_q <= FIN_ALIGN;
+            end else begin
+              scale_lane_q <= scale_lane_q+1'b1;
+              mem_addr_q <= wide_addr+
+                (({15'd0,column_q}+20'(scale_lane_q)+1'b1)<<3);
+              mem_resume_q <= FIN_WIDE0;
+              state_q <= MEM_REQ;
+            end
+          end else begin
+            mem_addr_q <= wide_addr+
+              (({15'd0,column_q}+20'(scale_lane_q))<<4)+20'd8;
+            mem_resume_q <= FIN_WIDE1;
+            state_q <= MEM_REQ;
+          end
         end
         FIN_WIDE1: begin
           if (mem_rdata_q !=

@@ -293,6 +293,7 @@ module tb_external_desc_scheduler_integration;
   /* Check the exact scheduler output against the Matrix engine's v2 decoder. */
   npu_matrix_mqr4_desc_decode mqr4_decode (
     .desc_i(matrix_seen_desc_q), .valid_o(mqr4_decode_valid), .v2_o(),
+    .compact_wide_o(),
     .phase_o(), .first_o(), .last_o(), .rows_o(), .n_o(), .k_o(),
     .tile_base_o(), .tile_cols_o(), .total_tiles_o(), .source_addr_o(),
     .weights_addr_o(), .profile_addr_o(), .output_addr_o(),

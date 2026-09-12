@@ -658,7 +658,9 @@ static npu_status_t npu_wire_decode_common(
     if ((common->desc_version != limits->desc_version &&
          !(cmd->engine == NPU_ENGINE_MATRIX &&
            cmd->opcode == NPU_MATRIX_MQR4_GEMM &&
-           common->desc_version == NPU_MATRIX_MQR4_DESC_VERSION_TILED)) ||
+           (common->desc_version == NPU_MATRIX_MQR4_DESC_VERSION_TILED ||
+            common->desc_version ==
+                NPU_MATRIX_MQR4_DESC_VERSION_COMPACT_WIDE))) ||
         common->desc_type != (uint8_t)cmd->engine ||
         common->desc_bytes != expected ||
         (common->numeric_cfg & 0xfffe0000u) != 0u ||
@@ -1813,7 +1815,9 @@ static npu_status_t npu_wire_decode_matrix_mqr4(
         (1u << 12u);
     uint32_t spaces = npu_wire_u32(wire, 0xb4u);
     uint32_t phase_flags = npu_wire_u32(wire, 0x5cu);
-    uint8_t tiled = common->desc_version == NPU_MATRIX_MQR4_DESC_VERSION_TILED;
+    uint8_t tiled =
+        common->desc_version == NPU_MATRIX_MQR4_DESC_VERSION_TILED ||
+        common->desc_version == NPU_MATRIX_MQR4_DESC_VERSION_COMPACT_WIDE;
     npu_status_t status;
 
     if (common->numeric_cfg != numeric_required ||

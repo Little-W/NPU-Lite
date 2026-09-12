@@ -3095,7 +3095,7 @@ private:
       const std::size_t profile_l1 =
           weight_l1 + group_count * 1024U;
       npu_drv_mqr4_desc_fields_t fields{};
-      fields.descriptor_version = NPU_DRV_MQR4_DESC_VERSION_TILED;
+      fields.descriptor_version = NPU_DRV_MQR4_DESC_VERSION_COMPACT_WIDE;
       fields.first_tile = first;
       fields.last_tile = last;
       fields.source_addr = kMqr4SourceL1;
@@ -3105,7 +3105,7 @@ private:
           (tile & 1U) == 0U ? kMqr4OutputL1 : kMqr4OutputL1Alt);
       fields.activation_codes_addr = kMqr4CodesL1;
       fields.wide_accumulators_addr = static_cast<std::uint32_t>(
-          kMqr4WideL1 + base * 16U);
+          kMqr4WideL1 + base * NPU_DRV_MQR4_COMPACT_WIDE_BYTES);
       fields.common_shifts_addr = static_cast<std::uint32_t>(
           kMqr4ShiftL1 + base);
       fields.output_scale_addr = kMqr4OutputScaleL1;
@@ -3114,7 +3114,8 @@ private:
       fields.profile_bytes = artifact.profile_tile_bytes[tile];
       fields.output_bytes = 64U;
       fields.activation_codes_bytes = inner;
-      fields.wide_accumulators_bytes = tile_columns * 16U;
+      fields.wide_accumulators_bytes =
+          tile_columns * NPU_DRV_MQR4_COMPACT_WIDE_BYTES;
       fields.common_shifts_bytes = static_cast<std::uint32_t>(tile_columns);
       fields.output_scale_bytes = sizeof(float);
       fields.n = static_cast<std::uint32_t>(columns);
@@ -3197,7 +3198,8 @@ private:
             kMqr4WideL1 ||
         kMqr4SummaryL1 + artifact.tiles * NPU_DRV_MQR4_SUMMARY_BYTES >
             kMqr4WideL1 ||
-        kMqr4WideL1 + columns * 16U > kMqr4ShiftL1 ||
+        kMqr4WideL1 + columns * NPU_DRV_MQR4_COMPACT_WIDE_BYTES >
+            kMqr4ShiftL1 ||
         kMqr4ShiftL1 + columns > kMqr4OutputL1 ||
         kMqr4Fp32OutputL1Alt + 64U > NPU_REF_L1_BYTES) {
       fail("MQR4 v2 tile working set exceeds the 1 MiB L1 layout");

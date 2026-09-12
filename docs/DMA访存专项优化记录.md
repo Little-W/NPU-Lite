@@ -495,3 +495,20 @@ Qwen2.5 v20 compact-v3 的 position-30 decode 保持 265,470,976 B DDR read，DM
 **597 LUT / 774 FF / WNS +2.105 ns**，arbiter 为 **211 LUT / 19 FF / WNS +5.751 ns**；
 相对四项窗口合计增加 126 LUT、203 FF。当前读写仍互斥；后续全双工必须拆分读写请求队列、
 响应 credit 和 owner，不能仅靠继续增加读 outstanding 得到。
+
+## 26. MQR4 宽累加状态 64-bit 紧凑 ABI
+
+descriptor v3 将 MQR4 每输出列的外置 common-exponent state 从“low64 + 符号扩展 high64”
+收缩为一个 signed 64-bit beat。编译器按 8 B/列分配 L1 resident/spill 区，RTL ACCUM 只写
+low64，FINAL 只读 low64；旧 descriptor v2 的 16 B/列格式继续兼容。真实 profile 的范围证明
+和运行时越界拒绝共同保证该变化不会把 128-bit 数值静默截断。
+
+16 列 RTL 微基准中，ACCUM 的状态写回减少 48 cycle，FINAL 的状态读取减少 48 cycle；两端
+均为每列 3 cycle。完整 Qwen2.5 decode 中，流水重叠后净减少 **1,378,080 cycle**，程序周期
+从 38,011,623 降为 **36,633,543**，达到 **2.7297 token/s**。DDR payload 没有变化：仍读取
+265,470,976 B，DMA active 为 35,405,070 cycle；收益来自 L1 状态访问和 Matrix 控制尾部缩短。
+
+按完整程序周期计，DDR 有效吞吐为 **7.247 B/cycle（90.58%）**；按 DMA active 区间计仍为
+7.498 B/cycle（93.73%）。前者用于全 token DDR 利用率门禁，后者用于读引擎自身效率诊断。
+当前 decode 没有 DDR write，因此这项结果不能验证读写全双工。后续必须在含 KV/result writeback
+的 SoC workload 上验证独立 AR/R 与 AW/W/B 队列，并继续以方向性字节和 active-cycle 计数器验收。

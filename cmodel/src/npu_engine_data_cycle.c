@@ -1240,7 +1240,9 @@ static void npu_engine_data_prepare_compute(
             uint64_t physical_columns;
 
             if (mqr4->descriptor_version ==
-                    NPU_MATRIX_MQR4_DESC_VERSION_TILED) {
+                    NPU_MATRIX_MQR4_DESC_VERSION_TILED ||
+                mqr4->descriptor_version ==
+                    NPU_MATRIX_MQR4_DESC_VERSION_COMPACT_WIDE) {
                 physical_columns = npu_engine_data_ceil_div(
                     mqr4->tile_columns, 4u);
                 if (mqr4->phase == NPU_MATRIX_MQR4_PHASE_ACCUM) {
@@ -1267,6 +1269,14 @@ static void npu_engine_data_prepare_compute(
                                 group_count - 1u, steady_interval));
                     }
                     groups = npu_engine_data_add_limit(groups, 12u);
+                    if (mqr4->descriptor_version ==
+                            NPU_MATRIX_MQR4_DESC_VERSION_COMPACT_WIDE) {
+                        uint64_t saved_wide_cycles =
+                            npu_engine_data_mul_limit(
+                                mqr4->tile_columns, 3u);
+                        groups = groups > saved_wide_cycles
+                            ? groups - saved_wide_cycles : 1u;
+                    }
                 } else if (mqr4->phase == NPU_MATRIX_MQR4_PHASE_REDUCE) {
                     groups = npu_engine_data_add_limit(
                         npu_engine_data_ceil_div(mqr4->total_tiles, 8u),
@@ -1277,6 +1287,14 @@ static void npu_engine_data_prepare_compute(
                         npu_engine_data_add_limit(
                             npu_engine_data_mul_limit(physical_columns, 6u),
                             9u));
+                    if (mqr4->descriptor_version ==
+                            NPU_MATRIX_MQR4_DESC_VERSION_COMPACT_WIDE) {
+                        uint64_t saved_wide_cycles =
+                            npu_engine_data_mul_limit(
+                                mqr4->tile_columns, 3u);
+                        groups = groups > saved_wide_cycles
+                            ? groups - saved_wide_cycles : 1u;
+                    }
                 } else {
                     groups = 0u;
                 }

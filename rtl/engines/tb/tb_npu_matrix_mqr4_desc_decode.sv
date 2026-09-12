@@ -4,6 +4,7 @@ module tb_npu_matrix_mqr4_desc_decode;
   logic [2047:0] desc;
   logic valid;
   logic v2;
+  logic compact_wide;
   logic [1:0] phase;
   logic first;
   logic last;
@@ -16,7 +17,9 @@ module tb_npu_matrix_mqr4_desc_decode;
   logic [31:0] state_bytes, summary_bytes, summary_stride;
 
   npu_matrix_mqr4_desc_decode dut (
-    .desc_i(desc), .valid_o(valid), .v2_o(v2), .phase_o(phase),
+    .desc_i(desc), .valid_o(valid), .v2_o(v2),
+    .compact_wide_o(compact_wide),
+    .phase_o(phase),
     .first_o(first), .last_o(last), .rows_o(rows), .n_o(n), .k_o(k),
     .tile_base_o(tile_base), .tile_cols_o(tile_cols),
     .total_tiles_o(total_tiles), .source_addr_o(source_addr),
@@ -93,11 +96,21 @@ module tb_npu_matrix_mqr4_desc_decode;
     desc[32 +: 1] = 1'b1;
     check_valid(1'b0, "ddr_operand_rejected");
     desc[32 +: 1] = 1'b0;
+    desc[7:0] = 8'd3;
+    put64(136, 64'd128);
+    check_valid(1'b1, "v3_compact_wide");
+    if (v2 || !compact_wide)
+      $fatal(1, "MQR4 v3 version decode v2=%0b compact=%0b",
+             v2, compact_wide);
+    put64(136, 64'd127);
+    check_valid(1'b0, "v3_compact_wide_short");
+    desc[7:0] = 8'd2;
+    put64(136, 64'd256);
     put32(88, 32'd0);
     check_valid(1'b0, "prep_rejected");
     put32(88, 32'd4);
     check_valid(1'b0, "invalid_phase_rejected");
-    $display("PASS: MQR4 v2 descriptor decode and L1 boundary");
+    $display("PASS: MQR4 v2/v3 descriptor decode and L1 boundary");
     $finish;
   end
 endmodule

@@ -746,7 +746,7 @@ class AwqW4A8LoweringTests(unittest.TestCase):
                              or "shifts_spill" in name
                              or "shifts_reload" in name for name in names))
         self.assertEqual(document["tensors"]["wide_0"]["addr"], 0x15000)
-        self.assertEqual(document["tensors"]["wide_1"]["addr"], 0x15100)
+        self.assertEqual(document["tensors"]["wide_1"]["addr"], 0x15080)
         self.assertEqual(document["tensors"]["shifts_0"]["addr"], 0x15200)
         self.assertEqual(document["tensors"]["shifts_1"]["addr"], 0x15210)
         self.assertLess(names.index("n17k256_accum_1"),

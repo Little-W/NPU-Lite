@@ -4,6 +4,7 @@
  * PEs behind a sixteen-lane logical interface; MQR4 must issue the existing
  * Direct W4A8 path rather than instantiate a second multiply array. */
 module tb_npu_matrix_mqr4_engine;
+  integer cycle_count;
   import npu_engine_pkg::*;
 
   localparam integer MEM_BYTES = 4096;
@@ -324,7 +325,7 @@ module tb_npu_matrix_mqr4_engine;
   );
     begin
       desc = '0;
-      put8('h00,8'd2); put8('h01,8'd2); put16('h02,16'd256);
+      put8('h00,8'd3); put8('h01,8'd2); put16('h02,16'd256);
       put64('h08,64'd0); put64('h10,64'(WEIGHT_BASE));
       put64('h18,64'(PROFILE_BASE)); put64('h20,64'(SCRATCH_BASE));
       put64('h28,64'(ACT_BASE)); put64('h30,64'(wide_base));
@@ -334,7 +335,7 @@ module tb_npu_matrix_mqr4_engine;
       put32('h58,32'(phase)); put32('h5c,32'(phase_flags));
       put64('h60,64'd1024); put64('h68,64'd2048);
       put64('h70,64'(64+2*columns*8)); put64('h78,64'd64);
-      put64('h80,64'd256); put64('h88,64'(columns*16));
+      put64('h80,64'd256); put64('h88,64'(columns*8));
       put64('h90,64'(shift_base)); put64('h98,64'd0);
       put64('ha0,64'(SCALE_BASE)); put32('ha8,32'(columns));
       put32('hac,32'd0); put32('hb0,32'd4); put32('hb4,32'd0);
@@ -346,12 +347,14 @@ module tb_npu_matrix_mqr4_engine;
 
   task automatic submit_success(input integer expected_progress);
     integer timeout;
+    integer start_cycle;
     begin
       timeout = 0;
       while (!task_ready && timeout < 1000) begin
         @(posedge clk); timeout++;
       end
       if (!task_ready) $fatal(1,"MQR4 task ready timeout");
+      start_cycle = cycle_count;
       @(negedge clk); task_valid = 1'b1;
       @(negedge clk); task_valid = 1'b0;
       timeout = 0;
@@ -364,6 +367,9 @@ module tb_npu_matrix_mqr4_engine;
                done_fault_addr,dut.u_mqr4_controller.state_q);
       if (done_progress != 64'(expected_progress))
         $fatal(1,"MQR4 progress=%0d expected=%0d",done_progress,expected_progress);
+      $display("MQR4_PHASE_CYCLES version=%0d phase=%0d columns=%0d cycles=%0d",
+               desc[7:0], desc['h58*8 +: 32], desc['h54*8 +: 32],
+               cycle_count-start_cycle);
       @(posedge clk);
     end
   endtask
@@ -407,7 +413,7 @@ module tb_npu_matrix_mqr4_engine;
   initial begin
     integer maximum;
     integer expected;
-    clk = 1'b0; reset_n = 1'b0; task_valid = 1'b0;
+    clk = 1'b0; reset_n = 1'b0; task_valid = 1'b0; cycle_count = 0;
     opcode = NPU_MATRIX_MQR4_GEMM; command_id = 12'h447; desc = '0;
     for (integer index=0; index<MEM_BYTES; index++) l1.mem[index] = 8'd0;
     repeat (5) @(posedge clk); reset_n = 1'b1;
@@ -479,7 +485,7 @@ module tb_npu_matrix_mqr4_engine;
     if (direct_task_count != 4 || pe_issue_count == 0)
       $fatal(1,"MQR4 did not reuse Direct array direct=%0d pe_issue=%0d",
              direct_task_count,pe_issue_count);
-    $display("PASS: MQR4 K=256 N=17 nonzero-zp Direct reuse direct=%0d pe_issue=%0d shift=%0d",
+    $display("PASS: MQR4 v3 compact-wide K=256 N=17 Direct reuse direct=%0d pe_issue=%0d shift=%0d",
              direct_task_count,pe_issue_count,expected_shift);
 
     /* A dense high-amplitude row needs output_shift=64.  This guards the
@@ -524,5 +530,10 @@ module tb_npu_matrix_mqr4_engine;
     $display("PASS: dense MQR4 shift=%0d accepts state range 0..126",
              expected_shift);
     $finish;
+  end
+
+  always @(posedge clk) begin
+    if (!reset_n) cycle_count <= 0;
+    else cycle_count <= cycle_count + 1;
   end
 endmodule

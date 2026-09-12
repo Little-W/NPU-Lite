@@ -20,7 +20,7 @@ from compiler.tvm_backend.awq_w4a8_lowering import (
 )
 
 
-CAPABILITY = "qwen25.mqr4_v2.dynamic_a8.tile_local.v1"
+CAPABILITY = "qwen25.mqr4_v3.dynamic_a8.compact_wide.tile_local.v1"
 MATRIX_COMMAND_FIELD = 48
 DYNAMIC_A8_COMMAND_FIELD = 50
 L1_BYTES = 1 << 20
@@ -49,7 +49,7 @@ L1_LAYOUT = {
     "profile": 0x1F800,
     "state": 0x20B40,
     # All N columns remain resident between ACCUM and FINAL.  The largest
-    # Qwen2.5 projection (N=4864) needs 77,824 bytes of wide state, 4,864
+    # Qwen2.5 projection (N=4864) needs 38,912 bytes of wide state, 4,864
     # shift bytes and 9,728 summary bytes, still far below the 1 MiB L1.
     "wide": 0x20B80,
     "shift": 0x33B80,
@@ -190,7 +190,7 @@ def build_decoder_linear_document(
             "profile": profile_bytes,
             "state": 64,
             "descriptor": (2 + 2 * tiles) * 256,
-            "wide": n * 16,
+            "wide": n * 8,
             "shift": n,
         }
         static_bytes = _align(sizes["weight"]) + _align(sizes["profile"]) + 64
@@ -284,7 +284,7 @@ def build_decoder_linear_document(
         L1_LAYOUT["weight"] + 38 * 1024,
         L1_LAYOUT["profile"] + 64 + 38 * 16 * 8,
         L1_LAYOUT["state"] + 64,
-        L1_LAYOUT["wide"] + 16 * 16,
+        L1_LAYOUT["wide"] + 16 * 8,
         L1_LAYOUT["shift"] + 16,
         L1_LAYOUT["summary"] + ((4864 + 15) // 16) * 32,
         L1_LAYOUT["output"] + MQR4_V2_DIRECT_SCRATCH_BYTES,

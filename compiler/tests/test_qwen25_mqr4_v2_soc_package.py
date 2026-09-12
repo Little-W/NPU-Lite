@@ -124,7 +124,7 @@ class Qwen25Mqr4V2SocPackageTests(unittest.TestCase):
             self.assertEqual(struct.unpack_from("<Q", descriptors[0], 0x20)[0],
                              L1_LAYOUT["codes"])
             for descriptor in descriptors[1:]:
-                self.assertEqual(descriptor[0:4], bytes((2, 2, 0, 1)))
+                self.assertEqual(descriptor[0:4], bytes((3, 2, 0, 1)))
                 self.assertEqual(struct.unpack_from("<Q", descriptor, 0x08)[0],
                                  L1_LAYOUT["source"])
                 self.assertEqual(struct.unpack_from("<Q", descriptor, 0x20)[0],

@@ -1320,9 +1320,13 @@ int npu_drv_mqr4_descriptor_encode(
             (fields->operand_ddr_mask & 0x11u) != 0u) {
             return NPU_DRV_EINVAL;
         }
-    } else if (version == NPU_DRV_MQR4_DESC_VERSION_TILED) {
+    } else if (version == NPU_DRV_MQR4_DESC_VERSION_TILED ||
+               version == NPU_DRV_MQR4_DESC_VERSION_COMPACT_WIDE) {
         uint32_t groups;
         uint64_t profile_min;
+        uint64_t wide_bytes_per_column =
+            version == NPU_DRV_MQR4_DESC_VERSION_COMPACT_WIDE
+                ? NPU_DRV_MQR4_COMPACT_WIDE_BYTES : 16u;
 
         if (fields->k < 256u || fields->k > 4864u ||
             (fields->k % 128u) != 0u || fields->n > (1u << 20u)) {
@@ -1377,7 +1381,7 @@ int npu_drv_mqr4_descriptor_encode(
              fields->profile_bytes < profile_min ||
              fields->activation_codes_bytes < fields->k ||
              fields->wide_accumulators_bytes <
-                 (uint64_t)fields->tile_columns * 16u ||
+                 (uint64_t)fields->tile_columns * wide_bytes_per_column ||
              fields->common_shifts_bytes < fields->tile_columns)) {
             return NPU_DRV_EINVAL;
         }
@@ -1386,9 +1390,9 @@ int npu_drv_mqr4_descriptor_encode(
             return NPU_DRV_EINVAL;
         }
         if (fields->phase == NPU_DRV_MQR4_PHASE_FINAL &&
-            (fields->output_bytes < (uint64_t)fields->tile_columns * 2u ||
+             (fields->output_bytes < (uint64_t)fields->tile_columns * 2u ||
              fields->wide_accumulators_bytes <
-                 (uint64_t)fields->tile_columns * 16u ||
+                 (uint64_t)fields->tile_columns * wide_bytes_per_column ||
              fields->common_shifts_bytes < fields->tile_columns)) {
             return NPU_DRV_EINVAL;
         }
@@ -1421,7 +1425,8 @@ int npu_drv_mqr4_descriptor_encode(
                       fields->tile_column_base);
     npu_drv_store_u32(&descriptor->bytes[0x54u], fields->tile_columns);
     npu_drv_store_u32(&descriptor->bytes[0x58u], fields->phase);
-    if (version == NPU_DRV_MQR4_DESC_VERSION_TILED) {
+    if (version == NPU_DRV_MQR4_DESC_VERSION_TILED ||
+        version == NPU_DRV_MQR4_DESC_VERSION_COMPACT_WIDE) {
         npu_drv_store_u32(&descriptor->bytes[0x5cu],
                           (uint32_t)fields->first_tile |
                           ((uint32_t)fields->last_tile << 1u));
@@ -1446,7 +1451,8 @@ int npu_drv_mqr4_descriptor_encode(
                       fields->output_scale_bytes);
     npu_drv_store_u32(&descriptor->bytes[0xb4u],
                       fields->extra_ddr_mask);
-    if (version == NPU_DRV_MQR4_DESC_VERSION_TILED) {
+    if (version == NPU_DRV_MQR4_DESC_VERSION_TILED ||
+        version == NPU_DRV_MQR4_DESC_VERSION_COMPACT_WIDE) {
         npu_drv_store_u64(&descriptor->bytes[0xb8u], fields->state_addr);
         npu_drv_store_u32(&descriptor->bytes[0xc0u], fields->state_bytes);
         npu_drv_store_u32(&descriptor->bytes[0xc4u], fields->total_tiles);

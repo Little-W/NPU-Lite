@@ -571,6 +571,9 @@ static int mqr4_test_tiled_n17_matches_monolithic(
     uint64_t progress;
     uint32_t column;
     uint32_t tile;
+    uint32_t wide_bytes = compact != 0u
+        ? NPU_MATRIX_MQR4_COMPACT_WIDE_BYTES
+        : NPU_MATRIX_MQR4_WIDE_BYTES;
     npu_complex_desc_t prep = {0};
 
     TEST_CHECK_STATUS(
@@ -592,7 +595,9 @@ static int mqr4_test_tiled_n17_matches_monolithic(
                      2u * NPU_MATRIX_MQR4_SUMMARY_BYTES);
 
     tiled = golden;
-    tiled.descriptor_version = NPU_MATRIX_MQR4_DESC_VERSION_TILED;
+    tiled.descriptor_version = compact != 0u
+        ? NPU_MATRIX_MQR4_DESC_VERSION_COMPACT_WIDE
+        : NPU_MATRIX_MQR4_DESC_VERSION_TILED;
     tiled.weights.space = NPU_SPACE_L1;
     tiled.weights.addr = MQR4_V2_WEIGHT_L1;
     tiled.profile_space = NPU_SPACE_L1;
@@ -667,7 +672,7 @@ static int mqr4_test_tiled_n17_matches_monolithic(
         tiled.output.region_bytes = (uint64_t)tile_columns * 2u;
         tiled.common_shifts.region_bytes = tile_columns;
         tiled.wide_accumulators.region_bytes =
-            (uint64_t)tile_columns * NPU_MATRIX_MQR4_WIDE_BYTES;
+            (uint64_t)tile_columns * wide_bytes;
         tiled.phase = NPU_MATRIX_MQR4_PHASE_ACCUM;
         tiled.tile_column_base = tile * 16u;
         tiled.tile_columns = tile_columns;
@@ -679,9 +684,9 @@ static int mqr4_test_tiled_n17_matches_monolithic(
             NPU_STATUS_SUCCESS);
         (void)memcpy(&mqr4_test_ddr[MQR4_WIDE_DDR +
                                     (uint64_t)tile * 16u *
-                                        NPU_MATRIX_MQR4_WIDE_BYTES],
+                                        wide_bytes],
                      &mqr4_test_l1[MQR4_V2_WIDE_L1],
-                     (size_t)tile_columns * NPU_MATRIX_MQR4_WIDE_BYTES);
+                     (size_t)tile_columns * wide_bytes);
         (void)memcpy(&mqr4_test_ddr[MQR4_SHIFT_DDR + tile * 16u],
                      &mqr4_test_l1[MQR4_V2_SHIFT_L1], tile_columns);
     }
@@ -722,8 +727,8 @@ static int mqr4_test_tiled_n17_matches_monolithic(
         (void)memcpy(&mqr4_test_l1[MQR4_V2_WIDE_L1],
                      &mqr4_test_ddr[MQR4_WIDE_DDR +
                                     (uint64_t)tile * 16u *
-                                        NPU_MATRIX_MQR4_WIDE_BYTES],
-                     (size_t)tile_columns * NPU_MATRIX_MQR4_WIDE_BYTES);
+                                        wide_bytes],
+                     (size_t)tile_columns * wide_bytes);
         (void)memcpy(&mqr4_test_l1[MQR4_V2_SHIFT_L1],
                      &mqr4_test_ddr[MQR4_SHIFT_DDR + tile * 16u],
                      tile_columns);
@@ -735,7 +740,7 @@ static int mqr4_test_tiled_n17_matches_monolithic(
         tiled.output.region_bytes = (uint64_t)tile_columns * 2u;
         tiled.common_shifts.region_bytes = tile_columns;
         tiled.wide_accumulators.region_bytes =
-            (uint64_t)tile_columns * NPU_MATRIX_MQR4_WIDE_BYTES;
+            (uint64_t)tile_columns * wide_bytes;
         tiled.phase = NPU_MATRIX_MQR4_PHASE_FINAL;
         tiled.tile_column_base = tile * 16u;
         tiled.tile_columns = tile_columns;

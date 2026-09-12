@@ -596,8 +596,10 @@ static void npu_engine_execute(npu_engine_cycle_t *adapter)
     } else if (adapter->engine == NPU_ENGINE_MATRIX) {
         if (adapter->opcode == NPU_MATRIX_MQR4_GEMM) {
             npu_matrix_mqr4_trace_t trace;
-            status = adapter->request.desc.matrix_mqr4.descriptor_version ==
-                    NPU_MATRIX_MQR4_DESC_VERSION_TILED
+            status = (adapter->request.desc.matrix_mqr4.descriptor_version ==
+                    NPU_MATRIX_MQR4_DESC_VERSION_TILED ||
+                adapter->request.desc.matrix_mqr4.descriptor_version ==
+                    NPU_MATRIX_MQR4_DESC_VERSION_COMPACT_WIDE)
                 ? npu_matrix_mqr4_tiled_execute(
                     adapter->functional_model,
                     &adapter->request.desc.matrix_mqr4,

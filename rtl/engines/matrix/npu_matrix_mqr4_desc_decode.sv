@@ -9,6 +9,7 @@ module npu_matrix_mqr4_desc_decode (
   input  logic [2047:0] desc_i,
   output logic          valid_o,
   output logic          v2_o,
+  output logic          compact_wide_o,
   output logic [1:0]    phase_o,
   output logic          first_o,
   output logic          last_o,
@@ -62,6 +63,7 @@ module npu_matrix_mqr4_desc_decode (
   logic [15:0] weights_min_bytes;
   logic [15:0] profile_min_bytes;
   logic [9:0] wide_min_bytes;
+  logic tiled_version;
   logic [5:0] output_min_bytes;
   logic [31:0] expected_tiles;
   logic [36:0] summary_min_bytes;
@@ -119,7 +121,9 @@ module npu_matrix_mqr4_desc_decode (
      * The controller performs the exact post-header bound check. */
     profile_min_bytes = 16'd64+
       (({5'd0,group_count}*{6'd0,tile_cols_o[4:0]}) << 2);
-    wide_min_bytes = {tile_cols_o[5:0],4'd0};
+    wide_min_bytes = version == 8'd3
+      ? {tile_cols_o[6:0],3'd0}
+      : {tile_cols_o[5:0],4'd0};
     output_min_bytes = {tile_cols_o[4:0],1'b0};
     expected_tiles = (n_o+32'd15) >> 4;
     summary_min_bytes = {total_tiles_o,5'd0};
@@ -129,6 +133,8 @@ module npu_matrix_mqr4_desc_decode (
     output_scale_bytes = desc_i[32'hb0*8 +: 32];
     extra_spaces = desc_i[32'hb4*8 +: 32];
     v2_o = version == 8'd2;
+    compact_wide_o = version == 8'd3;
+    tiled_version = v2_o || compact_wide_o;
     /* Descriptor v2 reserves every byte outside the frozen map.  Checking
      * these fields makes unknown ABI extensions fail closed and keeps unused
      * descriptor bits from masking a layout error. */
@@ -160,7 +166,8 @@ module npu_matrix_mqr4_desc_decode (
        wide_bytes_o >= {54'd0,wide_min_bytes} &&
        common_shift_bytes >= tile_cols_o);
     valid_o = engine == NPU_ENGINE_MATRIX && descriptor_bytes == 16'd256 &&
-      v2_o && operands_in_l1 && l1_ranges_valid && phase_regions_valid &&
+      tiled_version && operands_in_l1 && l1_ranges_valid &&
+      phase_regions_valid &&
       numeric_cfg == 32'h0000_10c2 && rows_o == 32'd1 &&
       n_o != 0 && k_o >= 256 && k_o <= 4864 && k_o[6:0] == 7'd0 &&
       phase_o >= 2'd1 && phase_flags[31:2] == 30'd0 &&

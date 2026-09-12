@@ -1708,7 +1708,9 @@ uint64_t npu_estimate_task_cycles(const npu_model_t *model,
                 15u);
 
             if (desc->descriptor_version ==
-                    NPU_MATRIX_MQR4_DESC_VERSION_TILED) {
+                    NPU_MATRIX_MQR4_DESC_VERSION_TILED ||
+                desc->descriptor_version ==
+                    NPU_MATRIX_MQR4_DESC_VERSION_COMPACT_WIDE) {
                 uint64_t physical_columns = npu_ceil_div_u64(
                     desc->tile_columns, 4u);
 
@@ -1732,6 +1734,13 @@ uint64_t npu_estimate_task_cycles(const npu_model_t *model,
                     }
                     engine_cycles = npu_timing_add_limit(
                         pipeline_cycles, 12u);
+                    if (desc->descriptor_version ==
+                            NPU_MATRIX_MQR4_DESC_VERSION_COMPACT_WIDE) {
+                        uint64_t saved_wide_cycles =
+                            npu_timing_mul_limit(desc->tile_columns, 3u);
+                        engine_cycles = engine_cycles > saved_wide_cycles
+                            ? engine_cycles - saved_wide_cycles : 1u;
+                    }
                 } else if (desc->phase == NPU_MATRIX_MQR4_PHASE_REDUCE) {
                     engine_cycles = npu_timing_add_limit(
                         npu_timing_add_limit(
@@ -1747,6 +1756,13 @@ uint64_t npu_estimate_task_cycles(const npu_model_t *model,
                                 mqr4_final_scale_cycles),
                             npu_timing_mul_limit(physical_columns, 6u)),
                         9u);
+                    if (desc->descriptor_version ==
+                            NPU_MATRIX_MQR4_DESC_VERSION_COMPACT_WIDE) {
+                        uint64_t saved_wide_cycles =
+                            npu_timing_mul_limit(desc->tile_columns, 3u);
+                        engine_cycles = engine_cycles > saved_wide_cycles
+                            ? engine_cycles - saved_wide_cycles : 1u;
+                    }
                 } else {
                     engine_cycles = 1u;
                 }
@@ -1864,8 +1880,10 @@ npu_status_t npu_execute_task(npu_model_t *model,
                 : 0u;
         if (opcode == NPU_MATRIX_MQR4_GEMM) {
             npu_matrix_mqr4_trace_t trace;
-            status = slot->request.desc.matrix_mqr4.descriptor_version ==
-                    NPU_MATRIX_MQR4_DESC_VERSION_TILED
+            status = (slot->request.desc.matrix_mqr4.descriptor_version ==
+                    NPU_MATRIX_MQR4_DESC_VERSION_TILED ||
+                slot->request.desc.matrix_mqr4.descriptor_version ==
+                    NPU_MATRIX_MQR4_DESC_VERSION_COMPACT_WIDE)
                 ? npu_matrix_mqr4_tiled_execute(
                     model, &slot->request.desc.matrix_mqr4,
                     &trace, &progress)

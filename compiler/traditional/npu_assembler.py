@@ -1020,7 +1020,7 @@ def encode_mqr4_descriptor(
 ) -> tuple[int, int, bytes, int]:
     version = parse_int(
         fields.get("descriptor_version", 1),
-        f"{location}.descriptor_version", 1, 2,
+        f"{location}.descriptor_version", 1, 3,
     )
     roles = {
         "source": resolve_tensor(common.get("src0"), tensors, f"{location}.src0"),
@@ -1033,7 +1033,7 @@ def encode_mqr4_descriptor(
         "bias": resolve_tensor(fields.get("bias"), tensors, f"{location}.bias"),
         "output_scale": resolve_tensor(fields.get("output_scale"), tensors, f"{location}.output_scale"),
     }
-    if version == 2:
+    if version >= 2:
         roles["state"] = resolve_tensor(
             fields.get("state"), tensors, f"{location}.state"
         )
@@ -1073,7 +1073,7 @@ def encode_mqr4_descriptor(
         except KeyError as exc:
             raise fail(f"{location}.phase", "use PREP, ACCUM, REDUCE or FINAL") from exc
     else:
-        phase = parse_int(raw_phase, f"{location}.phase", 0, 3 if version == 2 else 0)
+        phase = parse_int(raw_phase, f"{location}.phase", 0, 3 if version >= 2 else 0)
     if version == 1:
         if base != 0 or columns != n or phase != 0:
             raise fail(location, "descriptor v1 supports only FULL phase with the complete output row")
@@ -1147,7 +1147,7 @@ def encode_mqr4_descriptor(
                     "weights": groups * 1024,
                     "profile": 64 + groups * columns * profile_entry_bytes,
                 "activation_codes": k,
-                "wide_accumulators": columns * 16,
+                "wide_accumulators": columns * (8 if version == 3 else 16),
                 "common_shifts": columns,
             }
         elif phase == 2:
@@ -1155,7 +1155,7 @@ def encode_mqr4_descriptor(
         else:
             minimums = {
                 "output": columns * 2,
-                "wide_accumulators": columns * 16,
+                "wide_accumulators": columns * (8 if version == 3 else 16),
                 "common_shifts": columns,
             }
         for role, minimum in minimums.items():
