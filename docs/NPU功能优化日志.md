@@ -1,5 +1,17 @@
 # NPU 功能优化日志
 
+## 2026-09-12：修复 SoC 数值诊断尾段的事件代际错误
+
+- Qwen2.5 position-0 DDR SoC 数值诊断已逐层通过全部 24 个 INT16 residual
+  检查点，但最后的 RMSNorm、LM Head 与 ArgMax 尾段在 89,834,021 个仿真周期时返回
+  `BAD_DESC`。命令检查确认尾段从 command 33533 开始，前 87 条均为上一连续程序代际的
+  `EVENT_REARM`；诊断程序在每个 layer 的人工 `PROGRAM_CLEAR` 边界会跳过同类前缀，尾段却
+  漏掉了该规则。
+- 尾段现在也只跳过连续的前导 `EVENT_REARM`，并打印实际 command start、跳过数量与尾段
+  周期。该修改只作用于逐层停机读回的诊断模式，不改变正式连续命令流。裸机程序以 RV64
+  `-O3 -Wall -Wextra -Werror` 重新构建通过，numeric-package 与三轮 package 的 7 项单元测试
+  通过；完整 DDR SoC 首 token 仍以重新仿真得到 token 输出作为最终门禁。
+
 本文件记录不以 LUT、BRAM、DSP 或静态时序收敛为目标的修改：RTL 功能、指令与 ABI、编译器 lowering、驱动、CModel、SoC、模型导出、部署和端到端验证。面积、资源分布和 Vivado 时序结论只记录在 [NPU面积优化日志](NPU面积优化日志.md)。
 
 ## 记录规则

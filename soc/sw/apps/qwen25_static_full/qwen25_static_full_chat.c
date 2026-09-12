@@ -587,6 +587,19 @@ static uint32_t run_numeric_layer_diagnostic(qwen25_full_session_t *session,
     }
     if (command_start < command_count) {
         uint64_t segment_cycles = 0u;
+        uint32_t skipped_rearms = 0u;
+        /* The final RMSNorm/LM-head/argmax range is another artificial
+         * PROGRAM_CLEAR boundary.  Its compiler-emitted EVENT_REARM prefix
+         * belongs to the preceding continuous program generation and is
+         * invalid after the diagnostic clear, exactly like the prefixes at
+         * the 23 earlier layer boundaries. */
+        while (command_start < command_count &&
+               (package[command_offset + (uint64_t)command_start * 16u + 15u]
+                    >> 2u) == QWEN25_INLINE_EVENT_REARM_OPCODE) {
+            ++command_start;
+            ++skipped_rearms;
+        }
+        if (command_start == command_count) return QWEN25_FULL_EPACKAGE;
         if (session->platform.launch_and_wait(
                 session->platform.context,
                 session->package_physical + command_offset +
@@ -595,6 +608,15 @@ static uint32_t run_numeric_layer_diagnostic(qwen25_full_session_t *session,
             return QWEN25_FULL_EDEVICE;
         }
         total_cycles += segment_cycles;
+        puts_uart("SOC_QWEN25_NUMERIC_TAIL_PASS command_start=");
+        put_u64(command_start);
+        puts_uart(" skipped_rearms=");
+        put_u64(skipped_rearms);
+        puts_uart(" segment_cycles=");
+        put_u64(segment_cycles);
+        puts_uart(" program_cycles=");
+        put_u64(total_cycles);
+        puts_uart("\n");
     }
     if (total_cycles > maximum_cycles ||
         session->platform.read_l1_u32(session->platform.context,
