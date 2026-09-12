@@ -2756,14 +2756,16 @@ ACCUM 只把各 group 的 `P_g*M_W*2^-N_W` 对齐到静态 weight-scale 域；FI
 total_tiles` 保留逻辑全局坐标，且 `tile_column_base` 必须 16 列对齐；buffer region 均采用
 当前 tile 的局部坐标：weights 为 `groups*1024`，profile 为
 `64+groups*tile_columns*8`，wide 为 `tile_columns*16`，common shift 为
-`tile_columns`，output 为 `tile_columns*2`。离线权重从 `[group,tile]` 重排为
+`tile_columns`。output 的逻辑有效数据仍为 `tile_columns*2`，但 L1 region 固定预留
+64 byte，供 ACCUM 复用 1x16 Direct 阵列时暂存 16 路 INT32 raw partial；FINAL 在同一
+地址覆盖前 `tile_columns*2` byte 后再执行输出 DMA。离线权重从 `[group,tile]` 重排为
 `[tile,group]` 连续 panel，profile 也按 tile 分别带 64-byte header 打包。ACCUM 每 tile
 显式 DMA 载入 weight/profile，完成后把 wide/shift DMA spill 到 DDR；全部 tile 完成后
 REDUCE 只读取 L1 中的完整 summary row；FINAL 每 tile 先从 DDR reload wide/shift，再输出
 并 DMA 写回对应全局列。CPU 不参与 summary reduction，也没有 MQR3 回退。
 
-容量门禁按峰值 tile-local 工作集计算：`K=4864,N=896` 为 70,324 byte；LM-head
-`K=896,N=151936` 为 316,852 byte，其中完整 summary row 为 303,872 byte，二者均可装入
+容量门禁按峰值 tile-local 工作集计算：`K=4864,N=896` 为 70,356 byte；LM-head
+`K=896,N=151936` 为 316,884 byte，其中完整 summary row 为 303,872 byte，二者均可装入
 1 MiB L1。`K=256,N=17` 的静态图包含 16 条显式 DMA、1 条 DYNAMIC_A8、2 条 ACCUM、
 1 条 REDUCE 和 2 条 FINAL；v2 tile-local 输出与原 MQR4 v1 monolithic golden 逐 bit 相同。
 周期模型按 8-PE issue 合同分 phase 计数，ACCUM 为

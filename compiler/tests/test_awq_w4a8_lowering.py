@@ -630,6 +630,8 @@ class AwqW4A8LoweringTests(unittest.TestCase):
 
         down_capacity = mqr4_v2_l1_capacity(4864, 896)
         lm_head_capacity = mqr4_v2_l1_capacity(896, 151936)
+        self.assertEqual(down_capacity["output"], 64)
+        self.assertEqual(lm_head_capacity["output"], 64)
         self.assertEqual(down_capacity["weights"], 38 * 1024)
         self.assertEqual(lm_head_capacity["summaries"], 9496 * 32)
         self.assertTrue(down_capacity["fits_one_mib"])
@@ -654,6 +656,10 @@ class AwqW4A8LoweringTests(unittest.TestCase):
             codes_l1=0x14100, wide_l1=0x15000,
             shifts_l1=0x15200, summaries_l1=0x15300,
             output_l1=0x15400, output_scale_l1=0x15500,
+        )
+        self.assertEqual(document["tensors"]["output_0"]["region_bytes"], 64)
+        self.assertEqual(
+            document["tensors"]["output_l1_0_bytes"]["region_bytes"], 64
         )
         operations, commands = npu_assembler.compile_document(document)
         self.assertEqual(len(commands), 22 * 16)

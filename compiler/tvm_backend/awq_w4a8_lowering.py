@@ -55,6 +55,7 @@ MQR4_V2_HEADER_BYTES = 64
 MQR4_V2_ENTRY_BYTES = 8
 MQR4_V2_STATE_BYTES = 64
 MQR4_V2_SUMMARY_BYTES = 32
+MQR4_V2_DIRECT_SCRATCH_BYTES = 64
 
 
 def pack_mqr4_v2_fixed_profile(
@@ -157,7 +158,10 @@ def mqr4_v2_l1_capacity(k: int, n: int) -> dict[str, int]:
         "profile": MQR4_V2_HEADER_BYTES + groups * min(n, 16) * 8,
         "wide": min(n, 16) * 16,
         "common_shifts": min(n, 16),
-        "output": min(n, 16) * 2,
+        # ACCUM reuses the 1x16 Direct engine and therefore needs its compact
+        # INT32 C scratch (16 lanes x 4 bytes).  FINAL overwrites the leading
+        # tile_columns x INT16 bytes before the output DMA runs.
+        "output": MQR4_V2_DIRECT_SCRATCH_BYTES,
         "state": MQR4_V2_STATE_BYTES,
         "summaries": tiles * MQR4_V2_SUMMARY_BYTES,
         "output_scale": 4,
@@ -254,8 +258,10 @@ def build_mqr4_v2_tiled_document(
         tensor(f"shifts_l1_{tile}_bytes", shifts_l1, "l1", "int8", columns)
         tensor(f"shifts_ddr_{tile}_bytes", shift_spill_ddr + base,
                "ddr", "int8", columns)
-        tensor(f"output_{tile}", output_l1, "l1", "int16", columns * 2)
-        tensor(f"output_l1_{tile}_bytes", output_l1, "l1", "int8", columns * 2)
+        tensor(f"output_{tile}", output_l1, "l1", "int16",
+               MQR4_V2_DIRECT_SCRATCH_BYTES)
+        tensor(f"output_l1_{tile}_bytes", output_l1, "l1", "int8",
+               MQR4_V2_DIRECT_SCRATCH_BYTES)
         tensor(f"output_ddr_{tile}_bytes", output_ddr + base * 2,
                "ddr", "int8", columns * 2)
 
