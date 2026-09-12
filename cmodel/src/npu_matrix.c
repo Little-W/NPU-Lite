@@ -2386,9 +2386,12 @@ static npu_status_t npu_matrix_mqr4_read_fixed_entry(
         column >= desc->tile_column_base + desc->tile_columns) {
         return NPU_STATUS_BAD_DESC;
     }
-    index = (uint64_t)group * desc->tile_columns +
-        (column - desc->tile_column_base);
+    index = column - desc->tile_column_base;
     offset = NPU_MATRIX_MQR4_HEADER_BYTES +
+        (uint64_t)group *
+            (format->version == NPU_MATRIX_MQR4_COMPACT_PROFILE_VERSION
+                ? ((uint64_t)desc->tile_columns + 1u) / 2u * 8u
+                : (uint64_t)desc->tile_columns * format->entry_bytes) +
         index * format->entry_bytes;
     if (entry == (npu_matrix_mqr4_fixed_entry_t *)0 ||
         offset > desc->profile_region_bytes ||
@@ -2523,7 +2526,10 @@ static npu_status_t npu_matrix_mqr4_tiled_validate(
     status = npu_matrix_mqr4_read_fixed_format(model, desc, &format);
     if (status != NPU_STATUS_SUCCESS) return status;
     profile_bytes = NPU_MATRIX_MQR4_HEADER_BYTES +
-        (uint64_t)group_count * desc->tile_columns * format.entry_bytes;
+        (uint64_t)group_count *
+            (format.version == NPU_MATRIX_MQR4_COMPACT_PROFILE_VERSION
+                ? ((uint64_t)desc->tile_columns + 1u) / 2u * 8u
+                : (uint64_t)desc->tile_columns * format.entry_bytes);
     weight_bytes = (uint64_t)group_count * 1024u;
     if (desc->profile_region_bytes < profile_bytes ||
         desc->weights.region_bytes < weight_bytes) return NPU_STATUS_BAD_DESC;
@@ -2560,7 +2566,11 @@ static npu_status_t npu_matrix_mqr4_direct_fixed_entry(
     npu_matrix_mqr4_fixed_entry_t *entry)
 {
     uint64_t offset = NPU_MATRIX_MQR4_HEADER_BYTES +
-        ((uint64_t)group * columns + column) * format->entry_bytes;
+        (uint64_t)group *
+            (format->version == NPU_MATRIX_MQR4_COMPACT_PROFILE_VERSION
+                ? ((uint64_t)columns + 1u) / 2u * 8u
+                : (uint64_t)columns * format->entry_bytes) +
+        (uint64_t)column * format->entry_bytes;
     uint32_t raw_multiplier;
     uint8_t raw_zero;
 

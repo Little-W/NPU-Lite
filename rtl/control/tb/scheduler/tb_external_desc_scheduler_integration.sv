@@ -414,6 +414,19 @@ module tb_external_desc_scheduler_integration;
       $fatal(1, "descriptor loader did not split 256B fetch at 4KiB boundary");
     complete_matrix(12'h048);
 
+    /* Compact-wide v3 uses the same external opcode and dispatch path. */
+    wait (loader_idle);
+    initialize_mqr4_descriptor(8'd3);
+    matrix_seen_q = 1'b0;
+    submit(external_command(6'd48, 10'h04a, descriptor_base[39:0]));
+    wait (matrix_seen_q);
+    @(negedge clk);
+    if (matrix_task_opcode != NPU_OPCODE_MQR4_GEMM ||
+        matrix_task_command_id != 12'h04a ||
+        matrix_seen_desc_q != ddr_descriptor || !mqr4_decode_valid)
+      $fatal(1, "opcode48 compact-wide descriptor did not reach Matrix intact");
+    complete_matrix(12'h04a);
+
     wait (loader_idle);
     descriptor_base = 48'h0000_0000_2000;
     initialize_dynamic_descriptor();

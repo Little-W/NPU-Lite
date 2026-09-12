@@ -3806,3 +3806,24 @@ bit-exact 用例，二者均经过真实 8 物理 PE Direct 子任务。CModel �
 - 本结果完成的是完整模型相邻 token 的 CModel 周期和文字正确性检查。1024-token 三轮中文
   对话、高精度量化的长期语义稳定性、Complex 计算窗口 95% 以及启用 DDR timing 的 SoC
   2.1 token/s 仍须分别验收，不能由两 token 差分外推为最终完成。
+
+## 2026-09-13：MQR4 v3 编译器到 SoC 的数值闭环
+
+- 带 DDR timing 的 SoC 测试首次实际执行 compact-wide MQR4 v3 描述符并与 CPU golden
+  逐字节比较。联调修复了三处此前被模块级测试掩盖的 ABI 偏差：assembler 只为 v2 写入
+  phase/state/summary 字段、scheduler 只接纳外置 v2 描述符，以及 SoC package 仍按 v2 的
+  8 B profile entry 和 16 B/列宽状态分配工作区。v2/v3 继续并存，旧包不受影响。
+- compact-v3 profile 明确采用“每个 group 独立组成 64-bit L1 数据流”的布局。每个 beat
+  放两列 4 B entry；当 tile 列数为奇数时，在该 group 末尾补 4 B，再从下一 beat 开始下一
+  group。该规则修复了 `N=17` 尾 tile 中 group 1 被误当作 group 0 高半拍读取的问题；填充不
+  改变 W4 code、zero point、multiplier 或 shift。
+- DDR 时序实测日志为
+  `.work/logs/qwen25_soc_mqr4_v3_ddr_timing_20260913.log`。测试执行 15 条命令、5 条 Matrix、
+  1 条 Complex 和 9 条 DMA，17 个 INT16 输出全部匹配，软件测得 6,075 cycle，整机从复位
+  到结束为 22,261 cycle。DDR 模型参数为 8 bank、8 KiB row、`tRCD/tCL/tRP=6`、`tCCD=1`。
+- 本小型 Linear 的计数器为 7,232 B DDR read、80 B DDR write、1,414 DMA active cycle、
+  2,388 Matrix active cycle，`dma_matrix_overlap_cycles=0`。因此它证明数值和指令 ABI 已闭环，
+  同时明确说明当前 SoC 程序尚未形成 DMA/Matrix 波前；不能据此宣称 90% DDR 或 95% PE/Complex
+  的完整模型目标完成。后续完整 token 必须把 overlap 和各引擎 available-slot 作为正式门禁。
+- 回归包括 compiler 19 项 focused 测试、driver 全部测试、CModel 44/44、RTL MQR4 descriptor/
+  profile/execute，以及外置 descriptor scheduler 集成测试；均通过。

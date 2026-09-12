@@ -54,6 +54,9 @@ module tb_npu_rv64_soc_chat (
     logic matrix_active_q;
     logic complex_active_q;
     logic npu_core_idle;
+`ifdef NPU_SOC_QWEN25_MQR4_SMOKE
+    logic [7:0] mqr4_previous_status_q;
+`endif
 
     npu_rv64_soc_top #(
         .ENABLE_NPU_AXI(1'b1),
@@ -131,6 +134,9 @@ module tb_npu_rv64_soc_chat (
         u_dut.u_npu.u_matrix_vector_engine.u_matrix_engine.u_mqr4_controller.desc_phase;
     always_ff @(posedge clk_i or negedge reset_n_i) begin
         if (!reset_n_i) begin
+`ifdef NPU_SOC_QWEN25_MQR4_SMOKE
+            mqr4_previous_status_q <= npu_rtl_pkg::NPU_STATUS_SUCCESS;
+`endif
             npu_command_accept_count_o <= 64'd0;
             npu_dma_done_count_o <= 64'd0;
             npu_matrix_done_count_o <= 64'd0;
@@ -158,6 +164,26 @@ module tb_npu_rv64_soc_chat (
             matrix_active_q <= 1'b0;
             complex_active_q <= 1'b0;
         end else begin
+`ifdef NPU_SOC_QWEN25_MQR4_SMOKE
+            if (u_dut.u_npu.u_matrix_vector_engine.u_matrix_engine.
+                    u_mqr4_controller.state_q == 0)
+                mqr4_previous_status_q <= npu_rtl_pkg::NPU_STATUS_SUCCESS;
+            else begin
+                if (mqr4_previous_status_q ==
+                        npu_rtl_pkg::NPU_STATUS_SUCCESS &&
+                    u_dut.u_npu.u_matrix_vector_engine.u_matrix_engine.
+                        u_mqr4_controller.status_q !=
+                            npu_rtl_pkg::NPU_STATUS_SUCCESS)
+                    $display("SOC_QWEN25_MQR4_ENGINE_ERROR state=%0d phase=%0d",
+                             u_dut.u_npu.u_matrix_vector_engine.u_matrix_engine.
+                                 u_mqr4_controller.state_q,
+                             u_dut.u_npu.u_matrix_vector_engine.u_matrix_engine.
+                                 u_mqr4_controller.desc_phase);
+                mqr4_previous_status_q <=
+                    u_dut.u_npu.u_matrix_vector_engine.u_matrix_engine.
+                        u_mqr4_controller.status_q;
+            end
+`endif
             if (u_dut.u_npu.cmd_accepted)
                 npu_command_accept_count_o <=
                     npu_command_accept_count_o + 1'b1;
@@ -183,6 +209,15 @@ module tb_npu_rv64_soc_chat (
             if (u_dut.u_npu.complex_done_valid &&
                 u_dut.u_npu.complex_done_ready)
                 npu_complex_done_count_o <= npu_complex_done_count_o + 1'b1;
+`ifdef NPU_SOC_QWEN25_MQR4_SMOKE
+            if (u_dut.u_npu.completion_valid &&
+                u_dut.u_npu.program_completion_ready &&
+                u_dut.u_npu.completion_status !=
+                    npu_rtl_pkg::NPU_STATUS_SUCCESS)
+                $display("SOC_QWEN25_MQR4_TASK_ERROR id=%0d status=%0d",
+                         u_dut.u_npu.completion_command_id,
+                         u_dut.u_npu.completion_status);
+`endif
 
             if (dma_active_q)
                 npu_dma_active_cycle_count_o <=

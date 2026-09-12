@@ -111,8 +111,12 @@ int main(void)
     output_offset = read64(package, 132u); output_bytes = read64(package, 140u);
     command_offset = read64(package, 148u); command_bytes = read64(package, 156u);
     golden_offset = align64(command_offset + command_bytes);
-    scale_offset = align64(align64(tiles * 64u + (uint64_t)groups * n * 8u) +
-                           64u + (uint64_t)n * 16u);
+    scale_offset = align64(
+        align64(tiles * 64u +
+                (uint64_t)groups * ((n + 1u) / 2u) *
+                    (2u * NPU_DRV_MQR4_COMPACT_PROFILE_ENTRY_BYTES)) +
+        NPU_DRV_MQR4_STATE_BYTES +
+        (uint64_t)n * NPU_DRV_MQR4_COMPACT_WIDE_BYTES);
     scale_offset = align64(scale_offset + n);
     if (n == 0u || command_count == 0u || output_bytes != (uint64_t)n * 2u ||
         command_bytes != (uint64_t)command_count * 16u ||
@@ -154,8 +158,13 @@ int main(void)
         stop_failure(6u, (uint32_t)result);
     }
     for (uint64_t byte = 0u; byte < output_bytes; ++byte) {
-        if (package[output_offset + byte] != package[golden_offset + byte])
+        if (package[output_offset + byte] != package[golden_offset + byte]) {
+            text("SOC_QWEN25_MQR4_OUTPUT_MISMATCH byte="); number(byte);
+            text(" actual="); number(package[output_offset + byte]);
+            text(" expected="); number(package[golden_offset + byte]);
+            text("\n");
             stop_failure(7u, (uint32_t)byte);
+        }
     }
     for (uint32_t byte = 0u; byte < 4u; ++byte) {
         if (package[work_offset + scale_offset + byte] !=

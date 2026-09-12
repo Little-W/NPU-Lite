@@ -512,3 +512,26 @@ low64，FINAL 只读 low64；旧 descriptor v2 的 16 B/列格式继续兼容。
 7.498 B/cycle（93.73%）。前者用于全 token DDR 利用率门禁，后者用于读引擎自身效率诊断。
 当前 decode 没有 DDR write，因此这项结果不能验证读写全双工。后续必须在含 KV/result writeback
 的 SoC workload 上验证独立 AR/R 与 AW/W/B 队列，并继续以方向性字节和 active-cycle 计数器验收。
+
+## 27. Compact-v3 奇数列 profile 的 group beat 对齐
+
+MQR4 profile 的两个 4-byte entry 共用一个 64-bit L1 response，但每个 weight group 是独立的
+读取序列。若 tile 列数为奇数，上一版 packer 会把下一 group 的首 entry 紧接到上一 group 的
+末 entry，导致两者共享一个 beat；RTL 按 group 地址递增时则会跳到下一 beat。`N=17` 的一列尾
+tile 因此读错 group 1 multiplier/zero/shift。
+
+新 ABI 在每个奇数列 group 尾部增加一个 4-byte 零填充，group stride 为
+
+$$
+B_{profile,group}=8\left\lceil\frac{N_{tile}}{2}\right\rceil .
+$$
+
+编译器 packer/allocator、assembler 边界检查、driver 常量、CModel entry 寻址、RTL descriptor
+与 controller 长度检查及 SoC 装载程序已经统一使用该公式。`K=256,N=17` fixture 的 profile
+由错误的 264 B 修正为 **272 B**，仅增加两个 group 各 4 B 的必要填充；wide spill 同时按 v3
+从错误的 272 B 修正为 **136 B**。带 DDR timing 的 SoC 执行 15 条命令后 17 个输出逐字节匹配
+golden，日志为 `.work/logs/qwen25_soc_mqr4_v3_ddr_timing_20260913.log`。
+
+该用例测得 `dma_matrix_overlap_cycles=0`。这不是硬件并行能力的正向结果，而是下一步编译器
+调度需要消除的串行证据：完整模型应预填充命令 FIFO，以事件依赖约束真实数据边，同时让下一
+tile/Linear 的 DDR read 与当前 Matrix/Complex 执行重叠。

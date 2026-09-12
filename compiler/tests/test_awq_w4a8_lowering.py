@@ -632,7 +632,9 @@ class AwqW4A8LoweringTests(unittest.TestCase):
             np.concatenate((zeros, zeros[:, :1]), axis=1),
         )
         self.assertEqual(offsets, (0, 192))
-        self.assertEqual(len(tiled), 264)
+        self.assertEqual(len(tiled), 272)
+        self.assertEqual(tiled[260:264], bytes(4))
+        self.assertEqual(tiled[268:272], bytes(4))
 
     def test_mqr4_v2_profile_state_and_explicit_dma_graph(self) -> None:
         scales = np.asarray([[0.0035] * 17, [0.00475] * 17], dtype=np.float64)

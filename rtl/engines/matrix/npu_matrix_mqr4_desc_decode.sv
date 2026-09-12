@@ -120,7 +120,8 @@ module npu_matrix_mqr4_desc_decode (
     /* The profile header selects legacy 8-byte or compact 4-byte entries.
      * The controller performs the exact post-header bound check. */
     profile_min_bytes = 16'd64+
-      (({5'd0,group_count}*{6'd0,tile_cols_o[4:0]}) << 2);
+      (({5'd0,group_count}*
+        {6'd0,((tile_cols_o[4:0]+5'd1)>>1)}) << 3);
     wide_min_bytes = version == 8'd3
       ? {tile_cols_o[6:0],3'd0}
       : {tile_cols_o[5:0],4'd0};

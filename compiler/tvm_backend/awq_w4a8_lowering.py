@@ -180,6 +180,11 @@ def pack_mqr4_v3_fixed_profile(
                 | ((shift - base_shift) << 28)
             )
             result.extend(struct.pack("<I", word))
+        # A compact group remains an independent 64-bit L1 stream.  Pad an
+        # odd final column so the next group never starts in the upper half
+        # of the preceding group's beat.
+        if tile_columns & 1:
+            result.extend(bytes(MQR4_V3_ENTRY_BYTES))
     return bytes(result)
 
 
@@ -323,11 +328,13 @@ def build_mqr4_v2_tiled_document(
     tiles = (n + 15) // 16
     groups = k // 128
     weight_bytes = groups * tiles * 1024
-    profile_tile_bytes = [
-        MQR4_V2_HEADER_BYTES +
-        groups * min(16, n - tile * 16) * profile_entry_bytes
-        for tile in range(tiles)
-    ]
+    profile_tile_bytes = []
+    for tile in range(tiles):
+        columns = min(16, n - tile * 16)
+        group_bytes = columns * profile_entry_bytes
+        if profile_entry_bytes == MQR4_V3_ENTRY_BYTES:
+            group_bytes = ((columns + 1) // 2) * 8
+        profile_tile_bytes.append(MQR4_V2_HEADER_BYTES + groups * group_bytes)
     profile_offsets: list[int] = []
     profile_bytes = 0
     for size in profile_tile_bytes:

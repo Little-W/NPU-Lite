@@ -1143,9 +1143,12 @@ def encode_mqr4_descriptor(
                     "must be 4 (compact v3) or 8 (legacy v2)",
                 )
             if phase == 1:
+                profile_group_bytes = columns * profile_entry_bytes
+                if profile_entry_bytes == 4:
+                    profile_group_bytes = ((columns + 1) // 2) * 8
                 minimums = {
                     "weights": groups * 1024,
-                    "profile": 64 + groups * columns * profile_entry_bytes,
+                    "profile": 64 + groups * profile_group_bytes,
                 "activation_codes": k,
                 "wide_accumulators": columns * (8 if version == 3 else 16),
                 "common_shifts": columns,
@@ -1188,7 +1191,7 @@ def encode_mqr4_descriptor(
     struct.pack_into("<I", descriptor, 0x3C, parse_int(fields.get("user_tag", 0), f"{location}.user_tag", 0, 0xFFFFFFFF))
     struct.pack_into("<III", descriptor, 0x40, 1, n, k)
     struct.pack_into("<III", descriptor, 0x50, base, columns, phase)
-    if version == 2:
+    if version >= 2:
         struct.pack_into("<I", descriptor, 0x5C, int(first) | (int(last) << 1))
     for offset, role in zip((0x60, 0x68, 0x70, 0x78, 0x80, 0x88), ordered):
         struct.pack_into("<Q", descriptor, offset, parse_int(roles[role]["region_bytes"], f"{location}.{role}.region_bytes", 1, (1 << 48) - 1))
@@ -1204,7 +1207,7 @@ def encode_mqr4_descriptor(
         if roles[role] and str(roles[role].get("space", "l1")).lower() == "ddr"
     )
     struct.pack_into("<I", descriptor, 0xB4, extra_spaces)
-    if version == 2:
+    if version >= 2:
         struct.pack_into("<Q", descriptor, 0xB8, tensor_addr(roles["state"], f"{location}.state"))
         struct.pack_into("<II", descriptor, 0xC0,
                          parse_int(roles["state"]["region_bytes"], f"{location}.state.region_bytes", 64, 0xFFFFFFFF),

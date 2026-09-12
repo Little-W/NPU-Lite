@@ -959,7 +959,8 @@ module npu_task_scheduler #(
        (cfe_desc_flat_i[15:8] == {4'd0, cmd_engine}) &&
        (cfe_desc_flat_i[31:16] == 16'd256) &&
        (((cfe_cmd_i[127:122] == 6'd48) &&
-         (cfe_desc_flat_i[7:0] == 8'd2)) ||
+         (cfe_desc_flat_i[7:0] == 8'd2 ||
+          cfe_desc_flat_i[7:0] == 8'd3)) ||
         ((cfe_cmd_i[127:122] != 6'd48) &&
          (cfe_desc_flat_i[7:0] == 8'd1))))
     : inline_desc_valid;

@@ -377,13 +377,11 @@ qwen25-mqr4-fixture:
 		--ddr-base 0x0000001000000000
 
 qwen25-mqr4-package:
-	@if [ ! -f "$(NPU_SOC_QWEN25_MQR4_PACKAGE)" ]; then \
-		if [ "$(NPU_SOC_QWEN25_MQR4_PACKAGE)" = "$(QWEN25_MQR4_FIXTURE_DIR)/linear.q25m4s1" ]; then \
-			$(MAKE) qwen25-mqr4-fixture; \
-		else \
+	@if [ "$(NPU_SOC_QWEN25_MQR4_PACKAGE)" = "$(QWEN25_MQR4_FIXTURE_DIR)/linear.q25m4s1" ]; then \
+		$(MAKE) qwen25-mqr4-fixture; \
+	elif [ ! -f "$(NPU_SOC_QWEN25_MQR4_PACKAGE)" ]; then \
 			echo "missing Q25M4S1 package: $(NPU_SOC_QWEN25_MQR4_PACKAGE)" >&2; \
 			exit 1; \
-		fi; \
 	fi
 
 qwen25-mqr4-software:

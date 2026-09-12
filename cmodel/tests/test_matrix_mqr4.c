@@ -476,6 +476,9 @@ static void mqr4_test_stage_fixed_tile(
     uint32_t entry_bytes = compact != 0u
         ? NPU_MATRIX_MQR4_COMPACT_ENTRY_BYTES
         : NPU_MATRIX_MQR4_ENTRY_BYTES;
+    uint32_t group_bytes = compact != 0u
+        ? ((tile_columns + 1u) / 2u) * 8u
+        : tile_columns * entry_bytes;
 
     if (compact != 0u) {
         for (group = 0u; group < 2u; group++) {
@@ -508,8 +511,7 @@ static void mqr4_test_stage_fixed_tile(
                      &mqr4_test_ddr[source_panel], 1024u);
     }
     test_clear_bytes(&mqr4_test_l1[MQR4_V2_PROFILE_L1],
-                     NPU_MATRIX_MQR4_HEADER_BYTES +
-                         2u * tile_columns * entry_bytes);
+                     NPU_MATRIX_MQR4_HEADER_BYTES + 2u * group_bytes);
     mqr4_test_put_u32(mqr4_test_l1, MQR4_V2_PROFILE_L1,
                       NPU_MATRIX_MQR4_MAGIC);
     mqr4_test_put_u32(mqr4_test_l1, MQR4_V2_PROFILE_L1 + 4u,
@@ -535,8 +537,8 @@ static void mqr4_test_stage_fixed_tile(
                     NPU_MATRIX_MQR4_ENTRY_BYTES;
             uint64_t target_entry = MQR4_V2_PROFILE_L1 +
                 NPU_MATRIX_MQR4_HEADER_BYTES +
-                ((uint64_t)group * tile_columns + local_column) *
-                    entry_bytes;
+                (uint64_t)group * group_bytes +
+                (uint64_t)local_column * entry_bytes;
             mqr4_test_float_bits_t scale;
             int32_t multiplier;
             uint8_t shift;
@@ -666,9 +668,9 @@ static int mqr4_test_tiled_n17_matches_monolithic(
         mqr4_test_stage_fixed_tile(tile, tile_columns, compact);
         tiled.weights.region_bytes = 2u * 1024u;
         tiled.profile_region_bytes = NPU_MATRIX_MQR4_HEADER_BYTES +
-            2u * tile_columns * (compact != 0u
-                ? NPU_MATRIX_MQR4_COMPACT_ENTRY_BYTES
-                : NPU_MATRIX_MQR4_ENTRY_BYTES);
+            2u * (compact != 0u
+                ? ((tile_columns + 1u) / 2u) * 8u
+                : tile_columns * NPU_MATRIX_MQR4_ENTRY_BYTES);
         tiled.output.region_bytes = (uint64_t)tile_columns * 2u;
         tiled.common_shifts.region_bytes = tile_columns;
         tiled.wide_accumulators.region_bytes =

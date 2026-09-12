@@ -33,6 +33,7 @@ from compiler.traditional import npu_assembler
 from compiler.traditional.npu_model_compiler import pack_direct_panel_b_values
 from compiler.tvm_backend.awq_w4a8_lowering import (
     AwqGemmWeights,
+    MQR4_TILED_WIDE_BYTES,
     MQR4_V2_STATE_BYTES,
     MQR4_V3_ENTRY_BYTES,
     pack_m4ts_v2_initial_state,
@@ -379,7 +380,7 @@ def build_composition_linear_soc_package(
     work_profile = 0
     work_state = _align(work_profile + len(profile))
     work_wide = _align(work_state + len(state))
-    work_shift = _align(work_wide + n * 16)
+    work_shift = _align(work_wide + n * MQR4_TILED_WIDE_BYTES)
     work_output_scale = _align(work_shift + n)
     work_bytes = _align(work_output_scale + 4)
     output_offset = _align(work_offset + work_bytes)
@@ -522,7 +523,10 @@ def build_composition_linear_soc_package(
         "work_layout": {
             "profile": {"offset": work_profile, "bytes": len(profile)},
             "state": {"offset": work_state, "bytes": MQR4_V2_STATE_BYTES},
-            "wide_spill": {"offset": work_wide, "bytes": n * 16},
+            "wide_spill": {
+                "offset": work_wide,
+                "bytes": n * MQR4_TILED_WIDE_BYTES,
+            },
             "shift_spill": {"offset": work_shift, "bytes": n},
             "output_scale_fp32": {"offset": work_output_scale, "bytes": 4},
         },

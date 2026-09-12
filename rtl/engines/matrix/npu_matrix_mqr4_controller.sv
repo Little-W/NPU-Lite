@@ -188,7 +188,8 @@ module npu_matrix_mqr4_controller (
    * chain directly into the FSM state register. */
   wire [13:0] required_profile_bytes = 14'd64+
     (profile_compact_q
-      ? {1'b0,profile_entry_count_q,2'b00}
+      ? (({8'd0,group_count_q}*
+          {9'd0,((profile_tile_cols_q+5'd1)>>1)})<<3)
       : {profile_entry_count_q,3'b000});
   wire profile_entry_invalid = profile_compact_q
     ? (compact_entry0_invalid ||

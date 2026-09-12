@@ -129,6 +129,11 @@ class Qwen25Mqr4V2SocPackageTests(unittest.TestCase):
                                  L1_LAYOUT["source"])
                 self.assertEqual(struct.unpack_from("<Q", descriptor, 0x20)[0],
                                  L1_LAYOUT["output"])
+                self.assertNotEqual(struct.unpack_from("<I", descriptor, 0x5C)[0], 0)
+                self.assertEqual(struct.unpack_from("<Q", descriptor, 0xB8)[0],
+                                 L1_LAYOUT["state"])
+                self.assertEqual(struct.unpack_from("<Q", descriptor, 0xC8)[0],
+                                 L1_LAYOUT["summary"])
 
             self.assertEqual(
                 raw[header["source_offset"]:header["source_offset"] + header["source_bytes"]],
@@ -153,6 +158,10 @@ class Qwen25Mqr4V2SocPackageTests(unittest.TestCase):
                         work + state_record["offset"] + state_record["bytes"]]
             self.assertEqual(struct.unpack_from("<II", state), (0x5354344D, 2))
             self.assertAlmostEqual(struct.unpack_from("<f", state, 20)[0], 0.98, places=6)
+            self.assertEqual(
+                manifest["work_layout"]["wide_spill"]["bytes"],
+                weights.n * 8,
+            )
 
             # The binary commands, rather than manifest claims, prove both
             # nonlinear edges: source DDR -> FP32 L1 before DYNAMIC_A8, and
