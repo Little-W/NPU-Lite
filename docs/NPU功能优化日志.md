@@ -3294,3 +3294,21 @@ bit-exact 用例，二者均经过真实 8 物理 PE Direct 子任务。CModel �
 - 同次运行的 task-active 分项为 DMA 159,412、Dynamic-A8 1,057、ACCUM 29,344、
   REDUCE 70、FINAL 5,152、FP32_MAC 672 cycles。DMA 与 ACCUM 已在同一 scheduler run
   通过奇偶 weight/profile bank 重叠；这里没有省略搬运，也不使用 Host wall time推导 token/s。
+
+### Native MQR4 wide accumulator 与 common shift 驻留 L1
+
+- v20 decode 的最大单 Linear 输出列数为 4,864；所有列的 128-bit wide accumulator
+  共 77,824 B，common shift 共 4,864 B，可同时放入 1 MiB L1。ACCUM/FINAL descriptor
+  现在直接寻址各 tile 对应的驻留列区间，删除了两阶段之间逐 tile 的 wide/shift DDR
+  spill 与 reload。weight/profile 仍由真实 DDR→L1 DMA 搬运，并继续与下一 tile ACCUM
+  在同一次 scheduler run 内做奇偶 bank 预取；本轮没有用 memcpy 代替模型参数搬运。
+- 真实 v20 package 的 layer0 q/k/v/o/gate/up/down 与 LM-head 首尾块共 9 个代表性 Linear
+  全部与 CPU oracle 逐 bit 一致。q/o 从 166,998 降至 73,702 cycles（-55.87%），gate/up
+  从 896,893 降至 390,429（-56.47%），down 从 438,018 降至 344,722（-21.30%），
+  LM-head 首块从 755,597 降至 329,101（-56.45%），末块从 72,818 降至 32,834
+  （-54.91%）。
+- `o_proj` 的 802,816 MAC / 73,702 program cycles = 10.8927 MAC/cycle，即 64-MAC
+  峰值的 17.0199%；局部 physical-slot 利用率仍为 100%，whole-Linear PE compute
+  coverage 提升到 12,544/73,702=17.0199%。gate/up 为 17.4413%，down 为 19.7539%。
+  这些都是 CModel scheduler 架构周期；在完整首 token 正确结束并计入非 Linear阶段前，
+  不据此宣称达到 2.7 token/s。

@@ -2857,8 +2857,6 @@ private:
     std::size_t bias_bytes = 0U;
     std::size_t ones_offset = 0U;
     std::size_t source_offset = 0U;
-    std::size_t wide_spill_offset = 0U;
-    std::size_t shift_spill_offset = 0U;
     std::size_t weight_offset = 0U;
     std::size_t weight_bytes = 0U;
     std::size_t profile_offset = 0U;
@@ -2886,12 +2884,12 @@ private:
   static constexpr std::size_t kMqr4WeightL1Alt = 0x20000U;
   static constexpr std::size_t kMqr4ProfileL1Alt = 0x30000U;
   static constexpr std::size_t kMqr4WideL1 = 0x60000U;
-  static constexpr std::size_t kMqr4ShiftL1 = 0x60100U;
-  static constexpr std::size_t kMqr4OutputL1 = 0x60200U;
-  static constexpr std::size_t kMqr4OutputScaleL1 = 0x60300U;
-  static constexpr std::size_t kMqr4WidenedL1 = 0x60400U;
-  static constexpr std::size_t kMqr4OnesL1 = 0x60500U;
-  static constexpr std::size_t kMqr4Fp32OutputL1 = 0x60600U;
+  static constexpr std::size_t kMqr4ShiftL1 = 0x74000U;
+  static constexpr std::size_t kMqr4OutputL1 = 0x76000U;
+  static constexpr std::size_t kMqr4OutputScaleL1 = 0x76100U;
+  static constexpr std::size_t kMqr4WidenedL1 = 0x76200U;
+  static constexpr std::size_t kMqr4OnesL1 = 0x76300U;
+  static constexpr std::size_t kMqr4Fp32OutputL1 = 0x76400U;
 
   static std::size_t align64(std::size_t value) {
     if (value > std::numeric_limits<std::size_t>::max() - 63U) {
@@ -2916,13 +2914,9 @@ private:
     artifact.bias_offset = 0U;
     artifact.ones_offset = align64(artifact.bias_bytes);
     artifact.source_offset = align64(artifact.ones_offset + 64U);
-    artifact.wide_spill_offset = align64(
-        artifact.source_offset + inner * sizeof(float));
-    artifact.shift_spill_offset = align64(
-        artifact.wide_spill_offset + columns * 16U);
     artifact.weight_bytes = group_count * tiles * 1024U;
     artifact.weight_offset = align64(
-        artifact.shift_spill_offset + columns);
+        artifact.source_offset + inner * sizeof(float));
     artifact.profile_offset = align64(
         artifact.weight_offset + artifact.weight_bytes);
     artifact.profile_bytes = 0U;
@@ -3061,8 +3055,10 @@ private:
       fields.profile_addr = profile_l1;
       fields.output_addr = kMqr4OutputL1;
       fields.activation_codes_addr = kMqr4CodesL1;
-      fields.wide_accumulators_addr = kMqr4WideL1;
-      fields.common_shifts_addr = kMqr4ShiftL1;
+      fields.wide_accumulators_addr = static_cast<std::uint32_t>(
+          kMqr4WideL1 + base * 16U);
+      fields.common_shifts_addr = static_cast<std::uint32_t>(
+          kMqr4ShiftL1 + base);
       fields.output_scale_addr = kMqr4OutputScaleL1;
       fields.source_bytes = inner * sizeof(float);
       fields.weights_bytes = group_count * 1024U;
@@ -3142,6 +3138,8 @@ private:
             kMqr4WideL1 ||
         kMqr4SummaryL1 + artifact.tiles * NPU_DRV_MQR4_SUMMARY_BYTES >
             kMqr4WideL1 ||
+        kMqr4WideL1 + columns * 16U > kMqr4ShiftL1 ||
+        kMqr4ShiftL1 + columns > kMqr4OutputL1 ||
         kMqr4Fp32OutputL1 + 64U > NPU_REF_L1_BYTES) {
       fail("MQR4 v2 tile working set exceeds the 1 MiB L1 layout");
     }
@@ -3470,20 +3468,7 @@ private:
                      artifact.profile_tile_bytes[0U]),
                  artifact.profile_tile_bytes[0U]);
       for (std::size_t tile = 0U; tile < artifact.tiles; ++tile) {
-        const std::size_t tile_columns =
-            std::min<std::size_t>(16U, columns - tile * 16U);
         submit_accum_with_prefetch(tile);
-        submit_dma(kMqr4WideL1, false,
-                   static_cast<std::uint32_t>(
-                       artifact.wide_spill_offset + tile * 16U * 16U), true,
-                   NPU_DRV_DTYPE_INT32, NPU_DRV_DTYPE_INT32,
-                   static_cast<std::uint32_t>(tile_columns * 4U),
-                   tile_columns * 16U);
-        submit_dma(kMqr4ShiftL1, false,
-                   static_cast<std::uint32_t>(
-                       artifact.shift_spill_offset + tile * 16U), true,
-                   NPU_DRV_DTYPE_INT8, NPU_DRV_DTYPE_INT8,
-                   static_cast<std::uint32_t>(tile_columns), tile_columns);
       }
       submit_descriptor(1U + artifact.tiles,
                         NPU_DRV_OPCODE_MATRIX_MQR4_GEMM, true,
@@ -3498,17 +3483,6 @@ private:
         const std::size_t base = tile * 16U;
         const std::size_t tile_columns =
             std::min<std::size_t>(16U, columns - base);
-        submit_dma(static_cast<std::uint32_t>(
-                       artifact.wide_spill_offset + base * 16U), true,
-                   kMqr4WideL1, false,
-                   NPU_DRV_DTYPE_INT32, NPU_DRV_DTYPE_INT32,
-                   static_cast<std::uint32_t>(tile_columns * 4U),
-                   tile_columns * 16U);
-        submit_dma(static_cast<std::uint32_t>(
-                       artifact.shift_spill_offset + base), true,
-                   kMqr4ShiftL1, false,
-                   NPU_DRV_DTYPE_INT8, NPU_DRV_DTYPE_INT8,
-                   static_cast<std::uint32_t>(tile_columns), tile_columns);
         submit_descriptor(2U + artifact.tiles + tile,
                           NPU_DRV_OPCODE_MATRIX_MQR4_GEMM, true,
                           tile_columns, Mqr4Stage::kFinal);

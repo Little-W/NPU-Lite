@@ -174,3 +174,15 @@ windows (100% local physical-slot utilization), while those slots occupy only
 The task-active fields can overlap and therefore must not be summed as program
 cycles.  These numbers are CModel architectural cycles; host wall time is not a
 performance result.
+
+### Resident wide accumulators
+
+The v20 one-row Linear working set keeps every column's 128-bit wide
+accumulator and common-shift byte resident in the 1 MiB L1.  ACCUM and FINAL
+descriptors address their own column ranges directly, so the runtime no longer
+spills and reloads those values through DDR between the two phases.  The real
+weight/profile streams remain explicit DMA commands and retain their ping-pong
+prefetch schedule.  On the real package, `o_proj` drops from 166,998 to 73,702
+architectural cycles and remains bit exact; its whole-Linear 64-MAC peak
+utilization rises from 7.5115% to 17.0199%.  This is a Linear milestone, not a
+complete-token throughput claim.
