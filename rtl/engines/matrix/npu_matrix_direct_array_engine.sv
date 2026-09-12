@@ -111,10 +111,8 @@ module npu_matrix_direct_array_engine (
   logic [1:0] issued_compute_b_group;
   logic issued_compute_last_context;
   logic issued_compute_capture_result;
-  logic [4:0] issued_logical_m;
-  logic [4:0] issued_logical_n;
-  logic [21:0] compute_command_payload;
-  logic [21:0] issued_compute_command_payload;
+  logic [11:0] compute_command_payload;
+  logic [11:0] issued_compute_command_payload;
   logic compute_command_empty_after;
   logic output_prepare;
   logic output_prepare_done;
@@ -288,18 +286,20 @@ module npu_matrix_direct_array_engine (
     .output_high_i(output_high)
   );
 
-  /* Register only the per-step fields that feed PE enable generation.  The
-   * dtype/topology/compact-A configuration remains live for panel ingress
-   * and accumulator initialization, which precede compute issue.  Two slots
-   * retain the array's low/high physical phase cadence; drain includes the
-   * queued command so completion cannot overtake registered work. */
+  /* Register only fields that change for each compute step.  Task-level
+   * dtype, topology, compact-A and logical dimensions remain driven by the
+   * controller's task registers.  Accumulator preload happens before the
+   * first compute command is queued, so it must not observe an empty FIFO's
+   * payload as its logical dimensions.  Two slots retain the array's
+   * low/high physical phase cadence; drain includes the queued command so
+   * completion cannot overtake registered work. */
   assign compute_command_payload = {
     compute_context, compute_a_group, compute_b_group,
-    compute_last_context, compute_capture_result, logical_m, logical_n
+    compute_last_context, compute_capture_result
   };
 
   npu_sync_fifo #(
-    .WIDTH(22),
+    .WIDTH(12),
     .DEPTH(2),
     .CUT_READY(1'b1)
   ) u_compute_command_fifo (
@@ -317,8 +317,7 @@ module npu_matrix_direct_array_engine (
 
   assign {
     issued_compute_context, issued_compute_a_group, issued_compute_b_group,
-    issued_compute_last_context, issued_compute_capture_result,
-    issued_logical_m, issued_logical_n
+    issued_compute_last_context, issued_compute_capture_result
   } = issued_compute_command_payload;
 
   assign compute_pipeline_pending = compute_datapath_pipeline_pending ||
@@ -353,8 +352,8 @@ module npu_matrix_direct_array_engine (
     .w4a8_i(w4a8),
     .w6a8_i(w6a8),
     .topology_i(topology),
-    .logical_m_i(issued_logical_m),
-    .logical_n_i(issued_logical_n),
+    .logical_m_i(logical_m),
+    .logical_n_i(logical_n),
     .compact_a_i(compact_a),
     .a_cache_write_valid_i(a_cache_write_valid),
     .a_cache_write_index_i(a_cache_write_index),

@@ -2988,3 +2988,17 @@ bit-exact 用例，二者均经过真实 8 物理 PE Direct 子任务。CModel �
   `{c5fff800,c0300000,3f000000,40980000,45ee1e00}`。CModel 完整 44 项回归为零失败；
   RTL `complex-fp32-mac-stream` 专项通过。该链路解决 Q/K/V bias 的指令可执行性，完整
   decoder 对 epilogue 的地址分配和静态 section 绑定仍由模型 package composer 完成。
+
+### Direct compute FIFO 与 accumulator preload 配置边界修复
+
+- Direct compute FIFO 最初同时缓存逐 step 的 context/group/capture 标签和任务级
+  `logical_m/logical_n`。compact-C 的 accumulator preload 发生在第一条 compute 命令入队之前，
+  此时 FIFO 为空，未定义的 FIFO head 在仿真初始化为零，使 datapath 的 preload mask 全部关闭；
+  `M=1,N=16,K=1` 因而丢失原 C seed，首列只写回乘积 `9`，而不是 `101+9=110`。
+- FIFO payload 现缩减为 12 bit，只保存每条 compute step 实际变化的
+  `context/a_group/b_group/last_context/capture_result`。task controller 已锁存且在命令排空前
+  保持稳定的 dtype、topology、compact-A 和逻辑尺寸直接驱动 datapath，使 accumulator clear/load、
+  PE enable 生成和延迟结果捕获使用同一任务配置，同时保留两项 compute FIFO 的流水解耦。
+- `make -C rtl direct-l1-test` 全部通过。普通真实 L1 `M=1,N=16,K=511` 仍为 32 个 panel、
+  32 次 PE issue，连续 issue window 为 61 cycle，steady PE 利用率为 100%；compact-C
+  `K=1` 得到逐列 bit-exact 结果，73 cycle 内完成 8 次 C 读取、1 个 operand panel 和 1 次 PE issue。
