@@ -3379,3 +3379,21 @@ bit-exact 用例，二者均经过真实 8 物理 PE Direct 子任务。CModel �
 - DDR write 为 0 暴露了仍未计费的边界：最终 FP32 结果目前由 Host 从 L1 读取。该结果继续
   明确标记为 performance-incomplete；补齐 output DMA 会增加而不是减少周期，不能在补齐前
   用 43,356,387 cycles 宣称完整硬件吞吐。
+
+### MQR4 v20 逐位可逆 4-byte profile 原型
+
+- focused probe 扫描全模型 3,859,072 个 entry、28,504 个 tile、241,192 个
+  group×16-column block。全部 Q31 multiplier 均满足 bit30=1、bit31=0、低 7 bit 为 0；
+  隐含 bit30 后保存 bits29:7 的 23-bit residue，可逐位重建全部 multiplier。zero point
+  全部位于 [-8,7]，可用 signed nibble 无损保存；这条路线不使用已证实有误差的 FP16 近似。
+- shift 全局范围为 32..42；group×16 的最大 span 为 7，直方图为 span0 75,293、span1
+  90,028、span2 64,904、span3 9,859、span4 939、span5 137、span6 28、span7 4。
+  跨一个 tile 全部 group 的最大 span 为 8。因此 23-bit multiplier residue + 4-bit zero
+  + 4-bit shift delta 共 31 bit；tile header 的 reserved byte 保存 shared base shift 后，
+  4-byte entry 对当前 v20 是完全可逆的，另有 1 bit 可作版本/校验用途。
+- 保持每 tile 64-byte header 时，profile 从 32,696,832 B 降至 17,260,544 B，减少
+  15,436,288 B，对 64-bit DDR 理想下界为 1,929,536 cycles。即使全部转化为 program
+  cycle 收益，43,356,387 也只降到 41,426,851，仍高于 2.7 token/s 的 37,037,037-cycle
+  门槛；紧凑 ABI 还必须结合输出边界补齐、无 bias seed 的 DDR 消除及更深的阶段重叠。
+- 本轮只提交 package 分布/可逆性 probe 与预算，不修改正在并行开发的 MQR4 RTL/CModel
+  decoder。现有运行路径继续使用 8-byte profile，不能把原型预算当作已获得周期。

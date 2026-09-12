@@ -205,3 +205,13 @@ weight and profile transferred bytes equal their unique payload bytes
 budget.  DDR write bytes are currently zero because final FP32 values are read
 from L1 by Host control; throughput remains performance-incomplete until the
 output boundary is represented by commands and charged.
+
+Run the named-weight test binary with `profile_compact_probe` as its backend to
+check the exact compact-profile preconditions across the whole v20 package.
+Every current Q31 multiplier has an implicit leading one and seven zero low
+bits, every zero point fits a signed nibble, and the maximum shift span within
+a group of 16 columns is seven.  A 4-byte entry can therefore preserve the
+current integer contract exactly as 23 multiplier residue bits, 4 zero-point
+bits, and a shared-base shift delta.  This is an ABI feasibility result; the
+runtime continues to transfer the existing 8-byte entries until the driver and
+Matrix implementation support the new format.
