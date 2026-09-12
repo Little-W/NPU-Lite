@@ -67,6 +67,9 @@ package npu_engine_pkg;
   localparam logic [7:0] NPU_COMPLEX_ARGMAX      = 8'h8d;
   localparam logic [7:0] NPU_COMPLEX_FP32_REDUCE_MAC = 8'h8e;
   localparam logic [7:0] NPU_COMPLEX_MIXED_FMA = 8'h8f;
+  /* Dynamic per-token A8 preparation for descriptor MQR4.  The Complex
+   * engine owns FP32 absmax/clip/RNE; Matrix consumes the A8/state record. */
+  localparam logic [7:0] NPU_COMPLEX_DYNAMIC_A8 = 8'h91;
 
   localparam logic [1:0] NPU_DTYPE_INT4  = 2'd0;
   // Descriptor fields are only two bits wide.  Opcodes that do not consume

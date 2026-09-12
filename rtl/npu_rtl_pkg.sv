@@ -139,11 +139,12 @@ package npu_rtl_pkg;
   localparam logic [7:0] NPU_OPCODE_ARGMAX_I         = 8'h8d;
   localparam logic [7:0] NPU_OPCODE_FP32_REDUCE_MAC_I = 8'h8e;
   localparam logic [7:0] NPU_OPCODE_MIXED_FMA_I       = 8'h8f;
+  localparam logic [7:0] NPU_OPCODE_DYNAMIC_A8_I      = 8'h91;
 
   function automatic logic npu_cmd_opcode_valid(
     input logic [5:0] opcode_field
   );
-    return opcode_field <= 6'd48;
+    return opcode_field <= 6'd48 || opcode_field == 6'd50;
   endfunction
 
   function automatic logic [3:0] npu_cmd_engine_from_opcode(
@@ -199,6 +200,7 @@ package npu_rtl_pkg;
       6'd34: return NPU_OPCODE_GEMM_ACCUM_HOLD;
       6'd35: return NPU_OPCODE_DIRECT_GEMM;
       6'd48: return NPU_OPCODE_MQR4_GEMM;
+      6'd50: return NPU_OPCODE_DYNAMIC_A8_I;
       6'd36: return NPU_OPCODE_VMUL_RESCALE_I;
       6'd37: return NPU_OPCODE_REQUANTIZE_I;
       6'd38: return NPU_OPCODE_FP32_ADD_I;
