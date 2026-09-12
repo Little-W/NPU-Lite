@@ -1764,14 +1764,26 @@ npu_status_t npu_matrix_mqr4_wide_dynamic_execute(
                         (size_t)(inner / 8u) * 64u +
                         (size_t)(inner % 8u) * 8u;
 
-                    for (lane = 0u; lane < lanes; lane++) {
-                        uint8_t packed = packed_row[lane / 2u];
-                        uint8_t nibble = (lane & 1u) != 0u
-                            ? packed >> 4u : packed & 0x0fu;
-                        int32_t weight = (nibble & 8u) != 0u
-                            ? (int32_t)nibble - 16 : nibble;
+                    /* One packed byte carries two adjacent W4 columns.  Decode
+                     * it once so the native functional path does not repeat
+                     * the load, lane divide and parity branch for both
+                     * nibbles.  Each output still observes exactly the same
+                     * inner-K accumulation order as the strict path. */
+                    for (lane = 0u; lane < lanes; lane += 2u) {
+                        uint8_t packed = packed_row[lane >> 1u];
+                        uint8_t low = packed & 0x0fu;
+                        uint8_t high = packed >> 4u;
+                        int32_t weight0 = (low & 8u) != 0u
+                            ? (int32_t)low - 16 : low;
+
                         partials[lane] += activation *
-                            (weight - entries[lane].zero_point);
+                            (weight0 - entries[lane].zero_point);
+                        if (lane + 1u < lanes) {
+                            int32_t weight1 = (high & 8u) != 0u
+                                ? (int32_t)high - 16 : high;
+                            partials[lane + 1u] += activation *
+                                (weight1 - entries[lane + 1u].zero_point);
+                        }
                     }
                 }
                 for (lane = 0u; lane < lanes; lane++) {

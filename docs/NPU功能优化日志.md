@@ -2652,3 +2652,14 @@ v1 FULL descriptor 也不能把 LM-head 全 N 工作集放入 1 MiB L1；硬件�
 - `/media/proj_tmp/Transformer_NPU/.work/logs/qwen25_mqr4_v20_nihao_static_cached_noprofile_1token_{stdout,metrics}_20260912.log`；
 - `/media/proj_tmp/Transformer_NPU/.work/logs/qwen25_mqr4_v20_nihao_static_cached_1token_{stdout,metrics}_20260912.log`；
 - `/media/proj_tmp/Transformer_NPU/.work/logs/mqr4_static_cached_cmodel_{build,test}_20260912.log`。
+
+### MQR4 CModel W4 双 lane 解包
+
+对无 bus trace 的连续 panel 快路径，将相邻两个输出列的 W4 低/高半字节从同一个字节一次解包，
+去掉第二次字节读取、`lane/2` 计算和奇偶分支。每个输出仍严格按原来的 group、K 顺序累加，
+因此不改变定点舍入或加法顺序；带 trace 和非连续内存路径保持原实现。
+
+在远端同一 v20 包、`OMP_NUM_THREADS=12`、官方 sampling、输入“你好”、只生成一个 token 的复核中，
+输出仍为 token `108386`/文本“你好”。墙钟从前一轮可比的 `30.705 s` 降到 `28.99 s`，改善约
+`5.6%`。该结果是主机 CModel 执行加速，不改变也不代表 100 MHz 硬件周期；MQR4 v2 显式
+DMA/Complex/Matrix phase 图仍需独立核算。
