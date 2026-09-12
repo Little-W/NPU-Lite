@@ -924,7 +924,9 @@ module npu_single_core_top #(
         .task_ack_ready_i(task_ack_ready)
     );
 
-    npu_lsc u_lsc (
+    npu_lsc #(
+        .L1_BYTES(L1_BYTES)
+    ) u_lsc (
         .clk_i(core_clk_i),
         .reset_n(crg_core_reset_n),
         .reg_req_valid_i(reg_req_valid),

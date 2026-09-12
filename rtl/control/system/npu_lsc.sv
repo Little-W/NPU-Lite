@@ -1,4 +1,6 @@
-module npu_lsc (
+module npu_lsc #(
+  parameter int unsigned L1_BYTES = 1536 * 1024
+) (
   input  logic        clk_i,
   input  logic        reset_n,
 
@@ -248,7 +250,7 @@ module npu_lsc (
         16'h0000: csr_read_data = 64'h0000_0001_0001_0001;
         16'h0008: csr_read_data = 64'h0000_0000_0000_0067;
         16'h0010: csr_read_data = {32'd0, 8'd8, 8'd40, 8'd48, 8'd64};
-        16'h0018: csr_read_data = {16'd0, 8'd2, 8'd16, 32'd1572864};
+        16'h0018: csr_read_data = {16'd0, 8'd2, 8'd16, 32'(L1_BYTES)};
         16'h0020: csr_read_data = {36'd0, 4'b1011, 8'd8, 8'd16, 8'd8};
         16'h0028: csr_read_data = {46'd0, 10'h3ff, 8'd8};
         16'h0030: csr_read_data = {16'd0, 16'd4096, 7'd0, 4'b0001,
