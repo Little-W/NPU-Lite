@@ -18,6 +18,10 @@ from pathlib import Path
 from typing import BinaryIO, Sequence
 
 from compiler.tvm_backend import qwen25_static_full_package as package
+from compiler.tvm_backend.qwen25_mqr4_soc_relocation import (
+    Qwen25Mqr4SocRelocationError,
+    relocate_external_descriptors,
+)
 
 
 FORMAT = "transformer_npu.qwen25_static_numeric_soc_benchmark.v1"
@@ -32,6 +36,7 @@ DEBUG_MAGIC = b"Q25DBG1\0"
 DEBUG_VERSION = 1
 DEBUG_HEADER = struct.Struct("<8s6I4Q")
 DEBUG_PROBE = struct.Struct("<4I2Q")
+SOC_DDR_BASE = 0x0000001000000000
 
 
 class Qwen25StaticNumericPackageError(ValueError):
@@ -189,7 +194,26 @@ def build(
     tokenizer_offset = package._align(weights_offset + weights.stat().st_size)
     initial_kv_offset = package._align(tokenizer_offset + kv_file_offset)
     total_bytes = initial_kv_offset + kv_bytes
-    command_sha = _sha256_file(commands)
+    source_parameter_base = package._align(
+        package._align(embedding.stat().st_size) + weights.stat().st_size
+    )
+    source_command_image = commands.read_bytes()
+    try:
+        relocation = relocate_external_descriptors(
+            source_command_image, source_manifest,
+            source_parameter_base=source_parameter_base,
+            source_parameter_bytes=kv_file_offset,
+            target_parameter_base=SOC_DDR_BASE + tokenizer_offset,
+            target_parameter_bytes=kv_file_offset,
+            axi_guard_base=SOC_DDR_BASE,
+            axi_guard_bytes=total_bytes,
+        )
+    except Qwen25Mqr4SocRelocationError as error:
+        raise Qwen25StaticNumericPackageError(
+            f"cannot relocate MQR4 descriptors: {error}"
+        ) from error
+    command_image = relocation.commands
+    command_sha = hashlib.sha256(command_image).hexdigest()
     header = package.HEADER.pack(
         package.MAGIC,
         package.VERSION,
@@ -267,7 +291,7 @@ def build(
                     package._write_padding(output, probe_expected_offset)
                     output.write(probe_bytes)
             package._write_padding(output, commands_offset)
-            _copy_range(output, commands, 0, commands.stat().st_size)
+            output.write(command_image)
             package._write_padding(output, embedding_offset)
             _copy_range(output, embedding, 0, embedding.stat().st_size)
             package._write_padding(output, weights_offset)
@@ -301,6 +325,28 @@ def build(
         "expected_output_token_id": expected_output_token,
         "maximum_cycles": maximum_cycles,
         "command_count": command_count,
+        "mqr4_external_descriptor_relocation": {
+            "relocated_commands": relocation.relocated_commands,
+            "source_command_sha256": hashlib.sha256(
+                source_command_image
+            ).hexdigest(),
+            "linked_command_sha256": command_sha,
+            "source_parameter_base": relocation.source_parameter_base,
+            "source_parameter_bytes": relocation.source_parameter_bytes,
+            "source_parameter_end": (
+                relocation.source_parameter_base
+                + relocation.source_parameter_bytes
+            ),
+            "target_parameter_base": relocation.target_parameter_base,
+            "target_parameter_bytes": relocation.target_parameter_bytes,
+            "target_parameter_end": (
+                relocation.target_parameter_base
+                + relocation.target_parameter_bytes
+            ),
+            "target_section": "tokenizer",
+            "package_axi_guard_base": SOC_DDR_BASE,
+            "package_axi_guard_end": SOC_DDR_BASE + total_bytes,
+        },
         "execution_mode": "layer_diagnostic" if layer_diagnostic else "continuous",
         "layer_checkpoint_diagnostic": layer_diagnostic,
         "layer_checkpoint_count": LAYER_COUNT if layer_diagnostic else 0,

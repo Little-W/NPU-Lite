@@ -3002,3 +3002,26 @@ bit-exact 用例，二者均经过真实 8 物理 PE Direct 子任务。CModel �
 - `make -C rtl direct-l1-test` 全部通过。普通真实 L1 `M=1,N=16,K=511` 仍为 32 个 panel、
   32 次 PE issue，连续 issue window 为 61 cycle，steady PE 利用率为 100%；compact-C
   `K=1` 得到逐列 bit-exact 结果，73 cycle 内完成 8 次 C 读取、1 个 operand panel 和 1 次 PE issue。
+
+### Q25FUL1 最终链接阶段重定位 MQR4 外部 descriptor
+
+- 完整 token 生成器的 MQR4/DYNAMIC_A8 命令保存的是 CModel 连续物理镜像中的 40-bit
+  descriptor 地址；Q25FUL1 SoC 包把同一份静态参数放在 `package_base + tokenizer_offset`。
+  最终打包器现按 descriptor 的静态参数相对偏移重定位 opcode 48/50 的低 64-bit payload，
+  并以重定位后的命令镜像重新计算 position-record SHA-256。命令 header、依赖事件、command ID、
+  dtype 和所有非外部 descriptor 命令保持逐 byte 不变。
+- 链接器采用 fail-closed 检查：原地址必须落在清单声明的静态参数 descriptor 区间；目标完整
+  256-byte descriptor 必须同时落在 tokenizer/static-parameter section 与 package 40-bit AXI
+  guard 内；Linear 数量、descriptor 对齐/大小、区间重叠、缺失、重复引用以及 external-pointer
+  header/dtype 均逐项校验。命令中出现 opcode 48/50 而 manifest 没有启用 relocation 元数据时
+  直接拒绝，避免把 CModel 地址静默带入 SoC。
+- 独立单测和 Q25FUL1 小型最终打包集成测试共 14 项通过。对真实 layer-0 MQR4 候选执行链接审计：
+  1598 条 external-descriptor 命令全部完成重定位（1591 条 Matrix MQR4、7 条 DYNAMIC_A8），
+  恰好 1598 个命令发生变化，且每条都只有低 64-bit pointer word 改变；源静态参数范围为
+  `[0x1818e180,0x1830d8c0)`，按该候选的实际 Q25FUL1 section 排布得到目标范围
+  `[0x10182c6340,0x1018445a80)`，完整 package AXI guard 为
+  `[0x1000000000,0x1019180a80)`，均通过 40-bit/section 边界证明。源命令 SHA-256 为
+  `e5fdcda96bfc2dd47e4dfdac8133d06060862f1088fa206f96447157ab386916`，链接后为
+  `8081176a8ccbf0f0f91c452e729e62c51d1eaee0ea00aed0e061f99bb7ea1e34`。
+- 本里程碑闭合了 MQR4 CModel 参数布局到 SoC DDR 包布局的地址链接，不代表尚未绑定的
+  layer 1..23 或完整首 token 数值验证已经完成；对应 capability 继续保持关闭。
