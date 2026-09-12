@@ -41,7 +41,8 @@ module npu_matrix_mqr4_desc_decode (
 );
   localparam logic [7:0] NPU_ENGINE_MATRIX = 8'd2;
   localparam logic [31:0] NPU_MQR4_STATE_BYTES = 32'd64;
-  localparam logic [31:0] NPU_MQR4_SUMMARY_BYTES = 32'd24;
+  /* base/cols (8), shift/phase/reserved (8), exact max magnitude (128 b). */
+  localparam logic [31:0] NPU_MQR4_SUMMARY_BYTES = 32'd32;
 
   logic [7:0] version;
   logic [7:0] engine;

@@ -77,8 +77,8 @@ module tb_npu_matrix_mqr4_desc_decode;
     put32(192, 32'd64);
     put32(196, 32'd2);
     put64(200, 64'h0000_0000_0000_8100);
-    put32(208, 32'd48);
-    put32(212, 32'd24);
+    put32(208, 32'd64);
+    put32(212, 32'd32);
     desc[216*8 +: 8] = 8'd0;
     check_valid(1'b1, "v2_l1_prep");
     if (!v2 || phase != 2'd0 || !first || last || n != 32 || k != 256 ||
