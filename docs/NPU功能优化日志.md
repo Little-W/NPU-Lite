@@ -3312,3 +3312,18 @@ bit-exact 用例，二者均经过真实 8 物理 PE Direct 子任务。CModel �
   coverage 提升到 12,544/73,702=17.0199%。gate/up 为 17.4413%，down 为 19.7539%。
   这些都是 CModel scheduler 架构周期；在完整首 token 正确结束并计入非 Linear阶段前，
   不据此宣称达到 2.7 token/s。
+
+### Native MQR4 v20 完整首 token 与 phase breakdown
+
+- 使用一个未缓存 prompt token、greedy、`max-new-tokens=1` 完成真实 v20 package 全部 24 层
+  和 38 个 LM-head chunk。CPU 与 CModel 均选择 token ID 52643（`ascus`），CModel 正常
+  返回到交互循环，没有 command error 或超时。这是首个完整 token 数值/控制流门禁。
+- `QWEN_MQR4_TOKEN_PROFILE=1` 按请求前后计数器差值输出：43,356,387 Linear program
+  cycles；DMA 39,835,214、Dynamic-A8 324,878、ACCUM 17,769,248、REDUCE 16,541、
+  FINAL 2,622,368、FP32_MAC 342,048 task-active cycles。task-active 含重叠，不相加。
+  active/available physical PE slots 为 61,745,152/61,745,152（局部 100%），whole-token
+  Linear program 分母下为 17.8016%。
+- 若只把已建模的 Linear scheduler cycles 除以 100 MHz，当前为 2.3065 token/s，低于
+  2.7 token/s 对应的 37,037,037 cycles/token。并且 RMSNorm、RoPE、attention、residual、
+  SwiGLU 等 FP32 block ops 当前仍由 Host 执行且没有架构周期，因此 2.3065 也不能当作完整
+  硬件 token/s 宣称；下一步必须继续减少真实 DMA/尾部串行周期并把非 Linear 阶段纳入命令图。

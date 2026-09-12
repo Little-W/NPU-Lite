@@ -186,3 +186,12 @@ prefetch schedule.  On the real package, `o_proj` drops from 166,998 to 73,702
 architectural cycles and remains bit exact; its whole-Linear 64-MAC peak
 utilization rises from 7.5115% to 17.0199%.  This is a Linear milestone, not a
 complete-token throughput claim.
+
+Set `QWEN_MQR4_TOKEN_PROFILE=1` to print cumulative CModel Linear scheduler
+cycles, overlapping phase-active cycles, and local/global physical PE slot
+utilization for one chat request.  A one-token-prefix greedy run of the real
+v20 package completes with the same first token as CPU (`52643`, `ascus`) and
+reports 43,356,387 Linear program cycles.  This is 2.3065 token/s at 100 MHz
+for the modeled Linear commands alone; FP32 block operators are still Host
+code and have no architectural cycle charge, so it is neither a complete
+hardware throughput number nor evidence for the 2.7 token/s target.

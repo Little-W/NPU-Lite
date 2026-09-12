@@ -5090,6 +5090,8 @@ public:
     const auto wall_start = std::chrono::steady_clock::now();
     const std::uint64_t cycle_start = linear_.rtl_cycles();
     const std::uint64_t eval_start = linear_.rtl_eval_nanoseconds();
+    const LinearEngine::Mqr4CycleBreakdown mqr4_profile_start =
+        linear_.mqr4_cycle_breakdown();
     messages_.push_back(Message{"user", text, std::nullopt});
     try {
       std::vector<std::uint32_t> prompt = trimmed_prompt();
@@ -5245,6 +5247,58 @@ public:
             report.estimated_cpu_seconds + report.estimated_npu_seconds;
         report.generated_tokens = generated_tokens;
         last_performance_ = report;
+      }
+      const char *mqr4_profile_setting =
+          std::getenv("QWEN_MQR4_TOKEN_PROFILE");
+      if (linear_.mqr4_cmodel() && mqr4_profile_setting != nullptr &&
+          mqr4_profile_setting[0] != '\0' &&
+          mqr4_profile_setting[0] != '0') {
+        const LinearEngine::Mqr4CycleBreakdown finish =
+            linear_.mqr4_cycle_breakdown();
+        const auto delta = [](std::uint64_t end, std::uint64_t start) {
+          return end >= start ? end - start : 0U;
+        };
+        const std::uint64_t program_cycles = delta(
+            finish.program_cycles, mqr4_profile_start.program_cycles);
+        const std::uint64_t active_pe_slots = delta(
+            finish.active_pe_slots, mqr4_profile_start.active_pe_slots);
+        const std::uint64_t available_pe_slots = delta(
+            finish.available_pe_slots,
+            mqr4_profile_start.available_pe_slots);
+        const double local_slot_utilization =
+            available_pe_slots == 0U ? 0.0 :
+            100.0 * static_cast<double>(active_pe_slots) /
+                static_cast<double>(available_pe_slots);
+        const double global_slot_utilization =
+            program_cycles == 0U ? 0.0 :
+            100.0 * static_cast<double>(active_pe_slots) /
+                (static_cast<double>(program_cycles) * 8.0);
+        std::cerr
+            << "QWEN_MQR4_TOKEN_PROFILE program_cycles=" << program_cycles
+            << " dma_active="
+            << delta(finish.dma_active_cycles,
+                     mqr4_profile_start.dma_active_cycles)
+            << " dynamic_a8_active="
+            << delta(finish.dynamic_a8_active_cycles,
+                     mqr4_profile_start.dynamic_a8_active_cycles)
+            << " accum_active="
+            << delta(finish.accum_active_cycles,
+                     mqr4_profile_start.accum_active_cycles)
+            << " reduce_active="
+            << delta(finish.reduce_active_cycles,
+                     mqr4_profile_start.reduce_active_cycles)
+            << " final_active="
+            << delta(finish.final_active_cycles,
+                     mqr4_profile_start.final_active_cycles)
+            << " fp32_mac_active="
+            << delta(finish.fp32_mac_active_cycles,
+                     mqr4_profile_start.fp32_mac_active_cycles)
+            << " active_pe_slots=" << active_pe_slots
+            << " available_pe_slots=" << available_pe_slots
+            << " local_slot_utilization=" << std::fixed
+            << std::setprecision(4) << local_slot_utilization << "%"
+            << " global_slot_utilization=" << global_slot_utilization
+            << "%" << std::defaultfloat << '\n' << std::flush;
       }
       return rendered;
     } catch (...) {
