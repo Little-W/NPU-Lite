@@ -2423,6 +2423,21 @@ python3 soc/tools/lfm2_static_decode_ddr_image.py verify \
 - 同一远端运行的进程墙钟为 CPU 1.44 s、CModel 19.44 s；该数字包含 package 加载、首次
   权重重排和终端启动开销，只用于证明最小闭环可执行，不登记为 2.7 token/s 性能达标。
   下一步应将 MQR4 权重布局下沉到离线 artifact，并按 Linear 周期统计优化 CModel 热点。
+### MQR4 RTL 指令入口预留
+
+- 外部 6-bit command field `48` 现在映射为 Matrix 内部 opcode `0x47`
+  `NPU_MATRIX_MQR4_GEMM`。该 opcode 与现有 Direct 阵列共用 Matrix engine/PE，
+  不建立独立的计算引擎；历史 command field `35` 及 MQR1/MQR2/MQR3 语义保持不变。
+- MQR4 明确只接受 256-byte 外部 descriptor。inline `cmd128` 解码器对 field `48`
+  显式拒绝，因为其 FP32 source、W4、profile、A8、128-bit wide scratch 和 output
+  等绑定无法放入 80-bit payload。`tb_inline_scheduler_smoke` 增加该拒绝和 opcode
+  map 检查；相关 RTL 以 Verilator lint 通过。
+- 该入口尚不等于完整 MQR4 RTL：冻结 ABI 允许 profile、output、wide scratch 等放在
+  DDR，而 Matrix 现有端口只有 L1/panel、没有 MIF 主口。尤其 LM head
+  `N=151936` 的 wide scratch 为 2,430,976 B，超过 1 MiB L1；将其拆为 `N=16`
+  Direct tile 会改变整行 scale 与一次 RNE 合同。后续 controller 必须增加受支持的
+  MIF/跨 tile 宽累加机制，或在遇到不支持的 DDR region 时 fail-closed，不能把旧 MQR3
+  当作 MQR4 通过。
 
 ## 2026-09-12：mixed_fma SoC 高扇出请求边界同步
 

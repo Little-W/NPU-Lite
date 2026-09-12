@@ -34,6 +34,10 @@ package npu_engine_pkg;
   localparam logic [7:0] NPU_MATRIX_GEMM_ZERO_LOCAL = 8'h44;
   localparam logic [7:0] NPU_MATRIX_GEMM_ACCUM_HOLD = 8'h45;
   localparam logic [7:0] NPU_MATRIX_DIRECT_GEMM = 8'h46;
+  /* Descriptor-only W4A8 token-dynamic wide-accumulation path.  It shares
+   * the Direct array/PE datapath; its descriptor carries the additional
+   * source, scale and wide-scratch bindings that do not fit cmd128. */
+  localparam logic [7:0] NPU_MATRIX_MQR4_GEMM = 8'h47;
 
   localparam logic [7:0] NPU_VECTOR_ADD    = 8'h60;
   localparam logic [7:0] NPU_VECTOR_SUB    = 8'h61;

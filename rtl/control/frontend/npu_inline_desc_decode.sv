@@ -431,6 +431,15 @@ module npu_inline_desc_decode (
     desc_flat_o[511:480] = {22'd0, cmd_i[121:112]};
 
     unique case (command_opcode)
+      /* MQR4 needs FP32 source, generated A8 codes, a profile and 128-bit
+       * wide scratch bindings.  Those six memory regions cannot be encoded
+       * in cmd128, so opcode 48 is intentionally accepted only through the
+       * descriptor submission path.  Keep this explicit rather than relying
+       * on the default branch: npu_cmd_opcode_valid() recognizes 48 so the
+       * scheduler can carry its external descriptor. */
+      6'd48: begin
+        valid_o = 1'b0;
+      end
       6'd0, 6'd1, 6'd2, 6'd3, 6'd4: begin
         desc_flat_o[31:16] = 16'd64;
         desc_flat_o[64 +: 64] =

@@ -501,6 +501,18 @@ module tb_inline_scheduler_smoke;
       end
     end
 
+    /* Opcode 48 is deliberately descriptor-only: its FP32 source, A8 codes,
+     * 128-bit wide scratch and output-scale bindings cannot be represented by
+     * the 80-bit inline payload.  The command map must recognize it, while
+     * the inline decoder must refuse an attempted cmd128 encoding. */
+    decode_cmd = make_command(6'd48, 10'h3ff, NPU_DTYPE_INT32, 80'd0);
+    #1;
+    if (decode_valid ||
+        npu_cmd_engine_from_opcode(6'd48) != NPU_ENGINE_MATRIX ||
+        npu_cmd_expanded_opcode(6'd48) != NPU_OPCODE_MQR4_GEMM) begin
+      $fatal(1, "MQR4 opcode map or descriptor-only inline rejection failed");
+    end
+
     submit(make_command(
       6'd44, 10'h3e0, NPU_DTYPE_INT8, {4'd3, 76'd0}
     ));
