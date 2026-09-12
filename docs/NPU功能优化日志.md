@@ -3827,3 +3827,26 @@ bit-exact 用例，二者均经过真实 8 物理 PE Direct 子任务。CModel �
   的完整模型目标完成。后续完整 token 必须把 overlap 和各引擎 available-slot 作为正式门禁。
 - 回归包括 compiler 19 项 focused 测试、driver 全部测试、CModel 44/44、RTL MQR4 descriptor/
   profile/execute，以及外置 descriptor scheduler 集成测试；均通过。
+
+## 2026-09-13：紧凑外置描述符的事件代际与完整静态图贯通
+
+- cmd128 的 opcode 48（MQR4）和 opcode 50（Dynamic A8）虽然把 80-bit payload 解释为外置
+  descriptor 指针，事件字段仍属于紧凑指令 ABI，只携带 8-bit event ID。CModel 过去用
+  `inline_format` 同时表示“紧凑事件”和“内联 payload”；解析外置指针时清除此标志，导致
+  `EVENT_REARM` 后的指令继续等待 generation 0。现在 `compact_format` 独立记录 cmd128 来源，
+  提交时按 event table 的当前 generation 解析 wait/signal；legacy 256 B descriptor 仍保留
+  显式 generation，不受影响。
+- Dynamic A8 assembler 同步把 opcode 50 的 cmd128 header dtype 固定为 INT32，真实 source
+  dtype 只保存在 descriptor `numeric_cfg`。这与 opcode 48 共用同一外置指针门禁，避免把
+  INT8 source dtype 错当成指针 ABI。完整静态运行目标也改为从 manifest 读取 weight artifact，
+  不再硬编码旧目录名；从 MQR3 恢复的 scale 先收敛到实际 FP32 存储精度，再生成 compact-v3
+  multiplier/shift。
+- 修复前完整 24 层图在第 16 条 Dynamic A8 或 event rearm 后的第 528 条 MQR4 以
+  `BAD_DESC` 退出。修复后 333,290 条命令全部退休，24 个 layer checkpoint 连续通过，CModel
+  44/44 与 31 项 compiler focused 回归通过。诊断日志为
+  `.work/logs/qwen25_static_full_mqr4v3_compact_event_fix_20260913.log`。
+- 该结构图输入 token 151644 时输出 token **258**，与已知高精度参考 token **49653** 不符；
+  总周期为 38,831,387（2.575 token/s），DDR 读估算占 88.35%，Matrix/Complex overlap 为 0。
+  因此本结果只关闭 cmd128 ABI 和完整指令流阻塞，manifest 继续保持
+  `whole_token_executable=false`、`structural_compile_only=true`。最新高精度量化图的数值接入、
+  2.7 token/s 和完整对话仍未通过，不能以“完整执行”代替正确性验收。

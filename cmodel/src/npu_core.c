@@ -310,7 +310,8 @@ static void npu_resolve_inline_event_generations(
 {
     uint32_t index;
 
-    if (request->cmd.inline_format == 0u) {
+    if (request->cmd.compact_format == 0u &&
+        request->cmd.inline_format == 0u) {
         return;
     }
     for (index = 0u; index < 2u; index++) {
@@ -571,6 +572,7 @@ npu_status_t npu_cmd_decode(uint64_t low_beat,
     cmd->inline_payload_lo = 0u;
     cmd->inline_payload_hi = 0u;
     cmd->inline_format = 0u;
+    cmd->compact_format = 1u;
     cmd->inline_dtype = NPU_DTYPE_RESERVED;
 
     opcode_field =
@@ -840,17 +842,20 @@ npu_status_t npu_model_submit(npu_model_t *model,
         request == (const npu_task_request_t *)0) {
         return NPU_STATUS_BAD_DESC;
     }
-    if (request->cmd.inline_format != 0u) {
+    if (request->cmd.compact_format != 0u ||
+        request->cmd.inline_format != 0u) {
         resolved_request = *request;
         npu_resolve_inline_event_generations(
             model, &resolved_request);
         request = &resolved_request;
     }
-    if ((request->cmd.inline_format == 0u &&
+    if ((request->cmd.compact_format == 0u &&
+         request->cmd.inline_format == 0u &&
          request->cmd.header_version != 1u) ||
         request->cmd.engine > NPU_ENGINE_COMPLEX ||
         request->cmd.command_id >
-            (request->cmd.inline_format != 0u
+            (request->cmd.compact_format != 0u ||
+             request->cmd.inline_format != 0u
                  ? 0x03ffu
                  : 0x0fffu) ||
         request->cmd.timeout_class >= NPU_TIMEOUT_CLASS_NUM ||

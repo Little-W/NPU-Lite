@@ -570,6 +570,7 @@ npu_status_t npu_wire_decode_cmd_with_meta(
     cmd->inline_payload_hi =
         (uint16_t)(high & UINT64_C(0xffff));
     cmd->inline_format = 1u;
+    cmd->compact_format = 1u;
     cmd->inline_dtype =
         (npu_dtype_t)((high >> 16u) & UINT64_C(0x03));
     cmd->timeout_class =

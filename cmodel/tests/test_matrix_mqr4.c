@@ -937,6 +937,7 @@ static int mqr4_test_static_descriptor(void)
             &limits, &request, &meta),
         NPU_STATUS_SUCCESS);
     TEST_CHECK(request.cmd.inline_format == 0u);
+    TEST_CHECK(request.cmd.compact_format == 1u);
     TEST_CHECK(request.cmd.opcode == NPU_MATRIX_MQR4_GEMM);
     TEST_CHECK(request.cmd.desc_addr == UINT64_C(0x4000));
     TEST_CHECK(request.desc.matrix_mqr4.n == QWEN25_MQR4_FIXTURE_N);

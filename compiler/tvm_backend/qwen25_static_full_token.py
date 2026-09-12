@@ -996,7 +996,14 @@ def _decode_composition_mqr3_profile(
                             zp -= 16
                         column = tile_start + lane
                         ratio = float(encoded_multiplier << 9) / float(1 << shift)
-                        scale = ratio * output_scale / activation_scale
+                        # MQR4 stores the static W scale as FP32, matching the
+                        # native deployment package.  Keeping the recovered
+                        # division in binary64 leaks artificial low Q31 bits
+                        # into the compact-v3 encoder even though no deployed
+                        # parameter can carry them.
+                        scale = float(np.float32(
+                            ratio * output_scale / activation_scale
+                        ))
                         if not np.isfinite(scale) or scale <= 0.0:
                             raise Qwen25StaticFullTokenError(
                                 f"{linear['name']} has invalid recovered W scale"

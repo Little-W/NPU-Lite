@@ -9,6 +9,7 @@ import numpy as np
 
 from compiler.traditional import npu_assembler
 from compiler.tvm_backend import qwen25_static_full_token as full_token
+from compiler.tvm_backend.quantization_contract import matrix_fixed_point
 from compiler.tvm_backend import qwen25_static_vertical_slice as vertical
 from compiler.tvm_backend import qwen25_w4a8_calibration as calibration_api
 
@@ -225,6 +226,47 @@ class Qwen25StaticFullTokenTests(unittest.TestCase):
             np.vstack((np.full(20, -3), np.full(20, -2))),
         )
         self.assertEqual(error, 0.0)
+
+    def test_recovered_mqr3_scales_obey_compact_v3_fp32_precision(self) -> None:
+        multiplier = 0x234567 << 9
+        shift = 37
+        word = (
+            0x234567
+            | ((shift - 23) << 22)
+            | ((-2 & 0xF) << 26)
+            | (3 << 30)
+        )
+        composition = {
+            "segments": [{
+                "linear_index": 0,
+                "columns": [0, 1],
+                "matrix_requant": {"record_format": "MQR3"},
+                "parameter_image": {"offset": 0, "size_bytes": 64},
+            }]
+        }
+        linear = {
+            "name": "model.layers.0.synthetic",
+            "n": 1,
+            "group_count": 1,
+            "activation_scale": 0.00857867207378149,
+            "output_scale": 0.002576714940192909,
+            "has_bias": False,
+        }
+        with tempfile.TemporaryDirectory() as temporary:
+            path = Path(temporary) / "parameters.bin"
+            path.write_bytes(struct.pack("<16I", word, *([0] * 15)))
+            scales, _zero_points, _error = (
+                full_token._decode_composition_mqr3_profile(
+                    composition, 0, linear, path
+                )
+            )
+        encoded, encoded_shift = matrix_fixed_point(float(scales[0, 0]))
+        self.assertEqual(encoded & 0x7F, 0)
+        self.assertNotEqual(encoded & (1 << 30), 0)
+        self.assertEqual(encoded_shift, matrix_fixed_point(
+            float(np.float32((multiplier / (1 << shift)) *
+                             linear["output_scale"] / linear["activation_scale"]))
+        )[1])
 
     def test_mqr4_static_scratch_is_aligned_disjoint_and_inside_l1(self) -> None:
         ranges = sorted((

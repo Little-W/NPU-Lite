@@ -2109,6 +2109,7 @@ class AssemblerTests(unittest.TestCase):
         descriptor = operations[0].descriptor
         self.assertEqual(low, 0x8000)
         self.assertEqual((high >> 58) & 0x3F, 50)
+        self.assertEqual((high >> 16) & 0x3, 2)
         self.assertEqual(descriptor[:4], bytes((1, 4, 0, 1)))
         self.assertEqual(struct.unpack_from("<I", descriptor, 0x38)[0], 0x00011046)
         self.assertEqual(struct.unpack_from("<IIII", descriptor, 0x40),
@@ -2120,8 +2121,10 @@ class AssemblerTests(unittest.TestCase):
         document["tensors"]["source"].update(
             {"dtype": "int8", "region_bytes": 256}
         )
-        operations, _ = npu_assembler.compile_document(document)
+        operations, commands = npu_assembler.compile_document(document)
+        _low, high = struct.unpack("<QQ", commands)
         descriptor = operations[0].descriptor
+        self.assertEqual((high >> 16) & 0x3, 2)
         self.assertEqual(struct.unpack_from("<I", descriptor, 0x38)[0], 0x00011045)
         self.assertEqual(struct.unpack_from("<IIII", descriptor, 0x50),
                          (256, 64, 0, 256))

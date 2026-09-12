@@ -1789,7 +1789,10 @@ def encode_dynamic_a8_descriptor(
                      (((length + 7) // 8) * 8 if source_dtype == "int8"
                       else ((length + 1) // 2) * 8), 64, 0,
                      ((length + 7) // 8) * 8)
-    return descriptor_addr, DTYPE_CODES[source_dtype], bytes(descriptor), descriptor_addr
+    # Opcode 50 reuses the cmd128 payload as an external descriptor pointer.
+    # The header dtype therefore identifies the pointer contract (INT32),
+    # while the actual source dtype remains encoded in descriptor numeric_cfg.
+    return descriptor_addr, DTYPE_CODES["int32"], bytes(descriptor), descriptor_addr
 
 
 def encode_complex_payload(

@@ -475,6 +475,10 @@ typedef struct {
     uint64_t inline_payload_lo;
     uint16_t inline_payload_hi;
     uint8_t inline_format;
+    /* Set for every compact cmd128 command, including opcodes whose payload
+     * is an external descriptor pointer.  Compact events carry IDs only and
+     * therefore require generation resolution at submission time. */
+    uint8_t compact_format;
     npu_dtype_t inline_dtype;
 } npu_cmd_t;
 

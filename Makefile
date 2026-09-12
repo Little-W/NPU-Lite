@@ -561,10 +561,12 @@ qwen25-cmodel-static-position0: $(QWEN25_STATIC_FULL_DIR)/manifest.json \
 		$(QWEN25_STATIC_FULL_RUNNER)
 	@kv_offset=$$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["kv_ring_file_offset"])' \
 		"$(QWEN25_STATIC_FULL_DIR)/manifest.json"); \
+	weight_file=$$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["artifacts"]["weights"]["file"])' \
+		"$(QWEN25_STATIC_FULL_DIR)/manifest.json"); \
 	"$(QWEN25_STATIC_FULL_RUNNER)" \
 		"$(QWEN25_STATIC_FULL_DIR)/full-token.structure.cmd128.bin" \
 		"$(QWEN25_STATIC_FULL_DIR)/full-token.embedding.i8.bin" \
-		"$(QWEN25_STATIC_FULL_DIR)/weight-window-repack/shared_weight_constants.bin" \
+		"$(QWEN25_STATIC_FULL_DIR)/$$weight_file" \
 		"$(QWEN25_STATIC_FULL_DIR)/full-token.parameters-kv.bin" \
 		"$(QWEN25_STATIC_FULL_DIR)/full-token.layer-checkpoints.u32.bin" \
 		"$$kv_offset" "$(QWEN25_STATIC_FULL_INPUT_TOKEN)" \
