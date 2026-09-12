@@ -48,11 +48,14 @@ L1_LAYOUT = {
     "weight": 0x16000,
     "profile": 0x1F800,
     "state": 0x20B40,
+    # All N columns remain resident between ACCUM and FINAL.  The largest
+    # Qwen2.5 projection (N=4864) needs 77,824 bytes of wide state, 4,864
+    # shift bytes and 9,728 summary bytes, still far below the 1 MiB L1.
     "wide": 0x20B80,
-    "shift": 0x20C80,
-    "summary": 0x20CC0,
-    "output": 0x232C0,
-    "output_scale": 0x23300,
+    "shift": 0x33B80,
+    "summary": 0x34E80,
+    "output": 0x37480,
+    "output_scale": 0x374C0,
 }
 
 
@@ -260,9 +263,9 @@ def build_decoder_linear_document(
             "linear_index": index, "name": name, "k": k, "n": n,
             "groups": groups, "tiles": tiles, "ddr": addresses,
             "bytes": sizes, "weight_window": weight_window,
-            "l1_peak_bytes": int(capacity["total"]),
+            "l1_peak_bytes": int(capacity["resident_total"]),
         })
-        peak_l1 = max(peak_l1, int(capacity["total"]))
+        peak_l1 = max(peak_l1, int(capacity["resident_total"]))
         for key, size in sizes.items():
             cursors[key] = _align(cursors[key] + size)
 

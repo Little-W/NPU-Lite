@@ -145,7 +145,13 @@ def reorder_mqr4_v2_weight_panels(
 
 
 def mqr4_v2_l1_capacity(k: int, n: int) -> dict[str, int]:
-    """Return the peak tile-local MQR4 v2 L1 allocation and its components."""
+    """Return the resident MQR4 v2 L1 allocation and its components.
+
+    Wide accumulators and their common exponents remain in L1 across the
+    ACCUM/REDUCE/FINAL phases.  Spilling these arrays to DDR after every tile
+    only saved a few tens of KiB while adding four DMA commands per tile and
+    rereading data that the following FINAL phase consumes immediately.
+    """
 
     if k < 256 or k > 4864 or k % 128 or n <= 0:
         raise QuantizationContractError("invalid MQR4 v2 K/N capacity query")
@@ -168,6 +174,10 @@ def mqr4_v2_l1_capacity(k: int, n: int) -> dict[str, int]:
     }
     components["total"] = sum(components.values())
     components["fits_one_mib"] = int(components["total"] <= (1 << 20))
+    resident_total = (components["total"] - components["wide"] -
+                      components["common_shifts"] + n * 16 + n)
+    components["resident_total"] = resident_total
+    components["resident_fits_one_mib"] = int(resident_total <= (1 << 20))
     return components
 
 
@@ -199,7 +209,11 @@ def build_mqr4_v2_tiled_document(
 
     The graph stages every Matrix boundary tensor in L1, runs external
     Complex DYNAMIC_A8, then ACCUM tiles, one REDUCE, FINAL tiles, and an
-    explicit output DMA.  No CPU summary reduction is represented.
+    explicit output DMA.  Wide accumulators and common shifts stay resident
+    in L1 for the whole Linear whenever the complete arrays fit.  Very wide
+    outputs such as LM-head retain the tile-local DDR spill fallback through
+    ``wide_spill_ddr`` and ``shift_spill_ddr``.  No CPU summary reduction is
+    represented.
     """
 
     if not name or k < 256 or k > 4864 or k % MQR4_V2_GROUP_SIZE:
@@ -218,8 +232,10 @@ def build_mqr4_v2_tiled_document(
     for size in profile_tile_bytes:
         profile_offsets.append(profile_bytes)
         profile_bytes += size
-    if not mqr4_v2_l1_capacity(k, n)["fits_one_mib"]:
+    capacity = mqr4_v2_l1_capacity(k, n)
+    if not capacity["fits_one_mib"]:
         raise QuantizationContractError("MQR4 v2 tile-local working set exceeds 1 MiB L1")
+    resident_wide = capacity["resident_fits_one_mib"] != 0
     tensors: dict[str, dict[str, Any]] = {}
 
     def tensor(key: str, address: int, space: str, dtype: str, size: int) -> None:
@@ -250,14 +266,21 @@ def build_mqr4_v2_tiled_document(
                "ddr", "int8", profile_tile_bytes[tile])
         tensor(f"profile_l1_{tile}_bytes", profile_l1, "l1", "int8", profile_tile_bytes[tile])
         tensor(f"profile_{tile}", profile_l1, "l1", "int4", profile_tile_bytes[tile])
-        tensor(f"wide_{tile}", wide_l1, "l1", "int32", columns * 16)
-        tensor(f"wide_l1_{tile}_bytes", wide_l1, "l1", "int8", columns * 16)
-        tensor(f"wide_ddr_{tile}_bytes", wide_spill_ddr + base * 16,
-               "ddr", "int8", columns * 16)
-        tensor(f"shifts_{tile}", shifts_l1, "l1", "int8", columns)
-        tensor(f"shifts_l1_{tile}_bytes", shifts_l1, "l1", "int8", columns)
-        tensor(f"shifts_ddr_{tile}_bytes", shift_spill_ddr + base,
-               "ddr", "int8", columns)
+        tile_wide_l1 = wide_l1 + base * 16 if resident_wide else wide_l1
+        tile_shifts_l1 = shifts_l1 + base if resident_wide else shifts_l1
+        tensor(f"wide_{tile}", tile_wide_l1,
+               "l1", "int32", columns * 16)
+        tensor(f"shifts_{tile}", tile_shifts_l1,
+               "l1", "int8", columns)
+        if not resident_wide:
+            tensor(f"wide_l1_{tile}_bytes", wide_l1,
+                   "l1", "int8", columns * 16)
+            tensor(f"wide_ddr_{tile}_bytes", wide_spill_ddr + base * 16,
+                   "ddr", "int8", columns * 16)
+            tensor(f"shifts_l1_{tile}_bytes", shifts_l1,
+                   "l1", "int8", columns)
+            tensor(f"shifts_ddr_{tile}_bytes", shift_spill_ddr + base,
+                   "ddr", "int8", columns)
         tensor(f"output_{tile}", output_l1, "l1", "int16",
                MQR4_V2_DIRECT_SCRATCH_BYTES)
         tensor(f"output_l1_{tile}_bytes", output_l1, "l1", "int8",
@@ -326,17 +349,18 @@ def build_mqr4_v2_tiled_document(
             previous = op["name"]
         operations.append(matrix_phase("accum", tile, 1 + tile, [previous]))
         previous = f"{name}_accum_{tile}"
-        for suffix, count in (("wide", columns * 16), ("shifts", columns)):
-            op = {
-                "name": f"{name}_dma_{suffix}_spill_{tile}", "engine": "dma",
-                "opcode": "COPY_1D", "depends_on": [previous],
-                "fields": {"common": {
-                    "src0": f"{suffix}_l1_{tile}_bytes",
-                    "dst": f"{suffix}_ddr_{tile}_bytes"},
-                    "dma": {"shape": [count], "count": count}},
-            }
-            operations.append(op)
-            previous = op["name"]
+        if not resident_wide:
+            for suffix, count in (("wide", columns * 16), ("shifts", columns)):
+                op = {
+                    "name": f"{name}_dma_{suffix}_spill_{tile}", "engine": "dma",
+                    "opcode": "COPY_1D", "depends_on": [previous],
+                    "fields": {"common": {
+                        "src0": f"{suffix}_l1_{tile}_bytes",
+                        "dst": f"{suffix}_ddr_{tile}_bytes"},
+                        "dma": {"shape": [count], "count": count}},
+                }
+                operations.append(op)
+                previous = op["name"]
     reduce_op = matrix_phase(
         "reduce", 0, 1 + tiles, [previous]
     )
@@ -346,17 +370,18 @@ def build_mqr4_v2_tiled_document(
     previous = f"{name}_reduce_0"
     for tile in range(tiles):
         columns = min(16, n - tile * 16)
-        for suffix, count in (("wide", columns * 16), ("shifts", columns)):
-            op = {
-                "name": f"{name}_dma_{suffix}_reload_{tile}", "engine": "dma",
-                "opcode": "COPY_1D", "depends_on": [previous],
-                "fields": {"common": {
-                    "src0": f"{suffix}_ddr_{tile}_bytes",
-                    "dst": f"{suffix}_l1_{tile}_bytes"},
-                    "dma": {"shape": [count], "count": count}},
-            }
-            operations.append(op)
-            previous = op["name"]
+        if not resident_wide:
+            for suffix, count in (("wide", columns * 16), ("shifts", columns)):
+                op = {
+                    "name": f"{name}_dma_{suffix}_reload_{tile}", "engine": "dma",
+                    "opcode": "COPY_1D", "depends_on": [previous],
+                    "fields": {"common": {
+                        "src0": f"{suffix}_ddr_{tile}_bytes",
+                        "dst": f"{suffix}_l1_{tile}_bytes"},
+                        "dma": {"shape": [count], "count": count}},
+                }
+                operations.append(op)
+                previous = op["name"]
         operations.append(matrix_phase(
             "final", tile, 2 + tiles + tile, [previous]
         ))

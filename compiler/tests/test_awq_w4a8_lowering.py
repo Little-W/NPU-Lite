@@ -662,8 +662,8 @@ class AwqW4A8LoweringTests(unittest.TestCase):
             document["tensors"]["output_l1_0_bytes"]["region_bytes"], 64
         )
         operations, commands = npu_assembler.compile_document(document)
-        self.assertEqual(len(commands), 22 * 16)
-        self.assertEqual(sum(item.engine == "dma" for item in operations), 16)
+        self.assertEqual(len(commands), 14 * 16)
+        self.assertEqual(sum(item.engine == "dma" for item in operations), 8)
         self.assertEqual(sum(item.engine == "complex" for item in operations), 1)
         self.assertEqual(sum(item.engine == "matrix" for item in operations), 5)
         self.assertEqual(operations[2].engine_opcode, 0x91)
@@ -697,10 +697,17 @@ class AwqW4A8LoweringTests(unittest.TestCase):
              for item in matrix_descriptors[:2]], [320, 80]
         )
         names = [item.name for item in operations]
-        self.assertLess(names.index("n17k256_dma_wide_spill_0"),
+        self.assertFalse(any("wide_spill" in name or "wide_reload" in name
+                             or "shifts_spill" in name
+                             or "shifts_reload" in name for name in names))
+        self.assertEqual(document["tensors"]["wide_0"]["addr"], 0x15000)
+        self.assertEqual(document["tensors"]["wide_1"]["addr"], 0x15100)
+        self.assertEqual(document["tensors"]["shifts_0"]["addr"], 0x15200)
+        self.assertEqual(document["tensors"]["shifts_1"]["addr"], 0x15210)
+        self.assertLess(names.index("n17k256_accum_1"),
                         names.index("n17k256_reduce_0"))
         self.assertLess(names.index("n17k256_reduce_0"),
-                        names.index("n17k256_dma_wide_reload_0"))
+                        names.index("n17k256_final_0"))
 
 
 if __name__ == "__main__":

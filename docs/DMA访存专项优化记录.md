@@ -393,3 +393,27 @@ PV 的 256 B 是独立的 64×FP32 value-row 物理 stride，不能误作 MQR4 s
 aligned 320-B L1 状态。CModel 周期模型分别计入 score max/exp、旧状态重标定、每项
 64-lane FMA 与 final divide；不以普通 elementwise Complex 周期替代。该 ABI 仍需 RTL
 Complex controller/datapath 接入后才能用于 SoC 性能宣称。
+
+## 22. MQR4 宽累加结果驻留 L1
+
+MQR4 v2 原图在每个 16-column tile 的 `ACCUM` 后把 128-bit 宽累加结果和公共移位
+写回 DDR，`REDUCE` 后再读回给 `FINAL`。Qwen2.5 decoder 的最大输出宽度为 4864，完整
+宽累加数组、shift 和 summary 合计约 92 KiB；加上 K=896 的 source/codes、单 tile 权重
+和 profile 后，峰值仅 105,156 B，远小于 1 MiB L1。因此 decoder Linear 改为按全局
+column offset 保存宽累加结果和 shift，跨 `ACCUM/REDUCE/FINAL` 一直驻留 L1。LM head
+的 N=151936 超过容量，继续使用原 tile-local DDR spill，不改变其可执行范围。
+
+24 层、168 个 decoder Linear 的静态 MQR4 图结果为：
+
+| 指标 | 修改前 | L1 驻留后 | 变化 |
+| --- | ---: | ---: | ---: |
+| 总命令数 | 171,758 | 95,726 | -76,032（-44.27%） |
+| DMA 命令数 | 133,392 | 57,360 | -76,032（-56.999%） |
+| DDR 宽累加/shift 流量 | 10,340,352 B | 0 B | -9.861 MiB/token |
+| decoder Linear 峰值 L1 数据 | tile-local | 105,156 B | 仍小于 1 MiB |
+
+真实 `model.layers.0.self_attn.o_proj`（K=896、N=896、非零稀疏输入）的 Q25M4S1
+CModel 包由 509 条命令缩减为 285 条；模型周期从 416,922 降至 117,770，减少
+299,152（-71.75%）。896 个 INT16 输出和动态 output scale 与独立标量 golden 仍逐位
+一致。该数据只代表一个真实 Linear；完整 token 还需计入其他 Linear、Complex、Attention、
+KV cache 和调度重叠，不能据此单独宣称达到最终 token/s。

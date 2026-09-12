@@ -85,12 +85,18 @@ class Qwen25Mqr4V2LinearGraphTests(unittest.TestCase):
                              for item in document["operations"]))
         self.assertEqual(sum(item["opcode"] == "DYNAMIC_A8"
                              for item in document["operations"]), 168)
-        self.assertEqual(metadata["command_count"], 171758)
+        self.assertEqual(metadata["command_count"], 95726)
         self.assertEqual(metadata["command_field_counts"], {"48": 38184, "50": 168})
         self.assertEqual(metadata["descriptor_count"], 38352)
-        self.assertEqual(len(commands), 171758 * 16)
+        self.assertEqual(len(commands), 95726 * 16)
         self.assertEqual(len(descriptors), 38352 * 256)
         self.assertEqual(metadata["weight_window_count"], 14)
+        self.assertFalse(any(
+            "wide_spill" in item["name"] or "wide_reload" in item["name"]
+            or "shifts_spill" in item["name"]
+            or "shifts_reload" in item["name"]
+            for item in document["operations"]
+        ))
         self.assertEqual(
             set(item["fields"]["matrix"]["descriptor_version"]
                 for item in document["operations"]
