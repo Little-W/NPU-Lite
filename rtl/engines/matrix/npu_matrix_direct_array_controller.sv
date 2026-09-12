@@ -610,7 +610,8 @@ module npu_matrix_direct_array_controller (
       panel_rsp_ready_o = accum_load_ready_i;
     end
 
-    if (state_q == ST_PANEL_WAIT || state_q == ST_COMPUTE) begin
+    if (state_q == ST_PANEL_WAIT || state_q == ST_COMPUTE ||
+        state_q == ST_COMPUTE_DRAIN) begin
       panel_rsp_ready_o = operand_load_ready_i;
       operand_load_valid_o = panel_rsp_valid_i && panel_rsp_ready_o &&
                              !panel_response_error;
@@ -1005,7 +1006,12 @@ module npu_matrix_direct_array_controller (
           end
         end
         ST_COMPUTE_DRAIN: begin
-          if (!compute_pipeline_pending_i) begin
+          if (panel_rsp_valid_i && panel_rsp_ready_o &&
+              panel_response_error) begin
+            status_q <= NPU_STATUS_BUS_SLVERR;
+            fault_addr_q <= {28'd0, a_tile_base_q[19:0]};
+            state_q <= ST_DONE;
+          end else if (!compute_pipeline_pending_i) begin
             output_pair_q <= 3'd0;
             state_q <= ST_OUT_PREP;
           end

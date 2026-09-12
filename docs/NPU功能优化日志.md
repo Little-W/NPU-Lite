@@ -3052,3 +3052,23 @@ bit-exact 用例，二者均经过真实 8 物理 PE Direct 子任务。CModel �
   `layer_1_through_layer_23_mqr4_v2_binding` 失败关闭。剩余工作仍包括 layer 1..23 的真实
   MQR4 主图绑定、完整 24 层 CModel 数值验证；SoC descriptor relocation 已由最终链接阶段
   实现，但本 layer0 结构产物继续保留 relocation-required 标志，不能单独宣称首 token 可执行。
+
+### Direct compute drain 接收末尾 panel 响应
+
+- compute command FIFO 允许控制器在 datapath 接受命令前继续推进，但最后一条命令入队时，
+  与它对应的 B panel 响应可能仍停在 L1 panel 接口。控制器原先立即进入
+  `ST_COMPUTE_DRAIN` 并撤销 `panel_rsp_ready`，使该命令永远得不到操作数；小型 MQR4
+  SoC fixture 因而在第三个 Direct 子任务后固定停于 MQR4 `DIRECT_WAIT`，仅完成 48 次
+  PE issue。
+- `ST_COMPUTE_DRAIN` 现继续接收所有已经发出的 panel 响应并送入 operand FIFO，同时在该
+  状态检查 panel response status。匹配末尾命令的响应入队时，compute command FIFO 仍非空，
+  所以 `compute_pipeline_pending` 不会在同一周期错误清零。Q4/Q6 partial-block 预取到下一块
+  的 panel 则保留在 operand FIFO；output store 不清除它，`ST_BLOCK_CLEAR` 后由下一块首条
+  compute step 按序消费。
+- `direct-l1-test` 新增 `+tail_rsp_delay` 定向回归，故意把最后一个 B response 推迟到控制器
+  已进入 drain 后才释放；普通、末尾延迟和 compact-C 三种路径均保持 bit-exact。启用 DDR
+  时序的 fresh SoC 回归中，`K=256,N=17` 小 fixture 完成 15 条命令和 17 个输出，NPU program
+  为 **7,241 cycles**、仿真端点为 **23,449 cycles**；真实 layer0 `o_proj K=896,N=896`
+  完成 285 条命令和 896 个输出，NPU program 为 **416,321 cycles**、仿真端点为
+  **475,138 cycles**。后者和修复前能够侥幸避开该握手时序的成功样例周期完全相同，因此修复
+  消除了响应时序相关死锁，没有降低正常路径吞吐。
