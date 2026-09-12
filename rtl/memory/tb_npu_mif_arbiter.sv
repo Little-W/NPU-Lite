@@ -162,7 +162,7 @@ module tb_npu_mif_arbiter;
     c1_req_valid = 1'b0;
     send_response(64'h3333, NPU_MEM_OK, 1'b1);
 
-    /* DMA may fill a four-burst ordered window while the first response is
+    /* DMA may fill an eight-burst ordered window while the first response is
      * returned.  The response count must include all bursts, preserve
      * client-0 ownership and reject client 1 until all eight ordered beats
      * have been consumed. */
@@ -203,13 +203,41 @@ module tb_npu_mif_arbiter;
     @(negedge clk);
     c0_req_valid = 1'b0;
 
-    /* A fifth burst cannot enter until the aggregate four-burst response
-     * stream has drained and ownership has been released. */
     c0_req_addr = 48'h3040;
+    c0_req_valid = 1'b1;
+    wait (c0_req_ready);
+    @(posedge clk);
+    @(negedge clk);
+    c0_req_valid = 1'b0;
+
+    c0_req_addr = 48'h3050;
+    c0_req_valid = 1'b1;
+    wait (c0_req_ready);
+    @(posedge clk);
+    @(negedge clk);
+    c0_req_valid = 1'b0;
+
+    c0_req_addr = 48'h3060;
+    c0_req_valid = 1'b1;
+    wait (c0_req_ready);
+    @(posedge clk);
+    @(negedge clk);
+    c0_req_valid = 1'b0;
+
+    c0_req_addr = 48'h3070;
+    c0_req_valid = 1'b1;
+    wait (c0_req_ready);
+    @(posedge clk);
+    @(negedge clk);
+    c0_req_valid = 1'b0;
+
+    /* A ninth burst cannot enter until the aggregate eight-burst response
+     * stream has drained and ownership has been released. */
+    c0_req_addr = 48'h3080;
     c0_req_valid = 1'b1;
     #1;
     if (c0_req_ready)
-      $fatal(1, "DMA arbiter accepted more than four ordered bursts");
+      $fatal(1, "DMA arbiter accepted more than eight ordered bursts");
     c0_req_valid = 1'b0;
 
     c1_req_valid = 1'b1;
@@ -246,6 +274,46 @@ module tb_npu_mif_arbiter;
     fork
       send_response(64'h777b, NPU_MEM_OK, 1'b0);
     join
+    if (c1_req_ready)
+      $fatal(1, "client 1 acquired MIF before ninth ordered DMA beat");
+    fork
+      send_response(64'h777c, NPU_MEM_OK, 1'b0);
+    join
+    if (c1_req_ready)
+      $fatal(1, "client 1 acquired MIF before tenth ordered DMA beat");
+    fork
+      send_response(64'h777d, NPU_MEM_OK, 1'b0);
+    join
+    if (c1_req_ready)
+      $fatal(1, "client 1 acquired MIF before eleventh ordered DMA beat");
+    fork
+      send_response(64'h777e, NPU_MEM_OK, 1'b0);
+    join
+    if (c1_req_ready)
+      $fatal(1, "client 1 acquired MIF before twelfth ordered DMA beat");
+    fork
+      send_response(64'h777f, NPU_MEM_OK, 1'b0);
+    join
+    if (c1_req_ready)
+      $fatal(1, "client 1 acquired MIF before thirteenth ordered DMA beat");
+    fork
+      send_response(64'h7780, NPU_MEM_OK, 1'b0);
+    join
+    if (c1_req_ready)
+      $fatal(1, "client 1 acquired MIF before fourteenth ordered DMA beat");
+    fork
+      send_response(64'h7781, NPU_MEM_OK, 1'b0);
+    join
+    if (c1_req_ready)
+      $fatal(1, "client 1 acquired MIF before fifteenth ordered DMA beat");
+    fork
+      send_response(64'h7782, NPU_MEM_OK, 1'b0);
+    join
+    if (c1_req_ready)
+      $fatal(1, "client 1 acquired MIF before final ordered DMA beat");
+    fork
+      send_response(64'h7783, NPU_MEM_OK, 1'b0);
+    join
     if (!c1_req_ready) begin
       @(posedge clk);
       #1;
@@ -279,7 +347,7 @@ module tb_npu_mif_arbiter;
     end
 
 `ifdef NPU_MIF_TELEMETRY
-    if ((dut.mif_telemetry_client0_request_count_q != 64'd6) ||
+    if ((dut.mif_telemetry_client0_request_count_q != 64'd10) ||
         (dut.mif_telemetry_client1_request_count_q != 64'd2) ||
         (dut.mif_telemetry_owner0_active_cycle_count_q == 64'd0) ||
         (dut.mif_telemetry_owner1_active_cycle_count_q == 64'd0) ||

@@ -1,7 +1,7 @@
 module npu_axi_mif_master #(
   parameter int unsigned AXI_ADDR_W = 40,
   parameter int unsigned AXI_ID_W   = 8,
-  parameter int unsigned READ_OUTSTANDING = 4,
+  parameter int unsigned READ_OUTSTANDING = 8,
   localparam int unsigned READ_PTR_W =
       (READ_OUTSTANDING <= 1) ? 1 : $clog2(READ_OUTSTANDING),
   localparam int unsigned READ_COUNT_W = $clog2(READ_OUTSTANDING + 1)
@@ -157,7 +157,7 @@ module npu_axi_mif_master #(
   endfunction
 
   /* All reads use ID zero, so AXI returns these bursts in issue order.  The
-   * small ring retains accepted requests until their final R beat; up to four
+   * small ring retains accepted requests until their final R beat; up to eight
    * long DDR bursts can therefore cover address/first-response latency.
    * Writes remain exclusive with the ordered read window. */
   assign req_ready_o = state_q == MIF_IDLE ||

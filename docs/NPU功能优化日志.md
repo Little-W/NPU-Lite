@@ -3751,3 +3751,28 @@ bit-exact 用例，二者均经过真实 8 物理 PE Direct 子任务。CModel �
   利用率由 39.19% 提高到 **39.95%**，计算期仍为 100%。距离 2.7 token/s 的
   37,037,037-cycle 门槛仍差 1,604,306 cycle；后续要继续重叠相邻 Linear 的首 payload，
   并提高 MQR4 FINAL 的列吞吐，不能把本次 2.588 token/s 作为目标完成。
+
+## 2026-09-13：DDR 八事务有序读窗口
+
+- AXI MIF 的有序读请求环由 4 项扩为 **8 项**，仍统一使用 AXI ID 0 保持返回顺序；DMA
+  owner 可在前一 burst 返回期间继续填充窗口。MIF arbiter 的在途 burst credit 与响应 beat
+  计数同步参数化，覆盖最坏 `8×256=2048` 个返回 beat。写通道仍在整个读窗口排空后取得
+  所有权，本次没有宣称已实现 AXI 读写全双工。
+- 定向 RTL 回归验证了首个 R beat 到来前发满 8 个 AR、完成首 burst 后滚动补入第 9 个 AR，
+  共 16 个 beat 严格有序返回；arbiter 保持 client owner 到全部响应完成。`memory-test` 通过，
+  CModel 完整 **44/44** 回归通过。1 KiB、16-beat 微基准由 143 cycle 降为 **137 cycle**，
+  与 64-beat burst 达到相同下界。
+- 同一 v20 compact-v3 package、“你好”和固定 sampling 参数继续输出 token
+  **108386/6313**（“你好！”）。对应日志为
+  `.work/logs/qwen25_cmodel_mif_window8_projection_nihao_first_token_20260913.log` 与
+  `.work/logs/qwen25_cmodel_mif_window8_projection_nihao_two_token_20260913.log`。差分 decode
+  从 38,641,343 降为 **38,011,623 cycle**，即 100 MHz 下 **2.6308 token/s**；减少
+  629,720 cycle（1.63%）。DDR read 仍为 265,470,976 B，DMA active 降为
+  **35,405,070 cycle**，有效带宽达到 **7.498 B/cycle（93.73%）**。Matrix 计算期 PE slot
+  利用率保持 100%，含 DMA 的 decode 全局 slot 利用率约 **40.61%**。
+- `xc7a200t-3`、10 ns、0.2 ns uncertainty 的 fresh OOC 中，MIF master 从 4 项窗口的
+  478 LUT / 573 FF 增为 **597 LUT / 774 FF**，WNS 保持 **+2.105 ns**；arbiter 从
+  204 LUT / 17 FF 增为 **211 LUT / 19 FF**，WNS 保持 **+5.751 ns**。代价合计为
+  126 LUT、203 FF，100 MHz setup 仍全部通过。当前距离 2.7 token/s 的 37,037,037-cycle
+  门槛还差 **974,586 cycle**，下一阶段继续消除 Matrix FINAL/Complex epilogue 与相邻
+  Linear 首 payload 之间的串行尾部，不能用增加 PE 替代访存和流水优化。

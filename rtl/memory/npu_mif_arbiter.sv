@@ -9,8 +9,10 @@
  * allowing response ownership to change mid-stream.
  */
 module npu_mif_arbiter #(
-  parameter int unsigned READ_OUTSTANDING = 4,
-  localparam int unsigned READ_COUNT_W = $clog2(READ_OUTSTANDING + 1)
+  parameter int unsigned READ_OUTSTANDING = 8,
+  localparam int unsigned READ_COUNT_W = $clog2(READ_OUTSTANDING + 1),
+  localparam int unsigned RESPONSE_COUNT_W =
+      $clog2(READ_OUTSTANDING * 256 + 1)
 ) (
   input  logic        clk_i,
   input  logic        reset_n,
@@ -56,7 +58,7 @@ module npu_mif_arbiter #(
   logic active_q;
   logic owner_q;
   logic last_owner_q;
-  logic [10:0] responses_remaining_q;
+  logic [RESPONSE_COUNT_W-1:0] responses_remaining_q;
   logic grant_client0;
   logic grant_client1;
   logic request_fire;
@@ -121,7 +123,7 @@ module npu_mif_arbiter #(
    * rejects a request.  All accepted AXI reads still return every requested
    * beat, including beats carrying SLVERR/DECERR/PROTOCOL status.
    */
-  assign response_is_last = (responses_remaining_q == 11'd1)
+  assign response_is_last = (responses_remaining_q == RESPONSE_COUNT_W'(1))
                           || (mif_rsp_status_i == NPU_MEM_ADDR);
 
   always_ff @(posedge clk_i or negedge reset_n) begin
@@ -129,7 +131,7 @@ module npu_mif_arbiter #(
       active_q <= 1'b0;
       owner_q <= 1'b0;
       last_owner_q <= 1'b1;
-      responses_remaining_q <= 11'd0;
+      responses_remaining_q <= '0;
       dma_read_count_q <= '0;
 `ifdef NPU_MIF_TELEMETRY
       mif_telemetry_client0_request_count_q <= 64'd0;
@@ -175,7 +177,7 @@ module npu_mif_arbiter #(
        * slots, while ownership still changes only at a clean stream boundary. */
       if (request_fire && response_fire && active_q) begin
         responses_remaining_q <= responses_remaining_q +
-          {2'b00, mif_req_burst_len_o};
+          RESPONSE_COUNT_W'(mif_req_burst_len_o);
         if (response_is_last)
           dma_read_count_q <= READ_COUNT_W'(1);
         else
@@ -186,19 +188,22 @@ module npu_mif_arbiter #(
           owner_q <= grant_client1;
           last_owner_q <= grant_client1;
           responses_remaining_q <= mif_req_write_o
-            ? 11'd1 : ({3'b000, mif_req_burst_len_o} + 11'd1);
+            ? RESPONSE_COUNT_W'(1)
+            : (RESPONSE_COUNT_W'(mif_req_burst_len_o) +
+               RESPONSE_COUNT_W'(1));
           dma_read_count_q <= mif_req_write_o
             ? '0 : READ_COUNT_W'(1);
         end else begin
           /* Only the active DMA read owner reaches this path. */
           responses_remaining_q <= responses_remaining_q +
-            {3'b000, mif_req_burst_len_o} + 11'd1;
+            RESPONSE_COUNT_W'(mif_req_burst_len_o) +
+            RESPONSE_COUNT_W'(1);
           dma_read_count_q <= dma_read_count_q + 1'b1;
         end
       end else if (response_fire) begin
         if (response_is_last) begin
           active_q <= 1'b0;
-          responses_remaining_q <= 11'd0;
+          responses_remaining_q <= '0;
           dma_read_count_q <= '0;
         end else begin
           responses_remaining_q <= responses_remaining_q - 1'b1;

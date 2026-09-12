@@ -1108,14 +1108,14 @@ static uint64_t npu_dma_timing_ddr_stream(
         (uint64_t)first_response_latency);
     uint64_t issue_windows = transactions;
 
-    /* The RTL keeps up to four ordered ID-zero read bursts in flight. */
+    /* The RTL keeps up to eight ordered ID-zero read bursts in flight. */
     {
         uint64_t outstanding = descriptor_outstanding;
         if (outstanding > mif_outstanding) {
             outstanding = mif_outstanding;
         }
-        if (outstanding > 4u) {
-            outstanding = 4u;
+        if (outstanding > 8u) {
+            outstanding = 8u;
         }
         if (outstanding != 0u) {
             issue_windows = npu_ceil_div_u64(transactions, outstanding);

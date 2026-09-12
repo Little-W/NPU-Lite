@@ -477,3 +477,21 @@ driver、compiler focused 和 RTL profile stream 均通过。
 还需将这些阶段组成跨 tile/跨 Linear 的事件流水，并在 AXI MIF 中实现独立读写通道。DDR 90%
 与 Matrix/Complex 95% 必须用带 DDR timing 的方向性 active-cycle 计数器验收，不能用 payload
 字节减少比例代替。
+
+## 25. 八 burst 有序读窗口
+
+四项 AXI ID-0 读请求环继续扩展为八项；返回顺序和 DMA owner 语义不变。RTL 用例在任何
+R 数据到达前接受八个 burst，并在首 burst 释放槽位后补入第九个请求。CModel 时序合同同步
+采用 `min(descriptor_outstanding, mif_outstanding, 8)`；完整 44 项回归、MIF 两项定向回归与
+memory smoke 全部通过。
+
+Qwen2.5 v20 compact-v3 的 position-30 decode 保持 265,470,976 B DDR read，DMA active 从
+36,040,146 降到 **35,405,070 cycle**；有效 64-bit 读带宽由 92.07% 提升到
+**93.73%**。program cycles 从 38,641,343 降到 **38,011,623**，100 MHz 推算由
+2.5879 提升到 **2.6308 token/s**。因此 DDR 90% 阶段门槛已经满足，但 token/s 仍低于 2.7；
+剩余约 0.975M cycle 主要需要通过跨 Linear 的命令波前和 Matrix/Complex 尾部重叠回收。
+
+资源代价经 `xc7a200t-3`、10 ns、0.2 ns uncertainty 的 OOC 量化：MIF master 为
+**597 LUT / 774 FF / WNS +2.105 ns**，arbiter 为 **211 LUT / 19 FF / WNS +5.751 ns**；
+相对四项窗口合计增加 126 LUT、203 FF。当前读写仍互斥；后续全双工必须拆分读写请求队列、
+响应 credit 和 owner，不能仅靠继续增加读 outstanding 得到。

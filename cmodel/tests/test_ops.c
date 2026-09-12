@@ -343,13 +343,13 @@ static int test_dma_burst_timing(void)
     /*
      * 1,024 bytes are 128 beats.  With the configured five-cycle read
      * latency, the streaming RTL overlaps AXI response, FIFO, L1 write and
-     * element cursor stages.  The four-entry ordered window groups up to four
+     * element cursor stages.  The eight-entry ordered window groups up to eight
      * bursts into one issue window: aligned 64-beat traffic drops from 143 to
-     * 137 cycles; 16-beat traffic drops from 179 to 143.  Starting at 0xff0
+     * 137 cycles; 16-beat traffic drops from 179 to 137.  Starting at 0xff0
      * produces three bursts, so all three share one window and take 137.
      */
     TEST_CHECK(burst64_cycles == 137u);
-    TEST_CHECK(burst16_cycles == 143u);
+    TEST_CHECK(burst16_cycles == 137u);
     TEST_CHECK(page_split_cycles == 137u);
     TEST_CHECK(serialized_burst64_cycles == 143u);
     TEST_CHECK(serialized_burst16_cycles == 179u);
@@ -357,7 +357,7 @@ static int test_dma_burst_timing(void)
     TEST_CHECK(burst64_cycles < serialized_burst64_cycles);
     TEST_CHECK(burst16_cycles < serialized_burst16_cycles);
     TEST_CHECK(page_split_cycles < serialized_page_split_cycles);
-    TEST_CHECK(burst64_cycles < burst16_cycles);
+    TEST_CHECK(burst64_cycles == burst16_cycles);
     TEST_CHECK(page_split_cycles == burst64_cycles);
 
     desc = test_dma_base();
