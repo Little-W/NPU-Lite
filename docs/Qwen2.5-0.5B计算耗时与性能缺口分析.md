@@ -625,3 +625,30 @@ DDR estimated 已低于该门槛，说明下一步需要再覆盖约 0.86M 的 M
 空档。当前 telemetry 中 `matrix_overlap=0`、`matrix_complex_overlap=0`、
 `matrix_operand_stall=0`，优先项是跨 Linear 的下一权重块预取和 LM Head 尾部流水。该数字
 是 position-0 CModel 诊断吞吐；SoC 2.1 token/s 仍须用开启 DDR timing 的 RTL 仿真单独验收。
+
+2026-09-12 在本机直接复跑归档的 MQR3 position-0 制品，重新得到同一输出
+`49653`，新 `position0.cmodel_20260912.out.bin` 与归档 `position0.out.bin` 的 SHA-256
+都为 `ad96433c7fc22b2b41436617a2185a32e7a7ae6c2474bebb371cb25cb8a139af`。因此上表不是
+仅由旧日志推得；37,894,841-cycle 数字在现有 CModel library 和 runner 下仍可复现。默认
+`make qwen25-cmodel-static-position0` 的工作目录已清理，重建会重新导出模型；性能复核应先
+直接使用下列固定制品，避免把重新导出时间或新的量化候选混入测量：
+
+```sh
+cd /media/proj_tmp/Transformer_NPU
+ART=.work/qwen2_5_0_5b_int4/qwen25_static_full_position0_mqr3_candidate2
+RUN=.work/qwen2_5_0_5b_int4/qwen25_static_full_token_cmodel_runner
+KV=$(python3 -c "import json; print(json.load(open('$ART/manifest.json'))['kv_ring_file_offset'])")
+"$RUN" \
+  "$ART/full-token.structure.cmd128.bin" \
+  "$ART/full-token.embedding.i8.bin" \
+  "$ART/weight-window-repack/shared_weight_constants.bin" \
+  "$ART/full-token.parameters-kv.bin" \
+  "$ART/full-token.layer-checkpoints.u32.bin" \
+  "$KV" 151644 "$ART/position0.cmodel_20260912.out.bin"
+```
+
+归档的 prefetch candidate 在同一 runner 下数值输出正确，但为 39,422,765 cycle，已经
+回退；third-buffer candidate 在 command 33 的 task query 出现 busy/failure，不能作为性能
+候选。日志分别为 `.work/logs/qwen25_prefetch_candidate_20260911_cmodel_20260912.log` 和
+`.work/logs/qwen25_third_buffer_candidate_20260911_cmodel_20260912.log`。MQR3 本轮输出在
+`.work/qwen2_5_0_5b_int4/qwen25_static_full_position0_mqr3_candidate2/position0.cmodel_20260912.out.bin`。
