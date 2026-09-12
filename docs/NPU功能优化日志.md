@@ -12,6 +12,17 @@
   `-O3 -Wall -Wextra -Werror` 重新构建通过，numeric-package 与三轮 package 的 7 项单元测试
   通过；完整 DDR SoC 首 token 仍以重新仿真得到 token 输出作为最终门禁。
 
+## 2026-09-12：将 SoC token UART 搬运放入下一次 NPU 执行窗口
+
+- Q25FUL1 裸机程序增加一项 token 深度的 UART 队列。当前 token 完成后立即执行 oracle
+  校验并保存待输出记录；下一 token 的 NPU program 成功 launch 后、CPU 进入中断等待前，
+  才轮询 UART 发送上一 token。稳态下 UART 发送因此与 NPU 推理并行，首个输出增加一次启动
+  延迟，但不会串入相邻 token 的 NPU program 周期。
+- 每轮最后一个 token 没有后继 launch，程序会在 phase/turn summary 前显式清空队列。
+  日志增加 `overlapped_with_npu` 字段以区分稳态重叠输出和轮尾同步输出；token 的 oracle
+  判定仍在结果产生时完成，不受延迟打印影响。RV64 `-O3 -Wall -Wextra -Werror` 构建及现有
+  三轮验收/性能报告 7 项单元测试通过。
+
 本文件记录不以 LUT、BRAM、DSP 或静态时序收敛为目标的修改：RTL 功能、指令与 ABI、编译器 lowering、驱动、CModel、SoC、模型导出、部署和端到端验证。面积、资源分布和 Vivado 时序结论只记录在 [NPU面积优化日志](NPU面积优化日志.md)。
 
 ## 记录规则

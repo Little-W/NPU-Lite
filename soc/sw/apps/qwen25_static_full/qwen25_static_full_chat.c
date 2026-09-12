@@ -33,6 +33,12 @@ typedef struct {
     const uint32_t *allowed_tokens;
     uint32_t allowed_token_count;
     uint32_t oracle_mismatch;
+    uint32_t pending_uart_valid;
+    uint32_t pending_uart_turn;
+    uint32_t pending_uart_index;
+    uint32_t pending_uart_token;
+    uint32_t pending_uart_expected;
+    uint32_t pending_uart_compare_mode;
 } qwen25_device_t;
 
 static qwen25_device_t device;
@@ -75,6 +81,25 @@ static uint64_t cycle_counter(void)
     uint64_t value;
     __asm__ volatile ("rdcycle %0" : "=r"(value));
     return value;
+}
+
+static void flush_pending_uart(qwen25_device_t *current, uint32_t npu_inflight)
+{
+    if (current->pending_uart_valid == 0u) return;
+    puts_uart("SOC_QWEN25_FULL_TOKEN turn=");
+    put_u64(current->pending_uart_turn);
+    puts_uart(" index=");
+    put_u64(current->pending_uart_index);
+    puts_uart(" token_id=");
+    put_u64(current->pending_uart_token);
+    puts_uart(" expected=");
+    put_u64(current->pending_uart_expected);
+    puts_uart(" compare_mode=");
+    put_u64(current->pending_uart_compare_mode);
+    puts_uart(" overlapped_with_npu=");
+    put_u64(npu_inflight != 0u ? 1u : 0u);
+    puts_uart("\n");
+    current->pending_uart_valid = 0u;
 }
 
 static uint32_t package_load_u32(const uint8_t *source)
@@ -225,6 +250,10 @@ static uint32_t launch_and_wait(void *raw, uint64_t command_address,
     started = cycle_counter();
     result = npu_drv_program_launch(&current->driver, command_address, command_count);
     if (result != NPU_DRV_OK) return 1u;
+    /* The preceding token is already known, while this token's NPU program
+     * has just started.  Emit it here so UART polling overlaps the accelerator
+     * instead of extending the steady-state token interval. */
+    flush_pending_uart(current, 1u);
     result = npu_soc_npu_irq_wait_program(&current->soc, ticket, &status);
     *cycles = cycle_counter() - started;
     if (result != NPU_DRV_OK || status.submitted_count != command_count ||
@@ -275,17 +304,6 @@ static uint32_t read_pe_counters(void *raw, qwen25_full_pe_counters_t *value)
 static void uart_token(void *raw, uint32_t turn, uint32_t index, uint32_t token)
 {
     qwen25_device_t *current = (qwen25_device_t *)raw;
-    puts_uart("SOC_QWEN25_FULL_TOKEN turn=");
-    put_u64(turn);
-    puts_uart(" index=");
-    put_u64(index);
-    puts_uart(" token_id=");
-    put_u64(token);
-    puts_uart(" expected=");
-    put_u64(current->expected_token);
-    puts_uart(" compare_mode=");
-    put_u64(current->comparison_mode);
-    puts_uart("\n");
     if (current->oracle_armed == 0u || turn != current->expected_turn ||
         index != current->expected_index) {
         current->oracle_mismatch = 1u;
@@ -299,6 +317,16 @@ static void uart_token(void *raw, uint32_t turn, uint32_t index, uint32_t token)
         }
         if (allowed == 0u) current->oracle_mismatch = 1u;
     }
+    /* Validation is immediate; only the UART transfer is deferred.  The next
+     * launch flushes this one-entry queue while NPU execution is in flight.
+     * A turn-ending token is explicitly flushed before its summary. */
+    if (current->pending_uart_valid != 0u) flush_pending_uart(current, 0u);
+    current->pending_uart_turn = turn;
+    current->pending_uart_index = index;
+    current->pending_uart_token = token;
+    current->pending_uart_expected = current->expected_token;
+    current->pending_uart_compare_mode = current->comparison_mode;
+    current->pending_uart_valid = 1u;
 }
 
 static uint32_t is_eos(const qwen25_oracle_turn_t *oracle, uint32_t token)
@@ -697,6 +725,7 @@ int main(void)
             output != session.package.reserved0) {
             fail(11u, result == QWEN25_FULL_OK ? QWEN25_FULL_ETOKEN : result);
         }
+        flush_pending_uart(&device, 0u);
         token_perf(1u, 0u, session.absolute_position,
                    session.turn_cycles);
         phase_end(1u, "decode", cycle_counter() - started,
@@ -821,6 +850,7 @@ int main(void)
             }
             if (index + 1u == oracle->expected_token_count) break;
         }
+        flush_pending_uart(&device, 0u);
         phase_end(turn + 1u, "decode", cycle_counter() - phase_started,
                   session.turn_cycles - program_started,
                   device.program_count - program_count_started, &session);
