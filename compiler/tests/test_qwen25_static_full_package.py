@@ -60,6 +60,7 @@ class Qwen25StaticFullPackageTests(unittest.TestCase):
                 "runtime_cpu_scalar_bytes_per_token": 8,
                 "npu_operator_coverage": sorted(package.REQUIRED_NPU_OPERATORS),
                 "generation_policy": dict(package.OFFICIAL_SAMPLING_POLICY),
+                "execution_capabilities": dict(package.EXECUTION_CAPABILITIES),
                 "position": position,
                 "valid_tokens": valid,
                 "max_cycles": 49_999_999,
@@ -115,6 +116,11 @@ class Qwen25StaticFullPackageTests(unittest.TestCase):
             self.assertEqual(header[0], package.MAGIC)
             self.assertEqual(header[1], package.VERSION)
             self.assertEqual(header[4], 4)
+            self.assertEqual(header[15], (
+                package.FLAG_POSITION_SPECIALIZED | package.FLAG_KV_RING |
+                package.FLAG_MQR4_V2_TILE_LOCAL |
+                package.FLAG_DYNAMIC_A8_EXTERNAL
+            ))
             first = package.POSITION_RECORD.unpack_from(raw, package.HEADER_BYTES)
             last = package.POSITION_RECORD.unpack_from(
                 raw, package.HEADER_BYTES + 3 * package.POSITION_RECORD_BYTES
@@ -133,6 +139,17 @@ class Qwen25StaticFullPackageTests(unittest.TestCase):
             variants[0].write_text(json.dumps(document), encoding="utf-8")
             with self.assertRaisesRegex(package.Qwen25StaticFullPackageError,
                                         "forbidden activation_replay"):
+                package.build_static_full_package(variants, root / "bad.bin")
+
+    def test_rejects_old_mqr3_package_without_v2_capability(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            variants = self._fixture(root, 1)
+            document = json.loads(variants[0].read_text(encoding="utf-8"))
+            document["execution_capabilities"]["mqr3_fallback"] = True
+            variants[0].write_text(json.dumps(document), encoding="utf-8")
+            with self.assertRaisesRegex(package.Qwen25StaticFullPackageError,
+                                        "exact MQR4 v2 / Dynamic-A8"):
                 package.build_static_full_package(variants, root / "bad.bin")
 
     def test_rejects_missing_npu_operator_and_bad_kv_slot(self) -> None:

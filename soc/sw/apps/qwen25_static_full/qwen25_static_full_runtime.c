@@ -2,9 +2,6 @@
 
 #include "qwen25_static_full_runtime.h"
 
-#define QWEN25_FULL_FLAG_POSITION_SPECIALIZED UINT32_C(1)
-#define QWEN25_FULL_FLAG_KV_RING UINT32_C(2)
-
 static void zero_bytes(void *raw, size_t bytes)
 {
     volatile uint8_t *destination = (volatile uint8_t *)raw;
@@ -135,9 +132,8 @@ uint32_t qwen25_full_session_init(qwen25_full_session_t *session,
         header->kv_head_count == 0u || header->head_dim == 0u ||
         header->kv_element_bytes == 0u || header->kv_token_stride_bytes == 0u ||
         header->total_bytes < QWEN25_FULL_PACKAGE_HEADER_BYTES ||
-        (header->flags & (QWEN25_FULL_FLAG_POSITION_SPECIALIZED |
-                          QWEN25_FULL_FLAG_KV_RING)) !=
-            (QWEN25_FULL_FLAG_POSITION_SPECIALIZED | QWEN25_FULL_FLAG_KV_RING)) {
+        (header->flags & QWEN25_FULL_REQUIRED_FLAGS) !=
+            QWEN25_FULL_REQUIRED_FLAGS) {
         return QWEN25_FULL_EPACKAGE;
     }
     table_bytes = (uint64_t)header->position_count * header->position_record_bytes;

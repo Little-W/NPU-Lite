@@ -28,6 +28,7 @@ from compiler.traditional import integer_requant, npu_assembler
 from compiler.tvm_backend import qwen25_static_vertical_slice as vertical
 from compiler.tvm_backend import qwen25_w4a8_calibration as calibration_api
 from compiler.tvm_backend import qwen25_weight_window_repacker as window_repacker
+from compiler.tvm_backend import qwen25_mqr4_v2_linear_graph as mqr4_v2_graph
 
 
 FORMAT = "transformer_npu.qwen25_static_full_token_structure.v1"
@@ -1484,6 +1485,9 @@ def produce(
         kv_ring_offset=kv_ring_offset,
     )
     compiled, command_image = npu_assembler.compile_document(document)
+    mqr4_document, mqr4_commands, mqr4_descriptors = (
+        mqr4_v2_graph.compile_decoder_linear_images(composition)
+    )
     operation_names = [str(operation["name"]) for operation in document["operations"]]
     layer_checkpoint_indices = [
         operation_names.index(f"full.layer{layer}.ffn.residual.768")
@@ -1504,6 +1508,17 @@ def produce(
         "static_parameters": ("full-token.static-parameters.bin", static_parameters),
         "embedding": ("full-token.embedding.i8.bin", embedding),
         "layer_checkpoints": ("full-token.layer-checkpoints.u32.bin", checkpoint_image),
+        "mqr4_v2_linear_commands": (
+            "full-token.mqr4-v2-linear.cmd128.bin", mqr4_commands
+        ),
+        "mqr4_v2_linear_descriptors": (
+            "full-token.mqr4-v2-linear.desc256.bin", mqr4_descriptors
+        ),
+        "mqr4_v2_linear_plan": (
+            "full-token.mqr4-v2-linear.plan.json",
+            (json.dumps(mqr4_document["metadata"], sort_keys=True,
+                        separators=(",", ":")) + "\n").encode(),
+        ),
     }
     artifacts: dict[str, Any] = {}
     for name, (filename, payload) in payloads.items():
@@ -1571,6 +1586,26 @@ def produce(
         "composition_linear_count": len(composition["linears"]),
         "composition_segment_count": len(loaded),
         "runtime_dynamic_scale": False,
+        "execution_capabilities": {
+            "contract": mqr4_v2_graph.CAPABILITY,
+            "mqr4_v2_tile_local": True,
+            "dynamic_a8_external_descriptor": True,
+            "matrix_descriptor_version": 2,
+            "required_command_fields": [48, 50],
+            "mqr3_fallback": False,
+            "l1_bytes": L1_BYTES,
+            "direct_output_scratch_bytes": 64,
+        },
+        "mqr4_v2_linear_graph": {
+            key: mqr4_document["metadata"][key]
+            for key in (
+                "layer_count", "linear_count", "command_count",
+                "descriptor_count", "descriptor_ddr_base", "descriptor_bytes",
+                "command_field_counts", "max_l1_end", "peak_linear_l1_bytes",
+                "performance_baseline_only", "performance_target_validated",
+                "required_performance_work",
+            )
+        },
         "diagnostic_decode": "greedy_argmax",
         "release_sampling_required": document["metadata"]["release_sampling_required"],
         "layer_output_command_indices": layer_checkpoint_indices,

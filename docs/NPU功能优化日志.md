@@ -2791,3 +2791,29 @@ DMA command 统计，不再使用错误的 `N*K` 标量计算周期。
   MQR4 缺模块、端口或层级错误。
 - 该里程碑只证明 SoC 编译输入与核心 RTL 同步；MQR4 controller 的 phase 算术执行仍须通过
   专用 bit-exact RTL 测试后，才能宣称 SoC 已具备 MQR4 首 token 功能。
+
+## 2026-09-12：Qwen2.5 full-token 的 MQR4 v2 Linear 静态图接入
+
+Qwen2.5 position-0 full-token、persistent prompt 与 prompt bundle producer 现在都会强制生成一份共同的 decoder Linear capability 图。该图覆盖 24 层、每层七个 Linear，共 168 个 Linear；每个 Linear 都由外部 256-byte Complex `DYNAMIC_A8` descriptor 开始，随后只包含 Matrix v2 `ACCUM/REDUCE/FINAL`、显式 NPU DMA 和必要的 `SET_WEIGHT_WINDOW`。图中没有 `DIRECT_GEMM` 或 MQR3 回退，也没有 CPU tensor 搬运。原有尚待数值迁移的 nonlinear 主结构仍保持 fail-closed，不能因本次 Linear capability 图生成成功而宣称完整 token 已具备 MQR4 v2 数值闭环。
+
+MQR4 v2 图使用一套可复用的 tile-local L1 scratch。最大 descriptor 地址末端为 `144132`，最大单 Linear 工作集为 `70356 B`，均位于 1 MiB L1 内；Matrix output operand 固定保留 64 B Direct scratch，输出 DMA 只传有效 `tile_columns*2` 字节。decoder 的静态 weight/profile/state 规划总量为 `220558912 B`，分布在 14 个 16 MiB weight window；wide/shift spill 和输出均由显式 DMA 完成。24 层真实生成统计如下：
+
+| 项目 | 数量 |
+| --- | ---: |
+| 总命令 | 171758 |
+| `COPY_1D` | 133392 |
+| Matrix field 48 / `MQR4_GEMM` | 38184 |
+| Complex field 50 / `DYNAMIC_A8` | 168 |
+| `SET_WEIGHT_WINDOW` | 14 |
+| 外部 descriptor | 38352（9818112 B） |
+
+上述 `171758` 条命令只是优先保证 ABI 和功能正确的调度基线，**没有达到或证明 2.1 token/s**。
+其中 `133392` 条 DMA 暴露出明显的调度开销；性能版本必须继续合并 descriptor/program 流，令
+weight tile 每次只从 DDR 读取一次，在相邻 phase/Linear 间尽量保持 tile 数据驻留，并利用全双工
+DMA 将下一块读取与 Matrix 执行、结果写回重叠。manifest 因此固定写出
+`performance_baseline_only=true` 和 `performance_target_validated=false`，防止 SoC 测试把本图的
+功能通过误报为吞吐目标通过。
+
+full-token/prompt manifest 新增 `execution_capabilities.contract=qwen25.mqr4_v2.dynamic_a8.tile_local.v1`，并明确记录 field `48/50`、Matrix descriptor version 2、1 MiB L1、64 B Direct scratch 和 `mqr3_fallback=false`。Q25FUL1 SoC package 头新增 bit2 `MQR4_V2_TILE_LOCAL` 与 bit3 `DYNAMIC_A8_EXTERNAL`；裸机 runtime 初始化时必须同时看到原 bit0/bit1 和新 bit2/bit3，否则按旧 MQR3/未知包拒绝执行。
+
+回归覆盖 position0 单层 descriptor 的逐字段检查、完整 24 层生成与编译、全图无 MQR3、所有 Matrix v2 operand 的 L1 门禁、package 缺少 capability 的拒绝，以及三轮裸机 session runtime。完整 24 层编译得到 2748128 B cmd128 与 9818112 B descriptor 镜像。下一阶段必须把 v20 W4 tile-major 权重、8-byte 固定 profile 和 M4TS 初始状态按上述 14-window layout 实际物化，并将 FP32 Complex nonlinear 主图接到同一 Linear source/output 边界；在此之前 producer 继续标记为非 whole-token executable。

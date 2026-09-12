@@ -114,7 +114,7 @@ int main(void)
     package.header.kv_token_stride_bytes = 12288u;
     package.header.input_token_l1 = 0x100u;
     package.header.output_token_l1 = 0x200u;
-    package.header.flags = 3u;
+    package.header.flags = QWEN25_FULL_REQUIRED_FLAGS;
     package.header.total_bytes = sizeof(package);
     package.header.position_table_offset = QWEN25_FULL_PACKAGE_HEADER_BYTES;
     package.header.commands_offset = QWEN25_FULL_PACKAGE_HEADER_BYTES +

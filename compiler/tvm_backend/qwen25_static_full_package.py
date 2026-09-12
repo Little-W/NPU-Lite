@@ -37,6 +37,19 @@ POSITION_RECORD = struct.Struct("<IIQIIQ32s")
 
 FLAG_POSITION_SPECIALIZED = 1 << 0
 FLAG_KV_RING = 1 << 1
+FLAG_MQR4_V2_TILE_LOCAL = 1 << 2
+FLAG_DYNAMIC_A8_EXTERNAL = 1 << 3
+
+EXECUTION_CAPABILITIES = {
+    "contract": "qwen25.mqr4_v2.dynamic_a8.tile_local.v1",
+    "mqr4_v2_tile_local": True,
+    "dynamic_a8_external_descriptor": True,
+    "matrix_descriptor_version": 2,
+    "required_command_fields": [48, 50],
+    "mqr3_fallback": False,
+    "l1_bytes": 1 << 20,
+    "direct_output_scratch_bytes": 64,
+}
 
 REQUIRED_NPU_OPERATORS = frozenset(
     {
@@ -216,6 +229,13 @@ def _validate_full_token(path: Path) -> dict[str, Any]:
         raise Qwen25StaticFullPackageError(
             f"{path} does not use the fixed official Qwen2.5 sampling policy"
         )
+    capabilities = _mapping(
+        document.get("execution_capabilities"), f"{path}.execution_capabilities"
+    )
+    if dict(capabilities) != EXECUTION_CAPABILITIES:
+        raise Qwen25StaticFullPackageError(
+            f"{path} lacks the exact MQR4 v2 / Dynamic-A8 execution capability"
+        )
 
     position = _integer(document.get("position"), f"{path}.position")
     valid_tokens = _integer(document.get("valid_tokens"), f"{path}.valid_tokens", minimum=1)
@@ -341,6 +361,11 @@ def build_static_full_package(
             raise Qwen25StaticFullPackageError(
                 "position variants use different generation policies"
             )
+        if _mapping(document.get("execution_capabilities"),
+                    "execution_capabilities") != EXECUTION_CAPABILITIES:
+            raise Qwen25StaticFullPackageError(
+                "position variants do not use MQR4 v2 / Dynamic-A8"
+            )
         if dict(item["kv"]) != dict(kv):
             # Per-position ring fields are allowed to differ.
             stable_keys = ("capacity_tokens", "element_bytes", "token_stride_bytes", "layout")
@@ -386,7 +411,10 @@ def build_static_full_package(
         shared_layout[name] = {"offset": cursor, "bytes": bytes_, "sha256": digest}
         cursor = _align(cursor + bytes_)
     total_bytes = cursor
-    flags = FLAG_POSITION_SPECIALIZED | FLAG_KV_RING
+    flags = (
+        FLAG_POSITION_SPECIALIZED | FLAG_KV_RING |
+        FLAG_MQR4_V2_TILE_LOCAL | FLAG_DYNAMIC_A8_EXTERNAL
+    )
     header = HEADER.pack(
         MAGIC, VERSION, HEADER_BYTES, POSITION_RECORD_BYTES, len(variants),
         positions[0], capacity, vocabulary, layers, kv_heads, head_dim,
@@ -450,6 +478,7 @@ def build_static_full_package(
         "scalar_interface": dict(scalar),
         "global_address_selectors": dict(selectors),
         "generation_policy": dict(generation_policy),
+        "execution_capabilities": dict(EXECUTION_CAPABILITIES),
         "runtime": {
             "persistent_session": True,
             "address_roots_configured_once": True,
