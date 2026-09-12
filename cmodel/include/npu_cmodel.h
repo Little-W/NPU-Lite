@@ -39,6 +39,14 @@ extern "C" {
 #define NPU_TIMEOUT_CLASS_NUM 16u
 #define NPU_ENGINE_COUNT 5u
 
+/* Versioned token-dynamic W4A8 Matrix profile (little-endian ``MQR4``). */
+#define NPU_MATRIX_MQR4_MAGIC UINT32_C(0x3452514d)
+#define NPU_MATRIX_MQR4_VERSION 1u
+#define NPU_MATRIX_MQR4_GROUP_SIZE 128u
+#define NPU_MATRIX_MQR4_HEADER_BYTES 64u
+#define NPU_MATRIX_MQR4_ENTRY_BYTES 8u
+#define NPU_MATRIX_MQR4_WIDE_BYTES 16u
+
 #define NPU_DONE_PARTIAL_DEST (1u << 0)
 #define NPU_DONE_FAULT_ADDR_IS_L1 (1u << 1)
 #define NPU_DONE_ABORT_DRAINED (1u << 2)
@@ -509,6 +517,50 @@ typedef struct {
     int32_t output_zero_point;
 } npu_matrix_desc_t;
 
+/*
+ * CModel golden descriptor for the v11/v19 Matrix arithmetic contract.
+ *
+ * source contains IEEE-754 binary32 words in INT32 containers.  weights use
+ * the existing group-major, N-tile-major Direct W4 panels; a complete
+ * group-128 by 16-column panel occupies 1024 bytes.  output contains compact
+ * INT16 codes.  output, common_shifts and wide_accumulators may reside in DDR
+ * for a vocabulary-wide LM head; activation_codes remains in L1 beside the
+ * source row.  No hidden heap allocation is performed.
+ *
+ * The MQR4 profile starts with a 64-byte header followed by group-major
+ * entries.  Each entry stores {float32 weight_scale, int8 zero_point,
+ * reserved[3]}.  Header words are magic, version, group size, group count,
+ * columns, flags, clipping-ratio bits, entry bytes, then eight zero words.
+ * Flag bit zero selects a separate binary32 bias vector.
+ */
+typedef struct {
+    uint32_t rows;
+    uint32_t n;
+    uint32_t k;
+    npu_tensor_t source;
+    npu_tensor_t weights;
+    npu_tensor_t output;
+    npu_tensor_t activation_codes;
+    npu_tensor_t common_shifts;
+    npu_tensor_t wide_accumulators;
+    npu_space_t profile_space;
+    uint64_t profile_addr;
+    uint64_t profile_region_bytes;
+    npu_space_t bias_space;
+    uint64_t bias_addr;
+    uint64_t bias_region_bytes;
+    npu_space_t output_scale_space;
+    uint64_t output_scale_addr;
+    uint64_t output_scale_region_bytes;
+} npu_matrix_mqr4_desc_t;
+
+typedef struct {
+    double activation_scale;
+    float output_scale;
+    uint8_t row_shift;
+    uint8_t output_shift;
+} npu_matrix_mqr4_trace_t;
+
 typedef struct {
     uint32_t rows;
     uint32_t length;
@@ -906,6 +958,11 @@ npu_status_t npu_matrix_execute(npu_model_t *model,
                                 uint8_t opcode,
                                 const npu_matrix_desc_t *desc,
                                 uint64_t *progress);
+npu_status_t npu_matrix_mqr4_wide_dynamic_execute(
+    npu_model_t *model,
+    const npu_matrix_mqr4_desc_t *desc,
+    npu_matrix_mqr4_trace_t *trace,
+    uint64_t *progress);
 npu_status_t npu_vector_execute(npu_model_t *model,
                                 uint8_t opcode,
                                 const npu_vector_desc_t *desc,

@@ -1,6 +1,8 @@
 #include "npu_internal.h"
 
 #include <limits.h>
+#include <math.h>
+#include <string.h>
 
 #define NPU_MATRIX_REQUANT_MAGIC 0x3152514du
 #define NPU_MATRIX_REQUANT_HEADER_BYTES 64u
@@ -28,6 +30,19 @@ typedef struct {
     int8_t weight_zero_point;
     int16_t weight_sum;
 } npu_matrix_direct_requant_entry_t;
+
+__extension__ typedef __int128 npu_matrix_mqr4_wide_t;
+__extension__ typedef unsigned __int128 npu_matrix_mqr4_uwide_t;
+
+typedef union {
+    float value;
+    uint32_t bits;
+} npu_matrix_mqr4_float_bits_t;
+
+typedef struct {
+    float scale;
+    int8_t zero_point;
+} npu_matrix_mqr4_entry_t;
 
 static int32_t npu_matrix_u32_as_i32(uint32_t value)
 {
@@ -1053,6 +1068,665 @@ static npu_status_t npu_matrix_direct_grouped_requant_execute(
         }
         *progress += group_progress;
     }
+    return NPU_STATUS_SUCCESS;
+}
+
+static npu_matrix_mqr4_uwide_t npu_matrix_mqr4_magnitude(
+    npu_matrix_mqr4_wide_t value)
+{
+    return value < 0
+        ? (npu_matrix_mqr4_uwide_t)(-(value + 1)) + 1u
+        : (npu_matrix_mqr4_uwide_t)value;
+}
+
+static npu_status_t npu_matrix_mqr4_add(
+    npu_matrix_mqr4_wide_t left,
+    npu_matrix_mqr4_wide_t right,
+    npu_matrix_mqr4_wide_t *result)
+{
+    const npu_matrix_mqr4_uwide_t sign =
+        (npu_matrix_mqr4_uwide_t)1u << 127u;
+    const npu_matrix_mqr4_wide_t maximum =
+        (npu_matrix_mqr4_wide_t)(sign - 1u);
+    const npu_matrix_mqr4_wide_t minimum = -maximum - 1;
+
+    if (result == (npu_matrix_mqr4_wide_t *)0 ||
+        (right > 0 && left > maximum - right) ||
+        (right < 0 && left < minimum - right)) {
+        return NPU_STATUS_NUMERIC_EXCEPTION;
+    }
+    *result = left + right;
+    return NPU_STATUS_SUCCESS;
+}
+
+static npu_status_t npu_matrix_mqr4_shift_left(
+    npu_matrix_mqr4_wide_t value,
+    uint32_t shift,
+    npu_matrix_mqr4_wide_t *result)
+{
+    const npu_matrix_mqr4_uwide_t sign =
+        (npu_matrix_mqr4_uwide_t)1u << 127u;
+    npu_matrix_mqr4_uwide_t magnitude;
+    npu_matrix_mqr4_uwide_t limit;
+
+    if (result == (npu_matrix_mqr4_wide_t *)0 || shift > 126u) {
+        return NPU_STATUS_BAD_DESC;
+    }
+    magnitude = npu_matrix_mqr4_magnitude(value);
+    limit = value < 0 ? sign : sign - 1u;
+    if (shift != 0u && magnitude > (limit >> shift)) {
+        return NPU_STATUS_NUMERIC_EXCEPTION;
+    }
+    magnitude <<= shift;
+    if (value >= 0) {
+        *result = (npu_matrix_mqr4_wide_t)magnitude;
+    } else if (magnitude == sign) {
+        *result = -(npu_matrix_mqr4_wide_t)(sign - 1u) - 1;
+    } else {
+        *result = -(npu_matrix_mqr4_wide_t)magnitude;
+    }
+    return NPU_STATUS_SUCCESS;
+}
+
+static int64_t npu_matrix_mqr4_round_shift(
+    npu_matrix_mqr4_wide_t value,
+    uint32_t shift)
+{
+    npu_matrix_mqr4_uwide_t magnitude =
+        npu_matrix_mqr4_magnitude(value);
+    npu_matrix_mqr4_uwide_t quotient = magnitude >> shift;
+    npu_matrix_mqr4_uwide_t mask =
+        ((npu_matrix_mqr4_uwide_t)1u << shift) - 1u;
+    npu_matrix_mqr4_uwide_t remainder = magnitude & mask;
+    npu_matrix_mqr4_uwide_t halfway =
+        (npu_matrix_mqr4_uwide_t)1u << (shift - 1u);
+    int64_t rounded;
+
+    quotient += remainder > halfway ||
+        (remainder == halfway && (quotient & 1u) != 0u);
+    if (quotient > (npu_matrix_mqr4_uwide_t)INT64_MAX +
+            (value < 0 ? 1u : 0u)) {
+        return value < 0 ? INT64_MIN : INT64_MAX;
+    }
+    if (value < 0 && quotient ==
+            (npu_matrix_mqr4_uwide_t)INT64_MAX + 1u) {
+        return INT64_MIN;
+    }
+    rounded = (int64_t)quotient;
+    return value < 0 ? -rounded : rounded;
+}
+
+static npu_status_t npu_matrix_mqr4_write_wide(
+    npu_model_t *model,
+    const npu_tensor_t *tensor,
+    uint32_t column,
+    npu_matrix_mqr4_wide_t value)
+{
+    npu_matrix_mqr4_uwide_t raw = (npu_matrix_mqr4_uwide_t)value;
+    uint64_t offset = (uint64_t)column * NPU_MATRIX_MQR4_WIDE_BYTES;
+    uint32_t byte;
+    npu_status_t status;
+
+    if (offset > tensor->region_bytes ||
+        NPU_MATRIX_MQR4_WIDE_BYTES > tensor->region_bytes - offset ||
+        UINT64_MAX - tensor->addr < offset) {
+        return NPU_STATUS_ADDR_FAULT;
+    }
+    for (byte = 0u; byte < NPU_MATRIX_MQR4_WIDE_BYTES; byte++) {
+        status = npu_memory_write_u8(
+            model, tensor->space, tensor->addr + offset + byte,
+            (uint8_t)(raw >> (byte * 8u)));
+        if (status != NPU_STATUS_SUCCESS) {
+            return status;
+        }
+    }
+    return NPU_STATUS_SUCCESS;
+}
+
+static npu_status_t npu_matrix_mqr4_read_wide(
+    const npu_model_t *model,
+    const npu_tensor_t *tensor,
+    uint32_t column,
+    npu_matrix_mqr4_wide_t *value)
+{
+    const npu_matrix_mqr4_uwide_t sign =
+        (npu_matrix_mqr4_uwide_t)1u << 127u;
+    npu_matrix_mqr4_uwide_t raw = 0u;
+    uint64_t offset = (uint64_t)column * NPU_MATRIX_MQR4_WIDE_BYTES;
+    uint32_t byte;
+    uint8_t part;
+    npu_status_t status;
+
+    if (value == (npu_matrix_mqr4_wide_t *)0 ||
+        offset > tensor->region_bytes ||
+        NPU_MATRIX_MQR4_WIDE_BYTES > tensor->region_bytes - offset ||
+        UINT64_MAX - tensor->addr < offset) {
+        return NPU_STATUS_ADDR_FAULT;
+    }
+    for (byte = 0u; byte < NPU_MATRIX_MQR4_WIDE_BYTES; byte++) {
+        status = npu_memory_read_u8(
+            model, tensor->space, tensor->addr + offset + byte, &part);
+        if (status != NPU_STATUS_SUCCESS) {
+            return status;
+        }
+        raw |= (npu_matrix_mqr4_uwide_t)part << (byte * 8u);
+    }
+    *value = (raw & sign) == 0u
+        ? (npu_matrix_mqr4_wide_t)raw
+        : -1 - (npu_matrix_mqr4_wide_t)(~raw);
+    return NPU_STATUS_SUCCESS;
+}
+
+static npu_status_t npu_matrix_mqr4_read_float(
+    const npu_model_t *model,
+    npu_space_t space,
+    uint64_t addr,
+    float *value)
+{
+    npu_matrix_mqr4_float_bits_t bits;
+    npu_status_t status;
+
+    if (value == (float *)0) {
+        return NPU_STATUS_BAD_DESC;
+    }
+    status = npu_memory_read_u32(model, space, addr, &bits.bits);
+    if (status != NPU_STATUS_SUCCESS) {
+        return status;
+    }
+    *value = bits.value;
+    return NPU_STATUS_SUCCESS;
+}
+
+static npu_status_t npu_matrix_mqr4_write_float(
+    npu_model_t *model,
+    npu_space_t space,
+    uint64_t addr,
+    float value)
+{
+    npu_matrix_mqr4_float_bits_t bits;
+    uint32_t byte;
+    npu_status_t status;
+
+    bits.value = value;
+    for (byte = 0u; byte < 4u; byte++) {
+        status = npu_memory_write_u8(
+            model, space, addr + byte,
+            (uint8_t)(bits.bits >> (byte * 8u)));
+        if (status != NPU_STATUS_SUCCESS) {
+            return status;
+        }
+    }
+    return NPU_STATUS_SUCCESS;
+}
+
+static npu_status_t npu_matrix_mqr4_fixed_point(
+    double value,
+    int32_t *multiplier,
+    uint8_t *shift)
+{
+    double significand;
+    int exponent;
+    int fixed_shift;
+    int64_t fixed_multiplier;
+
+    if (multiplier == (int32_t *)0 || shift == (uint8_t *)0 ||
+        !isfinite(value) || value <= 0.0) {
+        return NPU_STATUS_BAD_DESC;
+    }
+    significand = frexp(value, &exponent);
+    fixed_multiplier = (int64_t)floor(
+        significand * 2147483648.0 + 0.5);
+    if (fixed_multiplier == INT64_C(2147483648)) {
+        fixed_multiplier >>= 1;
+        exponent++;
+    }
+    fixed_shift = 31 - exponent;
+    if (fixed_multiplier < 1 || fixed_multiplier > INT32_MAX ||
+        fixed_shift < 1 || fixed_shift > 63) {
+        return NPU_STATUS_NUMERIC_EXCEPTION;
+    }
+    *multiplier = (int32_t)fixed_multiplier;
+    *shift = (uint8_t)fixed_shift;
+    return NPU_STATUS_SUCCESS;
+}
+
+static npu_status_t npu_matrix_mqr4_read_entry(
+    const npu_model_t *model,
+    const npu_matrix_mqr4_desc_t *desc,
+    uint32_t group,
+    uint32_t column,
+    npu_matrix_mqr4_entry_t *entry)
+{
+    uint64_t index = (uint64_t)group * desc->n + column;
+    uint64_t offset = NPU_MATRIX_MQR4_HEADER_BYTES +
+        index * NPU_MATRIX_MQR4_ENTRY_BYTES;
+    uint8_t raw_zero;
+    uint8_t reserved;
+    uint32_t byte;
+    npu_status_t status;
+
+    if (entry == (npu_matrix_mqr4_entry_t *)0 ||
+        offset > desc->profile_region_bytes ||
+        NPU_MATRIX_MQR4_ENTRY_BYTES > desc->profile_region_bytes - offset ||
+        UINT64_MAX - desc->profile_addr < offset) {
+        return NPU_STATUS_ADDR_FAULT;
+    }
+    status = npu_matrix_mqr4_read_float(
+        model, desc->profile_space, desc->profile_addr + offset,
+        &entry->scale);
+    if (status != NPU_STATUS_SUCCESS) {
+        return status;
+    }
+    status = npu_memory_read_u8(
+        model, desc->profile_space, desc->profile_addr + offset + 4u,
+        &raw_zero);
+    if (status != NPU_STATUS_SUCCESS) {
+        return status;
+    }
+    entry->zero_point = (raw_zero & 0x80u) != 0u
+        ? (int8_t)(-1 - (int32_t)(0xffu - raw_zero))
+        : (int8_t)raw_zero;
+    for (byte = 5u; byte < NPU_MATRIX_MQR4_ENTRY_BYTES; byte++) {
+        status = npu_memory_read_u8(
+            model, desc->profile_space, desc->profile_addr + offset + byte,
+            &reserved);
+        if (status != NPU_STATUS_SUCCESS) {
+            return status;
+        }
+        if (reserved != 0u) {
+            return NPU_STATUS_BAD_DESC;
+        }
+    }
+    if (!isfinite(entry->scale) || entry->scale <= 0.0f ||
+        entry->zero_point < -8 || entry->zero_point > 7) {
+        return NPU_STATUS_BAD_DESC;
+    }
+    return NPU_STATUS_SUCCESS;
+}
+
+static npu_status_t npu_matrix_mqr4_read_weight(
+    const npu_model_t *model,
+    const npu_matrix_mqr4_desc_t *desc,
+    uint32_t group,
+    uint32_t inner,
+    uint32_t column,
+    int32_t *value)
+{
+    uint64_t n_tiles = ((uint64_t)desc->n + 15u) / 16u;
+    uint64_t tile = column / 16u;
+    uint64_t lane = column % 16u;
+    uint64_t panel = (uint64_t)group * n_tiles + tile;
+    uint64_t offset = panel * 1024u + (uint64_t)(inner / 8u) * 64u +
+        (uint64_t)(inner % 8u) * 8u + lane / 2u;
+    uint8_t packed;
+    uint8_t nibble;
+    npu_status_t status;
+
+    if (value == (int32_t *)0 || offset >= desc->weights.region_bytes ||
+        UINT64_MAX - desc->weights.addr < offset) {
+        return NPU_STATUS_ADDR_FAULT;
+    }
+    status = npu_memory_read_u8(
+        model, desc->weights.space, desc->weights.addr + offset, &packed);
+    if (status != NPU_STATUS_SUCCESS) {
+        return status;
+    }
+    nibble = (lane & 1u) != 0u ? packed >> 4u : packed & 0x0fu;
+    *value = (nibble & 8u) != 0u ? (int32_t)nibble - 16 : nibble;
+    return NPU_STATUS_SUCCESS;
+}
+
+static npu_status_t npu_matrix_mqr4_validate(
+    const npu_model_t *model,
+    const npu_matrix_mqr4_desc_t *desc,
+    float *clipping_ratio,
+    uint8_t *bias_enable)
+{
+    uint32_t word[16];
+    uint32_t group_count;
+    uint32_t index;
+    uint64_t profile_bytes;
+    uint64_t weight_bytes;
+    npu_matrix_mqr4_float_bits_t clipping;
+    npu_matrix_mqr4_entry_t entry;
+    npu_status_t status;
+
+    if (model == (const npu_model_t *)0 ||
+        desc == (const npu_matrix_mqr4_desc_t *)0 ||
+        clipping_ratio == (float *)0 || bias_enable == (uint8_t *)0 ||
+        desc->rows != 1u || desc->n == 0u || desc->k < 256u ||
+        desc->n > (1u << 20u) ||
+        desc->k > 4864u ||
+        (desc->k % NPU_MATRIX_MQR4_GROUP_SIZE) != 0u ||
+        desc->source.dtype != NPU_DTYPE_INT32 ||
+        desc->weights.dtype != NPU_DTYPE_INT4 ||
+        desc->output.dtype != NPU_DTYPE_INT16 ||
+        desc->activation_codes.dtype != NPU_DTYPE_INT8 ||
+        desc->common_shifts.dtype != NPU_DTYPE_INT8 ||
+        desc->wide_accumulators.dtype != NPU_DTYPE_INT32 ||
+        desc->source.space != NPU_SPACE_L1 ||
+        desc->activation_codes.space != NPU_SPACE_L1 ||
+        desc->profile_space > NPU_SPACE_DDR ||
+        desc->bias_space > NPU_SPACE_DDR ||
+        desc->output_scale_space > NPU_SPACE_DDR ||
+        desc->weights.space > NPU_SPACE_DDR ||
+        desc->output.space > NPU_SPACE_DDR ||
+        desc->common_shifts.space > NPU_SPACE_DDR ||
+        desc->wide_accumulators.space > NPU_SPACE_DDR ||
+        desc->source.region_bytes < (uint64_t)desc->k * 4u ||
+        desc->activation_codes.region_bytes < desc->k ||
+        desc->output.region_bytes < (uint64_t)desc->n * 2u ||
+        desc->common_shifts.region_bytes < desc->n ||
+        desc->wide_accumulators.region_bytes <
+            (uint64_t)desc->n * NPU_MATRIX_MQR4_WIDE_BYTES ||
+        desc->output_scale_region_bytes < 4u) {
+        return NPU_STATUS_BAD_DESC;
+    }
+    group_count = desc->k / NPU_MATRIX_MQR4_GROUP_SIZE;
+    profile_bytes = NPU_MATRIX_MQR4_HEADER_BYTES +
+        (uint64_t)group_count * desc->n * NPU_MATRIX_MQR4_ENTRY_BYTES;
+    weight_bytes = (uint64_t)group_count *
+        (((uint64_t)desc->n + 15u) / 16u) * 1024u;
+    if (desc->profile_region_bytes < profile_bytes ||
+        desc->weights.region_bytes < weight_bytes ||
+        UINT64_MAX - desc->profile_addr < profile_bytes ||
+        UINT64_MAX - desc->weights.addr < weight_bytes ||
+        UINT64_MAX - desc->source.addr < (uint64_t)desc->k * 4u ||
+        UINT64_MAX - desc->activation_codes.addr < desc->k ||
+        UINT64_MAX - desc->output.addr < (uint64_t)desc->n * 2u ||
+        UINT64_MAX - desc->common_shifts.addr < desc->n ||
+        UINT64_MAX - desc->wide_accumulators.addr <
+            (uint64_t)desc->n * NPU_MATRIX_MQR4_WIDE_BYTES ||
+        UINT64_MAX - desc->output_scale_addr < 4u) {
+        return NPU_STATUS_BAD_DESC;
+    }
+    for (index = 0u; index < 16u; index++) {
+        status = npu_memory_read_u32(
+            model, desc->profile_space,
+            desc->profile_addr + (uint64_t)index * 4u, &word[index]);
+        if (status != NPU_STATUS_SUCCESS) {
+            return status;
+        }
+    }
+    clipping.bits = word[6];
+    if (word[0] != NPU_MATRIX_MQR4_MAGIC ||
+        word[1] != NPU_MATRIX_MQR4_VERSION ||
+        word[2] != NPU_MATRIX_MQR4_GROUP_SIZE ||
+        word[3] != group_count || word[4] != desc->n ||
+        (word[5] & ~1u) != 0u ||
+        word[7] != NPU_MATRIX_MQR4_ENTRY_BYTES ||
+        !isfinite(clipping.value) || clipping.value <= 0.0f ||
+        clipping.value > 1.0f) {
+        return NPU_STATUS_BAD_DESC;
+    }
+    for (index = 8u; index < 16u; index++) {
+        if (word[index] != 0u) {
+            return NPU_STATUS_BAD_DESC;
+        }
+    }
+    *bias_enable = (uint8_t)(word[5] & 1u);
+    if (*bias_enable != 0u &&
+        (desc->bias_region_bytes < (uint64_t)desc->n * 4u ||
+         UINT64_MAX - desc->bias_addr < (uint64_t)desc->n * 4u)) {
+        return NPU_STATUS_BAD_DESC;
+    }
+    for (index = 0u; index < group_count * desc->n; index++) {
+        status = npu_matrix_mqr4_read_entry(
+            model, desc, index / desc->n, index % desc->n, &entry);
+        if (status != NPU_STATUS_SUCCESS) {
+            return status;
+        }
+    }
+    *clipping_ratio = clipping.value;
+    return NPU_STATUS_SUCCESS;
+}
+
+npu_status_t npu_matrix_mqr4_wide_dynamic_execute(
+    npu_model_t *model,
+    const npu_matrix_mqr4_desc_t *desc,
+    npu_matrix_mqr4_trace_t *trace,
+    uint64_t *progress)
+{
+    npu_matrix_mqr4_uwide_t maximum = 0u;
+    double activation_scale;
+    double maximum_input = 0.0;
+    float clipping_ratio;
+    float source_value;
+    float bias_value;
+    float output_scale;
+    uint32_t group_count;
+    uint32_t row_shift = 0u;
+    uint32_t output_shift;
+    uint32_t column;
+    uint32_t group;
+    uint32_t inner;
+    uint8_t bias_enable;
+    npu_status_t status;
+
+    if (trace == (npu_matrix_mqr4_trace_t *)0 ||
+        progress == (uint64_t *)0) {
+        return NPU_STATUS_BAD_DESC;
+    }
+    *progress = 0u;
+    (void)memset(trace, 0, sizeof(*trace));
+    status = npu_matrix_mqr4_validate(
+        model, desc, &clipping_ratio, &bias_enable);
+    if (status != NPU_STATUS_SUCCESS) {
+        return status;
+    }
+    group_count = desc->k / NPU_MATRIX_MQR4_GROUP_SIZE;
+    for (inner = 0u; inner < desc->k; inner++) {
+        status = npu_matrix_mqr4_read_float(
+            model, desc->source.space,
+            desc->source.addr + (uint64_t)inner * 4u, &source_value);
+        if (status != NPU_STATUS_SUCCESS) {
+            return status;
+        }
+        if (!isfinite(source_value)) {
+            return NPU_STATUS_NUMERIC_EXCEPTION;
+        }
+        maximum_input = fmax(maximum_input, fabs((double)source_value));
+    }
+    activation_scale = fmax(
+        maximum_input * (double)clipping_ratio / 127.0,
+        ldexp(1.0, -24));
+    for (inner = 0u; inner < desc->k; inner++) {
+        double quantized;
+        int32_t code;
+
+        status = npu_matrix_mqr4_read_float(
+            model, desc->source.space,
+            desc->source.addr + (uint64_t)inner * 4u, &source_value);
+        if (status != NPU_STATUS_SUCCESS) {
+            return status;
+        }
+        quantized = nearbyint((double)source_value / activation_scale);
+        code = quantized < -128.0 ? -128
+            : quantized > 127.0 ? 127 : (int32_t)quantized;
+        status = npu_memory_write_u8(
+            model, desc->activation_codes.space,
+            desc->activation_codes.addr + inner,
+            (uint8_t)(int8_t)code);
+        if (status != NPU_STATUS_SUCCESS) {
+            return status;
+        }
+    }
+
+    for (column = 0u; column < desc->n; column++) {
+        uint8_t common_shift = 63u;
+
+        for (group = 0u; group < group_count; group++) {
+            npu_matrix_mqr4_entry_t entry;
+            int32_t multiplier;
+            uint8_t shift;
+
+            status = npu_matrix_mqr4_read_entry(
+                model, desc, group, column, &entry);
+            if (status != NPU_STATUS_SUCCESS) {
+                return status;
+            }
+            status = npu_matrix_mqr4_fixed_point(
+                activation_scale * (double)entry.scale,
+                &multiplier, &shift);
+            if (status != NPU_STATUS_SUCCESS) {
+                return status;
+            }
+            if (shift < common_shift) {
+                common_shift = shift;
+            }
+        }
+        status = npu_memory_write_u8(
+            model, desc->common_shifts.space,
+            desc->common_shifts.addr + column, common_shift);
+        if (status != NPU_STATUS_SUCCESS) {
+            return status;
+        }
+        if (common_shift > row_shift) {
+            row_shift = common_shift;
+        }
+    }
+
+    for (column = 0u; column < desc->n; column++) {
+        npu_matrix_mqr4_wide_t accumulator = 0;
+        npu_matrix_mqr4_wide_t aligned;
+        uint8_t common_shift;
+
+        status = npu_memory_read_u8(
+            model, desc->common_shifts.space,
+            desc->common_shifts.addr + column, &common_shift);
+        if (status != NPU_STATUS_SUCCESS) {
+            return status;
+        }
+        for (group = 0u; group < group_count; group++) {
+            npu_matrix_mqr4_entry_t entry;
+            int32_t partial = 0;
+            int32_t multiplier;
+
+            status = npu_matrix_mqr4_read_entry(
+                model, desc, group, column, &entry);
+            if (status != NPU_STATUS_SUCCESS) {
+                return status;
+            }
+            for (inner = 0u; inner < NPU_MATRIX_MQR4_GROUP_SIZE; inner++) {
+                uint8_t activation_raw;
+                int32_t activation;
+                int32_t weight;
+
+                status = npu_memory_read_u8(
+                    model, desc->activation_codes.space,
+                    desc->activation_codes.addr +
+                        (uint64_t)group * NPU_MATRIX_MQR4_GROUP_SIZE + inner,
+                    &activation_raw);
+                if (status != NPU_STATUS_SUCCESS) {
+                    return status;
+                }
+                activation = (activation_raw & 0x80u) != 0u
+                    ? -1 - (int32_t)(0xffu - activation_raw)
+                    : activation_raw;
+                status = npu_matrix_mqr4_read_weight(
+                    model, desc, group, inner, column, &weight);
+                if (status != NPU_STATUS_SUCCESS) {
+                    return status;
+                }
+                partial += activation * (weight - entry.zero_point);
+            }
+            {
+                double rounded = nearbyint(ldexp(
+                    activation_scale * (double)entry.scale,
+                    common_shift));
+                npu_matrix_mqr4_wide_t product;
+
+                if (!isfinite(rounded) || rounded < 1.0 ||
+                    rounded > (double)INT32_MAX) {
+                    return NPU_STATUS_NUMERIC_EXCEPTION;
+                }
+                multiplier = (int32_t)rounded;
+                product = (npu_matrix_mqr4_wide_t)partial * multiplier;
+                status = npu_matrix_mqr4_add(
+                    accumulator, product, &accumulator);
+                if (status != NPU_STATUS_SUCCESS) {
+                    return status;
+                }
+            }
+        }
+        if (bias_enable != 0u) {
+            long double scaled_bias;
+            npu_matrix_mqr4_wide_t rounded_bias;
+
+            status = npu_matrix_mqr4_read_float(
+                model, desc->bias_space,
+                desc->bias_addr + (uint64_t)column * 4u, &bias_value);
+            if (status != NPU_STATUS_SUCCESS) {
+                return status;
+            }
+            scaled_bias = ldexpl((long double)bias_value, common_shift);
+            if (!isfinite(bias_value) || !isfinite(scaled_bias) ||
+                fabsl(scaled_bias) >= ldexpl(1.0L, 126)) {
+                return NPU_STATUS_NUMERIC_EXCEPTION;
+            }
+            rounded_bias = (npu_matrix_mqr4_wide_t)nearbyintl(scaled_bias);
+            status = npu_matrix_mqr4_add(
+                accumulator, rounded_bias, &accumulator);
+            if (status != NPU_STATUS_SUCCESS) {
+                return status;
+            }
+        }
+        status = npu_matrix_mqr4_shift_left(
+            accumulator, row_shift - common_shift, &aligned);
+        if (status != NPU_STATUS_SUCCESS) {
+            return status;
+        }
+        status = npu_matrix_mqr4_write_wide(
+            model, &desc->wide_accumulators, column, aligned);
+        if (status != NPU_STATUS_SUCCESS) {
+            return status;
+        }
+        if (npu_matrix_mqr4_magnitude(aligned) > maximum) {
+            maximum = npu_matrix_mqr4_magnitude(aligned);
+        }
+    }
+
+    output_shift = 1u;
+    while (output_shift < 63u && maximum >
+           ((npu_matrix_mqr4_uwide_t)32767u << output_shift)) {
+        output_shift++;
+    }
+    if (output_shift == 63u && maximum >
+        ((npu_matrix_mqr4_uwide_t)32767u << output_shift)) {
+        return NPU_STATUS_NUMERIC_EXCEPTION;
+    }
+    output_scale = (float)ldexp(1.0, (int)output_shift - (int)row_shift);
+    status = npu_matrix_mqr4_write_float(
+        model, desc->output_scale_space, desc->output_scale_addr,
+        output_scale);
+    if (status != NPU_STATUS_SUCCESS) {
+        return status;
+    }
+    for (column = 0u; column < desc->n; column++) {
+        npu_matrix_mqr4_wide_t aligned;
+        int64_t rounded;
+        int32_t code;
+
+        status = npu_matrix_mqr4_read_wide(
+            model, &desc->wide_accumulators, column, &aligned);
+        if (status != NPU_STATUS_SUCCESS) {
+            return status;
+        }
+        rounded = npu_matrix_mqr4_round_shift(aligned, output_shift);
+        code = rounded < -32768 ? -32768
+            : rounded > 32767 ? 32767 : (int32_t)rounded;
+        status = npu_memory_write_i16(
+            model, desc->output.space,
+            desc->output.addr + (uint64_t)column * 2u, code);
+        if (status != NPU_STATUS_SUCCESS) {
+            return status;
+        }
+        (*progress)++;
+    }
+    trace->activation_scale = activation_scale;
+    trace->output_scale = output_scale;
+    trace->row_shift = (uint8_t)row_shift;
+    trace->output_shift = (uint8_t)output_shift;
     return NPU_STATUS_SUCCESS;
 }
 
