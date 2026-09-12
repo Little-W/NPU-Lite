@@ -1561,8 +1561,6 @@ module tb_npu_matrix_engine;
 
   task automatic run_mqr4_phase_dispatch_case;
     integer before_mqr4_count;
-    integer before_outer_count;
-    integer phase;
     logic [2047:0] saved_desc;
     logic [7:0] saved_opcode;
     logic [11:0] saved_command_id;
@@ -1607,23 +1605,13 @@ module tb_npu_matrix_engine;
       if (task_outer_supported)
         $fatal(1, "MQR4 incorrectly advertised as a Direct-array candidate");
       before_mqr4_count = dut.mqr4_task_count_q;
-      before_outer_count = dut.multi_dtype_outer_task_count_q;
-      for (phase = 0; phase < 4; phase++) begin
-        put32('h58, phase);
-        put32('h5c, phase == 0 ? 32'd1 : phase == 3 ? 32'd2 : 32'd0);
-        submit_and_expect(NPU_STATUS_DTYPE_UNSUPPORTED);
-        if (done_progress != 64'd16)
-          $fatal(1, "MQR4 phase=%0d progress=%0d expected 16",
-                 phase, done_progress);
-      end
-      if (dut.mqr4_task_count_q != before_mqr4_count + 4)
-        $fatal(1, "MQR4 phase tasks did not use dedicated route");
-      if (dut.multi_dtype_outer_task_count_q != before_outer_count)
-        $fatal(1, "MQR4 phase task entered Direct controller");
-
+      /* Executable ACCUM/REDUCE/FINAL coverage lives in the dedicated
+       * MQR4 engine test, which supplies the required state/profile memory
+       * and panel service.  This general routing test keeps a malformed
+       * phase check so the opcode cannot fall through to Direct GEMM. */
       put32('h58, 32'd4);
       submit_and_expect(NPU_STATUS_BAD_DESC);
-      if (dut.mqr4_task_count_q != before_mqr4_count + 5)
+      if (dut.mqr4_task_count_q != before_mqr4_count + 1)
         $fatal(1, "bad MQR4 descriptor bypassed dedicated route");
       @(posedge clk);
       #1;
@@ -1631,7 +1619,7 @@ module tb_npu_matrix_engine;
         $fatal(1, "MQR4 route did not return to idle path=%0d ctrl=%0d done=%0b ready=%0b",
                dut.active_path_q, dut.u_mqr4_controller.state_q,
                dut.mqr4_done_valid, done_ready);
-      $display("MQR4 phase dispatch fail-closed skeleton PASS");
+      $display("MQR4 dedicated route rejection PASS");
       desc = saved_desc;
       opcode = saved_opcode;
       command_id = saved_command_id;

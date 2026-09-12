@@ -1,140 +1,891 @@
-/*
- * Descriptor-only MQR4 phase dispatcher.
- *
- * The controller deliberately owns opcode 0x47 instead of forwarding it to
- * DIRECT_GEMM.  The arithmetic/data mover is added phase by phase: PREP must
- * generate one row's A8 state, ACCUM writes tile raw values, REDUCE consumes
- * every summary, and FINAL performs one row-wide RNE.  Until those datapath
- * states are wired, a syntactically valid descriptor is accepted and returns
- * DTYPE_UNSUPPORTED after its phase has been latched.  This fail-closed status
- * prevents software from treating the skeleton as a completed MQR4 result.
- */
+/* Executable tiled MQR4 v2 controller.  Each 128-element W4A8 group is
+ * evaluated by the existing Direct engine; this controller only performs
+ * zero-point correction, shared scale multiplication and wide accumulation. */
 module npu_matrix_mqr4_controller (
-  input  logic          clk_i,
-  input  logic          reset_n,
-  input  logic          task_valid_i,
-  output logic          task_ready_o,
-  input  logic [7:0]    opcode_i,
-  input  logic [11:0]   command_id_i,
-  input  logic [2047:0] desc_i,
-  output logic          task_supported_o,
-  output logic          done_valid_o,
-  input  logic          done_ready_i,
-  output logic [7:0]    done_status_o,
-  output logic [47:0]   done_fault_addr_o,
-  output logic [63:0]   done_progress_o
+  input logic clk_i, input logic reset_n,
+  input logic task_valid_i, output logic task_ready_o,
+  input logic [7:0] opcode_i, input logic [11:0] command_id_i,
+  input logic [2047:0] desc_i, output logic task_supported_o,
+  output logic direct_task_valid_o, input logic direct_task_ready_i,
+  output logic [2047:0] direct_desc_o,
+  input logic direct_done_valid_i, output logic direct_done_ready_o,
+  input logic [7:0] direct_done_status_i,
+  input logic [47:0] direct_done_fault_addr_i,
+  output logic direct_active_o,
+  output logic done_valid_o, input logic done_ready_i,
+  output logic [7:0] done_status_o,
+  output logic [47:0] done_fault_addr_o,
+  output logic [63:0] done_progress_o,
+  output logic l1_req_valid_o, input logic l1_req_ready_i,
+  output logic l1_req_write_o, output logic [19:0] l1_req_addr_o,
+  output logic [63:0] l1_req_wdata_o, output logic [7:0] l1_req_wstrb_o,
+  input logic l1_rsp_valid_i, output logic l1_rsp_ready_o,
+  input logic [63:0] l1_rsp_rdata_i, input logic [2:0] l1_rsp_status_i
 );
   import npu_engine_pkg::*;
+  localparam logic [31:0] MQR4_MAGIC = 32'h3452_514d;
+  localparam logic [31:0] M4TS_MAGIC = 32'h5354_344d;
+  localparam logic [31:0] M4TS_READY = 32'h1;
+  localparam logic [31:0] M4TS_REDUCED = 32'h2;
 
-  typedef enum logic [1:0] {
-    ST_IDLE,
-    ST_DISPATCH,
-    ST_DONE
+  typedef enum logic [6:0] {
+    IDLE, CHECK, MEM_REQ, MEM_WAIT, STATE0, STATE1, STATE2,
+    STATE_COUNTS, STATE_FINAL,
+    ACC_CHECK, PROF_HEAD, PROF_ENTRY, ACT_SUM, DIRECT_REQ, DIRECT_WAIT,
+    SCRATCH, ACC_MUL_REQ, ACC_MUL_WAIT, TILE_SHIFT, TILE_MAX,
+    WIDE_LO, WIDE_HI, SHIFT_WR, SUM0, SUM1, SUM2, SUM3,
+    ACC_COUNT_WR, ACC_FINISH,
+    RED_CHECK, RED0, RED1, RED2, RED3, RED_MUL_REQ, RED_MUL_WAIT,
+    RED_MAX0, RED_MAX1, RED_CONTROL, RED_COUNTS, RED_FLAGS,
+    RED_STATE_SCALE, RED_OUTPUT_SCALE, RED_FINISH,
+    FIN_CHECK, FIN_SHIFT, FIN_WIDE0, FIN_WIDE1,
+    FIN_MUL_REQ, FIN_MUL_WAIT, FIN_STORE_PREP, FIN_STORE,
+    FIN_COUNT_WR, FIN_FINISH,
+    DONE
   } state_t;
-
-  state_t state_q;
-  logic desc_valid;
-  logic [1:0] desc_phase;
-  logic [31:0] desc_tile_base;
-  logic [31:0] desc_tile_cols;
-  logic [1:0] phase_q;
-  logic [63:0] progress_q;
+  state_t state_q, mem_resume_q;
+  logic [2047:0] desc_q;
+  logic mem_write_q;
+  logic [19:0] mem_addr_q;
+  logic [63:0] mem_wdata_q, mem_rdata_q;
+  logic [7:0] mem_wstrb_q;
   logic [7:0] status_q;
-  logic [47:0] fault_addr_q;
+  logic [47:0] fault_q;
+  logic [63:0] progress_q;
 
+  logic desc_valid, desc_first, desc_last;
+  logic [1:0] desc_phase;
+  logic [31:0] desc_n, desc_k, desc_tile_base, desc_tile_cols;
+  logic [31:0] desc_total_tiles;
+  logic [19:0] weights_addr, profile_addr, output_addr, activation_addr;
+  logic [19:0] wide_addr, shift_addr, output_scale_addr;
+  logic [19:0] state_addr, summary_addr;
+  logic [63:0] output_bytes;
+
+  logic [31:0] state_flags_q, state_total_q;
+  logic [31:0] accum_count_q, reduce_count_q, final_count_q;
+  logic [31:0] output_scale_bits_q;
+  logic [63:0] control_beat_q;
+  logic [30:0] activation_multiplier_q;
+  logic [7:0] activation_shift_q, row_shift_q, output_shift_q;
+  logic [5:0] group_count_q, group_q;
+  logic [4:0] column_q;
+  logic [3:0] beat_q;
+  logic [15:0] reduce_tile_q;
+  logic [2:0] header_q;
+  logic signed [31:0] activation_sum_q;
+  logic signed [31:0] partial_q [0:15];
+  logic [30:0] weight_multiplier_q [0:15];
+  logic [7:0] weight_shift_q [0:15];
+  logic signed [7:0] weight_zero_q [0:15];
+  logic signed [127:0] wide_q [0:15];
+  logic [7:0] common_shift_q [0:15];
+  logic [7:0] tile_shift_q, summary_shift_q, global_shift_q;
+  logic [127:0] tile_max_q, summary_value_q, global_max_q, scaled_max_q;
+  logic signed [15:0] output_code_q [0:15];
+
+  logic mul_start, mul_ready, mul_valid, mul_overflow;
+  logic signed [127:0] mul_value, mul_result;
+  logic [30:0] mul_multiplier;
+  logic signed [32:0] corrected_partial;
+  logic signed [255:0] shifted_existing, shifted_product;
+  logic signed [128:0] accum_sum;
+  logic signed [127:0] accum_candidate;
+  logic [7:0] accum_shift;
+  logic accum_overflow;
+  logic [127:0] aligned_magnitude;
+  logic align_overflow;
+  logic [255:0] red_existing, red_incoming;
+  logic red_overflow;
+  logic [7:0] selected_output_shift;
+  logic [31:0] selected_output_scale;
+  logic signed [255:0] final_aligned;
+  logic final_align_overflow;
+  logic signed [15:0] final_code;
+  logic final_sat, final_round_overflow;
+  logic [63:0] store_data;
+  logic [7:0] store_strobe;
+  logic [19:0] shift_byte_address;
+  integer signed scale_exponent;
+  integer shift_index;
+
+  wire [31:0] tile_index = desc_tile_base >> 4;
+  wire task_fire = task_valid_i && task_ready_o;
+  wire unused_command_id = ^{command_id_i, output_bytes[63:6]};
+
+  /* Only the fields consumed by the executor are named here; descriptor
+   * validation still covers the complete frozen ABI in the decoder. */
   /* verilator lint_off PINCONNECTEMPTY */
   npu_matrix_mqr4_desc_decode u_desc_decode (
-    .desc_i(desc_i),
-    .valid_o(desc_valid),
-    .v2_o(),
-    .phase_o(desc_phase),
-    .first_o(),
-    .last_o(),
-    .rows_o(),
-    .n_o(),
-    .k_o(),
-    .tile_base_o(desc_tile_base),
-    .tile_cols_o(desc_tile_cols),
-    .total_tiles_o(),
-    .source_addr_o(),
-    .weights_addr_o(),
-    .profile_addr_o(),
-    .output_addr_o(),
-    .activation_addr_o(),
-    .wide_addr_o(),
-    .common_shift_addr_o(),
-    .bias_addr_o(),
-    .output_scale_addr_o(),
-    .state_addr_o(),
-    .summary_addr_o(),
-    .source_bytes_o(),
-    .weights_bytes_o(),
-    .profile_bytes_o(),
-    .output_bytes_o(),
-    .activation_bytes_o(),
-    .wide_bytes_o(),
-    .state_bytes_o(),
-    .summary_bytes_o(),
-    .summary_stride_o()
+    .desc_i(desc_q), .valid_o(desc_valid), .v2_o(),
+    .phase_o(desc_phase), .first_o(desc_first), .last_o(desc_last),
+    .rows_o(), .n_o(desc_n), .k_o(desc_k),
+    .tile_base_o(desc_tile_base), .tile_cols_o(desc_tile_cols),
+    .total_tiles_o(desc_total_tiles), .source_addr_o(),
+    .weights_addr_o(weights_addr), .profile_addr_o(profile_addr),
+    .output_addr_o(output_addr), .activation_addr_o(activation_addr),
+    .wide_addr_o(wide_addr), .common_shift_addr_o(shift_addr),
+    .bias_addr_o(), .output_scale_addr_o(output_scale_addr),
+    .state_addr_o(state_addr), .summary_addr_o(summary_addr),
+    .source_bytes_o(), .weights_bytes_o(), .profile_bytes_o(),
+    .output_bytes_o(output_bytes), .activation_bytes_o(), .wide_bytes_o(),
+    .state_bytes_o(), .summary_bytes_o(), .summary_stride_o()
   );
   /* verilator lint_on PINCONNECTEMPTY */
-
-  wire task_fire = task_valid_i && task_ready_o;
-  wire unused_command_id = ^command_id_i;
+  npu_matrix_mqr4_scale_mul u_scale_mul (
+    .clk_i(clk_i), .reset_n(reset_n), .start_i(mul_start),
+    .value_i(mul_value), .multiplier_i(mul_multiplier),
+    .ready_o(mul_ready), .result_valid_o(mul_valid),
+    .result_o(mul_result), .overflow_o(mul_overflow)
+  );
+  npu_matrix_mqr4_final_rne u_final_rne (
+    .raw_i(mul_result), .common_shift_i(8'd0),
+    .global_row_shift_i(8'd0), .output_shift_i(output_shift_q),
+    .code_o(final_code), .saturated_o(final_sat),
+    .overflow_o(final_round_overflow)
+  );
 
   assign task_supported_o = opcode_i == NPU_MATRIX_MQR4_GEMM;
-  assign task_ready_o = state_q == ST_IDLE;
-  assign done_valid_o = state_q == ST_DONE;
+  assign task_ready_o = state_q == IDLE;
+  assign done_valid_o = state_q == DONE;
   assign done_status_o = status_q;
-  assign done_fault_addr_o = fault_addr_q;
+  assign done_fault_addr_o = fault_q;
   assign done_progress_o = progress_q;
+  assign l1_req_valid_o = state_q == MEM_REQ;
+  assign l1_req_write_o = mem_write_q;
+  assign l1_req_addr_o = mem_addr_q;
+  assign l1_req_wdata_o = mem_wdata_q;
+  assign l1_req_wstrb_o = mem_wstrb_q;
+  assign l1_rsp_ready_o = state_q == MEM_WAIT;
+  assign direct_task_valid_o = state_q == DIRECT_REQ;
+  assign direct_done_ready_o = state_q == DIRECT_WAIT;
+  assign direct_active_o = state_q == DIRECT_REQ || state_q == DIRECT_WAIT;
+
+  always @* begin
+    direct_desc_o = '0;
+    direct_desc_o[7:0] = 8'd1;
+    direct_desc_o[15:8] = 8'd2;
+    direct_desc_o[31:16] = 16'd256;
+    direct_desc_o[16'h08*8 +: 64] =
+      {44'd0, activation_addr + ({14'd0,group_q} << 7)};
+    direct_desc_o[16'h10*8 +: 64] =
+      {44'd0, weights_addr + ({14'd0,group_q} << 10)};
+    direct_desc_o[16'h20*8 +: 64] = {44'd0, output_addr};
+    direct_desc_o[16'h38*8 +: 32] = 32'h0000_00a1;
+    direct_desc_o[16'h40*8 +: 32] = 32'd1;
+    direct_desc_o[16'h44*8 +: 32] = desc_tile_cols;
+    direct_desc_o[16'h48*8 +: 32] = 32'd128;
+    direct_desc_o[16'h4c*8 +: 32] = 32'd1;
+    direct_desc_o[16'h50*8 +: 32] = 32'd1;
+    direct_desc_o[16'h54*8 +: 32] = desc_tile_cols;
+    direct_desc_o[16'h58*8 +: 32] = 32'd128;
+    direct_desc_o[16'h5c*8 +: 32] = 32'h0000_0380;
+    direct_desc_o[16'h60*8 +: 32] = 32'd128;
+    direct_desc_o[16'h64*8 +: 32] = 32'd1024;
+    direct_desc_o[16'h68*8 +: 32] = 32'd64;
+  end
 
   always_ff @(posedge clk_i or negedge reset_n) begin
     if (!reset_n) begin
-      state_q <= ST_IDLE;
-      phase_q <= 2'd0;
-      progress_q <= 64'd0;
+      state_q <= IDLE;
+      mem_resume_q <= IDLE;
+      desc_q <= '0;
+      mem_write_q <= 1'b0;
+      mem_addr_q <= '0;
+      mem_wdata_q <= '0;
+      mem_wstrb_q <= '0;
+      mem_rdata_q <= '0;
       status_q <= NPU_STATUS_SUCCESS;
-      fault_addr_q <= 48'd0;
+      fault_q <= '0;
+      progress_q <= '0;
+      state_flags_q <= '0;
+      state_total_q <= '0;
+      accum_count_q <= '0;
+      reduce_count_q <= '0;
+      final_count_q <= '0;
+      output_scale_bits_q <= '0;
+      control_beat_q <= '0;
+      activation_multiplier_q <= '0;
+      activation_shift_q <= '0;
+      row_shift_q <= '0;
+      output_shift_q <= '0;
+      group_count_q <= '0;
+      group_q <= '0;
+      column_q <= '0;
+      beat_q <= '0;
+      reduce_tile_q <= '0;
+      header_q <= '0;
+      activation_sum_q <= '0;
+      tile_shift_q <= '0;
+      summary_shift_q <= '0;
+      global_shift_q <= '0;
+      tile_max_q <= '0;
+      summary_value_q <= '0;
+      global_max_q <= '0;
+      scaled_max_q <= '0;
+      for (integer lane=0; lane<16; lane=lane+1) begin
+        partial_q[lane] <= '0;
+        weight_multiplier_q[lane] <= '0;
+        weight_shift_q[lane] <= '0;
+        weight_zero_q[lane] <= '0;
+        wide_q[lane] <= '0;
+        common_shift_q[lane] <= '0;
+        output_code_q[lane] <= '0;
+      end
     end else begin
       case (state_q)
-        ST_IDLE: begin
+        IDLE: begin
+          status_q <= NPU_STATUS_SUCCESS;
+          fault_q <= '0;
+          progress_q <= '0;
+          mem_write_q <= 1'b0;
           if (task_fire) begin
-            progress_q <= 64'd0;
-            fault_addr_q <= 48'd0;
-            if (!task_supported_o || !desc_valid) begin
-              status_q <= NPU_STATUS_BAD_DESC;
-              state_q <= ST_DONE;
+            desc_q <= desc_i;
+            state_q <= CHECK;
+          end
+        end
+        CHECK: begin
+          if (!desc_valid) begin
+            status_q <= NPU_STATUS_BAD_DESC;
+            state_q <= DONE;
+          end else begin
+            group_count_q <= desc_k[12:7];
+            mem_addr_q <= state_addr;
+            mem_write_q <= 1'b0;
+            mem_wstrb_q <= '0;
+            mem_resume_q <= STATE0;
+            state_q <= MEM_REQ;
+          end
+        end
+        MEM_REQ: if (l1_req_ready_i) state_q <= MEM_WAIT;
+        MEM_WAIT: if (l1_rsp_valid_i) begin
+          if (l1_rsp_status_i != 0) begin
+            status_q <= memory_status_to_task(l1_rsp_status_i);
+            fault_q <= {28'd0,mem_addr_q};
+            state_q <= DONE;
+          end else begin
+            mem_rdata_q <= l1_rsp_rdata_i;
+            state_q <= mem_resume_q;
+          end
+        end
+        STATE0: begin
+          if (mem_rdata_q[31:0] != M4TS_MAGIC ||
+              mem_rdata_q[63:32] != 32'd2) begin
+            status_q <= NPU_STATUS_BAD_DESC;
+            state_q <= DONE;
+          end else begin
+            mem_addr_q <= state_addr+20'd8;
+            mem_resume_q <= STATE1;
+            state_q <= MEM_REQ;
+          end
+        end
+        STATE1: begin
+          state_flags_q <= mem_rdata_q[31:0];
+          state_total_q <= mem_rdata_q[63:32];
+          if ((mem_rdata_q[31:0] & M4TS_READY) == 0 ||
+              mem_rdata_q[63:32] != desc_total_tiles) begin
+            status_q <= NPU_STATUS_BAD_DESC;
+            state_q <= DONE;
+          end else begin
+            mem_addr_q <= state_addr+20'd24;
+            mem_resume_q <= STATE2;
+            state_q <= MEM_REQ;
+          end
+        end
+        STATE2: begin
+          control_beat_q <= mem_rdata_q;
+          activation_multiplier_q <= mem_rdata_q[30:0];
+          activation_shift_q <= mem_rdata_q[39:32];
+          row_shift_q <= mem_rdata_q[47:40];
+          output_shift_q <= mem_rdata_q[55:48];
+          if (desc_phase != 2'd1 &&
+              (mem_rdata_q[31] || mem_rdata_q[30:0] == 0 ||
+               mem_rdata_q[39:32] == 0 || mem_rdata_q[39:32] > 63)) begin
+            status_q <= NPU_STATUS_BAD_DESC;
+            state_q <= DONE;
+          end else begin
+            mem_addr_q <= state_addr+20'd48;
+            mem_resume_q <= STATE_COUNTS;
+            state_q <= MEM_REQ;
+          end
+        end
+        STATE_COUNTS: begin
+          accum_count_q <= mem_rdata_q[31:0];
+          reduce_count_q <= mem_rdata_q[63:32];
+          mem_addr_q <= state_addr+20'd56;
+          mem_resume_q <= STATE_FINAL;
+          state_q <= MEM_REQ;
+        end
+        STATE_FINAL: begin
+          final_count_q <= mem_rdata_q[31:0];
+          output_scale_bits_q <= mem_rdata_q[63:32];
+          case (desc_phase)
+            2'd1: state_q <= ACC_CHECK;
+            2'd2: state_q <= RED_CHECK;
+            2'd3: state_q <= FIN_CHECK;
+            default: begin status_q <= NPU_STATUS_BAD_DESC; state_q <= DONE; end
+          endcase
+        end
+
+        ACC_CHECK: begin
+          if (accum_count_q != tile_index ||
+              desc_first != (tile_index == 0)) begin
+            status_q <= NPU_STATUS_BAD_DESC;
+            state_q <= DONE;
+          end else begin
+            group_q <= 0;
+            column_q <= 0;
+            header_q <= 0;
+            mem_addr_q <= profile_addr;
+            mem_resume_q <= PROF_HEAD;
+            state_q <= MEM_REQ;
+          end
+        end
+        PROF_HEAD: begin
+          if ((header_q == 0 && (mem_rdata_q[31:0] != MQR4_MAGIC ||
+                                mem_rdata_q[63:32] != 32'd2)) ||
+              (header_q == 1 && (mem_rdata_q[31:0] != 32'd128 ||
+                                mem_rdata_q[63:32] != {26'd0,group_count_q})) ||
+              (header_q == 2 && (mem_rdata_q[31:0] != desc_n ||
+                                mem_rdata_q[63:32] != 0)) ||
+              (header_q == 3 && (mem_rdata_q[31:0] != 0 ||
+                                mem_rdata_q[63:32] != 32'd8)) ||
+              (header_q >= 4 && mem_rdata_q != 0)) begin
+            status_q <= NPU_STATUS_BAD_DESC;
+            state_q <= DONE;
+          end else if (header_q == 7) begin
+            mem_addr_q <= profile_addr+20'd64;
+            mem_resume_q <= PROF_ENTRY;
+            state_q <= MEM_REQ;
+          end else begin
+            header_q <= header_q+1'b1;
+            mem_addr_q <= profile_addr+(({17'd0,header_q}+1'b1)<<3);
+            mem_resume_q <= PROF_HEAD;
+            state_q <= MEM_REQ;
+          end
+        end
+        PROF_ENTRY: begin
+          if (mem_rdata_q[31] || mem_rdata_q[30:0] == 0 ||
+              mem_rdata_q[39:32] == 0 || mem_rdata_q[39:32] > 63 ||
+              $signed(mem_rdata_q[47:40]) < -8 ||
+              $signed(mem_rdata_q[47:40]) > 7 || mem_rdata_q[63:48] != 0) begin
+            status_q <= NPU_STATUS_BAD_DESC;
+            state_q <= DONE;
+          end else begin
+            weight_multiplier_q[column_q[3:0]] <= mem_rdata_q[30:0];
+            weight_shift_q[column_q[3:0]] <= mem_rdata_q[39:32];
+            weight_zero_q[column_q[3:0]] <= mem_rdata_q[47:40];
+            if (column_q+1'b1 >= desc_tile_cols) begin
+              column_q <= 0;
+              beat_q <= 0;
+              activation_sum_q <= 0;
+              mem_addr_q <= activation_addr+({14'd0,group_q}<<7);
+              mem_resume_q <= ACT_SUM;
+              state_q <= MEM_REQ;
             end else begin
-              phase_q <= desc_phase;
-              progress_q <= {32'd0, desc_tile_base} + {32'd0, desc_tile_cols};
-              state_q <= ST_DISPATCH;
+              column_q <= column_q+1'b1;
+              mem_addr_q <= profile_addr+20'd64+
+                (({26'd0,group_q}*desc_tile_cols+column_q+1'b1)<<3);
+              mem_resume_q <= PROF_ENTRY;
+              state_q <= MEM_REQ;
             end
           end
         end
-
-        ST_DISPATCH: begin
-          /*
-           * Reserve an explicit state per externally visible phase.  Each
-           * branch will be replaced by its data-path sequence, not a Direct
-           * controller call, so MQR4 cannot silently narrow to per-group RNE.
-           */
-          case (phase_q)
-            2'd0, 2'd1, 2'd2, 2'd3:
-              status_q <= NPU_STATUS_DTYPE_UNSUPPORTED;
-            default:
-              status_q <= NPU_STATUS_BAD_DESC;
-          endcase
-          state_q <= ST_DONE;
+        ACT_SUM: begin
+          activation_sum_q <= activation_sum_q+
+            {{24{mem_rdata_q[7]}},mem_rdata_q[7:0]}+
+            {{24{mem_rdata_q[15]}},mem_rdata_q[15:8]}+
+            {{24{mem_rdata_q[23]}},mem_rdata_q[23:16]}+
+            {{24{mem_rdata_q[31]}},mem_rdata_q[31:24]}+
+            {{24{mem_rdata_q[39]}},mem_rdata_q[39:32]}+
+            {{24{mem_rdata_q[47]}},mem_rdata_q[47:40]}+
+            {{24{mem_rdata_q[55]}},mem_rdata_q[55:48]}+
+            {{24{mem_rdata_q[63]}},mem_rdata_q[63:56]};
+          if (beat_q == 15) state_q <= DIRECT_REQ;
+          else begin
+            beat_q <= beat_q+1'b1;
+            mem_addr_q <= activation_addr+({14'd0,group_q}<<7)+
+                          (({16'd0,beat_q}+1'b1)<<3);
+            mem_resume_q <= ACT_SUM;
+            state_q <= MEM_REQ;
+          end
+        end
+        DIRECT_REQ: if (direct_task_ready_i) state_q <= DIRECT_WAIT;
+        DIRECT_WAIT: if (direct_done_valid_i) begin
+          if (direct_done_status_i != NPU_STATUS_SUCCESS) begin
+            status_q <= direct_done_status_i;
+            fault_q <= direct_done_fault_addr_i;
+            state_q <= DONE;
+          end else begin
+            /* ACT_SUM leaves beat_q at 15.  Scratch is an independent
+             * eight-beat INT32-pair stream and must always restart at pair
+             * zero; otherwise the first word is written into lanes 14/15
+             * and word zero is consumed twice after the 4-bit wrap. */
+            beat_q <= 0;
+            reduce_tile_q <= 0;
+            mem_write_q <= 0;
+            mem_addr_q <= output_addr;
+            mem_resume_q <= SCRATCH;
+            state_q <= MEM_REQ;
+          end
+        end
+        SCRATCH: begin
+          partial_q[{beat_q[2:0],1'b0}] <= $signed(mem_rdata_q[31:0]);
+          partial_q[{beat_q[2:0],1'b0}+1'b1] <= $signed(mem_rdata_q[63:32]);
+          if (beat_q == 7) begin column_q <= 0; state_q <= ACC_MUL_REQ; end
+          else begin
+            beat_q <= beat_q+1'b1;
+            mem_addr_q <= output_addr+(({16'd0,beat_q}+1'b1)<<3);
+            mem_resume_q <= SCRATCH;
+            state_q <= MEM_REQ;
+          end
+        end
+        ACC_MUL_REQ: if (mul_ready) state_q <= ACC_MUL_WAIT;
+        ACC_MUL_WAIT: if (mul_valid) begin
+          if (mul_overflow || accum_overflow) begin
+            status_q <= NPU_STATUS_NUMERIC_EXCEPTION;
+            state_q <= DONE;
+          end else begin
+            wide_q[column_q[3:0]] <= accum_candidate;
+            common_shift_q[column_q[3:0]] <= accum_shift;
+            if (column_q+1'b1 >= desc_tile_cols) begin
+              if (group_q+1'b1 >= group_count_q) begin
+                column_q <= 0;
+                tile_shift_q <= 0;
+                state_q <= TILE_SHIFT;
+              end else begin
+                group_q <= group_q+1'b1;
+                column_q <= 0;
+                mem_addr_q <= profile_addr+20'd64+
+                  (({26'd0,group_q+1'b1}*desc_tile_cols)<<3);
+                mem_resume_q <= PROF_ENTRY;
+                state_q <= MEM_REQ;
+              end
+            end else begin column_q <= column_q+1'b1; state_q <= ACC_MUL_REQ; end
+          end
+        end
+        TILE_SHIFT: begin
+          if (common_shift_q[column_q[3:0]] > tile_shift_q)
+            tile_shift_q <= common_shift_q[column_q[3:0]];
+          if (column_q+1'b1 >= desc_tile_cols) begin
+            column_q <= 0; tile_max_q <= 0; state_q <= TILE_MAX;
+          end else column_q <= column_q+1'b1;
+        end
+        TILE_MAX: begin
+          if (align_overflow) begin
+            status_q <= NPU_STATUS_NUMERIC_EXCEPTION; state_q <= DONE;
+          end else begin
+            if (aligned_magnitude > tile_max_q) tile_max_q <= aligned_magnitude;
+            if (column_q+1'b1 >= desc_tile_cols) begin
+              column_q <= 0;
+              mem_write_q <= 1;
+              mem_addr_q <= wide_addr;
+              mem_wdata_q <= wide_q[0][63:0];
+              mem_wstrb_q <= 8'hff;
+              mem_resume_q <= WIDE_LO;
+              state_q <= MEM_REQ;
+            end else column_q <= column_q+1'b1;
+          end
+        end
+        WIDE_LO: begin
+          mem_addr_q <= wide_addr+({15'd0,column_q}<<4)+20'd8;
+          mem_wdata_q <= wide_q[column_q[3:0]][127:64];
+          mem_resume_q <= WIDE_HI;
+          state_q <= MEM_REQ;
+        end
+        WIDE_HI: begin
+          if (column_q+1'b1 >= desc_tile_cols) begin
+            column_q <= 0;
+            shift_byte_address <= shift_addr;
+            mem_addr_q <= {shift_addr[19:3],3'd0};
+            mem_wdata_q <= 64'(common_shift_q[0]) << (shift_addr[2:0]*8);
+            mem_wstrb_q <= 8'b1 << shift_addr[2:0];
+            mem_resume_q <= SHIFT_WR;
+          end else begin
+            column_q <= column_q+1'b1;
+            mem_addr_q <= wide_addr+({15'd0,column_q+1'b1}<<4);
+            mem_wdata_q <= wide_q[column_q[3:0]+1'b1][63:0];
+            mem_wstrb_q <= 8'hff;
+            mem_resume_q <= WIDE_LO;
+          end
+          state_q <= MEM_REQ;
+        end
+        SHIFT_WR: begin
+          if (column_q+1'b1 >= desc_tile_cols) begin
+            mem_addr_q <= summary_addr+(tile_index<<5);
+            mem_wdata_q <= {desc_tile_cols,desc_tile_base};
+            mem_wstrb_q <= 8'hff;
+            mem_resume_q <= SUM0;
+          end else begin
+            column_q <= column_q+1'b1;
+            shift_byte_address <= shift_addr+column_q+1'b1;
+            mem_addr_q <= {(shift_addr+column_q+1'b1)&20'hffff8};
+            mem_wdata_q <= 64'(common_shift_q[column_q[3:0]+1'b1]) <<
+              (((shift_addr+column_q+1'b1)&7)*8);
+            mem_wstrb_q <= 8'b1 << ((shift_addr+column_q+1'b1)&7);
+            mem_resume_q <= SHIFT_WR;
+          end
+          state_q <= MEM_REQ;
+        end
+        SUM0: begin
+          mem_addr_q <= summary_addr+(tile_index<<5)+20'd8;
+          mem_wdata_q <= {56'd0,tile_shift_q};
+          mem_wstrb_q <= 8'hff;
+          mem_resume_q <= SUM1;
+          state_q <= MEM_REQ;
+        end
+        SUM1: begin
+          mem_addr_q <= summary_addr+(tile_index<<5)+20'd16;
+          mem_wdata_q <= tile_max_q[63:0];
+          mem_resume_q <= SUM2;
+          state_q <= MEM_REQ;
+        end
+        SUM2: begin
+          mem_addr_q <= summary_addr+(tile_index<<5)+20'd24;
+          mem_wdata_q <= tile_max_q[127:64];
+          mem_resume_q <= SUM3;
+          state_q <= MEM_REQ;
+        end
+        SUM3: begin
+          mem_addr_q <= state_addr+20'd48;
+          mem_wdata_q <= {reduce_count_q,tile_index+1'b1};
+          mem_resume_q <= ACC_COUNT_WR;
+          state_q <= MEM_REQ;
+        end
+        ACC_COUNT_WR: state_q <= ACC_FINISH;
+        ACC_FINISH: begin
+          if (desc_last != (tile_index+1'b1 == desc_total_tiles))
+            status_q <= NPU_STATUS_BAD_DESC;
+          else progress_q <= desc_tile_cols;
+          state_q <= DONE;
         end
 
-        ST_DONE: begin
-          if (done_ready_i)
-            state_q <= ST_IDLE;
+        RED_CHECK: begin
+          if (accum_count_q != desc_total_tiles || !desc_first || !desc_last ||
+              activation_shift_q+row_shift_q > 126) begin
+            status_q <= NPU_STATUS_BAD_DESC;
+            state_q <= DONE;
+          end else begin
+            beat_q <= 0;
+            reduce_tile_q <= 0;
+            global_shift_q <= 0;
+            global_max_q <= 0;
+            mem_write_q <= 0;
+            mem_addr_q <= summary_addr;
+            mem_resume_q <= RED0;
+            state_q <= MEM_REQ;
+          end
         end
+        RED0: begin
+          if (mem_rdata_q[31:0] != ({16'd0,reduce_tile_q}<<4)) begin
+            status_q <= NPU_STATUS_BAD_DESC; state_q <= DONE;
+          end else begin
+            mem_addr_q <= summary_addr+({4'd0,reduce_tile_q}<<5)+20'd8;
+            mem_resume_q <= RED1;
+            state_q <= MEM_REQ;
+          end
+        end
+        RED1: begin
+          summary_shift_q <= mem_rdata_q[7:0];
+          mem_addr_q <= summary_addr+({4'd0,reduce_tile_q}<<5)+20'd16;
+          mem_resume_q <= RED2;
+          state_q <= MEM_REQ;
+        end
+        RED2: begin
+          summary_value_q[63:0] <= mem_rdata_q;
+          mem_addr_q <= summary_addr+({4'd0,reduce_tile_q}<<5)+20'd24;
+          mem_resume_q <= RED3;
+          state_q <= MEM_REQ;
+        end
+        RED3: begin
+          summary_value_q[127:64] <= mem_rdata_q;
+          if (reduce_tile_q == 0) begin
+            global_shift_q <= summary_shift_q;
+            global_max_q <= {mem_rdata_q,summary_value_q[63:0]};
+          end else if (red_overflow) begin
+            status_q <= NPU_STATUS_NUMERIC_EXCEPTION;
+            state_q <= DONE;
+          end else if (summary_shift_q > global_shift_q) begin
+            global_shift_q <= summary_shift_q;
+            global_max_q <= red_existing[127:0] >
+              {mem_rdata_q,summary_value_q[63:0]}
+              ? red_existing[127:0] : {mem_rdata_q,summary_value_q[63:0]};
+          end else if (red_incoming[127:0] > global_max_q)
+            global_max_q <= red_incoming[127:0];
+          if ({16'd0,reduce_tile_q}+1'b1 >= desc_total_tiles)
+            state_q <= RED_MUL_REQ;
+          else begin
+            reduce_tile_q <= reduce_tile_q+1'b1;
+            mem_addr_q <= summary_addr+
+              ({4'd0,reduce_tile_q+1'b1}<<5);
+            mem_resume_q <= RED0;
+            state_q <= MEM_REQ;
+          end
+        end
+        RED_MUL_REQ: if (mul_ready) state_q <= RED_MUL_WAIT;
+        RED_MUL_WAIT: if (mul_valid) begin
+          if (mul_overflow) begin
+            status_q <= NPU_STATUS_NUMERIC_EXCEPTION; state_q <= DONE;
+          end else begin scaled_max_q <= mul_result; state_q <= RED_MAX0; end
+        end
+        RED_MAX0: begin
+          if (selected_output_shift > 63 ||
+              {1'b0,global_shift_q}+{1'b0,activation_shift_q} > 9'd126) begin
+            status_q <= NPU_STATUS_NUMERIC_EXCEPTION; state_q <= DONE;
+          end else begin
+            output_shift_q <= selected_output_shift;
+            row_shift_q <= global_shift_q;
+            output_scale_bits_q <= selected_output_scale;
+            mem_write_q <= 1;
+            mem_wstrb_q <= 8'hff;
+            mem_addr_q <= state_addr+20'd32;
+            mem_wdata_q <= scaled_max_q[63:0];
+            mem_resume_q <= RED_MAX1;
+            state_q <= MEM_REQ;
+          end
+        end
+        RED_MAX1: begin
+          mem_addr_q <= state_addr+20'd40;
+          mem_wdata_q <= scaled_max_q[127:64];
+          mem_resume_q <= RED_CONTROL;
+          state_q <= MEM_REQ;
+        end
+        RED_CONTROL: begin
+          mem_addr_q <= state_addr+20'd24;
+          mem_wdata_q <= (control_beat_q & 64'hff00_00ff_ffff_ffff) |
+                         ({56'd0,global_shift_q} << 40) |
+                         ({56'd0,output_shift_q} << 48);
+          mem_resume_q <= RED_COUNTS;
+          state_q <= MEM_REQ;
+        end
+        RED_COUNTS: begin
+          mem_addr_q <= state_addr+20'd48;
+          mem_wdata_q <= {desc_total_tiles,accum_count_q};
+          mem_resume_q <= RED_FLAGS;
+          state_q <= MEM_REQ;
+        end
+        RED_FLAGS: begin
+          mem_addr_q <= state_addr+20'd8;
+          mem_wdata_q <= {state_total_q,state_flags_q|M4TS_REDUCED};
+          mem_resume_q <= RED_STATE_SCALE;
+          state_q <= MEM_REQ;
+        end
+        RED_STATE_SCALE: begin
+          mem_addr_q <= state_addr+20'd56;
+          mem_wdata_q <= {output_scale_bits_q,final_count_q};
+          mem_resume_q <= RED_OUTPUT_SCALE;
+          state_q <= MEM_REQ;
+        end
+        RED_OUTPUT_SCALE: begin
+          mem_addr_q <= {output_scale_addr[19:3],3'd0};
+          mem_wdata_q <= 64'(output_scale_bits_q) <<
+                         (output_scale_addr[2:0]*8);
+          mem_wstrb_q <= 8'h0f << output_scale_addr[2:0];
+          mem_resume_q <= RED_FINISH;
+          state_q <= MEM_REQ;
+        end
+        RED_FINISH: begin progress_q <= desc_total_tiles; state_q <= DONE; end
 
-        default: state_q <= ST_IDLE;
+        FIN_CHECK: begin
+          if ((state_flags_q&M4TS_REDUCED) == 0 ||
+              reduce_count_q != desc_total_tiles ||
+              final_count_q != tile_index ||
+              desc_first != (tile_index == 0) ||
+              activation_shift_q+row_shift_q > 126) begin
+            status_q <= NPU_STATUS_BAD_DESC; state_q <= DONE;
+          end else begin
+            column_q <= 0;
+            shift_byte_address <= shift_addr;
+            mem_write_q <= 0;
+            mem_addr_q <= {shift_addr[19:3],3'd0};
+            mem_resume_q <= FIN_SHIFT;
+            state_q <= MEM_REQ;
+          end
+        end
+        FIN_SHIFT: begin
+          common_shift_q[column_q[3:0]] <=
+            mem_rdata_q[shift_byte_address[2:0]*8 +: 8];
+          mem_addr_q <= wide_addr+({15'd0,column_q}<<4);
+          mem_resume_q <= FIN_WIDE0;
+          state_q <= MEM_REQ;
+        end
+        FIN_WIDE0: begin
+          wide_q[column_q[3:0]][63:0] <= mem_rdata_q;
+          mem_addr_q <= wide_addr+({15'd0,column_q}<<4)+20'd8;
+          mem_resume_q <= FIN_WIDE1;
+          state_q <= MEM_REQ;
+        end
+        FIN_WIDE1: begin
+          wide_q[column_q[3:0]][127:64] <= mem_rdata_q;
+          state_q <= FIN_MUL_REQ;
+        end
+        FIN_MUL_REQ: begin
+          if (final_align_overflow) begin
+            status_q <= NPU_STATUS_NUMERIC_EXCEPTION; state_q <= DONE;
+          end else if (mul_ready) state_q <= FIN_MUL_WAIT;
+        end
+        FIN_MUL_WAIT: if (mul_valid) begin
+          if (mul_overflow || final_round_overflow) begin
+            status_q <= NPU_STATUS_NUMERIC_EXCEPTION; state_q <= DONE;
+          end else begin
+            output_code_q[column_q[3:0]] <= final_code;
+            if (column_q+1'b1 >= desc_tile_cols) begin
+              beat_q <= 0;
+              mem_write_q <= 1;
+              state_q <= FIN_STORE_PREP;
+            end else begin
+              column_q <= column_q+1'b1;
+              shift_byte_address <= shift_addr+column_q+1'b1;
+              mem_write_q <= 0;
+              mem_addr_q <= {(shift_addr+column_q+1'b1)&20'hffff8};
+              mem_resume_q <= FIN_SHIFT;
+              state_q <= MEM_REQ;
+            end
+          end
+        end
+        FIN_STORE_PREP: begin
+          mem_addr_q <= output_addr+({16'd0,beat_q}<<3);
+          mem_wdata_q <= store_data;
+          mem_wstrb_q <= store_strobe;
+          mem_resume_q <= FIN_STORE;
+          state_q <= MEM_REQ;
+        end
+        FIN_STORE: begin
+          if ((beat_q+1'b1)*4 >= desc_tile_cols) begin
+            mem_addr_q <= state_addr+20'd56;
+            mem_wdata_q <= {output_scale_bits_q,tile_index+1'b1};
+            mem_wstrb_q <= 8'hff;
+            mem_resume_q <= FIN_COUNT_WR;
+          end else begin
+            beat_q <= beat_q+1'b1;
+            /* Re-enter PREP after the beat counter changes.  Sampling
+             * store_data in this state would still see the old beat_q and
+             * duplicate the preceding four output columns. */
+            state_q <= FIN_STORE_PREP;
+          end
+          if ((beat_q+1'b1)*4 >= desc_tile_cols)
+            state_q <= MEM_REQ;
+        end
+        FIN_COUNT_WR: state_q <= FIN_FINISH;
+        FIN_FINISH: begin
+          if (desc_last != (tile_index+1'b1 == desc_total_tiles))
+            status_q <= NPU_STATUS_BAD_DESC;
+          else progress_q <= desc_tile_cols;
+          state_q <= DONE;
+        end
+        DONE: if (done_ready_i) state_q <= IDLE;
+        default: state_q <= IDLE;
       endcase
     end
   end
+
+  always @* begin
+    store_data = '0;
+    store_strobe = '0;
+    for (integer lane=0; lane<4; lane=lane+1)
+      if ((beat_q*4+lane) < desc_tile_cols) begin
+        store_data[lane*16 +: 16] = output_code_q[beat_q*4+lane];
+        store_strobe[lane*2 +: 2] = 2'b11;
+      end
+  end
+
+  assign corrected_partial = $signed(partial_q[column_q[3:0]]) -
+    ($signed(weight_zero_q[column_q[3:0]]) * $signed(activation_sum_q));
+  assign mul_start = (state_q == ACC_MUL_REQ || state_q == RED_MUL_REQ ||
+                      state_q == FIN_MUL_REQ) && mul_ready;
+  always @* begin
+    mul_value = '0;
+    mul_multiplier = '0;
+    if (state_q == ACC_MUL_REQ) begin
+      mul_value = {{95{corrected_partial[32]}},corrected_partial};
+      mul_multiplier = weight_multiplier_q[column_q[3:0]];
+    end else if (state_q == RED_MUL_REQ) begin
+      mul_value = $signed(global_max_q);
+      mul_multiplier = activation_multiplier_q;
+    end else if (state_q == FIN_MUL_REQ) begin
+      mul_value = final_aligned[127:0];
+      mul_multiplier = activation_multiplier_q;
+    end
+  end
+
+  always @* begin
+    shifted_existing = {
+      {128{wide_q[column_q[3:0]][127]}}, wide_q[column_q[3:0]]
+    };
+    shifted_product = {{128{mul_result[127]}},mul_result};
+    accum_shift = common_shift_q[column_q[3:0]];
+    if (group_q == 0) begin
+      shifted_existing = '0;
+      accum_shift = weight_shift_q[column_q[3:0]];
+    end else if (weight_shift_q[column_q[3:0]] > common_shift_q[column_q[3:0]]) begin
+      shifted_existing = shifted_existing <<<
+        (weight_shift_q[column_q[3:0]] - common_shift_q[column_q[3:0]]);
+      accum_shift = weight_shift_q[column_q[3:0]];
+    end else begin
+      shifted_product = shifted_product <<<
+        (common_shift_q[column_q[3:0]] - weight_shift_q[column_q[3:0]]);
+    end
+    accum_sum = $signed(shifted_existing[127:0]) +
+                $signed(shifted_product[127:0]);
+    accum_candidate = accum_sum[127:0];
+    accum_overflow =
+      shifted_existing[255:128] != {128{shifted_existing[127]}} ||
+      shifted_product[255:128] != {128{shifted_product[127]}} ||
+      accum_sum[128] != accum_sum[127];
+  end
+
+  always @* begin
+    aligned_magnitude = wide_q[column_q[3:0]][127]
+      ? (~wide_q[column_q[3:0]] + 1'b1) : wide_q[column_q[3:0]];
+    align_overflow = 1'b0;
+    if (tile_shift_q > common_shift_q[column_q[3:0]]) begin
+      if ((tile_shift_q-common_shift_q[column_q[3:0]]) >= 128 ||
+          aligned_magnitude > ({1'b0,{127{1'b1}}} >>
+            (tile_shift_q-common_shift_q[column_q[3:0]])))
+        align_overflow = 1'b1;
+      else aligned_magnitude = aligned_magnitude <<
+        (tile_shift_q-common_shift_q[column_q[3:0]]);
+    end
+  end
+
+  always @* begin
+    red_existing = {128'd0,global_max_q};
+    red_incoming = state_q == RED3
+      ? {128'd0,mem_rdata_q,summary_value_q[63:0]}
+      : {128'd0,summary_value_q};
+    if (summary_shift_q > global_shift_q)
+      red_existing = red_existing << (summary_shift_q-global_shift_q);
+    else if (global_shift_q > summary_shift_q)
+      red_incoming = red_incoming << (global_shift_q-summary_shift_q);
+    red_overflow = red_existing[255:127] != 0 ||
+                   red_incoming[255:127] != 0;
+  end
+
+  always @* begin
+    selected_output_shift = 8'd64;
+    for (shift_index=0; shift_index<=63; shift_index=shift_index+1)
+      if (selected_output_shift == 8'd64 &&
+          scaled_max_q <= (128'd32767 << shift_index))
+        selected_output_shift = 8'(shift_index);
+    scale_exponent = integer'(selected_output_shift) -
+                     integer'(global_shift_q) -
+                     integer'(activation_shift_q);
+    selected_output_scale = '0;
+    if (scale_exponent >= -126 && scale_exponent <= 127)
+      selected_output_scale[30:23] = 8'(scale_exponent+127);
+  end
+
+  always @* begin
+    final_aligned = {
+      {128{wide_q[column_q[3:0]][127]}}, wide_q[column_q[3:0]]
+    };
+    final_align_overflow = common_shift_q[column_q[3:0]] > row_shift_q;
+    if (!final_align_overflow) begin
+      final_aligned = final_aligned <<<
+        (row_shift_q-common_shift_q[column_q[3:0]]);
+      final_align_overflow = final_aligned[255:128] !=
+                             {128{final_aligned[127]}};
+    end
+  end
+
 endmodule

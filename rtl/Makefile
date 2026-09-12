@@ -531,6 +531,7 @@ engine-test:
 		engines/matrix/npu_matrix_direct_array_engine.sv \
 		engines/matrix/npu_matrix_base_mul4.sv \
 		engines/matrix/npu_matrix_mqr4_desc_decode.sv \
+		engines/matrix/npu_matrix_mqr4_scale_mul.sv \
 		engines/matrix/npu_matrix_mqr4_summary_reduce.sv \
 		engines/matrix/npu_matrix_mqr4_final_rne.sv \
 		engines/matrix/npu_matrix_mqr4_controller.sv \
@@ -642,6 +643,7 @@ matrix-stream-test:
 		engines/matrix/npu_matrix_direct_array_engine.sv \
 		engines/matrix/npu_matrix_base_mul4.sv \
 		engines/matrix/npu_matrix_mqr4_desc_decode.sv \
+		engines/matrix/npu_matrix_mqr4_scale_mul.sv \
 		engines/matrix/npu_matrix_mqr4_summary_reduce.sv \
 		engines/matrix/npu_matrix_mqr4_final_rne.sv \
 		engines/matrix/npu_matrix_mqr4_controller.sv \

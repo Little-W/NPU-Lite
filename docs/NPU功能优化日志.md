@@ -2847,3 +2847,31 @@ full-token/prompt manifest 仅在 `diagnostic_mqr4_v2_linear_graph` 下记录 fi
 - 修复 transaction-level `npu_model_submit_wire` 只为 Matrix field 48 读取外部 Descriptor、却把 Complex field 50 `DYNAMIC_A8` 误送入无 Descriptor 的 inline 解码路径的问题。前端现在对两类冻结的 descriptor-pointer 指令都按 engine 的 256-byte Descriptor 大小从 DDR 取数，再调用统一的 wire decode；越界或非法内容继续 fail-closed。
 - `test_matrix_mqr4` 在原有 field 48 提交覆盖之外，新增 field 50 通过真实 `npu_model_submit_wire` 读取 DDR Descriptor、执行并查询结果的门禁，并确认篡改 numeric config 的 Dynamic-A8 Descriptor 返回 `BAD_DESC`。field 49 `ONLINE_SOFTMAX_PV` 仍是现行 ISA 的 inline 指令，不被错误归入外部 Descriptor 路径；其 inline 解码/执行覆盖继续由 `test_inline` 保持。
 - `make -C cmodel test -j2` 中 `matrix_mqr4`、`frontend`、`wire`、`inline` 均通过；全套仍只有既有 `test_ops.c:559` DMA timing 断言失败，该失败不在本次前端修改范围内。
+
+## 2026-09-12：Matrix MQR4 v2 RTL 整数执行闭环
+
+Matrix `MQR4_GEMM` 已从只校验 descriptor 的 fail-closed 骨架升级为可执行的
+`ACCUM/REDUCE/FINAL` 通路。ACCUM 按 128 个 K 元素拆分 group，并把每个 group 转换为既有
+`DIRECT_GEMM` 子任务，因此继续复用当前 8 个物理 4×4 PE，不新增第二套乘法阵列；Matrix 的
+`matrix_pe_issue_o` 也计入 MQR4 发出的 Direct uop，使利用率统计不会漏掉新路径。Direct 写出的
+16 路 INT32 partial 先按
+
+$$
+P'_{g,j}=P_{g,j}-z^W_{g,j}\sum_{k=0}^{127}q^A_k
+$$
+
+修正非零 AWQ zero point，再由一套共享的 31-cycle shift/add 单元计算
+$P'_{g,j}M^W_{g,j}$。不同 group 先对齐到公共静态指数并写入 128-bit wide/shift scratch；
+REDUCE 合并所有 tile 的幅值 summary，确定整行公共指数和动态 power-of-two INT16 输出 scale；
+FINAL reload 每个 tile，只在所有 group 合并后应用一次 $M_A$，完成一次 RNE、饱和与 INT16
+写回。phase 0 PREP 继续被拒绝，动态 per-token A8 由 Complex `DYNAMIC_A8` 独立完成。
+
+专用 Verilator 门禁使用 `K=256,N=17`、两组非零且含负值的 weight zero point、两个输出 tile，
+逐列对照整数 golden，并检查两次 ACCUM、一次 REDUCE、两次 FINAL、4 个内部 Direct task 和
+64 次公开 PE issue；结果为 `direct=4, pe_issue=64, shift=61`，全部输出逐 bit 相同。Matrix
+全回归、顶层 `engine-test` 及 SoC 181-module filelist lint 均通过。实现中同时修复了 Direct
+返回后 scratch beat 未清零，以及 FINAL 多 beat 写回重复前一组四列的两个控制错误。
+
+现行 v2 ABI 明确禁止 Matrix bias；bias/residual add 必须由后续 Complex 指令完成。共享串行
+scale multiplier 优先控制面积，本里程碑证明功能与现有 PE 复用，尚未声明 MQR4 phase 周期已经
+达到最终吞吐预算。

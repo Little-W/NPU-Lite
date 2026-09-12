@@ -47,7 +47,7 @@ module npu_matrix_mqr4_final_rne (
     end
     round_up = (remainder > half) ||
       ((remainder == half) && quotient[0]);
-    rounded_magnitude = quotient + round_up;
+    rounded_magnitude = quotient + {{127{1'b0}}, round_up};
     saturated_o = align_overflow || output_shift_i >= 8'd128 ||
       (!sign && rounded_magnitude > 128'd32767) ||
       (sign && rounded_magnitude > 128'd32768);

@@ -49,7 +49,12 @@ module npu_matrix_mqr4_desc_decode (
   logic [15:0] descriptor_bytes;
   logic [31:0] op_flags;
   logic [31:0] phase_flags;
-  logic [7:0] extra_space;
+  logic [31:0] numeric_cfg;
+  logic [31:0] extra_spaces;
+  logic [31:0] common_shift_bytes;
+  logic [31:0] bias_bytes;
+  logic [31:0] output_scale_bytes;
+  logic phase_regions_valid;
   logic operands_in_l1;
   logic l1_ranges_valid;
   logic reserved_zero;
@@ -101,17 +106,18 @@ module npu_matrix_mqr4_desc_decode (
     total_tiles_o = desc_i[32'hc4*8 +: 32];
     summary_bytes_o = desc_i[32'hd0*8 +: 32];
     summary_stride_o = desc_i[32'hd4*8 +: 32];
-    extra_space = desc_i[32'hd8*8 +: 8];
+    numeric_cfg = desc_i[32'h38*8 +: 32];
+    common_shift_bytes = desc_i[32'ha8*8 +: 32];
+    bias_bytes = desc_i[32'hac*8 +: 32];
+    output_scale_bytes = desc_i[32'hb0*8 +: 32];
+    extra_spaces = desc_i[32'hb4*8 +: 32];
     v2_o = version == 8'd2;
     /* Descriptor v2 reserves every byte outside the frozen map.  Checking
      * these fields makes unknown ABI extensions fail closed and keeps unused
      * descriptor bits from masking a layout error. */
-    reserved_zero = desc_i[2047:1736] == '0 &&
-      desc_i[1471:1300] == '0 && desc_i[1279:1236] == '0 &&
-      desc_i[1215:1172] == '0 && desc_i[639:608] == '0 &&
-      desc_i[511:448] == '0;
-    operands_in_l1 = op_flags[31:6] == 26'd0 && op_flags[5:0] == 6'd0 &&
-      extra_space[7:2] == 6'd0 && extra_space[1:0] == 2'd0;
+    reserved_zero = desc_i[2047:1728] == '0 &&
+      desc_i[32'h4c*8 +: 32] == 0;
+    operands_in_l1 = op_flags == 0 && extra_spaces == 0;
     l1_ranges_valid =
       l1_range_valid(desc_i[32'h08*8 +: 64], source_bytes_o) &&
       l1_range_valid(desc_i[32'h10*8 +: 64], weights_bytes_o) &&
@@ -119,17 +125,37 @@ module npu_matrix_mqr4_desc_decode (
       l1_range_valid(desc_i[32'h20*8 +: 64], output_bytes_o) &&
       l1_range_valid(desc_i[32'h28*8 +: 64], activation_bytes_o) &&
       l1_range_valid(desc_i[32'h30*8 +: 64], wide_bytes_o) &&
+      l1_range_valid(desc_i[32'h90*8 +: 64],
+                     {32'd0, common_shift_bytes}) &&
+      l1_range_valid(desc_i[32'ha0*8 +: 64],
+                     {32'd0, output_scale_bytes}) &&
       l1_range_valid(desc_i[32'hb8*8 +: 64], {32'd0, state_bytes_o}) &&
       l1_range_valid(desc_i[32'hc8*8 +: 64], {32'd0, summary_bytes_o});
+    phase_regions_valid =
+      (phase_o == 2'd1 &&
+      activation_bytes_o >= {32'd0, k_o} &&
+      weights_bytes_o >= ({32'd0, k_o} >> 7) * 64'd1024 &&
+      profile_bytes_o >= 64'd64 + ({32'd0, k_o} >> 7) *
+                         {32'd0, tile_cols_o} * 64'd8 &&
+       wide_bytes_o >= tile_cols_o * 16 &&
+       common_shift_bytes >= tile_cols_o) ||
+      (phase_o == 2'd2 && output_scale_bytes >= 4) ||
+      (phase_o == 2'd3 && output_bytes_o >= tile_cols_o * 2 &&
+       wide_bytes_o >= tile_cols_o * 16 &&
+       common_shift_bytes >= tile_cols_o);
     valid_o = engine == NPU_ENGINE_MATRIX && descriptor_bytes == 16'd256 &&
-      v2_o && operands_in_l1 && l1_ranges_valid && rows_o == 32'd1 &&
-      n_o != 0 && k_o != 0 && k_o[6:0] == 7'd0 &&
-      desc_i[32'h58*8 +: 32] <= 32'd3 && phase_flags[31:2] == 30'd0 &&
-      total_tiles_o != 0 && tile_cols_o != 0 && tile_cols_o <= 32'd16 &&
+      v2_o && operands_in_l1 && l1_ranges_valid && phase_regions_valid &&
+      numeric_cfg == 32'h0000_10c2 && rows_o == 32'd1 &&
+      n_o != 0 && k_o >= 256 && k_o <= 4864 && k_o[6:0] == 7'd0 &&
+      phase_o >= 2'd1 && phase_flags[31:2] == 30'd0 &&
+      total_tiles_o == ((n_o + 15) >> 4) &&
+      tile_cols_o != 0 && tile_cols_o <= 32'd16 && tile_base_o[3:0] == 0 &&
       tile_base_o < n_o && tile_cols_o <= n_o - tile_base_o &&
+      desc_i[32'h98*8 +: 64] == 0 && bias_bytes == 0 &&
       state_bytes_o >= NPU_MQR4_STATE_BYTES &&
       summary_stride_o == NPU_MQR4_SUMMARY_BYTES &&
-      summary_bytes_o >= total_tiles_o * NPU_MQR4_SUMMARY_BYTES &&
+      {32'd0, summary_bytes_o} >=
+        {32'd0, total_tiles_o} * NPU_MQR4_SUMMARY_BYTES &&
       reserved_zero;
   end
 endmodule

@@ -162,6 +162,16 @@ module npu_matrix_engine #(
   logic [7:0] mqr4_done_status;
   logic [47:0] mqr4_done_fault_addr;
   logic [63:0] mqr4_done_progress;
+  logic mqr4_direct_task_valid;
+  logic [2047:0] mqr4_direct_desc;
+  logic mqr4_direct_done_ready;
+  logic mqr4_direct_active;
+  logic mqr4_l1_req_valid;
+  logic mqr4_l1_req_write;
+  logic [19:0] mqr4_l1_req_addr;
+  logic [63:0] mqr4_l1_req_wdata;
+  logic [7:0] mqr4_l1_req_wstrb;
+  logic mqr4_l1_rsp_ready;
   logic [16*32-1:0] scalar_array_uop_row_operands;
   logic [16*32-1:0] scalar_array_uop_col_operands;
   logic [16*32-1:0] shared_array_uop_row_operands;
@@ -311,6 +321,7 @@ module npu_matrix_engine #(
   assign shared_pe_rsp_elements_o = shared_pe_rsp_elements_q;
   assign matrix_pe_issue_o =
     (active_path_q == PATH_OUTER && multi_dtype_outer_array_issue) ||
+    (active_path_q == PATH_MQR4 && multi_dtype_outer_array_issue) ||
     (active_path_q == PATH_SCALAR && scalar_pe_req_valid &&
      multi_dtype_outer_array_uop_ready);
 
@@ -342,7 +353,9 @@ module npu_matrix_engine #(
     multi_dtype_outer_local_psum_valid;
 
   assign scalar_task_valid = task_valid_i && accept_scalar;
-  assign multi_dtype_outer_task_valid = task_valid_i && accept_outer;
+  assign multi_dtype_outer_task_valid =
+    active_path_q == PATH_MQR4 ? mqr4_direct_task_valid :
+    task_valid_i && accept_outer;
   assign mqr4_task_valid = task_valid_i && accept_mqr4;
   assign task_ready_o =
     accept_mqr4 ? mqr4_task_ready :
@@ -452,11 +465,31 @@ module npu_matrix_engine #(
     .command_id_i(command_id_i),
     .desc_i(desc_i),
     .task_supported_o(mqr4_task_supported),
+    .direct_task_valid_o(mqr4_direct_task_valid),
+    .direct_task_ready_i(multi_dtype_outer_task_ready),
+    .direct_desc_o(mqr4_direct_desc),
+    .direct_done_valid_i(multi_dtype_outer_done_valid),
+    .direct_done_ready_o(mqr4_direct_done_ready),
+    .direct_done_status_i(multi_dtype_outer_done_status),
+    .direct_done_fault_addr_i(multi_dtype_outer_done_fault_addr),
+    .direct_active_o(mqr4_direct_active),
     .done_valid_o(mqr4_done_valid),
     .done_ready_i(done_ready_i && active_path_q == PATH_MQR4),
     .done_status_o(mqr4_done_status),
     .done_fault_addr_o(mqr4_done_fault_addr),
-    .done_progress_o(mqr4_done_progress)
+    .done_progress_o(mqr4_done_progress),
+    .l1_req_valid_o(mqr4_l1_req_valid),
+    .l1_req_ready_i(l1_req_ready_i && active_path_q == PATH_MQR4 &&
+                    !mqr4_direct_active),
+    .l1_req_write_o(mqr4_l1_req_write),
+    .l1_req_addr_o(mqr4_l1_req_addr),
+    .l1_req_wdata_o(mqr4_l1_req_wdata),
+    .l1_req_wstrb_o(mqr4_l1_req_wstrb),
+    .l1_rsp_valid_i(l1_rsp_valid_i && active_path_q == PATH_MQR4 &&
+                    !mqr4_direct_active),
+    .l1_rsp_ready_o(mqr4_l1_rsp_ready),
+    .l1_rsp_rdata_i(l1_rsp_rdata_i),
+    .l1_rsp_status_i(l1_rsp_status_i)
   );
 
   generate
@@ -466,9 +499,10 @@ module npu_matrix_engine #(
         .reset_n(reset_n),
         .task_valid_i(multi_dtype_outer_task_valid),
         .task_ready_o(multi_dtype_outer_task_ready),
-        .opcode_i(opcode_i),
+        .opcode_i(active_path_q == PATH_MQR4
+          ? NPU_MATRIX_DIRECT_GEMM : opcode_i),
         .command_id_i(command_id_i),
-        .desc_i(desc_i),
+        .desc_i(active_path_q == PATH_MQR4 ? mqr4_direct_desc : desc_i),
         .task_supported_o(multi_dtype_outer_task_supported),
         .direct_array_candidate_o(
           multi_dtype_outer_direct_array_candidate
@@ -517,29 +551,34 @@ module npu_matrix_engine #(
         .array_uop_rsp_low_o(multi_dtype_outer_array_uop_rsp_low),
         .array_uop_rsp_high_o(multi_dtype_outer_array_uop_rsp_high),
         .done_valid_o(multi_dtype_outer_done_valid),
-        .done_ready_i(
-          done_ready_i && active_path_q == PATH_OUTER
-        ),
+        .done_ready_i(active_path_q == PATH_MQR4
+          ? mqr4_direct_done_ready
+          : (done_ready_i && active_path_q == PATH_OUTER)),
         .done_status_o(multi_dtype_outer_done_status),
         .done_fault_addr_o(multi_dtype_outer_done_fault_addr),
         .done_progress_o(multi_dtype_outer_done_progress),
         .l1_req_valid_o(multi_dtype_outer_l1_req_valid),
         .l1_req_ready_i(
-          l1_req_ready_i && active_path_q == PATH_OUTER
+          l1_req_ready_i &&
+          (active_path_q == PATH_OUTER ||
+           (active_path_q == PATH_MQR4 && mqr4_direct_active))
         ),
         .l1_req_write_o(multi_dtype_outer_l1_req_write),
         .l1_req_addr_o(multi_dtype_outer_l1_req_addr),
         .l1_req_wdata_o(multi_dtype_outer_l1_req_wdata),
         .l1_req_wstrb_o(multi_dtype_outer_l1_req_wstrb),
         .l1_rsp_valid_i(
-          l1_rsp_valid_i && active_path_q == PATH_OUTER
+          l1_rsp_valid_i &&
+          (active_path_q == PATH_OUTER ||
+           (active_path_q == PATH_MQR4 && mqr4_direct_active))
         ),
         .l1_rsp_ready_o(multi_dtype_outer_l1_rsp_ready),
         .l1_rsp_rdata_i(l1_rsp_rdata_i),
         .l1_rsp_status_i(l1_rsp_status_i),
         .panel_req_valid_o(multi_dtype_outer_panel_req_valid),
         .panel_req_ready_i(
-          panel_req_ready_i && active_path_q == PATH_OUTER
+          panel_req_ready_i &&
+          (active_path_q == PATH_OUTER || active_path_q == PATH_MQR4)
         ),
         .panel_req_write_o(multi_dtype_outer_panel_req_write),
         .panel_req_b_only_o(multi_dtype_outer_panel_req_b_only),
@@ -552,7 +591,8 @@ module npu_matrix_engine #(
         .panel_req_pair_o(multi_dtype_outer_panel_req_pair),
         .panel_req_wdata_o(multi_dtype_outer_panel_req_wdata),
         .panel_rsp_valid_i(
-          panel_rsp_valid_i && active_path_q == PATH_OUTER
+          panel_rsp_valid_i &&
+          (active_path_q == PATH_OUTER || active_path_q == PATH_MQR4)
         ),
         .panel_rsp_ready_o(multi_dtype_outer_panel_rsp_ready),
         .panel_rsp_rdata_i(panel_rsp_rdata_i),
@@ -640,6 +680,32 @@ module npu_matrix_engine #(
         done_status_o = mqr4_done_status;
         done_fault_addr_o = mqr4_done_fault_addr;
         done_progress_o = mqr4_done_progress;
+        if (mqr4_direct_active) begin
+          l1_req_valid_o = multi_dtype_outer_l1_req_valid;
+          l1_req_write_o = multi_dtype_outer_l1_req_write;
+          l1_req_addr_o = multi_dtype_outer_l1_req_addr;
+          l1_req_wdata_o = multi_dtype_outer_l1_req_wdata;
+          l1_req_wstrb_o = multi_dtype_outer_l1_req_wstrb;
+          l1_rsp_ready_o = multi_dtype_outer_l1_rsp_ready;
+        end else begin
+          l1_req_valid_o = mqr4_l1_req_valid;
+          l1_req_write_o = mqr4_l1_req_write;
+          l1_req_addr_o = mqr4_l1_req_addr;
+          l1_req_wdata_o = mqr4_l1_req_wdata;
+          l1_req_wstrb_o = mqr4_l1_req_wstrb;
+          l1_rsp_ready_o = mqr4_l1_rsp_ready;
+        end
+        panel_req_valid_o = multi_dtype_outer_panel_req_valid;
+        panel_req_write_o = multi_dtype_outer_panel_req_write;
+        panel_req_b_only_o = multi_dtype_outer_panel_req_b_only;
+        panel_req_compact_a_o = multi_dtype_outer_panel_req_compact_a;
+        panel_req_dtype_o = multi_dtype_outer_panel_req_dtype;
+        panel_req_a_base_o = multi_dtype_outer_panel_req_a_base;
+        panel_req_b_base_o = multi_dtype_outer_panel_req_b_base;
+        panel_req_c_base_o = multi_dtype_outer_panel_req_c_base;
+        panel_req_group_o = multi_dtype_outer_panel_req_group;
+        panel_req_pair_o = multi_dtype_outer_panel_req_pair;
+        panel_rsp_ready_o = multi_dtype_outer_panel_rsp_ready;
       end
 
       PATH_OUTER: begin

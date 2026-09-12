@@ -51,6 +51,7 @@
 /home/etc/FPGA/Transformer_NPU/rtl/engines/matrix/npu_matrix_direct_array_controller.sv
 /home/etc/FPGA/Transformer_NPU/rtl/engines/matrix/npu_matrix_direct_array_engine.sv
 /home/etc/FPGA/Transformer_NPU/rtl/engines/matrix/npu_matrix_mqr4_desc_decode.sv
+/home/etc/FPGA/Transformer_NPU/rtl/engines/matrix/npu_matrix_mqr4_scale_mul.sv
 /home/etc/FPGA/Transformer_NPU/rtl/engines/matrix/npu_matrix_mqr4_summary_reduce.sv
 /home/etc/FPGA/Transformer_NPU/rtl/engines/matrix/npu_matrix_mqr4_final_rne.sv
 /home/etc/FPGA/Transformer_NPU/rtl/engines/matrix/npu_matrix_mqr4_controller.sv

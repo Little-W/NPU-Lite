@@ -35,6 +35,7 @@ rtl_snapshot/engines/matrix/npu_matrix_requant_pipeline.sv
 rtl_snapshot/engines/matrix/npu_matrix_direct_array_controller.sv
 rtl_snapshot/engines/matrix/npu_matrix_direct_array_engine.sv
 rtl_snapshot/engines/matrix/npu_matrix_mqr4_desc_decode.sv
+rtl_snapshot/engines/matrix/npu_matrix_mqr4_scale_mul.sv
 rtl_snapshot/engines/matrix/npu_matrix_mqr4_summary_reduce.sv
 rtl_snapshot/engines/matrix/npu_matrix_mqr4_final_rne.sv
 rtl_snapshot/engines/matrix/npu_matrix_mqr4_controller.sv
