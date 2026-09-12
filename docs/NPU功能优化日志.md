@@ -2439,6 +2439,21 @@ python3 soc/tools/lfm2_static_decode_ddr_image.py verify \
   MIF/跨 tile 宽累加机制，或在遇到不支持的 DDR region 时 fail-closed，不能把旧 MQR3
   当作 MQR4 通过。
 
+### MQR4 tiled wide-domain reduce primitive
+
+- 新增 `npu_matrix_mqr4_summary_reduce` 与 `npu_matrix_mqr4_final_rne`。前者逐项合并
+  `{tile_max_abs_raw, tile_row_shift}`，在较大指数出现时重对齐历史最大值；后者把一个
+  signed-128 raw accumulator 对齐到全局 row shift 后执行一次 nearest-even rounding 并饱和为
+  INT16。两者的溢出信号使 controller 能 fail-closed，而不是静默截断。
+- 该单元是 MQR4 全 N 三段调度的 REDUCE/FINAL 算术基础：ACCUMULATE 为每个 N tile 写出 raw
+  wide、column common-shift 与 tile summary；DMA 将其流式保存在 DDR；REDUCE 在 NPU 内得到
+  全局 row/output shift；FINAL 再加载 wide scratch 输出一次 RNE 的 INT16。CPU 只提交静态
+  descriptor 与 DMA，不参与摘要归约或数值计算。
+- 新增 `matrix-mqr4-wide` 定向测试，覆盖跨 tile 指数重对齐
+  `100@2, 30@4, 300@3 -> 600@4` 及负数最终 RNE。Icarus 编译、运行通过，且写法不触发
+  `always_*` constant-select 警告。该提交仅提供宽域 REDUCE/FINAL primitive；FP32-to-A8
+  前端、W4 group partial、descriptor v2 state 和 Matrix controller 仍待按同一合同接入。
+
 ## 2026-09-12：mixed_fma SoC 高扇出请求边界同步
 
 - 复核 `/media/proj_tmp/Transformer_NPU_mixed_fma_20260911` 后确认，其全部已提交的

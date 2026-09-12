@@ -1,0 +1,97 @@
+`timescale 1ns/1ps
+
+module tb_npu_matrix_mqr4_wide_reduce;
+  logic clk;
+  logic reset_n;
+  logic start;
+  logic summary_valid;
+  logic [7:0] summary_shift;
+  logic [127:0] summary_max;
+  logic finish;
+  logic summary_ready;
+  logic result_valid;
+  logic result_ready;
+  logic [7:0] global_shift;
+  logic [127:0] global_max;
+  logic overflow;
+  logic signed [15:0] final_code;
+  logic final_saturated;
+  logic final_overflow;
+
+  npu_matrix_mqr4_summary_reduce u_reduce (
+    .clk_i(clk), .reset_n(reset_n), .start_i(start),
+    .summary_valid_i(summary_valid), .summary_row_shift_i(summary_shift),
+    .summary_max_abs_i(summary_max), .finish_i(finish),
+    .summary_ready_o(summary_ready), .result_valid_o(result_valid),
+    .result_ready_i(result_ready), .global_row_shift_o(global_shift),
+    .global_max_abs_o(global_max), .overflow_o(overflow)
+  );
+  npu_matrix_mqr4_final_rne u_final (
+    .raw_i(-128'sd52), .common_shift_i(8'd2),
+    .global_row_shift_i(8'd4), .output_shift_i(8'd3),
+    .code_o(final_code), .saturated_o(final_saturated),
+    .overflow_o(final_overflow)
+  );
+
+  always #5 clk = ~clk;
+
+  integer watchdog_cycles;
+  always @(posedge clk) begin
+    watchdog_cycles = watchdog_cycles + 1;
+    if (watchdog_cycles > 100) begin
+      $fatal(1, "MQR4 reducer test timed out active=%0b ready=%0b valid=%0b",
+             u_reduce.active_q, summary_ready, result_valid);
+    end
+  end
+
+  task automatic send_summary(input logic [7:0] shift,
+                              input logic [127:0] maximum);
+    begin
+      while (!summary_ready) @(posedge clk);
+      @(negedge clk);
+      summary_shift = shift;
+      summary_max = maximum;
+      summary_valid = 1'b1;
+      @(posedge clk);
+      @(negedge clk);
+      summary_valid = 1'b0;
+    end
+  endtask
+
+  initial begin
+    clk = 1'b0;
+    watchdog_cycles = 0;
+    reset_n = 1'b0;
+    start = 1'b0;
+    summary_valid = 1'b0;
+    summary_shift = '0;
+    summary_max = '0;
+    finish = 1'b0;
+    result_ready = 1'b0;
+    repeat (2) @(posedge clk);
+    reset_n = 1'b1;
+    @(posedge clk);
+    start = 1'b1;
+    @(posedge clk);
+    start = 1'b0;
+    send_summary(8'd2, 128'd100);
+    send_summary(8'd4, 128'd30);
+    send_summary(8'd3, 128'd300);
+    @(negedge clk);
+    finish = 1'b1;
+    repeat (2) @(posedge clk);
+    @(negedge clk);
+    finish = 1'b0;
+    wait (result_valid);
+    if (overflow || global_shift != 8'd4 || global_max != 128'd600)
+      $fatal(1, "summary reduce mismatch overflow=%0b shift=%0d max=%0d",
+             overflow, global_shift, global_max);
+    /* abs(-52)<<2 = 208; 208/8 = 26, exactly representable. */
+    if (final_overflow || final_saturated || final_code != -16'sd26)
+      $fatal(1, "final RNE mismatch code=%0d sat=%0b overflow=%0b",
+             final_code, final_saturated, final_overflow);
+    result_ready = 1'b1;
+    $display("PASS: MQR4 wide summary/reduce/final-RNE");
+    $finish;
+  end
+endmodule
