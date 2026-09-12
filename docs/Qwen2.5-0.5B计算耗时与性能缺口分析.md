@@ -711,3 +711,41 @@ ART=.work/cmodel_27tps/mqr3_all_layer_cross_q_prefetch_1m
 该候选的下一步不应通过放宽 L1 或改变量化数据来追周期；优先应在同一 1 MiB bank layout
 中验证 LM-head segment 的跨 segment 首 panel 预取，或减少 MQR3/weight 的 DDR transaction
 数，并在每次修改后保留上面的 full-token golden 检查。
+
+## 23. 双 AR DDR→L1 流式搬运（1 MiB L1，position-0）
+
+DDR→L1 快路径此前每个 AXI burst 都完成、更新 DMA cursor 后才允许下一笔 AR；即使 DMA
+descriptor 的 `max_outstanding=16`，实现仍等效为单 outstanding。现将硬件合同收敛为**一笔
+following-burst look-ahead**：连续合法 DDR→L1 copy 在第一笔 R 流入两项 FIFO/L1 写通路时提交
+下一笔 AR。MIF 以同一个 AXI ID `0` 发出两个 AR，并分别保持当前与下一 burst 的 beat/`RLAST`
+边界；arbiter 只允许正在拥有读响应的 DMA client 再提交一笔读，program client 与写请求仍保持
+独占。因此响应顺序和软件可见 DMA 完成语义不变。
+
+`npu_dma_system_to_l1_stream` 将两笔返回作为一个最多 512-beat 的连续 L1 写流，并把实际完成
+beat 数回传 datapath 一次更新 cursor。预取只在未跨 4 KiB 页、region 和 row 边界的下一笔存在时
+启用；非连续、DDR 写、地址错误与所有其他 DMA opcode 仍走原通路。CModel 的 streaming-read
+时间模型同步为同一规则：`max_outstanding>=2` 且 MIF 容量至少为 2 时，每两个 burst 支付一次
+AR+first-R 启动等待；不是删除 DDR 延时常数。
+
+远端 `ua437-tcp-relay:/tmp/transformer_npu_cmodel_27tps` 使用 `-O3` 重建 CModel 后，以第 22 节
+同一 1 MiB artifact 测得：
+
+| 指标 | 跨层 Q 预取基线 | 双 AR 流 |
+| --- | ---: | ---: |
+| 总周期 | 37,802,703 | **36,144,657** |
+| 100 MHz token/s | 2.645313 | **2.766661** |
+| DMA active | 36,519,058 | **34,854,018** |
+| 估算 DDR read cycles | 35,702,528 | **34,037,488** |
+| 输出 token | 49,653 | 49,653 |
+
+结果低于 2.7 token/s 门槛 `37,037,037` cycles **892,380 cycles**，相对 1 MiB 基线减少
+**1,658,046 cycles（4.386%）**。输出 SHA-256 仍为
+`ad96433c7fc22b2b41436617a2185a32e7a7ae6c2474bebb371cb25cb8a139af`，和基线完全一致。远端
+运行日志和输出位于
+`/tmp/transformer_npu_cmodel_27tps/.work/mqr3_all_layer_cross_q_prefetch_1m/position0_remote_1m_2ar.{log,out.bin}`。
+
+RTL 回归已在远端通过 `make -C rtl/engines dma-engine`（8 KiB DDR→L1 数据逐字节核验；16-beat
+4007 cycles、256-beat/预取 3167 cycles）以及 `make -C rtl memory-test`（MIF 基础 burst、响应
+backpressure、地址/写事务与 arbiter ownership）。该 memory smoke 仍是单 AXI target read-stream
+模型；后续应补充会在第一 burst 返回期间接受第二 AR 的 AXI target 回归，并在 SoC DDR 模型中测量
+真实的 AR-overlap，而不能把本 CModel 数字直接视为 SoC 性能结论。

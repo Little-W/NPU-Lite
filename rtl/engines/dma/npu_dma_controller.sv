@@ -57,7 +57,12 @@ module npu_dma_controller (
   output logic          dp_gather_mul_step_o,
 
   output logic          stream_start_o,
+  output logic          stream_prefetch_valid_o,
+  output logic [47:0]   stream_prefetch_addr_o,
+  output logic [npu_engine_pkg::NPU_DMA_FAST_BEAT_COUNT_W-1:0]
+                       stream_prefetch_beats_o,
   input  logic          stream_done_i,
+  input  logic          stream_prefetch_issued_i,
   input  logic          stream_error_i,
   input  logic [2:0]    stream_error_status_i,
   input  logic [47:0]   stream_error_addr_i,
@@ -78,6 +83,9 @@ module npu_dma_controller (
                          dp_fast_beats_remaining_i,
   input  logic          dp_fast_row_has_more_i,
   input  logic          dp_fast_burst_row_has_more_i,
+  input  logic [npu_engine_pkg::NPU_DMA_FAST_BEAT_COUNT_W-1:0]
+                       dp_fast_prefetch_beats_i,
+  input  logic          dp_fast_after_prefetch_row_has_more_i,
   input  logic          dp_shape_last_bit_i,
   input  logic          dp_shape_more_dims_i,
   input  logic          dp_shape_zero_i,
@@ -309,6 +317,11 @@ module npu_dma_controller (
 
     stream_start_o = state_q == ST_READ_REQ && dp_fast_beat_i &&
       dp_src_space_i == 1 && dp_dst_space_i == 0 && mif_req_ready_i;
+    stream_prefetch_valid_o = state_q == ST_STREAM_WAIT &&
+      !stream_prefetch_issued_i && dp_fast_prefetch_beats_i != 0;
+    stream_prefetch_addr_o = dp_current_src_addr_i[47:0] +
+      {36'd0, dp_fast_beats_remaining_i, 3'b000};
+    stream_prefetch_beats_o = dp_fast_prefetch_beats_i;
 
     l1_req_valid_o = 1'b0;
     l1_req_write_o = 1'b0;
@@ -563,7 +576,9 @@ module npu_dma_controller (
             if (stream_error_i)
               fail_task(memory_status_to_task(stream_error_status_i),
                         stream_error_addr_i);
-            else if (dp_fast_burst_row_has_more_i)
+            else if (stream_prefetch_issued_i
+              ? dp_fast_after_prefetch_row_has_more_i
+              : dp_fast_burst_row_has_more_i)
               state_q <= ST_PREP;
             else
               state_q <= ST_ADVANCE;

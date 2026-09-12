@@ -61,6 +61,9 @@ module npu_dma_engine (
   logic stream_start;
   logic stream_active;
   logic stream_done;
+  logic stream_prefetch_issued;
+  logic [npu_engine_pkg::NPU_DMA_FAST_BEAT_COUNT_W:0]
+    stream_completed_beats;
   logic stream_error;
   logic [2:0] stream_error_status;
   logic [47:0] stream_error_addr;
@@ -81,6 +84,9 @@ module npu_dma_engine (
     dp_fast_beats_remaining;
   logic dp_fast_row_has_more;
   logic dp_fast_burst_row_has_more;
+  logic [npu_engine_pkg::NPU_DMA_FAST_BEAT_COUNT_W-1:0]
+    dp_fast_prefetch_beats;
+  logic dp_fast_after_prefetch_row_has_more;
   logic dp_shape_last_bit;
   logic dp_shape_more_dims;
   logic dp_shape_zero;
@@ -106,6 +112,11 @@ module npu_dma_engine (
   logic [7:0] ctrl_mif_req_wstrb;
   logic [7:0] ctrl_mif_req_burst_len;
   logic ctrl_mif_rsp_ready;
+  logic ctrl_stream_prefetch_valid;
+  logic [47:0] ctrl_stream_prefetch_addr;
+  logic [npu_engine_pkg::NPU_DMA_FAST_BEAT_COUNT_W-1:0]
+    ctrl_stream_prefetch_beats;
+  logic stream_prefetch_fire;
   logic stream_l1_req_valid;
   logic stream_l1_req_write;
   logic [20:0] stream_l1_req_addr;
@@ -167,7 +178,11 @@ module npu_dma_engine (
     .dp_gather_index_data_o(dp_gather_index_data),
     .dp_gather_mul_step_o(dp_gather_mul_step),
     .stream_start_o(stream_start),
+    .stream_prefetch_valid_o(ctrl_stream_prefetch_valid),
+    .stream_prefetch_addr_o(ctrl_stream_prefetch_addr),
+    .stream_prefetch_beats_o(ctrl_stream_prefetch_beats),
     .stream_done_i(stream_done),
+    .stream_prefetch_issued_i(stream_prefetch_issued),
     .stream_error_i(stream_error),
     .stream_error_status_i(stream_error_status),
     .stream_error_addr_i(stream_error_addr),
@@ -186,6 +201,9 @@ module npu_dma_engine (
     .dp_fast_beats_remaining_i(dp_fast_beats_remaining),
     .dp_fast_row_has_more_i(dp_fast_row_has_more),
     .dp_fast_burst_row_has_more_i(dp_fast_burst_row_has_more),
+    .dp_fast_prefetch_beats_i(dp_fast_prefetch_beats),
+    .dp_fast_after_prefetch_row_has_more_i(
+      dp_fast_after_prefetch_row_has_more),
     .dp_shape_last_bit_i(dp_shape_last_bit),
     .dp_shape_more_dims_i(dp_shape_more_dims),
     .dp_shape_zero_i(dp_shape_zero),
@@ -215,6 +233,7 @@ module npu_dma_engine (
     .burst_error_beat_i(dp_burst_error_beat),
     .burst_drain_i(dp_burst_drain),
     .stream_complete_i(dp_stream_complete),
+    .stream_completed_beats_i(stream_completed_beats),
     .advance_i(dp_advance),
     .gather_index_capture_i(dp_gather_index_capture),
     .gather_index_data_i(dp_gather_index_data),
@@ -234,6 +253,9 @@ module npu_dma_engine (
     .fast_beats_remaining_o(dp_fast_beats_remaining),
     .fast_row_has_more_o(dp_fast_row_has_more),
     .fast_burst_row_has_more_o(dp_fast_burst_row_has_more),
+    .fast_prefetch_beats_o(dp_fast_prefetch_beats),
+    .fast_after_prefetch_row_has_more_o(
+      dp_fast_after_prefetch_row_has_more),
     .shape_last_bit_o(dp_shape_last_bit),
     .shape_more_dims_o(dp_shape_more_dims),
     .shape_zero_o(dp_shape_zero),
@@ -254,6 +276,11 @@ module npu_dma_engine (
     .dst_addr_i(dp_current_dst_addr[20:0]),
     .src_addr_i(dp_current_src_addr[47:0]),
     .beats_i(dp_fast_beats_remaining),
+    .prefetch_fire_i(stream_prefetch_fire),
+    .prefetch_src_addr_i(ctrl_stream_prefetch_addr),
+    .prefetch_beats_i(ctrl_stream_prefetch_beats),
+    .prefetch_issued_o(stream_prefetch_issued),
+    .completed_beats_o(stream_completed_beats),
     .active_o(stream_active),
     .done_o(stream_done),
     .error_o(stream_error),
@@ -281,14 +308,20 @@ module npu_dma_engine (
     l1_req_wdata_o = stream_active ? stream_l1_req_wdata : ctrl_l1_req_wdata;
     l1_req_wstrb_o = stream_active ? stream_l1_req_wstrb : ctrl_l1_req_wstrb;
     l1_rsp_ready_o = stream_active ? stream_l1_rsp_ready : ctrl_l1_rsp_ready;
-    mif_req_valid_o = ctrl_mif_req_valid;
-    mif_req_write_o = ctrl_mif_req_write;
-    mif_req_addr_o = ctrl_mif_req_addr;
-    mif_req_wdata_o = ctrl_mif_req_wdata;
-    mif_req_wstrb_o = ctrl_mif_req_wstrb;
-    mif_req_burst_len_o = ctrl_mif_req_burst_len;
+    mif_req_valid_o = stream_active ? ctrl_stream_prefetch_valid
+                                    : ctrl_mif_req_valid;
+    mif_req_write_o = stream_active ? 1'b0 : ctrl_mif_req_write;
+    mif_req_addr_o = stream_active ? ctrl_stream_prefetch_addr
+                                   : ctrl_mif_req_addr;
+    mif_req_wdata_o = stream_active ? 64'd0 : ctrl_mif_req_wdata;
+    mif_req_wstrb_o = stream_active ? 8'd0 : ctrl_mif_req_wstrb;
+    mif_req_burst_len_o = stream_active
+      ? ctrl_stream_prefetch_beats - 9'd1 : ctrl_mif_req_burst_len;
     mif_rsp_ready_o = stream_active ? stream_mif_rsp_ready : ctrl_mif_rsp_ready;
   end
+
+  assign stream_prefetch_fire = stream_active &&
+    ctrl_stream_prefetch_valid && mif_req_ready_i;
 
   assign done_progress_o = dp_progress;
 endmodule

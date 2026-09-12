@@ -87,6 +87,10 @@ module npu_axi_mif_master #(
   logic [AXI_ADDR_W-1:0] axi_addr_q;
   logic [7:0] axi_len_q;
   logic [8:0] read_beats_remaining_q;
+  logic [AXI_ADDR_W-1:0] prefetch_axi_addr_q;
+  logic [8:0] prefetch_beats_q;
+  logic prefetch_pending_q;
+  logic prefetch_issued_q;
   logic aw_done_q;
   logic w_done_q;
   logic [63:0] rsp_rdata_q;
@@ -147,7 +151,19 @@ module npu_axi_mif_master #(
     endcase
   endfunction
 
-  assign req_ready_o = state_q == MIF_IDLE;
+  /*
+   * A read may reserve one following burst while the first response is
+   * flowing.  Both ARs use ID zero, so AXI guarantees their R bursts remain
+   * ordered; read_beats_remaining_q always describes the current R burst.
+   * Writes and malformed accesses remain exclusive because they return a
+   * single internal response rather than an AXI R stream.
+   */
+  assign req_ready_o = state_q == MIF_IDLE ||
+    (state_q == MIF_READ_DATA && !prefetch_pending_q &&
+     !prefetch_issued_q && !req_write_i && request_addr_fits &&
+     request_range_valid && req_addr_i[2:0] == 3'd0 &&
+     ({1'b0, req_addr_i[11:0]} + ({5'd0, req_burst_len_i} << 3) +
+      13'd7 <= 13'd4095));
 
   /*
    * AXI R-channel fields first enter this two-entry register queue.  The
@@ -190,15 +206,18 @@ module npu_axi_mif_master #(
   assign m_axi_bready_o = state_q == MIF_WRITE_RESP;
 
   assign m_axi_arid_o    = '0;
-  assign m_axi_araddr_o  = axi_addr_q;
-  assign m_axi_arlen_o   = axi_len_q;
+  assign m_axi_araddr_o  = state_q == MIF_READ_DATA
+    ? prefetch_axi_addr_q : axi_addr_q;
+  assign m_axi_arlen_o   = state_q == MIF_READ_DATA
+    ? prefetch_beats_q[7:0] - 8'd1 : axi_len_q;
   assign m_axi_arsize_o  = 3'd3;
   assign m_axi_arburst_o = 2'b01;
   assign m_axi_arlock_o  = 1'b0;
   assign m_axi_arcache_o = 4'b0011;
   assign m_axi_arprot_o  = 3'b000;
   assign m_axi_arqos_o   = 4'd0;
-  assign m_axi_arvalid_o = state_q == MIF_READ_ADDR;
+  assign m_axi_arvalid_o = state_q == MIF_READ_ADDR ||
+    (state_q == MIF_READ_DATA && prefetch_pending_q);
   assign m_axi_rready_o = state_q == MIF_READ_DATA &&
     read_beats_remaining_q != 0 &&
     ((read_rsp_count_q < 2) || read_rsp_pop);
@@ -240,6 +259,10 @@ module npu_axi_mif_master #(
       axi_addr_q          <= '0;
       axi_len_q           <= 8'd0;
       read_beats_remaining_q <= 9'd0;
+      prefetch_axi_addr_q <= '0;
+      prefetch_beats_q <= 9'd0;
+      prefetch_pending_q <= 1'b0;
+      prefetch_issued_q <= 1'b0;
       aw_done_q           <= 1'b0;
       w_done_q            <= 1'b0;
       rsp_rdata_q         <= 64'd0;
@@ -352,6 +375,8 @@ module npu_axi_mif_master #(
               axi_len_q <= req_burst_len_i;
               read_beats_remaining_q <=
                   {1'b0, req_burst_len_i} + 9'd1;
+              prefetch_pending_q <= 1'b0;
+              prefetch_issued_q <= 1'b0;
               state_q <= MIF_READ_ADDR;
             end
           end
@@ -364,6 +389,15 @@ module npu_axi_mif_master #(
         end
 
         MIF_READ_DATA: begin
+          if (req_valid_i && req_ready_o) begin
+            prefetch_axi_addr_q <= req_addr_i[AXI_ADDR_W-1:0];
+            prefetch_beats_q <= {1'b0, req_burst_len_i} + 9'd1;
+            prefetch_pending_q <= 1'b1;
+          end
+          if (m_axi_arvalid_o && m_axi_arready_i && prefetch_pending_q) begin
+            prefetch_pending_q <= 1'b0;
+            prefetch_issued_q <= 1'b1;
+          end
           case ({read_rsp_push, read_rsp_pop})
             2'b10: begin
               if (read_rsp_count_q == 0) begin
@@ -398,7 +432,16 @@ module npu_axi_mif_master #(
           endcase
 
           if (read_rsp_push) begin
-            read_beats_remaining_q <= read_beats_remaining_q - 1'b1;
+            if (read_beats_remaining_q == 9'd1) begin
+              if (prefetch_issued_q) begin
+                read_beats_remaining_q <= prefetch_beats_q;
+                prefetch_issued_q <= 1'b0;
+              end else begin
+                read_beats_remaining_q <= 9'd0;
+              end
+            end else begin
+              read_beats_remaining_q <= read_beats_remaining_q - 1'b1;
+            end
             if (incoming_read_status != NPU_MEM_OK &&
                 (!error_valid_q || error_clear_i)) begin
               error_valid_q  <= 1'b1;
@@ -407,8 +450,8 @@ module npu_axi_mif_master #(
             end
           end
 
-          if (read_beats_remaining_q == 0 &&
-              read_rsp_count_q == 1 && read_rsp_pop) begin
+          if (read_beats_remaining_q == 9'd0 && !prefetch_pending_q &&
+              !prefetch_issued_q && read_rsp_count_q == 1 && read_rsp_pop) begin
             state_q <= MIF_IDLE;
           end
         end

@@ -1006,10 +1006,11 @@ static uint64_t npu_timing_mul_limit(uint64_t left,
  * but its DMA estimate still needs to preserve the transaction boundaries
  * that determine external-memory throughput.  In particular, an AXI burst
  * cannot cross a 4 KiB address boundary.  These helpers deliberately model
- * a serialized stream: every transaction pays one address-accept cycle and
- * the configured first-response latency before its data beats.  They are a
- * conservative scheduling estimate, not a replacement for the RTL
- * cycle-accurate MIF model.
+ * a streaming MIF contract.  The DMA DDR-to-L1 fast path keeps one following
+ * burst in flight (two ordered ARs on AXI ID zero), so an address-accept plus
+ * first-response wait is paid once per two-burst window, not once per burst.
+ * Other transfers remain serialized.  This remains a scheduling estimate,
+ * not a replacement for the RTL cycle-accurate MIF model.
  */
 #define NPU_DMA_TIMING_AXI_PAGE_BYTES UINT64_C(4096)
 #define NPU_DMA_TIMING_AXI_PAGE_BEATS \
@@ -1089,7 +1090,9 @@ static uint64_t npu_dma_timing_ddr_stream(
     uint64_t address,
     uint64_t bytes,
     uint16_t requested_beats,
-    uint16_t first_response_latency)
+    uint16_t first_response_latency,
+    uint8_t descriptor_outstanding,
+    uint8_t mif_outstanding)
 {
     uint64_t beats = npu_dma_timing_bus_beats(address, bytes);
     uint64_t transactions = npu_dma_timing_burst_count(
@@ -1097,10 +1100,16 @@ static uint64_t npu_dma_timing_ddr_stream(
     uint64_t transaction_overhead = npu_timing_add_limit(
         NPU_DMA_TIMING_AXI_ADDRESS_CYCLES,
         (uint64_t)first_response_latency);
+    uint64_t issue_windows = transactions;
+
+    /* Hardware has exactly one read look-ahead slot. */
+    if (descriptor_outstanding >= 2u && mif_outstanding >= 2u) {
+        issue_windows = npu_ceil_div_u64(transactions, 2u);
+    }
 
     return npu_timing_add_limit(
         beats,
-        npu_timing_mul_limit(transactions, transaction_overhead));
+        npu_timing_mul_limit(issue_windows, transaction_overhead));
 }
 
 static uint64_t npu_dma_timing_ddr_scalar_accesses(
@@ -1203,7 +1212,8 @@ static uint64_t npu_dma_timing(const npu_model_t *model,
                     opcode, desc, src_bytes)) {
                 uint64_t stream_cycles = npu_dma_timing_ddr_stream(
                     desc->src_addr, src_bytes, desc->burst_beats,
-                    model->config.ddr_read_latency);
+                    model->config.ddr_read_latency,
+                    desc->max_outstanding, model->config.mif_outstanding);
                 stream_read_cycles = stream_cycles;
                 cycles = npu_timing_add_limit(
                     cycles, stream_cycles);

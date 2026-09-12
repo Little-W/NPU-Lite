@@ -7,6 +7,20 @@ module npu_dma_system_to_l1_stream (
   input  logic [47:0]   src_addr_i,
   input  logic [npu_engine_pkg::NPU_DMA_FAST_BEAT_COUNT_W-1:0] beats_i,
 
+  /*
+   * One look-ahead burst may be submitted while this burst is flowing into
+   * L1.  The MIF returns both requests in AXI ID order, so the stream can
+   * treat them as one contiguous beat sequence.  Keeping the look-ahead at
+   * one burst limits the required return bookkeeping to two entries.
+   */
+  input  logic          prefetch_fire_i,
+  input  logic [47:0]   prefetch_src_addr_i,
+  input  logic [npu_engine_pkg::NPU_DMA_FAST_BEAT_COUNT_W-1:0]
+                       prefetch_beats_i,
+  output logic          prefetch_issued_o,
+  output logic [npu_engine_pkg::NPU_DMA_FAST_BEAT_COUNT_W:0]
+                       completed_beats_o,
+
   output logic          active_o,
   output logic          done_o,
   output logic          error_o,
@@ -34,10 +48,10 @@ module npu_dma_system_to_l1_stream (
   logic          active_q;
   logic [20:0]   dst_addr_q;
   logic [47:0]   src_addr_q;
-  logic [NPU_DMA_FAST_BEAT_COUNT_W-1:0] beats_q;
-  logic [NPU_DMA_FAST_BEAT_COUNT_W-1:0] read_count_q;
-  logic [NPU_DMA_FAST_BEAT_COUNT_W-1:0] write_issued_q;
-  logic [NPU_DMA_FAST_BEAT_COUNT_W-1:0] write_completed_q;
+  logic [NPU_DMA_FAST_BEAT_COUNT_W:0] beats_q;
+  logic [NPU_DMA_FAST_BEAT_COUNT_W:0] read_count_q;
+  logic [NPU_DMA_FAST_BEAT_COUNT_W:0] write_issued_q;
+  logic [NPU_DMA_FAST_BEAT_COUNT_W:0] write_completed_q;
   logic [1:0]    fifo_count_q;
   logic [63:0]   fifo_data0_q;
   logic [63:0]   fifo_data1_q;
@@ -45,14 +59,16 @@ module npu_dma_system_to_l1_stream (
   logic          error_valid_q;
   logic [2:0]    error_status_q;
   logic [47:0]   error_addr_q;
+  logic          prefetch_used_q;
 
   logic          mif_rsp_fire;
   logic          fifo_push;
   logic          l1_req_fire;
   logic          l1_rsp_fire;
-  logic [NPU_DMA_FAST_BEAT_COUNT_W-1:0] read_count_next;
-  logic [NPU_DMA_FAST_BEAT_COUNT_W-1:0] write_issued_next;
-  logic [NPU_DMA_FAST_BEAT_COUNT_W-1:0] write_completed_next;
+  logic [NPU_DMA_FAST_BEAT_COUNT_W:0] read_count_next;
+  logic [NPU_DMA_FAST_BEAT_COUNT_W:0] write_issued_next;
+  logic [NPU_DMA_FAST_BEAT_COUNT_W:0] write_completed_next;
+  logic [NPU_DMA_FAST_BEAT_COUNT_W:0] beats_next;
   logic [2:0]    fifo_count_next;
   logic          transfer_finished;
 
@@ -77,18 +93,22 @@ module npu_dma_system_to_l1_stream (
   assign fifo_push = mif_rsp_fire && mif_rsp_status_i == 3'd0;
 
   always_comb begin
-    read_count_next = read_count_q + (mif_rsp_fire ? 9'd1 : 9'd0);
-    write_issued_next = write_issued_q + (l1_req_fire ? 9'd1 : 9'd0);
+    read_count_next = read_count_q + (mif_rsp_fire ? 10'd1 : 10'd0);
+    write_issued_next = write_issued_q + (l1_req_fire ? 10'd1 : 10'd0);
     write_completed_next = write_completed_q +
-      (l1_rsp_fire ? 9'd1 : 9'd0);
+      (l1_rsp_fire ? 10'd1 : 10'd0);
+    beats_next = beats_q + (prefetch_fire_i ? {1'b0, prefetch_beats_i} : 10'd0);
     fifo_count_next = {1'b0, fifo_count_q} + (fifo_push ? 3'd1 : 3'd0) -
       (l1_req_fire ? 3'd1 : 3'd0);
-    transfer_finished = active_q && read_count_next == beats_q &&
+    transfer_finished = active_q && read_count_next == beats_next &&
       fifo_count_next == 0 && write_issued_next == write_completed_next;
   end
 
   assign active_o = active_q;
   assign done_o = done_q;
+  /* Keep this result through done_o so the controller advances by both bursts. */
+  assign prefetch_issued_o = prefetch_used_q;
+  assign completed_beats_o = beats_q;
   assign error_o = error_valid_q ||
     (mif_rsp_fire && mif_rsp_status_i != 3'd0) ||
     (l1_rsp_fire && l1_rsp_status_i != 3'd0);
@@ -118,6 +138,7 @@ module npu_dma_system_to_l1_stream (
       error_valid_q <= 1'b0;
       error_status_q <= 3'd0;
       error_addr_q <= 48'd0;
+      prefetch_used_q <= 1'b0;
     end else begin
       /*
        * Completion crosses into the DMA controller through a register.  The
@@ -129,7 +150,7 @@ module npu_dma_system_to_l1_stream (
         active_q <= 1'b1;
         dst_addr_q <= dst_addr_i;
         src_addr_q <= src_addr_i;
-        beats_q <= beats_i;
+        beats_q <= {1'b0, beats_i};
         read_count_q <= 9'd0;
         write_issued_q <= 9'd0;
         write_completed_q <= 9'd0;
@@ -137,7 +158,12 @@ module npu_dma_system_to_l1_stream (
         error_valid_q <= 1'b0;
         error_status_q <= 3'd0;
         error_addr_q <= 48'd0;
+        prefetch_used_q <= 1'b0;
       end else if (active_q) begin
+        if (prefetch_fire_i && !prefetch_used_q && prefetch_beats_i != 0) begin
+          beats_q <= beats_next;
+          prefetch_used_q <= 1'b1;
+        end
         if (mif_rsp_fire && mif_rsp_status_i != 3'd0 &&
             !error_valid_q) begin
           error_valid_q <= 1'b1;

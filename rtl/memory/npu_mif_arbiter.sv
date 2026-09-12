@@ -1,9 +1,12 @@
 `timescale 1ns/1ps
 
 /*
- * Share one non-pipelined MIF master between two request sources.  Ownership
- * is held until the complete response transaction has been consumed, so a
- * multi-beat read can never be split between clients.
+ * Share one MIF master between two request sources.  Ownership is held until
+ * the complete response transaction has been consumed, so a multi-beat read
+ * can never be split between clients.  DMA (client0) may submit one ordered
+ * read look-ahead while it already owns a read; client1 and writes remain
+ * exclusive.  This mirrors the two-AR queue in npu_axi_mif_master without
+ * allowing response ownership to change mid-stream.
  */
 module npu_mif_arbiter (
   input  logic        clk_i,
@@ -50,12 +53,13 @@ module npu_mif_arbiter (
   logic active_q;
   logic owner_q;
   logic last_owner_q;
-  logic [8:0] responses_remaining_q;
+  logic [9:0] responses_remaining_q;
   logic grant_client0;
   logic grant_client1;
   logic request_fire;
   logic response_fire;
   logic response_is_last;
+  logic dma_prefetch_q;
 
 `ifdef NPU_MIF_TELEMETRY
   /*
@@ -72,8 +76,10 @@ module npu_mif_arbiter (
   logic [63:0] mif_telemetry_client1_wait_cycle_count_q;
 `endif
 
-  assign grant_client0 = !active_q && client0_req_valid_i
-                       && (!client1_req_valid_i || last_owner_q);
+  assign grant_client0 = (!active_q && client0_req_valid_i
+                       && (!client1_req_valid_i || last_owner_q)) ||
+    (active_q && !owner_q && !dma_prefetch_q &&
+     client0_req_valid_i && !client0_req_write_i && !client1_req_valid_i);
   assign grant_client1 = !active_q && client1_req_valid_i
                        && (!client0_req_valid_i || !last_owner_q);
 
@@ -111,7 +117,7 @@ module npu_mif_arbiter (
    * rejects a request.  All accepted AXI reads still return every requested
    * beat, including beats carrying SLVERR/DECERR/PROTOCOL status.
    */
-  assign response_is_last = (responses_remaining_q == 9'd1)
+  assign response_is_last = (responses_remaining_q == 10'd1)
                           || (mif_rsp_status_i == NPU_MEM_ADDR);
 
   always_ff @(posedge clk_i or negedge reset_n) begin
@@ -119,7 +125,8 @@ module npu_mif_arbiter (
       active_q <= 1'b0;
       owner_q <= 1'b0;
       last_owner_q <= 1'b1;
-      responses_remaining_q <= 9'd0;
+      responses_remaining_q <= 10'd0;
+      dma_prefetch_q <= 1'b0;
 `ifdef NPU_MIF_TELEMETRY
       mif_telemetry_client0_request_count_q <= 64'd0;
       mif_telemetry_client1_request_count_q <= 64'd0;
@@ -158,17 +165,26 @@ module npu_mif_arbiter (
       end
 `endif
       if (request_fire) begin
-        active_q <= 1'b1;
-        owner_q <= grant_client1;
-        last_owner_q <= grant_client1;
-        responses_remaining_q <= mif_req_write_o
-          ? 9'd1 : ({1'b0, mif_req_burst_len_o} + 9'd1);
+        if (!active_q) begin
+          active_q <= 1'b1;
+          owner_q <= grant_client1;
+          last_owner_q <= grant_client1;
+          responses_remaining_q <= mif_req_write_o
+            ? 10'd1 : ({2'b00, mif_req_burst_len_o} + 10'd1);
+          dma_prefetch_q <= 1'b0;
+        end else begin
+          /* Only the active DMA read owner reaches this path. */
+          responses_remaining_q <= responses_remaining_q +
+            {2'b00, mif_req_burst_len_o} + 10'd1;
+          dma_prefetch_q <= 1'b1;
+        end
       end
 
       if (response_fire) begin
         if (response_is_last) begin
           active_q <= 1'b0;
-          responses_remaining_q <= 9'd0;
+          responses_remaining_q <= 10'd0;
+          dma_prefetch_q <= 1'b0;
         end else begin
           responses_remaining_q <= responses_remaining_q - 1'b1;
         end

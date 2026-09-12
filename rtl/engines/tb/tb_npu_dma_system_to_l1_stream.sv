@@ -14,6 +14,11 @@ module tb_npu_dma_system_to_l1_stream;
   logic reset_n;
   logic start;
   logic [NPU_DMA_FAST_BEAT_COUNT_W-1:0] beats;
+  logic prefetch_fire;
+  logic [47:0] prefetch_src_addr;
+  logic [NPU_DMA_FAST_BEAT_COUNT_W-1:0] prefetch_beats;
+  logic prefetch_issued;
+  logic [NPU_DMA_FAST_BEAT_COUNT_W:0] completed_beats;
   logic active;
   logic done;
   logic error;
@@ -52,6 +57,11 @@ module tb_npu_dma_system_to_l1_stream;
     .dst_addr_i(DESTINATION_BASE),
     .src_addr_i(SOURCE_BASE),
     .beats_i(beats),
+    .prefetch_fire_i(prefetch_fire),
+    .prefetch_src_addr_i(prefetch_src_addr),
+    .prefetch_beats_i(prefetch_beats),
+    .prefetch_issued_o(prefetch_issued),
+    .completed_beats_o(completed_beats),
     .active_o(active),
     .done_o(done),
     .error_o(error),
@@ -139,6 +149,9 @@ module tb_npu_dma_system_to_l1_stream;
     reset_n = 1'b0;
     start = 1'b0;
     beats = NPU_DMA_FAST_MAX_BEATS;
+    prefetch_fire = 1'b0;
+    prefetch_src_addr = 48'd0;
+    prefetch_beats = 9'd0;
     repeat (4) @(posedge clk);
     reset_n = 1'b1;
 
