@@ -2663,3 +2663,20 @@ v1 FULL descriptor 也不能把 LM-head 全 N 工作集放入 1 MiB L1；硬件�
 输出仍为 token `108386`/文本“你好”。墙钟从前一轮可比的 `30.705 s` 降到 `28.99 s`，改善约
 `5.6%`。该结果是主机 CModel 执行加速，不改变也不代表 100 MHz 硬件周期；MQR4 v2 显式
 DMA/Complex/Matrix phase 图仍需独立核算。
+
+### MQR4 CModel 输出列并行
+
+MQR4 无 trace 的连续内存快路径进一步按 16 列输出 panel 并行。不同 panel 写入互不重叠的
+宽累加结果，每个输出内部仍按原 group、K 顺序累加，因此不会改变定点乘加、公共指数对齐和
+最终舍入顺序；带 bus trace、非连续内存和普通 `cmodel/Makefile` 回归路径仍保持串行。
+顶层 `qwen25-cmodel-chat` 的共享库启用 OpenMP 与本机架构优化，默认使用 12 个线程，也可用
+`QWEN25_CMODEL_THREADS` 覆盖。
+
+远端同一 v20 包、官方 sampling、输入“你好”、只生成一个 token 的复核均输出 token
+`108386`/文本“你好”。4、8、12 线程墙钟分别为 `16.77 s`、`14.48 s`、`13.70 s`；12 线程
+相对双 lane 串行基线 `28.99 s` 加速约 `2.12x`。12 线程用户 CPU 时间为 `105.16 s`，说明
+并行已经生效，同时也表明带宽和反复进入并行区限制了线性扩展。CModel 44 项回归中的
+`matrix_mqr4` 通过，仍保留既有 `test_ops.c:559` DMA burst-timing 失败。
+
+该优化只缩短主机功能仿真墙钟，不修改 100 MHz 硬件周期或宣称达到 2.7 token/s。硬件性能
+仍以显式 DMA/Complex/Matrix phase 图和重叠后的关键路径为准。

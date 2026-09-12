@@ -2,6 +2,7 @@
 
 #include <limits.h>
 #include <math.h>
+#include <stdlib.h>
 #include <string.h>
 
 #define NPU_MATRIX_REQUANT_MAGIC 0x3152514du
@@ -1429,6 +1430,136 @@ static void npu_matrix_mqr4_direct_entry(
         : (int8_t)raw[4];
 }
 
+/* Execute one independent 16-column panel in the native, trace-free model.
+ * The helper has no model-global writes: callers may evaluate different
+ * column tiles concurrently while retaining the exact group/K order within
+ * every output accumulator. */
+static npu_status_t npu_matrix_mqr4_direct_tile(
+    const npu_matrix_mqr4_desc_t *desc,
+    const uint8_t *weights,
+    const uint8_t *profile,
+    const uint8_t *activation_codes,
+    const uint8_t *common_shifts,
+    const uint8_t *bias,
+    uint8_t *wide,
+    uint32_t group_count,
+    uint64_t tile_count,
+    uint32_t tile,
+    uint32_t row_shift,
+    double activation_scale,
+    uint8_t bias_enable)
+{
+    npu_matrix_mqr4_wide_t accumulators[16] = {0};
+    uint32_t lanes = desc->n - tile * 16u;
+    uint32_t group;
+    uint32_t inner;
+    uint32_t lane;
+
+    if (lanes > 16u) {
+        lanes = 16u;
+    }
+    for (group = 0u; group < group_count; group++) {
+        npu_matrix_mqr4_entry_t entries[16];
+        int32_t partials[16] = {0};
+        const uint8_t *panel = weights +
+            ((size_t)group * tile_count + tile) * 1024u;
+
+        for (lane = 0u; lane < lanes; lane++) {
+            npu_matrix_mqr4_direct_entry(
+                profile, desc->n, group, tile * 16u + lane,
+                &entries[lane]);
+        }
+        for (inner = 0u; inner < NPU_MATRIX_MQR4_GROUP_SIZE; inner++) {
+            uint8_t activation_raw = activation_codes[
+                group * NPU_MATRIX_MQR4_GROUP_SIZE + inner];
+            int32_t activation = (activation_raw & 0x80u) != 0u
+                ? -1 - (int32_t)(0xffu - activation_raw)
+                : activation_raw;
+            const uint8_t *packed_row = panel +
+                (size_t)(inner / 8u) * 64u +
+                (size_t)(inner % 8u) * 8u;
+
+            for (lane = 0u; lane < lanes; lane += 2u) {
+                uint8_t packed = packed_row[lane >> 1u];
+                uint8_t low = packed & 0x0fu;
+                uint8_t high = packed >> 4u;
+                int32_t weight0 = (low & 8u) != 0u
+                    ? (int32_t)low - 16 : low;
+
+                partials[lane] += activation *
+                    (weight0 - entries[lane].zero_point);
+                if (lane + 1u < lanes) {
+                    int32_t weight1 = (high & 8u) != 0u
+                        ? (int32_t)high - 16 : high;
+                    partials[lane + 1u] += activation *
+                        (weight1 - entries[lane + 1u].zero_point);
+                }
+            }
+        }
+        for (lane = 0u; lane < lanes; lane++) {
+            uint32_t global_column = tile * 16u + lane;
+            uint8_t common_shift = common_shifts[global_column];
+            double rounded = nearbyint(ldexp(
+                activation_scale * (double)entries[lane].scale,
+                common_shift));
+            npu_matrix_mqr4_wide_t product;
+            npu_status_t status;
+
+            if (!isfinite(rounded) || rounded < 1.0 ||
+                rounded > (double)INT32_MAX) {
+                return NPU_STATUS_NUMERIC_EXCEPTION;
+            }
+            product = (npu_matrix_mqr4_wide_t)partials[lane] *
+                (int32_t)rounded;
+            status = npu_matrix_mqr4_add(
+                accumulators[lane], product, &accumulators[lane]);
+            if (status != NPU_STATUS_SUCCESS) {
+                return status;
+            }
+        }
+    }
+    for (lane = 0u; lane < lanes; lane++) {
+        uint32_t global_column = tile * 16u + lane;
+        uint8_t common_shift = common_shifts[global_column];
+        npu_matrix_mqr4_wide_t aligned;
+        npu_matrix_mqr4_uwide_t raw;
+        npu_status_t status;
+        uint32_t byte;
+
+        if (bias_enable != 0u) {
+            float bias_value;
+            long double scaled_bias;
+            npu_matrix_mqr4_wide_t rounded_bias;
+
+            (void)memcpy(
+                &bias_value, bias + (size_t)global_column * 4u,
+                sizeof(bias_value));
+            scaled_bias = ldexpl((long double)bias_value, common_shift);
+            if (!isfinite(bias_value) || !isfinite(scaled_bias) ||
+                fabsl(scaled_bias) >= ldexpl(1.0L, 126)) {
+                return NPU_STATUS_NUMERIC_EXCEPTION;
+            }
+            rounded_bias = (npu_matrix_mqr4_wide_t)nearbyintl(scaled_bias);
+            status = npu_matrix_mqr4_add(
+                accumulators[lane], rounded_bias, &accumulators[lane]);
+            if (status != NPU_STATUS_SUCCESS) {
+                return status;
+            }
+        }
+        status = npu_matrix_mqr4_shift_left(
+            accumulators[lane], row_shift - common_shift, &aligned);
+        if (status != NPU_STATUS_SUCCESS) {
+            return status;
+        }
+        raw = (npu_matrix_mqr4_uwide_t)aligned;
+        for (byte = 0u; byte < NPU_MATRIX_MQR4_WIDE_BYTES; byte++) {
+            wide[(size_t)global_column * NPU_MATRIX_MQR4_WIDE_BYTES + byte] =
+                (uint8_t)(raw >> (byte * 8u));
+        }
+    }
+    return NPU_STATUS_SUCCESS;
+}
+
 static npu_status_t npu_matrix_mqr4_validate(
     const npu_model_t *model,
     const npu_matrix_mqr4_desc_t *desc,
@@ -1582,8 +1713,10 @@ npu_status_t npu_matrix_mqr4_wide_dynamic_execute(
     const uint8_t *source_direct;
     const uint8_t *weights_direct;
     const uint8_t *profile_direct;
+    const uint8_t *bias_direct;
     uint8_t *activation_direct;
     uint8_t *shift_direct;
+    uint8_t *wide_direct;
     npu_status_t status;
 
     if (trace == (npu_matrix_mqr4_trace_t *)0 ||
@@ -1629,6 +1762,15 @@ npu_status_t npu_matrix_mqr4_wide_dynamic_execute(
     shift_direct = npu_matrix_mqr4_direct_write(
         model, desc->common_shifts.space,
         desc->common_shifts.addr, desc->n);
+    wide_direct = npu_matrix_mqr4_direct_write(
+        model, desc->wide_accumulators.space,
+        desc->wide_accumulators.addr,
+        (uint64_t)desc->n * NPU_MATRIX_MQR4_WIDE_BYTES);
+    bias_direct = bias_enable != 0u
+        ? npu_matrix_mqr4_direct_read(
+            model, desc->bias_space, desc->bias_addr,
+            (uint64_t)desc->n * 4u)
+        : (const uint8_t *)0;
     group_count = desc->k / NPU_MATRIX_MQR4_GROUP_SIZE;
     n_tiles = ((uint64_t)desc->n + 15u) / 16u;
     for (inner = 0u; inner < desc->k; inner++) {
@@ -1730,129 +1872,42 @@ npu_status_t npu_matrix_mqr4_wide_dynamic_execute(
     if (weights_direct != (const uint8_t *)0 &&
         activation_direct != (uint8_t *)0 &&
         profile_direct != (const uint8_t *)0 &&
-        shift_direct != (uint8_t *)0) {
-        uint32_t tile;
+        shift_direct != (uint8_t *)0 && wide_direct != (uint8_t *)0 &&
+        (bias_enable == 0u || bias_direct != (const uint8_t *)0)) {
+        uint8_t *tile_status = (uint8_t *)calloc((size_t)n_tiles, 1u);
+        uint64_t tile_index;
 
-        for (tile = 0u; tile < n_tiles; tile++) {
-            npu_matrix_mqr4_wide_t accumulators[16] = {0};
-            uint32_t lanes = desc->n - tile * 16u;
-            uint32_t lane;
-
-            if (lanes > 16u) {
-                lanes = 16u;
+        if (tile_status == (uint8_t *)0) {
+            return NPU_STATUS_BUSY;
+        }
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static)
+#endif
+        for (tile_index = 0u; tile_index < n_tiles; tile_index++) {
+            tile_status[tile_index] = (uint8_t)npu_matrix_mqr4_direct_tile(
+                desc, weights_direct, profile_direct, activation_direct,
+                shift_direct, bias_direct, wide_direct, group_count, n_tiles,
+                (uint32_t)tile_index, row_shift, activation_scale,
+                bias_enable);
+        }
+        for (tile_index = 0u; tile_index < n_tiles; tile_index++) {
+            if (tile_status[tile_index] != NPU_STATUS_SUCCESS) {
+                status = (npu_status_t)tile_status[tile_index];
+                free(tile_status);
+                return status;
             }
-            for (group = 0u; group < group_count; group++) {
-                npu_matrix_mqr4_entry_t entries[16];
-                int32_t partials[16] = {0};
-                const uint8_t *panel = weights_direct +
-                    ((size_t)group * n_tiles + tile) * 1024u;
+        }
+        free(tile_status);
+        for (column = 0u; column < desc->n; column++) {
+            npu_matrix_mqr4_wide_t aligned;
 
-                for (lane = 0u; lane < lanes; lane++) {
-                    npu_matrix_mqr4_direct_entry(
-                        profile_direct, desc->n, group,
-                        tile * 16u + lane, &entries[lane]);
-                }
-                for (inner = 0u;
-                     inner < NPU_MATRIX_MQR4_GROUP_SIZE;
-                     inner++) {
-                    uint8_t activation_raw = activation_direct[
-                        group * NPU_MATRIX_MQR4_GROUP_SIZE + inner];
-                    int32_t activation = (activation_raw & 0x80u) != 0u
-                        ? -1 - (int32_t)(0xffu - activation_raw)
-                        : activation_raw;
-                    const uint8_t *packed_row = panel +
-                        (size_t)(inner / 8u) * 64u +
-                        (size_t)(inner % 8u) * 8u;
-
-                    /* One packed byte carries two adjacent W4 columns.  Decode
-                     * it once so the native functional path does not repeat
-                     * the load, lane divide and parity branch for both
-                     * nibbles.  Each output still observes exactly the same
-                     * inner-K accumulation order as the strict path. */
-                    for (lane = 0u; lane < lanes; lane += 2u) {
-                        uint8_t packed = packed_row[lane >> 1u];
-                        uint8_t low = packed & 0x0fu;
-                        uint8_t high = packed >> 4u;
-                        int32_t weight0 = (low & 8u) != 0u
-                            ? (int32_t)low - 16 : low;
-
-                        partials[lane] += activation *
-                            (weight0 - entries[lane].zero_point);
-                        if (lane + 1u < lanes) {
-                            int32_t weight1 = (high & 8u) != 0u
-                                ? (int32_t)high - 16 : high;
-                            partials[lane + 1u] += activation *
-                                (weight1 - entries[lane + 1u].zero_point);
-                        }
-                    }
-                }
-                for (lane = 0u; lane < lanes; lane++) {
-                    uint32_t global_column = tile * 16u + lane;
-                    uint8_t common_shift = shift_direct[global_column];
-                    double rounded = nearbyint(ldexp(
-                        activation_scale * (double)entries[lane].scale,
-                        common_shift));
-                    npu_matrix_mqr4_wide_t product;
-
-                    if (!isfinite(rounded) || rounded < 1.0 ||
-                        rounded > (double)INT32_MAX) {
-                        return NPU_STATUS_NUMERIC_EXCEPTION;
-                    }
-                    product = (npu_matrix_mqr4_wide_t)partials[lane] *
-                        (int32_t)rounded;
-                    status = npu_matrix_mqr4_add(
-                        accumulators[lane], product,
-                        &accumulators[lane]);
-                    if (status != NPU_STATUS_SUCCESS) {
-                        return status;
-                    }
-                }
+            status = npu_matrix_mqr4_read_wide(
+                model, &desc->wide_accumulators, column, &aligned);
+            if (status != NPU_STATUS_SUCCESS) {
+                return status;
             }
-            for (lane = 0u; lane < lanes; lane++) {
-                uint32_t global_column = tile * 16u + lane;
-                uint8_t common_shift = shift_direct[global_column];
-                npu_matrix_mqr4_wide_t aligned;
-
-                if (bias_enable != 0u) {
-                    long double scaled_bias;
-                    npu_matrix_mqr4_wide_t rounded_bias;
-
-                    status = npu_matrix_mqr4_read_float(
-                        model, desc->bias_space,
-                        desc->bias_addr + (uint64_t)global_column * 4u,
-                        &bias_value);
-                    if (status != NPU_STATUS_SUCCESS) {
-                        return status;
-                    }
-                    scaled_bias = ldexpl(
-                        (long double)bias_value, common_shift);
-                    if (!isfinite(bias_value) || !isfinite(scaled_bias) ||
-                        fabsl(scaled_bias) >= ldexpl(1.0L, 126)) {
-                        return NPU_STATUS_NUMERIC_EXCEPTION;
-                    }
-                    rounded_bias =
-                        (npu_matrix_mqr4_wide_t)nearbyintl(scaled_bias);
-                    status = npu_matrix_mqr4_add(
-                        accumulators[lane], rounded_bias,
-                        &accumulators[lane]);
-                    if (status != NPU_STATUS_SUCCESS) {
-                        return status;
-                    }
-                }
-                status = npu_matrix_mqr4_shift_left(
-                    accumulators[lane], row_shift - common_shift, &aligned);
-                if (status != NPU_STATUS_SUCCESS) {
-                    return status;
-                }
-                status = npu_matrix_mqr4_write_wide(
-                    model, &desc->wide_accumulators,
-                    global_column, aligned);
-                if (status != NPU_STATUS_SUCCESS) {
-                    return status;
-                }
-                if (npu_matrix_mqr4_magnitude(aligned) > maximum) {
-                    maximum = npu_matrix_mqr4_magnitude(aligned);
-                }
+            if (npu_matrix_mqr4_magnitude(aligned) > maximum) {
+                maximum = npu_matrix_mqr4_magnitude(aligned);
             }
         }
     } else for (column = 0u; column < desc->n; column++) {

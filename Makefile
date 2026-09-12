@@ -104,6 +104,7 @@ QWEN25_FLOAT_CHAT_ARGS ?= --max-new-tokens 1 --max-context-tokens 64
 QWEN25_SAMPLING_ARGS ?= --do-sample --temperature 0.7 --top-p 0.8 --top-k 20 --repetition-penalty 1.1 --seed 42
 QWEN25_CMODEL_FIRST_TOKEN_ARGS ?=
 QWEN25_CMODEL_CHAT_ARGS ?= --max-new-tokens 2 --max-context-tokens 1129
+QWEN25_CMODEL_THREADS ?= 12
 QWEN25_CMODEL_PROMPT ?= 你好
 QWEN25_CMODEL_CHAT_PROMPT ?=
 QWEN25_STATIC_FULL_DIR ?= $(QWEN25_CHAT_DIR)/qwen25_static_full_position0
@@ -408,7 +409,8 @@ qwen25-native-ir:
 
 $(QWEN25_CHAT_CMODEL_LIB): Makefile $(QWEN3_CHAT_C_SOURCES)
 	mkdir -p "$(dir $(QWEN25_CHAT_BIN))"
-	$(QWEN25_CHAT_CC) -std=c11 -O3 -fPIC -shared \
+	$(QWEN25_CHAT_CC) -std=c11 -O3 -fPIC -shared -fopenmp \
+		$(QWEN25_CHAT_ARCH_FLAGS) \
 		-DTEST_SYSTEM_MEMORY_BYTES='(32u * 1024u * 1024u)' \
 		-Wall -Wextra -Werror -Wpedantic \
 		-Idriver/include -Idriver/src -Icmodel/include -Icmodel/src \
@@ -481,6 +483,7 @@ qwen25-cpu-quant-multiturn-gate: qwen25-cpu-chat-build
 qwen25-cmodel-chat: $(QWEN25_CHAT_BIN) $(QWEN25_MQR4_PACKAGE)
 	@test -f "$(QWEN25_MQR4_PACKAGE)" || \
 		{ echo "missing MQR4 package: $(QWEN25_MQR4_PACKAGE)" >&2; exit 1; }
+	OMP_NUM_THREADS="$(QWEN25_CMODEL_THREADS)" OMP_DYNAMIC=FALSE \
 	"$(QWEN25_CHAT_BIN)" --package "$(QWEN25_MQR4_PACKAGE)" --backend cmodel \
 		--model-label Qwen2.5-0.5B-Instruct-MQR4 --require-awq \
 		$(QWEN25_SAMPLING_ARGS) $(QWEN25_CMODEL_CHAT_ARGS)
