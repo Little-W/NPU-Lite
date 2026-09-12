@@ -3447,3 +3447,20 @@ bit-exact 用例，二者均经过真实 8 物理 PE Direct 子任务。CModel �
   0、shift 大于 7，随后保存 `M24` 和 `shift-7`。若在 double 中保留未规范化的中间结果，
   low7 合同不成立，不能复用该压缩/乘法数据通路。当前 CModel 先赋值到 FP32
   `activation_scale.value` 再生成 fixed pair，数学前提成立；正式 ABI 仍需增加显式门禁测试。
+
+### MQR4 Q31 有效位收缩的第一阶段实现
+
+- 对规范化 FP32 scale，现有 Q31 编码可精确写成
+  `Q31 = (2^23 + residue23) << 7`。最高有效位与最低 7 个零均不需要进入可变乘法网络；
+  最高位对应的乘积由固定左移 30 位加入，radix-4 Booth 循环只处理 23-bit residue。
+- `npu_matrix_mqr4_scale_mul` 保持原 31-bit Q31 输入与 128-bit 结果接口，因而不改变当前
+  descriptor/state ABI 和一次 RNE 数值合同；内部 multiplier register 从 31 bit 收缩至
+  23 bit，循环从 16 拍降到 12 拍。bit30 非 1 或低 7 bit 非零的输入会返回错误，禁止静默
+  截断非规范 scale。
+- 定向 RTL 覆盖 948 个正负、极值、随机和八 lane 并发 case，全部与原始
+  `value * Q31` 逐 bit 一致；MQR4 Direct/scale group 流水在替换后也通过三种反压/错误场景，
+  Direct 启动间隔从 `92/97/168` 改善为 `92/92/154` cycles。实现提交为 `dd555b8`。
+- 这一步消除了 multiplier 字段和 4 个迭代拍的冗余，但仍保留原控制器的 128/160-bit
+  通路，不能据此宣称 Matrix 已满足 60k LUT。第二阶段将 ACCUM 改为 32×24、64-bit wide
+  state，并用两个 32×24 limb 复用完成 FINAL 的 64×24；完成后必须重新执行完整数值回归和
+  Vivado OOC/全 Matrix 100 MHz 综合。
