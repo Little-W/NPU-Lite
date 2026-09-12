@@ -36,7 +36,10 @@ module npu_rv64_soc_top #(
     parameter bit INIT_ITCM = 1'b0,
     parameter string ITCM_INIT_FILE = "main_itcm.mem",
     parameter bit INIT_DTCM = 1'b0,
-    parameter string DTCM_INIT_FILE = "main_dtcm.mem"
+    parameter string DTCM_INIT_FILE = "main_dtcm.mem",
+    // 1 MiB keeps all 16 L1 banks inside RAMB36 depth granularity on
+    // XC7K325T; larger values spill complete banks into LUTRAM.
+    parameter int unsigned NPU_L1_BYTES = 1024 * 1024
 ) (
     input  logic clk_i,
     input  logic reset_n_i,
@@ -349,7 +352,9 @@ module npu_rv64_soc_top #(
         .m_axi_bready_o(npu_bready)
     );
 
-    npu_single_core_top u_npu (
+    npu_single_core_top #(
+        .L1_BYTES(NPU_L1_BYTES)
+    ) u_npu (
         .core_clk_i(clk_i),
         .noc_clk_i(clk_i),
         .reset_n(reset_n_i),
