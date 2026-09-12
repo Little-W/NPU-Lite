@@ -3420,3 +3420,28 @@ bit-exact 用例，二者均经过真实 8 物理 PE Direct 子任务。CModel �
 - 以上是基于已测 task-active、逐 tile DMA 主导关系和 exact-4B 字节数的 roofline，不是新
   CModel/RTL 实测。若 4-PE 版本同时把 scale lane 从 8 减到 4，scale task-active 还会增加，
   该乐观下界需相应上调。
+
+### MQR4 M24 等价数学合同
+
+- 对当前 fixed-point 生成规则，输入先规范为有限正 FP32。其归一化 significand 只有 24 个
+  有效 bit，因此 Q31 multiplier 必满足 `M31 & 0x7f == 0`。定义
+  `M24 = M31 >> 7`、`shift' = shift - 7`，则对任意整数 `x`：
+
+  $$
+  \frac{x\,M31}{2^{shift}}
+  =\frac{x\,(M24\ll7)}{2^{shift'+7}}
+  =\frac{x\,M24}{2^{shift'}}.
+  $$
+
+  两侧是同一个有理数，ties-to-even RNE、饱和和符号处理的输入完全相同，不是近似截断。
+  v20 profile 的 `shift=32..42`，所以 `shift'=25..35` 始终合法；focused probe 已对
+  3,859,072 个 entry 验证 `M31 == (M31>>7)<<7`。
+- 4-byte entry 可保存 M24 的隐含最高位之外 23-bit residue、4-bit signed zero point，以及
+  调整后 shift 的 shared-base delta/对齐字段。当前每 tile 全 group 的 shift span 最大为 8，
+  4-bit delta 足够；header reserved byte 保存 base 后仍有 1 个 entry bit 可用于版本或校验。
+  解码必须先恢复 `M24` 与 `shift'`，不能把 FP32 scale 舍入为 FP16。
+- Dynamic-A8 写入 state 的 activation multiplier 若也改用 M24，必须先把 activation scale
+  canonicalize 为 FP32，再调用相同的正数 fixed-point 规则，并硬检查 multiplier 低 7 bit 为
+  0、shift 大于 7，随后保存 `M24` 和 `shift-7`。若在 double 中保留未规范化的中间结果，
+  low7 合同不成立，不能复用该压缩/乘法数据通路。当前 CModel 先赋值到 FP32
+  `activation_scale.value` 再生成 fixed pair，数学前提成立；正式 ABI 仍需增加显式门禁测试。
