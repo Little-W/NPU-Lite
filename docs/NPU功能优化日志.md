@@ -2680,3 +2680,10 @@ MQR4 无 trace 的连续内存快路径进一步按 16 列输出 panel 并行。
 
 该优化只缩短主机功能仿真墙钟，不修改 100 MHz 硬件周期或宣称达到 2.7 token/s。硬件性能
 仍以显式 DMA/Complex/Matrix phase 图和重叠后的关键路径为准。
+
+在同一配置下继续生成 16 个 token，首 token（含 30-token prefill）耗时 `13.6836 s`；随后
+15 个增量 decode token 单 token 墙钟为 `0.2390--0.2840 s`，中位附近约 `0.240 s`，对应
+稳态主机功能仿真约 `4.1 token/s`。输出为“你好！在任何情况下，请尊重他人。有什么我能为你
+提供帮助吗？”，未出现首 token 或短语义回归。这个数值只说明 OpenMP 快路径已经把长对话的
+主机仿真等待压到可用范围；当前 v1 FULL 路径的 Complex 仍由同步 C++ FP32 block 执行，且
+没有显式 DDR staging，所以不能作为最终 CModel 100 MHz 性能验收结果。
