@@ -3684,3 +3684,25 @@ bit-exact 用例，二者均经过真实 8 物理 PE Direct 子任务。CModel �
 - 修正了性能账本：非 DMA 的 Matrix/Complex pending task 不再被误计成 L1-to-L1 字节；连续
   weight/profile DMA 使用独立类别，同时保留总 DDR 字节及 weight/profile 子项。该修正不改变
   功能和模型周期，只避免利用率分析把计算进度误当成内存流量。
+
+## 2026-09-13：MQR4 tile epilogue 双缓冲与零 bias 驻留
+
+- MQR4 descriptor 的 INT16 FINAL 输出按 tile 奇偶写入两套 L1 buffer。编译器由此把相邻 tile
+  排成 `widen(i) || FINAL(i+1)`、`FP32_MAC(i) || bias/zero(i+1)` 两个跨引擎 batch；Matrix、
+  DMA、Complex 的任务结果在 batch 边界统一查询。当前流水不会让下一 tile 覆盖尚未 widen
+  或尚未读出的前一 tile，尾 tile 仍按实际列数执行。
+- 对没有 bias 的 `o_proj`、三个 MLP projection 和 LM-head，不再从 DDR 的零初始化区域逐 tile
+  搬运。64 B FP32 zero vector 与 ones vector 一次装入 L1 常驻区，后续只做 L1-to-L1 初始化；
+  Q/K/V 的真实 FP16 bias 仍在 package 构建时转换为 FP32 并按 tile 从 DDR 读取，数值顺序仍为
+  Matrix 动态 INT16 输出乘 scale 后加 bias。
+- “你好”两 token 回归继续输出 **108386/6313**（“你好！”）。单 token 和两 token 日志分别为
+  `.work/logs/qwen25_cmodel_mqr4_epilogue_pipeline_nihao_first_token_20260913.log` 与
+  `.work/logs/qwen25_cmodel_mqr4_epilogue_pipeline_nihao_two_token_20260913.log`。相减得到真实
+  decode 为 **40,269,413 cycle，即 2.483 token/s**；比上一版 40,447,215 cycle 减少
+  177,802。DDR read 从 267,184,640 降为 **265,470,976 B/token**，减少 1,713,664 B；DMA
+  active 从 37,247,980 降为 **36,926,668 cycle**。
+- 该里程碑释放了 DDR 余量，但 program cycles 仍比 DMA active 多 3,342,745。剩余缺口主要是
+  每个 Linear 最后一个 ACCUM tile、REDUCE/FINAL 尾部与下一个 Linear 首 DMA 之间的串行空档；
+  后续必须把 Q/K/V、gate/up 等共享输入的 Linear 组成一个带事件依赖的命令流，并把下一
+  Linear 的首 payload 提前放入空闲 ping-pong bank，单纯继续缩短当前 tile epilogue 已无法达到
+  2.7 token/s。

@@ -2903,7 +2903,11 @@ private:
   static constexpr std::size_t kMqr4OutputScaleL1 = 0x76100U;
   static constexpr std::size_t kMqr4WidenedL1 = 0x76200U;
   static constexpr std::size_t kMqr4OnesL1 = 0x76300U;
+  static constexpr std::size_t kMqr4ZerosL1 = 0x76340U;
   static constexpr std::size_t kMqr4Fp32OutputL1 = 0x76400U;
+  static constexpr std::size_t kMqr4OutputL1Alt = 0x76500U;
+  static constexpr std::size_t kMqr4WidenedL1Alt = 0x76600U;
+  static constexpr std::size_t kMqr4Fp32OutputL1Alt = 0x76800U;
 
   static std::size_t align64(std::size_t value) {
     if (value > std::numeric_limits<std::size_t>::max() - 63U) {
@@ -2927,7 +2931,7 @@ private:
     artifact.bias_bytes = columns * sizeof(float);
     artifact.bias_offset = 0U;
     artifact.ones_offset = align64(artifact.bias_bytes);
-    artifact.source_offset = align64(artifact.ones_offset + 64U);
+    artifact.source_offset = align64(artifact.ones_offset + 128U);
     artifact.weight_bytes = group_count * tiles * 1024U;
     artifact.weight_offset = align64(
         artifact.source_offset + inner * sizeof(float));
@@ -3097,7 +3101,8 @@ private:
       fields.source_addr = kMqr4SourceL1;
       fields.weights_addr = weight_l1;
       fields.profile_addr = profile_l1;
-      fields.output_addr = kMqr4OutputL1;
+      fields.output_addr = static_cast<std::uint32_t>(
+          (tile & 1U) == 0U ? kMqr4OutputL1 : kMqr4OutputL1Alt);
       fields.activation_codes_addr = kMqr4CodesL1;
       fields.wide_accumulators_addr = static_cast<std::uint32_t>(
           kMqr4WideL1 + base * 16U);
@@ -3194,7 +3199,7 @@ private:
             kMqr4WideL1 ||
         kMqr4WideL1 + columns * 16U > kMqr4ShiftL1 ||
         kMqr4ShiftL1 + columns > kMqr4OutputL1 ||
-        kMqr4Fp32OutputL1 + 64U > NPU_REF_L1_BYTES) {
+        kMqr4Fp32OutputL1Alt + 64U > NPU_REF_L1_BYTES) {
       fail("MQR4 v2 tile working set exceeds the 1 MiB L1 layout");
     }
     if (!artifact.model_initialized) {
@@ -3407,29 +3412,32 @@ private:
                      false, expected_progress, Mqr4Stage::kDma);
       account_dma(object, expected_progress, source_ddr, destination_ddr);
     };
-    const auto submit_fp32_epilogue = [&](std::size_t tile_columns) {
+    const auto encode_fp32_epilogue = [&](std::size_t tile,
+                                           std::size_t tile_columns,
+                                           npu_drv_payload80_t *payload) {
+      const std::size_t widened_l1 = (tile & 1U) == 0U
+          ? kMqr4WidenedL1 : kMqr4WidenedL1Alt;
+      const std::size_t output_l1 = (tile & 1U) == 0U
+          ? kMqr4Fp32OutputL1 : kMqr4Fp32OutputL1Alt;
       std::uint16_t widened_ref = 0U;
       std::uint16_t ones_ref = 0U;
       std::uint16_t scale_ref = 0U;
       std::uint16_t output_ref = 0U;
-      npu_drv_payload80_t payload{};
-      if (npu_drv_lref_encode(kMqr4WidenedL1, 4U, 16U, &widened_ref) !=
+      *payload = {};
+      if (npu_drv_lref_encode(widened_l1, 4U, 16U, &widened_ref) !=
               NPU_DRV_OK ||
           npu_drv_lref_encode(kMqr4OnesL1, 4U, 16U, &ones_ref) !=
               NPU_DRV_OK ||
           npu_drv_lref_encode(kMqr4OutputScaleL1, 4U, 16U, &scale_ref) !=
               NPU_DRV_OK ||
-          npu_drv_lref_encode(kMqr4Fp32OutputL1, 4U, 16U, &output_ref) !=
+          npu_drv_lref_encode(output_l1, 4U, 16U, &output_ref) !=
               NPU_DRV_OK ||
           npu_drv_complex_fp32_mac_row_scaled_payload_encode(
               widened_ref, ones_ref, scale_ref, output_ref, 1U,
               static_cast<std::uint16_t>(tile_columns), 1U, 1U,
-              &payload) != NPU_DRV_OK) {
+              payload) != NPU_DRV_OK) {
         fail("cannot encode the MQR4 FP32 bias epilogue for " + weight_name);
       }
-      submit_command(NPU_DRV_OPCODE_COMPLEX_FP32_MAC,
-                     NPU_DRV_DTYPE_INT32, payload, false, tile_columns,
-                     Mqr4Stage::kFp32Mac);
     };
     struct Pending {
       std::uint16_t command_id;
@@ -3584,32 +3592,110 @@ private:
                    &mqr4_cycle_breakdown_.dma_profile_bytes);
       }
     };
+    const auto encode_final = [&](std::size_t tile,
+                                  npu_drv_payload80_t *payload) {
+      if (npu_drv_external_desc_payload_encode(
+              artifact.descriptor_offset +
+                  (2U + artifact.tiles + tile) * NPU_DRV_MQR4_DESC_BYTES,
+              payload) != NPU_DRV_OK) {
+        fail("cannot encode overlapped MQR4 FINAL descriptor for " +
+             weight_name);
+      }
+    };
+    const auto encode_bias_or_zero = [&](std::size_t tile,
+                                          std::size_t tile_columns,
+                                          npu_drv_payload80_t *payload,
+                                          bool *source_ddr,
+                                          Mqr4DmaObject *object) {
+      const std::uint32_t fp32_output_l1 = static_cast<std::uint32_t>(
+          (tile & 1U) == 0U
+              ? kMqr4Fp32OutputL1 : kMqr4Fp32OutputL1Alt);
+      const std::uint32_t source_addr = artifact.bias_enabled
+          ? static_cast<std::uint32_t>(
+                artifact.bias_offset + tile * 16U * sizeof(float))
+          : static_cast<std::uint32_t>(kMqr4ZerosL1);
+      *source_ddr = artifact.bias_enabled;
+      *object = artifact.bias_enabled
+          ? Mqr4DmaObject::kBias : Mqr4DmaObject::kConstant;
+      encode_dma(source_addr, *source_ddr, fp32_output_l1, false,
+                 NPU_DRV_DTYPE_INT32,
+                 static_cast<std::uint32_t>(tile_columns), payload);
+    };
     const auto submit_final_with_bias = [&](std::size_t tile,
                                              std::size_t tile_columns) {
       std::array<Pending, 3> pending{};
       std::size_t pending_count = 0U;
       npu_drv_payload80_t matrix_payload{};
       npu_drv_payload80_t bias_payload{};
-      if (npu_drv_external_desc_payload_encode(
-              artifact.descriptor_offset +
-                  (2U + artifact.tiles + tile) * NPU_DRV_MQR4_DESC_BYTES,
-              &matrix_payload) != NPU_DRV_OK) {
-        fail("cannot encode overlapped MQR4 FINAL descriptor for " +
-             weight_name);
-      }
+      bool bias_source_ddr = false;
+      Mqr4DmaObject bias_object = Mqr4DmaObject::kNone;
+      encode_final(tile, &matrix_payload);
       queue_pending(pending, pending_count, 1U,
                     NPU_DRV_OPCODE_MATRIX_MQR4_GEMM,
                     NPU_DRV_DTYPE_INT32, matrix_payload, tile_columns,
                     Mqr4Stage::kFinal, Mqr4DmaObject::kNone, false, false);
-      encode_dma(static_cast<std::uint32_t>(
-                     artifact.bias_offset + tile * 16U * sizeof(float)), true,
-                 kMqr4Fp32OutputL1, false, NPU_DRV_DTYPE_INT32,
-                 static_cast<std::uint32_t>(tile_columns), &bias_payload);
+      encode_bias_or_zero(tile, tile_columns, &bias_payload,
+                          &bias_source_ddr, &bias_object);
       queue_pending(pending, pending_count, 2U,
                     NPU_DRV_OPCODE_DMA_COPY_1D, NPU_DRV_DTYPE_INT32,
                     bias_payload, tile_columns * sizeof(float),
-                    Mqr4Stage::kDma, Mqr4DmaObject::kBias, true, false);
+                    Mqr4Stage::kDma, bias_object, bias_source_ddr, false);
       run_pending(pending, pending_count, "FINAL/bias");
+    };
+    const auto submit_widen_with_next_final = [&] (
+        std::size_t tile, std::size_t tile_columns) {
+      std::array<Pending, 3> pending{};
+      std::size_t pending_count = 0U;
+      const std::uint32_t output_l1 = static_cast<std::uint32_t>(
+          (tile & 1U) == 0U ? kMqr4OutputL1 : kMqr4OutputL1Alt);
+      const std::uint32_t widened_l1 = static_cast<std::uint32_t>(
+          (tile & 1U) == 0U ? kMqr4WidenedL1 : kMqr4WidenedL1Alt);
+      npu_drv_payload80_t widen_payload{};
+      encode_dma(output_l1, false, widened_l1, false,
+                 NPU_DRV_DTYPE_INT32,
+                 static_cast<std::uint32_t>(tile_columns), &widen_payload);
+      queue_pending(pending, pending_count, 1U,
+                    NPU_DRV_OPCODE_DMA_COPY_1D, NPU_DRV_DTYPE_INT16,
+                    widen_payload, tile_columns * sizeof(std::int32_t),
+                    Mqr4Stage::kDma, Mqr4DmaObject::kOutput, false, false);
+      if (tile + 1U < artifact.tiles) {
+        const std::size_t next = tile + 1U;
+        const std::size_t next_columns = std::min<std::size_t>(
+            16U, columns - next * 16U);
+        npu_drv_payload80_t final_payload{};
+        encode_final(next, &final_payload);
+        queue_pending(pending, pending_count, 2U,
+                      NPU_DRV_OPCODE_MATRIX_MQR4_GEMM,
+                      NPU_DRV_DTYPE_INT32, final_payload, next_columns,
+                      Mqr4Stage::kFinal, Mqr4DmaObject::kNone, false, false);
+      }
+      run_pending(pending, pending_count, "widen/next-FINAL");
+    };
+    const auto submit_epilogue_with_next_bias = [&] (
+        std::size_t tile, std::size_t tile_columns) {
+      std::array<Pending, 3> pending{};
+      std::size_t pending_count = 0U;
+      npu_drv_payload80_t epilogue_payload{};
+      encode_fp32_epilogue(tile, tile_columns, &epilogue_payload);
+      queue_pending(pending, pending_count, 1U,
+                    NPU_DRV_OPCODE_COMPLEX_FP32_MAC,
+                    NPU_DRV_DTYPE_INT32, epilogue_payload, tile_columns,
+                    Mqr4Stage::kFp32Mac, Mqr4DmaObject::kNone, false, false);
+      if (tile + 1U < artifact.tiles) {
+        const std::size_t next = tile + 1U;
+        const std::size_t next_columns = std::min<std::size_t>(
+            16U, columns - next * 16U);
+        npu_drv_payload80_t bias_payload{};
+        bool bias_source_ddr = false;
+        Mqr4DmaObject bias_object = Mqr4DmaObject::kNone;
+        encode_bias_or_zero(next, next_columns, &bias_payload,
+                            &bias_source_ddr, &bias_object);
+        queue_pending(pending, pending_count, 2U,
+                      NPU_DRV_OPCODE_DMA_COPY_1D, NPU_DRV_DTYPE_INT32,
+                      bias_payload, next_columns * sizeof(float),
+                      Mqr4Stage::kDma, bias_object, bias_source_ddr, false);
+      }
+      run_pending(pending, pending_count, "epilogue/next-bias");
     };
     for (std::size_t row = 0U; row < rows; ++row) {
       std::memcpy(artifact.ddr.data() + artifact.source_offset,
@@ -3631,7 +3717,7 @@ private:
       if (!artifact.epilogue_constants_loaded) {
         submit_dma(static_cast<std::uint32_t>(artifact.ones_offset), true,
                    kMqr4OnesL1, false, NPU_DRV_DTYPE_INT32,
-                   NPU_DRV_DTYPE_INT32, 16U, 64U,
+                   NPU_DRV_DTYPE_INT32, 32U, 128U,
                    Mqr4DmaObject::kConstant);
         artifact.epilogue_constants_loaded = true;
       }
@@ -3652,21 +3738,22 @@ private:
       if (!std::isfinite(stored_scale) || stored_scale <= 0.0F) {
         fail("MQR4 output scale artifact is invalid");
       }
+      if (artifact.tiles != 0U) {
+        const std::size_t first_columns = std::min<std::size_t>(16U, columns);
+        submit_final_with_bias(0U, first_columns);
+      }
       for (std::size_t tile = 0U; tile < artifact.tiles; ++tile) {
         const std::size_t base = tile * 16U;
         const std::size_t tile_columns =
             std::min<std::size_t>(16U, columns - base);
-        submit_final_with_bias(tile, tile_columns);
-        submit_dma(kMqr4OutputL1, false, kMqr4WidenedL1, false,
-                   NPU_DRV_DTYPE_INT16, NPU_DRV_DTYPE_INT32,
-                   static_cast<std::uint32_t>(tile_columns),
-                   tile_columns * sizeof(std::int32_t),
-                   Mqr4DmaObject::kOutput);
-        submit_fp32_epilogue(tile_columns);
+        submit_widen_with_next_final(tile, tile_columns);
+        submit_epilogue_with_next_bias(tile, tile_columns);
+        const std::size_t fp32_output_l1 = (tile & 1U) == 0U
+            ? kMqr4Fp32OutputL1 : kMqr4Fp32OutputL1Alt;
         for (std::size_t local = 0U; local < tile_columns; ++local) {
           const std::size_t column = base + local;
           std::memcpy(&result[row * columns + column],
-                      artifact.l1.data() + kMqr4Fp32OutputL1 +
+                      artifact.l1.data() + fp32_output_l1 +
                           local * sizeof(float), sizeof(float));
         }
       }
@@ -5228,7 +5315,7 @@ public:
 
   std::string backend_name() const override {
     if (linear_.mqr4_cmodel()) {
-      return "MQR4 compact-v3 DYNAMIC_A8 + tiled ACCUM/REDUCE/FINAL + FP32_MAC Linear (interleaved DMA; Dynamic-A8/first-tile and FINAL/bias overlap)";
+      return "MQR4 compact-v3 DYNAMIC_A8 + tiled ACCUM/REDUCE/FINAL + FP32_MAC Linear (interleaved DMA; cross-engine front/epilogue pipeline)";
     }
     if (options_.backend == "cmodel") {
       return "driver/CModel NPU templates + C++ control";
