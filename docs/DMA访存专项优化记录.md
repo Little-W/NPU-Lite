@@ -535,3 +535,22 @@ golden，日志为 `.work/logs/qwen25_soc_mqr4_v3_ddr_timing_20260913.log`。
 该用例测得 `dma_matrix_overlap_cycles=0`。这不是硬件并行能力的正向结果，而是下一步编译器
 调度需要消除的串行证据：完整模型应预填充命令 FIFO，以事件依赖约束真实数据边，同时让下一
 tile/Linear 的 DDR read 与当前 Matrix/Complex 执行重叠。
+
+## 28. MQR4 激活组和跨输出 tile 驻留
+
+同一 Linear 的所有 N tile 使用同一条 per-token A8 activation。旧控制器每个 tile 都重新读取
+每个 128-element group 的 A8 数据并计算 $\sum_i q^A_i$，仅用于 affine W4 zero-point 修正；
+Direct 阵列随后又读取相同 A 数据完成实际 MAC。新控制器在 `first_tile` 时把每组 INT32 和写入
+64×32-bit 简单双端 RAM，后续 tile 在 K 相同且 `first_tile=0` 时直接读取。`first_tile` 是编译器
+显式给出的 Linear generation 边界，因此 L1 地址复用不会误命中旧模型数据。
+
+`K=256,N=17` RTL 对照中，首个 16-column ACCUM 保持 **653 cycle**；第二个 1-column 尾 tile
+从基线 **470 cycle** 降为 **376 cycle**，减少 94 cycle（20.0%）。请求计数证明尾 tile 仍保留
+Direct MAC 必需的 32 个 A 请求周期，同时消除了另 32 个只服务组和的请求周期。MQR4 execute、
+profile stream 和 group pipeline 回归通过。
+
+`xc7a200t-3`、10 ns、0.2 ns uncertainty 的 fresh Matrix OOC 为 **76,324 LUT、60,826 FF、
+5 RAMB36、1 RAMB18、46 DSP，WNS +0.355 ns**。相对 compact-wide 基线增加 496 LUT、29 FF
+和 1 RAMB18，时序裕量不变。该缓存减少的是 L1 重读和 Matrix 尾部周期，不直接减少 DDR bytes；
+完整模型收益仍需在 CModel 估算器同步该驻留合同后复测。Matrix 面积仍超过 60k LUT，后续面积
+压缩不能删除这项已验证的数据复用语义。

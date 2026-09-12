@@ -35,7 +35,7 @@ module npu_matrix_mqr4_controller (
     STATE_COUNTS, STATE_FINAL,
     ACC_CHECK, PROF_HEAD, PROF_ENTRY, ACT_SUM, DIRECT_REQ, DIRECT_WAIT,
     PIPE_WAIT, PIPE_ABORT,
-    SCRATCH, ACC_PREP, ACC_MUL_REQ, ACC_MUL_WAIT, ACC_COMMIT,
+    SCRATCH, CACHE_SUM, ACC_PREP, ACC_MUL_REQ, ACC_MUL_WAIT, ACC_COMMIT,
     TILE_MAX_PREP, TILE_MAX_COMMIT,
     WIDE_LO, WIDE_HI, SHIFT_WR, SUM0, SUM1, SUM2, SUM3,
     ACC_COUNT_WR, ACC_FINISH,
@@ -96,6 +96,15 @@ module npu_matrix_mqr4_controller (
   logic [15:0] reduce_tile_q;
   logic [2:0] header_q;
   logic signed [31:0] activation_sum_q;
+  /* Every N tile of one Linear consumes the same quantized activation row.
+   * Retain its 128-element group sums after the first tile so later tiles do
+   * not rescan K bytes solely for affine zero-point correction.  first_tile
+   * is the generation boundary, so reuse never depends on an L1 address
+   * heuristic when the compiler reuses the activation scratch address. */
+  logic [31:0] activation_sum_cache_k_q;
+  logic activation_sum_cache_valid_q;
+  logic activation_sum_cache_hit_q;
+  logic [31:0] activation_sum_cache_rdata;
   logic signed [31:0] partial_q [0:15];
   logic [30:0] weight_multiplier_q [0:15];
   logic [7:0] weight_shift_q [0:15];
@@ -181,6 +190,15 @@ module npu_matrix_mqr4_controller (
     $signed(l1_rsp_rdata_i[47:40]) > 7 || l1_rsp_rdata_i[63:48] != 0;
   wire compact_has_entry1 =
     ({profile_rsp_q,1'b1} < {1'b0,profile_tile_cols_q});
+  wire signed [31:0] activation_beat_sum =
+    {{24{mem_rdata_q[7]}},mem_rdata_q[7:0]}+
+    {{24{mem_rdata_q[15]}},mem_rdata_q[15:8]}+
+    {{24{mem_rdata_q[23]}},mem_rdata_q[23:16]}+
+    {{24{mem_rdata_q[31]}},mem_rdata_q[31:24]}+
+    {{24{mem_rdata_q[39]}},mem_rdata_q[39:32]}+
+    {{24{mem_rdata_q[47]}},mem_rdata_q[47:40]}+
+    {{24{mem_rdata_q[55]}},mem_rdata_q[55:48]}+
+    {{24{mem_rdata_q[63]}},mem_rdata_q[63:56]};
   /* The descriptor limits this product to 38 groups by 16 columns.  Capture
    * that narrow count before descriptor validation reaches the profile
    * header, then use shifts for the 4/8-byte formats.  Keeping the original
@@ -215,6 +233,18 @@ module npu_matrix_mqr4_controller (
     .source_bytes_o(), .weights_bytes_o(), .profile_bytes_o(profile_bytes),
     .output_bytes_o(output_bytes), .activation_bytes_o(), .wide_bytes_o(),
     .state_bytes_o(), .summary_bytes_o(), .summary_stride_o()
+  );
+  npu_sync_sdp_ram #(.WIDTH(32), .DEPTH(64)) u_activation_sum_cache (
+    .clk_i(clk_i),
+    .write_valid_i(state_q == ACT_SUM && beat_q == 15),
+    .write_addr_i(group_q),
+    .write_data_i(activation_sum_q+activation_beat_sum),
+    .read_valid_i(state_q == PROF_ENTRY && profile_rsp_fire &&
+                  profile_rsp_q+5'd1 >= profile_beat_count_q &&
+                  activation_sum_cache_hit_q && !profile_error_q &&
+                  l1_rsp_status_i == 0 && !profile_entry_invalid),
+    .read_addr_i(group_q),
+    .read_data_o(activation_sum_cache_rdata)
   );
   /* verilator lint_on PINCONNECTEMPTY */
   generate
@@ -345,6 +375,9 @@ module npu_matrix_mqr4_controller (
       reduce_tile_q <= '0;
       header_q <= '0;
       activation_sum_q <= '0;
+      activation_sum_cache_k_q <= '0;
+      activation_sum_cache_valid_q <= 1'b0;
+      activation_sum_cache_hit_q <= 1'b0;
       tile_shift_q <= '0;
       summary_shift_q <= '0;
       global_shift_q <= '0;
@@ -508,6 +541,13 @@ module npu_matrix_mqr4_controller (
             status_q <= NPU_STATUS_BAD_DESC;
             state_q <= DONE;
           end else begin
+            activation_sum_cache_hit_q <=
+              !desc_first && activation_sum_cache_valid_q &&
+              activation_sum_cache_k_q == desc_k;
+            if (desc_first || activation_sum_cache_k_q != desc_k) begin
+              activation_sum_cache_valid_q <= 1'b0;
+              activation_sum_cache_k_q <= desc_k;
+            end
             group_q <= 0;
             column_q <= 0;
             tile_shift_q <= 0;
@@ -613,23 +653,19 @@ module npu_matrix_mqr4_controller (
             end else if (profile_rsp_q+5'd1 >= profile_beat_count_q) begin
               column_q <= 0;
               beat_q <= 0;
-              activation_sum_q <= 0;
-              mem_addr_q <= activation_addr+({14'd0,group_q}<<7);
-              mem_resume_q <= ACT_SUM;
-              state_q <= MEM_REQ;
+              if (activation_sum_cache_hit_q) begin
+                state_q <= CACHE_SUM;
+              end else begin
+                activation_sum_q <= 0;
+                mem_addr_q <= activation_addr+({14'd0,group_q}<<7);
+                mem_resume_q <= ACT_SUM;
+                state_q <= MEM_REQ;
+              end
             end
           end
         end
         ACT_SUM: begin
-          activation_sum_q <= activation_sum_q+
-            {{24{mem_rdata_q[7]}},mem_rdata_q[7:0]}+
-            {{24{mem_rdata_q[15]}},mem_rdata_q[15:8]}+
-            {{24{mem_rdata_q[23]}},mem_rdata_q[23:16]}+
-            {{24{mem_rdata_q[31]}},mem_rdata_q[31:24]}+
-            {{24{mem_rdata_q[39]}},mem_rdata_q[39:32]}+
-            {{24{mem_rdata_q[47]}},mem_rdata_q[47:40]}+
-            {{24{mem_rdata_q[55]}},mem_rdata_q[55:48]}+
-            {{24{mem_rdata_q[63]}},mem_rdata_q[63:56]};
+          activation_sum_q <= activation_sum_q+activation_beat_sum;
           if (beat_q == 15) begin
             if (context_after_scratch_q) begin
               column_q <= 0;
@@ -644,6 +680,13 @@ module npu_matrix_mqr4_controller (
             mem_resume_q <= ACT_SUM;
             state_q <= MEM_REQ;
           end
+        end
+        CACHE_SUM: begin
+          activation_sum_q <= activation_sum_cache_rdata;
+          if (context_after_scratch_q) begin
+            context_after_scratch_q <= 1'b0;
+            state_q <= ACC_PREP;
+          end else state_q <= DIRECT_REQ;
         end
         DIRECT_REQ: if (direct_task_ready_i) state_q <= DIRECT_WAIT;
         DIRECT_WAIT: if (direct_done_valid_i) begin
@@ -721,6 +764,8 @@ module npu_matrix_mqr4_controller (
               end
             if (column_q+SCALE_LANE_COUNT >= desc_tile_cols) begin
               if (group_q+1'b1 >= group_count_q) begin
+                if (!activation_sum_cache_hit_q)
+                  activation_sum_cache_valid_q <= 1'b1;
                 column_q <= 0;
                 tile_max_q <= 0;
                 state_q <= TILE_MAX_PREP;

@@ -184,6 +184,7 @@ matrix-mqr4-profile:
 		matrix/npu_matrix_mqr4_desc_decode.sv \
 		matrix/npu_matrix_mqr4_scale_mul.sv \
 		matrix/npu_matrix_mqr4_final_rne.sv \
+		../common/npu_sync_sdp_ram.sv \
 		matrix/npu_matrix_mqr4_controller.sv \
 		tb/tb_npu_matrix_mqr4_profile_stream.sv
 	$(OBJ_ROOT)/matrix-mqr4-profile/Vtb_npu_matrix_mqr4_profile_stream
@@ -196,6 +197,7 @@ matrix-mqr4-group-pipeline:
 		matrix/npu_matrix_mqr4_desc_decode.sv \
 		matrix/npu_matrix_mqr4_scale_mul.sv \
 		matrix/npu_matrix_mqr4_final_rne.sv \
+		../common/npu_sync_sdp_ram.sv \
 		matrix/npu_matrix_mqr4_controller.sv \
 		tb/tb_npu_matrix_mqr4_group_pipeline.sv
 	$(OBJ_ROOT)/matrix-mqr4-group-pipeline/Vtb_npu_matrix_mqr4_group_pipeline

@@ -50,6 +50,10 @@ module tb_npu_matrix_mqr4_engine;
   logic [32*64-1:0] panel_data_q;
   integer direct_task_count;
   integer pe_issue_count;
+  integer activation_sum_read_count;
+  integer activation_reads_after_first_tile;
+  integer first_accum_cycles;
+  integer second_accum_cycles;
   logic matrix_pe_issue;
   integer expected_dot [0:16];
   integer expected_shift;
@@ -159,6 +163,7 @@ module tb_npu_matrix_mqr4_engine;
       panel_data_q <= '0;
       direct_task_count <= 0;
       pe_issue_count <= 0;
+      activation_sum_read_count <= 0;
     end else begin
       if (panel_rsp_valid && panel_rsp_ready)
         panel_pending_q <= 1'b0;
@@ -186,6 +191,9 @@ module tb_npu_matrix_mqr4_engine;
         direct_task_count <= direct_task_count + 1;
       if (matrix_pe_issue)
         pe_issue_count <= pe_issue_count + 1;
+      if (l1_req_valid && l1_req_ready && !l1_req_write &&
+          l1_req_addr >= ACT_BASE && l1_req_addr < ACT_BASE+256)
+        activation_sum_read_count <= activation_sum_read_count + 1;
     end
   end
 
@@ -370,6 +378,10 @@ module tb_npu_matrix_mqr4_engine;
       $display("MQR4_PHASE_CYCLES version=%0d phase=%0d columns=%0d cycles=%0d",
                desc[7:0], desc['h58*8 +: 32], desc['h54*8 +: 32],
                cycle_count-start_cycle);
+      if (desc['h58*8 +: 32] == 1 && desc['h50*8 +: 32] == 0)
+        first_accum_cycles = cycle_count-start_cycle;
+      if (desc['h58*8 +: 32] == 1 && desc['h50*8 +: 32] == 16)
+        second_accum_cycles = cycle_count-start_cycle;
       @(posedge clk);
     end
   endtask
@@ -440,12 +452,28 @@ module tb_npu_matrix_mqr4_engine;
     submit_success(16);
     if (read_u32(STATE_BASE+48) != 1)
       $fatal(1,"first ACCUM did not publish count=1");
+    activation_reads_after_first_tile = activation_sum_read_count;
+    /* The wrapper-level single-beat handshake exposes two accepted request
+     * cycles per 64-bit read in this latency model: 16 beats/group, 2 groups. */
+    if (activation_reads_after_first_tile != 64)
+      $fatal(1,"first ACCUM activation-sum request cycles=%0d expected=64",
+             activation_reads_after_first_tile);
 
     load_tile(16,1);
     make_desc(1,16,1,2,WIDE1_BASE,SHIFT1_BASE);
     submit_success(1);
     if (read_u32(STATE_BASE+48) != 2)
       $fatal(1,"second ACCUM did not publish count=2");
+    /* The second tile still consumes one Direct-array A stream (32 accepted
+     * request cycles in this wrapper model).  The cached group sums remove
+     * the other 32 cycles that the original controller read solely for
+     * affine zero-point correction. */
+    if (activation_sum_read_count-activation_reads_after_first_tile != 32)
+      $fatal(1,"second ACCUM activation reads=%0d expected Direct-only=32",
+             activation_sum_read_count-activation_reads_after_first_tile);
+    if (second_accum_cycles >= first_accum_cycles)
+      $fatal(1,"cached ACCUM cycles=%0d did not improve first=%0d",
+             second_accum_cycles,first_accum_cycles);
 
     make_desc(2,0,16,3,WIDE0_BASE,SHIFT0_BASE);
     submit_success(2);
