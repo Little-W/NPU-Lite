@@ -898,7 +898,8 @@ npu_status_t npu_model_submit(npu_model_t *model,
     }
     model->tasks[free_slot].remaining_cycles = 0u;
     model->tasks[free_slot].matrix_accum_cycles =
-        request->cmd.engine == NPU_ENGINE_MATRIX
+        request->cmd.engine == NPU_ENGINE_MATRIX &&
+                request->cmd.opcode != NPU_MATRIX_MQR4_GEMM
             ? npu_matrix_accum_timing(
                   model, request->cmd.opcode,
                   &request->desc.matrix)

@@ -2565,3 +2565,25 @@ python3 soc/tools/lfm2_static_decode_ddr_image.py verify \
 - 该结果使用旧 MQR3 图，只作为功能和性能基线；不能替代 v20/MQR4、完整中文对话或三轮
   1024-token 验收。权威日志为
   `/media/proj_tmp/Transformer_NPU_soc_ddr_first_token/.work/logs/qwen25_soc_numeric_ddr_bc57eb9_local_20260912.log`。
+
+## 2026-09-12：MQR4/v20 CModel“你好”首 token 门禁
+
+- 固定使用包
+  `.work/qwen2_5_0_5b_int4/qwen25_mqr4_v20_bias_runtime.npu`，SHA-256 为
+  `2f46548b72eea36e6266fcc244abbd4357cc5d03e087e5ba4228e3ff8699b41e`。
+  CPU 与 CModel 都使用官方 sampling 参数：temperature 0.7、top-p 0.8、top-k 20、
+  repetition penalty 1.1、seed 42；输入“你好”，最多生成 1 token。
+- CModel 和 CPU 均生成 token ID `108386`，解码文本均为“你好”，停止标志均为 0，
+  context/KV 长度均为 30/30。该结果建立了同包、同 sampler 的首 token 精确一致性，
+  并验证对话入口实际选择 v20/MQR4，而非旧 MQR3。
+- CModel 首 token 墙钟为 269.939185421 s，CPU 为 35.318443302 s。CModel 共记录
+  720 条 layer profile（30 个 position × 24 层），层内累计 264.383533 s，其中
+  attention 为 32.863051 s，MLP 为 231.494457 s。
+- 本轮所有 layer profile 的 `rtl_cycles` 都为 0。这是负向接口证据：当前 native
+  `qwen25-cmodel-chat` 虽使用最新 MQR4 数值合同，仍由 C++ runtime 直接调用 golden
+  API，尚未从 opcode 48/Descriptor 静态路径执行，因此属于非 RTL 同构功能参考。
+  以当前墙钟外推 1,023 token 超过 76 小时，本轮不启动三轮长跑，也不声明 2.7
+  token/s 或 SoC 性能通过。
+- CModel 日志为
+  `.work/logs/qwen25_mqr4_v20_nihao_1token_{stdout,metrics}_20260912.log`；CPU 日志为
+  `.work/logs/qwen25_mqr4_v20_nihao_cpu_1token_{stdout,metrics}_20260912.log`。

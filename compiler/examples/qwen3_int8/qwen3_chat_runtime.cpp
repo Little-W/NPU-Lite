@@ -4078,15 +4078,39 @@ public:
     return produce_logits ? logits(values, rows) : std::vector<float>{};
   }
 
+  std::size_t position() const { return position_; }
+
 private:
   void dump_cpu_diagnostic_checkpoint(
       const char *stage, const std::vector<float> &values,
       std::size_t rows, std::size_t width, std::size_t layer) const {
     const char *directory = std::getenv("QWEN_CPU_DIAGNOSTIC_DIR");
-    if (directory == nullptr || directory[0] == '\0') return;
+    const char *hash_setting = std::getenv("QWEN_CPU_DIAGNOSTIC_HASH");
+    const bool emit_hash = hash_setting != nullptr &&
+        hash_setting[0] != '\0' && hash_setting[0] != '0';
+    if ((directory == nullptr || directory[0] == '\0') && !emit_hash) return;
     if (rows == 0U || width == 0U || values.size() != rows * width) {
       fail("cannot dump an invalid CPU diagnostic checkpoint");
     }
+    const float *source = values.data() + (rows - 1U) * width;
+    const std::size_t bytes = width * sizeof(float);
+    if (emit_hash) {
+      const auto *payload = reinterpret_cast<const std::uint8_t *>(source);
+      std::uint64_t hash = UINT64_C(14695981039346656037);
+      for (std::size_t index = 0U; index < bytes; ++index) {
+        hash ^= payload[index];
+        hash *= UINT64_C(1099511628211);
+      }
+      std::cerr << "QWEN_CPU_DIAGNOSTIC_HASH stage=" << stage
+                << " position=" << position_
+                << " rows=" << rows
+                << " width=" << width
+                << " layer=" << layer
+                << " fnv1a64=" << std::hex << std::setw(16)
+                << std::setfill('0') << hash << std::dec
+                << std::setfill(' ') << '\n' << std::flush;
+    }
+    if (directory == nullptr || directory[0] == '\0') return;
     std::ostringstream name;
     name << directory << '/' << stage << "_position" << position_
          << "_rows" << rows << "_layer" << layer << ".f32";
@@ -4096,8 +4120,6 @@ private:
       fail("cannot open CPU diagnostic checkpoint: " +
            std::string(std::strerror(errno)));
     }
-    const float *source = values.data() + (rows - 1U) * width;
-    const std::size_t bytes = width * sizeof(float);
     const std::uint8_t *payload =
         reinterpret_cast<const std::uint8_t *>(source);
     std::size_t written = 0U;
@@ -4604,8 +4626,8 @@ public:
         !package_.config().composition_bound_quant_reference) {
       fail("Qwen2.5 CPU validation requires a composition-bound quantized package; rebuild the package");
     }
-    if (options_.do_sample && options_.backend != "cpu") {
-      fail("sampled decoding is currently limited to the CPU reference backend; NPU deployments must use the hardware token-selection path");
+    if (options_.do_sample && options_.backend == "rtl_sim") {
+      fail("sampled RTL decoding requires the hardware token-selection path");
     }
     reset_messages();
   }
@@ -4711,6 +4733,7 @@ public:
           ? options_.max_new_tokens
           : std::min(options_.max_new_tokens, teacher_force_ids.size());
       std::size_t generated_tokens = 0;
+      auto token_wall_start = wall_start;
       const std::uint32_t think_start = package_.config().has_thinking_tokens
           ? package_.token_id("<think>") : 0U;
       const std::uint32_t think_end = package_.config().has_thinking_tokens
@@ -4729,11 +4752,27 @@ public:
           std::cerr << "QWEN_CHAT_TOKEN_TRACE index=" << index
                     << " token_id=" << token << '\n';
         }
-        if (detail::generation_token_is_terminal(
+        const bool terminal = detail::generation_token_is_terminal(
                 token, package_.config().stop_ids[0],
                 package_.config().stop_ids[1], package_.config().im_end,
                 think_start, think_end, options_.enable_thinking,
-                package_.config().has_thinking_tokens)) {
+                package_.config().has_thinking_tokens);
+        const auto token_wall_stop = std::chrono::steady_clock::now();
+        const char *metric_setting = std::getenv("QWEN_CHAT_TOKEN_METRIC");
+        if (metric_setting != nullptr && metric_setting[0] != '\0' &&
+            metric_setting[0] != '0') {
+          const double token_wall_seconds = std::chrono::duration<double>(
+              token_wall_stop - token_wall_start).count();
+          std::cerr << "QWEN_CHAT_TOKEN_METRIC index=" << index
+                    << " token_id=" << token
+                    << " terminal=" << (terminal ? 1 : 0)
+                    << " context_tokens=" << cached_tokens_.size()
+                    << " kv_tokens=" << session_->position()
+                    << " wall_seconds=" << std::fixed << std::setprecision(9)
+                    << token_wall_seconds << std::defaultfloat
+                    << '\n' << std::flush;
+        }
+        if (terminal) {
           break;
         }
         const std::string piece = tokenizer_.decode_token(token);
@@ -4750,6 +4789,7 @@ public:
           }
         }
         if (index + 1U < generation_limit) {
+          token_wall_start = std::chrono::steady_clock::now();
           logits = session_->forward({token});
           cached_tokens_.push_back(token);
         }
