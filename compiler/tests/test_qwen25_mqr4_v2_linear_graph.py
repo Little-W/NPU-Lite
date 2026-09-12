@@ -37,6 +37,10 @@ class Qwen25Mqr4V2LinearGraphTests(unittest.TestCase):
         self.assertFalse(metadata["mqr3_fallback"])
         self.assertEqual(metadata["required_command_fields"], [48, 50])
         self.assertLessEqual(metadata["max_l1_end"], 1 << 20)
+        self.assertEqual(document["tensors"]["mqr4v2.layer0.q_proj.weight_0"]["addr"],
+                         graph.L1_LAYOUT["weight"])
+        self.assertEqual(document["tensors"]["mqr4v2.layer0.q_proj.weight_1"]["addr"],
+                         graph.L1_LAYOUT["weight_alt"])
         self.assertEqual(metadata["output_scratch_bytes"], 64)
         self.assertTrue(metadata["performance_baseline_only"])
         self.assertFalse(metadata["performance_target_validated"])

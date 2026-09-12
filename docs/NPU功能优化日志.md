@@ -3119,3 +3119,17 @@ bit-exact 用例，二者均经过真实 8 物理 PE Direct 子任务。CModel �
   状态 129,042 cycles；Direct PE 活跃槽为 28,928/28,928，空间利用率 100%。这项优化确认了
   当前单 scale 通路仍是整 token 性能风险，后续需要在综合面积和 100 MHz 时序约束下评估多 lane
   或复用 PE 加法链，不能仅依据单 Linear 的 20.47% 改善宣称达到 2.1 token/s。
+
+### MQR4 tile 权重与 profile 双缓冲预取
+
+- MQR4 v2 Linear 图增加第二组 L1 weight/profile staging 区。偶数 tile 使用主缓冲，奇数
+  tile 使用备用缓冲；同一缓冲只有在 Matrix 完成对 `tile-2` 的消费后才能被 DMA 覆盖。
+- 依赖关系改为：首个 tile 的 Matrix 同时等待 DYNAMIC_A8 和本 tile profile；后续 Matrix
+  同时等待前一 tile Matrix 与本 tile profile。这样 DMA 可在 Matrix 计算 tile `t` 时搬运
+  tile `t+1`，同时保持 ACCUM 的 M4TS 状态顺序与 L1 生命周期正确。
+- 最大 down-projection 的备用 weight/profile 区分别为 38 KiB 与 4,928 B；固定地址终点
+  `0x42b40`，仍低于 1 MiB L1 上限。该修改不改变命令数量、W4 字节、profile 数值或 Matrix
+  descriptor，仅改变 L1 地址和事件依赖。
+- `test_awq_w4a8_lowering` 与 `test_qwen25_mqr4_v2_linear_graph` 共 15 项通过，覆盖双缓冲地址、
+  tile-1 提前搬运依赖以及 24 层图编译。周期收益须在完整 MQR4 主图完成物理链接后用 DDR
+  timing SoC 回归量化，当前不把结构并行能力写成已达到 token/s 目标。

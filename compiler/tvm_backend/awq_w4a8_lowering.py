@@ -204,6 +204,8 @@ def build_mqr4_v2_tiled_document(
     state_l1: int, codes_l1: int, wide_l1: int,
     shifts_l1: int, summaries_l1: int, output_l1: int,
     output_scale_l1: int,
+    weight_l1_alt: int | None = None,
+    profile_l1_alt: int | None = None,
 ) -> dict[str, Any]:
     """Create an assembler-ready, explicit-DMA MQR4 v2 M=1 graph.
 
@@ -236,6 +238,11 @@ def build_mqr4_v2_tiled_document(
     if not capacity["fits_one_mib"]:
         raise QuantizationContractError("MQR4 v2 tile-local working set exceeds 1 MiB L1")
     resident_wide = capacity["resident_fits_one_mib"] != 0
+    if (weight_l1_alt is None) != (profile_l1_alt is None):
+        raise QuantizationContractError(
+            "MQR4 v2 weight/profile alternate buffers must be configured together"
+        )
+    double_buffer = weight_l1_alt is not None
     tensors: dict[str, dict[str, Any]] = {}
 
     def tensor(key: str, address: int, space: str, dtype: str, size: int) -> None:
@@ -258,14 +265,24 @@ def build_mqr4_v2_tiled_document(
     for tile in range(tiles):
         columns = min(16, n - tile * 16)
         base = tile * 16
+        tile_weight_l1 = (
+            int(weight_l1_alt) if double_buffer and tile & 1 else weight_l1
+        )
+        tile_profile_l1 = (
+            int(profile_l1_alt) if double_buffer and tile & 1 else profile_l1
+        )
         tensor(f"weight_ddr_{tile}_bytes", weight_ddr + tile * groups * 1024,
                "ddr", "int8", groups * 1024)
-        tensor(f"weight_l1_{tile}_bytes", weight_l1, "l1", "int8", groups * 1024)
-        tensor(f"weight_{tile}", weight_l1, "l1", "int4", groups * 1024)
+        tensor(f"weight_l1_{tile}_bytes", tile_weight_l1,
+               "l1", "int8", groups * 1024)
+        tensor(f"weight_{tile}", tile_weight_l1,
+               "l1", "int4", groups * 1024)
         tensor(f"profile_ddr_{tile}_bytes", profile_ddr + profile_offsets[tile],
                "ddr", "int8", profile_tile_bytes[tile])
-        tensor(f"profile_l1_{tile}_bytes", profile_l1, "l1", "int8", profile_tile_bytes[tile])
-        tensor(f"profile_{tile}", profile_l1, "l1", "int4", profile_tile_bytes[tile])
+        tensor(f"profile_l1_{tile}_bytes", tile_profile_l1,
+               "l1", "int8", profile_tile_bytes[tile])
+        tensor(f"profile_{tile}", tile_profile_l1,
+               "l1", "int4", profile_tile_bytes[tile])
         tile_wide_l1 = wide_l1 + base * 16 if resident_wide else wide_l1
         tile_shifts_l1 = shifts_l1 + base if resident_wide else shifts_l1
         tensor(f"wide_{tile}", tile_wide_l1,
@@ -309,6 +326,7 @@ def build_mqr4_v2_tiled_document(
                                "rows": 1, "length": k}},
     })
     previous = f"{name}_dynamic_a8"
+    buffer_consumer: list[str | None] = [None, None]
     def matrix_phase(phase_name: str, tile: int, descriptor_index: int,
                      depends: list[str]) -> dict[str, Any]:
         base = tile * 16
@@ -335,11 +353,23 @@ def build_mqr4_v2_tiled_document(
 
     for tile in range(tiles):
         columns = min(16, n - tile * 16)
+        buffer_index = tile & 1
         for suffix, count in (("weight", groups * 1024),
                               ("profile", profile_tile_bytes[tile])):
+            if double_buffer and suffix == "weight":
+                # Both panel banks become available with the state image.  A
+                # bank may be refilled only after Matrix has consumed tile-2.
+                # Placing tile+1 DMA after tile Matrix in command order lets
+                # the independent DMA and Matrix engines run concurrently.
+                dma_dependencies = [
+                    buffer_consumer[buffer_index]
+                    or f"{name}_dma_state"
+                ]
+            else:
+                dma_dependencies = [previous]
             op = {
                 "name": f"{name}_dma_{suffix}_{tile}", "engine": "dma",
-                "opcode": "COPY_1D", "depends_on": [previous],
+                "opcode": "COPY_1D", "depends_on": dma_dependencies,
                 "fields": {"common": {
                     "src0": f"{suffix}_ddr_{tile}_bytes",
                     "dst": f"{suffix}_l1_{tile}_bytes"},
@@ -348,6 +378,14 @@ def build_mqr4_v2_tiled_document(
             operations.append(op)
             previous = op["name"]
         operations.append(matrix_phase("accum", tile, 1 + tile, [previous]))
+        if double_buffer:
+            matrix_dependencies = [previous]
+            if tile == 0:
+                matrix_dependencies.append(f"{name}_dynamic_a8")
+            else:
+                matrix_dependencies.append(f"{name}_accum_{tile - 1}")
+            operations[-1]["depends_on"] = matrix_dependencies
+            buffer_consumer[buffer_index] = f"{name}_accum_{tile}"
         previous = f"{name}_accum_{tile}"
         if not resident_wide:
             for suffix, count in (("wide", columns * 16), ("shifts", columns)):

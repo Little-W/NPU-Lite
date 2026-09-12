@@ -656,6 +656,7 @@ class AwqW4A8LoweringTests(unittest.TestCase):
             codes_l1=0x14100, wide_l1=0x15000,
             shifts_l1=0x15200, summaries_l1=0x15300,
             output_l1=0x15400, output_scale_l1=0x15500,
+            weight_l1_alt=0x18000, profile_l1_alt=0x1A000,
         )
         self.assertEqual(document["tensors"]["output_0"]["region_bytes"], 64)
         self.assertEqual(
@@ -708,6 +709,15 @@ class AwqW4A8LoweringTests(unittest.TestCase):
                         names.index("n17k256_reduce_0"))
         self.assertLess(names.index("n17k256_reduce_0"),
                         names.index("n17k256_final_0"))
+        by_name = {item["name"]: item for item in document["operations"]}
+        self.assertEqual(document["tensors"]["weight_0"]["addr"], 0x10000)
+        self.assertEqual(document["tensors"]["weight_1"]["addr"], 0x18000)
+        self.assertEqual(document["tensors"]["profile_0"]["addr"], 0x12000)
+        self.assertEqual(document["tensors"]["profile_1"]["addr"], 0x1A000)
+        self.assertEqual(by_name["n17k256_dma_weight_1"]["depends_on"],
+                         ["n17k256_dma_state"])
+        self.assertEqual(set(by_name["n17k256_accum_1"]["depends_on"]),
+                         {"n17k256_dma_profile_1", "n17k256_accum_0"})
 
 
 if __name__ == "__main__":

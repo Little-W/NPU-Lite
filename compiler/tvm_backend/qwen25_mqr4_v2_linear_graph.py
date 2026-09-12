@@ -56,6 +56,11 @@ L1_LAYOUT = {
     "summary": 0x34E80,
     "output": 0x37480,
     "output_scale": 0x374C0,
+    # A second weight/profile bank lets DMA fill tile t+1 while the Matrix
+    # engine consumes tile t.  The largest down-projection panel pair uses
+    # less than 88 KiB and remains well inside the 1 MiB L1 contract.
+    "weight_alt": 0x38000,
+    "profile_alt": 0x41800,
 }
 
 
@@ -216,6 +221,8 @@ def build_decoder_linear_document(
             shifts_l1=L1_LAYOUT["shift"], summaries_l1=L1_LAYOUT["summary"],
             output_l1=L1_LAYOUT["output"],
             output_scale_l1=L1_LAYOUT["output_scale"],
+            weight_l1_alt=L1_LAYOUT["weight_alt"],
+            profile_l1_alt=L1_LAYOUT["profile_alt"],
         )
         window_base = DDR_BASES["weight"] + weight_window * GADDR_WINDOW_BYTES
         for tensor_name, tensor in fragment["tensors"].items():
@@ -282,6 +289,8 @@ def build_decoder_linear_document(
         L1_LAYOUT["summary"] + ((4864 + 15) // 16) * 32,
         L1_LAYOUT["output"] + MQR4_V2_DIRECT_SCRATCH_BYTES,
         L1_LAYOUT["output_scale"] + 4,
+        L1_LAYOUT["weight_alt"] + 38 * 1024,
+        L1_LAYOUT["profile_alt"] + 64 + 38 * 16 * 8,
     )
     if max_l1_end > L1_BYTES:
         raise Qwen25Mqr4V2GraphError("fixed MQR4 v2 scratch exceeds 1 MiB L1")
