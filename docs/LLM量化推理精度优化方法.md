@@ -36,7 +36,8 @@ artifact 的 expected token 均为 `49653`，程序周期为 87,821,021，对应
 | 短事实保持 | v20 三轮输出“已记住。”、`314159`、`Qwen 314159` | 通过 |
 | 开放三轮中文对话 | v20 第三轮发生重复模板 | 未通过 |
 | CModel 单位置速度 | 旧周期模型 36,147,372 cycle，2.76645 token/s | 待按最新 Complex 时序重测 |
-| CModel 完整对话 | v20/MQR4 对话入口尚未完成 1 MiB 分片闭环 | 未完成 |
+| CModel v20 首 token | “你好”→token `108386`/文字“你好”，与 CPU 同包精确一致 | 功能通过，周期未建模 |
+| CModel 完整对话 | 1 MiB MQR4 v2 分片与非零周期闭环尚未完成 | 未完成 |
 | SoC DDR 首 token | 旧 MQR3 actual=expected=`49653`；87,821,021 程序周期 | 功能通过，性能未达标 |
 | SoC 三轮 1024-token 平均速度 | 尚无完整测量 | 未完成 |
 
@@ -303,6 +304,14 @@ v20 三轮事实输出分别为“已记住。”、`314159` 和 `Qwen 314159`�
 | staged SoC | 49,660,750 | 2.0137 | 非 Linear 输入离线采集 | 不能作为整图验收 |
 | 完整 DDR SoC 首 token | 87,821,021 | 1.13868 | 旧 MQR3、24 层连续数值图 | actual=expected=`49653`，功能通过 |
 
+v20/MQR4 对话入口已在同一量化包、官方 sampling 和 seed 42 下完成一次“你好”首 token。
+CModel 与同步 CPU 量化后端均生成 token `108386`，解码文字均为“你好”，context/KV 都推进到
+30/30，说明首 token 数值与会话状态一致。CModel host wall 为 269.939 s，CPU 为 35.318 s；
+CModel 共记录 720 条 layer profile，累计 layer wall 264.384 s，其中 attention 为 32.863 s、
+MLP 为 231.494 s。当前这条 direct MQR4 API 路径每层 `rtl_cycles=0`，所以该 wall time 只能用于
+定位软件执行开销，不能换算为 100 MHz token/s，也不能作为 2.7 token/s 达标证据。下一步必须
+使用持久 CModel/L1/DDR artifact 并接入静态任务周期累计。
+
 最新 CModel position-0 的阶段计数为：DMA active 34,838,658 cycle、Matrix MAC active
 8,274,432 cycle、Complex active 353,747 cycle、DDR read 258,581,888 byte。active 计数
 可以重叠，不能直接求和。按总周期归一化，DMA active 为 96.38%，Matrix MAC active 为
@@ -413,6 +422,8 @@ token，平均不低于 2 token/s，并以单 token 2.1 token/s 作为优化目�
 - v20 开放三轮：远端 `.work/logs/qwen25_cpu_v20_bias_runtime_open_three_turn_1023_remote_20260912.log`；
 - 已完成 SoC DDR 首 token：`/media/proj_tmp/Transformer_NPU_soc_ddr_first_token/.work/logs/qwen25_soc_numeric_ddr_bc57eb9_local_20260912.log`；
 - Python AWQ CPU 两 token 流式参考：远端 `.work/logs/qwen25_python_awq_cpu_nihao_two_token_stream_20260912.log`；
+- v20 MQR4 首 token：远端 `.work/logs/qwen25_mqr4_v20_nihao_1token_{stdout,metrics}_20260912.log`；
+- 同包 CPU 首 token：远端 `.work/logs/qwen25_mqr4_v20_nihao_cpu_1token_{stdout,metrics}_20260912.log`；
 - 详细实验历史：[LLM量化推理优化.md](LLM量化推理优化.md)；
 - 周期演进：[Qwen2.5-0.5B计算耗时与性能缺口分析.md](Qwen2.5-0.5B计算耗时与性能缺口分析.md)；
 - 硬件差距：[Qwen2.5-W4A8硬件映射与性能风险审查.md](Qwen2.5-W4A8硬件映射与性能风险审查.md)。
