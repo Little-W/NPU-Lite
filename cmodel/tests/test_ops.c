@@ -284,8 +284,14 @@ static int test_dma_burst_timing(void)
     uint64_t burst64_cycles;
     uint64_t burst16_cycles;
     uint64_t page_split_cycles;
+    uint64_t serialized_burst64_cycles;
+    uint64_t serialized_burst16_cycles;
+    uint64_t serialized_page_split_cycles;
     uint64_t l1_to_ddr_burst64_cycles;
     uint64_t l1_to_ddr_burst16_cycles;
+    uint64_t serialized_progress;
+    uint64_t lookahead_progress;
+    uint32_t byte_index;
 
     npu_config_reference(&config);
     config.ddr_read_latency = 5u;
@@ -316,16 +322,41 @@ static int test_dma_burst_timing(void)
     request.desc.dma = desc;
     page_split_cycles = npu_estimate_task_cycles(&test_model, &request);
 
+    /* A descriptor may disable the second ordered AR.  This is the exact
+     * pre-lookahead timing baseline for the same addresses and payload. */
+    desc.max_outstanding = 1u;
+    desc.src_addr = 0x2000u;
+    desc.burst_beats = 64u;
+    request.desc.dma = desc;
+    serialized_burst64_cycles =
+        npu_estimate_task_cycles(&test_model, &request);
+    desc.burst_beats = 16u;
+    request.desc.dma = desc;
+    serialized_burst16_cycles =
+        npu_estimate_task_cycles(&test_model, &request);
+    desc.burst_beats = 64u;
+    desc.src_addr = 0xff0u;
+    request.desc.dma = desc;
+    serialized_page_split_cycles =
+        npu_estimate_task_cycles(&test_model, &request);
+
     /*
      * 1,024 bytes are 128 beats.  With the configured five-cycle read
      * latency, the streaming RTL overlaps AXI response, FIFO, L1 write and
-     * element cursor stages.  The aligned transfer needs two 64-beat bursts
-     * (143 total cycles); a 16-beat limit needs eight (179 cycles).  Starting
-     * at 0xff0 forces an extra burst at the 4 KiB boundary (149 cycles).
+     * element cursor stages.  One lookahead slot groups two bursts into an
+     * issue window: aligned 64-beat traffic drops from 143 to 137 cycles;
+     * 16-beat traffic drops from 179 to 155.  Starting at 0xff0 produces
+     * three bursts, so one remains serialized and drops from 149 to 143.
      */
-    TEST_CHECK(burst64_cycles == 143u);
-    TEST_CHECK(burst16_cycles == 179u);
-    TEST_CHECK(page_split_cycles == 149u);
+    TEST_CHECK(burst64_cycles == 137u);
+    TEST_CHECK(burst16_cycles == 155u);
+    TEST_CHECK(page_split_cycles == 143u);
+    TEST_CHECK(serialized_burst64_cycles == 143u);
+    TEST_CHECK(serialized_burst16_cycles == 179u);
+    TEST_CHECK(serialized_page_split_cycles == 149u);
+    TEST_CHECK(burst64_cycles < serialized_burst64_cycles);
+    TEST_CHECK(burst16_cycles < serialized_burst16_cycles);
+    TEST_CHECK(page_split_cycles < serialized_page_split_cycles);
     TEST_CHECK(burst64_cycles < burst16_cycles);
     TEST_CHECK(page_split_cycles > burst64_cycles);
 
@@ -350,6 +381,32 @@ static int test_dma_burst_timing(void)
     TEST_CHECK(l1_to_ddr_burst64_cycles ==
                l1_to_ddr_burst16_cycles);
     TEST_CHECK(l1_to_ddr_burst64_cycles > burst16_cycles);
+
+    /* max_outstanding changes only the timing contract.  Both modes must
+     * execute the same bytes in the same order. */
+    for (byte_index = 0u; byte_index < 1024u; byte_index++) {
+        test_ddr[0x2000u + byte_index] =
+            (uint8_t)((byte_index * 29u + 7u) & 0xffu);
+    }
+    desc = test_dma_base();
+    desc.src_addr = 0x2000u;
+    desc.dst_addr = 0x1000u;
+    desc.src_region_bytes = 1024u;
+    desc.dst_region_bytes = 1024u;
+    desc.shape[0] = 1024u;
+    desc.burst_beats = 64u;
+    desc.max_outstanding = 1u;
+    TEST_CHECK_STATUS(npu_dma_execute(&test_model, NPU_DMA_COPY_1D,
+                                      &desc, &serialized_progress),
+                      NPU_STATUS_SUCCESS);
+    desc.dst_addr = 0x1400u;
+    desc.max_outstanding = NPU_REF_DMA_OUTSTANDING;
+    TEST_CHECK_STATUS(npu_dma_execute(&test_model, NPU_DMA_COPY_1D,
+                                      &desc, &lookahead_progress),
+                      NPU_STATUS_SUCCESS);
+    TEST_CHECK(serialized_progress == 1024u);
+    TEST_CHECK(lookahead_progress == serialized_progress);
+    TEST_CHECK(memcmp(&test_l1[0x1000u], &test_l1[0x1400u], 1024u) == 0);
     return 0;
 }
 

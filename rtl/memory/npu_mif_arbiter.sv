@@ -164,7 +164,14 @@ module npu_mif_arbiter (
         end
       end
 `endif
-      if (request_fire) begin
+      /* A returning R beat may coincide with acceptance of the DMA's one
+       * following burst.  Account both events in one assignment so the new
+       * burst cannot be lost when the first burst is already returning. */
+      if (request_fire && response_fire && active_q) begin
+        responses_remaining_q <= responses_remaining_q +
+          {2'b00, mif_req_burst_len_o};
+        dma_prefetch_q <= 1'b1;
+      end else if (request_fire) begin
         if (!active_q) begin
           active_q <= 1'b1;
           owner_q <= grant_client1;
@@ -178,9 +185,7 @@ module npu_mif_arbiter (
             {2'b00, mif_req_burst_len_o} + 10'd1;
           dma_prefetch_q <= 1'b1;
         end
-      end
-
-      if (response_fire) begin
+      end else if (response_fire) begin
         if (response_is_last) begin
           active_q <= 1'b0;
           responses_remaining_q <= 10'd0;

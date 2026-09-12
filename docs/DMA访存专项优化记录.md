@@ -417,3 +417,36 @@ CModel 包由 509 条命令缩减为 285 条；模型周期从 416,922 降至 11
 299,152（-71.75%）。896 个 INT16 输出和动态 output scale 与独立标量 golden 仍逐位
 一致。该数据只代表一个真实 Linear；完整 token 还需计入其他 Linear、Complex、Attention、
 KV cache 和调度重叠，不能据此单独宣称达到最终 token/s。
+
+## 23. DDR→L1 双 AR lookahead 合同与并发边界
+
+DDR→L1 连续快路径已经实现一条 following-burst lookahead：当前 burst 的 R 数据流入
+两项返回 FIFO 时，DMA 可以提前提交下一笔合法 AR。两笔请求使用同一 AXI ID `0`，因此
+返回仍按请求顺序；datapath 只在两笔 burst 全部写入 L1 后一次推进实际完成 beat 数。
+下一笔 burst 会重新检查 row、source/destination region 和 4 KiB 页边界，不能把跨边界
+流量错误合并。硬件最多保存当前和下一笔两个 burst，第三笔请求必须等待。
+
+本轮补齐了此前缺少的并发门禁，并修复一个同拍边界：MIF arbiter 在接受第二笔 AR 的同一
+周期也可能消费第一笔 R。原来两个非阻塞赋值会让 response decrement 覆盖新 burst 的 beat
+增量，极端情况下会提前释放 response owner。现在同拍请求/响应用一次净增量更新
+`responses_remaining`。回归明确在**任何 R 返回前**接受 `4-beat + 3-beat` 两笔 AR，逐拍核验
+七个返回数据的顺序和两个 `RLAST` 边界；另一个 arbiter 用例覆盖第二笔请求与第一拍 R 同拍，
+并证明 program client 在四拍全部返回前无法抢占 owner。读事务结束后的单拍写仍按原顺序完成。
+
+CModel 精确周期测试把相同 1024-byte payload 的 `max_outstanding=1` 作为串行基线，确认只在
+descriptor 与 MIF 都允许至少两个 outstanding 时应用双 AR 公式：
+
+| burst 上限/地址 | 串行 AR | 一条 lookahead | 减少 |
+| --- | ---: | ---: | ---: |
+| 64 beat，4 KiB 对齐 | 143 cycle | **137 cycle** | 6 cycle |
+| 16 beat，4 KiB 对齐 | 179 cycle | **155 cycle** | 24 cycle |
+| 64 beat，从 `0xff0` 起、跨页 | 149 cycle | **143 cycle** | 6 cycle |
+
+完整 position-0 历史基准保持输出 token `49653` 和输出 SHA-256
+`ad96433c7fc22b2b41436617a2185a32e7a7ae6c2474bebb371cb25cb8a139af` 不变，总周期由
+37,802,703 降为 36,144,657，100 MHz 估算由 2.645313 提升到 2.766661 token/s。该数字来自
+旧 MQR3 图，只证明 DMA 合同的正向收益；MQR4 全图仍须单独重新测量，不能沿用这个 token/s。
+
+这项修改没有改变 AXI AW/W/B 端口或写事务数值语义，但当前 `npu_axi_mif_master` 的单一事务
+状态机仍会在活动读期间拒绝写请求。因此现状不能表述为“同一 MIF 上读写真正同时进行”；若
+MQR4 要把结果写回与下一块权重读取完全重叠，后续仍需拆成独立读/写请求队列及 response owner。

@@ -2904,3 +2904,17 @@ state。由于 `32767<<114` 的数学结果超过 128 bit，RTL/CModel 对 `shif
 bit-exact 用例，二者均经过真实 8 物理 PE Direct 子任务。CModel 的 monolithic golden 与 tiled
 `ACCUM/REDUCE/FINAL` 对同一高幅输入逐元素一致；全量 CModel 中 `matrix_mqr4` 通过，仍只有既有
 `test_ops.c:559` DMA timing 断言失败。
+
+## 2026-09-12：DMA 双 AR 同拍计数修复与精确周期门禁
+
+- 主线已有的 DDR→L1 lookahead 保持一条后继 burst、同 AXI ID 有序返回和最多两笔 AR。
+  本轮发现 MIF arbiter 在“接受第二 burst”与“消费第一 burst 的 R beat”同拍时会由后一个
+  非阻塞赋值覆盖新增 response 数量，可能提前释放 owner；现按净增量一次更新计数。
+- 新增 AXI MIF 定向回归，在第一拍 R 返回前接受 `4+3` beat 两笔 AR，逐拍核验七拍数据顺序、
+  两个 `RLAST`、第三请求拒绝和读后写完成。arbiter 回归覆盖 lookahead request/R response
+  同拍，并确认其他 client 在全部四拍返回前不能抢占。
+- CModel DMA 周期门禁补上 `max_outstanding=1` 串行对照。1024-byte copy 的 64-beat、
+  16-beat 与跨页用例分别验证 `143→137`、`179→155`、`149→143` cycle；完整 44 项
+  CModel 回归由此前遗留的 DMA timing 断言失败恢复为全部通过。
+- 本项不触碰 MQR4 Matrix controller、external descriptor loader、1 MiB L1 或模型编译器。
+  当前单 MIF master 仍按事务串行读写，真正的结果写回/权重读取全双工仍是后续独立工作。

@@ -162,6 +162,60 @@ module tb_npu_mif_arbiter;
     c1_req_valid = 1'b0;
     send_response(64'h3333, NPU_MEM_OK, 1'b1);
 
+    /* DMA may accept one following burst while the first response is
+     * returned in the same cycle.  The response count must include both
+     * bursts, preserve client-0 ownership and reject client 1 until all four
+     * ordered beats have been consumed. */
+    c0_req_burst_len = 8'd1;
+    c0_req_addr = 48'h3000;
+    c0_req_valid = 1'b1;
+    wait (c0_req_ready);
+    @(posedge clk);
+    @(negedge clk);
+    c0_req_valid = 1'b0;
+
+    c0_req_addr = 48'h3010;
+    c0_req_valid = 1'b1;
+    mif_rsp_rdata = 64'h4444;
+    mif_rsp_status = NPU_MEM_OK;
+    mif_rsp_valid = 1'b1;
+    #1;
+    if (!c0_req_ready || !c0_rsp_valid || c1_rsp_valid ||
+        c0_rsp_rdata != 64'h4444) begin
+      $fatal(1, "simultaneous DMA lookahead/response handshake failed");
+    end
+    @(posedge clk);
+    @(negedge clk);
+    c0_req_valid = 1'b0;
+    mif_rsp_valid = 1'b0;
+
+    c1_req_valid = 1'b1;
+    fork
+      send_response(64'h5555, NPU_MEM_OK, 1'b0);
+    join
+    if (c1_req_ready)
+      $fatal(1, "client 1 acquired MIF before third ordered DMA beat");
+    fork
+      send_response(64'h6666, NPU_MEM_OK, 1'b0);
+    join
+    if (c1_req_ready)
+      $fatal(1, "client 1 acquired MIF before final ordered DMA beat");
+    fork
+      send_response(64'h7777, NPU_MEM_OK, 1'b0);
+    join
+    if (!c1_req_ready) begin
+      @(posedge clk);
+      #1;
+    end
+    if (!c1_req_ready)
+      $fatal(1, "ordered DMA lookahead did not release MIF ownership");
+
+    /* Consume the waiting client-1 request before the address-error case. */
+    @(posedge clk);
+    @(negedge clk);
+    c1_req_valid = 1'b0;
+    send_response(64'h8888, NPU_MEM_OK, 1'b1);
+
     /* An internally rejected burst has exactly one ADDR response. */
     c0_req_burst_len = 8'd3;
     c0_req_valid = 1'b1;
@@ -182,8 +236,8 @@ module tb_npu_mif_arbiter;
     end
 
 `ifdef NPU_MIF_TELEMETRY
-    if ((dut.mif_telemetry_client0_request_count_q != 64'd2) ||
-        (dut.mif_telemetry_client1_request_count_q != 64'd1) ||
+    if ((dut.mif_telemetry_client0_request_count_q != 64'd4) ||
+        (dut.mif_telemetry_client1_request_count_q != 64'd2) ||
         (dut.mif_telemetry_owner0_active_cycle_count_q == 64'd0) ||
         (dut.mif_telemetry_owner1_active_cycle_count_q == 64'd0) ||
         (dut.mif_telemetry_client1_wait_cycle_count_q == 64'd0)) begin
