@@ -1267,7 +1267,7 @@ static int mqr4_test_rms_a8_descriptor(void)
     TEST_CHECK(request.desc.complex.function == NPU_FUNC_RMS_A8);
     TEST_CHECK(request.desc.complex.src2.addr == state_addr);
     TEST_CHECK(request.desc.complex.quant_params_addr == params_addr);
-    TEST_CHECK(npu_estimate_task_cycles(&mqr4_test_model, &request) == 86u);
+    TEST_CHECK(npu_estimate_task_cycles(&mqr4_test_model, &request) == 1085u);
     TEST_CHECK_STATUS(
         npu_complex_execute(&mqr4_test_model, request.cmd.opcode,
                             &request.desc.complex, &progress),

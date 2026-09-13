@@ -1653,14 +1653,17 @@ static uint64_t npu_complex_timing(const npu_model_t *model,
     }
     if (desc->function == NPU_FUNC_RMS_A8) {
         uint64_t source_beats = npu_ceil_div_u64(elements, 4u);
-        uint64_t output_beats = npu_ceil_div_u64(elements, 8u);
 
-        /* One L1 port reads residual and gamma twice, then writes packed A8.
-         * QNorm/M4TS setup and scalar rsqrt overlap the second scan in RTL. */
+        /*
+         * Measured no-stall latency of the pipelined RTL stream.  Ordered L1
+         * request tags overlap the two residual/gamma scans and packed
+         * writes; a registered four-lane product/quantization path sustains
+         * one group every response pair.  Setup, scalar metadata math and
+         * publication are represented by the fixed term.  This equation is
+         * exact for the K=8 and K=896 RTL regression points.
+         */
         return npu_timing_add_limit(
-            npu_timing_add_limit(
-                npu_timing_mul_limit(source_beats, 4u), output_beats),
-            npu_timing_add_limit(model->config.l1_read_latency, 40u));
+            npu_timing_mul_limit(source_beats, 9u), 1032u);
     }
     if (desc->function == NPU_FUNC_DYNAMIC_A8) {
         uint64_t source_beats = npu_ceil_div_u64(

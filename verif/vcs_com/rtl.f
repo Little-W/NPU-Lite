@@ -30,6 +30,7 @@
 /home/etc/FPGA/Transformer_NPU/rtl/engines/complex/npu_complex_fp16_sum_stream.sv
 /home/etc/FPGA/Transformer_NPU/rtl/engines/complex/npu_complex_mixed_fma_stream.sv
 /home/etc/FPGA/Transformer_NPU/rtl/engines/complex/npu_complex_dynamic_a8_stream.sv
+/home/etc/FPGA/Transformer_NPU/rtl/engines/complex/npu_complex_rms_a8_stream.sv
 /home/etc/FPGA/Transformer_NPU/rtl/engines/complex/npu_complex_rope_pipeline.sv
 /home/etc/FPGA/Transformer_NPU/rtl/engines/complex/npu_complex_rope_stream.sv
 /home/etc/FPGA/Transformer_NPU/rtl/engines/complex/npu_complex_controller.sv

@@ -29,6 +29,8 @@ module tb_npu_complex_engine;
   integer qact256_cycles;
   integer qact_lut_build_cycles;
   integer qact_lut_hit_cycles;
+  integer rms_a8_8_cycles;
+  integer rms_a8_896_cycles;
   integer dynamic_ready_publish_count;
   logic dynamic_monitor_enable;
 
@@ -208,6 +210,30 @@ module tb_npu_complex_engine;
         if (l1.mem[state_index] !== 8'd0)
           $fatal(1, "DYNAMIC_A8 published before state byte %05x cleared",
                  state_index);
+    end else if (dynamic_monitor_enable && l1_req_valid && l1_req_ready &&
+                 l1_req_write && l1_req_addr == 20'h21208 &&
+                 l1_req_wdata[0]) begin
+      dynamic_ready_publish_count <= dynamic_ready_publish_count + 1;
+      if ($signed(l1.mem['h21300]) != 16 ||
+          $signed(l1.mem['h21301]) != -32 ||
+          $signed(l1.mem['h21302]) != 48 ||
+          $signed(l1.mem['h21303]) != -64 ||
+          $signed(l1.mem['h21304]) != 79 ||
+          $signed(l1.mem['h21305]) != -95 ||
+          $signed(l1.mem['h21306]) != 111 ||
+          $signed(l1.mem['h21307]) != -127)
+        $fatal(1, "RMS_A8 published before code row was ready");
+      if (l1_get32('h21210) == 0 ||
+          l1_get32('h21210) >= 32'h7f80_0000 ||
+          l1_get32('h21218) == 0 ||
+          l1_get32('h21218) > 32'h7fff_ffff ||
+          l1.mem['h2121c] == 0)
+        $fatal(1, "RMS_A8 published before scale/Q31 state was ready");
+      for (int rms_state_index = 'h21220;
+           rms_state_index < 'h21240; rms_state_index++)
+        if (l1.mem[rms_state_index] !== 8'd0)
+          $fatal(1, "RMS_A8 published before state byte %05x cleared",
+                 rms_state_index);
     end
   end
 
@@ -1937,6 +1963,103 @@ module tb_npu_complex_engine;
     for (int byte_index = 17; byte_index < 24; byte_index++)
       if (l1.mem['h25000 + byte_index] !== 8'h5a)
         $fatal(1, "DYNAMIC_A8 odd tail overwrote byte %0d", byte_index);
+
+    // Function 25 fuses symmetric INT16 RMSNorm and Dynamic A8.  The common
+    // inverse-RMS factor cancels from the codes, so this exact vector checks
+    // the four-lane product/max reduction, single fixed-point scale, packing,
+    // and final M4TS publication while the scalar FP path emits metadata.
+    for (int rms_index = 0; rms_index < 8; rms_index++) begin
+      case (rms_index)
+        0: l1_put16('h21000 + rms_index * 2, 16'(1));
+        1: l1_put16('h21000 + rms_index * 2, 16'(-2));
+        2: l1_put16('h21000 + rms_index * 2, 16'(3));
+        3: l1_put16('h21000 + rms_index * 2, 16'(-4));
+        4: l1_put16('h21000 + rms_index * 2, 16'(5));
+        5: l1_put16('h21000 + rms_index * 2, 16'(-6));
+        6: l1_put16('h21000 + rms_index * 2, 16'(7));
+        default: l1_put16('h21000 + rms_index * 2, 16'(-8));
+      endcase
+      l1_put16('h21100 + rms_index * 2, 16'd2);
+      l1.mem['h21300 + rms_index] = 8'h5a;
+    end
+    l1_put32('h21200, 32'h5354_344d); l1_put32('h21204, 32'd2);
+    l1_put32('h21208, 32'd0); l1_put32('h2120c, 32'd7);
+    l1_put32('h21210, 32'hdead_beef); l1_put32('h21214, 32'h3f80_0000);
+    for (int rms_state = 'h21218; rms_state < 'h21240; rms_state++)
+      l1.mem[rms_state] = 8'ha5;
+    for (int rms_param = 'h21240; rms_param < 'h21280; rms_param++)
+      l1.mem[rms_param] = 8'd0;
+    l1_put32('h21240, 32'h314d_4e51);
+    l1_put32('h21244, 32'h3e00_0000); // residual scale 0.125
+    l1_put32('h21248, 32'h3e80_0000); // gamma scale 0.25
+    l1_put32('h21250, 32'h3f80_0000); // required positive output scale
+    l1_put32('h21254, 32'h3727_c5ac); // epsilon 1e-5
+    setup_fp_task(
+      NPU_COMPLEX_DYNAMIC_A8, 32'd25,
+      64'h21000, 64'h21100, 64'h21200, 64'h21300, 32'd8,
+      32'd0, 32'd0, 32'd0, 32'd0, 32'd0
+    );
+    put64('h28, 64'h21240);
+    put32('h38, 32'h0001_105f);
+    put32('h50, 32'd16); put32('h54, 32'd16);
+    put32('h58, 32'd64); put32('h5c, 32'd8);
+    dynamic_ready_publish_count = 0;
+    dynamic_monitor_enable = 1'b1;
+    submit_and_measure(NPU_STATUS_SUCCESS, rms_a8_8_cycles);
+    dynamic_monitor_enable = 1'b0;
+    if (done_progress != 8 || dynamic_ready_publish_count != 1 ||
+        l1_get32('h21208) !== 32'd1 || l1_get32('h2120c) !== 32'd7 ||
+        l1_get32('h21210) == 0 || l1_get32('h21210) >= 32'h7f80_0000 ||
+        l1_get32('h21218) == 0 || l1_get32('h21218) > 32'h7fff_ffff ||
+        l1.mem['h2121c] == 0)
+      $fatal(1, "RMS_A8 state/progress/publication mismatch");
+    if ($signed(l1.mem['h21300]) != 16 ||
+        $signed(l1.mem['h21301]) != -32 ||
+        $signed(l1.mem['h21302]) != 48 ||
+        $signed(l1.mem['h21303]) != -64 ||
+        $signed(l1.mem['h21304]) != 79 ||
+        $signed(l1.mem['h21305]) != -95 ||
+        $signed(l1.mem['h21306]) != 111 ||
+        $signed(l1.mem['h21307]) != -127)
+      $fatal(1, "RMS_A8 code vector mismatch");
+    $display("COMPLEX_RMS_A8_INT16_8 cycles=%0d", rms_a8_8_cycles);
+
+    // The Qwen2.5 hidden-width case is the throughput contract.  Uniform
+    // positive codes also exercise every source beat, destination beat and
+    // state publication without making the golden dependent on FP rounding.
+    for (int rms_index = 0; rms_index < 896; rms_index++) begin
+      l1_put16('h30000 + rms_index * 2, 16'd1);
+      l1_put16('h31000 + rms_index * 2, 16'd1);
+      l1.mem['h33000 + rms_index] = 8'h5a;
+    end
+    l1_put32('h32000, 32'h5354_344d); l1_put32('h32004, 32'd2);
+    l1_put32('h32008, 32'd0); l1_put32('h3200c, 32'd7);
+    l1_put32('h32010, 32'hdead_beef); l1_put32('h32014, 32'h3f80_0000);
+    for (int rms_state = 'h32018; rms_state < 'h32040; rms_state++)
+      l1.mem[rms_state] = 8'ha5;
+    for (int rms_param = 'h32040; rms_param < 'h32080; rms_param++)
+      l1.mem[rms_param] = 8'd0;
+    l1_put32('h32040, 32'h314d_4e51);
+    l1_put32('h32044, 32'h3e00_0000);
+    l1_put32('h32048, 32'h3e80_0000);
+    l1_put32('h32050, 32'h3f80_0000);
+    l1_put32('h32054, 32'h3727_c5ac);
+    setup_fp_task(
+      NPU_COMPLEX_DYNAMIC_A8, 32'd25,
+      64'h30000, 64'h31000, 64'h32000, 64'h33000, 32'd896,
+      32'd0, 32'd0, 32'd0, 32'd0, 32'd0
+    );
+    put64('h28, 64'h32040);
+    put32('h38, 32'h0001_105f);
+    put32('h50, 32'd1792); put32('h54, 32'd1792);
+    put32('h58, 32'd64); put32('h5c, 32'd896);
+    submit_and_measure(NPU_STATUS_SUCCESS, rms_a8_896_cycles);
+    if (done_progress != 896 || l1_get32('h32008) !== 32'd1)
+      $fatal(1, "RMS_A8 K=896 state/progress mismatch");
+    for (int rms_index = 0; rms_index < 896; rms_index++)
+      if ($signed(l1.mem['h33000 + rms_index]) != 127)
+        $fatal(1, "RMS_A8 K=896 code mismatch at %0d", rms_index);
+    $display("COMPLEX_RMS_A8_INT16_896 cycles=%0d", rms_a8_896_cycles);
 
     // Fixed-source mode keeps the source INT8 row packed, scans and scales
     // eight lanes per 64-bit beat, and uses state+16 as source_scale until the

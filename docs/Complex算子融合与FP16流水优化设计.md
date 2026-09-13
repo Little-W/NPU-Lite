@@ -187,8 +187,9 @@ per-token A8 需要全行 absmax，因此“完全不保存中间结果”只有
 
 第一版 `COMPLEX_RMS_A8` 可采用无新增大 RAM 的两遍读取。对 896 元素、INT16
 $x/\gamma$，一遍分别需要 224 个 64-bit beat；两遍加 112 个 A8 输出 beat，
-理论下界为 **1,008 个 L1 请求**。即使加入流水起停和 scalar SFU，保守目标也应
-小于 4,000 周期/次，远低于当前约 436,000 周期/次的分片标量实现。
+理论下界为 **1,008 个 L1 请求**。连续请求和四 lane 定点流水的 RTL 实测为
+**3,048 周期/次**，已低于 4,000-cycle 预算，且远低于当前约 436,000 周期/次的
+分片标量实现。
 
 对于 `COMPLEX_SWIGLU_A8`，优先配置约 10 KiB 单缓冲或约 20 KiB ping-pong
 内部 SRAM。否则第二遍必须重做 SiLU 和乘法，节省 L1 落地流量却把非线性计算
@@ -215,11 +216,31 @@ residual、branch 和 gamma 三路 INT16 输入，上限仅约 1.33 元素/周�
 436,000 周期；24 层各两次再加 final norm，共 49 次，外推约为
 **21.4M cycles/token**。
 
-若 `COMPLEX_RMS_A8` 达到保守的 4,000 周期/次，整 token Norm 链约 0.20M 周期，
-可回收约 **21.2M cycles/token**。当前完整 token 仍估计为 100--110M 周期，单做
-该融合后约为 79--89M 周期，即 100 MHz 下约 **1.12--1.27 token/s**。所以它是
+按 RTL 实测 3,048 周期/次，整 token Norm 链约 0.149M 周期，可回收约
+**21.25M cycles/token**。当前完整 token 仍估计为 100--110M 周期，单做该融合后
+约为 78.8--88.8M 周期，即 100 MHz 下约 **1.13--1.27 token/s**。所以它是
 必要的第一步，但不能单独达到 2.1 token/s 的 47.62M 周期上限。
 
 剩余约 31--41M 周期必须由 `SiLU×Mul+A8`、online attention、Matrix→Complex
 旁路和权重 DMA/计算重叠共同回收。每个候选都以完整 UART token 完成周期计时；
 不能用 CModel 的 36.5M 结构周期或局部 lane 利用率代替 SoC 结果。
+
+## 10. 控制最小化与热循环流水实现
+
+融合 stream 不再用“发请求状态→等响应状态→单 lane 计算状态”描述每个元素。
+当前实现把控制限制在行级边界，数据搬运和计算由有效位、计数器和 FIFO 推进：
+
+```text
+L1 continuous request
+  -> ordered request-tag FIFO
+  -> residual/gamma pair
+  -> 4-lane INT16 product/reduction register
+  -> 4-lane 32x25 scale + RNE/saturation
+  -> packed-output FIFO
+  -> L1 writeback interleaved with next reads
+```
+
+配置合法性检查、依赖于前一步结果的 scalar rsqrt 链以及 `A8_READY` 最后发布仍有
+少量边界 phase。它们不位于逐元素热循环，不会按 $K$ 放大控制周期。后续继续把
+scalar scale metadata 作为独立 valid/ready worker，使其与第二遍 A8 编码并行；
+Matrix ACCUM 在 code ready 后启动，Matrix FINAL 只等待 metadata ready。

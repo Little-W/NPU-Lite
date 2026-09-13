@@ -557,6 +557,7 @@ engine-test:
 		engines/complex/npu_complex_fp16_sum_stream.sv \
 		engines/complex/npu_complex_mixed_fma_stream.sv \
 		engines/complex/npu_complex_dynamic_a8_stream.sv \
+		engines/complex/npu_complex_rms_a8_stream.sv \
 		engines/complex/npu_complex_rope_pipeline.sv \
 		engines/complex/npu_complex_rope_stream.sv \
 		engines/complex/npu_complex_controller.sv \

@@ -4101,6 +4101,21 @@ $\max|q_i g_i|$，用整数 multiplier/shift 生成 A8 code，并且只在行级
 
 远端验证结果：汇编器 51 项测试、CModel 44 项全量测试和 driver 全量测试均通过。
 新增位精确用例覆盖正负 INT16 输入、gamma 乘积、RNE、activation scale 和
-M4TS 发布顺序。按单条 64-bit L1 端口的两遍读取模型，896 元素任务估算为
-**1,085 cycles**，低于 4,000-cycle 单次预算。当前里程碑尚未接入 RTL stream
-和 Qwen 静态图；在 RTL 通过后才能替换原来的 8×NORM + requant + DYNAMIC_A8。
+M4TS 发布顺序。该节早期记录的 1,085-cycle 数字实际对应 8 元素测试加外层
+descriptor 开销，不是 896 元素结果；RTL 实测及修正后的周期合同见下一节。
+
+## 2026-09-13：RMSNorm+A8 热循环改为请求标签与四 lane 流水
+
+`COMPLEX_RMS_A8` 已接入 Complex RTL。第一版按每个 L1 请求、响应和量化 lane
+切换状态，896 元素无停顿测试需要 4,946 cycles。热循环现改为连续发射
+residual/gamma 请求，由 32 深度 tag FIFO 按序关联响应；第一遍四 lane 归约使用
+独立有效位流水，第二遍把 INT16×INT16 乘积和定点 RNE/饱和拆成两级四 lane 流水，
+输出 beat 进入 8 深度 FIFO，使写回可以与后续输入读取交错。逐请求和逐 lane 状态
+已从循环中删除，控制状态仅保留配置、整行扫描、标量 metadata 和最终发布边界。
+
+Q31 multiplier 的低 7 位按 ABI 固定为零，第二级只乘 `multiplier[31:7]`，并将
+右移量减 7；因此四条缩放 lane 从 32×32 缩为 32×25，RNE 数值不变。远端
+Verilator 回归中，8 元素任务由 1,061 降至 **1,050 cycles**，896 元素任务由
+4,946 降至 **3,048 cycles（-38.37%）**，输出仍为
+`16,-32,48,-64,79,-95,111,-127`，Complex 全量 RTL 用例通过。CModel 周期模型
+同步改为 `9*ceil(K/4)+1032`；外层 descriptor 固定开销另计 35 cycles。
