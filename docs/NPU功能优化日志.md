@@ -4324,3 +4324,16 @@ phase 均固定减少 5 cycles：v3 16 列 ACCUM **539→534**、REDUCE **137→
 FINAL **160→155**，1 列尾 tile ACCUM **351→346**、FINAL **49→44**。四 group
 流水的第三个 Direct 发射间隔进一步从 86 降至 **85 cycles**。这项修改使状态数不再
 随 M4TS 配置 word 数扩展，配置阶段也可利用 L1 的多请求 credit。
+
+## 2026-09-13：MQR4 FINAL 宽累加读取改为分批响应流水
+
+FINAL 每次处理四个输出列，但旧控制器仍逐列读取 wide accumulator：v3 每列经过一次
+`MEM_REQ/MEM_WAIT/FIN_WIDE0`，v2 则为低、高 64 bit 分别设置 `FIN_WIDE0/FIN_WIDE1`
+状态。现在每个四列 batch 建立独立的读取发射/退休计数器；v3 连续读取四个 beat，v2
+连续读取八个 beat，响应编号直接选择列及高低半部。v2 高半部的符号扩展校验在返回侧
+完成；首个 L1 或数值错误停发并排空在途响应。
+
+远端 v3 compact 与 v2 legacy 的 16 列、1 列尾 tile 完整数值回归通过。v3 FINAL 满
+tile 从 **155→139 cycles（-10.32%）**，尾 tile从 **44→43 cycles**；v2 满 tile从
+**203→171 cycles（-15.76%）**，尾 tile 从 **47→45 cycles**。实现同时删除了
+`FIN_WIDE1` 和逐列 `scale_lane` 控制，热路径吞吐由 L1 `valid/ready` 决定。
