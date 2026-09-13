@@ -4190,3 +4190,11 @@ Qwen2.5 每层 FFN 的第一块量化 SiLU 继续通过兼容路径建立 QLT1 �
 FFN tile 估算，局部 SiLU 周期从 4,660,681 降到 247,967，下降 **94.68%**。CModel
 执行周期合同同步校准为每 8 元素 4 周期加 L1/任务固定项；完整 SoC/UART token 结果
 仍须以后续 DDR 时序仿真为准。
+
+## 2026-09-13：量化 SiLU 流水补齐 SoC 与综合文件表
+
+量化 SiLU 流水最初只进入 Complex 专项回归源表，完整 SoC、顶层 engines 回归、综合快照和
+VCS 公共源表仍缺少 `npu_complex_int8_lut_stream.sv`。这会使单元测试通过的优化无法在 SoC
+重新 elaboration，或者继续沿用已有构建目录而掩盖缺失。本轮将同一 RTL 源同时加入四条正式
+构建路径，并以 fresh 远端 Verilator SoC build 验证。该修改不改变数值或周期合同，只保证
+已验证的流水实现进入完整系统。

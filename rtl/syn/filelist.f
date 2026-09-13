@@ -60,6 +60,7 @@ rtl_snapshot/engines/complex/npu_complex_dynamic_a8_stream.sv
 rtl_snapshot/engines/complex/npu_complex_rms_a8_stream.sv
 rtl_snapshot/engines/complex/npu_complex_rope_pipeline.sv
 rtl_snapshot/engines/complex/npu_complex_rope_stream.sv
+rtl_snapshot/engines/complex/npu_complex_int8_lut_stream.sv
 rtl_snapshot/engines/complex/npu_complex_controller.sv
 rtl_snapshot/engines/complex/npu_complex_engine.sv
 
