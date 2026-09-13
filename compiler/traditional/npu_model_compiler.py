@@ -8027,6 +8027,7 @@ def expand_inline_complex_task(
         "REQUANTIZE",
         "FP32_ADD",
         "FP32_MAC",
+        "FP32_MUL_SCALE",
         "SOFTMAX",
         "NORM",
     ):
@@ -8259,10 +8260,10 @@ def expand_inline_complex_task(
                     alignment=16,
                     location=f"task {task.name}.src1",
                 )
-            elif task.opcode in ("FP32_ADD", "FP32_MAC") and "src1" in common:
+            elif task.opcode in ("FP32_ADD", "FP32_MAC", "FP32_MUL_SCALE") and "src1" in common:
                 source1_offset = (
                     feature_start
-                    if task.opcode == "FP32_MAC"
+                    if task.opcode in ("FP32_MAC", "FP32_MUL_SCALE")
                     and str(fields.get("src1_broadcast", "none")).lower()
                     == "feature"
                     else source_offset
@@ -8274,7 +8275,7 @@ def expand_inline_complex_task(
                     alignment=16,
                     location=f"task {task.name}.src1",
                 )
-                if task.opcode == "FP32_MAC" and "src2" in common:
+                if task.opcode in ("FP32_MAC", "FP32_MUL_SCALE") and "src2" in common:
                     chunk_common["src2"] = _offset_inline_reference(
                         common["src2"],
                         tensors,

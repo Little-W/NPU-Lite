@@ -1055,6 +1055,7 @@ GEMM 的 A、B 和 C 使用 `LREF14`；bias 使用 `LREF12`。在 GEMM 中，bia
 | `41` | `0x8c` | `COMPLEX_FP32_REQUANTIZE` | CME | 有效 | raw binary32 `src0`、INT4/INT8/INT16 `dst`、rows、length、64-byte 编译期量化参数记录 | 逐元素执行最近偶数舍入的 `clamp(round(src0/output_scale)+zero_point)`，把 FP32 累加结果留在 L1BUF 内并直接转换为后继定点算子的输入。 |
 | `42` | `0x8d` | `COMPLEX_ARGMAX` | CME | 有效 | INT8/INT16/INT32 `src0`，或 INT32 容器中的 raw binary32；INT32 `dst`、rows、length、分片角色 | 单条指令逐行返回首个最大值的列索引；多条 `REDUCE0_PARTIAL/FINAL` 指令可对一行连续分片归约并返回全局索引。 |
 | `43` | `0x8e` | `COMPLEX_FP32_REDUCE_MAC` | CME | 有效 | 逐行 INT32 `src0`、逐行 raw binary32 `src1`、单行 raw binary32 `dst`、rows、length | 连续执行 `dst[j] += fp32(src0[r,j]) × src1[r,j]`，把最多 32 行 Matrix Q4_0 部分和及原生 block scale 归约到同一输出行；复用 `FP32_MAC` 的乘法和加法流水。 |
+| `51` | `0x92` | `COMPLEX_FP32_MUL_SCALE` | CME | 有效 | INT32 `src0`、raw binary32 feature scale、逐行 raw binary32 scale、FP32 `dst` | 复用两路 FP32 MAC 流水计算 `dst=fp32(src0)×feature_scale×row_scale`；目的操作数隐式为零，不读取旧 `dst`。用于无 bias Matrix 尾处理，消除零向量预装和目的读端口流量。 |
 | `44` | `0x05` | `SET_WEIGHT_WINDOW` | Control | 有效 | `weight_window`；其余 payload 和三个 Event 字段必须为 0/none | 把后续权重 `AREF28` 的地址根切换到 `WEIGHT_BASE + weight_window × 16 MiB`；该命令强制按 ordered 屏障执行。 |
 | `45` | `0x29` | `DMA_SCATTER_ND` | DMA | 有效 | 全局目标 `AREF28`、L1 UINT32 索引表、L1 连续源、块数、每块字节数 | 从 L1 连续读取固定大小记录，按索引写入 DDR；同 dtype 原始字节复制，支持 packed INT4。 |
 | `46` | `0x06` | `SET_KV_WINDOW` | Control | 有效 | `kv_window`；其余 payload 和三个 Event 字段必须为 0/none | 把后续 KV `AREF28` 的地址根切换到 `KV_BASE + kv_window × 16 MiB`；该命令强制按 ordered 屏障执行。 |
@@ -1367,6 +1368,8 @@ STAT 的 `stat_mode` 为 0、1、2 时分别计算 SUM、MAX、SUMSQ，编码 3 
 `COMPLEX_FP32_MAC` 的普通形式允许 INT32 raw binary32 或 INT16 raw binary16，分别通过两个 mixed FMA 单元执行 `dst=fma(src0,src1,dst)`，只在末端进行一次最近偶数舍入。FP16 行步长为 `ceil(length/8)×16` byte，尾部按 lane 屏蔽。旧的 FP32 扩展形式保持兼容：`src0_i32=1` 时把 Matrix signed INT32 累加值转换为 binary32；`row_scale_enable=1` 时增加逐行 activation scale；`src1_feature_broadcast=1` 时广播单行 weight scale。扩展形式计算 `fma(fma(src0,src1,0),src2,dst)`，两个 FMA 边界分别舍入；这些扩展标志和 `FP32_REDUCE_MAC` 不允许与 INT16 模式组合。所有地址、scale 和初值仍由模型编译阶段确定，CPU 不生成浮点中间值。
 
 `COMPLEX_FP32_REDUCE_MAC` 复用上述 INT32→FP32、两 lane FP32 乘法和两 lane FP32 加法流水。第 `r` 个源行执行 `dst[j] = FP32_ADD(FP32_MUL(fp32(src0[r,j]), src1[r,j]), dst[j])`，所有行使用同一目标行。`src0_i32` 固定为 1，禁止 `src1` 广播、逐行 activation scale、分片状态和量化参数。部分和、scale 与目标的行步长固定为 `max(ceil(length/2) × 8, 64)` byte，以直接匹配 Matrix 的 16-lane、64-byte Q4_0 记录；目标区域只有一行。硬件在开始下一源行前排空当前行的读、算、写请求，保证目标读写依赖精确。单条指令最多处理 32 行，因此 K=4096 的 128 个 Q4_0 block 使用 4 条归约命令，而非 128 条逐块 `FP32_MAC`。跨命令目标地址保持不变，命令与地址均由编译器静态生成。
+
+`COMPLEX_FP32_MUL_SCALE` 与扩展 `COMPLEX_FP32_MAC` 使用相同的 INT32→FP32、feature-scale 广播、row-scale 和两 lane 流水，但在命令接收时把目的输入标记为已经到达且数值固定为 `+0.0`。因此每个双 lane 结果只需要读取 `src0`、feature scale 和 row scale，不产生旧目的读取。该操作只接受 `src0_i32=1`、`row_scale_enable=1`、`src1_feature_broadcast=1` 的 FP32 扩展合同；编译器仅为无 bias Linear 选择它，有 bias Linear 继续使用 `COMPLEX_FP32_MAC`。
 
 CME 的流式操作必须把 L1 请求、算术和结果写回解耦，并在下游反压时保持数据与地址标签。单个 64-bit L1 客户端执行双输入逐元素操作时，每个有效双 lane 结果至少需要两拍读和一拍写，因此长期输出上限由 `2 read + 1 write` 的物理流量决定；FP32_MAC 还需读取旧目标，每个双 lane 结果需要 `3 read + 1 write`，长期上限为每四拍两个元素。FP32_SUM 只有一路输入，扫描阶段的目标是每拍接受一个 64-bit 读响应；归并和最终写回发生在扫描之后。实现验收使用必要请求数、请求跨度和计算流水空拍分别度量，不以算术核的局部 II 代替端到端吞吐。
 

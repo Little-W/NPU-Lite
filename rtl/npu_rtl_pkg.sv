@@ -141,11 +141,12 @@ package npu_rtl_pkg;
   localparam logic [7:0] NPU_OPCODE_MIXED_FMA_I       = 8'h8f;
   localparam logic [7:0] NPU_OPCODE_ONLINE_SOFTMAX_PV_I = 8'h90;
   localparam logic [7:0] NPU_OPCODE_DYNAMIC_A8_I      = 8'h91;
+  localparam logic [7:0] NPU_OPCODE_FP32_MUL_SCALE_I = 8'h92;
 
   function automatic logic npu_cmd_opcode_valid(
     input logic [5:0] opcode_field
   );
-    return opcode_field <= 6'd50;
+    return opcode_field <= 6'd51;
   endfunction
 
   function automatic logic [3:0] npu_cmd_engine_from_opcode(
@@ -203,6 +204,7 @@ package npu_rtl_pkg;
       6'd48: return NPU_OPCODE_MQR4_GEMM;
       6'd49: return NPU_OPCODE_ONLINE_SOFTMAX_PV_I;
       6'd50: return NPU_OPCODE_DYNAMIC_A8_I;
+      6'd51: return NPU_OPCODE_FP32_MUL_SCALE_I;
       6'd36: return NPU_OPCODE_VMUL_RESCALE_I;
       6'd37: return NPU_OPCODE_REQUANTIZE_I;
       6'd38: return NPU_OPCODE_FP32_ADD_I;
@@ -378,7 +380,8 @@ package npu_rtl_pkg;
             NPU_OPCODE_FP32_REQUANT_I,
             NPU_OPCODE_MIXED_FMA_I,
             NPU_OPCODE_ONLINE_SOFTMAX_PV_I,
-            NPU_OPCODE_DYNAMIC_A8_I
+            NPU_OPCODE_DYNAMIC_A8_I,
+            NPU_OPCODE_FP32_MUL_SCALE_I
           };
         end
         default: return 1'b0;

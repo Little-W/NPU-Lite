@@ -261,6 +261,7 @@ static int npu_wire_opcode_valid(npu_engine_t engine, uint8_t opcode)
                opcode == NPU_COMPLEX_FP32_ADD ||
                opcode == NPU_COMPLEX_FP32_SUM ||
                opcode == NPU_COMPLEX_FP32_MAC ||
+               opcode == NPU_COMPLEX_FP32_MUL_SCALE ||
                opcode == NPU_COMPLEX_FP32_REQUANTIZE ||
                opcode == NPU_COMPLEX_ARGMAX ||
                opcode == NPU_COMPLEX_FP32_REDUCE_MAC ||
@@ -2459,7 +2460,8 @@ static int npu_wire_complex_function_matches(uint8_t opcode,
     if (opcode == NPU_COMPLEX_FP32_SUM) {
         return function == NPU_FUNC_FP32_SUM;
     }
-    if (opcode == NPU_COMPLEX_FP32_MAC) {
+    if (opcode == NPU_COMPLEX_FP32_MAC ||
+        opcode == NPU_COMPLEX_FP32_MUL_SCALE) {
         return function == NPU_FUNC_FP32_MAC;
     }
     if (opcode == NPU_COMPLEX_FP32_REDUCE_MAC) {
@@ -2657,11 +2659,13 @@ static npu_status_t npu_wire_decode_complex(
         (cmd->opcode != NPU_COMPLEX_FP32_SUM &&
          cmd->opcode != NPU_COMPLEX_ARGMAX &&
          cmd->opcode != NPU_COMPLEX_FP32_MAC &&
+         cmd->opcode != NPU_COMPLEX_FP32_MUL_SCALE &&
          cmd->opcode != NPU_COMPLEX_FP32_REDUCE_MAC &&
          cmd->opcode != NPU_COMPLEX_I2F && pair_mode != 0u) ||
         ((cmd->opcode == NPU_COMPLEX_FP32_SUM ||
           cmd->opcode == NPU_COMPLEX_ARGMAX) && pair_mode > 2u) ||
-        (cmd->opcode == NPU_COMPLEX_FP32_MAC && pair_mode > 7u) ||
+        ((cmd->opcode == NPU_COMPLEX_FP32_MAC ||
+          cmd->opcode == NPU_COMPLEX_FP32_MUL_SCALE) && pair_mode > 7u) ||
         (cmd->opcode == NPU_COMPLEX_FP32_REDUCE_MAC && pair_mode != 1u) ||
         rotary_dim != 0u ||
         position_base != 0u ||
@@ -2707,6 +2711,7 @@ static npu_status_t npu_wire_decode_complex(
                            : NPU_COMPLEX_SLICE_SINGLE;
     desc->fp32_src0_i32 =
         (cmd->opcode == NPU_COMPLEX_FP32_MAC ||
+         cmd->opcode == NPU_COMPLEX_FP32_MUL_SCALE ||
          cmd->opcode == NPU_COMPLEX_FP32_REDUCE_MAC)
                               ? (uint8_t)(pair_mode & 1u)
                               : 0u;
@@ -2714,7 +2719,8 @@ static npu_status_t npu_wire_decode_complex(
         cmd->opcode == NPU_COMPLEX_ARGMAX
             ? common->internal_fp32_enable : 0u;
     desc->fp32_row_scale_enable =
-        cmd->opcode == NPU_COMPLEX_FP32_MAC
+        (cmd->opcode == NPU_COMPLEX_FP32_MAC ||
+         cmd->opcode == NPU_COMPLEX_FP32_MUL_SCALE)
             ? (uint8_t)((pair_mode >> 1u) & 1u) : 0u;
     if (cmd->opcode == NPU_COMPLEX_MIXED_FMA) {
         desc->mixed_input_fixed = (uint8_t)(operation_meta & 1u);
@@ -2728,7 +2734,8 @@ static npu_status_t npu_wire_decode_complex(
         desc->mixed_input_fixed = 1u;
         desc->mixed_input_fraction_bits = (uint8_t)operation_meta;
     }
-    if (cmd->opcode == NPU_COMPLEX_FP32_MAC &&
+    if ((cmd->opcode == NPU_COMPLEX_FP32_MAC ||
+         cmd->opcode == NPU_COMPLEX_FP32_MUL_SCALE) &&
         (pair_mode & 4u) != 0u) {
         desc->src1_broadcast = NPU_BROADCAST_FEATURE;
     }
@@ -2784,6 +2791,7 @@ static npu_status_t npu_wire_decode_complex(
          cmd->opcode == NPU_COMPLEX_FP32_ADD ||
          cmd->opcode == NPU_COMPLEX_FP32_SUM ||
          cmd->opcode == NPU_COMPLEX_FP32_MAC ||
+         cmd->opcode == NPU_COMPLEX_FP32_MUL_SCALE ||
          cmd->opcode == NPU_COMPLEX_FP32_REDUCE_MAC ||
          cmd->opcode == NPU_COMPLEX_FP32_REQUANTIZE) &&
         desc->scratch_request_elems != 0u) {
@@ -2805,6 +2813,7 @@ static npu_status_t npu_wire_decode_complex(
                   cmd->opcode != NPU_COMPLEX_FP32_ADD &&
                   cmd->opcode != NPU_COMPLEX_FP32_SUM &&
                   cmd->opcode != NPU_COMPLEX_FP32_MAC &&
+         cmd->opcode != NPU_COMPLEX_FP32_MUL_SCALE &&
                   cmd->opcode != NPU_COMPLEX_FP32_REDUCE_MAC &&
                   cmd->opcode != NPU_COMPLEX_FP32_REQUANTIZE;
     if (((cmd->opcode == NPU_COMPLEX_I2F ||
@@ -2812,6 +2821,7 @@ static npu_status_t npu_wire_decode_complex(
           cmd->opcode == NPU_COMPLEX_FP32_ADD ||
           cmd->opcode == NPU_COMPLEX_FP32_SUM ||
           cmd->opcode == NPU_COMPLEX_FP32_MAC ||
+         cmd->opcode == NPU_COMPLEX_FP32_MUL_SCALE ||
           cmd->opcode == NPU_COMPLEX_FP32_REDUCE_MAC ||
           cmd->opcode == NPU_COMPLEX_FP32_REQUANTIZE) &&
          (common->internal_fp32_enable == 0u ||
@@ -2851,17 +2861,20 @@ static npu_status_t npu_wire_decode_complex(
                 cmd->opcode == NPU_COMPLEX_MIXED_FMA ||
                 cmd->opcode == NPU_COMPLEX_FP32_ADD ||
                 cmd->opcode == NPU_COMPLEX_FP32_MAC ||
+                cmd->opcode == NPU_COMPLEX_FP32_MUL_SCALE ||
                 cmd->opcode == NPU_COMPLEX_FP32_REDUCE_MAC ||
                 cmd->opcode == NPU_COMPLEX_ONLINE_SOFTMAX_PV ||
                 cmd->opcode == NPU_COMPLEX_DYNAMIC_A8;
     src2_used = desc->function == NPU_FUNC_LAYERNORM ||
-                (cmd->opcode == NPU_COMPLEX_FP32_MAC &&
+                ((cmd->opcode == NPU_COMPLEX_FP32_MAC ||
+                  cmd->opcode == NPU_COMPLEX_FP32_MUL_SCALE) &&
                  desc->fp32_row_scale_enable != 0u);
     src1_rows = (cmd->opcode == NPU_COMPLEX_ADD_RESCALE ||
                  cmd->opcode == NPU_COMPLEX_ROPE ||
                  cmd->opcode == NPU_COMPLEX_MIXED_FMA ||
                  cmd->opcode == NPU_COMPLEX_FP32_ADD ||
                  cmd->opcode == NPU_COMPLEX_FP32_MAC ||
+                 cmd->opcode == NPU_COMPLEX_FP32_MUL_SCALE ||
                  cmd->opcode == NPU_COMPLEX_FP32_REDUCE_MAC)
                     ? (desc->src1_broadcast == NPU_BROADCAST_FEATURE
                            ? 1u : desc->rows)
@@ -3017,8 +3030,15 @@ static npu_status_t npu_wire_decode_complex(
             return NPU_STATUS_BAD_DESC;
         }
     } else if (cmd->opcode == NPU_COMPLEX_FP32_MAC ||
+         cmd->opcode == NPU_COMPLEX_FP32_MUL_SCALE ||
                cmd->opcode == NPU_COMPLEX_FP32_REDUCE_MAC) {
         uint32_t padded_row = ((desc->length + 1u) / 2u) * 8u;
+        if (cmd->opcode == NPU_COMPLEX_FP32_MUL_SCALE &&
+            (desc->fp32_src0_i32 == 0u ||
+             desc->fp32_row_scale_enable == 0u ||
+             desc->src1_broadcast != NPU_BROADCAST_FEATURE)) {
+            return NPU_STATUS_BAD_DESC;
+        }
         if (cmd->opcode == NPU_COMPLEX_FP32_REDUCE_MAC &&
             padded_row < 64u) {
             padded_row = 64u;

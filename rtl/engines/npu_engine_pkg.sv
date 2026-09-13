@@ -71,6 +71,9 @@ package npu_engine_pkg;
   /* Dynamic per-token A8 preparation for descriptor MQR4.  The Complex
    * engine owns FP32 absmax/clip/RNE; Matrix consumes the A8/state record. */
   localparam logic [7:0] NPU_COMPLEX_DYNAMIC_A8 = 8'h91;
+  /* Bias-free Matrix epilogue: dst = FP32(src0_i32) * src1 * row_scale.
+   * It reuses the FP32 MAC pipelines but does not read the destination. */
+  localparam logic [7:0] NPU_COMPLEX_FP32_MUL_SCALE = 8'h92;
 
   localparam logic [1:0] NPU_DTYPE_INT4  = 2'd0;
   // Descriptor fields are only two bits wide.  Opcodes that do not consume

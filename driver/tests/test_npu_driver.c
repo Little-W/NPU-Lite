@@ -1082,7 +1082,12 @@ static int test_command(void)
     CHECK(command.lo == UINT64_C(0x12400));
     CHECK(npu_drv_cmd128_decode(&command, &decoded) == NPU_DRV_OK);
     CHECK(decoded.opcode == NPU_DRV_OPCODE_COMPLEX_DYNAMIC_A8);
-    fields.opcode = (npu_drv_opcode_t)51;
+    fields.opcode = NPU_DRV_OPCODE_COMPLEX_FP32_MUL_SCALE;
+    CHECK(npu_drv_cmd128_encode(&fields, &command) == NPU_DRV_OK);
+    CHECK(((command.hi >> 58u) & 0x3fu) == 51u);
+    CHECK(npu_drv_cmd128_decode(&command, &decoded) == NPU_DRV_OK);
+    CHECK(decoded.opcode == NPU_DRV_OPCODE_COMPLEX_FP32_MUL_SCALE);
+    fields.opcode = (npu_drv_opcode_t)52;
     CHECK(npu_drv_cmd128_encode(&fields, &command) == NPU_DRV_EINVAL);
     fields.signal_event = fields.wait_event[0];
     CHECK(npu_drv_cmd128_encode(&fields, &command) == NPU_DRV_EINVAL);

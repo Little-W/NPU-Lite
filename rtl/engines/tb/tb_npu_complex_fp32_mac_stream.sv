@@ -76,6 +76,7 @@ module tb_npu_complex_fp32_mac_stream;
     .length_i(length), .rows_i(rows), .src0_i32_i(src0_i32),
     .row_scale_enable_i(row_scale_enable),
     .reduce_rows_i(reduce_rows),
+    .dst_zero_i(1'b0),
     .done_valid_o(done_valid), .done_ready_i(done_ready),
     .done_status_o(done_status), .done_fault_addr_o(done_fault_addr),
     .done_progress_o(done_progress),

@@ -205,7 +205,8 @@ typedef enum {
     NPU_COMPLEX_FP32_REDUCE_MAC = 0x8e,
     NPU_COMPLEX_MIXED_FMA = 0x8f,
     NPU_COMPLEX_ONLINE_SOFTMAX_PV = 0x90,
-    NPU_COMPLEX_DYNAMIC_A8 = 0x91
+    NPU_COMPLEX_DYNAMIC_A8 = 0x91,
+    NPU_COMPLEX_FP32_MUL_SCALE = 0x92
 } npu_complex_opcode_t;
 
 typedef enum {

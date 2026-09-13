@@ -1098,7 +1098,7 @@ module npu_inline_desc_decode (
       end
 
       6'd26, 6'd27, 6'd28, 6'd29, 6'd30, 6'd31, 6'd32, 6'd36, 6'd37,
-      6'd38, 6'd39, 6'd40, 6'd41, 6'd42, 6'd43, 6'd47: begin
+      6'd38, 6'd39, 6'd40, 6'd41, 6'd42, 6'd43, 6'd47, 6'd51: begin
         rows = {27'd0, payload[31:27]} + 1'b1;
         length = {24'd0, payload[26:19]} + 1'b1;
         src_dtype = header_dtype;
@@ -1466,7 +1466,7 @@ module npu_inline_desc_decode (
                       (payload[16:14] == 0 || rows == 1);
           end
 
-          6'd40: begin
+          6'd40, 6'd51: begin
             function_mode = 32'd18;
             src_dtype = header_dtype;
             src1_dtype = header_dtype;
@@ -1648,6 +1648,7 @@ module npu_inline_desc_decode (
         else if (command_opcode != 6'd31 && command_opcode != 6'd37 &&
                  command_opcode != 6'd38 &&
                  command_opcode != 6'd39 && command_opcode != 6'd40 &&
+                 command_opcode != 6'd51 &&
                  command_opcode != 6'd41 && command_opcode != 6'd43 &&
                  command_opcode != 6'd47)
           desc_flat_o[16'h5c * 8 +: 32] =

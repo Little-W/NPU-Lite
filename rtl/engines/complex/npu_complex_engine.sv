@@ -337,6 +337,7 @@ module npu_complex_engine (
   logic [1631:0]        desc_route_q;
   logic                 launch_desc_valid_q;
   logic                 launch_mac_i32_q, launch_mac_row_scale_q;
+  logic                 launch_mac_dst_zero_q;
   logic                 launch_reduce_mac_q;
   logic [2:0]           launch_slice_role_q;
   logic [19:0]          launch_src0_base_q, launch_src1_base_q;
@@ -406,7 +407,9 @@ module npu_complex_engine (
   wire [19:0] route_mixed_stride = route_mixed_fp16
       ? {7'd0, route_fp16_blocks, 4'b0000} : route_fp32_stride;
   wire reduce_mac_opcode = opcode_route_q == NPU_COMPLEX_FP32_REDUCE_MAC;
-  wire mac_opcode = opcode_route_q == NPU_COMPLEX_FP32_MAC || reduce_mac_opcode;
+  wire mul_scale_opcode = opcode_route_q == NPU_COMPLEX_FP32_MUL_SCALE;
+  wire mac_opcode = opcode_route_q == NPU_COMPLEX_FP32_MAC ||
+      reduce_mac_opcode || mul_scale_opcode;
   wire mac_fp16_mode = mac_opcode && route_mixed_fp16;
   wire [19:0] route_mac_stride =
       mac_fp16_mode ? route_mixed_stride :
@@ -539,6 +542,9 @@ module npu_complex_engine (
       (!reduce_mac_opcode ||
        (route_fp32_mac_i32 && !route_fp32_mac_row_scale &&
         !route_fp32_mac_src1_feature)) &&
+      (!mul_scale_opcode ||
+       (route_fp32_mac_i32 && route_fp32_mac_row_scale &&
+        route_fp32_mac_src1_feature && !mac_fp16_mode)) &&
       route_src0_stride == {12'd0, route_mac_stride} &&
       route_src1_stride == (route_fp32_mac_src1_feature
           ? 32'd0 : {12'd0, route_mac_stride}) &&
@@ -707,6 +713,7 @@ module npu_complex_engine (
       launch_desc_valid_q <= 1'b0;
       launch_mac_i32_q <= 1'b0;
       launch_mac_row_scale_q <= 1'b0;
+      launch_mac_dst_zero_q <= 1'b0;
       launch_reduce_mac_q <= 1'b0;
       launch_slice_role_q <= 3'd0;
       launch_src0_base_q <= 20'd0;
@@ -792,6 +799,7 @@ module npu_complex_engine (
             sum_opcode ? routed_sum_desc_valid : routed_fp32_desc_valid;
         launch_mac_i32_q <= route_fp32_mac_i32;
         launch_mac_row_scale_q <= route_fp32_mac_row_scale;
+        launch_mac_dst_zero_q <= mul_scale_opcode;
         launch_reduce_mac_q <= reduce_mac_opcode;
         launch_slice_role_q <= route_slice_role;
         launch_src0_base_q <= route_src0_base[19:0];
@@ -1420,6 +1428,7 @@ module npu_complex_engine (
     .src0_i32_i(launch_mac_i32_q),
     .row_scale_enable_i(launch_mac_row_scale_q),
     .reduce_rows_i(launch_reduce_mac_q),
+    .dst_zero_i(launch_mac_dst_zero_q),
     .done_valid_o(mac_done_valid),
     .done_ready_i(task_active_q && mac_selected_q && done_ready_i),
     .done_status_o(mac_done_status),

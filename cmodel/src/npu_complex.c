@@ -1042,7 +1042,8 @@ static int npu_complex_opcode_matches(uint8_t opcode,
     if (opcode == NPU_COMPLEX_FP32_SUM) {
         return function == NPU_FUNC_FP32_SUM;
     }
-    if (opcode == NPU_COMPLEX_FP32_MAC) {
+    if (opcode == NPU_COMPLEX_FP32_MAC ||
+        opcode == NPU_COMPLEX_FP32_MUL_SCALE) {
         return function == NPU_FUNC_FP32_MAC;
     }
     if (opcode == NPU_COMPLEX_FP32_REDUCE_MAC) {
@@ -1779,6 +1780,13 @@ static npu_status_t npu_complex_validate(const npu_model_t *model,
         return npu_complex_fp32_sum_validate(desc);
     }
     if (desc->function == NPU_FUNC_FP32_MAC) {
+        if (opcode == NPU_COMPLEX_FP32_MUL_SCALE &&
+            (desc->src0.dtype != NPU_DTYPE_INT32 ||
+             desc->fp32_src0_i32 == 0u ||
+             desc->fp32_row_scale_enable == 0u ||
+             desc->src1_broadcast != NPU_BROADCAST_FEATURE)) {
+            return NPU_STATUS_BAD_DESC;
+        }
         return npu_complex_fp32_mac_validate(
             desc, opcode == NPU_COMPLEX_FP32_REDUCE_MAC);
     }
@@ -4533,12 +4541,15 @@ static npu_status_t npu_complex_fp32_mac(
             if (status != NPU_STATUS_SUCCESS) {
                 return status;
             }
-            status = npu_tensor_read(model, &desc->dst, 0u,
-                                     opcode == NPU_COMPLEX_FP32_REDUCE_MAC
-                                         ? 0u : row,
-                                     element, &accumulator);
-            if (status != NPU_STATUS_SUCCESS) {
-                return status;
+            accumulator = 0;
+            if (opcode != NPU_COMPLEX_FP32_MUL_SCALE) {
+                status = npu_tensor_read(model, &desc->dst, 0u,
+                                         opcode == NPU_COMPLEX_FP32_REDUCE_MAC
+                                             ? 0u : row,
+                                         element, &accumulator);
+                if (status != NPU_STATUS_SUCCESS) {
+                    return status;
+                }
             }
             if (desc->src0.dtype == NPU_DTYPE_INT16) {
                 volatile float rounded = fmaf(

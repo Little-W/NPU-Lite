@@ -2690,6 +2690,65 @@ static int inline_test_complex(npu_model_t *model,
         }
     }
     {
+        static const int32_t lhs[4] = {-2, 4, 7, 0};
+        static const uint32_t scale[4] = {
+            UINT32_C(0x3f000000), UINT32_C(0x3f000000),
+            UINT32_C(0x3f000000), UINT32_C(0)
+        };
+        static const uint32_t row_scale[4] = {
+            UINT32_C(0x40000000), UINT32_C(0),
+            UINT32_C(0), UINT32_C(0)
+        };
+        static const uint32_t garbage[4] = {
+            UINT32_C(0x42c80000), UINT32_C(0x42c80000),
+            UINT32_C(0x42c80000), UINT32_C(0)
+        };
+        static const uint32_t expected[3] = {
+            UINT32_C(0xc0000000), UINT32_C(0x40800000),
+            UINT32_C(0x40e00000)
+        };
+        uint32_t value;
+        uint32_t element;
+
+        memcpy(&inline_l1[0x2600u], lhs, sizeof(lhs));
+        memcpy(&inline_l1[0x2640u], scale, sizeof(scale));
+        memcpy(&inline_l1[0x2680u], garbage, sizeof(garbage));
+        memcpy(&inline_l1[0x26c0u], row_scale, sizeof(row_scale));
+        memset(payload, 0, sizeof(payload));
+        inline_payload_set(payload, 64u, 16u, 0x260u);
+        inline_payload_set(payload, 48u, 16u, 0x264u);
+        inline_payload_set(payload, 32u, 16u, 0x268u);
+        inline_payload_set(payload, 27u, 5u, 0u);
+        inline_payload_set(payload, 19u, 8u, 2u);
+        inline_payload_set(payload, 3u, 16u, 0x26cu);
+        inline_payload_set(payload, 0u, 3u, 7u);
+        cmd = inline_command(
+            payload, 8u, NPU_ENGINE_COMPLEX,
+            NPU_COMPLEX_FP32_MUL_SCALE, NPU_DTYPE_INT32);
+        inline_wire(&cmd, wire, &low, &high);
+        TEST_CHECK_STATUS(
+            npu_wire_decode_task(
+                wire, sizeof(wire), (const uint8_t *)0, 0u,
+                limits, &request, &meta),
+            NPU_STATUS_SUCCESS);
+        TEST_CHECK(request.desc.complex.function == NPU_FUNC_FP32_MAC);
+        TEST_CHECK(request.desc.complex.fp32_src0_i32 == 1u);
+        TEST_CHECK(request.desc.complex.fp32_row_scale_enable == 1u);
+        TEST_CHECK(request.desc.complex.src1_broadcast ==
+                   NPU_BROADCAST_FEATURE);
+        TEST_CHECK_STATUS(
+            npu_complex_execute(
+                model, request.cmd.opcode,
+                &request.desc.complex, &progress),
+            NPU_STATUS_SUCCESS);
+        TEST_CHECK(progress == 3u);
+        for (element = 0u; element < 3u; element++) {
+            memcpy(&value, &inline_l1[0x2680u + element * 4u],
+                   sizeof(value));
+            TEST_CHECK(value == expected[element]);
+        }
+    }
+    {
         static const int32_t partials[12] = {
             -2, 4, 7, 0,
             6, -2, 1, 0,

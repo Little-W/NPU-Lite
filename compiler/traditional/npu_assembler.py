@@ -88,6 +88,7 @@ OPCODES = {
         "MIXED_FMA": 0x8F,
         "ONLINE_SOFTMAX_PV": 0x90,
         "DYNAMIC_A8": 0x91,
+        "FP32_MUL_SCALE": 0x92,
     },
 }
 
@@ -143,6 +144,7 @@ _OPCODE_NAMES = (
     ("matrix", "MQR4_GEMM"),
     ("complex", "ONLINE_SOFTMAX_PV"),
     ("complex", "DYNAMIC_A8"),
+    ("complex", "FP32_MUL_SCALE"),
 )
 OPCODE_FIELDS = {
     pair: opcode for opcode, pair in enumerate(_OPCODE_NAMES)
@@ -2206,7 +2208,7 @@ def encode_complex_payload(
             )
         aux_ref = encode_lref(src1, 4, 16, f"{location}.src1")
         meta = 1
-    elif opcode_name == "FP32_MAC":
+    elif opcode_name in ("FP32_MAC", "FP32_MUL_SCALE"):
         if slice_role != COMPLEX_SLICE_ROLE_CODES["single"]:
             raise fail(location, "FP32_MAC does not retain slice state")
         if source_dtype not in ("int16", "int32") or (
@@ -2237,6 +2239,15 @@ def encode_complex_payload(
         row_scale_value = common.get("src2")
         row_scale_ref = 0
         row_scale_enable = row_scale_value is not None
+        if opcode_name == "FP32_MUL_SCALE" and (
+            source_dtype != "int32" or not source0_is_int32 or
+            not row_scale_enable or source1_broadcast != "feature"
+        ):
+            raise fail(
+                location,
+                "FP32_MUL_SCALE requires INT32 source/destination, src0_i32, "
+                "a row scale, and feature-broadcast src1",
+            )
         if source_dtype == "int16" and (
             source0_is_int32 or row_scale_enable or source1_broadcast != "none"
         ):
@@ -2503,6 +2514,7 @@ def encode_complex_payload(
         meta = expected_meta
     if opcode_name in (
         "ACT", "ROPE", "I2F", "F2I", "MIXED_FMA", "ONLINE_SOFTMAX_PV", "FP32_ADD", "FP32_MAC",
+        "FP32_MUL_SCALE",
         "FP32_REDUCE_MAC"
     ) and slice_role != 0:
         raise fail(location, f"{opcode_name} does not retain reduction state")

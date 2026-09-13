@@ -85,9 +85,9 @@ class CommandTests(unittest.TestCase):
             )),
             16,
         )
-        with self.assertRaisesRegex(npu_assembler.CompileError, "0..50"):
+        with self.assertRaisesRegex(npu_assembler.CompileError, "0..51"):
             npu_assembler.encode_command128(
-                0, 1, 51, 1, 0, 0, "none", "none", "none"
+                0, 1, 52, 1, 0, 0, "none", "none", "none"
             )
         self.assertEqual(
             len(npu_assembler.encode_command128(

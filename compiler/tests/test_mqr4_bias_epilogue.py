@@ -126,7 +126,7 @@ class Mqr4BiasEpilogueTests(unittest.TestCase):
                 self.assertEqual(len(image), 16 * len(compiled))
                 self.assertEqual(
                     document["metadata"]["mqr4_bias_epilogue"]["contract"],
-                    "int16-sign-extend.fp32-mac-row-scale-bias.v1",
+                    "int16-sign-extend.fp32-mac-row-scale-bias.v2",
                 )
                 self.assertFalse(
                     document["metadata"]["mqr4_bias_epilogue"][
@@ -166,29 +166,37 @@ class Mqr4BiasEpilogueTests(unittest.TestCase):
                     self.assertEqual((high >> 16) & 0x3, 2)
                     self.assertEqual((store.payload >> 2) & 0x3, 2)
 
-    def test_bias_free_tiles_use_one_resident_zero_vector(self) -> None:
+    def test_bias_free_tiles_use_overwrite_scale_without_zero_dma(self) -> None:
         document = add_mqr4_v2_bias_epilogue(
             _document("down_proj", 48), name="down_proj", n=48,
             bias_ddr=0x500000, ones_ddr=0x600000,
             output_ddr=0x700000, widened_l1=0x38000,
             fp32_output_l1=0x38100, ones_l1=0x38200,
-            bias_present=False, zero_l1=0x38500,
+            bias_present=False,
         )
         self.assertFalse(any(
             "bias_ddr_" in name for name in document["tensors"]
         ))
-        self.assertIn("down_proj_bias_epilogue_zero_ddr", document["tensors"])
+        self.assertFalse(any(
+            "zero" in name for name in document["tensors"]
+        ))
         operations = {item["name"]: item for item in document["operations"]}
-        self.assertEqual(
-            operations["down_proj_final_0"]["depends_on"],
-            ["down_proj_bias_epilogue_load_zero"],
-        )
         for tile in range(3):
-            self.assertEqual(
-                operations[f"down_proj_bias_epilogue_preload_{tile}"]
-                ["fields"]["common"]["src0"],
-                "down_proj_bias_epilogue_zero_l1",
+            self.assertNotIn(
+                f"down_proj_bias_epilogue_preload_{tile}", operations
             )
+            mac = operations[f"down_proj_bias_epilogue_mac_{tile}"]
+            self.assertEqual(mac["opcode"], "FP32_MUL_SCALE")
+            self.assertEqual(
+                mac["depends_on"], [f"down_proj_bias_epilogue_widen_{tile}"]
+            )
+        compiled, _ = npu_assembler.compile_document(document)
+        mac_commands = [
+            item for item in compiled if "bias_epilogue_mac" in item.name
+        ]
+        self.assertEqual(len(mac_commands), 3)
+        self.assertTrue(all(item.engine_opcode == 0x92 for item in mac_commands))
+        self.assertTrue(all(item.opcode == 51 for item in mac_commands))
 
     def test_preloaded_constants_add_no_dma_or_dependency(self) -> None:
         document = add_mqr4_v2_bias_epilogue(
@@ -196,15 +204,14 @@ class Mqr4BiasEpilogueTests(unittest.TestCase):
             bias_ddr=0x500000, ones_ddr=0x600000,
             output_ddr=0x700000, widened_l1=0x38000,
             fp32_output_l1=0x38100, ones_l1=0x38200,
-            bias_present=False, zero_l1=0x38500,
-            ones_preloaded=True, zero_preloaded=True,
+            bias_present=False, ones_preloaded=True,
         )
         self.assertFalse(any(
             "load_ones" in item["name"] or "load_zero" in item["name"]
             for item in document["operations"]
         ))
         self.assertFalse(any(
-            name.endswith(("bias_epilogue_ones_ddr", "bias_epilogue_zero_ddr"))
+            name.endswith("bias_epilogue_ones_ddr")
             for name in document["tensors"]
         ))
         operations = {item["name"]: item for item in document["operations"]}

@@ -585,3 +585,18 @@ DMA 活跃窗口吞吐由 7.403 提高到 **7.415 B/cycle（92.69%）**；按完
 cycle。由此确认短事务删除本身不足以提高端到端吞吐；下一阶段必须让常量/下一投影预取保持在
 当前 Matrix/Complex 计算窗口内。整图无依赖常驻候选造成第 0 层数值损坏，已拒绝。验证日志为
 `.work/logs/qwen25_static_full_mqr4v3_wave_layer_constants_run_20260913.log`。
+
+## 31. 无 bias 尾处理删除零预装与目的读取
+
+无 bias MQR4 tile 不再先把零向量搬入 FP32 output buffer。新增的
+`COMPLEX_FP32_MUL_SCALE` 在 FP32 MAC stream 内把目的输入隐式设为零，编译器删除对应 DMA
+预装、L1 零 scratch 和跨 tile ready 依赖。完整 24 层图减少 **51,000** 条命令，输出 token
+保持 `51080`；程序周期由 37,220,503 降到 **37,144,159**。DMA active 由 35,047,966
+降到 **34,597,774 cycle**，DDR transaction 由 155,851 降到 **155,281**，DDR read 为
+259,887,296 B。
+
+DMA 活跃窗口吞吐提高到 **7.512 B/cycle（93.90%）**，但完整程序仍只有
+**6.997 B/cycle（87.46%）**。这说明读引擎自身已经越过 90%，当前 90% 全程序目标要靠回收
+层间和尾部约 1.049M 个无 DDR 传输周期，而不是继续删除少量零数据。下一步调度应把下一
+projection 的权重预取跨过当前 Matrix/Complex 尾处理，并把最后 lm_head 的前后处理与 DMA
+波前重叠。验证日志为 `.work/logs/qwen25_static_full_fp32_mul_scale_run_20260913.log`。

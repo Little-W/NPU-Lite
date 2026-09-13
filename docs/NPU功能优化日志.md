@@ -3914,3 +3914,23 @@ DMA/计算 overlap 同时由 16,701,652 降为 16,495,540 cycle，几乎抵消�
 顺序。正确候选日志为
 `.work/logs/qwen25_static_full_mqr4v3_wave_layer_constants_run_20260913.log`。静态非线性边界尚未
 同步 v20，输出 `51080` 仍不等于高精度参考，manifest 继续保持 fail-closed。
+
+## 2026-09-13：无 bias Matrix 尾处理改为隐式零目的缩放
+
+新增紧凑 opcode 51 `COMPLEX_FP32_MUL_SCALE`。该操作复用现有两 lane FP32 MAC stream，执行
+`dst=fp32(src0)×feature_scale×row_scale`，在流水入口把目的加数固定为零，不读取旧目的。
+编译器对无 bias 的 `o_proj/gate_proj/up_proj/down_proj` 直接选择该操作，并删除零向量的
+L1 scratch、DDR artifact、预装命令和 ready 事件；有 bias 的 Q/K/V 仍使用普通 FP32 MAC。
+RTL、CModel、assembler、driver 和 static-full lowering 使用同一 0x92 内部 opcode与严格
+扩展标志合同。CModel 数值测试先向目的写入垃圾数据，再验证结果完全覆盖；Complex RTL、inline
+scheduler、driver、CModel 44 项以及 22 项编译器 focused 回归均通过。
+
+完整 24 层结构图命令由 **332,550** 降到 **281,550（-51,000）**。输入 token `151644` 的
+输出仍为 `51080`，证明调度改写没有引入新的数值差异；总周期由 37,220,503 降到
+**37,144,159（-76,344，-0.205%）**，100 MHz 结构性能由 2.68669 增至
+**2.69221 token/s**。DDR read 为 259,887,296 B，DMA active 为 34,597,774 cycle；DMA
+活跃窗口有效带宽为 **7.512 B/cycle（93.90%）**，按完整程序周期为
+**6.997 B/cycle（87.46%）**。大量被删除的命令原本与 DMA 重叠，因此命令数下降没有按比例
+转化为墙钟收益；达到 2.7 token/s 尚差 107,122 cycle，整程序 DDR 90% 尚差约 1.049M cycle。
+日志为 `.work/logs/qwen25_static_full_fp32_mul_scale_run_20260913.log`。该静态图仍未接入 v20
+完整非线性数值合同，继续保持 fail-closed，不能以本次结构性能代替对话正确性验收。
