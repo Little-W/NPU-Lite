@@ -4568,3 +4568,38 @@ RTL 仅增加一个 `ST_QACT_LUT_PRELOAD` 配置阶段。最初实现把响应�
   若其全部落在既有 55,825,340-cycle SoC token 的关键路径上，独立上限约为
   54,777,464 cycle / **1.8256 token/s**；这只是局部投影，必须重新运行 DDR timing SoC
   才能确认，且单项收益尚不足以达到 2.1 token/s。
+
+## 2026-09-14：整数重量化后处理的 packed Q31 流水
+
+- `ADD_RESCALE`、`MUL_RESCALE` 和 `REQUANTIZE` 新增统一的 packed Q31
+  数据通路。编译器常用的一行、连续、64-bit 对齐 tile 不再逐元素往返 L1；数据按
+  64-bit beat 读取，Q31 乘法器每周期接收一个缩放请求，并把完整输出 beat 一次写回。
+  QADD 的两路输入缩放、求和与最终缩放仍保持原 RNE/饱和顺序，QMUL 与 REQUANT
+  也保持原量化参数 ABI。短向量、广播、INT4、跨行、非对齐、重叠读写和其他不规则
+  descriptor 继续使用兼容控制器。
+- 流水覆盖 QADD/QMUL 的 INT8 与 INT16 同类型输入输出，以及 REQUANT 的
+  INT8/INT16/INT32 输入到 INT8/INT16 输出。参数预取、数据读取、Q31 缩放、打包和写回
+  分阶段执行；遇到 L1 错误时停止接收新请求，并先排空已经接受的响应，保证完成状态和
+  首个 fault address 不会被后续响应覆盖。
+- 两周期 L1 下的 RTL 实测如下。数值检查覆盖正负数、RNE、饱和与主要 dtype 组合。
+
+| 操作 | 长度/类型 | 兼容控制器 | packed 流水 |
+| --- | --- | ---: | ---: |
+| QADD | 256×INT8 | 6,766 | **1,430** |
+| QMUL | 256×INT8 | 4,969 | **662** |
+| REQUANT | 256×INT32→INT8 | 4,041 | **790** |
+| QADD | 256×INT16 | — | **2,070** |
+| QMUL | 256×INT16 | — | **1,046** |
+| REQUANT | 256×INT16→INT16 | — | **918** |
+
+- CModel 路由条件和周期公式已经与 RTL 同步；旧的标量用例继续锁定兼容路径。以可执行的
+  MQR3 position-0 完整 token 制品复核，若保持标量控制器计时为 **45,723,275 cycles /
+  2.18707 token/s**；启用 packed 流后为 **37,960,003 cycles / 2.63435 token/s**，回收
+  **7,763,272 cycles（16.98%）**，吞吐提高约 **20.45%**。输出镜像 SHA-256 仍为
+  `ad96433c7fc22b2b41436617a2185a32e7a7ae6c2474bebb371cb25cb8a139af`，与归档 golden
+  完全一致。
+- 该实测距离 2.7 token/s 的 37,037,037-cycle 门槛仍差 **922,966 cycles**。MQR4 结构
+  制品按 op mix 估算还可回收 4,152,664 cycles，但该制品在 command 66,417 返回状态 2，
+  不能以结构估算替代完整 token 验收。Complex RTL 回归和 CModel 44 项全量测试通过；
+  全量 RTL lint 仍被既有 `npu_complex_controller.sv` distributed-RAM 属性检查阻断，直接
+  Verilator lint 对本模块通过。

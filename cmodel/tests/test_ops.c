@@ -252,6 +252,77 @@ int test_bits(void)
     timing_request.desc.complex.function = NPU_FUNC_REQUANTIZE;
     TEST_CHECK(npu_estimate_task_cycles(
                    &test_model, &timing_request) == 4041u);
+
+    /* Aligned compiler tiles select the packed integer post-op stream. */
+    (void)memset(&timing_request, 0, sizeof(timing_request));
+    timing_request.cmd.engine = NPU_ENGINE_COMPLEX;
+    timing_request.cmd.inline_format = 1u;
+    timing_request.desc.complex.rows = 1u;
+    timing_request.desc.complex.length = 256u;
+    timing_request.desc.complex.valid_length = 256u;
+    timing_request.desc.complex.round_mode = NPU_ROUND_NEAREST_EVEN;
+    timing_request.desc.complex.overflow_mode = NPU_OVERFLOW_SATURATE;
+    timing_request.desc.complex.scale_mode = NPU_SCALE_NONE;
+    timing_request.desc.complex.src0.space = NPU_SPACE_L1;
+    timing_request.desc.complex.src0.dtype = NPU_DTYPE_INT8;
+    timing_request.desc.complex.src0.addr = 0x1000u;
+    timing_request.desc.complex.src0.region_bytes = 256u;
+    timing_request.desc.complex.src0.row_stride_bytes = 256u;
+    timing_request.desc.complex.src0.elem_stride_bytes = 1u;
+    timing_request.desc.complex.src1.space = NPU_SPACE_L1;
+    timing_request.desc.complex.src1.dtype = NPU_DTYPE_INT8;
+    timing_request.desc.complex.src1.addr = 0x2000u;
+    timing_request.desc.complex.src1.region_bytes = 256u;
+    timing_request.desc.complex.src1.row_stride_bytes = 256u;
+    timing_request.desc.complex.src1.elem_stride_bytes = 1u;
+    timing_request.desc.complex.dst.space = NPU_SPACE_L1;
+    timing_request.desc.complex.dst.dtype = NPU_DTYPE_INT8;
+    timing_request.desc.complex.dst.addr = 0x3000u;
+    timing_request.desc.complex.dst.region_bytes = 256u;
+    timing_request.desc.complex.dst.row_stride_bytes = 256u;
+    timing_request.desc.complex.dst.elem_stride_bytes = 1u;
+    timing_request.desc.complex.quant_params_addr = 0x4000u;
+    timing_request.cmd.opcode = NPU_COMPLEX_ADD_RESCALE;
+    timing_request.desc.complex.function = NPU_FUNC_ADD_RESCALE;
+    timing_request.desc.complex.quantized_add = 1u;
+    TEST_CHECK(npu_estimate_task_cycles(
+                   &test_model, &timing_request) == 1430u);
+    timing_request.cmd.opcode = NPU_COMPLEX_MUL_RESCALE;
+    timing_request.desc.complex.function = NPU_FUNC_MUL_RESCALE;
+    timing_request.desc.complex.quantized_add = 0u;
+    timing_request.desc.complex.quantized_mul = 1u;
+    TEST_CHECK(npu_estimate_task_cycles(
+                   &test_model, &timing_request) == 662u);
+
+    timing_request.cmd.opcode = NPU_COMPLEX_REQUANTIZE;
+    timing_request.desc.complex.function = NPU_FUNC_REQUANTIZE;
+    timing_request.desc.complex.quantized_mul = 0u;
+    timing_request.desc.complex.quantized_requant = 1u;
+    (void)memset(&timing_request.desc.complex.src1, 0,
+                 sizeof(timing_request.desc.complex.src1));
+    timing_request.desc.complex.src0.dtype = NPU_DTYPE_INT32;
+    timing_request.desc.complex.src0.region_bytes = 1024u;
+    timing_request.desc.complex.src0.row_stride_bytes = 1024u;
+    timing_request.desc.complex.src0.elem_stride_bytes = 4u;
+    TEST_CHECK(npu_estimate_task_cycles(
+                   &test_model, &timing_request) == 790u);
+    timing_request.desc.complex.src0.dtype = NPU_DTYPE_INT16;
+    timing_request.desc.complex.src0.region_bytes = 512u;
+    timing_request.desc.complex.src0.row_stride_bytes = 512u;
+    timing_request.desc.complex.src0.elem_stride_bytes = 2u;
+    timing_request.desc.complex.dst.dtype = NPU_DTYPE_INT16;
+    timing_request.desc.complex.dst.region_bytes = 512u;
+    timing_request.desc.complex.dst.row_stride_bytes = 512u;
+    timing_request.desc.complex.dst.elem_stride_bytes = 2u;
+    TEST_CHECK(npu_estimate_task_cycles(
+                   &test_model, &timing_request) == 918u);
+
+    (void)memset(&timing_request, 0, sizeof(timing_request));
+    timing_request.cmd.engine = NPU_ENGINE_COMPLEX;
+    timing_request.cmd.inline_format = 1u;
+    timing_request.desc.complex.rows = 1u;
+    timing_request.desc.complex.length = 256u;
+    timing_request.desc.complex.valid_length = 256u;
     timing_request.cmd.opcode = NPU_COMPLEX_ARGMAX;
     timing_request.desc.complex.function = NPU_FUNC_ARGMAX;
     TEST_CHECK(npu_estimate_task_cycles(

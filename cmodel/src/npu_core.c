@@ -1582,12 +1582,146 @@ static uint64_t npu_vector_timing(const npu_model_t *model,
         2u);
 }
 
+static uint32_t npu_quant_stream_dtype_bytes(npu_dtype_t dtype)
+{
+    if (dtype == NPU_DTYPE_INT8) {
+        return 1u;
+    }
+    if (dtype == NPU_DTYPE_INT16) {
+        return 2u;
+    }
+    if (dtype == NPU_DTYPE_INT32) {
+        return 4u;
+    }
+    return 0u;
+}
+
+static int npu_quant_stream_l1_range(const npu_model_t *model,
+                                     uint64_t address,
+                                     uint64_t bytes)
+{
+    return address <= model->config.l1_bytes &&
+           bytes <= (uint64_t)model->config.l1_bytes - address;
+}
+
+static int npu_quant_stream_ranges_disjoint(uint64_t first_address,
+                                            uint64_t first_bytes,
+                                            uint64_t second_address,
+                                            uint64_t second_bytes)
+{
+    return first_address + first_bytes <= second_address ||
+           second_address + second_bytes <= first_address;
+}
+
+static int npu_complex_quant_stream_timing(
+    const npu_model_t *model,
+    const npu_complex_desc_t *desc,
+    uint64_t *cycles)
+{
+    uint32_t src0_bytes;
+    uint32_t src1_bytes;
+    uint32_t dst_bytes;
+    uint32_t block_elements;
+    uint64_t src0_size;
+    uint64_t src1_size;
+    uint64_t dst_size;
+    uint64_t blocks;
+    uint64_t cycles_per_block;
+    int binary;
+    int qadd;
+    int qmul;
+    int requant;
+
+    qadd = desc->function == NPU_FUNC_ADD_RESCALE &&
+           desc->quantized_add != 0u;
+    qmul = desc->function == NPU_FUNC_MUL_RESCALE &&
+           desc->quantized_mul != 0u;
+    requant = desc->function == NPU_FUNC_REQUANTIZE &&
+              desc->quantized_requant != 0u;
+    binary = qadd || qmul;
+    src0_bytes = npu_quant_stream_dtype_bytes(desc->src0.dtype);
+    src1_bytes = npu_quant_stream_dtype_bytes(desc->src1.dtype);
+    dst_bytes = npu_quant_stream_dtype_bytes(desc->dst.dtype);
+
+    if ((!binary && !requant) || desc->rows != 1u ||
+        desc->valid_length != desc->length || desc->length < 16u ||
+        desc->length > 256u ||
+        (desc->dst.dtype != NPU_DTYPE_INT8 &&
+         desc->dst.dtype != NPU_DTYPE_INT16) ||
+        (binary &&
+         (desc->src0.dtype != desc->src1.dtype ||
+          desc->src0.dtype != desc->dst.dtype ||
+          desc->src1_broadcast != NPU_BROADCAST_NONE)) ||
+        (requant && src0_bytes == 0u) ||
+        desc->round_mode != NPU_ROUND_NEAREST_EVEN ||
+        desc->overflow_mode != NPU_OVERFLOW_SATURATE ||
+        desc->scale_mode != NPU_SCALE_NONE) {
+        return 0;
+    }
+
+    block_elements = dst_bytes == 1u ? 8u : 4u;
+    if ((desc->length % block_elements) != 0u) {
+        return 0;
+    }
+    src0_size = (uint64_t)desc->length * src0_bytes;
+    src1_size = binary ? (uint64_t)desc->length * src1_bytes : 0u;
+    dst_size = (uint64_t)desc->length * dst_bytes;
+    if (desc->src0.space != NPU_SPACE_L1 ||
+        desc->dst.space != NPU_SPACE_L1 ||
+        (binary && desc->src1.space != NPU_SPACE_L1) ||
+        (desc->src0.addr & 7u) != 0u ||
+        (desc->dst.addr & 7u) != 0u ||
+        (binary && (desc->src1.addr & 7u) != 0u) ||
+        (desc->quant_params_addr & 63u) != 0u ||
+        desc->src0.row_stride_bytes != src0_size ||
+        desc->dst.row_stride_bytes != dst_size ||
+        desc->src0.elem_stride_bytes != src0_bytes ||
+        desc->dst.elem_stride_bytes != dst_bytes ||
+        desc->src0.batch_stride_bytes != 0u ||
+        desc->dst.batch_stride_bytes != 0u ||
+        (binary &&
+         (desc->src1.row_stride_bytes != src1_size ||
+          desc->src1.elem_stride_bytes != src1_bytes ||
+          desc->src1.batch_stride_bytes != 0u)) ||
+        (!binary &&
+         (desc->src1.addr != 0u || desc->src1.row_stride_bytes != 0u)) ||
+        !npu_quant_stream_l1_range(model, desc->src0.addr, src0_size) ||
+        !npu_quant_stream_l1_range(model, desc->dst.addr, dst_size) ||
+        !npu_quant_stream_l1_range(
+            model, desc->quant_params_addr, 64u) ||
+        (binary && !npu_quant_stream_l1_range(
+            model, desc->src1.addr, src1_size)) ||
+        !npu_quant_stream_ranges_disjoint(
+            desc->dst.addr, dst_size, desc->src0.addr, src0_size) ||
+        (binary && !npu_quant_stream_ranges_disjoint(
+            desc->dst.addr, dst_size, desc->src1.addr, src1_size))) {
+        return 0;
+    }
+
+    blocks = desc->length / block_elements;
+    if (qadd) {
+        cycles_per_block = 20u + 3u * block_elements;
+    } else if (qmul) {
+        cycles_per_block = 12u + block_elements;
+    } else {
+        uint64_t source_beats = npu_ceil_div_u64(
+            (uint64_t)block_elements * src0_bytes, 8u);
+
+        cycles_per_block = (dst_bytes == 1u ? 16u : 12u) +
+                           2u * source_beats;
+    }
+    *cycles = npu_timing_add_limit(
+        npu_timing_mul_limit(blocks, cycles_per_block), 22u);
+    return 1;
+}
+
 static uint64_t npu_complex_timing(const npu_model_t *model,
                                    const npu_complex_desc_t *desc)
 {
     uint64_t elements;
     uint64_t groups;
     uint64_t function_latency;
+    uint64_t quant_stream_cycles;
     uint32_t passes;
 
     if (desc->rows == 0u) {
@@ -1681,16 +1815,15 @@ static uint64_t npu_complex_timing(const npu_model_t *model,
                 npu_timing_mul_limit(source_beats, 2u), output_beats),
             npu_timing_add_limit(model->config.l1_read_latency, 12u));
     }
-    /*
-     * These four integer compatibility operations still execute through the
-     * element controller in RTL.  Do not charge them as cme_lanes-wide work:
-     * that made the full-token CModel hide several million cycles which are
-     * present in SoC RTL.  The affine forms below are the measured no-stall
-     * 256-element latencies of tb_npu_complex_engine at the reference
-     * two-cycle L1 latency (2026-09-14).  The fixed term includes route,
-     * parameter preload and publication overhead; the per-element term is
-     * the controller's serialized read/compute/write loop.
-     */
+    /* Aligned compiler tiles use the packed Q31 stream.  Its exact 2-cycle
+     * L1 formulas are derived from the 128/256-element RTL sweep.  Irregular,
+     * broadcast, short, overlapping and strided descriptors retain the
+     * compatibility-controller estimate below. */
+    if (npu_complex_quant_stream_timing(
+            model, desc, &quant_stream_cycles)) {
+        return quant_stream_cycles;
+    }
+    /* Scalar compatibility-controller fallback. */
     if (desc->function == NPU_FUNC_ADD_RESCALE) {
         return npu_timing_add_limit(
             npu_timing_mul_limit(elements, 26u), 110u);

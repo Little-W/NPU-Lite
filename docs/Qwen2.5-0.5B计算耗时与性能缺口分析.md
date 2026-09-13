@@ -749,3 +749,32 @@ RTL 回归已在远端通过 `make -C rtl/engines dma-engine`（8 KiB DDR→L1 �
 backpressure、地址/写事务与 arbiter ownership）。该 memory smoke 仍是单 AXI target read-stream
 模型；后续应补充会在第一 burst 返回期间接受第二 AR 的 AXI target 回归，并在 SoC DDR 模型中测量
 真实的 AR-overlap，而不能把本 CModel 数字直接视为 SoC 性能结论。
+
+## 24. Complex packed Q31 后处理后的可执行 token 基线
+
+此前 CModel 曾按 `cme_lanes` 估算 QADD、QMUL 和 REQUANT，而 RTL 仍逐元素执行；随后把
+计时修正为真实标量控制器后，完整 token 为 **45,723,275 cycles / 2.18707 token/s**。
+这才是评估后处理硬件优化的有效基线，不能再把旧的约 37.9M 乐观模型当作优化前实测。
+
+新增 packed Q31 流水后，使用固定可执行制品
+`.work/qwen2_5_0_5b_int4/qwen25_static_full_position0_mqr3_candidate2` 得到：
+
+| 指标 | 标量 RTL 对齐计时 | packed Q31 流水 | 变化 |
+| --- | ---: | ---: | ---: |
+| 总周期 | 45,723,275 | **37,960,003** | **-7,763,272（-16.98%）** |
+| 100 MHz token/s | 2.18707 | **2.63435** | **+20.45%** |
+| Core active | — | 37,960,003 | — |
+| DMA active | — | 33,599,206 | — |
+| Matrix MAC active | — | 16,065,920 | — |
+| DDR read bytes | — | 258,581,888 | — |
+| DDR estimated cycles | — | 32,782,676 | — |
+| DMA/compute overlap | — | 14,073,834 | — |
+
+结果 token 为 `49653`，输出镜像 SHA-256 为
+`ad96433c7fc22b2b41436617a2185a32e7a7ae6c2474bebb371cb25cb8a139af`，与历史 golden
+完全相同。当前距 2.7 token/s 门槛仍差 **922,966 cycles（相对当前 2.43%）**；下一步必须
+继续从 DDR transaction 间隙、跨层首 panel 预取及 MQR group 控制尾部回收周期。
+
+MQR4 wave2 结构制品含 2,312 个可进入新流水的量化操作，理论可少 4,152,664 cycles；但它
+在 command 66,417 以状态 2 失败，尚不是完整 token 可执行制品。因此该数字只用于确定优化
+上限，不纳入已达成性能，也不用于声称 CModel 已超过 2.7 token/s。

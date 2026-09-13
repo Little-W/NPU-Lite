@@ -153,6 +153,20 @@ module npu_complex_engine (
   logic                 argmax_stream_l1_rsp_ready;
   logic                 unused_argmax_stream_write_intent;
   logic [19:0]          unused_argmax_stream_write_intent_addr;
+  logic                 quant_stream_task_ready, quant_stream_done_valid;
+  logic [7:0]           quant_stream_done_status;
+  logic [47:0]          quant_stream_done_fault_addr;
+  logic [63:0]          quant_stream_done_progress;
+  logic                 quant_stream_l1_req_valid;
+  logic                 quant_stream_l1_req_ready;
+  logic                 quant_stream_l1_req_write;
+  logic [19:0]          quant_stream_l1_req_addr;
+  logic [63:0]          quant_stream_l1_req_wdata;
+  logic [7:0]           quant_stream_l1_req_wstrb;
+  logic                 quant_stream_l1_rsp_valid;
+  logic                 quant_stream_l1_rsp_ready;
+  logic                 unused_quant_stream_write_intent;
+  logic [19:0]          unused_quant_stream_write_intent_addr;
   logic                 qact_lut_cache_valid;
   logic [19:0]          qact_lut_cache_params_addr;
   logic [7:0]           qact_lut_index0, qact_lut_index1;
@@ -391,6 +405,7 @@ module npu_complex_engine (
   logic                 stream_selected_q;
   logic                 stream_qact_q;
   logic                 stream_argmax_q;
+  logic                 stream_quant_q;
   logic                 fp32_selected_q;
   logic                 sum_selected_q, sum_fp16_q;
   logic                 mac_selected_q;
@@ -402,6 +417,7 @@ module npu_complex_engine (
   logic [4:0]           mixed_output_fraction_bits_q;
   logic                 route_pending_q, validate_pending_q, launch_q;
   logic [7:0]           opcode_route_q;
+  logic [7:0]           launch_quant_opcode_q;
   logic [1631:0]        desc_route_q;
   logic                 launch_desc_valid_q;
   logic                 launch_mac_i32_q, launch_mac_row_scale_q;
@@ -411,6 +427,9 @@ module npu_complex_engine (
   logic [19:0]          launch_src0_base_q, launch_src1_base_q;
   logic [19:0]          launch_src2_base_q, launch_dst_base_q;
   logic [19:0]          launch_qparams_base_q;
+  logic [19:0]          launch_quant_qparams_base_q;
+  logic [1:0]           launch_src0_dtype_q, launch_src1_dtype_q;
+  logic [1:0]           launch_dst_dtype_q;
   logic [19:0]          launch_row_stride_q, launch_src1_stride_q;
   logic [8:0]           launch_length_q;
   logic [12:0]          launch_dynamic_length_q;
@@ -421,6 +440,7 @@ module npu_complex_engine (
   // without inserting another issue cycle.
   logic                 route_common_desc_q;
   logic                 stream_format_q, stream_address_q;
+  logic                 quant_stream_format_q, quant_stream_address_q;
   logic                 qact_stream_format_q, qact_stream_address_q;
   logic                 argmax_stream_format_q, argmax_stream_address_q;
   logic                 fp32_format_q, fp32_address_q;
@@ -457,6 +477,9 @@ module npu_complex_engine (
   wire [63:0] route_aux0_base = desc_route_q[320 +: 64];
   wire [63:0] route_qparams_base = desc_route_q[16'ha0 * 8 +: 64];
   wire [31:0] route_numeric_cfg = desc_route_q[448 +: 32];
+  wire [1:0] route_src0_dtype = route_numeric_cfg[1:0];
+  wire [1:0] route_src1_dtype = route_numeric_cfg[3:2];
+  wire [1:0] route_dst_dtype = route_numeric_cfg[7:6];
   wire [31:0] route_rows = desc_route_q[16'h40 * 8 +: 32];
   wire [31:0] route_length = desc_route_q[16'h44 * 8 +: 32];
   wire [31:0] route_valid_length = desc_route_q[16'h48 * 8 +: 32];
@@ -523,6 +546,23 @@ module npu_complex_engine (
       {14'd0, route_argmax_tiles, 6'b000000};
   wire [24:0] route_argmax_dst_end =
       {5'd0, route_dst_base[19:0]} + 25'd4;
+  wire [2:0] route_quant_src0_bytes = dtype_bytes(route_src0_dtype);
+  wire [2:0] route_quant_src1_bytes = dtype_bytes(route_src1_dtype);
+  wire [2:0] route_quant_dst_bytes = dtype_bytes(route_dst_dtype);
+  wire [24:0] route_quant_src0_size =
+      25'(route_length[8:0]) * 25'(route_quant_src0_bytes);
+  wire [24:0] route_quant_src1_size =
+      25'(route_length[8:0]) * 25'(route_quant_src1_bytes);
+  wire [24:0] route_quant_dst_size =
+      25'(route_length[8:0]) * 25'(route_quant_dst_bytes);
+  wire [24:0] route_quant_src0_end =
+      {5'd0, route_src0_base[19:0]} + route_quant_src0_size;
+  wire [24:0] route_quant_src1_end =
+      {5'd0, route_src1_base[19:0]} + route_quant_src1_size;
+  wire [24:0] route_quant_dst_end =
+      {5'd0, route_dst_base[19:0]} + route_quant_dst_size;
+  wire [24:0] route_quant_qparams_end =
+      {5'd0, route_qparams_base[19:0]} + 25'd64;
   wire dynamic_opcode = opcode_route_q == NPU_COMPLEX_DYNAMIC_A8;
   wire route_dynamic_source_int8 = route_numeric_cfg[1:0] == NPU_DTYPE_INT8;
   wire [12:0] route_dynamic_length = route_length[12:0];
@@ -650,6 +690,52 @@ module npu_complex_engine (
       route_src1_base == 0 && route_src2_base == 0 &&
       route_aux0_base == 0 && route_src0_base[5:0] == 0 &&
       route_dst_base[1:0] == 0;
+  wire quant_stream_opcode =
+      opcode_route_q == NPU_COMPLEX_ADD_RESCALE ||
+      opcode_route_q == NPU_COMPLEX_MUL_RESCALE ||
+      opcode_route_q == NPU_COMPLEX_REQUANTIZE;
+  wire quant_stream_binary =
+      opcode_route_q == NPU_COMPLEX_ADD_RESCALE ||
+      opcode_route_q == NPU_COMPLEX_MUL_RESCALE;
+  wire quant_stream_same_dtype =
+      route_src0_dtype == route_src1_dtype &&
+      route_src0_dtype == route_dst_dtype &&
+      (route_dst_dtype == NPU_DTYPE_INT8 ||
+       route_dst_dtype == NPU_DTYPE_INT16);
+  wire quant_stream_requant_dtype =
+      (route_src0_dtype == NPU_DTYPE_INT8 ||
+       route_src0_dtype == NPU_DTYPE_INT16 ||
+       route_src0_dtype == NPU_DTYPE_INT32) &&
+      (route_dst_dtype == NPU_DTYPE_INT8 ||
+       route_dst_dtype == NPU_DTYPE_INT16);
+  wire quant_stream_format = quant_stream_opcode &&
+      route_numeric_cfg[31:16] == 0 &&
+      route_numeric_cfg[15:8] == 8'h90 &&
+      route_function == (opcode_route_q == NPU_COMPLEX_ADD_RESCALE ? 32'd12 :
+                         opcode_route_q == NPU_COMPLEX_MUL_RESCALE ? 32'd13 :
+                                                                    32'd14) &&
+      route_rows == 32'd1 && route_length >= 32'd16 &&
+      (route_dst_dtype == NPU_DTYPE_INT8 ? route_length[2:0] == 0 :
+                                           route_length[1:0] == 0) &&
+      (quant_stream_binary ? quant_stream_same_dtype :
+                             quant_stream_requant_dtype) &&
+      route_src0_stride[31:25] == 0 &&
+      route_src0_stride[24:0] == route_quant_src0_size &&
+      route_src1_stride[31:25] == 0 &&
+      route_src1_stride[24:0] ==
+          (quant_stream_binary ? route_quant_src1_size : 25'd0) &&
+      route_src2_stride == 0 &&
+      route_dst_stride[31:25] == 0 &&
+      route_dst_stride[24:0] == route_quant_dst_size;
+  wire quant_stream_address =
+      route_src0_base[63:20] == 0 && route_dst_base[63:20] == 0 &&
+      route_qparams_base[63:20] == 0 &&
+      (!quant_stream_binary || route_src1_base[63:20] == 0) &&
+      (quant_stream_binary || route_src1_base == 0) &&
+      route_src2_base == 0 && route_aux0_base == 0 &&
+      route_src0_base[2:0] == 0 && route_dst_base[2:0] == 0 &&
+      (!quant_stream_binary || route_src1_base[2:0] == 0) &&
+      route_qparams_base[5:0] == 0;
   wire fp32_format =
       (route_numeric_cfg == 32'h0000_108a ||
        route_numeric_cfg == 32'h0000_10cf) && route_function == 32'd16 &&
@@ -803,9 +889,22 @@ module npu_complex_engine (
       route_argmax_dst_end_q <= 25'h10_0000 &&
       (route_argmax_dst_end_q <= {5'd0, route_src0_base[19:0]} ||
        route_argmax_src_end_q <= {5'd0, route_dst_base[19:0]});
+  wire routed_quant_stream_eligible = route_common_desc_q &&
+      quant_stream_format_q && quant_stream_address_q &&
+      route_reserved_qact_q &&
+      route_quant_src0_end <= 25'h10_0000 &&
+      (!quant_stream_binary || route_quant_src1_end <= 25'h10_0000) &&
+      route_quant_dst_end <= 25'h10_0000 &&
+      route_quant_qparams_end <= 25'h10_0000 &&
+      (route_quant_dst_end <= {5'd0, route_src0_base[19:0]} ||
+       route_quant_src0_end <= {5'd0, route_dst_base[19:0]}) &&
+      (!quant_stream_binary ||
+       route_quant_dst_end <= {5'd0, route_src1_base[19:0]} ||
+       route_quant_src1_end <= {5'd0, route_dst_base[19:0]});
   wire routed_stream_eligible = routed_rope_stream_eligible ||
                                 routed_qact_stream_eligible ||
-                                routed_argmax_stream_eligible;
+                                routed_argmax_stream_eligible ||
+                                routed_quant_stream_eligible;
   wire routed_fp32_desc_valid = route_common_desc_q && fp32_format_q &&
       fp32_address_q && route_src2_stride_zero_q &&
       route_reserved_common_q && route_reserved_full_tail_q &&
@@ -859,18 +958,23 @@ module npu_complex_engine (
   wire rms_task_valid = launch_q && dynamic_selected_q && dynamic_rms_q;
   wire slow_task_start = slow_task_valid && slow_task_ready;
   assign stream_task_ready = stream_argmax_q ? argmax_stream_task_ready :
-      stream_qact_q ? qact_stream_task_ready : rope_stream_task_ready;
+      stream_qact_q ? qact_stream_task_ready :
+      stream_quant_q ? quant_stream_task_ready : rope_stream_task_ready;
   assign stream_done_valid = stream_argmax_q ? argmax_stream_done_valid :
-      stream_qact_q ? qact_stream_done_valid : rope_stream_done_valid;
+      stream_qact_q ? qact_stream_done_valid :
+      stream_quant_q ? quant_stream_done_valid : rope_stream_done_valid;
   assign stream_done_status = stream_argmax_q ? argmax_stream_done_status :
-      stream_qact_q ? qact_stream_done_status : rope_stream_done_status;
+      stream_qact_q ? qact_stream_done_status :
+      stream_quant_q ? quant_stream_done_status : rope_stream_done_status;
   assign stream_done_fault_addr = stream_argmax_q
       ? argmax_stream_done_fault_addr :
       stream_qact_q ? qact_stream_done_fault_addr :
+      stream_quant_q ? quant_stream_done_fault_addr :
                        rope_stream_done_fault_addr;
   assign stream_done_progress = stream_argmax_q
       ? argmax_stream_done_progress :
-      stream_qact_q ? qact_stream_done_progress : rope_stream_done_progress;
+      stream_qact_q ? qact_stream_done_progress :
+      stream_quant_q ? quant_stream_done_progress : rope_stream_done_progress;
   wire launch_ready = dynamic_selected_q
       ? (dynamic_rms_q ? rms_task_ready : dynamic_task_ready) :
       mixed_selected_q ? mixed_task_ready :
@@ -911,6 +1015,7 @@ module npu_complex_engine (
       stream_selected_q <= 1'b0;
       stream_qact_q <= 1'b0;
       stream_argmax_q <= 1'b0;
+      stream_quant_q <= 1'b0;
       fp32_selected_q <= 1'b0;
       sum_selected_q <= 1'b0;
       sum_fp16_q <= 1'b0;
@@ -930,6 +1035,7 @@ module npu_complex_engine (
       validate_pending_q <= 1'b0;
       launch_q <= 1'b0;
       opcode_route_q <= 8'd0;
+      launch_quant_opcode_q <= 8'd0;
       desc_route_q <= '0;
       launch_desc_valid_q <= 1'b0;
       launch_mac_i32_q <= 1'b0;
@@ -942,6 +1048,10 @@ module npu_complex_engine (
       launch_src2_base_q <= 20'd0;
       launch_dst_base_q <= 20'd0;
       launch_qparams_base_q <= 20'd0;
+      launch_quant_qparams_base_q <= 20'd0;
+      launch_src0_dtype_q <= NPU_DTYPE_INT8;
+      launch_src1_dtype_q <= NPU_DTYPE_INT8;
+      launch_dst_dtype_q <= NPU_DTYPE_INT8;
       launch_row_stride_q <= 20'd0;
       launch_src1_stride_q <= 20'd0;
       launch_length_q <= 9'd0;
@@ -975,6 +1085,8 @@ module npu_complex_engine (
         qact_stream_address_q <= qact_stream_address;
         argmax_stream_format_q <= argmax_stream_format;
         argmax_stream_address_q <= argmax_stream_address;
+        quant_stream_format_q <= quant_stream_format;
+        quant_stream_address_q <= quant_stream_address;
         fp32_format_q <= fp32_format;
         fp32_address_q <= fp32_address;
         sum_format_q <= sum_format;
@@ -1008,6 +1120,7 @@ module npu_complex_engine (
         stream_selected_q <= routed_stream_eligible;
         stream_qact_q <= routed_qact_stream_eligible;
         stream_argmax_q <= routed_argmax_stream_eligible;
+        stream_quant_q <= routed_quant_stream_eligible;
         fp32_selected_q <= 1'b0;
         sum_selected_q <= sum_opcode;
         sum_fp16_q <= sum_opcode && route_mixed_fp16;
@@ -1027,7 +1140,8 @@ module npu_complex_engine (
             ? route_complex_meta[4:0] : route_complex_meta[11:7];
         launch_desc_valid_q <=
             (routed_qact_stream_eligible ||
-             routed_argmax_stream_eligible) ? 1'b1 :
+             routed_argmax_stream_eligible ||
+             routed_quant_stream_eligible) ? 1'b1 :
             dynamic_opcode ? routed_dynamic_desc_valid :
             (mixed_fma_opcode || i2f_opcode)
             ? routed_mixed_desc_valid :
@@ -1044,6 +1158,11 @@ module npu_complex_engine (
         launch_src2_base_q <= route_src2_base[19:0];
         launch_dst_base_q <= route_dst_base[19:0];
         launch_qparams_base_q <= route_aux0_base[19:0];
+        launch_quant_qparams_base_q <= route_qparams_base[19:0];
+        launch_quant_opcode_q <= opcode_route_q;
+        launch_src0_dtype_q <= route_src0_dtype;
+        launch_src1_dtype_q <= route_src1_dtype;
+        launch_dst_dtype_q <= route_dst_dtype;
         launch_row_stride_q <= mixed_opcode ? route_mixed_stride :
             mac_opcode ? route_mac_stride :
             sum_opcode ? route_mixed_stride :
@@ -1062,6 +1181,7 @@ module npu_complex_engine (
         stream_selected_q <= 1'b0;
         stream_qact_q <= 1'b0;
         stream_argmax_q <= 1'b0;
+        stream_quant_q <= 1'b0;
         fp32_selected_q <= 1'b0;
         sum_selected_q <= 1'b0;
         sum_fp16_q <= 1'b0;
@@ -1085,36 +1205,47 @@ module npu_complex_engine (
   assign write_intent_o = l1_req_valid_o && l1_req_write_o;
   assign write_intent_addr_o = l1_req_addr_o;
 
-  // RoPE, cached activation and tiled-C ARGMAX share one stream slot.
+  // RoPE, cached activation, tiled-C ARGMAX and packed integer post-ops
+  // share one stream slot.
   // Selection is fixed for a task; only valid/ready dataflow controls beats.
   assign stream_l1_req_valid = stream_argmax_q
       ? argmax_stream_l1_req_valid :
-      stream_qact_q ? qact_stream_l1_req_valid : rope_stream_l1_req_valid;
+      stream_qact_q ? qact_stream_l1_req_valid :
+      stream_quant_q ? quant_stream_l1_req_valid : rope_stream_l1_req_valid;
   assign stream_l1_req_write = stream_argmax_q
       ? argmax_stream_l1_req_write :
-      stream_qact_q ? qact_stream_l1_req_write : rope_stream_l1_req_write;
+      stream_qact_q ? qact_stream_l1_req_write :
+      stream_quant_q ? quant_stream_l1_req_write : rope_stream_l1_req_write;
   assign stream_l1_req_addr = stream_argmax_q
       ? argmax_stream_l1_req_addr :
-      stream_qact_q ? qact_stream_l1_req_addr : rope_stream_l1_req_addr;
+      stream_qact_q ? qact_stream_l1_req_addr :
+      stream_quant_q ? quant_stream_l1_req_addr : rope_stream_l1_req_addr;
   assign stream_l1_req_wdata = stream_argmax_q
       ? argmax_stream_l1_req_wdata :
-      stream_qact_q ? qact_stream_l1_req_wdata : rope_stream_l1_req_wdata;
+      stream_qact_q ? qact_stream_l1_req_wdata :
+      stream_quant_q ? quant_stream_l1_req_wdata : rope_stream_l1_req_wdata;
   assign stream_l1_req_wstrb = stream_argmax_q
       ? argmax_stream_l1_req_wstrb :
-      stream_qact_q ? qact_stream_l1_req_wstrb : rope_stream_l1_req_wstrb;
+      stream_qact_q ? qact_stream_l1_req_wstrb :
+      stream_quant_q ? quant_stream_l1_req_wstrb : rope_stream_l1_req_wstrb;
   assign argmax_stream_l1_req_ready = stream_argmax_q && stream_l1_req_ready;
   assign qact_stream_l1_req_ready = !stream_argmax_q && stream_qact_q &&
       stream_l1_req_ready;
+  assign quant_stream_l1_req_ready = !stream_argmax_q && !stream_qact_q &&
+      stream_quant_q && stream_l1_req_ready;
   assign rope_stream_l1_req_ready = !stream_argmax_q && !stream_qact_q &&
-      stream_l1_req_ready;
+      !stream_quant_q && stream_l1_req_ready;
   assign argmax_stream_l1_rsp_valid = stream_argmax_q && stream_l1_rsp_valid;
   assign qact_stream_l1_rsp_valid = !stream_argmax_q && stream_qact_q &&
       stream_l1_rsp_valid;
+  assign quant_stream_l1_rsp_valid = !stream_argmax_q && !stream_qact_q &&
+      stream_quant_q && stream_l1_rsp_valid;
   assign rope_stream_l1_rsp_valid = !stream_argmax_q && !stream_qact_q &&
-      stream_l1_rsp_valid;
+      !stream_quant_q && stream_l1_rsp_valid;
   assign stream_l1_rsp_ready = stream_argmax_q
       ? argmax_stream_l1_rsp_ready :
-      stream_qact_q ? qact_stream_l1_rsp_ready : rope_stream_l1_rsp_ready;
+      stream_qact_q ? qact_stream_l1_rsp_ready :
+      stream_quant_q ? quant_stream_l1_rsp_ready : rope_stream_l1_rsp_ready;
 
   assign l1_req_mux_valid = dynamic_selected_q
       ? (dynamic_rms_q ? rms_l1_req_valid : dynamic_l1_req_valid) :
@@ -1657,7 +1788,8 @@ module npu_complex_engine (
   npu_complex_rope_stream u_rope_stream (
     .clk_i(clk_i),
     .reset_n(reset_n),
-    .task_valid_i(stream_task_valid && !stream_qact_q && !stream_argmax_q),
+    .task_valid_i(stream_task_valid && !stream_qact_q && !stream_argmax_q &&
+                  !stream_quant_q),
     .task_ready_o(rope_stream_task_ready),
     .src0_base_i(launch_src0_base_q),
     .src1_base_i(launch_src1_base_q),
@@ -1667,7 +1799,8 @@ module npu_complex_engine (
     .rows_i(launch_rows_q),
     .done_valid_o(rope_stream_done_valid),
     .done_ready_i(task_active_q && stream_selected_q &&
-                  !stream_qact_q && !stream_argmax_q && done_ready_i),
+                  !stream_qact_q && !stream_argmax_q && !stream_quant_q &&
+                  done_ready_i),
     .done_status_o(rope_stream_done_status),
     .done_fault_addr_o(rope_stream_done_fault_addr),
     .done_progress_o(rope_stream_done_progress),
@@ -1688,7 +1821,8 @@ module npu_complex_engine (
   npu_complex_int8_lut_stream u_qact_lut_stream (
     .clk_i(clk_i),
     .reset_n(reset_n),
-    .task_valid_i(stream_task_valid && stream_qact_q && !stream_argmax_q),
+    .task_valid_i(stream_task_valid && stream_qact_q && !stream_argmax_q &&
+                  !stream_quant_q),
     .task_ready_o(qact_stream_task_ready),
     .desc_valid_i(launch_desc_valid_q),
     .src_base_i(launch_src0_base_q),
@@ -1696,7 +1830,8 @@ module npu_complex_engine (
     .length_i(launch_length_q),
     .done_valid_o(qact_stream_done_valid),
     .done_ready_i(task_active_q && stream_selected_q &&
-                  stream_qact_q && !stream_argmax_q && done_ready_i),
+                  stream_qact_q && !stream_argmax_q && !stream_quant_q &&
+                  done_ready_i),
     .done_status_o(qact_stream_done_status),
     .done_fault_addr_o(qact_stream_done_fault_addr),
     .done_progress_o(qact_stream_done_progress),
@@ -1725,7 +1860,7 @@ module npu_complex_engine (
   npu_complex_int8_argmax_stream u_int8_argmax_stream (
     .clk_i(clk_i),
     .reset_n(reset_n),
-    .task_valid_i(stream_task_valid && stream_argmax_q),
+    .task_valid_i(stream_task_valid && stream_argmax_q && !stream_quant_q),
     .task_ready_o(argmax_stream_task_ready),
     .desc_valid_i(launch_desc_valid_q),
     .src_base_i(launch_src0_base_q),
@@ -1734,7 +1869,7 @@ module npu_complex_engine (
     .slice_role_i(launch_slice_role_q),
     .done_valid_o(argmax_stream_done_valid),
     .done_ready_i(task_active_q && stream_selected_q &&
-                  stream_argmax_q && done_ready_i),
+                  stream_argmax_q && !stream_quant_q && done_ready_i),
     .done_status_o(argmax_stream_done_status),
     .done_fault_addr_o(argmax_stream_done_fault_addr),
     .done_progress_o(argmax_stream_done_progress),
@@ -1748,6 +1883,41 @@ module npu_complex_engine (
     .l1_req_wstrb_o(argmax_stream_l1_req_wstrb),
     .l1_rsp_valid_i(argmax_stream_l1_rsp_valid),
     .l1_rsp_ready_o(argmax_stream_l1_rsp_ready),
+    .l1_rsp_rdata_i(stream_l1_rsp_rdata),
+    .l1_rsp_status_i(stream_l1_rsp_status)
+  );
+
+  npu_complex_quant_stream u_quant_stream (
+    .clk_i(clk_i),
+    .reset_n(reset_n),
+    .task_valid_i(stream_task_valid && stream_quant_q),
+    .task_ready_o(quant_stream_task_ready),
+    .desc_valid_i(launch_desc_valid_q),
+    .opcode_i(launch_quant_opcode_q),
+    .src0_dtype_i(launch_src0_dtype_q),
+    .src1_dtype_i(launch_src1_dtype_q),
+    .dst_dtype_i(launch_dst_dtype_q),
+    .src0_base_i(launch_src0_base_q),
+    .src1_base_i(launch_src1_base_q),
+    .dst_base_i(launch_dst_base_q),
+    .qparams_base_i(launch_quant_qparams_base_q),
+    .length_i(launch_length_q),
+    .done_valid_o(quant_stream_done_valid),
+    .done_ready_i(task_active_q && stream_selected_q && stream_quant_q &&
+                  done_ready_i),
+    .done_status_o(quant_stream_done_status),
+    .done_fault_addr_o(quant_stream_done_fault_addr),
+    .done_progress_o(quant_stream_done_progress),
+    .write_intent_o(unused_quant_stream_write_intent),
+    .write_intent_addr_o(unused_quant_stream_write_intent_addr),
+    .l1_req_valid_o(quant_stream_l1_req_valid),
+    .l1_req_ready_i(quant_stream_l1_req_ready),
+    .l1_req_write_o(quant_stream_l1_req_write),
+    .l1_req_addr_o(quant_stream_l1_req_addr),
+    .l1_req_wdata_o(quant_stream_l1_req_wdata),
+    .l1_req_wstrb_o(quant_stream_l1_req_wstrb),
+    .l1_rsp_valid_i(quant_stream_l1_rsp_valid),
+    .l1_rsp_ready_o(quant_stream_l1_rsp_ready),
     .l1_rsp_rdata_i(stream_l1_rsp_rdata),
     .l1_rsp_status_i(stream_l1_rsp_status)
   );

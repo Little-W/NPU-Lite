@@ -562,6 +562,7 @@ engine-test:
 		engines/complex/npu_complex_rope_stream.sv \
 		engines/complex/npu_complex_int8_lut_stream.sv \
 		engines/complex/npu_complex_int8_argmax_stream.sv \
+		engines/complex/npu_complex_quant_stream.sv \
 		engines/complex/npu_complex_controller.sv \
 		engines/complex/npu_complex_engine.sv \
 		tb/tb_npu_engines.sv
