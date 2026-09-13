@@ -4404,3 +4404,26 @@ RTL 仅增加一个 `ST_QACT_LUT_PRELOAD` 配置阶段。最初实现把响应�
   `W4A4_REQUANT_PASS cycles=34` 并完成全数据类型、W4A8 grouped 回归，Matrix
   wrapper 完整通过。这里验证的是功能与局部吞吐合同；100 MHz 面积和 WNS 仍需下一轮
   fresh 综合报告，不能由仿真通过代替。
+
+## 2026-09-13：修复 QLT1 静态表跨层缓存误命中
+
+- 完整 DDR SoC 数值图在 layer0 通过、layer1 第一个输出字失败。命令和参数镜像审计确认，
+  每层 19 个 SiLU tile 原先全部发出 `silu_stream`；Complex 快路径只以
+  `qact_lut_cache_valid` 和 QLT1 参数的 L1 地址判定命中。编译器在 24 层间复用同一参数
+  地址 `0xB9400`，但每层的 QLT1 内容不同，因而 layer1 首 tile 错误复用了 layer0 表。
+- 每层第一个 SiLU tile 现在发出兼容 `silu`，强制控制器校验当前 QLT1 记录并重载静态表；
+  其余 18 个 tile 继续使用 8-lane `silu_stream` 缓存命中。该边界按层生成，不依赖 L1
+  地址变化或运行时猜测，也不恢复 256 项在线浮点建表。
+- 远端 `dft_lora` 环境的垂直切片与 full-token **22 项**编译器测试通过。重新生成的 24 层
+  制品只有每层首个 SiLU 的 24 个命令字节发生变化，embedding、权重、参数和静态 QLT1
+  镜像哈希保持不变。
+- 完整 CModel 数值图执行 **80,898** 条命令并输出预期 token `99771`，周期为
+  **36,533,845**，100 MHz 下为 **2.73719 token/s**；DDR read 为 260,030,144 B，
+  `dma_active=34,120,174`、`matrix_mac_active=17,942,216`、
+  `dma_compute_overlap=16,078,238`。因此修复保持 2.7 token/s 阶段门禁。
+- DDR 时序 SoC 诊断已连续通过 layer0～layer3；旧版本在 layer1 即失败。完整诊断与无
+  检查点性能运行分别记录在
+  `.work/logs/qwen25_soc_qlt1_reload_diag_v2_ddr_20260913.log` 和
+  `.work/logs/qwen25_soc_qlt1_reload_perf_v2_ddr_20260913.log`。两项仍在后台执行，最终
+  token、UART 完成周期和 SoC token/s 必须等待终态后登记，当前不据局部通过宣称
+  2.1 token/s 已完成。

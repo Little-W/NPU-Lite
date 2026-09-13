@@ -1907,8 +1907,16 @@ def build_document(
                                 "complex": {
                                     "rows": 1,
                                     "length": length,
+                                    # QLT1 contents change with every decoder
+                                    # layer even though the compiler reuses the
+                                    # same L1 parameter address.  Route the first
+                                    # tile through the compatible controller so
+                                    # it validates the record and reloads the
+                                    # layer's static LUT; the remaining tiles
+                                    # consume that table through the 8-lane
+                                    # stream datapath.
                                     "function": (
-                                        "silu_stream"
+                                        "silu" if start == 0 else "silu_stream"
                                     ),
                                 },
                             },

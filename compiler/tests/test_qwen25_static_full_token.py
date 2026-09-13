@@ -630,6 +630,18 @@ class Qwen25StaticFullTokenTests(unittest.TestCase):
         self.assertIn("full.layer23.ffn.residual.768", names)
         self.assertIn("full.final_norm.7", names)
         self.assertIn("full.argmax.c151712", names)
+        for layer in range(vertical.QWEN25_LAYERS):
+            layer_silu = [
+                operation["fields"]["complex"]["function"]
+                for operation in document["operations"]
+                if operation["name"].startswith(
+                    f"full.layer{layer}.ffn.silu."
+                )
+            ]
+            self.assertEqual(
+                layer_silu,
+                ["silu"] + ["silu_stream"] * 18,
+            )
         self.assertFalse(any(name.endswith("activation_dma") for name in names))
         rearm = [
             operation
