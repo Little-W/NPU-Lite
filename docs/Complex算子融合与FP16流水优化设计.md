@@ -278,3 +278,21 @@ RMSNorm/Softmax 的 scan、reduce、emit 行级阶段。`MASK_REQ/RSP`、`SRC0_R
 第二优先是 `ADD_RESCALE` 与 `MUL_RESCALE` 的 beat 流水，第三优先是 online Softmax。
 迁移后通用控制器只作为兼容慢路径和异常处理入口；编译器生成的 Qwen 正式图不得再把
 大向量热循环落到该兼容路径。
+
+## 11. Dynamic A8 的任务控制压缩
+
+`npu_complex_dynamic_a8_stream` 原先已经把两遍行扫描做成连续请求与 FIFO 流水，
+但任务边界仍为每个 M4TS word、每个标量数学步骤和每个 metadata word 分别定义
+`REQ/RSP` 状态，共 32 个状态。这些状态不会按元素数增加周期，却扩大状态译码和
+下一状态逻辑，并让后续增加字段时继续线性增加枚举项。
+
+现将其压缩为 12 个粗粒度阶段。配置读取由 `state_index` 驱动同一请求/响应阶段，
+`absmax*clip`、`/127`、reciprocal 和输入 scale 合并由 `math_step` 驱动同一
+scalar worker 接口，scale/Q31/summary/ready 写回由 `meta_index` 驱动同一发布流水。
+两遍数据扫描继续使用独立 issue/receive/retire 计数器、request-tag FIFO 和 output
+FIFO；因此逐 beat 吞吐、在途请求数和反压路径均未改变。
+
+该修改把控制从“每个微步骤一个状态”进一步收敛为“阶段 + 索引”，但仍保留共享
+scalar math 的请求/响应边界。后者有真实数据依赖，只有把它做成可接收多 token 的
+独立队列 worker 后，才能安全地进一步消除等待阶段；直接串成组合逻辑会恶化 100 MHz
+时序，也不能提高单 token 两遍扫描的吞吐。

@@ -4157,3 +4157,17 @@ CModel 现按 RTL 的实际流水级顺序执行每一次 binary32 舍入及近�
 **36,514,789**，说明本修改修复数值基准而不伪造性能收益。对应输出 SHA-256 为
 `09619e6833a13ac2b4ed0a624eb8d2105c418e904fe9551bf83dd7c60b6a2b98`。带 DDR 时序的
 24 层 SoC 逐层位精确检查已在远端后台启动；完成前不把新的最终 token 当作 RTL 全图通过。
+
+## 2026-09-13：Dynamic A8 控制由微步骤状态改为阶段索引
+
+`npu_complex_dynamic_a8_stream` 的任务级控制从 32 个枚举状态压缩为 12 个粗粒度
+阶段。M4TS 配置读取、四步标量 scale 数学链和七笔 metadata 写回分别改用
+`state_index`、`math_step`、`meta_index` 推进，不再为每个 word 或数学操作复制
+状态。行级 PASS1/PASS2 仍由连续 L1 请求、tag FIFO、双 FP32 lane、定点 INT8
+缩放和输出 FIFO 驱动，未退回逐元素状态控制。
+
+远端 Verilator 重建及 Complex 全量 RTL 回归通过；覆盖 Dynamic A8 的 INT8/FP32
+输入、奇数尾部、K=4864 零行、数值异常和 M4TS 最后发布检查。896 元素
+`RMS_A8` 仍为 **3,048 cycles**，说明控制压缩没有降低现有热流水吞吐。下一步将
+把通用控制器中的 ACT/MUL 等大向量兼容路径迁移到专用 beat stream；不能仅继续
+缩减状态编码而保留逐元素 `SRC_REQ/RSP -> COMPUTE -> WRITE_REQ/RSP` 执行方式。

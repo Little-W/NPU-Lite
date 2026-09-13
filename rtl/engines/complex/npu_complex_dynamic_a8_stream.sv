@@ -85,25 +85,17 @@ module npu_complex_dynamic_a8_stream (
   localparam logic [1:0] FP_ALU_SUB = 2'd1;
   localparam logic [1:0] FP_ALU_MUL = 2'd2;
 
-  typedef enum logic [5:0] {
+  // The state only selects coarse task phases.  State-record words, dependent
+  // scalar math and result metadata are advanced by compact indices below;
+  // the row scans themselves remain valid/ready streams with tag/output FIFOs.
+  typedef enum logic [3:0] {
     ST_IDLE,
-    ST_STATE0_REQ, ST_STATE0_RSP,
-    ST_STATE1_REQ, ST_STATE1_RSP,
-    ST_STATE2_REQ, ST_STATE2_RSP,
+    ST_STATE_REQ, ST_STATE_RSP,
     ST_CLEAR_READY_REQ, ST_CLEAR_READY_RSP,
     ST_PASS1,
-    ST_CLIP_REQ, ST_CLIP_RSP,
-    ST_SCALE_REQ, ST_SCALE_RSP,
-    ST_RECIP_REQ, ST_RECIP_RSP,
-    ST_SOURCE_SCALE_REQ, ST_SOURCE_SCALE_RSP,
+    ST_MATH_REQ, ST_MATH_RSP,
     ST_PASS2,
-    ST_WRITE_SCALE_REQ, ST_WRITE_SCALE_RSP,
-    ST_WRITE_Q31_REQ, ST_WRITE_Q31_RSP,
-    ST_CLEAR_SUMMARY0_REQ, ST_CLEAR_SUMMARY0_RSP,
-    ST_CLEAR_SUMMARY1_REQ, ST_CLEAR_SUMMARY1_RSP,
-    ST_CLEAR_COUNTS_REQ, ST_CLEAR_COUNTS_RSP,
-    ST_CLEAR_FINAL_REQ, ST_CLEAR_FINAL_RSP,
-    ST_PUBLISH_REQ, ST_PUBLISH_RSP,
+    ST_META_REQ, ST_META_RSP,
     ST_DONE
   } state_t;
 
@@ -123,6 +115,8 @@ module npu_complex_dynamic_a8_stream (
   logic [47:0] fault_addr_q;
   logic [63:0] progress_q;
   logic error_q;
+  logic [1:0] state_index_q, math_step_q;
+  logic [2:0] meta_index_q;
 
   logic [12:0] pass1_issue_q, pass1_receive_q;
   logic [12:0] pass2_issue_q, pass2_read_rsp_q;
@@ -157,10 +151,7 @@ module npu_complex_dynamic_a8_stream (
   wire [9:0] out_index = out_m_data[81:72];
 
   wire task_start = task_valid_i && task_ready_o;
-  wire math_phase = state_q == ST_CLIP_REQ || state_q == ST_CLIP_RSP ||
-      state_q == ST_SCALE_REQ || state_q == ST_SCALE_RSP ||
-      state_q == ST_RECIP_REQ || state_q == ST_RECIP_RSP ||
-      state_q == ST_SOURCE_SCALE_REQ || state_q == ST_SOURCE_SCALE_RSP;
+  wire math_phase = state_q == ST_MATH_REQ || state_q == ST_MATH_RSP;
 
   function automatic logic fp32_invalid(input logic [7:0] exponent);
     return exponent == 8'hff;
@@ -340,39 +331,29 @@ module npu_complex_dynamic_a8_stream (
   );
 
   always_comb begin
-    math_req_valid = 1'b0;
+    math_req_valid = state_q == ST_MATH_REQ;
     math_operation = MATH_MUL;
     math_operand0 = 32'd0;
     math_operand1 = 32'd0;
-    math_rsp_ready = 1'b0;
-    case (state_q)
-      ST_CLIP_REQ: begin
-        math_req_valid = 1'b1;
-        math_operation = MATH_MUL;
+    math_rsp_ready = state_q == ST_MATH_RSP;
+    case (math_step_q)
+      2'd0: begin
         math_operand0 = source_int8_q
             ? uint8_magnitude_to_fp32(int_absmax_q) : absmax_q;
         math_operand1 = clipping_q;
       end
-      ST_SCALE_REQ: begin
-        math_req_valid = 1'b1;
-        math_operation = MATH_MUL;
+      2'd1: begin
         math_operand0 = clipped_max_q;
         math_operand1 = ONE_OVER_127;
       end
-      ST_RECIP_REQ: begin
-        math_req_valid = 1'b1;
+      2'd2: begin
         math_operation = MATH_RECIP;
         math_operand0 = scale_q;
       end
-      ST_SOURCE_SCALE_REQ: begin
-        math_req_valid = 1'b1;
-        math_operation = MATH_MUL;
+      default: begin
         math_operand0 = source_scale_q;
         math_operand1 = scale_q;
       end
-      ST_CLIP_RSP, ST_SCALE_RSP, ST_RECIP_RSP,
-      ST_SOURCE_SCALE_RSP: math_rsp_ready = 1'b1;
-      default: begin end
     endcase
   end
 
@@ -468,25 +449,19 @@ module npu_complex_dynamic_a8_stream (
     tag_m_ready = 1'b0;
     out_m_ready = 1'b0;
     case (state_q)
-      ST_STATE0_REQ: begin
-        l1_req_valid_o = 1'b1; l1_req_addr_o = state_base_q;
-      end
-      ST_STATE0_RSP: l1_rsp_ready_o = 1'b1;
-      ST_STATE1_REQ, ST_CLEAR_READY_REQ, ST_PUBLISH_REQ: begin
+      ST_STATE_REQ: begin
         l1_req_valid_o = 1'b1;
-        l1_req_write_o = state_q != ST_STATE1_REQ;
+        l1_req_addr_o = state_base_q + {15'd0, state_index_q, 3'b000};
+      end
+      ST_STATE_RSP: l1_rsp_ready_o = 1'b1;
+      ST_CLEAR_READY_REQ: begin
+        l1_req_valid_o = 1'b1;
+        l1_req_write_o = 1'b1;
         l1_req_addr_o = state_base_q + 20'd8;
-        l1_req_wdata_o = {total_tiles_q,
-            state_q == ST_PUBLISH_REQ ? (flags_q | 32'd1)
-                                      : (flags_q & ~32'd1)};
+        l1_req_wdata_o = {total_tiles_q, flags_q & ~32'd1};
         l1_req_wstrb_o = 8'hff;
       end
-      ST_STATE1_RSP, ST_CLEAR_READY_RSP, ST_PUBLISH_RSP:
-        l1_rsp_ready_o = 1'b1;
-      ST_STATE2_REQ: begin
-        l1_req_valid_o = 1'b1; l1_req_addr_o = state_base_q + 20'd16;
-      end
-      ST_STATE2_RSP: l1_rsp_ready_o = 1'b1;
+      ST_CLEAR_READY_RSP: l1_rsp_ready_o = 1'b1;
       ST_PASS1: begin
         // Once a read has failed or contained a non-finite value, continue
         // issuing and draining the ordered row.  This avoids abandoning
@@ -513,32 +488,30 @@ module npu_complex_dynamic_a8_stream (
              (source_int8_q ? out_s_ready : pass2_pair_ready));
         tag_m_ready = l1_rsp_valid_i && l1_rsp_ready_o;
       end
-      ST_WRITE_SCALE_REQ: begin
-        l1_req_valid_o = 1'b1; l1_req_write_o = 1'b1;
-        l1_req_addr_o = state_base_q + 20'd16;
-        l1_req_wdata_o = {clipping_q, scale_q}; l1_req_wstrb_o = 8'hff;
-      end
-      ST_WRITE_SCALE_RSP: l1_rsp_ready_o = 1'b1;
-      ST_WRITE_Q31_REQ: begin
-        l1_req_valid_o = 1'b1; l1_req_write_o = 1'b1;
-        l1_req_addr_o = state_base_q + 20'd24;
-        l1_req_wdata_o = {8'd0, 8'd0, 8'd0, exponent_q, multiplier_q};
+      ST_META_REQ: begin
+        l1_req_valid_o = 1'b1;
+        l1_req_write_o = 1'b1;
         l1_req_wstrb_o = 8'hff;
-      end
-      ST_WRITE_Q31_RSP: l1_rsp_ready_o = 1'b1;
-      ST_CLEAR_SUMMARY0_REQ, ST_CLEAR_SUMMARY1_REQ,
-      ST_CLEAR_COUNTS_REQ, ST_CLEAR_FINAL_REQ: begin
-        l1_req_valid_o = 1'b1; l1_req_write_o = 1'b1;
-        case (state_q)
-          ST_CLEAR_SUMMARY0_REQ: l1_req_addr_o = state_base_q + 20'd32;
-          ST_CLEAR_SUMMARY1_REQ: l1_req_addr_o = state_base_q + 20'd40;
-          ST_CLEAR_COUNTS_REQ:   l1_req_addr_o = state_base_q + 20'd48;
-          default:               l1_req_addr_o = state_base_q + 20'd56;
+        case (meta_index_q)
+          3'd0: begin
+            l1_req_addr_o = state_base_q + 20'd16;
+            l1_req_wdata_o = {clipping_q, scale_q};
+          end
+          3'd1: begin
+            l1_req_addr_o = state_base_q + 20'd24;
+            l1_req_wdata_o = {8'd0, 8'd0, 8'd0, exponent_q, multiplier_q};
+          end
+          3'd2: l1_req_addr_o = state_base_q + 20'd32;
+          3'd3: l1_req_addr_o = state_base_q + 20'd40;
+          3'd4: l1_req_addr_o = state_base_q + 20'd48;
+          3'd5: l1_req_addr_o = state_base_q + 20'd56;
+          default: begin
+            l1_req_addr_o = state_base_q + 20'd8;
+            l1_req_wdata_o = {total_tiles_q, flags_q | 32'd1};
+          end
         endcase
-        l1_req_wdata_o = 64'd0; l1_req_wstrb_o = 8'hff;
       end
-      ST_CLEAR_SUMMARY0_RSP, ST_CLEAR_SUMMARY1_RSP,
-      ST_CLEAR_COUNTS_RSP, ST_CLEAR_FINAL_RSP: l1_rsp_ready_o = 1'b1;
+      ST_META_RSP: l1_rsp_ready_o = 1'b1;
       default: begin end
     endcase
   end
@@ -563,6 +536,7 @@ module npu_complex_dynamic_a8_stream (
       code_exponent_q <= 8'd0;
       status_q <= NPU_STATUS_SUCCESS; fault_addr_q <= 0; progress_q <= 0;
       error_q <= 1'b0;
+      state_index_q <= 0; math_step_q <= 0; meta_index_q <= 0;
       pass1_issue_q <= 0; pass1_receive_q <= 0;
       pass2_issue_q <= 0; pass2_read_rsp_q <= 0;
       pass2_fma_issue_q <= 0; pass2_fma_rsp_q <= 0;
@@ -585,53 +559,60 @@ module npu_complex_dynamic_a8_stream (
         int_absmax_q <= 0;
         code_multiplier_q <= 0;
         code_exponent_q <= 0;
+        state_index_q <= 0; math_step_q <= 0; meta_index_q <= 0;
         pass1_issue_q <= 0; pass1_receive_q <= 0;
         pass2_issue_q <= 0; pass2_read_rsp_q <= 0;
         pass2_fma_issue_q <= 0; pass2_fma_rsp_q <= 0;
         pass2_write_rsp_q <= 0; prefer_write_q <= 1'b0;
         pack_data_q <= 0; pack_pairs_q <= 0; pack_output_index_q <= 0;
-        state_q <= desc_valid_i ? ST_STATE0_REQ : ST_DONE;
+        state_q <= desc_valid_i ? ST_STATE_REQ : ST_DONE;
       end else case (state_q)
         ST_IDLE: begin end
-        ST_STATE0_REQ: if (l1_request_fire) state_q <= ST_STATE0_RSP;
-        ST_STATE0_RSP: if (l1_response_fire) begin
+        ST_STATE_REQ: if (l1_request_fire) state_q <= ST_STATE_RSP;
+        ST_STATE_RSP: if (l1_response_fire) begin
           if (l1_rsp_status_i != 0) begin
             status_q <= memory_status_to_task(l1_rsp_status_i);
-            fault_addr_q <= {28'd0, state_base_q}; state_q <= ST_DONE;
-          end else if (l1_rsp_rdata_i[31:0] != M4TS_MAGIC ||
-                       l1_rsp_rdata_i[63:32] != M4TS_VERSION) begin
-            status_q <= NPU_STATUS_BAD_DESC; state_q <= ST_DONE;
-          end else state_q <= ST_STATE1_REQ;
-        end
-        ST_STATE1_REQ: if (l1_request_fire) state_q <= ST_STATE1_RSP;
-        ST_STATE1_RSP: if (l1_response_fire) begin
-          if (l1_rsp_status_i != 0) begin
-            status_q <= memory_status_to_task(l1_rsp_status_i);
-            fault_addr_q <= {28'd0, state_base_q + 20'd8}; state_q <= ST_DONE;
-          end else if (l1_rsp_rdata_i[31:0] != 0 ||
-                       l1_rsp_rdata_i[63:32] == 0) begin
-            status_q <= NPU_STATUS_BAD_DESC; state_q <= ST_DONE;
+            fault_addr_q <= {28'd0, state_base_q +
+                {15'd0, state_index_q, 3'b000}};
+            state_q <= ST_DONE;
           end else begin
-            flags_q <= l1_rsp_rdata_i[31:0];
-            total_tiles_q <= l1_rsp_rdata_i[63:32];
-            state_q <= ST_STATE2_REQ;
-          end
-        end
-        ST_STATE2_REQ: if (l1_request_fire) state_q <= ST_STATE2_RSP;
-        ST_STATE2_RSP: if (l1_response_fire) begin
-          if (l1_rsp_status_i != 0) begin
-            status_q <= memory_status_to_task(l1_rsp_status_i);
-            fault_addr_q <= {28'd0, state_base_q + 20'd16}; state_q <= ST_DONE;
-          end else if (!fp32_positive_nonzero(l1_rsp_rdata_i[63:32]) ||
-                       l1_rsp_rdata_i[63:32] > 32'h3f80_0000) begin
-            status_q <= NPU_STATUS_BAD_DESC; state_q <= ST_DONE;
-          end else if (source_int8_q &&
-                       !fp32_positive_nonzero(l1_rsp_rdata_i[31:0])) begin
-            status_q <= NPU_STATUS_BAD_DESC; state_q <= ST_DONE;
-          end else begin
-            source_scale_q <= l1_rsp_rdata_i[31:0];
-            clipping_q <= l1_rsp_rdata_i[63:32];
-            state_q <= ST_CLEAR_READY_REQ;
+            case (state_index_q)
+              2'd0: begin
+                if (l1_rsp_rdata_i[31:0] != M4TS_MAGIC ||
+                    l1_rsp_rdata_i[63:32] != M4TS_VERSION) begin
+                  status_q <= NPU_STATUS_BAD_DESC;
+                  state_q <= ST_DONE;
+                end else begin
+                  state_index_q <= 2'd1;
+                  state_q <= ST_STATE_REQ;
+                end
+              end
+              2'd1: begin
+                if (l1_rsp_rdata_i[31:0] != 0 ||
+                    l1_rsp_rdata_i[63:32] == 0) begin
+                  status_q <= NPU_STATUS_BAD_DESC;
+                  state_q <= ST_DONE;
+                end else begin
+                  flags_q <= l1_rsp_rdata_i[31:0];
+                  total_tiles_q <= l1_rsp_rdata_i[63:32];
+                  state_index_q <= 2'd2;
+                  state_q <= ST_STATE_REQ;
+                end
+              end
+              default: begin
+                if (!fp32_positive_nonzero(l1_rsp_rdata_i[63:32]) ||
+                    l1_rsp_rdata_i[63:32] > 32'h3f80_0000 ||
+                    (source_int8_q &&
+                     !fp32_positive_nonzero(l1_rsp_rdata_i[31:0]))) begin
+                  status_q <= NPU_STATUS_BAD_DESC;
+                  state_q <= ST_DONE;
+                end else begin
+                  source_scale_q <= l1_rsp_rdata_i[31:0];
+                  clipping_q <= l1_rsp_rdata_i[63:32];
+                  state_q <= ST_CLEAR_READY_REQ;
+                end
+              end
+            endcase
           end
         end
         ST_CLEAR_READY_REQ: if (l1_request_fire) state_q <= ST_CLEAR_READY_RSP;
@@ -695,62 +676,78 @@ module npu_complex_dynamic_a8_stream (
                 multiplier_q <= 32'h4000_0000;
                 exponent_q <= 8'd54;
                 state_q <= ST_PASS2;
-              end else state_q <= ST_CLIP_REQ;
+              end else begin
+                math_step_q <= 2'd0;
+                state_q <= ST_MATH_REQ;
+              end
             end
           end
         end
-        ST_CLIP_REQ: if (math_req_valid && math_req_ready) state_q <= ST_CLIP_RSP;
-        ST_CLIP_RSP: if (math_rsp_valid && math_rsp_ready) begin
-          clipped_max_q <= math_result;
-          state_q <= fp32_invalid(math_result[30:23]) ? ST_DONE : ST_SCALE_REQ;
-          if (fp32_invalid(math_result[30:23]))
-            status_q <= NPU_STATUS_NUMERIC_EXCEPTION;
-        end
-        ST_SCALE_REQ: if (math_req_valid && math_req_ready) state_q <= ST_SCALE_RSP;
-        ST_SCALE_RSP: if (math_rsp_valid && math_rsp_ready) begin
-          if (fp32_invalid(math_result[30:23])) begin
-            status_q <= NPU_STATUS_NUMERIC_EXCEPTION; state_q <= ST_DONE;
-          end else if (!source_int8_q &&
-                       math_result[30:0] < SCALE_FLOOR[30:0]) begin
-            scale_q <= SCALE_FLOOR;
-            inverse_scale_q <= SCALE_FLOOR_RECIP;
-            multiplier_q <= 32'h4000_0000;
-            exponent_q <= 8'd54;
-            state_q <= ST_PASS2;
-          end else begin
-            scale_q <= math_result;
-            if (!source_int8_q)
-              q31_from_scale(math_result[30:0], multiplier_q, exponent_q);
-            state_q <= ST_RECIP_REQ;
-          end
-        end
-        ST_RECIP_REQ: if (math_req_valid && math_req_ready) state_q <= ST_RECIP_RSP;
-        ST_RECIP_RSP: if (math_rsp_valid && math_rsp_ready) begin
-          if (fp32_invalid(math_result[30:23]) || math_result[30:0] == 0) begin
-            status_q <= NPU_STATUS_NUMERIC_EXCEPTION; state_q <= ST_DONE;
-          end else if (source_int8_q) begin
-            q31_from_scale(
-                math_result[30:0], code_multiplier_q, code_exponent_q);
-            state_q <= ST_SOURCE_SCALE_REQ;
-          end else begin
-            inverse_scale_q <= math_result; state_q <= ST_PASS2;
-          end
-        end
-        ST_SOURCE_SCALE_REQ:
-          if (math_req_valid && math_req_ready) state_q <= ST_SOURCE_SCALE_RSP;
-        ST_SOURCE_SCALE_RSP: if (math_rsp_valid && math_rsp_ready) begin
-          if (fp32_invalid(math_result[30:23]) || math_result[30:0] == 0) begin
-            status_q <= NPU_STATUS_NUMERIC_EXCEPTION; state_q <= ST_DONE;
-          end else if (math_result[30:0] < SCALE_FLOOR[30:0]) begin
-            scale_q <= SCALE_FLOOR;
-            multiplier_q <= 32'h4000_0000;
-            exponent_q <= 8'd54;
-            state_q <= ST_PASS2;
-          end else begin
-            scale_q <= math_result;
-            q31_from_scale(math_result[30:0], multiplier_q, exponent_q);
-            state_q <= ST_PASS2;
-          end
+        ST_MATH_REQ:
+          if (math_req_valid && math_req_ready) state_q <= ST_MATH_RSP;
+        ST_MATH_RSP: if (math_rsp_valid && math_rsp_ready) begin
+          case (math_step_q)
+            2'd0: begin
+              clipped_max_q <= math_result;
+              if (fp32_invalid(math_result[30:23])) begin
+                status_q <= NPU_STATUS_NUMERIC_EXCEPTION;
+                state_q <= ST_DONE;
+              end else begin
+                math_step_q <= 2'd1;
+                state_q <= ST_MATH_REQ;
+              end
+            end
+            2'd1: begin
+              if (fp32_invalid(math_result[30:23])) begin
+                status_q <= NPU_STATUS_NUMERIC_EXCEPTION;
+                state_q <= ST_DONE;
+              end else if (!source_int8_q &&
+                           math_result[30:0] < SCALE_FLOOR[30:0]) begin
+                scale_q <= SCALE_FLOOR;
+                inverse_scale_q <= SCALE_FLOOR_RECIP;
+                multiplier_q <= 32'h4000_0000;
+                exponent_q <= 8'd54;
+                state_q <= ST_PASS2;
+              end else begin
+                scale_q <= math_result;
+                if (!source_int8_q)
+                  q31_from_scale(math_result[30:0], multiplier_q, exponent_q);
+                math_step_q <= 2'd2;
+                state_q <= ST_MATH_REQ;
+              end
+            end
+            2'd2: begin
+              if (fp32_invalid(math_result[30:23]) ||
+                  math_result[30:0] == 0) begin
+                status_q <= NPU_STATUS_NUMERIC_EXCEPTION;
+                state_q <= ST_DONE;
+              end else if (source_int8_q) begin
+                q31_from_scale(
+                    math_result[30:0], code_multiplier_q, code_exponent_q);
+                math_step_q <= 2'd3;
+                state_q <= ST_MATH_REQ;
+              end else begin
+                inverse_scale_q <= math_result;
+                state_q <= ST_PASS2;
+              end
+            end
+            default: begin
+              if (fp32_invalid(math_result[30:23]) ||
+                  math_result[30:0] == 0) begin
+                status_q <= NPU_STATUS_NUMERIC_EXCEPTION;
+                state_q <= ST_DONE;
+              end else if (math_result[30:0] < SCALE_FLOOR[30:0]) begin
+                scale_q <= SCALE_FLOOR;
+                multiplier_q <= 32'h4000_0000;
+                exponent_q <= 8'd54;
+                state_q <= ST_PASS2;
+              end else begin
+                scale_q <= math_result;
+                q31_from_scale(math_result[30:0], multiplier_q, exponent_q);
+                state_q <= ST_PASS2;
+              end
+            end
+          endcase
         end
         ST_PASS2: begin
           if (l1_request_fire) begin
@@ -793,66 +790,30 @@ module npu_complex_dynamic_a8_stream (
               pass2_fma_rsp_q == source_beats_q && !tag_m_valid &&
               !out_m_valid && pack_pairs_q == 0) begin
             progress_q <= {51'd0, length_q};
-            state_q <= ST_WRITE_SCALE_REQ;
+            meta_index_q <= 3'd0;
+            state_q <= ST_META_REQ;
           end
         end
-        ST_WRITE_SCALE_REQ: if (l1_request_fire) state_q <= ST_WRITE_SCALE_RSP;
-        ST_WRITE_SCALE_RSP: if (l1_response_fire) begin
+        ST_META_REQ: if (l1_request_fire) state_q <= ST_META_RSP;
+        ST_META_RSP: if (l1_response_fire) begin
           if (l1_rsp_status_i != 0) begin
             status_q <= memory_status_to_task(l1_rsp_status_i);
-            fault_addr_q <= {28'd0, state_base_q + 20'd16}; state_q <= ST_DONE;
-          end else state_q <= ST_WRITE_Q31_REQ;
-        end
-        ST_WRITE_Q31_REQ: if (l1_request_fire) state_q <= ST_WRITE_Q31_RSP;
-        ST_WRITE_Q31_RSP: if (l1_response_fire) begin
-          if (l1_rsp_status_i != 0) begin
-            status_q <= memory_status_to_task(l1_rsp_status_i);
-            fault_addr_q <= {28'd0, state_base_q + 20'd24}; state_q <= ST_DONE;
-          end else state_q <= ST_CLEAR_SUMMARY0_REQ;
-        end
-        ST_CLEAR_SUMMARY0_REQ:
-          if (l1_request_fire) state_q <= ST_CLEAR_SUMMARY0_RSP;
-        ST_CLEAR_SUMMARY0_RSP: if (l1_response_fire) begin
-          if (l1_rsp_status_i != 0) begin
-            status_q <= memory_status_to_task(l1_rsp_status_i);
-            fault_addr_q <= {28'd0, state_base_q + 20'd32};
+            case (meta_index_q)
+              3'd0: fault_addr_q <= {28'd0, state_base_q + 20'd16};
+              3'd1: fault_addr_q <= {28'd0, state_base_q + 20'd24};
+              3'd2: fault_addr_q <= {28'd0, state_base_q + 20'd32};
+              3'd3: fault_addr_q <= {28'd0, state_base_q + 20'd40};
+              3'd4: fault_addr_q <= {28'd0, state_base_q + 20'd48};
+              3'd5: fault_addr_q <= {28'd0, state_base_q + 20'd56};
+              default: fault_addr_q <= {28'd0, state_base_q + 20'd8};
+            endcase
             state_q <= ST_DONE;
-          end else state_q <= ST_CLEAR_SUMMARY1_REQ;
-        end
-        ST_CLEAR_SUMMARY1_REQ:
-          if (l1_request_fire) state_q <= ST_CLEAR_SUMMARY1_RSP;
-        ST_CLEAR_SUMMARY1_RSP: if (l1_response_fire) begin
-          if (l1_rsp_status_i != 0) begin
-            status_q <= memory_status_to_task(l1_rsp_status_i);
-            fault_addr_q <= {28'd0, state_base_q + 20'd40};
+          end else if (meta_index_q == 3'd6) begin
             state_q <= ST_DONE;
-          end else state_q <= ST_CLEAR_COUNTS_REQ;
-        end
-        ST_CLEAR_COUNTS_REQ:
-          if (l1_request_fire) state_q <= ST_CLEAR_COUNTS_RSP;
-        ST_CLEAR_COUNTS_RSP: if (l1_response_fire) begin
-          if (l1_rsp_status_i != 0) begin
-            status_q <= memory_status_to_task(l1_rsp_status_i);
-            fault_addr_q <= {28'd0, state_base_q + 20'd48};
-            state_q <= ST_DONE;
-          end else state_q <= ST_CLEAR_FINAL_REQ;
-        end
-        ST_CLEAR_FINAL_REQ:
-          if (l1_request_fire) state_q <= ST_CLEAR_FINAL_RSP;
-        ST_CLEAR_FINAL_RSP: if (l1_response_fire) begin
-          if (l1_rsp_status_i != 0) begin
-            status_q <= memory_status_to_task(l1_rsp_status_i);
-            fault_addr_q <= {28'd0, state_base_q + 20'd56};
-            state_q <= ST_DONE;
-          end else state_q <= ST_PUBLISH_REQ;
-        end
-        ST_PUBLISH_REQ: if (l1_request_fire) state_q <= ST_PUBLISH_RSP;
-        ST_PUBLISH_RSP: if (l1_response_fire) begin
-          if (l1_rsp_status_i != 0) begin
-            status_q <= memory_status_to_task(l1_rsp_status_i);
-            fault_addr_q <= {28'd0, state_base_q + 20'd8};
+          end else begin
+            meta_index_q <= meta_index_q + 1'b1;
+            state_q <= ST_META_REQ;
           end
-          state_q <= ST_DONE;
         end
         ST_DONE: if (done_ready_i) state_q <= ST_IDLE;
         default: state_q <= ST_IDLE;
