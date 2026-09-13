@@ -704,3 +704,31 @@ DMA 隐藏的硬屏障。该问题不会表现为同一物理权重被重读，�
 仍位于每层 MQR4 `REDUCE/FINAL`、重量化尾部和下一 Linear 尚未发起读取的阶段；后续必须让
 下一组可安全覆盖的权重/profile 预取跨越这些阶段，并提高 MQR4 末端的列吞吐。带 DDR timing
 的 SoC 对照仍以整 token `payload_bytes/(program_cycles×8)` 为唯一利用率结论。
+
+## 36. 跨 Linear 的双 panel 与 profile 尾部预取
+
+MQR4 的 L1 生命周期审查确认：一个 Linear 的最后一条 `ACCUM` 完成后，两个 weight
+ping-pong bank 和 resident profile 区已经没有读者；后续 `REDUCE`、`FINAL` 和 Complex
+epilogue 只使用 state、wide accumulator、shift、summary、output scale 和输出 scratch。旧图却
+把下一 Linear 的全部起始 DMA 串在前一 Linear 的最终输出之后，使每层七个 Linear 之间出现
+重复的无 DDR 请求尾部。
+
+新调度以“前一 Linear 最后一条 `ACCUM` 完成”为显式释放事件，把下一 Linear 的
+`weight_0`、完整 resident profile 和 `weight_1` 搬到前一条 `REDUCE` 之前。三个 DMA 保持
+严格链式依赖，分别填充两个 panel bank 和 profile 区；下一 Linear 的 state、共享 A8 codes、
+动态量化及首条 Matrix 仍留在原位置，必须等待前一输出与本次预取同时完成。相同转换覆盖层内
+Q→K→V→O→gate→up→down 以及相邻层 down→Q，共 **167 个 Linear 边界**。这既避免覆盖仍在
+使用的定点状态，也让较长的 FINAL/FP32/F2I 尾部成为权重读取窗口。
+
+完整 24 层 CModel 输出 token 保持 `99771`，DDR 显式读取保持 **259,844,800 B**，物理区间
+重读保持 **0 B**，命令数保持 80,797。总周期由执行顺序布局基线 36,385,997 降到
+**36,039,053（-346,944，-0.95%）**，DMA/计算重叠由 16,202,604 增至
+**16,600,783 cycle**；100 MHz 吞吐由 2.7483 提高到 **2.7748 token/s**。按完整 CModel
+周期和 64-bit 总线计算的显式载荷利用率为 **90.13%**，首次超过 90% 软件调度门槛。日志为
+`.work/logs/qwen25_cross_linear_prefetch_cmodel_20260913.log`，区间审计为
+`.work/logs/qwen25_cross_linear_prefetch_ddr_audit_20260913.json`。
+
+这个结果不能替代 SoC DDR timing 验收：CModel 的 DDR 延迟估算为 33,195,644 cycle，而真实
+SoC 还包含逐请求时序、命令 feeder 和窗口屏障。新的数值 SoC 包必须在相同 DDR 配置下与
+byte-count 修复、执行顺序布局两条基线并行比较；只有 RTL `ddr_read_bytes/program_cycles/8`
+达到 90%，且输出 token 与 `99771` 一致，才算完成整 token DDR 利用率目标。

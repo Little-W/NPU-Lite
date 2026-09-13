@@ -2181,6 +2181,12 @@ def _replace_layer_linears_with_mqr4(
             operation["depends_on"] = dependencies
         else:
             operation.pop("depends_on", None)
+    for previous, current in zip(projections, projections[1:], strict=False):
+        _overlap_mqr4_linear_prefetch(
+            result,
+            previous_prefix=f"full.layer{layer}.mqr4.{previous}.",
+            next_prefix=f"full.layer{layer}.mqr4.{current}.",
+        )
     referenced_tensors: set[str] = set()
     for operation in result:
         referenced_tensors.update(_referenced_names(operation.get("fields", {})))
@@ -2299,6 +2305,67 @@ def _overlap_first_projection_panel(
     return True
 
 
+def _overlap_mqr4_linear_prefetch(
+    operations: list[dict[str, Any]],
+    *,
+    previous_prefix: str,
+    next_prefix: str,
+) -> bool:
+    """Load the next MQR4 Linear's two panels/profile during the prior tail.
+
+    MQR4 ACCUM is the last consumer of the shared weight ping-pong banks and
+    resident profile range.  REDUCE, FINAL and the Complex epilogue use the
+    wide/state/output scratch instead.  Once the previous last ACCUM retires,
+    the next Linear may therefore fill both weight banks and its complete
+    profile while the previous Matrix/Complex tail continues.  State and A8
+    setup stay in their original position because those buffers remain live
+    through FINAL.
+    """
+
+    previous_accum = [
+        operation for operation in operations
+        if str(operation.get("name", "")).startswith(previous_prefix)
+        and operation.get("opcode") == "MQR4_GEMM"
+        and operation.get("fields", {}).get("matrix", {}).get("phase") == "accum"
+    ]
+    if not previous_accum:
+        return False
+    release_name = str(previous_accum[-1]["name"])
+    suffixes = (
+        "_dma_weight_0",
+        "_dma_profile_resident",
+        "_dma_weight_1",
+    )
+    prefetch: list[dict[str, Any]] = []
+    for suffix in suffixes:
+        match = next(
+            (
+                operation for operation in operations
+                if str(operation.get("name", "")).startswith(next_prefix)
+                and str(operation.get("name", "")).endswith(suffix)
+            ),
+            None,
+        )
+        if match is None or match.get("engine") != "dma":
+            return False
+        prefetch.append(match)
+
+    weight0_name = str(prefetch[0]["name"])
+    profile_name = str(prefetch[1]["name"])
+    prefetch[0]["depends_on"] = [release_name]
+    prefetch[1]["depends_on"] = [weight0_name]
+    prefetch[2]["depends_on"] = [profile_name]
+
+    for operation in prefetch:
+        operations.remove(operation)
+    release_index = next(
+        index for index, operation in enumerate(operations)
+        if operation.get("name") == release_name
+    )
+    operations[release_index + 1:release_index + 1] = prefetch
+    return True
+
+
 def _overlap_layer_projection_prefetch(
     operations: list[dict[str, Any]], layer: int
 ) -> None:
@@ -2337,6 +2404,12 @@ def _overlap_cross_layer_q_prefetch(operations: list[dict[str, Any]]) -> None:
     """
 
     for layer in range(vertical.QWEN25_LAYERS - 1):
+        if _overlap_mqr4_linear_prefetch(
+            operations,
+            previous_prefix=f"full.layer{layer}.mqr4.down_proj.",
+            next_prefix=f"full.layer{layer + 1}.mqr4.q_proj.",
+        ):
+            continue
         _overlap_first_projection_panel(
             operations,
             phase_prefix=f"full.layer{layer}.ffn.",
