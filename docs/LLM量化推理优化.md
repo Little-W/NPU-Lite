@@ -1164,3 +1164,38 @@ MLP 联合重构的候选验收也已改为真实 Matrix 合同：gate、up、do
 13. [QServe 官方实现](https://github.com/mit-han-lab/omniserve)
 14. [LLM-QAT（ACL Findings 2024）](https://aclanthology.org/2024.findings-acl.26/)
 15. [QQQ 官方实现](https://github.com/HandH1998/QQQ)
+
+### 10.23  严格 Matrix 合同 v21 联合重构候选判负
+
+在 10.22 完成 surrogate 与真实 CPU Matrix 数值顺序对齐后，生成了本轮最后一个量化候选
+`v21-exact-joint`。它保持 AWQ W4 group-128 code/zero point、per-token dynamic A8、Q31
+公共指数宽累加、动态 power-of-two INT16 输出与归一化后 FP32 bias；输出重构仅改写静态
+group scale 和 clipping。Profile 共接受 154 个通过兼容性门禁的权重记录。MLP 联合重构按
+真实 gate/up → SwiGLU → down 路径检查 24 个 block，只有第 21 层被接受，其 held-out
+block relative-L2 从 `0.035005626` 降至 `0.0051409232`；其余 23 层候选均因没有改善而拒绝，
+证明 fail-closed 门禁正常工作。Profile SHA-256 为
+`2ebbb8cdbf5a9ef41d3a9bf29c63ec26f2c838f5783e3c4f1aa0f2ee06fefbf5`，导出包 SHA-256 为
+`aa1ba776200cfae33af237213fdb150b588ab89ad3d079b28189de28b4b15ab2`，包内明确记录
+`output_reconstruction=True`。
+
+三轮短事实门禁全部通过且自然停止，输出依次为“已记住。”、`314159` 和 `Qwen 314159`；报告
+位于 `.work/logs/qwen25_cpu_v21_exact_joint_fact_gate_remote_20260914.json`。随后在完全相同
+的 Python AWQ teacher-forced“你好”30-position 轨迹上比较 v20 无重构基线与 v21：
+
+| 候选 | Python top-1 一致 | 平均 top-32 重合 | 公共候选相对 logit-gap MAE |
+| --- | ---: | ---: | ---: |
+| v20 无输出重构 | 25/30 | 23.9667/32 | 1.37540 |
+| v21 exact-joint | 24/30 | 24.1333/32 | 1.31738 |
+
+v21 的候选集合和相对 gap 略有改善，但 top-1 反而少通过一个位置；它与 v20 之间仍有三个
+top-1 分歧位置，不能视为明确的端到端升级。为了排除短门禁偶然性，最后执行相同官方 sampling
+参数和 3×341-token 上限的开放中文三轮。第一轮基本连贯，第二轮仍把推理加速错误归因于把
+大量数据集中到超大设备上训练；第三轮把五条 NPU 建议全部退化成“超大规模数据集中训练”的
+重复模板，没有给出有效硬件建议。因此开放语义门禁判负，日志为
+`.work/logs/qwen25_cpu_mqr4_v21_exact_joint_open_three_turn_1023_remote_20260914.log`。
+
+该结果说明严格 ABI 一致性消除了错误 surrogate 带来的假改善，但固定 W4 码本上的静态
+scale/clipping 和单层 MLP 联合重构仍不足以恢复长对话。按照本轮约束，量化参数迭代在 v21
+停止，v20/v21 都不进入 CModel 或 SoC 长对话验收。后续若重新开启精度工作，应使用持久会话
+logits/block-output 的全局目标，或采用少量敏感层高精度、QAT/蒸馏以及允许重新优化 W4 code；
+不能继续用逐 Linear MSE 或短事实门禁替代开放语义验收。
