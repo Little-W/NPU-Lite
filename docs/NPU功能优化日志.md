@@ -4295,3 +4295,18 @@ MQR4 ACCUM 的宽定点部分和原先按输出列重复执行
 653 cycles，满 tile 已累计减少 **106 cycles（16.23%）**。这项局部收益尚不能替代
 完整 SoC DDR 时序结果，下一轮系统构建将同时包含 packed shift、scratch、activation
 sum 和宽累加四项流水修改。
+
+## 2026-09-13：MQR4 profile header 改为有序校验流
+
+每个 ACCUM tile 都要读取 profile 的 8 个 64-bit header beat。旧实现把 header 编号
+直接编码进控制状态往返，形成八轮 `MEM_REQ -> MEM_WAIT -> PROF_HEAD`。现在
+`PROF_HEAD` 只表示整个 header 阶段，请求与响应由两个独立计数器推进；版本、group、
+N、entry size、profile 容量及保留字段校验在对应响应退休时完成。首个错误停止新请求，
+已接受请求排空后再结束任务，未放松原有描述符或 profile ABI 门禁。
+
+远端 MQR4 v2/v3 完整数值回归、compact profile 连续读取、坏 profile 排空以及
+Direct/context 并行错误回归均通过。参考单 outstanding L1 模型下，v3 16 列和 1 列
+ACCUM 分别从 **547→539 cycles**、**359→351 cycles**；即每个 ACCUM tile 固定减少
+8 cycles。相对最初 653-cycle 满 tile 基线累计减少至 **114 cycles（17.46%）**。
+该结构允许正式 L1 在具备 credit 时连续接受多个 header 请求，不再由状态切换人为限制
+为单 outstanding。
