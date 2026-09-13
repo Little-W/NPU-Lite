@@ -241,7 +241,7 @@ module tb_npu_matrix_mqr4_group_pipeline;
       $fatal(1,"Direct/context L1 overlap missing requests=%0d",context_overlap_q);
     for (integer group_index=1; group_index<GROUPS; group_index++) begin
       if (direct_cycle[group_index]-direct_cycle[group_index-1] >=
-          DIRECT_LATENCY+120)
+          DIRECT_LATENCY+24)
         $fatal(1,"group interval not pipelined g=%0d interval=%0d",
                group_index,direct_cycle[group_index]-direct_cycle[group_index-1]);
     end
@@ -272,7 +272,7 @@ module tb_npu_matrix_mqr4_group_pipeline;
     timeout = 0;
     while (!parent_done_seen_q && timeout < 2200) begin @(posedge clk); timeout++; end
     if (!parent_done_seen_q || parent_status_q != NPU_STATUS_ADDR_FAULT ||
-        !context_error_issued_q || direct_count_q != 3 ||
+        !context_error_issued_q || direct_count_q != 2 ||
         direct_busy_q || direct_done_valid)
       $fatal(1,"context error did not drain Direct seen=%0d status=%0d injected=%0d count=%0d busy=%0d done=%0d",
              parent_done_seen_q,parent_status_q,context_error_issued_q,

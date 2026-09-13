@@ -84,7 +84,11 @@ module npu_matrix_mqr4_controller (
   logic pipe_direct_done_q;
   logic [7:0] pipe_direct_status_q;
   logic [47:0] pipe_direct_fault_q;
-  logic context_after_scratch_q;
+  /* Once the previous group's scale consumers release the profile registers,
+   * load the current group's profile/activation sum while its Direct child is
+   * still running.  The captured partial is read only after both producers
+   * are ready, so no second profile bank or scratch RAM is required. */
+  logic context_before_scratch_q;
   logic [4:0] column_q;
   logic [4:0] profile_req_q, profile_rsp_q;
   logic profile_error_q;
@@ -538,7 +542,7 @@ module npu_matrix_mqr4_controller (
       pipe_direct_done_q <= 1'b0;
       pipe_direct_status_q <= NPU_STATUS_SUCCESS;
       pipe_direct_fault_q <= '0;
-      context_after_scratch_q <= 1'b0;
+      context_before_scratch_q <= 1'b0;
       column_q <= '0;
       profile_req_q <= '0;
       profile_rsp_q <= '0;
@@ -630,7 +634,7 @@ module npu_matrix_mqr4_controller (
           pipe_direct_pending_q <= 1'b0;
           pipe_direct_inflight_q <= 1'b0;
           pipe_direct_done_q <= 1'b0;
-          context_after_scratch_q <= 1'b0;
+          context_before_scratch_q <= 1'b0;
           if (task_fire) begin
             desc_q <= desc_i;
             state_q <= CHECK;
@@ -894,19 +898,18 @@ module npu_matrix_mqr4_controller (
                 end else state_q <= DONE;
               end
             end else if (activation_rsp_q == 5'd15) begin
-              if (context_after_scratch_q) begin
-                column_q <= 0;
-                context_after_scratch_q <= 1'b0;
-                state_q <= ACC_PREP;
+              if (context_before_scratch_q) begin
+                context_before_scratch_q <= 1'b0;
+                state_q <= PIPE_WAIT;
               end else state_q <= DIRECT_REQ;
             end
           end
         end
         CACHE_SUM: begin
           activation_sum_q <= activation_sum_cache_rdata;
-          if (context_after_scratch_q) begin
-            context_after_scratch_q <= 1'b0;
-            state_q <= ACC_PREP;
+          if (context_before_scratch_q) begin
+            context_before_scratch_q <= 1'b0;
+            state_q <= PIPE_WAIT;
           end else state_q <= DIRECT_REQ;
         end
         DIRECT_REQ: if (direct_task_ready_i) state_q <= DIRECT_WAIT;
@@ -923,7 +926,6 @@ module npu_matrix_mqr4_controller (
             scratch_req_q <= 0;
             scratch_rsp_q <= 0;
             scratch_error_q <= 1'b0;
-            context_after_scratch_q <= 1'b0;
             state_q <= SCRATCH;
           end
         end
@@ -957,12 +959,7 @@ module npu_matrix_mqr4_controller (
                 direct_group_q <= group_q+1'b1;
                 pipe_direct_pending_q <= 1'b1;
               end
-              if (context_after_scratch_q) begin
-                profile_req_q <= 0;
-                profile_rsp_q <= 0;
-                profile_error_q <= 1'b0;
-                state_q <= PROF_ENTRY;
-              end else state_q <= ACC_PREP;
+              state_q <= ACC_PREP;
             end
           end
         end
@@ -1009,7 +1006,15 @@ module npu_matrix_mqr4_controller (
                 profile_group_addr_q <= profile_group_addr_q+
                   ({15'd0,profile_beat_count_q}<<3);
                 column_q <= 0;
-                state_q <= PIPE_WAIT;
+                /* The following Direct child was launched after SCRATCH.
+                 * Fetch this group's scale context now, after the previous
+                 * scale batch has stopped using the shared registers but
+                 * before that child completes. */
+                profile_req_q <= 0;
+                profile_rsp_q <= 0;
+                profile_error_q <= 1'b0;
+                context_before_scratch_q <= 1'b1;
+                state_q <= PROF_ENTRY;
               end
             end else begin
               column_q <= column_q+SCALE_LANE_COUNT;
@@ -1029,7 +1034,6 @@ module npu_matrix_mqr4_controller (
               scratch_req_q <= 0;
               scratch_rsp_q <= 0;
               scratch_error_q <= 1'b0;
-              context_after_scratch_q <= 1'b1;
               pipe_direct_done_q <= 1'b0;
               state_q <= SCRATCH;
             end

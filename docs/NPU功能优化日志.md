@@ -4427,3 +4427,22 @@ RTL 仅增加一个 `ST_QACT_LUT_PRELOAD` 配置阶段。最初实现把响应�
   `.work/logs/qwen25_soc_qlt1_reload_perf_v2_ddr_20260913.log`。两项仍在后台执行，最终
   token、UART 完成周期和 SoC token/s 必须等待终态后登记，当前不据局部通过宣称
   2.1 token/s 已完成。
+
+## 2026-09-13：MQR4 group context 与 Direct scratch 跨阶段重叠
+
+- 旧 ACCUM 流水虽然能够在当前 group 的 scale 处理期间提前启动下一 group 的 Direct
+  子任务，但下一 group 的 profile 和 activation-sum context 要等 Direct 完成、scratch
+  读回后才开始装载。这样 Direct 计算与 context 读取依旧串行，profile 多请求流水没有
+  转化成 group 间隔收益。
+- 控制器现在在上一 group 的 scale 消费完共享 profile 寄存器后，立即装载下一 group 的
+  context；此时下一 Direct 子任务仍在运行。只有 Direct 和 context 两个生产者都完成后才
+  读取 scratch 并进入下一轮 scale，因此不需要第二份 profile 寄存器或 scratch RAM，也不
+  改变 W4 code、MQR4 profile、公共指数或最终一次 RNE 的数值合同。错误路径会停止后续
+  speculative Direct，并排空已接受的子任务。
+- 远端 Verilator 的四 group producer/consumer、Direct 错误、context L1 错误、MQR4 v2/v3
+  完整数值和 Matrix 顶层回归通过。连续 Direct 发射间隔为 **76/86/86 cycles**，其中
+  Direct/context 同期活动 **48 cycles**；完整 v3 `K=256,N=16` ACCUM 从
+  **527→463 cycles（-12.14%）**，1 列尾 tile 从 **340→337 cycles**。REDUCE 保持
+  **132 cycles**，v3 FINAL 保持满 tile **139 cycles**、尾 tile **43 cycles**，输出逐 bit
+  不变。该收益还需以重新构建的 DDR-timing SoC 完整 token 量化，不能直接折算成最终
+  token/s。
