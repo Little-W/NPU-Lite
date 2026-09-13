@@ -232,9 +232,9 @@ def build(
         assert probe_stop_command is not None
         assert probe_l1_address is not None
         assert probe_expected is not None
-        if not 0 <= probe_stop_command < checkpoint_values[0]:
+        if not 0 <= probe_stop_command < command_count:
             raise Qwen25StaticNumericPackageError(
-                "diagnostic probe must stop before the first layer checkpoint"
+                "diagnostic probe stop command is outside the command image"
             )
         try:
             probe_bytes = probe_expected.resolve().read_bytes()

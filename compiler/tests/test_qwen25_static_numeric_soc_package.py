@@ -283,7 +283,9 @@ class Qwen25StaticNumericSocPackageTests(unittest.TestCase):
                 result = numeric.build(
                     root, output, cmodel_output=cmodel_output,
                     expected_output_token=77, maximum_cycles=1234,
-                    probe_stop_command=0, probe_l1_address=16,
+                    # Post-checkpoint probes are required to bisect a later
+                    # layer without rebuilding a special firmware image.
+                    probe_stop_command=1, probe_l1_address=16,
                     probe_expected=probe,
                 )
             self.assertFalse(result["three_turn_acceptance"])
@@ -294,8 +296,8 @@ class Qwen25StaticNumericSocPackageTests(unittest.TestCase):
             self.assertEqual(
                 result["diagnostic_probe"],
                 {
-                    "stop_command": 0,
-                    "command_end": 1,
+                    "stop_command": 1,
+                    "command_end": 2,
                     "l1_address": 16,
                     "bytes": 8,
                     "sha256": _sha(probe),
