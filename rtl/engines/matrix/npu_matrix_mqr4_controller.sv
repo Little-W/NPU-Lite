@@ -36,8 +36,7 @@ module npu_matrix_mqr4_controller (
     PIPE_WAIT, PIPE_ABORT,
     SCRATCH, CACHE_SUM, ACC_PREP, ACC_MUL_REQ, ACC_MUL_WAIT, ACC_COMMIT,
     TILE_MAX_PREP, TILE_MAX_COMMIT,
-    WIDE_LO, SHIFT_WR, SUM0, SUM1, SUM2, SUM3,
-    ACC_COUNT_WR, ACC_FINISH,
+    WIDE_LO, SHIFT_WR, ACC_FINISH,
     RED_CHECK, RED0, RED1, RED2, RED3, RED_MUL_REQ, RED_MUL_WAIT,
     RED_MAX0, RED_MAX1, RED_CONTROL, RED_COUNTS, RED_FLAGS,
     RED_STATE_SCALE, RED_OUTPUT_SCALE, RED_FINISH,
@@ -101,6 +100,8 @@ module npu_matrix_mqr4_controller (
   logic wide_error_q;
   logic [3:0] final_wide_req_q, final_wide_rsp_q;
   logic final_wide_error_q;
+  logic [3:0] accum_meta_req_q, accum_meta_rsp_q;
+  logic accum_meta_error_q;
   logic profile_compact_q;
   logic [7:0] profile_base_shift_q;
   logic [3:0] beat_q;
@@ -205,6 +206,10 @@ module npu_matrix_mqr4_controller (
                              l1_req_ready_i;
   wire final_wide_rsp_fire = state_q == FIN_WIDE0 && l1_rsp_valid_i &&
                              l1_rsp_ready_o;
+  wire accum_meta_req_fire = state_q == SHIFT_WR && l1_req_valid_o &&
+                             l1_req_ready_i;
+  wire accum_meta_rsp_fire = state_q == SHIFT_WR && l1_rsp_valid_i &&
+                             l1_rsp_ready_o;
   /* Walk profile groups with a registered base.  Recomputing
    * (group * beats_per_group + request) * 8 on every request put a variable
    * multiplier and six carry blocks directly in the L1 address path. */
@@ -247,6 +252,36 @@ module npu_matrix_mqr4_controller (
   wire final_wide_high_invalid = !desc_compact_wide &&
     final_wide_rsp_q[0] && l1_rsp_rdata_i !=
       {64{wide_q[column_q[3:0]+final_wide_rsp_column][63]}};
+  wire [3:0] accum_shift_beat_count = desc_tile_cols > 8 ? 4'd2 : 4'd1;
+  wire [3:0] accum_meta_beat_count = accum_shift_beat_count+4'd5;
+  wire accum_meta_req_is_shift = accum_meta_req_q < accum_shift_beat_count;
+  wire accum_meta_rsp_is_shift = accum_meta_rsp_q < accum_shift_beat_count;
+  wire [3:0] accum_meta_req_index = accum_meta_req_q-
+    accum_shift_beat_count;
+  wire [3:0] accum_meta_rsp_index = accum_meta_rsp_q-
+    accum_shift_beat_count;
+  wire [19:0] accum_meta_req_addr = accum_meta_req_is_shift
+    ? shift_addr+({16'd0,accum_meta_req_q}<<3)
+    : accum_meta_req_index < 4
+      ? summary_addr+({5'd0,tile_index[14:0]}<<5)+
+        ({16'd0,accum_meta_req_index}<<3)
+      : state_addr+20'd48;
+  wire [19:0] accum_meta_rsp_addr = accum_meta_rsp_is_shift
+    ? shift_addr+({16'd0,accum_meta_rsp_q}<<3)
+    : accum_meta_rsp_index < 4
+      ? summary_addr+({5'd0,tile_index[14:0]}<<5)+
+        ({16'd0,accum_meta_rsp_index}<<3)
+      : state_addr+20'd48;
+  wire [63:0] accum_meta_req_data = accum_meta_req_is_shift
+    ? (accum_meta_req_q == 0 ? shift_store_data0 : shift_store_data1)
+    : accum_meta_req_index == 0 ? {desc_tile_cols,desc_tile_base}
+    : accum_meta_req_index == 1 ? {56'd0,tile_shift_q}
+    : accum_meta_req_index == 2 ? tile_max_q
+    : accum_meta_req_index == 3 ? 64'd0
+    : {reduce_count_q,tile_index+1'b1};
+  wire [7:0] accum_meta_req_strobe = accum_meta_req_is_shift
+    ? (accum_meta_req_q == 0 ? shift_store_strobe0 : shift_store_strobe1)
+    : 8'hff;
   wire [7:0] compact_shift0 = profile_base_shift_q+
     {4'd0,l1_rsp_rdata_i[31:28]};
   wire [7:0] compact_shift1 = profile_base_shift_q+
@@ -397,12 +432,15 @@ module npu_matrix_mqr4_controller (
                          (state_q == WIDE_LO && !wide_error_q &&
                            wide_req_q < wide_beat_count) ||
                          (state_q == FIN_WIDE0 && !final_wide_error_q &&
-                           final_wide_req_q < final_wide_beat_count);
+                           final_wide_req_q < final_wide_beat_count) ||
+                         (state_q == SHIFT_WR && !accum_meta_error_q &&
+                           accum_meta_req_q < accum_meta_beat_count);
   assign l1_req_write_o = (state_q == STATE0 || state_q == PROF_HEAD ||
                            state_q == PROF_ENTRY ||
                            state_q == SCRATCH || state_q == FIN_WIDE0 ||
                            state_q == ACT_SUM) ? 1'b0 :
-                          state_q == WIDE_LO ? 1'b1 : mem_write_q;
+                          (state_q == WIDE_LO || state_q == SHIFT_WR)
+                            ? 1'b1 : mem_write_q;
   assign l1_req_addr_o = state_q == STATE0 ? state_stream_addr :
                          state_q == PROF_HEAD ? profile_header_stream_addr :
                          state_q == PROF_ENTRY ? profile_stream_addr :
@@ -410,22 +448,28 @@ module npu_matrix_mqr4_controller (
                          state_q == ACT_SUM ? activation_stream_addr :
                          state_q == WIDE_LO ? wide_stream_addr :
                          state_q == FIN_WIDE0 ? final_wide_stream_addr :
+                         state_q == SHIFT_WR ? accum_meta_req_addr :
                          mem_addr_q;
   assign l1_req_wdata_o = (state_q == STATE0 || state_q == PROF_HEAD ||
                            state_q == PROF_ENTRY ||
                            state_q == SCRATCH || state_q == FIN_WIDE0 ||
                            state_q == ACT_SUM) ? 64'd0 :
-                          state_q == WIDE_LO ? wide_stream_data : mem_wdata_q;
+                          state_q == WIDE_LO ? wide_stream_data :
+                         state_q == SHIFT_WR ? accum_meta_req_data :
+                         mem_wdata_q;
   assign l1_req_wstrb_o = (state_q == STATE0 || state_q == PROF_HEAD ||
                            state_q == PROF_ENTRY ||
                            state_q == SCRATCH || state_q == FIN_WIDE0 ||
                            state_q == ACT_SUM) ? 8'd0 :
-                          state_q == WIDE_LO ? 8'hff : mem_wstrb_q;
+                          state_q == WIDE_LO ? 8'hff :
+                         state_q == SHIFT_WR ? accum_meta_req_strobe :
+                         mem_wstrb_q;
   assign l1_rsp_ready_o = state_q == MEM_WAIT || state_q == STATE0 ||
                           state_q == PROF_HEAD ||
                           state_q == PROF_ENTRY ||
                           state_q == SCRATCH || state_q == ACT_SUM ||
-                          state_q == WIDE_LO || state_q == FIN_WIDE0;
+                          state_q == WIDE_LO || state_q == FIN_WIDE0 ||
+                          state_q == SHIFT_WR;
   assign direct_task_valid_o = state_q == DIRECT_REQ ||
                                pipe_direct_pending_q;
   assign direct_done_ready_o = state_q == DIRECT_WAIT ||
@@ -517,6 +561,9 @@ module npu_matrix_mqr4_controller (
       final_wide_req_q <= '0;
       final_wide_rsp_q <= '0;
       final_wide_error_q <= 1'b0;
+      accum_meta_req_q <= '0;
+      accum_meta_rsp_q <= '0;
+      accum_meta_error_q <= 1'b0;
       profile_compact_q <= 1'b0;
       profile_base_shift_q <= '0;
       profile_bytes_q <= '0;
@@ -1048,60 +1095,39 @@ module npu_matrix_mqr4_controller (
               end
             end else if (wide_rsp_q+1'b1 >= wide_beat_count) begin
               column_q <= 0;
-              shift_second_q <= 1'b0;
-              mem_addr_q <= shift_addr;
-              mem_wdata_q <= shift_store_data0;
-              mem_wstrb_q <= shift_store_strobe0;
-              mem_resume_q <= SHIFT_WR;
-              state_q <= MEM_REQ;
+              accum_meta_req_q <= 0;
+              accum_meta_rsp_q <= 0;
+              accum_meta_error_q <= 1'b0;
+              state_q <= SHIFT_WR;
             end
           end
         end
         SHIFT_WR: begin
-          /* Common shifts are an aligned packed byte vector.  Retire it as
-           * one or two full L1 beats instead of serialising every byte
-           * through MEM_REQ/MEM_WAIT. */
-          if (!shift_second_q && desc_tile_cols > 8) begin
-            shift_second_q <= 1'b1;
-            mem_addr_q <= shift_addr+20'd8;
-            mem_wdata_q <= shift_store_data1;
-            mem_wstrb_q <= shift_store_strobe1;
-            mem_resume_q <= SHIFT_WR;
-          end else begin
-            shift_second_q <= 1'b0;
-            mem_addr_q <= summary_addr+(tile_index<<5);
-            mem_wdata_q <= {desc_tile_cols,desc_tile_base};
-            mem_wstrb_q <= 8'hff;
-            mem_resume_q <= SUM0;
+          /* Publish the one/two packed shifts, four summary beats and the
+           * updated tile count through one ordered request/response stream.
+           * Keeping independent counters lets L1 accept the next beat while
+           * the previous response is returning. */
+          if (accum_meta_req_fire)
+            accum_meta_req_q <= accum_meta_req_q+1'b1;
+          if (accum_meta_rsp_fire) begin
+            accum_meta_rsp_q <= accum_meta_rsp_q+1'b1;
+            if (l1_rsp_status_i != 0) begin
+              status_q <= memory_status_to_task(l1_rsp_status_i);
+              fault_q <= {28'd0,accum_meta_rsp_addr};
+              accum_meta_error_q <= 1'b1;
+            end
+            if (accum_meta_error_q || l1_rsp_status_i != 0) begin
+              if (accum_meta_rsp_q+1'b1 ==
+                  accum_meta_req_q+{3'd0,accum_meta_req_fire}) begin
+                if (pipe_direct_pending_q || pipe_direct_inflight_q) begin
+                  pipe_direct_pending_q <= 1'b0;
+                  state_q <= PIPE_ABORT;
+                end else state_q <= DONE;
+              end
+            end else if (accum_meta_rsp_q+1'b1 >= accum_meta_beat_count)
+              state_q <= ACC_FINISH;
           end
-          state_q <= MEM_REQ;
         end
-        SUM0: begin
-          mem_addr_q <= summary_addr+(tile_index<<5)+20'd8;
-          mem_wdata_q <= {56'd0,tile_shift_q};
-          mem_wstrb_q <= 8'hff;
-          mem_resume_q <= SUM1;
-          state_q <= MEM_REQ;
-        end
-        SUM1: begin
-          mem_addr_q <= summary_addr+(tile_index<<5)+20'd16;
-          mem_wdata_q <= tile_max_q[63:0];
-          mem_resume_q <= SUM2;
-          state_q <= MEM_REQ;
-        end
-        SUM2: begin
-          mem_addr_q <= summary_addr+(tile_index<<5)+20'd24;
-          mem_wdata_q <= 64'd0;
-          mem_resume_q <= SUM3;
-          state_q <= MEM_REQ;
-        end
-        SUM3: begin
-          mem_addr_q <= state_addr+20'd48;
-          mem_wdata_q <= {reduce_count_q,tile_index+1'b1};
-          mem_resume_q <= ACC_COUNT_WR;
-          state_q <= MEM_REQ;
-        end
-        ACC_COUNT_WR: state_q <= ACC_FINISH;
         ACC_FINISH: begin
           if (desc_last != (tile_index+1'b1 == desc_total_tiles))
             status_q <= NPU_STATUS_BAD_DESC;

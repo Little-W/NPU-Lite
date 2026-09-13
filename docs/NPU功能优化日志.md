@@ -4337,3 +4337,19 @@ FINAL 每次处理四个输出列，但旧控制器仍逐列读取 wide accumula
 tile 从 **155→139 cycles（-10.32%）**，尾 tile从 **44→43 cycles**；v2 满 tile从
 **203→171 cycles（-15.76%）**，尾 tile 从 **47→45 cycles**。实现同时删除了
 `FIN_WIDE1` 和逐列 `scale_lane` 控制，热路径吞吐由 L1 `valid/ready` 决定。
+
+## 2026-09-13：MQR4 ACCUM 元数据写回合并为有序流水
+
+每个 ACCUM tile 完成宽累加写回后，还要发布一至两个 common-shift beat、四个
+summary beat 和一个 M4TS tile 计数。旧实现为这些写事务分别经过
+`MEM_REQ -> MEM_WAIT`，并用 `SHIFT_WR/SUM0..SUM3/ACC_COUNT_WR` 逐项推进。
+现在控制器以独立请求/响应计数器将全部 **6 或 7 个**写 beat 作为一个有序流发布，
+地址、数据和 byte strobe 由 beat 编号直接选择；错误后停止新发射并排空已接受响应。
+任务级状态只保留元数据发布与完成边界，不再为每个元数据 word 建立状态。
+
+远端 Verilator 的 v3 compact、v2 legacy、16 列满 tile、1 列尾 tile、坏 profile、
+Direct producer 错误和 context 错误排空回归全部通过。v3 满 tile ACCUM 从
+**534→527 cycles**，尾 tile从 **346→340 cycles**；v2 满 tile从
+**566→559 cycles**，尾 tile从 **348→342 cycles**。相对最初 653-cycle 的 v3
+满 tile 基线累计减少 **126 cycles（19.30%）**，同时没有改变 REDUCE、FINAL 数值
+或 Direct/scale 的 76/78/85-cycle 发射间隔。
