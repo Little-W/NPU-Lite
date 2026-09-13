@@ -76,6 +76,20 @@ class Qwen25Mqr4MixedImageTests(unittest.TestCase):
                 168 * 1024 + 4 * 64,
             )
             self.assertLessEqual(manifest["shared_image"]["window_count"], 16)
+            placements = [
+                record[label]["weight_window"]
+                for record in manifest["decoder_linears"] + manifest["segments"]
+                for label in (
+                    ("weight",)
+                    if "segment_index" not in record else ("weight", "parameter")
+                )
+            ]
+            self.assertEqual(placements, sorted(placements))
+            self.assertEqual(
+                sum(current != previous for previous, current in
+                    zip(placements, placements[1:])),
+                manifest["shared_image"]["window_count"] - 1,
+            )
             for record in manifest["decoder_linears"] + manifest["segments"]:
                 for label in ("weight",) if "segment_index" not in record else ("weight", "parameter"):
                     placement = record[label]

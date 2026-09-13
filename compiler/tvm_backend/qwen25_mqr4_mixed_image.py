@@ -98,7 +98,14 @@ def _mapping(offset: int, size: int) -> dict[str, Any]:
 def plan(
     composition_dir: str | Path,
 ) -> tuple[dict[str, Any], Path, Path]:
-    """Authenticate v7 and first-fit-decreasing pack all runtime constants."""
+    """Authenticate v7 and pack constants in decoder execution order.
+
+    Weight-window changes are ordered hardware barriers.  A size-sorted bin
+    packing minimizes image padding but makes the runtime jump repeatedly
+    between windows.  The shared image has enough capacity for a monotonic
+    layout, so preserve decoder Linear and LM-head segment execution order and
+    advance to the next window only when the current item no longer fits.
+    """
 
     directory = Path(composition_dir).resolve()
     legacy, weight_path, parameter_path = legacy_repack.plan_repack(directory)
@@ -165,24 +172,28 @@ def plan(
         })
 
     used = [0] * WINDOW_COUNT
-    for item in sorted(
-        items, key=lambda value: (-int(value["packed_bytes"]), str(value["kind"]),
-                                  int(value["sort_index"]))
-    ):
+    cursor = 0
+    ordered_items = sorted(
+        items,
+        key=lambda value: (
+            0 if value["kind"] == "decoder_mqr4" else 1,
+            int(value["sort_index"]),
+        ),
+    )
+    for item in ordered_items:
         size = int(item["packed_bytes"])
-        selected = None
-        for window, cursor in enumerate(used):
-            aligned = (cursor + ALIGNMENT - 1) & ~(ALIGNMENT - 1)
-            if aligned + size <= WINDOW_BYTES:
-                selected = (window, aligned)
-                break
-        if selected is None:
+        aligned = (cursor + ALIGNMENT - 1) & ~(ALIGNMENT - 1)
+        window = aligned // WINDOW_BYTES
+        if aligned % WINDOW_BYTES + size > WINDOW_BYTES:
+            window += 1
+            aligned = window * WINDOW_BYTES
+        if window >= WINDOW_COUNT:
             raise Qwen25Mqr4MixedImageError(
                 "decoder and LM-head constants do not fit sixteen windows"
             )
-        window, aligned = selected
-        absolute = window * WINDOW_BYTES + aligned
-        used[window] = aligned + size
+        absolute = aligned
+        used[window] = absolute % WINDOW_BYTES + size
+        cursor = absolute + size
         if item["kind"] == "decoder_mqr4":
             item["weight"] = _mapping(absolute, size)
         else:
@@ -214,6 +225,7 @@ def plan(
             "aref_offset_bits": 24,
             "window_bytes": WINDOW_BYTES,
             "window_limit": WINDOW_COUNT,
+            "placement_policy": "execution_order_monotonic",
             "initial_weight_window": 0,
             "effective_final_weight_window": 0,
             "window_occupancy_bytes": used,

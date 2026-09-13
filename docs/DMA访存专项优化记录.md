@@ -678,3 +678,29 @@ RTL 读写并行审查也确认当前尚未实现全双工：`npu_axi_mif_master
 并通过同周期 read/write active 计数器验收。下一阶段先以带 DDR timing 的新 SoC 包测量
 MIF-idle 与 DMA/Matrix/Complex 各 active 组合，再针对占比最大的无请求窗口做跨 Linear 预取和
 层尾波前，目标是整 token 有效 DDR payload 利用率不低于 90%。
+
+## 35. 按执行顺序单调排布权重窗口
+
+混合镜像原先用按对象大小降序的 first-fit packing，虽然把离线镜像空洞压到约 640 KiB，却让
+运行中的 168 个 decoder Linear 和 LM-head segment 在 weight window 间反复跳转。既有静态图
+因此包含 **117 条 `SET_WEIGHT_WINDOW`**；该指令必须等待有序读取窗口排空，形成无法被后续
+DMA 隐藏的硬屏障。该问题不会表现为同一物理权重被重读，但会降低整 token 的请求连续性。
+
+新布局按 decoder Linear 索引和 LM-head segment 索引顺序单调放置，只在当前 16 MiB window
+剩余空间不足时进入下一 window。247,014,656 B 有效权重载荷保持不变，实际占用 16 个 window，
+执行中的 window 转换只有 15 次；加上程序结束恢复 window 0，静态图只需 **16 条窗口设置
+指令**。总命令数由 80,898 降到 **80,797**。代价是共享镜像末地址增至 268,253,504 B，
+离线 padding 为 21,238,848 B；这些 padding 不产生 DDR DMA 流量，且镜像仍满足 256 MiB
+寻址上限。编译器 manifest 增加 `execution_order_monotonic` 布局标记，单元测试要求 window
+编号单调且转换次数严格为 `window_count-1`。
+
+完整 CModel 门禁输出 token 仍为 `99771`。周期由 byte-count 修复基线 36,510,565 降到
+**36,385,997（-124,568，-0.34%）**，命令/descriptor/显式 DMA 的预测 DDR 总读取为
+**270,937,232 B**，有效载荷不变且物理区间重读仍为 0 B。日志为
+`.work/logs/qwen25_execution_order_weights_cmodel_20260913.log`，机器可读审计为
+`.work/logs/qwen25_execution_order_weights_ddr_audit_20260913.json`。
+
+该结果说明消除 101 个窗口屏障是低风险正向优化，但不足以单独闭合 90% 目标。剩余主要空洞
+仍位于每层 MQR4 `REDUCE/FINAL`、重量化尾部和下一 Linear 尚未发起读取的阶段；后续必须让
+下一组可安全覆盖的权重/profile 预取跨越这些阶段，并提高 MQR4 末端的列吞吐。带 DDR timing
+的 SoC 对照仍以整 token `payload_bytes/(program_cycles×8)` 为唯一利用率结论。
