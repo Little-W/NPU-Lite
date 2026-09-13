@@ -762,3 +762,28 @@ byte-count 修复、执行顺序布局两条基线并行比较；只有 RTL `ddr
 载荷，而是优先处理命令 feeder、依赖头阻塞、LM-head segment 边界和 Matrix/Complex 尾部没有
 及时发起下一笔 DDR read 的问题。90% 整 token DDR 利用率仍是更严格门禁；达到该门禁时，
 270,937,232 B 的理论传输周期约为 37.63M cycle。
+
+## 38. Q/K 原位重量化流水消除 DDR 请求间计算空洞
+
+逐任务时间线确认，当前最大的一类非 DMA 空洞来自每层 Q/K 输出后的原位 INT16→INT16
+`REQUANTIZE`。这些命令不增加 DDR 字节，但旧地址路由把完全同址的安全操作判为重叠，迫使
+每层三条 256-element Q 分片和两条 128-element K 分片走标量控制器。在 packed 流只开放
+“相同基址、相同总字节数”的严格原位合同后，长分片由 4,041 降至 790 cycle，短分片由
+2,121 降至 406 cycle；24 层合计回收 **316,392 cycle**。
+
+完整 MQR4 token 的结果如下，DDR 传输量和 transaction 数均未改变：
+
+| 指标 | 修改前 | 原位 packed 流 | 变化 |
+| --- | ---: | ---: | ---: |
+| 总周期 | 37,044,999 | **36,728,607** | **-316,392（-0.854%）** |
+| 100 MHz token/s | 2.699420 | **2.722673** | +0.023253 |
+| Complex active | 1,586,061 | **1,269,669** | -316,392 |
+| DMA active / 墙钟 | 92.04% | **92.83%** | +0.79 percentage point |
+| DDR estimated cycles / 墙钟 | 89.61% | **90.38%** | +0.77 percentage point |
+| 有效 DDR payload / 墙钟 | 87.68% | **88.43%** | +0.75 percentage point |
+
+DDR read 保持 **259,843,904 B / 136,991 transactions**，输出镜像与修改前逐字节一致。虽然
+DDR timing 估算活跃比例已经超过 90%，整 token 的有效 payload 比例仍低于 90%；以相同字节量
+计算，还需从当前墙钟回收约 **639,176 cycle** 才能达到严格 payload 门槛。下一优先项是融合
+每层 19 组 SiLU+QMUL 和后续 Dynamic-A8，或让这些 Complex 尾部与下一笔 DDR 读取继续重叠。
+本节使用的 v20 token 只作为确定性性能载荷，其开放三轮语义已经判负。

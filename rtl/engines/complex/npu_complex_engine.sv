@@ -897,7 +897,9 @@ module npu_complex_engine (
       route_quant_dst_end <= 25'h10_0000 &&
       route_quant_qparams_end <= 25'h10_0000 &&
       (route_quant_dst_end <= {5'd0, route_src0_base[19:0]} ||
-       route_quant_src0_end <= {5'd0, route_dst_base[19:0]}) &&
+       route_quant_src0_end <= {5'd0, route_dst_base[19:0]} ||
+       (!quant_stream_binary && route_dst_base == route_src0_base &&
+        route_quant_dst_size == route_quant_src0_size)) &&
       (!quant_stream_binary ||
        route_quant_dst_end <= {5'd0, route_src1_base[19:0]} ||
        route_quant_src1_end <= {5'd0, route_dst_base[19:0]});

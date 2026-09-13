@@ -154,6 +154,7 @@ static void print_opcode_profile(
 static int run_streaming_range(npu_model_t *model, const uint8_t *commands,
                                uint32_t command_start, uint32_t command_count,
                                uint64_t max_cycles,
+                               int emit_task_timeline,
                                opcode_profile_entry_t
                                    profile[NPU_ENGINE_COUNT][256])
 {
@@ -214,6 +215,15 @@ static int run_streaming_range(npu_model_t *model, const uint8_t *commands,
                             result.error_info);
                     return 1;
                 }
+                if (emit_task_timeline) {
+                    printf("QWEN25_CMODEL_TASK command=%u opcode_field=0x%02x "
+                           "submit=%" PRIu64 " start=%" PRIu64
+                           " end=%" PRIu64 " duration=%" PRIu64 "\n",
+                           absolute, opcode_field(command),
+                           result.submit_cycle, result.start_cycle,
+                           result.end_cycle,
+                           result.end_cycle - result.start_cycle);
+                }
                 pending_commands[pending] = pending_commands[--pending_count];
             }
         }
@@ -240,6 +250,8 @@ int main(int argc, char **argv)
     uint64_t previous_layer_dma = 0u;
     uint64_t previous_layer_matrix_mac = 0u;
     int stream_submit = getenv("QWEN25_CMODEL_BATCH_DRAIN") == NULL;
+    int emit_task_timeline =
+        getenv("QWEN25_CMODEL_TASK_TIMELINE") != NULL;
     int exit_code = 1;
 
     if (argc != 9 && argc != 11) {
@@ -326,7 +338,8 @@ int main(int argc, char **argv)
             }
         }
         if (run_streaming_range(&model, commands, command_start, batch,
-                                UINT64_C(1000000000), opcode_profile) != 0)
+                                UINT64_C(1000000000), emit_task_timeline,
+                                opcode_profile) != 0)
             goto cleanup;
         command_start += batch;
         if (command_start == debug_stop + 1u) {

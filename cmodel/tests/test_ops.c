@@ -316,6 +316,10 @@ int test_bits(void)
     timing_request.desc.complex.dst.elem_stride_bytes = 2u;
     TEST_CHECK(npu_estimate_task_cycles(
                    &test_model, &timing_request) == 790u);
+    timing_request.desc.complex.dst.addr =
+        timing_request.desc.complex.src0.addr;
+    TEST_CHECK(npu_estimate_task_cycles(
+                   &test_model, &timing_request) == 790u);
 
     (void)memset(&timing_request, 0, sizeof(timing_request));
     timing_request.cmd.engine = NPU_ENGINE_COMPLEX;

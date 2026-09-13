@@ -1691,8 +1691,10 @@ static int npu_complex_quant_stream_timing(
             model, desc->quant_params_addr, 64u) ||
         (binary && !npu_quant_stream_l1_range(
             model, desc->src1.addr, src1_size)) ||
-        !npu_quant_stream_ranges_disjoint(
-            desc->dst.addr, dst_size, desc->src0.addr, src0_size) ||
+        (!npu_quant_stream_ranges_disjoint(
+             desc->dst.addr, dst_size, desc->src0.addr, src0_size) &&
+         !(requant && desc->dst.addr == desc->src0.addr &&
+           dst_size == src0_size)) ||
         (binary && !npu_quant_stream_ranges_disjoint(
             desc->dst.addr, dst_size, desc->src1.addr, src1_size))) {
         return 0;

@@ -4631,3 +4631,25 @@ RTL 仅增加一个 `ST_QACT_LUT_PRELOAD` 配置阶段。最初实现把响应�
 - 当前仍比 2.7 token/s 的 37,037,037-cycle 门槛多 **395,154 cycles（1.067%）**，因此本项
   是正向里程碑，不宣称 CModel 性能目标完成。账本同时确认 `matrix_complex_overlap=0`；下一
   优先级转为解除编译器依赖图中的跨引擎过度串行，而不是继续复制 Q31 multiplier。
+
+## 2026-09-14：Q/K 原位重量化进入 packed 流并越过 CModel 2.7 token/s
+
+- 完整任务时间线发现，每层 Q/K 的五条 `REQUANTIZE` 都是 INT16→INT16 原位操作，但 packed
+  路由原先无条件拒绝目的区与源区重叠，导致它们回退到逐元素兼容控制器。24 层共有 72 条
+  256-element 操作各耗时 4,041 cycle，另有 48 条 128-element 操作各耗时 2,121 cycle，形成
+  **395,536 cycle** 的固定串行工作量。
+- packed 流按一个输出 beat 执行“完整读取源块、计算、写回、再进入下一块”，所以仅对
+  `REQUANTIZE` 开放源和目的**基址相同且总字节数相同**的原位形式。部分重叠、同址变位宽以及
+  binary quant 操作仍保持拒绝，继续由兼容控制器处理。RTL 定向回归验证 256-element
+  INT16→INT16 原位与非原位操作均为 **790 cycle**，结果逐元素一致。
+- CModel 周期路由同步相同的严格条件，并增加每任务 `submit/start/end/duration` 可选时间线，
+  默认关闭且不改变执行行为。远端 CModel **44/44** 与 Complex RTL 回归通过；RTL 输出只含
+  测试台既有的 `SYNCASYNCNET` reset 报警。
+- 在同一 1 MiB L1、80,797-command、完整 24 层 MQR4 图上，总周期从 **37,044,999** 降到
+  **36,728,607（-316,392，-0.854%）**，恰好等于 72 条长 Q/K 和 48 条短 Q/K 的周期差之和；
+  Complex active 同步从 1,586,061 降至 **1,269,669 cycle**。100 MHz 吞吐达到
+  **2.722673 token/s**，越过 2.7 token/s 周期门槛 308,430 cycle。
+- 输出 token 保持 `99771`，完整输出镜像 SHA-256 保持
+  `09619e6833a13ac2b4ed0a624eb8d2105c418e904fe9551bf83dd7c60b6a2b98`。该 MQR4 v20 包已经
+  被开放三轮语义门禁判负，因此本结果只证明硬件/CModel 的数值与性能路径，不构成长对话功能
+  验收。

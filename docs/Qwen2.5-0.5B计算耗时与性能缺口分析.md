@@ -837,3 +837,29 @@ RTL 实测和 CModel 公式同步后，同一制品结果为：
 画像日志为 `.work/quant_stream_profile/mqr3_prefetch_profiled_position0.log`，双路结果日志为
 `.work/quant_stream_profile/mqr3_prefetch_dualq31_position0.log`。这两个工件用于单 token 数值与
 性能定位，不是开放长对话精度验收结果。
+
+## 27. MQR4 Q/K 原位重量化的 2.7 token/s 闭环
+
+任务级时间线将完整 24 层 MQR4 token 中 120 条 Q/K 原位 INT16→INT16 `REQUANTIZE` 定位为
+可复用既有 packed Q31 流水的关键空洞。严格同址同长度路由启用后，72 条 256-element 任务从
+4,041 降至 790 cycle，48 条 128-element 任务从 2,121 降至 406 cycle，合计减少 316,392
+cycle。修改前后的完整 token 指标为：
+
+| 指标 | 修改前 | 修改后 |
+| --- | ---: | ---: |
+| 总周期 | 37,044,999 | **36,728,607** |
+| 100 MHz token/s | 2.699420 | **2.722673** |
+| DMA active | 34,096,894 | 34,096,894 |
+| Matrix MAC active | 17,942,216 | 17,942,216 |
+| Complex active | 1,586,061 | **1,269,669** |
+| DDR read bytes / transactions | 259,843,904 / 136,991 | 相同 |
+| DDR estimated cycles | 33,195,644 | 33,195,644 |
+| DMA/compute overlap | 16,600,783 | 16,600,783 |
+| Matrix/Complex overlap | 101,070 | 101,070 |
+
+修改后低于 2.7 token/s 的 37,037,037-cycle 上限 **308,430 cycle**。输出 token 仍为
+`99771`，输出镜像 SHA-256 在修改前后均为
+`09619e6833a13ac2b4ed0a624eb8d2105c418e904fe9551bf83dd7c60b6a2b98`。因此当前 CModel
+已经完成一个完整 token 的数值与 2.7 token/s 性能闭环；但 v20 的开放长对话语义已判负，
+尚未满足“最新高精度量化策略下完整对话”的最终验收范围。严格的 DDR payload 利用率为
+88.43%，距离 90% 仍需回收约 639,176 cycle。

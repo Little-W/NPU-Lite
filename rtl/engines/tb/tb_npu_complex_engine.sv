@@ -45,6 +45,7 @@ module tb_npu_complex_engine;
   integer requant_int32_int16_256_cycles;
   integer requant_int16_int8_256_cycles;
   integer requant_int16_int16_256_cycles;
+  integer requant_int16_int16_inplace_256_cycles;
   integer requant_int8_int16_256_cycles;
   integer argmax256_cycles;
   integer argmax_tiled40_cycles;
@@ -2526,6 +2527,31 @@ module tb_npu_complex_engine;
       $fatal(1, "packed REQUANT INT16-to-INT16 result mismatch");
     $display("COMPLEX_REQUANT_INT16_INT16_256 cycles=%0d",
              requant_int16_int16_256_cycles);
+
+    setup_fp_task(
+      NPU_COMPLEX_REQUANTIZE, 32'd14,
+      64'h33000, 64'd0, 64'd0, 64'h33000, 32'd256,
+      32'd0, 32'd0, 32'd0, 32'd0, 32'd0
+    );
+    put32('h38, 32'h0000_90c3);
+    put32('h50, 32'd512); put32('h5c, 32'd512);
+    put64('ha0, 64'h33700);
+    submit_and_measure(
+      NPU_STATUS_SUCCESS, requant_int16_int16_inplace_256_cycles
+    );
+    if (done_progress != 256 ||
+        $signed({l1.mem['h33001], l1.mem['h33000]}) != -64 ||
+        $signed({l1.mem['h33003], l1.mem['h33002]}) != -63 ||
+        $signed({l1.mem['h331fd], l1.mem['h331fc]}) != 63 ||
+        $signed({l1.mem['h331ff], l1.mem['h331fe]}) != 64)
+      $fatal(1, "packed in-place REQUANT INT16-to-INT16 result mismatch");
+    if (requant_int16_int16_inplace_256_cycles !=
+        requant_int16_int16_256_cycles)
+      $fatal(1, "in-place REQUANT did not use packed stream: %0d != %0d",
+             requant_int16_int16_inplace_256_cycles,
+             requant_int16_int16_256_cycles);
+    $display("COMPLEX_REQUANT_INT16_INT16_INPLACE_256 cycles=%0d",
+             requant_int16_int16_inplace_256_cycles);
 
     setup_fp_task(
       NPU_COMPLEX_REQUANTIZE, 32'd14,
