@@ -36,6 +36,8 @@ module tb_npu_complex_engine;
   integer qmul256_cycles;
   integer requant256_cycles;
   integer argmax256_cycles;
+  integer argmax_tiled40_cycles;
+  integer argmax_tiled256_cycles;
   integer dynamic_ready_publish_count;
   logic dynamic_monitor_enable;
 
@@ -1159,11 +1161,54 @@ module tb_npu_complex_engine;
     put32('h50, 32'd160);
     put32('h5c, 32'd4);
     put8('hac, 8'd0);
-    submit_and_expect(NPU_STATUS_SUCCESS);
+    submit_and_measure(NPU_STATUS_SUCCESS, argmax_tiled40_cycles);
     if (done_progress != 1 ||
         {l1.mem['h1403], l1.mem['h1402],
          l1.mem['h1401], l1.mem['h1400]} != 32'd21)
       $fatal(1, "Matrix tiled-C ARGMAX result mismatch");
+    if (argmax_tiled40_cycles >= 100)
+      $fatal(1, "Matrix tiled-C ARGMAX stream too slow: %0d cycles",
+             argmax_tiled40_cycles);
+    $display("COMPLEX_ARGMAX_TILED_INT8_40 cycles=%0d",
+             argmax_tiled40_cycles);
+
+    // Full 256-column slices exercise all 32 stream reads and verify that
+    // the persistent reduction index advances by the logical element count,
+    // rather than by the 64-byte Matrix tile footprint.
+    for (round_index = 0; round_index < 2048;
+         round_index = round_index + 1)
+      l1.mem['h4000 + round_index] = 8'hfb;
+    l1.mem['h4000 + (100 / 16) * 64 + (100 % 16)] = 8'd126;
+    l1.mem['h4400 + (44 / 16) * 64 + (44 % 16)] = 8'd127;
+    l1.mem['h4400 + (45 / 16) * 64 + (45 % 16)] = 8'd127;
+    setup_fp_task(
+      NPU_COMPLEX_ARGMAX, 32'd20,
+      64'h4000, 64'd0, 64'd0, 64'h4800, 32'd256,
+      32'd0, 32'd0, 32'd0, 32'd0, 32'd0
+    );
+    put32('h38, 32'h0002_1095);
+    put32('h50, 32'd1024);
+    put32('h5c, 32'd4);
+    put8('hac, 8'd1);
+    submit_and_measure(NPU_STATUS_SUCCESS, argmax_tiled256_cycles);
+    if (done_progress != 0 || argmax_tiled256_cycles >= 400)
+      $fatal(1, "Matrix tiled-C partial ARGMAX stream mismatch cycles=%0d",
+             argmax_tiled256_cycles);
+
+    setup_fp_task(
+      NPU_COMPLEX_ARGMAX, 32'd20,
+      64'h4400, 64'd0, 64'd0, 64'h4800, 32'd256,
+      32'd0, 32'd0, 32'd0, 32'd0, 32'd0
+    );
+    put32('h38, 32'h0002_1095);
+    put32('h50, 32'd1024);
+    put32('h5c, 32'd4);
+    put8('hac, 8'd2);
+    submit_and_expect(NPU_STATUS_SUCCESS);
+    if (done_progress != 1 || l1_get32('h4800) != 32'd300)
+      $fatal(1, "Matrix tiled-C sliced ARGMAX result mismatch");
+    $display("COMPLEX_ARGMAX_TILED_INT8_256 cycles=%0d",
+             argmax_tiled256_cycles);
 
     // The same sliced reduction compares raw IEEE-754 binary32 words when
     // internal_fp32_enable is set. Equal maxima still select the first index.

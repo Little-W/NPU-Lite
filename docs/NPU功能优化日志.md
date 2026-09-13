@@ -4549,3 +4549,22 @@ RTL 仅增加一个 `ST_QACT_LUT_PRELOAD` 配置阶段。最初实现把响应�
   测试锁定四个 256-element 基准点。远端 Complex RTL 回归与 CModel **44 项**全量测试通过。
   这项修改会降低下一次 CModel 报告的 token/s，但得到的是可与 SoC 对比的真实基线。后续
   性能优化优先把四类操作改成吞吐匹配的流式实现，再同步更新计时模型，而不是放宽估算。
+
+## 2026-09-14：LM-head tiled-C ARGMAX 八路归约流水
+
+- Qwen2.5 LM-head 的 Matrix 输出按 16 个 INT8 有效列占一个 64 B C tile，原 Complex
+  兼容控制器却逐元素读取，256 列 ARGMAX 实测需要 1,834 cycle。新增的专用流只接收编译器
+  已固定的 tiled-C INT8 合同：每个 tile 连续读取两个 64-bit beat，并用平衡比较树每响应归约
+  8 个候选。比较始终使用严格大于，因此同值时保持较小的全局索引。
+- `REDUCE0_PARTIAL/FINAL` 的最大值、索引和逻辑元素数保留在该流水内部；跨分片索引按
+  `length` 累加，不按包含 padding 的 64 B tile footprint 累加。只有 SINGLE/FINAL 写回一个
+  INT32 结果。普通连续 INT8、raw FP32 和不满足对齐/保留字段约束的 ARGMAX 仍走兼容控制器。
+- RTL 回归实测 tiled-C 40 列 SINGLE 为 **18 cycle**，256 列 PARTIAL 为 **69 cycle**；
+  256+256 两分片结果为全局索引 300，并保持首个最大值语义。相同 256 列的旧连续标量路径仍为
+  1,834 cycle。CModel 周期合同同步为 `2*ceil(length/8)+5`（PARTIAL）或 `+8`
+  （SINGLE/FINAL），44 项全量测试通过。
+- 当前完整 LM-head 含 603 条 ARGMAX、共 151,936 个元素和 18,992 个输入 beat。旧计时为
+  1,088,878 cycle，新计时为 **41,002 cycle**，预计回收 **1,047,876 cycle（96.23%）**。
+  若其全部落在既有 55,825,340-cycle SoC token 的关键路径上，独立上限约为
+  54,777,464 cycle / **1.8256 token/s**；这只是局部投影，必须重新运行 DDR timing SoC
+  才能确认，且单项收益尚不足以达到 2.1 token/s。

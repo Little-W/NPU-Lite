@@ -1703,6 +1703,26 @@ static uint64_t npu_complex_timing(const npu_model_t *model,
         return npu_timing_add_limit(
             npu_timing_mul_limit(elements, 15u), 201u);
     }
+    if (desc->function == NPU_FUNC_ARGMAX &&
+        desc->matrix_tiled_c_input != 0u &&
+        desc->src0.dtype == NPU_DTYPE_INT8 &&
+        desc->rows == 1u && desc->length <= 256u) {
+        uint64_t source_beats = npu_ceil_div_u64(desc->length, 8u);
+        uint64_t final_overhead =
+            desc->slice_role == NPU_COMPLEX_SLICE_REDUCE0_PARTIAL
+                ? 5u
+                : 8u;
+
+        /*
+         * The tiled-C stream reads the two populated 64-bit beats of every
+         * 16-column Matrix result tile and compares eight INT8 values per
+         * response.  RTL measures 18 cycles for a 40-column SINGLE command
+         * and 69 cycles for a 256-column PARTIAL command.  FINAL/SINGLE add
+         * the result write; PARTIAL retains the reduction in the stream.
+         */
+        return npu_timing_add_limit(
+            npu_timing_mul_limit(source_beats, 2u), final_overhead);
+    }
     if (desc->function == NPU_FUNC_ARGMAX) {
         return npu_timing_add_limit(
             npu_timing_mul_limit(elements, 7u), 42u);

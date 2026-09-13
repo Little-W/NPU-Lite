@@ -256,6 +256,17 @@ int test_bits(void)
     timing_request.desc.complex.function = NPU_FUNC_ARGMAX;
     TEST_CHECK(npu_estimate_task_cycles(
                    &test_model, &timing_request) == 1834u);
+    timing_request.desc.complex.src0.dtype = NPU_DTYPE_INT8;
+    timing_request.desc.complex.matrix_tiled_c_input = 1u;
+    timing_request.desc.complex.slice_role =
+        NPU_COMPLEX_SLICE_REDUCE0_PARTIAL;
+    TEST_CHECK(npu_estimate_task_cycles(
+                   &test_model, &timing_request) == 69u);
+    timing_request.desc.complex.length = 40u;
+    timing_request.desc.complex.valid_length = 40u;
+    timing_request.desc.complex.slice_role = NPU_COMPLEX_SLICE_SINGLE;
+    TEST_CHECK(npu_estimate_task_cycles(
+                   &test_model, &timing_request) == 18u);
 
     (void)memset(&timing_request, 0, sizeof(timing_request));
     timing_request.cmd.engine = NPU_ENGINE_DMA;

@@ -781,6 +781,14 @@ class Qwen25StaticFullTokenTests(unittest.TestCase):
             if operation["opcode"] == "ARGMAX"
         ]
         self.assertEqual(len(argmax), 603)
+        self.assertTrue(
+            all(
+                operation["fields"]["complex"].get("matrix_tiled_c", False)
+                and 0 < int(operation["fields"]["complex"]["length"]) <= 256
+                and int(operation["fields"]["complex"]["length"]) % 8 == 0
+                for operation in argmax
+            )
+        )
         self.assertEqual(
             sum(
                 operation["fields"]["complex"]["slice_role"] == "reduce0_final"
