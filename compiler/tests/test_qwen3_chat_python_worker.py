@@ -34,6 +34,15 @@ class _FakeTokenizer:
         return "".join({1: "你", 2: "好"}[item] for item in token_ids)
 
 
+class _SplitUtf8FakeTokenizer(_FakeTokenizer):
+    @staticmethod
+    def decode(token_ids: list[int], **_kwargs: object) -> str:
+        return {
+            (1,): "\ufffd",
+            (1, 2): "数",
+        }[tuple(token_ids)]
+
+
 class _FakeTorch:
     long = np.int64
 
@@ -166,6 +175,21 @@ class Qwen3ChatPythonWorkerTests(unittest.TestCase):
         self.assertEqual(model.calls[0], ([[5, 6]], None))
         self.assertEqual(model.calls[1], ([[1]], "cache-1"))
         self.assertEqual(model.calls[2], ([[2]], "cache-2"))
+
+    def test_streaming_buffers_incomplete_utf8_token(self) -> None:
+        engine = CudaConversationEngine(
+            _SplitUtf8FakeTokenizer(),
+            _FakeModel(),
+            _FakeTorch(),
+            "cuda:0",
+            max_new_tokens=4,
+            max_context_tokens=16,
+            enable_thinking=False,
+            system_prompt=None,
+        )
+        streamed: list[str] = []
+        self.assertEqual(engine.ask("你好", streamed.append), "数")
+        self.assertEqual(streamed, ["数"])
 
 
 if __name__ == "__main__":

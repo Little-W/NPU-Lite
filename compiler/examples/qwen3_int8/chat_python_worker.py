@@ -307,6 +307,7 @@ class CudaConversationEngine:
             )
             generated: list[int] = []
             rendered = ""
+            emitted = ""
             with self.torch.inference_mode():
                 outputs = self.model(
                     input_ids=input_ids,
@@ -352,13 +353,24 @@ class CudaConversationEngine:
                         clean_up_tokenization_spaces=False,
                     )
                     if on_token is not None:
-                        if not updated.startswith(rendered):
+                        if not updated.startswith(emitted):
                             raise QwenInt8Error(
                                 "incremental tokenizer output changed its emitted prefix"
                             )
-                        piece = updated[len(rendered):]
+                        # Byte-level BPE can temporarily decode an incomplete
+                        # multi-byte UTF-8 token as U+FFFD, then replace it once
+                        # the following token completes the character.  Never
+                        # commit that unstable suffix to UART/stdout.  Complete
+                        # text still streams on the first token that makes it
+                        # valid UTF-8.
+                        replacement = updated.find("\ufffd", len(emitted))
+                        committable = (
+                            updated if replacement < 0 else updated[:replacement]
+                        )
+                        piece = committable[len(emitted):]
                         if piece:
                             on_token(piece)
+                            emitted = committable
                     rendered = updated
                     if token_index + 1 < generation_limit:
                         next_token = self.torch.tensor(
@@ -372,6 +384,14 @@ class CudaConversationEngine:
                         )
                         cache = outputs.past_key_values
                         logits = outputs.logits[:, -1, :]
+            if on_token is not None:
+                if not rendered.startswith(emitted):
+                    raise QwenInt8Error(
+                        "final tokenizer output changed its emitted prefix"
+                    )
+                piece = rendered[len(emitted):]
+                if piece:
+                    on_token(piece)
             self.messages.append({"role": "assistant", "content": rendered})
             return rendered
         except Exception:
