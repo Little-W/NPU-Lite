@@ -3959,3 +3959,24 @@ focused 回归、Program Sequencer 与 inline TaskScheduler RTL 定向测试通�
 也仍输出 `51080`，不同于高精度参考 `49653`，所以 manifest 继续保持 fail-closed。长对话
 原始日志为 `.work/logs/qwen25_cmodel_v20_three_turn_1023_20260913.log`，本次结构实测日志为
 `.work/logs/qwen25_static_full_rearm_range_build_run_20260913.log`。
+
+## 2026-09-13：每个 Linear 的 MQR4 profile 常驻预装
+
+MQR4 v3 profile 对同一 Linear 是只读数据，但旧静态图仍按输出 tile 分别执行 profile DMA。
+编译器现在验证所有 tile 的 profile DDR 区间连续，并把完整 profile 一次装入 L1
+`0x53000..0x9ffff` 的保留区；随后把每个 tile 的 profile tensor 重定位到常驻区内的对应偏移。
+该区间通过完整静态制品的 L1 声明并集检查确认空闲，最大 `gate/up` profile 为 155,648 B，
+不会侵占 weight ping-pong、动态 A8 状态或尾处理缓冲。首个 Matrix tile显式等待整段预装，
+后续 tile 只等待自己的 weight panel，因此仍可保持 DMA/Matrix 波前。
+
+完整 24 层图的 profile DMA 由每 tile 一条收敛为每 Linear 一条，共 **168 条**；总命令由
+154,338 降至 **135,450（-12.24%）**。同一输入 token `151644` 的输出保持 `51080`，DDR
+read 仍为 259,887,296 B，说明优化只合并事务和地址生命周期，没有改变模型数据或数值合同。
+DDR transaction 由 155,281 降至 **139,233（-10.33%）**，估算 DDR 周期由 33,718,988
+降至 **33,246,620**；总周期由 37,017,551 降至 **36,451,415（-1.529%）**，100 MHz
+结构吞吐由 2.70142 提高到 **2.74338 token/s**。
+
+本结果越过 2.7 token/s 的静态单 token 结构门槛，但不等于完整对话已达标：输出 `51080`
+仍不同于高精度参考 `49653`，v20 三轮开放对话也尚未通过语义门禁，因此 SoC 数值包继续
+fail-closed。实测日志位于远端
+`.work/logs/qwen25_static_full_profile_resident_run_20260913.log`。

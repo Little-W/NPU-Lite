@@ -614,3 +614,23 @@ projection 的权重预取跨过当前 Matrix/Complex 尾处理，并把最后 l
 来自下一 projection 权重/profile 预取、KV/result 写回与读取并行，以及层尾/lm_head 波前，
 不能把 Event 控制压缩解释为 DDR bytes 已经减少。实测日志为
 `.work/logs/qwen25_static_full_rearm_range_build_run_20260913.log`。
+
+## 33. MQR4 profile 按 Linear 整段常驻
+
+旧图把同一 Linear 的连续 compact-v3 profile 切成多个输出 tile 的短 DMA。新 lowering 在
+生成阶段先证明 profile DDR 区间稠密连续，再发出一次整段 DDR→L1 copy；全部 tile 通过地址
+别名读取同一 L1 常驻副本。首 tile 的 Matrix 和第二个 weight ping-pong refill 都显式等待
+profile ready，避免仅凭命令顺序形成数据竞争。L1 常驻窗口为 `0x53000..0x9ffff`，最大实际
+对象 155,648 B，仍满足 1 MiB 容量。
+
+完整 24 层静态 CModel 的 DDR payload 保持 **259,887,296 B**，profile DMA 命令收敛为每个
+Linear 一条，共 168 条；DDR transaction 从 155,281 降到 **139,233（-10.33%）**，估算
+DDR 周期从 33,718,988 降到 **33,246,620**。总周期从 37,017,551 降到
+**36,451,415**，按完整 token 墙钟计算的 payload 带宽从 7.021 提高到
+**7.130 B/cycle（89.12%）**；DMA 活跃 DDR 窗口为 **7.817 B/cycle（97.71%）**。
+
+距离整程序 90% 目标只剩约 **355,957 cycle**，但当前静态 workload 仍没有 DDR write，
+所以不能据此宣称读写全双工完成。下一步应从层尾/lm_head 的无传输窗口和下一 Linear 权重
+提前预取中回收剩余间隙，并在含 KV/result writeback 的 DDR timing SoC 测试中单独验证
+AR/R 与 AW/W/B 并行。数值输出保持 `51080`，因此该优化没有新增误差；现有高精度门禁失败
+仍需由 v20 数值合同同步解决。

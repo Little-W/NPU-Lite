@@ -86,6 +86,44 @@ class Qwen25StaticMqr4LinkTests(unittest.TestCase):
             tensors["full.layer0.mqr4.q_proj.weight_l1_1_bytes"]["addr"],
         )
 
+    def test_resident_profile_preload_replaces_per_tile_dma(self):
+        fragment = _fragment(name="q_proj", n=48)
+        total = full._make_mqr4_profile_resident(
+            fragment, name="q_proj"
+        )
+        operations = fragment["operations"]
+        tensors = fragment["tensors"]
+        profile_dma = [
+            item for item in operations
+            if item["name"].startswith("q_proj_dma_profile")
+        ]
+        self.assertEqual(
+            [item["name"] for item in profile_dma],
+            ["q_proj_dma_profile_resident"],
+        )
+        self.assertEqual(profile_dma[0]["fields"]["dma"]["count"], total)
+        self.assertEqual(
+            tensors["profile_l1_0_bytes"]["addr"],
+            full.MQR4_RESIDENT_PROFILE_L1,
+        )
+        for tile in range(3):
+            matrix = next(
+                item for item in operations
+                if item["name"] == f"q_proj_accum_{tile}"
+            )
+            self.assertIn(
+                ("q_proj_dma_profile_resident" if tile == 0
+                 else f"q_proj_dma_weight_{tile}"),
+                matrix["depends_on"],
+            )
+        weight_one = next(
+            item for item in operations
+            if item["name"] == "q_proj_dma_weight_1"
+        )
+        self.assertEqual(
+            weight_one["depends_on"], ["q_proj_dma_profile_resident"]
+        )
+
     def test_dynamic_reuse_rejects_mismatched_activation_scale(self):
         projections = full.MQR4_LAYER0_PROJECTIONS
         linears = [

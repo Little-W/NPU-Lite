@@ -74,6 +74,11 @@ MQR4_OUTPUT_WIDENED_ALT_L1 = 0xF1900
 MQR4_OUTPUT_FP32_ALT_L1 = 0xF1940
 MQR4_OUTPUT_ALT_L1 = 0xF1980
 MQR4_SHARED_DYNAMIC_STATE_L1 = 0xF1C00
+# One immutable decoder-Linear profile is at most 155,648 bytes (gate/up).
+# This otherwise-unused L1 range holds it once while weight panels continue
+# to ping-pong through the two small panel buffers.
+MQR4_RESIDENT_PROFILE_L1 = 0x53000
+MQR4_RESIDENT_PROFILE_LIMIT = 0xA0000
 
 # q/k/v consume one quantization of the input RMSNorm row; gate/up consume one
 # quantization of the post-attention RMSNorm row.  A compact state snapshot
@@ -947,6 +952,126 @@ def _validate_mqr4_fragment_l1(
     return maximum_end
 
 
+def _make_mqr4_profile_resident(
+    fragment: dict[str, Any], *, name: str,
+) -> int:
+    """Replace per-tile profile copies with one contiguous Linear preload."""
+
+    tensors = fragment.get("tensors")
+    operations = fragment.get("operations")
+    if not isinstance(tensors, dict) or not isinstance(operations, list):
+        raise Qwen25StaticFullTokenError(f"{name} MQR4 fragment is malformed")
+
+    tiles: list[int] = []
+    for tensor_name in tensors:
+        if tensor_name.startswith("profile_ddr_") and tensor_name.endswith("_bytes"):
+            middle = tensor_name[len("profile_ddr_"):-len("_bytes")]
+            if middle.isdigit():
+                tiles.append(int(middle))
+    tiles.sort()
+    if not tiles or tiles != list(range(len(tiles))):
+        raise Qwen25StaticFullTokenError(
+            f"{name} MQR4 profile tiles are not dense"
+        )
+
+    first_ddr = int(tensors["profile_ddr_0_bytes"]["addr"])
+    cursor = first_ddr
+    offsets: dict[int, int] = {}
+    for tile in tiles:
+        source = tensors[f"profile_ddr_{tile}_bytes"]
+        address = int(source["addr"])
+        size = int(source["region_bytes"])
+        if address != cursor or size <= 0:
+            raise Qwen25StaticFullTokenError(
+                f"{name} MQR4 profile image is not contiguous at tile {tile}"
+            )
+        offsets[tile] = address - first_ddr
+        cursor += size
+    total_bytes = cursor - first_ddr
+    if MQR4_RESIDENT_PROFILE_L1 + total_bytes > MQR4_RESIDENT_PROFILE_LIMIT:
+        raise Qwen25StaticFullTokenError(
+            f"{name} MQR4 resident profile exceeds reserved L1 range"
+        )
+
+    tensors["profile_ddr_resident_bytes"] = {
+        **tensors["profile_ddr_0_bytes"],
+        "addr": first_ddr,
+        "region_bytes": total_bytes,
+    }
+    tensors["profile_l1_resident_bytes"] = {
+        "addr": MQR4_RESIDENT_PROFILE_L1,
+        "space": "l1",
+        "dtype": "int8",
+        "region_bytes": total_bytes,
+    }
+    for tile in tiles:
+        address = MQR4_RESIDENT_PROFILE_L1 + offsets[tile]
+        tensors[f"profile_l1_{tile}_bytes"]["addr"] = address
+        tensors[f"profile_{tile}"]["addr"] = address
+
+    profile_names = {f"{name}_dma_profile_{tile}" for tile in tiles}
+    first_index = next(
+        (index for index, item in enumerate(operations)
+         if item.get("name") == f"{name}_dma_profile_0"),
+        None,
+    )
+    if first_index is None:
+        raise Qwen25StaticFullTokenError(
+            f"{name} MQR4 profile DMA chain is missing"
+        )
+    first = operations[first_index]
+    preload_name = f"{name}_dma_profile_resident"
+    preload = {
+        "name": preload_name,
+        "engine": "dma",
+        "opcode": "COPY_1D",
+        "depends_on": list(first.get("depends_on", [])),
+        "fields": {
+            "common": {
+                "src0": "profile_ddr_resident_bytes",
+                "dst": "profile_l1_resident_bytes",
+            },
+            "dma": {"shape": [total_bytes], "count": total_bytes},
+        },
+    }
+    operations[:] = [
+        item for item in operations if str(item.get("name")) not in profile_names
+    ]
+    operations.insert(first_index, preload)
+
+    # Tile 1's alternate weight buffer was originally ready directly from
+    # dma_state.  Serialize that refill behind the resident profile preload;
+    # later weight tiles are already released by the tile-2 Matrix consumer.
+    if len(tiles) > 1:
+        weight_one = next(
+            item for item in operations
+            if item.get("name") == f"{name}_dma_weight_1"
+        )
+        weight_one["depends_on"] = [preload_name]
+
+    for tile in tiles:
+        matrix_name = f"{name}_accum_{tile}"
+        matrix = next(
+            (item for item in operations if item.get("name") == matrix_name),
+            None,
+        )
+        if matrix is None:
+            raise Qwen25StaticFullTokenError(
+                f"{name} MQR4 Matrix tile {tile} is missing"
+            )
+        dependencies = [
+            str(value) for value in matrix.get("depends_on", [])
+            if str(value) not in profile_names
+        ]
+        dependency = (
+            preload_name if tile == 0 else f"{name}_dma_weight_{tile}"
+        )
+        if dependency not in dependencies:
+            dependencies.append(dependency)
+        matrix["depends_on"] = dependencies
+    return total_bytes
+
+
 def _decode_composition_mqr3_profile(
     composition: Mapping[str, Any], linear_index: int, linear: Mapping[str, Any],
     parameter_path: Path,
@@ -1504,6 +1629,9 @@ def _layer0_mqr4_static_link(
                 operation["depends_on"] = [previous]
                 break
         fragment["operations"] = prep + fragment["operations"]
+        profile_resident_bytes = _make_mqr4_profile_resident(
+            fragment, name=short
+        )
         fragment = add_mqr4_v2_bias_epilogue(
             fragment, name=short, n=n,
             bias_ddr=int(record["bias_offset"]) % GADDR_WINDOW_BYTES,
@@ -1628,6 +1756,9 @@ def _layer0_mqr4_static_link(
             "output_l1": target_l1,
             "output_dtype": record["output_dtype"],
             "profile_source": "composition_mqr3_fixed_ratio_recovered",
+            "profile_dma_layout": "one_resident_linear_preload",
+            "profile_dma_command_count": 1,
+            "profile_resident_bytes": profile_resident_bytes,
             "mqr3_ratio_recovery_max_abs_error": float(
                 record["mqr3_ratio_recovery_max_abs_error"]
             ),
