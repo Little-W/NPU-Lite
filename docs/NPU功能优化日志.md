@@ -4243,3 +4243,20 @@ MQR4 ACCUM 原先把每个输出列的 common shift 逐字节送入通用
 降至 **611 cycles**，减少 **42 cycles（6.43%）**；1 列尾 tile 保持 376 cycles。
 按当前完整 token 的 19,008 个 ACCUM tile 粗估，这一项可回收约 0.80M Matrix
 周期。实际 SoC 收益仍须由包含本提交的新构建测量，不能用局部周期直接替代。
+
+## 2026-09-13：MQR4 Direct scratch 读取改为多在途流水
+
+MQR4 每个 weight group 完成 Direct 点积后要读取 8 个 64-bit scratch beat。
+旧控制器对每个 beat 都往返一次 `MEM_REQ -> MEM_WAIT -> SCRATCH`，即使 L1 普通
+客户端已有两级请求队列和三份响应 credit，也始终只有一笔请求在途。现在 SCRATCH
+阶段使用相互独立的 request/response 计数器：L1 `ready` 允许时连续发射，返回 beat
+按退休序号写入 16 个 partial register；遇到错误立即停止新发射，排空已接受响应后
+才发布错误。逐 beat 热循环由 `valid/ready` 推进，状态仅保留流的开始、结束与异常边界。
+
+远端 Verilator 的 MQR4 完整执行、Direct/scale 并行、Direct 错误转发和并行 context
+错误排空回归全部通过。参考单 outstanding L1 模型下，16 列 ACCUM 从 **611 cycles**
+降至 **595 cycles**，1 列尾 tile 从 **376 cycles** 降至 **360 cycles**，每个 ACCUM
+tile 固定减少 16 cycles。四 group 流水回归的 Direct 发射间隔为 76/78/116 cycles，
+并观测到 4 次 scale/Direct 重叠和 30 次 context/Direct L1 重叠。按当前 19,008 个
+ACCUM tile 粗估可再回收约 0.30M Matrix 周期；实际 L1 支持连续请求时收益预计更大，
+仍以完整 DDR SoC 测量为准。
