@@ -4227,3 +4227,19 @@ MIF 仲裁器原先在 program/descriptor 客户端拉高 `valid` 后立即禁�
 远端 MIF 回归新增“descriptor 已等待时第二笔 DMA 可进入、第三笔被阻止”的检查，八笔
 无竞争窗口、同步请求/响应、地址错误释放、owner 路由及 telemetry 全部通过。完整系统
 收益与前一项 32-beat descriptor 改动合并后，由新的并行 DDR 时序仿真单独统计。
+
+## 2026-09-13：MQR4 common-shift 写回改为 packed beat 流水
+
+MQR4 ACCUM 原先把每个输出列的 common shift 逐字节送入通用
+`MEM_REQ -> MEM_WAIT -> SHIFT_WR` 控制环。16 列 tile 因而需要 16 次 L1
+写事务，并把与列数成正比的状态跳转放在 Matrix 热循环中。现在 common shift
+保持原有连续字节 ABI，但要求基址按 64 bit 对齐；控制器一次打包八个 shift，
+通过一或两个带 byte strobe 的 64-bit beat 写回。任务启动、存储完成和错误处理
+仍由边界状态负责，列数据不再由逐字节状态机调度。
+
+远端 Verilator 回归新增了写事务计数和未对齐描述符拒绝检查。16 列 ACCUM
+恰好使用两次 shift 写，1 列尾 tile 使用一次，MQR4 v3 的 ACCUM/REDUCE/FINAL
+数值结果全部通过。`K=256,N=17` 的首个 16 列 ACCUM 从历史 **653 cycles**
+降至 **611 cycles**，减少 **42 cycles（6.43%）**；1 列尾 tile 保持 376 cycles。
+按当前完整 token 的 19,008 个 ACCUM tile 粗估，这一项可回收约 0.80M Matrix
+周期。实际 SoC 收益仍须由包含本提交的新构建测量，不能用局部周期直接替代。

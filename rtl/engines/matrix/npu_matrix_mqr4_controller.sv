@@ -159,6 +159,8 @@ module npu_matrix_mqr4_controller (
   logic rne_issue_ready, rne_response_valid;
   logic [63:0] store_data;
   logic [7:0] store_strobe;
+  logic [63:0] shift_store_data0, shift_store_data1;
+  logic [7:0] shift_store_strobe0, shift_store_strobe1;
   logic [19:0] shift_byte_address;
   logic [2:0] scale_lane_q;
   logic shift_second_q;
@@ -845,11 +847,10 @@ module npu_matrix_mqr4_controller (
           if (desc_compact_wide) begin
             if (column_q+1'b1 >= desc_tile_cols) begin
               column_q <= 0;
-              shift_byte_address <= shift_addr;
-              mem_addr_q <= {shift_addr[19:3],3'd0};
-              mem_wdata_q <= 64'(common_shift_q[0]) <<
-                (shift_addr[2:0]*8);
-              mem_wstrb_q <= 8'b1 << shift_addr[2:0];
+              shift_second_q <= 1'b0;
+              mem_addr_q <= shift_addr;
+              mem_wdata_q <= shift_store_data0;
+              mem_wstrb_q <= shift_store_strobe0;
               mem_resume_q <= SHIFT_WR;
             end else begin
               column_q <= column_q+1'b1;
@@ -869,10 +870,10 @@ module npu_matrix_mqr4_controller (
         WIDE_HI: begin
           if (column_q+1'b1 >= desc_tile_cols) begin
             column_q <= 0;
-            shift_byte_address <= shift_addr;
-            mem_addr_q <= {shift_addr[19:3],3'd0};
-            mem_wdata_q <= 64'(common_shift_q[0]) << (shift_addr[2:0]*8);
-            mem_wstrb_q <= 8'b1 << shift_addr[2:0];
+            shift_second_q <= 1'b0;
+            mem_addr_q <= shift_addr;
+            mem_wdata_q <= shift_store_data0;
+            mem_wstrb_q <= shift_store_strobe0;
             mem_resume_q <= SHIFT_WR;
           end else begin
             column_q <= column_q+1'b1;
@@ -884,19 +885,21 @@ module npu_matrix_mqr4_controller (
           state_q <= MEM_REQ;
         end
         SHIFT_WR: begin
-          if (column_q+1'b1 >= desc_tile_cols) begin
+          /* Common shifts are an aligned packed byte vector.  Retire it as
+           * one or two full L1 beats instead of serialising every byte
+           * through MEM_REQ/MEM_WAIT. */
+          if (!shift_second_q && desc_tile_cols > 8) begin
+            shift_second_q <= 1'b1;
+            mem_addr_q <= shift_addr+20'd8;
+            mem_wdata_q <= shift_store_data1;
+            mem_wstrb_q <= shift_store_strobe1;
+            mem_resume_q <= SHIFT_WR;
+          end else begin
+            shift_second_q <= 1'b0;
             mem_addr_q <= summary_addr+(tile_index<<5);
             mem_wdata_q <= {desc_tile_cols,desc_tile_base};
             mem_wstrb_q <= 8'hff;
             mem_resume_q <= SUM0;
-          end else begin
-            column_q <= column_q+1'b1;
-            shift_byte_address <= shift_addr+column_q+1'b1;
-            mem_addr_q <= {(shift_addr+column_q+1'b1)&20'hffff8};
-            mem_wdata_q <= 64'(common_shift_q[column_q[3:0]+1'b1]) <<
-              (((shift_addr+column_q+1'b1)&7)*8);
-            mem_wstrb_q <= 8'b1 << ((shift_addr+column_q+1'b1)&7);
-            mem_resume_q <= SHIFT_WR;
           end
           state_q <= MEM_REQ;
         end
@@ -1328,6 +1331,23 @@ module npu_matrix_mqr4_controller (
                    state_q == FIN_RNE_REQ || state_q == FIN_RNE_WAIT) begin
         mul_value[lane] = final_aligned_q[lane][63:0];
         mul_multiplier[lane] = activation_multiplier_q;
+      end
+    end
+  end
+
+  always @* begin
+    shift_store_data0 = '0;
+    shift_store_data1 = '0;
+    shift_store_strobe0 = '0;
+    shift_store_strobe1 = '0;
+    for (integer lane=0; lane<8; lane=lane+1) begin
+      if (lane < desc_tile_cols) begin
+        shift_store_data0[lane*8 +: 8] = common_shift_q[lane];
+        shift_store_strobe0[lane] = 1'b1;
+      end
+      if (lane+8 < desc_tile_cols) begin
+        shift_store_data1[lane*8 +: 8] = common_shift_q[lane+8];
+        shift_store_strobe1[lane] = 1'b1;
       end
     end
   end

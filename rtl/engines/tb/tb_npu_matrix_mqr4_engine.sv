@@ -51,6 +51,8 @@ module tb_npu_matrix_mqr4_engine;
   integer direct_task_count;
   integer pe_issue_count;
   integer activation_sum_read_count;
+  integer shift0_write_count;
+  integer shift1_write_count;
   integer activation_reads_after_first_tile;
   integer first_accum_cycles;
   integer second_accum_cycles;
@@ -164,6 +166,8 @@ module tb_npu_matrix_mqr4_engine;
       direct_task_count <= 0;
       pe_issue_count <= 0;
       activation_sum_read_count <= 0;
+      shift0_write_count <= 0;
+      shift1_write_count <= 0;
     end else begin
       if (panel_rsp_valid && panel_rsp_ready)
         panel_pending_q <= 1'b0;
@@ -194,6 +198,12 @@ module tb_npu_matrix_mqr4_engine;
       if (l1_req_valid && l1_req_ready && !l1_req_write &&
           l1_req_addr >= ACT_BASE && l1_req_addr < ACT_BASE+256)
         activation_sum_read_count <= activation_sum_read_count + 1;
+      if (l1_req_valid && l1_req_ready && l1_req_write &&
+          l1_req_addr >= SHIFT0_BASE && l1_req_addr < SHIFT0_BASE+16)
+        shift0_write_count <= shift0_write_count + 1;
+      if (l1_req_valid && l1_req_ready && l1_req_write &&
+          l1_req_addr >= SHIFT1_BASE && l1_req_addr < SHIFT1_BASE+16)
+        shift1_write_count <= shift1_write_count + 1;
     end
   end
 
@@ -452,6 +462,9 @@ module tb_npu_matrix_mqr4_engine;
     submit_success(16);
     if (read_u32(STATE_BASE+48) != 1)
       $fatal(1,"first ACCUM did not publish count=1");
+    if (shift0_write_count != 2)
+      $fatal(1,"16-column common shifts used %0d writes expected=2",
+             shift0_write_count);
     activation_reads_after_first_tile = activation_sum_read_count;
     /* The wrapper-level single-beat handshake exposes two accepted request
      * cycles per 64-bit read in this latency model: 16 beats/group, 2 groups. */
@@ -464,6 +477,9 @@ module tb_npu_matrix_mqr4_engine;
     submit_success(1);
     if (read_u32(STATE_BASE+48) != 2)
       $fatal(1,"second ACCUM did not publish count=2");
+    if (shift1_write_count != 1)
+      $fatal(1,"1-column common shift used %0d writes expected=1",
+             shift1_write_count);
     /* The second tile still consumes one Direct-array A stream (32 accepted
      * request cycles in this wrapper model).  The cached group sums remove
      * the other 32 cycles that the original controller read solely for

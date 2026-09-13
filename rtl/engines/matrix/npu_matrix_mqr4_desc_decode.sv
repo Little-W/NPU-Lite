@@ -175,6 +175,7 @@ module npu_matrix_mqr4_desc_decode (
       total_tiles_o == expected_tiles &&
       tile_cols_o != 0 && tile_cols_o <= 32'd16 && tile_base_o[3:0] == 0 &&
       tile_base_o < n_o && tile_cols_o <= n_o - tile_base_o &&
+      common_shift_addr_o[2:0] == 3'd0 &&
       desc_i[32'h98*8 +: 64] == 0 && bias_bytes == 0 &&
       state_bytes_o >= NPU_MQR4_STATE_BYTES &&
       summary_stride_o == NPU_MQR4_SUMMARY_BYTES &&
