@@ -4310,3 +4310,17 @@ ACCUM 分别从 **547→539 cycles**、**359→351 cycles**；即每个 ACCUM ti
 8 cycles。相对最初 653-cycle 满 tile 基线累计减少至 **114 cycles（17.46%）**。
 该结构允许正式 L1 在具备 credit 时连续接受多个 header 请求，不再由状态切换人为限制
 为单 outstanding。
+
+## 2026-09-13：MQR4 state 配置读取移除逐 word 状态
+
+每条 ACCUM、REDUCE 和 FINAL 指令都要读取 M4TS 的 magic/version、flags/总 tile 数、
+控制参数、阶段计数和最终 scale 五个 beat。旧控制器为它们设置了五个独立返回状态，并
+在每个 word 之间回到通用请求/等待状态。现在一个 `STATE0` 阶段通过独立 request/response
+计数器读取五个非连续地址；地址序列由 beat 索引选择，字段校验和寄存器写入随有序响应
+退休完成。错误会停止新发射并排空已接受响应，不会污染共享 L1 返回流。
+
+远端 v2/v3 完整数值回归以及 profile、Direct、context 错误排空回归通过。所有三种
+phase 均固定减少 5 cycles：v3 16 列 ACCUM **539→534**、REDUCE **137→132**、
+FINAL **160→155**，1 列尾 tile ACCUM **351→346**、FINAL **49→44**。四 group
+流水的第三个 Direct 发射间隔进一步从 86 降至 **85 cycles**。这项修改使状态数不再
+随 M4TS 配置 word 数扩展，配置阶段也可利用 L1 的多请求 credit。

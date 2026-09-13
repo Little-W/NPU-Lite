@@ -31,8 +31,7 @@ module npu_matrix_mqr4_controller (
   localparam logic [4:0] SCALE_LANE_COUNT = 5'd4;
 
   typedef enum logic [6:0] {
-    IDLE, CHECK, VALIDATE, MEM_REQ, MEM_WAIT, STATE0, STATE1, STATE2,
-    STATE_COUNTS, STATE_FINAL,
+    IDLE, CHECK, VALIDATE, MEM_REQ, MEM_WAIT, STATE0,
     ACC_CHECK, PROF_HEAD, PROF_ENTRY, ACT_SUM, DIRECT_REQ, DIRECT_WAIT,
     PIPE_WAIT, PIPE_ABORT,
     SCRATCH, CACHE_SUM, ACC_PREP, ACC_MUL_REQ, ACC_MUL_WAIT, ACC_COMMIT,
@@ -92,6 +91,8 @@ module npu_matrix_mqr4_controller (
   logic profile_error_q;
   logic [3:0] profile_header_req_q, profile_header_rsp_q;
   logic profile_header_error_q;
+  logic [2:0] state_req_q, state_rsp_q;
+  logic state_error_q;
   logic [4:0] activation_req_q, activation_rsp_q;
   logic activation_error_q;
   logic [3:0] scratch_req_q, scratch_rsp_q;
@@ -183,6 +184,10 @@ module npu_matrix_mqr4_controller (
                                  l1_req_ready_i;
   wire profile_header_rsp_fire = state_q == PROF_HEAD && l1_rsp_valid_i &&
                                  l1_rsp_ready_o;
+  wire state_req_fire = state_q == STATE0 && l1_req_valid_o &&
+                        l1_req_ready_i;
+  wire state_rsp_fire = state_q == STATE0 && l1_rsp_valid_i &&
+                        l1_rsp_ready_o;
   wire scratch_req_fire = state_q == SCRATCH && l1_req_valid_o &&
                           l1_req_ready_i;
   wire scratch_rsp_fire = state_q == SCRATCH && l1_rsp_valid_i &&
@@ -202,6 +207,12 @@ module npu_matrix_mqr4_controller (
     ({15'd0,profile_req_q}<<3);
   wire [19:0] profile_header_stream_addr = profile_addr_q+
     ({16'd0,profile_header_req_q}<<3);
+  wire [2:0] state_stream_beat = state_req_q == 0 ? 3'd0 :
+                                 state_req_q == 1 ? 3'd1 :
+                                 state_req_q == 2 ? 3'd3 :
+                                 state_req_q == 3 ? 3'd6 : 3'd7;
+  wire [19:0] state_stream_addr = state_addr+
+    ({17'd0,state_stream_beat}<<3);
   wire [19:0] scratch_stream_addr = output_addr+
     ({16'd0,scratch_req_q}<<3);
   wire [19:0] activation_stream_addr = activation_addr+
@@ -270,6 +281,17 @@ module npu_matrix_mqr4_controller (
        l1_rsp_rdata_i[63:32] != (profile_compact_q ? 32'd4 : 32'd8) ||
        profile_bytes_q < {50'd0,required_profile_bytes})) ||
     (profile_header_rsp_q >= 4 && l1_rsp_rdata_i != 0);
+  wire state_header_invalid =
+    (state_rsp_q == 0 &&
+      (l1_rsp_rdata_i[31:0] != M4TS_MAGIC ||
+       l1_rsp_rdata_i[63:32] != 32'd2)) ||
+    (state_rsp_q == 1 &&
+      ((l1_rsp_rdata_i[31:0] & M4TS_READY) == 0 ||
+       l1_rsp_rdata_i[63:32] != desc_total_tiles)) ||
+    (state_rsp_q == 2 && desc_phase != 2'd1 &&
+      (l1_rsp_rdata_i[31] || !l1_rsp_rdata_i[30] ||
+       l1_rsp_rdata_i[6:0] != 7'd0 ||
+       l1_rsp_rdata_i[39:32] == 0 || l1_rsp_rdata_i[39:32] > 63));
   wire unused_command_id = ^{command_id_i, output_bytes[63:6]};
 
   /* Only the fields consumed by the executor are named here; descriptor
@@ -340,6 +362,8 @@ module npu_matrix_mqr4_controller (
    * preceding responses fill the 16-entry register file.  All other controller
    * traffic keeps the conservative single-outstanding MEM_REQ/MEM_WAIT path. */
   assign l1_req_valid_o = state_q == MEM_REQ ||
+                         (state_q == STATE0 && !state_error_q &&
+                           state_req_q < 3'd5) ||
                          (state_q == PROF_HEAD && !profile_header_error_q &&
                            profile_header_req_q < 4'd8) ||
                          (state_q == PROF_ENTRY && !profile_error_q &&
@@ -350,25 +374,30 @@ module npu_matrix_mqr4_controller (
                            activation_req_q < 5'd16) ||
                          (state_q == WIDE_LO && !wide_error_q &&
                            wide_req_q < wide_beat_count);
-  assign l1_req_write_o = (state_q == PROF_HEAD || state_q == PROF_ENTRY ||
+  assign l1_req_write_o = (state_q == STATE0 || state_q == PROF_HEAD ||
+                           state_q == PROF_ENTRY ||
                            state_q == SCRATCH ||
                            state_q == ACT_SUM) ? 1'b0 :
                           state_q == WIDE_LO ? 1'b1 : mem_write_q;
-  assign l1_req_addr_o = state_q == PROF_HEAD ? profile_header_stream_addr :
+  assign l1_req_addr_o = state_q == STATE0 ? state_stream_addr :
+                         state_q == PROF_HEAD ? profile_header_stream_addr :
                          state_q == PROF_ENTRY ? profile_stream_addr :
                          state_q == SCRATCH ? scratch_stream_addr :
                          state_q == ACT_SUM ? activation_stream_addr :
                          state_q == WIDE_LO ? wide_stream_addr :
                          mem_addr_q;
-  assign l1_req_wdata_o = (state_q == PROF_HEAD || state_q == PROF_ENTRY ||
+  assign l1_req_wdata_o = (state_q == STATE0 || state_q == PROF_HEAD ||
+                           state_q == PROF_ENTRY ||
                            state_q == SCRATCH ||
                            state_q == ACT_SUM) ? 64'd0 :
                           state_q == WIDE_LO ? wide_stream_data : mem_wdata_q;
-  assign l1_req_wstrb_o = (state_q == PROF_HEAD || state_q == PROF_ENTRY ||
+  assign l1_req_wstrb_o = (state_q == STATE0 || state_q == PROF_HEAD ||
+                           state_q == PROF_ENTRY ||
                            state_q == SCRATCH ||
                            state_q == ACT_SUM) ? 8'd0 :
                           state_q == WIDE_LO ? 8'hff : mem_wstrb_q;
-  assign l1_rsp_ready_o = state_q == MEM_WAIT || state_q == PROF_HEAD ||
+  assign l1_rsp_ready_o = state_q == MEM_WAIT || state_q == STATE0 ||
+                          state_q == PROF_HEAD ||
                           state_q == PROF_ENTRY ||
                           state_q == SCRATCH || state_q == ACT_SUM ||
                           state_q == WIDE_LO;
@@ -449,6 +478,9 @@ module npu_matrix_mqr4_controller (
       profile_header_req_q <= '0;
       profile_header_rsp_q <= '0;
       profile_header_error_q <= 1'b0;
+      state_req_q <= '0;
+      state_rsp_q <= '0;
+      state_error_q <= 1'b0;
       activation_req_q <= '0;
       activation_rsp_q <= '0;
       activation_error_q <= 1'b0;
@@ -548,11 +580,10 @@ module npu_matrix_mqr4_controller (
             status_q <= NPU_STATUS_BAD_DESC;
             state_q <= DONE;
           end else begin
-            mem_addr_q <= state_addr;
-            mem_write_q <= 1'b0;
-            mem_wstrb_q <= '0;
-            mem_resume_q <= STATE0;
-            state_q <= MEM_REQ;
+            state_req_q <= 0;
+            state_rsp_q <= 0;
+            state_error_q <= 1'b0;
+            state_q <= STATE0;
           end
         end
         MEM_REQ: if (l1_req_ready_i) state_q <= MEM_WAIT;
@@ -570,63 +601,68 @@ module npu_matrix_mqr4_controller (
           end
         end
         STATE0: begin
-          if (mem_rdata_q[31:0] != M4TS_MAGIC ||
-              mem_rdata_q[63:32] != 32'd2) begin
-            status_q <= NPU_STATUS_BAD_DESC;
-            state_q <= DONE;
-          end else begin
-            mem_addr_q <= state_addr+20'd8;
-            mem_resume_q <= STATE1;
-            state_q <= MEM_REQ;
+          if (state_req_fire)
+            state_req_q <= state_req_q+1'b1;
+          if (state_rsp_fire) begin
+            state_rsp_q <= state_rsp_q+1'b1;
+            if (!state_error_q) begin
+              if (l1_rsp_status_i != 0) begin
+                status_q <= memory_status_to_task(l1_rsp_status_i);
+                fault_q <= {28'd0,state_addr+
+                  ((state_rsp_q == 0 ? 20'd0 :
+                    state_rsp_q == 1 ? 20'd1 :
+                    state_rsp_q == 2 ? 20'd3 :
+                    state_rsp_q == 3 ? 20'd6 : 20'd7)<<3)};
+                state_error_q <= 1'b1;
+              end else if (state_header_invalid) begin
+                status_q <= NPU_STATUS_BAD_DESC;
+                state_error_q <= 1'b1;
+              end else begin
+                case (state_rsp_q)
+                  1: begin
+                    state_flags_q <= l1_rsp_rdata_i[31:0];
+                    state_total_q <= l1_rsp_rdata_i[63:32];
+                  end
+                  2: begin
+                    control_beat_q <= l1_rsp_rdata_i;
+                    activation_multiplier_q <= l1_rsp_rdata_i[30:0];
+                    activation_shift_q <= l1_rsp_rdata_i[39:32];
+                    row_shift_q <= l1_rsp_rdata_i[47:40];
+                    output_shift_q <= l1_rsp_rdata_i[55:48];
+                  end
+                  3: begin
+                    accum_count_q <= l1_rsp_rdata_i[31:0];
+                    reduce_count_q <= l1_rsp_rdata_i[63:32];
+                  end
+                  4: begin
+                    final_count_q <= l1_rsp_rdata_i[31:0];
+                    output_scale_bits_q <= l1_rsp_rdata_i[63:32];
+                  end
+                  default: begin end
+                endcase
+              end
+            end
+            if (state_error_q || l1_rsp_status_i != 0 ||
+                state_header_invalid) begin
+              if (state_rsp_q+1'b1 ==
+                  state_req_q+{2'd0,state_req_fire}) begin
+                if (pipe_direct_pending_q || pipe_direct_inflight_q) begin
+                  pipe_direct_pending_q <= 1'b0;
+                  state_q <= PIPE_ABORT;
+                end else state_q <= DONE;
+              end
+            end else if (state_rsp_q == 3'd4) begin
+              case (desc_phase)
+                2'd1: state_q <= ACC_CHECK;
+                2'd2: state_q <= RED_CHECK;
+                2'd3: state_q <= FIN_CHECK;
+                default: begin
+                  status_q <= NPU_STATUS_BAD_DESC;
+                  state_q <= DONE;
+                end
+              endcase
+            end
           end
-        end
-        STATE1: begin
-          state_flags_q <= mem_rdata_q[31:0];
-          state_total_q <= mem_rdata_q[63:32];
-          if ((mem_rdata_q[31:0] & M4TS_READY) == 0 ||
-              mem_rdata_q[63:32] != desc_total_tiles) begin
-            status_q <= NPU_STATUS_BAD_DESC;
-            state_q <= DONE;
-          end else begin
-            mem_addr_q <= state_addr+20'd24;
-            mem_resume_q <= STATE2;
-            state_q <= MEM_REQ;
-          end
-        end
-        STATE2: begin
-          control_beat_q <= mem_rdata_q;
-          activation_multiplier_q <= mem_rdata_q[30:0];
-          activation_shift_q <= mem_rdata_q[39:32];
-          row_shift_q <= mem_rdata_q[47:40];
-          output_shift_q <= mem_rdata_q[55:48];
-          if (desc_phase != 2'd1 &&
-              (mem_rdata_q[31] || !mem_rdata_q[30] ||
-               mem_rdata_q[6:0] != 7'd0 ||
-               mem_rdata_q[39:32] == 0 || mem_rdata_q[39:32] > 63)) begin
-            status_q <= NPU_STATUS_BAD_DESC;
-            state_q <= DONE;
-          end else begin
-            mem_addr_q <= state_addr+20'd48;
-            mem_resume_q <= STATE_COUNTS;
-            state_q <= MEM_REQ;
-          end
-        end
-        STATE_COUNTS: begin
-          accum_count_q <= mem_rdata_q[31:0];
-          reduce_count_q <= mem_rdata_q[63:32];
-          mem_addr_q <= state_addr+20'd56;
-          mem_resume_q <= STATE_FINAL;
-          state_q <= MEM_REQ;
-        end
-        STATE_FINAL: begin
-          final_count_q <= mem_rdata_q[31:0];
-          output_scale_bits_q <= mem_rdata_q[63:32];
-          case (desc_phase)
-            2'd1: state_q <= ACC_CHECK;
-            2'd2: state_q <= RED_CHECK;
-            2'd3: state_q <= FIN_CHECK;
-            default: begin status_q <= NPU_STATUS_BAD_DESC; state_q <= DONE; end
-          endcase
         end
 
         ACC_CHECK: begin
