@@ -4064,3 +4064,23 @@ DDR 时序 SoC 的对齐窗口中，旧图在约 400 万周期达到
 `NORM` 已成为新的 Complex 主瓶颈。后续采用 FP16 逐元素、FP32/宽归约和
 RMSNorm+A8 融合，设计和当前硬件匹配审查见
 [`Complex算子融合与FP16流水优化设计.md`](Complex算子融合与FP16流水优化设计.md)。
+
+## 2026-09-13：Complex FP16 融合报告审查与供数边界
+
+外部方案提出以多 lane FP16、宽归约和算子融合替代常规逐元素 FP32 Complex。
+RTL 对照确认当前两条 mixed-FMA pipeline 已合计提供 8 个 FP16 lane，并共享
+ADD/MUL/FMA 算术；本轮不新增重复浮点单元，优化重点转为
+`RMSNorm+A8`、`SiLU×Mul+A8`、`RoPE+KV write` 和 online attention 的数据流融合。
+
+对 INT16/shared-scale RMSNorm 进一步推导出 A8 code 可直接由
+INT16×INT16→INT32、absmax 和整数 multiplier/shift 生成，公共 rsqrt 仅更新
+Matrix FINAL 所需的 scale metadata。与此同时明确了 per-token absmax 的整行
+依赖：RMS 中间 INT32 行为 3,584 B，SwiGLU FP16 行为 9,728 B；短 FIFO 不能替代
+整行缓冲或第二遍计算。
+
+当前 Complex 仅有一条 64-bit L1 请求通道，双输入 FP16 的直接供数上限为
+2 元素/周期，即 8-lane 峰值的 25%。后续按 bank-aware 地址分配、成对读取、
+内部 RAM 和 Matrix→Complex producer bypass 的顺序解除供数限制。v4 实测推导
+当前 49 次 Norm 约占 21.4M cycles/token；首个融合目标小于 4,000 周期/次，
+预计回收约 21.2M cycles/token。完整论证和 2.1 token/s 剩余缺口记录在
+[`Complex算子融合与FP16流水优化设计.md`](Complex算子融合与FP16流水优化设计.md)。

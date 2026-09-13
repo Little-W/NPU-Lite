@@ -111,3 +111,115 @@ MSE 不能放行。
 
 每一阶段都要同时检查四项指标：数值门禁、DDR 时序 SoC 周期、Complex 有效
 lane 利用率和 L1 每 bank 请求利用率。算术 lane 数不能单独作为吞吐证据。
+
+## 6. 对外部设计报告的采纳结论
+
+报告提出的“FP16 Vector Datapath + Wide Reduction + Operator Fusion”适合作为
+Complex 的数据流方向，但不需要重建一套算术核心。当前两条
+`npu_mixed_fma_pipeline` 在 FP16 模式下各处理 4 个 packed lane，合计已经是
+8-lane FP16；ADD、MUL 和 FMA 也已经复用同一乘加流水。后续设计采用以下边界：
+
+| 能力 | 当前实现 | 后续动作 |
+| --- | --- | --- |
+| 8-lane FP16 FMA | 已有，两条 4-lane pipeline | 保留并复用 |
+| 两路 FP32 FMA | 已有 | 只承担标量、转换和宽归约边界 |
+| FP16/FP32 SUM | 已有独立 stream | 接入融合 descriptor |
+| Dynamic A8 | 已有两遍扫描和 M4TS state | 合并到 producer，不再单独调度 |
+| RoPE | 已有 ping-pong 输入和连续请求 | 增加 KV 写回旁路 |
+| Online Softmax+PV | 已有内部 opcode | 保持宽累加，扩展编译器覆盖 |
+| Complex L1 供数 | 仅一条 64-bit 请求通道 | 增加 bank 并行或 producer bypass |
+
+因此采纳的是融合拓扑、精度分层和 producer-consumer 直连，不采纳“删除现有
+FP32 能力后重新搭建 FP16 单元”的做法。FP32 fallback 仍用于 rsqrt、exp、
+Softmax 归约和少数精度门禁失败的边界。
+
+## 7. RMSNorm+A8 优先使用整数码值路径
+
+报告中的公共因子消除还能进一步利用当前 INT16/shared-scale 主干。令
+
+$$
+p_i=q_i g_i,\qquad m=\max_i|p_i|,
+$$
+
+则 $p_i$ 可由 INT16×INT16 精确写入 INT32，A8 code 直接为
+
+$$
+q_i^A=\operatorname{sat}_{[-127,127]}\left[
+\operatorname{RNE}\left(p_i\frac{127}{\alpha m}\right)
+\right].
+$$
+
+逐元素路径不需要先执行 INT16→FP16、FP16 乘和 FP16→INT8。动态比例
+$127/(\alpha m)$ 可用 LZC、reciprocal 近似和 multiplier/shift 表示。只有
+Matrix FINAL 所需的 scale metadata 使用标量高精度路径：
+
+$$
+R=\left(s_x^2\frac{\sum_iq_i^2}{d}+\epsilon\right)^{-1/2},
+\qquad
+s_A=R\,s_xs_\gamma\frac{\alpha m}{127}.
+$$
+
+该等价式成立的前提是 residual 和 gamma 分别使用单一对称 shared scale，
+且 A8 为对称 per-token dynamic。当前编译器生成的 INT16 gamma 和 residual
+满足这一前提；将来若引入 per-channel gamma scale、非零 zero point 或逐元素
+预裁剪，必须退出这条捷径或扩展公式。
+
+`R` 从码值路径中消失不等于 A8 可以在第一次扫描尚未结束时输出：per-token
+量化仍要先得到整行 $m$。推荐执行为：
+
+1. 第一遍同时累加 $\sum q_i^2$、计算 $p_i$ 和 absmax；
+2. 行尾并行启动标量 rsqrt 和第二遍 A8 编码；
+3. A8 beat 产生后立即允许 Matrix ACCUM 消费；
+4. Matrix REDUCE/FINAL 只在 $s_A$ metadata ready 后提交。
+
+这使 rsqrt 延时被 A8 第二遍和 Matrix ACCUM 隐藏，而不是把 rsqrt 扩成多 lane。
+
+## 8. Per-token 融合的缓存与带宽约束
+
+per-token A8 需要全行 absmax，因此“完全不保存中间结果”只有两种实现：重新
+计算第二遍，或在 Complex 内缓存整行。短 FIFO 只能吸收握手抖动，不能替代
+整行存储。Qwen2.5 的两个主要缓冲上界为：
+
+| 融合中间值 | 元素数和格式 | 单缓冲容量 |
+| --- | --- | ---: |
+| RMSNorm 的 $p_i=q_i g_i$ | 896×INT32 | 3,584 B |
+| SwiGLU 的 $\operatorname{SiLU}(g_i)u_i$ | 4,864×FP16 | 9,728 B |
+
+第一版 `COMPLEX_RMS_A8` 可采用无新增大 RAM 的两遍读取。对 896 元素、INT16
+$x/\gamma$，一遍分别需要 224 个 64-bit beat；两遍加 112 个 A8 输出 beat，
+理论下界为 **1,008 个 L1 请求**。即使加入流水起停和 scalar SFU，保守目标也应
+小于 4,000 周期/次，远低于当前约 436,000 周期/次的分片标量实现。
+
+对于 `COMPLEX_SWIGLU_A8`，优先配置约 10 KiB 单缓冲或约 20 KiB ping-pong
+内部 SRAM。否则第二遍必须重做 SiLU 和乘法，节省 L1 落地流量却把非线性计算
+翻倍。这个缓冲应作为 Complex 的显式子模块并可综合为 RAM，不能展开成大量 FF。
+
+当前 Complex 只有一条 64-bit L1 请求通道。两路 FP16 输入每元素需要 32 bit，
+所以直接从 L1 供数时最多为 2 元素/周期，只能达到 8-lane 峰值的 25%；若再融合
+residual、branch 和 gamma 三路 INT16 输入，上限仅约 1.33 元素/周期。高并行路径
+按以下顺序解除供数限制：
+
+1. 编译器将同时读取的张量分配到不同 bank；
+2. Complex 增加成对读请求，先达到 128 bit/cycle；
+3. 对 RMSNorm、SwiGLU 使用内部行缓冲和宽读取；
+4. 增加 Matrix→Complex 结果旁路，使 gate/up、O/down 输出不经 L1 往返；
+5. 旁路满时回压 Matrix，L1 路径保留为兼容回退。
+
+仅增加第二个 64-bit 端口只能把双输入 FP16 上限提高到 4 元素/周期，仍不足以
+持续喂满 8 lane。最终要依赖宽本地缓冲或 producer bypass，而不是继续堆端口。
+
+## 9. 周期收益与 2.1 token/s 缺口
+
+2026-09-13 的 v4 DDR 时序 SoC 运行在 1,900 万周期时累计
+`complex_norm=4,799,341`。相邻进度点显示一次 896 元素分片 RMSNorm 约耗时
+436,000 周期；24 层各两次再加 final norm，共 49 次，外推约为
+**21.4M cycles/token**。
+
+若 `COMPLEX_RMS_A8` 达到保守的 4,000 周期/次，整 token Norm 链约 0.20M 周期，
+可回收约 **21.2M cycles/token**。当前完整 token 仍估计为 100--110M 周期，单做
+该融合后约为 79--89M 周期，即 100 MHz 下约 **1.12--1.27 token/s**。所以它是
+必要的第一步，但不能单独达到 2.1 token/s 的 47.62M 周期上限。
+
+剩余约 31--41M 周期必须由 `SiLU×Mul+A8`、online attention、Matrix→Complex
+旁路和权重 DMA/计算重叠共同回收。每个候选都以完整 UART token 完成周期计时；
+不能用 CModel 的 36.5M 结构周期或局部 lane 利用率代替 SoC 结果。
