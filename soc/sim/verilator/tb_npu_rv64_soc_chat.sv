@@ -3,6 +3,7 @@
 module tb_npu_rv64_soc_chat (
     input  logic clk_i,
     input  logic reset_n_i,
+    input  logic uart0_rxd_i,
     output logic uart0_txd_o,
     output logic [63:0] npu_command_accept_count_o,
     output logic [63:0] npu_dma_done_count_o,
@@ -77,6 +78,8 @@ module tb_npu_rv64_soc_chat (
             "soc/sw/apps/qwen25_mqr4_smoke/build/qwen25_mqr4_smoke_itcm.mem"),
 `elsif NPU_SOC_QWEN25_STAGED
             "soc/sw/apps/qwen25_staged_token/build/qwen25_staged_token_itcm.mem"),
+`elsif NPU_SOC_QWEN25_INTERACTIVE
+            "soc/sw/apps/qwen25_static_full/build_interactive/qwen25_static_full_interactive_itcm.mem"),
 `elsif NPU_SOC_QWEN25_FULL
             "soc/sw/apps/qwen25_static_full/build/qwen25_static_full_chat_itcm.mem"),
 `elsif NPU_SOC_QWEN_PROFILE
@@ -90,6 +93,8 @@ module tb_npu_rv64_soc_chat (
             "soc/sw/apps/qwen25_mqr4_smoke/build/qwen25_mqr4_smoke_dtcm.mem")
 `elsif NPU_SOC_QWEN25_STAGED
             "soc/sw/apps/qwen25_staged_token/build/qwen25_staged_token_dtcm.mem")
+`elsif NPU_SOC_QWEN25_INTERACTIVE
+            "soc/sw/apps/qwen25_static_full/build_interactive/qwen25_static_full_interactive_dtcm.mem")
 `elsif NPU_SOC_QWEN25_FULL
             "soc/sw/apps/qwen25_static_full/build/qwen25_static_full_chat_dtcm.mem")
 `elsif NPU_SOC_QWEN_PROFILE
@@ -101,7 +106,7 @@ module tb_npu_rv64_soc_chat (
         .clk_i(clk_i),
         .reset_n_i(reset_n_i),
         .low_speed_clk_i(clk_i),
-        .uart0_rxd_i(1'b1),
+        .uart0_rxd_i(uart0_rxd_i),
         .uart0_txd_o(uart0_txd_o),
         .npu_accept_new_cmd_o(),
         .npu_core_idle_o(npu_core_idle),

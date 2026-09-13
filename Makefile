@@ -30,7 +30,8 @@ export TEMP := $(TEMP_ROOT)
 	qwen25-quant-cpu-first-token \
 	qwen25-cmodel-full-token qwen25-cmodel-full-prompt-token \
 	qwen25-soc-staged-package qwen25-soc-first-token qwen25-soc-numeric-package \
-	qwen25-soc-numeric-performance-package \
+	qwen25-soc-numeric-performance-package qwen25-soc-chat-build qwen25-soc-chat \
+	qwen25-soc-chat-uart-smoke \
 	qwen35-native-plan \
 	lfm2-reference-chat lfm2-cmodel-chat-build lfm2-cmodel-chat clean
 
@@ -94,6 +95,11 @@ QWEN25_SOC_ACTIVATIONS ?= $(PROJECT_ROOT)/.work/qwen2_5_0_5b_int4/qwen25_soc_sta
 QWEN25_SOC_PACKAGE ?= $(PROJECT_ROOT)/.work/qwen2_5_0_5b_int4/qwen25_soc_staged_token_v7.bin
 QWEN25_SOC_NUMERIC_PACKAGE ?= $(PROJECT_ROOT)/.work/qwen2_5_0_5b_int4/qwen25_static_numeric_position0.bin
 QWEN25_SOC_NUMERIC_EXPECTED_TOKEN ?= 49653
+QWEN25_SOC_CHAT_SIMULATOR ?= $(PROJECT_ROOT)/.work/soc_qwen25_interactive_obj/Vtb_npu_rv64_soc_chat
+QWEN25_SOC_CHAT_PACKAGE ?= $(PROJECT_ROOT)/.work/qwen2_5_0_5b_int4/qwen25_static_full_three_turn.bin
+QWEN25_SOC_CHAT_UART_SMOKE_PACKAGE ?= $(PROJECT_ROOT)/.work/qwen2_5_0_5b_int4/qwen25_static_numeric_position0.bin
+QWEN25_SOC_CHAT_ARGS ?= --max-new-tokens 512 --max-context-tokens 1129
+QWEN25_SOC_CHAT_LOG ?= $(PROJECT_ROOT)/.work/logs/qwen25_soc_chat_interactive.log
 QWEN35_MODEL ?= $(PROJECT_ROOT)/.work/models/qwen3_5_0_8b
 QWEN35_PLAN_DIR ?= $(PROJECT_ROOT)/.work/qwen3_5_0_8b_int4
 QWEN25_CHAT_ARGS ?= --max-new-tokens 1 --max-context-tokens 64
@@ -696,6 +702,34 @@ qwen25-soc-first-token: qwen25-soc-staged-package
 	$(MAKE) -C soc sim-qwen25-staged \
 		NPU_SOC_QWEN25_PACKAGE="$(QWEN25_SOC_PACKAGE)" \
 		QWEN25_STAGED_MAX_CYCLES=50000000
+
+qwen25-soc-chat-build:
+	$(MAKE) -C soc sim-qwen25-interactive-build
+
+qwen25-soc-chat:
+	@test -f "$(QWEN25_SOC_CHAT_PACKAGE)" || \
+		{ echo "missing multi-position Q25FUL1 package: $(QWEN25_SOC_CHAT_PACKAGE)" >&2; \
+		  echo "select an existing package with:" >&2; \
+		  echo "  make qwen25-soc-chat QWEN25_SOC_CHAT_PACKAGE=/absolute/path/model.bin" >&2; \
+		  echo "one-position qwen25_static_numeric_*.bin files cannot run a ChatML prompt" >&2; exit 1; }
+	@test -f "$(QWEN25_TOKENIZER)/tokenizer.json" || \
+		{ echo "missing tokenizer: $(QWEN25_TOKENIZER)" >&2; exit 1; }
+	$(MAKE) qwen25-soc-chat-build
+	@test -x "$(QWEN25_SOC_CHAT_SIMULATOR)" || \
+		{ echo "missing SoC chat simulator after build: $(QWEN25_SOC_CHAT_SIMULATOR)" >&2; exit 1; }
+	"$(QWEN25_CHAT_PYTHON)" soc/tools/qwen25_soc_chat_frontend.py \
+		--simulator "$(QWEN25_SOC_CHAT_SIMULATOR)" \
+		--package "$(QWEN25_SOC_CHAT_PACKAGE)" \
+		--tokenizer "$(QWEN25_TOKENIZER)" \
+		--log "$(QWEN25_SOC_CHAT_LOG)" $(QWEN25_SOC_CHAT_ARGS)
+
+qwen25-soc-chat-uart-smoke: qwen25-soc-chat-build
+	@test -f "$(QWEN25_SOC_CHAT_UART_SMOKE_PACKAGE)" || \
+		{ echo "missing single-position Q25FUL1 smoke package: $(QWEN25_SOC_CHAT_UART_SMOKE_PACKAGE)" >&2; exit 1; }
+	cd "$(PROJECT_ROOT)" && printf 'C\nX\n' | \
+		NPU_SOC_QWEN25_INTERACTIVE_PACKAGE="$(QWEN25_SOC_CHAT_UART_SMOKE_PACKAGE)" \
+		NPU_SOC_MAX_CYCLES=5000000 NPU_SOC_PROGRESS_CYCLES=1000000 \
+		"$(QWEN25_SOC_CHAT_SIMULATOR)"
 
 qwen35-native-plan:
 	PYTHONPATH="$(PROJECT_ROOT)" python3 \

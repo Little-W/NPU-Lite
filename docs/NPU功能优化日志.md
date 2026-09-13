@@ -4469,3 +4469,24 @@ RTL 仅增加一个 `ST_QACT_LUT_PRELOAD` 配置阶段。最初实现把响应�
   解析周期仍为 **36,533,845 cycles / 2.73719 token/s**，因为其 MQR4 模型原本已经按
   理想的 group producer/consumer overlap 计费。该解析值不伪造 5-cycle 局部 RTL 收益；
   最终收益以新的 DDR-timing SoC UART token 周期为准。
+
+## 2026-09-13：Qwen2.5 SoC 模拟 UART 交互对话前端
+
+- 新增 `make qwen25-soc-chat-build` 和 `make qwen25-soc-chat`。后者启动一个持久的
+  Verilator RV64 SoC 进程，主机仅负责 ChatML tokenize/decode；输入 token ID
+  通过模拟 UART RX 逐字节送入裸机程序，输出 token ID 经 UART TX 立即
+  解码显示。NPU 命令、DDR 时序、中断和 KV session 仍全部位于 SoC 内。
+- UART RX FIFO 只有 16 byte，所以不一次性填入整个 prompt。裸机程序在每个
+  position 前输出 `INPUT_READY index=N`，主机收到后才发下一个十进制
+  token ID，因而 NPU 长周期运行不会造成 UART 溢出。`/clear` 重置逻辑 KV
+  session，`/exit` 通过同一 UART 线结束仿真。
+- 前端和裸机双重校验剩余 position 容量。上一轮末 token 已显示但尚未
+  写入 KV，因此必须成为下一轮 ChatML delta 的首 token；单元测试覆盖该
+  append-only 合同、容量裁剪、包头校验和 telemetry 解析。
+- 远程以 `-O3 -Werror` 成功构建 16,600-byte ITCM 交互固件；SoC RTL lint
+  通过，Verilator 5.048 以 32 个构建线程生成仿真器。使用合法单
+  position `Q25FUL1` 数值包的 `READY -> C/READY -> X` 模拟 UART 往返在
+  **37,998 cycles** 内完成并输出 PASS。该测试只证明 UART 和持久仿真控制
+  链路，不代表模型对话。当前工作区尚无多 position 完整数值验收的
+  `Q25FUL1` 包；前端会明确拒绝单 position `qwen25_static_numeric_*.bin`，不将其
+  伪装成可对话模型。

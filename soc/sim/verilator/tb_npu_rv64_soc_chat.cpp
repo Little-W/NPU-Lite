@@ -3,6 +3,7 @@
 
 #include <chrono>
 #include <array>
+#include <deque>
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
@@ -10,6 +11,7 @@
 #include <fcntl.h>
 #include <iomanip>
 #include <iostream>
+#include <sstream>
 #include <string>
 #include <sys/mman.h>
 #include <sys/stat.h>
@@ -23,7 +25,13 @@
 
 namespace {
 
-#ifdef NPU_SOC_QWEN25_MQR4_SMOKE
+#ifdef NPU_SOC_QWEN25_INTERACTIVE
+constexpr const char *kPackageEnvironment =
+    "NPU_SOC_QWEN25_INTERACTIVE_PACKAGE";
+constexpr const char *kPassMarker = "SOC_QWEN25_CHAT_EXIT\n";
+constexpr const char *kFailMarker = "SOC_QWEN25_CHAT_FAIL";
+constexpr const char *kLogPrefix = "VERILATOR_SOC_QWEN25_CHAT";
+#elif defined(NPU_SOC_QWEN25_MQR4_SMOKE)
 constexpr const char *kPackageEnvironment = "NPU_SOC_QWEN25_MQR4_PACKAGE";
 constexpr const char *kPassMarker = "SOC_QWEN25_MQR4_PASS ";
 constexpr const char *kFailMarker = "SOC_QWEN25_MQR4_FAIL";
@@ -144,7 +152,8 @@ public:
 
     std::uint64_t token_count() const
     {
-#ifdef NPU_SOC_QWEN25_MQR4_SMOKE
+#if defined(NPU_SOC_QWEN25_MQR4_SMOKE) || \
+    defined(NPU_SOC_QWEN25_INTERACTIVE)
         return 0;
 #elif defined(NPU_SOC_QWEN25_FULL)
         const std::string marker = "SOC_QWEN25_FULL_PASS generated_tokens=";
@@ -270,6 +279,143 @@ private:
     ControlEvent control_event_;
 };
 
+#ifdef NPU_SOC_QWEN25_INTERACTIVE
+class UartEncoder {
+public:
+    void enqueue(const std::string &payload)
+    {
+        for (unsigned char value : payload) bytes_.push_back(value);
+    }
+
+    bool next_level()
+    {
+        if (cycles_left_ == 0U) advance_symbol();
+        const bool level = symbol_level_;
+        if (cycles_left_ != 0U) --cycles_left_;
+        return level;
+    }
+
+private:
+    void advance_symbol()
+    {
+        if (!active_) {
+            if (bytes_.empty()) {
+                symbol_level_ = true;
+                return;
+            }
+            value_ = bytes_.front();
+            bytes_.pop_front();
+            active_ = true;
+            symbol_ = 0U;
+        }
+        if (symbol_ == 0U) {
+            symbol_level_ = false;
+        } else if (symbol_ <= 8U) {
+            symbol_level_ = ((value_ >> (symbol_ - 1U)) & 1U) != 0U;
+        } else {
+            symbol_level_ = true;
+        }
+        cycles_left_ = kUartBitCycles;
+        ++symbol_;
+        if (symbol_ == 10U) active_ = false;
+    }
+
+    std::deque<std::uint8_t> bytes_;
+    std::uint8_t value_ = 0;
+    unsigned int symbol_ = 0;
+    unsigned int cycles_left_ = 0;
+    bool active_ = false;
+    bool symbol_level_ = true;
+};
+
+class InteractiveHostBridge {
+public:
+    explicit InteractiveHostBridge(UartEncoder *uart) : uart_(uart) {}
+
+    bool handle_line(const std::string &line)
+    {
+        if (line.compare(0, ready_prefix_.size(), ready_prefix_) == 0) {
+            if (command_active_) return true;
+            std::string command;
+            if (!std::getline(std::cin, command)) command = "X";
+            accept_host_command(command);
+            return true;
+        }
+        if (line.compare(0, input_prefix_.size(), input_prefix_) == 0) {
+            const auto position = line.find("index=");
+            if (!command_active_ || position == std::string::npos) {
+                throw std::runtime_error("unexpected UART input-ready marker");
+            }
+            const auto index = std::strtoul(
+                line.c_str() + position + 6U, nullptr, 10);
+            if (index < next_token_) return true;
+            if (index != next_token_ || next_token_ >= tokens_.size()) {
+                throw std::runtime_error("UART input-ready index is out of order");
+            }
+            uart_->enqueue(std::to_string(tokens_[next_token_++]) + "\n");
+            return true;
+        }
+        if (line.compare(0, turn_end_prefix_.size(), turn_end_prefix_) == 0 ||
+            line == "SOC_QWEN25_CHAT_CLEARED\n") {
+            command_active_ = false;
+            tokens_.clear();
+            next_token_ = 0U;
+            return true;
+        }
+        return false;
+    }
+
+private:
+    void accept_host_command(const std::string &command)
+    {
+        std::istringstream stream(command);
+        char kind = 0;
+        stream >> kind;
+        if (kind == 'C' || kind == 'X') {
+            std::string trailing;
+            if (stream >> trailing) {
+                throw std::runtime_error("clear/exit command has trailing data");
+            }
+            command_active_ = true;
+            uart_->enqueue(std::string(1, kind) + "\n");
+            return;
+        }
+        std::uint64_t maximum_new_tokens = 0;
+        std::uint64_t token_count = 0;
+        if (kind != 'T' || !(stream >> maximum_new_tokens >> token_count) ||
+            maximum_new_tokens == 0 || maximum_new_tokens > 4096 ||
+            token_count == 0 || token_count > 4096) {
+            throw std::runtime_error("invalid host chat command header");
+        }
+        tokens_.clear();
+        tokens_.reserve(static_cast<std::size_t>(token_count));
+        for (std::uint64_t index = 0; index < token_count; ++index) {
+            std::uint64_t token = 0;
+            if (!(stream >> token) || token > UINT32_MAX) {
+                throw std::runtime_error("invalid host chat token list");
+            }
+            tokens_.push_back(static_cast<std::uint32_t>(token));
+        }
+        std::string trailing;
+        if (stream >> trailing) {
+            throw std::runtime_error("host chat command has trailing data");
+        }
+        next_token_ = 0U;
+        command_active_ = true;
+        uart_->enqueue("T " + std::to_string(token_count) + " " +
+                       std::to_string(maximum_new_tokens) + "\n");
+    }
+
+    UartEncoder *uart_;
+    std::vector<std::uint32_t> tokens_;
+    std::size_t next_token_ = 0;
+    bool command_active_ = false;
+    const std::string ready_prefix_ = "SOC_QWEN25_CHAT_READY ";
+    const std::string input_prefix_ = "SOC_QWEN25_CHAT_INPUT_READY ";
+    const std::string turn_end_prefix_ = "SOC_QWEN25_CHAT_TURN_END ";
+};
+#endif
+
 struct TextTokenEvent {
     unsigned int turn = 0;
     unsigned int index = 0;
@@ -351,7 +497,7 @@ void map_package()
         throw std::runtime_error("package is not a loadable Q25M4S1 image");
     }
 #endif
-#ifdef NPU_SOC_QWEN25_FULL
+#if defined(NPU_SOC_QWEN25_FULL) || defined(NPU_SOC_QWEN25_INTERACTIVE)
     static constexpr char kFullMagic[8] = {'Q', '2', '5', 'F', 'U', 'L', '1', '\0'};
     static constexpr char kStagedMagic[8] = {'Q', '2', '5', 'S', 'T', 'G', '1', '\0'};
     if (package_bytes < 256) throw std::runtime_error("Q25FUL1 header is truncated");
@@ -431,6 +577,10 @@ int main(int argc, char **argv)
     context.threads(NPU_SOC_VERILATOR_THREADS);
     Vtb_npu_rv64_soc_chat top{&context};
     UartDecoder uart;
+#ifdef NPU_SOC_QWEN25_INTERACTIVE
+    UartEncoder uart_input;
+    InteractiveHostBridge interactive_bridge{&uart_input};
+#endif
     const std::uint64_t max_cycles = max_cycles_from_environment();
     const std::uint64_t progress_cycles = progress_cycles_from_environment();
     const auto wall_start = std::chrono::steady_clock::now();
@@ -555,10 +705,16 @@ int main(int argc, char **argv)
 
     top.clk_i = 0;
     top.reset_n_i = 0;
+    top.uart0_rxd_i = 1;
     top.eval();
     for (std::uint64_t cycle = 0; cycle < max_cycles; ++cycle) {
         top.clk_i = 0;
         if (cycle == 100) top.reset_n_i = 1;
+#ifdef NPU_SOC_QWEN25_INTERACTIVE
+        top.uart0_rxd_i = uart_input.next_level();
+#else
+        top.uart0_rxd_i = 1;
+#endif
         top.eval();
         advance_half_cycle();
 #ifdef NPU_SOC_QWEN25_MQR4_SMOKE
@@ -638,6 +794,16 @@ int main(int argc, char **argv)
 #endif
         std::string uart_line;
         if (uart.take_line(&uart_line)) {
+#ifdef NPU_SOC_QWEN25_INTERACTIVE
+            try {
+                (void)interactive_bridge.handle_line(uart_line);
+            } catch (const std::exception &error) {
+                std::cerr << kLogPrefix << "_PROTOCOL_FAIL "
+                          << error.what() << '\n';
+                top.final();
+                return 1;
+            }
+#endif
 #ifdef NPU_SOC_QWEN25_FULL
             const std::string turn_begin = "SOC_QWEN25_FULL_TURN_BEGIN ";
             const std::string phase_end = "SOC_QWEN25_FULL_PHASE_END ";

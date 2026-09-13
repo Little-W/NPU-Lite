@@ -67,8 +67,12 @@ QWEN25_MQR4_MAX_CYCLES ?= 20000000
 QWEN25_MQR4_PROGRESS_CYCLES ?= 1000000
 SOC_QWEN25_FULL_OBJ := $(PROJECT_ROOT)/.work/soc_qwen25_full_obj
 SOC_QWEN25_NUMERIC_OBJ := $(PROJECT_ROOT)/.work/soc_qwen25_numeric_obj
+SOC_QWEN25_INTERACTIVE_OBJ := $(PROJECT_ROOT)/.work/soc_qwen25_interactive_obj
 SOC_QWEN25_FULL_APP := soc/sw/apps/qwen25_static_full
+SOC_QWEN25_INTERACTIVE_APP_BUILD := \
+	$(PROJECT_ROOT)/soc/sw/apps/qwen25_static_full/build_interactive
 NPU_SOC_QWEN25_FULL_PACKAGE ?= $(PROJECT_ROOT)/.work/qwen2_5_0_5b_int4/qwen25_static_full_three_turn.bin
+NPU_SOC_QWEN25_INTERACTIVE_PACKAGE ?= $(NPU_SOC_QWEN25_FULL_PACKAGE)
 NPU_SOC_QWEN25_FULL_MANIFEST ?= $(NPU_SOC_QWEN25_FULL_PACKAGE).json
 QWEN25_FULL_ORACLE ?= $(PROJECT_ROOT)/compiler/tests/data/qwen25_awq_oracle_three_turn_long.json
 QWEN25_FULL_ORACLE_SOURCE ?= $(PROJECT_ROOT)/.work/logs/qwen25_python_gpu_three_turn_1023_trace_20260910.log
@@ -137,6 +141,8 @@ ALKAID_DEFINES := -DXLEN=64 -DALKAID_RV64=1
 	sim-qwen25-mqr4-build sim-qwen25-mqr4 \
 	qwen25-full-software qwen25-full-preflight lint-qwen25-full \
 	sim-qwen25-full-build sim-qwen25-full qwen25-full-report \
+	qwen25-interactive-software lint-qwen25-interactive \
+	sim-qwen25-interactive-build sim-qwen25-interactive \
 	sim-qwen25-numeric-build sim-qwen25-numeric \
 	sim-chat-build sim-chat sim-chat-vcs-build sim-chat-vcs \
 	sim-chat-vcs-fgp-build sim-chat-vcs-fgp \
@@ -419,6 +425,10 @@ sim-qwen25-mqr4: sim-qwen25-mqr4-build
 qwen25-full-software:
 	$(MAKE) -C $(PROJECT_ROOT)/$(SOC_QWEN25_FULL_APP) all
 
+qwen25-interactive-software:
+	$(MAKE) -C $(PROJECT_ROOT)/$(SOC_QWEN25_FULL_APP) \
+		APP_MODE=interactive BUILD_DIR="$(SOC_QWEN25_INTERACTIVE_APP_BUILD)" all
+
 qwen25-full-preflight:
 	@test -f "$(NPU_SOC_QWEN25_FULL_PACKAGE)"
 	@test -f "$(NPU_SOC_QWEN25_FULL_MANIFEST)"
@@ -457,6 +467,36 @@ sim-qwen25-full: sim-qwen25-full-build
 		NPU_SOC_MAX_CYCLES=$(QWEN25_FULL_MAX_CYCLES) \
 		NPU_SOC_PROGRESS_CYCLES=$(QWEN25_FULL_PROGRESS_CYCLES) \
 		$(SOC_QWEN25_FULL_OBJ)/Vtb_npu_rv64_soc_chat
+
+lint-qwen25-interactive: qwen25-interactive-software
+	cd $(PROJECT_ROOT) && $(VERILATOR) $(LINT_COMMON) $(ALKAID_DEFINES) \
+		-DNPU_SOC_DDR_DPI -DNPU_SOC_QWEN25_INTERACTIVE -DNPU_MIF_TELEMETRY \
+		--top-module tb_npu_rv64_soc_chat \
+		-f $(INTEGRATION_FILELIST) $(SOC_CHAT_TB)
+
+sim-qwen25-interactive-build: qwen25-interactive-software
+	@mkdir -p $(SOC_QWEN25_INTERACTIVE_OBJ)
+	cd $(PROJECT_ROOT) && $(VERILATOR) --cc --exe --build --sv --timing \
+		$(VERILATOR_OPT_FLAGS) \
+		-Wall -Wno-fatal -Wno-DECLFILENAME -Wno-TIMESCALEMOD \
+		-Wno-UNUSEDSIGNAL -Wno-UNUSEDPARAM -Wno-PINCONNECTEMPTY \
+		--error-limit 50 $(ALKAID_DEFINES) -DNPU_SOC_DDR_DPI \
+		-DNPU_SOC_QWEN25_INTERACTIVE -DNPU_MIF_TELEMETRY \
+		-j $(VERILATOR_BUILD_JOBS) --threads $(VERILATOR_THREADS) \
+		--top-module tb_npu_rv64_soc_chat --Mdir $(SOC_QWEN25_INTERACTIVE_OBJ) \
+		-f $(INTEGRATION_FILELIST) $(SOC_CHAT_TB) $(SOC_CHAT_CPP) \
+		-CFLAGS "$(VERILATOR_CFLAGS) -DNPU_SOC_QWEN25_INTERACTIVE" \
+		-LDFLAGS "$(VERILATOR_LDFLAGS)" \
+		-MAKEFLAGS "$(VERILATOR_MAKE_FLAGS)"
+
+sim-qwen25-interactive: sim-qwen25-interactive-build
+	@test -f "$(NPU_SOC_QWEN25_INTERACTIVE_PACKAGE)" || \
+		{ echo "missing Q25FUL1 package: $(NPU_SOC_QWEN25_INTERACTIVE_PACKAGE)" >&2; exit 1; }
+	cd $(PROJECT_ROOT) && \
+		NPU_SOC_QWEN25_INTERACTIVE_PACKAGE="$(NPU_SOC_QWEN25_INTERACTIVE_PACKAGE)" \
+		NPU_SOC_MAX_CYCLES=$(QWEN25_FULL_MAX_CYCLES) \
+		NPU_SOC_PROGRESS_CYCLES=$(QWEN25_FULL_PROGRESS_CYCLES) \
+		$(SOC_QWEN25_INTERACTIVE_OBJ)/Vtb_npu_rv64_soc_chat
 
 sim-qwen25-numeric-build: qwen25-full-software
 	@test -f "$(NPU_SOC_QWEN25_NUMERIC_PACKAGE)"
