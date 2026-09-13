@@ -732,3 +732,33 @@ Q→K→V→O→gate→up→down 以及相邻层 down→Q，共 **167 个 Linear
 SoC 还包含逐请求时序、命令 feeder 和窗口屏障。新的数值 SoC 包必须在相同 DDR 配置下与
 byte-count 修复、执行顺序布局两条基线并行比较；只有 RTL `ddr_read_bytes/program_cycles/8`
 达到 90%，且输出 token 与 `99771` 一致，才算完成整 token DDR 利用率目标。
+
+## 37. 跨 Linear 预取的 SoC DDR timing 实测
+
+跨 Linear 双 panel/profile 预取候选已在完整 RV64 SoC、DDR timing 打开的 Verilator 平台完成
+一个数值 token。程序共执行 80,797 条 NPU 命令，输出 token 为 `99771`，与 CModel golden
+一致；被测包 SHA-256 为
+`8c0c6a8536a80820418d7b846eaf8c928a8a2e403d1840a5465f42b683b18940`。有效 token 区间为
+**55,825,340 cycle**，100 MHz 下只有 **1.7913 token/s**，已经超过 2.1 token/s 所允许的
+47,619,048 cycle 上限 **8,206,292 cycle（17.23%）**。完整日志为
+`.work/logs/qwen25_cross_linear_soc_ddr_resume_20260914.log`，其 SHA-256 为
+`852646b02a169551ea63bc40f311eab6d8ef532e1f05261b3a01c51d9276b048`。
+
+本次 RTL 实测读取 270,937,232 B，与静态区间审计预测一致；weight/KV/程序/descriptor 均未
+发现物理区间重读。因此，低吞吐不能归因于重复搬运。关键利用率如下：
+
+| 指标 | 实测 | 目标/含义 |
+| --- | ---: | --- |
+| DDR payload beat / token cycle | **60.66%** | 目标 90%，未通过 |
+| 有效 DDR 带宽 | **485.33 MB/s** | 64-bit、100 MHz 理论 800 MB/s |
+| MIF active / NPU session | **65.88%** | 返回或协议正在活动 |
+| MIF inter-request idle / session | **33.84%** | 18,878,597 个无下一请求周期 |
+| Matrix PE active / available slot | **98.812%** | 目标 95%，通过 |
+| DMA/Matrix overlap / Matrix active | **90.86%** | 大部分 Matrix 已被 DMA 覆盖 |
+
+同一图的 CModel 为 36,039,053 cycle，而 SoC 多出 **19,786,287 cycle（54.90%）**；该差值
+与 18,878,597 个 MIF 请求间空闲高度接近。要达到 2.1 token/s，至少要回收 8,206,292 cycle，
+相当于消除现有请求间空洞的 **43.47%**。因此下一轮不再削减 PE 或继续压缩已无重读的权重
+载荷，而是优先处理命令 feeder、依赖头阻塞、LM-head segment 边界和 Matrix/Complex 尾部没有
+及时发起下一笔 DDR read 的问题。90% 整 token DDR 利用率仍是更严格门禁；达到该门禁时，
+270,937,232 B 的理论传输周期约为 37.63M cycle。
