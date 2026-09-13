@@ -4212,3 +4212,18 @@ valid/ready 连续接收完整 32-beat 描述符，仅在 AXI 4 KiB 边界处拆
 请求。描述符 2048 bit 内容、MQR4 v2/v3 解码、错误状态和非法地址原子拒绝检查均通过。
 该改动不减少 DDR 数据字节，只减少突发数、仲裁空隙和首延迟；完整 SoC 周期收益必须由
 重新构建后的 DDR 时序仿真量化。
+
+## 2026-09-13：描述符等待期间保留一拍 DMA lookahead 窗口
+
+MIF 仲裁器原先在 program/descriptor 客户端拉高 `valid` 后立即禁止活动 DMA owner
+继续提交读请求。Qwen 静态指令流持续预取下一条外部描述符，因此 DMA stream 已实现的
+后一突发 lookahead 在系统负载下经常无法发出，DDR 每个突发之间重新暴露首拍延迟。
+
+仲裁策略现改为有界流水：descriptor 等待期间，当前 DMA 最多持有两笔有序读，即允许
+当前突发加一笔 lookahead；达到两笔后关闭 DMA 窗口，完整响应流排空后再授予 descriptor。
+没有 descriptor 等待时仍可使用原来的八笔窗口。该策略不改变 AXI ID 顺序、响应 owner
+或写事务独占规则，也不会无限延迟指令流。
+
+远端 MIF 回归新增“descriptor 已等待时第二笔 DMA 可进入、第三笔被阻止”的检查，八笔
+无竞争窗口、同步请求/响应、地址错误释放、owner 路由及 telemetry 全部通过。完整系统
+收益与前一项 32-beat descriptor 改动合并后，由新的并行 DDR 时序仿真单独统计。

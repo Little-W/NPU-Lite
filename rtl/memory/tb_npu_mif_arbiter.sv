@@ -174,6 +174,10 @@ module tb_npu_mif_arbiter;
     @(negedge clk);
     c0_req_valid = 1'b0;
 
+    /* A waiting descriptor may not suppress the DMA stream's single
+     * look-ahead burst.  Once two DMA bursts are owned, fairness closes the
+     * window until both response bursts drain. */
+    c1_req_valid = 1'b1;
     c0_req_addr = 48'h3010;
     c0_req_valid = 1'b1;
     mif_rsp_rdata = 64'h4444;
@@ -188,6 +192,14 @@ module tb_npu_mif_arbiter;
     @(negedge clk);
     c0_req_valid = 1'b0;
     mif_rsp_valid = 1'b0;
+
+    c0_req_addr = 48'h3020;
+    c0_req_valid = 1'b1;
+    #1;
+    if (c0_req_ready || c1_req_ready)
+      $fatal(1, "waiting client did not bound active DMA window to two bursts");
+    c0_req_valid = 1'b0;
+    c1_req_valid = 1'b0;
 
     c0_req_addr = 48'h3020;
     c0_req_valid = 1'b1;

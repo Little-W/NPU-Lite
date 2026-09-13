@@ -3,10 +3,11 @@
 /*
  * Share one MIF master between two request sources.  Ownership is held until
  * the complete response transaction has been consumed, so a multi-beat read
- * can never be split between clients.  DMA (client0) may submit one ordered
- * read window while it already owns a read; client1 and writes remain
- * exclusive.  This mirrors the ordered AR queue in npu_axi_mif_master without
- * allowing response ownership to change mid-stream.
+ * can never be split between clients.  DMA (client0) may extend its ordered
+ * read window while it already owns a read.  If client1 is waiting, one
+ * look-ahead burst is still admitted before the window is closed; client1 and
+ * writes otherwise remain exclusive.  This mirrors the ordered AR queue in
+ * npu_axi_mif_master without changing response ownership mid-stream.
  */
 module npu_mif_arbiter #(
   parameter int unsigned READ_OUTSTANDING = 8,
@@ -65,6 +66,8 @@ module npu_mif_arbiter #(
   logic response_fire;
   logic response_is_last;
   logic [READ_COUNT_W-1:0] dma_read_count_q;
+  localparam int unsigned DMA_WINDOW_WHILE_CLIENT1_WAITS =
+      READ_OUTSTANDING < 2 ? READ_OUTSTANDING : 2;
 
 `ifdef NPU_MIF_TELEMETRY
   /*
@@ -84,8 +87,10 @@ module npu_mif_arbiter #(
   assign grant_client0 = (!active_q && client0_req_valid_i
                        && (!client1_req_valid_i || last_owner_q)) ||
     (active_q && !owner_q &&
-     dma_read_count_q < READ_COUNT_W'(READ_OUTSTANDING) &&
-     client0_req_valid_i && !client0_req_write_i && !client1_req_valid_i);
+     dma_read_count_q < READ_COUNT_W'(
+       client1_req_valid_i ? DMA_WINDOW_WHILE_CLIENT1_WAITS
+                           : READ_OUTSTANDING) &&
+     client0_req_valid_i && !client0_req_write_i);
   assign grant_client1 = !active_q && client1_req_valid_i
                        && (!client0_req_valid_i || !last_owner_q);
 
