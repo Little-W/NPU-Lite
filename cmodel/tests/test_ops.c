@@ -1487,6 +1487,23 @@ int test_complex(void)
             &desc, qactivation_lut_reference, 256u
         ));
 
+        params.lut_addr = 0x4000u;
+        for (index = 0u; index < 256u; index++) {
+            test_l1[params.lut_addr + index] =
+                (uint8_t)(int8_t)qactivation_lut_reference[index ^ 0x80u];
+        }
+        memcpy(&test_l1[0x3c00u], &params, sizeof(params));
+        memset(&test_l1[0x3e00u], 0, 256u);
+        desc.function = NPU_FUNC_SILU_STREAM;
+        TEST_CHECK_STATUS(npu_complex_execute(
+                              &test_model, NPU_COMPLEX_ACT,
+                              &desc, &progress),
+                          NPU_STATUS_SUCCESS);
+        TEST_CHECK(progress == 256u);
+        TEST_CHECK(test_complex_vector(
+            &desc, qactivation_lut_reference, 256u
+        ));
+
         desc.function = NPU_FUNC_SIGMOID;
         TEST_CHECK_STATUS(npu_complex_execute(
                               &test_model, NPU_COMPLEX_ACT,
@@ -1518,6 +1535,7 @@ int test_complex(void)
                                          qactivation_input[index]));
         }
         params.magic = NPU_QACT_PARAMS_MAGIC;
+        params.lut_addr = 0u;
         memcpy(&test_l1[0x3c00u], &params, sizeof(params));
         TEST_CHECK_STATUS(npu_complex_execute(
                               &test_model, NPU_COMPLEX_ACT,

@@ -94,6 +94,9 @@ WIDE_POST_NORM_PARAMS_L1 = 0xB9300
 POST_NORM_REQUANT_PARAMS_L1 = 0xB9340
 FFN_PARAMS_L1 = 0xB9400
 WIDE_FFN_PARAMS_L1 = 0xB9380
+FFN_PARAMETER_RECORD_BYTES = 6 * 64
+FFN_SILU_LUT_OFFSET = FFN_PARAMETER_RECORD_BYTES
+FFN_PARAMETER_BYTES = FFN_PARAMETER_RECORD_BYTES + integer_requant.QACT_LUT_TABLE_BYTES
 POST_NORM_OUTPUT_L1 = 0xB9800
 POST_NORM_INT16_OUTPUT_L1 = O_PROJ_OUTPUT_L1
 GATE_RAW_L1 = 0xC0000
@@ -924,7 +927,7 @@ def build_document(
                             "space": "ddr",
                             "base_select": "work",
                             "dtype": "int32",
-                            "region_bytes": 6 * 64,
+                            "region_bytes": FFN_PARAMETER_BYTES,
                         },
                         "full_layer0_post_norm_gamma_l1": {
                             "addr": POST_NORM_GAMMA_L1,
@@ -960,7 +963,7 @@ def build_document(
                             "addr": ffn_params_l1,
                             "space": "l1",
                             "dtype": "int32",
-                            "region_bytes": 6 * 64,
+                            "region_bytes": FFN_PARAMETER_BYTES,
                         },
                     }
                 )
@@ -1691,7 +1694,10 @@ def build_document(
                                 "src0": "full_layer0_ffn_parameters_ddr",
                                 "dst": "full_layer0_ffn_params_l1",
                             },
-                            "dma": {"shape": [6 * 64], "count": 6 * 64},
+                            "dma": {
+                                "shape": [FFN_PARAMETER_BYTES],
+                                "count": FFN_PARAMETER_BYTES,
+                            },
                         },
                     )
                     roles = (
@@ -1902,7 +1908,7 @@ def build_document(
                                     "rows": 1,
                                     "length": length,
                                     "function": (
-                                        "silu" if start == 0 else "silu_stream"
+                                        "silu_stream"
                                     ),
                                 },
                             },
@@ -2315,14 +2321,17 @@ def produce(
             0,
             "int8",
         ).pack()
-        silu = integer_requant.prepare_qactivation_parameters(
+        silu_params = integer_requant.prepare_qactivation_parameters(
             gate_output_scale,
             0,
             silu_output_scale,
             0,
             "int8",
             record_magic=integer_requant.QACT_LUT_PARAMS_MAGIC,
-        ).pack()
+            lut_addr=FFN_PARAMS_L1 + FFN_SILU_LUT_OFFSET,
+        )
+        silu = silu_params.pack()
+        silu_lut = integer_requant.build_qactivation_silu_lut(silu_params)
         swiglu = integer_requant.prepare_qmul_parameters(
             silu_output_scale,
             0,
@@ -2358,6 +2367,7 @@ def produce(
             + swiglu
             + down_requant
             + output_residual
+            + silu_lut
         )
         ffn_profile = {
             "post_norm_gamma_scale": post_gamma_scale,

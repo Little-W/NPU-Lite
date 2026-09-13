@@ -4353,3 +4353,27 @@ Direct producer 错误和 context 错误排空回归全部通过。v3 满 tile A
 **566→559 cycles**，尾 tile从 **348→342 cycles**。相对最初 653-cycle 的 v3
 满 tile 基线累计减少 **126 cycles（19.30%）**，同时没有改变 REDUCE、FINAL 数值
 或 Direct/scale 的 76/78/85-cycle 发射间隔。
+
+## 2026-09-13：QLT1 编译期静态表消除每层在线建表
+
+Qwen2.5 的 4,864 元素 FFN SiLU 被拆成 19 个 tile。原缓存流水仍需让每层首 tile
+通过标量 binary32 路径枚举并建立 256 项 QLT1 表，首块耗时 245,555 cycles。现在
+编译器以与 Complex mode 0 相同的 exp/reciprocal 近似、逐操作 binary32 舍入和最终
+RNE 规则生成 256 B 查找表；六个 64 B FFN 参数记录和该表组成 640 B 参数区，QLT1
+word 7 保存表在 L1 中的地址。垂直切片和完整静态图的 19 个 tile 全部编码为
+`silu_stream`，`lut_addr=0` 的旧 package 继续走在线建表兼容路径。
+
+RTL 仅增加一个 `ST_QACT_LUT_PRELOAD` 配置阶段。最初实现把响应计数同时作为请求地址，
+请求 FIFO 会在返回前重复接受同一 word，导致首字节错误；修正后以 outstanding 标志
+约束每个 word 严格执行一次请求和一次响应，仍不增加逐 word 请求/等待状态。装载后的
+8-lane 数据热循环继续由 tag FIFO、输出 FIFO、issue/retire 计数和 `valid/ready`
+握手推进。
+
+远端 Complex 全量 Verilator 回归通过，静态表覆盖全部 256 个 INT8 输入码并与旧运算
+结果逐字节一致。256 元素首次静态预装任务为 **2,926 cycles**，在线建表为
+245,555 cycles，下降 **98.81%**；后续缓存命中保持 134 cycles。每层 19 个 tile
+由 $245555+18\times134=247967$ 降为 $2926+18\times134=5338$ cycles，下降
+**97.85%**；24 层推导可减少 5,823,096 个 Complex cycles。编译器相关 31 项测试
+和 CModel 全量 44 项测试同时通过。该 5.823M 为局部 RTL 推导收益，必须在重新生成
+package 后以 DDR-timing SoC 的完整 UART token 周期复核，不能直接作为 2.1 token/s
+达标证据。

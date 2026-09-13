@@ -673,6 +673,14 @@ def _build_static_parameter_image(
             ) * INT8_TO_INT16_SCALE
             output_scale = _calibration_scale(calibration, f"{root}.output")
             output_scale *= INT8_TO_INT16_SCALE
+            silu_params = integer_requant.prepare_qactivation_parameters(
+                gate_scale, 0, silu_scale, 0, "int8",
+                record_magic=integer_requant.QACT_LUT_PARAMS_MAGIC,
+                lut_addr=(
+                    vertical.WIDE_FFN_PARAMS_L1
+                    + vertical.FFN_SILU_LUT_OFFSET
+                ),
+            )
             records = (
                 integer_requant.prepare_qrequant_parameters(
                     float(linears[linear_base + 4]["output_scale"]),
@@ -684,10 +692,7 @@ def _build_static_parameter_image(
                     up_scale, 0, "int8",
                     input_dtype="int16",
                 ),
-                integer_requant.prepare_qactivation_parameters(
-                    gate_scale, 0, silu_scale, 0, "int8",
-                    record_magic=integer_requant.QACT_LUT_PARAMS_MAGIC,
-                ),
+                silu_params,
                 integer_requant.prepare_qmul_parameters(
                     silu_scale, 0, up_scale, 0,
                     product_scale, 0, "int8",
@@ -704,6 +709,7 @@ def _build_static_parameter_image(
             )
             for record in records:
                 payload.extend(record.pack())
+            payload.extend(integer_requant.build_qactivation_silu_lut(silu_params))
             layouts.append(
                 {
                     "constants": start,

@@ -139,6 +139,7 @@ module npu_complex_controller #(
     ST_QPARAM_CHECK_ADD,
     ST_QPARAM_CHECK_ACT,
     ST_QPARAM_ACT_CACHE,
+    ST_QACT_LUT_PRELOAD,
     ST_QPARAM_CHECK_NORM,
     ST_ROW_INIT,
     ST_VLEN_CHECK,
@@ -297,6 +298,8 @@ module npu_complex_controller #(
   (* ram_style = "distributed" *) logic [7:0] qact_lut_q [0:255];
   logic qact_lut_build_active_q;
   logic [7:0] qact_lut_build_index_q;
+  logic [5:0] qact_lut_preload_word_q;
+  logic qact_lut_preload_outstanding_q;
   logic qact_lut_cache_valid_q;
   logic [19:0] qact_lut_cache_params_addr_q;
   logic [31:0] qact_lut_cache_key_q [0:6];
@@ -1016,6 +1019,8 @@ module npu_complex_controller #(
   logic [$bits(qparam_q[0])-1:0] qparam_d [0:15];
   logic qact_lut_build_active_d;
   logic [7:0] qact_lut_build_index_d;
+  logic [5:0] qact_lut_preload_word_d;
+  logic qact_lut_preload_outstanding_d;
   logic qact_lut_cache_valid_d;
   logic [19:0] qact_lut_cache_params_addr_d;
   logic [31:0] qact_lut_cache_key_d [0:6];
@@ -1136,6 +1141,17 @@ module npu_complex_controller #(
         mem_req_addr_o = qparam_addr_q[19:0];
         mem_req_dtype_o = NPU_DTYPE_INT32;
       end
+      ST_QACT_LUT_PRELOAD: begin
+        // The 256-byte compiler-generated QLT1 table is loaded as one
+        // request/response stream.  A single phase plus a word counter
+        // replaces the 256 iterations through I2F, SiLU and F2I states.
+        mem_req_valid_o = !qact_lut_preload_outstanding_q;
+        mem_rsp_ready_o = 1'b1;
+        mem_req_kind_o = MEM_REQ_QPARAM;
+        mem_req_addr_o = qparam_q[7][19:0] +
+                         {12'd0, qact_lut_preload_word_q, 2'b00};
+        mem_req_dtype_o = NPU_DTYPE_INT32;
+      end
       ST_VLEN_REQ: begin
         mem_req_valid_o = 1'b1;
         mem_req_kind_o = MEM_REQ_VLEN;
@@ -1244,6 +1260,8 @@ module npu_complex_controller #(
     qparam_addr_d = qparam_addr_q;
     qact_lut_build_active_d = qact_lut_build_active_q;
     qact_lut_build_index_d = qact_lut_build_index_q;
+    qact_lut_preload_word_d = qact_lut_preload_word_q;
+    qact_lut_preload_outstanding_d = qact_lut_preload_outstanding_q;
     qact_lut_cache_valid_d = qact_lut_cache_valid_q;
     qact_lut_cache_params_addr_d = qact_lut_cache_params_addr_q;
     for (int index = 0; index < 7; index++)
@@ -1978,7 +1996,11 @@ module npu_complex_controller #(
                ((function_mode != 3 && function_mode != 26) ||
                 src0_dtype != NPU_DTYPE_INT8 ||
                 dst_dtype != NPU_DTYPE_INT8 || round_mode != 0)) ||
-              qparam_q[7] != 0 || qparam_q[8] != 0 ||
+              (qparam_q[0] == QACT_PARAMS_MAGIC && qparam_q[7] != 0) ||
+              (qparam_q[0] == QACT_LUT_PARAMS_MAGIC && qparam_q[7] != 0 &&
+               (qparam_q[7][31:20] != 0 || qparam_q[7][2:0] != 0 ||
+                qparam_q[7] > 32'h000f_ff00)) ||
+              qparam_q[8] != 0 ||
               qparam_q[9] != 0 || qparam_q[10] != 0 ||
               qparam_q[11] != 0 || qparam_q[12] != 0 ||
               qparam_q[13] != 0 || qparam_q[14] != 0 ||
@@ -2004,13 +2026,41 @@ module npu_complex_controller #(
           qact_lut_build_active_d = 1'b0;
           if (qact_lut_params &&
               !(qact_lut_cache_valid_q && qact_lut_cache_key_matches)) begin
-            qact_lut_build_active_d = 1'b1;
             qact_lut_build_index_d = 8'd0;
             qact_lut_cache_valid_d = 1'b0;
             phase_d = PH_ELEMENT;
-            state_d = ST_MATH_REQ;
+            if (qparam_q[7] != 0) begin
+              qact_lut_preload_word_d = 6'd0;
+              qact_lut_preload_outstanding_d = 1'b0;
+              state_d = ST_QACT_LUT_PRELOAD;
+            end else begin
+              qact_lut_build_active_d = 1'b1;
+              state_d = ST_MATH_REQ;
+            end
           end else
             state_d = ST_ROW_INIT;
+        end
+
+        ST_QACT_LUT_PRELOAD: begin
+          if (mem_req_valid_o && mem_req_ready_i)
+            qact_lut_preload_outstanding_d = 1'b1;
+          if (mem_rsp_valid_i) begin
+            qact_lut_preload_outstanding_d = 1'b0;
+            if (mem_rsp_status_i != 0) begin
+              status_d = memory_status_to_task(mem_rsp_status_i);
+              fault_addr_d = {28'd0, qparam_q[7][19:0]} +
+                             {40'd0, qact_lut_preload_word_q, 2'b00};
+              state_d = ST_DONE;
+            end else if (qact_lut_preload_word_q == 6'd63) begin
+              qact_lut_cache_valid_d = 1'b1;
+              qact_lut_cache_params_addr_d = qparams_base[19:0];
+              for (int index = 0; index < 7; index++)
+                qact_lut_cache_key_d[index] = qparam_q[index];
+              state_d = ST_ROW_INIT;
+            end else begin
+              qact_lut_preload_word_d = qact_lut_preload_word_q + 1'b1;
+            end
+          end
         end
 
         // QADD has a second, dtype-dependent group of range checks.  Isolate
@@ -3311,6 +3361,8 @@ module npu_complex_controller #(
       qparam_addr_q <= 21'd0;
       qact_lut_build_active_q <= 1'b0;
       qact_lut_build_index_q <= 8'd0;
+      qact_lut_preload_word_q <= 6'd0;
+      qact_lut_preload_outstanding_q <= 1'b0;
       qact_lut_cache_valid_q <= 1'b0;
       qact_lut_cache_params_addr_q <= 20'd0;
       for (int index = 0; index < 7; index++)
@@ -3364,6 +3416,8 @@ module npu_complex_controller #(
       qparam_addr_q <= qparam_addr_d;
       qact_lut_build_active_q <= qact_lut_build_active_d;
       qact_lut_build_index_q <= qact_lut_build_index_d;
+      qact_lut_preload_word_q <= qact_lut_preload_word_d;
+      qact_lut_preload_outstanding_q <= qact_lut_preload_outstanding_d;
       qact_lut_cache_valid_q <= qact_lut_cache_valid_d;
       qact_lut_cache_params_addr_q <= qact_lut_cache_params_addr_d;
       for (int index = 0; index < 7; index++)
@@ -3400,6 +3454,17 @@ module npu_complex_controller #(
     begin
       if (qact_lut_store_d)
         qact_lut_q[qact_lut_store_index_d] <= qact_lut_store_value_d;
+      if (state_q == ST_QACT_LUT_PRELOAD && mem_rsp_valid_i &&
+          mem_rsp_ready_o && mem_rsp_status_i == 0) begin
+        qact_lut_q[{qact_lut_preload_word_q, 2'b00} + 8'd0] <=
+          mem_rsp_element_i[7:0];
+        qact_lut_q[{qact_lut_preload_word_q, 2'b00} + 8'd1] <=
+          mem_rsp_element_i[15:8];
+        qact_lut_q[{qact_lut_preload_word_q, 2'b00} + 8'd2] <=
+          mem_rsp_element_i[23:16];
+        qact_lut_q[{qact_lut_preload_word_q, 2'b00} + 8'd3] <=
+          mem_rsp_element_i[31:24];
+      end
       math_action_q <= math_action_d;
       math_force_zero_q <= math_force_zero_d;
       row_q <= row_d;

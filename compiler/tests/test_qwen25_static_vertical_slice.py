@@ -429,8 +429,11 @@ class Qwen25StaticVerticalSliceTests(unittest.TestCase):
             for operation in document["operations"]
             if operation["name"].startswith("full.layer0.ffn.silu.")
         ]
-        self.assertEqual(silu_functions[0], "silu")
-        self.assertEqual(silu_functions[1:], ["silu_stream"] * 18)
+        self.assertEqual(silu_functions, ["silu_stream"] * 19)
+        self.assertEqual(
+            document["tensors"]["full_layer0_ffn_params_l1"]["region_bytes"],
+            640,
+        )
         self.assertEqual(
             document["metadata"]["next_missing_operator"],
             "layer_1_input_rmsnorm",

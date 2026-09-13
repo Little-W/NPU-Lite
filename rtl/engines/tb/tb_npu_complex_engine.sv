@@ -29,6 +29,7 @@ module tb_npu_complex_engine;
   integer qact256_cycles;
   integer qact_lut_build_cycles;
   integer qact_lut_hit_cycles;
+  integer qact_lut_static_cycles;
   integer rms_a8_8_cycles;
   integer rms_a8_896_cycles;
   integer dynamic_ready_publish_count;
@@ -1705,6 +1706,57 @@ module tb_npu_complex_engine;
       "COMPLEX_QACT_LUT_INT8_256 legacy=%0d build=%0d hit=%0d",
       qact256_cycles, qact_lut_build_cycles, qact_lut_hit_cycles
     );
+
+    // A compiler-provided table uses QLT1 word 7 as its aligned L1 base.
+    // Change one numeric key field so this launch cannot reuse the table
+    // built above, then compare the preloaded table against a fresh legacy
+    // reference for every signed INT8 input code.
+    for (round_index = 0; round_index < 16;
+         round_index = round_index + 1)
+      l1_put32('h7500 + round_index * 4, 32'd0);
+    l1_put32('h7500, 32'h3154_4151);
+    l1_put32('h7504, 32'h3f00_0000);
+    l1_put32('h7508, 32'h3c00_0000);
+    l1_put32('h750c, 32'sd10);
+    l1_put32('h7510, -32'sd64);
+    l1_put32('h7514, 32'hc180_0000);
+    l1_put32('h7518, 32'h40f0_0000);
+    setup_fp_task(
+      NPU_COMPLEX_ACT, 32'd3,
+      64'h7800, 64'd0, 64'd0, 64'h8000, 32'd256,
+      32'd0, 32'd0, 32'd0, 32'd0, 32'd0
+    );
+    put32('h38, 32'h0001_9055);
+    put32('h94, 32'd0);
+    put32('h98, 32'd0);
+    put64('ha0, 64'h7500);
+    submit_and_measure(NPU_STATUS_SUCCESS, qact256_cycles);
+    for (round_index = 0; round_index < 256;
+         round_index = round_index + 1)
+      l1.mem['h8200 + round_index] =
+        l1.mem['h8000 + (round_index ^ 32'h0000_0080)];
+    l1_put32('h7500, 32'h3154_4c51);
+    l1_put32('h751c, 32'h0000_8200);
+    setup_fp_task(
+      NPU_COMPLEX_ACT, 32'd26,
+      64'h7800, 64'd0, 64'd0, 64'h8400, 32'd256,
+      32'd0, 32'd0, 32'd0, 32'd0, 32'd0
+    );
+    put32('h38, 32'h0001_9055);
+    put32('h94, 32'd0);
+    put32('h98, 32'd0);
+    put64('ha0, 64'h7500);
+    submit_and_measure(NPU_STATUS_SUCCESS, qact_lut_static_cycles);
+    for (round_index = 0; round_index < 256;
+         round_index = round_index + 1)
+      if (l1.mem['h8400 + round_index] != l1.mem['h8000 + round_index])
+        $fatal(1, "complex static QLT1 mismatch at raw byte %0d",
+               round_index);
+    if (qact_lut_static_cycles >= qact_lut_build_cycles / 8)
+      $fatal(1, "complex static QLT1 latency %0d did not beat build %0d",
+             qact_lut_static_cycles, qact_lut_build_cycles);
+    $display("COMPLEX_QACT_STATIC_LUT_INT8_256 cycles=%0d",
+             qact_lut_static_cycles);
 
     // QLT1 caches the quantized output, including its rounding result.  A
     // non-RNE descriptor must be rejected rather than reusing the RNE table.

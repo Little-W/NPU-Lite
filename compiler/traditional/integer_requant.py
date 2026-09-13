@@ -22,6 +22,7 @@ QACT_PARAMS_BYTES = 64
 # marker for the static INT8 SiLU path; regular callers must keep emitting
 # QAT1 unless they explicitly request this marker.
 QACT_LUT_PARAMS_MAGIC = 0x31544C51
+QACT_LUT_TABLE_BYTES = 256
 QSOFTMAX_PARAMS_MAGIC = 0x314D5351
 QSOFTMAX_PARAMS_BYTES = 64
 QNORM_PARAMS_MAGIC = 0x314D4E51
@@ -215,6 +216,7 @@ class QActivationParameters:
     clip_min: float
     clip_max: float
     magic: int = QACT_PARAMS_MAGIC
+    lut_addr: int = 0
 
     def _unsigned_words(self) -> tuple[int, ...]:
         def float_word(value: float) -> int:
@@ -228,7 +230,7 @@ class QActivationParameters:
             self.output_zero_point & 0xFFFFFFFF,
             float_word(self.clip_min),
             float_word(self.clip_max),
-            0,
+            self.lut_addr,
             0,
             0,
             0,
@@ -659,6 +661,7 @@ def prepare_qactivation_parameters(
     clip_min: float = -16.0,
     clip_max: float = 16.0,
     record_magic: int = QACT_PARAMS_MAGIC,
+    lut_addr: int = 0,
 ) -> QActivationParameters:
     """Prepare the numeric record for a quantized Complex activation.
 
@@ -687,6 +690,15 @@ def prepare_qactivation_parameters(
     magic = _integer(record_magic, "record_magic", 0, 0xFFFFFFFF)
     if magic not in (QACT_PARAMS_MAGIC, QACT_LUT_PARAMS_MAGIC):
         raise IntegerRequantError("record_magic must select QAT1 or QLT1")
+    table_addr = _integer(lut_addr, "lut_addr", 0, (1 << 20) - 1)
+    if magic != QACT_LUT_PARAMS_MAGIC and table_addr != 0:
+        raise IntegerRequantError("lut_addr is only valid for QLT1")
+    if table_addr != 0 and (
+        table_addr & 7 or table_addr + QACT_LUT_TABLE_BYTES > (1 << 20)
+    ):
+        raise IntegerRequantError(
+            "lut_addr must be 8-byte aligned and contain a 256-byte L1 table"
+        )
     return QActivationParameters(
         input_scale=scale_in,
         output_scale=scale_out,
@@ -695,7 +707,240 @@ def prepare_qactivation_parameters(
         clip_min=lower,
         clip_max=upper,
         magic=magic,
+        lut_addr=table_addr,
     )
+
+
+def _fp32(value: float) -> float:
+    """Round one elementary result to IEEE binary32."""
+
+    return struct.unpack("<f", struct.pack("<f", value))[0]
+
+
+def _fp32_bits(value: float) -> int:
+    return struct.unpack("<I", struct.pack("<f", value))[0]
+
+
+def _fp32_from_bits(bits: int) -> float:
+    return struct.unpack("<f", struct.pack("<I", bits & 0xFFFFFFFF))[0]
+
+
+def _fp32_add(a: float, b: float) -> float:
+    return _fp32(a + b)
+
+
+def _fp32_sub(a: float, b: float) -> float:
+    return _fp32(a - b)
+
+
+def _fp32_mul(a: float, b: float) -> float:
+    return _fp32(a * b)
+
+
+def _round_nearest_integer_float(value: float) -> int:
+    negative = value < 0.0
+    magnitude = -value if negative else value
+    integer = int(magnitude)
+    fraction = _fp32_sub(magnitude, float(integer))
+    if fraction > 0.5 or (fraction == 0.5 and integer & 1):
+        integer += 1
+    return -integer if negative else integer
+
+
+def _pow2_integer(exponent: int) -> float:
+    if exponent < -149:
+        return 0.0
+    if exponent < -126:
+        return _fp32_from_bits(1 << (exponent + 149))
+    if exponent > 127:
+        return _fp32_from_bits(0x7F7FFFFF)
+    return _fp32_from_bits((exponent + 127) << 23)
+
+
+def _scale_pow2_saturating(value: float, exponent: int) -> float:
+    while exponent > 127:
+        value = _fp32_mul(value, _pow2_integer(127))
+        exponent -= 127
+        bits = _fp32_bits(value)
+        if bits & 0x7F800000 == 0x7F800000:
+            return _fp32_from_bits((bits & 0x80000000) | 0x7F7FFFFF)
+    while exponent < -149:
+        value = _fp32_mul(value, _pow2_integer(-149))
+        exponent += 149
+        if value == 0.0:
+            return value
+    value = _fp32_mul(value, _pow2_integer(exponent))
+    bits = _fp32_bits(value)
+    if bits & 0x7F800000 == 0x7F800000:
+        return _fp32_from_bits((bits & 0x80000000) | 0x7F7FFFFF)
+    return value
+
+
+def _normalize_positive_float(value: float) -> tuple[float, int]:
+    bits = _fp32_bits(value)
+    exponent_field = (bits >> 23) & 0xFF
+    if exponent_field == 0:
+        value = _fp32_mul(value, float.fromhex("0x1p+24"))
+        bits = _fp32_bits(value)
+        exponent_field = (bits >> 23) & 0xFF
+        exponent = exponent_field - 127 - 24
+    else:
+        exponent = exponent_field - 127
+    return _fp32_from_bits(0x3F800000 | (bits & 0x007FFFFF)), exponent
+
+
+def _exp_approx(value: float) -> float:
+    if math.isnan(value):
+        return 0.0
+    if value < -16.0:
+        return 0.0
+    if value > 16.0:
+        value = 16.0
+    exponent = _round_nearest_integer_float(
+        _fp32_mul(value, float.fromhex("0x1.715476p+0"))
+    )
+    reduced = _fp32_sub(
+        value,
+        _fp32_mul(float(exponent), float.fromhex("0x1.62e300p-1")),
+    )
+    reduced = _fp32_sub(
+        reduced,
+        _fp32_mul(float(exponent), float.fromhex("0x1.2fefa2p-17")),
+    )
+    polynomial = float.fromhex("0x1.6c16c2p-10")
+    for coefficient in (
+        "0x1.111112p-7",
+        "0x1.555556p-5",
+        "0x1.555556p-3",
+        "0x1.000000p-1",
+        "0x1.000000p+0",
+        "0x1.000000p+0",
+    ):
+        polynomial = _fp32_add(
+            float.fromhex(coefficient), _fp32_mul(reduced, polynomial)
+        )
+    return _fp32_mul(polynomial, _pow2_integer(exponent))
+
+
+def _reciprocal_approx(value: float) -> float:
+    bits = _fp32_bits(value)
+    sign = bits & 0x80000000
+    magnitude_bits = bits & 0x7FFFFFFF
+    exponent_bits = magnitude_bits & 0x7F800000
+    if magnitude_bits == 0:
+        return _fp32_from_bits(sign | 0x7F7FFFFF)
+    if exponent_bits == 0x7F800000:
+        if magnitude_bits & 0x007FFFFF:
+            return 0.0
+        return _fp32_from_bits(sign)
+    magnitude = _fp32_from_bits(magnitude_bits)
+    mantissa, exponent = _normalize_positive_float(magnitude)
+    estimate = _fp32_sub(
+        float.fromhex("0x1.69696ap+0"),
+        _fp32_mul(float.fromhex("0x1.e1e1e2p-2"), mantissa),
+    )
+    for _ in range(3):
+        product = _fp32_mul(mantissa, estimate)
+        estimate = _fp32_mul(estimate, _fp32_sub(2.0, product))
+    estimate = _scale_pow2_saturating(estimate, -exponent)
+    return _fp32_from_bits(_fp32_bits(estimate) | sign)
+
+
+def _sigmoid_approx(value: float) -> float:
+    if math.isnan(value):
+        return 0.0
+    if value > 16.0:
+        return 1.0
+    if value < -16.0:
+        return 0.0
+    negative = bool(_fp32_bits(value) & 0x80000000)
+    exponential = _exp_approx(_fp32(-abs(value)))
+    inverse = _reciprocal_approx(_fp32_add(1.0, exponential))
+    return _fp32_mul(exponential, inverse) if negative else inverse
+
+
+def _silu_approx(value: float) -> float:
+    if math.isnan(value):
+        return 0.0
+    if value > 16.0:
+        return value
+    if value < -16.0:
+        return 0.0
+    return _fp32_mul(value, _sigmoid_approx(value))
+
+
+def _float_to_int_rne(value: float) -> int:
+    bits = _fp32_bits(value)
+    sign = bits & 0x80000000
+    exponent_field = (bits >> 23) & 0xFF
+    fraction_field = bits & 0x007FFFFF
+    magnitude = 0
+    remainder = 0
+    half = 0
+    if exponent_field == 0xFF:
+        if fraction_field:
+            return 0
+        return _INT32_MIN if sign else _INT32_MAX
+    if exponent_field == 0:
+        remainder = fraction_field
+        exponent = -126
+    else:
+        significand = 0x00800000 | fraction_field
+        exponent = exponent_field - 127
+        if exponent >= 31:
+            return _INT32_MIN if sign else _INT32_MAX
+        if exponent >= 23:
+            magnitude = significand << (exponent - 23)
+        elif exponent >= 0:
+            shift = 23 - exponent
+            magnitude = significand >> shift
+            remainder = significand & ((1 << shift) - 1)
+            half = 1 << (shift - 1)
+        else:
+            remainder = significand
+            if exponent == -1:
+                half = 0x00800000
+    if exponent == -1:
+        increment = remainder > half
+    else:
+        increment = (
+            exponent >= 0
+            and remainder != 0
+            and (remainder > half or (remainder == half and magnitude & 1))
+        )
+    if increment:
+        magnitude += 1
+    if sign:
+        return _INT32_MIN if magnitude >= 0x80000000 else -magnitude
+    return min(magnitude, _INT32_MAX)
+
+
+def build_qactivation_silu_lut(params: QActivationParameters) -> bytes:
+    """Build the bit-exact 256-entry INT8 SiLU table consumed by QLT1.
+
+    Entries are indexed by ``raw_byte ^ 0x80`` so table entry zero represents
+    signed input -128, matching the RTL cache layout.  Every elementary
+    floating-point operation rounds to binary32 and uses the same polynomial
+    exp/reciprocal sequence as the Complex scalar compatibility path.
+    """
+
+    if params.magic != QACT_LUT_PARAMS_MAGIC:
+        raise IntegerRequantError("SiLU LUT generation requires QLT1")
+    table = bytearray()
+    input_scale = _fp32(params.input_scale)
+    output_reciprocal = _reciprocal_approx(_fp32(params.output_scale))
+    clip_min = _fp32(params.clip_min)
+    clip_max = _fp32(params.clip_max)
+    for signed_code in range(-128, 128):
+        centered = signed_code - params.input_zero_point
+        value = _fp32_mul(_fp32(float(centered)), input_scale)
+        value = min(max(value, clip_min), clip_max)
+        activated = _silu_approx(value)
+        scaled = _fp32_mul(activated, output_reciprocal)
+        output = _float_to_int_rne(scaled) + params.output_zero_point
+        table.append(min(max(output, -128), 127) & 0xFF)
+    assert len(table) == QACT_LUT_TABLE_BYTES
+    return bytes(table)
 
 
 def prepare_qsoftmax_parameters(

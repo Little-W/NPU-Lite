@@ -377,7 +377,8 @@ typedef struct {
 #define NPU_DRV_QFP32_REQUANT_PARAMS_BYTES 64u
 #define NPU_DRV_QACT_PARAMS_MAGIC UINT32_C(0x31544151)
 #define NPU_DRV_QACT_PARAMS_BYTES 64u
-/* QLT1 retains npu_drv_qact_params_t's 64-byte numeric layout. */
+/* QLT1 reuses the 64-byte QACT record and assigns word 7 to an optional
+ * 256-byte compiler-generated SiLU table in L1. */
 #define NPU_DRV_QACT_LUT_PARAMS_MAGIC UINT32_C(0x31544c51)
 #define NPU_DRV_QSOFTMAX_PARAMS_MAGIC UINT32_C(0x314d5351)
 #define NPU_DRV_QSOFTMAX_PARAMS_BYTES 64u
@@ -455,7 +456,8 @@ typedef struct {
     int32_t output_zero_point;
     uint32_t input_clip_min_bits;
     uint32_t input_clip_max_bits;
-    uint32_t reserved[9];
+    uint32_t lut_addr;
+    uint32_t reserved[8];
 } npu_drv_qact_params_t;
 
 _Static_assert(sizeof(npu_drv_qact_params_t) == NPU_DRV_QACT_PARAMS_BYTES,

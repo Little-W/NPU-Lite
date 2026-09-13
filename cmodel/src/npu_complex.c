@@ -490,7 +490,8 @@ static int npu_qfp32_requant_params_valid(
            params->activation_min <= params->activation_max;
 }
 
-static int npu_qact_params_valid(const npu_qact_params_t *params,
+static int npu_qact_params_valid(const npu_model_t *model,
+                                 const npu_qact_params_t *params,
                                  npu_dtype_t dtype)
 {
     npu_complex_float_bits_t input_scale;
@@ -501,12 +502,20 @@ static int npu_qact_params_valid(const npu_qact_params_t *params,
     int32_t value_max;
     uint32_t index;
 
-    /* QLT1 is a static-path marker; its numeric QACT ABI is identical. */
+    /* QLT1 keeps QACT words 0..6 and may use word 7 for a static L1 LUT. */
     if (params->magic != NPU_QACT_PARAMS_MAGIC &&
         params->magic != NPU_QACT_LUT_PARAMS_MAGIC) {
         return 0;
     }
-    for (index = 0u; index < 9u; index++) {
+    if ((params->magic == NPU_QACT_PARAMS_MAGIC && params->lut_addr != 0u) ||
+        (params->magic == NPU_QACT_LUT_PARAMS_MAGIC &&
+         params->lut_addr != 0u &&
+         (((params->lut_addr & 7u) != 0u) ||
+          params->lut_addr > model->l1_size ||
+          model->l1_size - params->lut_addr < 256u))) {
+        return 0;
+    }
+    for (index = 0u; index < 8u; index++) {
         if (params->reserved[index] != 0u) {
             return 0;
         }
@@ -2066,7 +2075,7 @@ static npu_status_t npu_complex_validate(const npu_model_t *model,
             if (status != NPU_STATUS_SUCCESS) {
                 return status;
             }
-            if (!npu_qact_params_valid(&qact_params, desc->dst.dtype)) {
+            if (!npu_qact_params_valid(model, &qact_params, desc->dst.dtype)) {
                 return NPU_STATUS_BAD_DESC;
             }
             /*
@@ -2304,6 +2313,47 @@ static float npu_complex_activation(npu_function_t function, float x)
         return npu_gelu_approx(x);
     }
     return npu_silu_approx(x);
+}
+
+static npu_status_t npu_complex_qact_lut_rows(
+    npu_model_t *model,
+    const npu_complex_desc_t *desc,
+    const npu_qact_params_t *params,
+    uint64_t *progress)
+{
+    uint32_t row;
+    uint32_t element;
+    uint32_t row_length;
+    uint32_t index;
+    int32_t input;
+    int32_t output;
+    uint8_t raw;
+    npu_status_t status;
+
+    for (row = 0u; row < desc->rows; row++) {
+        row_length = npu_complex_row_length(desc, row);
+        for (element = 0u; element < row_length; element++) {
+            status = npu_tensor_read(
+                model, &desc->src0, 0u, row, element, &input);
+            if (status != NPU_STATUS_SUCCESS) {
+                return status;
+            }
+            index = (uint32_t)(input + 128);
+            status = npu_memory_read_u8(
+                model, NPU_SPACE_L1, params->lut_addr + index, &raw);
+            if (status != NPU_STATUS_SUCCESS) {
+                return status;
+            }
+            output = (int32_t)(int8_t)raw;
+            status = npu_tensor_write(
+                model, &desc->dst, 0u, row, element, output);
+            if (status != NPU_STATUS_SUCCESS) {
+                return status;
+            }
+            (*progress)++;
+        }
+    }
+    return NPU_STATUS_SUCCESS;
 }
 
 static npu_status_t npu_complex_activation_rows(
@@ -5187,6 +5237,11 @@ npu_status_t npu_complex_execute(npu_model_t *model,
                                           &qact_params);
             if (status != NPU_STATUS_SUCCESS) {
                 return status;
+            }
+            if (qact_params.magic == NPU_QACT_LUT_PARAMS_MAGIC &&
+                qact_params.lut_addr != 0u) {
+                return npu_complex_qact_lut_rows(
+                    model, desc, &qact_params, progress);
             }
             effective_desc = *desc;
             if (effective_desc.function == NPU_FUNC_SILU_STREAM) {
