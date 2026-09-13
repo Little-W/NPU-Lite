@@ -667,6 +667,67 @@ class Qwen25StaticFullTokenTests(unittest.TestCase):
             by_name["next.linear_dma_state"]["depends_on"], ["prev.final_0"]
         )
 
+    def test_down_state_dma_overlaps_explicit_swiglu_event_chain(self) -> None:
+        layer = 3
+        scope = f"full.layer{layer}"
+        up_terminal = f"{scope}.mqr4.up_proj.up_proj_dma_output_batch_18"
+        operations = [{
+            "name": up_terminal,
+            "engine": "dma",
+            "opcode": "COPY_1D",
+        }]
+        chain_names: list[str] = []
+        for start in range(0, 4864, 256):
+            for suffix, opcode in (
+                ("silu", "ACT"),
+                ("swiglu", "MUL_RESCALE"),
+            ):
+                name = f"{scope}.ffn.{suffix}.{start}"
+                chain_names.append(name)
+                operations.append({
+                    "name": name,
+                    "engine": "complex",
+                    "opcode": opcode,
+                    "flags": {"ordered": True},
+                })
+        state_name = f"{scope}.mqr4.down_proj.down_proj_dma_state"
+        dynamic_name = f"{scope}.mqr4.down_proj.down_proj_dynamic_a8"
+        operations.extend((
+            {
+                "name": state_name,
+                "engine": "dma",
+                "opcode": "COPY_1D",
+                "depends_on": [up_terminal],
+            },
+            {
+                "name": dynamic_name,
+                "engine": "complex",
+                "opcode": "DYNAMIC_A8",
+                "depends_on": [state_name],
+            },
+        ))
+
+        self.assertTrue(
+            full_token._overlap_mqr4_down_state_with_swiglu(
+                operations, layer
+            )
+        )
+        by_name = {operation["name"]: operation for operation in operations}
+        self.assertLess(
+            operations.index(by_name[state_name]),
+            operations.index(by_name[chain_names[0]]),
+        )
+        for index, name in enumerate(chain_names):
+            self.assertNotIn("ordered", by_name[name].get("flags", {}))
+            self.assertEqual(
+                by_name[name]["depends_on"],
+                [up_terminal if index == 0 else chain_names[index - 1]],
+            )
+        self.assertEqual(
+            by_name[dynamic_name]["depends_on"],
+            [state_name, chain_names[-1]],
+        )
+
     def test_projection_input_does_not_overlap_awq_parameter_buffers(self) -> None:
         input_start = vertical.Q_PROJ_INPUT_L1
         input_stop = input_start + vertical.QWEN25_HIDDEN

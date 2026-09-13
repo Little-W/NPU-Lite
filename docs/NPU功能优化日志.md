@@ -4653,3 +4653,14 @@ RTL 仅增加一个 `ST_QACT_LUT_PRELOAD` 配置阶段。最初实现把响应�
   `09619e6833a13ac2b4ed0a624eb8d2105c418e904fe9551bf83dd7c60b6a2b98`。该 MQR4 v20 包已经
   被开放三轮语义门禁判负，因此本结果只证明硬件/CModel 的数值与性能路径，不构成长对话功能
   验收。
+
+## 2026-09-14：SwiGLU Event 链允许 down 状态 DMA 并行
+
+- 编译器把每层 19 组 `ACT`/`MUL_RESCALE` 的全局 `ordered` 屏障替换为显式 Event 链，并将
+  down projection 的 64 B Dynamic-A8 状态 DMA 移到链首。down `DYNAMIC_A8` 同时等待状态
+  DMA 与最后一个 SwiGLU tile，因而保持数据依赖且允许 DMA/Complex 并行。
+- 转换只接受完整的 19 对连续序列，并检查 opcode、原始 ordered 标志、up terminal 依赖、
+  state 位置和 down Dynamic-A8 依赖；不匹配时直接拒绝生成。远端完整编译器测试 15/15 通过。
+- 完整 position-0 CModel 输出逐字节不变，周期从 36,728,607 降为 **36,728,583**。每层只
+  节省 1 cycle，证明 64 B 状态预取不是当前主要瓶颈；该结构作为后续较大块预取或融合
+  `SiLU×up→Dynamic-A8` 的依赖基础保留，不宣称达成新的吞吐门槛。

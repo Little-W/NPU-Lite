@@ -787,3 +787,23 @@ DDR timing 估算活跃比例已经超过 90%，整 token 的有效 payload 比�
 计算，还需从当前墙钟回收约 **639,176 cycle** 才能达到严格 payload 门槛。下一优先项是融合
 每层 19 组 SiLU+QMUL 和后续 Dynamic-A8，或让这些 Complex 尾部与下一笔 DDR 读取继续重叠。
 本节使用的 v20 token 只作为确定性性能载荷，其开放三轮语义已经判负。
+
+## 39. SwiGLU 显式事件链与 down 状态并行预取
+
+原静态图把每层 19 组 `ACT`/`MUL_RESCALE` 全部标为 `ordered`，使它们成为全局调度
+屏障。编译器现仅在识别出完整、连续且形状固定的 SwiGLU 序列时，将这 38 条命令改写为
+逐任务 Event 依赖链；同时把 down projection 的 64 B Dynamic-A8 状态搬运移到链首，令
+DMA 与 SwiGLU Complex 流水并行。最后一条 `MUL_RESCALE` 与状态 DMA 在 down
+`DYNAMIC_A8` 处双依赖汇合。转换采用 fail-closed 检查，任何 opcode、tile 数、相邻关系或
+原始依赖不匹配都会拒绝导出，普通 ordered 语义保持不变。
+
+远端完整编译器测试 **15/15** 通过。1 MiB L1、80,797-command 的 position-0 CModel
+输出 token 保持 `99771`，完整输出镜像 SHA-256 仍为
+`09619e6833a13ac2b4ed0a624eb8d2105c418e904fe9551bf83dd7c60b6a2b98`。总周期由
+36,728,607 降为 **36,728,583**，仅减少 **24 cycle（每层 1 cycle，0.000065%）**；DDR
+读取保持 259,843,904 B，严格 payload 利用率只由 88.43376% 增至 **88.43382%**。
+
+该实验验证了显式 Event 链可以解除 DMA/Complex 的全局屏障，且不改变数值；但 64 B 状态
+本身不是性能瓶颈，绝不能把这 24 cycle 解释为有效闭合性能缺口。后续要回收每层约 12.9k
+cycle 的 SwiGLU 空档，必须融合 `SiLU×up→Dynamic-A8` 的中间读写，或在该窗口预取更大的
+安全数据块。带 DDR timing 的 SoC 结果仍以正在运行的完整数值 token 为准。

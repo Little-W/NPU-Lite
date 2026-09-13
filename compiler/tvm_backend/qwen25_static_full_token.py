@@ -2193,6 +2193,7 @@ def _replace_layer_linears_with_mqr4(
             previous_prefix=f"full.layer{layer}.mqr4.{previous}.",
             next_prefix=f"full.layer{layer}.mqr4.{current}.",
         )
+    _overlap_mqr4_down_state_with_swiglu(result, layer)
     referenced_tensors: set[str] = set()
     for operation in result:
         referenced_tensors.update(_referenced_names(operation.get("fields", {})))
@@ -2369,6 +2370,107 @@ def _overlap_mqr4_linear_prefetch(
         if operation.get("name") == release_name
     )
     operations[release_index + 1:release_index + 1] = prefetch
+    return True
+
+
+def _overlap_mqr4_down_state_with_swiglu(
+    operations: list[dict[str, Any]], layer: int
+) -> bool:
+    """Load the down-projection A8 state while SwiGLU is running.
+
+    The 64-byte MQR4 state image occupies a dedicated L1 range and is dead for
+    the up projection once its final output DMA retires.  The legacy vertical
+    slice marked every ACT/MUL_RESCALE tile ``ordered``; those global barriers
+    made the independent down-state DMA wait for all 38 Complex commands.
+
+    Replace only this known Complex sequence with explicit event edges.  The
+    first ACT and the state DMA both wait for the up-projection terminal, each
+    later ACT/MUL waits for the preceding Complex tile, and DYNAMIC_A8 joins
+    the completed state load with the final SwiGLU tile.  This preserves the
+    exact data order while allowing DMA and Complex to execute concurrently.
+    """
+
+    scope = f"full.layer{layer}"
+    expected_names: list[str] = []
+    for start in range(0, 4864, 256):
+        expected_names.extend((
+            f"{scope}.ffn.silu.{start}",
+            f"{scope}.ffn.swiglu.{start}",
+        ))
+    by_name = {
+        str(operation.get("name", "")): operation
+        for operation in operations
+    }
+    if not all(name in by_name for name in expected_names):
+        return False
+
+    state_name = f"{scope}.mqr4.down_proj.down_proj_dma_state"
+    dynamic_name = f"{scope}.mqr4.down_proj.down_proj_dynamic_a8"
+    if state_name not in by_name or dynamic_name not in by_name:
+        return False
+
+    chain = [by_name[name] for name in expected_names]
+    chain_indices = [operations.index(operation) for operation in chain]
+    state = by_name[state_name]
+    dynamic = by_name[dynamic_name]
+    state_index = operations.index(state)
+    if chain_indices != list(
+        range(chain_indices[0], chain_indices[0] + len(chain))
+    ):
+        raise Qwen25StaticFullTokenError(
+            f"layer{layer} SwiGLU sequence is not contiguous"
+        )
+    if state_index != chain_indices[-1] + 1:
+        raise Qwen25StaticFullTokenError(
+            f"layer{layer} down state does not immediately follow SwiGLU"
+        )
+    if state.get("engine") != "dma" or state.get("opcode") != "COPY_1D":
+        raise Qwen25StaticFullTokenError(
+            f"layer{layer} down state is not a DMA COPY_1D"
+        )
+    if (dynamic.get("engine") != "complex"
+            or dynamic.get("opcode") != "DYNAMIC_A8"):
+        raise Qwen25StaticFullTokenError(
+            f"layer{layer} down dynamic quantizer is not DYNAMIC_A8"
+        )
+
+    state_dependencies = list(state.get("depends_on", []))
+    if len(state_dependencies) != 1:
+        raise Qwen25StaticFullTokenError(
+            f"layer{layer} down state must have one up-projection dependency"
+        )
+    up_terminal = str(state_dependencies[0])
+    for index, operation in enumerate(chain):
+        expected_opcode = "ACT" if index % 2 == 0 else "MUL_RESCALE"
+        if (operation.get("engine") != "complex"
+                or operation.get("opcode") != expected_opcode):
+            raise Qwen25StaticFullTokenError(
+                f"layer{layer} malformed SwiGLU operation "
+                f"{operation.get('name')}"
+            )
+        flags = dict(operation.get("flags", {}))
+        if not flags.pop("ordered", False):
+            raise Qwen25StaticFullTokenError(
+                f"layer{layer} SwiGLU operation is not an ordered baseline"
+            )
+        if flags:
+            operation["flags"] = flags
+        else:
+            operation.pop("flags", None)
+        operation["depends_on"] = [
+            up_terminal if index == 0 else expected_names[index - 1]
+        ]
+
+    dynamic_dependencies = list(dynamic.get("depends_on", []))
+    if dynamic_dependencies != [state_name]:
+        raise Qwen25StaticFullTokenError(
+            f"layer{layer} down DYNAMIC_A8 has an unexpected dependency"
+        )
+    dynamic["depends_on"] = [state_name, expected_names[-1]]
+
+    operations.pop(state_index)
+    first_chain_index = operations.index(chain[0])
+    operations.insert(first_chain_index, state)
     return True
 
 
