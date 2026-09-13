@@ -273,7 +273,8 @@ static void ts_matrix_update_psum_state(
 static int ts_opcode_valid(npu_engine_t engine, uint8_t opcode)
 {
     if (engine == NPU_ENGINE_CONTROL) {
-        return opcode <= NPU_CTRL_SET_KV_WINDOW;
+        return opcode <= NPU_CTRL_SET_KV_WINDOW ||
+               opcode == NPU_CTRL_EVENT_REARM_RANGE;
     }
     if (engine == NPU_ENGINE_DMA) {
         return (opcode >= NPU_DMA_COPY_1D &&
@@ -595,7 +596,8 @@ static void ts_finish_commits(npu_ts_cycle_t *model)
         if (!ts_event_none(signal) &&
             !(task->cmd.inline_format != 0u &&
               task->cmd.engine == NPU_ENGINE_CONTROL &&
-              task->cmd.opcode == NPU_CTRL_EVENT_REARM) &&
+              (task->cmd.opcode == NPU_CTRL_EVENT_REARM ||
+               task->cmd.opcode == NPU_CTRL_EVENT_REARM_RANGE)) &&
             signal.id < NPU_TS_EVENT_COUNT) {
             npu_ts_event_entry_t *event = &model->event[signal.id];
 
@@ -809,6 +811,20 @@ static int ts_cmd_event_resources_valid(
         }
         return ts_event_none(signal);
     }
+    if (cmd->engine == NPU_ENGINE_CONTROL &&
+        cmd->opcode == NPU_CTRL_EVENT_REARM_RANGE) {
+        if (cmd->inline_format == 0u || ts_event_none(signal) ||
+            signal.id >= NPU_TS_EVENT_COUNT) {
+            return 0;
+        }
+        for (index = 0u; index <= signal.id; index++) {
+            if (!ts_event_terminal(model->event[index].state) ||
+                model->event[index].waiter_count != 0u) {
+                return 0;
+            }
+        }
+        return 1;
+    }
     if (!ts_event_none(signal)) {
         if (signal.id >= NPU_TS_EVENT_COUNT ||
             model->event[signal.id].state != NPU_TS_EVENT_FREE ||
@@ -849,7 +865,8 @@ static void ts_cmd_event_resources_apply(
     if (!ts_event_none(signal) &&
         !(task->cmd.inline_format != 0u &&
           task->cmd.engine == NPU_ENGINE_CONTROL &&
-          task->cmd.opcode == NPU_CTRL_EVENT_REARM)) {
+          (task->cmd.opcode == NPU_CTRL_EVENT_REARM ||
+           task->cmd.opcode == NPU_CTRL_EVENT_REARM_RANGE))) {
         npu_ts_event_entry_t *event = &model->event[signal.id];
 
         event->state = NPU_TS_EVENT_RESERVED;
@@ -1517,6 +1534,12 @@ static void ts_execute_control_ready(npu_ts_cycle_t *model,
                        0u, 0u, 0u, 0u);
         return;
     }
+    if (task->cmd.opcode == NPU_CTRL_EVENT_REARM_RANGE) {
+        task->state = NPU_TS_TASK_RUNNING;
+        task->start_cycle = model->cycle;
+        task->progress = 0u;
+        return;
+    }
     if (task->cmd.opcode == NPU_CTRL_GLOBAL_FENCE) {
         uint8_t status;
 
@@ -1548,8 +1571,41 @@ static void ts_run_control_fences(
 
         if (task->valid == 0u ||
             task->state != NPU_TS_TASK_RUNNING ||
-            task->cmd.engine != NPU_ENGINE_CONTROL ||
-            task->cmd.opcode != NPU_CTRL_GLOBAL_FENCE) {
+            task->cmd.engine != NPU_ENGINE_CONTROL) {
+            continue;
+        }
+        if (task->cmd.opcode == NPU_CTRL_EVENT_REARM_RANGE) {
+            uint32_t event_id = (uint32_t)task->progress;
+            npu_ts_event_entry_t *event;
+
+            if (event_id > task->request.desc.control.target.id ||
+                event_id >= NPU_TS_EVENT_COUNT) {
+                ts_mark_commit(model, (uint8_t)index,
+                               NPU_STATUS_BAD_DESC,
+                               0u, 0u, 0u, 0u);
+                continue;
+            }
+            event = &model->event[event_id];
+            if (!ts_event_terminal(event->state) ||
+                event->waiter_count != 0u) {
+                ts_mark_commit(model, (uint8_t)index,
+                               NPU_STATUS_BAD_DESC,
+                               0u, 0u, 0u, 0u);
+                continue;
+            }
+            event->state = NPU_TS_EVENT_FREE;
+            event->generation = (uint8_t)((event->generation + 1u) & 0x0fu);
+            event->producer_task_id = 0u;
+            event->error_status = NPU_STATUS_SUCCESS;
+            task->progress++;
+            if (event_id == task->request.desc.control.target.id) {
+                ts_mark_commit(model, (uint8_t)index,
+                               NPU_STATUS_SUCCESS,
+                               0u, 0u, 0u, 0u);
+            }
+            continue;
+        }
+        if (task->cmd.opcode != NPU_CTRL_GLOBAL_FENCE) {
             continue;
         }
         if (ts_fence_result(

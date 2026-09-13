@@ -148,7 +148,8 @@ typedef enum {
     NPU_CTRL_EVENT_JOIN = 0x03,
     NPU_CTRL_GLOBAL_FENCE = 0x04,
     NPU_CTRL_SET_WEIGHT_WINDOW = 0x05,
-    NPU_CTRL_SET_KV_WINDOW = 0x06
+    NPU_CTRL_SET_KV_WINDOW = 0x06,
+    NPU_CTRL_EVENT_REARM_RANGE = 0x08
 } npu_control_opcode_t;
 
 typedef enum {

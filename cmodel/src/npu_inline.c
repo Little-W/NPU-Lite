@@ -57,7 +57,8 @@ enum {
     NPU_CMD_OPCODE_MATRIX_MQR4_GEMM = 48,
     NPU_CMD_OPCODE_COMPLEX_ONLINE_SOFTMAX_PV = 49,
     NPU_CMD_OPCODE_COMPLEX_DYNAMIC_A8 = 50,
-    NPU_CMD_OPCODE_COMPLEX_FP32_MUL_SCALE = 51
+    NPU_CMD_OPCODE_COMPLEX_FP32_MUL_SCALE = 51,
+    NPU_CMD_OPCODE_EVENT_REARM_RANGE = 52
 };
 
 static uint64_t npu_inline_mask(uint32_t width)
@@ -350,6 +351,10 @@ static npu_status_t npu_inline_decode_control(
         request->desc.control.target.id = cmd->signal_event.id;
         request->desc.control.target.generation =
             (uint8_t)((cmd->signal_event.generation + 1u) & 0x0fu);
+    } else if (cmd->opcode == NPU_CTRL_EVENT_REARM_RANGE) {
+        request->desc.control.event0.id = 0u;
+        request->desc.control.event0.generation = 0u;
+        request->desc.control.target = cmd->signal_event;
     }
 
     if (npu_inline_bits(cmd, 0u, 64u) != 0u ||
@@ -374,7 +379,8 @@ static npu_status_t npu_inline_decode_control(
         return NPU_STATUS_BAD_DESC;
     }
     if ((cmd->opcode == NPU_CTRL_EVENT_SIGNAL ||
-         cmd->opcode == NPU_CTRL_EVENT_REARM) &&
+         cmd->opcode == NPU_CTRL_EVENT_REARM ||
+         cmd->opcode == NPU_CTRL_EVENT_REARM_RANGE) &&
         cmd->signal_event.id == 0xffu) {
         return NPU_STATUS_BAD_DESC;
     }
@@ -2001,10 +2007,13 @@ int npu_inline_opcode_decode(uint8_t opcode_field,
                              uint8_t *opcode)
 {
     if (engine == (npu_engine_t *)0 || opcode == (uint8_t *)0 ||
-        opcode_field > NPU_CMD_OPCODE_COMPLEX_FP32_MUL_SCALE) {
+        opcode_field > NPU_CMD_OPCODE_EVENT_REARM_RANGE) {
         return 0;
     }
-    if (opcode_field == NPU_CMD_OPCODE_COMPLEX_FP32_MUL_SCALE) {
+    if (opcode_field == NPU_CMD_OPCODE_EVENT_REARM_RANGE) {
+        *engine = NPU_ENGINE_CONTROL;
+        *opcode = NPU_CTRL_EVENT_REARM_RANGE;
+    } else if (opcode_field == NPU_CMD_OPCODE_COMPLEX_FP32_MUL_SCALE) {
         *engine = NPU_ENGINE_COMPLEX;
         *opcode = NPU_COMPLEX_FP32_MUL_SCALE;
     } else if (opcode_field == NPU_CMD_OPCODE_COMPLEX_DYNAMIC_A8) {
@@ -2116,6 +2125,11 @@ int npu_inline_opcode_encode(npu_engine_t engine,
     if (engine == NPU_ENGINE_CONTROL &&
         opcode == NPU_CTRL_SET_KV_WINDOW) {
         *opcode_field = NPU_CMD_OPCODE_SET_KV_WINDOW;
+        return 1;
+    }
+    if (engine == NPU_ENGINE_CONTROL &&
+        opcode == NPU_CTRL_EVENT_REARM_RANGE) {
+        *opcode_field = NPU_CMD_OPCODE_EVENT_REARM_RANGE;
         return 1;
     }
     if (engine == NPU_ENGINE_CONTROL &&

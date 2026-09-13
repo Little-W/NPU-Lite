@@ -85,9 +85,9 @@ class CommandTests(unittest.TestCase):
             )),
             16,
         )
-        with self.assertRaisesRegex(npu_assembler.CompileError, "0..51"):
+        with self.assertRaisesRegex(npu_assembler.CompileError, "0..52"):
             npu_assembler.encode_command128(
-                0, 1, 52, 1, 0, 0, "none", "none", "none"
+                0, 1, 53, 1, 0, 0, "none", "none", "none"
             )
         self.assertEqual(
             len(npu_assembler.encode_command128(
@@ -447,7 +447,7 @@ class AssemblerTests(unittest.TestCase):
 
     def test_direct_gemm_encodes_reconfigurable_m1_shape(self) -> None:
         tensors = {
-            "a": {"addr": 0x40, "space": "l1", "dtype": "int4"},
+            "a": {"addr": 0x40, "space": "l1", "dtype": "int8"},
             "b": {"addr": 0x80, "space": "l1", "dtype": "int4"},
             "c": {"addr": 0xC0, "space": "l1", "dtype": "int32"},
         }
@@ -460,11 +460,12 @@ class AssemblerTests(unittest.TestCase):
                 "k": 496,
                 "compact_a": True,
                 "compact_c": True,
+                "b_int4": True,
             },
             tensors,
             "direct",
         )
-        self.assertEqual(dtype, 0)
+        self.assertEqual(dtype, 1)
         self.assertEqual((payload >> 32) & 0x3F, 0)
         self.assertEqual((payload >> 26) & 0x3F, 15)
         self.assertEqual((payload >> 12) & 0x3FFF, 495)
@@ -480,11 +481,11 @@ class AssemblerTests(unittest.TestCase):
                 tensors,
                 "direct",
             )
-        with self.assertRaisesRegex(npu_assembler.CompileError, "1..511"):
+        with self.assertRaisesRegex(npu_assembler.CompileError, "1..4864"):
             npu_assembler.encode_matrix_payload(
                 "DIRECT_GEMM",
                 {"src0": "a", "src1": "b", "dst": "c"},
-                {"m": 1, "n": 16, "k": 512},
+                {"m": 1, "n": 16, "k": 4865},
                 tensors,
                 "direct",
             )
@@ -682,6 +683,49 @@ class AssemblerTests(unittest.TestCase):
         self.assertEqual((high >> 32) & 0xFFFF, 0xFFFF)
         document["operations"][1]["wait_events"] = [3]
         with self.assertRaisesRegex(npu_assembler.CompileError, "has no waits"):
+            npu_assembler.compile_document(document)
+
+    def test_control_event_rearm_range_recycles_dense_pool(self) -> None:
+        document = {
+            "schema_version": 1,
+            "target": {"command_format": npu_assembler.COMMAND_FORMAT},
+            "tensors": {},
+            "operations": [
+                *[
+                    {
+                        "name": f"produce_{event}",
+                        "engine": "control",
+                        "opcode": "EVENT_SIGNAL",
+                        "signal_event": event,
+                        "fields": {"control": {}},
+                    }
+                    for event in range(4)
+                ],
+                {
+                    "name": "rearm_range",
+                    "engine": "control",
+                    "opcode": "EVENT_REARM_RANGE",
+                    "signal_event": 3,
+                    "fields": {"control": {}},
+                },
+                {
+                    "name": "reuse_0",
+                    "engine": "control",
+                    "opcode": "EVENT_SIGNAL",
+                    "signal_event": 0,
+                    "fields": {"control": {}},
+                },
+            ],
+        }
+        operations, _commands = npu_assembler.compile_document(document)
+        low, high = struct.unpack("<QQ", operations[4].command)
+        self.assertEqual(low, 0)
+        self.assertEqual((high >> 58) & 0x3F, 52)
+        self.assertEqual((high >> 24) & 0xFF, 3)
+        del document["operations"][1]
+        with self.assertRaisesRegex(
+            npu_assembler.CompileError, "earlier producer of event ID 1"
+        ):
             npu_assembler.compile_document(document)
 
     def test_control_weight_window_encodes_ordered_static_switch(self) -> None:

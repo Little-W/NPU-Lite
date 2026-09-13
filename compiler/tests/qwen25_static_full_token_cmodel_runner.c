@@ -21,6 +21,7 @@
 #define CMD_BYTES 16u
 #define SET_WEIGHT_WINDOW_OPCODE 44u
 #define EVENT_REARM_OPCODE 2u
+#define EVENT_REARM_RANGE_OPCODE 52u
 
 static uint8_t *read_file(const char *path, size_t *bytes)
 {
@@ -247,7 +248,8 @@ int main(int argc, char **argv)
                 (size_t)(command_start + index) * CMD_BYTES;
             uint32_t opcode = opcode_field(command);
             if (opcode == SET_WEIGHT_WINDOW_OPCODE ||
-                opcode == EVENT_REARM_OPCODE) {
+                opcode == EVENT_REARM_OPCODE ||
+                opcode == EVENT_REARM_RANGE_OPCODE) {
                 batch = index == 0u ? 1u : index;
                 break;
             }

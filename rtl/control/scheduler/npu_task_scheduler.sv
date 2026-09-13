@@ -524,10 +524,23 @@ module npu_task_scheduler #(
   logic control_rearm_eval_entry_valid;
   logic control_rearm_eval_success;
   logic control_rearm_busy;
+  logic control_rearm_range_active_q;
+  logic [7:0] control_rearm_range_next_q;
+  logic [7:0] control_rearm_range_last_q;
+  logic [TASK_IDX_W-1:0] control_rearm_range_slot_q;
+  logic [11:0] control_rearm_range_command_id_q;
+  logic control_rearm_range_eval_valid_q;
+  logic [TASK_IDX_W-1:0] control_rearm_range_eval_slot_q;
+  logic [11:0] control_rearm_range_eval_command_id_q;
+  logic [7:0] control_rearm_range_eval_id_q;
+  logic [6:0] control_rearm_range_eval_entry_q;
+  logic control_rearm_range_rsp;
+  logic control_rearm_range_success;
 
   typedef enum logic [2:0] {
     EVENT_READ3_NONE,
     EVENT_READ3_REARM,
+    EVENT_READ3_REARM_RANGE,
     EVENT_READ3_CTL_INITIAL,
     EVENT_READ3_CTL_POLL
   } event_read3_kind_e;
@@ -565,7 +578,8 @@ module npu_task_scheduler #(
   assign cmd_signal       = npu_cmd_signal(cfe_cmd_i);
   assign cmd_is_inline_rearm =
     (cmd_engine == NPU_ENGINE_CONTROL) &&
-    (cmd_opcode == NPU_OPCODE_EVENT_REARM);
+    ((cmd_opcode == NPU_OPCODE_EVENT_REARM) ||
+     (cmd_opcode == NPU_OPCODE_EVENT_REARM_RANGE));
 
   /*
    * Command admission and dispatch preparation share one descriptor builder.
@@ -1087,6 +1101,16 @@ module npu_task_scheduler #(
          NPU_OPCODE_EVENT_REARM)) begin
       event_read3_kind_d = EVENT_READ3_REARM;
       event_read3_ref_d = control_rearm_current_ref;
+    end else if (!abort_i && control_exec_task_valid &&
+                 (task_opcode_q[control_exec_slot_q] ==
+                  NPU_OPCODE_EVENT_REARM_RANGE)) begin
+      event_read3_kind_d = EVENT_READ3_REARM_RANGE;
+      event_read3_ref_d = 12'd0;
+    end else if (!abort_i && control_rearm_range_active_q &&
+                 (control_rearm_range_next_q <=
+                  control_rearm_range_last_q)) begin
+      event_read3_kind_d = EVENT_READ3_REARM_RANGE;
+      event_read3_ref_d = {4'd0, control_rearm_range_next_q};
     end else if (!abort_i && axi_ctl_valid_i && axi_ctl_ready_o &&
                  (axi_ctl_op_i == NPU_CTL_WAIT) &&
                  !(|axi_ctl_arg0_i[63:8]) &&
@@ -1120,6 +1144,11 @@ module npu_task_scheduler #(
       event_read3_ref_q <= NPU_EVENT_NONE;
       event_read3_rearm_slot_q <= '0;
       event_read3_rearm_command_id_q <= 12'd0;
+      control_rearm_range_eval_valid_q <= 1'b0;
+      control_rearm_range_eval_slot_q <= '0;
+      control_rearm_range_eval_command_id_q <= 12'd0;
+      control_rearm_range_eval_id_q <= 8'hff;
+      control_rearm_range_eval_entry_q <= 7'd0;
       ctl_event_eval_valid_q <= 1'b0;
       ctl_event_eval_kind_q <= EVENT_READ3_NONE;
       ctl_event_eval_ref_q <= NPU_EVENT_NONE;
@@ -1129,6 +1158,11 @@ module npu_task_scheduler #(
     end else if (abort_i) begin
       event_read3_kind_q <= EVENT_READ3_NONE;
       event_read3_ref_q <= NPU_EVENT_NONE;
+      control_rearm_range_eval_valid_q <= 1'b0;
+      control_rearm_range_eval_slot_q <= '0;
+      control_rearm_range_eval_command_id_q <= 12'd0;
+      control_rearm_range_eval_id_q <= 8'hff;
+      control_rearm_range_eval_entry_q <= 7'd0;
       ctl_event_eval_valid_q <= 1'b0;
       ctl_event_eval_kind_q <= EVENT_READ3_NONE;
       ctl_event_eval_ref_q <= NPU_EVENT_NONE;
@@ -1138,6 +1172,7 @@ module npu_task_scheduler #(
     end else begin
       event_read3_kind_q <= event_read3_valid
                           ? event_read3_kind_d : EVENT_READ3_NONE;
+      control_rearm_range_eval_valid_q <= 1'b0;
       ctl_event_eval_valid_q <= 1'b0;
       if (event_read3_valid)
         event_read3_ref_q <= event_read3_ref_d;
@@ -1149,12 +1184,33 @@ module npu_task_scheduler #(
         ctl_event_eval_ref_q <= event_read3_ref_q;
         ctl_event_eval_data_q <= event_read3_data;
       end
+      if (event_read3_rsp_valid &&
+          (event_read3_kind_q == EVENT_READ3_REARM_RANGE)) begin
+        control_rearm_range_eval_valid_q <= 1'b1;
+        control_rearm_range_eval_slot_q <= event_read3_rearm_slot_q;
+        control_rearm_range_eval_command_id_q <=
+          event_read3_rearm_command_id_q;
+        control_rearm_range_eval_id_q <= event_read3_ref_q[7:0];
+        control_rearm_range_eval_entry_q <= event_read3_data[6:0];
+      end
       if (axi_ctl_cancel_i && ctl_active_q)
         ctl_event_eval_valid_q <= 1'b0;
       if (event_read3_kind_d == EVENT_READ3_REARM) begin
         event_read3_rearm_slot_q <= control_exec_slot_q;
         event_read3_rearm_command_id_q <=
           task_command_id_q[control_exec_slot_q];
+      end else if (event_read3_kind_d == EVENT_READ3_REARM_RANGE) begin
+        if (control_exec_task_valid &&
+            (task_opcode_q[control_exec_slot_q] ==
+             NPU_OPCODE_EVENT_REARM_RANGE)) begin
+          event_read3_rearm_slot_q <= control_exec_slot_q;
+          event_read3_rearm_command_id_q <=
+            task_command_id_q[control_exec_slot_q];
+        end else begin
+          event_read3_rearm_slot_q <= control_rearm_range_slot_q;
+          event_read3_rearm_command_id_q <=
+            control_rearm_range_command_id_q;
+        end
       end
       event_query_cmd_capture_match_q <= 1'b0;
       if (event_read4_valid) begin
@@ -1216,8 +1272,22 @@ module npu_task_scheduler #(
 
   assign control_rearm_busy =
     control_rearm_eval_valid_q ||
+    control_rearm_range_active_q ||
+    control_rearm_range_rsp ||
     ((event_read3_kind_q == EVENT_READ3_REARM) &&
      event_read3_rsp_valid);
+
+  assign control_rearm_range_rsp =
+    control_rearm_range_eval_valid_q;
+  assign control_rearm_range_success =
+    control_rearm_range_rsp &&
+    ((control_rearm_range_eval_entry_q[2:0] == NPU_EVENT_SUCCESS) ||
+     (control_rearm_range_eval_entry_q[2:0] == NPU_EVENT_ERROR)) &&
+    (task_state_q[control_rearm_range_eval_slot_q] == NPU_TASK_RUNNING) &&
+    (task_command_id_q[control_rearm_range_eval_slot_q] ==
+     control_rearm_range_eval_command_id_q) &&
+    !event_has_live_waiter({control_rearm_range_eval_entry_q[6:3],
+                            control_rearm_range_eval_id_q});
 
   always_comb begin
     control_rearm_eval_entry_valid =
@@ -1273,6 +1343,16 @@ module npu_task_scheduler #(
         NPU_EVENT_FREE
       };
       event_write_rearm_grant = 1'b1;
+    end else if (control_rearm_range_success) begin
+      event_write_valid = 1'b1;
+      event_write_addr =
+        EVENT_ADDR_W'(control_rearm_range_eval_id_q);
+      event_write_data = {
+        12'd0,
+        control_rearm_range_eval_entry_q[6:3] + 1'b1,
+        NPU_EVENT_FREE
+      };
+      event_write_rearm_grant = 1'b1;
     end else if (event_publish_pending_valid_q) begin
       event_write_valid = 1'b1;
       event_write_addr = EVENT_ADDR_W'(
@@ -1286,6 +1366,41 @@ module npu_task_scheduler #(
           ? NPU_EVENT_SUCCESS : NPU_EVENT_ERROR
       };
       event_write_publish_grant = 1'b1;
+    end
+  end
+
+  always_ff @(posedge clk_i or negedge reset_n) begin
+    if (!reset_n || abort_i) begin
+      control_rearm_range_active_q <= 1'b0;
+      control_rearm_range_next_q <= 8'd0;
+      control_rearm_range_last_q <= 8'd0;
+      control_rearm_range_slot_q <= '0;
+      control_rearm_range_command_id_q <= 12'd0;
+    end else begin
+      if (control_exec_task_valid &&
+          (task_opcode_q[control_exec_slot_q] ==
+           NPU_OPCODE_EVENT_REARM_RANGE)) begin
+        control_rearm_range_active_q <= 1'b1;
+        control_rearm_range_next_q <= 8'd1;
+        control_rearm_range_last_q <=
+          task_signal_q[control_exec_slot_q][7:0];
+        control_rearm_range_slot_q <= control_exec_slot_q;
+        control_rearm_range_command_id_q <=
+          task_command_id_q[control_exec_slot_q];
+      end else if (control_rearm_range_active_q &&
+                   (event_read3_kind_d == EVENT_READ3_REARM_RANGE) &&
+                   (control_rearm_range_next_q <=
+                    control_rearm_range_last_q)) begin
+        control_rearm_range_next_q <= control_rearm_range_next_q + 1'b1;
+      end
+
+      if (control_rearm_range_rsp &&
+          (!control_rearm_range_success ||
+           (event_write_rearm_grant &&
+            (control_rearm_range_eval_id_q ==
+             control_rearm_range_last_q)))) begin
+        control_rearm_range_active_q <= 1'b0;
+      end
     end
   end
 
@@ -1635,8 +1750,10 @@ module npu_task_scheduler #(
       (task_state_q[control_exec_slot_q] == NPU_TASK_READY) &&
       (task_engine_q[control_exec_slot_q] == NPU_ENGINE_CONTROL) &&
       !order_blocked[control_exec_slot_q] &&
-      !((task_opcode_q[control_exec_slot_q] ==
-         NPU_OPCODE_EVENT_REARM) && control_rearm_busy);
+      !(((task_opcode_q[control_exec_slot_q] ==
+          NPU_OPCODE_EVENT_REARM) ||
+         (task_opcode_q[control_exec_slot_q] ==
+          NPU_OPCODE_EVENT_REARM_RANGE)) && control_rearm_busy);
   end
 
   always_ff @(posedge clk_i or negedge reset_n) begin
@@ -2658,8 +2775,10 @@ module npu_task_scheduler #(
       end
 
       if (control_exec_task_valid && !abort_i) begin
-        if (task_opcode_q[control_exec_slot_q] ==
-            NPU_OPCODE_EVENT_REARM) begin
+        if ((task_opcode_q[control_exec_slot_q] ==
+             NPU_OPCODE_EVENT_REARM) ||
+            (task_opcode_q[control_exec_slot_q] ==
+             NPU_OPCODE_EVENT_REARM_RANGE)) begin
           task_state_q[control_exec_slot_q] <= NPU_TASK_RUNNING;
           task_notify_q[control_exec_slot_q] <= 1'b0;
         end else begin
@@ -2690,6 +2809,32 @@ module npu_task_scheduler #(
           task_error_stage_q[control_rearm_eval_slot_q] <= 3'd0;
           task_state_q[control_rearm_eval_slot_q] <= NPU_TASK_SUCCESS;
           task_notify_q[control_rearm_eval_slot_q] <= 1'b1;
+        end
+      end
+
+      if (control_rearm_range_rsp &&
+          (task_state_q[control_rearm_range_eval_slot_q] ==
+           NPU_TASK_RUNNING) &&
+          (task_command_id_q[control_rearm_range_eval_slot_q] ==
+           control_rearm_range_eval_command_id_q)) begin
+        if (!control_rearm_range_success) begin
+`ifndef SYNTHESIS
+          task_status_q[control_rearm_range_eval_slot_q] <=
+            NPU_STATUS_BAD_DESC;
+`endif
+          task_error_stage_q[control_rearm_range_eval_slot_q] <= 3'd4;
+          task_state_q[control_rearm_range_eval_slot_q] <= NPU_TASK_ERROR;
+          task_notify_q[control_rearm_range_eval_slot_q] <= 1'b1;
+        end else if (event_write_rearm_grant &&
+                     (control_rearm_range_eval_id_q ==
+                      control_rearm_range_last_q)) begin
+`ifndef SYNTHESIS
+          task_status_q[control_rearm_range_eval_slot_q] <=
+            NPU_STATUS_SUCCESS;
+`endif
+          task_error_stage_q[control_rearm_range_eval_slot_q] <= 3'd0;
+          task_state_q[control_rearm_range_eval_slot_q] <= NPU_TASK_SUCCESS;
+          task_notify_q[control_rearm_range_eval_slot_q] <= 1'b1;
         end
       end
 

@@ -359,7 +359,7 @@ Qwen3-0.6B 的完整 next-token 参考工作可通过 `make qwen3-int8-test` 运
 | 81:80 | `dtype` | `0=int4`、`1=int8`、`2=int32`、`3=int16`；各 opcode 另行限制可用组合 |
 | 79:0 | `payload` | 当前操作的全部执行参数 |
 
-事件字段只保存 8-bit ID，不保存 generation。`EVENT_REARM` 把待重置的事件 ID 放在 `signal_event` 中，两个等待字段均为 `0xFF`；Event Table 在硬件内部更新 generation。
+事件字段只保存 8-bit ID，不保存 generation。`EVENT_REARM` 把待重置的事件 ID 放在 `signal_event` 中；`EVENT_REARM_RANGE` 把从 0 开始的稠密事件池末 ID 放在该字段中。两者的等待字段均为 `0xFF`，Event Table 在硬件内部更新 generation。
 
 直接提交低层 JSON IR 时，软件必须先确认该 Event ID 的旧生产者和全部等待者
 已经结束，再提交 `EVENT_REARM`；还要等 `EVENT_REARM` 完成后才能提交使用同一
@@ -367,7 +367,7 @@ ID 的新生产者。高层编译器会生成满足这一顺序要求的批次�
 
 ## 3. 操作码
 
-`opcode` 字段宽度为 6 bit。定义数值 0～47；31 和 48～63 未定义，汇编器、
+`opcode` 字段宽度为 6 bit。当前定义数值 0～52；53～63 未定义，汇编器、
 驱动和硬件均应拒绝。
 
 | 数值 | 名称 | 状态 |
@@ -420,6 +420,11 @@ ID 的新生产者。高层编译器会生成满足这一顺序要求的批次�
 | 45 | DMA_SCATTER_ND | P0，功能位开启；按 L1 UINT32 索引把连续记录写入 DDR |
 | 46 | SET_KV_WINDOW | P0，切换 16 MiB KV 窗口并形成静态程序屏障 |
 | 47 | MIXED_FMA | P0，INT32 容器为 binary32×2，INT16 容器为 binary16×8 |
+| 48 | MQR4_GEMM | P0，W4A8 外部描述符 Matrix 路径 |
+| 49 | ONLINE_SOFTMAX_PV | P0，外部描述符在线归约与 PV 累计 |
+| 50 | DYNAMIC_A8 | P0，外部描述符 per-token dynamic A8 |
+| 51 | FP32_MUL_SCALE | P0，无目的读取的 Matrix 尾处理缩放 |
+| 52 | EVENT_REARM_RANGE | P0，批量更新从 0 开始的稠密 Event 池 |
 
 DMA_GATHER_ND 和 DMA_SCATTER_ND 共用紧凑 payload：一个全局地址引用、L1
 UINT32 索引表、一个 L1 连续区、块数和每块字节数。Gather 按
@@ -652,12 +657,11 @@ LayerNorm 的 gamma 地址按 16 byte 保存。beta 必须位于 gamma 数据之
 - 同时处于使用期的依赖事件最多为 255 个。任务数超过 255 时，编译器按
   事件的最后一个使用者释放 Event ID，并在再次使用前插入
   `EVENT_REARM`。
-- 编译器在同一安全时点最多准备 8 个可再次使用的 Event ID，并连续生成
-  对应的 `EVENT_REARM`。运行时把连续的 EVENT_REARM 按 FIFO burst 容量
-  放入批次，不与普通执行指令混放。该批次的 `host_sync_before=1` 和
-  `host_sync_after=1`；运行时先确认上一批任务结束，再提交重置事件的
-  批次，确认该批次结束后才提交使用这些 ID 的新生产者。多个事件可在一次
-  FIXED burst 中完成准备，不需要为每个事件单独进行一次主机等待。
+- 通用动态事件分配仍可生成逐项 `EVENT_REARM`。静态完整模型把同一安全点
+  使用的 ID 稠密分配为 0～N，并生成一条 `EVENT_REARM_RANGE`；Program
+  Sequencer 在该命令前后排空窗口，硬件随后以一项/周期更新 Event Table。
+  后继生产者只在整个池完成换代后提交，因此不需要 255 条独立控制命令，
+  也不需要 CPU 逐项等待。
 
 这些检查的目的，是避免生成字段齐全但计算含义已经改变的指令。
 

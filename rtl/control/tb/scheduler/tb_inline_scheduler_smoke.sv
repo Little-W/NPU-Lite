@@ -540,6 +540,41 @@ module tb_inline_scheduler_smoke;
     ));
     wait (dut.kv_window_q == 4'd0);
 
+    /* A dense reusable Event pool is retired by one range command.  The
+     * scheduler must stream one Event-table entry per cycle and advance each
+     * generation exactly once without reserving the range header as a new
+     * signal Event. */
+    for (int unsigned event_index = 0; event_index < 4; event_index++) begin
+      event_command = make_command(
+        6'd1, 10'(10'h3d0 + event_index), NPU_DTYPE_INT8, 80'd0
+      );
+      event_command[95:88] = 8'(event_index);
+      submit(event_command);
+    end
+    wait ((dut.event_state_q[0] == NPU_EVENT_SUCCESS) &&
+          (dut.event_state_q[1] == NPU_EVENT_SUCCESS) &&
+          (dut.event_state_q[2] == NPU_EVENT_SUCCESS) &&
+          (dut.event_state_q[3] == NPU_EVENT_SUCCESS));
+    event_command = make_command(
+      6'd52, 10'h3d4, NPU_DTYPE_INT8, 80'd0
+    );
+    event_command[95:88] = 8'd3;
+    submit(event_command);
+    wait ((dut.event_state_q[0] == NPU_EVENT_FREE) &&
+          (dut.event_state_q[1] == NPU_EVENT_FREE) &&
+          (dut.event_state_q[2] == NPU_EVENT_FREE) &&
+          (dut.event_state_q[3] == NPU_EVENT_FREE));
+    if ((dut.event_generation_q[0] != 4'd1) ||
+        (dut.event_generation_q[1] != 4'd1) ||
+        (dut.event_generation_q[2] != 4'd1) ||
+        (dut.event_generation_q[3] != 4'd1)) begin
+      $fatal(1, "EVENT_REARM_RANGE did not advance the dense pool once");
+    end
+    reset_n = 1'b0;
+    repeat (4) @(posedge clk);
+    reset_n = 1'b1;
+    repeat (2) @(posedge clk);
+
     decode_cmd = make_command(
       6'd38, 10'h025, NPU_DTYPE_INT32, payload_for_opcode(6'd38)
     );

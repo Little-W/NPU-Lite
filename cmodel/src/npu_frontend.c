@@ -30,7 +30,8 @@ static int npu_frontend_descriptor_opcode_valid(
     uint8_t opcode)
 {
     if (engine == NPU_ENGINE_CONTROL) {
-        return opcode <= NPU_CTRL_SET_KV_WINDOW;
+        return opcode <= NPU_CTRL_SET_KV_WINDOW ||
+               opcode == NPU_CTRL_EVENT_REARM_RANGE;
     }
     if (engine == NPU_ENGINE_DMA) {
         return (opcode >= NPU_DMA_COPY_1D &&

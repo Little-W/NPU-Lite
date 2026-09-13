@@ -35,6 +35,7 @@ OPCODES = {
         "GLOBAL_FENCE": 0x04,
         "SET_WEIGHT_WINDOW": 0x05,
         "SET_KV_WINDOW": 0x06,
+        "EVENT_REARM_RANGE": 0x08,
     },
     "dma": {
         "COPY_1D": 0x20,
@@ -145,6 +146,7 @@ _OPCODE_NAMES = (
     ("complex", "ONLINE_SOFTMAX_PV"),
     ("complex", "DYNAMIC_A8"),
     ("complex", "FP32_MUL_SCALE"),
+    ("control", "EVENT_REARM_RANGE"),
 )
 OPCODE_FIELDS = {
     pair: opcode for opcode, pair in enumerate(_OPCODE_NAMES)
@@ -2564,11 +2566,11 @@ def allocate_dependency_events(
                 str(dependency_operation.get("engine", "")).lower()
                 == "control"
                 and str(dependency_operation.get("opcode", "")).upper()
-                == "EVENT_REARM"
+                in ("EVENT_REARM", "EVENT_REARM_RANGE")
             ):
                 raise fail(
                     f"operations[{index}].depends_on[{dep_index}]",
-                    "EVENT_REARM does not produce a dependency event",
+                    "event rearm commands do not produce dependency events",
                 )
             values.append(dependency)
             if dependency not in needed:
@@ -2591,19 +2593,26 @@ def allocate_dependency_events(
             if event != EVENT_NONE:
                 engine = str(operation.get("engine", "")).lower()
                 opcode = str(operation.get("opcode", "")).upper()
-                if engine == "control" and opcode == "EVENT_REARM":
-                    if event not in produced_events:
-                        raise fail(
-                            f"operations[{index}].signal_event",
-                            "EVENT_REARM requires an earlier producer of this event ID",
-                        )
-                    if event in rearmed_events:
-                        raise fail(
-                            f"operations[{index}].signal_event",
-                            "event ID was already rearmed and has no new producer",
-                        )
-                    rearmed_events.add(event)
-                    used_events.add(event)
+                if engine == "control" and opcode in (
+                    "EVENT_REARM", "EVENT_REARM_RANGE"
+                ):
+                    rearm_ids = (
+                        range(event + 1)
+                        if opcode == "EVENT_REARM_RANGE" else (event,)
+                    )
+                    for rearm_id in rearm_ids:
+                        if rearm_id not in produced_events:
+                            raise fail(
+                                f"operations[{index}].signal_event",
+                                f"{opcode} requires an earlier producer of event ID {rearm_id}",
+                            )
+                        if rearm_id in rearmed_events:
+                            raise fail(
+                                f"operations[{index}].signal_event",
+                                f"event ID {rearm_id} was already rearmed and has no new producer",
+                            )
+                        rearmed_events.add(rearm_id)
+                        used_events.add(rearm_id)
                     continue
                 if event in produced_events and event not in rearmed_events:
                     raise fail(
@@ -2788,16 +2797,18 @@ def compile_document(
                     location,
                     "EVENT_JOIN requires wait0, wait1, and signal event IDs",
                 )
-            if opcode_name in ("EVENT_SIGNAL", "EVENT_REARM") and (
+            if opcode_name in (
+                "EVENT_SIGNAL", "EVENT_REARM", "EVENT_REARM_RANGE"
+            ) and (
                 signal == EVENT_NONE
             ):
                 raise fail(location, f"{opcode_name} requires signal_event")
-            if opcode_name == "EVENT_REARM" and (
+            if opcode_name in ("EVENT_REARM", "EVENT_REARM_RANGE") and (
                 wait0 != EVENT_NONE or wait1 != EVENT_NONE
             ):
                 raise fail(
                     location,
-                    "EVENT_REARM carries its event ID in signal_event and has no waits",
+                    f"{opcode_name} carries its event ID in signal_event and has no waits",
                 )
         command = encode_command128(
             payload,

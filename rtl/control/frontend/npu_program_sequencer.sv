@@ -207,6 +207,8 @@ module npu_program_sequencer #(
     ((npu_cmd_opcode(command_buffer_q[buffer_read_ptr_q]) ==
       NPU_OPCODE_EVENT_REARM) ||
      (npu_cmd_opcode(command_buffer_q[buffer_read_ptr_q]) ==
+      NPU_OPCODE_EVENT_REARM_RANGE) ||
+     (npu_cmd_opcode(command_buffer_q[buffer_read_ptr_q]) ==
       NPU_OPCODE_SET_WEIGHT_WINDOW) ||
      (npu_cmd_opcode(command_buffer_q[buffer_read_ptr_q]) ==
       NPU_OPCODE_SET_KV_WINDOW));

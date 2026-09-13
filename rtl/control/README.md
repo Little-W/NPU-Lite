@@ -86,7 +86,7 @@ internal interface; bits 11 and 10 are always zero for an inline instruction.
 | `[81:80]` | `dtype` | `0=packed INT4`, `1=INT8`, `2=INT32`, `3=INT16` |
 | `[79:0]` | `payload` | Operation-specific inline parameters |
 
-The six-bit opcode has the following decode. Values 51 through 63 are illegal.
+The six-bit opcode has the following decode. Values 53 through 63 are illegal.
 
 | Values | Engine | Operations |
 | --- | --- | --- |
@@ -105,6 +105,8 @@ The six-bit opcode has the following decode. Values 51 through 63 are illegal.
 | 48 | Matrix | MQR4_GEMM v2, external 256-byte descriptor |
 | 49 | Complex | ONLINE_SOFTMAX_PV, external 256-byte descriptor |
 | 50 | Complex | DYNAMIC_A8, external 256-byte descriptor |
+| 51 | Complex | FP32_MUL_SCALE |
+| 52 | Control | EVENT_REARM_RANGE |
 
 GATHER_ND and SCATTER_ND are enabled and expand their shared indexed-record
 payload into opposite-direction DMA descriptors. Scatter reads packed records
@@ -200,6 +202,8 @@ therefore not carried in the instruction.
 - EVENT_JOIN combines two prior Events;
 - EVENT_REARM advances an Event to its next generation only after the old
   generation is terminal and its waiter count is zero;
+- EVENT_REARM_RANGE streams a dense pool from Event 0 through the inclusive
+  `signal_event` ID, checks each entry, and advances one generation per cycle;
 - GLOBAL_FENCE snapshots earlier selected-engine tasks when accepted.
 
 There can be one active task per engine. DMA, Matrix, Vector, and Complex use

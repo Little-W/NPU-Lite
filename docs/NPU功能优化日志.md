@@ -3934,3 +3934,28 @@ scheduler、driver、CModel 44 项以及 22 项编译器 focused 回归均通过
 转化为墙钟收益；达到 2.7 token/s 尚差 107,122 cycle，整程序 DDR 90% 尚差约 1.049M cycle。
 日志为 `.work/logs/qwen25_static_full_fp32_mul_scale_run_20260913.log`。该静态图仍未接入 v20
 完整非线性数值合同，继续保持 fail-closed，不能以本次结构性能代替对话正确性验收。
+
+## 2026-09-13：稠密 Event 池批量换代越过 2.7 token/s 结构门槛
+
+静态完整模型过去在每个可复用事件池尾部为每个 Event 生成一条 `EVENT_REARM`。上一版
+281,550 条命令中有 127,816 条属于该类控制操作，形成 604 个连续池；这些指令不搬运模型
+数据，却占用 Program Sequencer、CFE、TaskScheduler 和完成队列周期。新增紧凑 opcode 52
+`EVENT_REARM_RANGE`：`signal_event` 保存闭区间末 ID，硬件从 Event 0 开始通过同步 Event
+Table 读口连续检查终态和活动等待者，再经一级 7-bit 响应流水用公共写口逐项增加 generation，
+稳定状态下一周期处理一个 Event。该窄流水同时切断了 Event Table 写前递可能形成的组合环。
+Program Sequencer 把整条 range 指令作为屏障，后继生产者不能观察只换代一部分的事件池。
+
+编译器的静态池分配本来就是从 0 开始稠密编号，现在每个池只生成一条 range 指令。完整 24 层
+图的命令数由 **281,550** 降为 **154,338（-127,212，-45.18%）**。输入 token `151644`
+仍输出 `51080`，DDR read、DMA active 和 Matrix MAC active 分别保持 259,887,296 B、
+34,597,774 cycle 和 17,942,216 cycle；总周期由 37,144,159 降为
+**37,017,551（-126,608，-0.341%）**，100 MHz 结构吞吐达到
+**2.70142 token/s**，首次越过 2.7 的结构周期门槛。CModel 44 项、driver、66 项编译器
+focused 回归、Program Sequencer 与 inline TaskScheduler RTL 定向测试通过；RTL 定向测试还
+验证了四项稠密池全部只增加一次 generation。
+
+该结果仍不是完整对话验收。v20 CModel 的 3 轮中文开放会话分别生成 138、163、341 token；
+第三轮再次进入“人工智能加速器利用超大规模数据生成模型”的重复模板并达到上限。静态结构图
+也仍输出 `51080`，不同于高精度参考 `49653`，所以 manifest 继续保持 fail-closed。长对话
+原始日志为 `.work/logs/qwen25_cmodel_v20_three_turn_1023_20260913.log`，本次结构实测日志为
+`.work/logs/qwen25_static_full_rearm_range_build_run_20260913.log`。

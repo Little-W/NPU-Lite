@@ -2136,15 +2136,17 @@ def _append_reusable_event_pool(
         )
     for event_id, producer in enumerate(dependency_names):
         by_name[producer]["signal_event"] = event_id
-    for event_id in range(len(dependency_names)):
+    if dependency_names:
         operations.append(
             {
-                "name": f"{scope}.event_rearm.{event_id}",
+                "name": f"{scope}.event_rearm_range",
                 "engine": "control",
-                "opcode": "EVENT_REARM",
+                "opcode": "EVENT_REARM_RANGE",
                 "fields": {"control": {}},
                 "flags": {"ordered": True},
-                "signal_event": event_id,
+                # The range command advances every event from zero through
+                # this inclusive ID.  Pools allocate IDs densely from zero.
+                "signal_event": len(dependency_names) - 1,
             }
         )
 

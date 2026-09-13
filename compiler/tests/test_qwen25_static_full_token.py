@@ -617,7 +617,7 @@ class Qwen25StaticFullTokenTests(unittest.TestCase):
         rearm = [
             operation
             for operation in document["operations"]
-            if operation["opcode"] == "EVENT_REARM"
+            if operation["opcode"] == "EVENT_REARM_RANGE"
         ]
         self.assertTrue(rearm)
         self.assertTrue(

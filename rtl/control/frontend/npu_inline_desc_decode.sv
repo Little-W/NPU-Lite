@@ -444,7 +444,7 @@ module npu_inline_desc_decode (
          * synthesize an incomplete inline descriptor. */
         valid_o = 1'b0;
       end
-      6'd0, 6'd1, 6'd2, 6'd3, 6'd4: begin
+      6'd0, 6'd1, 6'd2, 6'd3, 6'd4, 6'd52: begin
         desc_flat_o[31:16] = 16'd64;
         desc_flat_o[64 +: 64] =
           {52'd0, npu_cmd_event_ref(cmd_i[111:104])};
@@ -472,6 +472,11 @@ module npu_inline_desc_decode (
               (cmd_i[95:88] != 8'hff) &&
               (cmd_i[111:104] != cmd_i[103:96]) &&
               (payload[79:76] == 4'd0);
+          6'd52:
+            valid_o = valid_o &&
+              (cmd_i[111:96] == 16'hffff) &&
+              (cmd_i[95:88] != 8'hff) &&
+              (payload[79:75] == 5'd0);
           default:
             valid_o = valid_o &&
               (cmd_i[111:96] == 16'hffff) &&

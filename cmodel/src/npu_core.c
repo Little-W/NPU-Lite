@@ -343,13 +343,19 @@ static void npu_resolve_inline_event_generations(
         request->desc.control.target.generation =
             (uint8_t)((request->cmd.signal_event.generation + 1u) &
                       0x0fu);
+    } else if (request->cmd.engine == NPU_ENGINE_CONTROL &&
+               request->cmd.opcode == NPU_CTRL_EVENT_REARM_RANGE) {
+        request->desc.control.event0.id = 0u;
+        request->desc.control.event0.generation = 0u;
+        request->desc.control.target = request->cmd.signal_event;
     }
 }
 
 static int npu_opcode_valid(npu_engine_t engine, uint8_t opcode)
 {
     if (engine == NPU_ENGINE_CONTROL) {
-        return opcode <= NPU_CTRL_SET_KV_WINDOW;
+        return opcode <= NPU_CTRL_SET_KV_WINDOW ||
+               opcode == NPU_CTRL_EVENT_REARM_RANGE;
     }
     if (engine == NPU_ENGINE_DMA) {
         return (opcode >= NPU_DMA_COPY_1D &&
@@ -432,6 +438,16 @@ static int npu_control_request_valid(
                desc->event0.id == desc->target.id &&
                desc->target.generation ==
                    (uint8_t)((desc->event0.generation + 1u) & 0x0fu) &&
+               desc->join_mode == 0u &&
+               desc->engine_mask == 0u;
+    }
+    if (cmd->opcode == NPU_CTRL_EVENT_REARM_RANGE) {
+        return cmd->inline_format != 0u &&
+               npu_event_is_none(cmd->wait_event[0]) &&
+               npu_event_is_none(cmd->wait_event[1]) &&
+               !npu_event_is_none(cmd->signal_event) &&
+               npu_event_equal(desc->target, cmd->signal_event) &&
+               desc->target.id < NPU_EVENT_NUM &&
                desc->join_mode == 0u &&
                desc->engine_mask == 0u;
     }
@@ -813,6 +829,22 @@ static npu_status_t npu_submit_event_check(const npu_model_t *model,
         }
         return NPU_STATUS_SUCCESS;
     }
+    if (cmd->inline_format != 0u &&
+        cmd->engine == NPU_ENGINE_CONTROL &&
+        cmd->opcode == NPU_CTRL_EVENT_REARM_RANGE) {
+        if (npu_event_is_none(event) ||
+            !npu_event_ref_valid(event)) {
+            return NPU_STATUS_BAD_DESC;
+        }
+        for (index = 0u; index <= event.id; index++) {
+            if ((model->events[index].state != NPU_EVENT_SUCCESS &&
+                 model->events[index].state != NPU_EVENT_FAILED) ||
+                model->events[index].waiter_count != 0u) {
+                return NPU_STATUS_BAD_DESC;
+            }
+        }
+        return NPU_STATUS_SUCCESS;
+    }
     if (!npu_event_is_none(event)) {
         if (!npu_event_ref_valid(event) ||
             model->events[event.id].state != NPU_EVENT_FREE ||
@@ -957,7 +989,8 @@ npu_status_t npu_model_submit(npu_model_t *model,
     if (!npu_event_is_none(request->cmd.signal_event) &&
         !(request->cmd.inline_format != 0u &&
           request->cmd.engine == NPU_ENGINE_CONTROL &&
-          request->cmd.opcode == NPU_CTRL_EVENT_REARM)) {
+          (request->cmd.opcode == NPU_CTRL_EVENT_REARM ||
+           request->cmd.opcode == NPU_CTRL_EVENT_REARM_RANGE))) {
         npu_event_entry_t *signal =
             &model->events[request->cmd.signal_event.id];
         signal->state = NPU_EVENT_RESERVED;
@@ -1684,7 +1717,10 @@ uint64_t npu_estimate_task_cycles(const npu_model_t *model,
             ? 0u
             : npu_task_desc_beats(request->cmd.engine) + 3u;
     if (request->cmd.engine == NPU_ENGINE_CONTROL) {
-        engine_cycles = 1u;
+        engine_cycles =
+            request->cmd.opcode == NPU_CTRL_EVENT_REARM_RANGE
+                ? (uint64_t)request->desc.control.target.id + 2u
+                : 1u;
     } else if (request->cmd.engine == NPU_ENGINE_DMA) {
         engine_cycles = npu_dma_timing(model, request->cmd.opcode,
                                        &request->desc.dma,
@@ -1816,6 +1852,20 @@ static npu_status_t npu_control_execute(npu_model_t *model,
     if (opcode == NPU_CTRL_EVENT_REARM) {
         return npu_event_rearm(model, desc->target.id,
                                desc->target.generation);
+    }
+    if (opcode == NPU_CTRL_EVENT_REARM_RANGE) {
+        uint32_t event_id;
+
+        for (event_id = 0u; event_id <= desc->target.id; event_id++) {
+            uint8_t next_generation = (uint8_t)(
+                (model->events[event_id].generation + 1u) & 0x0fu);
+            npu_status_t status = npu_event_rearm(
+                model, (uint8_t)event_id, next_generation);
+            if (status != NPU_STATUS_SUCCESS) {
+                return status;
+            }
+        }
+        return NPU_STATUS_SUCCESS;
     }
     if (opcode == NPU_CTRL_EVENT_JOIN) {
         const npu_event_entry_t *event0 =
@@ -2070,7 +2120,8 @@ static void npu_task_finish(npu_model_t *model,
     if (!npu_event_is_none(signal) &&
         !(slot->request.cmd.inline_format != 0u &&
           slot->request.cmd.engine == NPU_ENGINE_CONTROL &&
-          slot->request.cmd.opcode == NPU_CTRL_EVENT_REARM)) {
+          (slot->request.cmd.opcode == NPU_CTRL_EVENT_REARM ||
+           slot->request.cmd.opcode == NPU_CTRL_EVENT_REARM_RANGE))) {
         (void)npu_event_signal(model, signal, status);
     }
     if (slot->request.cmd.engine == NPU_ENGINE_MATRIX) {

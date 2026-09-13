@@ -96,6 +96,7 @@ package npu_rtl_pkg;
   localparam logic [7:0] NPU_OPCODE_GLOBAL_FENCE     = 8'h04;
   localparam logic [7:0] NPU_OPCODE_SET_WEIGHT_WINDOW = 8'h05;
   localparam logic [7:0] NPU_OPCODE_SET_KV_WINDOW     = 8'h06;
+  localparam logic [7:0] NPU_OPCODE_EVENT_REARM_RANGE = 8'h08;
   localparam logic [7:0] NPU_OPCODE_DMA_COPY_1D      = 8'h20;
   localparam logic [7:0] NPU_OPCODE_DMA_COPY_ND      = 8'h21;
   localparam logic [7:0] NPU_OPCODE_DMA_FILL         = 8'h22;
@@ -146,7 +147,7 @@ package npu_rtl_pkg;
   function automatic logic npu_cmd_opcode_valid(
     input logic [5:0] opcode_field
   );
-    return opcode_field <= 6'd51;
+    return opcode_field <= 6'd52;
   endfunction
 
   function automatic logic [3:0] npu_cmd_engine_from_opcode(
@@ -157,7 +158,8 @@ package npu_rtl_pkg;
     if ((opcode_field >= 6'd33 && opcode_field <= 6'd35) ||
         opcode_field == 6'd48)
       return NPU_ENGINE_MATRIX;
-    if (opcode_field == 6'd44 || opcode_field == 6'd46)
+    if (opcode_field == 6'd44 || opcode_field == 6'd46 ||
+        opcode_field == 6'd52)
       return NPU_ENGINE_CONTROL;
     if (opcode_field == 6'd45)
       return NPU_ENGINE_DMA;
@@ -205,6 +207,7 @@ package npu_rtl_pkg;
       6'd49: return NPU_OPCODE_ONLINE_SOFTMAX_PV_I;
       6'd50: return NPU_OPCODE_DYNAMIC_A8_I;
       6'd51: return NPU_OPCODE_FP32_MUL_SCALE_I;
+      6'd52: return NPU_OPCODE_EVENT_REARM_RANGE;
       6'd36: return NPU_OPCODE_VMUL_RESCALE_I;
       6'd37: return NPU_OPCODE_REQUANTIZE_I;
       6'd38: return NPU_OPCODE_FP32_ADD_I;
@@ -322,7 +325,8 @@ package npu_rtl_pkg;
             NPU_OPCODE_EVENT_JOIN,
             NPU_OPCODE_GLOBAL_FENCE,
             NPU_OPCODE_SET_WEIGHT_WINDOW,
-            NPU_OPCODE_SET_KV_WINDOW
+            NPU_OPCODE_SET_KV_WINDOW,
+            NPU_OPCODE_EVENT_REARM_RANGE
           };
         end
         NPU_ENGINE_DMA: begin

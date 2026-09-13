@@ -223,7 +223,8 @@ static int npu_wire_opcode_valid(npu_engine_t engine, uint8_t opcode)
                opcode == NPU_CTRL_EVENT_JOIN ||
                opcode == NPU_CTRL_GLOBAL_FENCE ||
                opcode == NPU_CTRL_SET_WEIGHT_WINDOW ||
-               opcode == NPU_CTRL_SET_KV_WINDOW;
+               opcode == NPU_CTRL_SET_KV_WINDOW ||
+               opcode == NPU_CTRL_EVENT_REARM_RANGE;
     }
     if (engine == NPU_ENGINE_DMA) {
         return opcode == NPU_DMA_COPY_1D ||

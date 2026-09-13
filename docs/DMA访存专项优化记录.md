@@ -600,3 +600,17 @@ DMA 活跃窗口吞吐提高到 **7.512 B/cycle（93.90%）**，但完整程序�
 层间和尾部约 1.049M 个无 DDR 传输周期，而不是继续删除少量零数据。下一步调度应把下一
 projection 的权重预取跨过当前 Matrix/Complex 尾处理，并把最后 lm_head 的前后处理与 DMA
 波前重叠。验证日志为 `.work/logs/qwen25_static_full_fp32_mul_scale_run_20260913.log`。
+
+## 32. 用批量 Event 换代回收非 DMA 墙钟间隙
+
+`EVENT_REARM_RANGE` 没有改变 DDR 字节数和 DMA 本体：完整 24 层图仍读取
+259,887,296 B，DMA active 仍为 34,597,774 cycle，DMA 活跃窗口有效带宽保持
+**7.512 B/cycle（93.90%）**。它把 127,816 条逐项 rearm 合并为 604 条范围指令，使总周期
+由 37,144,159 降到 **37,017,551**；按完整 token 墙钟计算的有效载荷带宽因而从
+6.997 提升到 **7.021 B/cycle（87.76%）**。
+
+本结果说明静态控制开销已经足以影响 2.7 token/s 边界，但 DDR 整程序 90% 目标仍未完成。
+按 8 B/cycle 峰值计算，当前周期还需减少约 **922,093 cycle** 才能达到 90%；后续收益必须
+来自下一 projection 权重/profile 预取、KV/result 写回与读取并行，以及层尾/lm_head 波前，
+不能把 Event 控制压缩解释为 DDR bytes 已经减少。实测日志为
+`.work/logs/qwen25_static_full_rearm_range_build_run_20260913.log`。

@@ -403,6 +403,34 @@ static int inline_test_control(npu_model_t *model,
     TEST_CHECK(request.desc.control.join_mode == 0u);
 
     (void)memset(payload, 0, sizeof(payload));
+    for (uint8_t event_id = 0u; event_id < 4u; event_id++) {
+        TEST_CHECK_STATUS(
+            npu_event_reserve(model, event_id, 0u,
+                              (uint16_t)(90u + event_id)),
+            NPU_STATUS_SUCCESS);
+        TEST_CHECK_STATUS(
+            npu_event_signal(
+                model, (npu_event_ref_t){event_id, 0u},
+                NPU_STATUS_SUCCESS),
+            NPU_STATUS_SUCCESS);
+    }
+    cmd = inline_command(
+        payload, 4u, NPU_ENGINE_CONTROL,
+        NPU_CTRL_EVENT_REARM_RANGE, NPU_DTYPE_INT8);
+    cmd.signal_event.id = 3u;
+    cmd.signal_event.generation = 0u;
+    inline_wire(&cmd, wire, &low, &high);
+    TEST_CHECK_STATUS(
+        npu_model_submit_wire(model, low, high),
+        NPU_STATUS_SUCCESS);
+    TEST_CHECK_STATUS(
+        npu_model_run(model, 100u), NPU_STATUS_SUCCESS);
+    for (uint8_t event_id = 0u; event_id < 4u; event_id++) {
+        TEST_CHECK(model->events[event_id].state == NPU_EVENT_FREE);
+        TEST_CHECK(model->events[event_id].generation == 1u);
+    }
+
+    (void)memset(payload, 0, sizeof(payload));
     cmd = inline_command(
         payload, 5u, NPU_ENGINE_CONTROL,
         NPU_CTRL_EVENT_REARM, NPU_DTYPE_INT8);
