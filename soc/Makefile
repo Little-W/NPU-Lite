@@ -3,7 +3,7 @@ VERILATOR ?= verilator
 PYTHON ?= python3
 CC ?= cc
 PIPELINE_TARGET_CLK_MHZ ?= 100
-VERILATOR_BUILD_JOBS ?= 12
+VERILATOR_BUILD_JOBS ?= 32
 VERILATOR_THREADS ?= 2
 VERILATOR_OPT_FLAGS ?= -O3 --output-split 20000 \
 	--output-split-cfuncs 10000
@@ -15,7 +15,7 @@ VERILATOR_LDFLAGS ?= -O3 $(VERILATOR_ARCH_FLAGS) -flto=auto \
 	-fuse-linker-plugin
 VERILATOR_MAKE_FLAGS ?= OPT_FAST=-O3 OPT_GLOBAL=-O3
 VCS ?= vcs
-VCS_BUILD_JOBS ?= 12
+VCS_BUILD_JOBS ?= 32
 VCS_FGP_CORES ?= 3
 VCS_OPT_FLAGS ?= -O4 +rad -mcg
 VCS_ARCH_FLAGS ?= -march=native -mtune=native

@@ -36,6 +36,70 @@ class Qwen25SocAcceptanceError(ValueError):
     """The run cannot be proven to be the final full-token acceptance."""
 
 
+def _byte_decoder() -> dict[str, int]:
+    values = list(range(ord("!"), ord("~") + 1))
+    values += list(range(ord("¡"), ord("¬") + 1))
+    values += list(range(ord("®"), ord("ÿ") + 1))
+    encoded = list(values)
+    extra = 0
+    for value in range(256):
+        if value not in values:
+            values.append(value)
+            encoded.append(256 + extra)
+            extra += 1
+    return {chr(codepoint): value for value, codepoint in zip(values, encoded)}
+
+
+def _oracle_token_text(
+    contract: OracleContract, raw: Mapping[str, Any], tokenizer: Path
+) -> dict[int, bytes]:
+    tokenizer_path = tokenizer / "tokenizer.json" if tokenizer.is_dir() else tokenizer
+    try:
+        document = json.loads(tokenizer_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as error:
+        raise Qwen25SocAcceptanceError("cannot read tokenizer vocabulary") from error
+    model = document.get("model")
+    if not isinstance(model, Mapping) or not isinstance(model.get("vocab"), Mapping):
+        raise Qwen25SocAcceptanceError("tokenizer is not a BPE vocabulary")
+    decoder = _byte_decoder()
+    pieces: dict[int, bytes] = {}
+    try:
+        for encoded, raw_id in model["vocab"].items():
+            token_id = int(raw_id)
+            pieces[token_id] = bytes(decoder[character] for character in str(encoded))
+    except (KeyError, ValueError) as error:
+        raise Qwen25SocAcceptanceError("tokenizer vocabulary cannot be byte-decoded") from error
+    special_ids: set[int] = set()
+    for record in document.get("added_tokens", []):
+        if not isinstance(record, Mapping):
+            raise Qwen25SocAcceptanceError("invalid tokenizer added-token record")
+        token_id = int(record["id"])
+        if bool(record.get("special")):
+            special_ids.add(token_id)
+            pieces[token_id] = b""
+        else:
+            pieces[token_id] = str(record.get("content", "")).encode("utf-8")
+    required = {
+        token
+        for turn in contract.turns
+        for token in turn.expected_tokens
+    }
+    validation = raw.get("validation")
+    if isinstance(validation, Mapping):
+        for record in validation.get("approved_ties", []):
+            if isinstance(record, Mapping):
+                required.update(int(value) for value in record["candidate_token_ids"])
+    missing = sorted(required - pieces.keys())
+    if missing:
+        raise Qwen25SocAcceptanceError(
+            "tokenizer lacks oracle token ids: " + ", ".join(map(str, missing))
+        )
+    stop_ids = set(contract.stop_token_ids)
+    if any(pieces[token_id] for token_id in required & (special_ids | stop_ids)):
+        raise Qwen25SocAcceptanceError("special/stop tokens must not emit visible text")
+    return {token_id: pieces[token_id] for token_id in sorted(required)}
+
+
 def _sha256_file(path: Path) -> str:
     digest = hashlib.sha256()
     with path.open("rb") as stream:
@@ -264,7 +328,9 @@ def validate_acceptance(
     }
 
 
-def emit_c_header(contract: OracleContract, output_path: Path) -> None:
+def emit_c_header(
+    contract: OracleContract, output_path: Path, tokenizer: Path | None = None
+) -> None:
     raw = _load_json(contract.path)
     turns = raw["turns"]
     assert isinstance(turns, list)
@@ -275,6 +341,12 @@ def emit_c_header(contract: OracleContract, output_path: Path) -> None:
         for value in approved
         if isinstance(value, Mapping)
     }
+    token_text = _oracle_token_text(contract, raw, tokenizer) if tokenizer else {}
+    text_blob = bytearray()
+    text_records: list[tuple[int, int, int]] = []
+    for token_id, piece in token_text.items():
+        text_records.append((token_id, len(text_blob), len(piece)))
+        text_blob.extend(piece)
     lines = [
         "#ifndef QWEN25_THREE_TURN_ORACLE_H",
         "#define QWEN25_THREE_TURN_ORACLE_H",
@@ -285,6 +357,13 @@ def emit_c_header(contract: OracleContract, output_path: Path) -> None:
         f"#define QWEN25_ORACLE_GENERATED_LIMIT UINT32_C({contract.maximum_generated_tokens_total})",
         f"#define QWEN25_ORACLE_REQUIRED_POSITIONS UINT32_C({len(execution_plan(contract))})",
         f"#define QWEN25_ORACLE_TIE_SAFE_POSITIONS UINT32_C({sum(len(turn['prompt_delta_token_ids']) for turn in turns) + contract.maximum_generated_tokens_total - len(turns)})",
+        f"#define QWEN25_ORACLE_TEXT_RECORD_COUNT UINT32_C({len(text_records)})",
+        "",
+        "typedef struct {",
+        "    uint32_t token_id;",
+        "    uint32_t byte_offset;",
+        "    uint32_t byte_count;",
+        "} qwen25_oracle_text_record_t;",
         "",
         "typedef struct {",
         "    const uint32_t *prompt_tokens;",
@@ -299,6 +378,21 @@ def emit_c_header(contract: OracleContract, output_path: Path) -> None:
         "} qwen25_oracle_turn_t;",
         "",
     ]
+    rendered_blob = ", ".join(f"0x{value:02x}" for value in text_blob) or "0x00"
+    lines.extend([
+        "static const uint8_t qwen25_oracle_text_bytes[] = {",
+        f"    {rendered_blob}",
+        "};",
+        "",
+        "static const qwen25_oracle_text_record_t qwen25_oracle_text_records[] = {",
+    ])
+    lines.extend(
+        f"    {{UINT32_C({token}), UINT32_C({offset}), UINT32_C({count})}},"
+        for token, offset, count in text_records
+    )
+    if not text_records:
+        lines.append("    {UINT32_C(0), UINT32_C(0), UINT32_C(0)},")
+    lines.extend(["};", ""])
     for index, turn in enumerate(turns, 1):
         assert isinstance(turn, Mapping)
         for name, key in (("prompt", "prompt_delta_token_ids"),
@@ -352,6 +446,7 @@ def _arguments(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser()
     parser.add_argument("--oracle", type=Path, required=True)
     parser.add_argument("--emit-c-header", type=Path)
+    parser.add_argument("--tokenizer", type=Path)
     parser.add_argument("--package", type=Path)
     parser.add_argument("--manifest", type=Path)
     parser.add_argument("--oracle-source-log", type=Path)
@@ -362,7 +457,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = _arguments(argv)
     contract = load_contract(args.oracle, expected_turns=3)
     if args.emit_c_header is not None:
-        emit_c_header(contract, args.emit_c_header)
+        emit_c_header(contract, args.emit_c_header, args.tokenizer)
     preflight = (args.package, args.manifest, args.oracle_source_log)
     if any(value is not None for value in preflight):
         if any(value is None for value in preflight):

@@ -21,6 +21,39 @@ ORACLE = ROOT / "tests/data/qwen25_awq_oracle_three_turn_long.json"
 
 
 class Qwen25SocThreeTurnAcceptanceTests(unittest.TestCase):
+    def test_header_embeds_byte_decoded_oracle_text(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            oracle, _ = self._oracle_fixture(root)
+            tokenizer = root / "tokenizer.json"
+            required = sorted({
+                token
+                for turn in json.loads(oracle.read_text())["turns"]
+                for token in turn["expected_token_ids"]
+            } | {99461})
+            alphabet = list(acceptance._byte_decoder())
+            vocabulary = {
+                alphabet[index // len(alphabet)] + alphabet[index % len(alphabet)]: token
+                for index, token in enumerate(value for value in required if value != 151645)
+            }
+            tokenizer.write_text(json.dumps({
+                "model": {"type": "BPE", "vocab": vocabulary},
+                "added_tokens": [{
+                    "id": 151645,
+                    "content": "<|im_end|>",
+                    "special": True,
+                }],
+            }), encoding="utf-8")
+            header = root / "oracle.h"
+            acceptance.emit_c_header(
+                contract.load_contract(oracle, expected_turns=3), header, tokenizer
+            )
+            text = header.read_text(encoding="utf-8")
+            self.assertIn("qwen25_oracle_text_bytes", text)
+            self.assertIn("qwen25_oracle_text_records", text)
+            self.assertIn("UINT32_C(99461)", text)
+            self.assertIn("{UINT32_C(151645),", text)
+
     def _oracle_fixture(self, root: Path) -> tuple[Path, Path]:
         document = json.loads(ORACLE.read_text(encoding="utf-8"))
         source = root / "gpu.log"

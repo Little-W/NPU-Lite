@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
+#include <cstdio>
 #include <fcntl.h>
 #include <iomanip>
 #include <iostream>
@@ -13,6 +14,7 @@
 #include <sys/mman.h>
 #include <sys/stat.h>
 #include <unordered_map>
+#include <vector>
 #include <unistd.h>
 
 #ifndef NPU_SOC_VERILATOR_THREADS
@@ -114,15 +116,7 @@ public:
             } else {
                 if (!level) framing_error_ = true;
                 const char character = static_cast<char>(value_);
-                transcript_.push_back(character);
-                line_.push_back(character);
-                std::cout.put(character);
-                if (character == '\n') {
-                    completed_line_ = line_;
-                    line_.clear();
-                    line_ready_ = true;
-                    std::cout.flush();
-                }
+                accept_character(cycle, character);
                 state_ = State::Idle;
             }
         }
@@ -179,9 +173,85 @@ public:
         return true;
     }
 
+    struct ControlEvent {
+        std::string payload;
+        std::uint64_t visible_complete_cycle = 0;
+        std::uint64_t control_start_cycle = 0;
+        std::uint64_t control_complete_cycle = 0;
+    };
+
+    bool take_control(ControlEvent *event)
+    {
+        if (!control_ready_) return false;
+        *event = control_event_;
+        control_event_ = ControlEvent{};
+        control_ready_ = false;
+        return true;
+    }
+
 private:
+    enum class ControlState { None, Escape, Osc };
     enum class State { Idle, Data, Stop };
+
+    void accept_visible(std::uint64_t cycle, char character)
+    {
+        last_visible_cycle_ = cycle;
+        visible_since_control_ = true;
+        transcript_.push_back(character);
+        line_.push_back(character);
+        std::cout.put(character);
+        if (character == '\n') {
+            completed_line_ = line_;
+            line_.clear();
+            line_ready_ = true;
+            std::cout.flush();
+        }
+    }
+
+    void accept_character(std::uint64_t cycle, char character)
+    {
+        if (control_state_ == ControlState::None) {
+            if (character == '\033') {
+                control_state_ = ControlState::Escape;
+                control_start_cycle_ = cycle;
+                control_visible_cycle_ =
+                    visible_since_control_ ? last_visible_cycle_ : cycle;
+                control_payload_.clear();
+                return;
+            }
+            accept_visible(cycle, character);
+            return;
+        }
+        if (control_state_ == ControlState::Escape) {
+            if (character == ']') {
+                control_state_ = ControlState::Osc;
+                return;
+            }
+            accept_visible(control_start_cycle_, '\033');
+            control_state_ = ControlState::None;
+            accept_visible(cycle, character);
+            return;
+        }
+        if (character == '\a') {
+            control_event_ = {
+                control_payload_, control_visible_cycle_,
+                control_start_cycle_, cycle,
+            };
+            control_ready_ = true;
+            control_state_ = ControlState::None;
+            visible_since_control_ = false;
+            return;
+        }
+        if (control_payload_.size() >= 255U) {
+            framing_error_ = true;
+            control_state_ = ControlState::None;
+            return;
+        }
+        control_payload_.push_back(character);
+    }
+
     State state_ = State::Idle;
+    ControlState control_state_ = ControlState::None;
     bool previous_ = true;
     bool framing_error_ = false;
     std::uint64_t next_sample_ = 0;
@@ -191,6 +261,28 @@ private:
     std::string line_;
     std::string completed_line_;
     bool line_ready_ = false;
+    bool control_ready_ = false;
+    bool visible_since_control_ = false;
+    std::uint64_t last_visible_cycle_ = 0;
+    std::uint64_t control_start_cycle_ = 0;
+    std::uint64_t control_visible_cycle_ = 0;
+    std::string control_payload_;
+    ControlEvent control_event_;
+};
+
+struct TextTokenEvent {
+    unsigned int turn = 0;
+    unsigned int index = 0;
+    unsigned int token = 0;
+    unsigned int expected = 0;
+    unsigned int compare_mode = 0;
+    unsigned int overlapped = 0;
+    unsigned int text_bytes = 0;
+    unsigned int context_length = 0;
+    std::uint64_t program_cycles = 0;
+    std::uint64_t text_complete_cycle = 0;
+    std::uint64_t interval_cycles = 0;
+    bool emitted = false;
 };
 
 struct ProfileCounters {
@@ -353,6 +445,10 @@ int main(int argc, char **argv)
 #endif
     bool full_turn_started = false;
     std::string previous_full_control_line;
+    std::array<std::uint64_t, 4> full_text_previous_cycle{};
+    std::array<unsigned int, 4> full_text_next_index{};
+    std::vector<TextTokenEvent> full_text_events;
+    std::string previous_full_text_control;
     const auto profile_snapshot = [&](std::uint64_t cycle) {
         return ProfileCounters{
             cycle, ddr_reads, ddr_writes,
@@ -433,6 +529,29 @@ int main(int argc, char **argv)
             top.eval();
         }
     };
+    const auto emit_text_events = [&](unsigned int turn) {
+        for (auto &event : full_text_events) {
+            if (event.turn != turn || event.emitted) continue;
+            std::cout << "SOC_QWEN25_FULL_TOKEN turn=" << event.turn
+                      << " index=" << event.index
+                      << " token_id=" << event.token
+                      << " expected=" << event.expected
+                      << " compare_mode=" << event.compare_mode
+                      << " overlapped_with_npu=" << event.overlapped << '\n'
+                      << "SOC_QWEN25_FULL_TOKEN_PERF turn=" << event.turn
+                      << " index=" << event.index
+                      << " context_length=" << event.context_length
+                      << " program_cycles=" << event.program_cycles << '\n'
+                      << "VERILATOR_SOC_QWEN25_FULL_TEXT_TOKEN turn="
+                      << event.turn << " index=" << event.index
+                      << " token_id=" << event.token
+                      << " text_bytes=" << event.text_bytes
+                      << " text_complete_cycle=" << event.text_complete_cycle
+                      << " interval_cycles=" << event.interval_cycles << '\n';
+            event.emitted = true;
+        }
+        std::cout.flush();
+    };
 
     top.clk_i = 0;
     top.reset_n_i = 0;
@@ -478,6 +597,45 @@ int main(int argc, char **argv)
             }
         }
         if (top.reset_n_i) uart.observe(cycle, top.uart0_txd_o != 0);
+#ifdef NPU_SOC_QWEN25_FULL
+        UartDecoder::ControlEvent control;
+        if (uart.take_control(&control)) {
+            // The imported UART path may mirror a completed transmission.
+            // Ignore an immediately repeated telemetry record just as the
+            // existing line-level profiler ignores mirrored control lines.
+            if (control.payload == previous_full_text_control) continue;
+            previous_full_text_control = control.payload;
+            TextTokenEvent event;
+            unsigned long long program_cycles = 0;
+            const int fields = std::sscanf(
+                control.payload.c_str(),
+                "777;Q25;%u;%u;%u;%u;%u;%u;%u;%u;%llu",
+                &event.turn, &event.index, &event.token, &event.expected,
+                &event.compare_mode, &event.overlapped, &event.text_bytes,
+                &event.context_length, &program_cycles);
+            if (fields != 9 || event.turn == 0U || event.turn > 3U ||
+                event.index != full_text_next_index[event.turn] ||
+                full_text_previous_cycle[event.turn] == 0U ||
+                (event.text_bytes != 0U
+                     ? control.visible_complete_cycle
+                     : control.control_start_cycle) <
+                    full_text_previous_cycle[event.turn]) {
+                std::cerr << kLogPrefix
+                          << "_PROTOCOL_FAIL invalid UART text-token control payload="
+                          << control.payload << '\n';
+                top.final();
+                return 1;
+            }
+            event.program_cycles = program_cycles;
+            event.text_complete_cycle = event.text_bytes != 0U
+                ? control.visible_complete_cycle : control.control_start_cycle;
+            event.interval_cycles = event.text_complete_cycle -
+                                    full_text_previous_cycle[event.turn];
+            full_text_previous_cycle[event.turn] = event.text_complete_cycle;
+            ++full_text_next_index[event.turn];
+            full_text_events.push_back(event);
+        }
+#endif
         std::string uart_line;
         if (uart.take_line(&uart_line)) {
 #ifdef NPU_SOC_QWEN25_FULL
@@ -495,6 +653,18 @@ int main(int argc, char **argv)
                     full_phase_previous = current;
                     full_turn_begin = current;
                     full_turn_started = true;
+                    const auto turn_position = uart_line.find("turn=");
+                    const unsigned int turn = turn_position == std::string::npos
+                        ? 0U : static_cast<unsigned int>(std::strtoul(
+                            uart_line.c_str() + turn_position + 5U, nullptr, 10));
+                    if (turn == 0U || turn > 3U) {
+                        std::cerr << kLogPrefix
+                                  << "_PROTOCOL_FAIL invalid turn begin\n";
+                        top.final();
+                        return 1;
+                    }
+                    full_text_previous_cycle[turn] = cycle;
+                    full_text_next_index[turn] = 0U;
                 } else if (uart_line.compare(0, phase_end.size(), phase_end) == 0) {
                     if (!full_turn_started) {
                         std::cerr << kLogPrefix
@@ -504,6 +674,20 @@ int main(int argc, char **argv)
                     }
                     print_acceptance_delta("PHASE_COUNTERS", uart_line,
                                            full_phase_previous, current);
+                    if (uart_line.find(" phase=decode ") != std::string::npos) {
+                        const auto turn_position = uart_line.find("turn=");
+                        if (turn_position == std::string::npos) {
+                            std::cerr << kLogPrefix
+                                      << "_PROTOCOL_FAIL decode phase lacks turn\n";
+                            top.final();
+                            return 1;
+                        }
+                        const unsigned int turn = static_cast<unsigned int>(
+                            std::strtoul(
+                                uart_line.c_str() + turn_position + 5U,
+                                nullptr, 10));
+                        emit_text_events(turn);
+                    }
                     full_phase_previous = current;
                 } else {
                     if (!full_turn_started) {

@@ -8,6 +8,7 @@ OBJDUMP := $(CROSS_COMPILE)objdump
 PYTHON ?= python3
 
 ORACLE ?= $(PROJECT_ROOT)/compiler/tests/data/qwen25_awq_oracle_three_turn_long.json
+TOKENIZER ?= $(PROJECT_ROOT)/.work/models/qwen25_tokenizer
 ORACLE_HEADER := $(BUILD_DIR)/qwen25_three_turn_oracle.h
 TARGET := $(BUILD_DIR)/qwen25_static_full_chat
 ELF := $(TARGET).elf
@@ -50,10 +51,10 @@ check-toolchain:
 $(BUILD_DIR):
 	mkdir -p $@
 
-$(ORACLE_HEADER): $(ORACLE) | $(BUILD_DIR)
+$(ORACLE_HEADER): $(ORACLE) $(TOKENIZER)/tokenizer.json | $(BUILD_DIR)
 	cd $(PROJECT_ROOT) && $(PYTHON) -m \
 		compiler.tvm_backend.qwen25_soc_three_turn_acceptance \
-		--oracle "$(ORACLE)" --emit-c-header "$@"
+		--oracle "$(ORACLE)" --tokenizer "$(TOKENIZER)" --emit-c-header "$@"
 
 $(BUILD_DIR)/%.o: $(PROJECT_ROOT)/soc/sw/bsp/%.S | $(BUILD_DIR) check-toolchain
 	$(CC) $(CFLAGS) -c $< -o $@

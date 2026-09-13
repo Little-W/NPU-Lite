@@ -46,6 +46,7 @@ def analyze(text: str, *, clock_hz: int = CLOCK_HZ) -> dict[str, object]:
     phases: dict[tuple[int, str], dict[str, str]] = {}
     turn_ends: dict[int, dict[str, str]] = {}
     samples: dict[int, list[dict[str, str]]] = {}
+    text_samples: dict[int, list[dict[str, str]]] = {}
     for line in lines:
         if line.startswith("SOC_QWEN25_FULL_PHASE_END "):
             row = _fields(line)
@@ -53,6 +54,11 @@ def analyze(text: str, *, clock_hz: int = CLOCK_HZ) -> dict[str, object]:
         elif line.startswith("SOC_QWEN25_FULL_TOKEN_PERF "):
             row = _fields(line)
             samples.setdefault(_integer(row, "turn", minimum=1), []).append(row)
+        elif line.startswith("VERILATOR_SOC_QWEN25_FULL_TEXT_TOKEN "):
+            row = _fields(line)
+            text_samples.setdefault(
+                _integer(row, "turn", minimum=1), []
+            ).append(row)
         elif line.startswith("SOC_QWEN25_FULL_TURN_END "):
             row = _fields(line)
             turn_ends[_integer(row, "turn", minimum=1)] = row
@@ -63,6 +69,7 @@ def analyze(text: str, *, clock_hz: int = CLOCK_HZ) -> dict[str, object]:
     turns: list[dict[str, object]] = []
     total_generated = 0
     total_generation_cycles = 0
+    total_npu_generation_cycles = 0
     total_decode_tokens = 0
     total_decode_cycles = 0
     total_program_cycles = 0
@@ -94,6 +101,26 @@ def analyze(text: str, *, clock_hz: int = CLOCK_HZ) -> dict[str, object]:
         contexts = [_integer(sample, "context_length", minimum=1) for sample in token_samples]
         if contexts != sorted(contexts) or len(set(contexts)) != len(contexts):
             raise BenchmarkError(f"turn {turn} context lengths are not increasing")
+        visible_samples = text_samples.get(turn, [])
+        if len(visible_samples) != generated:
+            raise BenchmarkError(
+                f"turn {turn} lacks completed UART text-token samples"
+            )
+        visible_indexes = [_integer(sample, "index") for sample in visible_samples]
+        if visible_indexes != list(range(generated)):
+            raise BenchmarkError(f"turn {turn} UART text-token samples are not contiguous")
+        visible_cycles = [
+            _integer(sample, "interval_cycles", minimum=1)
+            for sample in visible_samples
+        ]
+        complete_cycles = [
+            _integer(sample, "text_complete_cycle", minimum=1)
+            for sample in visible_samples
+        ]
+        if (complete_cycles != sorted(complete_cycles) or
+                len(set(complete_cycles)) != len(complete_cycles)):
+            raise BenchmarkError(f"turn {turn} UART text completion times are not increasing")
+        visible_generation_cycles = sum(visible_cycles)
         prefill_cycles = _integer(prefill, "program_cycles", minimum=1)
         program_cycles = prefill_cycles + decode_cycles
         decode_tokens = generated - 1
@@ -104,11 +131,17 @@ def analyze(text: str, *, clock_hz: int = CLOCK_HZ) -> dict[str, object]:
                 "prefill_cycles": prefill_cycles,
                 "first_token_cycles": first_cycles,
                 "decode_cycles": decode_cycles,
-                "generation_cycles": generation_cycles,
-                "generation_token_per_s": generated * clock_hz / generation_cycles,
+                "npu_generation_cycles": generation_cycles,
+                "npu_program_generation_token_per_s": (
+                    generated * clock_hz / generation_cycles
+                ),
+                "generation_cycles": visible_generation_cycles,
+                "generation_token_per_s": (
+                    generated * clock_hz / visible_generation_cycles
+                ),
                 "steady_decode_token_per_s": (
-                    decode_tokens * clock_hz / decode_cycles
-                    if decode_tokens and decode_cycles
+                    decode_tokens * clock_hz / sum(visible_cycles[1:])
+                    if decode_tokens and sum(visible_cycles[1:])
                     else None
                 ),
                 "end_to_end_token_per_s_including_prefill": (
@@ -116,18 +149,23 @@ def analyze(text: str, *, clock_hz: int = CLOCK_HZ) -> dict[str, object]:
                 ),
                 "first_context_length": contexts[0],
                 "last_context_length": contexts[-1],
-                "minimum_token_per_s": clock_hz / max(sample_cycles),
-                "maximum_token_per_s": clock_hz / min(sample_cycles),
+                "minimum_token_per_s": clock_hz / max(visible_cycles),
+                "maximum_token_per_s": clock_hz / min(visible_cycles),
+                "uart_text_bytes": sum(
+                    _integer(sample, "text_bytes") for sample in visible_samples
+                ),
+                "last_text_complete_cycle": complete_cycles[-1],
             }
         )
         total_generated += generated
-        total_generation_cycles += generation_cycles
+        total_generation_cycles += visible_generation_cycles
+        total_npu_generation_cycles += generation_cycles
         total_decode_tokens += decode_tokens
-        total_decode_cycles += decode_cycles
+        total_decode_cycles += sum(visible_cycles[1:])
         total_program_cycles += program_cycles
 
     return {
-        "format": "transformer_npu.qwen25_full_soc_benchmark.v1",
+        "format": "transformer_npu.qwen25_full_soc_benchmark.v2",
         "clock_hz": clock_hz,
         "validation_scope": "complete Q25FUL1 three-turn DDR SoC conversation",
         "turns": turns,
@@ -135,6 +173,10 @@ def analyze(text: str, *, clock_hz: int = CLOCK_HZ) -> dict[str, object]:
             "generated_tokens": total_generated,
             "generation_cycles": total_generation_cycles,
             "generation_token_per_s": total_generated * clock_hz / total_generation_cycles,
+            "npu_generation_cycles": total_npu_generation_cycles,
+            "npu_program_generation_token_per_s": (
+                total_generated * clock_hz / total_npu_generation_cycles
+            ),
             "steady_decode_tokens": total_decode_tokens,
             "steady_decode_cycles": total_decode_cycles,
             "steady_decode_token_per_s": (
@@ -143,7 +185,7 @@ def analyze(text: str, *, clock_hz: int = CLOCK_HZ) -> dict[str, object]:
                 else None
             ),
             "program_cycles_including_prefill": total_program_cycles,
-            "end_to_end_token_per_s_including_prefill": (
+            "npu_program_token_per_s_including_prefill": (
                 total_generated * clock_hz / total_program_cycles
             ),
         },

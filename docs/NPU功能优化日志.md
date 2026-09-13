@@ -3999,3 +3999,21 @@ selector 和地址边界。验证通过后，完整 247,654,848 B 镜像归入 s
 `0c7996d393c07295e98f77f542c1ad361c4b70d18dac786bb54251f6594023f3`。该包只用于验证 RTL 与
 当前静态 CModel 的 token `51080` 一致，仍未达到高精度参考 token `49653`，不作为完整对话
 语义通过证据。
+
+## 2026-09-13：SoC token 性能改按 UART 完整文字输出计时
+
+三轮 SoC 验收程序过去只记录每个 NPU program 的周期，无法证明用户在串口看到完整 token
+文字的实际间隔。验收头文件生成器现在从 Qwen2.5 BPE tokenizer 提取固定三轮 oracle 实际用到
+的 97 个 token 字节片段；裸机在下一条 NPU program 启动后输出上一 token 的 UTF-8 字节，随后
+通过同一 UART 发送不可见 OSC 777 遥测记录。Verilator UART 解码器以最后一个可见字节完成周期
+作为 token 完成时刻；对 EOS 等零字节 token 则取遥测起始周期。这样 UART 传输与下一 token 的
+NPU 运算保持重叠，同时性能口径包含用户真正等待的串口输出时间。
+
+`analyze_qwen25_full_benchmark.py` 的主 `generation_token_per_s`、最慢 token 和稳态 decode 指标
+现在只接受逐 token UART 完成事件；NPU program 周期作为独立的次级指标保留。缺失 UART 完成
+记录、token 序号不连续或时间戳不递增的日志会直接拒绝。该嵌入词表只覆盖固定 oracle 验收，
+未来可交互版本仍须在模型包中携带完整 tokenizer 数据，不能把固定验收实现视为通用聊天终端。
+
+远端 9 项验收生成器和性能分析测试通过；裸机继续使用 `-O3`。远端 Verilator/VCS 构建并行度
+默认提高为 32，Verilator 运行线程保持 2。一次可比构建观测由 28.338 s 降至 19.449 s，缩短
+31.36%；该变化只降低构建时间，不计入 100 MHz 目标推理吞吐。

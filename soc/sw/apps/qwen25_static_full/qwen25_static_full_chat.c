@@ -39,6 +39,9 @@ typedef struct {
     uint32_t pending_uart_token;
     uint32_t pending_uart_expected;
     uint32_t pending_uart_compare_mode;
+    uint32_t pending_uart_context_length;
+    uint32_t pending_uart_perf_valid;
+    uint64_t pending_uart_program_cycles;
 } qwen25_device_t;
 
 static qwen25_device_t device;
@@ -83,23 +86,68 @@ static uint64_t cycle_counter(void)
     return value;
 }
 
+static const qwen25_oracle_text_record_t *oracle_text_record(uint32_t token)
+{
+    uint32_t first = 0u;
+    uint32_t count = QWEN25_ORACLE_TEXT_RECORD_COUNT;
+    while (count != 0u) {
+        uint32_t step = count / 2u;
+        uint32_t middle = first + step;
+        uint32_t candidate = qwen25_oracle_text_records[middle].token_id;
+        if (candidate < token) {
+            first = middle + 1u;
+            count -= step + 1u;
+        } else {
+            count = step;
+        }
+    }
+    if (first < QWEN25_ORACLE_TEXT_RECORD_COUNT &&
+        qwen25_oracle_text_records[first].token_id == token) {
+        return &qwen25_oracle_text_records[first];
+    }
+    return (const qwen25_oracle_text_record_t *)0;
+}
+
 static void flush_pending_uart(qwen25_device_t *current, uint32_t npu_inflight)
 {
+    const qwen25_oracle_text_record_t *text;
+    uint32_t byte;
     if (current->pending_uart_valid == 0u) return;
-    puts_uart("SOC_QWEN25_FULL_TOKEN turn=");
+    if (current->pending_uart_perf_valid == 0u) current->oracle_mismatch = 1u;
+    text = oracle_text_record(current->pending_uart_token);
+    if (text != (const qwen25_oracle_text_record_t *)0) {
+        for (byte = 0u; byte < text->byte_count; ++byte) {
+            (void)uart_write(
+                (UART_TypeDef *)(uintptr_t)UART0_BASE,
+                qwen25_oracle_text_bytes[text->byte_offset + byte]);
+        }
+    }
+    /* OSC 777 is a simulation telemetry sideband on the same UART wire.  The
+     * Verilator terminal consumes it without rendering it, and timestamps the
+     * last preceding visible byte.  A physical terminal that supports OSC
+     * likewise keeps the control record out of the answer text. */
+    puts_uart("\033]777;Q25;");
     put_u64(current->pending_uart_turn);
-    puts_uart(" index=");
+    puts_uart(";");
     put_u64(current->pending_uart_index);
-    puts_uart(" token_id=");
+    puts_uart(";");
     put_u64(current->pending_uart_token);
-    puts_uart(" expected=");
+    puts_uart(";");
     put_u64(current->pending_uart_expected);
-    puts_uart(" compare_mode=");
+    puts_uart(";");
     put_u64(current->pending_uart_compare_mode);
-    puts_uart(" overlapped_with_npu=");
+    puts_uart(";");
     put_u64(npu_inflight != 0u ? 1u : 0u);
-    puts_uart("\n");
+    puts_uart(";");
+    put_u64(text != (const qwen25_oracle_text_record_t *)0
+                ? text->byte_count : 0u);
+    puts_uart(";");
+    put_u64(current->pending_uart_context_length);
+    puts_uart(";");
+    put_u64(current->pending_uart_program_cycles);
+    puts_uart("\a");
     current->pending_uart_valid = 0u;
+    current->pending_uart_perf_valid = 0u;
 }
 
 static uint32_t package_load_u32(const uint8_t *source)
@@ -326,6 +374,7 @@ static void uart_token(void *raw, uint32_t turn, uint32_t index, uint32_t token)
     current->pending_uart_token = token;
     current->pending_uart_expected = current->expected_token;
     current->pending_uart_compare_mode = current->comparison_mode;
+    current->pending_uart_perf_valid = 0u;
     current->pending_uart_valid = 1u;
 }
 
@@ -361,18 +410,18 @@ static void phase_end(uint32_t turn, const char *phase, uint64_t wall_cycles,
     puts_uart("\n");
 }
 
-static void token_perf(uint32_t turn, uint32_t index, uint32_t context_length,
-                       uint64_t program_cycles)
+static void token_perf(qwen25_device_t *current, uint32_t turn, uint32_t index,
+                       uint32_t context_length, uint64_t program_cycles)
 {
-    puts_uart("SOC_QWEN25_FULL_TOKEN_PERF turn=");
-    put_u64(turn);
-    puts_uart(" index=");
-    put_u64(index);
-    puts_uart(" context_length=");
-    put_u64(context_length);
-    puts_uart(" program_cycles=");
-    put_u64(program_cycles);
-    puts_uart("\n");
+    if (current->pending_uart_valid == 0u ||
+        current->pending_uart_turn != turn ||
+        current->pending_uart_index != index) {
+        current->oracle_mismatch = 1u;
+        return;
+    }
+    current->pending_uart_context_length = context_length;
+    current->pending_uart_program_cycles = program_cycles;
+    current->pending_uart_perf_valid = 1u;
 }
 
 static uint32_t numeric_package_has_layer_diagnostic(
@@ -725,9 +774,10 @@ int main(void)
             output != session.package.reserved0) {
             fail(11u, result == QWEN25_FULL_OK ? QWEN25_FULL_ETOKEN : result);
         }
-        flush_pending_uart(&device, 0u);
-        token_perf(1u, 0u, session.absolute_position,
+        token_perf(&device, 1u, 0u, session.absolute_position,
                    session.turn_cycles);
+        flush_pending_uart(&device, 0u);
+        puts_uart("\n");
         phase_end(1u, "decode", cycle_counter() - started,
                   session.turn_cycles, 1u, &session);
         result = qwen25_full_end_turn(&session);
@@ -795,12 +845,14 @@ int main(void)
             output != oracle->expected_tokens[0]) {
             fail(2000u + turn, result == 0u ? QWEN25_FULL_ETOKEN : result);
         }
-        token_perf(turn + 1u, 0u, session.absolute_position, first_token_cycles);
+        token_perf(&device, turn + 1u, 0u, session.absolute_position,
+                   first_token_cycles);
         generated_total++;
         generated_this_turn++;
         phase_end(turn + 1u, "prefill", cycle_counter() - phase_started,
                   session.turn_cycles - program_started,
                   device.program_count - program_count_started, &session);
+        puts_uart("Qwen> ");
 
         phase_started = cycle_counter();
         program_started = session.turn_cycles;
@@ -829,7 +881,7 @@ int main(void)
                 fail(3000u + generated_total,
                      result == 0u ? QWEN25_FULL_ETOKEN : result);
             }
-            token_perf(turn + 1u, index, session.absolute_position,
+            token_perf(&device, turn + 1u, index, session.absolute_position,
                        session.turn_cycles - token_started);
             generated_total++;
             generated_this_turn++;
@@ -851,6 +903,7 @@ int main(void)
             if (index + 1u == oracle->expected_token_count) break;
         }
         flush_pending_uart(&device, 0u);
+        puts_uart("\n");
         phase_end(turn + 1u, "decode", cycle_counter() - phase_started,
                   session.turn_cycles - program_started,
                   device.program_count - program_count_started, &session);

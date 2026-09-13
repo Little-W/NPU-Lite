@@ -24,8 +24,18 @@ def _log(*, bad_sum: bool = False) -> str:
             f"context_length={turn * 10} program_cycles=100"
         )
         lines.append(
+            f"VERILATOR_SOC_QWEN25_FULL_TEXT_TOKEN turn={turn} index=0 "
+            f"token_id=100 text_bytes=3 text_complete_cycle={turn * 1000 + 120} "
+            "interval_cycles=120"
+        )
+        lines.append(
             f"SOC_QWEN25_FULL_TOKEN_PERF turn={turn} index=1 "
             f"context_length={turn * 10 + 1} program_cycles=200"
+        )
+        lines.append(
+            f"VERILATOR_SOC_QWEN25_FULL_TEXT_TOKEN turn={turn} index=1 "
+            f"token_id=101 text_bytes=2 text_complete_cycle={turn * 1000 + 340} "
+            "interval_cycles=220"
         )
         lines.append(
             f"SOC_QWEN25_FULL_PHASE_END turn={turn} phase=decode "
@@ -51,12 +61,26 @@ class Qwen25FullBenchmarkTests(unittest.TestCase):
         report = BENCHMARK.analyze(_log(), clock_hz=1_000)
         aggregate = report["aggregate"]
         self.assertEqual(aggregate["generated_tokens"], 6)
-        self.assertEqual(aggregate["generation_cycles"], 900)
-        self.assertAlmostEqual(aggregate["generation_token_per_s"], 6.6666666667)
-        self.assertAlmostEqual(aggregate["steady_decode_token_per_s"], 5.0)
+        self.assertEqual(aggregate["generation_cycles"], 1020)
+        self.assertAlmostEqual(aggregate["generation_token_per_s"], 5.8823529412)
+        self.assertAlmostEqual(aggregate["steady_decode_token_per_s"], 4.5454545455)
+        self.assertEqual(aggregate["npu_generation_cycles"], 900)
         self.assertAlmostEqual(
-            aggregate["end_to_end_token_per_s_including_prefill"], 4.0
+            aggregate["npu_program_generation_token_per_s"], 6.6666666667
         )
+        self.assertAlmostEqual(
+            aggregate["npu_program_token_per_s_including_prefill"], 4.0
+        )
+
+    def test_rejects_log_without_uart_text_completion(self) -> None:
+        text = "\n".join(
+            line for line in _log().splitlines()
+            if not line.startswith("VERILATOR_SOC_QWEN25_FULL_TEXT_TOKEN ")
+        )
+        with self.assertRaisesRegex(
+            BENCHMARK.BenchmarkError, "completed UART text-token"
+        ):
+            BENCHMARK.analyze(text)
 
     def test_rejects_staged_or_incomplete_log(self) -> None:
         with self.assertRaisesRegex(BENCHMARK.BenchmarkError, "application pass"):
