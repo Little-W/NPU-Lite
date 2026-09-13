@@ -32,6 +32,10 @@ module tb_npu_complex_engine;
   integer qact_lut_static_cycles;
   integer rms_a8_8_cycles;
   integer rms_a8_896_cycles;
+  integer qadd256_cycles;
+  integer qmul256_cycles;
+  integer requant256_cycles;
+  integer argmax256_cycles;
   integer dynamic_ready_publish_count;
   logic dynamic_monitor_enable;
 
@@ -1121,9 +1125,10 @@ module tb_npu_complex_engine;
     put32('h50, 32'd256);
     put32('h5c, 32'd4);
     put8('hac, 8'd1);
-    submit_and_expect(NPU_STATUS_SUCCESS);
+    submit_and_measure(NPU_STATUS_SUCCESS, argmax256_cycles);
     if (done_progress != 0)
       $fatal(1, "partial ARGMAX unexpectedly produced progress");
+    $display("COMPLEX_ARGMAX_INT8_256 cycles=%0d", argmax256_cycles);
 
     setup_fp_task(
       NPU_COMPLEX_ARGMAX, 32'd20,
@@ -2182,6 +2187,91 @@ module tb_npu_complex_engine;
     submit_and_expect_fault(NPU_STATUS_NUMERIC_EXCEPTION, 48'h20000);
     if (l1_get32('h24008) !== 32'd0 || l1.mem['h25000] !== 8'h5a)
       $fatal(1, "DYNAMIC_A8 numeric exception published or wrote A8");
+
+    // Representative 256-element integer post-op latencies.  These are the
+    // tile sizes emitted by the Qwen compiler and guard the CModel timing
+    // contract against treating a scalar compatibility controller as an
+    // eight-lane stream.
+    for (int byte_index = 0; byte_index < 256; byte_index++) begin
+      l1.mem['h30000 + byte_index] = byte_index[7:0];
+      l1.mem['h30200 + byte_index] = 8'd1;
+      l1.mem['h30400 + byte_index] = 8'ha5;
+      l1.mem['h30600 + byte_index] = 8'ha5;
+      l1.mem['h30800 + byte_index] = 8'ha5;
+      l1_put32('h31000 + byte_index * 4, byte_index - 128);
+    end
+
+    l1_put32('h32000, 32'h3144_4151);
+    l1_put32('h32004, 32'sd0);
+    l1_put32('h32008, 32'sd0);
+    l1_put32('h3200c, 32'sd0);
+    l1_put32('h32010, 32'sd1073741824);
+    l1_put32('h32014, 32'sd1073741824);
+    l1_put32('h32018, 32'sd1073741824);
+    l1_put32('h3201c, -32'sd1);
+    l1_put32('h32020, 32'sd0);
+    l1_put32('h32024, -32'sd16);
+    l1_put32('h32028, 32'sd20);
+    l1_put32('h3202c, -32'sd128);
+    l1_put32('h32030, 32'sd127);
+    for (int byte_index = 'h32034; byte_index < 'h32040; byte_index++)
+      l1.mem[byte_index] = 8'd0;
+    setup_fp_task(
+      NPU_COMPLEX_ADD_RESCALE, 32'd12,
+      64'h30000, 64'h30200, 64'd0, 64'h30400, 32'd256,
+      32'd0, 32'd0, 32'd0, 32'd0, 32'd0
+    );
+    put32('h38, 32'h0000_9055);
+    put32('h50, 32'd256); put32('h54, 32'd256); put32('h5c, 32'd256);
+    put64('ha0, 64'h32000); put8('had, 8'd1);
+    submit_and_measure(NPU_STATUS_SUCCESS, qadd256_cycles);
+    if (done_progress != 256)
+      $fatal(1, "complex QADD-256 progress %0d expected 256", done_progress);
+    $display("COMPLEX_QADD_INT8_256 cycles=%0d", qadd256_cycles);
+
+    l1_put32('h32100, 32'h314c_4d51);
+    l1_put32('h32104, 32'sd0);
+    l1_put32('h32108, 32'sd0);
+    l1_put32('h3210c, 32'sd0);
+    l1_put32('h32110, 32'sd1610612736);
+    l1_put32('h32114, 32'sd1);
+    l1_put32('h32118, -32'sd128);
+    l1_put32('h3211c, 32'sd127);
+    for (int byte_index = 'h32120; byte_index < 'h32140; byte_index++)
+      l1.mem[byte_index] = 8'd0;
+    setup_fp_task(
+      NPU_COMPLEX_MUL_RESCALE, 32'd13,
+      64'h30000, 64'h30200, 64'd0, 64'h30600, 32'd256,
+      32'd0, 32'd0, 32'd0, 32'd0, 32'd0
+    );
+    put32('h38, 32'h0000_9055);
+    put32('h50, 32'd256); put32('h54, 32'd256); put32('h5c, 32'd256);
+    put64('ha0, 64'h32100); put8('had, 8'd1);
+    submit_and_measure(NPU_STATUS_SUCCESS, qmul256_cycles);
+    if (done_progress != 256)
+      $fatal(1, "complex QMUL-256 progress %0d expected 256", done_progress);
+    $display("COMPLEX_QMUL_INT8_256 cycles=%0d", qmul256_cycles);
+
+    l1_put32('h32200, 32'h3151_5251);
+    l1_put32('h32204, 32'sd0);
+    l1_put32('h32208, 32'sd1073741824);
+    l1_put32('h3220c, 32'sd0);
+    l1_put32('h32210, -32'sd128);
+    l1_put32('h32214, 32'sd127);
+    for (int byte_index = 'h32218; byte_index < 'h32240; byte_index++)
+      l1.mem[byte_index] = 8'd0;
+    setup_fp_task(
+      NPU_COMPLEX_REQUANTIZE, 32'd14,
+      64'h31000, 64'd0, 64'd0, 64'h30800, 32'd256,
+      32'd0, 32'd0, 32'd0, 32'd0, 32'd0
+    );
+    put32('h38, 32'h0000_9042);
+    put32('h50, 32'd1024); put32('h5c, 32'd256);
+    put64('ha0, 64'h32200);
+    submit_and_measure(NPU_STATUS_SUCCESS, requant256_cycles);
+    if (done_progress != 256)
+      $fatal(1, "complex REQUANT-256 progress %0d expected 256", done_progress);
+    $display("COMPLEX_REQUANT_INT32_INT8_256 cycles=%0d", requant256_cycles);
 
     $display("tb_npu_complex_engine PASS");
     $finish;

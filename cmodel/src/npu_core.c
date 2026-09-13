@@ -1681,6 +1681,32 @@ static uint64_t npu_complex_timing(const npu_model_t *model,
                 npu_timing_mul_limit(source_beats, 2u), output_beats),
             npu_timing_add_limit(model->config.l1_read_latency, 12u));
     }
+    /*
+     * These four integer compatibility operations still execute through the
+     * element controller in RTL.  Do not charge them as cme_lanes-wide work:
+     * that made the full-token CModel hide several million cycles which are
+     * present in SoC RTL.  The affine forms below are the measured no-stall
+     * 256-element latencies of tb_npu_complex_engine at the reference
+     * two-cycle L1 latency (2026-09-14).  The fixed term includes route,
+     * parameter preload and publication overhead; the per-element term is
+     * the controller's serialized read/compute/write loop.
+     */
+    if (desc->function == NPU_FUNC_ADD_RESCALE) {
+        return npu_timing_add_limit(
+            npu_timing_mul_limit(elements, 26u), 110u);
+    }
+    if (desc->function == NPU_FUNC_MUL_RESCALE) {
+        return npu_timing_add_limit(
+            npu_timing_mul_limit(elements, 19u), 105u);
+    }
+    if (desc->function == NPU_FUNC_REQUANTIZE) {
+        return npu_timing_add_limit(
+            npu_timing_mul_limit(elements, 15u), 201u);
+    }
+    if (desc->function == NPU_FUNC_ARGMAX) {
+        return npu_timing_add_limit(
+            npu_timing_mul_limit(elements, 7u), 42u);
+    }
     groups = npu_ceil_div_u64(elements, model->config.cme_lanes);
     function_latency = 1u;
     passes = 1u;
@@ -1711,8 +1737,6 @@ static uint64_t npu_complex_timing(const npu_model_t *model,
                desc->function == NPU_FUNC_RMSNORM) {
         function_latency = 19u;
         passes = 3u;
-    } else if (desc->function == NPU_FUNC_ADD_RESCALE) {
-        function_latency = 6u;
     }
     return npu_timing_add_limit(
         npu_timing_add_limit(

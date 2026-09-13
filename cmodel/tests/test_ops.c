@@ -233,6 +233,30 @@ int test_bits(void)
     TEST_CHECK(npu_estimate_task_cycles(
                    &test_model, &timing_request) == 263u);
 
+    /* RTL scalar compatibility-controller sweep, 256 elements, 2026-09-14. */
+    (void)memset(&timing_request, 0, sizeof(timing_request));
+    timing_request.cmd.engine = NPU_ENGINE_COMPLEX;
+    timing_request.cmd.inline_format = 1u;
+    timing_request.desc.complex.rows = 1u;
+    timing_request.desc.complex.length = 256u;
+    timing_request.desc.complex.valid_length = 256u;
+    timing_request.cmd.opcode = NPU_COMPLEX_ADD_RESCALE;
+    timing_request.desc.complex.function = NPU_FUNC_ADD_RESCALE;
+    TEST_CHECK(npu_estimate_task_cycles(
+                   &test_model, &timing_request) == 6766u);
+    timing_request.cmd.opcode = NPU_COMPLEX_MUL_RESCALE;
+    timing_request.desc.complex.function = NPU_FUNC_MUL_RESCALE;
+    TEST_CHECK(npu_estimate_task_cycles(
+                   &test_model, &timing_request) == 4969u);
+    timing_request.cmd.opcode = NPU_COMPLEX_REQUANTIZE;
+    timing_request.desc.complex.function = NPU_FUNC_REQUANTIZE;
+    TEST_CHECK(npu_estimate_task_cycles(
+                   &test_model, &timing_request) == 4041u);
+    timing_request.cmd.opcode = NPU_COMPLEX_ARGMAX;
+    timing_request.desc.complex.function = NPU_FUNC_ARGMAX;
+    TEST_CHECK(npu_estimate_task_cycles(
+                   &test_model, &timing_request) == 1834u);
+
     (void)memset(&timing_request, 0, sizeof(timing_request));
     timing_request.cmd.engine = NPU_ENGINE_DMA;
     timing_request.cmd.opcode = NPU_DMA_COPY_1D;

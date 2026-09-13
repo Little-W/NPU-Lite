@@ -4533,3 +4533,19 @@ RTL 仅增加一个 `ST_QACT_LUT_PRELOAD` 配置阶段。最初实现把响应�
   output-reconstruction、worker 和 frontend 合计 **28 项**回归通过。
 - 本轮 3×341-token MQR4 v20 开放对话出现伪造术语和模板复写，语义判负；该负向结果记录在
   `docs/LLM量化推理优化.md`，不作为功能里程碑，也不进入 SoC 长对话验收。
+
+## 2026-09-14：Complex 串行后处理的 RTL 实测与 CModel 计时校准
+
+- 完整 token 的 CModel 曾把所有旧整数 Complex 操作统一按 `cme_lanes` 分组计时，但 RTL 中
+  `ADD_RESCALE`、`MUL_RESCALE`、`REQUANTIZE` 和 `ARGMAX` 仍由逐元素兼容控制器执行。这会把
+  CModel 的 Complex 活跃时间压低到约 58 万周期，无法解释 DDR 时序 SoC 相对 CModel 的约
+  1980 万周期差距，也会让 2.7 token/s 看起来已经达成。
+- 在相同两周期 L1、256 元素、无 backpressure 条件下，远端 RTL 实测为：INT8
+  `ADD_RESCALE=6766`、`MUL_RESCALE=4969`、INT32→INT8 `REQUANTIZE=4041`、INT8
+  `ARGMAX=1834 cycles`。同一回归确认编译期静态 QLT1 的首次 256-entry preload 为
+  `2926 cycles`，随后 8-lane SiLU tile 为 `134 cycles`；当前 Qwen 图每层首 tile 使用静态
+  QLT1，因此不存在每层 24.5 万周期的在线建表。
+- CModel 计时改为上述串行控制器的测量仿射模型，不再把这四类操作伪装成多 lane 流水；单元
+  测试锁定四个 256-element 基准点。远端 Complex RTL 回归与 CModel **44 项**全量测试通过。
+  这项修改会降低下一次 CModel 报告的 token/s，但得到的是可与 SoC 对比的真实基线。后续
+  性能优化优先把四类操作改成吞吐匹配的流式实现，再同步更新计时模型，而不是放宽估算。
