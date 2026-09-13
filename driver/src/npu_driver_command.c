@@ -339,12 +339,16 @@ int npu_drv_complex_qactivation_payload_encode(
     if (payload == (npu_drv_payload80_t *)0 ||
         rows == 0u || rows > 32u ||
         length == 0u || length > 256u ||
-        function > NPU_DRV_ACT_SILU ||
+        (function > NPU_DRV_ACT_SILU &&
+         function != NPU_DRV_ACT_SILU_STREAM) ||
         (params_ref & 3u) != 0u) {
         return NPU_DRV_EINVAL;
     }
     metadata = ((uint32_t)params_ref << 3u) |
-               ((uint32_t)function << 1u) | 1u;
+               ((uint32_t)(function == NPU_DRV_ACT_SILU_STREAM
+                               ? NPU_DRV_ACT_SILU
+                               : function) << 1u) |
+               (function == NPU_DRV_ACT_SILU_STREAM ? 8u : 0u) | 1u;
     memset(payload, 0, sizeof(*payload));
     if (npu_drv_payload_field_set(payload, 64u, 16u, source_ref) !=
             NPU_DRV_OK ||

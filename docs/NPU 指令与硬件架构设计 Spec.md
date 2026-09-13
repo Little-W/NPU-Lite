@@ -1318,7 +1318,7 @@ CME 公共 payload：
 | 操作 | `meta19` 位域 |
 | --- | --- |
 | `COMPLEX_ACT`，幂指数模式 | `[18:17] function`，`[16:13] src_scale_exp`，`[12:9] dst_scale_exp`，`[8:7] dst_dtype`，`[6:5] clip_profile`，`[4:1]=0`，`[0]=0` |
-| `COMPLEX_ACT`，数值参数模式 | `[18:3] qparams` 的 `LREF16`，`[2:1] function`，`[0]=1` |
+| `COMPLEX_ACT`，数值参数模式 | `[18:4] qparams_lref[15:1]`，`[3] cached_stream`，`[2:1] function`，`[0]=1` |
 | `COMPLEX_SOFTMAX`，幂指数模式 | `[18:17] mask_mode`，`[16] all_mask_mode`，`[15:12] src_scale_exp`，`[11:8] dst_scale_exp`，`[7:6] dst_dtype`，`[5:1]=0`，`[0]=0` |
 | `COMPLEX_SOFTMAX`，数值参数模式 | `[18:5] qparams_lref[15:2]`，`[4]=0`，`[3:1] slice_role`，`[0]=1` |
 | `COMPLEX_NORM`，幂指数模式 | `[18] norm_type`，`[17:16] epsilon_profile`，`[15:12] src_scale_exp`，`[11:8] parameter_scale_exp`，`[7:4] dst_scale_exp`，`[3:2] dst_dtype`，`[1:0]=0` |
@@ -1335,7 +1335,7 @@ CME 公共 payload：
 | `COMPLEX_FP32_MAC` | `[18:3] row_scale_lref16`、`[2] src1_feature_broadcast`、`[1] row_scale_enable`、`[0] src0_i32`；`aux` 字段作为 binary32 weight-scale 输入 `src1` |
 | `COMPLEX_FP32_REDUCE_MAC` | `[18:1]=0`、`[0]=1`，固定把 `src0` 解释为 signed INT32；`aux` 字段作为逐行 binary32 block-scale 输入 `src1` |
 
-ACT 的 `[0]` 选择数值参数来源。编码 0 表示幂指数模式，`function` 为 0、1、2、3 时分别选择 Sigmoid、Tanh、GELU、SiLU；`clip_profile` 为 0、1、2、3 时分别把输入限制到 `[-16,16]`、`[-8,8]`、`[-4,4]`、`[-2,2]`。编码 1 表示数值参数模式，函数编码移至 `[2:1]`；源与目标必须使用相同 INT8 或 INT16 数据格式，`aux` 必须为 0，`qparams` 必须指向一个 64-byte 对齐且完全落在 L1BUF 内的激活数值参数记录。
+ACT 的 `[0]` 选择数值参数来源。编码 0 表示幂指数模式，`function` 为 0、1、2、3 时分别选择 Sigmoid、Tanh、GELU、SiLU；`clip_profile` 为 0、1、2、3 时分别把输入限制到 `[-16,16]`、`[-8,8]`、`[-4,4]`、`[-2,2]`。编码 1 表示数值参数模式，函数编码移至 `[2:1]`；源与目标必须使用相同 INT8 或 INT16 数据格式，`aux` 必须为 0，`qparams` 必须指向一个 64-byte 对齐且完全落在 L1BUF 内的激活数值参数记录。64-byte 对齐使 `qparams_lref[1:0]` 恒为 0；`qparams_lref[0]` 对应的 payload bit 3 复用为 `cached_stream`，bit 4 对应 `qparams_lref[1]` 并仍须为 0。`cached_stream=1` 只允许 `function=SiLU`、INT8 输入输出和 RNE；展开后的 descriptor 以内部 function 26 表示该别名。编译器对同一 QLT1 参数记录先发一条普通 SiLU tile 建立 256 项查找表，再对后续 tile 设置该位。缓存地址不匹配时执行兼容 SiLU 路径，不能复用其他层或其他参数记录的表。
 
 SOFTMAX 的 `[0]` 选择数值参数来源。编码 0 表示幂指数模式；`mask_mode` 为 0、1、2、3 时分别表示无 mask、boolean mask、causal mask、每行有效长度。causal 模式不开放给公开指令，编码 2 返回 `BAD_DESC`。boolean mask 的 `aux` 指向同形状 INT8 数据；每行有效长度模式的 `aux` 指向每行一个 INT32 长度值。编码 1 表示数值参数模式，源与目标必须使用相同 INT8 或 INT16 数据格式，`aux` 必须为 0，且不得同时选择 mask；`qparams` 必须指向一个 64-byte 对齐且完全落在 L1BUF 内的 Softmax 数值参数记录。64-byte 对齐使 `qparams_lref[1:0]` 恒为 0，因此这两位不进入 payload，空出的位用于 `slice_role`。
 

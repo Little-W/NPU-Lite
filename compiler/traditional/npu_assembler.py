@@ -179,7 +179,15 @@ CLIP_PROFILES = {
     (-4.0, 4.0): 2,
     (-2.0, 2.0): 3,
 }
-ACT_FUNCTION_CODES = {"sigmoid": 0, "tanh": 1, "gelu": 2, "silu": 3}
+ACT_FUNCTION_CODES = {
+    "sigmoid": 0,
+    "tanh": 1,
+    "gelu": 2,
+    "silu": 3,
+    # The first QLT1 tile uses ordinary SiLU to establish the table; later
+    # tiles use the same numeric contract with an eight-element beat stream.
+    "silu_stream": 26,
+}
 STAT_FUNCTION_CODES = {"stat_sum": 0, "stat_max": 1, "stat_sumsq": 2}
 COMPLEX_SLICE_ROLE_CODES = {
     "single": 0,
@@ -1947,6 +1955,10 @@ def encode_complex_payload(
         function = enum_value(
             ACT_FUNCTION_CODES, fields.get("function"), f"{location}.function"
         )
+        stream_cached_silu = function == ACT_FUNCTION_CODES["silu_stream"]
+        encoded_function = (
+            ACT_FUNCTION_CODES["silu"] if stream_cached_silu else function
+        )
         qparams_value = common.get("quant_params")
         if qparams_value is not None:
             qparams = resolve_tensor(
@@ -1969,8 +1981,18 @@ def encode_complex_payload(
             qparams_ref = encode_lref(
                 qparams, 4, 16, f"{location}.quant_params"
             )
-            meta = (qparams_ref << 3) | (function << 1) | 1
+            meta = (
+                (qparams_ref << 3)
+                | (encoded_function << 1)
+                | (8 if stream_cached_silu else 0)
+                | 1
+            )
         else:
+            if stream_cached_silu:
+                raise fail(
+                    location,
+                    "silu_stream requires a QLT1 quantization parameter record",
+                )
             source_exp = power2_exponent(
                 fields.get("src0_scale", 1.0), f"{location}.src0_scale"
             )

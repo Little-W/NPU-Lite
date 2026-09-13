@@ -1901,7 +1901,9 @@ def build_document(
                                 "complex": {
                                     "rows": 1,
                                     "length": length,
-                                    "function": "silu",
+                                    "function": (
+                                        "silu" if start == 0 else "silu_stream"
+                                    ),
                                 },
                             },
                         )

@@ -1682,7 +1682,7 @@ module tb_npu_complex_engine;
           $signed(l1.mem['h7c00 + round_index]));
 
     setup_fp_task(
-      NPU_COMPLEX_ACT, 32'd3,
+      NPU_COMPLEX_ACT, 32'd26,
       64'h7800, 64'd0, 64'd0, 64'h7e00, 32'd256,
       32'd0, 32'd0, 32'd0, 32'd0, 32'd0
     );

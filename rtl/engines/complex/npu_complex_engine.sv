@@ -117,6 +117,38 @@ module npu_complex_engine (
   logic [2:0]           stream_l1_rsp_status;
   logic                 unused_stream_write_intent;
   logic [19:0]          unused_stream_write_intent_addr;
+  logic                 rope_stream_task_ready, rope_stream_done_valid;
+  logic [7:0]           rope_stream_done_status;
+  logic [47:0]          rope_stream_done_fault_addr;
+  logic [63:0]          rope_stream_done_progress;
+  logic                 rope_stream_l1_req_valid, rope_stream_l1_req_ready;
+  logic                 rope_stream_l1_req_write;
+  logic [19:0]          rope_stream_l1_req_addr;
+  logic [63:0]          rope_stream_l1_req_wdata;
+  logic [7:0]           rope_stream_l1_req_wstrb;
+  logic                 rope_stream_l1_rsp_valid, rope_stream_l1_rsp_ready;
+  logic                 qact_stream_task_ready, qact_stream_done_valid;
+  logic [7:0]           qact_stream_done_status;
+  logic [47:0]          qact_stream_done_fault_addr;
+  logic [63:0]          qact_stream_done_progress;
+  logic                 qact_stream_l1_req_valid, qact_stream_l1_req_ready;
+  logic                 qact_stream_l1_req_write;
+  logic [19:0]          qact_stream_l1_req_addr;
+  logic [63:0]          qact_stream_l1_req_wdata;
+  logic [7:0]           qact_stream_l1_req_wstrb;
+  logic                 qact_stream_l1_rsp_valid, qact_stream_l1_rsp_ready;
+  logic                 unused_qact_stream_write_intent;
+  logic [19:0]          unused_qact_stream_write_intent_addr;
+  logic                 qact_lut_cache_valid;
+  logic [19:0]          qact_lut_cache_params_addr;
+  logic [7:0]           qact_lut_index0, qact_lut_index1;
+  logic [7:0]           qact_lut_index2, qact_lut_index3;
+  logic [7:0]           qact_lut_index4, qact_lut_index5;
+  logic [7:0]           qact_lut_index6, qact_lut_index7;
+  logic [7:0]           qact_lut_value0, qact_lut_value1;
+  logic [7:0]           qact_lut_value2, qact_lut_value3;
+  logic [7:0]           qact_lut_value4, qact_lut_value5;
+  logic [7:0]           qact_lut_value6, qact_lut_value7;
 
   logic                 fp32_task_ready;
   logic                 fp32_done_valid;
@@ -343,6 +375,7 @@ module npu_complex_engine (
 
   logic                 task_active_q;
   logic                 stream_selected_q;
+  logic                 stream_qact_q;
   logic                 fp32_selected_q;
   logic                 sum_selected_q, sum_fp16_q;
   logic                 mac_selected_q;
@@ -373,12 +406,14 @@ module npu_complex_engine (
   // without inserting another issue cycle.
   logic                 route_common_desc_q;
   logic                 stream_format_q, stream_address_q;
+  logic                 qact_stream_format_q, qact_stream_address_q;
   logic                 fp32_format_q, fp32_address_q;
   logic                 sum_format_q, sum_address_q;
   logic                 mac_format_q, mac_address_q;
   logic                 mixed_format_q, mixed_address_q;
   logic                 route_reserved_common_q;
   logic                 route_reserved_full_tail_q;
+  logic                 route_reserved_qact_q;
   logic                 route_reserved_sum_mac_tail_q;
   logic                 route_reserved_mixed_tail_q;
   logic                 route_src2_stride_zero_q;
@@ -403,6 +438,7 @@ module npu_complex_engine (
   wire [63:0] route_src2_base = desc_route_q[192 +: 64];
   wire [63:0] route_dst_base = desc_route_q[256 +: 64];
   wire [63:0] route_aux0_base = desc_route_q[320 +: 64];
+  wire [63:0] route_qparams_base = desc_route_q[16'ha0 * 8 +: 64];
   wire [31:0] route_numeric_cfg = desc_route_q[448 +: 32];
   wire [31:0] route_rows = desc_route_q[16'h40 * 8 +: 32];
   wire [31:0] route_length = desc_route_q[16'h44 * 8 +: 32];
@@ -520,6 +556,13 @@ module npu_complex_engine (
       desc_route_q[16'h60 * 8 +: 76*8] == 0;
   wire route_reserved_full_tail_zero =
       desc_route_q[16'hac * 8 +: 32*8] == 0;
+  // Quantized ACT owns 0xa0..0xa7 for qparams_base.  Keep the surrounding
+  // descriptor bytes reserved without folding that live field into the
+  // generic floating-point tail check.
+  wire route_reserved_qact_zero =
+      desc_route_q[340 +: 44] == 0 && desc_route_q[404 +: 44] == 0 &&
+      desc_route_q[16'h60 * 8 +: 64*8] == 0 &&
+      desc_route_q[16'ha8 * 8 +: 36*8] == 0;
   wire route_reserved_sum_mac_tail_zero =
       desc_route_q[16'hac * 8 + 3 +: 5] == 0 &&
       desc_route_q[16'had * 8 +: 31*8] == 0;
@@ -552,6 +595,22 @@ module npu_complex_engine (
       route_dst_base[63:20] == 0 && route_src2_base == 0 &&
       route_src0_base[2:0] == 0 && route_src1_base[2:0] == 0 &&
       route_dst_base[2:0] == 0;
+  // Function 26 tells the engine that an earlier function-3 tile using the
+  // same QLT1 record has established the cached SiLU table.  Cache hits use
+  // an eight-element beat pipeline; a miss falls back to the compatible
+  // controller, which executes exactly the ordinary SiLU sequence.
+  wire qact_stream_format = opcode_route_q == NPU_COMPLEX_ACT &&
+      route_numeric_cfg == 32'h0001_9055 && route_function == 32'd26 &&
+      route_rows == 32'd1 && route_length >= 8 &&
+      route_length[2:0] == 0 &&
+      route_src0_stride == {23'd0, route_length[8:0]} &&
+      route_dst_stride == {23'd0, route_length[8:0]} &&
+      route_src1_stride == 0 && route_src2_stride == 0;
+  wire qact_stream_address =
+      route_src0_base[63:20] == 0 && route_dst_base[63:20] == 0 &&
+      route_qparams_base[63:20] == 0 && route_src1_base == 0 &&
+      route_src2_base == 0 && route_src0_base[2:0] == 0 &&
+      route_dst_base[2:0] == 0 && route_qparams_base[5:0] == 0;
   wire fp32_format =
       (route_numeric_cfg == 32'h0000_108a ||
        route_numeric_cfg == 32'h0000_10cf) && route_function == 32'd16 &&
@@ -686,12 +745,20 @@ module npu_complex_engine (
        route_rms_qparams_end <= {5'd0, route_dst_base[19:0]});
   wire dynamic_format = rms_a8_function ? rms_a8_format : plain_dynamic_format;
   wire dynamic_address = rms_a8_function ? rms_a8_address : plain_dynamic_address;
-  wire routed_stream_eligible = route_common_desc_q && stream_format_q &&
+  wire routed_rope_stream_eligible = route_common_desc_q && stream_format_q &&
       stream_address_q && route_src2_stride_zero_q &&
       route_reserved_common_q && route_reserved_full_tail_q &&
       route_src0_end_q <= 25'h10_0000 &&
       route_src1_end_q <= 25'h10_0000 && route_dst_end_q <= 25'h10_0000 &&
       route_dst_src0_safe && route_dst_src1_safe;
+  wire routed_qact_stream_eligible = route_common_desc_q &&
+      qact_stream_format_q && qact_stream_address_q &&
+      route_reserved_qact_q &&
+      route_src0_end_q <= 25'h10_0000 && route_dst_end_q <= 25'h10_0000 &&
+      route_dst_src0_safe && qact_lut_cache_valid &&
+      qact_lut_cache_params_addr == route_qparams_base[19:0];
+  wire routed_stream_eligible = routed_rope_stream_eligible ||
+                                routed_qact_stream_eligible;
   wire routed_fp32_desc_valid = route_common_desc_q && fp32_format_q &&
       fp32_address_q && route_src2_stride_zero_q &&
       route_reserved_common_q && route_reserved_full_tail_q &&
@@ -744,6 +811,16 @@ module npu_complex_engine (
   wire dynamic_task_valid = launch_q && dynamic_selected_q && !dynamic_rms_q;
   wire rms_task_valid = launch_q && dynamic_selected_q && dynamic_rms_q;
   wire slow_task_start = slow_task_valid && slow_task_ready;
+  assign stream_task_ready = stream_qact_q ? qact_stream_task_ready :
+                                             rope_stream_task_ready;
+  assign stream_done_valid = stream_qact_q ? qact_stream_done_valid :
+                                             rope_stream_done_valid;
+  assign stream_done_status = stream_qact_q ? qact_stream_done_status :
+                                              rope_stream_done_status;
+  assign stream_done_fault_addr = stream_qact_q
+      ? qact_stream_done_fault_addr : rope_stream_done_fault_addr;
+  assign stream_done_progress = stream_qact_q ? qact_stream_done_progress :
+                                                rope_stream_done_progress;
   wire launch_ready = dynamic_selected_q
       ? (dynamic_rms_q ? rms_task_ready : dynamic_task_ready) :
       mixed_selected_q ? mixed_task_ready :
@@ -782,6 +859,7 @@ module npu_complex_engine (
     if (!reset_n) begin
       task_active_q <= 1'b0;
       stream_selected_q <= 1'b0;
+      stream_qact_q <= 1'b0;
       fp32_selected_q <= 1'b0;
       sum_selected_q <= 1'b0;
       sum_fp16_q <= 1'b0;
@@ -840,6 +918,8 @@ module npu_complex_engine (
         route_common_desc_q <= route_common_desc;
         stream_format_q <= stream_format;
         stream_address_q <= stream_address;
+        qact_stream_format_q <= qact_stream_format;
+        qact_stream_address_q <= qact_stream_address;
         fp32_format_q <= fp32_format;
         fp32_address_q <= fp32_address;
         sum_format_q <= sum_format;
@@ -852,6 +932,7 @@ module npu_complex_engine (
         dynamic_address_q <= dynamic_address;
         route_reserved_common_q <= route_reserved_common_zero;
         route_reserved_full_tail_q <= route_reserved_full_tail_zero;
+        route_reserved_qact_q <= route_reserved_qact_zero;
         route_reserved_sum_mac_tail_q <= route_reserved_sum_mac_tail_zero;
         route_reserved_mixed_tail_q <= route_reserved_mixed_tail_zero;
         route_src2_stride_zero_q <= route_src2_stride == 0;
@@ -868,6 +949,7 @@ module npu_complex_engine (
       if (validate_pending_q) begin
         launch_q <= 1'b1;
         stream_selected_q <= routed_stream_eligible;
+        stream_qact_q <= routed_qact_stream_eligible;
         fp32_selected_q <= 1'b0;
         sum_selected_q <= sum_opcode;
         sum_fp16_q <= sum_opcode && route_mixed_fp16;
@@ -885,7 +967,8 @@ module npu_complex_engine (
             ? route_complex_meta[4:0] : route_complex_meta[6:2];
         mixed_output_fraction_bits_q <= conversion_f2i
             ? route_complex_meta[4:0] : route_complex_meta[11:7];
-        launch_desc_valid_q <= dynamic_opcode ? routed_dynamic_desc_valid :
+        launch_desc_valid_q <= routed_qact_stream_eligible ? 1'b1 :
+            dynamic_opcode ? routed_dynamic_desc_valid :
             (mixed_fma_opcode || i2f_opcode)
             ? routed_mixed_desc_valid :
             fp32_opcode ? routed_fp32_desc_valid :
@@ -917,6 +1000,7 @@ module npu_complex_engine (
         task_active_q <= 1'b0;
         launch_q <= 1'b0;
         stream_selected_q <= 1'b0;
+        stream_qact_q <= 1'b0;
         fp32_selected_q <= 1'b0;
         sum_selected_q <= 1'b0;
         sum_fp16_q <= 1'b0;
@@ -939,6 +1023,25 @@ module npu_complex_engine (
   // a source-side request waiting to enter the FIFO cannot yet modify L1.
   assign write_intent_o = l1_req_valid_o && l1_req_write_o;
   assign write_intent_addr_o = l1_req_addr_o;
+
+  // The RoPE and cached-activation datapaths share the existing stream slot.
+  // Selection is fixed for a task; only valid/ready dataflow controls beats.
+  assign stream_l1_req_valid = stream_qact_q ? qact_stream_l1_req_valid :
+                                              rope_stream_l1_req_valid;
+  assign stream_l1_req_write = stream_qact_q ? qact_stream_l1_req_write :
+                                              rope_stream_l1_req_write;
+  assign stream_l1_req_addr = stream_qact_q ? qact_stream_l1_req_addr :
+                                             rope_stream_l1_req_addr;
+  assign stream_l1_req_wdata = stream_qact_q ? qact_stream_l1_req_wdata :
+                                              rope_stream_l1_req_wdata;
+  assign stream_l1_req_wstrb = stream_qact_q ? qact_stream_l1_req_wstrb :
+                                              rope_stream_l1_req_wstrb;
+  assign qact_stream_l1_req_ready = stream_qact_q && stream_l1_req_ready;
+  assign rope_stream_l1_req_ready = !stream_qact_q && stream_l1_req_ready;
+  assign qact_stream_l1_rsp_valid = stream_qact_q && stream_l1_rsp_valid;
+  assign rope_stream_l1_rsp_valid = !stream_qact_q && stream_l1_rsp_valid;
+  assign stream_l1_rsp_ready = stream_qact_q ? qact_stream_l1_rsp_ready :
+                                              rope_stream_l1_rsp_ready;
 
   assign l1_req_mux_valid = dynamic_selected_q
       ? (dynamic_rms_q ? rms_l1_req_valid : dynamic_l1_req_valid) :
@@ -1353,7 +1456,25 @@ module npu_complex_engine (
     .rope_y0_i(rope_y0),
     .rope_y1_i(rope_y1),
     .rope_rsp_dst0_addr_i(rope_rsp_dst0_addr),
-    .rope_rsp_dst1_addr_i(rope_rsp_dst1_addr)
+    .rope_rsp_dst1_addr_i(rope_rsp_dst1_addr),
+    .qact_lut_cache_valid_o(qact_lut_cache_valid),
+    .qact_lut_cache_params_addr_o(qact_lut_cache_params_addr),
+    .qact_lut_index0_i(qact_lut_index0),
+    .qact_lut_index1_i(qact_lut_index1),
+    .qact_lut_index2_i(qact_lut_index2),
+    .qact_lut_index3_i(qact_lut_index3),
+    .qact_lut_index4_i(qact_lut_index4),
+    .qact_lut_index5_i(qact_lut_index5),
+    .qact_lut_index6_i(qact_lut_index6),
+    .qact_lut_index7_i(qact_lut_index7),
+    .qact_lut_value0_o(qact_lut_value0),
+    .qact_lut_value1_o(qact_lut_value1),
+    .qact_lut_value2_o(qact_lut_value2),
+    .qact_lut_value3_o(qact_lut_value3),
+    .qact_lut_value4_o(qact_lut_value4),
+    .qact_lut_value5_o(qact_lut_value5),
+    .qact_lut_value6_o(qact_lut_value6),
+    .qact_lut_value7_o(qact_lut_value7)
   );
 
   // Register legacy element requests before cache lookup. This isolates the
@@ -1463,29 +1584,67 @@ module npu_complex_engine (
   npu_complex_rope_stream u_rope_stream (
     .clk_i(clk_i),
     .reset_n(reset_n),
-    .task_valid_i(stream_task_valid),
-    .task_ready_o(stream_task_ready),
+    .task_valid_i(stream_task_valid && !stream_qact_q),
+    .task_ready_o(rope_stream_task_ready),
     .src0_base_i(launch_src0_base_q),
     .src1_base_i(launch_src1_base_q),
     .dst_base_i(launch_dst_base_q),
     .row_stride_i(launch_row_stride_q),
     .length_i(launch_length_q),
     .rows_i(launch_rows_q),
-    .done_valid_o(stream_done_valid),
-    .done_ready_i(task_active_q && stream_selected_q && done_ready_i),
-    .done_status_o(stream_done_status),
-    .done_fault_addr_o(stream_done_fault_addr),
-    .done_progress_o(stream_done_progress),
+    .done_valid_o(rope_stream_done_valid),
+    .done_ready_i(task_active_q && stream_selected_q &&
+                  !stream_qact_q && done_ready_i),
+    .done_status_o(rope_stream_done_status),
+    .done_fault_addr_o(rope_stream_done_fault_addr),
+    .done_progress_o(rope_stream_done_progress),
     .write_intent_o(unused_stream_write_intent),
     .write_intent_addr_o(unused_stream_write_intent_addr),
-    .l1_req_valid_o(stream_l1_req_valid),
-    .l1_req_ready_i(stream_l1_req_ready),
-    .l1_req_write_o(stream_l1_req_write),
-    .l1_req_addr_o(stream_l1_req_addr),
-    .l1_req_wdata_o(stream_l1_req_wdata),
-    .l1_req_wstrb_o(stream_l1_req_wstrb),
-    .l1_rsp_valid_i(stream_l1_rsp_valid),
-    .l1_rsp_ready_o(stream_l1_rsp_ready),
+    .l1_req_valid_o(rope_stream_l1_req_valid),
+    .l1_req_ready_i(rope_stream_l1_req_ready),
+    .l1_req_write_o(rope_stream_l1_req_write),
+    .l1_req_addr_o(rope_stream_l1_req_addr),
+    .l1_req_wdata_o(rope_stream_l1_req_wdata),
+    .l1_req_wstrb_o(rope_stream_l1_req_wstrb),
+    .l1_rsp_valid_i(rope_stream_l1_rsp_valid),
+    .l1_rsp_ready_o(rope_stream_l1_rsp_ready),
+    .l1_rsp_rdata_i(stream_l1_rsp_rdata),
+    .l1_rsp_status_i(stream_l1_rsp_status)
+  );
+
+  npu_complex_int8_lut_stream u_qact_lut_stream (
+    .clk_i(clk_i),
+    .reset_n(reset_n),
+    .task_valid_i(stream_task_valid && stream_qact_q),
+    .task_ready_o(qact_stream_task_ready),
+    .desc_valid_i(launch_desc_valid_q),
+    .src_base_i(launch_src0_base_q),
+    .dst_base_i(launch_dst_base_q),
+    .length_i(launch_length_q),
+    .done_valid_o(qact_stream_done_valid),
+    .done_ready_i(task_active_q && stream_selected_q &&
+                  stream_qact_q && done_ready_i),
+    .done_status_o(qact_stream_done_status),
+    .done_fault_addr_o(qact_stream_done_fault_addr),
+    .done_progress_o(qact_stream_done_progress),
+    .write_intent_o(unused_qact_stream_write_intent),
+    .write_intent_addr_o(unused_qact_stream_write_intent_addr),
+    .lut_index0_o(qact_lut_index0), .lut_value0_i(qact_lut_value0),
+    .lut_index1_o(qact_lut_index1), .lut_value1_i(qact_lut_value1),
+    .lut_index2_o(qact_lut_index2), .lut_value2_i(qact_lut_value2),
+    .lut_index3_o(qact_lut_index3), .lut_value3_i(qact_lut_value3),
+    .lut_index4_o(qact_lut_index4), .lut_value4_i(qact_lut_value4),
+    .lut_index5_o(qact_lut_index5), .lut_value5_i(qact_lut_value5),
+    .lut_index6_o(qact_lut_index6), .lut_value6_i(qact_lut_value6),
+    .lut_index7_o(qact_lut_index7), .lut_value7_i(qact_lut_value7),
+    .l1_req_valid_o(qact_stream_l1_req_valid),
+    .l1_req_ready_i(qact_stream_l1_req_ready),
+    .l1_req_write_o(qact_stream_l1_req_write),
+    .l1_req_addr_o(qact_stream_l1_req_addr),
+    .l1_req_wdata_o(qact_stream_l1_req_wdata),
+    .l1_req_wstrb_o(qact_stream_l1_req_wstrb),
+    .l1_rsp_valid_i(qact_stream_l1_rsp_valid),
+    .l1_rsp_ready_o(qact_stream_l1_rsp_ready),
     .l1_rsp_rdata_i(stream_l1_rsp_rdata),
     .l1_rsp_status_i(stream_l1_rsp_status)
   );

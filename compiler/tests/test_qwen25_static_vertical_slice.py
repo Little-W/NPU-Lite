@@ -424,6 +424,13 @@ class Qwen25StaticVerticalSliceTests(unittest.TestCase):
         self.assertIn("full.layer0.ffn.silu.4608", names)
         self.assertIn("full.layer0.ffn.swiglu.4608", names)
         self.assertIn("full.layer0.ffn.down_pack", names)
+        silu_functions = [
+            operation["fields"]["complex"]["function"]
+            for operation in document["operations"]
+            if operation["name"].startswith("full.layer0.ffn.silu.")
+        ]
+        self.assertEqual(silu_functions[0], "silu")
+        self.assertEqual(silu_functions[1:], ["silu_stream"] * 18)
         self.assertEqual(
             document["metadata"]["next_missing_operator"],
             "layer_1_input_rmsnorm",

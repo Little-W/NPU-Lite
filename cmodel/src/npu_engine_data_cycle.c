@@ -953,7 +953,8 @@ static uint64_t npu_engine_data_cme_function_latency(
     if (function == NPU_FUNC_GELU) {
         return 16u;
     }
-    if (function == NPU_FUNC_SILU) {
+    if (function == NPU_FUNC_SILU ||
+        function == NPU_FUNC_SILU_STREAM) {
         return 12u;
     }
     if (function == NPU_FUNC_RECIPROCAL_SQRT) {
@@ -1385,7 +1386,8 @@ static void npu_engine_data_prepare_compute(
 
         if (desc->function == NPU_FUNC_MIXED_FMA ||
             desc->function == NPU_FUNC_DYNAMIC_A8 ||
-            desc->function == NPU_FUNC_RMS_A8) {
+            desc->function == NPU_FUNC_RMS_A8 ||
+            desc->function == NPU_FUNC_SILU_STREAM) {
             uint64_t engine_cycles =
                 model->engine.estimated_total_cycles;
 
@@ -1399,6 +1401,8 @@ static void npu_engine_data_prepare_compute(
             if (desc->function == NPU_FUNC_DYNAMIC_A8 ||
                 desc->function == NPU_FUNC_RMS_A8) {
                 lanes = model->engine.functional_model->config.cme_lanes;
+            } else if (desc->function == NPU_FUNC_SILU_STREAM) {
+                lanes = 8u;
             } else {
                 lanes = desc->src0.dtype == NPU_DTYPE_INT16 ? 8u : 2u;
             }

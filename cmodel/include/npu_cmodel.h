@@ -263,7 +263,10 @@ typedef enum {
     /* Fused symmetric INT16 RMSNorm producer for per-token A8 Matrix input.
      * It shares NPU_COMPLEX_DYNAMIC_A8 and is selected by the external
      * descriptor function field. */
-    NPU_FUNC_RMS_A8 = 25
+    NPU_FUNC_RMS_A8 = 25,
+    /* Cached-table execution form of SiLU.  Numeric semantics are identical
+     * to NPU_FUNC_SILU; only the RTL scheduling promise differs. */
+    NPU_FUNC_SILU_STREAM = 26
 } npu_function_t;
 
 typedef enum {

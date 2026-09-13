@@ -1132,15 +1132,17 @@ module npu_inline_desc_decode (
             numeric_cfg[12] = 1'b1;
             numeric_cfg[16] = 1'b1;
             if (payload[0]) begin
-              function_mode = {30'd0, payload[2:1]};
+              function_mode = payload[3] ? 32'd26 :
+                                             {30'd0, payload[2:1]};
               dst_dtype = src_dtype;
               numeric_cfg[7:6] = src_dtype;
               numeric_cfg[15] = 1'b1;
               desc_flat_o[16'ha0 * 8 +: 64] =
-                lref16_addr(payload[18:3]);
+                lref16_addr({payload[18:4], 1'b0});
               valid_o = valid_o &&
-                        (payload[18:3] <= 16'hfffc) &&
-                        (payload[4:3] == 2'd0) &&
+                        ({payload[18:4], 1'b0} <= 16'hfffc) &&
+                        (payload[4] == 1'b0) &&
+                        (!payload[3] || payload[2:1] == 2'd3) &&
                         (payload[63:48] == 16'd0) &&
                         (src_dtype == NPU_DTYPE_INT8 ||
                          src_dtype == NPU_DTYPE_INT16);

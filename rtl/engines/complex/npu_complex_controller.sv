@@ -61,7 +61,29 @@ module npu_complex_controller #(
   input  logic signed [15:0] rope_y0_i,
   input  logic signed [15:0] rope_y1_i,
   input  logic [19:0]        rope_rsp_dst0_addr_i,
-  input  logic [19:0]        rope_rsp_dst1_addr_i
+  input  logic [19:0]        rope_rsp_dst1_addr_i,
+
+  // The compatible controller builds the quantized SiLU table once.  A
+  // separate beat-stream datapath consumes eight independent lookup ports;
+  // no per-element controller state is involved on cache-hit tiles.
+  output logic               qact_lut_cache_valid_o,
+  output logic [19:0]        qact_lut_cache_params_addr_o,
+  input  logic [7:0]         qact_lut_index0_i,
+  input  logic [7:0]         qact_lut_index1_i,
+  input  logic [7:0]         qact_lut_index2_i,
+  input  logic [7:0]         qact_lut_index3_i,
+  input  logic [7:0]         qact_lut_index4_i,
+  input  logic [7:0]         qact_lut_index5_i,
+  input  logic [7:0]         qact_lut_index6_i,
+  input  logic [7:0]         qact_lut_index7_i,
+  output logic [7:0]         qact_lut_value0_o,
+  output logic [7:0]         qact_lut_value1_o,
+  output logic [7:0]         qact_lut_value2_o,
+  output logic [7:0]         qact_lut_value3_o,
+  output logic [7:0]         qact_lut_value4_o,
+  output logic [7:0]         qact_lut_value5_o,
+  output logic [7:0]         qact_lut_value6_o,
+  output logic [7:0]         qact_lut_value7_o
 );
 
   import npu_engine_pkg::*;
@@ -276,6 +298,7 @@ module npu_complex_controller #(
   logic qact_lut_build_active_q;
   logic [7:0] qact_lut_build_index_q;
   logic qact_lut_cache_valid_q;
+  logic [19:0] qact_lut_cache_params_addr_q;
   logic [31:0] qact_lut_cache_key_q [0:6];
 
   wire mask_value_q = mask_value_i;
@@ -332,6 +355,16 @@ module npu_complex_controller #(
   wire signed [31:0] qact_lut_build_raw =
     $signed({24'd0, qact_lut_build_index_q}) - 32'sd128;
   wire [7:0] qact_lut_lookup_index = src0_value_q[7:0] ^ 8'h80;
+  assign qact_lut_cache_valid_o = qact_lut_cache_valid_q;
+  assign qact_lut_cache_params_addr_o = qact_lut_cache_params_addr_q;
+  assign qact_lut_value0_o = qact_lut_q[qact_lut_index0_i];
+  assign qact_lut_value1_o = qact_lut_q[qact_lut_index1_i];
+  assign qact_lut_value2_o = qact_lut_q[qact_lut_index2_i];
+  assign qact_lut_value3_o = qact_lut_q[qact_lut_index3_i];
+  assign qact_lut_value4_o = qact_lut_q[qact_lut_index4_i];
+  assign qact_lut_value5_o = qact_lut_q[qact_lut_index5_i];
+  assign qact_lut_value6_o = qact_lut_q[qact_lut_index6_i];
+  assign qact_lut_value7_o = qact_lut_q[qact_lut_index7_i];
   wire qsoftmax_mode = opcode_q == NPU_COMPLEX_SOFTMAX &&
                        zero_point_enable;
   wire qnorm_mode = opcode_q == NPU_COMPLEX_NORM &&
@@ -479,7 +512,7 @@ module npu_complex_controller #(
   );
     case (opcode)
       NPU_COMPLEX_ACT:
-        return function_value <= 3;
+        return function_value <= 3 || function_value == 26;
       NPU_COMPLEX_SOFTMAX:
         return function_value == 4;
       NPU_COMPLEX_NORM:
@@ -771,7 +804,10 @@ module npu_complex_controller #(
         math_operand1 = active_src2_scale_bits;
       end
       MA_ACT_VALUE: begin
-        math_operation = function_mode[3:0];
+        // Function 26 is the streaming-cache form of SiLU.  A cache miss
+        // deliberately executes the exact function-3 math sequence here.
+        math_operation = function_mode == 26 ? 4'd3 :
+                                               function_mode[3:0];
         if (fp32_less_than(math_rsp_result, active_input_clip_min_bits))
           math_operand0 = active_input_clip_min_bits;
         else if (fp32_less_than(active_input_clip_max_bits, math_rsp_result))
@@ -981,6 +1017,7 @@ module npu_complex_controller #(
   logic qact_lut_build_active_d;
   logic [7:0] qact_lut_build_index_d;
   logic qact_lut_cache_valid_d;
+  logic [19:0] qact_lut_cache_params_addr_d;
   logic [31:0] qact_lut_cache_key_d [0:6];
   logic qact_lut_store_d;
   logic [7:0] qact_lut_store_index_d;
@@ -1208,6 +1245,7 @@ module npu_complex_controller #(
     qact_lut_build_active_d = qact_lut_build_active_q;
     qact_lut_build_index_d = qact_lut_build_index_q;
     qact_lut_cache_valid_d = qact_lut_cache_valid_q;
+    qact_lut_cache_params_addr_d = qact_lut_cache_params_addr_q;
     for (int index = 0; index < 7; index++)
       qact_lut_cache_key_d[index] = qact_lut_cache_key_q[index];
     qact_lut_store_d = 1'b0;
@@ -1937,7 +1975,7 @@ module npu_complex_controller #(
           if ((qparam_q[0] != QACT_PARAMS_MAGIC &&
                qparam_q[0] != QACT_LUT_PARAMS_MAGIC) ||
               (qparam_q[0] == QACT_LUT_PARAMS_MAGIC &&
-               (function_mode != 3 ||
+               ((function_mode != 3 && function_mode != 26) ||
                 src0_dtype != NPU_DTYPE_INT8 ||
                 dst_dtype != NPU_DTYPE_INT8 || round_mode != 0)) ||
               qparam_q[7] != 0 || qparam_q[8] != 0 ||
@@ -3039,6 +3077,7 @@ module npu_complex_controller #(
           if (qact_lut_build_index_q == 8'hff) begin
             qact_lut_build_active_d = 1'b0;
             qact_lut_cache_valid_d = 1'b1;
+            qact_lut_cache_params_addr_d = qparams_base[19:0];
             for (int index = 0; index < 7; index++)
               qact_lut_cache_key_d[index] = qparam_q[index];
             state_d = ST_ROW_INIT;
@@ -3273,6 +3312,7 @@ module npu_complex_controller #(
       qact_lut_build_active_q <= 1'b0;
       qact_lut_build_index_q <= 8'd0;
       qact_lut_cache_valid_q <= 1'b0;
+      qact_lut_cache_params_addr_q <= 20'd0;
       for (int index = 0; index < 7; index++)
         qact_lut_cache_key_q[index] <= 32'd0;
       causal_query_position_q <= 32'd0;
@@ -3325,6 +3365,7 @@ module npu_complex_controller #(
       qact_lut_build_active_q <= qact_lut_build_active_d;
       qact_lut_build_index_q <= qact_lut_build_index_d;
       qact_lut_cache_valid_q <= qact_lut_cache_valid_d;
+      qact_lut_cache_params_addr_q <= qact_lut_cache_params_addr_d;
       for (int index = 0; index < 7; index++)
         qact_lut_cache_key_q[index] <= qact_lut_cache_key_d[index];
       src0_addr_q <= src0_addr_d;

@@ -1687,6 +1687,18 @@ static uint64_t npu_complex_timing(const npu_model_t *model,
         function_latency = 25u;
     } else if (desc->function == NPU_FUNC_SILU) {
         function_latency = 26u;
+    } else if (desc->function == NPU_FUNC_SILU_STREAM) {
+        /*
+         * The single L1 request port alternates one read and one write per
+         * eight cached-LUT outputs.  Each single-beat request traverses the
+         * registered request boundary and the request/response handshake;
+         * the fixed term covers route, launch and publication.  This gives
+         * 134 cycles for the 256-element RTL regression at the reference
+         * two-cycle L1 latency.
+         */
+        return npu_timing_add_limit(
+            npu_timing_mul_limit(npu_ceil_div_u64(elements, 8u), 4u),
+            npu_timing_add_limit(model->config.l1_read_latency, 4u));
     } else if (desc->function == NPU_FUNC_GELU) {
         function_latency = 31u;
     } else if (desc->function == NPU_FUNC_SOFTMAX) {

@@ -405,6 +405,17 @@ static int test_references_and_payload(void)
     CHECK(npu_drv_complex_qactivation_payload_encode(
               0x100u,
               0x120u,
+              0x180u,
+              1u,
+              256u,
+              NPU_DRV_ACT_SILU_STREAM,
+              &payload) == NPU_DRV_OK);
+    CHECK(((payload.lo >> 3u) & 0xfffcu) == 0x180u);
+    CHECK(((payload.lo >> 1u) & 0x3u) == NPU_DRV_ACT_SILU);
+    CHECK(((payload.lo >> 3u) & 1u) == 1u);
+    CHECK(npu_drv_complex_qactivation_payload_encode(
+              0x100u,
+              0x120u,
               0x181u,
               2u,
               8u,

@@ -344,6 +344,7 @@ complex:
 		complex/npu_complex_rms_a8_stream.sv \
 		complex/npu_complex_rope_pipeline.sv \
 		complex/npu_complex_rope_stream.sv \
+		complex/npu_complex_int8_lut_stream.sv \
 		complex/npu_complex_controller.sv \
 		complex/npu_complex_engine.sv \
 		$(MEM) tb/tb_npu_complex_engine.sv
@@ -411,6 +412,7 @@ lint: mv-infra-lint
 		complex/npu_complex_rms_a8_stream.sv \
 		complex/npu_complex_rope_pipeline.sv \
 		complex/npu_complex_rope_stream.sv \
+		complex/npu_complex_int8_lut_stream.sv \
 		complex/npu_complex_controller.sv \
 		complex/npu_complex_engine.sv
 

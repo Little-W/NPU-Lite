@@ -1014,7 +1014,8 @@ static int npu_complex_opcode_matches(uint8_t opcode,
         return function == NPU_FUNC_SIGMOID ||
                function == NPU_FUNC_TANH ||
                function == NPU_FUNC_GELU ||
-               function == NPU_FUNC_SILU;
+               function == NPU_FUNC_SILU ||
+               function == NPU_FUNC_SILU_STREAM;
     }
     if (opcode == NPU_COMPLEX_SOFTMAX) {
         return function == NPU_FUNC_SOFTMAX;
@@ -1887,7 +1888,8 @@ static npu_status_t npu_complex_validate(const npu_model_t *model,
         desc->function != NPU_FUNC_SIGMOID &&
         desc->function != NPU_FUNC_TANH &&
         desc->function != NPU_FUNC_GELU &&
-        desc->function != NPU_FUNC_SILU) {
+        desc->function != NPU_FUNC_SILU &&
+        desc->function != NPU_FUNC_SILU_STREAM) {
         return NPU_STATUS_BAD_DESC;
     }
     if (desc->quantized_softmax != 0u &&
@@ -1962,6 +1964,7 @@ static npu_status_t npu_complex_validate(const npu_model_t *model,
          desc->function == NPU_FUNC_TANH ||
          desc->function == NPU_FUNC_GELU ||
          desc->function == NPU_FUNC_SILU ||
+         desc->function == NPU_FUNC_SILU_STREAM ||
          desc->function == NPU_FUNC_ADD_RESCALE ||
          desc->function == NPU_FUNC_MUL_RESCALE ||
          desc->function == NPU_FUNC_REQUANTIZE ||
@@ -2072,7 +2075,8 @@ static npu_status_t npu_complex_validate(const npu_model_t *model,
              * descriptor contract.  Keep QAT1 on the generic QACT path.
              */
             if (qact_params.magic == NPU_QACT_LUT_PARAMS_MAGIC &&
-                (desc->function != NPU_FUNC_SILU ||
+                ((desc->function != NPU_FUNC_SILU &&
+                  desc->function != NPU_FUNC_SILU_STREAM) ||
                  desc->src0.dtype != NPU_DTYPE_INT8 ||
                  desc->dst.dtype != NPU_DTYPE_INT8 ||
                  desc->round_mode != NPU_ROUND_NEAREST_EVEN ||
@@ -2145,6 +2149,7 @@ static npu_status_t npu_complex_validate(const npu_model_t *model,
                   desc->function == NPU_FUNC_TANH ||
                   desc->function == NPU_FUNC_GELU ||
                   desc->function == NPU_FUNC_SILU ||
+                  desc->function == NPU_FUNC_SILU_STREAM ||
                   desc->function == NPU_FUNC_LAYERNORM ||
                   desc->function == NPU_FUNC_RMSNORM ||
                   desc->function == NPU_FUNC_ADD_RESCALE) ||
@@ -5175,7 +5180,8 @@ npu_status_t npu_complex_execute(npu_model_t *model,
     if (desc->function == NPU_FUNC_SIGMOID ||
         desc->function == NPU_FUNC_TANH ||
         desc->function == NPU_FUNC_GELU ||
-        desc->function == NPU_FUNC_SILU) {
+        desc->function == NPU_FUNC_SILU ||
+        desc->function == NPU_FUNC_SILU_STREAM) {
         if (desc->quantized_activation != 0u) {
             status = npu_qact_params_load(model, desc->quant_params_addr,
                                           &qact_params);
@@ -5183,6 +5189,9 @@ npu_status_t npu_complex_execute(npu_model_t *model,
                 return status;
             }
             effective_desc = *desc;
+            if (effective_desc.function == NPU_FUNC_SILU_STREAM) {
+                effective_desc.function = NPU_FUNC_SILU;
+            }
             bits.bits = qact_params.input_scale_bits;
             effective_desc.src0_scale = bits.value;
             bits.bits = qact_params.output_scale_bits;

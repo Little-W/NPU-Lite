@@ -1482,9 +1482,15 @@ static npu_status_t npu_inline_decode_complex(
             desc->scale_mode = NPU_SCALE_NONE;
             desc->function =
                 (npu_function_t)((meta_bits >> 1u) & 0x03u);
+            if ((meta_bits & 0x08u) != 0u) {
+                if (desc->function != NPU_FUNC_SILU) {
+                    return NPU_STATUS_BAD_DESC;
+                }
+                desc->function = NPU_FUNC_SILU_STREAM;
+            }
             desc->quant_params_addr =
-                (uint64_t)((meta_bits >> 3u) & 0xffffu) << 4u;
-            if ((desc->quant_params_addr & 63u) != 0u ||
+                (uint64_t)(((meta_bits >> 3u) & 0xffffu) & ~3u) << 4u;
+            if ((meta_bits & 0x10u) != 0u ||
                 !npu_inline_address_in_range(
                     NPU_SPACE_L1, desc->quant_params_addr,
                     NPU_QACT_PARAMS_BYTES, limits)) {

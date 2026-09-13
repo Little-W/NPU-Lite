@@ -1737,6 +1737,23 @@ class AssemblerTests(unittest.TestCase):
         with self.assertRaisesRegex(npu_assembler.CompileError, "64-byte aligned"):
             npu_assembler.compile_document(document)
 
+        document["tensors"]["qparams"]["addr"] = 0x1800
+        document["operations"][0]["fields"]["complex"]["function"] = (
+            "silu_stream"
+        )
+        operations, _commands = npu_assembler.compile_document(document)
+        meta = operations[0].payload & ((1 << 19) - 1)
+        self.assertEqual(((meta >> 4) << 1), 0x180)
+        self.assertEqual((meta >> 1) & 0x3, 3)
+        self.assertEqual((meta >> 3) & 1, 1)
+        self.assertEqual(meta & 1, 1)
+
+        del document["operations"][0]["fields"]["common"]["quant_params"]
+        with self.assertRaisesRegex(
+            npu_assembler.CompileError, "silu_stream requires"
+        ):
+            npu_assembler.compile_document(document)
+
     def test_softmax_encodes_quantized_parameter_record(self) -> None:
         document = {
             "schema_version": 1,

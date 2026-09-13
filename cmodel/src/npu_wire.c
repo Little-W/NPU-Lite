@@ -2429,7 +2429,8 @@ static int npu_wire_complex_function_matches(uint8_t opcode,
         return function == NPU_FUNC_SIGMOID ||
                function == NPU_FUNC_TANH ||
                function == NPU_FUNC_GELU ||
-               function == NPU_FUNC_SILU;
+               function == NPU_FUNC_SILU ||
+               function == NPU_FUNC_SILU_STREAM;
     }
     if (opcode == NPU_COMPLEX_SOFTMAX) {
         return function == NPU_FUNC_SOFTMAX;
@@ -2706,7 +2707,8 @@ static npu_status_t npu_wire_decode_complex(
         !npu_wire_zero_range(wire, 0xccu,
                              NPU_WIRE_COMPLEX_DESC_BYTES) ||
         (common->op_flags & 0x3fu) != 0u ||
-        function_raw > NPU_FUNC_I2F ||
+        (function_raw > NPU_FUNC_I2F &&
+         function_raw != NPU_FUNC_SILU_STREAM) ||
         mask_mode > NPU_MASK_VALID_LENGTH ||
         mask_mode == NPU_MASK_CAUSAL ||
         overflow_mode > NPU_OVERFLOW_WRAP ||

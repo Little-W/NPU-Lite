@@ -867,7 +867,20 @@ module tb_inline_scheduler_smoke;
           decode_desc[16'h94 * 8 +: 32] != 32'd0 ||
           decode_desc[16'h98 * 8 +: 32] != 32'd0)
         $fatal(1, "quantized activation instruction expansion is incorrect");
+      // The otherwise-zero low alignment bit is the cached SiLU stream
+      // hint.  It keeps the aligned QLT1 address and expands function 3 to
+      // the internal function-26 scheduling alias.
+      qactivation_payload[2:1] = 2'd3;
       qactivation_payload[3] = 1'b1;
+      decode_cmd = make_command(
+        6'd26, 10'h001, NPU_DTYPE_INT8, qactivation_payload
+      );
+      #1;
+      if (!decode_valid ||
+          decode_desc[16'h4c * 8 +: 32] != 32'd26 ||
+          decode_desc[16'ha0 * 8 +: 64] != 64'h0000_0840)
+        $fatal(1, "cached quantized activation expansion is incorrect");
+      qactivation_payload[4] = 1'b1;
       decode_cmd = make_command(
         6'd26, 10'h001, NPU_DTYPE_INT8, qactivation_payload
       );

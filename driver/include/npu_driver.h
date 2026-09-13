@@ -171,7 +171,8 @@ typedef enum {
     NPU_DRV_ACT_SIGMOID = 0,
     NPU_DRV_ACT_TANH = 1,
     NPU_DRV_ACT_GELU = 2,
-    NPU_DRV_ACT_SILU = 3
+    NPU_DRV_ACT_SILU = 3,
+    NPU_DRV_ACT_SILU_STREAM = 26
 } npu_drv_activation_t;
 
 typedef enum {

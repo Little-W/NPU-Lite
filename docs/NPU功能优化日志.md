@@ -4171,3 +4171,22 @@ CModel 现按 RTL 的实际流水级顺序执行每一次 binary32 舍入及近�
 `RMS_A8` 仍为 **3,048 cycles**，说明控制压缩没有降低现有热流水吞吐。下一步将
 把通用控制器中的 ACT/MUL 等大向量兼容路径迁移到专用 beat stream；不能仅继续
 缩减状态编码而保留逐元素 `SRC_REQ/RSP -> COMPUTE -> WRITE_REQ/RSP` 执行方式。
+
+## 2026-09-13：量化 SiLU 热循环改为 8-lane beat 流水
+
+Qwen2.5 每层 FFN 的第一块量化 SiLU 继续通过兼容路径建立 QLT1 查找表，后续 18 块
+由编译器编码为 `silu_stream`。compact ACT payload 复用 64-byte 对齐后恒为零的
+`qparams_lref[0]` 位携带缓存提示；RTL、CModel、汇编器和驱动使用同一编码，缓存地址
+不匹配时回退到兼容语义。
+
+新增的 `npu_complex_int8_lut_stream` 只保留 `IDLE/RUN/DONE` 三个任务边界状态。
+64-bit L1 返回在同一拍完成 8 路查表，tag FIFO 和输出 FIFO 分别解耦请求返回与写回，
+读写在现有单 L1 端口上交错。数据推进完全由 valid/ready 和独立发射/退休计数器控制，
+不再出现逐元素 `REQ/RSP/COMPUTE/WRITE` 状态。首错后停止新发射并排空在途 tag；计数器
+支持 9-bit length 对应的 64 个 beat 边界。
+
+远端 Verilator 全量 Complex 回归通过。256 元素旧路径为 245,299 cycles，QLT1 首次
+建表为 245,555 cycles，缓存命中流水为 **134 cycles**，输出逐字节一致。按每层 19 个
+FFN tile 估算，局部 SiLU 周期从 4,660,681 降到 247,967，下降 **94.68%**。CModel
+执行周期合同同步校准为每 8 元素 4 周期加 L1/任务固定项；完整 SoC/UART token 结果
+仍须以后续 DDR 时序仿真为准。
