@@ -634,3 +634,47 @@ DDR 周期从 33,718,988 降到 **33,246,620**。总周期从 37,017,551 降到
 提前预取中回收剩余间隙，并在含 KV/result writeback 的 DDR timing SoC 测试中单独验证
 AR/R 与 AW/W/B 并行。数值输出保持 `51080`，因此该优化没有新增误差；现有高精度门禁失败
 仍需由 v20 数值合同同步解决。
+
+## 34. 静态图物理区间重读审计与 COPY 元素计数修复
+
+为区分“DDR 活跃时带宽高”与“整个 token 内持续有有效数据传输”，新增
+`soc/tools/analyze_qwen25_ddr_traffic.py`。工具逐条解析静态图的 DMA 操作，按源张量数据类型
+把 `COPY_1D.count` 从元素数换算为字节数，跟踪 `SET_WEIGHT_WINDOW`/`SET_KV_WINDOW`，并对
+每个物理窗口分别计算传输区间并集。它同时把命令流和 MQR4 外置 descriptor 计入 SoC 读流量，
+因此可以和 RTL 的 DDR 计数器闭合，而不再用权重文件大小近似总流量。
+
+对既有 SoC 实包 `qwen25_static_full_position0_qlt1_reload_v2_20260913` 的审计结果为：显式 DMA
+读取 260,031,040 B，命令流 1,294,368 B，descriptor 9,799,680 B，预测总读取
+**271,125,088 B**，与 DDR timing RTL 实测完全相同。247,014,656 B 权重载荷的物理区间并集
+也为 247,014,656 B，说明 15 个 weight window 内没有权重重读。发现的重复区间只有
+172,608 B，全部位于 KV/参数窗口；另有 13,632 B 是越过声明对象尾部、但没有和其他对象重叠
+的无效读取。
+
+根因是 145 条聚合参数搬运以及 24 条 KV history 搬运把“字节数”直接写入 `COPY_1D.count`，
+同时源/目的仍声明为 INT16 或 INT32。由于该字段的 ABI 单位是元素，实际搬运量被扩大 2 倍或
+4 倍。修复后，聚合原始记录通过 INT8 byte-view 搬运，typed alias 只供 Norm、Attention、
+requant 和 FFN 消费；KV history 同样使用 INT8 byte-view。编译器新增静态门禁：任一
+`count × dtype_bits` 超过源或目的 `region_bytes` 都立即拒绝导出。
+
+新包的区间审计结果为：显式 DMA 读取 **259,844,800 B**，物理唯一区间同为
+**259,844,800 B**，重复读取 **0 B**，宽类型越界 **0 B**；含命令和 descriptor 的预测 SoC
+总读取为 **270,938,848 B**。相对旧包减少 186,240 B，按 64-bit 满带宽最多只节省 23,280
+cycle，因此这是必要的正确性修复，但不是 DDR 57% 到 90% 的主要性能来源。新包 CModel 输出
+token 保持 `99771`，周期为 **36,510,565**，对应 100 MHz 下 **2.739 token/s**；日志为
+`.work/logs/qwen25_dma_count_fix_cmodel_20260913.log`，机器可读审计为
+`.work/logs/qwen25_dma_count_fix_ddr_audit_20260913.json`。
+
+既有 DDR timing SoC 实测为 59,323,034 program cycle：DDR read 271,125,088 B、MIF active
+36,674,416 cycle、请求间 idle 22,496,306 cycle。活跃窗口读利用率为 **92.41%**，但按完整
+token 墙钟仅为 **57.13%**。这证明当前主要问题不是 DDR 返回阶段吞吐不足，也不是权重物理
+重读，而是计算、窗口切换、程序/descriptor 供给及层尾阶段没有持续产生可与计算重叠的 DDR
+请求。按新包 270,938,848 B 计算，完整 token 达到 90% 的周期上限为 **37,630,396 cycle**；
+该门槛比 2.1 token/s 的 47,619,048 cycle 更严格。
+
+RTL 读写并行审查也确认当前尚未实现全双工：`npu_axi_mif_master` 用一个状态机在
+`MIF_READ_*` 与 `MIF_WRITE_*` 间互斥，`npu_mif_arbiter` 只保存一个 `active_q/owner_q`，写请求
+必须等有序读窗口完全排空。首 token 只有 12,288 B 写流量，因此仅拆分写通路对本次首 token
+收益很小；长上下文 KV/result 写回仍需独立 AR/R 与 AW/W/B 队列、独立响应 credit 和 owner，
+并通过同周期 read/write active 计数器验收。下一阶段先以带 DDR timing 的新 SoC 包测量
+MIF-idle 与 DMA/Matrix/Complex 各 active 组合，再针对占比最大的无请求窗口做跨 Linear 预取和
+层尾波前，目标是整 token 有效 DDR payload 利用率不低于 90%。

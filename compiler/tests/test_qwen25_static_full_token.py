@@ -176,6 +176,36 @@ def _synthetic_layer0_mqr4_link(composition: dict) -> dict:
 
 
 class Qwen25StaticFullTokenTests(unittest.TestCase):
+    def test_copy_span_guard_rejects_byte_count_with_wide_dtype(self) -> None:
+        tensors = {
+            "source": {
+                "addr": 0,
+                "space": "ddr",
+                "dtype": "int32",
+                "region_bytes": 64,
+            },
+            "destination": {
+                "addr": 0,
+                "space": "l1",
+                "dtype": "int32",
+                "region_bytes": 64,
+            },
+        }
+        operations = [{
+            "name": "bad_raw_copy",
+            "engine": "dma",
+            "opcode": "COPY_1D",
+            "fields": {
+                "common": {"src0": "source", "dst": "destination"},
+                "dma": {"shape": [64], "count": 64},
+            },
+        }]
+        with self.assertRaisesRegex(
+            full_token.Qwen25StaticFullTokenError,
+            "count is in elements",
+        ):
+            full_token._validate_copy_1d_element_spans(tensors, operations)
+
     def test_mqr3_profile_recovery_preserves_composition_contract(self) -> None:
         words = []
         for segment in range(2):

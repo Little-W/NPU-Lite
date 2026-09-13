@@ -656,6 +656,29 @@ def build_document(
                 if wide_residual else QWEN25_HIDDEN + NORM_PARAMETER_BYTES
             ),
         },
+        # COPY_1D counts elements rather than bytes.  The packed norm record
+        # contains gamma plus several differently typed parameter records, so
+        # move the aggregate as an INT8 byte view and keep the typed aliases
+        # above/below for its consumers.
+        "full_norm_parameter_bytes_ddr": {
+            "addr": constants_parameter_bytes,
+            "space": "ddr",
+            "base_select": "work",
+            "dtype": "int8",
+            "region_bytes": (
+                QWEN25_HIDDEN * 2 + 3 * NORM_PARAMETER_BYTES
+                if wide_residual else QWEN25_HIDDEN + NORM_PARAMETER_BYTES
+            ),
+        },
+        "full_norm_parameter_bytes_l1": {
+            "addr": NORM_GAMMA_L1,
+            "space": "l1",
+            "dtype": "int8",
+            "region_bytes": (
+                QWEN25_HIDDEN * 2 + 3 * NORM_PARAMETER_BYTES
+                if wide_residual else QWEN25_HIDDEN + NORM_PARAMETER_BYTES
+            ),
+        },
         "full_norm_params_l1": {
             "addr": norm_params_l1,
             "space": "l1",
@@ -784,12 +807,27 @@ def build_document(
                         "dtype": "int32",
                         "region_bytes": ATTENTION_PARAMETER_BYTES,
                     },
+                    "full_attention_parameter_bytes_ddr": {
+                        "addr": attention_parameter_offset,
+                        "space": "ddr",
+                        "base_select": "work",
+                        "dtype": "int8",
+                        "region_bytes": ATTENTION_PARAMETER_BYTES,
+                    },
                     "full_attention_output_parameters_ddr": {
                         "addr": attention_parameter_offset
                         + ATTENTION_PARAMETER_BYTES,
                         "space": "ddr",
                         "base_select": "work",
                         "dtype": "int32",
+                        "region_bytes": 128,
+                    },
+                    "full_attention_output_parameter_bytes_ddr": {
+                        "addr": attention_parameter_offset
+                        + ATTENTION_PARAMETER_BYTES,
+                        "space": "ddr",
+                        "base_select": "work",
+                        "dtype": "int8",
                         "region_bytes": 128,
                     },
                     "full_attention_score_requant_l1": {
@@ -809,6 +847,12 @@ def build_document(
                         "space": "l1",
                         "dtype": "int32",
                         "region_bytes": 64,
+                    },
+                    "full_attention_parameter_bytes_l1": {
+                        "addr": ATTENTION_PARAMS_L1,
+                        "space": "l1",
+                        "dtype": "int8",
+                        "region_bytes": ATTENTION_PARAMETER_BYTES,
                     },
                     "full_attention_kv_history_l1": {
                         "addr": ATTENTION_KV_HISTORY_L1,
@@ -889,6 +933,12 @@ def build_document(
                         "dtype": "int32",
                         "region_bytes": 64,
                     },
+                    "full_attention_output_parameter_bytes_l1": {
+                        "addr": O_PROJ_REQUANT_PARAMS_L1,
+                        "space": "l1",
+                        "dtype": "int8",
+                        "region_bytes": 128,
+                    },
                     "full_attention_residual_params_l1": {
                         "addr": ATTENTION_RESIDUAL_PARAMS_L1,
                         "space": "l1",
@@ -920,6 +970,14 @@ def build_document(
                             "region_bytes": QWEN25_HIDDEN * (2 if wide_residual else 1)
                             + NORM_PARAMETER_BYTES * (2 if wide_residual else 1),
                         },
+                        "full_layer0_post_norm_constant_bytes_ddr": {
+                            "addr": ffn_parameter_offset,
+                            "space": "ddr",
+                            "base_select": "work",
+                            "dtype": "int8",
+                            "region_bytes": QWEN25_HIDDEN * (2 if wide_residual else 1)
+                            + NORM_PARAMETER_BYTES * (2 if wide_residual else 1),
+                        },
                         "full_layer0_ffn_parameters_ddr": {
                             "addr": ffn_parameter_offset
                             + QWEN25_HIDDEN * (2 if wide_residual else 1)
@@ -929,11 +987,27 @@ def build_document(
                             "dtype": "int32",
                             "region_bytes": FFN_PARAMETER_BYTES,
                         },
+                        "full_layer0_ffn_parameter_bytes_ddr": {
+                            "addr": ffn_parameter_offset
+                            + QWEN25_HIDDEN * (2 if wide_residual else 1)
+                            + NORM_PARAMETER_BYTES * (2 if wide_residual else 1),
+                            "space": "ddr",
+                            "base_select": "work",
+                            "dtype": "int8",
+                            "region_bytes": FFN_PARAMETER_BYTES,
+                        },
                         "full_layer0_post_norm_gamma_l1": {
                             "addr": POST_NORM_GAMMA_L1,
                             "space": "l1",
                             "dtype": "int16" if wide_residual else "int8",
                             "region_bytes": QWEN25_HIDDEN * (2 if wide_residual else 1) + 64,
+                        },
+                        "full_layer0_post_norm_constant_bytes_l1": {
+                            "addr": POST_NORM_GAMMA_L1,
+                            "space": "l1",
+                            "dtype": "int8",
+                            "region_bytes": QWEN25_HIDDEN * (2 if wide_residual else 1)
+                            + NORM_PARAMETER_BYTES * (2 if wide_residual else 1),
                         },
                         "full_layer0_post_norm_params_l1": {
                             "addr": post_norm_params_l1,
@@ -963,6 +1037,12 @@ def build_document(
                             "addr": ffn_params_l1,
                             "space": "l1",
                             "dtype": "int32",
+                            "region_bytes": FFN_PARAMETER_BYTES,
+                        },
+                        "full_layer0_ffn_parameter_bytes_l1": {
+                            "addr": ffn_params_l1,
+                            "space": "l1",
+                            "dtype": "int8",
                             "region_bytes": FFN_PARAMETER_BYTES,
                         },
                     }
@@ -1031,7 +1111,10 @@ def build_document(
         "dma",
         "COPY_1D",
         {
-            "common": {"src0": "full_norm_gamma_ddr", "dst": "full_norm_gamma_l1"},
+            "common": {
+                "src0": "full_norm_parameter_bytes_ddr",
+                "dst": "full_norm_parameter_bytes_l1",
+            },
             "dma": {
                 "shape": [QWEN25_HIDDEN * (2 if wide_residual else 1)
                           + NORM_PARAMETER_BYTES * (3 if wide_residual else 1)],
@@ -1242,8 +1325,8 @@ def build_document(
                 "COPY_1D",
                 {
                     "common": {
-                        "src0": "full_attention_parameters_ddr",
-                        "dst": "full_attention_score_requant_l1",
+                        "src0": "full_attention_parameter_bytes_ddr",
+                        "dst": "full_attention_parameter_bytes_l1",
                     },
                     "dma": {
                         "shape": [ATTENTION_PARAMETER_BYTES],
@@ -1277,11 +1360,13 @@ def build_document(
                             "addr": history_ddr_offset,
                             "space": "ddr",
                             "base_select": "output",
-                            "dtype": "int16",
+                            "dtype": "int8",
+                            "region_bytes": history_bytes,
                         },
                         "dst": {
                             "addr": ATTENTION_KV_HISTORY_L1,
-                            "space": "l1", "dtype": "int16",
+                            "space": "l1", "dtype": "int8",
+                            "region_bytes": history_bytes,
                         },
                     },
                     "dma": {
@@ -1584,8 +1669,8 @@ def build_document(
                     "COPY_1D",
                     {
                         "common": {
-                            "src0": "full_attention_output_parameters_ddr",
-                            "dst": "full_o_proj_requant_params_l1",
+                            "src0": "full_attention_output_parameter_bytes_ddr",
+                            "dst": "full_attention_output_parameter_bytes_l1",
                         },
                         "dma": {"shape": [128], "count": 128},
                     },
@@ -1674,8 +1759,8 @@ def build_document(
                         "COPY_1D",
                         {
                             "common": {
-                                "src0": "full_layer0_post_norm_constants_ddr",
-                                "dst": "full_layer0_post_norm_gamma_l1",
+                                "src0": "full_layer0_post_norm_constant_bytes_ddr",
+                                "dst": "full_layer0_post_norm_constant_bytes_l1",
                             },
                             "dma": {
                                 "shape": [QWEN25_HIDDEN * (2 if wide_residual else 1)
@@ -1691,8 +1776,8 @@ def build_document(
                         "COPY_1D",
                         {
                             "common": {
-                                "src0": "full_layer0_ffn_parameters_ddr",
-                                "dst": "full_layer0_ffn_params_l1",
+                                "src0": "full_layer0_ffn_parameter_bytes_ddr",
+                                "dst": "full_layer0_ffn_parameter_bytes_l1",
                             },
                             "dma": {
                                 "shape": [FFN_PARAMETER_BYTES],

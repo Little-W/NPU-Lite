@@ -2465,6 +2465,41 @@ def _append_ordered(
     )
 
 
+def _validate_copy_1d_element_spans(
+    tensors: Mapping[str, Mapping[str, Any]],
+    operations: Sequence[Mapping[str, Any]],
+) -> None:
+    """Reject byte-count/element-count confusion in raw COPY_1D records."""
+
+    def resolve(value: Any) -> Mapping[str, Any]:
+        if isinstance(value, str):
+            return tensors.get(value, {})
+        return value if isinstance(value, Mapping) else {}
+
+    for operation in operations:
+        if operation.get("engine") != "dma" or operation.get("opcode") != "COPY_1D":
+            continue
+        fields = operation.get("fields", {})
+        common = fields.get("common", {})
+        dma = fields.get("dma", {})
+        count = int(dma.get("count", 0))
+        for role in ("src0", "dst"):
+            tensor = resolve(common.get(role))
+            dtype = str(tensor.get("dtype", ""))
+            region = tensor.get("region_bytes")
+            if not dtype or region is None:
+                continue
+            bits = npu_assembler.DTYPE_BITS.get(dtype)
+            if bits is None:
+                continue
+            span = (count * bits + 7) // 8
+            if span > int(region):
+                raise Qwen25StaticFullTokenError(
+                    f"{operation.get('name')} {role} COPY_1D span {span} "
+                    f"exceeds declared region {region}; count is in elements"
+                )
+
+
 def _bind_qk_requant(
     document: dict[str, Any], qk_parameter_offset: int
 ) -> None:
@@ -2475,6 +2510,13 @@ def _bind_qk_requant(
                 "space": "ddr",
                 "base_select": "work",
                 "dtype": "int32",
+                "region_bytes": 128,
+            },
+            "full_qk_requant_parameter_bytes_ddr": {
+                "addr": qk_parameter_offset,
+                "space": "ddr",
+                "base_select": "work",
+                "dtype": "int8",
                 "region_bytes": 128,
             },
             "full_q_requant_params_l1": {
@@ -2488,6 +2530,12 @@ def _bind_qk_requant(
                 "space": "l1",
                 "dtype": "int32",
                 "region_bytes": 64,
+            },
+            "full_qk_requant_parameter_bytes_l1": {
+                "addr": Q_REQUANT_PARAMS_L1,
+                "space": "l1",
+                "dtype": "int8",
+                "region_bytes": 128,
             },
         }
     )
@@ -2503,8 +2551,8 @@ def _bind_qk_requant(
             "opcode": "COPY_1D",
             "fields": {
                 "common": {
-                    "src0": "full_qk_requant_params_ddr",
-                    "dst": "full_q_requant_params_l1",
+                    "src0": "full_qk_requant_parameter_bytes_ddr",
+                    "dst": "full_qk_requant_parameter_bytes_l1",
                 },
                 "dma": {"shape": [128], "count": 128},
             },
@@ -2714,6 +2762,22 @@ def build_structural_document(
                 "dtype": "int16",
                 "region_bytes": vertical.QWEN25_HIDDEN * 2 + 128,
             },
+            "full_final_norm_parameter_bytes_ddr": {
+                "addr": (
+                    int(final_layout["constants"])
+                    if final_layout is not None else 0x180000
+                ),
+                "space": "ddr",
+                "base_select": "work",
+                "dtype": "int8",
+                "region_bytes": vertical.QWEN25_HIDDEN * 2 + 128,
+            },
+            "full_final_norm_parameter_bytes_l1": {
+                "addr": FINAL_NORM_GAMMA_L1,
+                "space": "l1",
+                "dtype": "int8",
+                "region_bytes": vertical.QWEN25_HIDDEN * 2 + 128,
+            },
             "full_final_norm_params_l1": {
                 "addr": FINAL_NORM_PARAMS_L1,
                 "space": "l1",
@@ -2744,6 +2808,7 @@ def build_structural_document(
         }
     )
     tensors["full_final_norm_gamma_ddr"]["base_select"] = "kv"
+    tensors["full_final_norm_parameter_bytes_ddr"]["base_select"] = "kv"
     _append_ordered(
         operations,
         "full.final_norm.parameters",
@@ -2751,8 +2816,8 @@ def build_structural_document(
         "COPY_1D",
         {
             "common": {
-                "src0": "full_final_norm_gamma_ddr",
-                "dst": "full_final_norm_gamma_l1",
+                "src0": "full_final_norm_parameter_bytes_ddr",
+                "dst": "full_final_norm_parameter_bytes_l1",
             },
             "dma": {
                 "shape": [vertical.QWEN25_HIDDEN * 2 + 128],
@@ -2915,6 +2980,7 @@ def build_structural_document(
     operations = _insert_address_window_controls(
         operations, weight_windows, kv_windows
     )
+    _validate_copy_1d_element_spans(tensors, operations)
     for index, operation in enumerate(operations):
         operation["command_id"] = index % (npu_assembler.MAX_COMMAND_ID + 1)
     mqr4_operations = [
