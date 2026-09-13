@@ -19,6 +19,10 @@ static npu_status_t npu_complex_dynamic_a8_validate(
     const npu_model_t *model, const npu_complex_desc_t *desc);
 static npu_status_t npu_complex_dynamic_a8(
     npu_model_t *model, const npu_complex_desc_t *desc, uint64_t *progress);
+static npu_status_t npu_complex_rms_a8_validate(
+    const npu_model_t *model, const npu_complex_desc_t *desc);
+static npu_status_t npu_complex_rms_a8(
+    npu_model_t *model, const npu_complex_desc_t *desc, uint64_t *progress);
 
 static npu_status_t npu_complex_positive_fixed_point(
     double value, int32_t *multiplier, uint8_t *shift)
@@ -1056,7 +1060,8 @@ static int npu_complex_opcode_matches(uint8_t opcode,
         return function == NPU_FUNC_ONLINE_SOFTMAX_PV;
     }
     if (opcode == NPU_COMPLEX_DYNAMIC_A8) {
-        return function == NPU_FUNC_DYNAMIC_A8;
+        return function == NPU_FUNC_DYNAMIC_A8 ||
+               function == NPU_FUNC_RMS_A8;
     }
     if (opcode == NPU_COMPLEX_I2F) {
         return function == NPU_FUNC_I2F;
@@ -1763,6 +1768,9 @@ static npu_status_t npu_complex_validate(const npu_model_t *model,
     }
     if (desc->function == NPU_FUNC_DYNAMIC_A8) {
         return npu_complex_dynamic_a8_validate(model, desc);
+    }
+    if (desc->function == NPU_FUNC_RMS_A8) {
+        return npu_complex_rms_a8_validate(model, desc);
     }
     if (desc->function == NPU_FUNC_ROPE) {
         return npu_complex_rope_validate(desc);
@@ -3875,6 +3883,183 @@ static npu_status_t npu_complex_dynamic_a8(
     return NPU_STATUS_SUCCESS;
 }
 
+static npu_status_t npu_complex_rms_a8_validate(
+    const npu_model_t *model, const npu_complex_desc_t *desc)
+{
+    npu_complex_float_bits_t clipping;
+    npu_qnorm_params_t qnorm;
+    uint32_t magic;
+    uint32_t version;
+    uint32_t flags;
+    uint32_t total_tiles;
+    npu_status_t status;
+
+    if (desc->rows != 1u || desc->length == 0u || desc->length > 4864u ||
+        desc->valid_length != desc->length ||
+        desc->src0.space != NPU_SPACE_L1 ||
+        desc->src0.dtype != NPU_DTYPE_INT16 ||
+        desc->src0.region_bytes < (uint64_t)desc->length * 2u ||
+        desc->src1.space != NPU_SPACE_L1 ||
+        desc->src1.dtype != NPU_DTYPE_INT16 ||
+        desc->src1.region_bytes < (uint64_t)desc->length * 2u ||
+        desc->src2.space != NPU_SPACE_L1 ||
+        desc->src2.dtype != NPU_DTYPE_INT8 ||
+        desc->src2.region_bytes < NPU_MATRIX_MQR4_STATE_BYTES ||
+        (desc->src2.addr & 63u) != 0u ||
+        desc->dst.space != NPU_SPACE_L1 ||
+        desc->dst.dtype != NPU_DTYPE_INT8 ||
+        desc->dst.region_bytes < desc->length ||
+        desc->quant_params_addr == 0u ||
+        (desc->quant_params_addr & 63u) != 0u) {
+        return NPU_STATUS_BAD_DESC;
+    }
+    status = npu_qnorm_params_load(model, desc->quant_params_addr, &qnorm);
+    if (status != NPU_STATUS_SUCCESS) return status;
+    if (!npu_qnorm_params_valid(
+            &qnorm, NPU_DTYPE_INT16, NPU_FUNC_RMSNORM) ||
+        qnorm.input_zero_point != 0 || qnorm.gamma_zero_point != 0 ||
+        qnorm.output_zero_point != 0 || qnorm.beta_zero_point != 0) {
+        return NPU_STATUS_BAD_DESC;
+    }
+    status = npu_memory_read_u32(
+        model, NPU_SPACE_L1, desc->src2.addr, &magic);
+    if (status != NPU_STATUS_SUCCESS) return status;
+    status = npu_memory_read_u32(
+        model, NPU_SPACE_L1, desc->src2.addr + 4u, &version);
+    if (status != NPU_STATUS_SUCCESS) return status;
+    status = npu_memory_read_u32(
+        model, NPU_SPACE_L1, desc->src2.addr + 8u, &flags);
+    if (status != NPU_STATUS_SUCCESS) return status;
+    status = npu_memory_read_u32(
+        model, NPU_SPACE_L1, desc->src2.addr + 12u, &total_tiles);
+    if (status != NPU_STATUS_SUCCESS) return status;
+    status = npu_memory_read_u32(
+        model, NPU_SPACE_L1, desc->src2.addr + 20u, &clipping.bits);
+    if (status != NPU_STATUS_SUCCESS) return status;
+    if (magic != NPU_MATRIX_MQR4_STATE_MAGIC ||
+        version != NPU_MATRIX_MQR4_DESC_VERSION_TILED || flags != 0u ||
+        total_tiles == 0u ||
+        !npu_float_is_positive_finite(clipping.value) ||
+        clipping.value > 1.0f) {
+        return NPU_STATUS_BAD_DESC;
+    }
+    return NPU_STATUS_SUCCESS;
+}
+
+static npu_status_t npu_complex_rms_a8(
+    npu_model_t *model, const npu_complex_desc_t *desc, uint64_t *progress)
+{
+    npu_complex_float_bits_t input_scale;
+    npu_complex_float_bits_t gamma_scale;
+    npu_complex_float_bits_t epsilon;
+    npu_complex_float_bits_t clipping;
+    npu_complex_float_bits_t activation_scale;
+    npu_qnorm_params_t qnorm;
+    uint64_t sum_squares = 0u;
+    uint64_t maximum = 0u;
+    uint32_t index;
+    int32_t multiplier;
+    int32_t code_multiplier = 0;
+    uint8_t shift;
+    uint8_t code_shift = 0u;
+    npu_status_t status;
+
+    status = npu_qnorm_params_load(model, desc->quant_params_addr, &qnorm);
+    if (status != NPU_STATUS_SUCCESS) return status;
+    input_scale.bits = qnorm.input_scale_bits;
+    gamma_scale.bits = qnorm.gamma_scale_bits;
+    epsilon.bits = qnorm.epsilon_bits;
+    status = npu_memory_read_u32(
+        model, NPU_SPACE_L1, desc->src2.addr + 20u, &clipping.bits);
+    if (status != NPU_STATUS_SUCCESS) return status;
+
+    for (index = 0u; index < desc->length; index++) {
+        int32_t input;
+        int32_t gamma;
+        int64_t product;
+        uint64_t magnitude;
+        status = npu_tensor_read(model, &desc->src0, 0u, 0u, index, &input);
+        if (status != NPU_STATUS_SUCCESS) return status;
+        status = npu_tensor_read(model, &desc->src1, 0u, 0u, index, &gamma);
+        if (status != NPU_STATUS_SUCCESS) return status;
+        product = (int64_t)input * gamma;
+        magnitude = product < 0 ? (uint64_t)(-product) : (uint64_t)product;
+        if (magnitude > maximum) maximum = magnitude;
+        sum_squares += (uint64_t)((int64_t)input * input);
+    }
+
+    if (maximum != 0u) {
+        status = npu_complex_positive_fixed_point(
+            127.0 / ((double)maximum * (double)clipping.value),
+            &code_multiplier, &code_shift);
+        if (status != NPU_STATUS_SUCCESS) return status;
+    }
+    {
+        double mean_square =
+            (double)sum_squares * (double)input_scale.value *
+            (double)input_scale.value / (double)desc->length;
+        double inverse_rms = 1.0 / sqrt(mean_square + (double)epsilon.value);
+        double scale = inverse_rms * (double)input_scale.value *
+            (double)gamma_scale.value * (double)clipping.value *
+            (double)maximum / 127.0;
+        activation_scale.value = (float)fmax(scale, ldexp(1.0, -24));
+    }
+    if (!npu_float_is_positive_finite(activation_scale.value)) {
+        return NPU_STATUS_NUMERIC_EXCEPTION;
+    }
+    status = npu_complex_positive_fixed_point(
+        activation_scale.value, &multiplier, &shift);
+    if (status != NPU_STATUS_SUCCESS) return status;
+
+    for (index = 0u; index < desc->length; index++) {
+        int32_t input;
+        int32_t gamma;
+        int64_t product;
+        int64_t fixed;
+        int32_t code;
+        status = npu_tensor_read(model, &desc->src0, 0u, 0u, index, &input);
+        if (status != NPU_STATUS_SUCCESS) return status;
+        status = npu_tensor_read(model, &desc->src1, 0u, 0u, index, &gamma);
+        if (status != NPU_STATUS_SUCCESS) return status;
+        product = (int64_t)input * gamma;
+        fixed = maximum == 0u ? 0 : npu_round_shift(
+            product * code_multiplier, code_shift, NPU_ROUND_NEAREST_EVEN);
+        code = fixed < -127 ? -127 : fixed > 127 ? 127 : (int32_t)fixed;
+        status = npu_memory_write_u8(
+            model, NPU_SPACE_L1, desc->dst.addr + index,
+            (uint8_t)(int8_t)code);
+        if (status != NPU_STATUS_SUCCESS) return status;
+        (*progress)++;
+    }
+
+    status = npu_memory_write_i32(
+        model, NPU_SPACE_L1, desc->src2.addr,
+        NPU_MATRIX_MQR4_STATE_MAGIC);
+    if (status != NPU_STATUS_SUCCESS) return status;
+    status = npu_memory_write_i32(
+        model, NPU_SPACE_L1, desc->src2.addr + 16u,
+        activation_scale.bits);
+    if (status != NPU_STATUS_SUCCESS) return status;
+    for (index = 24u; index < NPU_MATRIX_MQR4_STATE_BYTES; index++) {
+        status = npu_memory_write_u8(
+            model, NPU_SPACE_L1, desc->src2.addr + index, 0u);
+        if (status != NPU_STATUS_SUCCESS) return status;
+    }
+    status = npu_memory_write_i32(
+        model, NPU_SPACE_L1, desc->src2.addr + 24u,
+        (uint32_t)multiplier);
+    if (status != NPU_STATUS_SUCCESS) return status;
+    status = npu_memory_write_u8(
+        model, NPU_SPACE_L1, desc->src2.addr + 28u, shift);
+    if (status != NPU_STATUS_SUCCESS) return status;
+    /* Publish A8_READY only after codes and every Matrix-consumed state word. */
+    status = npu_memory_write_i32(
+        model, NPU_SPACE_L1, desc->src2.addr + 8u,
+        NPU_MATRIX_MQR4_STATE_A8_READY);
+    if (status != NPU_STATUS_SUCCESS) return status;
+    return NPU_STATUS_SUCCESS;
+}
+
 static npu_status_t npu_complex_preflight(
     const npu_model_t *model,
     uint8_t opcode,
@@ -3924,7 +4109,8 @@ static npu_status_t npu_complex_preflight(
                 if (status != NPU_STATUS_SUCCESS) {
                     return status;
                 }
-            } else if (desc->function == NPU_FUNC_MIXED_FMA ||
+            } else if (desc->function == NPU_FUNC_RMS_A8 ||
+                       desc->function == NPU_FUNC_MIXED_FMA ||
                        desc->function == NPU_FUNC_FP32_ADD ||
                        desc->function == NPU_FUNC_FP32_MAC) {
                 status = npu_tensor_read(model, &desc->src1, 0u,
@@ -4907,6 +5093,9 @@ npu_status_t npu_complex_execute(npu_model_t *model,
     }
     if (desc->function == NPU_FUNC_DYNAMIC_A8) {
         return npu_complex_dynamic_a8(model, desc, progress);
+    }
+    if (desc->function == NPU_FUNC_RMS_A8) {
+        return npu_complex_rms_a8(model, desc, progress);
     }
     if (desc->function == NPU_FUNC_ROPE) {
         return npu_complex_rope(model, desc, progress);

@@ -1181,6 +1181,113 @@ static int mqr4_test_dynamic_a8_descriptor(void)
     return 0;
 }
 
+static int mqr4_test_rms_a8_descriptor(void)
+{
+    static const int16_t input_codes[8] = {1, -2, 3, -4, 5, -6, 7, -8};
+    static const int8_t expected_codes[8] = {
+        16, -32, 48, -64, 79, -95, 111, -127
+    };
+    const uint64_t source_addr = UINT64_C(0x17000);
+    const uint64_t gamma_addr = UINT64_C(0x17100);
+    const uint64_t state_addr = UINT64_C(0x17200);
+    const uint64_t params_addr = UINT64_C(0x17240);
+    const uint64_t destination_addr = UINT64_C(0x17300);
+    uint8_t command[NPU_WIRE_CMD_BYTES] = {0};
+    uint8_t wire[NPU_WIRE_COMPLEX_DESC_BYTES] = {0};
+    npu_wire_limits_t limits;
+    npu_wire_meta_t meta;
+    npu_task_request_t request;
+    mqr4_test_float_bits_t expected_scale;
+    uint64_t progress = 0u;
+    uint64_t high =
+        (UINT64_C(2) << 16u) |
+        (UINT64_C(0xff) << 24u) |
+        (UINT64_C(0xff) << 32u) |
+        (UINT64_C(0xff) << 40u) |
+        (UINT64_C(11) << 48u) |
+        (UINT64_C(50) << 58u);
+    uint32_t index;
+
+    for (index = 0u; index < 8u; index++) {
+        mqr4_test_put_u16(
+            mqr4_test_l1, source_addr + (uint64_t)index * 2u,
+            (uint16_t)input_codes[index]);
+        mqr4_test_put_u16(
+            mqr4_test_l1, gamma_addr + (uint64_t)index * 2u, 2u);
+        mqr4_test_l1[destination_addr + index] = UINT8_C(0x5a);
+    }
+    test_clear_bytes(&mqr4_test_l1[state_addr], 64u);
+    mqr4_test_put_u32(mqr4_test_l1, state_addr,
+                      NPU_MATRIX_MQR4_STATE_MAGIC);
+    mqr4_test_put_u32(mqr4_test_l1, state_addr + 4u,
+                      NPU_MATRIX_MQR4_DESC_VERSION_TILED);
+    mqr4_test_put_u32(mqr4_test_l1, state_addr + 12u, 7u);
+    mqr4_test_put_u32(mqr4_test_l1, state_addr + 20u,
+                      UINT32_C(0x3f800000));
+    test_clear_bytes(&mqr4_test_l1[params_addr], 64u);
+    mqr4_test_put_u32(mqr4_test_l1, params_addr,
+                      NPU_QNORM_PARAMS_MAGIC);
+    mqr4_test_put_u32(mqr4_test_l1, params_addr + 4u,
+                      UINT32_C(0x3e000000)); /* input scale 0.125 */
+    mqr4_test_put_u32(mqr4_test_l1, params_addr + 8u,
+                      UINT32_C(0x3e800000)); /* gamma scale 0.25 */
+    mqr4_test_put_u32(mqr4_test_l1, params_addr + 16u,
+                      UINT32_C(0x3f800000));
+    mqr4_test_put_u32(mqr4_test_l1, params_addr + 20u,
+                      UINT32_C(0x3727c5ac)); /* epsilon 1e-5 */
+
+    mqr4_test_put_u64(command, 0u, UINT64_C(0x4800));
+    mqr4_test_put_u64(command, 8u, high);
+    wire[0] = 1u;
+    wire[1] = (uint8_t)NPU_ENGINE_COMPLEX;
+    wire[2] = 0u;
+    wire[3] = 1u;
+    mqr4_test_put_u64(wire, 0x08u, source_addr);
+    mqr4_test_put_u64(wire, 0x10u, gamma_addr);
+    mqr4_test_put_u64(wire, 0x18u, state_addr);
+    mqr4_test_put_u64(wire, 0x20u, destination_addr);
+    mqr4_test_put_u64(wire, 0x28u, params_addr);
+    mqr4_test_put_u32(wire, 0x38u, UINT32_C(0x0001105f));
+    mqr4_test_put_u32(wire, 0x3cu, UINT32_C(0x52534d41));
+    mqr4_test_put_u32(wire, 0x40u, 1u);
+    mqr4_test_put_u32(wire, 0x44u, 8u);
+    mqr4_test_put_u32(wire, 0x48u, 8u);
+    mqr4_test_put_u32(wire, 0x4cu, NPU_FUNC_RMS_A8);
+    mqr4_test_put_u32(wire, 0x50u, 16u);
+    mqr4_test_put_u32(wire, 0x54u, 16u);
+    mqr4_test_put_u32(wire, 0x58u, 64u);
+    mqr4_test_put_u32(wire, 0x5cu, 8u);
+
+    npu_wire_limits_reference(&limits);
+    TEST_CHECK_STATUS(
+        npu_wire_decode_task(command, sizeof(command), wire, sizeof(wire),
+                             &limits, &request, &meta),
+        NPU_STATUS_SUCCESS);
+    TEST_CHECK(request.cmd.opcode == NPU_COMPLEX_DYNAMIC_A8);
+    TEST_CHECK(request.desc.complex.function == NPU_FUNC_RMS_A8);
+    TEST_CHECK(request.desc.complex.src2.addr == state_addr);
+    TEST_CHECK(request.desc.complex.quant_params_addr == params_addr);
+    TEST_CHECK(npu_estimate_task_cycles(&mqr4_test_model, &request) == 86u);
+    TEST_CHECK_STATUS(
+        npu_complex_execute(&mqr4_test_model, request.cmd.opcode,
+                            &request.desc.complex, &progress),
+        NPU_STATUS_SUCCESS);
+    TEST_CHECK(progress == 8u);
+    for (index = 0u; index < 8u; index++) {
+        TEST_CHECK((int8_t)mqr4_test_l1[destination_addr + index] ==
+                   expected_codes[index]);
+    }
+    expected_scale.value = (float)(
+        (1.0 / sqrt((204.0 * 0.125 * 0.125 / 8.0) + 1.0e-5)) *
+        0.125 * 0.25 * 16.0 / 127.0);
+    TEST_CHECK(mqr4_test_get_u32(mqr4_test_l1, state_addr + 16u) ==
+               expected_scale.bits);
+    TEST_CHECK(mqr4_test_get_u32(mqr4_test_l1, state_addr + 8u) ==
+               NPU_MATRIX_MQR4_STATE_A8_READY);
+    TEST_CHECK(mqr4_test_get_u32(mqr4_test_l1, state_addr + 12u) == 7u);
+    return 0;
+}
+
 int test_matrix_mqr4(void)
 {
     npu_config_t config;
@@ -1215,6 +1322,10 @@ int test_matrix_mqr4(void)
         return line;
     }
     line = mqr4_test_dynamic_a8_descriptor();
+    if (line != 0) {
+        return line;
+    }
+    line = mqr4_test_rms_a8_descriptor();
     if (line != 0) {
         return line;
     }

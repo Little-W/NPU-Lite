@@ -248,6 +248,8 @@ typedef enum {
     NPU_DRV_OPCODE_MATRIX_MQR4_GEMM = 48,
     NPU_DRV_OPCODE_COMPLEX_ONLINE_SOFTMAX_PV = 49,
     NPU_DRV_OPCODE_COMPLEX_DYNAMIC_A8 = 50,
+    /* Function 25 external descriptor variant of command field 50. */
+    NPU_DRV_OPCODE_COMPLEX_RMS_A8 = 50,
     NPU_DRV_OPCODE_COMPLEX_FP32_MUL_SCALE = 51,
     NPU_DRV_OPCODE_CONTROL_EVENT_REARM_RANGE = 52
 } npu_drv_opcode_t;
@@ -267,6 +269,7 @@ typedef enum {
 #define NPU_DRV_MQR4_STATE_BYTES 64u
 #define NPU_DRV_MQR4_SUMMARY_BYTES 32u
 #define NPU_DRV_DYNAMIC_A8_DESC_BYTES 256u
+#define NPU_DRV_RMS_A8_DESC_BYTES 256u
 #define NPU_DRV_M4TS_MAGIC UINT32_C(0x5354344d)
 #define NPU_DRV_M4TS_VERSION 2u
 #define NPU_DRV_M4TS_A8_READY 0x01u
@@ -327,6 +330,20 @@ typedef struct {
 typedef struct {
     uint8_t bytes[NPU_DRV_DYNAMIC_A8_DESC_BYTES];
 } npu_drv_dynamic_a8_descriptor_t;
+
+typedef struct {
+    uint64_t source_addr;
+    uint64_t gamma_addr;
+    uint64_t state_addr;
+    uint64_t destination_addr;
+    uint64_t quant_params_addr;
+    uint32_t length;
+    uint32_t user_tag;
+} npu_drv_rms_a8_desc_fields_t;
+
+typedef struct {
+    uint8_t bytes[NPU_DRV_RMS_A8_DESC_BYTES];
+} npu_drv_rms_a8_descriptor_t;
 
 typedef enum {
     NPU_DRV_TASK_FREE = 0,
@@ -872,6 +889,9 @@ int npu_drv_mqr4_command_payload_encode(
 int npu_drv_dynamic_a8_descriptor_encode(
     const npu_drv_dynamic_a8_desc_fields_t *fields,
     npu_drv_dynamic_a8_descriptor_t *descriptor);
+int npu_drv_rms_a8_descriptor_encode(
+    const npu_drv_rms_a8_desc_fields_t *fields,
+    npu_drv_rms_a8_descriptor_t *descriptor);
 int npu_drv_m4ts_state_init(uint32_t total_tiles,
                             uint32_t clipping_ratio_fp32_bits,
                             uint8_t state[NPU_DRV_MQR4_STATE_BYTES]);

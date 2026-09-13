@@ -259,7 +259,11 @@ typedef enum {
     NPU_FUNC_I2F = 22,
     NPU_FUNC_F2I = 22,
     NPU_FUNC_ONLINE_SOFTMAX_PV = 23,
-    NPU_FUNC_DYNAMIC_A8 = 24
+    NPU_FUNC_DYNAMIC_A8 = 24,
+    /* Fused symmetric INT16 RMSNorm producer for per-token A8 Matrix input.
+     * It shares NPU_COMPLEX_DYNAMIC_A8 and is selected by the external
+     * descriptor function field. */
+    NPU_FUNC_RMS_A8 = 25
 } npu_function_t;
 
 typedef enum {

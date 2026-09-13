@@ -1651,6 +1651,17 @@ static uint64_t npu_complex_timing(const npu_model_t *model,
             return cycles;
         }
     }
+    if (desc->function == NPU_FUNC_RMS_A8) {
+        uint64_t source_beats = npu_ceil_div_u64(elements, 4u);
+        uint64_t output_beats = npu_ceil_div_u64(elements, 8u);
+
+        /* One L1 port reads residual and gamma twice, then writes packed A8.
+         * QNorm/M4TS setup and scalar rsqrt overlap the second scan in RTL. */
+        return npu_timing_add_limit(
+            npu_timing_add_limit(
+                npu_timing_mul_limit(source_beats, 4u), output_beats),
+            npu_timing_add_limit(model->config.l1_read_latency, 40u));
+    }
     if (desc->function == NPU_FUNC_DYNAMIC_A8) {
         uint64_t source_beats = npu_ceil_div_u64(
             elements, desc->src0.dtype == NPU_DTYPE_INT8 ? 8u : 2u);

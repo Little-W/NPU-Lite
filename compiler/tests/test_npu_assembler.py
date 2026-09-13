@@ -2173,6 +2173,50 @@ class AssemblerTests(unittest.TestCase):
         self.assertEqual(struct.unpack_from("<IIII", descriptor, 0x50),
                          (256, 64, 0, 256))
 
+    def test_rms_a8_reuses_dynamic_descriptor_command(self) -> None:
+        document = {
+            "schema_version": 1,
+            "target": {"command_format": "cmd128"},
+            "tensors": {
+                "residual": {"addr": 0x1000, "space": "l1", "dtype": "int16",
+                             "region_bytes": 1792},
+                "gamma": {"addr": 0x2000, "space": "l1", "dtype": "int16",
+                          "region_bytes": 1792},
+                "state": {"addr": 0x3000, "space": "l1", "dtype": "int8",
+                          "region_bytes": 64},
+                "qparams": {"addr": 0x3080, "space": "l1", "dtype": "int8",
+                            "region_bytes": 64},
+                "codes": {"addr": 0x4000, "space": "l1", "dtype": "int8",
+                          "region_bytes": 896},
+            },
+            "operations": [{
+                "name": "rms_a8", "engine": "complex", "opcode": "RMS_A8",
+                "fields": {
+                    "common": {"src0": "residual", "src1": "gamma",
+                               "src2": "state", "quant_params": "qparams",
+                               "dst": "codes"},
+                    "complex": {"descriptor_addr": 0x9000, "rows": 1,
+                                "length": 896, "user_tag": 0x52534D41},
+                },
+            }],
+        }
+        operations, commands = npu_assembler.compile_document(document)
+        low, high = struct.unpack("<QQ", commands)
+        descriptor = operations[0].descriptor
+        self.assertEqual(low, 0x9000)
+        self.assertEqual((high >> 58) & 0x3F, 50)
+        self.assertEqual((high >> 16) & 0x3, 2)
+        self.assertEqual(descriptor[:4], bytes((1, 4, 0, 1)))
+        self.assertEqual(struct.unpack_from("<QQQQQQ", descriptor, 0x08),
+                         (0x1000, 0x2000, 0x3000, 0x4000, 0x3080, 0))
+        self.assertEqual(struct.unpack_from("<I", descriptor, 0x38)[0],
+                         0x0001105F)
+        self.assertEqual(struct.unpack_from("<IIII", descriptor, 0x40),
+                         (1, 896, 896, 25))
+        self.assertEqual(struct.unpack_from("<IIII", descriptor, 0x50),
+                         (1792, 1792, 64, 896))
+        self.assertEqual(descriptor[0x60:], bytes(0xA0))
+
     def test_artifacts_have_no_descriptor_file_and_check_is_stable(self) -> None:
         for source_name in ("int8_regression.json", "int16_regression.json"):
             with self.subTest(source=source_name), tempfile.TemporaryDirectory() as temporary:

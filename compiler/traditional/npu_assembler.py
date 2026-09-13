@@ -89,6 +89,10 @@ OPCODES = {
         "MIXED_FMA": 0x8F,
         "ONLINE_SOFTMAX_PV": 0x90,
         "DYNAMIC_A8": 0x91,
+        # Descriptor function 25 reuses public command field 50 and the
+        # Dynamic-A8/M4TS control path.  This opcode alias lets the IR name
+        # the producer fusion without consuming another cmd128 opcode field.
+        "RMS_A8": 0x91,
         "FP32_MUL_SCALE": 0x92,
     },
 }
@@ -152,6 +156,7 @@ OPCODE_FIELDS = {
     pair: opcode for opcode, pair in enumerate(_OPCODE_NAMES)
 }
 OPCODE_FIELDS[("complex", "F2I")] = OPCODE_FIELDS[("complex", "I2F")]
+OPCODE_FIELDS[("complex", "RMS_A8")] = OPCODE_FIELDS[("complex", "DYNAMIC_A8")]
 
 DTYPE_CODES = {"int4": 0, "int8": 1, "int32": 2, "int16": 3}
 DTYPE_BITS = {"int4": 4, "int8": 8, "int32": 32, "int16": 16}
@@ -1799,6 +1804,107 @@ def encode_dynamic_a8_descriptor(
     return descriptor_addr, DTYPE_CODES["int32"], bytes(descriptor), descriptor_addr
 
 
+def encode_rms_a8_descriptor(
+    common: Mapping[str, Any],
+    fields: Mapping[str, Any],
+    tensors: Mapping[str, Mapping[str, Any]],
+    location: str,
+) -> tuple[int, int, bytes, int]:
+    """Encode fused symmetric INT16 RMSNorm and per-token Dynamic A8.
+
+    The public cmd128 field is shared with DYNAMIC_A8.  Function 25 and the
+    operand dtypes distinguish this producer: src0 is the residual row, src1
+    is gamma, src2 is the M4TS state, aux0 is the QNorm parameter record, and
+    dst is the packed A8 row consumed by Matrix ACCUM.
+    """
+    source = resolve_tensor(common.get("src0"), tensors, f"{location}.src0")
+    gamma = resolve_tensor(common.get("src1"), tensors, f"{location}.src1")
+    state = resolve_tensor(common.get("src2"), tensors, f"{location}.src2")
+    destination = resolve_tensor(common.get("dst"), tensors, f"{location}.dst")
+    qparams = resolve_tensor(
+        common.get("quant_params"), tensors, f"{location}.quant_params"
+    )
+    if not source or not gamma or not state or not destination or not qparams:
+        raise fail(
+            location,
+            "RMS_A8 requires src0 residual, src1 gamma, src2 state, "
+            "quant_params, and dst",
+        )
+    for name, tensor, dtype in (
+        ("src0", source, "int16"),
+        ("src1", gamma, "int16"),
+        ("src2", state, "int8"),
+        ("quant_params", qparams, "int8"),
+        ("dst", destination, "int8"),
+    ):
+        if tensor_dtype(tensor, dtype, f"{location}.{name}") != dtype:
+            raise fail(f"{location}.{name}.dtype", f"must use {dtype}")
+        if str(tensor.get("space", "l1")).lower() != "l1":
+            raise fail(f"{location}.{name}.space", "must reside in the 1 MiB L1")
+
+    length = parse_int(fields.get("length"), f"{location}.length", 1, 4864)
+    rows = parse_int(fields.get("rows", 1), f"{location}.rows", 1, 1)
+    del rows
+    source_addr = tensor_addr(source, f"{location}.src0")
+    gamma_addr = tensor_addr(gamma, f"{location}.src1")
+    state_addr = tensor_addr(state, f"{location}.src2")
+    destination_addr = tensor_addr(destination, f"{location}.dst")
+    qparams_addr = tensor_addr(qparams, f"{location}.quant_params")
+    source_span = length * 2
+    destination_span = length
+    regions = (
+        ("src0", source, source_addr, source_span),
+        ("src1", gamma, gamma_addr, source_span),
+        ("src2", state, state_addr, 64),
+        ("quant_params", qparams, qparams_addr, 64),
+        ("dst", destination, destination_addr, destination_span),
+    )
+    for name, tensor, address, span in regions:
+        region_bytes = parse_int(
+            tensor.get("region_bytes"), f"{location}.{name}.region_bytes",
+            span, (1 << 20),
+        )
+        if region_bytes < span:
+            raise fail(f"{location}.{name}.region_bytes", "is smaller than the operand")
+        if address == 0 or address + span > (1 << 20):
+            raise fail(f"{location}.{name}.addr", "operand must fit in the 1 MiB L1")
+    if state_addr % 64:
+        raise fail(f"{location}.src2.addr", "M4TS state must be 64-byte aligned")
+    if qparams_addr % 64:
+        raise fail(
+            f"{location}.quant_params.addr", "QNorm parameters must be 64-byte aligned"
+        )
+    for left_index, (left_name, _lt, left_addr, left_span) in enumerate(regions):
+        for right_name, _rt, right_addr, right_span in regions[left_index + 1:]:
+            if left_addr < right_addr + right_span and right_addr < left_addr + left_span:
+                raise fail(location, f"RMS_A8 operands {left_name}/{right_name} overlap")
+
+    descriptor_addr = parse_int(
+        fields.get("descriptor_addr"), f"{location}.descriptor_addr",
+        0, AXI_ADDR_LIMIT - 256,
+    )
+    if descriptor_addr % 64:
+        raise fail(f"{location}.descriptor_addr", "must be 64-byte aligned")
+
+    source_stride = ((length + 3) // 4) * 8
+    destination_stride = ((length + 7) // 8) * 8
+    descriptor = bytearray(256)
+    descriptor[0:4] = bytes((1, ENGINE_CODES["complex"], 0, 1))
+    struct.pack_into(
+        "<QQQQQQ", descriptor, 0x08,
+        source_addr, gamma_addr, state_addr, destination_addr,
+        qparams_addr, 0,
+    )
+    # src0/src1 INT16, src2/dst INT8; RNE+saturate+internal scalar FP32.
+    struct.pack_into("<II", descriptor, 0x38, 0x0001105F,
+                     parse_int(fields.get("user_tag", 0),
+                               f"{location}.user_tag", 0, 0xFFFFFFFF))
+    struct.pack_into("<IIII", descriptor, 0x40, 1, length, length, 25)
+    struct.pack_into("<IIII", descriptor, 0x50,
+                     source_stride, source_stride, 64, destination_stride)
+    return descriptor_addr, DTYPE_CODES["int32"], bytes(descriptor), descriptor_addr
+
+
 def encode_complex_payload(
     opcode_name: str,
     common: Mapping[str, Any],
@@ -2761,6 +2867,12 @@ def compile_document(
             if opcode_name == "DYNAMIC_A8":
                 payload, dtype, descriptor, descriptor_addr = \
                     encode_dynamic_a8_descriptor(
+                        common, engine_fields, tensors,
+                        f"{location}.fields.complex",
+                    )
+            elif opcode_name == "RMS_A8":
+                payload, dtype, descriptor, descriptor_addr = \
+                    encode_rms_a8_descriptor(
                         common, engine_fields, tensors,
                         f"{location}.fields.complex",
                     )

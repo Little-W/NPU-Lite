@@ -2475,7 +2475,8 @@ static int npu_wire_complex_function_matches(uint8_t opcode,
         return function == NPU_FUNC_ONLINE_SOFTMAX_PV;
     }
     if (opcode == NPU_COMPLEX_DYNAMIC_A8) {
-        return function == NPU_FUNC_DYNAMIC_A8;
+        return function == NPU_FUNC_DYNAMIC_A8 ||
+               function == NPU_FUNC_RMS_A8;
     }
     if (opcode == NPU_COMPLEX_I2F) {
         return function == NPU_FUNC_I2F;
@@ -2557,32 +2558,41 @@ static npu_status_t npu_wire_decode_complex(
     int fp_function;
     npu_status_t status;
 
-    /* DYNAMIC_A8 owns a compact, descriptor-only Complex ABI.  Keep this
-     * branch ahead of the legacy 256-element Complex validation: it accepts
-     * one FP32 row up to the architectural K limit and uses src1 as the
-     * read/write M4TS state rather than as a second vector operand. */
+    /* Field 50 owns a compact, descriptor-only A8 producer ABI.  Function 24
+     * scans an FP32/INT8 source directly.  Function 25 fuses symmetric INT16
+     * RMSNorm: src0=residual, src1=gamma, src2=M4TS, aux0=QNorm params. */
     if (cmd->opcode == NPU_COMPLEX_DYNAMIC_A8) {
         uint32_t rows = npu_wire_u32(wire, 0x40u);
         uint32_t length = npu_wire_u32(wire, 0x44u);
         uint32_t valid_length = npu_wire_u32(wire, 0x48u);
-        uint32_t source_element_bytes =
-            common->src0_dtype == NPU_DTYPE_INT8 ? 1u : 4u;
-        uint32_t source_stride =
-            common->src0_dtype == NPU_DTYPE_INT8
+        int rms_a8 = function_raw == NPU_FUNC_RMS_A8;
+        uint32_t source_element_bytes = rms_a8 ? 2u :
+            (common->src0_dtype == NPU_DTYPE_INT8 ? 1u : 4u);
+        uint32_t source_stride = rms_a8
+            ? ((length + 3u) / 4u) * 8u
+            : common->src0_dtype == NPU_DTYPE_INT8
                 ? ((length + 7u) / 8u) * 8u
                 : ((length + 1u) / 2u) * 8u;
         uint32_t destination_stride = ((length + 7u) / 8u) * 8u;
 
-        if ((common->numeric_cfg != UINT32_C(0x00011046) &&
+        if ((!rms_a8 && common->numeric_cfg != UINT32_C(0x00011046) &&
              common->numeric_cfg != UINT32_C(0x00011045)) ||
+            (rms_a8 && common->numeric_cfg != UINT32_C(0x0001105f)) ||
             common->op_flags != 0u || rows != 1u ||
             length == 0u || length > 4864u || valid_length != length ||
-            function_raw != NPU_FUNC_DYNAMIC_A8 ||
-            common->src0_addr == 0u || common->src1_addr == 0u ||
-            common->dst_addr == 0u || common->src2_addr != 0u ||
-            common->aux0_addr != 0u || common->aux1_addr != 0u ||
-            src0_row != source_stride || src1_row != 64u ||
-            src2_row != 0u || dst_row != destination_stride ||
+            (function_raw != NPU_FUNC_DYNAMIC_A8 && !rms_a8) ||
+            common->src0_addr == 0u || common->dst_addr == 0u ||
+            (!rms_a8 && (common->src1_addr == 0u ||
+                         common->src2_addr != 0u ||
+                         common->aux0_addr != 0u)) ||
+            (rms_a8 && (common->src1_addr == 0u ||
+                        common->src2_addr == 0u ||
+                        common->aux0_addr == 0u)) ||
+            common->aux1_addr != 0u ||
+            src0_row != source_stride ||
+            src1_row != (rms_a8 ? source_stride : 64u) ||
+            src2_row != (rms_a8 ? 64u : 0u) ||
+            dst_row != destination_stride ||
             !npu_wire_zero_range(wire, 0x60u,
                                  NPU_WIRE_COMPLEX_DESC_BYTES)) {
             return NPU_STATUS_BAD_DESC;
@@ -2594,29 +2604,66 @@ static npu_status_t npu_wire_decode_complex(
         if (status != NPU_STATUS_SUCCESS) return status;
         status = npu_wire_check_address(
             NPU_SPACE_L1, common->src1_addr,
-            NPU_MATRIX_MQR4_STATE_BYTES, limits, meta);
+            rms_a8 ? (uint64_t)length * 2u :
+                     NPU_MATRIX_MQR4_STATE_BYTES,
+            limits, meta);
         if (status != NPU_STATUS_SUCCESS) return status;
+        if (rms_a8) {
+            status = npu_wire_check_address(
+                NPU_SPACE_L1, common->src2_addr,
+                NPU_MATRIX_MQR4_STATE_BYTES, limits, meta);
+            if (status != NPU_STATUS_SUCCESS) return status;
+            status = npu_wire_check_address(
+                NPU_SPACE_L1, common->aux0_addr,
+                NPU_QNORM_PARAMS_BYTES, limits, meta);
+            if (status != NPU_STATUS_SUCCESS) return status;
+        }
         status = npu_wire_check_address(
             NPU_SPACE_L1, common->dst_addr, length, limits, meta);
         if (status != NPU_STATUS_SUCCESS) return status;
-        if ((common->src1_addr & 63u) != 0u ||
+        if ((!rms_a8 && (common->src1_addr & 63u) != 0u) ||
+            (rms_a8 && ((common->src2_addr & 63u) != 0u ||
+                        (common->aux0_addr & 63u) != 0u)) ||
             npu_wire_ranges_overlap(common->src0_addr,
-                                    (uint64_t)length * 4u,
+                                    (uint64_t)length * source_element_bytes,
                                     common->src1_addr,
-                                    NPU_MATRIX_MQR4_STATE_BYTES) ||
+                                    rms_a8 ? (uint64_t)length * 2u :
+                                             NPU_MATRIX_MQR4_STATE_BYTES) ||
             npu_wire_ranges_overlap(common->src0_addr,
-                                    (uint64_t)length * 4u,
+                                    (uint64_t)length * source_element_bytes,
                                     common->dst_addr, length) ||
             npu_wire_ranges_overlap(common->src1_addr,
-                                    NPU_MATRIX_MQR4_STATE_BYTES,
+                                    rms_a8 ? (uint64_t)length * 2u :
+                                             NPU_MATRIX_MQR4_STATE_BYTES,
                                     common->dst_addr, length)) {
+            return NPU_STATUS_ADDR_OVERLAP;
+        }
+        if (rms_a8 &&
+            (npu_wire_ranges_overlap(common->src0_addr,
+                                     (uint64_t)length * 2u,
+                                     common->src2_addr, 64u) ||
+             npu_wire_ranges_overlap(common->src0_addr,
+                                     (uint64_t)length * 2u,
+                                     common->aux0_addr, 64u) ||
+             npu_wire_ranges_overlap(common->src1_addr,
+                                     (uint64_t)length * 2u,
+                                     common->src2_addr, 64u) ||
+             npu_wire_ranges_overlap(common->src1_addr,
+                                     (uint64_t)length * 2u,
+                                     common->aux0_addr, 64u) ||
+             npu_wire_ranges_overlap(common->src2_addr, 64u,
+                                     common->aux0_addr, 64u) ||
+             npu_wire_ranges_overlap(common->src2_addr, 64u,
+                                     common->dst_addr, length) ||
+             npu_wire_ranges_overlap(common->aux0_addr, 64u,
+                                     common->dst_addr, length))) {
             return NPU_STATUS_ADDR_OVERLAP;
         }
 
         desc->rows = rows;
         desc->length = length;
         desc->valid_length = valid_length;
-        desc->function = NPU_FUNC_DYNAMIC_A8;
+        desc->function = (npu_function_t)function_raw;
         desc->round_mode = NPU_ROUND_NEAREST_EVEN;
         desc->overflow_mode = NPU_OVERFLOW_SATURATE;
         desc->scale_mode = NPU_SCALE_NONE;
@@ -2624,10 +2671,19 @@ static npu_status_t npu_wire_decode_complex(
             &desc->src0, NPU_SPACE_L1, common->src0_dtype,
             common->src0_addr, (uint64_t)length * source_element_bytes,
             source_stride, source_element_bytes, 0u);
-        npu_wire_tensor_init(
-            &desc->src1, NPU_SPACE_L1, NPU_DTYPE_INT8,
-            common->src1_addr, NPU_MATRIX_MQR4_STATE_BYTES,
-            64u, 1u, 0u);
+        npu_wire_tensor_init(&desc->src1, NPU_SPACE_L1,
+            rms_a8 ? NPU_DTYPE_INT16 : NPU_DTYPE_INT8,
+            common->src1_addr,
+            rms_a8 ? (uint64_t)length * 2u : NPU_MATRIX_MQR4_STATE_BYTES,
+            rms_a8 ? source_stride : 64u,
+            rms_a8 ? 2u : 1u, 0u);
+        if (rms_a8) {
+            npu_wire_tensor_init(
+                &desc->src2, NPU_SPACE_L1, NPU_DTYPE_INT8,
+                common->src2_addr, NPU_MATRIX_MQR4_STATE_BYTES,
+                64u, 1u, 0u);
+            desc->quant_params_addr = common->aux0_addr;
+        }
         npu_wire_tensor_init(
             &desc->dst, NPU_SPACE_L1, NPU_DTYPE_INT8,
             common->dst_addr, length, destination_stride, 1u, 0u);

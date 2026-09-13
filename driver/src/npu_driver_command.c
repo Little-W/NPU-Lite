@@ -1250,6 +1250,58 @@ int npu_drv_dynamic_a8_descriptor_encode(
     return NPU_DRV_OK;
 }
 
+int npu_drv_rms_a8_descriptor_encode(
+    const npu_drv_rms_a8_desc_fields_t *fields,
+    npu_drv_rms_a8_descriptor_t *descriptor)
+{
+    uint32_t source_stride;
+    uint32_t destination_stride;
+
+    if (fields == (const npu_drv_rms_a8_desc_fields_t *)0 ||
+        descriptor == (npu_drv_rms_a8_descriptor_t *)0 ||
+        fields->length == 0u || fields->length > 4864u ||
+        fields->source_addr == 0u || fields->gamma_addr == 0u ||
+        fields->state_addr == 0u || fields->destination_addr == 0u ||
+        fields->quant_params_addr == 0u ||
+        (fields->state_addr & 63u) != 0u ||
+        (fields->quant_params_addr & 63u) != 0u ||
+        !npu_drv_mqr4_l1_range(fields->source_addr,
+                               (uint64_t)fields->length * 2u) ||
+        !npu_drv_mqr4_l1_range(fields->gamma_addr,
+                               (uint64_t)fields->length * 2u) ||
+        !npu_drv_mqr4_l1_range(fields->state_addr,
+                               NPU_DRV_MQR4_STATE_BYTES) ||
+        !npu_drv_mqr4_l1_range(fields->quant_params_addr,
+                               NPU_DRV_QNORM_PARAMS_BYTES) ||
+        !npu_drv_mqr4_l1_range(fields->destination_addr,
+                               fields->length)) {
+        return NPU_DRV_EINVAL;
+    }
+    memset(descriptor->bytes, 0, sizeof(descriptor->bytes));
+    descriptor->bytes[0x00u] = 1u;
+    descriptor->bytes[0x01u] = 4u;
+    descriptor->bytes[0x02u] = 0u;
+    descriptor->bytes[0x03u] = 1u;
+    npu_drv_store_u64(&descriptor->bytes[0x08u], fields->source_addr);
+    npu_drv_store_u64(&descriptor->bytes[0x10u], fields->gamma_addr);
+    npu_drv_store_u64(&descriptor->bytes[0x18u], fields->state_addr);
+    npu_drv_store_u64(&descriptor->bytes[0x20u], fields->destination_addr);
+    npu_drv_store_u64(&descriptor->bytes[0x28u], fields->quant_params_addr);
+    npu_drv_store_u32(&descriptor->bytes[0x38u], UINT32_C(0x0001105f));
+    npu_drv_store_u32(&descriptor->bytes[0x3cu], fields->user_tag);
+    npu_drv_store_u32(&descriptor->bytes[0x40u], 1u);
+    npu_drv_store_u32(&descriptor->bytes[0x44u], fields->length);
+    npu_drv_store_u32(&descriptor->bytes[0x48u], fields->length);
+    npu_drv_store_u32(&descriptor->bytes[0x4cu], 25u);
+    source_stride = ((fields->length + 3u) / 4u) * 8u;
+    destination_stride = ((fields->length + 7u) / 8u) * 8u;
+    npu_drv_store_u32(&descriptor->bytes[0x50u], source_stride);
+    npu_drv_store_u32(&descriptor->bytes[0x54u], source_stride);
+    npu_drv_store_u32(&descriptor->bytes[0x58u], 64u);
+    npu_drv_store_u32(&descriptor->bytes[0x5cu], destination_stride);
+    return NPU_DRV_OK;
+}
+
 int npu_drv_m4ts_state_init(uint32_t total_tiles,
                             uint32_t clipping_ratio_fp32_bits,
                             uint8_t state[NPU_DRV_MQR4_STATE_BYTES])

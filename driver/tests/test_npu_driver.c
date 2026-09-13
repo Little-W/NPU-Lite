@@ -1111,6 +1111,8 @@ static int test_mqr4_descriptor(void)
     npu_drv_mqr4_descriptor_t descriptor;
     npu_drv_dynamic_a8_desc_fields_t dynamic_fields;
     npu_drv_dynamic_a8_descriptor_t dynamic_descriptor;
+    npu_drv_rms_a8_desc_fields_t rms_fields;
+    npu_drv_rms_a8_descriptor_t rms_descriptor;
     uint8_t state[NPU_DRV_MQR4_STATE_BYTES];
 
     memset(&fields, 0, sizeof(fields));
@@ -1227,6 +1229,32 @@ static int test_mqr4_descriptor(void)
     dynamic_fields.source_dtype = NPU_DRV_DTYPE_INT4;
     CHECK(npu_drv_dynamic_a8_descriptor_encode(
               &dynamic_fields, &dynamic_descriptor) == NPU_DRV_EINVAL);
+    memset(&rms_fields, 0, sizeof(rms_fields));
+    rms_fields.source_addr = 0x1000u;
+    rms_fields.gamma_addr = 0x2000u;
+    rms_fields.state_addr = 0x3000u;
+    rms_fields.quant_params_addr = 0x3040u;
+    rms_fields.destination_addr = 0x4000u;
+    rms_fields.length = 896u;
+    rms_fields.user_tag = UINT32_C(0x52534d41);
+    CHECK(npu_drv_rms_a8_descriptor_encode(
+              &rms_fields, &rms_descriptor) == NPU_DRV_OK);
+    CHECK(rms_descriptor.bytes[0] == 1u &&
+          rms_descriptor.bytes[1] == 4u);
+    CHECK(rms_descriptor.bytes[0x38] == 0x5fu &&
+          rms_descriptor.bytes[0x39] == 0x10u &&
+          rms_descriptor.bytes[0x3a] == 0x01u);
+    CHECK(rms_descriptor.bytes[0x4c] == 25u);
+    CHECK(rms_descriptor.bytes[0x50] == 0u &&
+          rms_descriptor.bytes[0x51] == 7u);
+    CHECK(rms_descriptor.bytes[0x54] == 0u &&
+          rms_descriptor.bytes[0x55] == 7u);
+    CHECK(rms_descriptor.bytes[0x58] == 64u);
+    CHECK(rms_descriptor.bytes[0x5c] == 0x80u &&
+          rms_descriptor.bytes[0x5d] == 0x03u);
+    rms_fields.quant_params_addr++;
+    CHECK(npu_drv_rms_a8_descriptor_encode(
+              &rms_fields, &rms_descriptor) == NPU_DRV_EINVAL);
     CHECK(npu_drv_m4ts_state_init(
               2u, UINT32_C(0x3f7ae148), state) == NPU_DRV_OK);
     CHECK(state[0] == 'M' && state[1] == '4' &&

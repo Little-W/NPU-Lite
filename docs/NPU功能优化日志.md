@@ -4084,3 +4084,23 @@ Matrix FINAL 所需的 scale metadata。与此同时明确了 per-token absmax �
 当前 49 次 Norm 约占 21.4M cycles/token；首个融合目标小于 4,000 周期/次，
 预计回收约 21.2M cycles/token。完整论证和 2.1 token/s 剩余缺口记录在
 [`Complex算子融合与FP16流水优化设计.md`](Complex算子融合与FP16流水优化设计.md)。
+
+## 2026-09-13：RMSNorm+A8 统一描述符与 CModel 数值合同
+
+首个融合里程碑复用 public command field 50，不再消耗新的 6-bit opcode：普通
+`DYNAMIC_A8` 使用 descriptor function 24，融合 `RMS_A8` 使用 function 25。
+两者共用外部 256-byte descriptor 加载、M4TS state 和 Matrix ACCUM/FINAL
+交接通路。`RMS_A8` 的操作数合同为 `src0=INT16 residual`、`src1=INT16 gamma`、
+`src2=64-byte M4TS state`、`aux0=64-byte QNorm parameters`、`dst=INT8 A8 code`。
+
+CModel 已按对称 shared-scale 公式同时计算 $\sum q_i^2$ 和
+$\max|q_i g_i|$，用整数 multiplier/shift 生成 A8 code，并且只在行级计算
+`rsqrt` 和 Matrix 所需的 activation scale。所有 A8 字节、scale、Q31 参数写完后
+才发布 `A8_READY`。汇编器和驱动提供相同描述符编码，避免软件 surrogate 与
+运行时字段布局分叉。
+
+远端验证结果：汇编器 51 项测试、CModel 44 项全量测试和 driver 全量测试均通过。
+新增位精确用例覆盖正负 INT16 输入、gamma 乘积、RNE、activation scale 和
+M4TS 发布顺序。按单条 64-bit L1 端口的两遍读取模型，896 元素任务估算为
+**1,085 cycles**，低于 4,000-cycle 单次预算。当前里程碑尚未接入 RTL stream
+和 Qwen 静态图；在 RTL 通过后才能替换原来的 8×NORM + requant + DYNAMIC_A8。

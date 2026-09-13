@@ -1384,7 +1384,8 @@ static void npu_engine_data_prepare_compute(
                 ->config.cme_lanes;
 
         if (desc->function == NPU_FUNC_MIXED_FMA ||
-            desc->function == NPU_FUNC_DYNAMIC_A8) {
+            desc->function == NPU_FUNC_DYNAMIC_A8 ||
+            desc->function == NPU_FUNC_RMS_A8) {
             uint64_t engine_cycles =
                 model->engine.estimated_total_cycles;
 
@@ -1395,7 +1396,8 @@ static void npu_engine_data_prepare_compute(
              * reuse that interval for activity accounting while the replay
              * model supplies any external L1 backpressure.
              */
-            if (desc->function == NPU_FUNC_DYNAMIC_A8) {
+            if (desc->function == NPU_FUNC_DYNAMIC_A8 ||
+                desc->function == NPU_FUNC_RMS_A8) {
                 lanes = model->engine.functional_model->config.cme_lanes;
             } else {
                 lanes = desc->src0.dtype == NPU_DTYPE_INT16 ? 8u : 2u;
