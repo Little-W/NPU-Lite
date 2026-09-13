@@ -4518,3 +4518,18 @@ RTL 仅增加一个 `ST_QACT_LUT_PRELOAD` 配置阶段。最初实现把响应�
   由运行时 position 索引 RoPE/KV 写址表，按 `CONTEXT_GUARD` 选择 Attention tile，
   使用 `ONLINE_SOFTMAX_PV` 在每个 K/V tile 只读一次后立即合并。当前 CModel 已有该
   算子，RTL Complex 尚未接入，因此这是后续完整 32K SoC 对话的明确功能门禁。
+
+## 2026-09-14：Qwen2.5 Matrix ABI 与 Python 流式输出修正
+
+- 输出重构 surrogate 原先把 Q/K/V bias 放入宽累加器并参与动态 INT16 输出 scale 选择，
+  与 v20 CPU/CModel 的“无 bias 归一化后再加 FP32 bias”次序不一致。现已按真实 runtime
+  修正，并把 MLP gate/up/down 联合候选的最终验收改为逐级调用 bit-accurate Matrix 合同；
+  STE 只用于搜索，不再有权凭浮点 block surrogate 单独批准 profile。
+- 新增实际 C++ dump 的全 Linear ABI 门禁。24 层、每层七个投影共 **168 项**全部通过，
+  最大绝对误差 `0.0001220703125`，最大动态 INT16 code 差为 **1**。证据为
+  `.work/logs/qwen25_v20_matrix_abi_check_20260914.json`。
+- Python/AWQ 参考终端会在 byte-level BPE 的单个 token 只含部分 UTF-8 字节时暂存 U+FFFD
+  后缀，下一 token 补齐字符后立即发送，避免错误替换字符和“已输出前缀变化”异常。远端
+  output-reconstruction、worker 和 frontend 合计 **28 项**回归通过。
+- 本轮 3×341-token MQR4 v20 开放对话出现伪造术语和模板复写，语义判负；该负向结果记录在
+  `docs/LLM量化推理优化.md`，不作为功能里程碑，也不进入 SoC 长对话验收。

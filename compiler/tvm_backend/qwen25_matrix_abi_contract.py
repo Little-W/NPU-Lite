@@ -1,12 +1,13 @@
 """Bit-level numerical contract for the token-dynamic W4A8 Matrix path.
 
-This mirrors the ``llm-w4a8-token-dynamic-wide-output-v11`` branch in
-``qwen3_chat_runtime.cpp``: dynamic per-token A8, AWQ affine W4 centering,
-Q31 multiplier formation, common-exponent wide accumulation, and dynamic
-INT16 output normalization.  It is deliberately separate from the smoother
-floating reconstruction feature used during calibration.  A candidate must
-first agree with this module (and then the C++ diagnostic dump) before its
-surrogate loss is allowed to choose exported scales.
+This mirrors the dynamic-output Matrix branch used by the v20 CPU/CModel
+runtime in ``qwen3_chat_runtime.cpp``: dynamic per-token A8, AWQ affine W4
+centering, Q31 multiplier formation, common-exponent wide accumulation,
+dynamic INT16 output normalization, and FP32 bias addition after that
+normalization.  It is deliberately separate from the smoother floating
+reconstruction feature used during calibration.  A candidate must first agree
+with this module (and then the C++ diagnostic dump) before its surrogate loss
+is allowed to choose exported scales.
 """
 
 from __future__ import annotations
@@ -171,9 +172,6 @@ def token_dynamic_w4a8_matrix(
                 if multiplier < 1 or multiplier > 2147483647:
                     raise MatrixAbiContractError("common-shift multiplier is outside signed31")
                 accumulator += int(partials[group, column]) * multiplier
-            accumulator += _round_nearest_even(
-                math.ldexp(float(bias_values[column]), common_shift)
-            )
             accumulators.append(accumulator)
 
         row_shift = int(np.max(shifts))
@@ -191,7 +189,12 @@ def token_dynamic_w4a8_matrix(
         output_scales[row] = dynamic_scale
         for column, accumulator in enumerate(aligned):
             code = max(-32768, min(32767, _round_shift_nearest_even(accumulator, output_shift)))
-            output[row, column] = np.float32(code) * dynamic_scale
+            # v20 keeps bias outside Matrix's dynamic INT16 normalization.
+            # Including it in the wide accumulator changes the selected output
+            # scale and is observably different for Q/K/V projections.
+            output[row, column] = (
+                np.float32(code) * dynamic_scale + bias_values[column]
+            )
 
     return output, MatrixAbiTrace(
         activation_scales=activation_scales,

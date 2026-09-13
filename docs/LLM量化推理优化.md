@@ -1117,6 +1117,45 @@ v18 保持 v17 语料、clip 搜索和 scale ratio 不变，仅启用该输入�
 不导出 package。下一步必须把 gate、up、down 的 scale 作为一个 MLP block 联合变量，以
 block-output/logit 而不是独立 Linear loss 做优化。
 
+### 10.22  MQR4 v20 开放三轮判负与 Matrix 数值合同闭环
+
+本机以官方 sampling 参数（temperature 0.7、top-p 0.8、top-k 20、repetition penalty 1.1、
+seed 42）运行了 3×341-token 开放中文对话。被测包
+`.work/qwen2_5_0_5b_int4/qwen25_mqr4_v20_longchat_20260914.npu` 的 SHA-256 为
+`9565e556fc099855b78e2ea710881f934013ecb3c7194d9aa474c9e25f79d690`。第一轮自我介绍基本
+连贯，第二轮虽相关但把加速器错误描述成依靠训练和数据增强，第三轮则生成“神经人算”、
+“NPU 桌面”和“NPU 案板面”等不存在的术语并重复同一模板。日志末尾的 `status=0` 只表示
+进程正常退出，不表示语义验收通过。完整证据为
+`.work/logs/qwen25_cpu_mqr4_v20_open_three_turn_1023_local_20260914_004932.log`，该包判负，
+不得进入 CModel/SoC 长对话验收。
+
+导出日志进一步确认上述包是 `output_reconstruction=False`。本机原先名为
+`qwen25_mqr4_v20_bias_runtime.npu` 的文件也被同一 SHA-256 的无重构包覆盖；远端保留的旧
+重构包 SHA-256 为
+`2f46548b72eea36e6266fcc244abbd4357cc5d03e087e5ba4228e3ff8699b41e`。使用远端包进行
+同参数 A/B 时，第一轮立即进入“我是Qwen”复读，故也提前判负并停止，证据为
+`.work/logs/qwen25_cpu_mqr4_v20_reconstructed_open_three_turn_1023_remote_20260914.log`。
+这说明退化不能通过简单补回旧 profile 修复。
+
+相同 prompt、sampling 和持久会话下，官方 AWQ 解量化 Python/FP32 参考的三轮输出均可读且
+保持编号结构，但第二、三轮仍把推理加速与模型训练混淆，并给出 GPU/FPGA/CPU/VRP 等泛化建议。
+这部分属于 0.5B 模型能力上限；量化路径额外出现的伪造术语、第一轮复读和模板崩溃仍是必须
+修复的数值退化。参考日志为
+`.work/logs/qwen25_python_awq_cpu_exact_open_three_turn_1023_remote_20260914_fixed.log`。
+
+严格 ABI 对照发现，离线 Matrix surrogate 原先把 Q/K/V bias 加到宽累加域后再做动态 INT16
+归一化，而 v20 CPU/CModel runtime 的实际顺序是先对无 bias 的 Linear 结果选择动态输出 scale、
+执行一次 RNE 并解码，再加 FP32 bias。该次序差异会同时改变输出 scale 和 Q/K/V 值。修正后，
+`qwen25_matrix_abi_check.py` 对实际 C++ dump 重放 24 层的 Q/K/V/O/gate/up/down 共 **168 个**
+Linear，全部通过；最大绝对误差为 `0.0001220703125`，最大动态 INT16 code 差为 **1**。机器可读
+报告为 `.work/logs/qwen25_v20_matrix_abi_check_20260914.json`。
+
+MLP 联合重构的候选验收也已改为真实 Matrix 合同：gate、up、down 都执行 per-token A8、Q31
+公共指数宽累加、动态 INT16 输出和归一化后 bias，再在 gate/up 之间执行 SwiGLU。梯度搜索仍可
+使用 STE，但只有该 bit-accurate block 指标改善的候选才允许写入 profile。Python 参考终端同时
+修复 byte-level BPE 跨 token UTF-8 字符被临时解码为 U+FFFD 时的流式输出：不再提交不稳定的
+替换字符，等后续 token 补齐字符后立即输出。相关 28 项远端回归全部通过。
+
 新增原始资料：
 
 10. [ZeroQuant（NeurIPS 2022）](https://proceedings.neurips.cc/paper_files/paper/2022/file/adf7fa39d65e2983d724ff7da57f00ac-Paper-Conference.pdf)

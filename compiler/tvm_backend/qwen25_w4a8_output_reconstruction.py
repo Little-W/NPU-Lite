@@ -32,6 +32,9 @@ from compiler.tvm_backend.qwen25_w4a8_calibration import (
     chat_template_token_ids,
     normalize_calibration_corpus,
 )
+from compiler.tvm_backend.qwen25_matrix_abi_contract import (
+    token_dynamic_w4a8_matrix,
+)
 from compiler.examples.qwen3_int8.export_awq_cpu_package import (
     _channel_smooth_maps,
     _requantize_smoothed_awq,
@@ -195,13 +198,99 @@ def dynamic_a8_group_partials(
 def quantized_linear_float(
     inputs: np.ndarray, codes: np.ndarray, zero_points: np.ndarray,
     scales: np.ndarray, *, group_size: int, clipping_ratio: float,
+    bias: np.ndarray | None = None,
 ) -> np.ndarray:
     """Emulate the deployed A8×W4 linear value before Matrix output packing."""
     partials = dynamic_a8_group_partials(
         inputs, codes, zero_points, group_size=group_size,
         clipping_ratio=clipping_ratio,
     )
-    return np.einsum("rgn,gn->rn", partials, scales, optimize=True).astype(np.float32)
+    result = np.einsum("rgn,gn->rn", partials, scales, optimize=True)
+    if bias is not None:
+        result = result + np.asarray(bias, dtype=np.float64)[np.newaxis, :]
+    return result.astype(np.float32)
+
+
+def quantized_mlp_block_float(
+    inputs: np.ndarray,
+    *,
+    gate_codes: np.ndarray,
+    gate_zero_points: np.ndarray,
+    gate_scales: np.ndarray,
+    gate_clipping_ratio: float,
+    up_codes: np.ndarray,
+    up_zero_points: np.ndarray,
+    up_scales: np.ndarray,
+    up_clipping_ratio: float,
+    down_codes: np.ndarray,
+    down_zero_points: np.ndarray,
+    down_scales: np.ndarray,
+    down_clipping_ratio: float,
+    group_size: int,
+) -> np.ndarray:
+    """Evaluate the deployed W4A8 SwiGLU-and-down block in NumPy.
+
+    Each Linear uses a dynamic symmetric A8 input quantizer.  In particular,
+    the down input is the *quantized* ``SiLU(gate) * up`` result, rather than
+    the teacher's floating SwiGLU activation.  This is the operator that a
+    block-aware reconstruction must improve.
+    """
+
+    gate = quantized_linear_float(
+        inputs, gate_codes, gate_zero_points, gate_scales,
+        group_size=group_size, clipping_ratio=gate_clipping_ratio,
+    )
+    up = quantized_linear_float(
+        inputs, up_codes, up_zero_points, up_scales,
+        group_size=group_size, clipping_ratio=up_clipping_ratio,
+    )
+    swiglu = gate / (1.0 + np.exp(-gate)) * up
+    return quantized_linear_float(
+        swiglu.astype(np.float32), down_codes, down_zero_points, down_scales,
+        group_size=group_size, clipping_ratio=down_clipping_ratio,
+    )
+
+
+def quantized_mlp_block_matrix(
+    inputs: np.ndarray,
+    *,
+    gate: _LinearSamples,
+    gate_scales: np.ndarray,
+    gate_clipping_ratio: float,
+    up: _LinearSamples,
+    up_scales: np.ndarray,
+    up_clipping_ratio: float,
+    down: _LinearSamples,
+    down_scales: np.ndarray,
+    down_clipping_ratio: float,
+) -> np.ndarray:
+    """Evaluate an MLP block with the deployed Matrix arithmetic.
+
+    The differentiable optimizer may use a floating straight-through
+    surrogate, but candidate acceptance must execute dynamic INT16 Matrix
+    normalization and post-normalization bias in all three Linear operations.
+    """
+
+    gate_value, _ = token_dynamic_w4a8_matrix(
+        inputs, gate.codes, gate.zero_points, gate_scales,
+        group_size=gate.group_size,
+        clipping_ratio=gate_clipping_ratio,
+        bias=gate.bias,
+    )
+    up_value, _ = token_dynamic_w4a8_matrix(
+        inputs, up.codes, up.zero_points, up_scales,
+        group_size=up.group_size,
+        clipping_ratio=up_clipping_ratio,
+        bias=up.bias,
+    )
+    hidden = gate_value / (1.0 + np.exp(-gate_value)) * up_value
+    result, _ = token_dynamic_w4a8_matrix(
+        hidden.astype(np.float32), down.codes, down.zero_points, down_scales,
+        group_size=down.group_size,
+        clipping_ratio=down_clipping_ratio,
+        bias=down.bias,
+    )
+    return result
 
 
 def refit_group_scales(
@@ -271,6 +360,197 @@ def refit_group_scales(
     }
 
 
+def joint_mlp_block_reconstruction(
+    train_inputs: np.ndarray,
+    train_outputs: np.ndarray,
+    validation_inputs: np.ndarray,
+    validation_outputs: np.ndarray,
+    *,
+    gate: _LinearSamples,
+    up: _LinearSamples,
+    down: _LinearSamples,
+    initial_scales: dict[str, np.ndarray],
+    clipping_ratios: dict[str, float],
+    minimum_ratio: float,
+    maximum_ratio: float,
+    steps: int,
+    learning_rate: float,
+    regularization: float,
+) -> tuple[dict[str, np.ndarray], dict[str, Any]]:
+    """Jointly tune gate/up/down scales against an exact W4A8 MLP block.
+
+    A conventional output reconstruction fits each Linear against a floating
+    teacher input.  That is insufficient for SwiGLU: an A8 error in gate or up
+    changes the input distribution seen by down.  Here the train objective is
+    the teacher ``down_proj`` output after all three deployed quantizers.  The
+    forward quantizers use nearest-even A8 values and a straight-through
+    derivative only for the scale optimization; the returned acceptance metric
+    is always re-evaluated by :func:`quantized_mlp_block_matrix` with the
+    deployed Matrix arithmetic.
+    """
+
+    try:
+        import torch
+    except ImportError as error:
+        raise OutputReconstructionError("joint MLP reconstruction requires PyTorch") from error
+    roles = {"gate": gate, "up": up, "down": down}
+    if (
+        steps <= 0
+        or not math.isfinite(learning_rate)
+        or learning_rate <= 0.0
+        or not math.isfinite(regularization)
+        or regularization < 0.0
+        or not 0.0 < minimum_ratio <= maximum_ratio
+        or any(role not in initial_scales or role not in clipping_ratios for role in roles)
+        or any(item.group_size != gate.group_size for item in roles.values())
+    ):
+        raise OutputReconstructionError("invalid joint MLP reconstruction configuration")
+
+    train_source = np.asarray(train_inputs, dtype=np.float32)
+    train_target = np.asarray(train_outputs, dtype=np.float32)
+    validation_source = np.asarray(validation_inputs, dtype=np.float32)
+    validation_target = np.asarray(validation_outputs, dtype=np.float32)
+    if (
+        train_source.ndim != 2 or validation_source.ndim != 2
+        or train_target.ndim != 2 or validation_target.ndim != 2
+        or train_source.shape[0] != train_target.shape[0]
+        or validation_source.shape[0] != validation_target.shape[0]
+        or train_source.shape[1] != gate.codes.shape[0]
+        or validation_source.shape[1] != gate.codes.shape[0]
+        or train_target.shape[1] != down.codes.shape[1]
+        or validation_target.shape[1] != down.codes.shape[1]
+    ):
+        raise OutputReconstructionError("joint MLP sample shapes are incompatible")
+
+    group_size = gate.group_size
+    gate_partials = dynamic_a8_group_partials(
+        train_source, gate.codes, gate.zero_points, group_size=group_size,
+        clipping_ratio=clipping_ratios["gate"],
+    ).astype(np.float32)
+    up_partials = dynamic_a8_group_partials(
+        train_source, up.codes, up.zero_points, group_size=group_size,
+        clipping_ratio=clipping_ratios["up"],
+    ).astype(np.float32)
+    groups = down.codes.shape[0] // group_size
+    down_centered = (
+        down.codes.astype(np.float32)
+        - down.zero_points[np.arange(down.codes.shape[0]) // group_size].astype(np.float32)
+    ).reshape(groups, group_size, down.codes.shape[1])
+    device = torch.device("cpu")
+    torch_gate_partials = torch.from_numpy(gate_partials).to(device)
+    torch_up_partials = torch.from_numpy(up_partials).to(device)
+    torch_down_centered = torch.from_numpy(down_centered).to(device)
+    torch_target = torch.from_numpy(train_target).to(device)
+    originals: dict[str, Any] = {}
+    ratios: dict[str, Any] = {}
+    for role, item in roles.items():
+        original = torch.from_numpy(item.scales.astype(np.float32)).to(device)
+        initial = np.asarray(initial_scales[role], dtype=np.float32)
+        if initial.shape != item.scales.shape:
+            raise OutputReconstructionError("joint MLP initial scale shape changed")
+        ratio = np.clip(
+            initial / item.scales, minimum_ratio, maximum_ratio
+        ).astype(np.float32)
+        originals[role] = original
+        ratios[role] = torch.nn.Parameter(torch.from_numpy(ratio).to(device))
+    optimizer = torch.optim.Adam(list(ratios.values()), lr=learning_rate)
+    target_energy = torch.mean(torch_target * torch_target).clamp_min(1.0e-12)
+
+    def scaled(role: str) -> Any:
+        return originals[role] * ratios[role]
+
+    def down_with_ste(gate_value: Any, up_value: Any) -> Any:
+        hidden = gate_value / (1.0 + torch.exp(-gate_value)) * up_value
+        maximum = torch.amax(torch.abs(hidden), dim=1, keepdim=True)
+        activation_scale = torch.clamp(
+            maximum * clipping_ratios["down"] / 127.0,
+            min=MINIMUM_A8_SCALE,
+        ).detach()
+        normalized = hidden / activation_scale
+        rounded = torch.clamp(torch.round(normalized), -128.0, 127.0)
+        quantized = normalized + (rounded - normalized).detach()
+        partials = torch.einsum(
+            "rgk,gkn->rgn", quantized.reshape(-1, groups, group_size),
+            torch_down_centered,
+        ) * activation_scale[:, None, :]
+        output = torch.einsum("rgn,gn->rn", partials, scaled("down"))
+        if down.bias is not None:
+            output = output + torch.from_numpy(
+                np.asarray(down.bias, dtype=np.float32)
+            ).to(device)[None, :]
+        return output
+
+    initial_block = quantized_mlp_block_matrix(
+        validation_source,
+        gate=gate,
+        gate_scales=initial_scales["gate"], gate_clipping_ratio=clipping_ratios["gate"],
+        up=up,
+        up_scales=initial_scales["up"], up_clipping_ratio=clipping_ratios["up"],
+        down=down,
+        down_scales=initial_scales["down"], down_clipping_ratio=clipping_ratios["down"],
+    )
+    baseline_block = quantized_mlp_block_matrix(
+        validation_source,
+        gate=gate,
+        gate_scales=gate.scales, gate_clipping_ratio=1.0,
+        up=up,
+        up_scales=up.scales, up_clipping_ratio=1.0,
+        down=down,
+        down_scales=down.scales, down_clipping_ratio=1.0,
+    )
+    losses: list[float] = []
+    for _ in range(steps):
+        optimizer.zero_grad(set_to_none=True)
+        gate_value = torch.einsum("rgn,gn->rn", torch_gate_partials, scaled("gate"))
+        up_value = torch.einsum("rgn,gn->rn", torch_up_partials, scaled("up"))
+        if gate.bias is not None:
+            gate_value = gate_value + torch.from_numpy(
+                np.asarray(gate.bias, dtype=np.float32)
+            ).to(device)[None, :]
+        if up.bias is not None:
+            up_value = up_value + torch.from_numpy(
+                np.asarray(up.bias, dtype=np.float32)
+            ).to(device)[None, :]
+        output = down_with_ste(gate_value, up_value)
+        reconstruction_loss = torch.mean((output - torch_target) ** 2) / target_energy
+        penalty = sum(torch.mean((ratios[role] - 1.0) ** 2) for role in roles)
+        loss = reconstruction_loss + regularization * penalty
+        loss.backward()
+        optimizer.step()
+        with torch.no_grad():
+            for role in roles:
+                ratios[role].clamp_(minimum_ratio, maximum_ratio)
+        losses.append(float(reconstruction_loss.detach().cpu()))
+    fitted = {
+        role: (originals[role] * ratios[role].detach()).cpu().numpy().astype(np.float32)
+        for role in roles
+    }
+    reconstructed_block = quantized_mlp_block_matrix(
+        validation_source,
+        gate=gate,
+        gate_scales=fitted["gate"], gate_clipping_ratio=clipping_ratios["gate"],
+        up=up,
+        up_scales=fitted["up"], up_clipping_ratio=clipping_ratios["up"],
+        down=down,
+        down_scales=fitted["down"], down_clipping_ratio=clipping_ratios["down"],
+    )
+    denominator = max(float(np.linalg.norm(validation_target)), np.finfo(np.float64).tiny)
+    metrics = {
+        "baseline_relative_l2": float(np.linalg.norm(baseline_block - validation_target) / denominator),
+        "independent_relative_l2": float(np.linalg.norm(initial_block - validation_target) / denominator),
+        "joint_relative_l2": float(np.linalg.norm(reconstructed_block - validation_target) / denominator),
+        "acceptance_contract": "exact_matrix_dynamic_int16",
+        "train_loss_initial": losses[0],
+        "train_loss_final": losses[-1],
+        "steps": steps,
+        "learning_rate": learning_rate,
+        "regularization": regularization,
+        "ratio_min": float(min(np.min(fitted[role] / roles[role].scales) for role in roles)),
+        "ratio_max": float(max(np.max(fitted[role] / roles[role].scales) for role in roles)),
+    }
+    return fitted, metrics
+
+
 def select_clipping_reconstruction(
     train_inputs: np.ndarray,
     train_outputs: np.ndarray,
@@ -287,6 +567,7 @@ def select_clipping_reconstruction(
     maximum_ratio: float,
     maximum_baseline_relative_l2: float,
     require_improvement: bool,
+    bias: np.ndarray | None = None,
 ) -> tuple[np.ndarray, dict[str, Any]]:
     """Fit and select a projection-local A8 clipping threshold.
 
@@ -305,17 +586,26 @@ def select_clipping_reconstruction(
             maximum_baseline_relative_l2 <= 0.0:
         raise OutputReconstructionError("invalid clipping reconstruction baseline limit")
 
+    validation_target = np.asarray(validation_outputs, dtype=np.float64)
     denominator = max(
-        float(np.linalg.norm(validation_outputs)), np.finfo(np.float64).tiny
+        float(np.linalg.norm(validation_target)), np.finfo(np.float64).tiny
     )
+    bias_values: np.ndarray | None = None
+    if bias is not None:
+        bias_values = np.asarray(bias, dtype=np.float64)
+        if bias_values.shape != (validation_target.shape[1],):
+            raise OutputReconstructionError("Linear bias shape changed")
     candidates: list[dict[str, Any]] = []
     for clipping_ratio in clipping_candidates:
         train_partials = dynamic_a8_group_partials(
             train_inputs, codes, zero_points, group_size=group_size,
             clipping_ratio=clipping_ratio,
         )
+        train_target = np.asarray(train_outputs, dtype=np.float64)
+        if bias_values is not None:
+            train_target = train_target - bias_values[np.newaxis, :]
         fitted, train_metrics = refit_group_scales(
-            train_partials, train_outputs, original_scales, ridge=ridge,
+            train_partials, train_target, original_scales, ridge=ridge,
             minimum_ratio=minimum_ratio, maximum_ratio=maximum_ratio,
         )
         validation_partials = dynamic_a8_group_partials(
@@ -328,43 +618,68 @@ def select_clipping_reconstruction(
         reconstructed = np.einsum(
             "rgn,gn->rn", validation_partials, fitted, optimize=True
         )
+        if bias_values is not None:
+            baseline += bias_values[np.newaxis, :]
+            reconstructed += bias_values[np.newaxis, :]
         validation_metrics = {
             "baseline_relative_l2": float(
-                np.linalg.norm(baseline - validation_outputs) / denominator
+                np.linalg.norm(baseline - validation_target) / denominator
             ),
             "fitted_relative_l2": float(
-                np.linalg.norm(reconstructed - validation_outputs) / denominator
+                np.linalg.norm(reconstructed - validation_target) / denominator
             ),
         }
-        baseline_compatible = (
-            validation_metrics["baseline_relative_l2"]
-            <= maximum_baseline_relative_l2
-        )
-        accepted = baseline_compatible and (
-            not require_improvement
-            or validation_metrics["fitted_relative_l2"]
-            < validation_metrics["baseline_relative_l2"]
-        )
         candidates.append({
             "activation_clipping_ratio": float(clipping_ratio),
             "fitted": fitted,
             "train": train_metrics,
             "validation": validation_metrics,
-            "baseline_compatible": baseline_compatible,
-            "accepted": accepted,
+            "surrogate_baseline_compatible": (
+                validation_metrics["baseline_relative_l2"]
+                <= maximum_baseline_relative_l2
+            ),
         })
 
-    compatible = [item for item in candidates if item["baseline_compatible"]]
-    # Keep a deterministic diagnostic record even if this projection cannot be
-    # exported.  An incompatible candidate must never win merely because its
-    # scale fit hides a different mathematical operator.
-    selection_pool = compatible or candidates
+    # Candidate ranking is intentionally cheap.  The chosen candidate is then
+    # re-evaluated with the bit-accurate Matrix contract below; only that exact
+    # result is allowed to authorize export.  Running the scalar exact emulator
+    # for every alpha would multiply full-model calibration time by the number
+    # of clipping candidates without strengthening the final gate.
     selected = min(
-        selection_pool,
+        candidates,
         key=lambda item: (
             item["validation"]["fitted_relative_l2"],
             item["activation_clipping_ratio"],
         ),
+    )
+    clipping_ratio = selected["activation_clipping_ratio"]
+    runtime_baseline, _ = token_dynamic_w4a8_matrix(
+        validation_inputs, codes, zero_points, original_scales,
+        group_size=group_size, clipping_ratio=clipping_ratio, bias=bias,
+    )
+    runtime_reconstructed, _ = token_dynamic_w4a8_matrix(
+        validation_inputs, codes, zero_points, selected["fitted"],
+        group_size=group_size, clipping_ratio=clipping_ratio, bias=bias,
+    )
+    selected["validation"].update({
+        "runtime_baseline_relative_l2": float(
+            np.linalg.norm(runtime_baseline.astype(np.float64) - validation_target)
+            / denominator
+        ),
+        "runtime_fitted_relative_l2": float(
+            np.linalg.norm(runtime_reconstructed.astype(np.float64) - validation_target)
+            / denominator
+        ),
+    })
+    selected["runtime_checked"] = True
+    selected["baseline_compatible"] = (
+        selected["validation"]["runtime_baseline_relative_l2"]
+        <= maximum_baseline_relative_l2
+    )
+    selected["accepted"] = selected["baseline_compatible"] and (
+        not require_improvement
+        or selected["validation"]["runtime_fitted_relative_l2"]
+        < selected["validation"]["runtime_baseline_relative_l2"]
     )
     report_candidates = [{
         key: value for key, value in item.items() if key != "fitted"
@@ -381,6 +696,7 @@ class _LinearSamples:
     zero_points: np.ndarray
     scales: np.ndarray
     group_size: int
+    bias: np.ndarray | None = None
     train_inputs: list[np.ndarray] = field(default_factory=list)
     train_outputs: list[np.ndarray] = field(default_factory=list)
     validation_inputs: list[np.ndarray] = field(default_factory=list)
@@ -524,6 +840,7 @@ def build_profile(args: argparse.Namespace) -> tuple[dict[str, Any], dict[str, n
                 model, handle, norm_factors=norm_factors,
                 weight_factors=weight_factors, group_size=group_size, torch=torch,
             )
+        tensor_names = frozenset(handle.keys())
         for name in selected_modules:
             awq = _load_awq_weights(handle, name, group_size)
             factors = weight_factors.get(name + ".weight")
@@ -535,6 +852,13 @@ def build_profile(args: argparse.Namespace) -> tuple[dict[str, Any], dict[str, n
                 zero_points=np.ascontiguousarray(awq.zero_points),
                 scales=np.ascontiguousarray(awq.scales),
                 group_size=group_size,
+                bias=(
+                    np.ascontiguousarray(
+                        handle.get_tensor(name + ".bias").cpu().numpy(),
+                        dtype=np.float32,
+                    )
+                    if name + ".bias" in tensor_names else None
+                ),
             )
     active_validation = False
     handles = []
@@ -563,6 +887,8 @@ def build_profile(args: argparse.Namespace) -> tuple[dict[str, Any], dict[str, n
     records: list[dict[str, Any]] = []
     evaluations: list[dict[str, Any]] = []
     fitted_by_name: dict[str, tuple[np.ndarray, float]] = {}
+    selections_by_name: dict[str, dict[str, Any]] = {}
+    records_by_name: dict[str, dict[str, Any]] = {}
     def reconstruction_order(item: str) -> tuple[str, int]:
         if item.endswith(".mlp.down_proj"):
             return item.removesuffix(".mlp.down_proj"), 2
@@ -584,8 +910,8 @@ def build_profile(args: argparse.Namespace) -> tuple[dict[str, Any], dict[str, n
             if gate is not None and up is not None:
                 gate_item, up_item = samples[root + ".mlp.gate_proj"], samples[root + ".mlp.up_proj"]
                 def swiglu_input(source: np.ndarray) -> np.ndarray:
-                    g = quantized_linear_float(source, gate_item.codes, gate_item.zero_points, gate[0], group_size=gate_item.group_size, clipping_ratio=gate[1])
-                    u = quantized_linear_float(source, up_item.codes, up_item.zero_points, up[0], group_size=up_item.group_size, clipping_ratio=up[1])
+                    g = quantized_linear_float(source, gate_item.codes, gate_item.zero_points, gate[0], group_size=gate_item.group_size, clipping_ratio=gate[1], bias=gate_item.bias)
+                    u = quantized_linear_float(source, up_item.codes, up_item.zero_points, up[0], group_size=up_item.group_size, clipping_ratio=up[1], bias=up_item.bias)
                     return (g / (1.0 + np.exp(-g)) * u).astype(np.float32)
                 train_inputs = swiglu_input(np.concatenate(gate_item.train_inputs, axis=0))
                 validation_inputs = swiglu_input(np.concatenate(gate_item.validation_inputs, axis=0))
@@ -596,6 +922,7 @@ def build_profile(args: argparse.Namespace) -> tuple[dict[str, Any], dict[str, n
             minimum_ratio=args.minimum_ratio, maximum_ratio=args.maximum_ratio,
             maximum_baseline_relative_l2=args.maximum_baseline_relative_l2,
             require_improvement=args.accept_validation_improvement,
+            bias=item.bias,
         )
         record = {
             "name": name + ".weight",
@@ -611,10 +938,83 @@ def build_profile(args: argparse.Namespace) -> tuple[dict[str, Any], dict[str, n
         }
         evaluations.append(record)
         fitted_by_name[name] = (fitted, selection["activation_clipping_ratio"])
+        selections_by_name[name] = selection
         if record["accepted"]:
             key = f"scale_{index}"
             arrays[key] = fitted.astype("<f4", copy=False)
-            records.append({**record, "array": key})
+            exported = {**record, "array": key}
+            records.append(exported)
+            records_by_name[name] = exported
+    joint_mlp_evaluations: list[dict[str, Any]] = []
+    if args.joint_mlp_block:
+        roots = sorted({
+            name.removesuffix(".mlp.gate_proj")
+            for name in samples if name.endswith(".mlp.gate_proj")
+        })
+        for root in roots:
+            names = {
+                "gate": root + ".mlp.gate_proj",
+                "up": root + ".mlp.up_proj",
+                "down": root + ".mlp.down_proj",
+            }
+            if not all(name in fitted_by_name for name in names.values()):
+                continue
+            gate_item, up_item, down_item = (
+                samples[names["gate"]], samples[names["up"]], samples[names["down"]]
+            )
+            train_source = np.concatenate(gate_item.train_inputs, axis=0)
+            validation_source = np.concatenate(gate_item.validation_inputs, axis=0)
+            train_target = np.concatenate(down_item.train_outputs, axis=0)
+            validation_target = np.concatenate(down_item.validation_outputs, axis=0)
+            fitted, block_metrics = joint_mlp_block_reconstruction(
+                train_source, train_target, validation_source, validation_target,
+                gate=gate_item, up=up_item, down=down_item,
+                initial_scales={
+                    role: fitted_by_name[name][0] for role, name in names.items()
+                },
+                clipping_ratios={
+                    role: fitted_by_name[name][1] for role, name in names.items()
+                },
+                minimum_ratio=args.minimum_ratio, maximum_ratio=args.maximum_ratio,
+                steps=args.joint_mlp_steps,
+                learning_rate=args.joint_mlp_learning_rate,
+                regularization=args.joint_mlp_regularization,
+            )
+            accepted = block_metrics["joint_relative_l2"] < block_metrics["independent_relative_l2"]
+            block_record = {
+                "root": root,
+                "accepted": accepted,
+                "metrics": block_metrics,
+                "roles": {role: names[role] + ".weight" for role in names},
+            }
+            joint_mlp_evaluations.append(block_record)
+            print(
+                "QWEN25_JOINT_MLP_BLOCK "
+                f"root={root} accepted={accepted} "
+                f"independent_l2={block_metrics['independent_relative_l2']:.8g} "
+                f"joint_l2={block_metrics['joint_relative_l2']:.8g}",
+                flush=True,
+            )
+            if not accepted:
+                continue
+            for role, name in names.items():
+                fitted_by_name[name] = (fitted[role], fitted_by_name[name][1])
+                exported = records_by_name.get(name)
+                if exported is None:
+                    # A direct Linear fit may lose its local held-out metric
+                    # while the complete MLP block improves.  The exported
+                    # decision is therefore made by the block objective.
+                    source = next(item for item in evaluations if item["name"] == name + ".weight")
+                    key = f"scale_joint_{len(arrays)}"
+                    exported = {**source, "accepted": True, "array": key}
+                    records.append(exported)
+                    records_by_name[name] = exported
+                arrays[exported["array"]] = fitted[role].astype("<f4", copy=False)
+                exported["joint_mlp_block"] = {
+                    "root": root,
+                    "role": role,
+                    **block_metrics,
+                }
     if not records:
         raise OutputReconstructionError(
             "no reconstructed group scale improved the validation criterion"
@@ -628,6 +1028,7 @@ def build_profile(args: argparse.Namespace) -> tuple[dict[str, Any], dict[str, n
             "ridge": args.ridge,
             "scale_ratio_range": [args.minimum_ratio, args.maximum_ratio],
             "runtime_contract": "wide_integer_group_accumulation_one_final_rne",
+            "joint_mlp_block": args.joint_mlp_block,
         },
         "model": {
             "checkpoint": str(checkpoint),
@@ -650,6 +1051,7 @@ def build_profile(args: argparse.Namespace) -> tuple[dict[str, Any], dict[str, n
         ),
         "weights": records,
         "evaluations": evaluations,
+        "joint_mlp_evaluations": joint_mlp_evaluations,
     }
     arrays["metadata_json"] = np.asarray(json.dumps(metadata, sort_keys=True))
     return metadata, arrays
@@ -685,6 +1087,23 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         help="fit down_proj against quantized gate/up SwiGLU inputs",
     )
     parser.add_argument(
+        "--joint-mlp-block", action="store_true",
+        help=("jointly optimize gate/up/down AWQ scales against the exact "
+              "quantized SwiGLU block output after individual initialization"),
+    )
+    parser.add_argument(
+        "--joint-mlp-steps", type=int, default=16,
+        help="Adam steps per MLP block when --joint-mlp-block is enabled",
+    )
+    parser.add_argument(
+        "--joint-mlp-learning-rate", type=float, default=0.03,
+        help="scale-ratio Adam learning rate for --joint-mlp-block",
+    )
+    parser.add_argument(
+        "--joint-mlp-regularization", type=float, default=1.0e-4,
+        help="ratio-to-original penalty for --joint-mlp-block",
+    )
+    parser.add_argument(
         "--clipping-candidate", type=float, action="append", default=[],
         help=("candidate per-token A8 clipping alpha; repeat to search per "
               "projection on held-out rows. Defaults to --clipping-ratio."),
@@ -701,6 +1120,14 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     args = parser.parse_args(argv)
     if args.rows_per_sample <= 0 or args.validation_samples <= 0:
         parser.error("sample counts must be positive")
+    if args.joint_mlp_steps <= 0:
+        parser.error("--joint-mlp-steps must be positive")
+    if (not math.isfinite(args.joint_mlp_learning_rate)
+            or args.joint_mlp_learning_rate <= 0.0):
+        parser.error("--joint-mlp-learning-rate must be positive and finite")
+    if (not math.isfinite(args.joint_mlp_regularization)
+            or args.joint_mlp_regularization < 0.0):
+        parser.error("--joint-mlp-regularization must be non-negative and finite")
     if args.ridge < 0.0 or not math.isfinite(args.ridge):
         parser.error("--ridge must be finite and non-negative")
     if not 0.0 < args.minimum_ratio <= args.maximum_ratio:
