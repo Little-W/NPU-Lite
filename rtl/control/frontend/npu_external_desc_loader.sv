@@ -69,13 +69,13 @@ module npu_external_desc_loader (
                                  cmd_i[63:40] == 24'd0 &&
                                  cmd_i[5:0] == 6'd0;
 
-  /* A 64-byte aligned descriptor can have 8 or more beats before 4 KiB. */
+  /* Stream the complete 256-byte descriptor unless a 4 KiB boundary splits it. */
   assign request_addr = descriptor_base_q +
                         ({42'd0, beat_index_q} << 3);
   assign beats_to_4k = 10'((13'd4096 - {1'b0,
                                         request_addr[11:0]}) >> 3);
   always_comb begin
-    request_beats = 6'd16;
+    request_beats = 6'd32;
     if ((6'd32 - beat_index_q) < request_beats)
       request_beats = 6'd32 - beat_index_q;
     if (beats_to_4k < 10'(request_beats))

@@ -38,8 +38,8 @@ module tb_external_desc_scheduler_integration;
   logic [7:0] rsp_beats_q;
   logic [5:0] rsp_index_q;
   int unsigned request_count_q;
-  logic [47:0] request_addr_q [0:3];
-  logic [7:0] request_len_q [0:3];
+  logic [47:0] request_addr_q [0:7];
+  logic [7:0] request_len_q [0:7];
 
   logic matrix_task_valid;
   logic [7:0] matrix_task_opcode;
@@ -83,7 +83,7 @@ module tb_external_desc_scheduler_integration;
       rsp_beats_q <= 8'd0;
       rsp_index_q <= 6'd0;
       request_count_q <= 0;
-      for (int unsigned i = 0; i < 4; i++) begin
+      for (int unsigned i = 0; i < 8; i++) begin
         request_addr_q[i] <= 48'd0;
         request_len_q[i] <= 8'd0;
       end
@@ -95,7 +95,7 @@ module tb_external_desc_scheduler_integration;
         rsp_beats_q <= (injected_status == NPU_MEM_ADDR)
           ? 8'd1 : mif_req_burst_len + 1'b1;
         rsp_index_q <= 6'((mif_req_addr - descriptor_base) >> 3);
-        if (request_count_q < 4) begin
+        if (request_count_q < 8) begin
           request_addr_q[request_count_q] <= mif_req_addr;
           request_len_q[request_count_q] <= mif_req_burst_len;
         end
@@ -407,10 +407,9 @@ module tb_external_desc_scheduler_integration;
         matrix_task_command_id != 12'h048 ||
         matrix_seen_desc_q != ddr_descriptor || !mqr4_decode_valid)
       $fatal(1, "opcode48 descriptor did not reach Matrix v2 decoder intact");
-    if (request_count_q != 3 || request_addr_q[0] != 48'h0fc0 ||
+    if (request_count_q != 2 || request_addr_q[0] != 48'h0fc0 ||
         request_len_q[0] != 8'd7 || request_addr_q[1] != 48'h1000 ||
-        request_len_q[1] != 8'd15 || request_addr_q[2] != 48'h1080 ||
-        request_len_q[2] != 8'd7)
+        request_len_q[1] != 8'd23)
       $fatal(1, "descriptor loader did not split 256B fetch at 4KiB boundary");
     complete_matrix(12'h048);
 
@@ -433,6 +432,9 @@ module tb_external_desc_scheduler_integration;
     $display("EXTERNAL_DESC_TEST opcode50 begin");
     submit(external_command(6'd50, 10'h050, descriptor_base[39:0]));
     $display("EXTERNAL_DESC_TEST opcode50 admitted");
+    if (request_count_q != 5 || request_addr_q[4] != 48'h2000 ||
+        request_len_q[4] != 8'd31)
+      $fatal(1, "aligned descriptor was not fetched as one 32-beat stream");
     wait (complex_seen_q);
     @(negedge clk);
     if (complex_task_opcode != NPU_OPCODE_DYNAMIC_A8_I ||
