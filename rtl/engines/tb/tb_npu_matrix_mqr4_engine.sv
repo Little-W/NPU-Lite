@@ -573,6 +573,48 @@ module tb_npu_matrix_mqr4_engine;
              read_s16(SCRATCH_BASE));
     $display("PASS: dense MQR4 shift=%0d accepts state range 0..126",
              expected_shift);
+
+    /* Legacy v2 keeps two 64-bit beats per accumulator.  Exercise the same
+     * streaming writer across the 32-beat full tile and two-beat tail. */
+    for (integer index=0; index<128; index++)
+      l1.mem[STATE_BASE+index] = 8'd0;
+    write_u32(STATE_BASE+0,32'h5354_344d);
+    write_u32(STATE_BASE+4,32'd2);
+    write_u32(STATE_BASE+8,32'd1);
+    write_u32(STATE_BASE+12,32'd2);
+    write_u32(STATE_BASE+20,32'h3f80_0000);
+    write_u64(STATE_BASE+24,64'h0000_001e_4000_0000);
+    for (integer k=0; k<256; k++)
+      l1.mem[ACT_BASE+k] = 8'(activation_value(k));
+    load_tile(0,16);
+    make_desc(1,0,16,1,WIDE0_BASE,SHIFT0_BASE);
+    put8('h00,8'd2); put64('h88,64'd256);
+    submit_success(16);
+    load_tile(16,1);
+    make_desc(1,16,1,2,WIDE1_BASE,SHIFT1_BASE);
+    put8('h00,8'd2); put64('h88,64'd16);
+    submit_success(1);
+    make_desc(2,0,16,3,WIDE0_BASE,SHIFT0_BASE);
+    put8('h00,8'd2); put64('h88,64'd256);
+    submit_success(2);
+    expected_shift = l1.mem[STATE_BASE+30];
+    make_desc(3,0,16,1,WIDE0_BASE,SHIFT0_BASE);
+    put8('h00,8'd2); put64('h88,64'd256);
+    submit_success(16);
+    for (integer column=0; column<16; column++) begin
+      expected = rne_reference(expected_dot[column],expected_shift);
+      if (read_s16(SCRATCH_BASE+column*2) !== expected)
+        $fatal(1,"legacy v2 FINAL col=%0d got=%0d expected=%0d",
+               column,read_s16(SCRATCH_BASE+column*2),expected);
+    end
+    make_desc(3,16,1,2,WIDE1_BASE,SHIFT1_BASE);
+    put8('h00,8'd2); put64('h88,64'd16);
+    submit_success(1);
+    expected = rne_reference(expected_dot[16],expected_shift);
+    if (read_s16(SCRATCH_BASE) !== expected)
+      $fatal(1,"legacy v2 FINAL tail got=%0d expected=%0d",
+             read_s16(SCRATCH_BASE),expected);
+    $display("PASS: MQR4 v2 legacy-wide streaming write and readback");
     $finish;
   end
 

@@ -4277,3 +4277,21 @@ affine zero-point 修正。旧 ACT_SUM 为 16 个 beat 逐拍进入通用请求/
 4 增至 **7**，context/Direct L1 重叠为 31。按当前 24 层七个 Linear 的 group 数
 估算，纯扫描控制约回收 0.03M cycles，但缩短的 producer 间隔还会额外减少 Matrix
 气泡；完整收益由下一轮 DDR SoC 仿真测量。
+
+## 2026-09-13：MQR4 宽累加写回改为连续 beat 流水
+
+MQR4 ACCUM 的宽定点部分和原先按输出列重复执行
+`MEM_REQ -> MEM_WAIT -> WIDE_LO/WIDE_HI`。即使 v3 compact ABI 每列只写一个
+64-bit beat，仍然为每个 beat 付出两级状态往返；兼容 v2 ABI 还为低、高 64 bit
+分别维护控制状态。现在宽累加写回由独立的 request/response 计数器驱动：v3 连续
+发射 `tile_cols` 个 beat，v2 连续发射 `2*tile_cols` 个 beat，高半部直接由 beat
+编号选择。错误时停止新请求并排空已经接受的响应，状态仅保留写回阶段及异常边界，
+不再随列数展开。
+
+远端 Verilator 验证覆盖 v3 compact 与 v2 legacy 两套 ABI、16 列满 tile 和 1 列
+尾 tile。v2 完整 ACCUM/REDUCE/FINAL 数值回读通过；Direct/scale 流水及两类并行
+错误排空回归也通过。v3 `K=256,N=17` 的 16 列 ACCUM 从 **563 cycles** 降至
+**547 cycles**，尾 tile 从 **360 cycles** 降至 **359 cycles**；相对逐项优化前的
+653 cycles，满 tile 已累计减少 **106 cycles（16.23%）**。这项局部收益尚不能替代
+完整 SoC DDR 时序结果，下一轮系统构建将同时包含 packed shift、scratch、activation
+sum 和宽累加四项流水修改。

@@ -37,7 +37,7 @@ module npu_matrix_mqr4_controller (
     PIPE_WAIT, PIPE_ABORT,
     SCRATCH, CACHE_SUM, ACC_PREP, ACC_MUL_REQ, ACC_MUL_WAIT, ACC_COMMIT,
     TILE_MAX_PREP, TILE_MAX_COMMIT,
-    WIDE_LO, WIDE_HI, SHIFT_WR, SUM0, SUM1, SUM2, SUM3,
+    WIDE_LO, SHIFT_WR, SUM0, SUM1, SUM2, SUM3,
     ACC_COUNT_WR, ACC_FINISH,
     RED_CHECK, RED0, RED1, RED2, RED3, RED_MUL_REQ, RED_MUL_WAIT,
     RED_MAX0, RED_MAX1, RED_CONTROL, RED_COUNTS, RED_FLAGS,
@@ -94,6 +94,8 @@ module npu_matrix_mqr4_controller (
   logic activation_error_q;
   logic [3:0] scratch_req_q, scratch_rsp_q;
   logic scratch_error_q;
+  logic [5:0] wide_req_q, wide_rsp_q;
+  logic wide_error_q;
   logic profile_compact_q;
   logic [7:0] profile_base_shift_q;
   logic [3:0] beat_q;
@@ -184,6 +186,10 @@ module npu_matrix_mqr4_controller (
                              l1_req_ready_i;
   wire activation_rsp_fire = state_q == ACT_SUM && l1_rsp_valid_i &&
                              l1_rsp_ready_o;
+  wire wide_req_fire = state_q == WIDE_LO && l1_req_valid_o &&
+                       l1_req_ready_i;
+  wire wide_rsp_fire = state_q == WIDE_LO && l1_rsp_valid_i &&
+                       l1_rsp_ready_o;
   /* Walk profile groups with a registered base.  Recomputing
    * (group * beats_per_group + request) * 8 on every request put a variable
    * multiplier and six carry blocks directly in the L1 address path. */
@@ -193,6 +199,14 @@ module npu_matrix_mqr4_controller (
     ({16'd0,scratch_req_q}<<3);
   wire [19:0] activation_stream_addr = activation_addr+
     ({14'd0,group_q}<<7)+({15'd0,activation_req_q}<<3);
+  wire [5:0] wide_beat_count = desc_compact_wide
+    ? {1'b0,desc_tile_cols[4:0]} : {desc_tile_cols[4:0],1'b0};
+  wire [19:0] wide_stream_addr = wide_addr+({14'd0,wide_req_q}<<3);
+  wire [3:0] wide_stream_column = desc_compact_wide
+    ? wide_req_q[3:0] : wide_req_q[4:1];
+  wire [63:0] wide_stream_data = !desc_compact_wide && wide_req_q[0]
+    ? {64{wide_q[wide_stream_column][63]}}
+    : wide_q[wide_stream_column][63:0];
   wire [7:0] compact_shift0 = profile_base_shift_q+
     {4'd0,l1_rsp_rdata_i[31:28]};
   wire [7:0] compact_shift1 = profile_base_shift_q+
@@ -306,19 +320,26 @@ module npu_matrix_mqr4_controller (
                          (state_q == SCRATCH && !scratch_error_q &&
                            scratch_req_q < 4'd8) ||
                          (state_q == ACT_SUM && !activation_error_q &&
-                           activation_req_q < 5'd16);
+                           activation_req_q < 5'd16) ||
+                         (state_q == WIDE_LO && !wide_error_q &&
+                           wide_req_q < wide_beat_count);
   assign l1_req_write_o = (state_q == PROF_ENTRY || state_q == SCRATCH ||
-                           state_q == ACT_SUM) ? 1'b0 : mem_write_q;
+                           state_q == ACT_SUM) ? 1'b0 :
+                          state_q == WIDE_LO ? 1'b1 : mem_write_q;
   assign l1_req_addr_o = state_q == PROF_ENTRY ? profile_stream_addr :
                          state_q == SCRATCH ? scratch_stream_addr :
                          state_q == ACT_SUM ? activation_stream_addr :
+                         state_q == WIDE_LO ? wide_stream_addr :
                          mem_addr_q;
   assign l1_req_wdata_o = (state_q == PROF_ENTRY || state_q == SCRATCH ||
-                           state_q == ACT_SUM) ? 64'd0 : mem_wdata_q;
+                           state_q == ACT_SUM) ? 64'd0 :
+                          state_q == WIDE_LO ? wide_stream_data : mem_wdata_q;
   assign l1_req_wstrb_o = (state_q == PROF_ENTRY || state_q == SCRATCH ||
-                           state_q == ACT_SUM) ? 8'd0 : mem_wstrb_q;
+                           state_q == ACT_SUM) ? 8'd0 :
+                          state_q == WIDE_LO ? 8'hff : mem_wstrb_q;
   assign l1_rsp_ready_o = state_q == MEM_WAIT || state_q == PROF_ENTRY ||
-                          state_q == SCRATCH || state_q == ACT_SUM;
+                          state_q == SCRATCH || state_q == ACT_SUM ||
+                          state_q == WIDE_LO;
   assign direct_task_valid_o = state_q == DIRECT_REQ ||
                                pipe_direct_pending_q;
   assign direct_done_ready_o = state_q == DIRECT_WAIT ||
@@ -399,6 +420,9 @@ module npu_matrix_mqr4_controller (
       scratch_req_q <= '0;
       scratch_rsp_q <= '0;
       scratch_error_q <= 1'b0;
+      wide_req_q <= '0;
+      wide_rsp_q <= '0;
+      wide_error_q <= 1'b0;
       profile_compact_q <= 1'b0;
       profile_base_shift_q <= '0;
       profile_bytes_q <= '0;
@@ -894,11 +918,10 @@ module npu_matrix_mqr4_controller (
             if (column_q+SCALE_LANE_COUNT >= desc_tile_cols) begin
               column_q <= 0;
               mem_write_q <= 1;
-              mem_addr_q <= wide_addr;
-              mem_wdata_q <= wide_q[0][63:0];
-              mem_wstrb_q <= 8'hff;
-              mem_resume_q <= WIDE_LO;
-              state_q <= MEM_REQ;
+              wide_req_q <= 0;
+              wide_rsp_q <= 0;
+              wide_error_q <= 1'b0;
+              state_q <= WIDE_LO;
             end else begin
               column_q <= column_q+SCALE_LANE_COUNT;
               state_q <= TILE_MAX_PREP;
@@ -906,45 +929,33 @@ module npu_matrix_mqr4_controller (
           end
         end
         WIDE_LO: begin
-          if (desc_compact_wide) begin
-            if (column_q+1'b1 >= desc_tile_cols) begin
+          if (wide_req_fire)
+            wide_req_q <= wide_req_q+1'b1;
+          if (wide_rsp_fire) begin
+            wide_rsp_q <= wide_rsp_q+1'b1;
+            if (l1_rsp_status_i != 0) begin
+              status_q <= memory_status_to_task(l1_rsp_status_i);
+              fault_q <= {28'd0,wide_addr+({14'd0,wide_rsp_q}<<3)};
+              wide_error_q <= 1'b1;
+            end
+            if (wide_error_q || l1_rsp_status_i != 0) begin
+              if (wide_rsp_q+1'b1 ==
+                  wide_req_q+{5'd0,wide_req_fire}) begin
+                if (pipe_direct_pending_q || pipe_direct_inflight_q) begin
+                  pipe_direct_pending_q <= 1'b0;
+                  state_q <= PIPE_ABORT;
+                end else state_q <= DONE;
+              end
+            end else if (wide_rsp_q+1'b1 >= wide_beat_count) begin
               column_q <= 0;
               shift_second_q <= 1'b0;
               mem_addr_q <= shift_addr;
               mem_wdata_q <= shift_store_data0;
               mem_wstrb_q <= shift_store_strobe0;
               mem_resume_q <= SHIFT_WR;
-            end else begin
-              column_q <= column_q+1'b1;
-              mem_addr_q <= wide_addr+
-                ({15'd0,column_q+1'b1}<<3);
-              mem_wdata_q <= wide_q[column_q[3:0]+1'b1][63:0];
-              mem_wstrb_q <= 8'hff;
-              mem_resume_q <= WIDE_LO;
+              state_q <= MEM_REQ;
             end
-          end else begin
-            mem_addr_q <= wide_addr+({15'd0,column_q}<<4)+20'd8;
-            mem_wdata_q <= {64{wide_q[column_q[3:0]][63]}};
-            mem_resume_q <= WIDE_HI;
           end
-          state_q <= MEM_REQ;
-        end
-        WIDE_HI: begin
-          if (column_q+1'b1 >= desc_tile_cols) begin
-            column_q <= 0;
-            shift_second_q <= 1'b0;
-            mem_addr_q <= shift_addr;
-            mem_wdata_q <= shift_store_data0;
-            mem_wstrb_q <= shift_store_strobe0;
-            mem_resume_q <= SHIFT_WR;
-          end else begin
-            column_q <= column_q+1'b1;
-            mem_addr_q <= wide_addr+({15'd0,column_q+1'b1}<<4);
-            mem_wdata_q <= wide_q[column_q[3:0]+1'b1][63:0];
-            mem_wstrb_q <= 8'hff;
-            mem_resume_q <= WIDE_LO;
-          end
-          state_q <= MEM_REQ;
         end
         SHIFT_WR: begin
           /* Common shifts are an aligned packed byte vector.  Retire it as
