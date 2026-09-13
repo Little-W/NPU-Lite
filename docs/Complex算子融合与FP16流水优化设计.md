@@ -244,3 +244,37 @@ L1 continuous request
 少量边界 phase。它们不位于逐元素热循环，不会按 $K$ 放大控制周期。后续继续把
 scalar scale metadata 作为独立 valid/ready worker，使其与第二遍 A8 编码并行；
 Matrix ACCUM 在 code ready 后启动，Matrix FINAL 只等待 metadata ready。
+
+这里的“少状态”不是简单减少枚举项，而是规定状态不能参与逐元素吞吐调度。
+后续 Complex RTL 统一遵守以下实现合同：
+
+1. 每个输入 beat 只由 `valid && ready` 接收，发射计数器仅在该握手发生时递增；
+2. 每个结果 beat 只由输出握手退休，退休计数器与输入发射计数器相互独立；
+3. 多笔 L1 请求用有界 tag FIFO 关联返回数据，不能通过 `REQ -> RSP` 状态阻塞后续请求；
+4. 乘法、加法、移位、舍入、饱和等组合链按时序边界插入寄存器，流水中携带地址、
+   lane mask、行号和异常标志；
+5. 下游阻塞只沿 `ready` 链或 skid/output FIFO 传播，不能退回到“等待某一个元素完成”
+   的控制状态；
+6. 状态数量和状态跳转次数不能随 $K$、行数或 token 长度线性增长；
+7. reciprocal、rsqrt 等确实有数据依赖的迭代计算放入独立 scalar worker，通过
+   `request/response` 队列与行流水解耦，并尽量与第二遍扫描或下一行预取重叠。
+
+允许保留的状态仅包括 `IDLE/CONFIG/RUN/DRAIN/DONE/ERROR` 这类任务边界，以及
+RMSNorm/Softmax 的 scan、reduce、emit 行级阶段。`MASK_REQ/RSP`、`SRC0_REQ/RSP`、
+`SRC1_REQ/RSP`、`COMPUTE`、`WRITE_REQ/RSP` 这类按元素重复的状态不允许出现在新热路径中。
+
+当前实现审查如下：
+
+| 路径 | 当前数据级组织 | 结论 |
+| --- | --- | --- |
+| RMSNorm+A8 | 连续请求、tag FIFO、四 lane 乘加与重量化、输出 FIFO | 符合 |
+| Dynamic A8 | 连续扫描与编码流水 | 符合 |
+| RoPE | 双 slot 取数、算术流水、输出 FIFO | 基本符合；继续减少 slot 控制 |
+| FP32 ADD | 四 slot 取数、双 lane 加法流水 | 基本符合；继续改成显式 beat FIFO |
+| FP32 SUM | 扫描/归约阶段流水 | 行级状态合理；写回阶段仍可解耦 |
+| 通用 REQUANTIZE/ACT/MUL/ADD/Softmax | 通用控制器逐元素读、算、写状态 | 不符合，必须逐项迁移到专用 stream |
+
+迁移优先级按完整 SoC 活跃周期决定。第一优先是融合 `SiLU(gate) * up + Dynamic A8`，
+第二优先是 `ADD_RESCALE` 与 `MUL_RESCALE` 的 beat 流水，第三优先是 online Softmax。
+迁移后通用控制器只作为兼容慢路径和异常处理入口；编译器生成的 Qwen 正式图不得再把
+大向量热循环落到该兼容路径。
