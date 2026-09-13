@@ -4603,3 +4603,31 @@ RTL 仅增加一个 `ST_QACT_LUT_PRELOAD` 配置阶段。最初实现把响应�
   不能以结构估算替代完整 token 验收。Complex RTL 回归和 CModel 44 项全量测试通过；
   全量 RTL lint 仍被既有 `npu_complex_controller.sv` distributed-RAM 属性检查阻断，直接
   Verilator lint 对本模块通过。
+
+## 2026-09-14：packed Q31 双路缩放流水与完整 token opcode 账本
+
+- 完整 token runner 增加只读的 `QWEN25_CMODEL_OPCODE_PROFILE=1` 诊断。每条命令被 CModel
+  接受时记录实际解码后的 engine、opcode、任务数和 `estimated_cycles`，因此可以区分 DMA、
+  Matrix 与各类 Complex 工作量；默认不打印，不改变调度和数值路径。该账本确认当前
+  1 MiB、全层跨 Q 预取制品的 Complex 活跃时间为 **2,274,221 cycles**，其中
+  `REQUANT=1,435,208`、`QADD=348,288`、`QMUL=301,872`，三项共占 Complex 工作量的
+  **91.68%**。
+- packed Q31 缩放通路由单路扩展为两个相邻元素每周期。两个 lane 共用 phase、参数、L1
+  读取和 64-bit 输出打包控制，只复制 Q31 乘加流水；QADD 仍在两路输入缩放全部返回后才进入
+  最终缩放，保持原有三次 RNE 顺序。每个输出 beat 的元素数均为 4 或 8，故不会产生奇数尾项；
+  不规则 descriptor 继续走兼容控制器。
+- 两周期 L1 RTL 回归得到：QADD INT8 256 为 **1,046 cycles**、QADD INT16 256 为
+  **1,686**、QMUL INT8 256 为 **534**、QMUL INT16 256 为 **918**、INT32→INT8
+  REQUANT 256 为 **662**。INT8/INT16/INT32 到 INT8/INT16 的其余组合也逐项通过数值检查。
+  CModel 计时公式按这些实测点同步，远端 CModel 44 项全量测试和 Complex RTL 回归通过；
+  本次新增的位宽扩展报警已经清除，输出只剩测试台既有的 `SYNCASYNCNET` reset 报警。
+- 使用同一可执行 MQR3 数值图、全层跨 Q 预取、双 AR DDR 模型复核。单路 packed 基线为
+  **37,694,399 cycles / 2.652914 token/s**，双路后为
+  **37,432,191 cycles / 2.671497 token/s**，减少 **262,208 cycles（0.696%）**；Complex
+  活跃周期降至 **1,979,949**，减少 **294,272（12.94%）**。DMA active 为
+  33,599,206 cycles，占 token 墙钟的 **89.76%**；DDR payload 占用为 **86.35%**。
+  输出 token 仍为 49,653，输出镜像 SHA-256 仍为
+  `ad96433c7fc22b2b41436617a2185a32e7a7ae6c2474bebb371cb25cb8a139af`。
+- 当前仍比 2.7 token/s 的 37,037,037-cycle 门槛多 **395,154 cycles（1.067%）**，因此本项
+  是正向里程碑，不宣称 CModel 性能目标完成。账本同时确认 `matrix_complex_overlap=0`；下一
+  优先级转为解除编译器依赖图中的跨引擎过度串行，而不是继续复制 Q31 multiplier。

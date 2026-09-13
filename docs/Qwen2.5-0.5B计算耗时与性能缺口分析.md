@@ -778,3 +778,62 @@ backpressure、地址/写事务与 arbiter ownership）。该 memory smoke 仍�
 MQR4 wave2 结构制品含 2,312 个可进入新流水的量化操作，理论可少 4,152,664 cycles；但它
 在 command 66,417 以状态 2 失败，尚不是完整 token 可执行制品。因此该数字只用于确定优化
 上限，不纳入已达成性能，也不用于声称 CModel 已超过 2.7 token/s。
+
+## 25. 全层预取、双 AR 与真实 Complex 计时的合并基线
+
+第 23 节的 36,144,657-cycle 结果产生时，CModel 仍把整数 Complex 后处理按不存在的多 lane
+吞吐计时。把双 AR、1 MiB L1 和全层跨 Q 预取制品放到第 24 节已经校准的单路 packed Q31
+模型上重新运行后，真实合并基线为：
+
+| 指标 | 合并基线 |
+| --- | ---: |
+| 总周期 | **37,694,399** |
+| 100 MHz token/s | **2.652914** |
+| DMA active | 33,599,206 |
+| DDR read bytes / transaction | 258,581,888 / 129,992 |
+| DDR estimated cycles | 32,782,676 |
+| Matrix MAC active | 16,065,920 |
+| Complex active | 2,274,221 |
+| DMA/compute overlap | 14,342,566 |
+| Matrix/Complex overlap | **0** |
+
+该数值替代第 23 节的乐观性能结论；第 23 节仍可用于证明双 AR 相对同一旧模型的局部收益，
+不能作为当前完整 token 的最终速度。输出 token 为 49,653，输出镜像 SHA-256 与 golden
+完全一致。
+
+通过 runner 的可选 opcode 账本，主要工作量进一步分解如下。各 engine 内的 estimated cycles
+可以相加，跨 engine 会因并行执行而重叠，因此本表用于定位瓶颈，不能直接相加为 token 墙钟。
+
+| Engine / opcode | 数量 | 工作周期 | 占对应 engine 工作量 |
+| --- | ---: | ---: | ---: |
+| DMA COPY1D | 4,325 | 32,800,259 | 97.62% DMA |
+| Matrix DIRECT_GEMM | 30,184 | 16,035,736 | 100% Matrix |
+| Complex REQUANT | 3,104 | 1,435,208 | 63.11% Complex |
+| Complex QADD | 192 | 348,288 | 15.31% Complex |
+| Complex QMUL | 456 | 301,872 | 13.27% Complex |
+| Complex NORM/ACT/ROPE/SOFTMAX | 1,568 | 142,928 | 6.28% Complex |
+| Complex ARGMAX | 603 | 41,002 | 1.80% Complex |
+
+## 26. 双路 Q31 缩放后的 CModel 结果
+
+为减少已经确认的整数后处理瓶颈，packed Q31 通路从单请求扩展为每周期处理两个相邻元素。
+RTL 实测和 CModel 公式同步后，同一制品结果为：
+
+| 指标 | 单路 Q31 | 双路 Q31 | 变化 |
+| --- | ---: | ---: | ---: |
+| 总周期 | 37,694,399 | **37,432,191** | **-262,208（-0.696%）** |
+| 100 MHz token/s | 2.652914 | **2.671497** | **+0.700%** |
+| Complex active | 2,274,221 | **1,979,949** | **-294,272（-12.94%）** |
+| DMA active / 墙钟 | 89.14% | **89.76%** | +0.62 percentage point |
+| DDR payload / 墙钟 | 85.74% | **86.35%** | +0.61 percentage point |
+| DMA/compute overlap | 14,342,566 | 14,310,502 | -32,064 |
+
+输出 token 和全部 layer checkpoint 保持不变，输出 SHA-256 仍为
+`ad96433c7fc22b2b41436617a2185a32e7a7ae6c2474bebb371cb25cb8a139af`。当前距离
+37,037,037-cycle 门槛还差 **395,154 cycles**。剩余缺口已小于 Complex 总工作量，但当前
+`matrix_complex_overlap=0`，说明更合适的优化是让独立投影的 Matrix 与上一投影的 Complex
+后处理并行，并保持 DMA 预取；继续扩大 Q31 lane 数只会增加面积且不能解决依赖图的木桶短板。
+
+画像日志为 `.work/quant_stream_profile/mqr3_prefetch_profiled_position0.log`，双路结果日志为
+`.work/quant_stream_profile/mqr3_prefetch_dualq31_position0.log`。这两个工件用于单 token 数值与
+性能定位，不是开放长对话精度验收结果。

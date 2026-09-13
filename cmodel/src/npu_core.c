@@ -1700,14 +1700,14 @@ static int npu_complex_quant_stream_timing(
 
     blocks = desc->length / block_elements;
     if (qadd) {
-        cycles_per_block = 20u + 3u * block_elements;
+        cycles_per_block = 20u + (3u * block_elements + 1u) / 2u;
     } else if (qmul) {
-        cycles_per_block = 12u + block_elements;
+        cycles_per_block = 12u + (block_elements + 1u) / 2u;
     } else {
         uint64_t source_beats = npu_ceil_div_u64(
             (uint64_t)block_elements * src0_bytes, 8u);
 
-        cycles_per_block = (dst_bytes == 1u ? 16u : 12u) +
+        cycles_per_block = (dst_bytes == 1u ? 12u : 10u) +
                            2u * source_beats;
     }
     *cycles = npu_timing_add_limit(

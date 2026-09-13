@@ -286,13 +286,13 @@ int test_bits(void)
     timing_request.desc.complex.function = NPU_FUNC_ADD_RESCALE;
     timing_request.desc.complex.quantized_add = 1u;
     TEST_CHECK(npu_estimate_task_cycles(
-                   &test_model, &timing_request) == 1430u);
+                   &test_model, &timing_request) == 1046u);
     timing_request.cmd.opcode = NPU_COMPLEX_MUL_RESCALE;
     timing_request.desc.complex.function = NPU_FUNC_MUL_RESCALE;
     timing_request.desc.complex.quantized_add = 0u;
     timing_request.desc.complex.quantized_mul = 1u;
     TEST_CHECK(npu_estimate_task_cycles(
-                   &test_model, &timing_request) == 662u);
+                   &test_model, &timing_request) == 534u);
 
     timing_request.cmd.opcode = NPU_COMPLEX_REQUANTIZE;
     timing_request.desc.complex.function = NPU_FUNC_REQUANTIZE;
@@ -305,7 +305,7 @@ int test_bits(void)
     timing_request.desc.complex.src0.row_stride_bytes = 1024u;
     timing_request.desc.complex.src0.elem_stride_bytes = 4u;
     TEST_CHECK(npu_estimate_task_cycles(
-                   &test_model, &timing_request) == 790u);
+                   &test_model, &timing_request) == 662u);
     timing_request.desc.complex.src0.dtype = NPU_DTYPE_INT16;
     timing_request.desc.complex.src0.region_bytes = 512u;
     timing_request.desc.complex.src0.row_stride_bytes = 512u;
@@ -315,7 +315,7 @@ int test_bits(void)
     timing_request.desc.complex.dst.row_stride_bytes = 512u;
     timing_request.desc.complex.dst.elem_stride_bytes = 2u;
     TEST_CHECK(npu_estimate_task_cycles(
-                   &test_model, &timing_request) == 918u);
+                   &test_model, &timing_request) == 790u);
 
     (void)memset(&timing_request, 0, sizeof(timing_request));
     timing_request.cmd.engine = NPU_ENGINE_COMPLEX;
