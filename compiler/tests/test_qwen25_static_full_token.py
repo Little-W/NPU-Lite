@@ -133,6 +133,19 @@ def _synthetic_mqr4_link(composition: dict, layer_count: int = 1) -> dict:
             n = int(linear["n"])
             tiles = (n + 15) // 16
             mqr4_count = 2 * tiles + 1
+            matrix_operations = [
+                {
+                    "name": f"{projection}_mqr4_{command}",
+                    "engine": "matrix",
+                    "opcode": (
+                        "MQR4_GEMM"
+                        if command in (0, tiles, tiles + 1)
+                        else "MQR4_CONTINUE"
+                    ),
+                    "fields": {},
+                }
+                for command in range(mqr4_count)
+            ]
             operations = [
                 {
                     "name": f"{projection}_dynamic",
@@ -140,16 +153,8 @@ def _synthetic_mqr4_link(composition: dict, layer_count: int = 1) -> dict:
                     "opcode": "DYNAMIC_A8",
                     "fields": {},
                 }
-            ] + [
-                {
-                    "name": f"{projection}_mqr4_{command}",
-                    "engine": "matrix",
-                    "opcode": "MQR4_GEMM",
-                    "fields": {},
-                }
-                for command in range(mqr4_count)
-            ]
-            descriptor_count = mqr4_count + 1
+            ] + matrix_operations
+            descriptor_count = 4
             fragments.append({
                 "tensors": {},
                 "operations": operations,
@@ -160,6 +165,8 @@ def _synthetic_mqr4_link(composition: dict, layer_count: int = 1) -> dict:
                     "descriptor_count": descriptor_count,
                     "descriptor_bytes": descriptor_count * 256,
                     "mqr4_gemm_command_count": mqr4_count,
+                    "mqr4_full_descriptor_command_count": 3,
+                    "mqr4_continue_command_count": mqr4_count - 3,
                     "dynamic_a8_command_count": 1,
                 },
             })
@@ -378,8 +385,10 @@ class Qwen25StaticFullTokenTests(unittest.TestCase):
         self.assertEqual(binding["linear_count"], 7)
         self.assertEqual(binding["dynamic_a8_command_count"], 7)
         self.assertEqual(binding["mqr4_gemm_command_count"], 1591)
-        self.assertEqual(binding["descriptor_count"], 1598)
-        self.assertEqual(binding["descriptor_bytes"], 1598 * 256)
+        self.assertEqual(binding["mqr4_full_descriptor_command_count"], 21)
+        self.assertEqual(binding["mqr4_continue_command_count"], 1570)
+        self.assertEqual(binding["descriptor_count"], 28)
+        self.assertEqual(binding["descriptor_bytes"], 28 * 256)
         self.assertEqual(
             [item["name"].rsplit(".", 1)[-1] for item in binding["linears"]],
             list(full_token.MQR4_LAYER0_PROJECTIONS),
@@ -455,8 +464,10 @@ class Qwen25StaticFullTokenTests(unittest.TestCase):
         self.assertEqual(binding["linear_count"], 168)
         self.assertEqual(binding["dynamic_a8_command_count"], 168)
         self.assertEqual(binding["mqr4_gemm_command_count"], 1591 * 24)
-        self.assertEqual(binding["descriptor_count"], 1598 * 24)
-        self.assertEqual(binding["descriptor_bytes"], 1598 * 24 * 256)
+        self.assertEqual(binding["mqr4_full_descriptor_command_count"], 21 * 24)
+        self.assertEqual(binding["mqr4_continue_command_count"], 1570 * 24)
+        self.assertEqual(binding["descriptor_count"], 28 * 24)
+        self.assertEqual(binding["descriptor_bytes"], 28 * 24 * 256)
         self.assertFalse(binding["real_weight_profile_binding"])
         self.assertFalse(binding["whole_token_capability"])
         self.assertFalse(metadata["weight_window_schedule_executable"])

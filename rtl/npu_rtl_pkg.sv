@@ -101,6 +101,10 @@ package npu_rtl_pkg;
   /* cmd128 field 53 is consumed by npu_program_sequencer and never reaches
    * the command frontend/task scheduler. */
   localparam logic [5:0] NPU_CMD_FIELD_CONTEXT_GUARD = 6'd53;
+  /* A continuation command reuses the most recently materialized tiled
+   * MQR4 descriptor and replaces only the four tile-local L1 addresses.
+   * It remains a Matrix MQR4 operation after frontend expansion. */
+  localparam logic [5:0] NPU_CMD_FIELD_MQR4_CONTINUE = 6'd54;
   localparam logic [7:0] NPU_OPCODE_DMA_COPY_1D      = 8'h20;
   localparam logic [7:0] NPU_OPCODE_DMA_COPY_ND      = 8'h21;
   localparam logic [7:0] NPU_OPCODE_DMA_FILL         = 8'h22;
@@ -151,7 +155,8 @@ package npu_rtl_pkg;
   function automatic logic npu_cmd_opcode_valid(
     input logic [5:0] opcode_field
   );
-    return opcode_field <= 6'd52;
+    return opcode_field <= 6'd52 ||
+           opcode_field == NPU_CMD_FIELD_MQR4_CONTINUE;
   endfunction
 
   function automatic logic [3:0] npu_cmd_engine_from_opcode(
@@ -160,7 +165,8 @@ package npu_rtl_pkg;
     if (!npu_cmd_opcode_valid(opcode_field))
       return 4'hf;
     if ((opcode_field >= 6'd33 && opcode_field <= 6'd35) ||
-        opcode_field == 6'd48)
+        opcode_field == 6'd48 ||
+        opcode_field == NPU_CMD_FIELD_MQR4_CONTINUE)
       return NPU_ENGINE_MATRIX;
     if (opcode_field == 6'd44 || opcode_field == 6'd46 ||
         opcode_field == 6'd52)
@@ -212,6 +218,7 @@ package npu_rtl_pkg;
       6'd50: return NPU_OPCODE_DYNAMIC_A8_I;
       6'd51: return NPU_OPCODE_FP32_MUL_SCALE_I;
       6'd52: return NPU_OPCODE_EVENT_REARM_RANGE;
+      NPU_CMD_FIELD_MQR4_CONTINUE: return NPU_OPCODE_MQR4_GEMM;
       6'd36: return NPU_OPCODE_VMUL_RESCALE_I;
       6'd37: return NPU_OPCODE_REQUANTIZE_I;
       6'd38: return NPU_OPCODE_FP32_ADD_I;

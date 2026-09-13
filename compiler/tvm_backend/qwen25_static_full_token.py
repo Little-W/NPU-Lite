@@ -1598,8 +1598,11 @@ def _layer0_mqr4_static_link(
             })
     for record in records:
         tiles = (int(record["linear"]["n"]) + 15) // 16
+        # Each Linear keeps full descriptors only for the first ACCUM,
+        # REDUCE and first FINAL phases.  Later tiled ACCUM/FINAL commands
+        # carry four L1 addresses in cmd128 and reuse the frontend cache.
         descriptor_bytes = (
-            1 + 2 * tiles + int(bool(record["dynamic_a8_owner"]))
+            3 + int(bool(record["dynamic_a8_owner"]))
         ) * 256
         descriptor_offset = append_parameter(
             parameter_suffix, static_parameter_bytes, bytes(descriptor_bytes)
@@ -1802,9 +1805,16 @@ def _layer0_mqr4_static_link(
             raise Qwen25StaticFullTokenError(
                 f"{name} MQR4 descriptor byte count mismatch"
             )
-        mqr4_command_count = sum(
+        mqr4_full_command_count = sum(
             item.get("opcode") == "MQR4_GEMM"
             for item in fragment["operations"]
+        )
+        mqr4_continue_command_count = sum(
+            item.get("opcode") == "MQR4_CONTINUE"
+            for item in fragment["operations"]
+        )
+        mqr4_command_count = (
+            mqr4_full_command_count + mqr4_continue_command_count
         )
         dynamic_a8_command_count = sum(
             item.get("opcode") in ("DYNAMIC_A8", "RMS_A8")
@@ -1817,7 +1827,7 @@ def _layer0_mqr4_static_link(
         descriptor_count = len(descriptors) // 256
         expected_dynamic_count = int(bool(record["dynamic_a8_owner"]))
         if dynamic_a8_command_count != expected_dynamic_count or descriptor_count != (
-            mqr4_command_count + dynamic_a8_command_count
+            mqr4_full_command_count + dynamic_a8_command_count
         ):
             raise Qwen25StaticFullTokenError(
                 f"{name} MQR4 descriptor/command count mismatch"
@@ -1844,6 +1854,8 @@ def _layer0_mqr4_static_link(
             "descriptor_bytes": len(descriptors),
             "descriptor_count": descriptor_count,
             "mqr4_gemm_command_count": mqr4_command_count,
+            "mqr4_full_descriptor_command_count": mqr4_full_command_count,
+            "mqr4_continue_command_count": mqr4_continue_command_count,
             "dynamic_a8_command_count": dynamic_a8_command_count,
             "rms_a8_command_count": rms_a8_command_count,
             "dynamic_a8_role": (
@@ -2332,7 +2344,7 @@ def _overlap_mqr4_linear_prefetch(
     previous_accum = [
         operation for operation in operations
         if str(operation.get("name", "")).startswith(previous_prefix)
-        and operation.get("opcode") == "MQR4_GEMM"
+        and operation.get("opcode") in ("MQR4_GEMM", "MQR4_CONTINUE")
         and operation.get("fields", {}).get("matrix", {}).get("phase") == "accum"
     ]
     if not previous_accum:
@@ -3175,7 +3187,15 @@ def build_structural_document(
         and str(operation.get("name", "")).startswith("full.layer")
     ]
     mqr4_gemm_command_count = sum(
+        operation.get("opcode") in ("MQR4_GEMM", "MQR4_CONTINUE")
+        for operation in mqr4_operations
+    )
+    mqr4_full_command_count = sum(
         operation.get("opcode") == "MQR4_GEMM"
+        for operation in mqr4_operations
+    )
+    mqr4_continue_command_count = sum(
+        operation.get("opcode") == "MQR4_CONTINUE"
         for operation in mqr4_operations
     )
     dynamic_a8_command_count = sum(
@@ -3207,6 +3227,14 @@ def build_structural_document(
             int(binding.get("mqr4_gemm_command_count", 0))
             for binding in mqr4_bindings
         )
+        expected_mqr4_full_commands = sum(
+            int(binding.get("mqr4_full_descriptor_command_count", 0))
+            for binding in mqr4_bindings
+        )
+        expected_mqr4_continue_commands = sum(
+            int(binding.get("mqr4_continue_command_count", 0))
+            for binding in mqr4_bindings
+        )
         expected_dynamic_commands = sum(
             int(binding.get("dynamic_a8_command_count", 0))
             for binding in mqr4_bindings
@@ -3226,9 +3254,11 @@ def build_structural_document(
             or binding_names != expected_binding_names
             or binding_indices != list(range(len(mqr4_bindings)))
             or mqr4_gemm_command_count != expected_mqr4_commands
+            or mqr4_full_command_count != expected_mqr4_full_commands
+            or mqr4_continue_command_count != expected_mqr4_continue_commands
             or dynamic_a8_command_count != expected_dynamic_commands
             or descriptor_bytes != descriptor_count * 256
-            or descriptor_count != mqr4_gemm_command_count + dynamic_a8_command_count
+            or descriptor_count != mqr4_full_command_count + dynamic_a8_command_count
             or (
                 dynamic_reuse_bound
                 and (
@@ -3352,6 +3382,8 @@ def build_structural_document(
                 "linears": mqr4_bindings,
                 "operation_count": len(mqr4_operations),
                 "mqr4_gemm_command_count": mqr4_gemm_command_count,
+                "mqr4_full_descriptor_command_count": mqr4_full_command_count,
+                "mqr4_continue_command_count": mqr4_continue_command_count,
                 "dynamic_a8_command_count": dynamic_a8_command_count,
                 "rms_a8_command_count": rms_a8_command_count,
                 "dynamic_a8_reuse_bound": (

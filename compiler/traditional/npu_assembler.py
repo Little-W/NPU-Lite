@@ -60,6 +60,9 @@ OPCODES = {
         "GEMM_ACCUM_HOLD": 0x45,
         "DIRECT_GEMM": 0x46,
         "MQR4_GEMM": 0x47,
+        # cmd128 field 54 expands to the same Matrix opcode after the
+        # frontend rebuilds the next tiled descriptor from its cache.
+        "MQR4_CONTINUE": 0x47,
     },
     "vector": {
         "ADD": 0x60,
@@ -156,6 +159,7 @@ _OPCODE_NAMES = (
     ("complex", "FP32_MUL_SCALE"),
     ("control", "EVENT_REARM_RANGE"),
     ("control", "CONTEXT_GUARD"),
+    ("matrix", "MQR4_CONTINUE"),
 )
 OPCODE_FIELDS = {
     pair: opcode for opcode, pair in enumerate(_OPCODE_NAMES)
@@ -1277,6 +1281,75 @@ def encode_mqr4_descriptor(
                          parse_int(roles["summaries"]["region_bytes"], f"{location}.summaries.region_bytes", total_tiles * 32, 0xFFFFFFFF),
                          32)
     return descriptor_addr, DTYPE_CODES["int32"], bytes(descriptor), descriptor_addr
+
+
+def encode_mqr4_continue_payload(
+    common: Mapping[str, Any],
+    fields: Mapping[str, Any],
+    tensors: Mapping[str, Mapping[str, Any]],
+    location: str,
+) -> tuple[int, int]:
+    """Encode the four tile-local L1 addresses for an MQR4 continuation."""
+
+    roles = {
+        "weights": resolve_tensor(common.get("src1"), tensors, f"{location}.src1"),
+        "profile": resolve_tensor(common.get("src2"), tensors, f"{location}.src2"),
+        "wide_accumulators": resolve_tensor(
+            common.get("aux1"), tensors, f"{location}.aux1"
+        ),
+        "output": resolve_tensor(common.get("dst"), tensors, f"{location}.dst"),
+    }
+    for role, tensor in roles.items():
+        if not tensor:
+            raise fail(f"{location}.{role}", "tensor reference is required")
+        if str(tensor.get("space", "l1")).lower() != "l1":
+            raise fail(f"{location}.{role}", "must reside in the 1 MiB L1")
+        address = tensor_addr(tensor, f"{location}.{role}")
+        region_bytes = parse_int(
+            tensor.get("region_bytes"),
+            f"{location}.{role}.region_bytes", 1, 1 << 20,
+        )
+        if address == 0 or address >= (1 << 20) or address + region_bytes > (1 << 20):
+            raise fail(
+                f"{location}.{role}.addr",
+                "operand region must fit in the 1 MiB L1",
+            )
+
+    version = parse_int(
+        fields.get("descriptor_version", 3),
+        f"{location}.descriptor_version", 2, 3,
+    )
+    phase = fields.get("phase")
+    if not isinstance(phase, str) or phase.lower() not in ("accum", "final"):
+        raise fail(f"{location}.phase", "continuation requires ACCUM or FINAL")
+    base = parse_int(
+        fields.get("tile_column_base"),
+        f"{location}.tile_column_base", 16, (1 << 20) - 1,
+    )
+    columns = parse_int(
+        fields.get("tile_columns"), f"{location}.tile_columns", 1, 16,
+    )
+    n = parse_int(fields.get("n"), f"{location}.n", base + columns, 1 << 20)
+    if base % 16 or columns != min(16, n - base):
+        raise fail(location, "continuation tile must be the next canonical N tile")
+    if version not in (2, 3):
+        raise fail(f"{location}.descriptor_version", "must be 2 or 3")
+
+    payload = 0
+    for role, lsb in (
+        ("weights", 0),
+        ("profile", 20),
+        ("wide_accumulators", 40),
+        ("output", 60),
+    ):
+        payload = pack_field(
+            payload,
+            tensor_addr(roles[role], f"{location}.{role}"),
+            lsb,
+            20,
+            f"{location}.{role}",
+        )
+    return payload, DTYPE_CODES["int32"]
 
 def encode_matrix_payload(
     opcode_name: str,
@@ -2916,6 +2989,11 @@ def compile_document(
                         common, engine_fields, tensors,
                         f"{location}.fields.matrix",
                     )
+            elif opcode_name == "MQR4_CONTINUE":
+                payload, dtype = encode_mqr4_continue_payload(
+                    common, engine_fields, tensors,
+                    f"{location}.fields.matrix",
+                )
             else:
                 payload, dtype = encode_matrix_payload(
                     opcode_name,

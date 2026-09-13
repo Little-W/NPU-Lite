@@ -23,6 +23,7 @@ from compiler.tvm_backend.awq_w4a8_lowering import (
 CAPABILITY = "qwen25.mqr4_v3.dynamic_a8.compact_wide.tile_local.v1"
 MATRIX_COMMAND_FIELD = 48
 DYNAMIC_A8_COMMAND_FIELD = 50
+MQR4_CONTINUE_COMMAND_FIELD = 54
 L1_BYTES = 1 << 20
 ALIGNMENT = 64
 GADDR_WINDOW_BYTES = 1 << 24
@@ -189,7 +190,8 @@ def build_decoder_linear_document(
             "weight": groups * tiles * 1024,
             "profile": profile_bytes,
             "state": 64,
-            "descriptor": (2 + 2 * tiles) * 256,
+            # Dynamic A8 plus first ACCUM, REDUCE and first FINAL.
+            "descriptor": 4 * 256,
             "wide": n * 8,
             "shift": n,
         }
@@ -315,7 +317,11 @@ def build_decoder_linear_document(
             "matrix_descriptor_version": 2,
             "matrix_phases": ["accum", "reduce", "final"],
             "dynamic_a8_external_descriptor": True,
-            "required_command_fields": [MATRIX_COMMAND_FIELD, DYNAMIC_A8_COMMAND_FIELD],
+            "required_command_fields": [
+                MATRIX_COMMAND_FIELD,
+                DYNAMIC_A8_COMMAND_FIELD,
+                MQR4_CONTINUE_COMMAND_FIELD,
+            ],
             "mqr3_fallback": False,
             "runtime_cpu_tensor_math": False,
             "runtime_cpu_large_tensor_bytes_per_token": 0,
@@ -365,6 +371,9 @@ def compile_decoder_linear_images(
     metadata["command_field_counts"] = {
         str(MATRIX_COMMAND_FIELD): sum(item.opcode == MATRIX_COMMAND_FIELD for item in compiled),
         str(DYNAMIC_A8_COMMAND_FIELD): sum(item.opcode == DYNAMIC_A8_COMMAND_FIELD for item in compiled),
+        str(MQR4_CONTINUE_COMMAND_FIELD): sum(
+            item.opcode == MQR4_CONTINUE_COMMAND_FIELD for item in compiled
+        ),
     }
     return document, commands, bytes(descriptors)
 
@@ -374,6 +383,7 @@ __all__ = [
     "DYNAMIC_A8_COMMAND_FIELD",
     "L1_LAYOUT",
     "MATRIX_COMMAND_FIELD",
+    "MQR4_CONTINUE_COMMAND_FIELD",
     "Qwen25Mqr4V2GraphError",
     "build_decoder_linear_document",
     "compile_decoder_linear_images",

@@ -891,6 +891,9 @@ typedef struct {
     npu_matrix_mqr4_desc_t mqr4_validation_cache_desc;
     float mqr4_validation_cache_clipping;
     uint8_t mqr4_validation_cache_bias_enable;
+    /* Last admitted v2/v3 Matrix descriptor used by cmd128 field 54. */
+    uint8_t mqr4_continue_cache_valid;
+    npu_matrix_mqr4_desc_t mqr4_continue_cache_desc;
 
     /*
      * Private Matrix Engine state for one M<=64, N<=64 INT32 partial-sum

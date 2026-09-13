@@ -85,9 +85,9 @@ class CommandTests(unittest.TestCase):
             )),
             16,
         )
-        with self.assertRaisesRegex(npu_assembler.CompileError, "0..53"):
+        with self.assertRaisesRegex(npu_assembler.CompileError, "0..54"):
             npu_assembler.encode_command128(
-                0, 1, 54, 1, 0, 0, "none", "none", "none"
+                0, 1, 55, 1, 0, 0, "none", "none", "none"
             )
         self.assertEqual(
             len(npu_assembler.encode_command128(
@@ -2179,6 +2179,53 @@ class AssemblerTests(unittest.TestCase):
             ))
             self.assertEqual(manifest["external_descriptor_bytes"], 256)
             self.assertEqual(manifest["operations"][0]["descriptor_addr"], "0x0000004000")
+
+    def test_mqr4_continuation_encodes_four_l1_addresses(self) -> None:
+        document = {
+            "schema_version": 1,
+            "target": {"command_format": "cmd128"},
+            "tensors": {
+                "source": {"addr": 0x1000, "space": "l1", "dtype": "int32",
+                           "region_bytes": 1024},
+                "weights": {"addr": 0x16000, "space": "l1", "dtype": "int4",
+                            "region_bytes": 7168},
+                "profile": {"addr": 0x54000, "space": "l1", "dtype": "int4",
+                            "region_bytes": 512},
+                "output": {"addr": 0xE1020, "space": "l1", "dtype": "int16",
+                           "region_bytes": 32},
+                "codes": {"addr": 0x14C00, "space": "l1", "dtype": "int8",
+                          "region_bytes": 896},
+                "wide": {"addr": 0xE4080, "space": "l1", "dtype": "int32",
+                         "region_bytes": 128},
+            },
+            "operations": [{
+                "name": "continue",
+                "engine": "matrix",
+                "opcode": "MQR4_CONTINUE",
+                "fields": {
+                    "common": {
+                        "src0": "source", "src1": "weights", "src2": "profile",
+                        "dst": "output", "aux0": "codes", "aux1": "wide",
+                    },
+                    "matrix": {
+                        "descriptor_version": 3,
+                        "phase": "final", "n": 48, "k": 896,
+                        "tile_column_base": 16, "tile_columns": 16,
+                    },
+                },
+            }],
+        }
+        operations, commands = npu_assembler.compile_document(document)
+        low, high = struct.unpack("<QQ", commands)
+        payload = low | ((high & 0xFFFF) << 64)
+        self.assertEqual((high >> 58) & 0x3F, 54)
+        self.assertEqual((high >> 16) & 3, 2)
+        self.assertEqual(payload & 0xFFFFF, 0x16000)
+        self.assertEqual((payload >> 20) & 0xFFFFF, 0x54000)
+        self.assertEqual((payload >> 40) & 0xFFFFF, 0xE4080)
+        self.assertEqual((payload >> 60) & 0xFFFFF, 0xE1020)
+        self.assertEqual(operations[0].engine_opcode, 0x47)
+        self.assertEqual(operations[0].descriptor, b"")
 
     def test_dynamic_a8_is_external_descriptor_only(self) -> None:
         document = {

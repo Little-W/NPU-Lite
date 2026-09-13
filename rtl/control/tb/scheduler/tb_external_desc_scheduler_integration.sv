@@ -152,6 +152,28 @@ module tb_external_desc_scheduler_integration;
     end
   endfunction
 
+  function automatic logic [127:0] continuation_command(
+    input logic [9:0] command_id,
+    input logic [19:0] weights_address,
+    input logic [19:0] profile_address,
+    input logic [19:0] wide_address,
+    input logic [19:0] output_address
+  );
+    logic [127:0] result;
+    begin
+      result = 128'd0;
+      result[127:122] = NPU_CMD_FIELD_MQR4_CONTINUE;
+      result[121:112] = command_id;
+      result[111:88] = 24'hff_ffff;
+      result[81:80] = NPU_DTYPE_INT32;
+      result[19:0] = weights_address;
+      result[39:20] = profile_address;
+      result[59:40] = wide_address;
+      result[79:60] = output_address;
+      return result;
+    end
+  endfunction
+
   task automatic initialize_mqr4_descriptor(input logic [7:0] version);
     begin
       ddr_descriptor = 2048'd0;
@@ -370,6 +392,7 @@ module tb_external_desc_scheduler_integration;
     int unsigned complex_count_before;
     int unsigned request_count_before;
     logic [127:0] bad_command;
+    logic [2047:0] expected_continue;
     clk = 1'b0;
     reset_n = 1'b0;
     raw_cmd_valid = 1'b0;
@@ -416,6 +439,10 @@ module tb_external_desc_scheduler_integration;
     /* Compact-wide v3 uses the same external opcode and dispatch path. */
     wait (loader_idle);
     initialize_mqr4_descriptor(8'd3);
+    ddr_descriptor[16'h44*8 +: 32] = 32'd32;
+    ddr_descriptor[16'h5c*8 +: 32] = 32'd1;
+    ddr_descriptor[16'hc4*8 +: 32] = 32'd2;
+    ddr_descriptor[16'hd0*8 +: 32] = 32'd64;
     matrix_seen_q = 1'b0;
     submit(external_command(6'd48, 10'h04a, descriptor_base[39:0]));
     wait (matrix_seen_q);
@@ -425,6 +452,35 @@ module tb_external_desc_scheduler_integration;
         matrix_seen_desc_q != ddr_descriptor || !mqr4_decode_valid)
       $fatal(1, "opcode48 compact-wide descriptor did not reach Matrix intact");
     complete_matrix(12'h04a);
+
+    /* The next ACCUM tile is reconstructed without any descriptor MIF read. */
+    wait (loader_idle);
+    expected_continue = ddr_descriptor;
+    expected_continue[16'h10*8 +: 64] = 64'h0001_8000;
+    expected_continue[16'h18*8 +: 64] = 64'h0001_9000;
+    expected_continue[16'h20*8 +: 64] = 64'h0001_6000;
+    expected_continue[16'h30*8 +: 64] = 64'h0001_7000;
+    expected_continue[16'h50*8 +: 32] = 32'd16;
+    expected_continue[16'h54*8 +: 32] = 32'd16;
+    expected_continue[16'h5c*8 +: 32] = 32'd2;
+    expected_continue[16'h70*8 +: 64] = 64'd192;
+    expected_continue[16'h88*8 +: 64] = 64'd128;
+    expected_continue[16'h90*8 +: 64] = 64'h5810;
+    expected_continue[16'ha8*8 +: 32] = 32'd16;
+    matrix_seen_q = 1'b0;
+    request_count_before = request_count_q;
+    submit(continuation_command(
+      10'h04b, 20'h18000, 20'h19000, 20'h17000, 20'h16000
+    ));
+    wait (matrix_seen_q);
+    @(negedge clk);
+    if (matrix_task_opcode != NPU_OPCODE_MQR4_GEMM ||
+        matrix_task_command_id != 12'h04b ||
+        matrix_seen_desc_q != expected_continue || !mqr4_decode_valid)
+      $fatal(1, "opcode54 continuation descriptor reconstruction failed");
+    if (request_count_q != request_count_before)
+      $fatal(1, "opcode54 continuation generated descriptor MIF traffic");
+    complete_matrix(12'h04b);
 
     wait (loader_idle);
     descriptor_base = 48'h0000_0000_2000;

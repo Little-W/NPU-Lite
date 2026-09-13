@@ -1065,8 +1065,9 @@ GEMM 的 A、B 和 C 使用 `LREF14`；bias 使用 `LREF12`。在 GEMM 中，bia
 | `51` | `0x92` | `COMPLEX_FP32_MUL_SCALE` | CME | 有效 | INT32 `src0`、raw binary32 feature scale、逐行 raw binary32 scale、FP32 `dst` | 复用两路 FP32 MAC 流水计算 `dst=fp32(src0)×feature_scale×row_scale`；目的操作数隐式为零，不读取旧 `dst`。用于无 bias Matrix 尾处理，消除零向量预装和目的读端口流量。 |
 | `52` | `0x08` | `EVENT_REARM_RANGE` | Control | 有效 | `signal` 保存闭区间末 Event ID；`wait0/wait1=none`；`payload=0` | 按 ID 0 到 `signal` 每周期处理一个表项；每项必须已经终止且没有活动等待者，全部 generation 各加 1 并恢复 FREE。静态程序以一条命令回收一个稠密事件池。 |
 | `53` | — | `CONTEXT_GUARD` | Program Sequencer | 有效，仅静态程序 | 运行时 `position/valid_tokens` 谓词、32-bit 比较值、16-bit 跳过条数 | Sequencer 在 CFE 之前判定并丢弃不属于当前上下文的后续 cmd128；该记录不占 TaskScheduler 槽位，也不生成任务完成事件。 |
+| `54` | `0x47` | `MQR4_CONTINUE` | Matrix | 有效，描述符续接 | 四个 20-bit L1 byte address：weight、profile、wide accumulator、output | 复用前端缓存的上一条 MQR4 v2/v3 ACCUM/FINAL 描述符，按前一 tile 的 base/columns 推导下一 tile，避免再次从 DDR 读取 256-byte 描述符；REDUCE 和每个阶段的首 tile 仍使用字段 48。 |
 
-数值 54～63 未定义，必须返回 `ILLEGAL_OPCODE`。`CONTEXT_GUARD` 只能由静态程序
+数值 55～63 未定义，必须返回 `ILLEGAL_OPCODE`。`CONTEXT_GUARD` 只能由静态程序
 Sequencer 消费；经普通命令入口提交字段 53 仍必须拒绝。
 
 `COMPLEX_MIXED_FMA` 的 19-bit metadata 中，bit 0 为 `input_fixed`，bit 1 为

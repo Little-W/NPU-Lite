@@ -4701,3 +4701,23 @@ RTL 仅增加一个 `ST_QACT_LUT_PRELOAD` 配置阶段。最初实现把响应�
   Matrix 和 174 条 Complex 任务，未再出现首任务错误；原 command 2 故障已被越过。日志为
   `.work/logs/qwen25_soc_numeric_quant_align_short_local_20260914.log`。该短回归只证明早期任务链
   与 L1 对齐修复有效，尚不等于完整 token 的数值和 2.1 token/s 验收。
+
+## 2026-09-14：MQR4 相邻 tile 描述符续接
+
+- cmd128 新增字段 54 `MQR4_CONTINUE`。ACCUM/FINAL 阶段除首 tile 外只在 80-bit payload
+  携带 weight、profile、wide accumulator、output 四个 20-bit L1 byte address；前端复用
+  已有的 256-byte descriptor 寄存器，递增 tile base/common-shift 地址并重新计算 tail 列数与
+  region bytes。每个阶段首 tile 和 REDUCE 仍用字段 48 读取完整描述符，非法阶段、非连续 tile、
+  越界 L1 地址或失效缓存均 fail closed。
+- 完整 24 层图的 38,184 条 MQR4 命令中，37,680 条改为续接；完整 MQR4 descriptor 从
+  38,184 条降为 504 条，加上 96 条 Dynamic-A8 descriptor 后总计 600 条、153,600 B。
+  每 token 消除 **9,646,080 B** 的 MQR4 descriptor DDR 读取。RTL 直接复用 loader 原有
+  2048-bit descriptor 寄存器，没有增加第二份 2,048-FF cache。
+- 远端编译器 91 项相关回归、CModel 44/44、驱动与 external-descriptor RTL 集成测试通过。
+  本机完整 position-0 CModel 输出 token 保持 `99771`，输出镜像 SHA-256 仍为
+  `09619e6833a13ac2b4ed0a624eb8d2105c418e904fe9551bf83dd7c60b6a2b98`。总周期从
+  **36,728,607** 降到 **36,441,725**，减少 **286,882（0.781%）**；100 MHz 等效吞吐从
+  2.722673 提高到 **2.744107 token/s**。验证日志为
+  `.work/qwen25_static_full_mqr4_continue_v1/position0.log`。
+- 该结果只证明不改变数值的 CModel 性能里程碑。v20 开放三轮回答已因第二轮概念混淆和第三轮
+  编造、复读被拒绝，不能把本次 2.744107 token/s 解释为“完整对话验收通过”。

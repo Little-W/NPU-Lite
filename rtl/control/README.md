@@ -86,7 +86,8 @@ internal interface; bits 11 and 10 are always zero for an inline instruction.
 | `[81:80]` | `dtype` | `0=packed INT4`, `1=INT8`, `2=INT32`, `3=INT16` |
 | `[79:0]` | `payload` | Operation-specific inline parameters |
 
-The six-bit opcode has the following decode. Values 53 through 63 are illegal.
+The six-bit opcode has the following decode. Field 53 is consumed only by the
+program sequencer; values 55 through 63 are illegal.
 
 | Values | Engine | Operations |
 | --- | --- | --- |
@@ -107,6 +108,8 @@ The six-bit opcode has the following decode. Values 53 through 63 are illegal.
 | 50 | Complex | DYNAMIC_A8, external 256-byte descriptor |
 | 51 | Complex | FP32_MUL_SCALE |
 | 52 | Control | EVENT_REARM_RANGE |
+| 53 | Program sequencer | CONTEXT_GUARD; never enters the scheduler |
+| 54 | Matrix | MQR4_CONTINUE; rebuild the next v2/v3 tile from the cached descriptor and four L1 addresses |
 
 GATHER_ND and SCATTER_ND are enabled and expand their shared indexed-record
 payload into opposite-direction DMA descriptors. Scatter reads packed records

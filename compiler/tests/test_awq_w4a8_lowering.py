@@ -723,25 +723,29 @@ class AwqW4A8LoweringTests(unittest.TestCase):
             for item in operations if item.engine == "matrix"
         ))
         self.assertEqual(len({item.descriptor_addr for item in operations
-                              if item.descriptor}), 6)
+                              if item.descriptor}), 4)
         dynamic = operations[2].descriptor
         self.assertEqual(struct.unpack_from("<I", dynamic, 0x38)[0], 0x11046)
         self.assertEqual(struct.unpack_from("<IIII", dynamic, 0x40),
                          (1, 256, 256, 24))
         matrix_descriptors = [
-            item.descriptor for item in operations if item.engine == "matrix"
+            item.descriptor for item in operations
+            if item.engine == "matrix" and item.descriptor
         ]
         self.assertEqual([struct.unpack_from("<I", item, 0x58)[0]
-                          for item in matrix_descriptors], [1, 1, 2, 3, 3])
+                          for item in matrix_descriptors], [1, 2, 3])
+        self.assertEqual(
+            sum(item.opcode == 54 for item in operations), 2
+        )
         self.assertTrue(all(struct.unpack_from("<I", item, 0xB4)[0] == 0
                             for item in matrix_descriptors))
         self.assertEqual(
             [struct.unpack_from("<Q", item, 0x68)[0]
-             for item in matrix_descriptors[:2]], [2048, 2048]
+             for item in matrix_descriptors[:1]], [2048]
         )
         self.assertEqual(
             [struct.unpack_from("<Q", item, 0x70)[0]
-             for item in matrix_descriptors[:2]], [320, 80]
+             for item in matrix_descriptors[:1]], [320]
         )
         names = [item.name for item in operations]
         self.assertFalse(any("wide_spill" in name or "wide_reload" in name

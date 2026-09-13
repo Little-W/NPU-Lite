@@ -430,6 +430,7 @@ ID 的新生产者。高层编译器会生成满足这一顺序要求的批次�
 | 51 | FP32_MUL_SCALE | P0，无目的读取的 Matrix 尾处理缩放 |
 | 52 | EVENT_REARM_RANGE | P0，批量更新从 0 开始的稠密 Event 池 |
 | 53 | CONTEXT_GUARD | P0，仅由 Program Sequencer 消费；按运行时 position/valid-token 跳过静态命令块 |
+| 54 | MQR4_CONTINUE | P0，复用上一条 MQR4 v2/v3 描述符，仅携带下一 tile 的 weight/profile/wide/output 四个 L1 地址 |
 
 DMA_GATHER_ND 和 DMA_SCATTER_ND 共用紧凑 payload：一个全局地址引用、L1
 UINT32 索引表、一个 L1 连续区、块数和每块字节数。Gather 按

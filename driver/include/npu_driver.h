@@ -255,7 +255,9 @@ typedef enum {
     /* Function 25 external descriptor variant of command field 50. */
     NPU_DRV_OPCODE_COMPLEX_RMS_A8 = 50,
     NPU_DRV_OPCODE_COMPLEX_FP32_MUL_SCALE = 51,
-    NPU_DRV_OPCODE_CONTROL_EVENT_REARM_RANGE = 52
+    NPU_DRV_OPCODE_CONTROL_EVENT_REARM_RANGE = 52,
+    /* Field 53 is reserved for the program sequencer context guard. */
+    NPU_DRV_OPCODE_MATRIX_MQR4_CONTINUE = 54
 } npu_drv_opcode_t;
 
 #define NPU_DRV_MQR4_DESC_BYTES 256u
@@ -892,6 +894,12 @@ int npu_drv_external_desc_payload_encode(
     uint64_t descriptor_gaddr, npu_drv_payload80_t *payload);
 int npu_drv_mqr4_command_payload_encode(
     uint64_t descriptor_gaddr, npu_drv_payload80_t *payload);
+int npu_drv_mqr4_continue_payload_encode(
+    uint32_t weights_l1_addr,
+    uint32_t profile_l1_addr,
+    uint32_t wide_l1_addr,
+    uint32_t output_l1_addr,
+    npu_drv_payload80_t *payload);
 int npu_drv_dynamic_a8_descriptor_encode(
     const npu_drv_dynamic_a8_desc_fields_t *fields,
     npu_drv_dynamic_a8_descriptor_t *descriptor);

@@ -482,20 +482,26 @@ def build_mqr4_v2_tiled_document(
             "src2": f"profile_{tile}", "dst": destination,
             "aux0": "codes", "aux1": f"wide_{tile}",
         }
+        continuation = phase_name in ("accum", "final") and tile != 0
+        matrix_fields = {
+            "descriptor_version": MQR4_TILED_DESC_VERSION,
+            "n": n, "k": k, "phase": phase_name,
+            "profile_entry_bytes": profile_entry_bytes,
+            "tile_column_base": base, "tile_columns": columns,
+            "first_tile": tile == 0, "last_tile": tile + 1 == tiles,
+            "total_tiles": tiles, "common_shifts": f"shifts_{tile}",
+            "output_scale": "output_scale", "state": "state",
+            "summaries": "summaries",
+        }
+        if not continuation:
+            matrix_fields["descriptor_addr"] = (
+                descriptor_ddr + 256 * descriptor_index
+            )
         return {
             "name": f"{name}_{phase_name}_{tile}", "engine": "matrix",
-            "opcode": "MQR4_GEMM", "depends_on": depends,
-            "fields": {"common": dict(matrix_common), "matrix": {
-                "descriptor_version": MQR4_TILED_DESC_VERSION,
-                "descriptor_addr": descriptor_ddr + 256 * descriptor_index,
-                "n": n, "k": k, "phase": phase_name,
-                "profile_entry_bytes": profile_entry_bytes,
-                "tile_column_base": base, "tile_columns": columns,
-                "first_tile": tile == 0, "last_tile": tile + 1 == tiles,
-                "total_tiles": tiles, "common_shifts": f"shifts_{tile}",
-                "output_scale": "output_scale", "state": "state",
-                "summaries": "summaries",
-            }},
+            "opcode": "MQR4_CONTINUE" if continuation else "MQR4_GEMM",
+            "depends_on": depends,
+            "fields": {"common": dict(matrix_common), "matrix": matrix_fields},
         }
 
     for tile in range(tiles):
@@ -524,7 +530,7 @@ def build_mqr4_v2_tiled_document(
             }
             operations.append(op)
             previous = op["name"]
-        operations.append(matrix_phase("accum", tile, 1 + tile, [previous]))
+        operations.append(matrix_phase("accum", tile, 1, [previous]))
         if double_buffer:
             matrix_dependencies = [previous]
             if tile == 0:
@@ -550,7 +556,7 @@ def build_mqr4_v2_tiled_document(
                 operations.append(op)
                 previous = op["name"]
     reduce_op = matrix_phase(
-        "reduce", 0, 1 + tiles, [previous]
+        "reduce", 0, 2, [previous]
     )
     reduce_op["fields"]["matrix"]["first_tile"] = True
     reduce_op["fields"]["matrix"]["last_tile"] = True
@@ -574,7 +580,7 @@ def build_mqr4_v2_tiled_document(
                 operations.append(op)
                 previous = op["name"]
         operations.append(matrix_phase(
-            "final", tile, 2 + tiles + tile, [previous]
+            "final", tile, 3, [previous]
         ))
         previous = f"{name}_final_{tile}"
         output_bytes = columns * 2

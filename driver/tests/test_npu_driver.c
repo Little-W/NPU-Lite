@@ -1066,6 +1066,23 @@ static int test_command(void)
     CHECK(npu_drv_cmd128_decode(&command, &decoded) == NPU_DRV_OK);
     CHECK(decoded.opcode == NPU_DRV_OPCODE_MATRIX_MQR4_GEMM);
 
+    CHECK(npu_drv_mqr4_continue_payload_encode(
+              0x16000u, 0x54000u, 0xe4080u, 0xe1020u,
+              &fields.payload) == NPU_DRV_OK);
+    fields.opcode = NPU_DRV_OPCODE_MATRIX_MQR4_CONTINUE;
+    CHECK(npu_drv_cmd128_encode(&fields, &command) == NPU_DRV_OK);
+    CHECK(((command.hi >> 58u) & 0x3fu) == 54u);
+    CHECK((command.lo & UINT64_C(0xfffff)) == UINT64_C(0x16000));
+    CHECK(((command.lo >> 20u) & UINT64_C(0xfffff)) == UINT64_C(0x54000));
+    CHECK(((command.lo >> 40u) & UINT64_C(0xfffff)) == UINT64_C(0xe4080));
+    CHECK((((command.lo >> 60u) | (command.hi << 4u)) &
+           UINT64_C(0xfffff)) == UINT64_C(0xe1020));
+    CHECK(npu_drv_cmd128_decode(&command, &decoded) == NPU_DRV_OK);
+    CHECK(decoded.opcode == NPU_DRV_OPCODE_MATRIX_MQR4_CONTINUE);
+    CHECK(npu_drv_mqr4_continue_payload_encode(
+              0u, 0x54000u, 0xe4080u, 0xe1020u,
+              &fields.payload) == NPU_DRV_EINVAL);
+
     memset(&fields.payload, 0, sizeof(fields.payload));
     fields.opcode = NPU_DRV_OPCODE_COMPLEX_ONLINE_SOFTMAX_PV;
     fields.dtype = NPU_DRV_DTYPE_INT32;

@@ -821,3 +821,26 @@ Direct 完成边界捕获完整 16 列结果，并在同一时刻启动下一 gr
 16 cycle。v2/v3、dense shift、tail、Direct dtype 与 backpressure 数值回归通过。该阶段只消除
 片上重读，还没有减少 Direct 的 8 次 scratch 写，也没有改变 DDR 字节数；下一步必须用完整
 SoC DDR timing 重新测量请求间空洞和输出 token，禁止把本地微基准直接计入整 token 90% 门禁。
+
+## 41. MQR4 描述符续接消除固定外存读取
+
+完整 token 中 38,184 条 MQR4 tile 原先各自从 DDR 读取 256-byte descriptor。相邻 ACCUM
+或 FINAL tile 只有四个 L1 地址、tile base/columns 和派生 region 大小发生变化，因此字段 54
+`MQR4_CONTINUE` 只传递 weight/profile/wide/output 地址，其余字段由 frontend 从上一条已验证
+的 v2/v3 descriptor 推导。每个阶段首 tile 与 REDUCE 保持完整 descriptor，避免跨阶段继承
+错误状态。
+
+该变换把完整 MQR4 descriptor 数从 38,184 降到 **504**，每 token 固定少读
+**37,680×256 = 9,646,080 B**。CModel 的 DMA payload 统计不包含 frontend descriptor fetch，
+所以 `ddr_read_bytes=259,843,904` 指标保持不变；Matrix/frontend 计时和后续真实 SoC MIF 统计
+才会反映这部分收益。相同 runner 的 A/B 对照为：
+
+| 指标 | 完整描述符基线 | descriptor continuation | 变化 |
+| --- | ---: | ---: | ---: |
+| token 周期 | 36,728,607 | **36,441,725** | **-286,882（-0.781%）** |
+| 100 MHz token/s | 2.722673 | **2.744107** | +0.021434 |
+| MQR4 完整 descriptor | 38,184 | **504** | -37,680 |
+| 总 external descriptor | 38,280 | **600** | -37,680 |
+
+输出镜像逐字节一致，RTL/CModel/driver/compiler 定向回归均通过。真实 SoC 的 descriptor DDR
+字节下降、总周期与 payload 利用率仍需 DDR timing 回归确认；语义质量由独立量化门禁处理。

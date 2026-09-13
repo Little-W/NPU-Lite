@@ -55,8 +55,28 @@ module npu_external_desc_loader (
   logic [47:0] request_addr;
   logic failed_q;
   logic [2047:0] descriptor_q;
+  logic          mqr4_cache_valid_q;
+  logic [2047:0] continuation_descriptor;
   logic command_is_external;
+  logic command_is_continue;
+  logic command_needs_materialize;
   logic command_address_valid;
+  logic continuation_valid;
+  logic [7:0] continuation_version;
+  logic [31:0] continuation_phase;
+  logic [31:0] continuation_n;
+  logic [31:0] continuation_k;
+  logic [31:0] continuation_base;
+  logic [31:0] continuation_columns;
+  logic [31:0] continuation_profile_group_bytes;
+  logic [31:0] continuation_profile_bytes;
+  logic [31:0] continuation_wide_bytes;
+  logic [31:0] continuation_output_bytes;
+  logic [31:0] continuation_shift_addr;
+  logic [31:0] continuation_weight_addr;
+  logic [31:0] continuation_profile_addr;
+  logic [31:0] continuation_wide_addr;
+  logic [31:0] continuation_output_addr;
   logic request_fire;
   logic response_fire;
   logic response_last;
@@ -65,9 +85,103 @@ module npu_external_desc_loader (
   assign command_is_external = cmd_i[127:122] == 6'd48 ||
                                cmd_i[127:122] == 6'd49 ||
                                cmd_i[127:122] == 6'd50;
+  assign command_is_continue =
+    cmd_i[127:122] == NPU_CMD_FIELD_MQR4_CONTINUE;
+  assign command_needs_materialize =
+    command_is_external || command_is_continue;
   assign command_address_valid = cmd_i[79:64] == 16'd0 &&
                                  cmd_i[63:40] == 24'd0 &&
                                  cmd_i[5:0] == 6'd0;
+
+  /*
+   * MQR4 tiled descriptors differ only in tile-local L1 addresses, tile
+   * index and tail widths.  Keep the last materialized descriptor in the
+   * frontend and rebuild the next tile without another 256-byte DDR read.
+   * Payload layout is four byte addresses:
+   *   [19:0] weights, [39:20] profile,
+   *   [59:40] wide accumulator, [79:60] output.
+   */
+  always_comb begin
+    continuation_descriptor = descriptor_q;
+    continuation_version = descriptor_q[7:0];
+    continuation_n = descriptor_q[16'h44 * 8 +: 32];
+    continuation_k = descriptor_q[16'h48 * 8 +: 32];
+    continuation_phase = descriptor_q[16'h58 * 8 +: 32];
+    continuation_base =
+      descriptor_q[16'h50 * 8 +: 32] +
+      descriptor_q[16'h54 * 8 +: 32];
+    continuation_columns = 32'd0;
+    if (continuation_n > continuation_base) begin
+      if ((continuation_n - continuation_base) > 32'd16)
+        continuation_columns = 32'd16;
+      else
+        continuation_columns = continuation_n - continuation_base;
+    end
+    if (continuation_version == 8'd3)
+      continuation_profile_group_bytes =
+        ((continuation_columns + 1'b1) >> 1) << 3;
+    else
+      continuation_profile_group_bytes = continuation_columns << 3;
+    continuation_profile_bytes = 32'd64 +
+      (continuation_k >> 7) * continuation_profile_group_bytes;
+    continuation_wide_bytes = continuation_columns *
+      (continuation_version == 8'd3 ? 32'd8 : 32'd16);
+    continuation_output_bytes =
+      continuation_phase == 32'd3
+        ? continuation_columns << 1
+        : descriptor_q[16'h78 * 8 +: 32];
+    continuation_shift_addr =
+      descriptor_q[16'h90 * 8 +: 32] +
+      descriptor_q[16'h54 * 8 +: 32];
+    continuation_weight_addr = {12'd0, cmd_i[19:0]};
+    continuation_profile_addr = {12'd0, cmd_i[39:20]};
+    continuation_wide_addr = {12'd0, cmd_i[59:40]};
+    continuation_output_addr = {12'd0, cmd_i[79:60]};
+
+    continuation_descriptor[16'h10 * 8 +: 64] =
+      {44'd0, cmd_i[19:0]};
+    continuation_descriptor[16'h18 * 8 +: 64] =
+      {44'd0, cmd_i[39:20]};
+    continuation_descriptor[16'h20 * 8 +: 64] =
+      {44'd0, cmd_i[79:60]};
+    continuation_descriptor[16'h30 * 8 +: 64] =
+      {44'd0, cmd_i[59:40]};
+    continuation_descriptor[16'h50 * 8 +: 32] = continuation_base;
+    continuation_descriptor[16'h54 * 8 +: 32] = continuation_columns;
+    continuation_descriptor[16'h5c * 8 +: 32] = {
+      30'd0,
+      continuation_base + continuation_columns == continuation_n,
+      1'b0
+    };
+    continuation_descriptor[16'h70 * 8 +: 64] =
+      {32'd0, continuation_profile_bytes};
+    continuation_descriptor[16'h78 * 8 +: 64] =
+      {32'd0, continuation_output_bytes};
+    continuation_descriptor[16'h88 * 8 +: 64] =
+      {32'd0, continuation_wide_bytes};
+    continuation_descriptor[16'h90 * 8 +: 64] =
+      {32'd0, continuation_shift_addr};
+    continuation_descriptor[16'ha8 * 8 +: 32] = continuation_columns;
+
+    continuation_valid = mqr4_cache_valid_q &&
+      (continuation_version == 8'd2 || continuation_version == 8'd3) &&
+      (continuation_phase == 32'd1 || continuation_phase == 32'd3) &&
+      !descriptor_q[16'h5c * 8 + 1] &&
+      continuation_columns != 0 &&
+      continuation_base + continuation_columns <= continuation_n &&
+      continuation_weight_addr != 0 &&
+      continuation_profile_addr != 0 &&
+      continuation_wide_addr != 0 &&
+      continuation_output_addr != 0 &&
+      continuation_weight_addr +
+        descriptor_q[16'h68 * 8 +: 32] <= 32'h0010_0000 &&
+      continuation_profile_addr + continuation_profile_bytes <=
+        32'h0010_0000 &&
+      continuation_wide_addr + continuation_wide_bytes <= 32'h0010_0000 &&
+      continuation_output_addr + continuation_output_bytes <=
+        32'h0010_0000 &&
+      continuation_shift_addr + continuation_columns <= 32'h0010_0000;
+  end
 
   /* Stream the complete 256-byte descriptor unless a 4 KiB boundary splits it. */
   assign request_addr = descriptor_base_q +
@@ -90,7 +204,7 @@ module npu_external_desc_loader (
     desc_valid_o = 1'b0;
     desc_flat_o = 2048'd0;
 
-    if (state_q == LOAD_IDLE && !command_is_external) begin
+    if (state_q == LOAD_IDLE && !command_needs_materialize) begin
       cmd_ready_o = cmd_ready_i;
       cmd_valid_o = cmd_valid_i;
     end else if (state_q == LOAD_OUTPUT) begin
@@ -127,9 +241,11 @@ module npu_external_desc_loader (
       response_beats_q <= 6'd0;
       failed_q <= 1'b0;
       descriptor_q <= 2048'd0;
+      mqr4_cache_valid_q <= 1'b0;
     end else begin
       if (abort_i) begin
         failed_q <= 1'b1;
+        mqr4_cache_valid_q <= 1'b0;
         if (state_q == LOAD_RESPONSE ||
             state_q == LOAD_ABORT_DRAIN) begin
           /*
@@ -149,13 +265,19 @@ module npu_external_desc_loader (
       end else begin
         unique case (state_q)
           LOAD_IDLE: begin
-            if (cmd_valid_i && command_is_external) begin
+            if (cmd_valid_i && command_is_continue) begin
+              command_q <= cmd_i;
+              descriptor_q <= continuation_descriptor;
+              failed_q <= !continuation_valid;
+              state_q <= LOAD_OUTPUT;
+            end else if (cmd_valid_i && command_is_external) begin
               command_q <= cmd_i;
               descriptor_base_q <= {8'd0, cmd_i[39:0]};
               beat_index_q <= 6'd0;
               response_beats_q <= 6'd0;
               descriptor_q <= 2048'd0;
               failed_q <= !command_address_valid;
+              mqr4_cache_valid_q <= 1'b0;
               state_q <= command_address_valid
                 ? LOAD_REQUEST : LOAD_OUTPUT;
             end
@@ -185,8 +307,20 @@ module npu_external_desc_loader (
             end
           end
           LOAD_OUTPUT: begin
-            if (output_fire)
+            if (output_fire) begin
+              if ((command_q[127:122] == 6'd48 ||
+                   command_q[127:122] == NPU_CMD_FIELD_MQR4_CONTINUE) &&
+                  !failed_q &&
+                  (descriptor_q[7:0] == 8'd2 ||
+                   descriptor_q[7:0] == 8'd3)) begin
+                mqr4_cache_valid_q <= 1'b1;
+              end else if (command_q[127:122] == 6'd48 ||
+                           command_q[127:122] ==
+                             NPU_CMD_FIELD_MQR4_CONTINUE) begin
+                mqr4_cache_valid_q <= 1'b0;
+              end
               state_q <= LOAD_IDLE;
+            end
           end
           LOAD_ABORT_DRAIN: begin
             if (response_fire) begin

@@ -437,7 +437,7 @@ module npu_inline_desc_decode (
        * descriptor submission path.  Keep this explicit rather than relying
        * on the default branch: npu_cmd_opcode_valid() recognizes 48 so the
        * scheduler can carry its external descriptor. */
-      6'd48, 6'd49, 6'd50: begin
+      6'd48, 6'd49, 6'd50, NPU_CMD_FIELD_MQR4_CONTINUE: begin
         /* MQR4 and Dynamic-A8 require external descriptors: the former has
          * six regions; Online-Softmax has L1 state; Dynamic-A8 has
          * src/clip/A8/state bindings.  Do not
