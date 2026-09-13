@@ -381,8 +381,21 @@ class Qwen25StaticFullTokenTests(unittest.TestCase):
                 "full.embedding.requant.768",
             ],
         )
-        first_norm = names.index("full.layer0.input_norm.0")
-        self.assertLess(names.index("full.embedding.requant.768"), first_norm)
+        first_q = next(
+            index for index, name in enumerate(names)
+            if name.startswith("full.layer0.mqr4.q_proj.")
+        )
+        self.assertLess(names.index("full.embedding.requant.768"), first_q)
+        self.assertFalse(any(
+            name.startswith("full.layer0.input_norm.")
+            and name != "full.layer0.input_norm.parameters"
+            for name in names
+        ))
+        self.assertFalse(any(
+            name.startswith("full.layer0.post_attention_norm.")
+            and name != "full.layer0.post_attention_norm.constants"
+            for name in names
+        ))
         for projection in full_token.MQR4_LAYER0_PROJECTIONS:
             self.assertTrue(any(
                 name.startswith(f"full.layer0.mqr4.{projection}.")

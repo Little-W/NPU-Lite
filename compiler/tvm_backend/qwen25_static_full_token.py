@@ -96,6 +96,74 @@ MQR4_DYNAMIC_A8_OWNER = {
 }
 
 
+def _fused_rms_a8_binding(
+    fragment: dict[str, Any], *, layer: int, projection_offset: int, name: str,
+) -> bool:
+    """Turn a decoder norm owner's Dynamic A8 descriptor into RMS_A8.
+
+    Q consumes the block input RMSNorm row; gate consumes the post-attention
+    RMSNorm row.  Their M4TS state and A8 code buffers already have the exact
+    Matrix contract required by the fused producer, so no staging tensor or
+    extra public command field is needed.
+    """
+
+    if projection_offset not in (0, 4):
+        return False
+    dynamic_name = f"{name}_dynamic_a8"
+    dynamic = next(
+        (item for item in fragment["operations"]
+         if item.get("name") == dynamic_name),
+        None,
+    )
+    if dynamic is None:
+        raise Qwen25StaticFullTokenError(
+            f"{name} has no Dynamic A8 producer to fuse"
+        )
+    common = dynamic["fields"]["common"]
+    state = common["src1"]
+    codes = common["dst"]
+    if projection_offset == 0:
+        source_addr = (
+            vertical.EMBEDDING_L1 if layer == 0 else vertical.LAYER0_OUTPUT_L1
+        )
+        gamma_addr = vertical.NORM_GAMMA_L1
+        qparams_addr = vertical.WIDE_NORM_PARAMS_L1
+        role = "input"
+    else:
+        source_addr = vertical.POST_ATTENTION_RESIDUAL_L1
+        gamma_addr = vertical.POST_NORM_GAMMA_L1
+        qparams_addr = vertical.WIDE_POST_NORM_PARAMS_L1
+        role = "post_attention"
+    length = int(fragment["tensors"]["codes"]["region_bytes"])
+    fragment["tensors"].update({
+        "fused_norm_source": {
+            "addr": source_addr, "space": "l1", "dtype": "int16",
+            "region_bytes": length * 2,
+        },
+        "fused_norm_gamma": {
+            "addr": gamma_addr, "space": "l1", "dtype": "int16",
+            "region_bytes": length * 2,
+        },
+        "fused_norm_qparams": {
+            "addr": qparams_addr, "space": "l1", "dtype": "int8",
+            "region_bytes": 64,
+        },
+    })
+    dynamic["opcode"] = "RMS_A8"
+    dynamic["fields"]["common"] = {
+        "src0": "fused_norm_source",
+        "src1": "fused_norm_gamma",
+        "src2": state,
+        "quant_params": "fused_norm_qparams",
+        "dst": codes,
+    }
+    fragment.setdefault("metadata", {}).update({
+        "dynamic_a8_fused_rmsnorm": True,
+        "fused_rmsnorm_role": role,
+    })
+    return True
+
+
 class Qwen25StaticFullTokenError(ValueError):
     """The composition cannot form an auditable full-token structure."""
 
@@ -1591,27 +1659,34 @@ def _layer0_mqr4_static_link(
             name=short,
             projection_offset=projection_offset,
         )
-        # The source is already the preceding layer's static INT8 L1 result.
-        # DYNAMIC_A8 consumes it directly and derives eight output codes per
-        # 64-bit beat; state+16 supplies its compile-time source scale.
+        fused_rms_a8 = _fused_rms_a8_binding(
+            fragment,
+            layer=int(record["linear_index"]) // MQR4_LINEARS_PER_LAYER,
+            projection_offset=projection_offset,
+            name=short,
+        )
+        # Non-Norm owners consume the preceding static INT8 result directly.
+        # Q/gate instead bind their descriptor to the INT16 residual, gamma
+        # and QNorm record, producing Matrix-ready A8 codes in one stream.
         fragment["operations"] = [
             item for item in fragment["operations"]
             if item["name"] != f"{short}_dma_source"
         ]
         fragment["tensors"].pop("source_ddr_bytes", None)
         fragment["tensors"].pop("source_l1_bytes", None)
-        fragment["tensors"].update({
-            "static_input": {
-                "addr": source_l1, "space": "l1", "dtype": "int8",
-                "region_bytes": k,
-            },
-        })
+        if not fused_rms_a8:
+            fragment["tensors"].update({
+                "static_input": {
+                    "addr": source_l1, "space": "l1", "dtype": "int8",
+                    "region_bytes": k,
+                },
+            })
         dynamic = next(
             (item for item in fragment["operations"]
              if item["name"] == f"{short}_dynamic_a8"),
             None,
         )
-        if dynamic is not None:
+        if dynamic is not None and not fused_rms_a8:
             dynamic["fields"]["common"]["src0"] = "static_input"
         profile_resident_bytes = _make_mqr4_profile_resident(
             fragment, name=short
@@ -1720,7 +1795,11 @@ def _layer0_mqr4_static_link(
             for item in fragment["operations"]
         )
         dynamic_a8_command_count = sum(
-            item.get("opcode") == "DYNAMIC_A8"
+            item.get("opcode") in ("DYNAMIC_A8", "RMS_A8")
+            for item in fragment["operations"]
+        )
+        rms_a8_command_count = sum(
+            item.get("opcode") == "RMS_A8"
             for item in fragment["operations"]
         )
         descriptor_count = len(descriptors) // 256
@@ -1754,6 +1833,7 @@ def _layer0_mqr4_static_link(
             "descriptor_count": descriptor_count,
             "mqr4_gemm_command_count": mqr4_command_count,
             "dynamic_a8_command_count": dynamic_a8_command_count,
+            "rms_a8_command_count": rms_a8_command_count,
             "dynamic_a8_role": (
                 "owner" if record["dynamic_a8_owner"] else "consumer"
             ),
@@ -2040,6 +2120,16 @@ def _replace_layer_linears_with_mqr4(
         root = f"full.layer{layer}"
         return (
             name.startswith(f"{root}.composition.")
+            or name.startswith(f"{root}.input_norm.requant.")
+            or (
+                name.startswith(f"{root}.input_norm.")
+                and name != f"{root}.input_norm.parameters"
+            )
+            or name.startswith(f"{root}.post_attention_norm.requant.")
+            or (
+                name.startswith(f"{root}.post_attention_norm.")
+                and name != f"{root}.post_attention_norm.constants"
+            )
             or name in {
                 f"{root}.q_compact_c_pack",
                 f"{root}.k_compact_c_pack",
@@ -2058,18 +2148,20 @@ def _replace_layer_linears_with_mqr4(
     result: list[dict[str, Any]] = []
     for operation in operations:
         name = str(operation["name"])
-        if obsolete(name):
-            continue
-        result.append(operation)
-        if name == f"full.layer{layer}.input_norm.requant.768":
+        if name == f"full.layer{layer}.input_norm.0":
             result.extend(linked["q_proj"])
             result.extend(linked["k_proj"])
             result.extend(linked["v_proj"])
-        elif name == f"full.layer{layer}.attention.context_requant.head13.c48":
-            result.extend(linked["o_proj"])
-        elif name == f"full.layer{layer}.post_attention_norm.requant.768":
+            continue
+        if name == f"full.layer{layer}.post_attention_norm.0":
             result.extend(linked["gate_proj"])
             result.extend(linked["up_proj"])
+            continue
+        if obsolete(name):
+            continue
+        result.append(operation)
+        if name == f"full.layer{layer}.attention.context_requant.head13.c48":
+            result.extend(linked["o_proj"])
         elif name == f"full.layer{layer}.ffn.swiglu.4608":
             result.extend(linked["down_proj"])
 
@@ -2829,7 +2921,11 @@ def build_structural_document(
         for operation in mqr4_operations
     )
     dynamic_a8_command_count = sum(
-        operation.get("opcode") == "DYNAMIC_A8"
+        operation.get("opcode") in ("DYNAMIC_A8", "RMS_A8")
+        for operation in mqr4_operations
+    )
+    rms_a8_command_count = sum(
+        operation.get("opcode") == "RMS_A8"
         for operation in mqr4_operations
     )
     descriptor_count = sum(
@@ -2999,6 +3095,7 @@ def build_structural_document(
                 "operation_count": len(mqr4_operations),
                 "mqr4_gemm_command_count": mqr4_gemm_command_count,
                 "dynamic_a8_command_count": dynamic_a8_command_count,
+                "rms_a8_command_count": rms_a8_command_count,
                 "dynamic_a8_reuse_bound": (
                     bool(mqr4_link.get("dynamic_a8_reuse_bound", False))
                     if mqr4_link is not None else False

@@ -5,6 +5,7 @@ import unittest
 from compiler.tvm_backend.awq_w4a8_lowering import build_mqr4_v2_tiled_document
 from compiler.tvm_backend import qwen25_mqr4_v2_linear_graph as graph
 from compiler.tvm_backend import qwen25_static_full_token as full
+from compiler.traditional import npu_assembler
 
 
 def _fragment(name: str = "k_proj", n: int = 48, descriptor: int = 0x4000):
@@ -64,6 +65,70 @@ class Qwen25StaticMqr4LinkTests(unittest.TestCase):
             for item in operations if item["opcode"] == "MQR4_GEMM"
         ]
         self.assertEqual(pointers, list(range(0x4000, 0x4000 + 256 * len(pointers), 256)))
+
+    def test_norm_owner_fuses_rms_and_dynamic_a8_without_staging(self):
+        fragment = _fragment(name="q_proj")
+        full._share_mqr4_dynamic_a8(
+            fragment, name="q_proj", projection_offset=0
+        )
+        self.assertTrue(full._fused_rms_a8_binding(
+            fragment, layer=0, projection_offset=0, name="q_proj"
+        ))
+        producer = next(
+            item for item in fragment["operations"]
+            if item["name"] == "q_proj_dynamic_a8"
+        )
+        self.assertEqual(producer["opcode"], "RMS_A8")
+        self.assertEqual(
+            producer["fields"]["common"],
+            {
+                "src0": "fused_norm_source",
+                "src1": "fused_norm_gamma",
+                "src2": "state",
+                "quant_params": "fused_norm_qparams",
+                "dst": "codes",
+            },
+        )
+        self.assertEqual(
+            fragment["tensors"]["fused_norm_source"]["addr"],
+            full.vertical.EMBEDDING_L1,
+        )
+        self.assertEqual(
+            fragment["tensors"]["fused_norm_qparams"]["addr"],
+            full.vertical.WIDE_NORM_PARAMS_L1,
+        )
+        self.assertTrue(fragment["metadata"]["dynamic_a8_fused_rmsnorm"])
+        compiled, _ = npu_assembler.compile_document(fragment)
+        descriptor = next(
+            item.descriptor for item in compiled
+            if item.name == "q_proj_dynamic_a8"
+        )
+        self.assertEqual(len(descriptor), 256)
+        self.assertEqual(
+            int.from_bytes(descriptor[0x4C:0x50], "little"), 25
+        )
+
+    def test_post_attention_norm_fusion_uses_residual_and_post_norm_records(self):
+        fragment = _fragment(name="gate_proj", n=4864)
+        full._share_mqr4_dynamic_a8(
+            fragment, name="gate_proj", projection_offset=4
+        )
+        self.assertTrue(full._fused_rms_a8_binding(
+            fragment, layer=3, projection_offset=4, name="gate_proj"
+        ))
+        producer = next(
+            item for item in fragment["operations"]
+            if item["name"] == "gate_proj_dynamic_a8"
+        )
+        self.assertEqual(producer["opcode"], "RMS_A8")
+        self.assertEqual(
+            fragment["tensors"]["fused_norm_source"]["addr"],
+            full.vertical.POST_ATTENTION_RESIDUAL_L1,
+        )
+        self.assertEqual(
+            fragment["tensors"]["fused_norm_gamma"]["addr"],
+            full.vertical.POST_NORM_GAMMA_L1,
+        )
 
     def test_formal_namespace_preserves_ping_pong_overlap_dag(self):
         tensors, operations = full._namespace_static_mqr4_fragment(

@@ -4119,3 +4119,23 @@ Verilator 回归中，8 元素任务由 1,061 降至 **1,050 cycles**，896 元�
 4,946 降至 **3,048 cycles（-38.37%）**，输出仍为
 `16,-32,48,-64,79,-95,111,-127`，Complex 全量 RTL 用例通过。CModel 周期模型
 同步改为 `9*ceil(K/4)+1032`；外层 descriptor 固定开销另计 35 cycles。
+
+## 2026-09-13：Qwen 静态图接入融合 RMSNorm+A8
+
+Qwen2.5 的每层 input norm 与 post-attention norm 已直接绑定到 Matrix 的 A8
+owner：`q_proj` 从 INT16 residual、input-norm gamma 和 QNorm 参数产生 A8 code/M4TS
+state，`k_proj/v_proj` 复用该结果；`gate_proj` 从 attention residual 和 post-norm
+gamma 产生第二份 A8 code/state，`up_proj` 复用。编译器不再生成两次各 8 条 NORM
+分片和 4 条 INT16→INT8 REQUANTIZE，也不保留规范化结果的中间 L1 张量。
+
+24 层完整图删除 **384 条 NORM** 和 **192 条 REQUANTIZE**，原有 48 条
+`DYNAMIC_A8` owner 替换为 48 条 `RMS_A8`，总命令从 81,474 降至
+**80,898（-576）**。输入 token `151644` 的 CModel 完整数值图仍输出 `14580`，
+耗时 **36,514,789 cycles**，100 MHz 结构吞吐为 **2.73862 token/s**；该数字只用于
+单 token CModel 结构门禁，不代替完整 SoC/UART 对话性能。
+
+DDR 时序 SoC 已通过 layer0 完整检查点；在 layer1 的 `RMS_A8` 命令后，对 A8 code、
+M4TS state 及其间 L1 区域执行 49,024 B 位精确探针也全部通过。后续 layer1 最终输出
+存在一个 1-LSB 分歧，命令边界探针已确认它在 `o_proj` 输出处就已经出现，因此不属于
+本次 RMSNorm+A8 融合输出。完整连续 SoC 数值图仍在远端运行，最终 token 和 UART 周期
+完成前不宣称 SoC 功能与 2.1 token/s 达标。
