@@ -380,6 +380,7 @@ module tb_npu_matrix_direct_l1;
     .active_step_cycles_o(),
     .active_pe_slots_o(),
     .available_pe_slots_o(),
+    .direct_result_o(),
     .array_uop_valid_i(1'b0),
     .array_uop_ready_o(),
     .array_uop_mode_i(2'd0),

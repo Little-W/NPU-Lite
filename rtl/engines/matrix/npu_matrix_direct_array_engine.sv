@@ -18,6 +18,7 @@ module npu_matrix_direct_array_engine (
   output logic [63:0]   active_step_cycles_o,
   output logic [63:0]   active_pe_slots_o,
   output logic [63:0]   available_pe_slots_o,
+  output logic [16*32-1:0] direct_result_o,
 
   input  logic          array_uop_valid_i,
   output logic          array_uop_ready_o,
@@ -103,6 +104,7 @@ module npu_matrix_direct_array_engine (
   logic [32*64-1:0] operand_panel_data;
   logic [16*32-1:0] output_low;
   logic [16*32-1:0] output_high;
+  logic [16*32-1:0] mqr4_partial;
   logic compute_pipeline_pending;
   logic compute_datapath_pipeline_pending;
   logic compute_datapath_step_ready;
@@ -384,6 +386,7 @@ module npu_matrix_direct_array_engine (
     .array_uop_rsp_high_o(array_uop_rsp_high_o),
     .output_low_o(output_low),
     .output_high_o(output_high),
+    .mqr4_partial_o(mqr4_partial),
     .compute_pipeline_pending_o(compute_datapath_pipeline_pending),
     .compute_window_cycles_o(compute_window_cycles_o),
     .active_step_cycles_o(active_step_cycles_o),
@@ -396,4 +399,7 @@ module npu_matrix_direct_array_engine (
   assign local_psum_valid_o = 1'b0;
   assign matrix_array_issue_o = compute_step && compute_step_ready;
   assign array_uop_ready_o = task_ready_o && array_datapath_uop_ready;
+  /* MQR4 consumes this registered, narrowed result without an L1 round trip.
+   * Standalone Direct tasks keep their ordinary compact-C store behavior. */
+  assign direct_result_o = mqr4_partial;
 endmodule

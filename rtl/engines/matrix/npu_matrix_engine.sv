@@ -155,6 +155,7 @@ module npu_matrix_engine #(
   logic multi_dtype_outer_array_uop_rsp_valid;
   logic [16*48-1:0] multi_dtype_outer_array_uop_rsp_low;
   logic [16*48-1:0] multi_dtype_outer_array_uop_rsp_high;
+  logic [16*32-1:0] multi_dtype_outer_direct_result;
   logic mqr4_task_valid;
   logic mqr4_task_ready;
   logic mqr4_task_supported;
@@ -478,7 +479,9 @@ module npu_matrix_engine #(
     end
   endgenerate
 
-  npu_matrix_mqr4_controller u_mqr4_controller (
+  npu_matrix_mqr4_controller #(
+    .DIRECT_RESULT_BYPASS(1'b1)
+  ) u_mqr4_controller (
     .clk_i(clk_i),
     .reset_n(reset_n),
     .task_valid_i(mqr4_task_valid),
@@ -494,6 +497,7 @@ module npu_matrix_engine #(
     .direct_done_ready_o(mqr4_direct_done_ready),
     .direct_done_status_i(multi_dtype_outer_done_status),
     .direct_done_fault_addr_i(multi_dtype_outer_done_fault_addr),
+    .direct_result_i(multi_dtype_outer_direct_result),
     .direct_active_o(mqr4_direct_active),
     .done_valid_o(mqr4_done_valid),
     .done_ready_i(done_ready_i && active_path_q == PATH_MQR4),
@@ -535,6 +539,7 @@ module npu_matrix_engine #(
         .active_step_cycles_o(matrix_active_step_cycles_o),
         .active_pe_slots_o(matrix_active_pe_slots_o),
         .available_pe_slots_o(matrix_available_pe_slots_o),
+        .direct_result_o(multi_dtype_outer_direct_result),
         .array_uop_valid_i(
           (scalar_pe_req_valid && active_path_q == PATH_SCALAR) ||
           (shared_pe_req_valid_i && active_path_q == PATH_IDLE &&
@@ -657,6 +662,7 @@ module npu_matrix_engine #(
         multi_dtype_outer_array_uop_rsp_valid = 1'b0;
         multi_dtype_outer_array_uop_rsp_low = '0;
         multi_dtype_outer_array_uop_rsp_high = '0;
+        multi_dtype_outer_direct_result = '0;
       end
     end
   endgenerate

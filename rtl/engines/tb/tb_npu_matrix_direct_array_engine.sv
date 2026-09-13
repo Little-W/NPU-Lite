@@ -123,6 +123,7 @@ module tb_npu_matrix_direct_array_engine;
     .active_step_cycles_o(active_step_cycles),
     .active_pe_slots_o(active_pe_slots),
     .available_pe_slots_o(available_pe_slots),
+    .direct_result_o(),
     .array_uop_valid_i(array_uop_valid),
     .array_uop_ready_o(array_uop_ready),
     .array_uop_mode_i(array_uop_mode),

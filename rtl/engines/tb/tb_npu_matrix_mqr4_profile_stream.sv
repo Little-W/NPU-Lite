@@ -47,6 +47,7 @@ module tb_npu_matrix_mqr4_profile_stream;
     .direct_done_ready_o(direct_done_ready),
     .direct_done_status_i(NPU_STATUS_SUCCESS),
     .direct_done_fault_addr_i(48'd0), .direct_active_o(direct_active),
+    .direct_result_i('0),
     .done_valid_o(done_valid), .done_ready_i(1'b1),
     .done_status_o(done_status), .done_fault_addr_o(done_fault),
     .done_progress_o(done_progress),

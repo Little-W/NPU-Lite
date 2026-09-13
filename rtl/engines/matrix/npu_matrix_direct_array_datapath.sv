@@ -63,6 +63,7 @@ module npu_matrix_direct_array_datapath (
 
   output logic [16*32-1:0] output_low_o,
   output logic [16*32-1:0] output_high_o,
+  output logic [16*32-1:0] mqr4_partial_o,
   output logic          compute_pipeline_pending_o,
   output logic [63:0]   compute_window_cycles_o,
   output logic [63:0]   active_step_cycles_o,
@@ -503,6 +504,7 @@ module npu_matrix_direct_array_datapath (
   always @* begin
     output_low_o = '0;
     output_high_o = '0;
+    mqr4_partial_o = '0;
     for (integer row = 0; row < 16; row++) begin
       integer result_index;
       result_index = output_compact_row_i
@@ -534,6 +536,11 @@ module npu_matrix_direct_array_datapath (
         else
           output_high_o[row*32 +: 32] = 32'h7fff_ffff;
       end
+
+      /* An MQR4 child computes one 128-element row by sixteen columns.  Its
+       * dot-product bound is well inside INT32, so this low word is exactly
+       * the compact-C value otherwise serialized through L1. */
+      mqr4_partial_o[row*32 +: 32] = result_tile_q[row][31:0];
     end
   end
 

@@ -1,7 +1,9 @@
 /* Executable tiled MQR4 controller.  Each 128-element W4A8 group is
  * evaluated by the existing Direct engine; this controller only performs
  * zero-point correction, shared scale multiplication and wide accumulation. */
-module npu_matrix_mqr4_controller (
+module npu_matrix_mqr4_controller #(
+  parameter bit DIRECT_RESULT_BYPASS = 1'b0
+) (
   input logic clk_i, input logic reset_n,
   input logic task_valid_i, output logic task_ready_o,
   input logic [7:0] opcode_i, input logic [11:0] command_id_i,
@@ -11,6 +13,7 @@ module npu_matrix_mqr4_controller (
   input logic direct_done_valid_i, output logic direct_done_ready_o,
   input logic [7:0] direct_done_status_i,
   input logic [47:0] direct_done_fault_addr_i,
+  input logic [16*32-1:0] direct_result_i,
   output logic direct_active_o,
   output logic done_valid_o, input logic done_ready_i,
   output logic [7:0] done_status_o,
@@ -84,6 +87,7 @@ module npu_matrix_mqr4_controller (
   logic pipe_direct_done_q;
   logic [7:0] pipe_direct_status_q;
   logic [47:0] pipe_direct_fault_q;
+  logic [16*32-1:0] pipe_direct_result_q;
   /* Once the previous group's scale consumers release the profile registers,
    * load the current group's profile/activation sum while its Direct child is
    * still running.  The captured partial is read only after both producers
@@ -550,6 +554,7 @@ module npu_matrix_mqr4_controller (
       pipe_direct_done_q <= 1'b0;
       pipe_direct_status_q <= NPU_STATUS_SUCCESS;
       pipe_direct_fault_q <= '0;
+      pipe_direct_result_q <= '0;
       context_before_scratch_q <= 1'b0;
       column_q <= '0;
       profile_req_q <= '0;
@@ -632,6 +637,7 @@ module npu_matrix_mqr4_controller (
         pipe_direct_done_q <= 1'b1;
         pipe_direct_status_q <= direct_done_status_i;
         pipe_direct_fault_q <= direct_done_fault_addr_i;
+        pipe_direct_result_q <= direct_result_i;
       end
       case (state_q)
         IDLE: begin
@@ -927,18 +933,31 @@ module npu_matrix_mqr4_controller (
             fault_q <= direct_done_fault_addr_i;
             state_q <= DONE;
           end else begin
-            if (double_scratch && group_q+1'b1 < group_count_q) begin
+            if ((DIRECT_RESULT_BYPASS || double_scratch) &&
+                group_q+1'b1 < group_count_q) begin
               direct_group_q <= group_q+1'b1;
               pipe_direct_pending_q <= 1'b1;
             end
-            /* Scratch owns independent request/response counters, so it does
-             * not inherit an activation or FINAL stream position. */
             reduce_tile_q <= 0;
             mem_write_q <= 0;
-            scratch_req_q <= 0;
-            scratch_rsp_q <= 0;
-            scratch_error_q <= 1'b0;
-            state_q <= SCRATCH;
+            if (DIRECT_RESULT_BYPASS) begin
+              /* The Direct result is already registered and narrowed at the
+               * array boundary.  Capture it before launching the next group,
+               * removing eight scratch reads and their L1 arbitration from
+               * every 128-element W4A8 group. */
+              for (integer lane=0; lane<16; lane=lane+1)
+                partial_q[lane] <=
+                  $signed(direct_result_i[lane*32 +: 32]);
+              column_q <= 0;
+              state_q <= ACC_PREP;
+            end else begin
+              /* Compatibility path for integrations that exchange partials
+               * through ordinary L1 scratch memory. */
+              scratch_req_q <= 0;
+              scratch_rsp_q <= 0;
+              scratch_error_q <= 1'b0;
+              state_q <= SCRATCH;
+            end
           end
         end
         SCRATCH: begin
@@ -1044,16 +1063,25 @@ module npu_matrix_mqr4_controller (
               pipe_direct_done_q <= 1'b0;
               state_q <= DONE;
             end else begin
-              if (double_scratch && direct_group_q+1'b1 < group_count_q) begin
+              if ((DIRECT_RESULT_BYPASS || double_scratch) &&
+                  direct_group_q+1'b1 < group_count_q) begin
                 direct_group_q <= direct_group_q+1'b1;
                 pipe_direct_pending_q <= 1'b1;
               end
               mem_write_q <= 0;
-              scratch_req_q <= 0;
-              scratch_rsp_q <= 0;
-              scratch_error_q <= 1'b0;
               pipe_direct_done_q <= 1'b0;
-              state_q <= SCRATCH;
+              if (DIRECT_RESULT_BYPASS) begin
+                for (integer lane=0; lane<16; lane=lane+1)
+                  partial_q[lane] <=
+                    $signed(pipe_direct_result_q[lane*32 +: 32]);
+                column_q <= 0;
+                state_q <= ACC_PREP;
+              end else begin
+                scratch_req_q <= 0;
+                scratch_rsp_q <= 0;
+                scratch_error_q <= 1'b0;
+                state_q <= SCRATCH;
+              end
             end
           end
         end

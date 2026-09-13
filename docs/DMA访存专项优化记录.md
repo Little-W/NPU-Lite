@@ -807,3 +807,17 @@ DMA 与 SwiGLU Complex 流水并行。最后一条 `MUL_RESCALE` 与状态 DMA �
 本身不是性能瓶颈，绝不能把这 24 cycle 解释为有效闭合性能缺口。后续要回收每层约 12.9k
 cycle 的 SwiGLU 空档，必须融合 `SiLU×up→Dynamic-A8` 的中间读写，或在该窗口预取更大的
 安全数据块。带 DDR timing 的 SoC 结果仍以正在运行的完整数值 token 为准。
+
+## 40. MQR4 部分和绕过普通 L1 scratch 回读
+
+MQR4 ACCUM 的 Direct child 原先先把 16 个 INT32 group partial 写成 8 个 compact-C beat，
+MQR4 再从普通 L1 端口读回。这些访问不增加 DDR payload，却占用 L1 仲裁和 Matrix 串行窗口；
+当编译器只能配置一个 scratch bank 时，下一 group 也必须等待读回完成。新的集成路径直接在
+Direct 完成边界捕获完整 16 列结果，并在同一时刻启动下一 group。L1 scratch 协议作为默认
+兼容路径保留，独立 Direct 的结果写回也未删除。
+
+两周期 L1 的 RTL 微基准中，K=256 两个 group 的 16-column ACCUM 从 463 降到 **431 cycle**，
+1-column tail 从 337 降到 **305 cycle**；即每 group 去除 8 次 read request/response，共回收
+16 cycle。v2/v3、dense shift、tail、Direct dtype 与 backpressure 数值回归通过。该阶段只消除
+片上重读，还没有减少 Direct 的 8 次 scratch 写，也没有改变 DDR 字节数；下一步必须用完整
+SoC DDR timing 重新测量请求间空洞和输出 token，禁止把本地微基准直接计入整 token 90% 门禁。

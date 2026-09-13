@@ -4664,3 +4664,23 @@ RTL 仅增加一个 `ST_QACT_LUT_PRELOAD` 配置阶段。最初实现把响应�
 - 完整 position-0 CModel 输出逐字节不变，周期从 36,728,607 降为 **36,728,583**。每层只
   节省 1 cycle，证明 64 B 状态预取不是当前主要瓶颈；该结构作为后续较大块预取或融合
   `SiLU×up→Dynamic-A8` 的依赖基础保留，不宣称达成新的吞吐门槛。
+
+## 2026-09-14：Direct 到 MQR4 的部分和直通
+
+- MQR4 的每个 128-element W4A8 group 原先由 Direct Array 把 16 个 INT32 部分和写入
+  compact-C scratch，控制器随后再通过普通 L1 端口读取 8 个 64-bit beat。集成 Matrix
+  路径新增 512-bit 注册结果边界，将 Direct 的 16 列部分和直接交给 MQR4；独立 Direct
+  命令仍按原协议写回 compact-C。控制器参数 `DIRECT_RESULT_BYPASS` 默认关闭，只有完整
+  Matrix 集成显式打开，因此保留旧 L1 scratch 接口兼容性。
+- 直通结果取自阵列完整 `result_tile`，不是完成周期中的最后一个 compact-C 输出 pair。
+  W4A8 group 的 128 项点积范围严格落在 INT32 内，故直接截取低 32 bit 与原 compact-C
+  数值一致。为支持下一 group 与当前 scale/accumulate 重叠，流水完成边界仅增加一个
+  16×32-bit 部分和寄存器，不复制乘法器或重量化通路。
+- RTL 数值回归覆盖 v3 compact-wide K=256/N=17、dense shift、v2 legacy-wide、所有 Direct
+  dtype/分组与 backpressure。K=256 的 16-column ACCUM 由 **463 cycle 降至 431 cycle**，
+  1-column tail 由 **337 降至 305 cycle**，均减少 **32 cycle**；两组计算对应每 group
+  消除 16 cycle 的 L1 scratch 回读。REDUCE/FINAL 分别保持 132 与 139/43 cycle。
+- 综合 Matrix stream 测试仍在第 12 个既有 Scalar 任务达到 1,100,000-cycle testbench 上限；
+  对未修改提交 `5550c48` 的隔离构建在完全相同的 cycle、状态、row/col/k 位置超时，确认它
+  不是本次直通引入的回归。完整 SoC DDR timing 与数值异常复核尚未完成，不能从微基准外推
+  2.1 token/s 或 90% DDR 利用率。
