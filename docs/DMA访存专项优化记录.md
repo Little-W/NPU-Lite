@@ -567,3 +567,21 @@ DMA 活跃窗口带宽为 **7.403 B/cycle（92.54%）**；按整 token 墙钟为
 **7.012 B/cycle（87.65%）**。后者仍未达到整程序 90%，而当前 workload 没有 DDR write，
 因此也不构成全双工验收。全双工仍须拆分 MIF 的 AR/R 与 AW/W/B owner、响应 credit 和 DMA
 上下文，并在含 KV/result writeback 的 DDR timing SoC 程序上测量。
+
+## 30. 无 bias Linear 的按层零向量驻留
+
+Qwen2.5 每层的 `o_proj/gate_proj/up_proj/down_proj` 均无 bias。静态 MQR4 epilogue 过去仍把
+每个输出 tile 的零 bias 声明为 DDR 输入，使 FP32 MAC 产生大量 64 B 短读。新布局在 L1
+`0xF19C0` 保留 64 B 零向量：每层 `o_proj` 通过一次 DMA 装入，随后 gate/up/down 复用；真实
+有 bias 的 Q/K/V 保持原路径。L1 最大声明地址仍为 990,272 B，满足 1 MiB 物理容量。
+
+完整 24 层 CModel 的数值输出保持 token `51080`。DDR read 从 260,993,216 B 降到
+**259,888,832 B（-1,104,384 B）**，DDR transaction 从 172,562 降到
+**155,851（-9.68%）**，DMA active 从 35,254,414 降到 **35,047,966 cycle（-0.59%）**。
+DMA 活跃窗口吞吐由 7.403 提高到 **7.415 B/cycle（92.69%）**；按完整 token 周期则为
+6.982 B/cycle（87.28%），仍未达到 90%。
+
+总周期只从 37,222,519 降到 **37,220,503**，因为 `dma_compute_overlap` 同时减少 206,112
+cycle。由此确认短事务删除本身不足以提高端到端吞吐；下一阶段必须让常量/下一投影预取保持在
+当前 Matrix/Complex 计算窗口内。整图无依赖常驻候选造成第 0 层数值损坏，已拒绝。验证日志为
+`.work/logs/qwen25_static_full_mqr4v3_wave_layer_constants_run_20260913.log`。

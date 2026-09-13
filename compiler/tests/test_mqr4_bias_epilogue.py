@@ -166,6 +166,53 @@ class Mqr4BiasEpilogueTests(unittest.TestCase):
                     self.assertEqual((high >> 16) & 0x3, 2)
                     self.assertEqual((store.payload >> 2) & 0x3, 2)
 
+    def test_bias_free_tiles_use_one_resident_zero_vector(self) -> None:
+        document = add_mqr4_v2_bias_epilogue(
+            _document("down_proj", 48), name="down_proj", n=48,
+            bias_ddr=0x500000, ones_ddr=0x600000,
+            output_ddr=0x700000, widened_l1=0x38000,
+            fp32_output_l1=0x38100, ones_l1=0x38200,
+            bias_present=False, zero_l1=0x38500,
+        )
+        self.assertFalse(any(
+            "bias_ddr_" in name for name in document["tensors"]
+        ))
+        self.assertIn("down_proj_bias_epilogue_zero_ddr", document["tensors"])
+        operations = {item["name"]: item for item in document["operations"]}
+        self.assertEqual(
+            operations["down_proj_final_0"]["depends_on"],
+            ["down_proj_bias_epilogue_load_zero"],
+        )
+        for tile in range(3):
+            self.assertEqual(
+                operations[f"down_proj_bias_epilogue_preload_{tile}"]
+                ["fields"]["common"]["src0"],
+                "down_proj_bias_epilogue_zero_l1",
+            )
+
+    def test_preloaded_constants_add_no_dma_or_dependency(self) -> None:
+        document = add_mqr4_v2_bias_epilogue(
+            _document("down_proj", 48), name="down_proj", n=48,
+            bias_ddr=0x500000, ones_ddr=0x600000,
+            output_ddr=0x700000, widened_l1=0x38000,
+            fp32_output_l1=0x38100, ones_l1=0x38200,
+            bias_present=False, zero_l1=0x38500,
+            ones_preloaded=True, zero_preloaded=True,
+        )
+        self.assertFalse(any(
+            "load_ones" in item["name"] or "load_zero" in item["name"]
+            for item in document["operations"]
+        ))
+        self.assertFalse(any(
+            name.endswith(("bias_epilogue_ones_ddr", "bias_epilogue_zero_ddr"))
+            for name in document["tensors"]
+        ))
+        operations = {item["name"]: item for item in document["operations"]}
+        self.assertEqual(
+            operations["down_proj_final_0"]["depends_on"],
+            ["down_proj_reduce_0"],
+        )
+
     def test_compile_time_constants_are_raw_finite_fp32(self) -> None:
         bias, ones = pack_mqr4_bias_epilogue_constants(
             [1.0, -2.0, 0.5, 3.0, -0.25]

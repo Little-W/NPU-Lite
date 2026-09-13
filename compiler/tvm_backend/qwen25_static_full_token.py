@@ -73,6 +73,7 @@ MQR4_OUTPUT_FP32_L1 = 0xF18C0
 MQR4_OUTPUT_WIDENED_ALT_L1 = 0xF1900
 MQR4_OUTPUT_FP32_ALT_L1 = 0xF1940
 MQR4_OUTPUT_ALT_L1 = 0xF1980
+MQR4_ZEROS_L1 = 0xF19C0
 MQR4_SHARED_DYNAMIC_STATE_L1 = 0xF1C00
 
 # q/k/v consume one quantization of the input RMSNorm row; gate/up consume one
@@ -901,6 +902,7 @@ def _validate_mqr4_fragment_l1(
         f"{name}_bias_epilogue_fp32_output": "output_fp32",
         f"{name}_bias_epilogue_widened_alt": "output_widened_alt",
         f"{name}_bias_epilogue_fp32_output_alt": "output_fp32_alt",
+        f"{name}_bias_epilogue_zero_l1": "zeros",
         "shared_dynamic_state": "shared_dynamic_state",
         "shared_dynamic_ready": "shared_dynamic_state",
         "shared_dynamic_runtime": "shared_dynamic_state",
@@ -1309,6 +1311,7 @@ def _layer0_mqr4_static_link(
             MQR4_OUTPUT_FP32_ALT_L1, MQR4_OUTPUT_FP32_ALT_L1 + 64
         ),
         "output_alt": (MQR4_OUTPUT_ALT_L1, MQR4_OUTPUT_ALT_L1 + 64),
+        "zeros": (MQR4_ZEROS_L1, MQR4_ZEROS_L1 + 64),
         "shared_dynamic_state": (
             MQR4_SHARED_DYNAMIC_STATE_L1,
             MQR4_SHARED_DYNAMIC_STATE_L1 + 64,
@@ -1334,6 +1337,7 @@ def _layer0_mqr4_static_link(
     )
     ones_offset: int | None = None
     ones_blob: bytes | None = None
+    zero_offset: int | None = None
     with safe_open(checkpoint / "model.safetensors", framework="np") as handle:
         for record in records:
             linear = record["linear"]
@@ -1345,15 +1349,20 @@ def _layer0_mqr4_static_link(
                 total_tiles=(int(linear["n"]) + 15) // 16, clipping_ratio=1.0,
                 source_scale=float(linear["activation_scale"]),
             )
+            has_bias = bool(linear.get("has_bias"))
             raw_bias = (
                 handle.get_tensor(f"{name}.bias").reshape(-1).tolist()
-                if bool(linear.get("has_bias")) else [0.0] * int(linear["n"])
+                if has_bias else [0.0]
             )
             bias, local_ones = pack_mqr4_bias_epilogue_constants(raw_bias)
             if ones_blob is None:
                 ones_blob = local_ones
                 ones_offset = append_parameter(
                     parameter_suffix, static_parameter_bytes, local_ones
+                )
+            if not has_bias and zero_offset is None:
+                zero_offset = append_parameter(
+                    parameter_suffix, static_parameter_bytes, bytes(64)
                 )
             output_dtype = "int8" if name.endswith(("gate_proj", "up_proj")) else "int16"
             requant = integer_requant.prepare_qfp32_requant_parameters(
@@ -1368,10 +1377,12 @@ def _layer0_mqr4_static_link(
                 "state_offset": append_parameter(
                     parameter_suffix, static_parameter_bytes, state
                 ),
-                "bias_offset": append_parameter(
-                    parameter_suffix, static_parameter_bytes, bias
+                "bias_offset": (
+                    append_parameter(parameter_suffix, static_parameter_bytes, bias)
+                    if has_bias else int(zero_offset)
                 ),
-                "bias_bytes": len(bias),
+                "bias_bytes": len(bias) if has_bias else 64,
+                "has_bias": has_bias,
                 "requant_offset": append_parameter(
                     parameter_suffix, static_parameter_bytes, requant
                 ),
@@ -1411,8 +1422,14 @@ def _layer0_mqr4_static_link(
         0xD8400,
     )
     descriptor_records: list[dict[str, Any]] = []
+    zero_preloaded = False
     for record in records:
         projection_offset = int(record["linear_index"]) % MQR4_LINEARS_PER_LAYER
+        # Q/K/V may be issued concurrently, so each Linear keeps its own ones
+        # ready dependency.  The bias-free chain starts at o_proj; its zero
+        # vector remains valid through gate/up/down and is reloaded per layer.
+        if projection_offset == 0:
+            zero_preloaded = False
         source_l1 = input_l1[projection_offset]
         target_l1 = output_l1[projection_offset]
         linear = record["linear"]
@@ -1506,7 +1523,12 @@ def _layer0_mqr4_static_link(
             fp32_output_l1=MQR4_OUTPUT_FP32_L1, ones_l1=MQR4_ONES_L1,
             widened_l1_alt=MQR4_OUTPUT_WIDENED_ALT_L1,
             fp32_output_l1_alt=MQR4_OUTPUT_FP32_ALT_L1,
+            bias_present=bool(record["has_bias"]), zero_l1=MQR4_ZEROS_L1,
+            ones_preloaded=False,
+            zero_preloaded=zero_preloaded,
         )
+        if not bool(record["has_bias"]):
+            zero_preloaded = True
         for tensor_name, tensor in fragment["tensors"].items():
             if tensor.get("space") != "ddr":
                 continue
@@ -1524,6 +1546,10 @@ def _layer0_mqr4_static_link(
                         int(record["state_offset"]) // GADDR_WINDOW_BYTES
                     )
                 elif "bias_epilogue_bias_ddr_" in tensor_name:
+                    tensor["kv_window"] = (
+                        int(record["bias_offset"]) // GADDR_WINDOW_BYTES
+                    )
+                elif tensor_name.endswith("bias_epilogue_zero_ddr"):
                     tensor["kv_window"] = (
                         int(record["bias_offset"]) // GADDR_WINDOW_BYTES
                     )

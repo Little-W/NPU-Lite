@@ -83,6 +83,10 @@ def add_mqr4_v2_bias_epilogue(
     ones_l1: int,
     widened_l1_alt: int | None = None,
     fp32_output_l1_alt: int | None = None,
+    bias_present: bool = True,
+    zero_l1: int | None = None,
+    ones_preloaded: bool = False,
+    zero_preloaded: bool = False,
 ) -> dict[str, Any]:
     """Replace each INT16 tile store with a hardware FP32 bias epilogue.
 
@@ -92,7 +96,10 @@ def add_mqr4_v2_bias_epilogue(
     vector are compiler-produced static tensors in DDR.  When both alternate
     addresses are supplied, FINAL, widening DMA, and FP32 MAC use two banks
     with explicit last-reader dependencies, exposing a three-engine wave to
-    the scheduler without weakening buffer lifetime ordering.
+    the scheduler without weakening buffer lifetime ordering.  A preloaded
+    constant may only be selected when the caller also proves that its load
+    completes before this fragment and that no intervening operation writes
+    the shared L1 range.
     """
 
     if not isinstance(n, int) or isinstance(n, bool) or n <= 0:
@@ -102,6 +109,12 @@ def add_mqr4_v2_bias_epilogue(
             "alternate widened/FP32 buffers must be configured together"
         )
     pipelined = widened_l1_alt is not None
+    if not isinstance(bias_present, bool):
+        raise Mqr4BiasEpilogueError("bias_present must be boolean")
+    if not isinstance(ones_preloaded, bool) or not isinstance(zero_preloaded, bool):
+        raise Mqr4BiasEpilogueError("constant preload flags must be boolean")
+    if not bias_present and zero_l1 is None:
+        raise Mqr4BiasEpilogueError("bias-free epilogue requires zero_l1")
     addresses = {
         "bias_ddr": bias_ddr,
         "ones_ddr": ones_ddr,
@@ -113,6 +126,8 @@ def add_mqr4_v2_bias_epilogue(
     if pipelined:
         addresses["widened_l1_alt"] = int(widened_l1_alt)
         addresses["fp32_output_l1_alt"] = int(fp32_output_l1_alt)
+    if not bias_present:
+        addresses["zero_l1"] = int(zero_l1)
     for label, address in addresses.items():
         if not isinstance(address, int) or isinstance(address, bool) or address < 0:
             raise Mqr4BiasEpilogueError(f"{label} must be a non-negative integer")
@@ -152,12 +167,19 @@ def add_mqr4_v2_bias_epilogue(
     ones_l1_name = f"{name}_bias_epilogue_ones_l1"
     widened_name = f"{name}_bias_epilogue_widened"
     fp32_output_name = f"{name}_bias_epilogue_fp32_output"
-    tensors[ones_ddr_name] = _tensor(ones_ddr, "ddr", "int32", 64)
+    if not ones_preloaded:
+        tensors[ones_ddr_name] = _tensor(ones_ddr, "ddr", "int32", 64)
     tensors[ones_l1_name] = _tensor(ones_l1, "l1", "int32", 64)
     tensors[widened_name] = _tensor(widened_l1, "l1", "int32", 64)
     tensors[fp32_output_name] = _tensor(
         fp32_output_l1, "l1", "int32", 64
     )
+    zero_ddr_name = f"{name}_bias_epilogue_zero_ddr"
+    zero_l1_name = f"{name}_bias_epilogue_zero_l1"
+    if not bias_present:
+        if not zero_preloaded:
+            tensors[zero_ddr_name] = _tensor(bias_ddr, "ddr", "int32", 64)
+        tensors[zero_l1_name] = _tensor(int(zero_l1), "l1", "int32", 64)
     widened_alt_name = f"{name}_bias_epilogue_widened_alt"
     fp32_output_alt_name = f"{name}_bias_epilogue_fp32_output_alt"
     if pipelined:
@@ -176,27 +198,41 @@ def add_mqr4_v2_bias_epilogue(
     final0 = f"{name}_final_0"
     if final0 not in by_name:
         raise Mqr4BiasEpilogueError(f"missing {final0}")
-    original_dependencies = list(operations[by_name[final0]].get("depends_on", []))
+    final_operation = operations[by_name[final0]]
+    original_dependencies = list(final_operation.get("depends_on", []))
     ones_load_name = f"{name}_bias_epilogue_load_ones"
-    ones_load: dict[str, Any] = {
-        "name": ones_load_name,
-        "engine": "dma",
-        "opcode": "COPY_1D",
-        "fields": {
-            "common": {
-                "src0": ones_ddr_name,
-                "dst": ones_l1_name,
+    constant_loads: list[dict[str, Any]] = []
+    if not ones_preloaded:
+        constant_loads.append({
+            "name": ones_load_name,
+            "engine": "dma",
+            "opcode": "COPY_1D",
+            "fields": {
+                "common": {"src0": ones_ddr_name, "dst": ones_l1_name},
+                "dma": {"shape": [16], "count": 16},
             },
-            "dma": {"shape": [16], "count": 16},
-        },
-    }
-    if original_dependencies:
-        ones_load["depends_on"] = original_dependencies
-    operations.insert(by_name[final0], ones_load)
-    for item in operations:
-        if item.get("name") == final0:
-            item["depends_on"] = [ones_load_name]
-            break
+        })
+    if not bias_present and not zero_preloaded:
+        zero_load_name = f"{name}_bias_epilogue_load_zero"
+        constant_loads.append({
+            "name": zero_load_name,
+            "engine": "dma",
+            "opcode": "COPY_1D",
+            "fields": {
+                "common": {"src0": zero_ddr_name, "dst": zero_l1_name},
+                "dma": {"shape": [16], "count": 16},
+            },
+        })
+    if constant_loads:
+        for index, load in enumerate(constant_loads):
+            dependencies = (
+                original_dependencies if index == 0
+                else [str(constant_loads[index - 1]["name"])]
+            )
+            if dependencies:
+                load["depends_on"] = dependencies
+        operations[by_name[final0]:by_name[final0]] = constant_loads
+        final_operation["depends_on"] = [str(constant_loads[-1]["name"])]
 
     rewritten: list[dict[str, Any]] = []
     replaced = 0
@@ -214,9 +250,12 @@ def add_mqr4_v2_bias_epilogue(
             raise Mqr4BiasEpilogueError(f"missing {final_name}")
         bias_name = f"{name}_bias_epilogue_bias_ddr_{tile}"
         output_name = f"{name}_bias_epilogue_output_ddr_{tile}"
-        tensors[bias_name] = _tensor(
-            bias_ddr + tile * 16 * 4, "ddr", "int32", columns * 4
-        )
+        if bias_present:
+            tensors[bias_name] = _tensor(
+                bias_ddr + tile * 16 * 4, "ddr", "int32", columns * 4
+            )
+        else:
+            bias_name = zero_l1_name
         tensors[output_name] = _tensor(
             output_ddr + tile * 16 * 4, "ddr", "int32", columns * 4
         )
@@ -331,6 +370,10 @@ def add_mqr4_v2_bias_epilogue(
         "runtime_cpu_tensor_math": False,
         "output_dtype": "fp32",
         "bias_dtype": "fp32",
+        "bias_present": bias_present,
+        "zero_source": "shared-l1-resident" if not bias_present else None,
+        "ones_preloaded": ones_preloaded,
+        "zero_preloaded": zero_preloaded,
         "ones_fp32_bits": 0x3F800000,
         "tiles": tiles,
         "double_buffered": pipelined,

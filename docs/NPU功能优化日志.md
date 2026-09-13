@@ -3893,3 +3893,24 @@ Complex 计算窗口利用率达到 95%。更关键的是，输出 `51080` 仍�
 继续保持 fail-closed。性能日志为
 `.work/logs/qwen25_static_full_mqr4v3_wave2_run_20260913.log`，生成日志为
 `.work/logs/qwen25_static_full_mqr4v3_wave2_regenerate_20260913.log`。
+
+## 2026-09-13：无 bias MQR4 尾处理的按层零向量驻留
+
+Qwen2.5 的 `o_proj/gate_proj/up_proj/down_proj` 没有 bias。旧静态图仍令每个 16 列 tile 的
+FP32 epilogue 从 DDR 直接读取 64 B 零值，形成大量短事务。编译器现在为零向量保留独立的
+64 B L1 区间；每层在 `o_proj` 首次装入一次，后续 `gate/up/down` 直接复用。Q/K/V 可以并发
+发射，因此它们共同使用的 FP32 ones 仍按 Linear 装入并携带 ready 依赖，避免未初始化读取。
+
+36 项 MQR4/static-full focused 测试通过。完整 24 层图由 332,502 条命令变为 **332,550** 条；
+命令数略增来自显式零向量 ready，但用一次装入替代了每 tile 的 DDR 源操作。同一输入 token
+`151644` 的输出保持 `51080`，总周期由 37,222,519 降为 **37,220,503**，100 MHz 性能由
+2.686546 增至 **2.686691 token/s**。DDR read 由 260,993,216 B 降为 **259,888,832 B**，
+事务由 172,562 降为 **155,851**，DMA active 由 35,254,414 降为 **35,047,966 cycle**。
+
+DMA/计算 overlap 同时由 16,701,652 降为 16,495,540 cycle，几乎抵消搬运收益；这说明下一步
+应给常量预取建立跨 projection 的共享 ready 事件并恢复与 Matrix 的重叠。把 ones/zero 仅凭
+相同 L1 地址提升为整图驻留的候选虽然达到 37,215,166 cycle，却在第 0 层即改变全部 896 个
+输出并把 token 变为 `129`，已判负；跨并发分支的常驻数据必须有显式依赖，不能依赖命令文本
+顺序。正确候选日志为
+`.work/logs/qwen25_static_full_mqr4v3_wave_layer_constants_run_20260913.log`。静态非线性边界尚未
+同步 v20，输出 `51080` 仍不等于高精度参考，manifest 继续保持 fail-closed。
