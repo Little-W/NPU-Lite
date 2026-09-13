@@ -616,25 +616,25 @@ class Qwen25StaticFullTokenTests(unittest.TestCase):
                 "fields": {"matrix": {"phase": "final"}},
             },
             {
-                "name": "next.dma_state", "engine": "dma",
+                "name": "next.linear_dma_state", "engine": "dma",
                 "opcode": "COPY_1D", "depends_on": ["prev.final_0"],
             },
             {
-                "name": "next.dma_weight_0", "engine": "dma",
-                "opcode": "COPY_1D", "depends_on": ["next.dma_state"],
+                "name": "next.linear_dma_weight_0", "engine": "dma",
+                "opcode": "COPY_1D", "depends_on": ["next.linear_dma_state"],
             },
             {
-                "name": "next.dma_profile_resident", "engine": "dma",
-                "opcode": "COPY_1D", "depends_on": ["next.dma_weight_0"],
+                "name": "next.linear_dma_profile_resident", "engine": "dma",
+                "opcode": "COPY_1D", "depends_on": ["next.linear_dma_weight_0"],
             },
             {
                 "name": "next.accum_0", "engine": "matrix",
                 "opcode": "MQR4_GEMM",
-                "depends_on": ["next.dma_profile_resident"],
+                "depends_on": ["next.linear_dma_profile_resident"],
                 "fields": {"matrix": {"phase": "accum"}},
             },
             {
-                "name": "next.dma_weight_1", "engine": "dma",
+                "name": "next.linear_dma_weight_1", "engine": "dma",
                 "opcode": "COPY_1D", "depends_on": ["next.accum_0"],
             },
         ]
@@ -648,22 +648,23 @@ class Qwen25StaticFullTokenTests(unittest.TestCase):
         )
         by_name = {operation["name"]: operation for operation in operations}
         self.assertEqual(
-            by_name["next.dma_weight_0"]["depends_on"], ["prev.accum_0"]
+            by_name["next.linear_dma_weight_0"]["depends_on"],
+            ["prev.accum_0"],
         )
         self.assertEqual(
-            by_name["next.dma_profile_resident"]["depends_on"],
-            ["next.dma_weight_0"],
+            by_name["next.linear_dma_profile_resident"]["depends_on"],
+            ["next.linear_dma_weight_0"],
         )
         self.assertEqual(
-            by_name["next.dma_weight_1"]["depends_on"],
-            ["next.dma_profile_resident"],
+            by_name["next.linear_dma_weight_1"]["depends_on"],
+            ["next.linear_dma_profile_resident"],
         )
         self.assertLess(
-            operations.index(by_name["next.dma_weight_1"]),
+            operations.index(by_name["next.linear_dma_weight_1"]),
             operations.index(by_name["prev.reduce_0"]),
         )
         self.assertEqual(
-            by_name["next.dma_state"]["depends_on"], ["prev.final_0"]
+            by_name["next.linear_dma_state"]["depends_on"], ["prev.final_0"]
         )
 
     def test_projection_input_does_not_overlap_awq_parameter_buffers(self) -> None:
