@@ -126,8 +126,18 @@ module npu_complex_quant_stream (
   wire [2:0] src0_bytes = dtype_bytes_local(src0_dtype_q);
   wire [2:0] src1_bytes = dtype_bytes_local(src1_dtype_q);
   wire [2:0] dst_bytes = dtype_bytes_local(dst_dtype_q);
-  wire [19:0] block_src0_addr = src0_base_q +
+  // The destination beat defines the block element count.  A widening
+  // INT8-to-INT16 requant therefore advances the source by four bytes per
+  // block.  Keep the L1 request beat aligned and select the required half
+  // from the returned word instead of issuing an illegal address such as
+  // base+4.
+  wire [19:0] block_src0_byte_addr = src0_base_q +
       20'(block_base_q * src0_bytes);
+  wire [19:0] block_src0_addr = {block_src0_byte_addr[19:3], 3'b000};
+  wire [2:0] src0_element_offset =
+      src0_dtype_q == NPU_DTYPE_INT8 ? block_src0_byte_addr[2:0] :
+      src0_dtype_q == NPU_DTYPE_INT16 ? {1'b0, block_src0_byte_addr[2:1]} :
+                                        {2'b00, block_src0_byte_addr[2]};
   wire [19:0] block_src1_addr = src1_base_q +
       20'(block_base_q * src1_bytes);
   wire [19:0] block_dst_addr = dst_base_q +
@@ -187,7 +197,8 @@ module npu_complex_quant_stream (
   always_comb begin
     for (int lane = 0; lane < 2; lane++) begin
       issue_src0[lane] = unpack_element(
-          src0_flat, src0_dtype_q, issue_element[lane]);
+          src0_flat, src0_dtype_q,
+          issue_element[lane] + src0_element_offset);
       issue_src1[lane] = unpack_element(
           src1_flat, src1_dtype_q, issue_element[lane]);
       q31_req_value[lane] = issue_src0[lane];

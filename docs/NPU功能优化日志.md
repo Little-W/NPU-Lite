@@ -4684,3 +4684,20 @@ RTL 仅增加一个 `ST_QACT_LUT_PRELOAD` 配置阶段。最初实现把响应�
   对未修改提交 `5550c48` 的隔离构建在完全相同的 cycle、状态、row/col/k 位置超时，确认它
   不是本次直通引入的回归。完整 SoC DDR timing 与数值异常复核尚未完成，不能从微基准外推
   2.1 token/s 或 90% DDR 利用率。
+
+## 2026-09-14：INT8→INT16 packed REQUANT 的 L1 beat 对齐修复
+
+- 完整数值 SoC 包在第 2 条任务即返回 `NPU_STATUS_BUS_SLVERR`：Complex
+  `REQUANTIZE` 从 L1 `0x6004` 发起了非对齐 64-bit 读取。任务描述符本身合法，源为
+  `0x6000`、目的为 `0x11000`、长度 256、类型为 INT8→INT16，参数表为 `0x12740`。
+- packed quant 流以一个输出 beat 的元素数分块。INT16 输出每批包含 4 个元素，原逻辑也让
+  INT8 源地址每批前进 4 B，导致奇数批请求 `base+4`。修复后源请求地址始终向下对齐到 8 B，
+  奇数批从返回 beat 的高 4 B 提取四个 INT8；Q31、RNE、饱和和 4-lane INT16 输出流水均不变，
+  没有增加 L1 事务。
+- Complex RTL 全量回归通过，INT8→INT16 256-element REQUANT 保持 **790 cycle**；测试台新增
+  packed quant 请求 8-byte 对齐断言，避免宽度转换再次被宽松内存模型掩盖。证据为
+  `.work/logs/complex_quant_align_remote_20260914.log`。
+- 开启 DDR timing 的 SoC 短回归执行到 1,000,000 cycle，接受 1,987 条任务、完成 1,082 条
+  Matrix 和 174 条 Complex 任务，未再出现首任务错误；原 command 2 故障已被越过。日志为
+  `.work/logs/qwen25_soc_numeric_quant_align_short_local_20260914.log`。该短回归只证明早期任务链
+  与 L1 对齐修复有效，尚不等于完整 token 的数值和 2.1 token/s 验收。

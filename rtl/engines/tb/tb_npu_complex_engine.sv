@@ -142,6 +142,16 @@ module tb_npu_complex_engine;
 
   always #5 clk = ~clk;
 
+  // Packed streams connect directly to the 64-bit L1 port.  The production
+  // L1 rejects unaligned beats, so keep the unit-level memory model from
+  // hiding alignment defects in mixed-width requantization.
+  always @(posedge clk) begin
+    if (dut.stream_quant_q && l1_req_valid && l1_req_ready &&
+        l1_req_addr[2:0] != 3'd0)
+      $fatal(1, "packed quant stream issued unaligned L1 beat %05x",
+             l1_req_addr);
+  end
+
   task automatic put8(input integer offset, input logic [7:0] value);
     desc[offset * 8 +: 8] = value;
   endtask
