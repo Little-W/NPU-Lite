@@ -67,6 +67,8 @@ module tb_lsc_crg_wdt_smoke;
   logic program_clear_pulse;
   logic [47:0] program_addr;
   logic [31:0] program_command_count;
+  logic [31:0] program_position;
+  logic [31:0] program_valid_tokens;
   logic saw_program_start;
 
   logic wdt_enable;
@@ -136,6 +138,8 @@ module tb_lsc_crg_wdt_smoke;
     .program_clear_pulse_o(program_clear_pulse),
     .program_addr_o(program_addr),
     .program_command_count_o(program_command_count),
+    .program_position_o(program_position),
+    .program_valid_tokens_o(program_valid_tokens),
     .task_terminal_valid_i(task_terminal_valid),
     .task_terminal_ready_o(task_terminal_ready),
     .task_command_id_i(task_command_id),
@@ -293,8 +297,8 @@ module tb_lsc_crg_wdt_smoke;
 
     csr_access(1'b0, 16'h0008, 64'd0, read_data, response_status);
     if ((response_status != 2'b00) ||
-        (read_data != 64'h0000_0000_0000_03e7)) begin
-      $fatal(1, "LSC descriptor/MQR4/Dynamic-A8 ISA features are incorrect");
+        (read_data != 64'h0000_0000_0000_07e7)) begin
+      $fatal(1, "LSC descriptor/MQR4/Dynamic-A8/context ISA features are incorrect");
     end
 
     csr_access(1'b0, 16'h0020, 64'd0, read_data, response_status);
@@ -367,6 +371,18 @@ module tb_lsc_crg_wdt_smoke;
     csr_access(1'b1, 16'h0300, 64'h0000_0000_0000_4000,
                read_data, response_status);
     csr_access(1'b1, 16'h0308, 64'd3, read_data, response_status);
+    csr_access(1'b1, 16'h0330, {32'd262144, 32'd262143},
+               read_data, response_status);
+    if ((response_status != 2'b00) || (program_position != 32'd262143) ||
+        (program_valid_tokens != 32'd262144)) begin
+      $fatal(1, "LSC did not retain the 256K-token program context");
+    end
+    csr_access(1'b1, 16'h0330, {32'd17, 32'd15},
+               read_data, response_status);
+    if ((response_status != 2'b10) || (program_position != 32'd262143) ||
+        (program_valid_tokens != 32'd262144)) begin
+      $fatal(1, "LSC accepted inconsistent position/valid-token context");
+    end
     csr_access(1'b1, 16'h0310, 64'd1, read_data, response_status);
     if ((response_status != 2'b00) || !saw_program_start ||
         (program_addr != 48'h4000) || (program_command_count != 32'd3)) begin

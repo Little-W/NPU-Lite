@@ -341,6 +341,8 @@ module npu_single_core_top #(
     logic program_clear_pulse;
     logic [47:0] program_addr;
     logic [31:0] program_command_count;
+    logic [31:0] program_position;
+    logic [31:0] program_valid_tokens;
     logic program_busy;
     logic program_done;
     logic program_error;
@@ -961,6 +963,8 @@ module npu_single_core_top #(
         .clear_i(program_clear_pulse),
         .program_addr_i(program_addr),
         .command_count_i(program_command_count),
+        .runtime_position_i(program_position),
+        .runtime_valid_tokens_i(program_valid_tokens),
         .busy_o(program_busy),
         .done_o(program_done),
         .error_o(program_error),
@@ -1043,6 +1047,8 @@ module npu_single_core_top #(
         .program_clear_pulse_o(program_clear_pulse),
         .program_addr_o(program_addr),
         .program_command_count_o(program_command_count),
+        .program_position_o(program_position),
+        .program_valid_tokens_o(program_valid_tokens),
         .task_terminal_valid_i(completion_valid),
         .task_terminal_ready_o(lsc_completion_ready),
         .task_command_id_i(completion_command_id),

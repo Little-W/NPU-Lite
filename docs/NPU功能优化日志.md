@@ -4490,3 +4490,31 @@ RTL 仅增加一个 `ST_QACT_LUT_PRELOAD` 配置阶段。最初实现把响应�
   链路，不代表模型对话。当前工作区尚无多 position 完整数值验收的
   `Q25FUL1` 包；前端会明确拒绝单 position `qwen25_static_numeric_*.bin`，不将其
   伪装成可对话模型。
+
+## 2026-09-14：256K 硬件上下文控制与 32K 软件默认值
+
+- 将硬件有效上下文上限定义为 **262,144 token**，常规 SoC 对话前端默认值设为
+  **32,768 token**。两者分离：运行时可以显式选择 4096 等任意较小值；Qwen2.5
+  默认遵循其 32K 模型上下文，256K 仅表示 NPU 可服务扩展 RoPE 或后续模型的上限。
+- 新增 idle-only `PROGRAM_CONTEXT(0x0330)`，每次 token 启动前由驱动写入 32-bit
+  绝对 position 和 1～262144 的 valid-token 数。Program Sequencer 新增字段 53
+  `CONTEXT_GUARD`，在 CFE 前按 position/valid-token 谓词跳过后续 1～65535 条
+  cmd128；guard 自身不占 TaskScheduler 槽位。assembler、RTL、驱动、CModel 和
+  Qwen SoC runtime 使用相同编码及 fail-closed 校验。
+- `SET_KV_WINDOW` 从 4-bit 扩展为 **8-bit**，覆盖 `256×16 MiB=4 GiB`；
+  `SET_WEIGHT_WINDOW` 仍为 4-bit。Qwen2.5 的 24 层、2 KV head、64-dim、INT16
+  K/V 在 256K 上下文下为 **3 GiB**，可由该地址空间完整覆盖。1 MiB L1 不扩容，
+  只保留 128-token、64 KiB 的单层 K/V tile；编译器测试验证 256K 最长位置被拆成
+  2048 个 tile，末地址仍小于 4 GiB。
+- SoC 交互前端允许 `--max-context-tokens 1..262144`，默认 32768；模拟 UART
+  单轮 token 列表也放宽到 262144。运行时仍取用户限制、包声明容量和固件报告容量
+  的最小值，不会让 256K 配置越过当前 package。
+- 远端验证：assembler 52 项、CModel 44 项、driver 全量、Qwen runtime 单元测试、
+  Program Sequencer 和全核 RTL system test 通过。RTL 全量 lint 的既有
+  `ram-attribute-check` 因 Complex LUT 上已有 `ram_style=distributed` 而失败，与本次
+  上下文控制修改无关。
+- 当前 `Q25FUL1` 仍按 position 复制整套程序和静态参数，不能据上述控制面结果宣称
+  32K/256K 完整模型已经可执行。正式长上下文包必须改为单个可复用 token program：
+  由运行时 position 索引 RoPE/KV 写址表，按 `CONTEXT_GUARD` 选择 Attention tile，
+  使用 `ONLINE_SOFTMAX_PV` 在每个 K/V tile 只读一次后立即合并。当前 CModel 已有该
+  算子，RTL Complex 尚未接入，因此这是后续完整 32K SoC 对话的明确功能门禁。

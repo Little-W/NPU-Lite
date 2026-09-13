@@ -1064,8 +1064,10 @@ GEMM 的 A、B 和 C 使用 `LREF14`；bias 使用 `LREF12`。在 GEMM 中，bia
 | `50` | `0x91` | `COMPLEX_DYNAMIC_A8` | CME | 有效，外部描述符 | FP32 输入、A8 code、token scale 和状态地址 | 在线求 token absmax、生成一个对称 A8 scale 并量化整行。 |
 | `51` | `0x92` | `COMPLEX_FP32_MUL_SCALE` | CME | 有效 | INT32 `src0`、raw binary32 feature scale、逐行 raw binary32 scale、FP32 `dst` | 复用两路 FP32 MAC 流水计算 `dst=fp32(src0)×feature_scale×row_scale`；目的操作数隐式为零，不读取旧 `dst`。用于无 bias Matrix 尾处理，消除零向量预装和目的读端口流量。 |
 | `52` | `0x08` | `EVENT_REARM_RANGE` | Control | 有效 | `signal` 保存闭区间末 Event ID；`wait0/wait1=none`；`payload=0` | 按 ID 0 到 `signal` 每周期处理一个表项；每项必须已经终止且没有活动等待者，全部 generation 各加 1 并恢复 FREE。静态程序以一条命令回收一个稠密事件池。 |
+| `53` | — | `CONTEXT_GUARD` | Program Sequencer | 有效，仅静态程序 | 运行时 `position/valid_tokens` 谓词、32-bit 比较值、16-bit 跳过条数 | Sequencer 在 CFE 之前判定并丢弃不属于当前上下文的后续 cmd128；该记录不占 TaskScheduler 槽位，也不生成任务完成事件。 |
 
-数值 53～63 未定义，必须返回 `ILLEGAL_OPCODE`。
+数值 54～63 未定义，必须返回 `ILLEGAL_OPCODE`。`CONTEXT_GUARD` 只能由静态程序
+Sequencer 消费；经普通命令入口提交字段 53 仍必须拒绝。
 
 `COMPLEX_MIXED_FMA` 的 19-bit metadata 中，bit 0 为 `input_fixed`，bit 1 为
 `output_fixed`，bits `[6:2]` 和 `[11:7]` 分别为输入、输出 signed Q 格式的
@@ -1110,6 +1112,14 @@ RTL、CModel、驱动和默认编译后端已经统一实现下列纯 NPU 数据
 
 CPU 在每个 token 上只允许写入 `token_id`、`position`、`valid_context`，启动程序，等待完成中断并读取 `next_token`。Embedding gather、激活量化、A/C 面板整理、KV 搬运、QK/PV、归一化、RoPE、Softmax、SwiGLU、残差、LM Head 和 Argmax 都属于 NPU 程序。编译器若发现任一数值算子落到 Host，必须使纯 NPU 构建失败，不能静默插入 C/C++ fallback。
 
+硬件运行时合同允许 `valid_context=1..262144`。常规软件配置默认 32768 token，
+模型原生上下文或部署策略更小时取其较小值；256K 是硬件/地址生成能力上限，并不
+强制 Qwen2.5 使用超出其 checkpoint 原生配置的上下文。Qwen2.5 的 24 层、2 个 KV
+head、head-dim 64、INT16 K/V 在 256K 时占 3 GiB，位于 8-bit KV window 可覆盖的
+4 GiB 区间。1 MiB L1BUF 只保存 128-token Attention tile 和 online-softmax/PV
+状态，不能常驻完整 KV。编译器必须生成分片读取、运行时 causal guard 和单次 KV
+读取的 online Softmax/PV 流；不得按 position 复制整套模型程序或完整参数镜像。
+
 ### 6.7 操作专有 payload 位域
 
 #### 6.7.1 Control
@@ -1123,6 +1133,18 @@ CPU 在每个 token 上只允许写入 `token_id`、`position`、`valid_context`
 `engine_mask[3:0]` 依次选择 DMA、Matrix、IVE 和 CME，只供 `GLOBAL_FENCE` 使用，且至少有一位为 1。`join_mode` 只供 `EVENT_JOIN` 使用：0 表示两个等待事件都成功时 JOIN 才成功；1 表示至少一个等待事件成功时 JOIN 成功，只有两个都失败时 JOIN 才失败。
 
 `weight_window[3:0]` 只供 `SET_WEIGHT_WINDOW` 使用。有效值为 0～15，窗口大小固定为 16 MiB；后续权重引用的物理地址为 `WEIGHT_BASE + (weight_window << 24) + byte_offset`。编译器必须保证单次访问不跨窗口边界，且程序结束前恢复窗口 0。复位和 abort 也恢复窗口 0。该指令不得带 wait、signal 或 join 字段。
+
+`SET_KV_WINDOW` 单独使用 payload `[79:72]` 的 8-bit `kv_window`，有效值为
+0～255；后续 KV 引用的物理地址为
+`KV_BASE + (kv_window << 24) + byte_offset`。因此一个 KV 根可覆盖 4 GiB，
+而权重窗口仍保持 4-bit，不因长上下文增加选择逻辑。两种窗口指令都要求其余
+payload 和全部 Event 字段为 0/none，并形成 ordered 屏障。
+
+`CONTEXT_GUARD` 使用 payload `[79:78]` 选择谓词：0 为
+`valid_tokens <= compare_value`，1 为 `position != compare_value`，2 为
+`position < compare_value`，3 为 `position >= compare_value`；`[63:48]` 是
+1～65535 条后继记录的跳过数，`[31:0]` 是比较值，其余 payload 位必须为 0。
+它不允许携带 Event。
 
 `NOP` 要求三个 Event 字段都是 `8'hff`。`EVENT_SIGNAL`、`EVENT_REARM` 和 `EVENT_REARM_RANGE` 要求 `signal` 有效；range 指令把该字段解释为从 0 开始的稠密池末 ID。`EVENT_JOIN` 要求 `wait0`、`wait1` 和 `signal` 都有效，且 `wait0` 与 `wait1` 不同。
 
@@ -4755,7 +4777,7 @@ LSC 只保存复位或上次 `FAULT_CLEAR` 之后的第一条错误。优先处�
 | Offset | 名称 | 属性 | 主要字段 |
 | ---: | --- | --- | --- |
 | `0x0000` | `NPU_VERSION` | RO | 主版本、次版本、硬件 build |
-| `0x0008` | `ISA_FEATURE` | RO | 固定读 `0x63`；支持 `DMA_GATHER_ND`、`DMA_SCATTER_ND`、`VROPE_I` 和 `SET_KV_WINDOW` |
+| `0x0008` | `ISA_FEATURE` | RO | 固定读 `0x7e7`；含外部描述符、MQR4、Dynamic A8 和 Program Context Guard |
 | `0x0010` | `BUS_CONFIG` | RO | `BUS_DATA_W=64`、地址宽度、AXI ID 位宽 |
 | `0x0018` | `L1_CONFIG` | RO | 容量、bank 数、读延迟 |
 | `0x0020` | `MATRIX_CONFIG` | RO | `MT`、`KT`、`NT`、可接受的整数格式 |
@@ -4793,6 +4815,7 @@ LSC 只保存复位或上次 `FAULT_CLEAR` 之后的第一条错误。优先处�
 | `0x0318` | `PROGRAM_STATUS` | RO | busy、done、error 和首个程序错误 status |
 | `0x0320` | `PROGRAM_SUBMITTED` | RO | 已被 CFE 接受的命令数 |
 | `0x0328` | `PROGRAM_COMPLETED` | RO | 已完成并由 sequencer ACK 的任务数 |
+| `0x0330` | `PROGRAM_CONTEXT` | RW idle-only | `[31:0]` 为绝对 position，`[63:32]` 为有效上下文 token 数；有效长度为 1～262144，且 position 不小于 `valid_tokens-1` |
 
 `idle-only` 寄存器在命令入口、CFE、TS、执行单元、L1BUF 或 MIF 忙时写入必须返回 `SLVERR`，原值保持不变。检查该属性时不计入正在处理本次寄存器访问的 AXI Slave 事务，否则每次配置写入都会被自身造成的 `s_axi_idle_i=0` 拒绝。用于复位、断电和状态查询的 `core_idle_o` 仍包含 `s_axi_idle_i`，必须等 AXI Slave 的外部读写事务以及 B/R response 处理完毕后才能置 1；命令响应 FIFO 是否为空要由软件另外确认。
 复位后 `M_AXI_ADDR_BASE=0`，`M_AXI_ADDR_LIMIT=0x00FF_FFFF_FFF8`，对应 40-bit 物理地址空间中最后一个 8B 对齐的 beat 起始地址。软件可在启动 NPU 前缩小该允许访问范围。
@@ -4807,7 +4830,7 @@ L1BUF、MIF 和 program sequencer 全部空闲时接受。LSC 在产生启动脉
 
 `PROGRAM_COMMAND_COUNT` 是 32-bit 数量。cmd128 中的 10-bit command ID 可在旧任务
 完成并 ACK 后回绕；Sequencer 保证同一时刻最多只有 `MAX_OUTSTANDING` 个 ID 在途。
-静态程序中的 `EVENT_REARM` 和 `SET_WEIGHT_WINDOW` 自动形成全窗口屏障，屏障命令
+静态程序中的 `EVENT_REARM`、`SET_WEIGHT_WINDOW` 和 `SET_KV_WINDOW` 自动形成全窗口屏障，屏障命令
 前后的任务不会同时驻留 TaskScheduler。
 
 `NPU_VERSION` 位域固定如下：
@@ -4822,7 +4845,9 @@ L1BUF、MIF 和 program sequencer 全部空闲时接受。LSC 在产生启动脉
 第 6 章生成对应的指令字段；指令没有独立的命令头版本字段。不接受的设备
 主版本必须在提交任务前由软件报错。
 
-`ISA_FEATURE` 固定读 `0x67`，表示 `DMA_GATHER_ND=1`、`VROPE_I=1`、`I2F_I=1`、`DMA_SCATTER_ND=1`、`SET_KV_WINDOW=1`。其余可选功能位保持 0：
+`ISA_FEATURE` 固定读 `0x7e7`，表示 `DMA_GATHER_ND=1`、`VROPE_I=1`、
+`I2F_I=1`、`DMA_SCATTER_ND=1`、`SET_KV_WINDOW=1`、256-byte 外部描述符、
+MQR4 v2、Dynamic A8 和 Program Context Guard 均可用。其余可选功能位保持 0：
 
 | Bit | 名称 | 为 1 时的能力 |
 | ---: | --- | --- |
@@ -4833,7 +4858,11 @@ L1BUF、MIF 和 program sequencer 全部空闲时接受。LSC 在产生启动脉
 | 4 | `DESCRIPTOR_CRC` | 接受外部描述符 CRC 校验；当前为 0 |
 | 5 | `DMA_SCATTER_ND` | 接受 DMA opcode `0x29` |
 | 6 | `SET_KV_WINDOW` | 接受 Control opcode `0x06` 和软件命令字段 46 |
-| 63:7 | `RESERVED` | 固定读 0 |
+| 7 | `EXTERNAL_DESC_256` | 支持 256-byte 外部描述符 |
+| 8 | `MQR4_V2` | 支持 Matrix MQR4 v2/v3 描述符 |
+| 9 | `DYNAMIC_A8` | 支持 per-token Dynamic A8 描述符 |
+| 10 | `PROGRAM_CONTEXT_GUARD` | 支持 `PROGRAM_CONTEXT` 和 Sequencer 字段 53 |
+| 63:11 | `RESERVED` | 固定读 0 |
 
 软件可以在 `VROPE_I=1` 时发射 `COMPLEX_ROPE`。功能位为 0 的保留 opcode 返回 `ILLEGAL_OPCODE`。不得用未说明的低 16 bit 全 1 值代替功能表。指令没有外部任务参数 CRC 开关。
 

@@ -97,6 +97,10 @@ package npu_rtl_pkg;
   localparam logic [7:0] NPU_OPCODE_SET_WEIGHT_WINDOW = 8'h05;
   localparam logic [7:0] NPU_OPCODE_SET_KV_WINDOW     = 8'h06;
   localparam logic [7:0] NPU_OPCODE_EVENT_REARM_RANGE = 8'h08;
+  localparam logic [31:0] NPU_PROGRAM_CONTEXT_MAX_TOKENS = 32'd262144;
+  /* cmd128 field 53 is consumed by npu_program_sequencer and never reaches
+   * the command frontend/task scheduler. */
+  localparam logic [5:0] NPU_CMD_FIELD_CONTEXT_GUARD = 6'd53;
   localparam logic [7:0] NPU_OPCODE_DMA_COPY_1D      = 8'h20;
   localparam logic [7:0] NPU_OPCODE_DMA_COPY_ND      = 8'h21;
   localparam logic [7:0] NPU_OPCODE_DMA_FILL         = 8'h22;

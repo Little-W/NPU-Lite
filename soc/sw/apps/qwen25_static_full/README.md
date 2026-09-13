@@ -119,8 +119,22 @@ Run it with a compiler-produced, multi-position `Q25FUL1` image:
 ```sh
 make qwen25-soc-chat \
   QWEN25_SOC_CHAT_PACKAGE=/absolute/path/qwen25_chat.bin \
-  QWEN25_SOC_CHAT_ARGS='--max-new-tokens 512 --max-context-tokens 1129'
+  QWEN25_SOC_CHAT_ARGS='--max-new-tokens 512 --max-context-tokens 32768'
 ```
+
+The runtime context register and KV address-window ABI accept up to 262,144
+tokens. The terminal defaults to 32,768 tokens and accepts any explicit limit
+from 1 through 262,144; it still caps the active session to the capacity
+declared by the loaded package. Qwen2.5 uses 32K as its normal model-level
+limit. The 256K ceiling is intended for extended-RoPE or later models and does
+not change a checkpoint's trained context contract.
+
+`Q25FUL1` remains position-specialized, so increasing the terminal option alone
+does not create missing position programs. Long-context release packages must
+use the runtime `PROGRAM_CONTEXT`, `CONTEXT_GUARD`, 8-bit `SET_KV_WINDOW`, and
+128-token online Softmax/PV tiling. That representation keeps one reusable
+token program and a 1 MiB L1 working set rather than exporting one complete
+program and parameter image per position.
 
 The terminal supports `/clear`, `/help`, and `/exit`. Its complete simulator
 transcript is written to `.work/logs/qwen25_soc_chat_interactive.log`; normal

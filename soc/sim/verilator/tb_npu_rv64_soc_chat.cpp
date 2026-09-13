@@ -384,7 +384,7 @@ private:
         std::uint64_t token_count = 0;
         if (kind != 'T' || !(stream >> maximum_new_tokens >> token_count) ||
             maximum_new_tokens == 0 || maximum_new_tokens > 4096 ||
-            token_count == 0 || token_count > 4096) {
+            token_count == 0 || token_count > 262144) {
             throw std::runtime_error("invalid host chat command header");
         }
         tokens_.clear();

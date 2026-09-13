@@ -16,6 +16,8 @@ module tb_program_sequencer;
   logic clear;
   logic [47:0] program_addr;
   logic [31:0] command_count;
+  logic [31:0] runtime_position;
+  logic [31:0] runtime_valid_tokens;
   logic busy;
   logic done;
   logic error;
@@ -84,7 +86,7 @@ module tb_program_sequencer;
   assign memory_next_command = memory_base_command_q +
     ((11'(memory_beat_index_q) + 11'd1) >> 1);
   assign expected_command_index =
-    11'((program_addr - PROGRAM_BASE) >> 4) + 11'(response_index_q);
+    11'((program_addr - PROGRAM_BASE) >> 4) + 11'(dut.processed_count_q);
 
   always #5 clk = ~clk;
 
@@ -115,13 +117,31 @@ module tb_program_sequencer;
 
   function automatic logic [127:0] make_kv_window(
     input logic [9:0] id,
-    input logic [3:0] window
+    input logic [7:0] window
   );
     logic [127:0] value;
     begin
       value = make_nop(id);
       value[127:122] = 6'd46;
-      value[79:76] = window;
+      value[79:72] = window;
+      return value;
+    end
+  endfunction
+
+  function automatic logic [127:0] make_context_guard(
+    input logic [9:0] id,
+    input logic [1:0] predicate,
+    input logic [31:0] compare_value,
+    input logic [15:0] skip_commands
+  );
+    logic [127:0] value;
+    begin
+      value = make_nop(id);
+      value[127:122] = NPU_CMD_FIELD_CONTEXT_GUARD;
+      value[81:80] = NPU_DTYPE_INT8;
+      value[79:78] = predicate;
+      value[63:48] = skip_commands;
+      value[31:0] = compare_value;
       return value;
     end
   endfunction
@@ -137,6 +157,8 @@ module tb_program_sequencer;
     .clear_i(clear),
     .program_addr_i(program_addr),
     .command_count_i(command_count),
+    .runtime_position_i(runtime_position),
+    .runtime_valid_tokens_i(runtime_valid_tokens),
     .busy_o(busy),
     .done_o(done),
     .error_o(error),
@@ -369,6 +391,8 @@ module tb_program_sequencer;
     clear = 1'b0;
     program_addr = PROGRAM_BASE;
     command_count = PROGRAM_COMMANDS;
+    runtime_position = 32'd0;
+    runtime_valid_tokens = 32'd1;
     memory_error_enable = 1'b0;
     memory_error_command = 11'd0;
     response_error_enable = 1'b0;
@@ -380,7 +404,7 @@ module tb_program_sequencer;
     end
     command_memory[REARM_INDEX] = make_event_rearm(10'(REARM_INDEX + 1));
     command_memory[KV_WINDOW_INDEX] = make_kv_window(
-      10'(KV_WINDOW_INDEX + 1), 4'd1
+      10'(KV_WINDOW_INDEX + 1), 8'h81
     );
 
     pulse_reset();
@@ -502,6 +526,38 @@ module tb_program_sequencer;
         submitted_count != 1 || completed_count != 1 || ack_count_q != 1 ||
         dut.outstanding_q != 0 || dut.ack_pending_q) begin
       $fatal(1, "completion/abort collision did not drain the final task");
+    end
+
+    /* The launch-time context selects active blocks inside one reusable
+     * max-context command image.  Guards themselves are never submitted to
+     * the command frontend and skipped command IDs never become visible. */
+    pulse_reset();
+    release_completions = 1'b1;
+    runtime_position = 32'd7;
+    runtime_valid_tokens = 32'd8;
+    command_memory[0] = make_context_guard(10'd1, 2'd0, 32'd16, 16'd3);
+    command_memory[1] = make_nop(10'd2);
+    command_memory[2] = make_nop(10'd3);
+    command_memory[3] = make_nop(10'd4);
+    command_memory[4] = make_nop(10'd5);
+    launch(PROGRAM_BASE, 5);
+    wait (done);
+    if (error || submitted_count != 1 || completed_count != 1 ||
+        accepted_count_q != 1 || accepted_ids[0] != 12'd5 ||
+        dut.processed_count_q != 5) begin
+      $fatal(1, "valid-token context guard did not skip its inactive tile");
+    end
+
+    pulse_reset();
+    release_completions = 1'b1;
+    runtime_position = 32'd16;
+    runtime_valid_tokens = 32'd17;
+    launch(PROGRAM_BASE, 5);
+    wait (done);
+    if (error || submitted_count != 4 || completed_count != 4 ||
+        accepted_count_q != 4 || accepted_ids[0] != 12'd2 ||
+        accepted_ids[3] != 12'd5 || dut.processed_count_q != 5) begin
+      $fatal(1, "valid-token context guard skipped an active tile");
     end
 
     $display(

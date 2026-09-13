@@ -12,6 +12,8 @@ extern "C" {
 #define QWEN25_FULL_PACKAGE_VERSION UINT32_C(1)
 #define QWEN25_FULL_PACKAGE_HEADER_BYTES UINT32_C(256)
 #define QWEN25_FULL_POSITION_RECORD_BYTES UINT32_C(64)
+#define QWEN25_FULL_HARDWARE_CONTEXT_MAX_TOKENS UINT32_C(262144)
+#define QWEN25_FULL_DEFAULT_CONTEXT_TOKENS UINT32_C(32768)
 
 typedef struct {
     uint64_t magic;
@@ -63,6 +65,8 @@ typedef struct {
         void *context, uint64_t package_physical,
         const qwen25_full_package_header_t *package);
     uint32_t (*write_l1_u32)(void *context, uint32_t address, uint32_t value);
+    uint32_t (*set_program_context)(void *context, uint32_t position,
+                                    uint32_t valid_tokens);
     uint32_t (*launch_and_wait)(void *context, uint64_t command_address,
                                 uint32_t command_count, uint64_t *cycles);
     uint32_t (*read_l1_u32)(void *context, uint32_t address, uint32_t *value);

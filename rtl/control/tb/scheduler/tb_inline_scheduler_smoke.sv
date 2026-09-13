@@ -529,16 +529,16 @@ module tb_inline_scheduler_smoke;
     wait (dut.weight_window_q == 4'd0);
 
     submit(make_command(
-      6'd46, 10'h3e2, NPU_DTYPE_INT8, {4'd2, 76'd0}
+      6'd46, 10'h3e2, NPU_DTYPE_INT8, {8'h82, 72'd0}
     ));
-    wait (dut.kv_window_q == 4'd2);
+    wait (dut.kv_window_q == 8'h82);
     #1;
     if (dut.effective_kv_base != scheduler_kv_base + 48'h0200_0000)
       $fatal(1, "ordered KV window did not update the decoder base");
     submit(make_command(
       6'd46, 10'h3e3, NPU_DTYPE_INT8, 80'd0
     ));
-    wait (dut.kv_window_q == 4'd0);
+    wait (dut.kv_window_q == 8'd0);
 
     /* A dense reusable Event pool is retired by one range command.  The
      * scheduler must stream one Event-table entry per cycle and advance each

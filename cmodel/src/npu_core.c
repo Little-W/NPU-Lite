@@ -472,7 +472,8 @@ static int npu_control_request_valid(
                npu_event_is_none(cmd->signal_event) &&
                desc->join_mode == 0u &&
                desc->engine_mask == 0u &&
-               desc->address_window <= 15u;
+               (cmd->opcode == NPU_CTRL_SET_KV_WINDOW ||
+                desc->address_window <= 15u);
     }
     return 0;
 }

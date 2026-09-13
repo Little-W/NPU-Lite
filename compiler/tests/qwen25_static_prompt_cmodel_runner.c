@@ -145,7 +145,8 @@ static size_t align64(size_t value) { return (value + 63u) & ~(size_t)63u; }
 static int run_program(npu_model_t *model, const npu_config_t *config,
                        const uint8_t *commands, uint32_t command_count,
                        uint64_t *cycles, const uint8_t *checkpoints,
-                       uint8_t *layer_outputs);
+                       uint8_t *layer_outputs, uint32_t position,
+                       uint32_t valid_tokens);
 
 static int flush_progress(void)
 {
@@ -251,7 +252,7 @@ static int run_resident_session(npu_model_t *model, const npu_config_t *config,
         memcpy(l1 + TOKEN_INDEX_L1, &input, sizeof(input));
         perf_before = model->perf;
         if (run_program(model, config, commands + offset, count, &cycles,
-                        NULL, NULL) != 0) {
+                        NULL, NULL, position, position + 1u) != 0) {
             return 1;
         }
         memcpy(&previous_output, l1 + ARGMAX_RESULT_L1, sizeof(previous_output));
@@ -316,7 +317,8 @@ static int write_file(const char *path, const uint8_t *data, size_t bytes)
 static int run_program(npu_model_t *model, const npu_config_t *config,
                        const uint8_t *commands, uint32_t command_count,
                        uint64_t *cycles, const uint8_t *checkpoints,
-                       uint8_t *layer_outputs)
+                       uint8_t *layer_outputs, uint32_t position,
+                       uint32_t valid_tokens)
 {
     uint32_t command_start;
     uint32_t next_checkpoint = 0u;
@@ -339,6 +341,31 @@ static int run_program(npu_model_t *model, const npu_config_t *config,
     for (command_start = 0u; command_start < command_count;) {
         uint32_t batch = command_count - command_start;
         uint32_t index;
+        uint8_t is_guard;
+        uint8_t take_guard;
+        uint16_t skip_commands;
+        const uint8_t *first = commands + (size_t)command_start * CMD_BYTES;
+        npu_status_t guard_status = npu_program_context_guard_decode(
+            load_u64(first), load_u64(first + 8u), position, valid_tokens,
+            &is_guard, &take_guard, &skip_commands);
+        if (guard_status != NPU_STATUS_SUCCESS) {
+            fprintf(stderr, "invalid context guard command=%u\n", command_start);
+            return 1;
+        }
+        if (is_guard != 0u) {
+            if (checkpoints != NULL || command_dump_index == command_start) {
+                fputs("context guards are incompatible with indexed checkpoints\n",
+                      stderr);
+                return 1;
+            }
+            if ((uint32_t)skip_commands > command_count - command_start - 1u) {
+                fprintf(stderr, "context guard exceeds program command=%u skip=%u\n",
+                        command_start, (unsigned)skip_commands);
+                return 1;
+            }
+            command_start += 1u + (take_guard != 0u ? skip_commands : 0u);
+            continue;
+        }
         if (!stream_submit && batch > config->task_entries)
             batch = config->task_entries;
         if (!stream_submit && batch > NPU_MAX_TASKS) batch = NPU_MAX_TASKS;
@@ -354,6 +381,21 @@ static int run_program(npu_model_t *model, const npu_config_t *config,
         for (index = 0u; index < batch; ++index) {
             const uint8_t *command = commands + (size_t)(command_start + index) * CMD_BYTES;
             uint32_t opcode = opcode_field(command);
+            uint8_t scan_is_guard;
+            uint8_t scan_take;
+            uint16_t scan_skip;
+            if (npu_program_context_guard_decode(
+                    load_u64(command), load_u64(command + 8u), position,
+                    valid_tokens, &scan_is_guard, &scan_take, &scan_skip) !=
+                NPU_STATUS_SUCCESS) {
+                fprintf(stderr, "invalid context guard command=%u\n",
+                        command_start + index);
+                return 1;
+            }
+            if (scan_is_guard != 0u) {
+                batch = index;
+                break;
+            }
             if (opcode == SET_WEIGHT_WINDOW_OPCODE ||
                 opcode == EVENT_REARM_OPCODE ||
                 opcode == EVENT_REARM_RANGE_OPCODE) {
@@ -361,6 +403,7 @@ static int run_program(npu_model_t *model, const npu_config_t *config,
                 break;
             }
         }
+        if (batch == 0u) continue;
         if (stream_submit) {
             if (run_streaming_range(model, commands, command_start, batch,
                                     UINT64_C(1000000000)) != 0) {
@@ -536,7 +579,7 @@ int main(int argc, char **argv)
         memcpy(l1 + TOKEN_INDEX_L1, &input_token, sizeof(input_token));
         if (run_program(&model, &config, commands + offset, count, &cycles,
                         argc == 9 && position + 1u == position_count ? checkpoints : NULL,
-                        layer_outputs) != 0) goto cleanup;
+                        layer_outputs, position, position + 1u) != 0) goto cleanup;
         memcpy(&output_token, l1 + ARGMAX_RESULT_L1, sizeof(output_token));
         if (dynamic_input) {
             decode_cycles += cycles;

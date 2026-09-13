@@ -328,21 +328,28 @@ static npu_status_t npu_inline_decode_control(
     npu_task_request_t *request,
     npu_wire_meta_t *meta)
 {
-    uint32_t engine_mask = (uint32_t)npu_inline_bits(cmd, 76u, 4u);
-    uint32_t join_mode = (uint32_t)npu_inline_bits(cmd, 75u, 1u);
+    uint32_t address_window_opcode =
+        cmd->opcode == NPU_CTRL_SET_WEIGHT_WINDOW ||
+        cmd->opcode == NPU_CTRL_SET_KV_WINDOW;
+    uint32_t engine_mask = address_window_opcode
+        ? 0u : (uint32_t)npu_inline_bits(cmd, 76u, 4u);
+    uint32_t address_window = (uint32_t)npu_inline_bits(
+        cmd, cmd->opcode == NPU_CTRL_SET_KV_WINDOW ? 72u : 76u,
+        cmd->opcode == NPU_CTRL_SET_KV_WINDOW ? 8u : 4u);
+    uint32_t join_mode = address_window_opcode
+        ? 0u : (uint32_t)npu_inline_bits(cmd, 75u, 1u);
+    uint32_t reserved_payload = (uint32_t)npu_inline_bits(
+        cmd, 64u, cmd->opcode == NPU_CTRL_SET_KV_WINDOW ? 8u : 11u);
 
     request->desc.control.event0 = cmd->wait_event[0];
     request->desc.control.event1 = cmd->wait_event[1];
     request->desc.control.target = cmd->signal_event;
     request->desc.control.join_mode = (uint8_t)join_mode;
-    request->desc.control.engine_mask =
-        (cmd->opcode == NPU_CTRL_SET_WEIGHT_WINDOW ||
-         cmd->opcode == NPU_CTRL_SET_KV_WINDOW)
-            ? 0u : (uint8_t)engine_mask;
+    request->desc.control.engine_mask = (uint8_t)engine_mask;
     request->desc.control.address_window =
         (cmd->opcode == NPU_CTRL_SET_WEIGHT_WINDOW ||
          cmd->opcode == NPU_CTRL_SET_KV_WINDOW)
-            ? (uint8_t)engine_mask : 0u;
+            ? (uint8_t)address_window : 0u;
     meta->control_join_mode = (uint8_t)join_mode;
     meta->control_engine_mask = (uint8_t)engine_mask;
 
@@ -358,7 +365,7 @@ static npu_status_t npu_inline_decode_control(
     }
 
     if (npu_inline_bits(cmd, 0u, 64u) != 0u ||
-        npu_inline_bits(cmd, 64u, 11u) != 0u ||
+        reserved_payload != 0u ||
         (cmd->opcode != NPU_CTRL_EVENT_JOIN && join_mode != 0u) ||
         (cmd->opcode != NPU_CTRL_GLOBAL_FENCE &&
          cmd->opcode != NPU_CTRL_SET_WEIGHT_WINDOW &&

@@ -307,6 +307,15 @@ static uint32_t write_l1_u32(void *raw, uint32_t address, uint32_t value)
     return npu_drv_l1_write64(&current->driver, aligned, word) == NPU_DRV_OK ? 0u : 1u;
 }
 
+static uint32_t set_program_context(void *raw, uint32_t position,
+                                    uint32_t valid_tokens)
+{
+    qwen25_device_t *current = (qwen25_device_t *)raw;
+    return npu_drv_program_context_set(
+               &current->driver, position, valid_tokens) == NPU_DRV_OK
+               ? 0u : 1u;
+}
+
 static uint32_t launch_and_wait(void *raw, uint64_t command_address,
                                 uint32_t command_count, uint64_t *cycles)
 {
@@ -333,8 +342,8 @@ static uint32_t launch_and_wait(void *raw, uint64_t command_address,
     flush_pending_uart(current, 1u);
     result = npu_soc_npu_irq_wait_program(&current->soc, ticket, &status);
     *cycles = cycle_counter() - started;
-    if (result != NPU_DRV_OK || status.submitted_count != command_count ||
-        status.completed_count != command_count) {
+    if (result != NPU_DRV_OK || status.submitted_count > command_count ||
+        status.completed_count != status.submitted_count) {
         puts_uart("SOC_QWEN25_PROGRAM_FAIL address=");
         put_u64(command_address);
         puts_uart(" commands=");
@@ -828,6 +837,7 @@ int main(void)
     if (result != NPU_DRV_OK) fail(1u, result);
     platform.configure_session = configure_session;
     platform.write_l1_u32 = write_l1_u32;
+    platform.set_program_context = set_program_context;
     platform.launch_and_wait = launch_and_wait;
     platform.read_l1_u32 = read_l1_u32;
     platform.read_pe_counters = read_pe_counters;
@@ -964,6 +974,7 @@ int main(void)
     if (result != NPU_DRV_OK) fail(1u, result);
     platform.configure_session = configure_session;
     platform.write_l1_u32 = write_l1_u32;
+    platform.set_program_context = set_program_context;
     platform.launch_and_wait = launch_and_wait;
     platform.read_l1_u32 = read_l1_u32;
     platform.read_pe_counters = read_pe_counters;

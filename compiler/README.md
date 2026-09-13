@@ -332,6 +332,10 @@ context=4096 的 KV 总量为 25,165,824 byte，需要两个地址窗口。软�
 `SET_KV_WINDOW` 以 ordered 屏障切换后续 KV `AREF28` 的 16 MiB 地址根；编译器会在
 第二窗口的 K/V Scatter 前插入窗口 1，并在层内核结束时恢复窗口 0。4K 的
 `kv_scatter_kernel_available` 因而为 true，运行时同样只写 4-byte position。
+KV window 字段为 8 bit，可覆盖 4 GiB；硬件运行时有效上下文上限为 262,144 token，
+常规软件默认使用 32,768 token。长上下文静态程序应使用字段 53 `CONTEXT_GUARD`
+按启动时的 position/valid-token 跳过无效 attention tile，而不是为每个 position
+复制一套完整命令。
 
 JSON 的 `artifact_kind` 明确为 `whole_model_export_plan_not_executable_program`：完整
 逐层 cmd128 program 尚未接通，不能把该规划产物当作已经可执行的整模型固件。
@@ -346,7 +350,7 @@ Qwen3-0.6B 的完整 next-token 参考工作可通过 `make qwen3-int8-test` 运
 
 | bit | 字段 | 说明 |
 |---:|---|---|
-| 127:122 | `opcode` | 6-bit 操作码字段；定义 0～47（31 保留为非法） |
+| 127:122 | `opcode` | 6-bit 操作码字段；定义 0～53（31 保留为非法） |
 | 121:112 | `command_id` | 10-bit，范围 0～1023 |
 | 111:104 | `wait_event0` | 等待事件 ID，`0xFF` 表示不等待 |
 | 103:96 | `wait_event1` | 第二个等待事件 ID |
@@ -367,7 +371,7 @@ ID 的新生产者。高层编译器会生成满足这一顺序要求的批次�
 
 ## 3. 操作码
 
-`opcode` 字段宽度为 6 bit。当前定义数值 0～52；53～63 未定义，汇编器、
+`opcode` 字段宽度为 6 bit。当前定义数值 0～53；54～63 未定义，汇编器、
 驱动和硬件均应拒绝。
 
 | 数值 | 名称 | 状态 |
@@ -425,6 +429,7 @@ ID 的新生产者。高层编译器会生成满足这一顺序要求的批次�
 | 50 | DYNAMIC_A8 | P0，外部描述符 per-token dynamic A8 |
 | 51 | FP32_MUL_SCALE | P0，无目的读取的 Matrix 尾处理缩放 |
 | 52 | EVENT_REARM_RANGE | P0，批量更新从 0 开始的稠密 Event 池 |
+| 53 | CONTEXT_GUARD | P0，仅由 Program Sequencer 消费；按运行时 position/valid-token 跳过静态命令块 |
 
 DMA_GATHER_ND 和 DMA_SCATTER_ND 共用紧凑 payload：一个全局地址引用、L1
 UINT32 索引表、一个 L1 连续区、块数和每块字节数。Gather 按

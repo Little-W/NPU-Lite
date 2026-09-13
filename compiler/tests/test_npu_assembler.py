@@ -85,9 +85,9 @@ class CommandTests(unittest.TestCase):
             )),
             16,
         )
-        with self.assertRaisesRegex(npu_assembler.CompileError, "0..52"):
+        with self.assertRaisesRegex(npu_assembler.CompileError, "0..53"):
             npu_assembler.encode_command128(
-                0, 1, 53, 1, 0, 0, "none", "none", "none"
+                0, 1, 54, 1, 0, 0, "none", "none", "none"
             )
         self.assertEqual(
             len(npu_assembler.encode_command128(
@@ -763,19 +763,56 @@ class AssemblerTests(unittest.TestCase):
                     "name": "kv_7",
                     "engine": "control",
                     "opcode": "SET_KV_WINDOW",
-                    "fields": {"control": {"kv_window": 7}},
+                    "fields": {"control": {"kv_window": 0xA7}},
                 }
             ],
         }
         operations, _commands = npu_assembler.compile_document(document)
         low, high = struct.unpack("<QQ", operations[0].command)
         self.assertEqual(low, 0)
-        self.assertEqual((high >> 12) & 0xF, 7)
+        self.assertEqual((high >> 8) & 0xFF, 0xA7)
         self.assertEqual((high >> 58) & 0x3F, 46)
         document["operations"][0]["signal_event"] = 3
         with self.assertRaisesRegex(
             npu_assembler.CompileError, "cannot carry wait or signal"
         ):
+            npu_assembler.compile_document(document)
+
+    def test_context_guard_encodes_program_sequencer_predicate(self) -> None:
+        document = {
+            "schema_version": 1,
+            "target": {"command_format": npu_assembler.COMMAND_FORMAT},
+            "tensors": {},
+            "operations": [
+                {
+                    "name": "skip_inactive_attention_tile",
+                    "engine": "control",
+                    "opcode": "CONTEXT_GUARD",
+                    "fields": {
+                        "control": {
+                            "predicate": "valid_tokens_le",
+                            "compare_value": 255,
+                            "skip_commands": 317,
+                        }
+                    },
+                }
+            ],
+        }
+        operations, _commands = npu_assembler.compile_document(document)
+        low, high = struct.unpack("<QQ", operations[0].command)
+        self.assertEqual((high >> 58) & 0x3F, 53)
+        self.assertEqual((high >> 14) & 0x3, 0)
+        self.assertEqual((low >> 48) & 0xFFFF, 317)
+        self.assertEqual(low & 0xFFFFFFFF, 255)
+        document["operations"][0]["signal_event"] = 1
+        with self.assertRaisesRegex(
+            npu_assembler.CompileError, "cannot carry wait or signal"
+        ):
+            npu_assembler.compile_document(document)
+
+        document["operations"][0].pop("signal_event")
+        document["operations"][0]["fields"]["control"]["skip_commands"] = 0
+        with self.assertRaisesRegex(npu_assembler.CompileError, "outside 1..65535"):
             npu_assembler.compile_document(document)
 
     def test_event_id_reuse_requires_rearm(self) -> None:

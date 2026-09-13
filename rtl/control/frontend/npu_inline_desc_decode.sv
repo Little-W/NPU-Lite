@@ -495,10 +495,10 @@ module npu_inline_desc_decode (
 
       6'd46: begin
         desc_flat_o[31:16] = 16'd64;
-        desc_flat_o[320 +: 64] = {60'd0, payload[79:76]};
+        desc_flat_o[320 +: 64] = {56'd0, payload[79:72]};
         valid_o = valid_o &&
           (cmd_i[111:88] == 24'hff_ffff) &&
-          (payload[75:0] == 76'd0);
+          (payload[71:0] == 72'd0);
       end
 
       6'd5, 6'd6: begin

@@ -36,6 +36,10 @@ OPCODES = {
         "SET_WEIGHT_WINDOW": 0x05,
         "SET_KV_WINDOW": 0x06,
         "EVENT_REARM_RANGE": 0x08,
+        # Consumed by the program sequencer before the command frontend.  It
+        # conditionally discards the following cmd128 records using the
+        # launch-time position/valid-token context.
+        "CONTEXT_GUARD": 0x09,
     },
     "dma": {
         "COPY_1D": 0x20,
@@ -151,6 +155,7 @@ _OPCODE_NAMES = (
     ("complex", "DYNAMIC_A8"),
     ("complex", "FP32_MUL_SCALE"),
     ("control", "EVENT_REARM_RANGE"),
+    ("control", "CONTEXT_GUARD"),
 )
 OPCODE_FIELDS = {
     pair: opcode for opcode, pair in enumerate(_OPCODE_NAMES)
@@ -696,22 +701,60 @@ def encode_control_payload(
     opcode_name: str, fields: Mapping[str, Any], location: str
 ) -> int:
     payload = 0
+    if opcode_name == "CONTEXT_GUARD":
+        predicate_names = {
+            "valid_tokens_le": 0,
+            "position_ne": 1,
+            "position_lt": 2,
+            "position_ge": 3,
+        }
+        predicate_value = fields.get("predicate")
+        if not isinstance(predicate_value, str) or predicate_value not in predicate_names:
+            raise fail(
+                f"{location}.predicate",
+                "use valid_tokens_le, position_ne, position_lt, or position_ge",
+            )
+        compare_value = parse_int(
+            fields.get("compare_value"),
+            f"{location}.compare_value", 0, 0xFFFFFFFF,
+        )
+        skip_commands = parse_int(
+            fields.get("skip_commands"),
+            f"{location}.skip_commands", 1, 0xFFFF,
+        )
+        unknown = set(fields) - {"predicate", "compare_value", "skip_commands"}
+        if unknown:
+            field = sorted(unknown)[0]
+            raise fail(f"{location}.{field}", "is not used by CONTEXT_GUARD")
+        payload = pack_field(
+            payload, predicate_names[predicate_value], 78, 2,
+            f"{location}.predicate",
+        )
+        payload = pack_field(
+            payload, skip_commands, 48, 16, f"{location}.skip_commands"
+        )
+        return pack_field(
+            payload, compare_value, 0, 32, f"{location}.compare_value"
+        )
     if opcode_name in ("SET_WEIGHT_WINDOW", "SET_KV_WINDOW"):
         field_name = (
             "weight_window"
             if opcode_name == "SET_WEIGHT_WINDOW"
             else "kv_window"
         )
+        max_window = 0xF if opcode_name == "SET_WEIGHT_WINDOW" else 0xFF
         window = parse_int(
             fields.get(field_name, 0),
-            f"{location}.{field_name}", 0, 0xF,
+            f"{location}.{field_name}", 0, max_window,
         )
         unknown = set(fields) - {field_name}
         if unknown:
             field = sorted(unknown)[0]
             raise fail(f"{location}.{field}", f"is not used by {opcode_name}")
         return pack_field(
-            payload, window, 76, 4, f"{location}.{field_name}"
+            payload, window, 76 if opcode_name == "SET_WEIGHT_WINDOW" else 72,
+            4 if opcode_name == "SET_WEIGHT_WINDOW" else 8,
+            f"{location}.{field_name}",
         )
     engine_mask = parse_int(
         fields.get("engine_mask", 0), f"{location}.engine_mask", 0, 0xF
@@ -2921,7 +2964,9 @@ def compile_document(
                 wait0 != EVENT_NONE or wait1 != EVENT_NONE or signal != EVENT_NONE
             ):
                 raise fail(location, "NOP cannot carry wait or signal events")
-            if opcode_name in ("SET_WEIGHT_WINDOW", "SET_KV_WINDOW") and (
+            if opcode_name in (
+                "SET_WEIGHT_WINDOW", "SET_KV_WINDOW", "CONTEXT_GUARD"
+            ) and (
                 wait0 != EVENT_NONE or wait1 != EVENT_NONE or signal != EVENT_NONE
             ):
                 raise fail(

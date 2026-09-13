@@ -113,6 +113,7 @@ uint32_t qwen25_full_session_init(qwen25_full_session_t *session,
 
     if (session == NULL || package_cpu == NULL || platform == NULL ||
         platform->configure_session == NULL || platform->write_l1_u32 == NULL ||
+        platform->set_program_context == NULL ||
         platform->launch_and_wait == NULL ||
         platform->read_l1_u32 == NULL || platform->uart_token == NULL ||
         platform->read_pe_counters == NULL ||
@@ -128,6 +129,10 @@ uint32_t qwen25_full_session_init(qwen25_full_session_t *session,
         header->position_record_bytes != QWEN25_FULL_POSITION_RECORD_BYTES ||
         header->position_count == 0u || header->first_position != 0u ||
         header->kv_capacity_tokens == 0u ||
+        header->kv_capacity_tokens >
+            QWEN25_FULL_HARDWARE_CONTEXT_MAX_TOKENS ||
+        header->position_count >
+            QWEN25_FULL_HARDWARE_CONTEXT_MAX_TOKENS ||
         header->vocabulary_size == 0u || header->layer_count == 0u ||
         header->kv_head_count == 0u || header->head_dim == 0u ||
         header->kv_element_bytes == 0u || header->kv_token_stride_bytes == 0u ||
@@ -226,6 +231,11 @@ uint32_t qwen25_full_run_token(qwen25_full_session_t *session,
     }
     if (session->platform.write_l1_u32(
             session->platform.context, header->input_token_l1, input_token) != 0u) {
+        return QWEN25_FULL_EDEVICE;
+    }
+    if (session->platform.set_program_context(
+            session->platform.context, session->absolute_position,
+            record.valid_tokens) != 0u) {
         return QWEN25_FULL_EDEVICE;
     }
     if (session->platform.launch_and_wait(

@@ -27,6 +27,8 @@ module npu_program_sequencer #(
   input  logic        clear_i,
   input  logic [47:0] program_addr_i,
   input  logic [31:0] command_count_i,
+  input  logic [31:0] runtime_position_i,
+  input  logic [31:0] runtime_valid_tokens_i,
 
   output logic        busy_o,
   output logic        done_o,
@@ -76,6 +78,7 @@ module npu_program_sequencer #(
     SEQ_WAIT_SLOT,
     SEQ_WAIT_BARRIER_BEFORE,
     SEQ_WAIT_BARRIER_AFTER,
+    SEQ_SKIP_COMMANDS,
     SEQ_WAIT_DRAIN
   } sequencer_state_e;
 
@@ -97,6 +100,8 @@ module npu_program_sequencer #(
   logic [31:0] fetched_count_q;
   logic [31:0] submitted_count_q;
   logic [31:0] completed_count_q;
+  logic [31:0] processed_count_q;
+  logic [15:0] skip_remaining_q;
   logic [OUTSTANDING_W-1:0] outstanding_q;
 
   logic [127:0] command_buffer_q [0:BUFFER_COMMANDS-1];
@@ -125,9 +130,14 @@ module npu_program_sequencer #(
   logic [PREFETCH_COUNT_W-1:0] next_fetch_command_count;
   logic [BUFFER_COUNT_W-1:0] free_buffer_slots;
   logic loaded_command_is_barrier;
+  logic loaded_command_is_guard;
+  logic loaded_guard_valid;
+  logic loaded_guard_take;
+  logic [15:0] loaded_guard_skip_count;
   logic fetch_response_fire;
   logic fetch_push;
   logic dispatch_pop;
+  logic sequence_pop;
 
   assign program_last_byte =
     {1'b0, program_addr_i}
@@ -201,6 +211,33 @@ module npu_program_sequencer #(
     && (cmd_rsp_data_i[63:28] == 0);
   assign dispatch_pop = command_response_success;
 
+  assign loaded_command_is_guard =
+    command_buffer_q[buffer_read_ptr_q][127:122] ==
+      NPU_CMD_FIELD_CONTEXT_GUARD;
+  assign loaded_guard_skip_count =
+    command_buffer_q[buffer_read_ptr_q][63:48];
+  assign loaded_guard_valid =
+    (loaded_guard_skip_count != 0) &&
+    (command_buffer_q[buffer_read_ptr_q][77:64] == 0) &&
+    (command_buffer_q[buffer_read_ptr_q][47:32] == 0) &&
+    (command_buffer_q[buffer_read_ptr_q][87:80] == 8'h01) &&
+    (command_buffer_q[buffer_read_ptr_q][111:88] == 24'hff_ffff);
+  always_comb begin
+    unique case (command_buffer_q[buffer_read_ptr_q][79:78])
+      2'd0: loaded_guard_take = runtime_valid_tokens_i <=
+                                command_buffer_q[buffer_read_ptr_q][31:0];
+      2'd1: loaded_guard_take = runtime_position_i !=
+                                command_buffer_q[buffer_read_ptr_q][31:0];
+      2'd2: loaded_guard_take = runtime_position_i <
+                                command_buffer_q[buffer_read_ptr_q][31:0];
+      default: loaded_guard_take = runtime_position_i >=
+                                   command_buffer_q[buffer_read_ptr_q][31:0];
+    endcase
+  end
+  assign sequence_pop = dispatch_pop ||
+    ((state_q == SEQ_LOAD_COMMAND) && loaded_command_is_guard) ||
+    ((state_q == SEQ_SKIP_COMMANDS) && (buffer_count_q != 0));
+
   assign loaded_command_is_barrier =
     (npu_cmd_engine(command_buffer_q[buffer_read_ptr_q]) ==
      NPU_ENGINE_CONTROL) &&
@@ -249,6 +286,8 @@ module npu_program_sequencer #(
       fetched_count_q <= 32'd0;
       submitted_count_q <= 32'd0;
       completed_count_q <= 32'd0;
+      processed_count_q <= 32'd0;
+      skip_remaining_q <= 16'd0;
       outstanding_q <= '0;
       buffer_write_ptr_q <= '0;
       buffer_read_ptr_q <= '0;
@@ -277,6 +316,8 @@ module npu_program_sequencer #(
         fetched_count_q <= 32'd0;
         submitted_count_q <= 32'd0;
         completed_count_q <= 32'd0;
+        processed_count_q <= 32'd0;
+        skip_remaining_q <= 16'd0;
         outstanding_q <= '0;
         buffer_write_ptr_q <= '0;
         buffer_read_ptr_q <= '0;
@@ -330,7 +371,7 @@ module npu_program_sequencer #(
         outstanding_q <= outstanding_after_events[OUTSTANDING_W-1:0];
         ack_pending_q <= ack_pending_after_events;
 
-        unique case ({fetch_push, dispatch_pop})
+        unique case ({fetch_push, sequence_pop})
           2'b10: buffer_count_q <= buffer_count_q + 1'b1;
           2'b01: buffer_count_q <= buffer_count_q - 1'b1;
           default: buffer_count_q <= buffer_count_q;
@@ -425,20 +466,44 @@ module npu_program_sequencer #(
               state_q <= SEQ_WAIT_DRAIN;
             end else if (buffer_count_q != 0) begin
               state_q <= SEQ_LOAD_COMMAND;
-            end else if (submitted_count_q == total_count_q) begin
+            end else if (processed_count_q == total_count_q) begin
               state_q <= SEQ_WAIT_DRAIN;
             end
           end
           SEQ_LOAD_COMMAND: begin
-            command_low_q <= command_buffer_q[buffer_read_ptr_q][63:0];
-            command_high_q <= command_buffer_q[buffer_read_ptr_q][127:64];
-            barrier_command_q <= loaded_command_is_barrier;
-            if (loaded_command_is_barrier &&
-                ((outstanding_after_events != 0) ||
-                 ack_pending_after_events))
-              state_q <= SEQ_WAIT_BARRIER_BEFORE;
-            else
-              state_q <= SEQ_SEND_LOW;
+            if (loaded_command_is_guard) begin
+              processed_count_q <= processed_count_q + 1'b1;
+              if (buffer_read_ptr_q == BUFFER_PTR_W'(BUFFER_COMMANDS - 1))
+                buffer_read_ptr_q <= '0;
+              else
+                buffer_read_ptr_q <= buffer_read_ptr_q + 1'b1;
+              if (!loaded_guard_valid ||
+                  (32'(loaded_guard_skip_count) >
+                   (total_count_q - processed_count_q - 1'b1))) begin
+                error_q <= 1'b1;
+                if (!error_q)
+                  error_status_q <= NPU_STATUS_BAD_DESC;
+                halted_q <= 1'b1;
+                state_q <= SEQ_WAIT_DRAIN;
+              end else if (loaded_guard_take) begin
+                skip_remaining_q <= loaded_guard_skip_count;
+                state_q <= SEQ_SKIP_COMMANDS;
+              end else if (processed_count_q + 1'b1 == total_count_q) begin
+                state_q <= SEQ_WAIT_DRAIN;
+              end else begin
+                state_q <= SEQ_WAIT_COMMAND;
+              end
+            end else begin
+              command_low_q <= command_buffer_q[buffer_read_ptr_q][63:0];
+              command_high_q <= command_buffer_q[buffer_read_ptr_q][127:64];
+              barrier_command_q <= loaded_command_is_barrier;
+              if (loaded_command_is_barrier &&
+                  ((outstanding_after_events != 0) ||
+                   ack_pending_after_events))
+                state_q <= SEQ_WAIT_BARRIER_BEFORE;
+              else
+                state_q <= SEQ_SEND_LOW;
+            end
           end
           SEQ_WAIT_BARRIER_BEFORE: begin
             if (halted_q)
@@ -467,13 +532,14 @@ module npu_program_sequencer #(
                 state_q <= SEQ_WAIT_DRAIN;
               end else begin
                 submitted_count_q <= submitted_count_q + 1'b1;
+                processed_count_q <= processed_count_q + 1'b1;
                 if (buffer_read_ptr_q == BUFFER_PTR_W'(BUFFER_COMMANDS - 1))
                   buffer_read_ptr_q <= '0;
                 else
                   buffer_read_ptr_q <= buffer_read_ptr_q + 1'b1;
                 if (barrier_command_q)
                   state_q <= SEQ_WAIT_BARRIER_AFTER;
-                else if (submitted_count_q + 1'b1 == total_count_q)
+                else if (processed_count_q + 1'b1 == total_count_q)
                   state_q <= SEQ_WAIT_DRAIN;
                 else if (outstanding_after_events >=
                          (OUTSTANDING_W + 1)'(MAX_OUTSTANDING))
@@ -495,10 +561,28 @@ module npu_program_sequencer #(
               state_q <= SEQ_WAIT_DRAIN;
             else if ((outstanding_after_events == 0) &&
                      !ack_pending_after_events) begin
-              if (submitted_count_q == total_count_q)
+              if (processed_count_q == total_count_q)
                 state_q <= SEQ_WAIT_DRAIN;
               else
                 state_q <= SEQ_WAIT_COMMAND;
+            end
+          end
+          SEQ_SKIP_COMMANDS: begin
+            if (halted_q) begin
+              state_q <= SEQ_WAIT_DRAIN;
+            end else if (buffer_count_q != 0) begin
+              processed_count_q <= processed_count_q + 1'b1;
+              if (buffer_read_ptr_q == BUFFER_PTR_W'(BUFFER_COMMANDS - 1))
+                buffer_read_ptr_q <= '0;
+              else
+                buffer_read_ptr_q <= buffer_read_ptr_q + 1'b1;
+              skip_remaining_q <= skip_remaining_q - 1'b1;
+              if (skip_remaining_q == 1) begin
+                if (processed_count_q + 1'b1 == total_count_q)
+                  state_q <= SEQ_WAIT_DRAIN;
+                else
+                  state_q <= SEQ_WAIT_COMMAND;
+              end
             end
           end
           SEQ_WAIT_DRAIN: begin

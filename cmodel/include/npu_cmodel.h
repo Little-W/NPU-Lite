@@ -30,6 +30,8 @@ extern "C" {
 #define NPU_REF_DMA_MAX_BURST_BEATS 256u
 #define NPU_REF_L1_STARVE_LIMIT 64u
 #define NPU_REF_CME_SCRATCH_ELEMS 4096u
+#define NPU_PROGRAM_CONTEXT_MAX_TOKENS 262144u
+#define NPU_CMD_FIELD_CONTEXT_GUARD 53u
 
 #define NPU_MAX_TASKS 32u
 #define NPU_EVENT_NUM 255u
@@ -1016,6 +1018,18 @@ void npu_model_step(npu_model_t *model, uint64_t cycles);
 uint64_t npu_model_step_to_event(npu_model_t *model,
                                  uint64_t max_cycles);
 npu_status_t npu_model_run(npu_model_t *model, uint64_t max_cycles);
+/* Decode the sequencer-only CONTEXT_GUARD cmd128 pseudo-command.  A normal
+ * hardware command returns SUCCESS with is_guard=0.  A valid guard returns
+ * is_guard=1 and supplies its predicate result plus the following command
+ * count to skip. */
+npu_status_t npu_program_context_guard_decode(
+    uint64_t command_low,
+    uint64_t command_high,
+    uint32_t position,
+    uint32_t valid_tokens,
+    uint8_t *is_guard,
+    uint8_t *take_guard,
+    uint16_t *skip_commands);
 /*
  * Execute one already-submitted MATRIX_MQR4_GEMM task immediately through
  * the decoded task slot.  This functional integration path advances the

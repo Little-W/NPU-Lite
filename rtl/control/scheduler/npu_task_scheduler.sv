@@ -139,7 +139,7 @@ module npu_task_scheduler #(
   logic [11:0]   task_command_id_q   [TASK_SLOTS];
   logic [3:0]    task_engine_q       [TASK_SLOTS];
   logic [7:0]    task_opcode_q       [TASK_SLOTS];
-  logic [3:0]    task_control_window_q [TASK_SLOTS];
+  logic [7:0]    task_control_window_q [TASK_SLOTS];
   logic [4:0]    task_header_flags_q [TASK_SLOTS];
   logic [11:0]   task_wait0_q        [TASK_SLOTS];
   logic [11:0]   task_wait1_q        [TASK_SLOTS];
@@ -325,7 +325,7 @@ module npu_task_scheduler #(
   logic [COMPLEX_DISPATCH_DESC_W-1:0] complex_dispatch_desc_q;
   logic [127:0] dispatch_decode_cmd;
   logic [3:0] weight_window_q;
-  logic [3:0] kv_window_q;
+  logic [7:0] kv_window_q;
   logic [47:0] effective_weight_base;
   logic [47:0] effective_kv_base;
   /*
@@ -593,7 +593,7 @@ module npu_task_scheduler #(
   assign effective_weight_base =
     weight_base_i + {20'd0, weight_window_q, 24'd0};
   assign effective_kv_base =
-    kv_base_i + {20'd0, kv_window_q, 24'd0};
+    kv_base_i + {16'd0, kv_window_q, 24'd0};
 
   npu_inline_desc_decode u_shared_decode (
     .cmd_i(dispatch_decode_cmd),
@@ -2315,13 +2315,13 @@ module npu_task_scheduler #(
     end else if (control_exec_task_valid &&
                  (task_opcode_q[control_exec_slot_q] ==
                   NPU_OPCODE_SET_WEIGHT_WINDOW)) begin
-      weight_window_q <= task_control_window_q[control_exec_slot_q];
+      weight_window_q <= task_control_window_q[control_exec_slot_q][3:0];
     end
   end
 
   always_ff @(posedge clk_i or negedge reset_n) begin
     if (!reset_n || abort_i) begin
-      kv_window_q <= 4'd0;
+      kv_window_q <= 8'd0;
     end else if (control_exec_task_valid &&
                  (task_opcode_q[control_exec_slot_q] ==
                   NPU_OPCODE_SET_KV_WINDOW)) begin
@@ -2404,7 +2404,7 @@ module npu_task_scheduler #(
         task_command_id_q[slot]   <= 12'd0;
         task_engine_q[slot]       <= 4'd0;
         task_opcode_q[slot]       <= 8'd0;
-        task_control_window_q[slot] <= 4'd0;
+        task_control_window_q[slot] <= 8'd0;
         task_header_flags_q[slot] <= 5'd0;
         task_wait0_q[slot]        <= NPU_EVENT_NONE;
         task_wait1_q[slot]        <= NPU_EVENT_NONE;
@@ -2728,7 +2728,8 @@ module npu_task_scheduler #(
         task_engine_q[cmd_admit_slot_q] <= cmd_admit_engine_q;
         task_opcode_q[cmd_admit_slot_q] <= cmd_admit_opcode_q;
         task_control_window_q[cmd_admit_slot_q] <=
-          cmd_admit_cmd_q[79:76];
+          (cmd_admit_opcode_q == NPU_OPCODE_SET_KV_WINDOW)
+            ? cmd_admit_cmd_q[79:72] : {4'd0, cmd_admit_cmd_q[79:76]};
         task_header_flags_q[cmd_admit_slot_q] <=
           cmd_admit_header_flags_q |
           {1'b0, cmd_admit_cmd_q[75], 3'd0};

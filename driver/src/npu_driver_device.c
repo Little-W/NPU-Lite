@@ -385,6 +385,21 @@ int npu_drv_program_launch(npu_driver_t *driver,
         driver, NPU_DRV_REG_PROGRAM_CONTROL, NPU_DRV_PROGRAM_START);
 }
 
+int npu_drv_program_context_set(npu_driver_t *driver,
+                                uint32_t position,
+                                uint32_t valid_tokens)
+{
+    uint64_t context;
+
+    if (driver == (npu_driver_t *)0 || valid_tokens == 0u ||
+        valid_tokens > NPU_DRV_PROGRAM_CONTEXT_MAX_TOKENS ||
+        position < valid_tokens - 1u) {
+        return NPU_DRV_EINVAL;
+    }
+    context = ((uint64_t)valid_tokens << 32u) | position;
+    return npu_drv_reg_write(driver, NPU_DRV_REG_PROGRAM_CONTEXT, context);
+}
+
 int npu_drv_program_status(npu_driver_t *driver,
                            npu_drv_program_status_t *status)
 {

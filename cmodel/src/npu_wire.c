@@ -807,7 +807,8 @@ static npu_status_t npu_wire_decode_control(
             !npu_wire_event_is_none(cmd->signal_event) ||
             request->desc.control.join_mode != 0u ||
             request->desc.control.engine_mask != 0u ||
-            request->desc.control.address_window > 15u) {
+            (cmd->opcode == NPU_CTRL_SET_WEIGHT_WINDOW &&
+             request->desc.control.address_window > 15u)) {
             return NPU_STATUS_BAD_DESC;
         }
     } else {
@@ -3508,4 +3509,48 @@ npu_status_t npu_wire_decode_task(const uint8_t *cmd_wire,
     }
     return npu_wire_decode_descriptor(&cmd, desc_wire, desc_wire_bytes,
                                       limits, request, meta);
+}
+
+npu_status_t npu_program_context_guard_decode(
+    uint64_t command_low,
+    uint64_t command_high,
+    uint32_t position,
+    uint32_t valid_tokens,
+    uint8_t *is_guard,
+    uint8_t *take_guard,
+    uint16_t *skip_commands)
+{
+    uint8_t field;
+    uint8_t predicate;
+    uint16_t skip;
+    uint32_t compare;
+
+    if (is_guard == (uint8_t *)0 || take_guard == (uint8_t *)0 ||
+        skip_commands == (uint16_t *)0 || valid_tokens == 0u ||
+        valid_tokens > NPU_PROGRAM_CONTEXT_MAX_TOKENS ||
+        position < valid_tokens - 1u) {
+        return NPU_STATUS_BAD_DESC;
+    }
+    *is_guard = 0u;
+    *take_guard = 0u;
+    *skip_commands = 0u;
+    field = (uint8_t)((command_high >> 58u) & UINT64_C(0x3f));
+    if (field != NPU_CMD_FIELD_CONTEXT_GUARD) return NPU_STATUS_SUCCESS;
+
+    predicate = (uint8_t)((command_high >> 14u) & UINT64_C(0x3));
+    skip = (uint16_t)(command_low >> 48u);
+    compare = (uint32_t)command_low;
+    if (skip == 0u || ((command_low >> 32u) & UINT64_C(0xffff)) != 0u ||
+        (command_high & UINT64_C(0x3fff)) != 0u ||
+        ((command_high >> 16u) & UINT64_C(0xff)) != UINT64_C(0x01) ||
+        ((command_high >> 24u) & UINT64_C(0xffffff)) != UINT64_C(0xffffff)) {
+        return NPU_STATUS_BAD_DESC;
+    }
+    *is_guard = 1u;
+    *skip_commands = skip;
+    if (predicate == 0u) *take_guard = valid_tokens <= compare;
+    else if (predicate == 1u) *take_guard = position != compare;
+    else if (predicate == 2u) *take_guard = position < compare;
+    else *take_guard = position >= compare;
+    return NPU_STATUS_SUCCESS;
 }

@@ -78,6 +78,8 @@ extern "C" {
 #define NPU_DRV_REG_PROGRAM_STATUS UINT32_C(0x0318)
 #define NPU_DRV_REG_PROGRAM_SUBMITTED UINT32_C(0x0320)
 #define NPU_DRV_REG_PROGRAM_COMPLETED UINT32_C(0x0328)
+#define NPU_DRV_REG_PROGRAM_CONTEXT UINT32_C(0x0330)
+#define NPU_DRV_PROGRAM_CONTEXT_MAX_TOKENS UINT32_C(262144)
 
 #define NPU_DRV_ISA_DMA_GATHER_ND (UINT64_C(1) << 0u)
 #define NPU_DRV_ISA_VROPE (UINT64_C(1) << 1u)
@@ -91,6 +93,7 @@ extern "C" {
 #define NPU_DRV_ISA_EXTERNAL_DESC_256 (UINT64_C(1) << 7u)
 #define NPU_DRV_ISA_MQR4_V2 (UINT64_C(1) << 8u)
 #define NPU_DRV_ISA_DYNAMIC_A8 (UINT64_C(1) << 9u)
+#define NPU_DRV_ISA_PROGRAM_CONTEXT_GUARD (UINT64_C(1) << 10u)
 
 #define NPU_DRV_CORE_START UINT64_C(0x1)
 #define NPU_DRV_CORE_STOP UINT64_C(0x2)
@@ -949,6 +952,9 @@ int npu_drv_fault_clear(npu_driver_t *driver);
 int npu_drv_program_launch(npu_driver_t *driver,
                            uint64_t program_physical_address,
                            uint32_t command_count);
+int npu_drv_program_context_set(npu_driver_t *driver,
+                                uint32_t position,
+                                uint32_t valid_tokens);
 int npu_drv_program_status(npu_driver_t *driver,
                            npu_drv_program_status_t *status);
 int npu_drv_program_wait(npu_driver_t *driver,

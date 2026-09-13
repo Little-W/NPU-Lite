@@ -403,6 +403,32 @@ static int inline_test_control(npu_model_t *model,
     TEST_CHECK(request.desc.control.join_mode == 0u);
 
     (void)memset(payload, 0, sizeof(payload));
+    inline_payload_set(payload, 72u, 8u, 0xa7u);
+    cmd = inline_command(
+        payload, 2u, NPU_ENGINE_CONTROL,
+        NPU_CTRL_SET_KV_WINDOW, NPU_DTYPE_INT8);
+    inline_wire(&cmd, wire, &low, &high);
+    TEST_CHECK_STATUS(
+        npu_wire_decode_task(
+            wire, sizeof(wire), (const uint8_t *)0, 0u,
+            limits, &request, &meta),
+        NPU_STATUS_SUCCESS);
+    TEST_CHECK(request.desc.control.address_window == 0xa7u);
+
+    (void)memset(payload, 0, sizeof(payload));
+    inline_payload_set(payload, 72u, 8u, 0xffu);
+    cmd = inline_command(
+        payload, 2u, NPU_ENGINE_CONTROL,
+        NPU_CTRL_SET_KV_WINDOW, NPU_DTYPE_INT8);
+    inline_wire(&cmd, wire, &low, &high);
+    TEST_CHECK_STATUS(
+        npu_wire_decode_task(
+            wire, sizeof(wire), (const uint8_t *)0, 0u,
+            limits, &request, &meta),
+        NPU_STATUS_SUCCESS);
+    TEST_CHECK(request.desc.control.address_window == 0xffu);
+
+    (void)memset(payload, 0, sizeof(payload));
     for (uint8_t event_id = 0u; event_id < 4u; event_id++) {
         TEST_CHECK_STATUS(
             npu_event_reserve(model, event_id, 0u,
@@ -3260,6 +3286,44 @@ static int inline_test_ts_without_dfu(void)
     return 0;
 }
 
+static int inline_test_context_guard(void)
+{
+    uint64_t low;
+    uint64_t high;
+    uint8_t is_guard;
+    uint8_t take;
+    uint16_t skip;
+
+    low = UINT64_C(17) | (UINT64_C(3) << 48u);
+    high = ((uint64_t)NPU_CMD_FIELD_CONTEXT_GUARD << 58u) |
+           (UINT64_C(1) << 16u) | (UINT64_C(0xffffff) << 24u);
+    TEST_CHECK_STATUS(npu_program_context_guard_decode(
+        low, high, 16u, 17u, &is_guard, &take, &skip), NPU_STATUS_SUCCESS);
+    TEST_CHECK(is_guard == 1u && take == 1u && skip == 3u);
+    TEST_CHECK_STATUS(npu_program_context_guard_decode(
+        low, high, 17u, 18u, &is_guard, &take, &skip), NPU_STATUS_SUCCESS);
+    TEST_CHECK(take == 0u);
+    high &= ~(UINT64_C(3) << 14u);
+    high |= UINT64_C(1) << 14u;
+    TEST_CHECK_STATUS(npu_program_context_guard_decode(
+        low, high, 17u, 18u, &is_guard, &take, &skip), NPU_STATUS_SUCCESS);
+    TEST_CHECK(take == 0u);
+    TEST_CHECK_STATUS(npu_program_context_guard_decode(
+        low, high, 18u, 18u, &is_guard, &take, &skip), NPU_STATUS_SUCCESS);
+    TEST_CHECK(take == 1u);
+    TEST_CHECK_STATUS(npu_program_context_guard_decode(
+        0u, 0u, 262143u, 262144u, &is_guard, &take, &skip),
+        NPU_STATUS_SUCCESS);
+    TEST_CHECK(is_guard == 0u && take == 0u && skip == 0u);
+    TEST_CHECK_STATUS(npu_program_context_guard_decode(
+        low & ~(UINT64_C(0xffff) << 48u), high, 17u, 18u,
+        &is_guard, &take, &skip), NPU_STATUS_BAD_DESC);
+    TEST_CHECK_STATUS(npu_program_context_guard_decode(
+        low, high, 262144u, 262145u, &is_guard, &take, &skip),
+        NPU_STATUS_BAD_DESC);
+    return 0;
+}
+
 int test_inline(void)
 {
     npu_config_t config;
@@ -3287,6 +3351,10 @@ int test_inline(void)
         return line;
     }
     line = inline_test_control(&model, &limits);
+    if (line != 0) {
+        return line;
+    }
+    line = inline_test_context_guard();
     if (line != 0) {
         return line;
     }

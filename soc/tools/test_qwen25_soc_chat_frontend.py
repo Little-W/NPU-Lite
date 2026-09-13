@@ -5,6 +5,9 @@ from pathlib import Path
 
 from soc.tools.qwen25_soc_chat_frontend import (
     ConversationState,
+    DEFAULT_CONTEXT_TOKENS,
+    HARDWARE_CONTEXT_MAX_TOKENS,
+    build_parser,
     SocChatError,
     parse_integer_fields,
     inspect_q25ful1,
@@ -21,6 +24,15 @@ class _Tokenizer:
 
 
 class ConversationStateTest(unittest.TestCase):
+    def test_context_contract_uses_32k_default_and_256k_hardware_limit(self):
+        self.assertEqual(DEFAULT_CONTEXT_TOKENS, 32768)
+        self.assertEqual(HARDWARE_CONTEXT_MAX_TOKENS, 262144)
+        parser = build_parser()
+        parsed = parser.parse_args(
+            ["--simulator", "sim", "--package", "model", "--tokenizer", "tok"]
+        )
+        self.assertEqual(parsed.max_context_tokens, 32768)
+
     def test_next_turn_starts_at_unconsumed_terminal_token(self):
         tokenizer = _Tokenizer([[1, 2, 3], [1, 2, 3, 40, 41, 4, 5]])
         state = ConversationState("system")
@@ -66,6 +78,15 @@ class ConversationStateTest(unittest.TestCase):
                 struct.pack("<8s4I", b"Q25FUL1\0", 1, 256, 64, 32)
             )
             self.assertEqual(inspect_q25ful1(package), 32)
+
+    def test_package_preflight_rejects_more_than_256k_positions(self):
+        with tempfile.TemporaryDirectory() as directory:
+            package = Path(directory) / "too-large.bin"
+            package.write_bytes(
+                struct.pack("<8s4I", b"Q25FUL1\0", 1, 256, 64, 262145)
+            )
+            with self.assertRaisesRegex(SocChatError, "exceeds 262144"):
+                inspect_q25ful1(package)
 
 
 if __name__ == "__main__":

@@ -33,6 +33,8 @@ ERROR_PREFIXES = (
 TOKEN_RE = re.compile(r"(?:^| )token=(\d+)(?: |$)")
 INTEGER_FIELD_RE = re.compile(r"\b([a-z_]+)=(\d+)\b")
 Q25FUL1_MAGIC = b"Q25FUL1\0"
+HARDWARE_CONTEXT_MAX_TOKENS = 262_144
+DEFAULT_CONTEXT_TOKENS = 32_768
 
 
 class SocChatError(RuntimeError):
@@ -72,6 +74,10 @@ def inspect_q25ful1(path: Path) -> int:
         raise SocChatError(
             f"package contains only {position_count} position program; "
             "a ChatML prompt requires a multi-position Q25FUL1 package"
+        )
+    if position_count > HARDWARE_CONTEXT_MAX_TOKENS:
+        raise SocChatError(
+            f"package position count exceeds {HARDWARE_CONTEXT_MAX_TOKENS}"
         )
     return position_count
 
@@ -233,7 +239,9 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--package", type=Path, required=True)
     parser.add_argument("--tokenizer", type=Path, required=True)
     parser.add_argument("--max-new-tokens", type=int, default=512)
-    parser.add_argument("--max-context-tokens", type=int, default=1129)
+    parser.add_argument(
+        "--max-context-tokens", type=int, default=DEFAULT_CONTEXT_TOKENS
+    )
     parser.add_argument(
         "--system-prompt",
         default="You are Qwen, created by Alibaba Cloud. You are a helpful assistant.",
@@ -250,8 +258,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     if not 1 <= args.max_new_tokens <= 4096:
         raise SocChatError("--max-new-tokens must be in 1..4096")
-    if not 1 <= args.max_context_tokens <= 4096:
-        raise SocChatError("--max-context-tokens must be in 1..4096")
+    if not 1 <= args.max_context_tokens <= HARDWARE_CONTEXT_MAX_TOKENS:
+        raise SocChatError(
+            "--max-context-tokens must be in "
+            f"1..{HARDWARE_CONTEXT_MAX_TOKENS}"
+        )
     for path, label in (
         (args.simulator, "simulator"),
         (args.package, "package"),

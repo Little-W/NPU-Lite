@@ -118,6 +118,8 @@ QWEN25_LAYERS = 24
 QWEN25_QUERY_HEADS = 14
 QWEN25_KV_HEADS = 2
 QWEN25_HEAD_DIM = 64
+QWEN25_HARDWARE_CONTEXT_MAX_TOKENS = 1 << 18
+QWEN25_DEFAULT_CONTEXT_TOKENS = 1 << 15
 KV_RECORD_BYTES = QWEN25_KV_HEADS * QWEN25_HEAD_DIM * 2
 NORM_PARAMETER_BYTES = 64
 ATTENTION_PARAMETER_BYTES = 3 * 64
@@ -306,7 +308,12 @@ def _layer0_kv_record_indices(
     ABI remains unchanged.
     """
 
-    if position < 0 or capacity <= 0 or not 0 <= layer < QWEN25_LAYERS:
+    if (
+        position < 0
+        or capacity <= 0
+        or capacity > QWEN25_HARDWARE_CONTEXT_MAX_TOKENS
+        or not 0 <= layer < QWEN25_LAYERS
+    ):
         raise Qwen25VerticalSliceError("position, KV capacity or layer is invalid")
     slot = position % capacity
     key = (layer * capacity + slot) * 2
@@ -326,7 +333,12 @@ def kv_history_dma_plan(
     sum and 64-lane numerator, so PV never reloads the same K/V bytes.
     """
 
-    if position < 0 or capacity <= 0 or position >= capacity:
+    if (
+        position < 0
+        or capacity <= 0
+        or capacity > QWEN25_HARDWARE_CONTEXT_MAX_TOKENS
+        or position >= capacity
+    ):
         raise Qwen25VerticalSliceError("KV history position is outside the ring")
     if not 0 <= layer < QWEN25_LAYERS:
         raise Qwen25VerticalSliceError("KV history layer is outside the decoder")

@@ -483,7 +483,8 @@ def _audit_windowed_arefs(
             )
         windows = weight_windows if selector == "weight" else kv_windows
         window = int(windows.get(name, 0))
-        if window < 0 or window >= 16:
+        window_count = 16 if selector == "weight" else 256
+        if window < 0 or window >= window_count:
             raise Qwen25StaticFullTokenError(
                 f"{name} requests an invalid {selector} window {window}"
             )
@@ -512,8 +513,13 @@ def _build_static_parameter_image(
     theta = float(config.get("rope_theta", 0.0))
     if epsilon <= 0.0 or theta <= 0.0:
         raise Qwen25StaticFullTokenError("checkpoint RMSNorm/RoPE config is invalid")
-    if kv_capacity <= 0:
-        raise Qwen25StaticFullTokenError("KV capacity must be positive")
+    if (
+        kv_capacity <= 0
+        or kv_capacity > vertical.QWEN25_HARDWARE_CONTEXT_MAX_TOKENS
+    ):
+        raise Qwen25StaticFullTokenError(
+            "KV capacity must be in 1..262144 tokens"
+        )
     linears = composition["linears"]
     payload = bytearray()
     layouts: list[dict[str, Any]] = []
@@ -2709,9 +2715,14 @@ def build_structural_document(
             mqr4_link.get("soc_descriptor_relocation_integrated", False)
         )
 
-    if position < 0 or position >= kv_capacity:
+    if (
+        kv_capacity <= 0
+        or kv_capacity > vertical.QWEN25_HARDWARE_CONTEXT_MAX_TOKENS
+        or position < 0
+        or position >= kv_capacity
+    ):
         raise Qwen25StaticFullTokenError(
-            "position must address a resident KV-ring slot"
+            "position must address a 1..262144-token KV-ring slot"
         )
     actual_names = [
         item.get("name") if isinstance(item, Mapping) else None

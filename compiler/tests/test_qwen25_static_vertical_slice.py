@@ -127,6 +127,18 @@ class Qwen25StaticVerticalSliceTests(unittest.TestCase):
         with self.assertRaises(Qwen25VerticalSliceError):
             kv_history_dma_plan(1129, 1129, layer=0)
 
+    def test_256k_hardware_context_streams_through_8bit_kv_windows(self) -> None:
+        capacity = 262144
+        token_bytes = 512
+        plan = kv_history_dma_plan(capacity - 1, capacity, layer=23)
+        self.assertEqual(len(plan), 2048)
+        self.assertEqual(plan[0][1], 23 * capacity * token_bytes)
+        self.assertEqual(plan[-1][1], (24 * capacity - 128) * token_bytes)
+        self.assertEqual(sum(item[2] for item in plan), capacity * token_bytes)
+        self.assertLess(plan[-1][1] + plan[-1][2], 1 << 32)
+        with self.assertRaises(Qwen25VerticalSliceError):
+            kv_history_dma_plan(0, capacity + 1, layer=0)
+
     def test_tiled_attention_dependencies_and_dma_lower_bound(self) -> None:
         resident = tiled_attention_schedule(16, 1129, layer=3)
         resident_copies = [item for item in resident if item["opcode"] == "COPY_1D"]
