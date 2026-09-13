@@ -17,6 +17,112 @@ def _sha(path: Path) -> str:
 
 
 class Qwen25StaticNumericSocPackageTests(unittest.TestCase):
+    def test_mixed_weight_image_uses_all_of_selector_two(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            mixed_root = root / "mixed-weight-image"
+            mixed_root.mkdir()
+            embedding = b"E" * 48
+            weights = b"W" * 48
+            parameter_bytes = 24
+            kv_bytes = 3 * 16
+            payloads = {
+                "commands": b"C" * 16,
+                "embedding": embedding,
+                "weights": weights,
+                "parameters_kv": b"P" * parameter_bytes + bytes(kv_bytes),
+                "layer_checkpoints": (0).to_bytes(4, "little"),
+            }
+            artifacts = {}
+            for name, payload in payloads.items():
+                path = (
+                    mixed_root / "shared_weight_constants.bin"
+                    if name == "weights" else root / f"{name}.bin"
+                )
+                path.write_bytes(payload)
+                artifacts[name] = {
+                    "file": str(path.relative_to(root)),
+                    "bytes": len(payload),
+                    "sha256": _sha(path),
+                }
+            weight_ref = {
+                "base_select": "weight",
+                "base_select_id": 2,
+                "image_offset": 0,
+                "size_bytes": 24,
+            }
+            parameter_ref = {
+                "base_select": "weight",
+                "base_select_id": 2,
+                "image_offset": 40,
+                "size_bytes": 8,
+            }
+            repack = {
+                "format": numeric.MIXED_WEIGHT_IMAGE_FORMAT,
+                "shared_image": {
+                    "file": "shared_weight_constants.bin",
+                    "size_bytes": len(weights),
+                    "sha256": _sha(mixed_root / "shared_weight_constants.bin"),
+                    "window_count": 1,
+                },
+                "coverage": {
+                    "decoder_linear_count": 1,
+                    "lm_head_segment_count": 1,
+                    "packed_payload_bytes": 32,
+                    "packed_padding_bytes": 16,
+                },
+                "decoder_linears": [{"weight": weight_ref}],
+                "segments": [{"weight": weight_ref, "parameter": parameter_ref}],
+            }
+            repack_path = mixed_root / "window_repack.json"
+            repack_path.write_text(json.dumps(repack), encoding="utf-8")
+            source_manifest = {
+                "format": "transformer_npu.qwen25_static_full_token_structure.v1",
+                "activation_replay": False,
+                "command_count": 1,
+                "kv_ring_file_offset": parameter_bytes,
+                "mixed_weight_window_count": 1,
+                "weight_window_repack_manifest": str(repack_path.relative_to(root)),
+                "artifacts": artifacts,
+            }
+            (root / "manifest.json").write_text(
+                json.dumps(source_manifest), encoding="utf-8"
+            )
+            cmodel_output = root / "position0.out.bin"
+            cmodel_output.write_bytes((77).to_bytes(4, "little") + bytes(8))
+            output = root / "linked.bin"
+            with (
+                mock.patch.object(numeric, "WEIGHT_WINDOW_BYTES", 64),
+                mock.patch.object(numeric, "KV_CAPACITY", 3),
+                mock.patch.object(numeric, "KV_TOKEN_STRIDE_BYTES", 16),
+                mock.patch.object(numeric, "LAYER_COUNT", 1),
+                mock.patch.object(numeric, "HIDDEN_SIZE", 4),
+            ):
+                result = numeric.build(
+                    root, output, cmodel_output=cmodel_output,
+                    expected_output_token=77, layer_diagnostic=False,
+                )
+
+            raw = output.read_bytes()
+            header = full_package.HEADER.unpack_from(raw)
+            weights_offset, constants_offset, tokenizer_offset = header[21:24]
+            self.assertEqual(
+                raw[weights_offset:weights_offset + len(weights)], weights
+            )
+            self.assertEqual(constants_offset,
+                             full_package._align(weights_offset + len(weights)))
+            self.assertEqual(tokenizer_offset,
+                             constants_offset + numeric.EMPTY_CONSTANTS_BYTES)
+            self.assertEqual(
+                raw[constants_offset:tokenizer_offset],
+                bytes(numeric.EMPTY_CONSTANTS_BYTES),
+            )
+            layout = result["weight_image_layout"]
+            self.assertEqual(layout["layout"], "mixed_mqr4_selector2_only")
+            self.assertEqual(layout["selector2_bytes"], len(weights))
+            self.assertEqual(layout["selector3_placeholder_bytes"],
+                             numeric.EMPTY_CONSTANTS_BYTES)
+
     def test_final_link_relocates_mqr4_pointer_into_tokenizer_section(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)

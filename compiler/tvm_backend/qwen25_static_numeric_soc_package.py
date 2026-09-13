@@ -26,6 +26,8 @@ from compiler.tvm_backend.qwen25_mqr4_soc_relocation import (
 
 FORMAT = "transformer_npu.qwen25_static_numeric_soc_benchmark.v1"
 WEIGHT_WINDOW_BYTES = 16 * 16 * 1024 * 1024
+EMPTY_CONSTANTS_BYTES = 64
+MIXED_WEIGHT_IMAGE_FORMAT = "transformer_npu.qwen25_mqr4_mixed_weight_image.v1"
 INPUT_TOKEN = 151644
 KV_CAPACITY = 1129
 KV_TOKEN_STRIDE_BYTES = 12288
@@ -75,6 +77,92 @@ def _artifact(root: Path, manifest: dict, name: str) -> Path:
     ):
         raise Qwen25StaticNumericPackageError(f"artifact {name} failed size/SHA check")
     return path
+
+
+def _mixed_weight_layout(
+    root: Path, source_manifest: dict, weights: Path
+) -> dict | None:
+    """Validate and describe the selector-2-only mixed MQR4 weight image."""
+    manifest_name = source_manifest.get("weight_window_repack_manifest")
+    mixed_count = int(source_manifest.get("mixed_weight_window_count", 0))
+    if manifest_name is None and mixed_count == 0:
+        return None
+    if not isinstance(manifest_name, str) or not manifest_name or mixed_count <= 0:
+        raise Qwen25StaticNumericPackageError("mixed weight image metadata is incomplete")
+    root = root.resolve()
+    repack_path = (root / manifest_name).resolve()
+    try:
+        repack_path.relative_to(root)
+    except ValueError as error:
+        raise Qwen25StaticNumericPackageError(
+            "mixed weight image manifest escapes artifact directory"
+        ) from error
+    try:
+        repack = json.loads(repack_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as error:
+        raise Qwen25StaticNumericPackageError(
+            "cannot read mixed weight image manifest"
+        ) from error
+    if repack.get("format") != MIXED_WEIGHT_IMAGE_FORMAT:
+        raise Qwen25StaticNumericPackageError("unsupported mixed weight image format")
+    shared = repack.get("shared_image")
+    if not isinstance(shared, dict):
+        raise Qwen25StaticNumericPackageError("mixed weight image record is missing")
+    shared_path = (repack_path.parent / str(shared.get("file", ""))).resolve()
+    if (
+        shared_path != weights.resolve()
+        or int(shared.get("size_bytes", -1)) != weights.stat().st_size
+        or shared.get("sha256") != _sha256_file(weights)
+        or int(shared.get("window_count", -1)) != mixed_count
+    ):
+        raise Qwen25StaticNumericPackageError(
+            "mixed weight image failed path/size/SHA/window validation"
+        )
+
+    decoder = repack.get("decoder_linears")
+    segments = repack.get("segments")
+    coverage = repack.get("coverage")
+    if (
+        not isinstance(decoder, list)
+        or not isinstance(segments, list)
+        or not isinstance(coverage, dict)
+    ):
+        raise Qwen25StaticNumericPackageError("mixed weight image coverage is incomplete")
+    if (
+        len(decoder) != int(coverage.get("decoder_linear_count", -1))
+        or len(segments) != int(coverage.get("lm_head_segment_count", -1))
+        or int(coverage.get("packed_payload_bytes", -1))
+        + int(coverage.get("packed_padding_bytes", -1)) != weights.stat().st_size
+    ):
+        raise Qwen25StaticNumericPackageError("mixed weight image coverage mismatch")
+    references = [entry.get("weight") for entry in decoder]
+    for entry in segments:
+        references.extend((entry.get("weight"), entry.get("parameter")))
+    for reference in references:
+        if not isinstance(reference, dict):
+            raise Qwen25StaticNumericPackageError("mixed weight image reference is missing")
+        offset = int(reference.get("image_offset", -1))
+        size = int(reference.get("size_bytes", -1))
+        if (
+            reference.get("base_select") != "weight"
+            or int(reference.get("base_select_id", -1)) != 2
+            or offset < 0
+            or size <= 0
+            or offset + size > weights.stat().st_size
+        ):
+            raise Qwen25StaticNumericPackageError(
+                "mixed weight image contains a non-selector-2 or out-of-range reference"
+            )
+    return {
+        "layout": "mixed_mqr4_selector2_only",
+        "manifest": str(repack_path),
+        "manifest_sha256": _sha256_file(repack_path),
+        "window_count": mixed_count,
+        "selector2_bytes": weights.stat().st_size,
+        "selector3_placeholder_bytes": EMPTY_CONSTANTS_BYTES,
+        "decoder_linear_count": len(decoder),
+        "lm_head_segment_count": len(segments),
+    }
 
 
 def build(
@@ -160,7 +248,8 @@ def build(
             raise Qwen25StaticNumericPackageError("invalid diagnostic probe range")
     else:
         probe_bytes = b""
-    if weights.stat().st_size <= WEIGHT_WINDOW_BYTES:
+    weight_layout = _mixed_weight_layout(root, source_manifest, weights)
+    if weight_layout is None and weights.stat().st_size <= WEIGHT_WINDOW_BYTES:
         raise Qwen25StaticNumericPackageError("shared weight/constants image is truncated")
     if kv_file_offset <= 0 or parameters.stat().st_size != kv_file_offset + kv_bytes:
         raise Qwen25StaticNumericPackageError("parameter/KV image layout mismatch")
@@ -190,8 +279,18 @@ def build(
         commands_offset = package._align(debug_offset)
     embedding_offset = package._align(commands_offset + commands.stat().st_size)
     weights_offset = package._align(embedding_offset + embedding.stat().st_size)
-    constants_offset = weights_offset + WEIGHT_WINDOW_BYTES
-    tokenizer_offset = package._align(weights_offset + weights.stat().st_size)
+    if weight_layout is None:
+        constants_offset = weights_offset + WEIGHT_WINDOW_BYTES
+        tokenizer_offset = package._align(weights_offset + weights.stat().st_size)
+        weight_layout = {
+            "layout": "legacy_split_weight_constants",
+            "window_count": WEIGHT_WINDOW_BYTES // (16 * 1024 * 1024),
+            "selector2_bytes": WEIGHT_WINDOW_BYTES,
+            "selector3_bytes": weights.stat().st_size - WEIGHT_WINDOW_BYTES,
+        }
+    else:
+        constants_offset = package._align(weights_offset + weights.stat().st_size)
+        tokenizer_offset = constants_offset + EMPTY_CONSTANTS_BYTES
     initial_kv_offset = package._align(tokenizer_offset + kv_file_offset)
     total_bytes = initial_kv_offset + kv_bytes
     source_parameter_base = package._align(
@@ -325,6 +424,7 @@ def build(
         "expected_output_token_id": expected_output_token,
         "maximum_cycles": maximum_cycles,
         "command_count": command_count,
+        "weight_image_layout": weight_layout,
         "mqr4_external_descriptor_relocation": {
             "relocated_commands": relocation.relocated_commands,
             "source_command_sha256": hashlib.sha256(

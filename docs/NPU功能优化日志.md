@@ -3980,3 +3980,22 @@ DDR transaction 由 155,281 降至 **139,233（-10.33%）**，估算 DDR 周期�
 仍不同于高精度参考 `49653`，v20 三轮开放对话也尚未通过语义门禁，因此 SoC 数值包继续
 fail-closed。实测日志位于远端
 `.work/logs/qwen25_static_full_profile_resident_run_20260913.log`。
+
+## 2026-09-13：MQR4 混合权重镜像接入 SoC DDR 数值包
+
+SoC 数值包生成器原先固定在 256 MiB 边界把共享镜像切分为 selector 2 权重区和 selector 3
+常量区，因此会把新的 247,654,848 B MQR4 混合镜像误判为“权重/常量镜像截断”。新镜像已经
+把 168 个 decoder Linear 以及 LM-head 的 76 个权重/参数分段全部重排到 selector 2，不能再
+沿用旧边界。
+
+打包器现在按 `transformer_npu.qwen25_mqr4_mixed_weight_image.v1` manifest 识别布局，逐项验证
+共享镜像的路径、大小、SHA-256、15 个窗口、payload/padding 覆盖以及全部 descriptor 引用的
+selector 和地址边界。验证通过后，完整 247,654,848 B 镜像归入 selector 2；selector 3 保留
+64 B 空占位以满足既有 Q25FUL1 严格区段顺序，外部 MQR4 参数仍重定位到 selector 5。旧版大于
+256 MiB 的权重/常量镜像继续使用原有切分规则。
+
+远端 5 项打包器单元测试通过；最新 profile-resident 静态图已成功生成 422,286,080 B 的带 DDR
+时序 SoC 数值包，SHA-256 为
+`0c7996d393c07295e98f77f542c1ad361c4b70d18dac786bb54251f6594023f3`。该包只用于验证 RTL 与
+当前静态 CModel 的 token `51080` 一致，仍未达到高精度参考 token `49653`，不作为完整对话
+语义通过证据。
