@@ -487,7 +487,7 @@ module tb_npu_reconfigurable_matrix_vector_array;
     reset_n = 1'b0;
     config_valid = 1'b0;
     topology = TOPOLOGY_4X4;
-    dtype = NPU_DTYPE_INT8;
+    dtype = NPU_DTYPE_INT4;
     operand_clear = 1'b0;
     a_valid = 1'b0;
     b_valid = 1'b0;
@@ -509,18 +509,22 @@ module tb_npu_reconfigurable_matrix_vector_array;
     repeat (4) @(posedge clk);
     reset_n = 1'b1;
 
+    run_mode(TOPOLOGY_4X4, NPU_DTYPE_INT4);
     run_mode(TOPOLOGY_4X4, NPU_DTYPE_INT8);
     run_mode(TOPOLOGY_4X4, NPU_DTYPE_INT16);
+    run_mode(TOPOLOGY_2X8, NPU_DTYPE_INT4);
     run_mode(TOPOLOGY_2X8, NPU_DTYPE_INT8);
     run_mode(TOPOLOGY_2X8, NPU_DTYPE_INT16);
+    run_mode(TOPOLOGY_1X16, NPU_DTYPE_INT4);
     run_mode(TOPOLOGY_1X16, NPU_DTYPE_INT8);
     run_mode(TOPOLOGY_1X16, NPU_DTYPE_INT16);
 
+    run_full_tile_contexts(NPU_DTYPE_INT4);
     run_full_tile_contexts(NPU_DTYPE_INT8);
     run_full_tile_contexts(NPU_DTYPE_INT16);
 
     pe_enable = 16'h7bde;
-    run_mode(TOPOLOGY_2X8, NPU_DTYPE_INT8);
+    run_mode(TOPOLOGY_2X8, NPU_DTYPE_INT4);
     run_arbitrated_prefill();
     $display("TB_NPU_RECONFIGURABLE_MATRIX_VECTOR_ARRAY_PASS");
     $finish;

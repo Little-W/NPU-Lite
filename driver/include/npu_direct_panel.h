@@ -37,9 +37,9 @@ size_t npu_direct_panel_c_bytes(const npu_direct_panel_shape_t *shape);
 
 /*
  * Pack one row-major A[M,K] or B[K,N] matrix.  Source row strides are bytes
- * and may include trailing storage. W4A8 B rows pack two signed INT4 weights
- * per byte and zero-pad an odd final element. A uses signed INT8 or INT16;
- * INT16 source elements use native little-endian int16_t storage.
+ * and may include trailing storage. W4A4 A/B and W4A8 B rows pack two signed
+ * INT4 values per byte and zero-pad an odd final element. Other A operands
+ * use signed INT8 or native little-endian INT16 storage.
  */
 int npu_direct_panel_pack_a(
     void *packed,

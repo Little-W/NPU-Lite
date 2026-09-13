@@ -1094,10 +1094,48 @@ class EndToEndCompilerTests(unittest.TestCase):
             ],
             "outputs": ["y"],
         }
-        with self.assertRaises(npu_assembler.CompileError):
-            compiler.compile_model_document(
-                document, compiler.TargetConfig()
-            )
+        result = compiler.compile_model_document(
+            document, compiler.TargetConfig()
+        )
+        matrix_operations = [
+            operation
+            for operation in result.runtime["operations"]
+            if operation["engine"] == "matrix"
+        ]
+        self.assertEqual(len(matrix_operations), 2)
+        self.assertTrue(all(
+            operation["planning"]["selection_reason"]
+            == "decode_m1_int4_uses_compact_a"
+            for operation in matrix_operations
+        ))
+        self.assertTrue(all(
+            operation["planning"]["compact_a"]
+            and operation["planning"]["compact_c"]
+            and operation["planning"]["logical_macs_per_cycle"] == 64
+            for operation in matrix_operations
+        ))
+        self.assertEqual(result.runtime["direct_panels"], [])
+        compact = result.tensors["__direct_projection_a"]
+        self.assertEqual(compact.layout, "direct_compact_a")
+        self.assertEqual(compact.storage_bytes, 16)
+        self.assertEqual(compact.ddr_region, result.tensors["x"].ddr_region)
+        self.assertEqual(compact.ddr_offset, result.tensors["x"].ddr_offset)
+        compact_c = result.tensors["__direct_projection_c"]
+        self.assertEqual(compact_c.layout, "direct_compact_c")
+        self.assertEqual(compact_c.storage_bytes, 128)
+        self.assertIsNone(compact_c.ddr_region)
+        self.assertIsNone(compact_c.ddr_offset)
+        self.assertIsNotNone(result.tensors["y"].l1_addr)
+        linearize = [
+            operation
+            for operation in result.runtime["operations"]
+            if operation["name"] == "__direct_linearize_projection_c"
+        ]
+        self.assertEqual(len(linearize), 1)
+        self.assertEqual(
+            linearize[0]["planning"]["layout_conversion"],
+            "direct_compact_c_to_linear",
+        )
 
     def test_direct_only_io_does_not_limit_qwen_column_reuse(self) -> None:
         document = {

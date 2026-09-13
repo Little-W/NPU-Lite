@@ -35,10 +35,12 @@ module npu_matrix_outer_pe #(
 
   /*
    * Sixteen physical 4x4 multipliers are shared by every dtype:
+   *   W4A4  : sixteen independent signed nibble products;
    *   W4A8  : eight signed byte-by-nibble products, two base cells each;
    *   W8A8  : four signed byte products, four base cells per byte;
    *   INT16 : one signed half-word product, four byte quadrants.
-   * This preserves 8/4/1 MAC per PE per cycle without parallel dtype paths.
+   * This preserves 16/8/4/1 MAC per PE per cycle without parallel dtype
+   * multiplier paths.
    */
   logic [3:0] mul_a [0:15];
   logic [3:0] mul_b [0:15];
@@ -78,6 +80,18 @@ module npu_matrix_outer_pe #(
   logic accumulation_step;
   logic [ACCUM_CONTEXT_W-1:0] active_context;
 
+  logic signed [16:0] int4_pair01;
+  logic signed [16:0] int4_pair23;
+  logic signed [17:0] int4_total;
+  logic signed [16:0] alt_int4_pair01;
+  logic signed [16:0] alt_int4_pair23;
+  logic signed [17:0] alt_int4_total;
+  logic signed [16:0] third_int4_pair01;
+  logic signed [16:0] third_int4_pair23;
+  logic signed [17:0] third_int4_total;
+  logic signed [16:0] fourth_int4_pair01;
+  logic signed [16:0] fourth_int4_pair23;
+  logic signed [17:0] fourth_int4_total;
   logic signed [32:0] int8_total;
   logic signed [47:0] normalized_value;
   logic signed [32:0] alt_int8_total;
@@ -96,6 +110,19 @@ module npu_matrix_outer_pe #(
     end
 
     case (dtype_i)
+      NPU_DTYPE_INT4: begin
+        for (integer group = 0; group < 4; group++) begin
+          for (integer digit = 0; digit < 4; digit++) begin
+            mul_a[group*4+digit] =
+              operand_a_i[(group*4+digit)*4 +: 4];
+            mul_b[group*4+digit] =
+              operand_b_i[(group*4+digit)*4 +: 4];
+            mul_a_signed[group*4+digit] = 1'b1;
+            mul_b_signed[group*4+digit] = 1'b1;
+          end
+        end
+      end
+
       NPU_DTYPE_INT8: begin
         if (w4a8_i) begin
           for (integer group = 0; group < 4; group++) begin
@@ -197,7 +224,8 @@ module npu_matrix_outer_pe #(
     end
   end
 
-  /* Each four-cell group reconstructs one or two byte/nibble products. */
+  /* Each four-cell group is either one W4A4 dot4 or part of a wider
+   * product reconstructed from the same 4x4 leaves. */
   always @* begin
     for (integer group = 0; group < 4; group++) begin
       for (integer digit = 0; digit < 4; digit++)
@@ -206,7 +234,12 @@ module npu_matrix_outer_pe #(
     end
 
     for (integer group = 0; group < 4; group++) begin
-      if (product_tree_w4a8) begin
+      if (product_tree_dtype == NPU_DTYPE_INT4) begin
+        for (integer digit = 0; digit < 4; digit++)
+          group_term_comb[group][digit] =
+            $signed({{9{active_product[group*4+digit][7]}},
+                     active_product[group*4+digit]});
+      end else if (product_tree_w4a8) begin
         if (group < 2) begin
           group_term_comb[group][0] =
             $signed({{9{active_product[group*4][7]}},
@@ -267,7 +300,7 @@ module npu_matrix_outer_pe #(
   end
 
   /* Pack the per-cycle contribution in the same 64-bit physical lanes used
-   * by the accumulator: two signed32 lanes or one signed64 lane. */
+   * by the accumulator: four signed16, two signed32, or one signed64. */
   always @* begin
     int8_lane_sum_comb[0] = 18'sd0;
     int8_lane_sum_comb[1] = 18'sd0;
@@ -276,6 +309,11 @@ module npu_matrix_outer_pe #(
     contribution_comb = 64'd0;
 
     case (product_tree_dtype)
+      NPU_DTYPE_INT4: begin
+        for (integer lane = 0; lane < 4; lane++)
+          contribution_comb[lane*16 +: 16] =
+            group_sum_comb[lane][15:0];
+      end
       NPU_DTYPE_INT8: begin
         int8_lane_sum_comb[0] =
           $signed({group_sum_comb[0][16], group_sum_comb[0]}) +
@@ -338,8 +376,46 @@ module npu_matrix_outer_pe #(
   );
 
   /* Normalize the private segmented state only at the result boundary, then
-   * add the independent old-C seed. */
+   * add the independent old-C seed.  W4A4 keeps four signed16 partial lanes
+   * during the hot loop and pays the three-add reduction only when a result
+   * context is read. */
   always @* begin
+    int4_pair01 =
+      $signed({read_lane_accum[15], read_lane_accum[15:0]}) +
+      $signed({read_lane_accum[31], read_lane_accum[31:16]});
+    int4_pair23 =
+      $signed({read_lane_accum[47], read_lane_accum[47:32]}) +
+      $signed({read_lane_accum[63], read_lane_accum[63:48]});
+    int4_total =
+      $signed({int4_pair01[16], int4_pair01}) +
+      $signed({int4_pair23[16], int4_pair23});
+    alt_int4_pair01 =
+      $signed({read_alt_lane_accum[15], read_alt_lane_accum[15:0]}) +
+      $signed({read_alt_lane_accum[31], read_alt_lane_accum[31:16]});
+    alt_int4_pair23 =
+      $signed({read_alt_lane_accum[47], read_alt_lane_accum[47:32]}) +
+      $signed({read_alt_lane_accum[63], read_alt_lane_accum[63:48]});
+    alt_int4_total =
+      $signed({alt_int4_pair01[16], alt_int4_pair01}) +
+      $signed({alt_int4_pair23[16], alt_int4_pair23});
+    third_int4_pair01 =
+      $signed({read_third_lane_accum[15], read_third_lane_accum[15:0]}) +
+      $signed({read_third_lane_accum[31], read_third_lane_accum[31:16]});
+    third_int4_pair23 =
+      $signed({read_third_lane_accum[47], read_third_lane_accum[47:32]}) +
+      $signed({read_third_lane_accum[63], read_third_lane_accum[63:48]});
+    third_int4_total =
+      $signed({third_int4_pair01[16], third_int4_pair01}) +
+      $signed({third_int4_pair23[16], third_int4_pair23});
+    fourth_int4_pair01 =
+      $signed({read_fourth_lane_accum[15], read_fourth_lane_accum[15:0]}) +
+      $signed({read_fourth_lane_accum[31], read_fourth_lane_accum[31:16]});
+    fourth_int4_pair23 =
+      $signed({read_fourth_lane_accum[47], read_fourth_lane_accum[47:32]}) +
+      $signed({read_fourth_lane_accum[63], read_fourth_lane_accum[63:48]});
+    fourth_int4_total =
+      $signed({fourth_int4_pair01[16], fourth_int4_pair01}) +
+      $signed({fourth_int4_pair23[16], fourth_int4_pair23});
     int8_total =
       $signed({read_lane_accum[31], read_lane_accum[31:0]}) +
       $signed({read_lane_accum[63], read_lane_accum[63:32]});
@@ -358,6 +434,16 @@ module npu_matrix_outer_pe #(
     third_normalized_value = read_third_seed;
     fourth_normalized_value = read_fourth_seed;
     case (dtype_i)
+      NPU_DTYPE_INT4: begin
+        normalized_value = read_seed +
+          {{30{int4_total[17]}}, int4_total};
+        alt_normalized_value = read_alt_seed +
+          {{30{alt_int4_total[17]}}, alt_int4_total};
+        third_normalized_value = read_third_seed +
+          {{30{third_int4_total[17]}}, third_int4_total};
+        fourth_normalized_value = read_fourth_seed +
+          {{30{fourth_int4_total[17]}}, fourth_int4_total};
+      end
       NPU_DTYPE_INT8: begin
         normalized_value = read_seed +
           {{15{int8_total[32]}}, int8_total};

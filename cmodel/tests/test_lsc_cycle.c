@@ -431,7 +431,7 @@ int test_lsc_cycle(void)
     TEST_CHECK(
         ((value >> NPU_LSC_MATRIX_DTYPE_MASK_SHIFT) &
          NPU_LSC_MATRIX_DTYPE_MASK) ==
-        NPU_LSC_MATRIX_DTYPE_MASK);
+        UINT64_C(0xb));
 
     TEST_CHECK(lsc_read(
                    &model, &inputs, &outputs, 0u,

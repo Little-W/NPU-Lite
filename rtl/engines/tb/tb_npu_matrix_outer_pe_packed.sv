@@ -74,6 +74,13 @@ module tb_npu_matrix_outer_pe_packed;
     begin
       total = 0;
       case (mode)
+        NPU_DTYPE_INT4: begin
+          for (integer lane = 0; lane < 16; lane++) begin
+            av = $signed({{28{a[lane*4+3]}}, a[lane*4 +: 4]});
+            bv = $signed({{28{b[lane*4+3]}}, b[lane*4 +: 4]});
+            total = total + av * bv;
+          end
+        end
         NPU_DTYPE_INT8: begin
           for (integer lane = 0; lane < (mixed_w4a8 ? 8 : 4); lane++) begin
             av = $signed({{24{a[lane*8+7]}}, a[lane*8 +: 8]});
@@ -131,13 +138,14 @@ module tb_npu_matrix_outer_pe_packed;
         accum_clear = 1'b1;
         w4a8 = 1'b0;
         w6a8 = 1'b0;
-        case ((cycle / 127) % 4)
-          0: begin
+        case ((cycle / 127) % 5)
+          0: dtype = NPU_DTYPE_INT4;
+          1: begin
             dtype = NPU_DTYPE_INT8;
             w4a8 = 1'b1;
           end
-          1: dtype = NPU_DTYPE_INT8;
-          2: begin
+          2: dtype = NPU_DTYPE_INT8;
+          3: begin
             dtype = NPU_DTYPE_INT8;
             w6a8 = 1'b1;
           end

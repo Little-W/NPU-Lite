@@ -76,6 +76,7 @@ module npu_matrix_direct_array_engine (
   logic [16*64-1:0] accum_load_data;
   logic output_shift;
   logic [2:0] output_pair_select;
+  logic output_compact_row;
   logic compute_step;
   logic compute_step_ready;
   logic [3:0] compute_context;
@@ -268,6 +269,7 @@ module npu_matrix_direct_array_engine (
     .logical_n_o(logical_n),
     .compact_a_o(compact_a),
     .output_pair_select_o(output_pair_select),
+    .output_compact_row_o(output_compact_row),
     .output_prepare_o(output_prepare),
     .output_prepare_done_i(output_prepare_done),
     .operand_load_valid_o(operand_load_valid),
@@ -339,6 +341,7 @@ module npu_matrix_direct_array_engine (
     .accum_load_data_i(accum_load_data),
     .output_shift_i(output_shift),
     .output_pair_select_i(output_pair_select),
+    .output_compact_row_i(output_compact_row),
     .output_prepare_i(output_prepare),
     .output_prepare_done_o(output_prepare_done),
     .compute_step_i(compute_step_issued),

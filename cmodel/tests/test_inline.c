@@ -950,10 +950,7 @@ static int inline_test_direct_matrix_int4_tail(
         npu_wire_decode_task(
             wire, sizeof(wire), (const uint8_t *)0, 0u,
             limits, &request, &meta),
-        NPU_STATUS_BAD_DESC);
-    /* Same-type W4A4 Matrix commands are retired.  Packed INT4 remains
-     * covered by the W4A8 Direct tests below. */
-    return 0;
+        NPU_STATUS_SUCCESS);
     TEST_CHECK(request.desc.matrix.m == direct_m);
     TEST_CHECK(request.desc.matrix.n == direct_n);
     TEST_CHECK(request.desc.matrix.k == direct_k);
@@ -1057,8 +1054,7 @@ static int inline_test_direct_matrix_int4_compact_a(
         npu_wire_decode_task(
             wire, sizeof(wire), (const uint8_t *)0, 0u,
             limits, &request, &meta),
-        NPU_STATUS_BAD_DESC);
-    return 0;
+        NPU_STATUS_SUCCESS);
     TEST_CHECK(request.desc.matrix.direct_compact_a == 1u);
     TEST_CHECK(request.desc.matrix.direct_compact_c == 1u);
     TEST_CHECK(request.desc.matrix.a.region_bytes == direct_k / 2u);
@@ -1089,6 +1085,47 @@ static int inline_test_direct_matrix_int4_compact_a(
             ((uint32_t)inline_l1[address + 2u] << 16u) |
             ((uint32_t)inline_l1[address + 3u] << 24u);
         TEST_CHECK((int32_t)raw == (int32_t)direct_k);
+    }
+
+    /* The restored W4A4 path shares the Matrix MQR1 epilogue.  Use identity
+     * affine entries so the three packed INT8 outputs remain 32. */
+    {
+        uint32_t profile_addr = limits->param_l1_base + 1u * 64u;
+
+        (void)memset(&inline_l1[profile_addr], 0, 192u);
+        inline_store_u64(&inline_l1[profile_addr],
+                         UINT64_C(0x000000053152514d));
+        inline_store_u64(&inline_l1[profile_addr + 8u], 0u);
+        inline_store_u64(&inline_l1[profile_addr + 16u],
+                         UINT64_C(0x0000007ffffffF80));
+        inline_store_u64(&inline_l1[profile_addr + 24u],
+                         UINT64_C(0x0000001000000020));
+        inline_store_u64(&inline_l1[profile_addr + 32u], 64u);
+        for (col = 0u; col < 16u; col++) {
+            inline_store_u64(
+                &inline_l1[profile_addr + 64u + col * 8u],
+                UINT64_C(0x0020001e40000000));
+        }
+        inline_payload_set(payload, 6u, 6u, 1u);
+        cmd = inline_command(
+            payload, 35u, NPU_ENGINE_MATRIX,
+            NPU_MATRIX_DIRECT_GEMM, NPU_DTYPE_INT4);
+        inline_wire(&cmd, wire, &low, &high);
+        TEST_CHECK_STATUS(
+            npu_wire_decode_task(
+                wire, sizeof(wire), (const uint8_t *)0, 0u,
+                limits, &request, &meta),
+            NPU_STATUS_SUCCESS);
+        TEST_CHECK(request.desc.matrix.requant_enable == 1u);
+        TEST_CHECK_STATUS(
+            npu_matrix_execute(
+                model, request.cmd.opcode, &request.desc.matrix, &progress),
+            NPU_STATUS_SUCCESS);
+        TEST_CHECK(progress == direct_n);
+        for (col = 0u; col < direct_n; col++) {
+            TEST_CHECK((int8_t)inline_l1[direct_c_addr + col] ==
+                       (int32_t)direct_k);
+        }
     }
     return 0;
 }

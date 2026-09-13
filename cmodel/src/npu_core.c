@@ -1474,7 +1474,9 @@ static uint64_t npu_matrix_timing(const npu_model_t *model,
         uint64_t seed_phases;
         uint64_t per_tile;
 
-        if (desc->a.dtype == NPU_DTYPE_INT8) {
+        if (desc->a.dtype == NPU_DTYPE_INT4) {
+            groups = npu_ceil_div_u64(desc->k, 16u);
+        } else if (desc->a.dtype == NPU_DTYPE_INT8) {
             groups = npu_ceil_div_u64(
                 desc->k, desc->direct_b_int4 != 0u ? 8u : 4u);
         } else {
@@ -1836,9 +1838,9 @@ uint64_t npu_estimate_task_cycles(const npu_model_t *model,
                 }
             } else {
             /*
-             * Match the four-PE Direct W4A8 issue contract:
-             * sixteen logical columns are issued in four physical phases,
-             * with eight K activations consumed per step.  Activation,
+             * Match the four-PE Direct packed Matrix issue contract:
+             * sixteen logical columns are issued in four physical phases;
+             * W4A4/W4A8 consume sixteen/eight K activations per step.  Activation,
              * profile-scale, wide-reduce and final-RNE controller work is
              * charged separately.  DMA staging is accounted by explicit
              * DMA commands and must not be folded into Matrix active time.

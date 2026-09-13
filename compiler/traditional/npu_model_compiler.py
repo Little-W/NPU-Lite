@@ -140,7 +140,7 @@ class TargetConfig:
     @property
     def outer_base_multiplier_count(self) -> int:
         # Each PE contains sixteen signed 4x4 leaves.  Those leaves compose
-        # 8/4/1 W4A8/W8A8/W16A16 MACs per PE and cycle.
+        # 16/8/4/1 W4A4/W4A8/W8A8/W16A16 MACs per PE and cycle.
         return self.outer_pe_count * 16
 
     @property
@@ -1516,6 +1516,7 @@ def matrix_constant_requirements(
 
 DIRECT_PANEL_TILE = 16
 DIRECT_GEMM_MAX_K = 16384
+DIRECT_GEMM_INT4_MAX_K = 511
 DIRECT_GEMM_W4A8_MAX_K = 4096
 
 
@@ -1526,11 +1527,13 @@ def direct_panel_group_count(
 ) -> int:
     if dtype == "int8" and weight_dtype == "int4":
         return (k + 7) // 8
+    if dtype == "int4":
+        return (k + 15) // 16
     if dtype == "int8":
         return (k + 3) // 4
     if dtype == "int16":
         return k
-    raise ValueError("DIRECT_GEMM accepts INT8 or INT16 activations")
+    raise ValueError("DIRECT_GEMM accepts INT4, INT8 or INT16 activations")
 
 
 def direct_gemm_k_chunks(
@@ -1541,7 +1544,7 @@ def direct_gemm_k_chunks(
 ) -> tuple[tuple[int, int], ...]:
     """Return address-aligned K chunks accepted by one Direct instruction.
 
-    A compact W4A8 activation group occupies ``tile_m * 8`` bytes.  If the
+    A compact W4A4 or W4A8 activation group occupies ``tile_m * 8`` bytes. If the
     logical M has a partial final tile, each noninitial K chunk must begin on
     a group whose byte offset remains 64-byte aligned for that shortest tile.
     """
@@ -1551,6 +1554,15 @@ def direct_gemm_k_chunks(
     if dtype == "int8" and weight_dtype == "int4":
         maximum = DIRECT_GEMM_W4A8_MAX_K
         alignment = 8
+        if compact_m is not None:
+            if compact_m < 1:
+                raise ValueError("compact Direct M must be positive")
+            tail_m = compact_m % DIRECT_PANEL_TILE or DIRECT_PANEL_TILE
+            group_alignment = 8 // math.gcd(tail_m, 8)
+            alignment *= group_alignment
+    elif dtype == "int4":
+        maximum = DIRECT_GEMM_INT4_MAX_K
+        alignment = 16
         if compact_m is not None:
             if compact_m < 1:
                 raise ValueError("compact Direct M must be positive")
@@ -1567,7 +1579,7 @@ def direct_gemm_k_chunks(
         maximum = DIRECT_GEMM_MAX_K
         alignment = 2
     else:
-        raise ValueError("DIRECT_GEMM accepts INT8 or INT16 activations")
+        raise ValueError("DIRECT_GEMM accepts INT4, INT8 or INT16 activations")
     result: list[tuple[int, int]] = []
     start = 0
     while k - start > maximum:
@@ -1584,8 +1596,8 @@ def direct_panel_a_bytes(
     dtype: str,
     weight_dtype: str | None = None,
 ) -> int:
-    if dtype not in ("int8", "int16"):
-        raise ValueError("Direct A uses INT8 or INT16 activations")
+    if dtype not in ("int4", "int8", "int16"):
+        raise ValueError("Direct A uses INT4, INT8 or INT16 activations")
     return (
         (m + DIRECT_PANEL_TILE - 1) // DIRECT_PANEL_TILE
     ) * direct_panel_group_count(k, dtype, weight_dtype) * 128
@@ -1598,7 +1610,7 @@ def direct_compact_a_group_bytes(
 ) -> int:
     """Bytes consumed by one compact A K-group for a Direct tile.
 
-    The L1 panel port is word addressed.  W4A8 stores one INT8 activation
+    The L1 panel port is word addressed.  W4A4 and W4A8 store one activation
     root per row, while W8A8 and INT16 pack two or four row roots per word.
     A group remains 64-bit aligned so every tile and K slice can be addressed
     without nibble or byte addressing in the command format.
@@ -1609,10 +1621,10 @@ def direct_compact_a_group_bytes(
     root_bytes = (
         8
         if dtype == "int8" and weight_dtype == "int4"
-        else {"int8": 4, "int16": 2}.get(dtype)
+        else {"int4": 8, "int8": 4, "int16": 2}.get(dtype)
     )
     if root_bytes is None:
-        raise ValueError("compact Direct A accepts INT8 or INT16 activations")
+        raise ValueError("compact Direct A accepts INT4, INT8 or INT16 activations")
     return align_up(m * root_bytes, 8)
 
 
@@ -1661,9 +1673,9 @@ def direct_panel_b_tile_bytes(
     activation_dtype: str | None = None,
 ) -> int:
     w4a8 = activation_dtype == "int8" and dtype == "int4"
-    if dtype == "int4" and not w4a8:
-        raise ValueError("packed INT4 B requires an INT8 activation")
-    group_bytes = 64 if w4a8 else {"int8": 64, "int16": 32}[dtype]
+    group_bytes = 64 if w4a8 else {
+        "int4": 128, "int8": 64, "int16": 32
+    }[dtype]
     return align_up(
         direct_panel_group_count(k, activation_dtype or dtype, dtype)
         * group_bytes,
@@ -1679,9 +1691,9 @@ def direct_panel_b_bytes(
 ) -> int:
     tile_count = (n + DIRECT_PANEL_TILE - 1) // DIRECT_PANEL_TILE
     w4a8 = activation_dtype == "int8" and dtype == "int4"
-    if dtype == "int4" and not w4a8:
-        raise ValueError("packed INT4 B requires an INT8 activation")
-    group_bytes = 64 if w4a8 else {"int8": 64, "int16": 32}[dtype]
+    group_bytes = 64 if w4a8 else {
+        "int4": 128, "int8": 64, "int16": 32
+    }[dtype]
     last_tile_bytes = direct_panel_group_count(
         k, activation_dtype or dtype, dtype
     ) * group_bytes
@@ -1725,13 +1737,13 @@ def pack_direct_panel_b_values(
     if rows <= 0 or columns < 1 or columns > 4096:
         raise ValueError("Direct B dimensions are outside the Direct Array range")
     w4a8 = activation_dtype == "int8" and dtype == "int4"
-    if dtype == "int4" and not w4a8:
-        raise ValueError("packed INT4 B requires an INT8 activation")
     groups = direct_panel_group_count(
         rows, activation_dtype or dtype, dtype
     )
     element_width = 0 if dtype == "int4" else element_bytes(dtype)
-    group_bytes = 64 if w4a8 else {"int8": 64, "int16": 32}[dtype]
+    group_bytes = 64 if w4a8 else {
+        "int4": 128, "int8": 64, "int16": 32
+    }[dtype]
     tile_bytes = direct_panel_b_tile_bytes(rows, dtype, activation_dtype)
     packed = bytearray(
         direct_panel_b_bytes(columns, rows, dtype, activation_dtype)
@@ -1741,7 +1753,9 @@ def pack_direct_panel_b_values(
     ):
         tile_base = tile_column * tile_bytes
         for group in range(groups):
-            lanes = 8 if w4a8 else {"int8": 4, "int16": 1}[dtype]
+            lanes = 8 if w4a8 else {
+                "int4": 16, "int8": 4, "int16": 1
+            }[dtype]
             for lane in range(lanes):
                 source_row = group * lanes + lane
                 if source_row >= rows:
@@ -1758,6 +1772,17 @@ def pack_direct_panel_b_values(
                             + column // 2
                         )
                         shift = 4 * (column & 1)
+                        packed[offset] |= (
+                            values[source_row * columns + source_column] & 0xF
+                        ) << shift
+                    elif dtype == "int4":
+                        offset = (
+                            tile_base
+                            + group * group_bytes
+                            + column * 8
+                            + lane // 2
+                        )
+                        shift = 4 * (lane & 1)
                         packed[offset] |= (
                             values[source_row * columns + source_column] & 0xF
                         ) << shift
@@ -1858,7 +1883,7 @@ def direct_gemm_plans(
             or destination.kind != "output"
             or len(source.shape) != 2
             or len(weight.shape) != 2
-            or source.dtype not in ("int8", "int16")
+            or source.dtype not in ("int4", "int8", "int16")
             or (
                 weight.dtype != source.dtype
                 and not (source.dtype == "int8" and weight.dtype == "int4")
@@ -2994,7 +3019,9 @@ def make_direct_matrix_tasks(
             planning={
                 "element_method": "direct_outer_product_array",
                 "selection_reason": (
-                    "decode_m1_uses_compact_direct_array"
+                    "decode_m1_int4_uses_compact_a"
+                    if plan.compact_a and plan.m == 1 and plan.dtype == "int4"
+                    else "decode_m1_uses_compact_direct_array"
                     if plan.compact_a and plan.m == 1
                     else "aligned_integer_gemm_uses_compact_direct_array"
                     if plan.compact_a and plan.m % DIRECT_PANEL_TILE == 0
@@ -3035,10 +3062,14 @@ def make_direct_matrix_tasks(
                 "weight_dtype": plan.weight_dtype,
                 "w4a8": w4a8,
                 "logical_macs_per_pe_cycle": (
-                    8 if w4a8 else {"int8": 4, "int16": 1}[plan.dtype]
+                    8 if w4a8 else {
+                        "int4": 16, "int8": 4, "int16": 1
+                    }[plan.dtype]
                 ),
                 "logical_macs_per_cycle": (
-                    32 if w4a8 else {"int8": 16, "int16": 4}[plan.dtype]
+                    32 if w4a8 else {
+                        "int4": 64, "int8": 16, "int16": 4
+                    }[plan.dtype]
                 ),
                 "accumulate_c": accumulate_c,
                 "compact_a": plan.compact_a,

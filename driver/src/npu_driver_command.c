@@ -974,11 +974,12 @@ int npu_drv_matrix_direct_gemm_payload_encode_ex(
         a_ref >= (UINT16_C(1) << 14u) ||
         b_ref >= (UINT16_C(1) << 14u) ||
         c_ref >= (UINT16_C(1) << 14u) ||
-        (dtype != NPU_DRV_DTYPE_INT8 &&
+        (dtype != NPU_DRV_DTYPE_INT4 &&
+         dtype != NPU_DRV_DTYPE_INT8 &&
          dtype != NPU_DRV_DTYPE_INT16) ||
         m == 0u || m > 16u || n == 0u || n > 16u ||
         k == 0u ||
-        k > 16384u ||
+        (dtype == NPU_DRV_DTYPE_INT4 ? k > 511u : k > 16384u) ||
         accumulate_c > 1u || compact_a > 1u || compact_c > 1u ||
         (compact_c != 0u && m != 1u)) {
         return NPU_DRV_EINVAL;

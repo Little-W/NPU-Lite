@@ -135,6 +135,20 @@ static npu_status_t npu_matrix_direct_read_a(
     uint64_t group_count;
     uint64_t offset;
 
+    if (desc->a.dtype == NPU_DTYPE_INT4) {
+        if (desc->direct_compact_a != 0u) {
+            uint64_t group_bytes = (uint64_t)desc->m * 8u;
+            offset = (uint64_t)(k / 16u) * group_bytes +
+                (uint64_t)m * 8u + (uint64_t)(k % 16u) / 2u;
+            return npu_matrix_direct_read_int4(
+                model, &desc->a, offset, (uint8_t)(k & 1u), value);
+        }
+        group_count = ((uint64_t)desc->k + 15u) / 16u;
+        offset = ((uint64_t)(m / 16u) * group_count + k / 16u) * 128u +
+            (uint64_t)(m % 16u) * 8u + (uint64_t)(k % 16u) / 2u;
+        return npu_matrix_direct_read_int4(
+            model, &desc->a, offset, (uint8_t)(k & 1u), value);
+    }
     if (desc->a.dtype == NPU_DTYPE_INT8) {
         if (desc->direct_b_int4 != 0u) {
             if (desc->direct_compact_a != 0u) {
@@ -187,6 +201,12 @@ static npu_status_t npu_matrix_direct_read_b(
             (uint64_t)(k % 8u) * 8u + (uint64_t)(n % 16u) / 2u;
         return npu_matrix_direct_read_int4(
             model, &desc->b, offset, (uint8_t)(n & 1u), value);
+    }
+    if (desc->b.dtype == NPU_DTYPE_INT4) {
+        offset = (uint64_t)(k / 16u) * 128u +
+            (uint64_t)(n % 16u) * 8u + (uint64_t)(k % 16u) / 2u;
+        return npu_matrix_direct_read_int4(
+            model, &desc->b, offset, (uint8_t)(k & 1u), value);
     }
     if (desc->b.dtype == NPU_DTYPE_INT8) {
         offset = (uint64_t)(k / 4u) * 64u +
@@ -3233,7 +3253,9 @@ static npu_status_t npu_matrix_validate(const npu_model_t *model,
            desc->a.dtype == NPU_DTYPE_INT8 &&
            desc->b.dtype == NPU_DTYPE_INT4)) ||
         !((desc->a.dtype == NPU_DTYPE_INT8) ||
-          (desc->a.dtype == NPU_DTYPE_INT16))) {
+          (desc->a.dtype == NPU_DTYPE_INT16) ||
+          (opcode == NPU_MATRIX_DIRECT_GEMM &&
+           desc->a.dtype == NPU_DTYPE_INT4))) {
         return NPU_STATUS_DTYPE_UNSUPPORTED;
     }
     if (opcode == NPU_MATRIX_DIRECT_GEMM) {
@@ -3241,11 +3263,13 @@ static npu_status_t npu_matrix_validate(const npu_model_t *model,
             desc->batch_count != 1u || desc->m == 0u || desc->m > 16u ||
             desc->n == 0u || desc->n > 16u ||
             desc->k == 0u ||
-            (desc->direct_b_int4 != 0u
+            (desc->a.dtype == NPU_DTYPE_INT4
+                 ? desc->k > 511u
+                 : (desc->direct_b_int4 != 0u
                         ? desc->k > 4864u
                         : (desc->direct_b_q6 != 0u
                                ? desc->k > 2048u
-                               : desc->k > 16384u)) ||
+                               : desc->k > 16384u))) ||
             desc->c.dtype != NPU_DTYPE_INT32 ||
             desc->transpose_a != 0u || desc->transpose_b != 0u ||
             desc->bias_enable != 0u || desc->residual_enable != 0u ||
@@ -3254,8 +3278,12 @@ static npu_status_t npu_matrix_validate(const npu_model_t *model,
             return NPU_STATUS_BAD_DESC;
         }
         if (desc->requant_enable != 0u &&
-            (desc->direct_b_int4 == 0u || desc->a.dtype != NPU_DTYPE_INT8 ||
-             desc->b.dtype != NPU_DTYPE_INT4 || desc->m != 1u ||
+            (!((desc->direct_b_int4 != 0u &&
+                desc->a.dtype == NPU_DTYPE_INT8 &&
+                desc->b.dtype == NPU_DTYPE_INT4) ||
+               (desc->a.dtype == NPU_DTYPE_INT4 &&
+                desc->b.dtype == NPU_DTYPE_INT4)) ||
+             desc->m != 1u ||
              desc->direct_compact_c == 0u ||
              desc->direct_q4_block_partials != 0u ||
              desc->direct_b_q6 != 0u ||
@@ -3272,7 +3300,9 @@ static npu_status_t npu_matrix_validate(const npu_model_t *model,
             return NPU_STATUS_BAD_DESC;
         }
         if (desc->direct_compact_requant != 0u &&
-            desc->requant_enable == 0u) {
+            (desc->requant_enable == 0u || desc->direct_b_int4 == 0u ||
+             desc->a.dtype != NPU_DTYPE_INT8 ||
+             desc->b.dtype != NPU_DTYPE_INT4)) {
             return NPU_STATUS_BAD_DESC;
         }
         if (desc->direct_awq_grouped_requant != 0u &&

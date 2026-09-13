@@ -4375,5 +4375,32 @@ RTL 仅增加一个 `ST_QACT_LUT_PRELOAD` 配置阶段。最初实现把响应�
 由 $245555+18\times134=247967$ 降为 $2926+18\times134=5338$ cycles，下降
 **97.85%**；24 层推导可减少 5,823,096 个 Complex cycles。编译器相关 31 项测试
 和 CModel 全量 44 项测试同时通过。该 5.823M 为局部 RTL 推导收益，必须在重新生成
-package 后以 DDR-timing SoC 的完整 UART token 周期复核，不能直接作为 2.1 token/s
+ package 后以 DDR-timing SoC 的完整 UART token 周期复核，不能直接作为 2.1 token/s
 达标证据。
+
+## 2026-09-13：恢复 Direct W4A4，并保持 W4A8 两倍峰值吞吐
+
+- 4 个物理 Matrix PE 中原有的 64 个 signed 4×4 叶乘法器保持不变。W4A4 让每个
+  PE 的 16 个叶乘法器独立工作，达到 **16 MAC/PE/cycle、64 MAC/cycle**；W4A8
+  每两个叶乘法器组合一个 8×4 乘积，保持 **8 MAC/PE/cycle、32 MAC/cycle**。
+  100 MHz 下对应 W4A4/W4A8 峰值 **6.4/3.2 GMAC/s**，按一次乘法和一次加法计
+  2 OPS 时为 **12.8/6.4 GOPS**。
+- W4A4 复用同一 PE、结果选择、INT32 输出与 Matrix epilogue，不增加并行乘法器。
+  热循环使用四条 signed16 累加 lane，结果边界通过平衡加法树归并并加入原有
+  signed48 C seed。单命令限制 `K<=511` 保护 lane 不溢出；更大 K 由编译器按地址
+  对齐的片段生成多条 `DIRECT_GEMM`，使用 `accumulate_c` 续算。
+- Direct 面板、inline decode、assembler、模型编译器、driver 和 CModel 恢复同类型
+  packed INT4 输入合同。A/B 的低、高半字节分别保存偶、奇元素，奇数尾元素仍在
+  编译期补到完整字节，不引入半字节地址。
+- M=1 最终重量化复用原有 32-lane MQR1 epilogue，但把 lane 映射改成一次处理同一行
+  的 16 个输出列。INT4/INT8/INT16 输出分别只需 1/2/4 个 64-bit 写 beat；后续 beat
+  直接移位已生成数据，不重复提交重量化。MQR2/MQR3 的紧凑 AWQ 编码继续保持 W4A8
+  专用。该映射同时把 grouped W4A8 的每组输出缩放从 8 次 issue 降为 1 次。
+- 能力寄存器的 Matrix dtype mask 与 RTL 对齐为 `4'b1011`，表示 Direct 支持 INT4、
+  INT8、INT16 输入而不支持 INT32 作为乘法输入；普通 Scalar Matrix 仍只接收
+  INT8/INT16。
+- 远端验证通过：CModel **44/44**，driver 全量，assembler **51/51**，Direct 调度
+  **4/4**，模型编译 **73/73**；PE 通过 400k 随机周期，Direct Array 报告
+  `W4A4_REQUANT_PASS cycles=34` 并完成全数据类型、W4A8 grouped 回归，Matrix
+  wrapper 完整通过。这里验证的是功能与局部吞吐合同；100 MHz 面积和 WNS 仍需下一轮
+  fresh 综合报告，不能由仿真通过代替。

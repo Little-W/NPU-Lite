@@ -9,7 +9,8 @@
  *
  * A and B use independent two-entry FIFOs. Their heads are removed only
  * after phase three, which keeps both operands stable throughout a logical
- * step even when the L1 ingress is arbitrated.
+ * step even when the L1 ingress is arbitrated.  The four PEs each reuse
+ * sixteen 4x4 leaves, giving 64 W4A4 or 32 W4A8 MACs per physical cycle.
  */
 module npu_reconfigurable_matrix_vector_array (
   input  logic              clk_i,

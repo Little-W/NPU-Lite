@@ -18,6 +18,7 @@ module npu_matrix_direct_array_datapath (
   input  logic [16*64-1:0] accum_load_data_i,
   input  logic          output_shift_i,
   input  logic [2:0]    output_pair_select_i,
+  input  logic          output_compact_row_i,
   input  logic          output_prepare_i,
   output logic          output_prepare_done_o,
   input  logic          compute_step_i,
@@ -154,6 +155,7 @@ module npu_matrix_direct_array_datapath (
   logic a_cache_ingress_push;
 
   wire uop_dtype_supported =
+    array_uop_dtype_i == NPU_DTYPE_INT4 ||
     array_uop_dtype_i == NPU_DTYPE_INT8 ||
     array_uop_dtype_i == NPU_DTYPE_INT16;
   wire uop_outer_request_supported =
@@ -179,7 +181,14 @@ module npu_matrix_direct_array_datapath (
   always @* begin
     panel_a_roots = '0;
     panel_b_roots = '0;
-    if (dtype_i == NPU_DTYPE_INT8 && w4a8_i) begin
+    if (dtype_i == NPU_DTYPE_INT4) begin
+      for (integer row = 0; row < 16; row++)
+        panel_a_roots[row*64 +: 64] =
+          operand_panel_data_i[row*64 +: 64];
+      for (integer col = 0; col < 16; col++)
+        panel_b_roots[col*64 +: 64] =
+          operand_panel_data_i[(16+col)*64 +: 64];
+    end else if (dtype_i == NPU_DTYPE_INT8 && w4a8_i) begin
       for (integer row = 0; row < 16; row++)
         panel_a_roots[row*64 +: 64] =
           operand_panel_data_i[row*64 +: 64];
@@ -495,30 +504,33 @@ module npu_matrix_direct_array_datapath (
     output_low_o = '0;
     output_high_o = '0;
     for (integer row = 0; row < 16; row++) begin
-      if (result_tile_q[row*16+output_pair_select_i*2][47]) begin
-        if (&result_tile_q[row*16+output_pair_select_i*2][47:31])
+      integer result_index;
+      result_index = output_compact_row_i
+        ? row*2 : row*16+output_pair_select_i*2;
+      if (result_tile_q[result_index][47]) begin
+        if (&result_tile_q[result_index][47:31])
           output_low_o[row*32 +: 32] =
-            result_tile_q[row*16+output_pair_select_i*2][31:0];
+            result_tile_q[result_index][31:0];
         else
           output_low_o[row*32 +: 32] = 32'h8000_0000;
       end else begin
-        if (~|result_tile_q[row*16+output_pair_select_i*2][47:31])
+        if (~|result_tile_q[result_index][47:31])
           output_low_o[row*32 +: 32] =
-            result_tile_q[row*16+output_pair_select_i*2][31:0];
+            result_tile_q[result_index][31:0];
         else
           output_low_o[row*32 +: 32] = 32'h7fff_ffff;
       end
 
-      if (result_tile_q[row*16+output_pair_select_i*2+1][47]) begin
-        if (&result_tile_q[row*16+output_pair_select_i*2+1][47:31])
+      if (result_tile_q[result_index+1][47]) begin
+        if (&result_tile_q[result_index+1][47:31])
           output_high_o[row*32 +: 32] =
-            result_tile_q[row*16+output_pair_select_i*2+1][31:0];
+            result_tile_q[result_index+1][31:0];
         else
           output_high_o[row*32 +: 32] = 32'h8000_0000;
       end else begin
-        if (~|result_tile_q[row*16+output_pair_select_i*2+1][47:31])
+        if (~|result_tile_q[result_index+1][47:31])
           output_high_o[row*32 +: 32] =
-            result_tile_q[row*16+output_pair_select_i*2+1][31:0];
+            result_tile_q[result_index+1][31:0];
         else
           output_high_o[row*32 +: 32] = 32'h7fff_ffff;
       end

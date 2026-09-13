@@ -87,6 +87,7 @@ module tb_npu_matrix_direct_cache_credit;
     .accum_load_data_i(accum_load_data),
     .output_shift_i(output_shift),
     .output_pair_select_i(output_pair_select),
+    .output_compact_row_i(1'b0),
     .output_prepare_i(output_prepare),
     .output_prepare_done_o(output_prepare_done),
     .compute_step_i(compute_step),

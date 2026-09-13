@@ -35,8 +35,7 @@ static int test_int4_packed_layout(void)
 
     memset(a, 0, sizeof(a));
     memset(b, 0, sizeof(b));
-    CHECK(npu_direct_panel_validate(&shape) == NPU_DRV_ERANGE);
-    return 0;
+    CHECK(npu_direct_panel_validate(&shape) == NPU_DRV_OK);
     CHECK(npu_direct_panel_a_bytes(&shape) == sizeof(packed_a));
     CHECK(npu_direct_panel_b_bytes(&shape) == sizeof(packed_b));
     for (inner = 0u; inner < k; inner++) {
@@ -224,8 +223,7 @@ static int test_compact_a_layouts(void)
         uint8_t packed[64];
         uint32_t row;
         uint32_t inner;
-        CHECK(npu_direct_panel_validate(&shape) == NPU_DRV_ERANGE);
-        goto compact_int8;
+        CHECK(npu_direct_panel_validate(&shape) == NPU_DRV_OK);
         memset(source, 0, sizeof(source));
         CHECK(npu_direct_panel_compact_a_bytes(&shape) == sizeof(packed));
         for (row = 0u; row < m; row++)
@@ -244,7 +242,6 @@ static int test_compact_a_layouts(void)
             }
         }
     }
-compact_int8:
     {
         enum { m = 17, n = 16, k = 5 };
         npu_direct_panel_shape_t shape = {
