@@ -90,6 +90,8 @@ module npu_matrix_mqr4_controller (
   logic [4:0] column_q;
   logic [4:0] profile_req_q, profile_rsp_q;
   logic profile_error_q;
+  logic [4:0] activation_req_q, activation_rsp_q;
+  logic activation_error_q;
   logic [3:0] scratch_req_q, scratch_rsp_q;
   logic scratch_error_q;
   logic profile_compact_q;
@@ -178,6 +180,10 @@ module npu_matrix_mqr4_controller (
                           l1_req_ready_i;
   wire scratch_rsp_fire = state_q == SCRATCH && l1_rsp_valid_i &&
                           l1_rsp_ready_o;
+  wire activation_req_fire = state_q == ACT_SUM && l1_req_valid_o &&
+                             l1_req_ready_i;
+  wire activation_rsp_fire = state_q == ACT_SUM && l1_rsp_valid_i &&
+                             l1_rsp_ready_o;
   /* Walk profile groups with a registered base.  Recomputing
    * (group * beats_per_group + request) * 8 on every request put a variable
    * multiplier and six carry blocks directly in the L1 address path. */
@@ -185,6 +191,8 @@ module npu_matrix_mqr4_controller (
     ({15'd0,profile_req_q}<<3);
   wire [19:0] scratch_stream_addr = output_addr+
     ({16'd0,scratch_req_q}<<3);
+  wire [19:0] activation_stream_addr = activation_addr+
+    ({14'd0,group_q}<<7)+({15'd0,activation_req_q}<<3);
   wire [7:0] compact_shift0 = profile_base_shift_q+
     {4'd0,l1_rsp_rdata_i[31:28]};
   wire [7:0] compact_shift1 = profile_base_shift_q+
@@ -201,14 +209,14 @@ module npu_matrix_mqr4_controller (
   wire compact_has_entry1 =
     ({profile_rsp_q,1'b1} < {1'b0,profile_tile_cols_q});
   wire signed [31:0] activation_beat_sum =
-    {{24{mem_rdata_q[7]}},mem_rdata_q[7:0]}+
-    {{24{mem_rdata_q[15]}},mem_rdata_q[15:8]}+
-    {{24{mem_rdata_q[23]}},mem_rdata_q[23:16]}+
-    {{24{mem_rdata_q[31]}},mem_rdata_q[31:24]}+
-    {{24{mem_rdata_q[39]}},mem_rdata_q[39:32]}+
-    {{24{mem_rdata_q[47]}},mem_rdata_q[47:40]}+
-    {{24{mem_rdata_q[55]}},mem_rdata_q[55:48]}+
-    {{24{mem_rdata_q[63]}},mem_rdata_q[63:56]};
+    {{24{l1_rsp_rdata_i[7]}},l1_rsp_rdata_i[7:0]}+
+    {{24{l1_rsp_rdata_i[15]}},l1_rsp_rdata_i[15:8]}+
+    {{24{l1_rsp_rdata_i[23]}},l1_rsp_rdata_i[23:16]}+
+    {{24{l1_rsp_rdata_i[31]}},l1_rsp_rdata_i[31:24]}+
+    {{24{l1_rsp_rdata_i[39]}},l1_rsp_rdata_i[39:32]}+
+    {{24{l1_rsp_rdata_i[47]}},l1_rsp_rdata_i[47:40]}+
+    {{24{l1_rsp_rdata_i[55]}},l1_rsp_rdata_i[55:48]}+
+    {{24{l1_rsp_rdata_i[63]}},l1_rsp_rdata_i[63:56]};
   /* The descriptor limits this product to 38 groups by 16 columns.  Capture
    * that narrow count before descriptor validation reaches the profile
    * header, then use shifts for the 4/8-byte formats.  Keeping the original
@@ -246,7 +254,8 @@ module npu_matrix_mqr4_controller (
   );
   npu_sync_sdp_ram #(.WIDTH(32), .DEPTH(64)) u_activation_sum_cache (
     .clk_i(clk_i),
-    .write_valid_i(state_q == ACT_SUM && beat_q == 15),
+    .write_valid_i(activation_rsp_fire && activation_rsp_q == 5'd15 &&
+                   l1_rsp_status_i == 0 && !activation_error_q),
     .write_addr_i(group_q),
     .write_data_i(activation_sum_q+activation_beat_sum),
     .read_valid_i(state_q == PROF_ENTRY && profile_rsp_fire &&
@@ -295,17 +304,21 @@ module npu_matrix_mqr4_controller (
                          (state_q == PROF_ENTRY && !profile_error_q &&
                            profile_req_q < profile_beat_count_q) ||
                          (state_q == SCRATCH && !scratch_error_q &&
-                           scratch_req_q < 4'd8);
-  assign l1_req_write_o = (state_q == PROF_ENTRY || state_q == SCRATCH)
-    ? 1'b0 : mem_write_q;
+                           scratch_req_q < 4'd8) ||
+                         (state_q == ACT_SUM && !activation_error_q &&
+                           activation_req_q < 5'd16);
+  assign l1_req_write_o = (state_q == PROF_ENTRY || state_q == SCRATCH ||
+                           state_q == ACT_SUM) ? 1'b0 : mem_write_q;
   assign l1_req_addr_o = state_q == PROF_ENTRY ? profile_stream_addr :
-                         state_q == SCRATCH ? scratch_stream_addr : mem_addr_q;
-  assign l1_req_wdata_o = (state_q == PROF_ENTRY || state_q == SCRATCH)
-    ? 64'd0 : mem_wdata_q;
-  assign l1_req_wstrb_o = (state_q == PROF_ENTRY || state_q == SCRATCH)
-    ? 8'd0 : mem_wstrb_q;
+                         state_q == SCRATCH ? scratch_stream_addr :
+                         state_q == ACT_SUM ? activation_stream_addr :
+                         mem_addr_q;
+  assign l1_req_wdata_o = (state_q == PROF_ENTRY || state_q == SCRATCH ||
+                           state_q == ACT_SUM) ? 64'd0 : mem_wdata_q;
+  assign l1_req_wstrb_o = (state_q == PROF_ENTRY || state_q == SCRATCH ||
+                           state_q == ACT_SUM) ? 8'd0 : mem_wstrb_q;
   assign l1_rsp_ready_o = state_q == MEM_WAIT || state_q == PROF_ENTRY ||
-                          state_q == SCRATCH;
+                          state_q == SCRATCH || state_q == ACT_SUM;
   assign direct_task_valid_o = state_q == DIRECT_REQ ||
                                pipe_direct_pending_q;
   assign direct_done_ready_o = state_q == DIRECT_WAIT ||
@@ -380,6 +393,9 @@ module npu_matrix_mqr4_controller (
       profile_req_q <= '0;
       profile_rsp_q <= '0;
       profile_error_q <= 1'b0;
+      activation_req_q <= '0;
+      activation_rsp_q <= '0;
+      activation_error_q <= 1'b0;
       scratch_req_q <= '0;
       scratch_rsp_q <= '0;
       scratch_error_q <= 1'b0;
@@ -677,28 +693,42 @@ module npu_matrix_mqr4_controller (
                 state_q <= CACHE_SUM;
               end else begin
                 activation_sum_q <= 0;
-                mem_addr_q <= activation_addr+({14'd0,group_q}<<7);
-                mem_resume_q <= ACT_SUM;
-                state_q <= MEM_REQ;
+                activation_req_q <= 0;
+                activation_rsp_q <= 0;
+                activation_error_q <= 1'b0;
+                state_q <= ACT_SUM;
               end
             end
           end
         end
         ACT_SUM: begin
-          activation_sum_q <= activation_sum_q+activation_beat_sum;
-          if (beat_q == 15) begin
-            if (context_after_scratch_q) begin
-              column_q <= 0;
-              context_after_scratch_q <= 1'b0;
-              state_q <= ACC_PREP;
-            end else state_q <= DIRECT_REQ;
-          end
-          else begin
-            beat_q <= beat_q+1'b1;
-            mem_addr_q <= activation_addr+({14'd0,group_q}<<7)+
-                          (({16'd0,beat_q}+1'b1)<<3);
-            mem_resume_q <= ACT_SUM;
-            state_q <= MEM_REQ;
+          if (activation_req_fire)
+            activation_req_q <= activation_req_q+1'b1;
+          if (activation_rsp_fire) begin
+            activation_rsp_q <= activation_rsp_q+1'b1;
+            if (!activation_error_q && l1_rsp_status_i == 0)
+              activation_sum_q <= activation_sum_q+activation_beat_sum;
+            if (l1_rsp_status_i != 0) begin
+              status_q <= memory_status_to_task(l1_rsp_status_i);
+              fault_q <= {28'd0,activation_addr+({14'd0,group_q}<<7)+
+                          ({15'd0,activation_rsp_q}<<3)};
+              activation_error_q <= 1'b1;
+            end
+            if (activation_error_q || l1_rsp_status_i != 0) begin
+              if (activation_rsp_q+1'b1 ==
+                  activation_req_q+{4'd0,activation_req_fire}) begin
+                if (pipe_direct_pending_q || pipe_direct_inflight_q) begin
+                  pipe_direct_pending_q <= 1'b0;
+                  state_q <= PIPE_ABORT;
+                end else state_q <= DONE;
+              end
+            end else if (activation_rsp_q == 5'd15) begin
+              if (context_after_scratch_q) begin
+                column_q <= 0;
+                context_after_scratch_q <= 1'b0;
+                state_q <= ACC_PREP;
+              end else state_q <= DIRECT_REQ;
+            end
           end
         end
         CACHE_SUM: begin
@@ -715,10 +745,8 @@ module npu_matrix_mqr4_controller (
             fault_q <= direct_done_fault_addr_i;
             state_q <= DONE;
           end else begin
-            /* ACT_SUM leaves beat_q at 15.  Scratch is an independent
-             * eight-beat INT32-pair stream and must always restart at pair
-             * zero; otherwise the first word is written into lanes 14/15
-             * and word zero is consumed twice after the 4-bit wrap. */
+            /* Scratch owns independent request/response counters, so it does
+             * not inherit an activation or FINAL stream position. */
             reduce_tile_q <= 0;
             mem_write_q <= 0;
             scratch_req_q <= 0;

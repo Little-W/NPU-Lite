@@ -4260,3 +4260,20 @@ tile 固定减少 16 cycles。四 group 流水回归的 Direct 发射间隔为 7
 并观测到 4 次 scale/Direct 重叠和 30 次 context/Direct L1 重叠。按当前 19,008 个
 ACCUM tile 粗估可再回收约 0.30M Matrix 周期；实际 L1 支持连续请求时收益预计更大，
 仍以完整 DDR SoC 测量为准。
+
+## 2026-09-13：MQR4 activation-sum 扫描改为多在途流水
+
+首次 N tile 需要为每个 128 元素 weight group 计算一次 A8 code sum，以完成
+affine zero-point 修正。旧 ACT_SUM 为 16 个 beat 逐拍进入通用请求/等待状态，
+并阻塞下一 group 的 Direct producer。现在 activation scan 与 profile/scratch 一样，
+使用独立 request/response 计数器连续访问 L1；每个返回 beat 同拍完成八路符号扩展
+求和。错误响应会停止新发射并排空在途请求，activation-sum cache 只在第 16 个正确
+返回 beat 后写入，任务状态只负责启动、完成和错误边界。
+
+远端 MQR4 执行与并行错误回归全部通过。`K=256` 的首个 16 列 ACCUM 从
+**595 cycles** 降至 **563 cycles**，正好对应两个 group 各减少 16 cycles；缓存
+命中的 1 列后续 tile 保持 360 cycles。四 group producer/consumer 回归的 Direct
+发射间隔从 76/78/116 改善为 **76/78/86 cycles**，scale/Direct 同期活动计数从
+4 增至 **7**，context/Direct L1 重叠为 31。按当前 24 层七个 Linear 的 group 数
+估算，纯扫描控制约回收 0.03M cycles，但缩短的 producer 间隔还会额外减少 Matrix
+气泡；完整收益由下一轮 DDR SoC 仿真测量。
