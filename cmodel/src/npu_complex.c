@@ -3775,7 +3775,11 @@ static npu_status_t npu_complex_dynamic_a8(
     npu_complex_float_bits_t source_scale;
     npu_complex_float_bits_t clipping;
     npu_complex_float_bits_t activation_scale;
+    npu_complex_float_bits_t maximum_fp32;
     double maximum = 0.0;
+    float clipped_maximum = 0.0f;
+    float code_scale = 0.0f;
+    float code_inverse = 0.0f;
     uint32_t index;
     int32_t multiplier;
     int32_t code_multiplier = 0;
@@ -3800,15 +3804,32 @@ static npu_status_t npu_complex_dynamic_a8(
             code = (int32_t)(int8_t)raw;
             maximum = fmax(maximum, fabs((double)code));
         }
-        activation_scale.value = (float)fmax(
-            (double)source_scale.value * maximum *
-                (double)clipping.value / 127.0,
-            ldexp(1.0, -24));
+        /*
+         * Match the streamed RTL scalar chain before deriving the integer
+         * code multiplier.  Computing 127/(maximum*clipping) directly in
+         * host double is a different numerical contract from the hardware's
+         * binary32 MUL -> MUL(1/127) -> reciprocal sequence; a half-way A8
+         * code can consequently differ by one even when the published M4TS
+         * activation scale is identical.
+         */
         if (maximum != 0.0) {
+            maximum_fp32.value = (float)maximum;
+            clipped_maximum = npu_fp32_mul_saturating(
+                model, maximum_fp32.value, clipping.value);
+            code_scale = npu_fp32_mul_saturating(
+                model, clipped_maximum, 0x1.020408p-7f);
+            code_inverse = npu_complex_reciprocal(model, code_scale);
             status = npu_complex_positive_fixed_point(
-                127.0 / (maximum * (double)clipping.value),
+                (double)code_inverse,
                 &code_multiplier, &code_shift);
             if (status != NPU_STATUS_SUCCESS) return status;
+            activation_scale.value = npu_fp32_mul_saturating(
+                model, source_scale.value, code_scale);
+            if (activation_scale.value < 0x1p-24f) {
+                activation_scale.value = 0x1p-24f;
+            }
+        } else {
+            activation_scale.value = 0x1p-24f;
         }
     } else {
         for (index = 0u; index < desc->length; index++) {
@@ -3954,6 +3975,14 @@ static npu_status_t npu_complex_rms_a8(
     npu_complex_float_bits_t epsilon;
     npu_complex_float_bits_t clipping;
     npu_complex_float_bits_t activation_scale;
+    npu_complex_float_bits_t maximum_fp32;
+    npu_complex_float_bits_t sum_squares_fp32;
+    npu_complex_float_bits_t length_fp32;
+    float clipped_maximum;
+    float code_scale;
+    float mean_square;
+    float inverse_rms;
+    float scale;
     npu_qnorm_params_t qnorm;
     uint64_t sum_squares = 0u;
     uint64_t maximum = 0u;
@@ -3988,22 +4017,43 @@ static npu_status_t npu_complex_rms_a8(
         sum_squares += (uint64_t)((int64_t)input * input);
     }
 
+    /*
+     * Match npu_complex_rms_a8_stream exactly.  The RTL intentionally sends
+     * these scalar values through the shared binary32 multiply/add pipelines
+     * and through the reciprocal/rsqrt approximations.  Computing the same
+     * expression once in host double produces a different Q31 coefficient at
+     * rounding boundaries, which then turns into rare 1-LSB layer-output
+     * mismatches even though the streamed integer datapath is correct.
+     */
+    maximum_fp32.value = (float)maximum;
+    sum_squares_fp32.value = (float)sum_squares;
+    length_fp32.value = (float)desc->length;
+    clipped_maximum = npu_fp32_mul_saturating(
+        model, maximum_fp32.value, clipping.value);
+    code_scale = npu_fp32_mul_saturating(
+        model, clipped_maximum, 0x1.020408p-7f);
     if (maximum != 0u) {
+        code_scale = npu_complex_reciprocal(model, code_scale);
         status = npu_complex_positive_fixed_point(
-            127.0 / ((double)maximum * (double)clipping.value),
+            (double)code_scale,
             &code_multiplier, &code_shift);
         if (status != NPU_STATUS_SUCCESS) return status;
     }
-    {
-        double mean_square =
-            (double)sum_squares * (double)input_scale.value *
-            (double)input_scale.value / (double)desc->length;
-        double inverse_rms = 1.0 / sqrt(mean_square + (double)epsilon.value);
-        double scale = inverse_rms * (double)input_scale.value *
-            (double)gamma_scale.value * (double)clipping.value *
-            (double)maximum / 127.0;
-        activation_scale.value = (float)fmax(scale, ldexp(1.0, -24));
-    }
+    mean_square = npu_fp32_mul_saturating(
+        model, sum_squares_fp32.value,
+        npu_complex_reciprocal(model, length_fp32.value));
+    mean_square = npu_fp32_mul_saturating(
+        model, mean_square, input_scale.value);
+    mean_square = npu_fp32_mul_saturating(
+        model, mean_square, input_scale.value);
+    mean_square = npu_fp32_add_saturating(
+        model, mean_square, epsilon.value);
+    inverse_rms = npu_complex_rsqrt(model, mean_square);
+    scale = npu_fp32_mul_saturating(model, inverse_rms, input_scale.value);
+    scale = npu_fp32_mul_saturating(model, scale, gamma_scale.value);
+    scale = npu_fp32_mul_saturating(model, scale, clipped_maximum);
+    scale = npu_fp32_mul_saturating(model, scale, 0x1.020408p-7f);
+    activation_scale.value = fmaxf(scale, 0x1p-24f);
     if (!npu_float_is_positive_finite(activation_scale.value)) {
         return NPU_STATUS_NUMERIC_EXCEPTION;
     }

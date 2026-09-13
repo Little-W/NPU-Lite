@@ -111,6 +111,13 @@ static void mqr4_test_fixed_point(
     *shift = (uint8_t)(31 - exponent);
 }
 
+static float mqr4_test_fp32_mul(float left, float right)
+{
+    volatile float result = left * right;
+
+    return result;
+}
+
 static int32_t mqr4_test_get_i16(
     const uint8_t *memory,
     uint64_t address)
@@ -1097,20 +1104,23 @@ static int mqr4_test_dynamic_a8_descriptor(void)
 
     /* INT8-source mode scans/scales eight lanes per 64-bit beat.  These cases
      * cover deployment clipping candidates, signed extrema, saturation and
-     * max=2's exact 0.5 tie for nearest-even rounding. */
+     * the hardware reciprocal's nearest-even boundary.  The expected path
+     * deliberately follows the RTL FP32 stages instead of algebraically
+     * replacing them with one host-double expression. */
     {
-        static const uint32_t clip_bits[4] = {
+        static const uint32_t clip_bits[5] = {
             UINT32_C(0x3f800000), UINT32_C(0x3f7ae148),
-            UINT32_C(0x3f733333), UINT32_C(0x3f800000)
+            UINT32_C(0x3f733333), UINT32_C(0x3f800000),
+            UINT32_C(0x3f800000)
         };
-        static const int8_t source_codes[4][8] = {
+        static const int8_t source_codes[5][8] = {
             {1, -1, 0, 1, -1, 0, 1, -1},
             {127, -127, 64, -64, 1, -1, 0, 32},
             {-128, 127, 64, -64, 1, -1, 0, 32},
-            {2, -2, 1, -1, 0, 1, -1, 0}
+            {2, -2, 1, -1, 0, 1, -1, 0},
+            {20, -10, 7, -7, 1, -1, 0, 3}
         };
-        static const double clips[4] = {1.0, 0.98, 0.95, 1.0};
-        static const double maxima[4] = {1.0, 127.0, 128.0, 2.0};
+        static const double maxima[5] = {1.0, 127.0, 128.0, 2.0, 20.0};
         uint32_t scenario;
 
         mqr4_test_put_u64(wire, 0x08u, UINT64_C(0x16000));
@@ -1121,8 +1131,12 @@ static int mqr4_test_dynamic_a8_descriptor(void)
         mqr4_test_put_u32(wire, 0x48u, 8u);
         mqr4_test_put_u32(wire, 0x50u, 8u);
         mqr4_test_put_u32(wire, 0x5cu, 8u);
-        for (scenario = 0u; scenario < 4u; scenario++) {
+        for (scenario = 0u; scenario < 5u; scenario++) {
             uint32_t lane;
+            int32_t code_multiplier;
+            uint8_t code_shift;
+            mqr4_test_float_bits_t clipping;
+            float code_scale;
             mqr4_test_float_bits_t expected_scale;
 
             for (lane = 0u; lane < 8u; lane++) {
@@ -1153,18 +1167,29 @@ static int mqr4_test_dynamic_a8_descriptor(void)
                                     &request.desc.complex, &progress),
                 NPU_STATUS_SUCCESS);
             TEST_CHECK(progress == 8u);
-            expected_scale.value = (float)(
-                (1.0 / 32.0) * maxima[scenario] * clips[scenario] / 127.0);
+            clipping.bits = clip_bits[scenario];
+            code_scale = mqr4_test_fp32_mul(
+                (float)maxima[scenario], clipping.value);
+            code_scale = mqr4_test_fp32_mul(
+                code_scale, 0x1.020408p-7f);
+            expected_scale.value = mqr4_test_fp32_mul(
+                1.0f / 32.0f, code_scale);
             TEST_CHECK(mqr4_test_get_u32(mqr4_test_l1, 0x16110u) ==
                        expected_scale.bits);
+            mqr4_test_fixed_point(
+                (double)npu_reciprocal_approx(code_scale),
+                &code_multiplier, &code_shift);
             for (lane = 0u; lane < 8u; lane++) {
-                double golden = nearbyint(
-                    (double)source_codes[scenario][lane] * 127.0 /
-                    (maxima[scenario] * clips[scenario]));
-                int32_t saturated = golden < -128.0 ? -128 :
-                    golden > 127.0 ? 127 : (int32_t)golden;
+                int64_t golden = npu_round_shift(
+                    (int64_t)source_codes[scenario][lane] * code_multiplier,
+                    code_shift, NPU_ROUND_NEAREST_EVEN);
+                int32_t saturated = golden < -128 ? -128 :
+                    golden > 127 ? 127 : (int32_t)golden;
                 TEST_CHECK((int8_t)mqr4_test_l1[0x16200u + lane] ==
                            (int8_t)saturated);
+            }
+            if (scenario == 4u) {
+                TEST_CHECK((int8_t)mqr4_test_l1[0x16201u] == -63);
             }
         }
     }

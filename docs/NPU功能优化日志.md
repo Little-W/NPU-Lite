@@ -4139,3 +4139,21 @@ M4TS state 及其间 L1 区域执行 49,024 B 位精确探针也全部通过。�
 存在一个 1-LSB 分歧，命令边界探针已确认它在 `o_proj` 输出处就已经出现，因此不属于
 本次 RMSNorm+A8 融合输出。完整连续 SoC 数值图仍在远端运行，最终 token 和 UART 周期
 完成前不宣称 SoC 功能与 2.1 token/s 达标。
+
+## 2026-09-13：Dynamic A8 参考模型按流水级复现 RTL 数值合同
+
+对 layer1 `o_proj` 连续增加命令边界探针后，首个差异定位到 `DYNAMIC_A8` 的第 261 个
+输出 code：输入 INT8 行、clipping 和 M4TS 发布状态全部位精确一致，旧 CModel 输出
+`-64`，RTL 输出 `-63`。旧实现把 code scale 合并成宿主机 double 表达式
+`127/(max*clip)`；RTL 实际依次执行 binary32 `max*clip`、乘 `1/127`、硬件近似倒数，
+再把倒数编码为整数 multiplier/shift。两者在半舍入边界会产生 1 LSB 差异。
+
+CModel 现按 RTL 的实际流水级顺序执行每一次 binary32 舍入及近似倒数，activation scale
+也由同一个中间 `code_scale` 产生。回归新增 `max=20,value=-10,clip=1` 的边界向量，明确
+要求输出 `-63`；远端 CModel 全量 **44/44** 测试通过。真实 896 元素 `o_proj` 探针中，
+修复前后仅该字节发生变化，修复后与 RTL 完全一致。
+
+新的 24 层 CModel 基准在输入 token `151644` 时输出 token `99771`，周期仍为
+**36,514,789**，说明本修改修复数值基准而不伪造性能收益。对应输出 SHA-256 为
+`09619e6833a13ac2b4ed0a624eb8d2105c418e904fe9551bf83dd7c60b6a2b98`。带 DDR 时序的
+24 层 SoC 逐层位精确检查已在远端后台启动；完成前不把新的最终 token 当作 RTL 全图通过。
