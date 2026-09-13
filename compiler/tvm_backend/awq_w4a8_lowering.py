@@ -307,6 +307,7 @@ def build_mqr4_v2_tiled_document(
     weight_l1_alt: int | None = None,
     profile_l1_alt: int | None = None,
     output_l1_alt: int | None = None,
+    final_output_l1: int | None = None,
     profile_entry_bytes: int = MQR4_V2_ENTRY_BYTES,
 ) -> dict[str, Any]:
     """Create an assembler-ready, explicit-DMA MQR4 v2 M=1 graph.
@@ -314,7 +315,11 @@ def build_mqr4_v2_tiled_document(
     The graph stages every Matrix boundary tensor in L1, runs external
     Complex DYNAMIC_A8, then ACCUM tiles, one REDUCE, FINAL tiles, and an
     explicit output DMA.  ``output_l1_alt`` lets a downstream epilogue keep
-    alternating FINAL results live while Matrix advances to the next tile.
+    alternating tile scratch live while Matrix advances to the next tile.
+    ``final_output_l1`` instead places every FINAL result in one contiguous
+    INT16 vector while leaving ACCUM on the small alternating scratch.  That
+    layout lets DMA and Complex consume up to 256 columns per command without
+    changing the Matrix descriptor ABI.
     Wide accumulators and common shifts stay resident
     in L1 for the whole Linear whenever the complete arrays fit.  Very wide
     outputs such as LM-head retain the tile-local DDR spill fallback through
@@ -328,6 +333,16 @@ def build_mqr4_v2_tiled_document(
         raise QuantizationContractError("MQR4 v2 N must be positive")
     if profile_entry_bytes not in (MQR4_V2_ENTRY_BYTES, MQR4_V3_ENTRY_BYTES):
         raise QuantizationContractError("MQR4 profile entry must be 4 or 8 bytes")
+    if final_output_l1 is not None and (
+        isinstance(final_output_l1, bool)
+        or not isinstance(final_output_l1, int)
+        or final_output_l1 < 0
+        or final_output_l1 & 0xf
+        or final_output_l1 + n * 2 > (1 << 20)
+    ):
+        raise QuantizationContractError(
+            "MQR4 contiguous FINAL output must be 16-byte aligned inside 1 MiB L1"
+        )
     tiles = (n + 15) // 16
     groups = k // 128
     weight_bytes = groups * tiles * 1024
@@ -415,8 +430,16 @@ def build_mqr4_v2_tiled_document(
         )
         tensor(f"output_{tile}", tile_output_l1, "l1", "int16",
                MQR4_V2_DIRECT_SCRATCH_BYTES)
-        tensor(f"output_l1_{tile}_bytes", tile_output_l1, "l1", "int8",
-               MQR4_V2_DIRECT_SCRATCH_BYTES)
+        tile_final_l1 = (
+            int(final_output_l1) + base * 2
+            if final_output_l1 is not None else tile_output_l1
+        )
+        if final_output_l1 is not None:
+            tensor(f"final_output_{tile}", tile_final_l1, "l1", "int16",
+                   columns * 2)
+        tensor(f"output_l1_{tile}_bytes", tile_final_l1, "l1", "int8",
+               columns * 2 if final_output_l1 is not None
+               else MQR4_V2_DIRECT_SCRATCH_BYTES)
         tensor(f"output_ddr_{tile}_bytes", output_ddr + base * 2,
                "ddr", "int8", columns * 2)
 
@@ -446,9 +469,14 @@ def build_mqr4_v2_tiled_document(
                      depends: list[str]) -> dict[str, Any]:
         base = tile * 16
         columns = min(16, n - base)
+        destination = (
+            f"final_output_{tile}"
+            if phase_name == "final" and final_output_l1 is not None
+            else f"output_{tile}"
+        )
         matrix_common = {
             "src0": "source", "src1": f"weight_{tile}",
-            "src2": f"profile_{tile}", "dst": f"output_{tile}",
+            "src2": f"profile_{tile}", "dst": destination,
             "aux0": "codes", "aux1": f"wide_{tile}",
         }
         return {

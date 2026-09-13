@@ -4017,3 +4017,50 @@ NPU 运算保持重叠，同时性能口径包含用户真正等待的串口输�
 远端 9 项验收生成器和性能分析测试通过；裸机继续使用 `-O3`。远端 Verilator/VCS 构建并行度
 默认提高为 32，Verilator 运行线程保持 2。一次可比构建观测由 28.338 s 降至 19.449 s，缩短
 31.36%；该变化只降低构建时间，不计入 100 MHz 目标推理吞吐。
+
+## 2026-09-13：MQR4 连续 FINAL 面板的 256 列批处理
+
+旧图对每个 16 列 FINAL tile 单独执行 widen、bias/scale 和输出搬运，使短指令
+数量与 Matrix tile 数成正比。MQR4 lowering 现在把同一 Linear 的 FINAL 结果写入
+连续 L1 区间，以最多 256 列为一批执行 DMA 数值拓宽和 Complex SIMD 尾处理。
+Matrix 的 16 列 descriptor ABI 保持不变，相邻 FINAL batch 与当前 Complex batch 仍可
+通过事件依赖重叠。
+
+完整 24 层图的命令数从 **135,450** 降为 **80,394（-40.65%）**。CModel 在
+输入 token `151644` 时仍输出 `51080`；总周期为 36,438,767，与批处理前的
+36,451,415 基本相同。原因是 CModel 对 Complex 标量 RTL 延时的建模较宽松，且
+DDR 字节数保持在约 260 MB；因此该 CModel 结果只证明数值和结构正确，
+不能预测 SoC RTL 加速比。日志为
+`.work/logs/qwen25_static_batch256_v3_cmodel_20260913.log`。
+
+## 2026-09-13：折叠输出 scale 并删除逐元素 FP32_REQUANTIZE
+
+SoC opcode profile 显示，批处理图前 400 万周期的 Complex 活跃时间中，
+`FP32_REQUANTIZE` 为 1,942,668 周期（65.1%），`NORM` 为 872,482 周期
+（29.2%），两者合计 94.3%；Complex L1 停顿只有 22 周期。这证明 SoC 与
+CModel 的主瓶颈建模已经分离，必须依据 RTL 周期优化。仿真顶层因而新增
+Complex opcode 分类、AXI 读写、三引擎 L1 停顿和 Matrix panel 停顿计数。
+
+新尾处理对每个 Linear 在编译期取 $s_Y^{-1}$，把 bias 预缩放为 $b/s_Y$，
+并让已有 SIMD 通路计算
+
+$$
+z=\operatorname{FP32\_MAC}(q,1/s_Y,s_A,b/s_Y).
+$$
+
+随后用已有 SIMD `F2I(fraction_bits=0)` 转成 INT32，由 DMA 窄化和饱和到
+INT8/INT16。该等价变换要求对称输出 zero point 为 0，不增加新 opcode 或
+新硬件单元。CModel 仍输出 token `51080`，总周期为 36,475,343；增加的
+DMA 窄化指令使 CModel 命令数为 81,474，但不改变 RTL 优化结论。日志为
+`.work/logs/qwen25_static_f2i_v4_cmodel_20260913.log`。
+
+DDR 时序 SoC 的对齐窗口中，旧图在约 400 万周期达到
+`NORM=872482/DYNAMIC_A8=2118`，新图在约 **200 万周期**即达到相同位置，
+并且 `FP32_REQUANTIZE=0`。该早期窗口约为 **2×** 加速；完整 token 仿真仍在远程
+运行，未完成前不把窗口加速比写成最终 token/s。短测日志为
+`.work/logs/qwen25_soc_f2i_v4_opcode_profile_8m_20260913.log`，完整运行日志为
+`.work/logs/qwen25_soc_f2i_v4_full_ddr_20260913.log`。
+
+`NORM` 已成为新的 Complex 主瓶颈。后续采用 FP16 逐元素、FP32/宽归约和
+RMSNorm+A8 融合，设计和当前硬件匹配审查见
+[`Complex算子融合与FP16流水优化设计.md`](Complex算子融合与FP16流水优化设计.md)。

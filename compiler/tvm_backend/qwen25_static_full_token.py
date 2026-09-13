@@ -34,7 +34,7 @@ from compiler.tvm_backend.awq_w4a8_lowering import (
     reorder_mqr4_v2_weight_panels,
 )
 from compiler.tvm_backend.mqr4_bias_epilogue import (
-    add_mqr4_v2_bias_epilogue,
+    add_mqr4_v2_batched_bias_epilogue,
     pack_mqr4_bias_epilogue_constants,
 )
 from compiler.tvm_backend import qwen25_static_vertical_slice as vertical
@@ -67,13 +67,14 @@ MQR4_LAYER0_PROJECTIONS = (
     "gate_proj", "up_proj", "down_proj",
 )
 MQR4_REQUANT_PARAMS_L1 = 0xF1800
-MQR4_ONES_L1 = 0xF1840
-MQR4_OUTPUT_WIDENED_L1 = 0xF1880
-MQR4_OUTPUT_FP32_L1 = 0xF18C0
-MQR4_OUTPUT_WIDENED_ALT_L1 = 0xF1900
-MQR4_OUTPUT_FP32_ALT_L1 = 0xF1940
-MQR4_OUTPUT_ALT_L1 = 0xF1980
 MQR4_SHARED_DYNAMIC_STATE_L1 = 0xF1C00
+MQR4_BATCH_FINAL_OUTPUT_L1 = 0xE1000
+MQR4_BATCH_WIDENED_L1 = 0xE4000
+MQR4_BATCH_FP32_OUTPUT_L1 = 0xE9000
+MQR4_BATCH_ONES_L1 = 0xEE000
+MQR4_BATCH_COLUMNS = 256
+MQR4_MAX_OUTPUT_COLUMNS = 4864
+MQR4_BATCH_ONES_BYTES = MQR4_BATCH_COLUMNS * 4
 # One immutable decoder-Linear profile is at most 155,648 bytes (gate/up).
 # This otherwise-unused L1 range holds it once while weight panels continue
 # to ping-pong through the two small panel buffers.
@@ -904,8 +905,6 @@ def _validate_mqr4_fragment_l1(
         f"{name}_bias_epilogue_ones_l1": "ones",
         f"{name}_bias_epilogue_widened": "output_widened",
         f"{name}_bias_epilogue_fp32_output": "output_fp32",
-        f"{name}_bias_epilogue_widened_alt": "output_widened_alt",
-        f"{name}_bias_epilogue_fp32_output_alt": "output_fp32_alt",
         "shared_dynamic_state": "shared_dynamic_state",
         "shared_dynamic_ready": "shared_dynamic_state",
         "shared_dynamic_runtime": "shared_dynamic_state",
@@ -930,13 +929,19 @@ def _validate_mqr4_fragment_l1(
             )
         maximum_end = max(maximum_end, stop)
         scratch_key = scratch_tensor_keys.get(tensor_name)
+        if tensor_name.startswith(("final_output_", f"{name}_bias_epilogue_final_batch_")):
+            scratch_key = "final_output"
+        elif tensor_name.startswith(f"{name}_bias_epilogue_widened_batch_"):
+            scratch_key = "output_widened"
+        elif tensor_name.startswith(f"{name}_bias_epilogue_fp32_batch_"):
+            scratch_key = "output_fp32"
         if (
             scratch_key is None
-            and (tensor_name.startswith("output_") or
-                 tensor_name.startswith("output_l1_"))
-            and address == scratch_ranges["output_alt"][0]
+            and tensor_name.startswith("output_l1_")
+            and scratch_ranges["final_output"][0] <= address
+            < scratch_ranges["final_output"][1]
         ):
-            scratch_key = "output_alt"
+            scratch_key = "final_output"
         if scratch_key is not None:
             scratch_start, scratch_stop = scratch_ranges[scratch_key]
             if address < scratch_start or stop > scratch_stop:
@@ -1424,16 +1429,22 @@ def _layer0_mqr4_static_link(
 
     scratch_ranges = {
         "requant": (MQR4_REQUANT_PARAMS_L1, MQR4_REQUANT_PARAMS_L1 + 64),
-        "ones": (MQR4_ONES_L1, MQR4_ONES_L1 + 64),
-        "output_widened": (MQR4_OUTPUT_WIDENED_L1, MQR4_OUTPUT_WIDENED_L1 + 64),
-        "output_fp32": (MQR4_OUTPUT_FP32_L1, MQR4_OUTPUT_FP32_L1 + 64),
-        "output_widened_alt": (
-            MQR4_OUTPUT_WIDENED_ALT_L1, MQR4_OUTPUT_WIDENED_ALT_L1 + 64
+        "final_output": (
+            MQR4_BATCH_FINAL_OUTPUT_L1,
+            MQR4_BATCH_FINAL_OUTPUT_L1 + MQR4_MAX_OUTPUT_COLUMNS * 2,
         ),
-        "output_fp32_alt": (
-            MQR4_OUTPUT_FP32_ALT_L1, MQR4_OUTPUT_FP32_ALT_L1 + 64
+        "output_widened": (
+            MQR4_BATCH_WIDENED_L1,
+            MQR4_BATCH_WIDENED_L1 + MQR4_MAX_OUTPUT_COLUMNS * 4,
         ),
-        "output_alt": (MQR4_OUTPUT_ALT_L1, MQR4_OUTPUT_ALT_L1 + 64),
+        "output_fp32": (
+            MQR4_BATCH_FP32_OUTPUT_L1,
+            MQR4_BATCH_FP32_OUTPUT_L1 + MQR4_MAX_OUTPUT_COLUMNS * 4,
+        ),
+        "ones": (
+            MQR4_BATCH_ONES_L1,
+            MQR4_BATCH_ONES_L1 + MQR4_BATCH_ONES_BYTES,
+        ),
         "shared_dynamic_state": (
             MQR4_SHARED_DYNAMIC_STATE_L1,
             MQR4_SHARED_DYNAMIC_STATE_L1 + 64,
@@ -1457,8 +1468,6 @@ def _layer0_mqr4_static_link(
         _append_window_aligned
         if mixed_weight_plan is not None else _append_aligned
     )
-    ones_offset: int | None = None
-    ones_blob: bytes | None = None
     with safe_open(checkpoint / "model.safetensors", framework="np") as handle:
         for record in records:
             linear = record["linear"]
@@ -1475,17 +1484,19 @@ def _layer0_mqr4_static_link(
                 handle.get_tensor(f"{name}.bias").reshape(-1).tolist()
                 if has_bias else [0.0]
             )
-            bias, local_ones = pack_mqr4_bias_epilogue_constants(raw_bias)
-            if ones_blob is None:
-                ones_blob = local_ones
-                ones_offset = append_parameter(
-                    parameter_suffix, static_parameter_bytes, local_ones
+            output_scale = float(linear["output_scale"])
+            output_zero_point = int(linear.get("output_zero_point", 0))
+            if output_zero_point != 0:
+                raise Qwen25StaticFullTokenError(
+                    f"{name} streamed F2I epilogue requires symmetric output"
                 )
+            inverse_output_scale = 1.0 / output_scale
+            bias, local_ones = pack_mqr4_bias_epilogue_constants(
+                [float(value) * inverse_output_scale for value in raw_bias],
+                ones_count=MQR4_BATCH_COLUMNS,
+                multiplicand=inverse_output_scale,
+            )
             output_dtype = "int8" if name.endswith(("gate_proj", "up_proj")) else "int16"
-            requant = integer_requant.prepare_qfp32_requant_parameters(
-                float(linear["output_scale"]), int(linear.get("output_zero_point", 0)),
-                output_dtype,
-            ).pack()
             record.update({
                 "profile_offset": append_parameter(
                     parameter_suffix, static_parameter_bytes, profile
@@ -1500,12 +1511,11 @@ def _layer0_mqr4_static_link(
                 ),
                 "bias_bytes": len(bias) if has_bias else 0,
                 "has_bias": has_bias,
-                "requant_offset": append_parameter(
-                    parameter_suffix, static_parameter_bytes, requant
+                "ones_offset": append_parameter(
+                    parameter_suffix, static_parameter_bytes, local_ones
                 ),
                 "output_dtype": output_dtype,
             })
-    assert ones_offset is not None
     for record in records:
         tiles = (int(record["linear"]["n"]) + 15) // 16
         descriptor_bytes = (
@@ -1572,7 +1582,7 @@ def _layer0_mqr4_static_link(
             shifts_l1=mqr4_v2_graph.L1_LAYOUT["shift"],
             summaries_l1=mqr4_v2_graph.L1_LAYOUT["summary"],
             output_l1=mqr4_v2_graph.L1_LAYOUT["output"],
-            output_l1_alt=MQR4_OUTPUT_ALT_L1,
+            final_output_l1=MQR4_BATCH_FINAL_OUTPUT_L1,
             output_scale_l1=mqr4_v2_graph.L1_LAYOUT["output_scale"],
             profile_entry_bytes=MQR4_V3_ENTRY_BYTES,
         )
@@ -1595,28 +1605,7 @@ def _layer0_mqr4_static_link(
                 "addr": source_l1, "space": "l1", "dtype": "int8",
                 "region_bytes": k,
             },
-            "requant_ddr": {
-                "addr": int(record["requant_offset"]) % GADDR_WINDOW_BYTES,
-                "kv_window": int(record["requant_offset"]) // GADDR_WINDOW_BYTES,
-                "space": "ddr",
-                "base_select": "kv", "dtype": "int32", "region_bytes": 64,
-            },
-            "requant_l1": {
-                "addr": MQR4_REQUANT_PARAMS_L1, "space": "l1", "dtype": "int32",
-                "region_bytes": 64,
-            },
         })
-        prep: list[dict[str, Any]] = [
-            {
-                "name": f"{short}_load_requant", "engine": "dma",
-                "opcode": "COPY_1D",
-                "fields": {
-                    "common": {"src0": "requant_ddr", "dst": "requant_l1"},
-                    "dma": {"shape": [64], "count": 64},
-                },
-            },
-        ]
-        previous = f"{short}_load_requant"
         dynamic = next(
             (item for item in fragment["operations"]
              if item["name"] == f"{short}_dynamic_a8"),
@@ -1624,24 +1613,19 @@ def _layer0_mqr4_static_link(
         )
         if dynamic is not None:
             dynamic["fields"]["common"]["src0"] = "static_input"
-        for operation in fragment["operations"]:
-            if operation["name"] == f"{short}_dma_state":
-                operation["depends_on"] = [previous]
-                break
-        fragment["operations"] = prep + fragment["operations"]
         profile_resident_bytes = _make_mqr4_profile_resident(
             fragment, name=short
         )
-        fragment = add_mqr4_v2_bias_epilogue(
+        fragment = add_mqr4_v2_batched_bias_epilogue(
             fragment, name=short, n=n,
             bias_ddr=int(record["bias_offset"]) % GADDR_WINDOW_BYTES,
-            ones_ddr=ones_offset % GADDR_WINDOW_BYTES,
-            output_ddr=0, widened_l1=MQR4_OUTPUT_WIDENED_L1,
-            fp32_output_l1=MQR4_OUTPUT_FP32_L1, ones_l1=MQR4_ONES_L1,
-            widened_l1_alt=MQR4_OUTPUT_WIDENED_ALT_L1,
-            fp32_output_l1_alt=MQR4_OUTPUT_FP32_ALT_L1,
+            ones_ddr=int(record["ones_offset"]) % GADDR_WINDOW_BYTES,
+            output_ddr=0, widened_l1=MQR4_BATCH_WIDENED_L1,
+            fp32_output_l1=MQR4_BATCH_FP32_OUTPUT_L1,
+            ones_l1=MQR4_BATCH_ONES_L1,
             bias_present=bool(record["has_bias"]),
             ones_preloaded=False,
+            batch_columns=MQR4_BATCH_COLUMNS,
         )
         for tensor_name, tensor in fragment["tensors"].items():
             if tensor.get("space") != "ddr":
@@ -1664,27 +1648,54 @@ def _layer0_mqr4_static_link(
                         int(record["bias_offset"]) // GADDR_WINDOW_BYTES
                     )
                 elif tensor_name.endswith("bias_epilogue_ones_ddr"):
-                    tensor["kv_window"] = ones_offset // GADDR_WINDOW_BYTES
+                    tensor["kv_window"] = (
+                        int(record["ones_offset"]) // GADDR_WINDOW_BYTES
+                    )
                 else:
                     tensor.setdefault("kv_window", 0)
-        for tile in range((n + 15) // 16):
-            output_name = f"{short}_bias_epilogue_output_ddr_{tile}"
+        f2i_before: dict[str, dict[str, Any]] = {}
+        for batch, start in enumerate(range(0, n, MQR4_BATCH_COLUMNS)):
+            output_name = f"{short}_bias_epilogue_output_ddr_batch_{batch}"
             fragment["tensors"].pop(output_name, None)
-            op_name = f"{short}_dma_output_{tile}"
+            op_name = f"{short}_dma_output_batch_{batch}"
             operation = next(item for item in fragment["operations"] if item["name"] == op_name)
-            columns = min(16, n - tile * 16)
-            operation["engine"] = "complex"
-            operation["opcode"] = "FP32_REQUANTIZE"
+            columns = min(MQR4_BATCH_COLUMNS, n - start)
             fp32_source = operation["fields"]["common"]["src0"]
+            f2i_name = f"{short}_f2i_output_batch_{batch}"
+            f2i_scratch = {
+                "addr": MQR4_BATCH_WIDENED_L1 + start * 4,
+                "space": "l1", "dtype": "int32",
+                "region_bytes": columns * 4,
+            }
+            f2i_operation = {
+                "name": f2i_name,
+                "engine": "complex",
+                "opcode": "F2I",
+                "depends_on": list(operation.get("depends_on", [])),
+                "fields": {
+                    "common": {"src0": fp32_source, "dst": f2i_scratch},
+                    "complex": {
+                        "rows": 1, "length": columns, "fraction_bits": 0,
+                    },
+                },
+            }
+            operation["depends_on"] = [f2i_name]
             operation["fields"] = {
                 "common": {
-                    "src0": fp32_source,
-                    "dst": {"addr": target_l1 + tile * 16 * (1 if record["output_dtype"] == "int8" else 2),
+                    "src0": f2i_scratch,
+                    "dst": {"addr": target_l1 + start * (1 if record["output_dtype"] == "int8" else 2),
                             "space": "l1", "dtype": record["output_dtype"]},
-                    "quant_params": "requant_l1",
                 },
-                "complex": {"rows": 1, "length": columns},
+                "dma": {"shape": [columns], "count": columns},
             }
+            f2i_before[op_name] = f2i_operation
+        rewritten_epilogue: list[dict[str, Any]] = []
+        for operation in fragment["operations"]:
+            before = f2i_before.get(str(operation.get("name", "")))
+            if before is not None:
+                rewritten_epilogue.append(before)
+            rewritten_epilogue.append(operation)
+        fragment["operations"] = rewritten_epilogue
 
         l1_declared_region_end = _validate_mqr4_fragment_l1(
             short, fragment["tensors"], scratch_ranges

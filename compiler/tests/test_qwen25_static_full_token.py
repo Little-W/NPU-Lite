@@ -271,12 +271,14 @@ class Qwen25StaticFullTokenTests(unittest.TestCase):
     def test_mqr4_static_scratch_is_aligned_disjoint_and_inside_l1(self) -> None:
         ranges = sorted((
             (full_token.MQR4_REQUANT_PARAMS_L1, 64),
-            (full_token.MQR4_ONES_L1, 64),
-            (full_token.MQR4_OUTPUT_WIDENED_L1, 64),
-            (full_token.MQR4_OUTPUT_FP32_L1, 64),
-            (full_token.MQR4_OUTPUT_WIDENED_ALT_L1, 64),
-            (full_token.MQR4_OUTPUT_FP32_ALT_L1, 64),
-            (full_token.MQR4_OUTPUT_ALT_L1, 64),
+            (full_token.MQR4_BATCH_FINAL_OUTPUT_L1,
+             full_token.MQR4_MAX_OUTPUT_COLUMNS * 2),
+            (full_token.MQR4_BATCH_WIDENED_L1,
+             full_token.MQR4_MAX_OUTPUT_COLUMNS * 4),
+            (full_token.MQR4_BATCH_FP32_OUTPUT_L1,
+             full_token.MQR4_MAX_OUTPUT_COLUMNS * 4),
+            (full_token.MQR4_BATCH_ONES_L1,
+             full_token.MQR4_BATCH_ONES_BYTES),
         ))
         previous_end = 0
         for address, size in ranges:
@@ -290,20 +292,22 @@ class Qwen25StaticFullTokenTests(unittest.TestCase):
         scratch = {
             "requant": (full_token.MQR4_REQUANT_PARAMS_L1,
                          full_token.MQR4_REQUANT_PARAMS_L1 + 64),
-            "ones": (full_token.MQR4_ONES_L1,
-                     full_token.MQR4_ONES_L1 + 64),
-            "output_widened": (full_token.MQR4_OUTPUT_WIDENED_L1,
-                               full_token.MQR4_OUTPUT_WIDENED_L1 + 64),
-            "output_fp32": (full_token.MQR4_OUTPUT_FP32_L1,
-                               full_token.MQR4_OUTPUT_FP32_L1 + 64),
-            "output_widened_alt": (
-                full_token.MQR4_OUTPUT_WIDENED_ALT_L1,
-                full_token.MQR4_OUTPUT_WIDENED_ALT_L1 + 64),
-            "output_fp32_alt": (
-                full_token.MQR4_OUTPUT_FP32_ALT_L1,
-                full_token.MQR4_OUTPUT_FP32_ALT_L1 + 64),
-            "output_alt": (full_token.MQR4_OUTPUT_ALT_L1,
-                           full_token.MQR4_OUTPUT_ALT_L1 + 64),
+            "final_output": (
+                full_token.MQR4_BATCH_FINAL_OUTPUT_L1,
+                full_token.MQR4_BATCH_FINAL_OUTPUT_L1
+                + full_token.MQR4_MAX_OUTPUT_COLUMNS * 2),
+            "output_widened": (
+                full_token.MQR4_BATCH_WIDENED_L1,
+                full_token.MQR4_BATCH_WIDENED_L1
+                + full_token.MQR4_MAX_OUTPUT_COLUMNS * 4),
+            "output_fp32": (
+                full_token.MQR4_BATCH_FP32_OUTPUT_L1,
+                full_token.MQR4_BATCH_FP32_OUTPUT_L1
+                + full_token.MQR4_MAX_OUTPUT_COLUMNS * 4),
+            "ones": (
+                full_token.MQR4_BATCH_ONES_L1,
+                full_token.MQR4_BATCH_ONES_L1
+                + full_token.MQR4_BATCH_ONES_BYTES),
         }
         with self.assertRaisesRegex(
             full_token.Qwen25StaticFullTokenError, "overlaps requant scratch"

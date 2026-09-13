@@ -12,6 +12,7 @@ from compiler.tvm_backend.awq_w4a8_lowering import (
 from compiler.tvm_backend.mqr4_bias_epilogue import (
     Mqr4BiasEpilogueError,
     add_mqr4_v2_bias_epilogue,
+    add_mqr4_v2_batched_bias_epilogue,
     pack_mqr4_bias_epilogue_constants,
 )
 
@@ -57,6 +58,79 @@ def _add_epilogue(document: dict, name: str, n: int) -> dict:
 
 
 class Mqr4BiasEpilogueTests(unittest.TestCase):
+    def test_constants_support_compile_time_output_scaling(self) -> None:
+        bias, multiplicands = pack_mqr4_bias_epilogue_constants(
+            [2.0, -4.0], ones_count=4, multiplicand=0.25
+        )
+        self.assertEqual(struct.unpack("<2f", bias), (2.0, -4.0))
+        self.assertEqual(
+            struct.unpack("<4f", multiplicands),
+            (0.25, 0.25, 0.25, 0.25),
+        )
+
+    def test_contiguous_final_batches_replace_per_tile_epilogue(self) -> None:
+        name = "q_proj"
+        original = build_mqr4_v2_tiled_document(
+            name=name, k=896, n=896,
+            source_ddr=0x10000, weight_ddr=0x20000,
+            profile_ddr=0x100000, state_ddr=0x180000,
+            output_ddr=0x190000, descriptor_ddr=0x200000,
+            wide_spill_ddr=0x300000, shift_spill_ddr=0x400000,
+            source_l1=0x10000, weight_l1=0x16000,
+            profile_l1=0x1F800, state_l1=0x20B40,
+            codes_l1=0x14C00, wide_l1=0x20B80,
+            shifts_l1=0x33B80, summaries_l1=0x34E80,
+            output_l1=0x37480, output_l1_alt=0x37500,
+            final_output_l1=0x50000,
+            output_scale_l1=0x374C0,
+        )
+        document = add_mqr4_v2_batched_bias_epilogue(
+            original, name=name, n=896,
+            bias_ddr=0x500000, ones_ddr=0x600000,
+            output_ddr=0x700000, widened_l1=0x54000,
+            fp32_output_l1=0x58000, ones_l1=0x5C000,
+        )
+        self.assertEqual(document["tensors"]["output_1"]["addr"], 0x37500)
+        self.assertEqual(
+            document["tensors"]["final_output_1"]["addr"], 0x50020
+        )
+        operations = {item["name"]: item for item in document["operations"]}
+        self.assertNotIn("q_proj_dma_output_0", operations)
+        self.assertEqual(
+            operations["q_proj_final_1"]["fields"]["common"]["dst"],
+            "final_output_1",
+        )
+        self.assertEqual(
+            operations["q_proj_final_16"]["depends_on"],
+            ["q_proj_final_15"],
+        )
+        self.assertEqual(
+            operations["q_proj_bias_epilogue_widen_batch_0"]["fields"]["dma"],
+            {"shape": [256], "count": 256},
+        )
+        self.assertEqual(
+            operations["q_proj_bias_epilogue_load_ones"]["fields"]["dma"],
+            {"shape": [256], "count": 256},
+        )
+        self.assertEqual(
+            operations["q_proj_bias_epilogue_mac_batch_3"]["fields"]["complex"]["length"],
+            128,
+        )
+        self.assertEqual(
+            document["metadata"]["mqr4_bias_epilogue"]["batches"], 4
+        )
+        for operation in document["operations"]:
+            operation.pop("depends_on", None)
+            operation["flags"] = {"ordered": True}
+        compiled, _ = npu_assembler.compile_document(document)
+        names = {item.name: item for item in compiled}
+        self.assertEqual(
+            names["q_proj_bias_epilogue_mac_batch_0"].engine_opcode, 0x8B
+        )
+        self.assertEqual(
+            sum("bias_epilogue_mac_batch" in item.name for item in compiled), 4
+        )
+
     def test_double_buffered_wave_exposes_matrix_complex_overlap(self) -> None:
         name = "q_proj"
         original = build_mqr4_v2_tiled_document(
@@ -229,6 +303,11 @@ class Mqr4BiasEpilogueTests(unittest.TestCase):
             (0x3F800000, 0xC0000000, 0x3F000000, 0x40400000, 0xBE800000),
         )
         self.assertEqual(struct.unpack("<16I", ones), (0x3F800000,) * 16)
+        _bias, wide_ones = pack_mqr4_bias_epilogue_constants(
+            [0.0], ones_count=256
+        )
+        self.assertEqual(len(wide_ones), 1024)
+        self.assertEqual(struct.unpack_from("<I", wide_ones, 1020)[0], 0x3F800000)
         with self.assertRaisesRegex(Mqr4BiasEpilogueError, "finite FP32"):
             pack_mqr4_bias_epilogue_constants([float("inf")])
 

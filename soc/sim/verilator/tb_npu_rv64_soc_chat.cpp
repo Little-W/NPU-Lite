@@ -826,6 +826,18 @@ int main(int argc, char **argv)
                       << top.npu_matrix_active_cycle_count_o
                       << " complex_active="
                       << top.npu_complex_active_cycle_count_o
+                      << " complex_requant="
+                      << top.npu_complex_requant_cycle_count_o
+                      << " complex_fp32_requant="
+                      << top.npu_complex_fp32_requant_cycle_count_o
+                      << " complex_norm="
+                      << top.npu_complex_norm_cycle_count_o
+                      << " complex_dynamic_a8="
+                      << top.npu_complex_dynamic_a8_cycle_count_o
+                      << " complex_fp32_scale="
+                      << top.npu_complex_fp32_scale_cycle_count_o
+                      << " complex_other="
+                      << top.npu_complex_other_cycle_count_o
                       << " npu_any_active="
                       << top.npu_any_active_cycle_count_o
                       << " npu_session_active="
@@ -834,10 +846,18 @@ int main(int argc, char **argv)
                       << top.npu_axi_read_request_count_o
                       << " axi_read_beats="
                       << top.npu_axi_read_beat_count_o
+                      << " axi_write_requests="
+                      << top.npu_axi_write_request_count_o
+                      << " axi_write_beats="
+                      << top.npu_axi_write_beat_count_o
+                      << " panel_stalls="
+                      << top.npu_matrix_panel_stall_cycle_count_o
                       << " dma_l1_stalls="
                       << top.npu_dma_l1_stall_count_o
                       << " matrix_l1_stalls="
                       << top.npu_matrix_l1_stall_count_o
+                      << " complex_l1_stalls="
+                      << top.npu_complex_l1_stall_count_o
                       << " pe_issues=" << top.npu_matrix_pe_issue_count_o
                       << " matrix_compute_window_cycles="
                       << top.npu_matrix_compute_window_cycle_count_o
@@ -910,6 +930,10 @@ int main(int argc, char **argv)
                       << top.npu_axi_read_request_count_o
                       << " axi_read_beats="
                       << top.npu_axi_read_beat_count_o
+                      << " axi_write_requests="
+                      << top.npu_axi_write_request_count_o
+                      << " axi_write_beats="
+                      << top.npu_axi_write_beat_count_o
                       << " dma_active="
                       << top.npu_dma_active_cycle_count_o
                       << " matrix_active="
@@ -924,6 +948,14 @@ int main(int argc, char **argv)
                       << top.npu_matrix_available_pe_slot_count_o
                       << " dma_matrix_overlap_cycles="
                       << top.npu_dma_matrix_overlap_cycle_count_o
+                      << " panel_stalls="
+                      << top.npu_matrix_panel_stall_cycle_count_o
+                      << " dma_l1_stalls="
+                      << top.npu_dma_l1_stall_count_o
+                      << " matrix_l1_stalls="
+                      << top.npu_matrix_l1_stall_count_o
+                      << " complex_l1_stalls="
+                      << top.npu_complex_l1_stall_count_o
                       << " npu_any_active="
                       << top.npu_any_active_cycle_count_o
                       << " npu_session_active="

@@ -11,6 +11,12 @@ module tb_npu_rv64_soc_chat (
     output logic [63:0] npu_dma_active_cycle_count_o,
     output logic [63:0] npu_matrix_active_cycle_count_o,
     output logic [63:0] npu_complex_active_cycle_count_o,
+    output logic [63:0] npu_complex_requant_cycle_count_o,
+    output logic [63:0] npu_complex_fp32_requant_cycle_count_o,
+    output logic [63:0] npu_complex_norm_cycle_count_o,
+    output logic [63:0] npu_complex_dynamic_a8_cycle_count_o,
+    output logic [63:0] npu_complex_fp32_scale_cycle_count_o,
+    output logic [63:0] npu_complex_other_cycle_count_o,
     output logic [63:0] npu_any_active_cycle_count_o,
     output logic [63:0] npu_session_active_cycle_count_o,
     output logic [63:0] npu_axi_read_request_count_o,
@@ -144,6 +150,12 @@ module tb_npu_rv64_soc_chat (
             npu_dma_active_cycle_count_o <= 64'd0;
             npu_matrix_active_cycle_count_o <= 64'd0;
             npu_complex_active_cycle_count_o <= 64'd0;
+            npu_complex_requant_cycle_count_o <= 64'd0;
+            npu_complex_fp32_requant_cycle_count_o <= 64'd0;
+            npu_complex_norm_cycle_count_o <= 64'd0;
+            npu_complex_dynamic_a8_cycle_count_o <= 64'd0;
+            npu_complex_fp32_scale_cycle_count_o <= 64'd0;
+            npu_complex_other_cycle_count_o <= 64'd0;
             npu_any_active_cycle_count_o <= 64'd0;
             npu_session_active_cycle_count_o <= 64'd0;
             npu_axi_read_request_count_o <= 64'd0;
@@ -228,9 +240,31 @@ module tb_npu_rv64_soc_chat (
             if (dma_active_q && matrix_active_q)
                 npu_dma_matrix_overlap_cycle_count_o <=
                     npu_dma_matrix_overlap_cycle_count_o + 1'b1;
-            if (complex_active_q)
+            if (complex_active_q) begin
                 npu_complex_active_cycle_count_o <=
                     npu_complex_active_cycle_count_o + 1'b1;
+                case (u_dut.u_npu.u_complex_engine.opcode_route_q)
+                    npu_rtl_pkg::NPU_OPCODE_REQUANTIZE_I:
+                        npu_complex_requant_cycle_count_o <=
+                            npu_complex_requant_cycle_count_o + 1'b1;
+                    npu_rtl_pkg::NPU_OPCODE_FP32_REQUANT_I:
+                        npu_complex_fp32_requant_cycle_count_o <=
+                            npu_complex_fp32_requant_cycle_count_o + 1'b1;
+                    npu_rtl_pkg::NPU_OPCODE_VNORM_I:
+                        npu_complex_norm_cycle_count_o <=
+                            npu_complex_norm_cycle_count_o + 1'b1;
+                    npu_rtl_pkg::NPU_OPCODE_DYNAMIC_A8_I:
+                        npu_complex_dynamic_a8_cycle_count_o <=
+                            npu_complex_dynamic_a8_cycle_count_o + 1'b1;
+                    npu_rtl_pkg::NPU_OPCODE_FP32_MAC_I,
+                    npu_rtl_pkg::NPU_OPCODE_FP32_MUL_SCALE_I:
+                        npu_complex_fp32_scale_cycle_count_o <=
+                            npu_complex_fp32_scale_cycle_count_o + 1'b1;
+                    default:
+                        npu_complex_other_cycle_count_o <=
+                            npu_complex_other_cycle_count_o + 1'b1;
+                endcase
+            end
             if (dma_active_q || matrix_active_q || complex_active_q)
                 npu_any_active_cycle_count_o <=
                     npu_any_active_cycle_count_o + 1'b1;

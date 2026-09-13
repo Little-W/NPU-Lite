@@ -460,6 +460,21 @@ def report_progress(records: list[dict[str, int]]) -> MatrixUtilization | None:
           percentage(max(0, session - engine_busy), cycles))
     print("cpu_side", max(0, cycles - session),
           percentage(max(0, cycles - session), cycles))
+    read_beats = latest.get("axi_read_beats")
+    write_beats = latest.get("axi_write_beats")
+    if read_beats is not None:
+        print("npu_axi_read_beat_utilization", read_beats,
+              percentage(read_beats, cycles))
+    if write_beats is not None:
+        print("npu_axi_write_beat_utilization", write_beats,
+              percentage(write_beats, cycles))
+    if read_beats is not None and write_beats is not None:
+        # AXI read and write data channels can transfer independently in one
+        # cycle.  Divide by both channel capacities; reporting their sum over
+        # one cycle would incorrectly exceed 100% under full-duplex traffic.
+        print("npu_axi_full_duplex_beat_utilization",
+              read_beats + write_beats,
+              percentage(read_beats + write_beats, 2 * cycles))
     if "cpu_instructions" in latest:
         print("cpu_ipc", f"{latest['cpu_instructions'] / cycles:.4f}", "-")
     else:
@@ -478,7 +493,10 @@ def report_progress(records: list[dict[str, int]]) -> MatrixUtilization | None:
             "accepted", "dma_done", "matrix_done", "complex_done",
             "dma_active", "matrix_active", "complex_active",
             "npu_any_active", "npu_session_active", "pe_issues",
-            "cpu_instructions",
+            "axi_read_requests", "axi_read_beats",
+            "axi_write_requests", "axi_write_beats",
+            "panel_stalls", "dma_l1_stalls", "matrix_l1_stalls",
+            "complex_l1_stalls", "cpu_instructions",
         ):
             if key not in latest or key not in previous:
                 print(key, "-", "-")
