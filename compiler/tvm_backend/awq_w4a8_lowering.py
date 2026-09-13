@@ -57,7 +57,10 @@ MQR4_V3_PROFILE_VERSION = 3
 MQR4_V3_ENTRY_BYTES = 4
 MQR4_V2_STATE_BYTES = 64
 MQR4_V2_SUMMARY_BYTES = 32
-MQR4_V2_DIRECT_SCRATCH_BYTES = 64
+# Two 64-byte compact-C banks let the Direct producer for group g+1 overlap
+# the MQR4 consumer of group g.  Hardware keeps accepting legacy 64-byte
+# single-bank descriptors, while newly compiled graphs select ping-pong mode.
+MQR4_V2_DIRECT_SCRATCH_BYTES = 128
 MQR4_TILED_DESC_VERSION = 3
 MQR4_TILED_WIDE_BYTES = 8
 
@@ -254,8 +257,8 @@ def mqr4_v2_l1_capacity(k: int, n: int) -> dict[str, int]:
         "profile": MQR4_V2_HEADER_BYTES + groups * min(n, 16) * 8,
         "wide": min(n, 16) * MQR4_TILED_WIDE_BYTES,
         "common_shifts": min(n, 16),
-        # ACCUM reuses the 1x16 Direct engine and therefore needs its compact
-        # INT32 C scratch (16 lanes x 4 bytes).  FINAL overwrites the leading
+        # ACCUM reuses the 1x16 Direct engine and therefore needs two compact
+        # INT32 C images (2 x 16 lanes x 4 bytes).  FINAL overwrites the leading
         # tile_columns x INT16 bytes before the output DMA runs.
         "output": MQR4_V2_DIRECT_SCRATCH_BYTES,
         "state": MQR4_V2_STATE_BYTES,

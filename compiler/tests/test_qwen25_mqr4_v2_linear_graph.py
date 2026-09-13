@@ -41,7 +41,7 @@ class Qwen25Mqr4V2LinearGraphTests(unittest.TestCase):
                          graph.L1_LAYOUT["weight"])
         self.assertEqual(document["tensors"]["mqr4v2.layer0.q_proj.weight_1"]["addr"],
                          graph.L1_LAYOUT["weight_alt"])
-        self.assertEqual(metadata["output_scratch_bytes"], 64)
+        self.assertEqual(metadata["output_scratch_bytes"], 128)
         self.assertTrue(metadata["performance_baseline_only"])
         self.assertFalse(metadata["performance_target_validated"])
         self.assertFalse(metadata["descriptor_pointer_relocation_bound"])

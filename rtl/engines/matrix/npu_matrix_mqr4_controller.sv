@@ -182,6 +182,13 @@ module npu_matrix_mqr4_controller (
 
   wire [31:0] tile_index = desc_tile_base >> 4;
   wire task_fire = task_valid_i && task_ready_o;
+  /* Two compact-C images let Direct fill one 64-byte bank while SCRATCH
+   * drains the other.  A 64-byte output region remains the compatible
+   * single-buffer path for older descriptors. */
+  wire double_scratch = desc_phase == 2'd1 && output_bytes >= 64'd128;
+  wire [5:0] direct_descriptor_group =
+    pipe_direct_pending_q || pipe_direct_inflight_q
+      ? direct_group_q : group_q;
   wire profile_req_fire = state_q == PROF_ENTRY && l1_req_valid_o &&
                           l1_req_ready_i;
   wire profile_rsp_fire = state_q == PROF_ENTRY && l1_rsp_valid_i &&
@@ -228,6 +235,7 @@ module npu_matrix_mqr4_controller (
   wire [19:0] state_stream_addr = state_addr+
     ({17'd0,state_stream_beat}<<3);
   wire [19:0] scratch_stream_addr = output_addr+
+    (double_scratch ? ({19'd0,group_q[0]}<<6) : 20'd0)+
     ({16'd0,scratch_req_q}<<3);
   wire [19:0] activation_stream_addr = activation_addr+
     ({14'd0,group_q}<<7)+({15'd0,activation_req_q}<<3);
@@ -487,13 +495,13 @@ module npu_matrix_mqr4_controller (
     direct_desc_o[31:16] = 16'd256;
     direct_desc_o[16'h08*8 +: 64] =
       {44'd0, activation_addr +
-       ({14'd0,(pipe_direct_pending_q || pipe_direct_inflight_q
-                         ? direct_group_q : group_q)} << 7)};
+       ({14'd0,direct_descriptor_group} << 7)};
     direct_desc_o[16'h10*8 +: 64] =
       {44'd0, weights_addr +
-       ({14'd0,(pipe_direct_pending_q || pipe_direct_inflight_q
-                         ? direct_group_q : group_q)} << 10)};
-    direct_desc_o[16'h20*8 +: 64] = {44'd0, output_addr};
+       ({14'd0,direct_descriptor_group} << 10)};
+    direct_desc_o[16'h20*8 +: 64] =
+      {44'd0,output_addr+
+       (double_scratch ? ({19'd0,direct_descriptor_group[0]}<<6) : 20'd0)};
     direct_desc_o[16'h38*8 +: 32] = 32'h0000_00a1;
     direct_desc_o[16'h40*8 +: 32] = 32'd1;
     direct_desc_o[16'h44*8 +: 32] = desc_tile_cols;
@@ -919,6 +927,10 @@ module npu_matrix_mqr4_controller (
             fault_q <= direct_done_fault_addr_i;
             state_q <= DONE;
           end else begin
+            if (double_scratch && group_q+1'b1 < group_count_q) begin
+              direct_group_q <= group_q+1'b1;
+              pipe_direct_pending_q <= 1'b1;
+            end
             /* Scratch owns independent request/response counters, so it does
              * not inherit an activation or FINAL stream position. */
             reduce_tile_q <= 0;
@@ -942,7 +954,9 @@ module npu_matrix_mqr4_controller (
             end
             if (l1_rsp_status_i != 0) begin
               status_q <= memory_status_to_task(l1_rsp_status_i);
-              fault_q <= {28'd0,output_addr+({16'd0,scratch_rsp_q}<<3)};
+              fault_q <= {28'd0,output_addr+
+                (double_scratch ? ({19'd0,group_q[0]}<<6) : 20'd0)+
+                ({16'd0,scratch_rsp_q}<<3)};
               scratch_error_q <= 1'b1;
             end
             if (scratch_error_q || l1_rsp_status_i != 0) begin
@@ -955,7 +969,7 @@ module npu_matrix_mqr4_controller (
               end
             end else if (scratch_rsp_q == 4'd7) begin
               column_q <= 0;
-              if (group_q+1'b1 < group_count_q) begin
+              if (!double_scratch && group_q+1'b1 < group_count_q) begin
                 direct_group_q <= group_q+1'b1;
                 pipe_direct_pending_q <= 1'b1;
               end
@@ -1030,6 +1044,10 @@ module npu_matrix_mqr4_controller (
               pipe_direct_done_q <= 1'b0;
               state_q <= DONE;
             end else begin
+              if (double_scratch && direct_group_q+1'b1 < group_count_q) begin
+                direct_group_q <= direct_group_q+1'b1;
+                pipe_direct_pending_q <= 1'b1;
+              end
               mem_write_q <= 0;
               scratch_req_q <= 0;
               scratch_rsp_q <= 0;

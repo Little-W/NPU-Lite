@@ -4446,3 +4446,26 @@ RTL 仅增加一个 `ST_QACT_LUT_PRELOAD` 配置阶段。最初实现把响应�
   **132 cycles**，v3 FINAL 保持满 tile **139 cycles**、尾 tile **43 cycles**，输出逐 bit
   不变。该收益还需以重新构建的 DDR-timing SoC 完整 token 量化，不能直接折算成最终
   token/s。
+
+## 2026-09-13：MQR4 ACCUM 双 scratch 解除 Direct 与部分和读回互斥
+
+- 单个 64 B Direct 输出 scratch 会让下一 group 的 Direct 等到当前 group 的 16 路
+  INT32 部分和全部读回后才能启动；即使 profile、activation sum 和 scale 已经流水化，
+  该存储生命周期冲突仍会延长 group 间隔。编译器现在为 MQR4 ACCUM 统一保留 128 B，
+  控制器按 group 奇偶选择两个 64 B bank，使 Direct 可以写入下一 bank，同时从当前 bank
+  读取部分和。旧制品声明 64 B 时仍进入原单缓冲兼容路径。
+- 两个 bank 只增加 **64 B 全局复用 L1 scratch**，不增加 DDR 权重、profile、wide
+  accumulator 或输出流量；Direct descriptor、scratch 读回和故障地址使用同一个 bank
+  选择，避免错误报告指向另一组数据。并发 context 错误仍会先排空已经接受的 Direct
+  子任务，再发布父任务失败。
+- 在相同 compact-v3、4 group、16 列、Direct 固定 64-cycle 延迟和 L1 backpressure 下，
+  单 scratch 的 Direct 发射间隔为 **77/78/77 cycles**、任务总计 **432 cycles**；双
+  scratch 为 **67/76/76 cycles**、任务总计 **427 cycles（-1.16%）**。稳态间隔仍由
+  Direct、profile/context 和 scale 交叠后的 76 cycles 限制，说明下一阶段应继续压缩
+  剩余的约 12-cycle group 控制尾部，而不是继续复制乘法器。
+- 远端 Matrix MQR4 group-pipeline、v2/v3 exec 和 Matrix 顶层回归通过；编译器 16 项
+  MQR4 lowering/graph 测试通过。以 128 B scratch 重新生成的完整 24 层制品执行
+  **80,898** 条命令并输出预期 token `99771`，功能 checkpoint 全部通过；现有 CModel
+  解析周期仍为 **36,533,845 cycles / 2.73719 token/s**，因为其 MQR4 模型原本已经按
+  理想的 group producer/consumer overlap 计费。该解析值不伪造 5-cycle 局部 RTL 收益；
+  最终收益以新的 DDR-timing SoC UART token 周期为准。

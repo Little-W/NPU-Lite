@@ -13,7 +13,7 @@ module tb_npu_matrix_mqr4_group_pipeline;
   localparam integer WEIGHT_BASE = 'h0200;
   localparam integer PROFILE_BASE = 'h1200;
   localparam integer SCRATCH_BASE = 'h1600;
-  localparam integer WIDE_BASE = 'h1640;
+  localparam integer WIDE_BASE = 'h1680;
   localparam integer SHIFT_BASE = 'h1740;
   localparam integer STATE_BASE = 'h1780;
   localparam integer SUMMARY_BASE = 'h17c0;
@@ -36,6 +36,7 @@ module tb_npu_matrix_mqr4_group_pipeline;
   logic [2:0] rsp_status;
   logic [7:0] mem [0:16383];
   integer cycle_q, direct_timer_q, direct_count_q, direct_busy_q;
+  integer direct_output_addr_q;
   integer direct_cycle [0:GROUPS-1];
   integer scale_overlap_q, context_overlap_q, inject_error_q;
   integer context_error_issued_q;
@@ -104,6 +105,7 @@ module tb_npu_matrix_mqr4_group_pipeline;
       direct_timer_q <= 0;
       direct_count_q <= 0;
       direct_busy_q <= 0;
+      direct_output_addr_q <= 0;
       scale_overlap_q <= 0;
       context_overlap_q <= 0;
       context_error_issued_q <= 0;
@@ -144,6 +146,7 @@ module tb_npu_matrix_mqr4_group_pipeline;
         if (group_index != direct_count_q)
           $fatal(1,"Direct group order=%0d expected=%0d",group_index,direct_count_q);
         direct_cycle[direct_count_q] <= cycle_q;
+        direct_output_addr_q <= direct_desc[16'h20*8 +: 20];
         direct_count_q <= direct_count_q+1;
         direct_busy_q <= 1;
         direct_timer_q <= DIRECT_LATENCY;
@@ -157,7 +160,7 @@ module tb_npu_matrix_mqr4_group_pipeline;
               ? NPU_STATUS_ADDR_FAULT : NPU_STATUS_SUCCESS;
           direct_done_fault <= 48'h0000_0000_5a80;
           for (integer lane=0; lane<16; lane++)
-            write_u32(SCRATCH_BASE+lane*4,
+            write_u32(direct_output_addr_q+lane*4,
                       32'(direct_count_q*100+lane+1));
         end
       end
@@ -184,30 +187,28 @@ module tb_npu_matrix_mqr4_group_pipeline;
     write_u32(STATE_BASE+12,32'd1);
     write_u64(STATE_BASE+24,64'h0000_001e_4000_0000);
     write_u32(PROFILE_BASE+0,32'h3452_514d);
-    write_u32(PROFILE_BASE+4,32'd2);
+    write_u32(PROFILE_BASE+4,32'd3);
     write_u32(PROFILE_BASE+8,32'd128);
     write_u32(PROFILE_BASE+12,32'(GROUPS));
     write_u32(PROFILE_BASE+16,32'd16);
-    write_u32(PROFILE_BASE+28,32'd8);
+    write_u32(PROFILE_BASE+20,32'd30);
+    write_u32(PROFILE_BASE+28,32'd4);
     for (integer group_index=0; group_index<GROUPS; group_index++) begin
       for (integer lane=0; lane<128; lane++)
         mem[ACT_BASE+group_index*128+lane] = 8'(lane%15-7);
-      for (integer column=0; column<16; column++) begin
-        write_u32(PROFILE_BASE+64+(group_index*16+column)*8,32'h4000_0000);
-        mem[PROFILE_BASE+68+(group_index*16+column)*8] = 8'd30;
-        mem[PROFILE_BASE+69+(group_index*16+column)*8] = 8'd0;
-      end
+      for (integer column=0; column<16; column++)
+        write_u32(PROFILE_BASE+64+(group_index*16+column)*4,32'd0);
     end
-    put8('h00,8'd2); put8('h01,8'd2); put16('h02,16'd256);
+    put8('h00,8'd3); put8('h01,8'd2); put16('h02,16'd256);
     put64('h10,64'(WEIGHT_BASE)); put64('h18,64'(PROFILE_BASE));
     put64('h20,64'(SCRATCH_BASE)); put64('h28,64'(ACT_BASE));
     put64('h30,64'(WIDE_BASE)); put32('h38,32'h0000_10c2);
     put32('h40,32'd1); put32('h44,32'd16); put32('h48,32'(GROUPS*128));
     put32('h50,32'd0); put32('h54,32'd16); put32('h58,32'd1);
     put32('h5c,32'd3); put64('h60,64'(GROUPS*128*4));
-    put64('h68,64'(GROUPS*1024)); put64('h70,64'(64+GROUPS*16*8));
-    put64('h78,64'd64); put64('h80,64'(GROUPS*128));
-    put64('h88,64'd256); put64('h90,64'(SHIFT_BASE));
+    put64('h68,64'(GROUPS*1024)); put64('h70,64'(64+GROUPS*16*4));
+    put64('h78,64'd128); put64('h80,64'(GROUPS*128));
+    put64('h88,64'd128); put64('h90,64'(SHIFT_BASE));
     put64('ha0,64'(SCALE_BASE)); put32('ha8,32'd16);
     put32('hb0,32'd1); put64('hb8,64'(STATE_BASE)); put32('hc0,32'd64);
     put32('hc4,32'd1); put64('hc8,64'(SUMMARY_BASE));
@@ -221,11 +222,13 @@ module tb_npu_matrix_mqr4_group_pipeline;
 
   initial begin
     integer timeout;
+    integer task_start_cycle;
     clk = 1'b0; reset_n = 1'b0; task_valid = 1'b0;
     initialize(0);
     repeat (5) @(posedge clk);
     reset_n = 1'b1;
     launch();
+    task_start_cycle = cycle_q;
     timeout = 0;
     while (direct_count_q < GROUPS && timeout < 2500) begin
       @(posedge clk); timeout++;
@@ -239,15 +242,23 @@ module tb_npu_matrix_mqr4_group_pipeline;
       $fatal(1,"Direct/scale did not overlap scale_starts=%0d",scale_overlap_q);
     if (context_overlap_q < 16)
       $fatal(1,"Direct/context L1 overlap missing requests=%0d",context_overlap_q);
+    $display("MQR4_GROUP_INTERVALS compact=%0d,%0d,%0d scale_overlap=%0d context_overlap=%0d",
+             direct_cycle[1]-direct_cycle[0],direct_cycle[2]-direct_cycle[1],
+             direct_cycle[3]-direct_cycle[2],scale_overlap_q,context_overlap_q);
     for (integer group_index=1; group_index<GROUPS; group_index++) begin
-      if (direct_cycle[group_index]-direct_cycle[group_index-1] >=
-          DIRECT_LATENCY+24)
+      if (direct_cycle[group_index]-direct_cycle[group_index-1] >
+          DIRECT_LATENCY+12)
         $fatal(1,"group interval not pipelined g=%0d interval=%0d",
                group_index,direct_cycle[group_index]-direct_cycle[group_index-1]);
     end
     $display("PASS: MQR4 Direct/scale pipeline intervals=%0d,%0d,%0d scale_overlap=%0d context_overlap=%0d",
              direct_cycle[1]-direct_cycle[0],direct_cycle[2]-direct_cycle[1],
              direct_cycle[3]-direct_cycle[2],scale_overlap_q,context_overlap_q);
+    timeout = 0;
+    while (!done_valid && timeout < 2500) begin @(posedge clk); timeout++; end
+    if (!done_valid || done_status != NPU_STATUS_SUCCESS)
+      $fatal(1,"pipeline task did not complete status=%0d state=%0d",done_status,dut.state_q);
+    $display("MQR4_GROUP_TASK_CYCLES cycles=%0d",cycle_q-task_start_cycle);
 
     reset_n = 1'b0;
     repeat (4) @(posedge clk);
