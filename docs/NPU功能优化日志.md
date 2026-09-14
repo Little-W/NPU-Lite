@@ -4827,3 +4827,20 @@ RTL 仅增加一个 `ST_QACT_LUT_PRELOAD` 配置阶段。最初实现把响应�
   `e6d57766d7868d2e856c07550b444d471afc2a61e237b7ba9be94b0f4d54d51c`。验证日志为
   `.work/logs/qwen25_static_v35_down_prefetch_position0_20260914.log`，流量审计为
   `.work/logs/qwen25_static_v35_ddr_traffic_20260914.json`；外部 DMA 区间重读仍为 0。
+
+## 2026-09-14：LM Head Argmax 与下一分段首面板并行
+
+- 每个 LM Head 分段末尾的 `EVENT_REARM_RANGE` 已经确认本段 Matrix 和输出写回完成，因此下一
+  分段的首个 weight/profile DMA 可在该屏障后立即发起，并与当前分段的分片 Argmax 在 DMA、
+  Complex 两个引擎上并行。
+- 编译器为每个边界使用“下一分段本地事件最大值 + 1”作为 Argmax/Matrix 汇合事件；下一分段首个
+  Matrix 同时等待 profile DMA 和上一分段最终 Argmax。该显式依赖保留第二块 weight DMA 与首个
+  Matrix 的并行，不引入额外 ordered 全局屏障，也适配最后一个事件池较小的词表尾段。
+- v37 position-0 CModel 总周期由 **36,504,599** 降至 **36,462,804**，减少
+  **41,795 cycle（0.1145%）**；100 MHz 等效吞吐由 2.739381 提高至
+  **2.742521 token/s**。DMA/计算重叠增加 41,860 cycle，DDR payload 不变，理论有效带宽利用率
+  提高到 **90.5251%**。
+- 首 token 保持 `50937`，新旧输出镜像逐字节相同，SHA-256 均为
+  `e6d57766d7868d2e856c07550b444d471afc2a61e237b7ba9be94b0f4d54d51c`；编译器/汇编器
+  71 项和静态 prompt 4 项远端回归全部通过。日志为
+  `.work/logs/qwen25_static_v37_lmhead_event_join_position0_20260914.log`。

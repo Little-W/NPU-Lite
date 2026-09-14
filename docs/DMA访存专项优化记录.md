@@ -872,3 +872,30 @@ cache 参数或 DDR 搬运量。
 `.work/logs/qwen25_static_v35_down_prefetch_position0_20260914.log`，区间审计报告为
 `.work/logs/qwen25_static_v35_ddr_traffic_20260914.json`。该结果已满足 position-0 的
 2.7 token/s 和整 token DDR 90% 两项门禁；较长 position 仍需继续回收 LM Head segment 边界空档。
+
+## 43. LM Head Argmax 覆盖下一分段首面板预取
+
+词表被拆成 66 个 LM Head 分段，每个标准分段末尾有 10 条 Complex Argmax。旧调度必须等本段
+全部 Argmax 完成后才发起下一段首笔 weight/profile DMA；简单把 DMA 前移但让下一段 Matrix
+保持 ordered，又会阻止第二笔 weight DMA 与首个 Matrix 并行。最终实现使用显式事件汇合：本段
+最后一条 Argmax 生产事件，下一段首个 Matrix 同时依赖该事件和 profile DMA，第二笔 weight DMA
+仍可随 Matrix 继续流水。
+
+事件 ID 按下一分段的本地事件池分配，而不是为全部分段使用固定上限。下一分段的 rearm 范围恰好
+覆盖其稠密本地事件和边界汇合事件；首段不 rearm 尚未生产的初始 join generation，词表尾部短段
+也不会清理不存在的事件。该规则已由合成边界测试和完整 82,317-command 导出共同验证。
+
+| 指标 | v35 down 预取 | v37 LM Head 边界并行 | 变化 |
+| --- | ---: | ---: | ---: |
+| 总周期 | 36,504,599 | **36,462,804** | **-41,795（-0.1145%）** |
+| 100 MHz token/s | 2.739381 | **2.742521** | +0.003140 |
+| DMA/计算重叠 | 16,587,701 | **16,629,561** | +41,860 |
+| DDR payload | 264,064,064 B | **264,064,064 B** | 0 |
+| DDR payload/理论带宽 | 90.4215% | **90.5251%** | +0.1036 pp |
+| 外部 DMA 区间重读 | 0 B | **0 B** | 0 |
+
+输出镜像与 v35 逐字节相同，SHA-256 为
+`e6d57766d7868d2e856c07550b444d471afc2a61e237b7ba9be94b0f4d54d51c`。验证日志为
+`.work/logs/qwen25_static_v37_lmhead_event_join_position0_20260914.log`，流量审计为
+`.work/logs/qwen25_static_v37_ddr_traffic_20260914.json`。该优化只改变任务重叠，不增加 DDR
+字节、命令或数值近似。

@@ -2758,6 +2758,136 @@ def _append_reusable_event_pool(
         )
 
 
+def _overlap_lm_head_segment_prefetch(
+    operations: list[dict[str, Any]], segment_count: int
+) -> int:
+    """Overlap the next LM-head panel with the current segment ARGMAX.
+
+    A segment event-rearm command is an ordered barrier, so every Matrix read
+    from the two shared weight buffers and every write to the shared output
+    window has completed at that point.  Move the following segment's first
+    weight/profile DMA immediately after that barrier.  The current ARGMAX
+    slices then run on Complex while DMA fills the released buffers.
+
+    Each boundary uses the first event ID above the *next* segment-local pool.
+    The final ARGMAX slice signals it and the next first Matrix waits for it
+    together with its profile DMA.  The next segment rearm then advances one
+    dense range containing both its local producers and that join.  This
+    explicit event lets the second weight DMA overlap the first Matrix instead
+    of introducing another global ordered barrier.
+    """
+
+    by_name = {
+        str(operation.get("name", "")): operation
+        for operation in operations
+    }
+    rearm_operations: list[dict[str, Any]] = []
+    for segment in range(segment_count):
+        rearm = by_name.get(f"full.lm_head.segment{segment}.event_rearm_range")
+        if rearm is None:
+            # Legacy/synthetic all-ordered segments have no dependency event
+            # pool and therefore no safe release barrier to overlap across.
+            return 0
+        if rearm.get("opcode") != "EVENT_REARM_RANGE":
+            raise Qwen25StaticFullTokenError(
+                f"LM-head segment {segment} has an invalid event rearm barrier"
+            )
+        rearm_operations.append(rearm)
+    local_event_max = [
+        int(rearm["signal_event"]) for rearm in rearm_operations
+    ]
+    argmax_join_events = [value + 1 for value in local_event_max[1:]]
+    if any(
+        event > npu_assembler.MAX_EVENT_ID for event in argmax_join_events
+    ):
+        raise Qwen25StaticFullTokenError(
+            "LM-head event pool has no ID for an ARGMAX/Matrix join"
+        )
+    # Segment zero uses the join event's initial generation.  Every following
+    # segment produces its dense local range plus the preceding ARGMAX join,
+    # so its rearm may safely advance through local_max + 1.
+    for segment, rearm in enumerate(rearm_operations[1:], start=1):
+        rearm["signal_event"] = argmax_join_events[segment - 1]
+
+    moved = 0
+    for segment in range(segment_count - 1):
+        current_prefix = f"full.lm_head.segment{segment}."
+        next_prefix = f"full.lm_head.segment{segment + 1}."
+        rearm_name = f"{current_prefix}event_rearm_range"
+        rearm = by_name.get(rearm_name)
+        assert rearm is not None
+        rearm_index = operations.index(rearm)
+        next_indices = [
+            index for index, operation in enumerate(operations)
+            if str(operation.get("name", "")).startswith(next_prefix)
+        ]
+        if not next_indices:
+            raise Qwen25StaticFullTokenError(
+                f"LM-head segment {segment + 1} is missing"
+            )
+        next_start = min(next_indices)
+        argmax = [
+            operation for operation in operations[rearm_index + 1:next_start]
+            if operation.get("engine") == "complex"
+            and operation.get("opcode") == "ARGMAX"
+        ]
+        if not argmax or len(argmax) != next_start - rearm_index - 1:
+            raise Qwen25StaticFullTokenError(
+                f"LM-head segment {segment} has a non-ARGMAX boundary"
+            )
+        argmax_join_event = argmax_join_events[segment]
+
+        next_operations = [operations[index] for index in next_indices]
+        weight = next_operations[0]
+        profile = next_operations[1] if len(next_operations) > 1 else None
+        matrix = next(
+            (
+                operation for operation in next_operations
+                if operation.get("engine") == "matrix"
+            ),
+            None,
+        )
+        if (
+            weight.get("engine") != "dma"
+            or weight.get("opcode") != "COPY_1D"
+            or not str(weight.get("name", "")).endswith(".wb0.weight_dma")
+            or profile is None
+            or profile.get("engine") != "dma"
+            or profile.get("opcode") != "COPY_1D"
+            or not str(profile.get("name", "")).endswith(".pb0.mqr1_dma")
+            or profile.get("depends_on") != [weight.get("name")]
+            or matrix is None
+            or profile.get("name") not in matrix.get("depends_on", [])
+        ):
+            raise Qwen25StaticFullTokenError(
+                f"LM-head segment {segment + 1} has an unexpected first panel"
+            )
+
+        operations.remove(weight)
+        operations.remove(profile)
+        rearm_index = operations.index(rearm)
+        operations[rearm_index + 1:rearm_index + 1] = [weight, profile]
+        for operation in argmax:
+            flags = dict(operation.get("flags", {}))
+            flags.pop("ordered", None)
+            if flags:
+                operation["flags"] = flags
+            else:
+                operation.pop("flags", None)
+        argmax[-1]["signal_event"] = argmax_join_event
+        flags = dict(matrix.get("flags", {}))
+        flags.pop("ordered", None)
+        if flags:
+            matrix["flags"] = flags
+        else:
+            matrix.pop("flags", None)
+        matrix["depends_on"] = [
+            *matrix.get("depends_on", []), str(argmax[-1]["name"]),
+        ]
+        moved += 1
+    return moved
+
+
 def _partition_reusable_event_pools(
     operations: list[dict[str, Any]], scope: str
 ) -> None:
@@ -3354,6 +3484,7 @@ def build_structural_document(
             )
             local_offset += length
 
+    _overlap_lm_head_segment_prefetch(operations, len(lm_head))
     _audit_windowed_arefs(tensors, weight_windows, kv_windows)
     operations = _insert_address_window_controls(
         operations, weight_windows, kv_windows

@@ -897,6 +897,75 @@ class Qwen25StaticFullTokenTests(unittest.TestCase):
                 full_token.MQR4_DOWN_WEIGHT_L1_RING[tile % ring],
             )
 
+    def test_lm_head_prefetch_overlaps_argmax_with_next_first_panel(self) -> None:
+        weight = "full.lm_head.segment1.lm_head_c16_32.wb0.weight_dma"
+        profile = "full.lm_head.segment1.lm_head_c16_32.pb0.mqr1_dma"
+        matrix = "full.lm_head.segment1.lm_head_c16_32.t1.direct_gemm"
+        operations = [
+            {
+                "name": "full.lm_head.segment0.event_rearm_range",
+                "engine": "control", "opcode": "EVENT_REARM_RANGE",
+                "flags": {"ordered": True}, "signal_event": 7,
+            },
+            {
+                "name": "full.argmax.c0", "engine": "complex",
+                "opcode": "ARGMAX", "flags": {"ordered": True},
+            },
+            {
+                "name": "full.argmax.c8", "engine": "complex",
+                "opcode": "ARGMAX", "flags": {"ordered": True},
+            },
+            {
+                "name": weight, "engine": "dma", "opcode": "COPY_1D",
+                "signal_event": 0,
+            },
+            {
+                "name": profile, "engine": "dma", "opcode": "COPY_1D",
+                "depends_on": [weight], "signal_event": 1,
+            },
+            {
+                "name": matrix, "engine": "matrix", "opcode": "DIRECT_GEMM",
+                "depends_on": [profile], "signal_event": 2,
+            },
+            {
+                "name": "full.lm_head.segment1.event_rearm_range",
+                "engine": "control", "opcode": "EVENT_REARM_RANGE",
+                "flags": {"ordered": True}, "signal_event": 2,
+            },
+        ]
+
+        self.assertEqual(
+            full_token._overlap_lm_head_segment_prefetch(operations, 2), 1
+        )
+        self.assertEqual(
+            [operation["name"] for operation in operations[:5]],
+            [
+                "full.lm_head.segment0.event_rearm_range",
+                weight,
+                profile,
+                "full.argmax.c0",
+                "full.argmax.c8",
+            ],
+        )
+        self.assertFalse(
+            any(
+                operation.get("flags", {}).get("ordered", False)
+                for operation in operations[3:5]
+            )
+        )
+        matrix_operation = next(
+            operation for operation in operations if operation["name"] == matrix
+        )
+        self.assertFalse(
+            matrix_operation.get("flags", {}).get("ordered", False)
+        )
+        self.assertEqual(
+            matrix_operation["depends_on"], [profile, "full.argmax.c8"]
+        )
+        self.assertEqual(operations[0]["signal_event"], 7)
+        self.assertEqual(operations[4]["signal_event"], 3)
+        self.assertEqual(operations[-1]["signal_event"], 3)
+
     def test_lm_head_input_does_not_overlap_awq_parameter_arena(self) -> None:
         input_start = full_token.LM_HEAD_ACTIVATION_L1
         input_stop = input_start + vertical.QWEN25_HIDDEN
