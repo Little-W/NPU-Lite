@@ -5082,3 +5082,15 @@ cmd128 位定义；command graph 不满足合同时在启动阶段 fail-closed�
 本轮 Python 90 项、CModel 44 项和 RTL program-sequencer 回归均通过。它修复了可复用尾块
 控制的跨实现一致性，但不改变当前状态：真实 Qwen2.5 24 层 Q25FUL2 命令图仍需生成，
 SoC 32K 数值和长对话验收尚未完成。
+
+### 2026-09-15：32K reusable Attention 尾块寻址合同修正
+
+修正 `qwen25_static_vertical_slice.reusable_tiled_attention_schedule()` 的 32K 模板。历史
+KV 在绝对位置尚未超过 ring 容量时使用固定 layer-major DDR chunk 地址，不再错误地为每个
+chunk 生成 `runtime_position + (chunk_first - (capacity - 1))` 的源 AREF patch；该表达式在
+位置 0..capacity-1 无法同时得到所有历史 chunk，早期位置还会触发 RTL 的负位置拒绝。每个
+chunk 仍由 `CONTEXT_GUARD(valid_tokens_le)` 跳过无效历史，尾块通过紧邻
+`ONLINE_SOFTMAX_PV` 的 `CONTEXT_PATCH(target=online_valid_length, position_bias=-chunk_first)`
+计算实际有效长度，当前 token 的 KV 写回继续单独使用 `dst_aref` relocation。guard 的 skip
+长度同步改为覆盖 copy、QK、长度 patch 和 online 四条记录。相关 32K schedule、Q25FUL2 ABI
+及 SoC 门禁回归共 24 项通过。

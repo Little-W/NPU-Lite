@@ -172,10 +172,6 @@ class Qwen25StaticVerticalSliceTests(unittest.TestCase):
     def test_reusable_32k_attention_template_has_guards_and_tail_patches(self) -> None:
         schedule = reusable_tiled_attention_schedule(32768, layer=23)
         guards = [item for item in schedule if item["opcode"] == "CONTEXT_GUARD"]
-        aref_patches = [
-            item for item in schedule
-            if item["opcode"] == "CONTEXT_PATCH" and item["target"] == "src0_aref"
-        ]
         length_patches = [
             item for item in schedule
             if item["opcode"] == "CONTEXT_PATCH"
@@ -187,15 +183,16 @@ class Qwen25StaticVerticalSliceTests(unittest.TestCase):
             and item.get("online_mode") != "final"
         ]
         self.assertEqual(len(guards), 256)
-        self.assertEqual(len(aref_patches), 256)
+        self.assertEqual(
+            sum(1 for item in schedule if item.get("source_aref_relocated")), 0
+        )
         self.assertEqual(len(length_patches), 256)
         self.assertEqual(len(online), 256)
         self.assertEqual(guards[0]["compare_value"], 0)
         self.assertEqual(guards[-1]["compare_value"], 255 * 128)
-        self.assertEqual(aref_patches[0]["position_bias"], -32767)
-        self.assertEqual(aref_patches[-1]["position_bias"], -127)
-        self.assertTrue(all(item["wrap_log2"] == 15 for item in aref_patches))
-        self.assertEqual(guards[0]["skip_commands"], 5)
+        self.assertEqual(length_patches[0]["position_bias"], 0)
+        self.assertEqual(length_patches[-1]["position_bias"], -255 * 128)
+        self.assertEqual(guards[0]["skip_commands"], 4)
         with self.assertRaises(Qwen25VerticalSliceError):
             reusable_tiled_attention_schedule(1129, layer=0)
 

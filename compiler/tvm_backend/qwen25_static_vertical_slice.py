@@ -407,11 +407,17 @@ def reusable_tiled_attention_schedule(
 
     The returned sequence is the compiler contract for a future Q25FUL2
     command linker.  Every history chunk is guarded by ``valid_tokens_le``;
-    its source AREF is relocated with a signed ``CONTEXT_PATCH`` bias and the
-    following INT16 online reduction receives a second patch for the tail
-    valid length.  The schedule deliberately contains no CPU copy or score
-    materialisation.  It is kept separate from :func:`tiled_attention_schedule`
-    because the latter describes one already-known position.
+    the following INT16 online reduction receives a patch for the tail valid
+    length.  The KV history source is a fixed layer-major address: for a
+    capacity-sized ring the reusable graph is only used while the absolute
+    position is in ``[0, capacity)`` and therefore no source relocation is
+    needed.  This is important because a single ``CONTEXT_PATCH`` can only
+    add the runtime position to an AREF; it cannot derive ``chunk_first`` from
+    an unknown position.  The current-token KV write is relocated separately
+    through ``dst_aref``.  The schedule deliberately contains no CPU copy or
+    score materialisation.  It is kept separate from
+    :func:`tiled_attention_schedule` because the latter describes one
+    already-known position.
 
     The current sequencer's ring arithmetic is a mask rather than a modulo,
     so a reusable template is emitted only for power-of-two capacities.  This
@@ -424,7 +430,7 @@ def reusable_tiled_attention_schedule(
             "reusable attention chunk_tokens must be in 1..128"
         )
     try:
-        wrap_log2 = context_contract.reusable_ring_mask_log2(capacity)
+        context_contract.reusable_ring_mask_log2(capacity)
         plan = context_contract.plan_context(capacity - 1, capacity, layer=layer)
     except context_contract.Qwen25ContextPlanError as error:
         raise Qwen25VerticalSliceError(str(error)) from error
@@ -434,9 +440,13 @@ def reusable_tiled_attention_schedule(
         )
 
     schedule: list[dict[str, Any]] = []
-    commands_per_chunk = 5  # patch/copy/qk/patch/online
     for index, chunk in enumerate(plan.chunks):
         prefix = f"reusable_attention.chunk{index}"
+        # The guard skips the complete chunk body.  The source AREF is
+        # intentionally static; history slots are monotonic until the first
+        # wrap at ``capacity``.  Keeping the copy at a stable address also
+        # permits the DMA engine to issue a full 64-KiB burst for every 128
+        # token chunk.
         schedule.extend(
             (
                 {
@@ -444,18 +454,10 @@ def reusable_tiled_attention_schedule(
                     "opcode": "CONTEXT_GUARD",
                     "predicate": "valid_tokens_le",
                     "compare_value": chunk.first_token,
-                    "skip_commands": commands_per_chunk,
+                    # copy/qk/length-patch/online = four records
+                    "skip_commands": 4,
                     "chunk_first": chunk.first_token,
                     "chunk_tokens": chunk.token_count,
-                },
-                {
-                    "name": f"{prefix}.patch_kv_aref",
-                    "opcode": "CONTEXT_PATCH",
-                    "target": "src0_aref",
-                    "stride_bytes": context_contract.KV_TOKEN_STRIDE_BYTES,
-                    "wrap_log2": wrap_log2,
-                    "position_bias": chunk.first_token - (capacity - 1),
-                    "ddr_offset": chunk.ddr_offset,
                 },
                 {
                     "name": f"{prefix}.kv_copy",
@@ -463,7 +465,8 @@ def reusable_tiled_attention_schedule(
                     "byte_count": chunk.byte_count,
                     "chunk_first": chunk.first_token,
                     "chunk_tokens": chunk.token_count,
-                    "source_aref_relocated": True,
+                    "source_aref_relocated": False,
+                    "source_ddr_offset": chunk.ddr_offset,
                 },
                 {
                     "name": f"{prefix}.qk",
@@ -477,7 +480,12 @@ def reusable_tiled_attention_schedule(
                     "target": "online_valid_length",
                     "stride_bytes": 0,
                     "wrap_log2": 0,
-                    "position_bias": chunk.first_token - (capacity - 1),
+                    # Runtime position minus the first token in this chunk.
+                    # A zero metadata length means the full 128-token chunk;
+                    # a positive value is the tail length.  A guard removes
+                    # chunks with ``valid_tokens <= chunk_first`` before this
+                    # patch is interpreted.
+                    "position_bias": -chunk.first_token,
                     "depends_on": [f"{prefix}.qk"],
                 },
                 {
