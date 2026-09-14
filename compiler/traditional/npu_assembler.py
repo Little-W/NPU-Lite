@@ -40,6 +40,9 @@ OPCODES = {
         # conditionally discards the following cmd128 records using the
         # launch-time position/valid-token context.
         "CONTEXT_GUARD": 0x09,
+        # Sequencer-only metadata. It patches the next command's AREF
+        # offset with runtime_position * stride_bytes before dispatch.
+        "CONTEXT_PATCH": 0x09,
     },
     "dma": {
         "COPY_1D": 0x20,
@@ -166,6 +169,7 @@ OPCODE_FIELDS = {
 }
 OPCODE_FIELDS[("complex", "F2I")] = OPCODE_FIELDS[("complex", "I2F")]
 OPCODE_FIELDS[("complex", "RMS_A8")] = OPCODE_FIELDS[("complex", "DYNAMIC_A8")]
+OPCODE_FIELDS[("control", "CONTEXT_PATCH")] = OPCODE_FIELDS[("control", "CONTEXT_GUARD")]
 
 DTYPE_CODES = {"int4": 0, "int8": 1, "int32": 2, "int16": 3}
 DTYPE_BITS = {"int4": 4, "int8": 8, "int32": 32, "int16": 16}
@@ -740,6 +744,54 @@ def encode_control_payload(
         return pack_field(
             payload, compare_value, 0, 32, f"{location}.compare_value"
         )
+    if opcode_name == "CONTEXT_PATCH":
+        target_names = {"src0_aref": 0, "dst_aref": 1}
+        target_value = fields.get("target")
+        if not isinstance(target_value, str) or target_value not in target_names:
+            raise fail(
+                f"{location}.target",
+                "use src0_aref or dst_aref",
+            )
+        stride_bytes = parse_int(
+            fields.get("stride_bytes"), f"{location}.stride_bytes", 0, 0xFFFF
+        )
+        if stride_bytes == 0 or (stride_bytes & 0x3):
+            raise fail(
+                f"{location}.stride_bytes",
+                "must be a non-zero multiple of four bytes",
+            )
+        wrap_log2 = parse_int(
+            fields.get("wrap_log2", 0), f"{location}.wrap_log2", 0, 18
+        )
+        position_bias = parse_int(
+            fields.get("position_bias", 0),
+            f"{location}.position_bias",
+            -(1 << 21),
+            (1 << 21) - 1,
+        )
+        unknown = set(fields) - {
+            "target", "stride_bytes", "wrap_log2", "position_bias"
+        }
+        if unknown:
+            field = sorted(unknown)[0]
+            raise fail(f"{location}.{field}", "is not used by CONTEXT_PATCH")
+        # The sequencer recognizes field 53 metadata by this marker.  The
+        # low 24 bits are a versioned magic.  The signed 22-bit position bias
+        # occupies the otherwise-unused
+        # payload bits [47:40] and [79:66].  It lets one reusable graph
+        # address a chunk relative to the current token without baking a
+        # position table into the package.
+        encoded_bias = position_bias & ((1 << 22) - 1)
+        payload = pack_field(payload, 0xC025A7, 0, 24, f"{location}.magic")
+        payload = pack_field(payload, wrap_log2, 32, 8, f"{location}.wrap_log2")
+        payload = pack_field(payload, encoded_bias & 0xFF, 40, 8,
+                             f"{location}.position_bias")
+        payload = pack_field(payload, stride_bytes, 48, 16, f"{location}.stride_bytes")
+        payload = pack_field(payload, target_names[target_value], 64, 2,
+                             f"{location}.target")
+        payload = pack_field(payload, encoded_bias >> 8, 66, 14,
+                             f"{location}.position_bias")
+        return payload
     if opcode_name in ("SET_WEIGHT_WINDOW", "SET_KV_WINDOW"):
         field_name = (
             "weight_window"
@@ -2972,7 +3024,10 @@ def compile_document(
             payload = encode_control_payload(
                 opcode_name, engine_fields, f"{location}.fields.control"
             )
-            dtype = DTYPE_CODES["int8"]
+            # CONTEXT_PATCH is sequencer metadata.  Its marker is carried in
+            # the command header's dtype/timeout/flags byte (0x02), so keep
+            # the normal control dtype for all other control records.
+            dtype = DTYPE_CODES["int32"] if opcode_name == "CONTEXT_PATCH" else DTYPE_CODES["int8"]
         elif engine == "dma":
             payload, dtype = encode_dma_payload(
                 opcode_name,
@@ -3043,7 +3098,8 @@ def compile_document(
             ):
                 raise fail(location, "NOP cannot carry wait or signal events")
             if opcode_name in (
-                "SET_WEIGHT_WINDOW", "SET_KV_WINDOW", "CONTEXT_GUARD"
+                "SET_WEIGHT_WINDOW", "SET_KV_WINDOW", "CONTEXT_GUARD",
+                "CONTEXT_PATCH"
             ) and (
                 wait0 != EVENT_NONE or wait1 != EVENT_NONE or signal != EVENT_NONE
             ):

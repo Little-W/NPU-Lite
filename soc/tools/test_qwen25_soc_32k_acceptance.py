@@ -10,10 +10,30 @@ from soc.tools.qwen25_soc_32k_acceptance import check_32k
 
 def _package(path: Path, magic: bytes, version: int, positions: int, capacity: int, flags: int) -> None:
     header = bytearray(256)
-    struct.pack_into("<8s4I", header, 0, magic, version, 256, 64, positions)
+    record_bytes = 256 if magic == b"Q25FUL2\0" else 64
+    struct.pack_into("<8s4I", header, 0, magic, version, 256, record_bytes, positions)
     struct.pack_into("<I", header, 28, capacity)
     struct.pack_into("<I", header, 64, flags)
-    path.write_bytes(header)
+    if magic != b"Q25FUL2\0":
+        path.write_bytes(header)
+        return
+    descriptor = bytearray(256)
+    struct.pack_into("<8s3I", descriptor, 0, b"Q25CTX2\0", 2, 256, 7)
+    struct.pack_into("<I", descriptor, 36, capacity)
+    struct.pack_into("<I", descriptor, 44, 1)
+    struct.pack_into("<I", descriptor, 48, 1)
+    struct.pack_into("<I", descriptor, 52, 2)
+    struct.pack_into("<Q", descriptor, 64, 512)
+    struct.pack_into("<Q", descriptor, 72, 32)
+    patch_low = 0x00C025A7 | (15 << 32) | (512 << 48)
+    patch_high = (53 << 58) | (0x02 << 16)
+    online_high = 49 << 58
+    commands = struct.pack("<QQQQ", patch_low, patch_high, 0, online_high)
+    total = 512 + len(commands)
+    struct.pack_into("<Q", header, 72, total)
+    struct.pack_into("<Q", header, 80, 256)
+    struct.pack_into("<Q", header, 88, 512)
+    path.write_bytes(header + descriptor + commands)
 
 
 class Qwen25Soc32KAcceptanceTest(unittest.TestCase):
@@ -64,7 +84,7 @@ class Qwen25Soc32KAcceptanceTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
             package = root / "q25ful2.bin"
-            _package(package, b"Q25FUL2\0", 2, 1, 32768, 4)
+            _package(package, b"Q25FUL2\0", 2, 1, 32768, 14)
             result = check_32k(package, root / "rtl", 32768)
             self.assertFalse(result["ready"])
             self.assertTrue(result["checks"]["reusable_package"])
@@ -74,7 +94,7 @@ class Qwen25Soc32KAcceptanceTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
             package = root / "q25ful2.bin"
-            _package(package, b"Q25FUL2\0", 2, 1, 32768, 4)
+            _package(package, b"Q25FUL2\0", 2, 1, 32768, 14)
             result = check_32k(package, self._rtl(root / "rtl", complete=True), 32768)
             self.assertTrue(result["ready"])
             self.assertEqual(result["blocking_reasons"], [])

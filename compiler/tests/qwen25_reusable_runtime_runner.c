@@ -7,6 +7,7 @@
 #define COMMAND_OFFSET 512u
 #define INITIAL_KV_OFFSET 1024u
 #define PACKAGE_BYTES (INITIAL_KV_OFFSET + 3u * 12288u)
+#define COMMAND_COUNT 2u
 
 typedef struct {
     uint32_t output;
@@ -45,7 +46,8 @@ static uint32_t launch(void *raw, uint64_t address, uint32_t count,
                        uint64_t *cycles)
 {
     fake_device_t *device = raw;
-    if (address != UINT64_C(0x1000000000) + COMMAND_OFFSET || count != 1u) {
+    if (address != UINT64_C(0x1000000000) + COMMAND_OFFSET ||
+        count != COMMAND_COUNT) {
         return 1u;
     }
     device->command_address = address;
@@ -138,10 +140,29 @@ int main(void)
     descriptor->chunk_first = 0u;
     descriptor->chunk_tokens = 1u;
     descriptor->chunk_count = 1u;
-    descriptor->command_count = 1u;
+    descriptor->command_count = COMMAND_COUNT;
     descriptor->command_offset = COMMAND_OFFSET;
-    descriptor->command_bytes = 16u;
+    descriptor->command_bytes = COMMAND_COUNT * 16u;
     descriptor->max_cycles = 100u;
+
+    {
+        uint64_t patch_low = QWEN25_FULL_CONTEXT_PATCH_MAGIC |
+                             (UINT64_C(15) << 32u) |
+                             (UINT64_C(512) << 48u);
+        uint64_t zero = 0u;
+        uint64_t patch_high =
+            ((uint64_t)QWEN25_FULL_CMD_FIELD_CONTEXT_META << 58u) |
+            ((uint64_t)QWEN25_FULL_CONTEXT_META_PATCH_MARKER << 16u);
+        uint64_t online_high =
+            (uint64_t)QWEN25_FULL_CMD_FIELD_ONLINE_SOFTMAX_PV << 58u;
+        memcpy(package_bytes + COMMAND_OFFSET, &patch_low, sizeof(patch_low));
+        memcpy(package_bytes + COMMAND_OFFSET + 8u,
+               &patch_high, sizeof(patch_high));
+        memcpy(package_bytes + COMMAND_OFFSET + 16u,
+               &zero, sizeof(zero));
+        memcpy(package_bytes + COMMAND_OFFSET + 24u,
+               &online_high, sizeof(online_high));
+    }
 
     if (qwen25_full_session_init(&session, package_bytes,
                                  UINT64_C(0x1000000000), &platform) !=

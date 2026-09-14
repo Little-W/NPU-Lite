@@ -1,3 +1,5 @@
+`timescale 1ns/1ps
+
 package npu_rtl_pkg;
 
   /* verilator lint_off UNUSEDPARAM */
@@ -97,10 +99,16 @@ package npu_rtl_pkg;
   localparam logic [7:0] NPU_OPCODE_SET_WEIGHT_WINDOW = 8'h05;
   localparam logic [7:0] NPU_OPCODE_SET_KV_WINDOW     = 8'h06;
   localparam logic [7:0] NPU_OPCODE_EVENT_REARM_RANGE = 8'h08;
+  /* The limit is consumed by npu_lsc; keep it quiet when this package is
+   * linted in isolation with only the program sequencer. */
+  /* verilator lint_off UNUSEDPARAM */
   localparam logic [31:0] NPU_PROGRAM_CONTEXT_MAX_TOKENS = 32'd262144;
   /* cmd128 field 53 is consumed by npu_program_sequencer and never reaches
    * the command frontend/task scheduler. */
   localparam logic [5:0] NPU_CMD_FIELD_CONTEXT_GUARD = 6'd53;
+  localparam logic [23:0] NPU_CONTEXT_PATCH_MAGIC = 24'hc0_25a7;
+  localparam logic [7:0] NPU_CONTEXT_META_GUARD_MARKER = 8'h01;
+  localparam logic [7:0] NPU_CONTEXT_META_PATCH_MARKER = 8'h02;
   /* A continuation command reuses the most recently materialized tiled
    * MQR4 descriptor and replaces only the four tile-local L1 addresses.
    * It remains a Matrix MQR4 operation after frontend expansion. */
@@ -151,6 +159,9 @@ package npu_rtl_pkg;
   localparam logic [7:0] NPU_OPCODE_ONLINE_SOFTMAX_PV_I = 8'h90;
   localparam logic [7:0] NPU_OPCODE_DYNAMIC_A8_I      = 8'h91;
   localparam logic [7:0] NPU_OPCODE_FP32_MUL_SCALE_I = 8'h92;
+  /* Keep package-only constants visible to full builds while suppressing
+   * isolation-lint noise for the many opcode aliases. */
+  /* verilator lint_on UNUSEDPARAM */
 
   function automatic logic npu_cmd_opcode_valid(
     input logic [5:0] opcode_field

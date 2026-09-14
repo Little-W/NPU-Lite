@@ -3324,6 +3324,74 @@ static int inline_test_context_guard(void)
     return 0;
 }
 
+static int inline_test_context_patch(void)
+{
+    uint64_t patch_low;
+    uint64_t patch_high;
+    uint64_t command_low;
+    uint64_t command_high;
+    uint64_t patched_low;
+    uint64_t patched_high;
+    uint32_t aref;
+    uint8_t is_patch;
+    uint8_t target;
+    uint8_t wrap_log2;
+    uint16_t stride;
+    int32_t position_bias;
+
+    patch_low = (uint64_t)NPU_CONTEXT_PATCH_MAGIC | (UINT64_C(15) << 32u) |
+                (UINT64_C(512) << 48u);
+    patch_high = ((uint64_t)NPU_CMD_FIELD_CONTEXT_GUARD << 58u) |
+                 (UINT64_C(0x02) << 16u);
+    TEST_CHECK_STATUS(npu_program_context_patch_decode(
+        patch_low, patch_high, &is_patch, &target, &wrap_log2, &stride,
+        &position_bias),
+        NPU_STATUS_SUCCESS);
+    TEST_CHECK(is_patch == 1u && target == NPU_CONTEXT_PATCH_TARGET_SRC0_AREF &&
+               wrap_log2 == 15u && stride == 512u && position_bias == 0);
+
+    aref = UINT32_C(0x0a00100);
+    command_low = ((uint64_t)(aref & 0xfffu) << 52u);
+    command_high = ((uint64_t)(aref >> 12u) & UINT64_C(0xffff)) |
+                   (UINT64_C(0x01) << 16u) |
+                   (UINT64_C(0x15) << 58u);
+    TEST_CHECK_STATUS(npu_program_context_patch_apply(
+        command_low, command_high, 3u, target, wrap_log2, stride,
+        position_bias,
+        &patched_low, &patched_high), NPU_STATUS_SUCCESS);
+    TEST_CHECK(((patched_low >> 52u) & UINT64_C(0xfff)) ==
+               UINT64_C(0x700));
+    TEST_CHECK((patched_high & UINT64_C(0xfff)) == UINT64_C(0xa00));
+    /* A wrapped position is intentionally reduced before the byte offset is
+     * formed.  The same descriptor therefore remains valid after a KV-ring
+     * turn instead of spuriously tripping the 24-bit address limit. */
+    TEST_CHECK_STATUS(npu_program_context_patch_apply(
+        command_low, command_high, UINT32_C(0x10000), target, wrap_log2, stride,
+        position_bias,
+        &patched_low, &patched_high), NPU_STATUS_SUCCESS);
+    TEST_CHECK(((patched_low >> 52u) & UINT64_C(0xfff)) ==
+               UINT64_C(0x100));
+    TEST_CHECK_STATUS(npu_program_context_patch_apply(
+        command_low, command_high, UINT32_C(0x10000), target, 0u, stride, 0,
+        &patched_low, &patched_high), NPU_STATUS_ADDR_FAULT);
+    /* A chunk-local relocation can point 128 tokens behind the current
+     * position.  The signed bias is applied before ring wrapping. */
+    patch_low |= (UINT64_C(0xFFFFFF80) & UINT64_C(0xff)) << 40u;
+    patch_high |= ((UINT64_C(0x3fffff) >> 8u) << 2u);
+    TEST_CHECK_STATUS(npu_program_context_patch_decode(
+        patch_low, patch_high, &is_patch, &target, &wrap_log2, &stride,
+        &position_bias), NPU_STATUS_SUCCESS);
+    TEST_CHECK(position_bias == -128);
+    TEST_CHECK_STATUS(npu_program_context_patch_apply(
+        command_low, command_high, 128u, target, wrap_log2, stride,
+        position_bias, &patched_low, &patched_high), NPU_STATUS_SUCCESS);
+    TEST_CHECK(((patched_low >> 52u) & UINT64_C(0xfff)) == UINT64_C(0x100));
+    TEST_CHECK_STATUS(npu_program_context_patch_apply(
+        command_low, command_high, 64u, target, wrap_log2, stride,
+        position_bias, &patched_low, &patched_high), NPU_STATUS_ADDR_FAULT);
+    return 0;
+}
+
 int test_inline(void)
 {
     npu_config_t config;
@@ -3355,6 +3423,10 @@ int test_inline(void)
         return line;
     }
     line = inline_test_context_guard();
+    if (line != 0) {
+        return line;
+    }
+    line = inline_test_context_patch();
     if (line != 0) {
         return line;
     }

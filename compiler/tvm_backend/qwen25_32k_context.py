@@ -47,6 +47,24 @@ class KvChunk:
     def kv_window(self) -> int:
         return self.ddr_offset // KV_WINDOW_BYTES
 
+    def position_bias(self, position: int) -> int:
+        """Return the signed CONTEXT_PATCH bias for this chunk.
+
+        The sequencer evaluates ``runtime_position + bias`` before applying
+        the KV-ring mask.  Keeping this arithmetic beside the planner avoids
+        silently encoding a position-specialized absolute address in a
+        reusable Q25FUL2 command image.
+        """
+
+        if not 0 <= position < HARDWARE_CONTEXT_MAX_TOKENS:
+            raise Qwen25ContextPlanError(
+                "position is outside the hardware context range"
+            )
+        bias = self.first_token - position
+        if not -(1 << 21) <= bias <= (1 << 21) - 1:
+            raise Qwen25ContextPlanError("chunk position bias exceeds CONTEXT_PATCH")
+        return bias
+
 
 @dataclass(frozen=True)
 class ContextPlan:

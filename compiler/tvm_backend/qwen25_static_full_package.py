@@ -38,8 +38,8 @@ POSITION_RECORD = struct.Struct("<IIQIIQ32s")
 
 FLAG_POSITION_SPECIALIZED = 1 << 0
 FLAG_KV_RING = 1 << 1
-# Reserved for a future reusable command graph.  Q25FUL1 intentionally never
-# sets it; the current runtime still fetches one command range per position.
+# Q25FUL1 intentionally never sets this bit; Q25FUL2 sets it when one
+# position-independent command range is reused by the runtime.
 FLAG_REUSABLE_CONTEXT = 1 << 2
 
 # Q25FUL2 keeps the same 256-byte package header, but replaces the position
@@ -49,6 +49,10 @@ REUSABLE_MAGIC = b"Q25FUL2\0"
 REUSABLE_VERSION = 2
 REUSABLE_DESCRIPTOR_BYTES = 256
 FLAG_ONLINE_SOFTMAX_PV = 1 << 3
+CONTEXT_META_FIELD = 53
+ONLINE_SOFTMAX_PV_FIELD = 49
+CONTEXT_PATCH_MAGIC = 0x00C025A7
+CONTEXT_PATCH_MARKER = 0x02
 
 REQUIRED_NPU_OPERATORS = frozenset(
     {
@@ -101,6 +105,73 @@ OFFICIAL_SAMPLING_POLICY = {
 
 class Qwen25StaticFullPackageError(ValueError):
     """A candidate image does not satisfy the full-token deployment ABI."""
+
+
+def validate_reusable_command_image(command_image: bytes) -> dict[str, int]:
+    """Validate the minimum executable Q25FUL2 command contract.
+
+    A reusable header alone is insufficient: the sequencer must receive at
+    least one runtime AREF patch and the graph must actually enter the online
+    Softmax/PV Complex route.  This check mirrors the fail-closed SoC and
+    firmware checks and intentionally leaves normal engine descriptor
+    validation to the command assembler/frontend.
+    """
+
+    if not command_image or len(command_image) % 16:
+        raise Qwen25StaticFullPackageError(
+            "reusable command image must contain complete 128-bit records"
+        )
+    patch_count = 0
+    online_count = 0
+    for offset in range(0, len(command_image), 16):
+        low, high = struct.unpack_from("<QQ", command_image, offset)
+        field = (high >> 58) & 0x3F
+        if field == CONTEXT_META_FIELD:
+            marker = (high >> 16) & 0xFF
+            if marker == 0x01:  # CONTEXT_GUARD remains valid metadata.
+                if (
+                    (low >> 48) & 0xFFFF == 0
+                    or (low >> 32) & 0xFFFF
+                    or high & 0x3FFF
+                    or (high >> 24) & 0xFFFFFF
+                ):
+                    raise Qwen25StaticFullPackageError(
+                        f"reusable command {offset // 16} has malformed CONTEXT_GUARD fields"
+                    )
+                continue
+            if marker != CONTEXT_PATCH_MARKER:
+                raise Qwen25StaticFullPackageError(
+                    f"reusable command {offset // 16} has an unknown context metadata marker"
+                )
+            target = high & 0x3
+            wrap_log2 = (low >> 32) & 0xFF
+            stride_bytes = (low >> 48) & 0xFFFF
+            # [47:40] and command-high [79:66] carry a signed 22-bit
+            # position bias.  It is intentionally not range-checked here;
+            # the assembler and sequencer validate its signed range.
+            if (
+                low & 0xFFFFFF != CONTEXT_PATCH_MAGIC
+                or (low >> 24) & 0xFF
+                or (high >> 24) & 0xFFFFFF
+                or target > 1
+                or wrap_log2 > 18
+                or stride_bytes == 0
+            ):
+                raise Qwen25StaticFullPackageError(
+                    f"reusable command {offset // 16} has malformed CONTEXT_PATCH fields"
+                )
+            patch_count += 1
+        elif field == ONLINE_SOFTMAX_PV_FIELD:
+            online_count += 1
+    if patch_count == 0:
+        raise Qwen25StaticFullPackageError(
+            "reusable command image has no CONTEXT_PATCH AREF relocation"
+        )
+    if online_count == 0:
+        raise Qwen25StaticFullPackageError(
+            "reusable command image has no ONLINE_SOFTMAX_PV operation"
+        )
+    return {"context_patch_count": patch_count, "online_softmax_pv_count": online_count}
 
 
 def _mapping(value: Any, location: str) -> Mapping[str, Any]:
@@ -527,6 +598,8 @@ def build_reusable_context_package(
         raise Qwen25StaticFullPackageError("reusable command image is missing")
     if command_count <= 0 or command_path.stat().st_size != command_count * 16:
         raise Qwen25StaticFullPackageError("reusable command bytes must equal count * 16")
+    command_image = command_path.read_bytes()
+    command_contract = validate_reusable_command_image(command_image)
     if capacity_tokens <= 0 or capacity_tokens > HARDWARE_CONTEXT_MAX_TOKENS:
         raise Qwen25StaticFullPackageError("reusable KV capacity is outside the hardware limit")
     if max_cycles <= 0:
@@ -606,7 +679,7 @@ def build_reusable_context_package(
             _write_padding(stream, descriptor_offset)
             stream.write(descriptor)
             _write_padding(stream, command_offset)
-            stream.write(command_path.read_bytes())
+            stream.write(command_image)
             for name, path, _bytes, _digest in shared_files:
                 _write_padding(stream, shared_layout[name]["offset"])
                 with path.open("rb") as source:
@@ -633,6 +706,7 @@ def build_reusable_context_package(
         "context_capacity_tokens": capacity_tokens,
         "command_offset": command_offset,
         "command_count": command_count,
+        "command_contract": command_contract,
         "max_cycles": max_cycles,
         "model": model_data,
         "scalar_interface": scalar,

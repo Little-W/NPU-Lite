@@ -815,6 +815,37 @@ class AssemblerTests(unittest.TestCase):
         with self.assertRaisesRegex(npu_assembler.CompileError, "outside 1..65535"):
             npu_assembler.compile_document(document)
 
+    def test_context_patch_encodes_aref_relocation_metadata(self) -> None:
+        document = {
+            "schema_version": 1,
+            "target": {"command_format": npu_assembler.COMMAND_FORMAT},
+            "tensors": {},
+            "operations": [
+                {
+                    "name": "patch_kv_read",
+                    "engine": "control",
+                    "opcode": "CONTEXT_PATCH",
+                    "fields": {"control": {
+                        "target": "src0_aref", "stride_bytes": 512,
+                        "wrap_log2": 15, "position_bias": -128,
+                    }},
+                }
+            ],
+        }
+        operations, _commands = npu_assembler.compile_document(document)
+        low, high = struct.unpack("<QQ", operations[0].command)
+        self.assertEqual((high >> 58) & 0x3F, 53)
+        self.assertEqual((high >> 16) & 0xFF, 0x02)
+        self.assertEqual((low >> 48) & 0xFFFF, 512)
+        self.assertEqual((low >> 32) & 0xFF, 15)
+        bias_raw = ((low >> 40) & 0xFF) | (((high >> 2) & 0x3FFF) << 8)
+        self.assertEqual(bias_raw, (1 << 22) - 128)
+        self.assertEqual(low & 0xFFFFFF, 0xC025A7)
+        self.assertEqual(high & 0x3, 0)
+        document["operations"][0]["fields"]["control"]["target"] = "bad"
+        with self.assertRaisesRegex(npu_assembler.CompileError, "use src0_aref or dst_aref"):
+            npu_assembler.compile_document(document)
+
     def test_event_id_reuse_requires_rearm(self) -> None:
         document = {
             "schema_version": 1,

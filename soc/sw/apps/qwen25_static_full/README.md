@@ -1,13 +1,18 @@
 # Qwen2.5 static full-token runtime
 
-This directory contains the freestanding control layer for `Q25FUL1` packages.
+This directory contains the freestanding control layer for `Q25FUL1` packages
+and the reusable `Q25FUL2` context ABI.
 It deliberately does not accept the existing `Q25STG1` activation-replay image.
 
 `configure_session` is called once.  The platform adapter must bind the package
 sections to the command image's global address selectors, enable PE telemetry,
 and start the NPU.  `write_l1_u32`, `launch_and_wait`, and `read_l1_u32` are the
 only host/NPU token data path.  The position program writes K/V into the slot in
-its position record.  The CPU updates only the logical ring counters.
+its position record.  For Q25FUL2, one command graph is reused and
+`PROGRAM_CONTEXT` plus `CONTEXT_PATCH` provide the changing position, valid
+length and KV chunk address.  The CPU updates only the logical ring counters.
+The runtime rejects a Q25FUL2 image unless its command range contains both a
+valid `CONTEXT_PATCH` and `ONLINE_SOFTMAX_PV` record.
 
 The fixed selector ABI is `1=embedding`, `2=weights`, `3=constants`,
 `4=initial_kv` (the mutable ring), and `5=tokenizer`.  Every selector root is

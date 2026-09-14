@@ -150,3 +150,15 @@ inline decoder 生成严格的 score、V、state 地址与 INIT/UPDATE/FINAL 模
 该结果只证明硬件单元接口和状态更新可运行；Q25FUL2 的真实 Qwen2.5 command graph 仍需
 由编译器生成，当前 full-token 编译器的 Q/K/V/RoPE 和历史访问仍按 position 专用图组织。
 因此 32K DDR SoC 数值、长对话记忆/事实一致性和性能验收继续保持未通过状态。
+
+## 2026-09-15：32K 分块地址定位补齐
+
+Q25FUL2 的 `CONTEXT_PATCH` 现在支持有符号 22 位 `position_bias`。编译器将每个 KV 分块的
+`first_token - runtime_position` 写入该字段；sequencer 在环回掩码之前计算有效 token 位置，
+因此同一份 command graph 可以访问当前 token 之前的任意 128-token 分块。负位置由 guard 跳过，
+未被跳过时以 `ADDR_FAULT` 终止，避免无符号下溢把错误地址送入 DDR。
+
+assembler、CModel、RTL 和裸机校验使用相同编码，71 项 Python、44 项 CModel 以及 RTL
+program-sequencer 回归通过。该修改只解决命令图的地址表达能力，当前仍缺少真实的 Qwen2.5
+全层 Q25FUL2 graph（尤其是动态 RoPE 系数、QK/PV 数据类型与在线 Softmax 的完整连接），
+所以报告的最终结论仍是 **SoC 32K 完整推理未通过**，不能用 ABI 或独立单元测试替代长对话验收。

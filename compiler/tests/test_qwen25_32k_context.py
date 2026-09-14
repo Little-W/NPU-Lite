@@ -27,6 +27,10 @@ class Qwen2532KContextTests(unittest.TestCase):
         self.assertEqual(plan.chunks[0].ddr_offset, 23 * (1 << 24))
         self.assertEqual(plan.chunks[-1].first_token, 32640)
         self.assertEqual(plan.chunks[-1].byte_count, KV_CHUNK_BYTES)
+        self.assertEqual(plan.chunks[0].position_bias(DEFAULT_CONTEXT_TOKENS - 1),
+                         -(DEFAULT_CONTEXT_TOKENS - 1))
+        self.assertEqual(plan.chunks[-1].position_bias(DEFAULT_CONTEXT_TOKENS - 1),
+                         -127)
         self.assertTrue(
             all(chunk.byte_count <= L1_HISTORY_BYTES for chunk in plan.chunks)
         )
@@ -62,6 +66,11 @@ class Qwen2532KContextTests(unittest.TestCase):
             self.assertEqual(current.first_token, previous.first_token + previous.token_count)
             self.assertLessEqual(current.token_count, KV_CHUNK_TOKENS)
             self.assertLessEqual(current.byte_count, L1_HISTORY_BYTES)
+
+    def test_chunk_bias_is_relative_to_runtime_position(self) -> None:
+        plan = plan_context(33_000, DEFAULT_CONTEXT_TOKENS)
+        self.assertEqual(plan.chunks[0].position_bias(33_000), -32_767)
+        self.assertEqual(plan.chunks[-1].position_bias(33_000), -104)
 
 
 if __name__ == "__main__":

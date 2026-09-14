@@ -23,6 +23,7 @@
 #define SET_KV_WINDOW_OPCODE 46u
 #define EVENT_REARM_OPCODE 2u
 #define EVENT_REARM_RANGE_OPCODE 52u
+#define RTL_TASK_ENTRIES 8u
 
 typedef struct {
     uint64_t count;
@@ -305,6 +306,10 @@ int main(int argc, char **argv)
 
     npu_config_reference(&config);
     config.l1_bytes = L1_BYTES;
+    /* Match npu_single_core_top's physical task table.  The former 32-entry
+     * reference default let compiler schedules pass an unrealistically deep
+     * lookahead that blocks the eight-entry RTL scheduler. */
+    config.task_entries = RTL_TASK_ENTRIES;
     if (npu_model_init(&model, &config, l1, L1_BYTES, ddr, ddr_bytes) !=
             NPU_STATUS_SUCCESS ||
         npu_model_set_global_address_config(
@@ -388,7 +393,7 @@ int main(int argc, char **argv)
            " matrix_overlap=%" PRIu64 " matrix_complex_overlap=%" PRIu64
            " matrix_hazard_stall=%" PRIu64 " matrix_operand_stall=%" PRIu64
            " complex_active=%" PRIu64 " l1_bank_stall=%" PRIu64
-           " stream_submit=%u\n",
+           " stream_submit=%u task_entries=%u\n",
            token_id, load_u32(output), command_count, model.cycle,
            model.perf.core_active_cycles, model.perf.dma_active_cycles,
            model.perf.matrix_mac_active_cycles,
@@ -405,7 +410,8 @@ int main(int argc, char **argv)
            model.perf.matrix_hazard_stall_cycles,
            model.perf.matrix_operand_stall_cycles,
            model.perf.cme_fp_active_cycles,
-           model.perf.l1_bank_stall_cycles, (unsigned)stream_submit);
+           model.perf.l1_bank_stall_cycles, (unsigned)stream_submit,
+           (unsigned)config.task_entries);
     if (getenv("QWEN25_CMODEL_OPCODE_PROFILE") != NULL) {
         print_opcode_profile(opcode_profile);
     }

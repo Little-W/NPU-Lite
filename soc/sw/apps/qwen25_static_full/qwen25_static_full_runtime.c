@@ -123,6 +123,50 @@ static int checked_range(uint64_t offset, uint64_t bytes, uint64_t total)
     return offset <= total && bytes <= total - offset;
 }
 
+static int validate_reusable_command_image(
+    const qwen25_full_session_t *session,
+    const qwen25_full_reusable_descriptor_t *descriptor)
+{
+    uint64_t command_index;
+    uint32_t patch_count = 0u;
+    uint32_t online_count = 0u;
+    for (command_index = 0u;
+         command_index < (uint64_t)descriptor->command_count;
+         ++command_index) {
+        const uint8_t *command = session->package_bytes +
+            descriptor->command_offset + command_index * 16u;
+        uint64_t low = load_le64(command);
+        uint64_t high = load_le64(command + 8u);
+        uint32_t field = (uint32_t)((high >> 58u) & UINT64_C(0x3f));
+        if (field == QWEN25_FULL_CMD_FIELD_ONLINE_SOFTMAX_PV) {
+            ++online_count;
+        } else if (field == QWEN25_FULL_CMD_FIELD_CONTEXT_META) {
+            uint32_t marker = (uint32_t)((high >> 16u) & UINT64_C(0xff));
+            if (marker == QWEN25_FULL_CONTEXT_META_GUARD_MARKER) {
+                if (((low >> 48u) & UINT64_C(0xffff)) == 0u ||
+                    ((low >> 32u) & UINT64_C(0xffff)) != 0u ||
+                    (high & UINT64_C(0x3fff)) != 0u ||
+                    ((high >> 24u) & UINT64_C(0xffffff)) != 0u) {
+                    return 0;
+                }
+                continue;
+            }
+            if (marker != QWEN25_FULL_CONTEXT_META_PATCH_MARKER ||
+                (low & UINT64_C(0xffffff)) !=
+                    QWEN25_FULL_CONTEXT_PATCH_MAGIC ||
+                ((low >> 24u) & UINT64_C(0xff)) != 0u ||
+                ((high >> 24u) & UINT64_C(0xffffff)) != 0u ||
+                (high & UINT64_C(0x3)) > 1u ||
+                ((low >> 32u) & UINT64_C(0xff)) > 18u ||
+                (low >> 48u) == 0u) {
+                return 0;
+            }
+            ++patch_count;
+        }
+    }
+    return patch_count != 0u && online_count != 0u;
+}
+
 static uint32_t add_pe(qwen25_full_pe_counters_t *total,
                        const qwen25_full_pe_counters_t *before,
                        const qwen25_full_pe_counters_t *after)
@@ -234,6 +278,10 @@ uint32_t qwen25_full_session_init(qwen25_full_session_t *session,
             descriptor.kv_l1_offset +
                 (uint64_t)descriptor.chunk_tokens * header->kv_element_bytes *
                 2u * header->kv_head_count * header->head_dim > UINT32_C(0x100000)) {
+            zero_bytes(session, sizeof(*session));
+            return QWEN25_FULL_EPACKAGE;
+        }
+        if (!validate_reusable_command_image(session, &descriptor)) {
             zero_bytes(session, sizeof(*session));
             return QWEN25_FULL_EPACKAGE;
         }

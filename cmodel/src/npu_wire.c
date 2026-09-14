@@ -3554,3 +3554,110 @@ npu_status_t npu_program_context_guard_decode(
     else *take_guard = position >= compare;
     return NPU_STATUS_SUCCESS;
 }
+
+npu_status_t npu_program_context_patch_decode(
+    uint64_t command_low,
+    uint64_t command_high,
+    uint8_t *is_patch,
+    uint8_t *target,
+    uint8_t *wrap_log2,
+    uint16_t *stride_bytes,
+    int32_t *position_bias)
+{
+    uint8_t field;
+    uint8_t marker;
+    uint8_t patch_target;
+    uint16_t stride;
+    if (is_patch == (uint8_t *)0 || target == (uint8_t *)0 ||
+        wrap_log2 == (uint8_t *)0 ||
+        stride_bytes == (uint16_t *)0 ||
+        position_bias == (int32_t *)0) {
+        return NPU_STATUS_BAD_DESC;
+    }
+    *is_patch = 0u;
+    *target = 0u;
+    *wrap_log2 = 0u;
+    *stride_bytes = 0u;
+    *position_bias = 0;
+    field = (uint8_t)((command_high >> 58u) & UINT64_C(0x3f));
+    if (field != NPU_CMD_FIELD_CONTEXT_GUARD) return NPU_STATUS_SUCCESS;
+    marker = (uint8_t)((command_high >> 16u) & UINT64_C(0xff));
+    if (marker != 0x02u) return NPU_STATUS_SUCCESS;
+    patch_target = (uint8_t)(command_high & UINT64_C(0x3));
+    const uint8_t patch_wrap_log2 =
+        (uint8_t)((command_low >> 32u) & UINT64_C(0xff));
+    stride = (uint16_t)(command_low >> 48u);
+    const uint32_t bias_raw =
+        (uint32_t)((command_low >> 40u) & UINT64_C(0xff)) |
+        (uint32_t)(((command_high >> 2u) & UINT64_C(0x3fff)) << 8u);
+    int32_t bias = (int32_t)bias_raw;
+    if ((bias_raw & UINT32_C(0x200000)) != 0u)
+        bias |= (int32_t)~UINT32_C(0x3fffff);
+    if (patch_target > NPU_CONTEXT_PATCH_TARGET_DST_AREF || stride == 0u ||
+        patch_wrap_log2 > 18u ||
+        (command_low & UINT64_C(0x00ffffff)) !=
+            (uint64_t)NPU_CONTEXT_PATCH_MAGIC ||
+        ((command_low >> 24u) & UINT64_C(0xff)) != 0u ||
+        ((command_high >> 24u) & UINT64_C(0xffffff)) != 0u) {
+        return NPU_STATUS_BAD_DESC;
+    }
+    *is_patch = 1u;
+    *target = patch_target;
+    *wrap_log2 = patch_wrap_log2;
+    *stride_bytes = stride;
+    *position_bias = bias;
+    return NPU_STATUS_SUCCESS;
+}
+
+npu_status_t npu_program_context_patch_apply(
+    uint64_t command_low,
+    uint64_t command_high,
+    uint32_t position,
+    uint8_t patch_target,
+    uint8_t wrap_log2,
+    uint16_t stride,
+    int32_t position_bias,
+    uint64_t *patched_low,
+    uint64_t *patched_high)
+{
+    uint64_t delta;
+    int64_t effective_position;
+    uint32_t offset;
+    uint32_t updated;
+
+    if (patched_low == (uint64_t *)0 || patched_high == (uint64_t *)0 ||
+        patch_target > NPU_CONTEXT_PATCH_TARGET_DST_AREF ||
+        wrap_log2 > 18u || stride == 0u || position_bias < -(1 << 21) ||
+        position_bias > (1 << 21) - 1) {
+        return NPU_STATUS_BAD_DESC;
+    }
+    *patched_low = command_low;
+    *patched_high = command_high;
+    effective_position = (int64_t)position + (int64_t)position_bias;
+    if (effective_position < 0) return NPU_STATUS_ADDR_FAULT;
+    if (wrap_log2 != 0u)
+        effective_position &= (INT64_C(1) << wrap_log2) - INT64_C(1);
+    delta = (uint64_t)effective_position * (uint64_t)stride;
+    if (delta > UINT64_C(0xffffff)) return NPU_STATUS_ADDR_FAULT;
+    if (patch_target == NPU_CONTEXT_PATCH_TARGET_SRC0_AREF) {
+        offset = (uint32_t)((command_low >> 52u) & UINT64_C(0xfff));
+        offset |= (uint32_t)((command_high & UINT64_C(0xfff)) << 12u);
+        if ((uint64_t)offset + delta > UINT64_C(0xffffff)) {
+            return NPU_STATUS_ADDR_FAULT;
+        }
+        updated = offset + (uint32_t)delta;
+        *patched_low = (*patched_low & ~UINT64_C(0xfff0000000000000)) |
+            ((uint64_t)(updated & 0xfffu) << 52u);
+        *patched_high = (*patched_high & ~UINT64_C(0xfff)) |
+            ((uint64_t)(updated >> 12u) & UINT64_C(0xfff));
+    } else {
+        offset = (uint32_t)((command_low >> 24u) & UINT64_C(0xffffff));
+        if ((uint64_t)offset + delta > UINT64_C(0xffffff)) {
+            return NPU_STATUS_ADDR_FAULT;
+        }
+        updated = offset + (uint32_t)delta;
+        *patched_low = (*patched_low & ~UINT64_C(0xffffff000000)) |
+            ((uint64_t)updated << 24u);
+    }
+    return NPU_STATUS_SUCCESS;
+}

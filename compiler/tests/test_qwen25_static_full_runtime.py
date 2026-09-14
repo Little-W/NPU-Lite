@@ -14,32 +14,45 @@ RUNTIME = ROOT.parent / "soc/sw/apps/qwen25_static_full"
 
 
 class Qwen25StaticFullRuntimeTests(unittest.TestCase):
-    def test_three_turn_session_preserves_history_and_reports_pe_slots(self) -> None:
+    def _compile_and_run(self, source: Path, temporary: str) -> str:
         cc = shutil.which("cc")
         if cc is None:
             self.skipTest("C compiler unavailable")
+        binary = Path(temporary) / source.stem
+        subprocess.run(
+            [
+                cc, "-std=c11", "-O2", "-Wall", "-Wextra", "-Werror",
+                "-Wpedantic", "-I", str(RUNTIME), str(source),
+                str(RUNTIME / "qwen25_static_full_runtime.c"), "-o", str(binary),
+            ],
+            check=True, capture_output=True, text=True,
+        )
+        completed = subprocess.run(
+            [str(binary)], check=True, capture_output=True, text=True
+        )
+        return completed.stdout
+
+    def test_three_turn_session_preserves_history_and_reports_pe_slots(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
-            binary = Path(temporary) / "runner"
-            subprocess.run(
-                [
-                    cc, "-std=c11", "-O2", "-Wall", "-Wextra", "-Werror",
-                    "-Wpedantic", "-I", str(RUNTIME),
-                    str(ROOT / "tests/qwen25_static_full_runtime_runner.c"),
-                    str(RUNTIME / "qwen25_static_full_runtime.c"),
-                    "-o", str(binary),
-                ],
-                check=True, capture_output=True, text=True,
+            output = self._compile_and_run(
+                ROOT / "tests/qwen25_static_full_runtime_runner.c", temporary
             )
-            completed = subprocess.run(
-                [str(binary)], check=True, capture_output=True, text=True
-            )
-        self.assertIn("TURN turn=1 cycles=201 pe_slots=120/160 util_ppm=750000", completed.stdout)
-        self.assertIn("TURN turn=2 cycles=102 pe_slots=60/80 util_ppm=750000", completed.stdout)
-        self.assertIn("TURN turn=3 cycles=207 pe_slots=120/160 util_ppm=750000", completed.stdout)
+        self.assertIn("TURN turn=1 cycles=201 pe_slots=120/160 util_ppm=750000", output)
+        self.assertIn("TURN turn=2 cycles=102 pe_slots=60/80 util_ppm=750000", output)
+        self.assertIn("TURN turn=3 cycles=207 pe_slots=120/160 util_ppm=750000", output)
         self.assertIn(
             "PASS position=5 retained_first=2 retained=3 next_slot=2 "
             "uart_tokens=3 pe_util_ppm=750000",
-            completed.stdout,
+            output,
+        )
+
+    def test_reusable_q25ful2_command_graph_is_consumed(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            output = self._compile_and_run(
+                ROOT / "tests/qwen25_reusable_runtime_runner.c", temporary
+            )
+        self.assertIn(
+            "PASS reusable launches=3 context_calls=3 position=3 slot=0", output
         )
 
 

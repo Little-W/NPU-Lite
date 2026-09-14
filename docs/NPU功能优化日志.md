@@ -4969,3 +4969,18 @@ Attention 才能执行完整 32K 会话。
   前端 decoder lint 均无错误。
 - 这只证明在线 Softmax/PV 的 RTL 接口与数值状态机可以运行。真实 Q25FUL2 模型命令段、
   RoPE/KV 动态地址和 32K DDR SoC 长对话仍未验收；不能把独立单元通过等同于完整模型通过。
+
+## 2026-09-15：Q25FUL2 分块相对地址定位
+
+- `CONTEXT_PATCH` 新增有符号 22 位 `position_bias`。它占用原先保留的
+  `low[47:40]` 与 `high[79:66]`，运行时按
+  `effective_position = runtime_position + position_bias` 计算，再执行 KV 环回掩码。
+  负的有效位置会产生地址错误；编译器可先用 `CONTEXT_GUARD` 跳过尚不存在的历史分块。
+- cmd128 assembler、CModel、`npu_program_sequencer.sv`、Q25FUL2 包校验器和裸机运行时使用同一
+  位布局。`qwen25_32k_context.KvChunk.position_bias()` 从分块计划直接导出相对偏移，避免把
+  32K 的绝对 token 地址硬编码进命令图。
+- CModel 的 signed bias、环回和地址越界回归通过；RTL sequencer 额外覆盖 `position=128,
+  bias=-128` 的前一分块定位。相关回归共 71 项 Python 测试、CModel 44 项和 RTL
+  `program-sequencer-test` 均通过。
+- 这一步完成了 32K 分块地址的可表达性，但尚未生成包含全部 Qwen2.5 层、动态 RoPE、QK/PV
+  和 LM head 的真实 Q25FUL2 命令图；因此 SoC 32K 数值、语义和性能验收仍保持未通过。

@@ -82,6 +82,9 @@ module tb_program_sequencer;
   logic [31:0] max_outstanding_q;
   logic [11:0] consumed_completion_id_q;
   logic [10:0] expected_command_index;
+  logic patch_expectation;
+  logic [63:0] patch_expected_low;
+  logic [63:0] patch_expected_high;
 
   assign memory_next_command = memory_base_command_q +
     ((11'(memory_beat_index_q) + 11'd1) >> 1);
@@ -142,6 +145,29 @@ module tb_program_sequencer;
       value[79:78] = predicate;
       value[63:48] = skip_commands;
       value[31:0] = compare_value;
+      return value;
+    end
+  endfunction
+
+  function automatic logic [127:0] make_context_patch(
+    input logic [9:0] id,
+    input logic target,
+    input logic [7:0] wrap_log2,
+    input logic [15:0] stride_bytes,
+    input logic signed [21:0] position_bias
+  );
+    logic [127:0] value;
+    begin
+      value = make_nop(id);
+      value[127:122] = NPU_CMD_FIELD_CONTEXT_GUARD;
+      value[111:88] = 24'd0;
+      value[87:80] = NPU_CONTEXT_META_PATCH_MARKER;
+      value[63:48] = stride_bytes;
+      value[79:66] = position_bias[21:8];
+      value[39:32] = wrap_log2;
+      value[47:40] = position_bias[7:0];
+      value[23:0] = NPU_CONTEXT_PATCH_MAGIC;
+      value[65:64] = {1'b0, target};
       return value;
     end
   endfunction
@@ -300,10 +326,16 @@ module tb_program_sequencer;
               (ack_count_q <= KV_WINDOW_INDEX)) begin
             $fatal(1, "command crossed an incomplete SET_KV_WINDOW barrier");
           end
-          if (captured_low_q !=
-              command_memory[expected_command_index][63:0] ||
-              cmd_data != command_memory[expected_command_index][127:64]) begin
+          if ((!patch_expectation || response_index_q != 0) &&
+              (captured_low_q !=
+               command_memory[expected_command_index][63:0] ||
+               cmd_data != command_memory[expected_command_index][127:64])) begin
             $fatal(1, "sequencer changed a fetched command");
+          end
+          if (patch_expectation && response_index_q == 0 &&
+              (captured_low_q != patch_expected_low ||
+               cmd_data != patch_expected_high)) begin
+            $fatal(1, "context patch produced the wrong AREF");
           end
           response_pending_q <= 1'b1;
           response_id_q <= {2'd0, cmd_data[57:48]};
@@ -399,6 +431,9 @@ module tb_program_sequencer;
     response_error_command = 32'd0;
     release_completions = 1'b0;
     completion_error_enable = 1'b0;
+    patch_expectation = 1'b0;
+    patch_expected_low = 64'd0;
+    patch_expected_high = 64'd0;
     for (int unsigned index = 0; index < PROGRAM_COMMANDS; index++) begin
       command_memory[index] = make_nop(10'(index + 1));
     end
@@ -559,6 +594,55 @@ module tb_program_sequencer;
         accepted_ids[3] != 12'd5 || dut.processed_count_q != 5) begin
       $fatal(1, "valid-token context guard skipped an active tile");
     end
+
+    /* A patch record is consumed by the sequencer and the following command
+     * is dispatched with only its 24-bit AREF offset relocated. */
+    pulse_reset();
+    release_completions = 1'b1;
+    patch_expectation = 1'b1;
+    runtime_position = 32'd3;
+    runtime_valid_tokens = 32'd4;
+    command_memory[0] = make_context_patch(
+      10'd1, 1'b0, 8'd15, 16'd512, 22'sd0);
+    command_memory[1] = make_nop(10'd2);
+    command_memory[1][127:122] = 6'd12;
+    command_memory[1][75:64] = 12'ha00;
+    command_memory[1][63:52] = 12'h100;
+    patch_expected_low = command_memory[1][63:0];
+    patch_expected_high = command_memory[1][127:64];
+    patch_expected_low = (patch_expected_low & ~64'hfff0_0000_0000_0000) |
+                         (64'h700 << 52);
+    launch(PROGRAM_BASE, 2);
+    wait (done);
+    if (error || submitted_count != 1 || completed_count != 1 ||
+        accepted_count_q != 1 || dut.processed_count_q != 2) begin
+      $fatal(1, "context patch command was not dispatched");
+    end
+    patch_expectation = 1'b0;
+
+    /* A signed chunk bias relocates the same command graph to the previous
+     * 128-token KV tile.  The effective position is formed before the ring
+     * mask, so position 128 with bias -128 addresses offset zero. */
+    pulse_reset();
+    release_completions = 1'b1;
+    patch_expectation = 1'b1;
+    runtime_position = 32'd128;
+    runtime_valid_tokens = 32'd129;
+    command_memory[0] = make_context_patch(
+      10'd1, 1'b0, 8'd15, 16'd512, -22'sd128);
+    command_memory[1] = make_nop(10'd2);
+    command_memory[1][127:122] = 6'd12;
+    command_memory[1][75:64] = 12'ha00;
+    command_memory[1][63:52] = 12'h100;
+    patch_expected_low = command_memory[1][63:0];
+    patch_expected_high = command_memory[1][127:64];
+    launch(PROGRAM_BASE, 2);
+    wait (done);
+    if (error || submitted_count != 1 || completed_count != 1 ||
+        accepted_count_q != 1 || dut.processed_count_q != 2) begin
+      $fatal(1, "signed context patch command was not dispatched");
+    end
+    patch_expectation = 1'b0;
 
     $display(
       "PASS: program sequencer window=%0d commands=%0d id_wraps=%0d",

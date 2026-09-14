@@ -1064,7 +1064,7 @@ GEMM 的 A、B 和 C 使用 `LREF14`；bias 使用 `LREF12`。在 GEMM 中，bia
 | `50` | `0x91` | `COMPLEX_DYNAMIC_A8` | CME | 有效，外部描述符 | FP32 输入、A8 code、token scale 和状态地址 | 在线求 token absmax、生成一个对称 A8 scale 并量化整行。 |
 | `51` | `0x92` | `COMPLEX_FP32_MUL_SCALE` | CME | 有效 | INT32 `src0`、raw binary32 feature scale、逐行 raw binary32 scale、FP32 `dst` | 复用两路 FP32 MAC 流水计算 `dst=fp32(src0)×feature_scale×row_scale`；目的操作数隐式为零，不读取旧 `dst`。用于无 bias Matrix 尾处理，消除零向量预装和目的读端口流量。 |
 | `52` | `0x08` | `EVENT_REARM_RANGE` | Control | 有效 | `signal` 保存闭区间末 Event ID；`wait0/wait1=none`；`payload=0` | 按 ID 0 到 `signal` 每周期处理一个表项；每项必须已经终止且没有活动等待者，全部 generation 各加 1 并恢复 FREE。静态程序以一条命令回收一个稠密事件池。 |
-| `53` | — | `CONTEXT_GUARD` | Program Sequencer | 有效，仅静态程序 | 运行时 `position/valid_tokens` 谓词、32-bit 比较值、16-bit 跳过条数 | Sequencer 在 CFE 之前判定并丢弃不属于当前上下文的后续 cmd128；该记录不占 TaskScheduler 槽位，也不生成任务完成事件。 |
+| `53` | — | `CONTEXT_GUARD` / `CONTEXT_PATCH` | Program Sequencer | 有效，仅静态程序 | Guard：运行时 `position/valid_tokens` 谓词、32-bit 比较值、16-bit 跳过条数；Patch：AREF 目标、stride、环回 log2、signed position bias | Sequencer 在 CFE 之前判定并丢弃不属于当前上下文的后续 cmd128，或将下一条命令的 AREF 按运行时位置重定位；metadata 不占 TaskScheduler 槽位，也不生成任务完成事件。 |
 | `54` | `0x47` | `MQR4_CONTINUE` | Matrix | 有效，描述符续接 | 四个 20-bit L1 byte address：weight、profile、wide accumulator、output | 复用前端缓存的上一条 MQR4 v2/v3 ACCUM/FINAL 描述符，按前一 tile 的 base/columns 推导下一 tile，避免再次从 DDR 读取 256-byte 描述符；REDUCE 和每个阶段的首 tile 仍使用字段 48。 |
 
 数值 55～63 未定义，必须返回 `ILLEGAL_OPCODE`。`CONTEXT_GUARD` 只能由静态程序
@@ -1146,6 +1146,15 @@ payload 和全部 Event 字段为 0/none，并形成 ordered 屏障。
 `position < compare_value`，3 为 `position >= compare_value`；`[63:48]` 是
 1～65535 条后继记录的跳过数，`[31:0]` 是比较值，其余 payload 位必须为 0。
 它不允许携带 Event。
+
+Q25FUL2 的 `CONTEXT_PATCH` 复用字段 53 的 metadata 编码，但 marker 为
+`payload[23:16]=8'h02`。`payload[63:48]` 为非零字节 stride，
+`payload[39:32]` 为 0～18 的环回 log2，`payload[65:64]` 选择
+`src0_aref`（0）或 `dst_aref`（1）。`payload[47:40]` 与
+`payload[79:66]` 拼成有符号二进制补码 `position_bias[21:0]`；Sequencer
+先计算 `runtime_position + position_bias`，再执行环回掩码并乘以 stride。
+有效位置为负数或生成的 24-bit AREF 溢出时，命令图以 `ADDR_FAULT` 停止。
+该记录只对紧随其后的一个普通命令生效，不占 TaskScheduler 槽位，也不生成完成事件。
 
 `NOP` 要求三个 Event 字段都是 `8'hff`。`EVENT_SIGNAL`、`EVENT_REARM` 和 `EVENT_REARM_RANGE` 要求 `signal` 有效；range 指令把该字段解释为从 0 开始的稠密池末 ID。`EVENT_JOIN` 要求 `wait0`、`wait1` 和 `signal` 都有效，且 `wait0` 与 `wait1` 不同。
 

@@ -24,6 +24,16 @@ Q25FUL2_MAGIC = b"Q25FUL2\0"
 HEADER_BYTES = 256
 MAX_CONTEXT_TOKENS = 1 << 18
 REUSABLE_FLAG = 1 << 2
+KV_RING_FLAG = 1 << 1
+ONLINE_FLAG = 1 << 3
+DESCRIPTOR_BYTES = 256
+DESCRIPTOR_MAGIC = b"Q25CTX2\0"
+DESCRIPTOR_CONTEXT_PATCHED = 1 << 0
+DESCRIPTOR_KV_RING = 1 << 1
+DESCRIPTOR_ONLINE = 1 << 2
+CONTEXT_META_FIELD = 53
+ONLINE_SOFTMAX_PV_FIELD = 49
+CONTEXT_PATCH_MAGIC = 0x00C025A7
 
 
 def _package_info(path: Path) -> dict[str, Any]:
@@ -36,15 +46,18 @@ def _package_info(path: Path) -> dict[str, Any]:
         "kv_capacity_tokens": None,
         "flags": None,
         "reusable_context": False,
+        "reusable_command_graph": False,
+        "context_patch_count": 0,
+        "online_softmax_pv_count": 0,
         "valid_header": False,
     }
     if not info["exists"]:
         return info
-    with path.open("rb") as stream:
-        header = stream.read(HEADER_BYTES)
+    raw = path.read_bytes()
+    header = raw[:HEADER_BYTES]
     if len(header) < 24:
         return info
-    magic, version, header_bytes, _record_bytes, positions = struct.unpack(
+    magic, version, header_bytes, record_bytes, positions = struct.unpack(
         "<8s4I", header[:24]
     )
     info["format"] = magic.rstrip(b"\0").decode("ascii", errors="replace")
@@ -59,10 +72,83 @@ def _package_info(path: Path) -> dict[str, Any]:
         magic in (Q25FUL1_MAGIC, Q25FUL2_MAGIC)
         and header_bytes == HEADER_BYTES
         and version in (1, 2)
+        and record_bytes == (DESCRIPTOR_BYTES if magic == Q25FUL2_MAGIC else 64)
         and 0 < positions <= MAX_CONTEXT_TOKENS
         and info["kv_capacity_tokens"] is not None
         and 0 < info["kv_capacity_tokens"] <= MAX_CONTEXT_TOKENS
     )
+    if info["valid_header"] and magic == Q25FUL2_MAGIC:
+        total_bytes = struct.unpack_from("<Q", header, 72)[0]
+        descriptor_offset = struct.unpack_from("<Q", header, 80)[0]
+        command_offset = struct.unpack_from("<Q", header, 88)[0]
+        if (
+            total_bytes <= len(raw)
+            and descriptor_offset + DESCRIPTOR_BYTES <= total_bytes
+            and command_offset <= total_bytes
+            and descriptor_offset + DESCRIPTOR_BYTES <= len(raw)
+        ):
+            descriptor = raw[descriptor_offset:descriptor_offset + DESCRIPTOR_BYTES]
+            dmagic, dversion, dbytes, dflags = struct.unpack_from(
+                "<8s3I", descriptor, 0
+            )
+            command_count = struct.unpack_from("<I", descriptor, 52)[0]
+            descriptor_command_offset = struct.unpack_from("<Q", descriptor, 64)[0]
+            descriptor_command_bytes = struct.unpack_from("<Q", descriptor, 72)[0]
+            command_end = descriptor_command_offset + descriptor_command_bytes
+            if (
+                dmagic == DESCRIPTOR_MAGIC
+                and dversion == 2
+                and dbytes == DESCRIPTOR_BYTES
+                and dflags & (
+                    DESCRIPTOR_CONTEXT_PATCHED
+                    | DESCRIPTOR_KV_RING
+                    | DESCRIPTOR_ONLINE
+                ) == (
+                    DESCRIPTOR_CONTEXT_PATCHED
+                    | DESCRIPTOR_KV_RING
+                    | DESCRIPTOR_ONLINE
+                )
+                and command_count > 0
+                and descriptor_command_bytes == command_count * 16
+                and descriptor_command_offset == command_offset
+                and command_end <= total_bytes
+                and command_end <= len(raw)
+            ):
+                patch_count = 0
+                online_count = 0
+                for offset in range(
+                    int(descriptor_command_offset), int(command_end), 16
+                ):
+                    low, high = struct.unpack_from("<QQ", raw, offset)
+                    field = (high >> 58) & 0x3F
+                    if field == CONTEXT_META_FIELD:
+                        marker = (high >> 16) & 0xFF
+                        if marker == 0x01:
+                            if (
+                                ((low >> 48) & 0xFFFF) == 0
+                                or ((low >> 32) & 0xFFFF) != 0
+                                or (high & 0x3FFF) != 0
+                                or ((high >> 24) & 0xFFFFFF) != 0
+                            ):
+                                break
+                        elif marker == 0x02:
+                            wrap_log2 = (low >> 32) & 0xFF
+                            stride_bytes = (low >> 48) & 0xFFFF
+                            if (
+                                low & 0xFFFFFF != CONTEXT_PATCH_MAGIC
+                                or (low >> 24) & 0xFF
+                                or (high >> 24) & 0xFFFFFF
+                                or (high & 0x3) > 1
+                                or wrap_log2 > 18
+                                or stride_bytes == 0
+                            ):
+                                break
+                            patch_count += 1
+                    elif field == ONLINE_SOFTMAX_PV_FIELD:
+                        online_count += 1
+                info["context_patch_count"] = patch_count
+                info["online_softmax_pv_count"] = online_count
+                info["reusable_command_graph"] = patch_count > 0 and online_count > 0
     return info
 
 
@@ -117,6 +203,14 @@ def check_32k(
             package_info["valid_header"]
             and package_info["format"] == "Q25FUL2"
             and package_info["reusable_context"]
+            and package_info["flags"] is not None
+            and package_info["flags"] & (REUSABLE_FLAG | KV_RING_FLAG | ONLINE_FLAG)
+            == (REUSABLE_FLAG | KV_RING_FLAG | ONLINE_FLAG)
+        ),
+        "reusable_command_graph": bool(
+            package_info["valid_header"]
+            and package_info["format"] == "Q25FUL2"
+            and package_info["reusable_command_graph"]
         ),
         "context_capacity": bool(
             package_info["valid_header"]
@@ -132,6 +226,10 @@ def check_32k(
     elif not checks["reusable_package"]:
         blockers.append(
             "package is position-specialized Q25FUL1; a reusable Q25FUL2 graph is required"
+        )
+    elif not checks["reusable_command_graph"]:
+        blockers.append(
+            "Q25FUL2 descriptor/command image lacks CONTEXT_PATCH and ONLINE_SOFTMAX_PV"
         )
     if checks["package_header"] and not checks["context_capacity"]:
         blockers.append(

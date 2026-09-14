@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import struct
 import tempfile
 import unittest
 from pathlib import Path
@@ -39,7 +40,19 @@ class Qwen25ReusableContextTests(unittest.TestCase):
     def test_builder_emits_reusable_header_and_shared_sections(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
-            command = b"\x13" * 32
+            patch_low = (
+                package.CONTEXT_PATCH_MAGIC
+                | (15 << 32)
+                | ((1 << 22) - 128 & 0xFF) << 40
+                | (512 << 48)
+            )
+            patch_high = (
+                (package.CONTEXT_META_FIELD << 58)
+                | (0x02 << 16)
+                | (((1 << 22) - 128) >> 8) << 2
+            )
+            online_high = package.ONLINE_SOFTMAX_PV_FIELD << 58
+            command = struct.pack("<QQQQ", patch_low, patch_high, 0, online_high)
             (root / "command.bin").write_bytes(command)
             payloads = {
                 "embedding": b"E" * 64,
@@ -73,12 +86,43 @@ class Qwen25ReusableContextTests(unittest.TestCase):
             descriptor = abi.unpack(raw[descriptor_offset:descriptor_offset + 256])
             self.assertEqual(descriptor.command_count, 2)
             self.assertEqual(descriptor.max_cycles, 99)
+            self.assertEqual(result["command_contract"]["context_patch_count"], 1)
+            self.assertEqual(result["command_contract"]["online_softmax_pv_count"], 1)
             self.assertEqual(len(raw), result["package_bytes"])
+
+    def test_builder_rejects_non_reusable_command_image(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            (root / "command.bin").write_bytes(b"\0" * 16)
+            shared: dict[str, dict[str, object]] = {}
+            for name, payload in {
+                "embedding": b"E",
+                "weights": b"W",
+                "constants": b"C",
+                "tokenizer": b"T",
+                "initial_kv": bytes(12288),
+            }.items():
+                (root / f"{name}.bin").write_bytes(payload)
+                shared[name] = {
+                    "file": f"{name}.bin", "bytes": len(payload),
+                    "sha256": digest(payload),
+                }
+            with self.assertRaisesRegex(package.Qwen25StaticFullPackageError,
+                                        "no CONTEXT_PATCH"):
+                package.build_reusable_context_package(
+                    root / "command.bin", root / "bad.bin", command_count=1,
+                    capacity_tokens=1, shared_artifacts=shared,
+                )
 
     def test_builder_rejects_nonzero_initial_kv(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
-            (root / "command.bin").write_bytes(b"\0" * 16)
+            patch_low = package.CONTEXT_PATCH_MAGIC | (15 << 32) | (512 << 48)
+            patch_high = (package.CONTEXT_META_FIELD << 58) | (0x02 << 16)
+            online_high = package.ONLINE_SOFTMAX_PV_FIELD << 58
+            (root / "command.bin").write_bytes(
+                struct.pack("<QQQQ", patch_low, patch_high, 0, online_high)
+            )
             shared: dict[str, dict[str, object]] = {}
             for name, payload in {
                 "embedding": b"E",
@@ -95,7 +139,7 @@ class Qwen25ReusableContextTests(unittest.TestCase):
             with self.assertRaisesRegex(package.Qwen25StaticFullPackageError,
                                         "initial_kv must be zero-filled"):
                 package.build_reusable_context_package(
-                    root / "command.bin", root / "bad.bin", command_count=1,
+                    root / "command.bin", root / "bad.bin", command_count=2,
                     capacity_tokens=3, shared_artifacts=shared,
                 )
 

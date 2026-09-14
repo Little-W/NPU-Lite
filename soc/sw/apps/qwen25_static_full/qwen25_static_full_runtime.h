@@ -19,13 +19,19 @@ extern "C" {
 #define QWEN25_FULL_DEFAULT_CONTEXT_TOKENS UINT32_C(32768)
 #define QWEN25_FULL_FLAG_POSITION_SPECIALIZED UINT32_C(1)
 #define QWEN25_FULL_FLAG_KV_RING UINT32_C(2)
-/* Reserved for a future descriptor-patched Q25FUL2 image.  Q25FUL1 does not
- * accept this bit because its position table remains the execution source. */
+/* Q25FUL2 sets this bit when one command graph is reused for all positions;
+ * CONTEXT_PATCH metadata supplies the runtime AREF relocation.  Q25FUL1 does
+ * not accept the bit because its position table remains the execution source. */
 #define QWEN25_FULL_FLAG_REUSABLE_CONTEXT UINT32_C(4)
 #define QWEN25_FULL_FLAG_ONLINE_SOFTMAX_PV UINT32_C(8)
 #define QWEN25_FULL_DESCRIPTOR_FLAG_CONTEXT_PATCHED UINT32_C(1)
 #define QWEN25_FULL_DESCRIPTOR_FLAG_KV_RING UINT32_C(2)
 #define QWEN25_FULL_DESCRIPTOR_FLAG_ONLINE_SOFTMAX_PV UINT32_C(4)
+#define QWEN25_FULL_CMD_FIELD_ONLINE_SOFTMAX_PV UINT32_C(49)
+#define QWEN25_FULL_CMD_FIELD_CONTEXT_META UINT32_C(53)
+#define QWEN25_FULL_CONTEXT_META_GUARD_MARKER UINT32_C(1)
+#define QWEN25_FULL_CONTEXT_META_PATCH_MARKER UINT32_C(2)
+#define QWEN25_FULL_CONTEXT_PATCH_MAGIC UINT64_C(0x00c025a7)
 
 typedef struct {
     uint64_t magic;

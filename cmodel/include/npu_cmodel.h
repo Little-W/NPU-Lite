@@ -32,6 +32,9 @@ extern "C" {
 #define NPU_REF_CME_SCRATCH_ELEMS 4096u
 #define NPU_PROGRAM_CONTEXT_MAX_TOKENS 262144u
 #define NPU_CMD_FIELD_CONTEXT_GUARD 53u
+#define NPU_CONTEXT_PATCH_MAGIC UINT32_C(0x00c025a7)
+#define NPU_CONTEXT_PATCH_TARGET_SRC0_AREF 0u
+#define NPU_CONTEXT_PATCH_TARGET_DST_AREF 1u
 
 #define NPU_MAX_TASKS 32u
 #define NPU_EVENT_NUM 255u
@@ -1033,6 +1036,30 @@ npu_status_t npu_program_context_guard_decode(
     uint8_t *is_guard,
     uint8_t *take_guard,
     uint16_t *skip_commands);
+/* Decode a sequencer-only CONTEXT_PATCH record. */
+npu_status_t npu_program_context_patch_decode(
+    uint64_t command_low,
+    uint64_t command_high,
+    uint8_t *is_patch,
+    uint8_t *target,
+    uint8_t *wrap_log2,
+    uint16_t *stride_bytes,
+    int32_t *position_bias);
+/* Apply decoded patch metadata to the following command.  The patch adds
+ * (position + position_bias) * stride_bytes to either the source-0 or
+ * destination AREF's low 24-bit byte offset.  A negative effective position
+ * is rejected; guards in a reusable graph skip such commands until the
+ * corresponding KV chunk exists. */
+npu_status_t npu_program_context_patch_apply(
+    uint64_t command_low,
+    uint64_t command_high,
+    uint32_t position,
+    uint8_t target,
+    uint8_t wrap_log2,
+    uint16_t stride_bytes,
+    int32_t position_bias,
+    uint64_t *patched_low,
+    uint64_t *patched_high);
 /*
  * Execute one already-submitted MATRIX_MQR4_GEMM task immediately through
  * the decoded task slot.  This functional integration path advances the
