@@ -1296,3 +1296,24 @@ L1、DDR 和 KV ring 执行。CModel feeder 将 `SET_WEIGHT_WINDOW`、`SET_KV_WI
 该结果完成了完整 ChatML 的首两个 greedy token 语义闭环，但还没有完成官方 sampling 下的
 三轮 1024-token CModel/SoC 验收。后续语义门禁必须继续使用 v25 数值合同，禁止回退到 v20 包或
 跨词表列共享 LM Head scale。
+
+### 10.27  旧 v20 长对话误启动与发布入口收敛
+
+日志 `qwen25_cpu_mqr4_v20_open_three_turn_1023_local_20260914_004932.log` 实际加载的是已经判负的
+`qwen25_mqr4_v20_longchat_20260914.npu`，SHA-256 为
+`9565e556fc099855b78e2ea710881f934013ecb3c7194d9aa474c9e25f79d690`。它没有包含 10.24 的
+LM Head 逐输出通道 scale 修复，因此第三轮出现 6 次“神经人算”以及“NPU 桌面”“NPU 案板面”等
+伪造术语和模板循环。这不是 v25 发布候选的新回归，而是临时启动脚本仍硬编码旧包造成的错误
+实验选择。
+
+新增 `make qwen25-cpu-open-three-turn`，三轮中文提示保存为受版本控制的固定输入，目标始终从
+`QWEN25_PACKAGE` 取得当前发布包；远端 CPU 默认使用 32 个 OpenMP 线程。以 v25 发布包
+`8bb7900988d21a1d2f06850a274ed86812c5a53fe6fa5aaaf67c630277ea4ae2` 和相同官方采样参数复跑，
+三轮均自然停止，第三轮输出五条完整 NPU 建议，旧日志中的三个伪造术语计数全部为 0。复跑日志为
+`.work/logs/qwen25_cpu_v25_open_three_turn_remote_32t_20260914.log`。
+
+同一提示下的 Python AWQ 浮点参考仍把第二轮的推理加速混入训练加速，并在第三轮生成不存在的
+“VRP”设备；记录为
+`.work/logs/qwen25_python_awq_cpu_exact_open_three_turn_1023_remote_20260914_fixed.log`。v25 的剩余
+回答泛化没有比浮点参考增加事实混淆，故本轮语义修复的边界是消除量化路径新增的伪造术语、模板
+复读与不停止；不能把 0.5B 源模型对专业硬件问题的能力上限误判为新的定点数值错误。

@@ -23,6 +23,7 @@ export TEMP := $(TEMP_ROOT)
 	qwen25-cpu-float-multiturn-gate qwen25-cpu-quant-multiturn-gate \
 	qwen25-cmodel-chat qwen25-cmodel-static-chat qwen25-cmodel-composition-diagnostic \
 	qwen25-cmodel-session-chat qwen25-cmodel-session-three-turn \
+	qwen25-cpu-open-three-turn \
 	qwen25-cmodel-static-position0 qwen25-cmodel-static-decode \
 	qwen25-python-gpu-build qwen25-python-gpu qwen25-python-cpu \
 	qwen25-native-ir qwen25-awq-cpu-package qwen25-w4a8-calibrate qwen25-cmodel-first-token \
@@ -114,6 +115,7 @@ QWEN25_SAMPLING_ARGS ?= --do-sample --temperature 0.7 --top-p 0.8 --top-k 20 --r
 QWEN25_CMODEL_FIRST_TOKEN_ARGS ?=
 QWEN25_CMODEL_CHAT_ARGS ?= --max-new-tokens 2 --max-context-tokens 1129
 QWEN25_CMODEL_THREADS ?= 12
+QWEN25_CPU_THREADS ?= 32
 QWEN25_CMODEL_PROMPT ?= 你好
 QWEN25_CMODEL_CHAT_PROMPT ?=
 QWEN25_STATIC_FULL_DIR ?= $(QWEN25_CHAT_DIR)/qwen25_static_full_position0
@@ -125,6 +127,7 @@ QWEN25_CMODEL_SESSION_ARTIFACT ?= $(QWEN25_STATIC_PROMPT_DIR)
 QWEN25_CMODEL_SESSION_CHAT_ARGS ?= --max-new-tokens 1
 QWEN25_CMODEL_SESSION_THREE_TURN_ARGS ?= --max-new-tokens 341
 QWEN25_CMODEL_SESSION_THREE_TURN_FILE ?= $(PROJECT_ROOT)/compiler/tests/data/qwen25_awq_oracle_three_turn_long.json
+QWEN25_CPU_OPEN_THREE_TURN_FILE ?= $(PROJECT_ROOT)/compiler/tests/data/qwen25_open_three_turn_zh.txt
 QWEN25_STATIC_DECODE_POSITIONS ?= 1
 QWEN25_CHAT_PYTHON_ARGS ?= --max-new-tokens 8 --max-context-tokens 256
 QWEN25_CHAT_PYTHON ?= $(PYTHON_ENV_EXECUTABLE)
@@ -489,6 +492,21 @@ qwen25-cpu-quant-multiturn-gate: qwen25-cpu-chat-build
 			--chat "$(QWEN25_CHAT_BIN)" --package "$(QWEN25_PACKAGE)" \
 			--tokenizer "$(QWEN25_TOKENIZER)" --reference-kind quantized \
 			--output "$(QWEN25_PRECISION_LOG_DIR)/qwen25_cpu_quant_multiturn_precision.json"
+
+# Run the published open-dialogue acceptance prompts through the selected
+# release package.  Keeping this target bound to QWEN25_PACKAGE avoids stale
+# ad-hoc launch scripts silently selecting an older, rejected quantization
+# package such as v20.
+qwen25-cpu-open-three-turn: qwen25-cpu-chat-build
+	@test -f "$(QWEN25_PACKAGE)" || \
+		{ echo "missing $(QWEN25_PACKAGE); run 'make qwen25-awq-cpu-package' first" >&2; exit 1; }
+	@test -f "$(QWEN25_CPU_OPEN_THREE_TURN_FILE)" || \
+		{ echo "missing open-dialogue prompts: $(QWEN25_CPU_OPEN_THREE_TURN_FILE)" >&2; exit 1; }
+	OMP_NUM_THREADS="$(QWEN25_CPU_THREADS)" OMP_DYNAMIC=FALSE \
+	"$(QWEN25_CHAT_BIN)" --package "$(QWEN25_PACKAGE)" --backend cpu \
+		--model-label Qwen2.5-0.5B-Instruct-open-three-turn --require-awq \
+		$(QWEN25_SAMPLING_ARGS) --max-new-tokens 341 --max-context-tokens 4096 \
+		< "$(QWEN25_CPU_OPEN_THREE_TURN_FILE)"
 
 qwen25-cmodel-chat: $(QWEN25_CHAT_BIN) $(QWEN25_MQR4_PACKAGE)
 	@test -f "$(QWEN25_MQR4_PACKAGE)" || \

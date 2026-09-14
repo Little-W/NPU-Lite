@@ -4794,3 +4794,18 @@ RTL 仅增加一个 `ST_QACT_LUT_PRELOAD` 配置阶段。最初实现把响应�
 - 远端编译器相关回归 **31/31** 通过。CPU 长对话发布语义仍以逐通道 LM Head 的 v25 包为
   准，其 SHA-256 为
   `8bb7900988d21a1d2f06850a274ed86812c5a53fe6fa5aaaf67c630277ea4ae2`。
+
+## 2026-09-14：Qwen2.5 开放三轮入口拒绝旧 v20 实验路径
+
+- 异常日志 `qwen25_cpu_mqr4_v20_open_three_turn_1023_local_20260914_004932.log` 明确加载了已判负的
+  v20 包，而不是当前 v25 发布包；旧包缺少 LM Head 逐输出通道 scale，第三轮出现“神经人算”、
+  “NPU 桌面”和“NPU 案板面”等伪造术语与模板循环。
+- 新增 `qwen25-cpu-open-three-turn` 以及受版本控制的三轮中文输入，目标绑定
+  `QWEN25_PACKAGE`，并为远端 CPU 参考默认配置 32 个 OpenMP 线程，避免临时脚本继续硬编码旧包。
+- 使用 v25 包 SHA-256
+  `8bb7900988d21a1d2f06850a274ed86812c5a53fe6fa5aaaf67c630277ea4ae2`、temperature 0.7、
+  top-p 0.8、top-k 20、repetition penalty 1.1、seed 42 复跑：三轮全部自然停止，第三轮完整
+  给出五条 NPU 建议，旧伪造术语计数为 0。日志为
+  `.work/logs/qwen25_cpu_v25_open_three_turn_remote_32t_20260914.log`。
+- Python AWQ 浮点参考在同一提示下也存在训练/推理混淆并生成“VRP”，因此 v25 剩余回答泛化属于
+  0.5B 源模型能力边界；当前量化路径没有额外的事实错乱、模板复读或停止失败。
