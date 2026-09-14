@@ -3,9 +3,11 @@
 // Board shell for the xc7k325tffg900-2 Ethernet/DDR3 example.
 //
 // Vivado supplies npu_tri_mode_ethernet_mac, npu_eth_rx_axis_width,
-// npu_eth_rx_async_fifo and npu_mig_7series_0.  Keeping those generated IP
-// names in this shell makes the board-specific source independent of the
-// default simulation/synthesis filelists.
+// npu_eth_rx_async_fifo, npu_clk_wiz_125, npu_ddr_axi_clock_conv and
+// npu_mig_7series_0.  Keeping those generated IP names in this shell makes the
+// board-specific source independent of the default simulation/synthesis
+// filelists.  The SoC domain is 125 MHz; MIG's native UI remains in its own
+// 200 MHz domain and is crossed by the AXI clock-converter IP.
 module npu_xc7k325t_eth_ddr_top (
   input  logic       sys_clk_p,
   input  logic       sys_clk_n,
@@ -73,29 +75,21 @@ module npu_xc7k325t_eth_ddr_top (
     .app_wdf_rdy(app_wdf_rdy), .app_sr_req(1'b0), .app_ref_req(1'b0),
     .app_zq_req(1'b0), .app_sr_active(), .app_ref_ack(), .app_zq_ack(),
     .ui_clk(ui_clk), .ui_clk_sync_rst(ui_clk_sync_rst),
-    .init_calib_complete(init_calib_complete)
+    .init_calib_complete(init_calib_complete), .device_temp()
   );
 
-  wire eth_clk_125;
-  wire eth_mmcm_fb;
-  wire eth_mmcm_locked;
-  wire ui_clk_reset_n = !ui_clk_sync_rst && init_calib_complete && sys_rst_n;
-  wire eth_reset_n = ui_clk_reset_n && eth_mmcm_locked;
-
-  // The board provides a 200 MHz MIG UI clock.  A small user MMCM creates the
-  // 125 MHz GMII GTX clock required by the Tri-Mode Ethernet MAC.
-  wire eth_mmcm_clk;
-  MMCME2_BASE #(
-    .BANDWIDTH("OPTIMIZED"), .CLKIN1_PERIOD(5.000),
-    .DIVCLK_DIVIDE(1), .CLKFBOUT_MULT_F(5.000),
-    .CLKOUT0_DIVIDE_F(8.000), .STARTUP_WAIT("FALSE")
-  ) u_eth_mmcm (
-    .CLKIN1(ui_clk), .CLKFBIN(eth_mmcm_fb), .RST(!ui_clk_reset_n),
-    .PWRDWN(1'b0), .CLKFBOUT(eth_mmcm_fb), .LOCKED(eth_mmcm_locked),
-    .CLKOUT0(eth_mmcm_clk), .CLKOUT1(), .CLKOUT2(), .CLKOUT3(),
-    .CLKOUT4(), .CLKOUT5()
+  // MIG owns the 200 MHz DDR user clock.  The board-level Clock Wizard IP
+  // converts it to the 125 MHz SoC/GMII clock.  AXI traffic crosses back to
+  // ui_clk through the generated AXI clock-converter IP below.
+  wire soc_clk_125;
+  wire soc_clk_locked;
+  wire mig_reset_n = !ui_clk_sync_rst && init_calib_complete && sys_rst_n;
+  wire soc_reset_n = mig_reset_n && soc_clk_locked;
+  npu_clk_wiz_125 u_soc_clk_wiz (
+    .clk_in1(ui_clk), .reset(!mig_reset_n), .clk_out1(soc_clk_125),
+    .locked(soc_clk_locked)
   );
-  BUFG u_eth_clk_bufg (.I(eth_mmcm_clk), .O(eth_clk_125));
+  wire eth_reset_n = soc_reset_n;
 
   wire [7:0] mac_rx_data;
   wire mac_rx_valid;
@@ -116,7 +110,7 @@ module npu_xc7k325t_eth_ddr_top (
   wire mac_gmii_tx_clk;
 
   npu_tri_mode_ethernet_mac u_eth_mac (
-    .gtx_clk(eth_clk_125), .glbl_rstn(eth_reset_n),
+    .gtx_clk(soc_clk_125), .glbl_rstn(eth_reset_n),
     .rx_axi_rstn(eth_reset_n), .tx_axi_rstn(eth_reset_n),
     .rx_enable(), .rx_statistics_vector(), .rx_statistics_valid(),
     .rx_mac_aclk(mac_rx_aclk), .rx_reset(mac_rx_reset),
@@ -178,7 +172,7 @@ module npu_xc7k325t_eth_ddr_top (
     .s_axis_aclk(mac_rx_aclk), .s_axis_tvalid(width_valid),
     .s_axis_tready(width_ready), .s_axis_tdata(width_data),
     .s_axis_tkeep(width_keep), .s_axis_tlast(width_last),
-    .m_axis_aclk(ui_clk), .m_axis_tvalid(soc_axis_valid),
+    .m_axis_aclk(soc_clk_125), .m_axis_tvalid(soc_axis_valid),
     .m_axis_tready(soc_axis_ready), .m_axis_tdata(soc_axis_data),
     .m_axis_tkeep(soc_axis_keep), .m_axis_tlast(soc_axis_last)
   );
@@ -194,6 +188,63 @@ module npu_xc7k325t_eth_ddr_top (
   wire [3:0] ddr_awcache, ddr_awqos, ddr_arcache, ddr_arqos;
   wire [2:0] ddr_awprot, ddr_arprot;
 
+  // AXI clock-converter master side (125 MHz SoC -> 200 MHz MIG UI).
+  wire [1:0] mig_awid, mig_bid, mig_arid, mig_rid;
+  wire [63:0] mig_awaddr, mig_wdata, mig_araddr, mig_rdata;
+  wire [7:0] mig_awlen, mig_wstrb, mig_arlen;
+  wire [2:0] mig_awsize, mig_arsize;
+  wire [1:0] mig_awburst, mig_arburst, mig_bresp, mig_rresp;
+  wire mig_awlock, mig_awvalid, mig_awready, mig_wlast, mig_wvalid,
+       mig_wready, mig_bvalid, mig_bready, mig_arlock, mig_arvalid,
+       mig_arready, mig_rlast, mig_rvalid, mig_rready;
+  wire [3:0] mig_awcache, mig_awqos, mig_arcache, mig_arqos;
+  wire [2:0] mig_awprot, mig_arprot;
+
+  npu_ddr_axi_clock_conv u_ddr_axi_clock_conv (
+    .s_axi_aclk(soc_clk_125), .s_axi_aresetn(soc_reset_n),
+    .s_axi_awid(ddr_awid), .s_axi_awaddr(ddr_awaddr),
+    .s_axi_awlen(ddr_awlen), .s_axi_awsize(ddr_awsize),
+    .s_axi_awburst(ddr_awburst), .s_axi_awlock(ddr_awlock),
+    .s_axi_awcache(ddr_awcache), .s_axi_awprot(ddr_awprot),
+    .s_axi_awregion(4'b0), .s_axi_awqos(ddr_awqos),
+    .s_axi_awvalid(ddr_awvalid), .s_axi_awready(ddr_awready),
+    .s_axi_wdata(ddr_wdata), .s_axi_wstrb(ddr_wstrb),
+    .s_axi_wlast(ddr_wlast), .s_axi_wvalid(ddr_wvalid),
+    .s_axi_wready(ddr_wready), .s_axi_bid(ddr_bid),
+    .s_axi_bresp(ddr_bresp), .s_axi_bvalid(ddr_bvalid),
+    .s_axi_bready(ddr_bready), .s_axi_arid(ddr_arid),
+    .s_axi_araddr(ddr_araddr), .s_axi_arlen(ddr_arlen),
+    .s_axi_arsize(ddr_arsize), .s_axi_arburst(ddr_arburst),
+    .s_axi_arlock(ddr_arlock), .s_axi_arcache(ddr_arcache),
+    .s_axi_arprot(ddr_arprot), .s_axi_arregion(4'b0),
+    .s_axi_arqos(ddr_arqos), .s_axi_arvalid(ddr_arvalid),
+    .s_axi_arready(ddr_arready), .s_axi_rid(ddr_rid),
+    .s_axi_rdata(ddr_rdata), .s_axi_rresp(ddr_rresp),
+    .s_axi_rlast(ddr_rlast), .s_axi_rvalid(ddr_rvalid),
+    .s_axi_rready(ddr_rready),
+    .m_axi_aclk(ui_clk), .m_axi_aresetn(mig_reset_n),
+    .m_axi_awid(mig_awid), .m_axi_awaddr(mig_awaddr),
+    .m_axi_awlen(mig_awlen), .m_axi_awsize(mig_awsize),
+    .m_axi_awburst(mig_awburst), .m_axi_awlock(mig_awlock),
+    .m_axi_awcache(mig_awcache), .m_axi_awprot(mig_awprot),
+    .m_axi_awregion(), .m_axi_awqos(mig_awqos),
+    .m_axi_awvalid(mig_awvalid), .m_axi_awready(mig_awready),
+    .m_axi_wdata(mig_wdata), .m_axi_wstrb(mig_wstrb),
+    .m_axi_wlast(mig_wlast), .m_axi_wvalid(mig_wvalid),
+    .m_axi_wready(mig_wready), .m_axi_bid(mig_bid),
+    .m_axi_bresp(mig_bresp), .m_axi_bvalid(mig_bvalid),
+    .m_axi_bready(mig_bready), .m_axi_arid(mig_arid),
+    .m_axi_araddr(mig_araddr), .m_axi_arlen(mig_arlen),
+    .m_axi_arsize(mig_arsize), .m_axi_arburst(mig_arburst),
+    .m_axi_arlock(mig_arlock), .m_axi_arcache(mig_arcache),
+    .m_axi_arprot(mig_arprot), .m_axi_arregion(),
+    .m_axi_arqos(mig_arqos), .m_axi_arvalid(mig_arvalid),
+    .m_axi_arready(mig_arready), .m_axi_rid(mig_rid),
+    .m_axi_rdata(mig_rdata), .m_axi_rresp(mig_rresp),
+    .m_axi_rlast(mig_rlast), .m_axi_rvalid(mig_rvalid),
+    .m_axi_rready(mig_rready)
+  );
+
   npu_rv64_soc_top #(
     .ENABLE_EXTERNAL_DDR(1'b1),
     .ENABLE_DDR_SIM(1'b0),
@@ -203,7 +254,7 @@ module npu_xc7k325t_eth_ddr_top (
     .DDR_SIZE_BYTES(64'd512 * 1024 * 1024),
     .NPU_L1_BYTES(1024 * 1024)
   ) u_soc (
-    .clk_i(ui_clk), .reset_n_i(ui_clk_reset_n), .low_speed_clk_i(ui_clk),
+    .clk_i(soc_clk_125), .reset_n_i(soc_reset_n), .low_speed_clk_i(soc_clk_125),
     .uart0_rxd_i(1'b1), .uart0_txd_o(),
     .eth_rx_axis_tdata_i(soc_axis_data), .eth_rx_axis_tkeep_i(soc_axis_keep),
     .eth_rx_axis_tlast_i(soc_axis_last), .eth_rx_axis_tvalid_i(soc_axis_valid),
@@ -233,22 +284,22 @@ module npu_xc7k325t_eth_ddr_top (
   npu_mig_axi64_bridge #(
     .AXI_ID_WIDTH(2), .DDR_BASE_ADDR(64'h0000_0080_0000_0000)
   ) u_axi_to_mig (
-    .clk_i(ui_clk), .reset_n(ui_clk_reset_n),
-    .s_axi_awid_i(ddr_awid), .s_axi_awaddr_i(ddr_awaddr),
-    .s_axi_awlen_i(ddr_awlen), .s_axi_awsize_i(ddr_awsize),
-    .s_axi_awburst_i(ddr_awburst), .s_axi_awvalid_i(ddr_awvalid),
-    .s_axi_awready_o(ddr_awready), .s_axi_wdata_i(ddr_wdata),
-    .s_axi_wstrb_i(ddr_wstrb), .s_axi_wlast_i(ddr_wlast),
-    .s_axi_wvalid_i(ddr_wvalid), .s_axi_wready_o(ddr_wready),
-    .s_axi_bid_o(ddr_bid), .s_axi_bresp_o(ddr_bresp),
-    .s_axi_bvalid_o(ddr_bvalid), .s_axi_bready_i(ddr_bready),
-    .s_axi_arid_i(ddr_arid), .s_axi_araddr_i(ddr_araddr),
-    .s_axi_arlen_i(ddr_arlen), .s_axi_arsize_i(ddr_arsize),
-    .s_axi_arburst_i(ddr_arburst), .s_axi_arvalid_i(ddr_arvalid),
-    .s_axi_arready_o(ddr_arready), .s_axi_rid_o(ddr_rid),
-    .s_axi_rdata_o(ddr_rdata), .s_axi_rresp_o(ddr_rresp),
-    .s_axi_rlast_o(ddr_rlast), .s_axi_rvalid_o(ddr_rvalid),
-    .s_axi_rready_i(ddr_rready), .app_addr_o(app_addr),
+    .clk_i(ui_clk), .reset_n(mig_reset_n),
+    .s_axi_awid_i(mig_awid), .s_axi_awaddr_i(mig_awaddr),
+    .s_axi_awlen_i(mig_awlen), .s_axi_awsize_i(mig_awsize),
+    .s_axi_awburst_i(mig_awburst), .s_axi_awvalid_i(mig_awvalid),
+    .s_axi_awready_o(mig_awready), .s_axi_wdata_i(mig_wdata),
+    .s_axi_wstrb_i(mig_wstrb), .s_axi_wlast_i(mig_wlast),
+    .s_axi_wvalid_i(mig_wvalid), .s_axi_wready_o(mig_wready),
+    .s_axi_bid_o(mig_bid), .s_axi_bresp_o(mig_bresp),
+    .s_axi_bvalid_o(mig_bvalid), .s_axi_bready_i(mig_bready),
+    .s_axi_arid_i(mig_arid), .s_axi_araddr_i(mig_araddr),
+    .s_axi_arlen_i(mig_arlen), .s_axi_arsize_i(mig_arsize),
+    .s_axi_arburst_i(mig_arburst), .s_axi_arvalid_i(mig_arvalid),
+    .s_axi_arready_o(mig_arready), .s_axi_rid_o(mig_rid),
+    .s_axi_rdata_o(mig_rdata), .s_axi_rresp_o(mig_rresp),
+    .s_axi_rlast_o(mig_rlast), .s_axi_rvalid_o(mig_rvalid),
+    .s_axi_rready_i(mig_rready), .app_addr_o(app_addr),
     .app_cmd_o(app_cmd), .app_en_o(app_en), .app_rdy_i(app_rdy),
     .app_wdf_data_o(app_wdf_data), .app_wdf_end_o(app_wdf_end),
     .app_wdf_mask_o(app_wdf_mask), .app_wdf_wren_o(app_wdf_wren),

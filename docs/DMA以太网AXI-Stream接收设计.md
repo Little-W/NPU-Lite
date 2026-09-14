@@ -17,7 +17,7 @@ SoC 顶层暴露 `eth_rx_axis_*` 64-bit AXI-Stream 端口。Vivado IP 创建脚�
 `soc/vivado/add_ethernet_rx_ip.tcl`，创建 `tri_mode_ethernet_mac`、8-bit 到 64-bit
 `axis_dwidth_converter` 和 1024-word 异步 `axis_data_fifo`。板级连接顺序是 MAC RX →
 width converter → async FIFO → `eth_rx_axis_*`，FIFO 的 M clock/reset 必须接 SoC 的
-`clk_i/reset_n_i`，避免 MAC RX 时钟域被 DMA 直接采样。MAC 的 PHY 类型、引脚约束以及 MAC
+`clk_i/reset_n_i`（板级工程中为 125 MHz SoC 时钟），避免 MAC RX 时钟域被 DMA 直接采样。MAC 的 PHY 类型、引脚约束以及 MAC
 侧时钟/复位必须由具体板卡工程决定，因此不在通用 SoC RTL 中臆定。
 
 ## 板卡例程适配（xc7k325tffg900-2）
@@ -38,10 +38,16 @@ SoC 的物理地址，`DDR_BASE_ADDR`/`DDR_SIZE_BYTES` 参数必须和 MIG 地�
 `0x0000_0080_0000_0000`（2^39），因为当前 NPU AXI master 的物理地址端口为 40 bit；烧板前
 仍应由板级地址图确认该窗口未与其他主机地址区重叠。
 
+板级 shell 使用 Vivado `npu_clk_wiz_125` 将 MIG 的 200 MHz `ui_clk` 转换为 125 MHz
+SoC/GMII 主时钟；SoC 的 DDR AXI 通道通过 `npu_ddr_axi_clock_conv` 跨回 MIG 的 200 MHz
+native UI 域。以太网 RX 的异步 FIFO M 端和 SoC 控制/计算逻辑均在 125 MHz 域。
+
 Vivado 工程脚本为 `soc/vivado/create_xc7k325t_eth_ddr_project.tcl`。它只负责创建
-`xc7k325tffg900-2` 工程、生成 GMII MAC/AXIS CDC IP、实例化 MIG 7 Series IP 并加入约束，
-不会绕过综合门禁直接执行 synthesis/implementation。由于压缩例程没有携带 MIG 向导 XML，
-需要先在 Vivado 2024.2 中按上述参数运行 MIG 向导并导出 XML，然后执行：
+`xc7k325tffg900-2` 工程、生成 125 MHz Clock Wizard、AXI clock converter、GMII MAC/AXIS
+CDC IP、实例化 MIG 7 Series IP 并加入约束，
+不会绕过综合门禁直接执行 synthesis/implementation。无参数运行时，脚本会从 Vivado 2024.2
+自带的 K7/MIG 4:1 模板生成板级 `.prj`，替换为本板 DDR3 引脚和 Native UI 配置；如果使用
+其他 Vivado 安装或其他内存颗粒，也可先在 Vivado MIG 向导中导出 XML/PRJ，再作为唯一参数执行：
 
 ```bash
 vivado -mode batch \
@@ -50,8 +56,10 @@ vivado -mode batch \
 ```
 
 这样既使用 Vivado 的正式 MIG IP，又不会把例程中的仿真/内联 MIG RTL 混入通用 filelist。
-生成工程后应先执行项目规定的 100 MHz/125 MHz 时序与面积综合检查，只有门禁通过才进入
-implementation。
+无参数脚本生成的是完整 MIG 工程；只有在 Vivado 安装不含 K7 模板时才会退化为写入
+`MIG_CONFIGURATION_REQUIRED.txt` 的占位工程，该模式禁止综合。生成完整工程后应先执行
+项目规定的 125 MHz 时序与面积综合检查，只有 WNS/面积门禁通过才
+进入 implementation。
 
 ## UDP 传输协议与上位机
 

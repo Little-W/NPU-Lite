@@ -56,12 +56,16 @@ set_property PACKAGE_PIN C30 [get_ports {e_txd[6]}]
 set_property IOSTANDARD LVCMOS33 [get_ports {e_txd[7]}]
 set_property PACKAGE_PIN D29 [get_ports {e_txd[7]}]
 
-create_clock -name sys_clk_p -period 5.000 [get_ports sys_clk_p]
+# The packaged MIG-generated XDC owns the 200 MHz differential sys_clk_p
+# definition.  Only the board-level Ethernet clocks and the 125 MHz derived
+# shell clock are declared here.
 create_clock -name eth_rx_clk -period 8.000 [get_ports e_rxc]
 create_clock -name eth_tx_clk_in -period 40.000 [get_ports e_txc]
-create_generated_clock -name eth_gtx_clk -source [get_pins u_eth_mmcm/CLKOUT0] \
-  [get_ports e_gtxc]
-set_clock_groups -asynchronous -group [get_clocks eth_rx_clk] \
-  -group [get_clocks sys_clk_p]
-set_false_path -from [get_clocks eth_rx_clk] -to [get_clocks sys_clk_p]
-set_false_path -from [get_clocks sys_clk_p] -to [get_clocks eth_rx_clk]
+# Keep these shell-level clocks as direct constraints.  The packaged IP XDC
+# files describe the internal MMCM/PLL relationships; using direct clocks here
+# avoids relying on generated-clock source pins that are black boxes during
+# top-level synthesis.  CDC is implemented by the AXIS async FIFO and AXI
+# clock-converter IP, so no top-level false-path Tcl or unsupported conditionals
+# are needed in this board file.
+create_clock -name soc_clk_125 -period 8.000 [get_pins u_soc_clk_wiz/clk_out1]
+create_clock -name eth_gtx_clk -period 8.000 [get_ports e_gtxc]
