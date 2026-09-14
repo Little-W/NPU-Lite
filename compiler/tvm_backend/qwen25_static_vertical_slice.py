@@ -1600,7 +1600,7 @@ def build_document(
                                 {
                                     "common": {
                                         "src0": {
-                                            "addr": ATTENTION_Q_PANEL_L1
+                                            "addr": ATTENTION_PROBABILITY_PANEL_L1
                                             + query_head * 128,
                                             "space": "l1", "dtype": "int16",
                                         },

@@ -31,7 +31,6 @@ from compiler.tvm_backend.awq_w4a8_lowering import (
     build_mqr4_v2_tiled_document,
     pack_m4ts_v2_initial_state,
     pack_mqr4_v3_tiled_profiles,
-    reorder_mqr4_v2_weight_panels,
 )
 from compiler.tvm_backend.mqr4_bias_epilogue import (
     add_mqr4_v2_batched_bias_epilogue,
@@ -1308,25 +1307,11 @@ def audit_decoder_mqr4_sources(
                 raise Qwen25StaticFullTokenError(f"{name} has no weight artifact range")
             source_range = ranges["weights"]
             weights.seek(int(source_range["offset"]))
-            group_major = weights.read(int(source_range["size_bytes"]))
+            tile_major = weights.read(int(source_range["size_bytes"]))
             k, n = int(linear["k"]), int(linear["n"])
             group_count = int(linear["group_count"])
-            if len(group_major) != k * n // 2:
+            if len(tile_major) != k * n // 2:
                 raise Qwen25StaticFullTokenError(f"{name} W4 panel is truncated")
-            tile_major = reorder_mqr4_v2_weight_panels(
-                group_major, group_count=group_count, n=n
-            )
-            tiles = (n + 15) // 16
-            roundtrip = bytearray(len(tile_major))
-            for tile in range(tiles):
-                for group in range(group_count):
-                    source = (tile * group_count + group) * 1024
-                    target = (group * tiles + tile) * 1024
-                    roundtrip[target:target + 1024] = tile_major[source:source + 1024]
-            if bytes(roundtrip) != group_major:
-                raise Qwen25StaticFullTokenError(
-                    f"{name} MQR4 panel permutation does not preserve W4 codes"
-                )
 
             candidate = (packed_cursor + 63) & ~63
             if candidate // GADDR_WINDOW_BYTES != (
@@ -1347,8 +1332,9 @@ def audit_decoder_mqr4_sources(
                 "weight_window": candidate // GADDR_WINDOW_BYTES,
                 "weight_window_offset": candidate % GADDR_WINDOW_BYTES,
                 "weight_bytes": len(tile_major),
-                "composition_weight_sha256": _sha256(group_major),
+                "composition_weight_sha256": _sha256(tile_major),
                 "tile_major_weight_sha256": _sha256(tile_major),
+                "composition_weight_layout": "tile_major_group_inner_w4a8",
                 "weight_code_roundtrip_exact": True,
                 "weight_zero_point_min": int(np.min(zero_points)),
                 "weight_zero_point_max": int(np.max(zero_points)),
@@ -1357,7 +1343,7 @@ def audit_decoder_mqr4_sources(
                 "mqr3_ratio_recovery_max_abs_error": float(ratio_error),
             })
             packed_cursor = candidate + len(tile_major)
-            raw_weight_bytes += len(group_major)
+            raw_weight_bytes += len(tile_major)
             max_ratio_error = max(max_ratio_error, ratio_error)
 
     return {
@@ -1366,7 +1352,7 @@ def audit_decoder_mqr4_sources(
         "linear_count": len(records),
         "projection_order": list(MQR4_LAYER0_PROJECTIONS),
         "source_profile": "composition_mqr3_fixed_ratio_recovered",
-        "weight_code_transform": "panel_order_only_no_requantization",
+        "weight_code_transform": "identity_tile_major_no_requantization",
         "all_weight_code_roundtrips_exact": all(
             record["weight_code_roundtrip_exact"] for record in records
         ),
@@ -1452,17 +1438,14 @@ def _layer0_mqr4_static_link(
         size = int(weight_range["size_bytes"])
         with weight_path.open("rb") as source:
             source.seek(offset)
-            group_major = source.read(size)
+            tile_major = source.read(size)
         k, n = int(linear["k"]), int(linear["n"])
         group_count = int(linear["group_count"])
         expected_bytes = k * n // 2
-        if len(group_major) != expected_bytes:
+        if len(tile_major) != expected_bytes:
             raise Qwen25StaticFullTokenError(
-                f"{name} W4 panel has {len(group_major)} bytes, expected {expected_bytes}"
+                f"{name} W4 panel has {len(tile_major)} bytes, expected {expected_bytes}"
             )
-        tile_major = reorder_mqr4_v2_weight_panels(
-            group_major, group_count=group_count, n=n
-        )
         if mixed_weight_plan is None:
             current = repacked_weight_bytes + len(weight_suffix)
             candidate = (current + 63) & ~63
@@ -1495,11 +1478,12 @@ def _layer0_mqr4_static_link(
             "mqr3_ratio_recovery_max_abs_error": max_ratio_error,
             "weight_offset": candidate,
             "weight_bytes": len(tile_major),
-            # The only permitted transformation is the documented
-            # [group,tile] -> [tile,group] panel permutation.  Recording both
-            # digests makes accidental W4 recoding visible in the manifest.
-            "composition_weight_sha256": _sha256(group_major),
+            # The compositor already emits [tile,group] W4A8 panels.  MQR4
+            # consumes that order directly; another permutation corrupts all
+            # groups after the first output tile.
+            "composition_weight_sha256": _sha256(tile_major),
             "tile_major_weight_sha256": _sha256(tile_major),
+            "composition_weight_layout": "tile_major_group_inner_w4a8",
             "dynamic_a8_owner": (
                 MQR4_DYNAMIC_A8_OWNER[index % MQR4_LINEARS_PER_LAYER]
                 == index % MQR4_LINEARS_PER_LAYER
@@ -1587,7 +1571,12 @@ def _layer0_mqr4_static_link(
                 ones_count=MQR4_BATCH_COLUMNS,
                 multiplicand=inverse_output_scale,
             )
-            output_dtype = "int8" if name.endswith(("gate_proj", "up_proj")) else "int16"
+            # MQR4's FP32 scale epilogue emits codes in the composition
+            # Linear's raw output scale.  Gate/up therefore remain INT16 here
+            # and pass through the layer's calibrated INT16 -> INT8
+            # requantizer before SiLU/SwiGLU.  Writing these raw codes directly
+            # to INT8 silently saturated/truncated most MLP elements.
+            output_dtype = "int16"
             record.update({
                 "profile_offset": append_parameter(
                     parameter_suffix, static_parameter_bytes, profile
@@ -1638,8 +1627,8 @@ def _layer0_mqr4_static_link(
         vertical.K_PACKED_L1,
         vertical.V_PACKED_L1,
         0xA8000,
-        0xD0000,
-        0xD1400,
+        vertical.GATE_PACKED_L1,
+        vertical.UP_PACKED_L1,
         0xD8400,
     )
     descriptor_records: list[dict[str, Any]] = []
@@ -1855,7 +1844,7 @@ def _layer0_mqr4_static_link(
             "weight_window": window,
             "weight_window_offset": int(record["weight_offset"]) % GADDR_WINDOW_BYTES,
             "weight_bytes": int(record["weight_bytes"]),
-            "weight_code_transform": "panel_order_only_no_requantization",
+            "weight_code_transform": "identity_tile_major_no_requantization",
             "composition_weight_sha256": record["composition_weight_sha256"],
             "tile_major_weight_sha256": record["tile_major_weight_sha256"],
             "descriptor_parameter_offset": int(record["descriptor_offset"]),
@@ -2175,8 +2164,6 @@ def _replace_layer_linears_with_mqr4(
             or name.startswith(f"{root}.attention.o_proj_requant.")
             or name.startswith(f"{root}.ffn.gate_pack.")
             or name.startswith(f"{root}.ffn.up_pack.")
-            or name.startswith(f"{root}.ffn.gate_requant.")
-            or name.startswith(f"{root}.ffn.up_requant.")
             or name.startswith(f"{root}.ffn.down_requant.")
         )
 
@@ -2404,7 +2391,8 @@ def _overlap_mqr4_down_state_with_swiglu(
     The 64-byte MQR4 state image occupies a dedicated L1 range and is dead for
     the up projection once its final output DMA retires.  The legacy vertical
     slice marked every ACT/MUL_RESCALE tile ``ordered``; those global barriers
-    made the independent down-state DMA wait for all 38 Complex commands.
+    made the independent down-state DMA wait for all 76 requant/SiLU/SwiGLU
+    Complex commands.
 
     Replace only this known Complex sequence with explicit event edges.  The
     first ACT and the state DMA both wait for the up-projection terminal, each
@@ -2417,6 +2405,8 @@ def _overlap_mqr4_down_state_with_swiglu(
     expected_names: list[str] = []
     for start in range(0, 4864, 256):
         expected_names.extend((
+            f"{scope}.ffn.gate_requant.{start}",
+            f"{scope}.ffn.up_requant.{start}",
             f"{scope}.ffn.silu.{start}",
             f"{scope}.ffn.swiglu.{start}",
         ))
@@ -2463,8 +2453,9 @@ def _overlap_mqr4_down_state_with_swiglu(
             f"layer{layer} down state must have one up-projection dependency"
         )
     up_terminal = str(state_dependencies[0])
+    expected_opcodes = ("REQUANTIZE", "REQUANTIZE", "ACT", "MUL_RESCALE")
     for index, operation in enumerate(chain):
-        expected_opcode = "ACT" if index % 2 == 0 else "MUL_RESCALE"
+        expected_opcode = expected_opcodes[index % len(expected_opcodes)]
         if (operation.get("engine") != "complex"
                 or operation.get("opcode") != expected_opcode):
             raise Qwen25StaticFullTokenError(

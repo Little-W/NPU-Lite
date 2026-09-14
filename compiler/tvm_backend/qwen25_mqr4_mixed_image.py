@@ -12,13 +12,10 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Any, BinaryIO
 
-from compiler.tvm_backend.awq_w4a8_lowering import (
-    reorder_mqr4_v2_weight_panels,
-)
 from compiler.tvm_backend import qwen25_weight_window_repacker as legacy_repack
 
 
-FORMAT = "transformer_npu.qwen25_mqr4_mixed_weight_image.v2"
+FORMAT = "transformer_npu.qwen25_mqr4_mixed_weight_image.v3"
 IMAGE_NAME = legacy_repack.IMAGE_NAME
 PARAMETER_IMAGE_NAME = "lm_head_mqr3_parameters.bin"
 MANIFEST_NAME = legacy_repack.MANIFEST_NAME
@@ -161,6 +158,10 @@ def plan(
                 "file": weight_path.name,
                 "offset": int(source["offset"]),
                 "size_bytes": size,
+                # qwen25_awq_compositor._segment_document writes every
+                # selected output tile first and all K groups inside that
+                # tile.  This is already the MQR4 hardware order.
+                "layout": "tile_major_group_inner_w4a8",
             },
             "packed_bytes": size,
         })
@@ -317,19 +318,14 @@ def _materialize(
         output.truncate(int(image_plan["shared_image"]["size_bytes"]))
         for record in image_plan["decoder_linears"]:
             source = record["source"]
-            group_major = _read_range(
+            tile_major = _read_range(
                 weight_path, int(source["offset"]), int(source["size_bytes"])
-            )
-            tile_major = reorder_mqr4_v2_weight_panels(
-                group_major,
-                group_count=int(record["group_count"]),
-                n=int(record["n"]),
             )
             output.seek(int(record["weight"]["image_offset"]))
             output.write(tile_major)
-            source["sha256"] = _sha256(group_major)
+            source["sha256"] = _sha256(tile_major)
             record["weight"]["sha256"] = _sha256(tile_major)
-            record["weight_code_transform"] = "panel_order_only_no_requantization"
+            record["weight_code_transform"] = "identity_tile_major_no_requantization"
             record["weight_code_roundtrip_exact"] = True
         for record in image_plan["segments"]:
             source = record["source"]["weight"]
@@ -418,20 +414,19 @@ def verify(composition_dir: str | Path, output_dir: str | Path) -> dict[str, Any
                 if record.get("weight", {}).get(key) != expected_record["weight"].get(key):
                     raise Qwen25Mqr4MixedImageError("decoder target placement mismatch")
             source = record["source"]
-            group_major = _read_range(
+            expected = _read_range(
                 weight_path, int(source["offset"]), int(source["size_bytes"])
-            )
-            expected = reorder_mqr4_v2_weight_panels(
-                group_major,
-                group_count=int(record["group_count"]), n=int(record["n"]),
             )
             target = record["weight"]
             packed.seek(int(target["image_offset"]))
             actual = packed.read(int(target["size_bytes"]))
             if (
                 actual != expected
-                or source["sha256"] != _sha256(group_major)
+                or source["sha256"] != _sha256(expected)
                 or target["sha256"] != _sha256(actual)
+                or source.get("layout") != "tile_major_group_inner_w4a8"
+                or record.get("weight_code_transform")
+                != "identity_tile_major_no_requantization"
             ):
                 raise Qwen25Mqr4MixedImageError("decoder W4 roundtrip/hash mismatch")
             occupied.append((int(target["image_offset"]),

@@ -9,6 +9,7 @@ from compiler.traditional import npu_assembler
 from compiler.tvm_backend.qwen25_static_vertical_slice import (
     ATTENTION_CONTEXT_L1,
     ATTENTION_KV_HISTORY_L1,
+    ATTENTION_PROBABILITY_PANEL_L1,
     LAYER0_OUTPUT_L1,
     K_PROJ_OUTPUT_L1,
     NORM_PARAMETER_BYTES,
@@ -380,6 +381,35 @@ class Qwen25StaticVerticalSliceTests(unittest.TestCase):
             document["tensors"]["full_attention_kv_history_l1"]["region_bytes"],
             1024,
         )
+        probability_panels = {
+            operation["name"]: operation["fields"]["common"]["dst"]["addr"]
+            for operation in operations
+            if ".attention.pv." in operation["name"]
+            and operation["name"].endswith("_a_panel")
+        }
+        probability_consumers = {
+            operation["name"]: operation["fields"]["common"]["src0"]["addr"]
+            for operation in operations
+            if ".attention.pv." in operation["name"]
+            and operation["opcode"] == "DIRECT_GEMM"
+        }
+        self.assertEqual(len(probability_panels), 14)
+        self.assertEqual(len(probability_consumers), 14 * 4)
+        for query_head in range(14):
+            expected = ATTENTION_PROBABILITY_PANEL_L1 + query_head * 128
+            self.assertEqual(
+                probability_panels[
+                    f"full.layer0.attention.pv.t0.q{query_head}_a_panel"
+                ],
+                expected,
+            )
+            for column in range(0, 64, 16):
+                self.assertEqual(
+                    probability_consumers[
+                        f"full.layer0.attention.pv.t0.head{query_head}.c{column}"
+                    ],
+                    expected,
+                )
         compiled, image = npu_assembler.compile_document(document)
         self.assertEqual(len(image), len(compiled) * 16)
 

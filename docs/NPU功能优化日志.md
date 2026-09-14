@@ -4755,3 +4755,27 @@ RTL 仅增加一个 `ST_QACT_LUT_PRELOAD` 配置阶段。最初实现把响应�
 - v26 position-0 完整图执行 81,405 条命令、36,833,039 周期，100 MHz 等效
   **2.714954 token/s**，通过 2.7 token/s 周期门槛。该孤立 special-token 用例只承担 ABI、
   数值和周期检查；自然语言长对话仍以已通过的 v23/v25 CPU 持久会话为当前语义依据。
+
+## 2026-09-14：静态 CModel Decoder 数值通路修复
+
+- 修复 Decoder W4 权重面板的重复重排。composition 已按
+  `[output tile][K group]` 写出 MQR4 可直接读取的顺序，静态链接器原先再次执行
+  group-major 到 tile-major 变换，导致首个输出 tile 之后的权重错位。混合镜像格式升级为
+  v3，并将变换合同明确为 `identity_tile_major_no_requantization`；2 tile × 2 group 标记
+  回归可直接捕获旧的错误顺序。
+- 修复 Attention PV 的概率面板地址。Softmax `SPLIT` 写入 `0xA0000` 起始的逐 head 概率区，
+  PV `DIRECT_GEMM` 原先却从 `0xB3800` 的 Q 临时区读取。修复后 14 个 head 的 56 条 PV
+  Matrix 指令均读取对应概率面板；position-0 第 0 层 attention context 相对 CPU 量化参考的
+  relative-L2 从接近 1 降至 **0.02749**，cosine 提高到 **0.999632**。
+- 修复 MLP gate/up 的提前 INT8 截断。MQR4 epilogue 输出的是 composition scale 下的原始
+  INT16 code，旧链接器直接标成 INT8 并删除校准 requant，导致 4,864 元素中 3,139 个饱和。
+  现在 gate/up 保持 INT16，复用原有 INT16→INT8 requant 后再进入 SiLU/SwiGLU；饱和值降为
+  0，第 0 层最终输出相对 CPU 量化参考达到 **0.08197 relative-L2 / 0.996635 cosine**。
+- 使用从最新源码重新构建的 CModel 运行 82,317 条 position-0 指令，24 层 Decoder、跨
+  16 MiB LM Head 参数窗口和完整 Argmax 全部完成，总周期 **37,335,719**。旧静态运行器链接
+  了过期 `libnpu_cmodel.a`，会把 window 1 的 profile 错读成文件偏移 0；本轮验证已排除该
+  假故障。当前孤立 token 输出为 `50937`，与动态 CPU/CModel 参考 `52643` 尚不相同，因此
+  该结果只作为三个确定数值错误的正向修复，不宣称完整静态对话语义已经通过。
+- 远端编译器相关回归 **31/31** 通过。CPU 长对话发布语义仍以逐通道 LM Head 的 v25 包为
+  准，其 SHA-256 为
+  `8bb7900988d21a1d2f06850a274ed86812c5a53fe6fa5aaaf67c630277ea4ae2`。

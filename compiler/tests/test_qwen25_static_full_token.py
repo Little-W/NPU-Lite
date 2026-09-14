@@ -481,6 +481,20 @@ class Qwen25StaticFullTokenTests(unittest.TestCase):
                 name.startswith(f"full.layer0.mqr4.{projection}.")
                 for name in names
             ))
+        # Gate/up MQR4 epilogues produce raw composition-scale INT16 codes.
+        # Keep the calibrated bridge before the INT8 SiLU/SwiGLU inputs while
+        # dropping only the legacy compact-C tile packing.
+        for projection in ("gate", "up"):
+            self.assertIn(
+                f"full.layer0.ffn.{projection}_requant.0", names
+            )
+            self.assertIn(
+                f"full.layer0.ffn.{projection}_requant.4608", names
+            )
+            self.assertFalse(any(
+                name.startswith(f"full.layer0.ffn.{projection}_pack.")
+                for name in names
+            ))
 
     def test_all_24_layers_bind_seven_mqr4_linears_and_fail_closed(self) -> None:
         composition, loaded = _fixture()
@@ -731,6 +745,8 @@ class Qwen25StaticFullTokenTests(unittest.TestCase):
         chain_names: list[str] = []
         for start in range(0, 4864, 256):
             for suffix, opcode in (
+                ("gate_requant", "REQUANTIZE"),
+                ("up_requant", "REQUANTIZE"),
                 ("silu", "ACT"),
                 ("swiglu", "MUL_RESCALE"),
             ):

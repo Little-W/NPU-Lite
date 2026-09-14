@@ -9,21 +9,31 @@ from unittest import mock
 from compiler.tvm_backend import qwen25_mqr4_mixed_image as mixed
 
 
-def _fixture(root: Path) -> tuple[Path, Path, dict]:
+def _fixture(
+    root: Path, *, distinct_first_decoder_tiles: bool = False,
+) -> tuple[Path, Path, dict]:
     weights = root / "weights.w4.bin"
     parameters = root / "parameters.bin"
     weight_blob = bytearray()
     linears = []
     for index in range(mixed.DECODER_LINEAR_COUNT):
         offset = len(weight_blob)
-        weight_blob.extend(bytes((index & 0xFF,)) * 1024)
+        if index == 0 and distinct_first_decoder_tiles:
+            # The compositor writes [tile][K-group].  Four different panels
+            # make an accidental second [group][tile] permutation observable.
+            for marker in (0x10, 0x11, 0x20, 0x21):
+                weight_blob.extend(bytes((marker,)) * 1024)
+            k, n, group_count, size = 256, 32, 2, 4096
+        else:
+            weight_blob.extend(bytes((index & 0xFF,)) * 1024)
+            k, n, group_count, size = 128, 16, 1, 1024
         linears.append({
             "name": f"model.layers.{index // 7}.linear{index % 7}",
-            "k": 128,
-            "n": 16,
-            "group_count": 1,
+            "k": k,
+            "n": n,
+            "group_count": group_count,
             "artifact_ranges": {
-                "weights": {"offset": offset, "size_bytes": 1024}
+                "weights": {"offset": offset, "size_bytes": size}
             },
         })
     linears.append({"name": "lm_head", "k": 128, "n": 32})
@@ -58,6 +68,33 @@ def _fixture(root: Path) -> tuple[Path, Path, dict]:
 
 
 class Qwen25Mqr4MixedImageTests(unittest.TestCase):
+    def test_decoder_source_is_already_tile_major(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            weights, parameters, legacy = _fixture(
+                root, distinct_first_decoder_tiles=True
+            )
+            output = root / "out"
+            with mock.patch.object(
+                mixed.legacy_repack,
+                "plan_repack",
+                return_value=(legacy, weights, parameters),
+            ):
+                manifest = mixed.repack(root, output)
+                mixed.verify(root, output)
+            first = manifest["decoder_linears"][0]
+            image = (output / mixed.IMAGE_NAME).read_bytes()
+            start = first["weight"]["image_offset"]
+            markers = [image[start + panel * 1024] for panel in range(4)]
+            self.assertEqual(markers, [0x10, 0x11, 0x20, 0x21])
+            self.assertEqual(
+                first["source"]["layout"], "tile_major_group_inner_w4a8"
+            )
+            self.assertEqual(
+                first["weight_code_transform"],
+                "identity_tile_major_no_requantization",
+            )
+
     def test_joint_image_roundtrips_every_decoder_and_lm_head_range(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
