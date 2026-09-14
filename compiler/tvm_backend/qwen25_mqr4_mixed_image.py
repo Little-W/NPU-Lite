@@ -18,8 +18,9 @@ from compiler.tvm_backend.awq_w4a8_lowering import (
 from compiler.tvm_backend import qwen25_weight_window_repacker as legacy_repack
 
 
-FORMAT = "transformer_npu.qwen25_mqr4_mixed_weight_image.v1"
+FORMAT = "transformer_npu.qwen25_mqr4_mixed_weight_image.v2"
 IMAGE_NAME = legacy_repack.IMAGE_NAME
+PARAMETER_IMAGE_NAME = "lm_head_mqr3_parameters.bin"
 MANIFEST_NAME = legacy_repack.MANIFEST_NAME
 WINDOW_BYTES = 1 << 24
 WINDOW_COUNT = 16
@@ -95,8 +96,30 @@ def _mapping(offset: int, size: int) -> dict[str, Any]:
     }
 
 
+def _parameter_mapping(offset: int, size: int, payload_base: int) -> dict[str, Any]:
+    if offset < 0 or size <= 0 or payload_base < 0 or offset < payload_base:
+        raise Qwen25Mqr4MixedImageError("packed parameter has an invalid extent")
+    window = offset // WINDOW_BYTES
+    if (offset + size - 1) // WINDOW_BYTES != window:
+        raise Qwen25Mqr4MixedImageError(
+            "packed parameter crosses the parameter-window ABI"
+        )
+    return {
+        "image_offset": offset,
+        "payload_offset": offset - payload_base,
+        "logical_window": window,
+        "base_select": "kv",
+        "base_select_id": 5,
+        "kv_window": window,
+        "byte_offset": offset % WINDOW_BYTES,
+        "size_bytes": size,
+    }
+
+
 def plan(
     composition_dir: str | Path,
+    *,
+    parameter_base_offset: int = 0,
 ) -> tuple[dict[str, Any], Path, Path]:
     """Authenticate v7 and pack constants in decoder execution order.
 
@@ -168,7 +191,7 @@ def plan(
                     "size_bytes": int(parameter["size_bytes"]),
                 },
             },
-            "packed_bytes": int(weight["size_bytes"]) + int(parameter["size_bytes"]),
+            "packed_bytes": int(weight["size_bytes"]),
         })
 
     used = [0] * WINDOW_COUNT
@@ -199,10 +222,20 @@ def plan(
         else:
             weight_bytes = int(item["source"]["weight"]["size_bytes"])
             item["weight"] = _mapping(absolute, weight_bytes)
-            item["parameter"] = _mapping(
-                absolute + weight_bytes,
-                int(item["source"]["parameter"]["size_bytes"]),
-            )
+
+    if parameter_base_offset < 0:
+        raise Qwen25Mqr4MixedImageError("parameter base offset must be non-negative")
+    parameter_base = (parameter_base_offset + ALIGNMENT - 1) & ~(ALIGNMENT - 1)
+    parameter_cursor = parameter_base
+    for item in ordered_items:
+        if item["kind"] != "lm_head_mqr3":
+            continue
+        size = int(item["source"]["parameter"]["size_bytes"])
+        aligned = (parameter_cursor + ALIGNMENT - 1) & ~(ALIGNMENT - 1)
+        if aligned % WINDOW_BYTES + size > WINDOW_BYTES:
+            aligned = ((aligned // WINDOW_BYTES) + 1) * WINDOW_BYTES
+        item["parameter"] = _parameter_mapping(aligned, size, parameter_base)
+        parameter_cursor = aligned + size
 
     decoder = sorted(
         (item for item in items if item["kind"] == "decoder_mqr4"),
@@ -213,10 +246,13 @@ def plan(
         key=lambda value: int(value["segment_index"]),
     )
     highest = max(
-        int(item["weight"]["image_offset"]) + int(item["packed_bytes"])
+        int(item["weight"]["image_offset"]) + int(item["weight"]["size_bytes"])
         for item in items
     )
     payload_bytes = sum(int(item["packed_bytes"]) for item in items)
+    parameter_payload_bytes = sum(
+        int(item["source"]["parameter"]["size_bytes"]) for item in lm_head
+    )
     plan = {
         "format": FORMAT,
         "composition_sha256": composition["composition_sha256"],
@@ -236,6 +272,13 @@ def plan(
             "window_count": max(item["weight"]["weight_window"] for item in items) + 1,
             "sha256": None,
         },
+        "shared_parameter_image": {
+            "file": PARAMETER_IMAGE_NAME,
+            "base_offset": parameter_base,
+            "end_offset": parameter_cursor,
+            "size_bytes": parameter_cursor - parameter_base,
+            "sha256": None,
+        },
         "coverage": {
             "decoder_linear_count": len(decoder),
             "lm_head_segment_count": len(lm_head),
@@ -243,10 +286,16 @@ def plan(
                 int(item["packed_bytes"]) for item in decoder
             ),
             "source_lm_head_pair_bytes": sum(
-                int(item["packed_bytes"]) for item in lm_head
+                int(item["packed_bytes"])
+                + int(item["source"]["parameter"]["size_bytes"])
+                for item in lm_head
             ),
             "packed_payload_bytes": payload_bytes,
             "packed_padding_bytes": highest - payload_bytes,
+            "packed_parameter_payload_bytes": parameter_payload_bytes,
+            "packed_parameter_padding_bytes": (
+                parameter_cursor - parameter_base - parameter_payload_bytes
+            ),
             "dropped_decoder_mqr3_parameter_bytes": (
                 int(legacy["source"]["parameters"]["size_bytes"])
                 - sum(int(item["source"]["parameter"]["size_bytes"])
@@ -262,7 +311,7 @@ def plan(
 
 def _materialize(
     image_plan: dict[str, Any], weight_path: Path, parameter_path: Path,
-    image_path: Path,
+    image_path: Path, parameter_image_path: Path,
 ) -> None:
     with image_path.open("wb") as output:
         output.truncate(int(image_plan["shared_image"]["size_bytes"]))
@@ -283,14 +332,23 @@ def _materialize(
             record["weight_code_transform"] = "panel_order_only_no_requantization"
             record["weight_code_roundtrip_exact"] = True
         for record in image_plan["segments"]:
-            for label, path in (("weight", weight_path), ("parameter", parameter_path)):
-                source = record["source"][label]
-                output.seek(int(record[label]["image_offset"]))
-                digest = _copy_range(
-                    path, int(source["offset"]), int(source["size_bytes"]), output
-                )
-                source["sha256"] = digest
-                record[label]["sha256"] = digest
+            source = record["source"]["weight"]
+            output.seek(int(record["weight"]["image_offset"]))
+            digest = _copy_range(
+                weight_path, int(source["offset"]), int(source["size_bytes"]), output
+            )
+            source["sha256"] = digest
+            record["weight"]["sha256"] = digest
+    with parameter_image_path.open("wb") as output:
+        output.truncate(int(image_plan["shared_parameter_image"]["size_bytes"]))
+        for record in image_plan["segments"]:
+            source = record["source"]["parameter"]
+            output.seek(int(record["parameter"]["payload_offset"]))
+            digest = _copy_range(
+                parameter_path, int(source["offset"]), int(source["size_bytes"]), output
+            )
+            source["sha256"] = digest
+            record["parameter"]["sha256"] = digest
 
 
 def verify(composition_dir: str | Path, output_dir: str | Path) -> dict[str, Any]:
@@ -306,7 +364,13 @@ def verify(composition_dir: str | Path, output_dir: str | Path) -> dict[str, Any
     unhashed.pop("manifest_sha256", None)
     if _sha256(_canonical_bytes(unhashed)) != manifest_sha:
         raise Qwen25Mqr4MixedImageError("mixed-image manifest SHA-256 mismatch")
-    planned, weight_path, parameter_path = plan(directory)
+    parameter_image_manifest = manifest.get("shared_parameter_image")
+    if not isinstance(parameter_image_manifest, Mapping):
+        raise Qwen25Mqr4MixedImageError("mixed image has no LM-head parameter image")
+    planned, weight_path, parameter_path = plan(
+        directory,
+        parameter_base_offset=int(parameter_image_manifest["base_offset"]),
+    )
     if planned["composition_sha256"] != manifest.get("composition_sha256"):
         raise Qwen25Mqr4MixedImageError("mixed-image composition identity mismatch")
     if manifest.get("coverage") != planned["coverage"]:
@@ -320,6 +384,13 @@ def verify(composition_dir: str | Path, output_dir: str | Path) -> dict[str, Any
         or _sha256_file(image) != manifest["shared_image"]["sha256"]
     ):
         raise Qwen25Mqr4MixedImageError("mixed weight image size/SHA mismatch")
+    parameter_image = output / str(parameter_image_manifest["file"])
+    if (
+        not parameter_image.is_file()
+        or parameter_image.stat().st_size != int(parameter_image_manifest["size_bytes"])
+        or _sha256_file(parameter_image) != parameter_image_manifest["sha256"]
+    ):
+        raise Qwen25Mqr4MixedImageError("LM-head parameter image size/SHA mismatch")
     occupied: list[tuple[int, int]] = []
     with image.open("rb") as packed:
         decoder_records = manifest.get("decoder_linears")
@@ -365,6 +436,7 @@ def verify(composition_dir: str | Path, output_dir: str | Path) -> dict[str, Any
                 raise Qwen25Mqr4MixedImageError("decoder W4 roundtrip/hash mismatch")
             occupied.append((int(target["image_offset"]),
                              int(target["image_offset"]) + len(actual)))
+        parameter_occupied: list[tuple[int, int]] = []
         for record, expected_record in zip(
             segment_records, planned["segments"], strict=True
         ):
@@ -372,9 +444,14 @@ def verify(composition_dir: str | Path, output_dir: str | Path) -> dict[str, Any
                 if record.get(key) != expected_record.get(key):
                     raise Qwen25Mqr4MixedImageError("LM-head placement identity mismatch")
             for label, path in (("weight", weight_path), ("parameter", parameter_path)):
-                for key in ("image_offset", "logical_window", "base_select",
-                            "base_select_id", "weight_window", "byte_offset",
-                            "size_bytes"):
+                mapping_keys = (
+                    ("image_offset", "logical_window", "base_select", "base_select_id",
+                     "weight_window", "byte_offset", "size_bytes")
+                    if label == "weight" else
+                    ("image_offset", "payload_offset", "logical_window", "base_select",
+                     "base_select_id", "kv_window", "byte_offset", "size_bytes")
+                )
+                for key in mapping_keys:
                     if record.get(label, {}).get(key) != expected_record[label].get(key):
                         raise Qwen25Mqr4MixedImageError("LM-head target placement mismatch")
                 source = record["source"][label]
@@ -385,35 +462,62 @@ def verify(composition_dir: str | Path, output_dir: str | Path) -> dict[str, Any
                 expected = _read_range(path, int(source["offset"]),
                                        int(source["size_bytes"]))
                 target = record[label]
-                packed.seek(int(target["image_offset"]))
-                actual = packed.read(int(target["size_bytes"]))
+                if label == "weight":
+                    packed.seek(int(target["image_offset"]))
+                    actual = packed.read(int(target["size_bytes"]))
+                else:
+                    with parameter_image.open("rb") as parameter_stream:
+                        parameter_stream.seek(int(target["payload_offset"]))
+                        actual = parameter_stream.read(int(target["size_bytes"]))
                 if actual != expected or target["sha256"] != _sha256(actual):
                     raise Qwen25Mqr4MixedImageError("LM-head range/hash mismatch")
-                occupied.append((int(target["image_offset"]),
-                                 int(target["image_offset"]) + len(actual)))
+                target_range = (int(target["image_offset"]),
+                                int(target["image_offset"]) + len(actual))
+                (occupied if label == "weight" else parameter_occupied).append(target_range)
     ordered = sorted(occupied)
     if any(start < ordered[index - 1][1]
            for index, (start, _stop) in enumerate(ordered) if index):
         raise Qwen25Mqr4MixedImageError("mixed-image ranges overlap")
     if max(stop for _start, stop in ordered) >= (1 << 40):
         raise Qwen25Mqr4MixedImageError("mixed-image offset exceeds 40-bit AXI")
+    parameter_ordered = sorted(parameter_occupied)
+    if any(start < parameter_ordered[index - 1][1]
+           for index, (start, _stop) in enumerate(parameter_ordered) if index):
+        raise Qwen25Mqr4MixedImageError("LM-head parameter ranges overlap")
     return manifest
 
 
-def repack(composition_dir: str | Path, output_dir: str | Path) -> dict[str, Any]:
+def repack(
+    composition_dir: str | Path,
+    output_dir: str | Path,
+    *,
+    parameter_base_offset: int = 0,
+) -> dict[str, Any]:
     """Materialize and authenticate the mixed image atomically."""
 
     output = Path(output_dir)
     output.mkdir(parents=True, exist_ok=True)
-    image_plan, weight_path, parameter_path = plan(composition_dir)
+    image_plan, weight_path, parameter_path = plan(
+        composition_dir, parameter_base_offset=parameter_base_offset
+    )
     with tempfile.NamedTemporaryFile(dir=output, delete=False) as temporary:
         temporary_path = Path(temporary.name)
+    with tempfile.NamedTemporaryFile(dir=output, delete=False) as temporary:
+        parameter_temporary_path = Path(temporary.name)
     try:
-        _materialize(image_plan, weight_path, parameter_path, temporary_path)
+        _materialize(
+            image_plan, weight_path, parameter_path,
+            temporary_path, parameter_temporary_path,
+        )
         os.replace(temporary_path, output / IMAGE_NAME)
+        os.replace(parameter_temporary_path, output / PARAMETER_IMAGE_NAME)
     finally:
         temporary_path.unlink(missing_ok=True)
+        parameter_temporary_path.unlink(missing_ok=True)
     image_plan["shared_image"]["sha256"] = _sha256_file(output / IMAGE_NAME)
+    image_plan["shared_parameter_image"]["sha256"] = _sha256_file(
+        output / PARAMETER_IMAGE_NAME
+    )
     image_plan["manifest_sha256"] = _sha256(_canonical_bytes(image_plan))
     (output / MANIFEST_NAME).write_text(
         json.dumps(image_plan, ensure_ascii=False, indent=2, sort_keys=True) + "\n"

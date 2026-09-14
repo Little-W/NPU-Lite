@@ -1244,3 +1244,27 @@ MQR profile 后，segment 从 76 降为 66，操作数从 10,101 增至 10,669�
 增至 4,254,208 B，即每 token 增加约 4.22 MB profile 流量。权重镜像仍约 236 MiB，1 MiB L1
 窗口和事件容量均通过编译。该流量代价约为权重镜像的 1.8%，后续性能优化应把 profile 与对应
 weight block 一并预取或压缩 multiplier 表；不能再通过跨词表列共享 scale 换取带宽。
+
+### 10.25  逐通道 LM Head 的静态 CModel 地址闭环
+
+逐通道 scale 接入完整静态指令流时又暴露出两个过去被共享 scale 掩盖的 ABI 问题。首先，
+LM Head 的 MQR3 profile 从 34,048 B 增至 4,254,208 B，无法再与约 255 MiB 的解码器和 LM Head
+权重同时装入 16 个 16 MiB weight window。新布局保持全部 W4 权重位于 selector 2，将 LM Head
+profile 放到 selector 5 的 parameter/KV 镜像：静态算子参数和 600 个 MQR4 descriptor 位于
+window 0，LM Head profile 从文件偏移 `12,971,904` 开始，必要时跨到 window 1，KV ring 从
+`17,237,760` 开始。权重仍为 16 个窗口，没有扩大硬件地址字段或回退逐通道 scale。
+
+其次，旧静态链接把 final RMSNorm 的 896-byte INT8 行放在 L1 `0x06000`。逐通道 LM Head 的
+profile ping-pong 区为 `0x06000..0x07f80` 和 `0x0e000..0x0ff80`；首个 profile DMA 因而会在
+DIRECT_GEMM 前覆盖完整激活。错误版本的首个 2,336-column segment 有 868 个 `-128` 和 676 个
+`127` 饱和值，最终 Argmax 固定返回 token 0。修复后，编译器在 embedding lookup 结束后复用
+生命周期已经结束的 token-index 区，把 LM Head 激活放到 `0x10000`；同一 segment 的范围恢复为
+`[-53,46]`，正负饱和值均为 0。CModel feeder 同时把 `SET_KV_WINDOW` 作为提交屏障，避免窗口切换
+与后一条 profile DMA 同批进入任务表而读取旧窗口。
+
+修复后的 v26 position-0 图完整执行 81,405 条命令，结果为
+`QWEN25_STATIC_FULL_CMODEL_PASS`，周期为 **36,833,039**，100 MHz 等效吞吐为
+**2.714954 token/s**，仍通过 2.7 token/s 的周期门槛。它比旧共享 scale 图多读取约 4.22 MB
+profile，因此比 2.744107 token/s 基线略慢。该 position-0 输入仅为孤立的 `<|im_start|>`，输出
+token `21467` 只用于证明数值流不再饱和，不作为自然语言语义门禁；正式语义结论仍来自 10.24
+中通过的持久三轮 CPU 量化图，完整 CModel ChatML 会话仍需在多 position 链接器更新后复核。

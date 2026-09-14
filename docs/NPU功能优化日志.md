@@ -4741,3 +4741,17 @@ RTL 仅增加一个 `ST_QACT_LUT_PRELOAD` 配置阶段。最初实现把响应�
   command，SHA-256 为 `1a88543c1439196f75c755060a26b635c6733619bf88ce66ebe4ff3b3a55ffaa`。
   逐通道 LM Head 增加约 4.22 MB/token 的 MQR profile 数据，约为 236 MiB 权重镜像的 1.8%；
   后续通过 profile/weight 联合预取处理该成本，不允许恢复跨词表列共享 scale。
+
+## 2026-09-14：逐通道 LM Head 的 CModel L1/参数窗口修复
+
+- LM Head 的 4,254,208 B 逐通道 MQR3 profile 从共享 weight 镜像拆到 parameter/KV 镜像；
+  解码器静态参数和 MQR4 descriptor 保持在 window 0，LM Head profile 按 selector 5 的
+  `SET_KV_WINDOW` 跨两个窗口读取，16 个 weight window 的硬件上限不变。
+- 修复 final RMSNorm 激活与 LM Head profile 的 L1 冲突。激活从 `0x06000` 移到生命周期空闲的
+  `0x10000` 后，首段 2,336 个 INT8 logits 从 1,544 个正负饱和值降为 0，Argmax 不再固定输出
+  token 0。
+- CModel 流式 feeder 将 `SET_KV_WINDOW` 加入提交屏障；否则窗口命令与下一 profile DMA 同批
+  提交时，DMA 可能在窗口更新前取数并导致 `NPU_STATUS_BAD_DESC`。
+- v26 position-0 完整图执行 81,405 条命令、36,833,039 周期，100 MHz 等效
+  **2.714954 token/s**，通过 2.7 token/s 周期门槛。该孤立 special-token 用例只承担 ABI、
+  数值和周期检查；自然语言长对话仍以已通过的 v23/v25 CPU 持久会话为当前语义依据。

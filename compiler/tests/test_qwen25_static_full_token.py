@@ -8,6 +8,7 @@ from pathlib import Path
 import numpy as np
 
 from compiler.traditional import npu_assembler
+from compiler.tvm_backend import qwen25_awq_compositor as compositor
 from compiler.tvm_backend import qwen25_static_full_token as full_token
 from compiler.tvm_backend.quantization_contract import matrix_fixed_point
 from compiler.tvm_backend import qwen25_static_vertical_slice as vertical
@@ -183,6 +184,46 @@ def _synthetic_layer0_mqr4_link(composition: dict) -> dict:
 
 
 class Qwen25StaticFullTokenTests(unittest.TestCase):
+    def test_shared_relocation_tracks_weight_and_kv_windows(self) -> None:
+        tensors = {
+            "weight": {
+                "addr": 128,
+                "space": "ddr",
+                "base_select": "weight",
+            },
+            "profile": {
+                "addr": 64,
+                "space": "ddr",
+                "base_select": "work",
+            },
+        }
+        repack = {
+            "segments": [{
+                "source": {
+                    "weight": {"offset": 128, "size_bytes": 64},
+                    "parameter": {"offset": 64, "size_bytes": 64},
+                },
+                "weight": {
+                    "byte_offset": 256,
+                    "base_select": "weight",
+                    "weight_window": 3,
+                },
+                "parameter": {
+                    "byte_offset": 512,
+                    "base_select": "kv",
+                    "kv_window": 2,
+                },
+            }],
+        }
+        weight_windows, kv_windows = full_token._relocate_shared_tensors(
+            tensors, repack
+        )
+        self.assertEqual(tensors["weight"]["addr"], 256)
+        self.assertEqual(tensors["profile"]["addr"], 512)
+        self.assertEqual(tensors["profile"]["base_select"], "kv")
+        self.assertEqual(weight_windows, {"weight": 3})
+        self.assertEqual(kv_windows, {"profile": 2})
+
     def test_copy_span_guard_rejects_byte_count_with_wide_dtype(self) -> None:
         tensors = {
             "source": {
@@ -739,14 +780,11 @@ class Qwen25StaticFullTokenTests(unittest.TestCase):
             [state_name, chain_names[-1]],
         )
 
-    def test_projection_input_does_not_overlap_awq_parameter_buffers(self) -> None:
-        input_start = vertical.Q_PROJ_INPUT_L1
+    def test_lm_head_input_does_not_overlap_awq_parameter_arena(self) -> None:
+        input_start = full_token.LM_HEAD_ACTIVATION_L1
         input_stop = input_start + vertical.QWEN25_HIDDEN
-        parameter_buffers = ((0x40, 0x5EC0), (0x8000, 0xDEC0))
-        self.assertTrue(
-            all(input_stop <= start or input_start >= stop
-                for start, stop in parameter_buffers)
-        )
+        self.assertGreaterEqual(input_start, compositor.PARAM_L1_LIMIT)
+        self.assertLessEqual(input_stop, full_token.L1_BYTES)
 
     def test_full_structure_compiles_and_remains_fail_closed(self) -> None:
         composition, loaded = _fixture()

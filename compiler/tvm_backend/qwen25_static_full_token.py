@@ -53,7 +53,14 @@ FINAL_NORM_GAMMA_L1 = vertical.NORM_GAMMA_L1
 FINAL_NORM_PARAMS_L1 = vertical.WIDE_NORM_PARAMS_L1
 FINAL_NORM_REQUANT_PARAMS_L1 = vertical.EMBEDDING_REQUANT_PARAMS_L1
 FINAL_NORM_INT16_OUTPUT_L1 = vertical.EMBEDDING_L1
-FINAL_NORM_OUTPUT_L1 = vertical.Q_PROJ_INPUT_L1
+# The MQR3 LM-head profiles consume the complete 0x00000..0x0ffff L1
+# parameter arena when every vocabulary column keeps its own W4 scale.  The
+# decoder's 0x06000 projection-input slot therefore cannot hold the final
+# normalized row: a profile DMA would overwrite that row before DIRECT_GEMM.
+# The token-index word at 0x10000 is dead after embedding lookup, so reuse the
+# compositor's normal activation arena for the LM-head lifetime.
+LM_HEAD_ACTIVATION_L1 = 0x10000
+FINAL_NORM_OUTPUT_L1 = LM_HEAD_ACTIVATION_L1
 Q_REQUANT_PARAMS_L1 = vertical.ATTENTION_RESIDUAL_PARAMS_L1 + 0xC0
 K_REQUANT_PARAMS_L1 = Q_REQUANT_PARAMS_L1 + 0x40
 GADDR_WINDOW_BYTES = 1 << 24
@@ -318,7 +325,7 @@ def _plan_repacked_segments(
 
 def _relocate_shared_tensors(
     tensors: Mapping[str, dict[str, Any]], repack: Mapping[str, Any]
-) -> dict[str, int]:
+) -> tuple[dict[str, int], dict[str, int]]:
     """Bind composition weight and MQR1 AREFs to the authenticated shared image."""
 
     placements = repack.get("segments")
@@ -334,7 +341,8 @@ def _relocate_shared_tensors(
             ranges[selector].append(
                 (start, start + int(source["size_bytes"]), placement[label])
             )
-    windows: dict[str, int] = {}
+    weight_windows: dict[str, int] = {}
+    kv_windows: dict[str, int] = {}
     for name, tensor in tensors.items():
         selector = tensor.get("base_select")
         if (
@@ -355,8 +363,11 @@ def _relocate_shared_tensors(
         tensor["base_select"] = str(target["base_select"])
         window = target.get("weight_window")
         if window is not None:
-            windows[name] = int(window)
-    return windows
+            weight_windows[name] = int(window)
+        kv_window = target.get("kv_window")
+        if kv_window is not None:
+            kv_windows[name] = int(kv_window)
+    return weight_windows, kv_windows
 
 
 def _map_layer_arefs(
@@ -2863,7 +2874,9 @@ def build_structural_document(
     else:
         planned = list(loaded)
         repacked_weight_bytes = int(window_repack["shared_image"]["size_bytes"])
-        repacked_parameter_bytes = 0
+        repacked_parameter_bytes = int(
+            window_repack["shared_parameter_image"]["end_offset"]
+        )
     grouped = _segments_by_linear(composition, planned)
     if len(grouped) != QWEN25_LINEAR_COUNT:
         raise Qwen25StaticFullTokenError("composition must contain 169 Linears")
@@ -2922,9 +2935,11 @@ def build_structural_document(
         else:
             _overlap_layer_projection_prefetch(layer_operations, layer)
         if window_repack is not None:
-            weight_windows.update(
-                _relocate_shared_tensors(layer_tensors, window_repack)
+            relocated_weight, relocated_kv = _relocate_shared_tensors(
+                layer_tensors, window_repack
             )
+            weight_windows.update(relocated_weight)
+            kv_windows.update(relocated_kv)
         weight_windows.update(
             _map_layer_arefs(
                 layer_tensors, kv_ring_offset=kv_ring_offset,
@@ -3101,9 +3116,11 @@ def build_structural_document(
             )
         tensors.update(segment_tensors)
         if window_repack is not None:
-            weight_windows.update(
-                _relocate_shared_tensors(segment_tensors, window_repack)
+            relocated_weight, relocated_kv = _relocate_shared_tensors(
+                segment_tensors, window_repack
             )
+            weight_windows.update(relocated_weight)
+            kv_windows.update(relocated_kv)
         weight_windows.update(
             _map_layer_arefs(
                 segment_tensors, kv_ring_offset=kv_ring_offset,
@@ -3438,9 +3455,6 @@ def produce(
 ) -> dict[str, Any]:
     composition, loaded = load_composition_documents(composition_dir)
     calibration = _read_json(calibration_path)
-    repack_plan, _source_weights, _source_parameters = mixed_image.plan(
-        composition_dir
-    )
     static_parameters, static_layouts, final_layout = _build_static_parameter_image(
         checkpoint,
         calibration,
@@ -3448,18 +3462,30 @@ def produce(
         logical_base=0,
         position=0,
     )
+    preliminary_repack, _source_weights, _source_parameters = mixed_image.plan(
+        composition_dir
+    )
     embedding_bytes = 151936 * vertical.QWEN25_HIDDEN
     mqr4_link = _layer0_mqr4_static_link(
         checkpoint,
         composition_dir,
         composition,
-        repacked_weight_bytes=int(repack_plan["shared_image"]["size_bytes"]),
+        repacked_weight_bytes=int(preliminary_repack["shared_image"]["size_bytes"]),
         static_parameter_bytes=len(static_parameters),
         embedding_bytes=embedding_bytes,
         layer_count=vertical.QWEN25_LAYERS,
-        mixed_weight_plan=repack_plan,
+        mixed_weight_plan=preliminary_repack,
     )
-    kv_file_offset = (int(mqr4_link["final_parameter_bytes"]) + 63) & ~63
+    lm_parameter_base = (int(mqr4_link["final_parameter_bytes"]) + 63) & ~63
+    repack_plan, _source_weights, _source_parameters = mixed_image.plan(
+        composition_dir, parameter_base_offset=lm_parameter_base
+    )
+    if repack_plan["shared_image"] != preliminary_repack["shared_image"]:
+        raise Qwen25StaticFullTokenError(
+            "LM-head parameter placement changed the weight image plan"
+        )
+    lm_parameter_end = int(repack_plan["shared_parameter_image"]["end_offset"])
+    kv_file_offset = (lm_parameter_end + 63) & ~63
     kv_ring_offset = 0
     if 1129 * 12288 > GADDR_WINDOW_BYTES:
         raise Qwen25StaticFullTokenError(
@@ -3535,7 +3561,11 @@ def produce(
         os.replace(temporary_path, output_dir / filename)
         artifacts[name] = {"file": filename, "bytes": len(payload), "sha256": _sha256(payload)}
     repack_dir = output_dir / "mixed-weight-image"
-    materialized_repack = mixed_image.repack(composition_dir, repack_dir)
+    materialized_repack = mixed_image.repack(
+        composition_dir,
+        repack_dir,
+        parameter_base_offset=lm_parameter_base,
+    )
     repacked_weights = repack_dir / mixed_image.IMAGE_NAME
     if repacked_weights.stat().st_size != int(mqr4_link["final_weight_bytes"]):
         raise Qwen25StaticFullTokenError("mixed MQR4 weight image size mismatch")
@@ -3547,6 +3577,13 @@ def produce(
     with parameter_image.open("wb") as output:
         output.write(static_parameters)
         output.write(mqr4_link["parameter_suffix"])
+        lm_parameter_image = repack_dir / mixed_image.PARAMETER_IMAGE_NAME
+        output.seek(
+            int(materialized_repack["shared_parameter_image"]["base_offset"])
+        )
+        with lm_parameter_image.open("rb") as source:
+            while block := source.read(8 * 1024 * 1024):
+                output.write(block)
         output.seek(parameter_kv_bytes - 1)
         output.write(b"\0")
     for name, path in (
@@ -3629,7 +3666,9 @@ def produce(
             "weight_window_switch_count"
         ],
         "kv_window_switch_count": document["metadata"]["kv_window_switch_count"],
-        "parameter_window_count": int(mqr4_link["parameter_window_count"]),
+        "parameter_window_count": (
+            (kv_file_offset + GADDR_WINDOW_BYTES - 1) // GADDR_WINDOW_BYTES
+        ),
         "descriptor_relocation_validated_commands": (
             relocation_check.relocated_commands
         ),
@@ -3639,6 +3678,12 @@ def produce(
         "mixed_weight_window_count": materialized_repack["shared_image"][
             "window_count"
         ],
+        "mixed_lm_head_parameter_bytes": materialized_repack[
+            "shared_parameter_image"
+        ]["size_bytes"],
+        "mixed_lm_head_parameter_base_offset": materialized_repack[
+            "shared_parameter_image"
+        ]["base_offset"],
         "weight_window_repack_manifest": str(
             Path("mixed-weight-image") / mixed_image.MANIFEST_NAME
         ),
