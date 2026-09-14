@@ -1358,3 +1358,29 @@ UART 启停 smoke 已通过，DDR 模型确实打开，日志为
 当前 v26 SoC 数值包仍只包含一个 position，故本节后台 CModel 结果不能替代多 position Q25FUL1
 SoC 验收；SoC 继续沿用 v41 的一 token DDR timing 结果作为性能基线，直到 v26 的连续 position
 数值图通过同样门禁。
+
+### 10.30  v26 SoC 单 position DDR 数值复核
+
+v26 静态包在 SoC DDR timing 模型下完成了完整的一位置、24 层数值图。日志为
+`.work/logs/qwen25_soc_v26_l1fix_numeric_background_20260914_1819.log`。输入 token
+`151644` 的输出 token 为 **`21467`**，与 CModel 期望值一致；`81,405` 条命令全部接受，
+`SOC_QWEN25_FULL_PASS` 正常产生，SoC 的 DDR 加载和 MQR4 数值路径没有出现 ABI 或结果错误。
+
+本次 token 区间为 `51,337,681` cycles，在 100 MHz 下等效
+
+$$
+\mathrm{tok/s}=\frac{100\,000\,000}{51\,337\,681}=1.9479.
+$$
+
+与 2.1 token/s 目标相比仍多 `3,718,633` cycles，缺口约 **7.25%**，因此不能宣称 SoC
+性能目标已达成。周期计数显示 DMA active 为 `44,331,649`（86.35%），Matrix active 为
+`38,858,207`（75.69%），MIF busy 为 `35,454,309`（69.06%），MIF request idle 为
+`15,779,562`（30.74%）。PE 发射槽位为 `26,834,944 / 27,157,504`，利用率 **98.81%**；
+DMA 与 Matrix 重叠 `35,010,552` cycles（总区间 68.20%）。DDR 读流量为 `265,521,040` bytes，
+读请求 `160,574`，按 100 MHz 及 64-bit 数据口折算有效读带宽约 `517.2 MB/s`。这说明当前
+主要缺口仍在 DDR 请求间空洞、DMA 调度和 MIF 等待，而不是 PE 发射不足。
+
+该结果把 v26 的验证范围从“仅导出包/启停 smoke”提升为“DDR timing 下单 position 完整
+数值 PASS”。包仍保留 `position_count=1`，没有 activation replay 和连续 KV position，
+因此不能作为三轮 ChatML SoC 对话验收，也不能证明 v26 的 CPU LM Head scale correction
+已经进入 SoC 的静态参数镜像。多 position 导出和 2.1 token/s 优化仍需单独完成。
