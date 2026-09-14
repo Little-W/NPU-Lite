@@ -187,9 +187,9 @@ def inspect_q25ful1_details(path: Path) -> dict[str, int]:
                     low & 0xFFFFFF != Q25FUL2_CONTEXT_PATCH_MAGIC
                     or (low >> 24) & 0xFF
                     or (high >> 24) & 0xFFFFFF
-                    or (high & 0x3) > 1
+                    or (high & 0x3) > 2
                     or ((low >> 32) & 0xFF) > 18
-                    or (low >> 48) == 0
+                    or ((low >> 48) == 0 and (high & 0x3) != 2)
                 ):
                     raise SocChatError("Q25FUL2 command graph has malformed CONTEXT_PATCH")
                 patch_count += 1

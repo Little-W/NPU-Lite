@@ -189,3 +189,15 @@ score/V 行跨度仍按 `length` 分配，CModel 与 RTL 的归约循环只遍�
 decoder、Complex CModel、Complex engine 和在线流水 RTL 已统一该合同，并由带垃圾尾元素
 的 CModel/RTL 回归覆盖。此项是完整 32K 图的必要修复，仍不能替代真实 Q25FUL2 全层图和
 SoC 长对话验收。
+
+## 2026-09-15：可复用图动态修补在线尾块长度
+
+在相对 AREF 定位之外，`CONTEXT_PATCH` 新增 `online_valid_length` 目标。该目标使用运行时
+`valid_tokens` 加有符号 `position_bias`，修补下一条 INT16 `ONLINE_SOFTMAX_PV` 的 metadata
+`[8:1]`；满块保持零编码，尾块写入真实有效长度。sequencer 还校验下一条 opcode 必须为
+在线 Attention，避免把该目标误用于普通 Complex 指令。assembler、Python/C/SoC 门禁和 RTL
+回归已同步，覆盖 `position=129`、`bias=-128` 的尾块场景。
+
+这一步完成了 32K 分块尾部的运行时控制合同，仍没有把 position-specialized 静态图自动变成
+可复用全层图；Q/K/V、RoPE、KV 写回、24 层 block 和 LM head 的 Q25FUL2 命令图及其 SoC
+长对话结果仍待实际导出和验收。

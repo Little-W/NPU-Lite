@@ -745,20 +745,33 @@ def encode_control_payload(
             payload, compare_value, 0, 32, f"{location}.compare_value"
         )
     if opcode_name == "CONTEXT_PATCH":
-        target_names = {"src0_aref": 0, "dst_aref": 1}
+        target_names = {
+            "src0_aref": 0,
+            "dst_aref": 1,
+            # Patch the packed valid-length field of the following INT16
+            # ONLINE_SOFTMAX_PV command.  A zero field means the command's
+            # full static chunk length, so the sequencer can keep one graph
+            # for both full and tail chunks.
+            "online_valid_length": 2,
+        }
         target_value = fields.get("target")
         if not isinstance(target_value, str) or target_value not in target_names:
             raise fail(
                 f"{location}.target",
-                "use src0_aref or dst_aref",
+                "use src0_aref, dst_aref, or online_valid_length",
             )
         stride_bytes = parse_int(
             fields.get("stride_bytes"), f"{location}.stride_bytes", 0, 0xFFFF
         )
-        if stride_bytes == 0 or (stride_bytes & 0x3):
+        if target_value != "online_valid_length" and stride_bytes == 0:
             raise fail(
                 f"{location}.stride_bytes",
                 "must be a non-zero multiple of four bytes",
+            )
+        if stride_bytes & 0x3:
+            raise fail(
+                f"{location}.stride_bytes",
+                "must be a multiple of four bytes",
             )
         wrap_log2 = parse_int(
             fields.get("wrap_log2", 0), f"{location}.wrap_log2", 0, 18

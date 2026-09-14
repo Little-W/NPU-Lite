@@ -151,7 +151,7 @@ module tb_program_sequencer;
 
   function automatic logic [127:0] make_context_patch(
     input logic [9:0] id,
-    input logic target,
+    input logic [1:0] target,
     input logic [7:0] wrap_log2,
     input logic [15:0] stride_bytes,
     input logic signed [21:0] position_bias
@@ -167,7 +167,7 @@ module tb_program_sequencer;
       value[39:32] = wrap_log2;
       value[47:40] = position_bias[7:0];
       value[23:0] = NPU_CONTEXT_PATCH_MAGIC;
-      value[65:64] = {1'b0, target};
+      value[65:64] = target;
       return value;
     end
   endfunction
@@ -603,7 +603,7 @@ module tb_program_sequencer;
     runtime_position = 32'd3;
     runtime_valid_tokens = 32'd4;
     command_memory[0] = make_context_patch(
-      10'd1, 1'b0, 8'd15, 16'd512, 22'sd0);
+      10'd1, 2'd0, 8'd15, 16'd512, 22'sd0);
     command_memory[1] = make_nop(10'd2);
     command_memory[1][127:122] = 6'd12;
     command_memory[1][75:64] = 12'ha00;
@@ -629,7 +629,7 @@ module tb_program_sequencer;
     runtime_position = 32'd128;
     runtime_valid_tokens = 32'd129;
     command_memory[0] = make_context_patch(
-      10'd1, 1'b0, 8'd15, 16'd512, -22'sd128);
+      10'd1, 2'd0, 8'd15, 16'd512, -22'sd128);
     command_memory[1] = make_nop(10'd2);
     command_memory[1][127:122] = 6'd12;
     command_memory[1][75:64] = 12'ha00;
@@ -641,6 +641,32 @@ module tb_program_sequencer;
     if (error || submitted_count != 1 || completed_count != 1 ||
         accepted_count_q != 1 || dut.processed_count_q != 2) begin
       $fatal(1, "signed context patch command was not dispatched");
+    end
+    patch_expectation = 1'b0;
+
+    /* A valid-length patch uses the launch token count rather than an AREF
+     * address.  Position 129 is the second token in a static eight-token
+     * online chunk when the patch bias is -128, so metadata [8:1] becomes 2.
+     */
+    pulse_reset();
+    release_completions = 1'b1;
+    patch_expectation = 1'b1;
+    runtime_position = 32'd129;
+    runtime_valid_tokens = 32'd130;
+    command_memory[0] = make_context_patch(
+      10'd1, 2'd2, 8'd0, 16'd0, -22'sd128);
+    command_memory[1] = make_nop(10'd2);
+    command_memory[1][127:122] = 6'd49;
+    command_memory[1][26:19] = 8'd7;
+    command_memory[1][17:16] = NPU_DTYPE_INT16;
+    patch_expected_low = command_memory[1][63:0];
+    patch_expected_high = command_memory[1][127:64];
+    patch_expected_low[8:1] = 8'd2;
+    launch(PROGRAM_BASE, 2);
+    wait (done);
+    if (error || submitted_count != 1 || completed_count != 1 ||
+        accepted_count_q != 1 || dut.processed_count_q != 2) begin
+      $fatal(1, "online valid-length context patch was not dispatched");
     end
     patch_expectation = 1'b0;
 

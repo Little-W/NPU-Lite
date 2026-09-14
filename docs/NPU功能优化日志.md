@@ -5020,3 +5020,18 @@ assembler、CModel inline decoder/Complex 执行器、Complex engine 与在线 S
 CModel 和 RTL 回归新增 `length=4, valid_length=3` 且尾元素为垃圾值的用例，确认尾数据不
 影响状态。该修改完成 32K 分块边界的必要数值合同，但 Q25FUL2 真实全层命令图尚未生成，
 不能据此宣称 SoC 32K 完整对话验收通过。
+
+### 2026-09-15：CONTEXT_PATCH 支持在线 Attention 尾长度
+
+为避免可复用命令图在每次 token 启动时由 CPU 重写在线 Attention 描述，`CONTEXT_PATCH`
+新增 `target=online_valid_length`。该目标只作用于紧随其后的 INT16
+`ONLINE_SOFTMAX_PV`，以 `runtime_valid_tokens + position_bias` 计算本块有效元素数；满块写入
+零（沿用零表示完整静态长度的紧凑编码），尾块写入 1..length。AREF 的两个原有目标保持
+不变，在线目标不消耗地址步进字段。
+
+cmd128 assembler、Q25FUL2 Python/SoC/C 裸机门禁和
+`npu_program_sequencer.sv` 已统一接受 target=2；sequencer 只在后继操作确为 opcode 49
+时应用该 patch，非法目标、负有效长度或非在线后继会停止。RTL `program-sequencer-test`
+覆盖 position=129、bias=-128 的两元素尾块，Python assembler 及 Q25FUL2 ABI 回归通过。
+此改动让 128-token 分块尾部可由同一命令模板处理，但真实全层 Q25FUL2 图仍需由编译器
+生成并完成 SoC 数值/语义验收。

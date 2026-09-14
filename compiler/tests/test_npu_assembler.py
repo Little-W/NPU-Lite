@@ -842,8 +842,23 @@ class AssemblerTests(unittest.TestCase):
         self.assertEqual(bias_raw, (1 << 22) - 128)
         self.assertEqual(low & 0xFFFFFF, 0xC025A7)
         self.assertEqual(high & 0x3, 0)
+        document["operations"][0]["fields"]["control"].update({
+            "target": "online_valid_length",
+            "stride_bytes": 0,
+            "wrap_log2": 0,
+            "position_bias": -128,
+        })
+        operations, _commands = npu_assembler.compile_document(document)
+        low, high = struct.unpack("<QQ", operations[0].command)
+        self.assertEqual((high >> 16) & 0xFF, 0x02)
+        self.assertEqual((high >> 58) & 0x3F, 53)
+        self.assertEqual(high & 0x3, 2)
+        self.assertEqual((low >> 48) & 0xFFFF, 0)
         document["operations"][0]["fields"]["control"]["target"] = "bad"
-        with self.assertRaisesRegex(npu_assembler.CompileError, "use src0_aref or dst_aref"):
+        with self.assertRaisesRegex(
+            npu_assembler.CompileError,
+            "use src0_aref, dst_aref, or online_valid_length",
+        ):
             npu_assembler.compile_document(document)
 
     def test_event_id_reuse_requires_rearm(self) -> None:

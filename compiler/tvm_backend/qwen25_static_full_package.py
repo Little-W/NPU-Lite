@@ -153,9 +153,9 @@ def validate_reusable_command_image(command_image: bytes) -> dict[str, int]:
                 low & 0xFFFFFF != CONTEXT_PATCH_MAGIC
                 or (low >> 24) & 0xFF
                 or (high >> 24) & 0xFFFFFF
-                or target > 1
+                or target > 2
                 or wrap_log2 > 18
-                or stride_bytes == 0
+                or (stride_bytes == 0 and target != 2)
             ):
                 raise Qwen25StaticFullPackageError(
                     f"reusable command {offset // 16} has malformed CONTEXT_PATCH fields"

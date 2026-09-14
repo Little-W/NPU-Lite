@@ -156,9 +156,10 @@ static int validate_reusable_command_image(
                     QWEN25_FULL_CONTEXT_PATCH_MAGIC ||
                 ((low >> 24u) & UINT64_C(0xff)) != 0u ||
                 ((high >> 24u) & UINT64_C(0xffffff)) != 0u ||
-                (high & UINT64_C(0x3)) > 1u ||
+                (high & UINT64_C(0x3)) > 2u ||
                 ((low >> 32u) & UINT64_C(0xff)) > 18u ||
-                (low >> 48u) == 0u) {
+                (((low >> 48u) == 0u) &&
+                 ((high & UINT64_C(0x3)) != 2u))) {
                 return 0;
             }
             ++patch_count;

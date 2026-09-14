@@ -138,9 +138,9 @@ def _package_info(path: Path) -> dict[str, Any]:
                                 low & 0xFFFFFF != CONTEXT_PATCH_MAGIC
                                 or (low >> 24) & 0xFF
                                 or (high >> 24) & 0xFFFFFF
-                                or (high & 0x3) > 1
+                                or (high & 0x3) > 2
                                 or wrap_log2 > 18
-                                or stride_bytes == 0
+                                or (stride_bytes == 0 and (high & 0x3) != 2)
                             ):
                                 break
                             patch_count += 1

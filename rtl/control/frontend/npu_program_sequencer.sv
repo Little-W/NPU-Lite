@@ -117,7 +117,7 @@ module npu_program_sequencer #(
   logic ack_pending_q;
   logic [11:0] ack_command_id_q;
   logic        patch_pending_q;
-  logic        patch_target_q;
+  logic [1:0]  patch_target_q;
   logic [7:0]  patch_wrap_log2_q;
   logic [15:0] patch_stride_q;
   logic signed [21:0] patch_position_bias_q;
@@ -153,6 +153,11 @@ module npu_program_sequencer #(
   logic [23:0] patch_offset_sum;
   logic patch_ref_overflow;
   logic patch_position_invalid;
+  logic [7:0] patch_valid_length;
+  logic signed [32:0] patch_valid_length_signed;
+  logic patch_valid_length_invalid;
+  logic [7:0] next_online_length;
+  logic patch_next_is_online;
   logic [63:0] patched_command_low;
   logic [63:0] patched_command_high;
   logic loaded_meta_invalid;
@@ -274,8 +279,9 @@ module npu_program_sequencer #(
   assign loaded_patch_valid = loaded_command_is_patch &&
     (command_buffer_q[buffer_read_ptr_q][23:0] == NPU_CONTEXT_PATCH_MAGIC) &&
     (loaded_patch_wrap_log2 <= 8'd18) &&
-    (loaded_patch_target <= 2'd1) &&
-    (loaded_patch_stride != 16'd0) &&
+    (loaded_patch_target <= 2'd2) &&
+    ((loaded_patch_target == 2'd2) ||
+     (loaded_patch_stride != 16'd0)) &&
     (command_buffer_q[buffer_read_ptr_q][111:88] == 24'd0);
 
   /* A patch applies to the next command only.  AREFs are 28 bits with a
@@ -289,13 +295,28 @@ module npu_program_sequencer #(
       patch_position = patch_position &
         ((32'd1 << patch_wrap_log2_q) - 1'b1);
     patch_delta = {16'd0, patch_position} * {32'd0, patch_stride_q};
+    patch_valid_length_signed = $signed({1'b0, runtime_valid_tokens_i}) +
+      $signed({{11{patch_position_bias_q[21]}}, patch_position_bias_q});
+    patch_valid_length_invalid = patch_valid_length_signed <= 0;
+    patch_valid_length = patch_valid_length_signed[7:0];
+    next_online_length = command_buffer_q[buffer_read_ptr_q][26:19] + 8'd1;
+    patch_next_is_online =
+      npu_cmd_opcode(command_buffer_q[buffer_read_ptr_q]) ==
+      NPU_OPCODE_ONLINE_SOFTMAX_PV_I;
     patched_command_low = command_buffer_q[buffer_read_ptr_q][63:0];
     patched_command_high = command_buffer_q[buffer_read_ptr_q][127:64];
     patch_ref = 24'd0;
     patch_offset_sum = 24'd0;
     patch_ref_overflow = 1'b0;
     if (patch_pending_q) begin
-      if (patch_target_q == 1'b0) begin
+      if (patch_target_q == 2'd2) begin
+        // Target 2 patches the packed INT16 ONLINE_SOFTMAX_PV valid-length
+        // field.  The static chunk length is encoded as length-1 in bits
+        // [26:19]; zero in metadata means that full length.  A full chunk
+        // therefore needs no patch, while a tail writes its exact count.
+        patch_ref_overflow = patch_valid_length_invalid ||
+          !patch_next_is_online;
+      end else if (patch_target_q == 2'd0) begin
         patch_ref = {
           command_buffer_q[buffer_read_ptr_q][75:64],
           command_buffer_q[buffer_read_ptr_q][63:52]
@@ -308,7 +329,11 @@ module npu_program_sequencer #(
         (patch_ref[23:0] > (24'hff_ffff - patch_delta[23:0]));
       patch_offset_sum = patch_ref[23:0] + patch_delta[23:0];
       if (!patch_ref_overflow) begin
-        if (patch_target_q == 1'b0) begin
+        if (patch_target_q == 2'd2) begin
+          patched_command_low[8:1] =
+            patch_valid_length_signed >= $signed({25'd0, next_online_length})
+              ? 8'd0 : patch_valid_length[7:0];
+        end else if (patch_target_q == 2'd0) begin
           patched_command_low[63:52] = patch_offset_sum[11:0];
           patched_command_high[11:0] = patch_offset_sum[23:12];
         end else begin
@@ -386,7 +411,7 @@ module npu_program_sequencer #(
       ack_pending_q <= 1'b0;
       ack_command_id_q <= 12'd0;
       patch_pending_q <= 1'b0;
-      patch_target_q <= 1'b0;
+      patch_target_q <= 2'd0;
       patch_wrap_log2_q <= 8'd0;
       patch_stride_q <= 16'd0;
       patch_position_bias_q <= 22'sd0;
@@ -418,7 +443,7 @@ module npu_program_sequencer #(
         ack_pending_q <= 1'b0;
         barrier_command_q <= 1'b0;
         patch_pending_q <= 1'b0;
-        patch_target_q <= 1'b0;
+        patch_target_q <= 2'd0;
         patch_wrap_log2_q <= 8'd0;
         patch_stride_q <= 16'd0;
         patch_position_bias_q <= 22'sd0;
@@ -603,7 +628,7 @@ module npu_program_sequencer #(
                 state_q <= SEQ_WAIT_DRAIN;
               end else begin
                 patch_pending_q <= 1'b1;
-                patch_target_q <= loaded_patch_target[0];
+                patch_target_q <= loaded_patch_target;
                 patch_wrap_log2_q <= loaded_patch_wrap_log2;
                 patch_stride_q <= loaded_patch_stride;
                 patch_position_bias_q <= loaded_patch_position_bias;
