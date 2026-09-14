@@ -93,6 +93,7 @@ QWEN25_NPU_COMPOSITION ?= $(PROJECT_ROOT)/.work/qwen2_5_0_5b_int4/qwen25_awq_w4a
 QWEN25_PACKAGE ?= $(PROJECT_ROOT)/.work/qwen2_5_0_5b_int4/qwen25_mqr4_v25_perchannel_head_release.npu
 QWEN25_MQR4_PACKAGE ?= $(QWEN25_PACKAGE)
 QWEN25_MQR4_QUANT_PROFILE ?= llm-w4a8-token-dynamic-mqr4-v20
+QWEN25_LM_HEAD_SCALE_CORRECTION ?=
 QWEN25_FLOAT_CPU_PACKAGE ?= $(PROJECT_ROOT)/.work/qwen2_5_0_5b_int4/qwen25_awq_float_cpu_reference.npu
 QWEN25_PRECISION_LOG_DIR ?= $(PROJECT_ROOT)/.work/logs
 QWEN25_SOC_ACTIVATIONS ?= $(PROJECT_ROOT)/.work/qwen2_5_0_5b_int4/qwen25_soc_staged_activations_v5.json
@@ -368,6 +369,7 @@ $(QWEN25_PACKAGE): compiler/examples/qwen3_int8/export_awq_cpu_package.py \
 		compiler/tvm_backend/qwen25_tokenizer.py \
 		$(QWEN25_ACTIVE_CHANNEL_SMOOTH_PROFILE) \
 		$(QWEN25_OUTPUT_RECONSTRUCTION_PROFILE) \
+		$(QWEN25_LM_HEAD_SCALE_CORRECTION) \
 		$(QWEN25_ATTENTION_CALIBRATION) \
 		$(QWEN25_NPU_COMPOSITION)/composition.json \
 		$(QWEN25_AWQ_CHECKPOINT)/model.safetensors \
@@ -382,6 +384,7 @@ $(QWEN25_PACKAGE): compiler/examples/qwen3_int8/export_awq_cpu_package.py \
 			--tokenizer "$(QWEN25_TOKENIZER)" \
 			--quant-profile "$(QWEN25_QUANT_PROFILE)" \
 			--lm-head-scale-columns "$(QWEN25_LM_HEAD_SCALE_COLUMNS)" \
+			$(if $(strip $(QWEN25_LM_HEAD_SCALE_CORRECTION)),--lm-head-scale-correction "$(QWEN25_LM_HEAD_SCALE_CORRECTION)") \
 			$(if $(strip $(QWEN25_ACTIVE_CHANNEL_SMOOTH_PROFILE)),--channel-smooth-profile "$(QWEN25_ACTIVE_CHANNEL_SMOOTH_PROFILE)") \
 			$(if $(strip $(QWEN25_OUTPUT_RECONSTRUCTION_PROFILE)),--output-reconstruction-profile "$(QWEN25_OUTPUT_RECONSTRUCTION_PROFILE)") \
 			--output "$@"
@@ -391,10 +394,12 @@ qwen25-awq-cpu-package: $(QWEN25_PACKAGE)
 ifneq ($(abspath $(QWEN25_MQR4_PACKAGE)),$(abspath $(QWEN25_PACKAGE)))
 $(QWEN25_MQR4_PACKAGE): compiler/examples/qwen3_int8/export_awq_cpu_package.py \
 		$(QWEN25_NPU_COMPOSITION)/composition.json \
+		$(QWEN25_LM_HEAD_SCALE_CORRECTION) \
 		$(QWEN25_AWQ_CHECKPOINT)/model.safetensors
 	$(MAKE) qwen25-awq-cpu-package \
 		QWEN25_PACKAGE="$@" \
-		QWEN25_QUANT_PROFILE="$(QWEN25_MQR4_QUANT_PROFILE)"
+		QWEN25_QUANT_PROFILE="$(QWEN25_MQR4_QUANT_PROFILE)" \
+		QWEN25_LM_HEAD_SCALE_CORRECTION="$(QWEN25_LM_HEAD_SCALE_CORRECTION)"
 endif
 
 $(QWEN25_FLOAT_CPU_PACKAGE): \
