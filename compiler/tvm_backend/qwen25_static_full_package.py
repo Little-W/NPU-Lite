@@ -51,6 +51,7 @@ REUSABLE_DESCRIPTOR_BYTES = 256
 FLAG_ONLINE_SOFTMAX_PV = 1 << 3
 CONTEXT_META_FIELD = 53
 ONLINE_SOFTMAX_PV_FIELD = 49
+INT16_DTYPE_CODE = 3
 CONTEXT_PATCH_MAGIC = 0x00C025A7
 CONTEXT_PATCH_MARKER = 0x02
 
@@ -123,7 +124,9 @@ def validate_reusable_command_image(command_image: bytes) -> dict[str, int]:
         )
     patch_count = 0
     online_count = 0
-    for offset in range(0, len(command_image), 16):
+    command_count = len(command_image) // 16
+    for command_index in range(command_count):
+        offset = command_index * 16
         low, high = struct.unpack_from("<QQ", command_image, offset)
         field = (high >> 58) & 0x3F
         if field == CONTEXT_META_FIELD:
@@ -160,6 +163,27 @@ def validate_reusable_command_image(command_image: bytes) -> dict[str, int]:
                 raise Qwen25StaticFullPackageError(
                     f"reusable command {offset // 16} has malformed CONTEXT_PATCH fields"
                 )
+            if target == 2:
+                # target=2 patches only the packed valid-length metadata of
+                # the immediately following INT16 ONLINE_SOFTMAX_PV command.
+                # Check the real cmd128 header beat here so a package cannot
+                # pass Python/SoC preflight and then be rejected by the RTL
+                # sequencer after a long launch.
+                if command_index + 1 >= command_count:
+                    raise Qwen25StaticFullPackageError(
+                        f"reusable command {offset // 16} online length patch has no successor"
+                    )
+                next_low, next_high = struct.unpack_from(
+                    "<QQ", command_image, offset + 16
+                )
+                if (
+                    ((next_high >> 58) & 0x3F) != ONLINE_SOFTMAX_PV_FIELD
+                    or ((next_high >> 16) & 0x3) != INT16_DTYPE_CODE
+                    or (next_low & 0x1) == 0
+                ):
+                    raise Qwen25StaticFullPackageError(
+                        f"reusable command {offset // 16} online length patch must precede INT16 ONLINE_SOFTMAX_PV"
+                    )
             patch_count += 1
         elif field == ONLINE_SOFTMAX_PV_FIELD:
             online_count += 1

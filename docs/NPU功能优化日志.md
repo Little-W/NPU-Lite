@@ -5050,3 +5050,14 @@ CONTEXT_PATCH(online_valid_length) → ONLINE_SOFTMAX_PV` 排列，尾块长度�
 AREF/尾长度 patch、`-32767..-127` 的相对位置偏移和 15-bit 环 mask。它是生成真实
 Q25FUL2 全层图的必要中间表示，尚未等价于 Q/K/V、24 层 block、LM head 已完成的 SoC
 数值验收。
+
+### 2026-09-15：CModel 补齐在线尾长度 patch 辅助接口
+
+CModel 的 sequencer metadata helper 新增 `NPU_CONTEXT_PATCH_TARGET_ONLINE_VALID_LENGTH`
+和 `npu_program_context_patch_apply_valid_length()`。该接口严格要求后继命令为 INT16
+`ONLINE_SOFTMAX_PV`，按 `valid_tokens + position_bias` 写入 `[8:1]`，满块使用零哨兵，
+非法 dtype/opcode 或非正有效长度直接报错。这样 assembler、RTL sequencer 与 CModel 的
+尾块编码可以用同一组边界向量回归，而不是只有 SoC RTL 具备 target-2 语义。
+
+CModel `make -C cmodel test` 现为 44 项、0 failures；该接口仍是命令级合同验证，不代表
+真实 Q25FUL2 全层图已经生成。

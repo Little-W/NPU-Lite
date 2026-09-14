@@ -45,6 +45,7 @@ Q25FUL2_DESCRIPTOR_KV_RING = 1 << 1
 Q25FUL2_DESCRIPTOR_ONLINE = 1 << 2
 Q25FUL2_CONTEXT_META_FIELD = 53
 Q25FUL2_ONLINE_SOFTMAX_PV_FIELD = 49
+Q25FUL2_INT16_DTYPE_CODE = 3
 Q25FUL2_CONTEXT_PATCH_MAGIC = 0x00C025A7
 HARDWARE_CONTEXT_MAX_TOKENS = 262_144
 DEFAULT_CONTEXT_TOKENS = 32_768
@@ -163,11 +164,9 @@ def inspect_q25ful1_details(path: Path) -> dict[str, int]:
         raise SocChatError("Q25FUL2 descriptor does not describe a reusable command graph")
     patch_count = 0
     online_count = 0
-    for offset in range(
-        int(descriptor_command_offset),
-        int(descriptor_command_offset + descriptor_command_bytes),
-        16,
-    ):
+    command_count_int = int(descriptor_command_bytes // 16)
+    for command_index in range(command_count_int):
+        offset = int(descriptor_command_offset) + command_index * 16
         low, high = struct.unpack_from("<QQ", raw, offset)
         field = (high >> 58) & 0x3F
         if field == Q25FUL2_ONLINE_SOFTMAX_PV_FIELD:
@@ -192,6 +191,20 @@ def inspect_q25ful1_details(path: Path) -> dict[str, int]:
                     or ((low >> 48) == 0 and (high & 0x3) != 2)
                 ):
                     raise SocChatError("Q25FUL2 command graph has malformed CONTEXT_PATCH")
+                if (high & 0x3) == 2:
+                    if command_index + 1 >= command_count_int:
+                        raise SocChatError(
+                            "Q25FUL2 online length patch has no successor command"
+                        )
+                    next_low, next_high = struct.unpack_from("<QQ", raw, offset + 16)
+                    if (
+                        ((next_high >> 58) & 0x3F) != Q25FUL2_ONLINE_SOFTMAX_PV_FIELD
+                        or ((next_high >> 16) & 0x3) != Q25FUL2_INT16_DTYPE_CODE
+                        or (next_low & 0x1) == 0
+                    ):
+                        raise SocChatError(
+                            "Q25FUL2 online length patch must precede INT16 ONLINE_SOFTMAX_PV"
+                        )
                 patch_count += 1
             else:
                 raise SocChatError("Q25FUL2 command graph has unknown context metadata")

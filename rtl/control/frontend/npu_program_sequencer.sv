@@ -305,7 +305,10 @@ module npu_program_sequencer #(
       npu_cmd_opcode(command_buffer_q[buffer_read_ptr_q]) ==
       NPU_OPCODE_ONLINE_SOFTMAX_PV_I;
     patch_next_online_int16 = patch_next_is_online &&
-      (command_buffer_q[buffer_read_ptr_q][17:16] == NPU_DTYPE_INT16) &&
+      // cmd128 stores the header dtype in bits [81:80] (the upper 64-bit
+      // beat's [17:16]).  Bits [17:16] of the complete command are part of
+      // the 80-bit payload and must not be used for this check.
+      (command_buffer_q[buffer_read_ptr_q][81:80] == NPU_DTYPE_INT16) &&
       command_buffer_q[buffer_read_ptr_q][1];
     patched_command_low = command_buffer_q[buffer_read_ptr_q][63:0];
     patched_command_high = command_buffer_q[buffer_read_ptr_q][127:64];

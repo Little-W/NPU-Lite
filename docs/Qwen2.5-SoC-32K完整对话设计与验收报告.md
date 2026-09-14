@@ -222,3 +222,16 @@ ONLINE_SOFTMAX_PV
 mask 错当成通用 modulo。当前计划已经有 256 分块的结构测试，但还没有接入
 `qwen25_static_full_token.py` 的 Q/K/V、RoPE、24 层 MLP 和 LM head 生成链路，因此
 真实 Q25FUL2 包和 SoC 32K 数值/语义验收仍未完成。
+
+## 2026-09-15：尾长度 patch 的跨实现字段校准
+
+对 `online_valid_length` 的后继命令检查已在 RTL、CModel、SoC 前端和包校验器统一。关键
+字段是完整 cmd128 的高 64 位 `[17:16]`，对应总线位 `[81:80]`；此前 RTL 误读完整命令的
+`[17:16]`，实际检查了低拍 payload，可能把错误 dtype 的在线命令放行或把合法 INT16
+命令拒绝。现在 target=2 只允许紧邻的 INT16 `ONLINE_SOFTMAX_PV`，且要求其有效长度元数据
+使能位为 1。RTL program-sequencer、Python assembler/package validator、SoC 32K preflight
+和 CModel helper 使用同一编码。
+
+本轮回归结果：Python assembler/ABI/32K planner/SoC 前端共 89 项通过，CModel 为 44 项、0
+failures，RTL program-sequencer Verilator 测试通过（`window=4 commands=1032 id_wraps=1`）。
+这项修复证明命令级尾块合同一致，但仍不等于真实 Q25FUL2 全层图或 SoC 32K 数值验收完成。

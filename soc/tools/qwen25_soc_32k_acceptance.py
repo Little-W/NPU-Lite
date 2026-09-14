@@ -33,6 +33,7 @@ DESCRIPTOR_KV_RING = 1 << 1
 DESCRIPTOR_ONLINE = 1 << 2
 CONTEXT_META_FIELD = 53
 ONLINE_SOFTMAX_PV_FIELD = 49
+INT16_DTYPE_CODE = 3
 CONTEXT_PATCH_MAGIC = 0x00C025A7
 
 
@@ -116,9 +117,9 @@ def _package_info(path: Path) -> dict[str, Any]:
             ):
                 patch_count = 0
                 online_count = 0
-                for offset in range(
-                    int(descriptor_command_offset), int(command_end), 16
-                ):
+                command_count = int(descriptor_command_bytes // 16)
+                for command_index in range(command_count):
+                    offset = int(descriptor_command_offset) + command_index * 16
                     low, high = struct.unpack_from("<QQ", raw, offset)
                     field = (high >> 58) & 0x3F
                     if field == CONTEXT_META_FIELD:
@@ -143,6 +144,18 @@ def _package_info(path: Path) -> dict[str, Any]:
                                 or (stride_bytes == 0 and (high & 0x3) != 2)
                             ):
                                 break
+                            if (high & 0x3) == 2:
+                                if command_index + 1 >= command_count:
+                                    break
+                                next_low, next_high = struct.unpack_from(
+                                    "<QQ", raw, offset + 16
+                                )
+                                if (
+                                    ((next_high >> 58) & 0x3F) != ONLINE_SOFTMAX_PV_FIELD
+                                    or ((next_high >> 16) & 0x3) != INT16_DTYPE_CODE
+                                    or (next_low & 0x1) == 0
+                                ):
+                                    break
                             patch_count += 1
                     elif field == ONLINE_SOFTMAX_PV_FIELD:
                         online_count += 1
