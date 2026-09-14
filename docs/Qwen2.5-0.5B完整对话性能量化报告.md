@@ -203,3 +203,28 @@ cycles，结束后必须检查 `SOC_QWEN25_FULL_PASS` 和输出 token `21467`，
 RMSNorm、残差、Attention/Softmax 和 SwiGLU 尚未通过 Complex SIMD 指令图执行；因此它可用于
 量化数值和 MQR4 周期验证，但不能作为“全模型已硬件化”的证据。当前 SoC 单 position 图的
 `position_count=1` 限制也必须在多 position 量化图完成后解除，不能用复制包头的方式绕过门禁。
+
+## 10 v26 SoC DDR 数值图最终结果（2026-09-14）
+
+后台任务已完成并产生 `SOC_QWEN25_FULL_PASS`。输入 token `151644` 的输出 token 为
+`21467`，与 CModel 期望值一致；`81,405` 条命令全部接受，完整 24 层单 position 图在
+DDR timing 模型下通过。最终日志：
+`.work/logs/qwen25_soc_v26_l1fix_numeric_background_20260914_1819.log`。
+
+有效 token 区间为 `51,337,681` cycles，因此 100 MHz 等效吞吐为 `1.9479 token/s`，距离
+2.1 token/s 目标还差 `3,718,633` cycles（约 7.25%）。计数器如下：
+
+| 指标 | 结果 |
+| --- | ---: |
+| DMA active | 44,331,649 cycles（86.35%） |
+| Matrix active | 38,858,207 cycles（75.69%） |
+| MIF busy | 35,454,309 cycles（69.06%） |
+| MIF request idle | 15,779,562 cycles（30.74%） |
+| PE active / available | 26,834,944 / 27,157,504（98.81%） |
+| DMA-Matrix overlap | 35,010,552 cycles（68.20%） |
+| DDR read | 265,521,040 bytes，160,574 requests |
+| 有效 DDR 读带宽 | 约 517.2 MB/s（64-bit、100 MHz 折算） |
+
+PE 利用率已经接近目标，主要缺口是 DDR 请求间空洞和 DMA/MIF 调度；下一步应合并连续
+权重请求、提前填充 descriptor，并让下一窗口预取与当前写回保持全双工。该结果仍只覆盖
+`position_count=1`，不能替代多 position KV cache 和三轮中文 SoC 对话验收。
