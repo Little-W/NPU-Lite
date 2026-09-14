@@ -890,6 +890,38 @@ lookahead、请求合并和读写全双工重叠回收约 `0.22%`，不应削减
 `position`、`valid_tokens` 和环形 `kv_slot`。该镜像**只用于 SoC 调度/KV/UART 边界测试**：
 所有位置复用 position-0 command image，不能用于质量、长对话语义或发布验收。
 
+### 10.33  SoC 1.95 token/s 基线重建与多 position 后台测试
+
+为避免把未通过 A/B 的第二级预取实验混入性能基线，已恢复
+`npu_dma_*`、`npu_axi_mif_master.sv` 和 `npu_mif_arbiter.sv` 到已验证的单级
+lookahead 提交 `21daaa0`。在同一 v43 一位置包上进行 2 M-cycle 局部对照时，旧基线的
+`mif_active=1,240,125`、`mif_inter_request_idle=723,750`；第二级预取版本为
+`1,231,405` 和 `732,469`。后者虽然将 `dma_l1_stalls` 从 `21,618` 降到 `18,899`，
+却使 MIF 有效周期减少 `8,720`，因此判定为负优化并不进入主线。
+
+按恢复后的 RTL 在远端重新构建了带 DDR timing 和 MIF telemetry 的交互仿真器：
+`.work/soc_qwen25_interactive_obj_baseline_20260914/Vtb_npu_rv64_soc_chat`。编译使用
+Verilator `-O3`、`-j 32`、`--threads 2`，C++ 使用 `-O3 -march=native -mtune=native`
+及 LTO；构建墙钟约 28 s。完整 v26 SoC 数值基线仍为 `51,396,817 cycles/token`，即
+`1.945646 token/s`，距 `1.95 token/s` 门槛只差 `114,766 cycles`（`0.2233%`）。
+
+已在远端启动 4-position、DDR timing、KV ring 和 UART 交互链路测试：
+
+```sh
+cd /media/proj_tmp/Transformer_NPU
+printf 'T 1 4 151644 151644 151644 151644\nX\n' | \
+  NPU_SOC_QWEN25_INTERACTIVE_PACKAGE=.work/qwen2_5_0_5b_int4/qwen25_static_numeric_test_multiposition_1024.bin \
+  NPU_SOC_MAX_CYCLES=400000000 NPU_SOC_PROGRESS_CYCLES=10000000 \
+  .work/soc_qwen25_interactive_obj_baseline_20260914/Vtb_npu_rv64_soc_chat \
+  > .work/logs/qwen25_soc_multiposition_4token_baseline_20260914.log 2>&1
+```
+
+后台日志为 `.work/logs/qwen25_soc_multiposition_4token_baseline_20260914.log`，远端
+作业 PID 为 `2675351`（仿真子进程 `2675353`）。日志已经通过 READY、TURN_BEGIN 和
+第一个 INPUT_READY，说明多 position 交互协议和 DDR 模型已启动；每个位置执行一份完整
+图，预计耗时较长。该镜像仍是重复 position-0 command 的**机械边界测试**，只能用于观察
+KV 位置递增、DMA/Matrix/Complex 计数和 UART 握手，不能作为生成质量或长对话语义结论。
+
 远端 DDR timing 测试命令为：
 
 ```sh
