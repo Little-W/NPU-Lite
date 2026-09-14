@@ -14,6 +14,11 @@ extern "C" {
 #define QWEN25_FULL_POSITION_RECORD_BYTES UINT32_C(64)
 #define QWEN25_FULL_HARDWARE_CONTEXT_MAX_TOKENS UINT32_C(262144)
 #define QWEN25_FULL_DEFAULT_CONTEXT_TOKENS UINT32_C(32768)
+#define QWEN25_FULL_FLAG_POSITION_SPECIALIZED UINT32_C(1)
+#define QWEN25_FULL_FLAG_KV_RING UINT32_C(2)
+/* Reserved for a future descriptor-patched Q25FUL2 image.  Q25FUL1 does not
+ * accept this bit because its position table remains the execution source. */
+#define QWEN25_FULL_FLAG_REUSABLE_CONTEXT UINT32_C(4)
 
 typedef struct {
     uint64_t magic;

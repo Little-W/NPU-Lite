@@ -4908,3 +4908,18 @@ RTL 仅增加一个 `ST_QACT_LUT_PRELOAD` 配置阶段。最初实现把响应�
 完成，使用 `-O3` 生成交互裸机 ITCM/DTCM 镜像，ELF 段地址检查通过。此次变更只解决构建
 工具链选择，不改变 32K 位置程序的硬件限制；当前 Q25FUL1 仍需可复用位置程序和分块
 Attention 才能执行完整 32K 会话。
+
+## 2026-09-14：32K 上下文合同与 SoC fail-closed 检查
+
+- 新增 `compiler/tvm_backend/qwen25_32k_context.py`，统一计算 24 层、512 B/token 的
+  KV 环、128-token/64 KiB 分块、1 MiB L1 中的 64 KiB 历史缓存和 320 B 在线状态；
+  环回绕以及 16 MiB 地址窗口边界会自动拆分，容量检查覆盖 256K 硬件上限和 4 GiB
+  总地址空间。
+- `qwen25_static_vertical_slice.kv_history_dma_plan()` 改用这份合同，32K 位置可得到
+  256 个分块，环回绕时不会产生跨物理环槽的 DMA。
+- UART 前端增加 Q25FUL1 position-specialized 能力检查。请求超过包内 position
+  program 数时立即报错，不再把 `kv_capacity_tokens=32768` 误认为已经具备 32K 执行
+  能力；未来可复用包的 flag 保留但当前 Q25FUL1 不设置。
+- 5 项上下文合同、13 项 vertical slice、10 项前端和既有 full package/prompt/runtime
+  回归全部通过。详细设计、当前 SoC 缺口和后续 Q25FUL2/RTL 工作见
+  `docs/Qwen2.5-SoC-32K完整对话设计与验收报告.md`。

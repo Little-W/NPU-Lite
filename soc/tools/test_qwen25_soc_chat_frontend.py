@@ -13,6 +13,7 @@ from soc.tools.qwen25_soc_chat_frontend import (
     inspect_q25ful1,
     inspect_q25ful1_details,
     turn_generation_limit,
+    validate_requested_context,
 )
 
 
@@ -86,10 +87,10 @@ class ConversationStateTest(unittest.TestCase):
             package.write_bytes(
                 struct.pack("<8s6I", b"Q25FUL1\0", 1, 256, 64, 32, 0, 32768)
             )
-            self.assertEqual(
-                inspect_q25ful1_details(package),
-                {"position_count": 32, "kv_capacity_tokens": 32768},
-            )
+            details = inspect_q25ful1_details(package)
+            self.assertEqual(details["position_count"], 32)
+            self.assertEqual(details["kv_capacity_tokens"], 32768)
+            self.assertEqual(details["reusable_context"], 0)
 
     def test_package_preflight_rejects_more_than_256k_positions(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -99,6 +100,14 @@ class ConversationStateTest(unittest.TestCase):
             )
             with self.assertRaisesRegex(SocChatError, "exceeds 262144"):
                 inspect_q25ful1(package)
+
+    def test_context_request_rejects_32k_on_position_specialized_image(self):
+        with self.assertRaisesRegex(SocChatError, "position-specialized"):
+            validate_requested_context(
+                {"position_count": 1024, "kv_capacity_tokens": 32768,
+                 "reusable_context": 0},
+                32768,
+            )
 
 
 if __name__ == "__main__":

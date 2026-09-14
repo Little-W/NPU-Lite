@@ -25,6 +25,7 @@ import numpy as np
 from safetensors import safe_open
 
 from compiler.traditional import integer_requant, npu_assembler
+from compiler.tvm_backend import qwen25_32k_context as context_contract
 
 
 FORMAT = "transformer_npu.qwen25_static_qkv_vertical_slice.v1"
@@ -333,30 +334,24 @@ def kv_history_dma_plan(
     sum and 64-lane numerator, so PV never reloads the same K/V bytes.
     """
 
-    if (
-        position < 0
-        or capacity <= 0
-        or capacity > QWEN25_HARDWARE_CONTEXT_MAX_TOKENS
-        or position >= capacity
-    ):
-        raise Qwen25VerticalSliceError("KV history position is outside the ring")
+    if position < 0 or capacity <= 0 or capacity > QWEN25_HARDWARE_CONTEXT_MAX_TOKENS:
+        raise Qwen25VerticalSliceError("KV history position or capacity is invalid")
     if not 0 <= layer < QWEN25_LAYERS:
         raise Qwen25VerticalSliceError("KV history layer is outside the decoder")
     if ATTENTION_KV_HISTORY_BYTES % (2 * KV_RECORD_BYTES):
         raise Qwen25VerticalSliceError("KV history L1 arena is not record aligned")
-    context_length = position + 1
-    token_bytes = 2 * KV_RECORD_BYTES
-    resident_tokens = ATTENTION_KV_HISTORY_BYTES // token_bytes
-    layer_base = layer * capacity * token_bytes
-    if context_length <= resident_tokens:
-        return (("resident", layer_base, context_length * token_bytes),)
-    chunks = tuple(
-        (start, min(resident_tokens, context_length - start))
-        for start in range(0, context_length, resident_tokens)
-    )
+    try:
+        plan = context_contract.plan_context(position, capacity, layer=layer)
+    except context_contract.Qwen25ContextPlanError as error:
+        raise Qwen25VerticalSliceError(str(error)) from error
+    resident_limit = ATTENTION_KV_HISTORY_BYTES
     return tuple(
-        ("online", layer_base + start * token_bytes, count * token_bytes)
-        for start, count in chunks
+        (
+            "resident" if chunk.byte_count <= resident_limit and len(plan.chunks) == 1 else "online",
+            chunk.ddr_offset,
+            chunk.byte_count,
+        )
+        for chunk in plan.chunks
     )
 
 

@@ -125,8 +125,9 @@ class Qwen25StaticVerticalSliceTests(unittest.TestCase):
             long_plan[7], ("online", (23 * 1129 + 896) * token_bytes, 128 * token_bytes)
         )
         self.assertTrue(all(item[2] <= 128 * token_bytes for item in long_plan))
-        with self.assertRaises(Qwen25VerticalSliceError):
-            kv_history_dma_plan(1129, 1129, layer=0)
+        wrapped = kv_history_dma_plan(1129, 1129, layer=0)
+        self.assertEqual(wrapped[0], ("online", token_bytes, 128 * token_bytes))
+        self.assertEqual(wrapped[-1], ("online", 0, token_bytes))
 
     def test_256k_hardware_context_streams_through_8bit_kv_windows(self) -> None:
         capacity = 262144
@@ -139,6 +140,13 @@ class Qwen25StaticVerticalSliceTests(unittest.TestCase):
         self.assertLess(plan[-1][1] + plan[-1][2], 1 << 32)
         with self.assertRaises(Qwen25VerticalSliceError):
             kv_history_dma_plan(0, capacity + 1, layer=0)
+
+    def test_32k_context_uses_128_token_stream_chunks(self) -> None:
+        plan = kv_history_dma_plan(32767, 32768, layer=23)
+        self.assertEqual(len(plan), 256)
+        self.assertEqual(plan[0], ("online", 23 * (1 << 24), 64 * 1024))
+        self.assertEqual(plan[-1][1], 23 * (1 << 24) + (32768 - 128) * 512)
+        self.assertTrue(all(item[2] == 64 * 1024 for item in plan))
 
     def test_tiled_attention_dependencies_and_dma_lower_bound(self) -> None:
         resident = tiled_attention_schedule(16, 1129, layer=3)
@@ -171,6 +179,17 @@ class Qwen25StaticVerticalSliceTests(unittest.TestCase):
         weights = np.exp(scores - scores.max())
         expected = weights @ values / weights.sum()
         np.testing.assert_allclose(actual, expected, rtol=0.0, atol=1e-13)
+
+    def test_online_softmax_pv_32k_chunk_contract(self) -> None:
+        rng = np.random.default_rng(20260914)
+        scores = rng.normal(0.0, 2.0, size=32768)
+        values = rng.normal(0.0, 1.0, size=(32768, 64))
+        score_chunks = [scores[start:start + 128] for start in range(0, 32768, 128)]
+        value_chunks = [values[start:start + 128] for start in range(0, 32768, 128)]
+        actual = online_softmax_pv_reference(score_chunks, value_chunks)
+        weights = np.exp(scores - scores.max())
+        expected = weights @ values / weights.sum()
+        np.testing.assert_allclose(actual, expected, rtol=0.0, atol=2e-12)
 
     def test_slice_removes_activation_replay_and_compiles(self) -> None:
         document = build_document(_minimal_q_projection())
@@ -243,14 +262,14 @@ class Qwen25StaticVerticalSliceTests(unittest.TestCase):
         position_zero = struct.unpack("<64h", _rope_coefficient_record(0, 1.0e6))
         self.assertEqual(position_zero[:32], (32767,) * 32)
         self.assertEqual(position_zero[32:], (0,) * 32)
-        with self.assertRaisesRegex(Qwen25VerticalSliceError, "16 MiB"):
-            build_document(
-                *documents,
-                projection_segments=segments,
-                constants_parameter_bytes=1024,
-                position=0,
-                kv_capacity=4096,
-            )
+        larger_ring = build_document(
+            *documents,
+            projection_segments=segments,
+            constants_parameter_bytes=1024,
+            position=0,
+            kv_capacity=4096,
+        )
+        self.assertEqual(larger_ring["metadata"]["kv_capacity"], 4096)
 
     def test_wide_residual_history_is_one_layer_major_dma_copy(self) -> None:
         documents = (

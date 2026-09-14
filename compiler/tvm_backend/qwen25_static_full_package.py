@@ -38,6 +38,9 @@ POSITION_RECORD = struct.Struct("<IIQIIQ32s")
 
 FLAG_POSITION_SPECIALIZED = 1 << 0
 FLAG_KV_RING = 1 << 1
+# Reserved for a future reusable command graph.  Q25FUL1 intentionally never
+# sets it; the current runtime still fetches one command range per position.
+FLAG_REUSABLE_CONTEXT = 1 << 2
 
 REQUIRED_NPU_OPERATORS = frozenset(
     {

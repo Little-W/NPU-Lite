@@ -33,6 +33,9 @@ ERROR_PREFIXES = (
 TOKEN_RE = re.compile(r"(?:^| )token=(\d+)(?: |$)")
 INTEGER_FIELD_RE = re.compile(r"\b([a-z_]+)=(\d+)\b")
 Q25FUL1_MAGIC = b"Q25FUL1\0"
+Q25FUL1_FLAG_POSITION_SPECIALIZED = 1 << 0
+Q25FUL1_FLAG_KV_RING = 1 << 1
+Q25FUL1_FLAG_REUSABLE_CONTEXT = 1 << 2
 HARDWARE_CONTEXT_MAX_TOKENS = 262_144
 DEFAULT_CONTEXT_TOKENS = 32_768
 
@@ -57,10 +60,9 @@ def turn_generation_limit(
 
 def inspect_q25ful1_details(path: Path) -> dict[str, int]:
     with path.open("rb") as stream:
-        header = stream.read(32)
-    if len(header) != 24:
-        if len(header) < 24:
-            raise SocChatError(f"Q25FUL1 header is truncated: {path}")
+        header = stream.read(256)
+    if len(header) < 24:
+        raise SocChatError(f"Q25FUL1 header is truncated: {path}")
     magic, version, header_bytes, record_bytes, position_count = struct.unpack(
         "<8s4I", header[:24]
     )
@@ -80,10 +82,7 @@ def inspect_q25ful1_details(path: Path) -> dict[str, int]:
         raise SocChatError(
             f"package position count exceeds {HARDWARE_CONTEXT_MAX_TOKENS}"
         )
-    kv_capacity = (
-        struct.unpack_from("<I", header, 28)[0]
-        if len(header) >= 32 else position_count
-    )
+    kv_capacity = struct.unpack_from("<I", header, 28)[0] if len(header) >= 32 else position_count
     if not 1 <= kv_capacity <= HARDWARE_CONTEXT_MAX_TOKENS:
         raise SocChatError(
             f"package KV capacity exceeds {HARDWARE_CONTEXT_MAX_TOKENS}"
@@ -91,11 +90,35 @@ def inspect_q25ful1_details(path: Path) -> dict[str, int]:
     return {
         "position_count": position_count,
         "kv_capacity_tokens": kv_capacity,
+        "flags": struct.unpack_from("<I", header, 64)[0] if len(header) >= 68 else 0,
+        "reusable_context": int(
+            len(header) >= 68
+            and bool(struct.unpack_from("<I", header, 64)[0] & Q25FUL1_FLAG_REUSABLE_CONTEXT)
+        ),
     }
 
 
 def inspect_q25ful1(path: Path) -> int:
     return inspect_q25ful1_details(path)["position_count"]
+
+
+def validate_requested_context(package_details: dict[str, int], requested: int) -> None:
+    """Reject requests that exceed the executable graph advertised by Q25FUL1."""
+
+    package_positions = package_details["position_count"]
+    if requested <= package_positions:
+        return
+    if package_details.get("reusable_context", 0) == 0:
+        raise SocChatError(
+            "Q25FUL1 is position-specialized and contains only "
+            f"{package_positions} executable positions; requested {requested}. "
+            "A reusable context graph and runtime descriptor patching are "
+            "required for 32K sessions."
+        )
+    raise SocChatError(
+        "Q25FUL1 advertises reusable context, but this Q25FUL1 runtime does "
+        "not implement the reusable command graph"
+    )
 
 
 @dataclass
@@ -288,6 +311,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             raise SocChatError(f"{label} is missing: {path}")
     package_details = inspect_q25ful1_details(args.package)
     package_positions = package_details["position_count"]
+    validate_requested_context(package_details, args.max_context_tokens)
 
     from transformers import AutoTokenizer
 

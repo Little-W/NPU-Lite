@@ -1,0 +1,106 @@
+# Qwen2.5 SoC 32K 完整对话设计与验收报告
+
+日期：2026-09-14
+
+## 目标
+
+Qwen2.5-0.5B SoC 对话程序需要支持最多 32,768 个历史 token，并允许继续生成新
+token。验收必须同时覆盖：
+
+- KV 环地址、回绕和分块边界正确；
+- 编译器、Q25FUL1 驱动和 UART 终端不会把较短的程序包误当成 32K 可运行；
+- 每层 Attention 的数值结果、长对话记忆和事实一致性正确；
+- DDR 时序模型下统计完整 token 的周期、DDR 利用率和 PE 利用率。
+
+## 已固化的内存合同
+
+Qwen2.5 的两个 KV head、64 维 head 和 INT16 K/V 记录组成一个 token 的 512 字节
+层内记录：
+
+\[
+  B_{token}=2\;\text{(K,V)}\times2\;\text{(head)}
+  \times64\;\text{(dimension)}\times2\;\text{(INT16 bytes)}=512\ \text{B}.
+\]
+
+因此单层 32K KV 环需要 16 MiB，24 层合计 384 MiB。硬件的 256 个 16 MiB 地址
+窗口可容纳最多 256K token 的 24 层环。L1BUF 为 1 MiB，其中
+`0xF0000..0xFFFFF` 的 64 KiB 用作历史分块缓存，一次可容纳 128 个 token；
+在线 Softmax/PV 状态占 320 字节，包含运行最大值、归一化和 64 路分子累加。
+
+新增 `compiler/tvm_backend/qwen25_32k_context.py` 统一产生这份合同：
+
+- 每个 DMA 分块最多 128 token、64 KiB；
+- 逻辑历史区间为 `[position + 1 - valid_tokens, position]`；
+- 写槽为 `position % capacity_tokens`；
+- 分块遇到 KV 环回绕或 16 MiB 窗口边界时自动拆开；
+- 对位置、容量、记录对齐、L1 边界和 4 GiB 窗口总量执行检查。
+
+`qwen25_static_vertical_slice.kv_history_dma_plan()` 已改为使用同一实现，避免编译器
+的 DMA 计划和后续硬件合同出现两套计算方式。
+
+## 已完成的保护和测试
+
+Q25FUL1 前端现在读取 header 的 flags 和独立 KV 容量。请求的上下文超过
+`position_count` 时，位置专用 Q25FUL1 会在启动仿真前报错，并明确提示需要可复用
+命令图和运行时描述符更新；不会再静默把 32K 请求缩短为包内位置数。当前
+`FLAG_REUSABLE_CONTEXT` 仅作为未来包格式的保留位，现有 Q25FUL1 不会设置它。
+
+裸机 runtime 同样保留严格的 Q25FUL1 flags 检查。容量参数可以写到 262,144，但
+它不等于已经拥有 262,144 个可执行位置程序。
+
+本机回归结果：
+
+```text
+python3 -m unittest compiler.tests.test_qwen25_32k_context
+..... OK
+
+python3 -m unittest compiler.tests.test_qwen25_static_vertical_slice
+............. OK
+
+python3 -m unittest soc.tools.test_qwen25_soc_chat_frontend
+.......... OK
+
+python3 -m unittest compiler.tests.test_qwen25_static_full_package
+..... OK
+python3 -m unittest compiler.tests.test_qwen25_static_full_prompt
+.... OK
+python3 -m unittest compiler.tests.test_qwen25_static_full_runtime
+. OK
+```
+
+结构测试覆盖 32K 位置的 256 个分块、256K 环容量、环回绕拆分、在线 Softmax 32K 分块
+递推和非法容量拒绝。
+
+## 当前 SoC 32K 验收结论
+
+**尚未通过完整 32K 对话验收。** 原因是现有执行路径仍有两个明确缺口：
+
+1. Q25FUL1 的 position table 为每个绝对位置保存独立 command range，runtime 的
+   `qwen25_full_run_token()` 也按该表取指令。当前已生成的 Q25FUL1 包仍只有有限的
+   position program；增加 `kv_capacity_tokens` 不会自动增加可执行程序。
+2. 编译器的流式 Attention 仍在超过 32 token 时停止生成旧式 score/PV 图；虽然
+   `ONLINE_SOFTMAX_PV` 已写入 ISA 和 CModel，`npu_complex_controller.sv` 尚未实现
+   该 opcode 的 RTL 数据通路。因此不能把 CModel 的在线递推结果直接宣称为 SoC
+   结果。
+
+所以本轮验收通过的是**32K 地址与分块合同**和**错误请求保护**，不是数值、语义或
+性能验收。当前 Q25FUL1 运行 `--max-context-tokens 32768` 会 fail-closed，这是
+预期行为。
+
+## 完成 32K 所需的下一版设计
+
+1. 定义 Q25FUL2：一份可复用 token command template，位置、有效 token 数、KV 写槽、
+   RoPE 系数和分块描述由运行时寄存器或 256 字节描述符提供；权重、词表和初始 KV
+   仍作为共享 DDR 区段。
+2. 在 Complex RTL 增加 `ONLINE_SOFTMAX_PV` 流处理：每个 128-token 分块连续读取
+   score/V，更新 320 字节状态，最终分块只做一次归一化写回；DMA 可以在前一块计算
+   时准备下一块。
+3. 编译器把 `qwen25_32k_context` 的分块计划降为 Q25FUL2 描述符，并让 RoPE、KV
+   scatter、QK、PV 使用绝对位置和环槽地址；不能重新生成 32K 份完整指令图。
+4. 先用 CModel 对 1、128、1024、4096、32768 token 历史做逐层数值对照，再用 SoC
+   DDR 模型做三轮中文对话、最多 1024 个输出 token 的记忆和事实一致性测试。
+5. 只有 SoC 完整 token 的周期统计、DDR 利用率、PE 利用率和语义输出都通过后，才记录
+   1.95 token/s（以及后续 2.1 token/s）目标结果。
+
+在 Q25FUL2 和 RTL 在线 Softmax/PV 完成前，不生成虚假的 32K SoC 包，也不把容量字段
+扩展当作完整长对话支持。

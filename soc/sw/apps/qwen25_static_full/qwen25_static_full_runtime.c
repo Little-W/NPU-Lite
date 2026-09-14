@@ -138,7 +138,8 @@ uint32_t qwen25_full_session_init(qwen25_full_session_t *session,
         header->kv_head_count == 0u || header->head_dim == 0u ||
         header->kv_element_bytes == 0u || header->kv_token_stride_bytes == 0u ||
         header->total_bytes < QWEN25_FULL_PACKAGE_HEADER_BYTES ||
-        header->flags != (UINT32_C(1) | UINT32_C(2))) {
+        header->flags != (QWEN25_FULL_FLAG_POSITION_SPECIALIZED |
+                          QWEN25_FULL_FLAG_KV_RING)) {
         return QWEN25_FULL_EPACKAGE;
     }
     table_bytes = (uint64_t)header->position_count * header->position_record_bytes;
