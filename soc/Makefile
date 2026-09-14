@@ -80,6 +80,9 @@ QWEN25_FULL_MAX_CYCLES ?= 1000000000000
 QWEN25_FULL_PROGRESS_CYCLES ?= 1000000
 QWEN25_FULL_LOG ?= $(PROJECT_ROOT)/.work/logs/qwen25_soc_full_three_turn.log
 QWEN25_FULL_REPORT ?= $(QWEN25_FULL_LOG).benchmark.json
+QWEN25_32K_PACKAGE ?= $(NPU_SOC_QWEN25_FULL_PACKAGE)
+QWEN25_32K_CONTEXT_TOKENS ?= 32768
+QWEN25_32K_REPORT ?= $(PROJECT_ROOT)/.work/logs/qwen25_soc_32k_preflight.json
 NPU_SOC_QWEN25_NUMERIC_PACKAGE ?= $(PROJECT_ROOT)/.work/qwen2_5_0_5b_int4/qwen25_static_numeric_position0.bin
 QWEN25_NUMERIC_MAX_CYCLES ?= 150000000
 QWEN25_NUMERIC_PROGRESS_CYCLES ?= 1000000
@@ -140,6 +143,7 @@ ALKAID_DEFINES := -DXLEN=64 -DALKAID_RV64=1
 	qwen25-mqr4-fixture qwen25-mqr4-package qwen25-mqr4-software lint-qwen25-mqr4 \
 	sim-qwen25-mqr4-build sim-qwen25-mqr4 \
 	qwen25-full-software qwen25-full-preflight lint-qwen25-full \
+	qwen25-32k-check \
 	sim-qwen25-full-build sim-qwen25-full qwen25-full-report \
 	qwen25-interactive-software lint-qwen25-interactive \
 	sim-qwen25-interactive-build sim-qwen25-interactive \
@@ -443,6 +447,17 @@ qwen25-full-preflight:
 		--package "$(NPU_SOC_QWEN25_FULL_PACKAGE)" \
 		--manifest "$(NPU_SOC_QWEN25_FULL_MANIFEST)" \
 		--oracle-source-log "$(QWEN25_FULL_ORACLE_SOURCE)"
+
+# This is an inexpensive capability gate.  It intentionally does not belong
+# to `check`, because existing Q25FUL1 images are position-specialized and
+# should make the limitation visible instead of making unrelated RTL checks
+# fail.  A nonzero result means a long simulation must not be started.
+qwen25-32k-check:
+	cd $(PROJECT_ROOT) && $(PYTHON) -m soc.tools.qwen25_soc_32k_acceptance \
+		--package "$(QWEN25_32K_PACKAGE)" \
+		--rtl-root "$(PROJECT_ROOT)/rtl" \
+		--requested-context-tokens "$(QWEN25_32K_CONTEXT_TOKENS)" \
+		--report "$(QWEN25_32K_REPORT)"
 
 lint-qwen25-full: qwen25-full-software
 	cd $(PROJECT_ROOT) && $(VERILATOR) $(LINT_COMMON) $(ALKAID_DEFINES) \

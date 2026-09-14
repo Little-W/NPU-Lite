@@ -4923,3 +4923,14 @@ Attention 才能执行完整 32K 会话。
 - 5 项上下文合同、13 项 vertical slice、10 项前端和既有 full package/prompt/runtime
   回归全部通过。详细设计、当前 SoC 缺口和后续 Q25FUL2/RTL 工作见
   `docs/Qwen2.5-SoC-32K完整对话设计与验收报告.md`。
+
+## 2026-09-14：SoC 32K 验收前置门禁
+
+- 新增 `soc/tools/qwen25_soc_32k_acceptance.py` 及单元测试。它在长时间仿真前同时检查
+  Q25FUL2 可复用包、请求上下文容量和 Complex RTL 的 `ONLINE_SOFTMAX_PV` 解码、路由、
+  数据通路；仅有 Q25FUL1 的大量位置程序时仍会拒绝。
+- `soc/Makefile` 新增可选目标 `qwen25-32k-check`，默认写出
+  `.work/logs/qwen25_soc_32k_preflight.json`，不改变原有 `check` 目标。当前工程的结果为
+  “包缺失、RTL 在线 Softmax/PV 未实现”，状态码为 2，避免误启动不能完成的 32K SoC 仿真。
+- 单元测试 4/4 通过；该门禁不宣称 32K 完成，最终仍需 Q25FUL2、RTL 实现和 DDR 模型下的
+  长对话数值、记忆、事实一致性与速度测试。

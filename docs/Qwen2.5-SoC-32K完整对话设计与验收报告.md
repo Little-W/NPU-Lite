@@ -104,3 +104,20 @@ python3 -m unittest compiler.tests.test_qwen25_static_full_runtime
 
 在 Q25FUL2 和 RTL 在线 Softmax/PV 完成前，不生成虚假的 32K SoC 包，也不把容量字段
 扩展当作完整长对话支持。
+
+## 32K 自动前置检查
+
+新增 `soc.tools.qwen25_soc_32k_acceptance`，在启动 Verilator 或 VCS 之前检查包头、可复用
+指令图、KV 容量，以及 Complex RTL 的 `ONLINE_SOFTMAX_PV` 解码、路由和数据通路。当前工程
+执行：
+
+```bash
+python3 -m soc.tools.qwen25_soc_32k_acceptance \
+  --package .work/qwen2_5_0_5b_int4/qwen25_static_full_three_turn.bin \
+  --rtl-root rtl --requested-context-tokens 32768 \
+  --report .work/logs/qwen25_soc_32k_preflight.json
+```
+
+也可使用 `make -C soc qwen25-32k-check`。当前检查结果为未就绪：默认 Q25FUL1 包尚未生成，
+Complex RTL 的在线 Softmax/PV 三部分也都未实现；命令以状态码 2 退出并写出机器可读报告。
+这一步用于阻止无效的长时间仿真，不能替代最终的数值、语义和性能验收。
