@@ -138,3 +138,15 @@ Python ABI 测试和裸机内存测试通过，裸机编译使用 `-O3 -Wall -We
 `ONLINE_SOFTMAX_PV` 的解码、路由和实际计算；前置检查仍会 fail-closed。下一步先完成
 该 RTL 数据通路和真实模型命令段，再执行 1/128/1024/4096/32768 历史长度的逐层对照及
 DDR 长对话测试。
+
+## 2026-09-15：在线 Softmax/PV 接入 Complex RTL
+
+`ONLINE_SOFTMAX_PV` 已从 ABI/门禁推进到 RTL：Complex controller 接受 function=23，
+inline decoder 生成严格的 score、V、state 地址与 INIT/UPDATE/FINAL 模式，engine 完成
+任务选择、L1 请求复用、完成状态和故障地址路由。独立 Verilator 测试覆盖 INIT 与 FINAL，
+在两周期 L1 响应模型下通过（`progress=64`、`sum=0x40000000`），并加入
+`make -C rtl/engines complex-online-softmax-pv` 回归目标。
+
+该结果只证明硬件单元接口和状态更新可运行；Q25FUL2 的真实 Qwen2.5 command graph 仍需
+由编译器生成，当前 full-token 编译器的 Q/K/V/RoPE 和历史访问仍按 position 专用图组织。
+因此 32K DDR SoC 数值、长对话记忆/事实一致性和性能验收继续保持未通过状态。

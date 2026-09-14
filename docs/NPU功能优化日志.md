@@ -4953,3 +4953,19 @@ Attention 才能执行完整 32K 会话。
 - 当前仍未宣称 SoC 32K 完成：Complex RTL 尚未真正解码、路由并执行 `ONLINE_SOFTMAX_PV`，
   因而完整 DDR 长对话仍由前置门禁阻止。下一步必须先接通该 RTL 数据通路，再用真实
   Q25FUL2 模型包进行数值、记忆和速度验收。
+## 2026-09-15：ONLINE_SOFTMAX_PV RTL 数据通路接入
+
+- `npu_complex_controller.sv` 现在识别 Complex function=23，前端
+  `npu_inline_desc_decode.sv` 对 opcode 49 生成 INT32 score/V/state 描述，校验
+  1..128 的 tile、256-byte V 行距、4-byte 输出行距和 INIT/UPDATE/FINAL 模式。
+- 新增 `npu_complex_online_softmax_pv.sv`。它沿用 Complex 的 L1 单请求握手和现有
+  FP32 math/FMA 流水，维护 320-byte 的 `max/sum/numerator[64]` 状态；每个 tile
+  连续读取 score 与 64-lane V，状态更新后再写回，FINAL 只在归一化时输出一次。
+  `npu_complex_engine.sv` 已完成任务、完成状态、故障、L1 请求和进度信号的统一路由，
+  `soc/rtl/filelists/npu_rtl.f` 已纳入正式 SoC 文件表。
+- 新增独立 Verilator 回归 `tb_npu_complex_online_softmax_pv.sv` 及
+  `make -C rtl/engines complex-online-softmax-pv` 目标。INIT/FINAL 两次任务在响应延迟
+  2 周期的 L1 模型下通过，结果为 `progress=64`、状态 `sum=0x40000000`；引擎 lint 和
+  前端 decoder lint 均无错误。
+- 这只证明在线 Softmax/PV 的 RTL 接口与数值状态机可以运行。真实 Q25FUL2 模型命令段、
+  RoPE/KV 动态地址和 32K DDR SoC 长对话仍未验收；不能把独立单元通过等同于完整模型通过。

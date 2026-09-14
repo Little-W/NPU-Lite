@@ -294,6 +294,20 @@ module npu_complex_engine (
   logic [2:0]           dynamic_l1_rsp_status;
   logic                 unused_dynamic_write_intent;
   logic [19:0]          unused_dynamic_write_intent_addr;
+  logic                 online_task_ready, online_done_valid;
+  logic [7:0]           online_done_status;
+  logic [47:0]          online_done_fault_addr;
+  logic [63:0]          online_done_progress;
+  logic                 online_l1_req_valid, online_l1_req_ready;
+  logic                 online_l1_req_write;
+  logic [19:0]          online_l1_req_addr;
+  logic [63:0]          online_l1_req_wdata;
+  logic [7:0]           online_l1_req_wstrb;
+  logic                 online_l1_rsp_valid, online_l1_rsp_ready;
+  logic [63:0]          online_l1_rsp_rdata;
+  logic [2:0]           online_l1_rsp_status;
+  logic                 unused_online_write_intent;
+  logic [19:0]          unused_online_write_intent_addr;
   logic                 dynamic_fma0_req_valid, dynamic_fma0_req_ready;
   logic                 dynamic_fma1_req_valid, dynamic_fma1_req_ready;
   logic [31:0]          dynamic_fma0_req_a, dynamic_fma0_req_b;
@@ -411,6 +425,7 @@ module npu_complex_engine (
   logic                 mac_selected_q;
   logic                 mixed_selected_q, mixed_fp16_q, mixed_add_q;
   logic                 dynamic_selected_q, dynamic_rms_q;
+  logic                 online_selected_q;
   logic                 mixed_convert_only_q, mixed_f2i_only_q;
   logic                 mixed_input_fixed_q, mixed_output_fixed_q;
   logic [4:0]           mixed_input_fraction_bits_q;
@@ -432,6 +447,7 @@ module npu_complex_engine (
   logic [1:0]           launch_dst_dtype_q;
   logic [19:0]          launch_row_stride_q, launch_src1_stride_q;
   logic [8:0]           launch_length_q;
+  logic [1:0]           launch_online_stats_mode_q;
   logic [12:0]          launch_dynamic_length_q;
   logic                 launch_dynamic_source_int8_q;
   logic [5:0]           launch_rows_q;
@@ -454,10 +470,13 @@ module npu_complex_engine (
   logic                 route_reserved_mixed_tail_q;
   logic                 route_src2_stride_zero_q;
   logic                 dynamic_format_q, dynamic_address_q;
+  logic                 online_format_q, online_address_q;
   logic [24:0]          route_src0_end_q, route_src1_end_q, route_dst_end_q;
   logic [24:0]          route_mac_dst_end_q, route_src2_end_q;
   logic [24:0]          route_sum_dst_end_q;
   logic [24:0]          route_argmax_src_end_q, route_argmax_dst_end_q;
+  logic [24:0]          route_online_src0_end_q, route_online_src1_end_q;
+  logic [24:0]          route_online_dst_end_q;
 
   logic [50:0] input_word, ctl_input_word;
   logic [108:0] slow_mem_req_fifo_data;
@@ -598,6 +617,41 @@ module npu_complex_engine (
       {12'd0, route_dynamic_dst_beats, 3'b000};
   wire [24:0] route_rms_dst_data_end =
       {5'd0, route_dst_base[19:0]} + {12'd0, route_dynamic_length};
+
+  // The online attention reduction uses a distinct state record: scores are
+  // packed FP32 values, V is a row-major 64-lane FP32 matrix, and dst points
+  // at the 320-byte running (max,sum,numerator[64]) record.  Keep this route
+  // separate from the generic FP32 streams so the state span is checked
+  // rather than inferred from the score row stride.
+  wire online_opcode = opcode_route_q == NPU_COMPLEX_ONLINE_SOFTMAX_PV;
+  wire [1:0] route_online_stats_mode = desc_route_q[16'h9f * 8 +: 2];
+  wire [24:0] route_online_src0_span =
+      (({16'd0, route_length[8:0]} + 25'd1) >> 1) << 3;
+  wire [24:0] route_online_src0_end =
+      {5'd0, route_src0_base[19:0]} + route_online_src0_span;
+  wire [24:0] route_online_src1_span =
+      {8'd0, route_length[8:0], 8'd0};
+  wire [24:0] route_online_src1_end =
+      {5'd0, route_src1_base[19:0]} + route_online_src1_span;
+  wire [24:0] route_online_dst_end =
+      {5'd0, route_dst_base[19:0]} + 25'd320;
+  wire route_online_reserved_zero =
+      desc_route_q[340 +: 44] == 0 &&
+      desc_route_q[16'h60 * 8 +: 63*8] == 0 &&
+      desc_route_q[16'ha0 * 8 +: 44*8] == 0;
+  wire online_format = online_opcode &&
+      route_numeric_cfg == 32'h0000_108a && route_function == 32'd23 &&
+      route_rows == 32'd1 && route_length >= 32'd1 &&
+      route_length <= 32'd128 && route_valid_length == route_length &&
+      route_src0_stride == (((route_length + 32'd1) >> 1) << 3) &&
+      route_src1_stride == 32'd256 && route_src2_stride == 0 &&
+      route_dst_stride == 32'd4 && route_online_stats_mode <= 2'd2 &&
+      route_online_reserved_zero;
+  wire online_address =
+      route_src0_base[63:20] == 0 && route_src1_base[63:20] == 0 &&
+      route_dst_base[63:20] == 0 && route_src2_base == 0 &&
+      route_aux0_base == 0 && route_src0_base[2:0] == 0 &&
+      route_src1_base[7:0] == 0 && route_dst_base[5:0] == 0;
 
   wire fp32_opcode = opcode_route_q == NPU_COMPLEX_FP32_ADD;
   wire sum_opcode = opcode_route_q == NPU_COMPLEX_FP32_SUM;
@@ -938,9 +992,20 @@ module npu_complex_engine (
       (i2f_opcode || (route_dst_src0_safe && route_dst_src1_safe));
   wire routed_dynamic_desc_valid = dynamic_format_q && dynamic_address_q &&
       route_reserved_common_q && route_reserved_full_tail_q;
+  wire routed_online_desc_valid = online_format_q && online_address_q &&
+      route_online_src0_end_q <= 25'h10_0000 &&
+      route_online_src1_end_q <= 25'h10_0000 &&
+      route_online_dst_end_q <= 25'h10_0000 &&
+      (route_online_src0_end_q <= {5'd0, route_src1_base[19:0]} ||
+       route_online_src1_end_q <= {5'd0, route_src0_base[19:0]}) &&
+      (route_online_src0_end_q <= {5'd0, route_dst_base[19:0]} ||
+       route_online_dst_end_q <= {5'd0, route_src0_base[19:0]}) &&
+      (route_online_src1_end_q <= {5'd0, route_dst_base[19:0]} ||
+       route_online_dst_end_q <= {5'd0, route_src1_base[19:0]});
 
   wire selected_done_valid = dynamic_selected_q
       ? (dynamic_rms_q ? rms_done_valid : dynamic_done_valid) :
+      online_selected_q ? online_done_valid :
       mixed_selected_q ? mixed_done_valid :
       mac_selected_q ? mac_done_valid :
       sum_selected_q ? (sum_fp16_q ? hsum_done_valid : sum_done_valid) :
@@ -949,7 +1014,7 @@ module npu_complex_engine (
   wire selected_done_ready = selected_done_valid && done_ready_i;
   wire slow_task_valid = launch_q && !stream_selected_q &&
       !fp32_selected_q && !sum_selected_q && !mac_selected_q &&
-      !mixed_selected_q && !dynamic_selected_q;
+      !mixed_selected_q && !dynamic_selected_q && !online_selected_q;
   wire stream_task_valid = launch_q && stream_selected_q;
   wire fp32_task_valid = launch_q && fp32_selected_q;
   wire sum_task_valid = launch_q && sum_selected_q && !sum_fp16_q;
@@ -958,6 +1023,7 @@ module npu_complex_engine (
   wire mixed_task_valid = launch_q && mixed_selected_q;
   wire dynamic_task_valid = launch_q && dynamic_selected_q && !dynamic_rms_q;
   wire rms_task_valid = launch_q && dynamic_selected_q && dynamic_rms_q;
+  wire online_task_valid = launch_q && online_selected_q;
   wire slow_task_start = slow_task_valid && slow_task_ready;
   assign stream_task_ready = stream_argmax_q ? argmax_stream_task_ready :
       stream_qact_q ? qact_stream_task_ready :
@@ -979,6 +1045,7 @@ module npu_complex_engine (
       stream_quant_q ? quant_stream_done_progress : rope_stream_done_progress;
   wire launch_ready = dynamic_selected_q
       ? (dynamic_rms_q ? rms_task_ready : dynamic_task_ready) :
+      online_selected_q ? online_task_ready :
       mixed_selected_q ? mixed_task_ready :
       mac_selected_q ? mac_task_ready :
       sum_selected_q ? (sum_fp16_q ? hsum_task_ready : sum_task_ready) :
@@ -989,6 +1056,7 @@ module npu_complex_engine (
   assign done_valid_o = task_active_q && selected_done_valid;
   assign done_status_o = dynamic_selected_q
       ? (dynamic_rms_q ? rms_done_status : dynamic_done_status) :
+      online_selected_q ? online_done_status :
       mixed_selected_q ? mixed_done_status :
       mac_selected_q ? mac_done_status :
       sum_selected_q ? (sum_fp16_q ? hsum_done_status : sum_done_status) :
@@ -996,6 +1064,7 @@ module npu_complex_engine (
       stream_selected_q ? stream_done_status : slow_done_status;
   assign done_fault_addr_o = dynamic_selected_q
       ? (dynamic_rms_q ? rms_done_fault_addr : dynamic_done_fault_addr) :
+      online_selected_q ? online_done_fault_addr :
       mixed_selected_q ? mixed_done_fault_addr :
       mac_selected_q ? mac_done_fault_addr :
       sum_selected_q ? (sum_fp16_q ? hsum_done_fault_addr :
@@ -1004,6 +1073,7 @@ module npu_complex_engine (
       stream_selected_q ? stream_done_fault_addr : slow_done_fault_addr;
   assign done_progress_o = dynamic_selected_q
       ? (dynamic_rms_q ? rms_done_progress : dynamic_done_progress) :
+      online_selected_q ? online_done_progress :
       mixed_selected_q ? mixed_done_progress :
       mac_selected_q ? mac_done_progress :
       sum_selected_q ? (sum_fp16_q ? hsum_done_progress :
@@ -1024,6 +1094,7 @@ module npu_complex_engine (
       mac_selected_q <= 1'b0;
       mixed_selected_q <= 1'b0;
       dynamic_selected_q <= 1'b0;
+      online_selected_q <= 1'b0;
       dynamic_rms_q <= 1'b0;
       mixed_fp16_q <= 1'b0;
       mixed_add_q <= 1'b0;
@@ -1057,6 +1128,7 @@ module npu_complex_engine (
       launch_row_stride_q <= 20'd0;
       launch_src1_stride_q <= 20'd0;
       launch_length_q <= 9'd0;
+      launch_online_stats_mode_q <= 2'd0;
       launch_dynamic_length_q <= 13'd0;
       launch_dynamic_source_int8_q <= 1'b0;
       launch_rows_q <= 6'd0;
@@ -1068,6 +1140,9 @@ module npu_complex_engine (
       route_sum_dst_end_q <= 25'd0;
       route_argmax_src_end_q <= 25'd0;
       route_argmax_dst_end_q <= 25'd0;
+      route_online_src0_end_q <= 25'd0;
+      route_online_src1_end_q <= 25'd0;
+      route_online_dst_end_q <= 25'd0;
     end else begin
       if (task_valid_i && task_ready_o) begin
         task_active_q <= 1'b1;
@@ -1099,6 +1174,8 @@ module npu_complex_engine (
         mixed_address_q <= mixed_address;
         dynamic_format_q <= dynamic_format;
         dynamic_address_q <= dynamic_address;
+        online_format_q <= online_format;
+        online_address_q <= online_address;
         route_reserved_common_q <= route_reserved_common_zero;
         route_reserved_full_tail_q <= route_reserved_full_tail_zero;
         route_reserved_qact_q <= route_reserved_qact_zero;
@@ -1113,6 +1190,9 @@ module npu_complex_engine (
         route_sum_dst_end_q <= route_sum_dst_end;
         route_argmax_src_end_q <= route_argmax_src_end;
         route_argmax_dst_end_q <= route_argmax_dst_end;
+        route_online_src0_end_q <= route_online_src0_end;
+        route_online_src1_end_q <= route_online_src1_end;
+        route_online_dst_end_q <= route_online_dst_end;
       end else begin
         validate_pending_q <= 1'b0;
       end
@@ -1123,6 +1203,7 @@ module npu_complex_engine (
         stream_qact_q <= routed_qact_stream_eligible;
         stream_argmax_q <= routed_argmax_stream_eligible;
         stream_quant_q <= routed_quant_stream_eligible;
+        online_selected_q <= routed_online_desc_valid;
         fp32_selected_q <= 1'b0;
         sum_selected_q <= sum_opcode;
         sum_fp16_q <= sum_opcode && route_mixed_fp16;
@@ -1143,7 +1224,8 @@ module npu_complex_engine (
         launch_desc_valid_q <=
             (routed_qact_stream_eligible ||
              routed_argmax_stream_eligible ||
-             routed_quant_stream_eligible) ? 1'b1 :
+             routed_quant_stream_eligible ||
+             routed_online_desc_valid) ? 1'b1 :
             dynamic_opcode ? routed_dynamic_desc_valid :
             (mixed_fma_opcode || i2f_opcode)
             ? routed_mixed_desc_valid :
@@ -1162,6 +1244,7 @@ module npu_complex_engine (
         launch_qparams_base_q <= route_aux0_base[19:0];
         launch_quant_qparams_base_q <= route_qparams_base[19:0];
         launch_quant_opcode_q <= opcode_route_q;
+        launch_online_stats_mode_q <= route_online_stats_mode;
         launch_src0_dtype_q <= route_src0_dtype;
         launch_src1_dtype_q <= route_src1_dtype;
         launch_dst_dtype_q <= route_dst_dtype;
@@ -1190,6 +1273,7 @@ module npu_complex_engine (
         mac_selected_q <= 1'b0;
         mixed_selected_q <= 1'b0;
         dynamic_selected_q <= 1'b0;
+        online_selected_q <= 1'b0;
         dynamic_rms_q <= 1'b0;
         mixed_fp16_q <= 1'b0;
         mixed_add_q <= 1'b0;
@@ -1251,6 +1335,7 @@ module npu_complex_engine (
 
   assign l1_req_mux_valid = dynamic_selected_q
       ? (dynamic_rms_q ? rms_l1_req_valid : dynamic_l1_req_valid) :
+      online_selected_q ? online_l1_req_valid :
       mixed_selected_q ? mixed_l1_req_valid :
       mac_selected_q ? mac_l1_req_valid :
       sum_selected_q ? (sum_fp16_q ? hsum_l1_req_valid : sum_l1_req_valid) :
@@ -1258,6 +1343,7 @@ module npu_complex_engine (
       stream_selected_q ? stream_l1_req_valid : slow_l1_req_valid;
   assign l1_req_mux_write = dynamic_selected_q
       ? (dynamic_rms_q ? rms_l1_req_write : dynamic_l1_req_write) :
+      online_selected_q ? online_l1_req_write :
       mixed_selected_q ? mixed_l1_req_write :
       mac_selected_q ? mac_l1_req_write :
       sum_selected_q ? (sum_fp16_q ? hsum_l1_req_write : sum_l1_req_write) :
@@ -1265,6 +1351,7 @@ module npu_complex_engine (
       stream_selected_q ? stream_l1_req_write : slow_l1_req_write;
   assign l1_req_mux_addr = dynamic_selected_q
       ? (dynamic_rms_q ? rms_l1_req_addr : dynamic_l1_req_addr) :
+      online_selected_q ? online_l1_req_addr :
       mixed_selected_q ? mixed_l1_req_addr :
       mac_selected_q ? mac_l1_req_addr :
       sum_selected_q ? (sum_fp16_q ? hsum_l1_req_addr : sum_l1_req_addr) :
@@ -1272,6 +1359,7 @@ module npu_complex_engine (
       stream_selected_q ? stream_l1_req_addr : slow_l1_req_addr;
   assign l1_req_mux_wdata = dynamic_selected_q
       ? (dynamic_rms_q ? rms_l1_req_wdata : dynamic_l1_req_wdata) :
+      online_selected_q ? online_l1_req_wdata :
       mixed_selected_q ? mixed_l1_req_wdata :
       mac_selected_q ? mac_l1_req_wdata :
       sum_selected_q ? (sum_fp16_q ? hsum_l1_req_wdata : sum_l1_req_wdata) :
@@ -1279,6 +1367,7 @@ module npu_complex_engine (
       stream_selected_q ? stream_l1_req_wdata : slow_l1_req_wdata;
   assign l1_req_mux_wstrb = dynamic_selected_q
       ? (dynamic_rms_q ? rms_l1_req_wstrb : dynamic_l1_req_wstrb) :
+      online_selected_q ? online_l1_req_wstrb :
       mixed_selected_q ? mixed_l1_req_wstrb :
       mac_selected_q ? mac_l1_req_wstrb :
       sum_selected_q ? (sum_fp16_q ? hsum_l1_req_wstrb : sum_l1_req_wstrb) :
@@ -1286,7 +1375,7 @@ module npu_complex_engine (
       stream_selected_q ? stream_l1_req_wstrb : slow_l1_req_wstrb;
   assign slow_l1_req_ready = !stream_selected_q && !fp32_selected_q &&
       !sum_selected_q && !mac_selected_q && !mixed_selected_q &&
-      !dynamic_selected_q && l1_req_mux_ready;
+      !dynamic_selected_q && !online_selected_q && l1_req_mux_ready;
   assign stream_l1_req_ready = stream_selected_q && !sum_selected_q &&
       !mac_selected_q && !mixed_selected_q &&
       !dynamic_selected_q && l1_req_mux_ready;
@@ -1305,11 +1394,12 @@ module npu_complex_engine (
       l1_req_mux_ready;
   assign dynamic_l1_req_ready = dynamic_selected_q && !dynamic_rms_q &&
       l1_req_mux_ready;
+  assign online_l1_req_ready = online_selected_q && l1_req_mux_ready;
   assign rms_l1_req_ready = dynamic_selected_q && dynamic_rms_q &&
       l1_req_mux_ready;
   assign slow_l1_rsp_valid = !stream_selected_q && !fp32_selected_q &&
       !sum_selected_q && !mac_selected_q && !mixed_selected_q &&
-      !dynamic_selected_q && l1_rsp_valid_i;
+      !dynamic_selected_q && !online_selected_q && l1_rsp_valid_i;
   assign stream_l1_rsp_valid = stream_selected_q && !sum_selected_q &&
       !mac_selected_q && !mixed_selected_q &&
       !dynamic_selected_q && l1_rsp_valid_i;
@@ -1327,6 +1417,7 @@ module npu_complex_engine (
       l1_rsp_valid_i;
   assign dynamic_l1_rsp_valid = dynamic_selected_q && !dynamic_rms_q &&
       l1_rsp_valid_i;
+  assign online_l1_rsp_valid = online_selected_q && l1_rsp_valid_i;
   assign rms_l1_rsp_valid = dynamic_selected_q && dynamic_rms_q &&
       l1_rsp_valid_i;
   assign slow_l1_rsp_rdata = l1_rsp_rdata_i;
@@ -1336,6 +1427,7 @@ module npu_complex_engine (
   assign mac_l1_rsp_rdata = l1_rsp_rdata_i;
   assign mixed_l1_rsp_rdata = l1_rsp_rdata_i;
   assign dynamic_l1_rsp_rdata = l1_rsp_rdata_i;
+  assign online_l1_rsp_rdata = l1_rsp_rdata_i;
   assign slow_l1_rsp_status = l1_rsp_status_i;
   assign stream_l1_rsp_status = l1_rsp_status_i;
   assign fp32_l1_rsp_status = l1_rsp_status_i;
@@ -1343,8 +1435,10 @@ module npu_complex_engine (
   assign mac_l1_rsp_status = l1_rsp_status_i;
   assign mixed_l1_rsp_status = l1_rsp_status_i;
   assign dynamic_l1_rsp_status = l1_rsp_status_i;
+  assign online_l1_rsp_status = l1_rsp_status_i;
   assign l1_rsp_ready_o = dynamic_selected_q
       ? (dynamic_rms_q ? rms_l1_rsp_ready : dynamic_l1_rsp_ready) :
+      online_selected_q ? online_l1_rsp_ready :
       mixed_selected_q ? mixed_l1_rsp_ready :
       mac_selected_q ? mac_l1_rsp_ready :
       sum_selected_q ? (sum_fp16_q ? hsum_l1_rsp_ready : sum_l1_rsp_ready) :
@@ -1379,7 +1473,7 @@ module npu_complex_engine (
   localparam logic [1:0] FP_ALU_MUL = 2'd2;
   wire slow_selected = task_active_q && !stream_selected_q &&
       !fp32_selected_q && !sum_selected_q && !mac_selected_q &&
-      !mixed_selected_q && !dynamic_selected_q;
+      !mixed_selected_q && !dynamic_selected_q && !online_selected_q;
   // Keep arithmetic valids cleared for the entire idle interval.  This both
   // guarantees a clean task boundary and avoids feeding the wide descriptor
   // acceptance decode into every pipeline register's synchronous clear pin.
@@ -2074,6 +2168,34 @@ module npu_complex_engine (
     .fma1_rsp_ready_o(mixed_fma1_rsp_ready),
     .fma1_rsp_result_i(mixed_fma1_rsp_result),
     .fma1_rsp_tag_i(mixed_fma1_rsp_tag)
+  );
+
+  npu_complex_online_softmax_pv u_online_softmax_pv (
+    .clk_i(clk_i), .reset_n(reset_n),
+    .task_valid_i(online_task_valid), .task_ready_o(online_task_ready),
+    .desc_valid_i(launch_desc_valid_q),
+    .src0_base_i(launch_src0_base_q),
+    .src1_base_i(launch_src1_base_q),
+    .dst_base_i(launch_dst_base_q),
+    .length_i(launch_length_q[7:0]),
+    .stats_mode_i(launch_online_stats_mode_q),
+    .done_valid_o(online_done_valid),
+    .done_ready_i(task_active_q && online_selected_q && done_ready_i),
+    .done_status_o(online_done_status),
+    .done_fault_addr_o(online_done_fault_addr),
+    .done_progress_o(online_done_progress),
+    .write_intent_o(unused_online_write_intent),
+    .write_intent_addr_o(unused_online_write_intent_addr),
+    .l1_req_valid_o(online_l1_req_valid),
+    .l1_req_ready_i(online_l1_req_ready),
+    .l1_req_write_o(online_l1_req_write),
+    .l1_req_addr_o(online_l1_req_addr),
+    .l1_req_wdata_o(online_l1_req_wdata),
+    .l1_req_wstrb_o(online_l1_req_wstrb),
+    .l1_rsp_valid_i(online_l1_rsp_valid),
+    .l1_rsp_ready_o(online_l1_rsp_ready),
+    .l1_rsp_rdata_i(online_l1_rsp_rdata),
+    .l1_rsp_status_i(online_l1_rsp_status)
   );
 
   npu_complex_dynamic_a8_stream u_dynamic_a8_stream (

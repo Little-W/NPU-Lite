@@ -506,7 +506,8 @@ module npu_complex_controller #(
            opcode == NPU_COMPLEX_ADD_RESCALE ||
            opcode == NPU_COMPLEX_MUL_RESCALE ||
            opcode == NPU_COMPLEX_REQUANTIZE ||
-           opcode == NPU_COMPLEX_FP32_REQUANTIZE;
+           opcode == NPU_COMPLEX_FP32_REQUANTIZE ||
+           opcode == NPU_COMPLEX_ONLINE_SOFTMAX_PV;
   endfunction
 
   function automatic logic function_matches(
@@ -534,6 +535,8 @@ module npu_complex_controller #(
         return function_value == 14;
       NPU_COMPLEX_FP32_REQUANTIZE:
         return function_value == 19;
+      NPU_COMPLEX_ONLINE_SOFTMAX_PV:
+        return function_value == 23;
       default:
         return 1'b0;
     endcase

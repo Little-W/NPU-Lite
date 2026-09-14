@@ -47,6 +47,7 @@ rtl/engines/complex/npu_complex_rope_stream.sv
 rtl/engines/complex/npu_complex_int8_lut_stream.sv
 rtl/engines/complex/npu_complex_int8_argmax_stream.sv
 rtl/engines/complex/npu_complex_quant_stream.sv
+rtl/engines/complex/npu_complex_online_softmax_pv.sv
 rtl/engines/complex/npu_complex_engine.sv
 rtl/engines/complex/npu_complex_math_seq.sv
 rtl/engines/dma/npu_dma_controller.sv

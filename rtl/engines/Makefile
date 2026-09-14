@@ -50,11 +50,12 @@ MV_ENGINE_SRCS := \
 	context/npu_mv_memory_path.sv \
 	context/npu_matrix_vector_engine.sv
 
-.PHONY: all test lint dma dma-engine dma-stream matrix matrix-direct-array matrix-requant matrix-mqr4-wide matrix-mqr4-scale matrix-mqr4-exec matrix-mqr4-profile matrix-mqr4-group-pipeline matrix-mqr4-desc \
+.PHONY: all test lint dma dma-engine dma-stream dma-stream-prefetch matrix matrix-direct-array matrix-requant matrix-mqr4-wide matrix-mqr4-scale matrix-mqr4-exec matrix-mqr4-profile matrix-mqr4-group-pipeline matrix-mqr4-desc \
 	matrix-cache-credit base-mul \
 	outer-pe-packed vector vector-fast vector-serial complex \
 	complex-input-cache complex-rope-pipeline complex-rope-stream fp32-add-pipeline \
 	fp32-mul-pipeline mixed-fma-pipeline complex-fp32-add-stream complex-fp32-mac-stream \
+	complex-online-softmax-pv \
 	mv-infra mv-bypass-cache \
 	mv-l1-request-fifo mv-engine mv-infra-lint clean
 
@@ -97,6 +98,14 @@ dma-stream:
 		$(PKG) dma/npu_dma_system_to_l1_stream.sv \
 		tb/tb_npu_dma_system_to_l1_stream.sv
 	$(OBJ_ROOT)/dma-stream/Vtb_npu_dma_system_to_l1_stream
+
+dma-stream-prefetch:
+	mkdir -p $(OBJ_ROOT)
+	$(VERILATOR) $(VFLAGS) --top-module tb_npu_dma_system_to_l1_stream_prefetch \
+		--Mdir $(OBJ_ROOT)/dma-stream-prefetch \
+		$(PKG) dma/npu_dma_system_to_l1_stream.sv \
+		tb/tb_npu_dma_system_to_l1_stream_prefetch.sv
+	$(OBJ_ROOT)/dma-stream-prefetch/Vtb_npu_dma_system_to_l1_stream_prefetch
 
 matrix:
 	mkdir -p $(OBJ_ROOT)
@@ -316,6 +325,16 @@ complex-fp32-mac-stream:
 		tb/tb_npu_complex_fp32_mac_stream.sv
 	$(OBJ_ROOT)/complex-fp32-mac-stream/Vtb_npu_complex_fp32_mac_stream
 
+complex-online-softmax-pv:
+	mkdir -p $(OBJ_ROOT)
+	$(VERILATOR) $(VFLAGS) --top-module tb_npu_complex_online_softmax_pv \
+		--Mdir $(OBJ_ROOT)/complex-online-softmax-pv \
+		$(PKG) complex/npu_complex_math_seq.sv \
+		complex/npu_mixed_fma_pipeline.sv \
+		complex/npu_complex_online_softmax_pv.sv \
+		tb/npu_pipelined_memory_model.sv tb/tb_npu_complex_online_softmax_pv.sv
+	$(OBJ_ROOT)/complex-online-softmax-pv/Vtb_npu_complex_online_softmax_pv
+
 complex-fp32-sum-stream:
 	mkdir -p $(OBJ_ROOT)
 	$(VERILATOR) $(VFLAGS) --top-module tb_npu_complex_fp32_sum_stream \
@@ -347,6 +366,7 @@ complex:
 		complex/npu_complex_int8_lut_stream.sv \
 		complex/npu_complex_int8_argmax_stream.sv \
 		complex/npu_complex_quant_stream.sv \
+		complex/npu_complex_online_softmax_pv.sv \
 		complex/npu_complex_controller.sv \
 		complex/npu_complex_engine.sv \
 		$(MEM) tb/tb_npu_complex_engine.sv
@@ -417,6 +437,7 @@ lint: mv-infra-lint
 		complex/npu_complex_int8_lut_stream.sv \
 		complex/npu_complex_int8_argmax_stream.sv \
 		complex/npu_complex_quant_stream.sv \
+		complex/npu_complex_online_softmax_pv.sv \
 		complex/npu_complex_controller.sv \
 		complex/npu_complex_engine.sv
 

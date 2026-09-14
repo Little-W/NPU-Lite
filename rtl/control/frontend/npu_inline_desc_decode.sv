@@ -437,11 +437,9 @@ module npu_inline_desc_decode (
        * descriptor submission path.  Keep this explicit rather than relying
        * on the default branch: npu_cmd_opcode_valid() recognizes 48 so the
        * scheduler can carry its external descriptor. */
-      6'd48, 6'd49, 6'd50, NPU_CMD_FIELD_MQR4_CONTINUE: begin
+      6'd48, 6'd50, NPU_CMD_FIELD_MQR4_CONTINUE: begin
         /* MQR4 and Dynamic-A8 require external descriptors: the former has
-         * six regions; Online-Softmax has L1 state; Dynamic-A8 has
-         * src/clip/A8/state bindings.  Do not
-         * synthesize an incomplete inline descriptor. */
+         * six regions and Dynamic-A8 has src/clip/A8/state bindings. */
         valid_o = 1'b0;
       end
       6'd0, 6'd1, 6'd2, 6'd3, 6'd4, 6'd52: begin
@@ -1113,7 +1111,7 @@ module npu_inline_desc_decode (
       end
 
       6'd26, 6'd27, 6'd28, 6'd29, 6'd30, 6'd31, 6'd32, 6'd36, 6'd37,
-      6'd38, 6'd39, 6'd40, 6'd41, 6'd42, 6'd43, 6'd47, 6'd51: begin
+      6'd38, 6'd39, 6'd40, 6'd41, 6'd42, 6'd43, 6'd47, 6'd49, 6'd51: begin
         rows = {27'd0, payload[31:27]} + 1'b1;
         length = {24'd0, payload[26:19]} + 1'b1;
         src_dtype = header_dtype;
@@ -1483,6 +1481,33 @@ module npu_inline_desc_decode (
                       (payload[16:14] == 0 || rows == 1);
           end
 
+          6'd49: begin
+            // ONLINE_SOFTMAX_PV consumes raw binary32 score rows and
+            // 64-lane value rows.  The state record is addressed through
+            // dst and is kept in the normal Complex descriptor.
+            function_mode = 32'd23;
+            src_dtype = NPU_DTYPE_INT32;
+            src1_dtype = NPU_DTYPE_INT32;
+            src2_dtype = NPU_DTYPE_RESERVED;
+            dst_dtype = NPU_DTYPE_INT32;
+            numeric_cfg[1:0] = NPU_DTYPE_INT32;
+            numeric_cfg[3:2] = NPU_DTYPE_INT32;
+            numeric_cfg[5:4] = NPU_DTYPE_RESERVED;
+            numeric_cfg[7:6] = NPU_DTYPE_INT32;
+            numeric_cfg[12] = 1'b1;
+            row_bytes_src = ((length + 32'd1) >> 1) << 3;
+            desc_flat_o[128 +: 64] = aux_addr;
+            desc_flat_o[16'h50 * 8 +: 32] = row_bytes_src;
+            desc_flat_o[16'h54 * 8 +: 32] = 32'd256;
+            desc_flat_o[16'h58 * 8 +: 32] = 32'd0;
+            desc_flat_o[16'h5c * 8 +: 32] = 32'd4;
+            desc_flat_o[16'h9f * 8 +: 8] = {6'd0, payload[18:17]};
+            valid_o = valid_o && (header_dtype == NPU_DTYPE_INT32) &&
+                      (payload[16:0] == 17'd0) &&
+                      (payload[18:17] <= 2'd2) &&
+                      (payload[3:0] == 4'd0);
+          end
+
           6'd40, 6'd51: begin
             function_mode = 32'd18;
             src_dtype = header_dtype;
@@ -1665,6 +1690,7 @@ module npu_inline_desc_decode (
         else if (command_opcode != 6'd31 && command_opcode != 6'd37 &&
                  command_opcode != 6'd38 &&
                  command_opcode != 6'd39 && command_opcode != 6'd40 &&
+                 command_opcode != 6'd49 &&
                  command_opcode != 6'd51 &&
                  command_opcode != 6'd41 && command_opcode != 6'd43 &&
                  command_opcode != 6'd47)
