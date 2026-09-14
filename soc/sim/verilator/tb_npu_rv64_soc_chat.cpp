@@ -104,6 +104,7 @@ bool validate_q25ful2_graph()
     constexpr std::uint64_t kContextPatchMagic = 0x00c025a7ULL;
     constexpr std::uint64_t kContextMetaField = 53ULL;
     constexpr std::uint64_t kOnlineSoftmaxField = 49ULL;
+    constexpr std::uint64_t kInt16DtypeCode = 3ULL;
     const std::uint32_t flags = load_le32(package_data + 64);
     if ((flags & (kReusableFlag | kKvRingFlag | kOnlineFlag)) !=
         (kReusableFlag | kKvRingFlag | kOnlineFlag)) {
@@ -138,9 +139,10 @@ bool validate_q25ful2_graph()
     }
     std::uint32_t patch_count = 0U;
     std::uint32_t online_count = 0U;
+    std::uint64_t command_index = 0U;
     for (std::uint64_t offset = descriptor_command_offset;
          offset < descriptor_command_offset + descriptor_command_bytes;
-         offset += 16U) {
+         offset += 16U, ++command_index) {
         const std::uint8_t *command = package_data + offset;
         const std::uint64_t low = load_le64(command);
         const std::uint64_t high = load_le64(command + 8U);
@@ -160,10 +162,21 @@ bool validate_q25ful2_graph()
                 if ((low & 0xffffffU) != kContextPatchMagic ||
                     ((low >> 24U) & 0xffU) != 0U ||
                     ((high >> 24U) & 0xffffffU) != 0U ||
-                    (high & 0x3U) > 1U ||
+                    (high & 0x3U) > 2U ||
                     ((low >> 32U) & 0xffU) > 18U ||
-                    (low >> 48U) == 0U) {
+                    (((low >> 48U) == 0U) && (high & 0x3U) != 2U)) {
                     return false;
+                }
+                if ((high & 0x3U) == 2U) {
+                    if (command_index + 1U >= command_count) return false;
+                    const std::uint8_t *next = package_data + offset + 16U;
+                    const std::uint64_t next_low = load_le64(next);
+                    const std::uint64_t next_high = load_le64(next + 8U);
+                    if (((next_high >> 58U) & 0x3fU) != kOnlineSoftmaxField ||
+                        ((next_high >> 16U) & 0x3U) != kInt16DtypeCode ||
+                        (next_low & 0x1U) == 0U) {
+                        return false;
+                    }
                 }
                 ++patch_count;
             } else {

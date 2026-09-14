@@ -162,6 +162,24 @@ static int validate_reusable_command_image(
                  ((high & UINT64_C(0x3)) != 2u))) {
                 return 0;
             }
+            if ((high & UINT64_C(0x3)) == 2u) {
+                uint64_t next_low;
+                uint64_t next_high;
+                if (command_index + 1u >= (uint64_t)descriptor->command_count) {
+                    return 0;
+                }
+                next_low = load_le64(session->package_bytes +
+                    descriptor->command_offset + (command_index + 1u) * 16u);
+                next_high = load_le64(session->package_bytes +
+                    descriptor->command_offset + (command_index + 1u) * 16u + 8u);
+                if (((next_high >> 58u) & UINT64_C(0x3f)) !=
+                        QWEN25_FULL_CMD_FIELD_ONLINE_SOFTMAX_PV ||
+                    ((next_high >> 16u) & UINT64_C(0x3)) !=
+                        QWEN25_FULL_INT16_DTYPE_CODE ||
+                    (next_low & UINT64_C(1)) == 0u) {
+                    return 0;
+                }
+            }
             ++patch_count;
         }
     }

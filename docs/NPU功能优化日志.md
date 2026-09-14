@@ -5070,3 +5070,15 @@ CModel `make -C cmodel test` 现为 44 项、0 failures；该接口仍是命令�
 `for_context()`，在 32K 容量下错误地记录为一个 chunk，容易让固件把完整命令图误判为
 单块模板。Q25FUL2 builder 和裸机 runtime 现在都校验该字段；非 2 的幂容量仍由编译器
 拒绝，因为硬件环回使用 mask。ABI 回归覆盖 32K 的 256 个分块。
+
+### 2026-09-15：SoC/C++ 裸机门禁统一在线尾长度后继检查
+
+Q25FUL2 的 `online_valid_length` patch 现在在 Verilator C++ testbench 和裸机 runtime
+中都检查紧邻后继命令：必须是 INT16 `ONLINE_SOFTMAX_PV`（opcode 49，dtype code 3），并
+且启用有效长度元数据。此前两处只允许 target 值或只检查 stride，可能让错误的后继命令
+进入长仿真后才失败。该检查与 Python 前端、package validator 及 RTL sequencer 使用同一
+cmd128 位定义；command graph 不满足合同时在启动阶段 fail-closed。
+
+本轮 Python 90 项、CModel 44 项和 RTL program-sequencer 回归均通过。它修复了可复用尾块
+控制的跨实现一致性，但不改变当前状态：真实 Qwen2.5 24 层 Q25FUL2 命令图仍需生成，
+SoC 32K 数值和长对话验收尚未完成。
