@@ -27,6 +27,7 @@ module npu_matrix_direct_array_datapath (
   input  logic [1:0]    compute_b_group_i,
   input  logic          compute_last_context_i,
   input  logic          compute_capture_result_i,
+  input  logic          compute_has_high_i,
   input  logic [1:0]    dtype_i,
   input  logic          w4a8_i,
   input  logic          w6a8_i,
@@ -110,6 +111,7 @@ module npu_matrix_direct_array_datapath (
   logic [1:0] array_b_group;
   logic array_a_advance;
   logic array_b_advance;
+  logic array_step_has_high;
   logic [15:0] array_pe_enable;
   logic array_operand_clear;
   logic array_config_valid;
@@ -289,6 +291,7 @@ module npu_matrix_direct_array_datapath (
     array_b_group = compute_b_group_i;
     array_a_advance = compute_last_context_i;
     array_b_advance = compute_last_context_i;
+    array_step_has_high = compute_has_high_i;
     array_pe_enable = 16'd0;
     array_accum_load_valid = accum_load_active_q;
     array_accum_control_context = 4'd0;
@@ -445,6 +448,7 @@ module npu_matrix_direct_array_datapath (
           end
         end
       end
+      array_step_has_high = |array_pe_enable[15:8];
       array_accum_read_context = 4'd0;
     end
   end
@@ -560,6 +564,7 @@ module npu_matrix_direct_array_datapath (
     .a_advance_i(array_a_advance),
     .b_advance_i(array_b_advance),
     .pe_enable_i(array_pe_enable),
+    .step_has_high_i(array_step_has_high),
     .accums_o(array_accums),
     .physical_step_active_o(array_physical_step_active),
     .physical_active_pe_count_o(array_physical_active_pe_count),

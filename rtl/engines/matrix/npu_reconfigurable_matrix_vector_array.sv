@@ -45,6 +45,7 @@ module npu_reconfigurable_matrix_vector_array (
   input  logic              a_advance_i,
   input  logic              b_advance_i,
   input  logic [15:0]       pe_enable_i,
+  input  logic              step_has_high_i,
 
   output logic [16*48-1:0]  accums_o,
   output logic              physical_step_active_o,
@@ -83,7 +84,7 @@ module npu_reconfigurable_matrix_vector_array (
   logic [7:0] pe_pipeline_pending;
   wire step_accept = step_valid_i && step_ready_o;
   wire load_accept = accum_load_valid_i && accum_load_ready_o;
-  wire step_finishes_low = step_accept && pe_enable_i[15:8] == 8'd0;
+  wire step_finishes_low = step_accept && !step_has_high_i;
 
   always_ff @(posedge clk_i or negedge reset_n) begin
     if (!reset_n) begin
@@ -159,7 +160,7 @@ module npu_reconfigurable_matrix_vector_array (
       if (step_high_phase_q)
         step_high_phase_q <= 1'b0;
       else if (step_accept) begin
-        step_high_phase_q <= pe_enable_i[15:8] != 8'd0;
+        step_high_phase_q <= step_has_high_i;
         step_context_q <= step_context_i;
         a_group_q <= a_group_i;
         b_group_q <= b_group_i;
