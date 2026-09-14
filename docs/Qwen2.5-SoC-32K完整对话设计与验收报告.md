@@ -121,3 +121,20 @@ python3 -m soc.tools.qwen25_soc_32k_acceptance \
 也可使用 `make -C soc qwen25-32k-check`。当前检查结果为未就绪：默认 Q25FUL1 包尚未生成，
 Complex RTL 的在线 Softmax/PV 三部分也都未实现；命令以状态码 2 退出并写出机器可读报告。
 这一步用于阻止无效的长时间仿真，不能替代最终的数值、语义和性能验收。
+
+## 2026-09-14：Q25FUL2 描述符与复用命令段
+
+本轮先完成了可被编译器、裸机 runtime 和 SoC 前端共同读取的 Q25FUL2 ABI。包头保持
+256 字节；`position_table_offset` 指向单个 256 字节 `Q25CTX2` 描述符，命令段只保存
+一份。描述符字段包括绝对位置、有效 token 数、保留起点、KV 写槽、容量、首个分块、分块
+数量、命令偏移/长度、DDR 与 L1 地址、在线 Softmax/PV 状态地址和最大周期数。每个后续
+token 通过 `PROGRAM_CONTEXT` 更新位置和有效长度，不再为每个位置复制完整命令图。
+
+`compiler/tvm_backend/qwen25_static_full_package.py` 的
+`build_reusable_context_package()` 已能生成该包，容量范围为 1..262144；
+`qwen25_static_full_runtime.c` 已能验证并消费 Q25FUL2，同时保留 Q25FUL1 行为。
+Python ABI 测试和裸机内存测试通过，裸机编译使用 `-O3 -Wall -Wextra -Werror -Wpedantic`
+通过。当前 Q25FUL2 仍不能进入 SoC 32K 数值验收，因为 Complex RTL 尚未接通
+`ONLINE_SOFTMAX_PV` 的解码、路由和实际计算；前置检查仍会 fail-closed。下一步先完成
+该 RTL 数据通路和真实模型命令段，再执行 1/128/1024/4096/32768 历史长度的逐层对照及
+DDR 长对话测试。

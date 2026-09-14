@@ -81,6 +81,43 @@ static void decode_position(const qwen25_full_session_t *session, uint32_t index
     }
 }
 
+static void decode_reusable_descriptor(
+    const qwen25_full_session_t *session,
+    qwen25_full_reusable_descriptor_t *descriptor)
+{
+    const uint8_t *source = session->package_bytes +
+        session->package.position_table_offset;
+    uint32_t index;
+    zero_bytes(descriptor, sizeof(*descriptor));
+    descriptor->magic = load_le64(source);
+    descriptor->version = load_le32(source + 8u);
+    descriptor->descriptor_bytes = load_le32(source + 12u);
+    descriptor->flags = load_le32(source + 16u);
+    descriptor->absolute_position = load_le32(source + 20u);
+    descriptor->valid_tokens = load_le32(source + 24u);
+    descriptor->retained_first = load_le32(source + 28u);
+    descriptor->kv_write_slot = load_le32(source + 32u);
+    descriptor->capacity_tokens = load_le32(source + 36u);
+    descriptor->chunk_first = load_le32(source + 40u);
+    descriptor->chunk_tokens = load_le32(source + 44u);
+    descriptor->chunk_count = load_le32(source + 48u);
+    descriptor->command_count = load_le32(source + 52u);
+    descriptor->reserved0 = load_le32(source + 56u);
+    descriptor->reserved1 = load_le32(source + 60u);
+    descriptor->command_offset = load_le64(source + 64u);
+    descriptor->command_bytes = load_le64(source + 72u);
+    descriptor->kv_ddr_offset = load_le64(source + 80u);
+    descriptor->kv_l1_offset = load_le64(source + 88u);
+    descriptor->online_state_l1 = load_le64(source + 96u);
+    descriptor->scores_l1 = load_le64(source + 104u);
+    descriptor->values_l1 = load_le64(source + 112u);
+    descriptor->output_l1 = load_le64(source + 120u);
+    descriptor->max_cycles = load_le64(source + 128u);
+    for (index = 0u; index < sizeof(descriptor->reserved); ++index) {
+        descriptor->reserved[index] = source[136u + index];
+    }
+}
+
 static int checked_range(uint64_t offset, uint64_t bytes, uint64_t total)
 {
     return offset <= total && bytes <= total - offset;
@@ -111,6 +148,7 @@ uint32_t qwen25_full_session_init(qwen25_full_session_t *session,
     uint64_t table_bytes;
     uint64_t kv_bytes;
     uint32_t index;
+    uint32_t reusable_package;
 
     if (session == NULL || package_cpu == NULL || platform == NULL ||
         platform->configure_session == NULL || platform->write_l1_u32 == NULL ||
@@ -124,22 +162,32 @@ uint32_t qwen25_full_session_init(qwen25_full_session_t *session,
     zero_bytes(session, sizeof(*session));
     decode_header(package_bytes, &session->package);
     header = &session->package;
-    if (header->magic != QWEN25_FULL_PACKAGE_MAGIC ||
-        header->version != QWEN25_FULL_PACKAGE_VERSION ||
+    reusable_package = header->magic == QWEN25_FULL_REUSABLE_PACKAGE_MAGIC;
+    if ((header->magic != QWEN25_FULL_PACKAGE_MAGIC && !reusable_package) ||
+        (!reusable_package && header->version != QWEN25_FULL_PACKAGE_VERSION) ||
+        (reusable_package &&
+         header->version != QWEN25_FULL_REUSABLE_PACKAGE_VERSION) ||
         header->header_bytes != QWEN25_FULL_PACKAGE_HEADER_BYTES ||
-        header->position_record_bytes != QWEN25_FULL_POSITION_RECORD_BYTES ||
         header->position_count == 0u || header->first_position != 0u ||
         header->kv_capacity_tokens == 0u ||
-        header->kv_capacity_tokens >
-            QWEN25_FULL_HARDWARE_CONTEXT_MAX_TOKENS ||
-        header->position_count >
-            QWEN25_FULL_HARDWARE_CONTEXT_MAX_TOKENS ||
+        header->kv_capacity_tokens > QWEN25_FULL_HARDWARE_CONTEXT_MAX_TOKENS ||
+        header->position_count > QWEN25_FULL_HARDWARE_CONTEXT_MAX_TOKENS ||
         header->vocabulary_size == 0u || header->layer_count == 0u ||
         header->kv_head_count == 0u || header->head_dim == 0u ||
         header->kv_element_bytes == 0u || header->kv_token_stride_bytes == 0u ||
         header->total_bytes < QWEN25_FULL_PACKAGE_HEADER_BYTES ||
-        header->flags != (QWEN25_FULL_FLAG_POSITION_SPECIALIZED |
-                          QWEN25_FULL_FLAG_KV_RING)) {
+        (!reusable_package &&
+         (header->position_record_bytes != QWEN25_FULL_POSITION_RECORD_BYTES ||
+          header->flags != (QWEN25_FULL_FLAG_POSITION_SPECIALIZED |
+                            QWEN25_FULL_FLAG_KV_RING))) ||
+        (reusable_package &&
+         (header->position_record_bytes != QWEN25_FULL_PACKAGE_HEADER_BYTES ||
+          (header->flags & (QWEN25_FULL_FLAG_REUSABLE_CONTEXT |
+                            QWEN25_FULL_FLAG_KV_RING |
+                            QWEN25_FULL_FLAG_ONLINE_SOFTMAX_PV)) !=
+           (QWEN25_FULL_FLAG_REUSABLE_CONTEXT |
+            QWEN25_FULL_FLAG_KV_RING |
+            QWEN25_FULL_FLAG_ONLINE_SOFTMAX_PV)))) {
         return QWEN25_FULL_EPACKAGE;
     }
     table_bytes = (uint64_t)header->position_count * header->position_record_bytes;
@@ -163,9 +211,37 @@ uint32_t qwen25_full_session_init(qwen25_full_session_t *session,
     session->absolute_position = header->first_position;
     session->retained_first_position = header->first_position;
     session->next_kv_write_slot = header->first_position % header->kv_capacity_tokens;
-    session->context_limit_tokens = header->position_count;
+    session->reusable_context = reusable_package;
+    session->context_limit_tokens = session->reusable_context != 0u
+        ? header->kv_capacity_tokens : header->position_count;
+    if (session->reusable_context != 0u) {
+        qwen25_full_reusable_descriptor_t descriptor;
+        decode_reusable_descriptor(session, &descriptor);
+        if (descriptor.magic != QWEN25_FULL_REUSABLE_DESCRIPTOR_MAGIC ||
+            descriptor.version != QWEN25_FULL_REUSABLE_PACKAGE_VERSION ||
+            descriptor.descriptor_bytes != QWEN25_FULL_PACKAGE_HEADER_BYTES ||
+            (descriptor.flags &
+             QWEN25_FULL_DESCRIPTOR_FLAG_ONLINE_SOFTMAX_PV) == 0u ||
+            descriptor.capacity_tokens != header->kv_capacity_tokens ||
+            descriptor.absolute_position != 0u || descriptor.valid_tokens != 1u ||
+            descriptor.retained_first != 0u || descriptor.kv_write_slot != 0u ||
+            descriptor.command_count == 0u ||
+            descriptor.command_bytes != (uint64_t)descriptor.command_count * 16u ||
+            descriptor.max_cycles == 0u ||
+            !checked_range(descriptor.command_offset, descriptor.command_bytes,
+                           header->total_bytes) ||
+            descriptor.command_offset < header->commands_offset ||
+            descriptor.kv_l1_offset +
+                (uint64_t)descriptor.chunk_tokens * header->kv_element_bytes *
+                2u * header->kv_head_count * header->head_dim > UINT32_C(0x100000)) {
+            zero_bytes(session, sizeof(*session));
+            return QWEN25_FULL_EPACKAGE;
+        }
+        session->reusable_descriptor = descriptor;
+    }
     for (index = 0u; index < header->position_count; ++index) {
         qwen25_full_position_record_t record;
+        if (session->reusable_context != 0u) break;
         uint64_t command_bytes;
         uint32_t expected_position = header->first_position + index;
         uint32_t expected_valid = expected_position + 1u;
@@ -213,7 +289,9 @@ uint32_t qwen25_full_set_context_limit(qwen25_full_session_t *session,
     if (session == NULL || session->initialized == 0u || limit_tokens == 0u) {
         return QWEN25_FULL_EINVAL;
     }
-    maximum = session->package.position_count;
+    maximum = session->reusable_context != 0u
+        ? session->package.kv_capacity_tokens
+        : session->package.position_count;
     if (limit_tokens > maximum || limit_tokens < session->absolute_position) {
         return QWEN25_FULL_EPOSITION;
     }
@@ -241,6 +319,10 @@ uint32_t qwen25_full_run_token(qwen25_full_session_t *session,
     uint64_t cycles = 0u;
     uint32_t index;
     uint32_t token;
+    uint32_t valid_tokens;
+    uint32_t command_count;
+    uint64_t command_offset;
+    uint64_t max_cycles;
 
     if (session == NULL || session->initialized == 0u ||
         session->turn_open == 0u || output_token == NULL) {
@@ -255,13 +337,31 @@ uint32_t qwen25_full_run_token(qwen25_full_session_t *session,
         session->absolute_position >= session->context_limit_tokens) {
         return QWEN25_FULL_EPOSITION;
     }
-    index = session->absolute_position - header->first_position;
-    if (index >= header->position_count) {
-        return QWEN25_FULL_EPOSITION;
-    }
-    decode_position(session, index, &record);
-    if (record.kv_write_slot != session->next_kv_write_slot) {
-        return QWEN25_FULL_EPOSITION;
+    if (session->reusable_context != 0u) {
+        valid_tokens = session->absolute_position + 1u;
+        if (valid_tokens > header->kv_capacity_tokens) {
+            valid_tokens = header->kv_capacity_tokens;
+        }
+        command_count = session->reusable_descriptor.command_count;
+        command_offset = session->reusable_descriptor.command_offset;
+        max_cycles = session->reusable_descriptor.max_cycles;
+        if (session->next_kv_write_slot !=
+                session->absolute_position % header->kv_capacity_tokens) {
+            return QWEN25_FULL_EPOSITION;
+        }
+    } else {
+        index = session->absolute_position - header->first_position;
+        if (index >= header->position_count) {
+            return QWEN25_FULL_EPOSITION;
+        }
+        decode_position(session, index, &record);
+        if (record.kv_write_slot != session->next_kv_write_slot) {
+            return QWEN25_FULL_EPOSITION;
+        }
+        valid_tokens = record.valid_tokens;
+        command_count = record.command_count;
+        command_offset = record.command_offset;
+        max_cycles = record.max_cycles;
     }
     if (emit_uart > 1u ||
         session->platform.read_pe_counters(session->platform.context, &before) != 0u) {
@@ -273,16 +373,16 @@ uint32_t qwen25_full_run_token(qwen25_full_session_t *session,
     }
     if (session->platform.set_program_context(
             session->platform.context, session->absolute_position,
-            record.valid_tokens) != 0u) {
+            valid_tokens) != 0u) {
         return QWEN25_FULL_EDEVICE;
     }
     if (session->platform.launch_and_wait(
             session->platform.context,
-            session->package_physical + record.command_offset,
-            record.command_count, &cycles) != 0u) {
+            session->package_physical + command_offset,
+            command_count, &cycles) != 0u) {
         return QWEN25_FULL_EDEVICE;
     }
-    if (cycles > record.max_cycles) {
+    if (max_cycles != 0u && cycles > max_cycles) {
         return QWEN25_FULL_ECYCLES;
     }
     if (session->platform.read_l1_u32(

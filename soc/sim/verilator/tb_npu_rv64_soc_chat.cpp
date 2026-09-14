@@ -507,15 +507,20 @@ void map_package()
 #endif
 #if defined(NPU_SOC_QWEN25_FULL) || defined(NPU_SOC_QWEN25_INTERACTIVE)
     static constexpr char kFullMagic[8] = {'Q', '2', '5', 'F', 'U', 'L', '1', '\0'};
+    static constexpr char kReusableMagic[8] = {'Q', '2', '5', 'F', 'U', 'L', '2', '\0'};
     static constexpr char kStagedMagic[8] = {'Q', '2', '5', 'S', 'T', 'G', '1', '\0'};
     if (package_bytes < 256) throw std::runtime_error("Q25FUL1 header is truncated");
     if (std::memcmp(package_data, kStagedMagic, sizeof(kStagedMagic)) == 0) {
         throw std::runtime_error("Q25STG1 activation replay is forbidden");
     }
-    if (std::memcmp(package_data, kFullMagic, sizeof(kFullMagic)) != 0 ||
-        load_le32(package_data + 8) != 1 ||
+    const bool reusable = std::memcmp(package_data, kReusableMagic,
+                                       sizeof(kReusableMagic)) == 0;
+    const bool positional = std::memcmp(package_data, kFullMagic,
+                                         sizeof(kFullMagic)) == 0;
+    if ((!positional && !reusable) ||
+        load_le32(package_data + 8) != (reusable ? 2u : 1u) ||
         load_le32(package_data + 12) != 256) {
-        throw std::runtime_error("package is not Q25FUL1 version 1");
+        throw std::runtime_error("package is not Q25FUL1/Q25FUL2");
     }
     const std::uint64_t declared_bytes = load_le64(package_data + 72);
     const std::uint64_t kv_offset = load_le64(package_data + 128);
@@ -527,7 +532,7 @@ void map_package()
         kv_capacity == 0 || kv_capacity > 262144 || kv_stride == 0 ||
         kv_capacity > (UINT64_MAX / kv_stride) ||
         kv_capacity * kv_stride > declared_bytes - kv_offset) {
-        throw std::runtime_error("Q25FUL1 DDR or KV bounds are invalid");
+        throw std::runtime_error("Q25FUL1/Q25FUL2 DDR or KV bounds are invalid");
     }
     constexpr std::uint64_t kPackageBase = UINT64_C(0x0000001000000000);
     package_kv_first = kPackageBase + kv_offset;

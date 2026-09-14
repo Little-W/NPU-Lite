@@ -9,7 +9,10 @@ extern "C" {
 #endif
 
 #define QWEN25_FULL_PACKAGE_MAGIC UINT64_C(0x00314c5546353251)
+#define QWEN25_FULL_REUSABLE_PACKAGE_MAGIC UINT64_C(0x00324c5546353251)
+#define QWEN25_FULL_REUSABLE_DESCRIPTOR_MAGIC UINT64_C(0x0032585443353251)
 #define QWEN25_FULL_PACKAGE_VERSION UINT32_C(1)
+#define QWEN25_FULL_REUSABLE_PACKAGE_VERSION UINT32_C(2)
 #define QWEN25_FULL_PACKAGE_HEADER_BYTES UINT32_C(256)
 #define QWEN25_FULL_POSITION_RECORD_BYTES UINT32_C(64)
 #define QWEN25_FULL_HARDWARE_CONTEXT_MAX_TOKENS UINT32_C(262144)
@@ -19,6 +22,10 @@ extern "C" {
 /* Reserved for a future descriptor-patched Q25FUL2 image.  Q25FUL1 does not
  * accept this bit because its position table remains the execution source. */
 #define QWEN25_FULL_FLAG_REUSABLE_CONTEXT UINT32_C(4)
+#define QWEN25_FULL_FLAG_ONLINE_SOFTMAX_PV UINT32_C(8)
+#define QWEN25_FULL_DESCRIPTOR_FLAG_CONTEXT_PATCHED UINT32_C(1)
+#define QWEN25_FULL_DESCRIPTOR_FLAG_KV_RING UINT32_C(2)
+#define QWEN25_FULL_DESCRIPTOR_FLAG_ONLINE_SOFTMAX_PV UINT32_C(4)
 
 typedef struct {
     uint64_t magic;
@@ -58,6 +65,40 @@ typedef struct {
     uint64_t max_cycles;
     uint8_t command_sha256[32];
 } qwen25_full_position_record_t;
+
+/* Q25FUL2 replaces the position table with this single 256-byte record.
+ * PROGRAM_CONTEXT supplies the changing position and valid-token values;
+ * the descriptor remains a static description of the reusable command. */
+typedef struct {
+    uint64_t magic;
+    uint32_t version;
+    uint32_t descriptor_bytes;
+    uint32_t flags;
+    uint32_t absolute_position;
+    uint32_t valid_tokens;
+    uint32_t retained_first;
+    uint32_t kv_write_slot;
+    uint32_t capacity_tokens;
+    uint32_t chunk_first;
+    uint32_t chunk_tokens;
+    uint32_t chunk_count;
+    uint32_t command_count;
+    uint32_t reserved0;
+    uint32_t reserved1;
+    uint64_t command_offset;
+    uint64_t command_bytes;
+    uint64_t kv_ddr_offset;
+    uint64_t kv_l1_offset;
+    uint64_t online_state_l1;
+    uint64_t scores_l1;
+    uint64_t values_l1;
+    uint64_t output_l1;
+    uint64_t max_cycles;
+    uint8_t reserved[120];
+} qwen25_full_reusable_descriptor_t;
+
+_Static_assert(sizeof(qwen25_full_reusable_descriptor_t) == 256u,
+               "Q25FUL2 descriptor ABI must remain 256 bytes");
 
 typedef struct {
     uint64_t active_cycles;
@@ -101,6 +142,8 @@ typedef struct {
     uint32_t context_limit_tokens;
     uint32_t initialized;
     uint32_t turn_open;
+    uint32_t reusable_context;
+    qwen25_full_reusable_descriptor_t reusable_descriptor;
 } qwen25_full_session_t;
 
 enum {

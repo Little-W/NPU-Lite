@@ -1,4 +1,4 @@
-/* Final three-turn Qwen2.5 AWQ SoC acceptance.  Q25FUL1 only. */
+/* Final Qwen2.5 AWQ SoC session.  Q25FUL1 and reusable Q25FUL2 are accepted. */
 
 #include "npu_driver.h"
 #include "npu_soc_platform.h"
@@ -805,7 +805,9 @@ static uint32_t uart_read_u32(uint32_t *value)
 static void interactive_ready(const qwen25_full_session_t *session)
 {
     puts_uart("SOC_QWEN25_CHAT_READY position_count=");
-    put_u64(session->package.position_count);
+    put_u64(session->reusable_context != 0u
+                ? session->package.kv_capacity_tokens
+                : session->package.position_count);
     puts_uart(" retained_context=");
     put_u64(session->absolute_position);
     puts_uart(" kv_capacity=");

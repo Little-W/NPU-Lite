@@ -4934,3 +4934,22 @@ Attention 才能执行完整 32K 会话。
   “包缺失、RTL 在线 Softmax/PV 未实现”，状态码为 2，避免误启动不能完成的 32K SoC 仿真。
 - 单元测试 4/4 通过；该门禁不宣称 32K 完成，最终仍需 Q25FUL2、RTL 实现和 DDR 模型下的
   长对话数值、记忆、事实一致性与速度测试。
+
+## 2026-09-14：Q25FUL2 可复用上下文描述符与裸机运行时
+
+- 新增 `compiler/tvm_backend/qwen25_reusable_context_abi.py`，定义固定 256 字节的
+  `Q25CTX2` 描述符。描述符显式携带绝对位置、有效 token 数、KV 环槽、分块窗口、命令范围、
+  L1 状态区和 `ONLINE_SOFTMAX_PV` 能力位，容量上限统一为 262144 token；编译器、裸机程序和
+  主机检查器使用相同的字段偏移与环回公式。
+- `qwen25_static_full_package.py` 增加 `build_reusable_context_package()`，生成
+  `Q25FUL2` 包。包只保存一份可复用命令段，KV 容量与可执行上下文分开表达；旧的 Q25FUL1
+  位置表格式继续保留。
+- `qwen25_static_full_runtime.c` 能读取 Q25FUL2 描述符，并在每个 token 只更新
+  `PROGRAM_CONTEXT` 的位置和有效长度，再启动同一命令段。CPU 不复制 KV，也不读取大张量；
+  环槽、容量和命令范围均在启动前检查。交互程序的 READY 行显示实际 KV 容量。
+- 新增 Python ABI 回归和裸机运行时内存测试：20 项包/前端/会话测试通过，C 运行时在
+  `-std=c11 -Wall -Wextra -Werror -Wpedantic` 下通过，三 token 环回测试确认同一命令段被
+  连续复用。
+- 当前仍未宣称 SoC 32K 完成：Complex RTL 尚未真正解码、路由并执行 `ONLINE_SOFTMAX_PV`，
+  因而完整 DDR 长对话仍由前置门禁阻止。下一步必须先接通该 RTL 数据通路，再用真实
+  Q25FUL2 模型包进行数值、记忆和速度验收。

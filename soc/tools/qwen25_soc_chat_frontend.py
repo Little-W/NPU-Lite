@@ -33,6 +33,7 @@ ERROR_PREFIXES = (
 TOKEN_RE = re.compile(r"(?:^| )token=(\d+)(?: |$)")
 INTEGER_FIELD_RE = re.compile(r"\b([a-z_]+)=(\d+)\b")
 Q25FUL1_MAGIC = b"Q25FUL1\0"
+Q25FUL2_MAGIC = b"Q25FUL2\0"
 Q25FUL1_FLAG_POSITION_SPECIALIZED = 1 << 0
 Q25FUL1_FLAG_KV_RING = 1 << 1
 Q25FUL1_FLAG_REUSABLE_CONTEXT = 1 << 2
@@ -66,14 +67,15 @@ def inspect_q25ful1_details(path: Path) -> dict[str, int]:
     magic, version, header_bytes, record_bytes, position_count = struct.unpack(
         "<8s4I", header[:24]
     )
+    reusable = magic == Q25FUL2_MAGIC
     if (
-        magic != Q25FUL1_MAGIC
-        or version != 1
+        magic not in (Q25FUL1_MAGIC, Q25FUL2_MAGIC)
+        or version != (2 if reusable else 1)
         or header_bytes != 256
-        or record_bytes != 64
+        or record_bytes != (256 if reusable else 64)
     ):
         raise SocChatError(f"package is not Q25FUL1 version 1: {path}")
-    if position_count < 2:
+    if position_count < 2 and not reusable:
         raise SocChatError(
             f"package contains only {position_count} position program; "
             "a ChatML prompt requires a multi-position Q25FUL1 package"
@@ -95,6 +97,7 @@ def inspect_q25ful1_details(path: Path) -> dict[str, int]:
             len(header) >= 68
             and bool(struct.unpack_from("<I", header, 64)[0] & Q25FUL1_FLAG_REUSABLE_CONTEXT)
         ),
+        "format_version": version,
     }
 
 
@@ -106,6 +109,13 @@ def validate_requested_context(package_details: dict[str, int], requested: int) 
     """Reject requests that exceed the executable graph advertised by Q25FUL1."""
 
     package_positions = package_details["position_count"]
+    if package_details.get("reusable_context", 0) != 0:
+        if requested > package_details["kv_capacity_tokens"]:
+            raise SocChatError(
+                f"requested context {requested} exceeds package KV capacity "
+                f"{package_details['kv_capacity_tokens']}"
+            )
+        return
     if requested <= package_positions:
         return
     if package_details.get("reusable_context", 0) == 0:
@@ -339,12 +349,19 @@ def main(argv: Sequence[str] | None = None) -> int:
         )
         try:
             ready = _wait_ready(process, log)
-            capacity = min(
-                args.max_context_tokens,
-                package_positions,
-                package_details["kv_capacity_tokens"],
-                ready.get("position_count", args.max_context_tokens),
-            )
+            if package_details.get("reusable_context", 0) != 0:
+                capacity = min(
+                    args.max_context_tokens,
+                    package_details["kv_capacity_tokens"],
+                    ready.get("position_count", args.max_context_tokens),
+                )
+            else:
+                capacity = min(
+                    args.max_context_tokens,
+                    package_positions,
+                    package_details["kv_capacity_tokens"],
+                    ready.get("position_count", args.max_context_tokens),
+                )
             print(
                 "Qwen2.5-0.5B-Instruct INT4 SoC 仿真对话终端已就绪"
                 "（DDR 时序模型、UART 输入输出、持久 KV 会话）。"
