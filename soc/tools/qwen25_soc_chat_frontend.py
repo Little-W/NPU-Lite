@@ -37,6 +37,15 @@ Q25FUL2_MAGIC = b"Q25FUL2\0"
 Q25FUL1_FLAG_POSITION_SPECIALIZED = 1 << 0
 Q25FUL1_FLAG_KV_RING = 1 << 1
 Q25FUL1_FLAG_REUSABLE_CONTEXT = 1 << 2
+Q25FUL1_FLAG_ONLINE_SOFTMAX_PV = 1 << 3
+Q25FUL2_DESCRIPTOR_MAGIC = b"Q25CTX2\0"
+Q25FUL2_DESCRIPTOR_BYTES = 256
+Q25FUL2_DESCRIPTOR_CONTEXT_PATCHED = 1 << 0
+Q25FUL2_DESCRIPTOR_KV_RING = 1 << 1
+Q25FUL2_DESCRIPTOR_ONLINE = 1 << 2
+Q25FUL2_CONTEXT_META_FIELD = 53
+Q25FUL2_ONLINE_SOFTMAX_PV_FIELD = 49
+Q25FUL2_CONTEXT_PATCH_MAGIC = 0x00C025A7
 HARDWARE_CONTEXT_MAX_TOKENS = 262_144
 DEFAULT_CONTEXT_TOKENS = 32_768
 
@@ -60,8 +69,8 @@ def turn_generation_limit(
 
 
 def inspect_q25ful1_details(path: Path) -> dict[str, int]:
-    with path.open("rb") as stream:
-        header = stream.read(256)
+    raw = path.read_bytes()
+    header = raw[:256]
     if len(header) < 24:
         raise SocChatError(f"Q25FUL1 header is truncated: {path}")
     magic, version, header_bytes, record_bytes, position_count = struct.unpack(
@@ -89,7 +98,7 @@ def inspect_q25ful1_details(path: Path) -> dict[str, int]:
         raise SocChatError(
             f"package KV capacity exceeds {HARDWARE_CONTEXT_MAX_TOKENS}"
         )
-    return {
+    details = {
         "position_count": position_count,
         "kv_capacity_tokens": kv_capacity,
         "flags": struct.unpack_from("<I", header, 64)[0] if len(header) >= 68 else 0,
@@ -99,6 +108,101 @@ def inspect_q25ful1_details(path: Path) -> dict[str, int]:
         ),
         "format_version": version,
     }
+    if not reusable:
+        return details
+
+    flags = details["flags"]
+    if flags & (
+        Q25FUL1_FLAG_REUSABLE_CONTEXT
+        | Q25FUL1_FLAG_KV_RING
+        | Q25FUL1_FLAG_ONLINE_SOFTMAX_PV
+    ) != (
+        Q25FUL1_FLAG_REUSABLE_CONTEXT
+        | Q25FUL1_FLAG_KV_RING
+        | Q25FUL1_FLAG_ONLINE_SOFTMAX_PV
+    ):
+        raise SocChatError(
+            "Q25FUL2 package flags do not advertise reusable KV and online attention"
+        )
+    if len(raw) < 256:
+        raise SocChatError("Q25FUL2 package header is truncated")
+    total_bytes = struct.unpack_from("<Q", header, 72)[0]
+    descriptor_offset = struct.unpack_from("<Q", header, 80)[0]
+    command_offset = struct.unpack_from("<Q", header, 88)[0]
+    if (
+        total_bytes != len(raw)
+        or descriptor_offset + Q25FUL2_DESCRIPTOR_BYTES > total_bytes
+        or command_offset > total_bytes
+    ):
+        raise SocChatError("Q25FUL2 descriptor or command range is outside the package")
+    descriptor = raw[descriptor_offset:descriptor_offset + Q25FUL2_DESCRIPTOR_BYTES]
+    if len(descriptor) != Q25FUL2_DESCRIPTOR_BYTES:
+        raise SocChatError("Q25FUL2 descriptor is truncated")
+    dmagic, dversion, dbytes, dflags = struct.unpack_from("<8s3I", descriptor, 0)
+    command_count = struct.unpack_from("<I", descriptor, 52)[0]
+    descriptor_command_offset = struct.unpack_from("<Q", descriptor, 64)[0]
+    descriptor_command_bytes = struct.unpack_from("<Q", descriptor, 72)[0]
+    if (
+        dmagic != Q25FUL2_DESCRIPTOR_MAGIC
+        or dversion != 2
+        or dbytes != Q25FUL2_DESCRIPTOR_BYTES
+        or dflags & (
+            Q25FUL2_DESCRIPTOR_CONTEXT_PATCHED
+            | Q25FUL2_DESCRIPTOR_KV_RING
+            | Q25FUL2_DESCRIPTOR_ONLINE
+        ) != (
+            Q25FUL2_DESCRIPTOR_CONTEXT_PATCHED
+            | Q25FUL2_DESCRIPTOR_KV_RING
+            | Q25FUL2_DESCRIPTOR_ONLINE
+        )
+        or command_count == 0
+        or descriptor_command_offset != command_offset
+        or descriptor_command_bytes != command_count * 16
+        or descriptor_command_offset + descriptor_command_bytes > total_bytes
+    ):
+        raise SocChatError("Q25FUL2 descriptor does not describe a reusable command graph")
+    patch_count = 0
+    online_count = 0
+    for offset in range(
+        int(descriptor_command_offset),
+        int(descriptor_command_offset + descriptor_command_bytes),
+        16,
+    ):
+        low, high = struct.unpack_from("<QQ", raw, offset)
+        field = (high >> 58) & 0x3F
+        if field == Q25FUL2_ONLINE_SOFTMAX_PV_FIELD:
+            online_count += 1
+        elif field == Q25FUL2_CONTEXT_META_FIELD:
+            marker = (high >> 16) & 0xFF
+            if marker == 0x01:
+                if (
+                    ((low >> 48) & 0xFFFF) == 0
+                    or ((low >> 32) & 0xFFFF) != 0
+                    or (high & 0x3FFF) != 0
+                    or ((high >> 24) & 0xFFFFFF) != 0
+                ):
+                    raise SocChatError("Q25FUL2 command graph has malformed CONTEXT_GUARD")
+            elif marker == 0x02:
+                if (
+                    low & 0xFFFFFF != Q25FUL2_CONTEXT_PATCH_MAGIC
+                    or (low >> 24) & 0xFF
+                    or (high >> 24) & 0xFFFFFF
+                    or (high & 0x3) > 1
+                    or ((low >> 32) & 0xFF) > 18
+                    or (low >> 48) == 0
+                ):
+                    raise SocChatError("Q25FUL2 command graph has malformed CONTEXT_PATCH")
+                patch_count += 1
+            else:
+                raise SocChatError("Q25FUL2 command graph has unknown context metadata")
+    if patch_count == 0 or online_count == 0:
+        raise SocChatError(
+            "Q25FUL2 command graph must contain CONTEXT_PATCH and ONLINE_SOFTMAX_PV"
+        )
+    details["reusable_command_graph"] = 1
+    details["context_patch_count"] = patch_count
+    details["online_softmax_pv_count"] = online_count
+    return details
 
 
 def inspect_q25ful1(path: Path) -> int:

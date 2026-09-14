@@ -26,6 +26,32 @@ class _Tokenizer:
 
 
 class ConversationStateTest(unittest.TestCase):
+    @staticmethod
+    def _write_q25ful2(path: Path, *, include_online: bool = True) -> None:
+        header = bytearray(256)
+        flags = 1 << 1 | 1 << 2 | 1 << 3
+        struct.pack_into(
+            "<8s4I", header, 0, b"Q25FUL2\0", 2, 256, 256, 1
+        )
+        struct.pack_into("<I", header, 28, 32768)
+        struct.pack_into("<I", header, 64, flags)
+        descriptor = bytearray(256)
+        struct.pack_into("<8s3I", descriptor, 0, b"Q25CTX2\0", 2, 256, 7)
+        struct.pack_into("<I", descriptor, 52, 2 if include_online else 1)
+        struct.pack_into("<Q", descriptor, 64, 512)
+        struct.pack_into("<Q", descriptor, 72, 32 if include_online else 16)
+        patch_low = 0x00C025A7 | (15 << 32) | (512 << 48)
+        patch_high = (53 << 58) | (0x02 << 16)
+        online_high = 49 << 58
+        commands = struct.pack("<QQ", patch_low, patch_high)
+        if include_online:
+            commands += struct.pack("<QQ", 0, online_high)
+        total = 512 + len(commands)
+        struct.pack_into("<Q", header, 72, total)
+        struct.pack_into("<Q", header, 80, 256)
+        struct.pack_into("<Q", header, 88, 512)
+        path.write_bytes(header + descriptor + commands)
+
     def test_context_contract_uses_32k_default_and_256k_hardware_limit(self):
         self.assertEqual(DEFAULT_CONTEXT_TOKENS, 32768)
         self.assertEqual(HARDWARE_CONTEXT_MAX_TOKENS, 262144)
@@ -91,6 +117,24 @@ class ConversationStateTest(unittest.TestCase):
             self.assertEqual(details["position_count"], 32)
             self.assertEqual(details["kv_capacity_tokens"], 32768)
             self.assertEqual(details["reusable_context"], 0)
+
+    def test_package_preflight_accepts_valid_q25ful2_graph(self):
+        with tempfile.TemporaryDirectory() as directory:
+            package = Path(directory) / "chat-reusable.bin"
+            self._write_q25ful2(package)
+            details = inspect_q25ful1_details(package)
+            self.assertEqual(details["reusable_context"], 1)
+            self.assertEqual(details["reusable_command_graph"], 1)
+            self.assertEqual(details["context_patch_count"], 1)
+            self.assertEqual(details["online_softmax_pv_count"], 1)
+            validate_requested_context(details, 32768)
+
+    def test_package_preflight_rejects_q25ful2_without_online_graph(self):
+        with tempfile.TemporaryDirectory() as directory:
+            package = Path(directory) / "chat-incomplete.bin"
+            self._write_q25ful2(package, include_online=False)
+            with self.assertRaisesRegex(SocChatError, "must contain CONTEXT_PATCH"):
+                inspect_q25ful1_details(package)
 
     def test_package_preflight_rejects_more_than_256k_positions(self):
         with tempfile.TemporaryDirectory() as directory:
