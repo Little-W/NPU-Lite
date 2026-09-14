@@ -174,3 +174,8 @@ Q25FUL2 结构门禁：除包头、容量和 flags 外，还检查 `Q25CTX2` 描
 该门禁的 12 项前端测试通过。它改善了错误包的 fail-closed 行为，但不改变当前结论：
 工程仍缺少由真实 Qwen2.5 全层图生成的 Q25FUL2 包，因此尚未进行 SoC 32K 数值、语义
 或性能验收。
+
+SoC Verilator 的 DDR 映射入口也增加了同一检查。直接运行 `sim-qwen25-interactive` 或
+`sim-qwen25-full` 时，C++ testbench 会再次核对 Q25FUL2 描述符和命令段，缺少
+`CONTEXT_PATCH`/`ONLINE_SOFTMAX_PV` 会在 `mmap` 后立即退出；因此绕过 Python 前端也不会
+把不完整模型送入长仿真。

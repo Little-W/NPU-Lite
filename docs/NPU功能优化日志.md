@@ -4991,3 +4991,6 @@ Attention 才能执行完整 32K 会话。
 缺少相对地址更新或缺少在线 Attention 命令的候选包时立即失败，不会把不完整图提交给 SoC
 仿真。对应前端测试 12 项全部通过；该修改只加强软件侧保护，未宣称真实 Qwen2.5 32K 图
 已经生成。
+
+SoC Verilator 的 Qwen25 DDR 映射入口同步执行该检查。这样即使绕过 Python 交互前端直接
+运行 `sim-qwen25-interactive`/`sim-qwen25-full`，不完整的 Q25FUL2 也会在启动阶段被拒绝。

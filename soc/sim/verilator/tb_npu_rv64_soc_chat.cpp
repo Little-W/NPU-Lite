@@ -93,6 +93,87 @@ std::uint64_t load_le64(const std::uint8_t *source)
     return value;
 }
 
+bool validate_q25ful2_graph()
+{
+    constexpr std::uint32_t kReusableFlag = 1U << 2;
+    constexpr std::uint32_t kKvRingFlag = 1U << 1;
+    constexpr std::uint32_t kOnlineFlag = 1U << 3;
+    constexpr std::uint32_t kDescriptorContextPatched = 1U << 0;
+    constexpr std::uint32_t kDescriptorKvRing = 1U << 1;
+    constexpr std::uint32_t kDescriptorOnline = 1U << 2;
+    constexpr std::uint64_t kContextPatchMagic = 0x00c025a7ULL;
+    constexpr std::uint64_t kContextMetaField = 53ULL;
+    constexpr std::uint64_t kOnlineSoftmaxField = 49ULL;
+    const std::uint32_t flags = load_le32(package_data + 64);
+    if ((flags & (kReusableFlag | kKvRingFlag | kOnlineFlag)) !=
+        (kReusableFlag | kKvRingFlag | kOnlineFlag)) {
+        return false;
+    }
+    const std::uint64_t total = load_le64(package_data + 72);
+    const std::uint64_t descriptor_offset = load_le64(package_data + 80);
+    const std::uint64_t command_offset = load_le64(package_data + 88);
+    if (total != package_bytes || descriptor_offset > total ||
+        total - descriptor_offset < 256U || command_offset > total) {
+        return false;
+    }
+    const std::uint8_t *descriptor = package_data + descriptor_offset;
+    if (std::memcmp(descriptor, "Q25CTX2\0", 8) != 0 ||
+        load_le32(descriptor + 8) != 2U || load_le32(descriptor + 12) != 256U) {
+        return false;
+    }
+    const std::uint32_t descriptor_flags = load_le32(descriptor + 16);
+    if ((descriptor_flags & (kDescriptorContextPatched | kDescriptorKvRing |
+                             kDescriptorOnline)) !=
+        (kDescriptorContextPatched | kDescriptorKvRing | kDescriptorOnline)) {
+        return false;
+    }
+    const std::uint32_t command_count = load_le32(descriptor + 52);
+    const std::uint64_t descriptor_command_offset = load_le64(descriptor + 64);
+    const std::uint64_t descriptor_command_bytes = load_le64(descriptor + 72);
+    if (command_count == 0U || descriptor_command_offset != command_offset ||
+        descriptor_command_bytes != std::uint64_t(command_count) * 16U ||
+        descriptor_command_offset > total ||
+        descriptor_command_bytes > total - descriptor_command_offset) {
+        return false;
+    }
+    std::uint32_t patch_count = 0U;
+    std::uint32_t online_count = 0U;
+    for (std::uint64_t offset = descriptor_command_offset;
+         offset < descriptor_command_offset + descriptor_command_bytes;
+         offset += 16U) {
+        const std::uint8_t *command = package_data + offset;
+        const std::uint64_t low = load_le64(command);
+        const std::uint64_t high = load_le64(command + 8U);
+        const std::uint64_t field = (high >> 58U) & 0x3fU;
+        if (field == kOnlineSoftmaxField) {
+            ++online_count;
+        } else if (field == kContextMetaField) {
+            const std::uint64_t marker = (high >> 16U) & 0xffU;
+            if (marker == 1U) {
+                if (((low >> 48U) & 0xffffU) == 0U ||
+                    ((low >> 32U) & 0xffffU) != 0U ||
+                    (high & 0x3fffU) != 0U ||
+                    ((high >> 24U) & 0xffffffU) != 0U) {
+                    return false;
+                }
+            } else if (marker == 2U) {
+                if ((low & 0xffffffU) != kContextPatchMagic ||
+                    ((low >> 24U) & 0xffU) != 0U ||
+                    ((high >> 24U) & 0xffffffU) != 0U ||
+                    (high & 0x3U) > 1U ||
+                    ((low >> 32U) & 0xffU) > 18U ||
+                    (low >> 48U) == 0U) {
+                    return false;
+                }
+                ++patch_count;
+            } else {
+                return false;
+            }
+        }
+    }
+    return patch_count != 0U && online_count != 0U;
+}
+
 std::uint64_t overlap_bytes(std::uint64_t first, std::uint64_t bytes,
                             std::uint64_t region_first,
                             std::uint64_t region_stop)
@@ -533,6 +614,10 @@ void map_package()
         kv_capacity > (UINT64_MAX / kv_stride) ||
         kv_capacity * kv_stride > declared_bytes - kv_offset) {
         throw std::runtime_error("Q25FUL1/Q25FUL2 DDR or KV bounds are invalid");
+    }
+    if (reusable && !validate_q25ful2_graph()) {
+        throw std::runtime_error(
+            "Q25FUL2 does not contain a valid reusable command graph");
     }
     constexpr std::uint64_t kPackageBase = UINT64_C(0x0000001000000000);
     package_kv_first = kPackageBase + kv_offset;
