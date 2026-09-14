@@ -922,6 +922,11 @@ printf 'T 1 4 151644 151644 151644 151644\nX\n' | \
 图，预计耗时较长。该镜像仍是重复 position-0 command 的**机械边界测试**，只能用于观察
 KV 位置递增、DMA/Matrix/Complex 计数和 UART 握手，不能作为生成质量或长对话语义结论。
 
+本轮又对 `DMA_WINDOW_WHILE_CLIENT1_WAITS=3` 做了独立 2 M-cycle 筛选。相对同一基线，
+窗口 3 的 `mif_active=1,233,052`、`mif_inter_request_idle=730,488`、
+`dma_active=1,641,830`，均劣于窗口 2 的 `1,240,125`、`723,750`、`1,644,943`；
+因此窗口 3 与此前窗口 4 一样不保留，远端源文件已恢复到窗口 2，并重新校验和本机一致。
+
 远端 DDR timing 测试命令为：
 
 ```sh
