@@ -897,7 +897,7 @@ class Qwen25StaticFullTokenTests(unittest.TestCase):
                 full_token.MQR4_DOWN_WEIGHT_L1_RING[tile % ring],
             )
 
-    def test_ordinary_weight_ring_keeps_six_panel_issue_lookahead(self) -> None:
+    def test_ordinary_weight_batches_reduce_dma_tasks_and_prefetch(self) -> None:
         layer = 2
         projection = "q_proj"
         tensor_prefix = f"full.layer{layer}.mqr4.{projection}."
@@ -912,12 +912,19 @@ class Qwen25StaticFullTokenTests(unittest.TestCase):
             },
         }
         for tile in range(tile_count):
+            tensors[f"{tensor_prefix}weight_ddr_{tile}_bytes"] = {
+                "addr": tile * full_token.MQR4_WEIGHT_PANEL_BYTES,
+                "space": "ddr",
+                "base_select": "weight",
+                "dtype": "int8",
+                "region_bytes": full_token.MQR4_WEIGHT_PANEL_BYTES,
+            }
             for suffix, dtype in (
                 (f"weight_l1_{tile}_bytes", "int8"),
                 (f"weight_{tile}", "int4"),
             ):
                 tensors[f"{tensor_prefix}{suffix}"] = {
-                    "addr": full_token.MQR4_WEIGHT_L1_RING[tile & 1],
+                    "addr": full_token.MQR4_WEIGHT_BATCH_L1_RING[tile & 1],
                     "space": "l1",
                     "dtype": dtype,
                     "region_bytes": full_token.MQR4_WEIGHT_PANEL_BYTES,
@@ -925,9 +932,15 @@ class Qwen25StaticFullTokenTests(unittest.TestCase):
 
         profile = f"{root}_dma_profile_resident"
         operations = [
-            {"name": profile, "engine": "dma", "opcode": "COPY_1D"},
+            {"name": f"{root}_dynamic_a8", "engine": "complex",
+             "opcode": "DYNAMIC_A8"},
+            {"name": f"{root}_dma_weight_0", "engine": "dma",
+             "opcode": "COPY_1D", "depends_on": [f"{root}_dma_state"]},
+            {"name": profile, "engine": "dma", "opcode": "COPY_1D",
+             "depends_on": [f"{root}_dma_weight_0"]},
             {"name": f"{root}_accum_0", "engine": "matrix",
-             "opcode": "MQR4_GEMM", "depends_on": [profile]},
+             "opcode": "MQR4_GEMM",
+             "depends_on": [f"{root}_dynamic_a8", profile]},
             {"name": f"{root}_dma_weight_1", "engine": "dma",
              "opcode": "COPY_1D", "depends_on": [profile]},
             {"name": f"{root}_accum_1", "engine": "matrix",
@@ -951,37 +964,61 @@ class Qwen25StaticFullTokenTests(unittest.TestCase):
                 },
             ))
 
-        self.assertTrue(full_token._schedule_mqr4_weight_ring_prefetch(
-            tensors, operations, layer=layer, projection=projection,
+        weight_windows = {
+            f"{tensor_prefix}weight_ddr_{tile}_bytes": 3
+            for tile in range(tile_count)
+        }
+        self.assertTrue(full_token._batch_mqr4_weight_prefetch(
+            tensors, operations, weight_windows,
+            layer=layer, projection=projection,
         ))
         names = [str(operation["name"]) for operation in operations]
-        ring = len(full_token.MQR4_WEIGHT_L1_RING)
-        accum1_index = names.index(f"{root}_accum_1")
-        self.assertEqual(
-            names[accum1_index + 1:accum1_index + ring - 1],
-            [f"{root}_dma_weight_{tile}" for tile in range(2, ring)],
-        )
+        batch_panels = full_token.MQR4_WEIGHT_BATCH_PANELS
+        batch_count = (tile_count + batch_panels - 1) // batch_panels
         by_name = {str(operation["name"]): operation for operation in operations}
+        batch_names = [f"{root}_dma_weight_batch_{batch}"
+                       for batch in range(batch_count)]
+        self.assertTrue(all(name in by_name for name in batch_names))
+        self.assertFalse(any(f"{root}_dma_weight_{tile}" in by_name
+                             for tile in range(tile_count)))
+        self.assertEqual(
+            by_name[batch_names[0]]["fields"]["dma"]["count"],
+            batch_panels * full_token.MQR4_WEIGHT_PANEL_BYTES,
+        )
+        self.assertEqual(by_name[batch_names[1]]["depends_on"], [profile])
+        self.assertEqual(
+            by_name[f"{root}_accum_0"]["depends_on"],
+            [f"{root}_dynamic_a8", profile],
+        )
+        self.assertEqual(by_name[profile]["depends_on"], [batch_names[0]])
+        for batch in range(batch_count):
+            self.assertEqual(
+                weight_windows[f"{tensor_prefix}weight_ddr_batch_{batch}_bytes"],
+                3,
+            )
         for tile in range(tile_count):
+            batch = tile // batch_panels
+            local = tile % batch_panels
             self.assertEqual(
                 tensors[f"{tensor_prefix}weight_{tile}"]["addr"],
-                full_token.MQR4_WEIGHT_L1_RING[tile % ring],
+                full_token.MQR4_WEIGHT_BATCH_L1_RING[
+                    batch % len(full_token.MQR4_WEIGHT_BATCH_L1_RING)
+                ] + local * full_token.MQR4_WEIGHT_PANEL_BYTES,
             )
-            if 2 <= tile < ring:
-                self.assertEqual(
-                    by_name[f"{root}_dma_weight_{tile}"]["depends_on"],
-                    [profile],
+            if tile:
+                self.assertIn(
+                    batch_names[batch],
+                    by_name[f"{root}_accum_{tile}"]["depends_on"],
                 )
-            elif tile >= ring:
-                self.assertEqual(
-                    by_name[f"{root}_dma_weight_{tile}"]["depends_on"],
-                    [f"{root}_accum_{tile - ring}"],
-                )
-                anchor = f"{root}_accum_{tile - (ring - 2)}"
-                self.assertEqual(
-                    names.index(f"{root}_dma_weight_{tile}"),
-                    names.index(anchor) + 1,
-                )
+        for batch in range(2, batch_count):
+            first_tile = batch * batch_panels
+            anchor = f"{root}_accum_{first_tile - 1 - batch_panels}"
+            self.assertEqual(
+                by_name[batch_names[batch]]["depends_on"], [anchor]
+            )
+            self.assertEqual(
+                names.index(batch_names[batch]), names.index(anchor) + 1,
+            )
 
     def test_lm_head_prefetch_overlaps_argmax_with_next_first_panel(self) -> None:
         weight = "full.lm_head.segment1.lm_head_c16_32.wb0.weight_dma"

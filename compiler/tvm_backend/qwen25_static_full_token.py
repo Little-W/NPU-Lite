@@ -88,22 +88,17 @@ MQR4_RESIDENT_PROFILE_L1 = 0x53000
 MQR4_RESIDENT_PROFILE_LIMIT = 0xA0000
 
 # Decoder projections with K=896 consume one 7-KiB W4 panel per output tile.
-# Two panels expose only one outstanding refill, which leaves the DDR port idle
-# whenever a refill is delayed behind Matrix completion.  The maximum resident
-# profile ends at 0x79000, so six additional compiler-managed slots fit before
-# the attention probability panel at 0xA0000.  Together with the two original
-# banks this gives the eight-entry scheduler enough independent DMA work to
-# keep a six-panel lookahead without fixing any cache policy in RTL.
+# Two adjacent panels fit below both of the legacy ping-pong addresses.  The
+# compiler therefore transfers two contiguous DDR panels with one COPY_1D,
+# then presents their individual subranges to Matrix.  Two 14-KiB batches
+# keep one batch in DMA while Matrix consumes the other without occupying the
+# eight-entry RTL task table with independent panel DMA tasks.  The smaller
+# batch keeps the first Matrix tile close to the dynamic-A8 boundary.
 MQR4_WEIGHT_PANEL_BYTES = 7 * 1024
-MQR4_WEIGHT_L1_RING = (
+MQR4_WEIGHT_BATCH_PANELS = 2
+MQR4_WEIGHT_BATCH_L1_RING = (
     mqr4_v2_graph.L1_LAYOUT["weight"],
     mqr4_v2_graph.L1_LAYOUT["weight_alt"],
-    0x79000,
-    0x7AC00,
-    0x7C800,
-    0x7E400,
-    0x80000,
-    0x81C00,
 )
 
 # Down projection has a 38-KiB weight panel (4864/128 groups * 1024 bytes).
@@ -2241,8 +2236,9 @@ def _replace_layer_linears_with_mqr4(
             next_prefix=f"full.layer{layer}.mqr4.{current}.",
         )
     for projection in projections[:-1]:
-        _schedule_mqr4_weight_ring_prefetch(
-            tensors, result, layer=layer, projection=projection,
+        _batch_mqr4_weight_prefetch(
+            tensors, result, weight_windows,
+            layer=layer, projection=projection,
         )
     _overlap_mqr4_down_state_with_swiglu(result, layer)
     _overlap_mqr4_down_weight_prefetch(tensors, result, layer)
@@ -2530,18 +2526,18 @@ def _overlap_mqr4_down_state_with_swiglu(
     return True
 
 
-def _schedule_mqr4_weight_ring_prefetch(
+def _batch_mqr4_weight_prefetch(
     tensors: dict[str, Any], operations: list[dict[str, Any]],
-    *, layer: int, projection: str,
+    weight_windows: dict[str, int], *, layer: int, projection: str,
 ) -> bool:
-    """Keep ordinary K=896 MQR4 Linears supplied by an eight-panel ring.
+    """Transfer ordinary K=896 weights in two-panel ping-pong batches.
 
-    Tiles 0/1 retain the existing cross-projection prefetch contract.  Tiles
-    2..7 occupy distinct L1 slots and are issued immediately after ACCUM 1;
-    afterwards each ACCUM is followed by the refill six tiles ahead.  The
-    ordering fits ACCUM plus six DMA requests and the next ACCUM in the eight
-    scheduler slots, while an address is reused only after its former Matrix
-    consumer has completed.
+    Every two adjacent weight panels are contiguous in DDR.  One byte COPY
+    fills a 14-KiB L1 batch and the two Matrix ACCUM commands consume disjoint
+    subranges of it.  Batch 1 is placed where the old tile-1 prefetch lived;
+    each later batch is issued after the last consumer of the same ping-pong
+    address.  This keeps one future DDR transfer visible while reducing DMA
+    tasks and completion events by four times.
     """
 
     if projection == "down_proj":
@@ -2572,23 +2568,24 @@ def _schedule_mqr4_weight_ring_prefetch(
             f"layer{layer} {projection} weight tiles are not dense"
         )
 
-    ring_size = min(len(MQR4_WEIGHT_L1_RING), len(tile_indices))
-    if ring_size < 3:
+    if len(tile_indices) < MQR4_WEIGHT_BATCH_PANELS:
         return False
-    ring = MQR4_WEIGHT_L1_RING[:ring_size]
+    panel_bytes = MQR4_WEIGHT_PANEL_BYTES
+    batch_panels = MQR4_WEIGHT_BATCH_PANELS
+    ring = MQR4_WEIGHT_BATCH_L1_RING
     ring_ranges = [
-        (address, address + MQR4_WEIGHT_PANEL_BYTES) for address in ring
+        (address, address + batch_panels * panel_bytes) for address in ring
     ]
-    if any(start % 64 or stop > MQR4_RESIDENT_PROFILE_LIMIT
+    if any(start % 64 or stop > MQR4_RESIDENT_PROFILE_L1
            for start, stop in ring_ranges):
         raise Qwen25StaticFullTokenError(
-            "ordinary MQR4 weight ring is outside its L1 arena"
+            "ordinary MQR4 weight batch ring is outside its L1 arena"
         )
     for index, (start, stop) in enumerate(ring_ranges):
         for other_start, other_stop in ring_ranges[:index]:
             if start < other_stop and stop > other_start:
                 raise Qwen25StaticFullTokenError(
-                    "ordinary MQR4 weight ring slots overlap"
+                    "ordinary MQR4 weight batch slots overlap"
                 )
 
     profile = tensors.get(f"{tensor_prefix}profile_l1_resident_bytes")
@@ -2603,18 +2600,20 @@ def _schedule_mqr4_weight_ring_prefetch(
     for start, stop in ring_ranges:
         if start < profile_range[1] and stop > profile_range[0]:
             raise Qwen25StaticFullTokenError(
-                f"layer{layer} {projection} weight ring overlaps its profile"
+                f"layer{layer} {projection} weight batch overlaps its profile"
             )
 
     for tile in tile_indices:
-        address = ring[tile % ring_size]
+        batch = tile // batch_panels
+        local = tile % batch_panels
+        address = ring[batch % len(ring)] + local * panel_bytes
         for suffix in (f"weight_l1_{tile}_bytes", f"weight_{tile}"):
             tensor = tensors.get(f"{tensor_prefix}{suffix}")
             if not isinstance(tensor, dict):
                 raise Qwen25StaticFullTokenError(
                     f"layer{layer} {projection} tile {tile} has no {suffix}"
                 )
-            if int(tensor.get("region_bytes", 0)) != MQR4_WEIGHT_PANEL_BYTES:
+            if int(tensor.get("region_bytes", 0)) != panel_bytes:
                 raise Qwen25StaticFullTokenError(
                     f"layer{layer} {projection} tile {tile} has an "
                     "unexpected panel size"
@@ -2622,74 +2621,139 @@ def _schedule_mqr4_weight_ring_prefetch(
             tensor["addr"] = address
 
     profile_name = f"{operation_prefix}_dma_profile_resident"
-    if profile_name not in by_name:
+    profile_operation = by_name.get(profile_name)
+    if profile_operation is None:
         raise Qwen25StaticFullTokenError(
             f"layer{layer} {projection} has no resident-profile DMA"
         )
 
-    # The first six independent refills fill the remaining ring slots.  They
-    # share the profile-ready event and are serialized naturally by the DMA
-    # engine; distinct L1 destinations make their relative completion safe.
-    initial_dmas: list[dict[str, Any]] = []
-    for tile in range(2, ring_size):
-        dma_name = f"{operation_prefix}_dma_weight_{tile}"
-        dma = by_name.get(dma_name)
-        accum = by_name.get(f"{operation_prefix}_accum_{tile}")
-        if dma is None or accum is None:
+    tile_dmas: list[dict[str, Any]] = []
+    for tile in tile_indices:
+        dma = by_name.get(f"{operation_prefix}_dma_weight_{tile}")
+        if dma is None or dma.get("engine") != "dma" or dma.get("opcode") != "COPY_1D":
             raise Qwen25StaticFullTokenError(
-                f"layer{layer} {projection} tile {tile} is incomplete"
+                f"layer{layer} {projection} tile {tile} has no weight DMA"
             )
-        dma["depends_on"] = [profile_name]
-        accum["depends_on"] = [
-            f"{operation_prefix}_accum_{tile - 1}", dma_name,
-        ]
-        initial_dmas.append(dma)
+        tile_dmas.append(dma)
 
-    # Later refills wait for the Matrix consumer that last used the same ring
-    # slot.  Place refill t immediately after ACCUM t-(ring_size-2), keeping a
-    # six-panel issue lookahead without hiding Matrix tasks behind the FIFO.
-    rolling_after: dict[str, list[dict[str, Any]]] = {}
-    for tile in range(ring_size, len(tile_indices)):
-        dma_name = f"{operation_prefix}_dma_weight_{tile}"
-        dma = by_name.get(dma_name)
-        accum = by_name.get(f"{operation_prefix}_accum_{tile}")
-        if dma is None or accum is None:
+    batch_operations: list[dict[str, Any]] = []
+    batch_count = (len(tile_indices) + batch_panels - 1) // batch_panels
+    for batch in range(batch_count):
+        first_tile = batch * batch_panels
+        last_tile = min(first_tile + batch_panels, len(tile_indices))
+        count = (last_tile - first_tile) * panel_bytes
+        first_source_name = f"{tensor_prefix}weight_ddr_{first_tile}_bytes"
+        source = tensors.get(first_source_name)
+        if not isinstance(source, Mapping):
             raise Qwen25StaticFullTokenError(
-                f"layer{layer} {projection} tile {tile} is incomplete"
+                f"layer{layer} {projection} batch {batch} has no DDR source"
             )
-        dma["depends_on"] = [
-            f"{operation_prefix}_accum_{tile - ring_size}"
-        ]
-        accum["depends_on"] = [
-            f"{operation_prefix}_accum_{tile - 1}", dma_name,
-        ]
-        anchor = f"{operation_prefix}_accum_{tile - (ring_size - 2)}"
-        rolling_after.setdefault(anchor, []).append(dma)
+        source_address = int(source["addr"])
+        source_contract = {
+            key: source.get(key) for key in ("space", "dtype", "base_select", "weight_window")
+        }
+        for tile in range(first_tile, last_tile):
+            item = tensors.get(f"{tensor_prefix}weight_ddr_{tile}_bytes")
+            if not isinstance(item, Mapping) or int(item.get("region_bytes", 0)) != panel_bytes:
+                raise Qwen25StaticFullTokenError(
+                    f"layer{layer} {projection} batch {batch} has a malformed DDR panel"
+                )
+            if int(item["addr"]) != source_address + (tile - first_tile) * panel_bytes:
+                raise Qwen25StaticFullTokenError(
+                    f"layer{layer} {projection} batch {batch} is not contiguous in DDR"
+                )
+            if any(item.get(key) != value for key, value in source_contract.items()):
+                raise Qwen25StaticFullTokenError(
+                    f"layer{layer} {projection} batch {batch} crosses an address window"
+                )
 
-    moved = initial_dmas + [
-        dma for group in rolling_after.values() for dma in group
+        source_name = f"{tensor_prefix}weight_ddr_batch_{batch}_bytes"
+        destination_name = f"{tensor_prefix}weight_l1_batch_{batch}_bytes"
+        tensors[source_name] = {**dict(source), "region_bytes": count}
+        if first_source_name in weight_windows:
+            weight_windows[source_name] = weight_windows[first_source_name]
+        tensors[destination_name] = {
+            "addr": ring[batch % len(ring)], "space": "l1",
+            "dtype": "int8", "region_bytes": count,
+        }
+        name = f"{operation_prefix}_dma_weight_batch_{batch}"
+        if batch == 0:
+            dependencies = list(tile_dmas[0].get("depends_on", []))
+        elif batch == 1:
+            dependencies = [profile_name]
+        else:
+            dependencies = [
+                f"{operation_prefix}_accum_{first_tile - 1 - batch_panels}"
+            ]
+        batch_operation: dict[str, Any] = {
+            "name": name, "engine": "dma", "opcode": "COPY_1D",
+            "fields": {
+                "common": {"src0": source_name, "dst": destination_name},
+                "dma": {"shape": [count], "count": count},
+            },
+        }
+        if dependencies:
+            batch_operation["depends_on"] = dependencies
+        batch_operations.append(batch_operation)
+
+        old_dma_names = {
+            f"{operation_prefix}_dma_weight_{tile}"
+            for tile in range(first_tile, last_tile)
+        }
+        for tile in range(first_tile, last_tile):
+            accum = by_name.get(f"{operation_prefix}_accum_{tile}")
+            if accum is None:
+                raise Qwen25StaticFullTokenError(
+                    f"layer{layer} {projection} tile {tile} has no ACCUM command"
+                )
+            dependencies = [
+                str(value) for value in accum.get("depends_on", [])
+                if str(value) not in old_dma_names
+            ]
+            # ACCUM 0 already waits for the resident-profile preload, whose
+            # dependency is rewritten to batch 0 below.  Adding batch 0 here
+            # as well would encode the same transitive edge twice and exceed
+            # the architectural two-event wait limit once DYNAMIC_A8 is also
+            # present.  Later ACCUMs have no profile edge and must wait for
+            # their batch directly.
+            batch_is_transitive = tile == 0 and profile_name in dependencies
+            if not batch_is_transitive and name not in dependencies:
+                dependencies.append(name)
+            accum["depends_on"] = dependencies
+
+    weight0_name = f"{operation_prefix}_dma_weight_0"
+    profile_operation["depends_on"] = [
+        batch_operations[0]["name"] if value == weight0_name else value
+        for value in profile_operation.get("depends_on", [])
     ]
-    for dma in moved:
+
+    original_indices = {id(operation): index for index, operation in enumerate(operations)}
+    batch0_index = original_indices[id(tile_dmas[0])]
+    batch1_index = original_indices[id(tile_dmas[1])]
+    for dma in tile_dmas:
         operations.remove(dma)
-
-    accum1_name = f"{operation_prefix}_accum_1"
-    accum1 = by_name.get(accum1_name)
-    if accum1 is None:
-        raise Qwen25StaticFullTokenError(
-            f"layer{layer} {projection} has no ACCUM 1"
+    operations.insert(batch0_index, batch_operations[0])
+    # The old tile-1 DMA was part of the cross-projection prefetch chain.
+    # Reuse its position for batch 1 so four more panels are filled early.
+    if len(batch_operations) > 1:
+        removed_before = sum(
+            original_indices[id(dma)] < batch1_index for dma in tile_dmas
         )
-    insertion = operations.index(accum1) + 1
-    operations[insertion:insertion] = initial_dmas
+        insertion = batch1_index - removed_before + 1
+        operations.insert(insertion, batch_operations[1])
 
-    # Insert from the tail so earlier list positions remain stable.
-    anchors = sorted(
-        rolling_after,
-        key=lambda name: operations.index(by_name[name]),
-        reverse=True,
-    )
-    for anchor in anchors:
-        insertion = operations.index(by_name[anchor]) + 1
-        operations[insertion:insertion] = rolling_after[anchor]
+    # Later batches reuse one L1 batch only after its four Matrix consumers
+    # have retired.  Insert from the tail so indices of earlier anchors remain
+    # stable while each transfer overlaps the other batch's four ACCUM steps.
+    for batch in range(len(batch_operations) - 1, 1, -1):
+        first_tile = batch * batch_panels
+        anchor_name = f"{operation_prefix}_accum_{first_tile - 1 - batch_panels}"
+        anchor = by_name.get(anchor_name)
+        if anchor is None:
+            raise Qwen25StaticFullTokenError(
+                f"layer{layer} {projection} batch {batch} has no release ACCUM"
+            )
+        operations.insert(operations.index(anchor) + 1, batch_operations[batch])
     return True
 
 

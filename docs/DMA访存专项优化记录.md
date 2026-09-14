@@ -924,3 +924,26 @@ profile 占用 `0x53000..0x79000`，而 Attention 概率面板从 `0xA0000` 开�
 `e6d57766d7868d2e856c07550b444d471afc2a61e237b7ba9be94b0f4d54d51c`；19 项编译器回归通过。
 CModel 日志为 `.work/logs/qwen25_cmodel_v39_weight_ring_position0_20260914.log`。本表的重叠收益
 属于理想 CModel 调度结果；带 DDR timing 的 SoC 仍需验证实际 MIF 请求空档是否同步下降。
+
+## 45. 普通投影相邻权重面板批量 DMA（v27 候选）
+
+在 8 槽权重环的基础上，普通 K=896 投影的相邻两个 7 KiB W4 panel 在 DDR 中是连续的，
+编译器将其合并为一次 14 KiB `COPY_1D`，并在两个 L1 batch 槽之间交替使用。每个 batch
+仍由两个互不重叠的 Matrix tile 消费；后续 batch 只等待上一轮复用同一槽的最后一个
+`ACCUM`，没有改变 RTL 的缓存容量或增加硬件参数。该方法同时减少 DMA task 和 event
+依赖数量，保留下一批 panel 的预取窗口。
+
+独立 v27 图生成结果：
+
+| 指标 | v26/v43 单 panel | v27 两 panel batch | 变化 |
+| --- | ---: | ---: | ---: |
+| 命令数 | 81,405 | **73,437** | **-7,968（-9.79%）** |
+| CModel 总周期 | 36,833,039（v26）/36,520,378（v43） | **36,520,378** | 与 v43 相同 |
+| CModel 输出 token | 21,467（v26）/50,937（v43） | **50,937** | 与 v43 相同 |
+| DDR 读 payload | 同一权重镜像 | 同一权重镜像 | 0 |
+
+v27 完整 24 层 CModel 命令图通过，日志为
+`.work/logs/qwen25_static_batch2_v27_cmodel.log`；输出镜像与 v43 基线一致。CModel 周期
+未下降，说明在无 DDR timing 的模型中合并 task 主要减少前端事件而不是带宽周期；SoC DDR
+timing 任务已在后台运行，待最终 `FULL_PASS` 后补充 MIF request gap 和 token 周期对比。
+在 SoC 结果确认前，该候选不替换已验证的 v26 包。
