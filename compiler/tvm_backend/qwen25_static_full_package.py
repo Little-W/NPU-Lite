@@ -30,6 +30,7 @@ VERSION = 1
 HEADER_BYTES = 256
 POSITION_RECORD_BYTES = 64
 ALIGNMENT = 64
+HARDWARE_CONTEXT_MAX_TOKENS = 1 << 18
 
 # magic, version through flags, total/section offsets and package digest input.
 HEADER = struct.Struct("<8s16I8Q32s")
@@ -285,6 +286,10 @@ def build_static_full_package(
             )
     kv = variants[0]["kv"]
     capacity = _integer(kv.get("capacity_tokens"), "kv_ring.capacity_tokens", minimum=1)
+    if capacity > HARDWARE_CONTEXT_MAX_TOKENS:
+        raise Qwen25StaticFullPackageError(
+            f"kv_ring.capacity_tokens exceeds {HARDWARE_CONTEXT_MAX_TOKENS}"
+        )
     layers = _integer(model.get("layers"), "model.layers", minimum=1)
     kv_heads = _integer(model.get("kv_heads"), "model.kv_heads", minimum=1)
     head_dim = _integer(model.get("head_dim"), "model.head_dim", minimum=1)
@@ -442,6 +447,9 @@ def build_static_full_package(
         "validation_scope": "complete numerical token graph; no activation replay",
         "staged_activation_replay": False,
         "bounded_position_range": {"first": positions[0], "last": positions[-1]},
+        "context_capacity_tokens": capacity,
+        "position_program_count": len(variants),
+        "execution_context_limit_tokens": min(capacity, len(variants)),
         "model": dict(model),
         "kv_ring": {
             "capacity_tokens": capacity,

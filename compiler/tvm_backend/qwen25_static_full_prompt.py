@@ -76,11 +76,17 @@ def _atomic_write(path: Path, payload: bytes) -> None:
     os.replace(temporary, path)
 
 
-def _prompt_tokens(tokenizer_dir: Path, system_prompt: str, prompt: str) -> list[int]:
+def _prompt_tokens(
+    tokenizer_dir: Path,
+    system_prompt: str,
+    prompt: str,
+    kv_capacity: int = KV_CAPACITY,
+) -> list[int]:
     return _conversation_tokens(
         tokenizer_dir,
         system_prompt,
         [{"role": "user", "content": prompt}],
+        kv_capacity=kv_capacity,
     )
 
 
@@ -88,6 +94,8 @@ def _conversation_tokens(
     tokenizer_dir: Path,
     system_prompt: str,
     messages: Sequence[Mapping[str, str]],
+    *,
+    kv_capacity: int = KV_CAPACITY,
 ) -> list[int]:
     from transformers import AutoTokenizer
 
@@ -116,9 +124,13 @@ def _conversation_tokens(
         normalized,
         enable_thinking=False,
     )
-    if not tokens or len(tokens) > KV_CAPACITY:
+    if kv_capacity < 1 or kv_capacity > full_token.vertical.QWEN25_HARDWARE_CONTEXT_MAX_TOKENS:
         raise Qwen25StaticFullPromptError(
-            f"prompt token count must be in 1..{KV_CAPACITY}"
+            "KV capacity must be in 1..262144"
+        )
+    if not tokens or len(tokens) > kv_capacity:
+        raise Qwen25StaticFullPromptError(
+            f"prompt token count must be in 1..{kv_capacity}"
         )
     if any(token < 0 or token >= full_token.vertical.QWEN25_VOCAB for token in tokens):
         raise Qwen25StaticFullPromptError("prompt contains an invalid token ID")
@@ -248,9 +260,14 @@ def produce(
     system_prompt: str = DEFAULT_SYSTEM_PROMPT,
     decode_positions: int = 0,
     jobs: int = 1,
+    kv_capacity: int = KV_CAPACITY,
 ) -> dict[str, Any]:
     if jobs < 1:
         raise Qwen25StaticFullPromptError("jobs must be positive")
+    if kv_capacity < 1 or kv_capacity > full_token.vertical.QWEN25_HARDWARE_CONTEXT_MAX_TOKENS:
+        raise Qwen25StaticFullPromptError(
+            "KV capacity must be in 1..262144"
+        )
     if messages is None:
         if prompt is None or not prompt.strip():
             raise Qwen25StaticFullPromptError("prompt must not be empty")
@@ -268,9 +285,11 @@ def produce(
     composition, loaded = full_token.load_composition_documents(composition_dir)
     calibration = full_token._read_json(calibration_path)
     prompt_tokens = _conversation_tokens(
-        tokenizer_dir, system_prompt, conversation
+        tokenizer_dir, system_prompt, conversation, kv_capacity=kv_capacity
     )
-    input_schedule = position_input_schedule(prompt_tokens, decode_positions)
+    input_schedule = position_input_schedule(
+        prompt_tokens, decode_positions, kv_capacity=kv_capacity
+    )
     position_count = len(input_schedule)
 
     static_image = bytearray()
@@ -286,7 +305,7 @@ def produce(
                 composition,
                 logical_base=logical_base,
                 position=position,
-                kv_capacity=KV_CAPACITY,
+                kv_capacity=kv_capacity,
             )
         )
         static_image.extend(payload)
@@ -332,8 +351,10 @@ def produce(
     # Workers need the final selector-5 extent for identity descriptor checks.
     repack_plan = dict(repack_plan)
     repack_plan["kv_file_offset"] = kv_file_offset
-    if KV_CAPACITY * KV_TOKEN_BYTES > full_token.GADDR_WINDOW_BYTES:
-        raise Qwen25StaticFullPromptError("prompt KV ring exceeds one output window")
+    if kv_capacity * KV_TOKEN_BYTES > full_token.GADDR_WINDOW_BYTES * 256:
+        raise Qwen25StaticFullPromptError(
+            "prompt KV ring exceeds the 256-window KV address space"
+        )
 
     position_jobs = list(enumerate(input_schedule))
     worker_args = (
@@ -343,7 +364,7 @@ def produce(
         repack_plan,
         mqr4_link,
         layouts,
-        KV_CAPACITY,
+        kv_capacity,
     )
     if jobs == 1 or position_count == 1:
         _initialize_position_worker(*worker_args)
@@ -422,7 +443,7 @@ def produce(
         with lm_parameter_image.open("rb") as source:
             while block := source.read(8 * 1024 * 1024):
                 stream.write(block)
-        stream.seek(kv_file_offset + KV_CAPACITY * KV_TOKEN_BYTES - 1)
+        stream.seek(kv_file_offset + kv_capacity * KV_TOKEN_BYTES - 1)
         stream.write(b"\0")
 
     payloads = {
@@ -478,10 +499,10 @@ def produce(
         "main_graph_mqr4_v2": last_metadata["main_graph_mqr4_v2"],
         "command_count": sum(row["command_count"] for row in position_rows),
         "position_programs": position_rows,
-        "kv_capacity_tokens": KV_CAPACITY,
+        "kv_capacity_tokens": kv_capacity,
         "kv_layout": "layer_major_token_interleaved_kv",
         "kv_token_stride_bytes": 2 * full_token.vertical.KV_RECORD_BYTES,
-        "kv_layer_stride_bytes": KV_CAPACITY * 2 * full_token.vertical.KV_RECORD_BYTES,
+        "kv_layer_stride_bytes": kv_capacity * 2 * full_token.vertical.KV_RECORD_BYTES,
         "kv_total_bytes_per_token": KV_TOKEN_BYTES,
         "kv_ring_file_offset": kv_file_offset,
         "input_token_l1": full_token.vertical.TOKEN_INDEX_L1,
@@ -534,6 +555,15 @@ def main(argv: Sequence[str] | None = None) -> int:
         default=1,
         help="parallel absolute-position compiler processes",
     )
+    parser.add_argument(
+        "--kv-capacity",
+        type=int,
+        default=KV_CAPACITY,
+        help=(
+            "KV ring capacity in tokens (1..262144); the current position-specialized "
+            "graph still has its independent attention tile limit"
+        ),
+    )
     args = parser.parse_args(argv)
     print(
         json.dumps(
@@ -547,6 +577,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 system_prompt=args.system_prompt,
                 decode_positions=args.decode_positions,
                 jobs=args.jobs,
+                kv_capacity=args.kv_capacity,
             ),
             ensure_ascii=False,
             sort_keys=True,

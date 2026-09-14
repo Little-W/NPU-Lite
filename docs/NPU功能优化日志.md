@@ -4877,3 +4877,34 @@ RTL 仅增加一个 `ST_QACT_LUT_PRELOAD` 配置阶段。最初实现把响应�
   通过，验证日志为 `.work/logs/qwen25_cmodel_v39_weight_ring_position0_20260914.log`。
 - 该结果完成 position-0 CModel 的 2.7 token/s 门禁。DDR 字节数仍为 264,064,064 B；真实
   SoC DDR timing 的 2.1 token/s 和整 token 90% 有效利用率必须由下一阶段仿真单独证明。
+
+## 2026-09-14：Qwen2.5 SoC 32K KV 容量参数化
+
+- 导出器 `qwen25_static_full_token.py` 和 `qwen25_static_full_prompt.py` 新增
+  `--kv-capacity`，统一检查 `1..262144` token，并把容量传入 KV 地址计算、参数镜像长度和
+  manifest。KV 环按 16 MiB 地址窗口计算，最多允许 256 个窗口；32K 的 Qwen2.5 KV 数据约
+  384 MiB，仍在 4 GiB selector-5 地址范围内。Make 默认容量改为 32768，避免再以 1129
+  覆盖导出结果。
+- Q25FUL1 包 manifest 记录 `context_capacity_tokens`、`position_program_count` 和
+  `execution_context_limit_tokens`。SoC UART 前端读取 header 中独立的 KV 容量，并显示请求值、
+  KV 容量和实际可执行位置程序数，防止把较短的旧包误报为 32K 可运行。
+- 裸机 runtime 增加 `qwen25_full_set_context_limit()` 和
+  `qwen25_full_context_limit()`；每次运行前按位置程序表做边界检查，KV 环容量和程序数量
+  分开处理，允许环在长会话中正常回绕。旧 Q25FUL1 的默认行为保持不变。
+- 当前 Q25FUL1 仍是位置专用程序：只有导出的 `position_count` 个位置可以执行，旧的
+  1024/1129-position 包不能通过命令行直接变成 32K。32K 完整执行还需要复用位置程序以及
+  Attention 的分片 Softmax/PV 硬件；本轮只完成容量表达、地址范围检查和驱动边界，未宣称
+  32K 数值或语义验收通过。
+
+## 2026-09-14：SoC 32K 构建工具链兼容
+
+远端系统提供 `/usr/bin/riscv64-unknown-elf-gcc` 13.2.0，但 Debian bare-metal GCC
+默认不带 picolibc 的头文件搜索目录。Qwen2.5 SoC 应用 Makefile 新增可选
+`RISCV_SYSROOT`，在设置后加入对应的 `include` 与 `lib` 路径；`soc/Makefile` 将
+`TOOLCHAIN_ROOT`、`RISCV_SYSROOT` 继续传给应用子构建。默认工具链和默认参数保持不变。
+
+远端执行
+`make -j32 -C soc qwen25-interactive-software TOOLCHAIN_ROOT=/usr RISCV_SYSROOT=/usr/lib/picolibc/riscv64-unknown-elf`
+完成，使用 `-O3` 生成交互裸机 ITCM/DTCM 镜像，ELF 段地址检查通过。此次变更只解决构建
+工具链选择，不改变 32K 位置程序的硬件限制；当前 Q25FUL1 仍需可复用位置程序和分块
+Attention 才能执行完整 32K 会话。

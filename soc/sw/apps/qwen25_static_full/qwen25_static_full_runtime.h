@@ -91,6 +91,9 @@ typedef struct {
     uint32_t next_kv_write_slot;
     uint32_t turn_index;
     uint32_t turn_token_index;
+    /* Maximum absolute position that has a compiled program.  This is the
+     * executable limit; the package KV ring may be larger than this value. */
+    uint32_t context_limit_tokens;
     uint32_t initialized;
     uint32_t turn_open;
 } qwen25_full_session_t;
@@ -111,6 +114,15 @@ uint32_t qwen25_full_session_init(qwen25_full_session_t *session,
                                   const qwen25_full_platform_t *platform);
 
 uint32_t qwen25_full_begin_turn(qwen25_full_session_t *session);
+
+/* Select an executable context limit without rebuilding the session.  The
+ * limit must not exceed the package position table; KV retention is handled
+ * independently by the ring capacity in the package header. */
+uint32_t qwen25_full_set_context_limit(qwen25_full_session_t *session,
+                                       uint32_t limit_tokens);
+
+uint32_t qwen25_full_context_limit(
+    const qwen25_full_session_t *session);
 
 uint32_t qwen25_full_run_token(qwen25_full_session_t *session,
                                uint32_t input_token,

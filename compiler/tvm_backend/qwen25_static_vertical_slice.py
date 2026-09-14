@@ -731,9 +731,9 @@ def build_document(
         if position < 0 or kv_capacity <= 0:
             raise Qwen25VerticalSliceError("position and KV capacity must be positive")
         kv_bytes = kv_capacity * QWEN25_LAYERS * 2 * KV_RECORD_BYTES
-        if kv_bytes > 16 * 1024 * 1024:
+        if kv_bytes > 256 * 16 * 1024 * 1024:
             raise Qwen25VerticalSliceError(
-                "vertical-slice KV ring exceeds one 16 MiB global window"
+                "vertical-slice KV ring exceeds the 256-window global address space"
             )
         tensors.update(
             {

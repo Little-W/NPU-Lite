@@ -55,13 +55,14 @@ def turn_generation_limit(
     return min(requested, available_programs - prompt_delta_tokens + 1)
 
 
-def inspect_q25ful1(path: Path) -> int:
+def inspect_q25ful1_details(path: Path) -> dict[str, int]:
     with path.open("rb") as stream:
-        header = stream.read(24)
+        header = stream.read(32)
     if len(header) != 24:
-        raise SocChatError(f"Q25FUL1 header is truncated: {path}")
+        if len(header) < 24:
+            raise SocChatError(f"Q25FUL1 header is truncated: {path}")
     magic, version, header_bytes, record_bytes, position_count = struct.unpack(
-        "<8s4I", header
+        "<8s4I", header[:24]
     )
     if (
         magic != Q25FUL1_MAGIC
@@ -79,7 +80,22 @@ def inspect_q25ful1(path: Path) -> int:
         raise SocChatError(
             f"package position count exceeds {HARDWARE_CONTEXT_MAX_TOKENS}"
         )
-    return position_count
+    kv_capacity = (
+        struct.unpack_from("<I", header, 28)[0]
+        if len(header) >= 32 else position_count
+    )
+    if not 1 <= kv_capacity <= HARDWARE_CONTEXT_MAX_TOKENS:
+        raise SocChatError(
+            f"package KV capacity exceeds {HARDWARE_CONTEXT_MAX_TOKENS}"
+        )
+    return {
+        "position_count": position_count,
+        "kv_capacity_tokens": kv_capacity,
+    }
+
+
+def inspect_q25ful1(path: Path) -> int:
+    return inspect_q25ful1_details(path)["position_count"]
 
 
 @dataclass
@@ -270,7 +286,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     ):
         if not path.exists():
             raise SocChatError(f"{label} is missing: {path}")
-    package_positions = inspect_q25ful1(args.package)
+    package_details = inspect_q25ful1_details(args.package)
+    package_positions = package_details["position_count"]
 
     from transformers import AutoTokenizer
 
@@ -301,11 +318,20 @@ def main(argv: Sequence[str] | None = None) -> int:
             capacity = min(
                 args.max_context_tokens,
                 package_positions,
+                package_details["kv_capacity_tokens"],
                 ready.get("position_count", args.max_context_tokens),
             )
             print(
                 "Qwen2.5-0.5B-Instruct INT4 SoC 仿真对话终端已就绪"
                 "（DDR 时序模型、UART 输入输出、持久 KV 会话）。"
+            )
+            print(
+                "上下文上限: 请求={}，KV容量={}，位置程序={}，当前可执行={} token。".format(
+                    args.max_context_tokens,
+                    package_details["kv_capacity_tokens"],
+                    package_positions,
+                    capacity,
+                )
             )
             print("输入 /help 查看命令。")
             while True:

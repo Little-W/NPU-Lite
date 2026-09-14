@@ -18,6 +18,10 @@ CC := $(CROSS_COMPILE)gcc
 OBJCOPY := $(CROSS_COMPILE)objcopy
 OBJDUMP := $(CROSS_COMPILE)objdump
 PYTHON ?= python3
+# Debian's bare-metal GCC package keeps picolibc headers/libraries outside the
+# compiler's built-in sysroot.  Supplying this directory is optional and lets
+# the same application build with /usr/bin/riscv64-unknown-elf-gcc.
+RISCV_SYSROOT ?=
 
 ORACLE ?= $(PROJECT_ROOT)/compiler/tests/data/qwen25_awq_oracle_three_turn_long.json
 TOKENIZER ?= $(PROJECT_ROOT)/.work/models/qwen25_tokenizer
@@ -42,8 +46,14 @@ CFLAGS := -march=$(ARCH) -mabi=$(ABI) -mcmodel=medany -msmall-data-limit=0 \
 	-I$(PROJECT_ROOT)/driver/include \
 	-I$(PROJECT_ROOT)/soc/sw/bsp/include \
 	-I$(PROJECT_ROOT)/soc/sw/platform
+ifneq ($(strip $(RISCV_SYSROOT)),)
+CFLAGS += -isystem $(RISCV_SYSROOT)/include
+LDFLAGS_EXTRA := -L$(RISCV_SYSROOT)/lib
+else
+LDFLAGS_EXTRA :=
+endif
 LDFLAGS := -nostartfiles -nostdlib -static \
-	-T$(PROJECT_ROOT)/soc/sw/bsp/npu_smoke.ld \
+	-T$(PROJECT_ROOT)/soc/sw/bsp/npu_smoke.ld $(LDFLAGS_EXTRA) \
 	-Wl,--gc-sections,-Map,$(MAP)
 LIBS := -lgcc
 

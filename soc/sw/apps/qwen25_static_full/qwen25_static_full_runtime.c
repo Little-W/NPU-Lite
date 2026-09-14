@@ -109,6 +109,7 @@ uint32_t qwen25_full_session_init(qwen25_full_session_t *session,
     const qwen25_full_package_header_t *header;
     const uint8_t *package_bytes = package_cpu;
     uint64_t table_bytes;
+    uint64_t kv_bytes;
     uint32_t index;
 
     if (session == NULL || package_cpu == NULL || platform == NULL ||
@@ -141,9 +142,18 @@ uint32_t qwen25_full_session_init(qwen25_full_session_t *session,
         return QWEN25_FULL_EPACKAGE;
     }
     table_bytes = (uint64_t)header->position_count * header->position_record_bytes;
+    if (header->kv_token_stride_bytes != 0u &&
+        header->kv_capacity_tokens >
+            UINT64_MAX / (uint64_t)header->kv_token_stride_bytes) {
+        return QWEN25_FULL_EPACKAGE;
+    }
+    kv_bytes = (uint64_t)header->kv_capacity_tokens *
+               (uint64_t)header->kv_token_stride_bytes;
     if (!checked_range(header->position_table_offset, table_bytes,
                        header->total_bytes) ||
-        header->commands_offset < header->position_table_offset + table_bytes) {
+        header->commands_offset < header->position_table_offset + table_bytes ||
+        !checked_range(header->initial_kv_offset, kv_bytes,
+                       header->total_bytes)) {
         return QWEN25_FULL_EPACKAGE;
     }
     session->package_bytes = package_bytes;
@@ -152,6 +162,7 @@ uint32_t qwen25_full_session_init(qwen25_full_session_t *session,
     session->absolute_position = header->first_position;
     session->retained_first_position = header->first_position;
     session->next_kv_write_slot = header->first_position % header->kv_capacity_tokens;
+    session->context_limit_tokens = header->position_count;
     for (index = 0u; index < header->position_count; ++index) {
         qwen25_full_position_record_t record;
         uint64_t command_bytes;
@@ -194,6 +205,28 @@ uint32_t qwen25_full_begin_turn(qwen25_full_session_t *session)
     return QWEN25_FULL_OK;
 }
 
+uint32_t qwen25_full_set_context_limit(qwen25_full_session_t *session,
+                                       uint32_t limit_tokens)
+{
+    uint32_t maximum;
+    if (session == NULL || session->initialized == 0u || limit_tokens == 0u) {
+        return QWEN25_FULL_EINVAL;
+    }
+    maximum = session->package.position_count;
+    if (limit_tokens > maximum || limit_tokens < session->absolute_position) {
+        return QWEN25_FULL_EPOSITION;
+    }
+    session->context_limit_tokens = limit_tokens;
+    return QWEN25_FULL_OK;
+}
+
+uint32_t qwen25_full_context_limit(
+    const qwen25_full_session_t *session)
+{
+    if (session == NULL || session->initialized == 0u) return 0u;
+    return session->context_limit_tokens;
+}
+
 uint32_t qwen25_full_run_token(qwen25_full_session_t *session,
                                uint32_t input_token,
                                uint32_t emit_uart,
@@ -216,6 +249,10 @@ uint32_t qwen25_full_run_token(qwen25_full_session_t *session,
     if (input_token >= header->vocabulary_size ||
         session->absolute_position < header->first_position) {
         return QWEN25_FULL_ETOKEN;
+    }
+    if (session->context_limit_tokens == 0u ||
+        session->absolute_position >= session->context_limit_tokens) {
+        return QWEN25_FULL_EPOSITION;
     }
     index = session->absolute_position - header->first_position;
     if (index >= header->position_count) {

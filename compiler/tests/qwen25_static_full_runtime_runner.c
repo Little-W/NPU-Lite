@@ -25,6 +25,7 @@ typedef struct {
                     sizeof(qwen25_full_package_header_t)];
     qwen25_full_position_record_t positions[5];
     uint8_t commands[5][16];
+    uint8_t initial_kv[3 * 12288];
 } fake_package_t;
 
 static uint32_t write_l1(void *raw, uint32_t address, uint32_t value)
@@ -133,7 +134,8 @@ int main(void)
     package.header.commands_offset = QWEN25_FULL_PACKAGE_HEADER_BYTES +
                                      sizeof(package.positions);
     package.header.embedding_offset = package.header.commands_offset;
-    package.header.initial_kv_offset = package.header.commands_offset;
+    package.header.initial_kv_offset = package.header.commands_offset +
+                                       sizeof(package.commands);
     for (cursor = 0u; cursor < 5u; ++cursor) {
         package.positions[cursor].position = cursor;
         package.positions[cursor].valid_tokens = cursor + 1u < 3u ? cursor + 1u : 3u;
@@ -153,6 +155,10 @@ int main(void)
     package.header.kv_capacity_tokens = 3u;
     if (qwen25_full_session_init(&session, &package, UINT64_C(0x1000000000),
                                  &platform) != QWEN25_FULL_OK) return 11;
+    if (qwen25_full_context_limit(&session) != 5u ||
+        qwen25_full_set_context_limit(&session, 6u) !=
+            QWEN25_FULL_EPOSITION ||
+        qwen25_full_set_context_limit(&session, 5u) != QWEN25_FULL_OK) return 12;
     cursor = 0u;
     for (turn = 0u; turn < 3u; ++turn) {
         uint32_t local;

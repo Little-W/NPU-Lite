@@ -448,6 +448,14 @@ struct ProfileCounters {
     std::uint64_t axi_read_beats = 0;
     std::uint64_t axi_write_requests = 0;
     std::uint64_t axi_write_beats = 0;
+    std::uint64_t mif_ar_accepts = 0;
+    std::uint64_t mif_r_beats = 0;
+    std::uint64_t mif_ar_stalls = 0;
+    std::uint64_t mif_first_r_wait = 0;
+    std::uint64_t mif_r_gaps = 0;
+    std::uint64_t mif_r_backpressure = 0;
+    std::uint64_t mif_active = 0;
+    std::uint64_t mif_inter_request_idle = 0;
     std::uint64_t pe_issues = 0;
     std::uint64_t matrix_compute_window_cycles = 0;
     std::uint64_t matrix_active_step_cycles = 0;
@@ -511,7 +519,14 @@ void map_package()
     }
     const std::uint64_t declared_bytes = load_le64(package_data + 72);
     const std::uint64_t kv_offset = load_le64(package_data + 128);
-    if (declared_bytes != package_bytes || kv_offset >= declared_bytes) {
+    const std::uint64_t position_count = load_le32(package_data + 20);
+    const std::uint64_t kv_capacity = load_le32(package_data + 28);
+    const std::uint64_t kv_stride = load_le32(package_data + 52);
+    if (declared_bytes != package_bytes || kv_offset >= declared_bytes ||
+        position_count == 0 || position_count > 262144 ||
+        kv_capacity == 0 || kv_capacity > 262144 || kv_stride == 0 ||
+        kv_capacity > (UINT64_MAX / kv_stride) ||
+        kv_capacity * kv_stride > declared_bytes - kv_offset) {
         throw std::runtime_error("Q25FUL1 DDR or KV bounds are invalid");
     }
     constexpr std::uint64_t kPackageBase = UINT64_C(0x0000001000000000);
@@ -589,10 +604,16 @@ int main(int argc, char **argv)
     std::string previous_profile_line;
     AcceptanceSnapshot full_phase_previous;
     AcceptanceSnapshot full_turn_begin;
-#ifdef NPU_SOC_QWEN25_MQR4_SMOKE
-    std::array<std::uint64_t, 55> mqr4_state_cycles{};
+    std::array<std::uint64_t, 53> mqr4_state_cycles{};
     std::array<std::uint64_t, 4> mqr4_phase_cycles{};
-#endif
+    std::array<std::uint64_t, 256> complex_opcode_cycles{};
+    const auto mqr4_state_range_cycles = [&](unsigned int first,
+                                              unsigned int last) {
+        std::uint64_t total = 0;
+        for (unsigned int state = first; state <= last; ++state)
+            total += mqr4_state_cycles[state];
+        return total;
+    };
     bool full_turn_started = false;
     std::string previous_full_control_line;
     std::array<std::uint64_t, 4> full_text_previous_cycle{};
@@ -615,6 +636,14 @@ int main(int argc, char **argv)
             top.npu_axi_read_beat_count_o,
             top.npu_axi_write_request_count_o,
             top.npu_axi_write_beat_count_o,
+            top.npu_mif_ar_accept_count_o,
+            top.npu_mif_r_beat_count_o,
+            top.npu_mif_ar_stall_cycle_count_o,
+            top.npu_mif_first_r_wait_cycle_count_o,
+            top.npu_mif_r_gap_cycle_count_o,
+            top.npu_mif_r_backpressure_cycle_count_o,
+            top.npu_mif_active_cycle_count_o,
+            top.npu_mif_inter_request_idle_cycle_count_o,
             top.npu_matrix_pe_issue_count_o,
             top.npu_matrix_compute_window_cycle_count_o,
             top.npu_matrix_active_step_cycle_count_o,
@@ -671,6 +700,14 @@ int main(int argc, char **argv)
                       (active_slots * UINT64_C(1000000)) / available_slots)
                   << " cpu_instructions="
                   << delta(b.cpu_instructions, a.cpu_instructions)
+                  << " mif_r_beats="
+                  << delta(b.mif_r_beats, a.mif_r_beats)
+                  << " mif_first_r_wait="
+                  << delta(b.mif_first_r_wait, a.mif_first_r_wait)
+                  << " mif_r_gaps="
+                  << delta(b.mif_r_gaps, a.mif_r_gaps)
+                  << " mif_r_backpressure="
+                  << delta(b.mif_r_backpressure, a.mif_r_backpressure)
                   << '\n' << std::flush;
     };
     const auto advance_half_cycle = [&]() {
@@ -717,14 +754,14 @@ int main(int argc, char **argv)
 #endif
         top.eval();
         advance_half_cycle();
-#ifdef NPU_SOC_QWEN25_MQR4_SMOKE
-        if (top.npu_mqr4_state_o != 0U && top.npu_mqr4_state_o != 54U) {
+        if (top.npu_mqr4_state_o != 0U && top.npu_mqr4_state_o != 52U) {
             if (top.npu_mqr4_state_o < mqr4_state_cycles.size())
                 ++mqr4_state_cycles[top.npu_mqr4_state_o];
             if (top.npu_mqr4_phase_o < mqr4_phase_cycles.size())
                 ++mqr4_phase_cycles[top.npu_mqr4_phase_o];
         }
-#endif
+        if (top.npu_complex_active_o)
+            ++complex_opcode_cycles[top.npu_complex_opcode_o];
         top.clk_i = 1;
         top.eval();
         advance_half_cycle();
@@ -1004,6 +1041,13 @@ int main(int argc, char **argv)
                       << top.npu_complex_fp32_scale_cycle_count_o
                       << " complex_other="
                       << top.npu_complex_other_cycle_count_o
+                      << " complex_act=" << complex_opcode_cycles[0x80]
+                      << " complex_softmax=" << complex_opcode_cycles[0x81]
+                      << " complex_rope=" << complex_opcode_cycles[0x83]
+                      << " complex_f2i=" << complex_opcode_cycles[0x85]
+                      << " complex_add_rescale=" << complex_opcode_cycles[0x86]
+                      << " complex_mul_rescale=" << complex_opcode_cycles[0x87]
+                      << " complex_argmax=" << complex_opcode_cycles[0x8d]
                       << " npu_any_active="
                       << top.npu_any_active_cycle_count_o
                       << " npu_session_active="
@@ -1016,6 +1060,18 @@ int main(int argc, char **argv)
                       << top.npu_axi_write_request_count_o
                       << " axi_write_beats="
                       << top.npu_axi_write_beat_count_o
+                      << " mif_ar=" << top.npu_mif_ar_accept_count_o
+                      << " mif_r_beats=" << top.npu_mif_r_beat_count_o
+                      << " mif_ar_stall="
+                      << top.npu_mif_ar_stall_cycle_count_o
+                      << " mif_first_r_wait="
+                      << top.npu_mif_first_r_wait_cycle_count_o
+                      << " mif_r_gaps=" << top.npu_mif_r_gap_cycle_count_o
+                      << " mif_r_backpressure="
+                      << top.npu_mif_r_backpressure_cycle_count_o
+                      << " mif_active=" << top.npu_mif_active_cycle_count_o
+                      << " mif_inter_request_idle="
+                      << top.npu_mif_inter_request_idle_cycle_count_o
                       << " panel_stalls="
                       << top.npu_matrix_panel_stall_cycle_count_o
                       << " dma_l1_stalls="
@@ -1048,10 +1104,24 @@ int main(int argc, char **argv)
                       << "/" << unsigned(top.npu_task_ack_ready_o)
                       << " ack_id=" << top.npu_task_ack_id_o
                       << " completion_id=" << top.npu_completion_id_o
-#ifdef NPU_SOC_QWEN25_MQR4_SMOKE
                       << " mqr4_state=" << unsigned(top.npu_mqr4_state_o)
                       << " mqr4_phase=" << unsigned(top.npu_mqr4_phase_o)
-#endif
+                      << " mqr4_accum_cycles=" << mqr4_phase_cycles[1]
+                      << " mqr4_reduce_cycles=" << mqr4_phase_cycles[2]
+                      << " mqr4_final_cycles=" << mqr4_phase_cycles[3]
+                      << " mqr4_profile_cycles="
+                      << (mqr4_state_cycles[5] + mqr4_state_cycles[7] +
+                          mqr4_state_cycles[8])
+                      << " mqr4_activation_cycles="
+                      << (mqr4_state_cycles[9] + mqr4_state_cycles[15])
+                      << " mqr4_direct_wait_cycles=" << mqr4_state_cycles[11]
+                      << " mqr4_accum_epilogue_cycles="
+                      << (mqr4_state_cycles[14] +
+                          mqr4_state_range_cycles(16, 24))
+                      << " mqr4_reduce_datapath_cycles="
+                      << mqr4_state_range_cycles(25, 39)
+                      << " mqr4_final_datapath_cycles="
+                      << mqr4_state_range_cycles(40, 51)
                       << " pc=0x" << std::hex << top.cpu_if_pc_o << std::dec
                       << '\n' << std::flush;
         }
@@ -1067,18 +1137,37 @@ int main(int argc, char **argv)
 #ifdef NPU_SOC_QWEN25_MQR4_SMOKE
                       << " host_linear_per_s="
                       << (wall_seconds == 0.0 ? 0.0 : 1.0 / wall_seconds)
-                      << " mqr4_accum_cycles=" << mqr4_phase_cycles[1]
-                      << " mqr4_reduce_cycles=" << mqr4_phase_cycles[2]
-                      << " mqr4_final_cycles=" << mqr4_phase_cycles[3]
-                      << " mqr4_scale_mul_cycles="
-                      << (mqr4_state_cycles[16] + mqr4_state_cycles[17] +
-                          mqr4_state_cycles[34] + mqr4_state_cycles[35] +
-                          mqr4_state_cycles[48] + mqr4_state_cycles[49])
-                      << " mqr4_direct_wait_cycles=" << mqr4_state_cycles[14]
 #else
                       << " host_token_per_s="
                       << (wall_seconds == 0.0 ? 0.0 : tokens / wall_seconds)
 #endif
+                      << " mqr4_accum_cycles=" << mqr4_phase_cycles[1]
+                      << " mqr4_reduce_cycles=" << mqr4_phase_cycles[2]
+                      << " mqr4_final_cycles=" << mqr4_phase_cycles[3]
+                      << " mqr4_profile_cycles="
+                      << (mqr4_state_cycles[5] + mqr4_state_cycles[7] +
+                          mqr4_state_cycles[8])
+                      << " mqr4_activation_cycles="
+                      << (mqr4_state_cycles[9] + mqr4_state_cycles[15])
+                      << " mqr4_direct_wait_cycles=" << mqr4_state_cycles[11]
+                      << " mqr4_accum_epilogue_cycles="
+                      << (mqr4_state_cycles[14] +
+                          mqr4_state_range_cycles(16, 24))
+                      << " mqr4_reduce_datapath_cycles="
+                      << mqr4_state_range_cycles(25, 39)
+                      << " mqr4_final_datapath_cycles="
+                      << mqr4_state_range_cycles(40, 51)
+                      << " mqr4_scale_mul_cycles="
+                      << (mqr4_state_cycles[17] + mqr4_state_cycles[18] +
+                          mqr4_state_cycles[30] + mqr4_state_cycles[31] +
+                          mqr4_state_cycles[44] + mqr4_state_cycles[45])
+                      << " complex_act=" << complex_opcode_cycles[0x80]
+                      << " complex_softmax=" << complex_opcode_cycles[0x81]
+                      << " complex_rope=" << complex_opcode_cycles[0x83]
+                      << " complex_f2i=" << complex_opcode_cycles[0x85]
+                      << " complex_add_rescale=" << complex_opcode_cycles[0x86]
+                      << " complex_mul_rescale=" << complex_opcode_cycles[0x87]
+                      << " complex_argmax=" << complex_opcode_cycles[0x8d]
                       << " ddr_reads=" << ddr_reads
                       << " ddr_read_requests=" << ddr_bursts.read_requests
                       << " ddr_read_bytes=" << ddr_bursts.read_bytes
@@ -1100,6 +1189,18 @@ int main(int argc, char **argv)
                       << top.npu_axi_write_request_count_o
                       << " axi_write_beats="
                       << top.npu_axi_write_beat_count_o
+                      << " mif_ar=" << top.npu_mif_ar_accept_count_o
+                      << " mif_r_beats=" << top.npu_mif_r_beat_count_o
+                      << " mif_ar_stall="
+                      << top.npu_mif_ar_stall_cycle_count_o
+                      << " mif_first_r_wait="
+                      << top.npu_mif_first_r_wait_cycle_count_o
+                      << " mif_r_gaps=" << top.npu_mif_r_gap_cycle_count_o
+                      << " mif_r_backpressure="
+                      << top.npu_mif_r_backpressure_cycle_count_o
+                      << " mif_active=" << top.npu_mif_active_cycle_count_o
+                      << " mif_inter_request_idle="
+                      << top.npu_mif_inter_request_idle_cycle_count_o
                       << " dma_active="
                       << top.npu_dma_active_cycle_count_o
                       << " matrix_active="

@@ -11,6 +11,7 @@ from soc.tools.qwen25_soc_chat_frontend import (
     SocChatError,
     parse_integer_fields,
     inspect_q25ful1,
+    inspect_q25ful1_details,
     turn_generation_limit,
 )
 
@@ -78,6 +79,17 @@ class ConversationStateTest(unittest.TestCase):
                 struct.pack("<8s4I", b"Q25FUL1\0", 1, 256, 64, 32)
             )
             self.assertEqual(inspect_q25ful1(package), 32)
+
+    def test_package_preflight_reads_independent_32k_kv_capacity(self):
+        with tempfile.TemporaryDirectory() as directory:
+            package = Path(directory) / "chat-32k.bin"
+            package.write_bytes(
+                struct.pack("<8s6I", b"Q25FUL1\0", 1, 256, 64, 32, 0, 32768)
+            )
+            self.assertEqual(
+                inspect_q25ful1_details(package),
+                {"position_count": 32, "kv_capacity_tokens": 32768},
+            )
 
     def test_package_preflight_rejects_more_than_256k_positions(self):
         with tempfile.TemporaryDirectory() as directory:

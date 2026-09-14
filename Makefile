@@ -124,6 +124,11 @@ QWEN25_STATIC_FULL_RUNNER ?= $(QWEN25_CHAT_DIR)/qwen25_static_full_token_cmodel_
 QWEN25_STATIC_FULL_INPUT_TOKEN ?= 151644
 QWEN25_STATIC_PROMPT_DIR ?= $(QWEN25_CHAT_DIR)/qwen25_static_full_prompt_decode
 QWEN25_STATIC_PROMPT_RUNNER ?= $(QWEN25_CHAT_DIR)/qwen25_static_prompt_cmodel_runner
+# Size the shared DDR KV ring for the normal 32K session target.  The number
+# of executable position records remains controlled separately by the prompt
+# export; this avoids accidentally expanding a position-specialized graph to
+# tens of thousands of records.
+QWEN25_STATIC_KV_CAPACITY ?= 32768
 QWEN25_CMODEL_SESSION_ARTIFACT ?= $(QWEN25_STATIC_PROMPT_DIR)
 QWEN25_CMODEL_SESSION_CHAT_ARGS ?= --max-new-tokens 1
 QWEN25_CMODEL_SESSION_THREE_TURN_ARGS ?= --max-new-tokens 341
@@ -583,7 +588,8 @@ $(QWEN25_STATIC_FULL_DIR)/manifest.json: Makefile \
 			--checkpoint "$(QWEN25_AWQ_CHECKPOINT)" \
 			--composition "$(QWEN25_NPU_COMPOSITION)" \
 			--calibration "$(QWEN25_AWQ_CALIBRATION)" \
-			--output "$(QWEN25_STATIC_FULL_DIR)"
+			--output "$(QWEN25_STATIC_FULL_DIR)" \
+			--kv-capacity "$(QWEN25_STATIC_KV_CAPACITY)"
 
 $(QWEN25_STATIC_FULL_RUNNER): compiler/tests/qwen25_static_full_token_cmodel_runner.c \
 		cmodel/build/libnpu_cmodel.a
@@ -640,7 +646,8 @@ $(QWEN25_STATIC_PROMPT_DIR)/manifest.json: Makefile \
 			--calibration "$(QWEN25_AWQ_CALIBRATION)" \
 			--output "$(QWEN25_STATIC_PROMPT_DIR)" \
 			--prompt "$(QWEN25_CMODEL_PROMPT)" \
-			--decode-positions "$(QWEN25_STATIC_DECODE_POSITIONS)"
+			--decode-positions "$(QWEN25_STATIC_DECODE_POSITIONS)" \
+			--kv-capacity "$(QWEN25_STATIC_KV_CAPACITY)"
 
 $(QWEN25_STATIC_PROMPT_RUNNER): compiler/tests/qwen25_static_prompt_cmodel_runner.c \
 		cmodel/build/libnpu_cmodel.a

@@ -866,6 +866,7 @@ int main(void)
             uint32_t output = 0u;
             uint32_t generated = 0u;
             uint32_t index;
+            uint32_t context_limit = qwen25_full_context_limit(&session);
             uint64_t turn_started;
 
             if (uart_read_u32(&input_count) != 0u ||
@@ -873,12 +874,12 @@ int main(void)
                 input_count == 0u ||
                 maximum_new_tokens == 0u ||
                 maximum_new_tokens > QWEN25_CHAT_MAX_NEW_TOKENS ||
-                input_count > session.package.position_count ||
-                session.absolute_position > session.package.position_count ||
-                input_count > session.package.position_count -
+                input_count > context_limit ||
+                session.absolute_position > context_limit ||
+                input_count > context_limit -
                                   session.absolute_position ||
                 maximum_new_tokens - 1u >
-                    session.package.position_count -
+                    context_limit -
                         session.absolute_position - input_count) {
                 fail(10u, QWEN25_FULL_EPOSITION);
             }

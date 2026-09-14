@@ -64,6 +64,8 @@ Q_REQUANT_PARAMS_L1 = vertical.ATTENTION_RESIDUAL_PARAMS_L1 + 0xC0
 K_REQUANT_PARAMS_L1 = Q_REQUANT_PARAMS_L1 + 0x40
 GADDR_WINDOW_BYTES = 1 << 24
 L1_BYTES = 1 << 20
+DEFAULT_KV_CAPACITY = 1129
+KV_TOKEN_BYTES = vertical.QWEN25_LAYERS * 2 * vertical.KV_RECORD_BYTES
 INT8_TO_INT16_SCALE = 127.0 / 32767.0
 MQR4_LINEARS_PER_LAYER = 7
 MQR4_DECODER_LINEAR_COUNT = vertical.QWEN25_LAYERS * MQR4_LINEARS_PER_LAYER
@@ -546,7 +548,7 @@ def _build_static_parameter_image(
     *,
     logical_base: int,
     position: int,
-    kv_capacity: int = 1129,
+    kv_capacity: int = DEFAULT_KV_CAPACITY,
 ) -> tuple[bytes, list[dict[str, Any]], dict[str, int]]:
     """Create every layer's compile-time Complex parameter records."""
 
@@ -3341,7 +3343,7 @@ def build_structural_document(
     final_layout: Mapping[str, int] | None = None,
     kv_ring_offset: int = 0,
     position: int = 0,
-    kv_capacity: int = 1129,
+    kv_capacity: int = DEFAULT_KV_CAPACITY,
     mqr4_layer0_link: Mapping[str, Any] | None = None,
     mqr4_decoder_link: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
@@ -3996,7 +3998,13 @@ def produce(
     composition_dir: Path,
     calibration_path: Path,
     output_dir: Path,
+    *,
+    kv_capacity: int = DEFAULT_KV_CAPACITY,
 ) -> dict[str, Any]:
+    if not 1 <= kv_capacity <= vertical.QWEN25_HARDWARE_CONTEXT_MAX_TOKENS:
+        raise Qwen25StaticFullTokenError(
+            "KV capacity must be in 1..262144 tokens"
+        )
     composition, loaded = load_composition_documents(composition_dir)
     calibration = _read_json(calibration_path)
     static_parameters, static_layouts, final_layout = _build_static_parameter_image(
@@ -4005,6 +4013,7 @@ def produce(
         composition,
         logical_base=0,
         position=0,
+        kv_capacity=kv_capacity,
     )
     preliminary_repack, _source_weights, _source_parameters = mixed_image.plan(
         composition_dir
@@ -4031,9 +4040,9 @@ def produce(
     lm_parameter_end = int(repack_plan["shared_parameter_image"]["end_offset"])
     kv_file_offset = (lm_parameter_end + 63) & ~63
     kv_ring_offset = 0
-    if 1129 * 12288 > GADDR_WINDOW_BYTES:
+    if kv_capacity * KV_TOKEN_BYTES > GADDR_WINDOW_BYTES * 256:
         raise Qwen25StaticFullTokenError(
-            "position-zero KV ring does not fit selector output"
+            "KV ring exceeds the 256-window KV address space"
         )
     document = build_structural_document(
         composition,
@@ -4043,6 +4052,7 @@ def produce(
         static_layouts=static_layouts,
         final_layout=final_layout,
         kv_ring_offset=kv_ring_offset,
+        kv_capacity=kv_capacity,
         mqr4_decoder_link=mqr4_link,
     )
     compiled, command_image = npu_assembler.compile_document(document)
@@ -4114,7 +4124,7 @@ def produce(
     if repacked_weights.stat().st_size != int(mqr4_link["final_weight_bytes"]):
         raise Qwen25StaticFullTokenError("mixed MQR4 weight image size mismatch")
     parameter_image = output_dir / "full-token.parameters-kv.bin"
-    parameter_kv_bytes = kv_file_offset + 1129 * 12288
+    parameter_kv_bytes = kv_file_offset + kv_capacity * KV_TOKEN_BYTES
     source_image_end = int(mqr4_link["parameter_physical_base"]) + parameter_kv_bytes
     if source_image_end > (1 << 40):
         raise Qwen25StaticFullTokenError("full-token physical image exceeds 40-bit AXI")
@@ -4186,6 +4196,12 @@ def produce(
         "fail_closed_at": document["metadata"]["fail_closed_at"],
         "command_count": len(compiled),
         "model_layers": vertical.QWEN25_LAYERS,
+        "kv_capacity_tokens": kv_capacity,
+        "kv_token_stride_bytes": KV_TOKEN_BYTES,
+        "kv_window_count": (
+            (kv_capacity * KV_TOKEN_BYTES + GADDR_WINDOW_BYTES - 1)
+            // GADDR_WINDOW_BYTES
+        ),
         "l1_bytes": L1_BYTES,
         "max_l1_descriptor_base": max_l1_address,
         "max_l1_declared_region_end": max_l1_region_end,
@@ -4246,11 +4262,18 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--calibration", type=Path, required=True)
     parser.add_argument("--checkpoint", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument(
+        "--kv-capacity",
+        type=int,
+        default=DEFAULT_KV_CAPACITY,
+        help="KV ring capacity in tokens (1..262144)",
+    )
     args = parser.parse_args(argv)
     print(
         json.dumps(
             produce(
-                args.checkpoint, args.composition, args.calibration, args.output
+                args.checkpoint, args.composition, args.calibration, args.output,
+                kv_capacity=args.kv_capacity,
             ),
             sort_keys=True,
         )

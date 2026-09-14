@@ -423,11 +423,15 @@ sim-qwen25-mqr4: sim-qwen25-mqr4-build
 		$(SOC_QWEN25_MQR4_OBJ)/Vtb_npu_rv64_soc_chat
 
 qwen25-full-software:
-	$(MAKE) -C $(PROJECT_ROOT)/$(SOC_QWEN25_FULL_APP) all
+	$(MAKE) -C $(PROJECT_ROOT)/$(SOC_QWEN25_FULL_APP) \
+		$(if $(TOOLCHAIN_ROOT),TOOLCHAIN_ROOT="$(TOOLCHAIN_ROOT)") \
+		$(if $(RISCV_SYSROOT),RISCV_SYSROOT="$(RISCV_SYSROOT)") all
 
 qwen25-interactive-software:
 	$(MAKE) -C $(PROJECT_ROOT)/$(SOC_QWEN25_FULL_APP) \
-		APP_MODE=interactive BUILD_DIR="$(SOC_QWEN25_INTERACTIVE_APP_BUILD)" all
+		APP_MODE=interactive BUILD_DIR="$(SOC_QWEN25_INTERACTIVE_APP_BUILD)" \
+		$(if $(TOOLCHAIN_ROOT),TOOLCHAIN_ROOT="$(TOOLCHAIN_ROOT)") \
+		$(if $(RISCV_SYSROOT),RISCV_SYSROOT="$(RISCV_SYSROOT)") all
 
 qwen25-full-preflight:
 	@test -f "$(NPU_SOC_QWEN25_FULL_PACKAGE)"
@@ -442,7 +446,7 @@ qwen25-full-preflight:
 
 lint-qwen25-full: qwen25-full-software
 	cd $(PROJECT_ROOT) && $(VERILATOR) $(LINT_COMMON) $(ALKAID_DEFINES) \
-		-DNPU_SOC_DDR_DPI -DNPU_SOC_QWEN25_FULL \
+		-DNPU_SOC_DDR_DPI -DNPU_SOC_QWEN25_FULL -DNPU_MIF_TELEMETRY \
 		--top-module tb_npu_rv64_soc_chat \
 		-f $(INTEGRATION_FILELIST) $(SOC_CHAT_TB)
 
@@ -453,6 +457,7 @@ sim-qwen25-full-build: qwen25-full-software qwen25-full-preflight
 		-Wall -Wno-fatal -Wno-DECLFILENAME -Wno-TIMESCALEMOD \
 		-Wno-UNUSEDSIGNAL -Wno-UNUSEDPARAM -Wno-PINCONNECTEMPTY \
 		--error-limit 50 $(ALKAID_DEFINES) -DNPU_SOC_DDR_DPI \
+		-DNPU_MIF_TELEMETRY \
 		-DNPU_SOC_QWEN25_FULL \
 		-j $(VERILATOR_BUILD_JOBS) --threads $(VERILATOR_THREADS) \
 		--top-module tb_npu_rv64_soc_chat --Mdir $(SOC_QWEN25_FULL_OBJ) \
@@ -507,6 +512,7 @@ sim-qwen25-numeric-build: qwen25-full-software
 		-Wall -Wno-fatal -Wno-DECLFILENAME -Wno-TIMESCALEMOD \
 		-Wno-UNUSEDSIGNAL -Wno-UNUSEDPARAM -Wno-PINCONNECTEMPTY \
 		--error-limit 50 $(ALKAID_DEFINES) -DNPU_SOC_DDR_DPI \
+		-DNPU_MIF_TELEMETRY \
 		-DNPU_SOC_QWEN25_FULL \
 		-j $(VERILATOR_BUILD_JOBS) --threads $(VERILATOR_THREADS) \
 		--top-module tb_npu_rv64_soc_chat --Mdir $(SOC_QWEN25_NUMERIC_OBJ) \
