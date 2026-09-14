@@ -1384,3 +1384,27 @@ DMA 与 Matrix 重叠 `35,010,552` cycles（总区间 68.20%）。DDR 读流量�
 数值 PASS”。包仍保留 `position_count=1`，没有 activation replay 和连续 KV position，
 因此不能作为三轮 ChatML SoC 对话验收，也不能证明 v26 的 CPU LM Head scale correction
 已经进入 SoC 的静态参数镜像。多 position 导出和 2.1 token/s 优化仍需单独完成。
+
+### 10.31  v26 复核后重新导出（2026-09-14）
+
+为避免把 v25 的首词错误误判为随机采样差异，使用完全相同的官方采样参数重新执行“你好”
+单 token 对照。v25 输出 `Hello`，v26 输出 `你好`；随后对 v26 再执行一次独立 CPU 终端
+复核，仍输出 `你好` 并正常退出。复核日志为
+`.work/logs/qwen25_cpu_v26_nihao_confirm_20260914.log`。这确认 v26 的 LM Head 逐输出通道
+scale correction 已稳定修复 v25 的首词候选排序问题。
+
+复核通过后重新导出了两个独立文件，导出日志分别为
+`.work/logs/qwen25_export_v26_reexport_20260914.log` 和
+`.work/logs/qwen25_soc_export_v26_reexport_continuous_20260914.log`：
+
+* CPU/CModel 包：`.work/qwen2_5_0_5b_int4/qwen25_mqr4_v26_nihao_scale_correction_reexport.npu`，
+  409,014,400 bytes，SHA-256 为
+  `2b9b249fb155ac072581f8a3a482517448d2c50013484d4ca1448ac3dc29cc84`；
+* SoC 数值包：`.work/qwen2_5_0_5b_int4/qwen25_static_numeric_v26_l1fix_reexport_continuous.bin`，
+  435,947,648 bytes，SHA-256 为
+  `f75f595c62807cdb34c4981329f39ef257e2626a91ab4a3eadf07ef8d63416a2`。
+
+两次重新导出均通过 composition、范围、SHA-256 和 CModel golden token 校验；SoC 包仍是
+`position_count=1` 的连续数值基准包，不能直接宣称多 position ChatML 语义已修复。它与原
+v26 SoC 包逐字节一致，故无需重新执行同一 SoC 单 position 仿真；后续交互 SoC 测试仍需使用
+连续 position 链接器生成 Q25FUL1 包。
