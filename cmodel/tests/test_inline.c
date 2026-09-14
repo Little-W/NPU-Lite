@@ -3473,6 +3473,36 @@ static int inline_test_context_patch(void)
     TEST_CHECK_STATUS(npu_program_context_patch_apply(
         command_low, command_high, 64u, target, wrap_log2, stride,
         position_bias, &patched_low, &patched_high), NPU_STATUS_ADDR_FAULT);
+
+    /* Target 2 patches only the compact INT16 ONLINE_SOFTMAX_PV metadata.
+     * A 128-token chunk at runtime position 129 has two valid entries when
+     * its relative bias is -128; a full chunk uses the zero sentinel. */
+    patch_low = (uint64_t)NPU_CONTEXT_PATCH_MAGIC;
+    patch_high = ((uint64_t)NPU_CMD_FIELD_CONTEXT_GUARD << 58u) |
+                 (UINT64_C(0x02) << 16u) |
+                 (uint64_t)NPU_CONTEXT_PATCH_TARGET_ONLINE_VALID_LENGTH;
+    patch_low |= (UINT64_C(0xFFFFFF80) & UINT64_C(0xff)) << 40u;
+    patch_high |= ((UINT64_C(0x3fffff) >> 8u) << 2u);
+    TEST_CHECK_STATUS(npu_program_context_patch_decode(
+        patch_low, patch_high, &is_patch, &target, &wrap_log2, &stride,
+        &position_bias), NPU_STATUS_SUCCESS);
+    TEST_CHECK(is_patch == 1u && target ==
+               NPU_CONTEXT_PATCH_TARGET_ONLINE_VALID_LENGTH && stride == 0u &&
+               position_bias == -128);
+    command_low = (UINT64_C(7) << 19u) | UINT64_C(1); /* length = 8, INT16 */
+    command_high = (UINT64_C(49) << 58u) | (UINT64_C(3) << 16u);
+    TEST_CHECK_STATUS(npu_program_context_patch_apply_valid_length(
+        command_low, command_high, 130u, position_bias,
+        &patched_low, &patched_high), NPU_STATUS_SUCCESS);
+    TEST_CHECK(((patched_low >> 1u) & UINT64_C(0xff)) == 2u);
+    TEST_CHECK_STATUS(npu_program_context_patch_apply_valid_length(
+        command_low, command_high, 256u, position_bias,
+        &patched_low, &patched_high), NPU_STATUS_SUCCESS);
+    TEST_CHECK(((patched_low >> 1u) & UINT64_C(0xff)) == 0u);
+    command_high = (UINT64_C(49) << 58u) | (UINT64_C(1) << 16u);
+    TEST_CHECK_STATUS(npu_program_context_patch_apply_valid_length(
+        command_low, command_high, 130u, position_bias,
+        &patched_low, &patched_high), NPU_STATUS_BAD_DESC);
     return 0;
 }
 

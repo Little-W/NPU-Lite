@@ -35,6 +35,7 @@ extern "C" {
 #define NPU_CONTEXT_PATCH_MAGIC UINT32_C(0x00c025a7)
 #define NPU_CONTEXT_PATCH_TARGET_SRC0_AREF 0u
 #define NPU_CONTEXT_PATCH_TARGET_DST_AREF 1u
+#define NPU_CONTEXT_PATCH_TARGET_ONLINE_VALID_LENGTH 2u
 
 #define NPU_MAX_TASKS 32u
 #define NPU_EVENT_NUM 255u
@@ -1063,6 +1064,16 @@ npu_status_t npu_program_context_patch_apply(
     uint8_t target,
     uint8_t wrap_log2,
     uint16_t stride_bytes,
+    int32_t position_bias,
+    uint64_t *patched_low,
+    uint64_t *patched_high);
+/* Apply the target-2 patch to an INT16 ONLINE_SOFTMAX_PV command.  The
+ * command's encoded length is retained; a zero valid-length field means a
+ * full chunk and a non-zero field carries the runtime tail count. */
+npu_status_t npu_program_context_patch_apply_valid_length(
+    uint64_t command_low,
+    uint64_t command_high,
+    uint32_t valid_tokens,
     int32_t position_bias,
     uint64_t *patched_low,
     uint64_t *patched_high);

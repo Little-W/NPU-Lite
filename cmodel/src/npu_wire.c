@@ -3593,7 +3593,9 @@ npu_status_t npu_program_context_patch_decode(
     int32_t bias = (int32_t)bias_raw;
     if ((bias_raw & UINT32_C(0x200000)) != 0u)
         bias |= (int32_t)~UINT32_C(0x3fffff);
-    if (patch_target > NPU_CONTEXT_PATCH_TARGET_DST_AREF || stride == 0u ||
+    if (patch_target > NPU_CONTEXT_PATCH_TARGET_ONLINE_VALID_LENGTH ||
+        (patch_target != NPU_CONTEXT_PATCH_TARGET_ONLINE_VALID_LENGTH &&
+         stride == 0u) ||
         patch_wrap_log2 > 18u ||
         (command_low & UINT64_C(0x00ffffff)) !=
             (uint64_t)NPU_CONTEXT_PATCH_MAGIC ||
@@ -3659,5 +3661,45 @@ npu_status_t npu_program_context_patch_apply(
         *patched_low = (*patched_low & ~UINT64_C(0xffffff000000)) |
             ((uint64_t)updated << 24u);
     }
+    return NPU_STATUS_SUCCESS;
+}
+
+npu_status_t npu_program_context_patch_apply_valid_length(
+    uint64_t command_low,
+    uint64_t command_high,
+    uint32_t valid_tokens,
+    int32_t position_bias,
+    uint64_t *patched_low,
+    uint64_t *patched_high)
+{
+    int64_t effective_valid;
+    uint32_t encoded_length;
+    uint32_t valid_length;
+
+    if (patched_low == (uint64_t *)0 || patched_high == (uint64_t *)0 ||
+        valid_tokens == 0u || valid_tokens > NPU_PROGRAM_CONTEXT_MAX_TOKENS ||
+        position_bias < -(1 << 21) || position_bias > (1 << 21) - 1) {
+        return NPU_STATUS_BAD_DESC;
+    }
+    /* This patch is intentionally strict: only the compact INT16 online
+     * command carries the [8:1] valid-length field. */
+    if (((command_high >> 58u) & UINT64_C(0x3f)) != 49u ||
+        ((command_high >> 16u) & UINT64_C(0x3)) != 3u ||
+        (command_low & UINT64_C(1)) == 0u) {
+        return NPU_STATUS_BAD_DESC;
+    }
+    encoded_length = (uint32_t)((command_low >> 19u) & UINT64_C(0xff)) + 1u;
+    effective_valid = (int64_t)valid_tokens + (int64_t)position_bias;
+    if (effective_valid <= 0 || effective_valid > (int64_t)NPU_PROGRAM_CONTEXT_MAX_TOKENS) {
+        return NPU_STATUS_ADDR_FAULT;
+    }
+    if (effective_valid >= (int64_t)encoded_length) {
+        valid_length = 0u;
+    } else {
+        valid_length = (uint32_t)effective_valid;
+    }
+    *patched_low = command_low & ~UINT64_C(0x1fe);
+    *patched_low |= (uint64_t)valid_length << 1u;
+    *patched_high = command_high;
     return NPU_STATUS_SUCCESS;
 }
