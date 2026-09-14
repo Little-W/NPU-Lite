@@ -4984,3 +4984,10 @@ Attention 才能执行完整 32K 会话。
   `program-sequencer-test` 均通过。
 - 这一步完成了 32K 分块地址的可表达性，但尚未生成包含全部 Qwen2.5 层、动态 RoPE、QK/PV
   和 LM head 的真实 Q25FUL2 命令图；因此 SoC 32K 数值、语义和性能验收仍保持未通过。
+### 2026-09-15：SoC Chat 启动前校验复用命令图
+
+`soc/tools/qwen25_soc_chat_frontend.py` 现在解析 Q25FUL2 的 `Q25CTX2` 描述符和命令段，
+检查可复用 flags、范围、`CONTEXT_PATCH` 以及 `ONLINE_SOFTMAX_PV`。交互终端遇到只有包头、
+缺少相对地址更新或缺少在线 Attention 命令的候选包时立即失败，不会把不完整图提交给 SoC
+仿真。对应前端测试 12 项全部通过；该修改只加强软件侧保护，未宣称真实 Qwen2.5 32K 图
+已经生成。

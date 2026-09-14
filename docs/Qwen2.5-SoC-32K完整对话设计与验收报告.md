@@ -162,3 +162,15 @@ assembler、CModel、RTL 和裸机校验使用相同编码，71 项 Python、44 
 program-sequencer 回归通过。该修改只解决命令图的地址表达能力，当前仍缺少真实的 Qwen2.5
 全层 Q25FUL2 graph（尤其是动态 RoPE 系数、QK/PV 数据类型与在线 Softmax 的完整连接），
 所以报告的最终结论仍是 **SoC 32K 完整推理未通过**，不能用 ABI 或独立单元测试替代长对话验收。
+
+## 2026-09-15：SoC Chat 前端复用图门禁
+
+交互式 SoC Chat 前端现在与裸机 runtime、`qwen25_soc_32k_acceptance` 使用同一条
+Q25FUL2 结构门禁：除包头、容量和 flags 外，还检查 `Q25CTX2` 描述符、命令范围、
+`CONTEXT_PATCH` 和 `ONLINE_SOFTMAX_PV`。只有同时存在这两类命令的可复用图才会启动
+32K 对话；缺少命令图或只有一个伪造的 Q25FUL2 头会在启动前报错，避免进入长时间
+仿真后才发现包不可执行。
+
+该门禁的 12 项前端测试通过。它改善了错误包的 fail-closed 行为，但不改变当前结论：
+工程仍缺少由真实 Qwen2.5 全层图生成的 Q25FUL2 包，因此尚未进行 SoC 32K 数值、语义
+或性能验收。
