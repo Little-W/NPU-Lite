@@ -899,3 +899,28 @@ cache 参数或 DDR 搬运量。
 `.work/logs/qwen25_static_v37_lmhead_event_join_position0_20260914.log`，流量审计为
 `.work/logs/qwen25_static_v37_ddr_traffic_20260914.json`。该优化只改变任务重叠，不增加 DDR
 字节、命令或数值近似。
+
+## 44. 普通 K=896 投影的 8 槽权重环
+
+Q/K/V/O/Gate/Up 的每个 W4 tile 都需要一个 7 KiB 面板。双缓冲只允许 DMA 比 Matrix 提前
+一个 tile，在 DDR 首拍延迟和 task FIFO 回填之间会反复失去请求连续性。最大 gate/up resident
+profile 占用 `0x53000..0x79000`，而 Attention 概率面板从 `0xA0000` 开始；编译器将中间空闲区
+分配为 6 个额外面板槽，与原 `0x16000`、`0x38000` 两槽组成 8 槽环。该分配按 tensor 生命周期
+生成，不改变 1 MiB L1 RTL 参数。
+
+初始 tile 2～7 在 `ACCUM 1` 后进入任务窗口；此后 DMA tile $t$ 等待
+`ACCUM(t-8)` 释放同一槽，并紧随 `ACCUM(t-6)` 进入命令流。这使 8-entry scheduler 中同时保留
+当前 Matrix、六个未来 DMA 和下一个 Matrix，防止大量 DMA task 把 Matrix 挤出窗口。完整结果为：
+
+| 指标 | v37 双缓冲 | v39 8 槽环 | 变化 |
+| --- | ---: | ---: | ---: |
+| 总周期 | 36,462,804 | **36,224,189** | **-238,615（-0.6544%）** |
+| 100 MHz token/s | 2.742521 | **2.760586** | +0.018065 |
+| DMA/计算重叠 | 16,629,561 | **16,869,328** | +239,767 |
+| DDR payload | 264,064,064 B | **264,064,064 B** | 0 |
+| 输出 token | 50937 | **50937** | 相同 |
+
+24 个层检查点和最终输出镜像逐字节相同，SHA-256 为
+`e6d57766d7868d2e856c07550b444d471afc2a61e237b7ba9be94b0f4d54d51c`；19 项编译器回归通过。
+CModel 日志为 `.work/logs/qwen25_cmodel_v39_weight_ring_position0_20260914.log`。本表的重叠收益
+属于理想 CModel 调度结果；带 DDR timing 的 SoC 仍需验证实际 MIF 请求空档是否同步下降。

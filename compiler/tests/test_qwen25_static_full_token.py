@@ -897,6 +897,92 @@ class Qwen25StaticFullTokenTests(unittest.TestCase):
                 full_token.MQR4_DOWN_WEIGHT_L1_RING[tile % ring],
             )
 
+    def test_ordinary_weight_ring_keeps_six_panel_issue_lookahead(self) -> None:
+        layer = 2
+        projection = "q_proj"
+        tensor_prefix = f"full.layer{layer}.mqr4.{projection}."
+        root = f"{tensor_prefix}{projection}"
+        tile_count = 18
+        tensors = {
+            f"{tensor_prefix}profile_l1_resident_bytes": {
+                "addr": full_token.MQR4_RESIDENT_PROFILE_L1,
+                "space": "l1",
+                "dtype": "int8",
+                "region_bytes": 0x26000,
+            },
+        }
+        for tile in range(tile_count):
+            for suffix, dtype in (
+                (f"weight_l1_{tile}_bytes", "int8"),
+                (f"weight_{tile}", "int4"),
+            ):
+                tensors[f"{tensor_prefix}{suffix}"] = {
+                    "addr": full_token.MQR4_WEIGHT_L1_RING[tile & 1],
+                    "space": "l1",
+                    "dtype": dtype,
+                    "region_bytes": full_token.MQR4_WEIGHT_PANEL_BYTES,
+                }
+
+        profile = f"{root}_dma_profile_resident"
+        operations = [
+            {"name": profile, "engine": "dma", "opcode": "COPY_1D"},
+            {"name": f"{root}_accum_0", "engine": "matrix",
+             "opcode": "MQR4_GEMM", "depends_on": [profile]},
+            {"name": f"{root}_dma_weight_1", "engine": "dma",
+             "opcode": "COPY_1D", "depends_on": [profile]},
+            {"name": f"{root}_accum_1", "engine": "matrix",
+             "opcode": "MQR4_CONTINUE",
+             "depends_on": [f"{root}_accum_0", f"{root}_dma_weight_1"]},
+        ]
+        for tile in range(2, tile_count):
+            operations.extend((
+                {
+                    "name": f"{root}_dma_weight_{tile}",
+                    "engine": "dma", "opcode": "COPY_1D",
+                    "depends_on": [f"{root}_accum_{tile - 2}"],
+                },
+                {
+                    "name": f"{root}_accum_{tile}",
+                    "engine": "matrix", "opcode": "MQR4_CONTINUE",
+                    "depends_on": [
+                        f"{root}_accum_{tile - 1}",
+                        f"{root}_dma_weight_{tile}",
+                    ],
+                },
+            ))
+
+        self.assertTrue(full_token._schedule_mqr4_weight_ring_prefetch(
+            tensors, operations, layer=layer, projection=projection,
+        ))
+        names = [str(operation["name"]) for operation in operations]
+        ring = len(full_token.MQR4_WEIGHT_L1_RING)
+        accum1_index = names.index(f"{root}_accum_1")
+        self.assertEqual(
+            names[accum1_index + 1:accum1_index + ring - 1],
+            [f"{root}_dma_weight_{tile}" for tile in range(2, ring)],
+        )
+        by_name = {str(operation["name"]): operation for operation in operations}
+        for tile in range(tile_count):
+            self.assertEqual(
+                tensors[f"{tensor_prefix}weight_{tile}"]["addr"],
+                full_token.MQR4_WEIGHT_L1_RING[tile % ring],
+            )
+            if 2 <= tile < ring:
+                self.assertEqual(
+                    by_name[f"{root}_dma_weight_{tile}"]["depends_on"],
+                    [profile],
+                )
+            elif tile >= ring:
+                self.assertEqual(
+                    by_name[f"{root}_dma_weight_{tile}"]["depends_on"],
+                    [f"{root}_accum_{tile - ring}"],
+                )
+                anchor = f"{root}_accum_{tile - (ring - 2)}"
+                self.assertEqual(
+                    names.index(f"{root}_dma_weight_{tile}"),
+                    names.index(anchor) + 1,
+                )
+
     def test_lm_head_prefetch_overlaps_argmax_with_next_first_panel(self) -> None:
         weight = "full.lm_head.segment1.lm_head_c16_32.wb0.weight_dma"
         profile = "full.lm_head.segment1.lm_head_c16_32.pb0.mqr1_dma"

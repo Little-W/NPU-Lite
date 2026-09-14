@@ -4859,3 +4859,21 @@ RTL 仅增加一个 `ST_QACT_LUT_PRELOAD` 配置阶段。最初实现把响应�
   `81770457d870d036f89615403af078495b1bb118fa39a7b38e3a500cc5d998a4`；包含 82,317 条命令和
   600 条外置 MQR descriptor 重定位。远端打包器回归 5/5 通过，随后使用 DDR 特性模型执行
   首 token 功能和周期验证。
+
+## 2026-09-14：普通 MQR4 投影采用 8 槽权重环形预取
+
+- Q/K/V/O/Gate/Up 的 K=896 W4 面板均为 7 KiB。原双缓冲只有一个可提前填充的面板，DDR
+  refill 遇到 Matrix 完成依赖时会形成请求空档。编译器现在利用最大 resident profile 末端
+  `0x79000` 到 Attention 概率面板 `0xA0000` 之间的空闲生命周期，加入 6 个面板槽；连同原
+  两槽组成 8 槽环，不增加 RTL cache 参数或 L1 容量。
+- 调度按 8-entry task FIFO 匹配：`ACCUM 1` 后预置 tile 2～7，随后每个 ACCUM 补充六个
+  tile 之后的面板；槽位复用严格等待同槽旧 tile 的 Matrix consumer 完成。Down projection
+  继续使用独立的 9×38 KiB 环形方案。
+- 最新 CModel 与 v37 在 24 个层检查点和最终输出上逐字节一致，输出 token 仍为 `50937`，
+  输出镜像 SHA-256 均为
+  `e6d57766d7868d2e856c07550b444d471afc2a61e237b7ba9be94b0f4d54d51c`。总周期从
+  **36,462,804** 降为 **36,224,189**，100 MHz 等效吞吐从 **2.742521** 提高到
+  **2.760586 token/s**；DMA/计算重叠增加 **239,767 cycle**。远端完整编译器测试 19/19
+  通过，验证日志为 `.work/logs/qwen25_cmodel_v39_weight_ring_position0_20260914.log`。
+- 该结果完成 position-0 CModel 的 2.7 token/s 门禁。DDR 字节数仍为 264,064,064 B；真实
+  SoC DDR timing 的 2.1 token/s 和整 token 90% 有效利用率必须由下一阶段仿真单独证明。

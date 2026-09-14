@@ -87,6 +87,25 @@ MQR4_BATCH_ONES_BYTES = MQR4_BATCH_COLUMNS * 4
 MQR4_RESIDENT_PROFILE_L1 = 0x53000
 MQR4_RESIDENT_PROFILE_LIMIT = 0xA0000
 
+# Decoder projections with K=896 consume one 7-KiB W4 panel per output tile.
+# Two panels expose only one outstanding refill, which leaves the DDR port idle
+# whenever a refill is delayed behind Matrix completion.  The maximum resident
+# profile ends at 0x79000, so six additional compiler-managed slots fit before
+# the attention probability panel at 0xA0000.  Together with the two original
+# banks this gives the eight-entry scheduler enough independent DMA work to
+# keep a six-panel lookahead without fixing any cache policy in RTL.
+MQR4_WEIGHT_PANEL_BYTES = 7 * 1024
+MQR4_WEIGHT_L1_RING = (
+    mqr4_v2_graph.L1_LAYOUT["weight"],
+    mqr4_v2_graph.L1_LAYOUT["weight_alt"],
+    0x79000,
+    0x7AC00,
+    0x7C800,
+    0x7E400,
+    0x80000,
+    0x81C00,
+)
+
 # Down projection has a 38-KiB weight panel (4864/128 groups * 1024 bytes).
 # While SwiGLU produces its input, attention scratch and the tail below the
 # resident down profile are dead.  Keep nine complete panels in L1 so DMA can
@@ -2221,6 +2240,10 @@ def _replace_layer_linears_with_mqr4(
             previous_prefix=f"full.layer{layer}.mqr4.{previous}.",
             next_prefix=f"full.layer{layer}.mqr4.{current}.",
         )
+    for projection in projections[:-1]:
+        _schedule_mqr4_weight_ring_prefetch(
+            tensors, result, layer=layer, projection=projection,
+        )
     _overlap_mqr4_down_state_with_swiglu(result, layer)
     _overlap_mqr4_down_weight_prefetch(tensors, result, layer)
     referenced_tensors: set[str] = set()
@@ -2504,6 +2527,169 @@ def _overlap_mqr4_down_state_with_swiglu(
     operations.pop(state_index)
     first_chain_index = operations.index(chain[0])
     operations.insert(first_chain_index, state)
+    return True
+
+
+def _schedule_mqr4_weight_ring_prefetch(
+    tensors: dict[str, Any], operations: list[dict[str, Any]],
+    *, layer: int, projection: str,
+) -> bool:
+    """Keep ordinary K=896 MQR4 Linears supplied by an eight-panel ring.
+
+    Tiles 0/1 retain the existing cross-projection prefetch contract.  Tiles
+    2..7 occupy distinct L1 slots and are issued immediately after ACCUM 1;
+    afterwards each ACCUM is followed by the refill six tiles ahead.  The
+    ordering fits ACCUM plus six DMA requests and the next ACCUM in the eight
+    scheduler slots, while an address is reused only after its former Matrix
+    consumer has completed.
+    """
+
+    if projection == "down_proj":
+        return False
+    tensor_prefix = f"full.layer{layer}.mqr4.{projection}."
+    operation_prefix = f"{tensor_prefix}{projection}"
+    by_name = {
+        str(operation.get("name", "")): operation
+        for operation in operations
+    }
+
+    tile_indices: list[int] = []
+    for tensor_name in tensors:
+        if not tensor_name.startswith(f"{tensor_prefix}weight_l1_"):
+            continue
+        if not tensor_name.endswith("_bytes"):
+            continue
+        text = tensor_name[
+            len(f"{tensor_prefix}weight_l1_"):-len("_bytes")
+        ]
+        if text.isdigit():
+            tile_indices.append(int(text))
+    tile_indices.sort()
+    if not tile_indices:
+        return False
+    if tile_indices != list(range(len(tile_indices))):
+        raise Qwen25StaticFullTokenError(
+            f"layer{layer} {projection} weight tiles are not dense"
+        )
+
+    ring_size = min(len(MQR4_WEIGHT_L1_RING), len(tile_indices))
+    if ring_size < 3:
+        return False
+    ring = MQR4_WEIGHT_L1_RING[:ring_size]
+    ring_ranges = [
+        (address, address + MQR4_WEIGHT_PANEL_BYTES) for address in ring
+    ]
+    if any(start % 64 or stop > MQR4_RESIDENT_PROFILE_LIMIT
+           for start, stop in ring_ranges):
+        raise Qwen25StaticFullTokenError(
+            "ordinary MQR4 weight ring is outside its L1 arena"
+        )
+    for index, (start, stop) in enumerate(ring_ranges):
+        for other_start, other_stop in ring_ranges[:index]:
+            if start < other_stop and stop > other_start:
+                raise Qwen25StaticFullTokenError(
+                    "ordinary MQR4 weight ring slots overlap"
+                )
+
+    profile = tensors.get(f"{tensor_prefix}profile_l1_resident_bytes")
+    if not isinstance(profile, Mapping):
+        raise Qwen25StaticFullTokenError(
+            f"layer{layer} {projection} has no resident profile"
+        )
+    profile_range = (
+        int(profile["addr"]),
+        int(profile["addr"]) + int(profile["region_bytes"]),
+    )
+    for start, stop in ring_ranges:
+        if start < profile_range[1] and stop > profile_range[0]:
+            raise Qwen25StaticFullTokenError(
+                f"layer{layer} {projection} weight ring overlaps its profile"
+            )
+
+    for tile in tile_indices:
+        address = ring[tile % ring_size]
+        for suffix in (f"weight_l1_{tile}_bytes", f"weight_{tile}"):
+            tensor = tensors.get(f"{tensor_prefix}{suffix}")
+            if not isinstance(tensor, dict):
+                raise Qwen25StaticFullTokenError(
+                    f"layer{layer} {projection} tile {tile} has no {suffix}"
+                )
+            if int(tensor.get("region_bytes", 0)) != MQR4_WEIGHT_PANEL_BYTES:
+                raise Qwen25StaticFullTokenError(
+                    f"layer{layer} {projection} tile {tile} has an "
+                    "unexpected panel size"
+                )
+            tensor["addr"] = address
+
+    profile_name = f"{operation_prefix}_dma_profile_resident"
+    if profile_name not in by_name:
+        raise Qwen25StaticFullTokenError(
+            f"layer{layer} {projection} has no resident-profile DMA"
+        )
+
+    # The first six independent refills fill the remaining ring slots.  They
+    # share the profile-ready event and are serialized naturally by the DMA
+    # engine; distinct L1 destinations make their relative completion safe.
+    initial_dmas: list[dict[str, Any]] = []
+    for tile in range(2, ring_size):
+        dma_name = f"{operation_prefix}_dma_weight_{tile}"
+        dma = by_name.get(dma_name)
+        accum = by_name.get(f"{operation_prefix}_accum_{tile}")
+        if dma is None or accum is None:
+            raise Qwen25StaticFullTokenError(
+                f"layer{layer} {projection} tile {tile} is incomplete"
+            )
+        dma["depends_on"] = [profile_name]
+        accum["depends_on"] = [
+            f"{operation_prefix}_accum_{tile - 1}", dma_name,
+        ]
+        initial_dmas.append(dma)
+
+    # Later refills wait for the Matrix consumer that last used the same ring
+    # slot.  Place refill t immediately after ACCUM t-(ring_size-2), keeping a
+    # six-panel issue lookahead without hiding Matrix tasks behind the FIFO.
+    rolling_after: dict[str, list[dict[str, Any]]] = {}
+    for tile in range(ring_size, len(tile_indices)):
+        dma_name = f"{operation_prefix}_dma_weight_{tile}"
+        dma = by_name.get(dma_name)
+        accum = by_name.get(f"{operation_prefix}_accum_{tile}")
+        if dma is None or accum is None:
+            raise Qwen25StaticFullTokenError(
+                f"layer{layer} {projection} tile {tile} is incomplete"
+            )
+        dma["depends_on"] = [
+            f"{operation_prefix}_accum_{tile - ring_size}"
+        ]
+        accum["depends_on"] = [
+            f"{operation_prefix}_accum_{tile - 1}", dma_name,
+        ]
+        anchor = f"{operation_prefix}_accum_{tile - (ring_size - 2)}"
+        rolling_after.setdefault(anchor, []).append(dma)
+
+    moved = initial_dmas + [
+        dma for group in rolling_after.values() for dma in group
+    ]
+    for dma in moved:
+        operations.remove(dma)
+
+    accum1_name = f"{operation_prefix}_accum_1"
+    accum1 = by_name.get(accum1_name)
+    if accum1 is None:
+        raise Qwen25StaticFullTokenError(
+            f"layer{layer} {projection} has no ACCUM 1"
+        )
+    insertion = operations.index(accum1) + 1
+    operations[insertion:insertion] = initial_dmas
+
+    # Insert from the tail so earlier list positions remain stable.
+    anchors = sorted(
+        rolling_after,
+        key=lambda name: operations.index(by_name[name]),
+        reverse=True,
+    )
+    for anchor in anchors:
+        insertion = operations.index(by_name[anchor]) + 1
+        operations[insertion:insertion] = rolling_after[anchor]
     return True
 
 
