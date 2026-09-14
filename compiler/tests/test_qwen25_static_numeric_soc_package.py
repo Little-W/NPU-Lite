@@ -52,9 +52,9 @@ class Qwen25StaticNumericSocPackageTests(unittest.TestCase):
                 "size_bytes": 24,
             }
             parameter_ref = {
-                "base_select": "weight",
-                "base_select_id": 2,
-                "image_offset": 40,
+                "base_select": "kv",
+                "base_select_id": 5,
+                "image_offset": 16,
                 "size_bytes": 8,
             }
             repack = {
@@ -65,11 +65,20 @@ class Qwen25StaticNumericSocPackageTests(unittest.TestCase):
                     "sha256": _sha(mixed_root / "shared_weight_constants.bin"),
                     "window_count": 1,
                 },
+                "shared_parameter_image": {
+                    "file": "lm_head_mqr3_parameters.bin",
+                    "base_offset": 16,
+                    "end_offset": 24,
+                    "size_bytes": 8,
+                    "sha256": hashlib.sha256(b"P" * 8).hexdigest(),
+                },
                 "coverage": {
                     "decoder_linear_count": 1,
                     "lm_head_segment_count": 1,
                     "packed_payload_bytes": 32,
                     "packed_padding_bytes": 16,
+                    "packed_parameter_payload_bytes": 8,
+                    "packed_parameter_padding_bytes": 0,
                 },
                 "decoder_linears": [{"weight": weight_ref}],
                 "segments": [{"weight": weight_ref, "parameter": parameter_ref}],
@@ -83,6 +92,8 @@ class Qwen25StaticNumericSocPackageTests(unittest.TestCase):
                 "kv_ring_file_offset": parameter_bytes,
                 "mixed_weight_window_count": 1,
                 "weight_window_repack_manifest": str(repack_path.relative_to(root)),
+                "mixed_lm_head_parameter_base_offset": 16,
+                "mixed_lm_head_parameter_bytes": 8,
                 "artifacts": artifacts,
             }
             (root / "manifest.json").write_text(
@@ -118,8 +129,13 @@ class Qwen25StaticNumericSocPackageTests(unittest.TestCase):
                 bytes(numeric.EMPTY_CONSTANTS_BYTES),
             )
             layout = result["weight_image_layout"]
-            self.assertEqual(layout["layout"], "mixed_mqr4_selector2_only")
+            self.assertEqual(
+                layout["layout"],
+                "mixed_mqr4_selector2_weight_selector5_parameters",
+            )
             self.assertEqual(layout["selector2_bytes"], len(weights))
+            self.assertEqual(layout["selector5_parameter_base"], 16)
+            self.assertEqual(layout["selector5_parameter_bytes"], 8)
             self.assertEqual(layout["selector3_placeholder_bytes"],
                              numeric.EMPTY_CONSTANTS_BYTES)
 

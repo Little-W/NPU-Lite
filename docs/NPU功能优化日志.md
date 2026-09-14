@@ -4844,3 +4844,18 @@ RTL 仅增加一个 `ST_QACT_LUT_PRELOAD` 配置阶段。最初实现把响应�
   `e6d57766d7868d2e856c07550b444d471afc2a61e237b7ba9be94b0f4d54d51c`；编译器/汇编器
   71 项和静态 prompt 4 项远端回归全部通过。日志为
   `.work/logs/qwen25_static_v37_lmhead_event_join_position0_20260914.log`。
+
+## 2026-09-14：SoC 数值包同步 mixed-image v3 参数窗口
+
+- SoC 数值包生成器原先只接受 mixed-image v1，并假定 LM Head 权重和重量化参数都位于
+  selector 2。当前逐输出通道 LM Head 使用 mixed-image v3：权重仍位于 selector 2，约
+  4.27 MiB 的 multiplier/shift 参数位于 parameter/KV 镜像的 selector 5。旧检查会拒绝最新
+  v25/v37 composition，或在放宽检查后把参数错误链接到权重镜像。
+- 生成器现在同时保留 v1 兼容路径，并对 v3 的 `shared_parameter_image` 执行基址、长度、覆盖量
+  和区间 SHA-256 检查；所有 LM Head parameter reference 必须落在 selector 5 的声明区间内。
+  数值包的 layout 报告明确标记为
+  `mixed_mqr4_selector2_weight_selector5_parameters`，防止 SoC 测试静默回退到旧共享 scale 布局。
+- v37 SoC 数值包大小为 435,962,240 B，SHA-256 为
+  `81770457d870d036f89615403af078495b1bb118fa39a7b38e3a500cc5d998a4`；包含 82,317 条命令和
+  600 条外置 MQR descriptor 重定位。远端打包器回归 5/5 通过，随后使用 DDR 特性模型执行
+  首 token 功能和周期验证。
