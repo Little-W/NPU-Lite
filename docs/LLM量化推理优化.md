@@ -1342,3 +1342,19 @@ UART 启停 smoke 已通过，DDR 模型确实打开，日志为
 它的 `position_count=1`，因此 `make qwen25-soc-chat` 会按设计拒绝它；交互终端仍必须等待
 连续 position 程序通过完整 CModel/SoC 语义门禁后再导出。当前 v26 CPU scale correction
 也尚未写入静态 LM Head MQR3 参数镜像，不能把 CPU v26 的首词修复宣称为 SoC 语义已验证。
+
+### 10.29  v26 完整 CModel 对话后台复核状态
+
+首词复核后使用同一 v26 包启动了官方采样参数的完整中文三轮输入，命令采用
+`--max-new-tokens 341 --max-context-tokens 4096`，总上限为 1023 token；输入文件为
+`compiler/tests/data/qwen25_open_three_turn_zh.txt`。后台任务 PID 为 `3176632`，日志为
+`.work/logs/qwen25_cmodel_v26_open_three_turn_1023_background_20260914.log`。
+
+任务已实际输出第一轮中文回答并进入下一轮提示，说明 CModel 交互输入、ChatML 解码和 v26
+量化包均已启动；该 MQR4 CModel feeder 的命令执行路径当前仍为单 OS 线程，因此完整 1023-token
+会话需要较长时间，不能以启动后短时间内没有新行判断为死锁。任务保持后台运行，最终仍需检查三轮
+自然停止、记忆事实和混淆计数，再决定是否允许进入 SoC 导出。
+
+当前 v26 SoC 数值包仍只包含一个 position，故本节后台 CModel 结果不能替代多 position Q25FUL1
+SoC 验收；SoC 继续沿用 v41 的一 token DDR timing 结果作为性能基线，直到 v26 的连续 position
+数值图通过同样门禁。
