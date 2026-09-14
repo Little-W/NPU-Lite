@@ -863,3 +863,48 @@ cycle。修改前后的完整 token 指标为：
 已经完成一个完整 token 的数值与 2.7 token/s 性能闭环；但 v20 的开放长对话语义已判负，
 尚未满足“最新高精度量化策略下完整对话”的最终验收范围。严格的 DDR payload 利用率为
 88.43%，距离 90% 仍需回收约 639,176 cycle。
+
+## 2026-09-14：1.95 token/s SoC 第一目标与多 position 测试镜像
+
+本轮把 SoC 第一阶段目标调整为 **1.95 token/s**。在 100 MHz 下，按模拟器完整 token 区间
+计时，允许的上限为
+
+$$
+T_{1.95}=\frac{100\,000\,000}{1.95}=51\,282\,051\ \text{cycles/token}.
+$$
+
+已有 v26 DDR timing 数值闭环的完整区间为 `51,396,817` cycles，等效
+`1.945646 token/s`，距离新目标还差 `114,766` cycles（`0.2233%`）。程序自身的
+`program_cycles=51,333,024`，但验收采用包含 SoC 启动、IRQ 和 UART 计时边界的完整区间，
+避免把软件/输出开销隐去。该结果保持输出 token `21467` 与 CModel golden 一致，PE 利用率
+`98.8122%`；瓶颈集中在 DDR/MIF 请求空洞：MIF busy `35,454,309` cycles，
+`mif_inter_request_idle=15,779,562`，DMA active `44,331,649`。下一步需要从 DMA
+lookahead、请求合并和读写全双工重叠回收约 `0.22%`，不应削减 PE 并行度。
+
+为验证交互前端、位置表和 KV ring，已使用 `soc/tools/make_qwen25_test_multiposition.py`
+将一位置 Q25FUL1 数值包扩展为 1,024 条位置记录。远端产物为
+`.work/qwen2_5_0_5b_int4/qwen25_static_numeric_test_multiposition_1024.bin`，大小
+`435,885,632` bytes，SHA-256
+`8439f05e0313d718c4770600241f937d8e67cbd0bf6dcaa598152166432c8d11`；manifest 同名加
+`.json`。工具同步移动 section offset、修补 600 个外置 MQR4 绝对指针，并为每条记录设置
+`position`、`valid_tokens` 和环形 `kv_slot`。该镜像**只用于 SoC 调度/KV/UART 边界测试**：
+所有位置复用 position-0 command image，不能用于质量、长对话语义或发布验收。
+
+远端 DDR timing 测试命令为：
+
+```sh
+cd /media/proj_tmp/Transformer_NPU
+printf 'T 1 1 151644\nX\n' | \\
+  NPU_SOC_QWEN25_INTERACTIVE_PACKAGE=.work/qwen2_5_0_5b_int4/qwen25_static_numeric_test_multiposition_1024.bin \\
+  NPU_SOC_MAX_CYCLES=90000000 NPU_SOC_PROGRESS_CYCLES=10000000 \\
+  .work/soc_qwen25_interactive_obj_current/Vtb_npu_rv64_soc_chat \\
+  > .work/logs/qwen25_soc_test_multiposition_1024_current.log 2>&1
+```
+
+日志路径固定为 `.work/logs/qwen25_soc_test_multiposition_1024_current.log`。当前 RTL 已通过
+启动、READY、TURN_BEGIN 和 INPUT_READY；首 token 计算会持续较长时间。若把首行改为
+`T 1 N <N 个 token id>`，可以验证多 position KV 环，但每个位置都会执行完整图，周期近似
+按 token 数线性增长。DMA lookahead 的短窗口对比日志为
+`.work/logs/qwen25_soc_dma_compare_old_5m.log` 和
+`.work/logs/qwen25_soc_dma_compare_new_5m.log`，只采纳同时满足 token/command 计数和无错误
+状态的结果。

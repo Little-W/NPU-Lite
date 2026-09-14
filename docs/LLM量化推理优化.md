@@ -1408,3 +1408,18 @@ scale correction 已稳定修复 v25 的首词候选排序问题。
 `position_count=1` 的连续数值基准包，不能直接宣称多 position ChatML 语义已修复。它与原
 v26 SoC 包逐字节一致，故无需重新执行同一 SoC 单 position 仿真；后续交互 SoC 测试仍需使用
 连续 position 链接器生成 Q25FUL1 包。
+
+### 10.32  CModel MQR4 compact-wide 快速路径与 SoC 测试镜像
+
+在不改变 W4 code/zero-point、per-token A8 和 MQR4 ABI 的前提下，CModel 为
+`COMPACT_PROFILE + COMPACT_WIDE` 增加 int64 热路径：每个输出 lane 的 group partial
+先乘静态 multiplier、按公共指数域对齐并累加；检测到左移或加法溢出时回退既有精确宽路径，
+因此不会改变可表示结果。原 profile size 按 `tile_columns * entry_bytes` 计算，对奇数列会把
+下一 group 数据误当作当前 profile；现在按 packed nibble 的 `ceil(tile_columns/2) * 8`
+字节计算。远端 `-O3 -march=native -mtune=native` 编译并运行 `cmodel/build/test_npu_cmodel`，
+44 项测试全部通过。
+
+为验证 SoC 交互位置/KV 管理，新增 `soc/tools/make_qwen25_test_multiposition.py`，它把
+一位置 Q25FUL1 复制成 1,024 条记录并修补绝对 descriptor 地址。manifest 明确标记
+`test_only_repeated_position_image=true`、`whole_token_executable=false` 和
+`three_turn_acceptance=false`，防止测试镜像误用作精度或发布包；该工具不会改变正式量化策略。
