@@ -67,7 +67,9 @@ check-toolchain:
 $(BUILD_DIR):
 	mkdir -p $@
 
-$(ORACLE_HEADER): $(ORACLE) $(TOKENIZER)/tokenizer.json | $(BUILD_DIR)
+$(ORACLE_HEADER): $(ORACLE) $(TOKENIZER)/tokenizer.json \
+		$(PROJECT_ROOT)/compiler/tvm_backend/qwen25_soc_three_turn_acceptance.py \
+		| $(BUILD_DIR)
 	cd $(PROJECT_ROOT) && $(PYTHON) -m \
 		compiler.tvm_backend.qwen25_soc_three_turn_acceptance \
 		--oracle "$(ORACLE)" --tokenizer "$(TOKENIZER)" --emit-c-header "$@"

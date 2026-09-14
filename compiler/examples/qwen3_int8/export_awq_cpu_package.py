@@ -88,6 +88,9 @@ MQR4_REQUIRED_FLAGS = 0x3F
 CHANNEL_SMOOTH_TENSOR_NAME = "npu.quantization.channel_smooth.v1"
 CHANNEL_SMOOTH_FORMAT = "transformer_npu.qwen25_awq_channel_smooth.v1"
 OUTPUT_RECONSTRUCTION_FORMAT = "transformer_npu.qwen25_awq_output_reconstruction.v1"
+LM_HEAD_SCALE_CORRECTION_FORMAT = (
+    "transformer_npu.qwen25_lm_head_scale_correction.v1"
+)
 QUANT_CONTRACT_COLUMNS = 24
 INT8_TO_INT16_SCALE = 127.0 / 32767.0
 QUANT_FLAG_DYNAMIC_LINEAR_A8 = 1 << 0
@@ -501,6 +504,46 @@ def _output_reconstruction_scales(
     return result, clipping
 
 
+def _lm_head_scale_correction(
+    path: Path | None, *, vocab_size: int
+) -> np.ndarray | None:
+    """Load output-aware per-vocabulary LM Head scale multipliers.
+
+    The correction is deliberately applied to the existing per-output-channel
+    W4 scales only.  Codes, zero points, group size and the Matrix ABI remain
+    unchanged.  A profile is optional so old packages keep their exact
+    behavior; when present it must carry one finite positive multiplier per
+    vocabulary row.
+    """
+    if path is None:
+        return None
+    try:
+        with np.load(path.resolve(), allow_pickle=False) as archive:
+            if "metadata_json" not in archive.files or "multipliers" not in archive.files:
+                raise QwenInt8Error(
+                    "LM Head scale correction has no metadata or multipliers"
+                )
+            metadata = json.loads(str(archive["metadata_json"].item()))
+            if (
+                not isinstance(metadata, dict)
+                or metadata.get("format") != LM_HEAD_SCALE_CORRECTION_FORMAT
+                or metadata.get("vocab_size") != vocab_size
+            ):
+                raise QwenInt8Error("LM Head scale correction metadata is invalid")
+            multipliers = np.asarray(archive["multipliers"], dtype=np.float32)
+    except (OSError, ValueError, json.JSONDecodeError) as error:
+        raise QwenInt8Error(
+            f"cannot read LM Head scale correction {path}: {error}"
+        ) from error
+    if (
+        multipliers.shape != (vocab_size,)
+        or not np.all(np.isfinite(multipliers))
+        or np.any(multipliers <= 0.0)
+    ):
+        raise QwenInt8Error("LM Head scale correction multipliers are invalid")
+    return np.ascontiguousarray(multipliers)
+
+
 def _requantize_smoothed_awq(weights: object, factors: np.ndarray) -> object:
     """Fold input-channel factors into W4 and requantize each AWQ group."""
     if factors.shape != (weights.k,):
@@ -755,6 +798,10 @@ def export(args: argparse.Namespace) -> None:
         group_size=group_size,
         channel_smooth_profile=args.channel_smooth_profile,
     )
+    lm_head_scale_correction = _lm_head_scale_correction(
+        getattr(args, "lm_head_scale_correction", None),
+        vocab_size=config.vocab_size,
+    )
 
     vocab, byte_ids, merges, special_ids = tokenizer_tables(
         tokenizer_dir, config.vocab_size
@@ -971,6 +1018,21 @@ def export(args: argparse.Namespace) -> None:
                 group_size=group_size,
                 shared_output_columns=args.lm_head_scale_columns,
             )
+            if lm_head_scale_correction is not None:
+                if args.lm_head_scale_columns != 1:
+                    raise QwenInt8Error(
+                        "LM Head scale correction requires per-output-channel scales"
+                    )
+                lm_head_weights = type(lm_head_weights)(
+                    codes=lm_head_weights.codes,
+                    zero_points=lm_head_weights.zero_points,
+                    scales=np.ascontiguousarray(
+                        lm_head_weights.scales
+                        * lm_head_scale_correction[np.newaxis, :],
+                        dtype=np.float64,
+                    ),
+                    group_size=lm_head_weights.group_size,
+                )
             for index, start in enumerate(range(0, config.vocab_size, args.vocab_chunk)):
                 stop = min(start + args.vocab_chunk, config.vocab_size)
                 name = f"lm_head.{index:03d}"
@@ -1055,6 +1117,7 @@ def export(args: argparse.Namespace) -> None:
         f"shared_integer_templates={len(templates)}, "
         f"quant_profile={args.quant_profile}, "
         f"lm_head_scale_columns={args.lm_head_scale_columns}, "
+        f"lm_head_scale_correction={getattr(args, 'lm_head_scale_correction', None) is not None}, "
         f"channel_smooth={args.channel_smooth_profile is not None}, "
         f"output_reconstruction={args.output_reconstruction_profile is not None})"
     )
@@ -1075,6 +1138,14 @@ def parse_args() -> argparse.Namespace:
         help=(
             "number of adjacent vocabulary columns sharing one LM Head W4 "
             "scale; 1 preserves per-output-channel logit resolution"
+        ),
+    )
+    parser.add_argument(
+        "--lm-head-scale-correction",
+        type=Path,
+        help=(
+            "optional NPZ of output-aware per-vocabulary LM Head scale "
+            "multipliers; W4 codes and zero points remain unchanged"
         ),
     )
     parser.add_argument(

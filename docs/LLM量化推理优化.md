@@ -1317,3 +1317,28 @@ LM Head 逐输出通道 scale 修复，因此第三轮出现 6 次“神经人�
 `.work/logs/qwen25_python_awq_cpu_exact_open_three_turn_1023_remote_20260914_fixed.log`。v25 的剩余
 回答泛化没有比浮点参考增加事实混淆，故本轮语义修复的边界是消除量化路径新增的伪造术语、模板
 复读与不停止；不能把 0.5B 源模型对专业硬件问题的能力上限误判为新的定点数值错误。
+
+### 10.28  v26 首词复核与 SoC 数值包导出
+
+在导出 SoC 包之前，先用相同的官方采样参数（temperature=0.7、top-p=0.8、top-k=20、
+repetition penalty=1.1、seed=42、最大生成 1 token）复测 v25 和 v26 CPU 包。两次进程均
+正常退出；v25 对输入“你好”输出 `Hello`，v26 输出 `你好`。v26 的 LM Head 逐词表输出
+通道 scale correction 只修改已有 W4 scale，保留 W4 code、zero point、group-128 和
+Matrix MQR4 合同，因此该结果直接复现并修复 v25 的首词候选排序问题。日志分别为
+`.work/logs/qwen25_cpu_v25_nihao_recheck_20260914.log` 和
+`.work/logs/qwen25_cpu_v26_nihao_recheck_20260914.log`。
+
+静态链路使用 `qwen25_static_full_perchannel_head_v26_l1fix`。该图在 CModel 已完成 24 层
+数值校验：81,405 条命令、36,833,039 cycles、输入 token `151644`、输出 token `21467`，
+DDR timing 模型下的基准约为 2.714954 token/s。为使旧 v2 mixed-weight manifest 与现有
+selector-2/selector-5 ABI 一致，静态 SoC packager 增加了 v2 清单兼容检查，并继续验证
+每个权重/参数范围和 SHA-256。导出的单 position Q25FUL1 数值包为
+`.work/qwen2_5_0_5b_int4/qwen25_static_numeric_v26_l1fix.bin`，大小 435,947,648 bytes，
+SHA-256 为 `f75f595c62807cdb34c4981329f39ef257e2626a91ab4a3eadf07ef8d63416a2`。本机 SoC
+UART 启停 smoke 已通过，DDR 模型确实打开，日志为
+`.work/logs/qwen25_soc_v26_l1fix_uart_smoke_20260914.log`。
+
+这个包的验证范围是**一位置完整数值图和 SoC 加载 ABI**，不是多 position ChatML 发布包：
+它的 `position_count=1`，因此 `make qwen25-soc-chat` 会按设计拒绝它；交互终端仍必须等待
+连续 position 程序通过完整 CModel/SoC 语义门禁后再导出。当前 v26 CPU scale correction
+也尚未写入静态 LM Head MQR3 参数镜像，不能把 CPU v26 的首词修复宣称为 SoC 语义已验证。

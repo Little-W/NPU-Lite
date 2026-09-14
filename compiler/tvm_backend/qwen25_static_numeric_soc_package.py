@@ -29,6 +29,11 @@ FORMAT = "transformer_npu.qwen25_static_numeric_soc_benchmark.v1"
 WEIGHT_WINDOW_BYTES = 16 * 16 * 1024 * 1024
 EMPTY_CONSTANTS_BYTES = 64
 MIXED_WEIGHT_IMAGE_FORMAT_V1 = "transformer_npu.qwen25_mqr4_mixed_weight_image.v1"
+# v2 uses the same selector-2 weight image / selector-5 parameter layout as
+# v3, but predates the explicit tile-major metadata fields.  The static v26
+# linker emits this ABI, so accept it after validating the same byte ranges
+# and SHA-256 identities below.
+MIXED_WEIGHT_IMAGE_FORMAT_V2 = "transformer_npu.qwen25_mqr4_mixed_weight_image.v2"
 MIXED_WEIGHT_IMAGE_FORMAT = mixed_image.FORMAT
 INPUT_TOKEN = 151644
 KV_CAPACITY = 1129
@@ -122,6 +127,7 @@ def _mixed_weight_layout(
     repack_format = repack.get("format")
     if repack_format not in {
         MIXED_WEIGHT_IMAGE_FORMAT_V1,
+        MIXED_WEIGHT_IMAGE_FORMAT_V2,
         MIXED_WEIGHT_IMAGE_FORMAT,
     }:
         raise Qwen25StaticNumericPackageError("unsupported mixed weight image format")
