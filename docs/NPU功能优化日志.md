@@ -4994,3 +4994,16 @@ Attention 才能执行完整 32K 会话。
 
 SoC Verilator 的 Qwen25 DDR 映射入口同步执行该检查。这样即使绕过 Python 交互前端直接
 运行 `sim-qwen25-interactive`/`sim-qwen25-full`，不完整的 Q25FUL2 也会在启动阶段被拒绝。
+
+### 2026-09-15：在线 Softmax/PV 的 INT16 固定点输入合同
+
+为让 Q25FUL2 的 W4A8 注意力路径与当前量化策略一致，`ONLINE_SOFTMAX_PV` 现在同时接受
+INT32 容器中的原始 FP32 数据和紧凑的 INT16 固定点数据。INT16 分支的 score 行按 8 个
+元素打包，行跨度为 `ceil(length/8)*16` 字节；每个 value 行含 64 lane、跨度 128 字节。
+指令元数据 bit0 选择 INT16，`[12:9]` 和 `[16:13]` 分别携带有符号 4-bit 的 2 的幂
+scale 指数（-8..7），所有 group 仍在宽状态中累加，FINAL 只执行一次归一化。
+
+该合同已经同步到 CModel inline decoder、Complex CModel validator、cmd128 assembler、
+RTL inline decoder、Complex engine 和在线 Softmax/PV datapath；RTL 独立回归覆盖 raw FP32
+和 INT16 INIT/FINAL，CModel 全部 44 项回归通过。它只证明算子级接口和数值转换一致，尚未
+替代真实 Q25FUL2 全模型 32K 命令图验收。

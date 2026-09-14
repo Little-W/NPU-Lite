@@ -6,6 +6,8 @@ module tb_npu_complex_online_softmax_pv;
   logic [19:0] src0_base, src1_base, dst_base;
   logic [7:0] length;
   logic [1:0] stats_mode;
+  logic       int16_mode;
+  logic [3:0] score_exponent, value_exponent;
   logic done_valid, done_ready;
   logic [7:0] done_status;
   logic [47:0] done_fault_addr;
@@ -27,6 +29,8 @@ module tb_npu_complex_online_softmax_pv;
     .desc_valid_i(desc_valid), .src0_base_i(src0_base),
     .src1_base_i(src1_base), .dst_base_i(dst_base),
     .length_i(length), .stats_mode_i(stats_mode),
+    .int16_mode_i(int16_mode), .score_exponent_i(score_exponent),
+    .value_exponent_i(value_exponent),
     .done_valid_o(done_valid), .done_ready_i(done_ready),
     .done_status_o(done_status), .done_fault_addr_o(done_fault_addr),
     .done_progress_o(done_progress), .write_intent_o(write_intent),
@@ -60,6 +64,13 @@ module tb_npu_complex_online_softmax_pv;
     end
   endtask
 
+  task automatic put16(input integer addr, input logic signed [15:0] value);
+    begin
+      l1.mem[addr] = value[7:0];
+      l1.mem[addr + 1] = value[15:8];
+    end
+  endtask
+
   function automatic logic [31:0] get32(input integer addr);
     get32 = {l1.mem[addr + 3], l1.mem[addr + 2],
              l1.mem[addr + 1], l1.mem[addr]};
@@ -80,6 +91,16 @@ module tb_npu_complex_online_softmax_pv;
     end
   endtask
 
+  task automatic reset_online_state;
+    begin
+      @(negedge clk);
+      reset_n = 1'b0;
+      repeat (2) @(posedge clk);
+      reset_n = 1'b1;
+      @(posedge clk);
+    end
+  endtask
+
   initial begin
     clk = 1'b0;
     reset_n = 1'b0;
@@ -91,6 +112,9 @@ module tb_npu_complex_online_softmax_pv;
     dst_base = 20'h8000;
     length = 8'd2;
     stats_mode = 2'd0;
+    int16_mode = 1'b0;
+    score_exponent = 4'd0;
+    value_exponent = 4'd0;
     repeat (4) @(posedge clk);
     reset_n = 1'b1;
 
@@ -108,6 +132,28 @@ module tb_npu_complex_online_softmax_pv;
     launch(2'd2);
     if (get32('h8010) == 0 || get32('h800c) == 0)
       $fatal(1, "FINAL normalized state is empty");
+
+    // Compact fixed-point path: scores and values are signed INT16 codes
+    // with power-of-two scale metadata.  The values rows are 128 bytes apart
+    // and the score row uses the 16-byte packed stride.
+    reset_online_state();
+    int16_mode = 1'b1;
+    score_exponent = 4'd0;
+    value_exponent = 4'd0;
+    src0_base = 20'h3000;
+    src1_base = 20'h4000;
+    dst_base = 20'h9000;
+    put16('h3000, 16'sd0);
+    put16('h3002, 16'sd1);
+    for (index = 0; index < 64; index = index + 1) begin
+      put16('h4000 + index * 2, 16'sd1);
+      put16('h4080 + index * 2, 16'sd2);
+    end
+    launch(2'd0);
+    launch(2'd2);
+    if (get32('h9010) == 0 || done_progress != 64)
+      $fatal(1, "INT16 FINAL normalized state is empty progress=%0d",
+             done_progress);
 
     $display("tb_npu_complex_online_softmax_pv PASS progress=%0d sum=%h",
              done_progress, get32('h800c));

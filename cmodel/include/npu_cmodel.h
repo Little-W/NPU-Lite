@@ -712,6 +712,12 @@ typedef struct {
     uint8_t mixed_output_fixed;
     uint8_t mixed_input_fraction_bits;
     uint8_t mixed_output_fraction_bits;
+    /* ONLINE_SOFTMAX_PV may consume the compact INT16 attention path.  The
+     * two scales are powers of two decoded from the inline metadata; the
+     * legacy INT32 raw-binary32 path leaves online_int16 clear. */
+    uint8_t online_int16;
+    int8_t online_score_exponent;
+    int8_t online_value_exponent;
 } npu_complex_desc_t;
 
 typedef union {

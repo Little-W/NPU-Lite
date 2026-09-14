@@ -1482,30 +1482,42 @@ module npu_inline_desc_decode (
           end
 
           6'd49: begin
-            // ONLINE_SOFTMAX_PV consumes raw binary32 score rows and
-            // 64-lane value rows.  The state record is addressed through
-            // dst and is kept in the normal Complex descriptor.
+            // ONLINE_SOFTMAX_PV consumes either raw binary32 rows or the
+            // compact signed-INT16 attention rows.  INT16 metadata bit 0
+            // selects the mode; bits [12:9] and [16:13] carry signed
+            // four-bit powers-of-two for scores and V respectively.
             function_mode = 32'd23;
-            src_dtype = NPU_DTYPE_INT32;
-            src1_dtype = NPU_DTYPE_INT32;
+            src_dtype = header_dtype;
+            src1_dtype = header_dtype;
             src2_dtype = NPU_DTYPE_RESERVED;
             dst_dtype = NPU_DTYPE_INT32;
-            numeric_cfg[1:0] = NPU_DTYPE_INT32;
-            numeric_cfg[3:2] = NPU_DTYPE_INT32;
+            numeric_cfg[1:0] = header_dtype;
+            numeric_cfg[3:2] = header_dtype;
             numeric_cfg[5:4] = NPU_DTYPE_RESERVED;
             numeric_cfg[7:6] = NPU_DTYPE_INT32;
             numeric_cfg[12] = 1'b1;
-            row_bytes_src = ((length + 32'd1) >> 1) << 3;
+            row_bytes_src = header_dtype == NPU_DTYPE_INT16
+                ? (((length + 32'd7) >> 3) << 4)
+                : (((length + 32'd1) >> 1) << 3);
             desc_flat_o[128 +: 64] = aux_addr;
             desc_flat_o[16'h50 * 8 +: 32] = row_bytes_src;
-            desc_flat_o[16'h54 * 8 +: 32] = 32'd256;
+            desc_flat_o[16'h54 * 8 +: 32] = header_dtype == NPU_DTYPE_INT16
+                ? 32'd128 : 32'd256;
             desc_flat_o[16'h58 * 8 +: 32] = 32'd0;
             desc_flat_o[16'h5c * 8 +: 32] = 32'd4;
             desc_flat_o[16'h9f * 8 +: 8] = {6'd0, payload[18:17]};
-            valid_o = valid_o && (header_dtype == NPU_DTYPE_INT32) &&
-                      (payload[16:0] == 17'd0) &&
+            desc_flat_o[16'hac * 8 +: 19] = payload[18:0];
+            valid_o = valid_o &&
+                      (header_dtype == NPU_DTYPE_INT16 ||
+                       header_dtype == NPU_DTYPE_INT32) &&
+                      (header_dtype == NPU_DTYPE_INT16
+                          ? ((payload[0] == 1'b1) &&
+                             (payload[8:1] == 8'd0))
+                          : (payload[16:0] == 17'd0)) &&
                       (payload[18:17] <= 2'd2) &&
-                      (payload[3:0] == 4'd0);
+                      (header_dtype == NPU_DTYPE_INT16
+                          ? (payload[8:1] == 8'd0)
+                          : (payload[3:0] == 4'd0));
           end
 
           6'd40, 6'd51: begin

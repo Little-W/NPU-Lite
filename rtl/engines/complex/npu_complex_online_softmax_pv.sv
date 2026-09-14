@@ -17,6 +17,9 @@ module npu_complex_online_softmax_pv (
   input  logic [19:0]   dst_base_i,
   input  logic [7:0]    length_i,
   input  logic [1:0]    stats_mode_i,
+  input  logic          int16_mode_i,
+  input  logic [3:0]    score_exponent_i,
+  input  logic [3:0]    value_exponent_i,
   output logic          done_valid_o,
   input  logic          done_ready_i,
   output logic [7:0]    done_status_o,
@@ -68,6 +71,8 @@ module npu_complex_online_softmax_pv (
   math_context_t math_context_q;
   write_kind_t write_kind_q;
   logic [1:0] mode_q;
+  logic       int16_mode_q;
+  logic [3:0] score_exponent_q, value_exponent_q;
   logic [7:0] length_q, index_q;
   logic [5:0] lane_q;
   logic [19:0] src0_base_q, src1_base_q, dst_base_q;
@@ -92,21 +97,82 @@ module npu_complex_online_softmax_pv (
   logic fma_s_ready, fma_m_ready, fma_m_valid;
   logic [63:0] fma_m_result;
 
+  function automatic [31:0] int16_to_fp32_scaled(
+    input logic signed [15:0] value,
+    input logic [3:0] scale_exponent
+  );
+    logic [15:0] magnitude;
+    logic [22:0] fraction;
+    logic [31:0] shifted;
+    integer bit_index;
+    integer highest_bit;
+    integer unbiased_exponent;
+    integer exponent_field;
+    begin
+      if (value == 0) begin
+        int16_to_fp32_scaled = 32'd0;
+      end else begin
+        magnitude = value[15] ? (~value[15:0] + 16'd1) : value[15:0];
+        highest_bit = 0;
+        for (bit_index = 0; bit_index < 16; bit_index = bit_index + 1)
+          if (magnitude[bit_index]) highest_bit = bit_index;
+        unbiased_exponent = highest_bit +
+            $signed({{28{scale_exponent[3]}}, scale_exponent});
+        if (unbiased_exponent < -126)
+          int16_to_fp32_scaled = {value[15], 31'd0};
+        else if (unbiased_exponent > 127)
+          int16_to_fp32_scaled = {value[15], 8'hff, 23'd0};
+        else begin
+          shifted = {16'd0, magnitude} << (23 - highest_bit);
+          fraction = shifted[22:0];
+          exponent_field = unbiased_exponent + 127;
+          int16_to_fp32_scaled = {value[15], exponent_field[7:0], fraction};
+        end
+      end
+    end
+  endfunction
+
+  function automatic signed [15:0] response_int16(
+    input logic [63:0] word,
+    input logic [2:0] byte_offset
+  );
+    case (byte_offset[2:1])
+      2'd0: response_int16 = word[15:0];
+      2'd1: response_int16 = word[31:16];
+      2'd2: response_int16 = word[47:32];
+      default: response_int16 = word[63:48];
+    endcase
+  endfunction
+
   wire task_start = task_valid_i && task_ready_o;
   wire request_fire = l1_req_valid_o && l1_req_ready_i;
   wire response_fire = l1_rsp_valid_i && l1_rsp_ready_o;
   wire [19:0] read_addr =
       (read_kind_q == RD_SCORE || read_kind_q == RD_LANE_SCORE ||
        read_kind_q == RD_SUM_SCORE)
-        ? src0_base_q + {10'd0, index_q[7:1], 3'b000} :
+        ? (int16_mode_q
+            ? src0_base_q + {11'd0, index_q[7:3], 4'b0000} +
+              {16'd0, index_q[2:0], 1'b0}
+            : src0_base_q + {10'd0, index_q[7:1], 3'b000}) :
       (read_kind_q == RD_VALUE)
-        ? src1_base_q + {4'd0, index_q, 8'd0} + {12'd0, lane_q, 2'b00} :
+        ? (int16_mode_q
+            ? src1_base_q + {5'd0, index_q, 7'd0} +
+              {13'd0, lane_q, 1'b0}
+            : src1_base_q + {4'd0, index_q, 8'd0} +
+              {12'd0, lane_q, 2'b00}) :
       (read_kind_q == RD_NUM || read_kind_q == RD_FINAL_NUM)
         ? dst_base_q + 20'd16 + {12'd0, lane_q, 2'b00} :
       (read_kind_q == RD_MAX ? dst_base_q + 20'd8 :
        read_kind_q == RD_SUM ? dst_base_q + 20'd12 : dst_base_q);
-  wire [31:0] response_value = read_addr[2] ? l1_rsp_rdata_i[63:32] :
-                                                     l1_rsp_rdata_i[31:0];
+  wire [31:0] response_raw_value = read_addr[2] ? l1_rsp_rdata_i[63:32] :
+                                                         l1_rsp_rdata_i[31:0];
+  wire [31:0] response_value = int16_mode_q &&
+      (read_kind_q == RD_SCORE || read_kind_q == RD_LANE_SCORE ||
+       read_kind_q == RD_SUM_SCORE || read_kind_q == RD_VALUE)
+      ? int16_to_fp32_scaled(
+          response_int16(l1_rsp_rdata_i, read_addr[2:0]),
+          read_kind_q == RD_VALUE ? value_exponent_q : score_exponent_q)
+      : response_raw_value;
 
   assign task_ready_o = state_q == ST_IDLE;
   assign done_valid_o = state_q == ST_DONE;
@@ -179,7 +245,9 @@ module npu_complex_online_softmax_pv (
   always_ff @(posedge clk_i or negedge reset_n) begin
     if (!reset_n) begin
       state_q <= ST_IDLE; read_kind_q <= RD_NONE; math_context_q <= MC_NONE;
-      write_kind_q <= WR_MAGIC; mode_q <= 0; length_q <= 0; index_q <= 0;
+      write_kind_q <= WR_MAGIC; mode_q <= 0; int16_mode_q <= 1'b0;
+      score_exponent_q <= 4'd0; value_exponent_q <= 4'd0;
+      length_q <= 0; index_q <= 0;
       lane_q <= 0; src0_base_q <= 0; src1_base_q <= 0; dst_base_q <= 0;
       running_max_q <= 32'hff80_0000; running_sum_q <= 0; merged_max_q <= 32'hff80_0000;
       chunk_max_q <= 32'hff80_0000; score_q <= 0; value_q <= 0; weight_q <= 0;
@@ -197,6 +265,9 @@ module npu_complex_online_softmax_pv (
                      stats_mode_i <= 2) ? NPU_STATUS_SUCCESS : NPU_STATUS_BAD_DESC;
         mode_q <= stats_mode_i; length_q <= length_i; src0_base_q <= src0_base_i;
         src1_base_q <= src1_base_i; dst_base_q <= dst_base_i;
+        int16_mode_q <= int16_mode_i;
+        score_exponent_q <= score_exponent_i;
+        value_exponent_q <= value_exponent_i;
         index_q <= 0; lane_q <= 0; chunk_max_q <= 32'hff80_0000;
         running_max_q <= 32'hff80_0000; running_sum_q <= 0; old_scale_q <= 0;
         progress_q <= 0;

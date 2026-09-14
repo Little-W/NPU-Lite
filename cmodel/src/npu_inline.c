@@ -1752,12 +1752,20 @@ static npu_status_t npu_inline_decode_complex(
         destination_dtype = source_dtype;
     } else if (cmd->opcode == NPU_COMPLEX_ONLINE_SOFTMAX_PV) {
         const uint8_t online_mode = (uint8_t)((meta_bits >> 17u) & 0x03u);
+        const uint8_t online_int16 = source_dtype == NPU_DTYPE_INT16;
+        const uint32_t score_exp_raw = (meta_bits >> 9u) & 0x0fu;
+        const uint32_t value_exp_raw = (meta_bits >> 13u) & 0x0fu;
         const uint64_t values_bytes = (uint64_t)desc->length *
-            NPU_ONLINE_SOFTMAX_PV_LANES * 4u;
+            NPU_ONLINE_SOFTMAX_PV_LANES * (online_int16 ? 2u : 4u);
         const uint64_t state_address = (uint64_t)dst_ref << 4u;
-        if (source_dtype != NPU_DTYPE_INT32 ||
+        if ((source_dtype != NPU_DTYPE_INT16 &&
+             source_dtype != NPU_DTYPE_INT32) ||
             online_mode > NPU_ONLINE_SOFTMAX_PV_FINAL ||
-            (meta_bits & 0x1ffffu) != 0u || desc->rows != 1u ||
+            (online_int16
+                 ? ((meta_bits & 0x1feu) != 0u ||
+                    (meta_bits & 1u) == 0u)
+                 : ((meta_bits & 0x1ffffu) != 0u)) ||
+            desc->rows != 1u ||
             desc->length > 128u || (state_address & 63u) != 0u ||
             !npu_inline_address_in_range(
                 NPU_SPACE_L1, state_address,
@@ -1770,9 +1778,30 @@ static npu_status_t npu_inline_decode_complex(
         desc->function = NPU_FUNC_ONLINE_SOFTMAX_PV;
         desc->scale_mode = NPU_SCALE_NONE;
         desc->stats_mode = online_mode;
-        npu_inline_tensor_init(&desc->src1, NPU_SPACE_L1, NPU_DTYPE_INT32,
+        desc->online_int16 = online_int16;
+        desc->online_score_exponent = online_int16
+            ? (int8_t)npu_inline_sign_extend(score_exp_raw, 4u) : 0;
+        desc->online_value_exponent = online_int16
+            ? (int8_t)npu_inline_sign_extend(value_exp_raw, 4u) : 0;
+        desc->src0_scale = online_int16
+            ? npu_inline_pow2_scale(score_exp_raw) : 0.0f;
+        desc->src1_scale = online_int16
+            ? npu_inline_pow2_scale(value_exp_raw) : 0.0f;
+        if (online_int16) {
+            status = npu_inline_complex_mixed_fma_tensor(
+                &desc->src0, src_ref, NPU_DTYPE_INT16,
+                desc->rows, desc->length, limits);
+            if (status != NPU_STATUS_SUCCESS) {
+                return status;
+            }
+        }
+        npu_inline_tensor_init(&desc->src1, NPU_SPACE_L1,
+                               online_int16 ? NPU_DTYPE_INT16 : NPU_DTYPE_INT32,
                                (uint64_t)aux_ref << 4u, values_bytes,
-                               NPU_ONLINE_SOFTMAX_PV_LANES * 4u, 4u, 0u);
+                               online_int16
+                                   ? NPU_ONLINE_SOFTMAX_PV_LANES * 2u
+                                   : NPU_ONLINE_SOFTMAX_PV_LANES * 4u,
+                               online_int16 ? 2u : 4u, 0u);
         npu_inline_tensor_init(&desc->dst, NPU_SPACE_L1, NPU_DTYPE_INT32,
                                state_address,
                                NPU_ONLINE_SOFTMAX_PV_STATE_BYTES, 4u, 4u, 0u);

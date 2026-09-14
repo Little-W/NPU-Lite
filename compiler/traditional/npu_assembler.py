@@ -2342,8 +2342,11 @@ def encode_complex_payload(
             )
         meta = 0
     elif opcode_name == "ONLINE_SOFTMAX_PV":
-        if source_dtype != "int32" or destination_dtype != "int32":
-            raise fail(location, "ONLINE_SOFTMAX_PV uses raw binary32 INT32 containers")
+        if source_dtype not in ("int16", "int32") or destination_dtype != "int32":
+            raise fail(
+                location,
+                "ONLINE_SOFTMAX_PV requires INT32 raw FP32 or INT16 fixed-point inputs and INT32 state",
+            )
         if rows != 1:
             raise fail(f"{location}.rows", "ONLINE_SOFTMAX_PV supports one query/head per command")
         state = resolve_tensor(common.get("dst"), tensors, f"{location}.dst")
@@ -2358,17 +2361,39 @@ def encode_complex_payload(
         if common.get("src2") is not None or common.get("quant_params") is not None:
             raise fail(location, "ONLINE_SOFTMAX_PV uses src0, src1, and dst state only")
         src1 = resolve_tensor(common.get("src1", common.get("aux0")), tensors, f"{location}.src1")
-        if tensor_dtype(src1, source_dtype, f"{location}.src1") != "int32":
-            raise fail(f"{location}.src1.dtype", "values must be raw binary32 INT32")
+        if tensor_dtype(src1, source_dtype, f"{location}.src1") != source_dtype:
+            raise fail(f"{location}.src1.dtype", "values must match the score input dtype")
+        int16_mode = source_dtype == "int16"
+        expected_score_stride = ((length + 7) // 8) * 16 if int16_mode else ((length + 1) // 2) * 8
+        expected_value_stride = 128 if int16_mode else 64 * 4
+        if int(src0.get("row_stride_bytes", expected_score_stride)) != expected_score_stride:
+            raise fail(
+                f"{location}.src0.row_stride_bytes",
+                f"scores require a {expected_score_stride}-byte packed row stride",
+            )
         if mode_name != "final":
             if length > 128:
                 raise fail(f"{location}.length", "ONLINE_SOFTMAX_PV chunk length is at most 128")
-            if int(src1.get("row_stride_bytes", 64 * 4)) != 64 * 4:
-                raise fail(f"{location}.src1.row_stride_bytes", "values require a 256-byte 64-lane row stride")
-        if "p1_meta" in fields and parse_int(fields["p1_meta"], f"{location}.p1_meta", 0, (1 << 19) - 1) != (mode_codes[mode_name] << 17):
+            if int(src1.get("row_stride_bytes", expected_value_stride)) != expected_value_stride:
+                raise fail(
+                    f"{location}.src1.row_stride_bytes",
+                    f"values require a {expected_value_stride}-byte 64-lane row stride",
+                )
+        score_exp = power2_exponent(
+            fields.get("src0_scale", 1.0), f"{location}.src0_scale"
+        ) if int16_mode else 0
+        value_exp = power2_exponent(
+            fields.get("src1_scale", 1.0), f"{location}.src1_scale"
+        ) if int16_mode else 0
+        meta = (mode_codes[mode_name] << 17)
+        if int16_mode:
+            # bit0 selects fixed-point INT16; bits [12:9] and [16:13]
+            # carry signed four-bit powers-of-two for score and value rows.
+            meta |= 1 | (score_exp << 9) | (value_exp << 13)
+        expected_meta = meta
+        if "p1_meta" in fields and parse_int(fields["p1_meta"], f"{location}.p1_meta", 0, (1 << 19) - 1) != expected_meta:
             raise fail(f"{location}.p1_meta", "ONLINE_SOFTMAX_PV metadata is derived from online_mode")
         aux_ref = encode_lref(src1, 4, 16, f"{location}.src1")
-        meta = mode_codes[mode_name] << 17
     elif opcode_name == "MIXED_FMA":
         if slice_role != COMPLEX_SLICE_ROLE_CODES["single"]:
             raise fail(location, "MIXED_FMA does not retain slice state")

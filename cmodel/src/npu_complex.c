@@ -1545,6 +1545,8 @@ static npu_status_t npu_complex_online_softmax_pv_validate(
 {
     uint64_t scores_bytes;
     uint64_t values_bytes;
+    uint32_t score_row_stride;
+    uint32_t value_row_stride;
 
     if (desc->rows != 1u || desc->length == 0u || desc->length > 128u ||
         desc->valid_length != desc->length ||
@@ -1552,22 +1554,39 @@ static npu_status_t npu_complex_online_softmax_pv_validate(
         desc->src0.space != NPU_SPACE_L1 ||
         desc->src1.space != NPU_SPACE_L1 ||
         desc->dst.space != NPU_SPACE_L1 ||
-        desc->src0.dtype != NPU_DTYPE_INT32 ||
-        desc->src1.dtype != NPU_DTYPE_INT32 ||
         desc->dst.dtype != NPU_DTYPE_INT32 ||
         desc->dst.addr % 64u != 0u ||
         desc->dst.region_bytes < NPU_ONLINE_SOFTMAX_PV_STATE_BYTES ||
         desc->stats_mode > NPU_ONLINE_SOFTMAX_PV_FINAL ||
         desc->scale_mode != NPU_SCALE_NONE ||
         desc->slice_role != NPU_COMPLEX_SLICE_SINGLE ||
-        desc->src0.elem_stride_bytes != 4u ||
-        desc->src1.elem_stride_bytes != 4u ||
-        desc->src1.row_stride_bytes != NPU_ONLINE_SOFTMAX_PV_LANES * 4u) {
+        (desc->online_int16 == 0u &&
+         (desc->src0.dtype != NPU_DTYPE_INT32 ||
+          desc->src1.dtype != NPU_DTYPE_INT32 ||
+          desc->src0.elem_stride_bytes != 4u ||
+          desc->src1.elem_stride_bytes != 4u)) ||
+        (desc->online_int16 != 0u &&
+         (desc->src0.dtype != NPU_DTYPE_INT16 ||
+          desc->src1.dtype != NPU_DTYPE_INT16 ||
+          desc->src0.elem_stride_bytes != 2u ||
+          desc->src1.elem_stride_bytes != 2u ||
+          !npu_float_is_finite_positive(desc->src0_scale) ||
+          !npu_float_is_finite_positive(desc->src1_scale)))) {
         return NPU_STATUS_BAD_DESC;
     }
-    scores_bytes = (uint64_t)desc->length * 4u;
+    score_row_stride = desc->online_int16 != 0u
+        ? ((desc->length + 7u) / 8u) * 16u
+        : ((desc->length + 1u) / 2u) * 8u;
+    value_row_stride = desc->online_int16 != 0u
+        ? NPU_ONLINE_SOFTMAX_PV_LANES * 2u
+        : NPU_ONLINE_SOFTMAX_PV_LANES * 4u;
+    if (desc->src0.row_stride_bytes != score_row_stride ||
+        desc->src1.row_stride_bytes != value_row_stride) {
+        return NPU_STATUS_BAD_DESC;
+    }
+    scores_bytes = (uint64_t)desc->length * (desc->online_int16 != 0u ? 2u : 4u);
     values_bytes = (uint64_t)desc->length *
-        NPU_ONLINE_SOFTMAX_PV_LANES * 4u;
+        NPU_ONLINE_SOFTMAX_PV_LANES * (desc->online_int16 != 0u ? 2u : 4u);
     if (desc->src0.region_bytes < scores_bytes ||
         desc->src1.region_bytes < values_bytes ||
         !npu_memory_range_valid(model, NPU_SPACE_L1, desc->src0.addr,
@@ -1599,6 +1618,22 @@ static npu_status_t npu_complex_online_softmax_pv(
     float weight;
     float numerator;
     npu_status_t status;
+
+    /* Keep the legacy raw-binary32 path bit-exact.  The compact path stores
+     * signed INT16 scores/values; converting them here mirrors the hardware
+     * contract and applies the power-of-two scale before any FP32 reduction. */
+    #define ONLINE_READ_FP32(_tensor, _row, _element, _scale, _raw_mode, _out) \
+        do { \
+            status = npu_tensor_read(model, (_tensor), 0u, (_row), \
+                                     (_element), &integer); \
+            if (status != NPU_STATUS_SUCCESS) return status; \
+            if ((_raw_mode) != 0u) { \
+                bits.bits = (uint32_t)integer; \
+                (_out) = bits.value; \
+            } else { \
+                (_out) = (float)(int16_t)integer * (_scale); \
+            } \
+        } while (0)
 
     if (desc->stats_mode == NPU_ONLINE_SOFTMAX_PV_FINAL) {
         status = npu_memory_read_u32(model, NPU_SPACE_L1, desc->dst.addr,
@@ -1661,11 +1696,10 @@ static npu_status_t npu_complex_online_softmax_pv(
     }
     chunk_max = -INFINITY;
     for (index = 0u; index < desc->length; index++) {
-        status = npu_tensor_read(model, &desc->src0, 0u, 0u, index,
-                                 &integer);
-        if (status != NPU_STATUS_SUCCESS) return status;
-        raw = (uint32_t)integer;
-        bits.bits = raw;
+        float score_value;
+        ONLINE_READ_FP32(&desc->src0, 0u, index, desc->src0_scale,
+                         desc->online_int16 == 0u, score_value);
+        bits.value = score_value;
         if (isnan(bits.value)) return NPU_STATUS_NUMERIC_EXCEPTION;
         if (bits.value > chunk_max) chunk_max = bits.value;
     }
@@ -1681,19 +1715,16 @@ static npu_status_t npu_complex_online_softmax_pv(
         bits.bits = raw;
         numerator = bits.value * old_scale;
         for (index = 0u; index < desc->length; index++) {
-            uint32_t score_raw;
-            status = npu_tensor_read(model, &desc->src0, 0u, 0u, index,
-                                     &integer);
-            if (status != NPU_STATUS_SUCCESS) return status;
-            score_raw = (uint32_t)integer;
-            bits.bits = score_raw;
+            float score_value;
+            float value_value;
+            ONLINE_READ_FP32(&desc->src0, 0u, index, desc->src0_scale,
+                             desc->online_int16 == 0u, score_value);
+            bits.value = score_value;
             weight = npu_exp_approx(
                 npu_fp32_sub_saturating(model, bits.value, merged_max));
-            status = npu_tensor_read(model, &desc->src1, 0u, index, lane,
-                                     &integer);
-            if (status != NPU_STATUS_SUCCESS) return status;
-            raw = (uint32_t)integer;
-            bits.bits = raw;
+            ONLINE_READ_FP32(&desc->src1, index, lane, desc->src1_scale,
+                             desc->online_int16 == 0u, value_value);
+            bits.value = value_value;
             numerator = npu_fp32_add_saturating(
                 model, numerator,
                 npu_fp32_mul_saturating(model, weight, bits.value));
@@ -1707,11 +1738,10 @@ static npu_status_t npu_complex_online_softmax_pv(
     }
     running_sum *= old_scale;
     for (index = 0u; index < desc->length; index++) {
-        status = npu_tensor_read(model, &desc->src0, 0u, 0u, index,
-                                 &integer);
-        if (status != NPU_STATUS_SUCCESS) return status;
-        raw = (uint32_t)integer;
-        bits.bits = raw;
+        float score_value;
+        ONLINE_READ_FP32(&desc->src0, 0u, index, desc->src0_scale,
+                         desc->online_int16 == 0u, score_value);
+        bits.value = score_value;
         running_sum = npu_fp32_add_saturating(
             model, running_sum, npu_exp_approx(
                 npu_fp32_sub_saturating(model, bits.value, merged_max)));
@@ -1729,6 +1759,7 @@ static npu_status_t npu_complex_online_softmax_pv(
     if (status != NPU_STATUS_SUCCESS) return status;
     *progress += (uint64_t)desc->length *
         (NPU_ONLINE_SOFTMAX_PV_LANES + 2u);
+    #undef ONLINE_READ_FP32
     return NPU_STATUS_SUCCESS;
 }
 
