@@ -947,3 +947,22 @@ v27 完整 24 层 CModel 命令图通过，日志为
 未下降，说明在无 DDR timing 的模型中合并 task 主要减少前端事件而不是带宽周期；SoC DDR
 timing 任务已在后台运行，待最终 `FULL_PASS` 后补充 MIF request gap 和 token 周期对比。
 在 SoC 结果确认前，该候选不替换已验证的 v26 包。
+
+## 46. MIF DMA lookahead 窗口实验：8-burst 未改善 DDR 空洞
+
+为确认 SoC 的 `mif_inter_request_idle` 是否由仲裁器在 client1 等待时只允许两个
+DMA burst 引起，进行了独立 RTL 编译实验。实验通过编译开关把
+`DMA_WINDOW_WHILE_CLIENT1_WAITS` 临时扩大到 8，未改变 AXI 协议、读环深度或响应顺序；默认
+实现和正在运行的 v27 基线均保持两 burst。
+
+两个版本都使用相同的 v27 两 panel batch 图、DDR timing 模型和 `-O3` Verilator。默认版本在
+10,000,000 周期的计数为 MIF active `6,473,543`、request idle `3,474,926`；8-burst 版本在
+5,000,000 周期的计数为 MIF active `3,236,277`、request idle `1,720,510`。归一化后 MIF
+busy 分别为 **64.7354%** 和 **64.7255%**，PE slot 利用率分别约为 **96.8%** 和
+**96.78%**，差异在仿真窗口噪声内。两版 `mif_ar_stall` 都为 0，`first_r_wait` 和
+`r_gap` 按周期线性缩放，说明当前空洞不是两-burst公平窗口造成的。
+
+8-burst 版本的 arbiter 定向测试通过，但 SoC 短窗口没有带来周期或 DDR 利用率收益，因此
+没有合入该开关，也没有改变默认仲裁策略。下一步应针对 DDR bank/行切换、MIF 两项响应队列和
+DMA 请求粒度做 trace 级优化；仅继续放大 arbiter lookahead 不会把当前约 65% 的 MIF busy 推到
+90%。实验日志为 `.work/logs/qwen25_soc_batch2_la8_10m_20260914.log`。

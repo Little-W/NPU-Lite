@@ -228,3 +228,13 @@ DDR timing 模型下通过。最终日志：
 PE 利用率已经接近目标，主要缺口是 DDR 请求间空洞和 DMA/MIF 调度；下一步应合并连续
 权重请求、提前填充 descriptor，并让下一窗口预取与当前写回保持全双工。该结果仍只覆盖
 `position_count=1`，不能替代多 position KV cache 和三轮中文 SoC 对话验收。
+
+## 11 MIF lookahead 归因实验
+
+为排除仲裁器公平窗口造成的 DDR 空洞，使用同一 v27 两 panel batch 图分别运行默认两 burst
+窗口和临时 8 burst 窗口。默认版本在 10,000,000 周期时 MIF active 为 `6,473,543`、
+request idle 为 `3,474,926`；8 burst 版本在 5,000,000 周期时 MIF active 为 `3,236,277`、
+request idle 为 `1,720,510`。归一化 MIF busy 为 **64.7354%** 与 **64.7255%**，PE 利用率
+约为 **96.8%** 与 **96.78%**，没有可重复改善。两版 `mif_ar_stall` 都为 0，故当前约 35%
+的请求间空闲主要来自 DDR bank/行时序、响应队列和 DMA 请求粒度，不能通过单纯扩大
+arbiter lookahead 消除。该实验只保留为归因记录，未改变 release RTL。
