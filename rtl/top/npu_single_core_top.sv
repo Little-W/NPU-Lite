@@ -24,6 +24,20 @@ module npu_single_core_top #(
     input  logic                       s_axis_eth_rx_tvalid_i,
     output logic                       s_axis_eth_rx_tready_o,
 
+    // Framed Ethernet RX command sideband.  The integration wrapper decodes
+    // the UDP payload header; the DMA engine then reuses its normal AXIS RX
+    // write path without consuming a scheduler task slot.
+    input  logic                       external_axis_dma_start_i,
+    input  logic [47:0]                external_axis_dma_dst_addr_i,
+    input  logic [20:0]                external_axis_dma_byte_count_i,
+    output logic                       external_axis_dma_ready_o,
+    output logic                       external_axis_dma_active_o,
+    output logic                       external_axis_dma_done_o,
+    output logic                       external_axis_dma_protocol_error_o,
+    output logic                       external_axis_dma_bus_error_o,
+    output logic [2:0]                 external_axis_dma_bus_error_status_o,
+    output logic [47:0]                external_axis_dma_fault_addr_o,
+
     input  logic                       dvfs_prepare_req_i,
     output logic                       dvfs_prepare_ack_o,
     input  logic                       soft_reset_req_i,
@@ -1076,7 +1090,17 @@ module npu_single_core_top #(
         .s_axis_eth_rx_tkeep_i(s_axis_eth_rx_tkeep_i),
         .s_axis_eth_rx_tlast_i(s_axis_eth_rx_tlast_i),
         .s_axis_eth_rx_tvalid_i(s_axis_eth_rx_tvalid_i),
-        .s_axis_eth_rx_tready_o(s_axis_eth_rx_tready_o)
+        .s_axis_eth_rx_tready_o(s_axis_eth_rx_tready_o),
+        .external_axis_start_i(external_axis_dma_start_i),
+        .external_axis_dst_addr_i(external_axis_dma_dst_addr_i),
+        .external_axis_byte_count_i(external_axis_dma_byte_count_i),
+        .external_axis_ready_o(external_axis_dma_ready_o),
+        .external_axis_active_o(external_axis_dma_active_o),
+        .external_axis_done_o(external_axis_dma_done_o),
+        .external_axis_protocol_error_o(external_axis_dma_protocol_error_o),
+        .external_axis_bus_error_o(external_axis_dma_bus_error_o),
+        .external_axis_bus_error_status_o(external_axis_dma_bus_error_status_o),
+        .external_axis_fault_addr_o(external_axis_dma_fault_addr_o)
     );
 
     npu_matrix_vector_engine #(

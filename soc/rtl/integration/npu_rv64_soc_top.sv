@@ -31,7 +31,10 @@ module npu_rv64_soc_top #(
     parameter bit DTCM_REGISTER_RDATA = 1'b0,
     parameter bit ENABLE_NPU_AXI = 1'b1,
     parameter bit ENABLE_SOC_DMA = 1'b1,
+    parameter bit ENABLE_EXTERNAL_DDR = 1'b0,
     parameter bit ENABLE_DDR_SIM = 1'b0,
+    parameter logic [63:0] DDR_BASE_ADDR = 64'h0000_0010_0000_0000,
+    parameter logic [63:0] DDR_SIZE_BYTES = 64'd2 * 1024 * 1024 * 1024,
     parameter bit DDR_SIM_ENABLE_TIMING = 1'b1,
     parameter int unsigned DDR_SIM_T_CCD = 2,
     parameter bit INIT_ITCM = 1'b0,
@@ -56,6 +59,45 @@ module npu_rv64_soc_top #(
     input  logic        eth_rx_axis_tlast_i,
     input  logic        eth_rx_axis_tvalid_i,
     output logic        eth_rx_axis_tready_o,
+
+    // Optional board-side DDR AXI4-Full slave, normally connected to MIG.
+    output logic [1:0]  ddr_axi_awid_o,
+    output logic [63:0] ddr_axi_awaddr_o,
+    output logic [7:0]  ddr_axi_awlen_o,
+    output logic [2:0]  ddr_axi_awsize_o,
+    output logic [1:0]  ddr_axi_awburst_o,
+    output logic        ddr_axi_awlock_o,
+    output logic [3:0]  ddr_axi_awcache_o,
+    output logic [2:0]  ddr_axi_awprot_o,
+    output logic [3:0]  ddr_axi_awqos_o,
+    output logic        ddr_axi_awvalid_o,
+    input  logic        ddr_axi_awready_i,
+    output logic [63:0] ddr_axi_wdata_o,
+    output logic [7:0]  ddr_axi_wstrb_o,
+    output logic        ddr_axi_wlast_o,
+    output logic        ddr_axi_wvalid_o,
+    input  logic        ddr_axi_wready_i,
+    input  logic [1:0]  ddr_axi_bid_i,
+    input  logic [1:0]  ddr_axi_bresp_i,
+    input  logic        ddr_axi_bvalid_i,
+    output logic        ddr_axi_bready_o,
+    output logic [1:0]  ddr_axi_arid_o,
+    output logic [63:0] ddr_axi_araddr_o,
+    output logic [7:0]  ddr_axi_arlen_o,
+    output logic [2:0]  ddr_axi_arsize_o,
+    output logic [1:0]  ddr_axi_arburst_o,
+    output logic        ddr_axi_arlock_o,
+    output logic [3:0]  ddr_axi_arcache_o,
+    output logic [2:0]  ddr_axi_arprot_o,
+    output logic [3:0]  ddr_axi_arqos_o,
+    output logic        ddr_axi_arvalid_o,
+    input  logic        ddr_axi_arready_i,
+    input  logic [1:0]  ddr_axi_rid_i,
+    input  logic [63:0] ddr_axi_rdata_i,
+    input  logic [1:0]  ddr_axi_rresp_i,
+    input  logic        ddr_axi_rlast_i,
+    input  logic        ddr_axi_rvalid_i,
+    output logic        ddr_axi_rready_o,
 
     output logic npu_accept_new_cmd_o,
     output logic npu_core_idle_o,
@@ -176,8 +218,48 @@ module npu_rv64_soc_top #(
     logic [63:0] npu_matrix_active_step_cycles;
     logic [63:0] npu_matrix_active_pe_slots;
     logic [63:0] npu_matrix_available_pe_slots;
+    logic [63:0] eth_dma_axis_tdata;
+    logic [7:0]  eth_dma_axis_tkeep;
+    logic        eth_dma_axis_tlast;
+    logic        eth_dma_axis_tvalid;
+    logic        eth_dma_axis_tready;
+    logic        eth_dma_start;
+    logic [47:0] eth_dma_dst_addr;
+    logic [20:0] eth_dma_byte_count;
+    logic        eth_dma_ready;
+    logic        eth_dma_active;
+    logic        eth_dma_done;
+    logic        eth_frontend_protocol_error;
+    logic        eth_dma_protocol_error;
+    logic        eth_dma_bus_error;
+    logic [2:0]  eth_dma_bus_error_status;
+    logic [47:0] eth_dma_fault_addr;
 
     assign npu_irq_o = npu_irq_done || npu_irq_exception || npu_irq_error;
+
+    // The board MAC/UDP IP supplies one datagram payload per AXIS packet.  A
+    // small synchronous parser removes the 16-byte NPU header and submits the
+    // destination/length sideband to the existing response-backed DMA.
+    npu_eth_dma_axis_frontend u_eth_dma_frontend (
+        .clk_i(clk_i),
+        .reset_n(reset_n_i),
+        .dma_ready_i(eth_dma_ready),
+        .s_axis_tvalid_i(eth_rx_axis_tvalid_i),
+        .s_axis_tready_o(eth_rx_axis_tready_o),
+        .s_axis_tdata_i(eth_rx_axis_tdata_i),
+        .s_axis_tkeep_i(eth_rx_axis_tkeep_i),
+        .s_axis_tlast_i(eth_rx_axis_tlast_i),
+        .dma_start_o(eth_dma_start),
+        .dma_dst_addr_o(eth_dma_dst_addr),
+        .dma_byte_count_o(eth_dma_byte_count),
+        .dma_active_i(eth_dma_active),
+        .m_axis_tvalid_o(eth_dma_axis_tvalid),
+        .m_axis_tready_i(eth_dma_axis_tready),
+        .m_axis_tdata_o(eth_dma_axis_tdata),
+        .m_axis_tkeep_o(eth_dma_axis_tkeep),
+        .m_axis_tlast_o(eth_dma_axis_tlast),
+        .protocol_error_o(eth_frontend_protocol_error)
+    );
 
     alkaid_soc_top #(
         .ENABLE_RV64(1'b1),
@@ -196,6 +278,8 @@ module npu_rv64_soc_top #(
         .AXI_PINGPONG_SLAVE_STAGES(AXI_PINGPONG_SLAVE_STAGES),
         .ENABLE_NPU_AXI(ENABLE_NPU_AXI),
         .ENABLE_DDR_SIM(ENABLE_DDR_SIM),
+        .DDR_SIM_BASE_ADDR(DDR_BASE_ADDR),
+        .DDR_SIM_SIZE_BYTES(DDR_SIZE_BYTES),
         .DDR_SIM_ENABLE_TIMING(DDR_SIM_ENABLE_TIMING),
         .DDR_SIM_T_CCD(DDR_SIM_T_CCD),
         .INIT_ITCM(INIT_ITCM),
@@ -214,6 +298,7 @@ module npu_rv64_soc_top #(
         .DCACHE_PREFETCH(DCACHE_PREFETCH),
         .DTCM_REGISTER_RDATA(DTCM_REGISTER_RDATA),
         .ENABLE_SOC_DMA(ENABLE_SOC_DMA),
+        .ENABLE_EXTERNAL_DDR(ENABLE_EXTERNAL_DDR),
         .ENABLE_PERIP_TIMER(1'b0),
         .ENABLE_PERIP_SPI(1'b0),
         .ENABLE_PERIP_I2C0(1'b0),
@@ -225,6 +310,44 @@ module npu_rv64_soc_top #(
     ) u_soc (
         .clk(clk_i),
         .rst_n(reset_n_i),
+
+        .DDR_AXI_AWID(ddr_axi_awid_o),
+        .DDR_AXI_AWADDR(ddr_axi_awaddr_o),
+        .DDR_AXI_AWLEN(ddr_axi_awlen_o),
+        .DDR_AXI_AWSIZE(ddr_axi_awsize_o),
+        .DDR_AXI_AWBURST(ddr_axi_awburst_o),
+        .DDR_AXI_AWLOCK(ddr_axi_awlock_o),
+        .DDR_AXI_AWCACHE(ddr_axi_awcache_o),
+        .DDR_AXI_AWPROT(ddr_axi_awprot_o),
+        .DDR_AXI_AWQOS(ddr_axi_awqos_o),
+        .DDR_AXI_AWVALID(ddr_axi_awvalid_o),
+        .DDR_AXI_AWREADY(ddr_axi_awready_i),
+        .DDR_AXI_WDATA(ddr_axi_wdata_o),
+        .DDR_AXI_WSTRB(ddr_axi_wstrb_o),
+        .DDR_AXI_WLAST(ddr_axi_wlast_o),
+        .DDR_AXI_WVALID(ddr_axi_wvalid_o),
+        .DDR_AXI_WREADY(ddr_axi_wready_i),
+        .DDR_AXI_BID(ddr_axi_bid_i),
+        .DDR_AXI_BRESP(ddr_axi_bresp_i),
+        .DDR_AXI_BVALID(ddr_axi_bvalid_i),
+        .DDR_AXI_BREADY(ddr_axi_bready_o),
+        .DDR_AXI_ARID(ddr_axi_arid_o),
+        .DDR_AXI_ARADDR(ddr_axi_araddr_o),
+        .DDR_AXI_ARLEN(ddr_axi_arlen_o),
+        .DDR_AXI_ARSIZE(ddr_axi_arsize_o),
+        .DDR_AXI_ARBURST(ddr_axi_arburst_o),
+        .DDR_AXI_ARLOCK(ddr_axi_arlock_o),
+        .DDR_AXI_ARCACHE(ddr_axi_arcache_o),
+        .DDR_AXI_ARPROT(ddr_axi_arprot_o),
+        .DDR_AXI_ARQOS(ddr_axi_arqos_o),
+        .DDR_AXI_ARVALID(ddr_axi_arvalid_o),
+        .DDR_AXI_ARREADY(ddr_axi_arready_i),
+        .DDR_AXI_RID(ddr_axi_rid_i),
+        .DDR_AXI_RDATA(ddr_axi_rdata_i),
+        .DDR_AXI_RRESP(ddr_axi_rresp_i),
+        .DDR_AXI_RLAST(ddr_axi_rlast_i),
+        .DDR_AXI_RVALID(ddr_axi_rvalid_i),
+        .DDR_AXI_RREADY(ddr_axi_rready_o),
 
         .NPU_DMA_AXI_AWID(dma_awid),
         .NPU_DMA_AXI_AWADDR({24'd0, dma_awaddr}),
@@ -368,11 +491,21 @@ module npu_rv64_soc_top #(
         .core_clk_i(clk_i),
         .noc_clk_i(clk_i),
         .reset_n(reset_n_i),
-        .s_axis_eth_rx_tdata_i(eth_rx_axis_tdata_i),
-        .s_axis_eth_rx_tkeep_i(eth_rx_axis_tkeep_i),
-        .s_axis_eth_rx_tlast_i(eth_rx_axis_tlast_i),
-        .s_axis_eth_rx_tvalid_i(eth_rx_axis_tvalid_i),
-        .s_axis_eth_rx_tready_o(eth_rx_axis_tready_o),
+        .s_axis_eth_rx_tdata_i(eth_dma_axis_tdata),
+        .s_axis_eth_rx_tkeep_i(eth_dma_axis_tkeep),
+        .s_axis_eth_rx_tlast_i(eth_dma_axis_tlast),
+        .s_axis_eth_rx_tvalid_i(eth_dma_axis_tvalid),
+        .s_axis_eth_rx_tready_o(eth_dma_axis_tready),
+        .external_axis_dma_start_i(eth_dma_start),
+        .external_axis_dma_dst_addr_i(eth_dma_dst_addr),
+        .external_axis_dma_byte_count_i(eth_dma_byte_count),
+        .external_axis_dma_ready_o(eth_dma_ready),
+        .external_axis_dma_active_o(eth_dma_active),
+        .external_axis_dma_done_o(eth_dma_done),
+        .external_axis_dma_protocol_error_o(eth_dma_protocol_error),
+        .external_axis_dma_bus_error_o(eth_dma_bus_error),
+        .external_axis_dma_bus_error_status_o(eth_dma_bus_error_status),
+        .external_axis_dma_fault_addr_o(eth_dma_fault_addr),
         .dvfs_prepare_req_i(1'b0),
         .dvfs_prepare_ack_o(unused_dvfs_prepare_ack),
         .soft_reset_req_i(1'b0),

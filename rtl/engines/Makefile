@@ -52,6 +52,7 @@ MV_ENGINE_SRCS := \
 	outer-pe-packed vector vector-fast vector-serial complex \
 	complex-input-cache complex-rope-pipeline complex-rope-stream fp32-add-pipeline \
 	fp32-mul-pipeline mixed-fma-pipeline complex-fp32-add-stream complex-fp32-mac-stream \
+	eth-udp-parser \
 	mv-infra mv-bypass-cache \
 	mv-l1-request-fifo mv-engine mv-infra-lint clean
 
@@ -60,7 +61,14 @@ all: test
 test: dma matrix matrix-direct-array matrix-cache-credit matrix-requant base-mul outer-pe-packed \
 	vector vector-serial complex complex-input-cache complex-rope-pipeline \
 	complex-rope-stream fp32-add-pipeline fp32-mul-pipeline mixed-fma-pipeline \
-	complex-fp32-add-stream complex-fp32-mac-stream mv-infra
+	complex-fp32-add-stream complex-fp32-mac-stream eth-udp-parser mv-infra
+
+eth-udp-parser:
+	mkdir -p $(OBJ_ROOT)
+	$(VERILATOR) $(VFLAGS) --top-module tb_npu_eth_udp_axis_parser \
+		--Mdir $(OBJ_ROOT)/eth-udp-parser \
+		dma/npu_eth_udp_axis_parser.sv tb/tb_npu_eth_udp_axis_parser.sv
+	$(OBJ_ROOT)/eth-udp-parser/Vtb_npu_eth_udp_axis_parser
 
 fp32-mul-pipeline:
 	mkdir -p $(OBJ_ROOT)

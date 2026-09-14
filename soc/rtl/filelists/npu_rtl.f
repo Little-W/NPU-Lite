@@ -44,6 +44,8 @@ rtl/engines/complex/npu_complex_engine.sv
 rtl/engines/complex/npu_complex_math_seq.sv
 rtl/engines/dma/npu_dma_controller.sv
 rtl/engines/dma/npu_dma_datapath.sv
+rtl/engines/dma/npu_eth_udp_axis_parser.sv
+rtl/engines/dma/npu_eth_dma_axis_frontend.sv
 rtl/engines/dma/npu_dma_axis_rx_stream.sv
 rtl/engines/dma/npu_dma_engine.sv
 rtl/engines/dma/npu_dma_system_to_l1_stream.sv

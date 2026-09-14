@@ -40,7 +40,21 @@ module npu_dma_engine (
   input  logic [7:0]    s_axis_eth_rx_tkeep_i,
   input  logic          s_axis_eth_rx_tlast_i,
   input  logic          s_axis_eth_rx_tvalid_i,
-  output logic          s_axis_eth_rx_tready_o
+  output logic          s_axis_eth_rx_tready_o,
+
+  // Board Ethernet front-end may submit a framed RX packet without first
+  // allocating a scheduler task.  These sideband signals start the same
+  // response-backed DMA_STREAM_RX datapath used by the descriptor path.
+  input  logic          external_axis_start_i,
+  input  logic [47:0]   external_axis_dst_addr_i,
+  input  logic [20:0]   external_axis_byte_count_i,
+  output logic          external_axis_ready_o,
+  output logic          external_axis_active_o,
+  output logic          external_axis_done_o,
+  output logic          external_axis_protocol_error_o,
+  output logic          external_axis_bus_error_o,
+  output logic [2:0]     external_axis_bus_error_status_o,
+  output logic [47:0]    external_axis_fault_addr_o
 );
 
   logic [4:0] dp_state;
@@ -134,12 +148,32 @@ module npu_dma_engine (
   logic [7:0] axis_rx_mif_req_wstrb;
   logic [7:0] axis_rx_mif_req_burst_len;
   logic axis_rx_mif_rsp_ready;
+  logic ctrl_task_ready;
+  logic external_axis_start;
+  logic external_axis_mode_q;
+  logic axis_rx_start_effective;
+  logic [47:0] axis_rx_dst_addr_effective;
+  logic [20:0] axis_rx_byte_count_effective;
+
+  // An omitted sideband on legacy unit-test instantiations is an undriven
+  // net.  Treat anything other than an explicit one as inactive so the
+  // descriptor-only interface remains backwards compatible in simulation.
+  always_comb begin
+    external_axis_start = (external_axis_start_i === 1'b1);
+    axis_rx_start_effective = axis_rx_start ||
+                              (external_axis_start && ctrl_task_ready &&
+                               !axis_rx_active);
+    axis_rx_dst_addr_effective = external_axis_start && !axis_rx_start
+                               ? external_axis_dst_addr_i : axis_rx_dst_addr;
+    axis_rx_byte_count_effective = external_axis_start && !axis_rx_start
+                                 ? external_axis_byte_count_i : axis_rx_byte_count;
+  end
 
   npu_dma_controller u_controller (
     .clk_i(clk_i),
     .reset_n(reset_n),
-    .task_valid_i(task_valid_i),
-    .task_ready_o(task_ready_o),
+    .task_valid_i(task_valid_i && !external_axis_mode_q && !axis_rx_active),
+    .task_ready_o(ctrl_task_ready),
     .opcode_i(opcode_i),
     .command_id_i(command_id_i),
     .desc_i(desc_i),
@@ -306,9 +340,9 @@ module npu_dma_engine (
   npu_dma_axis_rx_stream u_axis_rx_stream (
     .clk_i(clk_i),
     .reset_n(reset_n),
-    .start_i(axis_rx_start),
-    .dst_addr_i(axis_rx_dst_addr),
-    .byte_count_i(axis_rx_byte_count),
+    .start_i(axis_rx_start_effective),
+    .dst_addr_i(axis_rx_dst_addr_effective),
+    .byte_count_i(axis_rx_byte_count_effective),
     .active_o(axis_rx_active),
     .done_o(axis_rx_done),
     .protocol_error_o(axis_rx_protocol_error),
@@ -347,6 +381,29 @@ module npu_dma_engine (
     mif_req_burst_len_o = axis_rx_active ? axis_rx_mif_req_burst_len : ctrl_mif_req_burst_len;
     mif_rsp_ready_o = axis_rx_active ? axis_rx_mif_rsp_ready :
                       (stream_active ? stream_mif_rsp_ready : ctrl_mif_rsp_ready);
+  end
+
+  always_ff @(posedge clk_i or negedge reset_n) begin
+    if (!reset_n)
+      external_axis_mode_q <= 1'b0;
+    else if (axis_rx_start_effective)
+      external_axis_mode_q <= external_axis_start && !axis_rx_start;
+    else if (axis_rx_done || axis_rx_protocol_error || axis_rx_bus_error)
+      external_axis_mode_q <= 1'b0;
+  end
+
+  always_comb begin
+    task_ready_o = ctrl_task_ready && !external_axis_mode_q &&
+                   !axis_rx_active;
+    external_axis_ready_o = ctrl_task_ready && !external_axis_mode_q &&
+                             !axis_rx_active && !task_valid_i;
+    external_axis_active_o = external_axis_mode_q && axis_rx_active;
+    external_axis_done_o = external_axis_mode_q && axis_rx_done;
+    external_axis_protocol_error_o = external_axis_mode_q &&
+                                     axis_rx_protocol_error;
+    external_axis_bus_error_o = external_axis_mode_q && axis_rx_bus_error;
+    external_axis_bus_error_status_o = axis_rx_bus_error_status;
+    external_axis_fault_addr_o = axis_rx_fault_addr;
   end
 
   assign done_progress_o = dp_progress;
