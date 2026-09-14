@@ -173,3 +173,33 @@ make -C soc sim-qwen25-numeric \
 
 启动时进程仍处于运行状态，日志尚未出现第一轮完成标志；因此三轮回答内容和停止情况待
 任务结束后再作判断。
+
+## 9 v26 复核后的运行状态（2026-09-14）
+
+v25/v26 首 token 对照先于 SoC 导出完成。相同采样参数和输入“你好”下，v25 包
+`8bb7900988d21a1d2f06850a274ed86812c5a53fe6fa5aaaf67c630277ea4ae2` 输出 `Hello`，v26 包
+`2b9b249fb155ac072581f8a3a482517448d2c50013484d4ca1448ac3dc29cc84` 输出 `你好`。因此 v26
+修复了 v25 的首词候选排序问题，且没有改动 W4 code、zero point 或 group-128 布局。
+
+随后导出的 SoC 数值包为
+`.work/qwen2_5_0_5b_int4/qwen25_static_numeric_v26_l1fix.bin`，SHA-256 为
+`f75f595c62807cdb34c4981329f39ef257e2626a91ab4a3eadf07ef8d63416a2`。包头的
+`position_count=1`，所以它只验证一个完整数值 token 图和 DDR 加载 ABI，不具备交互 ChatML
+所需的多 position 程序。
+
+同一 v26 静态完整图在 CModel 中为 36,833,039 cycles，对应 100 MHz 下 2.714954 token/s；
+这项结果是单 position 图的硬件等效周期，不能与包含完整 ChatML prefill 的交互 wall time
+混用。交互 CModel 首轮测试使用
+`.work/logs/qwen25_cmodel_v26_open_three_turn_1023_background_20260914.log`，已经输出中文
+首轮并进入第二轮；第二轮出现“低延迟/低延时”重复，开放三轮语义门禁仍待最终停止标志确认。
+
+SoC 已在 DDR timing 开启条件下后台执行同一 v26 单 position 图：PID `3192383`，日志为
+`.work/logs/qwen25_soc_v26_l1fix_numeric_background_20260914_1819.log`。截至 40,000,000
+simulation cycles，任务提交/完成计数为 `70389/70381`，仍有 8 个并行任务在运行；这表示
+仿真持续推进而非死锁，最终通过标志和完整周期仍待进程结束。当前运行上限为 120,000,000
+cycles，结束后必须检查 `SOC_QWEN25_FULL_PASS` 和输出 token `21467`，再更新 SoC 性能结论。
+
+本轮硬件映射审查还确认：交互 CModel 的执行横幅仍为“Linear MQR4 + FP32 block”，
+RMSNorm、残差、Attention/Softmax 和 SwiGLU 尚未通过 Complex SIMD 指令图执行；因此它可用于
+量化数值和 MQR4 周期验证，但不能作为“全模型已硬件化”的证据。当前 SoC 单 position 图的
+`position_count=1` 限制也必须在多 position 量化图完成后解除，不能用复制包头的方式绕过门禁。
