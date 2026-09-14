@@ -922,6 +922,19 @@ printf 'T 1 4 151644 151644 151644 151644\nX\n' | \
 图，预计耗时较长。该镜像仍是重复 position-0 command 的**机械边界测试**，只能用于观察
 KV 位置递增、DMA/Matrix/Complex 计数和 UART 握手，不能作为生成质量或长对话语义结论。
 
+同时启动三轮 KV 保留测试（每轮 1 个输入 token、1 个生成 token），日志为
+`.work/logs/qwen25_soc_three_turn_kv_baseline_sync_20260914.log`，远端作业 PID 为
+`2678252`（仿真子进程 `2678254`）：
+
+```sh
+cd /media/proj_tmp/Transformer_NPU
+printf 'T 1 1 151644\nT 1 1 151644\nT 1 1 151644\nX\n' | \
+  NPU_SOC_QWEN25_INTERACTIVE_PACKAGE=.work/qwen2_5_0_5b_int4/qwen25_static_numeric_test_multiposition_1024.bin \
+  NPU_SOC_MAX_CYCLES=500000000 NPU_SOC_PROGRESS_CYCLES=10000000 \
+  .work/soc_qwen25_interactive_obj_baseline_sync_20260914/Vtb_npu_rv64_soc_chat \
+  > .work/logs/qwen25_soc_three_turn_kv_baseline_sync_20260914.log 2>&1
+```
+
 本轮又对 `DMA_WINDOW_WHILE_CLIENT1_WAITS=3` 做了独立 2 M-cycle 筛选。相对同一基线，
 窗口 3 的 `mif_active=1,233,052`、`mif_inter_request_idle=730,488`、
 `dma_active=1,641,830`，均劣于窗口 2 的 `1,240,125`、`723,750`、`1,644,943`；
