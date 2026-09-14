@@ -158,6 +158,7 @@ module npu_program_sequencer #(
   logic patch_valid_length_invalid;
   logic [7:0] next_online_length;
   logic patch_next_is_online;
+  logic patch_next_online_int16;
   logic [63:0] patched_command_low;
   logic [63:0] patched_command_high;
   logic loaded_meta_invalid;
@@ -303,6 +304,9 @@ module npu_program_sequencer #(
     patch_next_is_online =
       npu_cmd_opcode(command_buffer_q[buffer_read_ptr_q]) ==
       NPU_OPCODE_ONLINE_SOFTMAX_PV_I;
+    patch_next_online_int16 = patch_next_is_online &&
+      (command_buffer_q[buffer_read_ptr_q][17:16] == NPU_DTYPE_INT16) &&
+      command_buffer_q[buffer_read_ptr_q][1];
     patched_command_low = command_buffer_q[buffer_read_ptr_q][63:0];
     patched_command_high = command_buffer_q[buffer_read_ptr_q][127:64];
     patch_ref = 24'd0;
@@ -315,7 +319,7 @@ module npu_program_sequencer #(
         // [26:19]; zero in metadata means that full length.  A full chunk
         // therefore needs no patch, while a tail writes its exact count.
         patch_ref_overflow = patch_valid_length_invalid ||
-          !patch_next_is_online;
+          !patch_next_online_int16;
       end else if (patch_target_q == 2'd0) begin
         patch_ref = {
           command_buffer_q[buffer_read_ptr_q][75:64],
@@ -324,9 +328,11 @@ module npu_program_sequencer #(
       end else begin
         patch_ref = command_buffer_q[buffer_read_ptr_q][47:24];
       end
-      patch_ref_overflow = patch_position_invalid ||
-        patch_delta[47:24] != 24'd0 ||
-        (patch_ref[23:0] > (24'hff_ffff - patch_delta[23:0]));
+      if (patch_target_q != 2'd2) begin
+        patch_ref_overflow = patch_position_invalid ||
+          patch_delta[47:24] != 24'd0 ||
+          (patch_ref[23:0] > (24'hff_ffff - patch_delta[23:0]));
+      end
       patch_offset_sum = patch_ref[23:0] + patch_delta[23:0];
       if (!patch_ref_overflow) begin
         if (patch_target_q == 2'd2) begin

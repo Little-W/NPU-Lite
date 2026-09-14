@@ -400,6 +400,109 @@ def tiled_attention_schedule(
     return tuple(schedule)
 
 
+def reusable_tiled_attention_schedule(
+    capacity: int, *, layer: int, chunk_tokens: int = context_contract.KV_CHUNK_TOKENS
+) -> tuple[dict[str, Any], ...]:
+    """Lower a position-independent 32K attention history into chunk metadata.
+
+    The returned sequence is the compiler contract for a future Q25FUL2
+    command linker.  Every history chunk is guarded by ``valid_tokens_le``;
+    its source AREF is relocated with a signed ``CONTEXT_PATCH`` bias and the
+    following INT16 online reduction receives a second patch for the tail
+    valid length.  The schedule deliberately contains no CPU copy or score
+    materialisation.  It is kept separate from :func:`tiled_attention_schedule`
+    because the latter describes one already-known position.
+
+    The current sequencer's ring arithmetic is a mask rather than a modulo,
+    so a reusable template is emitted only for power-of-two capacities.  This
+    is exactly the 32K deployment contract; non-power-of-two capacities remain
+    valid for position-specialized Q25FUL1 images.
+    """
+
+    if not 1 <= chunk_tokens <= context_contract.KV_CHUNK_TOKENS:
+        raise Qwen25VerticalSliceError(
+            "reusable attention chunk_tokens must be in 1..128"
+        )
+    try:
+        wrap_log2 = context_contract.reusable_ring_mask_log2(capacity)
+        plan = context_contract.plan_context(capacity - 1, capacity, layer=layer)
+    except context_contract.Qwen25ContextPlanError as error:
+        raise Qwen25VerticalSliceError(str(error)) from error
+    if any(chunk.token_count > chunk_tokens for chunk in plan.chunks):
+        raise Qwen25VerticalSliceError(
+            "reusable attention chunk_tokens cannot split a compiler KV chunk"
+        )
+
+    schedule: list[dict[str, Any]] = []
+    commands_per_chunk = 5  # patch/copy/qk/patch/online
+    for index, chunk in enumerate(plan.chunks):
+        prefix = f"reusable_attention.chunk{index}"
+        schedule.extend(
+            (
+                {
+                    "name": f"{prefix}.guard",
+                    "opcode": "CONTEXT_GUARD",
+                    "predicate": "valid_tokens_le",
+                    "compare_value": chunk.first_token,
+                    "skip_commands": commands_per_chunk,
+                    "chunk_first": chunk.first_token,
+                    "chunk_tokens": chunk.token_count,
+                },
+                {
+                    "name": f"{prefix}.patch_kv_aref",
+                    "opcode": "CONTEXT_PATCH",
+                    "target": "src0_aref",
+                    "stride_bytes": context_contract.KV_TOKEN_STRIDE_BYTES,
+                    "wrap_log2": wrap_log2,
+                    "position_bias": chunk.first_token - (capacity - 1),
+                    "ddr_offset": chunk.ddr_offset,
+                },
+                {
+                    "name": f"{prefix}.kv_copy",
+                    "opcode": "COPY_1D",
+                    "byte_count": chunk.byte_count,
+                    "chunk_first": chunk.first_token,
+                    "chunk_tokens": chunk.token_count,
+                    "source_aref_relocated": True,
+                },
+                {
+                    "name": f"{prefix}.qk",
+                    "opcode": "MATRIX_QK",
+                    "chunk_tokens": chunk.token_count,
+                    "depends_on": [f"{prefix}.kv_copy"],
+                },
+                {
+                    "name": f"{prefix}.patch_valid_length",
+                    "opcode": "CONTEXT_PATCH",
+                    "target": "online_valid_length",
+                    "stride_bytes": 0,
+                    "wrap_log2": 0,
+                    "position_bias": chunk.first_token - (capacity - 1),
+                    "depends_on": [f"{prefix}.qk"],
+                },
+                {
+                    "name": f"{prefix}.online_softmax_pv",
+                    "opcode": "ONLINE_SOFTMAX_PV",
+                    "online_mode": "init" if index == 0 else "update",
+                    "length": chunk.token_count,
+                    "valid_length_runtime": True,
+                    "depends_on": [f"{prefix}.patch_valid_length"],
+                },
+            )
+        )
+    schedule.append(
+        {
+            "name": "reusable_attention.final",
+            "opcode": "ONLINE_SOFTMAX_PV",
+            "online_mode": "final",
+            "depends_on": [
+                f"reusable_attention.chunk{len(plan.chunks) - 1}.online_softmax_pv"
+            ],
+        }
+    )
+    return tuple(schedule)
+
+
 def tiled_attention_dma_lower_bound_cycles(
     position: int, capacity: int, *, layer: int, bytes_per_cycle: int = 8
 ) -> int:

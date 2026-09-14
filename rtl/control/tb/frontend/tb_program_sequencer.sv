@@ -659,6 +659,7 @@ module tb_program_sequencer;
     command_memory[1][127:122] = 6'd49;
     command_memory[1][26:19] = 8'd7;
     command_memory[1][17:16] = NPU_DTYPE_INT16;
+    command_memory[1][1] = 1'b1;
     patch_expected_low = command_memory[1][63:0];
     patch_expected_high = command_memory[1][127:64];
     patch_expected_low[8:1] = 8'd2;

@@ -201,3 +201,24 @@ SoC 长对话验收。
 这一步完成了 32K 分块尾部的运行时控制合同，仍没有把 position-specialized 静态图自动变成
 可复用全层图；Q/K/V、RoPE、KV 写回、24 层 block 和 LM head 的 Q25FUL2 命令图及其 SoC
 长对话结果仍待实际导出和验收。
+
+## 2026-09-15：32K 可复用 Attention 编译计划
+
+编译器新增 `reusable_tiled_attention_schedule()`，基于 32K 环合同生成 256 个
+128-token 分块的命令计划。每个分块有独立的有效长度 guard、KV 源地址相对修补和
+`ONLINE_SOFTMAX_PV` 尾长度修补，分块处理顺序固定为：
+
+```text
+CONTEXT_GUARD
+CONTEXT_PATCH(src0_aref)
+COPY_1D(K/V chunk)
+MATRIX_QK
+CONTEXT_PATCH(online_valid_length)
+ONLINE_SOFTMAX_PV
+```
+
+这份计划不复制 KV、不在 CPU 物化 score，也不把 32K 展开成 32K 张 position 图；32K
+容量通过 15-bit 环 mask 表达。编译器对非 2 的幂容量拒绝生成可复用模板，避免把硬件
+mask 错当成通用 modulo。当前计划已经有 256 分块的结构测试，但还没有接入
+`qwen25_static_full_token.py` 的 Q/K/V、RoPE、24 层 MLP 和 LM head 生成链路，因此
+真实 Q25FUL2 包和 SoC 32K 数值/语义验收仍未完成。

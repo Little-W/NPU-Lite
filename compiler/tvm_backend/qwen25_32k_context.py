@@ -90,6 +90,25 @@ class ContextPlan:
         return len(self.chunks)
 
 
+def reusable_ring_mask_log2(capacity_tokens: int) -> int:
+    """Return the hardware ring-mask width for a reusable command graph.
+
+    ``CONTEXT_PATCH`` applies a power-of-two mask in the sequencer.  A
+    position-independent graph therefore cannot safely implement an arbitrary
+    modulo ring by merely filling in ``wrap_log2``; non-power-of-two capacities
+    need a software-selected position image (or a future modulo instruction).
+    Keeping this check in the compiler prevents a Q25FUL2 package from
+    advertising a capacity that its patch arithmetic cannot represent.
+    """
+
+    _check_capacity(capacity_tokens)
+    if capacity_tokens & (capacity_tokens - 1):
+        raise Qwen25ContextPlanError(
+            "reusable context capacity must be a power of two for the RTL ring mask"
+        )
+    return capacity_tokens.bit_length() - 1
+
+
 def _check_capacity(capacity_tokens: int) -> None:
     if not 1 <= capacity_tokens <= HARDWARE_CONTEXT_MAX_TOKENS:
         raise Qwen25ContextPlanError(

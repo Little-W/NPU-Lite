@@ -5035,3 +5035,18 @@ cmd128 assembler、Q25FUL2 Python/SoC/C 裸机门禁和
 覆盖 position=129、bias=-128 的两元素尾块，Python assembler 及 Q25FUL2 ABI 回归通过。
 此改动让 128-token 分块尾部可由同一命令模板处理，但真实全层 Q25FUL2 图仍需由编译器
 生成并完成 SoC 数值/语义验收。
+
+### 2026-09-15：编译器生成 32K 可复用 Attention 分块模板
+
+`qwen25_32k_context.reusable_ring_mask_log2()` 和
+`qwen25_static_vertical_slice.reusable_tiled_attention_schedule()` 现在把 32K 环的
+256 个 128-token 分块显式降为编译器计划。每个分块按
+`CONTEXT_GUARD → CONTEXT_PATCH(src0_aref) → COPY_1D → MATRIX_QK →
+CONTEXT_PATCH(online_valid_length) → ONLINE_SOFTMAX_PV` 排列，尾块长度由运行时
+`valid_tokens` 修补；编译器不再需要为每个 position 复制整张 Attention 图。
+
+该模板强制容量为 2 的幂，因为现有 sequencer 的环回是硬件 mask 而非通用 modulo；非 2
+的幂容量仍可使用 position-specialized Q25FUL1。32K 模板单元测试检查 256 个 guard、
+AREF/尾长度 patch、`-32767..-127` 的相对位置偏移和 15-bit 环 mask。它是生成真实
+Q25FUL2 全层图的必要中间表示，尚未等价于 Q/K/V、24 层 block、LM head 已完成的 SoC
+数值验收。
