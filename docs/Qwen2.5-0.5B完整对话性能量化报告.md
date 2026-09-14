@@ -160,3 +160,16 @@ make -C soc sim-qwen25-numeric \
 
 该命令验证单 position 完整图；`make qwen25-soc-chat` 会拒绝该包，因为交互终端要求至少
 两个 position 程序。
+
+## 8 后台长对话任务
+
+为继续检查 v26 在开放中文输入下的回答内容，已启动独立 session 的 CModel 三轮任务。任务
+使用 v26 CPU 量化包、官方 temperature/top-p/top-k/repetition penalty/seed 参数，每轮最多
+341 个 token，总上限 1023 个 token。
+
+- PID：`3176632`
+- 日志：`.work/logs/qwen25_cmodel_v26_open_three_turn_1023_background_20260914.log`
+- 启动命令输入：`compiler/tests/data/qwen25_open_three_turn_zh.txt`
+
+启动时进程仍处于运行状态，日志尚未出现第一轮完成标志；因此三轮回答内容和停止情况待
+任务结束后再作判断。
