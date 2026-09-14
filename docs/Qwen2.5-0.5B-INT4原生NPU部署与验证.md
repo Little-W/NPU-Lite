@@ -225,13 +225,14 @@ Matrix L1 stall 为 0。
 | CModel | 真实 NPU 指令、L1/DMA/Matrix/Complex 状态和周期模型 | 指令功能、硬件合同及性能验证 |
 | RTL SoC | RV64、DDR 时序模型、NPU RTL 和中断/FIFO 软件栈 | 最终系统功能和 100 MHz 性能验收 |
 
-CPU NPU-quant simulator 不再使用旧的 `qwen25_awq_cpu_reference.npu`。新包名为
-`qwen25_npu_quantized_cpu_reference.npu`，其中 `npu.quantization.contract.v1` 表由正式
+CPU NPU-quant simulator 不再使用旧的 `qwen25_awq_cpu_reference.npu`。当前发布包名为
+`qwen25_mqr4_v25_perchannel_head_release.npu`，其中 `npu.quantization.contract.v1` 表由正式
 attention calibration 与 NPU composition 生成，保存 embedding、逐层 residual、Norm、
 Q/K/V、Softmax、context、MLP 和最终 logits 的静态 scale。Embedding 直接保存编译期 INT8
 表；Decoder Linear 使用 INT8 activation、官方 affine INT4 code/zero point、逐 group 定点
-重量化和 INT16 输出边界；tied LM Head 使用与 composition 相同的 2016 列共享 scale、对称
-INT4 权重和 INT8 输出。CPU reference 不再用 FP16 embedding 兼任 LM Head。
+重量化和 INT16 输出边界；tied LM Head 使用每个词表输出通道独立的 group-128 scale、对称
+INT4 权重和 INT8 输出。旧的 2016 列共享 scale 会压缩相近 logits 的相对分辨率，已从默认
+导出和 SoC composition 中移除。CPU reference 不再用 FP16 embedding 兼任 LM Head。
 运行时若 `--require-awq` 读取旧 marker 包会直接报错，防止量化配置与 CModel 静默漂移。
 
 marker=3 包还必须包含 INT8 embedding、逐 chunk 的 INT4 LM Head 权重/scale/zero point、

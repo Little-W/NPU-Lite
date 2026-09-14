@@ -1199,3 +1199,48 @@ scale/clipping 和单层 MLP 联合重构仍不足以恢复长对话。按照本
 停止，v20/v21 都不进入 CModel 或 SoC 长对话验收。后续若重新开启精度工作，应使用持久会话
 logits/block-output 的全局目标，或采用少量敏感层高精度、QAT/蒸馏以及允许重新优化 W4 code；
 不能继续用逐 Linear MSE 或短事实门禁替代开放语义验收。
+
+### 10.24  逐通道 LM Head 恢复开放三轮语义
+
+对 v20 的失败包继续审查后发现，量化误差不只来自 Decoder Linear。源 AWQ checkpoint 的
+Transformer 投影已有原生 group-128 W4 affine code/zero point/scale，但 tied LM Head 原本是
+FP16 embedding。旧导出器为了让整个 LM Head segment 共用一套重量化记录，把相邻 **2,016 个
+词表输出通道**绑定到同一个 W4 scale。这个近似不会减少 INT4 权重字节，却会让幅度差异很大的
+词表列共用动态范围，直接损伤相近候选 logit 的排序。与此同时，默认 channel SmoothQuant 会
+重新搜索 Decoder 的 W4 code/zero point，违背“优先保留原生 AWQ 码本”的发布约束。
+
+本轮把正式合同收紧为：Decoder 保留 checkpoint 原生 AWQ W4 code/zero point/scale，A8 继续
+采用 per-token dynamic；LM Head 仍离线量化为 W4，但每个输出通道独立选择 group-128 scale；
+Matrix 输出继续走 MQR4 公共指数宽累加和一次 RNE。CPU/CModel package 与静态 SoC compositor
+同时使用该规则，不增加 FP32 运行时旁路。用于定位的 A16/FP32 Linear 环境开关没有进入正式
+源码。
+
+固定 Python AWQ 30-token 历史的消融结果如下。所有候选中，Python 目标 token 在 30 个位置均
+位于 CPU top-32；表内平均名次以 0 表示 top-1：
+
+| 候选 | Decoder W4 | LM Head scale | Python top-1 一致 | 目标平均名次 |
+| --- | --- | --- | ---: | ---: |
+| v22 | 原生 AWQ | 2,016 列共享 | 24/30 | 0.3667 |
+| v23 | 原生 AWQ | per-output-channel | **25/30** | **0.3333** |
+| v24 | SmoothQuant 后重编码 | per-output-channel | 22/30 | 0.6000 |
+
+v23 随后通过三轮事实记忆门禁，依次输出“已记住。”、`314159`、`Qwen 314159`，四项检查
+全部通过且三轮均自然停止，wall time 为 9.57 s。相同官方 sampling 参数和 3×341-token 上限
+的开放中文会话中，三轮也全部自然停止：第一轮自我介绍连贯，第二轮仍存在与 Python/FP32
+基线相同的“推理/训练混淆”，第三轮能完整给出五条 NPU 建议；没有再出现 v20 的“神经人算”、
+“NPU 桌面”“NPU 案板面”、模板复读和截断。事实门禁与开放输出分别记录在
+`.work/logs/qwen25_cpu_mqr4_v23_native_perchannel_head_fact_gate_20260914.json` 和
+`.work/logs/qwen25_cpu_mqr4_v23_native_perchannel_head_open_three_turn_1023_remote_20260914.log`。
+因此本轮判定为相对 Python 模型能力上限的语义修复通过，停止继续调整量化参数。
+与新 SoC composition 重新绑定后的发布包为
+`.work/qwen2_5_0_5b_int4/qwen25_mqr4_v25_perchannel_head_release.npu`，SHA-256 为
+`8bb7900988d21a1d2f06850a274ed86812c5a53fe6fa5aaaf67c630277ea4ae2`；它与 v23 的数值数据
+逐字节相同，仅 header 中 20-byte composition identity 不同，因此复用上述语义结论。
+
+静态 SoC composition 已用真实 assembler 生成：169 个 Linear、378 个 segment、28,504 条
+Matrix command，composition SHA-256 为
+`1a88543c1439196f75c755060a26b635c6733619bf88ce66ebe4ff3b3a55ffaa`。LM Head 使用普通逐 tile
+MQR profile 后，segment 从 76 降为 66，操作数从 10,101 增至 10,669；参数镜像从 34,048 B
+增至 4,254,208 B，即每 token 增加约 4.22 MB profile 流量。权重镜像仍约 236 MiB，1 MiB L1
+窗口和事件容量均通过编译。该流量代价约为权重镜像的 1.8%，后续性能优化应把 profile 与对应
+weight block 一并预取或压缩 multiplier 表；不能再通过跨词表列共享 scale 换取带宽。

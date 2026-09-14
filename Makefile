@@ -78,16 +78,19 @@ QWEN25_AWQ_MANIFEST ?= $(PROJECT_ROOT)/.work/qwen2_5_0_5b_int4/qwen25_awq_safete
 QWEN25_AWQ_CALIBRATION ?= $(PROJECT_ROOT)/.work/qwen2_5_0_5b_int4/qwen25_w4a8_attention_calibration.json
 QWEN25_ATTENTION_CALIBRATION ?= $(QWEN25_AWQ_CALIBRATION)
 QWEN25_CALIBRATION_MESSAGES ?=
-QWEN25_QUANT_PROFILE ?= llm-balanced-v2
+QWEN25_QUANT_PROFILE ?= llm-w4a8-token-dynamic-mqr4-v20
 QWEN25_CHANNEL_CALIBRATION_MESSAGES ?= $(PROJECT_ROOT)/compiler/examples/qwen3_int8/qwen25_w4a8_calibration_corpus.json
 QWEN25_CHANNEL_CALIBRATION ?= $(PROJECT_ROOT)/.work/qwen2_5_0_5b_int4/qwen25_w4a8_diverse_channel_stats.json
 QWEN25_CHANNEL_SMOOTH_PROFILE ?= $(PROJECT_ROOT)/.work/qwen2_5_0_5b_int4/qwen25_channel_smooth_profile.json
+QWEN25_ENABLE_CHANNEL_SMOOTH ?= 0
+QWEN25_ACTIVE_CHANNEL_SMOOTH_PROFILE = $(if $(filter 1,$(QWEN25_ENABLE_CHANNEL_SMOOTH)),$(QWEN25_CHANNEL_SMOOTH_PROFILE))
 QWEN25_OUTPUT_RECONSTRUCTION_PROFILE ?=
+QWEN25_LM_HEAD_SCALE_COLUMNS ?= 1
 QWEN25_CHANNEL_SMOOTH_ALPHA ?= 0.5
 QWEN25_CHANNEL_SMOOTH_MAX_FACTOR ?= 8.0
-QWEN25_NPU_COMPOSITION ?= $(PROJECT_ROOT)/.work/qwen2_5_0_5b_int4/qwen25_awq_w4a8_composition_v7
-QWEN25_PACKAGE ?= $(PROJECT_ROOT)/.work/qwen2_5_0_5b_int4/qwen25_npu_quantized_cpu_reference.npu
-QWEN25_MQR4_PACKAGE ?= $(PROJECT_ROOT)/.work/qwen2_5_0_5b_int4/qwen25_mqr4_v20_bias_runtime.npu
+QWEN25_NPU_COMPOSITION ?= $(PROJECT_ROOT)/.work/qwen2_5_0_5b_int4/qwen25_awq_w4a8_composition_v8_perchannel_head
+QWEN25_PACKAGE ?= $(PROJECT_ROOT)/.work/qwen2_5_0_5b_int4/qwen25_mqr4_v25_perchannel_head_release.npu
+QWEN25_MQR4_PACKAGE ?= $(QWEN25_PACKAGE)
 QWEN25_MQR4_QUANT_PROFILE ?= llm-w4a8-token-dynamic-mqr4-v20
 QWEN25_FLOAT_CPU_PACKAGE ?= $(PROJECT_ROOT)/.work/qwen2_5_0_5b_int4/qwen25_awq_float_cpu_reference.npu
 QWEN25_PRECISION_LOG_DIR ?= $(PROJECT_ROOT)/.work/logs
@@ -360,7 +363,7 @@ $(QWEN25_PACKAGE): compiler/examples/qwen3_int8/export_awq_cpu_package.py \
 		compiler/tvm_backend/qwen25_awq_compositor.py \
 		compiler/tvm_backend/qwen25_channel_smooth_profile.py \
 		compiler/tvm_backend/qwen25_tokenizer.py \
-		$(QWEN25_CHANNEL_SMOOTH_PROFILE) \
+		$(QWEN25_ACTIVE_CHANNEL_SMOOTH_PROFILE) \
 		$(QWEN25_OUTPUT_RECONSTRUCTION_PROFILE) \
 		$(QWEN25_ATTENTION_CALIBRATION) \
 		$(QWEN25_NPU_COMPOSITION)/composition.json \
@@ -375,7 +378,8 @@ $(QWEN25_PACKAGE): compiler/examples/qwen3_int8/export_awq_cpu_package.py \
 			--composition "$(QWEN25_NPU_COMPOSITION)" \
 			--tokenizer "$(QWEN25_TOKENIZER)" \
 			--quant-profile "$(QWEN25_QUANT_PROFILE)" \
-			--channel-smooth-profile "$(QWEN25_CHANNEL_SMOOTH_PROFILE)" \
+			--lm-head-scale-columns "$(QWEN25_LM_HEAD_SCALE_COLUMNS)" \
+			$(if $(strip $(QWEN25_ACTIVE_CHANNEL_SMOOTH_PROFILE)),--channel-smooth-profile "$(QWEN25_ACTIVE_CHANNEL_SMOOTH_PROFILE)") \
 			$(if $(strip $(QWEN25_OUTPUT_RECONSTRUCTION_PROFILE)),--output-reconstruction-profile "$(QWEN25_OUTPUT_RECONSTRUCTION_PROFILE)") \
 			--output "$@"
 

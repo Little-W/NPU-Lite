@@ -92,26 +92,20 @@ class Qwen25QuantizedCpuContractTests(unittest.TestCase):
         np.testing.assert_array_equal(transformed.zero_points, weights.zero_points)
         np.testing.assert_allclose(transformed.scales, weights.scales * 2.0, rtol=1e-6)
 
-    def test_lm_head_quantization_uses_composition_shared_scale_blocks(self) -> None:
-        values = np.ones(
-            (exporter.LM_HEAD_SHARED_REQUANT_COLUMNS + 1, 64),
-            dtype=np.float16,
-        )
-        values[-1, :] = np.float16(7.0)
+    def test_lm_head_quantization_preserves_per_output_scale(self) -> None:
+        values = np.ones((3, 64), dtype=np.float16)
+        values[1, :] = np.float16(2.0)
+        values[2, :] = np.float16(7.0)
         weights = exporter.quantize_dense_symmetric_w4(
             values,
             group_size=64,
-            shared_output_columns=exporter.LM_HEAD_SHARED_REQUANT_COLUMNS,
+            shared_output_columns=1,
         )
         self.assertEqual(weights.codes.shape, (64, values.shape[0]))
         self.assertTrue(np.all(weights.zero_points == 8))
-        self.assertTrue(
-            np.all(
-                weights.scales[0, :-1]
-                == weights.scales[0, 0]
-            )
+        np.testing.assert_allclose(
+            weights.scales[0], np.asarray([1.0, 2.0, 7.0]) / 7.0
         )
-        self.assertGreater(weights.scales[0, -1], weights.scales[0, 0])
 
     def test_cpu_reference_embeds_cmodel_integer_operator_programs(self) -> None:
         config = types.SimpleNamespace(

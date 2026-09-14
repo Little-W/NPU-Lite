@@ -4721,3 +4721,23 @@ RTL 仅增加一个 `ST_QACT_LUT_PRELOAD` 配置阶段。最初实现把响应�
   `.work/qwen25_static_full_mqr4_continue_v1/position0.log`。
 - 该结果只证明不改变数值的 CModel 性能里程碑。v20 开放三轮回答已因第二轮概念混淆和第三轮
   编造、复读被拒绝，不能把本次 2.744107 token/s 解释为“完整对话验收通过”。
+
+## 2026-09-14：LM Head 逐输出通道 scale 修复长对话语义
+
+- 根因审查确认旧 tied LM Head 将 2,016 个词表输出通道共用一个 W4 group scale，压坏了接近
+  logits 的相对分辨率；默认 channel SmoothQuant 还会重新编码 Decoder 的原生 AWQ W4 码本。
+  发布配置改为保留 Decoder 原生 W4 code/zero/scale，LM Head 每输出通道独立量化，A8 继续
+  per-token dynamic，末端仍使用 MQR4 定点重量化，不引入 CPU-only 浮点执行路径。
+- 固定 30-token teacher history 中，原生 W4 加逐通道 LM Head 为 25/30 top-1，目标 token
+  30/30 位于 top-32；SmoothQuant 重编码加逐通道 LM Head 只有 22/30，因此 channel SmoothQuant
+  从默认发布构建关闭，只保留显式实验开关。
+- 新候选通过三轮 `314159` 事实记忆门禁；官方 sampling 的 3×341-token 中文开放会话三轮均
+  自然停止，第三轮完整输出五条 NPU 建议，没有 v20 的伪造术语、模板复读或截断。第二轮与
+  Python AWQ 基线一样仍有训练/推理概念混淆，归入 0.5B 源模型能力限制。
+- 与新 composition 绑定的 v25 发布包 SHA-256 为
+  `8bb7900988d21a1d2f06850a274ed86812c5a53fe6fa5aaaf67c630277ea4ae2`；除 header 的
+  20-byte composition identity 外，其数值数据与已通过语义门禁的 v23 逐字节相同。
+- 静态 SoC composition 真实生成通过，包含 169 个 Linear、378 个 segment、28,504 条 Matrix
+  command，SHA-256 为 `1a88543c1439196f75c755060a26b635c6733619bf88ce66ebe4ff3b3a55ffaa`。
+  逐通道 LM Head 增加约 4.22 MB/token 的 MQR profile 数据，约为 236 MiB 权重镜像的 1.8%；
+  后续通过 profile/weight 联合预取处理该成本，不允许恢复跨词表列共享 scale。

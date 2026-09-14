@@ -43,10 +43,7 @@ try:
     from .host_kernels import compile_host_template
     from .run import Qwen3Config, QwenInt8Error
     from ...tvm_backend.awq_w4a8_lowering import unpack_awq_gemm
-    from ...tvm_backend.qwen25_awq_compositor import (
-        LM_HEAD_SHARED_REQUANT_COLUMNS,
-        quantize_dense_symmetric_w4,
-    )
+    from ...tvm_backend.qwen25_awq_compositor import quantize_dense_symmetric_w4
     from ...tvm_backend.qwen25_tokenizer import resolve_qwen25_tokenizer
 except ImportError:
     from export_deployment import (  # type: ignore[no-redef]
@@ -71,10 +68,7 @@ except ImportError:
     from host_kernels import compile_host_template  # type: ignore[no-redef]
     from run import Qwen3Config, QwenInt8Error  # type: ignore[no-redef]
     from compiler.tvm_backend.awq_w4a8_lowering import unpack_awq_gemm
-    from compiler.tvm_backend.qwen25_awq_compositor import (
-        LM_HEAD_SHARED_REQUANT_COLUMNS,
-        quantize_dense_symmetric_w4,
-    )
+    from compiler.tvm_backend.qwen25_awq_compositor import quantize_dense_symmetric_w4
     from compiler.tvm_backend.qwen25_tokenizer import resolve_qwen25_tokenizer
 
 
@@ -975,7 +969,7 @@ def export(args: argparse.Namespace) -> None:
             lm_head_weights = quantize_dense_symmetric_w4(
                 lm_head,
                 group_size=group_size,
-                shared_output_columns=LM_HEAD_SHARED_REQUANT_COLUMNS,
+                shared_output_columns=args.lm_head_scale_columns,
             )
             for index, start in enumerate(range(0, config.vocab_size, args.vocab_chunk)):
                 stop = min(start + args.vocab_chunk, config.vocab_size)
@@ -1060,6 +1054,7 @@ def export(args: argparse.Namespace) -> None:
         f"({file_bytes} bytes, group_size={group_size}, "
         f"shared_integer_templates={len(templates)}, "
         f"quant_profile={args.quant_profile}, "
+        f"lm_head_scale_columns={args.lm_head_scale_columns}, "
         f"channel_smooth={args.channel_smooth_profile is not None}, "
         f"output_reconstruction={args.output_reconstruction_profile is not None})"
     )
@@ -1073,6 +1068,15 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--calibration", type=Path, required=True)
     parser.add_argument("--composition", type=Path, required=True)
     parser.add_argument("--vocab-chunk", type=int, default=4096)
+    parser.add_argument(
+        "--lm-head-scale-columns",
+        type=int,
+        default=1,
+        help=(
+            "number of adjacent vocabulary columns sharing one LM Head W4 "
+            "scale; 1 preserves per-output-channel logit resolution"
+        ),
+    )
     parser.add_argument(
         "--quant-profile",
         choices=tuple(QUANT_PROFILE_FLAGS),
@@ -1092,6 +1096,8 @@ def parse_args() -> argparse.Namespace:
     args = parser.parse_args()
     if args.vocab_chunk < 8 or args.vocab_chunk > 4096 or args.vocab_chunk % 8:
         parser.error("--vocab-chunk must be a multiple of 8 in 8..4096")
+    if args.lm_head_scale_columns <= 0:
+        parser.error("--lm-head-scale-columns must be positive")
     return args
 
 

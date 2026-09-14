@@ -73,10 +73,12 @@ MQR3_PROFILE_SLOTS = tuple(
 )
 MAX_AUTO_DEPENDENCY_EVENTS = npu_assembler.MAX_EVENT_ID + 1
 MAX_BASE_BINDING_REGION_BYTES = 1024 * 1024
-LM_HEAD_SHARED_REQUANT_TILES = (
-    MAX_AUTO_DEPENDENCY_EVENTS - 3
-) // 2
-LM_HEAD_SHARED_REQUANT_COLUMNS = 16 * LM_HEAD_SHARED_REQUANT_TILES
+# Vocabulary logits need one W4 scale per output channel.  Sharing a scale
+# across a large vocabulary segment saves only a small profile transfer, but
+# destroys the relative resolution of close logits.  The regular per-tile
+# MQR profile path fits the event and 1 MiB binding limits for Qwen2.5, so the
+# LM Head uses that path as well.
+LM_HEAD_REQUANT_SCALE_COLUMNS = 1
 _PROJECTION_ORDER = {
     "q_proj": 0,
     "k_proj": 1,
@@ -566,7 +568,7 @@ def _lm_head_plan(
     weights = quantize_dense_symmetric_w4(
         reader.read("lm_head.weight"),
         group_size=group_size,
-        shared_output_columns=LM_HEAD_SHARED_REQUANT_COLUMNS,
+        shared_output_columns=LM_HEAD_REQUANT_SCALE_COLUMNS,
     )
     return (
         LinearPlan(
@@ -674,11 +676,12 @@ def _tiles_per_segment(group_count: int, *, shared_requant: bool) -> int:
     # K=128 AWQ group, so keep every segment's weight image inside one window.
     binding_limited = MAX_BASE_BINDING_REGION_BYTES // (group_count * 1024)
     if shared_requant:
-        if binding_limited < LM_HEAD_SHARED_REQUANT_TILES:
+        shared_tiles = (MAX_AUTO_DEPENDENCY_EVENTS - 3) // 2
+        if binding_limited < shared_tiles:
             raise Qwen25AwqCompositionError(
                 "LM Head shared-requant segment exceeds its weight window"
             )
-        return LM_HEAD_SHARED_REQUANT_TILES
+        return shared_tiles
     count = binding_limited
     while count > 0:
         block_count = math.ceil(count / tiles_per_weight_block)
@@ -1391,7 +1394,7 @@ def compose_model(
                 linear_document_start = document_offset
                 linear_segments: list[int] = []
                 tile_starts = list(range(0, linear.n, 16))
-                shared_requant = linear.name == "lm_head"
+                shared_requant = False
                 segment_tile_count = _tiles_per_segment(
                     linear.group_count, shared_requant=shared_requant
                 )
