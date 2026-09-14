@@ -603,6 +603,8 @@ qwen25-soc-numeric-performance-package: $(QWEN25_STATIC_FULL_DIR)/manifest.json
 
 $(QWEN25_STATIC_PROMPT_DIR)/manifest.json: Makefile \
 		compiler/tvm_backend/qwen25_static_full_prompt.py \
+		compiler/tvm_backend/qwen25_static_full_token.py \
+		compiler/tvm_backend/qwen25_mqr4_mixed_image.py \
 		$(QWEN25_NPU_COMPOSITION)/composition.json \
 		$(QWEN25_AWQ_CALIBRATION) \
 		$(QWEN25_AWQ_CHECKPOINT)/model.safetensors \
@@ -629,7 +631,7 @@ qwen25-cmodel-static-decode: $(QWEN25_STATIC_PROMPT_DIR)/manifest.json \
 	"$(QWEN25_STATIC_PROMPT_RUNNER)" \
 		"$(QWEN25_STATIC_PROMPT_DIR)/full-prompt.cmd128.bin" \
 		"$(QWEN25_STATIC_PROMPT_DIR)/full-prompt.embedding.i8.bin" \
-		"$(QWEN25_STATIC_PROMPT_DIR)/weight-window-repack/shared_weight_constants.bin" \
+		"$(QWEN25_STATIC_PROMPT_DIR)/mixed-weight-image/shared_weight_constants.bin" \
 		"$(QWEN25_STATIC_PROMPT_DIR)/full-prompt.parameters-kv.bin" \
 		"$(QWEN25_STATIC_PROMPT_DIR)/full-prompt.records.bin" \
 		"$$kv_offset"

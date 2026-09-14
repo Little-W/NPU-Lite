@@ -11,8 +11,10 @@ checked against the composition-bound quantized CPU reference.
 from __future__ import annotations
 
 import argparse
+import concurrent.futures
 import hashlib
 import json
+import multiprocessing
 import os
 import struct
 import tempfile
@@ -24,10 +26,9 @@ from safetensors import safe_open
 from compiler.examples.qwen3_int8.run import chat_template_token_ids
 from compiler.traditional import npu_assembler
 from compiler.tvm_backend import qwen25_static_full_token as full_token
-from compiler.tvm_backend import qwen25_weight_window_repacker as window_repacker
 
 
-FORMAT = "transformer_npu.qwen25_static_full_prompt_cmodel.v1"
+FORMAT = "transformer_npu.qwen25_static_full_prompt_cmodel.v2"
 DEFAULT_SYSTEM_PROMPT = (
     "You are Qwen, created by Alibaba Cloud. You are a helpful assistant."
 )
@@ -35,6 +36,17 @@ KV_CAPACITY = 1129
 KV_TOKEN_BYTES = 12288
 RECORD = struct.Struct("<QII")
 DYNAMIC_INPUT_TOKEN = 0xFFFFFFFF
+
+
+_POSITION_WORKER_STATE: tuple[
+    Mapping[str, Any],
+    Sequence[tuple[dict[str, Any], dict[str, Any]]],
+    Mapping[str, Any],
+    Mapping[str, Any],
+    Mapping[str, Any],
+    Sequence[tuple[list[dict[str, Any]], dict[str, int]]],
+    int,
+] | None = None
 
 
 class Qwen25StaticFullPromptError(ValueError):
@@ -133,6 +145,97 @@ def position_input_schedule(
     ] * decode_positions
 
 
+def _initialize_position_worker(
+    composition: Mapping[str, Any],
+    loaded: Sequence[tuple[dict[str, Any], dict[str, Any]]],
+    calibration: Mapping[str, Any],
+    repack_plan: Mapping[str, Any],
+    mqr4_link: Mapping[str, Any],
+    layouts: Sequence[tuple[list[dict[str, Any]], dict[str, int]]],
+    kv_capacity: int,
+) -> None:
+    global _POSITION_WORKER_STATE
+    _POSITION_WORKER_STATE = (
+        composition,
+        loaded,
+        calibration,
+        repack_plan,
+        mqr4_link,
+        layouts,
+        kv_capacity,
+    )
+
+
+def _compile_position_worker(job: tuple[int, int]) -> dict[str, Any]:
+    """Compile one independent absolute-position program.
+
+    The worker is deliberately process based.  Document construction and the
+    cmd128 assembler are Python CPU work, so threads remain serialized by the
+    GIL and make a 1024-position artifact impractical.
+    """
+
+    if _POSITION_WORKER_STATE is None:
+        raise Qwen25StaticFullPromptError("position compiler was not initialized")
+    (
+        composition,
+        loaded,
+        calibration,
+        repack_plan,
+        mqr4_link,
+        layouts,
+        kv_capacity,
+    ) = _POSITION_WORKER_STATE
+    position, input_token = job
+    layer_layouts, final_layout = layouts[position]
+    document = full_token.build_structural_document(
+        composition,
+        loaded,
+        calibration,
+        window_repack=repack_plan,
+        static_layouts=layer_layouts,
+        final_layout=final_layout,
+        kv_ring_offset=0,
+        position=position,
+        kv_capacity=kv_capacity,
+        mqr4_decoder_link=mqr4_link,
+    )
+    compiled, commands = npu_assembler.compile_document(document)
+    try:
+        relocation = full_token.mqr4_relocation.relocate_external_descriptors(
+            commands,
+            document,
+            source_parameter_base=int(mqr4_link["parameter_physical_base"]),
+            source_parameter_bytes=int(repack_plan["kv_file_offset"]),
+            target_parameter_base=int(mqr4_link["parameter_physical_base"]),
+            target_parameter_bytes=int(repack_plan["kv_file_offset"]),
+            axi_guard_base=0,
+            axi_guard_bytes=(
+                int(mqr4_link["parameter_physical_base"])
+                + int(repack_plan["kv_file_offset"])
+            ),
+        )
+    except full_token.mqr4_relocation.Qwen25Mqr4SocRelocationError as error:
+        raise Qwen25StaticFullPromptError(
+            f"position {position} descriptor relocation is invalid: {error}"
+        ) from error
+    if relocation.commands != commands:
+        raise Qwen25StaticFullPromptError(
+            "identity descriptor relocation changed a position program"
+        )
+    names = [str(operation["name"]) for operation in document["operations"]]
+    return {
+        "position": position,
+        "input_token": input_token,
+        "commands": commands,
+        "command_count": len(compiled),
+        "final_checkpoints": [
+            names.index(f"full.layer{layer}.ffn.residual.768")
+            for layer in range(full_token.vertical.QWEN25_LAYERS)
+        ],
+        "metadata": document["metadata"],
+    }
+
+
 def produce(
     checkpoint: Path,
     tokenizer_dir: Path,
@@ -144,7 +247,10 @@ def produce(
     messages: Sequence[Mapping[str, str]] | None = None,
     system_prompt: str = DEFAULT_SYSTEM_PROMPT,
     decode_positions: int = 0,
+    jobs: int = 1,
 ) -> dict[str, Any]:
+    if jobs < 1:
+        raise Qwen25StaticFullPromptError("jobs must be positive")
     if messages is None:
         if prompt is None or not prompt.strip():
             raise Qwen25StaticFullPromptError("prompt must not be empty")
@@ -160,13 +266,7 @@ def produce(
             for item in messages
         ]
     composition, loaded = full_token.load_composition_documents(composition_dir)
-    mqr4_document, mqr4_commands, mqr4_descriptors = (
-        full_token.mqr4_v2_graph.compile_decoder_linear_images(composition)
-    )
     calibration = full_token._read_json(calibration_path)
-    repack_plan, _source_weights, _source_parameters = (
-        window_repacker.plan_repack(composition_dir)
-    )
     prompt_tokens = _conversation_tokens(
         tokenizer_dir, system_prompt, conversation
     )
@@ -192,36 +292,89 @@ def produce(
         static_image.extend(payload)
         layouts.append((layer_layouts, final_layout))
 
-    kv_file_offset = _align64(len(static_image))
-    if kv_file_offset > full_token.GADDR_WINDOW_BYTES:
-        raise Qwen25StaticFullPromptError(
-            "position-specialized parameters exceed one constants window"
+    # Use the same image contract as the verified one-position graph.  The
+    # position-dependent constants come first; decoder MQR4 profiles and
+    # descriptors follow them; per-output-channel LM-head MQR3 profiles live
+    # in the selector-5 parameter image after the decoder suffix.  Keeping the
+    # three regions in this order lets every position share immutable Matrix
+    # parameters while retaining its own RoPE/KV constants.
+    preliminary_repack, _source_weights, _source_parameters = (
+        full_token.mixed_image.plan(composition_dir)
+    )
+    embedding_bytes = (
+        full_token.vertical.QWEN25_VOCAB * full_token.vertical.QWEN25_HIDDEN
+    )
+    mqr4_link = full_token._layer0_mqr4_static_link(
+        checkpoint,
+        composition_dir,
+        composition,
+        repacked_weight_bytes=int(
+            preliminary_repack["shared_image"]["size_bytes"]
+        ),
+        static_parameter_bytes=len(static_image),
+        embedding_bytes=embedding_bytes,
+        layer_count=full_token.vertical.QWEN25_LAYERS,
+        mixed_weight_plan=preliminary_repack,
+    )
+    lm_parameter_base = _align64(int(mqr4_link["final_parameter_bytes"]))
+    repack_plan, _source_weights, _source_parameters = (
+        full_token.mixed_image.plan(
+            composition_dir, parameter_base_offset=lm_parameter_base
         )
+    )
+    if repack_plan["shared_image"] != preliminary_repack["shared_image"]:
+        raise Qwen25StaticFullPromptError(
+            "LM-head parameter placement changed the shared weight plan"
+        )
+    kv_file_offset = _align64(
+        int(repack_plan["shared_parameter_image"]["end_offset"])
+    )
+    # Workers need the final selector-5 extent for identity descriptor checks.
+    repack_plan = dict(repack_plan)
+    repack_plan["kv_file_offset"] = kv_file_offset
     if KV_CAPACITY * KV_TOKEN_BYTES > full_token.GADDR_WINDOW_BYTES:
         raise Qwen25StaticFullPromptError("prompt KV ring exceeds one output window")
+
+    position_jobs = list(enumerate(input_schedule))
+    worker_args = (
+        composition,
+        loaded,
+        calibration,
+        repack_plan,
+        mqr4_link,
+        layouts,
+        KV_CAPACITY,
+    )
+    if jobs == 1 or position_count == 1:
+        _initialize_position_worker(*worker_args)
+        compiled_positions = [
+            _compile_position_worker(job) for job in position_jobs
+        ]
+    else:
+        context = multiprocessing.get_context("fork")
+        with concurrent.futures.ProcessPoolExecutor(
+            max_workers=min(jobs, position_count),
+            mp_context=context,
+            initializer=_initialize_position_worker,
+            initargs=worker_args,
+        ) as executor:
+            compiled_positions = list(executor.map(
+                _compile_position_worker, position_jobs, chunksize=1
+            ))
 
     command_image = bytearray()
     records = bytearray()
     final_checkpoints: list[int] = []
     position_rows: list[dict[str, Any]] = []
-    for position in range(position_count):
-        input_token = input_schedule[position]
-        layer_layouts, final_layout = layouts[position]
-        document = full_token.build_structural_document(
-            composition,
-            loaded,
-            calibration,
-            window_repack=repack_plan,
-            static_layouts=layer_layouts,
-            final_layout=final_layout,
-            kv_ring_offset=0,
-            position=position,
-            kv_capacity=KV_CAPACITY,
-        )
-        compiled, commands = npu_assembler.compile_document(document)
+    last_metadata: Mapping[str, Any] | None = None
+    for result in compiled_positions:
+        position = int(result["position"])
+        input_token = int(result["input_token"])
+        commands = bytes(result["commands"])
+        command_count = int(result["command_count"])
         command_offset = len(command_image)
         command_image.extend(commands)
-        records.extend(RECORD.pack(command_offset, len(compiled), input_token))
+        records.extend(RECORD.pack(command_offset, command_count, input_token))
         position_rows.append(
             {
                 "position": position,
@@ -230,16 +383,15 @@ def produce(
                 ),
                 "input_from_previous_output": input_token == DYNAMIC_INPUT_TOKEN,
                 "command_offset": command_offset,
-                "command_count": len(compiled),
+                "command_count": command_count,
                 "command_sha256": _sha256(commands),
             }
         )
         if position + 1 == position_count:
-            names = [str(operation["name"]) for operation in document["operations"]]
-            final_checkpoints = [
-                names.index(f"full.layer{layer}.ffn.residual.768")
-                for layer in range(full_token.vertical.QWEN25_LAYERS)
-            ]
+            final_checkpoints = list(result["final_checkpoints"])
+        last_metadata = result["metadata"]
+    if last_metadata is None:
+        raise Qwen25StaticFullPromptError("position compiler produced no programs")
 
     with safe_open(checkpoint / "model.safetensors", framework="np") as handle:
         embedding = full_token.vertical._quantize_embedding_table(
@@ -250,12 +402,26 @@ def produce(
         )
 
     output_dir.mkdir(parents=True, exist_ok=True)
-    repack_dir = output_dir / "weight-window-repack"
-    repack = window_repacker.repack(composition_dir, repack_dir)
-    weights = repack_dir / window_repacker.IMAGE_NAME
+    repack_dir = output_dir / "mixed-weight-image"
+    repack = full_token.mixed_image.repack(
+        composition_dir,
+        repack_dir,
+        parameter_base_offset=lm_parameter_base,
+    )
+    weights = repack_dir / full_token.mixed_image.IMAGE_NAME
+    if weights.stat().st_size != int(mqr4_link["final_weight_bytes"]):
+        raise Qwen25StaticFullPromptError("mixed MQR4 weight image size mismatch")
     parameter_kv = output_dir / "full-prompt.parameters-kv.bin"
     with parameter_kv.open("wb") as stream:
         stream.write(static_image)
+        stream.write(mqr4_link["parameter_suffix"])
+        lm_parameter_image = (
+            repack_dir / full_token.mixed_image.PARAMETER_IMAGE_NAME
+        )
+        stream.seek(int(repack["shared_parameter_image"]["base_offset"]))
+        with lm_parameter_image.open("rb") as source:
+            while block := source.read(8 * 1024 * 1024):
+                stream.write(block)
         stream.seek(kv_file_offset + KV_CAPACITY * KV_TOKEN_BYTES - 1)
         stream.write(b"\0")
 
@@ -268,12 +434,6 @@ def produce(
             struct.pack(
                 f"<{len(final_checkpoints)}I", *final_checkpoints
             ),
-        ),
-        "diagnostic_mqr4_v2_linear_commands": (
-            "full-prompt.mqr4-v2-linear.cmd128.bin", mqr4_commands
-        ),
-        "diagnostic_mqr4_v2_linear_descriptors": (
-            "full-prompt.mqr4-v2-linear.desc256.bin", mqr4_descriptors
         ),
     }
     artifacts: dict[str, Any] = {}
@@ -315,19 +475,7 @@ def produce(
         "dynamic_input_token_sentinel": DYNAMIC_INPUT_TOKEN,
         "greedy_decode_executable": decode_positions > 0,
         "release_sampling_executable": False,
-        "diagnostic_mqr4_v2_linear_graph": {
-            key: mqr4_document["metadata"][key]
-            for key in (
-                "layer_count", "linear_count", "command_count",
-                "descriptor_count", "descriptor_ddr_base", "descriptor_bytes",
-                "command_field_counts", "max_l1_end", "peak_linear_l1_bytes",
-                "performance_baseline_only", "performance_target_validated",
-                "required_performance_work",
-                "diagnostic_only", "executable_with_full_token_graph",
-                "real_weight_profile_binding", "nonlinear_l1_edges_bound",
-                "descriptor_pointer_relocation_bound",
-            )
-        },
+        "main_graph_mqr4_v2": last_metadata["main_graph_mqr4_v2"],
         "command_count": sum(row["command_count"] for row in position_rows),
         "position_programs": position_rows,
         "kv_capacity_tokens": KV_CAPACITY,
@@ -339,9 +487,23 @@ def produce(
         "input_token_l1": full_token.vertical.TOKEN_INDEX_L1,
         "output_token_l1": full_token.ARGMAX_RESULT_L1,
         "layer_output_l1": full_token.vertical.LAYER0_OUTPUT_L1,
-        "weight_window_switch_count": len(
-            repack["addressing"]["window_switches"]
-        ),
+        "weight_window_switch_count": last_metadata[
+            "weight_window_switch_count"
+        ],
+        "kv_window_switch_count": last_metadata[
+            "kv_window_switch_count"
+        ],
+        "compile_jobs": min(jobs, position_count),
+        "parameter_window_count": (
+            kv_file_offset + full_token.GADDR_WINDOW_BYTES - 1
+        ) // full_token.GADDR_WINDOW_BYTES,
+        "mixed_weight_window_count": repack["shared_image"]["window_count"],
+        "mixed_lm_head_parameter_bytes": repack[
+            "shared_parameter_image"
+        ]["size_bytes"],
+        "mixed_lm_head_parameter_base_offset": repack[
+            "shared_parameter_image"
+        ]["base_offset"],
         "artifacts": artifacts,
     }
     (output_dir / "manifest.json").write_text(
@@ -366,6 +528,12 @@ def main(argv: Sequence[str] | None = None) -> int:
         default=0,
         help="feed each previous Argmax result into this many following positions",
     )
+    parser.add_argument(
+        "--jobs",
+        type=int,
+        default=1,
+        help="parallel absolute-position compiler processes",
+    )
     args = parser.parse_args(argv)
     print(
         json.dumps(
@@ -378,6 +546,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 prompt=args.prompt,
                 system_prompt=args.system_prompt,
                 decode_positions=args.decode_positions,
+                jobs=args.jobs,
             ),
             ensure_ascii=False,
             sort_keys=True,

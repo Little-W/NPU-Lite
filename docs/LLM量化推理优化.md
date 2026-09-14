@@ -1268,3 +1268,31 @@ DIRECT_GEMM 前覆盖完整激活。错误版本的首个 2,336-column segment �
 profile，因此比 2.744107 token/s 基线略慢。该 position-0 输入仅为孤立的 `<|im_start|>`，输出
 token `21467` 只用于证明数值流不再饱和，不作为自然语言语义门禁；正式语义结论仍来自 10.24
 中通过的持久三轮 CPU 量化图，完整 CModel ChatML 会话仍需在多 position 链接器更新后复核。
+
+### 10.26  完整 ChatML CModel 首词语义闭环
+
+多 position 链接器现已与 10.24 的发布数值合同统一：Decoder 直接使用 composition 中已经按
+tile-major 排列的原生 AWQ W4 code/zero/scale；LM Head 使用逐输出通道 W4 scale；MQR4 profile、
+LM Head MQR3 profile 和 KV ring 均位于 selector 5 的统一参数镜像，权重保持在 selector 2。
+链接器支持按 absolute position 并行生成指令，但生成后的 31 个程序仍按位置顺序共享同一个
+L1、DDR 和 KV ring 执行。CModel feeder 将 `SET_WEIGHT_WINDOW`、`SET_KV_WINDOW` 和 event rearm
+视为显式提交屏障，窗口切换不会越过后续 DMA。
+
+使用标准非 thinking ChatML 模板输入“你好”，其 30 个 prompt token 后增加一个动态反馈位置。
+本机 CModel 依次得到：
+
+| 检查点 | 输入 | CModel 输出 | CPU v25 参考 | 解码文字 |
+| --- | ---: | ---: | ---: | --- |
+| prompt 末端 | token `198` | `108386` | `108386` | `你好` |
+| 第一个反馈位置 | `108386` | `6313` | `6313` | `！` |
+
+两个位置逐 token 完全一致，组合输出为“你好！”。因此 v20 日志中的“神经人算”“NPU 桌面”与
+“NPU 案板面”等异常不能归因于采样；其根因确实位于旧 LM Head 共享 scale 和旧静态数值链接。
+本次验证执行 31 个完整 Decoder 程序、2,597,187 条命令，共
+`1,167,962,417` cycle；最后一个 decode position 为 `38,029,451` cycle。日志位于
+`.work/logs/qwen25_static_prompt_v34_fresh_cmodel_20260914.log`，包目录为
+`.work/qwen2_5_0_5b_int4/qwen25_static_prompt_nihao_v34_numeric_fix`。
+
+该结果完成了完整 ChatML 的首两个 greedy token 语义闭环，但还没有完成官方 sampling 下的
+三轮 1024-token CModel/SoC 验收。后续语义门禁必须继续使用 v25 数值合同，禁止回退到 v20 包或
+跨词表列共享 LM Head scale。

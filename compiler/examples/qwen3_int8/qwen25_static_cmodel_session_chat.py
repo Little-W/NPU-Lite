@@ -18,8 +18,6 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
-from transformers import AutoTokenizer
-
 from compiler.examples.qwen3_int8.run import chat_template_token_ids
 from compiler.tvm_backend.qwen25_static_full_prompt import DEFAULT_SYSTEM_PROMPT
 
@@ -85,17 +83,33 @@ class ResidentCModelSession:
         try:
             self.capacity = int(manifest["position_count"])
             kv_offset = int(manifest["kv_ring_file_offset"])
+            artifacts = manifest["artifacts"]
         except (KeyError, TypeError, ValueError) as error:
             raise Qwen25CModelSessionError("invalid CModel session manifest") from error
         if self.capacity <= 0 or kv_offset < 0:
             raise Qwen25CModelSessionError("invalid session position capacity")
+
+        def artifact_path(name: str) -> Path:
+            try:
+                record = artifacts[name]
+                filename = record["file"]
+            except (KeyError, TypeError) as error:
+                raise Qwen25CModelSessionError(
+                    f"CModel session manifest has no {name} artifact"
+                ) from error
+            if not isinstance(filename, str):
+                raise Qwen25CModelSessionError(
+                    f"CModel session {name} artifact path is invalid"
+                )
+            return artifact / filename
+
         command = [
             str(runner),
-            str(artifact / "full-prompt.cmd128.bin"),
-            str(artifact / "full-prompt.embedding.i8.bin"),
-            str(artifact / "weight-window-repack/shared_weight_constants.bin"),
-            str(artifact / "full-prompt.parameters-kv.bin"),
-            str(artifact / "full-prompt.records.bin"),
+            str(artifact_path("commands")),
+            str(artifact_path("embedding")),
+            str(artifact_path("weights")),
+            str(artifact_path("parameters_kv")),
+            str(artifact_path("records")),
             str(kv_offset),
             "--session",
         ]
@@ -243,6 +257,8 @@ def _messages_from_turn_file(path: Path) -> list[str]:
 
 
 def main(argv: Sequence[str] | None = None) -> int:
+    from transformers import AutoTokenizer
+
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--runner", type=Path, required=True)
     parser.add_argument("--artifact", type=Path, required=True)

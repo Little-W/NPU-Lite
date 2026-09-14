@@ -29,6 +29,7 @@
 #define RECORD_BYTES 16u
 #define DYNAMIC_INPUT_TOKEN UINT32_MAX
 #define SET_WEIGHT_WINDOW_OPCODE 44u
+#define SET_KV_WINDOW_OPCODE 46u
 #define EVENT_REARM_OPCODE 2u
 #define EVENT_REARM_RANGE_OPCODE 52u
 
@@ -397,6 +398,7 @@ static int run_program(npu_model_t *model, const npu_config_t *config,
                 break;
             }
             if (opcode == SET_WEIGHT_WINDOW_OPCODE ||
+                opcode == SET_KV_WINDOW_OPCODE ||
                 opcode == EVENT_REARM_OPCODE ||
                 opcode == EVENT_REARM_RANGE_OPCODE) {
                 batch = index == 0u ? 1u : index;

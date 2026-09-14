@@ -4756,6 +4756,21 @@ RTL 仅增加一个 `ST_QACT_LUT_PRELOAD` 配置阶段。最初实现把响应�
   **2.714954 token/s**，通过 2.7 token/s 周期门槛。该孤立 special-token 用例只承担 ABI、
   数值和周期检查；自然语言长对话仍以已通过的 v23/v25 CPU 持久会话为当前语义依据。
 
+## 2026-09-14：完整 ChatML CModel 首词语义修复
+
+- 多 position 静态链接器更新为与已通过 CPU 语义门禁的 v25 合同一致：Decoder 保留原生 AWQ
+  W4 码本，LM Head 使用逐输出通道 scale，复用同一个 mixed weight image、MQR4 descriptor、
+  LM Head profile 与持久 KV ring；31 个 absolute-position 程序可用 32 个远端进程并行生成。
+- CModel feeder 把 `SET_KV_WINDOW` 加入窗口屏障集合。完整 prompt 运行时参数窗口跨界不会与后一条
+  DMA 同批提交；交互前端改为从 manifest 读取实际 artifact 文件名，不再硬编码已废弃的
+  `weight-window-repack` 目录。
+- 标准 ChatML 输入“你好”的 30-token prefill 输出 `108386`（“你好”），反馈后输出 `6313`
+  （“！”），与 CPU v25 参考逐 token 一致。总计执行 2,597,187 条命令和
+  `1,167,962,417` cycle；末个 decode position 为 `38,029,451` cycle。验证日志为
+  `.work/logs/qwen25_static_prompt_v34_fresh_cmodel_20260914.log`。
+- 本里程碑证明 v20 的异常术语和模板复读所对应的静态语义错误已经修复。它只覆盖完整 ChatML
+  的首两个 greedy token；三轮官方 sampling 和 1024-token 长上下文仍保留为后续独立门禁。
+
 ## 2026-09-14：静态 CModel Decoder 数值通路修复
 
 - 修复 Decoder W4 权重面板的重复重排。composition 已按
