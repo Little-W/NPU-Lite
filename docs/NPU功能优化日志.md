@@ -4809,3 +4809,21 @@ RTL 仅增加一个 `ST_QACT_LUT_PRELOAD` 配置阶段。最初实现把响应�
   `.work/logs/qwen25_cpu_v25_open_three_turn_remote_32t_20260914.log`。
 - Python AWQ 浮点参考在同一提示下也存在训练/推理混淆并生成“VRP”，因此 v25 剩余回答泛化属于
   0.5B 源模型能力边界；当前量化路径没有额外的事实错乱、模板复读或停止失败。
+
+## 2026-09-14：SwiGLU 窗口预取 down projection 权重面板
+
+- 每层 `up_proj` 完成后到 `down_proj` 启动前存在约 34,860 cycle 的 DMA 空档。编译器现在利用
+  Attention 临时区和 down resident profile 尾部已经结束的生命周期，为 down 权重建立 9 槽、
+  每槽 38 KiB 的 L1 环；tile 2～8 与 SwiGLU/动态 A8 并行预取，tile 9 起只在同槽旧 tile
+  退休后回填。该容量是编译器按算子生命周期分配的地址，不是 RTL 固定 cache 参数。
+- `down` 动态状态快照改为 ordered 汇合点，同时等待先前的 DMA 与 Complex 队列。这样无需为
+  7 个预取 tile 新增公开 event，完整 24 层图仍处于 255-event 上限内。权重、profile、命令数
+  及数值合同均未改变。
+- v35 position-0 CModel 总周期由 **37,335,719** 降至 **36,504,599**，减少
+  **831,120 cycle（2.226%）**；100 MHz 等效吞吐达到 **2.739381 token/s**。DMA/计算重叠周期
+  从 15,756,773 提高到 **16,587,701**，增加 830,928 cycle。DDR payload 为
+  264,064,064 B，对 64-bit、100 MHz 端口的整 token 有效利用率为 **90.4215%**。
+- 新旧完整输出镜像逐字节相同，SHA-256 均为
+  `e6d57766d7868d2e856c07550b444d471afc2a61e237b7ba9be94b0f4d54d51c`。验证日志为
+  `.work/logs/qwen25_static_v35_down_prefetch_position0_20260914.log`，流量审计为
+  `.work/logs/qwen25_static_v35_ddr_traffic_20260914.json`；外部 DMA 区间重读仍为 0。

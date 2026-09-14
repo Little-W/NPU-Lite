@@ -844,3 +844,31 @@ SoC DDR timing 重新测量请求间空洞和输出 token，禁止把本地微�
 
 输出镜像逐字节一致，RTL/CModel/driver/compiler 定向回归均通过。真实 SoC 的 descriptor DDR
 字节下降、总周期与 payload 利用率仍需 DDR timing 回归确认；语义质量由独立量化门禁处理。
+
+## 42. 利用 SwiGLU 计算窗口预取 down projection 权重
+
+逐任务时间线显示，每层 `up_proj` 最后一组 Matrix 运算结束后，SwiGLU 和 down 输入动态 A8
+占用 Complex，而 DMA 在 down 首块权重到来前空闲约 34,860 cycle。由于此时 Attention 概率、
+Q/K/V 临时区已经死亡，编译器可在不扩大 1 MiB L1 的前提下，把原来的双缓冲扩展为 9 槽
+权重环。每槽恰好容纳一个 38 KiB down 面板：前两块保持原有预取，块 2～8 在 SwiGLU 期间连续
+读取；块 9 以后等待同槽的块 $i-9$ 完成后再回填。地址分配完全由编译器控制，没有新增硬件
+cache 参数或 DDR 搬运量。
+
+汇合点使用 ordered 状态快照，同时排空此前独立的 DMA 和 Complex 队列。它替代 7 条额外 event
+依赖，避免完整图超过 255 个公开事件。完整 24 层结果如下：
+
+| 指标 | v33 双缓冲 | v35 9 槽环 | 变化 |
+| --- | ---: | ---: | ---: |
+| 总周期 | 37,335,719 | **36,504,599** | **-831,120（-2.226%）** |
+| 100 MHz token/s | 2.678399 | **2.739381** | +0.060982 |
+| DMA/计算重叠 | 15,756,773 | **16,587,701** | +830,928 |
+| DDR payload | 264,064,064 B | **264,064,064 B** | 0 |
+| DDR payload/理论带宽 | 88.411% | **90.4215%** | +2.0105 pp |
+| 外部 DMA 区间重读 | 0 B | **0 B** | 0 |
+
+新旧输出镜像 SHA-256 同为
+`e6d57766d7868d2e856c07550b444d471afc2a61e237b7ba9be94b0f4d54d51c`。编译器与汇编器
+70 项回归、静态 prompt 4 项回归全部通过。CModel 日志为
+`.work/logs/qwen25_static_v35_down_prefetch_position0_20260914.log`，区间审计报告为
+`.work/logs/qwen25_static_v35_ddr_traffic_20260914.json`。该结果已满足 position-0 的
+2.7 token/s 和整 token DDR 90% 两项门禁；较长 position 仍需继续回收 LM Head segment 边界空档。

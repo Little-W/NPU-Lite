@@ -796,6 +796,107 @@ class Qwen25StaticFullTokenTests(unittest.TestCase):
             [state_name, chain_names[-1]],
         )
 
+    def test_down_weight_ring_prefetches_seven_panels_during_swiglu(self) -> None:
+        layer = 3
+        tensor_prefix = f"full.layer{layer}.mqr4.down_proj."
+        down = f"{tensor_prefix}down_proj"
+        release = f"full.layer{layer}.mqr4.up_proj.up_done"
+        state = f"{down}_dma_state"
+        dynamic = f"{down}_dynamic_a8"
+        snapshot = f"{down}_snapshot_dynamic_state"
+        marker = f"full.layer{layer}.ffn.gate_requant.0"
+        tensors = {
+            f"{tensor_prefix}profile_l1_resident_bytes": {
+                "addr": full_token.MQR4_RESIDENT_PROFILE_L1,
+                "space": "l1",
+                "dtype": "int8",
+                "region_bytes": 0x22200,
+            },
+        }
+        for tile in range(56):
+            for suffix, dtype in (
+                (f"weight_l1_{tile}_bytes", "int8"),
+                (f"weight_{tile}", "int4"),
+            ):
+                tensors[f"{tensor_prefix}{suffix}"] = {
+                    "addr": full_token.MQR4_DOWN_WEIGHT_L1_RING[tile & 1],
+                    "space": "l1",
+                    "dtype": dtype,
+                    "region_bytes": full_token.MQR4_DOWN_WEIGHT_PANEL_BYTES,
+                }
+        operations = [
+            {"name": release, "engine": "dma", "opcode": "COPY_1D"},
+            {
+                "name": f"{down}_dma_weight_0", "engine": "dma",
+                "opcode": "COPY_1D", "depends_on": [release],
+            },
+            {
+                "name": f"{down}_dma_weight_1", "engine": "dma",
+                "opcode": "COPY_1D", "depends_on": [release],
+            },
+            {
+                "name": state, "engine": "dma", "opcode": "COPY_1D",
+                "depends_on": [release],
+            },
+            {"name": marker, "engine": "complex", "opcode": "REQUANTIZE"},
+            {"name": dynamic, "engine": "complex", "opcode": "DYNAMIC_A8"},
+            {
+                "name": snapshot, "engine": "dma", "opcode": "COPY_1D",
+                "depends_on": [dynamic],
+            },
+        ]
+        for tile in range(56):
+            dma = f"{down}_dma_weight_{tile}"
+            accum = f"{down}_accum_{tile}"
+            if tile >= 2:
+                operations.append({
+                    "name": dma, "engine": "dma", "opcode": "COPY_1D",
+                    "depends_on": [f"{down}_accum_{tile - 2}"],
+                })
+            dependencies = [dma]
+            if tile:
+                dependencies.insert(0, f"{down}_accum_{tile - 1}")
+            operations.append({
+                "name": accum, "engine": "matrix", "opcode": "MQR4_CONTINUE",
+                "depends_on": dependencies,
+            })
+
+        self.assertTrue(full_token._overlap_mqr4_down_weight_prefetch(
+            tensors, operations, layer
+        ))
+        names = [str(operation["name"]) for operation in operations]
+        state_index = names.index(state)
+        marker_index = names.index(marker)
+        self.assertTrue(
+            operations[names.index(snapshot)].get("flags", {}).get("ordered")
+        )
+        for tile, address in enumerate(full_token.MQR4_DOWN_WEIGHT_L1_RING):
+            self.assertEqual(
+                tensors[f"{tensor_prefix}weight_{tile}"]["addr"], address
+            )
+            if tile >= 2:
+                dma_name = f"{down}_dma_weight_{tile}"
+                self.assertGreater(names.index(dma_name), state_index)
+                self.assertLess(names.index(dma_name), marker_index)
+                self.assertEqual(
+                    operations[names.index(dma_name)]["depends_on"], [release]
+                )
+                self.assertEqual(
+                    operations[names.index(f"{down}_accum_{tile}")]["depends_on"],
+                    [f"{down}_accum_{tile - 1}"],
+                )
+        ring = len(full_token.MQR4_DOWN_WEIGHT_L1_RING)
+        for tile in range(ring, 56):
+            dma_name = f"{down}_dma_weight_{tile}"
+            self.assertEqual(
+                operations[names.index(dma_name)]["depends_on"],
+                [f"{down}_accum_{tile - ring}"],
+            )
+            self.assertEqual(
+                tensors[f"{tensor_prefix}weight_{tile}"]["addr"],
+                full_token.MQR4_DOWN_WEIGHT_L1_RING[tile % ring],
+            )
+
     def test_lm_head_input_does_not_overlap_awq_parameter_arena(self) -> None:
         input_start = full_token.LM_HEAD_ACTIVATION_L1
         input_stop = input_start + vertical.QWEN25_HIDDEN

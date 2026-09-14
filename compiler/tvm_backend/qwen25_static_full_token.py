@@ -87,6 +87,24 @@ MQR4_BATCH_ONES_BYTES = MQR4_BATCH_COLUMNS * 4
 MQR4_RESIDENT_PROFILE_L1 = 0x53000
 MQR4_RESIDENT_PROFILE_LIMIT = 0xA0000
 
+# Down projection has a 38-KiB weight panel (4864/128 groups * 1024 bytes).
+# While SwiGLU produces its input, attention scratch and the tail below the
+# resident down profile are dead.  Keep nine complete panels in L1 so DMA can
+# fill tiles 2..8 during that otherwise-idle interval.  These are compiler
+# allocations for one operation lifetime; no cache size is fixed in RTL.
+MQR4_DOWN_WEIGHT_PANEL_BYTES = 38 * 1024
+MQR4_DOWN_WEIGHT_L1_RING = (
+    mqr4_v2_graph.L1_LAYOUT["weight"],
+    mqr4_v2_graph.L1_LAYOUT["weight_alt"],
+    mqr4_v2_graph.L1_LAYOUT["profile_alt"],
+    0x75200,
+    0x7EA00,
+    0x88200,
+    0x91A00,
+    vertical.ATTENTION_PROBABILITY_PANEL_L1,
+    0xA9800,
+)
+
 # q/k/v consume one quantization of the input RMSNorm row; gate/up consume one
 # quantization of the post-attention RMSNorm row.  A compact state snapshot
 # preserves the runtime A8 scale while each consumer reloads its own
@@ -2204,6 +2222,7 @@ def _replace_layer_linears_with_mqr4(
             next_prefix=f"full.layer{layer}.mqr4.{current}.",
         )
     _overlap_mqr4_down_state_with_swiglu(result, layer)
+    _overlap_mqr4_down_weight_prefetch(tensors, result, layer)
     referenced_tensors: set[str] = set()
     for operation in result:
         referenced_tensors.update(_referenced_names(operation.get("fields", {})))
@@ -2485,6 +2504,159 @@ def _overlap_mqr4_down_state_with_swiglu(
     operations.pop(state_index)
     first_chain_index = operations.index(chain[0])
     operations.insert(first_chain_index, state)
+    return True
+
+
+def _overlap_mqr4_down_weight_prefetch(
+    tensors: dict[str, Any], operations: list[dict[str, Any]], layer: int,
+) -> bool:
+    """Use released L1 regions to prefetch seven down-projection panels.
+
+    The normal MQR4 graph alternates two weight buffers.  That is sufficient
+    once Matrix is running, but leaves DMA idle throughout the preceding
+    SwiGLU chain.  At that point all attention scratch is dead and the down
+    profile occupies exactly ``0x53000..0x75200``.  Rebind the down weights to
+    a nine-slot compiler-managed ring, move tiles 2..8 beside the already
+    overlapped state load, and reuse each slot only after tile ``i-9`` retires.
+
+    The dynamic-state snapshot is an ordered join.  It drains the independent
+    DMA prefetch and Complex SwiGLU/DYNAMIC_A8 chains before the first Matrix
+    command, without consuming seven additional public dependency events.
+    """
+
+    tensor_prefix = f"full.layer{layer}.mqr4.down_proj."
+    operation_prefix = f"{tensor_prefix}down_proj"
+    state_name = f"{operation_prefix}_dma_state"
+    dynamic_name = f"{operation_prefix}_dynamic_a8"
+    snapshot_name = f"{operation_prefix}_snapshot_dynamic_state"
+    by_name = {
+        str(operation.get("name", "")): operation
+        for operation in operations
+    }
+    if not all(name in by_name for name in (state_name, dynamic_name, snapshot_name)):
+        return False
+
+    tile_indices: list[int] = []
+    for tensor_name in tensors:
+        if not tensor_name.startswith(f"{tensor_prefix}weight_l1_"):
+            continue
+        if not tensor_name.endswith("_bytes"):
+            continue
+        text = tensor_name[len(f"{tensor_prefix}weight_l1_"):-len("_bytes")]
+        if text.isdigit():
+            tile_indices.append(int(text))
+    tile_indices.sort()
+    if tile_indices != list(range(len(tile_indices))) or len(tile_indices) < len(
+        MQR4_DOWN_WEIGHT_L1_RING
+    ):
+        raise Qwen25StaticFullTokenError(
+            f"layer{layer} down weight tiles are not a dense nine-slot candidate"
+        )
+
+    ring_ranges = [
+        (address, address + MQR4_DOWN_WEIGHT_PANEL_BYTES)
+        for address in MQR4_DOWN_WEIGHT_L1_RING
+    ]
+    if any(start % 64 or stop > L1_BYTES for start, stop in ring_ranges):
+        raise Qwen25StaticFullTokenError("down weight ring is outside 1 MiB L1")
+    for index, (start, stop) in enumerate(ring_ranges):
+        for other_start, other_stop in ring_ranges[:index]:
+            if start < other_stop and stop > other_start:
+                raise Qwen25StaticFullTokenError("down weight ring slots overlap")
+
+    profile = tensors.get(f"{tensor_prefix}profile_l1_resident_bytes")
+    if not isinstance(profile, Mapping):
+        raise Qwen25StaticFullTokenError(
+            f"layer{layer} down projection has no resident profile"
+        )
+    profile_range = (
+        int(profile["addr"]),
+        int(profile["addr"]) + int(profile["region_bytes"]),
+    )
+    for start, stop in ring_ranges:
+        if start < profile_range[1] and stop > profile_range[0]:
+            raise Qwen25StaticFullTokenError(
+                f"layer{layer} down weight ring overlaps its resident profile"
+            )
+
+    for tile in tile_indices:
+        address = MQR4_DOWN_WEIGHT_L1_RING[
+            tile % len(MQR4_DOWN_WEIGHT_L1_RING)
+        ]
+        for suffix in (f"weight_l1_{tile}_bytes", f"weight_{tile}"):
+            tensor = tensors.get(f"{tensor_prefix}{suffix}")
+            if not isinstance(tensor, dict):
+                raise Qwen25StaticFullTokenError(
+                    f"layer{layer} down tile {tile} has no {suffix} tensor"
+                )
+            if int(tensor.get("region_bytes", 0)) != MQR4_DOWN_WEIGHT_PANEL_BYTES:
+                raise Qwen25StaticFullTokenError(
+                    f"layer{layer} down tile {tile} has an unexpected panel size"
+                )
+            tensor["addr"] = address
+
+    state = by_name[state_name]
+    state_dependencies = [str(value) for value in state.get("depends_on", [])]
+    if len(state_dependencies) != 1:
+        raise Qwen25StaticFullTokenError(
+            f"layer{layer} down state has no unique prefetch release"
+        )
+    release_name = state_dependencies[0]
+    prefetch: list[dict[str, Any]] = []
+    for tile in range(2, len(MQR4_DOWN_WEIGHT_L1_RING)):
+        dma_name = f"{operation_prefix}_dma_weight_{tile}"
+        dma = by_name.get(dma_name)
+        if dma is None or dma.get("engine") != "dma" or dma.get("opcode") != "COPY_1D":
+            raise Qwen25StaticFullTokenError(
+                f"layer{layer} down tile {tile} has no weight DMA"
+            )
+        dma["depends_on"] = [release_name]
+        prefetch.append(dma)
+
+        accum_name = f"{operation_prefix}_accum_{tile}"
+        accum = by_name.get(accum_name)
+        if accum is None:
+            raise Qwen25StaticFullTokenError(
+                f"layer{layer} down tile {tile} has no ACCUM command"
+            )
+        dependencies = [
+            str(value) for value in accum.get("depends_on", [])
+            if str(value) != dma_name
+        ]
+        if dependencies != [f"{operation_prefix}_accum_{tile - 1}"]:
+            raise Qwen25StaticFullTokenError(
+                f"layer{layer} down tile {tile} has an unexpected ACCUM chain"
+            )
+        accum["depends_on"] = dependencies
+
+    for tile in range(len(MQR4_DOWN_WEIGHT_L1_RING), len(tile_indices)):
+        dma_name = f"{operation_prefix}_dma_weight_{tile}"
+        dma = by_name.get(dma_name)
+        accum = by_name.get(f"{operation_prefix}_accum_{tile}")
+        if dma is None or accum is None:
+            raise Qwen25StaticFullTokenError(
+                f"layer{layer} down tile {tile} is incomplete"
+            )
+        dma["depends_on"] = [
+            f"{operation_prefix}_accum_{tile - len(MQR4_DOWN_WEIGHT_L1_RING)}"
+        ]
+        accum["depends_on"] = [
+            f"{operation_prefix}_accum_{tile - 1}", dma_name,
+        ]
+
+    for operation in prefetch:
+        operations.remove(operation)
+    state_index = operations.index(state)
+    operations[state_index + 1:state_index + 1] = prefetch
+
+    snapshot = by_name[snapshot_name]
+    flags = dict(snapshot.get("flags", {}))
+    flags["ordered"] = True
+    snapshot["flags"] = flags
+    # Ordered issue already waits for every earlier DMA/Complex task.  Keeping
+    # the old name dependency across the event-pool boundary would require a
+    # 256th globally allocated event even though the barrier is stronger.
+    snapshot.pop("depends_on", None)
     return True
 
 
