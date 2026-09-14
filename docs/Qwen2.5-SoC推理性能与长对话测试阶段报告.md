@@ -129,3 +129,30 @@ Q25FUL1 包，再执行三轮、总计 1,024 token 的对照。
 Matrix 计算期间保持重叠。窗口 3、窗口 4 以及第二级预取实验均降低了 MIF 有效周期，
 所以后续优化必须以完整 token 的 MIF active、DDR payload 和 PE 槽位同时不下降为保留
 条件。达到 1.95 后，再以相同统计方法向 2.1 token/s 推进。
+
+## 7 当前 32K 上下文的实际边界
+
+终端参数 `--max-context-tokens 32768` 当前可以被解析，但它不会扩大已加载包的
+容量。运行时实际采用
+
+```text
+active_context = min(requested_context, package.position_count,
+                     SoC_READY.position_count)
+```
+
+现有 Q25FUL1 仍按绝对位置保存一条程序记录。当前用于 SoC 机械测试的包有 1,024 条
+记录、KV 容量为 1,129；因此即使请求 32K，实际最多分别运行 1,024 个位置。正式包若
+只有 1,129 条记录，实际边界也只是 1,129，达到边界后会停止接收新的对话 token。单
+位置包则会被终端直接拒绝。
+
+硬件寄存器允许的 262,144 只表示 `PROGRAM_CONTEXT` 的数值检查范围，不代表当前
+模型已经能执行这么长的历史。当前编译器还在生成位置专用的 RoPE 常量、KV 写入索引、
+历史长度和 Attention 程序；`build_document` 对单个历史缓冲区也仍有 32-token 限制，
+KV 参数图要求落在一个 16 MiB 地址窗口内。Qwen2.5 每个历史 token 的 K/V 数据为
+12,288 bytes，32K 需要 402,653,184 bytes（约 384 MiB），不能放进当前单窗口方案。
+
+因此当前方案对 32K 的结论是：**参数可以填写，但功能上不能按 32K 工作**。真正支持
+32K 需要新增可复用的 token 程序格式，使 position、valid length、RoPE 系数、KV
+环形槽位和 Attention 分块由运行时上下文驱动；编译器还需按 16 MiB 窗口插入 KV
+窗口切换，并使用 128-token 在线 Softmax/PV 分块。完成这些改动并通过长对话检查后，
+`--max-context-tokens` 才会成为有效的可调参数。
