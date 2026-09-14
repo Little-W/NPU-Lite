@@ -5007,3 +5007,16 @@ scale 指数（-8..7），所有 group 仍在宽状态中累加，FINAL 只执�
 RTL inline decoder、Complex engine 和在线 Softmax/PV datapath；RTL 独立回归覆盖 raw FP32
 和 INT16 INIT/FINAL，CModel 全部 44 项回归通过。它只证明算子级接口和数值转换一致，尚未
 替代真实 Q25FUL2 全模型 32K 命令图验收。
+
+### 2026-09-15：在线 Attention 尾分块有效长度贯通
+
+32K 历史按 128-token 分块时，最后一块可能只有部分有效 token。此前
+`ONLINE_SOFTMAX_PV` 只接受 `valid_length == length`，会把填充的 score/V 当作真实历史参与
+归约。现将 INT16 元数据 `[8:1]` 定义为有效元素个数（零表示整块有效），并同步到 cmd128
+assembler、CModel inline decoder/Complex 执行器、Complex engine 与在线 Softmax/PV RTL。
+行跨度仍按 `length` 分配，循环和进度按 `valid_length` 执行，因此满块 ABI 不变，也不需要
+额外的逐元素控制字段。
+
+CModel 和 RTL 回归新增 `length=4, valid_length=3` 且尾元素为垃圾值的用例，确认尾数据不
+影响状态。该修改完成 32K 分块边界的必要数值合同，但 Q25FUL2 真实全层命令图尚未生成，
+不能据此宣称 SoC 32K 完整对话验收通过。

@@ -179,3 +179,13 @@ SoC Verilator 的 DDR 映射入口也增加了同一检查。直接运行 `sim-q
 `sim-qwen25-full` 时，C++ testbench 会再次核对 Q25FUL2 描述符和命令段，缺少
 `CONTEXT_PATCH`/`ONLINE_SOFTMAX_PV` 会在 `mmap` 后立即退出；因此绕过 Python 前端也不会
 把不完整模型送入长仿真。
+
+## 2026-09-15：在线 Attention 尾分块有效长度
+
+Q25FUL2 的 128-token 分块现在允许尾块携带独立的 `valid_length`。INT16
+`ONLINE_SOFTMAX_PV` 元数据 `[8:1]` 编码有效元素个数，零表示 `length` 全部有效；固定的
+score/V 行跨度仍按 `length` 分配，CModel 与 RTL 的归约循环只遍历 `valid_length`。因此
+32K 上下文不是 128 整除时，填充数据不会进入 max、sum 或 PV 累加。assembler、inline
+decoder、Complex CModel、Complex engine 和在线流水 RTL 已统一该合同，并由带垃圾尾元素
+的 CModel/RTL 回归覆盖。此项是完整 32K 图的必要修复，仍不能替代真实 Q25FUL2 全层图和
+SoC 长对话验收。

@@ -3123,7 +3123,8 @@ static int inline_test_complex(npu_model_t *model,
         uint32_t score_index;
         uint32_t lane;
         uint32_t meta_bits_int16 =
-            1u | (UINT32_C(0x0f) << 9u) | (UINT32_C(0x0e) << 13u);
+            1u | (UINT32_C(3) << 1u) |
+            (UINT32_C(0x0f) << 9u) | (UINT32_C(0x0e) << 13u);
         uint8_t int16_payload[10] = {0};
         npu_cmd_t int16_cmd;
         npu_task_request_t int16_request;
@@ -3143,11 +3144,14 @@ static int inline_test_complex(npu_model_t *model,
                 memcpy(&inline_l1[0x5000u + score_index * 128u + lane * 2u],
                        &value_codes[score_index][lane], sizeof(uint16_t));
             }
-            denominator_int16 += npu_exp_approx(scores_int16[score_index] - 3.0f);
-            for (lane = 0u; lane < NPU_ONLINE_SOFTMAX_PV_LANES; lane++) {
-                expected_int16[lane] +=
-                    npu_exp_approx(scores_int16[score_index] - 3.0f) *
-                    ((float)(int16_t)value_codes[score_index][lane] * 0.25f);
+            if (score_index < 3u) {
+                denominator_int16 +=
+                    npu_exp_approx(scores_int16[score_index] - 2.0f);
+                for (lane = 0u; lane < NPU_ONLINE_SOFTMAX_PV_LANES; lane++) {
+                    expected_int16[lane] +=
+                        npu_exp_approx(scores_int16[score_index] - 2.0f) *
+                        ((float)(int16_t)value_codes[score_index][lane] * 0.25f);
+                }
             }
         }
         for (lane = 0u; lane < NPU_ONLINE_SOFTMAX_PV_LANES; lane++)
@@ -3167,6 +3171,7 @@ static int inline_test_complex(npu_model_t *model,
                               limits, &int16_request, &int16_meta),
                           NPU_STATUS_SUCCESS);
         TEST_CHECK(int16_request.desc.complex.online_int16 == 1u);
+        TEST_CHECK(int16_request.desc.complex.valid_length == 3u);
         TEST_CHECK(int16_request.desc.complex.src0.row_stride_bytes == 16u);
         TEST_CHECK(int16_request.desc.complex.src1.row_stride_bytes == 128u);
         TEST_CHECK(int16_request.desc.complex.src0_scale == 0.5f);

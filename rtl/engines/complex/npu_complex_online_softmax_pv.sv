@@ -16,6 +16,7 @@ module npu_complex_online_softmax_pv (
   input  logic [19:0]   src1_base_i,
   input  logic [19:0]   dst_base_i,
   input  logic [7:0]    length_i,
+  input  logic [7:0]    valid_length_i,
   input  logic [1:0]    stats_mode_i,
   input  logic          int16_mode_i,
   input  logic [3:0]    score_exponent_i,
@@ -73,7 +74,7 @@ module npu_complex_online_softmax_pv (
   logic [1:0] mode_q;
   logic       int16_mode_q;
   logic [3:0] score_exponent_q, value_exponent_q;
-  logic [7:0] length_q, index_q;
+  logic [7:0] length_q, valid_length_q, index_q;
   logic [5:0] lane_q;
   logic [19:0] src0_base_q, src1_base_q, dst_base_q;
   logic [31:0] running_max_q, running_sum_q, merged_max_q, chunk_max_q;
@@ -247,7 +248,7 @@ module npu_complex_online_softmax_pv (
       state_q <= ST_IDLE; read_kind_q <= RD_NONE; math_context_q <= MC_NONE;
       write_kind_q <= WR_MAGIC; mode_q <= 0; int16_mode_q <= 1'b0;
       score_exponent_q <= 4'd0; value_exponent_q <= 4'd0;
-      length_q <= 0; index_q <= 0;
+      length_q <= 0; valid_length_q <= 0; index_q <= 0;
       lane_q <= 0; src0_base_q <= 0; src1_base_q <= 0; dst_base_q <= 0;
       running_max_q <= 32'hff80_0000; running_sum_q <= 0; merged_max_q <= 32'hff80_0000;
       chunk_max_q <= 32'hff80_0000; score_q <= 0; value_q <= 0; weight_q <= 0;
@@ -260,10 +261,13 @@ module npu_complex_online_softmax_pv (
     end else begin
       if (task_start) begin
         state_q <= (desc_valid_i && length_i != 0 && length_i <= 8'd128 &&
+                    valid_length_i != 0 && valid_length_i <= length_i &&
                     stats_mode_i <= 2) ? ST_READ_REQ : ST_DONE;
         status_q <= (desc_valid_i && length_i != 0 && length_i <= 8'd128 &&
+                     valid_length_i != 0 && valid_length_i <= length_i &&
                      stats_mode_i <= 2) ? NPU_STATUS_SUCCESS : NPU_STATUS_BAD_DESC;
-        mode_q <= stats_mode_i; length_q <= length_i; src0_base_q <= src0_base_i;
+        mode_q <= stats_mode_i; length_q <= length_i;
+        valid_length_q <= valid_length_i; src0_base_q <= src0_base_i;
         src1_base_q <= src1_base_i; dst_base_q <= dst_base_i;
         int16_mode_q <= int16_mode_i;
         score_exponent_q <= score_exponent_i;
@@ -316,7 +320,7 @@ module npu_complex_online_softmax_pv (
             RD_SCORE: begin
               score_q <= response_value;
               if (fp32_less_than(chunk_max_q, response_value)) chunk_max_q <= response_value;
-              if (index_q + 1'b1 < length_q) begin index_q <= index_q + 1'b1; state_q <= ST_READ_REQ; end
+              if (index_q + 1'b1 < valid_length_q) begin index_q <= index_q + 1'b1; state_q <= ST_READ_REQ; end
               else begin
                 merged_max_q <= fp32_less_than(running_max_q, fp32_less_than(chunk_max_q, response_value) ? response_value : chunk_max_q) ?
                     (fp32_less_than(chunk_max_q, response_value) ? response_value : chunk_max_q) : running_max_q;
@@ -349,13 +353,13 @@ module npu_complex_online_softmax_pv (
             MC_WEIGHT_VALUE: begin math_context_q <= MC_LANE_ADD; state_q <= ST_MATH_REQ; end
             MC_LANE_ADD: begin
               lane_acc_q <= math_rsp_result;
-              if (index_q + 1'b1 < length_q) begin index_q <= index_q + 1'b1; read_kind_q <= RD_LANE_SCORE; state_q <= ST_READ_REQ; end
+              if (index_q + 1'b1 < valid_length_q) begin index_q <= index_q + 1'b1; read_kind_q <= RD_LANE_SCORE; state_q <= ST_READ_REQ; end
               else begin lane_num_q[lane_q] <= math_rsp_result; if (lane_q == 63) begin math_context_q <= MC_SUM_SCALE; state_q <= ST_MATH_REQ; end else begin lane_q <= lane_q + 1'b1; index_q <= 0; if (mode_q == 0) begin lane_acc_q <= 0; read_kind_q <= RD_LANE_SCORE; state_q <= ST_READ_REQ; end else begin read_kind_q <= RD_NUM; state_q <= ST_READ_REQ; end end end
             end
             MC_SUM_SCALE: begin running_sum_q <= math_rsp_result; index_q <= 0; read_kind_q <= RD_SUM_SCORE; state_q <= ST_READ_REQ; end
             MC_SUM_DIFF: begin math_context_q <= MC_SUM_EXP; state_q <= ST_MATH_REQ; end
             MC_SUM_EXP: begin math_context_q <= MC_SUM_ADD; state_q <= ST_MATH_REQ; end
-            MC_SUM_ADD: begin running_sum_q <= math_rsp_result; if (index_q + 1'b1 < length_q) begin index_q <= index_q + 1'b1; read_kind_q <= RD_SUM_SCORE; state_q <= ST_READ_REQ; end else begin write_kind_q <= WR_MAX; write_addr_q <= dst_base_q + 20'd8; write_value_q <= merged_max_q; state_q <= ST_WRITE_REQ; end end
+            MC_SUM_ADD: begin running_sum_q <= math_rsp_result; if (index_q + 1'b1 < valid_length_q) begin index_q <= index_q + 1'b1; read_kind_q <= RD_SUM_SCORE; state_q <= ST_READ_REQ; end else begin write_kind_q <= WR_MAX; write_addr_q <= dst_base_q + 20'd8; write_value_q <= merged_max_q; state_q <= ST_WRITE_REQ; end end
             MC_FINAL_SCALE: begin lane_num_q[lane_q] <= math_rsp_result; write_kind_q <= WR_FINAL_NUM; write_addr_q <= dst_base_q + 20'd16 + {12'd0, lane_q, 2'b00}; write_value_q <= math_rsp_result; state_q <= ST_WRITE_REQ; end
             default: begin end
           endcase

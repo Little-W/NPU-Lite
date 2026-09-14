@@ -2385,11 +2385,22 @@ def encode_complex_payload(
         value_exp = power2_exponent(
             fields.get("src1_scale", 1.0), f"{location}.src1_scale"
         ) if int16_mode else 0
+        valid_length = parse_int(
+            fields.get("valid_length", length),
+            f"{location}.valid_length", 1, length,
+        )
+        valid_length_code = 0 if valid_length == length else valid_length
+        if not int16_mode and valid_length != length:
+            raise fail(
+                f"{location}.valid_length",
+                "raw FP32 ONLINE_SOFTMAX_PV does not support a partial chunk",
+            )
         meta = (mode_codes[mode_name] << 17)
         if int16_mode:
-            # bit0 selects fixed-point INT16; bits [12:9] and [16:13]
-            # carry signed four-bit powers-of-two for score and value rows.
-            meta |= 1 | (score_exp << 9) | (value_exp << 13)
+            # bit0 selects fixed-point INT16; bits [8:1] carry a partial
+            # chunk valid length (zero means the full descriptor length), and
+            # bits [12:9] and [16:13] carry signed four-bit powers of two.
+            meta |= 1 | (valid_length_code << 1) | (score_exp << 9) | (value_exp << 13)
         expected_meta = meta
         if "p1_meta" in fields and parse_int(fields["p1_meta"], f"{location}.p1_meta", 0, (1 << 19) - 1) != expected_meta:
             raise fail(f"{location}.p1_meta", "ONLINE_SOFTMAX_PV metadata is derived from online_mode")

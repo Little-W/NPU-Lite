@@ -1549,7 +1549,7 @@ static npu_status_t npu_complex_online_softmax_pv_validate(
     uint32_t value_row_stride;
 
     if (desc->rows != 1u || desc->length == 0u || desc->length > 128u ||
-        desc->valid_length != desc->length ||
+        desc->valid_length == 0u || desc->valid_length > desc->length ||
         desc->function != NPU_FUNC_ONLINE_SOFTMAX_PV ||
         desc->src0.space != NPU_SPACE_L1 ||
         desc->src1.space != NPU_SPACE_L1 ||
@@ -1695,7 +1695,7 @@ static npu_status_t npu_complex_online_softmax_pv(
         running_sum = bits.value;
     }
     chunk_max = -INFINITY;
-    for (index = 0u; index < desc->length; index++) {
+    for (index = 0u; index < desc->valid_length; index++) {
         float score_value;
         ONLINE_READ_FP32(&desc->src0, 0u, index, desc->src0_scale,
                          desc->online_int16 == 0u, score_value);
@@ -1714,7 +1714,7 @@ static npu_status_t npu_complex_online_softmax_pv(
         if (status != NPU_STATUS_SUCCESS) return status;
         bits.bits = raw;
         numerator = bits.value * old_scale;
-        for (index = 0u; index < desc->length; index++) {
+        for (index = 0u; index < desc->valid_length; index++) {
             float score_value;
             float value_value;
             ONLINE_READ_FP32(&desc->src0, 0u, index, desc->src0_scale,
@@ -1737,7 +1737,7 @@ static npu_status_t npu_complex_online_softmax_pv(
         if (status != NPU_STATUS_SUCCESS) return status;
     }
     running_sum *= old_scale;
-    for (index = 0u; index < desc->length; index++) {
+    for (index = 0u; index < desc->valid_length; index++) {
         float score_value;
         ONLINE_READ_FP32(&desc->src0, 0u, index, desc->src0_scale,
                          desc->online_int16 == 0u, score_value);
@@ -1757,7 +1757,7 @@ static npu_status_t npu_complex_online_softmax_pv(
     status = npu_memory_write_i32(model, NPU_SPACE_L1, desc->dst.addr,
                                   NPU_ONLINE_SOFTMAX_PV_STATE_MAGIC);
     if (status != NPU_STATUS_SUCCESS) return status;
-    *progress += (uint64_t)desc->length *
+    *progress += (uint64_t)desc->valid_length *
         (NPU_ONLINE_SOFTMAX_PV_LANES + 2u);
     #undef ONLINE_READ_FP32
     return NPU_STATUS_SUCCESS;

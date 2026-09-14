@@ -4,7 +4,7 @@ module tb_npu_complex_online_softmax_pv;
   logic clk, reset_n;
   logic task_valid, task_ready, desc_valid;
   logic [19:0] src0_base, src1_base, dst_base;
-  logic [7:0] length;
+  logic [7:0] length, valid_length;
   logic [1:0] stats_mode;
   logic       int16_mode;
   logic [3:0] score_exponent, value_exponent;
@@ -28,7 +28,8 @@ module tb_npu_complex_online_softmax_pv;
     .task_valid_i(task_valid), .task_ready_o(task_ready),
     .desc_valid_i(desc_valid), .src0_base_i(src0_base),
     .src1_base_i(src1_base), .dst_base_i(dst_base),
-    .length_i(length), .stats_mode_i(stats_mode),
+    .length_i(length), .valid_length_i(valid_length),
+    .stats_mode_i(stats_mode),
     .int16_mode_i(int16_mode), .score_exponent_i(score_exponent),
     .value_exponent_i(value_exponent),
     .done_valid_o(done_valid), .done_ready_i(done_ready),
@@ -111,6 +112,7 @@ module tb_npu_complex_online_softmax_pv;
     src1_base = 20'h2000;
     dst_base = 20'h8000;
     length = 8'd2;
+    valid_length = length;
     stats_mode = 2'd0;
     int16_mode = 1'b0;
     score_exponent = 4'd0;
@@ -153,6 +155,32 @@ module tb_npu_complex_online_softmax_pv;
     launch(2'd2);
     if (get32('h9010) == 0 || done_progress != 64)
       $fatal(1, "INT16 FINAL normalized state is empty progress=%0d",
+             done_progress);
+
+    // A tail chunk may occupy the full packed row while only the first
+    // valid_length entries belong to the logical history.  The final entry
+    // below is deliberately garbage; it must not affect the state update.
+    reset_online_state();
+    int16_mode = 1'b1;
+    src0_base = 20'h6000;
+    src1_base = 20'h7000;
+    dst_base = 20'ha000;
+    length = 8'd4;
+    valid_length = 8'd3;
+    put16('h6000, 16'sd0);
+    put16('h6002, 16'sd1);
+    put16('h6004, 16'sd2);
+    put16('h6006, 16'sd999); // invalid tail
+    for (index = 0; index < 64; index = index + 1) begin
+      put16('h7000 + index * 2, 16'sd1);
+      put16('h7080 + index * 2, 16'sd2);
+      put16('h7100 + index * 2, 16'sd3);
+      put16('h7180 + index * 2, 16'sd999); // invalid tail row
+    end
+    launch(2'd0);
+    launch(2'd2);
+    if (get32('ha010) == 0 || done_progress != 64)
+      $fatal(1, "INT16 partial FINAL normalized state is empty progress=%0d",
              done_progress);
 
     $display("tb_npu_complex_online_softmax_pv PASS progress=%0d sum=%h",
