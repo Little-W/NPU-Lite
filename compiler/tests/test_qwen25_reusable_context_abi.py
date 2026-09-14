@@ -30,6 +30,17 @@ class Qwen25ReusableContextTests(unittest.TestCase):
         self.assertEqual(descriptor.kv_write_slot, 32767)
         self.assertEqual(descriptor.chunk_count, 256)
 
+    def test_reusable_descriptor_describes_full_ring_template(self) -> None:
+        descriptor = abi.for_reusable_capacity(
+            32768, command_offset=512, command_count=4,
+            max_cycles=10_000_000,
+        )
+        self.assertEqual(descriptor.absolute_position, 0)
+        self.assertEqual(descriptor.valid_tokens, 1)
+        self.assertEqual(descriptor.chunk_first, 0)
+        self.assertEqual(descriptor.chunk_tokens, 128)
+        self.assertEqual(descriptor.chunk_count, 256)
+
     def test_descriptor_rejects_wrong_ring_fields(self) -> None:
         descriptor = abi.for_context(0, 128, command_offset=512, command_count=1)
         raw = bytearray(descriptor.pack())
@@ -59,7 +70,7 @@ class Qwen25ReusableContextTests(unittest.TestCase):
                 "weights": b"W" * 96,
                 "constants": b"C" * 64,
                 "tokenizer": b"T" * 32,
-                "initial_kv": bytes(3 * 12288),
+                "initial_kv": bytes(4 * 12288),
             }
             shared: dict[str, dict[str, object]] = {}
             for name, payload in payloads.items():
@@ -72,10 +83,10 @@ class Qwen25ReusableContextTests(unittest.TestCase):
             output = root / "q25ful2.bin"
             result = package.build_reusable_context_package(
                 root / "command.bin", output, command_count=2,
-                capacity_tokens=3, shared_artifacts=shared, max_cycles=99,
+                capacity_tokens=4, shared_artifacts=shared, max_cycles=99,
             )
             self.assertTrue(result["reusable_context"])
-            self.assertEqual(result["context_capacity_tokens"], 3)
+            self.assertEqual(result["context_capacity_tokens"], 4)
             raw = output.read_bytes()
             header = package.HEADER.unpack_from(raw)
             self.assertEqual(header[0], package.REUSABLE_MAGIC)
@@ -86,6 +97,7 @@ class Qwen25ReusableContextTests(unittest.TestCase):
             descriptor = abi.unpack(raw[descriptor_offset:descriptor_offset + 256])
             self.assertEqual(descriptor.command_count, 2)
             self.assertEqual(descriptor.max_cycles, 99)
+            self.assertEqual(descriptor.chunk_count, 1)
             self.assertEqual(result["command_contract"]["context_patch_count"], 1)
             self.assertEqual(result["command_contract"]["online_softmax_pv_count"], 1)
             self.assertEqual(len(raw), result["package_bytes"])
@@ -129,7 +141,7 @@ class Qwen25ReusableContextTests(unittest.TestCase):
                 "weights": b"W",
                 "constants": b"C",
                 "tokenizer": b"T",
-                "initial_kv": b"\1" + bytes(3 * 12288 - 1),
+                "initial_kv": b"\1" + bytes(4 * 12288 - 1),
             }.items():
                 (root / f"{name}.bin").write_bytes(payload)
                 shared[name] = {
@@ -140,7 +152,7 @@ class Qwen25ReusableContextTests(unittest.TestCase):
                                         "initial_kv must be zero-filled"):
                 package.build_reusable_context_package(
                     root / "command.bin", root / "bad.bin", command_count=2,
-                    capacity_tokens=3, shared_artifacts=shared,
+                    capacity_tokens=4, shared_artifacts=shared,
                 )
 
 

@@ -235,3 +235,12 @@ mask 错当成通用 modulo。当前计划已经有 256 分块的结构测试，
 本轮回归结果：Python assembler/ABI/32K planner/SoC 前端共 89 项通过，CModel 为 44 项、0
 failures，RTL program-sequencer Verilator 测试通过（`window=4 commands=1032 id_wraps=1`）。
 这项修复证明命令级尾块合同一致，但仍不等于真实 Q25FUL2 全层图或 SoC 32K 数值验收完成。
+
+## 2026-09-15：Q25FUL2 描述符记录完整环模板
+
+复用包 builder 改用 `for_reusable_capacity()` 生成描述符。初始调用仍记录
+`absolute_position=0/valid_tokens=1`，但 `chunk_tokens=128`、`chunk_count=256` 明确表示
+32K 环由 256 个 128-token 分块组成；不再把首 token 的单块状态误当成整张模板。裸机
+runtime 对这些字段做同样的校验，非 2 的幂容量在 compiler 层拒绝，以匹配 RTL 的环 mask。
+这一项修正了 Q25FUL2 元数据合同，但真实 Q/K/V、RoPE、24 层 block、LM head 命令图仍需
+生成并在 DDR SoC 上完成数值和语义验收。

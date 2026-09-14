@@ -270,6 +270,10 @@ uint32_t qwen25_full_session_init(qwen25_full_session_t *session,
             descriptor.capacity_tokens != header->kv_capacity_tokens ||
             descriptor.absolute_position != 0u || descriptor.valid_tokens != 1u ||
             descriptor.retained_first != 0u || descriptor.kv_write_slot != 0u ||
+            descriptor.chunk_first != 0u || descriptor.chunk_tokens == 0u ||
+            descriptor.chunk_tokens > 128u ||
+            descriptor.chunk_count !=
+                (descriptor.capacity_tokens + 127u) / 128u ||
             descriptor.command_count == 0u ||
             descriptor.command_bytes != (uint64_t)descriptor.command_count * 16u ||
             descriptor.max_cycles == 0u ||

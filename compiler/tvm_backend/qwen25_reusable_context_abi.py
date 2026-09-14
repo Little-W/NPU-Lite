@@ -221,3 +221,57 @@ def for_context(
     )
     validate(descriptor)
     return descriptor
+
+
+def for_reusable_capacity(
+    capacity_tokens: int,
+    *,
+    command_offset: int,
+    command_count: int,
+    max_cycles: int = 1,
+    kv_l1_offset: int = 0,
+    online_state_l1: int = 0xF0000,
+    scores_l1: int = 0xE0000,
+    values_l1: int = 0xD0000,
+    output_l1: int = 0xC0000,
+) -> ReusableContextDescriptor:
+    """Create the static descriptor for a position-independent command graph.
+
+    ``for_context`` describes one already selected decoder position.  A
+    Q25FUL2 command image instead describes the complete ring template: its
+    initial runtime state is position zero, while ``chunk_count`` advertises
+    the number of 128-token chunks the reusable graph contains.  Keeping this
+    constructor separate prevents a package from accidentally recording
+    ``chunk_count=1`` merely because its first invocation has one valid token.
+    """
+
+    if capacity_tokens <= 0:
+        raise ReusableContextAbiError("capacity must be positive")
+    try:
+        wrap_log2 = context.reusable_ring_mask_log2(capacity_tokens)
+    except context.Qwen25ContextPlanError as error:
+        raise ReusableContextAbiError(str(error)) from error
+    del wrap_log2  # the descriptor carries the count; patches carry the mask
+    chunk_count = (capacity_tokens + context.KV_CHUNK_TOKENS - 1) // context.KV_CHUNK_TOKENS
+    descriptor = ReusableContextDescriptor(
+        absolute_position=0,
+        valid_tokens=1,
+        retained_first=0,
+        kv_write_slot=0,
+        capacity_tokens=capacity_tokens,
+        chunk_first=0,
+        chunk_tokens=min(capacity_tokens, context.KV_CHUNK_TOKENS),
+        chunk_count=chunk_count,
+        command_count=command_count,
+        command_offset=command_offset,
+        command_bytes=command_count * 16,
+        kv_ddr_offset=0,
+        kv_l1_offset=kv_l1_offset,
+        online_state_l1=online_state_l1,
+        scores_l1=scores_l1,
+        values_l1=values_l1,
+        output_l1=output_l1,
+        max_cycles=max_cycles,
+    )
+    validate(descriptor)
+    return descriptor

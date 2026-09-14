@@ -5061,3 +5061,12 @@ CModel 的 sequencer metadata helper 新增 `NPU_CONTEXT_PATCH_TARGET_ONLINE_VAL
 
 CModel `make -C cmodel test` 现为 44 项、0 failures；该接口仍是命令级合同验证，不代表
 真实 Q25FUL2 全层图已经生成。
+
+### 2026-09-15：Q25FUL2 描述符记录完整环模板
+
+新增 `for_reusable_capacity()`，让 Q25FUL2 描述符在初始运行状态仍保持
+`absolute_position=0/valid_tokens=1`，同时用 `chunk_tokens=128` 和
+`chunk_count=ceil(capacity/128)` 描述整段可复用 KV 环。原先复用包沿用首 token 的
+`for_context()`，在 32K 容量下错误地记录为一个 chunk，容易让固件把完整命令图误判为
+单块模板。Q25FUL2 builder 和裸机 runtime 现在都校验该字段；非 2 的幂容量仍由编译器
+拒绝，因为硬件环回使用 mask。ABI 回归覆盖 32K 的 256 个分块。

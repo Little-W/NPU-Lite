@@ -675,8 +675,8 @@ def build_reusable_context_package(
         shared_layout[name] = {"offset": cursor, "bytes": bytes_, "sha256": digest}
         cursor = _align(cursor + bytes_)
     total_bytes = cursor
-    descriptor = reusable.for_context(
-        0, capacity_tokens, command_offset=command_offset,
+    descriptor = reusable.for_reusable_capacity(
+        capacity_tokens, command_offset=command_offset,
         command_count=command_count, max_cycles=max_cycles,
     ).pack()
     header = HEADER.pack(
