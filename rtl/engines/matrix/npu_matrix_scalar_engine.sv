@@ -330,8 +330,10 @@ module npu_matrix_scalar_engine (
   wire b_beat_cache_hit = b_beat_cache_valid_q &&
     b_beat_cache_addr_q == b_beat_addr;
   wire [63:0] datapath_l1_rdata =
-    (state_q == ST_A_RSP && a_beat_cache_hit) ? a_beat_cache_data_q :
-    (state_q == ST_B_RSP && b_beat_cache_hit) ? b_beat_cache_data_q :
+    ((state_q == ST_A_REQ || state_q == ST_A_RSP) && a_beat_cache_hit) ?
+      a_beat_cache_data_q :
+    ((state_q == ST_B_REQ || state_q == ST_B_RSP) && b_beat_cache_hit) ?
+      b_beat_cache_data_q :
     l1_rsp_rdata_i;
   /*
    * This single-core implementation exposes a 48-bit architectural fault
@@ -386,13 +388,15 @@ module npu_matrix_scalar_engine (
     pe_rsp_element_count_i == pe_element_count(a_dtype, b_dtype);
   wire dp_start_output = state_q == ST_START_OUTPUT;
   wire dp_capture_a =
-    state_q == ST_A_RSP &&
-    ((a_beat_cache_hit && !l1_rsp_valid_i) ||
-     (l1_rsp_valid_i && l1_rsp_status_i == 0));
+    ((state_q == ST_A_REQ && a_beat_cache_hit) ||
+     (state_q == ST_A_RSP &&
+      ((a_beat_cache_hit && !l1_rsp_valid_i) ||
+       (l1_rsp_valid_i && l1_rsp_status_i == 0))));
   wire dp_capture_b =
-    state_q == ST_B_RSP &&
-    ((b_beat_cache_hit && !l1_rsp_valid_i) ||
-     (l1_rsp_valid_i && l1_rsp_status_i == 0));
+    ((state_q == ST_B_REQ && b_beat_cache_hit) ||
+     (state_q == ST_B_RSP &&
+      ((b_beat_cache_hit && !l1_rsp_valid_i) ||
+       (l1_rsp_valid_i && l1_rsp_status_i == 0))));
   wire dp_pe_issue = state_q == ST_MAC_MUL;
   wire dp_mac_accumulate =
     state_q == ST_MAC_ACC && pe_rsp_valid_i && pe_rsp_protocol_ok;
@@ -1150,7 +1154,7 @@ module npu_matrix_scalar_engine (
       state_d = ST_DONE;
     end
           else if (a_beat_cache_hit)
-            state_d = ST_A_RSP;
+            state_d = ST_B_REQ;
           else if (l1_req_ready_i)
             state_d = ST_A_RSP;
         end
@@ -1190,7 +1194,7 @@ module npu_matrix_scalar_engine (
       state_d = ST_DONE;
     end
           else if (b_beat_cache_hit)
-            state_d = ST_B_RSP;
+            state_d = ST_MAC_MUL;
           else if (l1_req_ready_i)
             state_d = ST_B_RSP;
 
