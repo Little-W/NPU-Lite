@@ -1053,3 +1053,29 @@ stream 的预取计数从 1 扩展为 2，并在 datapath 中计算第二段合�
 没有合入主线，相关临时代码已撤回。当前应优先优化跨 DMA descriptor 的任务窗口和
 编译器依赖，使下一条权重读取能够在前一条结果写回期间进入 DMA，而不是继续堆叠
 同一 stream 内的 look-ahead 数量。
+
+## 50. DDR 仿真读请求队列：提升模型保真度但未形成 SoC 吞吐收益
+
+为避免仿真 DDR 的单个 pending 槽位掩盖 AXI MIF 的八项读环，本轮将
+`ddr_sim_axi_controller` 的读 look-ahead 改为参数化 FIFO，默认深度为 8，数据仍严格按
+AR 接收顺序返回。`READ_QUEUE_DEPTH` 限制在 1--16，队列中的首字延迟可以和当前 R burst
+并行推进；新增 `tb_ddr_sim_axi_read_queue.sv` 覆盖活动 burst 后连续 4 项排队请求、RLAST
+和 RID 顺序。
+
+协议回归及 `-O3` SoC 交互构建通过。使用同一 Q25FUL2 32K 包、同一 DDR timing 参数执行
+单 token 对照时，读队列深度从原来的单 pending 槽位扩大到 8 的结果为：
+
+| 指标 | 原实现 | 读队列深度 8 | 变化 |
+| --- | ---: | ---: | ---: |
+| token wall cycles | 172,335 | 172,335 | 0 |
+| SoC sim cycles | 212,568 | 212,414 | -154（-0.0725%） |
+| MIF active cycles | 95,696 | 95,696 | 0 |
+| MIF inter-request idle | 64,306 | 64,306 | 0 |
+| AXI read requests / beats | 572 / 86,905 | 572 / 86,905 | 0 |
+| Matrix PE slots | 37,632 / 37,632 | 37,632 / 37,632 | 0 |
+
+将顶层 MIF request FIFO 从 2 项扩大到 4 项、将 DMA 公平窗口从 4 项扩大到 8 项也得到
+完全相同的周期和遥测值。由此确认当前空洞来自 DMA descriptor/任务之间的发起间隔与
+编译器依赖，而不是 DDR 模型的 pending 深度；本改动只改善了仿真模型对真实 AXI 读环的
+表达，不应宣称为 1.9 token/s 性能优化。保留该队列以便后续 trace 分析，真正的带宽优化
+仍需在不破坏 L1 缓冲生命周期的前提下扩大跨任务读写重叠窗口。

@@ -53,7 +53,12 @@ module ddr_sim_axi_controller #(
     parameter int unsigned DDR_T_RCD = 6,
     parameter int unsigned DDR_T_CL  = 6,
     parameter int unsigned DDR_T_RP  = 6,
-    parameter int unsigned DDR_T_CCD = 2
+    parameter int unsigned DDR_T_CCD = 2,
+    // Keep several read bursts in flight so the simulation target exposes
+    // the same latency hiding opportunity as the NPU MIF read ring.  Data is
+    // still returned strictly in AR order, therefore this does not change
+    // the AXI ordering contract.
+    parameter int unsigned READ_QUEUE_DEPTH = 8
 ) (
     input  wire                              S_AXI_ACLK,
     input  wire                              S_AXI_ARESETN,
@@ -156,16 +161,23 @@ module ddr_sim_axi_controller #(
     reg [1:0] r_resp_q;
     reg r_last_q;
 
-    // Keep one accepted read behind the active burst.  The NPU MIF issues at
-    // most one lookahead AR and uses an ordered ID, so a single-entry queue is
-    // sufficient to model a controller that accepts the next command while
-    // the current burst is returning.  Data remains strictly in AR order.
-    reg r_pending_q;
-    reg [C_S_AXI_ID_WIDTH-1:0] r_pending_id_q;
-    reg [C_S_AXI_ADDR_WIDTH-1:0] r_pending_addr_q;
-    reg [7:0] r_pending_len_q;
-    reg [2:0] r_pending_size_q;
-    reg [1:0] r_pending_burst_q;
+    // Accepted bursts wait in a small FIFO behind the active burst.  The
+    // previous model had a single pending slot, which made a MIF with eight
+    // outstanding entries effectively serialize every DDR first-word
+    // latency.  A fixed-depth FIFO keeps the model synthesizable in shape
+    // (the whole target is simulation-only) and preserves in-order R data.
+    localparam int unsigned READ_QUEUE_PTR_W =
+        (READ_QUEUE_DEPTH <= 1) ? 1 : $clog2(READ_QUEUE_DEPTH);
+    localparam int unsigned READ_QUEUE_COUNT_W = $clog2(READ_QUEUE_DEPTH + 1);
+    reg [C_S_AXI_ID_WIDTH-1:0] r_pending_id_q [0:READ_QUEUE_DEPTH-1];
+    reg [C_S_AXI_ADDR_WIDTH-1:0] r_pending_addr_q [0:READ_QUEUE_DEPTH-1];
+    reg [7:0] r_pending_len_q [0:READ_QUEUE_DEPTH-1];
+    reg [2:0] r_pending_size_q [0:READ_QUEUE_DEPTH-1];
+    reg [1:0] r_pending_burst_q [0:READ_QUEUE_DEPTH-1];
+    reg [15:0] r_pending_wait_q [0:READ_QUEUE_DEPTH-1];
+    reg [READ_QUEUE_PTR_W-1:0] r_pending_head_q;
+    reg [READ_QUEUE_PTR_W-1:0] r_pending_tail_q;
+    reg [READ_QUEUE_COUNT_W-1:0] r_pending_count_q;
 
     function automatic [C_S_AXI_ADDR_WIDTH-1:0] burst_next_addr(
         input [C_S_AXI_ADDR_WIDTH-1:0] current,
@@ -322,7 +334,7 @@ module ddr_sim_axi_controller #(
     // Do not accept on the active last-beat handshake.  A lookahead request
     // has the entire preceding burst in which to enter the pending slot, and
     // excluding this one ambiguous cycle keeps promotion deterministic.
-    assign S_AXI_ARREADY = !r_pending_q &&
+    assign S_AXI_ARREADY = (r_pending_count_q < READ_QUEUE_COUNT_W'(READ_QUEUE_DEPTH)) &&
         (!r_active_q || !(r_valid_q && r_last_q));
     assign S_AXI_RID = r_id_response_q;
     assign S_AXI_RDATA = r_data_q;
@@ -344,6 +356,9 @@ module ddr_sim_axi_controller #(
         end
         if (MEMORY_BYTES == 0 || MEMORY_BYTES > MAX_MEMORY_BYTES) begin
             $fatal(1, "ddr_sim_axi_controller: MEMORY_BYTES must be in 1..MAX_MEMORY_BYTES");
+        end
+        if (READ_QUEUE_DEPTH == 0 || READ_QUEUE_DEPTH > 16) begin
+            $fatal(1, "ddr_sim_axi_controller: READ_QUEUE_DEPTH must be in 1..16");
         end
     end
 
@@ -382,13 +397,29 @@ module ddr_sim_axi_controller #(
             r_data_q <= '0;
             r_resp_q <= 2'b00;
             r_last_q <= 1'b0;
-            r_pending_q <= 1'b0;
-            r_pending_id_q <= '0;
-            r_pending_addr_q <= '0;
-            r_pending_len_q <= '0;
-            r_pending_size_q <= '0;
-            r_pending_burst_q <= '0;
+            r_pending_head_q <= '0;
+            r_pending_tail_q <= '0;
+            r_pending_count_q <= '0;
+            for (integer pending_index = 0;
+                 pending_index < READ_QUEUE_DEPTH; pending_index = pending_index + 1) begin
+                r_pending_id_q[pending_index] <= '0;
+                r_pending_addr_q[pending_index] <= '0;
+                r_pending_len_q[pending_index] <= '0;
+                r_pending_size_q[pending_index] <= '0;
+                r_pending_burst_q[pending_index] <= '0;
+                r_pending_wait_q[pending_index] <= '0;
+            end
         end else begin
+            // Address commands accepted behind the active burst continue
+            // through their first-word latency in parallel with R data.  This
+            // is the latency hiding provided by a real DDR command queue; the
+            // response channel itself remains strictly ordered below.
+            for (integer pending_index = 0;
+                 pending_index < READ_QUEUE_DEPTH; pending_index = pending_index + 1) begin
+                if (r_pending_wait_q[pending_index] != 0)
+                    r_pending_wait_q[pending_index] <=
+                        r_pending_wait_q[pending_index] - 1'b1;
+            end
             if (aw_fire) begin
                 w_active_q <= 1'b1;
                 w_id_q <= S_AXI_AWID;
@@ -405,12 +436,17 @@ module ddr_sim_axi_controller #(
             end
 
             if (ar_fire && r_active_q) begin
-                r_pending_q <= 1'b1;
-                r_pending_id_q <= S_AXI_ARID;
-                r_pending_addr_q <= S_AXI_ARADDR;
-                r_pending_len_q <= S_AXI_ARLEN;
-                r_pending_size_q <= S_AXI_ARSIZE;
-                r_pending_burst_q <= S_AXI_ARBURST;
+                r_pending_id_q[r_pending_tail_q] <= S_AXI_ARID;
+                r_pending_addr_q[r_pending_tail_q] <= S_AXI_ARADDR;
+                r_pending_len_q[r_pending_tail_q] <= S_AXI_ARLEN;
+                r_pending_size_q[r_pending_tail_q] <= S_AXI_ARSIZE;
+                r_pending_burst_q[r_pending_tail_q] <= S_AXI_ARBURST;
+                r_pending_wait_q[r_pending_tail_q] <=
+                    (first_access_latency(S_AXI_ARADDR) > 1)
+                        ? first_access_latency(S_AXI_ARADDR) - 16'd2 : 16'd0;
+                r_pending_tail_q <= r_pending_tail_q == READ_QUEUE_PTR_W'(READ_QUEUE_DEPTH - 1)
+                    ? '0 : r_pending_tail_q + 1'b1;
+                r_pending_count_q <= r_pending_count_q + 1'b1;
             end else if (ar_fire) begin
                 r_active_q <= 1'b1;
                 r_id_q <= S_AXI_ARID;
@@ -482,32 +518,33 @@ module ddr_sim_axi_controller #(
 
             if (r_valid_q && r_fire) begin
                 if (r_last_q) begin
-                    if (r_pending_q) begin
-                        r_pending_q <= 1'b0;
+                    if (r_pending_count_q != 0) begin
                         r_active_q <= 1'b1;
-                        r_id_q <= r_pending_id_q;
-                        r_addr_q <= r_pending_addr_q;
-                        r_start_q <= r_pending_addr_q;
-                        r_len_q <= r_pending_len_q;
-                        r_left_q <= r_pending_len_q;
-                        r_size_q <= r_pending_size_q;
-                        r_burst_q <= r_pending_burst_q;
-                        if (first_access_latency(r_pending_addr_q) <= 1) begin
+                        r_id_q <= r_pending_id_q[r_pending_head_q];
+                        r_addr_q <= r_pending_addr_q[r_pending_head_q];
+                        r_start_q <= r_pending_addr_q[r_pending_head_q];
+                        r_len_q <= r_pending_len_q[r_pending_head_q];
+                        r_left_q <= r_pending_len_q[r_pending_head_q];
+                        r_size_q <= r_pending_size_q[r_pending_head_q];
+                        r_burst_q <= r_pending_burst_q[r_pending_head_q];
+                        r_pending_head_q <= r_pending_head_q == READ_QUEUE_PTR_W'(READ_QUEUE_DEPTH - 1)
+                            ? '0 : r_pending_head_q + 1'b1;
+                        r_pending_count_q <= r_pending_count_q - 1'b1;
+                        if (r_pending_wait_q[r_pending_head_q] == 0) begin
                             r_wait_q <= '0;
                             r_valid_q <= 1'b1;
-                            r_id_response_q <= r_pending_id_q;
-                            r_data_q <= memory_read(r_pending_addr_q);
-                            r_resp_q <= address_in_range(r_pending_addr_q)
+                            r_id_response_q <= r_pending_id_q[r_pending_head_q];
+                            r_data_q <= memory_read(r_pending_addr_q[r_pending_head_q]);
+                            r_resp_q <= address_in_range(r_pending_addr_q[r_pending_head_q])
                                 ? 2'b00 : 2'b11;
-                            r_last_q <= (r_pending_len_q == 0);
+                            r_last_q <= (r_pending_len_q[r_pending_head_q] == 0);
                         end else begin
                             r_valid_q <= 1'b0;
-                            r_wait_q <= first_access_latency(
-                                r_pending_addr_q) - 16'd2;
+                            r_wait_q <= r_pending_wait_q[r_pending_head_q];
                         end
-                        bank_open_q[address_bank(r_pending_addr_q)] <= 1'b1;
-                        bank_row_q[address_bank(r_pending_addr_q)] <=
-                            address_row(r_pending_addr_q);
+                        bank_open_q[address_bank(r_pending_addr_q[r_pending_head_q])] <= 1'b1;
+                        bank_row_q[address_bank(r_pending_addr_q[r_pending_head_q])] <=
+                            address_row(r_pending_addr_q[r_pending_head_q]);
                     end else begin
                         r_valid_q <= 1'b0;
                         r_active_q <= 1'b0;

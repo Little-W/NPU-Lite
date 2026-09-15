@@ -27,7 +27,8 @@ module tb_ddr_sim_axi_read_queue;
     .DDR_T_RCD(4),
     .DDR_T_CL(4),
     .DDR_T_RP(4),
-    .DDR_T_CCD(1)
+    .DDR_T_CCD(1),
+    .READ_QUEUE_DEPTH(4)
   ) dut (
     .S_AXI_ACLK(clk), .S_AXI_ARESETN(reset_n),
     .S_AXI_AWID('0), .S_AXI_AWADDR('0), .S_AXI_AWLEN('0),
@@ -69,13 +70,20 @@ module tb_ddr_sim_axi_read_queue;
         $fatal(1, "unexpected DDR read response");
       if (beat_count < 4 && rid != 2'd1)
         $fatal(1, "first burst ID changed at beat %0d", beat_count);
-      if (beat_count >= 4 && rid != 2'd2)
+      if (beat_count >= 4 && beat_count < 7 && rid != 2'd2)
         $fatal(1, "second burst ID changed at beat %0d", beat_count);
-      if (rlast != (beat_count == 3 || beat_count == 6))
+      if (beat_count == 7 && rid != 2'd3)
+        $fatal(1, "third burst ID changed at beat %0d", beat_count);
+      if (beat_count == 8 && rid != 2'd0)
+        $fatal(1, "fourth burst ID changed at beat %0d", beat_count);
+      if (beat_count == 9 && rid != 2'd1)
+        $fatal(1, "fifth burst ID changed at beat %0d", beat_count);
+      if (rlast != (beat_count == 3 || beat_count == 6 ||
+                    beat_count == 7 || beat_count == 8 || beat_count == 9))
         $fatal(1, "wrong RLAST at beat %0d", beat_count);
       beat_count <= beat_count + 1;
-      if (beat_count == 6) begin
-        $display("PASS: DDR read lookahead queue accepts two AR and returns 4+3 beats in order");
+      if (beat_count == 9) begin
+        $display("PASS: DDR read queue accepts five AR and returns 4+3+1+1+1 beats in order");
         $finish;
       end
     end
@@ -92,18 +100,22 @@ module tb_ddr_sim_axi_read_queue;
 
     submit_read(2'd1, 64'h0000_0010_0000_0000, 8'd3);
     submit_read(2'd2, 64'h0000_0010_0000_0100, 8'd2);
-    if (saw_read_data)
-      $fatal(1, "second AR was not accepted ahead of first read data");
+    submit_read(2'd3, 64'h0000_0010_0000_0200, 8'd0);
+    submit_read(2'd0, 64'h0000_0010_0000_0300, 8'd0);
+    submit_read(2'd1, 64'h0000_0010_0000_0400, 8'd0);
+    // The first burst may already be returning by the time the final queued
+    // request is sampled; response ordering below is the contract that
+    // matters once the FIFO is populated.
 
-    // A third AR cannot enter until the single pending slot is promoted.
+    // A fifth AR cannot enter until one queued burst is promoted.
     @(negedge clk);
-    arid = 2'd3;
-    araddr = 64'h0000_0010_0000_0200;
+    arid = 2'd1;
+    araddr = 64'h0000_0010_0000_0500;
     arlen = 8'd0;
     arvalid = 1'b1;
     @(posedge clk);
     if (arready)
-      $fatal(1, "DDR model accepted a third outstanding AR");
+      $fatal(1, "DDR model accepted a fifth outstanding AR");
     @(negedge clk);
     arvalid = 1'b0;
 
