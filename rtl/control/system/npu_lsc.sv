@@ -132,6 +132,8 @@ module npu_lsc #(
   logic [31:0] program_position_q;
   logic [31:0] program_valid_tokens_q;
   logic program_done_d_q;
+  logic program_busy_d_q;
+  logic [31:0] program_completed_d_q;
   reset_state_e reset_state_q;
   logic csr_soft_reset_req_q;
 
@@ -357,6 +359,8 @@ module npu_lsc #(
       program_position_q           <= 32'd0;
       program_valid_tokens_q       <= 32'd1;
       program_done_d_q             <= 1'b0;
+      program_busy_d_q             <= 1'b0;
+      program_completed_d_q        <= 32'd0;
       reset_state_q                <= RESET_IDLE;
       csr_soft_reset_req_q         <= 1'b0;
       single_step_pulse_o          <= 1'b0;
@@ -373,6 +377,8 @@ module npu_lsc #(
       program_start_pulse_o       <= 1'b0;
       program_clear_pulse_o       <= 1'b0;
       program_done_d_q            <= program_done_i;
+      program_busy_d_q            <= program_busy_i;
+      program_completed_d_q       <= program_completed_count_i;
 
       if (rsp_valid_q && reg_rsp_ready_i) begin
         rsp_valid_q <= 1'b0;
@@ -626,6 +632,30 @@ module npu_lsc #(
         end else begin
           irq_status_q[0] <= 1'b1;
         end
+      end
+
+      /* The sequencer's program_done pulse can be narrower than the
+       * register/PLIC bridge sampling interval.  A busy falling edge with
+       * equal non-zero submitted/completed counters is the same terminal
+       * event, and latches DONE until software acknowledges it.  Qualifying
+       * on the falling edge prevents an idle completed program from
+       * reasserting the interrupt after every ACK. */
+      if (program_busy_d_q && !program_busy_i &&
+          (program_submitted_count_i != 32'd0) &&
+          (program_completed_count_i == program_submitted_count_i) &&
+          !program_error_i) begin
+        irq_status_q[0] <= 1'b1;
+      end
+
+      /* Some sequencers keep program_busy asserted until the final status
+       * read, so there is no observable busy falling edge.  The monotonic
+       * completed counter is an equivalent terminal event and is sampled
+       * here to make DONE sticky before the value crosses the PLIC bridge. */
+      if ((program_completed_count_i != 32'd0) &&
+          (program_completed_count_i == program_submitted_count_i) &&
+          (program_completed_count_i != program_completed_d_q) &&
+          !program_error_i) begin
+        irq_status_q[0] <= 1'b1;
       end
 
       if (task_terminal_valid_i && task_terminal_ready_o) begin

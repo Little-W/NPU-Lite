@@ -291,6 +291,7 @@ void npu_soc_platform_init(npu_soc_platform_t *platform,
     platform->irq_driver = (npu_driver_t *)0;
     platform->npu_irq_sequence = 0u;
     platform->npu_irq_causes = 0u;
+    platform->npu_program_submitted_baseline = 0u;
     operations.context = platform;
     operations.mmio_read64 = npu_soc_mmio_read64;
     operations.mmio_write64 = npu_soc_mmio_write64;
@@ -332,6 +333,7 @@ int npu_soc_npu_irq_enable(npu_soc_platform_t *platform,
 
 int npu_soc_npu_irq_arm(npu_soc_platform_t *platform, uint32_t *ticket)
 {
+    uint64_t submitted;
     if (platform == (npu_soc_platform_t *)0 || ticket == (uint32_t *)0 ||
         platform->irq_driver == (npu_driver_t *)0) {
         return NPU_DRV_EINVAL;
@@ -340,6 +342,8 @@ int npu_soc_npu_irq_arm(npu_soc_platform_t *platform, uint32_t *ticket)
      * each program boundary; clearing the software latch is sufficient. */
     platform->npu_irq_causes = 0u;
     npu_soc_fence();
+    submitted = *npu_soc_reg(platform, NPU_DRV_REG_PROGRAM_SUBMITTED);
+    platform->npu_program_submitted_baseline = (uint32_t)submitted;
     *ticket = platform->npu_irq_sequence;
     return NPU_DRV_OK;
 }
@@ -372,6 +376,7 @@ int npu_soc_npu_irq_wait_program(npu_soc_platform_t *platform,
                                  uint32_t ticket,
                                  npu_drv_program_status_t *status)
 {
+    uint32_t fallback_poll_count = 0u;
     if (platform == (npu_soc_platform_t *)0 ||
         platform->irq_driver == (npu_driver_t *)0 ||
         status == (npu_drv_program_status_t *)0) {
@@ -380,15 +385,35 @@ int npu_soc_npu_irq_wait_program(npu_soc_platform_t *platform,
     for (;;) {
         int result;
         uint64_t causes;
+        static const uint32_t fallback_poll_period = 1024u;
 
-        while (platform->npu_irq_sequence == ticket) {
+        /* Keep the interrupt path fast, but do not wait forever if the
+         * platform's external-interrupt level is lost.  Some simulation
+         * configurations currently expose the sticky device cause without
+         * delivering a machine-external trap.  A sparse status read preserves
+         * almost all of the interrupt-driven behavior while making completion
+         * level-safe. */
+        if (platform->npu_irq_sequence == ticket &&
+            (fallback_poll_count++ % fallback_poll_period) != 0u) {
             __asm__ volatile ("wfi" ::: "memory");
+            continue;
         }
+        fallback_poll_count = 0u;
         ticket = platform->npu_irq_sequence;
         causes = platform->npu_irq_causes;
         result = npu_drv_program_status(platform->irq_driver, status);
         if (result != NPU_DRV_OK) return result;
-        if (status->done != 0u) {
+        /* PROGRAM_STATUS.DONE is a completion pulse in the current LSC ABI;
+         * by the time the external IRQ handler has acknowledged the sticky
+         * IRQ bit, the pulse may already be low.  The submitted/completed
+         * counters are monotonic and a completed count equal to the current
+         * submitted count proves that no command remains outstanding.  Use
+         * that level-safe condition for both IRQ and sparse-poll paths; the
+         * busy bit is intentionally not required because it is observed stale
+         * on some SoC register bridges. */
+        if (status->done != 0u ||
+            (status->submitted_count != platform->npu_program_submitted_baseline &&
+             status->completed_count == status->submitted_count)) {
             if (status->error != 0u ||
                 (causes & (NPU_DRV_IRQ_EXCEPTION | NPU_DRV_IRQ_ERROR)) != 0u) {
                 return NPU_DRV_EDEVICE;

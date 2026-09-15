@@ -24,6 +24,14 @@ module tb_npu_rv64_soc_chat (
     output logic [63:0] npu_axi_read_beat_count_o,
     output logic [63:0] npu_axi_write_request_count_o,
     output logic [63:0] npu_axi_write_beat_count_o,
+    output logic [63:0] npu_mif_ar_accept_count_o,
+    output logic [63:0] npu_mif_r_beat_count_o,
+    output logic [63:0] npu_mif_ar_stall_cycle_count_o,
+    output logic [63:0] npu_mif_first_r_wait_cycle_count_o,
+    output logic [63:0] npu_mif_r_gap_cycle_count_o,
+    output logic [63:0] npu_mif_r_backpressure_cycle_count_o,
+    output logic [63:0] npu_mif_active_cycle_count_o,
+    output logic [63:0] npu_mif_inter_request_idle_cycle_count_o,
     output logic        npu_axi_ar_handshake_o,
     output logic [63:0] npu_axi_araddr_o,
     output logic [7:0]  npu_axi_arlen_o,
@@ -43,6 +51,10 @@ module tb_npu_rv64_soc_chat (
     output logic [63:0] cpu_instret_o,
     output logic [63:0] cpu_if_pc_o,
     output logic [63:0] cpu_mcause_o,
+    output logic        npu_irq_signal_o,
+    output logic        plic_irq_valid_o,
+    output logic [2:0]  npu_irq_mask_o,
+    output logic [2:0]  npu_irq_status_o,
     output logic [31:0] npu_program_submitted_o,
     output logic [31:0] npu_program_completed_o,
     output logic [7:0]  npu_program_state_o,
@@ -55,11 +67,14 @@ module tb_npu_rv64_soc_chat (
     output logic [11:0] npu_task_ack_id_o,
     output logic [11:0] npu_completion_id_o,
     output logic [6:0]  npu_mqr4_state_o,
-    output logic [1:0]  npu_mqr4_phase_o
+    output logic [1:0]  npu_mqr4_phase_o,
+    output logic        npu_complex_active_o,
+    output logic [7:0]  npu_complex_opcode_o
 );
     logic dma_active_q;
     logic matrix_active_q;
     logic complex_active_q;
+    logic first_task_error_seen_q;
     logic npu_core_idle;
 `ifdef NPU_SOC_QWEN25_MQR4_SMOKE
     logic [7:0] mqr4_previous_status_q;
@@ -125,7 +140,38 @@ module tb_npu_rv64_soc_chat (
     assign npu_axi_aw_handshake_o = u_dut.dma_awvalid && u_dut.dma_awready;
     assign npu_axi_awaddr_o = u_dut.dma_awaddr;
     assign npu_axi_awlen_o = u_dut.dma_awlen;
+`ifdef NPU_MIF_TELEMETRY
+    assign npu_mif_ar_accept_count_o =
+        u_dut.u_npu.u_axi_mif_master.mif_telemetry_ar_accept_count_q;
+    assign npu_mif_r_beat_count_o =
+        u_dut.u_npu.u_axi_mif_master.mif_telemetry_r_beat_count_q;
+    assign npu_mif_ar_stall_cycle_count_o =
+        u_dut.u_npu.u_axi_mif_master.mif_telemetry_ar_stall_cycle_count_q;
+    assign npu_mif_first_r_wait_cycle_count_o =
+        u_dut.u_npu.u_axi_mif_master.mif_telemetry_first_r_wait_cycle_count_q;
+    assign npu_mif_r_gap_cycle_count_o =
+        u_dut.u_npu.u_axi_mif_master.mif_telemetry_r_gap_cycle_count_q;
+    assign npu_mif_r_backpressure_cycle_count_o =
+        u_dut.u_npu.u_axi_mif_master.mif_telemetry_r_backpressure_cycle_count_q;
+    assign npu_mif_active_cycle_count_o =
+        u_dut.u_npu.u_axi_mif_master.mif_telemetry_active_cycle_count_q;
+    assign npu_mif_inter_request_idle_cycle_count_o =
+        u_dut.u_npu.u_axi_mif_master.mif_telemetry_inter_request_idle_cycle_count_q;
+`else
+    assign npu_mif_ar_accept_count_o = 64'd0;
+    assign npu_mif_r_beat_count_o = 64'd0;
+    assign npu_mif_ar_stall_cycle_count_o = 64'd0;
+    assign npu_mif_first_r_wait_cycle_count_o = 64'd0;
+    assign npu_mif_r_gap_cycle_count_o = 64'd0;
+    assign npu_mif_r_backpressure_cycle_count_o = 64'd0;
+    assign npu_mif_active_cycle_count_o = 64'd0;
+    assign npu_mif_inter_request_idle_cycle_count_o = 64'd0;
+`endif
     assign cpu_mcause_o = u_dut.u_soc.u_core.u_csr.mcause;
+    assign npu_irq_signal_o = u_dut.npu_irq_o;
+    assign plic_irq_valid_o = u_dut.u_soc.clint_ext_int_req;
+    assign npu_irq_mask_o = u_dut.u_npu.u_lsc.irq_mask_q;
+    assign npu_irq_status_o = u_dut.u_npu.u_lsc.irq_status_q;
     assign cpu_instret_o = u_dut.u_soc.u_core.u_csr.minstret;
     assign npu_program_submitted_o = u_dut.u_npu.program_submitted_count;
     assign npu_program_completed_o = u_dut.u_npu.program_completed_count;
@@ -143,8 +189,12 @@ module tb_npu_rv64_soc_chat (
         u_dut.u_npu.u_matrix_vector_engine.u_matrix_engine.u_mqr4_controller.state_q;
     assign npu_mqr4_phase_o =
         u_dut.u_npu.u_matrix_vector_engine.u_matrix_engine.u_mqr4_controller.desc_phase;
+    assign npu_complex_active_o = complex_active_q;
+    assign npu_complex_opcode_o =
+        u_dut.u_npu.u_complex_engine.opcode_route_q;
     always_ff @(posedge clk_i or negedge reset_n_i) begin
         if (!reset_n_i) begin
+            first_task_error_seen_q <= 1'b0;
 `ifdef NPU_SOC_QWEN25_MQR4_SMOKE
             mqr4_previous_status_q <= npu_rtl_pkg::NPU_STATUS_SUCCESS;
 `endif
@@ -226,15 +276,20 @@ module tb_npu_rv64_soc_chat (
             if (u_dut.u_npu.complex_done_valid &&
                 u_dut.u_npu.complex_done_ready)
                 npu_complex_done_count_o <= npu_complex_done_count_o + 1'b1;
-`ifdef NPU_SOC_QWEN25_MQR4_SMOKE
             if (u_dut.u_npu.completion_valid &&
                 u_dut.u_npu.program_completion_ready &&
+                !first_task_error_seen_q &&
                 u_dut.u_npu.completion_status !=
-                    npu_rtl_pkg::NPU_STATUS_SUCCESS)
-                $display("SOC_QWEN25_MQR4_TASK_ERROR id=%0d status=%0d",
+                    npu_rtl_pkg::NPU_STATUS_SUCCESS) begin
+                first_task_error_seen_q <= 1'b1;
+                $display("SOC_NPU_FIRST_TASK_ERROR id=%0d engine=%0d opcode=%0d status=%0d fault=%012x progress=%0d",
                          u_dut.u_npu.completion_command_id,
-                         u_dut.u_npu.completion_status);
-`endif
+                         u_dut.u_npu.completion_engine,
+                         u_dut.u_npu.completion_opcode,
+                         u_dut.u_npu.completion_status,
+                         u_dut.u_npu.completion_fault_addr,
+                         u_dut.u_npu.completion_progress);
+            end
 
             if (dma_active_q)
                 npu_dma_active_cycle_count_o <=

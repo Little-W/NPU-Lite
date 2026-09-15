@@ -20,6 +20,7 @@ typedef struct {
     npu_driver_t *irq_driver;
     volatile uint32_t npu_irq_sequence;
     volatile uint64_t npu_irq_causes;
+    volatile uint32_t npu_program_submitted_baseline;
 } npu_soc_platform_t;
 
 void npu_soc_platform_init(npu_soc_platform_t *platform,

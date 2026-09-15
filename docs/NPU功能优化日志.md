@@ -5197,3 +5197,35 @@ source 12 和 machine-external IE，却仍使用 BSP 的弱符号
 `qwen25_static_full_chat.c` 提供应用级 trap hook，统一由平台层读取 `IRQ_STATUS`、清除设备
 中断并更新等待 ticket。这样 CPU 不再轮询大段 MMIO，NPU 程序完成中断可驱动后续命令提交；
 该改动只影响 SoC 软件路径，不改变 Q25FUL2 命令 ABI。
+
+### 2026-09-15：处理 LSC 完成脉冲与外部中断竞争
+
+单 token SoC 预检进一步确认：NPU 程序完成时 `program_done_i` 是一个脉冲，而
+`IRQ_STATUS.DONE` 为粘滞位。外部中断处理函数清除粘滞位后，CPU 读取
+`PROGRAM_STATUS` 可能已经看不到 `DONE`，导致驱动误判为“仅任务完成”并再次进入
+`WFI`，即使 `program_state=IDLE` 且 `program_submitted_count ==
+program_completed_count` 也不会返回。
+
+平台等待函数现将“DONE 中断 + submitted/completed 非零且相等”作为与
+`PROGRAM_STATUS.DONE` 等价的完成条件；计数相等本身证明 sequencer 没有未完成命令，
+不再依赖 SoC 桥上可能滞后的 busy 位。任务级 DONE 在计数未收敛时继续等待。该修正保持中断驱动和 UART/NPU 重叠路径，不增加每个命令的轮询 MMIO，
+也不改变硬件寄存器 ABI。
+
+### 2026-09-15：LSC 完成计数沿锁存与 PLIC 链路回归
+
+部分 sequencer 实例在最后一条命令完成后不会产生可观察的 `program_busy` 下降沿，
+因此仅用 busy 边沿仍可能漏掉 DONE。本轮在 LSC 中增加 `program_completed_count` 的
+前一拍寄存器：当 completed 非零、且与 submitted 相等，同时本拍 completed 发生变化时，
+直接置位粘滞 `IRQ_STATUS.DONE`。它与原有 `program_done_i` 上升沿和 busy 下降沿并存，
+不会在空闲期间重复触发；软件仍通过写 `IRQ_STATUS` 清除粘滞位。
+
+使用 DDR timing model 的 Q25FUL2 单 token SoC 诊断重新构建通过（Verilator `-O3`、C++
+`-flto`、32 路构建）。运行日志
+`.work/logs/qwen25_soc_irq_diag_lscfix_run2_20260915.log` 显示：
+
+* `npu_irq_high_cycles=1518`，`plic_irq_high_cycles=1518`，表明 NPU 输出到 PLIC 输入未丢电平；
+* CPU 采到 `mcause=0x800000000000000b`（machine-external interrupt），外部中断采样计数为
+  `2466449`（该计数包含 CPU 在 trap/返回路径上保持的 mcause，不能作为中断次数）；
+* 本次随后在 token 校验步骤 `13` 以 `rc=5` 结束，属于模型输出 token 越界，和中断链路无关。
+
+因此 PLIC/CLINT/CPU 外部中断链路已在 SoC 仿真中确认可达；长对话语义和性能仍需单独验收。

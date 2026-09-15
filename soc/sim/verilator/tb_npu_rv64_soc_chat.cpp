@@ -710,6 +710,9 @@ int main(int argc, char **argv)
     std::array<std::uint64_t, 53> mqr4_state_cycles{};
     std::array<std::uint64_t, 4> mqr4_phase_cycles{};
     std::array<std::uint64_t, 256> complex_opcode_cycles{};
+    std::uint64_t npu_irq_high_cycles = 0;
+    std::uint64_t plic_irq_high_cycles = 0;
+    std::uint64_t external_trap_cycles = 0;
     const auto mqr4_state_range_cycles = [&](unsigned int first,
                                               unsigned int last) {
         std::uint64_t total = 0;
@@ -868,6 +871,11 @@ int main(int argc, char **argv)
         top.clk_i = 1;
         top.eval();
         advance_half_cycle();
+        if (top.npu_irq_signal_o) ++npu_irq_high_cycles;
+        if (top.plic_irq_valid_o) ++plic_irq_high_cycles;
+        if ((top.cpu_mcause_o >> 63U) != 0U &&
+            (top.cpu_mcause_o & UINT64_C(0xfff)) == 11U)
+            ++external_trap_cycles;
         if (top.npu_axi_ar_handshake_o) {
             const std::uint64_t bytes =
                 (std::uint64_t(top.npu_axi_arlen_o) + 1U) * 8U;
@@ -1225,6 +1233,15 @@ int main(int argc, char **argv)
                       << mqr4_state_range_cycles(25, 39)
                       << " mqr4_final_datapath_cycles="
                       << mqr4_state_range_cycles(40, 51)
+                      << " npu_irq=" << unsigned(top.npu_irq_signal_o)
+                      << " plic_irq=" << unsigned(top.plic_irq_valid_o)
+                      << " npu_irq_mask=" << unsigned(top.npu_irq_mask_o)
+                      << " npu_irq_status=" << unsigned(top.npu_irq_status_o)
+                      << " npu_irq_high_cycles=" << npu_irq_high_cycles
+                      << " plic_irq_high_cycles=" << plic_irq_high_cycles
+                      << " external_trap_cycles=" << external_trap_cycles
+                      << " mcause=0x" << std::hex << top.cpu_mcause_o
+                      << std::dec
                       << " pc=0x" << std::hex << top.cpu_if_pc_o << std::dec
                       << '\n' << std::flush;
         }
@@ -1336,7 +1353,12 @@ int main(int argc, char **argv)
         }
         if (uart.failed()) {
             std::cerr << kLogPrefix << "_FAIL cycles=" << cycle
-                      << " transcript=" << uart.transcript() << '\n';
+                      << " transcript=" << uart.transcript()
+                      << " npu_irq_high_cycles=" << npu_irq_high_cycles
+                      << " plic_irq_high_cycles=" << plic_irq_high_cycles
+                      << " external_trap_cycles=" << external_trap_cycles
+                      << " mcause=0x" << std::hex << top.cpu_mcause_o
+                      << std::dec << '\n';
             top.final();
             ::munmap(const_cast<std::uint8_t *>(package_data), package_bytes);
             return 1;
