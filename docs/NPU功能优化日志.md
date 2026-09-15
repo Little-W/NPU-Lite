@@ -5316,3 +5316,15 @@ RV64 CPU 的字节/半字/字存储会依据地址低位把 `WSTRB` 放到 64-bi
 新增 64-bit AXI 高车道和 W-before-AW 回归，验证优先级 `int_pri[12]` 以及 `INT_EN[12]` 均可
 正确写入（`PLIC_LANE_PASS`）；SoC integration lint 通过。该修正闭合了 RV64 窄存储→AXI
 车道→PLIC 寄存器的实际数据路径。
+
+### 2026-09-15：SoC NPU 程序完成等待的电平兜底
+
+SoC 平台的 NPU 完成中断是粘滞状态，而 `PROGRAM_STATUS.DONE` 在中断应答后可能已经回落。
+`npu_soc_npu_irq_wait_program()` 现同时检查单调递增的 `submitted_count/completed_count`；
+当两者相等且设备空闲时，即使完成脉冲或外部中断电平丢失，也能结束本次等待，避免程序停在
+`WFI`。该条件保留异常状态检查，不改变 NPU 中断寄存器 ABI。
+
+远端使用修正版软件重新构建并通过 `sim-smoke`：`SOC_NPU_AOT_PASS`、`SOC_NPU_SMOKE_PASS`，
+验证 CPU→PLIC→NPU 中断链路。带 DDR 时序模型的 32K 上下文交互回归已在后台启动，日志为
+`.work/logs/qwen25_soc_32k_irqfix_one_token_20260915.log`；截至记录时已运行至
+6,000,000 周期并持续提交/完成程序，首 token 尚未结束，完整性能结论待后台任务完成后更新。
