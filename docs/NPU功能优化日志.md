@@ -5424,3 +5424,9 @@ submitted/completed 计数一致后才结束，异常状态仍立即返回，避
 `.work/logs/qwen25_soc_chat_newpackage_irqwaitfix_20260916_long.log`。
 该长测仍需等待真实 2.6M 命令图排空，当前只确认协议和程序启动阶段，不将其等同于完整
 对话或 1.9 token/s 验收。
+
+同一包绕过 ChatML 前缀、直接向仿真器发送单 token `T 1 1 151643` 做了快速回归，结果为
+`SOC_QWEN25_CHAT_TOKEN ... program_cycles=152474`、`SOC_QWEN25_CHAT_TURN_END ...
+wall_cycles=182604`，最终 `SOC_QWEN25_CHAT_PASS`，未再出现计数不一致的假失败。该用例
+确认新的等待逻辑能正常处理完整提交/完成计数；输出 token 仍是占位图上的 `0`，不能作为
+量化语义正确性或长上下文性能结果。完整 30-token ChatML 输入和后续生成仍在后台长测中。
