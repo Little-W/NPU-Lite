@@ -966,3 +966,26 @@ busy 分别为 **64.7354%** 和 **64.7255%**，PE slot 利用率分别约为 **9
 没有合入该开关，也没有改变默认仲裁策略。下一步应针对 DDR bank/行切换、MIF 两项响应队列和
 DMA 请求粒度做 trace 级优化；仅继续放大 arbiter lookahead 不会把当前约 65% 的 MIF busy 推到
 90%。实验日志为 `.work/logs/qwen25_soc_batch2_la8_10m_20260914.log`。
+
+## 47. MIF 读写全双工：单写上下文覆盖读窗口
+
+此前 `npu_axi_mif_master` 在 `MIF_READ_ADDR/MIF_READ_DATA` 状态完全拒绝写请求，
+因此 Matrix/Complex 结果回写必须等待所有 DDR 读完成。新增一个独立的单写上下文：当
+读环未满且没有其他写上下文时，接受一个单拍写请求，AW/W 与当前读 burst 并行发出；
+B 响应暂存到共享响应口，读 R beat 始终优先返回，写响应在读队列排空后提交。读环满时
+仍拒绝写入，避免超过既有八个有序读槽；写上下文完成前也不接受新的读，保持请求/响应
+接口顺序不变。该路径只增加少量控制寄存器，不复制数据缓冲，也不改变 AXI 地址和 burst
+合同。
+
+新增回归场景在第一个读 burst 尚未返回 R beat 时发出写请求，检查 AW/W 已被接受、B
+响应可独立完成，随后验证九个有序读 burst 的数据顺序。远端 Verilator 5.048 结果为：
+
+```text
+TB_MIF_READ_LOOKAHEAD_PASS ar=9 ordered_r=16 write=1
+MIF_TELEMETRY ar=5 r_beats=8 active=24 inter_request_idle=1
+PASS: L1BUF and direct physical-address AXI MIF signature=0
+```
+
+SoC 集成 lint 也通过；原有读窗口满载保护和 L1 memory smoke 保持通过。该改动的收益
+只有在编译器安排“下一段权重读取”和“上一段结果写回”重叠时才能体现，后续应在 SoC
+DDR trace 中比较 `mif_inter_request_idle`、读写同时有效周期和 token 周期。

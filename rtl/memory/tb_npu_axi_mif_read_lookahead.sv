@@ -97,6 +97,7 @@ module tb_npu_axi_mif_read_lookahead;
   int unsigned w_accept_count;
   int unsigned write_rsp_count;
   logic write_phase;
+  logic overlap_phase;
 
   always #5 clk = ~clk;
 
@@ -205,6 +206,7 @@ module tb_npu_axi_mif_read_lookahead;
       aw_accept_count <= 0;
       w_accept_count <= 0;
       write_rsp_count <= 0;
+      overlap_phase <= 1'b0;
     end else begin
       if (axi_arvalid && axi_arready) begin
         if (axi_arid != 8'd0 || axi_arsize != 3'd3 ||
@@ -267,7 +269,7 @@ module tb_npu_axi_mif_read_lookahead;
       if (rsp_valid && rsp_ready) begin
         if (rsp_status != NPU_MEM_OK)
           $fatal(1, "unexpected MIF response status %0d", rsp_status);
-        if (!write_phase) begin
+        if (!write_phase && !overlap_phase) begin
           if (rsp_rdata !=
               64'h5100_0000_0000_0000 + 64'(read_rsp_count))
             $fatal(1, "read response order mismatch index=%0d data=%x",
@@ -316,6 +318,23 @@ module tb_npu_axi_mif_read_lookahead;
 
     issue_request(1'b0, FIRST_ADDR, FIRST_LEN, 64'd0, 8'd0);
     wait (ar_accept_count == 1);
+
+    /* A write accepted while the first read burst is outstanding must drive
+     * AW/W in parallel and return its B response without disturbing R order. */
+    overlap_phase = 1'b1;
+    issue_request(1'b1, 48'h0000_0000_1080, 8'd0,
+                  64'h0123_4567_89ab_cdef, 8'hff);
+    wait (aw_accept_count == 1 && w_accept_count == 1);
+    @(negedge clk);
+    axi_bvalid = 1'b1;
+    do @(posedge clk); while (!axi_bready);
+    @(negedge clk);
+    axi_bvalid = 1'b0;
+    wait (write_rsp_count == 1);
+    overlap_phase = 1'b0;
+    aw_accept_count = 0;
+    w_accept_count = 0;
+    write_rsp_count = 0;
     issue_request(1'b0, SECOND_ADDR, SECOND_LEN, 64'd0, 8'd0);
     wait (ar_accept_count == 2);
     issue_request(1'b0, THIRD_ADDR, THIRD_LEN, 64'd0, 8'd0);

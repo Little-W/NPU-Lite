@@ -96,6 +96,10 @@ module npu_axi_mif_master #(
   logic [READ_COUNT_W-1:0] read_count_q, read_issued_q;
   logic aw_done_q;
   logic w_done_q;
+  /* One write context may overlap the ordered read ring. */
+  logic write_active_q;
+  logic write_response_pending_q;
+  logic [2:0] write_response_status_q;
   logic [63:0] rsp_rdata_q;
   logic [2:0] rsp_status_q;
   logic [1:0] read_rsp_count_q;
@@ -156,17 +160,19 @@ module npu_axi_mif_master #(
     endcase
   endfunction
 
-  /* All reads use ID zero, so AXI returns these bursts in issue order.  The
-   * small ring retains accepted requests until their final R beat; up to eight
-   * long DDR bursts can therefore cover address/first-response latency.
-   * Writes remain exclusive with the ordered read window. */
+  /* All reads use ID zero, so AXI returns these bursts in issue order.  Keep
+   * one independent write context so write-back can overlap read data. */
+  wire mif_read_state = state_q == MIF_READ_ADDR || state_q == MIF_READ_DATA;
+  wire request_common_valid = request_addr_fits && request_range_valid &&
+    req_addr_i[2:0] == 3'd0;
+  wire request_burst_valid = {1'b0, req_addr_i[11:0]} +
+    ({5'd0, req_burst_len_i} << 3) + 13'd7 <= 13'd4095;
   assign req_ready_o = state_q == MIF_IDLE ||
-    ((state_q == MIF_READ_ADDR || state_q == MIF_READ_DATA) &&
+    (mif_read_state && !write_active_q && !write_response_pending_q &&
      read_count_q < READ_COUNT_W'(READ_OUTSTANDING) &&
-     !req_write_i && request_addr_fits &&
-     request_range_valid && req_addr_i[2:0] == 3'd0 &&
-     ({1'b0, req_addr_i[11:0]} + ({5'd0, req_burst_len_i} << 3) +
-      13'd7 <= 13'd4095));
+     request_common_valid &&
+     ((req_write_i && req_burst_len_i == 8'd0) ||
+      (!req_write_i && request_burst_valid)));
 
   /*
    * AXI R-channel fields first enter this two-entry register queue.  The
@@ -180,8 +186,10 @@ module npu_axi_mif_master #(
   assign read_rsp_pop = read_rsp_valid && rsp_ready_i;
   assign read_rsp_push = state_q == MIF_READ_DATA &&
     m_axi_rvalid_i && m_axi_rready_o;
-  assign read_req_accept = req_valid_i && req_ready_o &&
-    state_q != MIF_IDLE;
+  assign read_req_accept = req_valid_i && req_ready_o && mif_read_state &&
+    !req_write_i;
+  wire write_req_accept = req_valid_i && req_ready_o && mif_read_state &&
+    req_write_i;
   assign read_burst_complete = read_rsp_push &&
     read_beats_remaining_q == 9'd1;
   always_comb begin
@@ -191,9 +199,13 @@ module npu_axi_mif_master #(
     else
       incoming_read_status = axi_resp_status(m_axi_rresp_i);
   end
-  assign rsp_valid_o = read_rsp_valid || state_q == MIF_INTERNAL_RESP;
-  assign rsp_rdata_o = read_rsp_valid ? read_rsp_data0_q : rsp_rdata_q;
-  assign rsp_status_o = read_rsp_valid ? read_rsp_status0_q : rsp_status_q;
+  assign rsp_valid_o = read_rsp_valid || write_response_pending_q ||
+                       state_q == MIF_INTERNAL_RESP;
+  assign rsp_rdata_o = read_rsp_valid ? read_rsp_data0_q :
+                       write_response_pending_q ? 64'd0 : rsp_rdata_q;
+  assign rsp_status_o = read_rsp_valid ? read_rsp_status0_q :
+                        write_response_pending_q ? write_response_status_q :
+                        rsp_status_q;
 
   assign m_axi_awid_o    = '0;
   assign m_axi_awaddr_o  = axi_addr_q;
@@ -204,13 +216,16 @@ module npu_axi_mif_master #(
   assign m_axi_awcache_o = 4'b0011;
   assign m_axi_awprot_o  = 3'b000;
   assign m_axi_awqos_o   = 4'd0;
-  assign m_axi_awvalid_o = (state_q == MIF_WRITE_ISSUE) && !aw_done_q;
+  assign m_axi_awvalid_o = (state_q == MIF_WRITE_ISSUE || write_active_q) &&
+                           !aw_done_q;
 
   assign m_axi_wdata_o  = req_wdata_q;
   assign m_axi_wstrb_o  = req_wstrb_q;
   assign m_axi_wlast_o  = 1'b1;
-  assign m_axi_wvalid_o = (state_q == MIF_WRITE_ISSUE) && !w_done_q;
-  assign m_axi_bready_o = state_q == MIF_WRITE_RESP;
+  assign m_axi_wvalid_o = (state_q == MIF_WRITE_ISSUE || write_active_q) &&
+                          !w_done_q;
+  assign m_axi_bready_o = (state_q == MIF_WRITE_RESP) ||
+                          (write_active_q && aw_done_q && w_done_q);
 
   assign m_axi_arid_o    = '0;
   assign m_axi_araddr_o  = read_addr_q[read_issue_q];
@@ -246,7 +261,8 @@ module npu_axi_mif_master #(
   assign error_valid_o  = error_valid_q;
   assign error_addr_o   = error_addr_q;
   assign error_status_o = error_status_q;
-  assign mif_idle_o     = state_q == MIF_IDLE;
+  assign mif_idle_o     = state_q == MIF_IDLE && !write_active_q &&
+                          !write_response_pending_q;
 
 `ifdef NPU_MIF_TELEMETRY
   assign mif_telemetry_transaction_complete =
@@ -276,6 +292,9 @@ module npu_axi_mif_master #(
       end
       aw_done_q           <= 1'b0;
       w_done_q            <= 1'b0;
+      write_active_q      <= 1'b0;
+      write_response_pending_q <= 1'b0;
+      write_response_status_q <= NPU_MEM_OK;
       rsp_rdata_q         <= 64'd0;
       rsp_status_q        <= NPU_MEM_OK;
       read_rsp_count_q    <= 2'd0;
@@ -357,6 +376,45 @@ module npu_axi_mif_master #(
         error_valid_q <= 1'b0;
       end
 
+      /* The shared response port gives read beats priority.  Once the read
+       * queue drains, retire the overlapped write response before admitting a
+       * new request. */
+      if (write_response_pending_q && !read_rsp_valid && rsp_ready_i)
+        write_response_pending_q <= 1'b0;
+
+      /* Capture a write accepted during a read window and drive its AW/W
+       * channels independently of the read state machine. */
+      if (write_req_accept) begin
+        req_addr_q  <= req_addr_i;
+        req_wdata_q <= req_wdata_i;
+        req_wstrb_q <= req_wstrb_i;
+        axi_addr_q  <= req_addr_i[AXI_ADDR_W-1:0];
+        aw_done_q   <= 1'b0;
+        w_done_q    <= 1'b0;
+        write_active_q <= 1'b1;
+      end
+      if (write_active_q && mif_read_state) begin
+        if (aw_handshake)
+          aw_done_q <= 1'b1;
+        if (w_handshake)
+          w_done_q <= 1'b1;
+        if (m_axi_bvalid_i && m_axi_bready_o) begin
+          write_response_status_q <= m_axi_bid_i != '0
+            ? NPU_MEM_PROTOCOL : axi_resp_status(m_axi_bresp_i);
+          write_response_pending_q <= 1'b1;
+          write_active_q <= 1'b0;
+          aw_done_q <= 1'b0;
+          w_done_q <= 1'b0;
+          if ((m_axi_bid_i != '0 || m_axi_bresp_i != 2'b00) &&
+              (!error_valid_q || error_clear_i)) begin
+            error_valid_q <= 1'b1;
+            error_addr_q <= req_addr_q;
+            error_status_q <= m_axi_bid_i != '0
+              ? NPU_MEM_PROTOCOL : axi_resp_status(m_axi_bresp_i);
+          end
+        end
+      end
+
       unique case (state_q)
         MIF_IDLE: begin
           if (req_valid_i && req_ready_o) begin
@@ -379,6 +437,7 @@ module npu_axi_mif_master #(
               axi_addr_q <= req_addr_i[AXI_ADDR_W-1:0];
               aw_done_q  <= 1'b0;
               w_done_q   <= 1'b0;
+              write_active_q <= 1'b1;
               state_q    <= MIF_WRITE_ISSUE;
             end else begin
               read_addr_q[0] <= req_addr_i[AXI_ADDR_W-1:0];
@@ -500,7 +559,11 @@ module npu_axi_mif_master #(
             read_beats_remaining_q <= read_beats_q[read_issue_q];
           end
 
-          if (read_count_q == 0 && read_rsp_count_q == 1 && read_rsp_pop) begin
+          if (read_count_q == 0 && read_issued_q == 0 &&
+              read_beats_remaining_q == 0 && !write_active_q &&
+              !write_response_pending_q &&
+              (read_rsp_count_q == 0 ||
+               (read_rsp_count_q == 1 && read_rsp_pop))) begin
             state_q <= MIF_IDLE;
           end
         end
@@ -525,6 +588,7 @@ module npu_axi_mif_master #(
               rsp_status_q <= axi_resp_status(m_axi_bresp_i);
             end
             rsp_rdata_q <= 64'd0;
+            write_active_q <= 1'b0;
             state_q     <= MIF_INTERNAL_RESP;
           end
         end
