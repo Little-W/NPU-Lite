@@ -248,6 +248,28 @@ def validate_requested_context(package_details: dict[str, int], requested: int) 
     )
 
 
+def effective_context_capacity(
+    package_details: dict[str, int], requested: int, ready_position_count: int
+) -> int:
+    """Return the context capacity usable by the interactive session.
+
+    Q25FUL1 reports the number of position-specialized programs in its ready
+    line.  Q25FUL2 deliberately reports one reusable program even though its
+    KV ring covers the advertised capacity; treating that marker as a token
+    limit would make every reusable 32K package unusable from the terminal.
+    """
+
+    package_capacity = package_details["kv_capacity_tokens"]
+    if package_details.get("reusable_context", 0) != 0:
+        return min(requested, package_capacity)
+    return min(
+        requested,
+        package_details["position_count"],
+        package_capacity,
+        ready_position_count,
+    )
+
+
 @dataclass
 class ConversationState:
     """Track precisely which token IDs already have KV entries in the SoC."""
@@ -273,11 +295,47 @@ class ConversationState:
         if self.system_prompt:
             templated.append({"role": "system", "content": self.system_prompt})
         templated.extend(candidate)
-        full_ids = list(
-            tokenizer.apply_chat_template(
+        try:
+            encoded = tokenizer.apply_chat_template(
                 templated, tokenize=True, add_generation_prompt=True
             )
-        )
+        except ImportError as error:
+            # Transformers keeps the Qwen template in a Jinja dependency.  The
+            # SoC front-end only needs the no-tools ChatML subset, so retain a
+            # deterministic fallback for minimal deployment environments where
+            # installing jinja2 is undesirable.  Keep the exact separators and
+            # generation prompt used by tokenizer_config.json.
+            if "jinja" not in str(error).lower():
+                raise
+            chatml = []
+            if not templated or templated[0].get("role") != "system":
+                chatml.append(
+                    "<|im_start|>system\n"
+                    "You are Qwen, created by Alibaba Cloud. You are a helpful assistant."
+                    "<|im_end|>\n"
+                )
+            for message in templated:
+                role = message["role"]
+                if role not in ("system", "user", "assistant"):
+                    raise SocChatError(f"unsupported ChatML role: {role}")
+                chatml.append(
+                    f"<|im_start|>{role}\n{message['content']}<|im_end|>\n"
+                )
+            chatml.append("<|im_start|>assistant\n")
+            encoded = tokenizer.encode("".join(chatml), add_special_tokens=False)
+        # Recent Transformers returns a BatchEncoding by default, while older
+        # versions return the raw token-id list.  The UART protocol needs the
+        # input_ids vector in either case; iterating BatchEncoding itself
+        # yields the string key ``input_ids`` and used to crash the terminal
+        # before the first command was sent.
+        if hasattr(encoded, "get") and encoded.get("input_ids") is not None:
+            full_ids = list(encoded["input_ids"])
+        else:
+            full_ids = list(encoded)
+        if full_ids and isinstance(full_ids[0], (list, tuple)):
+            if len(full_ids) != 1:
+                raise SocChatError("chat template returned batched input_ids")
+            full_ids = list(full_ids[0])
         if full_ids[: len(self.processed_ids)] != self.processed_ids:
             raise SocChatError(
                 "tokenized history no longer matches the persistent SoC KV prefix; "
@@ -466,19 +524,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         )
         try:
             ready = _wait_ready(process, log)
-            if package_details.get("reusable_context", 0) != 0:
-                capacity = min(
-                    args.max_context_tokens,
-                    package_details["kv_capacity_tokens"],
-                    ready.get("position_count", args.max_context_tokens),
-                )
-            else:
-                capacity = min(
-                    args.max_context_tokens,
-                    package_positions,
-                    package_details["kv_capacity_tokens"],
-                    ready.get("position_count", args.max_context_tokens),
-                )
+            capacity = effective_context_capacity(
+                package_details,
+                args.max_context_tokens,
+                ready.get("position_count", args.max_context_tokens),
+            )
             print(
                 "Qwen2.5-0.5B-Instruct INT4 SoC 仿真对话终端已就绪"
                 "（DDR 时序模型、UART 输入输出、持久 KV 会话）。"

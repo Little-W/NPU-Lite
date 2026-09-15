@@ -12,6 +12,7 @@ from soc.tools.qwen25_soc_chat_frontend import (
     parse_integer_fields,
     inspect_q25ful1,
     inspect_q25ful1_details,
+    effective_context_capacity,
     turn_generation_limit,
     validate_requested_context,
 )
@@ -23,6 +24,26 @@ class _Tokenizer:
 
     def apply_chat_template(self, _messages, **_kwargs):
         return next(self.sequences)
+
+
+class _BatchTokenizer:
+    def __init__(self, sequences):
+        self.sequences = iter(sequences)
+
+    def apply_chat_template(self, _messages, **_kwargs):
+        return {"input_ids": next(self.sequences), "attention_mask": []}
+
+
+class _NoJinjaTokenizer:
+    def __init__(self):
+        self.text = None
+
+    def apply_chat_template(self, _messages, **_kwargs):
+        raise ImportError("apply_chat_template requires jinja2 to be installed.")
+
+    def encode(self, text, **_kwargs):
+        self.text = text
+        return [11, 22, 33]
 
 
 class ConversationStateTest(unittest.TestCase):
@@ -68,6 +89,22 @@ class ConversationStateTest(unittest.TestCase):
         state.finish_turn([40, 41], "answer")
         self.assertEqual(state.processed_ids, [1, 2, 3, 40])
         self.assertEqual(state.begin_turn(tokenizer, "second"), [41, 4, 5])
+
+    def test_batch_encoding_chat_template_uses_input_ids(self):
+        tokenizer = _BatchTokenizer([[1, 2, 3]])
+        state = ConversationState("system")
+        self.assertEqual(state.begin_turn(tokenizer, "first"), [1, 2, 3])
+
+    def test_chatml_fallback_without_jinja(self):
+        tokenizer = _NoJinjaTokenizer()
+        state = ConversationState("system")
+        self.assertEqual(state.begin_turn(tokenizer, "first"), [11, 22, 33])
+        self.assertEqual(
+            tokenizer.text,
+            "<|im_start|>system\nsystem<|im_end|>\n"
+            "<|im_start|>user\nfirst<|im_end|>\n"
+            "<|im_start|>assistant\n",
+        )
 
     def test_mismatched_persistent_prefix_fails_closed(self):
         tokenizer = _Tokenizer([[1, 2], [1, 9, 3]])
@@ -128,6 +165,22 @@ class ConversationStateTest(unittest.TestCase):
             self.assertEqual(details["context_patch_count"], 1)
             self.assertEqual(details["online_softmax_pv_count"], 1)
             validate_requested_context(details, 32768)
+
+    def test_reusable_capacity_ignores_single_ready_program_marker(self):
+        details = {
+            "position_count": 1,
+            "kv_capacity_tokens": 32768,
+            "reusable_context": 1,
+        }
+        self.assertEqual(effective_context_capacity(details, 32768, 1), 32768)
+
+    def test_position_specialized_capacity_obeys_ready_program_marker(self):
+        details = {
+            "position_count": 1024,
+            "kv_capacity_tokens": 32768,
+            "reusable_context": 0,
+        }
+        self.assertEqual(effective_context_capacity(details, 32768, 1024), 1024)
 
     def test_package_preflight_rejects_q25ful2_without_online_graph(self):
         with tempfile.TemporaryDirectory() as directory:

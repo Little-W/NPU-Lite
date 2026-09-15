@@ -5372,3 +5372,18 @@ INT8/INT16 元素会反复请求同一 beat。现为 A、B 各增加一个一项
 
 系统级 `make -C rtl system-test` 已同步更新 INT16 Scalar 的请求计数断言（28→20），并验证
 `TB_STATIC_PROGRAM`、INT16 结果、PLIC/LSC 任务状态和 AXI 读写检查均通过。
+
+### 2026-09-16：SoC ChatML 前端增加无 Jinja2 回退
+
+本机运行 `qwen25_soc_chat_frontend.py` 时，Transformers 的
+`apply_chat_template()` 因环境未安装 `jinja2` 在首个 prompt 前直接退出，导致 SoC
+交互终端无法发送任何 UART token。前端现在在该特定 ImportError 下按 Qwen2.5
+`tokenizer_config.json` 的无 tools 模板生成相同的 `<|im_start|>role`、`<|im_end|>` 和
+`assistant` generation prompt，并通过 tokenizer 的 `encode(..., add_special_tokens=False)`
+得到 token delta；有 Jinja2 时仍优先使用官方模板，其他 ImportError 继续抛出。新增单元测试
+覆盖回退文本和持久上下文容量逻辑。
+
+`python3 -m unittest soc.tools.test_qwen25_soc_chat_frontend` 通过（16 tests）。修复后 SoC
+交互冒烟已能进入 `SOC_QWEN25_CHAT_INPUT_READY` 并启动 NPU 程序；使用现有 reusable 包时
+随后暴露的是包与当前 RTL 的运行时契约问题（旧包返回 `PROGRAM_FAIL` 或无效 token），不再
+是前端依赖错误。该结果说明 UART/ChatML 启动链路已闭合，但不能据此宣称完整 SoC 对话验收。
