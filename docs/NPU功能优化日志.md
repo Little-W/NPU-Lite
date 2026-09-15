@@ -5297,3 +5297,9 @@ PLIC 顶层原先在 `S_AXI_WVALID` 到达时直接使用当前或上一拍的 A
 写 `INT_EN[12]`，拉高中断源后得到 `PLIC_SPLIT_PASS irq_valid=1`。Verilator lint 通过；剩余
 未使用 AXI 属性信号属于 PLIC 单拍寄存器接口既有告警，不影响功能。该改动与前述 RV64 trap
 完整上下文保存一起，闭合了 CPU→PLIC→CLINT→trap 的配置和返回路径。
+
+### 2026-09-15：PLIC 数据宽度显式收窄
+
+SoC AXI 数据总线为 64 bit，而 PLIC 寄存器实现为 32 bit；保持寄存器现在显式取低 32 bit
+数据和低 4 bit 写字节使能，读回则显式零扩展到 SoC 总线宽度。这样既符合 PLIC 地址空间的
+32-bit 寄存器定义，也消除了集成 lint 中新增的隐式截断/扩展告警。

@@ -250,8 +250,8 @@ module plic_top #(
             end
             if (plic_w_capture) begin
                 plic_w_hold_valid <= 1'b1;
-                plic_w_hold_data  <= S_AXI_WDATA;
-                plic_w_hold_strb  <= S_AXI_WSTRB;
+                plic_w_hold_data  <= S_AXI_WDATA[`PLIC_AXI_DATA_WIDTH-1:0];
+                plic_w_hold_strb  <= S_AXI_WSTRB[3:0];
             end
             if (plic_wen_wire) begin
                 plic_aw_hold_valid <= 1'b0;
@@ -284,7 +284,7 @@ module plic_top #(
         else if ((state_read == Rdata) && !axi_rvalid) plic_rdata_reg <= plic_rdata;
     end
 
-    assign S_AXI_RDATA = plic_rdata_reg;
+    assign S_AXI_RDATA = {{(C_S_AXI_DATA_WIDTH-`PLIC_AXI_DATA_WIDTH){1'b0}}, plic_rdata_reg};
 
     // === 实例化 plic（伪双端口） ===
     plic u_plic (
