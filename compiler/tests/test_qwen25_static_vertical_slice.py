@@ -10,6 +10,7 @@ from compiler.tvm_backend.qwen25_static_vertical_slice import (
     ATTENTION_CONTEXT_L1,
     ATTENTION_KV_HISTORY_L1,
     ATTENTION_PROBABILITY_PANEL_L1,
+    KV_RECORD_BYTES,
     LAYER0_OUTPUT_L1,
     K_PROJ_OUTPUT_L1,
     NORM_PARAMETER_BYTES,
@@ -459,6 +460,38 @@ class Qwen25StaticVerticalSliceTests(unittest.TestCase):
                 )
         compiled, image = npu_assembler.compile_document(document)
         self.assertEqual(len(image), len(compiled) * 16)
+
+    def test_long_layer_history_uses_windowed_kv_tensor(self) -> None:
+        documents = (
+            _minimal_q_projection(),
+            _minimal_kv_projection("k"),
+            _minimal_kv_projection("v"),
+            _minimal_o_projection(),
+        )
+        segments = [
+            {"weight_image": {"offset": index * 4096},
+             "parameter_image": {"offset": index * 1024}}
+            for index in range(len(documents))
+        ]
+        document = build_document(
+            *documents,
+            projection_segments=segments,
+            constants_parameter_bytes=4096,
+            position=1,
+            kv_capacity=32768,
+            kv_layer=1,
+        )
+        history = next(
+            operation for operation in document["operations"]
+            if operation["name"] == "full.layer0.attention.kv_history.copy"
+        )
+        self.assertEqual(
+            history["fields"]["common"]["src0"],
+            "full_kv_ring_ddr_history",
+        )
+        ring = document["tensors"]["full_kv_ring_ddr_history"]
+        self.assertEqual(ring["addr"], 0)
+        self.assertEqual(ring["kv_layer_offset"], 32768 * 2 * KV_RECORD_BYTES)
 
     def test_position_zero_executes_complete_layer_zero_ffn(self) -> None:
         documents = (

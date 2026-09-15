@@ -1908,19 +1908,39 @@ def build_document(
                     "long-context KV DMA requires the tiled MQR4 attention composer"
                 )
             _history_phase, history_ddr_offset, history_bytes = history_dma[0]
+            # A long-context layer-major KV ring can cross the 16 MiB AREF
+            # window.  Keep the short position-specialized form inline for
+            # compatibility, but expose larger offsets as a compiler-owned
+            # KV tensor so the full-token composer can reduce the address and
+            # emit the matching SET_KV_WINDOW barrier.  Leaving this as an
+            # absolute inline AREF makes 32K exports fail before assembly.
+            history_source: Any
+            if history_ddr_offset >= GADDR_WINDOW_BYTES:
+                history_ring_name = "full_kv_ring_ddr_history"
+                tensors[history_ring_name] = {
+                    "addr": history_ddr_offset % GADDR_WINDOW_BYTES,
+                    "space": "ddr",
+                    "base_select": "output",
+                    "dtype": "int8",
+                    "region_bytes": history_bytes,
+                    "kv_layer_offset": history_ddr_offset,
+                }
+                history_source = history_ring_name
+            else:
+                history_source = {
+                    "addr": history_ddr_offset,
+                    "space": "ddr",
+                    "base_select": "output",
+                    "dtype": "int8",
+                    "region_bytes": history_bytes,
+                }
             append(
                 "full.layer0.attention.kv_history.copy",
                 "dma",
                 "COPY_1D",
                 {
                     "common": {
-                        "src0": {
-                            "addr": history_ddr_offset,
-                            "space": "ddr",
-                            "base_select": "output",
-                            "dtype": "int8",
-                            "region_bytes": history_bytes,
-                        },
+                        "src0": history_source,
                         "dst": {
                             "addr": ATTENTION_KV_HISTORY_L1,
                             "space": "l1", "dtype": "int8",

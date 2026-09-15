@@ -62,3 +62,27 @@ timing 和 1.9 token/s；必须采用 INT8 KV、KV 分页/压缩复用，或提�
 
 当前不能宣称 32K 三轮语义和 1.9 token/s 已验收；Q25FUL2 结构包的单 token 输出仍是
 结构验证值，语义正确性需使用已通过精度门禁的完整包复测。
+
+## 32K KV 地址窗口修复
+
+在重新导出非 reusable 的 32K position-0 包时，编译器原先把第 1 层以后的 KV 历史
+直接写成内联绝对 DDR AREF。第 1 层历史地址为 `0x1000000`，超过 24 位可重定位区域
+偏移，导致 `qwen25-cmodel-static-position0` 在汇编前失败：
+
+```text
+operations[2847].fields.dma.src0.addr: relocatable DDR AREF uses a 24-bit region offset
+```
+
+现已将长地址转换为编译器管理的 `full_kv_ring_ddr_history` tensor，保留
+`kv_layer_offset` 元数据并把窗口内偏移交给 AREF 映射器；编译器自动插入对应的
+`SET_KV_WINDOW`，短地址仍保持原有内联形式。这样没有改变 KV 布局或计算语义，只修复了
+32K 包的地址可表达性。
+
+验证结果：`test_qwen25_static_vertical_slice.py` 的 16 项测试通过；position-0 包成功
+导出，包含 73,483 条指令、24 个 KV window、48 次 window switch，`kv_capacity_tokens`
+为 32,768。当前 CModel 对该包完成结构性单 token 执行，输出 token 为 534，总周期
+36,520,470，DDR 读 264,064,064 B，DMA active 34,404,352 周期，Matrix MAC active
+16,623,416 周期，Complex active 1,757,877 周期。
+
+这项修复解决的是长上下文导出/地址编码阻断，不代表语义对话验收，也没有改变 32K
+INT16 KV 的带宽上限；后续仍需在合法窗口包上验证 KV 压缩和流式调度收益。
