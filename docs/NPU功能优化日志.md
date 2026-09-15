@@ -5397,3 +5397,7 @@ Verilator 会为多个 `always_ff/always_comb` 分支报告 `WIDTHEXPAND`。现�
 `963764` 周期、`accepted=12, dispatched=12, done=12`、L1 `wait=0`。该修正消除了
 MQR4 列比较相关告警；SoC 级构建中 Alkaid 互连和少数 MQR4 地址/计数赋值的既有宽度告警
 仍需后续按信号语义逐项收敛。
+
+随后将 MQR4 的输出进度、地址增量和 beat 计数表达式也统一为显式 20/32/64-bit 宽度，
+避免为消除比较告警而引入隐式截断。矩阵流回归再次通过，功能和 `963764` 周期窗口保持不变；
+SoC chat 重建仍成功，剩余告警仅来自未修改的 Alkaid CPU/互连及测试台连接。
