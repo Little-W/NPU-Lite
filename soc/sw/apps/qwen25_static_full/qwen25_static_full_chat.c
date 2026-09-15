@@ -49,6 +49,16 @@ typedef struct {
 static qwen25_device_t device;
 static int qwen25_errno;
 
+/* The trap entry calls this application hook for machine-external IRQs.  The
+ * NPU platform layer reads IRQ_STATUS, acknowledges the device and advances
+ * the wait ticket; leaving the weak BSP handler in place would make launch
+ * wait in WFI forever after the first program completion. */
+void machine_external_interrupt_handler(void)
+{
+    (void)npu_soc_npu_irq_dispatch(&device.soc,
+                                   NPU_SOC_MACHINE_EXTERNAL_CAUSE);
+}
+
 void *memset(void *destination, int value, size_t bytes)
 {
     uint8_t *output = (uint8_t *)destination;
@@ -246,7 +256,17 @@ static uint32_t configure_session(
     addresses.gaddr_bases[2] = package_physical + offsets[2];
     addresses.gaddr_bases[3] = package_physical + offsets[3];
     addresses.gaddr_bases[4] = package_physical + offsets[4];
-    addresses.gaddr_bases[5] = package_physical + offsets[5];
+    /* Q25FUL1 calls selector 5 ``tokenizer`` because its parameter image is
+     * placed there.  Q25FUL2 keeps that header field for ABI compatibility,
+     * but roots the 16 MiB-windowed selector at ``constants``.  Immutable
+     * MQR4 profiles/states and the KV ring then share one SET_KV_WINDOW
+     * address space; the compiler accounts for the tokenizer gap before the
+     * ring instead of accidentally reading the zero-filled KV artifact as a
+     * parameter record. */
+    addresses.gaddr_bases[5] =
+        package->magic == QWEN25_FULL_REUSABLE_PACKAGE_MAGIC
+            ? package_physical + offsets[3]
+            : package_physical + offsets[5];
     for (index = 1u; index <= 5u; ++index) {
         uint64_t stop;
         if (index == 1u) stop = offsets[2];
@@ -257,6 +277,12 @@ static uint32_t configure_session(
         uint64_t span;
         if (stop <= offsets[index]) return 1u;
         span = stop - offsets[index];
+        if (package->magic == QWEN25_FULL_REUSABLE_PACKAGE_MAGIC && index == 5u) {
+            /* Selector 5 is rooted at constants for Q25FUL2.  Its region
+             * guard covers the immutable constants through the end of the
+             * shared KV artifact; individual AREFs remain window-relative. */
+            span = package->total_bytes - offsets[3];
+        }
         /* AREF28 carries a 24-bit offset.  Weight/KV SET_WINDOW commands
          * advance the effective base between 16 MiB windows, while indexed
          * DMA operations (notably embedding gather) may legally reach beyond

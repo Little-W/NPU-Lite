@@ -5184,3 +5184,16 @@ Python reusable-context/assembler 回归均通过；新包
 Q25FUL2 KV 容量为 32768、上下文 patch 86064、online Softmax/PV 86352。6M 周期 SoC 预检
 已越过原命令 265 且无 `BAD_DESC`，但尚未完成首 token，长跑日志为
 `.work/logs/qwen25_soc_first_token_32k_fix_long_20260915.log`。
+
+### 2026-09-15：SoC NPU 外部中断接入应用 trap hook
+
+32K 首 token 在参数 DMA 修复后不再报错，但 RV64 CPU 停在 `WFI`，程序计数器保持在
+`0x800014e8`，最后一个完成任务后没有继续提交下一段命令。检查发现平台已经使能 PLIC
+source 12 和 machine-external IE，却仍使用 BSP 的弱符号
+`machine_external_interrupt_handler()`；该默认处理函数只打印信息，没有调用
+`npu_soc_npu_irq_dispatch()`，因此 `npu_irq_sequence` 永不递增，`launch_and_wait()` 永久等待。
+
+现将 machine-external mcause 常量公开在 `npu_soc_platform.h`，并在
+`qwen25_static_full_chat.c` 提供应用级 trap hook，统一由平台层读取 `IRQ_STATUS`、清除设备
+中断并更新等待 ticket。这样 CPU 不再轮询大段 MMIO，NPU 程序完成中断可驱动后续命令提交；
+该改动只影响 SoC 软件路径，不改变 Q25FUL2 命令 ABI。

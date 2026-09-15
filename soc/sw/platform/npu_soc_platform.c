@@ -26,9 +26,6 @@ enum {
     NPU_SOC_MIE_MEIE = 1u << 11
 };
 
-#define NPU_SOC_MACHINE_EXTERNAL_CAUSE \
-    (UINT64_C(1) << 63u | UINT64_C(11))
-
 static inline void npu_soc_fence(void)
 {
     __asm__ volatile ("fence rw, rw" ::: "memory");
