@@ -1,0 +1,64 @@
+# SoC 吞吐木桶效应分析
+
+日期：2026-09-16
+
+## 测量基线
+
+数据来自带 DDR timing 的 Qwen2.5 Q25FUL2 position-0 完整 token 日志
+`.work/logs/qwen25_soc_v41_weight_ring3_ddr_position0_20260914.log`。时钟按 100 MHz
+换算，token 边界为 `SOC_QWEN25_FULL_PHASE_COUNTERS` 的完整 decode 区间。
+
+| 项目 | 周期/数值 | 占完整 token |
+| --- | ---: | ---: |
+| 总周期 | 51,874,655 | 100% |
+| MIF active | 35,523,420 | 68.48% |
+| MIF inter-request idle | 16,179,309 | 31.19% |
+| DMA active | 44,429,541 | 85.65% |
+| Matrix active | 38,858,176 | 74.91% |
+| Complex active | 5,010,058 | 9.66% |
+| DMA/Matrix overlap | 34,278,172 | 66.08% |
+| Matrix PE slots | 26,834,944 / 27,157,504 | 98.8122% |
+| DDR read payload | 265,535,632 B | — |
+| 计算结果 | 1.9277 token/s | — |
+
+DDR payload 的有效速率约 511.9 MB/s；MIF active 窗口内的读数据占比约 93.44%。因此
+“计算单元不足”不是当前短板：PE 利用率已经高于 95%，增加 PE 只会增加等待 DDR 的时间。
+Complex 也不是主短板，当前主要空档来自 DMA 请求受程序取指依赖、突发边界和 Matrix
+阶段尾部共同造成的 inter-request idle。
+
+## 已落地的调度改动
+
+提交 `3b0b2c5` 为数据侧 MIF arbiter 增加参数
+`DMA_WINDOW_WHILE_CLIENT1_WAITS`，默认仍为 2；SoC 数据 DMA 实例设为 4，描述符实例不变。
+它允许 AXI master 的读环在程序取指有请求时保留四个 DMA 读突发，保持响应顺序和地址
+契约不变。RTL 的 `matrix-stream-test` 与 `system-test` 均通过。
+
+同一包的 SoC 单 token 对比：
+
+| 指标 | 窗口 2 | 窗口 4 | 变化 |
+| --- | ---: | ---: | ---: |
+| NPU program cycles | 152,474 | 141,906 | -6.93% |
+| SoC wall cycles | 182,604 | 172,335 | -5.62% |
+| DDR read bytes | 695,240 | 695,240 | 不变 |
+| Matrix PE slots | 37,632 / 37,632 | 37,632 / 37,632 | 不变 |
+
+这项改动改善了争用等待，但并未改变 DDR 流量；完整 position-0 长 token 仍需要重新跑
+才能确认收益能否保持。
+
+## 仍存在的硬约束
+
+32K 历史下当前 INT16 KV 方案的单 token 流量约为 666.6 MB（KV 402.7 MB、权重约
+247.0 MB、其他读写约 16.9 MB）。100 MHz、64 bit 总线的理论上限为 800 MB/s，按 90%
+有效带宽只有约 720 MB/s，对应上限约 1.08 token/s。因此仅靠调度不能同时满足 32K、DDR
+timing 和 1.9 token/s；必须采用 INT8 KV、KV 分页/压缩复用，或提高实际 DDR 吞吐。
+
+短期验证顺序：
+
+1. 用 window=4 重跑 position 0 与 1K/4K history，确认程序取指没有 starvation。
+2. 统计每个 DMA gap 是否有可合法提前的生产者；只对无地址冲突且不跨 event lifetime 的
+   依赖前移，不扩大 Matrix/Complex 数据契约。
+3. 将 32K KV 改为 INT8 或分块压缩后重新计算带宽预算，再决定是否需要继续增加 DMA
+   outstanding 数量。
+
+当前不能宣称 32K 三轮语义和 1.9 token/s 已验收；Q25FUL2 结构包的单 token 输出仍是
+结构验证值，语义正确性需使用已通过精度门禁的完整包复测。
