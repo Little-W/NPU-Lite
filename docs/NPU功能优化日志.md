@@ -5257,8 +5257,7 @@ Q25FUL1 的标量接口默认值 `0x17fc0`。裸机因此读取了旧槽位中�
 同时直接用完整 `mcause` 左移索引向量表，会把中断标志位带入地址计算。NPU 专用
 `npu_smoke_startup.S` 不经过该入口，但普通 SoC/RTOS 启动路径仍会受影响。
 
-现将 trap frame 按 `__riscv_xlen` 选择 `sd/ld` 或 `sw/lw`，RV64 使用 16 字节对齐的 144 字节
-帧；中断位检查改为 bit63（RV32 保留 bit31），向量索引先掩码 `mcause[6:0]`。同时保留
+现将 trap frame 按 `__riscv_xlen` 选择 `sd/ld` 或 `sw/lw`，RV64 使用 256 字节、RV32 使用 128 字节的完整寄存器帧；中断位检查改为 bit63（RV32 保留 bit31），向量索引先掩码 `mcause[6:0]`。同时保留
 32 位构建兼容的指针加载指令。交叉编译验证：
 
 ```text
@@ -5272,3 +5271,17 @@ riscv64-unknown-elf-gcc -march=rv32im_zicsr ... -c trap_entry.S  -> PASS
 通用 BSP 的弱符号 `machine_external_interrupt_handler()` 也改为调用 `plic_dispatch()`。
 因此普通应用无需各自重复实现外部中断分派；需要读取设备粘滞状态并快速确认完成的应用仍可
 提供同名强符号覆盖（Qwen SoC 路径即采用该方式）。RV64 交叉编译通过。
+
+### 2026-09-15：完整保存 CPU 陷阱上下文并保护非法 cause
+
+上一版通用 trap entry 虽已修正 RV64 的 `mcause[63]`，但仍只保存 `x1/x5-x7/x10-x17/x28-x31`。
+PLIC 外部中断进入 C 处理函数后会使用其它 caller/callee-saved 寄存器，返回时可能破坏被打断的
+CPU 上下文，长对话中表现为偶发跳转或状态损坏。现将陷阱帧改为按 XLEN 保存 `x1..x31` 和
+`mepc`：RV64 使用 256 字节、RV32 使用 128 字节；`sp` 原值在释放帧后从 slot 2 恢复，避免把
+陷阱帧指针误当作任务栈指针。向量分派在掩码 cause 后增加 0..26 边界检查，未知异常进入既有
+`handle_exception_unknown`，不会越界跳入向量表。
+
+RV64/RV32 交叉汇编均通过（`-march=rv64im_zicsr_zba_zbb_zbs_zbc` 与对应 RV32 配置），生成的
+指令分别使用 `sd/ld`、`sw/lw`，且 RV64 仍以 `srli ...,0x3f` 识别 machine-external interrupt。
+该修正只增加通用中断入口的保存开销，不改变 PLIC 寄存器和 NPU 中断 ABI；它保证普通 CPU 应用在
+PLIC 中断返回后继续执行原上下文。

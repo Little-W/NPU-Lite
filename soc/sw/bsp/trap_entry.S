@@ -7,15 +7,20 @@
 #define LOAD ld
 #define LOAD_PTR lwu
 #define MCAUSE_INTERRUPT_SHIFT 63
-#define TRAP_FRAME_BYTES 144
+#define TRAP_FRAME_BYTES 256
+#define TRAP_SLOT_BYTES 8
 #else
 #define REGBYTES 4
 #define STORE sw
 #define LOAD lw
 #define LOAD_PTR lw
 #define MCAUSE_INTERRUPT_SHIFT 31
-#define TRAP_FRAME_BYTES 80
+#define TRAP_FRAME_BYTES 128
+#define TRAP_SLOT_BYTES 4
 #endif
+
+/* Keep vector-table indexes bounded; entries 0..26 are defined below. */
+#define VECTOR_TABLE_ENTRIES 27
 
     .section .text.vector
     .align   2
@@ -167,59 +172,89 @@ illegal_instruction_msg:
     /*       异常和中断总入口 */
 trap_entry:
     addi     sp, sp, -TRAP_FRAME_BYTES
-    STORE    x1, 0*REGBYTES(sp)
-    STORE    x5, 1*REGBYTES(sp)
-    STORE    x6, 2*REGBYTES(sp)
-    STORE    x7, 3*REGBYTES(sp)
-    STORE    x10, 4*REGBYTES(sp)
-    STORE    x11, 5*REGBYTES(sp)
-    STORE    x12, 6*REGBYTES(sp)
-    STORE    x13, 7*REGBYTES(sp)
-    STORE    x14, 8*REGBYTES(sp)
-    STORE    x15, 9*REGBYTES(sp)
-    STORE    x16, 10*REGBYTES(sp)
-    STORE    x17, 11*REGBYTES(sp)
-    STORE    x28, 12*REGBYTES(sp)
-    STORE    x29, 13*REGBYTES(sp)
-    STORE    x30, 14*REGBYTES(sp)
-    STORE    x31, 15*REGBYTES(sp)
-    /*       保存异常(中断)返回地址 */
+    /* Save every GPR except x0.  x2 is restored after releasing the frame,
+     * because sp is the live frame pointer while the handler executes. */
+    STORE    x1,  1*TRAP_SLOT_BYTES(sp)
+    STORE    x2,  2*TRAP_SLOT_BYTES(sp)
+    STORE    x3,  3*TRAP_SLOT_BYTES(sp)
+    STORE    x4,  4*TRAP_SLOT_BYTES(sp)
+    STORE    x5,  5*TRAP_SLOT_BYTES(sp)
+    STORE    x6,  6*TRAP_SLOT_BYTES(sp)
+    STORE    x7,  7*TRAP_SLOT_BYTES(sp)
+    STORE    x8,  8*TRAP_SLOT_BYTES(sp)
+    STORE    x9,  9*TRAP_SLOT_BYTES(sp)
+    STORE    x10, 10*TRAP_SLOT_BYTES(sp)
+    STORE    x11, 11*TRAP_SLOT_BYTES(sp)
+    STORE    x12, 12*TRAP_SLOT_BYTES(sp)
+    STORE    x13, 13*TRAP_SLOT_BYTES(sp)
+    STORE    x14, 14*TRAP_SLOT_BYTES(sp)
+    STORE    x15, 15*TRAP_SLOT_BYTES(sp)
+    STORE    x16, 16*TRAP_SLOT_BYTES(sp)
+    STORE    x17, 17*TRAP_SLOT_BYTES(sp)
+    STORE    x18, 18*TRAP_SLOT_BYTES(sp)
+    STORE    x19, 19*TRAP_SLOT_BYTES(sp)
+    STORE    x20, 20*TRAP_SLOT_BYTES(sp)
+    STORE    x21, 21*TRAP_SLOT_BYTES(sp)
+    STORE    x22, 22*TRAP_SLOT_BYTES(sp)
+    STORE    x23, 23*TRAP_SLOT_BYTES(sp)
+    STORE    x24, 24*TRAP_SLOT_BYTES(sp)
+    STORE    x25, 25*TRAP_SLOT_BYTES(sp)
+    STORE    x26, 26*TRAP_SLOT_BYTES(sp)
+    STORE    x27, 27*TRAP_SLOT_BYTES(sp)
+    STORE    x28, 28*TRAP_SLOT_BYTES(sp)
+    STORE    x29, 29*TRAP_SLOT_BYTES(sp)
+    STORE    x30, 30*TRAP_SLOT_BYTES(sp)
+    STORE    x31, 31*TRAP_SLOT_BYTES(sp)
+    /* Save the interrupted PC in slot zero. */
     csrr     x10, mepc
-    STORE    x10, 16*REGBYTES(sp)
+    STORE    x10, 0*TRAP_SLOT_BYTES(sp)
 
-    /*       读取异常(中断)号 */
+    /* Read and dispatch the exception/interrupt cause. */
     csrr     a1, mcause
-    /* Vector-table index is the low exception-code field.  Do not use the
-     * interrupt bit as part of the address on RV64. */
     andi     a1, a1, 0x7f
+    li       t0, VECTOR_TABLE_ENTRIES
+    bgeu     a1, t0, handle_exception_unknown
     slli     a1, a1, 2
     la       a0, vector_table
     add      a1, a0, a1
-    /*       读取异常(中断)处理函数地址 */
     LOAD_PTR a1, 0(a1)
-    /*       跳转到异常(中断)处理函数 */
     jalr     ra, 0(a1)
 
-    /*       恢复异常(中断)返回地址 */
-    LOAD     x10, 16*REGBYTES(sp)
+    /* Restore the interrupted PC and all GPRs. */
+    LOAD     x10, 0*TRAP_SLOT_BYTES(sp)
     csrw     mepc, x10
-    LOAD     x1, 0*REGBYTES(sp)
-    LOAD     x5, 1*REGBYTES(sp)
-    LOAD     x6, 2*REGBYTES(sp)
-    LOAD     x7, 3*REGBYTES(sp)
-    LOAD     x10, 4*REGBYTES(sp)
-    LOAD     x11, 5*REGBYTES(sp)
-    LOAD     x12, 6*REGBYTES(sp)
-    LOAD     x13, 7*REGBYTES(sp)
-    LOAD     x14, 8*REGBYTES(sp)
-    LOAD     x15, 9*REGBYTES(sp)
-    LOAD     x16, 10*REGBYTES(sp)
-    LOAD     x17, 11*REGBYTES(sp)
-    LOAD     x28, 12*REGBYTES(sp)
-    LOAD     x29, 13*REGBYTES(sp)
-    LOAD     x30, 14*REGBYTES(sp)
-    LOAD     x31, 15*REGBYTES(sp)
+    LOAD     x1,  1*TRAP_SLOT_BYTES(sp)
+    LOAD     x3,  3*TRAP_SLOT_BYTES(sp)
+    LOAD     x4,  4*TRAP_SLOT_BYTES(sp)
+    LOAD     x5,  5*TRAP_SLOT_BYTES(sp)
+    LOAD     x6,  6*TRAP_SLOT_BYTES(sp)
+    LOAD     x7,  7*TRAP_SLOT_BYTES(sp)
+    LOAD     x8,  8*TRAP_SLOT_BYTES(sp)
+    LOAD     x9,  9*TRAP_SLOT_BYTES(sp)
+    LOAD     x10, 10*TRAP_SLOT_BYTES(sp)
+    LOAD     x11, 11*TRAP_SLOT_BYTES(sp)
+    LOAD     x12, 12*TRAP_SLOT_BYTES(sp)
+    LOAD     x13, 13*TRAP_SLOT_BYTES(sp)
+    LOAD     x14, 14*TRAP_SLOT_BYTES(sp)
+    LOAD     x15, 15*TRAP_SLOT_BYTES(sp)
+    LOAD     x16, 16*TRAP_SLOT_BYTES(sp)
+    LOAD     x17, 17*TRAP_SLOT_BYTES(sp)
+    LOAD     x18, 18*TRAP_SLOT_BYTES(sp)
+    LOAD     x19, 19*TRAP_SLOT_BYTES(sp)
+    LOAD     x20, 20*TRAP_SLOT_BYTES(sp)
+    LOAD     x21, 21*TRAP_SLOT_BYTES(sp)
+    LOAD     x22, 22*TRAP_SLOT_BYTES(sp)
+    LOAD     x23, 23*TRAP_SLOT_BYTES(sp)
+    LOAD     x24, 24*TRAP_SLOT_BYTES(sp)
+    LOAD     x25, 25*TRAP_SLOT_BYTES(sp)
+    LOAD     x26, 26*TRAP_SLOT_BYTES(sp)
+    LOAD     x27, 27*TRAP_SLOT_BYTES(sp)
+    LOAD     x28, 28*TRAP_SLOT_BYTES(sp)
+    LOAD     x29, 29*TRAP_SLOT_BYTES(sp)
+    LOAD     x30, 30*TRAP_SLOT_BYTES(sp)
+    LOAD     x31, 31*TRAP_SLOT_BYTES(sp)
     addi     sp, sp, TRAP_FRAME_BYTES
+    LOAD     x2, -(TRAP_FRAME_BYTES-2*TRAP_SLOT_BYTES)(sp)
     mret
 
 #ifdef SIMULATION
