@@ -86,3 +86,24 @@ operations[2847].fields.dma.src0.addr: relocatable DDR AREF uses a 24-bit region
 
 这项修复解决的是长上下文导出/地址编码阻断，不代表语义对话验收，也没有改变 32K
 INT16 KV 的带宽上限；后续仍需在合法窗口包上验证 KV 压缩和流式调度收益。
+
+## 当前 Q25FUL2 SoC 单 token 实测
+
+使用提交后的 RTL、数据侧 window=4、DDR timing 模型和
+`qwen25_static_full_q25ful2_32k/qwen25_static_full_q25ful2.bin`，交互终端输入一个
+token 后完成一个可复用 position program。turn 区间的实测结果为：
+
+| 指标 | 实测值 |
+| --- | ---: |
+| turn wall cycles | 172,335 |
+| NPU program cycles | 141,906 |
+| DDR read payload | 695,240 B |
+| DMA active | 138,378 cycles |
+| Matrix active | 94,860 cycles |
+| DMA/Matrix overlap | 76,293 cycles |
+| Matrix PE slots | 37,632 / 37,632（100%） |
+| MIF active / inter-request idle | 95,696 / 64,306 cycles |
+
+日志为 `.work/logs/qwen25_soc_q25ful2_one_token_window4_20260916.log`。按 100 MHz
+折算，单 token 的硬件时间约 1.723 ms；该数值只反映当前结构包的 position program，
+包返回 token `0`，因此不能作为 Qwen 语义或长上下文精度结果。
