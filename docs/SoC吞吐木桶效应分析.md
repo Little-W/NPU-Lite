@@ -201,3 +201,50 @@ layer-0 program cycles 从 `3,635,909` 降为 `3,629,365`，layer-1 累计从 `7
 （`expected=4276355065 actual=4196995067`），所以这项改动不能宣称完整功能或性能通过。
 它同时说明通用 NORM 的 source 重读只是次要短板；后续应优先把 NORM 的浮点逐元素序列化
 替换为与包 ABI 一致的流水实现，并继续从 DMA 权重/KV 生命周期减少 DDR 流量。
+
+## position-0 数值 SoC 遥测：真正的木桶短板（2026-09-16）
+
+在通用 NORM 源缓存修正后，使用同一 `qwen25_static_numeric_position0.bin`、DDR timing
+模型和 `NPU_SOC_PROGRESS_CYCLES=1000000` 重新运行。仿真在 layer-2 的既有量化检查点停止，
+因此下表是停止前 8,000,000 个周期的活动计数，不代表完整 token 已完成：
+
+| 指标 | 周期/计数 | 归一化结果 |
+| --- | ---: | ---: |
+| Complex 总活动 | 2,967,799 | 37.1% |
+| 其中通用 NORM | 2,164,675 | 27.1% |
+| DMA 活动 | 2,951,887 | 36.9% |
+| Matrix 活动 | 1,854,537 | 23.2% |
+| Matrix PE 槽位 | 3,770,368 / 3,797,248 | **99.29%** |
+| NPU 任一单元活动 | 7,698,481 / 8,000,000 | 96.23% |
+| MIF active | 2,264,651 | 28.31% |
+| MIF inter-request idle | 5,688,868 | 71.11% |
+| DMA/Matrix overlap | 75,742 | 0.95% |
+| MIF AR stall/backpressure | 0 / 0 | 无 DDR 回压 |
+
+MIF 利用率按
+
+$$
+U_mathrm{MIF}=\frac{C_mathrm{active}}
+ {C_mathrm{active}+C_mathrm{inter\text{-}request\ idle}}
+$$
+
+计算为约 **28.5%**（只计 active 与 inter-request idle）。因此当前瓶颈不是 DDR 控制器的
+读延迟或 Matrix MAC 数量：PE 已接近满载，`mif_ar_stall=0`，而大量时间消耗在请求之间的
+软件/调度空档以及通用 NORM 的标量浮点序列。`dma_matrix_overlap_cycles` 仅占总周期约
+0.95%，说明 DMA 与 Matrix 尚未形成持续的生产者/消费者流水。
+
+后续优化按影响排序：
+
+1. 将通用 NORM 的 12 步元数据/元素流程改为与现有 ABI 对齐的多 lane 流水，或把可证明的
+   per-token 参数提前装入小 RAM，目标是消除约 2.16M 周期的串行空档；不能直接复用
+   `RMS_A8` 专用路径而跳过 NORM 语义检查。
+2. 编译器为下一块权重和 KV 建立显式事件依赖，允许 DMA 在当前 Matrix/Complex 运算期间
+   发起；只有源写入完成、目标缓冲未被消费者使用时才撤销 `ordered`，避免无依赖并发造成
+   L1 覆写。目标是把 DMA/Matrix overlap 从 0.95% 提升到可观测的连续区间。
+3. 重新测量 `mif_inter_request_idle` 和 PE 槽位后，再决定是否需要增加 DMA outstanding；
+   当前无 AR stall，继续扩大 DDR 队列不会解决这个短板。
+
+本轮遥测日志为
+`.work/logs/qwen25_soc_numeric_position0_ddr_norm_cache_telemetry_20260916.log`；layer-0、
+layer-1 仍通过，layer-2 仍为 `expected=4276355065 actual=4196995067`。因此目前尚未达到
+1.9/2 token/s 或完整 32K 对话验收，后续性能数字必须基于先修复该功能检查点后的完整 token。
