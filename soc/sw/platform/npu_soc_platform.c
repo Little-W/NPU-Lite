@@ -377,6 +377,7 @@ int npu_soc_npu_irq_wait_program(npu_soc_platform_t *platform,
                                  npu_drv_program_status_t *status)
 {
     uint32_t fallback_poll_count = 0u;
+    uint32_t idle_equal_samples = 0u;
     if (platform == (npu_soc_platform_t *)0 ||
         platform->irq_driver == (npu_driver_t *)0 ||
         status == (npu_drv_program_status_t *)0) {
@@ -411,11 +412,17 @@ int npu_soc_npu_irq_wait_program(npu_soc_platform_t *platform,
          * that level-safe condition for both IRQ and sparse-poll paths; the
          * busy bit is intentionally not required because it is observed stale
          * on some SoC register bridges. */
+        if (status->completed_count == status->submitted_count) {
+            if (idle_equal_samples != UINT32_MAX) {
+                idle_equal_samples++;
+            }
+        } else {
+            idle_equal_samples = 0u;
+        }
         if (status->done != 0u ||
             (status->submitted_count != platform->npu_program_submitted_baseline &&
              status->completed_count == status->submitted_count) ||
-            (status->busy == 0u &&
-             status->completed_count == status->submitted_count)) {
+            idle_equal_samples >= 256u) {
             if (status->error != 0u ||
                 (causes & (NPU_DRV_IRQ_EXCEPTION | NPU_DRV_IRQ_ERROR)) != 0u) {
                 return NPU_DRV_EDEVICE;

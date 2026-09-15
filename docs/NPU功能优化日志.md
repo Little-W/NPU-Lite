@@ -5321,8 +5321,9 @@ RV64 CPU 的字节/半字/字存储会依据地址低位把 `WSTRB` 放到 64-bi
 
 SoC 平台的 NPU 完成中断是粘滞状态，而 `PROGRAM_STATUS.DONE` 在中断应答后可能已经回落。
 `npu_soc_npu_irq_wait_program()` 现同时检查单调递增的 `submitted_count/completed_count`；
-当两者相等且设备空闲时，即使完成脉冲或外部中断电平丢失，也能结束本次等待，避免程序停在
-`WFI`。该条件保留异常状态检查，不改变 NPU 中断寄存器 ABI。
+正常程序在提交计数变化且两者相等时立即结束。对于没有新增提交计数的空程序，则要求计数器
+相等连续采样 256 次后结束，避免寄存器桥在启动瞬间返回旧的空闲值而提前返回。该条件保留
+异常状态检查，不改变 NPU 中断寄存器 ABI。
 
 远端使用修正版软件重新构建并通过 `sim-smoke`：`SOC_NPU_AOT_PASS`、`SOC_NPU_SMOKE_PASS`，
 验证 CPU→PLIC→NPU 中断链路。带 DDR 时序模型的 32K 上下文交互回归已在后台启动，日志为
