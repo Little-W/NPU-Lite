@@ -186,3 +186,18 @@ MQR4 投影自身的依赖图不变，权重 panel 的生命周期和 event rear
 改善可并行调度的候选窗口；是否转化为 DDR 利用率提升仍需在新 RTL 仿真器完成数值包回归
 后以 `axi_read_beats`、MIF 空档和 DMA/Matrix overlap 实测确认，不把静态标志变化直接视为
 性能达标。
+
+## 通用 NORM 源行缓存复测（2026-09-16）
+
+进一步检查发现，Q25 数值 position-0 包的 NORM 命令仍是通用 `NORM`，并未使用
+`RMS_A8` 专用控制器。因此前述 RMS_A8 双 operand 缓存不会作用于这条 SoC 回归路径。针对
+通用 NORM 的 INT16 RMSNorm slice，新增一个 4096-element 的 BRAM-inferable source cache：
+归约阶段捕获 `src0`，输出阶段只跳过同一 source 的第二次 L1 请求，gamma 仍按原协议读取，
+其他 dtype、LayerNorm 和非 slice 命令完全旁路。
+
+修正 request/response 同拍捕获后，DDR timing 数值回归的 layer-0、layer-1 检查点均通过：
+layer-0 program cycles 从 `3,635,909` 降为 `3,629,365`，layer-1 累计从 `7,268,332`
+降为 `7,255,058`，约 **0.18%**。layer-2 仍在原有量化检查点失败
+（`expected=4276355065 actual=4196995067`），所以这项改动不能宣称完整功能或性能通过。
+它同时说明通用 NORM 的 source 重读只是次要短板；后续应优先把 NORM 的浮点逐元素序列化
+替换为与包 ABI 一致的流水实现，并继续从 DMA 权重/KV 生命周期减少 DDR 流量。

@@ -763,7 +763,7 @@ module npu_complex_controller #(
   logic f2i_increment_q;
 
   wire signed [31:0] src0_centered_integer =
-    (qact_lut_build_active_q ? qact_lut_build_raw : src0_value_q) -
+    (qact_lut_build_active_q ? qact_lut_build_raw : norm_src0_value) -
     active_src0_zero_point;
   wire signed [31:0] src1_centered_integer =
     src1_value_q - active_src1_zero_point;
@@ -779,6 +779,17 @@ module npu_complex_controller #(
         slice_total_count_q[1:0] : slice_phase_count_q[1:0]) : 2'd0);
   wire [31:0] normalization_count =
     slice_mode ? slice_total_count_q : {23'd0, active_columns};
+  wire [31:0] norm_source_cache_position =
+    slice_output_count_q + {23'd0, col_q};
+  wire [31:0] norm_source_reduce_position =
+    slice_total_count_q + {23'd0, col_q};
+  wire norm_source_cache_mode =
+    slice_mode && norm_source_cache_valid_q &&
+    opcode_q == NPU_COMPLEX_NORM && function_mode == 6 &&
+    src0_dtype == NPU_DTYPE_INT16 && phase_q == PH_NORM_OUT;
+  wire signed [31:0] norm_src0_value = norm_source_cache_mode
+    ? $signed(norm_source_cache_q[norm_source_cache_position[11:0]])
+    : src0_value_q;
 
   always_comb begin
     case (slice_lane_index)
@@ -1054,6 +1065,8 @@ module npu_complex_controller #(
   logic [31:0] slice_total_count_d;
   logic [31:0] slice_phase_count_d;
   logic [31:0] slice_output_count_d;
+  logic norm_source_cache_valid_q;
+  logic norm_source_cache_valid_d;
   logic [$bits(fp_src0_q)-1:0] fp_src0_d;
   logic [$bits(fp_src1_q)-1:0] fp_src1_d;
   logic [$bits(fp_src2_q)-1:0] fp_src2_d;
@@ -1109,6 +1122,11 @@ module npu_complex_controller #(
   logic [$bits(f2i_magnitude_q)-1:0] f2i_magnitude_d;
   logic signed [$bits(f2i_rounded_q)-1:0] f2i_rounded_d;
   logic signed [$bits(f2i_output_integer_q)-1:0] f2i_output_integer_d;
+
+  // Sliced INT16 RMSNorm reads its source row once during reduction and
+  // again during output. Keep the reduction values in BRAM-inferable
+  // storage so the output phase does not re-arbitrate those L1 lines.
+  (* ram_style = "block" *) logic [31:0] norm_source_cache_q [0:4095];
 
 
 
@@ -1306,6 +1324,7 @@ module npu_complex_controller #(
     slice_total_count_d = slice_total_count_q;
     slice_phase_count_d = slice_phase_count_q;
     slice_output_count_d = slice_output_count_q;
+    norm_source_cache_valid_d = norm_source_cache_valid_q;
     fp_src0_d = fp_src0_q;
     fp_src1_d = fp_src1_q;
     fp_src2_d = fp_src2_q;
@@ -1826,6 +1845,7 @@ module npu_complex_controller #(
               slice_total_count_d = 32'd0;
               slice_phase_count_d = 32'd0;
               slice_output_count_d = 32'd0;
+              norm_source_cache_valid_d = 1'b0;
             end
             if (qparam_mode) begin
               qparam_index_d = 0;
@@ -2282,6 +2302,10 @@ module npu_complex_controller #(
               begin status_d = NPU_STATUS_ADDR_FAULT; fault_addr_d = {27'd0, src0_addr_q}; state_d = ST_DONE; end
             else if (crosses_beat(src0_addr_q[2:0], src0_dtype))
               begin status_d = NPU_STATUS_ADDR_FAULT; fault_addr_d = {27'd0, src0_addr_q}; state_d = ST_DONE; end
+            else if (norm_source_cache_mode)
+              // The reduction slices already captured this source element.
+              // Keep the output phase's gamma read and bypass only source0.
+              state_d = ST_SRC1_REQ;
             else
               state_d = ST_SRC0_REQ;
           end
@@ -3196,7 +3220,12 @@ module npu_complex_controller #(
                   slice_total_count_d =
                     slice_total_count_q + {23'd0, active_columns};
                   if (slice_role_final)
-                    begin math_action_d = MA_TOTAL_01; state_d = ST_MATH_REQ; end
+                    begin
+                      norm_source_cache_valid_d =
+                        function_mode == 6 && src0_dtype == NPU_DTYPE_INT16;
+                      math_action_d = MA_TOTAL_01;
+                      state_d = ST_MATH_REQ;
+                    end
                   else begin
                     status_d = NPU_STATUS_SUCCESS;
                     state_d = ST_DONE;
@@ -3395,6 +3424,7 @@ module npu_complex_controller #(
       slice_total_count_q <= 32'd0;
       slice_phase_count_q <= 32'd0;
       slice_output_count_q <= 32'd0;
+      norm_source_cache_valid_q <= 1'b0;
       rope_read_step_q <= 2'd0;
       rope_write_second_q <= 1'b0;
       rope_loading_done_q <= 1'b0;
@@ -3443,6 +3473,7 @@ module npu_complex_controller #(
       slice_total_count_q <= slice_total_count_d;
       slice_phase_count_q <= slice_phase_count_d;
       slice_output_count_q <= slice_output_count_d;
+      norm_source_cache_valid_q <= norm_source_cache_valid_d;
       rope_read_step_q <= rope_read_step_d;
       rope_write_second_q <= rope_write_second_d;
       rope_loading_done_q <= rope_loading_done_d;
@@ -3467,6 +3498,12 @@ module npu_complex_controller #(
           mem_rsp_element_i[23:16];
         qact_lut_q[{qact_lut_preload_word_q, 2'b00} + 8'd3] <=
           mem_rsp_element_i[31:24];
+      end
+      if (state_q == ST_COMPUTE && slice_mode &&
+          phase_q == PH_NORM_ACC && function_mode == 6 &&
+          src0_dtype == NPU_DTYPE_INT16) begin
+        norm_source_cache_q[norm_source_reduce_position[11:0]] <=
+          src0_value_i[31:0];
       end
       math_action_q <= math_action_d;
       math_force_zero_q <= math_force_zero_d;
