@@ -5303,3 +5303,16 @@ PLIC 顶层原先在 `S_AXI_WVALID` 到达时直接使用当前或上一拍的 A
 SoC AXI 数据总线为 64 bit，而 PLIC 寄存器实现为 32 bit；保持寄存器现在显式取低 32 bit
 数据和低 4 bit 写字节使能，读回则显式零扩展到 SoC 总线宽度。这样既符合 PLIC 地址空间的
 32-bit 寄存器定义，也消除了集成 lint 中新增的隐式截断/扩展告警。
+
+### 2026-09-15：修复 RV64 窄存储的 AXI 车道对齐并归一化 PLIC 写入
+
+RV64 CPU 的字节/半字/字存储会依据地址低位把 `WSTRB` 放到 64-bit AXI 的对应车道，
+`exu_lsu` 同步将 `WDATA` 左移到同一车道。此前只修正了 CPU 侧 `WDATA`，PLIC 顶层仍截取
+低 32 bit/低 4 bit，导致地址位于车道 4..7 的优先级字节写入被截成零。现将 PLIC 的 AW/W
+保持寄存器扩展为完整 SoC 数据宽度，并在 AW、W 均到达后按地址低 3 位将数据和字节使能右移
+归一化到内部 32-bit PLIC 端口；寄存器地址保持原字节地址，因此 `0x100c` 的高车道写仍更新
+`priority[12]`。
+
+新增 64-bit AXI 高车道和 W-before-AW 回归，验证优先级 `int_pri[12]` 以及 `INT_EN[12]` 均可
+正确写入（`PLIC_LANE_PASS`）；SoC integration lint 通过。该修正闭合了 RV64 窄存储→AXI
+车道→PLIC 寄存器的实际数据路径。

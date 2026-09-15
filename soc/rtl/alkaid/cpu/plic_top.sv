@@ -72,8 +72,11 @@ module plic_top #(
     reg                             plic_aw_hold_valid;
     reg [C_S_AXI_ADDR_WIDTH-1 : 0]  plic_aw_hold_addr;
     reg                             plic_w_hold_valid;
-    reg [`PLIC_AXI_DATA_WIDTH-1:0]  plic_w_hold_data;
-    reg [3:0]                       plic_w_hold_strb;
+    // Keep the complete SoC bus beat.  PLIC itself has a 32-bit register
+    // interface, but an RV64 byte/word store may arrive in AXI lanes 4..7.
+    // Truncating here would silently turn those writes into zeroes.
+    reg [C_S_AXI_DATA_WIDTH-1:0]    plic_w_hold_data;
+    reg [(C_S_AXI_DATA_WIDTH/8)-1:0] plic_w_hold_strb;
     wire                            plic_write_complete =
         plic_aw_hold_valid && plic_w_hold_valid;
 
@@ -223,9 +226,17 @@ module plic_top #(
 
     // 写端口（先组合出 wire，再寄存一拍）。只有 AW/W 都已握手，
     // 才产生一次 PLIC 写脉冲；两路可以在同一拍或不同拍到达。
+    // Normalize the AXI lane selected by the byte address to the local
+    // 32-bit PLIC port.  For example, a store to address 0x100c on a 64-bit
+    // bus uses lane 4; shifting by four bytes presents it as local lane 0
+    // while retaining the byte address used by the register decoder.
+    wire [C_S_AXI_DATA_WIDTH-1:0] plic_wdata_lane_aligned =
+        plic_w_hold_data >> (plic_aw_hold_addr[2:0] * 8);
+    wire [(C_S_AXI_DATA_WIDTH/8)-1:0] plic_wstrb_lane_aligned =
+        plic_w_hold_strb >> plic_aw_hold_addr[2:0];
     assign plic_waddr_wire = plic_aw_hold_addr[`PLIC_AXI_ADDR_WIDTH-1:0];
-    assign plic_wdata_wire = plic_w_hold_data;
-    assign plic_wstrb_wire = plic_w_hold_strb;
+    assign plic_wdata_wire = plic_wdata_lane_aligned[`PLIC_AXI_DATA_WIDTH-1:0];
+    assign plic_wstrb_wire = plic_wstrb_lane_aligned[3:0];
     assign plic_wen_wire   = plic_write_complete;
 
     reg [`PLIC_AXI_ADDR_WIDTH-1:0] plic_waddr;
@@ -241,8 +252,8 @@ module plic_top #(
             plic_aw_hold_valid <= 1'b0;
             plic_aw_hold_addr  <= {C_S_AXI_ADDR_WIDTH{1'b0}};
             plic_w_hold_valid  <= 1'b0;
-            plic_w_hold_data   <= {`PLIC_AXI_DATA_WIDTH{1'b0}};
-            plic_w_hold_strb   <= 4'b0;
+            plic_w_hold_data   <= {C_S_AXI_DATA_WIDTH{1'b0}};
+            plic_w_hold_strb   <= {(C_S_AXI_DATA_WIDTH/8){1'b0}};
         end else begin
             if (plic_aw_capture) begin
                 plic_aw_hold_valid <= 1'b1;
@@ -250,8 +261,8 @@ module plic_top #(
             end
             if (plic_w_capture) begin
                 plic_w_hold_valid <= 1'b1;
-                plic_w_hold_data  <= S_AXI_WDATA[`PLIC_AXI_DATA_WIDTH-1:0];
-                plic_w_hold_strb  <= S_AXI_WSTRB[3:0];
+                plic_w_hold_data  <= S_AXI_WDATA;
+                plic_w_hold_strb  <= S_AXI_WSTRB;
             end
             if (plic_wen_wire) begin
                 plic_aw_hold_valid <= 1'b0;

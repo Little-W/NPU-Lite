@@ -258,6 +258,17 @@ C_M_AXI_DATA_WIDTH/8
     wire                          rv64_mem_op_sd;
     wire [   `REG_DATA_WIDTH-1:0] normal_store_data_bus;
 
+    // AXI byte lanes are selected by WSTRB relative to the aligned bus beat.
+    // Shift narrow stores together with their mask; otherwise an RV64 store
+    // to byte lanes 4..7 (for example PLIC priority[12]) writes zeros.
+    function automatic [`REG_DATA_WIDTH-1:0] align_store_data_bus(
+        input [`REG_DATA_WIDTH-1:0] data_i,
+        input [BUS_BYTE_IDX_WIDTH-1:0] byte_index_i);
+        begin
+            align_store_data_bus = data_i << (byte_index_i * 8);
+        end
+    endfunction
+
     // RV64 专有读写类型在 RV32 配置固定为零，避免未使用宽数据判断进入逻辑
     // RV64 数据宽度相关的读写类型单独生成，RV32 不保留这些扩展控制位
     generate
@@ -693,18 +704,6 @@ C_M_AXI_DATA_WIDTH/8
                 end
             endfunction
 
-            function automatic [`REG_DATA_WIDTH-1:0] align_store_rv32(
-                input [`REG_DATA_WIDTH-1:0] data_i, input [1:0] idx_i);
-                begin
-                    unique case (idx_i)
-                        2'd1: align_store_rv32 = data_i << 5'd8;
-                        2'd2: align_store_rv32 = data_i << 5'd16;
-                        2'd3: align_store_rv32 = data_i << 5'd24;
-                        default: align_store_rv32 = data_i;
-                    endcase
-                end
-            endfunction
-
             wire effective_load_half =
                 (effective_load_type_i == LOAD_TYPE_LH) ||
                 (effective_load_type_i == LOAD_TYPE_LHU);
@@ -803,10 +802,12 @@ C_M_AXI_DATA_WIDTH/8
             assign split_store_second_data = split_store_second_data32;
 
             if (ENABLE_RV64) begin : gen_rv64_store_data
-                assign normal_store_data_bus = effective_mem_wdata_i;
+                assign normal_store_data_bus = align_store_data_bus(
+                    effective_mem_wdata_i, mem_addr_index
+                );
             end else begin : gen_rv32_store_data
-                assign normal_store_data_bus = align_store_rv32(
-                    effective_mem_wdata_i, mem_addr_index[1:0]
+                assign normal_store_data_bus = align_store_data_bus(
+                    effective_mem_wdata_i, mem_addr_index
                 );
             end
 
@@ -915,8 +916,10 @@ C_M_AXI_DATA_WIDTH/8
             assign split_req                        = 1'b0;
             assign split_load_req                   = 1'b0;
             assign split_store_req                  = 1'b0;
-            assign normal_store_data_bus            = effective_mem_wdata_i;
-            assign effective_mem_wdata_bus          = effective_mem_wdata_i;
+            assign normal_store_data_bus            = align_store_data_bus(
+                effective_mem_wdata_i, mem_addr_index
+            );
+            assign effective_mem_wdata_bus          = normal_store_data_bus;
             assign effective_mem_wmask_bus          = effective_mem_wmask_i;
             assign split_store_second_data          = {`REG_DATA_WIDTH{1'b0}};
             assign split_second_wstrb_full          = {(C_M_AXI_DATA_WIDTH / 8) {1'b0}};
