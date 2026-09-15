@@ -5411,3 +5411,16 @@ SoC chat 重建仍成功，剩余告警仅来自未修改的 Alkaid CPU/互连�
 单测通过。使用现有 32K 包的首轮测试已越过 ChatML/UART 协议并进入 NPU 程序，但该历史包
 在当前 RTL 上仍于 Matrix/Complex 命令阶段返回 `PROGRAM_FAIL`，需要重新导出与当前 MQR4
 descriptor 合同匹配的包后才能进行 SoC 语义验收。
+
+### 2026-09-16：粘滞 DONE 等待提交/完成计数一致
+
+SoC 交互首 token 使用新导出的 Q25FUL2 32K reusable 包时，旧的等待逻辑会在看到
+`PROGRAM_STATUS.DONE` 后立即返回。该状态位按设计是粘滞的，而命令仍可能在 scheduler 中
+排空；一次复现为 `commands=2637695 raw=3 submitted=274 completed=266`，固件因此把尚未
+完成的程序误报为 `PROGRAM_FAIL`。`npu_soc_npu_irq_wait_program()` 现在只有在 DONE 与
+submitted/completed 计数一致后才结束，异常状态仍立即返回，避免中断到达早于最后命令完成
+造成假失败。新逻辑已重新编译进 `qwen25_static_full_interactive`，并在本机启动带 DDR
+时序模型的首 token 后台烟测：
+`.work/logs/qwen25_soc_chat_newpackage_irqwaitfix_20260916_long.log`。
+该长测仍需等待真实 2.6M 命令图排空，当前只确认协议和程序启动阶段，不将其等同于完整
+对话或 1.9 token/s 验收。

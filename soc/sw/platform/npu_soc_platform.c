@@ -426,7 +426,12 @@ int npu_soc_npu_irq_wait_program(npu_soc_platform_t *platform,
         } else {
             idle_equal_samples = 0u;
         }
-        if (status->done != 0u ||
+        /* DONE is sticky and may be observed while the final commands are
+         * still draining through the scheduler.  Treat it as terminal only
+         * after the submitted/completed counters agree; otherwise a caller
+         * can return early and report a false device failure. */
+        if ((status->done != 0u &&
+             status->completed_count == status->submitted_count) ||
             (status->submitted_count != platform->npu_program_submitted_baseline &&
              status->completed_count == status->submitted_count) ||
             idle_equal_samples >= 256u) {
