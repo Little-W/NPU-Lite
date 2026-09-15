@@ -99,8 +99,10 @@ CONTROL_CMD_FRONTEND_SRCS := \
 	control/frontend/npu_program_sequencer.sv
 CONTROL_SCHEDULER_SRCS := \
 	control/frontend/npu_inline_desc_decode.sv \
+	control/frontend/npu_external_desc_loader.sv \
 	control/scheduler/npu_event_table_sync.sv \
 	control/scheduler/npu_task_cmd_sync_mem.sv \
+	control/scheduler/npu_task_desc_sync_mem.sv \
 	control/scheduler/npu_scheduler_status_ram.sv \
 	control/scheduler/npu_scheduler_result_ram.sv \
 	control/scheduler/npu_scheduler_result_store.sv \
@@ -160,7 +162,8 @@ VERILATOR_TRANSFORMER := $(VERILATOR_SIM) \
 
 .PHONY: all lint ram-attribute-check fixture-generator-test control-test \
 	program-sequencer-test \
-	mif-arbiter-test \
+	external-desc-integration-test \
+	mif-arbiter-test mif-read-lookahead-test \
 	scheduler-dispatch-prefetch-test \
 	scheduler-param-test \
 	scheduler-result-store-test \
@@ -239,7 +242,8 @@ lint: ram-attribute-check
 fixture-generator-test:
 	python3 -m unittest discover -s tb/models -p 'test_*.py'
 
-control-test: program-sequencer-test scheduler-dispatch-prefetch-test scheduler-param-test \
+control-test: program-sequencer-test external-desc-integration-test \
+	scheduler-dispatch-prefetch-test scheduler-param-test \
 	scheduler-result-store-test \
 	scheduler-dual-matrix-test
 	mkdir -p $(GEN_DIR)/control_cmd_frontend
@@ -329,6 +333,18 @@ program-sequencer-test:
 		control/tb/frontend/tb_program_sequencer.sv
 	$(BUILD_DIR)/control_program_sequencer/Vtb_program_sequencer
 
+external-desc-integration-test:
+	mkdir -p $(BUILD_DIR)/control_external_desc_integration
+	$(VERILATOR) --binary -j 2 $(VERILATOR_SIM) \
+		-Wno-MULTIDRIVEN \
+		--top-module tb_external_desc_scheduler_integration \
+		--Mdir $(BUILD_DIR)/control_external_desc_integration \
+		npu_rtl_pkg.sv \
+		$(CONTROL_SCHEDULER_SRCS) \
+		engines/matrix/npu_matrix_mqr4_desc_decode.sv \
+		control/tb/scheduler/tb_external_desc_scheduler_integration.sv
+	$(BUILD_DIR)/control_external_desc_integration/Vtb_external_desc_scheduler_integration
+
 scheduler-dispatch-prefetch-test:
 	mkdir -p $(GEN_DIR)/control_scheduler_dispatch_prefetch
 	$(VERILATOR) --cc --exe --main $(VERILATOR_SIM) \
@@ -396,7 +412,7 @@ scheduler-dual-matrix-test:
 		$(VERILATOR_MAKE_FLAGS)
 	$(BUILD_DIR)/control_scheduler_dual_matrix/Vtb_scheduler_dual_matrix
 
-memory-test: mif-arbiter-test
+memory-test: mif-arbiter-test mif-read-lookahead-test
 	mkdir -p $(GEN_DIR)/memory_smoke
 	$(VERILATOR) --cc --exe --main $(VERILATOR_SIM) $(MIF_TELEMETRY_DEFINE) \
 		--top-module tb_memory_smoke \
@@ -421,6 +437,15 @@ mif-arbiter-test:
 		npu_rtl_pkg.sv memory/npu_mif_arbiter.sv \
 		memory/tb_npu_mif_arbiter.sv
 	$(BUILD_DIR)/mif_arbiter/Vtb_npu_mif_arbiter
+
+mif-read-lookahead-test:
+	mkdir -p $(BUILD_DIR)/mif_read_lookahead
+	$(VERILATOR) --binary -j 2 $(VERILATOR_SIM) $(MIF_TELEMETRY_DEFINE) \
+		--top-module tb_npu_axi_mif_read_lookahead \
+		--Mdir $(BUILD_DIR)/mif_read_lookahead \
+		npu_rtl_pkg.sv memory/npu_axi_mif_master.sv \
+		memory/tb_npu_axi_mif_read_lookahead.sv
+	$(BUILD_DIR)/mif_read_lookahead/Vtb_npu_axi_mif_read_lookahead
 
 l1-bank-test: l1-panel-address-test
 	mkdir -p $(BUILD_DIR)/l1_bank_parallel
@@ -500,7 +525,6 @@ engine-test:
 		common/npu_sync_sdp_ram.sv \
 		common/npu_sync_fifo.sv \
 		engines/dma/npu_dma_datapath.sv \
-		engines/dma/npu_dma_axis_rx_stream.sv \
 		engines/dma/npu_dma_system_to_l1_stream.sv \
 		engines/dma/npu_dma_controller.sv \
 		engines/dma/npu_dma_engine.sv \
@@ -515,6 +539,11 @@ engine-test:
 		engines/matrix/npu_matrix_direct_array_controller.sv \
 		engines/matrix/npu_matrix_direct_array_engine.sv \
 		engines/matrix/npu_matrix_base_mul4.sv \
+		engines/matrix/npu_matrix_mqr4_desc_decode.sv \
+		engines/matrix/npu_matrix_mqr4_scale_mul.sv \
+		engines/matrix/npu_matrix_mqr4_summary_reduce.sv \
+		engines/matrix/npu_matrix_mqr4_final_rne.sv \
+		engines/matrix/npu_matrix_mqr4_controller.sv \
 		engines/matrix/npu_matrix_engine.sv \
 		engines/vector/npu_vector_engine.sv \
 		engines/vector/npu_vector_exec_pipeline.sv \
@@ -527,8 +556,14 @@ engine-test:
 		engines/complex/npu_complex_fp32_sum_stream.sv \
 		engines/complex/npu_complex_fp16_sum_stream.sv \
 		engines/complex/npu_complex_mixed_fma_stream.sv \
+		engines/complex/npu_complex_dynamic_a8_stream.sv \
+		engines/complex/npu_complex_rms_a8_stream.sv \
 		engines/complex/npu_complex_rope_pipeline.sv \
 		engines/complex/npu_complex_rope_stream.sv \
+		engines/complex/npu_complex_int8_lut_stream.sv \
+		engines/complex/npu_complex_int8_argmax_stream.sv \
+		engines/complex/npu_complex_quant_stream.sv \
+		engines/complex/npu_complex_online_softmax_pv.sv \
 		engines/complex/npu_complex_controller.sv \
 		engines/complex/npu_complex_engine.sv \
 		tb/tb_npu_engines.sv
@@ -596,6 +631,7 @@ direct-l1-test:
 		engines/matrix/npu_matrix_direct_array_engine.sv \
 		engines/tb/tb_npu_matrix_direct_l1.sv
 	$(BUILD_DIR)/direct_l1/Vtb_npu_matrix_direct_l1
+	$(BUILD_DIR)/direct_l1/Vtb_npu_matrix_direct_l1 +tail_rsp_delay
 	$(BUILD_DIR)/direct_l1/Vtb_npu_matrix_direct_l1 +compact_c_k1
 
 matrix-stream-test:
@@ -621,6 +657,11 @@ matrix-stream-test:
 		engines/matrix/npu_matrix_direct_array_controller.sv \
 		engines/matrix/npu_matrix_direct_array_engine.sv \
 		engines/matrix/npu_matrix_base_mul4.sv \
+		engines/matrix/npu_matrix_mqr4_desc_decode.sv \
+		engines/matrix/npu_matrix_mqr4_scale_mul.sv \
+		engines/matrix/npu_matrix_mqr4_summary_reduce.sv \
+		engines/matrix/npu_matrix_mqr4_final_rne.sv \
+		engines/matrix/npu_matrix_mqr4_controller.sv \
 		engines/matrix/npu_matrix_engine.sv \
 		tb/tb_npu_matrix_stream.sv
 	mkdir -p $(BUILD_DIR)/matrix_stream

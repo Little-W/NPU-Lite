@@ -30,6 +30,7 @@ VERSION = 1
 HEADER_BYTES = 256
 POSITION_RECORD_BYTES = 64
 ALIGNMENT = 64
+HARDWARE_CONTEXT_MAX_TOKENS = 1 << 18
 
 # magic, version through flags, total/section offsets and package digest input.
 HEADER = struct.Struct("<8s16I8Q32s")
@@ -37,6 +38,22 @@ POSITION_RECORD = struct.Struct("<IIQIIQ32s")
 
 FLAG_POSITION_SPECIALIZED = 1 << 0
 FLAG_KV_RING = 1 << 1
+# Q25FUL1 intentionally never sets this bit; Q25FUL2 sets it when one
+# position-independent command range is reused by the runtime.
+FLAG_REUSABLE_CONTEXT = 1 << 2
+
+# Q25FUL2 keeps the same 256-byte package header, but replaces the position
+# table with one reusable context descriptor.  The existing Q25FUL1 builder
+# and its validation rules are unchanged.
+REUSABLE_MAGIC = b"Q25FUL2\0"
+REUSABLE_VERSION = 2
+REUSABLE_DESCRIPTOR_BYTES = 256
+FLAG_ONLINE_SOFTMAX_PV = 1 << 3
+CONTEXT_META_FIELD = 53
+ONLINE_SOFTMAX_PV_FIELD = 49
+INT16_DTYPE_CODE = 3
+CONTEXT_PATCH_MAGIC = 0x00C025A7
+CONTEXT_PATCH_MARKER = 0x02
 
 REQUIRED_NPU_OPERATORS = frozenset(
     {
@@ -89,6 +106,96 @@ OFFICIAL_SAMPLING_POLICY = {
 
 class Qwen25StaticFullPackageError(ValueError):
     """A candidate image does not satisfy the full-token deployment ABI."""
+
+
+def validate_reusable_command_image(command_image: bytes) -> dict[str, int]:
+    """Validate the minimum executable Q25FUL2 command contract.
+
+    A reusable header alone is insufficient: the sequencer must receive at
+    least one runtime AREF patch and the graph must actually enter the online
+    Softmax/PV Complex route.  This check mirrors the fail-closed SoC and
+    firmware checks and intentionally leaves normal engine descriptor
+    validation to the command assembler/frontend.
+    """
+
+    if not command_image or len(command_image) % 16:
+        raise Qwen25StaticFullPackageError(
+            "reusable command image must contain complete 128-bit records"
+        )
+    patch_count = 0
+    online_count = 0
+    command_count = len(command_image) // 16
+    for command_index in range(command_count):
+        offset = command_index * 16
+        low, high = struct.unpack_from("<QQ", command_image, offset)
+        field = (high >> 58) & 0x3F
+        if field == CONTEXT_META_FIELD:
+            marker = (high >> 16) & 0xFF
+            if marker == 0x01:  # CONTEXT_GUARD remains valid metadata.
+                if (
+                    (low >> 48) & 0xFFFF == 0
+                    or (low >> 32) & 0xFFFF
+                    or high & 0x3FFF
+                    or (high >> 24) & 0xFFFFFF
+                ):
+                    raise Qwen25StaticFullPackageError(
+                        f"reusable command {offset // 16} has malformed CONTEXT_GUARD fields"
+                    )
+                continue
+            if marker != CONTEXT_PATCH_MARKER:
+                raise Qwen25StaticFullPackageError(
+                    f"reusable command {offset // 16} has an unknown context metadata marker"
+                )
+            target = high & 0x3
+            wrap_log2 = (low >> 32) & 0xFF
+            stride_bytes = (low >> 48) & 0xFFFF
+            # [47:40] and command-high [79:66] carry a signed 22-bit
+            # position bias.  It is intentionally not range-checked here;
+            # the assembler and sequencer validate its signed range.
+            if (
+                low & 0xFFFFFF != CONTEXT_PATCH_MAGIC
+                or (low >> 24) & 0xFF
+                or (high >> 24) & 0xFFFFFF
+                or target > 2
+                or wrap_log2 > 18
+                or (stride_bytes == 0 and target != 2)
+            ):
+                raise Qwen25StaticFullPackageError(
+                    f"reusable command {offset // 16} has malformed CONTEXT_PATCH fields"
+                )
+            if target == 2:
+                # target=2 patches only the packed valid-length metadata of
+                # the immediately following INT16 ONLINE_SOFTMAX_PV command.
+                # Check the real cmd128 header beat here so a package cannot
+                # pass Python/SoC preflight and then be rejected by the RTL
+                # sequencer after a long launch.
+                if command_index + 1 >= command_count:
+                    raise Qwen25StaticFullPackageError(
+                        f"reusable command {offset // 16} online length patch has no successor"
+                    )
+                next_low, next_high = struct.unpack_from(
+                    "<QQ", command_image, offset + 16
+                )
+                if (
+                    ((next_high >> 58) & 0x3F) != ONLINE_SOFTMAX_PV_FIELD
+                    or ((next_high >> 16) & 0x3) != INT16_DTYPE_CODE
+                    or (next_low & 0x1) == 0
+                ):
+                    raise Qwen25StaticFullPackageError(
+                        f"reusable command {offset // 16} online length patch must precede INT16 ONLINE_SOFTMAX_PV"
+                    )
+            patch_count += 1
+        elif field == ONLINE_SOFTMAX_PV_FIELD:
+            online_count += 1
+    if patch_count == 0:
+        raise Qwen25StaticFullPackageError(
+            "reusable command image has no CONTEXT_PATCH AREF relocation"
+        )
+    if online_count == 0:
+        raise Qwen25StaticFullPackageError(
+            "reusable command image has no ONLINE_SOFTMAX_PV operation"
+        )
+    return {"context_patch_count": patch_count, "online_softmax_pv_count": online_count}
 
 
 def _mapping(value: Any, location: str) -> Mapping[str, Any]:
@@ -216,6 +323,10 @@ def _validate_full_token(path: Path) -> dict[str, Any]:
         raise Qwen25StaticFullPackageError(
             f"{path} does not use the fixed official Qwen2.5 sampling policy"
         )
+    if "execution_capabilities" in document:
+        raise Qwen25StaticFullPackageError(
+            f"{path} claims an unverified MQR4 v2 execution capability"
+        )
 
     position = _integer(document.get("position"), f"{path}.position")
     valid_tokens = _integer(document.get("valid_tokens"), f"{path}.valid_tokens", minimum=1)
@@ -281,6 +392,10 @@ def build_static_full_package(
             )
     kv = variants[0]["kv"]
     capacity = _integer(kv.get("capacity_tokens"), "kv_ring.capacity_tokens", minimum=1)
+    if capacity > HARDWARE_CONTEXT_MAX_TOKENS:
+        raise Qwen25StaticFullPackageError(
+            f"kv_ring.capacity_tokens exceeds {HARDWARE_CONTEXT_MAX_TOKENS}"
+        )
     layers = _integer(model.get("layers"), "model.layers", minimum=1)
     kv_heads = _integer(model.get("kv_heads"), "model.kv_heads", minimum=1)
     head_dim = _integer(model.get("head_dim"), "model.head_dim", minimum=1)
@@ -438,6 +553,9 @@ def build_static_full_package(
         "validation_scope": "complete numerical token graph; no activation replay",
         "staged_activation_replay": False,
         "bounded_position_range": {"first": positions[0], "last": positions[-1]},
+        "context_capacity_tokens": capacity,
+        "position_program_count": len(variants),
+        "execution_context_limit_tokens": min(capacity, len(variants)),
         "model": dict(model),
         "kv_ring": {
             "capacity_tokens": capacity,
@@ -465,6 +583,170 @@ def build_static_full_package(
         },
         "positions": command_layout,
         "shared_artifacts": shared_layout,
+    }
+    if manifest_path is None:
+        manifest_path = output_path.with_suffix(output_path.suffix + ".json")
+    manifest_path.resolve().write_text(
+        json.dumps(result, ensure_ascii=False, indent=2, sort_keys=True) + "\n",
+        encoding="utf-8",
+    )
+    return result
+
+
+def build_reusable_context_package(
+    command_path: Path,
+    output_path: Path,
+    *,
+    command_count: int,
+    capacity_tokens: int,
+    shared_artifacts: Mapping[str, Mapping[str, Any]],
+    model: Mapping[str, Any] | None = None,
+    scalar_interface: Mapping[str, Any] | None = None,
+    kv_element_bytes: int = 2,
+    kv_layout: str = "layer-major-token-kv-head-dimension",
+    manifest_path: Path | None = None,
+    max_cycles: int = 1,
+) -> dict[str, Any]:
+    """Pack one position-independent Q25FUL2 command graph.
+
+    The source command artifact must already use PROGRAM_CONTEXT and the
+    online attention descriptor contract.  This function only packages and
+    validates that graph; it never turns a position-specialized image into a
+    reusable one by inference.
+    """
+
+    from compiler.tvm_backend import qwen25_reusable_context_abi as reusable
+
+    command_path = command_path.resolve()
+    if not command_path.is_file() or command_path.stat().st_size <= 0:
+        raise Qwen25StaticFullPackageError("reusable command image is missing")
+    if command_count <= 0 or command_path.stat().st_size != command_count * 16:
+        raise Qwen25StaticFullPackageError("reusable command bytes must equal count * 16")
+    command_image = command_path.read_bytes()
+    command_contract = validate_reusable_command_image(command_image)
+    if capacity_tokens <= 0 or capacity_tokens > HARDWARE_CONTEXT_MAX_TOKENS:
+        raise Qwen25StaticFullPackageError("reusable KV capacity is outside the hardware limit")
+    if max_cycles <= 0:
+        raise Qwen25StaticFullPackageError("reusable command max_cycles must be positive")
+
+    default_model = {
+        "name": "Qwen2.5-0.5B-Instruct-AWQ",
+        **QWEN25_05B_MODEL_GEOMETRY,
+    }
+    model_data = dict(default_model if model is None else model)
+    for name, expected in QWEN25_05B_MODEL_GEOMETRY.items():
+        if _integer(model_data.get(name), f"model.{name}", minimum=1) != expected:
+            raise Qwen25StaticFullPackageError(
+                f"model.{name} does not match Qwen2.5-0.5B ({expected})"
+            )
+    scalar = dict(scalar_interface or {
+        "input_token_l1": 0,
+        "output_token_l1": 0x17FC0,
+    })
+    input_l1 = _integer(scalar.get("input_token_l1"), "scalar_interface.input_token_l1")
+    output_l1 = _integer(scalar.get("output_token_l1"), "scalar_interface.output_token_l1")
+
+    shared_names = ("embedding", "weights", "constants", "tokenizer", "initial_kv")
+    shared_files: list[tuple[str, Path, int, str]] = []
+    for name in shared_names:
+        path, bytes_, digest = _artifact(
+            command_path.parent, shared_artifacts.get(name),
+            f"shared_artifacts.{name}"
+        )
+        shared_files.append((name, path, bytes_, digest))
+    token_stride = QWEN25_05B_MODEL_GEOMETRY["layers"] * 2 * \
+        QWEN25_05B_MODEL_GEOMETRY["kv_heads"] * \
+        QWEN25_05B_MODEL_GEOMETRY["head_dim"] * kv_element_bytes
+    if shared_files[-1][2] != capacity_tokens * token_stride:
+        raise Qwen25StaticFullPackageError(
+            "initial_kv bytes must equal capacity * model KV token stride"
+        )
+    with shared_files[-1][1].open("rb") as initial_kv:
+        while block := initial_kv.read(8 * 1024 * 1024):
+            if any(block):
+                raise Qwen25StaticFullPackageError("initial_kv must be zero-filled")
+
+    descriptor_offset = HEADER_BYTES
+    command_offset = _align(descriptor_offset + REUSABLE_DESCRIPTOR_BYTES)
+    shared_offset = _align(command_offset + command_path.stat().st_size)
+    shared_layout: dict[str, dict[str, Any]] = {}
+    cursor = shared_offset
+    for name, path, bytes_, digest in shared_files:
+        shared_layout[name] = {"offset": cursor, "bytes": bytes_, "sha256": digest}
+        cursor = _align(cursor + bytes_)
+    total_bytes = cursor
+    descriptor = reusable.for_reusable_capacity(
+        capacity_tokens, command_offset=command_offset,
+        command_count=command_count, max_cycles=max_cycles,
+    ).pack()
+    header = HEADER.pack(
+        REUSABLE_MAGIC, REUSABLE_VERSION, HEADER_BYTES,
+        REUSABLE_DESCRIPTOR_BYTES, 1, 0, capacity_tokens,
+        int(model_data["vocabulary"]), int(model_data["layers"]),
+        int(model_data["kv_heads"]), int(model_data["head_dim"]),
+        kv_element_bytes, token_stride, input_l1, output_l1,
+        FLAG_REUSABLE_CONTEXT | FLAG_KV_RING | FLAG_ONLINE_SOFTMAX_PV,
+        command_count,
+        total_bytes, descriptor_offset, command_offset,
+        shared_layout["embedding"]["offset"], shared_layout["weights"]["offset"],
+        shared_layout["constants"]["offset"], shared_layout["tokenizer"]["offset"],
+        shared_layout["initial_kv"]["offset"], bytes(32),
+    )
+    if len(header) > HEADER_BYTES:
+        raise AssertionError("Q25FUL2 header exceeds reserved space")
+    output_path = output_path.resolve()
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = output_path.with_name(output_path.name + ".tmp")
+    try:
+        with temporary.open("wb+") as stream:
+            stream.write(header)
+            _write_padding(stream, descriptor_offset)
+            stream.write(descriptor)
+            _write_padding(stream, command_offset)
+            stream.write(command_image)
+            for name, path, _bytes, _digest in shared_files:
+                _write_padding(stream, shared_layout[name]["offset"])
+                with path.open("rb") as source:
+                    while block := source.read(8 * 1024 * 1024):
+                        stream.write(block)
+            _write_padding(stream, total_bytes)
+            stream.flush()
+            stream.seek(0)
+            digest = hashlib.sha256(stream.read()).digest()
+            stream.seek(HEADER.size - 32)
+            stream.write(digest)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(temporary, output_path)
+    finally:
+        if temporary.exists():
+            temporary.unlink()
+    result = {
+        "format": "transformer_npu.qwen25_static_full_soc_package.v2",
+        "package": str(output_path),
+        "package_bytes": total_bytes,
+        "package_sha256": _sha256_file(output_path),
+        "reusable_context": True,
+        "context_capacity_tokens": capacity_tokens,
+        "command_offset": command_offset,
+        "command_count": command_count,
+        "command_contract": command_contract,
+        "max_cycles": max_cycles,
+        "model": model_data,
+        "scalar_interface": scalar,
+        "kv_ring": {
+            "capacity_tokens": capacity_tokens,
+            "token_stride_bytes": token_stride,
+            "element_bytes": kv_element_bytes,
+            "layout": kv_layout,
+        },
+        "shared_artifacts": shared_layout,
+        "runtime": {
+            "persistent_session": True,
+            "position_program_count": 1,
+            "context_descriptor_bytes": REUSABLE_DESCRIPTOR_BYTES,
+            "cpu_large_tensor_bytes_per_token": 0,
+        },
     }
     if manifest_path is None:
         manifest_path = output_path.with_suffix(output_path.suffix + ".json")

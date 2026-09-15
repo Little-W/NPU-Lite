@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import struct
 import sys
 import unittest
@@ -274,6 +275,42 @@ class IntegerRequantTests(unittest.TestCase):
         self.assertEqual(struct.unpack("<I", lut[:4])[0], 0x31544C51)
         self.assertEqual(len(lut), 64)
         self.assertEqual(lut[4:], legacy[4:])
+
+    def test_quantized_activation_static_lut_matches_mode0_golden(self) -> None:
+        params = integer_requant.prepare_qactivation_parameters(
+            0.125,
+            -7,
+            1.0 / 256.0,
+            -128,
+            "int8",
+            clip_min=-8.0,
+            clip_max=8.0,
+            record_magic=integer_requant.QACT_LUT_PARAMS_MAGIC,
+            lut_addr=0x8000,
+        )
+        encoded = params.pack()
+        table = integer_requant.build_qactivation_silu_lut(params)
+
+        self.assertEqual(struct.unpack_from("<I", encoded, 28)[0], 0x8000)
+        self.assertEqual(len(table), 256)
+        self.assertEqual(
+            hashlib.sha256(table).hexdigest(),
+            "eb71bb18e36e8c6cc1072fe60887a151f8e6254fd8ba9bb102d572ea53e5a8ee",
+        )
+
+    def test_qat1_rejects_static_lut_address(self) -> None:
+        with self.assertRaisesRegex(
+            integer_requant.IntegerRequantError,
+            "only valid for QLT1",
+        ):
+            integer_requant.prepare_qactivation_parameters(
+                0.125,
+                0,
+                1.0 / 256.0,
+                0,
+                "int8",
+                lut_addr=0x8000,
+            )
 
     def test_quantized_activation_rejects_invalid_parameters(self) -> None:
         with self.assertRaisesRegex(

@@ -1,0 +1,549 @@
+`timescale 1ns/1ps
+
+/*
+ * External-descriptor integration smoke.  This models the SoC DDR-facing MIF
+ * at the loader boundary, then verifies that opcode 48/50 descriptors arrive
+ * intact at the scheduler's Matrix/Complex dispatch ports.  The Matrix copy
+ * is also checked by the real MQR4 v2 descriptor decoder.
+ */
+module tb_external_desc_scheduler_integration;
+  import npu_rtl_pkg::*;
+
+  logic clk;
+  logic reset_n;
+  logic raw_cmd_valid;
+  logic raw_cmd_ready;
+  logic [127:0] raw_cmd;
+  logic loaded_cmd_valid;
+  logic loaded_cmd_ready;
+  logic [127:0] loaded_cmd;
+  logic loaded_desc_present;
+  logic loaded_desc_valid;
+  logic [2047:0] loaded_desc;
+  logic loader_idle;
+
+  logic mif_req_valid;
+  logic mif_req_ready;
+  logic [47:0] mif_req_addr;
+  logic [7:0] mif_req_burst_len;
+  logic mif_rsp_valid;
+  logic mif_rsp_ready;
+  logic [63:0] mif_rsp_rdata;
+  logic [2:0] mif_rsp_status;
+
+  logic [2047:0] ddr_descriptor;
+  logic [47:0] descriptor_base;
+  logic [2:0] injected_status;
+  logic rsp_active_q;
+  logic [7:0] rsp_beats_q;
+  logic [5:0] rsp_index_q;
+  int unsigned request_count_q;
+  logic [47:0] request_addr_q [0:7];
+  logic [7:0] request_len_q [0:7];
+
+  logic matrix_task_valid;
+  logic [7:0] matrix_task_opcode;
+  logic [11:0] matrix_task_command_id;
+  logic [2047:0] matrix_task_desc;
+  logic matrix_done_valid;
+  logic matrix_done_ready;
+  logic [11:0] matrix_done_command_id;
+  logic matrix_seen_q;
+  logic [2047:0] matrix_seen_desc_q;
+  int unsigned matrix_seen_count_q;
+
+  logic complex_task_valid;
+  logic [7:0] complex_task_opcode;
+  logic [11:0] complex_task_command_id;
+  logic [2047:0] complex_task_desc;
+  logic complex_done_valid;
+  logic complex_done_ready;
+  logic [11:0] complex_done_command_id;
+  logic complex_seen_q;
+  logic [2047:0] complex_seen_desc_q;
+  int unsigned complex_seen_count_q;
+
+  logic task_query_valid;
+  logic [11:0] task_query_command_id;
+  logic task_query_found;
+  logic [7:0] task_query_status;
+
+  logic mqr4_decode_valid;
+
+  always #5 clk = ~clk;
+
+  assign mif_req_ready = !rsp_active_q;
+  assign mif_rsp_valid = rsp_active_q;
+  assign mif_rsp_rdata = ddr_descriptor[rsp_index_q * 64 +: 64];
+  assign mif_rsp_status = injected_status;
+
+  always_ff @(posedge clk or negedge reset_n) begin
+    if (!reset_n) begin
+      rsp_active_q <= 1'b0;
+      rsp_beats_q <= 8'd0;
+      rsp_index_q <= 6'd0;
+      request_count_q <= 0;
+      for (int unsigned i = 0; i < 8; i++) begin
+        request_addr_q[i] <= 48'd0;
+        request_len_q[i] <= 8'd0;
+      end
+    end else begin
+      if (mif_req_valid && mif_req_ready) begin
+        if (mif_req_addr < descriptor_base)
+          $fatal(1, "descriptor request below programmed DDR pointer");
+        rsp_active_q <= 1'b1;
+        rsp_beats_q <= (injected_status == NPU_MEM_ADDR)
+          ? 8'd1 : mif_req_burst_len + 1'b1;
+        rsp_index_q <= 6'((mif_req_addr - descriptor_base) >> 3);
+        if (request_count_q < 8) begin
+          request_addr_q[request_count_q] <= mif_req_addr;
+          request_len_q[request_count_q] <= mif_req_burst_len;
+        end
+        request_count_q <= request_count_q + 1;
+      end
+      if (mif_rsp_valid && mif_rsp_ready) begin
+        if (rsp_beats_q == 8'd1) begin
+          rsp_active_q <= 1'b0;
+          rsp_beats_q <= 8'd0;
+        end else begin
+          rsp_beats_q <= rsp_beats_q - 1'b1;
+          rsp_index_q <= rsp_index_q + 1'b1;
+        end
+      end
+    end
+  end
+
+  always_ff @(posedge clk or negedge reset_n) begin
+    if (!reset_n) begin
+      matrix_seen_q <= 1'b0;
+      matrix_seen_desc_q <= 2048'd0;
+      matrix_seen_count_q <= 0;
+      complex_seen_q <= 1'b0;
+      complex_seen_desc_q <= 2048'd0;
+      complex_seen_count_q <= 0;
+    end else begin
+      if (matrix_task_valid) begin
+        matrix_seen_q <= 1'b1;
+        matrix_seen_desc_q <= matrix_task_desc;
+        matrix_seen_count_q <= matrix_seen_count_q + 1;
+      end
+      if (complex_task_valid) begin
+        complex_seen_q <= 1'b1;
+        complex_seen_desc_q <= complex_task_desc;
+        complex_seen_count_q <= complex_seen_count_q + 1;
+      end
+    end
+  end
+
+  function automatic logic [127:0] external_command(
+    input logic [5:0] opcode,
+    input logic [9:0] command_id,
+    input logic [39:0] descriptor_address
+  );
+    logic [127:0] result;
+    begin
+      result = 128'd0;
+      result[127:122] = opcode;
+      result[121:112] = command_id;
+      result[111:88] = 24'hff_ffff;
+      result[81:80] = NPU_DTYPE_INT32;
+      result[39:0] = descriptor_address;
+      return result;
+    end
+  endfunction
+
+  function automatic logic [127:0] continuation_command(
+    input logic [9:0] command_id,
+    input logic [19:0] weights_address,
+    input logic [19:0] profile_address,
+    input logic [19:0] wide_address,
+    input logic [19:0] output_address
+  );
+    logic [127:0] result;
+    begin
+      result = 128'd0;
+      result[127:122] = NPU_CMD_FIELD_MQR4_CONTINUE;
+      result[121:112] = command_id;
+      result[111:88] = 24'hff_ffff;
+      result[81:80] = NPU_DTYPE_INT32;
+      result[19:0] = weights_address;
+      result[39:20] = profile_address;
+      result[59:40] = wide_address;
+      result[79:60] = output_address;
+      return result;
+    end
+  endfunction
+
+  task automatic initialize_mqr4_descriptor(input logic [7:0] version);
+    begin
+      ddr_descriptor = 2048'd0;
+      ddr_descriptor[7:0] = version;
+      ddr_descriptor[15:8] = 8'd2;
+      ddr_descriptor[31:16] = 16'd256;
+      ddr_descriptor[16'h08*8 +: 64] = 64'h0000;
+      ddr_descriptor[16'h10*8 +: 64] = 64'h1000;
+      ddr_descriptor[16'h18*8 +: 64] = 64'h2000;
+      ddr_descriptor[16'h20*8 +: 64] = 64'h3000;
+      ddr_descriptor[16'h28*8 +: 64] = 64'h4000;
+      ddr_descriptor[16'h30*8 +: 64] = 64'h5000;
+      ddr_descriptor[16'h38*8 +: 32] = 32'h0000_10c2;
+      ddr_descriptor[16'h40*8 +: 32] = 32'd1;
+      ddr_descriptor[16'h44*8 +: 32] = 32'd16;
+      ddr_descriptor[16'h48*8 +: 32] = 32'd256;
+      ddr_descriptor[16'h50*8 +: 32] = 32'd0;
+      ddr_descriptor[16'h54*8 +: 32] = 32'd16;
+      ddr_descriptor[16'h58*8 +: 32] = 32'd1;
+      ddr_descriptor[16'h5c*8 +: 32] = 32'd3;
+      ddr_descriptor[16'h60*8 +: 64] = 64'd1024;
+      ddr_descriptor[16'h68*8 +: 64] = 64'd2048;
+      ddr_descriptor[16'h70*8 +: 64] = 64'd320;
+      ddr_descriptor[16'h78*8 +: 64] = 64'd32;
+      ddr_descriptor[16'h80*8 +: 64] = 64'd256;
+      ddr_descriptor[16'h88*8 +: 64] = 64'd256;
+      ddr_descriptor[16'h90*8 +: 64] = 64'h5800;
+      ddr_descriptor[16'h98*8 +: 64] = 64'd0;
+      ddr_descriptor[16'ha0*8 +: 64] = 64'h5900;
+      ddr_descriptor[16'ha8*8 +: 32] = 32'd16;
+      ddr_descriptor[16'hb0*8 +: 32] = 32'd4;
+      ddr_descriptor[16'hb8*8 +: 64] = 64'h6000;
+      ddr_descriptor[16'hc0*8 +: 32] = 32'd64;
+      ddr_descriptor[16'hc4*8 +: 32] = 32'd1;
+      ddr_descriptor[16'hc8*8 +: 64] = 64'h7000;
+      ddr_descriptor[16'hd0*8 +: 32] = 32'd32;
+      ddr_descriptor[16'hd4*8 +: 32] = 32'd32;
+    end
+  endtask
+
+  task automatic initialize_dynamic_descriptor;
+    begin
+      ddr_descriptor = 2048'd0;
+      ddr_descriptor[7:0] = 8'd1;
+      ddr_descriptor[15:8] = 8'd4;
+      ddr_descriptor[31:16] = 16'd256;
+      ddr_descriptor[16'h08*8 +: 64] = 64'h1000;
+      ddr_descriptor[16'h10*8 +: 64] = 64'h2000;
+      ddr_descriptor[16'h20*8 +: 64] = 64'h3000;
+      ddr_descriptor[16'h38*8 +: 32] = 32'h0001_1046;
+      ddr_descriptor[16'h40*8 +: 32] = 32'd1;
+      ddr_descriptor[16'h44*8 +: 32] = 32'd128;
+      ddr_descriptor[16'h48*8 +: 32] = 32'd128;
+      ddr_descriptor[16'h4c*8 +: 32] = 32'd24;
+      ddr_descriptor[16'h50*8 +: 32] = 32'd512;
+      ddr_descriptor[16'h54*8 +: 32] = 32'd64;
+      ddr_descriptor[16'h5c*8 +: 32] = 32'd128;
+      /* Reserved extension bytes must survive Complex dispatch as well. */
+      ddr_descriptor[16'he8*8 +: 64] = 64'h55aa_33cc_0ff0_9696;
+    end
+  endtask
+
+  task automatic submit(input logic [127:0] command);
+    int unsigned timeout;
+    begin
+      @(negedge clk);
+      raw_cmd = command;
+      raw_cmd_valid = 1'b1;
+      #1;
+      timeout = 0;
+      while (!raw_cmd_ready && timeout < 1024) begin
+        @(negedge clk);
+        timeout++;
+      end
+      if (!raw_cmd_ready)
+        $fatal(1, "external command did not enter scheduler");
+      @(posedge clk);
+      @(negedge clk);
+      raw_cmd_valid = 1'b0;
+      raw_cmd = 128'd0;
+    end
+  endtask
+
+  task automatic complete_matrix(input logic [11:0] command_id);
+    begin
+      @(negedge clk);
+      matrix_done_command_id = command_id;
+      matrix_done_valid = 1'b1;
+      @(posedge clk);
+      @(negedge clk);
+      matrix_done_valid = 1'b0;
+    end
+  endtask
+
+  task automatic complete_complex(input logic [11:0] command_id);
+    begin
+      @(negedge clk);
+      complex_done_command_id = command_id;
+      complex_done_valid = 1'b1;
+      @(posedge clk);
+      @(negedge clk);
+      complex_done_valid = 1'b0;
+    end
+  endtask
+
+  task automatic expect_bad_desc(input logic [11:0] command_id);
+    int unsigned timeout;
+    begin
+      @(negedge clk);
+      task_query_command_id = command_id;
+      task_query_valid = 1'b1;
+      timeout = 0;
+      while ((!task_query_found || task_query_status != NPU_STATUS_BAD_DESC) &&
+             timeout < 1024) begin
+        @(negedge clk);
+        timeout++;
+      end
+      if (!task_query_found || task_query_status != NPU_STATUS_BAD_DESC)
+        $fatal(1, "command %03x did not fail closed as BAD_DESC", command_id);
+      task_query_valid = 1'b0;
+    end
+  endtask
+
+  npu_external_desc_loader loader (
+    .clk_i(clk), .reset_n(reset_n), .abort_i(1'b0),
+    .cmd_valid_i(raw_cmd_valid), .cmd_ready_o(raw_cmd_ready), .cmd_i(raw_cmd),
+    .cmd_valid_o(loaded_cmd_valid), .cmd_ready_i(loaded_cmd_ready),
+    .cmd_o(loaded_cmd), .desc_present_o(loaded_desc_present),
+    .desc_valid_o(loaded_desc_valid), .desc_flat_o(loaded_desc),
+    .mif_req_valid_o(mif_req_valid), .mif_req_ready_i(mif_req_ready),
+    .mif_req_write_o(), .mif_req_addr_o(mif_req_addr),
+    .mif_req_wdata_o(), .mif_req_wstrb_o(),
+    .mif_req_burst_len_o(mif_req_burst_len),
+    .mif_rsp_valid_i(mif_rsp_valid), .mif_rsp_ready_o(mif_rsp_ready),
+    .mif_rsp_rdata_i(mif_rsp_rdata), .mif_rsp_status_i(mif_rsp_status),
+    .idle_o(loader_idle)
+  );
+
+  /* Check the exact scheduler output against the Matrix engine's v2 decoder. */
+  npu_matrix_mqr4_desc_decode mqr4_decode (
+    .desc_i(matrix_seen_desc_q), .valid_o(mqr4_decode_valid), .v2_o(),
+    .compact_wide_o(),
+    .phase_o(), .first_o(), .last_o(), .rows_o(), .n_o(), .k_o(),
+    .tile_base_o(), .tile_cols_o(), .total_tiles_o(), .source_addr_o(),
+    .weights_addr_o(), .profile_addr_o(), .output_addr_o(),
+    .activation_addr_o(), .wide_addr_o(), .common_shift_addr_o(),
+    .bias_addr_o(), .output_scale_addr_o(), .state_addr_o(),
+    .summary_addr_o(), .source_bytes_o(), .weights_bytes_o(),
+    .profile_bytes_o(), .output_bytes_o(), .activation_bytes_o(),
+    .wide_bytes_o(), .state_bytes_o(), .summary_bytes_o(),
+    .summary_stride_o()
+  );
+
+  /* verilator lint_off PINCONNECTEMPTY */
+  npu_task_scheduler #(.TASK_SLOTS(8), .EVENT_COUNT(8)) scheduler (
+    .clk_i(clk), .reset_n(reset_n), .enable_i(1'b1), .quiesce_i(1'b0),
+    .abort_i(1'b0), .event_clear_i(1'b0),
+    .cfe_cmd_valid_i(loaded_cmd_valid), .cfe_cmd_ready_o(loaded_cmd_ready),
+    .cfe_cmd_i(loaded_cmd), .cfe_desc_present_i(loaded_desc_present),
+    .cfe_desc_valid_i(loaded_desc_valid), .cfe_desc_flat_i(loaded_desc),
+    .input_base_i(48'd0), .weight_base_i(48'd0), .work_base_i(48'd0),
+    .output_base_i(48'd0), .kv_base_i(48'd0), .param_l1_base_i(20'd0),
+    .cmd_id_lookup_valid_i(1'b0), .cmd_id_lookup_ready_o(),
+    .cmd_id_lookup_id_i(10'd0), .cmd_id_lookup_rsp_valid_o(), .cmd_id_busy_o(),
+    .dma_task_valid_o(), .dma_task_ready_i(1'b0), .dma_task_opcode_o(),
+    .dma_task_command_id_o(), .dma_task_desc_flat_o(),
+    .dma_done_valid_i(1'b0), .dma_done_ready_o(),
+    .dma_done_command_id_i(12'd0), .dma_done_status_i(NPU_STATUS_SUCCESS),
+    .dma_done_fault_addr_i(48'd0), .dma_done_progress_i(64'd0),
+    .matrix_task_valid_o(matrix_task_valid), .matrix_task_ready_i(1'b1),
+    .matrix_task_opcode_o(matrix_task_opcode),
+    .matrix_task_command_id_o(matrix_task_command_id),
+    .matrix_task_desc_flat_o(matrix_task_desc),
+    .matrix_done_valid_i(matrix_done_valid), .matrix_done_ready_o(matrix_done_ready),
+    .matrix_done_command_id_i(matrix_done_command_id),
+    .matrix_done_status_i(NPU_STATUS_SUCCESS),
+    .matrix_done_fault_addr_i(48'd0), .matrix_done_progress_i(64'd0),
+    .vector_task_valid_o(), .vector_task_ready_i(1'b0), .vector_task_opcode_o(),
+    .vector_task_command_id_o(), .vector_task_desc_flat_o(),
+    .vector_done_valid_i(1'b0), .vector_done_ready_o(),
+    .vector_done_command_id_i(12'd0), .vector_done_status_i(NPU_STATUS_SUCCESS),
+    .vector_done_fault_addr_i(48'd0), .vector_done_progress_i(64'd0),
+    .complex_task_valid_o(complex_task_valid), .complex_task_ready_i(1'b1),
+    .complex_task_opcode_o(complex_task_opcode),
+    .complex_task_command_id_o(complex_task_command_id),
+    .complex_task_desc_flat_o(complex_task_desc),
+    .complex_done_valid_i(complex_done_valid), .complex_done_ready_o(complex_done_ready),
+    .complex_done_command_id_i(complex_done_command_id),
+    .complex_done_status_i(NPU_STATUS_SUCCESS),
+    .complex_done_fault_addr_i(48'd0), .complex_done_progress_i(64'd0),
+    .completion_valid_o(), .completion_ready_i(1'b1),
+    .completion_command_id_o(), .completion_engine_o(), .completion_opcode_o(),
+    .completion_status_o(), .completion_fault_addr_o(), .completion_progress_o(),
+    .completion_irq_success_o(), .completion_irq_error_o(),
+    .axi_ctl_valid_i(1'b0), .axi_ctl_ready_o(), .axi_ctl_op_i(2'd0),
+    .axi_ctl_arg0_i(64'd0), .axi_ctl_arg1_i(64'd0), .axi_ctl_cancel_i(1'b0),
+    .axi_ctl_rsp_valid_o(), .axi_ctl_rsp_ready_i(1'b1), .axi_ctl_rsp_data_o(),
+    .event_query_valid_i(1'b0), .event_query_ref_i(12'd0),
+    .event_query_found_o(), .event_query_state_o(),
+    .event_query_producer_command_id_o(),
+    .task_query_valid_i(task_query_valid),
+    .task_query_command_id_i(task_query_command_id),
+    .task_query_found_o(task_query_found), .task_query_state_o(),
+    .task_query_status_o(task_query_status), .task_query_fault_addr_o(),
+    .task_query_progress_o(), .task_query_user_tag_o(),
+    .task_query_signal_event_o(), .task_query_error_info_o(),
+    .task_query_done_flags_o(), .task_ack_valid_i(1'b0),
+    .task_ack_command_id_i(12'd0), .task_ack_ready_o(),
+    .matrix_done_protocol_error_o(), .scheduler_idle_o(),
+    .scheduler_quiescent_o(), .engine_quiescent_o(), .task_occupancy_o()
+  );
+  /* verilator lint_on PINCONNECTEMPTY */
+
+  initial begin
+    int unsigned matrix_count_before;
+    int unsigned complex_count_before;
+    int unsigned request_count_before;
+    logic [127:0] bad_command;
+    logic [2047:0] expected_continue;
+    clk = 1'b0;
+    reset_n = 1'b0;
+    raw_cmd_valid = 1'b0;
+    raw_cmd = 128'd0;
+    descriptor_base = 48'h0000_0000_0fc0;
+    injected_status = NPU_MEM_OK;
+    ddr_descriptor = 2048'd0;
+    matrix_done_valid = 1'b0;
+    matrix_done_command_id = 12'd0;
+    complex_done_valid = 1'b0;
+    complex_done_command_id = 12'd0;
+    task_query_valid = 1'b0;
+    task_query_command_id = 12'd0;
+    repeat (4) @(posedge clk);
+    reset_n = 1'b1;
+    wait (scheduler.event_table_init_done);
+
+    initialize_mqr4_descriptor(8'd2);
+    $display("EXTERNAL_DESC_TEST opcode48 begin");
+    submit(external_command(6'd48, 10'h048, descriptor_base[39:0]));
+    $display("EXTERNAL_DESC_TEST opcode48 admitted requests=%0d", request_count_q);
+    wait (matrix_seen_q);
+    @(negedge clk);
+    $display("opcode48 check opcode=%02x id=%03x exact=%0b decode=%0b",
+             matrix_task_opcode, matrix_task_command_id,
+             matrix_seen_desc_q == ddr_descriptor, mqr4_decode_valid);
+    for (int unsigned beat = 0; beat < 32; beat++) begin
+      if (matrix_seen_desc_q[beat*64 +: 64] !=
+          ddr_descriptor[beat*64 +: 64])
+        $display("descriptor mismatch beat=%0d got=%016x expected=%016x",
+                 beat, matrix_seen_desc_q[beat*64 +: 64],
+                 ddr_descriptor[beat*64 +: 64]);
+    end
+    if (matrix_task_opcode != NPU_OPCODE_MQR4_GEMM ||
+        matrix_task_command_id != 12'h048 ||
+        matrix_seen_desc_q != ddr_descriptor || !mqr4_decode_valid)
+      $fatal(1, "opcode48 descriptor did not reach Matrix v2 decoder intact");
+    if (request_count_q != 2 || request_addr_q[0] != 48'h0fc0 ||
+        request_len_q[0] != 8'd7 || request_addr_q[1] != 48'h1000 ||
+        request_len_q[1] != 8'd23)
+      $fatal(1, "descriptor loader did not split 256B fetch at 4KiB boundary");
+    complete_matrix(12'h048);
+
+    /* Compact-wide v3 uses the same external opcode and dispatch path. */
+    wait (loader_idle);
+    initialize_mqr4_descriptor(8'd3);
+    ddr_descriptor[16'h44*8 +: 32] = 32'd32;
+    ddr_descriptor[16'h5c*8 +: 32] = 32'd1;
+    ddr_descriptor[16'hc4*8 +: 32] = 32'd2;
+    ddr_descriptor[16'hd0*8 +: 32] = 32'd64;
+    matrix_seen_q = 1'b0;
+    submit(external_command(6'd48, 10'h04a, descriptor_base[39:0]));
+    wait (matrix_seen_q);
+    @(negedge clk);
+    if (matrix_task_opcode != NPU_OPCODE_MQR4_GEMM ||
+        matrix_task_command_id != 12'h04a ||
+        matrix_seen_desc_q != ddr_descriptor || !mqr4_decode_valid)
+      $fatal(1, "opcode48 compact-wide descriptor did not reach Matrix intact");
+    complete_matrix(12'h04a);
+
+    /* The next ACCUM tile is reconstructed without any descriptor MIF read. */
+    wait (loader_idle);
+    expected_continue = ddr_descriptor;
+    expected_continue[16'h10*8 +: 64] = 64'h0001_8000;
+    expected_continue[16'h18*8 +: 64] = 64'h0001_9000;
+    expected_continue[16'h20*8 +: 64] = 64'h0001_6000;
+    expected_continue[16'h30*8 +: 64] = 64'h0001_7000;
+    expected_continue[16'h50*8 +: 32] = 32'd16;
+    expected_continue[16'h54*8 +: 32] = 32'd16;
+    expected_continue[16'h5c*8 +: 32] = 32'd2;
+    expected_continue[16'h70*8 +: 64] = 64'd192;
+    expected_continue[16'h88*8 +: 64] = 64'd128;
+    expected_continue[16'h90*8 +: 64] = 64'h5810;
+    expected_continue[16'ha8*8 +: 32] = 32'd16;
+    matrix_seen_q = 1'b0;
+    request_count_before = request_count_q;
+    submit(continuation_command(
+      10'h04b, 20'h18000, 20'h19000, 20'h17000, 20'h16000
+    ));
+    wait (matrix_seen_q);
+    @(negedge clk);
+    if (matrix_task_opcode != NPU_OPCODE_MQR4_GEMM ||
+        matrix_task_command_id != 12'h04b ||
+        matrix_seen_desc_q != expected_continue || !mqr4_decode_valid)
+      $fatal(1, "opcode54 continuation descriptor reconstruction failed");
+    if (request_count_q != request_count_before)
+      $fatal(1, "opcode54 continuation generated descriptor MIF traffic");
+    complete_matrix(12'h04b);
+
+    wait (loader_idle);
+    descriptor_base = 48'h0000_0000_2000;
+    initialize_dynamic_descriptor();
+    $display("EXTERNAL_DESC_TEST opcode50 begin");
+    submit(external_command(6'd50, 10'h050, descriptor_base[39:0]));
+    $display("EXTERNAL_DESC_TEST opcode50 admitted");
+    if (request_count_q != 5 || request_addr_q[4] != 48'h2000 ||
+        request_len_q[4] != 8'd31)
+      $fatal(1, "aligned descriptor was not fetched as one 32-beat stream");
+    wait (complex_seen_q);
+    @(negedge clk);
+    if (complex_task_opcode != NPU_OPCODE_DYNAMIC_A8_I ||
+        complex_task_command_id != 12'h050 ||
+        complex_seen_desc_q != ddr_descriptor)
+      $fatal(1, "opcode50 descriptor did not reach Complex dispatch intact");
+    complete_complex(12'h050);
+
+    /* Version 1 is invalid for opcode48 and must never dispatch. */
+    wait (loader_idle);
+    initialize_mqr4_descriptor(8'd1);
+    matrix_count_before = matrix_seen_count_q;
+    submit(external_command(6'd48, 10'h049, descriptor_base[39:0]));
+    expect_bad_desc(12'h049);
+    if (matrix_seen_count_q != matrix_count_before)
+      $fatal(1, "bad MQR4 version reached Matrix dispatch");
+
+    /* A MIF address failure invalidates the descriptor atomically. */
+    wait (loader_idle);
+    injected_status = NPU_MEM_ADDR;
+    initialize_dynamic_descriptor();
+    complex_count_before = complex_seen_count_q;
+    submit(external_command(6'd50, 10'h051, descriptor_base[39:0]));
+    expect_bad_desc(12'h051);
+    if (complex_seen_count_q != complex_count_before)
+      $fatal(1, "MIF-failed descriptor reached Complex dispatch");
+
+    /* cmd[39:0] is a physical 40-bit pointer; the rest of payload is zero. */
+    wait (loader_idle);
+    injected_status = NPU_MEM_OK;
+    request_count_before = request_count_q;
+    submit(external_command(6'd50, 10'h052,
+                            descriptor_base[39:0] | 40'h8));
+    expect_bad_desc(12'h052);
+    if (request_count_q != request_count_before)
+      $fatal(1, "unaligned descriptor pointer generated MIF traffic");
+
+    wait (loader_idle);
+    bad_command = external_command(6'd50, 10'h053,
+                                   descriptor_base[39:0]);
+    bad_command[40] = 1'b1;
+    submit(bad_command);
+    expect_bad_desc(12'h053);
+    if (request_count_q != request_count_before)
+      $fatal(1, "payload bit outside physical pointer generated MIF traffic");
+
+    $display("TB_EXTERNAL_DESC_SCHEDULER_INTEGRATION_PASS");
+    $finish;
+  end
+
+  initial begin
+    #200000;
+    $fatal(1, "external descriptor integration timeout loader_state=%0d scheduler_count=%0d",
+           loader.state_q, scheduler.task_table_count_q);
+  end
+endmodule

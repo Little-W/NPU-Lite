@@ -1,0 +1,547 @@
+#!/usr/bin/env python3
+"""Interactive terminal for the Qwen2.5 full-model RV64 SoC simulation.
+
+Text tokenization and token decoding stay on the simulation host.  The token
+IDs themselves cross the simulated UART and are consumed by the bare-metal
+RV64 program, so the model execution, KV state, NPU driver and interrupt path
+remain inside one persistent SoC simulation.
+"""
+
+from __future__ import annotations
+
+import argparse
+import os
+import re
+import struct
+import subprocess
+import sys
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Sequence, TextIO
+
+
+READY_PREFIX = "SOC_QWEN25_CHAT_READY "
+TOKEN_PREFIX = "SOC_QWEN25_CHAT_TOKEN "
+TURN_END_PREFIX = "SOC_QWEN25_CHAT_TURN_END "
+ERROR_PREFIXES = (
+    "SOC_QWEN25_CHAT_FAIL",
+    "VERILATOR_SOC_QWEN25_CHAT_FAIL",
+    "VERILATOR_SOC_QWEN25_CHAT_TIMEOUT",
+    "VERILATOR_SOC_QWEN25_CHAT_SETUP_FAIL",
+    "VERILATOR_SOC_QWEN25_CHAT_PROTOCOL_FAIL",
+)
+TOKEN_RE = re.compile(r"(?:^| )token=(\d+)(?: |$)")
+INTEGER_FIELD_RE = re.compile(r"\b([a-z_]+)=(\d+)\b")
+Q25FUL1_MAGIC = b"Q25FUL1\0"
+Q25FUL2_MAGIC = b"Q25FUL2\0"
+Q25FUL1_FLAG_POSITION_SPECIALIZED = 1 << 0
+Q25FUL1_FLAG_KV_RING = 1 << 1
+Q25FUL1_FLAG_REUSABLE_CONTEXT = 1 << 2
+Q25FUL1_FLAG_ONLINE_SOFTMAX_PV = 1 << 3
+Q25FUL2_DESCRIPTOR_MAGIC = b"Q25CTX2\0"
+Q25FUL2_DESCRIPTOR_BYTES = 256
+Q25FUL2_DESCRIPTOR_CONTEXT_PATCHED = 1 << 0
+Q25FUL2_DESCRIPTOR_KV_RING = 1 << 1
+Q25FUL2_DESCRIPTOR_ONLINE = 1 << 2
+Q25FUL2_CONTEXT_META_FIELD = 53
+Q25FUL2_ONLINE_SOFTMAX_PV_FIELD = 49
+Q25FUL2_INT16_DTYPE_CODE = 3
+Q25FUL2_CONTEXT_PATCH_MAGIC = 0x00C025A7
+HARDWARE_CONTEXT_MAX_TOKENS = 262_144
+DEFAULT_CONTEXT_TOKENS = 32_768
+
+
+class SocChatError(RuntimeError):
+    """The host/frontend UART contract or SoC simulation failed."""
+
+
+def parse_integer_fields(line: str) -> dict[str, int]:
+    return {name: int(value) for name, value in INTEGER_FIELD_RE.findall(line)}
+
+
+def turn_generation_limit(
+    capacity: int, processed_tokens: int, prompt_delta_tokens: int, requested: int
+) -> int:
+    available_programs = capacity - processed_tokens
+    if prompt_delta_tokens <= 0 or prompt_delta_tokens > available_programs:
+        return 0
+    # The final prompt-position program produces the first response token.
+    return min(requested, available_programs - prompt_delta_tokens + 1)
+
+
+def inspect_q25ful1_details(path: Path) -> dict[str, int]:
+    raw = path.read_bytes()
+    header = raw[:256]
+    if len(header) < 24:
+        raise SocChatError(f"Q25FUL1 header is truncated: {path}")
+    magic, version, header_bytes, record_bytes, position_count = struct.unpack(
+        "<8s4I", header[:24]
+    )
+    reusable = magic == Q25FUL2_MAGIC
+    if (
+        magic not in (Q25FUL1_MAGIC, Q25FUL2_MAGIC)
+        or version != (2 if reusable else 1)
+        or header_bytes != 256
+        or record_bytes != (256 if reusable else 64)
+    ):
+        raise SocChatError(f"package is not Q25FUL1 version 1: {path}")
+    if position_count < 2 and not reusable:
+        raise SocChatError(
+            f"package contains only {position_count} position program; "
+            "a ChatML prompt requires a multi-position Q25FUL1 package"
+        )
+    if position_count > HARDWARE_CONTEXT_MAX_TOKENS:
+        raise SocChatError(
+            f"package position count exceeds {HARDWARE_CONTEXT_MAX_TOKENS}"
+        )
+    kv_capacity = struct.unpack_from("<I", header, 28)[0] if len(header) >= 32 else position_count
+    if not 1 <= kv_capacity <= HARDWARE_CONTEXT_MAX_TOKENS:
+        raise SocChatError(
+            f"package KV capacity exceeds {HARDWARE_CONTEXT_MAX_TOKENS}"
+        )
+    details = {
+        "position_count": position_count,
+        "kv_capacity_tokens": kv_capacity,
+        "flags": struct.unpack_from("<I", header, 64)[0] if len(header) >= 68 else 0,
+        "reusable_context": int(
+            len(header) >= 68
+            and bool(struct.unpack_from("<I", header, 64)[0] & Q25FUL1_FLAG_REUSABLE_CONTEXT)
+        ),
+        "format_version": version,
+    }
+    if not reusable:
+        return details
+
+    flags = details["flags"]
+    if flags & (
+        Q25FUL1_FLAG_REUSABLE_CONTEXT
+        | Q25FUL1_FLAG_KV_RING
+        | Q25FUL1_FLAG_ONLINE_SOFTMAX_PV
+    ) != (
+        Q25FUL1_FLAG_REUSABLE_CONTEXT
+        | Q25FUL1_FLAG_KV_RING
+        | Q25FUL1_FLAG_ONLINE_SOFTMAX_PV
+    ):
+        raise SocChatError(
+            "Q25FUL2 package flags do not advertise reusable KV and online attention"
+        )
+    if len(raw) < 256:
+        raise SocChatError("Q25FUL2 package header is truncated")
+    total_bytes = struct.unpack_from("<Q", header, 72)[0]
+    descriptor_offset = struct.unpack_from("<Q", header, 80)[0]
+    command_offset = struct.unpack_from("<Q", header, 88)[0]
+    if (
+        total_bytes != len(raw)
+        or descriptor_offset + Q25FUL2_DESCRIPTOR_BYTES > total_bytes
+        or command_offset > total_bytes
+    ):
+        raise SocChatError("Q25FUL2 descriptor or command range is outside the package")
+    descriptor = raw[descriptor_offset:descriptor_offset + Q25FUL2_DESCRIPTOR_BYTES]
+    if len(descriptor) != Q25FUL2_DESCRIPTOR_BYTES:
+        raise SocChatError("Q25FUL2 descriptor is truncated")
+    dmagic, dversion, dbytes, dflags = struct.unpack_from("<8s3I", descriptor, 0)
+    command_count = struct.unpack_from("<I", descriptor, 52)[0]
+    descriptor_command_offset = struct.unpack_from("<Q", descriptor, 64)[0]
+    descriptor_command_bytes = struct.unpack_from("<Q", descriptor, 72)[0]
+    if (
+        dmagic != Q25FUL2_DESCRIPTOR_MAGIC
+        or dversion != 2
+        or dbytes != Q25FUL2_DESCRIPTOR_BYTES
+        or dflags & (
+            Q25FUL2_DESCRIPTOR_CONTEXT_PATCHED
+            | Q25FUL2_DESCRIPTOR_KV_RING
+            | Q25FUL2_DESCRIPTOR_ONLINE
+        ) != (
+            Q25FUL2_DESCRIPTOR_CONTEXT_PATCHED
+            | Q25FUL2_DESCRIPTOR_KV_RING
+            | Q25FUL2_DESCRIPTOR_ONLINE
+        )
+        or command_count == 0
+        or descriptor_command_offset != command_offset
+        or descriptor_command_bytes != command_count * 16
+        or descriptor_command_offset + descriptor_command_bytes > total_bytes
+    ):
+        raise SocChatError("Q25FUL2 descriptor does not describe a reusable command graph")
+    patch_count = 0
+    online_count = 0
+    command_count_int = int(descriptor_command_bytes // 16)
+    for command_index in range(command_count_int):
+        offset = int(descriptor_command_offset) + command_index * 16
+        low, high = struct.unpack_from("<QQ", raw, offset)
+        field = (high >> 58) & 0x3F
+        if field == Q25FUL2_ONLINE_SOFTMAX_PV_FIELD:
+            online_count += 1
+        elif field == Q25FUL2_CONTEXT_META_FIELD:
+            marker = (high >> 16) & 0xFF
+            if marker == 0x01:
+                if (
+                    ((low >> 48) & 0xFFFF) == 0
+                    or ((low >> 32) & 0xFFFF) != 0
+                    or (high & 0x3FFF) != 0
+                    or ((high >> 24) & 0xFFFFFF) != 0
+                ):
+                    raise SocChatError("Q25FUL2 command graph has malformed CONTEXT_GUARD")
+            elif marker == 0x02:
+                if (
+                    low & 0xFFFFFF != Q25FUL2_CONTEXT_PATCH_MAGIC
+                    or (low >> 24) & 0xFF
+                    or (high >> 24) & 0xFFFFFF
+                    or (high & 0x3) > 2
+                    or ((low >> 32) & 0xFF) > 18
+                    or ((low >> 48) == 0 and (high & 0x3) != 2)
+                ):
+                    raise SocChatError("Q25FUL2 command graph has malformed CONTEXT_PATCH")
+                if (high & 0x3) == 2:
+                    if command_index + 1 >= command_count_int:
+                        raise SocChatError(
+                            "Q25FUL2 online length patch has no successor command"
+                        )
+                    next_low, next_high = struct.unpack_from("<QQ", raw, offset + 16)
+                    if (
+                        ((next_high >> 58) & 0x3F) != Q25FUL2_ONLINE_SOFTMAX_PV_FIELD
+                        or ((next_high >> 16) & 0x3) != Q25FUL2_INT16_DTYPE_CODE
+                        or (next_low & 0x1) == 0
+                    ):
+                        raise SocChatError(
+                            "Q25FUL2 online length patch must precede INT16 ONLINE_SOFTMAX_PV"
+                        )
+                patch_count += 1
+            else:
+                raise SocChatError("Q25FUL2 command graph has unknown context metadata")
+    if patch_count == 0 or online_count == 0:
+        raise SocChatError(
+            "Q25FUL2 command graph must contain CONTEXT_PATCH and ONLINE_SOFTMAX_PV"
+        )
+    details["reusable_command_graph"] = 1
+    details["context_patch_count"] = patch_count
+    details["online_softmax_pv_count"] = online_count
+    return details
+
+
+def inspect_q25ful1(path: Path) -> int:
+    return inspect_q25ful1_details(path)["position_count"]
+
+
+def validate_requested_context(package_details: dict[str, int], requested: int) -> None:
+    """Reject requests that exceed the executable graph advertised by Q25FUL1."""
+
+    package_positions = package_details["position_count"]
+    if package_details.get("reusable_context", 0) != 0:
+        if requested > package_details["kv_capacity_tokens"]:
+            raise SocChatError(
+                f"requested context {requested} exceeds package KV capacity "
+                f"{package_details['kv_capacity_tokens']}"
+            )
+        return
+    if requested <= package_positions:
+        return
+    if package_details.get("reusable_context", 0) == 0:
+        raise SocChatError(
+            "Q25FUL1 is position-specialized and contains only "
+            f"{package_positions} executable positions; requested {requested}. "
+            "A reusable context graph and runtime descriptor patching are "
+            "required for 32K sessions."
+        )
+    raise SocChatError(
+        "Q25FUL1 advertises reusable context, but this Q25FUL1 runtime does "
+        "not implement the reusable command graph"
+    )
+
+
+@dataclass
+class ConversationState:
+    """Track precisely which token IDs already have KV entries in the SoC."""
+
+    system_prompt: str
+    messages: list[dict[str, str]] = field(default_factory=list)
+    processed_ids: list[int] = field(default_factory=list)
+    pending_user: str | None = None
+    pending_delta: list[int] = field(default_factory=list)
+
+    def clear(self) -> None:
+        self.messages.clear()
+        self.processed_ids.clear()
+        self.pending_user = None
+        self.pending_delta.clear()
+
+    def begin_turn(self, tokenizer: Any, user_text: str) -> list[int]:
+        if self.pending_user is not None:
+            raise SocChatError("previous turn has not completed")
+        candidate = list(self.messages)
+        candidate.append({"role": "user", "content": user_text})
+        templated = []
+        if self.system_prompt:
+            templated.append({"role": "system", "content": self.system_prompt})
+        templated.extend(candidate)
+        full_ids = list(
+            tokenizer.apply_chat_template(
+                templated, tokenize=True, add_generation_prompt=True
+            )
+        )
+        if full_ids[: len(self.processed_ids)] != self.processed_ids:
+            raise SocChatError(
+                "tokenized history no longer matches the persistent SoC KV prefix; "
+                "use /clear before continuing"
+            )
+        delta = [int(token) for token in full_ids[len(self.processed_ids) :]]
+        if not delta:
+            raise SocChatError("chat template produced an empty UART token delta")
+        self.pending_user = user_text
+        self.pending_delta = delta
+        return delta
+
+    def finish_turn(self, generated_ids: Sequence[int], assistant_text: str) -> None:
+        if self.pending_user is None or not generated_ids:
+            raise SocChatError("cannot commit an incomplete SoC turn")
+        # The last generated token is visible to the user but has not yet been
+        # presented as an input to the next position program.  It therefore
+        # remains at the head of the following turn's UART delta.
+        self.processed_ids.extend(self.pending_delta)
+        self.processed_ids.extend(int(token) for token in generated_ids[:-1])
+        self.messages.append({"role": "user", "content": self.pending_user})
+        self.messages.append({"role": "assistant", "content": assistant_text})
+        self.pending_user = None
+        self.pending_delta.clear()
+
+
+class IncrementalDecoder:
+    def __init__(self, tokenizer: Any) -> None:
+        self.tokenizer = tokenizer
+        self.tokens: list[int] = []
+        self.text = ""
+
+    def push(self, token: int) -> str:
+        self.tokens.append(token)
+        decoded = self.tokenizer.decode(
+            self.tokens,
+            skip_special_tokens=True,
+            clean_up_tokenization_spaces=False,
+        )
+        if decoded.startswith(self.text):
+            suffix = decoded[len(self.text) :]
+        else:
+            raise SocChatError(
+                "incremental tokenizer output changed text already sent to UART terminal"
+            )
+        self.text = decoded
+        return suffix
+
+
+def _next_line(process: subprocess.Popen[str], log: TextIO) -> str:
+    assert process.stdout is not None
+    line = process.stdout.readline()
+    if line:
+        log.write(line)
+        log.flush()
+        return line.rstrip("\n")
+    status = process.poll()
+    raise SocChatError(
+        "SoC simulator closed its UART stream"
+        + ("" if status is None else f" (exit={status})")
+    )
+
+
+def _wait_ready(process: subprocess.Popen[str], log: TextIO) -> dict[str, int]:
+    while True:
+        line = _next_line(process, log)
+        if line.startswith(READY_PREFIX):
+            return parse_integer_fields(line)
+        if line.startswith(ERROR_PREFIXES):
+            raise SocChatError(line)
+
+
+def _send(process: subprocess.Popen[str], payload: str) -> None:
+    if process.stdin is None:
+        raise SocChatError("SoC simulator UART input pipe is unavailable")
+    process.stdin.write(payload + "\n")
+    process.stdin.flush()
+
+
+def _run_turn(
+    process: subprocess.Popen[str],
+    log: TextIO,
+    delta: Sequence[int],
+    max_new_tokens: int,
+    tokenizer: Any,
+) -> tuple[list[int], str, dict[str, int]]:
+    wire = " ".join(str(int(token)) for token in delta)
+    _send(process, f"T {max_new_tokens} {len(delta)} {wire}")
+    decoder = IncrementalDecoder(tokenizer)
+    generated: list[int] = []
+    summary: dict[str, int] | None = None
+    print("Qwen> ", end="", flush=True)
+    while summary is None:
+        line = _next_line(process, log)
+        if line.startswith(TOKEN_PREFIX):
+            match = TOKEN_RE.search(line)
+            if match is None:
+                raise SocChatError(f"invalid token record: {line}")
+            token = int(match.group(1))
+            generated.append(token)
+            piece = decoder.push(token)
+            if piece:
+                print(piece, end="", flush=True)
+        elif line.startswith(TURN_END_PREFIX):
+            summary = parse_integer_fields(line)
+        elif line.startswith(ERROR_PREFIXES):
+            raise SocChatError(line)
+    print()
+    wall_cycles = summary.get("wall_cycles", 0)
+    token_count = summary.get("generated_tokens", len(generated))
+    token_per_second = (
+        token_count * 100_000_000.0 / wall_cycles if wall_cycles else 0.0
+    )
+    print(
+        f"[SoC] {wall_cycles} cycles, {wall_cycles / 100_000_000.0:.6f} s "
+        f"@100 MHz, {token_per_second:.6f} token/s, "
+        f"context={summary.get('retained_context', 0)}"
+    )
+    return generated, decoder.text, summary
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--simulator", type=Path, required=True)
+    parser.add_argument("--package", type=Path, required=True)
+    parser.add_argument("--tokenizer", type=Path, required=True)
+    parser.add_argument("--max-new-tokens", type=int, default=512)
+    parser.add_argument(
+        "--max-context-tokens", type=int, default=DEFAULT_CONTEXT_TOKENS
+    )
+    parser.add_argument(
+        "--system-prompt",
+        default="You are Qwen, created by Alibaba Cloud. You are a helpful assistant.",
+    )
+    parser.add_argument(
+        "--log", type=Path, default=Path(".work/logs/qwen25_soc_chat_interactive.log")
+    )
+    parser.add_argument("--max-cycles", type=int, default=1_000_000_000_000)
+    parser.add_argument("--progress-cycles", type=int, default=10_000_000)
+    return parser
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    args = build_parser().parse_args(argv)
+    if not 1 <= args.max_new_tokens <= 4096:
+        raise SocChatError("--max-new-tokens must be in 1..4096")
+    if not 1 <= args.max_context_tokens <= HARDWARE_CONTEXT_MAX_TOKENS:
+        raise SocChatError(
+            "--max-context-tokens must be in "
+            f"1..{HARDWARE_CONTEXT_MAX_TOKENS}"
+        )
+    for path, label in (
+        (args.simulator, "simulator"),
+        (args.package, "package"),
+        (args.tokenizer, "tokenizer"),
+    ):
+        if not path.exists():
+            raise SocChatError(f"{label} is missing: {path}")
+    package_details = inspect_q25ful1_details(args.package)
+    package_positions = package_details["position_count"]
+    validate_requested_context(package_details, args.max_context_tokens)
+
+    from transformers import AutoTokenizer
+
+    tokenizer = AutoTokenizer.from_pretrained(args.tokenizer, local_files_only=True)
+    state = ConversationState(args.system_prompt)
+    args.log.parent.mkdir(parents=True, exist_ok=True)
+    environment = os.environ.copy()
+    environment.update(
+        {
+            "NPU_SOC_QWEN25_INTERACTIVE_PACKAGE": str(args.package.resolve()),
+            "NPU_SOC_MAX_CYCLES": str(args.max_cycles),
+            "NPU_SOC_PROGRESS_CYCLES": str(args.progress_cycles),
+        }
+    )
+    with args.log.open("w", encoding="utf-8", buffering=1) as log:
+        process = subprocess.Popen(
+            [str(args.simulator.resolve())],
+            cwd=Path(__file__).resolve().parents[2],
+            env=environment,
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            bufsize=1,
+        )
+        try:
+            ready = _wait_ready(process, log)
+            if package_details.get("reusable_context", 0) != 0:
+                capacity = min(
+                    args.max_context_tokens,
+                    package_details["kv_capacity_tokens"],
+                    ready.get("position_count", args.max_context_tokens),
+                )
+            else:
+                capacity = min(
+                    args.max_context_tokens,
+                    package_positions,
+                    package_details["kv_capacity_tokens"],
+                    ready.get("position_count", args.max_context_tokens),
+                )
+            print(
+                "Qwen2.5-0.5B-Instruct INT4 SoC 仿真对话终端已就绪"
+                "（DDR 时序模型、UART 输入输出、持久 KV 会话）。"
+            )
+            print(
+                "上下文上限: 请求={}，KV容量={}，位置程序={}，当前可执行={} token。".format(
+                    args.max_context_tokens,
+                    package_details["kv_capacity_tokens"],
+                    package_positions,
+                    capacity,
+                )
+            )
+            print("输入 /help 查看命令。")
+            while True:
+                user_text = input("你> ").strip()
+                if not user_text:
+                    continue
+                if user_text == "/exit":
+                    _send(process, "X")
+                    break
+                if user_text == "/help":
+                    print("/clear  清除聊天历史\n/help   显示终端命令\n/exit   退出")
+                    continue
+                if user_text == "/clear":
+                    _send(process, "C")
+                    _wait_ready(process, log)
+                    state.clear()
+                    print("聊天历史和 SoC KV 会话已清除。")
+                    continue
+                delta = state.begin_turn(tokenizer, user_text)
+                turn_max_new_tokens = turn_generation_limit(
+                    capacity,
+                    len(state.processed_ids),
+                    len(delta),
+                    args.max_new_tokens,
+                )
+                if turn_max_new_tokens == 0:
+                    state.pending_user = None
+                    state.pending_delta.clear()
+                    print(f"上下文将超过 SoC position/KV 容量 {capacity}，请使用 /clear。")
+                    continue
+                generated, answer, _summary = _run_turn(
+                    process, log, delta, turn_max_new_tokens, tokenizer
+                )
+                state.finish_turn(generated, answer)
+                _wait_ready(process, log)
+        finally:
+            if process.poll() is None:
+                try:
+                    _send(process, "X")
+                    process.wait(timeout=2)
+                except (BrokenPipeError, subprocess.TimeoutExpired):
+                    process.terminate()
+                    process.wait(timeout=2)
+    return 0
+
+
+if __name__ == "__main__":
+    try:
+        raise SystemExit(main())
+    except (KeyboardInterrupt, EOFError):
+        print()
+        raise SystemExit(130)
+    except SocChatError as error:
+        print(f"qwen25_soc_chat: {error}", file=sys.stderr)
+        raise SystemExit(1)

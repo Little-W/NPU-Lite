@@ -16,6 +16,8 @@ module tb_program_sequencer;
   logic clear;
   logic [47:0] program_addr;
   logic [31:0] command_count;
+  logic [31:0] runtime_position;
+  logic [31:0] runtime_valid_tokens;
   logic busy;
   logic done;
   logic error;
@@ -80,11 +82,14 @@ module tb_program_sequencer;
   logic [31:0] max_outstanding_q;
   logic [11:0] consumed_completion_id_q;
   logic [10:0] expected_command_index;
+  logic patch_expectation;
+  logic [63:0] patch_expected_low;
+  logic [63:0] patch_expected_high;
 
   assign memory_next_command = memory_base_command_q +
     ((11'(memory_beat_index_q) + 11'd1) >> 1);
   assign expected_command_index =
-    11'((program_addr - PROGRAM_BASE) >> 4) + 11'(response_index_q);
+    11'((program_addr - PROGRAM_BASE) >> 4) + 11'(dut.processed_count_q);
 
   always #5 clk = ~clk;
 
@@ -115,13 +120,54 @@ module tb_program_sequencer;
 
   function automatic logic [127:0] make_kv_window(
     input logic [9:0] id,
-    input logic [3:0] window
+    input logic [7:0] window
   );
     logic [127:0] value;
     begin
       value = make_nop(id);
       value[127:122] = 6'd46;
-      value[79:76] = window;
+      value[79:72] = window;
+      return value;
+    end
+  endfunction
+
+  function automatic logic [127:0] make_context_guard(
+    input logic [9:0] id,
+    input logic [1:0] predicate,
+    input logic [31:0] compare_value,
+    input logic [15:0] skip_commands
+  );
+    logic [127:0] value;
+    begin
+      value = make_nop(id);
+      value[127:122] = NPU_CMD_FIELD_CONTEXT_GUARD;
+      value[81:80] = NPU_DTYPE_INT8;
+      value[79:78] = predicate;
+      value[63:48] = skip_commands;
+      value[31:0] = compare_value;
+      return value;
+    end
+  endfunction
+
+  function automatic logic [127:0] make_context_patch(
+    input logic [9:0] id,
+    input logic [1:0] target,
+    input logic [7:0] wrap_log2,
+    input logic [15:0] stride_bytes,
+    input logic signed [21:0] position_bias
+  );
+    logic [127:0] value;
+    begin
+      value = make_nop(id);
+      value[127:122] = NPU_CMD_FIELD_CONTEXT_GUARD;
+      value[111:88] = 24'd0;
+      value[87:80] = NPU_CONTEXT_META_PATCH_MARKER;
+      value[63:48] = stride_bytes;
+      value[79:66] = position_bias[21:8];
+      value[39:32] = wrap_log2;
+      value[47:40] = position_bias[7:0];
+      value[23:0] = NPU_CONTEXT_PATCH_MAGIC;
+      value[65:64] = target;
       return value;
     end
   endfunction
@@ -137,6 +183,8 @@ module tb_program_sequencer;
     .clear_i(clear),
     .program_addr_i(program_addr),
     .command_count_i(command_count),
+    .runtime_position_i(runtime_position),
+    .runtime_valid_tokens_i(runtime_valid_tokens),
     .busy_o(busy),
     .done_o(done),
     .error_o(error),
@@ -278,10 +326,16 @@ module tb_program_sequencer;
               (ack_count_q <= KV_WINDOW_INDEX)) begin
             $fatal(1, "command crossed an incomplete SET_KV_WINDOW barrier");
           end
-          if (captured_low_q !=
-              command_memory[expected_command_index][63:0] ||
-              cmd_data != command_memory[expected_command_index][127:64]) begin
+          if ((!patch_expectation || response_index_q != 0) &&
+              (captured_low_q !=
+               command_memory[expected_command_index][63:0] ||
+               cmd_data != command_memory[expected_command_index][127:64])) begin
             $fatal(1, "sequencer changed a fetched command");
+          end
+          if (patch_expectation && response_index_q == 0 &&
+              (captured_low_q != patch_expected_low ||
+               cmd_data != patch_expected_high)) begin
+            $fatal(1, "context patch produced the wrong AREF");
           end
           response_pending_q <= 1'b1;
           response_id_q <= {2'd0, cmd_data[57:48]};
@@ -369,18 +423,23 @@ module tb_program_sequencer;
     clear = 1'b0;
     program_addr = PROGRAM_BASE;
     command_count = PROGRAM_COMMANDS;
+    runtime_position = 32'd0;
+    runtime_valid_tokens = 32'd1;
     memory_error_enable = 1'b0;
     memory_error_command = 11'd0;
     response_error_enable = 1'b0;
     response_error_command = 32'd0;
     release_completions = 1'b0;
     completion_error_enable = 1'b0;
+    patch_expectation = 1'b0;
+    patch_expected_low = 64'd0;
+    patch_expected_high = 64'd0;
     for (int unsigned index = 0; index < PROGRAM_COMMANDS; index++) begin
       command_memory[index] = make_nop(10'(index + 1));
     end
     command_memory[REARM_INDEX] = make_event_rearm(10'(REARM_INDEX + 1));
     command_memory[KV_WINDOW_INDEX] = make_kv_window(
-      10'(KV_WINDOW_INDEX + 1), 4'd1
+      10'(KV_WINDOW_INDEX + 1), 8'h81
     );
 
     pulse_reset();
@@ -502,6 +561,141 @@ module tb_program_sequencer;
         submitted_count != 1 || completed_count != 1 || ack_count_q != 1 ||
         dut.outstanding_q != 0 || dut.ack_pending_q) begin
       $fatal(1, "completion/abort collision did not drain the final task");
+    end
+
+    /* The launch-time context selects active blocks inside one reusable
+     * max-context command image.  Guards themselves are never submitted to
+     * the command frontend and skipped command IDs never become visible. */
+    pulse_reset();
+    release_completions = 1'b1;
+    runtime_position = 32'd7;
+    runtime_valid_tokens = 32'd8;
+    command_memory[0] = make_context_guard(10'd1, 2'd0, 32'd16, 16'd3);
+    command_memory[1] = make_nop(10'd2);
+    command_memory[2] = make_nop(10'd3);
+    command_memory[3] = make_nop(10'd4);
+    command_memory[4] = make_nop(10'd5);
+    launch(PROGRAM_BASE, 5);
+    wait (done);
+    if (error || submitted_count != 1 || completed_count != 1 ||
+        accepted_count_q != 1 || accepted_ids[0] != 12'd5 ||
+        dut.processed_count_q != 5) begin
+      $fatal(1, "valid-token context guard did not skip its inactive tile");
+    end
+
+    pulse_reset();
+    release_completions = 1'b1;
+    runtime_position = 32'd16;
+    runtime_valid_tokens = 32'd17;
+    launch(PROGRAM_BASE, 5);
+    wait (done);
+    if (error || submitted_count != 4 || completed_count != 4 ||
+        accepted_count_q != 4 || accepted_ids[0] != 12'd2 ||
+        accepted_ids[3] != 12'd5 || dut.processed_count_q != 5) begin
+      $fatal(1, "valid-token context guard skipped an active tile");
+    end
+
+    /* A patch record is consumed by the sequencer and the following command
+     * is dispatched with only its 24-bit AREF offset relocated. */
+    pulse_reset();
+    release_completions = 1'b1;
+    patch_expectation = 1'b1;
+    runtime_position = 32'd3;
+    runtime_valid_tokens = 32'd4;
+    command_memory[0] = make_context_patch(
+      10'd1, 2'd0, 8'd15, 16'd512, 22'sd0);
+    command_memory[1] = make_nop(10'd2);
+    command_memory[1][127:122] = 6'd12;
+    command_memory[1][75:64] = 12'ha00;
+    command_memory[1][63:52] = 12'h100;
+    patch_expected_low = command_memory[1][63:0];
+    patch_expected_high = command_memory[1][127:64];
+    patch_expected_low = (patch_expected_low & ~64'hfff0_0000_0000_0000) |
+                         (64'h700 << 52);
+    launch(PROGRAM_BASE, 2);
+    wait (done);
+    if (error || submitted_count != 1 || completed_count != 1 ||
+        accepted_count_q != 1 || dut.processed_count_q != 2) begin
+      $fatal(1, "context patch command was not dispatched");
+    end
+    patch_expectation = 1'b0;
+
+    /* A signed chunk bias relocates the same command graph to the previous
+     * 128-token KV tile.  The effective position is formed before the ring
+     * mask, so position 128 with bias -128 addresses offset zero. */
+    pulse_reset();
+    release_completions = 1'b1;
+    patch_expectation = 1'b1;
+    runtime_position = 32'd128;
+    runtime_valid_tokens = 32'd129;
+    command_memory[0] = make_context_patch(
+      10'd1, 2'd0, 8'd15, 16'd512, -22'sd128);
+    command_memory[1] = make_nop(10'd2);
+    command_memory[1][127:122] = 6'd12;
+    command_memory[1][75:64] = 12'ha00;
+    command_memory[1][63:52] = 12'h100;
+    patch_expected_low = command_memory[1][63:0];
+    patch_expected_high = command_memory[1][127:64];
+    launch(PROGRAM_BASE, 2);
+    wait (done);
+    if (error || submitted_count != 1 || completed_count != 1 ||
+        accepted_count_q != 1 || dut.processed_count_q != 2) begin
+      $fatal(1, "signed context patch command was not dispatched");
+    end
+    patch_expectation = 1'b0;
+
+    /* A valid-length patch uses the launch token count rather than an AREF
+     * address.  Position 129 is the second token in a static eight-token
+     * online chunk when the patch bias is -128, so metadata [8:1] becomes 2.
+     */
+    pulse_reset();
+    release_completions = 1'b1;
+    patch_expectation = 1'b1;
+    runtime_position = 32'd129;
+    runtime_valid_tokens = 32'd130;
+    command_memory[0] = make_context_patch(
+      10'd1, 2'd2, 8'd0, 16'd0, -22'sd128);
+    command_memory[1] = make_nop(10'd2);
+    command_memory[1][127:122] = 6'd49;
+    command_memory[1][26:19] = 8'd7;
+    command_memory[1][81:80] = NPU_DTYPE_INT16;
+    command_memory[1][0] = 1'b1;
+    command_memory[1][1] = 1'b1;
+    patch_expected_low = command_memory[1][63:0];
+    patch_expected_high = command_memory[1][127:64];
+    patch_expected_low[8:1] = 8'd2;
+    launch(PROGRAM_BASE, 2);
+    wait (done);
+    if (error || submitted_count != 1 || completed_count != 1 ||
+        accepted_count_q != 1 || dut.processed_count_q != 2) begin
+      $fatal(1, "online valid-length context patch was not dispatched");
+    end
+    patch_expectation = 1'b0;
+
+    /* A large inactive body must be skipped by moving the DDR cursor rather
+     * than fetching every command through the 16-entry FIFO.  The first
+     * burst contains the guard and a prefix of its body; after the guard is
+     * consumed the next request should begin at command 33. */
+    pulse_reset();
+    release_completions = 1'b1;
+    runtime_position = 32'd0;
+    runtime_valid_tokens = 32'd1;
+    command_memory[0] = make_context_guard(
+      10'd1, 2'd0, 32'd64, 16'd32);
+    for (int unsigned index = 1; index < 33; index++) begin
+      command_memory[index] = make_nop(10'(index + 1));
+    end
+    command_memory[33] = make_nop(10'd34);
+    launch(PROGRAM_BASE, 34);
+    wait (done);
+    if (error || submitted_count != 1 || completed_count != 1 ||
+        accepted_count_q != 1 || accepted_ids[0] != 12'd34 ||
+        dut.processed_count_q != 34 || memory_request_count_q != 2 ||
+        dut.cursor_q != PROGRAM_BASE + 48'd544) begin
+      $fatal(1,
+        "large context guard did not jump cursor submitted=%0d completed=%0d accepted=%0d id=%0d processed=%0d requests=%0d cursor=%h",
+        submitted_count, completed_count, accepted_count_q, accepted_ids[0],
+        dut.processed_count_q, memory_request_count_q, dut.cursor_q);
     end
 
     $display(

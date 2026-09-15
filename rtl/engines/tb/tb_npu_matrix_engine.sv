@@ -1559,6 +1559,73 @@ module tb_npu_matrix_engine;
     end
   endtask
 
+  task automatic run_mqr4_phase_dispatch_case;
+    integer before_mqr4_count;
+    logic [2047:0] saved_desc;
+    logic [7:0] saved_opcode;
+    logic [11:0] saved_command_id;
+    begin
+      saved_desc = desc;
+      saved_opcode = opcode;
+      saved_command_id = command_id;
+      desc = '0;
+      opcode = NPU_MATRIX_MQR4_GEMM;
+      put8('h00, 8'd2);
+      put8('h01, 8'd2);
+      put16('h02, 16'd256);
+      put64('h08, 64'h0000_0100);
+      put64('h10, 64'h0000_0500);
+      put64('h18, 64'h0000_0900);
+      put64('h20, 64'h0000_0a00);
+      put64('h28, 64'h0000_0b00);
+      put64('h30, 64'h0000_0c00);
+      put64('h90, 64'h0000_0d00);
+      put64('h98, 64'h0000_0d40);
+      put64('ha0, 64'h0000_0d80);
+      put32('h40, 32'd1);
+      put32('h44, 32'd32);
+      put32('h48, 32'd256);
+      put32('h50, 32'd0);
+      put32('h54, 32'd16);
+      put64('h60, 64'd1024);
+      put64('h68, 64'd1024);
+      put64('h70, 64'd512);
+      put64('h78, 64'd64);
+      put64('h80, 64'd256);
+      put64('h88, 64'd256);
+      put64('hb8, 64'h0000_0e00);
+      put32('hc0, 32'd64);
+      put32('hc4, 32'd2);
+      put64('hc8, 64'h0000_0e40);
+      put32('hd0, 32'd64);
+      put32('hd4, 32'd32);
+      put8('hd8, 8'd0);
+
+      #1;
+      if (task_outer_supported)
+        $fatal(1, "MQR4 incorrectly advertised as a Direct-array candidate");
+      before_mqr4_count = dut.mqr4_task_count_q;
+      /* Executable ACCUM/REDUCE/FINAL coverage lives in the dedicated
+       * MQR4 engine test, which supplies the required state/profile memory
+       * and panel service.  This general routing test keeps a malformed
+       * phase check so the opcode cannot fall through to Direct GEMM. */
+      put32('h58, 32'd4);
+      submit_and_expect(NPU_STATUS_BAD_DESC);
+      if (dut.mqr4_task_count_q != before_mqr4_count + 1)
+        $fatal(1, "bad MQR4 descriptor bypassed dedicated route");
+      @(posedge clk);
+      #1;
+      if (dut.active_path_q != 3'd0)
+        $fatal(1, "MQR4 route did not return to idle path=%0d ctrl=%0d done=%0b ready=%0b",
+               dut.active_path_q, dut.u_mqr4_controller.state_q,
+               dut.mqr4_done_valid, done_ready);
+      $display("MQR4 dedicated route rejection PASS");
+      desc = saved_desc;
+      opcode = saved_opcode;
+      command_id = saved_command_id;
+    end
+  endtask
+
   task automatic run_inline_direct_int4_decode_case;
     logic [79:0] payload;
     begin
@@ -1605,8 +1672,6 @@ module tb_npu_matrix_engine;
         $fatal(1, "inline compact-A INT4 tail group decode failed");
       inline_cmd[1] = 1'b0;
 
-      /* INT4 K=511 is the largest safe four-lane accumulation, while K=512
-       * must be split in software and chained through accumulate_c. */
       inline_cmd[25:12] = 14'd510;
       #1;
       if (!inline_decode_valid)
@@ -1722,6 +1787,7 @@ module tb_npu_matrix_engine;
     if (task_outer_supported)
       $fatal(1, "ordinary GEMM incorrectly advertised the 0x46 route");
 
+    run_mqr4_phase_dispatch_case();
     run_inline_direct_int4_decode_case();
     run_inline_zero_case();
 

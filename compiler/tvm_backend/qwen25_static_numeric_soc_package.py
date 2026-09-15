@@ -18,10 +18,23 @@ from pathlib import Path
 from typing import BinaryIO, Sequence
 
 from compiler.tvm_backend import qwen25_static_full_package as package
+from compiler.tvm_backend import qwen25_mqr4_mixed_image as mixed_image
+from compiler.tvm_backend.qwen25_mqr4_soc_relocation import (
+    Qwen25Mqr4SocRelocationError,
+    relocate_external_descriptors,
+)
 
 
 FORMAT = "transformer_npu.qwen25_static_numeric_soc_benchmark.v1"
 WEIGHT_WINDOW_BYTES = 16 * 16 * 1024 * 1024
+EMPTY_CONSTANTS_BYTES = 64
+MIXED_WEIGHT_IMAGE_FORMAT_V1 = "transformer_npu.qwen25_mqr4_mixed_weight_image.v1"
+# v2 uses the same selector-2 weight image / selector-5 parameter layout as
+# v3, but predates the explicit tile-major metadata fields.  The static v26
+# linker emits this ABI, so accept it after validating the same byte ranges
+# and SHA-256 identities below.
+MIXED_WEIGHT_IMAGE_FORMAT_V2 = "transformer_npu.qwen25_mqr4_mixed_weight_image.v2"
+MIXED_WEIGHT_IMAGE_FORMAT = mixed_image.FORMAT
 INPUT_TOKEN = 151644
 KV_CAPACITY = 1129
 KV_TOKEN_STRIDE_BYTES = 12288
@@ -32,6 +45,7 @@ DEBUG_MAGIC = b"Q25DBG1\0"
 DEBUG_VERSION = 1
 DEBUG_HEADER = struct.Struct("<8s6I4Q")
 DEBUG_PROBE = struct.Struct("<4I2Q")
+SOC_DDR_BASE = 0x0000001000000000
 
 
 class Qwen25StaticNumericPackageError(ValueError):
@@ -43,6 +57,20 @@ def _sha256_file(path: Path) -> str:
     with path.open("rb") as stream:
         for block in iter(lambda: stream.read(8 * 1024 * 1024), b""):
             digest.update(block)
+    return digest.hexdigest()
+
+
+def _sha256_range(path: Path, offset: int, count: int) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as stream:
+        stream.seek(offset)
+        remaining = count
+        while remaining:
+            block = stream.read(min(8 * 1024 * 1024, remaining))
+            if not block:
+                raise Qwen25StaticNumericPackageError(f"short artifact: {path}")
+            digest.update(block)
+            remaining -= len(block)
     return digest.hexdigest()
 
 
@@ -70,6 +98,174 @@ def _artifact(root: Path, manifest: dict, name: str) -> Path:
     ):
         raise Qwen25StaticNumericPackageError(f"artifact {name} failed size/SHA check")
     return path
+
+
+def _mixed_weight_layout(
+    root: Path, source_manifest: dict, weights: Path, parameters: Path
+) -> dict | None:
+    """Validate the mixed MQR4 weight and LM-head parameter placement."""
+    manifest_name = source_manifest.get("weight_window_repack_manifest")
+    mixed_count = int(source_manifest.get("mixed_weight_window_count", 0))
+    if manifest_name is None and mixed_count == 0:
+        return None
+    if not isinstance(manifest_name, str) or not manifest_name or mixed_count <= 0:
+        raise Qwen25StaticNumericPackageError("mixed weight image metadata is incomplete")
+    root = root.resolve()
+    repack_path = (root / manifest_name).resolve()
+    try:
+        repack_path.relative_to(root)
+    except ValueError as error:
+        raise Qwen25StaticNumericPackageError(
+            "mixed weight image manifest escapes artifact directory"
+        ) from error
+    try:
+        repack = json.loads(repack_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as error:
+        raise Qwen25StaticNumericPackageError(
+            "cannot read mixed weight image manifest"
+        ) from error
+    repack_format = repack.get("format")
+    if repack_format not in {
+        MIXED_WEIGHT_IMAGE_FORMAT_V1,
+        MIXED_WEIGHT_IMAGE_FORMAT_V2,
+        MIXED_WEIGHT_IMAGE_FORMAT,
+    }:
+        raise Qwen25StaticNumericPackageError("unsupported mixed weight image format")
+    shared = repack.get("shared_image")
+    if not isinstance(shared, dict):
+        raise Qwen25StaticNumericPackageError("mixed weight image record is missing")
+    shared_path = (repack_path.parent / str(shared.get("file", ""))).resolve()
+    if (
+        shared_path != weights.resolve()
+        or int(shared.get("size_bytes", -1)) != weights.stat().st_size
+        or shared.get("sha256") != _sha256_file(weights)
+        or int(shared.get("window_count", -1)) != mixed_count
+    ):
+        raise Qwen25StaticNumericPackageError(
+            "mixed weight image failed path/size/SHA/window validation"
+        )
+
+    decoder = repack.get("decoder_linears")
+    segments = repack.get("segments")
+    coverage = repack.get("coverage")
+    if (
+        not isinstance(decoder, list)
+        or not isinstance(segments, list)
+        or not isinstance(coverage, dict)
+    ):
+        raise Qwen25StaticNumericPackageError("mixed weight image coverage is incomplete")
+    if (
+        len(decoder) != int(coverage.get("decoder_linear_count", -1))
+        or len(segments) != int(coverage.get("lm_head_segment_count", -1))
+        or int(coverage.get("packed_payload_bytes", -1))
+        + int(coverage.get("packed_padding_bytes", -1)) != weights.stat().st_size
+    ):
+        raise Qwen25StaticNumericPackageError("mixed weight image coverage mismatch")
+    weight_references = [entry.get("weight") for entry in decoder]
+    weight_references.extend(entry.get("weight") for entry in segments)
+    for reference in weight_references:
+        if not isinstance(reference, dict):
+            raise Qwen25StaticNumericPackageError("mixed weight image reference is missing")
+        offset = int(reference.get("image_offset", -1))
+        size = int(reference.get("size_bytes", -1))
+        if (
+            reference.get("base_select") != "weight"
+            or int(reference.get("base_select_id", -1)) != 2
+            or offset < 0
+            or size <= 0
+            or offset + size > weights.stat().st_size
+        ):
+            raise Qwen25StaticNumericPackageError(
+                "mixed weight image contains a non-selector-2 or out-of-range reference"
+            )
+
+    parameter_references = [entry.get("parameter") for entry in segments]
+    if repack_format == MIXED_WEIGHT_IMAGE_FORMAT_V1:
+        for reference in parameter_references:
+            if not isinstance(reference, dict):
+                raise Qwen25StaticNumericPackageError(
+                    "mixed weight image parameter reference is missing"
+                )
+            offset = int(reference.get("image_offset", -1))
+            size = int(reference.get("size_bytes", -1))
+            if (
+                reference.get("base_select") != "weight"
+                or int(reference.get("base_select_id", -1)) != 2
+                or offset < 0
+                or size <= 0
+                or offset + size > weights.stat().st_size
+            ):
+                raise Qwen25StaticNumericPackageError(
+                    "legacy mixed image contains an invalid LM-head parameter reference"
+                )
+        layout = "mixed_mqr4_selector2_only"
+        parameter_record = {}
+    else:
+        shared_parameters = repack.get("shared_parameter_image")
+        if not isinstance(shared_parameters, dict):
+            raise Qwen25StaticNumericPackageError(
+                "mixed v3 LM-head parameter image record is missing"
+            )
+        parameter_base = int(shared_parameters.get("base_offset", -1))
+        parameter_end = int(shared_parameters.get("end_offset", -1))
+        parameter_bytes = int(shared_parameters.get("size_bytes", -1))
+        parameter_sha = shared_parameters.get("sha256")
+        if (
+            parameter_base < 0
+            or parameter_end != parameter_base + parameter_bytes
+            or parameter_bytes <= 0
+            or parameter_end > parameters.stat().st_size
+            or parameter_sha != _sha256_range(
+                parameters, parameter_base, parameter_bytes
+            )
+            or int(coverage.get("packed_parameter_payload_bytes", -1))
+            + int(coverage.get("packed_parameter_padding_bytes", -1))
+            != parameter_bytes
+            or int(source_manifest.get(
+                "mixed_lm_head_parameter_base_offset", parameter_base
+            )) != parameter_base
+            or int(source_manifest.get(
+                "mixed_lm_head_parameter_bytes", parameter_bytes
+            )) != parameter_bytes
+        ):
+            raise Qwen25StaticNumericPackageError(
+                "mixed v3 LM-head parameter image failed range/SHA validation"
+            )
+        for reference in parameter_references:
+            if not isinstance(reference, dict):
+                raise Qwen25StaticNumericPackageError(
+                    "mixed v3 LM-head parameter reference is missing"
+                )
+            offset = int(reference.get("image_offset", -1))
+            size = int(reference.get("size_bytes", -1))
+            if (
+                reference.get("base_select") != "kv"
+                or int(reference.get("base_select_id", -1)) != 5
+                or offset < parameter_base
+                or size <= 0
+                or offset + size > parameter_end
+            ):
+                raise Qwen25StaticNumericPackageError(
+                    "mixed v3 LM-head parameter is outside selector-5 image"
+                )
+        layout = "mixed_mqr4_selector2_weight_selector5_parameters"
+        parameter_record = {
+            "selector5_parameter_base": parameter_base,
+            "selector5_parameter_bytes": parameter_bytes,
+            "selector5_parameter_sha256": parameter_sha,
+        }
+    return {
+        "format": repack_format,
+        "layout": layout,
+        "manifest": str(repack_path),
+        "manifest_sha256": _sha256_file(repack_path),
+        "window_count": mixed_count,
+        "selector2_bytes": weights.stat().st_size,
+        "selector3_placeholder_bytes": EMPTY_CONSTANTS_BYTES,
+        "decoder_linear_count": len(decoder),
+        "lm_head_segment_count": len(segments),
+        **parameter_record,
+    }
 
 
 def build(
@@ -139,9 +335,9 @@ def build(
         assert probe_stop_command is not None
         assert probe_l1_address is not None
         assert probe_expected is not None
-        if not 0 <= probe_stop_command < checkpoint_values[0]:
+        if not 0 <= probe_stop_command < command_count:
             raise Qwen25StaticNumericPackageError(
-                "diagnostic probe must stop before the first layer checkpoint"
+                "diagnostic probe stop command is outside the command image"
             )
         try:
             probe_bytes = probe_expected.resolve().read_bytes()
@@ -151,14 +347,17 @@ def build(
             ) from error
         if (not probe_bytes or len(probe_bytes) % 4 != 0 or
                 probe_l1_address < 0 or probe_l1_address % 4 != 0 or
-                probe_l1_address + len(probe_bytes) > 1536 * 1024):
+                probe_l1_address + len(probe_bytes) > 1024 * 1024):
             raise Qwen25StaticNumericPackageError("invalid diagnostic probe range")
     else:
         probe_bytes = b""
-    if weights.stat().st_size <= WEIGHT_WINDOW_BYTES:
-        raise Qwen25StaticNumericPackageError("shared weight/constants image is truncated")
     if kv_file_offset <= 0 or parameters.stat().st_size != kv_file_offset + kv_bytes:
         raise Qwen25StaticNumericPackageError("parameter/KV image layout mismatch")
+    weight_layout = _mixed_weight_layout(
+        root, source_manifest, weights, parameters
+    )
+    if weight_layout is None and weights.stat().st_size <= WEIGHT_WINDOW_BYTES:
+        raise Qwen25StaticNumericPackageError("shared weight/constants image is truncated")
 
     if probe_bytes and not layer_diagnostic:
         raise Qwen25StaticNumericPackageError(
@@ -185,11 +384,40 @@ def build(
         commands_offset = package._align(debug_offset)
     embedding_offset = package._align(commands_offset + commands.stat().st_size)
     weights_offset = package._align(embedding_offset + embedding.stat().st_size)
-    constants_offset = weights_offset + WEIGHT_WINDOW_BYTES
-    tokenizer_offset = package._align(weights_offset + weights.stat().st_size)
+    if weight_layout is None:
+        constants_offset = weights_offset + WEIGHT_WINDOW_BYTES
+        tokenizer_offset = package._align(weights_offset + weights.stat().st_size)
+        weight_layout = {
+            "layout": "legacy_split_weight_constants",
+            "window_count": WEIGHT_WINDOW_BYTES // (16 * 1024 * 1024),
+            "selector2_bytes": WEIGHT_WINDOW_BYTES,
+            "selector3_bytes": weights.stat().st_size - WEIGHT_WINDOW_BYTES,
+        }
+    else:
+        constants_offset = package._align(weights_offset + weights.stat().st_size)
+        tokenizer_offset = constants_offset + EMPTY_CONSTANTS_BYTES
     initial_kv_offset = package._align(tokenizer_offset + kv_file_offset)
     total_bytes = initial_kv_offset + kv_bytes
-    command_sha = _sha256_file(commands)
+    source_parameter_base = package._align(
+        package._align(embedding.stat().st_size) + weights.stat().st_size
+    )
+    source_command_image = commands.read_bytes()
+    try:
+        relocation = relocate_external_descriptors(
+            source_command_image, source_manifest,
+            source_parameter_base=source_parameter_base,
+            source_parameter_bytes=kv_file_offset,
+            target_parameter_base=SOC_DDR_BASE + tokenizer_offset,
+            target_parameter_bytes=kv_file_offset,
+            axi_guard_base=SOC_DDR_BASE,
+            axi_guard_bytes=total_bytes,
+        )
+    except Qwen25Mqr4SocRelocationError as error:
+        raise Qwen25StaticNumericPackageError(
+            f"cannot relocate MQR4 descriptors: {error}"
+        ) from error
+    command_image = relocation.commands
+    command_sha = hashlib.sha256(command_image).hexdigest()
     header = package.HEADER.pack(
         package.MAGIC,
         package.VERSION,
@@ -267,7 +495,7 @@ def build(
                     package._write_padding(output, probe_expected_offset)
                     output.write(probe_bytes)
             package._write_padding(output, commands_offset)
-            _copy_range(output, commands, 0, commands.stat().st_size)
+            output.write(command_image)
             package._write_padding(output, embedding_offset)
             _copy_range(output, embedding, 0, embedding.stat().st_size)
             package._write_padding(output, weights_offset)
@@ -301,6 +529,29 @@ def build(
         "expected_output_token_id": expected_output_token,
         "maximum_cycles": maximum_cycles,
         "command_count": command_count,
+        "weight_image_layout": weight_layout,
+        "mqr4_external_descriptor_relocation": {
+            "relocated_commands": relocation.relocated_commands,
+            "source_command_sha256": hashlib.sha256(
+                source_command_image
+            ).hexdigest(),
+            "linked_command_sha256": command_sha,
+            "source_parameter_base": relocation.source_parameter_base,
+            "source_parameter_bytes": relocation.source_parameter_bytes,
+            "source_parameter_end": (
+                relocation.source_parameter_base
+                + relocation.source_parameter_bytes
+            ),
+            "target_parameter_base": relocation.target_parameter_base,
+            "target_parameter_bytes": relocation.target_parameter_bytes,
+            "target_parameter_end": (
+                relocation.target_parameter_base
+                + relocation.target_parameter_bytes
+            ),
+            "target_section": "tokenizer",
+            "package_axi_guard_base": SOC_DDR_BASE,
+            "package_axi_guard_end": SOC_DDR_BASE + total_bytes,
+        },
         "execution_mode": "layer_diagnostic" if layer_diagnostic else "continuous",
         "layer_checkpoint_diagnostic": layer_diagnostic,
         "layer_checkpoint_count": LAYER_COUNT if layer_diagnostic else 0,

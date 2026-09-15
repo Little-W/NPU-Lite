@@ -601,3 +601,366 @@ MQR2 已把 DDR 估算周期压到接近 2.7 token/s 的 37,037,037-cycle 边界
 单 position 静态图诊断值。完整 CModel 对话仍须在正式采样下检查三轮中文原文、上下文承接、
 复读和停止语义，不能用数值图吞吐替代语义质量结论。证据为
 `.work/logs/qwen25_static_full_mqr2_position0_20260911.log`。
+
+## 21 MQR3 与 CModel 2.7 token/s 剩余缺口
+
+在首块预取、投影内部事件流水和 streaming command feeder 均启用的同一版本上，重新对照
+MQR2 与 MQR3。MQR3 将对称 16-lane grouped requant profile 从 128 byte 压为 64 byte，
+完整输出镜像保持逐 byte 一致。
+
+| 指标 | MQR2 | MQR3 | 变化 |
+| --- | ---: | ---: | ---: |
+| 命令数 | 74,330 | 74,338 | +8 |
+| 总周期 | 39,422,765 | **37,894,841** | -1,527,924（-3.876%） |
+| 100 MHz 诊断 token/s | 2.536605 | **2.638882** | +4.032% |
+| DMA active | 38,054,220 | 36,519,058 | -1,535,162 |
+| Matrix MAC active | 8,274,432 | 8,274,432 | 不变 |
+| Complex active | 353,747 | 353,747 | 不变 |
+| DDR read bytes | 269,798,016 | 258,581,888 | -11,216,128 |
+| DDR estimated cycles | 37,237,690 | 35,702,528 | -1,535,162 |
+| DMA/compute overlap | 7,354,108 | 7,346,886 | -7,222 |
+
+2.7 token/s 对应 37,037,037 cycle/token，当前仍超出 **857,804 cycle（2.316%）**。
+DDR estimated 已低于该门槛，说明下一步需要再覆盖约 0.86M 的 Matrix/Complex 尾部或控制
+空档。当前 telemetry 中 `matrix_overlap=0`、`matrix_complex_overlap=0`、
+`matrix_operand_stall=0`，优先项是跨 Linear 的下一权重块预取和 LM Head 尾部流水。该数字
+是 position-0 CModel 诊断吞吐；SoC 2.1 token/s 仍须用开启 DDR timing 的 RTL 仿真单独验收。
+
+2026-09-12 在本机直接复跑归档的 MQR3 position-0 制品，重新得到同一输出
+`49653`，新 `position0.cmodel_20260912.out.bin` 与归档 `position0.out.bin` 的 SHA-256
+都为 `ad96433c7fc22b2b41436617a2185a32e7a7ae6c2474bebb371cb25cb8a139af`。因此上表不是
+仅由旧日志推得；37,894,841-cycle 数字在现有 CModel library 和 runner 下仍可复现。默认
+`make qwen25-cmodel-static-position0` 的工作目录已清理，重建会重新导出模型；性能复核应先
+直接使用下列固定制品，避免把重新导出时间或新的量化候选混入测量：
+
+```sh
+cd /media/proj_tmp/Transformer_NPU
+ART=.work/qwen2_5_0_5b_int4/qwen25_static_full_position0_mqr3_candidate2
+RUN=.work/qwen2_5_0_5b_int4/qwen25_static_full_token_cmodel_runner
+KV=$(python3 -c "import json; print(json.load(open('$ART/manifest.json'))['kv_ring_file_offset'])")
+"$RUN" \
+  "$ART/full-token.structure.cmd128.bin" \
+  "$ART/full-token.embedding.i8.bin" \
+  "$ART/weight-window-repack/shared_weight_constants.bin" \
+  "$ART/full-token.parameters-kv.bin" \
+  "$ART/full-token.layer-checkpoints.u32.bin" \
+  "$KV" 151644 "$ART/position0.cmodel_20260912.out.bin"
+```
+
+归档的 prefetch candidate 在同一 runner 下数值输出正确，但为 39,422,765 cycle，已经
+回退；third-buffer candidate 在 command 33 的 task query 出现 busy/failure，不能作为性能
+候选。日志分别为 `.work/logs/qwen25_prefetch_candidate_20260911_cmodel_20260912.log` 和
+`.work/logs/qwen25_third_buffer_candidate_20260911_cmodel_20260912.log`。MQR3 本轮输出在
+`.work/qwen2_5_0_5b_int4/qwen25_static_full_position0_mqr3_candidate2/position0.cmodel_20260912.out.bin`。
+
+## 22. 1 MiB L1 约束下的全层首块预取复核
+
+本节起，Qwen2.5 static position-0 CModel 不再把 1536 KiB 的旧 runner 分配视为
+有效配置。性能 runner 固定传入 `l1_bytes=1048576`；导出 manifest 同时写入
+`l1_bytes=1048576` 与本图的 `max_l1_descriptor_base=983520 (0xF0300)`。CModel
+对每个 descriptor 的实际 span 做边界检查，因此该组合也验证了所有实际读写不越过
+1 MiB，而不只是检查 base address。
+
+这项收缩不改变 position-0 图的数值或周期：此图只会访问首个 512-byte KV history
+record。此前为 1129 个记录预留的 `0xF0000..0x17d1ff` L1 区间已不能默认使用；动态
+decode 生成器现在会按 1 MiB 检查其实际 resident KV history，长期 KV 必须留在 DDR
+并按 token/block 流式 gather。故本节不能用于宣称 1129-token L1-resident KV 的支持。
+
+同时修复了 static-full 合图预取 pass 错将每层 projection 写死为 `l0_*` 的问题。它现在
+按 `l{layer}_*` 选择 Q/O/gate/down 的首个 DMA panel，并把下一层 Q 的首 panel 放入上一层
+FFN Complex 尾部；为避免移动 producer 后 event ID 重叠，decoder 的 event pool 在跨层
+重排后统一划分。生成的候选仍是同一 W4A8/MQR3 数值合同，权重、参数和 embedding image
+不变。
+
+| 指标 | MQR3 历史 1536 KiB 基线 | 全层预取、1 MiB L1 |
+| --- | ---: | ---: |
+| 命令数 | 74,338 | 75,902 |
+| 总周期 | 37,894,841 | **37,802,703** |
+| 100 MHz 诊断 token/s | 2.638882 | **2.645313** |
+| DMA active | 36,519,058 | 36,519,058 |
+| DMA/compute overlap | 7,346,886 | **7,442,152** |
+| DDR read bytes / transactions | 258,581,888 / 129,992 | 相同 |
+| 输出 token | 49,653 | 49,653 |
+
+相对历史基线减少 **92,138 cycle（0.243%）**，但距 2.7 token/s 的
+37,037,037-cycle 门槛仍有 **765,666 cycle（2.067%）**。输出镜像 SHA-256 为
+`ad96433c7fc22b2b41436617a2185a32e7a7ae6c2474bebb371cb25cb8a139af`，与 MQR3
+baseline 完全相同。候选工件、manifest 与运行日志位于
+`.work/cmodel_27tps/mqr3_all_layer_cross_q_prefetch_1m/` 和
+`.work/cmodel_27tps/mqr3_all_layer_cross_q_prefetch.run_1m.log`。
+
+可复现命令如下；`ART` 目录中的 manifest 必须显示 `l1_bytes: 1048576`：
+
+```sh
+cd /media/proj_tmp/Transformer_NPU_cmodel_27tps
+make -C cmodel build/libnpu_cmodel.a
+cc -std=c11 -O3 -Wall -Wextra -Werror -Wpedantic -Icmodel/include \
+  compiler/tests/qwen25_static_full_token_cmodel_runner.c \
+  cmodel/build/libnpu_cmodel.a -lm \
+  -o .work/cmodel_27tps/qwen25_static_full_token_cmodel_runner_1m
+ART=.work/cmodel_27tps/mqr3_all_layer_cross_q_prefetch_1m
+.work/cmodel_27tps/qwen25_static_full_token_cmodel_runner_1m \
+  "$ART/full-token.structure.cmd128.bin" \
+  "$ART/full-token.embedding.i8.bin" \
+  "$ART/weight-window-repack/shared_weight_constants.bin" \
+  "$ART/full-token.parameters-kv.bin" \
+  "$ART/full-token.layer-checkpoints.u32.bin" \
+  120192 151644 "$ART/position0_1m.out.bin"
+```
+
+该候选的下一步不应通过放宽 L1 或改变量化数据来追周期；优先应在同一 1 MiB bank layout
+中验证 LM-head segment 的跨 segment 首 panel 预取，或减少 MQR3/weight 的 DDR transaction
+数，并在每次修改后保留上面的 full-token golden 检查。
+
+## 23. 双 AR DDR→L1 流式搬运（1 MiB L1，position-0）
+
+DDR→L1 快路径此前每个 AXI burst 都完成、更新 DMA cursor 后才允许下一笔 AR；即使 DMA
+descriptor 的 `max_outstanding=16`，实现仍等效为单 outstanding。现将硬件合同收敛为**一笔
+following-burst look-ahead**：连续合法 DDR→L1 copy 在第一笔 R 流入两项 FIFO/L1 写通路时提交
+下一笔 AR。MIF 以同一个 AXI ID `0` 发出两个 AR，并分别保持当前与下一 burst 的 beat/`RLAST`
+边界；arbiter 只允许正在拥有读响应的 DMA client 再提交一笔读，program client 与写请求仍保持
+独占。因此响应顺序和软件可见 DMA 完成语义不变。
+
+`npu_dma_system_to_l1_stream` 将两笔返回作为一个最多 512-beat 的连续 L1 写流，并把实际完成
+beat 数回传 datapath 一次更新 cursor。预取只在未跨 4 KiB 页、region 和 row 边界的下一笔存在时
+启用；非连续、DDR 写、地址错误与所有其他 DMA opcode 仍走原通路。CModel 的 streaming-read
+时间模型同步为同一规则：`max_outstanding>=2` 且 MIF 容量至少为 2 时，每两个 burst 支付一次
+AR+first-R 启动等待；不是删除 DDR 延时常数。
+
+远端 `ua437-tcp-relay:/tmp/transformer_npu_cmodel_27tps` 使用 `-O3` 重建 CModel 后，以第 22 节
+同一 1 MiB artifact 测得：
+
+| 指标 | 跨层 Q 预取基线 | 双 AR 流 |
+| --- | ---: | ---: |
+| 总周期 | 37,802,703 | **36,144,657** |
+| 100 MHz token/s | 2.645313 | **2.766661** |
+| DMA active | 36,519,058 | **34,854,018** |
+| 估算 DDR read cycles | 35,702,528 | **34,037,488** |
+| 输出 token | 49,653 | 49,653 |
+
+结果低于 2.7 token/s 门槛 `37,037,037` cycles **892,380 cycles**，相对 1 MiB 基线减少
+**1,658,046 cycles（4.386%）**。输出 SHA-256 仍为
+`ad96433c7fc22b2b41436617a2185a32e7a7ae6c2474bebb371cb25cb8a139af`，和基线完全一致。远端
+运行日志和输出位于
+`/tmp/transformer_npu_cmodel_27tps/.work/mqr3_all_layer_cross_q_prefetch_1m/position0_remote_1m_2ar.{log,out.bin}`。
+
+RTL 回归已在远端通过 `make -C rtl/engines dma-engine`（8 KiB DDR→L1 数据逐字节核验；16-beat
+4007 cycles、256-beat/预取 3167 cycles）以及 `make -C rtl memory-test`（MIF 基础 burst、响应
+backpressure、地址/写事务与 arbiter ownership）。该 memory smoke 仍是单 AXI target read-stream
+模型；后续应补充会在第一 burst 返回期间接受第二 AR 的 AXI target 回归，并在 SoC DDR 模型中测量
+真实的 AR-overlap，而不能把本 CModel 数字直接视为 SoC 性能结论。
+
+## 24. Complex packed Q31 后处理后的可执行 token 基线
+
+此前 CModel 曾按 `cme_lanes` 估算 QADD、QMUL 和 REQUANT，而 RTL 仍逐元素执行；随后把
+计时修正为真实标量控制器后，完整 token 为 **45,723,275 cycles / 2.18707 token/s**。
+这才是评估后处理硬件优化的有效基线，不能再把旧的约 37.9M 乐观模型当作优化前实测。
+
+新增 packed Q31 流水后，使用固定可执行制品
+`.work/qwen2_5_0_5b_int4/qwen25_static_full_position0_mqr3_candidate2` 得到：
+
+| 指标 | 标量 RTL 对齐计时 | packed Q31 流水 | 变化 |
+| --- | ---: | ---: | ---: |
+| 总周期 | 45,723,275 | **37,960,003** | **-7,763,272（-16.98%）** |
+| 100 MHz token/s | 2.18707 | **2.63435** | **+20.45%** |
+| Core active | — | 37,960,003 | — |
+| DMA active | — | 33,599,206 | — |
+| Matrix MAC active | — | 16,065,920 | — |
+| DDR read bytes | — | 258,581,888 | — |
+| DDR estimated cycles | — | 32,782,676 | — |
+| DMA/compute overlap | — | 14,073,834 | — |
+
+结果 token 为 `49653`，输出镜像 SHA-256 为
+`ad96433c7fc22b2b41436617a2185a32e7a7ae6c2474bebb371cb25cb8a139af`，与历史 golden
+完全相同。当前距 2.7 token/s 门槛仍差 **922,966 cycles（相对当前 2.43%）**；下一步必须
+继续从 DDR transaction 间隙、跨层首 panel 预取及 MQR group 控制尾部回收周期。
+
+MQR4 wave2 结构制品含 2,312 个可进入新流水的量化操作，理论可少 4,152,664 cycles；但它
+在 command 66,417 以状态 2 失败，尚不是完整 token 可执行制品。因此该数字只用于确定优化
+上限，不纳入已达成性能，也不用于声称 CModel 已超过 2.7 token/s。
+
+## 25. 全层预取、双 AR 与真实 Complex 计时的合并基线
+
+第 23 节的 36,144,657-cycle 结果产生时，CModel 仍把整数 Complex 后处理按不存在的多 lane
+吞吐计时。把双 AR、1 MiB L1 和全层跨 Q 预取制品放到第 24 节已经校准的单路 packed Q31
+模型上重新运行后，真实合并基线为：
+
+| 指标 | 合并基线 |
+| --- | ---: |
+| 总周期 | **37,694,399** |
+| 100 MHz token/s | **2.652914** |
+| DMA active | 33,599,206 |
+| DDR read bytes / transaction | 258,581,888 / 129,992 |
+| DDR estimated cycles | 32,782,676 |
+| Matrix MAC active | 16,065,920 |
+| Complex active | 2,274,221 |
+| DMA/compute overlap | 14,342,566 |
+| Matrix/Complex overlap | **0** |
+
+该数值替代第 23 节的乐观性能结论；第 23 节仍可用于证明双 AR 相对同一旧模型的局部收益，
+不能作为当前完整 token 的最终速度。输出 token 为 49,653，输出镜像 SHA-256 与 golden
+完全一致。
+
+通过 runner 的可选 opcode 账本，主要工作量进一步分解如下。各 engine 内的 estimated cycles
+可以相加，跨 engine 会因并行执行而重叠，因此本表用于定位瓶颈，不能直接相加为 token 墙钟。
+
+| Engine / opcode | 数量 | 工作周期 | 占对应 engine 工作量 |
+| --- | ---: | ---: | ---: |
+| DMA COPY1D | 4,325 | 32,800,259 | 97.62% DMA |
+| Matrix DIRECT_GEMM | 30,184 | 16,035,736 | 100% Matrix |
+| Complex REQUANT | 3,104 | 1,435,208 | 63.11% Complex |
+| Complex QADD | 192 | 348,288 | 15.31% Complex |
+| Complex QMUL | 456 | 301,872 | 13.27% Complex |
+| Complex NORM/ACT/ROPE/SOFTMAX | 1,568 | 142,928 | 6.28% Complex |
+| Complex ARGMAX | 603 | 41,002 | 1.80% Complex |
+
+## 26. 双路 Q31 缩放后的 CModel 结果
+
+为减少已经确认的整数后处理瓶颈，packed Q31 通路从单请求扩展为每周期处理两个相邻元素。
+RTL 实测和 CModel 公式同步后，同一制品结果为：
+
+| 指标 | 单路 Q31 | 双路 Q31 | 变化 |
+| --- | ---: | ---: | ---: |
+| 总周期 | 37,694,399 | **37,432,191** | **-262,208（-0.696%）** |
+| 100 MHz token/s | 2.652914 | **2.671497** | **+0.700%** |
+| Complex active | 2,274,221 | **1,979,949** | **-294,272（-12.94%）** |
+| DMA active / 墙钟 | 89.14% | **89.76%** | +0.62 percentage point |
+| DDR payload / 墙钟 | 85.74% | **86.35%** | +0.61 percentage point |
+| DMA/compute overlap | 14,342,566 | 14,310,502 | -32,064 |
+
+输出 token 和全部 layer checkpoint 保持不变，输出 SHA-256 仍为
+`ad96433c7fc22b2b41436617a2185a32e7a7ae6c2474bebb371cb25cb8a139af`。当前距离
+37,037,037-cycle 门槛还差 **395,154 cycles**。剩余缺口已小于 Complex 总工作量，但当前
+`matrix_complex_overlap=0`，说明更合适的优化是让独立投影的 Matrix 与上一投影的 Complex
+后处理并行，并保持 DMA 预取；继续扩大 Q31 lane 数只会增加面积且不能解决依赖图的木桶短板。
+
+画像日志为 `.work/quant_stream_profile/mqr3_prefetch_profiled_position0.log`，双路结果日志为
+`.work/quant_stream_profile/mqr3_prefetch_dualq31_position0.log`。这两个工件用于单 token 数值与
+性能定位，不是开放长对话精度验收结果。
+
+## 27. MQR4 Q/K 原位重量化的 2.7 token/s 闭环
+
+任务级时间线将完整 24 层 MQR4 token 中 120 条 Q/K 原位 INT16→INT16 `REQUANTIZE` 定位为
+可复用既有 packed Q31 流水的关键空洞。严格同址同长度路由启用后，72 条 256-element 任务从
+4,041 降至 790 cycle，48 条 128-element 任务从 2,121 降至 406 cycle，合计减少 316,392
+cycle。修改前后的完整 token 指标为：
+
+| 指标 | 修改前 | 修改后 |
+| --- | ---: | ---: |
+| 总周期 | 37,044,999 | **36,728,607** |
+| 100 MHz token/s | 2.699420 | **2.722673** |
+| DMA active | 34,096,894 | 34,096,894 |
+| Matrix MAC active | 17,942,216 | 17,942,216 |
+| Complex active | 1,586,061 | **1,269,669** |
+| DDR read bytes / transactions | 259,843,904 / 136,991 | 相同 |
+| DDR estimated cycles | 33,195,644 | 33,195,644 |
+| DMA/compute overlap | 16,600,783 | 16,600,783 |
+| Matrix/Complex overlap | 101,070 | 101,070 |
+
+修改后低于 2.7 token/s 的 37,037,037-cycle 上限 **308,430 cycle**。输出 token 仍为
+`99771`，输出镜像 SHA-256 在修改前后均为
+`09619e6833a13ac2b4ed0a624eb8d2105c418e904fe9551bf83dd7c60b6a2b98`。因此当前 CModel
+已经完成一个完整 token 的数值与 2.7 token/s 性能闭环；但 v20 的开放长对话语义已判负，
+尚未满足“最新高精度量化策略下完整对话”的最终验收范围。严格的 DDR payload 利用率为
+88.43%，距离 90% 仍需回收约 639,176 cycle。
+
+## 2026-09-14：1.95 token/s SoC 第一目标与多 position 测试镜像
+
+本轮把 SoC 第一阶段目标调整为 **1.95 token/s**。在 100 MHz 下，按模拟器完整 token 区间
+计时，允许的上限为
+
+$$
+T_{1.95}=\frac{100\,000\,000}{1.95}=51\,282\,051\ \text{cycles/token}.
+$$
+
+已有 v26 DDR timing 数值闭环的完整区间为 `51,396,817` cycles，等效
+`1.945646 token/s`，距离新目标还差 `114,766` cycles（`0.2233%`）。程序自身的
+`program_cycles=51,333,024`，但验收采用包含 SoC 启动、IRQ 和 UART 计时边界的完整区间，
+避免把软件/输出开销隐去。该结果保持输出 token `21467` 与 CModel golden 一致，PE 利用率
+`98.8122%`；瓶颈集中在 DDR/MIF 请求空洞：MIF busy `35,454,309` cycles，
+`mif_inter_request_idle=15,779,562`，DMA active `44,331,649`。下一步需要从 DMA
+lookahead、请求合并和读写全双工重叠回收约 `0.22%`，不应削减 PE 并行度。
+
+为验证交互前端、位置表和 KV ring，已使用 `soc/tools/make_qwen25_test_multiposition.py`
+将一位置 Q25FUL1 数值包扩展为 1,024 条位置记录。远端产物为
+`.work/qwen2_5_0_5b_int4/qwen25_static_numeric_test_multiposition_1024.bin`，大小
+`435,885,632` bytes，SHA-256
+`8439f05e0313d718c4770600241f937d8e67cbd0bf6dcaa598152166432c8d11`；manifest 同名加
+`.json`。工具同步移动 section offset、修补 600 个外置 MQR4 绝对指针，并为每条记录设置
+`position`、`valid_tokens` 和环形 `kv_slot`。该镜像**只用于 SoC 调度/KV/UART 边界测试**：
+所有位置复用 position-0 command image，不能用于质量、长对话语义或发布验收。
+
+### 10.33  SoC 1.95 token/s 基线重建与多 position 后台测试
+
+为避免把未通过 A/B 的第二级预取实验混入性能基线，已恢复
+`npu_dma_*`、`npu_axi_mif_master.sv` 和 `npu_mif_arbiter.sv` 到已验证的单级
+lookahead 提交 `21daaa0`。在同一 v43 一位置包上进行 2 M-cycle 局部对照时，旧基线的
+`mif_active=1,240,125`、`mif_inter_request_idle=723,750`；第二级预取版本为
+`1,231,405` 和 `732,469`。后者虽然将 `dma_l1_stalls` 从 `21,618` 降到 `18,899`，
+却使 MIF 有效周期减少 `8,720`，因此判定为负优化并不进入主线。
+
+按恢复后的 RTL 在远端重新构建了带 DDR timing 和 MIF telemetry 的交互仿真器：
+`.work/soc_qwen25_interactive_obj_baseline_20260914/Vtb_npu_rv64_soc_chat`。编译使用
+Verilator `-O3`、`-j 32`、`--threads 2`，C++ 使用 `-O3 -march=native -mtune=native`
+及 LTO；构建墙钟约 28 s。完整 v26 SoC 数值基线仍为 `51,396,817 cycles/token`，即
+`1.945646 token/s`，距 `1.95 token/s` 门槛只差 `114,766 cycles`（`0.2233%`）。
+
+已在远端启动 4-position、DDR timing、KV ring 和 UART 交互链路测试：
+
+```sh
+cd /media/proj_tmp/Transformer_NPU
+printf 'T 1 4 151644 151644 151644 151644\nX\n' | \
+  NPU_SOC_QWEN25_INTERACTIVE_PACKAGE=.work/qwen2_5_0_5b_int4/qwen25_static_numeric_test_multiposition_1024.bin \
+  NPU_SOC_MAX_CYCLES=400000000 NPU_SOC_PROGRESS_CYCLES=10000000 \
+  .work/soc_qwen25_interactive_obj_baseline_20260914/Vtb_npu_rv64_soc_chat \
+  > .work/logs/qwen25_soc_multiposition_4token_baseline_20260914.log 2>&1
+```
+
+后台日志为 `.work/logs/qwen25_soc_multiposition_4token_baseline_20260914.log`，远端
+作业 PID 为 `2675351`（仿真子进程 `2675353`）。日志已经通过 READY、TURN_BEGIN 和
+第一个 INPUT_READY，说明多 position 交互协议和 DDR 模型已启动；每个位置执行一份完整
+图，预计耗时较长。该镜像仍是重复 position-0 command 的**机械边界测试**，只能用于观察
+KV 位置递增、DMA/Matrix/Complex 计数和 UART 握手，不能作为生成质量或长对话语义结论。
+
+同时启动三轮 KV 保留测试（每轮 1 个输入 token、1 个生成 token），日志为
+`.work/logs/qwen25_soc_three_turn_kv_baseline_sync_20260914.log`，远端作业 PID 为
+`2678252`（仿真子进程 `2678254`）：
+
+```sh
+cd /media/proj_tmp/Transformer_NPU
+printf 'T 1 1 151644\nT 1 1 151644\nT 1 1 151644\nX\n' | \
+  NPU_SOC_QWEN25_INTERACTIVE_PACKAGE=.work/qwen2_5_0_5b_int4/qwen25_static_numeric_test_multiposition_1024.bin \
+  NPU_SOC_MAX_CYCLES=500000000 NPU_SOC_PROGRESS_CYCLES=10000000 \
+  .work/soc_qwen25_interactive_obj_baseline_sync_20260914/Vtb_npu_rv64_soc_chat \
+  > .work/logs/qwen25_soc_three_turn_kv_baseline_sync_20260914.log 2>&1
+```
+
+本轮又对 `DMA_WINDOW_WHILE_CLIENT1_WAITS=3` 做了独立 2 M-cycle 筛选。相对同一基线，
+窗口 3 的 `mif_active=1,233,052`、`mif_inter_request_idle=730,488`、
+`dma_active=1,641,830`，均劣于窗口 2 的 `1,240,125`、`723,750`、`1,644,943`；
+因此窗口 3 与此前窗口 4 一样不保留，远端源文件已恢复到窗口 2，并重新校验和本机一致。
+
+截至 21:54，4-position 作业已输出 `sim_cycles=10,000,000` 的进度记录：
+`dma_done=3315`、`matrix_done=8778`、`complex_done=1621`，PE 槽位为
+`2,150,400/2,231,040`（约 `96.39%`），MIF active 为 `5,694,170`，作业仍在继续。
+该进度记录确认恢复后的 DDR timing 交互器能够持续推进；它尚未完成一个完整 token，不能
+从中推导最终 token/s。
+
+远端 DDR timing 测试命令为：
+
+```sh
+cd /media/proj_tmp/Transformer_NPU
+printf 'T 1 1 151644\nX\n' | \\
+  NPU_SOC_QWEN25_INTERACTIVE_PACKAGE=.work/qwen2_5_0_5b_int4/qwen25_static_numeric_test_multiposition_1024.bin \\
+  NPU_SOC_MAX_CYCLES=90000000 NPU_SOC_PROGRESS_CYCLES=10000000 \\
+  .work/soc_qwen25_interactive_obj_current/Vtb_npu_rv64_soc_chat \\
+  > .work/logs/qwen25_soc_test_multiposition_1024_current.log 2>&1
+```
+
+日志路径固定为 `.work/logs/qwen25_soc_test_multiposition_1024_current.log`。当前 RTL 已通过
+启动、READY、TURN_BEGIN 和 INPUT_READY；首 token 计算会持续较长时间。若把首行改为
+`T 1 N <N 个 token id>`，可以验证多 position KV 环，但每个位置都会执行完整图，周期近似
+按 token 数线性增长。DMA lookahead 的短窗口对比日志为
+`.work/logs/qwen25_soc_dma_compare_old_5m.log` 和
+`.work/logs/qwen25_soc_dma_compare_new_5m.log`，只采纳同时满足 token/command 计数和无错误
+状态的结果。

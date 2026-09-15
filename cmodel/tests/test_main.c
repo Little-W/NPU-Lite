@@ -68,6 +68,7 @@ int main(void)
         {"int16", test_int16},
         {"dtype_regression", test_dtype_regression},
         {"matrix", test_matrix},
+        {"matrix_mqr4", test_matrix_mqr4},
         {"matrix_tiles", test_matrix_tiles},
         {"matrix_acceptance", test_matrix_acceptance},
         {"matrix_pipeline", test_matrix_pipeline},

@@ -407,7 +407,7 @@ int test_lsc_cycle(void)
     TEST_CHECK(
         ((value >> NPU_LSC_L1_BYTES_SHIFT) &
          NPU_LSC_FIELD_U32_MASK) ==
-        UINT64_C(1536 * 1024));
+        UINT64_C(1024 * 1024));
     TEST_CHECK(
         ((value >> NPU_LSC_L1_BANKS_SHIFT) &
          NPU_LSC_FIELD_U8_MASK) == 16u);
@@ -431,7 +431,7 @@ int test_lsc_cycle(void)
     TEST_CHECK(
         ((value >> NPU_LSC_MATRIX_DTYPE_MASK_SHIFT) &
          NPU_LSC_MATRIX_DTYPE_MASK) ==
-        NPU_LSC_MATRIX_DTYPE_MASK);
+        UINT64_C(0xb));
 
     TEST_CHECK(lsc_read(
                    &model, &inputs, &outputs, 0u,

@@ -29,6 +29,29 @@ module tb_npu_complex_engine;
   integer qact256_cycles;
   integer qact_lut_build_cycles;
   integer qact_lut_hit_cycles;
+  integer qact_lut_static_cycles;
+  integer rms_a8_8_cycles;
+  integer rms_a8_896_cycles;
+  integer qadd128_cycles;
+  integer qadd256_cycles;
+  integer qadd_int16_128_cycles;
+  integer qadd_int16_256_cycles;
+  integer qmul128_cycles;
+  integer qmul256_cycles;
+  integer qmul_int16_256_cycles;
+  integer requant128_cycles;
+  integer requant256_cycles;
+  integer requant_int8_int8_256_cycles;
+  integer requant_int32_int16_256_cycles;
+  integer requant_int16_int8_256_cycles;
+  integer requant_int16_int16_256_cycles;
+  integer requant_int16_int16_inplace_256_cycles;
+  integer requant_int8_int16_256_cycles;
+  integer argmax256_cycles;
+  integer argmax_tiled40_cycles;
+  integer argmax_tiled256_cycles;
+  integer dynamic_ready_publish_count;
+  logic dynamic_monitor_enable;
 
   wire unused_complex_write_intent;
   wire [19:0] unused_complex_write_intent_addr;
@@ -119,6 +142,16 @@ module tb_npu_complex_engine;
 
   always #5 clk = ~clk;
 
+  // Packed streams connect directly to the 64-bit L1 port.  The production
+  // L1 rejects unaligned beats, so keep the unit-level memory model from
+  // hiding alignment defects in mixed-width requantization.
+  always @(posedge clk) begin
+    if (dut.stream_quant_q && l1_req_valid && l1_req_ready &&
+        l1_req_addr[2:0] != 3'd0)
+      $fatal(1, "packed quant stream issued unaligned L1 beat %05x",
+             l1_req_addr);
+  end
+
   task automatic put8(input integer offset, input logic [7:0] value);
     desc[offset * 8 +: 8] = value;
   endtask
@@ -157,6 +190,82 @@ module tb_npu_complex_engine;
     end
   endtask
 
+  function automatic logic [31:0] l1_get32(input integer address);
+    return {l1.mem[address + 3], l1.mem[address + 2],
+            l1.mem[address + 1], l1.mem[address]};
+  endfunction
+
+  function automatic logic [7:0] dynamic_expected_byte(input integer index);
+    case (index)
+      0: dynamic_expected_byte = 8'h7f;
+      1: dynamic_expected_byte = 8'h81;
+      2: dynamic_expected_byte = 8'h05;
+      3: dynamic_expected_byte = 8'hfb;
+      4: dynamic_expected_byte = 8'h01;
+      5: dynamic_expected_byte = 8'hff;
+      6, 7: dynamic_expected_byte = 8'h00; // +/-0.5: RNE tie to even.
+      8: dynamic_expected_byte = 8'h02;    // 2.5: RNE tie to even.
+      9: dynamic_expected_byte = 8'h04;    // 3.5: RNE tie to even.
+      10: dynamic_expected_byte = 8'h7e;
+      11: dynamic_expected_byte = 8'h82;
+      12, 13: dynamic_expected_byte = 8'h00;
+      14: dynamic_expected_byte = 8'h2a;
+      15: dynamic_expected_byte = 8'hd6;
+      default: dynamic_expected_byte = 8'h07;
+    endcase
+  endfunction
+
+  // A8_READY is the state ownership handoff.  At its request boundary all
+  // A8 payload and every other M4TS state beat must already be visible.
+  always @(posedge clk) begin
+    if (!reset_n) begin
+      dynamic_ready_publish_count <= 0;
+    end else if (dynamic_monitor_enable && l1_req_valid && l1_req_ready &&
+                 l1_req_write && l1_req_addr == 20'h24008 &&
+                 l1_req_wdata[0]) begin
+      dynamic_ready_publish_count <= dynamic_ready_publish_count + 1;
+      for (int byte_index = 0; byte_index < 17; byte_index++)
+        if (l1.mem['h25000 + byte_index] !==
+            dynamic_expected_byte(byte_index))
+          $fatal(1, "DYNAMIC_A8 published before byte %0d was ready",
+                 byte_index);
+      if (l1_get32('h24010) !== 32'h3f80_0000 ||
+          l1_get32('h24014) !== 32'h3f80_0000 ||
+          l1_get32('h24018) !== 32'h4000_0000 ||
+          l1.mem['h2401c] !== 8'd30)
+        $fatal(1, "DYNAMIC_A8 published before scale/Q31 state was ready");
+      for (int state_index = 'h24020; state_index < 'h24040;
+           state_index++)
+        if (l1.mem[state_index] !== 8'd0)
+          $fatal(1, "DYNAMIC_A8 published before state byte %05x cleared",
+                 state_index);
+    end else if (dynamic_monitor_enable && l1_req_valid && l1_req_ready &&
+                 l1_req_write && l1_req_addr == 20'h21208 &&
+                 l1_req_wdata[0]) begin
+      dynamic_ready_publish_count <= dynamic_ready_publish_count + 1;
+      if ($signed(l1.mem['h21300]) != 16 ||
+          $signed(l1.mem['h21301]) != -32 ||
+          $signed(l1.mem['h21302]) != 48 ||
+          $signed(l1.mem['h21303]) != -64 ||
+          $signed(l1.mem['h21304]) != 79 ||
+          $signed(l1.mem['h21305]) != -95 ||
+          $signed(l1.mem['h21306]) != 111 ||
+          $signed(l1.mem['h21307]) != -127)
+        $fatal(1, "RMS_A8 published before code row was ready");
+      if (l1_get32('h21210) == 0 ||
+          l1_get32('h21210) >= 32'h7f80_0000 ||
+          l1_get32('h21218) == 0 ||
+          l1_get32('h21218) > 32'h7fff_ffff ||
+          l1.mem['h2121c] == 0)
+        $fatal(1, "RMS_A8 published before scale/Q31 state was ready");
+      for (int rms_state_index = 'h21220;
+           rms_state_index < 'h21240; rms_state_index++)
+        if (l1.mem[rms_state_index] !== 8'd0)
+          $fatal(1, "RMS_A8 published before state byte %05x cleared",
+                 rms_state_index);
+    end
+  end
+
   task automatic submit_and_expect(input logic [7:0] expected_status);
     integer timeout;
     begin
@@ -177,7 +286,15 @@ module tb_npu_complex_engine;
         timeout = timeout + 1;
       end
       if (!done_valid)
-        $fatal(1, "complex done timeout");
+        $fatal(1, "complex done timeout dyn_state=%0d issue=%0d read=%0d fma_issue=%0d fma_rsp=%0d wr_rsp=%0d tags=%0b out=%0b",
+            dut.u_dynamic_a8_stream.state_q,
+            dut.u_dynamic_a8_stream.pass2_issue_q,
+            dut.u_dynamic_a8_stream.pass2_read_rsp_q,
+            dut.u_dynamic_a8_stream.pass2_fma_issue_q,
+            dut.u_dynamic_a8_stream.pass2_fma_rsp_q,
+            dut.u_dynamic_a8_stream.pass2_write_rsp_q,
+            dut.u_dynamic_a8_stream.tag_m_valid,
+            dut.u_dynamic_a8_stream.out_m_valid);
       if (done_status !== expected_status)
         $fatal(1, "complex status %02x expected %02x fault=%012x",
                done_status, expected_status, done_fault_addr);
@@ -309,6 +426,46 @@ module tb_npu_complex_engine;
     end
   endtask
 
+  task automatic check_dynamic_int8(
+    input logic [63:0] source_word,
+    input logic [31:0] source_scale_bits,
+    input logic [31:0] clipping_bits,
+    input logic [63:0] expected_word,
+    input logic [31:0] expected_scale_bits
+  );
+    begin
+      for (int lane = 0; lane < 8; lane++) begin
+        l1.mem['h26000 + lane] = source_word[lane*8 +: 8];
+        l1.mem['h28000 + lane] = 8'h5a;
+      end
+      l1_put32('h27000, 32'h5354_344d); l1_put32('h27004, 32'd2);
+      l1_put32('h27008, 32'd0); l1_put32('h2700c, 32'd1);
+      l1_put32('h27010, source_scale_bits);
+      l1_put32('h27014, clipping_bits);
+      for (int state_index = 'h27018; state_index < 'h27040;
+           state_index++)
+        l1.mem[state_index] = 8'ha5;
+      setup_fp_task(
+        NPU_COMPLEX_DYNAMIC_A8, 32'd24,
+        64'h26000, 64'h27000, 64'd0, 64'h28000, 32'd8,
+        32'd0, 32'd0, 32'd0, 32'd0, 32'd0
+      );
+      put32('h38, 32'h0001_1045);
+      put32('h50, 32'd8); put32('h54, 32'd64); put32('h5c, 32'd8);
+      submit_and_expect(NPU_STATUS_SUCCESS);
+      if (done_progress != 8 || l1_get32('h27008) !== 32'd1 ||
+          l1_get32('h27010) !== expected_scale_bits)
+        $fatal(1,
+               "DYNAMIC_A8 INT8 state/scale mismatch source=%016x clip=%08x got=%08x expected=%08x",
+               source_word, clipping_bits, l1_get32('h27010),
+               expected_scale_bits);
+      for (int lane = 0; lane < 8; lane++)
+        if (l1.mem['h28000 + lane] !== expected_word[lane*8 +: 8])
+          $fatal(1, "DYNAMIC_A8 INT8 lane %0d got %02x expected %02x",
+                 lane, l1.mem['h28000 + lane], expected_word[lane*8 +: 8]);
+    end
+  endtask
+
   initial begin
     clk = 1'b0;
     reset_n = 1'b0;
@@ -317,6 +474,7 @@ module tb_npu_complex_engine;
     opcode = NPU_COMPLEX_ACT;
     command_id = 12'h401;
     desc = '0;
+    dynamic_monitor_enable = 1'b0;
     repeat (4) @(posedge clk);
     reset_n = 1'b1;
 
@@ -725,6 +883,33 @@ module tb_npu_complex_engine;
             32'h4000_0000)
       $fatal(1, "complex row-scaled FP32_MAC result mismatch");
 
+    // Bias-free Matrix epilogues imply C=0 and therefore skip the destination
+    // read while retaining the same two-pass FP32 multiply pipeline.
+    l1_put32('hb80, 32'h42c8_0000);
+    l1_put32('hb84, 32'h42c8_0000);
+    l1_put32('hb88, 32'h42c8_0000);
+    setup_fp_task(
+      NPU_COMPLEX_FP32_MUL_SCALE, 32'd18,
+      64'hb00, 64'hb40, 64'hbc0, 64'hb80, 32'd3,
+      32'd0, 32'd0, 32'd0, 32'd0, 32'd0
+    );
+    put32('h38, 32'h0000_10aa);
+    put32('h40, 32'd1);
+    put32('h50, 32'd16);
+    put32('h54, 32'd0);
+    put32('h58, 32'd16);
+    put32('h5c, 32'd16);
+    put8('hac, 8'd7);
+    submit_and_expect(NPU_STATUS_SUCCESS);
+    if (done_progress != 3 ||
+        {l1.mem['hb83], l1.mem['hb82], l1.mem['hb81], l1.mem['hb80]} !=
+            32'hbe80_0000 ||
+        {l1.mem['hb87], l1.mem['hb86], l1.mem['hb85], l1.mem['hb84]} !=
+            32'h3f00_0000 ||
+        {l1.mem['hb8b], l1.mem['hb8a], l1.mem['hb89], l1.mem['hb88]} !=
+            32'h3f60_0000)
+      $fatal(1, "complex FP32_MUL_SCALE result mismatch");
+
     // Raw FP32 reduction takes one packed two-element beat per scan cycle.
     for (round_index = 0; round_index < 16;
          round_index = round_index + 1)
@@ -964,9 +1149,10 @@ module tb_npu_complex_engine;
     put32('h50, 32'd256);
     put32('h5c, 32'd4);
     put8('hac, 8'd1);
-    submit_and_expect(NPU_STATUS_SUCCESS);
+    submit_and_measure(NPU_STATUS_SUCCESS, argmax256_cycles);
     if (done_progress != 0)
       $fatal(1, "partial ARGMAX unexpectedly produced progress");
+    $display("COMPLEX_ARGMAX_INT8_256 cycles=%0d", argmax256_cycles);
 
     setup_fp_task(
       NPU_COMPLEX_ARGMAX, 32'd20,
@@ -997,11 +1183,54 @@ module tb_npu_complex_engine;
     put32('h50, 32'd160);
     put32('h5c, 32'd4);
     put8('hac, 8'd0);
-    submit_and_expect(NPU_STATUS_SUCCESS);
+    submit_and_measure(NPU_STATUS_SUCCESS, argmax_tiled40_cycles);
     if (done_progress != 1 ||
         {l1.mem['h1403], l1.mem['h1402],
          l1.mem['h1401], l1.mem['h1400]} != 32'd21)
       $fatal(1, "Matrix tiled-C ARGMAX result mismatch");
+    if (argmax_tiled40_cycles >= 100)
+      $fatal(1, "Matrix tiled-C ARGMAX stream too slow: %0d cycles",
+             argmax_tiled40_cycles);
+    $display("COMPLEX_ARGMAX_TILED_INT8_40 cycles=%0d",
+             argmax_tiled40_cycles);
+
+    // Full 256-column slices exercise all 32 stream reads and verify that
+    // the persistent reduction index advances by the logical element count,
+    // rather than by the 64-byte Matrix tile footprint.
+    for (round_index = 0; round_index < 2048;
+         round_index = round_index + 1)
+      l1.mem['h4000 + round_index] = 8'hfb;
+    l1.mem['h4000 + (100 / 16) * 64 + (100 % 16)] = 8'd126;
+    l1.mem['h4400 + (44 / 16) * 64 + (44 % 16)] = 8'd127;
+    l1.mem['h4400 + (45 / 16) * 64 + (45 % 16)] = 8'd127;
+    setup_fp_task(
+      NPU_COMPLEX_ARGMAX, 32'd20,
+      64'h4000, 64'd0, 64'd0, 64'h4800, 32'd256,
+      32'd0, 32'd0, 32'd0, 32'd0, 32'd0
+    );
+    put32('h38, 32'h0002_1095);
+    put32('h50, 32'd1024);
+    put32('h5c, 32'd4);
+    put8('hac, 8'd1);
+    submit_and_measure(NPU_STATUS_SUCCESS, argmax_tiled256_cycles);
+    if (done_progress != 0 || argmax_tiled256_cycles >= 400)
+      $fatal(1, "Matrix tiled-C partial ARGMAX stream mismatch cycles=%0d",
+             argmax_tiled256_cycles);
+
+    setup_fp_task(
+      NPU_COMPLEX_ARGMAX, 32'd20,
+      64'h4400, 64'd0, 64'd0, 64'h4800, 32'd256,
+      32'd0, 32'd0, 32'd0, 32'd0, 32'd0
+    );
+    put32('h38, 32'h0002_1095);
+    put32('h50, 32'd1024);
+    put32('h5c, 32'd4);
+    put8('hac, 8'd2);
+    submit_and_expect(NPU_STATUS_SUCCESS);
+    if (done_progress != 1 || l1_get32('h4800) != 32'd300)
+      $fatal(1, "Matrix tiled-C sliced ARGMAX result mismatch");
+    $display("COMPLEX_ARGMAX_TILED_INT8_256 cycles=%0d",
+             argmax_tiled256_cycles);
 
     // The same sliced reduction compares raw IEEE-754 binary32 words when
     // internal_fp32_enable is set. Equal maxima still select the first index.
@@ -1526,7 +1755,7 @@ module tb_npu_complex_engine;
           $signed(l1.mem['h7c00 + round_index]));
 
     setup_fp_task(
-      NPU_COMPLEX_ACT, 32'd3,
+      NPU_COMPLEX_ACT, 32'd26,
       64'h7800, 64'd0, 64'd0, 64'h7e00, 32'd256,
       32'd0, 32'd0, 32'd0, 32'd0, 32'd0
     );
@@ -1549,6 +1778,57 @@ module tb_npu_complex_engine;
       "COMPLEX_QACT_LUT_INT8_256 legacy=%0d build=%0d hit=%0d",
       qact256_cycles, qact_lut_build_cycles, qact_lut_hit_cycles
     );
+
+    // A compiler-provided table uses QLT1 word 7 as its aligned L1 base.
+    // Change one numeric key field so this launch cannot reuse the table
+    // built above, then compare the preloaded table against a fresh legacy
+    // reference for every signed INT8 input code.
+    for (round_index = 0; round_index < 16;
+         round_index = round_index + 1)
+      l1_put32('h7500 + round_index * 4, 32'd0);
+    l1_put32('h7500, 32'h3154_4151);
+    l1_put32('h7504, 32'h3f00_0000);
+    l1_put32('h7508, 32'h3c00_0000);
+    l1_put32('h750c, 32'sd10);
+    l1_put32('h7510, -32'sd64);
+    l1_put32('h7514, 32'hc180_0000);
+    l1_put32('h7518, 32'h40f0_0000);
+    setup_fp_task(
+      NPU_COMPLEX_ACT, 32'd3,
+      64'h7800, 64'd0, 64'd0, 64'h8000, 32'd256,
+      32'd0, 32'd0, 32'd0, 32'd0, 32'd0
+    );
+    put32('h38, 32'h0001_9055);
+    put32('h94, 32'd0);
+    put32('h98, 32'd0);
+    put64('ha0, 64'h7500);
+    submit_and_measure(NPU_STATUS_SUCCESS, qact256_cycles);
+    for (round_index = 0; round_index < 256;
+         round_index = round_index + 1)
+      l1.mem['h8200 + round_index] =
+        l1.mem['h8000 + (round_index ^ 32'h0000_0080)];
+    l1_put32('h7500, 32'h3154_4c51);
+    l1_put32('h751c, 32'h0000_8200);
+    setup_fp_task(
+      NPU_COMPLEX_ACT, 32'd26,
+      64'h7800, 64'd0, 64'd0, 64'h8400, 32'd256,
+      32'd0, 32'd0, 32'd0, 32'd0, 32'd0
+    );
+    put32('h38, 32'h0001_9055);
+    put32('h94, 32'd0);
+    put32('h98, 32'd0);
+    put64('ha0, 64'h7500);
+    submit_and_measure(NPU_STATUS_SUCCESS, qact_lut_static_cycles);
+    for (round_index = 0; round_index < 256;
+         round_index = round_index + 1)
+      if (l1.mem['h8400 + round_index] != l1.mem['h8000 + round_index])
+        $fatal(1, "complex static QLT1 mismatch at raw byte %0d",
+               round_index);
+    if (qact_lut_static_cycles >= qact_lut_build_cycles / 8)
+      $fatal(1, "complex static QLT1 latency %0d did not beat build %0d",
+             qact_lut_static_cycles, qact_lut_build_cycles);
+    $display("COMPLEX_QACT_STATIC_LUT_INT8_256 cycles=%0d",
+             qact_lut_static_cycles);
 
     // QLT1 caches the quantized output, including its rounding result.  A
     // non-RNE descriptor must be rejected rather than reusing the RNE table.
@@ -1755,6 +2035,568 @@ module tb_npu_complex_engine;
     @(negedge clk);
     done_ready = 1'b1;
     do @(posedge clk); while (!task_ready);
+
+    // Descriptor-only MQR4 DYNAMIC_A8.  absmax=127 and clip=1 make the
+    // binary32 scale and reciprocal exactly 1, so the full two-pass stream,
+    // shared FP lanes, RNE, packing and M4TS publication have exact goldens.
+    l1_put32('h20000, 32'h42fe_0000); l1_put32('h20004, 32'hc2fe_0000);
+    l1_put32('h20008, 32'h40a0_0000); l1_put32('h2000c, 32'hc0a0_0000);
+    l1_put32('h20010, 32'h3f80_0000); l1_put32('h20014, 32'hbf80_0000);
+    l1_put32('h20018, 32'h3f00_0000); l1_put32('h2001c, 32'hbf00_0000);
+    l1_put32('h20020, 32'h4020_0000); l1_put32('h20024, 32'h4060_0000);
+    l1_put32('h20028, 32'h42fd_0000); l1_put32('h2002c, 32'hc2fd_0000);
+    l1_put32('h20030, 32'h0000_0000); l1_put32('h20034, 32'h8000_0000);
+    l1_put32('h20038, 32'h4228_0000); l1_put32('h2003c, 32'hc228_0000);
+    l1_put32('h20040, 32'h40e0_0000);
+    l1_put32('h20044, 32'h7fc0_0000); // Odd-row padding is not consumed.
+    l1_put32('h24000, 32'h5354_344d); l1_put32('h24004, 32'd2);
+    l1_put32('h24008, 32'd0); l1_put32('h2400c, 32'd7);
+    l1_put32('h24010, 32'hdead_beef); l1_put32('h24014, 32'h3f80_0000);
+    for (int state_index = 'h24018; state_index < 'h24040;
+         state_index++)
+      l1.mem[state_index] = 8'ha5;
+    for (int byte_index = 0; byte_index < 24; byte_index++)
+      l1.mem['h25000 + byte_index] = 8'h5a;
+    setup_fp_task(
+      NPU_COMPLEX_DYNAMIC_A8, 32'd24,
+      64'h20000, 64'h24000, 64'd0, 64'h25000, 32'd17,
+      32'd0, 32'd0, 32'd0, 32'd0, 32'd0
+    );
+    put32('h38, 32'h0001_1046);
+    put32('h50, 32'd72); put32('h54, 32'd64); put32('h5c, 32'd24);
+    dynamic_ready_publish_count = 0;
+    dynamic_monitor_enable = 1'b1;
+    submit_and_expect(NPU_STATUS_SUCCESS);
+    dynamic_monitor_enable = 1'b0;
+    if (done_progress != 17 || dynamic_ready_publish_count != 1)
+      $fatal(1, "DYNAMIC_A8 progress/publication mismatch %0d/%0d",
+             done_progress, dynamic_ready_publish_count);
+    if (l1_get32('h24008) !== 32'd1 || l1_get32('h2400c) !== 32'd7 ||
+        l1_get32('h24010) !== 32'h3f80_0000 ||
+        l1_get32('h24014) !== 32'h3f80_0000 ||
+        l1_get32('h24018) !== 32'h4000_0000 ||
+        l1.mem['h2401c] !== 8'd30 || l1.mem['h2401d] !== 8'd0 ||
+        l1.mem['h2401e] !== 8'd0 || l1.mem['h2401f] !== 8'd0)
+      $fatal(1, "DYNAMIC_A8 final M4TS header mismatch");
+    for (int byte_index = 0; byte_index < 17; byte_index++)
+      if (l1.mem['h25000 + byte_index] !==
+          dynamic_expected_byte(byte_index))
+        $fatal(1, "DYNAMIC_A8 byte %0d got %02x expected %02x",
+               byte_index, l1.mem['h25000 + byte_index],
+               dynamic_expected_byte(byte_index));
+    for (int byte_index = 17; byte_index < 24; byte_index++)
+      if (l1.mem['h25000 + byte_index] !== 8'h5a)
+        $fatal(1, "DYNAMIC_A8 odd tail overwrote byte %0d", byte_index);
+
+    // Function 25 fuses symmetric INT16 RMSNorm and Dynamic A8.  The common
+    // inverse-RMS factor cancels from the codes, so this exact vector checks
+    // the four-lane product/max reduction, single fixed-point scale, packing,
+    // and final M4TS publication while the scalar FP path emits metadata.
+    for (int rms_index = 0; rms_index < 8; rms_index++) begin
+      case (rms_index)
+        0: l1_put16('h21000 + rms_index * 2, 16'(1));
+        1: l1_put16('h21000 + rms_index * 2, 16'(-2));
+        2: l1_put16('h21000 + rms_index * 2, 16'(3));
+        3: l1_put16('h21000 + rms_index * 2, 16'(-4));
+        4: l1_put16('h21000 + rms_index * 2, 16'(5));
+        5: l1_put16('h21000 + rms_index * 2, 16'(-6));
+        6: l1_put16('h21000 + rms_index * 2, 16'(7));
+        default: l1_put16('h21000 + rms_index * 2, 16'(-8));
+      endcase
+      l1_put16('h21100 + rms_index * 2, 16'd2);
+      l1.mem['h21300 + rms_index] = 8'h5a;
+    end
+    l1_put32('h21200, 32'h5354_344d); l1_put32('h21204, 32'd2);
+    l1_put32('h21208, 32'd0); l1_put32('h2120c, 32'd7);
+    l1_put32('h21210, 32'hdead_beef); l1_put32('h21214, 32'h3f80_0000);
+    for (int rms_state = 'h21218; rms_state < 'h21240; rms_state++)
+      l1.mem[rms_state] = 8'ha5;
+    for (int rms_param = 'h21240; rms_param < 'h21280; rms_param++)
+      l1.mem[rms_param] = 8'd0;
+    l1_put32('h21240, 32'h314d_4e51);
+    l1_put32('h21244, 32'h3e00_0000); // residual scale 0.125
+    l1_put32('h21248, 32'h3e80_0000); // gamma scale 0.25
+    l1_put32('h21250, 32'h3f80_0000); // required positive output scale
+    l1_put32('h21254, 32'h3727_c5ac); // epsilon 1e-5
+    setup_fp_task(
+      NPU_COMPLEX_DYNAMIC_A8, 32'd25,
+      64'h21000, 64'h21100, 64'h21200, 64'h21300, 32'd8,
+      32'd0, 32'd0, 32'd0, 32'd0, 32'd0
+    );
+    put64('h28, 64'h21240);
+    put32('h38, 32'h0001_105f);
+    put32('h50, 32'd16); put32('h54, 32'd16);
+    put32('h58, 32'd64); put32('h5c, 32'd8);
+    dynamic_ready_publish_count = 0;
+    dynamic_monitor_enable = 1'b1;
+    submit_and_measure(NPU_STATUS_SUCCESS, rms_a8_8_cycles);
+    dynamic_monitor_enable = 1'b0;
+    if (done_progress != 8 || dynamic_ready_publish_count != 1 ||
+        l1_get32('h21208) !== 32'd1 || l1_get32('h2120c) !== 32'd7 ||
+        l1_get32('h21210) == 0 || l1_get32('h21210) >= 32'h7f80_0000 ||
+        l1_get32('h21218) == 0 || l1_get32('h21218) > 32'h7fff_ffff ||
+        l1.mem['h2121c] == 0)
+      $fatal(1, "RMS_A8 state/progress/publication mismatch");
+    if ($signed(l1.mem['h21300]) != 16 ||
+        $signed(l1.mem['h21301]) != -32 ||
+        $signed(l1.mem['h21302]) != 48 ||
+        $signed(l1.mem['h21303]) != -64 ||
+        $signed(l1.mem['h21304]) != 79 ||
+        $signed(l1.mem['h21305]) != -95 ||
+        $signed(l1.mem['h21306]) != 111 ||
+        $signed(l1.mem['h21307]) != -127)
+      $fatal(1, "RMS_A8 code vector mismatch");
+    $display("COMPLEX_RMS_A8_INT16_8 cycles=%0d", rms_a8_8_cycles);
+
+    // The Qwen2.5 hidden-width case is the throughput contract.  Uniform
+    // positive codes also exercise every source beat, destination beat and
+    // state publication without making the golden dependent on FP rounding.
+    for (int rms_index = 0; rms_index < 896; rms_index++) begin
+      l1_put16('h30000 + rms_index * 2, 16'd1);
+      l1_put16('h31000 + rms_index * 2, 16'd1);
+      l1.mem['h33000 + rms_index] = 8'h5a;
+    end
+    l1_put32('h32000, 32'h5354_344d); l1_put32('h32004, 32'd2);
+    l1_put32('h32008, 32'd0); l1_put32('h3200c, 32'd7);
+    l1_put32('h32010, 32'hdead_beef); l1_put32('h32014, 32'h3f80_0000);
+    for (int rms_state = 'h32018; rms_state < 'h32040; rms_state++)
+      l1.mem[rms_state] = 8'ha5;
+    for (int rms_param = 'h32040; rms_param < 'h32080; rms_param++)
+      l1.mem[rms_param] = 8'd0;
+    l1_put32('h32040, 32'h314d_4e51);
+    l1_put32('h32044, 32'h3e00_0000);
+    l1_put32('h32048, 32'h3e80_0000);
+    l1_put32('h32050, 32'h3f80_0000);
+    l1_put32('h32054, 32'h3727_c5ac);
+    setup_fp_task(
+      NPU_COMPLEX_DYNAMIC_A8, 32'd25,
+      64'h30000, 64'h31000, 64'h32000, 64'h33000, 32'd896,
+      32'd0, 32'd0, 32'd0, 32'd0, 32'd0
+    );
+    put64('h28, 64'h32040);
+    put32('h38, 32'h0001_105f);
+    put32('h50, 32'd1792); put32('h54, 32'd1792);
+    put32('h58, 32'd64); put32('h5c, 32'd896);
+    submit_and_measure(NPU_STATUS_SUCCESS, rms_a8_896_cycles);
+    if (done_progress != 896 || l1_get32('h32008) !== 32'd1)
+      $fatal(1, "RMS_A8 K=896 state/progress mismatch");
+    for (int rms_index = 0; rms_index < 896; rms_index++)
+      if ($signed(l1.mem['h33000 + rms_index]) != 127)
+        $fatal(1, "RMS_A8 K=896 code mismatch at %0d", rms_index);
+    $display("COMPLEX_RMS_A8_INT16_896 cycles=%0d", rms_a8_896_cycles);
+
+    // Fixed-source mode keeps the source INT8 row packed, scans and scales
+    // eight lanes per 64-bit beat, and uses state+16 as source_scale until the
+    // final A8_READY publication overwrites it.  Cover the deployment alpha
+    // values, signed max=1/127/128, saturation, and +/-63.5 RNE ties.
+    check_dynamic_int8(
+      64'hff01_00ff_0100_ff01, 32'h3d00_0000, 32'h3f80_0000,
+      64'h817f_0081_7f00_817f, 32'h3981_0204
+    );
+    check_dynamic_int8(
+      64'h2000_ff01_c040_817f, 32'h3d00_0000, 32'h3f7a_e148,
+      64'h2100_ff01_bf41_807f, 32'h3cfa_e147
+    );
+    check_dynamic_int8(
+      64'h2000_ff01_c040_7f80, 32'h3d00_0000, 32'h3f73_3333,
+      64'h2100_ff01_bd43_7f80, 32'h3cf5_1d6e
+    );
+    check_dynamic_int8(
+      64'h00ff_0100_ff01_fe02, 32'h3d00_0000, 32'h3f80_0000,
+      64'h00c0_4000_c040_817f, 32'h3a01_0204
+    );
+
+    // The dedicated validator deliberately exceeds the common Complex
+    // length<=256 route.  Exercise its architectural K=4864 upper bound and
+    // the exact all-zero scale floor state.
+    for (int byte_index = 0; byte_index < 19456; byte_index++)
+      l1.mem['h60000 + byte_index] = 8'd0;
+    for (int byte_index = 0; byte_index < 4864; byte_index++)
+      l1.mem['h80000 + byte_index] = 8'h5a;
+    l1_put32('h70000, 32'h5354_344d); l1_put32('h70004, 32'd2);
+    l1_put32('h70008, 32'd0); l1_put32('h7000c, 32'd38);
+    l1_put32('h70010, 32'hdead_beef); l1_put32('h70014, 32'h3f80_0000);
+    for (int byte_index = 'h70018; byte_index < 'h70040; byte_index++)
+      l1.mem[byte_index] = 8'ha5;
+    setup_fp_task(
+      NPU_COMPLEX_DYNAMIC_A8, 32'd24,
+      64'h60000, 64'h70000, 64'd0, 64'h80000, 32'd4864,
+      32'd0, 32'd0, 32'd0, 32'd0, 32'd0
+    );
+    put32('h38, 32'h0001_1046);
+    put32('h50, 32'd19456); put32('h54, 32'd64);
+    put32('h5c, 32'd4864);
+    submit_and_expect(NPU_STATUS_SUCCESS);
+    if (done_progress != 4864 || l1_get32('h70008) !== 32'd1 ||
+        l1_get32('h7000c) !== 32'd38 ||
+        l1_get32('h70010) !== 32'h3380_0000 ||
+        l1_get32('h70014) !== 32'h3f80_0000 ||
+        l1_get32('h70018) !== 32'h4000_0000 ||
+        l1.mem['h7001c] !== 8'd54)
+      $fatal(1, "DYNAMIC_A8 K=4864 zero-row state mismatch");
+    for (int byte_index = 0; byte_index < 4864; byte_index++)
+      if (l1.mem['h80000 + byte_index] !== 8'd0)
+        $fatal(1, "DYNAMIC_A8 K=4864 byte %0d is not zero", byte_index);
+
+    // A non-finite source fails closed after clearing stale A8_READY and
+    // does not publish a new state or touch the destination.
+    l1_put32('h20000, 32'h7fc0_0000); l1_put32('h20004, 32'h0000_0000);
+    l1_put32('h24008, 32'd0); l1_put32('h2400c, 32'd7);
+    l1_put32('h24014, 32'h3f80_0000);
+    l1.mem['h25000] = 8'h5a;
+    setup_fp_task(
+      NPU_COMPLEX_DYNAMIC_A8, 32'd24,
+      64'h20000, 64'h24000, 64'd0, 64'h25000, 32'd2,
+      32'd0, 32'd0, 32'd0, 32'd0, 32'd0
+    );
+    put32('h38, 32'h0001_1046);
+    put32('h50, 32'd8); put32('h54, 32'd64); put32('h5c, 32'd8);
+    submit_and_expect_fault(NPU_STATUS_NUMERIC_EXCEPTION, 48'h20000);
+    if (l1_get32('h24008) !== 32'd0 || l1.mem['h25000] !== 8'h5a)
+      $fatal(1, "DYNAMIC_A8 numeric exception published or wrote A8");
+
+    // Representative 256-element integer post-op latencies.  These are the
+    // tile sizes emitted by the Qwen compiler and guard the CModel timing
+    // contract against treating a scalar compatibility controller as an
+    // eight-lane stream.
+    for (int byte_index = 0; byte_index < 256; byte_index++) begin
+      l1.mem['h30000 + byte_index] = byte_index[7:0];
+      l1.mem['h30200 + byte_index] = 8'd1;
+      l1.mem['h30400 + byte_index] = 8'ha5;
+      l1.mem['h30600 + byte_index] = 8'ha5;
+      l1.mem['h30800 + byte_index] = 8'ha5;
+      l1_put32('h31000 + byte_index * 4, byte_index - 128);
+    end
+
+    l1_put32('h32000, 32'h3144_4151);
+    l1_put32('h32004, 32'sd0);
+    l1_put32('h32008, 32'sd0);
+    l1_put32('h3200c, 32'sd0);
+    l1_put32('h32010, 32'sd1073741824);
+    l1_put32('h32014, 32'sd1073741824);
+    l1_put32('h32018, 32'sd1073741824);
+    l1_put32('h3201c, -32'sd1);
+    l1_put32('h32020, 32'sd0);
+    l1_put32('h32024, -32'sd16);
+    l1_put32('h32028, 32'sd20);
+    l1_put32('h3202c, -32'sd128);
+    l1_put32('h32030, 32'sd127);
+    for (int byte_index = 'h32034; byte_index < 'h32040; byte_index++)
+      l1.mem[byte_index] = 8'd0;
+    setup_fp_task(
+      NPU_COMPLEX_ADD_RESCALE, 32'd12,
+      64'h30000, 64'h30200, 64'd0, 64'h30400, 32'd256,
+      32'd0, 32'd0, 32'd0, 32'd0, 32'd0
+    );
+    put32('h38, 32'h0000_9055);
+    put32('h50, 32'd256); put32('h54, 32'd256); put32('h5c, 32'd256);
+    put64('ha0, 64'h32000);
+    submit_and_measure(NPU_STATUS_SUCCESS, qadd256_cycles);
+    if (done_progress != 256)
+      $fatal(1, "complex QADD-256 progress %0d expected 256", done_progress);
+    if ($signed(l1.mem['h30400]) != 4 ||
+        $signed(l1.mem['h30401]) != 6 ||
+        $signed(l1.mem['h3043f]) != 127 ||
+        $signed(l1.mem['h3047f]) != 127 ||
+        $signed(l1.mem['h30480]) != -128 ||
+        $signed(l1.mem['h304fe]) != 0 ||
+        $signed(l1.mem['h304ff]) != 2)
+      $fatal(1, "packed QADD-256 result mismatch");
+    $display("COMPLEX_QADD_INT8_256 cycles=%0d", qadd256_cycles);
+
+    setup_fp_task(
+      NPU_COMPLEX_ADD_RESCALE, 32'd12,
+      64'h30000, 64'h30200, 64'd0, 64'h30400, 32'd128,
+      32'd0, 32'd0, 32'd0, 32'd0, 32'd0
+    );
+    put32('h38, 32'h0000_9055);
+    put32('h50, 32'd128); put32('h54, 32'd128); put32('h5c, 32'd128);
+    put64('ha0, 64'h32000);
+    submit_and_measure(NPU_STATUS_SUCCESS, qadd128_cycles);
+    $display("COMPLEX_QADD_INT8_128 cycles=%0d", qadd128_cycles);
+
+    // Qwen residual ADD_RESCALE uses INT16 containers.  This verifies that
+    // the packed stream preserves the Q31 contract while processing four
+    // output values per 64-bit L1 beat.
+    for (int lane = 0; lane < 256; lane++) begin
+      l1_put16('h33000 + lane * 2, 16'(lane - 128));
+      l1_put16('h33200 + lane * 2, 16'd1);
+      l1_put16('h33400 + lane * 2, 16'ha5a5);
+    end
+    l1_put32('h33600, 32'h3144_4151);
+    l1_put32('h33604, 32'sd0);
+    l1_put32('h33608, 32'sd0);
+    l1_put32('h3360c, 32'sd0);
+    l1_put32('h33610, 32'sd1073741824);
+    l1_put32('h33614, 32'sd1073741824);
+    l1_put32('h33618, 32'sd1073741824);
+    l1_put32('h3361c, -32'sd1);
+    l1_put32('h33620, 32'sd0);
+    l1_put32('h33624, -32'sd11);
+    l1_put32('h33628, 32'sd15);
+    l1_put32('h3362c, -32'sd32768);
+    l1_put32('h33630, 32'sd32767);
+    for (int byte_index = 'h33634; byte_index < 'h33640; byte_index++)
+      l1.mem[byte_index] = 8'd0;
+    setup_fp_task(
+      NPU_COMPLEX_ADD_RESCALE, 32'd12,
+      64'h33000, 64'h33200, 64'd0, 64'h33400, 32'd256,
+      32'd0, 32'd0, 32'd0, 32'd0, 32'd0
+    );
+    put32('h38, 32'h0000_90cf);
+    put32('h50, 32'd512); put32('h54, 32'd512); put32('h5c, 32'd512);
+    put64('ha0, 64'h33600);
+    submit_and_measure(NPU_STATUS_SUCCESS, qadd_int16_256_cycles);
+    if (done_progress != 256 ||
+        $signed({l1.mem['h33401], l1.mem['h33400]}) != -252 ||
+        $signed({l1.mem['h33403], l1.mem['h33402]}) != -250 ||
+        $signed({l1.mem['h3347f], l1.mem['h3347e]}) != -126 ||
+        $signed({l1.mem['h334ff], l1.mem['h334fe]}) != 2 ||
+        $signed({l1.mem['h33501], l1.mem['h33500]}) != 4 ||
+        $signed({l1.mem['h335fd], l1.mem['h335fc]}) != 256 ||
+        $signed({l1.mem['h335ff], l1.mem['h335fe]}) != 258)
+      $fatal(1, "packed QADD INT16-256 result mismatch");
+    $display("COMPLEX_QADD_INT16_256 cycles=%0d", qadd_int16_256_cycles);
+
+    setup_fp_task(
+      NPU_COMPLEX_ADD_RESCALE, 32'd12,
+      64'h33000, 64'h33200, 64'd0, 64'h33400, 32'd128,
+      32'd0, 32'd0, 32'd0, 32'd0, 32'd0
+    );
+    put32('h38, 32'h0000_90cf);
+    put32('h50, 32'd256); put32('h54, 32'd256); put32('h5c, 32'd256);
+    put64('ha0, 64'h33600);
+    submit_and_measure(NPU_STATUS_SUCCESS, qadd_int16_128_cycles);
+    $display("COMPLEX_QADD_INT16_128 cycles=%0d", qadd_int16_128_cycles);
+
+    l1_put32('h32100, 32'h314c_4d51);
+    l1_put32('h32104, 32'sd0);
+    l1_put32('h32108, 32'sd0);
+    l1_put32('h3210c, 32'sd0);
+    l1_put32('h32110, 32'sd1610612736);
+    l1_put32('h32114, 32'sd1);
+    l1_put32('h32118, -32'sd128);
+    l1_put32('h3211c, 32'sd127);
+    for (int byte_index = 'h32120; byte_index < 'h32140; byte_index++)
+      l1.mem[byte_index] = 8'd0;
+    setup_fp_task(
+      NPU_COMPLEX_MUL_RESCALE, 32'd13,
+      64'h30000, 64'h30200, 64'd0, 64'h30600, 32'd256,
+      32'd0, 32'd0, 32'd0, 32'd0, 32'd0
+    );
+    put32('h38, 32'h0000_9055);
+    put32('h50, 32'd256); put32('h54, 32'd256); put32('h5c, 32'd256);
+    put64('ha0, 64'h32100);
+    submit_and_measure(NPU_STATUS_SUCCESS, qmul256_cycles);
+    if (done_progress != 256)
+      $fatal(1, "complex QMUL-256 progress %0d expected 256", done_progress);
+    if ($signed(l1.mem['h30600]) != 0 ||
+        $signed(l1.mem['h30601]) != 2 ||
+        $signed(l1.mem['h3063f]) != 95 ||
+        $signed(l1.mem['h30640]) != 96 ||
+        $signed(l1.mem['h3067f]) != 127 ||
+        $signed(l1.mem['h30680]) != -128 ||
+        $signed(l1.mem['h306fe]) != -3 ||
+        $signed(l1.mem['h306ff]) != -1)
+      $fatal(1, "packed QMUL-256 result mismatch");
+    $display("COMPLEX_QMUL_INT8_256 cycles=%0d", qmul256_cycles);
+
+    setup_fp_task(
+      NPU_COMPLEX_MUL_RESCALE, 32'd13,
+      64'h30000, 64'h30200, 64'd0, 64'h30600, 32'd128,
+      32'd0, 32'd0, 32'd0, 32'd0, 32'd0
+    );
+    put32('h38, 32'h0000_9055);
+    put32('h50, 32'd128); put32('h54, 32'd128); put32('h5c, 32'd128);
+    put64('ha0, 64'h32100);
+    submit_and_measure(NPU_STATUS_SUCCESS, qmul128_cycles);
+    $display("COMPLEX_QMUL_INT8_128 cycles=%0d", qmul128_cycles);
+
+    l1_put32('h33800, 32'h314c_4d51);
+    l1_put32('h33804, 32'sd0);
+    l1_put32('h33808, 32'sd0);
+    l1_put32('h3380c, 32'sd0);
+    l1_put32('h33810, 32'sd1073741824);
+    l1_put32('h33814, 32'sd0);
+    l1_put32('h33818, -32'sd32768);
+    l1_put32('h3381c, 32'sd32767);
+    for (int byte_index = 'h33820; byte_index < 'h33840; byte_index++)
+      l1.mem[byte_index] = 8'd0;
+    setup_fp_task(
+      NPU_COMPLEX_MUL_RESCALE, 32'd13,
+      64'h33000, 64'h33200, 64'd0, 64'h33400, 32'd256,
+      32'd0, 32'd0, 32'd0, 32'd0, 32'd0
+    );
+    put32('h38, 32'h0000_90cf);
+    put32('h50, 32'd512); put32('h54, 32'd512); put32('h5c, 32'd512);
+    put64('ha0, 64'h33800);
+    submit_and_measure(NPU_STATUS_SUCCESS, qmul_int16_256_cycles);
+    if (done_progress != 256 ||
+        $signed({l1.mem['h33401], l1.mem['h33400]}) != -64 ||
+        $signed({l1.mem['h335ff], l1.mem['h335fe]}) != 64)
+      $fatal(1, "packed QMUL INT16-256 result mismatch");
+    $display("COMPLEX_QMUL_INT16_256 cycles=%0d", qmul_int16_256_cycles);
+
+    l1_put32('h32200, 32'h3151_5251);
+    l1_put32('h32204, 32'sd0);
+    l1_put32('h32208, 32'sd1073741824);
+    l1_put32('h3220c, 32'sd0);
+    l1_put32('h32210, -32'sd128);
+    l1_put32('h32214, 32'sd127);
+    for (int byte_index = 'h32218; byte_index < 'h32240; byte_index++)
+      l1.mem[byte_index] = 8'd0;
+    setup_fp_task(
+      NPU_COMPLEX_REQUANTIZE, 32'd14,
+      64'h31000, 64'd0, 64'd0, 64'h30800, 32'd256,
+      32'd0, 32'd0, 32'd0, 32'd0, 32'd0
+    );
+    put32('h38, 32'h0000_9042);
+    put32('h50, 32'd1024); put32('h5c, 32'd256);
+    put64('ha0, 64'h32200);
+    submit_and_measure(NPU_STATUS_SUCCESS, requant256_cycles);
+    if (done_progress != 256)
+      $fatal(1, "complex REQUANT-256 progress %0d expected 256", done_progress);
+    if ($signed(l1.mem['h30800]) != -64 ||
+        $signed(l1.mem['h30801]) != -63 ||
+        $signed(l1.mem['h3083f]) != -32 ||
+        $signed(l1.mem['h30840]) != -32 ||
+        $signed(l1.mem['h3087f]) != 0 ||
+        $signed(l1.mem['h30880]) != 0 ||
+        $signed(l1.mem['h308fe]) != 63 ||
+        $signed(l1.mem['h308ff]) != 64)
+      $fatal(1, "packed REQUANT-256 result mismatch");
+    $display("COMPLEX_REQUANT_INT32_INT8_256 cycles=%0d", requant256_cycles);
+
+    setup_fp_task(
+      NPU_COMPLEX_REQUANTIZE, 32'd14,
+      64'h31000, 64'd0, 64'd0, 64'h30800, 32'd128,
+      32'd0, 32'd0, 32'd0, 32'd0, 32'd0
+    );
+    put32('h38, 32'h0000_9042);
+    put32('h50, 32'd512); put32('h5c, 32'd128);
+    put64('ha0, 64'h32200);
+    submit_and_measure(NPU_STATUS_SUCCESS, requant128_cycles);
+    $display("COMPLEX_REQUANT_INT32_INT8_128 cycles=%0d", requant128_cycles);
+
+    setup_fp_task(
+      NPU_COMPLEX_REQUANTIZE, 32'd14,
+      64'h30000, 64'd0, 64'd0, 64'h30800, 32'd256,
+      32'd0, 32'd0, 32'd0, 32'd0, 32'd0
+    );
+    put32('h38, 32'h0000_9041);
+    put32('h50, 32'd256); put32('h5c, 32'd256);
+    put64('ha0, 64'h32200);
+    submit_and_measure(NPU_STATUS_SUCCESS, requant_int8_int8_256_cycles);
+    if (done_progress != 256 || $signed(l1.mem['h30800]) != 0 ||
+        $signed(l1.mem['h30801]) != 1 ||
+        $signed(l1.mem['h30880]) != -64 ||
+        $signed(l1.mem['h308ff]) != 0)
+      $fatal(1, "packed REQUANT INT8-to-INT8 result mismatch");
+    $display("COMPLEX_REQUANT_INT8_INT8_256 cycles=%0d",
+             requant_int8_int8_256_cycles);
+
+    setup_fp_task(
+      NPU_COMPLEX_REQUANTIZE, 32'd14,
+      64'h33000, 64'd0, 64'd0, 64'h30800, 32'd256,
+      32'd0, 32'd0, 32'd0, 32'd0, 32'd0
+    );
+    put32('h38, 32'h0000_9043);
+    put32('h50, 32'd512); put32('h5c, 32'd256);
+    put64('ha0, 64'h32200);
+    submit_and_measure(NPU_STATUS_SUCCESS, requant_int16_int8_256_cycles);
+    if (done_progress != 256 || $signed(l1.mem['h30800]) != -64 ||
+        $signed(l1.mem['h30801]) != -63 ||
+        $signed(l1.mem['h308fe]) != 63 ||
+        $signed(l1.mem['h308ff]) != 64)
+      $fatal(1, "packed REQUANT INT16-to-INT8 result mismatch");
+    $display("COMPLEX_REQUANT_INT16_INT8_256 cycles=%0d",
+             requant_int16_int8_256_cycles);
+
+    l1_put32('h33700, 32'h3151_5251);
+    l1_put32('h33704, 32'sd0);
+    l1_put32('h33708, 32'sd1073741824);
+    l1_put32('h3370c, 32'sd0);
+    l1_put32('h33710, -32'sd32768);
+    l1_put32('h33714, 32'sd32767);
+    for (int byte_index = 'h33718; byte_index < 'h33740; byte_index++)
+      l1.mem[byte_index] = 8'd0;
+    setup_fp_task(
+      NPU_COMPLEX_REQUANTIZE, 32'd14,
+      64'h33000, 64'd0, 64'd0, 64'h33400, 32'd256,
+      32'd0, 32'd0, 32'd0, 32'd0, 32'd0
+    );
+    put32('h38, 32'h0000_90c3);
+    put32('h50, 32'd512); put32('h5c, 32'd512);
+    put64('ha0, 64'h33700);
+    submit_and_measure(NPU_STATUS_SUCCESS, requant_int16_int16_256_cycles);
+    if (done_progress != 256 ||
+        $signed({l1.mem['h33401], l1.mem['h33400]}) != -64 ||
+        $signed({l1.mem['h33403], l1.mem['h33402]}) != -63 ||
+        $signed({l1.mem['h335fd], l1.mem['h335fc]}) != 63 ||
+        $signed({l1.mem['h335ff], l1.mem['h335fe]}) != 64)
+      $fatal(1, "packed REQUANT INT16-to-INT16 result mismatch");
+    $display("COMPLEX_REQUANT_INT16_INT16_256 cycles=%0d",
+             requant_int16_int16_256_cycles);
+
+    setup_fp_task(
+      NPU_COMPLEX_REQUANTIZE, 32'd14,
+      64'h33000, 64'd0, 64'd0, 64'h33000, 32'd256,
+      32'd0, 32'd0, 32'd0, 32'd0, 32'd0
+    );
+    put32('h38, 32'h0000_90c3);
+    put32('h50, 32'd512); put32('h5c, 32'd512);
+    put64('ha0, 64'h33700);
+    submit_and_measure(
+      NPU_STATUS_SUCCESS, requant_int16_int16_inplace_256_cycles
+    );
+    if (done_progress != 256 ||
+        $signed({l1.mem['h33001], l1.mem['h33000]}) != -64 ||
+        $signed({l1.mem['h33003], l1.mem['h33002]}) != -63 ||
+        $signed({l1.mem['h331fd], l1.mem['h331fc]}) != 63 ||
+        $signed({l1.mem['h331ff], l1.mem['h331fe]}) != 64)
+      $fatal(1, "packed in-place REQUANT INT16-to-INT16 result mismatch");
+    if (requant_int16_int16_inplace_256_cycles !=
+        requant_int16_int16_256_cycles)
+      $fatal(1, "in-place REQUANT did not use packed stream: %0d != %0d",
+             requant_int16_int16_inplace_256_cycles,
+             requant_int16_int16_256_cycles);
+    $display("COMPLEX_REQUANT_INT16_INT16_INPLACE_256 cycles=%0d",
+             requant_int16_int16_inplace_256_cycles);
+
+    setup_fp_task(
+      NPU_COMPLEX_REQUANTIZE, 32'd14,
+      64'h30000, 64'd0, 64'd0, 64'h33400, 32'd256,
+      32'd0, 32'd0, 32'd0, 32'd0, 32'd0
+    );
+    put32('h38, 32'h0000_90c1);
+    put32('h50, 32'd256); put32('h5c, 32'd512);
+    put64('ha0, 64'h33700);
+    submit_and_measure(NPU_STATUS_SUCCESS, requant_int8_int16_256_cycles);
+    if (done_progress != 256 ||
+        $signed({l1.mem['h33401], l1.mem['h33400]}) != 0 ||
+        $signed({l1.mem['h33403], l1.mem['h33402]}) != 1 ||
+        $signed({l1.mem['h3347f], l1.mem['h3347e]}) != 32 ||
+        $signed({l1.mem['h334ff], l1.mem['h334fe]}) != 64 ||
+        $signed({l1.mem['h33501], l1.mem['h33500]}) != -64)
+      $fatal(1, "packed REQUANT INT8-to-INT16 result mismatch");
+    $display("COMPLEX_REQUANT_INT8_INT16_256 cycles=%0d",
+             requant_int8_int16_256_cycles);
+
+    setup_fp_task(
+      NPU_COMPLEX_REQUANTIZE, 32'd14,
+      64'h31000, 64'd0, 64'd0, 64'h33400, 32'd256,
+      32'd0, 32'd0, 32'd0, 32'd0, 32'd0
+    );
+    put32('h38, 32'h0000_90c2);
+    put32('h50, 32'd1024); put32('h5c, 32'd512);
+    put64('ha0, 64'h33700);
+    submit_and_measure(NPU_STATUS_SUCCESS, requant_int32_int16_256_cycles);
+    if (done_progress != 256 ||
+        $signed({l1.mem['h33401], l1.mem['h33400]}) != -64 ||
+        $signed({l1.mem['h335ff], l1.mem['h335fe]}) != 64)
+      $fatal(1, "packed REQUANT INT32-to-INT16 result mismatch");
+    $display("COMPLEX_REQUANT_INT32_INT16_256 cycles=%0d",
+             requant_int32_int16_256_cycles);
 
     $display("tb_npu_complex_engine PASS");
     $finish;

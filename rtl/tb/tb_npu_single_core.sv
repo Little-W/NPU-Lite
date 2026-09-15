@@ -113,6 +113,21 @@ module tb_npu_single_core;
     logic core_clk_i;
     logic noc_clk_i;
     logic reset_n;
+    logic [63:0] s_axis_eth_rx_tdata_i;
+    logic [7:0] s_axis_eth_rx_tkeep_i;
+    logic s_axis_eth_rx_tlast_i;
+    logic s_axis_eth_rx_tvalid_i;
+    logic s_axis_eth_rx_tready_o;
+    logic external_axis_dma_start_i;
+    logic [47:0] external_axis_dma_dst_addr_i;
+    logic [20:0] external_axis_dma_byte_count_i;
+    logic external_axis_dma_ready_o;
+    logic external_axis_dma_active_o;
+    logic external_axis_dma_done_o;
+    logic external_axis_dma_protocol_error_o;
+    logic external_axis_dma_bus_error_o;
+    logic [2:0] external_axis_dma_bus_error_status_o;
+    logic [47:0] external_axis_dma_fault_addr_o;
     logic dvfs_prepare_req_i;
     logic dvfs_prepare_ack_o;
     logic soft_reset_req_i;
@@ -126,6 +141,10 @@ module tb_npu_single_core;
     logic irq_done_o;
     logic irq_exception_o;
     logic irq_error_o;
+    logic [63:0] matrix_compute_window_cycles_o;
+    logic [63:0] matrix_active_step_cycles_o;
+    logic [63:0] matrix_active_pe_slots_o;
+    logic [63:0] matrix_available_pe_slots_o;
 
     logic [AXI_S_ID_W-1:0] s_axi_awid_i;
     logic [AXI_S_ADDR_W-1:0] s_axi_awaddr_i;
@@ -414,7 +433,11 @@ module tb_npu_single_core;
         soft_reset_done_o,
         power_down_ack_o,
         core_idle_o,
-        module_clk_active_o
+        module_clk_active_o,
+        matrix_compute_window_cycles_o,
+        matrix_active_step_cycles_o,
+        matrix_active_pe_slots_o,
+        matrix_available_pe_slots_o
     };
 `ifdef NPU_LARGE_TRANSFORMER_E2E
     always_ff @(posedge core_clk_i or negedge reset_n) begin
@@ -1494,6 +1517,13 @@ module tb_npu_single_core;
 
         core_clk_i = 1'b0;
         reset_n = 1'b0;
+        s_axis_eth_rx_tdata_i = 64'd0;
+        s_axis_eth_rx_tkeep_i = 8'd0;
+        s_axis_eth_rx_tlast_i = 1'b0;
+        s_axis_eth_rx_tvalid_i = 1'b0;
+        external_axis_dma_start_i = 1'b0;
+        external_axis_dma_dst_addr_i = 48'd0;
+        external_axis_dma_byte_count_i = 21'd0;
 `ifdef NPU_LARGE_TRANSFORMER_E2E
         perf_profile_enable_q = 1'b0;
 `endif
@@ -2511,6 +2541,13 @@ module tb_npu_single_core;
 
         core_clk_i = 1'b0;
         reset_n = 1'b0;
+        s_axis_eth_rx_tdata_i = 64'd0;
+        s_axis_eth_rx_tkeep_i = 8'd0;
+        s_axis_eth_rx_tlast_i = 1'b0;
+        s_axis_eth_rx_tvalid_i = 1'b0;
+        external_axis_dma_start_i = 1'b0;
+        external_axis_dma_dst_addr_i = 48'd0;
+        external_axis_dma_byte_count_i = 21'd0;
         dvfs_prepare_req_i = 1'b0;
         soft_reset_req_i = 1'b0;
         power_down_req_i = 1'b0;

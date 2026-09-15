@@ -1,0 +1,158 @@
+import unittest
+import struct
+import tempfile
+from pathlib import Path
+
+from soc.tools.qwen25_soc_chat_frontend import (
+    ConversationState,
+    DEFAULT_CONTEXT_TOKENS,
+    HARDWARE_CONTEXT_MAX_TOKENS,
+    build_parser,
+    SocChatError,
+    parse_integer_fields,
+    inspect_q25ful1,
+    inspect_q25ful1_details,
+    turn_generation_limit,
+    validate_requested_context,
+)
+
+
+class _Tokenizer:
+    def __init__(self, sequences):
+        self.sequences = iter(sequences)
+
+    def apply_chat_template(self, _messages, **_kwargs):
+        return next(self.sequences)
+
+
+class ConversationStateTest(unittest.TestCase):
+    @staticmethod
+    def _write_q25ful2(path: Path, *, include_online: bool = True) -> None:
+        header = bytearray(256)
+        flags = 1 << 1 | 1 << 2 | 1 << 3
+        struct.pack_into(
+            "<8s4I", header, 0, b"Q25FUL2\0", 2, 256, 256, 1
+        )
+        struct.pack_into("<I", header, 28, 32768)
+        struct.pack_into("<I", header, 64, flags)
+        descriptor = bytearray(256)
+        struct.pack_into("<8s3I", descriptor, 0, b"Q25CTX2\0", 2, 256, 7)
+        struct.pack_into("<I", descriptor, 52, 2 if include_online else 1)
+        struct.pack_into("<Q", descriptor, 64, 512)
+        struct.pack_into("<Q", descriptor, 72, 32 if include_online else 16)
+        patch_low = 0x00C025A7 | (15 << 32) | (512 << 48)
+        patch_high = (53 << 58) | (0x02 << 16)
+        online_high = 49 << 58
+        commands = struct.pack("<QQ", patch_low, patch_high)
+        if include_online:
+            commands += struct.pack("<QQ", 0, online_high)
+        total = 512 + len(commands)
+        struct.pack_into("<Q", header, 72, total)
+        struct.pack_into("<Q", header, 80, 256)
+        struct.pack_into("<Q", header, 88, 512)
+        path.write_bytes(header + descriptor + commands)
+
+    def test_context_contract_uses_32k_default_and_256k_hardware_limit(self):
+        self.assertEqual(DEFAULT_CONTEXT_TOKENS, 32768)
+        self.assertEqual(HARDWARE_CONTEXT_MAX_TOKENS, 262144)
+        parser = build_parser()
+        parsed = parser.parse_args(
+            ["--simulator", "sim", "--package", "model", "--tokenizer", "tok"]
+        )
+        self.assertEqual(parsed.max_context_tokens, 32768)
+
+    def test_next_turn_starts_at_unconsumed_terminal_token(self):
+        tokenizer = _Tokenizer([[1, 2, 3], [1, 2, 3, 40, 41, 4, 5]])
+        state = ConversationState("system")
+        self.assertEqual(state.begin_turn(tokenizer, "first"), [1, 2, 3])
+        state.finish_turn([40, 41], "answer")
+        self.assertEqual(state.processed_ids, [1, 2, 3, 40])
+        self.assertEqual(state.begin_turn(tokenizer, "second"), [41, 4, 5])
+
+    def test_mismatched_persistent_prefix_fails_closed(self):
+        tokenizer = _Tokenizer([[1, 2], [1, 9, 3]])
+        state = ConversationState("system")
+        state.begin_turn(tokenizer, "first")
+        state.finish_turn([8, 9], "answer")
+        with self.assertRaises(SocChatError):
+            state.begin_turn(tokenizer, "second")
+
+    def test_integer_telemetry_parser(self):
+        self.assertEqual(
+            parse_integer_fields(
+                "SOC_QWEN25_CHAT_TURN_END turn=2 generated_tokens=7 wall_cycles=9"
+            ),
+            {"turn": 2, "generated_tokens": 7, "wall_cycles": 9},
+        )
+
+    def test_generation_is_capped_by_compiled_position_programs(self):
+        self.assertEqual(turn_generation_limit(16, 4, 3, 20), 10)
+        self.assertEqual(turn_generation_limit(16, 4, 12, 20), 1)
+        self.assertEqual(turn_generation_limit(16, 4, 13, 20), 0)
+
+    def test_package_preflight_rejects_one_position_numeric_image(self):
+        with tempfile.TemporaryDirectory() as directory:
+            package = Path(directory) / "single.bin"
+            package.write_bytes(
+                struct.pack("<8s4I", b"Q25FUL1\0", 1, 256, 64, 1)
+            )
+            with self.assertRaisesRegex(SocChatError, "multi-position"):
+                inspect_q25ful1(package)
+
+    def test_package_preflight_accepts_multi_position_image(self):
+        with tempfile.TemporaryDirectory() as directory:
+            package = Path(directory) / "chat.bin"
+            package.write_bytes(
+                struct.pack("<8s4I", b"Q25FUL1\0", 1, 256, 64, 32)
+            )
+            self.assertEqual(inspect_q25ful1(package), 32)
+
+    def test_package_preflight_reads_independent_32k_kv_capacity(self):
+        with tempfile.TemporaryDirectory() as directory:
+            package = Path(directory) / "chat-32k.bin"
+            package.write_bytes(
+                struct.pack("<8s6I", b"Q25FUL1\0", 1, 256, 64, 32, 0, 32768)
+            )
+            details = inspect_q25ful1_details(package)
+            self.assertEqual(details["position_count"], 32)
+            self.assertEqual(details["kv_capacity_tokens"], 32768)
+            self.assertEqual(details["reusable_context"], 0)
+
+    def test_package_preflight_accepts_valid_q25ful2_graph(self):
+        with tempfile.TemporaryDirectory() as directory:
+            package = Path(directory) / "chat-reusable.bin"
+            self._write_q25ful2(package)
+            details = inspect_q25ful1_details(package)
+            self.assertEqual(details["reusable_context"], 1)
+            self.assertEqual(details["reusable_command_graph"], 1)
+            self.assertEqual(details["context_patch_count"], 1)
+            self.assertEqual(details["online_softmax_pv_count"], 1)
+            validate_requested_context(details, 32768)
+
+    def test_package_preflight_rejects_q25ful2_without_online_graph(self):
+        with tempfile.TemporaryDirectory() as directory:
+            package = Path(directory) / "chat-incomplete.bin"
+            self._write_q25ful2(package, include_online=False)
+            with self.assertRaisesRegex(SocChatError, "must contain CONTEXT_PATCH"):
+                inspect_q25ful1_details(package)
+
+    def test_package_preflight_rejects_more_than_256k_positions(self):
+        with tempfile.TemporaryDirectory() as directory:
+            package = Path(directory) / "too-large.bin"
+            package.write_bytes(
+                struct.pack("<8s4I", b"Q25FUL1\0", 1, 256, 64, 262145)
+            )
+            with self.assertRaisesRegex(SocChatError, "exceeds 262144"):
+                inspect_q25ful1(package)
+
+    def test_context_request_rejects_32k_on_position_specialized_image(self):
+        with self.assertRaisesRegex(SocChatError, "position-specialized"):
+            validate_requested_context(
+                {"position_count": 1024, "kv_capacity_tokens": 32768,
+                 "reusable_context": 0},
+                32768,
+            )
+
+
+if __name__ == "__main__":
+    unittest.main()

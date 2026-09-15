@@ -1,9 +1,16 @@
 from __future__ import annotations
 
+import struct
+import tempfile
 import unittest
+from pathlib import Path
+
+import numpy as np
 
 from compiler.traditional import npu_assembler
+from compiler.tvm_backend import qwen25_awq_compositor as compositor
 from compiler.tvm_backend import qwen25_static_full_token as full_token
+from compiler.tvm_backend.quantization_contract import matrix_fixed_point
 from compiler.tvm_backend import qwen25_static_vertical_slice as vertical
 from compiler.tvm_backend import qwen25_w4a8_calibration as calibration_api
 
@@ -116,7 +123,505 @@ def _calibration() -> dict:
     }
 
 
+def _synthetic_mqr4_link(composition: dict, layer_count: int = 1) -> dict:
+    fragments = []
+    for layer in range(layer_count):
+        for projection_offset, projection in enumerate(
+            full_token.MQR4_LAYER0_PROJECTIONS
+        ):
+            index = layer * full_token.MQR4_LINEARS_PER_LAYER + projection_offset
+            linear = composition["linears"][index]
+            n = int(linear["n"])
+            tiles = (n + 15) // 16
+            mqr4_count = 2 * tiles + 1
+            matrix_operations = [
+                {
+                    "name": f"{projection}_mqr4_{command}",
+                    "engine": "matrix",
+                    "opcode": (
+                        "MQR4_GEMM"
+                        if command in (0, tiles, tiles + 1)
+                        else "MQR4_CONTINUE"
+                    ),
+                    "fields": {},
+                }
+                for command in range(mqr4_count)
+            ]
+            operations = [
+                {
+                    "name": f"{projection}_dynamic",
+                    "engine": "complex",
+                    "opcode": "DYNAMIC_A8",
+                    "fields": {},
+                }
+            ] + matrix_operations
+            descriptor_count = 4
+            fragments.append({
+                "tensors": {},
+                "operations": operations,
+                "metadata": {
+                    "linear_index": index,
+                    "name": linear["name"],
+                    "weight_window": 15,
+                    "descriptor_count": descriptor_count,
+                    "descriptor_bytes": descriptor_count * 256,
+                    "mqr4_gemm_command_count": mqr4_count,
+                    "mqr4_full_descriptor_command_count": 3,
+                    "mqr4_continue_command_count": mqr4_count - 3,
+                    "dynamic_a8_command_count": 1,
+                },
+            })
+    return {
+        "fragments": fragments,
+        "layer_count": layer_count,
+        "real_weight_profile_binding": layer_count == 1,
+        "scratch_l1_ranges": {},
+    }
+
+
+def _synthetic_layer0_mqr4_link(composition: dict) -> dict:
+    return _synthetic_mqr4_link(composition)
+
+
 class Qwen25StaticFullTokenTests(unittest.TestCase):
+    def test_shared_relocation_tracks_weight_and_kv_windows(self) -> None:
+        tensors = {
+            "weight": {
+                "addr": 128,
+                "space": "ddr",
+                "base_select": "weight",
+            },
+            "profile": {
+                "addr": 64,
+                "space": "ddr",
+                "base_select": "work",
+            },
+        }
+        repack = {
+            "segments": [{
+                "source": {
+                    "weight": {"offset": 128, "size_bytes": 64},
+                    "parameter": {"offset": 64, "size_bytes": 64},
+                },
+                "weight": {
+                    "byte_offset": 256,
+                    "base_select": "weight",
+                    "weight_window": 3,
+                },
+                "parameter": {
+                    "byte_offset": 512,
+                    "base_select": "kv",
+                    "kv_window": 2,
+                },
+            }],
+        }
+        weight_windows, kv_windows = full_token._relocate_shared_tensors(
+            tensors, repack
+        )
+        self.assertEqual(tensors["weight"]["addr"], 256)
+        self.assertEqual(tensors["profile"]["addr"], 512)
+        self.assertEqual(tensors["profile"]["base_select"], "kv")
+        self.assertEqual(weight_windows, {"weight": 3})
+        self.assertEqual(kv_windows, {"profile": 2})
+
+    def test_copy_span_guard_rejects_byte_count_with_wide_dtype(self) -> None:
+        tensors = {
+            "source": {
+                "addr": 0,
+                "space": "ddr",
+                "dtype": "int32",
+                "region_bytes": 64,
+            },
+            "destination": {
+                "addr": 0,
+                "space": "l1",
+                "dtype": "int32",
+                "region_bytes": 64,
+            },
+        }
+        operations = [{
+            "name": "bad_raw_copy",
+            "engine": "dma",
+            "opcode": "COPY_1D",
+            "fields": {
+                "common": {"src0": "source", "dst": "destination"},
+                "dma": {"shape": [64], "count": 64},
+            },
+        }]
+        with self.assertRaisesRegex(
+            full_token.Qwen25StaticFullTokenError,
+            "count is in elements",
+        ):
+            full_token._validate_copy_1d_element_spans(tensors, operations)
+
+    def test_mqr3_profile_recovery_preserves_composition_contract(self) -> None:
+        words = []
+        for segment in range(2):
+            for group in range(2):
+                zero_point = -3 + group
+                word = (
+                    (1 << 20)
+                    | ((25 - 23) << 22)
+                    | ((zero_point & 0xF) << 26)
+                    | (3 << 30)
+                )
+                words.extend([word] * 16)
+        payload = struct.pack(f"<{len(words)}I", *words)
+        composition = {
+            "segments": [
+                {
+                    "linear_index": 0,
+                    "columns": [0, 16],
+                    "matrix_requant": {"record_format": "MQR3"},
+                    "parameter_image": {"offset": 0, "size_bytes": 128},
+                },
+                {
+                    "linear_index": 0,
+                    "columns": [16, 20],
+                    "matrix_requant": {"record_format": "MQR3"},
+                    "parameter_image": {"offset": 128, "size_bytes": 128},
+                },
+            ]
+        }
+        linear = {
+            "name": "model.layers.0.synthetic",
+            "n": 20,
+            "group_count": 2,
+            "activation_scale": 0.125,
+            "output_scale": 0.25,
+            "has_bias": False,
+        }
+        with tempfile.TemporaryDirectory() as temporary:
+            path = Path(temporary) / "parameters.bin"
+            path.write_bytes(payload)
+            scales, zero_points, error = full_token._decode_composition_mqr3_profile(
+                composition, 0, linear, path
+            )
+        # MQR3 ratio=(2^20 << 9)/2^25=16, hence sW=16*sY/sA=32.
+        np.testing.assert_array_equal(scales, np.full((2, 20), 32.0))
+        np.testing.assert_array_equal(
+            zero_points,
+            np.vstack((np.full(20, -3), np.full(20, -2))),
+        )
+        self.assertEqual(error, 0.0)
+
+    def test_recovered_mqr3_scales_obey_compact_v3_fp32_precision(self) -> None:
+        multiplier = 0x234567 << 9
+        shift = 37
+        word = (
+            0x234567
+            | ((shift - 23) << 22)
+            | ((-2 & 0xF) << 26)
+            | (3 << 30)
+        )
+        composition = {
+            "segments": [{
+                "linear_index": 0,
+                "columns": [0, 1],
+                "matrix_requant": {"record_format": "MQR3"},
+                "parameter_image": {"offset": 0, "size_bytes": 64},
+            }]
+        }
+        linear = {
+            "name": "model.layers.0.synthetic",
+            "n": 1,
+            "group_count": 1,
+            "activation_scale": 0.00857867207378149,
+            "output_scale": 0.002576714940192909,
+            "has_bias": False,
+        }
+        with tempfile.TemporaryDirectory() as temporary:
+            path = Path(temporary) / "parameters.bin"
+            path.write_bytes(struct.pack("<16I", word, *([0] * 15)))
+            scales, _zero_points, _error = (
+                full_token._decode_composition_mqr3_profile(
+                    composition, 0, linear, path
+                )
+            )
+        encoded, encoded_shift = matrix_fixed_point(float(scales[0, 0]))
+        self.assertEqual(encoded & 0x7F, 0)
+        self.assertNotEqual(encoded & (1 << 30), 0)
+        self.assertEqual(encoded_shift, matrix_fixed_point(
+            float(np.float32((multiplier / (1 << shift)) *
+                             linear["output_scale"] / linear["activation_scale"]))
+        )[1])
+
+    def test_mqr4_static_scratch_is_aligned_disjoint_and_inside_l1(self) -> None:
+        ranges = sorted((
+            (full_token.MQR4_REQUANT_PARAMS_L1, 64),
+            (full_token.MQR4_BATCH_FINAL_OUTPUT_L1,
+             full_token.MQR4_MAX_OUTPUT_COLUMNS * 2),
+            (full_token.MQR4_BATCH_WIDENED_L1,
+             full_token.MQR4_MAX_OUTPUT_COLUMNS * 4),
+            (full_token.MQR4_BATCH_FP32_OUTPUT_L1,
+             full_token.MQR4_MAX_OUTPUT_COLUMNS * 4),
+            (full_token.MQR4_BATCH_ONES_L1,
+             full_token.MQR4_BATCH_ONES_BYTES),
+        ))
+        previous_end = 0
+        for address, size in ranges:
+            self.assertEqual(address % 64, 0)
+            self.assertGreaterEqual(address, previous_end)
+            self.assertLessEqual(address + size, full_token.L1_BYTES)
+            self.assertTrue(address >= 0xF0200 or address + size <= 0xF0000)
+            previous_end = address + size
+
+    def test_mqr4_fragment_l1_audit_rejects_scratch_alias(self) -> None:
+        scratch = {
+            "requant": (full_token.MQR4_REQUANT_PARAMS_L1,
+                         full_token.MQR4_REQUANT_PARAMS_L1 + 64),
+            "final_output": (
+                full_token.MQR4_BATCH_FINAL_OUTPUT_L1,
+                full_token.MQR4_BATCH_FINAL_OUTPUT_L1
+                + full_token.MQR4_MAX_OUTPUT_COLUMNS * 2),
+            "output_widened": (
+                full_token.MQR4_BATCH_WIDENED_L1,
+                full_token.MQR4_BATCH_WIDENED_L1
+                + full_token.MQR4_MAX_OUTPUT_COLUMNS * 4),
+            "output_fp32": (
+                full_token.MQR4_BATCH_FP32_OUTPUT_L1,
+                full_token.MQR4_BATCH_FP32_OUTPUT_L1
+                + full_token.MQR4_MAX_OUTPUT_COLUMNS * 4),
+            "ones": (
+                full_token.MQR4_BATCH_ONES_L1,
+                full_token.MQR4_BATCH_ONES_L1
+                + full_token.MQR4_BATCH_ONES_BYTES),
+        }
+        with self.assertRaisesRegex(
+            full_token.Qwen25StaticFullTokenError, "overlaps requant scratch"
+        ):
+            full_token._validate_mqr4_fragment_l1(
+                "q_proj",
+                {
+                    "core_tensor": {
+                        "addr": full_token.MQR4_REQUANT_PARAMS_L1,
+                        "space": "l1",
+                        "dtype": "int32",
+                        "region_bytes": 64,
+                    }
+                },
+                scratch,
+            )
+
+    def test_layer0_seven_linear_mqr4_manifest_stays_fail_closed(self) -> None:
+        composition, loaded = _fixture()
+        static_layouts = [
+            {"constants": layer * 0x10000,
+             "ffn": layer * 0x10000 + 0x4000,
+             "qk_requant": layer * 0x10000 + 0x3000}
+            for layer in range(vertical.QWEN25_LAYERS)
+        ]
+        document = full_token.build_structural_document(
+            composition,
+            loaded,
+            _calibration(),
+            static_layouts=static_layouts,
+            final_layout={"constants": 0x180000},
+            mqr4_layer0_link=_synthetic_layer0_mqr4_link(composition),
+        )
+        metadata = document["metadata"]
+        binding = metadata["main_graph_mqr4_v2"]
+        self.assertTrue(binding["enabled"])
+        self.assertEqual(binding["layer_count"], 1)
+        self.assertEqual(binding["linear_count"], 7)
+        self.assertEqual(binding["dynamic_a8_command_count"], 7)
+        self.assertEqual(binding["mqr4_gemm_command_count"], 1591)
+        self.assertEqual(binding["mqr4_full_descriptor_command_count"], 21)
+        self.assertEqual(binding["mqr4_continue_command_count"], 1570)
+        self.assertEqual(binding["descriptor_count"], 28)
+        self.assertEqual(binding["descriptor_bytes"], 28 * 256)
+        self.assertEqual(
+            [item["name"].rsplit(".", 1)[-1] for item in binding["linears"]],
+            list(full_token.MQR4_LAYER0_PROJECTIONS),
+        )
+        self.assertFalse(metadata["whole_token_executable"])
+        self.assertFalse(binding["whole_token_capability"])
+        self.assertEqual(
+            metadata["fail_closed_at"],
+            "layer_1_through_layer_23_mqr4_v2_binding",
+        )
+        self.assertEqual(
+            metadata["unresolved_executable_bindings"],
+            [
+                "layer_1_through_layer_23_mqr4_v2_binding",
+                "soc_external_descriptor_pointer_relocation",
+                "full_24_layer_cmodel_numeric_validation",
+            ],
+        )
+        names = [operation["name"] for operation in document["operations"]]
+        self.assertFalse(any(
+            name.startswith("full.layer0.composition.") for name in names
+        ))
+        self.assertEqual(
+            [name for name in names if name.startswith("full.embedding.requant.")],
+            [
+                "full.embedding.requant.0",
+                "full.embedding.requant.256",
+                "full.embedding.requant.512",
+                "full.embedding.requant.768",
+            ],
+        )
+        first_q = next(
+            index for index, name in enumerate(names)
+            if name.startswith("full.layer0.mqr4.q_proj.")
+        )
+        self.assertLess(names.index("full.embedding.requant.768"), first_q)
+        self.assertFalse(any(
+            name.startswith("full.layer0.input_norm.")
+            and name != "full.layer0.input_norm.parameters"
+            for name in names
+        ))
+        self.assertFalse(any(
+            name.startswith("full.layer0.post_attention_norm.")
+            and name != "full.layer0.post_attention_norm.constants"
+            for name in names
+        ))
+        for projection in full_token.MQR4_LAYER0_PROJECTIONS:
+            self.assertTrue(any(
+                name.startswith(f"full.layer0.mqr4.{projection}.")
+                for name in names
+            ))
+        # Gate/up MQR4 epilogues produce raw composition-scale INT16 codes.
+        # Keep the calibrated bridge before the INT8 SiLU/SwiGLU inputs while
+        # dropping only the legacy compact-C tile packing.
+        for projection in ("gate", "up"):
+            self.assertIn(
+                f"full.layer0.ffn.{projection}_requant.0", names
+            )
+            self.assertIn(
+                f"full.layer0.ffn.{projection}_requant.4608", names
+            )
+            self.assertFalse(any(
+                name.startswith(f"full.layer0.ffn.{projection}_pack.")
+                for name in names
+            ))
+
+    def test_all_24_layers_bind_seven_mqr4_linears_and_fail_closed(self) -> None:
+        composition, loaded = _fixture()
+        static_layouts = [
+            {"constants": layer * 0x10000,
+             "ffn": layer * 0x10000 + 0x4000,
+             "qk_requant": layer * 0x10000 + 0x3000}
+            for layer in range(vertical.QWEN25_LAYERS)
+        ]
+        link = _synthetic_mqr4_link(composition, vertical.QWEN25_LAYERS)
+        document = full_token.build_structural_document(
+            composition,
+            loaded,
+            _calibration(),
+            static_layouts=static_layouts,
+            final_layout={"constants": 0x180000},
+            mqr4_decoder_link=link,
+        )
+        metadata = document["metadata"]
+        binding = metadata["main_graph_mqr4_v2"]
+        self.assertEqual(binding["layer_count"], 24)
+        self.assertEqual(binding["linear_count"], 168)
+        self.assertEqual(binding["dynamic_a8_command_count"], 168)
+        self.assertEqual(binding["mqr4_gemm_command_count"], 1591 * 24)
+        self.assertEqual(binding["mqr4_full_descriptor_command_count"], 21 * 24)
+        self.assertEqual(binding["mqr4_continue_command_count"], 1570 * 24)
+        self.assertEqual(binding["descriptor_count"], 28 * 24)
+        self.assertEqual(binding["descriptor_bytes"], 28 * 24 * 256)
+        self.assertFalse(binding["real_weight_profile_binding"])
+        self.assertFalse(binding["whole_token_capability"])
+        self.assertFalse(metadata["weight_window_schedule_executable"])
+        self.assertEqual(
+            binding["descriptor_pointer_layout"],
+            "unresolved_until_real_binding",
+        )
+        self.assertEqual(
+            metadata["fail_closed_at"],
+            "all_decoder_mqr4_real_weight_profile_binding",
+        )
+        self.assertEqual(
+            metadata["unresolved_executable_bindings"],
+            [
+                "all_decoder_mqr4_real_weight_profile_binding",
+                "mixed_decoder_lm_head_weight_image_binding",
+                "soc_external_descriptor_pointer_relocation",
+                "full_24_layer_cmodel_numeric_validation",
+            ],
+        )
+        names = [operation["name"] for operation in document["operations"]]
+        for layer in range(vertical.QWEN25_LAYERS):
+            self.assertFalse(any(
+                name.startswith(f"full.layer{layer}.composition.")
+                for name in names
+            ))
+            for projection in full_token.MQR4_LAYER0_PROJECTIONS:
+                self.assertTrue(any(
+                    name.startswith(f"full.layer{layer}.mqr4.{projection}.")
+                    for name in names
+                ))
+
+        link["real_weight_profile_binding"] = True
+        real_bound = full_token.build_structural_document(
+            composition,
+            loaded,
+            _calibration(),
+            static_layouts=static_layouts,
+            final_layout={"constants": 0x180000},
+            mqr4_decoder_link=link,
+        )
+        self.assertEqual(
+            real_bound["metadata"]["fail_closed_at"],
+            "mixed_decoder_lm_head_weight_image_binding",
+        )
+        self.assertFalse(
+            real_bound["metadata"]["main_graph_mqr4_v2"]["whole_token_capability"]
+        )
+
+        link["mixed_decoder_lm_head_weight_image_binding"] = True
+        link["soc_descriptor_relocation_integrated"] = True
+        link["parameter_window_count"] = 3
+        physically_linked = full_token.build_structural_document(
+            composition,
+            loaded,
+            _calibration(),
+            static_layouts=static_layouts,
+            final_layout={"constants": 0x180000},
+            mqr4_decoder_link=link,
+        )
+        linked_metadata = physically_linked["metadata"]
+        self.assertEqual(
+            linked_metadata["fail_closed_at"],
+            "full_24_layer_cmodel_numeric_validation",
+        )
+        self.assertEqual(
+            linked_metadata["unresolved_executable_bindings"],
+            ["full_24_layer_cmodel_numeric_validation"],
+        )
+        self.assertTrue(linked_metadata["weight_window_schedule_executable"])
+        self.assertTrue(
+            linked_metadata["kv_parameter_window_schedule_executable"]
+        )
+        self.assertEqual(
+            linked_metadata["main_graph_mqr4_v2"]["parameter_window_count"], 3
+        )
+
+    def test_all_layer_link_rejects_noncontiguous_linear_indices(self) -> None:
+        composition, loaded = _fixture()
+        link = _synthetic_mqr4_link(composition, 2)
+        link["fragments"][7]["metadata"]["linear_index"] = 8
+        with self.assertRaisesRegex(
+            full_token.Qwen25StaticFullTokenError,
+            "binding/descriptor manifest is inconsistent",
+        ):
+            full_token.build_structural_document(
+                composition,
+                loaded,
+                _calibration(),
+                static_layouts=[
+                    {"constants": layer * 0x10000,
+                     "ffn": layer * 0x10000 + 0x4000,
+                     "qk_requant": layer * 0x10000 + 0x3000}
+                    for layer in range(vertical.QWEN25_LAYERS)
+                ],
+                final_layout={"constants": 0x180000},
+                mqr4_decoder_link=link,
+            )
+
     def test_projection_prefetch_drops_future_phase_dependency(self) -> None:
         operations = [
             {
@@ -159,14 +664,436 @@ class Qwen25StaticFullTokenTests(unittest.TestCase):
             operations.index(by_name["phase.1"]),
         )
 
-    def test_projection_input_does_not_overlap_awq_parameter_buffers(self) -> None:
-        input_start = vertical.Q_PROJ_INPUT_L1
-        input_stop = input_start + vertical.QWEN25_HIDDEN
-        parameter_buffers = ((0x40, 0x5EC0), (0x8000, 0xDEC0))
+    def test_mqr4_prefetch_reuses_weight_banks_after_last_accum(self) -> None:
+        operations = [
+            {
+                "name": "prev.accum_0", "engine": "matrix",
+                "opcode": "MQR4_GEMM",
+                "fields": {"matrix": {"phase": "accum"}},
+            },
+            {
+                "name": "prev.reduce_0", "engine": "matrix",
+                "opcode": "MQR4_GEMM", "depends_on": ["prev.accum_0"],
+                "fields": {"matrix": {"phase": "reduce"}},
+            },
+            {
+                "name": "prev.final_0", "engine": "matrix",
+                "opcode": "MQR4_GEMM", "depends_on": ["prev.reduce_0"],
+                "fields": {"matrix": {"phase": "final"}},
+            },
+            {
+                "name": "next.linear_dma_state", "engine": "dma",
+                "opcode": "COPY_1D", "depends_on": ["prev.final_0"],
+            },
+            {
+                "name": "next.linear_dma_weight_0", "engine": "dma",
+                "opcode": "COPY_1D", "depends_on": ["next.linear_dma_state"],
+            },
+            {
+                "name": "next.linear_dma_profile_resident", "engine": "dma",
+                "opcode": "COPY_1D", "depends_on": ["next.linear_dma_weight_0"],
+            },
+            {
+                "name": "next.accum_0", "engine": "matrix",
+                "opcode": "MQR4_GEMM",
+                "depends_on": ["next.linear_dma_profile_resident"],
+                "fields": {"matrix": {"phase": "accum"}},
+            },
+            {
+                "name": "next.linear_dma_weight_1", "engine": "dma",
+                "opcode": "COPY_1D", "depends_on": ["next.accum_0"],
+            },
+        ]
+
         self.assertTrue(
-            all(input_stop <= start or input_start >= stop
-                for start, stop in parameter_buffers)
+            full_token._overlap_mqr4_linear_prefetch(
+                operations,
+                previous_prefix="prev.",
+                next_prefix="next.",
+            )
         )
+        by_name = {operation["name"]: operation for operation in operations}
+        self.assertEqual(
+            by_name["next.linear_dma_weight_0"]["depends_on"],
+            ["prev.accum_0"],
+        )
+        self.assertEqual(
+            by_name["next.linear_dma_profile_resident"]["depends_on"],
+            ["next.linear_dma_weight_0"],
+        )
+        self.assertEqual(
+            by_name["next.linear_dma_weight_1"]["depends_on"],
+            ["next.linear_dma_profile_resident"],
+        )
+        self.assertLess(
+            operations.index(by_name["next.linear_dma_weight_1"]),
+            operations.index(by_name["prev.reduce_0"]),
+        )
+        self.assertEqual(
+            by_name["next.linear_dma_state"]["depends_on"], ["prev.final_0"]
+        )
+
+    def test_down_state_dma_overlaps_explicit_swiglu_event_chain(self) -> None:
+        layer = 3
+        scope = f"full.layer{layer}"
+        up_terminal = f"{scope}.mqr4.up_proj.up_proj_dma_output_batch_18"
+        operations = [{
+            "name": up_terminal,
+            "engine": "dma",
+            "opcode": "COPY_1D",
+        }]
+        chain_names: list[str] = []
+        for start in range(0, 4864, 256):
+            for suffix, opcode in (
+                ("gate_requant", "REQUANTIZE"),
+                ("up_requant", "REQUANTIZE"),
+                ("silu", "ACT"),
+                ("swiglu", "MUL_RESCALE"),
+            ):
+                name = f"{scope}.ffn.{suffix}.{start}"
+                chain_names.append(name)
+                operations.append({
+                    "name": name,
+                    "engine": "complex",
+                    "opcode": opcode,
+                    "flags": {"ordered": True},
+                })
+        state_name = f"{scope}.mqr4.down_proj.down_proj_dma_state"
+        dynamic_name = f"{scope}.mqr4.down_proj.down_proj_dynamic_a8"
+        operations.extend((
+            {
+                "name": state_name,
+                "engine": "dma",
+                "opcode": "COPY_1D",
+                "depends_on": [up_terminal],
+            },
+            {
+                "name": dynamic_name,
+                "engine": "complex",
+                "opcode": "DYNAMIC_A8",
+                "depends_on": [state_name],
+            },
+        ))
+
+        self.assertTrue(
+            full_token._overlap_mqr4_down_state_with_swiglu(
+                operations, layer
+            )
+        )
+        by_name = {operation["name"]: operation for operation in operations}
+        self.assertLess(
+            operations.index(by_name[state_name]),
+            operations.index(by_name[chain_names[0]]),
+        )
+        for index, name in enumerate(chain_names):
+            self.assertNotIn("ordered", by_name[name].get("flags", {}))
+            self.assertEqual(
+                by_name[name]["depends_on"],
+                [up_terminal if index == 0 else chain_names[index - 1]],
+            )
+        self.assertEqual(
+            by_name[dynamic_name]["depends_on"],
+            [state_name, chain_names[-1]],
+        )
+
+    def test_down_weight_ring_prefetches_seven_panels_during_swiglu(self) -> None:
+        layer = 3
+        tensor_prefix = f"full.layer{layer}.mqr4.down_proj."
+        down = f"{tensor_prefix}down_proj"
+        release = f"full.layer{layer}.mqr4.up_proj.up_done"
+        state = f"{down}_dma_state"
+        dynamic = f"{down}_dynamic_a8"
+        snapshot = f"{down}_snapshot_dynamic_state"
+        marker = f"full.layer{layer}.ffn.gate_requant.0"
+        tensors = {
+            f"{tensor_prefix}profile_l1_resident_bytes": {
+                "addr": full_token.MQR4_RESIDENT_PROFILE_L1,
+                "space": "l1",
+                "dtype": "int8",
+                "region_bytes": 0x22200,
+            },
+        }
+        for tile in range(56):
+            for suffix, dtype in (
+                (f"weight_l1_{tile}_bytes", "int8"),
+                (f"weight_{tile}", "int4"),
+            ):
+                tensors[f"{tensor_prefix}{suffix}"] = {
+                    "addr": full_token.MQR4_DOWN_WEIGHT_L1_RING[tile & 1],
+                    "space": "l1",
+                    "dtype": dtype,
+                    "region_bytes": full_token.MQR4_DOWN_WEIGHT_PANEL_BYTES,
+                }
+        operations = [
+            {"name": release, "engine": "dma", "opcode": "COPY_1D"},
+            {
+                "name": f"{down}_dma_weight_0", "engine": "dma",
+                "opcode": "COPY_1D", "depends_on": [release],
+            },
+            {
+                "name": f"{down}_dma_weight_1", "engine": "dma",
+                "opcode": "COPY_1D", "depends_on": [release],
+            },
+            {
+                "name": state, "engine": "dma", "opcode": "COPY_1D",
+                "depends_on": [release],
+            },
+            {"name": marker, "engine": "complex", "opcode": "REQUANTIZE"},
+            {"name": dynamic, "engine": "complex", "opcode": "DYNAMIC_A8"},
+            {
+                "name": snapshot, "engine": "dma", "opcode": "COPY_1D",
+                "depends_on": [dynamic],
+            },
+        ]
+        for tile in range(56):
+            dma = f"{down}_dma_weight_{tile}"
+            accum = f"{down}_accum_{tile}"
+            if tile >= 2:
+                operations.append({
+                    "name": dma, "engine": "dma", "opcode": "COPY_1D",
+                    "depends_on": [f"{down}_accum_{tile - 2}"],
+                })
+            dependencies = [dma]
+            if tile:
+                dependencies.insert(0, f"{down}_accum_{tile - 1}")
+            operations.append({
+                "name": accum, "engine": "matrix", "opcode": "MQR4_CONTINUE",
+                "depends_on": dependencies,
+            })
+
+        self.assertTrue(full_token._overlap_mqr4_down_weight_prefetch(
+            tensors, operations, layer
+        ))
+        names = [str(operation["name"]) for operation in operations]
+        state_index = names.index(state)
+        marker_index = names.index(marker)
+        self.assertTrue(
+            operations[names.index(snapshot)].get("flags", {}).get("ordered")
+        )
+        for tile, address in enumerate(full_token.MQR4_DOWN_WEIGHT_L1_RING):
+            self.assertEqual(
+                tensors[f"{tensor_prefix}weight_{tile}"]["addr"], address
+            )
+            if tile >= 2:
+                dma_name = f"{down}_dma_weight_{tile}"
+                self.assertGreater(names.index(dma_name), state_index)
+                self.assertLess(names.index(dma_name), marker_index)
+                self.assertEqual(
+                    operations[names.index(dma_name)]["depends_on"], [release]
+                )
+                self.assertEqual(
+                    operations[names.index(f"{down}_accum_{tile}")]["depends_on"],
+                    [f"{down}_accum_{tile - 1}"],
+                )
+        ring = len(full_token.MQR4_DOWN_WEIGHT_L1_RING)
+        for tile in range(ring, 56):
+            dma_name = f"{down}_dma_weight_{tile}"
+            self.assertEqual(
+                operations[names.index(dma_name)]["depends_on"],
+                [f"{down}_accum_{tile - ring}"],
+            )
+            self.assertEqual(
+                tensors[f"{tensor_prefix}weight_{tile}"]["addr"],
+                full_token.MQR4_DOWN_WEIGHT_L1_RING[tile % ring],
+            )
+
+    def test_ordinary_weight_batches_reduce_dma_tasks_and_prefetch(self) -> None:
+        layer = 2
+        projection = "q_proj"
+        tensor_prefix = f"full.layer{layer}.mqr4.{projection}."
+        root = f"{tensor_prefix}{projection}"
+        tile_count = 18
+        tensors = {
+            f"{tensor_prefix}profile_l1_resident_bytes": {
+                "addr": full_token.MQR4_RESIDENT_PROFILE_L1,
+                "space": "l1",
+                "dtype": "int8",
+                "region_bytes": 0x26000,
+            },
+        }
+        for tile in range(tile_count):
+            tensors[f"{tensor_prefix}weight_ddr_{tile}_bytes"] = {
+                "addr": tile * full_token.MQR4_WEIGHT_PANEL_BYTES,
+                "space": "ddr",
+                "base_select": "weight",
+                "dtype": "int8",
+                "region_bytes": full_token.MQR4_WEIGHT_PANEL_BYTES,
+            }
+            for suffix, dtype in (
+                (f"weight_l1_{tile}_bytes", "int8"),
+                (f"weight_{tile}", "int4"),
+            ):
+                tensors[f"{tensor_prefix}{suffix}"] = {
+                    "addr": full_token.MQR4_WEIGHT_BATCH_L1_RING[tile & 1],
+                    "space": "l1",
+                    "dtype": dtype,
+                    "region_bytes": full_token.MQR4_WEIGHT_PANEL_BYTES,
+                }
+
+        profile = f"{root}_dma_profile_resident"
+        operations = [
+            {"name": f"{root}_dynamic_a8", "engine": "complex",
+             "opcode": "DYNAMIC_A8"},
+            {"name": f"{root}_dma_weight_0", "engine": "dma",
+             "opcode": "COPY_1D", "depends_on": [f"{root}_dma_state"]},
+            {"name": profile, "engine": "dma", "opcode": "COPY_1D",
+             "depends_on": [f"{root}_dma_weight_0"]},
+            {"name": f"{root}_accum_0", "engine": "matrix",
+             "opcode": "MQR4_GEMM",
+             "depends_on": [f"{root}_dynamic_a8", profile]},
+            {"name": f"{root}_dma_weight_1", "engine": "dma",
+             "opcode": "COPY_1D", "depends_on": [profile]},
+            {"name": f"{root}_accum_1", "engine": "matrix",
+             "opcode": "MQR4_CONTINUE",
+             "depends_on": [f"{root}_accum_0", f"{root}_dma_weight_1"]},
+        ]
+        for tile in range(2, tile_count):
+            operations.extend((
+                {
+                    "name": f"{root}_dma_weight_{tile}",
+                    "engine": "dma", "opcode": "COPY_1D",
+                    "depends_on": [f"{root}_accum_{tile - 2}"],
+                },
+                {
+                    "name": f"{root}_accum_{tile}",
+                    "engine": "matrix", "opcode": "MQR4_CONTINUE",
+                    "depends_on": [
+                        f"{root}_accum_{tile - 1}",
+                        f"{root}_dma_weight_{tile}",
+                    ],
+                },
+            ))
+
+        weight_windows = {
+            f"{tensor_prefix}weight_ddr_{tile}_bytes": 3
+            for tile in range(tile_count)
+        }
+        self.assertTrue(full_token._batch_mqr4_weight_prefetch(
+            tensors, operations, weight_windows,
+            layer=layer, projection=projection,
+        ))
+        names = [str(operation["name"]) for operation in operations]
+        batch_panels = full_token.MQR4_WEIGHT_BATCH_PANELS
+        batch_count = (tile_count + batch_panels - 1) // batch_panels
+        by_name = {str(operation["name"]): operation for operation in operations}
+        batch_names = [f"{root}_dma_weight_batch_{batch}"
+                       for batch in range(batch_count)]
+        self.assertTrue(all(name in by_name for name in batch_names))
+        self.assertFalse(any(f"{root}_dma_weight_{tile}" in by_name
+                             for tile in range(tile_count)))
+        self.assertEqual(
+            by_name[batch_names[0]]["fields"]["dma"]["count"],
+            batch_panels * full_token.MQR4_WEIGHT_PANEL_BYTES,
+        )
+        self.assertEqual(by_name[batch_names[1]]["depends_on"], [profile])
+        self.assertEqual(
+            by_name[f"{root}_accum_0"]["depends_on"],
+            [f"{root}_dynamic_a8", profile],
+        )
+        self.assertEqual(by_name[profile]["depends_on"], [batch_names[0]])
+        for batch in range(batch_count):
+            self.assertEqual(
+                weight_windows[f"{tensor_prefix}weight_ddr_batch_{batch}_bytes"],
+                3,
+            )
+        for tile in range(tile_count):
+            batch = tile // batch_panels
+            local = tile % batch_panels
+            self.assertEqual(
+                tensors[f"{tensor_prefix}weight_{tile}"]["addr"],
+                full_token.MQR4_WEIGHT_BATCH_L1_RING[
+                    batch % len(full_token.MQR4_WEIGHT_BATCH_L1_RING)
+                ] + local * full_token.MQR4_WEIGHT_PANEL_BYTES,
+            )
+            if tile:
+                self.assertIn(
+                    batch_names[batch],
+                    by_name[f"{root}_accum_{tile}"]["depends_on"],
+                )
+        for batch in range(2, batch_count):
+            first_tile = batch * batch_panels
+            anchor = f"{root}_accum_{first_tile - 1 - batch_panels}"
+            self.assertEqual(
+                by_name[batch_names[batch]]["depends_on"], [anchor]
+            )
+            self.assertEqual(
+                names.index(batch_names[batch]), names.index(anchor) + 1,
+            )
+
+    def test_lm_head_prefetch_overlaps_argmax_with_next_first_panel(self) -> None:
+        weight = "full.lm_head.segment1.lm_head_c16_32.wb0.weight_dma"
+        profile = "full.lm_head.segment1.lm_head_c16_32.pb0.mqr1_dma"
+        matrix = "full.lm_head.segment1.lm_head_c16_32.t1.direct_gemm"
+        operations = [
+            {
+                "name": "full.lm_head.segment0.event_rearm_range",
+                "engine": "control", "opcode": "EVENT_REARM_RANGE",
+                "flags": {"ordered": True}, "signal_event": 7,
+            },
+            {
+                "name": "full.argmax.c0", "engine": "complex",
+                "opcode": "ARGMAX", "flags": {"ordered": True},
+            },
+            {
+                "name": "full.argmax.c8", "engine": "complex",
+                "opcode": "ARGMAX", "flags": {"ordered": True},
+            },
+            {
+                "name": weight, "engine": "dma", "opcode": "COPY_1D",
+                "signal_event": 0,
+            },
+            {
+                "name": profile, "engine": "dma", "opcode": "COPY_1D",
+                "depends_on": [weight], "signal_event": 1,
+            },
+            {
+                "name": matrix, "engine": "matrix", "opcode": "DIRECT_GEMM",
+                "depends_on": [profile], "signal_event": 2,
+            },
+            {
+                "name": "full.lm_head.segment1.event_rearm_range",
+                "engine": "control", "opcode": "EVENT_REARM_RANGE",
+                "flags": {"ordered": True}, "signal_event": 2,
+            },
+        ]
+
+        self.assertEqual(
+            full_token._overlap_lm_head_segment_prefetch(operations, 2), 1
+        )
+        self.assertEqual(
+            [operation["name"] for operation in operations[:5]],
+            [
+                "full.lm_head.segment0.event_rearm_range",
+                weight,
+                profile,
+                "full.argmax.c0",
+                "full.argmax.c8",
+            ],
+        )
+        self.assertFalse(
+            any(
+                operation.get("flags", {}).get("ordered", False)
+                for operation in operations[3:5]
+            )
+        )
+        matrix_operation = next(
+            operation for operation in operations if operation["name"] == matrix
+        )
+        self.assertFalse(
+            matrix_operation.get("flags", {}).get("ordered", False)
+        )
+        self.assertEqual(
+            matrix_operation["depends_on"], [profile, "full.argmax.c8"]
+        )
+        self.assertEqual(operations[0]["signal_event"], 7)
+        self.assertEqual(operations[4]["signal_event"], 3)
+        self.assertEqual(operations[-1]["signal_event"], 3)
+
+    def test_lm_head_input_does_not_overlap_awq_parameter_arena(self) -> None:
+        input_start = full_token.LM_HEAD_ACTIVATION_L1
+        input_stop = input_start + vertical.QWEN25_HIDDEN
+        self.assertGreaterEqual(input_start, compositor.PARAM_L1_LIMIT)
+        self.assertLessEqual(input_stop, full_token.L1_BYTES)
 
     def test_full_structure_compiles_and_remains_fail_closed(self) -> None:
         composition, loaded = _fixture()
@@ -221,11 +1148,23 @@ class Qwen25StaticFullTokenTests(unittest.TestCase):
         self.assertIn("full.layer23.ffn.residual.768", names)
         self.assertIn("full.final_norm.7", names)
         self.assertIn("full.argmax.c151712", names)
+        for layer in range(vertical.QWEN25_LAYERS):
+            layer_silu = [
+                operation["fields"]["complex"]["function"]
+                for operation in document["operations"]
+                if operation["name"].startswith(
+                    f"full.layer{layer}.ffn.silu."
+                )
+            ]
+            self.assertEqual(
+                layer_silu,
+                ["silu"] + ["silu_stream"] * 18,
+            )
         self.assertFalse(any(name.endswith("activation_dma") for name in names))
         rearm = [
             operation
             for operation in document["operations"]
-            if operation["opcode"] == "EVENT_REARM"
+            if operation["opcode"] == "EVENT_REARM_RANGE"
         ]
         self.assertTrue(rearm)
         self.assertTrue(
@@ -262,6 +1201,14 @@ class Qwen25StaticFullTokenTests(unittest.TestCase):
             if operation["opcode"] == "ARGMAX"
         ]
         self.assertEqual(len(argmax), 603)
+        self.assertTrue(
+            all(
+                operation["fields"]["complex"].get("matrix_tiled_c", False)
+                and 0 < int(operation["fields"]["complex"]["length"]) <= 256
+                and int(operation["fields"]["complex"]["length"]) % 8 == 0
+                for operation in argmax
+            )
+        )
         self.assertEqual(
             sum(
                 operation["fields"]["complex"]["slice_role"] == "reduce0_final"

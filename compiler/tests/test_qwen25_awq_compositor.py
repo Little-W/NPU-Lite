@@ -284,11 +284,11 @@ class Qwen25AwqCompositorTests(unittest.TestCase):
             )
             self.assertEqual(
                 (output_dir / "parameters.mqr1_bias_i32.bin").stat().st_size,
-                2 * (64 + 2 * 128),
+                2 * (64 + 2 * 64),
             )
             self.assertEqual(
                 result["segments"][0]["matrix_requant"]["record_format"],
-                "MQR2",
+                "MQR3",
             )
             reader = CompositionArtifactReader(output_dir)
             self.assertEqual(reader.assembler_document(0), document)

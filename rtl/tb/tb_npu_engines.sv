@@ -237,7 +237,7 @@ module tb_npu_engines;
     wire panel_write_pending;
     npu_l1buf #(
         .CLIENTS(CLIENTS),
-        .L1_BYTES(1536 * 1024),
+        .L1_BYTES(1024 * 1024),
         .BANKS(16)
     ) u_l1 (
         .clk_i,
@@ -312,6 +312,7 @@ module tb_npu_engines;
     // This bench exercises the ordinary Matrix/PE interface. The direct
     // panel interface is covered by the dedicated Direct Array tests.
     wire [1108:0] unused_matrix_panel_outputs;
+    wire [255:0] unused_matrix_perf_outputs;
     npu_matrix_engine #(
         .BASE_MUL_ROWS(BASE_MUL_ROWS),
         .BASE_MUL_COLS(BASE_MUL_COLS)
@@ -326,6 +327,10 @@ module tb_npu_engines;
         .task_outer_supported_o(matrix_outer_supported),
         .local_psum_valid_o(matrix_local_psum_valid),
         .matrix_pe_issue_o(matrix_pe_issue),
+        .matrix_compute_window_cycles_o(unused_matrix_perf_outputs[63:0]),
+        .matrix_active_step_cycles_o(unused_matrix_perf_outputs[127:64]),
+        .matrix_active_pe_slots_o(unused_matrix_perf_outputs[191:128]),
+        .matrix_available_pe_slots_o(unused_matrix_perf_outputs[255:192]),
         .shared_pe_req_valid_i(vector_pe_req_valid),
         .shared_pe_req_ready_o(vector_pe_req_ready),
         .shared_pe_req_local_tag_i(vector_pe_req_tag),
@@ -968,12 +973,11 @@ module tb_npu_engines;
         check(mif_handshakes_q == 1,
               "DMA did not issue one full-width read");
 
-        // The extra 512 KiB residency window is DMA-accessible even though
-        // Matrix/Vector/Complex keep their compact 20-bit operand addresses.
+        // Exercise the upper part of the physical 1 MiB L1 window.
         system_mem[13'h1002] = 64'h8877_6655_4433_2211;
         init_common(
             dma_desc, 8'h01, 16'd256,
-            64'h8010, 64'd0, 64'd0, 64'h100300, 32'h0000_0055
+            64'h8010, 64'd0, 64'd0, 64'h0ff300, 32'h0000_0055
         );
         put_u8(dma_desc, 16'h40, 8'd1);
         put_u8(dma_desc, 16'h41, 8'd1);
@@ -990,7 +994,7 @@ module tb_npu_engines;
               "DMA upper L1 window returned a failure status");
         check(dma_done_progress == 8,
               "DMA upper L1 window progress mismatch");
-        l1_read_word(21'h100300, read_word);
+        l1_read_word(21'h0ff300, read_word);
         check(read_word == 64'h8877_6655_4433_2211,
               "DMA upper L1 window data mismatch");
         check(mif_handshakes_q == 2,

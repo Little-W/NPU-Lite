@@ -41,7 +41,7 @@ def main() -> int:
             prefix = "回声："
             write_frame("TOKEN", prefix)
             response = prefix + payload
-            write_frame("TOKEN", response)
+            write_frame("TOKEN", payload)
             write_frame("DONE", response)
             continue
         write_frame("ERROR", "unexpected request")

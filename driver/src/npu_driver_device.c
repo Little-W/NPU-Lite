@@ -48,6 +48,24 @@ int npu_drv_reg_write(npu_driver_t *driver,
     return npu_drv_internal_platform_result(result);
 }
 
+int npu_drv_require_isa_features(npu_driver_t *driver,
+                                 uint64_t required_features,
+                                 uint64_t *observed_features)
+{
+    uint64_t available = 0u;
+    int result = npu_drv_reg_read(
+        driver, NPU_DRV_REG_ISA_FEATURE, &available);
+
+    if (result != NPU_DRV_OK) {
+        return result;
+    }
+    if (observed_features != (uint64_t *)0) {
+        *observed_features = available;
+    }
+    return (required_features & ~available) == 0u
+               ? NPU_DRV_OK : NPU_DRV_ENOTSUP;
+}
+
 int npu_drv_l1_host_access_enable(npu_driver_t *driver, uint8_t enable)
 {
     if (enable > 1u) {
@@ -365,6 +383,21 @@ int npu_drv_program_launch(npu_driver_t *driver,
     }
     return npu_drv_reg_write(
         driver, NPU_DRV_REG_PROGRAM_CONTROL, NPU_DRV_PROGRAM_START);
+}
+
+int npu_drv_program_context_set(npu_driver_t *driver,
+                                uint32_t position,
+                                uint32_t valid_tokens)
+{
+    uint64_t context;
+
+    if (driver == (npu_driver_t *)0 || valid_tokens == 0u ||
+        valid_tokens > NPU_DRV_PROGRAM_CONTEXT_MAX_TOKENS ||
+        position < valid_tokens - 1u) {
+        return NPU_DRV_EINVAL;
+    }
+    context = ((uint64_t)valid_tokens << 32u) | position;
+    return npu_drv_reg_write(driver, NPU_DRV_REG_PROGRAM_CONTEXT, context);
 }
 
 int npu_drv_program_status(npu_driver_t *driver,

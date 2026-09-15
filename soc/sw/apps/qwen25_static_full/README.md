@@ -1,13 +1,18 @@
 # Qwen2.5 static full-token runtime
 
-This directory contains the freestanding control layer for `Q25FUL1` packages.
+This directory contains the freestanding control layer for `Q25FUL1` packages
+and the reusable `Q25FUL2` context ABI.
 It deliberately does not accept the existing `Q25STG1` activation-replay image.
 
 `configure_session` is called once.  The platform adapter must bind the package
 sections to the command image's global address selectors, enable PE telemetry,
 and start the NPU.  `write_l1_u32`, `launch_and_wait`, and `read_l1_u32` are the
 only host/NPU token data path.  The position program writes K/V into the slot in
-its position record.  The CPU updates only the logical ring counters.
+its position record.  For Q25FUL2, one command graph is reused and
+`PROGRAM_CONTEXT` plus `CONTEXT_PATCH` provide the changing position, valid
+length and KV chunk address.  The CPU updates only the logical ring counters.
+The runtime rejects a Q25FUL2 image unless its command range contains both a
+valid `CONTEXT_PATCH` and `ONLINE_SOFTMAX_PV` record.
 
 The fixed selector ABI is `1=embedding`, `2=weights`, `3=constants`,
 `4=initial_kv` (the mutable ring), and `5=tokenizer`.  Every selector root is
@@ -89,3 +94,70 @@ make -C soc qwen25-full-report \
 The report keeps prompt prefill, first-token execution, and subsequent decode
 separate.  It also checks that all per-token position-program cycles add up to
 the turn totals before reporting 100 MHz token/s.
+
+## Interactive DDR SoC terminal
+
+The interactive build keeps one Verilated RV64 SoC process alive across all
+turns. The host applies the official ChatML tokenizer, sends only token IDs
+through the simulated UART RX wire, and immediately decodes token IDs received
+from UART TX. Model execution, persistent KV state, NPU commands, DDR timing,
+interrupts, and token-cycle measurement remain inside the SoC.
+
+Build the simulator independently with:
+
+```sh
+make qwen25-soc-chat-build
+```
+
+Before a multi-position model image is available, the physical UART control
+path can be checked with the existing one-position numerical package:
+
+```sh
+make qwen25-soc-chat-uart-smoke
+```
+
+This command exercises `READY -> C/READY -> X`; it does not generate model
+text.
+
+Run it with a compiler-produced, multi-position `Q25FUL1` image:
+
+```sh
+make qwen25-soc-chat \
+  QWEN25_SOC_CHAT_PACKAGE=/absolute/path/qwen25_chat.bin \
+  QWEN25_SOC_CHAT_ARGS='--max-new-tokens 512 --max-context-tokens 32768'
+```
+
+The runtime context register and KV address-window ABI accept up to 262,144
+tokens. The terminal defaults to 32,768 tokens and accepts any explicit limit
+from 1 through 262,144; it still caps the active session to the capacity
+declared by the loaded package. Qwen2.5 uses 32K as its normal model-level
+limit. The 256K ceiling is intended for extended-RoPE or later models and does
+not change a checkpoint's trained context contract.
+
+`Q25FUL1` remains position-specialized, so increasing the terminal option alone
+does not create missing position programs. Long-context release packages must
+use the runtime `PROGRAM_CONTEXT`, `CONTEXT_GUARD`, 8-bit `SET_KV_WINDOW`, and
+128-token online Softmax/PV tiling. That representation keeps one reusable
+token program and a 1 MiB L1 working set rather than exporting one complete
+program and parameter image per position.
+
+The terminal supports `/clear`, `/help`, and `/exit`. Its complete simulator
+transcript is written to `.work/logs/qwen25_soc_chat_interactive.log`; normal
+terminal output contains only the chat UI and one 100 MHz cycle/token-rate
+record after each response.
+
+The current repository does not contain the default
+`.work/qwen2_5_0_5b_int4/qwen25_static_full_three_turn.bin`, because generated
+model images are excluded from source synchronization. A package path may be
+overridden as shown above. A `qwen25_static_numeric_*.bin` image contains only
+one position program and is deliberately rejected by the frontend: it can
+validate the UART boot/exit path, but it cannot execute a ChatML prompt or an
+interactive conversation.
+
+The UART transport sends the turn header first and then waits for
+`SOC_QWEN25_CHAT_INPUT_READY index=N` before transmitting each decimal token
+ID. This request/response flow keeps the SoC's 16-byte UART RX FIFO bounded
+even when one NPU position takes millions of cycles. The last generated token
+is carried at the head of the next ChatML delta because it has been displayed
+but has not yet been consumed into KV. Both host and firmware cap a turn by
+the remaining compiled position programs.

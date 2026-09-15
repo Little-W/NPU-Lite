@@ -1,5 +1,5 @@
 module npu_lsc #(
-  parameter int unsigned L1_BYTES = 1536 * 1024
+  parameter int unsigned L1_BYTES = 1024 * 1024
 ) (
   input  logic        clk_i,
   input  logic        reset_n,
@@ -49,6 +49,8 @@ module npu_lsc #(
   output logic        program_clear_pulse_o,
   output logic [47:0] program_addr_o,
   output logic [31:0] program_command_count_o,
+  output logic [31:0] program_position_o,
+  output logic [31:0] program_valid_tokens_o,
 
   input  logic        task_terminal_valid_i,
   output logic        task_terminal_ready_o,
@@ -127,6 +129,8 @@ module npu_lsc #(
   logic [31:0] wdt_timeout_cycles_q;
   logic [47:0] program_addr_q;
   logic [31:0] program_command_count_q;
+  logic [31:0] program_position_q;
+  logic [31:0] program_valid_tokens_q;
   logic program_done_d_q;
   reset_state_e reset_state_q;
   logic csr_soft_reset_req_q;
@@ -235,6 +239,8 @@ module npu_lsc #(
   assign wdt_timeout_cycles_o  = wdt_timeout_cycles_q;
   assign program_addr_o = program_addr_q;
   assign program_command_count_o = program_command_count_q;
+  assign program_position_o = program_position_q;
+  assign program_valid_tokens_o = program_valid_tokens_q;
 
   assign program_last_beat_addr = {1'b0, program_addr_q}
     + ({17'd0, program_command_count_q} << 4) - 49'd8;
@@ -248,7 +254,12 @@ module npu_lsc #(
     if (!reg_req_space_i) begin
       unique case (reg_req_addr_i)
         16'h0000: csr_read_data = 64'h0000_0001_0001_0001;
-        16'h0008: csr_read_data = 64'h0000_0000_0000_0067;
+        /*
+         * Base ISA plus external 256-byte descriptor fetch, MQR4 v2 and
+         * Dynamic-A8.  Software must check these bits before submitting
+         * descriptor-only opcode fields 48/50.
+         */
+        16'h0008: csr_read_data = 64'h0000_0000_0000_07e7;
         16'h0010: csr_read_data = {32'd0, 8'd8, 8'd40, 8'd48, 8'd64};
         16'h0018: csr_read_data = {16'd0, 8'd2, 8'd16, 32'(L1_BYTES)};
         16'h0020: csr_read_data = {36'd0, 4'b1011, 8'd8, 8'd16, 8'd8};
@@ -303,6 +314,9 @@ module npu_lsc #(
         };
         16'h0320: csr_read_data = {32'd0, program_submitted_count_i};
         16'h0328: csr_read_data = {32'd0, program_completed_count_i};
+        16'h0330: csr_read_data = {
+          program_valid_tokens_q, program_position_q
+        };
         default:  csr_read_data = 64'd0;
       endcase
     end
@@ -340,6 +354,8 @@ module npu_lsc #(
       wdt_timeout_cycles_q         <= 32'd0;
       program_addr_q               <= 48'd0;
       program_command_count_q      <= 32'd0;
+      program_position_q           <= 32'd0;
+      program_valid_tokens_q       <= 32'd1;
       program_done_d_q             <= 1'b0;
       reset_state_q                <= RESET_IDLE;
       csr_soft_reset_req_q         <= 1'b0;
@@ -583,6 +599,19 @@ module npu_lsc #(
                 if (reg_req_wdata_i[1] && reg_req_wstrb_i[0]) begin
                   program_clear_pulse_o <= 1'b1;
                 end
+              end
+            end
+            16'h0330: begin
+              if (!config_idle || (reg_req_wstrb_i != 8'hff) ||
+                  (reg_req_wdata_i[63:32] == 0) ||
+                  (reg_req_wdata_i[63:32] >
+                   NPU_PROGRAM_CONTEXT_MAX_TOKENS) ||
+                  (reg_req_wdata_i[31:0] <
+                   reg_req_wdata_i[63:32] - 1'b1)) begin
+                rsp_status_q <= 2'b10;
+              end else begin
+                program_position_q <= reg_req_wdata_i[31:0];
+                program_valid_tokens_q <= reg_req_wdata_i[63:32];
               end
             end
             default: begin

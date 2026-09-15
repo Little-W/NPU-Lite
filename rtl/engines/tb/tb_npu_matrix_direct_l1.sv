@@ -73,8 +73,11 @@ module tb_npu_matrix_direct_l1;
   logic [16*64-1:0] panel_req_wdata;
   logic panel_rsp_valid;
   logic panel_rsp_ready;
+  logic l1_panel_rsp_valid;
+  logic l1_panel_rsp_ready;
   logic [32*64-1:0] panel_rsp_rdata;
   logic [2:0] panel_rsp_status;
+  logic [2:0] tail_rsp_delay_count_q;
 
   integer cycle_count;
   integer command_start_cycle;
@@ -88,6 +91,9 @@ module tb_npu_matrix_direct_l1;
   integer compact_c_panel_handoffs;
   logic compact_c_sequence_check;
   wire trace_events = $test$plusargs("trace_events");
+  wire tail_rsp_delay_enabled = $test$plusargs("tail_rsp_delay");
+  wire tail_rsp_delay_active = tail_rsp_delay_enabled &&
+    b_only_response_count == GROUPS - 1 && tail_rsp_delay_count_q < 3'd4;
 
   always #5 clk = ~clk;
 
@@ -316,6 +322,8 @@ module tb_npu_matrix_direct_l1;
   assign direct_rsp_rdata = l1_rsp_rdata[1*64 +: 64];
   assign bfm_rsp_status = l1_rsp_status[0*3 +: 3];
   assign direct_rsp_status = l1_rsp_status[1*3 +: 3];
+  assign panel_rsp_valid = l1_panel_rsp_valid && !tail_rsp_delay_active;
+  assign l1_panel_rsp_ready = panel_rsp_ready && !tail_rsp_delay_active;
 
   /* verilator lint_off PINCONNECTEMPTY */
   npu_l1buf #(
@@ -347,8 +355,8 @@ module tb_npu_matrix_direct_l1;
     .panel_req_group_i(panel_req_group),
     .panel_req_pair_i(panel_req_pair),
     .panel_req_wdata_i(panel_req_wdata),
-    .panel_rsp_valid_o(panel_rsp_valid),
-    .panel_rsp_ready_i(panel_rsp_ready),
+    .panel_rsp_valid_o(l1_panel_rsp_valid),
+    .panel_rsp_ready_i(l1_panel_rsp_ready),
     .panel_rsp_rdata_o(panel_rsp_rdata),
     .panel_rsp_status_o(panel_rsp_status),
     .l1_idle_o(),
@@ -372,6 +380,7 @@ module tb_npu_matrix_direct_l1;
     .active_step_cycles_o(),
     .active_pe_slots_o(),
     .available_pe_slots_o(),
+    .direct_result_o(),
     .array_uop_valid_i(1'b0),
     .array_uop_ready_o(),
     .array_uop_mode_i(2'd0),
@@ -468,6 +477,16 @@ module tb_npu_matrix_direct_l1;
     end
   end
 
+  /* Hold the final B response until the command FIFO has accepted its
+   * matching compute step.  This deterministically exercises the drain
+   * state's obligation to consume already-issued panel responses. */
+  always @(posedge clk or negedge reset_n) begin
+    if (!reset_n)
+      tail_rsp_delay_count_q <= 3'd0;
+    else if (tail_rsp_delay_active && l1_panel_rsp_valid)
+      tail_rsp_delay_count_q <= tail_rsp_delay_count_q + 1'b1;
+  end
+
   initial begin
     logic [63:0] read_data;
     longint signed expected;
@@ -559,16 +578,20 @@ module tb_npu_matrix_direct_l1;
     if (last_issue_cycle - first_issue_cycle + 1 != GROUPS * 2 - 3)
       $fatal(1, "two-phase array issue spacing mismatch first=%0d last=%0d count=%0d",
              first_issue_cycle, last_issue_cycle, issue_count);
-    if (dut.u_datapath.compute_window_cycles_o != 64'(GROUPS * 2) ||
+    if (dut.u_datapath.compute_window_cycles_o !=
+          64'(GROUPS * 2 + (tail_rsp_delay_enabled ? 1 : 0)) ||
         dut.u_datapath.active_step_cycles_o != 64'(GROUPS))
       $fatal(1, "compute counters window=%0d active=%0d expected=%0d",
              dut.u_datapath.compute_window_cycles_o,
-             dut.u_datapath.active_step_cycles_o, GROUPS * 2);
+             dut.u_datapath.active_step_cycles_o,
+             GROUPS * 2 + (tail_rsp_delay_enabled ? 1 : 0));
     if (dut.u_datapath.active_pe_slots_o != GROUPS * 16 ||
-        dut.u_datapath.available_pe_slots_o != GROUPS * 16)
+        dut.u_datapath.available_pe_slots_o !=
+          GROUPS * 16 + (tail_rsp_delay_enabled ? 8 : 0))
       $fatal(1, "PE slots active=%0d available=%0d expected=%0d",
              dut.u_datapath.active_pe_slots_o,
-             dut.u_datapath.available_pe_slots_o, GROUPS * 16);
+             dut.u_datapath.available_pe_slots_o,
+             GROUPS * 16 + (tail_rsp_delay_enabled ? 8 : 0));
 
     for (integer col = 0; col < N_SIZE; col += 2) begin
       l1_read_word(20'(C_BASE + (col / 2) * 128), read_data);
@@ -583,12 +606,20 @@ module tb_npu_matrix_direct_l1;
       end
     end
 
-    $display("DIRECT_REAL_L1_PASS m=%0d n=%0d k=%0d groups=%0d command_cycles=%0d issue_window=%0d a_reads=%0d b_only=%0d pe_time_x1000=%0d pe_steady_x1000=1000 pe_space_x1000=1000",
-             M_SIZE, N_SIZE, K_SIZE, GROUPS,
-             cycle_count - command_start_cycle,
-             last_issue_cycle - first_issue_cycle + 1,
-             direct_a_read_count, b_only_request_count,
-             (issue_count * 1000) / (cycle_count - command_start_cycle));
+    if (tail_rsp_delay_enabled)
+      $display("DIRECT_REAL_L1_TAIL_RSP_PASS m=%0d n=%0d k=%0d groups=%0d command_cycles=%0d issue_window=%0d a_reads=%0d b_only=%0d pe_time_x1000=%0d pe_steady_x1000=1000 pe_space_x1000=1000",
+               M_SIZE, N_SIZE, K_SIZE, GROUPS,
+               cycle_count - command_start_cycle,
+               last_issue_cycle - first_issue_cycle + 1,
+               direct_a_read_count, b_only_request_count,
+               (issue_count * 1000) / (cycle_count - command_start_cycle));
+    else
+      $display("DIRECT_REAL_L1_PASS m=%0d n=%0d k=%0d groups=%0d command_cycles=%0d issue_window=%0d a_reads=%0d b_only=%0d pe_time_x1000=%0d pe_steady_x1000=1000 pe_space_x1000=1000",
+               M_SIZE, N_SIZE, K_SIZE, GROUPS,
+               cycle_count - command_start_cycle,
+               last_issue_cycle - first_issue_cycle + 1,
+               direct_a_read_count, b_only_request_count,
+               (issue_count * 1000) / (cycle_count - command_start_cycle));
     $finish;
   end
 endmodule

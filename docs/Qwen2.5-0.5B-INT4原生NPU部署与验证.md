@@ -214,22 +214,25 @@ Matrix L1 stall 为 0。
 
 ## 参考路径与后续验收
 
-四个验证层次的职责固定如下，后续不得再把 CPU 后端恢复为另一套独立的浮点实现：
+五个验证层次的职责固定如下。C++ AWQ 浮点后端作为可快速运行和逐层插桩的独立基线恢复，
+但不能替代与 CModel 同源的定点 CPU 金标准：
 
 | 后端 | 数值路径 | 用途 |
 | --- | --- | --- |
 | Python CPU/GPU | 从当前 AWQ checkpoint 按官方 affine 参数反量化权重，随后所有模型算子均走原生浮点计算；不加入 NPU activation 定点边界 | 浮点语义基线和量化误差对照，不作为 CModel 功能金标准 |
+| C++ AWQ float CPU | 同一 AWQ UINT4/zero/scale，FP16 embedding/共享 lm_head，线性层反量化且其余算子使用浮点参考语义 | 无 GPU 时快速检查模型、tokenizer 和对话语义；作为逐层数值诊断基线 |
 | CPU NPU-quant simulator | 与静态 NPU 图同源的 W4A8 Linear、scale、zero point、定点乘数、累加/舍入/饱和顺序，并直接复用 CModel Complex 模板 | 快速验证量化设计能否正常对话；是 CModel 的功能/语义金标准 |
 | CModel | 真实 NPU 指令、L1/DMA/Matrix/Complex 状态和周期模型 | 指令功能、硬件合同及性能验证 |
 | RTL SoC | RV64、DDR 时序模型、NPU RTL 和中断/FIFO 软件栈 | 最终系统功能和 100 MHz 性能验收 |
 
-CPU NPU-quant simulator 不再使用旧的 `qwen25_awq_cpu_reference.npu`。新包名为
-`qwen25_npu_quantized_cpu_reference.npu`，其中 `npu.quantization.contract.v1` 表由正式
+CPU NPU-quant simulator 不再使用旧的 `qwen25_awq_cpu_reference.npu`。当前发布包名为
+`qwen25_mqr4_v25_perchannel_head_release.npu`，其中 `npu.quantization.contract.v1` 表由正式
 attention calibration 与 NPU composition 生成，保存 embedding、逐层 residual、Norm、
 Q/K/V、Softmax、context、MLP 和最终 logits 的静态 scale。Embedding 直接保存编译期 INT8
 表；Decoder Linear 使用 INT8 activation、官方 affine INT4 code/zero point、逐 group 定点
-重量化和 INT16 输出边界；tied LM Head 使用与 composition 相同的 2016 列共享 scale、对称
-INT4 权重和 INT8 输出。CPU reference 不再用 FP16 embedding 兼任 LM Head。
+重量化和 INT16 输出边界；tied LM Head 使用每个词表输出通道独立的 group-128 scale、对称
+INT4 权重和 INT8 输出。旧的 2016 列共享 scale 会压缩相近 logits 的相对分辨率，已从默认
+导出和 SoC composition 中移除。CPU reference 不再用 FP16 embedding 兼任 LM Head。
 运行时若 `--require-awq` 读取旧 marker 包会直接报错，防止量化配置与 CModel 静默漂移。
 
 marker=3 包还必须包含 INT8 embedding、逐 chunk 的 INT4 LM Head 权重/scale/zero point、
@@ -269,6 +272,21 @@ make qwen25-python-gpu \
   QWEN25_SAMPLING_ARGS="--greedy" \
   QWEN25_CHAT_PYTHON_ARGS="--max-new-tokens 64 --max-context-tokens 512"
 ```
+
+恢复的 C++ 浮点算子参考路径仍只使用当前 AWQ checkpoint，不依赖已删除的 dense 模型：
+
+```sh
+# 首次或 AWQ checkpoint 更新后生成一次独立 marker=1 包
+make qwen25-cpu-float-package
+
+# 交互式运行；后续启动不会重排模型权重
+make qwen25-cpu-float-chat \
+  QWEN25_FLOAT_CHAT_ARGS="--max-new-tokens 512 --max-context-tokens 4096"
+```
+
+该入口显示 `CPU AWQ W4 weights + floating operators`。它用于回答“AWQ 模型本身是否可用”
+和定位静态 activation 量化误差，不计入 NPU、CModel 或 SoC 性能。浮点入口会拒绝 marker=3
+静态量化包；`qwen25-cpu-chat` 仍会拒绝 marker=1 浮点参考包。
 
 运行 CModel 门禁前，Make 会先用当前同步量化 CPU 后端、当前 `.npu` 包和相同 prompt 自动
 生成 greedy 首 token JSON；其中包含 token ID、实际解码文字和模型包 SHA-256。CModel 随后

@@ -104,6 +104,8 @@ module npu_complex_fp16_sum_stream (
   wire fma_pair_ready = fma0_req_ready_i && fma1_req_ready_i;
   wire fma_pair_valid = fma0_rsp_valid_i && fma1_rsp_valid_i;
   wire fma_tags_match = fma0_rsp_tag_i == fma1_rsp_tag_i;
+  wire unused_fma0_rsp_high = ^fma0_rsp_result_i[63:32];
+  wire unused_fma1_rsp_high = ^fma1_rsp_result_i[63:32];
 
   assign task_ready_o = state_q == ST_IDLE;
   assign done_valid_o = state_q == ST_DONE;

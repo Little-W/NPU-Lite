@@ -148,7 +148,7 @@ NPU 子系统必须满足以下要求：
 模型整数采用有符号二进制补码。INT4 的偶数逻辑元素保存在低半字节，奇数逻辑元素保存在高半字节；每行独立补齐到字节边界，奇数长度行的最后一个高半字节必须为 0。INT16 和 INT32 均按小端字节次序保存。例如，INT16 数值 `0x1234` 在较低地址保存 `0x34`，在下一地址保存 `0x12`。完整 packed 规则见 [Packed INT4 存储 ABI](./INT4存储ABI.md)。
 
 > [!important] 数据格式编码 0 的处理
-> 指令中的 2-bit 数据格式编码为 `0=INT4`、`1=INT8`、`2=INT32`、`3=INT16`。编码 0 不再是全局保留值；接收端必须按 opcode 检查能力。当前 Integer Vector 和 Matrix `DIRECT_GEMM` 接受 packed INT4；Complex 的普通算术路径不读取 packed INT4，但 `COMPLEX_REQUANTIZE` 和 `COMPLEX_FP32_REQUANTIZE` 可直接写 packed INT4；普通 Matrix Scalar 路径仍拒绝 INT4。DMA 只按 INT8 原始字节视图搬运 packed 缓冲区。
+> 指令中的 2-bit 数据格式编码为 `0=INT4`、`1=INT8`、`2=INT32`、`3=INT16`。编码 0 不再是全局保留值；接收端必须按 opcode 检查能力。当前 Integer Vector 接受 packed INT4；Matrix `DIRECT_GEMM` 接受 A/B 同为 packed INT4 的 W4A4，也接受 A 为 INT8、B 为 packed INT4 的 W4A8；Complex 的普通算术路径不读取 packed INT4，但 `COMPLEX_REQUANTIZE` 和 `COMPLEX_FP32_REQUANTIZE` 可直接写 packed INT4；普通 Matrix Scalar 路径仍拒绝 INT4。DMA 只按 INT8 原始字节视图搬运 packed 缓冲区。
 
 > [!important] FP 不是模型张量格式
 > 通用量化指令的 FP32 中间结果只允许存在于 Complex Engine 的状态寄存器和每行统计寄存器。FP32 scale、$\epsilon$、函数系数和查找表可以由指令中的字段确定，或保存在任务指定的 L1BUF 参数区。显式 FP32_ADD、FP32_SUM、FP32_MAC、FP32_REQUANTIZE 和 raw-binary32 ARGMAX 可以通过 INT32 dtype 容器在 L1BUF 保存或消费 binary32 位型；这不会新增浮点 dtype 编码，CPU 也不得把这些位型交给软件浮点运算。
@@ -203,9 +203,9 @@ Sigmoid、Tanh、GELU、SiLU、Exp、Reciprocal、ReciprocalSqrt、Softmax、Lay
 
 #### 2.3.4 Matrix 的整数计算
 
-Matrix 子系统的共享 PE 阵列支持 INT4、INT8 和 INT16 同类型输入，并支持 A 为 INT8、B 为 INT4 的 W4A8 以及 A 为 INT8、B 为 byte-contained signed Q6 的 W6A8 混合精度输入。当前 packed INT4 和 Q6 只对专用 `DIRECT_GEMM` 开放，公开 `GEMM`、BMM 和其他 Scalar 控制路径仍只接受同类型 INT8/INT16。每条 `DIRECT_GEMM` 命令编码 `M=1～16`、`N=1～16`；同类型 INT4 的 `K` 为 1～511，W4A8 为 1～4864，W6A8 为 1～2048，同类型 INT8/INT16 的上限为 16384。W6A8 固定为 M=1、紧凑 A/C、每 16-K 输出一行 INT32 部分和。A、B、C 的 L1 基址均小于 `0x100000`。Direct 默认写 INT32；非零 Matrix requant profile 选择 `MQR1` 或 `MQR2` 参数后，由 Matrix epilogue 决定并写出量化 dtype。Direct 任务不包含 bias。`accumulate_c=0` 时从零开始累加；`accumulate_c=1` 时必须先读入当前 INT32 C 面板，再加入本命令的乘累加结果。发射展开单元在命令接收和发射时生成这些固定字段，并拒绝数据格式、尺寸、参数地址或保留位不符合要求的指令。实际面板访问由 L1BUF 返回状态；控制器收到失败状态后提交 `BUS_SLVERR` 完成消息。
+Matrix 子系统的共享 PE 阵列支持 A/B 同为 packed INT4 的 W4A4、INT8 和 INT16 同类型输入，并支持 A 为 INT8、B 为 INT4 的 W4A8 以及 A 为 INT8、B 为 byte-contained signed Q6 的 W6A8 混合精度输入。packed INT4 和 Q6 只对专用 `DIRECT_GEMM` 开放，公开 `GEMM`、BMM 和其他 Scalar 控制路径仍只接受同类型 INT8/INT16。每条 `DIRECT_GEMM` 命令编码 `M=1～16`、`N=1～16`；W4A4 的 `K` 为 1～511，W4A8 为 1～4864，W6A8 为 1～2048，同类型 INT8/INT16 的上限为 16384。W6A8 固定为 M=1、紧凑 A/C、每 16-K 输出一行 INT32 部分和。A、B、C 的 L1 基址均小于 `0x100000`。Direct 默认写 INT32；非零 Matrix requant profile 选择 `MQR1` 或 `MQR2` 参数后，由 Matrix epilogue 决定并写出量化 dtype；W4A4 M=1 使用 MQR1。Direct 任务不包含 bias。`accumulate_c=0` 时从零开始累加；`accumulate_c=1` 时必须先读入当前 INT32 C 面板，再加入本命令的乘累加结果。发射展开单元在命令接收和发射时生成这些固定字段，并拒绝数据格式、尺寸、参数地址或保留位不符合要求的指令。实际面板访问由 L1BUF 返回状态；控制器收到失败状态后提交 `BUS_SLVERR` 完成消息。
 
-Direct 通路把最多 16×16 的逻辑输出映射到 16 个物理 PE：`M=1` 使用 `1×16`，`M=2` 使用 `2×8`，其他尺寸使用 `4×4` 拓扑和多个累加上下文。兼容模式的 C 采用固定 1024B 物理 tile；`M=1` 可设置 `compact_c=1`，把 16 个 INT32 结果保存为连续 64B 行，后继 Complex 或 NPU DMA 可直接消费，不需要软件还原面板。编译器对所有进入 Direct 路径的模型默认启用紧凑 A 面板，并在编译期对常量 B 做 K/N 尾部补零和 bank 友好的分组重排；紧凑 A 字节数等于自然行布局的 `M=1` 计划同时启用紧凑 C。A/B 输入和 partial 在 L1BUF 中的基址、跨度和生存期只由指令及编译器调度决定，不使用随模型改变的 RTL cache 参数；每条 M=1 命令仅装载其 K 段实际需要的 A 数据。更大的逻辑 M、N 或 K 由多条命令覆盖，K 分段使用 `accumulate_c` 或后继 Complex 浮点归约。公开 Matrix 指令由 Scalar 控制器完成逐元素寻址、signed64 临时累加、局部部分和和后处理；其乘法请求转为 `array_uop`，送入同一套 PE 阵列。Direct 同类型 INT4、W4A8、W6A8、同类型 INT8、同类型 INT16 每个 PE 每拍分别完成 16、8、4、4、1 个 MAC；输出时先归一化求和，再独立加入由旧 INT32 C 符号扩展得到的 signed48 seed，并显式饱和为 INT32。先定义不含 bias 的乘累加结果：
+Direct 通路把最多 16×16 的逻辑输出映射到 4 个物理 PE，以四个物理发射相位覆盖 16 个逻辑位置：`M=1` 使用 `1×16`，`M=2` 使用 `2×8`，其他尺寸使用 `4×4` 拓扑和多个累加上下文。兼容模式的 C 采用固定 1024B 物理 tile；`M=1` 可设置 `compact_c=1`，把 16 个 INT32 结果保存为连续 64B 行，后继 Complex 或 NPU DMA 可直接消费，不需要软件还原面板。编译器对所有进入 Direct 路径的模型默认启用紧凑 A 面板，并在编译期对常量 B 做 K/N 尾部补零和 bank 友好的分组重排；紧凑 A 字节数等于自然行布局的 `M=1` 计划同时启用紧凑 C。A/B 输入和 partial 在 L1BUF 中的基址、跨度和生存期只由指令及编译器调度决定，不使用随模型改变的 RTL cache 参数；每条 M=1 命令仅装载其 K 段实际需要的 A 数据。更大的逻辑 M、N 或 K 由多条命令覆盖，K 分段使用 `accumulate_c` 或后继 Complex 浮点归约。公开 Matrix 指令由 Scalar 控制器完成逐元素寻址、signed64 临时累加、局部部分和和后处理；其乘法请求转为 `array_uop`，送入同一套 PE 阵列。Direct W4A4、W4A8、W6A8、同类型 INT8、同类型 INT16 每个 PE 每拍分别完成 16、8、4、4、1 个 MAC；输出时先归一化求和，再独立加入由旧 INT32 C 符号扩展得到的 signed48 seed，并显式饱和为 INT32。W4A4 的四条 signed16 K 累加 lane 在结果边界归并；K 上限 511 保证每条 lane 不溢出。M=1 重量化把 16 个输出列一次映射到现有 32-lane epilogue，避免输出缩放低于计算吞吐。先定义不含 bias 的乘累加结果：
 
 $$
 p_{m,n}
@@ -356,7 +356,7 @@ Softmax 等复合函数的中间 `I2F`/`F2I` 仍属于单条任务内部阶段�
 | Matrix Scalar 控制器     | Scalar Task Context、L1 与共享 Matrix `array_uop` ready/valid | 数据通路操作信号、请求阶段、完成消息 | 标量矩阵通路的控制层入口保存任务状态、描述符检查、矩阵游标、地址游标和完成状态，推进源读、共享阵列请求、后处理与写回阶段 |
 | Matrix Scalar 数据通路   | 控制器操作信号、L1 读数据、共享 Matrix `array_uop` 返回 | `array_uop` 操作数、部分和、写数据与写 strobe | 标量矩阵数据通路保存 A/B 操作数、signed64 整数累加值、局部部分和 RAM、后处理寄存器和写回数据，完成局部部分和读写与结果格式化 |
 | Matrix-Vector L1 请求 FIFO | 内部存储通道输出的 L1 请求 | 排队后的 L1 请求 | 保存两项 93-bit 请求，按接收次序送到 L1BUF；响应不经过该 FIFO |
-| 共享 Matrix PE 阵列 | Direct 行列广播或 Scalar 单点 `array_uop`、输入格式和有效掩码 | 16×16 累加结果或 Scalar 单点结果 | 由 Direct 与 Scalar 控制通路互斥使用；同类型 INT4、W4A8、W6A8、同类型 INT8/INT16 分别完成 16/8/4/4/1 MAC/PE/cycle |
+| 共享 Matrix PE 阵列 | Direct 行列广播或 Scalar 单点 `array_uop`、输入格式和有效掩码 | 16×16 累加结果或 Scalar 单点结果 | 由 Direct 与 Scalar 控制通路互斥使用；W4A4、W4A8、W6A8、同类型 INT8/INT16 分别完成 16/8/4/4/1 MAC/PE/cycle |
 | Matrix `array_uop` 桥接 | Scalar 逐元素请求、共享阵列 ready/valid | Scalar signed32 乘积、授予和等待计数 | 只启用阵列 `(row0,col0)`，把结果返回 Scalar signed64 累加通路，不复制乘法器 |
 | Vector Multiply Unit | Vector MUL/FMA 请求 | 逐元素 INT32 乘积、授予和等待计数 | 只接收 Vector 乘法请求，按发射间隔完成 ready/valid 握手，不执行 Matrix/Vector 请求仲裁 |
 | Vector Multiply Unit 返回登记 | Vector tag、数据格式、4-bit group 使能与两组 256-bit 操作数 | 返回 tag、格式、group 使能和有效结果数 | 只接受 `group_enable=0001`，使用操作数低 64 bit；保存请求信息直到乘法结果返回 |
@@ -1046,7 +1046,7 @@ GEMM 的 A、B 和 C 使用 `LREF14`；bias 使用 `LREF12`。在 GEMM 中，bia
 | `32` | `0x86` | `COMPLEX_ADD_RESCALE` | CME | 有效 | `src0`、第二输入、`dst`、rows、length、幂指数模式或整数定点参数引用 | 对两个不同 scale 的输入执行逐元素加法，支持内部 FP32 幂指数路径和兼容 scale、zero point 的整数定点路径。 |
 | `33` | `0x44` | `GEMM_ZERO_LOCAL` | Matrix | 有效 | C `LREF14`、M/N；其余计算字段必须为 0 | 在 Scalar Matrix 建立本地部分和区域并清除有效数据状态，不读取或写回 L1 中的 C。 |
 | `34` | `0x45` | `GEMM_ACCUM_HOLD` | Matrix | 有效 | 与 `GEMM_ACCUM` 相同 | 把新的乘加结果保存到 Scalar Matrix 的本地部分和 RAM，不提交最终 C。 |
-| `35` | `0x46` | `DIRECT_GEMM` | Matrix | 有效 | A/B/C `LREF14`、M/N/K、W4A8/W6A8、紧凑 A、M=1 紧凑 C、原生 Q4_0/Q6_K 分块部分和、C 累加使能、Matrix requant profile | 共享可重构 PE 的直接矩阵控制路径。A/B 可为同类型 INT4、INT8、INT16，A=INT8/B=INT4，或 A=INT8/B=byte-contained signed Q6；profile 0 写 INT32，非零 profile 由 Matrix epilogue 按 `MQR1` 或 `MQR2` 写量化结果；M、N 为 1～16，同类型 INT4 K 为 1～511，W4A8 K 为 1～4864，W6A8 K 为 1～2048，INT8/INT16 K 为 1～16384；W4A8、M=1 可按每 32 个 K 输出一行部分和，W6A8 固定按每 16 个 K 输出一行部分和；不支持 bias 和旧式整数右移。 |
+| `35` | `0x46` | `DIRECT_GEMM` | Matrix | 有效 | A/B/C `LREF14`、M/N/K、W4A8/W6A8、紧凑 A、M=1 紧凑 C、原生 Q4_0/Q6_K 分块部分和、C 累加使能、Matrix requant profile | 共享可重构 PE 的直接矩阵控制路径。A/B 可为同类型 INT8、INT16，A=INT8/B=INT4，或 A=INT8/B=byte-contained signed Q6；profile 0 写 INT32，非零 profile 由 Matrix epilogue 按 `MQR1` 或 `MQR2` 写量化结果；M、N 为 1～16，W4A8 K 为 1～4864，W6A8 K 为 1～2048，INT8/INT16 K 为 1～16384；W4A8、M=1 可按每 32 个 K 输出一行部分和，W6A8 固定按每 16 个 K 输出一行部分和；不支持 bias 和旧式整数右移。 |
 | `36` | `0x87` | `COMPLEX_MUL_RESCALE` | CME | 有效 | `src0`、第二输入、`dst`、rows、length、整数定点参数引用 | 按 scale 和 zero point 执行逐元素乘法、定点重量化和限幅；输入与输出均为相同的 INT8 或 INT16 数据格式。 |
 | `37` | `0x88` | `COMPLEX_REQUANTIZE` | CME | 有效 | INT8/INT16/INT32 `src0`、`dst`、rows、length、目标 dtype、整数定点参数引用 | 按 Q31 乘数、移位和输出 zero point 重量化为 INT4、INT8 或 INT16，并执行目标限幅；INT4 逐行成对打包。 |
 | `38` | `0x89` | `COMPLEX_FP32_ADD` | CME | 有效 | 同格式 `src0`、`src1`、`dst`、rows、length | 兼容名称；INT32 选择两路 binary32，INT16 选择八路 binary16，均通过 mixed FMA 执行 `src0×1+src1`。 |
@@ -1059,8 +1059,16 @@ GEMM 的 A、B 和 C 使用 `LREF14`；bias 使用 `LREF12`。在 GEMM 中，bia
 | `45` | `0x29` | `DMA_SCATTER_ND` | DMA | 有效 | 全局目标 `AREF28`、L1 UINT32 索引表、L1 连续源、块数、每块字节数 | 从 L1 连续读取固定大小记录，按索引写入 DDR；同 dtype 原始字节复制，支持 packed INT4。 |
 | `46` | `0x06` | `SET_KV_WINDOW` | Control | 有效 | `kv_window`；其余 payload 和三个 Event 字段必须为 0/none | 把后续 KV `AREF28` 的地址根切换到 `KV_BASE + kv_window × 16 MiB`；该命令强制按 ordered 屏障执行。 |
 | `47` | `0x8f` | `COMPLEX_MIXED_FMA` | CME | 有效 | 同格式 `src0`、`src1`、原地 `dst/C`、rows、length、可选输入/输出 Q 格式参数 | 执行单次舍入的 `dst=fma(src0,src1,dst)`；INT32 容器每拍两路 binary32，INT16 容器每次八路 binary16；可隐式执行三输入 I2F 和输出重量化。 |
+| `48` | `0x47` | `MQR4_GEMM` | Matrix | 有效，外部描述符 | MQR4 v2/v3 的 W4A8 分块、宽定点组累加、最终输出参数 | 执行原生 W4 group-128、per-token dynamic A8 的 Matrix 主路径。 |
+| `49` | `0x90` | `COMPLEX_ONLINE_SOFTMAX_PV` | CME | 有效，外部描述符 | online softmax 的分片状态、V/PV 地址和有效上下文 | 流式合并 softmax 归约状态并累计 PV。 |
+| `50` | `0x91` | `COMPLEX_DYNAMIC_A8` | CME | 有效，外部描述符 | FP32 输入、A8 code、token scale 和状态地址 | 在线求 token absmax、生成一个对称 A8 scale 并量化整行。 |
+| `51` | `0x92` | `COMPLEX_FP32_MUL_SCALE` | CME | 有效 | INT32 `src0`、raw binary32 feature scale、逐行 raw binary32 scale、FP32 `dst` | 复用两路 FP32 MAC 流水计算 `dst=fp32(src0)×feature_scale×row_scale`；目的操作数隐式为零，不读取旧 `dst`。用于无 bias Matrix 尾处理，消除零向量预装和目的读端口流量。 |
+| `52` | `0x08` | `EVENT_REARM_RANGE` | Control | 有效 | `signal` 保存闭区间末 Event ID；`wait0/wait1=none`；`payload=0` | 按 ID 0 到 `signal` 每周期处理一个表项；每项必须已经终止且没有活动等待者，全部 generation 各加 1 并恢复 FREE。静态程序以一条命令回收一个稠密事件池。 |
+| `53` | — | `CONTEXT_GUARD` / `CONTEXT_PATCH` | Program Sequencer | 有效，仅静态程序 | Guard：运行时 `position/valid_tokens` 谓词、32-bit 比较值、16-bit 跳过条数；Patch：AREF 目标、stride、环回 log2、signed position bias | Sequencer 在 CFE 之前判定并丢弃不属于当前上下文的后续 cmd128，或将下一条命令的 AREF 按运行时位置重定位；metadata 不占 TaskScheduler 槽位，也不生成任务完成事件。 |
+| `54` | `0x47` | `MQR4_CONTINUE` | Matrix | 有效，描述符续接 | 四个 20-bit L1 byte address：weight、profile、wide accumulator、output | 复用前端缓存的上一条 MQR4 v2/v3 ACCUM/FINAL 描述符，按前一 tile 的 base/columns 推导下一 tile，避免再次从 DDR 读取 256-byte 描述符；REDUCE 和每个阶段的首 tile 仍使用字段 48。 |
 
-数值 48～63 未定义，必须返回 `ILLEGAL_OPCODE`。
+数值 55～63 未定义，必须返回 `ILLEGAL_OPCODE`。`CONTEXT_GUARD` 只能由静态程序
+Sequencer 消费；经普通命令入口提交字段 53 仍必须拒绝。
 
 `COMPLEX_MIXED_FMA` 的 19-bit metadata 中，bit 0 为 `input_fixed`，bit 1 为
 `output_fixed`，bits `[6:2]` 和 `[11:7]` 分别为输入、输出 signed Q 格式的
@@ -1101,9 +1109,17 @@ RTL、CModel、驱动和默认编译后端已经统一实现下列纯 NPU 数据
 
 `GROUPED_LINEAR` 的 K-group 数、N-tile 数、权重地址、scale 地址、L1 双缓冲地址和所有 Event 关系均由模型编译器确定。现阶段编译器可把它展开成长 cmd128 程序；未来若增加循环描述符，也只能递增预定义地址和执行有界循环，不得计算浮点参数或包含模型相关分支。Matrix C、FP32 accumulator 和后继 Complex 输入必须留在 L1BUF；禁止恢复到 CPU 可见 DDR 后再重新载入。权重从部署包的最终物理地址直接 DMA 到 L1BUF，禁止 `package→CPU arena→NPU DMA` 的双重搬运。
 
-静态程序命令数使用 32-bit 计数，不受 10-bit command ID 空间限制。Sequencer 最多只保持 `MAX_OUTSTANDING` 条任务在途，已完成任务会自动 ACK，所以 ID 可在 1,024 条后复用。遇到 `EVENT_REARM` 或 `SET_WEIGHT_WINDOW` 时，Sequencer 允许先完成该 cmd128 的 MIF 读取，但必须在提交前排空旧任务和待发 ACK；屏障任务自身完成并 ACK 后才恢复后续取指。前者保持 Event generation 语义，后者保证旧窗口的全部权重访问完成后才改变地址根，CPU 均无需介入。无法用这两类屏障表达的外部同步仍必须分段启动。
+静态程序命令数使用 32-bit 计数，不受 10-bit command ID 空间限制。Sequencer 最多只保持 `MAX_OUTSTANDING` 条任务在途，已完成任务会自动 ACK，所以 ID 可在 1,024 条后复用。遇到 `EVENT_REARM`、`EVENT_REARM_RANGE` 或 `SET_WEIGHT_WINDOW` 时，Sequencer 允许先完成该 cmd128 的 MIF 读取，但必须在提交前排空旧任务和待发 ACK；屏障任务自身完成并 ACK 后才恢复后续取指。前两者保持 Event generation 语义，后者保证旧窗口的全部权重访问完成后才改变地址根，CPU 均无需介入。无法用这些屏障表达的外部同步仍必须分段启动。
 
 CPU 在每个 token 上只允许写入 `token_id`、`position`、`valid_context`，启动程序，等待完成中断并读取 `next_token`。Embedding gather、激活量化、A/C 面板整理、KV 搬运、QK/PV、归一化、RoPE、Softmax、SwiGLU、残差、LM Head 和 Argmax 都属于 NPU 程序。编译器若发现任一数值算子落到 Host，必须使纯 NPU 构建失败，不能静默插入 C/C++ fallback。
+
+硬件运行时合同允许 `valid_context=1..262144`。常规软件配置默认 32768 token，
+模型原生上下文或部署策略更小时取其较小值；256K 是硬件/地址生成能力上限，并不
+强制 Qwen2.5 使用超出其 checkpoint 原生配置的上下文。Qwen2.5 的 24 层、2 个 KV
+head、head-dim 64、INT16 K/V 在 256K 时占 3 GiB，位于 8-bit KV window 可覆盖的
+4 GiB 区间。1 MiB L1BUF 只保存 128-token Attention tile 和 online-softmax/PV
+状态，不能常驻完整 KV。编译器必须生成分片读取、运行时 causal guard 和单次 KV
+读取的 online Softmax/PV 流；不得按 position 复制整套模型程序或完整参数镜像。
 
 ### 6.7 操作专有 payload 位域
 
@@ -1119,7 +1135,28 @@ CPU 在每个 token 上只允许写入 `token_id`、`position`、`valid_context`
 
 `weight_window[3:0]` 只供 `SET_WEIGHT_WINDOW` 使用。有效值为 0～15，窗口大小固定为 16 MiB；后续权重引用的物理地址为 `WEIGHT_BASE + (weight_window << 24) + byte_offset`。编译器必须保证单次访问不跨窗口边界，且程序结束前恢复窗口 0。复位和 abort 也恢复窗口 0。该指令不得带 wait、signal 或 join 字段。
 
-`NOP` 要求三个 Event 字段都是 `8'hff`。`EVENT_SIGNAL` 和 `EVENT_REARM` 要求 `signal` 有效。`EVENT_JOIN` 要求 `wait0`、`wait1` 和 `signal` 都有效，且 `wait0` 与 `wait1` 不同。
+`SET_KV_WINDOW` 单独使用 payload `[79:72]` 的 8-bit `kv_window`，有效值为
+0～255；后续 KV 引用的物理地址为
+`KV_BASE + (kv_window << 24) + byte_offset`。因此一个 KV 根可覆盖 4 GiB，
+而权重窗口仍保持 4-bit，不因长上下文增加选择逻辑。两种窗口指令都要求其余
+payload 和全部 Event 字段为 0/none，并形成 ordered 屏障。
+
+`CONTEXT_GUARD` 使用 payload `[79:78]` 选择谓词：0 为
+`valid_tokens <= compare_value`，1 为 `position != compare_value`，2 为
+`position < compare_value`，3 为 `position >= compare_value`；`[63:48]` 是
+1～65535 条后继记录的跳过数，`[31:0]` 是比较值，其余 payload 位必须为 0。
+它不允许携带 Event。
+
+Q25FUL2 的 `CONTEXT_PATCH` 复用字段 53 的 metadata 编码，但 marker 为
+`payload[23:16]=8'h02`。`payload[63:48]` 为非零字节 stride，
+`payload[39:32]` 为 0～18 的环回 log2，`payload[65:64]` 选择
+`src0_aref`（0）或 `dst_aref`（1）。`payload[47:40]` 与
+`payload[79:66]` 拼成有符号二进制补码 `position_bias[21:0]`；Sequencer
+先计算 `runtime_position + position_bias`，再执行环回掩码并乘以 stride。
+有效位置为负数或生成的 24-bit AREF 溢出时，命令图以 `ADDR_FAULT` 停止。
+该记录只对紧随其后的一个普通命令生效，不占 TaskScheduler 槽位，也不生成完成事件。
+
+`NOP` 要求三个 Event 字段都是 `8'hff`。`EVENT_SIGNAL`、`EVENT_REARM` 和 `EVENT_REARM_RANGE` 要求 `signal` 有效；range 指令把该字段解释为从 0 开始的稠密池末 ID。`EVENT_JOIN` 要求 `wait0`、`wait1` 和 `signal` 都有效，且 `wait0` 与 `wait1` 不同。
 
 #### 6.7.2 DMA
 
@@ -1238,7 +1275,7 @@ DDR，索引表和目标必须位于 L1；源和目标 dtype 必须一致。该�
 | `[35:32]` | `M-1`，M 为 1～16 |
 | `[31:30]` | `matrix_requant_profile[7:6]`；旧指令固定为 0 |
 | `[29:26]` | `N-1`，N 为 1～16 |
-| `[25:12]` | `K-1`，14-bit 字段；同类型 INT4 接受 1～511，W4A8 接受 1～4864，W6A8 接受 1～2048，同类型 INT8/INT16 接受 1～16384 |
+| `[25:12]` | `K-1`，14-bit 字段；W4A4 接受 1～511，W4A8 接受 1～4864，W6A8 接受 1～2048，同类型 INT8/INT16 接受 1～16384 |
 | `[11:6]` | `matrix_requant_profile[5:0]`；完整 10-bit profile 为 0 时保持 INT32 写回，1～1023 选择 `PARAM_L1_BASE + profile×64` 处的 Matrix 参数记录 |
 | `[5]` | 上下文复用位。`b_int4=0` 时为 `b_q6`，表示 A 为 INT8、B 的每个 byte 低 6 bit 保存 signed Q6；固定要求 `M=1`、`compact_c=1`、`accumulate_c=0`。`b_int4=1` 且 profile 非零时为 `compact_requant_profile`，选择 128-byte MQR2；其余 W4A8 情况必须为 0 |
 | `[4]` | `q4_block_partials`；只允许 W4A8、`M=1`、`compact_c=1`、`accumulate_c=0`，按每 32 个 K 输出一行 INT32 部分和 |
@@ -1247,7 +1284,7 @@ DDR，索引表和目标必须位于 L1；源和目标 dtype 必须一致。该�
 | `[1]` | `compact_a`；1 表示采用紧凑 A 分组布局，0 表示兼容的 128B A 组布局 |
 | `[0]` | `accumulate_c`；0 表示从零开始，1 表示先读入旧 C 面板再累加 |
 
-命令头 `dtype` 指定 A 的格式。`b_int4=0,b_q6=0` 时 A/B 只允许同类型 INT4、INT8 或 INT16；`dtype=INT8,b_int4=1` 时使用 INT8 激活与 packed INT4 权重；`dtype=INT8,b_int4=0,b_q6=1` 时使用 INT8 激活与 byte-contained signed Q6 权重。packed INT4 的低/高半字节分别保存偶/奇元素；Q6 的 bit `[5:0]` 是二进制补码，bit `[7:6]` 是不参与计算的填充位。A、B、C 的命令起始地址都必须 64B 对齐；`DIRECT_GEMM` 没有 bias 或旧式 `requant_shift` 字段。`matrix_requant_profile=0` 时 C 固定为 INT32；非零时输出 dtype、scale、zero point、舍入、clamp 和 per-output 参数来自编译期生成的 MQR1 或 MQR2 记录。A 和 B 必须按直接阵列的面板排布存放，不能沿用 Scalar `GEMM` 的 B tile 格式；具体排布和每次面板请求的地址次序见第 11.5.7 节。模型编译器为所有进入 Direct 的计划设置 `compact_a=1`。普通 `compact_c=1` 时 `M` 必须为 1；量化写回的实际 packed 长度由输出 dtype 决定，未使用的 N 尾元素写 0。对同一输出块的第一段 K，编译器必须设置 `accumulate_c=0`；后续 K 段的 scale 一致时可设置 `accumulate_c=1`，否则必须使用 Matrix 的分组后量化累加语义，不能把不同 scale 的 raw accumulator 直接相加。同类型 INT4 和 W4A8 的分段点还要依据最后一个 M tile 的紧凑组宽选择，使每段 A 地址保持 64B 对齐。W6A8 原生块格式仍使用分块部分和语义。
+命令头 `dtype` 指定 A 的格式。`dtype=INT4,b_int4=0,b_q6=0` 时使用 A/B 同类型 packed INT4 的 W4A4；`dtype=INT8,b_int4=0,b_q6=0` 或 `dtype=INT16,b_int4=0,b_q6=0` 时使用同类型输入；`dtype=INT8,b_int4=1` 时使用 INT8 激活与 packed INT4 权重；`dtype=INT8,b_int4=0,b_q6=1` 时使用 INT8 激活与 byte-contained signed Q6 权重。packed INT4 的低/高半字节分别保存偶/奇元素；Q6 的 bit `[5:0]` 是二进制补码，bit `[7:6]` 是不参与计算的填充位。A、B、C 的命令起始地址都必须 64B 对齐；`DIRECT_GEMM` 没有 bias 或旧式 `requant_shift` 字段。`matrix_requant_profile=0` 时 C 固定为 INT32；非零时输出 dtype、scale、zero point、舍入、clamp 和 per-output 参数来自编译期生成的 MQR1 或 MQR2 记录。W4A4 的最终重量化使用 MQR1；MQR2/MQR3 的紧凑 AWQ 编码保持 W4A8 专用。A 和 B 必须按直接阵列的面板排布存放，不能沿用 Scalar `GEMM` 的 B tile 格式；具体排布和每次面板请求的地址次序见第 11.5.7 节。模型编译器为所有进入 Direct 的计划设置 `compact_a=1`。普通 `compact_c=1` 时 `M` 必须为 1；量化写回的实际 packed 长度由输出 dtype 决定，未使用的 N 尾元素写 0。对同一输出块的第一段 K，编译器必须设置 `accumulate_c=0`；后续 K 段的 scale 一致时可设置 `accumulate_c=1`，否则必须使用 Matrix 的分组后量化累加语义，不能把不同 scale 的 raw accumulator 直接相加。W4A4/W4A8 的分段点还要依据最后一个 M tile 的紧凑组宽选择，使每段 A 地址保持 64B 对齐。W6A8 原生块格式仍使用分块部分和语义。
 
 `q4_block_partials=1` 用于保持 GGML Q4_0 每 32 个权重一组的原生 scale 语义。此时一条最长 K=4096 的 W4A8 命令连续读取 A/B，C 区域为 `ceil(K/32) × 64B`；第 `b` 行前 N 个 signed INT32 保存 K 区间 `[32b,32b+32)` 的点积，尾部 lane 写 0。该模式禁止读取旧 C。后继静态 `COMPLEX_FP32_REDUCE_MAC` 每条消费最多 32 行部分和与同序的 16-lane 原生 block scale，并累加到一个 FP32 输出行。编译器不得先跨 block 合并整数点积再套用单个 scale。
 
@@ -1313,7 +1350,7 @@ CME 公共 payload：
 | 操作 | `meta19` 位域 |
 | --- | --- |
 | `COMPLEX_ACT`，幂指数模式 | `[18:17] function`，`[16:13] src_scale_exp`，`[12:9] dst_scale_exp`，`[8:7] dst_dtype`，`[6:5] clip_profile`，`[4:1]=0`，`[0]=0` |
-| `COMPLEX_ACT`，数值参数模式 | `[18:3] qparams` 的 `LREF16`，`[2:1] function`，`[0]=1` |
+| `COMPLEX_ACT`，数值参数模式 | `[18:4] qparams_lref[15:1]`，`[3] cached_stream`，`[2:1] function`，`[0]=1` |
 | `COMPLEX_SOFTMAX`，幂指数模式 | `[18:17] mask_mode`，`[16] all_mask_mode`，`[15:12] src_scale_exp`，`[11:8] dst_scale_exp`，`[7:6] dst_dtype`，`[5:1]=0`，`[0]=0` |
 | `COMPLEX_SOFTMAX`，数值参数模式 | `[18:5] qparams_lref[15:2]`，`[4]=0`，`[3:1] slice_role`，`[0]=1` |
 | `COMPLEX_NORM`，幂指数模式 | `[18] norm_type`，`[17:16] epsilon_profile`，`[15:12] src_scale_exp`，`[11:8] parameter_scale_exp`，`[7:4] dst_scale_exp`，`[3:2] dst_dtype`，`[1:0]=0` |
@@ -1330,7 +1367,7 @@ CME 公共 payload：
 | `COMPLEX_FP32_MAC` | `[18:3] row_scale_lref16`、`[2] src1_feature_broadcast`、`[1] row_scale_enable`、`[0] src0_i32`；`aux` 字段作为 binary32 weight-scale 输入 `src1` |
 | `COMPLEX_FP32_REDUCE_MAC` | `[18:1]=0`、`[0]=1`，固定把 `src0` 解释为 signed INT32；`aux` 字段作为逐行 binary32 block-scale 输入 `src1` |
 
-ACT 的 `[0]` 选择数值参数来源。编码 0 表示幂指数模式，`function` 为 0、1、2、3 时分别选择 Sigmoid、Tanh、GELU、SiLU；`clip_profile` 为 0、1、2、3 时分别把输入限制到 `[-16,16]`、`[-8,8]`、`[-4,4]`、`[-2,2]`。编码 1 表示数值参数模式，函数编码移至 `[2:1]`；源与目标必须使用相同 INT8 或 INT16 数据格式，`aux` 必须为 0，`qparams` 必须指向一个 64-byte 对齐且完全落在 L1BUF 内的激活数值参数记录。
+ACT 的 `[0]` 选择数值参数来源。编码 0 表示幂指数模式，`function` 为 0、1、2、3 时分别选择 Sigmoid、Tanh、GELU、SiLU；`clip_profile` 为 0、1、2、3 时分别把输入限制到 `[-16,16]`、`[-8,8]`、`[-4,4]`、`[-2,2]`。编码 1 表示数值参数模式，函数编码移至 `[2:1]`；源与目标必须使用相同 INT8 或 INT16 数据格式，`aux` 必须为 0，`qparams` 必须指向一个 64-byte 对齐且完全落在 L1BUF 内的激活数值参数记录。64-byte 对齐使 `qparams_lref[1:0]` 恒为 0；`qparams_lref[0]` 对应的 payload bit 3 复用为 `cached_stream`，bit 4 对应 `qparams_lref[1]` 并仍须为 0。`cached_stream=1` 只允许 `function=SiLU`、INT8 输入输出和 RNE；展开后的 descriptor 以内部 function 26 表示该别名。编译器对同一 QLT1 参数记录先发一条普通 SiLU tile 建立 256 项查找表，再对后续 tile 设置该位。缓存地址不匹配时执行兼容 SiLU 路径，不能复用其他层或其他参数记录的表。
 
 SOFTMAX 的 `[0]` 选择数值参数来源。编码 0 表示幂指数模式；`mask_mode` 为 0、1、2、3 时分别表示无 mask、boolean mask、causal mask、每行有效长度。causal 模式不开放给公开指令，编码 2 返回 `BAD_DESC`。boolean mask 的 `aux` 指向同形状 INT8 数据；每行有效长度模式的 `aux` 指向每行一个 INT32 长度值。编码 1 表示数值参数模式，源与目标必须使用相同 INT8 或 INT16 数据格式，`aux` 必须为 0，且不得同时选择 mask；`qparams` 必须指向一个 64-byte 对齐且完全落在 L1BUF 内的 Softmax 数值参数记录。64-byte 对齐使 `qparams_lref[1:0]` 恒为 0，因此这两位不进入 payload，空出的位用于 `slice_role`。
 
@@ -1367,6 +1404,8 @@ STAT 的 `stat_mode` 为 0、1、2 时分别计算 SUM、MAX、SUMSQ，编码 3 
 `COMPLEX_FP32_MAC` 的普通形式允许 INT32 raw binary32 或 INT16 raw binary16，分别通过两个 mixed FMA 单元执行 `dst=fma(src0,src1,dst)`，只在末端进行一次最近偶数舍入。FP16 行步长为 `ceil(length/8)×16` byte，尾部按 lane 屏蔽。旧的 FP32 扩展形式保持兼容：`src0_i32=1` 时把 Matrix signed INT32 累加值转换为 binary32；`row_scale_enable=1` 时增加逐行 activation scale；`src1_feature_broadcast=1` 时广播单行 weight scale。扩展形式计算 `fma(fma(src0,src1,0),src2,dst)`，两个 FMA 边界分别舍入；这些扩展标志和 `FP32_REDUCE_MAC` 不允许与 INT16 模式组合。所有地址、scale 和初值仍由模型编译阶段确定，CPU 不生成浮点中间值。
 
 `COMPLEX_FP32_REDUCE_MAC` 复用上述 INT32→FP32、两 lane FP32 乘法和两 lane FP32 加法流水。第 `r` 个源行执行 `dst[j] = FP32_ADD(FP32_MUL(fp32(src0[r,j]), src1[r,j]), dst[j])`，所有行使用同一目标行。`src0_i32` 固定为 1，禁止 `src1` 广播、逐行 activation scale、分片状态和量化参数。部分和、scale 与目标的行步长固定为 `max(ceil(length/2) × 8, 64)` byte，以直接匹配 Matrix 的 16-lane、64-byte Q4_0 记录；目标区域只有一行。硬件在开始下一源行前排空当前行的读、算、写请求，保证目标读写依赖精确。单条指令最多处理 32 行，因此 K=4096 的 128 个 Q4_0 block 使用 4 条归约命令，而非 128 条逐块 `FP32_MAC`。跨命令目标地址保持不变，命令与地址均由编译器静态生成。
+
+`COMPLEX_FP32_MUL_SCALE` 与扩展 `COMPLEX_FP32_MAC` 使用相同的 INT32→FP32、feature-scale 广播、row-scale 和两 lane 流水，但在命令接收时把目的输入标记为已经到达且数值固定为 `+0.0`。因此每个双 lane 结果只需要读取 `src0`、feature scale 和 row scale，不产生旧目的读取。该操作只接受 `src0_i32=1`、`row_scale_enable=1`、`src1_feature_broadcast=1` 的 FP32 扩展合同；编译器仅为无 bias Linear 选择它，有 bias Linear 继续使用 `COMPLEX_FP32_MAC`。
 
 CME 的流式操作必须把 L1 请求、算术和结果写回解耦，并在下游反压时保持数据与地址标签。单个 64-bit L1 客户端执行双输入逐元素操作时，每个有效双 lane 结果至少需要两拍读和一拍写，因此长期输出上限由 `2 read + 1 write` 的物理流量决定；FP32_MAC 还需读取旧目标，每个双 lane 结果需要 `3 read + 1 write`，长期上限为每四拍两个元素。FP32_SUM 只有一路输入，扫描阶段的目标是每拍接受一个 64-bit 读响应；归并和最终写回发生在扫描之后。实现验收使用必要请求数、请求跨度和计算流水空拍分别度量，不以算术核的局部 II 代替端到端吞吐。
 
@@ -1791,7 +1830,7 @@ CMD 中的 Event ID 为 8 bit，0～254有效，`8'hff` 表示不用。TS 接收
 3. 普通任务和 `EVENT_JOIN(join_mode=0)` 在两个有效等待事件都为 SUCCESS 后满足事件依赖条件；此时前序任务位图按位与结果为 0 才进入 READY，否则继续处于 WAIT_EVENT。任一有效等待事件为 ERROR 时以 `DEPENDENCY_FAILED` 结束；
 4. `EVENT_JOIN(join_mode=1)` 在任一等待事件为 SUCCESS 后满足事件依赖条件；此时前序任务位图按位与结果为 0 才进入 READY。两个有效等待事件都为 ERROR 时以 `DEPENDENCY_FAILED` 结束；一个失败而另一个仍为 PENDING 时继续等待；
 5. 通过接收检查的普通任务，其 `signal` 必须指向 FREE 表项，任务表提交时将其置为 PENDING并保存发信任务编号；接收检查失败的任务不修改 Event Table，即使其任务记录中的 `signal` 不是 `12'hfff` 也不例外；
-6. 普通任务形成完整终态记录后先置位 `notify`。带有效 signal、尚未发布并且不在发布暂存中的任务进入 Event 发布候选位图；`EVENT_REARM` 不进入该位图；
+6. 普通任务形成完整终态记录后先置位 `notify`。带有效 signal、尚未发布并且不在发布暂存中的任务进入 Event 发布候选位图；`EVENT_REARM` 和 `EVENT_REARM_RANGE` 不进入该位图；
 7. Event 发布选择与 Control、完成通知共用任务槽计数器。扫描轮开始时保存 Event 发布候选位图，之后每周期检查一个槽，并单独保存 `submit_seq` 最小的 Event 候选；
 8. 最后一个槽检查结束时，如果当前 Event 候选位图与本轮保存值不同，则本轮不产生 Event 选择脉冲，下一轮重新检查。如果位图未变，则再次检查获胜任务仍符合要求且 `submit_seq` 未变，检查通过后把任务表项编号写入 `event_publish_pending_slot_q`；
 9. `event_publish_pending_valid_q=1` 的周期，TS 根据该任务的 status 把 signal Event 写为 SUCCESS 或 ERROR，并置位对应的 `task_event_published_q`。同一周期若得到新的 Event 选择脉冲，可用新槽号继续保持发布暂存有效；
@@ -1799,6 +1838,7 @@ CMD 中的 Event ID 为 8 bit，0～254有效，`8'hff` 表示不用。TS 接收
 11. 每个普通任务的 signal Event 只写入一次。已经位于发布暂存中的任务不会再次成为候选，`task_event_published_q=1` 的任务也不会再次写入；
 12. `EVENT_REARM` 只接受已经终止且没有活动等待者的事件，把 generation 加 1 并把状态恢复为 FREE。该操作由 Control 处理逻辑直接修改 Event Table，不经过普通任务的发布暂存；
 13. 逐槽选择器只把 EVENT_REARM 候选的槽号和 `submit_seq` 保存到 Control 执行快照。下一周期复查通过后才修改 Event Table；该周期 `cfe_cmd_ready_o=0`，因此新命令不能在 generation 改变的同一时钟沿取得旧事件引用。已经位于命令接纳寄存级的有效命令若等待该事件，本次 EVENT_REARM 返回 `BAD_DESC`，事件保持原代次。修改成功后的下一周期恢复 CFE 接纳，新命令将读取新的 generation。
+14. `EVENT_REARM_RANGE` 只用于从 0 开始稠密分配的静态事件池。同步读端口连续读取 0～末 ID，窄响应流水逐项检查终态和活动等待者，共用写口逐项写回下一 generation；读写流水稳定后每周期回收一个事件。任一表项不满足条件时任务报错，Sequencer 屏障阻止后继命令观察部分更新后的池。
 
 TS 通过扫描非 FREE 且未终止的任务表项判断一个事件是否仍有活动等待者，不设置独立 waiter 计数器。
 
@@ -2426,7 +2466,7 @@ Matrix 和 Integer Vector 在物理结构中属于 矩阵向量执行单元。�
 
 执行路径的分工如下：
 
-- 专用 `DIRECT_GEMM` 进入直接矩阵控制通路。该操作接受 INT4、INT8 或 INT16 同类型输入，也接受 A=INT8/B=INT4 的 W4A8 与 A=INT8/B=Q6 的 W6A8；profile 0 写 INT32，非零 profile 启用 Matrix 内建仿射重量化，M/N 分别为 1 到 16；同类型 INT4 K 为 1 到 511，W4A8 K 为 1 到 4864，W6A8 K 为 1 到 2048，INT8/INT16 RTL K 为 1 到 16384。W6A8 固定用于 M=1 分块部分和。它可按 `compact_a` 选择紧凑或兼容 A 面板，并按 `accumulate_c` 选择从零开始或读入旧 C 后续算，不带 bias。该路径使用 16 个可重构物理 PE；每个 PE 含 16 个 4×4 基础乘法器，同类型 INT4、W4A8、W6A8、同类型 INT8/INT16 每拍分别完成 16/8/4/4/1 个乘积，并显式饱和为 INT32 后交给可选 Matrix epilogue。
+- 专用 `DIRECT_GEMM` 进入直接矩阵控制通路。该操作接受 W4A4、INT8 或 INT16 同类型输入，也接受 A=INT8/B=INT4 的 W4A8 与 A=INT8/B=Q6 的 W6A8；profile 0 写 INT32，非零 profile 启用 Matrix 内建仿射重量化，M/N 分别为 1 到 16；W4A4 K 为 1 到 511，W4A8 K 为 1 到 4864，W6A8 K 为 1 到 2048，INT8/INT16 RTL K 为 1 到 16384。W6A8 固定用于 M=1 分块部分和。它可按 `compact_a` 选择紧凑或兼容 A 面板，并按 `accumulate_c` 选择从零开始或读入旧 C 后续算，不带 bias。该路径使用 4 个可重构物理 PE；每个 PE 含 16 个 4×4 基础乘法器，W4A4、W4A8、W6A8、同类型 INT8/INT16 每拍分别完成 16/8/4/4/1 个乘积，并显式饱和为 INT32 后交给可选 Matrix epilogue。
 - 公开 `GEMM`、`BMM`、`GEMM_ZERO`、`GEMM_ACCUM`、`GEMM_ZERO_LOCAL` 与 `GEMM_ACCUM_HOLD` 进入 标量矩阵通路。Scalar 逐个输出元素推进，支持局部部分和、旧 C、bias、整数重缩放、ReLU 和多种输出格式。
 - Vector 的 ADD、SUB、MAX、MIN、比较、选择和 ReLU 使用轻量整数数据通路。Vector 的 MUL/FMA 进入独立 Vector Multiply Unit；Scalar Matrix 的乘法请求转换为共享 Matrix PE 阵列的单点 `array_uop`，与 Direct 任务互斥使用阵列。
 
@@ -2439,7 +2479,7 @@ Matrix 和 Integer Vector 在物理结构中属于 矩阵向量执行单元。�
 | 直接矩阵阵列通路| 直接阵列的控制器、操作数缓存、PE 阵列和结果写回接口 |
 | 直接矩阵阵列控制器| 已检查描述符的 A/B/C 地址流、A/B 装载、K 步发射和 C 写回 |
 | 直接矩阵阵列数据通路 | A/B 面板寄存器、16×16 PE 阵列和 INT32 饱和格式化 |
-| 共享矩阵 PE 阵列 | 256 个 PE；Direct K 步并行更新完整 16×16 输出块，Scalar `array_uop` 只启用一个 PE |
+| 共享矩阵 PE 阵列 | 4 个物理 PE、16 个逻辑结果 lane；Direct 以四个物理相位更新逻辑输出，Scalar `array_uop` 只启用一个逻辑位置 |
 | 标量矩阵通路| 通用 Matrix 控制器和局部部分和控制 |
 | 标量矩阵数据通路 | 标量 signed64 累加、局部部分和 RAM、整数重缩放和写数据格式化 |
 | Matrix `array_uop` 桥接 | 把 Scalar 单点操作数映射到共享 Matrix PE 的 `(row0,col0)` 并返回 signed32 乘积 |
@@ -2450,7 +2490,7 @@ Matrix 和 Integer Vector 在物理结构中属于 矩阵向量执行单元。�
 
 矩阵任务控制器检查操作码和 Direct Matrix Array 的 shape、数据格式及限制条件后，只向已选的一个子模块给出 `task_valid`。它保存原始 `command_id`，并在对应子模块与上游完成握手时返回该编号。Direct 分支的实际模块为 直接矩阵阵列通路；公开 Matrix 指令不经 Direct 分支。
 
-Matrix PE 不使用 Vector Multiply Unit。同类型 INT4 时，每个 PE 对 16 组 packed 4-bit 操作数形成 16 个乘积并分为四个 signed16 K 分组；W4A8 用两个 4×4 叶乘法器组合一个 8×4 乘积，每拍形成 8 个乘积并复用两条 signed32 累加 lane；W6A8 把 signed Q6 权重分为 unsigned low4 与 signed high2，复用四个叶乘法器组合一组 8×6 乘积，每拍形成 4 个乘积并沿用 INT8 的两条 signed32 累加 lane；同类型 INT8 时形成四个 8×8 乘积并分为两个 signed32 分组；INT16 时形成一个 16×16 乘积和一个 signed64 分组。完成全部 K 步后，分组先归一化求和，再加入独立的 signed48 旧 C seed 并饱和为 INT32。Direct 控制器在最后一个 K 步之后进入排空和输出准备状态，再读取结果并写回 C。
+Matrix PE 不使用 Vector Multiply Unit。W4A4 让 16 个 4×4 叶乘法器独立形成乘积并写入四条 signed16 K 累加 lane；W4A8 用两个叶乘法器组合一个 8×4 乘积，每拍形成 8 个乘积并复用两条 signed32 累加 lane；W6A8 把 signed Q6 权重分为 unsigned low4 与 signed high2，复用四个叶乘法器组合一组 8×6 乘积，每拍形成 4 个乘积并沿用 INT8 的两条 signed32 累加 lane；同类型 INT8 时形成四个 8×8 乘积并分为两个 signed32 分组；INT16 时形成一个 16×16 乘积和一个 signed64 分组。完成全部 K 步后，分组先归一化求和，再加入独立的 signed48 旧 C seed 并饱和为 INT32。W4A4 的 K≤511 合同保护 signed16 lane；更大 K 由编译器分段并使用 `accumulate_c`。W4A8 在 K=4864 时的最坏绝对和为 4,980,736，signed32 安全；INT16 的内部 K 累加为 signed64，但当前归一化及阵列输出接口仍为 signed48，超出 signed48 的合同需在后续接口扩展或 Matrix 末端直接重量化中解决。Direct 控制器在最后一个 K 步之后进入排空和输出准备状态，再读取结果并写回 C。
 
 Scalar Matrix 控制器用 `array_uop` 接口复用上述 Matrix PE，只有阵列未运行 Direct 任务时才能发射。Vector Multiply Unit 含一个独立的 packed 有符号乘法组，因此 Matrix `array_uop` 与 Vector 乘法请求可同拍被接收。Direct 与 Scalar Matrix 不会同时占用阵列。
 
@@ -2580,7 +2620,7 @@ A 为 INT32、编码 0，或者 A 与 B 使用不同数据格式时，任务返�
 
 | 任务类别 | 选择的执行部分 | 说明 |
 | --- | --- | --- |
-| `DIRECT_GEMM`，同类型 INT4/INT8/INT16、W4A8 或 W6A8 输入，INT32 或 Matrix profile 量化输出 | Direct Array | 由 16 个可重构物理 PE 完成；同类型 INT4、W4A8、W6A8、同类型 INT8/INT16 每步处理 16/8/4/4/1 个 K 元素；编译器默认使用紧凑 A；同类型 INT4 K 不超过 511，W4A8 K 不超过 4864，W6A8 K 不超过 2048；W6A8 固定 M=1 并按 16-K 输出部分和；非零 profile 使用 Matrix epilogue |
+| `DIRECT_GEMM`，W4A4、同类型 INT8/INT16、W4A8 或 W6A8 输入，INT32 或 Matrix profile 量化输出 | Direct Array | 由 4 个可重构物理 PE 分四相位覆盖逻辑阵列；W4A4、W4A8、W6A8、同类型 INT8/INT16 每步处理 16/8/4/4/1 个 K 元素；编译器默认使用紧凑 A；W4A4/W4A8/W6A8 K 分别不超过 511/4864/2048；W6A8 固定 M=1 并按 16-K 输出部分和；非零 profile 使用 Matrix epilogue |
 | `GEMM`、`BMM` 以及带 bias、部分和或整数后处理的 Matrix 指令 | Scalar Matrix | 通过共享阵列的单点 `array_uop` 逐元素计算并写回；当前只接受 INT8/INT16 |
 | `GEMM_ZERO`、`GEMM_ACCUM`、`GEMM_ZERO_LOCAL`、`GEMM_ACCUM_HOLD` | Scalar Matrix | 使用 Scalar Matrix 的部分和与写回流程 |
 | 描述符、地址或数据格式检查失败 | 不启动计算 | `matrix_done_valid_o` 返回对应错误状态 |
@@ -2589,7 +2629,7 @@ A 为 INT32、编码 0，或者 A 与 B 使用不同数据格式时，任务返�
 
 #### 11.2.2 共享 Matrix PE 阵列与独立 Vector 乘法单元
 
-共享 Matrix 阵列包含 16×16 个处理单元。每个 PE 有 16 个 4×4 基础乘法器，INT4、W4A8、W6A8、INT8、INT16 分别把它们组织为 16 个 4×4、8 个 8×4、4 个 8×6、4 个 8×8 或 1 个 16×16 乘积。W6A8 与 INT8 复用两个 signed32 累加 lane，不增加乘法器阵列。INT4 的四个 signed16、INT8/W6A8 的两个 signed32、INT16 的一个 signed64 分段累加状态复用同一 64-bit 物理寄存器；输出时归一化并加入独立的 signed48 C seed。完成全部 K 步后，结果格式化单元显式饱和到 INT32，再按两个输出列为一组写回 L1。Scalar 控制路径以行列掩码 `16'h0001` 发出单点 `array_uop`，从相同阵列取回 `(row0,col0)` 的结果。
+共享 Matrix 阵列保留 16-lane 逻辑接口，由 4 个物理 PE 分四相位执行。每个物理 PE 有 16 个 4×4 基础乘法器；W4A4 直接使用 16 个叶乘法器，W4A8、W6A8、INT8、INT16 分别把它们组织为 8 个 8×4、4 个 8×6、4 个 8×8 或 1 个 16×16 乘积。W4A4、W4A8/W6A8/INT8、INT16 分别复用四条 signed16、两条 signed32、一条 signed64 累加 lane；输出时归一化并加入独立的 signed48 C seed。完成全部 K 步后，结果格式化单元显式饱和到 INT32。M=1 量化输出把 16 列一次映射到已有 32-lane epilogue；非量化 INT32 紧凑 C 按 64-bit L1 接口写八个 beat。Scalar 控制路径以行列掩码 `16'h0001` 发出单点 `array_uop`，从相同阵列取回 `(row0,col0)` 的结果。
 
 面板读响应到达时，Direct 控制器在该周期无条件给出 `panel_rsp_ready=1`，并把响应写入下一组 A/B 操作数寄存器。PE 阵列在同一时钟沿使用前一组寄存器内容完成当前计算步，因此两个动作不会相互覆盖。L1BUF 看到响应已经被接收后，可以在同一时钟沿接受下一面板请求。`panel_rsp_ready` 不依赖 `panel_req_ready`，避免控制器与 L1BUF 的 ready 信号形成组合环路。L1BUF 按 A、B 两个读阶段生成完整响应；控制器在当前计算步结束后若未取得下一组响应，返回面板等待状态。请求暂停期间必须保持完整面板字段。
 
@@ -2888,7 +2928,7 @@ $$
 \qquad 0\le i<8,\;0\le c<16.
 $$
 
-每个 signed INT8 激活 $a$ 被分解为无符号低半字节 $a_l$ 与有符号高半字节 $a_h$，满足 $a=a_l+16a_h$。一个 W4A8 乘积复用两个 4×4 叶乘法器计算 $a_lw$ 和 $a_hw$，再把后一项左移 4 位相加；因此每个 PE 每拍完成 8 个 W4A8 MAC，16 个 PE 合计 128 MAC/cycle。K 或 N 尾部对应的字节、半字节全部填零。
+每个 signed INT8 激活 $a$ 被分解为无符号低半字节 $a_l$ 与有符号高半字节 $a_h$，满足 $a=a_l+16a_h$。一个 W4A8 乘积复用两个 4×4 叶乘法器计算 $a_lw$ 和 $a_hw$，再把后一项左移 4 位相加；因此每个 PE 每拍完成 8 个 W4A8 MAC，4 个物理 PE 合计 32 MAC/cycle。K 或 N 尾部对应的字节、半字节全部填零。
 
 对于 W6A8，命令头为 INT8 且 `b_q6=1`，令
 
@@ -2906,7 +2946,7 @@ $$
 \qquad 0\le i<4,\;0\le c<16.
 $$
 
-`Bbyte[7:6]` 是填充位，硬件只读取低 6 bit，并把 bit 5 作为符号位。令 $b_l=Bbyte[3:0]$、$b_h=\operatorname{signed}(Bbyte[5:4])$，则 $b=b_l+16b_h$。PE 同时把 INT8 激活分解为低/高半字节，用四个 4×4 叶乘法器组合一个 8×6 乘积，因此每个 PE 每拍完成 4 个 W6A8 MAC，16 个 PE 合计 64 MAC/cycle。控制器每四拍覆盖 16 个 K，随后把该原生 scale group 的 16-lane INT32 部分和写成一行 64B。
+`Bbyte[7:6]` 是填充位，硬件只读取低 6 bit，并把 bit 5 作为符号位。令 $b_l=Bbyte[3:0]$、$b_h=\operatorname{signed}(Bbyte[5:4])$，则 $b=b_l+16b_h$。PE 同时把 INT8 激活分解为低/高半字节，用四个 4×4 叶乘法器组合一个 8×6 乘积，因此每个 PE 每拍完成 4 个 W6A8 MAC，4 个物理 PE 合计 16 MAC/cycle。控制器每四拍覆盖 16 个 K，随后把该原生 scale group 的 16-lane INT32 部分和写成一行 64B。
 
 对于 INT8，令
 
@@ -2960,11 +3000,11 @@ $$
 
 word 的低、高 32 bit 分别为 $C[0,2p]$、$C[0,2p+1]$；八个 word 构成连续 64B，N 尾部对应的 lane 固定写 0。`accumulate_c=1` 时也通过普通 L1 端口读取同一八个 word，并装入 row 0 的累加 seed，不使用 1,024-bit 面板端口。
 
-同类型 INT4、W4A8、W6A8 和同类型 INT8 的 K 末组不足 16、8、4、4 个元素时，面板生成器把无效位置补零；紧凑 A 不存储无效 M 行，常量 B 则把 N 尾列补零。逻辑 K 超过单条命令上限时，普通 Direct 计划拆为多条命令：第一条设置 `accumulate_c=0`，后续命令设置 `accumulate_c=1` 并复用同一 C 区域。非首段起点根据 $S_A$ 调整，保证紧凑 A 与 B 的命令地址都保持 64B 对齐。W6A8 的 K 段在后继 `FP32_REDUCE_MAC` 中累计，不设置 Matrix `accumulate_c`。
+W4A8、W6A8 和同类型 INT8 的 K 末组不足 8、4、4 个元素时，面板生成器把无效位置补零；紧凑 A 不存储无效 M 行，常量 B 则把 N 尾列补零。逻辑 K 超过单条命令上限时，普通 Direct 计划拆为多条命令：第一条设置 `accumulate_c=0`，后续命令设置 `accumulate_c=1` 并复用同一 C 区域。非首段起点根据 $S_A$ 调整，保证紧凑 A 与 B 的命令地址都保持 64B 对齐。W6A8 的 K 段在后继 `FP32_REDUCE_MAC` 中累计，不设置 Matrix `accumulate_c`。
 
 模型编译器对所有符合 Direct 条件的前端模型启用紧凑 A，并按上述公式分配面板。常量 B 在模型编译和部署包导出阶段完成补零、K-group-major 排列和 N tile 重排，目标 Runtime 直接搬运已经排好的连续权重区间。普通外部输入仍由 Runtime 从行主序转换到紧凑 A；自然 packed INT4 的 `M=1` 行在存储字节数与紧凑 A 一致时可直接别名，不执行转换。此类计划同时启用紧凑 C：W4A8 最终结果由 Matrix `MQR1`/`MQR2` epilogue 原地重量化并直接 packed 写回；profile 0 的 INT32 中间结果可由 NPU DMA 复制逻辑 `4N` byte 到连续目的张量。两种方式均不生成 Runtime 的 Direct 面板记录，也不执行 CPU C 还原。其他 M 或布局仍采用兼容 1024B C 面板。
 
-Direct 路径适用于静态二维 `MatMul` 或 `Linear`：B 为编译期常量，C 为 INT32 输出；输入可为同类型 INT4/INT8/INT16、W4A8 或 W6A8，每条普通命令的 M、N 为 1～16，同类型 INT4 K 为 1～511，W4A8 K 为 1～4864，W6A8 K 为 1～2048，且 `output_shift=0`。W6A8 固定为 M=1，并由后继 Complex 归约得到 FP32 逻辑输出。逻辑 M、N 大于 16 时按输出 tile 生成多条命令；逻辑 K 超过单段上限时按量化格式选择 Matrix 续算或 Complex 浮点累加。编译器必须将常量 B 保存为 Direct 面板格式，并为紧凑 A、部分和与输出面板分配工作区。当前普通 Scalar Matrix 路径不接受 INT4 或混合输入。
+Direct 路径适用于静态二维 `MatMul` 或 `Linear`：B 为编译期常量，C 为 INT32 或 Matrix profile 量化输出；输入可为 W4A4、同类型 INT8/INT16、W4A8 或 W6A8，每条普通命令的 M、N 为 1～16，W4A4 K 为 1～511，W4A8 K 为 1～4864，W6A8 K 为 1～2048，且 `output_shift=0`。W6A8 固定为 M=1，并由后继 Complex 归约得到 FP32 逻辑输出。逻辑 M、N 大于 16 时按输出 tile 生成多条命令；逻辑 K 超过单段上限时按量化格式选择 Matrix 续算或 Complex 浮点累加。编译器必须将常量 B 保存为 Direct 面板格式，并为紧凑 A、部分和与输出面板分配工作区。当前普通 Scalar Matrix 路径不接受 INT4 或混合输入。
 
 ### 11.6 四条 Matrix 指令的计算公式
 
@@ -3329,7 +3369,7 @@ Direct Matrix Array 控制器的状态及功能如下：
 | `ST_PARAM_REQ0`～`ST_PARAM_WAIT1` | profile 非零时读取参数记录。MQR1 顺序读取两个 128-byte panel；MQR2 用第一个 128-byte panel 取得全部 16 个 entry 并直接进入检查。请求或响应错误保存参数地址并结束。 |
 | `ST_PARAM_CHECK` | 校验 header、entry、dtype 范围、K-group 和保留位；通过后才进入 A 缓存或计算准备。 |
 | `ST_TILE_SETUP` | 清零 16×16 PE 局部累加器并复位 K 组读写游标。`accumulate_c=0` 时在同一周期发出第一个 A/B 面板读；`accumulate_c=1` 时发出第一个 C 列对读。 |
-| `ST_ACCUM_LOAD` | 连续读取 C 的其余七个列对，并把八个列对装入 256 个 PE 的局部累加器。 |
+| `ST_ACCUM_LOAD` | 连续读取 C 的其余七个列对，并把八个列对装入 4 个物理 PE 所保存的全部逻辑输出累加上下文。 |
 | `ST_PANEL_PRIME` | C 载入完成后发出第一个 A/B 面板读。 |
 | `ST_PANEL_WAIT` | 等待首组或后续一组面板响应；响应正确时把面板送入操作数寄存器并进入计算。 |
 | `ST_COMPUTE` | 将已保存的一个 K 组发射到 PE 阵列，并接收下一组面板。未到最后一组且下一响应尚未到达时返回 `ST_PANEL_WAIT`，避免重复计算旧面板。 |
@@ -3393,7 +3433,7 @@ Direct Matrix Array 的主要状态次序为：
 以 INT8 的一个 (16\times16\) 输出 tile 为例，处理次序如下：
 
 1. 矩阵任务控制器把已经通过 Inline Decode 检查的 `DIRECT_GEMM` 交给 Direct Matrix Array。Direct 控制器锁存任务字段，不重复比较整条 Task Context。
-2. `ST_TILE_SETUP` 清零 256 个 PE 的局部累加器，并保存 A、B、C 面板基址。若 `accumulate_c=1`，控制器通过 `ST_ACCUM_LOAD` 连续读取八个 C 列对并装入 PE；兼容 C 使用面板端口，`compact_c=1` 使用普通 64-bit L1 端口。随后由 `ST_PANEL_PRIME` 发出第一个 A/B 面板读。若 `accumulate_c=0`，`ST_TILE_SETUP` 直接发出第一个 A/B 面板读。
+2. `ST_TILE_SETUP` 清零 4 个物理 PE 中覆盖 16×16 逻辑输出的累加上下文，并保存 A、B、C 面板基址。若 `accumulate_c=1`，控制器通过 `ST_ACCUM_LOAD` 连续读取八个 C 列对并装入 PE；兼容 C 使用面板端口，`compact_c=1` 使用普通 64-bit L1 端口。随后由 `ST_PANEL_PRIME` 发出第一个 A/B 面板读。若 `accumulate_c=0`，`ST_TILE_SETUP` 直接发出第一个 A/B 面板读。
 3. A word 使用 16 个 bank 的 port0；B word使用相应 bank 的 port1。
 4. 第一个响应到达后，`ST_PANEL_WAIT` 把面板写入寄存器阵列。`ST_COMPUTE` 用该面板发出第一个 K=4 计算步。
 5. 后续每个计算周期，PE 阵列使用已装入的面板进行一次 K=4 计算，同时控制器在接收下一面板响应时发起再下一面板请求。产品寄存器把乘法和局部累加分为相邻两拍；最后一组经过 `ST_COMPUTE_DRAIN` 排空。
@@ -4747,7 +4787,7 @@ LSC 只保存复位或上次 `FAULT_CLEAR` 之后的第一条错误。优先处�
 | Offset | 名称 | 属性 | 主要字段 |
 | ---: | --- | --- | --- |
 | `0x0000` | `NPU_VERSION` | RO | 主版本、次版本、硬件 build |
-| `0x0008` | `ISA_FEATURE` | RO | 固定读 `0x63`；支持 `DMA_GATHER_ND`、`DMA_SCATTER_ND`、`VROPE_I` 和 `SET_KV_WINDOW` |
+| `0x0008` | `ISA_FEATURE` | RO | 固定读 `0x7e7`；含外部描述符、MQR4、Dynamic A8 和 Program Context Guard |
 | `0x0010` | `BUS_CONFIG` | RO | `BUS_DATA_W=64`、地址宽度、AXI ID 位宽 |
 | `0x0018` | `L1_CONFIG` | RO | 容量、bank 数、读延迟 |
 | `0x0020` | `MATRIX_CONFIG` | RO | `MT`、`KT`、`NT`、可接受的整数格式 |
@@ -4785,6 +4825,7 @@ LSC 只保存复位或上次 `FAULT_CLEAR` 之后的第一条错误。优先处�
 | `0x0318` | `PROGRAM_STATUS` | RO | busy、done、error 和首个程序错误 status |
 | `0x0320` | `PROGRAM_SUBMITTED` | RO | 已被 CFE 接受的命令数 |
 | `0x0328` | `PROGRAM_COMPLETED` | RO | 已完成并由 sequencer ACK 的任务数 |
+| `0x0330` | `PROGRAM_CONTEXT` | RW idle-only | `[31:0]` 为绝对 position，`[63:32]` 为有效上下文 token 数；有效长度为 1～262144，且 position 不小于 `valid_tokens-1` |
 
 `idle-only` 寄存器在命令入口、CFE、TS、执行单元、L1BUF 或 MIF 忙时写入必须返回 `SLVERR`，原值保持不变。检查该属性时不计入正在处理本次寄存器访问的 AXI Slave 事务，否则每次配置写入都会被自身造成的 `s_axi_idle_i=0` 拒绝。用于复位、断电和状态查询的 `core_idle_o` 仍包含 `s_axi_idle_i`，必须等 AXI Slave 的外部读写事务以及 B/R response 处理完毕后才能置 1；命令响应 FIFO 是否为空要由软件另外确认。
 复位后 `M_AXI_ADDR_BASE=0`，`M_AXI_ADDR_LIMIT=0x00FF_FFFF_FFF8`，对应 40-bit 物理地址空间中最后一个 8B 对齐的 beat 起始地址。软件可在启动 NPU 前缩小该允许访问范围。
@@ -4799,7 +4840,7 @@ L1BUF、MIF 和 program sequencer 全部空闲时接受。LSC 在产生启动脉
 
 `PROGRAM_COMMAND_COUNT` 是 32-bit 数量。cmd128 中的 10-bit command ID 可在旧任务
 完成并 ACK 后回绕；Sequencer 保证同一时刻最多只有 `MAX_OUTSTANDING` 个 ID 在途。
-静态程序中的 `EVENT_REARM` 和 `SET_WEIGHT_WINDOW` 自动形成全窗口屏障，屏障命令
+静态程序中的 `EVENT_REARM`、`SET_WEIGHT_WINDOW` 和 `SET_KV_WINDOW` 自动形成全窗口屏障，屏障命令
 前后的任务不会同时驻留 TaskScheduler。
 
 `NPU_VERSION` 位域固定如下：
@@ -4814,7 +4855,9 @@ L1BUF、MIF 和 program sequencer 全部空闲时接受。LSC 在产生启动脉
 第 6 章生成对应的指令字段；指令没有独立的命令头版本字段。不接受的设备
 主版本必须在提交任务前由软件报错。
 
-`ISA_FEATURE` 固定读 `0x67`，表示 `DMA_GATHER_ND=1`、`VROPE_I=1`、`I2F_I=1`、`DMA_SCATTER_ND=1`、`SET_KV_WINDOW=1`。其余可选功能位保持 0：
+`ISA_FEATURE` 固定读 `0x7e7`，表示 `DMA_GATHER_ND=1`、`VROPE_I=1`、
+`I2F_I=1`、`DMA_SCATTER_ND=1`、`SET_KV_WINDOW=1`、256-byte 外部描述符、
+MQR4 v2、Dynamic A8 和 Program Context Guard 均可用。其余可选功能位保持 0：
 
 | Bit | 名称 | 为 1 时的能力 |
 | ---: | --- | --- |
@@ -4825,7 +4868,11 @@ L1BUF、MIF 和 program sequencer 全部空闲时接受。LSC 在产生启动脉
 | 4 | `DESCRIPTOR_CRC` | 接受外部描述符 CRC 校验；当前为 0 |
 | 5 | `DMA_SCATTER_ND` | 接受 DMA opcode `0x29` |
 | 6 | `SET_KV_WINDOW` | 接受 Control opcode `0x06` 和软件命令字段 46 |
-| 63:7 | `RESERVED` | 固定读 0 |
+| 7 | `EXTERNAL_DESC_256` | 支持 256-byte 外部描述符 |
+| 8 | `MQR4_V2` | 支持 Matrix MQR4 v2/v3 描述符 |
+| 9 | `DYNAMIC_A8` | 支持 per-token Dynamic A8 描述符 |
+| 10 | `PROGRAM_CONTEXT_GUARD` | 支持 `PROGRAM_CONTEXT` 和 Sequencer 字段 53 |
+| 63:11 | `RESERVED` | 固定读 0 |
 
 软件可以在 `VROPE_I=1` 时发射 `COMPLEX_ROPE`。功能位为 0 的保留 opcode 返回 `ILLEGAL_OPCODE`。不得用未说明的低 16 bit 全 1 值代替功能表。指令没有外部任务参数 CRC 开关。
 
@@ -4855,7 +4902,7 @@ L1BUF、MIF 和 program sequencer 全部空闲时接受。LSC 在产生启动脉
 | 7:0 | `MT` | 8 | M 方向 tile 大小 |
 | 15:8 | `KT` | 16 | K 方向 tile 大小 |
 | 23:16 | `NT` | 8 | N 方向 tile 大小 |
-| 27:24 | `DTYPE_MASK` | `0b1011` | bit 0、1、3 分别表示 Matrix 支持 INT4、INT8、INT16 输入；bit 2 的 INT32 输入未开启。INT4 仅适用于 `DIRECT_GEMM` |
+| 27:24 | `DTYPE_MASK` | `0b1011` | bit 0、1、3 分别表示 Matrix Direct 的 A 输入支持 INT4、INT8、INT16；INT4 只对 Direct W4A4 开放，普通 Scalar Matrix 仍拒绝；bit 2 的 INT32 输入未开启 |
 | 63:28 | `RESERVED` | 0 | 固定读 0 |
 
 `VECTOR_CONFIG` 位域固定如下：
@@ -5519,6 +5566,28 @@ FP32 scale、$\epsilon$ 和函数系数是 CME 的只读参数，不是模型张
 - DMA 可以搬运参数区的原始字节，但不得把 FP32 选作模型张量 dtype。
 
 DMA 搬运 FP32 参数表时使用“raw 32-bit copy”模式，数据通路按 INT32 宽度原样复制位模式，不执行整数算术或 scale 处理。
+
+量化参数按“LSC 定义窗口、L1BUF 保存记录、指令选择记录”三级传递。LSC 只保存
+`PARAM_L1_BASE`、`PARAM_L1_LIMIT` 和 `PARAM_LOCK`，不得为每层或每通道展开 scale、zero
+point 寄存器。Matrix 的 MQR1/MQR2/MQR3 分别以 192/128/64-byte 记录保存 16 个输出 lane
+所需的 multiplier、shift、weight zero point 和输出格式；编译器把静态记录放入 DDR，DMA
+在使用前预取到参数窗口，`DIRECT_GEMM.matrix_requant_profile` 只传 10-bit slot。需要在相邻
+token 或 tile 间更新大量参数时，软件使用两个或多个 L1 profile slot 做 ping-pong，并以 Event
+保证“DMA 写完后消费、消费结束后覆盖”，不通过 MMIO 逐项改写 LSC。
+
+当前 RTL 的 Matrix profile 支持静态 per-output-channel 重量化，但没有实现任意 per-channel
+activation scale 的在线标定。CPU 量化参考中的 decode per-token A8 是量化方案验证能力，不得
+解释为现有硬件 ABI 已经支持。后续硬件化应由 Norm/激活量化流水对当前 row 求最大值并产生
+一个 row scale，通过执行单元内部旁路或 L1BUF 小型动态 profile 交给 Matrix；LSC 至多增加
+动态 profile 环形区的基址、容量和生产/消费索引。M=1 时为每个输入元素单独生成 scale 会退化
+成逐乘积反缩放，禁止把这种所谓“动态 per-channel A8”作为高吞吐 GEMM 路径。
+
+W4A8 的规划合同采用 W4 group-128 与 A8 per-token dynamic。一个 token row 共享激活 scale，
+因此 Matrix 应先按 W4 group 的静态 multiplier/shift 对未舍入部分和做宽定点累加，再于最后
+一个 group 后应用一次 row activation scale、bias、输出归一化和最近偶数舍入。输出动态范围
+优先采用 row absmax 与 LZC 可生成的 2 的幂 INT16 scale。该合同已在 CPU golden 中通过短程
+事实门禁，但当前 RTL、公开指令编码和 CModel 尚未实现；在 ABI 分配前不得由编译器发射。
+宽累加器暂按 72 bit 候选上界开展范围统计，最终宽度由真实模型 profile 的极值证明确定。
 
 `PARAM_L1_BASE`、`PARAM_L1_LIMIT` 和 `PARAM_LOCK` 只保存参数区配置，不参与执行单元或 L1BUF 的写检查。软件应按以下方式避免参数被覆盖：
 

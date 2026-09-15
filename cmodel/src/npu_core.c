@@ -213,6 +213,9 @@ void npu_model_reset(npu_model_t *model)
     }
     model->internal_fault_capture = (void *)0;
     model->internal_bus_trace = (void *)0;
+    model->mqr4_validation_cache_enabled = 0u;
+    model->mqr4_validation_cache_valid = 0u;
+    model->mqr4_continue_cache_valid = 0u;
     model->cycle = 0u;
     model->next_submit_seq = 0u;
     model->weight_window = 0u;
@@ -308,7 +311,8 @@ static void npu_resolve_inline_event_generations(
 {
     uint32_t index;
 
-    if (request->cmd.inline_format == 0u) {
+    if (request->cmd.compact_format == 0u &&
+        request->cmd.inline_format == 0u) {
         return;
     }
     for (index = 0u; index < 2u; index++) {
@@ -340,13 +344,19 @@ static void npu_resolve_inline_event_generations(
         request->desc.control.target.generation =
             (uint8_t)((request->cmd.signal_event.generation + 1u) &
                       0x0fu);
+    } else if (request->cmd.engine == NPU_ENGINE_CONTROL &&
+               request->cmd.opcode == NPU_CTRL_EVENT_REARM_RANGE) {
+        request->desc.control.event0.id = 0u;
+        request->desc.control.event0.generation = 0u;
+        request->desc.control.target = request->cmd.signal_event;
     }
 }
 
 static int npu_opcode_valid(npu_engine_t engine, uint8_t opcode)
 {
     if (engine == NPU_ENGINE_CONTROL) {
-        return opcode <= NPU_CTRL_SET_KV_WINDOW;
+        return opcode <= NPU_CTRL_SET_KV_WINDOW ||
+               opcode == NPU_CTRL_EVENT_REARM_RANGE;
     }
     if (engine == NPU_ENGINE_DMA) {
         return (opcode >= NPU_DMA_COPY_1D &&
@@ -357,7 +367,8 @@ static int npu_opcode_valid(npu_engine_t engine, uint8_t opcode)
     if (engine == NPU_ENGINE_MATRIX) {
         return (opcode >= NPU_MATRIX_GEMM &&
                 opcode <= NPU_MATRIX_GEMM_ACCUM_HOLD) ||
-               opcode == NPU_MATRIX_DIRECT_GEMM;
+               opcode == NPU_MATRIX_DIRECT_GEMM ||
+               opcode == NPU_MATRIX_MQR4_GEMM;
     }
     if (engine == NPU_ENGINE_VECTOR) {
         return opcode >= NPU_VECTOR_ADD &&
@@ -376,10 +387,13 @@ static int npu_opcode_valid(npu_engine_t engine, uint8_t opcode)
                opcode == NPU_COMPLEX_FP32_ADD ||
                opcode == NPU_COMPLEX_FP32_SUM ||
                opcode == NPU_COMPLEX_FP32_MAC ||
+               opcode == NPU_COMPLEX_FP32_MUL_SCALE ||
                opcode == NPU_COMPLEX_FP32_REQUANTIZE ||
                opcode == NPU_COMPLEX_ARGMAX ||
                opcode == NPU_COMPLEX_FP32_REDUCE_MAC ||
-               opcode == NPU_COMPLEX_MIXED_FMA;
+               opcode == NPU_COMPLEX_MIXED_FMA ||
+               opcode == NPU_COMPLEX_ONLINE_SOFTMAX_PV ||
+               opcode == NPU_COMPLEX_DYNAMIC_A8;
     }
     return 0;
 }
@@ -428,6 +442,16 @@ static int npu_control_request_valid(
                desc->join_mode == 0u &&
                desc->engine_mask == 0u;
     }
+    if (cmd->opcode == NPU_CTRL_EVENT_REARM_RANGE) {
+        return cmd->inline_format != 0u &&
+               npu_event_is_none(cmd->wait_event[0]) &&
+               npu_event_is_none(cmd->wait_event[1]) &&
+               !npu_event_is_none(cmd->signal_event) &&
+               npu_event_equal(desc->target, cmd->signal_event) &&
+               desc->target.id < NPU_EVENT_NUM &&
+               desc->join_mode == 0u &&
+               desc->engine_mask == 0u;
+    }
     if (cmd->opcode == NPU_CTRL_EVENT_JOIN) {
         return desc->join_mode <= 2u &&
                desc->engine_mask == 0u &&
@@ -449,7 +473,8 @@ static int npu_control_request_valid(
                npu_event_is_none(cmd->signal_event) &&
                desc->join_mode == 0u &&
                desc->engine_mask == 0u &&
-               desc->address_window <= 15u;
+               (cmd->opcode == NPU_CTRL_SET_KV_WINDOW ||
+                desc->address_window <= 15u);
     }
     return 0;
 }
@@ -566,6 +591,7 @@ npu_status_t npu_cmd_decode(uint64_t low_beat,
     cmd->inline_payload_lo = 0u;
     cmd->inline_payload_hi = 0u;
     cmd->inline_format = 0u;
+    cmd->compact_format = 1u;
     cmd->inline_dtype = NPU_DTYPE_RESERVED;
 
     opcode_field =
@@ -805,6 +831,22 @@ static npu_status_t npu_submit_event_check(const npu_model_t *model,
         }
         return NPU_STATUS_SUCCESS;
     }
+    if (cmd->inline_format != 0u &&
+        cmd->engine == NPU_ENGINE_CONTROL &&
+        cmd->opcode == NPU_CTRL_EVENT_REARM_RANGE) {
+        if (npu_event_is_none(event) ||
+            !npu_event_ref_valid(event)) {
+            return NPU_STATUS_BAD_DESC;
+        }
+        for (index = 0u; index <= event.id; index++) {
+            if ((model->events[index].state != NPU_EVENT_SUCCESS &&
+                 model->events[index].state != NPU_EVENT_FAILED) ||
+                model->events[index].waiter_count != 0u) {
+                return NPU_STATUS_BAD_DESC;
+            }
+        }
+        return NPU_STATUS_SUCCESS;
+    }
     if (!npu_event_is_none(event)) {
         if (!npu_event_ref_valid(event) ||
             model->events[event.id].state != NPU_EVENT_FREE ||
@@ -835,17 +877,20 @@ npu_status_t npu_model_submit(npu_model_t *model,
         request == (const npu_task_request_t *)0) {
         return NPU_STATUS_BAD_DESC;
     }
-    if (request->cmd.inline_format != 0u) {
+    if (request->cmd.compact_format != 0u ||
+        request->cmd.inline_format != 0u) {
         resolved_request = *request;
         npu_resolve_inline_event_generations(
             model, &resolved_request);
         request = &resolved_request;
     }
-    if ((request->cmd.inline_format == 0u &&
+    if ((request->cmd.compact_format == 0u &&
+         request->cmd.inline_format == 0u &&
          request->cmd.header_version != 1u) ||
         request->cmd.engine > NPU_ENGINE_COMPLEX ||
         request->cmd.command_id >
-            (request->cmd.inline_format != 0u
+            (request->cmd.compact_format != 0u ||
+             request->cmd.inline_format != 0u
                  ? 0x03ffu
                  : 0x0fffu) ||
         request->cmd.timeout_class >= NPU_TIMEOUT_CLASS_NUM ||
@@ -897,7 +942,8 @@ npu_status_t npu_model_submit(npu_model_t *model,
     }
     model->tasks[free_slot].remaining_cycles = 0u;
     model->tasks[free_slot].matrix_accum_cycles =
-        request->cmd.engine == NPU_ENGINE_MATRIX
+        request->cmd.engine == NPU_ENGINE_MATRIX &&
+                request->cmd.opcode != NPU_MATRIX_MQR4_GEMM
             ? npu_matrix_accum_timing(
                   model, request->cmd.opcode,
                   &request->desc.matrix)
@@ -945,7 +991,8 @@ npu_status_t npu_model_submit(npu_model_t *model,
     if (!npu_event_is_none(request->cmd.signal_event) &&
         !(request->cmd.inline_format != 0u &&
           request->cmd.engine == NPU_ENGINE_CONTROL &&
-          request->cmd.opcode == NPU_CTRL_EVENT_REARM)) {
+          (request->cmd.opcode == NPU_CTRL_EVENT_REARM ||
+           request->cmd.opcode == NPU_CTRL_EVENT_REARM_RANGE))) {
         npu_event_entry_t *signal =
             &model->events[request->cmd.signal_event.id];
         signal->state = NPU_EVENT_RESERVED;
@@ -1006,10 +1053,11 @@ static uint64_t npu_timing_mul_limit(uint64_t left,
  * but its DMA estimate still needs to preserve the transaction boundaries
  * that determine external-memory throughput.  In particular, an AXI burst
  * cannot cross a 4 KiB address boundary.  These helpers deliberately model
- * a serialized stream: every transaction pays one address-accept cycle and
- * the configured first-response latency before its data beats.  They are a
- * conservative scheduling estimate, not a replacement for the RTL
- * cycle-accurate MIF model.
+ * a streaming MIF contract.  The DMA DDR-to-L1 fast path keeps one following
+ * burst in flight (two ordered ARs on AXI ID zero), so an address-accept plus
+ * first-response wait is paid once per two-burst window, not once per burst.
+ * Other transfers remain serialized.  This remains a scheduling estimate,
+ * not a replacement for the RTL cycle-accurate MIF model.
  */
 #define NPU_DMA_TIMING_AXI_PAGE_BYTES UINT64_C(4096)
 #define NPU_DMA_TIMING_AXI_PAGE_BEATS \
@@ -1089,7 +1137,9 @@ static uint64_t npu_dma_timing_ddr_stream(
     uint64_t address,
     uint64_t bytes,
     uint16_t requested_beats,
-    uint16_t first_response_latency)
+    uint16_t first_response_latency,
+    uint8_t descriptor_outstanding,
+    uint8_t mif_outstanding)
 {
     uint64_t beats = npu_dma_timing_bus_beats(address, bytes);
     uint64_t transactions = npu_dma_timing_burst_count(
@@ -1097,10 +1147,25 @@ static uint64_t npu_dma_timing_ddr_stream(
     uint64_t transaction_overhead = npu_timing_add_limit(
         NPU_DMA_TIMING_AXI_ADDRESS_CYCLES,
         (uint64_t)first_response_latency);
+    uint64_t issue_windows = transactions;
+
+    /* The RTL keeps up to eight ordered ID-zero read bursts in flight. */
+    {
+        uint64_t outstanding = descriptor_outstanding;
+        if (outstanding > mif_outstanding) {
+            outstanding = mif_outstanding;
+        }
+        if (outstanding > 8u) {
+            outstanding = 8u;
+        }
+        if (outstanding != 0u) {
+            issue_windows = npu_ceil_div_u64(transactions, outstanding);
+        }
+    }
 
     return npu_timing_add_limit(
         beats,
-        npu_timing_mul_limit(transactions, transaction_overhead));
+        npu_timing_mul_limit(issue_windows, transaction_overhead));
 }
 
 static uint64_t npu_dma_timing_ddr_scalar_accesses(
@@ -1203,7 +1268,8 @@ static uint64_t npu_dma_timing(const npu_model_t *model,
                     opcode, desc, src_bytes)) {
                 uint64_t stream_cycles = npu_dma_timing_ddr_stream(
                     desc->src_addr, src_bytes, desc->burst_beats,
-                    model->config.ddr_read_latency);
+                    model->config.ddr_read_latency,
+                    desc->max_outstanding, model->config.mif_outstanding);
                 stream_read_cycles = stream_cycles;
                 cycles = npu_timing_add_limit(
                     cycles, stream_cycles);
@@ -1429,17 +1495,17 @@ static uint64_t npu_matrix_timing(const npu_model_t *model,
             spatial_contexts = npu_timing_mul_limit(
                 seed_row_groups, npu_ceil_div_u64(desc->n, 4u));
         }
-        /* Eight physical PEs issue the sixteen logical lanes in two phases. */
+        /* Four physical PEs issue the sixteen logical lanes in four phases. */
         physical_steps = npu_timing_mul_limit(
-            npu_timing_mul_limit(groups, spatial_contexts), 2u);
+            npu_timing_mul_limit(groups, spatial_contexts), 4u);
         per_tile = npu_timing_add_limit(physical_steps, 12u);
 
         if (desc->direct_accumulate_c != 0u) {
-            /* Every packed C pair is loaded across the same two PE phases. */
+            /* Every packed C pair is loaded across four PE phases. */
             seed_phases = npu_timing_mul_limit(
                 npu_timing_mul_limit(
                     npu_ceil_div_u64(desc->n, 2u), seed_row_groups),
-                2u);
+                4u);
             per_tile = npu_timing_add_limit(per_tile, seed_phases);
         }
         /* One Direct-controller terminal cycle and two path-select cycles. */
@@ -1517,12 +1583,148 @@ static uint64_t npu_vector_timing(const npu_model_t *model,
         2u);
 }
 
+static uint32_t npu_quant_stream_dtype_bytes(npu_dtype_t dtype)
+{
+    if (dtype == NPU_DTYPE_INT8) {
+        return 1u;
+    }
+    if (dtype == NPU_DTYPE_INT16) {
+        return 2u;
+    }
+    if (dtype == NPU_DTYPE_INT32) {
+        return 4u;
+    }
+    return 0u;
+}
+
+static int npu_quant_stream_l1_range(const npu_model_t *model,
+                                     uint64_t address,
+                                     uint64_t bytes)
+{
+    return address <= model->config.l1_bytes &&
+           bytes <= (uint64_t)model->config.l1_bytes - address;
+}
+
+static int npu_quant_stream_ranges_disjoint(uint64_t first_address,
+                                            uint64_t first_bytes,
+                                            uint64_t second_address,
+                                            uint64_t second_bytes)
+{
+    return first_address + first_bytes <= second_address ||
+           second_address + second_bytes <= first_address;
+}
+
+static int npu_complex_quant_stream_timing(
+    const npu_model_t *model,
+    const npu_complex_desc_t *desc,
+    uint64_t *cycles)
+{
+    uint32_t src0_bytes;
+    uint32_t src1_bytes;
+    uint32_t dst_bytes;
+    uint32_t block_elements;
+    uint64_t src0_size;
+    uint64_t src1_size;
+    uint64_t dst_size;
+    uint64_t blocks;
+    uint64_t cycles_per_block;
+    int binary;
+    int qadd;
+    int qmul;
+    int requant;
+
+    qadd = desc->function == NPU_FUNC_ADD_RESCALE &&
+           desc->quantized_add != 0u;
+    qmul = desc->function == NPU_FUNC_MUL_RESCALE &&
+           desc->quantized_mul != 0u;
+    requant = desc->function == NPU_FUNC_REQUANTIZE &&
+              desc->quantized_requant != 0u;
+    binary = qadd || qmul;
+    src0_bytes = npu_quant_stream_dtype_bytes(desc->src0.dtype);
+    src1_bytes = npu_quant_stream_dtype_bytes(desc->src1.dtype);
+    dst_bytes = npu_quant_stream_dtype_bytes(desc->dst.dtype);
+
+    if ((!binary && !requant) || desc->rows != 1u ||
+        desc->valid_length != desc->length || desc->length < 16u ||
+        desc->length > 256u ||
+        (desc->dst.dtype != NPU_DTYPE_INT8 &&
+         desc->dst.dtype != NPU_DTYPE_INT16) ||
+        (binary &&
+         (desc->src0.dtype != desc->src1.dtype ||
+          desc->src0.dtype != desc->dst.dtype ||
+          desc->src1_broadcast != NPU_BROADCAST_NONE)) ||
+        (requant && src0_bytes == 0u) ||
+        desc->round_mode != NPU_ROUND_NEAREST_EVEN ||
+        desc->overflow_mode != NPU_OVERFLOW_SATURATE ||
+        desc->scale_mode != NPU_SCALE_NONE) {
+        return 0;
+    }
+
+    block_elements = dst_bytes == 1u ? 8u : 4u;
+    if ((desc->length % block_elements) != 0u) {
+        return 0;
+    }
+    src0_size = (uint64_t)desc->length * src0_bytes;
+    src1_size = binary ? (uint64_t)desc->length * src1_bytes : 0u;
+    dst_size = (uint64_t)desc->length * dst_bytes;
+    if (desc->src0.space != NPU_SPACE_L1 ||
+        desc->dst.space != NPU_SPACE_L1 ||
+        (binary && desc->src1.space != NPU_SPACE_L1) ||
+        (desc->src0.addr & 7u) != 0u ||
+        (desc->dst.addr & 7u) != 0u ||
+        (binary && (desc->src1.addr & 7u) != 0u) ||
+        (desc->quant_params_addr & 63u) != 0u ||
+        desc->src0.row_stride_bytes != src0_size ||
+        desc->dst.row_stride_bytes != dst_size ||
+        desc->src0.elem_stride_bytes != src0_bytes ||
+        desc->dst.elem_stride_bytes != dst_bytes ||
+        desc->src0.batch_stride_bytes != 0u ||
+        desc->dst.batch_stride_bytes != 0u ||
+        (binary &&
+         (desc->src1.row_stride_bytes != src1_size ||
+          desc->src1.elem_stride_bytes != src1_bytes ||
+          desc->src1.batch_stride_bytes != 0u)) ||
+        (!binary &&
+         (desc->src1.addr != 0u || desc->src1.row_stride_bytes != 0u)) ||
+        !npu_quant_stream_l1_range(model, desc->src0.addr, src0_size) ||
+        !npu_quant_stream_l1_range(model, desc->dst.addr, dst_size) ||
+        !npu_quant_stream_l1_range(
+            model, desc->quant_params_addr, 64u) ||
+        (binary && !npu_quant_stream_l1_range(
+            model, desc->src1.addr, src1_size)) ||
+        (!npu_quant_stream_ranges_disjoint(
+             desc->dst.addr, dst_size, desc->src0.addr, src0_size) &&
+         !(requant && desc->dst.addr == desc->src0.addr &&
+           dst_size == src0_size)) ||
+        (binary && !npu_quant_stream_ranges_disjoint(
+            desc->dst.addr, dst_size, desc->src1.addr, src1_size))) {
+        return 0;
+    }
+
+    blocks = desc->length / block_elements;
+    if (qadd) {
+        cycles_per_block = 20u + (3u * block_elements + 1u) / 2u;
+    } else if (qmul) {
+        cycles_per_block = 12u + (block_elements + 1u) / 2u;
+    } else {
+        uint64_t source_beats = npu_ceil_div_u64(
+            (uint64_t)block_elements * src0_bytes, 8u);
+
+        cycles_per_block = (dst_bytes == 1u ? 12u : 10u) +
+                           2u * source_beats;
+    }
+    *cycles = npu_timing_add_limit(
+        npu_timing_mul_limit(blocks, cycles_per_block), 22u);
+    return 1;
+}
+
 static uint64_t npu_complex_timing(const npu_model_t *model,
                                    const npu_complex_desc_t *desc)
 {
     uint64_t elements;
     uint64_t groups;
     uint64_t function_latency;
+    uint64_t quant_stream_cycles;
     uint32_t passes;
 
     if (desc->rows == 0u) {
@@ -1533,6 +1735,134 @@ static uint64_t npu_complex_timing(const npu_model_t *model,
                 desc->rows - 1u, desc->length),
             desc->valid_length);
     }
+    if (desc->function == NPU_FUNC_MIXED_FMA) {
+        uint64_t blocks;
+        uint64_t cycles;
+
+        /*
+         * The mixed-FMA RTL owns one 64-bit L1 port and four resident
+         * stream slots.  An FP32 block carries two elements and transfers
+         * three input beats plus one output beat; an FP16 block carries
+         * eight elements in six input and two output beats.  The old CME
+         * estimate treated both modes as a four-lane one-cycle function,
+         * underestimating a 256-element task as 72 cycles instead of the
+         * measured 1,047/529 cycles.
+         *
+         * These equations are the reference no-stall task latencies of
+         * npu_complex_mixed_fma_stream.  Fixed input/output additionally
+         * traverse the shared FMA conversion phases and serial four-stage
+         * RNE/saturation pipe.  Keep partial fixed modes conservative until
+         * they acquire separate RTL sweep points.
+         */
+        if (desc->src0.dtype == NPU_DTYPE_INT32) {
+            blocks = npu_ceil_div_u64(elements, 2u);
+            if (desc->mixed_input_fixed != 0u ||
+                desc->mixed_output_fixed != 0u) {
+                cycles = npu_timing_add_limit(
+                    npu_ceil_div_u64(
+                        npu_timing_mul_limit(blocks, 45u), 2u),
+                    34u);
+                return cycles < 97u ? 97u : cycles;
+            }
+            cycles = npu_timing_add_limit(
+                npu_timing_mul_limit(blocks, 8u), 23u);
+            if ((elements & 1u) != 0u) {
+                cycles = npu_timing_add_limit(cycles, 2u);
+            }
+            return cycles;
+        }
+        if (desc->src0.dtype == NPU_DTYPE_INT16) {
+            blocks = npu_ceil_div_u64(elements, 8u);
+            if (desc->mixed_input_fixed != 0u ||
+                desc->mixed_output_fixed != 0u) {
+                cycles = npu_timing_add_limit(
+                    npu_timing_mul_limit(blocks, 22u), 87u);
+                return blocks == 1u
+                           ? npu_timing_add_limit(cycles, 2u)
+                           : cycles;
+            }
+            cycles = npu_timing_add_limit(
+                npu_timing_mul_limit(blocks, 16u), 17u);
+            if (blocks == 1u) {
+                cycles = npu_timing_add_limit(cycles, 10u);
+            } else if (blocks < 16u) {
+                cycles = npu_timing_add_limit(cycles, 2u);
+            }
+            return cycles;
+        }
+    }
+    if (desc->function == NPU_FUNC_RMS_A8) {
+        uint64_t source_beats = npu_ceil_div_u64(elements, 4u);
+
+        /*
+         * Measured no-stall latency of the pipelined RTL stream.  Ordered L1
+         * request tags overlap the two residual/gamma scans and packed
+         * writes; a registered four-lane product/quantization path sustains
+         * one group every response pair.  Setup, scalar metadata math and
+         * publication are represented by the fixed term.  This equation is
+         * exact for the K=8 and K=896 RTL regression points.
+         */
+        return npu_timing_add_limit(
+            npu_timing_mul_limit(source_beats, 9u), 1032u);
+    }
+    if (desc->function == NPU_FUNC_DYNAMIC_A8) {
+        uint64_t source_beats = npu_ceil_div_u64(
+            elements, desc->src0.dtype == NPU_DTYPE_INT8 ? 8u : 2u);
+        uint64_t output_beats = npu_ceil_div_u64(elements, 8u);
+
+        /* One 64-bit L1 request port serves both passes and packed writes.
+         * FP32 handles two inputs per source beat; the fixed-source mode
+         * handles eight INT8 inputs and scales all eight in parallel. */
+        return npu_timing_add_limit(
+            npu_timing_add_limit(
+                npu_timing_mul_limit(source_beats, 2u), output_beats),
+            npu_timing_add_limit(model->config.l1_read_latency, 12u));
+    }
+    /* Aligned compiler tiles use the packed Q31 stream.  Its exact 2-cycle
+     * L1 formulas are derived from the 128/256-element RTL sweep.  Irregular,
+     * broadcast, short, overlapping and strided descriptors retain the
+     * compatibility-controller estimate below. */
+    if (npu_complex_quant_stream_timing(
+            model, desc, &quant_stream_cycles)) {
+        return quant_stream_cycles;
+    }
+    /* Scalar compatibility-controller fallback. */
+    if (desc->function == NPU_FUNC_ADD_RESCALE) {
+        return npu_timing_add_limit(
+            npu_timing_mul_limit(elements, 26u), 110u);
+    }
+    if (desc->function == NPU_FUNC_MUL_RESCALE) {
+        return npu_timing_add_limit(
+            npu_timing_mul_limit(elements, 19u), 105u);
+    }
+    if (desc->function == NPU_FUNC_REQUANTIZE) {
+        return npu_timing_add_limit(
+            npu_timing_mul_limit(elements, 15u), 201u);
+    }
+    if (desc->function == NPU_FUNC_ARGMAX &&
+        desc->matrix_tiled_c_input != 0u &&
+        desc->src0.dtype == NPU_DTYPE_INT8 &&
+        desc->rows == 1u && desc->length <= 256u) {
+        uint64_t source_beats = npu_ceil_div_u64(desc->length, 8u);
+        uint64_t final_overhead =
+            desc->slice_role == NPU_COMPLEX_SLICE_REDUCE0_PARTIAL
+                ? 5u
+                : 8u;
+
+        /*
+         * The tiled-C stream reads the two populated 64-bit beats of every
+         * 16-column Matrix result tile and compares eight INT8 values per
+         * response.  RTL measures 18 cycles for a 40-column SINGLE command
+         * and 69 cycles for a 256-column PARTIAL command.  FINAL/SINGLE add
+         * the result write; PARTIAL retains the reduction in the stream.
+         */
+        return npu_timing_add_limit(
+            npu_timing_mul_limit(source_beats, 2u), final_overhead);
+    }
+    if (desc->function == NPU_FUNC_ARGMAX) {
+        return npu_timing_add_limit(
+            npu_timing_mul_limit(elements, 7u), 42u);
+    }
     groups = npu_ceil_div_u64(elements, model->config.cme_lanes);
     function_latency = 1u;
     passes = 1u;
@@ -1542,6 +1872,18 @@ static uint64_t npu_complex_timing(const npu_model_t *model,
         function_latency = 25u;
     } else if (desc->function == NPU_FUNC_SILU) {
         function_latency = 26u;
+    } else if (desc->function == NPU_FUNC_SILU_STREAM) {
+        /*
+         * The single L1 request port alternates one read and one write per
+         * eight cached-LUT outputs.  Each single-beat request traverses the
+         * registered request boundary and the request/response handshake;
+         * the fixed term covers route, launch and publication.  This gives
+         * 134 cycles for the 256-element RTL regression at the reference
+         * two-cycle L1 latency.
+         */
+        return npu_timing_add_limit(
+            npu_timing_mul_limit(npu_ceil_div_u64(elements, 8u), 4u),
+            npu_timing_add_limit(model->config.l1_read_latency, 4u));
     } else if (desc->function == NPU_FUNC_GELU) {
         function_latency = 31u;
     } else if (desc->function == NPU_FUNC_SOFTMAX) {
@@ -1551,8 +1893,6 @@ static uint64_t npu_complex_timing(const npu_model_t *model,
                desc->function == NPU_FUNC_RMSNORM) {
         function_latency = 19u;
         passes = 3u;
-    } else if (desc->function == NPU_FUNC_ADD_RESCALE) {
-        function_latency = 6u;
     }
     return npu_timing_add_limit(
         npu_timing_add_limit(
@@ -1567,6 +1907,13 @@ static uint64_t npu_complex_timing(const npu_model_t *model,
 uint64_t npu_estimate_task_cycles(const npu_model_t *model,
                                   const npu_task_request_t *request)
 {
+    /* Four scale lanes match the four physical Matrix PEs.  M24 is consumed
+     * by one shared 32x8 multiplier in three byte steps per 32-bit limb;
+     * combine/sign and controller launch/retire stages are included here. */
+    const uint64_t mqr4_narrow_scale_cycles = 9u;
+    const uint64_t mqr4_wide_scale_cycles = 10u;
+    const uint64_t mqr4_final_scale_cycles = 15u;
+    const uint64_t mqr4_scale_lanes = 4u;
     uint64_t descriptor_cycles;
     uint64_t engine_cycles;
 
@@ -1579,14 +1926,114 @@ uint64_t npu_estimate_task_cycles(const npu_model_t *model,
             ? 0u
             : npu_task_desc_beats(request->cmd.engine) + 3u;
     if (request->cmd.engine == NPU_ENGINE_CONTROL) {
-        engine_cycles = 1u;
+        engine_cycles =
+            request->cmd.opcode == NPU_CTRL_EVENT_REARM_RANGE
+                ? (uint64_t)request->desc.control.target.id + 2u
+                : 1u;
     } else if (request->cmd.engine == NPU_ENGINE_DMA) {
         engine_cycles = npu_dma_timing(model, request->cmd.opcode,
                                        &request->desc.dma,
                                        (npu_dma_timing_profile_t *)0);
     } else if (request->cmd.engine == NPU_ENGINE_MATRIX) {
-        engine_cycles = npu_matrix_timing(model, request->cmd.opcode,
-                                          &request->desc.matrix);
+        if (request->cmd.opcode == NPU_MATRIX_MQR4_GEMM) {
+            const npu_matrix_mqr4_desc_t *desc =
+                &request->desc.matrix_mqr4;
+            uint64_t group_count = npu_ceil_div_u64(
+                desc->k, NPU_MATRIX_MQR4_GROUP_SIZE);
+            uint64_t mac_issue = npu_timing_mul_limit(
+                npu_timing_mul_limit(
+                    npu_ceil_div_u64(desc->k, 8u),
+                    npu_ceil_div_u64(desc->n, 16u)),
+                4u);
+            uint64_t activation_phase = npu_timing_add_limit(
+                npu_timing_mul_limit(
+                    npu_ceil_div_u64(desc->k, 8u), 2u),
+                8u);
+            uint64_t scale_phase = npu_timing_mul_limit(
+                npu_ceil_div_u64(
+                    npu_timing_mul_limit(desc->n, group_count), 8u),
+                2u);
+            uint64_t output_phase = npu_timing_add_limit(
+                npu_timing_mul_limit(
+                    npu_ceil_div_u64(desc->n, 8u), 6u),
+                15u);
+
+            if (desc->descriptor_version ==
+                    NPU_MATRIX_MQR4_DESC_VERSION_TILED ||
+                desc->descriptor_version ==
+                    NPU_MATRIX_MQR4_DESC_VERSION_COMPACT_WIDE) {
+                uint64_t physical_columns = npu_ceil_div_u64(
+                    desc->tile_columns, 4u);
+
+                if (desc->phase == NPU_MATRIX_MQR4_PHASE_ACCUM) {
+                    uint64_t dot_per_group = npu_timing_mul_limit(
+                        npu_ceil_div_u64(NPU_MATRIX_MQR4_GROUP_SIZE, 8u),
+                        physical_columns);
+                    uint64_t scale_per_group = npu_timing_mul_limit(
+                        npu_ceil_div_u64(desc->tile_columns,
+                                         mqr4_scale_lanes),
+                        mqr4_narrow_scale_cycles);
+                    uint64_t steady_interval = dot_per_group > scale_per_group
+                        ? dot_per_group : scale_per_group;
+                    uint64_t pipeline_cycles = npu_timing_add_limit(
+                        dot_per_group, scale_per_group);
+                    if (group_count > 1u) {
+                        pipeline_cycles = npu_timing_add_limit(
+                            pipeline_cycles,
+                            npu_timing_mul_limit(
+                                group_count - 1u, steady_interval));
+                    }
+                    engine_cycles = npu_timing_add_limit(
+                        pipeline_cycles, 12u);
+                    if (desc->descriptor_version ==
+                            NPU_MATRIX_MQR4_DESC_VERSION_COMPACT_WIDE) {
+                        uint64_t saved_wide_cycles =
+                            npu_timing_mul_limit(desc->tile_columns, 3u);
+                        engine_cycles = engine_cycles > saved_wide_cycles
+                            ? engine_cycles - saved_wide_cycles : 1u;
+                    }
+                } else if (desc->phase == NPU_MATRIX_MQR4_PHASE_REDUCE) {
+                    engine_cycles = npu_timing_add_limit(
+                        npu_timing_add_limit(
+                            npu_ceil_div_u64(desc->total_tiles, 8u),
+                            mqr4_wide_scale_cycles),
+                        10u);
+                } else if (desc->phase == NPU_MATRIX_MQR4_PHASE_FINAL) {
+                    engine_cycles = npu_timing_add_limit(
+                        npu_timing_add_limit(
+                            npu_timing_mul_limit(
+                                npu_ceil_div_u64(desc->tile_columns,
+                                                 mqr4_scale_lanes),
+                                mqr4_final_scale_cycles),
+                            npu_timing_mul_limit(physical_columns, 6u)),
+                        9u);
+                    if (desc->descriptor_version ==
+                            NPU_MATRIX_MQR4_DESC_VERSION_COMPACT_WIDE) {
+                        uint64_t saved_wide_cycles =
+                            npu_timing_mul_limit(desc->tile_columns, 3u);
+                        engine_cycles = engine_cycles > saved_wide_cycles
+                            ? engine_cycles - saved_wide_cycles : 1u;
+                    }
+                } else {
+                    engine_cycles = 1u;
+                }
+            } else {
+            /*
+             * Match the four-PE Direct packed Matrix issue contract:
+             * sixteen logical columns are issued in four physical phases;
+             * W4A4/W4A8 consume sixteen/eight K activations per step.  Activation,
+             * profile-scale, wide-reduce and final-RNE controller work is
+             * charged separately.  DMA staging is accounted by explicit
+             * DMA commands and must not be folded into Matrix active time.
+             */
+            engine_cycles = npu_timing_add_limit(mac_issue,
+                npu_timing_add_limit(activation_phase,
+                    npu_timing_add_limit(scale_phase, output_phase)));
+            }
+        } else {
+            engine_cycles = npu_matrix_timing(
+                model, request->cmd.opcode, &request->desc.matrix);
+        }
     } else if (request->cmd.engine == NPU_ENGINE_VECTOR) {
         engine_cycles = npu_vector_timing(model, &request->desc.vector);
     } else if (request->cmd.engine == NPU_ENGINE_COMPLEX) {
@@ -1614,6 +2061,20 @@ static npu_status_t npu_control_execute(npu_model_t *model,
     if (opcode == NPU_CTRL_EVENT_REARM) {
         return npu_event_rearm(model, desc->target.id,
                                desc->target.generation);
+    }
+    if (opcode == NPU_CTRL_EVENT_REARM_RANGE) {
+        uint32_t event_id;
+
+        for (event_id = 0u; event_id <= desc->target.id; event_id++) {
+            uint8_t next_generation = (uint8_t)(
+                (model->events[event_id].generation + 1u) & 0x0fu);
+            npu_status_t status = npu_event_rearm(
+                model, (uint8_t)event_id, next_generation);
+            if (status != NPU_STATUS_SUCCESS) {
+                return status;
+            }
+        }
+        return NPU_STATUS_SUCCESS;
     }
     if (opcode == NPU_CTRL_EVENT_JOIN) {
         const npu_event_entry_t *event0 =
@@ -1682,9 +2143,23 @@ npu_status_t npu_execute_task(npu_model_t *model,
             slot->matrix_context < NPU_MATRIX_CONTEXT_COUNT
                 ? slot->matrix_context
                 : 0u;
-        status = npu_matrix_execute(model, opcode,
-                                    &slot->request.desc.matrix,
-                                    &progress);
+        if (opcode == NPU_MATRIX_MQR4_GEMM) {
+            npu_matrix_mqr4_trace_t trace;
+            status = (slot->request.desc.matrix_mqr4.descriptor_version ==
+                    NPU_MATRIX_MQR4_DESC_VERSION_TILED ||
+                slot->request.desc.matrix_mqr4.descriptor_version ==
+                    NPU_MATRIX_MQR4_DESC_VERSION_COMPACT_WIDE)
+                ? npu_matrix_mqr4_tiled_execute(
+                    model, &slot->request.desc.matrix_mqr4,
+                    &trace, &progress)
+                : npu_matrix_mqr4_wide_dynamic_execute(
+                    model, &slot->request.desc.matrix_mqr4,
+                    &trace, &progress);
+        } else {
+            status = npu_matrix_execute(model, opcode,
+                                        &slot->request.desc.matrix,
+                                        &progress);
+        }
     } else if (engine == NPU_ENGINE_VECTOR) {
         status = npu_vector_execute(model, opcode,
                                     &slot->request.desc.vector,
@@ -1854,7 +2329,8 @@ static void npu_task_finish(npu_model_t *model,
     if (!npu_event_is_none(signal) &&
         !(slot->request.cmd.inline_format != 0u &&
           slot->request.cmd.engine == NPU_ENGINE_CONTROL &&
-          slot->request.cmd.opcode == NPU_CTRL_EVENT_REARM)) {
+          (slot->request.cmd.opcode == NPU_CTRL_EVENT_REARM ||
+           slot->request.cmd.opcode == NPU_CTRL_EVENT_REARM_RANGE))) {
         (void)npu_event_signal(model, signal, status);
     }
     if (slot->request.cmd.engine == NPU_ENGINE_MATRIX) {
@@ -2011,9 +2487,9 @@ typedef struct {
 } npu_matrix_region_t;
 
 typedef struct {
-    npu_matrix_region_t reads[5];
+    npu_matrix_region_t reads[10];
     uint32_t read_count;
-    npu_matrix_region_t writes[1];
+    npu_matrix_region_t writes[5];
     uint32_t write_count;
 } npu_matrix_regions_t;
 
@@ -2168,6 +2644,51 @@ static int npu_matrix_collect_regions(
     const npu_task_slot_t *slot,
     npu_matrix_regions_t *regions)
 {
+    if (slot->request.cmd.opcode == NPU_MATRIX_MQR4_GEMM) {
+        const npu_matrix_mqr4_desc_t *mqr4 =
+            &slot->request.desc.matrix_mqr4;
+        npu_matrix_region_t *region;
+
+        regions->read_count = 0u;
+        regions->write_count = 0u;
+#define NPU_MQR4_READ(space_value, address, bytes) do { \
+            region = &regions->reads[regions->read_count++]; \
+            if (!npu_matrix_region_set( \
+                    region, (space_value), (address), (bytes))) return 0; \
+        } while (0)
+#define NPU_MQR4_WRITE(space_value, address, bytes) do { \
+            region = &regions->writes[regions->write_count++]; \
+            if (!npu_matrix_region_set( \
+                    region, (space_value), (address), (bytes))) return 0; \
+        } while (0)
+        NPU_MQR4_READ(mqr4->source.space, mqr4->source.addr,
+                      mqr4->source.region_bytes);
+        NPU_MQR4_READ(mqr4->weights.space, mqr4->weights.addr,
+                      mqr4->weights.region_bytes);
+        NPU_MQR4_READ(mqr4->profile_space, mqr4->profile_addr,
+                      mqr4->profile_region_bytes);
+        if (mqr4->bias_region_bytes != 0u) {
+            NPU_MQR4_READ(mqr4->bias_space, mqr4->bias_addr,
+                          mqr4->bias_region_bytes);
+        }
+        NPU_MQR4_WRITE(mqr4->activation_codes.space,
+                       mqr4->activation_codes.addr,
+                       mqr4->activation_codes.region_bytes);
+        NPU_MQR4_WRITE(mqr4->common_shifts.space,
+                       mqr4->common_shifts.addr,
+                       mqr4->common_shifts.region_bytes);
+        NPU_MQR4_WRITE(mqr4->wide_accumulators.space,
+                       mqr4->wide_accumulators.addr,
+                       mqr4->wide_accumulators.region_bytes);
+        NPU_MQR4_WRITE(mqr4->output_scale_space,
+                       mqr4->output_scale_addr,
+                       mqr4->output_scale_region_bytes);
+        NPU_MQR4_WRITE(mqr4->output.space, mqr4->output.addr,
+                       mqr4->output.region_bytes);
+#undef NPU_MQR4_READ
+#undef NPU_MQR4_WRITE
+        return 1;
+    }
     const npu_matrix_desc_t *desc =
         &slot->request.desc.matrix;
     int direct =
@@ -2716,22 +3237,305 @@ void npu_model_step(npu_model_t *model, uint64_t cycles)
     }
 }
 
+static uint64_t npu_model_cycles_until_timeout(
+    const npu_model_t *model,
+    const npu_task_slot_t *slot)
+{
+    uint32_t timeout = model->config.timeout_cycles[
+        slot->request.cmd.timeout_class];
+    uint64_t elapsed;
+
+    if (timeout == 0u) {
+        return UINT64_MAX;
+    }
+    elapsed = model->cycle - slot->result.start_cycle;
+    if (elapsed > timeout) {
+        return 1u;
+    }
+    return (uint64_t)timeout - elapsed + 1u;
+}
+
+static uint64_t npu_model_next_event_distance(
+    const npu_model_t *model)
+{
+    uint64_t distance = UINT64_MAX;
+    uint32_t index;
+    uint32_t context;
+
+    /* A ready task on an idle engine must be dispatched on the next cycle.
+     * Keep that cycle explicit, including rare Matrix hazard-stall cases. */
+    for (index = 0u; index < model->config.task_entries; index++) {
+        const npu_task_slot_t *slot = &model->tasks[index];
+        npu_status_t failure;
+        int dependency;
+        int engine_idle;
+
+        if (slot->state != NPU_TASK_WAITING) {
+            continue;
+        }
+        dependency = npu_task_dependencies(model, slot, &failure);
+        /* A failed dependency is also an immediate scheduler event.  If it
+         * is ignored here, bulk stepping can jump to the caller's complete
+         * cycle budget while the waiter remains pending. */
+        if (dependency < 0) {
+            return 1u;
+        }
+        if (dependency != 1) {
+            continue;
+        }
+        if (slot->request.cmd.engine == NPU_ENGINE_MATRIX) {
+            engine_idle = model->matrix_active_slot[0] < 0;
+        } else {
+            engine_idle = model->active_slot[
+                slot->request.cmd.engine] < 0;
+        }
+        if (engine_idle) {
+            return 1u;
+        }
+    }
+
+    if (model->matrix_accum_slot >= 0) {
+        const npu_task_slot_t *slot = &model->tasks[
+            (uint32_t)model->matrix_accum_slot];
+        if (slot->remaining_cycles != 0u &&
+            slot->remaining_cycles < distance) {
+            distance = slot->remaining_cycles;
+        }
+    } else {
+        for (context = 0u; context < NPU_MATRIX_CONTEXT_COUNT; context++) {
+            int16_t slot_index = model->matrix_active_slot[context];
+            const npu_task_slot_t *slot;
+
+            if (slot_index < 0) {
+                continue;
+            }
+            slot = &model->tasks[(uint32_t)slot_index];
+            if (slot->matrix_in_accum == 0u &&
+                slot->remaining_cycles != 0u &&
+                slot->remaining_cycles < distance) {
+                distance = slot->remaining_cycles;
+            }
+        }
+    }
+
+    for (index = 0u; index < NPU_ENGINE_COUNT; index++) {
+        int16_t slot_index;
+        const npu_task_slot_t *slot;
+        uint64_t timeout_distance;
+
+        if (index == NPU_ENGINE_MATRIX) {
+            continue;
+        }
+        slot_index = model->active_slot[index];
+        if (slot_index < 0) {
+            continue;
+        }
+        slot = &model->tasks[(uint32_t)slot_index];
+        if (!(slot->request.cmd.engine == NPU_ENGINE_CONTROL &&
+              slot->request.cmd.opcode == NPU_CTRL_GLOBAL_FENCE &&
+              npu_fence_incomplete(model, slot)) &&
+            slot->remaining_cycles != 0u &&
+            slot->remaining_cycles < distance) {
+            distance = slot->remaining_cycles;
+        }
+        timeout_distance = npu_model_cycles_until_timeout(model, slot);
+        if (timeout_distance < distance) {
+            distance = timeout_distance;
+        }
+    }
+
+    for (context = 0u; context < NPU_MATRIX_CONTEXT_COUNT; context++) {
+        int16_t slot_index = model->matrix_active_slot[context];
+        uint64_t timeout_distance;
+
+        if (slot_index < 0) {
+            continue;
+        }
+        timeout_distance = npu_model_cycles_until_timeout(
+            model, &model->tasks[(uint32_t)slot_index]);
+        if (timeout_distance < distance) {
+            distance = timeout_distance;
+        }
+    }
+    return distance;
+}
+
+static void npu_model_add_perf_interval(npu_model_t *model,
+                                        uint64_t cycles)
+{
+    uint32_t context;
+    int matrix_mac_active = 0;
+    int matrix_accum_active = model->matrix_accum_slot >= 0;
+    int dma_active = model->active_slot[NPU_ENGINE_DMA] >= 0;
+    int complex_active = model->active_slot[NPU_ENGINE_COMPLEX] >= 0;
+    int vector_active = model->active_slot[NPU_ENGINE_VECTOR] >= 0;
+
+    for (context = 0u; context < NPU_MATRIX_CONTEXT_COUNT; context++) {
+        int16_t slot_index = model->matrix_active_slot[context];
+        if (slot_index >= 0 &&
+            model->tasks[(uint32_t)slot_index].matrix_in_accum == 0u &&
+            model->tasks[(uint32_t)slot_index].remaining_cycles != 0u) {
+            matrix_mac_active = 1;
+            break;
+        }
+    }
+    if (matrix_mac_active) model->perf.matrix_mac_active_cycles += cycles;
+    if (matrix_accum_active) model->perf.matrix_accum_active_cycles += cycles;
+    if (matrix_mac_active && matrix_accum_active)
+        model->perf.matrix_overlap_cycles += cycles;
+    if (dma_active) model->perf.dma_active_cycles += cycles;
+    if (dma_active && (matrix_mac_active || matrix_accum_active ||
+                       vector_active || complex_active))
+        model->perf.dma_compute_overlap_cycles += cycles;
+    if ((matrix_mac_active || matrix_accum_active) && complex_active)
+        model->perf.matrix_complex_overlap_cycles += cycles;
+    if (vector_active) model->perf.ive_active_cycles += cycles;
+    if (complex_active) model->perf.cme_fp_active_cycles += cycles;
+}
+
+static void npu_model_bulk_countdown(npu_model_t *model,
+                                     uint64_t cycles)
+{
+    uint32_t engine;
+    uint32_t context;
+
+    if (!npu_model_idle(model)) {
+        model->perf.core_active_cycles += cycles;
+    }
+    npu_model_add_perf_interval(model, cycles);
+    if (model->matrix_accum_slot >= 0) {
+        npu_task_slot_t *slot = &model->tasks[
+            (uint32_t)model->matrix_accum_slot];
+        slot->remaining_cycles -= cycles;
+    } else {
+        for (context = 0u; context < NPU_MATRIX_CONTEXT_COUNT; context++) {
+            int16_t slot_index = model->matrix_active_slot[context];
+            npu_task_slot_t *slot;
+            if (slot_index < 0) continue;
+            slot = &model->tasks[(uint32_t)slot_index];
+            if (slot->matrix_in_accum == 0u &&
+                slot->remaining_cycles != 0u) {
+                slot->remaining_cycles -= cycles;
+            }
+        }
+    }
+    for (engine = 0u; engine < NPU_ENGINE_COUNT; engine++) {
+        int16_t slot_index;
+        npu_task_slot_t *slot;
+        if (engine == NPU_ENGINE_MATRIX) continue;
+        slot_index = model->active_slot[engine];
+        if (slot_index < 0) continue;
+        slot = &model->tasks[(uint32_t)slot_index];
+        if (slot->request.cmd.engine == NPU_ENGINE_CONTROL &&
+            slot->request.cmd.opcode == NPU_CTRL_GLOBAL_FENCE &&
+            npu_fence_incomplete(model, slot)) {
+            continue;
+        }
+        if (slot->remaining_cycles != 0u) {
+            slot->remaining_cycles -= cycles;
+        }
+    }
+    model->cycle += cycles;
+}
+
+uint64_t npu_model_step_to_event(npu_model_t *model,
+                                 uint64_t max_cycles)
+{
+    uint64_t started;
+    uint64_t distance;
+    uint64_t bulk;
+
+    if (model == (npu_model_t *)0 || max_cycles == 0u) {
+        return 0u;
+    }
+    started = model->cycle;
+    npu_model_step(model, 1u);
+    if (max_cycles == 1u || !npu_model_has_work(model)) {
+        return model->cycle - started;
+    }
+    distance = npu_model_next_event_distance(model);
+    if (distance <= 1u) {
+        return model->cycle - started;
+    }
+    bulk = distance - 1u;
+    if (bulk > max_cycles - 1u) {
+        bulk = max_cycles - 1u;
+    }
+    npu_model_bulk_countdown(model, bulk);
+    return model->cycle - started;
+}
+
 npu_status_t npu_model_run(npu_model_t *model, uint64_t max_cycles)
 {
-    uint64_t count;
+    uint64_t advanced = 0u;
 
     if (model == (npu_model_t *)0) {
         return NPU_STATUS_BAD_DESC;
     }
-    for (count = 0u; count < max_cycles; count++) {
-        if (!npu_model_has_work(model)) {
-            return NPU_STATUS_SUCCESS;
+    while (advanced < max_cycles && npu_model_has_work(model)) {
+        uint64_t delta = npu_model_step_to_event(
+            model, max_cycles - advanced);
+        if (delta == 0u) {
+            break;
         }
-        npu_model_step(model, 1u);
+        advanced += delta;
     }
     return npu_model_has_work(model)
                ? NPU_STATUS_TIMEOUT
                : NPU_STATUS_SUCCESS;
+}
+
+npu_status_t npu_model_execute_mqr4_functional(
+    npu_model_t *model,
+    uint16_t command_id,
+    npu_task_result_t *result)
+{
+    uint32_t index;
+    uint32_t selected = NPU_MAX_TASKS;
+    npu_task_slot_t *slot;
+    npu_status_t status;
+
+    if (model == (npu_model_t *)0 ||
+        result == (npu_task_result_t *)0) {
+        return NPU_STATUS_BAD_DESC;
+    }
+    for (index = 0u; index < model->config.task_entries; index++) {
+        if (model->tasks[index].state == NPU_TASK_FREE) {
+            continue;
+        }
+        if (model->tasks[index].state != NPU_TASK_WAITING ||
+            model->tasks[index].request.cmd.command_id != command_id ||
+            selected != NPU_MAX_TASKS) {
+            return NPU_STATUS_BUSY;
+        }
+        selected = index;
+    }
+    if (selected == NPU_MAX_TASKS) {
+        return NPU_STATUS_NOT_FOUND;
+    }
+    slot = &model->tasks[selected];
+    if (slot->request.cmd.engine != NPU_ENGINE_MATRIX ||
+        slot->request.cmd.opcode != NPU_MATRIX_MQR4_GEMM ||
+        !npu_event_is_none(slot->request.cmd.wait_event[0]) ||
+        !npu_event_is_none(slot->request.cmd.wait_event[1]) ||
+        !npu_event_is_none(slot->request.cmd.signal_event)) {
+        return NPU_STATUS_BAD_DESC;
+    }
+    slot->state = NPU_TASK_RUNNING;
+    slot->matrix_context = 0u;
+    model->matrix_active_slot[0] = (int16_t)selected;
+    npu_matrix_refresh_active_alias(model);
+    slot->result.start_cycle = model->cycle;
+    if (UINT64_MAX - model->cycle < slot->estimated_cycles) {
+        model->cycle = UINT64_MAX;
+    } else {
+        model->cycle += slot->estimated_cycles;
+    }
+    model->mqr4_validation_cache_enabled = 1u;
+    status = npu_execute_task(model, slot);
+    model->mqr4_validation_cache_enabled = 0u;
+    npu_task_finish(model, selected, status);
+    return npu_model_query(model, command_id, 1, result);
 }
 
 int npu_model_idle(const npu_model_t *model)

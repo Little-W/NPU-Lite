@@ -8,7 +8,10 @@
 #include <stdlib.h>
 #include <string.h>
 
-#define L1_BYTES (1536u * 1024u)
+/* The current NPU implementation exposes a 1 MiB L1BUF.  Keep the
+ * position-zero performance harness on that physical limit: increasing this
+ * allocation would hide an invalid compiler address layout. */
+#define L1_BYTES (1024u * 1024u)
 #define TOKEN_INDEX_L1 0x10000u
 #define LAYER_OUTPUT_L1 0xd7c00u
 #define ARGMAX_RESULT_L1 0xe0000u
@@ -17,7 +20,16 @@
 #define WINDOW_BYTES (16u * 1024u * 1024u)
 #define CMD_BYTES 16u
 #define SET_WEIGHT_WINDOW_OPCODE 44u
+#define SET_KV_WINDOW_OPCODE 46u
 #define EVENT_REARM_OPCODE 2u
+#define EVENT_REARM_RANGE_OPCODE 52u
+#define RTL_TASK_ENTRIES 8u
+
+typedef struct {
+    uint64_t count;
+    uint64_t estimated_cycles;
+    uint64_t matrix_accum_cycles;
+} opcode_profile_entry_t;
 
 static uint8_t *read_file(const char *path, size_t *bytes)
 {
@@ -78,12 +90,75 @@ static uint16_t command_id_field(const uint8_t *command)
 
 static size_t align64(size_t value) { return (value + 63u) & ~(size_t)63u; }
 
+static const char *engine_name(uint32_t engine)
+{
+    static const char *const names[NPU_ENGINE_COUNT] = {
+        "control", "dma", "matrix", "vector", "complex"
+    };
+    return engine < NPU_ENGINE_COUNT ? names[engine] : "unknown";
+}
+
+static void account_submitted_task(
+    const npu_model_t *model,
+    uint16_t command_id,
+    opcode_profile_entry_t profile[NPU_ENGINE_COUNT][256])
+{
+    uint32_t index;
+
+    for (index = 0u; index < model->config.task_entries; ++index) {
+        const npu_task_slot_t *slot = &model->tasks[index];
+        uint32_t engine;
+        uint32_t opcode;
+
+        if (slot->state == NPU_TASK_FREE ||
+            slot->result.command_id != command_id) {
+            continue;
+        }
+        engine = (uint32_t)slot->request.cmd.engine;
+        opcode = slot->request.cmd.opcode;
+        if (engine < NPU_ENGINE_COUNT) {
+            profile[engine][opcode].count++;
+            profile[engine][opcode].estimated_cycles +=
+                slot->estimated_cycles;
+            profile[engine][opcode].matrix_accum_cycles +=
+                slot->matrix_accum_cycles;
+        }
+        return;
+    }
+}
+
+static void print_opcode_profile(
+    opcode_profile_entry_t profile[NPU_ENGINE_COUNT][256])
+{
+    uint32_t engine;
+    uint32_t opcode;
+
+    for (engine = 0u; engine < NPU_ENGINE_COUNT; ++engine) {
+        for (opcode = 0u; opcode < 256u; ++opcode) {
+            const opcode_profile_entry_t *entry = &profile[engine][opcode];
+
+            if (entry->count == 0u) {
+                continue;
+            }
+            printf("QWEN25_CMODEL_OPCODE_PROFILE engine=%s engine_id=%u "
+                   "opcode=0x%02x count=%" PRIu64
+                   " estimated_cycles=%" PRIu64
+                   " matrix_accum_cycles=%" PRIu64 "\n",
+                   engine_name(engine), engine, opcode, entry->count,
+                   entry->estimated_cycles, entry->matrix_accum_cycles);
+        }
+    }
+}
+
 /* Keep the 32-entry task table full while a non-barrier command range runs.
  * This models the SoC command feeder refilling freed slots concurrently with
  * NPU execution instead of draining the complete table every 32 commands. */
 static int run_streaming_range(npu_model_t *model, const uint8_t *commands,
                                uint32_t command_start, uint32_t command_count,
-                               uint64_t max_cycles)
+                               uint64_t max_cycles,
+                               int emit_task_timeline,
+                               opcode_profile_entry_t
+                                   profile[NPU_ENGINE_COUNT][256])
 {
     uint32_t pending_commands[NPU_MAX_TASKS];
     uint32_t pending_count = 0u;
@@ -103,6 +178,8 @@ static int run_streaming_range(npu_model_t *model, const uint8_t *commands,
                         absolute, (unsigned)status);
                 return 1;
             }
+            account_submitted_task(
+                model, command_id_field(command), profile);
             pending_commands[pending_count++] = absolute;
             ++submitted;
         }
@@ -111,7 +188,8 @@ static int run_streaming_range(npu_model_t *model, const uint8_t *commands,
                     command_start + submitted);
             return 1;
         }
-        npu_model_step(model, 1u);
+        (void)npu_model_step_to_event(
+            model, max_cycles - (model->cycle - start_cycle) + 1u);
         if (model->cycle - start_cycle > max_cycles) {
             fprintf(stderr, "stream range timed out command=%u cycles=%" PRIu64 "\n",
                     command_start + submitted, model->cycle);
@@ -139,6 +217,15 @@ static int run_streaming_range(npu_model_t *model, const uint8_t *commands,
                             result.error_info);
                     return 1;
                 }
+                if (emit_task_timeline) {
+                    printf("QWEN25_CMODEL_TASK command=%u opcode_field=0x%02x "
+                           "submit=%" PRIu64 " start=%" PRIu64
+                           " end=%" PRIu64 " duration=%" PRIu64 "\n",
+                           absolute, opcode_field(command),
+                           result.submit_cycle, result.start_cycle,
+                           result.end_cycle,
+                           result.end_cycle - result.start_cycle);
+                }
                 pending_commands[pending] = pending_commands[--pending_count];
             }
         }
@@ -157,6 +244,7 @@ int main(int argc, char **argv)
     uint64_t bases[6] = {0u};
     npu_config_t config;
     npu_model_t model;
+    opcode_profile_entry_t opcode_profile[NPU_ENGINE_COUNT][256] = {{{0u}}};
     uint32_t token_id, command_count, command_start, index;
     uint32_t next_checkpoint = 0u;
     uint32_t debug_stop = UINT32_MAX;
@@ -164,6 +252,8 @@ int main(int argc, char **argv)
     uint64_t previous_layer_dma = 0u;
     uint64_t previous_layer_matrix_mac = 0u;
     int stream_submit = getenv("QWEN25_CMODEL_BATCH_DRAIN") == NULL;
+    int emit_task_timeline =
+        getenv("QWEN25_CMODEL_TASK_TIMELINE") != NULL;
     int exit_code = 1;
 
     if (argc != 9 && argc != 11) {
@@ -216,6 +306,10 @@ int main(int argc, char **argv)
 
     npu_config_reference(&config);
     config.l1_bytes = L1_BYTES;
+    /* Match npu_single_core_top's physical task table.  The former 32-entry
+     * reference default let compiler schedules pass an unrealistically deep
+     * lookahead that blocks the eight-entry RTL scheduler. */
+    config.task_entries = RTL_TASK_ENTRIES;
     if (npu_model_init(&model, &config, l1, L1_BYTES, ddr, ddr_bytes) !=
             NPU_STATUS_SUCCESS ||
         npu_model_set_global_address_config(
@@ -243,13 +337,16 @@ int main(int argc, char **argv)
                 (size_t)(command_start + index) * CMD_BYTES;
             uint32_t opcode = opcode_field(command);
             if (opcode == SET_WEIGHT_WINDOW_OPCODE ||
-                opcode == EVENT_REARM_OPCODE) {
+                opcode == SET_KV_WINDOW_OPCODE ||
+                opcode == EVENT_REARM_OPCODE ||
+                opcode == EVENT_REARM_RANGE_OPCODE) {
                 batch = index == 0u ? 1u : index;
                 break;
             }
         }
         if (run_streaming_range(&model, commands, command_start, batch,
-                                UINT64_C(1000000000)) != 0)
+                                UINT64_C(1000000000), emit_task_timeline,
+                                opcode_profile) != 0)
             goto cleanup;
         command_start += batch;
         if (command_start == debug_stop + 1u) {
@@ -296,7 +393,7 @@ int main(int argc, char **argv)
            " matrix_overlap=%" PRIu64 " matrix_complex_overlap=%" PRIu64
            " matrix_hazard_stall=%" PRIu64 " matrix_operand_stall=%" PRIu64
            " complex_active=%" PRIu64 " l1_bank_stall=%" PRIu64
-           " stream_submit=%u\n",
+           " stream_submit=%u task_entries=%u\n",
            token_id, load_u32(output), command_count, model.cycle,
            model.perf.core_active_cycles, model.perf.dma_active_cycles,
            model.perf.matrix_mac_active_cycles,
@@ -313,7 +410,11 @@ int main(int argc, char **argv)
            model.perf.matrix_hazard_stall_cycles,
            model.perf.matrix_operand_stall_cycles,
            model.perf.cme_fp_active_cycles,
-           model.perf.l1_bank_stall_cycles, (unsigned)stream_submit);
+           model.perf.l1_bank_stall_cycles, (unsigned)stream_submit,
+           (unsigned)config.task_entries);
+    if (getenv("QWEN25_CMODEL_OPCODE_PROFILE") != NULL) {
+        print_opcode_profile(opcode_profile);
+    }
     exit_code = 0;
 
 cleanup:

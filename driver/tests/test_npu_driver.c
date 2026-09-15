@@ -405,6 +405,17 @@ static int test_references_and_payload(void)
     CHECK(npu_drv_complex_qactivation_payload_encode(
               0x100u,
               0x120u,
+              0x180u,
+              1u,
+              256u,
+              NPU_DRV_ACT_SILU_STREAM,
+              &payload) == NPU_DRV_OK);
+    CHECK(((payload.lo >> 3u) & 0xfffcu) == 0x180u);
+    CHECK(((payload.lo >> 1u) & 0x3u) == NPU_DRV_ACT_SILU);
+    CHECK(((payload.lo >> 3u) & 1u) == 1u);
+    CHECK(npu_drv_complex_qactivation_payload_encode(
+              0x100u,
+              0x120u,
               0x181u,
               2u,
               8u,
@@ -951,16 +962,6 @@ static int test_command(void)
     CHECK(npu_drv_cmd128_decode(&command, &decoded) == NPU_DRV_OK);
     CHECK(decoded.opcode == NPU_DRV_OPCODE_DMA_GATHER_ND);
 
-    CHECK(npu_drv_dma_stream_rx_payload_encode(
-              UINT32_C(0x08000040), 13u, &fields.payload) == NPU_DRV_OK);
-    fields.opcode = NPU_DRV_OPCODE_DMA_STREAM_RX;
-    CHECK(npu_drv_cmd128_encode(&fields, &command) == NPU_DRV_OK);
-    CHECK(((command.hi >> 58u) & 0x3fu) == 48u);
-    CHECK(npu_drv_cmd128_decode(&command, &decoded) == NPU_DRV_OK);
-    CHECK(decoded.opcode == NPU_DRV_OPCODE_DMA_STREAM_RX);
-    CHECK(npu_drv_dma_stream_rx_payload_encode(
-              UINT32_C(0x08000041), 13u, &fields.payload) == NPU_DRV_EINVAL);
-
     fields.opcode = NPU_DRV_OPCODE_MATRIX_GEMM_ZERO_LOCAL;
     CHECK(npu_drv_cmd128_encode(&fields, &command) == NPU_DRV_OK);
     CHECK(((command.hi >> 58u) & 0x3fu) == 33u);
@@ -1052,6 +1053,49 @@ static int test_command(void)
     CHECK(npu_drv_cmd128_decode(&command, &decoded) == NPU_DRV_OK);
     CHECK(decoded.opcode == NPU_DRV_OPCODE_COMPLEX_MIXED_FMA);
 
+    memset(&fields.payload, 0, sizeof(fields.payload));
+    fields.opcode = NPU_DRV_OPCODE_MATRIX_MQR4_GEMM;
+    fields.dtype = NPU_DRV_DTYPE_INT32;
+    CHECK(npu_drv_mqr4_command_payload_encode(
+              UINT64_C(0x12340), &fields.payload) == NPU_DRV_OK);
+    CHECK(npu_drv_cmd128_encode(&fields, &command) == NPU_DRV_OK);
+    CHECK(((command.hi >> 58u) & 0x3fu) == 48u);
+    CHECK(command.lo == UINT64_C(0x12340));
+    CHECK((command.hi & UINT64_C(0x3ffff)) ==
+          (UINT64_C(2) << 16u));
+    CHECK(npu_drv_cmd128_decode(&command, &decoded) == NPU_DRV_OK);
+    CHECK(decoded.opcode == NPU_DRV_OPCODE_MATRIX_MQR4_GEMM);
+
+    CHECK(npu_drv_mqr4_continue_payload_encode(
+              0x16000u, 0x54000u, 0xe4080u, 0xe1020u,
+              &fields.payload) == NPU_DRV_OK);
+    fields.opcode = NPU_DRV_OPCODE_MATRIX_MQR4_CONTINUE;
+    CHECK(npu_drv_cmd128_encode(&fields, &command) == NPU_DRV_OK);
+    CHECK(((command.hi >> 58u) & 0x3fu) == 54u);
+    CHECK((command.lo & UINT64_C(0xfffff)) == UINT64_C(0x16000));
+    CHECK(((command.lo >> 20u) & UINT64_C(0xfffff)) == UINT64_C(0x54000));
+    CHECK(((command.lo >> 40u) & UINT64_C(0xfffff)) == UINT64_C(0xe4080));
+    CHECK((((command.lo >> 60u) | (command.hi << 4u)) &
+           UINT64_C(0xfffff)) == UINT64_C(0xe1020));
+    CHECK(npu_drv_cmd128_decode(&command, &decoded) == NPU_DRV_OK);
+    CHECK(decoded.opcode == NPU_DRV_OPCODE_MATRIX_MQR4_CONTINUE);
+    CHECK(npu_drv_mqr4_continue_payload_encode(
+              0u, 0x54000u, 0xe4080u, 0xe1020u,
+              &fields.payload) == NPU_DRV_EINVAL);
+
+    memset(&fields.payload, 0, sizeof(fields.payload));
+    fields.opcode = NPU_DRV_OPCODE_COMPLEX_ONLINE_SOFTMAX_PV;
+    fields.dtype = NPU_DRV_DTYPE_INT32;
+    CHECK(npu_drv_cmd128_encode(&fields, &command) == NPU_DRV_OK);
+    CHECK(((command.hi >> 58u) & 0x3fu) == 49u);
+    CHECK(npu_drv_cmd128_decode(&command, &decoded) == NPU_DRV_OK);
+    CHECK(decoded.opcode == NPU_DRV_OPCODE_COMPLEX_ONLINE_SOFTMAX_PV);
+
+    CHECK(npu_drv_mqr4_command_payload_encode(
+              UINT64_C(0x12341), &fields.payload) == NPU_DRV_EINVAL);
+    CHECK(npu_drv_external_desc_payload_encode(
+              UINT64_C(0x10000000000), &fields.payload) == NPU_DRV_EINVAL);
+
     fields.dtype = (npu_drv_dtype_t)4;
     CHECK(npu_drv_cmd128_encode(&fields, &command) == NPU_DRV_EINVAL);
     fields.dtype = NPU_DRV_DTYPE_INT16;
@@ -1059,10 +1103,210 @@ static int test_command(void)
     CHECK(npu_drv_cmd128_decode(&command, &decoded) == NPU_DRV_OK);
     CHECK(decoded.dtype == NPU_DRV_DTYPE_INT4);
 
-    fields.opcode = (npu_drv_opcode_t)49;
+    fields.opcode = NPU_DRV_OPCODE_COMPLEX_DYNAMIC_A8;
+    fields.dtype = NPU_DRV_DTYPE_INT32;
+    CHECK(npu_drv_external_desc_payload_encode(
+              UINT64_C(0x12400), &fields.payload) == NPU_DRV_OK);
+    CHECK(npu_drv_cmd128_encode(&fields, &command) == NPU_DRV_OK);
+    CHECK(((command.hi >> 58u) & 0x3fu) == 50u);
+    CHECK(command.lo == UINT64_C(0x12400));
+    CHECK(npu_drv_cmd128_decode(&command, &decoded) == NPU_DRV_OK);
+    CHECK(decoded.opcode == NPU_DRV_OPCODE_COMPLEX_DYNAMIC_A8);
+    fields.opcode = NPU_DRV_OPCODE_COMPLEX_FP32_MUL_SCALE;
+    CHECK(npu_drv_cmd128_encode(&fields, &command) == NPU_DRV_OK);
+    CHECK(((command.hi >> 58u) & 0x3fu) == 51u);
+    CHECK(npu_drv_cmd128_decode(&command, &decoded) == NPU_DRV_OK);
+    CHECK(decoded.opcode == NPU_DRV_OPCODE_COMPLEX_FP32_MUL_SCALE);
+    fields.opcode = NPU_DRV_OPCODE_CONTROL_EVENT_REARM_RANGE;
+    fields.dtype = NPU_DRV_DTYPE_INT8;
+    fields.payload.lo = 0u;
+    fields.payload.hi = 0u;
+    fields.wait_event[0].id = NPU_DRV_EVENT_NONE;
+    fields.wait_event[1].id = NPU_DRV_EVENT_NONE;
+    fields.signal_event.id = 3u;
+    CHECK(npu_drv_cmd128_encode(&fields, &command) == NPU_DRV_OK);
+    CHECK(((command.hi >> 58u) & 0x3fu) == 52u);
+    CHECK(npu_drv_cmd128_decode(&command, &decoded) == NPU_DRV_OK);
+    CHECK(decoded.opcode == NPU_DRV_OPCODE_CONTROL_EVENT_REARM_RANGE);
+    fields.opcode = (npu_drv_opcode_t)53;
     CHECK(npu_drv_cmd128_encode(&fields, &command) == NPU_DRV_EINVAL);
     fields.signal_event = fields.wait_event[0];
     CHECK(npu_drv_cmd128_encode(&fields, &command) == NPU_DRV_EINVAL);
+    return 0;
+}
+
+static int test_mqr4_descriptor(void)
+{
+    npu_drv_mqr4_desc_fields_t fields;
+    npu_drv_mqr4_descriptor_t descriptor;
+    npu_drv_dynamic_a8_desc_fields_t dynamic_fields;
+    npu_drv_dynamic_a8_descriptor_t dynamic_descriptor;
+    npu_drv_rms_a8_desc_fields_t rms_fields;
+    npu_drv_rms_a8_descriptor_t rms_descriptor;
+    uint8_t state[NPU_DRV_MQR4_STATE_BYTES];
+
+    memset(&fields, 0, sizeof(fields));
+    fields.source_addr = 0x1000u;
+    fields.weights_addr = 0x2000u;
+    fields.profile_addr = 0x3000u;
+    fields.output_addr = 0x4000u;
+    fields.activation_codes_addr = 0x5000u;
+    fields.wide_accumulators_addr = 0x6000u;
+    fields.common_shifts_addr = 0x7000u;
+    fields.bias_addr = 0x8000u;
+    fields.output_scale_addr = 0x9000u;
+    fields.source_bytes = 1024u;
+    fields.weights_bytes = 2048u;
+    fields.profile_bytes = 320u;
+    fields.output_bytes = 32u;
+    fields.activation_codes_bytes = 256u;
+    fields.wide_accumulators_bytes = 256u;
+    fields.common_shifts_bytes = 16u;
+    fields.bias_bytes = 64u;
+    fields.output_scale_bytes = 4u;
+    fields.n = 16u;
+    fields.k = 256u;
+    fields.tile_columns = 16u;
+    fields.operand_ddr_mask = 0x2eu;
+    fields.extra_ddr_mask = 0x06u;
+    CHECK(npu_drv_mqr4_descriptor_encode(
+              &fields, &descriptor) == NPU_DRV_OK);
+    CHECK(descriptor.bytes[0] == 1u && descriptor.bytes[1] == 2u);
+    CHECK(descriptor.bytes[2] == 0u && descriptor.bytes[3] == 1u);
+    CHECK(descriptor.bytes[0x38] == 0xc2u);
+    CHECK(descriptor.bytes[0x39] == 0x10u);
+    CHECK(descriptor.bytes[0x44] == 16u);
+    CHECK(descriptor.bytes[0x45] == 0u);
+    CHECK(descriptor.bytes[0x54] == 16u);
+    CHECK(descriptor.bytes[0xb4] == 0x06u);
+    fields.tile_columns = 8u;
+    CHECK(npu_drv_mqr4_descriptor_encode(
+              &fields, &descriptor) == NPU_DRV_EINVAL);
+
+    fields.descriptor_version = NPU_DRV_MQR4_DESC_VERSION_TILED;
+    fields.n = 17u;
+    fields.tile_column_base = 16u;
+    fields.tile_columns = 1u;
+    fields.phase = NPU_DRV_MQR4_PHASE_FINAL;
+    fields.first_tile = 0u;
+    fields.last_tile = 1u;
+    fields.operand_ddr_mask = 0u;
+    fields.extra_ddr_mask = 0u;
+    fields.weights_bytes = 4096u;
+    fields.profile_bytes = 336u;
+    fields.output_bytes = 34u;
+    fields.wide_accumulators_bytes = 272u;
+    fields.common_shifts_bytes = 17u;
+    fields.bias_addr = 0u;
+    fields.bias_bytes = 0u;
+    fields.state_addr = 0xa000u;
+    fields.state_bytes = NPU_DRV_MQR4_STATE_BYTES;
+    fields.summary_addr = 0xa100u;
+    fields.summary_bytes = 2u * NPU_DRV_MQR4_SUMMARY_BYTES;
+    fields.summary_stride = NPU_DRV_MQR4_SUMMARY_BYTES;
+    fields.total_tiles = 2u;
+    CHECK(npu_drv_mqr4_descriptor_encode(
+              &fields, &descriptor) == NPU_DRV_OK);
+    CHECK(descriptor.bytes[0] == 2u);
+    CHECK(descriptor.bytes[0x58] == NPU_DRV_MQR4_PHASE_FINAL);
+    CHECK(descriptor.bytes[0x5c] == 2u);
+    CHECK(descriptor.bytes[0xc0] == NPU_DRV_MQR4_STATE_BYTES);
+    CHECK(descriptor.bytes[0xc4] == 2u);
+    CHECK(descriptor.bytes[0xd0] == 64u);
+    CHECK(descriptor.bytes[0xd4] == NPU_DRV_MQR4_SUMMARY_BYTES);
+    fields.descriptor_version = NPU_DRV_MQR4_DESC_VERSION_COMPACT_WIDE;
+    fields.wide_accumulators_bytes = NPU_DRV_MQR4_COMPACT_WIDE_BYTES;
+    CHECK(npu_drv_mqr4_descriptor_encode(
+              &fields, &descriptor) == NPU_DRV_OK);
+    CHECK(descriptor.bytes[0] ==
+          NPU_DRV_MQR4_DESC_VERSION_COMPACT_WIDE);
+    fields.wide_accumulators_bytes =
+        NPU_DRV_MQR4_COMPACT_WIDE_BYTES - 1u;
+    CHECK(npu_drv_mqr4_descriptor_encode(
+              &fields, &descriptor) == NPU_DRV_EINVAL);
+    fields.descriptor_version = NPU_DRV_MQR4_DESC_VERSION_TILED;
+    fields.wide_accumulators_bytes = 272u;
+    fields.operand_ddr_mask = 1u;
+    CHECK(npu_drv_mqr4_descriptor_encode(
+              &fields, &descriptor) == NPU_DRV_EINVAL);
+
+    memset(&dynamic_fields, 0, sizeof(dynamic_fields));
+    dynamic_fields.source_addr = 0x1000u;
+    dynamic_fields.state_addr = 0x2000u;
+    dynamic_fields.destination_addr = 0x3000u;
+    dynamic_fields.length = 256u;
+    dynamic_fields.user_tag = 0x12345678u;
+    dynamic_fields.source_dtype = NPU_DRV_DTYPE_INT32;
+    CHECK(npu_drv_dynamic_a8_descriptor_encode(
+              &dynamic_fields, &dynamic_descriptor) == NPU_DRV_OK);
+    CHECK(dynamic_descriptor.bytes[0] == 1u &&
+          dynamic_descriptor.bytes[1] == 4u);
+    CHECK(dynamic_descriptor.bytes[0x38] == 0x46u &&
+          dynamic_descriptor.bytes[0x39] == 0x10u &&
+          dynamic_descriptor.bytes[0x3a] == 0x01u);
+    CHECK(dynamic_descriptor.bytes[0x4c] == 24u);
+    CHECK(dynamic_descriptor.bytes[0x50] == 0u &&
+          dynamic_descriptor.bytes[0x51] == 4u);
+    CHECK(dynamic_descriptor.bytes[0x54] == 64u);
+    CHECK(dynamic_descriptor.bytes[0x5c] == 0u &&
+          dynamic_descriptor.bytes[0x5d] == 1u);
+    dynamic_fields.source_dtype = NPU_DRV_DTYPE_INT8;
+    CHECK(npu_drv_dynamic_a8_descriptor_encode(
+              &dynamic_fields, &dynamic_descriptor) == NPU_DRV_OK);
+    CHECK(dynamic_descriptor.bytes[0x38] == 0x45u);
+    CHECK(dynamic_descriptor.bytes[0x50] == 0u &&
+          dynamic_descriptor.bytes[0x51] == 1u);
+    dynamic_fields.source_dtype = NPU_DRV_DTYPE_INT4;
+    CHECK(npu_drv_dynamic_a8_descriptor_encode(
+              &dynamic_fields, &dynamic_descriptor) == NPU_DRV_EINVAL);
+    memset(&rms_fields, 0, sizeof(rms_fields));
+    rms_fields.source_addr = 0x1000u;
+    rms_fields.gamma_addr = 0x2000u;
+    rms_fields.state_addr = 0x3000u;
+    rms_fields.quant_params_addr = 0x3040u;
+    rms_fields.destination_addr = 0x4000u;
+    rms_fields.length = 896u;
+    rms_fields.user_tag = UINT32_C(0x52534d41);
+    CHECK(npu_drv_rms_a8_descriptor_encode(
+              &rms_fields, &rms_descriptor) == NPU_DRV_OK);
+    CHECK(rms_descriptor.bytes[0] == 1u &&
+          rms_descriptor.bytes[1] == 4u);
+    CHECK(rms_descriptor.bytes[0x38] == 0x5fu &&
+          rms_descriptor.bytes[0x39] == 0x10u &&
+          rms_descriptor.bytes[0x3a] == 0x01u);
+    CHECK(rms_descriptor.bytes[0x4c] == 25u);
+    CHECK(rms_descriptor.bytes[0x50] == 0u &&
+          rms_descriptor.bytes[0x51] == 7u);
+    CHECK(rms_descriptor.bytes[0x54] == 0u &&
+          rms_descriptor.bytes[0x55] == 7u);
+    CHECK(rms_descriptor.bytes[0x58] == 64u);
+    CHECK(rms_descriptor.bytes[0x5c] == 0x80u &&
+          rms_descriptor.bytes[0x5d] == 0x03u);
+    rms_fields.quant_params_addr++;
+    CHECK(npu_drv_rms_a8_descriptor_encode(
+              &rms_fields, &rms_descriptor) == NPU_DRV_EINVAL);
+    CHECK(npu_drv_m4ts_state_init(
+              2u, UINT32_C(0x3f7ae148), state) == NPU_DRV_OK);
+    CHECK(state[0] == 'M' && state[1] == '4' &&
+          state[2] == 'T' && state[3] == 'S');
+    CHECK(state[4] == 2u && state[8] == 0u && state[12] == 2u);
+    CHECK(state[20] == 0x48u && state[21] == 0xe1u &&
+          state[22] == 0x7au && state[23] == 0x3fu);
+    CHECK(npu_drv_m4ts_fixed_source_state_init(
+              2u, UINT32_C(0x3f000000), UINT32_C(0x3f733333), state) ==
+          NPU_DRV_OK);
+    CHECK(state[16] == 0x00u && state[17] == 0x00u &&
+          state[18] == 0x00u && state[19] == 0x3fu);
+    CHECK(state[20] == 0x33u && state[21] == 0x33u &&
+          state[22] == 0x73u && state[23] == 0x3fu);
+    CHECK(npu_drv_m4ts_fixed_source_state_init(
+              2u, 0u, UINT32_C(0x3f800000), state) == NPU_DRV_EINVAL);
+    CHECK(npu_drv_m4ts_fixed_source_state_init(
+              2u, UINT32_C(0xbf000000), UINT32_C(0x3f800000), state) ==
+          NPU_DRV_EINVAL);
+    CHECK(npu_drv_m4ts_fixed_source_state_init(
+              2u, UINT32_C(0x7f800000), UINT32_C(0x3f800000), state) ==
+          NPU_DRV_EINVAL);
     return 0;
 }
 
@@ -1129,11 +1373,26 @@ static int test_driver(void)
     npu_drv_program_status_t program_status;
     uint64_t raw;
     uint64_t irq_status;
+    uint64_t isa_features;
     uint32_t mmio_reads_before;
 
     fake_platform_reset(&fake);
     operations = fake_operations(&fake);
     CHECK(npu_drv_init(&driver, &operations) == NPU_DRV_OK);
+    fake.registers[NPU_DRV_REG_ISA_FEATURE / 8u] = UINT64_C(0x7e7);
+    CHECK(npu_drv_require_isa_features(
+              &driver,
+              NPU_DRV_ISA_DMA_GATHER_ND | NPU_DRV_ISA_DMA_SCATTER_ND,
+              &isa_features) == NPU_DRV_OK);
+    CHECK(isa_features == UINT64_C(0x7e7));
+    CHECK(npu_drv_require_isa_features(
+              &driver,
+              NPU_DRV_ISA_EXTERNAL_DESC_256 |
+                  NPU_DRV_ISA_MQR4_V2 | NPU_DRV_ISA_DYNAMIC_A8,
+              (uint64_t *)0) == NPU_DRV_OK);
+    CHECK(npu_drv_require_isa_features(
+              &driver, UINT64_C(1) << 11u,
+              &isa_features) == NPU_DRV_ENOTSUP);
     CHECK(npu_drv_set_timeout(&driver, 3u, 1000u) == NPU_DRV_OK);
     CHECK(fake.registers[
               (NPU_DRV_REG_TIMEOUT_BASE + 3u * 8u) / 8u] == 1000u);
@@ -1221,6 +1480,11 @@ static int test_driver(void)
     CHECK(npu_drv_irq_status(&driver, &irq_status) == NPU_DRV_OK);
     CHECK(irq_status == (NPU_DRV_IRQ_DONE | NPU_DRV_IRQ_ERROR));
     CHECK(npu_drv_start(&driver) == NPU_DRV_OK);
+    CHECK(npu_drv_program_context_set(&driver, 262143u, 262144u) == NPU_DRV_OK);
+    CHECK(fake.registers[NPU_DRV_REG_PROGRAM_CONTEXT / 8u] ==
+          ((UINT64_C(262144) << 32u) | UINT64_C(262143)));
+    CHECK(npu_drv_program_context_set(&driver, 15u, 17u) == NPU_DRV_EINVAL);
+    CHECK(npu_drv_program_context_set(&driver, 262144u, 262145u) == NPU_DRV_EINVAL);
     CHECK(npu_drv_program_launch(
               &driver, UINT64_C(0x00150000), 12u) == NPU_DRV_OK);
     CHECK(fake.registers[NPU_DRV_REG_PROGRAM_ADDR / 8u] ==
@@ -1321,6 +1585,7 @@ int main(void)
 {
     CHECK(test_references_and_payload() == 0);
     CHECK(test_command() == 0);
+    CHECK(test_mqr4_descriptor() == 0);
     CHECK(test_fixed_burst_batch() == 0);
     CHECK(test_driver() == 0);
     puts("npu_driver 128-bit instruction tests: PASS");

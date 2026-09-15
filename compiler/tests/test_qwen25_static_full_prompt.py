@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import unittest
+import sys
+import types
 from pathlib import Path
 from unittest import mock
 
@@ -57,9 +59,10 @@ class Qwen25StaticFullPromptTests(unittest.TestCase):
                 return "".join(chr(64 + token) for token in tokens)
 
         tokenizer = FakeTokenizer()
-        with mock.patch(
-            "transformers.AutoTokenizer.from_pretrained", return_value=tokenizer
-        ):
+        transformers = types.ModuleType("transformers")
+        transformers.AutoTokenizer = mock.Mock()
+        transformers.AutoTokenizer.from_pretrained.return_value = tokenizer
+        with mock.patch.dict(sys.modules, {"transformers": transformers}):
             tokens = _conversation_tokens(
                 Path("tokenizer"),
                 "system",
@@ -83,9 +86,7 @@ class Qwen25StaticFullPromptTests(unittest.TestCase):
         )
 
         with self.assertRaises(Qwen25StaticFullPromptError):
-            with mock.patch(
-                "transformers.AutoTokenizer.from_pretrained", return_value=tokenizer
-            ):
+            with mock.patch.dict(sys.modules, {"transformers": transformers}):
                 _conversation_tokens(
                     Path("tokenizer"),
                     "system",

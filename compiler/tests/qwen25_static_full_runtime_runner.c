@@ -12,6 +12,8 @@ typedef struct {
     uint32_t uart_indices[5];
     uint32_t uart_count;
     uint32_t input;
+    uint32_t context_position;
+    uint32_t context_valid_tokens;
     uint64_t active;
     uint64_t issued;
     uint64_t occupied;
@@ -23,6 +25,7 @@ typedef struct {
                     sizeof(qwen25_full_package_header_t)];
     qwen25_full_position_record_t positions[5];
     uint8_t commands[5][16];
+    uint8_t initial_kv[3 * 12288];
 } fake_package_t;
 
 static uint32_t write_l1(void *raw, uint32_t address, uint32_t value)
@@ -56,6 +59,17 @@ static uint32_t launch(void *raw, uint64_t address, uint32_t count,
     return 0u;
 }
 
+static uint32_t set_program_context(void *raw, uint32_t position,
+                                    uint32_t valid_tokens)
+{
+    fake_device_t *device = raw;
+    if (valid_tokens == 0u || valid_tokens > 262144u ||
+        position < valid_tokens - 1u) return 1u;
+    device->context_position = position;
+    device->context_valid_tokens = valid_tokens;
+    return 0u;
+}
+
 static uint32_t read_l1(void *raw, uint32_t address, uint32_t *value)
 {
     fake_device_t *device = raw;
@@ -86,11 +100,11 @@ int main(void)
 {
     fake_package_t package;
     fake_device_t device = {
-        {108386u, 6313u, 104198u, 14880u, 102422u}, 0u,
-        {0u}, {0u}, {0u}, 0u, 0u, 0u, 0u, 0u
+        .output_tokens = {108386u, 6313u, 104198u, 14880u, 102422u}
     };
     qwen25_full_platform_t platform = {
-        configure_session, write_l1, launch, read_l1, read_pe, uart_token, &device
+        configure_session, write_l1, set_program_context, launch, read_l1,
+        read_pe, uart_token, &device
     };
     qwen25_full_session_t session;
     uint32_t turn_lengths[3] = {2u, 1u, 2u};
@@ -114,13 +128,14 @@ int main(void)
     package.header.kv_token_stride_bytes = 12288u;
     package.header.input_token_l1 = 0x100u;
     package.header.output_token_l1 = 0x200u;
-    package.header.flags = 3u;
+    package.header.flags = 15u;
     package.header.total_bytes = sizeof(package);
     package.header.position_table_offset = QWEN25_FULL_PACKAGE_HEADER_BYTES;
     package.header.commands_offset = QWEN25_FULL_PACKAGE_HEADER_BYTES +
                                      sizeof(package.positions);
     package.header.embedding_offset = package.header.commands_offset;
-    package.header.initial_kv_offset = package.header.commands_offset;
+    package.header.initial_kv_offset = package.header.commands_offset +
+                                       sizeof(package.commands);
     for (cursor = 0u; cursor < 5u; ++cursor) {
         package.positions[cursor].position = cursor;
         package.positions[cursor].valid_tokens = cursor + 1u < 3u ? cursor + 1u : 3u;
@@ -131,7 +146,19 @@ int main(void)
         package.positions[cursor].max_cycles = 200u;
     }
     if (qwen25_full_session_init(&session, &package, UINT64_C(0x1000000000),
-                                 &platform) != QWEN25_FULL_OK) return 10;
+                                 &platform) != QWEN25_FULL_EPACKAGE) return 9;
+    package.header.flags = 3u;
+    package.header.kv_capacity_tokens =
+        QWEN25_FULL_HARDWARE_CONTEXT_MAX_TOKENS + 1u;
+    if (qwen25_full_session_init(&session, &package, UINT64_C(0x1000000000),
+                                 &platform) != QWEN25_FULL_EPACKAGE) return 10;
+    package.header.kv_capacity_tokens = 3u;
+    if (qwen25_full_session_init(&session, &package, UINT64_C(0x1000000000),
+                                 &platform) != QWEN25_FULL_OK) return 11;
+    if (qwen25_full_context_limit(&session) != 5u ||
+        qwen25_full_set_context_limit(&session, 6u) !=
+            QWEN25_FULL_EPOSITION ||
+        qwen25_full_set_context_limit(&session, 5u) != QWEN25_FULL_OK) return 12;
     cursor = 0u;
     for (turn = 0u; turn < 3u; ++turn) {
         uint32_t local;
@@ -152,6 +179,7 @@ int main(void)
     }
     if (session.absolute_position != 5u || session.retained_first_position != 2u ||
         session.retained_token_count != 3u || session.next_kv_write_slot != 2u ||
+        device.context_position != 4u || device.context_valid_tokens != 3u ||
         device.uart_count != 3u || device.uart_turns[0] != 1u ||
         device.uart_turns[1] != 2u || device.uart_turns[2] != 3u ||
         device.uart_indices[2] != 0u || session.total_pe.occupied_slots != 300u ||

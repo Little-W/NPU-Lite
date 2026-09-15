@@ -169,8 +169,8 @@ module tb_npu_reconfigurable_matrix_vector_array;
       a_valid = 1'b0;
       b_valid = 1'b0;
 
-      /* Two K panels, sixteen spatial contexts each.  Eight physical PEs
-       * accept one logical sixteen-lane step every two cycles. */
+      /* Two K panels, sixteen spatial contexts each.  Four physical PEs
+       * accept one logical sixteen-lane step every four cycles. */
       for (integer panel = 0; panel < 2; panel++) begin
         for (integer context_index = 0;
              context_index < 16; context_index++) begin
@@ -200,12 +200,13 @@ module tb_npu_reconfigurable_matrix_vector_array;
             fill_roots(991 + selected_dtype * 61);
             a_valid = 1'b1;
             b_valid = 1'b1;
+            #1;
+            if (!a_ready || !b_ready)
+              $fatal(1, "full tile replacement was not accepted");
           end
           @(posedge clk);
           #1;
           if (a_valid) begin
-            if (!a_ready || !b_ready)
-              $fatal(1, "full tile replacement was not accepted");
             active_a = a_roots;
             active_b = b_roots;
             a_valid = 1'b0;
@@ -356,13 +357,14 @@ module tb_npu_reconfigurable_matrix_vector_array;
             a_valid = 1'b1;
           end
           b_valid = 1'b1;
+          #1;
+          if (a_valid && !a_ready)
+            $fatal(1, "A double buffer rejected replacement");
+          if (b_valid && !b_ready)
+            $fatal(1, "B double buffer rejected replacement");
         end
         @(posedge clk);
         #1;
-        if (a_valid && !a_ready)
-          $fatal(1, "A double buffer rejected replacement");
-        if (b_valid && !b_ready)
-          $fatal(1, "B double buffer rejected replacement");
         a_valid = 1'b0;
         b_valid = 1'b0;
       end
@@ -384,7 +386,7 @@ module tb_npu_reconfigurable_matrix_vector_array;
     begin
       @(negedge clk);
       topology = TOPOLOGY_4X4;
-      dtype = NPU_DTYPE_INT4;
+      dtype = NPU_DTYPE_INT8;
       config_valid = 1'b1;
       accum_clear = 1'b1;
       operand_clear = 1'b1;

@@ -29,6 +29,7 @@ struct Options {
   std::string model = "Qwen/Qwen3-0.6B";
   std::string tokenizer;
   std::string model_label = "Qwen3";
+  std::string device = "cuda";
   std::string max_new_tokens = "8";
   std::string max_context_tokens = "64";
   std::string temperature = "1.0";
@@ -173,6 +174,7 @@ void print_usage(std::ostream &stream, const char *program) {
          << "  --model PATH_OR_ID          模型目录或 Hugging Face ID\n"
          << "  --tokenizer PATH_OR_ID      可独立指定 tokenizer 目录或 ID\n"
          << "  --model-label TEXT          终端显示的模型名称\n"
+         << "  --device cpu|cuda           Python reference 执行设备\n"
          << "  --max-new-tokens N          每轮最多生成 token 数\n"
          << "  --max-context-tokens N      聊天模板最大上下文 token 数\n"
          << "  --do-sample                 启用 temperature/top-k/top-p 采样\n"
@@ -208,6 +210,8 @@ Options parse_options(int argc, char **argv) {
       options.tokenizer = require_value(argc, argv, &index);
     } else if (argument == "--model-label") {
       options.model_label = require_value(argc, argv, &index);
+    } else if (argument == "--device") {
+      options.device = require_value(argc, argv, &index);
     } else if (argument == "--max-new-tokens") {
       options.max_new_tokens = require_value(argc, argv, &index);
     } else if (argument == "--max-context-tokens") {
@@ -251,16 +255,21 @@ Options parse_options(int argc, char **argv) {
   if (options.model_label.empty()) {
     fail("--model-label must not be empty");
   }
+  if (options.device != "cpu" && options.device != "cuda") {
+    fail("--device must be cpu or cuda");
+  }
   return options;
 }
 
 std::vector<std::string> worker_arguments(const Options &options) {
   std::vector<std::string> result = {
       options.python,
-      "-S",
+      "-s",
       options.worker,
       "--model",
       options.model,
+      "--device",
+      options.device,
       "--max-new-tokens",
       options.max_new_tokens,
       "--max-context-tokens",
@@ -405,7 +414,8 @@ int chat(const Options &options) {
   if (ready.type != "READY") {
     fail("Qwen worker did not send READY");
   }
-  std::cout << options.model_label << " GPU 终端对话已就绪（CUDA）\n";
+  std::cout << options.model_label << " Python 参考对话已就绪（"
+            << (options.device == "cuda" ? "CUDA" : "CPU") << "）\n";
   print_help();
 
   std::string input;
@@ -442,10 +452,8 @@ int chat(const Options &options) {
     for (;;) {
       const Frame frame = worker.receive();
       if (frame.type == "TOKEN") {
-        if (frame.payload.compare(0, displayed.size(), displayed) == 0) {
-          std::cout << frame.payload.substr(displayed.size()) << std::flush;
-          displayed = frame.payload;
-        }
+        std::cout << frame.payload << std::flush;
+        displayed += frame.payload;
         continue;
       }
       if (frame.type == "DONE") {
@@ -477,7 +485,7 @@ int main(int argc, char **argv) {
   try {
     return chat(parse_options(argc, argv));
   } catch (const std::exception &error) {
-    std::cerr << "Qwen GPU terminal chat failed: " << error.what() << '\n';
+    std::cerr << "Qwen Python terminal chat failed: " << error.what() << '\n';
     return 1;
   }
 }

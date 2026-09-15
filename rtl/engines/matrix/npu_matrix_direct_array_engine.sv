@@ -18,6 +18,7 @@ module npu_matrix_direct_array_engine (
   output logic [63:0]   active_step_cycles_o,
   output logic [63:0]   active_pe_slots_o,
   output logic [63:0]   available_pe_slots_o,
+  output logic [16*32-1:0] direct_result_o,
 
   input  logic          array_uop_valid_i,
   output logic          array_uop_ready_o,
@@ -76,6 +77,7 @@ module npu_matrix_direct_array_engine (
   logic [16*64-1:0] accum_load_data;
   logic output_shift;
   logic [2:0] output_pair_select;
+  logic output_compact_row;
   logic compute_step;
   logic compute_step_ready;
   logic [3:0] compute_context;
@@ -102,6 +104,7 @@ module npu_matrix_direct_array_engine (
   logic [32*64-1:0] operand_panel_data;
   logic [16*32-1:0] output_low;
   logic [16*32-1:0] output_high;
+  logic [16*32-1:0] mqr4_partial;
   logic compute_pipeline_pending;
   logic compute_datapath_pipeline_pending;
   logic compute_datapath_step_ready;
@@ -111,12 +114,8 @@ module npu_matrix_direct_array_engine (
   logic [1:0] issued_compute_b_group;
   logic issued_compute_last_context;
   logic issued_compute_capture_result;
-  logic [4:0] issued_logical_m;
-  logic [4:0] issued_logical_n;
-  logic compute_has_high;
-  logic issued_compute_has_high;
-  logic [22:0] compute_command_payload;
-  logic [22:0] issued_compute_command_payload;
+  logic [11:0] compute_command_payload;
+  logic [11:0] issued_compute_command_payload;
   logic compute_command_empty_after;
   logic output_prepare;
   logic output_prepare_done;
@@ -272,6 +271,7 @@ module npu_matrix_direct_array_engine (
     .logical_n_o(logical_n),
     .compact_a_o(compact_a),
     .output_pair_select_o(output_pair_select),
+    .output_compact_row_o(output_compact_row),
     .output_prepare_o(output_prepare),
     .output_prepare_done_i(output_prepare_done),
     .operand_load_valid_o(operand_load_valid),
@@ -290,30 +290,20 @@ module npu_matrix_direct_array_engine (
     .output_high_i(output_high)
   );
 
-  /* Carry the high-half occupancy through the existing command queue.  The
-   * matrix array can retire a low-only step without allowing the live PE
-   * mask to fan back into both operand FIFO pop cones. */
-  always_comb begin
-    compute_has_high = 1'b0;
-    case (topology)
-      2'd0: compute_has_high = (5'({compute_a_group, 2'b00}) + 5'd2) < logical_m &&
-                                  5'({compute_b_group, 2'b00}) < logical_n;
-      2'd1: compute_has_high = (5'({compute_a_group, 1'b0}) + 5'd1) < logical_m &&
-                                  5'({compute_b_group, 3'b000}) < logical_n;
-      2'd2: compute_has_high = {1'b0, compute_a_group} < logical_m &&
-                                  5'd8 < logical_n;
-      default: begin end
-    endcase
-  end
-
+  /* Register only fields that change for each compute step.  Task-level
+   * dtype, topology, compact-A and logical dimensions remain driven by the
+   * controller's task registers.  Accumulator preload happens before the
+   * first compute command is queued, so it must not observe an empty FIFO's
+   * payload as its logical dimensions.  Two slots retain the array's
+   * low/high physical phase cadence; drain includes the queued command so
+   * completion cannot overtake registered work. */
   assign compute_command_payload = {
     compute_context, compute_a_group, compute_b_group,
-    compute_last_context, compute_capture_result, logical_m, logical_n,
-    compute_has_high
+    compute_last_context, compute_capture_result
   };
 
   npu_sync_fifo #(
-    .WIDTH(23),
+    .WIDTH(12),
     .DEPTH(2),
     .CUT_READY(1'b1)
   ) u_compute_command_fifo (
@@ -331,8 +321,7 @@ module npu_matrix_direct_array_engine (
 
   assign {
     issued_compute_context, issued_compute_a_group, issued_compute_b_group,
-    issued_compute_last_context, issued_compute_capture_result,
-    issued_logical_m, issued_logical_n, issued_compute_has_high
+    issued_compute_last_context, issued_compute_capture_result
   } = issued_compute_command_payload;
 
   assign compute_pipeline_pending = compute_datapath_pipeline_pending ||
@@ -354,6 +343,7 @@ module npu_matrix_direct_array_engine (
     .accum_load_data_i(accum_load_data),
     .output_shift_i(output_shift),
     .output_pair_select_i(output_pair_select),
+    .output_compact_row_i(output_compact_row),
     .output_prepare_i(output_prepare),
     .output_prepare_done_o(output_prepare_done),
     .compute_step_i(compute_step_issued),
@@ -363,13 +353,12 @@ module npu_matrix_direct_array_engine (
     .compute_b_group_i(issued_compute_b_group),
     .compute_last_context_i(issued_compute_last_context),
     .compute_capture_result_i(issued_compute_capture_result),
-    .compute_has_high_i(issued_compute_has_high),
     .dtype_i(dtype),
     .w4a8_i(w4a8),
     .w6a8_i(w6a8),
     .topology_i(topology),
-    .logical_m_i(issued_logical_m),
-    .logical_n_i(issued_logical_n),
+    .logical_m_i(logical_m),
+    .logical_n_i(logical_n),
     .compact_a_i(compact_a),
     .a_cache_write_valid_i(a_cache_write_valid),
     .a_cache_write_index_i(a_cache_write_index),
@@ -397,6 +386,7 @@ module npu_matrix_direct_array_engine (
     .array_uop_rsp_high_o(array_uop_rsp_high_o),
     .output_low_o(output_low),
     .output_high_o(output_high),
+    .mqr4_partial_o(mqr4_partial),
     .compute_pipeline_pending_o(compute_datapath_pipeline_pending),
     .compute_window_cycles_o(compute_window_cycles_o),
     .active_step_cycles_o(active_step_cycles_o),
@@ -409,4 +399,7 @@ module npu_matrix_direct_array_engine (
   assign local_psum_valid_o = 1'b0;
   assign matrix_array_issue_o = compute_step && compute_step_ready;
   assign array_uop_ready_o = task_ready_o && array_datapath_uop_ready;
+  /* MQR4 consumes this registered, narrowed result without an L1 round trip.
+   * Standalone Direct tasks keep their ordinary compact-C store behavior. */
+  assign direct_result_o = mqr4_partial;
 endmodule

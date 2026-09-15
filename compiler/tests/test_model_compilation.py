@@ -620,7 +620,7 @@ class EndToEndCompilerTests(unittest.TestCase):
         self,
     ) -> None:
         target = compiler.TargetConfig()
-        self.assertEqual(target.l1_bytes, 1536 * 1024)
+        self.assertEqual(target.l1_bytes, 1024 * 1024)
         self.assertEqual(target.l1_banks, 16)
         self.assertEqual(target.base_mul_rows, 16)
         self.assertEqual(target.base_mul_cols, 16)
@@ -986,7 +986,7 @@ class EndToEndCompilerTests(unittest.TestCase):
             operation["planning"]["w4a8"]
             and operation["planning"]["dtype"] == "int8"
             and operation["planning"]["weight_dtype"] == "int4"
-            and operation["planning"]["logical_macs_per_cycle"] == 128
+            and operation["planning"]["logical_macs_per_cycle"] == 32
             for operation in matrix_operations
         ))
         assembled = [
@@ -1110,10 +1110,8 @@ class EndToEndCompilerTests(unittest.TestCase):
         ))
         self.assertTrue(all(
             operation["planning"]["compact_a"]
-            for operation in matrix_operations
-        ))
-        self.assertTrue(all(
-            operation["planning"]["compact_c"]
+            and operation["planning"]["compact_c"]
+            and operation["planning"]["logical_macs_per_cycle"] == 64
             for operation in matrix_operations
         ))
         self.assertEqual(result.runtime["direct_panels"], [])
@@ -1438,7 +1436,7 @@ class EndToEndCompilerTests(unittest.TestCase):
                 {"l1_bytes": 0x1018, "l1_banks": 2},
                 "l1_banks",
             ),
-            ({"l1_bytes": (1536 * 1024) + 8}, "l1_bytes"),
+            ({"l1_bytes": (1024 * 1024) + 8}, "l1_bytes"),
         ):
             with self.subTest(fields=fields):
                 with self.assertRaisesRegex(
@@ -3469,8 +3467,8 @@ class EndToEndCompilerTests(unittest.TestCase):
                 "arithmetic_group_rows": 4,
                 "arithmetic_group_columns": 2,
                 "arithmetic_group_count": 8,
-                "outer_pe_count": 8,
-                "outer_base_multiplier_count": 128,
+                "outer_pe_count": 4,
+                "outer_base_multiplier_count": 64,
                 "task_entries": 10,
             }
             for name, value in expected.items():
@@ -3516,8 +3514,8 @@ class EndToEndCompilerTests(unittest.TestCase):
                 "#define MODEL_MODEL_BASE_MUL_ROWS 16u",
                 "#define MODEL_MODEL_BASE_MUL_COLS 8u",
                 "#define MODEL_MODEL_ARITHMETIC_GROUP_COUNT 8u",
-                "#define MODEL_MODEL_OUTER_PE_COUNT 8u",
-                "#define MODEL_MODEL_OUTER_BASE_MULTIPLIER_COUNT 128u",
+                "#define MODEL_MODEL_OUTER_PE_COUNT 4u",
+                "#define MODEL_MODEL_OUTER_BASE_MULTIPLIER_COUNT 64u",
                 "#define MODEL_MODEL_TASK_ENTRIES 10u",
             ):
                 self.assertIn(text, header)
@@ -3534,10 +3532,10 @@ class EndToEndCompilerTests(unittest.TestCase):
             self.assertEqual(
                 manifest["target_config"]["arithmetic_group_count"], 8
             )
-            self.assertEqual(manifest["target_config"]["outer_pe_count"], 8)
+            self.assertEqual(manifest["target_config"]["outer_pe_count"], 4)
             self.assertEqual(
                 manifest["target_config"]["outer_base_multiplier_count"],
-                128,
+                64,
             )
             self.assertEqual(
                 manifest["target_config"]["ddr_bytes"], 0x300000

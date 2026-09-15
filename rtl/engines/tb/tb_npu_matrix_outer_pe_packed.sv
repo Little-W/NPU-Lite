@@ -39,6 +39,8 @@ module tb_npu_matrix_outer_pe_packed;
     .accum_control_context_i(1'b0),
     .accum_read_context_i(1'b0),
     .accum_read_alt_context_i(1'b0),
+    .accum_read_third_context_i(1'b0),
+    .accum_read_fourth_context_i(1'b0),
     .accum_load_value_i(accum_load_value),
     .output_shift_i(output_shift),
     .output_shift_value_i(output_shift_value),
@@ -50,6 +52,8 @@ module tb_npu_matrix_outer_pe_packed;
     .operand_b_i(operand_b),
     .accum_o(accum),
     .accum_alt_o(unused_alt_accum),
+    .accum_third_o(),
+    .accum_fourth_o(),
     .int8_accum_o(int8_accum),
     .int16_accum_o(int16_accum),
     .pipeline_pending_o(pipeline_pending)
@@ -108,7 +112,7 @@ module tb_npu_matrix_outer_pe_packed;
     output_shift = 1'b0;
     output_shift_value = 48'sd0;
     step_valid = 1'b0;
-    dtype = NPU_DTYPE_INT4;
+    dtype = NPU_DTYPE_INT8;
     w4a8 = 1'b0;
     w6a8 = 1'b0;
     operand_a = 64'd0;

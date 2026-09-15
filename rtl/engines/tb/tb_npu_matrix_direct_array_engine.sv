@@ -123,6 +123,7 @@ module tb_npu_matrix_direct_array_engine;
     .active_step_cycles_o(active_step_cycles),
     .active_pe_slots_o(active_pe_slots),
     .available_pe_slots_o(available_pe_slots),
+    .direct_result_o(),
     .array_uop_valid_i(array_uop_valid),
     .array_uop_ready_o(array_uop_ready),
     .array_uop_mode_i(array_uop_mode),
@@ -561,7 +562,7 @@ module tb_npu_matrix_direct_array_engine;
       if (active_step_cycles != 64'((k_size / 128) * 16) ||
           active_pe_slots != 64'((k_size / 128) * 256) ||
           (!panel_gaps &&
-           (compute_window_cycles != 64'((k_size / 128) * 32) ||
+           (compute_window_cycles != 64'((k_size / 128) * 64) ||
             available_pe_slots != 64'((k_size / 128) * 256))) ||
           (panel_gaps && available_pe_slots < active_pe_slots))
         $fatal(1,
@@ -843,6 +844,164 @@ module tb_npu_matrix_direct_array_engine;
         $fatal(1, "W4A8 compact MQR2 progress=%0d", done_progress);
       $display("DIRECT_ARRAY_W4A8_COMPACT_MQR2_PASS cycles=%0d", timeout);
       @(negedge clk);
+
+      /* MQR3 stores the same symmetric affine parameters in one 32-bit word
+       * per lane.  The test multiplier reconstructs exactly to 0x40000000. */
+      for (integer col = 0; col < 16; col++) begin
+        write_mem_word(PARAM_BASE + col * 4, 32'h79e0_0000);
+        l1.mem[C_BASE + col] = 8'd0;
+      end
+      set_word('h5c, 32'h0000_63a0);
+      set_word('ha8, 32'd64);
+      #1;
+      if (!task_supported || !direct_array_candidate)
+        $fatal(1, "W4A8 ultra-compact MQR3 descriptor was not accepted");
+      @(negedge clk);
+      task_valid = 1'b1;
+      @(negedge clk);
+      task_valid = 1'b0;
+      timeout = 0;
+      while (!done_valid && timeout < 2000) begin
+        @(posedge clk);
+        timeout++;
+      end
+      if (!done_valid || done_status != NPU_STATUS_SUCCESS)
+        $fatal(1, "W4A8 ultra-compact MQR3 failed status=%0d state=%0d fault=%h",
+               done_status, dut.u_controller.state_q, done_fault_addr);
+      for (integer col = 0; col < 16; col++) begin
+        dot = 0;
+        for (integer k = 0; k < K_SIZE; k++)
+          dot += a_value(NPU_DTYPE_INT8, 0, k) *
+                 b_value(NPU_DTYPE_INT8, k, col);
+        expected = dot - weight_zero_point * activation_sum;
+        if (expected > 127)
+          expected = 127;
+        else if (expected < -128)
+          expected = -128;
+        if (32'($signed(l1.mem[C_BASE + col])) != expected)
+          $fatal(1, "W4A8 ultra-compact MQR3 col=%0d got=%0d expected=%0d",
+                 col, $signed(l1.mem[C_BASE + col]), expected);
+      end
+      if (done_progress != 64'd16)
+        $fatal(1, "W4A8 ultra-compact MQR3 progress=%0d", done_progress);
+      $display("DIRECT_ARRAY_W4A8_ULTRA_COMPACT_MQR3_PASS cycles=%0d", timeout);
+      @(negedge clk);
+    end
+  endtask
+
+  task automatic run_w4a4_requant_case;
+    localparam integer K_SIZE = 16;
+    integer address;
+    integer timeout;
+    integer dot;
+    integer activation_sum;
+    integer weight_sum;
+    integer expected;
+    integer input_zero_point;
+    integer weight_zero_point;
+    integer output_zero_point;
+    begin
+      input_zero_point = -1;
+      weight_zero_point = -2;
+      output_zero_point = 3;
+      for (integer index = 0; index < MEM_BYTES; index++)
+        l1.mem[index] = 8'd0;
+
+      activation_sum = 0;
+      for (integer k = 0; k < K_SIZE; k++) begin
+        address = A_BASE + k / 2;
+        write_int4(address, k, 4'(a_value(NPU_DTYPE_INT4, 0, k)));
+        activation_sum += a_value(NPU_DTYPE_INT4, 0, k);
+      end
+      for (integer k = 0; k < K_SIZE; k++)
+        for (integer col = 0; col < 16; col++) begin
+          address = B_BASE + col * 8 + k / 2;
+          write_int4(address, k, 4'(b_value(NPU_DTYPE_INT4, k, col)));
+        end
+
+      /* MQR1 uses the same 32-lane affine epilogue as W4A8.  The compact
+       * M=1 row mapping presents all sixteen columns in one pipeline issue. */
+      write_mem_word(PARAM_BASE + 0, 32'h3152_514d);
+      write_mem_word(PARAM_BASE + 4, 32'd5);
+      write_mem_word(PARAM_BASE + 8, 32'(input_zero_point));
+      write_mem_word(PARAM_BASE + 12, 32'(output_zero_point));
+      write_mem_word(PARAM_BASE + 16, 32'(-128));
+      write_mem_word(PARAM_BASE + 20, 32'(127));
+      write_mem_word(PARAM_BASE + 24, 32'(K_SIZE));
+      write_mem_word(PARAM_BASE + 28, 32'd16);
+      write_mem_word(PARAM_BASE + 32, 32'd64);
+      for (integer col = 0; col < 16; col++) begin
+        weight_sum = 0;
+        for (integer k = 0; k < K_SIZE; k++)
+          weight_sum += b_value(NPU_DTYPE_INT4, k, col);
+        write_mem_word(PARAM_BASE + 64 + col * 8, 32'h4000_0000);
+        l1.mem[PARAM_BASE + 64 + col * 8 + 4] = 8'd30;
+        l1.mem[PARAM_BASE + 64 + col * 8 + 5] = weight_zero_point[7:0];
+        l1.mem[PARAM_BASE + 64 + col * 8 + 6] = weight_sum[7:0];
+        l1.mem[PARAM_BASE + 64 + col * 8 + 7] = weight_sum[15:8];
+      end
+
+      desc = '0;
+      opcode = NPU_MATRIX_DIRECT_GEMM;
+      set_byte('h00, 8'h01);
+      set_byte('h01, 8'h02);
+      desc['h02 * 8 +: 16] = 16'd256;
+      set_dword('h08, 64'(A_BASE));
+      set_dword('h10, 64'(B_BASE));
+      set_dword('h20, 64'(C_BASE));
+      set_dword('h30, 64'(PARAM_BASE));
+      set_word('h38, {24'd0, NPU_DTYPE_INT32, NPU_DTYPE_INT32,
+                      NPU_DTYPE_INT4, NPU_DTYPE_INT4});
+      set_word('h40, 32'd1);
+      set_word('h44, 32'd16);
+      set_word('h48, 32'(K_SIZE));
+      set_word('h4c, 32'd1);
+      set_word('h5c, 32'h0000_03a0);
+      set_word('h60, 32'd8);
+      set_word('h64, 32'd128);
+      set_word('h68, 32'd16);
+      set_byte('h90, 8'd7);
+      set_byte('h91, 8'd8);
+      set_byte('h92, 8'd11);
+      #1;
+      if (!task_supported || !direct_array_candidate)
+        $fatal(1, "W4A4 requant descriptor was not accepted");
+      @(negedge clk);
+      task_valid = 1'b1;
+      @(negedge clk);
+      task_valid = 1'b0;
+      timeout = 0;
+      while (!done_valid && timeout < 2000) begin
+        @(posedge clk);
+        timeout++;
+      end
+      if (!done_valid || done_status != NPU_STATUS_SUCCESS)
+        $fatal(1, "W4A4 requant failed status=%0d state=%0d fault=%h",
+               done_status, dut.u_controller.state_q, done_fault_addr);
+      for (integer col = 0; col < 16; col++) begin
+        dot = 0;
+        weight_sum = 0;
+        for (integer k = 0; k < K_SIZE; k++) begin
+          dot += a_value(NPU_DTYPE_INT4, 0, k) *
+                 b_value(NPU_DTYPE_INT4, k, col);
+          weight_sum += b_value(NPU_DTYPE_INT4, k, col);
+        end
+        expected = dot - weight_zero_point * activation_sum
+          - input_zero_point * weight_sum
+          + K_SIZE * input_zero_point * weight_zero_point
+          + output_zero_point;
+        if (expected > 127)
+          expected = 127;
+        else if (expected < -128)
+          expected = -128;
+        if (32'($signed(l1.mem[C_BASE + col])) != expected)
+          $fatal(1, "W4A4 requant col=%0d got=%0d expected=%0d raw=%0d",
+                 col, $signed(l1.mem[C_BASE + col]), expected, dot);
+      end
+      if (done_progress != 64'd16)
+        $fatal(1, "W4A4 requant progress=%0d", done_progress);
+      $display("DIRECT_ARRAY_W4A4_REQUANT_PASS cycles=%0d", timeout);
+      @(negedge clk);
     end
   endtask
 
@@ -1093,21 +1252,21 @@ module tb_npu_matrix_direct_array_engine;
                expected_groups * expected_contexts);
       if (!panel_gaps &&
           (compute_window_cycles <
-             expected_groups * expected_contexts ||
+             expected_groups * expected_contexts * 4 ||
            compute_window_cycles >
-             expected_groups * expected_contexts * 2))
-        $fatal(1, "%s eight-PE compute window=%0d outside [%0d,%0d]",
+             expected_groups * expected_contexts * 5))
+        $fatal(1, "%s four-PE compute window=%0d outside [%0d,%0d]",
                label, compute_window_cycles,
-               expected_groups * expected_contexts,
-               expected_groups * expected_contexts * 2);
+               expected_groups * expected_contexts * 4,
+               expected_groups * expected_contexts * 5);
       if (active_pe_slots !=
           expected_groups * m_size * n_size)
         $fatal(1, "%s active PE slots=%0d expected=%0d", label,
                active_pe_slots,
                expected_groups * m_size * n_size);
-      if (available_pe_slots != compute_window_cycles * 8)
+      if (available_pe_slots != compute_window_cycles * 4)
         $fatal(1, "%s available PE slots=%0d window-derived=%0d", label,
-               available_pe_slots, compute_window_cycles * 8);
+               available_pe_slots, compute_window_cycles * 4);
       if ((dtype == npu_engine_pkg::NPU_DTYPE_INT4 || b_int4 ||
            q6_block_partials) &&
           m_size == 1) begin
@@ -1231,11 +1390,11 @@ module tb_npu_matrix_direct_array_engine;
       end
       if (!array_uop_rsp_valid)
         $fatal(1, "array micro-op response timeout");
-      if (cycle_count - accept_cycle < 5 ||
-          cycle_count - accept_cycle > 6)
+      if (cycle_count - accept_cycle < 7 ||
+          cycle_count - accept_cycle > 8)
         $fatal(
           1,
-          "array micro-op latency=%0d expected 5..6 cycles",
+          "array micro-op latency=%0d expected 7..8 cycles",
           cycle_count - accept_cycle
         );
     end
@@ -1352,6 +1511,7 @@ module tb_npu_matrix_direct_array_engine;
 
     run_array_uop_mask_case();
     run_array_uop_int16_case();
+    run_w4a4_requant_case();
     run_w4a8_requant_case();
     run_w4a8_grouped_requant_case(256, "grouped_k256");
     run_w4a8_grouped_requant_case(896, "qwen_k896");
@@ -1395,8 +1555,7 @@ module tb_npu_matrix_direct_array_engine;
     run_case(npu_engine_pkg::NPU_DTYPE_INT4, 16, 16, 16, 0, 1'b0, 1'b0,
              "int4_full_group_k16");
     run_case(npu_engine_pkg::NPU_DTYPE_INT4, 16, 16, 17, -123456789, 1'b0,
-             1'b0,
-             "int4_accumulate_tail_k17");
+             1'b0, "int4_accumulate_tail_k17");
     run_case(npu_engine_pkg::NPU_DTYPE_INT4, 16, 16, 511, 0, 1'b0, 1'b0,
              "int4_max_k511");
     run_int4_k_limit_reject();

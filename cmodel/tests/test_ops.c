@@ -207,6 +207,142 @@ int test_bits(void)
     TEST_CHECK(npu_float_to_int(1.1f, NPU_ROUND_TO_POS_INF) == 2);
     TEST_CHECK(npu_float_to_int(-1.1f, NPU_ROUND_TO_NEG_INF) == -2);
 
+    /* RTL npu_complex_mixed_fma_stream no-stall sweep, 2026-09-12. */
+    (void)memset(&timing_request, 0, sizeof(timing_request));
+    timing_request.cmd.engine = NPU_ENGINE_COMPLEX;
+    timing_request.cmd.opcode = NPU_COMPLEX_MIXED_FMA;
+    timing_request.cmd.inline_format = 1u;
+    timing_request.desc.complex.function = NPU_FUNC_MIXED_FMA;
+    timing_request.desc.complex.rows = 1u;
+    timing_request.desc.complex.length = 256u;
+    timing_request.desc.complex.valid_length = 256u;
+    timing_request.desc.complex.src0.dtype = NPU_DTYPE_INT32;
+    TEST_CHECK(npu_estimate_task_cycles(
+                   &test_model, &timing_request) == 1047u);
+    timing_request.desc.complex.src0.dtype = NPU_DTYPE_INT16;
+    TEST_CHECK(npu_estimate_task_cycles(
+                   &test_model, &timing_request) == 529u);
+    timing_request.desc.complex.length = 64u;
+    timing_request.desc.complex.valid_length = 64u;
+    timing_request.desc.complex.mixed_input_fixed = 1u;
+    timing_request.desc.complex.mixed_output_fixed = 1u;
+    timing_request.desc.complex.src0.dtype = NPU_DTYPE_INT32;
+    TEST_CHECK(npu_estimate_task_cycles(
+                   &test_model, &timing_request) == 754u);
+    timing_request.desc.complex.src0.dtype = NPU_DTYPE_INT16;
+    TEST_CHECK(npu_estimate_task_cycles(
+                   &test_model, &timing_request) == 263u);
+
+    /* RTL scalar compatibility-controller sweep, 256 elements, 2026-09-14. */
+    (void)memset(&timing_request, 0, sizeof(timing_request));
+    timing_request.cmd.engine = NPU_ENGINE_COMPLEX;
+    timing_request.cmd.inline_format = 1u;
+    timing_request.desc.complex.rows = 1u;
+    timing_request.desc.complex.length = 256u;
+    timing_request.desc.complex.valid_length = 256u;
+    timing_request.cmd.opcode = NPU_COMPLEX_ADD_RESCALE;
+    timing_request.desc.complex.function = NPU_FUNC_ADD_RESCALE;
+    TEST_CHECK(npu_estimate_task_cycles(
+                   &test_model, &timing_request) == 6766u);
+    timing_request.cmd.opcode = NPU_COMPLEX_MUL_RESCALE;
+    timing_request.desc.complex.function = NPU_FUNC_MUL_RESCALE;
+    TEST_CHECK(npu_estimate_task_cycles(
+                   &test_model, &timing_request) == 4969u);
+    timing_request.cmd.opcode = NPU_COMPLEX_REQUANTIZE;
+    timing_request.desc.complex.function = NPU_FUNC_REQUANTIZE;
+    TEST_CHECK(npu_estimate_task_cycles(
+                   &test_model, &timing_request) == 4041u);
+
+    /* Aligned compiler tiles select the packed integer post-op stream. */
+    (void)memset(&timing_request, 0, sizeof(timing_request));
+    timing_request.cmd.engine = NPU_ENGINE_COMPLEX;
+    timing_request.cmd.inline_format = 1u;
+    timing_request.desc.complex.rows = 1u;
+    timing_request.desc.complex.length = 256u;
+    timing_request.desc.complex.valid_length = 256u;
+    timing_request.desc.complex.round_mode = NPU_ROUND_NEAREST_EVEN;
+    timing_request.desc.complex.overflow_mode = NPU_OVERFLOW_SATURATE;
+    timing_request.desc.complex.scale_mode = NPU_SCALE_NONE;
+    timing_request.desc.complex.src0.space = NPU_SPACE_L1;
+    timing_request.desc.complex.src0.dtype = NPU_DTYPE_INT8;
+    timing_request.desc.complex.src0.addr = 0x1000u;
+    timing_request.desc.complex.src0.region_bytes = 256u;
+    timing_request.desc.complex.src0.row_stride_bytes = 256u;
+    timing_request.desc.complex.src0.elem_stride_bytes = 1u;
+    timing_request.desc.complex.src1.space = NPU_SPACE_L1;
+    timing_request.desc.complex.src1.dtype = NPU_DTYPE_INT8;
+    timing_request.desc.complex.src1.addr = 0x2000u;
+    timing_request.desc.complex.src1.region_bytes = 256u;
+    timing_request.desc.complex.src1.row_stride_bytes = 256u;
+    timing_request.desc.complex.src1.elem_stride_bytes = 1u;
+    timing_request.desc.complex.dst.space = NPU_SPACE_L1;
+    timing_request.desc.complex.dst.dtype = NPU_DTYPE_INT8;
+    timing_request.desc.complex.dst.addr = 0x3000u;
+    timing_request.desc.complex.dst.region_bytes = 256u;
+    timing_request.desc.complex.dst.row_stride_bytes = 256u;
+    timing_request.desc.complex.dst.elem_stride_bytes = 1u;
+    timing_request.desc.complex.quant_params_addr = 0x4000u;
+    timing_request.cmd.opcode = NPU_COMPLEX_ADD_RESCALE;
+    timing_request.desc.complex.function = NPU_FUNC_ADD_RESCALE;
+    timing_request.desc.complex.quantized_add = 1u;
+    TEST_CHECK(npu_estimate_task_cycles(
+                   &test_model, &timing_request) == 1046u);
+    timing_request.cmd.opcode = NPU_COMPLEX_MUL_RESCALE;
+    timing_request.desc.complex.function = NPU_FUNC_MUL_RESCALE;
+    timing_request.desc.complex.quantized_add = 0u;
+    timing_request.desc.complex.quantized_mul = 1u;
+    TEST_CHECK(npu_estimate_task_cycles(
+                   &test_model, &timing_request) == 534u);
+
+    timing_request.cmd.opcode = NPU_COMPLEX_REQUANTIZE;
+    timing_request.desc.complex.function = NPU_FUNC_REQUANTIZE;
+    timing_request.desc.complex.quantized_mul = 0u;
+    timing_request.desc.complex.quantized_requant = 1u;
+    (void)memset(&timing_request.desc.complex.src1, 0,
+                 sizeof(timing_request.desc.complex.src1));
+    timing_request.desc.complex.src0.dtype = NPU_DTYPE_INT32;
+    timing_request.desc.complex.src0.region_bytes = 1024u;
+    timing_request.desc.complex.src0.row_stride_bytes = 1024u;
+    timing_request.desc.complex.src0.elem_stride_bytes = 4u;
+    TEST_CHECK(npu_estimate_task_cycles(
+                   &test_model, &timing_request) == 662u);
+    timing_request.desc.complex.src0.dtype = NPU_DTYPE_INT16;
+    timing_request.desc.complex.src0.region_bytes = 512u;
+    timing_request.desc.complex.src0.row_stride_bytes = 512u;
+    timing_request.desc.complex.src0.elem_stride_bytes = 2u;
+    timing_request.desc.complex.dst.dtype = NPU_DTYPE_INT16;
+    timing_request.desc.complex.dst.region_bytes = 512u;
+    timing_request.desc.complex.dst.row_stride_bytes = 512u;
+    timing_request.desc.complex.dst.elem_stride_bytes = 2u;
+    TEST_CHECK(npu_estimate_task_cycles(
+                   &test_model, &timing_request) == 790u);
+    timing_request.desc.complex.dst.addr =
+        timing_request.desc.complex.src0.addr;
+    TEST_CHECK(npu_estimate_task_cycles(
+                   &test_model, &timing_request) == 790u);
+
+    (void)memset(&timing_request, 0, sizeof(timing_request));
+    timing_request.cmd.engine = NPU_ENGINE_COMPLEX;
+    timing_request.cmd.inline_format = 1u;
+    timing_request.desc.complex.rows = 1u;
+    timing_request.desc.complex.length = 256u;
+    timing_request.desc.complex.valid_length = 256u;
+    timing_request.cmd.opcode = NPU_COMPLEX_ARGMAX;
+    timing_request.desc.complex.function = NPU_FUNC_ARGMAX;
+    TEST_CHECK(npu_estimate_task_cycles(
+                   &test_model, &timing_request) == 1834u);
+    timing_request.desc.complex.src0.dtype = NPU_DTYPE_INT8;
+    timing_request.desc.complex.matrix_tiled_c_input = 1u;
+    timing_request.desc.complex.slice_role =
+        NPU_COMPLEX_SLICE_REDUCE0_PARTIAL;
+    TEST_CHECK(npu_estimate_task_cycles(
+                   &test_model, &timing_request) == 69u);
+    timing_request.desc.complex.length = 40u;
+    timing_request.desc.complex.valid_length = 40u;
+    timing_request.desc.complex.slice_role = NPU_COMPLEX_SLICE_SINGLE;
+    TEST_CHECK(npu_estimate_task_cycles(
+                   &test_model, &timing_request) == 18u);
+
     (void)memset(&timing_request, 0, sizeof(timing_request));
     timing_request.cmd.engine = NPU_ENGINE_DMA;
     timing_request.cmd.opcode = NPU_DMA_COPY_1D;
@@ -258,8 +394,14 @@ static int test_dma_burst_timing(void)
     uint64_t burst64_cycles;
     uint64_t burst16_cycles;
     uint64_t page_split_cycles;
+    uint64_t serialized_burst64_cycles;
+    uint64_t serialized_burst16_cycles;
+    uint64_t serialized_page_split_cycles;
     uint64_t l1_to_ddr_burst64_cycles;
     uint64_t l1_to_ddr_burst16_cycles;
+    uint64_t serialized_progress;
+    uint64_t lookahead_progress;
+    uint32_t byte_index;
 
     npu_config_reference(&config);
     config.ddr_read_latency = 5u;
@@ -290,18 +432,43 @@ static int test_dma_burst_timing(void)
     request.desc.dma = desc;
     page_split_cycles = npu_estimate_task_cycles(&test_model, &request);
 
+    /* A descriptor may disable the ordered read window.  This is the exact
+     * serialized timing baseline for the same addresses and payload. */
+    desc.max_outstanding = 1u;
+    desc.src_addr = 0x2000u;
+    desc.burst_beats = 64u;
+    request.desc.dma = desc;
+    serialized_burst64_cycles =
+        npu_estimate_task_cycles(&test_model, &request);
+    desc.burst_beats = 16u;
+    request.desc.dma = desc;
+    serialized_burst16_cycles =
+        npu_estimate_task_cycles(&test_model, &request);
+    desc.burst_beats = 64u;
+    desc.src_addr = 0xff0u;
+    request.desc.dma = desc;
+    serialized_page_split_cycles =
+        npu_estimate_task_cycles(&test_model, &request);
+
     /*
      * 1,024 bytes are 128 beats.  With the configured five-cycle read
      * latency, the streaming RTL overlaps AXI response, FIFO, L1 write and
-     * element cursor stages.  The aligned transfer needs two 64-beat bursts
-     * (143 total cycles); a 16-beat limit needs eight (179 cycles).  Starting
-     * at 0xff0 forces an extra burst at the 4 KiB boundary (149 cycles).
+     * element cursor stages.  The eight-entry ordered window groups up to eight
+     * bursts into one issue window: aligned 64-beat traffic drops from 143 to
+     * 137 cycles; 16-beat traffic drops from 179 to 137.  Starting at 0xff0
+     * produces three bursts, so all three share one window and take 137.
      */
-    TEST_CHECK(burst64_cycles == 143u);
-    TEST_CHECK(burst16_cycles == 179u);
-    TEST_CHECK(page_split_cycles == 149u);
-    TEST_CHECK(burst64_cycles < burst16_cycles);
-    TEST_CHECK(page_split_cycles > burst64_cycles);
+    TEST_CHECK(burst64_cycles == 137u);
+    TEST_CHECK(burst16_cycles == 137u);
+    TEST_CHECK(page_split_cycles == 137u);
+    TEST_CHECK(serialized_burst64_cycles == 143u);
+    TEST_CHECK(serialized_burst16_cycles == 179u);
+    TEST_CHECK(serialized_page_split_cycles == 149u);
+    TEST_CHECK(burst64_cycles < serialized_burst64_cycles);
+    TEST_CHECK(burst16_cycles < serialized_burst16_cycles);
+    TEST_CHECK(page_split_cycles < serialized_page_split_cycles);
+    TEST_CHECK(burst64_cycles == burst16_cycles);
+    TEST_CHECK(page_split_cycles == burst64_cycles);
 
     desc = test_dma_base();
     desc.src_space = NPU_SPACE_L1;
@@ -324,6 +491,32 @@ static int test_dma_burst_timing(void)
     TEST_CHECK(l1_to_ddr_burst64_cycles ==
                l1_to_ddr_burst16_cycles);
     TEST_CHECK(l1_to_ddr_burst64_cycles > burst16_cycles);
+
+    /* max_outstanding changes only the timing contract.  Both modes must
+     * execute the same bytes in the same order. */
+    for (byte_index = 0u; byte_index < 1024u; byte_index++) {
+        test_ddr[0x2000u + byte_index] =
+            (uint8_t)((byte_index * 29u + 7u) & 0xffu);
+    }
+    desc = test_dma_base();
+    desc.src_addr = 0x2000u;
+    desc.dst_addr = 0x1000u;
+    desc.src_region_bytes = 1024u;
+    desc.dst_region_bytes = 1024u;
+    desc.shape[0] = 1024u;
+    desc.burst_beats = 64u;
+    desc.max_outstanding = 1u;
+    TEST_CHECK_STATUS(npu_dma_execute(&test_model, NPU_DMA_COPY_1D,
+                                      &desc, &serialized_progress),
+                      NPU_STATUS_SUCCESS);
+    desc.dst_addr = 0x1400u;
+    desc.max_outstanding = NPU_REF_DMA_OUTSTANDING;
+    TEST_CHECK_STATUS(npu_dma_execute(&test_model, NPU_DMA_COPY_1D,
+                                      &desc, &lookahead_progress),
+                      NPU_STATUS_SUCCESS);
+    TEST_CHECK(serialized_progress == 1024u);
+    TEST_CHECK(lookahead_progress == serialized_progress);
+    TEST_CHECK(memcmp(&test_l1[0x1000u], &test_l1[0x1400u], 1024u) == 0);
     return 0;
 }
 
@@ -1404,6 +1597,23 @@ int test_complex(void)
             &desc, qactivation_lut_reference, 256u
         ));
 
+        params.lut_addr = 0x4000u;
+        for (index = 0u; index < 256u; index++) {
+            test_l1[params.lut_addr + index] =
+                (uint8_t)(int8_t)qactivation_lut_reference[index ^ 0x80u];
+        }
+        memcpy(&test_l1[0x3c00u], &params, sizeof(params));
+        memset(&test_l1[0x3e00u], 0, 256u);
+        desc.function = NPU_FUNC_SILU_STREAM;
+        TEST_CHECK_STATUS(npu_complex_execute(
+                              &test_model, NPU_COMPLEX_ACT,
+                              &desc, &progress),
+                          NPU_STATUS_SUCCESS);
+        TEST_CHECK(progress == 256u);
+        TEST_CHECK(test_complex_vector(
+            &desc, qactivation_lut_reference, 256u
+        ));
+
         desc.function = NPU_FUNC_SIGMOID;
         TEST_CHECK_STATUS(npu_complex_execute(
                               &test_model, NPU_COMPLEX_ACT,
@@ -1435,6 +1645,7 @@ int test_complex(void)
                                          qactivation_input[index]));
         }
         params.magic = NPU_QACT_PARAMS_MAGIC;
+        params.lut_addr = 0u;
         memcpy(&test_l1[0x3c00u], &params, sizeof(params));
         TEST_CHECK_STATUS(npu_complex_execute(
                               &test_model, NPU_COMPLEX_ACT,
@@ -1989,6 +2200,11 @@ int test_scheduler(void)
     npu_task_request_t join;
     npu_task_request_t rearm;
     npu_task_request_t timed;
+    npu_task_result_t exact_result;
+    npu_task_result_t event_result;
+    npu_perf_t exact_perf;
+    uint64_t exact_cycle;
+    uint32_t event_steps;
 
     TEST_CHECK(test_init_model());
     event.id = 3u;
@@ -2168,6 +2384,45 @@ int test_scheduler(void)
     TEST_CHECK_STATUS(npu_model_query(&test_model, 9u, 1,
                                       &producer_result),
                       NPU_STATUS_TIMEOUT);
+
+    /* Event stepping is an execution-speed optimization for long static
+     * model tests.  It must preserve the architectural cycle and overlap
+     * counters of the ordinary one-cycle scheduler. */
+    TEST_CHECK(test_init_model());
+    producer = test_base_request(NPU_ENGINE_VECTOR,
+                                 NPU_VECTOR_ADD, 10u);
+    producer.desc.vector = test_vector_base();
+    TEST_CHECK_STATUS(npu_model_submit(&test_model, &producer),
+                      NPU_STATUS_SUCCESS);
+    TEST_CHECK_STATUS(npu_model_run(&test_model, 1000u),
+                      NPU_STATUS_SUCCESS);
+    TEST_CHECK_STATUS(npu_model_query(&test_model, 10u, 0,
+                                      &exact_result),
+                      NPU_STATUS_SUCCESS);
+    exact_cycle = test_model.cycle;
+    exact_perf = test_model.perf;
+
+    TEST_CHECK(test_init_model());
+    TEST_CHECK_STATUS(npu_model_submit(&test_model, &producer),
+                      NPU_STATUS_SUCCESS);
+    for (event_steps = 0u; event_steps < 16u; event_steps++) {
+        npu_status_t query_status;
+        TEST_CHECK(npu_model_step_to_event(&test_model, 1000u) != 0u);
+        query_status = npu_model_query(&test_model, 10u, 0,
+                                       &event_result);
+        if (query_status != NPU_STATUS_BUSY) {
+            TEST_CHECK_STATUS(query_status, NPU_STATUS_SUCCESS);
+            break;
+        }
+    }
+    TEST_CHECK(event_steps < 16u);
+    TEST_CHECK(test_model.cycle == exact_cycle);
+    TEST_CHECK(event_result.start_cycle == exact_result.start_cycle);
+    TEST_CHECK(event_result.end_cycle == exact_result.end_cycle);
+    TEST_CHECK(test_model.perf.core_active_cycles ==
+               exact_perf.core_active_cycles);
+    TEST_CHECK(test_model.perf.ive_active_cycles ==
+               exact_perf.ive_active_cycles);
     return 0;
 }
 

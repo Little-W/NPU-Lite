@@ -3,10 +3,13 @@ from __future__ import annotations
 import struct
 import unittest
 
+import numpy as np
+
 from compiler.traditional import npu_assembler
 from compiler.tvm_backend.qwen25_static_vertical_slice import (
     ATTENTION_CONTEXT_L1,
     ATTENTION_KV_HISTORY_L1,
+    ATTENTION_PROBABILITY_PANEL_L1,
     LAYER0_OUTPUT_L1,
     K_PROJ_OUTPUT_L1,
     NORM_PARAMETER_BYTES,
@@ -20,6 +23,11 @@ from compiler.tvm_backend.qwen25_static_vertical_slice import (
     _layer0_kv_record_indices,
     _rope_coefficient_record,
     build_document,
+    kv_history_dma_plan,
+    online_softmax_pv_reference,
+    tiled_attention_dma_lower_bound_cycles,
+    tiled_attention_schedule,
+    reusable_tiled_attention_schedule,
 )
 
 
@@ -101,6 +109,116 @@ def _minimal_ffn_projection(label: str, activation_dma: str | None) -> dict:
 
 
 class Qwen25StaticVerticalSliceTests(unittest.TestCase):
+    def test_layer_major_history_plan_keeps_one_mib_l1_and_tiles_long_context(self) -> None:
+        token_bytes = 512
+        self.assertEqual(
+            kv_history_dma_plan(0, 1129, layer=0),
+            (("resident", 0, token_bytes),),
+        )
+        self.assertEqual(
+            kv_history_dma_plan(16, 1129, layer=3),
+            (("resident", 3 * 1129 * token_bytes, 17 * token_bytes),),
+        )
+        long_plan = kv_history_dma_plan(1023, 1129, layer=23)
+        self.assertEqual(len(long_plan), 8)
+        self.assertEqual(long_plan[0], ("online", 23 * 1129 * token_bytes, 128 * token_bytes))
+        self.assertEqual(
+            long_plan[7], ("online", (23 * 1129 + 896) * token_bytes, 128 * token_bytes)
+        )
+        self.assertTrue(all(item[2] <= 128 * token_bytes for item in long_plan))
+        wrapped = kv_history_dma_plan(1129, 1129, layer=0)
+        self.assertEqual(wrapped[0], ("online", token_bytes, 128 * token_bytes))
+        self.assertEqual(wrapped[-1], ("online", 0, token_bytes))
+
+    def test_256k_hardware_context_streams_through_8bit_kv_windows(self) -> None:
+        capacity = 262144
+        token_bytes = 512
+        plan = kv_history_dma_plan(capacity - 1, capacity, layer=23)
+        self.assertEqual(len(plan), 2048)
+        self.assertEqual(plan[0][1], 23 * capacity * token_bytes)
+        self.assertEqual(plan[-1][1], (24 * capacity - 128) * token_bytes)
+        self.assertEqual(sum(item[2] for item in plan), capacity * token_bytes)
+        self.assertLess(plan[-1][1] + plan[-1][2], 1 << 32)
+        with self.assertRaises(Qwen25VerticalSliceError):
+            kv_history_dma_plan(0, capacity + 1, layer=0)
+
+    def test_32k_context_uses_128_token_stream_chunks(self) -> None:
+        plan = kv_history_dma_plan(32767, 32768, layer=23)
+        self.assertEqual(len(plan), 256)
+        self.assertEqual(plan[0], ("online", 23 * (1 << 24), 64 * 1024))
+        self.assertEqual(plan[-1][1], 23 * (1 << 24) + (32768 - 128) * 512)
+        self.assertTrue(all(item[2] == 64 * 1024 for item in plan))
+
+    def test_tiled_attention_dependencies_and_dma_lower_bound(self) -> None:
+        resident = tiled_attention_schedule(16, 1129, layer=3)
+        resident_copies = [item for item in resident if item["opcode"] == "COPY_1D"]
+        self.assertEqual(len(resident_copies), 1)
+        update = next(item for item in resident if item["name"] == "online_softmax_pv_0")
+        self.assertEqual(update["online_mode"], "init")
+        self.assertEqual(resident[-1]["name"], "online_softmax_pv_final")
+        self.assertEqual(resident[-1]["depends_on"], ["online_softmax_pv_0"])
+
+        streamed = tiled_attention_schedule(1023, 1129, layer=23)
+        copies = [item for item in streamed if item["opcode"] == "COPY_1D"]
+        self.assertEqual(len(copies), 8)
+        updates = [item for item in streamed if item["opcode"] == "ONLINE_SOFTMAX_PV"]
+        self.assertEqual(len(updates), 9)
+        self.assertEqual(updates[0]["online_mode"], "init")
+        self.assertEqual(updates[1]["depends_on"], ["qk_gemm_1"])
+        self.assertEqual(updates[-1]["online_mode"], "final")
+        self.assertEqual(updates[-1]["depends_on"], ["online_softmax_pv_7"])
+        self.assertEqual(tiled_attention_dma_lower_bound_cycles(1023, 1129, layer=23), 65536)
+
+    def test_reusable_32k_attention_template_has_guards_and_tail_patches(self) -> None:
+        schedule = reusable_tiled_attention_schedule(32768, layer=23)
+        guards = [item for item in schedule if item["opcode"] == "CONTEXT_GUARD"]
+        length_patches = [
+            item for item in schedule
+            if item["opcode"] == "CONTEXT_PATCH"
+            and item["target"] == "online_valid_length"
+        ]
+        online = [
+            item for item in schedule
+            if item["opcode"] == "ONLINE_SOFTMAX_PV"
+            and item.get("online_mode") != "final"
+        ]
+        self.assertEqual(len(guards), 256)
+        self.assertEqual(
+            sum(1 for item in schedule if item.get("source_aref_relocated")), 0
+        )
+        self.assertEqual(len(length_patches), 256)
+        self.assertEqual(len(online), 256)
+        self.assertEqual(guards[0]["compare_value"], 0)
+        self.assertEqual(guards[-1]["compare_value"], 255 * 128)
+        self.assertEqual(length_patches[0]["position_bias"], 0)
+        self.assertEqual(length_patches[-1]["position_bias"], -255 * 128)
+        self.assertEqual(guards[0]["skip_commands"], 4)
+        with self.assertRaises(Qwen25VerticalSliceError):
+            reusable_tiled_attention_schedule(1129, layer=0)
+
+    def test_online_softmax_pv_matches_materialized_reference(self) -> None:
+        rng = np.random.default_rng(20260912)
+        scores = rng.normal(0.0, 2.0, size=17)
+        values = rng.normal(0.0, 1.0, size=(17, 8))
+        chunks = (slice(0, 5), slice(5, 16), slice(16, 17))
+        actual = online_softmax_pv_reference(
+            [scores[item] for item in chunks], [values[item] for item in chunks]
+        )
+        weights = np.exp(scores - scores.max())
+        expected = weights @ values / weights.sum()
+        np.testing.assert_allclose(actual, expected, rtol=0.0, atol=1e-13)
+
+    def test_online_softmax_pv_32k_chunk_contract(self) -> None:
+        rng = np.random.default_rng(20260914)
+        scores = rng.normal(0.0, 2.0, size=32768)
+        values = rng.normal(0.0, 1.0, size=(32768, 64))
+        score_chunks = [scores[start:start + 128] for start in range(0, 32768, 128)]
+        value_chunks = [values[start:start + 128] for start in range(0, 32768, 128)]
+        actual = online_softmax_pv_reference(score_chunks, value_chunks)
+        weights = np.exp(scores - scores.max())
+        expected = weights @ values / weights.sum()
+        np.testing.assert_allclose(actual, expected, rtol=0.0, atol=2e-12)
+
     def test_slice_removes_activation_replay_and_compiles(self) -> None:
         document = build_document(_minimal_q_projection())
         names = [operation["name"] for operation in document["operations"]]
@@ -158,7 +276,7 @@ class Qwen25StaticVerticalSliceTests(unittest.TestCase):
             kv_capacity=1024,
         )
         self.assertEqual(document["metadata"]["kv_write_slot"], 1)
-        self.assertEqual(_layer0_kv_record_indices(1025, 1024), (48, 49))
+        self.assertEqual(_layer0_kv_record_indices(1025, 1024), (2, 3))
         opcodes = [operation["opcode"] for operation in document["operations"]]
         self.assertEqual(opcodes.count("PACK"), 3)
         self.assertEqual(opcodes.count("ROPE"), 16)
@@ -172,39 +290,50 @@ class Qwen25StaticVerticalSliceTests(unittest.TestCase):
         position_zero = struct.unpack("<64h", _rope_coefficient_record(0, 1.0e6))
         self.assertEqual(position_zero[:32], (32767,) * 32)
         self.assertEqual(position_zero[32:], (0,) * 32)
-        with self.assertRaisesRegex(Qwen25VerticalSliceError, "16 MiB"):
-            build_document(
-                *documents,
-                projection_segments=segments,
-                constants_parameter_bytes=1024,
-                position=0,
-                kv_capacity=4096,
-            )
+        larger_ring = build_document(
+            *documents,
+            projection_segments=segments,
+            constants_parameter_bytes=1024,
+            position=0,
+            kv_capacity=4096,
+        )
+        self.assertEqual(larger_ring["metadata"]["kv_capacity"], 4096)
 
-    def test_wide_residual_history_indices_follow_all_norm_records(self) -> None:
+    def test_wide_residual_history_is_one_layer_major_dma_copy(self) -> None:
         documents = (
             _minimal_q_projection(),
             _minimal_kv_projection("k"),
             _minimal_kv_projection("v"),
+            _minimal_o_projection(),
         )
         segments = [
             {"weight_image": {"offset": 0}, "parameter_image": {"offset": 0}}
             for _ in documents
         ]
-        constants = 4096
         document = build_document(
             *documents,
             projection_segments=segments,
-            constants_parameter_bytes=constants,
+            constants_parameter_bytes=4096,
             position=1,
             kv_capacity=1129,
+            kv_layer=3,
             wide_residual=True,
         )
-        first = document["tensors"]["full_attention_history_indices_ddr_0"]
-        second = document["tensors"]["full_attention_history_indices_ddr_1"]
-        expected = constants + QWEN25_HIDDEN * 2 + NORM_PARAMETER_BYTES * 3 + 136
-        self.assertEqual(first["addr"], expected)
-        self.assertEqual(second["addr"], expected + 8)
+        copies = [
+            operation for operation in document["operations"]
+            if operation["name"] == "full.layer0.attention.kv_history.copy"
+        ]
+        self.assertEqual(len(copies), 1)
+        self.assertEqual(
+            copies[0]["fields"]["common"]["src0"]["addr"],
+            3 * 1129 * 2 * 256,
+        )
+        self.assertEqual(copies[0]["fields"]["dma"]["count"], 2 * 2 * 256)
+        self.assertFalse(any(
+            ".attention.kv_history." in operation["name"]
+            and operation["opcode"] == "GATHER_ND"
+            for operation in document["operations"]
+        ))
 
     def test_position_zero_consumes_attention_with_o_proj_and_residual(self) -> None:
         documents = (
@@ -250,7 +379,7 @@ class Qwen25StaticVerticalSliceTests(unittest.TestCase):
         compiled, image = npu_assembler.compile_document(document)
         self.assertEqual(len(image), len(compiled) * 16)
 
-    def test_gqa_history_pair_is_gathered_once_per_position(self) -> None:
+    def test_gqa_history_is_one_layer_major_copy(self) -> None:
         documents = (
             _minimal_q_projection(),
             _minimal_kv_projection("k"),
@@ -270,13 +399,12 @@ class Qwen25StaticVerticalSliceTests(unittest.TestCase):
             kv_capacity=1129,
         )
         operations = document["operations"]
-        history_gathers = [
+        history_copies = [
             operation
             for operation in operations
-            if ".attention.kv_history." in operation["name"]
-            and operation["opcode"] == "GATHER_ND"
+            if operation["name"] == "full.layer0.attention.kv_history.copy"
         ]
-        self.assertEqual(len(history_gathers), 2)
+        self.assertEqual(len(history_copies), 1)
         self.assertFalse(
             any(
                 ".attention.qk." in operation["name"]
@@ -291,18 +419,44 @@ class Qwen25StaticVerticalSliceTests(unittest.TestCase):
                 for operation in operations
             )
         )
-        destinations = [
-            operation["fields"]["common"]["dst"]["addr"]
-            for operation in history_gathers
-        ]
         self.assertEqual(
-            destinations,
-            [ATTENTION_KV_HISTORY_L1, ATTENTION_KV_HISTORY_L1 + 512],
+            history_copies[0]["fields"]["common"]["dst"]["addr"],
+            ATTENTION_KV_HISTORY_L1,
         )
+        self.assertEqual(history_copies[0]["fields"]["dma"]["count"], 1024)
         self.assertEqual(
             document["tensors"]["full_attention_kv_history_l1"]["region_bytes"],
             1024,
         )
+        probability_panels = {
+            operation["name"]: operation["fields"]["common"]["dst"]["addr"]
+            for operation in operations
+            if ".attention.pv." in operation["name"]
+            and operation["name"].endswith("_a_panel")
+        }
+        probability_consumers = {
+            operation["name"]: operation["fields"]["common"]["src0"]["addr"]
+            for operation in operations
+            if ".attention.pv." in operation["name"]
+            and operation["opcode"] == "DIRECT_GEMM"
+        }
+        self.assertEqual(len(probability_panels), 14)
+        self.assertEqual(len(probability_consumers), 14 * 4)
+        for query_head in range(14):
+            expected = ATTENTION_PROBABILITY_PANEL_L1 + query_head * 128
+            self.assertEqual(
+                probability_panels[
+                    f"full.layer0.attention.pv.t0.q{query_head}_a_panel"
+                ],
+                expected,
+            )
+            for column in range(0, 64, 16):
+                self.assertEqual(
+                    probability_consumers[
+                        f"full.layer0.attention.pv.t0.head{query_head}.c{column}"
+                    ],
+                    expected,
+                )
         compiled, image = npu_assembler.compile_document(document)
         self.assertEqual(len(image), len(compiled) * 16)
 
@@ -359,6 +513,19 @@ class Qwen25StaticVerticalSliceTests(unittest.TestCase):
         self.assertIn("full.layer0.ffn.silu.4608", names)
         self.assertIn("full.layer0.ffn.swiglu.4608", names)
         self.assertIn("full.layer0.ffn.down_pack", names)
+        silu_functions = [
+            operation["fields"]["complex"]["function"]
+            for operation in document["operations"]
+            if operation["name"].startswith("full.layer0.ffn.silu.")
+        ]
+        self.assertEqual(
+            silu_functions,
+            ["silu"] + ["silu_stream"] * 18,
+        )
+        self.assertEqual(
+            document["tensors"]["full_layer0_ffn_params_l1"]["region_bytes"],
+            640,
+        )
         self.assertEqual(
             document["metadata"]["next_missing_operator"],
             "layer_1_input_rmsnorm",

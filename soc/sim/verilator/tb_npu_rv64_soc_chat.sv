@@ -3,6 +3,7 @@
 module tb_npu_rv64_soc_chat (
     input  logic clk_i,
     input  logic reset_n_i,
+    input  logic uart0_rxd_i,
     output logic uart0_txd_o,
     output logic [63:0] npu_command_accept_count_o,
     output logic [63:0] npu_dma_done_count_o,
@@ -11,6 +12,12 @@ module tb_npu_rv64_soc_chat (
     output logic [63:0] npu_dma_active_cycle_count_o,
     output logic [63:0] npu_matrix_active_cycle_count_o,
     output logic [63:0] npu_complex_active_cycle_count_o,
+    output logic [63:0] npu_complex_requant_cycle_count_o,
+    output logic [63:0] npu_complex_fp32_requant_cycle_count_o,
+    output logic [63:0] npu_complex_norm_cycle_count_o,
+    output logic [63:0] npu_complex_dynamic_a8_cycle_count_o,
+    output logic [63:0] npu_complex_fp32_scale_cycle_count_o,
+    output logic [63:0] npu_complex_other_cycle_count_o,
     output logic [63:0] npu_any_active_cycle_count_o,
     output logic [63:0] npu_session_active_cycle_count_o,
     output logic [63:0] npu_axi_read_request_count_o,
@@ -46,12 +53,17 @@ module tb_npu_rv64_soc_chat (
     output logic        npu_task_ack_valid_o,
     output logic        npu_task_ack_ready_o,
     output logic [11:0] npu_task_ack_id_o,
-    output logic [11:0] npu_completion_id_o
+    output logic [11:0] npu_completion_id_o,
+    output logic [6:0]  npu_mqr4_state_o,
+    output logic [1:0]  npu_mqr4_phase_o
 );
     logic dma_active_q;
     logic matrix_active_q;
     logic complex_active_q;
     logic npu_core_idle;
+`ifdef NPU_SOC_QWEN25_MQR4_SMOKE
+    logic [7:0] mqr4_previous_status_q;
+`endif
 
     npu_rv64_soc_top #(
         .ENABLE_NPU_AXI(1'b1),
@@ -62,8 +74,12 @@ module tb_npu_rv64_soc_chat (
         .DDR_SIM_T_CCD(1),
         .INIT_ITCM(1'b1),
         .ITCM_INIT_FILE(
-`ifdef NPU_SOC_QWEN25_STAGED
+`ifdef NPU_SOC_QWEN25_MQR4_SMOKE
+            "soc/sw/apps/qwen25_mqr4_smoke/build/qwen25_mqr4_smoke_itcm.mem"),
+`elsif NPU_SOC_QWEN25_STAGED
             "soc/sw/apps/qwen25_staged_token/build/qwen25_staged_token_itcm.mem"),
+`elsif NPU_SOC_QWEN25_INTERACTIVE
+            "soc/sw/apps/qwen25_static_full/build_interactive/qwen25_static_full_interactive_itcm.mem"),
 `elsif NPU_SOC_QWEN25_FULL
             "soc/sw/apps/qwen25_static_full/build/qwen25_static_full_chat_itcm.mem"),
 `elsif NPU_SOC_QWEN_PROFILE
@@ -73,8 +89,12 @@ module tb_npu_rv64_soc_chat (
 `endif
         .INIT_DTCM(1'b1),
         .DTCM_INIT_FILE(
-`ifdef NPU_SOC_QWEN25_STAGED
+`ifdef NPU_SOC_QWEN25_MQR4_SMOKE
+            "soc/sw/apps/qwen25_mqr4_smoke/build/qwen25_mqr4_smoke_dtcm.mem")
+`elsif NPU_SOC_QWEN25_STAGED
             "soc/sw/apps/qwen25_staged_token/build/qwen25_staged_token_dtcm.mem")
+`elsif NPU_SOC_QWEN25_INTERACTIVE
+            "soc/sw/apps/qwen25_static_full/build_interactive/qwen25_static_full_interactive_dtcm.mem")
 `elsif NPU_SOC_QWEN25_FULL
             "soc/sw/apps/qwen25_static_full/build/qwen25_static_full_chat_dtcm.mem")
 `elsif NPU_SOC_QWEN_PROFILE
@@ -86,7 +106,7 @@ module tb_npu_rv64_soc_chat (
         .clk_i(clk_i),
         .reset_n_i(reset_n_i),
         .low_speed_clk_i(clk_i),
-        .uart0_rxd_i(1'b1),
+        .uart0_rxd_i(uart0_rxd_i),
         .uart0_txd_o(uart0_txd_o),
         .npu_accept_new_cmd_o(),
         .npu_core_idle_o(npu_core_idle),
@@ -119,8 +139,15 @@ module tb_npu_rv64_soc_chat (
     assign npu_task_ack_ready_o = u_dut.u_npu.task_ack_ready;
     assign npu_task_ack_id_o = u_dut.u_npu.program_task_ack_command_id;
     assign npu_completion_id_o = u_dut.u_npu.completion_command_id;
+    assign npu_mqr4_state_o =
+        u_dut.u_npu.u_matrix_vector_engine.u_matrix_engine.u_mqr4_controller.state_q;
+    assign npu_mqr4_phase_o =
+        u_dut.u_npu.u_matrix_vector_engine.u_matrix_engine.u_mqr4_controller.desc_phase;
     always_ff @(posedge clk_i or negedge reset_n_i) begin
         if (!reset_n_i) begin
+`ifdef NPU_SOC_QWEN25_MQR4_SMOKE
+            mqr4_previous_status_q <= npu_rtl_pkg::NPU_STATUS_SUCCESS;
+`endif
             npu_command_accept_count_o <= 64'd0;
             npu_dma_done_count_o <= 64'd0;
             npu_matrix_done_count_o <= 64'd0;
@@ -128,6 +155,12 @@ module tb_npu_rv64_soc_chat (
             npu_dma_active_cycle_count_o <= 64'd0;
             npu_matrix_active_cycle_count_o <= 64'd0;
             npu_complex_active_cycle_count_o <= 64'd0;
+            npu_complex_requant_cycle_count_o <= 64'd0;
+            npu_complex_fp32_requant_cycle_count_o <= 64'd0;
+            npu_complex_norm_cycle_count_o <= 64'd0;
+            npu_complex_dynamic_a8_cycle_count_o <= 64'd0;
+            npu_complex_fp32_scale_cycle_count_o <= 64'd0;
+            npu_complex_other_cycle_count_o <= 64'd0;
             npu_any_active_cycle_count_o <= 64'd0;
             npu_session_active_cycle_count_o <= 64'd0;
             npu_axi_read_request_count_o <= 64'd0;
@@ -148,6 +181,26 @@ module tb_npu_rv64_soc_chat (
             matrix_active_q <= 1'b0;
             complex_active_q <= 1'b0;
         end else begin
+`ifdef NPU_SOC_QWEN25_MQR4_SMOKE
+            if (u_dut.u_npu.u_matrix_vector_engine.u_matrix_engine.
+                    u_mqr4_controller.state_q == 0)
+                mqr4_previous_status_q <= npu_rtl_pkg::NPU_STATUS_SUCCESS;
+            else begin
+                if (mqr4_previous_status_q ==
+                        npu_rtl_pkg::NPU_STATUS_SUCCESS &&
+                    u_dut.u_npu.u_matrix_vector_engine.u_matrix_engine.
+                        u_mqr4_controller.status_q !=
+                            npu_rtl_pkg::NPU_STATUS_SUCCESS)
+                    $display("SOC_QWEN25_MQR4_ENGINE_ERROR state=%0d phase=%0d",
+                             u_dut.u_npu.u_matrix_vector_engine.u_matrix_engine.
+                                 u_mqr4_controller.state_q,
+                             u_dut.u_npu.u_matrix_vector_engine.u_matrix_engine.
+                                 u_mqr4_controller.desc_phase);
+                mqr4_previous_status_q <=
+                    u_dut.u_npu.u_matrix_vector_engine.u_matrix_engine.
+                        u_mqr4_controller.status_q;
+            end
+`endif
             if (u_dut.u_npu.cmd_accepted)
                 npu_command_accept_count_o <=
                     npu_command_accept_count_o + 1'b1;
@@ -173,6 +226,15 @@ module tb_npu_rv64_soc_chat (
             if (u_dut.u_npu.complex_done_valid &&
                 u_dut.u_npu.complex_done_ready)
                 npu_complex_done_count_o <= npu_complex_done_count_o + 1'b1;
+`ifdef NPU_SOC_QWEN25_MQR4_SMOKE
+            if (u_dut.u_npu.completion_valid &&
+                u_dut.u_npu.program_completion_ready &&
+                u_dut.u_npu.completion_status !=
+                    npu_rtl_pkg::NPU_STATUS_SUCCESS)
+                $display("SOC_QWEN25_MQR4_TASK_ERROR id=%0d status=%0d",
+                         u_dut.u_npu.completion_command_id,
+                         u_dut.u_npu.completion_status);
+`endif
 
             if (dma_active_q)
                 npu_dma_active_cycle_count_o <=
@@ -183,9 +245,31 @@ module tb_npu_rv64_soc_chat (
             if (dma_active_q && matrix_active_q)
                 npu_dma_matrix_overlap_cycle_count_o <=
                     npu_dma_matrix_overlap_cycle_count_o + 1'b1;
-            if (complex_active_q)
+            if (complex_active_q) begin
                 npu_complex_active_cycle_count_o <=
                     npu_complex_active_cycle_count_o + 1'b1;
+                case (u_dut.u_npu.u_complex_engine.opcode_route_q)
+                    npu_rtl_pkg::NPU_OPCODE_REQUANTIZE_I:
+                        npu_complex_requant_cycle_count_o <=
+                            npu_complex_requant_cycle_count_o + 1'b1;
+                    npu_rtl_pkg::NPU_OPCODE_FP32_REQUANT_I:
+                        npu_complex_fp32_requant_cycle_count_o <=
+                            npu_complex_fp32_requant_cycle_count_o + 1'b1;
+                    npu_rtl_pkg::NPU_OPCODE_VNORM_I:
+                        npu_complex_norm_cycle_count_o <=
+                            npu_complex_norm_cycle_count_o + 1'b1;
+                    npu_rtl_pkg::NPU_OPCODE_DYNAMIC_A8_I:
+                        npu_complex_dynamic_a8_cycle_count_o <=
+                            npu_complex_dynamic_a8_cycle_count_o + 1'b1;
+                    npu_rtl_pkg::NPU_OPCODE_FP32_MAC_I,
+                    npu_rtl_pkg::NPU_OPCODE_FP32_MUL_SCALE_I:
+                        npu_complex_fp32_scale_cycle_count_o <=
+                            npu_complex_fp32_scale_cycle_count_o + 1'b1;
+                    default:
+                        npu_complex_other_cycle_count_o <=
+                            npu_complex_other_cycle_count_o + 1'b1;
+                endcase
+            end
             if (dma_active_q || matrix_active_q || complex_active_q)
                 npu_any_active_cycle_count_o <=
                     npu_any_active_cycle_count_o + 1'b1;

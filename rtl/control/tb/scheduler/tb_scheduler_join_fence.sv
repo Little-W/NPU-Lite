@@ -519,6 +519,9 @@ module tb_scheduler_join_fence;
     .cfe_cmd_valid_i(cfe_cmd_valid),
     .cfe_cmd_ready_o(cfe_cmd_ready),
     .cfe_cmd_i(cfe_cmd),
+    .cfe_desc_present_i(1'b0),
+    .cfe_desc_valid_i(1'b0),
+    .cfe_desc_flat_i(2048'd0),
 
     .input_base_i(48'd0),
     .weight_base_i(48'd0),

@@ -79,9 +79,15 @@ class CommandTests(unittest.TestCase):
             ),
             16,
         )
-        with self.assertRaisesRegex(npu_assembler.CompileError, "0..47"):
+        self.assertEqual(
+            len(npu_assembler.encode_command128(
+                0, 1, 49, 1, 0, 0, "none", "none", "none"
+            )),
+            16,
+        )
+        with self.assertRaisesRegex(npu_assembler.CompileError, "0..54"):
             npu_assembler.encode_command128(
-                0, 1, 48, 1, 0, 0, "none", "none", "none"
+                0, 1, 55, 1, 0, 0, "none", "none", "none"
             )
         self.assertEqual(
             len(npu_assembler.encode_command128(
@@ -441,7 +447,7 @@ class AssemblerTests(unittest.TestCase):
 
     def test_direct_gemm_encodes_reconfigurable_m1_shape(self) -> None:
         tensors = {
-            "a": {"addr": 0x40, "space": "l1", "dtype": "int4"},
+            "a": {"addr": 0x40, "space": "l1", "dtype": "int8"},
             "b": {"addr": 0x80, "space": "l1", "dtype": "int4"},
             "c": {"addr": 0xC0, "space": "l1", "dtype": "int32"},
         }
@@ -454,11 +460,12 @@ class AssemblerTests(unittest.TestCase):
                 "k": 496,
                 "compact_a": True,
                 "compact_c": True,
+                "b_int4": True,
             },
             tensors,
             "direct",
         )
-        self.assertEqual(dtype, 0)
+        self.assertEqual(dtype, 1)
         self.assertEqual((payload >> 32) & 0x3F, 0)
         self.assertEqual((payload >> 26) & 0x3F, 15)
         self.assertEqual((payload >> 12) & 0x3FFF, 495)
@@ -474,11 +481,11 @@ class AssemblerTests(unittest.TestCase):
                 tensors,
                 "direct",
             )
-        with self.assertRaisesRegex(npu_assembler.CompileError, "1..511"):
+        with self.assertRaisesRegex(npu_assembler.CompileError, "1..4864"):
             npu_assembler.encode_matrix_payload(
                 "DIRECT_GEMM",
                 {"src0": "a", "src1": "b", "dst": "c"},
-                {"m": 1, "n": 16, "k": 512},
+                {"m": 1, "n": 16, "k": 4865},
                 tensors,
                 "direct",
             )
@@ -490,21 +497,21 @@ class AssemblerTests(unittest.TestCase):
             "direct",
         )
         self.assertEqual((tail_payload >> 1) & 0x1, 1)
-    def test_l1_aref_accepts_1536_kib_and_rejects_the_next_byte(self) -> None:
+    def test_l1_aref_accepts_1024_kib_and_rejects_the_next_byte(self) -> None:
         target = {"axi_addr_bits": 40}
         self.assertEqual(
             npu_assembler.encode_aref(
-                {"addr": 0x17FFFF, "space": "l1", "dtype": "int8"},
+                {"addr": 0x0FFFFF, "space": "l1", "dtype": "int8"},
                 target,
                 "tensor",
             ),
-            0x17FFFF,
+            0x0FFFFF,
         )
         with self.assertRaisesRegex(
-            npu_assembler.CompileError, "21-bit byte address within 1536 KiB"
+            npu_assembler.CompileError, "byte address within 1024 KiB"
         ):
             npu_assembler.encode_aref(
-                {"addr": 0x180000, "space": "l1", "dtype": "int8"},
+                {"addr": 0x100000, "space": "l1", "dtype": "int8"},
                 target,
                 "tensor",
             )
@@ -678,6 +685,49 @@ class AssemblerTests(unittest.TestCase):
         with self.assertRaisesRegex(npu_assembler.CompileError, "has no waits"):
             npu_assembler.compile_document(document)
 
+    def test_control_event_rearm_range_recycles_dense_pool(self) -> None:
+        document = {
+            "schema_version": 1,
+            "target": {"command_format": npu_assembler.COMMAND_FORMAT},
+            "tensors": {},
+            "operations": [
+                *[
+                    {
+                        "name": f"produce_{event}",
+                        "engine": "control",
+                        "opcode": "EVENT_SIGNAL",
+                        "signal_event": event,
+                        "fields": {"control": {}},
+                    }
+                    for event in range(4)
+                ],
+                {
+                    "name": "rearm_range",
+                    "engine": "control",
+                    "opcode": "EVENT_REARM_RANGE",
+                    "signal_event": 3,
+                    "fields": {"control": {}},
+                },
+                {
+                    "name": "reuse_0",
+                    "engine": "control",
+                    "opcode": "EVENT_SIGNAL",
+                    "signal_event": 0,
+                    "fields": {"control": {}},
+                },
+            ],
+        }
+        operations, _commands = npu_assembler.compile_document(document)
+        low, high = struct.unpack("<QQ", operations[4].command)
+        self.assertEqual(low, 0)
+        self.assertEqual((high >> 58) & 0x3F, 52)
+        self.assertEqual((high >> 24) & 0xFF, 3)
+        del document["operations"][1]
+        with self.assertRaisesRegex(
+            npu_assembler.CompileError, "earlier producer of event ID 1"
+        ):
+            npu_assembler.compile_document(document)
+
     def test_control_weight_window_encodes_ordered_static_switch(self) -> None:
         document = {
             "schema_version": 1,
@@ -713,18 +763,101 @@ class AssemblerTests(unittest.TestCase):
                     "name": "kv_7",
                     "engine": "control",
                     "opcode": "SET_KV_WINDOW",
-                    "fields": {"control": {"kv_window": 7}},
+                    "fields": {"control": {"kv_window": 0xA7}},
                 }
             ],
         }
         operations, _commands = npu_assembler.compile_document(document)
         low, high = struct.unpack("<QQ", operations[0].command)
         self.assertEqual(low, 0)
-        self.assertEqual((high >> 12) & 0xF, 7)
+        self.assertEqual((high >> 8) & 0xFF, 0xA7)
         self.assertEqual((high >> 58) & 0x3F, 46)
         document["operations"][0]["signal_event"] = 3
         with self.assertRaisesRegex(
             npu_assembler.CompileError, "cannot carry wait or signal"
+        ):
+            npu_assembler.compile_document(document)
+
+    def test_context_guard_encodes_program_sequencer_predicate(self) -> None:
+        document = {
+            "schema_version": 1,
+            "target": {"command_format": npu_assembler.COMMAND_FORMAT},
+            "tensors": {},
+            "operations": [
+                {
+                    "name": "skip_inactive_attention_tile",
+                    "engine": "control",
+                    "opcode": "CONTEXT_GUARD",
+                    "fields": {
+                        "control": {
+                            "predicate": "valid_tokens_le",
+                            "compare_value": 255,
+                            "skip_commands": 317,
+                        }
+                    },
+                }
+            ],
+        }
+        operations, _commands = npu_assembler.compile_document(document)
+        low, high = struct.unpack("<QQ", operations[0].command)
+        self.assertEqual((high >> 58) & 0x3F, 53)
+        self.assertEqual((high >> 14) & 0x3, 0)
+        self.assertEqual((low >> 48) & 0xFFFF, 317)
+        self.assertEqual(low & 0xFFFFFFFF, 255)
+        document["operations"][0]["signal_event"] = 1
+        with self.assertRaisesRegex(
+            npu_assembler.CompileError, "cannot carry wait or signal"
+        ):
+            npu_assembler.compile_document(document)
+
+        document["operations"][0].pop("signal_event")
+        document["operations"][0]["fields"]["control"]["skip_commands"] = 0
+        with self.assertRaisesRegex(npu_assembler.CompileError, "outside 1..65535"):
+            npu_assembler.compile_document(document)
+
+    def test_context_patch_encodes_aref_relocation_metadata(self) -> None:
+        document = {
+            "schema_version": 1,
+            "target": {"command_format": npu_assembler.COMMAND_FORMAT},
+            "tensors": {},
+            "operations": [
+                {
+                    "name": "patch_kv_read",
+                    "engine": "control",
+                    "opcode": "CONTEXT_PATCH",
+                    "fields": {"control": {
+                        "target": "src0_aref", "stride_bytes": 512,
+                        "wrap_log2": 15, "position_bias": -128,
+                    }},
+                }
+            ],
+        }
+        operations, _commands = npu_assembler.compile_document(document)
+        low, high = struct.unpack("<QQ", operations[0].command)
+        self.assertEqual((high >> 58) & 0x3F, 53)
+        self.assertEqual((high >> 16) & 0xFF, 0x02)
+        self.assertEqual((low >> 48) & 0xFFFF, 512)
+        self.assertEqual((low >> 32) & 0xFF, 15)
+        bias_raw = ((low >> 40) & 0xFF) | (((high >> 2) & 0x3FFF) << 8)
+        self.assertEqual(bias_raw, (1 << 22) - 128)
+        self.assertEqual(low & 0xFFFFFF, 0xC025A7)
+        self.assertEqual(high & 0x3, 0)
+        document["operations"][0]["fields"]["control"].update({
+            "target": "online_valid_length",
+            "stride_bytes": 0,
+            "wrap_log2": 0,
+            "position_bias": -128,
+        })
+        operations, _commands = npu_assembler.compile_document(document)
+        low, high = struct.unpack("<QQ", operations[0].command)
+        self.assertEqual((high >> 16) & 0xFF, 0x02)
+        self.assertEqual((high >> 58) & 0x3F, 53)
+        self.assertEqual(high & 0x3, 2)
+        self.assertEqual((low >> 48) & 0xFFFF, 0)
+        document["operations"][0]["fields"]["control"]["target"] = "bad"
+        with self.assertRaisesRegex(
+            npu_assembler.CompileError,
+            "use src0_aref, dst_aref, or online_valid_length",
         ):
             npu_assembler.compile_document(document)
 
@@ -1305,6 +1438,39 @@ class AssemblerTests(unittest.TestCase):
         ):
             npu_assembler.compile_document(document)
 
+
+    def test_online_softmax_pv_encodes_l1_state_and_mode(self) -> None:
+        document = {
+            "schema_version": 1,
+            "target": {"command_format": npu_assembler.COMMAND_FORMAT},
+            "tensors": {
+                "scores": {"addr": 0x2000, "space": "l1", "dtype": "int32"},
+                "values": {"addr": 0x2400, "space": "l1", "dtype": "int32",
+                           "row_stride_bytes": 256},
+                "state": {"addr": 0x2800, "space": "l1", "dtype": "int32"},
+            },
+            "operations": [{
+                "name": "attention_online_init", "engine": "complex",
+                "opcode": "ONLINE_SOFTMAX_PV",
+                "fields": {"common": {"src0": "scores", "src1": "values", "dst": "state"},
+                           "complex": {"rows": 1, "length": 128,
+                                       "online_mode": "init"}},
+            }],
+        }
+        operations, _commands = npu_assembler.compile_document(document)
+        operation = operations[0]
+        _low, high = struct.unpack("<QQ", operation.command)
+        self.assertEqual(operation.engine_opcode, 0x90)
+        self.assertEqual((high >> 58) & 0x3F, 49)
+        self.assertEqual((operation.payload >> 64) & 0xFFFF, 0x200)
+        self.assertEqual((operation.payload >> 48) & 0xFFFF, 0x240)
+        self.assertEqual((operation.payload >> 32) & 0xFFFF, 0x280)
+        self.assertEqual((operation.payload >> 19) & 0xFF, 127)
+        self.assertEqual(operation.payload & 0x7FFFF, 0)
+        document["operations"][0]["fields"]["complex"]["online_mode"] = "final"
+        operations, _commands = npu_assembler.compile_document(document)
+        self.assertEqual((operations[0].payload >> 17) & 0x3, 2)
+
     def test_fp32_reduce_mac_encodes_native_q4_block_reduction(self) -> None:
         document = {
             "schema_version": 1,
@@ -1654,6 +1820,23 @@ class AssemblerTests(unittest.TestCase):
         with self.assertRaisesRegex(npu_assembler.CompileError, "64-byte aligned"):
             npu_assembler.compile_document(document)
 
+        document["tensors"]["qparams"]["addr"] = 0x1800
+        document["operations"][0]["fields"]["complex"]["function"] = (
+            "silu_stream"
+        )
+        operations, _commands = npu_assembler.compile_document(document)
+        meta = operations[0].payload & ((1 << 19) - 1)
+        self.assertEqual(((meta >> 4) << 1), 0x180)
+        self.assertEqual((meta >> 1) & 0x3, 3)
+        self.assertEqual((meta >> 3) & 1, 1)
+        self.assertEqual(meta & 1, 1)
+
+        del document["operations"][0]["fields"]["common"]["quant_params"]
+        with self.assertRaisesRegex(
+            npu_assembler.CompileError, "silu_stream requires"
+        ):
+            npu_assembler.compile_document(document)
+
     def test_softmax_encodes_quantized_parameter_record(self) -> None:
         document = {
             "schema_version": 1,
@@ -1981,6 +2164,205 @@ class AssemblerTests(unittest.TestCase):
         operation["descriptor"] = operation.pop("fields")
         with self.assertRaisesRegex(npu_assembler.CompileError, "fields object"):
             npu_assembler.compile_document(document)
+
+    def test_mqr4_descriptor_artifact_and_opcode48(self) -> None:
+        tensors = {
+            "source": {"addr": 0x1000, "space": "l1", "dtype": "int32", "region_bytes": 1024},
+            "weights": {"addr": 0x10000, "space": "ddr", "dtype": "int4", "region_bytes": 2048},
+            "profile": {"addr": 0x20000, "space": "ddr", "dtype": "int4", "region_bytes": 112},
+            "output": {"addr": 0x3000, "space": "l1", "dtype": "int16", "region_bytes": 6},
+            "activation": {"addr": 0x2000, "space": "l1", "dtype": "int8", "region_bytes": 256},
+            "wide": {"addr": 0x21000, "space": "ddr", "dtype": "int32", "region_bytes": 48},
+            "shifts": {"addr": 0x3100, "space": "l1", "dtype": "int8", "region_bytes": 3},
+            "bias": {"addr": 0x22000, "space": "ddr", "dtype": "int32", "region_bytes": 12},
+            "scale": {"addr": 0x3200, "space": "l1", "dtype": "int32", "region_bytes": 4},
+        }
+        document = {
+            "schema_version": 1,
+            "target": {"command_format": "cmd128"},
+            "tensors": tensors,
+            "operations": [{
+                "name": "mqr4",
+                "engine": "matrix",
+                "opcode": "MQR4_GEMM",
+                "fields": {
+                    "common": {
+                        "src0": "source", "src1": "weights", "src2": "profile",
+                        "dst": "output", "aux0": "activation", "aux1": "wide",
+                    },
+                    "matrix": {
+                        "descriptor_addr": 0x4000, "n": 3, "k": 256,
+                        "common_shifts": "shifts", "bias": "bias",
+                        "output_scale": "scale",
+                    },
+                },
+            }],
+        }
+        operations, commands = npu_assembler.compile_document(document)
+        self.assertEqual(len(commands), 16)
+        low, high = struct.unpack("<QQ", commands)
+        self.assertEqual(low, 0x4000)
+        self.assertEqual((high >> 58) & 0x3F, 48)
+        self.assertEqual((high >> 16) & 3, 2)
+        descriptor = operations[0].descriptor
+        self.assertEqual(len(descriptor), 256)
+        self.assertEqual(descriptor[:4], bytes((1, 2, 0, 1)))
+        self.assertEqual(struct.unpack_from("<I", descriptor, 0x38)[0], 0x10C2)
+        self.assertEqual(struct.unpack_from("<III", descriptor, 0x40), (1, 3, 256))
+        self.assertEqual(struct.unpack_from("<III", descriptor, 0x50), (0, 3, 0))
+
+        with tempfile.TemporaryDirectory() as temporary:
+            source = Path(temporary) / "mqr4.json"
+            output = Path(temporary) / "out"
+            output.mkdir()
+            source.write_text(json.dumps(document), encoding="utf-8")
+            artifacts, _ = npu_assembler.output_artifacts(source, output, True)
+            names = {artifact.path.name for artifact in artifacts}
+            self.assertIn("mqr4.desc.bin", names)
+            manifest = json.loads(next(
+                artifact.content for artifact in artifacts
+                if artifact.path.name == "mqr4.manifest.json"
+            ))
+            self.assertEqual(manifest["external_descriptor_bytes"], 256)
+            self.assertEqual(manifest["operations"][0]["descriptor_addr"], "0x0000004000")
+
+    def test_mqr4_continuation_encodes_four_l1_addresses(self) -> None:
+        document = {
+            "schema_version": 1,
+            "target": {"command_format": "cmd128"},
+            "tensors": {
+                "source": {"addr": 0x1000, "space": "l1", "dtype": "int32",
+                           "region_bytes": 1024},
+                "weights": {"addr": 0x16000, "space": "l1", "dtype": "int4",
+                            "region_bytes": 7168},
+                "profile": {"addr": 0x54000, "space": "l1", "dtype": "int4",
+                            "region_bytes": 512},
+                "output": {"addr": 0xE1020, "space": "l1", "dtype": "int16",
+                           "region_bytes": 32},
+                "codes": {"addr": 0x14C00, "space": "l1", "dtype": "int8",
+                          "region_bytes": 896},
+                "wide": {"addr": 0xE4080, "space": "l1", "dtype": "int32",
+                         "region_bytes": 128},
+            },
+            "operations": [{
+                "name": "continue",
+                "engine": "matrix",
+                "opcode": "MQR4_CONTINUE",
+                "fields": {
+                    "common": {
+                        "src0": "source", "src1": "weights", "src2": "profile",
+                        "dst": "output", "aux0": "codes", "aux1": "wide",
+                    },
+                    "matrix": {
+                        "descriptor_version": 3,
+                        "phase": "final", "n": 48, "k": 896,
+                        "tile_column_base": 16, "tile_columns": 16,
+                    },
+                },
+            }],
+        }
+        operations, commands = npu_assembler.compile_document(document)
+        low, high = struct.unpack("<QQ", commands)
+        payload = low | ((high & 0xFFFF) << 64)
+        self.assertEqual((high >> 58) & 0x3F, 54)
+        self.assertEqual((high >> 16) & 3, 2)
+        self.assertEqual(payload & 0xFFFFF, 0x16000)
+        self.assertEqual((payload >> 20) & 0xFFFFF, 0x54000)
+        self.assertEqual((payload >> 40) & 0xFFFFF, 0xE4080)
+        self.assertEqual((payload >> 60) & 0xFFFFF, 0xE1020)
+        self.assertEqual(operations[0].engine_opcode, 0x47)
+        self.assertEqual(operations[0].descriptor, b"")
+
+    def test_dynamic_a8_is_external_descriptor_only(self) -> None:
+        document = {
+            "schema_version": 1,
+            "target": {"command_format": "cmd128"},
+            "tensors": {
+                "source": {"addr": 0x1000, "space": "l1", "dtype": "int32",
+                           "region_bytes": 1024},
+                "state": {"addr": 0x2000, "space": "l1", "dtype": "int8",
+                          "region_bytes": 64},
+                "codes": {"addr": 0x3000, "space": "l1", "dtype": "int8",
+                          "region_bytes": 256},
+            },
+            "operations": [{
+                "name": "dynamic_a8", "engine": "complex",
+                "opcode": "DYNAMIC_A8",
+                "fields": {
+                    "common": {"src0": "source", "src1": "state", "dst": "codes"},
+                    "complex": {"descriptor_addr": 0x8000, "rows": 1,
+                                "length": 256, "user_tag": 0x12345678},
+                },
+            }],
+        }
+        operations, commands = npu_assembler.compile_document(document)
+        low, high = struct.unpack("<QQ", commands)
+        descriptor = operations[0].descriptor
+        self.assertEqual(low, 0x8000)
+        self.assertEqual((high >> 58) & 0x3F, 50)
+        self.assertEqual((high >> 16) & 0x3, 2)
+        self.assertEqual(descriptor[:4], bytes((1, 4, 0, 1)))
+        self.assertEqual(struct.unpack_from("<I", descriptor, 0x38)[0], 0x00011046)
+        self.assertEqual(struct.unpack_from("<IIII", descriptor, 0x40),
+                         (1, 256, 256, 24))
+        self.assertEqual(struct.unpack_from("<IIII", descriptor, 0x50),
+                         (1024, 64, 0, 256))
+        self.assertEqual(descriptor[0x60:], bytes(0xA0))
+
+        document["tensors"]["source"].update(
+            {"dtype": "int8", "region_bytes": 256}
+        )
+        operations, commands = npu_assembler.compile_document(document)
+        _low, high = struct.unpack("<QQ", commands)
+        descriptor = operations[0].descriptor
+        self.assertEqual((high >> 16) & 0x3, 2)
+        self.assertEqual(struct.unpack_from("<I", descriptor, 0x38)[0], 0x00011045)
+        self.assertEqual(struct.unpack_from("<IIII", descriptor, 0x50),
+                         (256, 64, 0, 256))
+
+    def test_rms_a8_reuses_dynamic_descriptor_command(self) -> None:
+        document = {
+            "schema_version": 1,
+            "target": {"command_format": "cmd128"},
+            "tensors": {
+                "residual": {"addr": 0x1000, "space": "l1", "dtype": "int16",
+                             "region_bytes": 1792},
+                "gamma": {"addr": 0x2000, "space": "l1", "dtype": "int16",
+                          "region_bytes": 1792},
+                "state": {"addr": 0x3000, "space": "l1", "dtype": "int8",
+                          "region_bytes": 64},
+                "qparams": {"addr": 0x3080, "space": "l1", "dtype": "int8",
+                            "region_bytes": 64},
+                "codes": {"addr": 0x4000, "space": "l1", "dtype": "int8",
+                          "region_bytes": 896},
+            },
+            "operations": [{
+                "name": "rms_a8", "engine": "complex", "opcode": "RMS_A8",
+                "fields": {
+                    "common": {"src0": "residual", "src1": "gamma",
+                               "src2": "state", "quant_params": "qparams",
+                               "dst": "codes"},
+                    "complex": {"descriptor_addr": 0x9000, "rows": 1,
+                                "length": 896, "user_tag": 0x52534D41},
+                },
+            }],
+        }
+        operations, commands = npu_assembler.compile_document(document)
+        low, high = struct.unpack("<QQ", commands)
+        descriptor = operations[0].descriptor
+        self.assertEqual(low, 0x9000)
+        self.assertEqual((high >> 58) & 0x3F, 50)
+        self.assertEqual((high >> 16) & 0x3, 2)
+        self.assertEqual(descriptor[:4], bytes((1, 4, 0, 1)))
+        self.assertEqual(struct.unpack_from("<QQQQQQ", descriptor, 0x08),
+                         (0x1000, 0x2000, 0x3000, 0x4000, 0x3080, 0))
+        self.assertEqual(struct.unpack_from("<I", descriptor, 0x38)[0],
+                         0x0001105F)
+        self.assertEqual(struct.unpack_from("<IIII", descriptor, 0x40),
+                         (1, 896, 896, 25))
+        self.assertEqual(struct.unpack_from("<IIII", descriptor, 0x50),
+                         (1792, 1792, 64, 896))
+        self.assertEqual(descriptor[0x60:], bytes(0xA0))
 
     def test_artifacts_have_no_descriptor_file_and_check_is_stable(self) -> None:
         for source_name in ("int8_regression.json", "int16_regression.json"):

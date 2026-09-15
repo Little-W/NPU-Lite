@@ -18,7 +18,7 @@ from typing import Any, Mapping, Sequence
 
 FORMAT = "transformer_npu.qwen35_native_decode_plan.v1"
 DEFAULT_GROUP_SIZE = 128
-DEFAULT_L1_BYTES = 1536 * 1024
+DEFAULT_L1_BYTES = 1024 * 1024
 DEFAULT_CLOCK_HZ = 100_000_000
 DEFAULT_BUS_BYTES = 8
 

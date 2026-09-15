@@ -194,7 +194,7 @@ smoke elaborates and runs despite these warnings; they remain visible through
 
 2026-09-08 synchronized the AXI changes from Alkaid commits `efbf9584` and
 `1cd31d64`. The old `axi_lite_pingpong.sv` name was replaced by
-`axi_full_fifo.sv`; all five AXI4-Full channels retain their complete metadata.
+`axi_full_pingpong.sv`; all five AXI4-Full channels retain their complete metadata.
 `STAGES=1` is one registered head/tail double-buffer stage and `STAGES=2`
 cascades two such stages, so the parameter denotes latency rather than FIFO
 capacity. The NPU boundary now blocks a second AW until the active write's B
@@ -213,6 +213,20 @@ SOC_NPU_AOT_PASS
 SOC_NPU_SMOKE_PASS
 VERILATOR_SOC_SMOKE_PASS cycles=265022 accepted=4 dma_done=3 matrix_done=1
 ```
+
+## 1 MiB NPU L1 closure
+
+The K325T integration now instantiates exactly 1 MiB of NPU L1 storage. The
+RTL, CModel, compiler, driver and SoC software capability constants use the
+same limit. The engine smoke tests also exercise a DMA destination at
+`0x0ff300`, close to the upper boundary, so a test can no longer pass by
+silently relying on the former extra 512 KiB.
+
+The synchronized Matrix/Vector boundary additionally registers the complete
+16-lane shared-PE response. This inserts one response cycle and cuts the long
+array-accumulator-to-Vector-control combinational path. The dedicated
+Matrix/Vector concurrency test and the matrix stream test pass with unchanged
+grant counts and results.
 
 ## Scope remaining
 

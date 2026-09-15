@@ -7,6 +7,10 @@
 #include <stddef.h>
 #include <stdint.h>
 
+/* mcause encoding delivered by the RV64 machine-external trap entry. */
+#define NPU_SOC_MACHINE_EXTERNAL_CAUSE \
+    (UINT64_C(1) << 63u | UINT64_C(11))
+
 typedef struct {
     uintptr_t npu_base;
     uint32_t poll_limit;

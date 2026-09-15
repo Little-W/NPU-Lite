@@ -11,8 +11,6 @@ import sys
 from pathlib import Path
 from typing import Mapping, Sequence
 
-from transformers import AutoTokenizer
-
 from compiler.tvm_backend import qwen25_static_full_prompt
 
 
@@ -59,13 +57,25 @@ def _run(
     verbose: bool,
 ) -> list[int]:
     manifest = json.loads((artifact / "manifest.json").read_text(encoding="utf-8"))
+    artifacts = manifest.get("artifacts", {})
+    if not isinstance(artifacts, Mapping):
+        raise Qwen25StaticCModelChatError("static CModel manifest has no artifacts")
+
+    def artifact_path(name: str) -> Path:
+        record = artifacts.get(name)
+        if not isinstance(record, Mapping) or not isinstance(record.get("file"), str):
+            raise Qwen25StaticCModelChatError(
+                f"static CModel manifest has no {name} artifact"
+            )
+        return artifact / str(record["file"])
+
     command = [
         str(runner),
-        str(artifact / "full-prompt.cmd128.bin"),
-        str(artifact / "full-prompt.embedding.i8.bin"),
-        str(artifact / "weight-window-repack/shared_weight_constants.bin"),
-        str(artifact / "full-prompt.parameters-kv.bin"),
-        str(artifact / "full-prompt.records.bin"),
+        str(artifact_path("commands")),
+        str(artifact_path("embedding")),
+        str(artifact_path("weights")),
+        str(artifact_path("parameters_kv")),
+        str(artifact_path("records")),
         str(manifest["kv_ring_file_offset"]),
     ]
     process = subprocess.Popen(
@@ -173,6 +183,8 @@ def _run_turn(
 
 
 def main(argv: Sequence[str] | None = None) -> int:
+    from transformers import AutoTokenizer
+
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--checkpoint", type=Path, required=True)
     parser.add_argument("--tokenizer", type=Path, required=True)

@@ -404,6 +404,19 @@ static uint8_t npu_engine_data_matrix_port(
     npu_space_t space,
     uint64_t addr)
 {
+    if (model->engine.opcode == NPU_MATRIX_MQR4_GEMM) {
+        const npu_matrix_mqr4_desc_t *mqr4 =
+            &model->engine.request.desc.matrix_mqr4;
+        if (npu_engine_data_range_hits_word(
+                mqr4->weights.space, mqr4->weights.addr,
+                mqr4->weights.region_bytes, space, addr) ||
+            npu_engine_data_range_hits_word(
+                mqr4->bias_space, mqr4->bias_addr,
+                mqr4->bias_region_bytes, space, addr)) {
+            return 1u;
+        }
+        return 0u;
+    }
     const npu_matrix_desc_t *desc =
         &model->engine.request.desc.matrix;
     uint32_t a_rows =
@@ -457,6 +470,24 @@ static uint8_t npu_engine_data_complex_port(
 {
     const npu_complex_desc_t *desc =
         &model->engine.request.desc.complex;
+
+    if (desc->function == NPU_FUNC_ONLINE_SOFTMAX_PV) {
+        if (npu_engine_data_tensor_hits_word(
+                &desc->src0, 1u, 1u, desc->length, space, addr)) {
+            return 0u;
+        }
+        if (npu_engine_data_tensor_hits_word(
+                &desc->src1, 1u, desc->length,
+                NPU_ONLINE_SOFTMAX_PV_LANES, space, addr)) {
+            return 1u;
+        }
+        if (npu_engine_data_range_hits_word(
+                desc->dst.space, desc->dst.addr,
+                NPU_ONLINE_SOFTMAX_PV_STATE_BYTES, space, addr)) {
+            return 2u;
+        }
+        return NPU_BUS_TRACE_IGNORE_PORT;
+    }
 
     if (npu_engine_data_tensor_hits_word(
             &desc->src0, 1u, desc->rows,
@@ -922,7 +953,8 @@ static uint64_t npu_engine_data_cme_function_latency(
     if (function == NPU_FUNC_GELU) {
         return 16u;
     }
-    if (function == NPU_FUNC_SILU) {
+    if (function == NPU_FUNC_SILU ||
+        function == NPU_FUNC_SILU_STREAM) {
         return 12u;
     }
     if (function == NPU_FUNC_RECIPROCAL_SQRT) {
@@ -956,6 +988,7 @@ static uint8_t npu_engine_data_cme_single_pass(
     const npu_complex_desc_t *desc)
 {
     return desc->function != NPU_FUNC_SOFTMAX &&
+                   desc->function != NPU_FUNC_ONLINE_SOFTMAX_PV &&
                    desc->function != NPU_FUNC_LAYERNORM &&
                    desc->function != NPU_FUNC_RMSNORM &&
                    desc->function != NPU_FUNC_STAT_SUM &&
@@ -978,6 +1011,55 @@ static void npu_engine_data_prepare_cme_compute(
     uint64_t fp_end;
     uint64_t f2i_end;
     uint64_t i2f_end;
+
+    /* Online attention is not the generic element-wise Complex path.  For
+     * UPDATE each score is consumed once, then a 64-lane value row feeds one
+     * FP32 FMA per lane.  m/l/n state is in L1; FINAL only divides 64 lanes.
+     * The stages are serial where the recurrence requires it, so this avoids
+     * the former optimistic ``ceil(score_count / cme_lanes)`` estimate. */
+    if (desc->function == NPU_FUNC_ONLINE_SOFTMAX_PV) {
+        uint64_t score_groups = npu_engine_data_ceil_div(
+            desc->length, lanes);
+        uint64_t state_groups = npu_engine_data_ceil_div(
+            NPU_ONLINE_SOFTMAX_PV_LANES, lanes);
+        uint64_t pv_groups = npu_engine_data_ceil_div(
+            npu_engine_data_mul_limit(desc->length,
+                                      NPU_ONLINE_SOFTMAX_PV_LANES), lanes);
+        if (desc->stats_mode == NPU_ONLINE_SOFTMAX_PV_FINAL) {
+            groups = state_groups;
+            i2f_launches = state_groups;
+            fp_prefix = npu_engine_data_pipeline_cycles(state_groups, 6u);
+            final_latency = 1u;
+        } else {
+            groups = pv_groups;
+            i2f_launches = npu_engine_data_add_limit(
+                npu_engine_data_add_limit(score_groups, pv_groups),
+                state_groups);
+            fp_prefix = npu_engine_data_pipeline_cycles(score_groups, 6u);
+            fp_prefix = npu_engine_data_add_limit(
+                fp_prefix, npu_engine_data_pipeline_cycles(score_groups, 8u));
+            fp_prefix = npu_engine_data_add_limit(
+                fp_prefix, npu_engine_data_pipeline_cycles(state_groups, 4u));
+            final_latency = 4u;
+        }
+        model->cme_i2f_start = 0u;
+        model->cme_i2f_cycles = npu_engine_data_pipeline_cycles(i2f_launches, 3u);
+        model->cme_fp_start = 3u;
+        model->cme_fp_cycles = npu_engine_data_add_limit(
+            fp_prefix, npu_engine_data_pipeline_cycles(groups, final_latency));
+        model->cme_f2i_start = 0u;
+        model->cme_f2i_cycles = 0u; /* raw binary32 L1 state, no F2I stage */
+        i2f_end = npu_engine_data_add_limit(model->cme_i2f_start,
+                                             model->cme_i2f_cycles);
+        fp_end = npu_engine_data_add_limit(model->cme_fp_start,
+                                            model->cme_fp_cycles);
+        model->compute_total_cycles = npu_engine_data_max_u64(i2f_end, fp_end);
+        model->compute_stage = NPU_ENGINE_DATA_COMPUTE_CME_PIPELINE;
+        model->compute_stage_remaining = model->compute_total_cycles;
+        model->compute_groups = groups;
+        model->compute_lanes = lanes;
+        return;
+    }
 
     /*
      * The direct-function case is one pipelined launch per four-element
@@ -1153,6 +1235,83 @@ static void npu_engine_data_prepare_compute(
     npu_engine_data_clear_compute(model);
 
     if (model->engine.engine == NPU_ENGINE_MATRIX) {
+        if (model->engine.opcode == NPU_MATRIX_MQR4_GEMM) {
+            const npu_matrix_mqr4_desc_t *mqr4 =
+                &model->engine.request.desc.matrix_mqr4;
+            uint64_t physical_columns;
+
+            if (mqr4->descriptor_version ==
+                    NPU_MATRIX_MQR4_DESC_VERSION_TILED ||
+                mqr4->descriptor_version ==
+                    NPU_MATRIX_MQR4_DESC_VERSION_COMPACT_WIDE) {
+                physical_columns = npu_engine_data_ceil_div(
+                    mqr4->tile_columns, 4u);
+                if (mqr4->phase == NPU_MATRIX_MQR4_PHASE_ACCUM) {
+                    uint64_t group_count = npu_engine_data_ceil_div(
+                        mqr4->k, NPU_MATRIX_MQR4_GROUP_SIZE);
+                    uint64_t dot_per_group = npu_engine_data_mul_limit(
+                        npu_engine_data_ceil_div(
+                            NPU_MATRIX_MQR4_GROUP_SIZE, 8u),
+                        physical_columns);
+                    uint64_t scale_per_group =
+                        npu_engine_data_mul_limit(
+                            npu_engine_data_ceil_div(
+                                mqr4->tile_columns, 4u),
+                            16u);
+                    uint64_t steady_interval = dot_per_group > scale_per_group
+                        ? dot_per_group : scale_per_group;
+
+                    groups = npu_engine_data_add_limit(
+                        dot_per_group, scale_per_group);
+                    if (group_count > 1u) {
+                        groups = npu_engine_data_add_limit(
+                            groups,
+                            npu_engine_data_mul_limit(
+                                group_count - 1u, steady_interval));
+                    }
+                    groups = npu_engine_data_add_limit(groups, 12u);
+                    if (mqr4->descriptor_version ==
+                            NPU_MATRIX_MQR4_DESC_VERSION_COMPACT_WIDE) {
+                        uint64_t saved_wide_cycles =
+                            npu_engine_data_mul_limit(
+                                mqr4->tile_columns, 3u);
+                        groups = groups > saved_wide_cycles
+                            ? groups - saved_wide_cycles : 1u;
+                    }
+                } else if (mqr4->phase == NPU_MATRIX_MQR4_PHASE_REDUCE) {
+                    groups = npu_engine_data_add_limit(
+                        npu_engine_data_ceil_div(mqr4->total_tiles, 8u),
+                        26u);
+                } else if (mqr4->phase == NPU_MATRIX_MQR4_PHASE_FINAL) {
+                    groups = npu_engine_data_add_limit(
+                        npu_engine_data_mul_limit(physical_columns, 31u),
+                        npu_engine_data_add_limit(
+                            npu_engine_data_mul_limit(physical_columns, 6u),
+                            9u));
+                    if (mqr4->descriptor_version ==
+                            NPU_MATRIX_MQR4_DESC_VERSION_COMPACT_WIDE) {
+                        uint64_t saved_wide_cycles =
+                            npu_engine_data_mul_limit(
+                                mqr4->tile_columns, 3u);
+                        groups = groups > saved_wide_cycles
+                            ? groups - saved_wide_cycles : 1u;
+                    }
+                } else {
+                    groups = 0u;
+                }
+            } else {
+                groups = npu_engine_data_mul_limit(
+                    npu_engine_data_ceil_div(mqr4->k, 8u),
+                    npu_engine_data_ceil_div(mqr4->n, 8u));
+            }
+            if (groups != 0u) {
+                model->compute_stage = NPU_ENGINE_DATA_COMPUTE_ME;
+                model->compute_stage_remaining = groups;
+                model->compute_groups = groups;
+                model->stream_compute = 1u;
+            }
+            return;
+        }
         const npu_matrix_desc_t *desc =
             &model->engine.request.desc.matrix;
         uint64_t groups_m;
@@ -1224,6 +1383,49 @@ static void npu_engine_data_prepare_compute(
         uint32_t lanes =
             model->engine.functional_model
                 ->config.cme_lanes;
+
+        if (desc->function == NPU_FUNC_MIXED_FMA ||
+            desc->function == NPU_FUNC_DYNAMIC_A8 ||
+            desc->function == NPU_FUNC_RMS_A8 ||
+            desc->function == NPU_FUNC_SILU_STREAM) {
+            uint64_t engine_cycles =
+                model->engine.estimated_total_cycles;
+
+            /*
+             * The mixed-FMA RTL is a dedicated one-port streaming engine,
+             * rather than the legacy four-lane CME pipe represented below.
+             * Its task estimator includes the exact no-stall stream sweep;
+             * reuse that interval for activity accounting while the replay
+             * model supplies any external L1 backpressure.
+             */
+            if (desc->function == NPU_FUNC_DYNAMIC_A8 ||
+                desc->function == NPU_FUNC_RMS_A8) {
+                lanes = model->engine.functional_model->config.cme_lanes;
+            } else if (desc->function == NPU_FUNC_SILU_STREAM) {
+                lanes = 8u;
+            } else {
+                lanes = desc->src0.dtype == NPU_DTYPE_INT16 ? 8u : 2u;
+            }
+            elements = npu_engine_data_active_elements(
+                desc->rows, desc->length, desc->valid_length);
+            groups = npu_engine_data_ceil_div(elements, lanes);
+            if (model->engine.descriptor_phase_cycles < engine_cycles) {
+                engine_cycles -= model->engine.descriptor_phase_cycles;
+            }
+            if (groups == 0u || engine_cycles == 0u) {
+                return;
+            }
+            model->compute_stage =
+                NPU_ENGINE_DATA_COMPUTE_CME_PIPELINE;
+            model->compute_stage_remaining = engine_cycles;
+            model->compute_total_cycles = engine_cycles;
+            model->compute_groups = groups;
+            model->compute_lanes = lanes;
+            model->cme_fp_start = 0u;
+            model->cme_fp_cycles = engine_cycles;
+            model->stream_compute = 1u;
+            return;
+        }
 
         if (lanes > NPU_REF_CME_LANES) {
             lanes = NPU_REF_CME_LANES;

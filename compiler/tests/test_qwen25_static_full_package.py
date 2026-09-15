@@ -108,6 +108,9 @@ class Qwen25StaticFullPackageTests(unittest.TestCase):
             self.assertEqual(result["format"], package.FORMAT)
             self.assertFalse(result["staged_activation_replay"])
             self.assertEqual(result["bounded_position_range"], {"first": 0, "last": 3})
+            self.assertEqual(result["context_capacity_tokens"], 3)
+            self.assertEqual(result["position_program_count"], 4)
+            self.assertEqual(result["execution_context_limit_tokens"], 3)
             self.assertEqual([row["kv_write_slot"] for row in result["positions"]], [0, 1, 2, 0])
             self.assertEqual(result["runtime"]["cpu_large_tensor_bytes_per_token"], 0)
             raw = output.read_bytes()
@@ -115,6 +118,8 @@ class Qwen25StaticFullPackageTests(unittest.TestCase):
             self.assertEqual(header[0], package.MAGIC)
             self.assertEqual(header[1], package.VERSION)
             self.assertEqual(header[4], 4)
+            self.assertEqual(header[15],
+                             package.FLAG_POSITION_SPECIALIZED | package.FLAG_KV_RING)
             first = package.POSITION_RECORD.unpack_from(raw, package.HEADER_BYTES)
             last = package.POSITION_RECORD.unpack_from(
                 raw, package.HEADER_BYTES + 3 * package.POSITION_RECORD_BYTES
@@ -123,6 +128,18 @@ class Qwen25StaticFullPackageTests(unittest.TestCase):
             self.assertEqual((last[0], last[1], last[4]), (3, 3, 0))
             self.assertEqual(len(first[6]), 32)
             self.assertEqual(len(raw), result["package_bytes"])
+            # The final package carries only its real position commands.  A
+            # sidecar diagnostic must neither alter these opcode fields nor
+            # set an unverified MQR4/Dynamic-A8 package flag.
+            opcodes = []
+            for row in result["positions"]:
+                for index in range(row["command_count"]):
+                    offset = row["offset"] + index * 16
+                    high = struct.unpack_from("<Q", raw, offset + 8)[0]
+                    opcodes.append((high >> 58) & 0x3F)
+            self.assertNotIn(48, opcodes)
+            self.assertNotIn(50, opcodes)
+            self.assertEqual(header[15] & ~0x3, 0)
 
     def test_rejects_staged_activation_replay(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
@@ -133,6 +150,19 @@ class Qwen25StaticFullPackageTests(unittest.TestCase):
             variants[0].write_text(json.dumps(document), encoding="utf-8")
             with self.assertRaisesRegex(package.Qwen25StaticFullPackageError,
                                         "forbidden activation_replay"):
+                package.build_static_full_package(variants, root / "bad.bin")
+
+    def test_rejects_unverified_mqr4_v2_capability_claim(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            variants = self._fixture(root, 1)
+            document = json.loads(variants[0].read_text(encoding="utf-8"))
+            document["execution_capabilities"] = {
+                "contract": "qwen25.mqr4_v2.dynamic_a8.tile_local.v1"
+            }
+            variants[0].write_text(json.dumps(document), encoding="utf-8")
+            with self.assertRaisesRegex(package.Qwen25StaticFullPackageError,
+                                        "unverified MQR4 v2"):
                 package.build_static_full_package(variants, root / "bad.bin")
 
     def test_rejects_missing_npu_operator_and_bad_kv_slot(self) -> None:

@@ -27,6 +27,8 @@ module npu_program_sequencer #(
   input  logic        clear_i,
   input  logic [47:0] program_addr_i,
   input  logic [31:0] command_count_i,
+  input  logic [31:0] runtime_position_i,
+  input  logic [31:0] runtime_valid_tokens_i,
 
   output logic        busy_o,
   output logic        done_o,
@@ -76,6 +78,8 @@ module npu_program_sequencer #(
     SEQ_WAIT_SLOT,
     SEQ_WAIT_BARRIER_BEFORE,
     SEQ_WAIT_BARRIER_AFTER,
+    SEQ_SKIP_COMMANDS,
+    SEQ_FAST_SKIP_WAIT,
     SEQ_WAIT_DRAIN
   } sequencer_state_e;
 
@@ -93,10 +97,14 @@ module npu_program_sequencer #(
   logic error_q;
   logic [7:0] error_status_q;
   logic [47:0] cursor_q;
+  logic [47:0] program_base_q;
   logic [31:0] total_count_q;
   logic [31:0] fetched_count_q;
   logic [31:0] submitted_count_q;
   logic [31:0] completed_count_q;
+  logic [31:0] processed_count_q;
+  logic [15:0] skip_remaining_q;
+  logic [31:0] fast_skip_target_q;
   logic [OUTSTANDING_W-1:0] outstanding_q;
 
   logic [127:0] command_buffer_q [0:BUFFER_COMMANDS-1];
@@ -111,6 +119,11 @@ module npu_program_sequencer #(
   logic halted_q;
   logic ack_pending_q;
   logic [11:0] ack_command_id_q;
+  logic        patch_pending_q;
+  logic [1:0]  patch_target_q;
+  logic [7:0]  patch_wrap_log2_q;
+  logic [15:0] patch_stride_q;
+  logic signed [21:0] patch_position_bias_q;
 
   logic [48:0] program_last_byte;
   logic program_range_overflow;
@@ -125,9 +138,35 @@ module npu_program_sequencer #(
   logic [PREFETCH_COUNT_W-1:0] next_fetch_command_count;
   logic [BUFFER_COUNT_W-1:0] free_buffer_slots;
   logic loaded_command_is_barrier;
+  logic loaded_command_is_meta;
+  logic loaded_command_is_guard;
+  logic loaded_command_is_patch;
+  logic loaded_guard_valid;
+  logic loaded_guard_take;
+  logic [15:0] loaded_guard_skip_count;
+  logic loaded_patch_valid;
+  logic [1:0] loaded_patch_target;
+  logic [7:0] loaded_patch_wrap_log2;
+  logic [15:0] loaded_patch_stride;
+  logic signed [21:0] loaded_patch_position_bias;
+  logic [31:0] patch_position;
+  logic signed [32:0] patch_position_signed;
+  logic [47:0] patch_delta;
+  logic [23:0] patch_ref;
+  logic [23:0] patch_offset_sum;
+  logic patch_ref_overflow;
+  logic patch_position_invalid;
+  logic [7:0] patch_valid_length;
+  logic signed [32:0] patch_valid_length_signed;
+  logic patch_valid_length_invalid;
+  logic [7:0] next_online_length;
+  logic [63:0] patched_command_low;
+  logic [63:0] patched_command_high;
+  logic loaded_meta_invalid;
   logic fetch_response_fire;
   logic fetch_push;
   logic dispatch_pop;
+  logic sequence_pop;
 
   assign program_last_byte =
     {1'b0, program_addr_i}
@@ -201,11 +240,135 @@ module npu_program_sequencer #(
     && (cmd_rsp_data_i[63:28] == 0);
   assign dispatch_pop = command_response_success;
 
+  assign loaded_command_is_meta =
+    command_buffer_q[buffer_read_ptr_q][127:122] ==
+      NPU_CMD_FIELD_CONTEXT_GUARD;
+  assign loaded_command_is_guard = loaded_command_is_meta &&
+    (command_buffer_q[buffer_read_ptr_q][87:80] ==
+     NPU_CONTEXT_META_GUARD_MARKER);
+  assign loaded_command_is_patch = loaded_command_is_meta &&
+    (command_buffer_q[buffer_read_ptr_q][87:80] ==
+     NPU_CONTEXT_META_PATCH_MARKER);
+  assign loaded_meta_invalid = loaded_command_is_meta &&
+    !loaded_command_is_guard && !loaded_command_is_patch;
+  assign loaded_guard_skip_count =
+    command_buffer_q[buffer_read_ptr_q][63:48];
+  assign loaded_guard_valid =
+    (loaded_guard_skip_count != 0) &&
+    (command_buffer_q[buffer_read_ptr_q][77:64] == 0) &&
+    (command_buffer_q[buffer_read_ptr_q][47:32] == 0) &&
+    (command_buffer_q[buffer_read_ptr_q][87:80] == 8'h01) &&
+    // The legacy hand-written test streams used 24'hff_ffff as a NOP
+    // sentinel in this reserved header slice.  The compiler emits a pure
+    // metadata record with the reserved slice cleared, because the generic
+    // cmd128 encoder has no payload field there.  Accept both encodings so
+    // CONTEXT_GUARD remains ABI-compatible while compiler-generated Q25FUL2
+    // graphs are consumable by the sequencer.
+    ((command_buffer_q[buffer_read_ptr_q][111:88] == 24'hff_ffff) ||
+     (command_buffer_q[buffer_read_ptr_q][111:88] == 24'd0));
+  always_comb begin
+    unique case (command_buffer_q[buffer_read_ptr_q][79:78])
+      2'd0: loaded_guard_take = runtime_valid_tokens_i <=
+                                command_buffer_q[buffer_read_ptr_q][31:0];
+      2'd1: loaded_guard_take = runtime_position_i !=
+                                command_buffer_q[buffer_read_ptr_q][31:0];
+      2'd2: loaded_guard_take = runtime_position_i <
+                                command_buffer_q[buffer_read_ptr_q][31:0];
+      default: loaded_guard_take = runtime_position_i >=
+                                   command_buffer_q[buffer_read_ptr_q][31:0];
+    endcase
+  end
+  assign loaded_patch_target = command_buffer_q[buffer_read_ptr_q][65:64];
+  assign loaded_patch_wrap_log2 = command_buffer_q[buffer_read_ptr_q][39:32];
+  assign loaded_patch_stride = command_buffer_q[buffer_read_ptr_q][63:48];
+  assign loaded_patch_position_bias = {
+    command_buffer_q[buffer_read_ptr_q][79:66],
+    command_buffer_q[buffer_read_ptr_q][47:40]
+  };
+  assign loaded_patch_valid = loaded_command_is_patch &&
+    (command_buffer_q[buffer_read_ptr_q][23:0] == NPU_CONTEXT_PATCH_MAGIC) &&
+    (loaded_patch_wrap_log2 <= 8'd18) &&
+    (loaded_patch_target <= 2'd2) &&
+    ((loaded_patch_target == 2'd2) ||
+     (loaded_patch_stride != 16'd0)) &&
+    (command_buffer_q[buffer_read_ptr_q][111:88] == 24'd0);
+
+  /* A patch applies to the next command only.  AREFs are 28 bits with a
+   * four-bit selector/mode in the top bits and a 24-bit byte offset. */
+  always_comb begin
+    patch_position_signed = $signed({1'b0, runtime_position_i}) +
+      $signed({{11{patch_position_bias_q[21]}}, patch_position_bias_q});
+    patch_position_invalid = patch_position_signed < 0;
+    patch_position = patch_position_signed[31:0];
+    if (!patch_position_invalid && patch_wrap_log2_q != 0)
+      patch_position = patch_position &
+        ((32'd1 << patch_wrap_log2_q) - 1'b1);
+    patch_delta = {16'd0, patch_position} * {32'd0, patch_stride_q};
+    patch_valid_length_signed = $signed({1'b0, runtime_valid_tokens_i}) +
+      $signed({{11{patch_position_bias_q[21]}}, patch_position_bias_q});
+    patch_valid_length_invalid = patch_valid_length_signed <= 0;
+    patch_valid_length = patch_valid_length_signed[7:0];
+    // A patch is consumed before the command it modifies.  Once
+    // patch_pending_q is set, the read pointer has advanced to that command,
+    // so its static length is the reference for target-2 validation.
+    next_online_length = command_buffer_q[buffer_read_ptr_q][26:19] + 8'd1;
+    patched_command_low = command_buffer_q[buffer_read_ptr_q][63:0];
+    patched_command_high = command_buffer_q[buffer_read_ptr_q][127:64];
+    patch_ref = 24'd0;
+    patch_offset_sum = 24'd0;
+    patch_ref_overflow = 1'b0;
+    if (patch_pending_q) begin
+      if (patch_target_q == 2'd2) begin
+        // Target 2 patches the packed INT16 ONLINE_SOFTMAX_PV valid-length
+        // field.  The static chunk length is encoded as length-1 in bits
+        // [26:19]; zero in metadata means that full length.  A full chunk
+        // therefore needs no patch, while a tail writes its exact count.
+        patch_ref_overflow = patch_valid_length_invalid ||
+          !(npu_cmd_opcode(command_buffer_q[buffer_read_ptr_q]) ==
+              NPU_OPCODE_ONLINE_SOFTMAX_PV_I) ||
+          !(command_buffer_q[buffer_read_ptr_q][81:80] == NPU_DTYPE_INT16) ||
+          !command_buffer_q[buffer_read_ptr_q][0];
+      end else if (patch_target_q == 2'd0) begin
+        patch_ref = {
+          command_buffer_q[buffer_read_ptr_q][75:64],
+          command_buffer_q[buffer_read_ptr_q][63:52]
+        };
+      end else begin
+        patch_ref = command_buffer_q[buffer_read_ptr_q][47:24];
+      end
+      if (patch_target_q != 2'd2) begin
+        patch_ref_overflow = patch_position_invalid ||
+          patch_delta[47:24] != 24'd0 ||
+          (patch_ref[23:0] > (24'hff_ffff - patch_delta[23:0]));
+      end
+      patch_offset_sum = patch_ref[23:0] + patch_delta[23:0];
+      if (!patch_ref_overflow) begin
+        if (patch_target_q == 2'd2) begin
+            patched_command_low[8:1] =
+            patch_valid_length_signed >= $signed({25'd0, next_online_length})
+              ? 8'd0 : patch_valid_length[7:0];
+        end else if (patch_target_q == 2'd0) begin
+          patched_command_low[63:52] = patch_offset_sum[11:0];
+          patched_command_high[11:0] = patch_offset_sum[23:12];
+        end else begin
+          patched_command_low[47:24] = patch_offset_sum;
+        end
+      end
+    end
+  end
+  assign sequence_pop = dispatch_pop ||
+    ((state_q == SEQ_LOAD_COMMAND) &&
+     (loaded_command_is_guard || loaded_command_is_patch ||
+      loaded_meta_invalid)) ||
+    ((state_q == SEQ_SKIP_COMMANDS) && (buffer_count_q != 0));
+
   assign loaded_command_is_barrier =
     (npu_cmd_engine(command_buffer_q[buffer_read_ptr_q]) ==
      NPU_ENGINE_CONTROL) &&
     ((npu_cmd_opcode(command_buffer_q[buffer_read_ptr_q]) ==
       NPU_OPCODE_EVENT_REARM) ||
+     (npu_cmd_opcode(command_buffer_q[buffer_read_ptr_q]) ==
+      NPU_OPCODE_EVENT_REARM_RANGE) ||
      (npu_cmd_opcode(command_buffer_q[buffer_read_ptr_q]) ==
       NPU_OPCODE_SET_WEIGHT_WINDOW) ||
      (npu_cmd_opcode(command_buffer_q[buffer_read_ptr_q]) ==
@@ -243,10 +406,14 @@ module npu_program_sequencer #(
       error_q <= 1'b0;
       error_status_q <= NPU_STATUS_SUCCESS;
       cursor_q <= 48'd0;
+      program_base_q <= 48'd0;
       total_count_q <= 32'd0;
       fetched_count_q <= 32'd0;
       submitted_count_q <= 32'd0;
       completed_count_q <= 32'd0;
+      processed_count_q <= 32'd0;
+      skip_remaining_q <= 16'd0;
+      fast_skip_target_q <= 32'd0;
       outstanding_q <= '0;
       buffer_write_ptr_q <= '0;
       buffer_read_ptr_q <= '0;
@@ -259,6 +426,11 @@ module npu_program_sequencer #(
       halted_q <= 1'b0;
       ack_pending_q <= 1'b0;
       ack_command_id_q <= 12'd0;
+      patch_pending_q <= 1'b0;
+      patch_target_q <= 2'd0;
+      patch_wrap_log2_q <= 8'd0;
+      patch_stride_q <= 16'd0;
+      patch_position_bias_q <= 22'sd0;
     end else begin
       if (clear_i && !busy_q) begin
         done_q <= 1'b0;
@@ -271,10 +443,14 @@ module npu_program_sequencer #(
         error_q <= 1'b0;
         error_status_q <= NPU_STATUS_SUCCESS;
         cursor_q <= program_addr_i;
+        program_base_q <= program_addr_i;
         total_count_q <= command_count_i;
         fetched_count_q <= 32'd0;
         submitted_count_q <= 32'd0;
         completed_count_q <= 32'd0;
+        processed_count_q <= 32'd0;
+        skip_remaining_q <= 16'd0;
+        fast_skip_target_q <= 32'd0;
         outstanding_q <= '0;
         buffer_write_ptr_q <= '0;
         buffer_read_ptr_q <= '0;
@@ -284,6 +460,11 @@ module npu_program_sequencer #(
         halted_q <= 1'b0;
         ack_pending_q <= 1'b0;
         barrier_command_q <= 1'b0;
+        patch_pending_q <= 1'b0;
+        patch_target_q <= 2'd0;
+        patch_wrap_log2_q <= 8'd0;
+        patch_stride_q <= 16'd0;
+        patch_position_bias_q <= 22'sd0;
         if (command_count_i == 0) begin
           busy_q <= 1'b0;
           done_q <= 1'b1;
@@ -328,7 +509,7 @@ module npu_program_sequencer #(
         outstanding_q <= outstanding_after_events[OUTSTANDING_W-1:0];
         ack_pending_q <= ack_pending_after_events;
 
-        unique case ({fetch_push, dispatch_pop})
+        unique case ({fetch_push, sequence_pop})
           2'b10: buffer_count_q <= buffer_count_q + 1'b1;
           2'b01: buffer_count_q <= buffer_count_q - 1'b1;
           default: buffer_count_q <= buffer_count_q;
@@ -423,20 +604,122 @@ module npu_program_sequencer #(
               state_q <= SEQ_WAIT_DRAIN;
             end else if (buffer_count_q != 0) begin
               state_q <= SEQ_LOAD_COMMAND;
-            end else if (submitted_count_q == total_count_q) begin
+            end else if (processed_count_q == total_count_q) begin
               state_q <= SEQ_WAIT_DRAIN;
             end
           end
           SEQ_LOAD_COMMAND: begin
-            command_low_q <= command_buffer_q[buffer_read_ptr_q][63:0];
-            command_high_q <= command_buffer_q[buffer_read_ptr_q][127:64];
-            barrier_command_q <= loaded_command_is_barrier;
-            if (loaded_command_is_barrier &&
-                ((outstanding_after_events != 0) ||
-                 ack_pending_after_events))
-              state_q <= SEQ_WAIT_BARRIER_BEFORE;
-            else
-              state_q <= SEQ_SEND_LOW;
+            if (loaded_command_is_guard) begin
+              processed_count_q <= processed_count_q + 1'b1;
+              if (buffer_read_ptr_q == BUFFER_PTR_W'(BUFFER_COMMANDS - 1))
+                buffer_read_ptr_q <= '0;
+              else
+                buffer_read_ptr_q <= buffer_read_ptr_q + 1'b1;
+              if (patch_pending_q || !loaded_guard_valid ||
+                  (32'(loaded_guard_skip_count) >
+                   (total_count_q - processed_count_q - 1'b1))) begin
+                error_q <= 1'b1;
+                if (!error_q)
+                  error_status_q <= NPU_STATUS_BAD_DESC;
+                halted_q <= 1'b1;
+                state_q <= SEQ_WAIT_DRAIN;
+              end else if (loaded_guard_take) begin
+                /* Large inactive chunks are common at short context lengths
+                 * (for a 32K ring, position zero skips 255 chunks).  Walking
+                 * every skipped command through the small prefetch FIFO
+                 * makes startup proportional to the entire graph.  Once the
+                 * guard itself is validated, discard the buffered body and
+                 * jump the DDR cursor to the first command after it.  The
+                 * in-flight burst, if any, is drained before the jump so the
+                 * MIF protocol remains ordered.  Small skips keep the legacy
+                 * FIFO path, preserving its fine-grained backpressure. */
+                if (loaded_guard_skip_count >= 16'(BUFFER_COMMANDS)) begin
+                  fast_skip_target_q <= processed_count_q + 1'b1 +
+                                        32'(loaded_guard_skip_count);
+                  buffer_count_q <= '0;
+                  buffer_read_ptr_q <= '0;
+                  buffer_write_ptr_q <= '0;
+                  skip_remaining_q <= '0;
+                  if (fetch_state_q == FETCH_BURST) begin
+                    if (fetch_response_fire &&
+                        (fetch_beats_remaining_q == 1)) begin
+                      fetch_beats_remaining_q <= '0;
+                      fetch_state_q <= FETCH_IDLE;
+                    end else begin
+                      if (fetch_response_fire)
+                        fetch_beats_remaining_q <=
+                          fetch_beats_remaining_q - 1'b1;
+                      fetch_state_q <= FETCH_ABORT_DRAIN;
+                    end
+                  end else begin
+                    fetch_state_q <= FETCH_IDLE;
+                  end
+                  state_q <= SEQ_FAST_SKIP_WAIT;
+                end else begin
+                  skip_remaining_q <= loaded_guard_skip_count;
+                  state_q <= SEQ_SKIP_COMMANDS;
+                end
+              end else if (processed_count_q + 1'b1 == total_count_q) begin
+                state_q <= SEQ_WAIT_DRAIN;
+              end else begin
+                state_q <= SEQ_WAIT_COMMAND;
+              end
+            end else if (loaded_command_is_patch) begin
+              processed_count_q <= processed_count_q + 1'b1;
+              if (buffer_read_ptr_q == BUFFER_PTR_W'(BUFFER_COMMANDS - 1))
+                buffer_read_ptr_q <= '0;
+              else
+                buffer_read_ptr_q <= buffer_read_ptr_q + 1'b1;
+              if (!loaded_patch_valid || patch_pending_q ||
+                  (processed_count_q + 1'b1 == total_count_q)) begin
+                error_q <= 1'b1;
+                if (!error_q)
+                  error_status_q <= NPU_STATUS_BAD_DESC;
+                halted_q <= 1'b1;
+                state_q <= SEQ_WAIT_DRAIN;
+              end else begin
+                patch_pending_q <= 1'b1;
+                patch_target_q <= loaded_patch_target;
+                patch_wrap_log2_q <= loaded_patch_wrap_log2;
+                patch_stride_q <= loaded_patch_stride;
+                patch_position_bias_q <= loaded_patch_position_bias;
+                state_q <= SEQ_WAIT_COMMAND;
+              end
+            end else if (loaded_meta_invalid) begin
+              processed_count_q <= processed_count_q + 1'b1;
+              if (buffer_read_ptr_q == BUFFER_PTR_W'(BUFFER_COMMANDS - 1))
+                buffer_read_ptr_q <= '0;
+              else
+                buffer_read_ptr_q <= buffer_read_ptr_q + 1'b1;
+              error_q <= 1'b1;
+              if (!error_q)
+                error_status_q <= NPU_STATUS_BAD_DESC;
+              halted_q <= 1'b1;
+              state_q <= SEQ_WAIT_DRAIN;
+            end else begin
+              if (patch_pending_q && patch_ref_overflow) begin
+                error_q <= 1'b1;
+                if (!error_q)
+                  error_status_q <= NPU_STATUS_ADDR_FAULT;
+                halted_q <= 1'b1;
+                state_q <= SEQ_WAIT_DRAIN;
+              end else begin
+                command_low_q <= patch_pending_q
+                  ? patched_command_low
+                  : command_buffer_q[buffer_read_ptr_q][63:0];
+                command_high_q <= patch_pending_q
+                  ? patched_command_high
+                  : command_buffer_q[buffer_read_ptr_q][127:64];
+                patch_pending_q <= 1'b0;
+                barrier_command_q <= loaded_command_is_barrier;
+                if (loaded_command_is_barrier &&
+                    ((outstanding_after_events != 0) ||
+                     ack_pending_after_events))
+                  state_q <= SEQ_WAIT_BARRIER_BEFORE;
+                else
+                  state_q <= SEQ_SEND_LOW;
+              end
+            end
           end
           SEQ_WAIT_BARRIER_BEFORE: begin
             if (halted_q)
@@ -465,13 +748,14 @@ module npu_program_sequencer #(
                 state_q <= SEQ_WAIT_DRAIN;
               end else begin
                 submitted_count_q <= submitted_count_q + 1'b1;
+                processed_count_q <= processed_count_q + 1'b1;
                 if (buffer_read_ptr_q == BUFFER_PTR_W'(BUFFER_COMMANDS - 1))
                   buffer_read_ptr_q <= '0;
                 else
                   buffer_read_ptr_q <= buffer_read_ptr_q + 1'b1;
                 if (barrier_command_q)
                   state_q <= SEQ_WAIT_BARRIER_AFTER;
-                else if (submitted_count_q + 1'b1 == total_count_q)
+                else if (processed_count_q + 1'b1 == total_count_q)
                   state_q <= SEQ_WAIT_DRAIN;
                 else if (outstanding_after_events >=
                          (OUTSTANDING_W + 1)'(MAX_OUTSTANDING))
@@ -493,10 +777,49 @@ module npu_program_sequencer #(
               state_q <= SEQ_WAIT_DRAIN;
             else if ((outstanding_after_events == 0) &&
                      !ack_pending_after_events) begin
-              if (submitted_count_q == total_count_q)
+              if (processed_count_q == total_count_q)
                 state_q <= SEQ_WAIT_DRAIN;
               else
                 state_q <= SEQ_WAIT_COMMAND;
+            end
+          end
+          SEQ_SKIP_COMMANDS: begin
+            if (halted_q) begin
+              state_q <= SEQ_WAIT_DRAIN;
+            end else if (buffer_count_q != 0) begin
+              processed_count_q <= processed_count_q + 1'b1;
+              if (buffer_read_ptr_q == BUFFER_PTR_W'(BUFFER_COMMANDS - 1))
+                buffer_read_ptr_q <= '0;
+              else
+                buffer_read_ptr_q <= buffer_read_ptr_q + 1'b1;
+              skip_remaining_q <= skip_remaining_q - 1'b1;
+              if (skip_remaining_q == 1) begin
+                if (processed_count_q + 1'b1 == total_count_q)
+                  state_q <= SEQ_WAIT_DRAIN;
+                else
+                  state_q <= SEQ_WAIT_COMMAND;
+              end
+            end
+          end
+          SEQ_FAST_SKIP_WAIT: begin
+            /* FETCH_ABORT_DRAIN consumes all responses belonging to the
+             * pre-jump burst.  Only then is it safe to replace fetched_count
+             * and cursor with the direct target. */
+            if (fetch_state_q == FETCH_IDLE) begin
+              processed_count_q <= fast_skip_target_q;
+              fetched_count_q <= fast_skip_target_q;
+              cursor_q <= program_base_q +
+                ({16'd0, fast_skip_target_q} << 4);
+              buffer_count_q <= '0;
+              buffer_read_ptr_q <= '0;
+              buffer_write_ptr_q <= '0;
+              skip_remaining_q <= '0;
+              if (fast_skip_target_q >= total_count_q) begin
+                state_q <= SEQ_WAIT_DRAIN;
+              end else begin
+                fetch_state_q <= FETCH_REQUEST;
+                state_q <= SEQ_WAIT_COMMAND;
+              end
             end
           end
           SEQ_WAIT_DRAIN: begin

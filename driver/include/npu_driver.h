@@ -78,6 +78,22 @@ extern "C" {
 #define NPU_DRV_REG_PROGRAM_STATUS UINT32_C(0x0318)
 #define NPU_DRV_REG_PROGRAM_SUBMITTED UINT32_C(0x0320)
 #define NPU_DRV_REG_PROGRAM_COMPLETED UINT32_C(0x0328)
+#define NPU_DRV_REG_PROGRAM_CONTEXT UINT32_C(0x0330)
+#define NPU_DRV_PROGRAM_CONTEXT_MAX_TOKENS UINT32_C(262144)
+
+#define NPU_DRV_ISA_DMA_GATHER_ND (UINT64_C(1) << 0u)
+#define NPU_DRV_ISA_VROPE (UINT64_C(1) << 1u)
+#define NPU_DRV_ISA_I2F (UINT64_C(1) << 2u)
+#define NPU_DRV_ISA_CAUSAL_SOFTMAX (UINT64_C(1) << 3u)
+#define NPU_DRV_ISA_DESCRIPTOR_CRC (UINT64_C(1) << 4u)
+#define NPU_DRV_ISA_DMA_SCATTER_ND (UINT64_C(1) << 5u)
+#define NPU_DRV_ISA_SET_KV_WINDOW (UINT64_C(1) << 6u)
+/* Opcodes 48..50 carry a final 40-bit physical pointer to a 256-byte
+ * descriptor.  This capability does not imply any one descriptor ABI. */
+#define NPU_DRV_ISA_EXTERNAL_DESC_256 (UINT64_C(1) << 7u)
+#define NPU_DRV_ISA_MQR4_V2 (UINT64_C(1) << 8u)
+#define NPU_DRV_ISA_DYNAMIC_A8 (UINT64_C(1) << 9u)
+#define NPU_DRV_ISA_PROGRAM_CONTEXT_GUARD (UINT64_C(1) << 10u)
 
 #define NPU_DRV_CORE_START UINT64_C(0x1)
 #define NPU_DRV_CORE_STOP UINT64_C(0x2)
@@ -102,7 +118,7 @@ extern "C" {
  * values such as a decode token ID.  It is not a substitute for bulk DMA.
  */
 #define NPU_DRV_L1BUF_HOST_WINDOW UINT32_C(0x100000)
-#define NPU_DRV_L1BUF_BYTES UINT32_C(0x180000)
+#define NPU_DRV_L1BUF_BYTES UINT32_C(0x100000)
 
 #define NPU_DRV_CTL_WAIT UINT8_C(0x01)
 #define NPU_DRV_CTL_QUERY UINT8_C(0x02)
@@ -158,7 +174,8 @@ typedef enum {
     NPU_DRV_ACT_SIGMOID = 0,
     NPU_DRV_ACT_TANH = 1,
     NPU_DRV_ACT_GELU = 2,
-    NPU_DRV_ACT_SILU = 3
+    NPU_DRV_ACT_SILU = 3,
+    NPU_DRV_ACT_SILU_STREAM = 26
 } npu_drv_activation_t;
 
 typedef enum {
@@ -195,7 +212,6 @@ typedef enum {
     NPU_DRV_OPCODE_DMA_PACK = 9,
     NPU_DRV_OPCODE_DMA_SPLIT = 10,
     NPU_DRV_OPCODE_DMA_GATHER_ND = 11,
-    NPU_DRV_OPCODE_DMA_STREAM_RX = 48,
     NPU_DRV_OPCODE_MATRIX_GEMM = 12,
     NPU_DRV_OPCODE_MATRIX_BMM = 13,
     NPU_DRV_OPCODE_MATRIX_GEMM_ACCUM = 14,
@@ -232,8 +248,108 @@ typedef enum {
     NPU_DRV_OPCODE_CONTROL_SET_WEIGHT_WINDOW = 44,
     NPU_DRV_OPCODE_DMA_SCATTER_ND = 45,
     NPU_DRV_OPCODE_CONTROL_SET_KV_WINDOW = 46,
-    NPU_DRV_OPCODE_COMPLEX_MIXED_FMA = 47
+    NPU_DRV_OPCODE_COMPLEX_MIXED_FMA = 47,
+    NPU_DRV_OPCODE_MATRIX_MQR4_GEMM = 48,
+    NPU_DRV_OPCODE_COMPLEX_ONLINE_SOFTMAX_PV = 49,
+    NPU_DRV_OPCODE_COMPLEX_DYNAMIC_A8 = 50,
+    /* Function 25 external descriptor variant of command field 50. */
+    NPU_DRV_OPCODE_COMPLEX_RMS_A8 = 50,
+    NPU_DRV_OPCODE_COMPLEX_FP32_MUL_SCALE = 51,
+    NPU_DRV_OPCODE_CONTROL_EVENT_REARM_RANGE = 52,
+    /* Field 53 is reserved for the program sequencer context guard. */
+    NPU_DRV_OPCODE_MATRIX_MQR4_CONTINUE = 54
 } npu_drv_opcode_t;
+
+#define NPU_DRV_MQR4_DESC_BYTES 256u
+#define NPU_DRV_EXTERNAL_DESC_BYTES 256u
+#define NPU_DRV_EXTERNAL_DESC_ADDR_BITS 40u
+#define NPU_DRV_MQR4_PHASE_FULL 0u
+#define NPU_DRV_MQR4_DESC_VERSION_TILED 2u
+#define NPU_DRV_MQR4_DESC_VERSION_COMPACT_WIDE 3u
+#define NPU_DRV_MQR4_COMPACT_PROFILE_ENTRY_BYTES 4u
+#define NPU_DRV_MQR4_COMPACT_WIDE_BYTES 8u
+#define NPU_DRV_MQR4_PHASE_PREP 0u
+#define NPU_DRV_MQR4_PHASE_ACCUM 1u
+#define NPU_DRV_MQR4_PHASE_REDUCE 2u
+#define NPU_DRV_MQR4_PHASE_FINAL 3u
+#define NPU_DRV_MQR4_STATE_BYTES 64u
+#define NPU_DRV_MQR4_SUMMARY_BYTES 32u
+#define NPU_DRV_DYNAMIC_A8_DESC_BYTES 256u
+#define NPU_DRV_RMS_A8_DESC_BYTES 256u
+#define NPU_DRV_M4TS_MAGIC UINT32_C(0x5354344d)
+#define NPU_DRV_M4TS_VERSION 2u
+#define NPU_DRV_M4TS_A8_READY 0x01u
+#define NPU_DRV_M4TS_REDUCED 0x02u
+
+typedef struct {
+    uint8_t descriptor_version;
+    uint8_t first_tile;
+    uint8_t last_tile;
+    uint8_t reserved;
+    uint64_t source_addr;
+    uint64_t weights_addr;
+    uint64_t profile_addr;
+    uint64_t output_addr;
+    uint64_t activation_codes_addr;
+    uint64_t wide_accumulators_addr;
+    uint64_t common_shifts_addr;
+    uint64_t bias_addr;
+    uint64_t output_scale_addr;
+    uint64_t source_bytes;
+    uint64_t weights_bytes;
+    uint64_t profile_bytes;
+    uint64_t output_bytes;
+    uint64_t activation_codes_bytes;
+    uint64_t wide_accumulators_bytes;
+    uint32_t common_shifts_bytes;
+    uint32_t bias_bytes;
+    uint32_t output_scale_bytes;
+    uint32_t n;
+    uint32_t k;
+    uint32_t tile_column_base;
+    uint32_t tile_columns;
+    uint32_t phase;
+    uint32_t user_tag;
+    uint8_t operand_ddr_mask;
+    uint8_t extra_ddr_mask;
+    uint64_t state_addr;
+    uint64_t summary_addr;
+    uint32_t state_bytes;
+    uint32_t summary_bytes;
+    uint32_t summary_stride;
+    uint32_t total_tiles;
+} npu_drv_mqr4_desc_fields_t;
+
+typedef struct {
+    uint8_t bytes[NPU_DRV_MQR4_DESC_BYTES];
+} npu_drv_mqr4_descriptor_t;
+
+typedef struct {
+    uint64_t source_addr;
+    uint64_t state_addr;
+    uint64_t destination_addr;
+    uint32_t length;
+    uint32_t user_tag;
+    npu_drv_dtype_t source_dtype;
+} npu_drv_dynamic_a8_desc_fields_t;
+
+typedef struct {
+    uint8_t bytes[NPU_DRV_DYNAMIC_A8_DESC_BYTES];
+} npu_drv_dynamic_a8_descriptor_t;
+
+typedef struct {
+    uint64_t source_addr;
+    uint64_t gamma_addr;
+    uint64_t state_addr;
+    uint64_t destination_addr;
+    uint64_t quant_params_addr;
+    uint32_t length;
+    uint32_t user_tag;
+} npu_drv_rms_a8_desc_fields_t;
+
+typedef struct {
+    uint8_t bytes[NPU_DRV_RMS_A8_DESC_BYTES];
+} npu_drv_rms_a8_descriptor_t;
 
 typedef enum {
     NPU_DRV_TASK_FREE = 0,
@@ -266,7 +382,8 @@ typedef struct {
 #define NPU_DRV_QFP32_REQUANT_PARAMS_BYTES 64u
 #define NPU_DRV_QACT_PARAMS_MAGIC UINT32_C(0x31544151)
 #define NPU_DRV_QACT_PARAMS_BYTES 64u
-/* QLT1 retains npu_drv_qact_params_t's 64-byte numeric layout. */
+/* QLT1 reuses the 64-byte QACT record and assigns word 7 to an optional
+ * 256-byte compiler-generated SiLU table in L1. */
 #define NPU_DRV_QACT_LUT_PARAMS_MAGIC UINT32_C(0x31544c51)
 #define NPU_DRV_QSOFTMAX_PARAMS_MAGIC UINT32_C(0x314d5351)
 #define NPU_DRV_QSOFTMAX_PARAMS_BYTES 64u
@@ -344,7 +461,8 @@ typedef struct {
     int32_t output_zero_point;
     uint32_t input_clip_min_bits;
     uint32_t input_clip_max_bits;
-    uint32_t reserved[9];
+    uint32_t lut_addr;
+    uint32_t reserved[8];
 } npu_drv_qact_params_t;
 
 _Static_assert(sizeof(npu_drv_qact_params_t) == NPU_DRV_QACT_PARAMS_BYTES,
@@ -495,12 +613,6 @@ int npu_drv_dma_scatter_nd_payload_encode(
     uint16_t source_ref,
     uint16_t block_count,
     uint16_t block_bytes,
-    npu_drv_payload80_t *payload);
-
-/* DMA_STREAM_RX: Ethernet RX AXI4-Stream to a global-memory destination. */
-int npu_drv_dma_stream_rx_payload_encode(
-    uint32_t destination_aref,
-    uint32_t byte_count,
     npu_drv_payload80_t *payload);
 int npu_drv_vector_add_payload_encode(
     uint16_t source0_ref,
@@ -773,6 +885,39 @@ int npu_drv_cmd128_encode(const npu_drv_cmd_fields_t *fields,
                           npu_drv_cmd128_t *command);
 int npu_drv_cmd128_decode(const npu_drv_cmd128_t *command,
                           npu_drv_cmd_fields_t *fields);
+int npu_drv_mqr4_descriptor_encode(
+    const npu_drv_mqr4_desc_fields_t *fields,
+    npu_drv_mqr4_descriptor_t *descriptor);
+/* Descriptor-only commands carry one aligned physical address in cmd[39:0].
+ * Every other payload bit, cmd[79:40], is zero. */
+int npu_drv_external_desc_payload_encode(
+    uint64_t descriptor_gaddr, npu_drv_payload80_t *payload);
+int npu_drv_mqr4_command_payload_encode(
+    uint64_t descriptor_gaddr, npu_drv_payload80_t *payload);
+int npu_drv_mqr4_continue_payload_encode(
+    uint32_t weights_l1_addr,
+    uint32_t profile_l1_addr,
+    uint32_t wide_l1_addr,
+    uint32_t output_l1_addr,
+    npu_drv_payload80_t *payload);
+int npu_drv_dynamic_a8_descriptor_encode(
+    const npu_drv_dynamic_a8_desc_fields_t *fields,
+    npu_drv_dynamic_a8_descriptor_t *descriptor);
+int npu_drv_rms_a8_descriptor_encode(
+    const npu_drv_rms_a8_desc_fields_t *fields,
+    npu_drv_rms_a8_descriptor_t *descriptor);
+int npu_drv_m4ts_state_init(uint32_t total_tiles,
+                            uint32_t clipping_ratio_fp32_bits,
+                            uint8_t state[NPU_DRV_MQR4_STATE_BYTES]);
+/* Initialize M4TS for DYNAMIC_A8 with an already quantized INT8 source.
+ * source_scale remains at state+16 until the engine atomically replaces it
+ * with the newly generated row scale while publishing A8_READY. */
+int npu_drv_m4ts_fixed_source_state_init(
+    uint32_t total_tiles,
+    uint32_t source_scale_fp32_bits,
+    uint32_t clipping_ratio_fp32_bits,
+    uint8_t state[NPU_DRV_MQR4_STATE_BYTES]);
+
 
 int npu_drv_init(npu_driver_t *driver,
                  const npu_drv_platform_ops_t *operations);
@@ -782,6 +927,9 @@ int npu_drv_reg_read(npu_driver_t *driver,
 int npu_drv_reg_write(npu_driver_t *driver,
                       uint32_t offset,
                       uint64_t value);
+int npu_drv_require_isa_features(npu_driver_t *driver,
+                                 uint64_t required_features,
+                                 uint64_t *observed_features);
 int npu_drv_l1_host_access_enable(npu_driver_t *driver, uint8_t enable);
 int npu_drv_l1_read64(npu_driver_t *driver,
                       uint32_t l1_byte_address,
@@ -812,6 +960,9 @@ int npu_drv_fault_clear(npu_driver_t *driver);
 int npu_drv_program_launch(npu_driver_t *driver,
                            uint64_t program_physical_address,
                            uint32_t command_count);
+int npu_drv_program_context_set(npu_driver_t *driver,
+                                uint32_t position,
+                                uint32_t valid_tokens);
 int npu_drv_program_status(npu_driver_t *driver,
                            npu_drv_program_status_t *status);
 int npu_drv_program_wait(npu_driver_t *driver,

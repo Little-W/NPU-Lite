@@ -633,7 +633,7 @@ int test_dtype_regression(void)
     TEST_CHECK(NPU_DTYPE_INT8 == 1);
     TEST_CHECK(NPU_DTYPE_INT32 == 2);
     TEST_CHECK(NPU_DTYPE_INT16 == 3);
-    TEST_CHECK(NPU_LSC_MATRIX_DTYPE_MASK == UINT64_C(0xf));
+    TEST_CHECK(NPU_LSC_MATRIX_DTYPE_MASK == UINT64_C(0xb));
 
     line = dtype_test_tensor_storage();
     if (line != 0) {

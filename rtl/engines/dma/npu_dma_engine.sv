@@ -36,15 +36,14 @@ module npu_dma_engine (
   output logic          mif_rsp_ready_o,
   input  logic [63:0]   mif_rsp_rdata_i,
   input  logic [2:0]    mif_rsp_status_i,
+
+  // Board Ethernet RX sideband.  This path bypasses the descriptor command
+  // decoder and uses the same response-backed MIF writer as descriptor DMA.
   input  logic [63:0]   s_axis_eth_rx_tdata_i,
   input  logic [7:0]    s_axis_eth_rx_tkeep_i,
   input  logic          s_axis_eth_rx_tlast_i,
   input  logic          s_axis_eth_rx_tvalid_i,
   output logic          s_axis_eth_rx_tready_o,
-
-  // Board Ethernet front-end may submit a framed RX packet without first
-  // allocating a scheduler task.  These sideband signals start the same
-  // response-backed DMA_STREAM_RX datapath used by the descriptor path.
   input  logic          external_axis_start_i,
   input  logic [47:0]   external_axis_dst_addr_i,
   input  logic [20:0]   external_axis_byte_count_i,
@@ -53,8 +52,8 @@ module npu_dma_engine (
   output logic          external_axis_done_o,
   output logic          external_axis_protocol_error_o,
   output logic          external_axis_bus_error_o,
-  output logic [2:0]     external_axis_bus_error_status_o,
-  output logic [47:0]    external_axis_fault_addr_o
+  output logic [2:0]    external_axis_bus_error_status_o,
+  output logic [47:0]   external_axis_fault_addr_o
 );
 
   logic [4:0] dp_state;
@@ -80,6 +79,9 @@ module npu_dma_engine (
   logic stream_start;
   logic stream_active;
   logic stream_done;
+  logic stream_prefetch_issued;
+  logic [npu_engine_pkg::NPU_DMA_FAST_BEAT_COUNT_W:0]
+    stream_completed_beats;
   logic stream_error;
   logic [2:0] stream_error_status;
   logic [47:0] stream_error_addr;
@@ -100,6 +102,9 @@ module npu_dma_engine (
     dp_fast_beats_remaining;
   logic dp_fast_row_has_more;
   logic dp_fast_burst_row_has_more;
+  logic [npu_engine_pkg::NPU_DMA_FAST_BEAT_COUNT_W-1:0]
+    dp_fast_prefetch_beats;
+  logic dp_fast_after_prefetch_row_has_more;
   logic dp_shape_last_bit;
   logic dp_shape_more_dims;
   logic dp_shape_zero;
@@ -125,6 +130,11 @@ module npu_dma_engine (
   logic [7:0] ctrl_mif_req_wstrb;
   logic [7:0] ctrl_mif_req_burst_len;
   logic ctrl_mif_rsp_ready;
+  logic ctrl_stream_prefetch_valid;
+  logic [47:0] ctrl_stream_prefetch_addr;
+  logic [npu_engine_pkg::NPU_DMA_FAST_BEAT_COUNT_W-1:0]
+    ctrl_stream_prefetch_beats;
+  logic stream_prefetch_fire;
   logic stream_l1_req_valid;
   logic stream_l1_req_write;
   logic [20:0] stream_l1_req_addr;
@@ -132,9 +142,7 @@ module npu_dma_engine (
   logic [7:0] stream_l1_req_wstrb;
   logic stream_l1_rsp_ready;
   logic stream_mif_rsp_ready;
-  logic axis_rx_start;
-  logic [47:0] axis_rx_dst_addr;
-  logic [20:0] axis_rx_byte_count;
+  logic ctrl_task_ready;
   logic axis_rx_active;
   logic axis_rx_done;
   logic axis_rx_protocol_error;
@@ -148,31 +156,12 @@ module npu_dma_engine (
   logic [7:0] axis_rx_mif_req_wstrb;
   logic [7:0] axis_rx_mif_req_burst_len;
   logic axis_rx_mif_rsp_ready;
-  logic ctrl_task_ready;
-  logic external_axis_start;
-  logic external_axis_mode_q;
-  logic axis_rx_start_effective;
-  logic [47:0] axis_rx_dst_addr_effective;
-  logic [20:0] axis_rx_byte_count_effective;
-
-  // An omitted sideband on legacy unit-test instantiations is an undriven
-  // net.  Treat anything other than an explicit one as inactive so the
-  // descriptor-only interface remains backwards compatible in simulation.
-  always_comb begin
-    external_axis_start = (external_axis_start_i === 1'b1);
-    axis_rx_start_effective = axis_rx_start ||
-                              (external_axis_start && ctrl_task_ready &&
-                               !axis_rx_active);
-    axis_rx_dst_addr_effective = external_axis_start && !axis_rx_start
-                               ? external_axis_dst_addr_i : axis_rx_dst_addr;
-    axis_rx_byte_count_effective = external_axis_start && !axis_rx_start
-                                 ? external_axis_byte_count_i : axis_rx_byte_count;
-  end
+  logic axis_rx_start;
 
   npu_dma_controller u_controller (
     .clk_i(clk_i),
     .reset_n(reset_n),
-    .task_valid_i(task_valid_i && !external_axis_mode_q && !axis_rx_active),
+    .task_valid_i(task_valid_i && !axis_rx_active && !axis_rx_start),
     .task_ready_o(ctrl_task_ready),
     .opcode_i(opcode_i),
     .command_id_i(command_id_i),
@@ -222,18 +211,14 @@ module npu_dma_engine (
     .dp_gather_index_data_o(dp_gather_index_data),
     .dp_gather_mul_step_o(dp_gather_mul_step),
     .stream_start_o(stream_start),
+    .stream_prefetch_valid_o(ctrl_stream_prefetch_valid),
+    .stream_prefetch_addr_o(ctrl_stream_prefetch_addr),
+    .stream_prefetch_beats_o(ctrl_stream_prefetch_beats),
     .stream_done_i(stream_done),
+    .stream_prefetch_issued_i(stream_prefetch_issued),
     .stream_error_i(stream_error),
     .stream_error_status_i(stream_error_status),
     .stream_error_addr_i(stream_error_addr),
-    .axis_rx_start_o(axis_rx_start),
-    .axis_rx_dst_addr_o(axis_rx_dst_addr),
-    .axis_rx_byte_count_o(axis_rx_byte_count),
-    .axis_rx_done_i(axis_rx_done),
-    .axis_rx_protocol_error_i(axis_rx_protocol_error),
-    .axis_rx_bus_error_i(axis_rx_bus_error),
-    .axis_rx_bus_error_status_i(axis_rx_bus_error_status),
-    .axis_rx_fault_addr_i(axis_rx_fault_addr),
     .dp_src_space_i(dp_src_space),
     .dp_dst_space_i(dp_dst_space),
     .dp_current_src_addr_i(dp_current_src_addr),
@@ -249,6 +234,9 @@ module npu_dma_engine (
     .dp_fast_beats_remaining_i(dp_fast_beats_remaining),
     .dp_fast_row_has_more_i(dp_fast_row_has_more),
     .dp_fast_burst_row_has_more_i(dp_fast_burst_row_has_more),
+    .dp_fast_prefetch_beats_i(dp_fast_prefetch_beats),
+    .dp_fast_after_prefetch_row_has_more_i(
+      dp_fast_after_prefetch_row_has_more),
     .dp_shape_last_bit_i(dp_shape_last_bit),
     .dp_shape_more_dims_i(dp_shape_more_dims),
     .dp_shape_zero_i(dp_shape_zero),
@@ -278,6 +266,7 @@ module npu_dma_engine (
     .burst_error_beat_i(dp_burst_error_beat),
     .burst_drain_i(dp_burst_drain),
     .stream_complete_i(dp_stream_complete),
+    .stream_completed_beats_i(stream_completed_beats),
     .advance_i(dp_advance),
     .gather_index_capture_i(dp_gather_index_capture),
     .gather_index_data_i(dp_gather_index_data),
@@ -297,6 +286,9 @@ module npu_dma_engine (
     .fast_beats_remaining_o(dp_fast_beats_remaining),
     .fast_row_has_more_o(dp_fast_row_has_more),
     .fast_burst_row_has_more_o(dp_fast_burst_row_has_more),
+    .fast_prefetch_beats_o(dp_fast_prefetch_beats),
+    .fast_after_prefetch_row_has_more_o(
+      dp_fast_after_prefetch_row_has_more),
     .shape_last_bit_o(dp_shape_last_bit),
     .shape_more_dims_o(dp_shape_more_dims),
     .shape_zero_o(dp_shape_zero),
@@ -317,6 +309,10 @@ module npu_dma_engine (
     .dst_addr_i(dp_current_dst_addr[20:0]),
     .src_addr_i(dp_current_src_addr[47:0]),
     .beats_i(dp_fast_beats_remaining),
+    .prefetch_fire_i(stream_prefetch_fire),
+    .prefetch_beats_i(ctrl_stream_prefetch_beats),
+    .prefetch_issued_o(stream_prefetch_issued),
+    .completed_beats_o(stream_completed_beats),
     .active_o(stream_active),
     .done_o(stream_done),
     .error_o(stream_error),
@@ -337,12 +333,20 @@ module npu_dma_engine (
     .l1_rsp_status_i(l1_rsp_status_i)
   );
 
+  // Ethernet packets are written directly to the configured destination in
+  // external memory.  The receiver only drives MIF while active, so the
+  // descriptor/prefetch path remains unchanged for normal DMA traffic.
+  always_comb begin
+    axis_rx_start = (external_axis_start_i === 1'b1) &&
+                    ctrl_task_ready && !stream_active && !axis_rx_active;
+  end
+
   npu_dma_axis_rx_stream u_axis_rx_stream (
     .clk_i(clk_i),
     .reset_n(reset_n),
-    .start_i(axis_rx_start_effective),
-    .dst_addr_i(axis_rx_dst_addr_effective),
-    .byte_count_i(axis_rx_byte_count_effective),
+    .start_i(axis_rx_start),
+    .dst_addr_i(external_axis_dst_addr_i),
+    .byte_count_i(external_axis_byte_count_i),
     .active_o(axis_rx_active),
     .done_o(axis_rx_done),
     .protocol_error_o(axis_rx_protocol_error),
@@ -373,35 +377,39 @@ module npu_dma_engine (
     l1_req_wdata_o = stream_active ? stream_l1_req_wdata : ctrl_l1_req_wdata;
     l1_req_wstrb_o = stream_active ? stream_l1_req_wstrb : ctrl_l1_req_wstrb;
     l1_rsp_ready_o = stream_active ? stream_l1_rsp_ready : ctrl_l1_rsp_ready;
-    mif_req_valid_o = axis_rx_active ? axis_rx_mif_req_valid : ctrl_mif_req_valid;
-    mif_req_write_o = axis_rx_active ? axis_rx_mif_req_write : ctrl_mif_req_write;
-    mif_req_addr_o = axis_rx_active ? axis_rx_mif_req_addr : ctrl_mif_req_addr;
-    mif_req_wdata_o = axis_rx_active ? axis_rx_mif_req_wdata : ctrl_mif_req_wdata;
-    mif_req_wstrb_o = axis_rx_active ? axis_rx_mif_req_wstrb : ctrl_mif_req_wstrb;
-    mif_req_burst_len_o = axis_rx_active ? axis_rx_mif_req_burst_len : ctrl_mif_req_burst_len;
-    mif_rsp_ready_o = axis_rx_active ? axis_rx_mif_rsp_ready :
-                      (stream_active ? stream_mif_rsp_ready : ctrl_mif_rsp_ready);
+    if (axis_rx_active || axis_rx_start) begin
+      mif_req_valid_o = axis_rx_mif_req_valid;
+      mif_req_write_o = axis_rx_mif_req_write;
+      mif_req_addr_o = axis_rx_mif_req_addr;
+      mif_req_wdata_o = axis_rx_mif_req_wdata;
+      mif_req_wstrb_o = axis_rx_mif_req_wstrb;
+      mif_req_burst_len_o = axis_rx_mif_req_burst_len;
+      mif_rsp_ready_o = axis_rx_mif_rsp_ready;
+    end else begin
+      mif_req_valid_o = stream_active ? ctrl_stream_prefetch_valid
+                                      : ctrl_mif_req_valid;
+      mif_req_write_o = stream_active ? 1'b0 : ctrl_mif_req_write;
+      mif_req_addr_o = stream_active ? ctrl_stream_prefetch_addr
+                                     : ctrl_mif_req_addr;
+      mif_req_wdata_o = stream_active ? 64'd0 : ctrl_mif_req_wdata;
+      mif_req_wstrb_o = stream_active ? 8'd0 : ctrl_mif_req_wstrb;
+      mif_req_burst_len_o = stream_active
+        ? ctrl_stream_prefetch_beats[7:0] - 8'd1 : ctrl_mif_req_burst_len;
+      mif_rsp_ready_o = stream_active ? stream_mif_rsp_ready : ctrl_mif_rsp_ready;
+    end
   end
 
-  always_ff @(posedge clk_i or negedge reset_n) begin
-    if (!reset_n)
-      external_axis_mode_q <= 1'b0;
-    else if (axis_rx_start_effective)
-      external_axis_mode_q <= external_axis_start && !axis_rx_start;
-    else if (axis_rx_done || axis_rx_protocol_error || axis_rx_bus_error)
-      external_axis_mode_q <= 1'b0;
-  end
+  assign stream_prefetch_fire = stream_active &&
+    ctrl_stream_prefetch_valid && mif_req_ready_i;
 
   always_comb begin
-    task_ready_o = ctrl_task_ready && !external_axis_mode_q &&
-                   !axis_rx_active;
-    external_axis_ready_o = ctrl_task_ready && !external_axis_mode_q &&
+    task_ready_o = ctrl_task_ready && !axis_rx_active && !axis_rx_start;
+    external_axis_ready_o = ctrl_task_ready && !stream_active &&
                              !axis_rx_active && !task_valid_i;
-    external_axis_active_o = external_axis_mode_q && axis_rx_active;
-    external_axis_done_o = external_axis_mode_q && axis_rx_done;
-    external_axis_protocol_error_o = external_axis_mode_q &&
-                                     axis_rx_protocol_error;
-    external_axis_bus_error_o = external_axis_mode_q && axis_rx_bus_error;
+    external_axis_active_o = axis_rx_active;
+    external_axis_done_o = axis_rx_done;
+    external_axis_protocol_error_o = axis_rx_protocol_error;
+    external_axis_bus_error_o = axis_rx_bus_error;
     external_axis_bus_error_status_o = axis_rx_bus_error_status;
     external_axis_fault_addr_o = axis_rx_fault_addr;
   end

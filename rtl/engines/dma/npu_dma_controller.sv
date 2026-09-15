@@ -57,19 +57,15 @@ module npu_dma_controller (
   output logic          dp_gather_mul_step_o,
 
   output logic          stream_start_o,
+  output logic          stream_prefetch_valid_o,
+  output logic [47:0]   stream_prefetch_addr_o,
+  output logic [npu_engine_pkg::NPU_DMA_FAST_BEAT_COUNT_W-1:0]
+                       stream_prefetch_beats_o,
   input  logic          stream_done_i,
+  input  logic          stream_prefetch_issued_i,
   input  logic          stream_error_i,
   input  logic [2:0]    stream_error_status_i,
   input  logic [47:0]   stream_error_addr_i,
-
-  output logic          axis_rx_start_o,
-  output logic [47:0]   axis_rx_dst_addr_o,
-  output logic [20:0]   axis_rx_byte_count_o,
-  input  logic          axis_rx_done_i,
-  input  logic          axis_rx_protocol_error_i,
-  input  logic          axis_rx_bus_error_i,
-  input  logic [2:0]    axis_rx_bus_error_status_i,
-  input  logic [47:0]   axis_rx_fault_addr_i,
 
   input  logic [7:0]    dp_src_space_i,
   input  logic [7:0]    dp_dst_space_i,
@@ -87,6 +83,9 @@ module npu_dma_controller (
                          dp_fast_beats_remaining_i,
   input  logic          dp_fast_row_has_more_i,
   input  logic          dp_fast_burst_row_has_more_i,
+  input  logic [npu_engine_pkg::NPU_DMA_FAST_BEAT_COUNT_W-1:0]
+                       dp_fast_prefetch_beats_i,
+  input  logic          dp_fast_after_prefetch_row_has_more_i,
   input  logic          dp_shape_last_bit_i,
   input  logic          dp_shape_more_dims_i,
   input  logic          dp_shape_zero_i,
@@ -124,8 +123,7 @@ module npu_dma_controller (
     ST_STREAM_WAIT,
     ST_GATHER_INDEX_REQ,
     ST_GATHER_INDEX_RSP,
-    ST_GATHER_MUL,
-    ST_AXIS_RX_WAIT
+    ST_GATHER_MUL
   } state_t;
 
   localparam logic [1:0] ADVANCE_PREP  = 2'd0;
@@ -182,22 +180,7 @@ module npu_dma_controller (
     opcode_q == NPU_DMA_PACK || opcode_q == NPU_DMA_SPLIT;
   wire gather_mode = opcode_q == NPU_DMA_GATHER_ND;
   wire scatter_mode = opcode_q == NPU_DMA_SCATTER_ND;
-  wire axis_rx_mode = opcode_q == NPU_DMA_STREAM_RX;
   wire indexed_mode = gather_mode || scatter_mode;
-  wire axis_rx_descriptor_ok =
-    desc_version == 8'h01 && desc_type == 8'h01 && desc_bytes == 16'd256 &&
-    numeric_cfg == 32'h0000_0055 && rank == 8'd1 &&
-    src_space == 8'd2 && dst_space == 8'd1 && convert_mode == 8'd0 &&
-    max_outstanding == 8'd1 && !src_reserved_bit && !dst_reserved_bit &&
-    desc_q[16'h46 * 8 + 7 -: 7] == 0 &&
-    desc_q[16'h47 * 8 + 7 -: 7] == 0 &&
-    src_base == 64'd0 && index_base == 64'd0 &&
-    dst_base[63:48] == 16'd0 && dst_base[2:0] == 3'd0 &&
-    shape_packed[159:21] == 139'd0 && shape_packed[20:0] != 0 &&
-    desc_q[16'h98 * 8 +: 64] == 64'd0 &&
-    desc_q[16'ha0 * 8 +: 64] == {43'd0, shape_packed[20:0]} &&
-    segment_count == 16'd0 && segment_bytes == 16'd0 &&
-    segment_stride == 32'd0;
   wire dtype_conversion_valid =
     opcode_q == NPU_DMA_FILL || indexed_mode ||
     ((convert_mode == 0 && src_dtype == dst_dtype) ||
@@ -334,10 +317,11 @@ module npu_dma_controller (
 
     stream_start_o = state_q == ST_READ_REQ && dp_fast_beat_i &&
       dp_src_space_i == 1 && dp_dst_space_i == 0 && mif_req_ready_i;
-    axis_rx_start_o = state_q == ST_CHECK && axis_rx_mode &&
-      axis_rx_descriptor_ok;
-    axis_rx_dst_addr_o = dst_base[47:0];
-    axis_rx_byte_count_o = shape_packed[20:0];
+    stream_prefetch_valid_o = state_q == ST_STREAM_WAIT &&
+      !stream_prefetch_issued_i && dp_fast_prefetch_beats_i != 0;
+    stream_prefetch_addr_o = dp_current_src_addr_i[47:0] +
+      {36'd0, dp_fast_beats_remaining_i, 3'b000};
+    stream_prefetch_beats_o = dp_fast_prefetch_beats_i;
 
     l1_req_valid_o = 1'b0;
     l1_req_write_o = 1'b0;
@@ -453,12 +437,6 @@ module npu_dma_controller (
           else if (desc_version != 8'h01 || desc_type != 8'h01 ||
                    desc_bytes != 16'd256)
             fail_task(NPU_STATUS_BAD_DESC, 48'd0);
-          else if (axis_rx_mode) begin
-            if (!axis_rx_descriptor_ok)
-              fail_task(NPU_STATUS_BAD_DESC, dst_base[47:0]);
-            else
-              state_q <= ST_AXIS_RX_WAIT;
-          end
           else if ((opcode_q != NPU_DMA_FILL && !dtype_valid(src_dtype)) ||
                    !dtype_valid(dst_dtype) ||
                    numeric_cfg[9:8] != 2'd0 ||
@@ -598,20 +576,13 @@ module npu_dma_controller (
             if (stream_error_i)
               fail_task(memory_status_to_task(stream_error_status_i),
                         stream_error_addr_i);
-            else if (dp_fast_burst_row_has_more_i)
+            else if (stream_prefetch_issued_i
+              ? dp_fast_after_prefetch_row_has_more_i
+              : dp_fast_burst_row_has_more_i)
               state_q <= ST_PREP;
             else
               state_q <= ST_ADVANCE;
           end
-
-        ST_AXIS_RX_WAIT:
-          if (axis_rx_protocol_error_i)
-            fail_task(NPU_STATUS_BAD_DESC, axis_rx_fault_addr_i);
-          else if (axis_rx_bus_error_i)
-            fail_task(memory_status_to_task(axis_rx_bus_error_status_i),
-                      axis_rx_fault_addr_i);
-          else if (axis_rx_done_i)
-            finish_task();
 
         ST_READ_RSP:
           if (read_rsp_fire) begin

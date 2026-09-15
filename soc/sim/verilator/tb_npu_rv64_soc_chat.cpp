@@ -2,16 +2,21 @@
 #include "verilated.h"
 
 #include <chrono>
+#include <array>
+#include <deque>
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
+#include <cstdio>
 #include <fcntl.h>
 #include <iomanip>
 #include <iostream>
+#include <sstream>
 #include <string>
 #include <sys/mman.h>
 #include <sys/stat.h>
 #include <unordered_map>
+#include <vector>
 #include <unistd.h>
 
 #ifndef NPU_SOC_VERILATOR_THREADS
@@ -20,7 +25,18 @@
 
 namespace {
 
-#ifdef NPU_SOC_QWEN25_FULL
+#ifdef NPU_SOC_QWEN25_INTERACTIVE
+constexpr const char *kPackageEnvironment =
+    "NPU_SOC_QWEN25_INTERACTIVE_PACKAGE";
+constexpr const char *kPassMarker = "SOC_QWEN25_CHAT_EXIT\n";
+constexpr const char *kFailMarker = "SOC_QWEN25_CHAT_FAIL";
+constexpr const char *kLogPrefix = "VERILATOR_SOC_QWEN25_CHAT";
+#elif defined(NPU_SOC_QWEN25_MQR4_SMOKE)
+constexpr const char *kPackageEnvironment = "NPU_SOC_QWEN25_MQR4_PACKAGE";
+constexpr const char *kPassMarker = "SOC_QWEN25_MQR4_PASS ";
+constexpr const char *kFailMarker = "SOC_QWEN25_MQR4_FAIL";
+constexpr const char *kLogPrefix = "VERILATOR_SOC_QWEN25_MQR4";
+#elif defined(NPU_SOC_QWEN25_FULL)
 constexpr const char *kPackageEnvironment = "NPU_SOC_QWEN25_FULL_PACKAGE";
 constexpr const char *kPassMarker = "SOC_QWEN25_FULL_PASS ";
 constexpr const char *kFailMarker = "SOC_QWEN25_FULL_FAIL";
@@ -77,6 +93,100 @@ std::uint64_t load_le64(const std::uint8_t *source)
     return value;
 }
 
+bool validate_q25ful2_graph()
+{
+    constexpr std::uint32_t kReusableFlag = 1U << 2;
+    constexpr std::uint32_t kKvRingFlag = 1U << 1;
+    constexpr std::uint32_t kOnlineFlag = 1U << 3;
+    constexpr std::uint32_t kDescriptorContextPatched = 1U << 0;
+    constexpr std::uint32_t kDescriptorKvRing = 1U << 1;
+    constexpr std::uint32_t kDescriptorOnline = 1U << 2;
+    constexpr std::uint64_t kContextPatchMagic = 0x00c025a7ULL;
+    constexpr std::uint64_t kContextMetaField = 53ULL;
+    constexpr std::uint64_t kOnlineSoftmaxField = 49ULL;
+    constexpr std::uint64_t kInt16DtypeCode = 3ULL;
+    const std::uint32_t flags = load_le32(package_data + 64);
+    if ((flags & (kReusableFlag | kKvRingFlag | kOnlineFlag)) !=
+        (kReusableFlag | kKvRingFlag | kOnlineFlag)) {
+        return false;
+    }
+    const std::uint64_t total = load_le64(package_data + 72);
+    const std::uint64_t descriptor_offset = load_le64(package_data + 80);
+    const std::uint64_t command_offset = load_le64(package_data + 88);
+    if (total != package_bytes || descriptor_offset > total ||
+        total - descriptor_offset < 256U || command_offset > total) {
+        return false;
+    }
+    const std::uint8_t *descriptor = package_data + descriptor_offset;
+    if (std::memcmp(descriptor, "Q25CTX2\0", 8) != 0 ||
+        load_le32(descriptor + 8) != 2U || load_le32(descriptor + 12) != 256U) {
+        return false;
+    }
+    const std::uint32_t descriptor_flags = load_le32(descriptor + 16);
+    if ((descriptor_flags & (kDescriptorContextPatched | kDescriptorKvRing |
+                             kDescriptorOnline)) !=
+        (kDescriptorContextPatched | kDescriptorKvRing | kDescriptorOnline)) {
+        return false;
+    }
+    const std::uint32_t command_count = load_le32(descriptor + 52);
+    const std::uint64_t descriptor_command_offset = load_le64(descriptor + 64);
+    const std::uint64_t descriptor_command_bytes = load_le64(descriptor + 72);
+    if (command_count == 0U || descriptor_command_offset != command_offset ||
+        descriptor_command_bytes != std::uint64_t(command_count) * 16U ||
+        descriptor_command_offset > total ||
+        descriptor_command_bytes > total - descriptor_command_offset) {
+        return false;
+    }
+    std::uint32_t patch_count = 0U;
+    std::uint32_t online_count = 0U;
+    std::uint64_t command_index = 0U;
+    for (std::uint64_t offset = descriptor_command_offset;
+         offset < descriptor_command_offset + descriptor_command_bytes;
+         offset += 16U, ++command_index) {
+        const std::uint8_t *command = package_data + offset;
+        const std::uint64_t low = load_le64(command);
+        const std::uint64_t high = load_le64(command + 8U);
+        const std::uint64_t field = (high >> 58U) & 0x3fU;
+        if (field == kOnlineSoftmaxField) {
+            ++online_count;
+        } else if (field == kContextMetaField) {
+            const std::uint64_t marker = (high >> 16U) & 0xffU;
+            if (marker == 1U) {
+                if (((low >> 48U) & 0xffffU) == 0U ||
+                    ((low >> 32U) & 0xffffU) != 0U ||
+                    (high & 0x3fffU) != 0U ||
+                    ((high >> 24U) & 0xffffffU) != 0U) {
+                    return false;
+                }
+            } else if (marker == 2U) {
+                if ((low & 0xffffffU) != kContextPatchMagic ||
+                    ((low >> 24U) & 0xffU) != 0U ||
+                    ((high >> 24U) & 0xffffffU) != 0U ||
+                    (high & 0x3U) > 2U ||
+                    ((low >> 32U) & 0xffU) > 18U ||
+                    (((low >> 48U) == 0U) && (high & 0x3U) != 2U)) {
+                    return false;
+                }
+                if ((high & 0x3U) == 2U) {
+                    if (command_index + 1U >= command_count) return false;
+                    const std::uint8_t *next = package_data + offset + 16U;
+                    const std::uint64_t next_low = load_le64(next);
+                    const std::uint64_t next_high = load_le64(next + 8U);
+                    if (((next_high >> 58U) & 0x3fU) != kOnlineSoftmaxField ||
+                        ((next_high >> 16U) & 0x3U) != kInt16DtypeCode ||
+                        (next_low & 0x1U) == 0U) {
+                        return false;
+                    }
+                }
+                ++patch_count;
+            } else {
+                return false;
+            }
+        }
+    }
+    return patch_count != 0U && online_count != 0U;
+}
+
 std::uint64_t overlap_bytes(std::uint64_t first, std::uint64_t bytes,
                             std::uint64_t region_first,
                             std::uint64_t region_stop)
@@ -108,15 +218,7 @@ public:
             } else {
                 if (!level) framing_error_ = true;
                 const char character = static_cast<char>(value_);
-                transcript_.push_back(character);
-                line_.push_back(character);
-                std::cout.put(character);
-                if (character == '\n') {
-                    completed_line_ = line_;
-                    line_.clear();
-                    line_ready_ = true;
-                    std::cout.flush();
-                }
+                accept_character(cycle, character);
                 state_ = State::Idle;
             }
         }
@@ -125,7 +227,13 @@ public:
 
     bool passed() const
     {
-        return transcript_.find(kPassMarker) != std::string::npos;
+        const auto marker = transcript_.find(kPassMarker);
+#ifdef NPU_SOC_QWEN25_MQR4_SMOKE
+        return marker != std::string::npos &&
+            transcript_.find('\n', marker) != std::string::npos;
+#else
+        return marker != std::string::npos;
+#endif
     }
 
     bool failed() const
@@ -138,7 +246,10 @@ public:
 
     std::uint64_t token_count() const
     {
-#ifdef NPU_SOC_QWEN25_FULL
+#if defined(NPU_SOC_QWEN25_MQR4_SMOKE) || \
+    defined(NPU_SOC_QWEN25_INTERACTIVE)
+        return 0;
+#elif defined(NPU_SOC_QWEN25_FULL)
         const std::string marker = "SOC_QWEN25_FULL_PASS generated_tokens=";
         const auto position = transcript_.find(marker);
         return position == std::string::npos ? 0 :
@@ -165,9 +276,85 @@ public:
         return true;
     }
 
+    struct ControlEvent {
+        std::string payload;
+        std::uint64_t visible_complete_cycle = 0;
+        std::uint64_t control_start_cycle = 0;
+        std::uint64_t control_complete_cycle = 0;
+    };
+
+    bool take_control(ControlEvent *event)
+    {
+        if (!control_ready_) return false;
+        *event = control_event_;
+        control_event_ = ControlEvent{};
+        control_ready_ = false;
+        return true;
+    }
+
 private:
+    enum class ControlState { None, Escape, Osc };
     enum class State { Idle, Data, Stop };
+
+    void accept_visible(std::uint64_t cycle, char character)
+    {
+        last_visible_cycle_ = cycle;
+        visible_since_control_ = true;
+        transcript_.push_back(character);
+        line_.push_back(character);
+        std::cout.put(character);
+        if (character == '\n') {
+            completed_line_ = line_;
+            line_.clear();
+            line_ready_ = true;
+            std::cout.flush();
+        }
+    }
+
+    void accept_character(std::uint64_t cycle, char character)
+    {
+        if (control_state_ == ControlState::None) {
+            if (character == '\033') {
+                control_state_ = ControlState::Escape;
+                control_start_cycle_ = cycle;
+                control_visible_cycle_ =
+                    visible_since_control_ ? last_visible_cycle_ : cycle;
+                control_payload_.clear();
+                return;
+            }
+            accept_visible(cycle, character);
+            return;
+        }
+        if (control_state_ == ControlState::Escape) {
+            if (character == ']') {
+                control_state_ = ControlState::Osc;
+                return;
+            }
+            accept_visible(control_start_cycle_, '\033');
+            control_state_ = ControlState::None;
+            accept_visible(cycle, character);
+            return;
+        }
+        if (character == '\a') {
+            control_event_ = {
+                control_payload_, control_visible_cycle_,
+                control_start_cycle_, cycle,
+            };
+            control_ready_ = true;
+            control_state_ = ControlState::None;
+            visible_since_control_ = false;
+            return;
+        }
+        if (control_payload_.size() >= 255U) {
+            framing_error_ = true;
+            control_state_ = ControlState::None;
+            return;
+        }
+        control_payload_.push_back(character);
+    }
+
     State state_ = State::Idle;
+    ControlState control_state_ = ControlState::None;
     bool previous_ = true;
     bool framing_error_ = false;
     std::uint64_t next_sample_ = 0;
@@ -177,6 +364,165 @@ private:
     std::string line_;
     std::string completed_line_;
     bool line_ready_ = false;
+    bool control_ready_ = false;
+    bool visible_since_control_ = false;
+    std::uint64_t last_visible_cycle_ = 0;
+    std::uint64_t control_start_cycle_ = 0;
+    std::uint64_t control_visible_cycle_ = 0;
+    std::string control_payload_;
+    ControlEvent control_event_;
+};
+
+#ifdef NPU_SOC_QWEN25_INTERACTIVE
+class UartEncoder {
+public:
+    void enqueue(const std::string &payload)
+    {
+        for (unsigned char value : payload) bytes_.push_back(value);
+    }
+
+    bool next_level()
+    {
+        if (cycles_left_ == 0U) advance_symbol();
+        const bool level = symbol_level_;
+        if (cycles_left_ != 0U) --cycles_left_;
+        return level;
+    }
+
+private:
+    void advance_symbol()
+    {
+        if (!active_) {
+            if (bytes_.empty()) {
+                symbol_level_ = true;
+                return;
+            }
+            value_ = bytes_.front();
+            bytes_.pop_front();
+            active_ = true;
+            symbol_ = 0U;
+        }
+        if (symbol_ == 0U) {
+            symbol_level_ = false;
+        } else if (symbol_ <= 8U) {
+            symbol_level_ = ((value_ >> (symbol_ - 1U)) & 1U) != 0U;
+        } else {
+            symbol_level_ = true;
+        }
+        cycles_left_ = kUartBitCycles;
+        ++symbol_;
+        if (symbol_ == 10U) active_ = false;
+    }
+
+    std::deque<std::uint8_t> bytes_;
+    std::uint8_t value_ = 0;
+    unsigned int symbol_ = 0;
+    unsigned int cycles_left_ = 0;
+    bool active_ = false;
+    bool symbol_level_ = true;
+};
+
+class InteractiveHostBridge {
+public:
+    explicit InteractiveHostBridge(UartEncoder *uart) : uart_(uart) {}
+
+    bool handle_line(const std::string &line)
+    {
+        if (line.compare(0, ready_prefix_.size(), ready_prefix_) == 0) {
+            if (command_active_) return true;
+            std::string command;
+            if (!std::getline(std::cin, command)) command = "X";
+            accept_host_command(command);
+            return true;
+        }
+        if (line.compare(0, input_prefix_.size(), input_prefix_) == 0) {
+            const auto position = line.find("index=");
+            if (!command_active_ || position == std::string::npos) {
+                throw std::runtime_error("unexpected UART input-ready marker");
+            }
+            const auto index = std::strtoul(
+                line.c_str() + position + 6U, nullptr, 10);
+            if (index < next_token_) return true;
+            if (index != next_token_ || next_token_ >= tokens_.size()) {
+                throw std::runtime_error("UART input-ready index is out of order");
+            }
+            uart_->enqueue(std::to_string(tokens_[next_token_++]) + "\n");
+            return true;
+        }
+        if (line.compare(0, turn_end_prefix_.size(), turn_end_prefix_) == 0 ||
+            line == "SOC_QWEN25_CHAT_CLEARED\n") {
+            command_active_ = false;
+            tokens_.clear();
+            next_token_ = 0U;
+            return true;
+        }
+        return false;
+    }
+
+private:
+    void accept_host_command(const std::string &command)
+    {
+        std::istringstream stream(command);
+        char kind = 0;
+        stream >> kind;
+        if (kind == 'C' || kind == 'X') {
+            std::string trailing;
+            if (stream >> trailing) {
+                throw std::runtime_error("clear/exit command has trailing data");
+            }
+            command_active_ = true;
+            uart_->enqueue(std::string(1, kind) + "\n");
+            return;
+        }
+        std::uint64_t maximum_new_tokens = 0;
+        std::uint64_t token_count = 0;
+        if (kind != 'T' || !(stream >> maximum_new_tokens >> token_count) ||
+            maximum_new_tokens == 0 || maximum_new_tokens > 4096 ||
+            token_count == 0 || token_count > 262144) {
+            throw std::runtime_error("invalid host chat command header");
+        }
+        tokens_.clear();
+        tokens_.reserve(static_cast<std::size_t>(token_count));
+        for (std::uint64_t index = 0; index < token_count; ++index) {
+            std::uint64_t token = 0;
+            if (!(stream >> token) || token > UINT32_MAX) {
+                throw std::runtime_error("invalid host chat token list");
+            }
+            tokens_.push_back(static_cast<std::uint32_t>(token));
+        }
+        std::string trailing;
+        if (stream >> trailing) {
+            throw std::runtime_error("host chat command has trailing data");
+        }
+        next_token_ = 0U;
+        command_active_ = true;
+        uart_->enqueue("T " + std::to_string(token_count) + " " +
+                       std::to_string(maximum_new_tokens) + "\n");
+    }
+
+    UartEncoder *uart_;
+    std::vector<std::uint32_t> tokens_;
+    std::size_t next_token_ = 0;
+    bool command_active_ = false;
+    const std::string ready_prefix_ = "SOC_QWEN25_CHAT_READY ";
+    const std::string input_prefix_ = "SOC_QWEN25_CHAT_INPUT_READY ";
+    const std::string turn_end_prefix_ = "SOC_QWEN25_CHAT_TURN_END ";
+};
+#endif
+
+struct TextTokenEvent {
+    unsigned int turn = 0;
+    unsigned int index = 0;
+    unsigned int token = 0;
+    unsigned int expected = 0;
+    unsigned int compare_mode = 0;
+    unsigned int overlapped = 0;
+    unsigned int text_bytes = 0;
+    unsigned int context_length = 0;
+    std::uint64_t program_cycles = 0;
+    std::uint64_t text_complete_cycle = 0;
+    std::uint64_t interval_cycles = 0;
+    bool emitted = false;
 };
 
 struct ProfileCounters {
@@ -196,6 +542,14 @@ struct ProfileCounters {
     std::uint64_t axi_read_beats = 0;
     std::uint64_t axi_write_requests = 0;
     std::uint64_t axi_write_beats = 0;
+    std::uint64_t mif_ar_accepts = 0;
+    std::uint64_t mif_r_beats = 0;
+    std::uint64_t mif_ar_stalls = 0;
+    std::uint64_t mif_first_r_wait = 0;
+    std::uint64_t mif_r_gaps = 0;
+    std::uint64_t mif_r_backpressure = 0;
+    std::uint64_t mif_active = 0;
+    std::uint64_t mif_inter_request_idle = 0;
     std::uint64_t pe_issues = 0;
     std::uint64_t matrix_compute_window_cycles = 0;
     std::uint64_t matrix_active_step_cycles = 0;
@@ -233,22 +587,50 @@ void map_package()
     ::close(descriptor);
     if (mapping == MAP_FAILED) throw std::runtime_error("cannot mmap Qwen package");
     package_data = static_cast<const std::uint8_t *>(mapping);
-#ifdef NPU_SOC_QWEN25_FULL
+#ifdef NPU_SOC_QWEN25_MQR4_SMOKE
+    static constexpr char kMqr4Magic[8] = {'Q', '2', '5', 'M', '4', 'S', '1', '\0'};
+    constexpr std::uint64_t kPackageBase = UINT64_C(0x0000001000000000);
+    if (package_bytes < 256 ||
+        std::memcmp(package_data, kMqr4Magic, sizeof(kMqr4Magic)) != 0 ||
+        load_le32(package_data + 8) != 1 ||
+        load_le32(package_data + 12) != 256 ||
+        load_le64(package_data + 52) != kPackageBase ||
+        load_le64(package_data + 60) != package_bytes) {
+        throw std::runtime_error("package is not a loadable Q25M4S1 image");
+    }
+#endif
+#if defined(NPU_SOC_QWEN25_FULL) || defined(NPU_SOC_QWEN25_INTERACTIVE)
     static constexpr char kFullMagic[8] = {'Q', '2', '5', 'F', 'U', 'L', '1', '\0'};
+    static constexpr char kReusableMagic[8] = {'Q', '2', '5', 'F', 'U', 'L', '2', '\0'};
     static constexpr char kStagedMagic[8] = {'Q', '2', '5', 'S', 'T', 'G', '1', '\0'};
     if (package_bytes < 256) throw std::runtime_error("Q25FUL1 header is truncated");
     if (std::memcmp(package_data, kStagedMagic, sizeof(kStagedMagic)) == 0) {
         throw std::runtime_error("Q25STG1 activation replay is forbidden");
     }
-    if (std::memcmp(package_data, kFullMagic, sizeof(kFullMagic)) != 0 ||
-        load_le32(package_data + 8) != 1 ||
+    const bool reusable = std::memcmp(package_data, kReusableMagic,
+                                       sizeof(kReusableMagic)) == 0;
+    const bool positional = std::memcmp(package_data, kFullMagic,
+                                         sizeof(kFullMagic)) == 0;
+    if ((!positional && !reusable) ||
+        load_le32(package_data + 8) != (reusable ? 2u : 1u) ||
         load_le32(package_data + 12) != 256) {
-        throw std::runtime_error("package is not Q25FUL1 version 1");
+        throw std::runtime_error("package is not Q25FUL1/Q25FUL2");
     }
     const std::uint64_t declared_bytes = load_le64(package_data + 72);
     const std::uint64_t kv_offset = load_le64(package_data + 128);
-    if (declared_bytes != package_bytes || kv_offset >= declared_bytes) {
-        throw std::runtime_error("Q25FUL1 DDR or KV bounds are invalid");
+    const std::uint64_t position_count = load_le32(package_data + 20);
+    const std::uint64_t kv_capacity = load_le32(package_data + 28);
+    const std::uint64_t kv_stride = load_le32(package_data + 52);
+    if (declared_bytes != package_bytes || kv_offset >= declared_bytes ||
+        position_count == 0 || position_count > 262144 ||
+        kv_capacity == 0 || kv_capacity > 262144 || kv_stride == 0 ||
+        kv_capacity > (UINT64_MAX / kv_stride) ||
+        kv_capacity * kv_stride > declared_bytes - kv_offset) {
+        throw std::runtime_error("Q25FUL1/Q25FUL2 DDR or KV bounds are invalid");
+    }
+    if (reusable && !validate_q25ful2_graph()) {
+        throw std::runtime_error(
+            "Q25FUL2 does not contain a valid reusable command graph");
     }
     constexpr std::uint64_t kPackageBase = UINT64_C(0x0000001000000000);
     package_kv_first = kPackageBase + kv_offset;
@@ -313,6 +695,10 @@ int main(int argc, char **argv)
     context.threads(NPU_SOC_VERILATOR_THREADS);
     Vtb_npu_rv64_soc_chat top{&context};
     UartDecoder uart;
+#ifdef NPU_SOC_QWEN25_INTERACTIVE
+    UartEncoder uart_input;
+    InteractiveHostBridge interactive_bridge{&uart_input};
+#endif
     const std::uint64_t max_cycles = max_cycles_from_environment();
     const std::uint64_t progress_cycles = progress_cycles_from_environment();
     const auto wall_start = std::chrono::steady_clock::now();
@@ -321,8 +707,22 @@ int main(int argc, char **argv)
     std::string previous_profile_line;
     AcceptanceSnapshot full_phase_previous;
     AcceptanceSnapshot full_turn_begin;
+    std::array<std::uint64_t, 53> mqr4_state_cycles{};
+    std::array<std::uint64_t, 4> mqr4_phase_cycles{};
+    std::array<std::uint64_t, 256> complex_opcode_cycles{};
+    const auto mqr4_state_range_cycles = [&](unsigned int first,
+                                              unsigned int last) {
+        std::uint64_t total = 0;
+        for (unsigned int state = first; state <= last; ++state)
+            total += mqr4_state_cycles[state];
+        return total;
+    };
     bool full_turn_started = false;
     std::string previous_full_control_line;
+    std::array<std::uint64_t, 4> full_text_previous_cycle{};
+    std::array<unsigned int, 4> full_text_next_index{};
+    std::vector<TextTokenEvent> full_text_events;
+    std::string previous_full_text_control;
     const auto profile_snapshot = [&](std::uint64_t cycle) {
         return ProfileCounters{
             cycle, ddr_reads, ddr_writes,
@@ -339,6 +739,14 @@ int main(int argc, char **argv)
             top.npu_axi_read_beat_count_o,
             top.npu_axi_write_request_count_o,
             top.npu_axi_write_beat_count_o,
+            top.npu_mif_ar_accept_count_o,
+            top.npu_mif_r_beat_count_o,
+            top.npu_mif_ar_stall_cycle_count_o,
+            top.npu_mif_first_r_wait_cycle_count_o,
+            top.npu_mif_r_gap_cycle_count_o,
+            top.npu_mif_r_backpressure_cycle_count_o,
+            top.npu_mif_active_cycle_count_o,
+            top.npu_mif_inter_request_idle_cycle_count_o,
             top.npu_matrix_pe_issue_count_o,
             top.npu_matrix_compute_window_cycle_count_o,
             top.npu_matrix_active_step_cycle_count_o,
@@ -395,6 +803,14 @@ int main(int argc, char **argv)
                       (active_slots * UINT64_C(1000000)) / available_slots)
                   << " cpu_instructions="
                   << delta(b.cpu_instructions, a.cpu_instructions)
+                  << " mif_r_beats="
+                  << delta(b.mif_r_beats, a.mif_r_beats)
+                  << " mif_first_r_wait="
+                  << delta(b.mif_first_r_wait, a.mif_first_r_wait)
+                  << " mif_r_gaps="
+                  << delta(b.mif_r_gaps, a.mif_r_gaps)
+                  << " mif_r_backpressure="
+                  << delta(b.mif_r_backpressure, a.mif_r_backpressure)
                   << '\n' << std::flush;
     };
     const auto advance_half_cycle = [&]() {
@@ -403,15 +819,52 @@ int main(int argc, char **argv)
             top.eval();
         }
     };
+    const auto emit_text_events = [&](unsigned int turn) {
+        for (auto &event : full_text_events) {
+            if (event.turn != turn || event.emitted) continue;
+            std::cout << "SOC_QWEN25_FULL_TOKEN turn=" << event.turn
+                      << " index=" << event.index
+                      << " token_id=" << event.token
+                      << " expected=" << event.expected
+                      << " compare_mode=" << event.compare_mode
+                      << " overlapped_with_npu=" << event.overlapped << '\n'
+                      << "SOC_QWEN25_FULL_TOKEN_PERF turn=" << event.turn
+                      << " index=" << event.index
+                      << " context_length=" << event.context_length
+                      << " program_cycles=" << event.program_cycles << '\n'
+                      << "VERILATOR_SOC_QWEN25_FULL_TEXT_TOKEN turn="
+                      << event.turn << " index=" << event.index
+                      << " token_id=" << event.token
+                      << " text_bytes=" << event.text_bytes
+                      << " text_complete_cycle=" << event.text_complete_cycle
+                      << " interval_cycles=" << event.interval_cycles << '\n';
+            event.emitted = true;
+        }
+        std::cout.flush();
+    };
 
     top.clk_i = 0;
     top.reset_n_i = 0;
+    top.uart0_rxd_i = 1;
     top.eval();
     for (std::uint64_t cycle = 0; cycle < max_cycles; ++cycle) {
         top.clk_i = 0;
         if (cycle == 100) top.reset_n_i = 1;
+#ifdef NPU_SOC_QWEN25_INTERACTIVE
+        top.uart0_rxd_i = uart_input.next_level();
+#else
+        top.uart0_rxd_i = 1;
+#endif
         top.eval();
         advance_half_cycle();
+        if (top.npu_mqr4_state_o != 0U && top.npu_mqr4_state_o != 52U) {
+            if (top.npu_mqr4_state_o < mqr4_state_cycles.size())
+                ++mqr4_state_cycles[top.npu_mqr4_state_o];
+            if (top.npu_mqr4_phase_o < mqr4_phase_cycles.size())
+                ++mqr4_phase_cycles[top.npu_mqr4_phase_o];
+        }
+        if (top.npu_complex_active_o)
+            ++complex_opcode_cycles[top.npu_complex_opcode_o];
         top.clk_i = 1;
         top.eval();
         advance_half_cycle();
@@ -440,8 +893,57 @@ int main(int argc, char **argv)
             }
         }
         if (top.reset_n_i) uart.observe(cycle, top.uart0_txd_o != 0);
+#ifdef NPU_SOC_QWEN25_FULL
+        UartDecoder::ControlEvent control;
+        if (uart.take_control(&control)) {
+            // The imported UART path may mirror a completed transmission.
+            // Ignore an immediately repeated telemetry record just as the
+            // existing line-level profiler ignores mirrored control lines.
+            if (control.payload == previous_full_text_control) continue;
+            previous_full_text_control = control.payload;
+            TextTokenEvent event;
+            unsigned long long program_cycles = 0;
+            const int fields = std::sscanf(
+                control.payload.c_str(),
+                "777;Q25;%u;%u;%u;%u;%u;%u;%u;%u;%llu",
+                &event.turn, &event.index, &event.token, &event.expected,
+                &event.compare_mode, &event.overlapped, &event.text_bytes,
+                &event.context_length, &program_cycles);
+            if (fields != 9 || event.turn == 0U || event.turn > 3U ||
+                event.index != full_text_next_index[event.turn] ||
+                full_text_previous_cycle[event.turn] == 0U ||
+                (event.text_bytes != 0U
+                     ? control.visible_complete_cycle
+                     : control.control_start_cycle) <
+                    full_text_previous_cycle[event.turn]) {
+                std::cerr << kLogPrefix
+                          << "_PROTOCOL_FAIL invalid UART text-token control payload="
+                          << control.payload << '\n';
+                top.final();
+                return 1;
+            }
+            event.program_cycles = program_cycles;
+            event.text_complete_cycle = event.text_bytes != 0U
+                ? control.visible_complete_cycle : control.control_start_cycle;
+            event.interval_cycles = event.text_complete_cycle -
+                                    full_text_previous_cycle[event.turn];
+            full_text_previous_cycle[event.turn] = event.text_complete_cycle;
+            ++full_text_next_index[event.turn];
+            full_text_events.push_back(event);
+        }
+#endif
         std::string uart_line;
         if (uart.take_line(&uart_line)) {
+#ifdef NPU_SOC_QWEN25_INTERACTIVE
+            try {
+                (void)interactive_bridge.handle_line(uart_line);
+            } catch (const std::exception &error) {
+                std::cerr << kLogPrefix << "_PROTOCOL_FAIL "
+                          << error.what() << '\n';
+                top.final();
+                return 1;
+            }
+#endif
 #ifdef NPU_SOC_QWEN25_FULL
             const std::string turn_begin = "SOC_QWEN25_FULL_TURN_BEGIN ";
             const std::string phase_end = "SOC_QWEN25_FULL_PHASE_END ";
@@ -457,6 +959,18 @@ int main(int argc, char **argv)
                     full_phase_previous = current;
                     full_turn_begin = current;
                     full_turn_started = true;
+                    const auto turn_position = uart_line.find("turn=");
+                    const unsigned int turn = turn_position == std::string::npos
+                        ? 0U : static_cast<unsigned int>(std::strtoul(
+                            uart_line.c_str() + turn_position + 5U, nullptr, 10));
+                    if (turn == 0U || turn > 3U) {
+                        std::cerr << kLogPrefix
+                                  << "_PROTOCOL_FAIL invalid turn begin\n";
+                        top.final();
+                        return 1;
+                    }
+                    full_text_previous_cycle[turn] = cycle;
+                    full_text_next_index[turn] = 0U;
                 } else if (uart_line.compare(0, phase_end.size(), phase_end) == 0) {
                     if (!full_turn_started) {
                         std::cerr << kLogPrefix
@@ -466,6 +980,20 @@ int main(int argc, char **argv)
                     }
                     print_acceptance_delta("PHASE_COUNTERS", uart_line,
                                            full_phase_previous, current);
+                    if (uart_line.find(" phase=decode ") != std::string::npos) {
+                        const auto turn_position = uart_line.find("turn=");
+                        if (turn_position == std::string::npos) {
+                            std::cerr << kLogPrefix
+                                      << "_PROTOCOL_FAIL decode phase lacks turn\n";
+                            top.final();
+                            return 1;
+                        }
+                        const unsigned int turn = static_cast<unsigned int>(
+                            std::strtoul(
+                                uart_line.c_str() + turn_position + 5U,
+                                nullptr, 10));
+                        emit_text_events(turn);
+                    }
                     full_phase_previous = current;
                 } else {
                     if (!full_turn_started) {
@@ -604,6 +1132,25 @@ int main(int argc, char **argv)
                       << top.npu_matrix_active_cycle_count_o
                       << " complex_active="
                       << top.npu_complex_active_cycle_count_o
+                      << " complex_requant="
+                      << top.npu_complex_requant_cycle_count_o
+                      << " complex_fp32_requant="
+                      << top.npu_complex_fp32_requant_cycle_count_o
+                      << " complex_norm="
+                      << top.npu_complex_norm_cycle_count_o
+                      << " complex_dynamic_a8="
+                      << top.npu_complex_dynamic_a8_cycle_count_o
+                      << " complex_fp32_scale="
+                      << top.npu_complex_fp32_scale_cycle_count_o
+                      << " complex_other="
+                      << top.npu_complex_other_cycle_count_o
+                      << " complex_act=" << complex_opcode_cycles[0x80]
+                      << " complex_softmax=" << complex_opcode_cycles[0x81]
+                      << " complex_rope=" << complex_opcode_cycles[0x83]
+                      << " complex_f2i=" << complex_opcode_cycles[0x85]
+                      << " complex_add_rescale=" << complex_opcode_cycles[0x86]
+                      << " complex_mul_rescale=" << complex_opcode_cycles[0x87]
+                      << " complex_argmax=" << complex_opcode_cycles[0x8d]
                       << " npu_any_active="
                       << top.npu_any_active_cycle_count_o
                       << " npu_session_active="
@@ -612,10 +1159,30 @@ int main(int argc, char **argv)
                       << top.npu_axi_read_request_count_o
                       << " axi_read_beats="
                       << top.npu_axi_read_beat_count_o
+                      << " axi_write_requests="
+                      << top.npu_axi_write_request_count_o
+                      << " axi_write_beats="
+                      << top.npu_axi_write_beat_count_o
+                      << " mif_ar=" << top.npu_mif_ar_accept_count_o
+                      << " mif_r_beats=" << top.npu_mif_r_beat_count_o
+                      << " mif_ar_stall="
+                      << top.npu_mif_ar_stall_cycle_count_o
+                      << " mif_first_r_wait="
+                      << top.npu_mif_first_r_wait_cycle_count_o
+                      << " mif_r_gaps=" << top.npu_mif_r_gap_cycle_count_o
+                      << " mif_r_backpressure="
+                      << top.npu_mif_r_backpressure_cycle_count_o
+                      << " mif_active=" << top.npu_mif_active_cycle_count_o
+                      << " mif_inter_request_idle="
+                      << top.npu_mif_inter_request_idle_cycle_count_o
+                      << " panel_stalls="
+                      << top.npu_matrix_panel_stall_cycle_count_o
                       << " dma_l1_stalls="
                       << top.npu_dma_l1_stall_count_o
                       << " matrix_l1_stalls="
                       << top.npu_matrix_l1_stall_count_o
+                      << " complex_l1_stalls="
+                      << top.npu_complex_l1_stall_count_o
                       << " pe_issues=" << top.npu_matrix_pe_issue_count_o
                       << " matrix_compute_window_cycles="
                       << top.npu_matrix_compute_window_cycle_count_o
@@ -640,18 +1207,70 @@ int main(int argc, char **argv)
                       << "/" << unsigned(top.npu_task_ack_ready_o)
                       << " ack_id=" << top.npu_task_ack_id_o
                       << " completion_id=" << top.npu_completion_id_o
+                      << " mqr4_state=" << unsigned(top.npu_mqr4_state_o)
+                      << " mqr4_phase=" << unsigned(top.npu_mqr4_phase_o)
+                      << " mqr4_accum_cycles=" << mqr4_phase_cycles[1]
+                      << " mqr4_reduce_cycles=" << mqr4_phase_cycles[2]
+                      << " mqr4_final_cycles=" << mqr4_phase_cycles[3]
+                      << " mqr4_profile_cycles="
+                      << (mqr4_state_cycles[5] + mqr4_state_cycles[7] +
+                          mqr4_state_cycles[8])
+                      << " mqr4_activation_cycles="
+                      << (mqr4_state_cycles[9] + mqr4_state_cycles[15])
+                      << " mqr4_direct_wait_cycles=" << mqr4_state_cycles[11]
+                      << " mqr4_accum_epilogue_cycles="
+                      << (mqr4_state_cycles[14] +
+                          mqr4_state_range_cycles(16, 24))
+                      << " mqr4_reduce_datapath_cycles="
+                      << mqr4_state_range_cycles(25, 39)
+                      << " mqr4_final_datapath_cycles="
+                      << mqr4_state_range_cycles(40, 51)
                       << " pc=0x" << std::hex << top.cpu_if_pc_o << std::dec
                       << '\n' << std::flush;
         }
         if (uart.passed()) {
             const double wall_seconds = std::chrono::duration<double>(
                 std::chrono::steady_clock::now() - wall_start).count();
+#ifndef NPU_SOC_QWEN25_MQR4_SMOKE
             const auto tokens = uart.token_count();
+#endif
             std::cout << std::fixed << std::setprecision(6)
                       << kLogPrefix << "_PASS sim_cycles=" << cycle
                       << " host_wall_seconds=" << wall_seconds
+#ifdef NPU_SOC_QWEN25_MQR4_SMOKE
+                      << " host_linear_per_s="
+                      << (wall_seconds == 0.0 ? 0.0 : 1.0 / wall_seconds)
+#else
                       << " host_token_per_s="
                       << (wall_seconds == 0.0 ? 0.0 : tokens / wall_seconds)
+#endif
+                      << " mqr4_accum_cycles=" << mqr4_phase_cycles[1]
+                      << " mqr4_reduce_cycles=" << mqr4_phase_cycles[2]
+                      << " mqr4_final_cycles=" << mqr4_phase_cycles[3]
+                      << " mqr4_profile_cycles="
+                      << (mqr4_state_cycles[5] + mqr4_state_cycles[7] +
+                          mqr4_state_cycles[8])
+                      << " mqr4_activation_cycles="
+                      << (mqr4_state_cycles[9] + mqr4_state_cycles[15])
+                      << " mqr4_direct_wait_cycles=" << mqr4_state_cycles[11]
+                      << " mqr4_accum_epilogue_cycles="
+                      << (mqr4_state_cycles[14] +
+                          mqr4_state_range_cycles(16, 24))
+                      << " mqr4_reduce_datapath_cycles="
+                      << mqr4_state_range_cycles(25, 39)
+                      << " mqr4_final_datapath_cycles="
+                      << mqr4_state_range_cycles(40, 51)
+                      << " mqr4_scale_mul_cycles="
+                      << (mqr4_state_cycles[17] + mqr4_state_cycles[18] +
+                          mqr4_state_cycles[30] + mqr4_state_cycles[31] +
+                          mqr4_state_cycles[44] + mqr4_state_cycles[45])
+                      << " complex_act=" << complex_opcode_cycles[0x80]
+                      << " complex_softmax=" << complex_opcode_cycles[0x81]
+                      << " complex_rope=" << complex_opcode_cycles[0x83]
+                      << " complex_f2i=" << complex_opcode_cycles[0x85]
+                      << " complex_add_rescale=" << complex_opcode_cycles[0x86]
+                      << " complex_mul_rescale=" << complex_opcode_cycles[0x87]
+                      << " complex_argmax=" << complex_opcode_cycles[0x8d]
                       << " ddr_reads=" << ddr_reads
                       << " ddr_read_requests=" << ddr_bursts.read_requests
                       << " ddr_read_bytes=" << ddr_bursts.read_bytes
@@ -669,6 +1288,22 @@ int main(int argc, char **argv)
                       << top.npu_axi_read_request_count_o
                       << " axi_read_beats="
                       << top.npu_axi_read_beat_count_o
+                      << " axi_write_requests="
+                      << top.npu_axi_write_request_count_o
+                      << " axi_write_beats="
+                      << top.npu_axi_write_beat_count_o
+                      << " mif_ar=" << top.npu_mif_ar_accept_count_o
+                      << " mif_r_beats=" << top.npu_mif_r_beat_count_o
+                      << " mif_ar_stall="
+                      << top.npu_mif_ar_stall_cycle_count_o
+                      << " mif_first_r_wait="
+                      << top.npu_mif_first_r_wait_cycle_count_o
+                      << " mif_r_gaps=" << top.npu_mif_r_gap_cycle_count_o
+                      << " mif_r_backpressure="
+                      << top.npu_mif_r_backpressure_cycle_count_o
+                      << " mif_active=" << top.npu_mif_active_cycle_count_o
+                      << " mif_inter_request_idle="
+                      << top.npu_mif_inter_request_idle_cycle_count_o
                       << " dma_active="
                       << top.npu_dma_active_cycle_count_o
                       << " matrix_active="
@@ -683,6 +1318,14 @@ int main(int argc, char **argv)
                       << top.npu_matrix_available_pe_slot_count_o
                       << " dma_matrix_overlap_cycles="
                       << top.npu_dma_matrix_overlap_cycle_count_o
+                      << " panel_stalls="
+                      << top.npu_matrix_panel_stall_cycle_count_o
+                      << " dma_l1_stalls="
+                      << top.npu_dma_l1_stall_count_o
+                      << " matrix_l1_stalls="
+                      << top.npu_matrix_l1_stall_count_o
+                      << " complex_l1_stalls="
+                      << top.npu_complex_l1_stall_count_o
                       << " npu_any_active="
                       << top.npu_any_active_cycle_count_o
                       << " npu_session_active="

@@ -76,8 +76,7 @@ module axi_interconnect #(
     parameter int unsigned DDR_SIM_T_RP = 6,
     parameter int unsigned DDR_SIM_T_CCD = 2,
     // Export the decoded DDR window to a board-side AXI slave such as MIG.
-    // Disabled by default so the existing simulation/OOC integration is
-    // unchanged.
+    // Disabled by default so simulation/OOC integrations remain unchanged.
     parameter bit ENABLE_EXTERNAL_DDR = 1'b0
 ) (
     // clk 驱动互连中的所有选择寄存器和计数器；rst_n 为低时清空在途事务状态
@@ -476,8 +475,7 @@ module axi_interconnect #(
 
     // Optional external DDR AXI4-Full slave.  When enabled, addresses in
     // DDR_SIM_BASE_ADDR .. DDR_SIM_BASE_ADDR+DDR_SIM_SIZE_BYTES are routed
-    // to this port.  The range names are retained for simulation
-    // compatibility.
+    // to this port.
     output wire [C_AXI_ID_WIDTH-1:0]       DDR_AXI_AWID,
     output wire [C_AXI_ADDR_WIDTH-1:0]     DDR_AXI_AWADDR,
     output wire [7:0]                      DDR_AXI_AWLEN,
@@ -2475,10 +2473,9 @@ module axi_interconnect #(
 `endif
     endgenerate
 
-    // The same target-side FIFO boundary is used for a real MIG and the
-    // sparse simulation controller.  Only one target is enabled at a time;
-    // keeping the mapping explicit makes the board link easy to inspect and
-    // prevents a disabled external port from influencing the default netlist.
+    // Reuse the decoded DDR target boundary for a real MIG/AXI slave.  The
+    // simulation target is disabled in this configuration, leaving these
+    // nets driven solely by the external port below.
     generate
         if (ENABLE_EXTERNAL_DDR) begin : gen_external_ddr_link
             assign DDR_AXI_AWID    = ddr_sim_AXI_AWID;

@@ -223,6 +223,7 @@ static int test_compact_a_layouts(void)
         uint8_t packed[64];
         uint32_t row;
         uint32_t inner;
+        CHECK(npu_direct_panel_validate(&shape) == NPU_DRV_OK);
         memset(source, 0, sizeof(source));
         CHECK(npu_direct_panel_compact_a_bytes(&shape) == sizeof(packed));
         for (row = 0u; row < m; row++)

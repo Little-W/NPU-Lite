@@ -12,7 +12,7 @@
 
 `SOURCE_MANIFEST.tsv` records the original upstream path, Git blob and SHA-256
 for all 136 extracted files. Most files remain pinned to the base snapshot;
-`axi_full_fifo.sv`, `npu_axi_master_boundary.sv`, and the upstream baseline for
+`axi_full_pingpong.sv`, `npu_axi_master_boundary.sv`, and the upstream baseline for
 `axi_interconnect.sv` come from the AXI refresh commit. Local integration
 deltas are listed in `LOCAL_PATCHES.tsv`, while `SOURCE_SHA256SUMS` checks the
 current checked-in snapshot.
@@ -31,7 +31,7 @@ write to overwrite a CPU stack slot. `tb_pdram_axi_controller.sv` preserves the
 minimal reproducer.
 
 The refreshed AXI path names the native five-channel buffer
-`axi_full_fifo.sv`. `STAGES` now denotes registered latency: each stage is a
+`axi_full_pingpong.sv`. `STAGES` now denotes registered latency: each stage is a
 head/tail double buffer which breaks READY feedback and still accepts one beat
 per cycle at occupancy one. The NPU boundary admits only one write address
 until the corresponding downstream B response is captured, preventing W beats

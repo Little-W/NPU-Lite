@@ -44,7 +44,8 @@ from compiler.tvm_backend.qwen25_w4a8_calibration import (
     verify_calibration_hash,
 )
 from compiler.tvm_backend.quantization_contract import (
-    MATRIX_COMPACT_REQUANT_RECORD_SLOTS,
+    MATRIX_REQUANT_SLOT_BYTES,
+    MATRIX_ULTRA_COMPACT_REQUANT_RECORD_SLOTS,
 )
 
 
@@ -60,20 +61,24 @@ WEIGHT_L1_BASE = 0x14000
 OUTPUT_L1_BASE = 0x60000
 WEIGHT_BLOCK_BYTES = 128 * 1024
 MQR1_BATCH_RECORDS = 38
-MQR1_PROFILE_BANKS = (
-    tuple(range(1, 1 + MQR1_BATCH_RECORDS * MATRIX_COMPACT_REQUANT_RECORD_SLOTS,
-                MATRIX_COMPACT_REQUANT_RECORD_SLOTS)),
-    tuple(range(512, 512 + MQR1_BATCH_RECORDS * MATRIX_COMPACT_REQUANT_RECORD_SLOTS,
-                MATRIX_COMPACT_REQUANT_RECORD_SLOTS)),
+MQR3_PROFILE_BANK_STARTS = {
+    "int16": (256, 768),
+    "int8": (384, 896),
+}
+MQR3_PROFILE_SLOTS = tuple(
+    slot
+    for dtype in ("int16", "int8")
+    for start in MQR3_PROFILE_BANK_STARTS[dtype]
+    for slot in range(start, start + MQR1_BATCH_RECORDS)
 )
-MQR1_PROFILE_SLOTS = MQR1_PROFILE_BANKS[0]
-MQR1_PROFILE_BANK_STARTS = (1, 512)
 MAX_AUTO_DEPENDENCY_EVENTS = npu_assembler.MAX_EVENT_ID + 1
 MAX_BASE_BINDING_REGION_BYTES = 1024 * 1024
-LM_HEAD_SHARED_REQUANT_TILES = (
-    MAX_AUTO_DEPENDENCY_EVENTS - 3
-) // 2
-LM_HEAD_SHARED_REQUANT_COLUMNS = 16 * LM_HEAD_SHARED_REQUANT_TILES
+# Vocabulary logits need one W4 scale per output channel.  Sharing a scale
+# across a large vocabulary segment saves only a small profile transfer, but
+# destroys the relative resolution of close logits.  The regular per-tile
+# MQR profile path fits the event and 1 MiB binding limits for Qwen2.5, so the
+# LM Head uses that path as well.
+LM_HEAD_REQUANT_SCALE_COLUMNS = 1
 _PROJECTION_ORDER = {
     "q_proj": 0,
     "k_proj": 1,
@@ -563,7 +568,7 @@ def _lm_head_plan(
     weights = quantize_dense_symmetric_w4(
         reader.read("lm_head.weight"),
         group_size=group_size,
-        shared_output_columns=LM_HEAD_SHARED_REQUANT_COLUMNS,
+        shared_output_columns=LM_HEAD_REQUANT_SCALE_COLUMNS,
     )
     return (
         LinearPlan(
@@ -671,11 +676,12 @@ def _tiles_per_segment(group_count: int, *, shared_requant: bool) -> int:
     # K=128 AWQ group, so keep every segment's weight image inside one window.
     binding_limited = MAX_BASE_BINDING_REGION_BYTES // (group_count * 1024)
     if shared_requant:
-        if binding_limited < LM_HEAD_SHARED_REQUANT_TILES:
+        shared_tiles = (MAX_AUTO_DEPENDENCY_EVENTS - 3) // 2
+        if binding_limited < shared_tiles:
             raise Qwen25AwqCompositionError(
                 "LM Head shared-requant segment exceeds its weight window"
             )
-        return LM_HEAD_SHARED_REQUANT_TILES
+        return shared_tiles
     count = binding_limited
     while count > 0:
         block_count = math.ceil(count / tiles_per_weight_block)
@@ -764,6 +770,18 @@ def _segment_document(
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     record_bytes = lowering.requant_record_bytes
     record_slots = lowering.requant_record_slots
+    profile_bank_starts = MQR3_PROFILE_BANK_STARTS[plan.output_dtype]
+    profile_banks = tuple(
+        tuple(
+            range(
+                start,
+                start + MQR1_BATCH_RECORDS
+                * MATRIX_ULTRA_COMPACT_REQUANT_RECORD_SLOTS,
+                MATRIX_ULTRA_COMPACT_REQUANT_RECORD_SLOTS,
+            )
+        )
+        for start in profile_bank_starts
+    )
     weight_writer.align(64)
     parameter_writer.align(64)
     weight_start = weight_writer.offset
@@ -890,6 +908,11 @@ def _segment_document(
     weight_buffer_stride = (
         (maximum_block_weight_bytes + 63) // 64
     ) * 64
+    # The static full-token linker uses the low parameter window for Complex
+    # constants and places the LM-head activation at 0x6000.  Keep the shared
+    # MQR3 sequence in the upper ultra-compact bank so its format-select bit is
+    # set without aliasing either region.
+    shared_profile_slot = profile_bank_starts[1]
     if shared_requant:
         shared_record_start = parameter_writer.offset
         reference_tile = tile_starts[0]
@@ -921,7 +944,7 @@ def _segment_document(
             base_select="work",
         )
         tensors["mqr1_shared_l1"] = _tensor(
-            PARAM_L1_BASE + 64,
+            PARAM_L1_BASE + shared_profile_slot * MATRIX_REQUANT_SLOT_BYTES,
             "l1",
             "int8",
             shared_record_bytes,
@@ -976,7 +999,13 @@ def _segment_document(
     last_matrix_operation: str | None = None
     weight_bank_last_matrix: list[str | None] = [None, None]
     profile_bank_last_matrix: list[str | None] = [None, None]
-    active_profile_slots = MQR1_PROFILE_BANKS[0]
+    active_profile_slots = (
+        tuple(
+            shared_profile_slot + group_index * record_slots
+            for group_index in range(plan.group_count)
+        )
+        if shared_requant else profile_banks[0]
+    )
     active_batch_operation = previous
     block_operation_starts: list[int] = []
     block_preload_counts: list[int] = []
@@ -1032,7 +1061,7 @@ def _segment_document(
                 profile_tag = f"pb{block_index}"
                 profile_ddr = f"mqr1_ddr_{profile_tag}"
                 profile_l1 = f"mqr1_l1_{profile_tag}"
-                profile_slot = MQR1_PROFILE_BANK_STARTS[profile_bank]
+                profile_slot = profile_bank_starts[profile_bank]
                 tensors[profile_ddr] = _tensor(
                     profile_offset,
                     "ddr",
@@ -1339,8 +1368,15 @@ def compose_model(
                     profile_window=MatrixRequantProfileWindow(
                         PARAM_L1_BASE, PARAM_L1_LIMIT
                     ),
-                    profile_slots=MQR1_PROFILE_SLOTS,
+                    profile_slots=tuple(
+                        range(
+                            MQR3_PROFILE_BANK_STARTS[linear.output_dtype][0],
+                            MQR3_PROFILE_BANK_STARTS[linear.output_dtype][0]
+                            + MQR1_BATCH_RECORDS,
+                        )
+                    ),
                     compact_requant_profile=True,
+                    ultra_compact_requant_profile=True,
                 )
                 if lowering.k != linear.k or lowering.n != linear.n:
                     raise Qwen25AwqCompositionError(
@@ -1358,7 +1394,7 @@ def compose_model(
                 linear_document_start = document_offset
                 linear_segments: list[int] = []
                 tile_starts = list(range(0, linear.n, 16))
-                shared_requant = linear.name == "lm_head"
+                shared_requant = False
                 segment_tile_count = _tiles_per_segment(
                     linear.group_count, shared_requant=shared_requant
                 )
@@ -1552,7 +1588,7 @@ def compose_model(
                 "parameter_window": {
                     "base": PARAM_L1_BASE,
                     "limit": PARAM_L1_LIMIT,
-                    "profile_slots": list(MQR1_PROFILE_SLOTS),
+                    "profile_slots": list(MQR3_PROFILE_SLOTS),
                 },
                 "activation": {"base": ACTIVATION_L1_BASE, "max_bytes": maximum_k},
                 "weight": {

@@ -141,7 +141,7 @@ manifest 的 `generated_persistent_session` 会明确为 `false`。
 
 静态 AOT 只接受正整数形状、顺序执行且 CPU 算子可转成 `call_tir` 的模型。动态形状、数据相关分支或当前无法生成直接 CPU C 函数的模型会返回错误，编译器不会生成缺少处理步骤的固件文件。
 
-`transformer_npu` 后端会自动选取静态形状、INT4、INT8 或 INT16 输入和常量权重的 MatMul，以及符合硬件形状和数据格式约束的整数 Add 与逐元素函数。INT4 MatMul 只使用 `DIRECT_GEMM`；Direct 还接受 INT8 activation 与 INT4 constant weight 的 W4A8 组合，以及 LFM2 原生 Q6_K 的 W6A8 M=1 分块投影。W4A8 每个 PE 用两个 4×4 叶乘法器组合一个 8×4 乘积，每拍完成 8 个 W4A8 MAC，16 个 PE 合计 128 MAC/cycle；W6A8 复用四个叶乘法器组合一个 8×6 乘积，合计 64 MAC/cycle。W4A8/W6A8 的单条 K 上限分别为 4864/2048；模型维度超过上限时，编译器自动生成多个地址对齐的 K 段。所有被选入 Direct 的模型统一使用紧凑 A 面板。自然行布局与紧凑面板字节完全一致的 M=1 输入可直接别名为紧凑 A，并启用连续 64B 的紧凑 C，使 Matrix 结果直接进入后续 NPU 算子或 DMA。常量 B 在编译或部署包导出时完成 K/N 尾部补零，并重排为 K-group-major、N-tile-major 的 Direct B 布局。目标 Runtime 不再整理常量权重。官方 AWQ W4A8 的最终 Linear 输出使用 Matrix `MQR1`/`MQR2` profile 完成非对称 zero-point correction、Q31 RNE 和 packed 写回；Qwen 的对称 W4A8 路径使用省略重复 header 的 128-byte MQR2，一般 affine 路径继续使用 192-byte MQR1。普通整数 MatMul 输出 INT32。通用静态 AOT 的旧 QDQ lowering 在尚未转换为 Matrix profile 时仍会生成独立重量化任务。MatMul 只有在最坏输入数值下的累加结果仍能用 INT32 保存时才交给 NPU。
+`transformer_npu` 后端会自动选取静态形状、INT4、INT8 或 INT16 输入和常量权重的 MatMul，以及符合硬件形状和数据格式约束的整数 Add 与逐元素函数。Direct 支持同类型 W4A4、INT8、INT16，也支持 INT8 activation 与 packed INT4 constant weight 的 W4A8，以及 LFM2 原生 Q6_K 的 W6A8 M=1 分块投影。每个 PE 的 16 个 4×4 叶乘法器在 W4A4 下独立工作，每拍完成 16 个 MAC；W4A8 用两个叶乘法器组合一个 8×4 乘积，每拍完成 8 个 MAC。4 个物理 PE 的 W4A4/W4A8 峰值分别为 64/32 MAC/cycle；W6A8、同类型 INT8 与 INT16 分别为 16/16/4 MAC/cycle。W4A4/W4A8/W6A8 的单条 K 上限分别为 511/4864/2048；模型维度超过上限时，编译器自动生成多个地址对齐的 K 段。所有被选入 Direct 的模型统一使用紧凑 A 面板。自然行布局与紧凑面板字节完全一致的 M=1 输入可直接别名为紧凑 A，并启用连续 64B 的紧凑 C，使 Matrix 结果直接进入后续 NPU 算子或 DMA。常量 B 在编译或部署包导出时完成 K/N 尾部补零，并重排为 K-group-major、N-tile-major 的 Direct B 布局。目标 Runtime 不再整理常量权重。官方 AWQ W4A8 的最终 Linear 输出使用 Matrix `MQR1`/`MQR2` profile 完成非对称 zero-point correction、Q31 RNE 和 packed 写回；W4A4 的 M=1 最终输出复用 32-lane Matrix epilogue 和 MQR1，一次提交 16 个输出列。Qwen 的对称 W4A8 路径使用省略重复 header 的 128-byte MQR2，一般 affine 路径继续使用 192-byte MQR1。普通整数 MatMul 输出 INT32。通用静态 AOT 的旧 QDQ lowering 在尚未转换为 Matrix profile 时仍会生成独立重量化任务。MatMul 只有在最坏输入数值下的累加结果仍能用 INT32 保存时才交给 NPU。
 
 LFM2.5-350M-QAD 的 GGUF 导入遵循原生量化优先策略：Q4_0 只重排量化码并保留每 32 个权重的 block scale；Q6_K 的 signed 6-bit 量化码和每 16 个权重的原生 scale 由 `pack_q6_k_direct_w6a8()` 无损重排，并由 `plan_native_q6_w6a8_linear()` 生成固定地址计划。`DIRECT_GEMM` 的 `b_q6` 模式在 M=1 下每 16 个 K 输出一行 INT32 部分和，后继 `FP32_REDUCE_MAC` 应用原生 scale；Assembler、Driver、CModel 和 RTL 使用同一编码与限制。Q6_K 不能被隐式重量化成 Q4_0；实验性 Q6_K→Q4_0 必须由调用方显式开启，且产物携带量化来源标记。硬件映射、带宽预算和精度门禁见 [LFM2.5-350M 部署与 W4A8 设计](../docs/LFM2.5-350M部署与W4A8设计.md)。
 
@@ -332,6 +332,10 @@ context=4096 的 KV 总量为 25,165,824 byte，需要两个地址窗口。软�
 `SET_KV_WINDOW` 以 ordered 屏障切换后续 KV `AREF28` 的 16 MiB 地址根；编译器会在
 第二窗口的 K/V Scatter 前插入窗口 1，并在层内核结束时恢复窗口 0。4K 的
 `kv_scatter_kernel_available` 因而为 true，运行时同样只写 4-byte position。
+KV window 字段为 8 bit，可覆盖 4 GiB；硬件运行时有效上下文上限为 262,144 token，
+常规软件默认使用 32,768 token。长上下文静态程序应使用字段 53 `CONTEXT_GUARD`
+按启动时的 position/valid-token 跳过无效 attention tile，而不是为每个 position
+复制一套完整命令。
 
 JSON 的 `artifact_kind` 明确为 `whole_model_export_plan_not_executable_program`：完整
 逐层 cmd128 program 尚未接通，不能把该规划产物当作已经可执行的整模型固件。
@@ -346,7 +350,7 @@ Qwen3-0.6B 的完整 next-token 参考工作可通过 `make qwen3-int8-test` 运
 
 | bit | 字段 | 说明 |
 |---:|---|---|
-| 127:122 | `opcode` | 6-bit 操作码字段；定义 0～47（31 保留为非法） |
+| 127:122 | `opcode` | 6-bit 操作码字段；定义 0～53（31 保留为非法） |
 | 121:112 | `command_id` | 10-bit，范围 0～1023 |
 | 111:104 | `wait_event0` | 等待事件 ID，`0xFF` 表示不等待 |
 | 103:96 | `wait_event1` | 第二个等待事件 ID |
@@ -359,7 +363,7 @@ Qwen3-0.6B 的完整 next-token 参考工作可通过 `make qwen3-int8-test` 运
 | 81:80 | `dtype` | `0=int4`、`1=int8`、`2=int32`、`3=int16`；各 opcode 另行限制可用组合 |
 | 79:0 | `payload` | 当前操作的全部执行参数 |
 
-事件字段只保存 8-bit ID，不保存 generation。`EVENT_REARM` 把待重置的事件 ID 放在 `signal_event` 中，两个等待字段均为 `0xFF`；Event Table 在硬件内部更新 generation。
+事件字段只保存 8-bit ID，不保存 generation。`EVENT_REARM` 把待重置的事件 ID 放在 `signal_event` 中；`EVENT_REARM_RANGE` 把从 0 开始的稠密事件池末 ID 放在该字段中。两者的等待字段均为 `0xFF`，Event Table 在硬件内部更新 generation。
 
 直接提交低层 JSON IR 时，软件必须先确认该 Event ID 的旧生产者和全部等待者
 已经结束，再提交 `EVENT_REARM`；还要等 `EVENT_REARM` 完成后才能提交使用同一
@@ -367,7 +371,7 @@ ID 的新生产者。高层编译器会生成满足这一顺序要求的批次�
 
 ## 3. 操作码
 
-`opcode` 字段宽度为 6 bit。定义数值 0～47；31 和 48～63 未定义，汇编器、
+`opcode` 字段宽度为 6 bit。当前定义数值 0～53；54～63 未定义，汇编器、
 驱动和硬件均应拒绝。
 
 | 数值 | 名称 | 状态 |
@@ -420,6 +424,13 @@ ID 的新生产者。高层编译器会生成满足这一顺序要求的批次�
 | 45 | DMA_SCATTER_ND | P0，功能位开启；按 L1 UINT32 索引把连续记录写入 DDR |
 | 46 | SET_KV_WINDOW | P0，切换 16 MiB KV 窗口并形成静态程序屏障 |
 | 47 | MIXED_FMA | P0，INT32 容器为 binary32×2，INT16 容器为 binary16×8 |
+| 48 | MQR4_GEMM | P0，W4A8 外部描述符 Matrix 路径 |
+| 49 | ONLINE_SOFTMAX_PV | P0，外部描述符在线归约与 PV 累计 |
+| 50 | DYNAMIC_A8 | P0，外部描述符 per-token dynamic A8 |
+| 51 | FP32_MUL_SCALE | P0，无目的读取的 Matrix 尾处理缩放 |
+| 52 | EVENT_REARM_RANGE | P0，批量更新从 0 开始的稠密 Event 池 |
+| 53 | CONTEXT_GUARD | P0，仅由 Program Sequencer 消费；按运行时 position/valid-token 跳过静态命令块 |
+| 54 | MQR4_CONTINUE | P0，复用上一条 MQR4 v2/v3 描述符，仅携带下一 tile 的 weight/profile/wide/output 四个 L1 地址 |
 
 DMA_GATHER_ND 和 DMA_SCATTER_ND 共用紧凑 payload：一个全局地址引用、L1
 UINT32 索引表、一个 L1 连续区、块数和每块字节数。Gather 按
@@ -545,19 +556,18 @@ PACK/SPLIT 写入 tile。这样，每个有效元素和尾部填充位置都有�
 在复位后自动清零。
 
 A、B 必须使用相同的数据类型。普通 GEMM/BMM 只能为 INT8 或 INT16；
-packed INT4 只允许由 `DIRECT_GEMM` 使用。GEMM 和 BMM
+packed INT4 的同类型 W4A4 以及作为 W4A8 B 权重的模式只对 `DIRECT_GEMM` 开放。GEMM 和 BMM
 中的保留位必须写成 0。GEMM_ZERO 的 A、B、bias、K、保留位和
 `requant_shift` 字段均为 0。
 
 `DIRECT_GEMM` 每条命令直接编码 1～16 的逻辑 M/N。兼容 C 使用固定 16×16
 物理面板；M=1 可设置 `compact_c=1`，把 16 个 INT32 结果写成连续 64 byte。
-同类型 INT4 K 为 1～511，W4A8 K 为 1～4864，W6A8 K 为 1～2048，INT8/INT16 K 为 1～16384。W6A8 只用于 M=1 原生 Q6_K 分块部分和。A/B 输入与 partial 的 L1 地址、stride 和 region size 均由编译器写入指令；M=1 A 流水缓存每条命令的实际装载量由 K 和数据格式确定，不使用模型相关 RTL 参数。超过单条容量时由编译器静态切 K 段。Matrix 重量化 profile 使用拆分在 M/N 高位和低标志区的 10-bit slot 编号，0 保持 INT32 输出，1～1023 选择 `PARAM_L1_BASE + profile×64`；MQR1 占 3 个 slot，W4A8 对称 MQR2 占 2 个 slot。M/N 的有效低 4 bit 仍直接编码 1～16，旧命令的高位为 0，语义保持兼容。
+W4A4 K 为 1～511，W4A8 K 为 1～4864，W6A8 K 为 1～2048，INT8/INT16 K 为 1～16384。W6A8 只用于 M=1 原生 Q6_K 分块部分和。A/B 输入与 partial 的 L1 地址、stride 和 region size 均由编译器写入指令；M=1 A 流水缓存每条命令的实际装载量由 K 和数据格式确定，不使用模型相关 RTL 参数。超过单条容量时由编译器静态切 K 段。Matrix 重量化 profile 使用拆分在 M/N 高位和低标志区的 10-bit slot 编号，0 保持 INT32 输出，1～1023 选择 `PARAM_L1_BASE + profile×64`；MQR1 占 3 个 slot，W4A8 对称 MQR2 占 2 个 slot。M/N 的有效低 4 bit 仍直接编码 1～16，旧命令的高位为 0，语义保持兼容。
 编译器对全部 Direct 任务设置 `compact_a=1`：每个 K group
-的 A 占用分别为 INT4 的 `8M` byte、INT8 的 `8ceil(M/2)` byte 和 INT16 的
+的 A 占用分别为 INT8 的 `8ceil(M/2)` byte 和 INT16 的
 `8ceil(M/4)` byte，每个 16 行 tile 起始地址保持 64 byte 对齐。常量 B 的无效
 K/N 元素在编译期补零并按 Direct 格式重排；逻辑 K 超过单段上限时，第一段设置
-`accumulate_c=0`，后续段设置 `accumulate_c=1` 并复用同一 C 区域。自然 packed
-INT4 的 M=1 输入在存储尺寸匹配时直接别名为紧凑 A，并启用紧凑 C；Matrix 输出
+`accumulate_c=0`，后续段设置 `accumulate_c=1` 并复用同一 C 区域；Matrix 输出
 由后继 Complex 原地重量化，或由 NPU DMA 复制逻辑 `4N` byte，不生成 CPU 面板
 转换记录。Direct 路径本身不带 bias、重定标或激活后处理。
 
@@ -653,12 +663,11 @@ LayerNorm 的 gamma 地址按 16 byte 保存。beta 必须位于 gamma 数据之
 - 同时处于使用期的依赖事件最多为 255 个。任务数超过 255 时，编译器按
   事件的最后一个使用者释放 Event ID，并在再次使用前插入
   `EVENT_REARM`。
-- 编译器在同一安全时点最多准备 8 个可再次使用的 Event ID，并连续生成
-  对应的 `EVENT_REARM`。运行时把连续的 EVENT_REARM 按 FIFO burst 容量
-  放入批次，不与普通执行指令混放。该批次的 `host_sync_before=1` 和
-  `host_sync_after=1`；运行时先确认上一批任务结束，再提交重置事件的
-  批次，确认该批次结束后才提交使用这些 ID 的新生产者。多个事件可在一次
-  FIXED burst 中完成准备，不需要为每个事件单独进行一次主机等待。
+- 通用动态事件分配仍可生成逐项 `EVENT_REARM`。静态完整模型把同一安全点
+  使用的 ID 稠密分配为 0～N，并生成一条 `EVENT_REARM_RANGE`；Program
+  Sequencer 在该命令前后排空窗口，硬件随后以一项/周期更新 Event Table。
+  后继生产者只在整个池完成换代后提交，因此不需要 255 条独立控制命令，
+  也不需要 CPU 逐项等待。
 
 这些检查的目的，是避免生成字段齐全但计算含义已经改变的指令。
 
@@ -737,11 +746,11 @@ P=R_\mathrm{pe}C_\mathrm{pe},\qquad
 M=16P.
 $$
 
-其中，$P$ 是 PE 数，$M$ 是 4×4 基础乘法器数。默认的 `16×16` 阵列有 256 个 PE 与 4096 个基础乘法器。
+其中，$P$ 是 PE 数，$M$ 是 4×4 基础乘法器数。当前逻辑接口有 16 个输出 lane，4 个物理 PE 分四相位覆盖它们，共使用 64 个基础乘法器。
 
-INT4 模式下，一个 Direct Matrix PE 在一个计算周期读取 16 个 K 方向元素；每个字节的低半字节为偶数元素，高半字节为奇数元素，尾部奇数个元素时最后一个高半字节补零。INT8 模式每周期读取 4 个 K 元素，INT16 模式每周期读取 1 个 K 元素。16 个 4×4 基础乘法器在三种格式下分别组合为 16、4、1 个乘积，并进入相应的分段局部累加器。阵列中的 A 数据按行广播，B 数据按列广播；每个有效 PE 计算一个输出位置的本次 K 方向贡献。只有显式 `DIRECT_GEMM` 使用专用 Panel 布局；所有 Matrix 乘法共享这一套 16×16 物理 PE 阵列。
+W4A4 模式下，一个 Direct Matrix PE 在一个计算周期读取 16 个 packed INT4 激活和权重并完成 16 个 MAC；W4A8 每周期读取 8 个 INT8 激活与 8 个 packed INT4 权重。packed INT4 字节的低半字节为偶数元素，高半字节为奇数元素，尾部奇数个元素时最后一个高半字节补零。同类型 INT8 每周期读取 4 个 K 元素，INT16 每周期读取 1 个 K 元素。16 个 4×4 基础乘法器分别形成 16 个 4×4、组合为 8 个 8×4、4 个 8×8 或 1 个 16×16 乘积，并进入 4×signed16、2×signed32 或 1×signed64 累加器。阵列中的 A 数据按行广播，B 数据按列广播；每个有效 PE 计算一个输出位置的本次 K 方向贡献。只有显式 `DIRECT_GEMM` 使用专用 Panel 布局；所有 Matrix 乘法共享这一套 4-PE、16-lane 逻辑阵列。
 
-普通 Matrix 指令仍由 Scalar 控制器负责逐元素地址生成、局部部分和、bias 和后处理，但乘法请求转换为 `array_uop`，交给同一套可重构 PE 阵列执行。BMM 和带 bias 的任务使用这条控制路径；满足 Direct 条件的矩阵和 M/N 尾块优先生成 `DIRECT_GEMM`。编译器为 A 分配紧凑面板，并在编译期对常量 B 补零和重排；Runtime 只需转换尚为行主序的动态 A，C 仅还原逻辑结果范围。当前 packed INT4 Matrix 只对 `DIRECT_GEMM` 开放，普通 Scalar 控制路径继续拒绝 INT4。Vector `MUL/FMA` 使用独立 Vector Multiply Unit，可与 Matrix PE 阵列并行。`base_mul_rows` 和 `base_mul_cols` 必须是正整数且能被 4 整除，用于确定共享 Matrix PE 阵列的尺寸。大矩阵的输出块组尺寸按 L1 工作集和 A/B 复用收益选择；Task Table 容量只决定组内命令需要分为多少轮准入。模型显式指定 `block_group_rows`、`block_group_columns` 时，编译器优先采用模型给出的数值，并继续检查 L1 是否能够容纳所需暂存区。
+普通 Matrix 指令仍由 Scalar 控制器负责逐元素地址生成、局部部分和、bias 和后处理，但乘法请求转换为 `array_uop`，交给同一套可重构 PE 阵列执行。BMM 和带 bias 的任务使用这条控制路径；满足 Direct 条件的矩阵和 M/N 尾块优先生成 `DIRECT_GEMM`。编译器为 A 分配紧凑面板，并在编译期对常量 B 补零和重排；Runtime 只需转换尚为行主序的动态 A，C 仅还原逻辑结果范围。packed INT4 对 `DIRECT_GEMM` 开放同类型 W4A4 和 W4A8 权重模式，普通 Scalar 控制路径继续拒绝 INT4。Vector `MUL/FMA` 使用独立 Vector Multiply Unit，可与 Matrix PE 阵列并行。`base_mul_rows` 和 `base_mul_cols` 必须是正整数且能被 4 整除，用于确定共享 Matrix PE 阵列的尺寸。大矩阵的输出块组尺寸按 L1 工作集和 A/B 复用收益选择；Task Table 容量只决定组内命令需要分为多少轮准入。模型显式指定 `block_group_rows`、`block_group_columns` 时，编译器优先采用模型给出的数值，并继续检查 L1 是否能够容纳所需暂存区。
 
 RTL 根据 64-bit 字地址选择 L1 bank，编译器只分配连续字节区间，不能在保持地址不变的同时另外选择 bank。低层 JSON IR、`runtime.json` 和 `manifest.json` 的 `l1_bank_statistics` 会明确写出 `bank_count`、`word_bytes`、`words_per_bank`、`bank_select_source` 和 `compiler_selects_bank=false`。生成的 C 头文件也提供 `L1_WORD_BYTES`、`L1_WORDS_PER_BANK` 和 `L1_COMPILER_SELECTS_BANK` 宏，避免把 `l1_banks` 误解成一个尚未实现的编译器选址开关。
 

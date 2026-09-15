@@ -251,7 +251,7 @@ module tb_inline_scheduler_smoke;
           result[16:14] = 3'd0;
           result[13:0] = 14'd0;
         end
-        6'd40: begin
+        6'd40, 6'd51: begin
           result[79:64] = 16'h0010;
           result[63:48] = 16'h0040;
           result[47:32] = 16'h0080;
@@ -345,6 +345,9 @@ module tb_inline_scheduler_smoke;
     .cfe_cmd_valid_i(cfe_cmd_valid),
     .cfe_cmd_ready_o(cfe_cmd_ready),
     .cfe_cmd_i(cfe_cmd),
+    .cfe_desc_present_i(1'b0),
+    .cfe_desc_valid_i(1'b0),
+    .cfe_desc_flat_i(2048'd0),
     .input_base_i(scheduler_input_base),
     .weight_base_i(scheduler_weight_base),
     .work_base_i(scheduler_work_base),
@@ -501,6 +504,18 @@ module tb_inline_scheduler_smoke;
       end
     end
 
+    /* Opcode 48 is deliberately descriptor-only: its FP32 source, A8 codes,
+     * 128-bit wide scratch and output-scale bindings cannot be represented by
+     * the 80-bit inline payload.  The command map must recognize it, while
+     * the inline decoder must refuse an attempted cmd128 encoding. */
+    decode_cmd = make_command(6'd48, 10'h3ff, NPU_DTYPE_INT32, 80'd0);
+    #1;
+    if (decode_valid ||
+        npu_cmd_engine_from_opcode(6'd48) != NPU_ENGINE_MATRIX ||
+        npu_cmd_expanded_opcode(6'd48) != NPU_OPCODE_MQR4_GEMM) begin
+      $fatal(1, "MQR4 opcode map or descriptor-only inline rejection failed");
+    end
+
     submit(make_command(
       6'd44, 10'h3e0, NPU_DTYPE_INT8, {4'd3, 76'd0}
     ));
@@ -514,16 +529,51 @@ module tb_inline_scheduler_smoke;
     wait (dut.weight_window_q == 4'd0);
 
     submit(make_command(
-      6'd46, 10'h3e2, NPU_DTYPE_INT8, {4'd2, 76'd0}
+      6'd46, 10'h3e2, NPU_DTYPE_INT8, {8'h82, 72'd0}
     ));
-    wait (dut.kv_window_q == 4'd2);
+    wait (dut.kv_window_q == 8'h82);
     #1;
     if (dut.effective_kv_base != scheduler_kv_base + 48'h0200_0000)
       $fatal(1, "ordered KV window did not update the decoder base");
     submit(make_command(
       6'd46, 10'h3e3, NPU_DTYPE_INT8, 80'd0
     ));
-    wait (dut.kv_window_q == 4'd0);
+    wait (dut.kv_window_q == 8'd0);
+
+    /* A dense reusable Event pool is retired by one range command.  The
+     * scheduler must stream one Event-table entry per cycle and advance each
+     * generation exactly once without reserving the range header as a new
+     * signal Event. */
+    for (int unsigned event_index = 0; event_index < 4; event_index++) begin
+      event_command = make_command(
+        6'd1, 10'(10'h3d0 + event_index), NPU_DTYPE_INT8, 80'd0
+      );
+      event_command[95:88] = 8'(event_index);
+      submit(event_command);
+    end
+    wait ((dut.event_state_q[0] == NPU_EVENT_SUCCESS) &&
+          (dut.event_state_q[1] == NPU_EVENT_SUCCESS) &&
+          (dut.event_state_q[2] == NPU_EVENT_SUCCESS) &&
+          (dut.event_state_q[3] == NPU_EVENT_SUCCESS));
+    event_command = make_command(
+      6'd52, 10'h3d4, NPU_DTYPE_INT8, 80'd0
+    );
+    event_command[95:88] = 8'd3;
+    submit(event_command);
+    wait ((dut.event_state_q[0] == NPU_EVENT_FREE) &&
+          (dut.event_state_q[1] == NPU_EVENT_FREE) &&
+          (dut.event_state_q[2] == NPU_EVENT_FREE) &&
+          (dut.event_state_q[3] == NPU_EVENT_FREE));
+    if ((dut.event_generation_q[0] != 4'd1) ||
+        (dut.event_generation_q[1] != 4'd1) ||
+        (dut.event_generation_q[2] != 4'd1) ||
+        (dut.event_generation_q[3] != 4'd1)) begin
+      $fatal(1, "EVENT_REARM_RANGE did not advance the dense pool once");
+    end
+    reset_n = 1'b0;
+    repeat (4) @(posedge clk);
+    reset_n = 1'b1;
+    repeat (2) @(posedge clk);
 
     decode_cmd = make_command(
       6'd38, 10'h025, NPU_DTYPE_INT32, payload_for_opcode(6'd38)
@@ -728,6 +778,17 @@ module tb_inline_scheduler_smoke;
         decode_desc[16'hac * 8 +: 8] != 8'd7)
       $fatal(1, "row-scaled FP32_MAC instruction expansion is incorrect");
 
+    decode_cmd = make_command(
+      6'd51, 10'h029, NPU_DTYPE_INT32, vector_payload
+    );
+    #1;
+    if (!decode_valid || decode_engine != NPU_ENGINE_COMPLEX ||
+        decode_opcode != NPU_OPCODE_FP32_MUL_SCALE_I ||
+        decode_desc[448 +: 32] != 32'h0000_10aa ||
+        decode_desc[16'h4c * 8 +: 32] != 32'd18 ||
+        decode_desc[16'hac * 8 +: 8] != 8'd7)
+      $fatal(1, "FP32_MUL_SCALE instruction expansion is incorrect");
+
     vector_payload = {
       16'h0010, 16'h0020, 16'h0000, 16'h0030,
       5'd1, 5'd4, 2'd0, 2'd0, 2'd0
@@ -806,7 +867,20 @@ module tb_inline_scheduler_smoke;
           decode_desc[16'h94 * 8 +: 32] != 32'd0 ||
           decode_desc[16'h98 * 8 +: 32] != 32'd0)
         $fatal(1, "quantized activation instruction expansion is incorrect");
+      // The otherwise-zero low alignment bit is the cached SiLU stream
+      // hint.  It keeps the aligned QLT1 address and expands function 3 to
+      // the internal function-26 scheduling alias.
+      qactivation_payload[2:1] = 2'd3;
       qactivation_payload[3] = 1'b1;
+      decode_cmd = make_command(
+        6'd26, 10'h001, NPU_DTYPE_INT8, qactivation_payload
+      );
+      #1;
+      if (!decode_valid ||
+          decode_desc[16'h4c * 8 +: 32] != 32'd26 ||
+          decode_desc[16'ha0 * 8 +: 64] != 64'h0000_0840)
+        $fatal(1, "cached quantized activation expansion is incorrect");
+      qactivation_payload[4] = 1'b1;
       decode_cmd = make_command(
         6'd26, 10'h001, NPU_DTYPE_INT8, qactivation_payload
       );
@@ -1163,6 +1237,20 @@ module tb_inline_scheduler_smoke;
         decode_desc[16'h5c * 8 + 13] != 1'b1 ||
         decode_desc[16'ha8 * 8 +: 32] != 32'd128) begin
       $fatal(1, "direct compact MQR2 expansion is incorrect");
+    end
+
+    decode_cmd[36] = 1'b1;
+    #1;
+    if (!decode_valid ||
+        decode_desc[16'h5c * 8 + 13] != 1'b1 ||
+        decode_desc[16'h5c * 8 + 14] != 1'b1 ||
+        decode_desc[16'ha8 * 8 +: 32] != 32'd64 ||
+        decode_desc[384 +: 20] != 20'h04840) begin
+      $fatal(1,
+             "direct ultra-compact MQR3 expansion is incorrect valid=%0b flags=%08x region=%0d addr=%05x profile=%0d",
+             decode_valid, decode_desc[16'h5c * 8 +: 32],
+             decode_desc[16'ha8 * 8 +: 32], decode_desc[384 +: 20],
+             {decode_cmd[37:36], decode_cmd[31:30], decode_cmd[11:6]});
     end
 
     decode_cmd = make_command(

@@ -53,7 +53,14 @@ enum {
     NPU_CMD_OPCODE_SET_WEIGHT_WINDOW = 44,
     NPU_CMD_OPCODE_DMA_SCATTER_ND = 45,
     NPU_CMD_OPCODE_SET_KV_WINDOW = 46,
-    NPU_CMD_OPCODE_COMPLEX_MIXED_FMA = 47
+    NPU_CMD_OPCODE_COMPLEX_MIXED_FMA = 47,
+    NPU_CMD_OPCODE_MATRIX_MQR4_GEMM = 48,
+    NPU_CMD_OPCODE_COMPLEX_ONLINE_SOFTMAX_PV = 49,
+    NPU_CMD_OPCODE_COMPLEX_DYNAMIC_A8 = 50,
+    NPU_CMD_OPCODE_COMPLEX_FP32_MUL_SCALE = 51,
+    NPU_CMD_OPCODE_EVENT_REARM_RANGE = 52,
+    NPU_CMD_OPCODE_CONTEXT_GUARD = 53,
+    NPU_CMD_OPCODE_MATRIX_MQR4_CONTINUE = 54
 };
 
 static uint64_t npu_inline_mask(uint32_t width)
@@ -323,21 +330,28 @@ static npu_status_t npu_inline_decode_control(
     npu_task_request_t *request,
     npu_wire_meta_t *meta)
 {
-    uint32_t engine_mask = (uint32_t)npu_inline_bits(cmd, 76u, 4u);
-    uint32_t join_mode = (uint32_t)npu_inline_bits(cmd, 75u, 1u);
+    uint32_t address_window_opcode =
+        cmd->opcode == NPU_CTRL_SET_WEIGHT_WINDOW ||
+        cmd->opcode == NPU_CTRL_SET_KV_WINDOW;
+    uint32_t engine_mask = address_window_opcode
+        ? 0u : (uint32_t)npu_inline_bits(cmd, 76u, 4u);
+    uint32_t address_window = (uint32_t)npu_inline_bits(
+        cmd, cmd->opcode == NPU_CTRL_SET_KV_WINDOW ? 72u : 76u,
+        cmd->opcode == NPU_CTRL_SET_KV_WINDOW ? 8u : 4u);
+    uint32_t join_mode = address_window_opcode
+        ? 0u : (uint32_t)npu_inline_bits(cmd, 75u, 1u);
+    uint32_t reserved_payload = (uint32_t)npu_inline_bits(
+        cmd, 64u, cmd->opcode == NPU_CTRL_SET_KV_WINDOW ? 8u : 11u);
 
     request->desc.control.event0 = cmd->wait_event[0];
     request->desc.control.event1 = cmd->wait_event[1];
     request->desc.control.target = cmd->signal_event;
     request->desc.control.join_mode = (uint8_t)join_mode;
-    request->desc.control.engine_mask =
-        (cmd->opcode == NPU_CTRL_SET_WEIGHT_WINDOW ||
-         cmd->opcode == NPU_CTRL_SET_KV_WINDOW)
-            ? 0u : (uint8_t)engine_mask;
+    request->desc.control.engine_mask = (uint8_t)engine_mask;
     request->desc.control.address_window =
         (cmd->opcode == NPU_CTRL_SET_WEIGHT_WINDOW ||
          cmd->opcode == NPU_CTRL_SET_KV_WINDOW)
-            ? (uint8_t)engine_mask : 0u;
+            ? (uint8_t)address_window : 0u;
     meta->control_join_mode = (uint8_t)join_mode;
     meta->control_engine_mask = (uint8_t)engine_mask;
 
@@ -346,10 +360,14 @@ static npu_status_t npu_inline_decode_control(
         request->desc.control.target.id = cmd->signal_event.id;
         request->desc.control.target.generation =
             (uint8_t)((cmd->signal_event.generation + 1u) & 0x0fu);
+    } else if (cmd->opcode == NPU_CTRL_EVENT_REARM_RANGE) {
+        request->desc.control.event0.id = 0u;
+        request->desc.control.event0.generation = 0u;
+        request->desc.control.target = cmd->signal_event;
     }
 
     if (npu_inline_bits(cmd, 0u, 64u) != 0u ||
-        npu_inline_bits(cmd, 64u, 11u) != 0u ||
+        reserved_payload != 0u ||
         (cmd->opcode != NPU_CTRL_EVENT_JOIN && join_mode != 0u) ||
         (cmd->opcode != NPU_CTRL_GLOBAL_FENCE &&
          cmd->opcode != NPU_CTRL_SET_WEIGHT_WINDOW &&
@@ -370,7 +388,8 @@ static npu_status_t npu_inline_decode_control(
         return NPU_STATUS_BAD_DESC;
     }
     if ((cmd->opcode == NPU_CTRL_EVENT_SIGNAL ||
-         cmd->opcode == NPU_CTRL_EVENT_REARM) &&
+         cmd->opcode == NPU_CTRL_EVENT_REARM ||
+         cmd->opcode == NPU_CTRL_EVENT_REARM_RANGE) &&
         cmd->signal_event.id == 0xffu) {
         return NPU_STATUS_BAD_DESC;
     }
@@ -732,6 +751,10 @@ static npu_status_t npu_inline_decode_matrix(
         desc->direct_compact_requant =
             desc->direct_b_int4 != 0u && requant_profile != 0u
                 ? (uint8_t)npu_inline_bits(cmd, 5u, 1u) : 0u;
+        desc->direct_ultra_compact_requant =
+            desc->direct_compact_requant != 0u &&
+                    (requant_profile & 0x100u) != 0u
+                ? 1u : 0u;
         desc->direct_q4_block_partials = requant_profile == 0u
             ? (uint8_t)npu_inline_bits(cmd, 4u, 1u) : 0u;
         desc->direct_awq_grouped_requant = requant_profile != 0u
@@ -739,7 +762,10 @@ static npu_status_t npu_inline_decode_matrix(
         if ((requant_profile != 0u &&
              ((uint64_t)limits->param_l1_base +
                   (uint64_t)requant_profile * 64u +
-                      (desc->direct_compact_requant != 0u ? 128u : 192u) >
+                      (desc->direct_ultra_compact_requant != 0u
+                           ? 64u
+                           : (desc->direct_compact_requant != 0u
+                                  ? 128u : 192u)) >
               limits->l1_bytes)) ||
             (desc->direct_b_int4 != 0u && desc->direct_b_q6 != 0u) ||
             (desc->direct_b_int4 != 0u && a_dtype != NPU_DTYPE_INT8) ||
@@ -773,7 +799,10 @@ static npu_status_t npu_inline_decode_matrix(
              desc->k < 256u || desc->k > 4864u ||
              (desc->k & 127u) != 0u ||
              requant_profile + (desc->k / 128u - 1u) *
-                 (desc->direct_compact_requant != 0u ? 2u : 3u) > 1023u)) {
+                 (desc->direct_ultra_compact_requant != 0u
+                      ? 1u
+                      : (desc->direct_compact_requant != 0u ? 2u : 3u)) >
+                 1023u)) {
             return NPU_STATUS_BAD_DESC;
         }
         if (desc->direct_b_q6 != 0u &&
@@ -840,11 +869,12 @@ static npu_status_t npu_inline_decode_matrix(
             desc->requant_enable = 1u;
             desc->requant_addr = (uint64_t)limits->param_l1_base +
                 (uint64_t)requant_profile * 64u;
-            /* MQR1 occupies three slots; symmetric per-output MQR2 omits the
-             * repeated header and occupies two. */
+            /* MQR1/MQR2/MQR3 occupy three/two/one 64-byte slots. */
             desc->requant_count = 16u;
             desc->requant_region_bytes =
-                desc->direct_compact_requant != 0u ? 128u : 192u;
+                desc->direct_ultra_compact_requant != 0u
+                    ? 64u
+                    : (desc->direct_compact_requant != 0u ? 128u : 192u);
         }
         desc->final_output = 1u;
         desc->round_mode = NPU_ROUND_NEAREST_EVEN;
@@ -1452,6 +1482,7 @@ static npu_status_t npu_inline_decode_complex(
         : (cmd->opcode == NPU_COMPLEX_FP32_ADD ||
               cmd->opcode == NPU_COMPLEX_FP32_SUM ||
               cmd->opcode == NPU_COMPLEX_FP32_MAC ||
+              cmd->opcode == NPU_COMPLEX_FP32_MUL_SCALE ||
               cmd->opcode == NPU_COMPLEX_FP32_REQUANTIZE)
         ? npu_inline_complex_fp32_tensor(
               &desc->src0, src_ref, desc->rows, desc->length, limits)
@@ -1468,9 +1499,15 @@ static npu_status_t npu_inline_decode_complex(
             desc->scale_mode = NPU_SCALE_NONE;
             desc->function =
                 (npu_function_t)((meta_bits >> 1u) & 0x03u);
+            if ((meta_bits & 0x08u) != 0u) {
+                if (desc->function != NPU_FUNC_SILU) {
+                    return NPU_STATUS_BAD_DESC;
+                }
+                desc->function = NPU_FUNC_SILU_STREAM;
+            }
             desc->quant_params_addr =
-                (uint64_t)((meta_bits >> 3u) & 0xffffu) << 4u;
-            if ((desc->quant_params_addr & 63u) != 0u ||
+                (uint64_t)(((meta_bits >> 3u) & 0xffffu) & ~3u) << 4u;
+            if ((meta_bits & 0x10u) != 0u ||
                 !npu_inline_address_in_range(
                     NPU_SPACE_L1, desc->quant_params_addr,
                     NPU_QACT_PARAMS_BYTES, limits)) {
@@ -1713,6 +1750,66 @@ static npu_status_t npu_inline_decode_complex(
                 (uint8_t)(meta_bits & 0x1fu);
         }
         destination_dtype = source_dtype;
+    } else if (cmd->opcode == NPU_COMPLEX_ONLINE_SOFTMAX_PV) {
+        const uint8_t online_mode = (uint8_t)((meta_bits >> 17u) & 0x03u);
+        const uint8_t online_int16 = source_dtype == NPU_DTYPE_INT16;
+        const uint32_t score_exp_raw = (meta_bits >> 9u) & 0x0fu;
+        const uint32_t value_exp_raw = (meta_bits >> 13u) & 0x0fu;
+        const uint32_t valid_length_code = (meta_bits >> 1u) & 0xffu;
+        const uint32_t valid_length = valid_length_code == 0u
+            ? desc->length : valid_length_code;
+        const uint64_t values_bytes = (uint64_t)desc->length *
+            NPU_ONLINE_SOFTMAX_PV_LANES * (online_int16 ? 2u : 4u);
+        const uint64_t state_address = (uint64_t)dst_ref << 4u;
+        if ((source_dtype != NPU_DTYPE_INT16 &&
+             source_dtype != NPU_DTYPE_INT32) ||
+            online_mode > NPU_ONLINE_SOFTMAX_PV_FINAL ||
+            (online_int16
+                 ? ((meta_bits & 1u) == 0u ||
+                    valid_length == 0u || valid_length > desc->length)
+                 : ((meta_bits & 0x1ffffu) != 0u)) ||
+            desc->rows != 1u ||
+            desc->length > 128u || (state_address & 63u) != 0u ||
+            !npu_inline_address_in_range(
+                NPU_SPACE_L1, state_address,
+                NPU_ONLINE_SOFTMAX_PV_STATE_BYTES, limits) ||
+            !npu_inline_address_in_range(
+                NPU_SPACE_L1, (uint64_t)aux_ref << 4u, values_bytes,
+                limits)) {
+            return NPU_STATUS_BAD_DESC;
+        }
+        desc->function = NPU_FUNC_ONLINE_SOFTMAX_PV;
+        desc->scale_mode = NPU_SCALE_NONE;
+        desc->stats_mode = online_mode;
+        desc->online_int16 = online_int16;
+        desc->valid_length = valid_length;
+        desc->online_score_exponent = online_int16
+            ? (int8_t)npu_inline_sign_extend(score_exp_raw, 4u) : 0;
+        desc->online_value_exponent = online_int16
+            ? (int8_t)npu_inline_sign_extend(value_exp_raw, 4u) : 0;
+        desc->src0_scale = online_int16
+            ? npu_inline_pow2_scale(score_exp_raw) : 0.0f;
+        desc->src1_scale = online_int16
+            ? npu_inline_pow2_scale(value_exp_raw) : 0.0f;
+        if (online_int16) {
+            status = npu_inline_complex_mixed_fma_tensor(
+                &desc->src0, src_ref, NPU_DTYPE_INT16,
+                desc->rows, desc->length, limits);
+            if (status != NPU_STATUS_SUCCESS) {
+                return status;
+            }
+        }
+        npu_inline_tensor_init(&desc->src1, NPU_SPACE_L1,
+                               online_int16 ? NPU_DTYPE_INT16 : NPU_DTYPE_INT32,
+                               (uint64_t)aux_ref << 4u, values_bytes,
+                               online_int16
+                                   ? NPU_ONLINE_SOFTMAX_PV_LANES * 2u
+                                   : NPU_ONLINE_SOFTMAX_PV_LANES * 4u,
+                               online_int16 ? 2u : 4u, 0u);
+        npu_inline_tensor_init(&desc->dst, NPU_SPACE_L1, NPU_DTYPE_INT32,
+                               state_address,
+                               NPU_ONLINE_SOFTMAX_PV_STATE_BYTES, 4u, 4u, 0u);
+        destination_dtype = NPU_DTYPE_INT32;
     } else if (cmd->opcode == NPU_COMPLEX_MIXED_FMA) {
         if ((source_dtype != NPU_DTYPE_INT16 &&
              source_dtype != NPU_DTYPE_INT32) ||
@@ -1765,7 +1862,8 @@ static npu_status_t npu_inline_decode_complex(
         desc->function = NPU_FUNC_FP32_SUM;
         desc->scale_mode = NPU_SCALE_NONE;
         destination_dtype = source_dtype;
-    } else if (cmd->opcode == NPU_COMPLEX_FP32_MAC) {
+    } else if (cmd->opcode == NPU_COMPLEX_FP32_MAC ||
+               cmd->opcode == NPU_COMPLEX_FP32_MUL_SCALE) {
         const uint32_t row_scale_ref = (meta_bits >> 3u) & 0xffffu;
         const uint8_t source1_feature_broadcast =
             (uint8_t)((meta_bits >> 2u) & 1u);
@@ -1786,6 +1884,12 @@ static npu_status_t npu_inline_decode_complex(
         destination_dtype = source_dtype;
         desc->src1_broadcast = source1_feature_broadcast != 0u
             ? NPU_BROADCAST_FEATURE : NPU_BROADCAST_NONE;
+        if (cmd->opcode == NPU_COMPLEX_FP32_MUL_SCALE &&
+            (source_dtype != NPU_DTYPE_INT32 ||
+             desc->fp32_src0_i32 == 0u || row_scale_enable == 0u ||
+             source1_feature_broadcast == 0u)) {
+            return NPU_STATUS_BAD_DESC;
+        }
         status = source_dtype == NPU_DTYPE_INT16
             ? npu_inline_complex_mixed_fma_tensor(
                   &desc->src1, aux_ref, source_dtype, desc->rows,
@@ -1903,7 +2007,9 @@ static npu_status_t npu_inline_decode_complex(
     if (!npu_inline_dtype_valid(destination_dtype)) {
         return NPU_STATUS_DTYPE_UNSUPPORTED;
     }
-    if (desc->matrix_compact_a != 0u) {
+    if (cmd->opcode == NPU_COMPLEX_ONLINE_SOFTMAX_PV) {
+        status = NPU_STATUS_SUCCESS;
+    } else if (desc->matrix_compact_a != 0u) {
         status = npu_inline_complex_matrix_compact_a_tensor(
             &desc->dst, dst_ref, desc->length, limits);
     } else if (cmd->opcode == NPU_COMPLEX_MIXED_FMA ||
@@ -1912,7 +2018,8 @@ static npu_status_t npu_inline_decode_complex(
             &desc->dst, dst_ref, destination_dtype,
             desc->rows, desc->length, limits);
     } else if (cmd->opcode == NPU_COMPLEX_FP32_ADD ||
-        cmd->opcode == NPU_COMPLEX_FP32_MAC) {
+        cmd->opcode == NPU_COMPLEX_FP32_MAC ||
+        cmd->opcode == NPU_COMPLEX_FP32_MUL_SCALE) {
         status = destination_dtype == NPU_DTYPE_INT16
             ? npu_inline_complex_mixed_fma_tensor(
                 &desc->dst, dst_ref, destination_dtype,
@@ -1956,10 +2063,29 @@ int npu_inline_opcode_decode(uint8_t opcode_field,
                              uint8_t *opcode)
 {
     if (engine == (npu_engine_t *)0 || opcode == (uint8_t *)0 ||
-        opcode_field > NPU_CMD_OPCODE_COMPLEX_MIXED_FMA) {
+        opcode_field > NPU_CMD_OPCODE_MATRIX_MQR4_CONTINUE ||
+        opcode_field == NPU_CMD_OPCODE_CONTEXT_GUARD) {
         return 0;
     }
-    if (opcode_field == NPU_CMD_OPCODE_COMPLEX_MIXED_FMA) {
+    if (opcode_field == NPU_CMD_OPCODE_MATRIX_MQR4_CONTINUE) {
+        *engine = NPU_ENGINE_MATRIX;
+        *opcode = NPU_MATRIX_MQR4_GEMM;
+    } else if (opcode_field == NPU_CMD_OPCODE_EVENT_REARM_RANGE) {
+        *engine = NPU_ENGINE_CONTROL;
+        *opcode = NPU_CTRL_EVENT_REARM_RANGE;
+    } else if (opcode_field == NPU_CMD_OPCODE_COMPLEX_FP32_MUL_SCALE) {
+        *engine = NPU_ENGINE_COMPLEX;
+        *opcode = NPU_COMPLEX_FP32_MUL_SCALE;
+    } else if (opcode_field == NPU_CMD_OPCODE_COMPLEX_DYNAMIC_A8) {
+        *engine = NPU_ENGINE_COMPLEX;
+        *opcode = NPU_COMPLEX_DYNAMIC_A8;
+    } else if (opcode_field == NPU_CMD_OPCODE_COMPLEX_ONLINE_SOFTMAX_PV) {
+        *engine = NPU_ENGINE_COMPLEX;
+        *opcode = NPU_COMPLEX_ONLINE_SOFTMAX_PV;
+    } else if (opcode_field == NPU_CMD_OPCODE_MATRIX_MQR4_GEMM) {
+        *engine = NPU_ENGINE_MATRIX;
+        *opcode = NPU_MATRIX_MQR4_GEMM;
+    } else if (opcode_field == NPU_CMD_OPCODE_COMPLEX_MIXED_FMA) {
         *engine = NPU_ENGINE_COMPLEX;
         *opcode = NPU_COMPLEX_MIXED_FMA;
     } else if (opcode_field == NPU_CMD_OPCODE_SET_KV_WINDOW) {
@@ -2062,6 +2188,11 @@ int npu_inline_opcode_encode(npu_engine_t engine,
         return 1;
     }
     if (engine == NPU_ENGINE_CONTROL &&
+        opcode == NPU_CTRL_EVENT_REARM_RANGE) {
+        *opcode_field = NPU_CMD_OPCODE_EVENT_REARM_RANGE;
+        return 1;
+    }
+    if (engine == NPU_ENGINE_CONTROL &&
         opcode <= NPU_CTRL_GLOBAL_FENCE) {
         *opcode_field = opcode;
         return 1;
@@ -2105,6 +2236,11 @@ int npu_inline_opcode_encode(npu_engine_t engine,
     if (engine == NPU_ENGINE_MATRIX &&
         opcode == NPU_MATRIX_DIRECT_GEMM) {
         *opcode_field = NPU_CMD_OPCODE_MATRIX_DIRECT_GEMM;
+        return 1;
+    }
+    if (engine == NPU_ENGINE_MATRIX &&
+        opcode == NPU_MATRIX_MQR4_GEMM) {
+        *opcode_field = NPU_CMD_OPCODE_MATRIX_MQR4_GEMM;
         return 1;
     }
     if (engine == NPU_ENGINE_VECTOR &&
@@ -2178,6 +2314,18 @@ int npu_inline_opcode_encode(npu_engine_t engine,
         }
         if (opcode == NPU_COMPLEX_MIXED_FMA) {
             *opcode_field = NPU_CMD_OPCODE_COMPLEX_MIXED_FMA;
+            return 1;
+        }
+        if (opcode == NPU_COMPLEX_ONLINE_SOFTMAX_PV) {
+            *opcode_field = NPU_CMD_OPCODE_COMPLEX_ONLINE_SOFTMAX_PV;
+            return 1;
+        }
+        if (opcode == NPU_COMPLEX_DYNAMIC_A8) {
+            *opcode_field = NPU_CMD_OPCODE_COMPLEX_DYNAMIC_A8;
+            return 1;
+        }
+        if (opcode == NPU_COMPLEX_FP32_MUL_SCALE) {
+            *opcode_field = NPU_CMD_OPCODE_COMPLEX_FP32_MUL_SCALE;
             return 1;
         }
     }

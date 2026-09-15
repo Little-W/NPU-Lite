@@ -116,6 +116,25 @@ class AnalyzeQwenProfileTests(unittest.TestCase):
         self.assertIn("not bubble rate", rendered)
         self.assertIn("pe_idle_window_cycles 696867 96.86%", rendered)
 
+    def test_progress_reports_independent_full_duplex_axi_utilization(self) -> None:
+        record = PROFILE.parse_progress_record(
+            BASELINE_8PE_PROGRESS
+            + " axi_write_requests=125 axi_write_beats=500000"
+        )
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            PROFILE.report_progress([record])
+        rendered = output.getvalue()
+        self.assertIn(
+            "npu_axi_read_beat_utilization 759299 75.93%", rendered
+        )
+        self.assertIn(
+            "npu_axi_write_beat_utilization 500000 50.00%", rendered
+        )
+        self.assertIn(
+            "npu_axi_full_duplex_beat_utilization 1259299 62.96%", rendered
+        )
+
     def test_staged_pass_is_a_supported_final_snapshot(self) -> None:
         record = PROFILE.parse_progress_record(BASELINE_8PE_PASS)
         record["token_cycles"] = PROFILE.parse_staged_token_cycles(

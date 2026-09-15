@@ -13,7 +13,7 @@ extern "C" {
 
 #define NPU_REF_BUS_DATA_BITS 64u
 #define NPU_REF_BUS_BYTES 8u
-#define NPU_REF_L1_BYTES (1536u * 1024u)
+#define NPU_REF_L1_BYTES (1024u * 1024u)
 #define NPU_REF_L1_BANKS 16u
 #define NPU_REF_L1_RD_LATENCY 2u
 #define NPU_REF_MT 8u
@@ -30,6 +30,12 @@ extern "C" {
 #define NPU_REF_DMA_MAX_BURST_BEATS 256u
 #define NPU_REF_L1_STARVE_LIMIT 64u
 #define NPU_REF_CME_SCRATCH_ELEMS 4096u
+#define NPU_PROGRAM_CONTEXT_MAX_TOKENS 262144u
+#define NPU_CMD_FIELD_CONTEXT_GUARD 53u
+#define NPU_CONTEXT_PATCH_MAGIC UINT32_C(0x00c025a7)
+#define NPU_CONTEXT_PATCH_TARGET_SRC0_AREF 0u
+#define NPU_CONTEXT_PATCH_TARGET_DST_AREF 1u
+#define NPU_CONTEXT_PATCH_TARGET_ONLINE_VALID_LENGTH 2u
 
 #define NPU_MAX_TASKS 32u
 #define NPU_EVENT_NUM 255u
@@ -38,6 +44,32 @@ extern "C" {
 #define NPU_MAX_DMA_RANK 5u
 #define NPU_TIMEOUT_CLASS_NUM 16u
 #define NPU_ENGINE_COUNT 5u
+
+/* Versioned token-dynamic W4A8 Matrix profile (little-endian ``MQR4``). */
+#define NPU_MATRIX_MQR4_MAGIC UINT32_C(0x3452514d)
+#define NPU_MATRIX_MQR4_VERSION 1u
+#define NPU_MATRIX_MQR4_FIXED_PROFILE_VERSION 2u
+#define NPU_MATRIX_MQR4_COMPACT_PROFILE_VERSION 3u
+#define NPU_MATRIX_MQR4_DESC_VERSION_TILED 2u
+#define NPU_MATRIX_MQR4_DESC_VERSION_COMPACT_WIDE 3u
+#define NPU_MATRIX_MQR4_GROUP_SIZE 128u
+#define NPU_MATRIX_MQR4_HEADER_BYTES 64u
+#define NPU_MATRIX_MQR4_ENTRY_BYTES 8u
+#define NPU_MATRIX_MQR4_COMPACT_ENTRY_BYTES 4u
+#define NPU_MATRIX_MQR4_WIDE_BYTES 16u
+#define NPU_MATRIX_MQR4_COMPACT_WIDE_BYTES 8u
+#define NPU_MATRIX_MQR4_STATE_BYTES 64u
+#define NPU_MATRIX_MQR4_SUMMARY_BYTES 32u
+#define NPU_MATRIX_MQR4_STATE_MAGIC UINT32_C(0x5354344d)
+#define NPU_MATRIX_MQR4_STATE_A8_READY (1u << 0)
+#define NPU_MATRIX_MQR4_STATE_REDUCED (1u << 1)
+
+typedef enum {
+    NPU_MATRIX_MQR4_PHASE_PREP = 0,
+    NPU_MATRIX_MQR4_PHASE_ACCUM = 1,
+    NPU_MATRIX_MQR4_PHASE_REDUCE = 2,
+    NPU_MATRIX_MQR4_PHASE_FINAL = 3
+} npu_matrix_mqr4_phase_t;
 
 #define NPU_DONE_PARTIAL_DEST (1u << 0)
 #define NPU_DONE_FAULT_ADDR_IS_L1 (1u << 1)
@@ -122,7 +154,8 @@ typedef enum {
     NPU_CTRL_EVENT_JOIN = 0x03,
     NPU_CTRL_GLOBAL_FENCE = 0x04,
     NPU_CTRL_SET_WEIGHT_WINDOW = 0x05,
-    NPU_CTRL_SET_KV_WINDOW = 0x06
+    NPU_CTRL_SET_KV_WINDOW = 0x06,
+    NPU_CTRL_EVENT_REARM_RANGE = 0x08
 } npu_control_opcode_t;
 
 typedef enum {
@@ -143,7 +176,8 @@ typedef enum {
     NPU_MATRIX_GEMM_ZERO = 0x43,
     NPU_MATRIX_GEMM_ZERO_LOCAL = 0x44,
     NPU_MATRIX_GEMM_ACCUM_HOLD = 0x45,
-    NPU_MATRIX_DIRECT_GEMM = 0x46
+    NPU_MATRIX_DIRECT_GEMM = 0x46,
+    NPU_MATRIX_MQR4_GEMM = 0x47
 } npu_matrix_opcode_t;
 
 typedef enum {
@@ -176,7 +210,10 @@ typedef enum {
     NPU_COMPLEX_FP32_REQUANTIZE = 0x8c,
     NPU_COMPLEX_ARGMAX = 0x8d,
     NPU_COMPLEX_FP32_REDUCE_MAC = 0x8e,
-    NPU_COMPLEX_MIXED_FMA = 0x8f
+    NPU_COMPLEX_MIXED_FMA = 0x8f,
+    NPU_COMPLEX_ONLINE_SOFTMAX_PV = 0x90,
+    NPU_COMPLEX_DYNAMIC_A8 = 0x91,
+    NPU_COMPLEX_FP32_MUL_SCALE = 0x92
 } npu_complex_opcode_t;
 
 typedef enum {
@@ -226,7 +263,16 @@ typedef enum {
     NPU_FUNC_ARGMAX = 20,
     NPU_FUNC_MIXED_FMA = 21,
     NPU_FUNC_I2F = 22,
-    NPU_FUNC_F2I = 22
+    NPU_FUNC_F2I = 22,
+    NPU_FUNC_ONLINE_SOFTMAX_PV = 23,
+    NPU_FUNC_DYNAMIC_A8 = 24,
+    /* Fused symmetric INT16 RMSNorm producer for per-token A8 Matrix input.
+     * It shares NPU_COMPLEX_DYNAMIC_A8 and is selected by the external
+     * descriptor function field. */
+    NPU_FUNC_RMS_A8 = 25,
+    /* Cached-table execution form of SiLU.  Numeric semantics are identical
+     * to NPU_FUNC_SILU; only the RTL scheduling promise differs. */
+    NPU_FUNC_SILU_STREAM = 26
 } npu_function_t;
 
 typedef enum {
@@ -238,6 +284,20 @@ typedef enum {
     NPU_COMPLEX_SLICE_OUTPUT_PARTIAL = 5,
     NPU_COMPLEX_SLICE_OUTPUT_FINAL = 6
 } npu_complex_slice_role_t;
+
+/* Persistent Complex state for chunked causal attention.  src0 is raw
+ * binary32 QK scores; src1 is raw binary32 V rows at 64 lanes/256 bytes.
+ * UPDATE maintains max, sum and numerator in L1; FINAL normalizes once. */
+#define NPU_ONLINE_SOFTMAX_PV_LANES 64u
+#define NPU_ONLINE_SOFTMAX_PV_STATE_MAGIC UINT32_C(0x4f535056)
+#define NPU_ONLINE_SOFTMAX_PV_STATE_BYTES 320u
+#define NPU_ONLINE_SOFTMAX_PV_STATE_NUMERATOR_OFFSET 16u
+
+typedef enum {
+    NPU_ONLINE_SOFTMAX_PV_INIT_UPDATE = 0,
+    NPU_ONLINE_SOFTMAX_PV_UPDATE = 1,
+    NPU_ONLINE_SOFTMAX_PV_FINAL = 2
+} npu_online_softmax_pv_mode_t;
 
 typedef enum {
     NPU_MASK_NONE = 0,
@@ -266,7 +326,8 @@ typedef enum {
 #define NPU_QREQUANT_PARAMS_BYTES 64u
 #define NPU_QACT_PARAMS_MAGIC UINT32_C(0x31544151)
 #define NPU_QACT_PARAMS_BYTES 64u
-/* QLT1 retains npu_qact_params_t's 64-byte numeric layout. */
+/* QLT1 reuses the 64-byte QACT record and assigns word 7 to an optional
+ * 256-byte compiler-generated SiLU table in L1. */
 #define NPU_QACT_LUT_PARAMS_MAGIC UINT32_C(0x31544c51)
 #define NPU_QSOFTMAX_PARAMS_MAGIC UINT32_C(0x314d5351)
 #define NPU_QSOFTMAX_PARAMS_BYTES 64u
@@ -331,7 +392,8 @@ typedef struct {
     int32_t output_zero_point;
     uint32_t input_clip_min_bits;
     uint32_t input_clip_max_bits;
-    uint32_t reserved[9];
+    uint32_t lut_addr;
+    uint32_t reserved[8];
 } npu_qact_params_t;
 
 _Static_assert(sizeof(npu_qact_params_t) == NPU_QACT_PARAMS_BYTES,
@@ -430,6 +492,10 @@ typedef struct {
     uint64_t inline_payload_lo;
     uint16_t inline_payload_hi;
     uint8_t inline_format;
+    /* Set for every compact cmd128 command, including opcodes whose payload
+     * is an external descriptor pointer.  Compact events carry IDs only and
+     * therefore require generation resolution at submission time. */
+    uint8_t compact_format;
     npu_dtype_t inline_dtype;
 } npu_cmd_t;
 
@@ -492,6 +558,7 @@ typedef struct {
     uint8_t direct_q4_block_partials;
     uint8_t direct_awq_grouped_requant;
     uint8_t direct_compact_requant;
+    uint8_t direct_ultra_compact_requant;
     uint8_t transpose_a;
     uint8_t transpose_b;
     uint8_t bias_enable;
@@ -507,6 +574,60 @@ typedef struct {
     npu_overflow_mode_t overflow_mode;
     int32_t output_zero_point;
 } npu_matrix_desc_t;
+
+/*
+ * CModel golden descriptor for the v11/v19 Matrix arithmetic contract.
+ *
+ * source contains IEEE-754 binary32 words in INT32 containers.  weights use
+ * the existing group-major, N-tile-major Direct W4 panels; a complete
+ * group-128 by 16-column panel occupies 1024 bytes.  output contains compact
+ * INT16 codes.  output, common_shifts and wide_accumulators may reside in DDR
+ * for a vocabulary-wide LM head; activation_codes remains in L1 beside the
+ * source row.  No hidden heap allocation is performed.
+ *
+ * The MQR4 profile starts with a 64-byte header followed by group-major
+ * entries.  Each entry stores {float32 weight_scale, int8 zero_point,
+ * reserved[3]}.  Header words are magic, version, group size, group count,
+ * columns, flags, clipping-ratio bits, entry bytes, then eight zero words.
+ * Flag bit zero selects a separate binary32 bias vector.
+ */
+typedef struct {
+    uint8_t descriptor_version;
+    uint8_t first_tile;
+    uint8_t last_tile;
+    uint8_t reserved;
+    uint32_t rows;
+    uint32_t n;
+    uint32_t k;
+    npu_tensor_t source;
+    npu_tensor_t weights;
+    npu_tensor_t output;
+    npu_tensor_t activation_codes;
+    npu_tensor_t common_shifts;
+    npu_tensor_t wide_accumulators;
+    npu_space_t profile_space;
+    uint64_t profile_addr;
+    uint64_t profile_region_bytes;
+    npu_space_t bias_space;
+    uint64_t bias_addr;
+    uint64_t bias_region_bytes;
+    npu_space_t output_scale_space;
+    uint64_t output_scale_addr;
+    uint64_t output_scale_region_bytes;
+    uint32_t tile_column_base;
+    uint32_t tile_columns;
+    uint32_t phase;
+    uint32_t total_tiles;
+    npu_tensor_t state;
+    npu_tensor_t summaries;
+} npu_matrix_mqr4_desc_t;
+
+typedef struct {
+    double activation_scale;
+    float output_scale;
+    uint8_t row_shift;
+    uint8_t output_shift;
+} npu_matrix_mqr4_trace_t;
 
 typedef struct {
     uint32_t rows;
@@ -592,12 +713,19 @@ typedef struct {
     uint8_t mixed_output_fixed;
     uint8_t mixed_input_fraction_bits;
     uint8_t mixed_output_fraction_bits;
+    /* ONLINE_SOFTMAX_PV may consume the compact INT16 attention path.  The
+     * two scales are powers of two decoded from the inline metadata; the
+     * legacy INT32 raw-binary32 path leaves online_int16 clear. */
+    uint8_t online_int16;
+    int8_t online_score_exponent;
+    int8_t online_value_exponent;
 } npu_complex_desc_t;
 
 typedef union {
     npu_control_desc_t control;
     npu_dma_desc_t dma;
     npu_matrix_desc_t matrix;
+    npu_matrix_mqr4_desc_t matrix_mqr4;
     npu_vector_desc_t vector;
     npu_complex_desc_t complex;
 } npu_desc_u;
@@ -768,6 +896,14 @@ typedef struct {
     npu_perf_t perf;
     npu_cfe_model_t cfe;
     uint8_t descriptor_diagnostic_mode;
+    uint8_t mqr4_validation_cache_enabled;
+    uint8_t mqr4_validation_cache_valid;
+    npu_matrix_mqr4_desc_t mqr4_validation_cache_desc;
+    float mqr4_validation_cache_clipping;
+    uint8_t mqr4_validation_cache_bias_enable;
+    /* Last admitted v2/v3 Matrix descriptor used by cmd128 field 54. */
+    uint8_t mqr4_continue_cache_valid;
+    npu_matrix_mqr4_desc_t mqr4_continue_cache_desc;
 
     /*
      * Private Matrix Engine state for one M<=64, N<=64 INT32 partial-sum
@@ -884,7 +1020,74 @@ void npu_model_cycle_io(npu_model_t *model,
                         const npu_host_inputs_t *inputs,
                         npu_host_outputs_t *outputs);
 void npu_model_step(npu_model_t *model, uint64_t cycles);
+
+/*
+ * Advance at most max_cycles while stopping at the next scheduler-visible
+ * event.  Long, deterministic engine countdown intervals are collapsed into
+ * one host operation; cycle counters, overlap counters and completion order
+ * remain identical to repeated npu_model_step(model, 1).  The return value is
+ * the number of simulated cycles advanced.
+ */
+uint64_t npu_model_step_to_event(npu_model_t *model,
+                                 uint64_t max_cycles);
 npu_status_t npu_model_run(npu_model_t *model, uint64_t max_cycles);
+/* Decode the sequencer-only CONTEXT_GUARD cmd128 pseudo-command.  A normal
+ * hardware command returns SUCCESS with is_guard=0.  A valid guard returns
+ * is_guard=1 and supplies its predicate result plus the following command
+ * count to skip. */
+npu_status_t npu_program_context_guard_decode(
+    uint64_t command_low,
+    uint64_t command_high,
+    uint32_t position,
+    uint32_t valid_tokens,
+    uint8_t *is_guard,
+    uint8_t *take_guard,
+    uint16_t *skip_commands);
+/* Decode a sequencer-only CONTEXT_PATCH record. */
+npu_status_t npu_program_context_patch_decode(
+    uint64_t command_low,
+    uint64_t command_high,
+    uint8_t *is_patch,
+    uint8_t *target,
+    uint8_t *wrap_log2,
+    uint16_t *stride_bytes,
+    int32_t *position_bias);
+/* Apply decoded patch metadata to the following command.  The patch adds
+ * (position + position_bias) * stride_bytes to either the source-0 or
+ * destination AREF's low 24-bit byte offset.  A negative effective position
+ * is rejected; guards in a reusable graph skip such commands until the
+ * corresponding KV chunk exists. */
+npu_status_t npu_program_context_patch_apply(
+    uint64_t command_low,
+    uint64_t command_high,
+    uint32_t position,
+    uint8_t target,
+    uint8_t wrap_log2,
+    uint16_t stride_bytes,
+    int32_t position_bias,
+    uint64_t *patched_low,
+    uint64_t *patched_high);
+/* Apply the target-2 patch to an INT16 ONLINE_SOFTMAX_PV command.  The
+ * command's encoded length is retained; a zero valid-length field means a
+ * full chunk and a non-zero field carries the runtime tail count. */
+npu_status_t npu_program_context_patch_apply_valid_length(
+    uint64_t command_low,
+    uint64_t command_high,
+    uint32_t valid_tokens,
+    int32_t position_bias,
+    uint64_t *patched_low,
+    uint64_t *patched_high);
+/*
+ * Execute one already-submitted MATRIX_MQR4_GEMM task immediately through
+ * the decoded task slot.  This functional integration path advances the
+ * model clock by the task estimate but does not synthesize per-cycle overlap
+ * counters.  It requires that the selected task be the model's only live
+ * task and have no event dependencies, and acknowledges it before return.
+ */
+npu_status_t npu_model_execute_mqr4_functional(
+    npu_model_t *model,
+    uint16_t command_id,
+    npu_task_result_t *result);
 int npu_model_idle(const npu_model_t *model);
 npu_status_t npu_model_query(npu_model_t *model,
                              uint16_t command_id,
@@ -905,6 +1108,16 @@ npu_status_t npu_matrix_execute(npu_model_t *model,
                                 uint8_t opcode,
                                 const npu_matrix_desc_t *desc,
                                 uint64_t *progress);
+npu_status_t npu_matrix_mqr4_wide_dynamic_execute(
+    npu_model_t *model,
+    const npu_matrix_mqr4_desc_t *desc,
+    npu_matrix_mqr4_trace_t *trace,
+    uint64_t *progress);
+npu_status_t npu_matrix_mqr4_tiled_execute(
+    npu_model_t *model,
+    const npu_matrix_mqr4_desc_t *desc,
+    npu_matrix_mqr4_trace_t *trace,
+    uint64_t *progress);
 npu_status_t npu_vector_execute(npu_model_t *model,
                                 uint8_t opcode,
                                 const npu_vector_desc_t *desc,

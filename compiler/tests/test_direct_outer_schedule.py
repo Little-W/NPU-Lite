@@ -120,16 +120,14 @@ class DirectOuterScheduleTests(unittest.TestCase):
             [operation["planning"]["k"] for operation in operations],
             [384] * 6 + [216] * 6,
         )
-        direct_tasks = [
-            task for task in result.tasks if task.opcode == "DIRECT_GEMM"
-        ]
         self.assertTrue(all(
             task.descriptor["common"]["src0"]["addr"] % 64 == 0
-            for task in direct_tasks
+            for task in result.tasks if task.opcode == "DIRECT_GEMM"
         ))
         self.assertTrue(all(
-            operation["planning"]["physical_pe_count"] == 16
-            and operation["planning"]["base_multiplier_count"] == 256
+            operation["planning"]["physical_pe_count"] == 4
+            and operation["planning"]["base_multiplier_count"] == 64
+            and operation["planning"]["logical_macs_per_cycle"] == 64
             for operation in operations
         ))
 

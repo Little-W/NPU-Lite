@@ -8,6 +8,14 @@
 #ifdef __cplusplus
 #undef _Static_assert
 #endif
+#include "npu_mqr4_contract.h"
+#ifdef __cplusplus
+#define _Static_assert static_assert
+#endif
+#include "npu_cmodel.h"
+#ifdef __cplusplus
+#undef _Static_assert
+#endif
 #include "qwen3_chat_runtime.hpp"
 
 #include <unicode/errorcode.h>
@@ -68,6 +76,25 @@ constexpr std::uint32_t kFloat16 = 9;
 constexpr std::string_view kQuantContractName =
     "npu.quantization.contract.v1";
 constexpr std::size_t kQuantContractColumns = 24U;
+constexpr std::uint32_t kQuantFlagDynamicLinearA8 = 1U << 0U;
+constexpr std::uint32_t kQuantFlagFp32SwiGlu = 1U << 1U;
+constexpr std::uint32_t kQuantFlagLmHeadInt16 = 1U << 2U;
+constexpr std::uint32_t kQuantFlagGroupDynamicLinearA8 = 1U << 3U;
+constexpr std::uint32_t kQuantFlagSingleRoundGroupAccum = 1U << 4U;
+constexpr std::uint32_t kQuantFlagFp32Attention = 1U << 5U;
+constexpr std::uint32_t kQuantFlagFp32BlockOps = 1U << 6U;
+constexpr std::uint32_t kQuantFlagFp32GroupAccum = 1U << 7U;
+constexpr std::uint32_t kQuantFlagMatrixCommonShiftAccum = 1U << 8U;
+constexpr std::uint32_t kQuantFlagDynamicLinearOutput = 1U << 9U;
+constexpr std::uint32_t kQuantKnownFlags = kQuantFlagDynamicLinearA8 |
+    kQuantFlagFp32SwiGlu | kQuantFlagLmHeadInt16 |
+    kQuantFlagGroupDynamicLinearA8 | kQuantFlagSingleRoundGroupAccum |
+    kQuantFlagFp32Attention | kQuantFlagFp32BlockOps |
+    kQuantFlagFp32GroupAccum | kQuantFlagMatrixCommonShiftAccum |
+    kQuantFlagDynamicLinearOutput;
+
+__extension__ typedef __int128 WideInteger;
+__extension__ typedef unsigned __int128 WideUnsigned;
 constexpr std::size_t kTemplateHeaderBytes = 128;
 constexpr std::size_t kAlignment = 64;
 constexpr float kNegativeInfinity = -std::numeric_limits<float>::infinity();
@@ -93,6 +120,40 @@ std::size_t requested_logit_topk() {
     fail("QWEN_CHAT_LOGITS_TOPK must be an integer in 1..32");
   }
   return static_cast<std::size_t>(value);
+}
+
+std::vector<std::uint32_t> requested_teacher_force_ids() {
+  const char *setting = std::getenv("QWEN_CHAT_TEACHER_FORCE_IDS");
+  if (setting == nullptr || setting[0] == '\0') {
+    return {};
+  }
+  constexpr std::size_t kMaximumTokens = 4096U;
+  std::vector<std::uint32_t> result;
+  const char *cursor = setting;
+  while (*cursor != '\0') {
+    if (*cursor < '0' || *cursor > '9') {
+      fail("QWEN_CHAT_TEACHER_FORCE_IDS must be comma-separated unsigned integers");
+    }
+    char *end = nullptr;
+    errno = 0;
+    const unsigned long value = std::strtoul(cursor, &end, 10);
+    if (errno != 0 || end == cursor ||
+        value > std::numeric_limits<std::uint32_t>::max()) {
+      fail("QWEN_CHAT_TEACHER_FORCE_IDS contains an invalid token ID");
+    }
+    result.push_back(static_cast<std::uint32_t>(value));
+    if (result.size() > kMaximumTokens) {
+      fail("QWEN_CHAT_TEACHER_FORCE_IDS exceeds 4096 token IDs");
+    }
+    if (*end == '\0') {
+      break;
+    }
+    if (*end != ',' || end[1] == '\0') {
+      fail("QWEN_CHAT_TEACHER_FORCE_IDS must be comma-separated unsigned integers");
+    }
+    cursor = end + 1;
+  }
+  return result;
 }
 
 void trace_logit_topk(const std::vector<float> &logits, std::size_t index,
@@ -573,6 +634,60 @@ public:
     return quant_contract(layer + 1U, column);
   }
 
+  bool quant_global_flag(std::uint32_t flag) const {
+    return (quant_flags(0U) & flag) != 0U;
+  }
+
+  bool quant_layer_flag(std::size_t layer, std::uint32_t flag) const {
+    if (layer >= config_.layer_count) {
+      fail("NPU quantization layer index is outside the model");
+    }
+    return (quant_flags(layer + 1U) & flag) != 0U;
+  }
+
+  void require_mqr4_artifact_contract() const {
+    const TensorView &contract = tensor(NPU_MQR4_ARTIFACT_NAME, kInt8);
+    if (contract.rank != 1U || contract.shape[0] != NPU_MQR4_ARTIFACT_BYTES ||
+        contract.bytes != NPU_MQR4_ARTIFACT_BYTES) {
+      fail("MQR4 artifact contract has the wrong shape");
+    }
+    const auto word = [&contract](std::size_t index) {
+      return load_scalar<std::uint32_t>(contract.data + index * 4U);
+    };
+    if (word(0U) != NPU_MQR4_ARTIFACT_MAGIC ||
+        word(1U) != NPU_MQR4_ARTIFACT_VERSION ||
+        word(2U) != NPU_MQR4_ARTIFACT_BYTES ||
+        word(3U) != NPU_MQR4_REQUIRED_FLAGS ||
+        word(4U) != NPU_MATRIX_MQR4_GROUP_SIZE ||
+        word(5U) != NPU_REF_L1_BYTES ||
+        word(6U) != NPU_MQR4_SOURCE_IEEE754_BINARY32 ||
+        word(7U) != NPU_MQR4_WEIGHT_DIRECT_W4 ||
+        word(8U) != NPU_MQR4_OUTPUT_DYNAMIC_INT16 ||
+        word(9U) != 128U) {
+      fail("MQR4 artifact contract is incompatible with this CModel");
+    }
+    for (std::size_t index = 10U; index < 16U; ++index) {
+      if (word(index) != 0U) {
+        fail("MQR4 artifact contract reserved words are nonzero");
+      }
+    }
+  }
+
+  float quant_linear_activation_clipping(const std::string &weight_name) const {
+    const std::string clip_name = weight_name + ":clip";
+    if (!has_tensor(clip_name, kFloat32)) return 1.0F;
+    const TensorView &clip = tensor(clip_name, kFloat32);
+    if (clip.rank != 1U || clip.shape[0] != 1U ||
+        clip.bytes != sizeof(float)) {
+      fail("NPU Linear activation clipping tensor has the wrong shape");
+    }
+    const float value = load_scalar<float>(clip.data);
+    if (!std::isfinite(value) || value <= 0.0F || value > 1.0F) {
+      fail("NPU Linear activation clipping ratio is invalid");
+    }
+    return value;
+  }
+
   TemplateView &matrix_template(std::uint32_t rows, std::uint32_t inner,
                                 std::uint32_t columns,
                                 std::uint32_t linear_bits) {
@@ -613,6 +728,20 @@ private:
       fail("NPU quantization contract contains an invalid scale");
     }
     return value;
+  }
+
+  std::uint32_t quant_flags(std::size_t row) const {
+    const float encoded = quant_contract(row, 23U);
+    const float rounded = std::nearbyint(encoded);
+    if (encoded != rounded || rounded < 0.0F ||
+        rounded > static_cast<float>(kQuantKnownFlags)) {
+      fail("NPU quantization profile flags are invalid");
+    }
+    const auto flags = static_cast<std::uint32_t>(rounded);
+    if ((flags & ~kQuantKnownFlags) != 0U) {
+      fail("NPU quantization profile has unknown flags");
+    }
+    return flags;
   }
 
   static std::uint32_t u32(const std::uint8_t *data, std::size_t offset) {
@@ -1336,14 +1465,62 @@ class LinearEngine {
 public:
   using QParams = std::array<std::int32_t, 16>;
 
+  struct Mqr4CycleBreakdown {
+    std::uint64_t program_cycles = 0U;
+    std::uint64_t dma_active_cycles = 0U;
+    std::uint64_t dynamic_a8_active_cycles = 0U;
+    std::uint64_t accum_active_cycles = 0U;
+    std::uint64_t reduce_active_cycles = 0U;
+    std::uint64_t final_active_cycles = 0U;
+    std::uint64_t fp32_mac_active_cycles = 0U;
+    std::uint64_t active_pe_slots = 0U;
+    std::uint64_t available_pe_slots = 0U;
+    std::uint64_t dma_ddr_read_bytes = 0U;
+    std::uint64_t dma_ddr_write_bytes = 0U;
+    std::uint64_t dma_l1_to_l1_bytes = 0U;
+    std::uint64_t dma_weight_bytes = 0U;
+    std::uint64_t dma_profile_bytes = 0U;
+    std::uint64_t dma_activation_bytes = 0U;
+    std::uint64_t dma_wide_bytes = 0U;
+    std::uint64_t dma_shift_bytes = 0U;
+    std::uint64_t dma_output_bytes = 0U;
+    std::uint64_t dma_bias_bytes = 0U;
+    std::uint64_t dma_constant_bytes = 0U;
+    std::uint64_t unique_weight_bytes = 0U;
+    std::uint64_t unique_profile_bytes = 0U;
+  };
+
   LinearEngine(Package &package, const std::string &backend)
       : package_(package), use_npu_(backend != "cpu"),
         use_shared_integer_kernels_(
             backend == "cpu" && package.config().quantized_cpu_reference) {
-    if (use_npu_ && package_.config().awq_cpu_reference) {
+    mqr4_cmodel_ = backend == "cmodel" &&
+        package_.config().quantized_cpu_reference;
+    if (mqr4_cmodel_) {
+      if (package_.config().quant_group_size !=
+              NPU_MATRIX_MQR4_GROUP_SIZE ||
+          !package_.quant_global_flag(kQuantFlagDynamicLinearA8) ||
+          !package_.quant_global_flag(kQuantFlagFp32SwiGlu) ||
+          !package_.quant_global_flag(kQuantFlagLmHeadInt16) ||
+          !package_.quant_global_flag(kQuantFlagSingleRoundGroupAccum) ||
+          !package_.quant_global_flag(kQuantFlagFp32Attention) ||
+          !package_.quant_global_flag(kQuantFlagFp32BlockOps) ||
+          !package_.quant_global_flag(kQuantFlagDynamicLinearOutput) ||
+          package_.quant_global_flag(kQuantFlagGroupDynamicLinearA8) ||
+          package_.quant_global_flag(kQuantFlagFp32GroupAccum) ||
+          !package_.quant_global_flag(kQuantFlagMatrixCommonShiftAccum)) {
+        fail("the CModel MQR4 backend requires the v20 token-dynamic contract");
+      }
+      package_.require_mqr4_artifact_contract();
+      // MQR4 owns only Linear.  Leave RoPE, normalization, attention,
+      // residual and SwiGLU on the synchronized FP32 block implementation.
+      use_npu_ = false;
+    }
+    if (use_npu_ && package_.config().awq_cpu_reference && !mqr4_cmodel_) {
       fail("the AWQ CPU reference package has no complete NPU command graph; use the AWQ composition for staged Matrix validation");
     }
-    if (backend == "cmodel" || use_shared_integer_kernels_) {
+    if ((backend == "cmodel" && !mqr4_cmodel_) ||
+        use_shared_integer_kernels_) {
 #ifdef QWEN3_CMODEL_PLATFORM
       if (tvm_npu_test_platform_init() != 0) {
         fail("cannot initialize the shared integer CModel platform");
@@ -1354,7 +1531,7 @@ public:
 #endif
     } else if (backend == "rtl_sim") {
       rtl_platform_ = std::make_unique<RtlSimPlatform>();
-    } else if (backend != "cpu") {
+    } else if (backend != "cpu" && !mqr4_cmodel_) {
       fail("unknown linear execution backend: " + backend);
     }
   }
@@ -1368,7 +1545,16 @@ public:
   }
 
   std::uint64_t rtl_cycles() const {
+    if (mqr4_cmodel_) return mqr4_estimated_cycles_;
     return rtl_platform_ == nullptr ? 0U : rtl_platform_->cycles();
+  }
+
+  Mqr4CycleBreakdown mqr4_cycle_breakdown() const {
+    Mqr4CycleBreakdown result = mqr4_cycle_breakdown_;
+    result.program_cycles = mqr4_estimated_cycles_;
+    result.unique_weight_bytes = mqr4_unique_weight_bytes_;
+    result.unique_profile_bytes = mqr4_unique_profile_bytes_;
+    return result;
   }
 
   std::uint64_t rtl_eval_nanoseconds() const {
@@ -1377,14 +1563,19 @@ public:
   }
 
   const char *profile_backend_name() const {
+    if (mqr4_cmodel_)
+      return "cmodel_mqr4_compact_v3_complete_dma_prefetch";
     if (use_shared_integer_kernels_) return "quant_cpu";
     if (!use_npu_) return "cpu";
     return rtl_platform_ == nullptr ? "cmodel" : "rtl_sim";
   }
 
   bool quantized_cpu_reference() const {
-    return !use_npu_ && package_.config().quantized_cpu_reference;
+    return (!use_npu_ || mqr4_cmodel_) &&
+        package_.config().quantized_cpu_reference;
   }
+
+  bool mqr4_cmodel() const { return mqr4_cmodel_; }
 
   void quantize_static(std::vector<float> &values, float scale,
                        int bits) const {
@@ -1558,10 +1749,14 @@ public:
     const std::size_t group_count = (inner + group_size - 1U) / group_size;
     const bool legacy_scale = package_.config().quant_group_size == 0U;
     if (package_.config().awq_cpu_reference) {
-      if (use_npu_) {
+      if (use_npu_ && !mqr4_cmodel_) {
         fail("the AWQ CPU reference package cannot execute on an NPU backend");
       }
-      std::vector<float> result = package_.config().quantized_cpu_reference
+      std::vector<float> result = mqr4_cmodel_
+          ? execute_mqr4_awq(
+                weight_name, weight, scale, source, rows,
+                group_size, group_count, bits)
+          : package_.config().quantized_cpu_reference
           ? execute_quantized_awq(
                 weight_name, weight, scale, source, rows,
                 group_size, group_count, bits)
@@ -2019,7 +2214,7 @@ public:
                          std::size_t visible, std::size_t value_stride,
                          std::size_t value_offset, std::size_t width,
                          float probability_scale, float value_scale,
-                         float output_scale) const {
+                         float output_scale, int output_bits = 8) const {
     if (!use_shared_integer_kernels_ || destination == nullptr ||
         visible > probabilities.size() || value_stride < width ||
         (visible != 0U &&
@@ -2027,7 +2222,8 @@ public:
              value_cache.size()) ||
         !std::isfinite(probability_scale) || probability_scale <= 0.0F ||
         !std::isfinite(value_scale) || value_scale <= 0.0F ||
-        !std::isfinite(output_scale) || output_scale <= 0.0F) {
+        !std::isfinite(output_scale) || output_scale <= 0.0F ||
+        (output_bits != 8 && output_bits != 16)) {
       fail("static quantized PV dimensions or scales are invalid");
     }
     const auto fixed = q31_general(
@@ -2044,8 +2240,10 @@ public:
             accumulator,
             static_cast<std::int64_t>(probability_code) * value_code);
       }
+      const std::int32_t lower = output_bits == 8 ? -128 : -32768;
+      const std::int32_t upper = output_bits == 8 ? 127 : 32767;
       const std::int32_t code = std::max(
-          -128, std::min(127, multiply_quantized(
+          lower, std::min(upper, multiply_quantized(
               static_cast<std::int32_t>(accumulator), fixed.first,
               fixed.second)));
       destination[item] = static_cast<float>(code) * output_scale;
@@ -2283,6 +2481,36 @@ private:
                     : static_cast<std::int64_t>(rounded);
   }
 
+  static std::int64_t round_shift_nearest_even_wide(WideInteger value,
+                                                     int shift) {
+    if (shift <= 0 || shift > 63) {
+      fail("wide fixed-point rounding shift is outside contract");
+    }
+    const bool negative = value < 0;
+    const WideUnsigned magnitude = negative
+        ? static_cast<WideUnsigned>(-(value + 1)) + 1U
+        : static_cast<WideUnsigned>(value);
+    const WideUnsigned quotient = magnitude >> shift;
+    const WideUnsigned mask = (static_cast<WideUnsigned>(1U) << shift) - 1U;
+    const WideUnsigned remainder = magnitude & mask;
+    const WideUnsigned halfway = static_cast<WideUnsigned>(1U) << (shift - 1);
+    const WideUnsigned rounded = quotient + static_cast<WideUnsigned>(
+        remainder > halfway ||
+        (remainder == halfway && (quotient & 1U) != 0U));
+    const WideUnsigned positive_limit =
+        static_cast<WideUnsigned>(std::numeric_limits<std::int64_t>::max());
+    const WideUnsigned negative_limit = positive_limit + 1U;
+    if ((!negative && rounded > positive_limit) ||
+        (negative && rounded > negative_limit)) {
+      fail("single-round group accumulator exceeds INT64 output range");
+    }
+    if (negative && rounded == negative_limit) {
+      return std::numeric_limits<std::int64_t>::min();
+    }
+    const auto signed_rounded = static_cast<std::int64_t>(rounded);
+    return negative ? -signed_rounded : signed_rounded;
+  }
+
   static std::pair<std::int32_t, int> matrix_fixed_point(double value) {
     if (!std::isfinite(value) || value <= 0.0) {
       fail("invalid Matrix requantization multiplier");
@@ -2302,10 +2530,31 @@ private:
     return {static_cast<std::int32_t>(multiplier), shift};
   }
 
-  std::pair<float, float> quantized_linear_scales(
+  struct QuantizedLinearContract {
+    float input_scale;
+    float output_scale;
+    float activation_clipping_ratio;
+    bool dynamic_activation_scale;
+    bool group_dynamic_activation_scale;
+    bool single_round_group_accumulation;
+    bool fp32_group_accumulation;
+    bool matrix_common_shift_accumulation;
+    bool dynamic_output_scale;
+  };
+
+  QuantizedLinearContract quantized_linear_contract(
       const std::string &weight_name) const {
     if (weight_name.rfind("lm_head.", 0U) == 0U) {
-      return {package_.quant_global(2U), package_.quant_global(3U)};
+      return {
+          package_.quant_global(2U), package_.quant_global(3U),
+          package_.quant_linear_activation_clipping(weight_name),
+          package_.quant_global_flag(kQuantFlagDynamicLinearA8),
+          package_.quant_global_flag(kQuantFlagGroupDynamicLinearA8),
+          package_.quant_global_flag(kQuantFlagSingleRoundGroupAccum),
+          package_.quant_global_flag(kQuantFlagFp32GroupAccum),
+          package_.quant_global_flag(kQuantFlagMatrixCommonShiftAccum),
+          package_.quant_global_flag(kQuantFlagDynamicLinearOutput),
+      };
     }
     if (weight_name.rfind("model.layers.", 0U) != 0U) {
       fail("NPU quantized CPU reference encountered an unsupported Linear");
@@ -2334,8 +2583,18 @@ private:
     } else {
       fail("NPU quantized CPU reference encountered an unknown projection");
     }
-    return {package_.quant_layer(layer, input_column),
-            package_.quant_layer(layer, output_column)};
+    return {
+        package_.quant_layer(layer, input_column),
+        package_.quant_layer(layer, output_column),
+        package_.quant_linear_activation_clipping(weight_name),
+        package_.quant_layer_flag(layer, kQuantFlagDynamicLinearA8),
+        package_.quant_layer_flag(
+            layer, kQuantFlagGroupDynamicLinearA8),
+        package_.quant_layer_flag(layer, kQuantFlagSingleRoundGroupAccum),
+        package_.quant_layer_flag(layer, kQuantFlagFp32GroupAccum),
+        package_.quant_layer_flag(layer, kQuantFlagMatrixCommonShiftAccum),
+        package_.quant_layer_flag(layer, kQuantFlagDynamicLinearOutput),
+    };
   }
 
   std::vector<float> execute_quantized_awq(
@@ -2352,19 +2611,68 @@ private:
         scale.shape[0] != group_count || scale.shape[1] != columns) {
       fail("NPU quantized AWQ Linear dimensions do not match");
     }
-    const auto [input_scale, output_scale] =
-        quantized_linear_scales(weight_name);
+    const QuantizedLinearContract contract =
+        quantized_linear_contract(weight_name);
+    const float input_scale = contract.input_scale;
+    const float output_scale = contract.output_scale;
     std::vector<std::int8_t> activation(source.size());
-    for (std::size_t index = 0; index < source.size(); ++index) {
-      activation[index] = static_cast<std::int8_t>(std::max(
-          -128.0, std::min(127.0,
-              std::nearbyint(static_cast<double>(source[index]) /
-                             input_scale))));
+    if (contract.dynamic_activation_scale &&
+        contract.group_dynamic_activation_scale) {
+      fail("Linear activation scale modes are mutually exclusive");
+    }
+    const std::size_t activation_scale_groups =
+        contract.group_dynamic_activation_scale ? group_count : 1U;
+    std::vector<double> activation_scales(
+        rows * activation_scale_groups, input_scale);
+    for (std::size_t row = 0; row < rows; ++row) {
+      if (contract.dynamic_activation_scale) {
+        double maximum = 0.0;
+        for (std::size_t item = 0; item < inner; ++item) {
+          maximum = std::max(
+              maximum,
+              std::fabs(static_cast<double>(source[row * inner + item])));
+        }
+        activation_scales[row * activation_scale_groups] = std::max(
+            maximum * contract.activation_clipping_ratio / 127.0,
+            std::ldexp(1.0, -24));
+      }
+      if (contract.group_dynamic_activation_scale) {
+        for (std::size_t group = 0; group < group_count; ++group) {
+          const std::size_t first = group * group_size;
+          const std::size_t stop = std::min(inner, first + group_size);
+          double maximum = 0.0;
+          for (std::size_t item = first; item < stop; ++item) {
+            maximum = std::max(
+                maximum,
+                std::fabs(static_cast<double>(source[row * inner + item])));
+          }
+          activation_scales[row * activation_scale_groups + group] =
+              std::max(maximum * contract.activation_clipping_ratio / 127.0,
+                       std::ldexp(1.0, -24));
+        }
+      }
+      for (std::size_t item = 0; item < inner; ++item) {
+        const std::size_t group = item / group_size;
+        const double activation_scale = activation_scales[
+            row * activation_scale_groups +
+            (contract.group_dynamic_activation_scale ? group : 0U)];
+        activation[row * inner + item] = static_cast<std::int8_t>(std::max(
+            -128.0, std::min(127.0,
+                std::nearbyint(
+                    static_cast<double>(source[row * inner + item]) /
+                    activation_scale))));
+      }
     }
     const CpuWeight &codes = cpu_weight(weight_name, weight, bits);
     const auto *weight_scales = reinterpret_cast<const float *>(scale.data);
     const auto *zero_points = reinterpret_cast<const std::int8_t *>(zero.data);
     std::vector<float> result(rows * columns);
+    std::vector<WideInteger> dynamic_output_accumulators;
+    std::vector<int> dynamic_output_shifts;
+    if (contract.dynamic_output_scale) {
+      dynamic_output_accumulators.resize(result.size());
+      dynamic_output_shifts.resize(result.size());
+    }
 #ifdef _OPENMP
 #pragma omp parallel for schedule(static)
 #endif
@@ -2375,12 +2683,73 @@ private:
       const std::size_t row = output / columns;
       const std::size_t column = output % columns;
       std::int64_t prior = 0;
+      double fp32_prior = 0.0;
+      double bias_value = 0.0;
       const std::string bias_name =
           weight_name.substr(0, weight_name.size() - 6U) + "bias";
       if (package_.has_tensor(bias_name, kFloat16)) {
         const TensorView &bias = package_.tensor(bias_name, kFloat16);
-        prior = static_cast<std::int64_t>(std::nearbyint(
-            float16_to_float(bias.data + column * 2U) / output_scale));
+        bias_value = float16_to_float(bias.data + column * 2U);
+        if (contract.fp32_group_accumulation) {
+          fp32_prior = bias_value;
+        } else if (!contract.dynamic_output_scale) {
+          prior = static_cast<std::int64_t>(std::nearbyint(
+              bias_value / output_scale));
+        }
+      }
+      std::vector<std::pair<std::int32_t, int>> fixed_points;
+      int common_shift = 0;
+      WideInteger wide_accumulator = 0;
+      if (contract.single_round_group_accumulation &&
+          contract.fp32_group_accumulation) {
+        fail("Linear group accumulation modes are mutually exclusive");
+      }
+      if (contract.matrix_common_shift_accumulation &&
+          !contract.single_round_group_accumulation) {
+        fail("Matrix common-shift accumulation requires single-round mode");
+      }
+      if (contract.dynamic_output_scale &&
+          (!contract.single_round_group_accumulation ||
+           contract.fp32_group_accumulation)) {
+        fail("Dynamic Matrix output requires integer single-round mode");
+      }
+      if (contract.single_round_group_accumulation) {
+        fixed_points.reserve(group_count);
+        for (std::size_t group = 0; group < group_count; ++group) {
+          const auto fixed = matrix_fixed_point(
+              activation_scales[
+                  row * activation_scale_groups +
+                  (contract.group_dynamic_activation_scale ? group : 0U)] *
+              weight_scales[group * columns + column] /
+              (contract.dynamic_output_scale ? 1.0 : output_scale));
+          common_shift = std::max(common_shift, fixed.second);
+          fixed_points.push_back(fixed);
+        }
+        if (contract.matrix_common_shift_accumulation) {
+          common_shift = std::numeric_limits<int>::max();
+          for (const auto &fixed : fixed_points) {
+            common_shift = std::min(common_shift, fixed.second);
+          }
+          for (std::size_t group = 0; group < group_count; ++group) {
+            const double real_multiplier =
+                activation_scales[
+                    row * activation_scale_groups +
+                    (contract.group_dynamic_activation_scale ? group : 0U)] *
+                weight_scales[group * columns + column] /
+                (contract.dynamic_output_scale ? 1.0 : output_scale);
+            const double rounded =
+                std::nearbyint(std::ldexp(real_multiplier, common_shift));
+            if (!std::isfinite(rounded) || rounded < 1.0 ||
+                rounded > static_cast<double>(
+                    std::numeric_limits<std::int32_t>::max())) {
+              fail("Matrix common-shift multiplier is outside signed31");
+            }
+            fixed_points[group] = {
+                static_cast<std::int32_t>(rounded), common_shift};
+          }
+        }
+        wide_accumulator = static_cast<WideInteger>(prior) *
+            (static_cast<WideInteger>(1U) << common_shift);
       }
       for (std::size_t group = 0; group < group_count; ++group) {
         const std::size_t first = group * group_size;
@@ -2394,20 +2763,1028 @@ private:
               (static_cast<std::int32_t>(codes.values[column * inner + item]) -
                zero_point);
         }
-        const auto fixed = matrix_fixed_point(
-            static_cast<double>(input_scale) *
-            weight_scales[group * columns + column] / output_scale);
-        const std::int64_t scaled = round_shift_nearest_even(
-            static_cast<std::int64_t>(accumulator) * fixed.first,
-            fixed.second);
-        prior = std::max<std::int64_t>(
-            std::numeric_limits<std::int32_t>::min(),
-            std::min<std::int64_t>(
-                std::numeric_limits<std::int32_t>::max(), prior + scaled));
+        if (contract.fp32_group_accumulation) {
+          const double activation_scale = activation_scales[
+              row * activation_scale_groups +
+              (contract.group_dynamic_activation_scale ? group : 0U)];
+          fp32_prior += static_cast<double>(accumulator) * activation_scale *
+              weight_scales[group * columns + column];
+          continue;
+        }
+        const auto fixed = contract.single_round_group_accumulation
+            ? fixed_points[group]
+            : matrix_fixed_point(
+                  activation_scales[
+                      row * activation_scale_groups +
+                      (contract.group_dynamic_activation_scale ? group : 0U)] *
+                  weight_scales[group * columns + column] /
+                  (contract.dynamic_output_scale ? 1.0 : output_scale));
+        if (contract.single_round_group_accumulation) {
+          const WideInteger product = static_cast<WideInteger>(accumulator) *
+              static_cast<WideInteger>(fixed.first);
+          if (contract.matrix_common_shift_accumulation) {
+            wide_accumulator += product;
+          } else {
+            const int alignment_shift = common_shift - fixed.second;
+            wide_accumulator += product *
+                (static_cast<WideInteger>(1U) << alignment_shift);
+          }
+        } else {
+          const std::int64_t scaled = round_shift_nearest_even(
+              static_cast<std::int64_t>(accumulator) * fixed.first,
+              fixed.second);
+          prior = std::max<std::int64_t>(
+              std::numeric_limits<std::int32_t>::min(),
+              std::min<std::int64_t>(
+                  std::numeric_limits<std::int32_t>::max(), prior + scaled));
+        }
+      }
+      if (contract.single_round_group_accumulation) {
+        if (contract.dynamic_output_scale) {
+          dynamic_output_accumulators[output] = wide_accumulator;
+          dynamic_output_shifts[output] = common_shift;
+          continue;
+        }
+        prior = round_shift_nearest_even_wide(wide_accumulator, common_shift);
+      }
+      if (contract.fp32_group_accumulation) {
+        result[output] = static_cast<float>(fp32_prior);
+        continue;
       }
       const std::int64_t code = std::max<std::int64_t>(
           -32768, std::min<std::int64_t>(32767, prior));
       result[output] = static_cast<float>(code * output_scale);
+    }
+    if (contract.dynamic_output_scale) {
+      for (std::size_t row = 0; row < rows; ++row) {
+        int row_shift = 0;
+        for (std::size_t column = 0; column < columns; ++column) {
+          row_shift = std::max(
+              row_shift, dynamic_output_shifts[row * columns + column]);
+        }
+        WideUnsigned maximum = 0;
+        for (std::size_t column = 0; column < columns; ++column) {
+          const std::size_t output = row * columns + column;
+          const WideInteger aligned = dynamic_output_accumulators[output] *
+              (static_cast<WideInteger>(1U) <<
+               (row_shift - dynamic_output_shifts[output]));
+          const WideUnsigned magnitude = aligned < 0
+              ? static_cast<WideUnsigned>(-(aligned + 1)) + 1U
+              : static_cast<WideUnsigned>(aligned);
+          maximum = std::max(maximum, magnitude);
+          dynamic_output_accumulators[output] = aligned;
+        }
+        int output_shift = 1;
+        while (output_shift < 63 &&
+               maximum >
+                   (static_cast<WideUnsigned>(32767U) << output_shift)) {
+          ++output_shift;
+        }
+        if (output_shift == 63 &&
+            maximum > (static_cast<WideUnsigned>(32767U) << output_shift)) {
+          fail("Dynamic Matrix output exceeds INT16 normalization range");
+        }
+        const float dynamic_scale = static_cast<float>(
+            std::ldexp(1.0, output_shift - row_shift));
+        for (std::size_t column = 0; column < columns; ++column) {
+          const std::size_t output = row * columns + column;
+          const std::int64_t rounded = round_shift_nearest_even_wide(
+              dynamic_output_accumulators[output], output_shift);
+          const std::int64_t code = std::max<std::int64_t>(
+              -32768, std::min<std::int64_t>(32767, rounded));
+          volatile float scaled = static_cast<float>(code) * dynamic_scale;
+          float bias_value = 0.0F;
+          const std::string bias_name =
+              weight_name.substr(0, weight_name.size() - 6U) + "bias";
+          if (package_.has_tensor(bias_name, kFloat16)) {
+            const TensorView &bias = package_.tensor(bias_name, kFloat16);
+            bias_value = float16_to_float(bias.data + column * 2U);
+          }
+          result[output] = scaled + bias_value;
+        }
+      }
+    }
+    return result;
+  }
+
+  struct Mqr4Artifact {
+    std::vector<std::uint8_t> ddr;
+    std::size_t bias_offset = 0U;
+    std::size_t bias_bytes = 0U;
+    std::size_t ones_offset = 0U;
+    std::size_t source_offset = 0U;
+    std::size_t weight_offset = 0U;
+    std::size_t weight_bytes = 0U;
+    std::size_t profile_bytes = 0U;
+    std::size_t descriptor_offset = 0U;
+    std::size_t columns = 0U;
+    std::size_t inner = 0U;
+    std::size_t groups = 0U;
+    std::size_t tiles = 0U;
+    bool bias_enabled = false;
+    bool epilogue_constants_loaded = false;
+    std::vector<std::size_t> tile_payload_offsets;
+    std::vector<std::size_t> profile_tile_offsets;
+    std::vector<std::size_t> profile_tile_bytes;
+    std::vector<std::uint8_t> l1;
+    npu_model_t model{};
+    bool model_initialized = false;
+  };
+
+  static constexpr std::size_t kMqr4SourceL1 = 0x1000U;
+  static constexpr std::size_t kMqr4CodesL1 = 0x6000U;
+  static constexpr std::size_t kMqr4WeightL1 = 0x8000U;
+  static constexpr std::size_t kMqr4StateL1 = 0x14000U;
+  static constexpr std::size_t kMqr4SummaryL1 = 0x14100U;
+  static constexpr std::size_t kMqr4WeightL1Alt = 0x20000U;
+  static constexpr std::size_t kMqr4WideL1 = 0x60000U;
+  static constexpr std::size_t kMqr4ShiftL1 = 0x74000U;
+  static constexpr std::size_t kMqr4OutputL1 = 0x76000U;
+  static constexpr std::size_t kMqr4OutputScaleL1 = 0x76100U;
+  static constexpr std::size_t kMqr4WidenedL1 = 0x76200U;
+  static constexpr std::size_t kMqr4OnesL1 = 0x76300U;
+  static constexpr std::size_t kMqr4ZerosL1 = 0x76340U;
+  static constexpr std::size_t kMqr4Fp32OutputL1 = 0x76400U;
+  static constexpr std::size_t kMqr4OutputL1Alt = 0x76500U;
+  static constexpr std::size_t kMqr4WidenedL1Alt = 0x76600U;
+  static constexpr std::size_t kMqr4Fp32OutputL1Alt = 0x76800U;
+
+  static std::size_t align64(std::size_t value) {
+    if (value > std::numeric_limits<std::size_t>::max() - 63U) {
+      fail("MQR4 artifact size overflows");
+    }
+    return (value + 63U) & ~std::size_t{63U};
+  }
+
+  Mqr4Artifact build_mqr4_artifact(
+      const std::string &weight_name, const TensorView &weight,
+      const TensorView &scale, std::size_t group_count) {
+    const TensorView &zero = package_.tensor(weight_name + ":zero", kInt8);
+    const std::size_t columns = weight.shape[0];
+    const std::size_t inner = weight.shape[1];
+    const std::size_t tiles = (columns + 15U) / 16U;
+    Mqr4Artifact artifact;
+    artifact.columns = columns;
+    artifact.inner = inner;
+    artifact.groups = group_count;
+    artifact.tiles = tiles;
+    artifact.bias_bytes = columns * sizeof(float);
+    artifact.bias_offset = 0U;
+    artifact.ones_offset = align64(artifact.bias_bytes);
+    artifact.source_offset = align64(artifact.ones_offset + 128U);
+    artifact.weight_bytes = group_count * tiles * 1024U;
+    artifact.weight_offset = align64(
+        artifact.source_offset + inner * sizeof(float));
+    std::size_t tile_payload_bytes = 0U;
+    artifact.profile_bytes = 0U;
+    for (std::size_t tile = 0U; tile < tiles; ++tile) {
+      const std::size_t tile_columns = std::min<std::size_t>(
+          16U, columns - tile * 16U);
+      artifact.tile_payload_offsets.push_back(tile_payload_bytes);
+      artifact.profile_tile_offsets.push_back(
+          tile_payload_bytes + group_count * 1024U);
+      artifact.profile_tile_bytes.push_back(
+          NPU_MATRIX_MQR4_HEADER_BYTES +
+          group_count * tile_columns * NPU_MATRIX_MQR4_COMPACT_ENTRY_BYTES);
+      tile_payload_bytes = align64(
+          tile_payload_bytes + group_count * 1024U +
+              artifact.profile_tile_bytes.back());
+      artifact.profile_bytes += artifact.profile_tile_bytes.back();
+    }
+    const std::string suffix = ".weight";
+    std::string bias_name;
+    if (weight_name.size() >= suffix.size() &&
+        weight_name.compare(weight_name.size() - suffix.size(),
+                            suffix.size(), suffix) == 0) {
+      bias_name = weight_name.substr(0U, weight_name.size() - suffix.size()) +
+          ".bias";
+    }
+    artifact.bias_enabled = !bias_name.empty() &&
+        package_.has_tensor(bias_name, kFloat16);
+    artifact.descriptor_offset = align64(
+        artifact.weight_offset + tile_payload_bytes);
+    const std::size_t descriptor_count = 2U + 2U * tiles;
+    artifact.ddr.assign(
+        artifact.descriptor_offset +
+            descriptor_count * NPU_DRV_MQR4_DESC_BYTES,
+        0U);
+    const std::uint32_t one_bits = UINT32_C(0x3f800000);
+    for (std::size_t lane = 0U; lane < 16U; ++lane) {
+      std::memcpy(artifact.ddr.data() + artifact.ones_offset + lane * 4U,
+                  &one_bits, sizeof(one_bits));
+    }
+
+    const auto put_u32 = [&artifact](std::size_t offset, std::uint32_t value) {
+      std::memcpy(artifact.ddr.data() + offset, &value, sizeof(value));
+    };
+    const float clipping =
+        quantized_linear_contract(weight_name).activation_clipping_ratio;
+    std::uint32_t clipping_bits = 0U;
+    std::memcpy(&clipping_bits, &clipping, sizeof(clipping_bits));
+    for (std::size_t tile = 0U; tile < tiles; ++tile) {
+      const std::size_t base = tile * 16U;
+      const std::size_t tile_columns =
+          std::min<std::size_t>(16U, columns - base);
+      const std::size_t profile = artifact.weight_offset +
+          artifact.profile_tile_offsets[tile];
+      std::vector<std::pair<std::int32_t, int>> tile_fixed(
+          group_count * tile_columns);
+      int base_shift = 64;
+      int maximum_shift = 0;
+      for (std::size_t group = 0U; group < group_count; ++group) {
+        for (std::size_t local_column = 0U;
+             local_column < tile_columns; ++local_column) {
+          const std::size_t column = base + local_column;
+          const float weight_scale = load_scalar<float>(
+              scale.data + (group * columns + column) * sizeof(float));
+          const auto fixed = matrix_fixed_point(weight_scale);
+          if ((static_cast<std::uint32_t>(fixed.first) &
+               UINT32_C(0x4000007f)) != UINT32_C(0x40000000)) {
+            fail("MQR4 compact profile requires normalized M24 scale");
+          }
+          tile_fixed[group * tile_columns + local_column] = fixed;
+          base_shift = std::min(base_shift, fixed.second);
+          maximum_shift = std::max(maximum_shift, fixed.second);
+        }
+      }
+      if (maximum_shift - base_shift > 15) {
+        fail("MQR4 compact profile shift span exceeds four bits");
+      }
+      put_u32(profile, NPU_MATRIX_MQR4_MAGIC);
+      put_u32(profile + 4U, NPU_MATRIX_MQR4_COMPACT_PROFILE_VERSION);
+      put_u32(profile + 8U, NPU_MATRIX_MQR4_GROUP_SIZE);
+      put_u32(profile + 12U, static_cast<std::uint32_t>(group_count));
+      put_u32(profile + 16U, static_cast<std::uint32_t>(columns));
+      put_u32(profile + 20U, static_cast<std::uint32_t>(base_shift));
+      put_u32(profile + 28U, NPU_MATRIX_MQR4_COMPACT_ENTRY_BYTES);
+      for (std::size_t group = 0U; group < group_count; ++group) {
+        for (std::size_t local_column = 0U;
+             local_column < tile_columns; ++local_column) {
+          const std::size_t column = base + local_column;
+          const std::size_t entry = profile + NPU_MATRIX_MQR4_HEADER_BYTES +
+              (group * tile_columns + local_column) *
+                  NPU_MATRIX_MQR4_COMPACT_ENTRY_BYTES;
+          const auto fixed =
+              tile_fixed[group * tile_columns + local_column];
+          const std::uint32_t packed =
+              ((static_cast<std::uint32_t>(fixed.first) >> 7U) &
+               UINT32_C(0x007fffff)) |
+              ((static_cast<std::uint32_t>(
+                    zero.data[group * columns + column]) & 0x0fU) << 24U) |
+              (static_cast<std::uint32_t>(fixed.second - base_shift) << 28U);
+          put_u32(entry, packed);
+        }
+        for (std::size_t local_inner = 0U;
+             local_inner < NPU_MATRIX_MQR4_GROUP_SIZE; ++local_inner) {
+          const std::size_t global_inner =
+              group * NPU_MATRIX_MQR4_GROUP_SIZE + local_inner;
+          for (std::size_t local_column = 0U;
+               local_column < tile_columns; ++local_column) {
+            const std::size_t column = base + local_column;
+            const std::size_t offset = artifact.weight_offset +
+                artifact.tile_payload_offsets[tile] + group * 1024U +
+                (local_inner / 8U) * 64U + (local_inner % 8U) * 8U +
+                local_column / 2U;
+            const std::uint8_t nibble = static_cast<std::uint8_t>(
+                packed_value(weight, global_inner, column, 4U)) & 0x0FU;
+            if ((local_column & 1U) == 0U) {
+              artifact.ddr[offset] = static_cast<std::uint8_t>(
+                  (artifact.ddr[offset] & 0xF0U) | nibble);
+            } else {
+              artifact.ddr[offset] = static_cast<std::uint8_t>(
+                  (artifact.ddr[offset] & 0x0FU) | (nibble << 4U));
+            }
+          }
+        }
+      }
+    }
+    if (artifact.bias_enabled) {
+      const TensorView &bias = package_.tensor(bias_name, kFloat16);
+      if (bias.rank != 1U || bias.shape[0] != columns ||
+          bias.bytes != columns * 2U) {
+        fail("MQR4 bias tensor has the wrong shape");
+      }
+      for (std::size_t column = 0U; column < columns; ++column) {
+        const float value = float16_to_float(bias.data + column * 2U);
+        std::memcpy(artifact.ddr.data() + artifact.bias_offset + column * 4U,
+                    &value, sizeof(value));
+      }
+    }
+
+    npu_drv_dynamic_a8_desc_fields_t dynamic_fields{};
+    dynamic_fields.source_addr = kMqr4SourceL1;
+    dynamic_fields.state_addr = kMqr4StateL1;
+    dynamic_fields.destination_addr = kMqr4CodesL1;
+    dynamic_fields.length = static_cast<std::uint32_t>(inner);
+    dynamic_fields.source_dtype = NPU_DRV_DTYPE_INT32;
+    npu_drv_dynamic_a8_descriptor_t dynamic_descriptor{};
+    if (npu_drv_dynamic_a8_descriptor_encode(
+            &dynamic_fields, &dynamic_descriptor) != NPU_DRV_OK)
+      fail("cannot encode MQR4 v2 DYNAMIC_A8 for " + weight_name);
+    std::memcpy(artifact.ddr.data() + artifact.descriptor_offset,
+                dynamic_descriptor.bytes, sizeof(dynamic_descriptor.bytes));
+
+    const auto encode_phase = [&](std::size_t descriptor_index,
+                                  std::size_t tile, std::uint32_t phase,
+                                  bool first, bool last) {
+      const std::size_t base = tile * 16U;
+      const std::size_t tile_columns =
+          std::min<std::size_t>(16U, columns - base);
+      const std::size_t weight_l1 = (tile & 1U) == 0U
+          ? kMqr4WeightL1 : kMqr4WeightL1Alt;
+      const std::size_t profile_l1 =
+          weight_l1 + group_count * 1024U;
+      npu_drv_mqr4_desc_fields_t fields{};
+      fields.descriptor_version = NPU_DRV_MQR4_DESC_VERSION_COMPACT_WIDE;
+      fields.first_tile = first;
+      fields.last_tile = last;
+      fields.source_addr = kMqr4SourceL1;
+      fields.weights_addr = weight_l1;
+      fields.profile_addr = profile_l1;
+      fields.output_addr = static_cast<std::uint32_t>(
+          (tile & 1U) == 0U ? kMqr4OutputL1 : kMqr4OutputL1Alt);
+      fields.activation_codes_addr = kMqr4CodesL1;
+      fields.wide_accumulators_addr = static_cast<std::uint32_t>(
+          kMqr4WideL1 + base * NPU_DRV_MQR4_COMPACT_WIDE_BYTES);
+      fields.common_shifts_addr = static_cast<std::uint32_t>(
+          kMqr4ShiftL1 + base);
+      fields.output_scale_addr = kMqr4OutputScaleL1;
+      fields.source_bytes = inner * sizeof(float);
+      fields.weights_bytes = group_count * 1024U;
+      fields.profile_bytes = artifact.profile_tile_bytes[tile];
+      fields.output_bytes = 64U;
+      fields.activation_codes_bytes = inner;
+      fields.wide_accumulators_bytes =
+          tile_columns * NPU_DRV_MQR4_COMPACT_WIDE_BYTES;
+      fields.common_shifts_bytes = static_cast<std::uint32_t>(tile_columns);
+      fields.output_scale_bytes = sizeof(float);
+      fields.n = static_cast<std::uint32_t>(columns);
+      fields.k = static_cast<std::uint32_t>(inner);
+      fields.tile_column_base = static_cast<std::uint32_t>(base);
+      fields.tile_columns = static_cast<std::uint32_t>(tile_columns);
+      fields.phase = phase;
+      fields.state_addr = kMqr4StateL1;
+      fields.state_bytes = NPU_DRV_MQR4_STATE_BYTES;
+      fields.summary_addr = kMqr4SummaryL1;
+      fields.summary_bytes = static_cast<std::uint32_t>(
+          tiles * NPU_DRV_MQR4_SUMMARY_BYTES);
+      fields.summary_stride = NPU_DRV_MQR4_SUMMARY_BYTES;
+      fields.total_tiles = static_cast<std::uint32_t>(tiles);
+      npu_drv_mqr4_descriptor_t descriptor{};
+      if (npu_drv_mqr4_descriptor_encode(&fields, &descriptor) != NPU_DRV_OK)
+        fail("cannot encode staged MQR4 v2 descriptor for " + weight_name);
+      std::memcpy(artifact.ddr.data() + artifact.descriptor_offset +
+                      descriptor_index * NPU_DRV_MQR4_DESC_BYTES,
+                  descriptor.bytes, sizeof(descriptor.bytes));
+    };
+    for (std::size_t tile = 0U; tile < tiles; ++tile)
+      encode_phase(1U + tile, tile, NPU_DRV_MQR4_PHASE_ACCUM,
+                   tile == 0U, tile + 1U == tiles);
+    encode_phase(1U + tiles, 0U, NPU_DRV_MQR4_PHASE_REDUCE, true, true);
+    for (std::size_t tile = 0U; tile < tiles; ++tile)
+      encode_phase(2U + tiles + tile, tile, NPU_DRV_MQR4_PHASE_FINAL,
+                   tile == 0U, tile + 1U == tiles);
+    return artifact;
+  }
+
+  std::vector<float> execute_mqr4_awq(
+      const std::string &weight_name, const TensorView &weight,
+      const TensorView &scale, const std::vector<float> &source,
+      std::size_t rows, std::size_t group_size,
+      std::size_t group_count, std::size_t bits) {
+    const TensorView &zero = package_.tensor(weight_name + ":zero", kInt8);
+    const std::size_t columns = weight.shape[0];
+    const std::size_t inner = weight.shape[1];
+    if (bits != 4U || group_size != NPU_MATRIX_MQR4_GROUP_SIZE ||
+        inner % group_size != 0U || source.size() != rows * inner ||
+        weight.rank != 2U || zero.rank != 2U ||
+        zero.shape[0] != group_count || zero.shape[1] != columns ||
+        scale.rank != 2U || scale.shape[0] != group_count ||
+        scale.shape[1] != columns ||
+        zero.bytes != group_count * columns ||
+        scale.bytes != group_count * columns * sizeof(float) ||
+        rows == 0U || rows > std::numeric_limits<std::uint32_t>::max()) {
+      fail("MQR4 Linear dimensions do not match the package");
+    }
+    auto found = mqr4_artifacts_.find(weight_name);
+    if (found == mqr4_artifacts_.end()) {
+      found = mqr4_artifacts_.emplace(
+          weight_name,
+          build_mqr4_artifact(weight_name, weight, scale, group_count)).first;
+      if (found->second.weight_bytes >
+              std::numeric_limits<std::uint64_t>::max() -
+                  mqr4_unique_weight_bytes_ ||
+          found->second.profile_bytes >
+              std::numeric_limits<std::uint64_t>::max() -
+                  mqr4_unique_profile_bytes_) {
+        fail("MQR4 unique payload byte count overflows");
+      }
+      mqr4_unique_weight_bytes_ += found->second.weight_bytes;
+      mqr4_unique_profile_bytes_ += found->second.profile_bytes;
+    }
+    Mqr4Artifact &artifact = found->second;
+    if (artifact.columns != columns || artifact.inner != inner) {
+      fail("cached MQR4 artifact shape changed");
+    }
+    if (kMqr4SourceL1 + inner * sizeof(float) > kMqr4CodesL1 ||
+        kMqr4CodesL1 + inner > kMqr4WeightL1 ||
+        kMqr4WeightL1 + group_count * 1024U +
+                NPU_MATRIX_MQR4_HEADER_BYTES +
+                group_count * 16U * NPU_MATRIX_MQR4_COMPACT_ENTRY_BYTES >
+            kMqr4StateL1 ||
+        kMqr4WeightL1Alt + group_count * 1024U +
+                NPU_MATRIX_MQR4_HEADER_BYTES +
+                group_count * 16U * NPU_MATRIX_MQR4_COMPACT_ENTRY_BYTES >
+            kMqr4WideL1 ||
+        kMqr4SummaryL1 + artifact.tiles * NPU_DRV_MQR4_SUMMARY_BYTES >
+            kMqr4WideL1 ||
+        kMqr4WideL1 + columns * NPU_DRV_MQR4_COMPACT_WIDE_BYTES >
+            kMqr4ShiftL1 ||
+        kMqr4ShiftL1 + columns > kMqr4OutputL1 ||
+        kMqr4Fp32OutputL1Alt + 64U > NPU_REF_L1_BYTES) {
+      fail("MQR4 v2 tile working set exceeds the 1 MiB L1 layout");
+    }
+    if (!artifact.model_initialized) {
+      artifact.l1.assign(NPU_REF_L1_BYTES, 0U);
+      npu_config_t config{};
+      npu_config_reference(&config);
+      config.l1_bytes = NPU_REF_L1_BYTES;
+      if (npu_model_init(
+              &artifact.model, &config,
+              artifact.l1.data(), artifact.l1.size(),
+              artifact.ddr.data(), artifact.ddr.size()) !=
+          NPU_STATUS_SUCCESS) {
+        fail("cannot initialize the persistent MQR4 CModel");
+      }
+      artifact.model_initialized = true;
+    }
+    std::vector<float> result(rows * columns);
+    enum class Mqr4Stage {
+      kDma,
+      kDynamicA8,
+      kAccum,
+      kReduce,
+      kFinal,
+      kFp32Mac,
+    };
+    enum class Mqr4DmaObject {
+      kNone,
+      kCombinedWeightProfile,
+      kWeight,
+      kProfile,
+      kActivation,
+      kWide,
+      kShift,
+      kOutput,
+      kBias,
+      kConstant,
+    };
+    const auto add_cycles = [](std::uint64_t cycles,
+                               std::uint64_t *counter) {
+      if (cycles > std::numeric_limits<std::uint64_t>::max() - *counter)
+        *counter = std::numeric_limits<std::uint64_t>::max();
+      else
+        *counter += cycles;
+    };
+    const auto account_stage = [&](Mqr4Stage stage, std::uint64_t cycles) {
+      std::uint64_t *counter = nullptr;
+      switch (stage) {
+        case Mqr4Stage::kDma:
+          counter = &mqr4_cycle_breakdown_.dma_active_cycles;
+          break;
+        case Mqr4Stage::kDynamicA8:
+          counter = &mqr4_cycle_breakdown_.dynamic_a8_active_cycles;
+          break;
+        case Mqr4Stage::kAccum:
+          counter = &mqr4_cycle_breakdown_.accum_active_cycles;
+          break;
+        case Mqr4Stage::kReduce:
+          counter = &mqr4_cycle_breakdown_.reduce_active_cycles;
+          break;
+        case Mqr4Stage::kFinal:
+          counter = &mqr4_cycle_breakdown_.final_active_cycles;
+          break;
+        case Mqr4Stage::kFp32Mac:
+          counter = &mqr4_cycle_breakdown_.fp32_mac_active_cycles;
+          break;
+      }
+      add_cycles(cycles, counter);
+    };
+    const auto account_dma = [&](Mqr4DmaObject object, std::uint64_t bytes,
+                                 bool source_ddr, bool destination_ddr) {
+      if (object == Mqr4DmaObject::kNone)
+        return;
+      if (source_ddr)
+        add_cycles(bytes, &mqr4_cycle_breakdown_.dma_ddr_read_bytes);
+      if (destination_ddr)
+        add_cycles(bytes, &mqr4_cycle_breakdown_.dma_ddr_write_bytes);
+      if (!source_ddr && !destination_ddr)
+        add_cycles(bytes, &mqr4_cycle_breakdown_.dma_l1_to_l1_bytes);
+      std::uint64_t *counter = nullptr;
+      switch (object) {
+        case Mqr4DmaObject::kNone:
+          return;
+        case Mqr4DmaObject::kCombinedWeightProfile:
+          return;
+        case Mqr4DmaObject::kWeight:
+          counter = &mqr4_cycle_breakdown_.dma_weight_bytes;
+          break;
+        case Mqr4DmaObject::kProfile:
+          counter = &mqr4_cycle_breakdown_.dma_profile_bytes;
+          break;
+        case Mqr4DmaObject::kActivation:
+          counter = &mqr4_cycle_breakdown_.dma_activation_bytes;
+          break;
+        case Mqr4DmaObject::kWide:
+          counter = &mqr4_cycle_breakdown_.dma_wide_bytes;
+          break;
+        case Mqr4DmaObject::kShift:
+          counter = &mqr4_cycle_breakdown_.dma_shift_bytes;
+          break;
+        case Mqr4DmaObject::kOutput:
+          counter = &mqr4_cycle_breakdown_.dma_output_bytes;
+          break;
+        case Mqr4DmaObject::kBias:
+          counter = &mqr4_cycle_breakdown_.dma_bias_bytes;
+          break;
+        case Mqr4DmaObject::kConstant:
+          counter = &mqr4_cycle_breakdown_.dma_constant_bytes;
+          break;
+      }
+      add_cycles(bytes, counter);
+    };
+    const auto submit_command = [&](npu_drv_opcode_t opcode,
+                                    npu_drv_dtype_t dtype,
+                                    const npu_drv_payload80_t &payload,
+                                    bool functional_matrix,
+                                    std::uint64_t expected_progress,
+                                    Mqr4Stage stage) {
+      npu_drv_cmd_fields_t command_fields{};
+      npu_drv_cmd128_t command{};
+      npu_task_result_t task_result{};
+      command_fields.command_id = 1U;
+      command_fields.opcode = opcode;
+      command_fields.dtype = dtype;
+      command_fields.header_flags = NPU_DRV_HEADER_ORDERED;
+      command_fields.wait_event[0].id = NPU_DRV_EVENT_NONE;
+      command_fields.wait_event[1].id = NPU_DRV_EVENT_NONE;
+      command_fields.signal_event.id = NPU_DRV_EVENT_NONE;
+      command_fields.payload = payload;
+      if (npu_drv_cmd128_encode(&command_fields, &command) != NPU_DRV_OK)
+        fail("cannot encode an MQR4 v2 command for " + weight_name);
+      npu_status_t status = npu_model_submit_wire(
+          &artifact.model, command.lo, command.hi);
+      if (status == NPU_STATUS_SUCCESS) {
+        if (functional_matrix) {
+          status = npu_model_execute_mqr4_functional(
+              &artifact.model, command_fields.command_id, &task_result);
+        } else {
+          status = npu_model_run(&artifact.model, UINT64_C(10000000));
+          if (status == NPU_STATUS_SUCCESS)
+            status = npu_model_query(
+                &artifact.model, command_fields.command_id, 1, &task_result);
+        }
+      }
+      if (status != NPU_STATUS_SUCCESS ||
+          task_result.status != NPU_STATUS_SUCCESS ||
+          task_result.progress != expected_progress) {
+        fail("staged MQR4 v2 command failed with status " +
+             std::to_string(static_cast<unsigned>(status)) +
+             ", task status " +
+             std::to_string(static_cast<unsigned>(task_result.status)) +
+             ", progress " + std::to_string(task_result.progress) +
+             "/" + std::to_string(expected_progress) +
+             " while executing " + weight_name);
+      }
+      const std::uint64_t cycles =
+          task_result.end_cycle - task_result.start_cycle;
+      add_cycles(cycles, &mqr4_estimated_cycles_);
+      account_stage(stage, cycles);
+    };
+    const auto submit_descriptor = [&](std::size_t descriptor_index,
+                                       npu_drv_opcode_t opcode,
+                                       bool functional_matrix,
+                                       std::uint64_t expected_progress,
+                                       Mqr4Stage stage) {
+      npu_drv_payload80_t payload{};
+      const std::uint64_t descriptor_addr = artifact.descriptor_offset +
+          descriptor_index * NPU_DRV_MQR4_DESC_BYTES;
+      if (npu_drv_external_desc_payload_encode(
+              descriptor_addr, &payload) != NPU_DRV_OK)
+        fail("cannot encode an MQR4 v2 descriptor pointer for " + weight_name);
+      submit_command(opcode, NPU_DRV_DTYPE_INT32, payload,
+                     functional_matrix, expected_progress, stage);
+    };
+    const auto encode_dma = [&](std::uint32_t source_addr, bool source_ddr,
+                                std::uint32_t destination_addr,
+                                bool destination_ddr,
+                                npu_drv_dtype_t destination_dtype,
+                                std::uint32_t count,
+                                npu_drv_payload80_t *payload) {
+      std::uint32_t source_ref = 0U;
+      std::uint32_t destination_ref = 0U;
+      *payload = {};
+      if (npu_drv_aref_encode(source_ddr ? 1U : 0U, 0U, source_addr,
+                              &source_ref) != NPU_DRV_OK ||
+          npu_drv_aref_encode(destination_ddr ? 1U : 0U, 0U,
+                              destination_addr,
+                              &destination_ref) != NPU_DRV_OK ||
+          npu_drv_payload_field_set(payload, 52U, 28U, source_ref) !=
+              NPU_DRV_OK ||
+          npu_drv_payload_field_set(payload, 24U, 28U, destination_ref) !=
+              NPU_DRV_OK ||
+          npu_drv_payload_field_set(payload, 4U, 20U, count) != NPU_DRV_OK ||
+          npu_drv_payload_field_set(payload, 2U, 2U,
+                                    destination_dtype) != NPU_DRV_OK) {
+        fail("cannot encode an MQR4 v2 DMA command for " + weight_name);
+      }
+    };
+    const auto submit_dma = [&](std::uint32_t source_addr, bool source_ddr,
+                                std::uint32_t destination_addr,
+                                bool destination_ddr,
+                                npu_drv_dtype_t source_dtype,
+                                npu_drv_dtype_t destination_dtype,
+                                std::uint32_t count,
+                                std::uint64_t expected_progress,
+                                Mqr4DmaObject object) {
+      npu_drv_payload80_t payload{};
+      encode_dma(source_addr, source_ddr, destination_addr, destination_ddr,
+                 destination_dtype, count, &payload);
+      submit_command(NPU_DRV_OPCODE_DMA_COPY_1D, source_dtype, payload,
+                     false, expected_progress, Mqr4Stage::kDma);
+      account_dma(object, expected_progress, source_ddr, destination_ddr);
+    };
+    const auto encode_fp32_epilogue = [&](std::size_t tile,
+                                           std::size_t tile_columns,
+                                           npu_drv_payload80_t *payload) {
+      const std::size_t widened_l1 = (tile & 1U) == 0U
+          ? kMqr4WidenedL1 : kMqr4WidenedL1Alt;
+      const std::size_t output_l1 = (tile & 1U) == 0U
+          ? kMqr4Fp32OutputL1 : kMqr4Fp32OutputL1Alt;
+      std::uint16_t widened_ref = 0U;
+      std::uint16_t ones_ref = 0U;
+      std::uint16_t scale_ref = 0U;
+      std::uint16_t output_ref = 0U;
+      *payload = {};
+      if (npu_drv_lref_encode(widened_l1, 4U, 16U, &widened_ref) !=
+              NPU_DRV_OK ||
+          npu_drv_lref_encode(kMqr4OnesL1, 4U, 16U, &ones_ref) !=
+              NPU_DRV_OK ||
+          npu_drv_lref_encode(kMqr4OutputScaleL1, 4U, 16U, &scale_ref) !=
+              NPU_DRV_OK ||
+          npu_drv_lref_encode(output_l1, 4U, 16U, &output_ref) !=
+              NPU_DRV_OK ||
+          npu_drv_complex_fp32_mac_row_scaled_payload_encode(
+              widened_ref, ones_ref, scale_ref, output_ref, 1U,
+              static_cast<std::uint16_t>(tile_columns), 1U, 1U,
+              payload) != NPU_DRV_OK) {
+        fail("cannot encode the MQR4 FP32 bias epilogue for " + weight_name);
+      }
+    };
+    struct Pending {
+      std::uint16_t command_id;
+      std::uint64_t expected_progress;
+      Mqr4Stage stage;
+      Mqr4DmaObject dma_object;
+      bool source_ddr;
+      bool destination_ddr;
+    };
+    const auto queue_pending = [&](std::array<Pending, 4> &pending,
+                                   std::size_t &pending_count,
+                                   std::uint16_t command_id,
+                                   npu_drv_opcode_t opcode,
+                                   npu_drv_dtype_t dtype,
+                                   const npu_drv_payload80_t &payload,
+                                   std::uint64_t expected_progress,
+                                   Mqr4Stage stage,
+                                   Mqr4DmaObject dma_object,
+                                   bool source_ddr,
+                                   bool destination_ddr) {
+      npu_drv_cmd_fields_t fields{};
+      npu_drv_cmd128_t command{};
+      if (pending_count >= pending.size())
+        fail("too many overlapped MQR4 commands for " + weight_name);
+      fields.command_id = command_id;
+      fields.opcode = opcode;
+      fields.dtype = dtype;
+      fields.wait_event[0].id = NPU_DRV_EVENT_NONE;
+      fields.wait_event[1].id = NPU_DRV_EVENT_NONE;
+      fields.signal_event.id = NPU_DRV_EVENT_NONE;
+      fields.payload = payload;
+      if (npu_drv_cmd128_encode(&fields, &command) != NPU_DRV_OK ||
+          npu_model_submit_wire(&artifact.model, command.lo, command.hi) !=
+              NPU_STATUS_SUCCESS) {
+        fail("cannot queue an overlapped MQR4 command for " + weight_name);
+      }
+      pending[pending_count++] = {
+          command_id, expected_progress, stage, dma_object,
+          source_ddr, destination_ddr};
+    };
+    const auto run_pending = [&](const std::array<Pending, 4> &pending,
+                                 std::size_t pending_count,
+                                 const char *operation) {
+      const std::uint64_t cycle_start = artifact.model.cycle;
+      npu_status_t status = npu_model_run(
+          &artifact.model, UINT64_C(10000000));
+      for (std::size_t index = 0U;
+           status == NPU_STATUS_SUCCESS && index < pending_count; ++index) {
+        npu_task_result_t task_result{};
+        status = npu_model_query(
+            &artifact.model, pending[index].command_id, 1, &task_result);
+        if (status == NPU_STATUS_SUCCESS &&
+            (task_result.status != NPU_STATUS_SUCCESS ||
+             task_result.progress != pending[index].expected_progress)) {
+          status = task_result.status == NPU_STATUS_SUCCESS
+              ? NPU_STATUS_BAD_DESC : task_result.status;
+        }
+        if (status == NPU_STATUS_SUCCESS) {
+          account_stage(pending[index].stage,
+                        task_result.end_cycle - task_result.start_cycle);
+          account_dma(pending[index].dma_object,
+                      pending[index].expected_progress,
+                      pending[index].source_ddr,
+                      pending[index].destination_ddr);
+        }
+      }
+      if (status != NPU_STATUS_SUCCESS) {
+        fail(std::string("overlapped MQR4 ") + operation +
+             " failed with status " +
+             std::to_string(static_cast<unsigned>(status)) +
+             " while executing " + weight_name);
+      }
+      add_cycles(artifact.model.cycle - cycle_start, &mqr4_estimated_cycles_);
+    };
+    const auto submit_dynamic_with_first_payload = [&]() {
+      std::array<Pending, 4> pending{};
+      std::size_t pending_count = 0U;
+      npu_drv_payload80_t dynamic_payload{};
+      npu_drv_payload80_t dma_payload{};
+      if (npu_drv_external_desc_payload_encode(
+              artifact.descriptor_offset, &dynamic_payload) != NPU_DRV_OK) {
+        fail("cannot encode overlapped Dynamic A8 descriptor for " +
+             weight_name);
+      }
+      queue_pending(pending, pending_count, 1U,
+                    NPU_DRV_OPCODE_COMPLEX_DYNAMIC_A8,
+                    NPU_DRV_DTYPE_INT32, dynamic_payload, inner,
+                    Mqr4Stage::kDynamicA8, Mqr4DmaObject::kNone,
+                    false, false);
+      const std::size_t payload_bytes = group_count * 1024U +
+          artifact.profile_tile_bytes[0U];
+      encode_dma(static_cast<std::uint32_t>(artifact.weight_offset +
+                     artifact.tile_payload_offsets[0U]), true,
+                 kMqr4WeightL1, false, NPU_DRV_DTYPE_INT8,
+                 static_cast<std::uint32_t>(payload_bytes), &dma_payload);
+      queue_pending(pending, pending_count, 2U,
+                    NPU_DRV_OPCODE_DMA_COPY_1D, NPU_DRV_DTYPE_INT8,
+                    dma_payload, payload_bytes, Mqr4Stage::kDma,
+                    Mqr4DmaObject::kCombinedWeightProfile, true, false);
+      run_pending(pending, pending_count, "Dynamic A8/first-payload");
+      add_cycles(group_count * 1024U,
+                 &mqr4_cycle_breakdown_.dma_weight_bytes);
+      add_cycles(artifact.profile_tile_bytes[0U],
+                 &mqr4_cycle_breakdown_.dma_profile_bytes);
+    };
+    const auto submit_accum_with_prefetch = [&](std::size_t tile) {
+      std::array<Pending, 4> pending{};
+      std::size_t pending_count = 0U;
+
+      const std::size_t tile_columns = std::min<std::size_t>(
+          16U, columns - tile * 16U);
+      npu_drv_payload80_t matrix_payload{};
+      if (npu_drv_external_desc_payload_encode(
+              artifact.descriptor_offset +
+                  (1U + tile) * NPU_DRV_MQR4_DESC_BYTES,
+              &matrix_payload) != NPU_DRV_OK) {
+        fail("cannot encode an overlapped MQR4 descriptor pointer for " +
+             weight_name);
+      }
+      queue_pending(pending, pending_count, 1U,
+                    NPU_DRV_OPCODE_MATRIX_MQR4_GEMM,
+                    NPU_DRV_DTYPE_INT32, matrix_payload, tile_columns,
+                    Mqr4Stage::kAccum, Mqr4DmaObject::kNone, false, false);
+      add_cycles(((inner + 7U) / 8U) * tile_columns,
+                 &mqr4_cycle_breakdown_.active_pe_slots);
+      add_cycles(((inner + 7U) / 8U) * ((tile_columns + 7U) / 8U) * 8U,
+                 &mqr4_cycle_breakdown_.available_pe_slots);
+
+      if (tile + 1U < artifact.tiles) {
+        const std::size_t next = tile + 1U;
+        const std::uint32_t weight_l1 = static_cast<std::uint32_t>(
+            (next & 1U) == 0U ? kMqr4WeightL1 : kMqr4WeightL1Alt);
+        const std::uint32_t payload_l1 = weight_l1;
+        npu_drv_payload80_t payload{};
+        const std::size_t payload_bytes = group_count * 1024U +
+            artifact.profile_tile_bytes[next];
+        encode_dma(static_cast<std::uint32_t>(
+                       artifact.weight_offset +
+                       artifact.tile_payload_offsets[next]), true,
+                   payload_l1, false, NPU_DRV_DTYPE_INT8,
+                   static_cast<std::uint32_t>(payload_bytes), &payload);
+        queue_pending(pending, pending_count, 2U,
+                      NPU_DRV_OPCODE_DMA_COPY_1D, NPU_DRV_DTYPE_INT8,
+                      payload, payload_bytes, Mqr4Stage::kDma,
+                      Mqr4DmaObject::kCombinedWeightProfile, true, false);
+      }
+      run_pending(pending, pending_count, "ACCUM/prefetch");
+      if (tile + 1U < artifact.tiles) {
+        add_cycles(group_count * 1024U,
+                   &mqr4_cycle_breakdown_.dma_weight_bytes);
+        add_cycles(artifact.profile_tile_bytes[tile + 1U],
+                   &mqr4_cycle_breakdown_.dma_profile_bytes);
+      }
+    };
+    const auto encode_final = [&](std::size_t tile,
+                                  npu_drv_payload80_t *payload) {
+      if (npu_drv_external_desc_payload_encode(
+              artifact.descriptor_offset +
+                  (2U + artifact.tiles + tile) * NPU_DRV_MQR4_DESC_BYTES,
+              payload) != NPU_DRV_OK) {
+        fail("cannot encode overlapped MQR4 FINAL descriptor for " +
+             weight_name);
+      }
+    };
+    const auto encode_bias_or_zero = [&](std::size_t tile,
+                                          std::size_t tile_columns,
+                                          npu_drv_payload80_t *payload,
+                                          bool *source_ddr,
+                                          Mqr4DmaObject *object) {
+      const std::uint32_t fp32_output_l1 = static_cast<std::uint32_t>(
+          (tile & 1U) == 0U
+              ? kMqr4Fp32OutputL1 : kMqr4Fp32OutputL1Alt);
+      const std::uint32_t source_addr = artifact.bias_enabled
+          ? static_cast<std::uint32_t>(
+                artifact.bias_offset + tile * 16U * sizeof(float))
+          : static_cast<std::uint32_t>(kMqr4ZerosL1);
+      *source_ddr = artifact.bias_enabled;
+      *object = artifact.bias_enabled
+          ? Mqr4DmaObject::kBias : Mqr4DmaObject::kConstant;
+      encode_dma(source_addr, *source_ddr, fp32_output_l1, false,
+                 NPU_DRV_DTYPE_INT32,
+                 static_cast<std::uint32_t>(tile_columns), payload);
+    };
+    const auto submit_final_with_bias = [&](std::size_t tile,
+                                             std::size_t tile_columns) {
+      std::array<Pending, 4> pending{};
+      std::size_t pending_count = 0U;
+      npu_drv_payload80_t matrix_payload{};
+      npu_drv_payload80_t bias_payload{};
+      bool bias_source_ddr = false;
+      Mqr4DmaObject bias_object = Mqr4DmaObject::kNone;
+      encode_final(tile, &matrix_payload);
+      queue_pending(pending, pending_count, 1U,
+                    NPU_DRV_OPCODE_MATRIX_MQR4_GEMM,
+                    NPU_DRV_DTYPE_INT32, matrix_payload, tile_columns,
+                    Mqr4Stage::kFinal, Mqr4DmaObject::kNone, false, false);
+      encode_bias_or_zero(tile, tile_columns, &bias_payload,
+                          &bias_source_ddr, &bias_object);
+      queue_pending(pending, pending_count, 2U,
+                    NPU_DRV_OPCODE_DMA_COPY_1D, NPU_DRV_DTYPE_INT32,
+                    bias_payload, tile_columns * sizeof(float),
+                    Mqr4Stage::kDma, bias_object, bias_source_ddr, false);
+      run_pending(pending, pending_count, "FINAL/bias");
+    };
+    const auto submit_widen_with_next_final = [&] (
+        std::size_t tile, std::size_t tile_columns) {
+      std::array<Pending, 4> pending{};
+      std::size_t pending_count = 0U;
+      const std::uint32_t output_l1 = static_cast<std::uint32_t>(
+          (tile & 1U) == 0U ? kMqr4OutputL1 : kMqr4OutputL1Alt);
+      const std::uint32_t widened_l1 = static_cast<std::uint32_t>(
+          (tile & 1U) == 0U ? kMqr4WidenedL1 : kMqr4WidenedL1Alt);
+      npu_drv_payload80_t widen_payload{};
+      encode_dma(output_l1, false, widened_l1, false,
+                 NPU_DRV_DTYPE_INT32,
+                 static_cast<std::uint32_t>(tile_columns), &widen_payload);
+      queue_pending(pending, pending_count, 1U,
+                    NPU_DRV_OPCODE_DMA_COPY_1D, NPU_DRV_DTYPE_INT16,
+                    widen_payload, tile_columns * sizeof(std::int32_t),
+                    Mqr4Stage::kDma, Mqr4DmaObject::kOutput, false, false);
+      if (tile + 1U < artifact.tiles) {
+        const std::size_t next = tile + 1U;
+        const std::size_t next_columns = std::min<std::size_t>(
+            16U, columns - next * 16U);
+        npu_drv_payload80_t final_payload{};
+        encode_final(next, &final_payload);
+        queue_pending(pending, pending_count, 2U,
+                      NPU_DRV_OPCODE_MATRIX_MQR4_GEMM,
+                      NPU_DRV_DTYPE_INT32, final_payload, next_columns,
+                      Mqr4Stage::kFinal, Mqr4DmaObject::kNone, false, false);
+      }
+      run_pending(pending, pending_count, "widen/next-FINAL");
+    };
+    const auto submit_epilogue_wave = [&] (
+        std::size_t tile, std::size_t tile_columns) {
+      std::array<Pending, 4> pending{};
+      std::size_t pending_count = 0U;
+      npu_drv_payload80_t epilogue_payload{};
+      encode_fp32_epilogue(tile, tile_columns, &epilogue_payload);
+      queue_pending(pending, pending_count, 1U,
+                    NPU_DRV_OPCODE_COMPLEX_FP32_MAC,
+                    NPU_DRV_DTYPE_INT32, epilogue_payload, tile_columns,
+                    Mqr4Stage::kFp32Mac, Mqr4DmaObject::kNone, false, false);
+      if (tile + 1U < artifact.tiles) {
+        const std::size_t next = tile + 1U;
+        const std::size_t next_columns = std::min<std::size_t>(
+            16U, columns - next * 16U);
+        npu_drv_payload80_t bias_payload{};
+        bool bias_source_ddr = false;
+        Mqr4DmaObject bias_object = Mqr4DmaObject::kNone;
+        encode_bias_or_zero(next, next_columns, &bias_payload,
+                            &bias_source_ddr, &bias_object);
+        queue_pending(pending, pending_count, 2U,
+                      NPU_DRV_OPCODE_DMA_COPY_1D, NPU_DRV_DTYPE_INT32,
+                      bias_payload, next_columns * sizeof(float),
+                      Mqr4Stage::kDma, bias_object, bias_source_ddr, false);
+
+        const std::uint32_t next_output_l1 = static_cast<std::uint32_t>(
+            (next & 1U) == 0U ? kMqr4OutputL1 : kMqr4OutputL1Alt);
+        const std::uint32_t next_widened_l1 = static_cast<std::uint32_t>(
+            (next & 1U) == 0U ? kMqr4WidenedL1 : kMqr4WidenedL1Alt);
+        npu_drv_payload80_t widen_payload{};
+        encode_dma(next_output_l1, false, next_widened_l1, false,
+                   NPU_DRV_DTYPE_INT32,
+                   static_cast<std::uint32_t>(next_columns), &widen_payload);
+        queue_pending(pending, pending_count, 3U,
+                      NPU_DRV_OPCODE_DMA_COPY_1D, NPU_DRV_DTYPE_INT16,
+                      widen_payload, next_columns * sizeof(std::int32_t),
+                      Mqr4Stage::kDma, Mqr4DmaObject::kOutput, false, false);
+      }
+      if (tile + 2U < artifact.tiles) {
+        const std::size_t following = tile + 2U;
+        const std::size_t following_columns = std::min<std::size_t>(
+            16U, columns - following * 16U);
+        npu_drv_payload80_t final_payload{};
+        encode_final(following, &final_payload);
+        queue_pending(pending, pending_count, 4U,
+                      NPU_DRV_OPCODE_MATRIX_MQR4_GEMM,
+                      NPU_DRV_DTYPE_INT32, final_payload,
+                      following_columns, Mqr4Stage::kFinal,
+                      Mqr4DmaObject::kNone, false, false);
+      }
+      run_pending(pending, pending_count,
+                  "epilogue/next-bias-widen/following-FINAL");
+    };
+    for (std::size_t row = 0U; row < rows; ++row) {
+      std::memcpy(artifact.ddr.data() + artifact.source_offset,
+                  source.data() + row * inner,
+                  inner * sizeof(float));
+      std::memset(artifact.l1.data() + kMqr4CodesL1, 0, inner);
+      std::memset(artifact.l1.data() + kMqr4SummaryL1, 0,
+                  artifact.tiles * NPU_DRV_MQR4_SUMMARY_BYTES);
+      std::memset(artifact.l1.data() + kMqr4OutputScaleL1, 0, 16U);
+      const float clipping =
+          quantized_linear_contract(weight_name).activation_clipping_ratio;
+      std::uint32_t clipping_bits = 0U;
+      std::memcpy(&clipping_bits, &clipping, sizeof(clipping_bits));
+      if (npu_drv_m4ts_state_init(
+              static_cast<std::uint32_t>(artifact.tiles), clipping_bits,
+              artifact.l1.data() + kMqr4StateL1) != NPU_DRV_OK) {
+        fail("cannot initialize MQR4 v2 token state for " + weight_name);
+      }
+      if (!artifact.epilogue_constants_loaded) {
+        submit_dma(static_cast<std::uint32_t>(artifact.ones_offset), true,
+                   kMqr4OnesL1, false, NPU_DRV_DTYPE_INT32,
+                   NPU_DRV_DTYPE_INT32, 32U, 128U,
+                   Mqr4DmaObject::kConstant);
+        artifact.epilogue_constants_loaded = true;
+      }
+      submit_dma(static_cast<std::uint32_t>(artifact.source_offset), true,
+                 kMqr4SourceL1, false, NPU_DRV_DTYPE_INT32,
+                 NPU_DRV_DTYPE_INT32, static_cast<std::uint32_t>(inner),
+                 inner * sizeof(float), Mqr4DmaObject::kActivation);
+      submit_dynamic_with_first_payload();
+      for (std::size_t tile = 0U; tile < artifact.tiles; ++tile) {
+        submit_accum_with_prefetch(tile);
+      }
+      submit_descriptor(1U + artifact.tiles,
+                        NPU_DRV_OPCODE_MATRIX_MQR4_GEMM, true,
+                        artifact.tiles, Mqr4Stage::kReduce);
+      float stored_scale = 0.0F;
+      std::memcpy(&stored_scale, artifact.l1.data() + kMqr4OutputScaleL1,
+                  sizeof(stored_scale));
+      if (!std::isfinite(stored_scale) || stored_scale <= 0.0F) {
+        fail("MQR4 output scale artifact is invalid");
+      }
+      if (artifact.tiles != 0U) {
+        const std::size_t first_columns = std::min<std::size_t>(16U, columns);
+        submit_final_with_bias(0U, first_columns);
+        submit_widen_with_next_final(0U, first_columns);
+      }
+      for (std::size_t tile = 0U; tile < artifact.tiles; ++tile) {
+        const std::size_t base = tile * 16U;
+        const std::size_t tile_columns =
+            std::min<std::size_t>(16U, columns - base);
+        submit_epilogue_wave(tile, tile_columns);
+        const std::size_t fp32_output_l1 = (tile & 1U) == 0U
+            ? kMqr4Fp32OutputL1 : kMqr4Fp32OutputL1Alt;
+        for (std::size_t local = 0U; local < tile_columns; ++local) {
+          const std::size_t column = base + local;
+          std::memcpy(&result[row * columns + column],
+                      artifact.l1.data() + fp32_output_l1 +
+                          local * sizeof(float), sizeof(float));
+        }
+      }
     }
     return result;
   }
@@ -3082,10 +4459,16 @@ private:
   Package &package_;
   std::unordered_map<std::string, CpuWeight> cpu_weights_;
   std::unordered_map<std::string, std::vector<float>> cpu_biases_;
+  std::unordered_map<std::string, Mqr4Artifact> mqr4_artifacts_;
   std::unique_ptr<RtlSimPlatform> rtl_platform_;
   bool use_npu_ = false;
   bool use_shared_integer_kernels_ = false;
   bool owns_platform_ = false;
+  bool mqr4_cmodel_ = false;
+  std::uint64_t mqr4_estimated_cycles_ = 0U;
+  std::uint64_t mqr4_unique_weight_bytes_ = 0U;
+  std::uint64_t mqr4_unique_profile_bytes_ = 0U;
+  Mqr4CycleBreakdown mqr4_cycle_breakdown_{};
 };
 
 void rms_norm_in_place(std::vector<float> &values, std::size_t rows,
@@ -3168,7 +4551,9 @@ public:
     const Config &config = package_.config();
     const std::size_t rows = token_ids.size();
     std::vector<float> values = embedding(token_ids);
-    if (linear_.quantized_cpu_reference()) {
+    const bool fp32_block_ops = linear_.quantized_cpu_reference() &&
+        package_.quant_global_flag(kQuantFlagFp32BlockOps);
+    if (linear_.quantized_cpu_reference() && !fp32_block_ops) {
       linear_.quantize_static(values, package_.quant_global(0U), 8);
       linear_.requantize_static(
           values, package_.quant_global(0U), package_.quant_layer(0U, 0U),
@@ -3193,31 +4578,48 @@ public:
                   << " state=start rows=" << rows << '\n' << std::flush;
       }
       std::vector<float> normalized = values;
-      if (linear_.quantized_cpu_reference()) {
+      if (linear_.quantized_cpu_reference() && !fp32_block_ops) {
+        const bool group_dynamic = package_.quant_layer_flag(
+            layer, kQuantFlagGroupDynamicLinearA8);
+        const float norm_int16_scale =
+            package_.quant_layer(layer, 1U) * package_.quant_global(4U);
         linear_.rms_norm_static(
             normalized, rows, config.hidden_size,
             norm_weight(prefix + ".input_layernorm.weight"),
             package_.quant_layer(layer, 0U),
-            package_.quant_layer(layer, 1U) * package_.quant_global(4U),
+            norm_int16_scale,
             config.epsilon);
-        linear_.requantize_static(
-            normalized,
-            package_.quant_layer(layer, 1U) * package_.quant_global(4U),
-            package_.quant_layer(layer, 1U), 16, 8);
+        if (!group_dynamic) {
+          linear_.requantize_static(
+              normalized, norm_int16_scale,
+              package_.quant_layer(layer, 1U), 16, 8);
+        }
         dump_quantized_checkpoint(
             "QWEN_NPU_QUANT_INPUT_NORM_DUMP", normalized, rows,
-            config.hidden_size, layer, package_.quant_layer(layer, 1U), 8);
+            config.hidden_size, layer,
+            group_dynamic ? norm_int16_scale
+                          : package_.quant_layer(layer, 1U),
+            group_dynamic ? 16 : 8);
+      } else if (fp32_block_ops) {
+        rms_norm_in_place(
+            normalized, rows, config.hidden_size,
+            norm_weight(prefix + ".input_layernorm.weight"), config.epsilon);
       } else {
         linear_.rms_norm(normalized, rows, config.hidden_size,
                           norm_weight(prefix + ".input_layernorm.weight"),
                           config.epsilon);
       }
+      dump_cpu_diagnostic_checkpoint(
+          "input_norm", normalized, rows, config.hidden_size, layer);
       const auto input_norm_stop = std::chrono::steady_clock::now();
       const std::uint64_t input_norm_cycles = linear_.rtl_cycles();
       std::vector<float> attention_result = attention(normalized, rows, layer);
+      dump_cpu_diagnostic_checkpoint(
+          "attention_output", attention_result, rows, config.hidden_size,
+          layer);
       const auto attention_stop = std::chrono::steady_clock::now();
       const std::uint64_t attention_cycles = linear_.rtl_cycles();
-      if (linear_.quantized_cpu_reference()) {
+      if (linear_.quantized_cpu_reference() && !fp32_block_ops) {
         linear_.requantize_static(
             attention_result, package_.quant_layer(layer, 10U),
             package_.quant_layer(layer, 21U), 16, 16);
@@ -3229,38 +4631,61 @@ public:
         dump_quantized_checkpoint(
             "QWEN_NPU_QUANT_ATTENTION_RESIDUAL_DUMP", values, rows,
             config.hidden_size, layer, package_.quant_layer(layer, 11U), 16);
+      } else if (fp32_block_ops) {
+        add_in_place(values, attention_result);
       } else {
         linear_.residual(values, attention_result, config.hidden_size);
       }
+      dump_cpu_diagnostic_checkpoint(
+          "attention_residual", values, rows, config.hidden_size, layer);
       const auto attention_residual_stop = std::chrono::steady_clock::now();
       const std::uint64_t attention_residual_cycles = linear_.rtl_cycles();
       normalized = values;
-      if (linear_.quantized_cpu_reference()) {
+      if (linear_.quantized_cpu_reference() && !fp32_block_ops) {
+        const bool group_dynamic = package_.quant_layer_flag(
+            layer, kQuantFlagGroupDynamicLinearA8);
+        const float norm_int16_scale =
+            package_.quant_layer(layer, 12U) * package_.quant_global(4U);
         linear_.rms_norm_static(
             normalized, rows, config.hidden_size,
             norm_weight(prefix + ".post_attention_layernorm.weight"),
             package_.quant_layer(layer, 11U),
-            package_.quant_layer(layer, 12U) * package_.quant_global(4U),
+            norm_int16_scale,
             config.epsilon);
-        linear_.requantize_static(
-            normalized,
-            package_.quant_layer(layer, 12U) * package_.quant_global(4U),
-            package_.quant_layer(layer, 12U), 16, 8);
+        if (!group_dynamic) {
+          linear_.requantize_static(
+              normalized, norm_int16_scale,
+              package_.quant_layer(layer, 12U), 16, 8);
+        }
         dump_quantized_checkpoint(
             "QWEN_NPU_QUANT_POST_NORM_DUMP", normalized, rows,
-            config.hidden_size, layer, package_.quant_layer(layer, 12U), 8);
+            config.hidden_size, layer,
+            group_dynamic ? norm_int16_scale
+                          : package_.quant_layer(layer, 12U),
+            group_dynamic ? 16 : 8);
+      } else if (fp32_block_ops) {
+        rms_norm_in_place(
+            normalized, rows, config.hidden_size,
+            norm_weight(prefix + ".post_attention_layernorm.weight"),
+            config.epsilon);
       } else {
         linear_.rms_norm(normalized, rows, config.hidden_size,
                           norm_weight(prefix + ".post_attention_layernorm.weight"),
                           config.epsilon);
       }
+      dump_cpu_diagnostic_checkpoint(
+          "post_attention_norm", normalized, rows, config.hidden_size,
+          layer);
       const auto post_norm_stop = std::chrono::steady_clock::now();
       const std::uint64_t post_norm_cycles = linear_.rtl_cycles();
       std::vector<float> feed_forward_result =
           feed_forward(normalized, rows, layer);
+      dump_cpu_diagnostic_checkpoint(
+          "mlp_output", feed_forward_result, rows, config.hidden_size,
+          layer);
       const auto feed_forward_stop = std::chrono::steady_clock::now();
       const std::uint64_t feed_forward_cycles = linear_.rtl_cycles();
-      if (linear_.quantized_cpu_reference()) {
+      if (linear_.quantized_cpu_reference() && !fp32_block_ops) {
         linear_.requantize_static(
             feed_forward_result, package_.quant_layer(layer, 19U),
             package_.quant_layer(layer, 22U), 16, 16);
@@ -3272,9 +4697,13 @@ public:
         dump_quantized_checkpoint(
             "QWEN_NPU_QUANT_LAYER_DUMP", values, rows, config.hidden_size,
             layer, package_.quant_layer(layer, 20U), 16);
+      } else if (fp32_block_ops) {
+        add_in_place(values, feed_forward_result);
       } else {
         linear_.residual(values, feed_forward_result, config.hidden_size);
       }
+      dump_cpu_diagnostic_checkpoint(
+          "layer_output", values, rows, config.hidden_size, layer);
       const auto layer_stop = std::chrono::steady_clock::now();
       const std::uint64_t layer_cycles = linear_.rtl_cycles();
       if (report_progress) {
@@ -3324,28 +4753,101 @@ public:
             << '\n';
       }
     }
-    if (linear_.quantized_cpu_reference()) {
+    if (linear_.quantized_cpu_reference() && !fp32_block_ops) {
+      const bool group_dynamic = package_.quant_global_flag(
+          kQuantFlagGroupDynamicLinearA8);
+      const float norm_int16_scale =
+          package_.quant_global(2U) * package_.quant_global(4U);
       linear_.rms_norm_static(
           values, rows, config.hidden_size, norm_weight("model.norm.weight"),
           package_.quant_global(1U),
-          package_.quant_global(2U) * package_.quant_global(4U),
+          norm_int16_scale,
           config.epsilon);
-      linear_.requantize_static(
-          values,
-          package_.quant_global(2U) * package_.quant_global(4U),
-          package_.quant_global(2U), 16, 8);
+      if (!group_dynamic) {
+        linear_.requantize_static(
+            values, norm_int16_scale,
+            package_.quant_global(2U), 16, 8);
+      }
       dump_quantized_checkpoint(
           "QWEN_NPU_QUANT_FINAL_NORM_DUMP", values, rows,
-          config.hidden_size, 0U, package_.quant_global(2U), 8);
+          config.hidden_size, 0U,
+          group_dynamic ? norm_int16_scale : package_.quant_global(2U),
+          group_dynamic ? 16 : 8);
+    } else if (fp32_block_ops) {
+      rms_norm_in_place(
+          values, rows, config.hidden_size, norm_weight("model.norm.weight"),
+          config.epsilon);
     } else {
       linear_.rms_norm(values, rows, config.hidden_size,
                         norm_weight("model.norm.weight"), config.epsilon);
     }
+    dump_cpu_diagnostic_checkpoint(
+        "final_norm", values, rows, config.hidden_size, config.layer_count);
     position_ += rows;
     return produce_logits ? logits(values, rows) : std::vector<float>{};
   }
 
+  std::size_t position() const { return position_; }
+
 private:
+  void dump_cpu_diagnostic_checkpoint(
+      const char *stage, const std::vector<float> &values,
+      std::size_t rows, std::size_t width, std::size_t layer) const {
+    const char *directory = std::getenv("QWEN_CPU_DIAGNOSTIC_DIR");
+    const char *hash_setting = std::getenv("QWEN_CPU_DIAGNOSTIC_HASH");
+    const bool emit_hash = hash_setting != nullptr &&
+        hash_setting[0] != '\0' && hash_setting[0] != '0';
+    if ((directory == nullptr || directory[0] == '\0') && !emit_hash) return;
+    if (rows == 0U || width == 0U || values.size() != rows * width) {
+      fail("cannot dump an invalid CPU diagnostic checkpoint");
+    }
+    const float *source = values.data() + (rows - 1U) * width;
+    const std::size_t bytes = width * sizeof(float);
+    if (emit_hash) {
+      const auto *payload = reinterpret_cast<const std::uint8_t *>(source);
+      std::uint64_t hash = UINT64_C(14695981039346656037);
+      for (std::size_t index = 0U; index < bytes; ++index) {
+        hash ^= payload[index];
+        hash *= UINT64_C(1099511628211);
+      }
+      std::cerr << "QWEN_CPU_DIAGNOSTIC_HASH stage=" << stage
+                << " position=" << position_
+                << " rows=" << rows
+                << " width=" << width
+                << " layer=" << layer
+                << " fnv1a64=" << std::hex << std::setw(16)
+                << std::setfill('0') << hash << std::dec
+                << std::setfill(' ') << '\n' << std::flush;
+    }
+    if (directory == nullptr || directory[0] == '\0') return;
+    std::ostringstream name;
+    name << directory << '/' << stage << "_position" << position_
+         << "_rows" << rows << "_layer" << layer << ".f32";
+    const int descriptor = ::open(
+        name.str().c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    if (descriptor < 0) {
+      fail("cannot open CPU diagnostic checkpoint: " +
+           std::string(std::strerror(errno)));
+    }
+    const std::uint8_t *payload =
+        reinterpret_cast<const std::uint8_t *>(source);
+    std::size_t written = 0U;
+    while (written < bytes) {
+      const ssize_t count =
+          ::write(descriptor, payload + written, bytes - written);
+      if (count <= 0) {
+        const int saved_errno = errno;
+        ::close(descriptor);
+        fail("cannot write CPU diagnostic checkpoint: " +
+             std::string(std::strerror(saved_errno)));
+      }
+      written += static_cast<std::size_t>(count);
+    }
+    if (::close(descriptor) != 0) {
+      fail("cannot close CPU diagnostic checkpoint");
+    }
+  }
+
   static void dump_quantized_checkpoint(
       const char *environment_name, const std::vector<float> &values,
       std::size_t rows, std::size_t width, std::size_t layer, float scale,
@@ -3466,26 +4968,33 @@ private:
 
   void head_norm_and_rope(std::vector<float> &values, std::size_t rows,
                           std::size_t heads,
-                          const std::vector<float> &norm) const {
+                          const std::vector<float> &norm,
+                          bool force_fp32) const {
     const Config &config = package_.config();
     const std::size_t dimension = config.head_dim;
     if (norm.size() != dimension) {
       fail("attention head norm has the wrong width");
     }
-    if (linear_.rms_norm_rope(
+    if (!force_fp32 && linear_.rms_norm_rope(
             values, rows, heads, dimension, norm, config.epsilon,
             position_)) {
       return;
     }
-    linear_.rms_norm(values, rows * heads, dimension, norm, config.epsilon);
-    apply_rope(values, rows, heads);
+    if (force_fp32) {
+      rms_norm_in_place(
+          values, rows * heads, dimension, norm, config.epsilon);
+    } else {
+      linear_.rms_norm(values, rows * heads, dimension, norm, config.epsilon);
+    }
+    apply_rope(values, rows, heads, force_fp32);
   }
 
   void apply_rope(std::vector<float> &values, std::size_t rows,
-                  std::size_t heads) const {
+                  std::size_t heads, bool force_fp32 = false) const {
     const Config &config = package_.config();
     const std::size_t dimension = config.head_dim;
-    if (linear_.rope(values, rows, heads, dimension, position_)) {
+    if (!force_fp32 &&
+        linear_.rope(values, rows, heads, dimension, position_)) {
       return;
     }
     for (std::size_t row = 0; row < rows; ++row) {
@@ -3518,7 +5027,9 @@ private:
     std::vector<float> value =
         linear_.linear(source, rows, prefix + ".v_proj.weight");
     const std::size_t dimension = config.head_dim;
-    if (linear_.quantized_cpu_reference()) {
+    const bool fp32_attention = linear_.quantized_cpu_reference() &&
+        package_.quant_layer_flag(layer, kQuantFlagFp32Attention);
+    if (linear_.quantized_cpu_reference() && !fp32_attention) {
       linear_.requantize_static(
           query, package_.quant_layer(layer, 2U),
           package_.quant_layer(layer, 5U), 16, 16);
@@ -3538,16 +5049,23 @@ private:
           config.kv_head_count * dimension, layer,
           package_.quant_layer(layer, 4U), 16);
     }
+    dump_cpu_diagnostic_checkpoint(
+        "q_pre_rope", query, rows, config.head_count * dimension, layer);
+    dump_cpu_diagnostic_checkpoint(
+        "k_pre_rope", key, rows, config.kv_head_count * dimension, layer);
+    dump_cpu_diagnostic_checkpoint(
+        "v_projection", value, rows, config.kv_head_count * dimension,
+        layer);
     if (config.has_qk_norm) {
       head_norm_and_rope(query, rows, config.head_count,
-                         weight(prefix + ".q_norm.weight"));
+                         weight(prefix + ".q_norm.weight"), fp32_attention);
       head_norm_and_rope(key, rows, config.kv_head_count,
-                         weight(prefix + ".k_norm.weight"));
+                         weight(prefix + ".k_norm.weight"), fp32_attention);
     } else {
-      apply_rope(query, rows, config.head_count);
-      apply_rope(key, rows, config.kv_head_count);
+      apply_rope(query, rows, config.head_count, fp32_attention);
+      apply_rope(key, rows, config.kv_head_count, fp32_attention);
     }
-    if (linear_.quantized_cpu_reference()) {
+    if (linear_.quantized_cpu_reference() && !fp32_attention) {
       linear_.quantize_static(query, package_.quant_layer(layer, 5U), 16);
       linear_.quantize_static(key, package_.quant_layer(layer, 6U), 16);
       dump_quantized_checkpoint(
@@ -3559,6 +5077,10 @@ private:
           config.kv_head_count * dimension, layer,
           package_.quant_layer(layer, 6U), 16);
     }
+    dump_cpu_diagnostic_checkpoint(
+        "q_post_rope", query, rows, config.head_count * dimension, layer);
+    dump_cpu_diagnostic_checkpoint(
+        "k_post_rope", key, rows, config.kv_head_count * dimension, layer);
     LayerCache &cache = caches_[layer];
     const std::size_t old_tokens = cache.tokens;
     cache.key.insert(cache.key.end(), key.begin(), key.end());
@@ -3577,7 +5099,7 @@ private:
         for (std::size_t token = 0; token < visible; ++token) {
           const float *k = cache.key.data() +
                            (token * config.kv_head_count + kv_head) * dimension;
-          if (linear_.quantized_cpu_reference()) {
+          if (linear_.quantized_cpu_reference() && !fp32_attention) {
             scores[token] = linear_.qk_score_static(
                 q, k, dimension, package_.quant_layer(layer, 5U),
                 package_.quant_layer(layer, 6U),
@@ -3590,10 +5112,10 @@ private:
             scores[token] = dot * factor;
           }
         }
-        if (linear_.quantized_cpu_reference()) {
+        if (linear_.quantized_cpu_reference() && !fp32_attention) {
           linear_.quantize_static(scores, package_.quant_layer(layer, 7U), 16);
         }
-        if (linear_.quantized_cpu_reference()) {
+        if (linear_.quantized_cpu_reference() && !fp32_attention) {
           linear_.causal_softmax_static(
               scores, static_cast<std::int64_t>(old_tokens + row),
               cache.tokens, package_.quant_layer(layer, 7U),
@@ -3605,13 +5127,18 @@ private:
         }
         float *destination =
             context.data() + (row * config.head_count + head) * dimension;
-        if (linear_.quantized_cpu_reference()) {
+        if (linear_.quantized_cpu_reference() && !fp32_attention) {
+          const bool group_dynamic = package_.quant_layer_flag(
+              layer, kQuantFlagGroupDynamicLinearA8);
+          const float context_scale = group_dynamic
+              ? package_.quant_layer(layer, 9U) * package_.quant_global(4U)
+              : package_.quant_layer(layer, 9U);
           linear_.pv_context_static(
               destination, scores, cache.value, visible,
               config.kv_head_count * dimension, kv_head * dimension,
               dimension, package_.quant_layer(layer, 8U),
               package_.quant_layer(layer, 4U),
-              package_.quant_layer(layer, 9U));
+              context_scale, group_dynamic ? 16 : 8);
         } else {
           for (std::size_t token = 0; token < visible; ++token) {
             const float probability = scores[token];
@@ -3624,13 +5151,23 @@ private:
         }
       }
     }
-    if (linear_.quantized_cpu_reference()) {
-      linear_.quantize_static(context, package_.quant_layer(layer, 9U), 8);
+    if (linear_.quantized_cpu_reference() && !fp32_attention) {
+      const bool group_dynamic = package_.quant_layer_flag(
+          layer, kQuantFlagGroupDynamicLinearA8);
+      const float context_scale = group_dynamic
+          ? package_.quant_layer(layer, 9U) * package_.quant_global(4U)
+          : package_.quant_layer(layer, 9U);
+      if (!group_dynamic) {
+        linear_.quantize_static(context, context_scale, 8);
+      }
       dump_quantized_checkpoint(
           "QWEN_NPU_QUANT_ATTENTION_CONTEXT_DUMP", context, rows,
-          config.head_count * dimension, layer,
-          package_.quant_layer(layer, 9U), 8);
+          config.head_count * dimension, layer, context_scale,
+          group_dynamic ? 16 : 8);
     }
+    dump_cpu_diagnostic_checkpoint(
+        "attention_context", context, rows,
+        config.head_count * dimension, layer);
     std::vector<float> output =
         linear_.linear(context, rows, prefix + ".o_proj.weight");
     if (linear_.quantized_cpu_reference()) {
@@ -3638,6 +5175,8 @@ private:
           "QWEN_NPU_QUANT_O_PROJECTION_DUMP", output, rows,
           config.hidden_size, layer, package_.quant_layer(layer, 10U), 16);
     }
+    dump_cpu_diagnostic_checkpoint(
+        "o_projection", output, rows, config.hidden_size, layer);
     return output;
   }
 
@@ -3648,6 +5187,12 @@ private:
         linear_.linear(source, rows, prefix + ".gate_proj.weight");
     std::vector<float> up =
         linear_.linear(source, rows, prefix + ".up_proj.weight");
+    dump_cpu_diagnostic_checkpoint(
+        "gate_projection", gate, rows,
+        package_.config().intermediate_size, layer);
+    dump_cpu_diagnostic_checkpoint(
+        "up_projection", up, rows,
+        package_.config().intermediate_size, layer);
     if (linear_.quantized_cpu_reference()) {
       dump_quantized_checkpoint(
           "QWEN_NPU_QUANT_GATE_PROJECTION_DUMP", gate, rows,
@@ -3657,25 +5202,39 @@ private:
           "QWEN_NPU_QUANT_UP_PROJECTION_DUMP", up, rows,
           package_.config().intermediate_size, layer,
           package_.quant_layer(layer, 14U), 16);
-      linear_.requantize_static(
-          gate, package_.quant_layer(layer, 13U),
-          package_.quant_layer(layer, 15U), 16, 8);
-      linear_.requantize_static(
-          up, package_.quant_layer(layer, 14U),
-          package_.quant_layer(layer, 16U), 16, 8);
-      linear_.swiglu_static(
-          gate, up, package_.config().intermediate_size,
-          package_.quant_layer(layer, 15U),
-          package_.quant_layer(layer, 16U),
-          package_.quant_layer(layer, 17U),
-          package_.quant_layer(layer, 18U));
+      const bool float_swiglu =
+          package_.quant_layer_flag(layer, kQuantFlagFp32SwiGlu);
+      if (float_swiglu) {
+        for (std::size_t index = 0; index < gate.size(); ++index) {
+          const float x = gate[index];
+          gate[index] =
+              x / (1.0F + std::exp(-std::max(-80.0F,
+                                             std::min(80.0F, x)))) *
+              up[index];
+        }
+      } else {
+        linear_.requantize_static(
+            gate, package_.quant_layer(layer, 13U),
+            package_.quant_layer(layer, 15U), 16, 8);
+        linear_.requantize_static(
+            up, package_.quant_layer(layer, 14U),
+            package_.quant_layer(layer, 16U), 16, 8);
+        linear_.swiglu_static(
+            gate, up, package_.config().intermediate_size,
+            package_.quant_layer(layer, 15U),
+            package_.quant_layer(layer, 16U),
+            package_.quant_layer(layer, 17U),
+            package_.quant_layer(layer, 18U));
+      }
       dump_quantized_checkpoint(
           "QWEN_NPU_QUANT_SWIGLU_DUMP", gate, rows,
           package_.config().intermediate_size, layer,
-          package_.quant_layer(layer, 18U), 8);
+          package_.quant_layer(layer, 18U), float_swiglu ? 16 : 8);
     } else {
       linear_.swiglu(gate, up, package_.config().intermediate_size);
     }
+    dump_cpu_diagnostic_checkpoint(
+        "swiglu", gate, rows, package_.config().intermediate_size, layer);
     std::vector<float> output =
         linear_.linear(gate, rows, prefix + ".down_proj.weight");
     if (linear_.quantized_cpu_reference()) {
@@ -3684,6 +5243,9 @@ private:
           package_.config().hidden_size, layer,
           package_.quant_layer(layer, 19U), 16);
     }
+    dump_cpu_diagnostic_checkpoint(
+        "down_projection", output, rows, package_.config().hidden_size,
+        layer);
     return output;
   }
 
@@ -3701,11 +5263,21 @@ private:
       result.insert(result.end(), chunk.begin(), chunk.end());
     }
     if (linear_.quantized_cpu_reference()) {
-      linear_.quantize_static(result, package_.quant_global(3U), 8);
-      dump_quantized_checkpoint(
-          "QWEN_NPU_QUANT_LOGITS_DUMP", result, 1U,
-          config.vocab_size, 0U, package_.quant_global(3U), 8);
+      const bool fp32_group_accum =
+          package_.quant_global_flag(kQuantFlagFp32GroupAccum);
+      if (!fp32_group_accum) {
+        const bool int16_logits =
+            package_.quant_global_flag(kQuantFlagLmHeadInt16);
+        linear_.quantize_static(
+            result, package_.quant_global(3U), int16_logits ? 16 : 8);
+        dump_quantized_checkpoint(
+            "QWEN_NPU_QUANT_LOGITS_DUMP", result, 1U,
+            config.vocab_size, 0U, package_.quant_global(3U),
+            int16_logits ? 16 : 8);
+      }
     }
+    dump_cpu_diagnostic_checkpoint(
+        "logits", result, 1U, config.vocab_size, config.layer_count);
     (void)rows;
     return result;
   }
@@ -3746,21 +5318,33 @@ public:
     if (options_.require_awq && !package_.config().awq_cpu_reference) {
       fail("Qwen2.5 chat requires an AWQ-derived package; dense/W4A4 fallback is disabled");
     }
+    if (options_.require_awq_float_reference && options_.backend != "cpu") {
+      fail("AWQ floating reference packages require the CPU backend");
+    }
+    if (options_.require_awq_float_reference &&
+        package_.config().quantized_cpu_reference) {
+      fail("AWQ floating reference requires package marker 1; static quantized package supplied");
+    }
     if (options_.backend == "cpu" && options_.require_awq &&
+        !options_.require_awq_float_reference &&
         !package_.config().quantized_cpu_reference) {
       fail("Qwen2.5 CPU validation requires the synchronized NPU quantization contract; rebuild the package");
     }
     if (options_.backend == "cpu" && options_.require_awq &&
+        !options_.require_awq_float_reference &&
         !package_.config().composition_bound_quant_reference) {
       fail("Qwen2.5 CPU validation requires a composition-bound quantized package; rebuild the package");
     }
-    if (options_.do_sample && options_.backend != "cpu") {
-      fail("sampled decoding is currently limited to the CPU reference backend; NPU deployments must use the hardware token-selection path");
+    if (options_.do_sample && options_.backend == "rtl_sim") {
+      fail("sampled RTL decoding requires the hardware token-selection path");
     }
     reset_messages();
   }
 
   std::string backend_name() const override {
+    if (linear_.mqr4_cmodel()) {
+      return "MQR4 compact-v3 DYNAMIC_A8 + tiled ACCUM/REDUCE/FINAL + FP32_MAC Linear (interleaved DMA; three-engine epilogue wave)";
+    }
     if (options_.backend == "cmodel") {
       return "driver/CModel NPU templates + C++ control";
     }
@@ -3771,7 +5355,7 @@ public:
       return "CPU synchronized NPU quant graph + shared CModel kernels";
     }
     if (package_.config().awq_cpu_reference) {
-      return "legacy C++ AWQ reference";
+      return "CPU AWQ W4 weights + floating operators";
     }
     return "C++ integer reference";
   }
@@ -3789,6 +5373,8 @@ public:
     const auto wall_start = std::chrono::steady_clock::now();
     const std::uint64_t cycle_start = linear_.rtl_cycles();
     const std::uint64_t eval_start = linear_.rtl_eval_nanoseconds();
+    const LinearEngine::Mqr4CycleBreakdown mqr4_profile_start =
+        linear_.mqr4_cycle_breakdown();
     messages_.push_back(Message{"user", text, std::nullopt});
     try {
       std::vector<std::uint32_t> prompt = trimmed_prompt();
@@ -3852,25 +5438,52 @@ public:
       std::string pending_utf8;
       std::vector<std::uint32_t> generated;
       generated.reserve(options_.max_new_tokens);
+      const std::vector<std::uint32_t> teacher_force_ids =
+          requested_teacher_force_ids();
+      const std::size_t generation_limit = teacher_force_ids.empty()
+          ? options_.max_new_tokens
+          : std::min(options_.max_new_tokens, teacher_force_ids.size());
       std::size_t generated_tokens = 0;
+      auto token_wall_start = wall_start;
       const std::uint32_t think_start = package_.config().has_thinking_tokens
           ? package_.token_id("<think>") : 0U;
       const std::uint32_t think_end = package_.config().has_thinking_tokens
           ? package_.token_id("</think>") : 0U;
-      for (std::size_t index = 0; index < options_.max_new_tokens; ++index) {
+      for (std::size_t index = 0; index < generation_limit; ++index) {
         trace_logit_topk(logits, index, cached_tokens_.size());
-        const std::uint32_t token = options_.do_sample
-            ? sampler_.select(logits, cached_tokens_, options_)
-            : linear_.argmax(logits);
+        const std::uint32_t token = !teacher_force_ids.empty()
+            ? teacher_force_ids[index]
+            : options_.do_sample
+                  ? sampler_.select(logits, cached_tokens_, options_)
+                  : linear_.argmax(logits);
+        if (token >= logits.size()) {
+          fail("teacher-forced token ID exceeds vocabulary");
+        }
         if (std::getenv("QWEN_CHAT_TOKEN_TRACE") != nullptr) {
           std::cerr << "QWEN_CHAT_TOKEN_TRACE index=" << index
                     << " token_id=" << token << '\n';
         }
-        if (detail::generation_token_is_terminal(
+        const bool terminal = detail::generation_token_is_terminal(
                 token, package_.config().stop_ids[0],
                 package_.config().stop_ids[1], package_.config().im_end,
                 think_start, think_end, options_.enable_thinking,
-                package_.config().has_thinking_tokens)) {
+                package_.config().has_thinking_tokens);
+        const auto token_wall_stop = std::chrono::steady_clock::now();
+        const char *metric_setting = std::getenv("QWEN_CHAT_TOKEN_METRIC");
+        if (metric_setting != nullptr && metric_setting[0] != '\0' &&
+            metric_setting[0] != '0') {
+          const double token_wall_seconds = std::chrono::duration<double>(
+              token_wall_stop - token_wall_start).count();
+          std::cerr << "QWEN_CHAT_TOKEN_METRIC index=" << index
+                    << " token_id=" << token
+                    << " terminal=" << (terminal ? 1 : 0)
+                    << " context_tokens=" << cached_tokens_.size()
+                    << " kv_tokens=" << session_->position()
+                    << " wall_seconds=" << std::fixed << std::setprecision(9)
+                    << token_wall_seconds << std::defaultfloat
+                    << '\n' << std::flush;
+        }
+        if (terminal) {
           break;
         }
         const std::string piece = tokenizer_.decode_token(token);
@@ -3886,7 +5499,8 @@ public:
             pending_utf8.erase(0U, complete);
           }
         }
-        if (index + 1U < options_.max_new_tokens) {
+        if (index + 1U < generation_limit) {
+          token_wall_start = std::chrono::steady_clock::now();
           logits = session_->forward({token});
           cached_tokens_.push_back(token);
         }
@@ -3916,6 +5530,97 @@ public:
             report.estimated_cpu_seconds + report.estimated_npu_seconds;
         report.generated_tokens = generated_tokens;
         last_performance_ = report;
+      }
+      const char *mqr4_profile_setting =
+          std::getenv("QWEN_MQR4_TOKEN_PROFILE");
+      if (linear_.mqr4_cmodel() && mqr4_profile_setting != nullptr &&
+          mqr4_profile_setting[0] != '\0' &&
+          mqr4_profile_setting[0] != '0') {
+        const LinearEngine::Mqr4CycleBreakdown finish =
+            linear_.mqr4_cycle_breakdown();
+        const auto delta = [](std::uint64_t end, std::uint64_t start) {
+          return end >= start ? end - start : 0U;
+        };
+        const std::uint64_t program_cycles = delta(
+            finish.program_cycles, mqr4_profile_start.program_cycles);
+        const std::uint64_t active_pe_slots = delta(
+            finish.active_pe_slots, mqr4_profile_start.active_pe_slots);
+        const std::uint64_t available_pe_slots = delta(
+            finish.available_pe_slots,
+            mqr4_profile_start.available_pe_slots);
+        const double local_slot_utilization =
+            available_pe_slots == 0U ? 0.0 :
+            100.0 * static_cast<double>(active_pe_slots) /
+                static_cast<double>(available_pe_slots);
+        const double global_slot_utilization =
+            program_cycles == 0U ? 0.0 :
+            100.0 * static_cast<double>(active_pe_slots) /
+                (static_cast<double>(program_cycles) * 4.0);
+        std::cerr
+            << "QWEN_MQR4_TOKEN_PROFILE program_cycles=" << program_cycles
+            << " dma_active="
+            << delta(finish.dma_active_cycles,
+                     mqr4_profile_start.dma_active_cycles)
+            << " dynamic_a8_active="
+            << delta(finish.dynamic_a8_active_cycles,
+                     mqr4_profile_start.dynamic_a8_active_cycles)
+            << " accum_active="
+            << delta(finish.accum_active_cycles,
+                     mqr4_profile_start.accum_active_cycles)
+            << " reduce_active="
+            << delta(finish.reduce_active_cycles,
+                     mqr4_profile_start.reduce_active_cycles)
+            << " final_active="
+            << delta(finish.final_active_cycles,
+                     mqr4_profile_start.final_active_cycles)
+            << " fp32_mac_active="
+            << delta(finish.fp32_mac_active_cycles,
+                     mqr4_profile_start.fp32_mac_active_cycles)
+            << " ddr_read_bytes="
+            << delta(finish.dma_ddr_read_bytes,
+                     mqr4_profile_start.dma_ddr_read_bytes)
+            << " ddr_write_bytes="
+            << delta(finish.dma_ddr_write_bytes,
+                     mqr4_profile_start.dma_ddr_write_bytes)
+            << " l1_to_l1_bytes="
+            << delta(finish.dma_l1_to_l1_bytes,
+                     mqr4_profile_start.dma_l1_to_l1_bytes)
+            << " weight_bytes="
+            << delta(finish.dma_weight_bytes,
+                     mqr4_profile_start.dma_weight_bytes)
+            << " profile_bytes="
+            << delta(finish.dma_profile_bytes,
+                     mqr4_profile_start.dma_profile_bytes)
+            << " activation_bytes="
+            << delta(finish.dma_activation_bytes,
+                     mqr4_profile_start.dma_activation_bytes)
+            << " wide_bytes="
+            << delta(finish.dma_wide_bytes,
+                     mqr4_profile_start.dma_wide_bytes)
+            << " shift_bytes="
+            << delta(finish.dma_shift_bytes,
+                     mqr4_profile_start.dma_shift_bytes)
+            << " output_bytes="
+            << delta(finish.dma_output_bytes,
+                     mqr4_profile_start.dma_output_bytes)
+            << " bias_bytes="
+            << delta(finish.dma_bias_bytes,
+                     mqr4_profile_start.dma_bias_bytes)
+            << " constant_bytes="
+            << delta(finish.dma_constant_bytes,
+                     mqr4_profile_start.dma_constant_bytes)
+            << " unique_weight_bytes="
+            << delta(finish.unique_weight_bytes,
+                     mqr4_profile_start.unique_weight_bytes)
+            << " unique_profile_bytes="
+            << delta(finish.unique_profile_bytes,
+                     mqr4_profile_start.unique_profile_bytes)
+            << " active_pe_slots=" << active_pe_slots
+            << " available_pe_slots=" << available_pe_slots
+            << " local_slot_utilization=" << std::fixed
+            << std::setprecision(4) << local_slot_utilization << "%"
+            << " global_slot_utilization=" << global_slot_utilization
+            << "%" << std::defaultfloat << '\n' << std::flush;
       }
       return rendered;
     } catch (...) {

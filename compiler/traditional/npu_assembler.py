@@ -1,10 +1,5 @@
 #!/usr/bin/env python3
-"""Assemble the NPU low-level JSON IR into 128-bit instruction records.
-
-Every executable parameter is encoded in the 128-bit command.  The assembler
-therefore emits a command image and metadata, but never emits a separate
-Descriptor image.
-"""
+"""Assemble the NPU low-level JSON IR into 128-bit instruction records."""
 
 from __future__ import annotations
 
@@ -40,6 +35,14 @@ OPCODES = {
         "GLOBAL_FENCE": 0x04,
         "SET_WEIGHT_WINDOW": 0x05,
         "SET_KV_WINDOW": 0x06,
+        "EVENT_REARM_RANGE": 0x08,
+        # Consumed by the program sequencer before the command frontend.  It
+        # conditionally discards the following cmd128 records using the
+        # launch-time position/valid-token context.
+        "CONTEXT_GUARD": 0x09,
+        # Sequencer-only metadata. It patches the next command's AREF
+        # offset with runtime_position * stride_bytes before dispatch.
+        "CONTEXT_PATCH": 0x09,
     },
     "dma": {
         "COPY_1D": 0x20,
@@ -59,6 +62,10 @@ OPCODES = {
         "GEMM_ZERO_LOCAL": 0x44,
         "GEMM_ACCUM_HOLD": 0x45,
         "DIRECT_GEMM": 0x46,
+        "MQR4_GEMM": 0x47,
+        # cmd128 field 54 expands to the same Matrix opcode after the
+        # frontend rebuilds the next tiled descriptor from its cache.
+        "MQR4_CONTINUE": 0x47,
     },
     "vector": {
         "ADD": 0x60,
@@ -90,6 +97,13 @@ OPCODES = {
         "ARGMAX": 0x8D,
         "FP32_REDUCE_MAC": 0x8E,
         "MIXED_FMA": 0x8F,
+        "ONLINE_SOFTMAX_PV": 0x90,
+        "DYNAMIC_A8": 0x91,
+        # Descriptor function 25 reuses public command field 50 and the
+        # Dynamic-A8/M4TS control path.  This opcode alias lets the IR name
+        # the producer fusion without consuming another cmd128 opcode field.
+        "RMS_A8": 0x91,
+        "FP32_MUL_SCALE": 0x92,
     },
 }
 
@@ -142,11 +156,20 @@ _OPCODE_NAMES = (
     ("dma", "SCATTER_ND"),
     ("control", "SET_KV_WINDOW"),
     ("complex", "MIXED_FMA"),
+    ("matrix", "MQR4_GEMM"),
+    ("complex", "ONLINE_SOFTMAX_PV"),
+    ("complex", "DYNAMIC_A8"),
+    ("complex", "FP32_MUL_SCALE"),
+    ("control", "EVENT_REARM_RANGE"),
+    ("control", "CONTEXT_GUARD"),
+    ("matrix", "MQR4_CONTINUE"),
 )
 OPCODE_FIELDS = {
     pair: opcode for opcode, pair in enumerate(_OPCODE_NAMES)
 }
 OPCODE_FIELDS[("complex", "F2I")] = OPCODE_FIELDS[("complex", "I2F")]
+OPCODE_FIELDS[("complex", "RMS_A8")] = OPCODE_FIELDS[("complex", "DYNAMIC_A8")]
+OPCODE_FIELDS[("control", "CONTEXT_PATCH")] = OPCODE_FIELDS[("control", "CONTEXT_GUARD")]
 
 DTYPE_CODES = {"int4": 0, "int8": 1, "int32": 2, "int16": 3}
 DTYPE_BITS = {"int4": 4, "int8": 8, "int32": 32, "int16": 16}
@@ -169,7 +192,15 @@ CLIP_PROFILES = {
     (-4.0, 4.0): 2,
     (-2.0, 2.0): 3,
 }
-ACT_FUNCTION_CODES = {"sigmoid": 0, "tanh": 1, "gelu": 2, "silu": 3}
+ACT_FUNCTION_CODES = {
+    "sigmoid": 0,
+    "tanh": 1,
+    "gelu": 2,
+    "silu": 3,
+    # The first QLT1 tile uses ordinary SiLU to establish the table; later
+    # tiles use the same numeric contract with an eight-element beat stream.
+    "silu_stream": 26,
+}
 STAT_FUNCTION_CODES = {"stat_sum": 0, "stat_max": 1, "stat_sumsq": 2}
 COMPLEX_SLICE_ROLE_CODES = {
     "single": 0,
@@ -204,6 +235,8 @@ class CompiledOperation:
     wait_events: tuple[int, int]
     signal_event: int
     user_tag: int
+    descriptor: bytes
+    descriptor_addr: int
 
 
 def fail(location: str, message: str) -> CompileError:
@@ -556,10 +589,10 @@ def encode_aref(
     address = tensor_addr(tensor, location)
     space = str(tensor.get("space", "l1")).lower()
     if space == "l1":
-        if address > 0x17FFFF:
+        if address > 0x0FFFFF:
             raise fail(
                 f"{location}.addr",
-                "L1 AREF uses a 21-bit byte address within 1536 KiB",
+                "L1 AREF uses a byte address within 1024 KiB",
             )
         return address
     if space != "ddr":
@@ -676,22 +709,121 @@ def encode_control_payload(
     opcode_name: str, fields: Mapping[str, Any], location: str
 ) -> int:
     payload = 0
+    if opcode_name == "CONTEXT_GUARD":
+        predicate_names = {
+            "valid_tokens_le": 0,
+            "position_ne": 1,
+            "position_lt": 2,
+            "position_ge": 3,
+        }
+        predicate_value = fields.get("predicate")
+        if not isinstance(predicate_value, str) or predicate_value not in predicate_names:
+            raise fail(
+                f"{location}.predicate",
+                "use valid_tokens_le, position_ne, position_lt, or position_ge",
+            )
+        compare_value = parse_int(
+            fields.get("compare_value"),
+            f"{location}.compare_value", 0, 0xFFFFFFFF,
+        )
+        skip_commands = parse_int(
+            fields.get("skip_commands"),
+            f"{location}.skip_commands", 1, 0xFFFF,
+        )
+        unknown = set(fields) - {"predicate", "compare_value", "skip_commands"}
+        if unknown:
+            field = sorted(unknown)[0]
+            raise fail(f"{location}.{field}", "is not used by CONTEXT_GUARD")
+        payload = pack_field(
+            payload, predicate_names[predicate_value], 78, 2,
+            f"{location}.predicate",
+        )
+        payload = pack_field(
+            payload, skip_commands, 48, 16, f"{location}.skip_commands"
+        )
+        return pack_field(
+            payload, compare_value, 0, 32, f"{location}.compare_value"
+        )
+    if opcode_name == "CONTEXT_PATCH":
+        target_names = {
+            "src0_aref": 0,
+            "dst_aref": 1,
+            # Patch the packed valid-length field of the following INT16
+            # ONLINE_SOFTMAX_PV command.  A zero field means the command's
+            # full static chunk length, so the sequencer can keep one graph
+            # for both full and tail chunks.
+            "online_valid_length": 2,
+        }
+        target_value = fields.get("target")
+        if not isinstance(target_value, str) or target_value not in target_names:
+            raise fail(
+                f"{location}.target",
+                "use src0_aref, dst_aref, or online_valid_length",
+            )
+        stride_bytes = parse_int(
+            fields.get("stride_bytes"), f"{location}.stride_bytes", 0, 0xFFFF
+        )
+        if target_value != "online_valid_length" and stride_bytes == 0:
+            raise fail(
+                f"{location}.stride_bytes",
+                "must be a non-zero multiple of four bytes",
+            )
+        if stride_bytes & 0x3:
+            raise fail(
+                f"{location}.stride_bytes",
+                "must be a multiple of four bytes",
+            )
+        wrap_log2 = parse_int(
+            fields.get("wrap_log2", 0), f"{location}.wrap_log2", 0, 18
+        )
+        position_bias = parse_int(
+            fields.get("position_bias", 0),
+            f"{location}.position_bias",
+            -(1 << 21),
+            (1 << 21) - 1,
+        )
+        unknown = set(fields) - {
+            "target", "stride_bytes", "wrap_log2", "position_bias"
+        }
+        if unknown:
+            field = sorted(unknown)[0]
+            raise fail(f"{location}.{field}", "is not used by CONTEXT_PATCH")
+        # The sequencer recognizes field 53 metadata by this marker.  The
+        # low 24 bits are a versioned magic.  The signed 22-bit position bias
+        # occupies the otherwise-unused
+        # payload bits [47:40] and [79:66].  It lets one reusable graph
+        # address a chunk relative to the current token without baking a
+        # position table into the package.
+        encoded_bias = position_bias & ((1 << 22) - 1)
+        payload = pack_field(payload, 0xC025A7, 0, 24, f"{location}.magic")
+        payload = pack_field(payload, wrap_log2, 32, 8, f"{location}.wrap_log2")
+        payload = pack_field(payload, encoded_bias & 0xFF, 40, 8,
+                             f"{location}.position_bias")
+        payload = pack_field(payload, stride_bytes, 48, 16, f"{location}.stride_bytes")
+        payload = pack_field(payload, target_names[target_value], 64, 2,
+                             f"{location}.target")
+        payload = pack_field(payload, encoded_bias >> 8, 66, 14,
+                             f"{location}.position_bias")
+        return payload
     if opcode_name in ("SET_WEIGHT_WINDOW", "SET_KV_WINDOW"):
         field_name = (
             "weight_window"
             if opcode_name == "SET_WEIGHT_WINDOW"
             else "kv_window"
         )
+        max_window = 0xF if opcode_name == "SET_WEIGHT_WINDOW" else 0xFF
         window = parse_int(
             fields.get(field_name, 0),
-            f"{location}.{field_name}", 0, 0xF,
+            f"{location}.{field_name}", 0, max_window,
         )
         unknown = set(fields) - {field_name}
         if unknown:
             field = sorted(unknown)[0]
             raise fail(f"{location}.{field}", f"is not used by {opcode_name}")
         return pack_field(
-            payload, window, 76, 4, f"{location}.{field_name}"
+            payload, window, 76 if opcode_name == "SET_WEIGHT_WINDOW" else 72,
+            4 if opcode_name == "SET_WEIGHT_WINDOW" else 8,
+            f"{location}.{field_name}",
         )
     engine_mask = parse_int(
         fields.get("engine_mask", 0), f"{location}.engine_mask", 0, 0xF
@@ -1009,6 +1141,281 @@ def reject_true(fields: Mapping[str, Any], names: Sequence[str], location: str) 
             raise fail(f"{location}.{name}", "is not encoded by this opcode")
 
 
+def encode_mqr4_descriptor(
+    common: Mapping[str, Any],
+    fields: Mapping[str, Any],
+    tensors: Mapping[str, Mapping[str, Any]],
+    location: str,
+) -> tuple[int, int, bytes, int]:
+    version = parse_int(
+        fields.get("descriptor_version", 1),
+        f"{location}.descriptor_version", 1, 3,
+    )
+    roles = {
+        "source": resolve_tensor(common.get("src0"), tensors, f"{location}.src0"),
+        "weights": resolve_tensor(common.get("src1"), tensors, f"{location}.src1"),
+        "profile": resolve_tensor(common.get("src2"), tensors, f"{location}.src2"),
+        "output": resolve_tensor(common.get("dst"), tensors, f"{location}.dst"),
+        "activation_codes": resolve_tensor(common.get("aux0"), tensors, f"{location}.aux0"),
+        "wide_accumulators": resolve_tensor(common.get("aux1"), tensors, f"{location}.aux1"),
+        "common_shifts": resolve_tensor(fields.get("common_shifts"), tensors, f"{location}.common_shifts"),
+        "bias": resolve_tensor(fields.get("bias"), tensors, f"{location}.bias"),
+        "output_scale": resolve_tensor(fields.get("output_scale"), tensors, f"{location}.output_scale"),
+    }
+    if version >= 2:
+        roles["state"] = resolve_tensor(
+            fields.get("state"), tensors, f"{location}.state"
+        )
+        roles["summaries"] = resolve_tensor(
+            fields.get("summaries"), tensors, f"{location}.summaries"
+        )
+    for role, tensor in roles.items():
+        if not tensor and role != "bias":
+            raise fail(f"{location}.{role}", "tensor reference is required")
+        if tensor and "region_bytes" not in tensor:
+            raise fail(f"{location}.{role}.region_bytes", "is required")
+    expected_dtype = {
+        "source": "int32", "weights": "int4", "profile": "int4",
+        "output": "int16", "activation_codes": "int8",
+        "wide_accumulators": "int32", "common_shifts": "int8",
+        "bias": "int32", "output_scale": "int32",
+        "state": "int8", "summaries": "int32",
+    }
+    for role, tensor in roles.items():
+        dtype = expected_dtype[role]
+        if tensor and tensor_dtype(tensor, dtype, f"{location}.{role}") != dtype:
+            raise fail(f"{location}.{role}.dtype", f"must use {dtype}")
+    if str(roles["source"].get("space", "l1")).lower() != "l1" or \
+            str(roles["activation_codes"].get("space", "l1")).lower() != "l1":
+        raise fail(location, "source and activation_codes must reside in the 1 MiB L1")
+    n = parse_int(fields.get("n"), f"{location}.n", 1, 1 << 20)
+    k = parse_int(fields.get("k"), f"{location}.k", 256, 4864)
+    if k % 128:
+        raise fail(f"{location}.k", "must be divisible by group size 128")
+    base = parse_int(fields.get("tile_column_base", 0), f"{location}.tile_column_base", 0, n - 1)
+    columns = parse_int(fields.get("tile_columns", n), f"{location}.tile_columns", 1, n)
+    raw_phase = fields.get("phase", 0)
+    phase_names = {"prep": 0, "accum": 1, "reduce": 2, "final": 3, "full": 0}
+    if isinstance(raw_phase, str):
+        try:
+            phase = phase_names[raw_phase.lower()]
+        except KeyError as exc:
+            raise fail(f"{location}.phase", "use PREP, ACCUM, REDUCE or FINAL") from exc
+    else:
+        phase = parse_int(raw_phase, f"{location}.phase", 0, 3 if version >= 2 else 0)
+    if version == 1:
+        if base != 0 or columns != n or phase != 0:
+            raise fail(location, "descriptor v1 supports only FULL phase with the complete output row")
+        first = False
+        last = False
+        total_tiles = 0
+    else:
+        if phase == 0:
+            raise fail(
+                f"{location}.phase",
+                "descriptor v2 rejects PREP; use Complex DYNAMIC_A8 before Matrix ACCUM",
+            )
+        if roles["bias"]:
+            raise fail(
+                f"{location}.bias",
+                "descriptor v2 forbids bias; schedule a Complex add after FINAL",
+            )
+        if columns > 16 or columns > n - base:
+            raise fail(location, "descriptor v2 tile must contain 1..16 columns within N")
+        if base % 16:
+            raise fail(
+                f"{location}.tile_column_base",
+                "descriptor v2 tile base must be a multiple of 16",
+            )
+        if any(str(tensor.get("space", "l1")).lower() != "l1"
+               for tensor in roles.values() if tensor):
+            raise fail(location, "descriptor v2 requires every Matrix operand in the 1 MiB L1")
+        for role, tensor in roles.items():
+            if not tensor:
+                continue
+            address = tensor_addr(tensor, f"{location}.{role}")
+            size = parse_int(
+                tensor["region_bytes"], f"{location}.{role}.region_bytes",
+                1, 1 << 20,
+            )
+            if address == 0 or address + size > (1 << 20):
+                raise fail(
+                    f"{location}.{role}.addr",
+                    "operand region must fit in the 1 MiB L1",
+                )
+        first = fields.get("first_tile", False)
+        last = fields.get("last_tile", False)
+        if not isinstance(first, bool) or not isinstance(last, bool):
+            raise fail(location, "first_tile and last_tile must be true or false")
+        total_tiles = parse_int(
+            fields.get("total_tiles"), f"{location}.total_tiles", 1, (1 << 20)
+        )
+        if total_tiles != (n + 15) // 16:
+            raise fail(f"{location}.total_tiles", "must equal ceil(N/16)")
+        state_bytes = parse_int(
+            roles["state"]["region_bytes"], f"{location}.state.region_bytes", 64, 0xFFFFFFFF
+        )
+        summary_bytes = parse_int(
+            roles["summaries"]["region_bytes"],
+            f"{location}.summaries.region_bytes", total_tiles * 32, 0xFFFFFFFF,
+        )
+        if state_bytes < 64 or summary_bytes < total_tiles * 32:
+            raise fail(location, "v2 requires a 64-byte state and one 32-byte summary per tile")
+            groups = k // 128
+            profile_entry_bytes = parse_int(
+                fields.get("profile_entry_bytes", 8),
+                f"{location}.profile_entry_bytes", 4, 8,
+            )
+            if profile_entry_bytes not in (4, 8):
+                raise fail(
+                    f"{location}.profile_entry_bytes",
+                    "must be 4 (compact v3) or 8 (legacy v2)",
+                )
+            if phase == 1:
+                profile_group_bytes = columns * profile_entry_bytes
+                if profile_entry_bytes == 4:
+                    profile_group_bytes = ((columns + 1) // 2) * 8
+                minimums = {
+                    "weights": groups * 1024,
+                    "profile": 64 + groups * profile_group_bytes,
+                "activation_codes": k,
+                "wide_accumulators": columns * (8 if version == 3 else 16),
+                "common_shifts": columns,
+            }
+        elif phase == 2:
+            minimums = {"output_scale": 4}
+        else:
+            minimums = {
+                "output": columns * 2,
+                "wide_accumulators": columns * (8 if version == 3 else 16),
+                "common_shifts": columns,
+            }
+        for role, minimum in minimums.items():
+            actual = parse_int(
+                roles[role]["region_bytes"],
+                f"{location}.{role}.region_bytes", 1, 1 << 20,
+            )
+            if actual < minimum:
+                raise fail(
+                    f"{location}.{role}.region_bytes",
+                    f"must be at least {minimum} bytes for this v2 phase",
+                )
+    descriptor_addr = parse_int(
+        fields.get("descriptor_addr"), f"{location}.descriptor_addr", 0, AXI_ADDR_LIMIT - 256
+    )
+    if descriptor_addr % 64:
+        raise fail(f"{location}.descriptor_addr", "must be 64-byte aligned")
+    descriptor = bytearray(256)
+    descriptor[0:4] = bytes((version, ENGINE_CODES["matrix"], 0, 1))
+    ordered = ("source", "weights", "profile", "output", "activation_codes", "wide_accumulators")
+    flags = sum(
+        (1 << index)
+        for index, role in enumerate(ordered)
+        if str(roles[role].get("space", "l1")).lower() == "ddr"
+    )
+    struct.pack_into("<I", descriptor, 0x04, flags)
+    for offset, role in zip((0x08, 0x10, 0x18, 0x20, 0x28, 0x30), ordered):
+        struct.pack_into("<Q", descriptor, offset, tensor_addr(roles[role], f"{location}.{role}"))
+    struct.pack_into("<I", descriptor, 0x38, 0x10C2)
+    struct.pack_into("<I", descriptor, 0x3C, parse_int(fields.get("user_tag", 0), f"{location}.user_tag", 0, 0xFFFFFFFF))
+    struct.pack_into("<III", descriptor, 0x40, 1, n, k)
+    struct.pack_into("<III", descriptor, 0x50, base, columns, phase)
+    if version >= 2:
+        struct.pack_into("<I", descriptor, 0x5C, int(first) | (int(last) << 1))
+    for offset, role in zip((0x60, 0x68, 0x70, 0x78, 0x80, 0x88), ordered):
+        struct.pack_into("<Q", descriptor, offset, parse_int(roles[role]["region_bytes"], f"{location}.{role}.region_bytes", 1, (1 << 48) - 1))
+    extras = ("common_shifts", "bias", "output_scale")
+    for offset, role in zip((0x90, 0x98, 0xA0), extras):
+        struct.pack_into("<Q", descriptor, offset, tensor_addr(roles[role], f"{location}.{role}"))
+    for offset, role in zip((0xA8, 0xAC, 0xB0), extras):
+        size = 0 if not roles[role] else parse_int(roles[role]["region_bytes"], f"{location}.{role}.region_bytes", 1, 0xFFFFFFFF)
+        struct.pack_into("<I", descriptor, offset, size)
+    extra_spaces = sum(
+        (1 << index)
+        for index, role in enumerate(extras)
+        if roles[role] and str(roles[role].get("space", "l1")).lower() == "ddr"
+    )
+    struct.pack_into("<I", descriptor, 0xB4, extra_spaces)
+    if version >= 2:
+        struct.pack_into("<Q", descriptor, 0xB8, tensor_addr(roles["state"], f"{location}.state"))
+        struct.pack_into("<II", descriptor, 0xC0,
+                         parse_int(roles["state"]["region_bytes"], f"{location}.state.region_bytes", 64, 0xFFFFFFFF),
+                         total_tiles)
+        struct.pack_into("<Q", descriptor, 0xC8, tensor_addr(roles["summaries"], f"{location}.summaries"))
+        struct.pack_into("<II", descriptor, 0xD0,
+                         parse_int(roles["summaries"]["region_bytes"], f"{location}.summaries.region_bytes", total_tiles * 32, 0xFFFFFFFF),
+                         32)
+    return descriptor_addr, DTYPE_CODES["int32"], bytes(descriptor), descriptor_addr
+
+
+def encode_mqr4_continue_payload(
+    common: Mapping[str, Any],
+    fields: Mapping[str, Any],
+    tensors: Mapping[str, Mapping[str, Any]],
+    location: str,
+) -> tuple[int, int]:
+    """Encode the four tile-local L1 addresses for an MQR4 continuation."""
+
+    roles = {
+        "weights": resolve_tensor(common.get("src1"), tensors, f"{location}.src1"),
+        "profile": resolve_tensor(common.get("src2"), tensors, f"{location}.src2"),
+        "wide_accumulators": resolve_tensor(
+            common.get("aux1"), tensors, f"{location}.aux1"
+        ),
+        "output": resolve_tensor(common.get("dst"), tensors, f"{location}.dst"),
+    }
+    for role, tensor in roles.items():
+        if not tensor:
+            raise fail(f"{location}.{role}", "tensor reference is required")
+        if str(tensor.get("space", "l1")).lower() != "l1":
+            raise fail(f"{location}.{role}", "must reside in the 1 MiB L1")
+        address = tensor_addr(tensor, f"{location}.{role}")
+        region_bytes = parse_int(
+            tensor.get("region_bytes"),
+            f"{location}.{role}.region_bytes", 1, 1 << 20,
+        )
+        if address == 0 or address >= (1 << 20) or address + region_bytes > (1 << 20):
+            raise fail(
+                f"{location}.{role}.addr",
+                "operand region must fit in the 1 MiB L1",
+            )
+
+    version = parse_int(
+        fields.get("descriptor_version", 3),
+        f"{location}.descriptor_version", 2, 3,
+    )
+    phase = fields.get("phase")
+    if not isinstance(phase, str) or phase.lower() not in ("accum", "final"):
+        raise fail(f"{location}.phase", "continuation requires ACCUM or FINAL")
+    base = parse_int(
+        fields.get("tile_column_base"),
+        f"{location}.tile_column_base", 16, (1 << 20) - 1,
+    )
+    columns = parse_int(
+        fields.get("tile_columns"), f"{location}.tile_columns", 1, 16,
+    )
+    n = parse_int(fields.get("n"), f"{location}.n", base + columns, 1 << 20)
+    if base % 16 or columns != min(16, n - base):
+        raise fail(location, "continuation tile must be the next canonical N tile")
+    if version not in (2, 3):
+        raise fail(f"{location}.descriptor_version", "must be 2 or 3")
+
+    payload = 0
+    for role, lsb in (
+        ("weights", 0),
+        ("profile", 20),
+        ("wide_accumulators", 40),
+        ("output", 60),
+    ):
+        payload = pack_field(
+            payload,
+            tensor_addr(roles[role], f"{location}.{role}"),
+            lsb,
+            20,
+            f"{location}.{role}",
+        )
+    return payload, DTYPE_CODES["int32"]
+
 def encode_matrix_payload(
     opcode_name: str,
     common: Mapping[str, Any],
@@ -1199,6 +1606,22 @@ def encode_matrix_payload(
                 f"{location}.compact_requant_profile",
                 "requires W4A8 M=1 compact-C with a requant profile",
             )
+        ultra_compact_requant_profile = fields.get(
+            "ultra_compact_requant_profile", False
+        )
+        if not isinstance(ultra_compact_requant_profile, bool):
+            raise fail(
+                f"{location}.ultra_compact_requant_profile",
+                "must be true or false",
+            )
+        encoded_ultra_compact = (
+            compact_requant_profile and (requant_profile & 0x100) != 0
+        )
+        if ultra_compact_requant_profile != encoded_ultra_compact:
+            raise fail(
+                f"{location}.ultra_compact_requant_profile",
+                "must agree with compact profile slot bit 8",
+            )
         awq_grouped_requant = fields.get("awq_grouped_requant", False)
         if not isinstance(awq_grouped_requant, bool):
             raise fail(
@@ -1215,13 +1638,14 @@ def encode_matrix_payload(
             or k > 4864
             or k % 128 != 0
             or requant_profile + ((k // 128) - 1) * (
-                2 if compact_requant_profile else 3
+                1 if ultra_compact_requant_profile
+                else 2 if compact_requant_profile else 3
             ) > 1023
         ):
             raise fail(
                 f"{location}.awq_grouped_requant",
                 "requires W4A8 M=1 compact-C, 2..38 complete K=128 AWQ "
-                "groups, and consecutive MQR1/MQR2 profiles",
+                "groups, and consecutive MQR1/MQR2/MQR3 profiles",
             )
         if direct_w6a8 and (
             m != 1 or not compact_c or accumulate_c or q4_block_partials
@@ -1497,6 +1921,183 @@ def encode_vector_payload(
     return payload, DTYPE_CODES[dtype]
 
 
+def encode_dynamic_a8_descriptor(
+    common: Mapping[str, Any],
+    fields: Mapping[str, Any],
+    tensors: Mapping[str, Mapping[str, Any]],
+    location: str,
+) -> tuple[int, int, bytes, int]:
+    source = resolve_tensor(common.get("src0"), tensors, f"{location}.src0")
+    state = resolve_tensor(common.get("src1"), tensors, f"{location}.src1")
+    destination = resolve_tensor(common.get("dst"), tensors, f"{location}.dst")
+    if not source or not state or not destination:
+        raise fail(location, "DYNAMIC_A8 requires src0, src1 state, and dst")
+    source_dtype = tensor_dtype(source, "int32", f"{location}.src0")
+    if source_dtype not in ("int32", "int8"):
+        raise fail(f"{location}.src0.dtype", "must use FP32-in-INT32 or INT8")
+    for name, tensor, dtype in (
+        ("src1", state, "int8"), ("dst", destination, "int8"),
+    ):
+        if tensor_dtype(tensor, dtype, f"{location}.{name}") != dtype:
+            raise fail(f"{location}.{name}.dtype", f"must use {dtype}")
+        if str(tensor.get("space", "l1")).lower() != "l1":
+            raise fail(f"{location}.{name}.space", "must reside in the 1 MiB L1")
+    length = parse_int(fields.get("length"), f"{location}.length", 1, 4864)
+    rows = parse_int(fields.get("rows", 1), f"{location}.rows", 1, 1)
+    del rows
+    source_addr = tensor_addr(source, f"{location}.src0")
+    state_addr = tensor_addr(state, f"{location}.src1")
+    destination_addr = tensor_addr(destination, f"{location}.dst")
+    source_bytes = parse_int(
+        source.get("region_bytes"), f"{location}.src0.region_bytes",
+        length * (1 if source_dtype == "int8" else 4), (1 << 20),
+    )
+    state_bytes = parse_int(
+        state.get("region_bytes"), f"{location}.src1.region_bytes", 64, (1 << 20),
+    )
+    destination_bytes = parse_int(
+        destination.get("region_bytes"), f"{location}.dst.region_bytes",
+        length, (1 << 20),
+    )
+    source_span = length * (1 if source_dtype == "int8" else 4)
+    if source_bytes < source_span or state_bytes < 64 or destination_bytes < length:
+        raise fail(location, "DYNAMIC_A8 tensor regions are smaller than the row/state")
+    if state_addr % 64:
+        raise fail(f"{location}.src1.addr", "M4TS state must be 64-byte aligned")
+    for name, address, size in (
+        ("src0", source_addr, source_span),
+        ("src1", state_addr, 64),
+        ("dst", destination_addr, length),
+    ):
+        if address == 0 or address + size > (1 << 20):
+            raise fail(f"{location}.{name}.addr", "operand must fit in the 1 MiB L1")
+    descriptor_addr = parse_int(
+        fields.get("descriptor_addr"), f"{location}.descriptor_addr",
+        0, AXI_ADDR_LIMIT - 256,
+    )
+    if descriptor_addr % 64:
+        raise fail(f"{location}.descriptor_addr", "must be 64-byte aligned")
+
+    descriptor = bytearray(256)
+    descriptor[0:4] = bytes((1, ENGINE_CODES["complex"], 0, 1))
+    struct.pack_into("<QQQQQQ", descriptor, 0x08,
+                     source_addr, state_addr, 0, destination_addr, 0, 0)
+    numeric_cfg = 0x00011044 | DTYPE_CODES[source_dtype]
+    struct.pack_into("<II", descriptor, 0x38, numeric_cfg,
+                     parse_int(fields.get("user_tag", 0),
+                               f"{location}.user_tag", 0, 0xFFFFFFFF))
+    struct.pack_into("<IIII", descriptor, 0x40, 1, length, length, 24)
+    struct.pack_into("<IIII", descriptor, 0x50,
+                     (((length + 7) // 8) * 8 if source_dtype == "int8"
+                      else ((length + 1) // 2) * 8), 64, 0,
+                     ((length + 7) // 8) * 8)
+    # Opcode 50 reuses the cmd128 payload as an external descriptor pointer.
+    # The header dtype therefore identifies the pointer contract (INT32),
+    # while the actual source dtype remains encoded in descriptor numeric_cfg.
+    return descriptor_addr, DTYPE_CODES["int32"], bytes(descriptor), descriptor_addr
+
+
+def encode_rms_a8_descriptor(
+    common: Mapping[str, Any],
+    fields: Mapping[str, Any],
+    tensors: Mapping[str, Mapping[str, Any]],
+    location: str,
+) -> tuple[int, int, bytes, int]:
+    """Encode fused symmetric INT16 RMSNorm and per-token Dynamic A8.
+
+    The public cmd128 field is shared with DYNAMIC_A8.  Function 25 and the
+    operand dtypes distinguish this producer: src0 is the residual row, src1
+    is gamma, src2 is the M4TS state, aux0 is the QNorm parameter record, and
+    dst is the packed A8 row consumed by Matrix ACCUM.
+    """
+    source = resolve_tensor(common.get("src0"), tensors, f"{location}.src0")
+    gamma = resolve_tensor(common.get("src1"), tensors, f"{location}.src1")
+    state = resolve_tensor(common.get("src2"), tensors, f"{location}.src2")
+    destination = resolve_tensor(common.get("dst"), tensors, f"{location}.dst")
+    qparams = resolve_tensor(
+        common.get("quant_params"), tensors, f"{location}.quant_params"
+    )
+    if not source or not gamma or not state or not destination or not qparams:
+        raise fail(
+            location,
+            "RMS_A8 requires src0 residual, src1 gamma, src2 state, "
+            "quant_params, and dst",
+        )
+    for name, tensor, dtype in (
+        ("src0", source, "int16"),
+        ("src1", gamma, "int16"),
+        ("src2", state, "int8"),
+        ("quant_params", qparams, "int8"),
+        ("dst", destination, "int8"),
+    ):
+        if tensor_dtype(tensor, dtype, f"{location}.{name}") != dtype:
+            raise fail(f"{location}.{name}.dtype", f"must use {dtype}")
+        if str(tensor.get("space", "l1")).lower() != "l1":
+            raise fail(f"{location}.{name}.space", "must reside in the 1 MiB L1")
+
+    length = parse_int(fields.get("length"), f"{location}.length", 1, 4864)
+    rows = parse_int(fields.get("rows", 1), f"{location}.rows", 1, 1)
+    del rows
+    source_addr = tensor_addr(source, f"{location}.src0")
+    gamma_addr = tensor_addr(gamma, f"{location}.src1")
+    state_addr = tensor_addr(state, f"{location}.src2")
+    destination_addr = tensor_addr(destination, f"{location}.dst")
+    qparams_addr = tensor_addr(qparams, f"{location}.quant_params")
+    source_span = length * 2
+    destination_span = length
+    regions = (
+        ("src0", source, source_addr, source_span),
+        ("src1", gamma, gamma_addr, source_span),
+        ("src2", state, state_addr, 64),
+        ("quant_params", qparams, qparams_addr, 64),
+        ("dst", destination, destination_addr, destination_span),
+    )
+    for name, tensor, address, span in regions:
+        region_bytes = parse_int(
+            tensor.get("region_bytes"), f"{location}.{name}.region_bytes",
+            span, (1 << 20),
+        )
+        if region_bytes < span:
+            raise fail(f"{location}.{name}.region_bytes", "is smaller than the operand")
+        if address == 0 or address + span > (1 << 20):
+            raise fail(f"{location}.{name}.addr", "operand must fit in the 1 MiB L1")
+    if state_addr % 64:
+        raise fail(f"{location}.src2.addr", "M4TS state must be 64-byte aligned")
+    if qparams_addr % 64:
+        raise fail(
+            f"{location}.quant_params.addr", "QNorm parameters must be 64-byte aligned"
+        )
+    for left_index, (left_name, _lt, left_addr, left_span) in enumerate(regions):
+        for right_name, _rt, right_addr, right_span in regions[left_index + 1:]:
+            if left_addr < right_addr + right_span and right_addr < left_addr + left_span:
+                raise fail(location, f"RMS_A8 operands {left_name}/{right_name} overlap")
+
+    descriptor_addr = parse_int(
+        fields.get("descriptor_addr"), f"{location}.descriptor_addr",
+        0, AXI_ADDR_LIMIT - 256,
+    )
+    if descriptor_addr % 64:
+        raise fail(f"{location}.descriptor_addr", "must be 64-byte aligned")
+
+    source_stride = ((length + 3) // 4) * 8
+    destination_stride = ((length + 7) // 8) * 8
+    descriptor = bytearray(256)
+    descriptor[0:4] = bytes((1, ENGINE_CODES["complex"], 0, 1))
+    struct.pack_into(
+        "<QQQQQQ", descriptor, 0x08,
+        source_addr, gamma_addr, state_addr, destination_addr,
+        qparams_addr, 0,
+    )
+    # src0/src1 INT16, src2/dst INT8; RNE+saturate+internal scalar FP32.
+    struct.pack_into("<II", descriptor, 0x38, 0x0001105F,
+                     parse_int(fields.get("user_tag", 0),
+                               f"{location}.user_tag", 0, 0xFFFFFFFF))
+    struct.pack_into("<IIII", descriptor, 0x40, 1, length, length, 25)
+    struct.pack_into("<IIII", descriptor, 0x50,
+                     source_stride, source_stride, 64, destination_stride)
+    return descriptor_addr, DTYPE_CODES["int32"], bytes(descriptor), descriptor_addr
+
+
 def encode_complex_payload(
     opcode_name: str,
     common: Mapping[str, Any],
@@ -1539,6 +2140,10 @@ def encode_complex_payload(
         function = enum_value(
             ACT_FUNCTION_CODES, fields.get("function"), f"{location}.function"
         )
+        stream_cached_silu = function == ACT_FUNCTION_CODES["silu_stream"]
+        encoded_function = (
+            ACT_FUNCTION_CODES["silu"] if stream_cached_silu else function
+        )
         qparams_value = common.get("quant_params")
         if qparams_value is not None:
             qparams = resolve_tensor(
@@ -1561,8 +2166,18 @@ def encode_complex_payload(
             qparams_ref = encode_lref(
                 qparams, 4, 16, f"{location}.quant_params"
             )
-            meta = (qparams_ref << 3) | (function << 1) | 1
+            meta = (
+                (qparams_ref << 3)
+                | (encoded_function << 1)
+                | (8 if stream_cached_silu else 0)
+                | 1
+            )
         else:
+            if stream_cached_silu:
+                raise fail(
+                    location,
+                    "silu_stream requires a QLT1 quantization parameter record",
+                )
             source_exp = power2_exponent(
                 fields.get("src0_scale", 1.0), f"{location}.src0_scale"
             )
@@ -1739,6 +2354,70 @@ def encode_complex_payload(
                 "ROPE metadata is reserved and must be zero",
             )
         meta = 0
+    elif opcode_name == "ONLINE_SOFTMAX_PV":
+        if source_dtype not in ("int16", "int32") or destination_dtype != "int32":
+            raise fail(
+                location,
+                "ONLINE_SOFTMAX_PV requires INT32 raw FP32 or INT16 fixed-point inputs and INT32 state",
+            )
+        if rows != 1:
+            raise fail(f"{location}.rows", "ONLINE_SOFTMAX_PV supports one query/head per command")
+        state = resolve_tensor(common.get("dst"), tensors, f"{location}.dst")
+        if tensor_dtype(state, destination_dtype, f"{location}.dst") != "int32":
+            raise fail(f"{location}.dst.dtype", "online state must be raw binary32 INT32")
+        if tensor_addr(state, f"{location}.dst") % 64:
+            raise fail(f"{location}.dst.addr", "online state must be 64-byte aligned")
+        mode_name = str(fields.get("online_mode", "update")).lower()
+        mode_codes = {"init": 0, "update": 1, "final": 2}
+        if mode_name not in mode_codes:
+            raise fail(f"{location}.online_mode", "use init, update, or final")
+        if common.get("src2") is not None or common.get("quant_params") is not None:
+            raise fail(location, "ONLINE_SOFTMAX_PV uses src0, src1, and dst state only")
+        src1 = resolve_tensor(common.get("src1", common.get("aux0")), tensors, f"{location}.src1")
+        if tensor_dtype(src1, source_dtype, f"{location}.src1") != source_dtype:
+            raise fail(f"{location}.src1.dtype", "values must match the score input dtype")
+        int16_mode = source_dtype == "int16"
+        expected_score_stride = ((length + 7) // 8) * 16 if int16_mode else ((length + 1) // 2) * 8
+        expected_value_stride = 128 if int16_mode else 64 * 4
+        if int(src0.get("row_stride_bytes", expected_score_stride)) != expected_score_stride:
+            raise fail(
+                f"{location}.src0.row_stride_bytes",
+                f"scores require a {expected_score_stride}-byte packed row stride",
+            )
+        if mode_name != "final":
+            if length > 128:
+                raise fail(f"{location}.length", "ONLINE_SOFTMAX_PV chunk length is at most 128")
+            if int(src1.get("row_stride_bytes", expected_value_stride)) != expected_value_stride:
+                raise fail(
+                    f"{location}.src1.row_stride_bytes",
+                    f"values require a {expected_value_stride}-byte 64-lane row stride",
+                )
+        score_exp = power2_exponent(
+            fields.get("src0_scale", 1.0), f"{location}.src0_scale"
+        ) if int16_mode else 0
+        value_exp = power2_exponent(
+            fields.get("src1_scale", 1.0), f"{location}.src1_scale"
+        ) if int16_mode else 0
+        valid_length = parse_int(
+            fields.get("valid_length", length),
+            f"{location}.valid_length", 1, length,
+        )
+        valid_length_code = 0 if valid_length == length else valid_length
+        if not int16_mode and valid_length != length:
+            raise fail(
+                f"{location}.valid_length",
+                "raw FP32 ONLINE_SOFTMAX_PV does not support a partial chunk",
+            )
+        meta = (mode_codes[mode_name] << 17)
+        if int16_mode:
+            # bit0 selects fixed-point INT16; bits [8:1] carry a partial
+            # chunk valid length (zero means the full descriptor length), and
+            # bits [12:9] and [16:13] carry signed four-bit powers of two.
+            meta |= 1 | (valid_length_code << 1) | (score_exp << 9) | (value_exp << 13)
+        expected_meta = meta
+        if "p1_meta" in fields and parse_int(fields["p1_meta"], f"{location}.p1_meta", 0, (1 << 19) - 1) != expected_meta:
+            raise fail(f"{location}.p1_meta", "ONLINE_SOFTMAX_PV metadata is derived from online_mode")
+        aux_ref = encode_lref(src1, 4, 16, f"{location}.src1")
     elif opcode_name == "MIXED_FMA":
         if slice_role != COMPLEX_SLICE_ROLE_CODES["single"]:
             raise fail(location, "MIXED_FMA does not retain slice state")
@@ -1880,7 +2559,7 @@ def encode_complex_payload(
             )
         aux_ref = encode_lref(src1, 4, 16, f"{location}.src1")
         meta = 1
-    elif opcode_name == "FP32_MAC":
+    elif opcode_name in ("FP32_MAC", "FP32_MUL_SCALE"):
         if slice_role != COMPLEX_SLICE_ROLE_CODES["single"]:
             raise fail(location, "FP32_MAC does not retain slice state")
         if source_dtype not in ("int16", "int32") or (
@@ -1911,6 +2590,15 @@ def encode_complex_payload(
         row_scale_value = common.get("src2")
         row_scale_ref = 0
         row_scale_enable = row_scale_value is not None
+        if opcode_name == "FP32_MUL_SCALE" and (
+            source_dtype != "int32" or not source0_is_int32 or
+            not row_scale_enable or source1_broadcast != "feature"
+        ):
+            raise fail(
+                location,
+                "FP32_MUL_SCALE requires INT32 source/destination, src0_i32, "
+                "a row scale, and feature-broadcast src1",
+            )
         if source_dtype == "int16" and (
             source0_is_int32 or row_scale_enable or source1_broadcast != "none"
         ):
@@ -2176,7 +2864,8 @@ def encode_complex_payload(
             )
         meta = expected_meta
     if opcode_name in (
-        "ACT", "ROPE", "I2F", "F2I", "MIXED_FMA", "FP32_ADD", "FP32_MAC",
+        "ACT", "ROPE", "I2F", "F2I", "MIXED_FMA", "ONLINE_SOFTMAX_PV", "FP32_ADD", "FP32_MAC",
+        "FP32_MUL_SCALE",
         "FP32_REDUCE_MAC"
     ) and slice_role != 0:
         raise fail(location, f"{opcode_name} does not retain reduction state")
@@ -2226,11 +2915,11 @@ def allocate_dependency_events(
                 str(dependency_operation.get("engine", "")).lower()
                 == "control"
                 and str(dependency_operation.get("opcode", "")).upper()
-                == "EVENT_REARM"
+                in ("EVENT_REARM", "EVENT_REARM_RANGE")
             ):
                 raise fail(
                     f"operations[{index}].depends_on[{dep_index}]",
-                    "EVENT_REARM does not produce a dependency event",
+                    "event rearm commands do not produce dependency events",
                 )
             values.append(dependency)
             if dependency not in needed:
@@ -2253,19 +2942,26 @@ def allocate_dependency_events(
             if event != EVENT_NONE:
                 engine = str(operation.get("engine", "")).lower()
                 opcode = str(operation.get("opcode", "")).upper()
-                if engine == "control" and opcode == "EVENT_REARM":
-                    if event not in produced_events:
-                        raise fail(
-                            f"operations[{index}].signal_event",
-                            "EVENT_REARM requires an earlier producer of this event ID",
-                        )
-                    if event in rearmed_events:
-                        raise fail(
-                            f"operations[{index}].signal_event",
-                            "event ID was already rearmed and has no new producer",
-                        )
-                    rearmed_events.add(event)
-                    used_events.add(event)
+                if engine == "control" and opcode in (
+                    "EVENT_REARM", "EVENT_REARM_RANGE"
+                ):
+                    rearm_ids = (
+                        range(event + 1)
+                        if opcode == "EVENT_REARM_RANGE" else (event,)
+                    )
+                    for rearm_id in rearm_ids:
+                        if rearm_id not in produced_events:
+                            raise fail(
+                                f"operations[{index}].signal_event",
+                                f"{opcode} requires an earlier producer of event ID {rearm_id}",
+                            )
+                        if rearm_id in rearmed_events:
+                            raise fail(
+                                f"operations[{index}].signal_event",
+                                f"event ID {rearm_id} was already rearmed and has no new producer",
+                            )
+                        rearmed_events.add(rearm_id)
+                        used_events.add(rearm_id)
                     continue
                 if event in produced_events and event not in rearmed_events:
                     raise fail(
@@ -2371,11 +3067,16 @@ def compile_document(
             raise fail(f"{location}.command_id", "duplicate command ID")
         command_ids.add(command_id)
         common, engine_fields = operation_fields(operation, engine, location)
+        descriptor = b""
+        descriptor_addr = 0
         if engine == "control":
             payload = encode_control_payload(
                 opcode_name, engine_fields, f"{location}.fields.control"
             )
-            dtype = DTYPE_CODES["int8"]
+            # CONTEXT_PATCH is sequencer metadata.  Its marker is carried in
+            # the command header's dtype/timeout/flags byte (0x02), so keep
+            # the normal control dtype for all other control records.
+            dtype = DTYPE_CODES["int32"] if opcode_name == "CONTEXT_PATCH" else DTYPE_CODES["int8"]
         elif engine == "dma":
             payload, dtype = encode_dma_payload(
                 opcode_name,
@@ -2386,13 +3087,25 @@ def compile_document(
                 f"{location}.fields.dma",
             )
         elif engine == "matrix":
-            payload, dtype = encode_matrix_payload(
-                opcode_name,
-                common,
-                engine_fields,
-                tensors,
-                f"{location}.fields.matrix",
-            )
+            if opcode_name == "MQR4_GEMM":
+                payload, dtype, descriptor, descriptor_addr = \
+                    encode_mqr4_descriptor(
+                        common, engine_fields, tensors,
+                        f"{location}.fields.matrix",
+                    )
+            elif opcode_name == "MQR4_CONTINUE":
+                payload, dtype = encode_mqr4_continue_payload(
+                    common, engine_fields, tensors,
+                    f"{location}.fields.matrix",
+                )
+            else:
+                payload, dtype = encode_matrix_payload(
+                    opcode_name,
+                    common,
+                    engine_fields,
+                    tensors,
+                    f"{location}.fields.matrix",
+                )
         elif engine == "vector":
             payload, dtype = encode_vector_payload(
                 opcode_name,
@@ -2402,13 +3115,26 @@ def compile_document(
                 f"{location}.fields.vector",
             )
         else:
-            payload, dtype = encode_complex_payload(
-                opcode_name,
-                common,
-                engine_fields,
-                tensors,
-                f"{location}.fields.complex",
-            )
+            if opcode_name == "DYNAMIC_A8":
+                payload, dtype, descriptor, descriptor_addr = \
+                    encode_dynamic_a8_descriptor(
+                        common, engine_fields, tensors,
+                        f"{location}.fields.complex",
+                    )
+            elif opcode_name == "RMS_A8":
+                payload, dtype, descriptor, descriptor_addr = \
+                    encode_rms_a8_descriptor(
+                        common, engine_fields, tensors,
+                        f"{location}.fields.complex",
+                    )
+            else:
+                payload, dtype = encode_complex_payload(
+                    opcode_name,
+                    common,
+                    engine_fields,
+                    tensors,
+                    f"{location}.fields.complex",
+                )
         flags, timeout = header_flags(
             object_value(operation.get("flags", {}), f"{location}.flags"),
             f"{location}.flags",
@@ -2420,7 +3146,10 @@ def compile_document(
                 wait0 != EVENT_NONE or wait1 != EVENT_NONE or signal != EVENT_NONE
             ):
                 raise fail(location, "NOP cannot carry wait or signal events")
-            if opcode_name in ("SET_WEIGHT_WINDOW", "SET_KV_WINDOW") and (
+            if opcode_name in (
+                "SET_WEIGHT_WINDOW", "SET_KV_WINDOW", "CONTEXT_GUARD",
+                "CONTEXT_PATCH"
+            ) and (
                 wait0 != EVENT_NONE or wait1 != EVENT_NONE or signal != EVENT_NONE
             ):
                 raise fail(
@@ -2434,16 +3163,18 @@ def compile_document(
                     location,
                     "EVENT_JOIN requires wait0, wait1, and signal event IDs",
                 )
-            if opcode_name in ("EVENT_SIGNAL", "EVENT_REARM") and (
+            if opcode_name in (
+                "EVENT_SIGNAL", "EVENT_REARM", "EVENT_REARM_RANGE"
+            ) and (
                 signal == EVENT_NONE
             ):
                 raise fail(location, f"{opcode_name} requires signal_event")
-            if opcode_name == "EVENT_REARM" and (
+            if opcode_name in ("EVENT_REARM", "EVENT_REARM_RANGE") and (
                 wait0 != EVENT_NONE or wait1 != EVENT_NONE
             ):
                 raise fail(
                     location,
-                    "EVENT_REARM carries its event ID in signal_event and has no waits",
+                    f"{opcode_name} carries its event ID in signal_event and has no waits",
                 )
         command = encode_command128(
             payload,
@@ -2474,6 +3205,8 @@ def compile_document(
                     0,
                     0xFFFFFFFF,
                 ),
+                descriptor=descriptor,
+                descriptor_addr=descriptor_addr,
             )
         )
     return compiled, bytes(command_image)
@@ -2489,6 +3222,8 @@ def build_output_manifest(
     operations: list[CompiledOperation],
     command_name: str,
     command_image: bytes,
+    descriptor_name: str | None,
+    descriptor_image: bytes,
 ) -> bytes:
     target = dict(source_document["target"])
     target.setdefault("axi_addr_bits", AXI_ADDR_BITS)
@@ -2502,7 +3237,7 @@ def build_output_manifest(
         "command_count": len(operations),
         "command_file": command_name,
         "command_sha256": sha256_bytes(command_image),
-        "external_descriptor_bytes": 0,
+        "external_descriptor_bytes": len(descriptor_image),
         "operations": [
             {
                 "name": operation.name,
@@ -2517,12 +3252,20 @@ def build_output_manifest(
                 ],
                 "signal_event": event_to_json(operation.signal_event),
                 "user_tag": operation.user_tag,
+                "descriptor_addr": (
+                    f"0x{operation.descriptor_addr:010x}"
+                    if operation.descriptor else None
+                ),
+                "descriptor_bytes": len(operation.descriptor),
                 "command_low": f"0x{struct.unpack_from('<Q', operation.command, 0)[0]:016x}",
                 "command_high": f"0x{struct.unpack_from('<Q', operation.command, 8)[0]:016x}",
             }
             for operation in operations
         ],
     }
+    if descriptor_name is not None:
+        output["descriptor_file"] = descriptor_name
+        output["descriptor_sha256"] = sha256_bytes(descriptor_image)
     return (
         json.dumps(output, indent=2, sort_keys=True, ensure_ascii=True, allow_nan=False)
         + "\n"
@@ -2544,7 +3287,9 @@ def c_array(content: bytes, name: str) -> str:
     )
 
 
-def build_c_header(stem: str, command_image: bytes) -> bytes:
+def build_c_header(
+    stem: str, command_image: bytes, descriptor_image: bytes = b""
+) -> bytes:
     symbol = "".join(character if character.isalnum() else "_" for character in stem)
     if not symbol or symbol[0].isdigit():
         symbol = f"model_{symbol}"
@@ -2552,6 +3297,8 @@ def build_c_header(stem: str, command_image: bytes) -> bytes:
     content = (
         f"#ifndef {guard}\n#define {guard}\n\n"
         + c_array(command_image, f"{symbol}_commands")
+        + ("\n" + c_array(descriptor_image, f"{symbol}_descriptors")
+           if descriptor_image else "")
         + f"\n#endif /* {guard} */\n"
     )
     return content.encode("ascii")
@@ -2578,20 +3325,30 @@ def output_artifacts(
         raise CompileError(f"{input_path}:{error.lineno}:{error.colno}: {error.msg}") from error
     document = object_value(value, "document")
     operations, command_image = compile_document(document)
+    descriptor_image = b"".join(
+        operation.descriptor for operation in operations
+    )
     stem = input_path.stem
     command_name = f"{stem}.cmd.bin"
+    descriptor_name = f"{stem}.desc.bin" if descriptor_image else None
     artifacts = [
         Artifact(output_dir / command_name, command_image),
         Artifact(
             output_dir / f"{stem}.manifest.json",
             build_output_manifest(
-                input_path, document, operations, command_name, command_image
+                input_path, document, operations, command_name, command_image,
+                descriptor_name, descriptor_image,
             ),
         ),
     ]
+    if descriptor_name is not None:
+        artifacts.append(Artifact(output_dir / descriptor_name, descriptor_image))
     if emit_c_header:
         artifacts.append(
-            Artifact(output_dir / f"{stem}.npu.h", build_c_header(stem, command_image))
+            Artifact(
+                output_dir / f"{stem}.npu.h",
+                build_c_header(stem, command_image, descriptor_image),
+            )
         )
     return artifacts, operations
 

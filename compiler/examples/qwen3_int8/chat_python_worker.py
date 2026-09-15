@@ -30,6 +30,7 @@ except ImportError:
 
 
 MAX_FRAME_BYTES = 16 * 1024 * 1024
+MAX_TEACHER_FORCE_TOKENS = 4096
 
 
 def requested_logit_topk() -> int:
@@ -47,6 +48,30 @@ def requested_logit_topk() -> int:
     if not 1 <= value <= 32:
         raise QwenInt8Error("QWEN_CHAT_LOGITS_TOPK must be an integer in 1..32")
     return value
+
+
+def requested_teacher_force_ids() -> tuple[int, ...]:
+    """Return an optional fixed token path for cross-backend logit probes."""
+
+    setting = os.environ.get("QWEN_CHAT_TEACHER_FORCE_IDS")
+    if setting is None or setting == "":
+        return ()
+    fields = setting.split(",")
+    if not 1 <= len(fields) <= MAX_TEACHER_FORCE_TOKENS:
+        raise QwenInt8Error(
+            "QWEN_CHAT_TEACHER_FORCE_IDS must contain 1..4096 token IDs"
+        )
+    result: list[int] = []
+    for field in fields:
+        if not field.isascii() or not field.isdecimal():
+            raise QwenInt8Error(
+                "QWEN_CHAT_TEACHER_FORCE_IDS must be comma-separated unsigned integers"
+            )
+        value = int(field, 10)
+        if value > 0xFFFFFFFF:
+            raise QwenInt8Error("teacher-forced token ID exceeds uint32")
+        result.append(value)
+    return tuple(result)
 
 
 def trace_logit_topk(torch_module: Any, logits: Any, index: int, position: int) -> None:
@@ -195,6 +220,7 @@ class CudaConversationEngine:
         self.repetition_penalty = repetition_penalty
         self.seed = seed
         self.random = random.Random(seed)
+        self.teacher_force_ids = requested_teacher_force_ids()
         self.reset()
 
     def reset(self) -> None:
@@ -281,6 +307,7 @@ class CudaConversationEngine:
             )
             generated: list[int] = []
             rendered = ""
+            emitted = ""
             with self.torch.inference_mode():
                 outputs = self.model(
                     input_ids=input_ids,
@@ -289,14 +316,27 @@ class CudaConversationEngine:
                 )
                 cache = outputs.past_key_values
                 logits = outputs.logits[:, -1, :]
-                for token_index in range(self.max_new_tokens):
+                generation_limit = (
+                    min(self.max_new_tokens, len(self.teacher_force_ids))
+                    if self.teacher_force_ids
+                    else self.max_new_tokens
+                )
+                for token_index in range(generation_limit):
                     trace_logit_topk(
                         self.torch,
                         logits,
                         token_index,
                         len(prompt_ids) + token_index,
                     )
-                    token_id = self._select_token(logits, prompt_ids + generated)
+                    token_id = (
+                        self.teacher_force_ids[token_index]
+                        if self.teacher_force_ids
+                        else self._select_token(logits, prompt_ids + generated)
+                    )
+                    if token_id >= int(logits.shape[-1]):
+                        raise QwenInt8Error(
+                            f"teacher-forced token ID {token_id} exceeds vocabulary"
+                        )
                     if os.environ.get("QWEN_CHAT_TOKEN_TRACE") is not None:
                         print(
                             "QWEN_PYTHON_TOKEN_TRACE "
@@ -307,14 +347,32 @@ class CudaConversationEngine:
                     if token_id in self.stop_tokens:
                         break
                     generated.append(token_id)
-                    rendered = self.tokenizer.decode(
+                    updated = self.tokenizer.decode(
                         generated,
                         skip_special_tokens=True,
                         clean_up_tokenization_spaces=False,
                     )
                     if on_token is not None:
-                        on_token(rendered)
-                    if token_index + 1 < self.max_new_tokens:
+                        if not updated.startswith(emitted):
+                            raise QwenInt8Error(
+                                "incremental tokenizer output changed its emitted prefix"
+                            )
+                        # Byte-level BPE can temporarily decode an incomplete
+                        # multi-byte UTF-8 token as U+FFFD, then replace it once
+                        # the following token completes the character.  Never
+                        # commit that unstable suffix to UART/stdout.  Complete
+                        # text still streams on the first token that makes it
+                        # valid UTF-8.
+                        replacement = updated.find("\ufffd", len(emitted))
+                        committable = (
+                            updated if replacement < 0 else updated[:replacement]
+                        )
+                        piece = committable[len(emitted):]
+                        if piece:
+                            on_token(piece)
+                            emitted = committable
+                    rendered = updated
+                    if token_index + 1 < generation_limit:
                         next_token = self.torch.tensor(
                             [[token_id]], dtype=self.torch.long, device=self.device
                         )
@@ -326,6 +384,14 @@ class CudaConversationEngine:
                         )
                         cache = outputs.past_key_values
                         logits = outputs.logits[:, -1, :]
+            if on_token is not None:
+                if not rendered.startswith(emitted):
+                    raise QwenInt8Error(
+                        "final tokenizer output changed its emitted prefix"
+                    )
+                piece = rendered[len(emitted):]
+                if piece:
+                    on_token(piece)
             self.messages.append({"role": "assistant", "content": rendered})
             return rendered
         except Exception:
@@ -338,6 +404,7 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser()
     parser.add_argument("--model", default="Qwen/Qwen3-0.6B")
     parser.add_argument("--tokenizer")
+    parser.add_argument("--device", choices=("cpu", "cuda"), default="cuda")
     parser.add_argument("--max-new-tokens", type=int, default=8)
     parser.add_argument("--max-context-tokens", type=int, default=64)
     parser.add_argument("--do-sample", action="store_true")
@@ -443,27 +510,28 @@ def run_worker(args: argparse.Namespace) -> int:
             from transformers.utils import logging as transformers_logging
         except ImportError as error:
             raise QwenInt8Error(
-                "PyTorch and Transformers are required for GPU terminal chat"
+                "PyTorch and Transformers are required for Python terminal chat"
             ) from error
-        if not torch.cuda.is_available():
+        if args.device == "cuda" and not torch.cuda.is_available():
             raise QwenInt8Error("the Qwen GPU reference backend requires a CUDA GPU")
         transformers_logging.disable_progress_bar()
         tokenizer = AutoTokenizer.from_pretrained(
             tokenizer_dir,
             local_files_only=True,
         )
-        device = torch.device("cuda:0")
+        device = torch.device("cuda:0" if args.device == "cuda" else "cpu")
         config_document = json.loads((model_dir / "config.json").read_text(encoding="utf-8"))
         is_awq = isinstance(config_document.get("quantization_config"), dict) and \
             config_document["quantization_config"].get("quant_method") == "awq"
         if args.require_awq and not is_awq:
             raise QwenInt8Error("dense Qwen fallback is disabled; an AWQ checkpoint is required")
         if is_awq:
-            model_dtype = torch.float16
-            model = load_awq_model(model_dir, torch, device)
+            model_dtype = torch.float16 if args.device == "cuda" else torch.float32
+            model = load_awq_model(model_dir, torch, device, dtype=model_dtype)
         else:
             model_dtype = (
-                torch.bfloat16 if torch.cuda.is_bf16_supported() else torch.float16
+                (torch.bfloat16 if torch.cuda.is_bf16_supported() else torch.float16)
+                if args.device == "cuda" else torch.float32
             )
             model = AutoModelForCausalLM.from_pretrained(
                 model_dir,
@@ -491,7 +559,7 @@ def run_worker(args: argparse.Namespace) -> int:
 
     ready = json.dumps(
         {
-            "backend": "cuda",
+            "backend": args.device,
             "device": str(device),
             "dtype": str(model_dtype),
             "max_context_tokens": args.max_context_tokens,

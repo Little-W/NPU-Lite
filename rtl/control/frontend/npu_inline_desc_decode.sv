@@ -70,6 +70,8 @@ module npu_inline_desc_decode (
   logic [20:0] direct_requant_addr;
   wire         direct_compact_requant = cmd_i[3] && cmd_i[5] &&
     ({cmd_i[37:36], cmd_i[31:30], cmd_i[11:6]} != 10'd0);
+  wire         direct_ultra_compact_requant = direct_compact_requant &&
+    direct_requant_profile[8];
   logic [8:0]  gather_block_count;
   logic [12:0] gather_block_bytes;
   logic [20:0] gather_total_bytes;
@@ -429,7 +431,18 @@ module npu_inline_desc_decode (
     desc_flat_o[511:480] = {22'd0, cmd_i[121:112]};
 
     unique case (command_opcode)
-      6'd0, 6'd1, 6'd2, 6'd3, 6'd4: begin
+      /* MQR4 needs FP32 source, generated A8 codes, a profile and 128-bit
+       * wide scratch bindings.  Those six memory regions cannot be encoded
+       * in cmd128, so opcode 48 is intentionally accepted only through the
+       * descriptor submission path.  Keep this explicit rather than relying
+       * on the default branch: npu_cmd_opcode_valid() recognizes 48 so the
+       * scheduler can carry its external descriptor. */
+      6'd48, 6'd50, NPU_CMD_FIELD_MQR4_CONTINUE: begin
+        /* MQR4 and Dynamic-A8 require external descriptors: the former has
+         * six regions and Dynamic-A8 has src/clip/A8/state bindings. */
+        valid_o = 1'b0;
+      end
+      6'd0, 6'd1, 6'd2, 6'd3, 6'd4, 6'd52: begin
         desc_flat_o[31:16] = 16'd64;
         desc_flat_o[64 +: 64] =
           {52'd0, npu_cmd_event_ref(cmd_i[111:104])};
@@ -457,6 +470,11 @@ module npu_inline_desc_decode (
               (cmd_i[95:88] != 8'hff) &&
               (cmd_i[111:104] != cmd_i[103:96]) &&
               (payload[79:76] == 4'd0);
+          6'd52:
+            valid_o = valid_o &&
+              (cmd_i[111:96] == 16'hffff) &&
+              (cmd_i[95:88] != 8'hff) &&
+              (payload[79:75] == 5'd0);
           default:
             valid_o = valid_o &&
               (cmd_i[111:96] == 16'hffff) &&
@@ -475,10 +493,10 @@ module npu_inline_desc_decode (
 
       6'd46: begin
         desc_flat_o[31:16] = 16'd64;
-        desc_flat_o[320 +: 64] = {60'd0, payload[79:76]};
+        desc_flat_o[320 +: 64] = {56'd0, payload[79:72]};
         valid_o = valid_o &&
           (cmd_i[111:88] == 24'hff_ffff) &&
-          (payload[75:0] == 76'd0);
+          (payload[71:0] == 72'd0);
       end
 
       6'd5, 6'd6: begin
@@ -685,31 +703,6 @@ module npu_inline_desc_decode (
         desc_flat_o[16'haa * 8 +: 16] = {3'd0, gather_block_bytes};
       end
 
-      // DMA_STREAM_RX has no memory source: a board-level Ethernet IP drives
-      // the AXI4-Stream endpoint and the DMA engine writes each received beat
-      // to the global destination selected here.
-      // payload[79:52] = global destination AREF, payload[51:32] = bytes.
-      6'd48: begin
-        dst_aref = payload[79:52];
-        dst_addr = aref_addr(dst_aref);
-        count = {12'd0, payload[51:32]};
-        numeric_cfg = 32'h0000_0055;
-        valid_o = valid_o && dst_aref[27] && aref_valid(dst_aref) &&
-                  (dst_addr[2:0] == 3'd0) && (count != 0) &&
-                  (header_dtype == NPU_DTYPE_INT8) &&
-                  (payload[31:0] == 32'd0);
-        desc_flat_o[39:32] = 8'h10;
-        desc_flat_o[256 +: 64] = dst_addr;
-        desc_flat_o[448 +: 32] = numeric_cfg;
-        desc_flat_o[16'h40 * 8 +: 8] = 8'd1;
-        desc_flat_o[16'h41 * 8 +: 8] = 8'd2;
-        desc_flat_o[16'h42 * 8 +: 8] = 8'd1;
-        desc_flat_o[16'h43 * 8 +: 8] = 8'd0;
-        desc_flat_o[16'h45 * 8 +: 8] = 8'd1;
-        desc_flat_o[16'h48 * 8 +: 32] = count;
-        desc_flat_o[16'ha0 * 8 +: 64] = {32'd0, count};
-      end
-
       6'd12, 6'd14, 6'd15, 6'd33, 6'd34: begin
         src_dtype = matrix_src_dtype;
         src1_dtype = matrix_src1_dtype;
@@ -833,9 +826,9 @@ module npu_inline_desc_decode (
         numeric_cfg[7:6] = dst_dtype;
         numeric_cfg[12] = 1'b1;
 
-        /* Packed INT4 is a Direct-array-only Matrix contract.  Ordinary
-         * Matrix opcodes continue to use matrix_mul_input_dtype_valid(),
-         * which deliberately accepts only INT8 and INT16. */
+        /* Packed same-dtype W4A4 is a Direct-array-only contract.  Ordinary
+         * Matrix opcodes remain INT8/INT16, while payload[3] selects the
+         * separate W4A8 form with INT8 A and INT4 B. */
         valid_o = valid_o &&
           (matrix_mul_input_dtype_valid(src_dtype) ||
            src_dtype == NPU_DTYPE_INT4) &&
@@ -855,7 +848,8 @@ module npu_inline_desc_decode (
           (direct_requant_profile == 10'd0 ||
            (!direct_requant_addr[20] &&
             direct_requant_addr[19:0] <=
-              (direct_compact_requant ? 20'hfff80 : 20'hfff40))) &&
+              (direct_ultra_compact_requant ? 20'hfffc0 :
+               direct_compact_requant ? 20'hfff80 : 20'hfff40))) &&
           (!payload[2] || direct_m == 32'd1) &&
           (!payload[4] ||
            (payload[3] && payload[2] && direct_m == 32'd1 &&
@@ -865,7 +859,8 @@ module npu_inline_desc_decode (
               direct_k[6:0] == 7'd0 &&
               ({22'd0, direct_requant_profile} +
                (((direct_k >> 7) - 1'b1) *
-                (direct_compact_requant ? 32'd2 : 32'd3))) <= 32'd1023)))) &&
+                (direct_ultra_compact_requant ? 32'd1 :
+                 direct_compact_requant ? 32'd2 : 32'd3))) <= 32'd1023)))) &&
           (!payload[5] ||
            (payload[3]
              ? direct_compact_requant
@@ -902,6 +897,7 @@ module npu_inline_desc_decode (
         matrix_flags[11] = payload[5] && !payload[3];
         matrix_flags[12] = payload[4] && direct_requant_profile != 10'd0;
         matrix_flags[13] = direct_compact_requant;
+        matrix_flags[14] = direct_ultra_compact_requant;
         desc_flat_o[16'h5c * 8 +: 32] = matrix_flags;
         if (!payload[1]) begin
           desc_flat_o[16'h60 * 8 +: 32] = direct_group_count << 7;
@@ -938,7 +934,8 @@ module npu_inline_desc_decode (
         desc_flat_o[16'h9c * 8 +: 32] = direct_requant_profile == 10'd0
           ? 32'd0 : 32'd16;
         desc_flat_o[16'ha8 * 8 +: 32] = direct_requant_profile == 10'd0
-          ? 32'd0 : (direct_compact_requant ? 32'd128 : 32'd192);
+          ? 32'd0 : (direct_ultra_compact_requant ? 32'd64 :
+                     direct_compact_requant ? 32'd128 : 32'd192);
         desc_flat_o[16'h90 * 8 +: 8] = payload[3]
           ? 8'd12 : (src_dtype == NPU_DTYPE_INT16 ? 8'd9 : 8'd7);
         desc_flat_o[16'h91 * 8 +: 8] = payload[3]
@@ -1114,7 +1111,7 @@ module npu_inline_desc_decode (
       end
 
       6'd26, 6'd27, 6'd28, 6'd29, 6'd30, 6'd31, 6'd32, 6'd36, 6'd37,
-      6'd38, 6'd39, 6'd40, 6'd41, 6'd42, 6'd43, 6'd47: begin
+      6'd38, 6'd39, 6'd40, 6'd41, 6'd42, 6'd43, 6'd47, 6'd49, 6'd51: begin
         rows = {27'd0, payload[31:27]} + 1'b1;
         length = {24'd0, payload[26:19]} + 1'b1;
         src_dtype = header_dtype;
@@ -1143,15 +1140,17 @@ module npu_inline_desc_decode (
             numeric_cfg[12] = 1'b1;
             numeric_cfg[16] = 1'b1;
             if (payload[0]) begin
-              function_mode = {30'd0, payload[2:1]};
+              function_mode = payload[3] ? 32'd26 :
+                                             {30'd0, payload[2:1]};
               dst_dtype = src_dtype;
               numeric_cfg[7:6] = src_dtype;
               numeric_cfg[15] = 1'b1;
               desc_flat_o[16'ha0 * 8 +: 64] =
-                lref16_addr(payload[18:3]);
+                lref16_addr({payload[18:4], 1'b0});
               valid_o = valid_o &&
-                        (payload[18:3] <= 16'hfffc) &&
-                        (payload[4:3] == 2'd0) &&
+                        ({payload[18:4], 1'b0} <= 16'hfffc) &&
+                        (payload[4] == 1'b0) &&
+                        (!payload[3] || payload[2:1] == 2'd3) &&
                         (payload[63:48] == 16'd0) &&
                         (src_dtype == NPU_DTYPE_INT8 ||
                          src_dtype == NPU_DTYPE_INT16);
@@ -1482,7 +1481,51 @@ module npu_inline_desc_decode (
                       (payload[16:14] == 0 || rows == 1);
           end
 
-          6'd40: begin
+          6'd49: begin
+            // ONLINE_SOFTMAX_PV consumes either raw binary32 rows or the
+            // compact signed-INT16 attention rows.  INT16 metadata bit 0
+            // selects the mode; bits [12:9] and [16:13] carry signed
+            // four-bit powers-of-two for scores and V respectively.
+            function_mode = 32'd23;
+            src_dtype = header_dtype;
+            src1_dtype = header_dtype;
+            src2_dtype = NPU_DTYPE_RESERVED;
+            dst_dtype = NPU_DTYPE_INT32;
+            numeric_cfg[1:0] = header_dtype;
+            numeric_cfg[3:2] = header_dtype;
+            numeric_cfg[5:4] = NPU_DTYPE_RESERVED;
+            numeric_cfg[7:6] = NPU_DTYPE_INT32;
+            numeric_cfg[12] = 1'b1;
+            row_bytes_src = header_dtype == NPU_DTYPE_INT16
+                ? (((length + 32'd7) >> 3) << 4)
+                : (((length + 32'd1) >> 1) << 3);
+            desc_flat_o[128 +: 64] = aux_addr;
+            desc_flat_o[16'h50 * 8 +: 32] = row_bytes_src;
+            desc_flat_o[16'h54 * 8 +: 32] = header_dtype == NPU_DTYPE_INT16
+                ? 32'd128 : 32'd256;
+            desc_flat_o[16'h58 * 8 +: 32] = 32'd0;
+            desc_flat_o[16'h5c * 8 +: 32] = 32'd4;
+            desc_flat_o[16'h9f * 8 +: 8] = {6'd0, payload[18:17]};
+            desc_flat_o[16'hac * 8 +: 19] = payload[18:0];
+            valid_o = valid_o &&
+                      (header_dtype == NPU_DTYPE_INT16 ||
+                       header_dtype == NPU_DTYPE_INT32) &&
+                      (header_dtype == NPU_DTYPE_INT16
+                          ? ((payload[0] == 1'b1) &&
+                             // Zero is the compact full-chunk sentinel;
+                             // a non-zero value is written by the context
+                             // sequencer for the final partial chunk.
+                             ((payload[8:1] == 8'd0) ||
+                              (payload[8:1] <= length[7:0])))
+                          : (payload[16:0] == 17'd0)) &&
+                      (payload[18:17] <= 2'd2) &&
+                      (header_dtype == NPU_DTYPE_INT16
+                          ? ((payload[8:1] == 8'd0) ||
+                             (payload[8:1] <= length[7:0]))
+                          : (payload[3:0] == 4'd0));
+          end
+
+          6'd40, 6'd51: begin
             function_mode = 32'd18;
             src_dtype = header_dtype;
             src1_dtype = header_dtype;
@@ -1664,6 +1707,8 @@ module npu_inline_desc_decode (
         else if (command_opcode != 6'd31 && command_opcode != 6'd37 &&
                  command_opcode != 6'd38 &&
                  command_opcode != 6'd39 && command_opcode != 6'd40 &&
+                 command_opcode != 6'd49 &&
+                 command_opcode != 6'd51 &&
                  command_opcode != 6'd41 && command_opcode != 6'd43 &&
                  command_opcode != 6'd47)
           desc_flat_o[16'h5c * 8 +: 32] =

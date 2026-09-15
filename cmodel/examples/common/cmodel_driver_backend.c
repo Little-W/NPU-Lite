@@ -361,13 +361,13 @@ static int backend_wait_event(npu_example_cmodel_backend_t *backend,
                               uint64_t *value)
 {
     uint8_t event_id = (uint8_t)(packed & 0xffu);
-    uint32_t cycle;
+    uint64_t elapsed = 0u;
 
     if (event_id >= NPU_EVENT_NUM ||
         (packed & UINT16_C(0xff00)) != 0u) {
         return -1;
     }
-    for (cycle = 0u; cycle <= max_cycles; cycle++) {
+    for (;;) {
         const npu_event_entry_t *event = &backend->model.events[event_id];
         if (event->state == NPU_EVENT_SUCCESS ||
             event->state == NPU_EVENT_FAILED) {
@@ -375,11 +375,18 @@ static int backend_wait_event(npu_example_cmodel_backend_t *backend,
                      ((uint64_t)event->producer_task_id << 8u);
             return 0;
         }
-        if (cycle != max_cycles) {
-            npu_model_step(&backend->model, 1u);
+        if (elapsed >= max_cycles) {
+            return -1;
+        }
+        {
+            uint64_t advanced = npu_model_step_to_event(
+                &backend->model, (uint64_t)max_cycles - elapsed);
+            if (advanced == 0u) {
+                return -1;
+            }
+            elapsed += advanced;
         }
     }
-    return -1;
 }
 
 static int backend_control_request(void *context,
@@ -390,7 +397,7 @@ static int backend_control_request(void *context,
 {
     npu_example_cmodel_backend_t *backend =
         (npu_example_cmodel_backend_t *)context;
-    uint32_t cycle;
+    uint64_t elapsed;
 
     if (backend == (npu_example_cmodel_backend_t *)0 ||
         rd == (uint64_t *)0) {
@@ -407,13 +414,22 @@ static int backend_control_request(void *context,
         if ((rs1 & ~(uint64_t)NPU_DRV_FENCE_ALL_ENGINES) != 0u) {
             return -1;
         }
-        for (cycle = 0u; cycle <= (uint32_t)rs2; cycle++) {
+        elapsed = 0u;
+        for (;;) {
             if (!backend_has_active_tasks(backend, (uint8_t)rs1)) {
                 *rd = 0u;
                 return 0;
             }
-            if (cycle != (uint32_t)rs2) {
-                npu_model_step(&backend->model, 1u);
+            if (elapsed >= (uint32_t)rs2) {
+                break;
+            }
+            {
+                uint64_t advanced = npu_model_step_to_event(
+                    &backend->model, (uint64_t)(uint32_t)rs2 - elapsed);
+                if (advanced == 0u) {
+                    break;
+                }
+                elapsed += advanced;
             }
         }
     }
@@ -446,7 +462,7 @@ static void backend_relax(void *context)
 {
     npu_example_cmodel_backend_t *backend =
         (npu_example_cmodel_backend_t *)context;
-    npu_model_step(&backend->model, 1u);
+    (void)npu_model_step_to_event(&backend->model, UINT32_MAX);
 }
 
 int npu_example_cmodel_backend_init(

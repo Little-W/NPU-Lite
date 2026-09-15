@@ -93,6 +93,15 @@ make qwen3-chat \
   QWEN3_CHAT_ARGS='--backend cpu --max-new-tokens 24 --max-context-tokens 64'
 ```
 
+`--backend cmodel` 读取 v20 MQR4 包时，Linear 已按真实指令顺序执行 field 50
+`DYNAMIC_A8`、field 48 的 `ACCUM/REDUCE/FINAL`，并用 DMA sign-extend 与 Complex
+`FP32_MAC` 完成 `INT16 code × dynamic row scale + FP32 bias`。激活、weight/profile、
+wide/shift spill、bias 和 epilogue 常量均通过 CModel DMA 命令搬运；weight/profile tile
+交替装入两套 L1 bank。ACCUM 阶段把当前 tile 的 Matrix 与下一 tile 的 weight/profile DMA
+同时提交给 CModel scheduler，待这一组任务完成后再复用 bank；周期统计包含全部搬运并扣除了
+实际调度重叠。REDUCE、FINAL 与 epilogue 当前仍逐条提交，完整 token 的最终吞吐还需以全图
+周期和输出门禁为准。
+
 CPU 参考后端会在首次使用各线性层时将 Matrix-B 排列转换为连续的输出通道点积布局，并在后续 token 和对话轮次中复用。主机构建默认使用本机指令集；交叉构建或生成可移植二进制时必须通过 `QWEN3_CHAT_ARCH_FLAGS` 指定目标架构参数，或将其置空。
 
 设置 `QWEN3_PROFILE_LAYERS=1` 可输出每层 Host 墙钟时间和 RTL 周期。CPU 冷启动与同一会话的热态 decode 应分开观察：
@@ -151,3 +160,59 @@ conda run -n tf_2_18 python compiler/examples/qwen3_int8/run.py \
 官方 GPTQ checkpoint 使用 group-wise GPTQ 参数，不等同于本 NPU 的稠密 W4A4/W8A8 输入，本测试因此要求原始 dense checkpoint 并执行明确的对称转换。`--linear-bits 4` 会按文首策略保留 MLP W8A8，而不是强制所有权重为 INT4。完整 CModel 路径会提交 Qwen 全部线性层和分块词表投影，属于长时间测试，不纳入普通 `make test`。需要回归全模型 INT8 时使用 `make qwen3-int8-test`。
 
 整数 Host 算子卸载通过 `QWEN3_DEPLOY_ARGS='--integer-host-ops'` 显式启用。它使用 INT16 对称量化、受限整数范围的分段统计、明确 scale 的 QADD 残差加法、同一子图内的 SiLU→Mul 驻留、固定 Q7.8/Q0.15 的分片因果 Softmax，以及编译期 Q1.15 RoPE 系数表；不表示完整模型质量已验证。参数、包格式和限制见模型编译与部署文档的 7.7 节。
+
+### Whole-Linear CModel PE utilization
+
+The following figures are the archived eight-PE baseline; the current four-PE
+configuration requires a fresh end-to-end profile.  The named-weight runtime runner reports scheduler program cycles, overlapping
+per-stage task-active cycles, and the two physical-PE utilization denominators.
+For the real v20 layer-0 `o_proj` (`K=N=896`, one row), the complete-DMA
+ping-pong path is bit exact and executes 802,816 MACs in 166,998 program cycles:
+4.8073 MAC/cycle, or 7.5115% of the 64-MAC/cycle architectural peak.  Its
+100,352 active slots equal all 100,352 available slots in the dot-product
+windows (100% local physical-slot utilization), while those slots occupy only
+12,544 of 166,998 whole-Linear cycles (7.5115% global PE-slot utilization).
+The task-active fields can overlap and therefore must not be summed as program
+cycles.  These numbers are CModel architectural cycles; host wall time is not a
+performance result.
+
+### Resident wide accumulators
+
+The v20 one-row Linear working set keeps every column's 128-bit wide
+accumulator and common-shift byte resident in the 1 MiB L1.  ACCUM and FINAL
+descriptors address their own column ranges directly, so the runtime no longer
+spills and reloads those values through DDR between the two phases.  The real
+weight/profile streams remain explicit DMA commands and retain their ping-pong
+prefetch schedule.  On the real package, `o_proj` drops from 166,998 to 73,702
+architectural cycles and remains bit exact; its whole-Linear 64-MAC peak
+utilization rose from 7.5115% to 17.0199% in that baseline.  This is a historical Linear milestone, not a
+complete-token throughput claim.
+
+Set `QWEN_MQR4_TOKEN_PROFILE=1` to print cumulative CModel Linear scheduler
+cycles, overlapping phase-active cycles, and local/global physical PE slot
+utilization for one chat request.  A one-token-prefix greedy run of the real
+v20 package completes with the same first token as CPU (`52643`, `ascus`) and
+reports 43,356,387 Linear program cycles.  This is 2.3065 token/s at 100 MHz
+for the modeled Linear commands alone; FP32 block operators are still Host
+code and have no architectural cycle charge, so it is neither a complete
+hardware throughput number nor evidence for the 2.7 token/s target.
+
+The token profile also reports DMA direction and object bytes.  On the same
+first-token run it reads 282,634,112 bytes from DDR: 246,980,608 weight,
+32,696,832 profile, 1,119,232 activation, 1,824,256 bias/FP32 seed, and 13,184
+constant bytes.  Wide/shift DDR traffic is zero after L1 residency.  Both
+weight and profile transferred bytes equal their unique payload bytes
+(1.0000x), so removing duplicate commands cannot meet the remaining bandwidth
+budget.  DDR write bytes are currently zero because final FP32 values are read
+from L1 by Host control; throughput remains performance-incomplete until the
+output boundary is represented by commands and charged.
+
+Run the named-weight test binary with `profile_compact_probe` as its backend to
+check the exact compact-profile preconditions across the whole v20 package.
+Every current Q31 multiplier has an implicit leading one and seven zero low
+bits, every zero point fits a signed nibble, and the maximum shift span within
+a group of 16 columns is seven.  A 4-byte entry can therefore preserve the
+current integer contract exactly as 23 multiplier residue bits, 4 zero-point
+bits, and a shared-base shift delta.  This is an ABI feasibility result; the
+runtime continues to transfer the existing 8-byte entries until the driver and
+Matrix implementation support the new format.

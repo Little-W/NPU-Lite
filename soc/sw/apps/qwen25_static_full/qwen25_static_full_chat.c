@@ -1,9 +1,11 @@
-/* Final three-turn Qwen2.5 AWQ SoC acceptance.  Q25FUL1 only. */
+/* Final Qwen2.5 AWQ SoC session.  Q25FUL1 and reusable Q25FUL2 are accepted. */
 
 #include "npu_driver.h"
 #include "npu_soc_platform.h"
 #include "qwen25_static_full_runtime.h"
+#ifndef QWEN25_SOC_INTERACTIVE
 #include "qwen25_three_turn_oracle.h"
+#endif
 #include "uart.h"
 
 #include <stddef.h>
@@ -33,10 +35,29 @@ typedef struct {
     const uint32_t *allowed_tokens;
     uint32_t allowed_token_count;
     uint32_t oracle_mismatch;
+    uint32_t pending_uart_valid;
+    uint32_t pending_uart_turn;
+    uint32_t pending_uart_index;
+    uint32_t pending_uart_token;
+    uint32_t pending_uart_expected;
+    uint32_t pending_uart_compare_mode;
+    uint32_t pending_uart_context_length;
+    uint32_t pending_uart_perf_valid;
+    uint64_t pending_uart_program_cycles;
 } qwen25_device_t;
 
 static qwen25_device_t device;
 static int qwen25_errno;
+
+/* The trap entry calls this application hook for machine-external IRQs.  The
+ * NPU platform layer reads IRQ_STATUS, acknowledges the device and advances
+ * the wait ticket; leaving the weak BSP handler in place would make launch
+ * wait in WFI forever after the first program completion. */
+void machine_external_interrupt_handler(void)
+{
+    (void)npu_soc_npu_irq_dispatch(&device.soc,
+                                   NPU_SOC_MACHINE_EXTERNAL_CAUSE);
+}
 
 void *memset(void *destination, int value, size_t bytes)
 {
@@ -77,6 +98,92 @@ static uint64_t cycle_counter(void)
     return value;
 }
 
+#ifndef QWEN25_SOC_INTERACTIVE
+static const qwen25_oracle_text_record_t *oracle_text_record(uint32_t token)
+{
+    uint32_t first = 0u;
+    uint32_t count = QWEN25_ORACLE_TEXT_RECORD_COUNT;
+    while (count != 0u) {
+        uint32_t step = count / 2u;
+        uint32_t middle = first + step;
+        uint32_t candidate = qwen25_oracle_text_records[middle].token_id;
+        if (candidate < token) {
+            first = middle + 1u;
+            count -= step + 1u;
+        } else {
+            count = step;
+        }
+    }
+    if (first < QWEN25_ORACLE_TEXT_RECORD_COUNT &&
+        qwen25_oracle_text_records[first].token_id == token) {
+        return &qwen25_oracle_text_records[first];
+    }
+    return (const qwen25_oracle_text_record_t *)0;
+}
+#endif
+
+static void flush_pending_uart(qwen25_device_t *current, uint32_t npu_inflight)
+{
+#ifdef QWEN25_SOC_INTERACTIVE
+    if (current->pending_uart_valid == 0u) return;
+    puts_uart("SOC_QWEN25_CHAT_TOKEN turn=");
+    put_u64(current->pending_uart_turn);
+    puts_uart(" index=");
+    put_u64(current->pending_uart_index);
+    puts_uart(" token=");
+    put_u64(current->pending_uart_token);
+    puts_uart(" context=");
+    put_u64(current->pending_uart_context_length);
+    puts_uart(" program_cycles=");
+    put_u64(current->pending_uart_program_cycles);
+    puts_uart(" overlapped_with_npu=");
+    put_u64(npu_inflight != 0u ? 1u : 0u);
+    puts_uart("\n");
+    current->pending_uart_valid = 0u;
+    current->pending_uart_perf_valid = 0u;
+#else
+    const qwen25_oracle_text_record_t *text;
+    uint32_t byte;
+    if (current->pending_uart_valid == 0u) return;
+    if (current->pending_uart_perf_valid == 0u) current->oracle_mismatch = 1u;
+    text = oracle_text_record(current->pending_uart_token);
+    if (text != (const qwen25_oracle_text_record_t *)0) {
+        for (byte = 0u; byte < text->byte_count; ++byte) {
+            (void)uart_write(
+                (UART_TypeDef *)(uintptr_t)UART0_BASE,
+                qwen25_oracle_text_bytes[text->byte_offset + byte]);
+        }
+    }
+    /* OSC 777 is a simulation telemetry sideband on the same UART wire.  The
+     * Verilator terminal consumes it without rendering it, and timestamps the
+     * last preceding visible byte.  A physical terminal that supports OSC
+     * likewise keeps the control record out of the answer text. */
+    puts_uart("\033]777;Q25;");
+    put_u64(current->pending_uart_turn);
+    puts_uart(";");
+    put_u64(current->pending_uart_index);
+    puts_uart(";");
+    put_u64(current->pending_uart_token);
+    puts_uart(";");
+    put_u64(current->pending_uart_expected);
+    puts_uart(";");
+    put_u64(current->pending_uart_compare_mode);
+    puts_uart(";");
+    put_u64(npu_inflight != 0u ? 1u : 0u);
+    puts_uart(";");
+    put_u64(text != (const qwen25_oracle_text_record_t *)0
+                ? text->byte_count : 0u);
+    puts_uart(";");
+    put_u64(current->pending_uart_context_length);
+    puts_uart(";");
+    put_u64(current->pending_uart_program_cycles);
+    puts_uart("\a");
+    current->pending_uart_valid = 0u;
+    current->pending_uart_perf_valid = 0u;
+#endif
+}
+
+#ifndef QWEN25_SOC_INTERACTIVE
 static uint32_t package_load_u32(const uint8_t *source)
 {
     return (uint32_t)source[0] | ((uint32_t)source[1] << 8u) |
@@ -98,10 +205,15 @@ static uint32_t package_range_valid(uint64_t offset, uint64_t bytes,
 {
     return offset <= total && bytes <= total - offset;
 }
+#endif
 
 static void fail(uint32_t step, uint32_t result)
 {
+#ifdef QWEN25_SOC_INTERACTIVE
+    puts_uart("SOC_QWEN25_CHAT_FAIL step=");
+#else
     puts_uart("SOC_QWEN25_FULL_FAIL step=");
+#endif
     put_u64(step);
     puts_uart(" rc=");
     put_u64(result);
@@ -144,7 +256,17 @@ static uint32_t configure_session(
     addresses.gaddr_bases[2] = package_physical + offsets[2];
     addresses.gaddr_bases[3] = package_physical + offsets[3];
     addresses.gaddr_bases[4] = package_physical + offsets[4];
-    addresses.gaddr_bases[5] = package_physical + offsets[5];
+    /* Q25FUL1 calls selector 5 ``tokenizer`` because its parameter image is
+     * placed there.  Q25FUL2 keeps that header field for ABI compatibility,
+     * but roots the 16 MiB-windowed selector at ``constants``.  Immutable
+     * MQR4 profiles/states and the KV ring then share one SET_KV_WINDOW
+     * address space; the compiler accounts for the tokenizer gap before the
+     * ring instead of accidentally reading the zero-filled KV artifact as a
+     * parameter record. */
+    addresses.gaddr_bases[5] =
+        package->magic == QWEN25_FULL_REUSABLE_PACKAGE_MAGIC
+            ? package_physical + offsets[3]
+            : package_physical + offsets[5];
     for (index = 1u; index <= 5u; ++index) {
         uint64_t stop;
         if (index == 1u) stop = offsets[2];
@@ -155,6 +277,12 @@ static uint32_t configure_session(
         uint64_t span;
         if (stop <= offsets[index]) return 1u;
         span = stop - offsets[index];
+        if (package->magic == QWEN25_FULL_REUSABLE_PACKAGE_MAGIC && index == 5u) {
+            /* Selector 5 is rooted at constants for Q25FUL2.  Its region
+             * guard covers the immutable constants through the end of the
+             * shared KV artifact; individual AREFs remain window-relative. */
+            span = package->total_bytes - offsets[3];
+        }
         /* AREF28 carries a 24-bit offset.  Weight/KV SET_WINDOW commands
          * advance the effective base between 16 MiB windows, while indexed
          * DMA operations (notably embedding gather) may legally reach beyond
@@ -205,6 +333,15 @@ static uint32_t write_l1_u32(void *raw, uint32_t address, uint32_t value)
     return npu_drv_l1_write64(&current->driver, aligned, word) == NPU_DRV_OK ? 0u : 1u;
 }
 
+static uint32_t set_program_context(void *raw, uint32_t position,
+                                    uint32_t valid_tokens)
+{
+    qwen25_device_t *current = (qwen25_device_t *)raw;
+    return npu_drv_program_context_set(
+               &current->driver, position, valid_tokens) == NPU_DRV_OK
+               ? 0u : 1u;
+}
+
 static uint32_t launch_and_wait(void *raw, uint64_t command_address,
                                 uint32_t command_count, uint64_t *cycles)
 {
@@ -225,10 +362,14 @@ static uint32_t launch_and_wait(void *raw, uint64_t command_address,
     started = cycle_counter();
     result = npu_drv_program_launch(&current->driver, command_address, command_count);
     if (result != NPU_DRV_OK) return 1u;
+    /* The preceding token is already known, while this token's NPU program
+     * has just started.  Emit it here so UART polling overlaps the accelerator
+     * instead of extending the steady-state token interval. */
+    flush_pending_uart(current, 1u);
     result = npu_soc_npu_irq_wait_program(&current->soc, ticket, &status);
     *cycles = cycle_counter() - started;
-    if (result != NPU_DRV_OK || status.submitted_count != command_count ||
-        status.completed_count != command_count) {
+    if (result != NPU_DRV_OK || status.submitted_count > command_count ||
+        status.completed_count != status.submitted_count) {
         puts_uart("SOC_QWEN25_PROGRAM_FAIL address=");
         put_u64(command_address);
         puts_uart(" commands=");
@@ -275,17 +416,7 @@ static uint32_t read_pe_counters(void *raw, qwen25_full_pe_counters_t *value)
 static void uart_token(void *raw, uint32_t turn, uint32_t index, uint32_t token)
 {
     qwen25_device_t *current = (qwen25_device_t *)raw;
-    puts_uart("SOC_QWEN25_FULL_TOKEN turn=");
-    put_u64(turn);
-    puts_uart(" index=");
-    put_u64(index);
-    puts_uart(" token_id=");
-    put_u64(token);
-    puts_uart(" expected=");
-    put_u64(current->expected_token);
-    puts_uart(" compare_mode=");
-    put_u64(current->comparison_mode);
-    puts_uart("\n");
+#ifndef QWEN25_SOC_INTERACTIVE
     if (current->oracle_armed == 0u || turn != current->expected_turn ||
         index != current->expected_index) {
         current->oracle_mismatch = 1u;
@@ -299,8 +430,26 @@ static void uart_token(void *raw, uint32_t turn, uint32_t index, uint32_t token)
         }
         if (allowed == 0u) current->oracle_mismatch = 1u;
     }
+#endif
+    /* Validation is immediate; only the UART transfer is deferred.  The next
+     * launch flushes this one-entry queue while NPU execution is in flight.
+     * A turn-ending token is explicitly flushed before its summary. */
+    if (current->pending_uart_valid != 0u) flush_pending_uart(current, 0u);
+    current->pending_uart_turn = turn;
+    current->pending_uart_index = index;
+    current->pending_uart_token = token;
+#ifdef QWEN25_SOC_INTERACTIVE
+    current->pending_uart_expected = token;
+    current->pending_uart_compare_mode = 0u;
+#else
+    current->pending_uart_expected = current->expected_token;
+    current->pending_uart_compare_mode = current->comparison_mode;
+#endif
+    current->pending_uart_perf_valid = 0u;
+    current->pending_uart_valid = 1u;
 }
 
+#ifndef QWEN25_SOC_INTERACTIVE
 static uint32_t is_eos(const qwen25_oracle_turn_t *oracle, uint32_t token)
 {
     uint32_t index;
@@ -309,7 +458,9 @@ static uint32_t is_eos(const qwen25_oracle_turn_t *oracle, uint32_t token)
     }
     return 0u;
 }
+#endif
 
+#ifndef QWEN25_SOC_INTERACTIVE
 static void phase_end(uint32_t turn, const char *phase, uint64_t wall_cycles,
                       uint64_t program_cycles, uint32_t programs,
                       const qwen25_full_session_t *session)
@@ -332,21 +483,23 @@ static void phase_end(uint32_t turn, const char *phase, uint64_t wall_cycles,
     put_u64(session->retained_first_position);
     puts_uart("\n");
 }
+#endif
 
-static void token_perf(uint32_t turn, uint32_t index, uint32_t context_length,
-                       uint64_t program_cycles)
+static void token_perf(qwen25_device_t *current, uint32_t turn, uint32_t index,
+                       uint32_t context_length, uint64_t program_cycles)
 {
-    puts_uart("SOC_QWEN25_FULL_TOKEN_PERF turn=");
-    put_u64(turn);
-    puts_uart(" index=");
-    put_u64(index);
-    puts_uart(" context_length=");
-    put_u64(context_length);
-    puts_uart(" program_cycles=");
-    put_u64(program_cycles);
-    puts_uart("\n");
+    if (current->pending_uart_valid == 0u ||
+        current->pending_uart_turn != turn ||
+        current->pending_uart_index != index) {
+        current->oracle_mismatch = 1u;
+        return;
+    }
+    current->pending_uart_context_length = context_length;
+    current->pending_uart_program_cycles = program_cycles;
+    current->pending_uart_perf_valid = 1u;
 }
 
+#ifndef QWEN25_SOC_INTERACTIVE
 static uint32_t numeric_package_has_layer_diagnostic(
     const qwen25_full_session_t *session)
 {
@@ -465,7 +618,7 @@ static uint32_t run_numeric_layer_diagnostic(qwen25_full_session_t *session,
         if (command_end == 0u || command_end > command_count ||
             byte_count == 0u || (byte_count & 3u) != 0u ||
             (l1_address & 3u) != 0u ||
-            (uint64_t)l1_address + byte_count > 1536u * 1024u ||
+            (uint64_t)l1_address + byte_count > 1024u * 1024u ||
             !package_range_valid(probe_expected_offset, byte_count,
                                  header->commands_offset) ||
             session->platform.launch_and_wait(
@@ -587,6 +740,19 @@ static uint32_t run_numeric_layer_diagnostic(qwen25_full_session_t *session,
     }
     if (command_start < command_count) {
         uint64_t segment_cycles = 0u;
+        uint32_t skipped_rearms = 0u;
+        /* The final RMSNorm/LM-head/argmax range is another artificial
+         * PROGRAM_CLEAR boundary.  Its compiler-emitted EVENT_REARM prefix
+         * belongs to the preceding continuous program generation and is
+         * invalid after the diagnostic clear, exactly like the prefixes at
+         * the 23 earlier layer boundaries. */
+        while (command_start < command_count &&
+               (package[command_offset + (uint64_t)command_start * 16u + 15u]
+                    >> 2u) == QWEN25_INLINE_EVENT_REARM_OPCODE) {
+            ++command_start;
+            ++skipped_rearms;
+        }
+        if (command_start == command_count) return QWEN25_FULL_EPACKAGE;
         if (session->platform.launch_and_wait(
                 session->platform.context,
                 session->package_physical + command_offset +
@@ -595,6 +761,15 @@ static uint32_t run_numeric_layer_diagnostic(qwen25_full_session_t *session,
             return QWEN25_FULL_EDEVICE;
         }
         total_cycles += segment_cycles;
+        puts_uart("SOC_QWEN25_NUMERIC_TAIL_PASS command_start=");
+        put_u64(command_start);
+        puts_uart(" skipped_rearms=");
+        put_u64(skipped_rearms);
+        puts_uart(" segment_cycles=");
+        put_u64(segment_cycles);
+        puts_uart(" program_cycles=");
+        put_u64(total_cycles);
+        puts_uart("\n");
     }
     if (total_cycles > maximum_cycles ||
         session->platform.read_l1_u32(session->platform.context,
@@ -616,6 +791,196 @@ static uint32_t run_numeric_layer_diagnostic(qwen25_full_session_t *session,
     *output_token = token;
     return QWEN25_FULL_OK;
 }
+#endif
+
+#ifdef QWEN25_SOC_INTERACTIVE
+
+#define QWEN25_CHAT_EOS_TOKEN UINT32_C(151645)
+#define QWEN25_CHAT_MAX_NEW_TOKENS UINT32_C(4096)
+
+static uint8_t uart_read_nonspace(void)
+{
+    uint8_t value;
+    do {
+        value = uart_read((UART_TypeDef *)(uintptr_t)UART0_BASE);
+    } while (value == (uint8_t)' ' || value == (uint8_t)'\n' ||
+             value == (uint8_t)'\r' || value == (uint8_t)'\t');
+    return value;
+}
+
+static uint32_t uart_read_u32(uint32_t *value)
+{
+    uint8_t input = uart_read_nonspace();
+    uint32_t parsed = 0u;
+    uint32_t digits = 0u;
+    while (input >= (uint8_t)'0' && input <= (uint8_t)'9') {
+        uint32_t digit = (uint32_t)(input - (uint8_t)'0');
+        if (parsed > (UINT32_MAX - digit) / 10u) return 1u;
+        parsed = parsed * 10u + digit;
+        digits++;
+        input = uart_read((UART_TypeDef *)(uintptr_t)UART0_BASE);
+    }
+    if (digits == 0u || (input != (uint8_t)' ' && input != (uint8_t)'\n' &&
+                         input != (uint8_t)'\r' && input != (uint8_t)'\t')) {
+        return 1u;
+    }
+    *value = parsed;
+    return 0u;
+}
+
+static void interactive_ready(const qwen25_full_session_t *session)
+{
+    puts_uart("SOC_QWEN25_CHAT_READY position_count=");
+    put_u64(session->reusable_context != 0u
+                ? session->package.kv_capacity_tokens
+                : session->package.position_count);
+    puts_uart(" retained_context=");
+    put_u64(session->absolute_position);
+    puts_uart(" kv_capacity=");
+    put_u64(session->package.kv_capacity_tokens);
+    puts_uart("\n");
+}
+
+static uint32_t interactive_session_init(qwen25_full_session_t *session,
+                                         const void *package,
+                                         qwen25_full_platform_t *platform)
+{
+    device.pending_uart_valid = 0u;
+    device.pending_uart_perf_valid = 0u;
+    device.oracle_mismatch = 0u;
+    return qwen25_full_session_init(
+        session, package, QWEN25_PACKAGE_BASE, platform);
+}
+
+int main(void)
+{
+    const void *package = (const void *)(uintptr_t)QWEN25_PACKAGE_BASE;
+    qwen25_full_platform_t platform;
+    qwen25_full_session_t session;
+    uint32_t result;
+
+    (void)uart_init((UART_TypeDef *)(uintptr_t)UART0_BASE, 12500000u);
+    npu_soc_platform_init(&device.soc, &device.driver, QWEN25_POLL_LIMIT);
+    result = (uint32_t)npu_soc_npu_irq_enable(&device.soc, &device.driver);
+    if (result != NPU_DRV_OK) fail(1u, result);
+    platform.configure_session = configure_session;
+    platform.write_l1_u32 = write_l1_u32;
+    platform.set_program_context = set_program_context;
+    platform.launch_and_wait = launch_and_wait;
+    platform.read_l1_u32 = read_l1_u32;
+    platform.read_pe_counters = read_pe_counters;
+    platform.uart_token = uart_token;
+    platform.context = &device;
+    result = interactive_session_init(&session, package, &platform);
+    if (result != QWEN25_FULL_OK) fail(2u, result);
+
+    for (;;) {
+        uint8_t command;
+        interactive_ready(&session);
+        command = uart_read_nonspace();
+        if (command == (uint8_t)'X') {
+            puts_uart("SOC_QWEN25_CHAT_EXIT\n");
+            return 0;
+        }
+        if (command == (uint8_t)'C') {
+            result = interactive_session_init(&session, package, &platform);
+            if (result != QWEN25_FULL_OK) fail(3u, result);
+            puts_uart("SOC_QWEN25_CHAT_CLEARED\n");
+            continue;
+        }
+        if (command == (uint8_t)'T') {
+            uint32_t input_count;
+            uint32_t maximum_new_tokens;
+            uint32_t output = 0u;
+            uint32_t generated = 0u;
+            uint32_t index;
+            uint32_t context_limit = qwen25_full_context_limit(&session);
+            uint64_t turn_started;
+
+            if (uart_read_u32(&input_count) != 0u ||
+                uart_read_u32(&maximum_new_tokens) != 0u ||
+                input_count == 0u ||
+                maximum_new_tokens == 0u ||
+                maximum_new_tokens > QWEN25_CHAT_MAX_NEW_TOKENS ||
+                input_count > context_limit ||
+                session.absolute_position > context_limit ||
+                input_count > context_limit -
+                                  session.absolute_position ||
+                maximum_new_tokens - 1u >
+                    context_limit -
+                        session.absolute_position - input_count) {
+                fail(10u, QWEN25_FULL_EPOSITION);
+            }
+            result = qwen25_full_begin_turn(&session);
+            if (result != QWEN25_FULL_OK) fail(11u, result);
+            turn_started = cycle_counter();
+            puts_uart("SOC_QWEN25_CHAT_TURN_BEGIN turn=");
+            put_u64(session.turn_index);
+            puts_uart(" input_tokens=");
+            put_u64(input_count);
+            puts_uart(" retained_before=");
+            put_u64(session.absolute_position);
+            puts_uart("\n");
+
+            for (index = 0u; index < input_count; ++index) {
+                uint32_t input_token;
+                uint64_t program_started;
+                puts_uart("SOC_QWEN25_CHAT_INPUT_READY index=");
+                put_u64(index);
+                puts_uart("\n");
+                if (uart_read_u32(&input_token) != 0u ||
+                    input_token >= session.package.vocabulary_size) {
+                    fail(12u, QWEN25_FULL_ETOKEN);
+                }
+                program_started = session.turn_cycles;
+                result = qwen25_full_run_token(
+                    &session, input_token,
+                    index + 1u == input_count ? 1u : 0u, &output);
+                if (result != QWEN25_FULL_OK) fail(13u, result);
+                if (index + 1u == input_count) {
+                    token_perf(&device, session.turn_index, 0u,
+                               session.absolute_position,
+                               session.turn_cycles - program_started);
+                    generated = 1u;
+                }
+            }
+
+            while (generated < maximum_new_tokens &&
+                   output != QWEN25_CHAT_EOS_TOKEN) {
+                uint64_t program_started = session.turn_cycles;
+                result = qwen25_full_run_token(
+                    &session, output, 1u, &output);
+                if (result != QWEN25_FULL_OK) fail(14u, result);
+                token_perf(&device, session.turn_index, generated,
+                           session.absolute_position,
+                           session.turn_cycles - program_started);
+                generated++;
+            }
+            flush_pending_uart(&device, 0u);
+            result = qwen25_full_end_turn(&session);
+            if (result != QWEN25_FULL_OK) fail(15u, result);
+            puts_uart("SOC_QWEN25_CHAT_TURN_END turn=");
+            put_u64(session.turn_index);
+            puts_uart(" generated_tokens=");
+            put_u64(generated);
+            puts_uart(" stopped_on_eos=");
+            put_u64(output == QWEN25_CHAT_EOS_TOKEN ? 1u : 0u);
+            puts_uart(" retained_context=");
+            put_u64(session.absolute_position);
+            puts_uart(" kv_length=");
+            put_u64(session.retained_token_count);
+            puts_uart(" wall_cycles=");
+            put_u64(cycle_counter() - turn_started);
+            puts_uart(" npu_cycles=");
+            put_u64(session.turn_cycles);
+            puts_uart("\n");
+            continue;
+        }
+        fail(20u, QWEN25_FULL_EINVAL);
+    }
+}
+
+#else
 
 int main(void)
 {
@@ -638,6 +1003,7 @@ int main(void)
     if (result != NPU_DRV_OK) fail(1u, result);
     platform.configure_session = configure_session;
     platform.write_l1_u32 = write_l1_u32;
+    platform.set_program_context = set_program_context;
     platform.launch_and_wait = launch_and_wait;
     platform.read_l1_u32 = read_l1_u32;
     platform.read_pe_counters = read_pe_counters;
@@ -675,8 +1041,10 @@ int main(void)
             output != session.package.reserved0) {
             fail(11u, result == QWEN25_FULL_OK ? QWEN25_FULL_ETOKEN : result);
         }
-        token_perf(1u, 0u, session.absolute_position,
+        token_perf(&device, 1u, 0u, session.absolute_position,
                    session.turn_cycles);
+        flush_pending_uart(&device, 0u);
+        puts_uart("\n");
         phase_end(1u, "decode", cycle_counter() - started,
                   session.turn_cycles, 1u, &session);
         result = qwen25_full_end_turn(&session);
@@ -744,12 +1112,14 @@ int main(void)
             output != oracle->expected_tokens[0]) {
             fail(2000u + turn, result == 0u ? QWEN25_FULL_ETOKEN : result);
         }
-        token_perf(turn + 1u, 0u, session.absolute_position, first_token_cycles);
+        token_perf(&device, turn + 1u, 0u, session.absolute_position,
+                   first_token_cycles);
         generated_total++;
         generated_this_turn++;
         phase_end(turn + 1u, "prefill", cycle_counter() - phase_started,
                   session.turn_cycles - program_started,
                   device.program_count - program_count_started, &session);
+        puts_uart("Qwen> ");
 
         phase_started = cycle_counter();
         program_started = session.turn_cycles;
@@ -778,7 +1148,7 @@ int main(void)
                 fail(3000u + generated_total,
                      result == 0u ? QWEN25_FULL_ETOKEN : result);
             }
-            token_perf(turn + 1u, index, session.absolute_position,
+            token_perf(&device, turn + 1u, index, session.absolute_position,
                        session.turn_cycles - token_started);
             generated_total++;
             generated_this_turn++;
@@ -799,6 +1169,8 @@ int main(void)
             }
             if (index + 1u == oracle->expected_token_count) break;
         }
+        flush_pending_uart(&device, 0u);
+        puts_uart("\n");
         phase_end(turn + 1u, "decode", cycle_counter() - phase_started,
                   session.turn_cycles - program_started,
                   device.program_count - program_count_started, &session);
@@ -845,3 +1217,5 @@ int main(void)
     puts_uart("\n");
     return 0;
 }
+
+#endif

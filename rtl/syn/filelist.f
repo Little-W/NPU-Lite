@@ -5,8 +5,11 @@ rtl_snapshot/engines/npu_engine_pkg.sv
 rtl_snapshot/control/frontend/npu_cmd_fifo_payload_ram.sv
 rtl_snapshot/control/frontend/npu_cmd_frontend.sv
 rtl_snapshot/control/frontend/npu_inline_desc_decode.sv
+rtl_snapshot/control/frontend/npu_external_desc_loader.sv
+rtl_snapshot/control/frontend/npu_external_desc_loader.sv
 rtl_snapshot/control/scheduler/npu_event_table_sync.sv
 rtl_snapshot/control/scheduler/npu_task_cmd_sync_mem.sv
+rtl_snapshot/control/scheduler/npu_task_desc_sync_mem.sv
 rtl_snapshot/control/scheduler/npu_scheduler_status_ram.sv
 rtl_snapshot/control/scheduler/npu_scheduler_result_ram.sv
 rtl_snapshot/control/scheduler/npu_scheduler_result_store.sv
@@ -21,6 +24,9 @@ rtl_snapshot/engines/dma/npu_dma_datapath.sv
 rtl_snapshot/engines/dma/npu_dma_system_to_l1_stream.sv
 rtl_snapshot/engines/dma/npu_dma_controller.sv
 rtl_snapshot/engines/dma/npu_dma_engine.sv
+rtl_snapshot/engines/dma/npu_dma_axis_rx_stream.sv
+rtl_snapshot/engines/dma/npu_eth_dma_axis_frontend.sv
+rtl_snapshot/engines/dma/npu_eth_udp_axis_parser.sv
 rtl_snapshot/engines/matrix/npu_matrix_scalar_local_psum_ram.sv
 rtl_snapshot/engines/matrix/npu_matrix_scalar_datapath.sv
 rtl_snapshot/engines/matrix/npu_matrix_scalar_engine.sv
@@ -32,6 +38,11 @@ rtl_snapshot/engines/matrix/npu_matrix_direct_array_datapath.sv
 rtl_snapshot/engines/matrix/npu_matrix_requant_pipeline.sv
 rtl_snapshot/engines/matrix/npu_matrix_direct_array_controller.sv
 rtl_snapshot/engines/matrix/npu_matrix_direct_array_engine.sv
+rtl_snapshot/engines/matrix/npu_matrix_mqr4_desc_decode.sv
+rtl_snapshot/engines/matrix/npu_matrix_mqr4_scale_mul.sv
+rtl_snapshot/engines/matrix/npu_matrix_mqr4_summary_reduce.sv
+rtl_snapshot/engines/matrix/npu_matrix_mqr4_final_rne.sv
+rtl_snapshot/engines/matrix/npu_matrix_mqr4_controller.sv
 rtl_snapshot/engines/matrix/npu_matrix_engine.sv
 rtl_snapshot/engines/context/npu_mv_l1_request_fifo.sv
 rtl_snapshot/engines/vector/npu_vector_exec_pipeline.sv
@@ -49,8 +60,13 @@ rtl_snapshot/engines/complex/npu_complex_fp32_mac_stream.sv
 rtl_snapshot/engines/complex/npu_complex_fp32_sum_stream.sv
 rtl_snapshot/engines/complex/npu_complex_fp16_sum_stream.sv
 rtl_snapshot/engines/complex/npu_complex_mixed_fma_stream.sv
+rtl_snapshot/engines/complex/npu_complex_dynamic_a8_stream.sv
+rtl_snapshot/engines/complex/npu_complex_rms_a8_stream.sv
 rtl_snapshot/engines/complex/npu_complex_rope_pipeline.sv
 rtl_snapshot/engines/complex/npu_complex_rope_stream.sv
+rtl_snapshot/engines/complex/npu_complex_int8_lut_stream.sv
+rtl_snapshot/engines/complex/npu_complex_int8_argmax_stream.sv
+rtl_snapshot/engines/complex/npu_complex_quant_stream.sv
 rtl_snapshot/engines/complex/npu_complex_controller.sv
 rtl_snapshot/engines/complex/npu_complex_engine.sv
 

@@ -303,3 +303,666 @@ bank 预取完全失效。现按 Decoder layer 和 LM Head segment 分配局部 
 
 该结果说明事件依赖恢复有效，但 44,318,846 个 DMA active cycle 中仍只有约 1.68M cycle
 被计算覆盖；后续要从相邻 segment/投影的提前预取和 MQR1 参数压缩继续扩大重叠窗口。
+
+## 20. MQR3 重量化参数单槽搬运
+
+MQR3 针对对称 W4A8 grouped requant 删除 MQR2 中不再需要的 16-bit `weight_sum`、重复
+marker 以及 multiplier 的 9 个低有效位，把每 16 路记录从 128 byte 压到 64 byte。
+multiplier 采用 nearest-even 舍入后存 22 bit，硬件读取时左移 9 位；shift 存储范围为
+23～38。编译器仅在 zero point、clamp、通道数和 `weight_sum` 满足该紧凑契约时生成格式，
+无法表达的记录会直接报错。
+
+在相同 position-0 完整图、streaming feeder 和投影事件流水上重跑得到：
+
+| 指标 | MQR2 | MQR3 | 变化 |
+| --- | ---: | ---: | ---: |
+| weight/profile repack 镜像 | 272,051,712 B | 260,694,400 B | -11,357,312 B（-4.17%） |
+| DDR read bytes | 269,798,016 B | 258,581,888 B | -11,216,128 B（-4.16%） |
+| DDR transactions | 135,113 | 129,992 | -5,121（-3.79%） |
+| DDR estimated cycles | 37,237,690 | 35,702,528 | -1,535,162（-4.12%） |
+| DMA active | 38,054,220 | 36,519,058 | -1,535,162（-4.03%） |
+| DMA/compute overlap | 7,354,108 | 7,346,886 | -7,222 |
+| total cycles | 39,422,765 | **37,894,841** | -1,527,924（-3.88%） |
+
+两版输出文件逐 byte 相同，说明周期收益来自参数搬运量下降。MQR3 日志为
+`.work/logs/qwen25_static_full_mqr3_position0_recheck_20260911.log`，SHA-256 为
+`94248d6c427268719f1b086934dd708d96595a5f036be0164beec843f2337b11`；同条件 MQR2
+日志为 `.work/logs/qwen25_static_full_mqr2_prefetch_position0_recheck_20260911.log`，
+SHA-256 为 `012b7ce1bc2c08c3aa4b574e4d84694ab74a1ad19e004b4c9eb357816af7103a`。
+
+## 21. MQR4 静态 composer 的 layer-major KV 连续读取 ABI
+
+为消除 decode 中随历史长度线性增加的 `COPY index + GATHER_ND` 短事务，静态
+composer 的 KV ring 改用 `layer_major_token_interleaved_kv`：第 `l` 层、第 `t`
+个 token 的相邻 K/V 记录地址为
+
+$$
+\operatorname{offset}(l,t)=(l\cdot C+t)\cdot512\ \mathrm{B},
+$$
+
+其中 $C$ 是 KV capacity。现有 `SCATTER_ND` 仍写入相邻 K/V 记录，因此不需要新
+DMA opcode 或 CPU 搬运；读取端可以由一条 `COPY_1D` 将同一层连续 history 搬到
+L1。1 MiB L1 的 history arena 固定为 `0xF0000..0xFFFFF`，容量 64 KiB，即 128
+token 的 K/V 对。
+
+生成器单测覆盖 position 0、16、1023：position 0 和 16 分别生成一条 resident
+DMA；position 1023 被规划为 8 个 128-token QK 连续 burst 与 Softmax 后重读的 8 个
+PV burst，共 16 条，每条不超过 64 KiB。这样长上下文增长按 128-token 边界增加，而
+不是每个 token、每层增加 indexed transaction。
+
+该布局已接入现有静态 composer 的短上下文路径，并通过 assembler 与 12 项 Python
+单测。它是 MQR4 static command ABI 的访存基础；当前 MQR4 仍缺少 cmd128 Matrix
+opcode/descriptor 和 RTL 同构 CModel 路径，故本节不将旧 MQR1/MQR3 CModel 周期作为
+MQR4 性能结果，也不声称已完成 1024-token 全图执行。
+
+长上下文进一步增加独立的 tiled Attention dependency planner。每个 QK chunk 的连续
+`COPY_1D` 后接 `MATRIX_QK` 与局部 `SOFTMAX_STAT`；所有统计完成后才允许
+`SOFTMAX_FINALIZE`，PV chunk 的连续 DMA 和 `MATRIX_PV` 依赖该 finalize。这样不会
+在 MQR4 opcode 尚未落地时伪造 Matrix 指令，却已固定了静态 event 图的正确偏序。对
+1024-token、8 B/cycle 的传输下界为 131,072 cycle（1 MiB K/V 读取两次）；该值不含
+DMA 启动、DDR 仲裁、Matrix 或 Complex，不能用于 token/s 宣称。
+
+为判定“一次读取”是否可行，composer 加入确定性 Python reference，验证在线 recurrence
+
+$$
+m'=\max(m,\max s),\quad
+z'=z e^{m-m'}+\sum_i e^{s_i-m'},\quad
+n'=n e^{m-m'}+\sum_i e^{s_i-m'}v_i
+$$
+
+与完整 materialized Softmax-PV 在 $10^{-13}$ absolute tolerance 内一致。该算法要求为每个
+head 持久保存 running max、sum 和 64-lane numerator，并在 max 更新时缩放已有 numerator。
+现有 `COMPLEX_STAT` 只有独立 SUM/MAX/SUMSQ，sliced Softmax 也不导出可供 PV 合并的
+numerator state；所以当前 RTL 不具备一次 KV read 的正确实现。MQR4 static composer 在此状态
+硬件化前必须采用 QK/PV 两次连续读取，不能以错误的单读路径换取带宽数据。
+
+## 2026-09-12：在线 Softmax–PV 单读 KV ABI（与 MQR4 共存）
+
+为避免长上下文 Attention 在 QK 统计后重读同一块 V，候选 Complex 指令
+`ONLINE_SOFTMAX_PV` 以 L1 状态记录保存 running max、normalizer 与 64-lane PV
+numerator。每个 128-token 块依次执行连续 KV `COPY_1D`、QK 和状态 UPDATE；FINAL
+仅归一化 64 lane。位置 1023 的传输下界因此从 16 次 64 KiB 读取降为 8 次，即
+`131072 → 65536` cycle（8 B/cycle，仅传输下界）。
+
+主线 MQR4 已占用 Matrix command field 48，Complex `MIXED_FMA` 已占用 field 47/
+semantic opcode `0x8f`；为避免冲突，本 ABI 固定为 command field **49**、Complex
+semantic opcode **`0x90`**。MQR4 descriptor 的 summary stride 保持 **32 B**。在线
+PV 的 256 B 是独立的 64×FP32 value-row 物理 stride，不能误作 MQR4 summary stride。
+
+`src0` 是 raw-FP32 QK score，`src1` 是 256-B stride 的 raw-FP32 V 行，`dst` 是 64-B
+aligned 320-B L1 状态。CModel 周期模型分别计入 score max/exp、旧状态重标定、每项
+64-lane FMA 与 final divide；不以普通 elementwise Complex 周期替代。该 ABI 仍需 RTL
+Complex controller/datapath 接入后才能用于 SoC 性能宣称。
+
+## 22. MQR4 宽累加结果驻留 L1
+
+MQR4 v2 原图在每个 16-column tile 的 `ACCUM` 后把 128-bit 宽累加结果和公共移位
+写回 DDR，`REDUCE` 后再读回给 `FINAL`。Qwen2.5 decoder 的最大输出宽度为 4864，完整
+宽累加数组、shift 和 summary 合计约 92 KiB；加上 K=896 的 source/codes、单 tile 权重
+和 profile 后，峰值仅 105,156 B，远小于 1 MiB L1。因此 decoder Linear 改为按全局
+column offset 保存宽累加结果和 shift，跨 `ACCUM/REDUCE/FINAL` 一直驻留 L1。LM head
+的 N=151936 超过容量，继续使用原 tile-local DDR spill，不改变其可执行范围。
+
+24 层、168 个 decoder Linear 的静态 MQR4 图结果为：
+
+| 指标 | 修改前 | L1 驻留后 | 变化 |
+| --- | ---: | ---: | ---: |
+| 总命令数 | 171,758 | 95,726 | -76,032（-44.27%） |
+| DMA 命令数 | 133,392 | 57,360 | -76,032（-56.999%） |
+| DDR 宽累加/shift 流量 | 10,340,352 B | 0 B | -9.861 MiB/token |
+| decoder Linear 峰值 L1 数据 | tile-local | 105,156 B | 仍小于 1 MiB |
+
+真实 `model.layers.0.self_attn.o_proj`（K=896、N=896、非零稀疏输入）的 Q25M4S1
+CModel 包由 509 条命令缩减为 285 条；模型周期从 416,922 降至 117,770，减少
+299,152（-71.75%）。896 个 INT16 输出和动态 output scale 与独立标量 golden 仍逐位
+一致。该数据只代表一个真实 Linear；完整 token 还需计入其他 Linear、Complex、Attention、
+KV cache 和调度重叠，不能据此单独宣称达到最终 token/s。
+
+## 23. DDR→L1 双 AR lookahead 合同与并发边界
+
+DDR→L1 连续快路径已经实现一条 following-burst lookahead：当前 burst 的 R 数据流入
+两项返回 FIFO 时，DMA 可以提前提交下一笔合法 AR。两笔请求使用同一 AXI ID `0`，因此
+返回仍按请求顺序；datapath 只在两笔 burst 全部写入 L1 后一次推进实际完成 beat 数。
+下一笔 burst 会重新检查 row、source/destination region 和 4 KiB 页边界，不能把跨边界
+流量错误合并。硬件最多保存当前和下一笔两个 burst，第三笔请求必须等待。
+
+本轮补齐了此前缺少的并发门禁，并修复一个同拍边界：MIF arbiter 在接受第二笔 AR 的同一
+周期也可能消费第一笔 R。原来两个非阻塞赋值会让 response decrement 覆盖新 burst 的 beat
+增量，极端情况下会提前释放 response owner。现在同拍请求/响应用一次净增量更新
+`responses_remaining`。回归明确在**任何 R 返回前**接受 `4-beat + 3-beat` 两笔 AR，逐拍核验
+七个返回数据的顺序和两个 `RLAST` 边界；另一个 arbiter 用例覆盖第二笔请求与第一拍 R 同拍，
+并证明 program client 在四拍全部返回前无法抢占 owner。读事务结束后的单拍写仍按原顺序完成。
+
+CModel 精确周期测试把相同 1024-byte payload 的 `max_outstanding=1` 作为串行基线，确认只在
+descriptor 与 MIF 都允许至少两个 outstanding 时应用双 AR 公式：
+
+| burst 上限/地址 | 串行 AR | 一条 lookahead | 减少 |
+| --- | ---: | ---: | ---: |
+| 64 beat，4 KiB 对齐 | 143 cycle | **137 cycle** | 6 cycle |
+| 16 beat，4 KiB 对齐 | 179 cycle | **155 cycle** | 24 cycle |
+| 64 beat，从 `0xff0` 起、跨页 | 149 cycle | **143 cycle** | 6 cycle |
+
+完整 position-0 历史基准保持输出 token `49653` 和输出 SHA-256
+`ad96433c7fc22b2b41436617a2185a32e7a7ae6c2474bebb371cb25cb8a139af` 不变，总周期由
+37,802,703 降为 36,144,657，100 MHz 估算由 2.645313 提升到 2.766661 token/s。该数字来自
+旧 MQR3 图，只证明 DMA 合同的正向收益；MQR4 全图仍须单独重新测量，不能沿用这个 token/s。
+
+这项修改没有改变 AXI AW/W/B 端口或写事务数值语义，但当前 `npu_axi_mif_master` 的单一事务
+状态机仍会在活动读期间拒绝写请求。因此现状不能表述为“同一 MIF 上读写真正同时进行”；若
+MQR4 要把结果写回与下一块权重读取完全重叠，后续仍需拆成独立读/写请求队列及 response owner。
+
+## 24. MQR4 profile v3：无损减半参数搬运
+
+MQR4 的 Q31 scale 来自规范化 FP32，实际 v20 profile 的 multiplier 均满足最高位固定为 1、
+最低 7 bit 为 0；同一 tile 的 shift span 不超过 8。v3 用 header 保存 base shift，每个 4-byte
+entry 保存 23-bit multiplier residue、4-bit signed zero point 和 4-bit shift delta，RTL 每个
+64-bit L1 response 解码两列。它保持 W4 code/zp、24-bit scale 有效精度、common-exponent
+宽累加和末端一次 RNE 不变。
+
+| 项目 | legacy v2 | compact v3 | 变化 |
+| --- | ---: | ---: | ---: |
+| profile entry | 8 B | 4 B | -50% |
+| 16-column/group L1 response | 16 beat | 8 beat | -50% |
+| v20 首 token profile DDR bytes | 32,696,832 B | 17,260,544 B | -15,436,288 B |
+| 8 B/cycle 理想传输周期 | 4,087,104 | 2,157,568 | -1,929,536 |
+
+compiler、assembler、driver、CModel 和 RTL 已使用同一 `profile_entry_bytes=4` 合同；测试发现并
+修复了 composer 生成 v3 payload、assembler 却仍按 8 B 计算 tile offset 的跨层错误。独立真实
+Linear 包执行 15 条命令、2,640 cycle，compact-v3 与标量 golden 逐 bit 一致；CModel 44/44、
+driver、compiler focused 和 RTL profile stream 均通过。
+
+该改动只减少 profile 流量。当前 MQR4 runtime 已把 tile 计算与下一 tile weight/profile 预取放进
+同一调度窗口，但 activation DMA、dynamic A8、首 tile weight/profile、REDUCE、FINAL、bias DMA
+及 FP32 epilogue 仍串行。基于旧完整首 token 的乐观下界只有 2.410 token/s，说明达到 2.7 token/s
+还需将这些阶段组成跨 tile/跨 Linear 的事件流水，并在 AXI MIF 中实现独立读写通道。DDR 90%
+与 Matrix/Complex 95% 必须用带 DDR timing 的方向性 active-cycle 计数器验收，不能用 payload
+字节减少比例代替。
+
+## 25. 八 burst 有序读窗口
+
+四项 AXI ID-0 读请求环继续扩展为八项；返回顺序和 DMA owner 语义不变。RTL 用例在任何
+R 数据到达前接受八个 burst，并在首 burst 释放槽位后补入第九个请求。CModel 时序合同同步
+采用 `min(descriptor_outstanding, mif_outstanding, 8)`；完整 44 项回归、MIF 两项定向回归与
+memory smoke 全部通过。
+
+Qwen2.5 v20 compact-v3 的 position-30 decode 保持 265,470,976 B DDR read，DMA active 从
+36,040,146 降到 **35,405,070 cycle**；有效 64-bit 读带宽由 92.07% 提升到
+**93.73%**。program cycles 从 38,641,343 降到 **38,011,623**，100 MHz 推算由
+2.5879 提升到 **2.6308 token/s**。因此 DDR 90% 阶段门槛已经满足，但 token/s 仍低于 2.7；
+剩余约 0.975M cycle 主要需要通过跨 Linear 的命令波前和 Matrix/Complex 尾部重叠回收。
+
+资源代价经 `xc7a200t-3`、10 ns、0.2 ns uncertainty 的 OOC 量化：MIF master 为
+**597 LUT / 774 FF / WNS +2.105 ns**，arbiter 为 **211 LUT / 19 FF / WNS +5.751 ns**；
+相对四项窗口合计增加 126 LUT、203 FF。当前读写仍互斥；后续全双工必须拆分读写请求队列、
+响应 credit 和 owner，不能仅靠继续增加读 outstanding 得到。
+
+## 26. MQR4 宽累加状态 64-bit 紧凑 ABI
+
+descriptor v3 将 MQR4 每输出列的外置 common-exponent state 从“low64 + 符号扩展 high64”
+收缩为一个 signed 64-bit beat。编译器按 8 B/列分配 L1 resident/spill 区，RTL ACCUM 只写
+low64，FINAL 只读 low64；旧 descriptor v2 的 16 B/列格式继续兼容。真实 profile 的范围证明
+和运行时越界拒绝共同保证该变化不会把 128-bit 数值静默截断。
+
+16 列 RTL 微基准中，ACCUM 的状态写回减少 48 cycle，FINAL 的状态读取减少 48 cycle；两端
+均为每列 3 cycle。完整 Qwen2.5 decode 中，流水重叠后净减少 **1,378,080 cycle**，程序周期
+从 38,011,623 降为 **36,633,543**，达到 **2.7297 token/s**。DDR payload 没有变化：仍读取
+265,470,976 B，DMA active 为 35,405,070 cycle；收益来自 L1 状态访问和 Matrix 控制尾部缩短。
+
+按完整程序周期计，DDR 有效吞吐为 **7.247 B/cycle（90.58%）**；按 DMA active 区间计仍为
+7.498 B/cycle（93.73%）。前者用于全 token DDR 利用率门禁，后者用于读引擎自身效率诊断。
+当前 decode 没有 DDR write，因此这项结果不能验证读写全双工。后续必须在含 KV/result writeback
+的 SoC workload 上验证独立 AR/R 与 AW/W/B 队列，并继续以方向性字节和 active-cycle 计数器验收。
+
+## 27. Compact-v3 奇数列 profile 的 group beat 对齐
+
+MQR4 profile 的两个 4-byte entry 共用一个 64-bit L1 response，但每个 weight group 是独立的
+读取序列。若 tile 列数为奇数，上一版 packer 会把下一 group 的首 entry 紧接到上一 group 的
+末 entry，导致两者共享一个 beat；RTL 按 group 地址递增时则会跳到下一 beat。`N=17` 的一列尾
+tile 因此读错 group 1 multiplier/zero/shift。
+
+新 ABI 在每个奇数列 group 尾部增加一个 4-byte 零填充，group stride 为
+
+$$
+B_{profile,group}=8\left\lceil\frac{N_{tile}}{2}\right\rceil .
+$$
+
+编译器 packer/allocator、assembler 边界检查、driver 常量、CModel entry 寻址、RTL descriptor
+与 controller 长度检查及 SoC 装载程序已经统一使用该公式。`K=256,N=17` fixture 的 profile
+由错误的 264 B 修正为 **272 B**，仅增加两个 group 各 4 B 的必要填充；wide spill 同时按 v3
+从错误的 272 B 修正为 **136 B**。带 DDR timing 的 SoC 执行 15 条命令后 17 个输出逐字节匹配
+golden，日志为 `.work/logs/qwen25_soc_mqr4_v3_ddr_timing_20260913.log`。
+
+该用例测得 `dma_matrix_overlap_cycles=0`。这不是硬件并行能力的正向结果，而是下一步编译器
+调度需要消除的串行证据：完整模型应预填充命令 FIFO，以事件依赖约束真实数据边，同时让下一
+tile/Linear 的 DDR read 与当前 Matrix/Complex 执行重叠。
+
+## 28. MQR4 激活组和跨输出 tile 驻留
+
+同一 Linear 的所有 N tile 使用同一条 per-token A8 activation。旧控制器每个 tile 都重新读取
+每个 128-element group 的 A8 数据并计算 $\sum_i q^A_i$，仅用于 affine W4 zero-point 修正；
+Direct 阵列随后又读取相同 A 数据完成实际 MAC。新控制器在 `first_tile` 时把每组 INT32 和写入
+64×32-bit 简单双端 RAM，后续 tile 在 K 相同且 `first_tile=0` 时直接读取。`first_tile` 是编译器
+显式给出的 Linear generation 边界，因此 L1 地址复用不会误命中旧模型数据。
+
+`K=256,N=17` RTL 对照中，首个 16-column ACCUM 保持 **653 cycle**；第二个 1-column 尾 tile
+从基线 **470 cycle** 降为 **376 cycle**，减少 94 cycle（20.0%）。请求计数证明尾 tile 仍保留
+Direct MAC 必需的 32 个 A 请求周期，同时消除了另 32 个只服务组和的请求周期。MQR4 execute、
+profile stream 和 group pipeline 回归通过。
+
+`xc7a200t-3`、10 ns、0.2 ns uncertainty 的 fresh Matrix OOC 为 **76,324 LUT、60,826 FF、
+5 RAMB36、1 RAMB18、46 DSP，WNS +0.355 ns**。相对 compact-wide 基线增加 496 LUT、29 FF
+和 1 RAMB18，时序裕量不变。该缓存减少的是 L1 重读和 Matrix 尾部周期，不直接减少 DDR bytes；
+完整模型收益仍需在 CModel 估算器同步该驻留合同后复测。Matrix 面积仍超过 60k LUT，后续面积
+压缩不能删除这项已验证的数据复用语义。
+
+## 29. 静态 MQR4 尾处理三引擎波前
+
+24 层静态图补齐与 native runtime 相同的奇偶 FINAL、widened 和 FP32 output buffer，并用事件
+表达跨两 tile 的最后读者寿命。数值输出保持 token `51080` 不变；总周期由 38,831,647 降到
+**37,222,519**，DMA/计算重叠由 15,580,804 增到 **16,701,652 cycle**，Matrix/Complex
+首次得到 **486,696 overlap cycle**。DDR read 和 DMA active 分别保持 260,993,216 B 与
+35,254,414 cycle，说明 4.14% 收益来自隐藏尾处理延迟，没有删除搬运或改变 DDR 模型。
+
+DMA 活跃窗口带宽为 **7.403 B/cycle（92.54%）**；按整 token 墙钟为
+**7.012 B/cycle（87.65%）**。后者仍未达到整程序 90%，而当前 workload 没有 DDR write，
+因此也不构成全双工验收。全双工仍须拆分 MIF 的 AR/R 与 AW/W/B owner、响应 credit 和 DMA
+上下文，并在含 KV/result writeback 的 DDR timing SoC 程序上测量。
+
+## 30. 无 bias Linear 的按层零向量驻留
+
+Qwen2.5 每层的 `o_proj/gate_proj/up_proj/down_proj` 均无 bias。静态 MQR4 epilogue 过去仍把
+每个输出 tile 的零 bias 声明为 DDR 输入，使 FP32 MAC 产生大量 64 B 短读。新布局在 L1
+`0xF19C0` 保留 64 B 零向量：每层 `o_proj` 通过一次 DMA 装入，随后 gate/up/down 复用；真实
+有 bias 的 Q/K/V 保持原路径。L1 最大声明地址仍为 990,272 B，满足 1 MiB 物理容量。
+
+完整 24 层 CModel 的数值输出保持 token `51080`。DDR read 从 260,993,216 B 降到
+**259,888,832 B（-1,104,384 B）**，DDR transaction 从 172,562 降到
+**155,851（-9.68%）**，DMA active 从 35,254,414 降到 **35,047,966 cycle（-0.59%）**。
+DMA 活跃窗口吞吐由 7.403 提高到 **7.415 B/cycle（92.69%）**；按完整 token 周期则为
+6.982 B/cycle（87.28%），仍未达到 90%。
+
+总周期只从 37,222,519 降到 **37,220,503**，因为 `dma_compute_overlap` 同时减少 206,112
+cycle。由此确认短事务删除本身不足以提高端到端吞吐；下一阶段必须让常量/下一投影预取保持在
+当前 Matrix/Complex 计算窗口内。整图无依赖常驻候选造成第 0 层数值损坏，已拒绝。验证日志为
+`.work/logs/qwen25_static_full_mqr4v3_wave_layer_constants_run_20260913.log`。
+
+## 31. 无 bias 尾处理删除零预装与目的读取
+
+无 bias MQR4 tile 不再先把零向量搬入 FP32 output buffer。新增的
+`COMPLEX_FP32_MUL_SCALE` 在 FP32 MAC stream 内把目的输入隐式设为零，编译器删除对应 DMA
+预装、L1 零 scratch 和跨 tile ready 依赖。完整 24 层图减少 **51,000** 条命令，输出 token
+保持 `51080`；程序周期由 37,220,503 降到 **37,144,159**。DMA active 由 35,047,966
+降到 **34,597,774 cycle**，DDR transaction 由 155,851 降到 **155,281**，DDR read 为
+259,887,296 B。
+
+DMA 活跃窗口吞吐提高到 **7.512 B/cycle（93.90%）**，但完整程序仍只有
+**6.997 B/cycle（87.46%）**。这说明读引擎自身已经越过 90%，当前 90% 全程序目标要靠回收
+层间和尾部约 1.049M 个无 DDR 传输周期，而不是继续删除少量零数据。下一步调度应把下一
+projection 的权重预取跨过当前 Matrix/Complex 尾处理，并把最后 lm_head 的前后处理与 DMA
+波前重叠。验证日志为 `.work/logs/qwen25_static_full_fp32_mul_scale_run_20260913.log`。
+
+## 32. 用批量 Event 换代回收非 DMA 墙钟间隙
+
+`EVENT_REARM_RANGE` 没有改变 DDR 字节数和 DMA 本体：完整 24 层图仍读取
+259,887,296 B，DMA active 仍为 34,597,774 cycle，DMA 活跃窗口有效带宽保持
+**7.512 B/cycle（93.90%）**。它把 127,816 条逐项 rearm 合并为 604 条范围指令，使总周期
+由 37,144,159 降到 **37,017,551**；按完整 token 墙钟计算的有效载荷带宽因而从
+6.997 提升到 **7.021 B/cycle（87.76%）**。
+
+本结果说明静态控制开销已经足以影响 2.7 token/s 边界，但 DDR 整程序 90% 目标仍未完成。
+按 8 B/cycle 峰值计算，当前周期还需减少约 **922,093 cycle** 才能达到 90%；后续收益必须
+来自下一 projection 权重/profile 预取、KV/result 写回与读取并行，以及层尾/lm_head 波前，
+不能把 Event 控制压缩解释为 DDR bytes 已经减少。实测日志为
+`.work/logs/qwen25_static_full_rearm_range_build_run_20260913.log`。
+
+## 33. MQR4 profile 按 Linear 整段常驻
+
+旧图把同一 Linear 的连续 compact-v3 profile 切成多个输出 tile 的短 DMA。新 lowering 在
+生成阶段先证明 profile DDR 区间稠密连续，再发出一次整段 DDR→L1 copy；全部 tile 通过地址
+别名读取同一 L1 常驻副本。首 tile 的 Matrix 和第二个 weight ping-pong refill 都显式等待
+profile ready，避免仅凭命令顺序形成数据竞争。L1 常驻窗口为 `0x53000..0x9ffff`，最大实际
+对象 155,648 B，仍满足 1 MiB 容量。
+
+完整 24 层静态 CModel 的 DDR payload 保持 **259,887,296 B**，profile DMA 命令收敛为每个
+Linear 一条，共 168 条；DDR transaction 从 155,281 降到 **139,233（-10.33%）**，估算
+DDR 周期从 33,718,988 降到 **33,246,620**。总周期从 37,017,551 降到
+**36,451,415**，按完整 token 墙钟计算的 payload 带宽从 7.021 提高到
+**7.130 B/cycle（89.12%）**；DMA 活跃 DDR 窗口为 **7.817 B/cycle（97.71%）**。
+
+距离整程序 90% 目标只剩约 **355,957 cycle**，但当前静态 workload 仍没有 DDR write，
+所以不能据此宣称读写全双工完成。下一步应从层尾/lm_head 的无传输窗口和下一 Linear 权重
+提前预取中回收剩余间隙，并在含 KV/result writeback 的 DDR timing SoC 测试中单独验证
+AR/R 与 AW/W/B 并行。数值输出保持 `51080`，因此该优化没有新增误差；现有高精度门禁失败
+仍需由 v20 数值合同同步解决。
+
+## 34. 静态图物理区间重读审计与 COPY 元素计数修复
+
+为区分“DDR 活跃时带宽高”与“整个 token 内持续有有效数据传输”，新增
+`soc/tools/analyze_qwen25_ddr_traffic.py`。工具逐条解析静态图的 DMA 操作，按源张量数据类型
+把 `COPY_1D.count` 从元素数换算为字节数，跟踪 `SET_WEIGHT_WINDOW`/`SET_KV_WINDOW`，并对
+每个物理窗口分别计算传输区间并集。它同时把命令流和 MQR4 外置 descriptor 计入 SoC 读流量，
+因此可以和 RTL 的 DDR 计数器闭合，而不再用权重文件大小近似总流量。
+
+对既有 SoC 实包 `qwen25_static_full_position0_qlt1_reload_v2_20260913` 的审计结果为：显式 DMA
+读取 260,031,040 B，命令流 1,294,368 B，descriptor 9,799,680 B，预测总读取
+**271,125,088 B**，与 DDR timing RTL 实测完全相同。247,014,656 B 权重载荷的物理区间并集
+也为 247,014,656 B，说明 15 个 weight window 内没有权重重读。发现的重复区间只有
+172,608 B，全部位于 KV/参数窗口；另有 13,632 B 是越过声明对象尾部、但没有和其他对象重叠
+的无效读取。
+
+根因是 145 条聚合参数搬运以及 24 条 KV history 搬运把“字节数”直接写入 `COPY_1D.count`，
+同时源/目的仍声明为 INT16 或 INT32。由于该字段的 ABI 单位是元素，实际搬运量被扩大 2 倍或
+4 倍。修复后，聚合原始记录通过 INT8 byte-view 搬运，typed alias 只供 Norm、Attention、
+requant 和 FFN 消费；KV history 同样使用 INT8 byte-view。编译器新增静态门禁：任一
+`count × dtype_bits` 超过源或目的 `region_bytes` 都立即拒绝导出。
+
+新包的区间审计结果为：显式 DMA 读取 **259,844,800 B**，物理唯一区间同为
+**259,844,800 B**，重复读取 **0 B**，宽类型越界 **0 B**；含命令和 descriptor 的预测 SoC
+总读取为 **270,938,848 B**。相对旧包减少 186,240 B，按 64-bit 满带宽最多只节省 23,280
+cycle，因此这是必要的正确性修复，但不是 DDR 57% 到 90% 的主要性能来源。新包 CModel 输出
+token 保持 `99771`，周期为 **36,510,565**，对应 100 MHz 下 **2.739 token/s**；日志为
+`.work/logs/qwen25_dma_count_fix_cmodel_20260913.log`，机器可读审计为
+`.work/logs/qwen25_dma_count_fix_ddr_audit_20260913.json`。
+
+既有 DDR timing SoC 实测为 59,323,034 program cycle：DDR read 271,125,088 B、MIF active
+36,674,416 cycle、请求间 idle 22,496,306 cycle。活跃窗口读利用率为 **92.41%**，但按完整
+token 墙钟仅为 **57.13%**。这证明当前主要问题不是 DDR 返回阶段吞吐不足，也不是权重物理
+重读，而是计算、窗口切换、程序/descriptor 供给及层尾阶段没有持续产生可与计算重叠的 DDR
+请求。按新包 270,938,848 B 计算，完整 token 达到 90% 的周期上限为 **37,630,396 cycle**；
+该门槛比 2.1 token/s 的 47,619,048 cycle 更严格。
+
+RTL 读写并行审查也确认当前尚未实现全双工：`npu_axi_mif_master` 用一个状态机在
+`MIF_READ_*` 与 `MIF_WRITE_*` 间互斥，`npu_mif_arbiter` 只保存一个 `active_q/owner_q`，写请求
+必须等有序读窗口完全排空。首 token 只有 12,288 B 写流量，因此仅拆分写通路对本次首 token
+收益很小；长上下文 KV/result 写回仍需独立 AR/R 与 AW/W/B 队列、独立响应 credit 和 owner，
+并通过同周期 read/write active 计数器验收。下一阶段先以带 DDR timing 的新 SoC 包测量
+MIF-idle 与 DMA/Matrix/Complex 各 active 组合，再针对占比最大的无请求窗口做跨 Linear 预取和
+层尾波前，目标是整 token 有效 DDR payload 利用率不低于 90%。
+
+## 35. 按执行顺序单调排布权重窗口
+
+混合镜像原先用按对象大小降序的 first-fit packing，虽然把离线镜像空洞压到约 640 KiB，却让
+运行中的 168 个 decoder Linear 和 LM-head segment 在 weight window 间反复跳转。既有静态图
+因此包含 **117 条 `SET_WEIGHT_WINDOW`**；该指令必须等待有序读取窗口排空，形成无法被后续
+DMA 隐藏的硬屏障。该问题不会表现为同一物理权重被重读，但会降低整 token 的请求连续性。
+
+新布局按 decoder Linear 索引和 LM-head segment 索引顺序单调放置，只在当前 16 MiB window
+剩余空间不足时进入下一 window。247,014,656 B 有效权重载荷保持不变，实际占用 16 个 window，
+执行中的 window 转换只有 15 次；加上程序结束恢复 window 0，静态图只需 **16 条窗口设置
+指令**。总命令数由 80,898 降到 **80,797**。代价是共享镜像末地址增至 268,253,504 B，
+离线 padding 为 21,238,848 B；这些 padding 不产生 DDR DMA 流量，且镜像仍满足 256 MiB
+寻址上限。编译器 manifest 增加 `execution_order_monotonic` 布局标记，单元测试要求 window
+编号单调且转换次数严格为 `window_count-1`。
+
+完整 CModel 门禁输出 token 仍为 `99771`。周期由 byte-count 修复基线 36,510,565 降到
+**36,385,997（-124,568，-0.34%）**，命令/descriptor/显式 DMA 的预测 DDR 总读取为
+**270,937,232 B**，有效载荷不变且物理区间重读仍为 0 B。日志为
+`.work/logs/qwen25_execution_order_weights_cmodel_20260913.log`，机器可读审计为
+`.work/logs/qwen25_execution_order_weights_ddr_audit_20260913.json`。
+
+该结果说明消除 101 个窗口屏障是低风险正向优化，但不足以单独闭合 90% 目标。剩余主要空洞
+仍位于每层 MQR4 `REDUCE/FINAL`、重量化尾部和下一 Linear 尚未发起读取的阶段；后续必须让
+下一组可安全覆盖的权重/profile 预取跨越这些阶段，并提高 MQR4 末端的列吞吐。带 DDR timing
+的 SoC 对照仍以整 token `payload_bytes/(program_cycles×8)` 为唯一利用率结论。
+
+## 36. 跨 Linear 的双 panel 与 profile 尾部预取
+
+MQR4 的 L1 生命周期审查确认：一个 Linear 的最后一条 `ACCUM` 完成后，两个 weight
+ping-pong bank 和 resident profile 区已经没有读者；后续 `REDUCE`、`FINAL` 和 Complex
+epilogue 只使用 state、wide accumulator、shift、summary、output scale 和输出 scratch。旧图却
+把下一 Linear 的全部起始 DMA 串在前一 Linear 的最终输出之后，使每层七个 Linear 之间出现
+重复的无 DDR 请求尾部。
+
+新调度以“前一 Linear 最后一条 `ACCUM` 完成”为显式释放事件，把下一 Linear 的
+`weight_0`、完整 resident profile 和 `weight_1` 搬到前一条 `REDUCE` 之前。三个 DMA 保持
+严格链式依赖，分别填充两个 panel bank 和 profile 区；下一 Linear 的 state、共享 A8 codes、
+动态量化及首条 Matrix 仍留在原位置，必须等待前一输出与本次预取同时完成。相同转换覆盖层内
+Q→K→V→O→gate→up→down 以及相邻层 down→Q，共 **167 个 Linear 边界**。这既避免覆盖仍在
+使用的定点状态，也让较长的 FINAL/FP32/F2I 尾部成为权重读取窗口。
+
+完整 24 层 CModel 输出 token 保持 `99771`，DDR 显式读取保持 **259,844,800 B**，物理区间
+重读保持 **0 B**，命令数保持 80,797。总周期由执行顺序布局基线 36,385,997 降到
+**36,039,053（-346,944，-0.95%）**，DMA/计算重叠由 16,202,604 增至
+**16,600,783 cycle**；100 MHz 吞吐由 2.7483 提高到 **2.7748 token/s**。按完整 CModel
+周期和 64-bit 总线计算的显式载荷利用率为 **90.13%**，首次超过 90% 软件调度门槛。日志为
+`.work/logs/qwen25_cross_linear_prefetch_cmodel_20260913.log`，区间审计为
+`.work/logs/qwen25_cross_linear_prefetch_ddr_audit_20260913.json`。
+
+这个结果不能替代 SoC DDR timing 验收：CModel 的 DDR 延迟估算为 33,195,644 cycle，而真实
+SoC 还包含逐请求时序、命令 feeder 和窗口屏障。新的数值 SoC 包必须在相同 DDR 配置下与
+byte-count 修复、执行顺序布局两条基线并行比较；只有 RTL `ddr_read_bytes/program_cycles/8`
+达到 90%，且输出 token 与 `99771` 一致，才算完成整 token DDR 利用率目标。
+
+## 37. 跨 Linear 预取的 SoC DDR timing 实测
+
+跨 Linear 双 panel/profile 预取候选已在完整 RV64 SoC、DDR timing 打开的 Verilator 平台完成
+一个数值 token。程序共执行 80,797 条 NPU 命令，输出 token 为 `99771`，与 CModel golden
+一致；被测包 SHA-256 为
+`8c0c6a8536a80820418d7b846eaf8c928a8a2e403d1840a5465f42b683b18940`。有效 token 区间为
+**55,825,340 cycle**，100 MHz 下只有 **1.7913 token/s**，已经超过 2.1 token/s 所允许的
+47,619,048 cycle 上限 **8,206,292 cycle（17.23%）**。完整日志为
+`.work/logs/qwen25_cross_linear_soc_ddr_resume_20260914.log`，其 SHA-256 为
+`852646b02a169551ea63bc40f311eab6d8ef532e1f05261b3a01c51d9276b048`。
+
+本次 RTL 实测读取 270,937,232 B，与静态区间审计预测一致；weight/KV/程序/descriptor 均未
+发现物理区间重读。因此，低吞吐不能归因于重复搬运。关键利用率如下：
+
+| 指标 | 实测 | 目标/含义 |
+| --- | ---: | --- |
+| DDR payload beat / token cycle | **60.66%** | 目标 90%，未通过 |
+| 有效 DDR 带宽 | **485.33 MB/s** | 64-bit、100 MHz 理论 800 MB/s |
+| MIF active / NPU session | **65.88%** | 返回或协议正在活动 |
+| MIF inter-request idle / session | **33.84%** | 18,878,597 个无下一请求周期 |
+| Matrix PE active / available slot | **98.812%** | 目标 95%，通过 |
+| DMA/Matrix overlap / Matrix active | **90.86%** | 大部分 Matrix 已被 DMA 覆盖 |
+
+同一图的 CModel 为 36,039,053 cycle，而 SoC 多出 **19,786,287 cycle（54.90%）**；该差值
+与 18,878,597 个 MIF 请求间空闲高度接近。要达到 2.1 token/s，至少要回收 8,206,292 cycle，
+相当于消除现有请求间空洞的 **43.47%**。因此下一轮不再削减 PE 或继续压缩已无重读的权重
+载荷，而是优先处理命令 feeder、依赖头阻塞、LM-head segment 边界和 Matrix/Complex 尾部没有
+及时发起下一笔 DDR read 的问题。90% 整 token DDR 利用率仍是更严格门禁；达到该门禁时，
+270,937,232 B 的理论传输周期约为 37.63M cycle。
+
+## 38. Q/K 原位重量化流水消除 DDR 请求间计算空洞
+
+逐任务时间线确认，当前最大的一类非 DMA 空洞来自每层 Q/K 输出后的原位 INT16→INT16
+`REQUANTIZE`。这些命令不增加 DDR 字节，但旧地址路由把完全同址的安全操作判为重叠，迫使
+每层三条 256-element Q 分片和两条 128-element K 分片走标量控制器。在 packed 流只开放
+“相同基址、相同总字节数”的严格原位合同后，长分片由 4,041 降至 790 cycle，短分片由
+2,121 降至 406 cycle；24 层合计回收 **316,392 cycle**。
+
+完整 MQR4 token 的结果如下，DDR 传输量和 transaction 数均未改变：
+
+| 指标 | 修改前 | 原位 packed 流 | 变化 |
+| --- | ---: | ---: | ---: |
+| 总周期 | 37,044,999 | **36,728,607** | **-316,392（-0.854%）** |
+| 100 MHz token/s | 2.699420 | **2.722673** | +0.023253 |
+| Complex active | 1,586,061 | **1,269,669** | -316,392 |
+| DMA active / 墙钟 | 92.04% | **92.83%** | +0.79 percentage point |
+| DDR estimated cycles / 墙钟 | 89.61% | **90.38%** | +0.77 percentage point |
+| 有效 DDR payload / 墙钟 | 87.68% | **88.43%** | +0.75 percentage point |
+
+DDR read 保持 **259,843,904 B / 136,991 transactions**，输出镜像与修改前逐字节一致。虽然
+DDR timing 估算活跃比例已经超过 90%，整 token 的有效 payload 比例仍低于 90%；以相同字节量
+计算，还需从当前墙钟回收约 **639,176 cycle** 才能达到严格 payload 门槛。下一优先项是融合
+每层 19 组 SiLU+QMUL 和后续 Dynamic-A8，或让这些 Complex 尾部与下一笔 DDR 读取继续重叠。
+本节使用的 v20 token 只作为确定性性能载荷，其开放三轮语义已经判负。
+
+## 39. SwiGLU 显式事件链与 down 状态并行预取
+
+原静态图把每层 19 组 `ACT`/`MUL_RESCALE` 全部标为 `ordered`，使它们成为全局调度
+屏障。编译器现仅在识别出完整、连续且形状固定的 SwiGLU 序列时，将这 38 条命令改写为
+逐任务 Event 依赖链；同时把 down projection 的 64 B Dynamic-A8 状态搬运移到链首，令
+DMA 与 SwiGLU Complex 流水并行。最后一条 `MUL_RESCALE` 与状态 DMA 在 down
+`DYNAMIC_A8` 处双依赖汇合。转换采用 fail-closed 检查，任何 opcode、tile 数、相邻关系或
+原始依赖不匹配都会拒绝导出，普通 ordered 语义保持不变。
+
+远端完整编译器测试 **15/15** 通过。1 MiB L1、80,797-command 的 position-0 CModel
+输出 token 保持 `99771`，完整输出镜像 SHA-256 仍为
+`09619e6833a13ac2b4ed0a624eb8d2105c418e904fe9551bf83dd7c60b6a2b98`。总周期由
+36,728,607 降为 **36,728,583**，仅减少 **24 cycle（每层 1 cycle，0.000065%）**；DDR
+读取保持 259,843,904 B，严格 payload 利用率只由 88.43376% 增至 **88.43382%**。
+
+该实验验证了显式 Event 链可以解除 DMA/Complex 的全局屏障，且不改变数值；但 64 B 状态
+本身不是性能瓶颈，绝不能把这 24 cycle 解释为有效闭合性能缺口。后续要回收每层约 12.9k
+cycle 的 SwiGLU 空档，必须融合 `SiLU×up→Dynamic-A8` 的中间读写，或在该窗口预取更大的
+安全数据块。带 DDR timing 的 SoC 结果仍以正在运行的完整数值 token 为准。
+
+## 40. MQR4 部分和绕过普通 L1 scratch 回读
+
+MQR4 ACCUM 的 Direct child 原先先把 16 个 INT32 group partial 写成 8 个 compact-C beat，
+MQR4 再从普通 L1 端口读回。这些访问不增加 DDR payload，却占用 L1 仲裁和 Matrix 串行窗口；
+当编译器只能配置一个 scratch bank 时，下一 group 也必须等待读回完成。新的集成路径直接在
+Direct 完成边界捕获完整 16 列结果，并在同一时刻启动下一 group。L1 scratch 协议作为默认
+兼容路径保留，独立 Direct 的结果写回也未删除。
+
+两周期 L1 的 RTL 微基准中，K=256 两个 group 的 16-column ACCUM 从 463 降到 **431 cycle**，
+1-column tail 从 337 降到 **305 cycle**；即每 group 去除 8 次 read request/response，共回收
+16 cycle。v2/v3、dense shift、tail、Direct dtype 与 backpressure 数值回归通过。该阶段只消除
+片上重读，还没有减少 Direct 的 8 次 scratch 写，也没有改变 DDR 字节数；下一步必须用完整
+SoC DDR timing 重新测量请求间空洞和输出 token，禁止把本地微基准直接计入整 token 90% 门禁。
+
+## 41. MQR4 描述符续接消除固定外存读取
+
+完整 token 中 38,184 条 MQR4 tile 原先各自从 DDR 读取 256-byte descriptor。相邻 ACCUM
+或 FINAL tile 只有四个 L1 地址、tile base/columns 和派生 region 大小发生变化，因此字段 54
+`MQR4_CONTINUE` 只传递 weight/profile/wide/output 地址，其余字段由 frontend 从上一条已验证
+的 v2/v3 descriptor 推导。每个阶段首 tile 与 REDUCE 保持完整 descriptor，避免跨阶段继承
+错误状态。
+
+该变换把完整 MQR4 descriptor 数从 38,184 降到 **504**，每 token 固定少读
+**37,680×256 = 9,646,080 B**。CModel 的 DMA payload 统计不包含 frontend descriptor fetch，
+所以 `ddr_read_bytes=259,843,904` 指标保持不变；Matrix/frontend 计时和后续真实 SoC MIF 统计
+才会反映这部分收益。相同 runner 的 A/B 对照为：
+
+| 指标 | 完整描述符基线 | descriptor continuation | 变化 |
+| --- | ---: | ---: | ---: |
+| token 周期 | 36,728,607 | **36,441,725** | **-286,882（-0.781%）** |
+| 100 MHz token/s | 2.722673 | **2.744107** | +0.021434 |
+| MQR4 完整 descriptor | 38,184 | **504** | -37,680 |
+| 总 external descriptor | 38,280 | **600** | -37,680 |
+
+输出镜像逐字节一致，RTL/CModel/driver/compiler 定向回归均通过。真实 SoC 的 descriptor DDR
+字节下降、总周期与 payload 利用率仍需 DDR timing 回归确认；语义质量由独立量化门禁处理。
+
+## 42. 利用 SwiGLU 计算窗口预取 down projection 权重
+
+逐任务时间线显示，每层 `up_proj` 最后一组 Matrix 运算结束后，SwiGLU 和 down 输入动态 A8
+占用 Complex，而 DMA 在 down 首块权重到来前空闲约 34,860 cycle。由于此时 Attention 概率、
+Q/K/V 临时区已经死亡，编译器可在不扩大 1 MiB L1 的前提下，把原来的双缓冲扩展为 9 槽
+权重环。每槽恰好容纳一个 38 KiB down 面板：前两块保持原有预取，块 2～8 在 SwiGLU 期间连续
+读取；块 9 以后等待同槽的块 $i-9$ 完成后再回填。地址分配完全由编译器控制，没有新增硬件
+cache 参数或 DDR 搬运量。
+
+汇合点使用 ordered 状态快照，同时排空此前独立的 DMA 和 Complex 队列。它替代 7 条额外 event
+依赖，避免完整图超过 255 个公开事件。完整 24 层结果如下：
+
+| 指标 | v33 双缓冲 | v35 9 槽环 | 变化 |
+| --- | ---: | ---: | ---: |
+| 总周期 | 37,335,719 | **36,504,599** | **-831,120（-2.226%）** |
+| 100 MHz token/s | 2.678399 | **2.739381** | +0.060982 |
+| DMA/计算重叠 | 15,756,773 | **16,587,701** | +830,928 |
+| DDR payload | 264,064,064 B | **264,064,064 B** | 0 |
+| DDR payload/理论带宽 | 88.411% | **90.4215%** | +2.0105 pp |
+| 外部 DMA 区间重读 | 0 B | **0 B** | 0 |
+
+新旧输出镜像 SHA-256 同为
+`e6d57766d7868d2e856c07550b444d471afc2a61e237b7ba9be94b0f4d54d51c`。编译器与汇编器
+70 项回归、静态 prompt 4 项回归全部通过。CModel 日志为
+`.work/logs/qwen25_static_v35_down_prefetch_position0_20260914.log`，区间审计报告为
+`.work/logs/qwen25_static_v35_ddr_traffic_20260914.json`。该结果已满足 position-0 的
+2.7 token/s 和整 token DDR 90% 两项门禁；较长 position 仍需继续回收 LM Head segment 边界空档。
+
+## 43. LM Head Argmax 覆盖下一分段首面板预取
+
+词表被拆成 66 个 LM Head 分段，每个标准分段末尾有 10 条 Complex Argmax。旧调度必须等本段
+全部 Argmax 完成后才发起下一段首笔 weight/profile DMA；简单把 DMA 前移但让下一段 Matrix
+保持 ordered，又会阻止第二笔 weight DMA 与首个 Matrix 并行。最终实现使用显式事件汇合：本段
+最后一条 Argmax 生产事件，下一段首个 Matrix 同时依赖该事件和 profile DMA，第二笔 weight DMA
+仍可随 Matrix 继续流水。
+
+事件 ID 按下一分段的本地事件池分配，而不是为全部分段使用固定上限。下一分段的 rearm 范围恰好
+覆盖其稠密本地事件和边界汇合事件；首段不 rearm 尚未生产的初始 join generation，词表尾部短段
+也不会清理不存在的事件。该规则已由合成边界测试和完整 82,317-command 导出共同验证。
+
+| 指标 | v35 down 预取 | v37 LM Head 边界并行 | 变化 |
+| --- | ---: | ---: | ---: |
+| 总周期 | 36,504,599 | **36,462,804** | **-41,795（-0.1145%）** |
+| 100 MHz token/s | 2.739381 | **2.742521** | +0.003140 |
+| DMA/计算重叠 | 16,587,701 | **16,629,561** | +41,860 |
+| DDR payload | 264,064,064 B | **264,064,064 B** | 0 |
+| DDR payload/理论带宽 | 90.4215% | **90.5251%** | +0.1036 pp |
+| 外部 DMA 区间重读 | 0 B | **0 B** | 0 |
+
+输出镜像与 v35 逐字节相同，SHA-256 为
+`e6d57766d7868d2e856c07550b444d471afc2a61e237b7ba9be94b0f4d54d51c`。验证日志为
+`.work/logs/qwen25_static_v37_lmhead_event_join_position0_20260914.log`，流量审计为
+`.work/logs/qwen25_static_v37_ddr_traffic_20260914.json`。该优化只改变任务重叠，不增加 DDR
+字节、命令或数值近似。
+
+## 44. 普通 K=896 投影的 8 槽权重环
+
+Q/K/V/O/Gate/Up 的每个 W4 tile 都需要一个 7 KiB 面板。双缓冲只允许 DMA 比 Matrix 提前
+一个 tile，在 DDR 首拍延迟和 task FIFO 回填之间会反复失去请求连续性。最大 gate/up resident
+profile 占用 `0x53000..0x79000`，而 Attention 概率面板从 `0xA0000` 开始；编译器将中间空闲区
+分配为 6 个额外面板槽，与原 `0x16000`、`0x38000` 两槽组成 8 槽环。该分配按 tensor 生命周期
+生成，不改变 1 MiB L1 RTL 参数。
+
+初始 tile 2～7 在 `ACCUM 1` 后进入任务窗口；此后 DMA tile $t$ 等待
+`ACCUM(t-8)` 释放同一槽，并紧随 `ACCUM(t-6)` 进入命令流。这使 8-entry scheduler 中同时保留
+当前 Matrix、六个未来 DMA 和下一个 Matrix，防止大量 DMA task 把 Matrix 挤出窗口。完整结果为：
+
+| 指标 | v37 双缓冲 | v39 8 槽环 | 变化 |
+| --- | ---: | ---: | ---: |
+| 总周期 | 36,462,804 | **36,224,189** | **-238,615（-0.6544%）** |
+| 100 MHz token/s | 2.742521 | **2.760586** | +0.018065 |
+| DMA/计算重叠 | 16,629,561 | **16,869,328** | +239,767 |
+| DDR payload | 264,064,064 B | **264,064,064 B** | 0 |
+| 输出 token | 50937 | **50937** | 相同 |
+
+24 个层检查点和最终输出镜像逐字节相同，SHA-256 为
+`e6d57766d7868d2e856c07550b444d471afc2a61e237b7ba9be94b0f4d54d51c`；19 项编译器回归通过。
+CModel 日志为 `.work/logs/qwen25_cmodel_v39_weight_ring_position0_20260914.log`。本表的重叠收益
+属于理想 CModel 调度结果；带 DDR timing 的 SoC 仍需验证实际 MIF 请求空档是否同步下降。
+
+## 45. 普通投影相邻权重面板批量 DMA（v27 候选）
+
+在 8 槽权重环的基础上，普通 K=896 投影的相邻两个 7 KiB W4 panel 在 DDR 中是连续的，
+编译器将其合并为一次 14 KiB `COPY_1D`，并在两个 L1 batch 槽之间交替使用。每个 batch
+仍由两个互不重叠的 Matrix tile 消费；后续 batch 只等待上一轮复用同一槽的最后一个
+`ACCUM`，没有改变 RTL 的缓存容量或增加硬件参数。该方法同时减少 DMA task 和 event
+依赖数量，保留下一批 panel 的预取窗口。
+
+独立 v27 图生成结果：
+
+| 指标 | v26/v43 单 panel | v27 两 panel batch | 变化 |
+| --- | ---: | ---: | ---: |
+| 命令数 | 81,405 | **73,437** | **-7,968（-9.79%）** |
+| CModel 总周期 | 36,833,039（v26）/36,520,378（v43） | **36,520,378** | 与 v43 相同 |
+| CModel 输出 token | 21,467（v26）/50,937（v43） | **50,937** | 与 v43 相同 |
+| DDR 读 payload | 同一权重镜像 | 同一权重镜像 | 0 |
+
+v27 完整 24 层 CModel 命令图通过，日志为
+`.work/logs/qwen25_static_batch2_v27_cmodel.log`；输出镜像与 v43 基线一致。CModel 周期
+未下降，说明在无 DDR timing 的模型中合并 task 主要减少前端事件而不是带宽周期；SoC DDR
+timing 任务已在后台运行，待最终 `FULL_PASS` 后补充 MIF request gap 和 token 周期对比。
+在 SoC 结果确认前，该候选不替换已验证的 v26 包。
+
+## 46. MIF DMA lookahead 窗口实验：8-burst 未改善 DDR 空洞
+
+为确认 SoC 的 `mif_inter_request_idle` 是否由仲裁器在 client1 等待时只允许两个
+DMA burst 引起，进行了独立 RTL 编译实验。实验通过编译开关把
+`DMA_WINDOW_WHILE_CLIENT1_WAITS` 临时扩大到 8，未改变 AXI 协议、读环深度或响应顺序；默认
+实现和正在运行的 v27 基线均保持两 burst。
+
+两个版本都使用相同的 v27 两 panel batch 图、DDR timing 模型和 `-O3` Verilator。默认版本在
+10,000,000 周期的计数为 MIF active `6,473,543`、request idle `3,474,926`；8-burst 版本在
+5,000,000 周期的计数为 MIF active `3,236,277`、request idle `1,720,510`。归一化后 MIF
+busy 分别为 **64.7354%** 和 **64.7255%**，PE slot 利用率分别约为 **96.8%** 和
+**96.78%**，差异在仿真窗口噪声内。两版 `mif_ar_stall` 都为 0，`first_r_wait` 和
+`r_gap` 按周期线性缩放，说明当前空洞不是两-burst公平窗口造成的。
+
+8-burst 版本的 arbiter 定向测试通过，但 SoC 短窗口没有带来周期或 DDR 利用率收益，因此
+没有合入该开关，也没有改变默认仲裁策略。下一步应针对 DDR bank/行切换、MIF 两项响应队列和
+DMA 请求粒度做 trace 级优化；仅继续放大 arbiter lookahead 不会把当前约 65% 的 MIF busy 推到
+90%。实验日志为 `.work/logs/qwen25_soc_batch2_la8_10m_20260914.log`。

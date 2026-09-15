@@ -5,7 +5,7 @@ module npu_single_core_top #(
     parameter int unsigned AXI_S_ADDR_W = 24,
     parameter int unsigned AXI_M_ID_W   = 8,
     parameter int unsigned AXI_M_ADDR_W = 40,
-    parameter int unsigned L1_BYTES     = 1536 * 1024,
+    parameter int unsigned L1_BYTES     = 1024 * 1024,
     parameter int unsigned L1_BANKS     = 16,
     parameter int unsigned TASK_SLOTS   = 8,
     parameter int unsigned EVENT_COUNT  = 255,
@@ -16,17 +16,14 @@ module npu_single_core_top #(
     input  logic                       noc_clk_i,
     input  logic                       reset_n,
 
-    // RX master output of the Vivado Ethernet subsystem.  DMA_STREAM_RX
-    // consumes this endpoint and writes it through the existing MIF master.
+    // AXI-Stream Ethernet RX ingress and sideband DMA command.  The board
+    // wrapper decodes the packet header; this endpoint writes the payload to
+    // the configured external-memory address through the DMA MIF master.
     input  logic [63:0]                s_axis_eth_rx_tdata_i,
     input  logic [7:0]                 s_axis_eth_rx_tkeep_i,
     input  logic                       s_axis_eth_rx_tlast_i,
     input  logic                       s_axis_eth_rx_tvalid_i,
     output logic                       s_axis_eth_rx_tready_o,
-
-    // Framed Ethernet RX command sideband.  The integration wrapper decodes
-    // the UDP payload header; the DMA engine then reuses its normal AXIS RX
-    // write path without consuming a scheduler task slot.
     input  logic                       external_axis_dma_start_i,
     input  logic [47:0]                external_axis_dma_dst_addr_i,
     input  logic [20:0]                external_axis_dma_byte_count_i,
@@ -196,6 +193,13 @@ module npu_single_core_top #(
     logic cfe_ts_cmd_valid;
     logic cfe_ts_cmd_ready;
     logic [127:0] cfe_ts_cmd;
+    logic loaded_cmd_valid;
+    logic loaded_cmd_ready;
+    logic [127:0] loaded_cmd;
+    logic loaded_desc_present;
+    logic loaded_desc_valid;
+    logic [2047:0] loaded_desc_flat;
+    logic descriptor_loader_idle;
     logic lookup_valid;
     logic lookup_ready;
     logic [9:0] lookup_id;
@@ -356,6 +360,8 @@ module npu_single_core_top #(
     logic program_clear_pulse;
     logic [47:0] program_addr;
     logic [31:0] program_command_count;
+    logic [31:0] program_position;
+    logic [31:0] program_valid_tokens;
     logic program_busy;
     logic program_done;
     logic program_error;
@@ -384,6 +390,30 @@ module npu_single_core_top #(
     logic program_mem_rsp_ready;
     logic [63:0] program_mem_rsp_rdata;
     logic [2:0] program_mem_rsp_status;
+
+    logic descriptor_mem_req_valid;
+    logic descriptor_mem_req_ready;
+    logic descriptor_mem_req_write;
+    logic [47:0] descriptor_mem_req_addr;
+    logic [63:0] descriptor_mem_req_wdata;
+    logic [7:0] descriptor_mem_req_wstrb;
+    logic [7:0] descriptor_mem_req_burst_len;
+    logic descriptor_mem_rsp_valid;
+    logic descriptor_mem_rsp_ready;
+    logic [63:0] descriptor_mem_rsp_rdata;
+    logic [2:0] descriptor_mem_rsp_status;
+
+    logic control_mif_req_valid;
+    logic control_mif_req_ready;
+    logic control_mif_req_write;
+    logic [47:0] control_mif_req_addr;
+    logic [63:0] control_mif_req_wdata;
+    logic [7:0] control_mif_req_wstrb;
+    logic [7:0] control_mif_req_burst_len;
+    logic control_mif_rsp_valid;
+    logic control_mif_rsp_ready;
+    logic [63:0] control_mif_rsp_rdata;
+    logic [2:0] control_mif_rsp_status;
 
     logic mif_req_valid;
     logic mif_req_ready;
@@ -482,7 +512,7 @@ module npu_single_core_top #(
                                 !internal_soft_reset_pulse;
 
     assign module_idle = {
-        (mif_idle && !program_busy),
+        (mif_idle && !program_busy && descriptor_loader_idle),
         l1_idle,
         engine_quiescent,
         scheduler_idle,
@@ -778,6 +808,33 @@ module npu_single_core_top #(
         .cmd_accepted_o(cmd_accepted)
     );
 
+    npu_external_desc_loader u_external_desc_loader (
+        .clk_i(core_clk_i),
+        .reset_n(functional_reset_n),
+        .abort_i(|eng_abort),
+        .cmd_valid_i(cfe_ts_cmd_valid),
+        .cmd_ready_o(cfe_ts_cmd_ready),
+        .cmd_i(cfe_ts_cmd),
+        .cmd_valid_o(loaded_cmd_valid),
+        .cmd_ready_i(loaded_cmd_ready),
+        .cmd_o(loaded_cmd),
+        .desc_present_o(loaded_desc_present),
+        .desc_valid_o(loaded_desc_valid),
+        .desc_flat_o(loaded_desc_flat),
+        .mif_req_valid_o(descriptor_mem_req_valid),
+        .mif_req_ready_i(descriptor_mem_req_ready),
+        .mif_req_write_o(descriptor_mem_req_write),
+        .mif_req_addr_o(descriptor_mem_req_addr),
+        .mif_req_wdata_o(descriptor_mem_req_wdata),
+        .mif_req_wstrb_o(descriptor_mem_req_wstrb),
+        .mif_req_burst_len_o(descriptor_mem_req_burst_len),
+        .mif_rsp_valid_i(descriptor_mem_rsp_valid),
+        .mif_rsp_ready_o(descriptor_mem_rsp_ready),
+        .mif_rsp_rdata_i(descriptor_mem_rsp_rdata),
+        .mif_rsp_status_i(descriptor_mem_rsp_status),
+        .idle_o(descriptor_loader_idle)
+    );
+
     npu_task_scheduler #(
         .TASK_SLOTS(TASK_SLOTS),
         .EVENT_COUNT(EVENT_COUNT)
@@ -788,9 +845,12 @@ module npu_single_core_top #(
         .quiesce_i(ts_quiesce),
         .abort_i(|eng_abort),
         .event_clear_i(program_clear_pulse),
-        .cfe_cmd_valid_i(cfe_ts_cmd_valid),
-        .cfe_cmd_ready_o(cfe_ts_cmd_ready),
-        .cfe_cmd_i(cfe_ts_cmd),
+        .cfe_cmd_valid_i(loaded_cmd_valid),
+        .cfe_cmd_ready_o(loaded_cmd_ready),
+        .cfe_cmd_i(loaded_cmd),
+        .cfe_desc_present_i(loaded_desc_present),
+        .cfe_desc_valid_i(loaded_desc_valid),
+        .cfe_desc_flat_i(loaded_desc_flat),
         .input_base_i(input_base),
         .weight_base_i(weight_base),
         .work_base_i(work_base),
@@ -922,6 +982,8 @@ module npu_single_core_top #(
         .clear_i(program_clear_pulse),
         .program_addr_i(program_addr),
         .command_count_i(program_command_count),
+        .runtime_position_i(program_position),
+        .runtime_valid_tokens_i(program_valid_tokens),
         .busy_o(program_busy),
         .done_o(program_done),
         .error_o(program_error),
@@ -1004,6 +1066,8 @@ module npu_single_core_top #(
         .program_clear_pulse_o(program_clear_pulse),
         .program_addr_o(program_addr),
         .program_command_count_o(program_command_count),
+        .program_position_o(program_position),
+        .program_valid_tokens_o(program_valid_tokens),
         .task_terminal_valid_i(completion_valid),
         .task_terminal_ready_o(lsc_completion_ready),
         .task_command_id_i(completion_command_id),
@@ -1322,7 +1386,7 @@ module npu_single_core_top #(
         .l1_idle_o(l1_idle)
     );
 
-    npu_mif_arbiter u_mif_arbiter (
+    npu_mif_arbiter u_control_mif_arbiter (
         .clk_i(core_clk_i),
         .reset_n(functional_reset_n),
         .client0_req_valid_i(dma_mem_req_valid),
@@ -1347,6 +1411,47 @@ module npu_single_core_top #(
         .client1_rsp_ready_i(program_mem_rsp_ready),
         .client1_rsp_rdata_o(program_mem_rsp_rdata),
         .client1_rsp_status_o(program_mem_rsp_status),
+        .mif_req_valid_o(control_mif_req_valid),
+        .mif_req_ready_i(control_mif_req_ready),
+        .mif_req_write_o(control_mif_req_write),
+        .mif_req_addr_o(control_mif_req_addr),
+        .mif_req_wdata_o(control_mif_req_wdata),
+        .mif_req_wstrb_o(control_mif_req_wstrb),
+        .mif_req_burst_len_o(control_mif_req_burst_len),
+        .mif_rsp_valid_i(control_mif_rsp_valid),
+        .mif_rsp_ready_o(control_mif_rsp_ready),
+        .mif_rsp_rdata_i(control_mif_rsp_rdata),
+        .mif_rsp_status_i(control_mif_rsp_status)
+    );
+
+    /* Descriptor reads are independent of data DMA and static-program
+     * prefetch.  A second two-client arbiter adds the loader without
+     * changing ownership rules inside either existing requester. */
+    npu_mif_arbiter u_descriptor_mif_arbiter (
+        .clk_i(core_clk_i),
+        .reset_n(functional_reset_n),
+        .client0_req_valid_i(control_mif_req_valid),
+        .client0_req_ready_o(control_mif_req_ready),
+        .client0_req_write_i(control_mif_req_write),
+        .client0_req_addr_i(control_mif_req_addr),
+        .client0_req_wdata_i(control_mif_req_wdata),
+        .client0_req_wstrb_i(control_mif_req_wstrb),
+        .client0_req_burst_len_i(control_mif_req_burst_len),
+        .client0_rsp_valid_o(control_mif_rsp_valid),
+        .client0_rsp_ready_i(control_mif_rsp_ready),
+        .client0_rsp_rdata_o(control_mif_rsp_rdata),
+        .client0_rsp_status_o(control_mif_rsp_status),
+        .client1_req_valid_i(descriptor_mem_req_valid),
+        .client1_req_ready_o(descriptor_mem_req_ready),
+        .client1_req_write_i(descriptor_mem_req_write),
+        .client1_req_addr_i(descriptor_mem_req_addr),
+        .client1_req_wdata_i(descriptor_mem_req_wdata),
+        .client1_req_wstrb_i(descriptor_mem_req_wstrb),
+        .client1_req_burst_len_i(descriptor_mem_req_burst_len),
+        .client1_rsp_valid_o(descriptor_mem_rsp_valid),
+        .client1_rsp_ready_i(descriptor_mem_rsp_ready),
+        .client1_rsp_rdata_o(descriptor_mem_rsp_rdata),
+        .client1_rsp_status_o(descriptor_mem_rsp_status),
         .mif_req_valid_o(mif_req_valid),
         .mif_req_ready_i(mif_req_ready),
         .mif_req_write_o(mif_req_write),
@@ -1360,10 +1465,12 @@ module npu_single_core_top #(
         .mif_rsp_status_i(mif_rsp_status)
     );
 
-    // Register the arbiter's complete request descriptor before AXI address
-    // validation and issue.  The MIF arbiter retains ownership until the
-    // response returns, so this queue changes neither response routing nor
-    // steady-state transfer rate while cutting the program/DMA address cone.
+    // The MIF arbiter tree selects data, program, and descriptor requests.
+    // Register the selected request before address validation
+    // and AXI issue, rather than extending that mux and its ready path into
+    // the MIF master's address registers.  Two slots allow replacement when
+    // an issue and an acceptance coincide; CUT_READY keeps the master-ready
+    // cone out of the program and DMA request generators.
     assign mif_req_payload = {
         mif_req_write, mif_req_addr, mif_req_wdata, mif_req_wstrb,
         mif_req_burst_len

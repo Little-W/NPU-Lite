@@ -16,6 +16,8 @@ module npu_dma_datapath (
   input  logic          burst_error_beat_i,
   input  logic          burst_drain_i,
   input  logic          stream_complete_i,
+  input  logic [npu_engine_pkg::NPU_DMA_FAST_BEAT_COUNT_W:0]
+                       stream_completed_beats_i,
   input  logic          advance_i,
   input  logic          gather_index_capture_i,
   input  logic [63:0]   gather_index_data_i,
@@ -37,6 +39,9 @@ module npu_dma_datapath (
                          fast_beats_remaining_o,
   output logic          fast_row_has_more_o,
   output logic          fast_burst_row_has_more_o,
+  output logic [npu_engine_pkg::NPU_DMA_FAST_BEAT_COUNT_W-1:0]
+                       fast_prefetch_beats_o,
+  output logic          fast_after_prefetch_row_has_more_o,
   output logic          shape_last_bit_o,
   output logic          shape_more_dims_o,
   output logic          shape_zero_o,
@@ -199,6 +204,13 @@ module npu_dma_datapath (
   logic [NPU_DMA_FAST_BEAT_COUNT_W-1:0] fast_page_limit;
   logic [NPU_DMA_FAST_BEAT_COUNT_W-1:0] fast_selected_limit;
   logic [31:0] fast_burst_elements;
+  logic [31:0] fast_prefetch_elements;
+  logic [31:0] fast_prefetch_row_beats;
+  logic [45:0] fast_prefetch_src_region_beats_left;
+  logic [45:0] fast_prefetch_dst_region_beats_left;
+  logic [9:0] fast_prefetch_page_beats_left;
+  logic [NPU_DMA_FAST_BEAT_COUNT_W-1:0] fast_prefetch_limit;
+  logic [31:0] stream_completed_elements;
   logic [95:0] shape_mul_sum;
   logic [48:0] gather_mul_sum;
   logic [20:0] gather_index_addr_wide;
@@ -239,6 +251,10 @@ module npu_dma_datapath (
          : (fast_remaining_elements >> 1));
   wire [9:0] fast_page_beats_left =
     10'((13'd4096 - {1'b0, current_src_addr_q[11:0]}) >> 3);
+  wire [11:0] fast_prefetch_src_page_offset = current_src_addr_q[11:0] +
+    {fast_beats_remaining_q, 3'b000};
+  wire [9:0] fast_prefetch_page_beats_left_wire =
+    10'((13'd4096 - {1'b0, fast_prefetch_src_page_offset}) >> 3);
   wire source_addr_fits_space =
     src_space == 0 ? (current_src_addr_q[48:21] == 0)
                    : (current_src_addr_q[48] == 0);
@@ -332,6 +348,15 @@ module npu_dma_datapath (
 
     case (transfer_src_dtype)
       NPU_DTYPE_INT8:
+        stream_completed_elements = {22'd0, stream_completed_beats_i} << 3;
+      NPU_DTYPE_INT16:
+        stream_completed_elements = {22'd0, stream_completed_beats_i} << 2;
+      default:
+        stream_completed_elements = {22'd0, stream_completed_beats_i} << 1;
+    endcase
+
+    case (transfer_src_dtype)
+      NPU_DTYPE_INT8:
         fast_burst_elements = {23'd0, fast_beats_remaining_q} << 3;
       NPU_DTYPE_INT16:
         fast_burst_elements = {23'd0, fast_beats_remaining_q} << 2;
@@ -362,6 +387,51 @@ module npu_dma_datapath (
     end else begin
       fast_page_limit = 9'd1;
     end
+
+    /* Calculate the next contiguous legal burst from the post-first cursor. */
+    if (fast_remaining_elements > fast_burst_elements) begin
+      case (transfer_src_dtype)
+        NPU_DTYPE_INT8:
+          fast_prefetch_row_beats =
+            (fast_remaining_elements - fast_burst_elements) >> 3;
+        NPU_DTYPE_INT16:
+          fast_prefetch_row_beats =
+            (fast_remaining_elements - fast_burst_elements) >> 2;
+        default:
+          fast_prefetch_row_beats =
+            (fast_remaining_elements - fast_burst_elements) >> 1;
+      endcase
+    end else begin
+      fast_prefetch_row_beats = 32'd0;
+    end
+    fast_prefetch_src_region_beats_left =
+      fast_src_region_beats_left > {37'd0, fast_beats_remaining_q}
+        ? fast_src_region_beats_left - {37'd0, fast_beats_remaining_q}
+        : 46'd0;
+    fast_prefetch_dst_region_beats_left =
+      fast_dst_region_beats_left > {37'd0, fast_beats_remaining_q}
+        ? fast_dst_region_beats_left - {37'd0, fast_beats_remaining_q}
+        : 46'd0;
+    fast_prefetch_page_beats_left = fast_prefetch_page_beats_left_wire;
+    fast_prefetch_limit = fast_requested_beats;
+    if (fast_prefetch_row_beats < {23'd0, fast_prefetch_limit})
+      fast_prefetch_limit = {1'b0, fast_prefetch_row_beats[7:0]};
+    if (fast_prefetch_src_region_beats_left < {37'd0, fast_prefetch_limit})
+      fast_prefetch_limit = {1'b0, fast_prefetch_src_region_beats_left[7:0]};
+    if (fast_prefetch_dst_region_beats_left < {37'd0, fast_prefetch_limit})
+      fast_prefetch_limit = {1'b0, fast_prefetch_dst_region_beats_left[7:0]};
+    if (src_space == 1 && dst_space == 0 &&
+        fast_prefetch_page_beats_left < {1'b0, fast_prefetch_limit})
+      fast_prefetch_limit = {1'b0, fast_prefetch_page_beats_left[7:0]};
+
+    case (transfer_src_dtype)
+      NPU_DTYPE_INT8:
+        fast_prefetch_elements = {23'd0, fast_prefetch_limit} << 3;
+      NPU_DTYPE_INT16:
+        fast_prefetch_elements = {23'd0, fast_prefetch_limit} << 2;
+      default:
+        fast_prefetch_elements = {23'd0, fast_prefetch_limit} << 1;
+    endcase
 
     fast_selected_limit = fast_burst_limit_q;
     if (fast_row_limit_q < fast_selected_limit)
@@ -481,6 +551,12 @@ module npu_dma_datapath (
     inner_index_q + {24'd0, fast_elements} < shape_for_inner_dim;
   assign fast_burst_row_has_more_o =
     inner_index_q + fast_burst_elements < shape_for_inner_dim;
+  assign fast_prefetch_beats_o =
+    (fast_beat_q && src_space == 1 && dst_space == 0 &&
+     fast_burst_row_has_more_o) ? fast_prefetch_limit : 9'd0;
+  assign fast_after_prefetch_row_has_more_o =
+    inner_index_q + fast_burst_elements + fast_prefetch_elements <
+      shape_for_inner_dim;
   assign shape_last_bit_o = shape_mul_bit_q == 6'd31;
   assign shape_more_dims_o = {5'd0, shape_dim_q} + 8'd1 < rank;
   assign shape_zero_o = shape_zero_q || shape_for_shape_dim == 0;
@@ -707,12 +783,12 @@ module npu_dma_datapath (
 
         ST_STREAM_WAIT: begin
           if (stream_complete_i) begin
-            progress_q <= progress_q + {52'd0, fast_beats_remaining_q, 3'd0};
-            inner_index_q <= inner_index_q + fast_burst_elements;
+            progress_q <= progress_q + {51'd0, stream_completed_beats_i, 3'd0};
+            inner_index_q <= inner_index_q + stream_completed_elements;
             current_src_addr_q <= current_src_addr_q +
-              {36'd0, fast_beats_remaining_q, 3'd0};
+              {35'd0, stream_completed_beats_i, 3'd0};
             current_dst_addr_q <= current_dst_addr_q +
-              {36'd0, fast_beats_remaining_q, 3'd0};
+              {35'd0, stream_completed_beats_i, 3'd0};
             fast_beats_remaining_q <= 9'd0;
           end
         end

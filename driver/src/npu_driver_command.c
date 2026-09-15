@@ -2,6 +2,22 @@
 
 #include <string.h>
 
+static void npu_drv_store_u32(uint8_t *destination, uint32_t value)
+{
+    uint32_t byte;
+    for (byte = 0u; byte < 4u; ++byte) {
+        destination[byte] = (uint8_t)(value >> (byte * 8u));
+    }
+}
+
+static void npu_drv_store_u64(uint8_t *destination, uint64_t value)
+{
+    uint32_t byte;
+    for (byte = 0u; byte < 8u; ++byte) {
+        destination[byte] = (uint8_t)(value >> (byte * 8u));
+    }
+}
+
 int npu_drv_event_encode(npu_drv_event_t event, uint8_t *encoded)
 {
     if (encoded == (uint8_t *)0 ||
@@ -152,33 +168,6 @@ int npu_drv_dma_scatter_nd_payload_encode(
     return npu_drv_dma_gather_nd_payload_encode(
         destination_aref, index_ref, source_ref,
         block_count, block_bytes, payload);
-}
-
-int npu_drv_dma_stream_rx_payload_encode(
-    uint32_t destination_aref,
-    uint32_t byte_count,
-    npu_drv_payload80_t *payload)
-{
-    uint8_t destination_base =
-        (uint8_t)((destination_aref >> 24u) & UINT32_C(0x7));
-    int result;
-
-    if (payload == (npu_drv_payload80_t *)0 ||
-        (destination_aref & UINT32_C(0xf0000000)) != 0u ||
-        (destination_aref & UINT32_C(0x08000000)) == 0u ||
-        destination_base >= 6u ||
-        (destination_aref & UINT32_C(0x7)) != 0u ||
-        byte_count == 0u || byte_count > UINT32_C(0x000fffff)) {
-        return NPU_DRV_EINVAL;
-    }
-    payload->lo = 0u;
-    payload->hi = 0u;
-    result = npu_drv_payload_field_set(payload, 52u, 28u,
-                                       destination_aref);
-    if (result != NPU_DRV_OK) {
-        return result;
-    }
-    return npu_drv_payload_field_set(payload, 32u, 20u, byte_count);
 }
 
 int npu_drv_vector_add_payload_encode(
@@ -350,12 +339,16 @@ int npu_drv_complex_qactivation_payload_encode(
     if (payload == (npu_drv_payload80_t *)0 ||
         rows == 0u || rows > 32u ||
         length == 0u || length > 256u ||
-        function > NPU_DRV_ACT_SILU ||
+        (function > NPU_DRV_ACT_SILU &&
+         function != NPU_DRV_ACT_SILU_STREAM) ||
         (params_ref & 3u) != 0u) {
         return NPU_DRV_EINVAL;
     }
     metadata = ((uint32_t)params_ref << 3u) |
-               ((uint32_t)function << 1u) | 1u;
+               ((uint32_t)(function == NPU_DRV_ACT_SILU_STREAM
+                               ? NPU_DRV_ACT_SILU
+                               : function) << 1u) |
+               (function == NPU_DRV_ACT_SILU_STREAM ? 8u : 0u) | 1u;
     memset(payload, 0, sizeof(*payload));
     if (npu_drv_payload_field_set(payload, 64u, 16u, source_ref) !=
             NPU_DRV_OK ||
@@ -1123,7 +1116,8 @@ int npu_drv_cmd128_encode(const npu_drv_cmd_fields_t *fields,
     if (fields == (const npu_drv_cmd_fields_t *)0 ||
         command == (npu_drv_cmd128_t *)0 ||
         fields->command_id > NPU_DRV_MAX_COMMAND_ID ||
-        fields->opcode > NPU_DRV_OPCODE_DMA_STREAM_RX ||
+        (fields->opcode > NPU_DRV_OPCODE_CONTROL_EVENT_REARM_RANGE &&
+         fields->opcode != NPU_DRV_OPCODE_MATRIX_MQR4_CONTINUE) ||
         !npu_drv_dtype_is_active(fields->dtype) ||
         fields->timeout_class > 3u ||
         (fields->header_flags & (uint8_t)~NPU_DRV_HEADER_FLAGS_MASK) != 0u ||
@@ -1176,7 +1170,8 @@ int npu_drv_cmd128_decode(const npu_drv_cmd128_t *command,
     fields->opcode =
         (npu_drv_opcode_t)(
             (command->hi >> 58u) & UINT64_C(0x3f));
-    if (fields->opcode > NPU_DRV_OPCODE_DMA_STREAM_RX ||
+    if ((fields->opcode > NPU_DRV_OPCODE_CONTROL_EVENT_REARM_RANGE &&
+         fields->opcode != NPU_DRV_OPCODE_MATRIX_MQR4_CONTINUE) ||
         !npu_drv_dtype_is_active(fields->dtype) ||
         npu_drv_event_decode(wait0, &fields->wait_event[0]) != NPU_DRV_OK ||
         npu_drv_event_decode(wait1, &fields->wait_event[1]) != NPU_DRV_OK ||
@@ -1185,6 +1180,374 @@ int npu_drv_cmd128_decode(const npu_drv_cmd128_t *command,
          (signal == wait0 || signal == wait1))) {
         memset(fields, 0, sizeof(*fields));
         return NPU_DRV_EINVAL;
+    }
+    return NPU_DRV_OK;
+}
+
+static int npu_drv_mqr4_l1_range(uint64_t address, uint64_t bytes);
+
+int npu_drv_external_desc_payload_encode(
+    uint64_t descriptor_gaddr, npu_drv_payload80_t *payload)
+{
+    if (payload == (npu_drv_payload80_t *)0 ||
+        descriptor_gaddr >=
+            (UINT64_C(1) << NPU_DRV_EXTERNAL_DESC_ADDR_BITS) ||
+        (descriptor_gaddr & 63u) != 0u) {
+        return NPU_DRV_EINVAL;
+    }
+    payload->lo = descriptor_gaddr;
+    payload->hi = 0u;
+    return NPU_DRV_OK;
+}
+
+int npu_drv_mqr4_command_payload_encode(
+    uint64_t descriptor_gaddr, npu_drv_payload80_t *payload)
+{
+    return npu_drv_external_desc_payload_encode(descriptor_gaddr, payload);
+}
+
+int npu_drv_mqr4_continue_payload_encode(
+    uint32_t weights_l1_addr,
+    uint32_t profile_l1_addr,
+    uint32_t wide_l1_addr,
+    uint32_t output_l1_addr,
+    npu_drv_payload80_t *payload)
+{
+    if (payload == (npu_drv_payload80_t *)0 ||
+        weights_l1_addr == 0u || weights_l1_addr >= (1u << 20u) ||
+        profile_l1_addr == 0u || profile_l1_addr >= (1u << 20u) ||
+        wide_l1_addr == 0u || wide_l1_addr >= (1u << 20u) ||
+        output_l1_addr == 0u || output_l1_addr >= (1u << 20u)) {
+        return NPU_DRV_EINVAL;
+    }
+    memset(payload, 0, sizeof(*payload));
+    if (npu_drv_payload_field_set(
+            payload, 0u, 20u, weights_l1_addr) != NPU_DRV_OK ||
+        npu_drv_payload_field_set(
+            payload, 20u, 20u, profile_l1_addr) != NPU_DRV_OK ||
+        npu_drv_payload_field_set(
+            payload, 40u, 20u, wide_l1_addr) != NPU_DRV_OK ||
+        npu_drv_payload_field_set(
+            payload, 60u, 20u, output_l1_addr) != NPU_DRV_OK) {
+        memset(payload, 0, sizeof(*payload));
+        return NPU_DRV_EINVAL;
+    }
+    return NPU_DRV_OK;
+}
+
+int npu_drv_dynamic_a8_descriptor_encode(
+    const npu_drv_dynamic_a8_desc_fields_t *fields,
+    npu_drv_dynamic_a8_descriptor_t *descriptor)
+{
+    uint32_t source_stride;
+    uint32_t destination_stride;
+
+    if (fields == (const npu_drv_dynamic_a8_desc_fields_t *)0 ||
+        descriptor == (npu_drv_dynamic_a8_descriptor_t *)0 ||
+        fields->length == 0u || fields->length > 4864u ||
+        fields->source_addr == 0u || fields->state_addr == 0u ||
+        fields->destination_addr == 0u ||
+        (fields->source_dtype != NPU_DRV_DTYPE_INT32 &&
+         fields->source_dtype != NPU_DRV_DTYPE_INT8) ||
+        (fields->state_addr & 63u) != 0u ||
+        !npu_drv_mqr4_l1_range(
+            fields->source_addr,
+            (uint64_t)fields->length *
+                (fields->source_dtype == NPU_DRV_DTYPE_INT8 ? 1u : 4u)) ||
+        !npu_drv_mqr4_l1_range(fields->state_addr,
+                               NPU_DRV_MQR4_STATE_BYTES) ||
+        !npu_drv_mqr4_l1_range(fields->destination_addr,
+                               fields->length)) {
+        return NPU_DRV_EINVAL;
+    }
+    memset(descriptor->bytes, 0, sizeof(descriptor->bytes));
+    descriptor->bytes[0x00u] = 1u;
+    descriptor->bytes[0x01u] = 4u;
+    descriptor->bytes[0x02u] = 0u;
+    descriptor->bytes[0x03u] = 1u;
+    npu_drv_store_u64(&descriptor->bytes[0x08u], fields->source_addr);
+    npu_drv_store_u64(&descriptor->bytes[0x10u], fields->state_addr);
+    npu_drv_store_u64(&descriptor->bytes[0x20u], fields->destination_addr);
+    npu_drv_store_u32(
+        &descriptor->bytes[0x38u],
+        UINT32_C(0x00011044) | (uint32_t)fields->source_dtype);
+    npu_drv_store_u32(&descriptor->bytes[0x3cu], fields->user_tag);
+    npu_drv_store_u32(&descriptor->bytes[0x40u], 1u);
+    npu_drv_store_u32(&descriptor->bytes[0x44u], fields->length);
+    npu_drv_store_u32(&descriptor->bytes[0x48u], fields->length);
+    npu_drv_store_u32(&descriptor->bytes[0x4cu], 24u);
+    source_stride = fields->source_dtype == NPU_DRV_DTYPE_INT8
+                        ? ((fields->length + 7u) / 8u) * 8u
+                        : ((fields->length + 1u) / 2u) * 8u;
+    destination_stride = ((fields->length + 7u) / 8u) * 8u;
+    npu_drv_store_u32(&descriptor->bytes[0x50u], source_stride);
+    npu_drv_store_u32(&descriptor->bytes[0x54u], 64u);
+    npu_drv_store_u32(&descriptor->bytes[0x5cu], destination_stride);
+    return NPU_DRV_OK;
+}
+
+int npu_drv_rms_a8_descriptor_encode(
+    const npu_drv_rms_a8_desc_fields_t *fields,
+    npu_drv_rms_a8_descriptor_t *descriptor)
+{
+    uint32_t source_stride;
+    uint32_t destination_stride;
+
+    if (fields == (const npu_drv_rms_a8_desc_fields_t *)0 ||
+        descriptor == (npu_drv_rms_a8_descriptor_t *)0 ||
+        fields->length == 0u || fields->length > 4864u ||
+        fields->source_addr == 0u || fields->gamma_addr == 0u ||
+        fields->state_addr == 0u || fields->destination_addr == 0u ||
+        fields->quant_params_addr == 0u ||
+        (fields->state_addr & 63u) != 0u ||
+        (fields->quant_params_addr & 63u) != 0u ||
+        !npu_drv_mqr4_l1_range(fields->source_addr,
+                               (uint64_t)fields->length * 2u) ||
+        !npu_drv_mqr4_l1_range(fields->gamma_addr,
+                               (uint64_t)fields->length * 2u) ||
+        !npu_drv_mqr4_l1_range(fields->state_addr,
+                               NPU_DRV_MQR4_STATE_BYTES) ||
+        !npu_drv_mqr4_l1_range(fields->quant_params_addr,
+                               NPU_DRV_QNORM_PARAMS_BYTES) ||
+        !npu_drv_mqr4_l1_range(fields->destination_addr,
+                               fields->length)) {
+        return NPU_DRV_EINVAL;
+    }
+    memset(descriptor->bytes, 0, sizeof(descriptor->bytes));
+    descriptor->bytes[0x00u] = 1u;
+    descriptor->bytes[0x01u] = 4u;
+    descriptor->bytes[0x02u] = 0u;
+    descriptor->bytes[0x03u] = 1u;
+    npu_drv_store_u64(&descriptor->bytes[0x08u], fields->source_addr);
+    npu_drv_store_u64(&descriptor->bytes[0x10u], fields->gamma_addr);
+    npu_drv_store_u64(&descriptor->bytes[0x18u], fields->state_addr);
+    npu_drv_store_u64(&descriptor->bytes[0x20u], fields->destination_addr);
+    npu_drv_store_u64(&descriptor->bytes[0x28u], fields->quant_params_addr);
+    npu_drv_store_u32(&descriptor->bytes[0x38u], UINT32_C(0x0001105f));
+    npu_drv_store_u32(&descriptor->bytes[0x3cu], fields->user_tag);
+    npu_drv_store_u32(&descriptor->bytes[0x40u], 1u);
+    npu_drv_store_u32(&descriptor->bytes[0x44u], fields->length);
+    npu_drv_store_u32(&descriptor->bytes[0x48u], fields->length);
+    npu_drv_store_u32(&descriptor->bytes[0x4cu], 25u);
+    source_stride = ((fields->length + 3u) / 4u) * 8u;
+    destination_stride = ((fields->length + 7u) / 8u) * 8u;
+    npu_drv_store_u32(&descriptor->bytes[0x50u], source_stride);
+    npu_drv_store_u32(&descriptor->bytes[0x54u], source_stride);
+    npu_drv_store_u32(&descriptor->bytes[0x58u], 64u);
+    npu_drv_store_u32(&descriptor->bytes[0x5cu], destination_stride);
+    return NPU_DRV_OK;
+}
+
+int npu_drv_m4ts_state_init(uint32_t total_tiles,
+                            uint32_t clipping_ratio_fp32_bits,
+                            uint8_t state[NPU_DRV_MQR4_STATE_BYTES])
+{
+    uint32_t magnitude = clipping_ratio_fp32_bits & UINT32_C(0x7fffffff);
+
+    if (state == (uint8_t *)0 || total_tiles == 0u ||
+        (clipping_ratio_fp32_bits & UINT32_C(0x80000000)) != 0u ||
+        magnitude == 0u || magnitude > UINT32_C(0x3f800000) ||
+        magnitude >= UINT32_C(0x7f800000)) {
+        return NPU_DRV_EINVAL;
+    }
+    memset(state, 0, NPU_DRV_MQR4_STATE_BYTES);
+    npu_drv_store_u32(&state[0x00u], NPU_DRV_M4TS_MAGIC);
+    npu_drv_store_u32(&state[0x04u], NPU_DRV_M4TS_VERSION);
+    npu_drv_store_u32(&state[0x08u], 0u);
+    npu_drv_store_u32(&state[0x0cu], total_tiles);
+    npu_drv_store_u32(&state[0x14u], clipping_ratio_fp32_bits);
+    return NPU_DRV_OK;
+}
+
+int npu_drv_m4ts_fixed_source_state_init(
+    uint32_t total_tiles,
+    uint32_t source_scale_fp32_bits,
+    uint32_t clipping_ratio_fp32_bits,
+    uint8_t state[NPU_DRV_MQR4_STATE_BYTES])
+{
+    uint32_t magnitude = source_scale_fp32_bits & UINT32_C(0x7fffffff);
+    int status;
+
+    if ((source_scale_fp32_bits & UINT32_C(0x80000000)) != 0u ||
+        magnitude == 0u || magnitude >= UINT32_C(0x7f800000)) {
+        return NPU_DRV_EINVAL;
+    }
+    status = npu_drv_m4ts_state_init(
+        total_tiles, clipping_ratio_fp32_bits, state);
+    if (status != NPU_DRV_OK) return status;
+    npu_drv_store_u32(&state[0x10u], source_scale_fp32_bits);
+    return NPU_DRV_OK;
+}
+
+static int npu_drv_mqr4_l1_range(uint64_t address, uint64_t bytes)
+{
+    return bytes != 0u && address < (UINT64_C(1) << 20u) &&
+           bytes <= (UINT64_C(1) << 20u) - address;
+}
+
+int npu_drv_mqr4_descriptor_encode(
+    const npu_drv_mqr4_desc_fields_t *fields,
+    npu_drv_mqr4_descriptor_t *descriptor)
+{
+    uint32_t index;
+    uint32_t numeric = 2u | (3u << 6u) | (1u << 12u);
+    uint8_t version;
+
+    if (fields == (const npu_drv_mqr4_desc_fields_t *)0 ||
+        descriptor == (npu_drv_mqr4_descriptor_t *)0 ||
+        fields->n == 0u || fields->k == 0u ||
+        (fields->extra_ddr_mask & ~0x07u) != 0u) {
+        return NPU_DRV_EINVAL;
+    }
+    version = fields->descriptor_version == 0u
+        ? 1u : fields->descriptor_version;
+    if (version == 1u) {
+        if (fields->tile_column_base != 0u ||
+            fields->tile_columns != fields->n ||
+            fields->phase != NPU_DRV_MQR4_PHASE_FULL ||
+            (fields->operand_ddr_mask & 0x11u) != 0u) {
+            return NPU_DRV_EINVAL;
+        }
+    } else if (version == NPU_DRV_MQR4_DESC_VERSION_TILED ||
+               version == NPU_DRV_MQR4_DESC_VERSION_COMPACT_WIDE) {
+        uint32_t groups;
+        uint64_t profile_min;
+        uint64_t wide_bytes_per_column =
+            version == NPU_DRV_MQR4_DESC_VERSION_COMPACT_WIDE
+                ? NPU_DRV_MQR4_COMPACT_WIDE_BYTES : 16u;
+
+        if (fields->k < 256u || fields->k > 4864u ||
+            (fields->k % 128u) != 0u || fields->n > (1u << 20u)) {
+            return NPU_DRV_EINVAL;
+        }
+        groups = fields->k / 128u;
+        /* Header validation in Matrix selects the exact 4-byte compact or
+         * 8-byte legacy profile bound.  The descriptor gate accepts the
+         * smaller lossless profile so software can stage either version. */
+        profile_min = 64u + (uint64_t)groups * fields->tile_columns * 4u;
+        if (fields->operand_ddr_mask != 0u || fields->extra_ddr_mask != 0u ||
+            fields->first_tile > 1u || fields->last_tile > 1u ||
+            fields->phase == NPU_DRV_MQR4_PHASE_PREP ||
+            fields->phase > NPU_DRV_MQR4_PHASE_FINAL ||
+            fields->tile_columns == 0u || fields->tile_columns > 16u ||
+            (fields->tile_column_base & 15u) != 0u ||
+            fields->tile_column_base >= fields->n ||
+            fields->tile_columns > fields->n - fields->tile_column_base ||
+            fields->total_tiles != (fields->n + 15u) / 16u ||
+            fields->state_bytes < NPU_DRV_MQR4_STATE_BYTES ||
+            fields->summary_stride != NPU_DRV_MQR4_SUMMARY_BYTES ||
+            fields->summary_bytes <
+                fields->total_tiles * NPU_DRV_MQR4_SUMMARY_BYTES ||
+            fields->bias_addr != 0u || fields->bias_bytes != 0u ||
+            !npu_drv_mqr4_l1_range(fields->source_addr,
+                                   fields->source_bytes) ||
+            !npu_drv_mqr4_l1_range(fields->weights_addr,
+                                   fields->weights_bytes) ||
+            !npu_drv_mqr4_l1_range(fields->profile_addr,
+                                   fields->profile_bytes) ||
+            !npu_drv_mqr4_l1_range(fields->output_addr,
+                                   fields->output_bytes) ||
+            !npu_drv_mqr4_l1_range(fields->activation_codes_addr,
+                                   fields->activation_codes_bytes) ||
+            !npu_drv_mqr4_l1_range(fields->wide_accumulators_addr,
+                                   fields->wide_accumulators_bytes) ||
+            !npu_drv_mqr4_l1_range(fields->common_shifts_addr,
+                                   fields->common_shifts_bytes) ||
+            (fields->bias_bytes != 0u &&
+             !npu_drv_mqr4_l1_range(fields->bias_addr,
+                                    fields->bias_bytes)) ||
+            !npu_drv_mqr4_l1_range(fields->output_scale_addr,
+                                   fields->output_scale_bytes) ||
+            !npu_drv_mqr4_l1_range(fields->state_addr,
+                                   fields->state_bytes) ||
+            !npu_drv_mqr4_l1_range(fields->summary_addr,
+                                   fields->summary_bytes)) {
+            return NPU_DRV_EINVAL;
+        }
+        if (fields->phase == NPU_DRV_MQR4_PHASE_ACCUM &&
+            (fields->weights_bytes < (uint64_t)groups * 1024u ||
+             fields->profile_bytes < profile_min ||
+             fields->activation_codes_bytes < fields->k ||
+             fields->wide_accumulators_bytes <
+                 (uint64_t)fields->tile_columns * wide_bytes_per_column ||
+             fields->common_shifts_bytes < fields->tile_columns)) {
+            return NPU_DRV_EINVAL;
+        }
+        if (fields->phase == NPU_DRV_MQR4_PHASE_REDUCE &&
+            fields->output_scale_bytes < 4u) {
+            return NPU_DRV_EINVAL;
+        }
+        if (fields->phase == NPU_DRV_MQR4_PHASE_FINAL &&
+             (fields->output_bytes < (uint64_t)fields->tile_columns * 2u ||
+             fields->wide_accumulators_bytes <
+                 (uint64_t)fields->tile_columns * wide_bytes_per_column ||
+             fields->common_shifts_bytes < fields->tile_columns)) {
+            return NPU_DRV_EINVAL;
+        }
+    } else {
+        return NPU_DRV_EINVAL;
+    }
+    for (index = 0u; index < NPU_DRV_MQR4_DESC_BYTES; ++index) {
+        descriptor->bytes[index] = 0u;
+    }
+    descriptor->bytes[0x00u] = version;
+    descriptor->bytes[0x01u] = 2u;
+    descriptor->bytes[0x02u] = 0u;
+    descriptor->bytes[0x03u] = 1u;
+    npu_drv_store_u32(&descriptor->bytes[0x04u],
+                      fields->operand_ddr_mask & 0x3fu);
+    npu_drv_store_u64(&descriptor->bytes[0x08u], fields->source_addr);
+    npu_drv_store_u64(&descriptor->bytes[0x10u], fields->weights_addr);
+    npu_drv_store_u64(&descriptor->bytes[0x18u], fields->profile_addr);
+    npu_drv_store_u64(&descriptor->bytes[0x20u], fields->output_addr);
+    npu_drv_store_u64(&descriptor->bytes[0x28u],
+                      fields->activation_codes_addr);
+    npu_drv_store_u64(&descriptor->bytes[0x30u],
+                      fields->wide_accumulators_addr);
+    npu_drv_store_u32(&descriptor->bytes[0x38u], numeric);
+    npu_drv_store_u32(&descriptor->bytes[0x3cu], fields->user_tag);
+    npu_drv_store_u32(&descriptor->bytes[0x40u], 1u);
+    npu_drv_store_u32(&descriptor->bytes[0x44u], fields->n);
+    npu_drv_store_u32(&descriptor->bytes[0x48u], fields->k);
+    npu_drv_store_u32(&descriptor->bytes[0x50u],
+                      fields->tile_column_base);
+    npu_drv_store_u32(&descriptor->bytes[0x54u], fields->tile_columns);
+    npu_drv_store_u32(&descriptor->bytes[0x58u], fields->phase);
+    if (version == NPU_DRV_MQR4_DESC_VERSION_TILED ||
+        version == NPU_DRV_MQR4_DESC_VERSION_COMPACT_WIDE) {
+        npu_drv_store_u32(&descriptor->bytes[0x5cu],
+                          (uint32_t)fields->first_tile |
+                          ((uint32_t)fields->last_tile << 1u));
+    }
+    npu_drv_store_u64(&descriptor->bytes[0x60u], fields->source_bytes);
+    npu_drv_store_u64(&descriptor->bytes[0x68u], fields->weights_bytes);
+    npu_drv_store_u64(&descriptor->bytes[0x70u], fields->profile_bytes);
+    npu_drv_store_u64(&descriptor->bytes[0x78u], fields->output_bytes);
+    npu_drv_store_u64(&descriptor->bytes[0x80u],
+                      fields->activation_codes_bytes);
+    npu_drv_store_u64(&descriptor->bytes[0x88u],
+                      fields->wide_accumulators_bytes);
+    npu_drv_store_u64(&descriptor->bytes[0x90u],
+                      fields->common_shifts_addr);
+    npu_drv_store_u64(&descriptor->bytes[0x98u], fields->bias_addr);
+    npu_drv_store_u64(&descriptor->bytes[0xa0u],
+                      fields->output_scale_addr);
+    npu_drv_store_u32(&descriptor->bytes[0xa8u],
+                      fields->common_shifts_bytes);
+    npu_drv_store_u32(&descriptor->bytes[0xacu], fields->bias_bytes);
+    npu_drv_store_u32(&descriptor->bytes[0xb0u],
+                      fields->output_scale_bytes);
+    npu_drv_store_u32(&descriptor->bytes[0xb4u],
+                      fields->extra_ddr_mask);
+    if (version == NPU_DRV_MQR4_DESC_VERSION_TILED ||
+        version == NPU_DRV_MQR4_DESC_VERSION_COMPACT_WIDE) {
+        npu_drv_store_u64(&descriptor->bytes[0xb8u], fields->state_addr);
+        npu_drv_store_u32(&descriptor->bytes[0xc0u], fields->state_bytes);
+        npu_drv_store_u32(&descriptor->bytes[0xc4u], fields->total_tiles);
+        npu_drv_store_u64(&descriptor->bytes[0xc8u], fields->summary_addr);
+        npu_drv_store_u32(&descriptor->bytes[0xd0u], fields->summary_bytes);
+        npu_drv_store_u32(&descriptor->bytes[0xd4u],
+                          fields->summary_stride);
     }
     return NPU_DRV_OK;
 }

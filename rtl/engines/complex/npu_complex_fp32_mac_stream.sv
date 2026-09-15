@@ -25,6 +25,7 @@ module npu_complex_fp32_mac_stream (
   input  logic          src0_i32_i,
   input  logic          row_scale_enable_i,
   input  logic          reduce_rows_i,
+  input  logic          dst_zero_i,
 
   output logic          done_valid_o,
   input  logic          done_ready_i,
@@ -102,6 +103,7 @@ module npu_complex_fp32_mac_stream (
   logic src0_i32_q;
   logic row_scale_enable_q;
   logic reduce_rows_q;
+  logic dst_zero_q;
   logic row_wait_q;
 
   logic [2:0] slot_state_q [0:3];
@@ -148,7 +150,8 @@ module npu_complex_fp32_mac_stream (
     read_addr = 20'd0;
     for (int unsigned slot = 0; slot < 4; slot++) begin
       if (!read_valid && slot_state_q[slot] == SLOT_FILL &&
-          slot_issue_q[slot] < (row_scale_enable_q ? 4 : 3)) begin
+          slot_issue_q[slot] < (row_scale_enable_q ? 4 : 3) &&
+          !(dst_zero_q && slot_issue_q[slot] == 3'd2)) begin
         read_valid = 1'b1;
         read_slot = 2'(slot);
         read_stream = slot_issue_q[slot][1:0];
@@ -264,8 +267,8 @@ module npu_complex_fp32_mac_stream (
   assign fma0_req_b_o = ready_slot_is_second
       ? slot_data_q[ready_slot][3][31:0]
       : slot_data_q[ready_slot][1][31:0];
-  assign fma0_req_c_o = row_scale_enable_q && !ready_slot_is_second
-      ? 32'd0 : slot_data_q[ready_slot][2][31:0];
+  assign fma0_req_c_o = (row_scale_enable_q && !ready_slot_is_second) ||
+      dst_zero_q ? 32'd0 : slot_data_q[ready_slot][2][31:0];
   assign fma0_req_a_i32_o = ready_slot_is_second ? 1'b0 : src0_i32_q;
   assign fma0_req_tag_o = row_scale_enable_q && !ready_slot_is_second
       ? {20'd0, ready_slot, 1'b0} : final_tag;
@@ -275,8 +278,8 @@ module npu_complex_fp32_mac_stream (
   assign fma1_req_b_o = ready_slot_is_second
       ? slot_data_q[ready_slot][3][63:32]
       : slot_data_q[ready_slot][1][63:32];
-  assign fma1_req_c_o = row_scale_enable_q && !ready_slot_is_second
-      ? 32'd0 : slot_data_q[ready_slot][2][63:32];
+  assign fma1_req_c_o = (row_scale_enable_q && !ready_slot_is_second) ||
+      dst_zero_q ? 32'd0 : slot_data_q[ready_slot][2][63:32];
   assign fma1_req_a_i32_o = ready_slot_is_second ? 1'b0 : src0_i32_q;
   assign fma1_req_tag_o = fma0_req_tag_o;
 
@@ -342,6 +345,7 @@ module npu_complex_fp32_mac_stream (
       src0_i32_q <= 1'b0;
       row_scale_enable_q <= 1'b0;
       reduce_rows_q <= 1'b0;
+      dst_zero_q <= 1'b0;
       row_wait_q <= 1'b0;
       prefer_write_q <= 1'b0;
       compute_inflight_q <= '0;
@@ -375,6 +379,7 @@ module npu_complex_fp32_mac_stream (
         src0_i32_q <= src0_i32_i;
         row_scale_enable_q <= row_scale_enable_i;
         reduce_rows_q <= reduce_rows_i;
+        dst_zero_q <= dst_zero_i;
         row_wait_q <= 1'b0;
         prefer_write_q <= 1'b0;
         compute_inflight_q <= 4'd0;
@@ -391,7 +396,9 @@ module npu_complex_fp32_mac_stream (
         if (allocate_slot) begin
           slot_state_q[free_slot] <= SLOT_FILL;
           slot_issue_q[free_slot] <= 3'd0;
-          slot_received_q[free_slot] <= 4'd0;
+          slot_received_q[free_slot] <= dst_zero_q ? 4'b0100 : 4'd0;
+          if (dst_zero_q)
+            slot_data_q[free_slot][2] <= 64'd0;
           slot_addr_q[free_slot][0] <= src0_row_base_q +
               {9'd0, alloc_block_q, 3'b000};
           slot_addr_q[free_slot][1] <= src1_row_base_q +
@@ -441,8 +448,12 @@ module npu_complex_fp32_mac_stream (
         if (request_fire) begin
           if (read_valid && write_valid)
             prefer_write_q <= !choose_write;
-          if (!choose_write)
-            slot_issue_q[read_slot] <= slot_issue_q[read_slot] + 1'b1;
+          if (!choose_write) begin
+            if (dst_zero_q && slot_issue_q[read_slot] == 3'd1)
+              slot_issue_q[read_slot] <= 3'd3;
+            else
+              slot_issue_q[read_slot] <= slot_issue_q[read_slot] + 1'b1;
+          end
         end
 
         if (response_fire) begin

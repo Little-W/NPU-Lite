@@ -101,7 +101,7 @@ class OperatorInfo:
 @dataclass(frozen=True)
 class TargetConfig:
     l1_base: int = 0x1000
-    l1_bytes: int = 1536 * 1024
+    l1_bytes: int = 1024 * 1024
     l1_banks: int = 16
     ddr_bytes: int = 2 * 1024 * 1024
     axi_addr_bits: int = npu_assembler.AXI_ADDR_BITS
@@ -133,14 +133,14 @@ class TargetConfig:
 
     @property
     def outer_pe_count(self) -> int:
-        # Matrix and Vector share eight physical full-rate PEs.  A logical
-        # sixteen-lane Direct step is issued in two physical phases.
-        return 8
+        # Matrix and Vector share four physical full-rate PEs.  A logical
+        # sixteen-lane Direct step is issued in four physical phases.
+        return 4
 
     @property
     def outer_base_multiplier_count(self) -> int:
         # Each PE contains sixteen signed 4x4 leaves.  Those leaves compose
-        # 16/4/1 INT4/INT8/INT16 MACs per PE and cycle.
+        # 16/8/4/1 W4A4/W4A8/W8A8/W16A16 MACs per PE and cycle.
         return self.outer_pe_count * 16
 
     @property
@@ -1533,7 +1533,7 @@ def direct_panel_group_count(
         return (k + 3) // 4
     if dtype == "int16":
         return k
-    raise ValueError("DIRECT_GEMM accepts int4, int8 or int16 operands")
+    raise ValueError("DIRECT_GEMM accepts INT4, INT8 or INT16 activations")
 
 
 def direct_gemm_k_chunks(
@@ -1544,9 +1544,9 @@ def direct_gemm_k_chunks(
 ) -> tuple[tuple[int, int], ...]:
     """Return address-aligned K chunks accepted by one Direct instruction.
 
-    A compact INT4 row group occupies ``tile_m * 8`` bytes.  If the logical
-    M has a partial final tile, each noninitial K chunk must begin on a group
-    whose byte offset is still 64-byte aligned for that shortest tile.
+    A compact W4A4 or W4A8 activation group occupies ``tile_m * 8`` bytes. If the
+    logical M has a partial final tile, each noninitial K chunk must begin on
+    a group whose byte offset remains 64-byte aligned for that shortest tile.
     """
 
     if k <= 0:
@@ -1579,7 +1579,7 @@ def direct_gemm_k_chunks(
         maximum = DIRECT_GEMM_MAX_K
         alignment = 2
     else:
-        raise ValueError("DIRECT_GEMM accepts int4, int8 or int16 operands")
+        raise ValueError("DIRECT_GEMM accepts INT4, INT8 or INT16 activations")
     result: list[tuple[int, int]] = []
     start = 0
     while k - start > maximum:
@@ -1596,6 +1596,8 @@ def direct_panel_a_bytes(
     dtype: str,
     weight_dtype: str | None = None,
 ) -> int:
+    if dtype not in ("int4", "int8", "int16"):
+        raise ValueError("Direct A uses INT4, INT8 or INT16 activations")
     return (
         (m + DIRECT_PANEL_TILE - 1) // DIRECT_PANEL_TILE
     ) * direct_panel_group_count(k, dtype, weight_dtype) * 128
@@ -1608,8 +1610,8 @@ def direct_compact_a_group_bytes(
 ) -> int:
     """Bytes consumed by one compact A K-group for a Direct tile.
 
-    The L1 panel port is word addressed.  INT4 therefore stores one 64-bit
-    root per row, while INT8 and INT16 pack two or four row roots per word.
+    The L1 panel port is word addressed.  W4A4 and W4A8 store one activation
+    root per row, while W8A8 and INT16 pack two or four row roots per word.
     A group remains 64-bit aligned so every tile and K slice can be addressed
     without nibble or byte addressing in the command format.
     """
@@ -1622,7 +1624,7 @@ def direct_compact_a_group_bytes(
         else {"int4": 8, "int8": 4, "int16": 2}.get(dtype)
     )
     if root_bytes is None:
-        raise ValueError("compact Direct A accepts int4, int8 or int16")
+        raise ValueError("compact Direct A accepts INT4, INT8 or INT16 activations")
     return align_up(m * root_bytes, 8)
 
 
@@ -1996,12 +1998,12 @@ def validate_target(target: TargetConfig) -> None:
             raise fail(f"target.{name}", "must be nonnegative")
     if (
         target.l1_bytes < 8
-        or target.l1_bytes > (1536 * 1024)
+        or target.l1_bytes > (1024 * 1024)
         or target.l1_bytes % 8
     ):
         raise fail(
             "target.l1_bytes",
-            "must be a multiple of 8 in 8..1572864",
+            "must be a multiple of 8 in 8..1048576",
         )
     if target.l1_base >= target.l1_bytes:
         raise fail("target.l1_base", "must be below the L1 capacity")
@@ -3035,11 +3037,11 @@ def make_direct_matrix_tasks(
                     )
                 ),
                 "topology": topology,
-                "physical_pe_count": 16,
-                "pe_count": 16,
+                "physical_pe_count": 4,
+                "pe_count": 4,
                 "int4_multipliers_per_pe": 16,
                 "base_multipliers_per_pe": 16,
-                "base_multiplier_count": 256,
+                "base_multiplier_count": 64,
                 "task_order": "k_block_n_tile_m_tile",
                 "weight_reuse_scope": "complete_logical_m_n_tile",
                 "matrix_shape": [plan.m, plan.k, plan.n],
@@ -3060,10 +3062,14 @@ def make_direct_matrix_tasks(
                 "weight_dtype": plan.weight_dtype,
                 "w4a8": w4a8,
                 "logical_macs_per_pe_cycle": (
-                    8 if w4a8 else {"int4": 16, "int8": 4, "int16": 1}[plan.dtype]
+                    8 if w4a8 else {
+                        "int4": 16, "int8": 4, "int16": 1
+                    }[plan.dtype]
                 ),
                 "logical_macs_per_cycle": (
-                    128 if w4a8 else {"int4": 256, "int8": 64, "int16": 16}[plan.dtype]
+                    32 if w4a8 else {
+                        "int4": 64, "int8": 16, "int16": 4
+                    }[plan.dtype]
                 ),
                 "accumulate_c": accumulate_c,
                 "compact_a": plan.compact_a,
@@ -8052,6 +8058,7 @@ def expand_inline_complex_task(
         "REQUANTIZE",
         "FP32_ADD",
         "FP32_MAC",
+        "FP32_MUL_SCALE",
         "SOFTMAX",
         "NORM",
     ):
@@ -8284,10 +8291,10 @@ def expand_inline_complex_task(
                     alignment=16,
                     location=f"task {task.name}.src1",
                 )
-            elif task.opcode in ("FP32_ADD", "FP32_MAC") and "src1" in common:
+            elif task.opcode in ("FP32_ADD", "FP32_MAC", "FP32_MUL_SCALE") and "src1" in common:
                 source1_offset = (
                     feature_start
-                    if task.opcode == "FP32_MAC"
+                    if task.opcode in ("FP32_MAC", "FP32_MUL_SCALE")
                     and str(fields.get("src1_broadcast", "none")).lower()
                     == "feature"
                     else source_offset
@@ -8299,7 +8306,7 @@ def expand_inline_complex_task(
                     alignment=16,
                     location=f"task {task.name}.src1",
                 )
-                if task.opcode == "FP32_MAC" and "src2" in common:
+                if task.opcode in ("FP32_MAC", "FP32_MUL_SCALE") and "src2" in common:
                     chunk_common["src2"] = _offset_inline_reference(
                         common["src2"],
                         tensors,

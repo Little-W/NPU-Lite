@@ -19,14 +19,22 @@ export TEMP := $(TEMP_ROOT)
 	qwen3-rtl-sim-benchmark \
 	qwen3-chat-python-build qwen3-chat-python qwen3-chat-force \
 	qwen25-int4-test qwen25-deploy-package qwen25-cpu-chat-build qwen25-cpu-chat \
-	qwen25-cmodel-chat qwen25-cmodel-composition-diagnostic \
+	qwen25-cpu-float-package qwen25-cpu-float-chat \
+	qwen25-cpu-float-multiturn-gate qwen25-cpu-quant-multiturn-gate \
+	qwen25-cmodel-chat qwen25-cmodel-static-chat qwen25-cmodel-composition-diagnostic \
+	qwen25-cmodel-session-chat qwen25-cmodel-session-three-turn \
+	qwen25-cpu-open-three-turn \
 	qwen25-cmodel-static-position0 qwen25-cmodel-static-decode \
-	qwen25-python-gpu-build qwen25-python-gpu \
+	qwen25-python-gpu-build qwen25-python-gpu qwen25-python-cpu \
 	qwen25-native-ir qwen25-awq-cpu-package qwen25-w4a8-calibrate qwen25-cmodel-first-token \
+	qwen25-w4a8-channel-calibrate qwen25-channel-smooth-profile \
 	qwen25-quant-cpu-first-token \
 	qwen25-cmodel-full-token qwen25-cmodel-full-prompt-token \
+	qwen25-static-reusable-package \
 	qwen25-soc-staged-package qwen25-soc-first-token qwen25-soc-numeric-package \
-	qwen25-soc-numeric-performance-package \
+	qwen25-soc-numeric-performance-package qwen25-soc-chat-build qwen25-soc-chat \
+	qwen25-soc-chat-q25ful2 \
+	qwen25-soc-chat-uart-smoke \
 	qwen35-native-plan \
 	lfm2-reference-chat lfm2-cmodel-chat-build lfm2-cmodel-chat clean
 
@@ -73,28 +81,63 @@ QWEN25_AWQ_MANIFEST ?= $(PROJECT_ROOT)/.work/qwen2_5_0_5b_int4/qwen25_awq_safete
 QWEN25_AWQ_CALIBRATION ?= $(PROJECT_ROOT)/.work/qwen2_5_0_5b_int4/qwen25_w4a8_attention_calibration.json
 QWEN25_ATTENTION_CALIBRATION ?= $(QWEN25_AWQ_CALIBRATION)
 QWEN25_CALIBRATION_MESSAGES ?=
-QWEN25_NPU_COMPOSITION ?= $(PROJECT_ROOT)/.work/qwen2_5_0_5b_int4/qwen25_awq_w4a8_composition_v7
-QWEN25_PACKAGE ?= $(PROJECT_ROOT)/.work/qwen2_5_0_5b_int4/qwen25_npu_quantized_cpu_reference.npu
+QWEN25_QUANT_PROFILE ?= llm-w4a8-token-dynamic-mqr4-v20
+QWEN25_CHANNEL_CALIBRATION_MESSAGES ?= $(PROJECT_ROOT)/compiler/examples/qwen3_int8/qwen25_w4a8_calibration_corpus.json
+QWEN25_CHANNEL_CALIBRATION ?= $(PROJECT_ROOT)/.work/qwen2_5_0_5b_int4/qwen25_w4a8_diverse_channel_stats.json
+QWEN25_CHANNEL_SMOOTH_PROFILE ?= $(PROJECT_ROOT)/.work/qwen2_5_0_5b_int4/qwen25_channel_smooth_profile.json
+QWEN25_ENABLE_CHANNEL_SMOOTH ?= 0
+QWEN25_ACTIVE_CHANNEL_SMOOTH_PROFILE = $(if $(filter 1,$(QWEN25_ENABLE_CHANNEL_SMOOTH)),$(QWEN25_CHANNEL_SMOOTH_PROFILE))
+QWEN25_OUTPUT_RECONSTRUCTION_PROFILE ?=
+QWEN25_LM_HEAD_SCALE_COLUMNS ?= 1
+QWEN25_CHANNEL_SMOOTH_ALPHA ?= 0.5
+QWEN25_CHANNEL_SMOOTH_MAX_FACTOR ?= 8.0
+QWEN25_NPU_COMPOSITION ?= $(PROJECT_ROOT)/.work/qwen2_5_0_5b_int4/qwen25_awq_w4a8_composition_v8_perchannel_head
+QWEN25_PACKAGE ?= $(PROJECT_ROOT)/.work/qwen2_5_0_5b_int4/qwen25_mqr4_v25_perchannel_head_release.npu
+QWEN25_MQR4_PACKAGE ?= $(QWEN25_PACKAGE)
+QWEN25_MQR4_QUANT_PROFILE ?= llm-w4a8-token-dynamic-mqr4-v20
+QWEN25_LM_HEAD_SCALE_CORRECTION ?=
+QWEN25_FLOAT_CPU_PACKAGE ?= $(PROJECT_ROOT)/.work/qwen2_5_0_5b_int4/qwen25_awq_float_cpu_reference.npu
+QWEN25_PRECISION_LOG_DIR ?= $(PROJECT_ROOT)/.work/logs
 QWEN25_SOC_ACTIVATIONS ?= $(PROJECT_ROOT)/.work/qwen2_5_0_5b_int4/qwen25_soc_staged_activations_v5.json
 QWEN25_SOC_PACKAGE ?= $(PROJECT_ROOT)/.work/qwen2_5_0_5b_int4/qwen25_soc_staged_token_v7.bin
 QWEN25_SOC_NUMERIC_PACKAGE ?= $(PROJECT_ROOT)/.work/qwen2_5_0_5b_int4/qwen25_static_numeric_position0.bin
 QWEN25_SOC_NUMERIC_EXPECTED_TOKEN ?= 49653
+QWEN25_SOC_CHAT_SIMULATOR ?= $(PROJECT_ROOT)/.work/soc_qwen25_interactive_obj/Vtb_npu_rv64_soc_chat
+QWEN25_SOC_CHAT_PACKAGE ?= $(QWEN25_STATIC_REUSABLE_PACKAGE)
+QWEN25_SOC_CHAT_UART_SMOKE_PACKAGE ?= $(PROJECT_ROOT)/.work/qwen2_5_0_5b_int4/qwen25_static_numeric_position0.bin
+QWEN25_SOC_CHAT_ARGS ?= --max-new-tokens 512 --max-context-tokens 32768
+QWEN25_SOC_CHAT_LOG ?= $(PROJECT_ROOT)/.work/logs/qwen25_soc_chat_interactive.log
 QWEN35_MODEL ?= $(PROJECT_ROOT)/.work/models/qwen3_5_0_8b
 QWEN35_PLAN_DIR ?= $(PROJECT_ROOT)/.work/qwen3_5_0_8b_int4
 QWEN25_CHAT_ARGS ?= --max-new-tokens 1 --max-context-tokens 64
+QWEN25_FLOAT_CHAT_ARGS ?= --max-new-tokens 1 --max-context-tokens 64
 # The checkpoint's generation_config.json uses these values.  Keep them in a
 # separate variable so callers that only replace length/context arguments do
 # not accidentally fall back to greedy decoding and enter repetition loops.
 QWEN25_SAMPLING_ARGS ?= --do-sample --temperature 0.7 --top-p 0.8 --top-k 20 --repetition-penalty 1.1 --seed 42
 QWEN25_CMODEL_FIRST_TOKEN_ARGS ?=
 QWEN25_CMODEL_CHAT_ARGS ?= --max-new-tokens 2 --max-context-tokens 1129
+QWEN25_CMODEL_THREADS ?= 12
+QWEN25_CPU_THREADS ?= 32
 QWEN25_CMODEL_PROMPT ?= 你好
 QWEN25_CMODEL_CHAT_PROMPT ?=
 QWEN25_STATIC_FULL_DIR ?= $(QWEN25_CHAT_DIR)/qwen25_static_full_position0
+QWEN25_STATIC_REUSABLE_DIR ?= $(QWEN25_CHAT_DIR)/qwen25_static_full_q25ful2_32k
+QWEN25_STATIC_REUSABLE_PACKAGE ?= $(QWEN25_STATIC_REUSABLE_DIR)/qwen25_static_full_q25ful2.bin
 QWEN25_STATIC_FULL_RUNNER ?= $(QWEN25_CHAT_DIR)/qwen25_static_full_token_cmodel_runner
 QWEN25_STATIC_FULL_INPUT_TOKEN ?= 151644
 QWEN25_STATIC_PROMPT_DIR ?= $(QWEN25_CHAT_DIR)/qwen25_static_full_prompt_decode
 QWEN25_STATIC_PROMPT_RUNNER ?= $(QWEN25_CHAT_DIR)/qwen25_static_prompt_cmodel_runner
+# Size the shared DDR KV ring for the normal 32K session target.  The number
+# of executable position records remains controlled separately by the prompt
+# export; this avoids accidentally expanding a position-specialized graph to
+# tens of thousands of records.
+QWEN25_STATIC_KV_CAPACITY ?= 32768
+QWEN25_CMODEL_SESSION_ARTIFACT ?= $(QWEN25_STATIC_PROMPT_DIR)
+QWEN25_CMODEL_SESSION_CHAT_ARGS ?= --max-new-tokens 1
+QWEN25_CMODEL_SESSION_THREE_TURN_ARGS ?= --max-new-tokens 341
+QWEN25_CMODEL_SESSION_THREE_TURN_FILE ?= $(PROJECT_ROOT)/compiler/tests/data/qwen25_awq_oracle_three_turn_long.json
+QWEN25_CPU_OPEN_THREE_TURN_FILE ?= $(PROJECT_ROOT)/compiler/tests/data/qwen25_open_three_turn_zh.txt
 QWEN25_STATIC_DECODE_POSITIONS ?= 1
 QWEN25_CHAT_PYTHON_ARGS ?= --max-new-tokens 8 --max-context-tokens 256
 QWEN25_CHAT_PYTHON ?= $(PYTHON_ENV_EXECUTABLE)
@@ -201,7 +244,7 @@ $(QWEN3_CHAT_BIN): qwen3-chat-force Makefile \
 	mkdir -p "$(dir $(QWEN3_CHAT_BIN))"
 	$(QWEN3_CHAT_CXX) $(QWEN3_CHAT_CXXFLAGS) $(QWEN3_CHAT_ARCH_FLAGS) \
 		-DQWEN3_CMODEL_PLATFORM \
-		-Idriver/include -Icompiler/examples/qwen3_int8 \
+		-Idriver/include -Icmodel/include -Icompiler/examples/qwen3_int8 \
 		compiler/examples/qwen3_int8/chat.cpp \
 		compiler/examples/qwen3_int8/qwen3_chat_runtime.cpp \
 		-L"$(dir $(QWEN3_CHAT_CMODEL_LIB))" -lqwen3_cmodel \
@@ -277,6 +320,38 @@ qwen25-w4a8-calibrate:
 			$(if $(strip $(QWEN25_CALIBRATION_MESSAGES)),--messages-json "$(QWEN25_CALIBRATION_MESSAGES)") \
 			--output "$(QWEN25_AWQ_CALIBRATION)"
 
+$(QWEN25_CHANNEL_CALIBRATION): \
+		compiler/tvm_backend/qwen25_w4a8_calibration.py \
+		$(QWEN25_CHANNEL_CALIBRATION_MESSAGES) \
+		$(QWEN25_AWQ_CHECKPOINT)/model.safetensors \
+		$(QWEN25_AWQ_CHECKPOINT)/config.json
+	conda run --no-capture-output -n tf_2_18 env \
+		TMPDIR="$(TEMP_ROOT)" TEMP="$(TEMP_ROOT)" TMP="$(TEMP_ROOT)" \
+		PYTHONPATH="$(PROJECT_ROOT)" \
+		python compiler/tvm_backend/qwen25_w4a8_calibration.py \
+			--model "$(QWEN25_AWQ_CHECKPOINT)" \
+			--tokenizer "$(QWEN25_TOKENIZER)" --local-files-only \
+			--messages-json "$(QWEN25_CHANNEL_CALIBRATION_MESSAGES)" \
+			--output "$@"
+
+qwen25-w4a8-channel-calibrate: $(QWEN25_CHANNEL_CALIBRATION)
+
+$(QWEN25_CHANNEL_SMOOTH_PROFILE): \
+		compiler/tvm_backend/qwen25_channel_smooth_profile.py \
+		$(QWEN25_CHANNEL_CALIBRATION) \
+		$(QWEN25_AWQ_CHECKPOINT)/model.safetensors \
+		$(QWEN25_AWQ_CHECKPOINT)/config.json
+	conda run --no-capture-output -n tf_2_18 env \
+		PYTHONPATH="$(PROJECT_ROOT)" \
+		python compiler/tvm_backend/qwen25_channel_smooth_profile.py \
+			--checkpoint "$(QWEN25_AWQ_CHECKPOINT)" \
+			--calibration "$(QWEN25_CHANNEL_CALIBRATION)" \
+			--alpha "$(QWEN25_CHANNEL_SMOOTH_ALPHA)" \
+			--maximum-factor "$(QWEN25_CHANNEL_SMOOTH_MAX_FACTOR)" \
+			--output "$@"
+
+qwen25-channel-smooth-profile: $(QWEN25_CHANNEL_SMOOTH_PROFILE)
+
 qwen25-deploy-package: $(QWEN25_NPU_COMPOSITION)/composition.json
 
 $(QWEN25_NPU_COMPOSITION)/composition.json: \
@@ -299,7 +374,11 @@ $(QWEN25_PACKAGE): compiler/examples/qwen3_int8/export_awq_cpu_package.py \
 		compiler/examples/qwen3_int8/run.py \
 		compiler/traditional/integer_requant.py \
 		compiler/tvm_backend/qwen25_awq_compositor.py \
+		compiler/tvm_backend/qwen25_channel_smooth_profile.py \
 		compiler/tvm_backend/qwen25_tokenizer.py \
+		$(QWEN25_ACTIVE_CHANNEL_SMOOTH_PROFILE) \
+		$(QWEN25_OUTPUT_RECONSTRUCTION_PROFILE) \
+		$(QWEN25_LM_HEAD_SCALE_CORRECTION) \
 		$(QWEN25_ATTENTION_CALIBRATION) \
 		$(QWEN25_NPU_COMPOSITION)/composition.json \
 		$(QWEN25_AWQ_CHECKPOINT)/model.safetensors \
@@ -311,9 +390,43 @@ $(QWEN25_PACKAGE): compiler/examples/qwen3_int8/export_awq_cpu_package.py \
 			--awq-checkpoint "$(QWEN25_AWQ_CHECKPOINT)" \
 			--calibration "$(QWEN25_ATTENTION_CALIBRATION)" \
 			--composition "$(QWEN25_NPU_COMPOSITION)" \
-			--tokenizer "$(QWEN25_TOKENIZER)" --output "$@"
+			--tokenizer "$(QWEN25_TOKENIZER)" \
+			--quant-profile "$(QWEN25_QUANT_PROFILE)" \
+			--lm-head-scale-columns "$(QWEN25_LM_HEAD_SCALE_COLUMNS)" \
+			$(if $(strip $(QWEN25_LM_HEAD_SCALE_CORRECTION)),--lm-head-scale-correction "$(QWEN25_LM_HEAD_SCALE_CORRECTION)") \
+			$(if $(strip $(QWEN25_ACTIVE_CHANNEL_SMOOTH_PROFILE)),--channel-smooth-profile "$(QWEN25_ACTIVE_CHANNEL_SMOOTH_PROFILE)") \
+			$(if $(strip $(QWEN25_OUTPUT_RECONSTRUCTION_PROFILE)),--output-reconstruction-profile "$(QWEN25_OUTPUT_RECONSTRUCTION_PROFILE)") \
+			--output "$@"
 
 qwen25-awq-cpu-package: $(QWEN25_PACKAGE)
+
+ifneq ($(abspath $(QWEN25_MQR4_PACKAGE)),$(abspath $(QWEN25_PACKAGE)))
+$(QWEN25_MQR4_PACKAGE): compiler/examples/qwen3_int8/export_awq_cpu_package.py \
+		$(QWEN25_NPU_COMPOSITION)/composition.json \
+		$(QWEN25_LM_HEAD_SCALE_CORRECTION) \
+		$(QWEN25_AWQ_CHECKPOINT)/model.safetensors
+	$(MAKE) qwen25-awq-cpu-package \
+		QWEN25_PACKAGE="$@" \
+		QWEN25_QUANT_PROFILE="$(QWEN25_MQR4_QUANT_PROFILE)" \
+		QWEN25_LM_HEAD_SCALE_CORRECTION="$(QWEN25_LM_HEAD_SCALE_CORRECTION)"
+endif
+
+$(QWEN25_FLOAT_CPU_PACKAGE): \
+		compiler/examples/qwen3_int8/export_awq_float_cpu_package.py \
+		compiler/examples/qwen3_int8/export_deployment.py \
+		compiler/examples/qwen3_int8/run.py \
+		compiler/tvm_backend/awq_w4a8_lowering.py \
+		compiler/tvm_backend/qwen25_tokenizer.py \
+		$(QWEN25_AWQ_CHECKPOINT)/model.safetensors \
+		$(QWEN25_AWQ_CHECKPOINT)/config.json
+	conda run -n tf_2_18 env \
+		TMPDIR="$(TEMP_ROOT)" TEMP="$(TEMP_ROOT)" TMP="$(TEMP_ROOT)" \
+		PYTHONPATH="$(PROJECT_ROOT):$(TVM_COMPILER_DIR):$(TRADITIONAL_COMPILER_DIR):$(TVM_PYTHON_SITE)" \
+		python compiler/examples/qwen3_int8/export_awq_float_cpu_package.py \
+			--awq-checkpoint "$(QWEN25_AWQ_CHECKPOINT)" \
+			--tokenizer "$(QWEN25_TOKENIZER)" --output "$@"
+
+qwen25-cpu-float-package: $(QWEN25_FLOAT_CPU_PACKAGE)
 
 qwen25-native-ir:
 	PYTHONPATH="$(PROJECT_ROOT)" "$(QWEN25_CHAT_PYTHON)" \
@@ -323,7 +436,8 @@ qwen25-native-ir:
 
 $(QWEN25_CHAT_CMODEL_LIB): Makefile $(QWEN3_CHAT_C_SOURCES)
 	mkdir -p "$(dir $(QWEN25_CHAT_BIN))"
-	$(QWEN25_CHAT_CC) -std=c11 -O3 -fPIC -shared \
+	$(QWEN25_CHAT_CC) -std=c11 -O3 -fPIC -shared -fopenmp \
+		$(QWEN25_CHAT_ARCH_FLAGS) \
 		-DTEST_SYSTEM_MEMORY_BYTES='(32u * 1024u * 1024u)' \
 		-Wall -Wextra -Werror -Wpedantic \
 		-Idriver/include -Idriver/src -Icmodel/include -Icmodel/src \
@@ -336,7 +450,7 @@ $(QWEN25_CHAT_BIN): Makefile compiler/examples/qwen3_int8/chat.cpp \
 	mkdir -p "$(dir $(QWEN25_CHAT_BIN))"
 	$(QWEN25_CHAT_CXX) $(QWEN25_CHAT_CXXFLAGS) $(QWEN25_CHAT_ARCH_FLAGS) \
 		-DQWEN3_CMODEL_PLATFORM -DQWEN25_REQUIRE_AWQ \
-		-Idriver/include -Icompiler/examples/qwen3_int8 \
+		-Idriver/include -Icmodel/include -Icompiler/examples/qwen3_int8 \
 		compiler/examples/qwen3_int8/chat.cpp \
 		compiler/examples/qwen3_int8/qwen3_chat_runtime.cpp \
 		-L"$(dir $(QWEN25_CHAT_CMODEL_LIB))" -lqwen25_cmodel \
@@ -368,7 +482,55 @@ qwen25-cpu-chat: qwen25-cpu-chat-build
 		--model-label Qwen2.5-0.5B-Instruct --require-awq \
 		$(QWEN25_SAMPLING_ARGS) $(QWEN25_CHAT_ARGS)
 
-qwen25-cmodel-chat: $(QWEN25_STATIC_PROMPT_RUNNER)
+qwen25-cpu-float-chat: qwen25-cpu-chat-build
+	@test -f "$(QWEN25_FLOAT_CPU_PACKAGE)" || \
+		{ echo "missing $(QWEN25_FLOAT_CPU_PACKAGE); run 'make qwen25-cpu-float-package' first" >&2; exit 1; }
+	"$(QWEN25_CHAT_BIN)" --package "$(QWEN25_FLOAT_CPU_PACKAGE)" --backend cpu \
+		--model-label Qwen2.5-0.5B-Instruct-AWQ-Float --require-awq-float-reference \
+		$(QWEN25_SAMPLING_ARGS) $(QWEN25_FLOAT_CHAT_ARGS)
+
+qwen25-cpu-float-multiturn-gate: qwen25-cpu-chat-build
+	@test -f "$(QWEN25_FLOAT_CPU_PACKAGE)" || \
+		{ echo "missing $(QWEN25_FLOAT_CPU_PACKAGE); run 'make qwen25-cpu-float-package' first" >&2; exit 1; }
+	conda run --no-capture-output -n tf_2_18 env PYTHONPATH="$(PROJECT_ROOT)" \
+		python compiler/examples/qwen3_int8/qwen25_cpu_multiturn_precision_gate.py \
+			--chat "$(QWEN25_CHAT_BIN)" --package "$(QWEN25_FLOAT_CPU_PACKAGE)" \
+			--tokenizer "$(QWEN25_TOKENIZER)" --reference-kind float \
+			--output "$(QWEN25_PRECISION_LOG_DIR)/qwen25_cpu_float_multiturn_precision.json"
+
+qwen25-cpu-quant-multiturn-gate: qwen25-cpu-chat-build
+	@test -f "$(QWEN25_PACKAGE)" || \
+		{ echo "missing $(QWEN25_PACKAGE); run 'make qwen25-awq-cpu-package' first" >&2; exit 1; }
+	conda run --no-capture-output -n tf_2_18 env PYTHONPATH="$(PROJECT_ROOT)" \
+		python compiler/examples/qwen3_int8/qwen25_cpu_multiturn_precision_gate.py \
+			--chat "$(QWEN25_CHAT_BIN)" --package "$(QWEN25_PACKAGE)" \
+			--tokenizer "$(QWEN25_TOKENIZER)" --reference-kind quantized \
+			--output "$(QWEN25_PRECISION_LOG_DIR)/qwen25_cpu_quant_multiturn_precision.json"
+
+# Run the published open-dialogue acceptance prompts through the selected
+# release package.  Keeping this target bound to QWEN25_PACKAGE avoids stale
+# ad-hoc launch scripts silently selecting an older, rejected quantization
+# package such as v20.
+qwen25-cpu-open-three-turn: qwen25-cpu-chat-build
+	@test -f "$(QWEN25_PACKAGE)" || \
+		{ echo "missing $(QWEN25_PACKAGE); run 'make qwen25-awq-cpu-package' first" >&2; exit 1; }
+	@test -f "$(QWEN25_CPU_OPEN_THREE_TURN_FILE)" || \
+		{ echo "missing open-dialogue prompts: $(QWEN25_CPU_OPEN_THREE_TURN_FILE)" >&2; exit 1; }
+	OMP_NUM_THREADS="$(QWEN25_CPU_THREADS)" OMP_DYNAMIC=FALSE \
+	"$(QWEN25_CHAT_BIN)" --package "$(QWEN25_PACKAGE)" --backend cpu \
+		--model-label Qwen2.5-0.5B-Instruct-open-three-turn --require-awq \
+		$(QWEN25_SAMPLING_ARGS) --max-new-tokens 341 --max-context-tokens 4096 \
+		< "$(QWEN25_CPU_OPEN_THREE_TURN_FILE)"
+
+qwen25-cmodel-chat: $(QWEN25_CHAT_BIN) $(QWEN25_MQR4_PACKAGE)
+	@test -f "$(QWEN25_MQR4_PACKAGE)" || \
+		{ echo "missing MQR4 package: $(QWEN25_MQR4_PACKAGE)" >&2; exit 1; }
+	OMP_NUM_THREADS="$(QWEN25_CMODEL_THREADS)" OMP_DYNAMIC=FALSE \
+	"$(QWEN25_CHAT_BIN)" --package "$(QWEN25_MQR4_PACKAGE)" --backend cmodel \
+		--model-label Qwen2.5-0.5B-Instruct-MQR4 --require-awq \
+		$(QWEN25_SAMPLING_ARGS) $(QWEN25_CMODEL_CHAT_ARGS)
+
+qwen25-cmodel-static-chat: $(QWEN25_STATIC_PROMPT_RUNNER)
 	conda run --no-capture-output -n tf_2_18 env PYTHONPATH="$(PROJECT_ROOT)" \
 		python compiler/examples/qwen3_int8/qwen25_static_cmodel_chat.py \
 			--checkpoint "$(QWEN25_AWQ_CHECKPOINT)" \
@@ -379,6 +541,31 @@ qwen25-cmodel-chat: $(QWEN25_STATIC_PROMPT_RUNNER)
 			--work-root "$(QWEN25_CHAT_DIR)/static_cmodel_chat" \
 			$(if $(strip $(QWEN25_CMODEL_CHAT_PROMPT)),--prompt "$(QWEN25_CMODEL_CHAT_PROMPT)",) \
 			$(QWEN25_CMODEL_CHAT_ARGS)
+
+# Unlike qwen25-cmodel-chat, this target never invokes the static-prompt
+# generator.  The selected artifact is loaded once and kept by one CModel
+# process across all terminal turns; it must therefore already contain enough
+# position-specialized programs for the requested session.
+qwen25-cmodel-session-chat: $(QWEN25_STATIC_PROMPT_RUNNER)
+	@test -f "$(QWEN25_CMODEL_SESSION_ARTIFACT)/manifest.json" || \
+		{ echo "missing resident CModel artifact: $(QWEN25_CMODEL_SESSION_ARTIFACT)" >&2; exit 1; }
+	conda run --no-capture-output -n tf_2_18 env PYTHONPATH="$(PROJECT_ROOT)" \
+		python compiler/examples/qwen3_int8/qwen25_static_cmodel_session_chat.py \
+			--runner "$(QWEN25_STATIC_PROMPT_RUNNER)" \
+			--artifact "$(QWEN25_CMODEL_SESSION_ARTIFACT)" \
+			--tokenizer "$(QWEN25_TOKENIZER)" \
+			$(QWEN25_CMODEL_SESSION_CHAT_ARGS)
+
+qwen25-cmodel-session-three-turn: $(QWEN25_STATIC_PROMPT_RUNNER)
+	@test -f "$(QWEN25_CMODEL_SESSION_ARTIFACT)/manifest.json" || \
+		{ echo "missing resident CModel artifact: $(QWEN25_CMODEL_SESSION_ARTIFACT)" >&2; exit 1; }
+	conda run --no-capture-output -n tf_2_18 env PYTHONPATH="$(PROJECT_ROOT)" \
+		python compiler/examples/qwen3_int8/qwen25_static_cmodel_session_chat.py \
+			--runner "$(QWEN25_STATIC_PROMPT_RUNNER)" \
+			--artifact "$(QWEN25_CMODEL_SESSION_ARTIFACT)" \
+			--tokenizer "$(QWEN25_TOKENIZER)" \
+			--three-turn-file "$(QWEN25_CMODEL_SESSION_THREE_TURN_FILE)" \
+			$(QWEN25_CMODEL_SESSION_THREE_TURN_ARGS)
 
 qwen25-cmodel-composition-diagnostic: qwen25-deploy-package
 	$(MAKE) -C cmodel build/libnpu_cmodel.a
@@ -405,7 +592,32 @@ $(QWEN25_STATIC_FULL_DIR)/manifest.json: Makefile \
 			--checkpoint "$(QWEN25_AWQ_CHECKPOINT)" \
 			--composition "$(QWEN25_NPU_COMPOSITION)" \
 			--calibration "$(QWEN25_AWQ_CALIBRATION)" \
-			--output "$(QWEN25_STATIC_FULL_DIR)"
+			--output "$(QWEN25_STATIC_FULL_DIR)" \
+			--kv-capacity "$(QWEN25_STATIC_KV_CAPACITY)"
+
+# Emit the position-independent Q25FUL2 image explicitly.  This target is
+# intentionally separate from the legacy Q25FUL1 position-0 export: producing
+# a 32K ring materializes the full command graph and can take several minutes
+# and hundreds of MiB of temporary storage.  Keep the package as the make
+# target so an existing validated image is reused on subsequent invocations.
+qwen25-static-reusable-package: $(QWEN25_STATIC_REUSABLE_PACKAGE)
+
+$(QWEN25_STATIC_REUSABLE_PACKAGE): Makefile \
+		compiler/tvm_backend/qwen25_static_full_token.py \
+		compiler/tvm_backend/qwen25_static_vertical_slice.py \
+		compiler/tvm_backend/qwen25_static_full_package.py \
+		$(QWEN25_NPU_COMPOSITION)/composition.json \
+		$(QWEN25_AWQ_CALIBRATION) \
+		$(QWEN25_AWQ_CHECKPOINT)/model.safetensors \
+		$(QWEN25_TOKENIZER)/tokenizer.json
+	conda run --no-capture-output -n tf_2_18 env PYTHONPATH="$(PROJECT_ROOT)" \
+		python compiler/tvm_backend/qwen25_static_full_token.py \
+			--checkpoint "$(QWEN25_AWQ_CHECKPOINT)" \
+			--composition "$(QWEN25_NPU_COMPOSITION)" \
+			--calibration "$(QWEN25_AWQ_CALIBRATION)" \
+			--output "$(QWEN25_STATIC_REUSABLE_DIR)" \
+			--kv-capacity "$(QWEN25_STATIC_KV_CAPACITY)" \
+			--reusable-context --tokenizer "$(QWEN25_TOKENIZER)"
 
 $(QWEN25_STATIC_FULL_RUNNER): compiler/tests/qwen25_static_full_token_cmodel_runner.c \
 		cmodel/build/libnpu_cmodel.a
@@ -416,10 +628,12 @@ qwen25-cmodel-static-position0: $(QWEN25_STATIC_FULL_DIR)/manifest.json \
 		$(QWEN25_STATIC_FULL_RUNNER)
 	@kv_offset=$$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["kv_ring_file_offset"])' \
 		"$(QWEN25_STATIC_FULL_DIR)/manifest.json"); \
+	weight_file=$$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["artifacts"]["weights"]["file"])' \
+		"$(QWEN25_STATIC_FULL_DIR)/manifest.json"); \
 	"$(QWEN25_STATIC_FULL_RUNNER)" \
 		"$(QWEN25_STATIC_FULL_DIR)/full-token.structure.cmd128.bin" \
 		"$(QWEN25_STATIC_FULL_DIR)/full-token.embedding.i8.bin" \
-		"$(QWEN25_STATIC_FULL_DIR)/weight-window-repack/shared_weight_constants.bin" \
+		"$(QWEN25_STATIC_FULL_DIR)/$$weight_file" \
 		"$(QWEN25_STATIC_FULL_DIR)/full-token.parameters-kv.bin" \
 		"$(QWEN25_STATIC_FULL_DIR)/full-token.layer-checkpoints.u32.bin" \
 		"$$kv_offset" "$(QWEN25_STATIC_FULL_INPUT_TOKEN)" \
@@ -446,6 +660,8 @@ qwen25-soc-numeric-performance-package: $(QWEN25_STATIC_FULL_DIR)/manifest.json
 
 $(QWEN25_STATIC_PROMPT_DIR)/manifest.json: Makefile \
 		compiler/tvm_backend/qwen25_static_full_prompt.py \
+		compiler/tvm_backend/qwen25_static_full_token.py \
+		compiler/tvm_backend/qwen25_mqr4_mixed_image.py \
 		$(QWEN25_NPU_COMPOSITION)/composition.json \
 		$(QWEN25_AWQ_CALIBRATION) \
 		$(QWEN25_AWQ_CHECKPOINT)/model.safetensors \
@@ -458,7 +674,8 @@ $(QWEN25_STATIC_PROMPT_DIR)/manifest.json: Makefile \
 			--calibration "$(QWEN25_AWQ_CALIBRATION)" \
 			--output "$(QWEN25_STATIC_PROMPT_DIR)" \
 			--prompt "$(QWEN25_CMODEL_PROMPT)" \
-			--decode-positions "$(QWEN25_STATIC_DECODE_POSITIONS)"
+			--decode-positions "$(QWEN25_STATIC_DECODE_POSITIONS)" \
+			--kv-capacity "$(QWEN25_STATIC_KV_CAPACITY)"
 
 $(QWEN25_STATIC_PROMPT_RUNNER): compiler/tests/qwen25_static_prompt_cmodel_runner.c \
 		cmodel/build/libnpu_cmodel.a
@@ -472,7 +689,7 @@ qwen25-cmodel-static-decode: $(QWEN25_STATIC_PROMPT_DIR)/manifest.json \
 	"$(QWEN25_STATIC_PROMPT_RUNNER)" \
 		"$(QWEN25_STATIC_PROMPT_DIR)/full-prompt.cmd128.bin" \
 		"$(QWEN25_STATIC_PROMPT_DIR)/full-prompt.embedding.i8.bin" \
-		"$(QWEN25_STATIC_PROMPT_DIR)/weight-window-repack/shared_weight_constants.bin" \
+		"$(QWEN25_STATIC_PROMPT_DIR)/mixed-weight-image/shared_weight_constants.bin" \
 		"$(QWEN25_STATIC_PROMPT_DIR)/full-prompt.parameters-kv.bin" \
 		"$(QWEN25_STATIC_PROMPT_DIR)/full-prompt.records.bin" \
 		"$$kv_offset"
@@ -550,6 +767,48 @@ qwen25-soc-first-token: qwen25-soc-staged-package
 		NPU_SOC_QWEN25_PACKAGE="$(QWEN25_SOC_PACKAGE)" \
 		QWEN25_STAGED_MAX_CYCLES=50000000
 
+qwen25-soc-chat-build:
+	$(MAKE) -C soc sim-qwen25-interactive-build
+
+# The default package is generated on demand.  An explicitly supplied package
+# (for example a short 128-position regression image) must not trigger the
+# expensive 32K export as an unrelated prerequisite.
+ifeq ($(filter command line environment,$(origin QWEN25_SOC_CHAT_PACKAGE)),)
+qwen25-soc-chat: qwen25-static-reusable-package
+else
+qwen25-soc-chat:
+endif
+	@test -f "$(QWEN25_SOC_CHAT_PACKAGE)" || \
+		{ echo "missing Q25FUL1/Q25FUL2 package: $(QWEN25_SOC_CHAT_PACKAGE)" >&2; \
+		  echo "select an existing package with:" >&2; \
+		  echo "  make qwen25-soc-chat QWEN25_SOC_CHAT_PACKAGE=/absolute/path/model.bin" >&2; \
+		  echo "one-position qwen25_static_numeric_*.bin files cannot run a ChatML prompt; use qwen25-static-reusable-package for 32K" >&2; exit 1; }
+	@test -f "$(QWEN25_TOKENIZER)/tokenizer.json" || \
+		{ echo "missing tokenizer: $(QWEN25_TOKENIZER)" >&2; exit 1; }
+	$(MAKE) qwen25-soc-chat-build
+	@test -x "$(QWEN25_SOC_CHAT_SIMULATOR)" || \
+		{ echo "missing SoC chat simulator after build: $(QWEN25_SOC_CHAT_SIMULATOR)" >&2; exit 1; }
+	"$(QWEN25_CHAT_PYTHON)" soc/tools/qwen25_soc_chat_frontend.py \
+		--simulator "$(QWEN25_SOC_CHAT_SIMULATOR)" \
+		--package "$(QWEN25_SOC_CHAT_PACKAGE)" \
+		--tokenizer "$(QWEN25_TOKENIZER)" \
+		--log "$(QWEN25_SOC_CHAT_LOG)" $(QWEN25_SOC_CHAT_ARGS)
+
+# Build and launch the reusable 32K image without changing the legacy
+# QWEN25_SOC_CHAT_PACKAGE default used by older position-specialized tests.
+qwen25-soc-chat-q25ful2: qwen25-static-reusable-package
+	$(MAKE) qwen25-soc-chat \
+		QWEN25_SOC_CHAT_PACKAGE="$(QWEN25_STATIC_REUSABLE_PACKAGE)" \
+		QWEN25_SOC_CHAT_ARGS="--max-new-tokens 512 --max-context-tokens $(QWEN25_STATIC_KV_CAPACITY)"
+
+qwen25-soc-chat-uart-smoke: qwen25-soc-chat-build
+	@test -f "$(QWEN25_SOC_CHAT_UART_SMOKE_PACKAGE)" || \
+		{ echo "missing single-position Q25FUL1 smoke package: $(QWEN25_SOC_CHAT_UART_SMOKE_PACKAGE)" >&2; exit 1; }
+	cd "$(PROJECT_ROOT)" && printf 'C\nX\n' | \
+		NPU_SOC_QWEN25_INTERACTIVE_PACKAGE="$(QWEN25_SOC_CHAT_UART_SMOKE_PACKAGE)" \
+		NPU_SOC_MAX_CYCLES=5000000 NPU_SOC_PROGRESS_CYCLES=1000000 \
+		"$(QWEN25_SOC_CHAT_SIMULATOR)"
+
 qwen35-native-plan:
 	PYTHONPATH="$(PROJECT_ROOT)" python3 \
 		compiler/tvm_backend/qwen35_native_npu_planner.py \
@@ -577,6 +836,21 @@ qwen25-python-gpu: qwen25-python-gpu-build
 			--worker "$(PROJECT_ROOT)/compiler/examples/qwen3_int8/chat_python_worker.py" \
 			--model "$(QWEN25_AWQ_CHECKPOINT)" \
 			--tokenizer "$(QWEN25_TOKENIZER)" --require-awq \
+			--device cuda \
+			--model-label Qwen2.5-0.5B-Instruct \
+			$(QWEN25_SAMPLING_ARGS) $(QWEN25_CHAT_PYTHON_ARGS)
+
+qwen25-python-cpu: qwen25-python-gpu-build
+	env \
+		TMPDIR="$(TEMP_ROOT)" TEMP="$(TEMP_ROOT)" TMP="$(TEMP_ROOT)" \
+		PYTHONPATH="$(PROJECT_ROOT):$(PROJECT_ROOT)/.work/tvm_ffi_runtime:$(PROJECT_ROOT)/compiler/apache-tvm/python:$(TVM_COMPILER_DIR):$(TRADITIONAL_COMPILER_DIR):$(PROJECT_ROOT)/compiler:$(TVM_PYTHON_SITE)" \
+		LD_LIBRARY_PATH="$(PROJECT_ROOT)/.work/tvm_build/lib" \
+		"$(QWEN25_CHAT_PYTHON_BIN)" \
+			--python "$(QWEN25_CHAT_PYTHON)" \
+			--worker "$(PROJECT_ROOT)/compiler/examples/qwen3_int8/chat_python_worker.py" \
+			--model "$(QWEN25_AWQ_CHECKPOINT)" \
+			--tokenizer "$(QWEN25_TOKENIZER)" --require-awq \
+			--device cpu \
 			--model-label Qwen2.5-0.5B-Instruct \
 			$(QWEN25_SAMPLING_ARGS) $(QWEN25_CHAT_PYTHON_ARGS)
 

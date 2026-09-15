@@ -73,6 +73,9 @@ def produce(
     if not token_ids or len(token_ids) > kv_capacity:
         raise Qwen25StaticPromptBundleError("prompt must fit the configured KV ring")
     composition, loaded = full.load_composition_documents(composition_dir)
+    mqr4_document, mqr4_commands, mqr4_descriptors = (
+        full.mqr4_v2_graph.compile_decoder_linear_images(composition)
+    )
     calibration = full._read_json(calibration_path)
     repack_plan, _weight_bytes, _parameter_bytes = repacker.plan_repack(composition_dir)
 
@@ -85,6 +88,7 @@ def produce(
         block, layouts, final = full._build_static_parameter_image(
             checkpoint, calibration, composition,
             logical_base=parameter_cursor, position=position,
+            kv_capacity=kv_capacity,
         )
         padded = (len(block) + 63) & ~63
         parameter_offsets.append(parameter_cursor)
@@ -134,6 +138,8 @@ def produce(
         output.write(b"\0")
     _write_atomic(output_dir / "prompt.commands.bin", bytes(command_payload))
     _write_atomic(output_dir / "prompt.records.bin", bytes(record_payload))
+    _write_atomic(output_dir / "prompt.mqr4-v2-linear.cmd128.bin", mqr4_commands)
+    _write_atomic(output_dir / "prompt.mqr4-v2-linear.desc256.bin", mqr4_descriptors)
     with safe_open(checkpoint / "model.safetensors", framework="np") as handle:
         embedding = vertical._quantize_embedding_table(
             handle.get_tensor("model.embed_tokens.weight"),
@@ -159,6 +165,27 @@ def produce(
             "embedding": {"file": "prompt.embedding.i8.bin", "sha256": _sha256(embedding)},
             "parameters_kv": {"file": "prompt.parameters-kv.bin", "sha256": _sha256_file(parameter_kv)},
             "weights": {"file": str(weight_image.relative_to(output_dir)), "sha256": _sha256_file(weight_image)},
+            "diagnostic_mqr4_v2_linear_commands": {
+                "file": "prompt.mqr4-v2-linear.cmd128.bin",
+                "bytes": len(mqr4_commands), "sha256": _sha256(mqr4_commands),
+            },
+            "diagnostic_mqr4_v2_linear_descriptors": {
+                "file": "prompt.mqr4-v2-linear.desc256.bin",
+                "bytes": len(mqr4_descriptors), "sha256": _sha256(mqr4_descriptors),
+            },
+        },
+        "diagnostic_mqr4_v2_linear_graph": {
+            key: mqr4_document["metadata"][key]
+            for key in (
+                "layer_count", "linear_count", "command_count",
+                "descriptor_count", "descriptor_ddr_base", "descriptor_bytes",
+                "command_field_counts", "max_l1_end", "peak_linear_l1_bytes",
+                "performance_baseline_only", "performance_target_validated",
+                "required_performance_work",
+                "diagnostic_only", "executable_with_full_token_graph",
+                "real_weight_profile_binding", "nonlinear_l1_edges_bound",
+                "descriptor_pointer_relocation_bound",
+            )
         },
         "weight_window_switch_count_per_program": len(materialized["addressing"]["window_switches"]),
         "runtime_cpu_tensor_math": False,

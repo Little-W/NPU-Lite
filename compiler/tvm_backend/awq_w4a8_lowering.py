@@ -14,6 +14,7 @@ from __future__ import annotations
 import dataclasses
 import json
 import math
+import struct
 from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
@@ -28,12 +29,15 @@ from compiler.tvm_backend.quantization_contract import (
     MATRIX_REQUANT_RECORD_BYTES,
     MATRIX_REQUANT_RECORD_SLOTS,
     MATRIX_REQUANT_SLOT_BYTES,
+    MATRIX_ULTRA_COMPACT_REQUANT_RECORD_BYTES,
+    MATRIX_ULTRA_COMPACT_REQUANT_RECORD_SLOTS,
     MatrixRequantEntry,
     MatrixRequantHeader,
     QuantizationContractError,
     matrix_fixed_point,
     pack_matrix_compact_requant_record,
     pack_matrix_requant_record,
+    pack_matrix_ultra_compact_requant_record,
 )
 
 
@@ -44,6 +48,553 @@ MATRIX_REQUANT_PROFILE_MAX = 1023
 MATRIX_REQUANT_PROFILE_LAST_START = (
     MATRIX_REQUANT_PROFILE_MAX + 1 - MATRIX_REQUANT_RECORD_SLOTS
 )
+MQR4_V2_MAGIC = 0x3452514D
+MQR4_V2_PROFILE_VERSION = 2
+MQR4_V2_GROUP_SIZE = 128
+MQR4_V2_HEADER_BYTES = 64
+MQR4_V2_ENTRY_BYTES = 8
+MQR4_V3_PROFILE_VERSION = 3
+MQR4_V3_ENTRY_BYTES = 4
+MQR4_V2_STATE_BYTES = 64
+MQR4_V2_SUMMARY_BYTES = 32
+# Two 64-byte compact-C banks let the Direct producer for group g+1 overlap
+# the MQR4 consumer of group g.  Hardware keeps accepting legacy 64-byte
+# single-bank descriptors, while newly compiled graphs select ping-pong mode.
+MQR4_V2_DIRECT_SCRATCH_BYTES = 128
+MQR4_TILED_DESC_VERSION = 3
+MQR4_TILED_WIDE_BYTES = 8
+
+
+def pack_mqr4_v2_fixed_profile(
+    weight_scales: np.ndarray, signed_zero_points: np.ndarray, *,
+    logical_n: int | None = None,
+) -> bytes:
+    """Pack the integer-only MQR4 v2 static weight-scale profile.
+
+    Entries are little-endian ``{int32 M_W, uint8 N_W, int8 zp, 0, 0}``.
+    The activation scale is deliberately absent: DYNAMIC_A8 publishes its
+    Q31 ``M_A/N_A`` once per token in M4TS.
+    """
+
+    scales = np.asarray(weight_scales, dtype=np.float64)
+    zero_points = np.asarray(signed_zero_points)
+    if scales.ndim != 2 or scales.shape != zero_points.shape or scales.size == 0:
+        raise QuantizationContractError(
+            "MQR4 v2 scales and zero points must have one common [groups,N] shape"
+        )
+    if not np.all(np.isfinite(scales)) or np.any(scales <= 0.0):
+        raise QuantizationContractError("MQR4 v2 scales must be positive and finite")
+    if np.any(zero_points < -8) or np.any(zero_points > 7):
+        raise QuantizationContractError("MQR4 v2 signed zero point must fit INT4")
+    groups, tile_columns = (int(scales.shape[0]), int(scales.shape[1]))
+    n = tile_columns if logical_n is None else int(logical_n)
+    if n < tile_columns:
+        raise QuantizationContractError("MQR4 v2 logical N cannot be smaller than its tile")
+    header = [
+        MQR4_V2_MAGIC, MQR4_V2_PROFILE_VERSION, MQR4_V2_GROUP_SIZE,
+        groups, n, 0, 0, MQR4_V2_ENTRY_BYTES,
+    ] + [0] * 8
+    result = bytearray(struct.pack("<16I", *header))
+    for group in range(groups):
+        for column in range(tile_columns):
+            multiplier, shift = matrix_fixed_point(float(scales[group, column]))
+            result.extend(struct.pack(
+                "<iBbBB", multiplier, shift,
+                int(zero_points[group, column]), 0, 0,
+            ))
+    return bytes(result)
+
+
+def pack_mqr4_v2_tiled_profiles(
+    weight_scales: np.ndarray, signed_zero_points: np.ndarray
+) -> tuple[bytes, tuple[int, ...]]:
+    """Pack independent tile-local profiles in output-tile-major order."""
+
+    scales = np.asarray(weight_scales)
+    zero_points = np.asarray(signed_zero_points)
+    if scales.ndim != 2 or scales.shape != zero_points.shape or scales.size == 0:
+        raise QuantizationContractError(
+            "MQR4 v2 scales and zero points must have one common [groups,N] shape"
+        )
+    n = int(scales.shape[1])
+    image = bytearray()
+    offsets: list[int] = []
+    for base in range(0, n, 16):
+        offsets.append(len(image))
+        image.extend(pack_mqr4_v2_fixed_profile(
+            scales[:, base:base + 16], zero_points[:, base:base + 16],
+            logical_n=n,
+        ))
+    return bytes(image), tuple(offsets)
+
+
+def pack_mqr4_v3_fixed_profile(
+    weight_scales: np.ndarray, signed_zero_points: np.ndarray, *,
+    logical_n: int | None = None,
+) -> bytes:
+    """Pack the lossless 32-bit MQR4 fixed-point profile.
+
+    The profiled Q31 contract guarantees bit 30 is one and bits 6:0 are zero.
+    A tile-local base shift makes the remaining shift fit four bits.  Each
+    entry is ``{shift_delta[3:0], zp[3:0], 0, M[29:7]}``, preserving the exact
+    multiplier used by v2 while placing two output columns in one L1 beat.
+    """
+
+    scales = np.asarray(weight_scales, dtype=np.float64)
+    zero_points = np.asarray(signed_zero_points)
+    if scales.ndim != 2 or scales.shape != zero_points.shape or scales.size == 0:
+        raise QuantizationContractError(
+            "MQR4 v3 scales and zero points must have one common [groups,N] shape"
+        )
+    if not np.all(np.isfinite(scales)) or np.any(scales <= 0.0):
+        raise QuantizationContractError("MQR4 v3 scales must be positive and finite")
+    if np.any(zero_points < -8) or np.any(zero_points > 7):
+        raise QuantizationContractError("MQR4 v3 signed zero point must fit INT4")
+    groups, tile_columns = (int(scales.shape[0]), int(scales.shape[1]))
+    n = tile_columns if logical_n is None else int(logical_n)
+    if n < tile_columns:
+        raise QuantizationContractError("MQR4 v3 logical N cannot be smaller than its tile")
+    fixed = [
+        [matrix_fixed_point(float(scales[group, column]))
+         for column in range(tile_columns)]
+        for group in range(groups)
+    ]
+    shifts = [item[1] for row in fixed for item in row]
+    base_shift = min(shifts)
+    if max(shifts) - base_shift > 15:
+        raise QuantizationContractError(
+            "MQR4 v3 tile shift span exceeds the four-bit delta"
+        )
+    header = [
+        MQR4_V2_MAGIC, MQR4_V3_PROFILE_VERSION, MQR4_V2_GROUP_SIZE,
+        groups, n, base_shift, 0, MQR4_V3_ENTRY_BYTES,
+    ] + [0] * 8
+    result = bytearray(struct.pack("<16I", *header))
+    for group in range(groups):
+        for column in range(tile_columns):
+            multiplier, shift = fixed[group][column]
+            if (multiplier & (1 << 30)) == 0 or multiplier & 0x7F:
+                raise QuantizationContractError(
+                    "MQR4 v3 requires normalized Q31 with seven zero LSBs"
+                )
+            word = (
+                ((multiplier >> 7) & 0x7FFFFF)
+                | ((int(zero_points[group, column]) & 0xF) << 24)
+                | ((shift - base_shift) << 28)
+            )
+            result.extend(struct.pack("<I", word))
+        # A compact group remains an independent 64-bit L1 stream.  Pad an
+        # odd final column so the next group never starts in the upper half
+        # of the preceding group's beat.
+        if tile_columns & 1:
+            result.extend(bytes(MQR4_V3_ENTRY_BYTES))
+    return bytes(result)
+
+
+def pack_mqr4_v3_tiled_profiles(
+    weight_scales: np.ndarray, signed_zero_points: np.ndarray
+) -> tuple[bytes, tuple[int, ...]]:
+    """Pack compact tile-local profiles in output-tile-major order."""
+
+    scales = np.asarray(weight_scales)
+    zero_points = np.asarray(signed_zero_points)
+    if scales.ndim != 2 or scales.shape != zero_points.shape or scales.size == 0:
+        raise QuantizationContractError(
+            "MQR4 v3 scales and zero points must have one common [groups,N] shape"
+        )
+    n = int(scales.shape[1])
+    image = bytearray()
+    offsets: list[int] = []
+    for base in range(0, n, 16):
+        offsets.append(len(image))
+        image.extend(pack_mqr4_v3_fixed_profile(
+            scales[:, base:base + 16], zero_points[:, base:base + 16],
+            logical_n=n,
+        ))
+    return bytes(image), tuple(offsets)
+
+
+def reorder_mqr4_v2_weight_panels(
+    group_major_panels: bytes, *, group_count: int, n: int
+) -> bytes:
+    """Reorder 1 KiB panels from ``[group,tile]`` to ``[tile,group]``."""
+
+    if group_count <= 0 or n <= 0:
+        raise QuantizationContractError("MQR4 v2 weight shape must be positive")
+    tiles = (n + 15) // 16
+    expected = group_count * tiles * 1024
+    if len(group_major_panels) != expected:
+        raise QuantizationContractError(
+            f"MQR4 v2 panel image must contain exactly {expected} bytes"
+        )
+    result = bytearray(expected)
+    target = 0
+    for tile in range(tiles):
+        for group in range(group_count):
+            source = (group * tiles + tile) * 1024
+            result[target:target + 1024] = group_major_panels[source:source + 1024]
+            target += 1024
+    return bytes(result)
+
+
+def mqr4_v2_l1_capacity(k: int, n: int) -> dict[str, int]:
+    """Return the resident MQR4 v2 L1 allocation and its components.
+
+    Wide accumulators and their common exponents remain in L1 across the
+    ACCUM/REDUCE/FINAL phases.  Spilling these arrays to DDR after every tile
+    only saved a few tens of KiB while adding four DMA commands per tile and
+    rereading data that the following FINAL phase consumes immediately.
+    """
+
+    if k < 256 or k > 4864 or k % 128 or n <= 0:
+        raise QuantizationContractError("invalid MQR4 v2 K/N capacity query")
+    groups = k // 128
+    tiles = (n + 15) // 16
+    components = {
+        "source": k * 4,
+        "activation_codes": k,
+        "weights": groups * 1024,
+        "profile": MQR4_V2_HEADER_BYTES + groups * min(n, 16) * 8,
+        "wide": min(n, 16) * MQR4_TILED_WIDE_BYTES,
+        "common_shifts": min(n, 16),
+        # ACCUM reuses the 1x16 Direct engine and therefore needs two compact
+        # INT32 C images (2 x 16 lanes x 4 bytes).  FINAL overwrites the leading
+        # tile_columns x INT16 bytes before the output DMA runs.
+        "output": MQR4_V2_DIRECT_SCRATCH_BYTES,
+        "state": MQR4_V2_STATE_BYTES,
+        "summaries": tiles * MQR4_V2_SUMMARY_BYTES,
+        "output_scale": 4,
+    }
+    components["total"] = sum(components.values())
+    components["fits_one_mib"] = int(components["total"] <= (1 << 20))
+    resident_total = (components["total"] - components["wide"] -
+                      components["common_shifts"] +
+                      n * MQR4_TILED_WIDE_BYTES + n)
+    components["resident_total"] = resident_total
+    components["resident_fits_one_mib"] = int(resident_total <= (1 << 20))
+    return components
+
+
+def pack_m4ts_v2_initial_state(
+    *, total_tiles: int, clipping_ratio: float,
+    source_scale: float | None = None,
+) -> bytes:
+    """Build the 64-byte pre-DYNAMIC_A8 M4TS image."""
+
+    clip = float(clipping_ratio)
+    if isinstance(total_tiles, bool) or not isinstance(total_tiles, int) or total_tiles <= 0:
+        raise QuantizationContractError("M4TS total_tiles must be positive")
+    if not math.isfinite(clip) or not 0.0 < clip <= 1.0:
+        raise QuantizationContractError("M4TS clipping_ratio must be in (0,1]")
+    if source_scale is not None and (
+        not math.isfinite(float(source_scale)) or float(source_scale) <= 0.0
+    ):
+        raise QuantizationContractError("M4TS source_scale must be positive and finite")
+    state = bytearray(MQR4_V2_STATE_BYTES)
+    struct.pack_into("<IIII", state, 0, 0x5354344D, 2, 0, total_tiles)
+    if source_scale is not None:
+        struct.pack_into("<f", state, 16, float(source_scale))
+    struct.pack_into("<f", state, 20, clip)
+    return bytes(state)
+
+
+def build_mqr4_v2_tiled_document(
+    *, name: str, k: int, n: int,
+    source_ddr: int, weight_ddr: int, profile_ddr: int,
+    state_ddr: int, output_ddr: int, descriptor_ddr: int,
+    wide_spill_ddr: int, shift_spill_ddr: int,
+    source_l1: int, weight_l1: int, profile_l1: int,
+    state_l1: int, codes_l1: int, wide_l1: int,
+    shifts_l1: int, summaries_l1: int, output_l1: int,
+    output_scale_l1: int,
+    weight_l1_alt: int | None = None,
+    profile_l1_alt: int | None = None,
+    output_l1_alt: int | None = None,
+    final_output_l1: int | None = None,
+    profile_entry_bytes: int = MQR4_V2_ENTRY_BYTES,
+) -> dict[str, Any]:
+    """Create an assembler-ready, explicit-DMA MQR4 v2 M=1 graph.
+
+    The graph stages every Matrix boundary tensor in L1, runs external
+    Complex DYNAMIC_A8, then ACCUM tiles, one REDUCE, FINAL tiles, and an
+    explicit output DMA.  ``output_l1_alt`` lets a downstream epilogue keep
+    alternating tile scratch live while Matrix advances to the next tile.
+    ``final_output_l1`` instead places every FINAL result in one contiguous
+    INT16 vector while leaving ACCUM on the small alternating scratch.  That
+    layout lets DMA and Complex consume up to 256 columns per command without
+    changing the Matrix descriptor ABI.
+    Wide accumulators and common shifts stay resident
+    in L1 for the whole Linear whenever the complete arrays fit.  Very wide
+    outputs such as LM-head retain the tile-local DDR spill fallback through
+    ``wide_spill_ddr`` and ``shift_spill_ddr``.  No CPU summary reduction is
+    represented.
+    """
+
+    if not name or k < 256 or k > 4864 or k % MQR4_V2_GROUP_SIZE:
+        raise QuantizationContractError("MQR4 v2 requires a name and K=256..4864 divisible by 128")
+    if n <= 0:
+        raise QuantizationContractError("MQR4 v2 N must be positive")
+    if profile_entry_bytes not in (MQR4_V2_ENTRY_BYTES, MQR4_V3_ENTRY_BYTES):
+        raise QuantizationContractError("MQR4 profile entry must be 4 or 8 bytes")
+    if final_output_l1 is not None and (
+        isinstance(final_output_l1, bool)
+        or not isinstance(final_output_l1, int)
+        or final_output_l1 < 0
+        or final_output_l1 & 0xf
+        or final_output_l1 + n * 2 > (1 << 20)
+    ):
+        raise QuantizationContractError(
+            "MQR4 contiguous FINAL output must be 16-byte aligned inside 1 MiB L1"
+        )
+    tiles = (n + 15) // 16
+    groups = k // 128
+    weight_bytes = groups * tiles * 1024
+    profile_tile_bytes = []
+    for tile in range(tiles):
+        columns = min(16, n - tile * 16)
+        group_bytes = columns * profile_entry_bytes
+        if profile_entry_bytes == MQR4_V3_ENTRY_BYTES:
+            group_bytes = ((columns + 1) // 2) * 8
+        profile_tile_bytes.append(MQR4_V2_HEADER_BYTES + groups * group_bytes)
+    profile_offsets: list[int] = []
+    profile_bytes = 0
+    for size in profile_tile_bytes:
+        profile_offsets.append(profile_bytes)
+        profile_bytes += size
+    capacity = mqr4_v2_l1_capacity(k, n)
+    if not capacity["fits_one_mib"]:
+        raise QuantizationContractError("MQR4 v2 tile-local working set exceeds 1 MiB L1")
+    resident_wide = capacity["resident_fits_one_mib"] != 0
+    if (weight_l1_alt is None) != (profile_l1_alt is None):
+        raise QuantizationContractError(
+            "MQR4 v2 weight/profile alternate buffers must be configured together"
+        )
+    double_buffer = weight_l1_alt is not None
+    tensors: dict[str, dict[str, Any]] = {}
+
+    def tensor(key: str, address: int, space: str, dtype: str, size: int) -> None:
+        tensors[key] = {"addr": address, "space": space, "dtype": dtype,
+                        "region_bytes": size}
+
+    # Byte aliases make DMA counts unambiguous while Matrix consumes the
+    # same addresses with their architectural dtypes.
+    for suffix, ddr, l1, size in (
+        ("source", source_ddr, source_l1, k * 4),
+        ("state", state_ddr, state_l1, MQR4_V2_STATE_BYTES),
+    ):
+        tensor(f"{suffix}_ddr_bytes", ddr, "ddr", "int8", size)
+        tensor(f"{suffix}_l1_bytes", l1, "l1", "int8", size)
+    tensor("source", source_l1, "l1", "int32", k * 4)
+    tensor("state", state_l1, "l1", "int8", MQR4_V2_STATE_BYTES)
+    tensor("codes", codes_l1, "l1", "int8", k)
+    tensor("summaries", summaries_l1, "l1", "int32", tiles * MQR4_V2_SUMMARY_BYTES)
+    tensor("output_scale", output_scale_l1, "l1", "int32", 4)
+    for tile in range(tiles):
+        columns = min(16, n - tile * 16)
+        base = tile * 16
+        tile_weight_l1 = (
+            int(weight_l1_alt) if double_buffer and tile & 1 else weight_l1
+        )
+        tile_profile_l1 = (
+            int(profile_l1_alt) if double_buffer and tile & 1 else profile_l1
+        )
+        tensor(f"weight_ddr_{tile}_bytes", weight_ddr + tile * groups * 1024,
+               "ddr", "int8", groups * 1024)
+        tensor(f"weight_l1_{tile}_bytes", tile_weight_l1,
+               "l1", "int8", groups * 1024)
+        tensor(f"weight_{tile}", tile_weight_l1,
+               "l1", "int4", groups * 1024)
+        tensor(f"profile_ddr_{tile}_bytes", profile_ddr + profile_offsets[tile],
+               "ddr", "int8", profile_tile_bytes[tile])
+        tensor(f"profile_l1_{tile}_bytes", tile_profile_l1,
+               "l1", "int8", profile_tile_bytes[tile])
+        tensor(f"profile_{tile}", tile_profile_l1,
+               "l1", "int4", profile_tile_bytes[tile])
+        tile_wide_l1 = (wide_l1 + base * MQR4_TILED_WIDE_BYTES
+                        if resident_wide else wide_l1)
+        tile_shifts_l1 = shifts_l1 + base if resident_wide else shifts_l1
+        tensor(f"wide_{tile}", tile_wide_l1,
+               "l1", "int32", columns * MQR4_TILED_WIDE_BYTES)
+        tensor(f"shifts_{tile}", tile_shifts_l1,
+               "l1", "int8", columns)
+        if not resident_wide:
+            tensor(f"wide_l1_{tile}_bytes", wide_l1,
+                   "l1", "int8", columns * MQR4_TILED_WIDE_BYTES)
+            tensor(f"wide_ddr_{tile}_bytes",
+                   wide_spill_ddr + base * MQR4_TILED_WIDE_BYTES,
+                   "ddr", "int8", columns * MQR4_TILED_WIDE_BYTES)
+            tensor(f"shifts_l1_{tile}_bytes", shifts_l1,
+                   "l1", "int8", columns)
+            tensor(f"shifts_ddr_{tile}_bytes", shift_spill_ddr + base,
+                   "ddr", "int8", columns)
+        tile_output_l1 = (
+            int(output_l1_alt) if output_l1_alt is not None and tile & 1
+            else output_l1
+        )
+        tensor(f"output_{tile}", tile_output_l1, "l1", "int16",
+               MQR4_V2_DIRECT_SCRATCH_BYTES)
+        tile_final_l1 = (
+            int(final_output_l1) + base * 2
+            if final_output_l1 is not None else tile_output_l1
+        )
+        if final_output_l1 is not None:
+            tensor(f"final_output_{tile}", tile_final_l1, "l1", "int16",
+                   columns * 2)
+        tensor(f"output_l1_{tile}_bytes", tile_final_l1, "l1", "int8",
+               columns * 2 if final_output_l1 is not None
+               else MQR4_V2_DIRECT_SCRATCH_BYTES)
+        tensor(f"output_ddr_{tile}_bytes", output_ddr + base * 2,
+               "ddr", "int8", columns * 2)
+
+    operations: list[dict[str, Any]] = []
+    previous_dma: str | None = None
+    for suffix, size in (("source", k * 4), ("state", 64)):
+        operation: dict[str, Any] = {
+            "name": f"{name}_dma_{suffix}", "engine": "dma", "opcode": "COPY_1D",
+            "fields": {"common": {"src0": f"{suffix}_ddr_bytes",
+                                    "dst": f"{suffix}_l1_bytes"},
+                       "dma": {"shape": [size], "count": size}},
+        }
+        if previous_dma is not None:
+            operation["depends_on"] = [previous_dma]
+        operations.append(operation)
+        previous_dma = operation["name"]
+    operations.append({
+        "name": f"{name}_dynamic_a8", "engine": "complex", "opcode": "DYNAMIC_A8",
+        "depends_on": [f"{name}_dma_state"],
+        "fields": {"common": {"src0": "source", "src1": "state", "dst": "codes"},
+                   "complex": {"descriptor_addr": descriptor_ddr,
+                               "rows": 1, "length": k}},
+    })
+    previous = f"{name}_dynamic_a8"
+    buffer_consumer: list[str | None] = [None, None]
+    def matrix_phase(phase_name: str, tile: int, descriptor_index: int,
+                     depends: list[str]) -> dict[str, Any]:
+        base = tile * 16
+        columns = min(16, n - base)
+        destination = (
+            f"final_output_{tile}"
+            if phase_name == "final" and final_output_l1 is not None
+            else f"output_{tile}"
+        )
+        matrix_common = {
+            "src0": "source", "src1": f"weight_{tile}",
+            "src2": f"profile_{tile}", "dst": destination,
+            "aux0": "codes", "aux1": f"wide_{tile}",
+        }
+        continuation = phase_name in ("accum", "final") and tile != 0
+        matrix_fields = {
+            "descriptor_version": MQR4_TILED_DESC_VERSION,
+            "n": n, "k": k, "phase": phase_name,
+            "profile_entry_bytes": profile_entry_bytes,
+            "tile_column_base": base, "tile_columns": columns,
+            "first_tile": tile == 0, "last_tile": tile + 1 == tiles,
+            "total_tiles": tiles, "common_shifts": f"shifts_{tile}",
+            "output_scale": "output_scale", "state": "state",
+            "summaries": "summaries",
+        }
+        if not continuation:
+            matrix_fields["descriptor_addr"] = (
+                descriptor_ddr + 256 * descriptor_index
+            )
+        return {
+            "name": f"{name}_{phase_name}_{tile}", "engine": "matrix",
+            "opcode": "MQR4_CONTINUE" if continuation else "MQR4_GEMM",
+            "depends_on": depends,
+            "fields": {"common": dict(matrix_common), "matrix": matrix_fields},
+        }
+
+    for tile in range(tiles):
+        columns = min(16, n - tile * 16)
+        buffer_index = tile & 1
+        for suffix, count in (("weight", groups * 1024),
+                              ("profile", profile_tile_bytes[tile])):
+            if double_buffer and suffix == "weight":
+                # Both panel banks become available with the state image.  A
+                # bank may be refilled only after Matrix has consumed tile-2.
+                # Placing tile+1 DMA after tile Matrix in command order lets
+                # the independent DMA and Matrix engines run concurrently.
+                dma_dependencies = [
+                    buffer_consumer[buffer_index]
+                    or f"{name}_dma_state"
+                ]
+            else:
+                dma_dependencies = [previous]
+            op = {
+                "name": f"{name}_dma_{suffix}_{tile}", "engine": "dma",
+                "opcode": "COPY_1D", "depends_on": dma_dependencies,
+                "fields": {"common": {
+                    "src0": f"{suffix}_ddr_{tile}_bytes",
+                    "dst": f"{suffix}_l1_{tile}_bytes"},
+                    "dma": {"shape": [count], "count": count}},
+            }
+            operations.append(op)
+            previous = op["name"]
+        operations.append(matrix_phase("accum", tile, 1, [previous]))
+        if double_buffer:
+            matrix_dependencies = [previous]
+            if tile == 0:
+                matrix_dependencies.append(f"{name}_dynamic_a8")
+            else:
+                matrix_dependencies.append(f"{name}_accum_{tile - 1}")
+            operations[-1]["depends_on"] = matrix_dependencies
+            buffer_consumer[buffer_index] = f"{name}_accum_{tile}"
+        previous = f"{name}_accum_{tile}"
+        if not resident_wide:
+            for suffix, count in (
+                ("wide", columns * MQR4_TILED_WIDE_BYTES),
+                ("shifts", columns),
+            ):
+                op = {
+                    "name": f"{name}_dma_{suffix}_spill_{tile}", "engine": "dma",
+                    "opcode": "COPY_1D", "depends_on": [previous],
+                    "fields": {"common": {
+                        "src0": f"{suffix}_l1_{tile}_bytes",
+                        "dst": f"{suffix}_ddr_{tile}_bytes"},
+                        "dma": {"shape": [count], "count": count}},
+                }
+                operations.append(op)
+                previous = op["name"]
+    reduce_op = matrix_phase(
+        "reduce", 0, 2, [previous]
+    )
+    reduce_op["fields"]["matrix"]["first_tile"] = True
+    reduce_op["fields"]["matrix"]["last_tile"] = True
+    operations.append(reduce_op)
+    previous = f"{name}_reduce_0"
+    for tile in range(tiles):
+        columns = min(16, n - tile * 16)
+        if not resident_wide:
+            for suffix, count in (
+                ("wide", columns * MQR4_TILED_WIDE_BYTES),
+                ("shifts", columns),
+            ):
+                op = {
+                    "name": f"{name}_dma_{suffix}_reload_{tile}", "engine": "dma",
+                    "opcode": "COPY_1D", "depends_on": [previous],
+                    "fields": {"common": {
+                        "src0": f"{suffix}_ddr_{tile}_bytes",
+                        "dst": f"{suffix}_l1_{tile}_bytes"},
+                        "dma": {"shape": [count], "count": count}},
+                }
+                operations.append(op)
+                previous = op["name"]
+        operations.append(matrix_phase(
+            "final", tile, 3, [previous]
+        ))
+        previous = f"{name}_final_{tile}"
+        output_bytes = columns * 2
+        operations.append({
+            "name": f"{name}_dma_output_{tile}", "engine": "dma",
+            "opcode": "COPY_1D", "depends_on": [previous],
+            "fields": {"common": {
+                "src0": f"output_l1_{tile}_bytes",
+                "dst": f"output_ddr_{tile}_bytes"},
+                "dma": {"shape": [output_bytes], "count": output_bytes}},
+        })
+        previous = f"{name}_dma_output_{tile}"
+    return {"schema_version": 1, "target": {"axi_addr_bits": 40},
+            "tensors": tensors, "operations": operations}
 
 
 @dataclasses.dataclass(frozen=True)
@@ -133,7 +684,9 @@ class MatrixRequantProfileWindow:
         self, profile_slot: int, *, record_bytes: int = MATRIX_REQUANT_RECORD_BYTES
     ) -> int:
         if record_bytes not in (
-            MATRIX_REQUANT_RECORD_BYTES, MATRIX_COMPACT_REQUANT_RECORD_BYTES
+            MATRIX_REQUANT_RECORD_BYTES,
+            MATRIX_COMPACT_REQUANT_RECORD_BYTES,
+            MATRIX_ULTRA_COMPACT_REQUANT_RECORD_BYTES,
         ):
             raise QuantizationContractError("unsupported Matrix profile size")
         record_slots = record_bytes // MATRIX_REQUANT_SLOT_BYTES
@@ -230,6 +783,7 @@ class DirectMatrixRequantCommand:
     wait_for: tuple[str, ...]
     completion_event: str
     compact_requant_profile: bool = False
+    ultra_compact_requant_profile: bool = False
 
     def as_dict(self) -> dict[str, Any]:
         return {
@@ -273,6 +827,7 @@ class DirectMatrixRequantCommand:
                 "accumulate_c": self.accumulate_c,
                 "requant_profile": self.requant_profile,
                 "compact_requant_profile": self.compact_requant_profile,
+                "ultra_compact_requant_profile": self.ultra_compact_requant_profile,
             },
             "planning": {
                 "awq_group_index": self.group_index,
@@ -560,6 +1115,7 @@ def lower_awq_w4a8_linear(
     activation_min: int | None = None,
     activation_max: int | None = None,
     compact_requant_profile: bool = False,
+    ultra_compact_requant_profile: bool = False,
 ) -> AwqW4A8Lowering:
     """Produce Direct W4A8 commands and ping-pong-staged ``MQR1`` records.
 
@@ -600,11 +1156,23 @@ def lower_awq_w4a8_linear(
         raise QuantizationContractError("MQR1 DDR base must be 64-byte aligned")
     if not isinstance(compact_requant_profile, bool):
         raise QuantizationContractError("compact_requant_profile must be a boolean")
+    if not isinstance(ultra_compact_requant_profile, bool):
+        raise QuantizationContractError(
+            "ultra_compact_requant_profile must be a boolean"
+        )
+    if ultra_compact_requant_profile and not compact_requant_profile:
+        raise QuantizationContractError(
+            "ultra_compact_requant_profile requires compact_requant_profile"
+        )
     record_bytes = (
+        MATRIX_ULTRA_COMPACT_REQUANT_RECORD_BYTES
+        if ultra_compact_requant_profile else
         MATRIX_COMPACT_REQUANT_RECORD_BYTES
         if compact_requant_profile else MATRIX_REQUANT_RECORD_BYTES
     )
     record_slots = (
+        MATRIX_ULTRA_COMPACT_REQUANT_RECORD_SLOTS
+        if ultra_compact_requant_profile else
         MATRIX_COMPACT_REQUANT_RECORD_SLOTS
         if compact_requant_profile else MATRIX_REQUANT_RECORD_SLOTS
     )
@@ -613,6 +1181,13 @@ def lower_awq_w4a8_linear(
     )
     if not staging_slots:
         raise QuantizationContractError("at least one Matrix staging profile is required")
+    if compact_requant_profile and any(
+        bool(slot & 0x100) != ultra_compact_requant_profile
+        for slot in staging_slots
+    ):
+        raise QuantizationContractError(
+            "compact Matrix profile slot bit 8 must select the requested MQR2/MQR3 format"
+        )
     if weights.group_size % MATRIX_REQUANT_SLOT_BYTES:
         raise QuantizationContractError(
             "AWQ group_size must be a multiple of 64 for aligned Direct A slices"
@@ -686,7 +1261,9 @@ def lower_awq_w4a8_linear(
                 per_output_channel=True,
             )
             records.extend(
-                pack_matrix_compact_requant_record(header, entries)
+                pack_matrix_ultra_compact_requant_record(header, entries)
+                if ultra_compact_requant_profile
+                else pack_matrix_compact_requant_record(header, entries)
                 if compact_requant_profile
                 else pack_matrix_requant_record(header, entries)
             )
@@ -736,6 +1313,7 @@ def lower_awq_w4a8_linear(
                 wait_for=tuple(matrix_wait),
                 completion_event=f"{matrix_name}.done",
                 compact_requant_profile=compact_requant_profile,
+                ultra_compact_requant_profile=ultra_compact_requant_profile,
             ))
             previous_slot_consumer[slot] = matrix_name
             previous_group_consumer[tile_index] = matrix_name
@@ -751,7 +1329,10 @@ def lower_awq_w4a8_linear(
         profile_window=profile_window,
         parameter_dmas=tuple(dmas),
         matrix_commands=tuple(commands),
-        requant_record_format="MQR2" if compact_requant_profile else "MQR1",
+        requant_record_format=(
+            "MQR3" if ultra_compact_requant_profile else
+            "MQR2" if compact_requant_profile else "MQR1"
+        ),
         requant_record_bytes=record_bytes,
         requant_record_slots=record_slots,
     )

@@ -1,3 +1,5 @@
+`timescale 1ns/1ps
+
 package npu_rtl_pkg;
 
   /* verilator lint_off UNUSEDPARAM */
@@ -96,6 +98,21 @@ package npu_rtl_pkg;
   localparam logic [7:0] NPU_OPCODE_GLOBAL_FENCE     = 8'h04;
   localparam logic [7:0] NPU_OPCODE_SET_WEIGHT_WINDOW = 8'h05;
   localparam logic [7:0] NPU_OPCODE_SET_KV_WINDOW     = 8'h06;
+  localparam logic [7:0] NPU_OPCODE_EVENT_REARM_RANGE = 8'h08;
+  /* The limit is consumed by npu_lsc; keep it quiet when this package is
+   * linted in isolation with only the program sequencer. */
+  /* verilator lint_off UNUSEDPARAM */
+  localparam logic [31:0] NPU_PROGRAM_CONTEXT_MAX_TOKENS = 32'd262144;
+  /* cmd128 field 53 is consumed by npu_program_sequencer and never reaches
+   * the command frontend/task scheduler. */
+  localparam logic [5:0] NPU_CMD_FIELD_CONTEXT_GUARD = 6'd53;
+  localparam logic [23:0] NPU_CONTEXT_PATCH_MAGIC = 24'hc0_25a7;
+  localparam logic [7:0] NPU_CONTEXT_META_GUARD_MARKER = 8'h01;
+  localparam logic [7:0] NPU_CONTEXT_META_PATCH_MARKER = 8'h02;
+  /* A continuation command reuses the most recently materialized tiled
+   * MQR4 descriptor and replaces only the four tile-local L1 addresses.
+   * It remains a Matrix MQR4 operation after frontend expansion. */
+  localparam logic [5:0] NPU_CMD_FIELD_MQR4_CONTINUE = 6'd54;
   localparam logic [7:0] NPU_OPCODE_DMA_COPY_1D      = 8'h20;
   localparam logic [7:0] NPU_OPCODE_DMA_COPY_ND      = 8'h21;
   localparam logic [7:0] NPU_OPCODE_DMA_FILL         = 8'h22;
@@ -104,7 +121,6 @@ package npu_rtl_pkg;
   localparam logic [7:0] NPU_OPCODE_DMA_SPLIT        = 8'h25;
   localparam logic [7:0] NPU_OPCODE_DMA_GATHER_ND    = 8'h28;
   localparam logic [7:0] NPU_OPCODE_DMA_SCATTER_ND   = 8'h29;
-  localparam logic [7:0] NPU_OPCODE_DMA_STREAM_RX    = 8'h2a;
   localparam logic [7:0] NPU_OPCODE_GEMM             = 8'h40;
   localparam logic [7:0] NPU_OPCODE_BMM              = 8'h41;
   localparam logic [7:0] NPU_OPCODE_GEMM_ACCUM       = 8'h42;
@@ -112,6 +128,7 @@ package npu_rtl_pkg;
   localparam logic [7:0] NPU_OPCODE_GEMM_ZERO_LOCAL  = 8'h44;
   localparam logic [7:0] NPU_OPCODE_GEMM_ACCUM_HOLD  = 8'h45;
   localparam logic [7:0] NPU_OPCODE_DIRECT_GEMM      = 8'h46;
+  localparam logic [7:0] NPU_OPCODE_MQR4_GEMM        = 8'h47;
   localparam logic [7:0] NPU_OPCODE_VADD_I           = 8'h60;
   localparam logic [7:0] NPU_OPCODE_VSUB_I           = 8'h61;
   localparam logic [7:0] NPU_OPCODE_VMUL_I           = 8'h62;
@@ -139,11 +156,18 @@ package npu_rtl_pkg;
   localparam logic [7:0] NPU_OPCODE_ARGMAX_I         = 8'h8d;
   localparam logic [7:0] NPU_OPCODE_FP32_REDUCE_MAC_I = 8'h8e;
   localparam logic [7:0] NPU_OPCODE_MIXED_FMA_I       = 8'h8f;
+  localparam logic [7:0] NPU_OPCODE_ONLINE_SOFTMAX_PV_I = 8'h90;
+  localparam logic [7:0] NPU_OPCODE_DYNAMIC_A8_I      = 8'h91;
+  localparam logic [7:0] NPU_OPCODE_FP32_MUL_SCALE_I = 8'h92;
+  /* Keep package-only constants visible to full builds while suppressing
+   * isolation-lint noise for the many opcode aliases. */
+  /* verilator lint_on UNUSEDPARAM */
 
   function automatic logic npu_cmd_opcode_valid(
     input logic [5:0] opcode_field
   );
-    return opcode_field <= 6'd48;
+    return opcode_field <= 6'd52 ||
+           opcode_field == NPU_CMD_FIELD_MQR4_CONTINUE;
   endfunction
 
   function automatic logic [3:0] npu_cmd_engine_from_opcode(
@@ -151,11 +175,14 @@ package npu_rtl_pkg;
   );
     if (!npu_cmd_opcode_valid(opcode_field))
       return 4'hf;
-    if (opcode_field >= 6'd33 && opcode_field <= 6'd35)
+    if ((opcode_field >= 6'd33 && opcode_field <= 6'd35) ||
+        opcode_field == 6'd48 ||
+        opcode_field == NPU_CMD_FIELD_MQR4_CONTINUE)
       return NPU_ENGINE_MATRIX;
-    if (opcode_field == 6'd44 || opcode_field == 6'd46)
+    if (opcode_field == 6'd44 || opcode_field == 6'd46 ||
+        opcode_field == 6'd52)
       return NPU_ENGINE_CONTROL;
-    if (opcode_field == 6'd45 || opcode_field == 6'd48)
+    if (opcode_field == 6'd45)
       return NPU_ENGINE_DMA;
     if (opcode_field <= 6'd4)
       return NPU_ENGINE_CONTROL;
@@ -197,6 +224,12 @@ package npu_rtl_pkg;
       6'd33: return NPU_OPCODE_GEMM_ZERO_LOCAL;
       6'd34: return NPU_OPCODE_GEMM_ACCUM_HOLD;
       6'd35: return NPU_OPCODE_DIRECT_GEMM;
+      6'd48: return NPU_OPCODE_MQR4_GEMM;
+      6'd49: return NPU_OPCODE_ONLINE_SOFTMAX_PV_I;
+      6'd50: return NPU_OPCODE_DYNAMIC_A8_I;
+      6'd51: return NPU_OPCODE_FP32_MUL_SCALE_I;
+      6'd52: return NPU_OPCODE_EVENT_REARM_RANGE;
+      NPU_CMD_FIELD_MQR4_CONTINUE: return NPU_OPCODE_MQR4_GEMM;
       6'd36: return NPU_OPCODE_VMUL_RESCALE_I;
       6'd37: return NPU_OPCODE_REQUANTIZE_I;
       6'd38: return NPU_OPCODE_FP32_ADD_I;
@@ -209,7 +242,6 @@ package npu_rtl_pkg;
       6'd44: return NPU_OPCODE_SET_WEIGHT_WINDOW;
       6'd45: return NPU_OPCODE_DMA_SCATTER_ND;
       6'd46: return NPU_OPCODE_SET_KV_WINDOW;
-      6'd48: return NPU_OPCODE_DMA_STREAM_RX;
       default: return 8'hff;
     endcase
   endfunction
@@ -315,7 +347,8 @@ package npu_rtl_pkg;
             NPU_OPCODE_EVENT_JOIN,
             NPU_OPCODE_GLOBAL_FENCE,
             NPU_OPCODE_SET_WEIGHT_WINDOW,
-            NPU_OPCODE_SET_KV_WINDOW
+            NPU_OPCODE_SET_KV_WINDOW,
+            NPU_OPCODE_EVENT_REARM_RANGE
           };
         end
         NPU_ENGINE_DMA: begin
@@ -327,8 +360,7 @@ package npu_rtl_pkg;
             NPU_OPCODE_DMA_PACK,
             NPU_OPCODE_DMA_SPLIT,
             NPU_OPCODE_DMA_GATHER_ND,
-            NPU_OPCODE_DMA_SCATTER_ND,
-            NPU_OPCODE_DMA_STREAM_RX
+            NPU_OPCODE_DMA_SCATTER_ND
           };
         end
         NPU_ENGINE_MATRIX: begin
@@ -339,7 +371,8 @@ package npu_rtl_pkg;
             NPU_OPCODE_GEMM_ZERO,
             NPU_OPCODE_GEMM_ZERO_LOCAL,
             NPU_OPCODE_GEMM_ACCUM_HOLD,
-            NPU_OPCODE_DIRECT_GEMM
+            NPU_OPCODE_DIRECT_GEMM,
+            NPU_OPCODE_MQR4_GEMM
           };
         end
         NPU_ENGINE_VECTOR: begin
@@ -371,7 +404,10 @@ package npu_rtl_pkg;
             NPU_OPCODE_FP32_SUM_I,
             NPU_OPCODE_FP32_MAC_I,
             NPU_OPCODE_FP32_REQUANT_I,
-            NPU_OPCODE_MIXED_FMA_I
+            NPU_OPCODE_MIXED_FMA_I,
+            NPU_OPCODE_ONLINE_SOFTMAX_PV_I,
+            NPU_OPCODE_DYNAMIC_A8_I,
+            NPU_OPCODE_FP32_MUL_SCALE_I
           };
         end
         default: return 1'b0;

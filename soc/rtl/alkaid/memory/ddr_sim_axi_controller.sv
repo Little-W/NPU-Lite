@@ -156,6 +156,17 @@ module ddr_sim_axi_controller #(
     reg [1:0] r_resp_q;
     reg r_last_q;
 
+    // Keep one accepted read behind the active burst.  The NPU MIF issues at
+    // most one lookahead AR and uses an ordered ID, so a single-entry queue is
+    // sufficient to model a controller that accepts the next command while
+    // the current burst is returning.  Data remains strictly in AR order.
+    reg r_pending_q;
+    reg [C_S_AXI_ID_WIDTH-1:0] r_pending_id_q;
+    reg [C_S_AXI_ADDR_WIDTH-1:0] r_pending_addr_q;
+    reg [7:0] r_pending_len_q;
+    reg [2:0] r_pending_size_q;
+    reg [1:0] r_pending_burst_q;
+
     function automatic [C_S_AXI_ADDR_WIDTH-1:0] burst_next_addr(
         input [C_S_AXI_ADDR_WIDTH-1:0] current,
         input [C_S_AXI_ADDR_WIDTH-1:0] start,
@@ -308,7 +319,11 @@ module ddr_sim_axi_controller #(
     assign S_AXI_BRESP = b_resp_q;
     assign S_AXI_BVALID = b_valid_q;
 
-    assign S_AXI_ARREADY = !r_active_q && !r_valid_q;
+    // Do not accept on the active last-beat handshake.  A lookahead request
+    // has the entire preceding burst in which to enter the pending slot, and
+    // excluding this one ambiguous cycle keeps promotion deterministic.
+    assign S_AXI_ARREADY = !r_pending_q &&
+        (!r_active_q || !(r_valid_q && r_last_q));
     assign S_AXI_RID = r_id_response_q;
     assign S_AXI_RDATA = r_data_q;
     assign S_AXI_RRESP = r_resp_q;
@@ -367,6 +382,12 @@ module ddr_sim_axi_controller #(
             r_data_q <= '0;
             r_resp_q <= 2'b00;
             r_last_q <= 1'b0;
+            r_pending_q <= 1'b0;
+            r_pending_id_q <= '0;
+            r_pending_addr_q <= '0;
+            r_pending_len_q <= '0;
+            r_pending_size_q <= '0;
+            r_pending_burst_q <= '0;
         end else begin
             if (aw_fire) begin
                 w_active_q <= 1'b1;
@@ -383,7 +404,14 @@ module ddr_sim_axi_controller #(
                 bank_row_q[address_bank(S_AXI_AWADDR)] <= address_row(S_AXI_AWADDR);
             end
 
-            if (ar_fire) begin
+            if (ar_fire && r_active_q) begin
+                r_pending_q <= 1'b1;
+                r_pending_id_q <= S_AXI_ARID;
+                r_pending_addr_q <= S_AXI_ARADDR;
+                r_pending_len_q <= S_AXI_ARLEN;
+                r_pending_size_q <= S_AXI_ARSIZE;
+                r_pending_burst_q <= S_AXI_ARBURST;
+            end else if (ar_fire) begin
                 r_active_q <= 1'b1;
                 r_id_q <= S_AXI_ARID;
                 r_addr_q <= S_AXI_ARADDR;
@@ -454,8 +482,36 @@ module ddr_sim_axi_controller #(
 
             if (r_valid_q && r_fire) begin
                 if (r_last_q) begin
-                    r_valid_q <= 1'b0;
-                    r_active_q <= 1'b0;
+                    if (r_pending_q) begin
+                        r_pending_q <= 1'b0;
+                        r_active_q <= 1'b1;
+                        r_id_q <= r_pending_id_q;
+                        r_addr_q <= r_pending_addr_q;
+                        r_start_q <= r_pending_addr_q;
+                        r_len_q <= r_pending_len_q;
+                        r_left_q <= r_pending_len_q;
+                        r_size_q <= r_pending_size_q;
+                        r_burst_q <= r_pending_burst_q;
+                        if (first_access_latency(r_pending_addr_q) <= 1) begin
+                            r_wait_q <= '0;
+                            r_valid_q <= 1'b1;
+                            r_id_response_q <= r_pending_id_q;
+                            r_data_q <= memory_read(r_pending_addr_q);
+                            r_resp_q <= address_in_range(r_pending_addr_q)
+                                ? 2'b00 : 2'b11;
+                            r_last_q <= (r_pending_len_q == 0);
+                        end else begin
+                            r_valid_q <= 1'b0;
+                            r_wait_q <= first_access_latency(
+                                r_pending_addr_q) - 16'd2;
+                        end
+                        bank_open_q[address_bank(r_pending_addr_q)] <= 1'b1;
+                        bank_row_q[address_bank(r_pending_addr_q)] <=
+                            address_row(r_pending_addr_q);
+                    end else begin
+                        r_valid_q <= 1'b0;
+                        r_active_q <= 1'b0;
+                    end
                 end else if (next_beat_latency() <= 1) begin
                     /* AXI permits every beat of a burst to handshake in
                      * consecutive cycles.  Keep RVALID asserted and advance
