@@ -11,6 +11,12 @@
  */
 module npu_mif_arbiter #(
   parameter int unsigned READ_OUTSTANDING = 8,
+  // Number of DMA read bursts allowed to remain in flight while the
+  // lower-priority client has a request pending.  Keep the conservative
+  // default for program/descriptor streams; the data-DMA instance can use a
+  // larger value because its AXI master and response ring are already sized
+  // for READ_OUTSTANDING bursts.
+  parameter int unsigned DMA_WINDOW_WHILE_CLIENT1_WAITS = 2,
   localparam int unsigned READ_COUNT_W = $clog2(READ_OUTSTANDING + 1),
   localparam int unsigned RESPONSE_COUNT_W =
       $clog2(READ_OUTSTANDING * 256 + 1)
@@ -66,9 +72,6 @@ module npu_mif_arbiter #(
   logic response_fire;
   logic response_is_last;
   logic [READ_COUNT_W-1:0] dma_read_count_q;
-  localparam int unsigned DMA_WINDOW_WHILE_CLIENT1_WAITS =
-      READ_OUTSTANDING < 2 ? READ_OUTSTANDING : 2;
-
 `ifdef NPU_MIF_TELEMETRY
   /*
    * Simulation-only attribution for the single outstanding MIF transaction.
