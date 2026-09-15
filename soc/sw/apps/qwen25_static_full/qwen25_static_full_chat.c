@@ -14,7 +14,11 @@
 #define QWEN25_PACKAGE_BASE UINT64_C(0x0000001000000000)
 #define QWEN25_POLL_LIMIT UINT32_C(1000000000)
 #define QWEN25_PARAM_L1_BASE UINT32_C(0)
-#define QWEN25_PARAM_L1_LIMIT UINT32_C(0x10000)
+/* Q25FUL2 places per-layer quantization records across the full 1 MiB
+ * L1BUF (for example, the first reusable REQUANTIZE record is at 0xB3500).
+ * Keep the software guard aligned with the physical L1 aperture; the old
+ * 64 KiB limit rejected valid reusable command graphs before execution. */
+#define QWEN25_PARAM_L1_LIMIT UINT32_C(0x100000)
 #define QWEN25_GADDR_WINDOW_BYTES UINT32_C(0x1000000)
 #define QWEN25_NUMERIC_DEBUG_MAGIC UINT64_C(0x0031474244353251)
 #define QWEN25_NUMERIC_DEBUG_VERSION UINT32_C(1)
