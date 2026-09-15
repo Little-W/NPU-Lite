@@ -5229,3 +5229,10 @@ program_completed_count` 也不会返回。
 * 本次随后在 token 校验步骤 `13` 以 `rc=5` 结束，属于模型输出 token 越界，和中断链路无关。
 
 因此 PLIC/CLINT/CPU 外部中断链路已在 SoC 仿真中确认可达；长对话语义和性能仍需单独验收。
+
+独立的 Q25M4S1 SoC 回归也通过：使用已有线性 fixture（避免当前工作区中无关的 fixture
+重新生成器计数变更）运行
+`.work/soc_qwen25_mqr4_obj/Vtb_npu_rv64_soc_chat`，结果为
+`SOC_QWEN25_MQR4_PASS commands=15 outputs=17 cycles=4583`，进程返回码为 0。该用例通过
+同一 `npu_soc_npu_irq_enable`、trap hook 和 `npu_soc_npu_irq_wait_program`，说明中断完成后
+可以正常返回软件，而不是只在 Qwen 失败路径上触发。
