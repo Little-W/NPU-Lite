@@ -119,3 +119,19 @@ token 后完成一个可复用 position program。turn 区间的实测结果为�
 最新 RTL `engine-test` 通过（`TB_MODULE_ENGINES_PASS l1_handshakes=169 mif_handshakes=4`）。
 因此下一步优化重点应放在合法的权重/KV 预取和减少 DDR 重复流量；继续扩大 Complex
 量化流水不会解决当前 SoC 的主要空档。
+
+## DDR 读队列复测与当前真正短板
+
+为验证 DDR 仿真器是否错误地把 MIF 的八项读环压成单项 look-ahead，已将
+`ddr_sim_axi_controller` 改为默认深度 8 的保持顺序读 FIFO，并用独立测试覆盖连续排队
+burst 的 RID/RLAST。该改动已提交为 `43671ec`。同一 Q25FUL2 包的 SoC 对照中，DDR 读
+队列只将总仿真周期从 212,568 降到 212,414（-0.0725%），turn wall、MIF active、MIF
+inter-request idle、AXI 请求数和 Matrix PE 槽位均不变；顶层 MIF FIFO 2→4、DMA 公平窗口
+4→8 的临时实验也完全无变化。
+
+因此当前木桶短板不是 DDR 模型排队深度，而是编译器生成的 DMA descriptor/任务发起间隔
+和共享 L1 缓冲生命周期。单 token 遥测仍为 DMA active 138,378、Matrix active 94,860、
+DMA/Matrix overlap 76,293，Matrix PE 100%，MIF active 95,696、inter-request idle 64,306。
+后续若要提升 DDR 利用率，应围绕可证明无地址冲突的跨任务依赖前移、权重/KV 复用和双缓冲
+生命周期改图；继续放大 DDR pending 或 arbiter look-ahead 不会达到 90% 利用率，也不能
+单独把 32K INT16-KV 路径推到 1.9 token/s。
