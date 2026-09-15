@@ -110,6 +110,8 @@ extern "C" {
 #define NPU_DRV_PROGRAM_STATUS_BUSY UINT64_C(0x1)
 #define NPU_DRV_PROGRAM_STATUS_DONE UINT64_C(0x2)
 #define NPU_DRV_PROGRAM_STATUS_ERROR UINT64_C(0x4)
+#define NPU_DRV_PROGRAM_STATUS_CLEAR_MASK \
+    (NPU_DRV_PROGRAM_STATUS_DONE | NPU_DRV_PROGRAM_STATUS_ERROR)
 #define NPU_DRV_PROGRAM_COMPLETION_ID UINT16_C(0xffff)
 
 /*
@@ -965,6 +967,8 @@ int npu_drv_program_context_set(npu_driver_t *driver,
                                 uint32_t valid_tokens);
 int npu_drv_program_status(npu_driver_t *driver,
                            npu_drv_program_status_t *status);
+/* PROGRAM_STATUS[2:1] are sticky W1C terminal flags. */
+int npu_drv_program_status_ack(npu_driver_t *driver, uint64_t mask);
 int npu_drv_program_wait(npu_driver_t *driver,
                          uint32_t poll_limit,
                          npu_drv_program_status_t *status);

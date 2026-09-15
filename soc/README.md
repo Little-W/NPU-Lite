@@ -52,6 +52,10 @@ PLIC 源 11 为通用 DMA，源 12 为单路 NPU 中断。NPU 内部的完成、
 硬件错误保持为 `IRQ_STATUS[2:0]` 原因位，处理函数读取该寄存器后按 W1C 清除，
 不再为三类原因占用三个 PLIC 源。
 
+程序级 `PROGRAM_STATUS.DONE/ERROR` 也保持为 LSC 粘滞位，CPU 必须向 `0x0318` 写入
+对应位执行 W1C。SoC 平台在每次 arm 新程序前显式清除这两个位，避免上一轮完成状态
+误触发下一轮等待。
+
 ## Default SoC profile
 
 The integrated top defaults to the following 100 MHz RV64 profile. NPU AXI is

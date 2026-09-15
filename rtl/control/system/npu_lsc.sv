@@ -132,8 +132,12 @@ module npu_lsc #(
   logic [31:0] program_position_q;
   logic [31:0] program_valid_tokens_q;
   logic program_done_d_q;
+  logic program_error_d_q;
   logic program_busy_d_q;
   logic [31:0] program_completed_d_q;
+  logic program_done_latched_q;
+  logic program_error_latched_q;
+  logic [7:0] program_error_status_latched_q;
   reset_state_e reset_state_q;
   logic csr_soft_reset_req_q;
 
@@ -311,8 +315,8 @@ module npu_lsc #(
         16'h0308: csr_read_data = {32'd0, program_command_count_q};
         16'h0310: csr_read_data = 64'd0;
         16'h0318: csr_read_data = {
-          48'd0, program_error_status_i, 5'd0,
-          program_error_i, program_done_i, program_busy_i
+          48'd0, program_error_status_latched_q, 5'd0,
+          program_error_latched_q, program_done_latched_q, program_busy_i
         };
         16'h0320: csr_read_data = {32'd0, program_submitted_count_i};
         16'h0328: csr_read_data = {32'd0, program_completed_count_i};
@@ -359,8 +363,12 @@ module npu_lsc #(
       program_position_q           <= 32'd0;
       program_valid_tokens_q       <= 32'd1;
       program_done_d_q             <= 1'b0;
+      program_error_d_q            <= 1'b0;
       program_busy_d_q             <= 1'b0;
       program_completed_d_q        <= 32'd0;
+      program_done_latched_q       <= 1'b0;
+      program_error_latched_q      <= 1'b0;
+      program_error_status_latched_q <= 8'd0;
       reset_state_q                <= RESET_IDLE;
       csr_soft_reset_req_q         <= 1'b0;
       single_step_pulse_o          <= 1'b0;
@@ -377,6 +385,7 @@ module npu_lsc #(
       program_start_pulse_o       <= 1'b0;
       program_clear_pulse_o       <= 1'b0;
       program_done_d_q            <= program_done_i;
+      program_error_d_q           <= program_error_i;
       program_busy_d_q            <= program_busy_i;
       program_completed_d_q       <= program_completed_count_i;
 
@@ -604,6 +613,28 @@ module npu_lsc #(
                 end
                 if (reg_req_wdata_i[1] && reg_req_wstrb_i[0]) begin
                   program_clear_pulse_o <= 1'b1;
+                  /* Keep the legacy PROGRAM_CONTROL.CLEAR operation
+                   * compatible with the explicit status W1C. */
+                  program_done_latched_q <= 1'b0;
+                  program_error_latched_q <= 1'b0;
+                  program_error_status_latched_q <= 8'd0;
+                end
+              end
+            end
+            /* PROGRAM_STATUS[2:1] are sticky terminal flags.  They use
+             * write-one-to-clear semantics so software explicitly retires
+             * the event before arming the next program. */
+            16'h0318: begin
+              if ((|(reg_req_wdata_i & write_mask(reg_req_wstrb_i)
+                    & ~64'h6))) begin
+                rsp_status_q <= 2'b10;
+              end else begin
+                if (reg_req_wdata_i[1] && reg_req_wstrb_i[0]) begin
+                  program_done_latched_q <= 1'b0;
+                end
+                if (reg_req_wdata_i[2] && reg_req_wstrb_i[0]) begin
+                  program_error_latched_q <= 1'b0;
+                  program_error_status_latched_q <= 8'd0;
                 end
               end
             end
@@ -627,7 +658,10 @@ module npu_lsc #(
       end
 
       if (program_done_i && !program_done_d_q) begin
+        program_done_latched_q <= 1'b1;
         if (program_error_i) begin
+          program_error_latched_q        <= 1'b1;
+          program_error_status_latched_q <= program_error_status_i;
           irq_status_q[2] <= 1'b1;
         end else begin
           irq_status_q[0] <= 1'b1;
@@ -644,6 +678,7 @@ module npu_lsc #(
           (program_submitted_count_i != 32'd0) &&
           (program_completed_count_i == program_submitted_count_i) &&
           !program_error_i) begin
+        program_done_latched_q <= 1'b1;
         irq_status_q[0] <= 1'b1;
       end
 
@@ -655,7 +690,16 @@ module npu_lsc #(
           (program_completed_count_i == program_submitted_count_i) &&
           (program_completed_count_i != program_completed_d_q) &&
           !program_error_i) begin
+        program_done_latched_q <= 1'b1;
         irq_status_q[0] <= 1'b1;
+      end
+
+      /* Preserve an error even when the sequencer only exposes it for one
+       * cycle.  The delayed copy prevents an already-observed level from
+       * reasserting the flag after a software W1C. */
+      if (program_error_i && !program_error_d_q) begin
+        program_error_latched_q        <= 1'b1;
+        program_error_status_latched_q <= program_error_status_i;
       end
 
       if (task_terminal_valid_i && task_terminal_ready_o) begin

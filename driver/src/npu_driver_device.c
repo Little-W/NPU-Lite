@@ -435,6 +435,15 @@ int npu_drv_program_status(npu_driver_t *driver,
     return NPU_DRV_OK;
 }
 
+int npu_drv_program_status_ack(npu_driver_t *driver, uint64_t mask)
+{
+    if (driver == (npu_driver_t *)0 ||
+        (mask & ~NPU_DRV_PROGRAM_STATUS_CLEAR_MASK) != 0u) {
+        return NPU_DRV_EINVAL;
+    }
+    return npu_drv_reg_write(driver, NPU_DRV_REG_PROGRAM_STATUS, mask);
+}
+
 int npu_drv_program_wait(npu_driver_t *driver,
                          uint32_t poll_limit,
                          npu_drv_program_status_t *status)

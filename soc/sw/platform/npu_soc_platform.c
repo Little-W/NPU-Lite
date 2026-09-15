@@ -320,6 +320,9 @@ int npu_soc_npu_irq_enable(npu_soc_platform_t *platform,
     platform->npu_irq_causes = 0u;
     result = npu_drv_irq_ack(driver, NPU_DRV_IRQ_ALL);
     if (result != NPU_DRV_OK) return result;
+    result = npu_drv_program_status_ack(
+        driver, NPU_DRV_PROGRAM_STATUS_CLEAR_MASK);
+    if (result != NPU_DRV_OK) return result;
     result = npu_drv_irq_enable(driver, NPU_DRV_IRQ_ALL);
     if (result != NPU_DRV_OK) return result;
 
@@ -338,8 +341,17 @@ int npu_soc_npu_irq_arm(npu_soc_platform_t *platform, uint32_t *ticket)
         platform->irq_driver == (npu_driver_t *)0) {
         return NPU_DRV_EINVAL;
     }
-    /* The ISR ACKs every observed cause.  Avoid another device MMIO write at
-     * each program boundary; clearing the software latch is sufficient. */
+    /* Terminal status is sticky in hardware.  Retire the previous terminal
+     * event explicitly before taking the new counter baseline; this prevents
+     * a stale DONE bit from completing the next wait prematurely. */
+    if (npu_drv_program_status_ack(
+            platform->irq_driver, NPU_DRV_PROGRAM_STATUS_CLEAR_MASK) !=
+        NPU_DRV_OK) {
+        return NPU_DRV_EIO;
+    }
+    if (npu_drv_irq_ack(platform->irq_driver, NPU_DRV_IRQ_ALL) != NPU_DRV_OK) {
+        return NPU_DRV_EIO;
+    }
     platform->npu_irq_causes = 0u;
     npu_soc_fence();
     submitted = *npu_soc_reg(platform, NPU_DRV_REG_PROGRAM_SUBMITTED);
@@ -404,14 +416,9 @@ int npu_soc_npu_irq_wait_program(npu_soc_platform_t *platform,
         causes = platform->npu_irq_causes;
         result = npu_drv_program_status(platform->irq_driver, status);
         if (result != NPU_DRV_OK) return result;
-        /* PROGRAM_STATUS.DONE is a completion pulse in the current LSC ABI;
-         * by the time the external IRQ handler has acknowledged the sticky
-         * IRQ bit, the pulse may already be low.  The submitted/completed
-         * counters are monotonic and a completed count equal to the current
-         * submitted count proves that no command remains outstanding.  Use
-         * that level-safe condition for both IRQ and sparse-poll paths; the
-         * busy bit is intentionally not required because it is observed stale
-         * on some SoC register bridges. */
+        /* PROGRAM_STATUS.DONE/ERROR are sticky until software W1C.  The
+         * submitted/completed counters remain a level-safe fallback for
+         * bridges that delay the status response. */
         if (status->completed_count == status->submitted_count) {
             if (idle_equal_samples != UINT32_MAX) {
                 idle_equal_samples++;
@@ -450,6 +457,10 @@ int npu_soc_npu_irq_disable(npu_soc_platform_t *platform)
     result = npu_drv_irq_enable(platform->irq_driver, 0u);
     if (result == NPU_DRV_OK) {
         result = npu_drv_irq_ack(platform->irq_driver, NPU_DRV_IRQ_ALL);
+    }
+    if (result == NPU_DRV_OK) {
+        result = npu_drv_program_status_ack(
+            platform->irq_driver, NPU_DRV_PROGRAM_STATUS_CLEAR_MASK);
     }
     platform->irq_driver = (npu_driver_t *)0;
     return result;

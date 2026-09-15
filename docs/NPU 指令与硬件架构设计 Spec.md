@@ -4822,7 +4822,7 @@ LSC 只保存复位或上次 `FAULT_CLEAR` 之后的第一条错误。优先处�
 | `0x0300` | `PROGRAM_ADDR` | RW idle-only | 静态 cmd128 程序物理首地址，16B 对齐 |
 | `0x0308` | `PROGRAM_COMMAND_COUNT` | RW idle-only | 静态程序的 cmd128 数量 |
 | `0x0310` | `PROGRAM_CONTROL` | WO | bit 0 启动，bit 1 清除粘滞完成状态 |
-| `0x0318` | `PROGRAM_STATUS` | RO | busy、done、error 和首个程序错误 status |
+| `0x0318` | `PROGRAM_STATUS` | R/W1C | busy；done/error 为保持型标志，向 bit 1/2 写 1 由 CPU 清除；首个程序错误 status 位于 `[15:8]` |
 | `0x0320` | `PROGRAM_SUBMITTED` | RO | 已被 CFE 接受的命令数 |
 | `0x0328` | `PROGRAM_COMPLETED` | RO | 已完成并由 sequencer ACK 的任务数 |
 | `0x0330` | `PROGRAM_CONTEXT` | RW idle-only | `[31:0]` 为绝对 position，`[63:32]` 为有效上下文 token 数；有效长度为 1～262144，且 position 不小于 `valid_tokens-1` |

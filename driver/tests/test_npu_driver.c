@@ -1497,6 +1497,12 @@ static int test_driver(void)
     CHECK(npu_drv_program_launch(
               &driver, NPU_DRV_PHYS_ADDR_MASK - 15u, 2u) ==
           NPU_DRV_ERANGE);
+    CHECK(npu_drv_program_status_ack(
+              &driver, NPU_DRV_PROGRAM_STATUS_BUSY) == NPU_DRV_EINVAL);
+    CHECK(npu_drv_program_status_ack(
+              &driver, NPU_DRV_PROGRAM_STATUS_CLEAR_MASK) == NPU_DRV_OK);
+    CHECK(fake.registers[NPU_DRV_REG_PROGRAM_STATUS / 8u] ==
+          NPU_DRV_PROGRAM_STATUS_CLEAR_MASK);
     fake.registers[NPU_DRV_REG_PROGRAM_STATUS / 8u] =
         NPU_DRV_PROGRAM_STATUS_DONE |
         (UINT64_C(0x05) << 8u);

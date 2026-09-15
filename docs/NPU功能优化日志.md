@@ -5329,3 +5329,16 @@ SoC 平台的 NPU 完成中断是粘滞状态，而 `PROGRAM_STATUS.DONE` 在中
 验证 CPU→PLIC→NPU 中断链路。带 DDR 时序模型的 32K 上下文交互回归已在后台启动，日志为
 `.work/logs/qwen25_soc_32k_irqfix_one_token_20260915.log`；截至记录时已运行至
 6,000,000 周期并持续提交/完成程序，首 token 尚未结束，完整性能结论待后台任务完成后更新。
+
+### 2026-09-15：PROGRAM_STATUS 完成/错误标志改为软件 W1C 粘滞位
+
+此前 `PROGRAM_STATUS[2:1]` 直接反映 sequencer 的 `program_done_i/program_error_i`，这些信号
+可能只有一个时钟周期；CPU 或 PLIC 桥在应答中断后再次读取时，完成标志已经消失。现由 LSC
+增加 `program_done_latched_q`、`program_error_latched_q` 和错误状态寄存器：检测到完成或错误事件
+后保持状态，直到 CPU 向 `PROGRAM_STATUS (0x0318)` 的对应位写 1 清除。`busy` 仍反映当前执行
+状态，`error_status[15:8]` 在错误清除时一并清零；计数器和 IRQ_STATUS 的既有 W1C 语义不变。
+
+驱动新增 `npu_drv_program_status_ack()`，`npu_soc_npu_irq_enable()`、`npu_soc_npu_irq_arm()`
+和 `npu_soc_npu_irq_disable()` 在软件侧显式清除旧的 DONE/ERROR，避免上一轮粘滞标志使下一轮
+程序提前返回。LSC smoke 新增“完成脉冲撤下后仍能读到 DONE、写 1 后清零”的回归检查；该改动
+保持中断由 CPU 读取原因并主动应答的设计。

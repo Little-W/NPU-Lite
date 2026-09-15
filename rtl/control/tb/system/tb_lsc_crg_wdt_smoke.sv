@@ -404,9 +404,21 @@ module tb_lsc_crg_wdt_smoke;
     if (!irq_done) begin
       $fatal(1, "static program completion did not raise done interrupt");
     end
+    /* PROGRAM_STATUS terminal flags are device-owned latches.  The source
+     * pulse may disappear, but the CSR must retain DONE until software W1C. */
+    csr_access(1'b0, 16'h0318, 64'd0, read_data, response_status);
+    if ((response_status != 2'b00) ||
+        ((read_data & 64'h2) == 64'd0)) begin
+      $fatal(1, "PROGRAM_STATUS DONE was not latched");
+    end
     csr_access(1'b1, 16'h00a0, 64'd1,
                read_data, response_status);
     program_done = 1'b0;
+    csr_access(1'b1, 16'h0318, 64'h2, read_data, response_status);
+    csr_access(1'b0, 16'h0318, 64'd0, read_data, response_status);
+    if ((response_status != 2'b00) || ((read_data & 64'h2) != 64'd0)) begin
+      $fatal(1, "PROGRAM_STATUS DONE W1C failed");
+    end
     csr_access(1'b1, 16'h0310, 64'd2, read_data, response_status);
     if ((response_status != 2'b00) || program_done || program_error) begin
       $fatal(1, "LSC static program clear failed");

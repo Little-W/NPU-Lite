@@ -56,6 +56,12 @@ int rc = npu_drv_submit_batch(
 
 `npu_drv_irq_enable(driver, sources)` 的 `sources` 使用软件正逻辑：置 1 表示允许对应中断。驱动写入硬件 `IRQ_MASK` 时会自动取反；传入 `NPU_DRV_IRQ_ALL` 允许全部三类中断，传入 0 屏蔽全部中断。`npu_drv_irq_ack()` 直接使用 W1C 状态位，不取反。
 
+`PROGRAM_STATUS (0x0318)` 的 `DONE[1]` 和 `ERROR[2]` 是保持型终端标志，sequencer
+事件被采样后持续为 1，直到软件写 1 清除。使用 `npu_drv_program_status_ack()` 清除
+对应位；`BUSY[0]` 仍是当前执行状态，错误码 `ERROR_STATUS[15:8]` 随 ERROR 清除。
+在直接调用 `npu_drv_program_launch()` 前也必须先清除上一轮终端标志；SoC 平台的
+`npu_soc_npu_irq_arm()` 已自动执行该软件清除。
+
 ### 2.1 物理地址寄存器
 
 `NPU_DRV_REG_INPUT_BASE`、`NPU_DRV_REG_WEIGHT_BASE`、`NPU_DRV_REG_WORK_BASE`、`NPU_DRV_REG_OUTPUT_BASE`、`NPU_DRV_REG_KV_BASE`、`NPU_DRV_REG_M_AXI_ADDR_BASE` 和 `NPU_DRV_REG_M_AXI_ADDR_LIMIT` 保存 40-bit SoC 物理地址。地址必须按 8 byte 对齐。`npu_drv_set_base()` 会在 MMIO 写入前检查位宽和对齐要求。
