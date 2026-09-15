@@ -107,3 +107,15 @@ token 后完成一个可复用 position program。turn 区间的实测结果为�
 日志为 `.work/logs/qwen25_soc_q25ful2_one_token_window4_20260916.log`。按 100 MHz
 折算，单 token 的硬件时间约 1.723 ms；该数值只反映当前结构包的 position program，
 包返回 token `0`，因此不能作为 Qwen 语义或长上下文精度结果。
+
+## Complex 量化流水命中审计
+
+对同一 position-0 CModel 包开启 opcode profile 后，2,720 个 `REQUANTIZE` 操作的估算
+总周期为 723,936，即每个 256/128 元素块约 266 周期；这与双 lane
+`npu_complex_quant_stream` 合同一致，未出现旧兼容控制器的逐元素回退。当前包的 CModel
+总周期为 36,520,470，`matrix_complex_overlap` 为 152,280 周期（0.42%），说明量化
+流水本身已收敛，但跨单元并行仍受操作依赖限制。
+
+最新 RTL `engine-test` 通过（`TB_MODULE_ENGINES_PASS l1_handshakes=169 mif_handshakes=4`）。
+因此下一步优化重点应放在合法的权重/KV 预取和减少 DDR 重复流量；继续扩大 Complex
+量化流水不会解决当前 SoC 的主要空档。
