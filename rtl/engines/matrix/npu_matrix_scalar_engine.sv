@@ -113,6 +113,17 @@ module npu_matrix_scalar_engine (
   logic [63:0] src2_addr_q;
   logic [63:0] bias_addr_q;
   logic [47:0] requant_addr_q;
+  /* A/B reads are byte/halfword addressed but the L1 interface returns a
+   * complete 64-bit beat.  Keep the last beat on each side so adjacent K
+   * elements do not reissue the same aligned read.  This is deliberately a
+   * one-entry cache: it adds no queueing state and is invalidated at each
+   * task boundary, while covering the common contiguous GEMM access. */
+  logic a_beat_cache_valid_q;
+  logic [63:0] a_beat_cache_addr_q;
+  logic [63:0] a_beat_cache_data_q;
+  logic b_beat_cache_valid_q;
+  logic [63:0] b_beat_cache_addr_q;
+  logic [63:0] b_beat_cache_data_q;
   logic mac_last_q;
   logic mac_use_src2_q;
   logic mac_use_local_psum_q;
@@ -312,6 +323,16 @@ module npu_matrix_scalar_engine (
   wire requant_addr_valid =
     requant_addr_q[47:20] == 0 &&
     requant_addr_q[2:0] == 0;
+  wire [63:0] a_beat_addr = {a_addr_q[63:3], 3'b000};
+  wire [63:0] b_beat_addr = {b_addr_q[63:3], 3'b000};
+  wire a_beat_cache_hit = a_beat_cache_valid_q &&
+    a_beat_cache_addr_q == a_beat_addr;
+  wire b_beat_cache_hit = b_beat_cache_valid_q &&
+    b_beat_cache_addr_q == b_beat_addr;
+  wire [63:0] datapath_l1_rdata =
+    (state_q == ST_A_RSP && a_beat_cache_hit) ? a_beat_cache_data_q :
+    (state_q == ST_B_RSP && b_beat_cache_hit) ? b_beat_cache_data_q :
+    l1_rsp_rdata_i;
   /*
    * This single-core implementation exposes a 48-bit architectural fault
    * address.  Descriptor validation constrains every L1 base address, so the
@@ -365,9 +386,13 @@ module npu_matrix_scalar_engine (
     pe_rsp_element_count_i == pe_element_count(a_dtype, b_dtype);
   wire dp_start_output = state_q == ST_START_OUTPUT;
   wire dp_capture_a =
-    state_q == ST_A_RSP && l1_rsp_valid_i && l1_rsp_status_i == 0;
+    state_q == ST_A_RSP &&
+    ((a_beat_cache_hit && !l1_rsp_valid_i) ||
+     (l1_rsp_valid_i && l1_rsp_status_i == 0));
   wire dp_capture_b =
-    state_q == ST_B_RSP && l1_rsp_valid_i && l1_rsp_status_i == 0;
+    state_q == ST_B_RSP &&
+    ((b_beat_cache_hit && !l1_rsp_valid_i) ||
+     (l1_rsp_valid_i && l1_rsp_status_i == 0));
   wire dp_pe_issue = state_q == ST_MAC_MUL;
   wire dp_mac_accumulate =
     state_q == ST_MAC_ACC && pe_rsp_valid_i && pe_rsp_protocol_ok;
@@ -439,7 +464,7 @@ module npu_matrix_scalar_engine (
     .src2_byte_offset_i(src2_addr_q[2:0]),
     .bias_byte_offset_i(bias_addr_q[2:0]),
     .local_psum_index_i(local_psum_index),
-    .l1_rdata_i(l1_rsp_rdata_i),
+    .l1_rdata_i(datapath_l1_rdata),
     .pe_rsp_elements_i(pe_rsp_elements_i),
     .pe_req_valid_o(dp_pe_req_valid),
     .pe_req_local_tag_o(dp_pe_req_local_tag),
@@ -485,13 +510,13 @@ module npu_matrix_scalar_engine (
 
     case (state_q)
       ST_A_REQ: begin
-        if (a_addr_valid) begin
+        if (a_addr_valid && !a_beat_cache_hit) begin
           l1_req_valid_o = 1'b1;
           l1_req_addr_o = {a_addr_q[19:3], 3'b000};
         end
       end
       ST_B_REQ: begin
-        if (b_addr_valid) begin
+        if (b_addr_valid && !b_beat_cache_hit) begin
           l1_req_valid_o = 1'b1;
           l1_req_addr_o = {b_addr_q[19:3], 3'b000};
         end
@@ -528,7 +553,9 @@ module npu_matrix_scalar_engine (
       ST_SRC2_RSP,
       ST_BIAS_RSP,
       ST_REQUANT_RSP,
-      ST_WRITE_RSP: l1_rsp_ready_o = 1'b1;
+      ST_WRITE_RSP: l1_rsp_ready_o =
+        (state_q == ST_A_RSP) ? !a_beat_cache_hit :
+        (state_q == ST_B_RSP) ? !b_beat_cache_hit : 1'b1;
       default: begin end
     endcase
   end
@@ -1122,13 +1149,15 @@ module npu_matrix_scalar_engine (
       end
       state_d = ST_DONE;
     end
+          else if (a_beat_cache_hit)
+            state_d = ST_A_RSP;
           else if (l1_req_ready_i)
             state_d = ST_A_RSP;
         end
 
         ST_A_RSP:
-          if (l1_rsp_valid_i) begin
-            if (l1_rsp_status_i != 0)
+          if (a_beat_cache_hit || l1_rsp_valid_i) begin
+            if (l1_rsp_valid_i && l1_rsp_status_i != 0)
               begin
       status_d = (memory_status_to_task(l1_rsp_status_i));
       fault_addr_d = (a_addr_q[47:0]);
@@ -1160,12 +1189,14 @@ module npu_matrix_scalar_engine (
       end
       state_d = ST_DONE;
     end
+          else if (b_beat_cache_hit)
+            state_d = ST_B_RSP;
           else if (l1_req_ready_i)
             state_d = ST_B_RSP;
 
         ST_B_RSP:
-          if (l1_rsp_valid_i) begin
-            if (l1_rsp_status_i != 0)
+          if (b_beat_cache_hit || l1_rsp_valid_i) begin
+            if (l1_rsp_valid_i && l1_rsp_status_i != 0)
               begin
       status_d = (memory_status_to_task(l1_rsp_status_i));
       fault_addr_d = (b_addr_q[47:0]);
@@ -1612,6 +1643,38 @@ module npu_matrix_scalar_engine (
       local_psum_n_q <= local_psum_n_d;
       local_psum_ldc_q <= local_psum_ldc_d;
       local_psum_c_base_q <= local_psum_c_base_d;
+    end
+  end
+
+  always_ff @(posedge clk_i or negedge reset_n) begin
+    if (!reset_n) begin
+      a_beat_cache_valid_q <= 1'b0;
+      a_beat_cache_addr_q <= 64'd0;
+      a_beat_cache_data_q <= 64'd0;
+      b_beat_cache_valid_q <= 1'b0;
+      b_beat_cache_addr_q <= 64'd0;
+      b_beat_cache_data_q <= 64'd0;
+    end else begin
+      /* A task may point at a different tensor, so never carry a beat
+       * across descriptor boundaries.  Refill only on a successful external
+       * response; cache hits are consumed locally in the corresponding RSP
+       * state without touching the L1 response channel. */
+      if (state_q == ST_IDLE && task_valid_i) begin
+        a_beat_cache_valid_q <= 1'b0;
+        b_beat_cache_valid_q <= 1'b0;
+      end
+      if (state_q == ST_A_RSP && l1_rsp_valid_i &&
+          l1_rsp_status_i == 0) begin
+        a_beat_cache_valid_q <= 1'b1;
+        a_beat_cache_addr_q <= a_beat_addr;
+        a_beat_cache_data_q <= l1_rsp_rdata_i;
+      end
+      if (state_q == ST_B_RSP && l1_rsp_valid_i &&
+          l1_rsp_status_i == 0) begin
+        b_beat_cache_valid_q <= 1'b1;
+        b_beat_cache_addr_q <= b_beat_addr;
+        b_beat_cache_data_q <= l1_rsp_rdata_i;
+      end
     end
   end
 
