@@ -411,9 +411,19 @@ module tb_lsc_crg_wdt_smoke;
         ((read_data & 64'h2) == 64'd0)) begin
       $fatal(1, "PROGRAM_STATUS DONE was not latched");
     end
+    program_done = 1'b0;
+    @(posedge clk);
+    #1;
+    if (!irq_done) begin
+      $fatal(1, "DONE interrupt fell before software W1C");
+    end
     csr_access(1'b1, 16'h00a0, 64'd1,
                read_data, response_status);
-    program_done = 1'b0;
+    @(posedge clk);
+    #1;
+    if (irq_done) begin
+      $fatal(1, "DONE interrupt W1C did not clear the sticky flag");
+    end
     csr_access(1'b1, 16'h0318, 64'h2, read_data, response_status);
     csr_access(1'b0, 16'h0318, 64'd0, read_data, response_status);
     if ((response_status != 2'b00) || ((read_data & 64'h2) != 64'd0)) begin
@@ -423,6 +433,29 @@ module tb_lsc_crg_wdt_smoke;
     if ((response_status != 2'b00) || program_done || program_error) begin
       $fatal(1, "LSC static program clear failed");
     end
+
+    /* An error level can outlive the completion pulse.  It must still
+     * create a sticky IRQ cause and remain asserted until software clears
+     * IRQ_STATUS explicitly. */
+    program_error = 1'b1;
+    @(posedge clk);
+    #1;
+    if (!irq_error) begin
+      $fatal(1, "standalone program error did not raise error interrupt");
+    end
+    program_error = 1'b0;
+    @(posedge clk);
+    #1;
+    if (!irq_error) begin
+      $fatal(1, "error interrupt fell before software W1C");
+    end
+    csr_access(1'b1, 16'h00a0, 64'h4, read_data, response_status);
+    @(posedge clk);
+    #1;
+    if (irq_error) begin
+      $fatal(1, "error interrupt W1C did not clear the sticky flag");
+    end
+
     csr_access(1'b1, 16'h0300, 64'h0000_0000_0000_4008,
                read_data, response_status);
     if ((response_status != 2'b10) || (program_addr != 48'h4000)) begin

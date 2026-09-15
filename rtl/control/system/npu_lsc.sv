@@ -700,6 +700,10 @@ module npu_lsc #(
       if (program_error_i && !program_error_d_q) begin
         program_error_latched_q        <= 1'b1;
         program_error_status_latched_q <= program_error_status_i;
+        /* error_o is normally asserted together with done_o, but the
+         * sequencer can expose an error level while the completion pulse is
+         * already gone.  Keep the PLIC cause sticky for that case too. */
+        irq_status_q[2] <= 1'b1;
       end
 
       if (task_terminal_valid_i && task_terminal_ready_o) begin

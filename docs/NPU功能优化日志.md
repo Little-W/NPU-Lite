@@ -5437,3 +5437,21 @@ wall_cycles=182604`，最终 `SOC_QWEN25_CHAT_PASS`，未再出现计数不一�
 解码为 `outlaw`，与“你好”的浮点参考响应不一致；因此本次结果只证明 SoC 计算链路和
 性能计数闭合，数值/量化包仍未通过首 token 语义门禁。原始日志为
 `.work/logs/qwen25_soc_chat_newpackage_taskslots8_20260916.log`。
+
+同时收紧无中断回退条件：只有已经观察到本次程序提交计数变化时，连续空闲采样才可作为
+完成依据；计数仍停留在启动基线时继续等待，避免 NPU 尚未接收命令就被误判成功。
+
+### 2026-09-16：IRQ_STATUS 粘滞标志覆盖独立错误电平
+
+LSC 的 `IRQ_STATUS[2:0]` 和 `PROGRAM_STATUS.DONE/ERROR` 采用设备置位、软件写 1 清除
+（W1C）的语义；完成或错误源撤销不会自动清除状态。检查中发现 sequencer 的 `error_o`
+若在 `program_done_o` 脉冲之后才出现，原逻辑虽然保存了 `PROGRAM_STATUS.ERROR` 和错误码，
+但可能没有置位 `IRQ_STATUS.ERROR`，导致 PLIC 看不到该终止原因。现对 `program_error_i`
+上升沿同步置位错误 IRQ，仍用延迟副本避免软件 W1C 后因旧电平重复触发；同一周期的新事件
+仍优先于 W1C 清除。
+
+LSC/CRG/WDT smoke 新增两类检查：完成源撤下后 `irq_done` 继续保持，写 `IRQ_STATUS=1`
+后才释放；独立错误电平同样保持，写 `IRQ_STATUS=4` 后才释放。定向可执行文件
+`rtl/.work/rtl_verilator/control_lsc_crg_wdt/Vtb_lsc_crg_wdt_smoke` 通过，输出
+`PASS: LSC registers/fault/reset, CRG and WDT signature=0`。本次仅涉及状态/中断语义，
+不改变任务调度、数据通路或性能计数。
