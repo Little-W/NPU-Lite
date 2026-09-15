@@ -5285,3 +5285,15 @@ RV64/RV32 交叉汇编均通过（`-march=rv64im_zicsr_zba_zbb_zbs_zbc` 与对�
 指令分别使用 `sd/ld`、`sw/lw`，且 RV64 仍以 `srli ...,0x3f` 识别 machine-external interrupt。
 该修正只增加通用中断入口的保存开销，不改变 PLIC 寄存器和 NPU 中断 ABI；它保证普通 CPU 应用在
 PLIC 中断返回后继续执行原上下文。
+
+### 2026-09-15：修复 PLIC AXI 独立 AW/W 通道配置
+
+PLIC 顶层原先在 `S_AXI_WVALID` 到达时直接使用当前或上一拍的 AW 地址；AXI 协议允许 W
+先于 AW，因而这种时序会把使能/优先级写入旧地址，造成中断偶发无法使能。现为地址和数据
+各增加一个单项保持寄存器，只有两者均握手后才产生一次 `plic_wen`，并在该完成点返回 B
+响应。AW→W、W→AW 以及同拍到达均保持同一寄存器写语义。
+
+新增的 RTL 回归以 iverilog 驱动两种顺序配置 PLIC：先写 source 12 优先级，再以 W 先于 AW
+写 `INT_EN[12]`，拉高中断源后得到 `PLIC_SPLIT_PASS irq_valid=1`。Verilator lint 通过；剩余
+未使用 AXI 属性信号属于 PLIC 单拍寄存器接口既有告警，不影响功能。该改动与前述 RV64 trap
+完整上下文保存一起，闭合了 CPU→PLIC→CLINT→trap 的配置和返回路径。

@@ -66,13 +66,24 @@ module plic_top #(
     wire [C_S_AXI_ADDR_WIDTH-1 : 0] mem_waddr;
     wire [C_S_AXI_ADDR_WIDTH-1 : 0] mem_raddr;
 
+    // AXI write address and data channels are independent.  Keep one
+    // pending item from each channel so a W beat that arrives before AW
+    // cannot be committed using a stale address.
+    reg                             plic_aw_hold_valid;
+    reg [C_S_AXI_ADDR_WIDTH-1 : 0]  plic_aw_hold_addr;
+    reg                             plic_w_hold_valid;
+    reg [`PLIC_AXI_DATA_WIDTH-1:0]  plic_w_hold_data;
+    reg [3:0]                       plic_w_hold_strb;
+    wire                            plic_write_complete =
+        plic_aw_hold_valid && plic_w_hold_valid;
+
 
     // === 定时器中断和软件中断信号 ===
     // assign timer_irq     = ({mtime_hi, mtime_lo} >= {mtimecmp_hi, mtimecmp_lo});
     // assign soft_irq      = msip;
 
-    assign S_AXI_AWREADY = axi_awready;
-    assign S_AXI_WREADY  = axi_wready;
+    assign S_AXI_AWREADY = axi_awready && !plic_aw_hold_valid;
+    assign S_AXI_WREADY  = axi_wready  && !plic_w_hold_valid;
     assign S_AXI_BID     = axi_awid;
     assign S_AXI_BRESP   = axi_bresp;
     assign S_AXI_BVALID  = axi_bvalid;
@@ -149,6 +160,15 @@ module plic_top #(
                     axi_bvalid  <= 1'b0;
                 end
             endcase
+            // The hold registers may complete a write one or more cycles
+            // after the state machine observed AW.  Generate the AXI B
+            // response from that common completion point as well.
+            if (plic_write_complete) begin
+                axi_bvalid  <= 1'b1;
+                state_write <= Waddr;
+                axi_awready <= 1'b1;
+                axi_wready  <= 1'b1;
+            end
         end
     end
 
@@ -201,16 +221,44 @@ module plic_top #(
     wire [                     3:0] plic_wstrb_wire;
     wire                            plic_wen_wire;
 
-    // 写端口（先组合出 wire，再寄存一拍）
-    assign plic_waddr_wire = (S_AXI_AWVALID) ? S_AXI_AWADDR[`PLIC_AXI_ADDR_WIDTH-1:0] : axi_awaddr[`PLIC_AXI_ADDR_WIDTH-1:0];
-    assign plic_wdata_wire = S_AXI_WDATA;
-    assign plic_wstrb_wire = S_AXI_WSTRB;
-    assign plic_wen_wire   = S_AXI_WVALID && axi_wready;
+    // 写端口（先组合出 wire，再寄存一拍）。只有 AW/W 都已握手，
+    // 才产生一次 PLIC 写脉冲；两路可以在同一拍或不同拍到达。
+    assign plic_waddr_wire = plic_aw_hold_addr[`PLIC_AXI_ADDR_WIDTH-1:0];
+    assign plic_wdata_wire = plic_w_hold_data;
+    assign plic_wstrb_wire = plic_w_hold_strb;
+    assign plic_wen_wire   = plic_write_complete;
 
     reg [`PLIC_AXI_ADDR_WIDTH-1:0] plic_waddr;
     reg [`PLIC_AXI_DATA_WIDTH-1:0] plic_wdata;
     reg [3:0]                      plic_wstrb;
     reg                            plic_wen;
+
+    wire plic_aw_capture = S_AXI_AWVALID && S_AXI_AWREADY;
+    wire plic_w_capture  = S_AXI_WVALID  && S_AXI_WREADY;
+
+    always @(posedge S_AXI_ACLK) begin
+        if (!S_AXI_ARESETN) begin
+            plic_aw_hold_valid <= 1'b0;
+            plic_aw_hold_addr  <= {C_S_AXI_ADDR_WIDTH{1'b0}};
+            plic_w_hold_valid  <= 1'b0;
+            plic_w_hold_data   <= {`PLIC_AXI_DATA_WIDTH{1'b0}};
+            plic_w_hold_strb   <= 4'b0;
+        end else begin
+            if (plic_aw_capture) begin
+                plic_aw_hold_valid <= 1'b1;
+                plic_aw_hold_addr  <= S_AXI_AWADDR;
+            end
+            if (plic_w_capture) begin
+                plic_w_hold_valid <= 1'b1;
+                plic_w_hold_data  <= S_AXI_WDATA;
+                plic_w_hold_strb  <= S_AXI_WSTRB;
+            end
+            if (plic_wen_wire) begin
+                plic_aw_hold_valid <= 1'b0;
+                plic_w_hold_valid  <= 1'b0;
+            end
+        end
+    end
 
     always @(posedge S_AXI_ACLK) begin
         if (!S_AXI_ARESETN) begin
