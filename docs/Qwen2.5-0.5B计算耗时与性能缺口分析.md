@@ -1013,8 +1013,20 @@ KV ring 的区间并集与传输量完全相同，说明该 32K 图没有重复�
 `soc/tools/analyze_qwen25_ddr_traffic.py` 现在同时输出 `bytes_by_selector` 和
 `bytes_by_role`，并提供 `kv_ring_bytes`、`kv_ring_unique_interval_bytes` 与
 `kv_ring_reread_bytes`，避免把参数流量误判为 KV 重读。当前审计结果为：
-`kv_ring_reread_bytes=0`。在 64 bit、100 MHz、理论 800 MB/s 的总线下，666,580,? B
+`kv_ring_reread_bytes=0`。在 64 bit、100 MHz、理论 800 MB/s 的总线下，666,579,968 B
 的读流仅带来约 **1.20 token/s** 的带宽上限；即使只按 90% 有效带宽计算，仍约为
 **1.08 token/s**。因此 32K 下达到 1.9 token/s 的必要条件是把 KV 从 INT16 压缩到
 约 INT8（或提升 DDR 有效带宽），同时给每个 KV block 携带可硬件解码的 scale；继续
 优化请求合并只能改善空闲气泡，不能突破这个字节数上限。
+
+按同一权重/参数流量估算，不同实际历史长度的带宽上限如下（尚未替代 SoC 实测）：
+
+| 实际历史 token | 估算 DDR 读流/token | 100 MHz 理论上限 | 90% 有效带宽上限 |
+| ---: | ---: | ---: | ---: |
+| 1,024 | 276,509,696 B | 2.893 token/s | 2.604 token/s |
+| 4,096 | 314,258,432 B | 2.546 token/s | 2.291 token/s |
+| 32,768 | 666,579,968 B | 1.200 token/s | 1.080 token/s |
+
+这一区分了“最大上下文配置为 32K”和“实际每个 token 已经读取 32K 历史”。因此
+3 轮累计 1,024 token 的目标仍有机会通过 DMA/计算重叠达到 1.9 token/s；若验收要求
+在历史已经填满 32K 后仍保持 1.9 token/s，则必须先落地 INT8 KV 或增加 DDR 有效吞吐。
