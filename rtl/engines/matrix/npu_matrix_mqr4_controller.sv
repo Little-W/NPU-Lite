@@ -1181,7 +1181,7 @@ module npu_matrix_mqr4_controller #(
         ACC_FINISH: begin
           if (desc_last != (tile_index+1'b1 == desc_total_tiles))
             status_q <= NPU_STATUS_BAD_DESC;
-          else progress_q <= desc_tile_cols;
+          else progress_q <= {32'd0,desc_tile_cols};
           state_q <= DONE;
         end
 
@@ -1331,7 +1331,7 @@ module npu_matrix_mqr4_controller #(
           mem_resume_q <= RED_FINISH;
           state_q <= MEM_REQ;
         end
-        RED_FINISH: begin progress_q <= desc_total_tiles; state_q <= DONE; end
+        RED_FINISH: begin progress_q <= {32'd0,desc_total_tiles}; state_q <= DONE; end
 
         FIN_CHECK: begin
           if ((state_flags_q&M4TS_REDUCED) == 0 ||
@@ -1378,7 +1378,7 @@ module npu_matrix_mqr4_controller #(
           end
           if (!shift_second_q &&
               ({1'b0,shift_byte_address[2:0]}+SCALE_LANE_COUNT > 8) &&
-              column_q+(5'd8-{2'd0,shift_byte_address[2:0]}) <
+              {27'd0,column_q}+(32'd8-{29'd0,shift_byte_address[2:0]}) <
                 desc_tile_cols) begin
             shift_second_q <= 1'b1;
             mem_addr_q <= {shift_byte_address[19:3]+1'b1,3'd0};
@@ -1462,9 +1462,11 @@ module npu_matrix_mqr4_controller #(
             end else begin
               column_q <= column_q+SCALE_LANE_COUNT;
               shift_second_q <= 1'b0;
-              shift_byte_address <= shift_addr+column_q+SCALE_LANE_COUNT;
+              shift_byte_address <= shift_addr+{15'd0,column_q}+
+                                    {15'd0,SCALE_LANE_COUNT};
               mem_write_q <= 0;
-              mem_addr_q <= {(shift_addr+column_q+SCALE_LANE_COUNT)&20'hffff8};
+              mem_addr_q <= (shift_addr+{15'd0,column_q}+
+                             {15'd0,SCALE_LANE_COUNT}) & 20'hffff8;
               mem_resume_q <= FIN_SHIFT;
               state_q <= MEM_REQ;
             end
@@ -1478,7 +1480,7 @@ module npu_matrix_mqr4_controller #(
           state_q <= MEM_REQ;
         end
         FIN_STORE: begin
-          if ((beat_q+1'b1)*4 >= desc_tile_cols) begin
+          if (({28'd0,beat_q}+32'd1)*32'd4 >= desc_tile_cols) begin
             mem_addr_q <= state_addr+20'd56;
             mem_wdata_q <= {output_scale_bits_q,tile_index+1'b1};
             mem_wstrb_q <= 8'hff;
@@ -1490,14 +1492,14 @@ module npu_matrix_mqr4_controller #(
              * duplicate the preceding four output columns. */
             state_q <= FIN_STORE_PREP;
           end
-          if ((beat_q+1'b1)*4 >= desc_tile_cols)
+          if (({28'd0,beat_q}+32'd1)*32'd4 >= desc_tile_cols)
             state_q <= MEM_REQ;
         end
         FIN_COUNT_WR: state_q <= FIN_FINISH;
         FIN_FINISH: begin
           if (desc_last != (tile_index+1'b1 == desc_total_tiles))
             status_q <= NPU_STATUS_BAD_DESC;
-          else progress_q <= desc_tile_cols;
+          else progress_q <= {32'd0,desc_tile_cols};
           state_q <= DONE;
         end
         DONE: if (done_ready_i) state_q <= IDLE;
