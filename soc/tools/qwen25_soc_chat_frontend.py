@@ -69,6 +69,23 @@ def turn_generation_limit(
     return min(requested, available_programs - prompt_delta_tokens + 1)
 
 
+def build_turn_command(delta: Sequence[int], max_new_tokens: int) -> str:
+    """Encode one host command using the simulator parser's field order.
+
+    The simulator accepts ``maximum_new_tokens`` then ``input_count`` and
+    rewrites that header to the firmware UART order (input count first).
+    Keeping this serializer separate makes the two sides of the bridge
+    explicit and prevents the limits from being accidentally swapped.
+    """
+
+    if not delta:
+        raise SocChatError("cannot send an empty UART token delta")
+    if max_new_tokens <= 0:
+        raise SocChatError("maximum new token count must be positive")
+    wire = " ".join(str(int(token)) for token in delta)
+    return f"T {max_new_tokens} {len(delta)} {wire}"
+
+
 def inspect_q25ful1_details(path: Path) -> dict[str, int]:
     raw = path.read_bytes()
     header = raw[:256]
@@ -422,8 +439,7 @@ def _run_turn(
     max_new_tokens: int,
     tokenizer: Any,
 ) -> tuple[list[int], str, dict[str, int]]:
-    wire = " ".join(str(int(token)) for token in delta)
-    _send(process, f"T {max_new_tokens} {len(delta)} {wire}")
+    _send(process, build_turn_command(delta, max_new_tokens))
     decoder = IncrementalDecoder(tokenizer)
     generated: list[int] = []
     summary: dict[str, int] | None = None

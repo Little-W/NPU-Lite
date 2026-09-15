@@ -13,6 +13,7 @@ from soc.tools.qwen25_soc_chat_frontend import (
     inspect_q25ful1,
     inspect_q25ful1_details,
     effective_context_capacity,
+    build_turn_command,
     turn_generation_limit,
     validate_requested_context,
 )
@@ -126,6 +127,9 @@ class ConversationStateTest(unittest.TestCase):
         self.assertEqual(turn_generation_limit(16, 4, 3, 20), 10)
         self.assertEqual(turn_generation_limit(16, 4, 12, 20), 1)
         self.assertEqual(turn_generation_limit(16, 4, 13, 20), 0)
+
+    def test_turn_wire_matches_firmware_field_order(self):
+        self.assertEqual(build_turn_command([10, 11, 12], 7), "T 7 3 10 11 12")
 
     def test_package_preflight_rejects_one_position_numeric_image(self):
         with tempfile.TemporaryDirectory() as directory:
