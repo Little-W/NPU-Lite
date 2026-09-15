@@ -2939,7 +2939,7 @@ module tb_npu_single_core;
         );
         // This scaled INT16 output uses the scalar path because the outer
         // path produces INT32 tiles.
-        check(matrix_int16_valid_l1_handshakes_q == 32'd28,
+        check(matrix_int16_valid_l1_handshakes_q == 32'd20,
               "INT16 Matrix issued an unexpected L1 request count");
         check(matrix_int16_invalid_l1_handshakes_q == 32'd0,
               "invalid Matrix payload issued an L1 request");

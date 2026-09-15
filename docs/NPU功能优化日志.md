@@ -5369,3 +5369,6 @@ INT8/INT16 元素会反复请求同一 beat。现为 A、B 各增加一个一项
 所有任务间 gap 均为 0；执行窗口由缓存版的 `1,021,108` 降为 `963,764` 周期，低于
 `1,010,000` 门限并留出约 4.6% 裕量。L1 统计保持 `reads=74752, writes=1024, wait=0`，
 说明本轮收益来自消除本地控制气泡而不是改变数据一致性。`make -C rtl engine-test` 同样通过。
+
+系统级 `make -C rtl system-test` 已同步更新 INT16 Scalar 的请求计数断言（28→20），并验证
+`TB_STATIC_PROGRAM`、INT16 结果、PLIC/LSC 任务状态和 AXI 读写检查均通过。
