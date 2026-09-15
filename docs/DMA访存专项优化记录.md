@@ -1029,3 +1029,27 @@ KV 重读，现已改为同时保留 selector 和 semantic role 两套视图。
 1.20 token/s；实际历史 1,024 token 时约 276.5 MB，对应理论上限 2.89 token/s。
 因此短上下文应继续优化 DMA/Matrix 重叠和 MIF 请求间空洞；若要求历史填满 32K 仍
 达到 1.9 token/s，则需要 INT8 KV（附带硬件可解码 scale）或提高 DDR 有效带宽。
+
+## 49. 双 look-ahead 预取 SoC 复测：当前分块不适合继续扩展
+
+为验证跨 4 KiB 页时再增加一个 look-ahead burst 是否能减少 MIF 请求间空洞，临时将
+stream 的预取计数从 1 扩展为 2，并在 datapath 中计算第二段合法的页内长度。RTL
+`engine-test`、DMA stream 独立回归和 `-O3` SoC 交互仿真均通过；随后用同一份
+`q25ful2_32k` 包、同一 DDR timing 参数执行 1 token 对照。
+
+| 指标 | 原实现 | 双 look-ahead 实验 | 变化 |
+| --- | ---: | ---: | ---: |
+| token wall cycles | 172,335 | 172,335 | 0 |
+| MIF active cycles | 95,696 | 95,696 | 0 |
+| MIF inter-request idle | 64,306 | 64,306 | 0 |
+| AXI read requests | 572 | 572 | 0 |
+| Matrix PE slots | 37,632/37,632 | 37,632/37,632 | 0 |
+| first look-ahead fires | — | 189 | — |
+| second look-ahead fires | — | 0 | — |
+
+日志为 `.work/logs/qwen25_soc_q25ful2_two_prefetch_one_token_20260916.log`。第二段没有
+触发，表明当前实际的 COPY 分块在首段预取后通常已经到达行或 descriptor region
+边界；继续增加预取级数只会扩大控制和验证成本，不能改善请求连续性。因此该实验
+没有合入主线，相关临时代码已撤回。当前应优先优化跨 DMA descriptor 的任务窗口和
+编译器依赖，使下一条权重读取能够在前一条结果写回期间进入 DMA，而不是继续堆叠
+同一 stream 内的 look-ahead 数量。
