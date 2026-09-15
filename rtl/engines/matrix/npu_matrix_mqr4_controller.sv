@@ -998,7 +998,7 @@ module npu_matrix_mqr4_controller #(
         end
         ACC_PREP: begin
           for (integer lane=0; lane<SCALE_LANES; lane=lane+1)
-            if (column_q+5'(lane) < desc_tile_cols)
+            if ({27'd0,column_q} + 32'(lane) < desc_tile_cols)
               corrected_partial_q[lane] <= corrected_partial[lane];
           state_q <= ACC_MUL_REQ;
         end
@@ -1027,7 +1027,7 @@ module npu_matrix_mqr4_controller #(
                 wide_q[column_q[3:0]+4'(lane)] <= accum_candidate_q[lane];
                 common_shift_q[column_q[3:0]+4'(lane)] <= accum_shift_q[lane];
               end
-            if (column_q+SCALE_LANE_COUNT >= desc_tile_cols) begin
+            if ({27'd0,column_q} + 32'd4 >= desc_tile_cols) begin
               if (group_q+1'b1 >= group_count_q) begin
                 if (!activation_sum_cache_hit_q)
                   activation_sum_cache_valid_q <= 1'b1;
@@ -1098,7 +1098,7 @@ module npu_matrix_mqr4_controller #(
         end
         TILE_MAX_PREP: begin
           for (integer lane=0; lane<SCALE_LANES; lane=lane+1)
-            if (column_q+5'(lane) < desc_tile_cols) begin
+            if ({27'd0,column_q} + 32'(lane) < desc_tile_cols) begin
               aligned_magnitude_q[lane] <= aligned_magnitude[lane];
               align_overflow_q[lane] <= align_overflow[lane];
             end else begin
@@ -1112,7 +1112,7 @@ module npu_matrix_mqr4_controller #(
             status_q <= NPU_STATUS_NUMERIC_EXCEPTION; state_q <= DONE;
           end else begin
             if (tile_batch_max > tile_max_q) tile_max_q <= tile_batch_max;
-            if (column_q+SCALE_LANE_COUNT >= desc_tile_cols) begin
+            if ({27'd0,column_q} + 32'd4 >= desc_tile_cols) begin
               column_q <= 0;
               mem_write_q <= 1;
               wide_req_q <= 0;
@@ -1363,7 +1363,7 @@ module npu_matrix_mqr4_controller #(
            * Capture every byte present in this beat instead of rereading the
            * same packed word once per scale lane. */
           for (integer lane=0; lane<SCALE_LANES; lane=lane+1) begin
-            if (column_q+5'(lane) < desc_tile_cols) begin
+            if ({27'd0,column_q} + 32'(lane) < desc_tile_cols) begin
               if (!shift_second_q &&
                   {1'b0,shift_byte_address[2:0]}+4'(lane) < 4'd8)
                 common_shift_q[column_q[3:0]+4'(lane)] <=
@@ -1428,7 +1428,7 @@ module npu_matrix_mqr4_controller #(
         end
         FIN_ALIGN: begin
           for (integer lane=0; lane<SCALE_LANES; lane=lane+1)
-            if (column_q+5'(lane) < desc_tile_cols) begin
+            if ({27'd0,column_q} + 32'(lane) < desc_tile_cols) begin
               final_aligned_q[lane] <= final_aligned[lane];
               final_align_overflow_q[lane] <= final_align_overflow[lane];
             end else begin
@@ -1455,7 +1455,7 @@ module npu_matrix_mqr4_controller #(
             for (integer lane=0; lane<SCALE_LANES; lane=lane+1)
               if (mul_lane_active[lane])
                 output_code_q[column_q[3:0]+4'(lane)] <= final_code[lane];
-            if (column_q+SCALE_LANE_COUNT >= desc_tile_cols) begin
+            if ({27'd0,column_q} + 32'd4 >= desc_tile_cols) begin
               beat_q <= 0;
               mem_write_q <= 1;
               state_q <= FIN_STORE_PREP;
@@ -1545,7 +1545,7 @@ module npu_matrix_mqr4_controller #(
            state_q == ACC_COMMIT ||
            state_q == FIN_MUL_REQ || state_q == FIN_MUL_WAIT ||
            state_q == FIN_RNE_REQ || state_q == FIN_RNE_WAIT) &&
-          column_q+5'(lane) < desc_tile_cols)
+          {27'd0,column_q} + 32'(lane) < desc_tile_cols)
         mul_lane_active[lane] = 1'b1;
       else if ((state_q == RED_MUL_REQ || state_q == RED_MUL_WAIT) && lane == 0)
         mul_lane_active[lane] = 1'b1;

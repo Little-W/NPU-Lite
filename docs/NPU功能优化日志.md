@@ -5387,3 +5387,13 @@ INT8/INT16 元素会反复请求同一 beat。现为 A、B 各增加一个一项
 交互冒烟已能进入 `SOC_QWEN25_CHAT_INPUT_READY` 并启动 NPU 程序；使用现有 reusable 包时
 随后暴露的是包与当前 RTL 的运行时契约问题（旧包返回 `PROGRAM_FAIL` 或无效 token），不再
 是前端依赖错误。该结果说明 UART/ChatML 启动链路已闭合，但不能据此宣称完整 SoC 对话验收。
+
+### 2026-09-16：MQR4 列索引比较显式扩展
+
+MQR4 控制器在列索引（5 bit）与 descriptor 的 32-bit 列数比较时，原写法依赖隐式扩展，
+Verilator 会为多个 `always_ff/always_comb` 分支报告 `WIDTHEXPAND`。现将比较表达式显式
+扩展到 32 bit，保持寄存器写回和数组索引宽度不变；仅修正比较的表达式宽度，不改变调度、
+握手或计算时序。`make -C rtl matrix-stream-test` 重新编译并通过，执行窗口仍为
+`963764` 周期、`accepted=12, dispatched=12, done=12`、L1 `wait=0`。该修正消除了
+MQR4 列比较相关告警；SoC 级构建中 Alkaid 互连和少数 MQR4 地址/计数赋值的既有宽度告警
+仍需后续按信号语义逐项收敛。
