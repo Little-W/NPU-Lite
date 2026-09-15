@@ -974,3 +974,28 @@ printf 'T 1 1 151644\nX\n' | \\
 Matrix 的可用 PE 槽位与实际槽位在该窗口均为 `1,236,736`，说明计算阶段本身没有 PE 空洞；
 主要短板是 DMA 请求之间的空闲和 Complex/DDR 等待。该窗口尚未完成首 token，不能作为
 1.9 token/s 验收结果。
+
+### 2026-09-16：完整 DDR 单 token 的阶段平衡审计
+
+对 `.work/logs/qwen25_soc_v41_weight_ring3_ddr_position0_20260914.log` 的
+`SOC_QWEN25_FULL_PASS` 终点计数进行复核。该 position-0 完整图执行了
+`51,874,655` 个 SoC 周期；按 100 MHz 换算为 `0.51874655 s/token`，理论等效为
+`1.9277 token/s`。这只证明单 token 的周期边界接近 1.9 token/s，不能替代 3 轮、
+1024 token、32K 上下文的端到端验收。
+
+| 指标 | 计数 | 占比或含义 |
+| --- | ---: | --- |
+| MIF active | 35,523,420 cycles | 有效读窗口占总周期 68.48% |
+| MIF inter-request idle | 16,179,309 cycles | 相对 active+idle 约 31.29%，首要短板 |
+| DDR payload | 265,535,632 bytes | 全 token 64-bit 总线利用率约 63.98% |
+| active-window payload | — | 读窗口内利用率约 93.44% |
+| DMA active | 44,429,541 cycles | 与 Matrix/Complex 有较高重叠 |
+| Matrix active | 38,858,176 cycles | `matrix_l1_stalls=0` |
+| PE slots | 26,834,944 / 27,157,504 | PE 利用率 98.81% |
+| DMA/Matrix overlap | 34,278,172 cycles | 占总周期 66.08% |
+
+MQR4 的 `accum_epilogue`、profile、final 和 direct-wait 分别约占总周期
+14.43%、9.40%、7.07% 和 4.80%。因此当前没有证据表明计算单元数量不足；应优先合并
+连续 DMA 请求、扩大安全预取距离并把 MQR4 收尾阶段做成连续流水，以消除 MIF 请求空洞。
+该判断与 Matrix 流回归中的 beat 缓存旁路相互独立：后者将局部窗口降至 963,764 周期，
+并已通过严格门限。
