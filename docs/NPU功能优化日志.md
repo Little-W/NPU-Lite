@@ -5401,3 +5401,13 @@ MQR4 列比较相关告警；SoC 级构建中 Alkaid 互连和少数 MQR4 地址
 随后将 MQR4 的输出进度、地址增量和 beat 计数表达式也统一为显式 20/32/64-bit 宽度，
 避免为消除比较告警而引入隐式截断。矩阵流回归再次通过，功能和 `963764` 周期窗口保持不变；
 SoC chat 重建仍成功，剩余告警仅来自未修改的 Alkaid CPU/互连及测试台连接。
+
+### 2026-09-16：修正 SoC Chat 主机命令字段顺序
+
+交互链路分为两层：主机仿真器接收 `T maximum_new_tokens input_count ids...`，再转换成
+裸机程序读取的 `T input_count maximum_new_tokens ids...`。前端新增的命令序列化器明确保留
+主机层顺序，避免把裸机顺序直接写回主机协议；单元测试覆盖 `T 7 3 10 11 12` 的编码。
+这样可避免 30 个 prompt token 被误当成生成上限，或被仿真器判为 trailing data。17 项前端
+单测通过。使用现有 32K 包的首轮测试已越过 ChatML/UART 协议并进入 NPU 程序，但该历史包
+在当前 RTL 上仍于 Matrix/Complex 命令阶段返回 `PROGRAM_FAIL`，需要重新导出与当前 MQR4
+descriptor 合同匹配的包后才能进行 SoC 语义验收。
