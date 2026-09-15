@@ -3196,6 +3196,88 @@ def _partition_reusable_event_pools(
     operations[:] = result
 
 
+def _merge_adjacent_parameter_dmas(
+    tensors: dict[str, Any], operations: list[dict[str, Any]]
+) -> int:
+    """Merge the two contiguous per-layer parameter preloads.
+
+    The post-attention norm constants and the following FFN parameter record
+    are emitted as separate COPY_1D operations even though their DDR and L1
+    ranges are adjacent.  They have no dependency edges or ordered flags, so
+    one larger transfer is equivalent and removes a scheduler/DMA completion
+    for each decoder layer.  Keep this pass deliberately narrow: arbitrary
+    DMA merging could cross a lifetime or selector boundary.
+    """
+
+    merged = 0
+    for layer in range(vertical.QWEN25_LAYERS):
+        prefix = f"full.layer{layer}."
+        first_name = f"{prefix}post_attention_norm.constants"
+        second_name = f"{prefix}ffn.parameters"
+        first_index = next(
+            (index for index, operation in enumerate(operations)
+             if operation.get("name") == first_name),
+            None,
+        )
+        if first_index is None or first_index + 1 >= len(operations):
+            continue
+        first = operations[first_index]
+        second = operations[first_index + 1]
+        if second.get("name") != second_name:
+            continue
+        if any(
+            operation.get("engine") != "dma"
+            or operation.get("opcode") != "COPY_1D"
+            for operation in (first, second)
+        ):
+            continue
+        if first.get("depends_on") or second.get("depends_on"):
+            continue
+        if first.get("flags", {}).get("ordered") or second.get("flags", {}).get("ordered"):
+            continue
+        first_common = first.get("fields", {}).get("common", {})
+        second_common = second.get("fields", {}).get("common", {})
+        first_src_name = first_common.get("src0")
+        first_dst_name = first_common.get("dst")
+        second_src_name = second_common.get("src0")
+        second_dst_name = second_common.get("dst")
+        if not all(isinstance(value, str) for value in (
+            first_src_name, first_dst_name, second_src_name, second_dst_name
+        )):
+            continue
+        first_src = tensors.get(first_src_name)
+        first_dst = tensors.get(first_dst_name)
+        second_src = tensors.get(second_src_name)
+        second_dst = tensors.get(second_dst_name)
+        if not all(isinstance(value, Mapping) for value in (
+            first_src, first_dst, second_src, second_dst
+        )):
+            continue
+        first_src_bytes = int(first_src.get("region_bytes", 0))
+        first_dst_bytes = int(first_dst.get("region_bytes", 0))
+        second_src_bytes = int(second_src.get("region_bytes", 0))
+        second_dst_bytes = int(second_dst.get("region_bytes", 0))
+        if not first_src_bytes or first_src_bytes != first_dst_bytes:
+            continue
+        if second_src_bytes != second_dst_bytes:
+            continue
+        if (first_src.get("space") != second_src.get("space")
+                or first_dst.get("space") != second_dst.get("space")
+                or int(first_src.get("addr", 0)) + first_src_bytes
+                   != int(second_src.get("addr", 0))
+                or int(first_dst.get("addr", 0)) + first_dst_bytes
+                   != int(second_dst.get("addr", 0))):
+            continue
+        first_src["region_bytes"] = first_src_bytes + second_src_bytes
+        first_dst["region_bytes"] = first_dst_bytes + second_dst_bytes
+        first_dma = first.setdefault("fields", {}).setdefault("dma", {})
+        first_dma["shape"] = [first_src_bytes + second_src_bytes]
+        first_dma["count"] = first_src_bytes + second_src_bytes
+        operations.pop(first_index + 1)
+        merged += 1
+    return merged
+
+
 def _append_ordered(
     operations: list[dict[str, Any]],
     name: str,
@@ -3500,6 +3582,7 @@ def build_structural_document(
         operations.extend(layer_operations)
 
     _overlap_cross_layer_q_prefetch(operations)
+    _merge_adjacent_parameter_dmas(tensors, operations)
     _partition_reusable_event_pools(operations, "full.decoder")
 
     tensors.update(
