@@ -5455,3 +5455,9 @@ LSC/CRG/WDT smoke 新增两类检查：完成源撤下后 `irq_done` 继续保�
 `rtl/.work/rtl_verilator/control_lsc_crg_wdt/Vtb_lsc_crg_wdt_smoke` 通过，输出
 `PASS: LSC registers/fault/reset, CRG and WDT signature=0`。本次仅涉及状态/中断语义，
 不改变任务调度、数据通路或性能计数。
+
+### 2026-09-16：Q25FUL2 参数窗口扩展到完整 1 MiB L1BUF
+
+Q25FUL2 reusable 命令图把每层量化参数分散放在 L1BUF，首个可复用 `REQUANTIZE` 记录地址为 `0xB3500`。SoC Chat 固件原先把 `NPU_DRV_REG_PARAM_L1_LIMIT` 固定为 `0x10000`，会在硬件执行前拒绝合法的高地址参数访问。现将软件边界与 1 MiB 物理 L1BUF aperture 对齐为 `0x100000`；这只放宽地址检查，不改变指令格式、参数布局或 NPU 数据通路。
+
+改动提交为 `fe49873`。使用 `/media/proj_tmp/Transformer_NPU/.work/qwen2_5_0_5b_int4/qwen25_static_full_q25ful2_32k/qwen25_static_full_q25ful2.bin` 重新构建 `qwen25-soc-chat-build`，RV64 GCC 和 Verilator 均通过；静态运行时、可复用上下文 ABI、token 导出测试共 29 项通过。旧的 876 MiB 候选包仍会在输出阶段产生无效 token，不能作为验收包；881 MiB 的 32K 包已越过首轮参数加载并进入连续 token 输入，完整首 token 结果仍在运行中。
