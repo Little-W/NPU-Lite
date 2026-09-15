@@ -5430,3 +5430,10 @@ submitted/completed 计数一致后才结束，异常状态仍立即返回，避
 wall_cycles=182604`，最终 `SOC_QWEN25_CHAT_PASS`，未再出现计数不一致的假失败。该用例
 确认新的等待逻辑能正常处理完整提交/完成计数；输出 token 仍是占位图上的 `0`，不能作为
 量化语义正确性或长上下文性能结果。完整 30-token ChatML 输入和后续生成仍在后台长测中。
+
+后台完整 ChatML 首轮随后完成：30 个输入 token 加 1 个生成 token 在 DDR 时序模型下
+得到 `npu_cycles=13644055`、`wall_cycles=13822762`，短上下文折算约 7.23 token/s，
+且没有 DMA、Matrix、Complex 或程序计数错误。生成 token 为 `64006`，按 Qwen tokenizer
+解码为 `outlaw`，与“你好”的浮点参考响应不一致；因此本次结果只证明 SoC 计算链路和
+性能计数闭合，数值/量化包仍未通过首 token 语义门禁。原始日志为
+`.work/logs/qwen25_soc_chat_newpackage_taskslots8_20260916.log`。
