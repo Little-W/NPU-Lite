@@ -144,3 +144,11 @@ DMA/Matrix overlap 76,293，Matrix PE 100%，MIF active 95,696、inter-request i
 同一 Q25FUL2 单 token 回归仍为 212,414 仿真周期，但 Complex 活动从错误的 0 修正为
 20,219，NPU 任一单元活动为 168,832 / 171,911（98.21%）。Matrix PE 槽位仍为
 37,632 / 37,632（100%），所以后续并行化实验可以区分“单元确实空闲”和“计数器漏计”。
+
+## Scheduler 槽位扩大实验
+
+将 SoC 顶层 `TASK_SLOTS` 从 8 临时扩大到 16，试图为非 ordered 的 MQR4 预取留出更深的
+任务窗口。Verilator 构建本身通过，但同一交互包在首 token 后停留在
+`SOC_QWEN25_CHAT_INPUT_READY`，未产生 token 完成摘要；恢复为 8 槽位后回归正常。因此
+该改动没有合入。它表明简单增加调度表深度不能替代编译器对事件生命周期和共享 L1 地址的
+正确建模，后续并行化必须以显式依赖和可验证的双缓冲为边界。
