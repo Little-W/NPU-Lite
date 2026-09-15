@@ -87,13 +87,17 @@ module npu_mif_arbiter #(
   logic [63:0] mif_telemetry_client1_wait_cycle_count_q;
 `endif
 
+  /* The data DMA owns an independent write context in npu_axi_mif_master.
+   * Keep accepting one write while a DMA read stream is active so a writeback
+   * can overlap the next read.  Read bursts remain bounded by the fairness
+   * window; writes do not consume read-window credits. */
   assign grant_client0 = (!active_q && client0_req_valid_i
                        && (!client1_req_valid_i || last_owner_q)) ||
-    (active_q && !owner_q &&
-     dma_read_count_q < READ_COUNT_W'(
-       client1_req_valid_i ? DMA_WINDOW_WHILE_CLIENT1_WAITS
-                           : READ_OUTSTANDING) &&
-     client0_req_valid_i && !client0_req_write_i);
+    (active_q && !owner_q && client0_req_valid_i &&
+     (client0_req_write_i ||
+      (dma_read_count_q < READ_COUNT_W'(
+         client1_req_valid_i ? DMA_WINDOW_WHILE_CLIENT1_WAITS
+                             : READ_OUTSTANDING))));
   assign grant_client1 = !active_q && client1_req_valid_i
                        && (!client0_req_valid_i || !last_owner_q);
 
@@ -185,11 +189,14 @@ module npu_mif_arbiter #(
        * slots, while ownership still changes only at a clean stream boundary. */
       if (request_fire && response_fire && active_q) begin
         responses_remaining_q <= responses_remaining_q +
-          RESPONSE_COUNT_W'(mif_req_burst_len_o);
-        if (response_is_last)
-          dma_read_count_q <= READ_COUNT_W'(1);
-        else
-          dma_read_count_q <= dma_read_count_q + 1'b1;
+          (mif_req_write_o ? RESPONSE_COUNT_W'(0) :
+           RESPONSE_COUNT_W'(mif_req_burst_len_o));
+        if (!mif_req_write_o) begin
+          if (response_is_last)
+            dma_read_count_q <= READ_COUNT_W'(1);
+          else
+            dma_read_count_q <= dma_read_count_q + 1'b1;
+        end
       end else if (request_fire) begin
         if (!active_q) begin
           active_q <= 1'b1;
@@ -204,9 +211,11 @@ module npu_mif_arbiter #(
         end else begin
           /* Only the active DMA read owner reaches this path. */
           responses_remaining_q <= responses_remaining_q +
-            RESPONSE_COUNT_W'(mif_req_burst_len_o) +
-            RESPONSE_COUNT_W'(1);
-          dma_read_count_q <= dma_read_count_q + 1'b1;
+            (mif_req_write_o ? RESPONSE_COUNT_W'(1) :
+             RESPONSE_COUNT_W'(mif_req_burst_len_o) +
+             RESPONSE_COUNT_W'(1));
+          if (!mif_req_write_o)
+            dma_read_count_q <= dma_read_count_q + 1'b1;
         end
       end else if (response_fire) begin
         if (response_is_last) begin

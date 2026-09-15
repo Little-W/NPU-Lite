@@ -989,6 +989,32 @@ PASS: L1BUF and direct physical-address AXI MIF signature=0
 SoC 集成 lint 也通过；原有读窗口满载保护和 L1 memory smoke 保持通过。该改动的收益
 只有在编译器安排“下一段权重读取”和“上一段结果写回”重叠时才能体现，后续应在 SoC
 DDR trace 中比较 `mif_inter_request_idle`、读写同时有效周期和 token 周期。
+
+## 48. MIF 全双工仲裁的时序回归与响应计数覆盖
+
+本轮把全双工路径加入 `tb_npu_mif_arbiter.sv` 的协议回归，而不是只依赖上层 SoC
+日志推断。测试先接受一个两拍 DMA 读 burst，再在第一拍 R response 返回的同周期发出
+单拍 DMA 写回，检查以下合同：
+
+* 写请求在读所有权保持期间能够握手，地址、数据和字节使能不被读响应覆盖；
+* 两个读 R beat 先按原顺序返回，随后才返回写 B response；
+* 读/写三项 response 均归属于 client0，累计 response 计数耗尽后才释放 MIF；
+* 后续 client1 仍可取得所有权，原有公平窗口和地址错误响应不变。
+
+验证结果：
+
+```text
+MIF_ARBITER_TELEMETRY c0_req=12 c1_req=2 c0_owner=48 c1_owner=4 c1_wait=35
+PASS: MIF arbiter transaction ownership and fairness
+TB_MIF_READ_LOOKAHEAD_PASS ar=9 ordered_r=16 write=1
+MIF_TELEMETRY ar=5 r_beats=8 active=24 inter_request_idle=1
+PASS: L1BUF and direct physical-address AXI MIF signature=0
+```
+
+这证明新增的写上下文不会破坏既有读环和响应路由；它本身不改变 DDR payload，只有
+在编译器将下一块读取与上一块写回重叠时才会减少等待。SoC 级收益仍需在启用 DDR
+timing 的完整 token trace 中以 `read/write simultaneous` 周期和 token wall cycles
+确认，不能用该单元测试结果替代 1.9 token/s 验收。
 ## 2026-09-16：32K KV 流量按语义角色审计
 
 `soc/tools/analyze_qwen25_ddr_traffic.py` 增加 `bytes_by_role` 统计，区分 reusable

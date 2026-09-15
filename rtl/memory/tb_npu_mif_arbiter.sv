@@ -162,6 +162,50 @@ module tb_npu_mif_arbiter;
     c1_req_valid = 1'b0;
     send_response(64'h3333, NPU_MEM_OK, 1'b1);
 
+    /* A data-DMA writeback may be accepted while an earlier DMA read burst
+     * still owns the MIF.  The read responses must remain ordered before the
+     * write response, and all three responses must return to client 0. */
+    c0_req_addr = 48'h2100;
+    c0_req_write = 1'b0;
+    c0_req_burst_len = 8'd1;
+    c0_req_valid = 1'b1;
+    wait (c0_req_ready);
+    @(posedge clk);
+    @(negedge clk);
+    c0_req_valid = 1'b0;
+
+    c0_req_addr = 48'h2200;
+    c0_req_write = 1'b1;
+    c0_req_wdata = 64'hfeed_cafe_1234_5678;
+    c0_req_wstrb = 8'hff;
+    c0_req_burst_len = 8'd0;
+    c0_req_valid = 1'b1;
+    mif_rsp_rdata = 64'h2111;
+    mif_rsp_status = NPU_MEM_OK;
+    mif_rsp_valid = 1'b1;
+    #1;
+    if (!c0_req_ready || !c0_rsp_valid || c1_rsp_valid ||
+        c0_rsp_rdata != 64'h2111 || c0_rsp_status != NPU_MEM_OK ||
+        mif_req_write != 1'b1 || mif_req_addr != 48'h2200 ||
+        mif_req_wdata != 64'hfeed_cafe_1234_5678 || mif_req_wstrb != 8'hff) begin
+      $fatal(1, "DMA read/write full-duplex handshake failed");
+    end
+    @(posedge clk);
+    @(negedge clk);
+    c0_req_valid = 1'b0;
+    mif_rsp_valid = 1'b0;
+
+    send_response(64'h2122, NPU_MEM_OK, 1'b0);
+    send_response(64'h2200, NPU_MEM_OK, 1'b0);
+    if (c0_req_ready || c1_req_ready)
+      $fatal(1, "full-duplex response accounting did not release MIF");
+    @(posedge clk);
+    @(negedge clk);
+    c0_req_write = 1'b0;
+    c0_req_wdata = 64'h0;
+    c0_req_wstrb = 8'h0;
+    c0_req_burst_len = 8'd1;
+
     /* DMA may fill an eight-burst ordered window while the first response is
      * returned.  The response count must include all bursts, preserve
      * client-0 ownership and reject client 1 until all eight ordered beats
@@ -359,7 +403,7 @@ module tb_npu_mif_arbiter;
     end
 
 `ifdef NPU_MIF_TELEMETRY
-    if ((dut.mif_telemetry_client0_request_count_q != 64'd10) ||
+    if ((dut.mif_telemetry_client0_request_count_q != 64'd12) ||
         (dut.mif_telemetry_client1_request_count_q != 64'd2) ||
         (dut.mif_telemetry_owner0_active_cycle_count_q == 64'd0) ||
         (dut.mif_telemetry_owner1_active_cycle_count_q == 64'd0) ||
