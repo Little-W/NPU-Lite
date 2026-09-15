@@ -125,6 +125,12 @@ module npu_complex_rms_a8_stream (
   logic [13:0] pass_issue_q;
   logic [12:0] pass1_reduce_q;
   logic [12:0] pass2_pair_rsp_q;
+  // Pass 1 already fetches every source/gamma beat. Keep those beats in
+  // RAM-inferable arrays so pass 2 does not re-arbitrate the same L1 lines.
+  // 4864 INT16 elements is the architectural maximum (1216 beats).
+  (* ram_style = "block" *) logic [63:0] source_cache_q [0:1215];
+  (* ram_style = "block" *) logic [63:0] gamma_cache_q [0:1215];
+  logic [12:0] pass2_cache_issue_q;
   logic [10:0] pass2_write_rsp_q;
   logic [9:0] output_enqueue_q;
   logic prefer_write_q;
@@ -265,6 +271,9 @@ module npu_complex_rms_a8_stream (
   logic [30:0] pair_maximum;
   wire [3:0] response_valid_lanes =
       tag_index + 1'b1 == group_count_q && |length_q[1:0]
+          ? {2'd0, length_q[1:0]} : 4'd4;
+  wire [3:0] cache_valid_lanes =
+      pass2_cache_issue_q + 1'b1 == group_count_q && |length_q[1:0]
           ? {2'd0, length_q[1:0]} : 4'd4;
   integer pair_lane;
   integer reset_lane;
@@ -419,8 +428,7 @@ module npu_complex_rms_a8_stream (
   wire [13:0] pass_item_count = {group_count_q, 1'b0};
   wire [10:0] output_beat_count = {1'b0, length_q[12:3]} +
       {10'd0, |length_q[2:0]};
-  wire pass_read_candidate = !error_q &&
-      (state_q == ST_PASS1 || state_q == ST_PASS2) &&
+  wire pass_read_candidate = !error_q && state_q == ST_PASS1 &&
       pass_issue_q < pass_item_count;
   wire pass_write_candidate = state_q == ST_PASS2 && out_m_valid;
   wire choose_pass_write = pass_write_candidate &&
@@ -549,7 +557,8 @@ module npu_complex_rms_a8_stream (
       qparam_index_q <= 0; math_step_q <= 0; meta_index_q <= 0;
       output_pack_q <= 0; output_bytes_q <= 0;
       pass_issue_q <= 0; pass1_reduce_q <= 0;
-      pass2_pair_rsp_q <= 0; pass2_write_rsp_q <= 0;
+      pass2_pair_rsp_q <= 0; pass2_cache_issue_q <= 0;
+      pass2_write_rsp_q <= 0;
       output_enqueue_q <= 0; prefer_write_q <= 1'b0;
       p1_reduce_valid_q <= 1'b0; p1_reduce_sumsq_q <= 0;
       p1_reduce_maximum_q <= 0; p2_product_valid_q <= 1'b0;
@@ -569,7 +578,8 @@ module npu_complex_rms_a8_stream (
         qparam_index_q <= 0; math_step_q <= 0; meta_index_q <= 0;
         output_pack_q <= 0; output_bytes_q <= 0;
         pass_issue_q <= 0; pass1_reduce_q <= 0;
-        pass2_pair_rsp_q <= 0; pass2_write_rsp_q <= 0;
+        pass2_pair_rsp_q <= 0; pass2_cache_issue_q <= 0;
+        pass2_write_rsp_q <= 0;
         output_enqueue_q <= 0; prefer_write_q <= 1'b0;
         p1_reduce_valid_q <= 1'b0; p2_product_valid_q <= 1'b0;
         progress_q <= 0; fault_addr_q <= 0; error_q <= !desc_valid_i;
@@ -662,6 +672,7 @@ module npu_complex_rms_a8_stream (
                 scale_shift_q <= 8'd54;
                 code_multiplier_q <= 0; code_shift_q <= 0;
                 pass_issue_q <= 0; pass2_pair_rsp_q <= 0;
+                pass2_cache_issue_q <= 0;
                 pass2_write_rsp_q <= 0; output_enqueue_q <= 0;
                 p2_product_valid_q <= 1'b0;
                 state_q <= ST_PASS2;
@@ -680,10 +691,14 @@ module npu_complex_rms_a8_stream (
                   {4'd0, tag_index, 3'b000}};
             end else if (l1_rsp_status_i == 0) begin
               if (tag_is_gamma) begin
+                gamma_cache_q[tag_index[10:0]] <= l1_rsp_rdata_i;
                 p1_reduce_valid_q <= 1'b1;
                 p1_reduce_sumsq_q <= pair_sumsq;
                 p1_reduce_maximum_q <= pair_maximum;
-              end else source_beat_q <= l1_rsp_rdata_i;
+              end else begin
+                source_cache_q[tag_index[10:0]] <= l1_rsp_rdata_i;
+                source_beat_q <= l1_rsp_rdata_i;
+              end
             end
           end
           if (error_q && !tag_m_valid && !p1_reduce_valid_q)
@@ -707,6 +722,7 @@ module npu_complex_rms_a8_stream (
               scale_multiplier_q <= 32'h4000_0000;
               scale_shift_q <= 8'd54;
               pass_issue_q <= 0; pass2_pair_rsp_q <= 0;
+              pass2_cache_issue_q <= 0;
               pass2_write_rsp_q <= 0; output_enqueue_q <= 0;
               p2_product_valid_q <= 1'b0; state_q <= ST_PASS2;
             end else if (!q31_valid(math_result)) begin
@@ -716,6 +732,7 @@ module npu_complex_rms_a8_stream (
               scale_multiplier_q <= q31_multiplier(math_result[22:0]);
               scale_shift_q <= q31_shift(math_result[30:23]);
               pass_issue_q <= 0; pass2_pair_rsp_q <= 0;
+              pass2_cache_issue_q <= 0;
               pass2_write_rsp_q <= 0; output_enqueue_q <= 0;
               p2_product_valid_q <= 1'b0; state_q <= ST_PASS2;
             end
@@ -747,6 +764,25 @@ module npu_complex_rms_a8_stream (
             end
           end
 
+          // Pass 1 populated both local beat arrays.  Generate the next
+          // four products directly from them while the write FIFO drains;
+          // this removes the second source/gamma read pass from L1/DDR.
+          if (!error_q && !p2_product_valid_q &&
+              pass2_cache_issue_q < group_count_q) begin
+            p2_product_valid_q <= 1'b1;
+            p2_product_group_q <= pass2_cache_issue_q;
+            p2_product_lanes_q <= cache_valid_lanes;
+            for (product_lane = 0; product_lane < 4;
+                 product_lane = product_lane + 1)
+              if (product_lane < cache_valid_lanes)
+                p2_product_q[product_lane] <=
+                    $signed(source_cache_q[pass2_cache_issue_q[10:0]]
+                            [product_lane*16 +: 16]) *
+                    $signed(gamma_cache_q[pass2_cache_issue_q[10:0]]
+                            [product_lane*16 +: 16]);
+            pass2_cache_issue_q <= pass2_cache_issue_q + 1'b1;
+          end
+
           if (l1_response_fire && tag_m_valid) begin
             if (l1_rsp_status_i != 0 && !error_q) begin
               error_q <= 1'b1;
@@ -775,8 +811,7 @@ module npu_complex_rms_a8_stream (
 
           if (error_q && !tag_m_valid && !out_m_valid &&
               !p2_product_valid_q) state_q <= ST_DONE;
-          else if (!error_q && pass_issue_q == pass_item_count &&
-              pass2_pair_rsp_q == group_count_q &&
+          else if (!error_q && pass2_cache_issue_q == group_count_q &&
               pass2_write_rsp_q == output_beat_count &&
               !tag_m_valid && !out_m_valid && !p2_product_valid_q &&
               output_bytes_q == 0) begin

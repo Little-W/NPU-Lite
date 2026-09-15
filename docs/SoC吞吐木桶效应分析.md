@@ -152,3 +152,23 @@ DMA/Matrix overlap 76,293，Matrix PE 100%，MIF active 95,696、inter-request i
 `SOC_QWEN25_CHAT_INPUT_READY`，未产生 token 完成摘要；恢复为 8 槽位后回归正常。因此
 该改动没有合入。它表明简单增加调度表深度不能替代编译器对事件生命周期和共享 L1 地址的
 正确建模，后续并行化必须以显式依赖和可验证的双缓冲为边界。
+
+## RMS_A8 第一遍缓存复用优化（2026-09-16）
+
+完整 position-0 数值仿真的阶段计数显示 `complex_norm` 是当前主要空档，而 Matrix PE
+槽位已接近满载。检查 `npu_complex_rms_a8_stream` 后确认：第一遍已经从 L1 读取并归约
+每个 INT16 source/gamma beat，第二遍又通过同一 L1 端口重新读取 source 和 gamma，导致
+DDR/L1 仲裁和重复等待。现将第一遍的最多 1216 个 64-bit beat 分别写入两个
+`ram_style="block"` 的本地缓存阵列；第二遍按四路并行乘积直接从缓存产生 A8 code，输出
+写回仍通过原有 output FIFO，量化公式、Q31 参数、状态发布顺序和指令 ABI 均保持不变。
+
+该改动只改变数据通路的存储位置，不引入额外浮点运算，也不依赖固定模型形状；长度小于
+4864 时只使用缓存前缀。RTL engine 回归通过，RMS_A8 K=8 和 K=896 均保持原有结果，整套
+`tb_npu_complex_engine` 通过（包括 QACT、RMS_A8、QADD/QMUL/REQUANT 等 24 项检查）。旧的
+数值 SoC 进程在改动前已运行到 layer 2 并在既有 `word=0` 检查点失败，不能用作本次优化的
+对照；需重新构建 SoC 仿真器后再比较 `axi_read_beats`、`mif_inter_request_idle` 和
+`complex_norm` 周期。
+
+预期收益是 RMS_A8 每个任务消除第二遍 source/gamma 读请求，降低 DDR 流量和 MIF 空档；若
+重新 SoC 测试仍由 `complex_norm` 主导，下一步应把其 12 步标量 FP 元数据计算替换为可流水
+的共享倒数平方根近似或静态 profile 参数，而不是继续扩大 Matrix PE 数量。
