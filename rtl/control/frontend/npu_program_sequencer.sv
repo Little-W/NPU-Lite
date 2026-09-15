@@ -79,6 +79,7 @@ module npu_program_sequencer #(
     SEQ_WAIT_BARRIER_BEFORE,
     SEQ_WAIT_BARRIER_AFTER,
     SEQ_SKIP_COMMANDS,
+    SEQ_FAST_SKIP_WAIT,
     SEQ_WAIT_DRAIN
   } sequencer_state_e;
 
@@ -96,12 +97,14 @@ module npu_program_sequencer #(
   logic error_q;
   logic [7:0] error_status_q;
   logic [47:0] cursor_q;
+  logic [47:0] program_base_q;
   logic [31:0] total_count_q;
   logic [31:0] fetched_count_q;
   logic [31:0] submitted_count_q;
   logic [31:0] completed_count_q;
   logic [31:0] processed_count_q;
   logic [15:0] skip_remaining_q;
+  logic [31:0] fast_skip_target_q;
   logic [OUTSTANDING_W-1:0] outstanding_q;
 
   logic [127:0] command_buffer_q [0:BUFFER_COMMANDS-1];
@@ -157,8 +160,6 @@ module npu_program_sequencer #(
   logic signed [32:0] patch_valid_length_signed;
   logic patch_valid_length_invalid;
   logic [7:0] next_online_length;
-  logic patch_next_is_online;
-  logic patch_next_online_int16;
   logic [63:0] patched_command_low;
   logic [63:0] patched_command_high;
   logic loaded_meta_invalid;
@@ -257,7 +258,14 @@ module npu_program_sequencer #(
     (command_buffer_q[buffer_read_ptr_q][77:64] == 0) &&
     (command_buffer_q[buffer_read_ptr_q][47:32] == 0) &&
     (command_buffer_q[buffer_read_ptr_q][87:80] == 8'h01) &&
-    (command_buffer_q[buffer_read_ptr_q][111:88] == 24'hff_ffff);
+    // The legacy hand-written test streams used 24'hff_ffff as a NOP
+    // sentinel in this reserved header slice.  The compiler emits a pure
+    // metadata record with the reserved slice cleared, because the generic
+    // cmd128 encoder has no payload field there.  Accept both encodings so
+    // CONTEXT_GUARD remains ABI-compatible while compiler-generated Q25FUL2
+    // graphs are consumable by the sequencer.
+    ((command_buffer_q[buffer_read_ptr_q][111:88] == 24'hff_ffff) ||
+     (command_buffer_q[buffer_read_ptr_q][111:88] == 24'd0));
   always_comb begin
     unique case (command_buffer_q[buffer_read_ptr_q][79:78])
       2'd0: loaded_guard_take = runtime_valid_tokens_i <=
@@ -300,16 +308,10 @@ module npu_program_sequencer #(
       $signed({{11{patch_position_bias_q[21]}}, patch_position_bias_q});
     patch_valid_length_invalid = patch_valid_length_signed <= 0;
     patch_valid_length = patch_valid_length_signed[7:0];
+    // A patch is consumed before the command it modifies.  Once
+    // patch_pending_q is set, the read pointer has advanced to that command,
+    // so its static length is the reference for target-2 validation.
     next_online_length = command_buffer_q[buffer_read_ptr_q][26:19] + 8'd1;
-    patch_next_is_online =
-      npu_cmd_opcode(command_buffer_q[buffer_read_ptr_q]) ==
-      NPU_OPCODE_ONLINE_SOFTMAX_PV_I;
-    patch_next_online_int16 = patch_next_is_online &&
-      // cmd128 stores the header dtype in bits [81:80] (the upper 64-bit
-      // beat's [17:16]).  Bits [17:16] of the complete command are part of
-      // the 80-bit payload and must not be used for this check.
-      (command_buffer_q[buffer_read_ptr_q][81:80] == NPU_DTYPE_INT16) &&
-      command_buffer_q[buffer_read_ptr_q][1];
     patched_command_low = command_buffer_q[buffer_read_ptr_q][63:0];
     patched_command_high = command_buffer_q[buffer_read_ptr_q][127:64];
     patch_ref = 24'd0;
@@ -322,7 +324,10 @@ module npu_program_sequencer #(
         // [26:19]; zero in metadata means that full length.  A full chunk
         // therefore needs no patch, while a tail writes its exact count.
         patch_ref_overflow = patch_valid_length_invalid ||
-          !patch_next_online_int16;
+          !(npu_cmd_opcode(command_buffer_q[buffer_read_ptr_q]) ==
+              NPU_OPCODE_ONLINE_SOFTMAX_PV_I) ||
+          !(command_buffer_q[buffer_read_ptr_q][81:80] == NPU_DTYPE_INT16) ||
+          !command_buffer_q[buffer_read_ptr_q][0];
       end else if (patch_target_q == 2'd0) begin
         patch_ref = {
           command_buffer_q[buffer_read_ptr_q][75:64],
@@ -339,7 +344,7 @@ module npu_program_sequencer #(
       patch_offset_sum = patch_ref[23:0] + patch_delta[23:0];
       if (!patch_ref_overflow) begin
         if (patch_target_q == 2'd2) begin
-          patched_command_low[8:1] =
+            patched_command_low[8:1] =
             patch_valid_length_signed >= $signed({25'd0, next_online_length})
               ? 8'd0 : patch_valid_length[7:0];
         end else if (patch_target_q == 2'd0) begin
@@ -401,12 +406,14 @@ module npu_program_sequencer #(
       error_q <= 1'b0;
       error_status_q <= NPU_STATUS_SUCCESS;
       cursor_q <= 48'd0;
+      program_base_q <= 48'd0;
       total_count_q <= 32'd0;
       fetched_count_q <= 32'd0;
       submitted_count_q <= 32'd0;
       completed_count_q <= 32'd0;
       processed_count_q <= 32'd0;
       skip_remaining_q <= 16'd0;
+      fast_skip_target_q <= 32'd0;
       outstanding_q <= '0;
       buffer_write_ptr_q <= '0;
       buffer_read_ptr_q <= '0;
@@ -436,12 +443,14 @@ module npu_program_sequencer #(
         error_q <= 1'b0;
         error_status_q <= NPU_STATUS_SUCCESS;
         cursor_q <= program_addr_i;
+        program_base_q <= program_addr_i;
         total_count_q <= command_count_i;
         fetched_count_q <= 32'd0;
         submitted_count_q <= 32'd0;
         completed_count_q <= 32'd0;
         processed_count_q <= 32'd0;
         skip_remaining_q <= 16'd0;
+        fast_skip_target_q <= 32'd0;
         outstanding_q <= '0;
         buffer_write_ptr_q <= '0;
         buffer_read_ptr_q <= '0;
@@ -615,8 +624,41 @@ module npu_program_sequencer #(
                 halted_q <= 1'b1;
                 state_q <= SEQ_WAIT_DRAIN;
               end else if (loaded_guard_take) begin
-                skip_remaining_q <= loaded_guard_skip_count;
-                state_q <= SEQ_SKIP_COMMANDS;
+                /* Large inactive chunks are common at short context lengths
+                 * (for a 32K ring, position zero skips 255 chunks).  Walking
+                 * every skipped command through the small prefetch FIFO
+                 * makes startup proportional to the entire graph.  Once the
+                 * guard itself is validated, discard the buffered body and
+                 * jump the DDR cursor to the first command after it.  The
+                 * in-flight burst, if any, is drained before the jump so the
+                 * MIF protocol remains ordered.  Small skips keep the legacy
+                 * FIFO path, preserving its fine-grained backpressure. */
+                if (loaded_guard_skip_count >= 16'(BUFFER_COMMANDS)) begin
+                  fast_skip_target_q <= processed_count_q + 1'b1 +
+                                        32'(loaded_guard_skip_count);
+                  buffer_count_q <= '0;
+                  buffer_read_ptr_q <= '0;
+                  buffer_write_ptr_q <= '0;
+                  skip_remaining_q <= '0;
+                  if (fetch_state_q == FETCH_BURST) begin
+                    if (fetch_response_fire &&
+                        (fetch_beats_remaining_q == 1)) begin
+                      fetch_beats_remaining_q <= '0;
+                      fetch_state_q <= FETCH_IDLE;
+                    end else begin
+                      if (fetch_response_fire)
+                        fetch_beats_remaining_q <=
+                          fetch_beats_remaining_q - 1'b1;
+                      fetch_state_q <= FETCH_ABORT_DRAIN;
+                    end
+                  end else begin
+                    fetch_state_q <= FETCH_IDLE;
+                  end
+                  state_q <= SEQ_FAST_SKIP_WAIT;
+                end else begin
+                  skip_remaining_q <= loaded_guard_skip_count;
+                  state_q <= SEQ_SKIP_COMMANDS;
+                end
               end else if (processed_count_q + 1'b1 == total_count_q) begin
                 state_q <= SEQ_WAIT_DRAIN;
               end else begin
@@ -756,6 +798,27 @@ module npu_program_sequencer #(
                   state_q <= SEQ_WAIT_DRAIN;
                 else
                   state_q <= SEQ_WAIT_COMMAND;
+              end
+            end
+          end
+          SEQ_FAST_SKIP_WAIT: begin
+            /* FETCH_ABORT_DRAIN consumes all responses belonging to the
+             * pre-jump burst.  Only then is it safe to replace fetched_count
+             * and cursor with the direct target. */
+            if (fetch_state_q == FETCH_IDLE) begin
+              processed_count_q <= fast_skip_target_q;
+              fetched_count_q <= fast_skip_target_q;
+              cursor_q <= program_base_q +
+                ({16'd0, fast_skip_target_q} << 4);
+              buffer_count_q <= '0;
+              buffer_read_ptr_q <= '0;
+              buffer_write_ptr_q <= '0;
+              skip_remaining_q <= '0;
+              if (fast_skip_target_q >= total_count_q) begin
+                state_q <= SEQ_WAIT_DRAIN;
+              end else begin
+                fetch_state_q <= FETCH_REQUEST;
+                state_q <= SEQ_WAIT_COMMAND;
               end
             end
           end

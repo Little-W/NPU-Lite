@@ -30,6 +30,7 @@ from compiler.tvm_backend import qwen25_32k_context as context_contract
 
 FORMAT = "transformer_npu.qwen25_static_qkv_vertical_slice.v1"
 L1_BYTES = 1 << 20
+GADDR_WINDOW_BYTES = 1 << 24
 TOKEN_INDEX_L1 = 0x10000
 EMBEDDING_L1 = 0x11000
 NORM_GAMMA_L1 = 0x12000
@@ -125,6 +126,20 @@ KV_RECORD_BYTES = QWEN25_KV_HEADS * QWEN25_HEAD_DIM * 2
 NORM_PARAMETER_BYTES = 64
 ATTENTION_PARAMETER_BYTES = 3 * 64
 ATTENTION_SCORE_STRIDE_BYTES = 64
+# Reusable Q25FUL2 attention workspaces.  They are deliberately outside the
+# MQR4 tile-local scratch range and are reused for every 128-token history
+# chunk.  A score row is 128 INT16 values (256 bytes); values are laid out as
+# 128 rows x 64 INT16 lanes per KV head (16 KiB/head); each online state is a
+# 64-lane FP32 numerator plus four words of metadata (320 bytes).
+ONLINE_SCORES_L1 = 0xE0000
+ONLINE_VALUES_L1 = 0xA1000
+ONLINE_STATE_L1 = 0xEE400
+ONLINE_STATE_BYTES = 320
+ONLINE_SCORE_ROW_BYTES = 256
+ONLINE_VALUE_HEAD_BYTES = 128 * QWEN25_HEAD_DIM * 2
+ONLINE_VALUES_BYTES = QWEN25_KV_HEADS * ONLINE_VALUE_HEAD_BYTES
+ONLINE_SCORES_BYTES = QWEN25_QUERY_HEADS * ONLINE_SCORE_ROW_BYTES
+ONLINE_STATES_BYTES = QWEN25_QUERY_HEADS * ONLINE_STATE_BYTES
 
 
 class Qwen25VerticalSliceError(ValueError):
@@ -669,6 +684,428 @@ def _drop_removed_dependency(
         operation.pop("depends_on", None)
 
 
+def _append_reusable_attention(
+    operations: list[dict[str, Any]],
+    tensors: dict[str, Any],
+    *,
+    capacity: int,
+    layer: int,
+    rope_table_offset: int,
+    attention_scales: Mapping[str, float],
+) -> None:
+    """Replace the position-specialized attention body with a Q25FUL2 graph.
+
+    The graph is a bounded ring template.  A 128-token chunk is copied once
+    from the layer-major KV ring, QK is evaluated in 16-token Direct tiles,
+    and the Complex online Softmax/PV state is updated before the next chunk
+    reuses the L1 workspace.  Only the final state is converted to INT8, so
+    long contexts never require a CPU-side score or KV tensor.
+    """
+
+    if capacity <= 0 or capacity & (capacity - 1):
+        raise Qwen25VerticalSliceError(
+            "reusable context capacity must be a power of two"
+        )
+    if not 0 <= layer < QWEN25_LAYERS:
+        raise Qwen25VerticalSliceError("reusable attention layer is invalid")
+    chunk_tokens = context_contract.KV_CHUNK_TOKENS
+    chunk_count = (capacity + chunk_tokens - 1) // chunk_tokens
+    wrap_log2 = capacity.bit_length() - 1
+    score_scale = float(attention_scales.get("qk_score", 1.0))
+    value_scale = float(attention_scales.get("value_raw", 1.0))
+    if not math.isfinite(score_scale) or score_scale <= 0.0:
+        raise Qwen25VerticalSliceError("reusable score scale is invalid")
+    if not math.isfinite(value_scale) or value_scale <= 0.0:
+        raise Qwen25VerticalSliceError("reusable value scale is invalid")
+
+    def power2(value: float) -> float:
+        exponent = max(-8, min(7, int(round(math.log2(value)))))
+        return math.ldexp(1.0, exponent)
+
+    online_score_scale = power2(score_scale)
+    online_value_scale = power2(value_scale)
+    tensors.update(
+        {
+            "full_rope_table_ddr": {
+                "addr": int(rope_table_offset),
+                "space": "ddr",
+                "base_select": "work",
+                "dtype": "int16",
+                "region_bytes": capacity * QWEN25_HEAD_DIM * 2,
+            },
+            "full_attention_online_scores_l1": {
+                "addr": ONLINE_SCORES_L1,
+                "space": "l1",
+                "dtype": "int16",
+                "region_bytes": ONLINE_SCORES_BYTES,
+            },
+            "full_attention_online_values_l1": {
+                "addr": ONLINE_VALUES_L1,
+                "space": "l1",
+                "dtype": "int16",
+                "region_bytes": ONLINE_VALUES_BYTES,
+            },
+            "full_attention_online_state_l1": {
+                "addr": ONLINE_STATE_L1,
+                "space": "l1",
+                "dtype": "int32",
+                "region_bytes": ONLINE_STATES_BYTES,
+            },
+            "full_attention_online_kv_stage_l1": {
+                "addr": ATTENTION_PROBABILITY_PANEL_L1,
+                "space": "l1",
+                "dtype": "int16",
+                "region_bytes": 16 * QWEN25_HEAD_DIM * 2,
+            },
+            "full_attention_online_kv_transpose_l1": {
+                "addr": ATTENTION_PROBABILITY_PANEL_L1
+                + 16 * QWEN25_HEAD_DIM * 2,
+                "space": "l1",
+                "dtype": "int16",
+                "region_bytes": 16 * QWEN25_HEAD_DIM * 2,
+            },
+        }
+    )
+
+    def command(name: str, engine: str, opcode: str, fields: dict[str, Any]) -> dict[str, Any]:
+        operation = {
+            "name": name,
+            "engine": engine,
+            "opcode": opcode,
+            "fields": fields,
+        }
+        # The program sequencer consumes CONTEXT_GUARD/PATCH before the
+        # normal command frontend.  Their marker occupies the complete
+        # dtype/timeout/flags byte, so an ``ordered`` flag would turn marker
+        # 0x01/0x02 into 0x11/0x12 and make RTL reject an otherwise valid
+        # reusable image.  Metadata is already serialized in the command
+        # stream; ordering remains enabled for ordinary engine operations.
+        if not (engine == "control" and opcode in ("CONTEXT_GUARD", "CONTEXT_PATCH")):
+            operation["flags"] = {"ordered": True}
+        return operation
+
+    def patch(target: str, stride: int, bias: int = 0) -> dict[str, Any]:
+        return command(
+            "unused", "control", "CONTEXT_PATCH",
+            {"control": {
+                "target": target,
+                "stride_bytes": stride,
+                "wrap_log2": wrap_log2 if target != "online_valid_length" else 0,
+                "position_bias": bias,
+            }},
+        )
+
+    # Dynamic current-position RoPE coefficient and KV destination.  The
+    # index table remains [0,1]; the destination AREF patch supplies the
+    # layer's runtime ring slot.  The static 136-byte record is split into a
+    # patched 128-byte coefficient copy and a fixed [0,1] index copy.
+    operations_by_name = {str(item["name"]): index for index, item in enumerate(operations)}
+    rope_name = "full.layer0.rope_and_kv_indices.parameters"
+    rope_index = operations_by_name.get(rope_name)
+    if rope_index is not None:
+        index_source_addr = int(tensors["full_rope_index_constants_ddr"]["addr"]) + 128
+        tensors["full_kv_index_constants_ddr"] = {
+            "addr": index_source_addr,
+            "space": "ddr",
+            "base_select": "work",
+            "dtype": "int8",
+            "region_bytes": 8,
+        }
+        rope_operation = operations[rope_index]
+        rope_operation["name"] = "full.layer0.reusable_rope_coefficients"
+        rope_operation["fields"]["common"]["src0"] = "full_rope_table_ddr"
+        rope_operation["fields"]["dma"] = {"shape": [128], "count": 128}
+        operations.insert(rope_index, patch("src0_aref", QWEN25_HEAD_DIM * 2))
+        operations.insert(
+            rope_index + 2,
+            command(
+                "full.layer0.reusable_kv_index_constants", "dma", "COPY_1D",
+                {"common": {
+                    "src0": "full_kv_index_constants_ddr",
+                    "dst": {"addr": KV_INDEX_L1, "space": "l1", "dtype": "int8",
+                            "region_bytes": 8},
+                }, "dma": {"shape": [8], "count": 8}},
+            ),
+        )
+        operations[rope_index]["name"] = "full.layer0.reusable_rope_coeff_patch"
+    scatter_name = "full.layer0.kv_ring_scatter"
+    scatter_index = operations_by_name.get(scatter_name)
+    if scatter_index is not None:
+        operations.insert(
+            scatter_index,
+            patch("dst_aref", 2 * KV_RECORD_BYTES),
+        )
+        operations[scatter_index]["name"] = "full.layer0.kv_ring_slot_patch"
+
+    # Remove the position-specialized QK/Softmax/PV commands.  Keep the
+    # marker context-requant name because the MQR4 linker uses it as the
+    # insertion point for the output projection.
+    def static_attention(name: str) -> bool:
+        return (
+            ".attention.parameters" in name
+            or ".attention.kv_history.copy" in name
+            or ".attention.qk." in name
+            or ".attention.score_requant." in name
+            or ".attention.softmax." in name
+            or ".attention.pv." in name
+            or ".attention.context_requant." in name
+        )
+
+    operations[:] = [item for item in operations if not static_attention(str(item["name"]))]
+    insertion = next(
+        (index for index, item in enumerate(operations)
+         if str(item["name"]).startswith("full.layer0.attention.o_proj")),
+        len(operations),
+    )
+    # The position-specialized schedule used to copy the three attention
+    # parameter records into ATTENTION_PARAMS_L1.  Reusable attention removes
+    # that body, but the score/softmax/context commands still consume the same
+    # L1 records on every invocation.  Restore the small 192-byte DMA here;
+    # otherwise the first score REQUANTIZE sees stale/zero qparams and RTL
+    # correctly reports BAD_DESC.  This is intentionally per layer (the L1
+    # parameter slot is reused) and is independent of the KV chunk guards.
+    dynamic: list[dict[str, Any]] = [
+        command(
+            "full.layer0.reusable_attention.parameters", "dma", "COPY_1D",
+            {"common": {
+                "src0": "full_attention_parameter_bytes_ddr",
+                "dst": "full_attention_parameter_bytes_l1",
+            }, "dma": {
+                "shape": [ATTENTION_PARAMETER_BYTES],
+                "count": ATTENTION_PARAMETER_BYTES,
+            }},
+        )
+    ]
+    for chunk in range(chunk_count):
+        first = chunk * chunk_tokens
+        prefix = f"full.layer0.reusable_attention.chunk{chunk}"
+        body: list[dict[str, Any]] = []
+        # The KV ring is physically indexed by slot, so its chunk base is
+        # static (``first * token_stride``).  Runtime position is used only
+        # for the guard and online valid-length patch.  A source AREF patch
+        # here would add the current position a second time and would read
+        # the wrong slot after the first token.  Each chunk gets its own
+        # windowed tensor below because one 16 MiB KV layer spans the whole
+        # 32K ring but a command AREF may address only one window.
+        ring_name = f"full_kv_ring_ddr_chunk{chunk}"
+        tensors[ring_name] = {
+            "addr": (layer * capacity * 2 * KV_RECORD_BYTES
+                     + first * 2 * KV_RECORD_BYTES) % GADDR_WINDOW_BYTES,
+            "space": "ddr",
+            "base_select": "output",
+            # The COPY_1D is a byte-for-byte ring transfer.  Keep the source
+            # alias INT8 even though the following PACK operations interpret
+            # the staged records as INT16; otherwise the assembler multiplies
+            # the byte count by two and rejects every 128-token chunk.
+            "dtype": "int8",
+            "region_bytes": chunk_tokens * 2 * KV_RECORD_BYTES,
+            "kv_layer_offset": layer * capacity * 2 * KV_RECORD_BYTES
+            + first * 2 * KV_RECORD_BYTES,
+        }
+        body.append(
+            command(
+                f"{prefix}.kv_history.copy", "dma", "COPY_1D",
+                {"common": {
+                    "src0": ring_name,
+                    "dst": {"addr": ATTENTION_KV_HISTORY_L1,
+                            "space": "l1", "dtype": "int8",
+                            "region_bytes": chunk_tokens * 2 * KV_RECORD_BYTES},
+                }, "dma": {
+                    "shape": [chunk_tokens * 2 * KV_RECORD_BYTES],
+                    "count": chunk_tokens * 2 * KV_RECORD_BYTES,
+                }},
+            )
+        )
+        for kv_head in range(QWEN25_KV_HEADS):
+            # PACK's segment counter is six bits in the current DMA ABI;
+            # split the 128-row value panel into two 64-row bursts.
+            for value_half in range(0, chunk_tokens, 64):
+                body.append(
+                    command(
+                        f"{prefix}.kv{kv_head}.values{value_half}", "dma", "PACK",
+                        {"common": {
+                            "src0": {"addr": ATTENTION_KV_HISTORY_L1
+                                      + value_half * 2 * KV_RECORD_BYTES
+                                      + KV_RECORD_BYTES
+                                      + kv_head * QWEN25_HEAD_DIM * 2,
+                                      "space": "l1", "dtype": "int16"},
+                            "dst": {"addr": ONLINE_VALUES_L1
+                                    + kv_head * ONLINE_VALUE_HEAD_BYTES
+                                    + value_half * QWEN25_HEAD_DIM * 2,
+                                    "space": "l1", "dtype": "int16",
+                                    "region_bytes": ONLINE_VALUE_HEAD_BYTES},
+                        }, "dma": {
+                            "segment_count": min(64, chunk_tokens - value_half),
+                            "segment_bytes": QWEN25_HEAD_DIM * 2,
+                            "segment_stride": 2 * KV_RECORD_BYTES,
+                        }},
+                    )
+                )
+        for tile in range(0, chunk_tokens, 16):
+            tile_count = min(16, chunk_tokens - tile)
+            for kv_head in range(QWEN25_KV_HEADS):
+                body.extend(
+                    [
+                        command(
+                            f"{prefix}.qk.t{tile}.kv{kv_head}.stage",
+                            "dma", "PACK", {"common": {
+                                "src0": {"addr": ATTENTION_KV_HISTORY_L1
+                                          + tile * 2 * KV_RECORD_BYTES
+                                          + kv_head * QWEN25_HEAD_DIM * 2,
+                                          "space": "l1", "dtype": "int16"},
+                                "dst": "full_attention_online_kv_stage_l1",
+                            }, "dma": {
+                                "segment_count": tile_count,
+                                "segment_bytes": QWEN25_HEAD_DIM * 2,
+                                "segment_stride": 2 * KV_RECORD_BYTES,
+                            }},
+                        ),
+                        command(
+                            f"{prefix}.qk.t{tile}.kv{kv_head}.transpose",
+                            "dma", "TRANSPOSE_2D", {"common": {
+                                "src0": "full_attention_online_kv_stage_l1",
+                                "dst": "full_attention_online_kv_transpose_l1",
+                            }, "dma": {"shape": [tile_count, QWEN25_HEAD_DIM]}},
+                        ),
+                        command(
+                            f"{prefix}.qk.t{tile}.kv{kv_head}.b_panel",
+                            "dma", "SPLIT", {"common": {
+                                "src0": "full_attention_online_kv_transpose_l1",
+                                "dst": "full_attention_k_panel_l1",
+                            }, "dma": {
+                                "segment_count": QWEN25_HEAD_DIM,
+                                "segment_bytes": tile_count * 2,
+                                "segment_stride": 32,
+                            }},
+                        ),
+                    ]
+                )
+                for subhead in range(QWEN25_QUERY_HEADS // QWEN25_KV_HEADS):
+                    qhead = kv_head * (QWEN25_QUERY_HEADS // QWEN25_KV_HEADS) + subhead
+                    body.extend(
+                        [
+                            command(
+                                f"{prefix}.qk.t{tile}.q{qhead}.a_panel",
+                                "dma", "SPLIT", {"common": {
+                                    "src0": {"addr": Q_ROPE_L1
+                                              + qhead * QWEN25_HEAD_DIM * 2,
+                                              "space": "l1", "dtype": "int16"},
+                                    "dst": "full_attention_q_panel_l1",
+                                }, "dma": {
+                                    "segment_count": QWEN25_HEAD_DIM,
+                                    "segment_bytes": 2, "segment_stride": 8,
+                                }},
+                            ),
+                            command(
+                                f"{prefix}.qk.t{tile}.q{qhead}.gemm",
+                                "matrix", "DIRECT_GEMM", {"common": {
+                                    "src0": "full_attention_q_panel_l1",
+                                    "src1": "full_attention_k_panel_l1",
+                                    "dst": "full_attention_matrix_c_l1",
+                                }, "matrix": {
+                                    "m": 1, "n": tile_count,
+                                    "k": QWEN25_HEAD_DIM,
+                                    "requant_shift": 0,
+                                    "accumulate_c": False,
+                                    "compact_a": True, "compact_c": True,
+                                    "final_output": True,
+                                    "overflow_mode": "saturate",
+                                }},
+                            ),
+                            command(
+                                f"{prefix}.qk.t{tile}.q{qhead}.score_requant",
+                                "complex", "REQUANTIZE", {"common": {
+                                    "src0": "full_attention_matrix_c_l1",
+                                    "dst": {"addr": ONLINE_SCORES_L1
+                                            + qhead * ONLINE_SCORE_ROW_BYTES
+                                            + tile * 2,
+                                            "space": "l1", "dtype": "int16",
+                                            "row_stride_bytes": ONLINE_SCORE_ROW_BYTES},
+                                    "quant_params": "full_attention_score_requant_l1",
+                                }, "complex": {"rows": 1, "length": tile_count}},
+                            ),
+                        ]
+                    )
+        for qhead in range(QWEN25_QUERY_HEADS):
+            kv_head = qhead // (QWEN25_QUERY_HEADS // QWEN25_KV_HEADS)
+            state = ONLINE_STATE_L1 + qhead * ONLINE_STATE_BYTES
+            valid_patch = patch("online_valid_length", 0, -first)
+            valid_patch["name"] = f"{prefix}.q{qhead}.valid_length_patch"
+            body.append(valid_patch)
+            body.append(
+                command(
+                    f"{prefix}.q{qhead}.online_softmax_pv",
+                    "complex", "ONLINE_SOFTMAX_PV", {"common": {
+                        "src0": {"addr": ONLINE_SCORES_L1
+                                  + qhead * ONLINE_SCORE_ROW_BYTES,
+                                  "space": "l1", "dtype": "int16",
+                                  "row_stride_bytes": ONLINE_SCORE_ROW_BYTES},
+                        "src1": {"addr": ONLINE_VALUES_L1
+                                  + kv_head * ONLINE_VALUE_HEAD_BYTES,
+                                  "space": "l1", "dtype": "int16",
+                                  "row_stride_bytes": 128},
+                        "dst": {"addr": state, "space": "l1", "dtype": "int32"},
+                    }, "complex": {
+                        "rows": 1, "length": chunk_tokens,
+                        "online_mode": "init" if chunk == 0 else "update",
+                        "src0_scale": online_score_scale,
+                        "src1_scale": online_value_scale,
+                    }},
+                )
+            )
+        dynamic.extend(
+            [
+                command(
+                    f"{prefix}.guard", "control", "CONTEXT_GUARD",
+                    {"control": {
+                        "predicate": "valid_tokens_le",
+                        "compare_value": first,
+                        "skip_commands": len(body),
+                    }},
+                ),
+                *body,
+            ]
+        )
+    for qhead in range(QWEN25_QUERY_HEADS):
+        state = ONLINE_STATE_L1 + qhead * ONLINE_STATE_BYTES
+        kv_head = qhead // (QWEN25_QUERY_HEADS // QWEN25_KV_HEADS)
+        dynamic.append(
+            command(
+                f"full.layer0.attention.context_requant.head{qhead}.c0",
+                "complex", "ONLINE_SOFTMAX_PV", {"common": {
+                    "src0": {"addr": ONLINE_SCORES_L1
+                              + qhead * ONLINE_SCORE_ROW_BYTES,
+                              "space": "l1", "dtype": "int16",
+                              "row_stride_bytes": ONLINE_SCORE_ROW_BYTES},
+                        "src1": {"addr": ONLINE_VALUES_L1 + kv_head * ONLINE_VALUE_HEAD_BYTES,
+                              "space": "l1", "dtype": "int16",
+                              "row_stride_bytes": 128,
+                              "region_bytes": ONLINE_VALUE_HEAD_BYTES},
+                    "dst": {"addr": state, "space": "l1", "dtype": "int32"},
+                }, "complex": {
+                    "rows": 1, "length": chunk_tokens,
+                    "online_mode": "final",
+                    "src0_scale": online_score_scale,
+                    "src1_scale": online_value_scale,
+                }},
+            )
+        )
+        dynamic.append(
+            command(
+                f"full.layer0.attention.context_requant.head{qhead}.c48",
+                "complex", "FP32_REQUANTIZE", {"common": {
+                    "src0": {"addr": state + 16, "space": "l1", "dtype": "int32",
+                              "region_bytes": QWEN25_HEAD_DIM * 4},
+                    "dst": {"addr": ATTENTION_CONTEXT_L1
+                            + qhead * QWEN25_HEAD_DIM,
+                            "space": "l1", "dtype": "int8"},
+                    "quant_params": "full_attention_context_requant_l1",
+                }, "complex": {"rows": 1, "length": QWEN25_HEAD_DIM}},
+            )
+        )
+    operations[insertion:insertion] = dynamic
+
+
 def build_document(
     q_projection: Mapping[str, Any],
     k_projection: Mapping[str, Any] | None = None,
@@ -685,6 +1122,9 @@ def build_document(
     kv_layer: int = 0,
     wide_residual: bool = False,
     serialize_extra_projections: bool = True,
+    reusable_context: bool = False,
+    reusable_rope_table_offset: int = 0,
+    reusable_attention_scales: Mapping[str, float] | None = None,
 ) -> dict[str, Any]:
     """Connect embedding through the complete position-zero layer-0 graph."""
 
@@ -2270,6 +2710,24 @@ def build_document(
                         ]
                     )
 
+    if reusable_context:
+        if position is None:
+            raise Qwen25VerticalSliceError(
+                "reusable context requires a seed position for parameter layout"
+            )
+        if o_projection is None:
+            raise Qwen25VerticalSliceError(
+                "reusable context requires the complete attention output projection"
+            )
+        _append_reusable_attention(
+            operations,
+            tensors,
+            capacity=kv_capacity,
+            layer=kv_layer,
+            rope_table_offset=reusable_rope_table_offset,
+            attention_scales=reusable_attention_scales or {},
+        )
+
     for command_index, operation in enumerate(operations):
         operation["command_id"] = command_index % (npu_assembler.MAX_COMMAND_ID + 1)
 
@@ -2305,6 +2763,7 @@ def build_document(
             "v_proj_output_l1_addr": V_PROJ_OUTPUT_L1 if qkv else None,
             "compact_c_tile_stride_bytes": 64,
             "fixed_position": position,
+            "reusable_context": reusable_context,
             "kv_capacity": kv_capacity if position is not None else None,
             "kv_write_slot": position % kv_capacity if position is not None else None,
             "kv_layout": "layer_major_token_interleaved_kv",

@@ -82,8 +82,10 @@ module npu_external_desc_loader (
   logic response_last;
   logic output_fire;
 
+  /* Opcode 49 is the compact inline ONLINE_SOFTMAX_PV command.  Only
+   * descriptor-only MQR4/DYNAMIC commands enter this loader; treating 49 as
+   * external would reject its score/value AREFs before the shared decoder. */
   assign command_is_external = cmd_i[127:122] == 6'd48 ||
-                               cmd_i[127:122] == 6'd49 ||
                                cmd_i[127:122] == 6'd50;
   assign command_is_continue =
     cmd_i[127:122] == NPU_CMD_FIELD_MQR4_CONTINUE;

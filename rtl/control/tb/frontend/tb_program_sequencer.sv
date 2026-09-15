@@ -659,6 +659,7 @@ module tb_program_sequencer;
     command_memory[1][127:122] = 6'd49;
     command_memory[1][26:19] = 8'd7;
     command_memory[1][81:80] = NPU_DTYPE_INT16;
+    command_memory[1][0] = 1'b1;
     command_memory[1][1] = 1'b1;
     patch_expected_low = command_memory[1][63:0];
     patch_expected_high = command_memory[1][127:64];
@@ -670,6 +671,32 @@ module tb_program_sequencer;
       $fatal(1, "online valid-length context patch was not dispatched");
     end
     patch_expectation = 1'b0;
+
+    /* A large inactive body must be skipped by moving the DDR cursor rather
+     * than fetching every command through the 16-entry FIFO.  The first
+     * burst contains the guard and a prefix of its body; after the guard is
+     * consumed the next request should begin at command 33. */
+    pulse_reset();
+    release_completions = 1'b1;
+    runtime_position = 32'd0;
+    runtime_valid_tokens = 32'd1;
+    command_memory[0] = make_context_guard(
+      10'd1, 2'd0, 32'd64, 16'd32);
+    for (int unsigned index = 1; index < 33; index++) begin
+      command_memory[index] = make_nop(10'(index + 1));
+    end
+    command_memory[33] = make_nop(10'd34);
+    launch(PROGRAM_BASE, 34);
+    wait (done);
+    if (error || submitted_count != 1 || completed_count != 1 ||
+        accepted_count_q != 1 || accepted_ids[0] != 12'd34 ||
+        dut.processed_count_q != 34 || memory_request_count_q != 2 ||
+        dut.cursor_q != PROGRAM_BASE + 48'd544) begin
+      $fatal(1,
+        "large context guard did not jump cursor submitted=%0d completed=%0d accepted=%0d id=%0d processed=%0d requests=%0d cursor=%h",
+        submitted_count, completed_count, accepted_count_q, accepted_ids[0],
+        dut.processed_count_q, memory_request_count_q, dut.cursor_q);
+    end
 
     $display(
       "PASS: program sequencer window=%0d commands=%0d id_wraps=%0d",

@@ -1,5 +1,38 @@
 # NPU 功能优化日志
 
+## 2026-09-15：修正 Q25FUL2 上下文元指令的 cmd128 线格式
+
+- Program Sequencer 对 `CONTEXT_GUARD`/`CONTEXT_PATCH` 直接消费完整 cmd128
+  记录，并要求 marker 字节之外的 dtype/timeout/flags、事件和命令号字段为零。
+  编译器此前沿用了普通操作的 `ordered` 和默认事件值，实际 marker 会变成
+  `0x11/0x12`，尾部字段也带有 `0xff`，导致 RTL 在长图启动后报 malformed metadata。
+- 汇编器现在保留逻辑调度信息，但为这两类元指令清零 wire flags、wait/signal 和
+  command-id；普通控制/引擎指令的事件编码不变。新增汇编器回归测试覆盖带 ordered
+  文档属性的 `CONTEXT_PATCH`，并重新生成 128-token Q25FUL2 试包通过 Python、SoC
+  host graph 和 RTL online Softmax/PV capability 预检。
+- 这是启动 ABI 的功能修复，不代表数值推理已经完成。32K 包仍需真实 SoC DDR 首
+  token、多轮 KV-cache 和语义对照；结构预检不能替代端到端验收。
+
+## 2026-09-15：Q25FUL2 32K 可复用上下文图与 SoC 地址合同
+
+- 编译器的 Qwen2.5 可复用 Attention 图将每个 128-token KV 分块绑定到固定的
+  layer/ring slot 和 16 MiB KV window。运行时位置只通过 `CONTEXT_GUARD`、
+  `CONTEXT_PATCH` 和 `PROGRAM_CONTEXT` 改变有效长度、RoPE 索引及当前写槽；不再给固定
+  KV 源地址叠加一次动态 position，避免环回后重复加址读取错误槽位。每个分块保留
+  `ONLINE_SOFTMAX_PV`，尾块通过紧随其后的 valid-length patch 处理。
+- `qwen25_static_full_token.py --reusable-context` 现在可以把单一 cmd128 图和完整的
+  embedding、weights、immutable constants、tokenizer、零填充 initial-KV section 打包为
+  `Q25FUL2`。Q25FUL2 的 selector 3 覆盖不可变参数，selector 5 在 SoC 运行时以 constants
+  为根并通过窗口连续覆盖 tokenizer gap 后的 KV ring；常量区不再重复携带数百 MiB 的 KV 空间。包描述符使用大于实际实现
+  周期的上限，仍由 SoC 运行时检查超限。
+- 裸机 `qwen25_static_full`、Verilator host 和 32K capability preflight 已统一接受
+  Q25FUL2，并保持 CPU 只写 token/context 标量、NPU DMA 负责大数据搬运。新增根目录
+  `make qwen25-static-reusable-package` 作为显式导出入口，避免普通 Q25FUL1 position-0
+  构建误当作 32K 图。
+- 本条是 ABI、编译器和运行时功能里程碑；真实 24 层 Q25FUL2 图仍需通过 CModel 数值
+  token、SoC DDR 首 token 及 32K 多轮语义验收后才能标记为完成，当前不能把结构预检或包
+  生成结果当作完整推理通过。
+
 ## 2026-09-12：修复 SoC 数值诊断尾段的事件代际错误
 
 - Qwen2.5 position-0 DDR SoC 数值诊断已逐层通过全部 24 个 INT16 residual
@@ -5083,6 +5116,30 @@ cmd128 位定义；command graph 不满足合同时在启动阶段 fail-closed�
 控制的跨实现一致性，但不改变当前状态：真实 Qwen2.5 24 层 Q25FUL2 命令图仍需生成，
 SoC 32K 数值和长对话验收尚未完成。
 
+### 2026-09-15：编译器元数据与 Program Sequencer 保留字段对齐
+
+`CONTEXT_GUARD`/`CONTEXT_PATCH` 是由 Program Sequencer 直接消费的 cmd128 元数据，不能沿用
+普通引擎命令的 event、wait、ordered 和 command-id 头字段。assembler 现在在逻辑操作中仍保留
+调度信息，但在线格式化时将这些字段清零，并保持 guard/patch marker 为 `0x01/0x02`。这消除了
+Q25FUL2 命令流中 marker 被 ordered 标志覆盖、启动后才报告 `malformed metadata` 的问题。
+
+RTL `npu_program_sequencer` 同时接受旧手写测试流使用的 `24'hff_ffff` 保留哨兵和编译器生成的
+全零保留字段，因此不破坏已有控制流。assembler、Q25FUL2 ABI 和 RTL program-sequencer 回归
+均通过。
+
+### 2026-09-15：Q25FUL2 参数与运行时 KV 统一 AREF 窗口
+
+此前 Q25FUL2 把 selector 5 的根设置在零填充 `initial_kv`，而 MQR4 RMS/A8 参数 DMA 仍通过
+该 selector 访问 immutable parameter image，首个 `DYNAMIC_A8_I` 因读取错误的 M4TS 状态返回
+`BAD_DESC`。现将 selector 5 统一根到 package 的 `constants`，其窗口空间按“constants →
+tokenizer gap → runtime KV ring”布局；所有 ring chunk 由编译器写入对应 `kv_window`，SoC
+配置 `SET_KV_WINDOW` 后即可访问。Q25FUL1 的旧 selector 语义保持不变。
+
+KV ring 起点在 package 绝对地址上对齐 16 MiB，保证每个固定 128-token chunk 不跨 AREF 窗口。
+编译器在最终包布局确定后重新绑定 ring AREF；package builder、SoC 配置和窗口审计共享同一
+布局合同。该修复已通过 16 MiB 边界和 32K 结构预检，首 token 数值及长对话验收仍需真实 SoC
+运行结果确认。
+
 ### 2026-09-15：32K reusable Attention 尾块寻址合同修正
 
 修正 `qwen25_static_vertical_slice.reusable_tiled_attention_schedule()` 的 32K 模板。历史
@@ -5094,3 +5151,36 @@ chunk 仍由 `CONTEXT_GUARD(valid_tokens_le)` 跳过无效历史，尾块通过�
 计算实际有效长度，当前 token 的 KV 写回继续单独使用 `dst_aref` relocation。guard 的 skip
 长度同步改为覆盖 copy、QK、长度 patch 和 online 四条记录。相关 32K schedule、Q25FUL2 ABI
 及 SoC 门禁回归共 24 项通过。
+### 2026-09-15：Q25FUL2 启动校验改为描述符计数，避免 32K 图被 DDR 扫描拖慢
+
+32K Q25FUL2 命令图包含 2,638,005 条 cmd128。旧的裸机初始化会从 DDR 逐条扫描整个图，首 token
+尚未提交前就消耗大量周期；这不是模型计算，而是启动校验开销。编译器现在把已由 host preflight
+验证的 `CONTEXT_PATCH` 和 `ONLINE_SOFTMAX_PV` 数量写入描述符原保留的两个 `u32` 字段，固件对新
+包只做范围检查，旧的零计数描述符仍保留完整扫描回退。这样不改变命令 ABI、RTL 执行路径或数值
+语义，只消除 Q25FUL2 的重复 DDR 读取。新增 descriptor round-trip/非法部分计数回归测试；重新
+生成包并通过 SoC 结构预检后，才进入首 token 数值验证，不能把启动时间优化宣称为 SoC 32K 正确性
+验收。
+
+### 2026-09-15：在线 Softmax 参数预加载与紧凑指令路由修正
+
+32K Q25FUL2 首 token 在命令 265 的 `REQUANTIZE_I` 处报告 `BAD_DESC`，故障地址为
+`0xb3500`，对应 `full_attention_score_requant_l1`。原因是可复用 Attention 删除了位置
+专用参数 DMA，却继续从该 L1 槽读取 score/softmax/context 三条参数记录。编译器现在在每层
+可复用 Attention 的第一个 guard 前插入 192B `COPY_1D`，把
+`full_attention_parameter_bytes_ddr` 搬到 `full_attention_parameter_bytes_l1`，并保留每层
+槽位复用；新 32K 图首个 score requant 前的命令为
+`full.layer0.reusable_attention.parameters`，从而保证 qrequant magic、shift 和输出 scale
+均已初始化。
+
+同时，外部描述符加载器和 scheduler 不再把紧凑 opcode 49 (`ONLINE_SOFTMAX_PV`) 当作外部
+描述符；只有 opcode 48/50 以及 `MQR4_CONTINUE` 走外部 loader，opcode 49 由 inline decoder
+直接处理。Complex 的在线 descriptor 保留区检查改为精确覆盖字节 `0xa0..0xab` 与
+`0xaf..0xcb`，不再误把 live stats/元数据 `0xac..0xae` 判为非零。inline decoder 接受
+INT16 在线尾块的零哨兵或不超过静态长度的有效长度。
+
+验证结果：`make -C rtl program-sequencer-test`、`make -C rtl external-desc-integration-test`、
+Python reusable-context/assembler 回归均通过；新包
+`.work/qwen25_reusable_32k_fix_20260915/qwen25_static_full_q25ful2.bin` 结构检查通过，
+Q25FUL2 KV 容量为 32768、上下文 patch 86064、online Softmax/PV 86352。6M 周期 SoC 预检
+已越过原命令 265 且无 `BAD_DESC`，但尚未完成首 token，长跑日志为
+`.work/logs/qwen25_soc_first_token_32k_fix_long_20260915.log`。

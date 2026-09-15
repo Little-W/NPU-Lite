@@ -965,8 +965,10 @@ module npu_task_scheduler #(
     end
   end
 
+  /* ONLINE_SOFTMAX_PV (field 49) is a compact inline command and is
+   * expanded by npu_inline_desc_decode.  Keep the external-descriptor path
+   * limited to commands that actually carry a DDR descriptor. */
   assign cmd_uses_external_desc = cfe_cmd_i[127:122] == 6'd48 ||
-                                  cfe_cmd_i[127:122] == 6'd49 ||
                                   cfe_cmd_i[127:122] == 6'd50 ||
                                   cfe_cmd_i[127:122] ==
                                     NPU_CMD_FIELD_MQR4_CONTINUE;

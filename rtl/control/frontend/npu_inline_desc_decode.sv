@@ -1512,11 +1512,16 @@ module npu_inline_desc_decode (
                        header_dtype == NPU_DTYPE_INT32) &&
                       (header_dtype == NPU_DTYPE_INT16
                           ? ((payload[0] == 1'b1) &&
-                             (payload[8:1] == 8'd0))
+                             // Zero is the compact full-chunk sentinel;
+                             // a non-zero value is written by the context
+                             // sequencer for the final partial chunk.
+                             ((payload[8:1] == 8'd0) ||
+                              (payload[8:1] <= length[7:0])))
                           : (payload[16:0] == 17'd0)) &&
                       (payload[18:17] <= 2'd2) &&
                       (header_dtype == NPU_DTYPE_INT16
-                          ? (payload[8:1] == 8'd0)
+                          ? ((payload[8:1] == 8'd0) ||
+                             (payload[8:1] <= length[7:0]))
                           : (payload[3:0] == 4'd0));
           end
 

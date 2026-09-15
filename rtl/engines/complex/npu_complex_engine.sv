@@ -659,7 +659,13 @@ module npu_complex_engine (
   wire route_online_reserved_zero =
       desc_route_q[340 +: 44] == 0 &&
       desc_route_q[16'h60 * 8 +: 63*8] == 0 &&
-      desc_route_q[16'ha0 * 8 +: 44*8] == 0;
+      // 0x9f carries the online stats mode and 0xac..0xae carries the
+      // compact INT16 format/valid-length/exponent metadata.  Check only
+      // the truly reserved bytes around those live fields; the previous
+      // 0xa0..0xcb span accidentally included 0xac and rejected every
+      // compact ONLINE_SOFTMAX_PV descriptor at runtime.
+      desc_route_q[16'ha0 * 8 +: 12*8] == 0 &&
+      desc_route_q[16'haf * 8 +: 29*8] == 0;
   wire online_format = online_opcode &&
       (online_raw ||
        (online_int16 && route_numeric_cfg == 32'h0000_108f &&

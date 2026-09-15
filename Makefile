@@ -30,8 +30,10 @@ export TEMP := $(TEMP_ROOT)
 	qwen25-w4a8-channel-calibrate qwen25-channel-smooth-profile \
 	qwen25-quant-cpu-first-token \
 	qwen25-cmodel-full-token qwen25-cmodel-full-prompt-token \
+	qwen25-static-reusable-package \
 	qwen25-soc-staged-package qwen25-soc-first-token qwen25-soc-numeric-package \
 	qwen25-soc-numeric-performance-package qwen25-soc-chat-build qwen25-soc-chat \
+	qwen25-soc-chat-q25ful2 \
 	qwen25-soc-chat-uart-smoke \
 	qwen35-native-plan \
 	lfm2-reference-chat lfm2-cmodel-chat-build lfm2-cmodel-chat clean
@@ -101,7 +103,7 @@ QWEN25_SOC_PACKAGE ?= $(PROJECT_ROOT)/.work/qwen2_5_0_5b_int4/qwen25_soc_staged_
 QWEN25_SOC_NUMERIC_PACKAGE ?= $(PROJECT_ROOT)/.work/qwen2_5_0_5b_int4/qwen25_static_numeric_position0.bin
 QWEN25_SOC_NUMERIC_EXPECTED_TOKEN ?= 49653
 QWEN25_SOC_CHAT_SIMULATOR ?= $(PROJECT_ROOT)/.work/soc_qwen25_interactive_obj/Vtb_npu_rv64_soc_chat
-QWEN25_SOC_CHAT_PACKAGE ?= $(PROJECT_ROOT)/.work/qwen2_5_0_5b_int4/qwen25_static_full_three_turn.bin
+QWEN25_SOC_CHAT_PACKAGE ?= $(QWEN25_STATIC_REUSABLE_PACKAGE)
 QWEN25_SOC_CHAT_UART_SMOKE_PACKAGE ?= $(PROJECT_ROOT)/.work/qwen2_5_0_5b_int4/qwen25_static_numeric_position0.bin
 QWEN25_SOC_CHAT_ARGS ?= --max-new-tokens 512 --max-context-tokens 32768
 QWEN25_SOC_CHAT_LOG ?= $(PROJECT_ROOT)/.work/logs/qwen25_soc_chat_interactive.log
@@ -120,6 +122,8 @@ QWEN25_CPU_THREADS ?= 32
 QWEN25_CMODEL_PROMPT ?= 你好
 QWEN25_CMODEL_CHAT_PROMPT ?=
 QWEN25_STATIC_FULL_DIR ?= $(QWEN25_CHAT_DIR)/qwen25_static_full_position0
+QWEN25_STATIC_REUSABLE_DIR ?= $(QWEN25_CHAT_DIR)/qwen25_static_full_q25ful2_32k
+QWEN25_STATIC_REUSABLE_PACKAGE ?= $(QWEN25_STATIC_REUSABLE_DIR)/qwen25_static_full_q25ful2.bin
 QWEN25_STATIC_FULL_RUNNER ?= $(QWEN25_CHAT_DIR)/qwen25_static_full_token_cmodel_runner
 QWEN25_STATIC_FULL_INPUT_TOKEN ?= 151644
 QWEN25_STATIC_PROMPT_DIR ?= $(QWEN25_CHAT_DIR)/qwen25_static_full_prompt_decode
@@ -591,6 +595,30 @@ $(QWEN25_STATIC_FULL_DIR)/manifest.json: Makefile \
 			--output "$(QWEN25_STATIC_FULL_DIR)" \
 			--kv-capacity "$(QWEN25_STATIC_KV_CAPACITY)"
 
+# Emit the position-independent Q25FUL2 image explicitly.  This target is
+# intentionally separate from the legacy Q25FUL1 position-0 export: producing
+# a 32K ring materializes the full command graph and can take several minutes
+# and hundreds of MiB of temporary storage.  Keep the package as the make
+# target so an existing validated image is reused on subsequent invocations.
+qwen25-static-reusable-package: $(QWEN25_STATIC_REUSABLE_PACKAGE)
+
+$(QWEN25_STATIC_REUSABLE_PACKAGE): Makefile \
+		compiler/tvm_backend/qwen25_static_full_token.py \
+		compiler/tvm_backend/qwen25_static_vertical_slice.py \
+		compiler/tvm_backend/qwen25_static_full_package.py \
+		$(QWEN25_NPU_COMPOSITION)/composition.json \
+		$(QWEN25_AWQ_CALIBRATION) \
+		$(QWEN25_AWQ_CHECKPOINT)/model.safetensors \
+		$(QWEN25_TOKENIZER)/tokenizer.json
+	conda run --no-capture-output -n tf_2_18 env PYTHONPATH="$(PROJECT_ROOT)" \
+		python compiler/tvm_backend/qwen25_static_full_token.py \
+			--checkpoint "$(QWEN25_AWQ_CHECKPOINT)" \
+			--composition "$(QWEN25_NPU_COMPOSITION)" \
+			--calibration "$(QWEN25_AWQ_CALIBRATION)" \
+			--output "$(QWEN25_STATIC_REUSABLE_DIR)" \
+			--kv-capacity "$(QWEN25_STATIC_KV_CAPACITY)" \
+			--reusable-context --tokenizer "$(QWEN25_TOKENIZER)"
+
 $(QWEN25_STATIC_FULL_RUNNER): compiler/tests/qwen25_static_full_token_cmodel_runner.c \
 		cmodel/build/libnpu_cmodel.a
 	$(QWEN25_CHAT_CC) -std=c11 -O3 -Wall -Wextra -Werror -Wpedantic \
@@ -742,12 +770,19 @@ qwen25-soc-first-token: qwen25-soc-staged-package
 qwen25-soc-chat-build:
 	$(MAKE) -C soc sim-qwen25-interactive-build
 
+# The default package is generated on demand.  An explicitly supplied package
+# (for example a short 128-position regression image) must not trigger the
+# expensive 32K export as an unrelated prerequisite.
+ifeq ($(filter command line environment,$(origin QWEN25_SOC_CHAT_PACKAGE)),)
+qwen25-soc-chat: qwen25-static-reusable-package
+else
 qwen25-soc-chat:
+endif
 	@test -f "$(QWEN25_SOC_CHAT_PACKAGE)" || \
-		{ echo "missing multi-position Q25FUL1 package: $(QWEN25_SOC_CHAT_PACKAGE)" >&2; \
+		{ echo "missing Q25FUL1/Q25FUL2 package: $(QWEN25_SOC_CHAT_PACKAGE)" >&2; \
 		  echo "select an existing package with:" >&2; \
 		  echo "  make qwen25-soc-chat QWEN25_SOC_CHAT_PACKAGE=/absolute/path/model.bin" >&2; \
-		  echo "one-position qwen25_static_numeric_*.bin files cannot run a ChatML prompt" >&2; exit 1; }
+		  echo "one-position qwen25_static_numeric_*.bin files cannot run a ChatML prompt; use qwen25-static-reusable-package for 32K" >&2; exit 1; }
 	@test -f "$(QWEN25_TOKENIZER)/tokenizer.json" || \
 		{ echo "missing tokenizer: $(QWEN25_TOKENIZER)" >&2; exit 1; }
 	$(MAKE) qwen25-soc-chat-build
@@ -758,6 +793,13 @@ qwen25-soc-chat:
 		--package "$(QWEN25_SOC_CHAT_PACKAGE)" \
 		--tokenizer "$(QWEN25_TOKENIZER)" \
 		--log "$(QWEN25_SOC_CHAT_LOG)" $(QWEN25_SOC_CHAT_ARGS)
+
+# Build and launch the reusable 32K image without changing the legacy
+# QWEN25_SOC_CHAT_PACKAGE default used by older position-specialized tests.
+qwen25-soc-chat-q25ful2: qwen25-static-reusable-package
+	$(MAKE) qwen25-soc-chat \
+		QWEN25_SOC_CHAT_PACKAGE="$(QWEN25_STATIC_REUSABLE_PACKAGE)" \
+		QWEN25_SOC_CHAT_ARGS="--max-new-tokens 512 --max-context-tokens $(QWEN25_STATIC_KV_CAPACITY)"
 
 qwen25-soc-chat-uart-smoke: qwen25-soc-chat-build
 	@test -f "$(QWEN25_SOC_CHAT_UART_SMOKE_PACKAGE)" || \
