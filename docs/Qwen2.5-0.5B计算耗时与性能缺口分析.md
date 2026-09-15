@@ -964,3 +964,13 @@ printf 'T 1 1 151644\nX\n' | \\
 `.work/logs/qwen25_soc_dma_compare_old_5m.log` 和
 `.work/logs/qwen25_soc_dma_compare_new_5m.log`，只采纳同时满足 token/command 计数和无错误
 状态的结果。
+
+### 2026-09-15：32K DDR SoC 回归的实时遥测
+
+针对 32K 上下文 Q25FUL2 包，使用修复 PLIC 等待逻辑后的独立仿真程序运行首 token 回归。
+在 `10,000,000` 个 SoC 周期（主机耗时 `505.983 s`）处，DMA/Matrix/Complex active 周期
+分别为 `7,343,871`、`2,853,868`、`2,378,509`；MIF active 为 `2,419,117`，
+`mif_inter_request_idle=7,531,650`，AXI 读请求/数据 beat 为 `11,704/2,236,510`。
+Matrix 的可用 PE 槽位与实际槽位在该窗口均为 `1,236,736`，说明计算阶段本身没有 PE 空洞；
+主要短板是 DMA 请求之间的空闲和 Complex/DDR 等待。该窗口尚未完成首 token，不能作为
+1.9 token/s 验收结果。
