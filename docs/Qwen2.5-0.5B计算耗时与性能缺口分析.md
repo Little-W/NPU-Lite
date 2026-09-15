@@ -999,3 +999,22 @@ MQR4 的 `accum_epilogue`、profile、final 和 direct-wait 分别约占总周�
 连续 DMA 请求、扩大安全预取距离并把 MQR4 收尾阶段做成连续流水，以消除 MIF 请求空洞。
 该判断与 Matrix 流回归中的 beat 缓存旁路相互独立：后者将局部窗口降至 963,764 周期，
 并已通过严格门限。
+
+### 2026-09-16：32K 可复用图的语义流量复核
+
+对 `.work/qwen25_reusable_32k_current_20260915/full-token.structure.npuasm.json` 重新按
+源 tensor 的语义角色统计后，发现旧版分析器把 reusable 图中所有 `base_select=kv` 的参数
+记录和真正的 KV ring 合并显示。修正后的单 token 外存读流为：KV ring **402,653,184 B**
+（24 层 × 32,768 token × 512 B/token），权重 **246,980,608 B**，其余参数/状态
+约 **16,946,176 B**，合计 **666,579,968 B**。
+KV ring 的区间并集与传输量完全相同，说明该 32K 图没有重复读取 KV；窗口拆分只是地址
+映射限制，不是额外流量。
+
+`soc/tools/analyze_qwen25_ddr_traffic.py` 现在同时输出 `bytes_by_selector` 和
+`bytes_by_role`，并提供 `kv_ring_bytes`、`kv_ring_unique_interval_bytes` 与
+`kv_ring_reread_bytes`，避免把参数流量误判为 KV 重读。当前审计结果为：
+`kv_ring_reread_bytes=0`。在 64 bit、100 MHz、理论 800 MB/s 的总线下，666,580,? B
+的读流仅带来约 **1.20 token/s** 的带宽上限；即使只按 90% 有效带宽计算，仍约为
+**1.08 token/s**。因此 32K 下达到 1.9 token/s 的必要条件是把 KV 从 INT16 压缩到
+约 INT8（或提升 DDR 有效带宽），同时给每个 KV block 携带可硬件解码的 scale；继续
+优化请求合并只能改善空闲气泡，不能突破这个字节数上限。

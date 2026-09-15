@@ -53,7 +53,9 @@ def audit_document(document: Mapping[str, Any]) -> dict[str, Any]:
     current_weight_window = 0
     current_kv_window = 0
     transferred = Counter()
+    transferred_by_role = Counter()
     intervals: dict[tuple[str, int], list[tuple[int, int]]] = defaultdict(list)
+    role_intervals: dict[tuple[str, int], list[tuple[int, int]]] = defaultdict(list)
     wide_count_errors: list[dict[str, Any]] = []
     external_operations = 0
 
@@ -72,7 +74,8 @@ def audit_document(document: Mapping[str, Any]) -> dict[str, Any]:
         if operation.get("engine") != "dma":
             continue
         common = operation.get("fields", {}).get("common", {})
-        source = _tensor(common.get("src0"), tensors)
+        source_ref = common.get("src0")
+        source = _tensor(source_ref, tensors)
         if source.get("space") != "ddr":
             continue
         payload = _payload_bytes(operation, source)
@@ -80,14 +83,26 @@ def audit_document(document: Mapping[str, Any]) -> dict[str, Any]:
             continue
         external_operations += 1
         selector = str(source.get("base_select", "unselected"))
+        # Reusable Q25FUL2 images use the same ``kv`` selector for immutable
+        # parameter records and the actual KV ring.  Keep selector accounting
+        # for ABI diagnostics, but expose a semantic role as well so a report
+        # cannot mistake profile/state traffic for context traffic.
+        source_name = str(source_ref) if isinstance(source_ref, str) else ""
+        role = (
+            "kv_ring"
+            if "kv_ring" in source_name or source.get("kv_layer_offset") is not None
+            else selector
+        )
         window = (
             current_weight_window if selector == "weight"
             else current_kv_window if selector == "kv"
             else 0
         )
         transferred[selector] += payload
+        transferred_by_role[role] += payload
         start = int(source.get("addr", 0))
         intervals[(selector, window)].append((start, start + payload))
+        role_intervals[(role, window)].append((start, start + payload))
 
         region = source.get("region_bytes")
         if region is not None and payload > int(region):
@@ -101,6 +116,7 @@ def audit_document(document: Mapping[str, Any]) -> dict[str, Any]:
             })
 
     by_window = []
+    by_role = []
     unique_total = 0
     transferred_total = 0
     for (selector, window), spans in sorted(intervals.items()):
@@ -115,13 +131,33 @@ def audit_document(document: Mapping[str, Any]) -> dict[str, Any]:
             "unique_interval_bytes": unique,
             "reread_bytes": total - unique,
         })
+    role_unique_total = Counter()
+    for (role, window), spans in sorted(role_intervals.items()):
+        total = sum(stop - start for start, stop in spans)
+        unique = _merge_size(spans)
+        role_unique_total[role] += unique
+        by_role.append({
+            "role": role,
+            "window": window,
+            "transferred_bytes": total,
+            "unique_interval_bytes": unique,
+            "reread_bytes": total - unique,
+        })
     return {
         "external_dma_operations": external_operations,
         "external_dma_bytes": transferred_total,
         "external_dma_unique_interval_bytes": unique_total,
         "external_dma_reread_bytes": transferred_total - unique_total,
         "bytes_by_selector": dict(sorted(transferred.items())),
+        "bytes_by_role": dict(sorted(transferred_by_role.items())),
         "windows": by_window,
+        "role_windows": by_role,
+        "kv_ring_bytes": int(transferred_by_role.get("kv_ring", 0)),
+        "kv_ring_unique_interval_bytes": int(role_unique_total.get("kv_ring", 0)),
+        "kv_ring_reread_bytes": int(
+            transferred_by_role.get("kv_ring", 0)
+            - role_unique_total.get("kv_ring", 0)
+        ),
         "wide_dtype_byte_count_errors": wide_count_errors,
         "wide_dtype_byte_count_overrun_bytes": sum(
             item["overrun_bytes"] for item in wide_count_errors
