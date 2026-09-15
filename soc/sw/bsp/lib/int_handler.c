@@ -1,6 +1,7 @@
 #include "sys_defs.h"
 #include "clint.h"
 #include "int_handler.h"
+#include "plic.h"
 
 // 定时器事件中断处理
 void __attribute__((weak)) timer_events_handler(void)
@@ -66,5 +67,9 @@ void __attribute__((weak)) machine_timer_interrupt_handler(void)
 
 void __attribute__((weak)) machine_external_interrupt_handler(void)
 {
-    printf("machine_external_interrupt_handler called\n");
+    /* The trap entry has already identified mcause=11.  Dispatch the PLIC
+     * selected source here so ordinary BSP applications do not silently
+     * consume external interrupts.  Applications such as the NPU runtime
+     * may override this weak hook when they need a device-specific fast path. */
+    plic_dispatch();
 }

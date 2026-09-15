@@ -5268,3 +5268,7 @@ riscv64-unknown-elf-gcc -march=rv32im_zicsr ... -c trap_entry.S  -> PASS
 
 该修正使 PLIC→CLINT→CPU trap entry 的位宽和向量分派与 RV64 SoC 配置一致，不改变 NPU
 寄存器或中断 ABI。
+
+通用 BSP 的弱符号 `machine_external_interrupt_handler()` 也改为调用 `plic_dispatch()`。
+因此普通应用无需各自重复实现外部中断分派；需要读取设备粘滞状态并快速确认完成的应用仍可
+提供同名强符号覆盖（Qwen SoC 路径即采用该方式）。RV64 交叉编译通过。
