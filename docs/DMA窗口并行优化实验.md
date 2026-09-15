@@ -35,6 +35,11 @@ Qwen2.5 32K 结构化 SoC 仿真的 Matrix PE 利用率已经达到 98.8122%，�
 
 window=4 在不改变读流量和计算结果的情况下减少了调度/AXI 等待；该单 token 仍是结构路径测试，输出 token=0，不代表 Qwen 语义验收。完整长对话与 32K 带宽目标仍需独立验证。
 
+随后将同一参数临时扩大到 8（等于 AXI master 的 `READ_OUTSTANDING`）做上限实验。单 token
+结果与 window=4 完全相同：`program_cycles=141906`、`wall_cycles=172335`、
+`mif_active=95696`、`mif_inter_request_idle=64306`、读请求 572、读字节 695240。说明
+当前瓶颈已经不在 arbiter 的 DMA 在途窗口；继续扩大只会增加状态和综合压力，未合入。
+
 ## 结论与限制
 
 窗口扩大是正向吞吐改动，但它不能突破 32K KV 的 DDR 字节下界，也不能修复当前 Q25FUL2 结构包的语义问题。32K 下若 KV 仍为 INT16，带宽上限依旧约为 1.08 token/s（按 90% 有效带宽估算）；要在真实 DDR timing 下达到 1.9 token/s，需要 INT8 KV、KV 压缩/分页复用或更高有效 DDR 带宽。下一步应以长 token telemetry 复测 window=4，并确认 CPU 程序取指没有出现 starvation。
