@@ -5249,3 +5249,22 @@ Q25FUL1 的标量接口默认值 `0x17fc0`。裸机因此读取了旧槽位中�
 `VERILATOR_SOC_QWEN25_CHAT_PASS`，输出 token `0` 在词表范围内，程序周期 `152407`，仿真周期
 `222337`。这修复了启动阶段的 token 越界和终止链路；token 语义仍需与 CPU/Python teacher
 进行对照，不能把合法 token 视为模型精度验收通过。
+
+### 2026-09-15：修正通用 RV64 trap entry 的 PLIC 外部中断分派
+
+通用 `soc/sw/bsp/trap_entry.S` 仍按 RV32 保存寄存器，并以 `mcause[31]` 判断中断。RV64
+下 machine-external cause 为 `0x800000000000000b`，因此 bit31 检查会把外部中断误判为异常；
+同时直接用完整 `mcause` 左移索引向量表，会把中断标志位带入地址计算。NPU 专用
+`npu_smoke_startup.S` 不经过该入口，但普通 SoC/RTOS 启动路径仍会受影响。
+
+现将 trap frame 按 `__riscv_xlen` 选择 `sd/ld` 或 `sw/lw`，RV64 使用 16 字节对齐的 144 字节
+帧；中断位检查改为 bit63（RV32 保留 bit31），向量索引先掩码 `mcause[6:0]`。同时保留
+32 位构建兼容的指针加载指令。交叉编译验证：
+
+```text
+riscv64-unknown-elf-gcc -march=rv64im_zicsr ... -c trap_entry.S  -> PASS
+riscv64-unknown-elf-gcc -march=rv32im_zicsr ... -c trap_entry.S  -> PASS
+```
+
+该修正使 PLIC→CLINT→CPU trap entry 的位宽和向量分派与 RV64 SoC 配置一致，不改变 NPU
+寄存器或中断 ABI。
