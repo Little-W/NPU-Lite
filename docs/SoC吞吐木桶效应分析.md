@@ -172,3 +172,17 @@ DDR/L1 仲裁和重复等待。现将第一遍的最多 1216 个 64-bit beat 分
 预期收益是 RMS_A8 每个任务消除第二遍 source/gamma 读请求，降低 DDR 流量和 MIF 空档；若
 重新 SoC 测试仍由 `complex_norm` 主导，下一步应把其 12 步标量 FP 元数据计算替换为可流水
 的共享倒数平方根近似或静态 profile 参数，而不是继续扩大 Matrix PE 数量。
+
+## 编译器参数 DMA 前移（2026-09-16）
+
+`qwen25_static_vertical_slice.build_document` 原先通过统一 `ordered` 标志把所有控制和
+参数搬运串成一条链。现增加显式 `ordered` 选项，仅对四个已验证互不重叠的参数搬运关闭
+该标志：输入 Norm 参数、Attention 输出参数、post-attention Norm 常量和 FFN 参数。它们
+仍位于各自计算阶段之前，后继 NORM/GEMM 保持 ordered 边界，因此不会在参数尚未到达时
+启动消费者；L1 目标区域彼此独立，DMA 可在前一阶段的 Matrix/Complex 运算期间提前发起。
+MQR4 投影自身的依赖图不变，权重 panel 的生命周期和 event rearm 不变。
+
+`python3 -m unittest compiler.tests.test_qwen25_static_full_token` 通过 19 项。该改动首先
+改善可并行调度的候选窗口；是否转化为 DDR 利用率提升仍需在新 RTL 仿真器完成数值包回归
+后以 `axi_read_beats`、MIF 空档和 DMA/Matrix overlap 实测确认，不把静态标志变化直接视为
+性能达标。

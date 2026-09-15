@@ -1635,7 +1635,14 @@ def build_document(
                     }
     operations: list[dict[str, Any]] = []
 
-    def append(name: str, engine: str, opcode: str, fields: dict[str, Any]) -> None:
+    def append(
+        name: str,
+        engine: str,
+        opcode: str,
+        fields: dict[str, Any],
+        *,
+        ordered: bool = True,
+    ) -> None:
         operation: dict[str, Any] = {
             "name": name,
             "engine": engine,
@@ -1647,7 +1654,7 @@ def build_document(
             # consuming one permanent event ID per step in a long static
             # program.  The large GEMM documents retain their own bounded
             # dependency graph and can still overlap DMA with Matrix work.
-            "flags": {"ordered": True},
+            "flags": {"ordered": True} if ordered else {},
         }
         operations.append(operation)
 
@@ -1680,6 +1687,7 @@ def build_document(
                          + NORM_PARAMETER_BYTES * (3 if wide_residual else 1),
             },
         },
+        ordered=False,
     )
     if wide_residual:
         for start in range(0, QWEN25_HIDDEN, 256):
@@ -2252,6 +2260,7 @@ def build_document(
                         },
                         "dma": {"shape": [128], "count": 128},
                     },
+                    ordered=False,
                 )
                 append(
                     "full.layer0.attention.o_proj_pack",
@@ -2347,6 +2356,7 @@ def build_document(
                                          + NORM_PARAMETER_BYTES * (2 if wide_residual else 1),
                             },
                         },
+                        ordered=False,
                     )
                     append(
                         "full.layer0.ffn.parameters",
@@ -2362,6 +2372,7 @@ def build_document(
                                 "count": FFN_PARAMETER_BYTES,
                             },
                         },
+                        ordered=False,
                     )
                     roles = (
                         ["reduce0_partial"] * 3
