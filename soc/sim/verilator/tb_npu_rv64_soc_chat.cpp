@@ -1281,6 +1281,14 @@ int main(int argc, char **argv)
                       << (mqr4_state_cycles[17] + mqr4_state_cycles[18] +
                           mqr4_state_cycles[30] + mqr4_state_cycles[31] +
                           mqr4_state_cycles[44] + mqr4_state_cycles[45])
+                      << " dma_active_cycles="
+                      << top.npu_dma_active_cycle_count_o
+                      << " matrix_active_cycles="
+                      << top.npu_matrix_active_cycle_count_o
+                      << " complex_active_cycles="
+                      << top.npu_complex_active_cycle_count_o
+                      << " npu_any_active_cycles="
+                      << top.npu_any_active_cycle_count_o
                       << " complex_act=" << complex_opcode_cycles[0x80]
                       << " complex_softmax=" << complex_opcode_cycles[0x81]
                       << " complex_rope=" << complex_opcode_cycles[0x83]

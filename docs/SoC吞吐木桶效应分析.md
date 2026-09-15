@@ -135,3 +135,12 @@ DMA/Matrix overlap 76,293，Matrix PE 100%，MIF active 95,696、inter-request i
 后续若要提升 DDR 利用率，应围绕可证明无地址冲突的跨任务依赖前移、权重/KV 复用和双缓冲
 生命周期改图；继续放大 DDR pending 或 arbiter look-ahead 不会达到 90% 利用率，也不能
 单独把 32K INT16-KV 路径推到 1.9 token/s。
+
+## 短 Complex 任务的遥测口径修正
+
+原 SoC testbench 只在 `complex_active_q` 保持期间累计周期，接收和完成发生在同一周期的
+短 REQUANT/ROPE 辅助任务会被漏计。现改为在任务握手周期也计入一次，并在最终摘要中同时
+输出 DMA、Matrix、Complex 和 NPU 总活动周期；这只改变观测口径，不改变 RTL 数据路径。
+同一 Q25FUL2 单 token 回归仍为 212,414 仿真周期，但 Complex 活动从错误的 0 修正为
+20,219，NPU 任一单元活动为 168,832 / 171,911（98.21%）。Matrix PE 槽位仍为
+37,632 / 37,632（100%），所以后续并行化实验可以区分“单元确实空闲”和“计数器漏计”。

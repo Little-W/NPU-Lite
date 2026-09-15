@@ -291,16 +291,27 @@ module tb_npu_rv64_soc_chat (
                          u_dut.u_npu.completion_progress);
             end
 
-            if (dma_active_q)
+            if (dma_active_q ||
+                (u_dut.u_npu.dma_task_valid && u_dut.u_npu.dma_task_ready))
                 npu_dma_active_cycle_count_o <=
                     npu_dma_active_cycle_count_o + 1'b1;
-            if (matrix_active_q)
+            if (matrix_active_q ||
+                (u_dut.u_npu.matrix_task_valid && u_dut.u_npu.matrix_task_ready))
                 npu_matrix_active_cycle_count_o <=
                     npu_matrix_active_cycle_count_o + 1'b1;
-            if (dma_active_q && matrix_active_q)
+            if ((dma_active_q ||
+                 (u_dut.u_npu.dma_task_valid && u_dut.u_npu.dma_task_ready)) &&
+                (matrix_active_q ||
+                 (u_dut.u_npu.matrix_task_valid && u_dut.u_npu.matrix_task_ready)))
                 npu_dma_matrix_overlap_cycle_count_o <=
                     npu_dma_matrix_overlap_cycle_count_o + 1'b1;
-            if (complex_active_q) begin
+            /* A short Complex operation may accept and complete in one
+             * cycle.  Count its execution cycle at acceptance as well as
+             * the cycles held in complex_active_q; otherwise telemetry
+             * reports zero work for one-cycle REQUANT/ROPE helpers. */
+            if (complex_active_q ||
+                (u_dut.u_npu.complex_task_valid &&
+                 u_dut.u_npu.complex_task_ready)) begin
                 npu_complex_active_cycle_count_o <=
                     npu_complex_active_cycle_count_o + 1'b1;
                 case (u_dut.u_npu.u_complex_engine.opcode_route_q)
@@ -325,7 +336,10 @@ module tb_npu_rv64_soc_chat (
                             npu_complex_other_cycle_count_o + 1'b1;
                 endcase
             end
-            if (dma_active_q || matrix_active_q || complex_active_q)
+            if (dma_active_q || matrix_active_q || complex_active_q ||
+                (u_dut.u_npu.dma_task_valid && u_dut.u_npu.dma_task_ready) ||
+                (u_dut.u_npu.matrix_task_valid && u_dut.u_npu.matrix_task_ready) ||
+                (u_dut.u_npu.complex_task_valid && u_dut.u_npu.complex_task_ready))
                 npu_any_active_cycle_count_o <=
                     npu_any_active_cycle_count_o + 1'b1;
             if (!npu_core_idle)
