@@ -31,6 +31,12 @@ HEADER_BYTES = 256
 POSITION_RECORD_BYTES = 64
 ALIGNMENT = 64
 HARDWARE_CONTEXT_MAX_TOKENS = 1 << 18
+GADDR_WINDOW_BYTES = 1 << 24
+# Q25FUL2's reusable command graph writes the final vocabulary argmax result
+# through the streaming LM-head path at this dedicated L1 word.  Q25FUL1 has
+# a legacy scalar interface at 0x17fc0; keep that value in the bounded
+# package builder, but do not carry it into the reusable graph ABI.
+REUSABLE_OUTPUT_TOKEN_L1 = 0xE0000
 
 # magic, version through flags, total/section offsets and package digest input.
 HEADER = struct.Struct("<8s16I8Q32s")
@@ -641,7 +647,7 @@ def build_reusable_context_package(
             )
     scalar = dict(scalar_interface or {
         "input_token_l1": 0,
-        "output_token_l1": 0x17FC0,
+        "output_token_l1": REUSABLE_OUTPUT_TOKEN_L1,
     })
     input_l1 = _integer(scalar.get("input_token_l1"), "scalar_interface.input_token_l1")
     output_l1 = _integer(scalar.get("output_token_l1"), "scalar_interface.output_token_l1")
@@ -671,13 +677,32 @@ def build_reusable_context_package(
     shared_offset = _align(command_offset + command_path.stat().st_size)
     shared_layout: dict[str, dict[str, Any]] = {}
     cursor = shared_offset
+    constants_offset: int | None = None
     for name, path, bytes_, digest in shared_files:
+        if name == "initial_kv":
+            # AREF windows are 16 MiB relative to the selector base.  Q25FUL2
+            # roots selector 5 at ``constants`` (which need not itself be
+            # package-aligned), so align the ring relative to that base.  An
+            # absolute package alignment would still leave a shifted window
+            # boundary and let a fixed 128-token chunk cross it.
+            if constants_offset is None:
+                raise Qwen25StaticFullPackageError(
+                    "initial_kv must follow the constants section"
+                )
+            relative = cursor - constants_offset
+            cursor = constants_offset + (
+                (relative + GADDR_WINDOW_BYTES - 1) & -GADDR_WINDOW_BYTES
+            )
         shared_layout[name] = {"offset": cursor, "bytes": bytes_, "sha256": digest}
+        if name == "constants":
+            constants_offset = cursor
         cursor = _align(cursor + bytes_)
     total_bytes = cursor
     descriptor = reusable.for_reusable_capacity(
         capacity_tokens, command_offset=command_offset,
         command_count=command_count, max_cycles=max_cycles,
+        context_patch_count=command_contract["context_patch_count"],
+        online_softmax_pv_count=command_contract["online_softmax_pv_count"],
     ).pack()
     header = HEADER.pack(
         REUSABLE_MAGIC, REUSABLE_VERSION, HEADER_BYTES,

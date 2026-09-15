@@ -5236,3 +5236,16 @@ program_completed_count` 也不会返回。
 `SOC_QWEN25_MQR4_PASS commands=15 outputs=17 cycles=4583`，进程返回码为 0。该用例通过
 同一 `npu_soc_npu_irq_enable`、trap hook 和 `npu_soc_npu_irq_wait_program`，说明中断完成后
 可以正常返回软件，而不是只在 Qwen 失败路径上触发。
+
+### 2026-09-15：修正 Q25FUL2 输出 token L1 地址
+
+Q25FUL2 的命令图将流式 LM-head 的 Argmax 结果写入 `0xe0000`，而可复用包构建器仍沿用
+Q25FUL1 的标量接口默认值 `0x17fc0`。裸机因此读取了旧槽位中的随机数据，表现为 token 越界
+（此前观测值为 `3537711027`，词表上限为 `151936`）。现将 `build_reusable_context_package()`
+的默认 `output_token_l1` 改为与 `ARGMAX_RESULT_L1` 一致的 `0xe0000`，Q25FUL1 的旧默认值
+保持不变，并增加包构建回归测试锁定该 ABI。
+
+用修正后的 Q25FUL2 包重新运行 DDR SoC interactive 单 token 测试，结果为
+`VERILATOR_SOC_QWEN25_CHAT_PASS`，输出 token `0` 在词表范围内，程序周期 `152407`，仿真周期
+`222337`。这修复了启动阶段的 token 越界和终止链路；token 语义仍需与 CPU/Python teacher
+进行对照，不能把合法 token 视为模型精度验收通过。

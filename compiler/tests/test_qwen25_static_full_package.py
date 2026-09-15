@@ -98,6 +98,35 @@ class Qwen25StaticFullPackageTests(unittest.TestCase):
             variants.append(path)
         return variants
 
+    def _reusable_fixture(self, root: Path) -> tuple[Path, dict[str, dict[str, object]]]:
+        """Build the smallest valid Q25FUL2 graph and shared artifacts."""
+        magic = package.CONTEXT_PATCH_MAGIC
+        patch_low = magic | (128 << 48)
+        patch_high = (package.CONTEXT_META_FIELD << 58) | (2 << 16)
+        online_low = 1
+        online_high = (package.ONLINE_SOFTMAX_PV_FIELD << 58) | (package.INT16_DTYPE_CODE << 16)
+        command_path = root / "reusable.cmd128"
+        command_path.write_bytes(struct.pack("<QQQQ", patch_low, patch_high,
+                                             online_low, online_high))
+
+        shared = {}
+        payloads = {
+            "embedding": b"E" * 16,
+            "weights": b"W" * 16,
+            "constants": b"C" * 16,
+            "tokenizer": b"T" * 16,
+            "initial_kv": bytes(12288),
+        }
+        for name, payload in payloads.items():
+            path = root / f"{name}.bin"
+            path.write_bytes(payload)
+            shared[name] = {
+                "file": path.name,
+                "bytes": len(payload),
+                "sha256": _sha(payload),
+            }
+        return command_path, shared
+
     def test_builds_wrapped_bounded_full_graph_package(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
@@ -140,6 +169,21 @@ class Qwen25StaticFullPackageTests(unittest.TestCase):
             self.assertNotIn(48, opcodes)
             self.assertNotIn(50, opcodes)
             self.assertEqual(header[15] & ~0x3, 0)
+
+    def test_reusable_default_output_matches_streaming_argmax(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            command_path, shared = self._reusable_fixture(root)
+            output = root / "qwen25-reusable.bin"
+            result = package.build_reusable_context_package(
+                command_path, output, command_count=2, capacity_tokens=1,
+                shared_artifacts=shared, max_cycles=100,
+            )
+            raw = output.read_bytes()
+            header = package.HEADER.unpack_from(raw)
+            self.assertEqual(header[14], package.REUSABLE_OUTPUT_TOKEN_L1)
+            self.assertEqual(result["scalar_interface"]["output_token_l1"],
+                             package.REUSABLE_OUTPUT_TOKEN_L1)
 
     def test_rejects_staged_activation_replay(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
