@@ -989,3 +989,17 @@ PASS: L1BUF and direct physical-address AXI MIF signature=0
 SoC 集成 lint 也通过；原有读窗口满载保护和 L1 memory smoke 保持通过。该改动的收益
 只有在编译器安排“下一段权重读取”和“上一段结果写回”重叠时才能体现，后续应在 SoC
 DDR trace 中比较 `mif_inter_request_idle`、读写同时有效周期和 token 周期。
+## 2026-09-16：32K KV 流量按语义角色审计
+
+`soc/tools/analyze_qwen25_ddr_traffic.py` 增加 `bytes_by_role` 统计，区分 reusable
+Q25FUL2 图中复用 `kv` selector 的参数记录和真正的 `*_kv_ring_ddr_chunk*` 数据。对
+`.work/qwen25_reusable_32k_current_20260915/full-token.structure.npuasm.json` 的审计
+确认 32K KV ring 读流为 402,653,184 B，传输区间并集相同，`kv_ring_reread_bytes=0`；
+其余权重/参数流量为 263,926,784 B。此前按 selector 汇总的结果容易把参数流误判为
+KV 重读，现已改为同时保留 selector 和 semantic role 两套视图。
+
+该结果说明当前 32K 的主要约束是 INT16 KV 的固有字节量，而不是编译器重复搬运：在
+64 bit、100 MHz DDR 理论 800 MB/s 下，单 token 读流约 666.6 MB，对应带宽上限约
+1.20 token/s；实际历史 1,024 token 时约 276.5 MB，对应理论上限 2.89 token/s。
+因此短上下文应继续优化 DMA/Matrix 重叠和 MIF 请求间空洞；若要求历史填满 32K 仍
+达到 1.9 token/s，则需要 INT8 KV（附带硬件可解码 scale）或提高 DDR 有效带宽。
