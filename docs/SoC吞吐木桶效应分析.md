@@ -290,6 +290,21 @@ layer-1 仍通过，layer-2 仍为 `expected=4276355065 actual=4196995067`。因
 达标；下一轮必须先用已通过 CPU/CModel 量化门禁的 profile 重新生成 Q25FUL2，再重复 DDR
 timing 和长对话测试。
 
+### Q25FUL2 descriptor 流量基线（2026-09-16）
+
+远端 Q25FUL2 manifest 的完整统计为：每次静态 token 程序包含 **600** 个外部 descriptor，
+总 descriptor 字节数为 **153,600B**；其中 MQR4 首描述符 504 个、Dynamic-A8 描述符 96
+个，另有 **37,680** 条 `MQR4_CONTINUE`。因此 descriptor 不是当前 DDR 总字节数的主导项，
+但 600 次独立 descriptor 请求会带来请求粒度和首响应等待开销。后续评估 inline extension
+时必须分别报告：
+
+* descriptor 字节是否减少；
+* descriptor 请求数及首响应等待是否减少；
+* 程序取指与数据 DMA 的 MIF 争用是否改善。
+
+仅把 153,600B 搬入程序镜像而不压缩字段，不会降低 DDR 字节流量；只有消除独立寻址、允许
+顺序预取或复用 descriptor，才可能改善首 token 延迟和 MIF inter-request idle。
+
 ### MQR4 外部 descriptor 的取指改造建议（2026-09-16）
 
 当前 cmd128 的 48-bit 头部和 80-bit payload 足以覆盖普通 DMA、Matrix 和 Complex 操作，
