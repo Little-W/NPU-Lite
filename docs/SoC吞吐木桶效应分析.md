@@ -290,6 +290,27 @@ layer-1 仍通过，layer-2 仍为 `expected=4276355065 actual=4196995067`。因
 达标；下一轮必须先用已通过 CPU/CModel 量化门禁的 profile 重新生成 Q25FUL2，再重复 DDR
 timing 和长对话测试。
 
+### MQR4 外部 descriptor 的取指改造建议（2026-09-16）
+
+当前 cmd128 的 48-bit 头部和 80-bit payload 足以覆盖普通 DMA、Matrix 和 Complex 操作，
+但无法同时携带 MQR4 所需的多组地址、区域长度、tile/phase、state、summary 及量化参数。
+现行 `MQR4_GEMM` payload 只保存一个对齐的 40-bit descriptor 地址，前端随后通过独立的
+MIF 请求读取 256B descriptor。这会在取指之后增加一次寻址和一段 descriptor response 等待，
+且 descriptor 请求与程序/数据请求共享 MIF 资源。
+
+扩大所有指令到 2048 bit 会浪费普通指令的程序存储、FIFO 和取指带宽；仅扩大到 256 bit
+又不足以承载完整 MQR4 格式。因此候选 ABI 定为 **128-bit 基础头 + 顺序 inline extension
+beat**：基础头保留 opcode、事件和 command ID，随后由 Program Sequencer 按扩展长度连续
+读取 128-bit beat，并组装到已有的 2048-bit 本地 descriptor 暂存器。扩展 beat 位于程序
+镜像中，不再由 payload 指向另一个 DDR descriptor 地址。普通指令不增加宽度，已有
+`MQR4_CONTINUE` 继续用于 tile 间复用。
+
+这项改造首先消除二次寻址和不可预取的等待；若扩展内容仍保持 256B，原始字节数不会自动
+减少，只有进一步删除可由 M/N/K 推导的字段、压缩长度/地址和扩大 continuation 覆盖范围后，
+才会减少 DDR 流量。迁移前基线回归 `make -C rtl external-desc-integration-test` 已通过，
+因此后续可用同一测试增加 inline extension 与旧 descriptor 的逐字段等价检查，再比较
+descriptor wait、MIF inter-request idle 和首 token 周期。当前尚未把该候选标记为可执行 ABI。
+
 ### 远端 Q25FUL2 检查点状态更正（2026-09-16）
 
 上面的“进程仍在运行”仅是 10,000,000 周期时的中间检查点，不能作为最终状态。随后仿真
