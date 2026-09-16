@@ -382,3 +382,24 @@ MQR4 descriptor 中的字段不能笼统地称为“动态参数”。按当前 
   确实减少空档，而不是只把 256B 从一个地址搬到另一个地址。
 
 在这些门禁通过前，`MQR4_INLINE` 只能作为候选 ABI，不能用于当前 SoC 功能或性能验收包。
+
+#### 比完整 256B inline 更合适的压缩形式
+
+对于同一个 Linear，M/N/K、权重/profile 基址、state/summary 布局和量化参数在所有 tile
+间不变，真正变化的只有 tile base/columns、phase、first/last 以及四个工作区地址。因此
+建议把扩展分为两种记录：
+
+* `MQR4_TEMPLATE`：每个 Linear 首次出现时携带一次完整 256B 模板（16 个 128-bit beat），
+  写入 Program Sequencer 的 descriptor cache；
+* `MQR4_INLINE`：后续 tile 只携带四个 20-bit L1 地址、tile base/columns、phase/边界标志，
+  由硬件从模板复制其余字段。其语义等同于现有 `MQR4_CONTINUE`，但不再经过外部 descriptor
+  loader，也不需要把扩展内容放在 DDR 的独立 descriptor 区。
+
+Dynamic-A8 可以复用同一个机制：source/state/destination 的地址和长度作为小增量，
+per-token scale/absmax 仍由运行时数据产生，不能静态写进指令。这样既保留动态量化语义，
+又避免为每个 token 重新取一份 256B 描述符。
+
+Q25FUL2 的基线有 504 个 MQR4 首描述符、96 个 Dynamic-A8 描述符和 37,680 个
+`MQR4_CONTINUE`。迁移到模板/增量后，理论上可把独立 descriptor 请求从 600 次降到每个
+Linear 一次模板请求，增量记录直接随 program burst 预取；最终收益应以 MIF 首响应等待和
+inter-request idle 的实测下降为准，而不能只按指令字节数估算。
