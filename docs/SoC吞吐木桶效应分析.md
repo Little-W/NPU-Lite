@@ -289,3 +289,13 @@ layer-1 仍通过，layer-2 仍为 `expected=4276355065 actual=4196995067`。因
 说明它此前只通过结构导出，未通过完整 24 层数值门禁。该结果不能用于宣称 SoC 功能或性能
 达标；下一轮必须先用已通过 CPU/CModel 量化门禁的 profile 重新生成 Q25FUL2，再重复 DDR
 timing 和长对话测试。
+
+### 远端 Q25FUL2 检查点状态更正（2026-09-16）
+
+上面的“进程仍在运行”仅是 10,000,000 周期时的中间检查点，不能作为最终状态。随后仿真
+推进到首轮 prefill 的 `index=29` 并生成首个 token：`token=64006`，该 token 的
+`program_cycles=45821`。之后连续生成相同的 `64006`，前端解码为重复的 “outlaw”；进程
+已主动终止以避免继续消耗远端资源。此次运行没有完成有效三轮对话，也没有可用于吞吐验收的
+完整 token 统计。该最终状态与 manifest 的 `structural_compile_only=true`、
+`whole_token_executable=false` 一致，后续应先完成 24 层 CPU/CModel 数值门禁，再重新导出
+并进行 SoC DDR 长对话测试。
