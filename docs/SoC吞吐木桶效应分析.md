@@ -281,3 +281,11 @@ layer-1 仍通过，layer-2 仍为 `expected=4276355065 actual=4196995067`。因
 队列不会消除这段空档。后续应以 `program_outstanding=8`、任务表占满时的 descriptor
 发起间隔为切入点，检查编译器 event 依赖是否过度串行，并保持 L1 双缓冲地址生命周期
 不重叠；完成首 token 后再用完整 turn 统计计算 1.9 token/s 目标。
+
+该包随后完成了首轮 prefill 的 30 个输入位置，并生成首个输出 token `64006`；后续 token
+仍连续为 `64006`，前端解码为重复的 “outlaw”。这不是可接受的中文语义结果，因此测试在
+首 token 语义确认后停止。包的 manifest 同时标记 `structural_compile_only=true`、
+`whole_token_executable=false` 和 `fail_closed_at=full_24_layer_cmodel_numeric_validation`，
+说明它此前只通过结构导出，未通过完整 24 层数值门禁。该结果不能用于宣称 SoC 功能或性能
+达标；下一轮必须先用已通过 CPU/CModel 量化门禁的 profile 重新生成 Q25FUL2，再重复 DDR
+timing 和长对话测试。
