@@ -177,6 +177,14 @@ def audit_log(path: Path) -> dict[str, Any]:
     text = path.read_text(encoding="utf-8", errors="replace")
     phase = _last_key_values(text, "VERILATOR_SOC_QWEN25_FULL_PHASE_COUNTERS")
     passed = _last_key_values(text, "SOC_QWEN25_FULL_PASS")
+    # The interactive SoC chat test uses a different terminal marker than
+    # the older full-phase benchmark.  Keep both formats accepted so a
+    # completed one-token chat run produces real utilization numbers instead
+    # of silently falling back to zero cycles.
+    if not passed:
+        passed = _last_key_values(text, "VERILATOR_SOC_QWEN25_CHAT_PASS")
+        if "sim_cycles" in passed and "program_cycles" not in phase:
+            phase = {"program_cycles": int(passed["sim_cycles"])}
     cycles = int(phase.get("program_cycles", 0))
     read_bytes = int(phase.get("ddr_read_bytes", passed.get("ddr_read_bytes", 0)))
     write_bytes = int(phase.get("ddr_write_bytes", passed.get("ddr_write_bytes", 0)))

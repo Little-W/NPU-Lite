@@ -403,3 +403,29 @@ Q25FUL2 的基线有 504 个 MQR4 首描述符、96 个 Dynamic-A8 描述符和 
 `MQR4_CONTINUE`。迁移到模板/增量后，理论上可把独立 descriptor 请求从 600 次降到每个
 Linear 一次模板请求，增量记录直接随 program burst 预取；最终收益应以 MIF 首响应等待和
 inter-request idle 的实测下降为准，而不能只按指令字节数估算。
+
+### 交互式 SoC 单 token 流量测量工具修正与基线（2026-09-16）
+
+`soc/tools/analyze_qwen25_ddr_traffic.py` 原来只识别旧的
+`SOC_QWEN25_FULL_PASS` 标记，交互式仿真输出的
+`VERILATOR_SOC_QWEN25_CHAT_PASS` 会被误解析为零周期。本轮增加了该终止标记的兼容解析，
+并补充两个单元测试；旧格式仍保持兼容。
+
+对现有 Q25FUL2 单 token 交互日志
+`.work/logs/qwen25_soc_q25ful2_full_duplex_one_token_20260916.log` 的重新解析结果为：
+
+| 指标 | 数值 |
+| --- | ---: |
+| 仿真周期 | 212,568 |
+| 100 MHz 周期折算吞吐 | 470.44 token/s（仅为该单 token 仿真，不代表完整模型验收） |
+| DDR 读字节 | 695,240 |
+| MIF active / inter-request idle | 95,696 / 64,306 |
+| MIF active 占 active+idle | 59.81% |
+| active-window 读带宽利用率 | 90.81% |
+| Matrix active / PE 槽位利用率 | 94,860 / 100% 槽位有效 |
+| DMA/Matrix overlap | 76,293 周期（占 Matrix active 80.43%） |
+
+这个结果说明当前 Matrix PE 和 DMA/Matrix 重叠并不是首要短板，活动窗口内 DDR 读带宽已超过
+90%；但整个 token 的 MIF active 只有 59.81%，空闲的 64,306 周期仍会拉低端到端利用率。该
+日志对应的包尚未通过完整 24 层数值和中文语义门禁，不能据此宣称 1.9/2 token/s；它只用于
+校准计数器和区分“DDR 回压”与“请求间空档”。
