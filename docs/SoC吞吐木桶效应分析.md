@@ -335,3 +335,50 @@ descriptor wait、MIF inter-request idle 和首 token 周期。当前尚未把�
 完整 token 统计。该最终状态与 manifest 的 `structural_compile_only=true`、
 `whole_token_executable=false` 一致，后续应先完成 24 层 CPU/CModel 数值门禁，再重新导出
 并进行 SoC DDR 长对话测试。
+
+### MQR4 元数据的静态/动态边界与自主取指约束（2026-09-16）
+
+MQR4 descriptor 中的字段不能笼统地称为“动态参数”。按当前 Qwen2.5 编译器和 RTL
+合同，字段可分为三类：
+
+| 字段类别 | 典型字段 | 产生时机 | 是否适合 inline |
+| --- | --- | --- | --- |
+| 编译期静态元数据 | version/engine、M/N/K、tile base/columns、phase、first/last、权重与 profile 的 DDR/L1 区域、字节数、state/summary 布局、Q31 multiplier/shift 地址 | 模型编译和链接时 | 适合。可放入程序镜像的扩展 beat，并由顺序取指一次读入 |
+| 运行时写入但地址静态 | activation_codes、wide accumulator、output、state、summary 的 L1 地址；Dynamic-A8 的 source/state/destination 窗口 | 编译期分配地址，运行时 DMA/Complex 填充内容 | 地址可 inline；数据不能 inline，仍由 DMA/计算流水产生 |
+| 每 token/每位置变化 | activation 的实际值、per-token A8 scale/absmax、KV cache 内容、context position 对 AREF 的偏移、分片有效长度 | token 执行期间或启动时 patch | 不应把数值塞进 inline；只 inline patch 规则或 position/stride 等小字段 |
+
+因此，当前 MQR4 的 256B descriptor **在结构上基本是静态的**，但其中引用的张量内容和
+少量位置偏移是动态的。`MQR4_CONTINUE` 已经利用这个事实缓存上一份 descriptor，仅传四个
+20-bit L1 地址和 tile 局部信息；它是当前最安全的 descriptor 压缩路径。`CONTEXT_PATCH`
+只能修改命令中的 AREF 偏移，不能改变 descriptor 内部的 M/N/K、phase 或区域长度，后者
+仍应由编译器预先生成。
+
+#### 推荐的自主取指组织
+
+主机只需写入 LSC 的 program base、command count 和启动位，Program Sequencer 即可成为
+唯一的指令生产者：
+
+1. 以 128-bit 基础命令为一个记录，基础命令增加 `ext_words`（或使用保留字段编码扩展
+   长度）和扩展类型 `MQR4_INLINE`；普通命令的扩展长度为零。
+2. 对 `MQR4_INLINE`，Sequencer 在同一 program burst 中连续读取后续 128-bit extension
+   beat，写入已有的 2048-bit 本地 descriptor 暂存器，最后一次性向 scheduler 提交完整
+   descriptor。扩展长度限制为 16 beats（256B），并在 4KiB 边界前拆 burst。
+3. 基础命令和扩展 beat 必须在同一条有序 program stream 中，不能让 scheduler 把扩展 beat
+   当作独立任务；发生 abort 时继续 drain 已接受的 burst，保持现有 MIF owner 释放语义。
+4. 外部 descriptor 方式保留作为兼容模式。新旧模式在 decoder 入口比较完整 2048-bit
+   descriptor，逐字段应完全相同，再允许同一 Matrix controller 执行。
+
+这种方式消除了“先取 cmd128、再按指针寻址 descriptor”的二次寻址和首响应等待，但在扩展
+仍为 256B 时不会减少原始字节数；只有删除可由 M/N/K 推导的字段、将静态 profile/scale
+改成连续表并扩大 `MQR4_CONTINUE` 覆盖范围，才会同时减少 DDR 流量。不要把每条命令直接
+拓宽为 2048-bit：那会放大普通指令的程序存储、FIFO 和取指带宽，而且无法解决动态张量
+内容的问题。
+
+在实现前必须增加三项门禁：
+
+* inline 与 external descriptor 经同一 decoder 的逐字段等价测试；
+* program burst 在 4KiB 边界、abort/drain 和 scheduler backpressure 下的握手回归；
+* 对比 `descriptor_request_count`、首响应等待和 `mif_inter_request_idle`，确认自主取指
+  确实减少空档，而不是只把 256B 从一个地址搬到另一个地址。
+
+在这些门禁通过前，`MQR4_INLINE` 只能作为候选 ABI，不能用于当前 SoC 功能或性能验收包。
