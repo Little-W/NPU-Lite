@@ -248,3 +248,36 @@ $$
 `.work/logs/qwen25_soc_numeric_position0_ddr_norm_cache_telemetry_20260916.log`；layer-0、
 layer-1 仍通过，layer-2 仍为 `expected=4276355065 actual=4196995067`。因此目前尚未达到
 1.9/2 token/s 或完整 32K 对话验收，后续性能数字必须基于先修复该功能检查点后的完整 token。
+
+## 远端 Q25FUL2 32K 长对话首轮 prefill 遥测（2026-09-16）
+
+为验证可复用 32K 包在 DDR timing 模型下的实际推进情况，远端 `ua437-tcp-relay`
+后台启动了三轮中文输入，每轮最多 341 个新 token，日志为
+`/media/proj_tmp/Transformer_NPU/.work/logs/qwen25_soc_q25ful2_32k_remote_long_20260916.sim.log`。
+包为 Q25FUL2 32K reusable image（`881945088` 字节，`command_count=2637695`），启动时报告
+`kv_capacity=32768`，DDR 参数为 8 banks、8 KiB row、`t_rcd/t_cl/t_rp=6`。
+
+达到第一个 10,000,000 个仿真周期时，遥测如下：
+
+| 指标 | 数值 | 占比/说明 |
+| --- | ---: | --- |
+| 仿真周期 | 10,000,000 | host wall `512.750 s` |
+| NPU 任一单元活跃 | 9,889,559 | **98.90%** |
+| Matrix PE slots | 1,236,736 / 1,236,736 | **100%** |
+| DMA active | 7,343,508 | 73.44% |
+| Matrix active | 2,853,505 | 28.54% |
+| Complex active | 2,378,508 | 23.79% |
+| DMA/Matrix overlap | 2,412,896 | 24.13% |
+| MIF active | 2,418,756 | — |
+| MIF inter-request idle | 7,531,649 | MIF active/(active+idle) ≈ **24.32%** |
+| MIF AR stall | 0 | 无 DDR AR 回压 |
+| MIF first-response wait | 86,505 | — |
+| MIF response gaps | 52,905 | — |
+| MIF response backpressure | 22,444 | — |
+
+该检查点已处理到首轮 prefill `index=10`，进程仍在运行；它证明 32K 图和 DDR timing
+链路可以持续推进，但不能作为完整 token 或语义验收。PE 利用率已经达到要求，而 MIF
+请求间空档仍是主要短板：在没有 AR stall 的情况下，继续增加计算单元或单纯扩大 DDR
+队列不会消除这段空档。后续应以 `program_outstanding=8`、任务表占满时的 descriptor
+发起间隔为切入点，检查编译器 event 依赖是否过度串行，并保持 L1 双缓冲地址生命周期
+不重叠；完成首 token 后再用完整 turn 统计计算 1.9 token/s 目标。
