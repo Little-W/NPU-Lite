@@ -298,7 +298,7 @@ distinct memory status values.
 
 ## Implemented limits
 
-- The RTL capability register advertises `DMA_GATHER_ND`, `DMA_SCATTER_ND`, `VROPE_I`, and `I2F_I`.
+- The RTL capability register advertises `DMA_GATHER_ND`, `DMA_SCATTER_ND`, `VROPE_I`, `I2F_I`, and `MQR4_INLINE` (bit 11).
 - Instruction shape fields limit Matrix `M`, `N`, `K`, and BMM batch values to 1 through
   64 per instruction. The compiler splits larger work.
 - Vector length is 1 through 32 and rows are 1 through 32 per instruction.

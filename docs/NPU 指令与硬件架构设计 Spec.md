@@ -4787,7 +4787,7 @@ LSC 只保存复位或上次 `FAULT_CLEAR` 之后的第一条错误。优先处�
 | Offset | 名称 | 属性 | 主要字段 |
 | ---: | --- | --- | --- |
 | `0x0000` | `NPU_VERSION` | RO | 主版本、次版本、硬件 build |
-| `0x0008` | `ISA_FEATURE` | RO | 固定读 `0x7e7`；含外部描述符、MQR4、Dynamic A8 和 Program Context Guard |
+| `0x0008` | `ISA_FEATURE` | RO | 固定读 `0x0fe7`；含外部描述符、MQR4、Dynamic A8、Program Context Guard 和 MQR4_INLINE |
 | `0x0010` | `BUS_CONFIG` | RO | `BUS_DATA_W=64`、地址宽度、AXI ID 位宽 |
 | `0x0018` | `L1_CONFIG` | RO | 容量、bank 数、读延迟 |
 | `0x0020` | `MATRIX_CONFIG` | RO | `MT`、`KT`、`NT`、可接受的整数格式 |
@@ -4855,9 +4855,9 @@ L1BUF、MIF 和 program sequencer 全部空闲时接受。LSC 在产生启动脉
 第 6 章生成对应的指令字段；指令没有独立的命令头版本字段。不接受的设备
 主版本必须在提交任务前由软件报错。
 
-`ISA_FEATURE` 固定读 `0x7e7`，表示 `DMA_GATHER_ND=1`、`VROPE_I=1`、
+`ISA_FEATURE` 固定读 `0x0fe7`，表示 `DMA_GATHER_ND=1`、`VROPE_I=1`、
 `I2F_I=1`、`DMA_SCATTER_ND=1`、`SET_KV_WINDOW=1`、256-byte 外部描述符、
-MQR4 v2、Dynamic A8 和 Program Context Guard 均可用。其余可选功能位保持 0：
+MQR4 v2、Dynamic A8、Program Context Guard 和 MQR4_INLINE 均可用。其余可选功能位保持 0：
 
 | Bit | 名称 | 为 1 时的能力 |
 | ---: | --- | --- |
@@ -4872,7 +4872,8 @@ MQR4 v2、Dynamic A8 和 Program Context Guard 均可用。其余可选功能位
 | 8 | `MQR4_V2` | 支持 Matrix MQR4 v2/v3 描述符 |
 | 9 | `DYNAMIC_A8` | 支持 per-token Dynamic A8 描述符 |
 | 10 | `PROGRAM_CONTEXT_GUARD` | 支持 `PROGRAM_CONTEXT` 和 Sequencer 字段 53 |
-| 63:11 | `RESERVED` | 固定读 0 |
+| 11 | `MQR4_INLINE` | 支持复用 ACCUM/tile0 模板的 MQR4 REDUCE/FINAL tile0 命令字段 55 |
+| 63:12 | `RESERVED` | 固定读 0 |
 
 软件可以在 `VROPE_I=1` 时发射 `COMPLEX_ROPE`。功能位为 0 的保留 opcode 返回 `ILLEGAL_OPCODE`。不得用未说明的低 16 bit 全 1 值代替功能表。指令没有外部任务参数 CRC 开关。
 

@@ -94,6 +94,8 @@ extern "C" {
 #define NPU_DRV_ISA_MQR4_V2 (UINT64_C(1) << 8u)
 #define NPU_DRV_ISA_DYNAMIC_A8 (UINT64_C(1) << 9u)
 #define NPU_DRV_ISA_PROGRAM_CONTEXT_GUARD (UINT64_C(1) << 10u)
+/* MQR4 tile-0 REDUCE/FINAL commands reuse the cached ACCUM descriptor. */
+#define NPU_DRV_ISA_MQR4_INLINE (UINT64_C(1) << 11u)
 
 #define NPU_DRV_CORE_START UINT64_C(0x1)
 #define NPU_DRV_CORE_STOP UINT64_C(0x2)

@@ -1390,20 +1390,20 @@ static int test_driver(void)
     fake_platform_reset(&fake);
     operations = fake_operations(&fake);
     CHECK(npu_drv_init(&driver, &operations) == NPU_DRV_OK);
-    fake.registers[NPU_DRV_REG_ISA_FEATURE / 8u] = UINT64_C(0x7e7);
+    fake.registers[NPU_DRV_REG_ISA_FEATURE / 8u] = UINT64_C(0xfe7);
     CHECK(npu_drv_require_isa_features(
               &driver,
               NPU_DRV_ISA_DMA_GATHER_ND | NPU_DRV_ISA_DMA_SCATTER_ND,
               &isa_features) == NPU_DRV_OK);
-    CHECK(isa_features == UINT64_C(0x7e7));
+    CHECK(isa_features == UINT64_C(0xfe7));
     CHECK(npu_drv_require_isa_features(
               &driver,
               NPU_DRV_ISA_EXTERNAL_DESC_256 |
                   NPU_DRV_ISA_MQR4_V2 | NPU_DRV_ISA_DYNAMIC_A8,
               (uint64_t *)0) == NPU_DRV_OK);
     CHECK(npu_drv_require_isa_features(
-              &driver, UINT64_C(1) << 11u,
-              &isa_features) == NPU_DRV_ENOTSUP);
+              &driver, NPU_DRV_ISA_MQR4_INLINE,
+              &isa_features) == NPU_DRV_OK);
     CHECK(npu_drv_set_timeout(&driver, 3u, 1000u) == NPU_DRV_OK);
     CHECK(fake.registers[
               (NPU_DRV_REG_TIMEOUT_BASE + 3u * 8u) / 8u] == 1000u);
