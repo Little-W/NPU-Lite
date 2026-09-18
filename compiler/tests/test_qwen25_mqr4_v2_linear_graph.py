@@ -35,7 +35,7 @@ class Qwen25Mqr4V2LinearGraphTests(unittest.TestCase):
         self.assertEqual(metadata["diagnostic_contract"], graph.CAPABILITY)
         self.assertEqual(metadata["linear_count"], 7)
         self.assertFalse(metadata["mqr3_fallback"])
-        self.assertEqual(metadata["required_command_fields"], [48, 50, 54])
+        self.assertEqual(metadata["required_command_fields"], [48, 50, 54, 55])
         self.assertLessEqual(metadata["max_l1_end"], 1 << 20)
         self.assertEqual(document["tensors"]["mqr4v2.layer0.q_proj.weight_0"]["addr"],
                          graph.L1_LAYOUT["weight"])
@@ -53,7 +53,7 @@ class Qwen25Mqr4V2LinearGraphTests(unittest.TestCase):
         phases = {
             item["fields"]["matrix"]["phase"]
             for item in source
-            if item["opcode"] in ("MQR4_GEMM", "MQR4_CONTINUE")
+            if item["opcode"] in ("MQR4_GEMM", "MQR4_CONTINUE", "MQR4_INLINE")
         }
         self.assertEqual(phases, {"accum", "reduce", "final"})
 
@@ -68,15 +68,19 @@ class Qwen25Mqr4V2LinearGraphTests(unittest.TestCase):
                          (1, 896, 896, 24))
         matrix = [item for item in compiled if item.engine_opcode == 0x47]
         self.assertTrue(matrix)
-        self.assertEqual({item.opcode for item in matrix}, {48, 54})
+        self.assertEqual({item.opcode for item in matrix}, {48, 54, 55})
         external = [item for item in matrix if item.opcode == 48]
         self.assertTrue(all(item.descriptor[:4] == bytes((3, 2, 0, 1))
                             for item in external))
         self.assertTrue(all(struct.unpack_from("<I", item.descriptor, 0xB4)[0] == 0
                             for item in external))
         self.assertEqual({struct.unpack_from("<I", item.descriptor, 0x58)[0]
-                          for item in external}, {1, 2, 3})
-        self.assertTrue(all(not item.descriptor for item in matrix if item.opcode == 54))
+                          for item in external}, {1})
+        inline = [item for item in matrix if item.opcode == 55]
+        self.assertEqual({(int.from_bytes(item.command, "little") >> 82) & 0x3
+                          for item in inline}, {2, 3})
+        self.assertTrue(all(not item.descriptor for item in matrix
+                            if item.opcode in (54, 55)))
 
     def test_all_24_decoder_layers_generate_with_tile_local_l1(self) -> None:
         document, commands, descriptors = graph.compile_decoder_linear_images(
@@ -95,11 +99,11 @@ class Qwen25Mqr4V2LinearGraphTests(unittest.TestCase):
         self.assertEqual(metadata["command_count"], 95726)
         self.assertEqual(
             metadata["command_field_counts"],
-            {"48": 504, "50": 168, "54": 37680},
+            {"48": 168, "50": 168, "54": 37680, "55": 336},
         )
-        self.assertEqual(metadata["descriptor_count"], 672)
+        self.assertEqual(metadata["descriptor_count"], 336)
         self.assertEqual(len(commands), 95726 * 16)
-        self.assertEqual(len(descriptors), 672 * 256)
+        self.assertEqual(len(descriptors), 336 * 256)
         self.assertEqual(metadata["weight_window_count"], 14)
         self.assertFalse(any(
             "wide_spill" in item["name"] or "wide_reload" in item["name"]
@@ -110,7 +114,7 @@ class Qwen25Mqr4V2LinearGraphTests(unittest.TestCase):
         self.assertEqual(
             set(item["fields"]["matrix"]["descriptor_version"]
                 for item in document["operations"]
-                if item["opcode"] in ("MQR4_GEMM", "MQR4_CONTINUE")),
+                if item["opcode"] in ("MQR4_GEMM", "MQR4_CONTINUE", "MQR4_INLINE")),
             {3},
         )
         for row in metadata["layouts"]:

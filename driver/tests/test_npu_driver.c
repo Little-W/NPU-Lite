@@ -1083,6 +1083,17 @@ static int test_command(void)
               0u, 0x54000u, 0xe4080u, 0xe1020u,
               &fields.payload) == NPU_DRV_EINVAL);
 
+    fields.opcode = NPU_DRV_OPCODE_MATRIX_MQR4_INLINE;
+    fields.timeout_class = NPU_DRV_MQR4_PHASE_REDUCE;
+    CHECK(npu_drv_mqr4_continue_payload_encode(
+              0x18000u, 0x19000u, 0x17000u, 0x16000u,
+              &fields.payload) == NPU_DRV_OK);
+    CHECK(npu_drv_cmd128_encode(&fields, &command) == NPU_DRV_OK);
+    CHECK(((command.hi >> 58u) & 0x3fu) == 55u);
+    CHECK(((command.hi >> 18u) & 0x3u) == NPU_DRV_MQR4_PHASE_REDUCE);
+    CHECK(npu_drv_cmd128_decode(&command, &decoded) == NPU_DRV_OK);
+    CHECK(decoded.opcode == NPU_DRV_OPCODE_MATRIX_MQR4_INLINE);
+
     memset(&fields.payload, 0, sizeof(fields.payload));
     fields.opcode = NPU_DRV_OPCODE_COMPLEX_ONLINE_SOFTMAX_PV;
     fields.dtype = NPU_DRV_DTYPE_INT32;

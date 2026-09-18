@@ -5,8 +5,11 @@
 
 enum {
     NPU_FRONTEND_CMD_MQR4_GEMM = 48u,
+    NPU_FRONTEND_CMD_DYNAMIC_A8 = 50u,
     NPU_FRONTEND_CMD_MQR4_CONTINUE = 54u,
+    NPU_FRONTEND_CMD_MQR4_INLINE = 55u,
     NPU_FRONTEND_MQR4_PHASE_ACCUM = 1u,
+    NPU_FRONTEND_MQR4_PHASE_REDUCE = 2u,
     NPU_FRONTEND_MQR4_PHASE_FINAL = 3u,
     NPU_FRONTEND_MQR4_DESC_BYTES = 256u,
     NPU_FRONTEND_L1_BYTES = 1u << 20u
@@ -97,6 +100,79 @@ static npu_status_t npu_frontend_mqr4_continue(
     if (descriptor->phase == NPU_FRONTEND_MQR4_PHASE_FINAL) {
         descriptor->output.region_bytes = (uint64_t)columns * 2u;
     }
+
+    if (groups == 0u || descriptor->k % 128u != 0u ||
+        !npu_frontend_l1_range(descriptor->weights.addr,
+                               descriptor->weights.region_bytes) ||
+        !npu_frontend_l1_range(descriptor->profile_addr,
+                               descriptor->profile_region_bytes) ||
+        !npu_frontend_l1_range(descriptor->wide_accumulators.addr,
+                               descriptor->wide_accumulators.region_bytes) ||
+        !npu_frontend_l1_range(descriptor->common_shifts.addr,
+                               descriptor->common_shifts.region_bytes) ||
+        !npu_frontend_l1_range(descriptor->output.addr,
+                               descriptor->output.region_bytes)) {
+        return NPU_STATUS_ADDR_FAULT;
+    }
+    return NPU_STATUS_SUCCESS;
+}
+
+static npu_status_t npu_frontend_mqr4_inline(
+    const npu_model_t *model,
+    const npu_cmd_t *command,
+    npu_task_request_t *request)
+{
+    npu_matrix_mqr4_desc_t *descriptor;
+    const npu_matrix_mqr4_desc_t *template;
+    uint32_t groups;
+    uint32_t columns;
+    uint32_t profile_group_bytes;
+    uint32_t phase;
+
+    if (model->mqr4_template_cache_valid == 0u) {
+        return NPU_STATUS_BAD_DESC;
+    }
+    template = &model->mqr4_template_cache_desc;
+    phase = command->timeout_class;
+    if ((template->descriptor_version != 2u &&
+         template->descriptor_version != 3u) ||
+        template->phase != NPU_FRONTEND_MQR4_PHASE_ACCUM ||
+        template->tile_column_base != 0u ||
+        template->tile_columns == 0u || template->tile_columns > 16u ||
+        template->first_tile == 0u || template->last_tile != 0u ||
+        (phase != NPU_FRONTEND_MQR4_PHASE_ACCUM &&
+         phase != NPU_FRONTEND_MQR4_PHASE_REDUCE &&
+         phase != NPU_FRONTEND_MQR4_PHASE_FINAL)) {
+        return NPU_STATUS_BAD_DESC;
+    }
+    memset(request, 0, sizeof(*request));
+    request->cmd = *command;
+    request->cmd.user_tag = command->command_id;
+    request->desc_bytes = NPU_FRONTEND_MQR4_DESC_BYTES;
+    request->desc_version = template->descriptor_version;
+    descriptor = &request->desc.matrix_mqr4;
+    *descriptor = *template;
+    columns = template->tile_columns;
+    descriptor->weights.addr = npu_frontend_payload20(command, 0u);
+    descriptor->profile_addr = npu_frontend_payload20(command, 20u);
+    descriptor->wide_accumulators.addr =
+        npu_frontend_payload20(command, 40u);
+    descriptor->output.addr = npu_frontend_payload20(command, 60u);
+    descriptor->tile_column_base = 0u;
+    descriptor->tile_columns = columns;
+    descriptor->phase = phase;
+    descriptor->first_tile = 1u;
+    descriptor->last_tile = (uint8_t)(columns == descriptor->n);
+    groups = descriptor->k / 128u;
+    profile_group_bytes = descriptor->descriptor_version == 3u
+        ? ((columns + 1u) / 2u) * 8u : columns * 8u;
+    descriptor->profile_region_bytes = 64u +
+        (uint64_t)groups * profile_group_bytes;
+    descriptor->wide_accumulators.region_bytes =
+        (uint64_t)columns *
+        (descriptor->descriptor_version == 3u ? 8u : 16u);
+    descriptor->common_shifts.region_bytes = columns;
+    descriptor->output.region_bytes = (uint64_t)columns * 2u;
 
     if (groups == 0u || descriptor->k % 128u != 0u ||
         !npu_frontend_l1_range(descriptor->weights.addr,
@@ -228,8 +304,10 @@ npu_status_t npu_model_submit_wire(npu_model_t *model,
     npu_frontend_store_u64(cmd_wire, 0u, low_beat);
     npu_frontend_store_u64(cmd_wire, 8u, high_beat);
     opcode_field = (uint8_t)((high_beat >> 58u) & UINT64_C(0x3f));
-    if (opcode_field == NPU_FRONTEND_CMD_MQR4_GEMM) {
+    if (opcode_field == NPU_FRONTEND_CMD_MQR4_GEMM ||
+        opcode_field == NPU_FRONTEND_CMD_DYNAMIC_A8) {
         model->mqr4_continue_cache_valid = 0u;
+        model->mqr4_template_cache_valid = 0u;
     }
     npu_wire_limits_reference(&limits);
     limits.l1_bytes = model->config.l1_bytes;
@@ -291,6 +369,12 @@ npu_status_t npu_model_submit_wire(npu_model_t *model,
                 model->mqr4_continue_cache_valid = 0u;
                 return status;
             }
+        } else if (opcode_field == NPU_FRONTEND_CMD_MQR4_INLINE) {
+            status = npu_frontend_mqr4_inline(
+                model, &command, &request);
+            if (status != NPU_STATUS_SUCCESS) {
+                return status;
+            }
         } else if (command.inline_format == 0u &&
             ((command.engine == NPU_ENGINE_MATRIX &&
               command.opcode == NPU_MATRIX_MQR4_GEMM) ||
@@ -325,6 +409,16 @@ npu_status_t npu_model_submit_wire(npu_model_t *model,
          request.desc.matrix_mqr4.descriptor_version == 3u)) {
         model->mqr4_continue_cache_desc = request.desc.matrix_mqr4;
         model->mqr4_continue_cache_valid = 1u;
+        if (opcode_field == NPU_FRONTEND_CMD_MQR4_GEMM &&
+            request.desc.matrix_mqr4.descriptor_version >= 2u &&
+            request.desc.matrix_mqr4.descriptor_version <= 3u &&
+            request.desc.matrix_mqr4.phase == NPU_FRONTEND_MQR4_PHASE_ACCUM &&
+            request.desc.matrix_mqr4.tile_column_base == 0u &&
+            request.desc.matrix_mqr4.first_tile != 0u &&
+            request.desc.matrix_mqr4.last_tile == 0u) {
+            model->mqr4_template_cache_desc = request.desc.matrix_mqr4;
+            model->mqr4_template_cache_valid = 1u;
+        }
     } else if (opcode_field == NPU_FRONTEND_CMD_MQR4_CONTINUE) {
         model->mqr4_continue_cache_valid = 0u;
     }

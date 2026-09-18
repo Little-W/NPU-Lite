@@ -60,7 +60,8 @@ enum {
     NPU_CMD_OPCODE_COMPLEX_FP32_MUL_SCALE = 51,
     NPU_CMD_OPCODE_EVENT_REARM_RANGE = 52,
     NPU_CMD_OPCODE_CONTEXT_GUARD = 53,
-    NPU_CMD_OPCODE_MATRIX_MQR4_CONTINUE = 54
+    NPU_CMD_OPCODE_MATRIX_MQR4_CONTINUE = 54,
+    NPU_CMD_OPCODE_MATRIX_MQR4_INLINE = 55
 };
 
 static uint64_t npu_inline_mask(uint32_t width)
@@ -2063,11 +2064,12 @@ int npu_inline_opcode_decode(uint8_t opcode_field,
                              uint8_t *opcode)
 {
     if (engine == (npu_engine_t *)0 || opcode == (uint8_t *)0 ||
-        opcode_field > NPU_CMD_OPCODE_MATRIX_MQR4_CONTINUE ||
+        opcode_field > NPU_CMD_OPCODE_MATRIX_MQR4_INLINE ||
         opcode_field == NPU_CMD_OPCODE_CONTEXT_GUARD) {
         return 0;
     }
-    if (opcode_field == NPU_CMD_OPCODE_MATRIX_MQR4_CONTINUE) {
+    if (opcode_field == NPU_CMD_OPCODE_MATRIX_MQR4_CONTINUE ||
+        opcode_field == NPU_CMD_OPCODE_MATRIX_MQR4_INLINE) {
         *engine = NPU_ENGINE_MATRIX;
         *opcode = NPU_MATRIX_MQR4_GEMM;
     } else if (opcode_field == NPU_CMD_OPCODE_EVENT_REARM_RANGE) {

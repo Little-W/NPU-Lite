@@ -971,17 +971,21 @@ module npu_task_scheduler #(
   assign cmd_uses_external_desc = cfe_cmd_i[127:122] == 6'd48 ||
                                   cfe_cmd_i[127:122] == 6'd50 ||
                                   cfe_cmd_i[127:122] ==
-                                    NPU_CMD_FIELD_MQR4_CONTINUE;
+                                    NPU_CMD_FIELD_MQR4_CONTINUE ||
+                                  cfe_cmd_i[127:122] ==
+                                    NPU_CMD_FIELD_MQR4_INLINE;
   assign cmd_static_valid = cmd_uses_external_desc
     ? (cfe_desc_present_i && cfe_desc_valid_i &&
        (cfe_desc_flat_i[15:8] == {4'd0, cmd_engine}) &&
        (cfe_desc_flat_i[31:16] == 16'd256) &&
-       ((((cfe_cmd_i[127:122] == 6'd48) ||
-          (cfe_cmd_i[127:122] == NPU_CMD_FIELD_MQR4_CONTINUE)) &&
+        ((((cfe_cmd_i[127:122] == 6'd48) ||
+          (cfe_cmd_i[127:122] == NPU_CMD_FIELD_MQR4_CONTINUE) ||
+          (cfe_cmd_i[127:122] == NPU_CMD_FIELD_MQR4_INLINE)) &&
          (cfe_desc_flat_i[7:0] == 8'd2 ||
           cfe_desc_flat_i[7:0] == 8'd3)) ||
         ((cfe_cmd_i[127:122] != 6'd48) &&
          (cfe_cmd_i[127:122] != NPU_CMD_FIELD_MQR4_CONTINUE) &&
+         (cfe_cmd_i[127:122] != NPU_CMD_FIELD_MQR4_INLINE) &&
          (cfe_desc_flat_i[7:0] == 8'd1))))
     : inline_desc_valid;
 

@@ -66,6 +66,9 @@ OPCODES = {
         # cmd128 field 54 expands to the same Matrix opcode after the
         # frontend rebuilds the next tiled descriptor from its cache.
         "MQR4_CONTINUE": 0x47,
+        # cmd128 field 55 reuses the cached tile-0 template and selects the
+        # phase from timeout_class; it carries the same four L1 addresses.
+        "MQR4_INLINE": 0x47,
     },
     "vector": {
         "ADD": 0x60,
@@ -163,6 +166,7 @@ _OPCODE_NAMES = (
     ("control", "EVENT_REARM_RANGE"),
     ("control", "CONTEXT_GUARD"),
     ("matrix", "MQR4_CONTINUE"),
+    ("matrix", "MQR4_INLINE"),
 )
 OPCODE_FIELDS = {
     pair: opcode for opcode, pair in enumerate(_OPCODE_NAMES)
@@ -389,6 +393,8 @@ def encode_command128(
     wait0: int,
     wait1: int,
     signal: int,
+    *,
+    metadata_header: bool = False,
 ) -> bytes:
     payload = parse_int(payload, "payload", 0, (1 << PAYLOAD_BITS) - 1)
     command_id = parse_int(command_id, "command_id", 0, MAX_COMMAND_ID)
@@ -399,7 +405,9 @@ def encode_command128(
     wait0 = parse_event(wait0, "wait0")
     wait1 = parse_event(wait1, "wait1")
     signal = parse_event(signal, "signal")
-    if signal != EVENT_NONE and signal in (wait0, wait1):
+    if signal != EVENT_NONE and signal in (wait0, wait1) and not (
+        metadata_header and signal == 0 and wait0 == 0 and wait1 == 0
+    ):
         raise fail("signal", "cannot equal a wait event")
     low = payload & ((1 << 64) - 1)
     high = (
@@ -1353,8 +1361,15 @@ def encode_mqr4_continue_payload(
     fields: Mapping[str, Any],
     tensors: Mapping[str, Mapping[str, Any]],
     location: str,
+    *,
+    inline_first: bool = False,
 ) -> tuple[int, int]:
-    """Encode the four tile-local L1 addresses for an MQR4 continuation."""
+    """Encode four tile-local L1 addresses for a cached MQR4 template.
+
+    ``inline_first`` is the phase-selecting tile-0 form.  It reuses the
+    descriptor loaded by the preceding ACCUM tile and therefore needs no
+    second descriptor fetch; the phase is carried by cmd128 timeout_class.
+    """
 
     roles = {
         "weights": resolve_tensor(common.get("src1"), tensors, f"{location}.src1"),
@@ -1385,18 +1400,23 @@ def encode_mqr4_continue_payload(
         f"{location}.descriptor_version", 2, 3,
     )
     phase = fields.get("phase")
-    if not isinstance(phase, str) or phase.lower() not in ("accum", "final"):
-        raise fail(f"{location}.phase", "continuation requires ACCUM or FINAL")
+    allowed_phases = ("accum", "reduce", "final") if inline_first else ("accum", "final")
+    if not isinstance(phase, str) or phase.lower() not in allowed_phases:
+        expected = "ACCUM, REDUCE or FINAL" if inline_first else "ACCUM or FINAL"
+        raise fail(f"{location}.phase", f"continuation requires {expected}")
     base = parse_int(
         fields.get("tile_column_base"),
-        f"{location}.tile_column_base", 16, (1 << 20) - 1,
+        f"{location}.tile_column_base", 0 if inline_first else 16,
+        (1 << 20) - 1,
     )
     columns = parse_int(
         fields.get("tile_columns"), f"{location}.tile_columns", 1, 16,
     )
     n = parse_int(fields.get("n"), f"{location}.n", base + columns, 1 << 20)
     if base % 16 or columns != min(16, n - base):
-        raise fail(location, "continuation tile must be the next canonical N tile")
+        raise fail(location, "continuation tile must be canonical for N")
+    if inline_first and base != 0:
+        raise fail(f"{location}.tile_column_base", "MQR4_INLINE must address tile zero")
     if version not in (2, 3):
         raise fail(f"{location}.descriptor_version", "must be 2 or 3")
 
@@ -3098,6 +3118,12 @@ def compile_document(
                     common, engine_fields, tensors,
                     f"{location}.fields.matrix",
                 )
+            elif opcode_name == "MQR4_INLINE":
+                payload, dtype = encode_mqr4_continue_payload(
+                    common, engine_fields, tensors,
+                    f"{location}.fields.matrix",
+                    inline_first=True,
+                )
             else:
                 payload, dtype = encode_matrix_payload(
                     opcode_name,
@@ -3139,6 +3165,20 @@ def compile_document(
             object_value(operation.get("flags", {}), f"{location}.flags"),
             f"{location}.flags",
         )
+        if opcode_name == "MQR4_INLINE":
+            phase_name = engine_fields.get("phase")
+            phase_codes = {"accum": 1, "reduce": 2, "final": 3}
+            if not isinstance(phase_name, str) or phase_name.lower() not in phase_codes:
+                raise fail(
+                    f"{location}.fields.matrix.phase",
+                    "MQR4_INLINE requires ACCUM, REDUCE or FINAL",
+                )
+            if timeout != 0:
+                raise fail(
+                    f"{location}.flags.timeout_class",
+                    "is reserved for the MQR4_INLINE phase selector",
+                )
+            timeout = phase_codes[phase_name.lower()]
         signal = signals[name]
         wait0, wait1 = waits[name]
         if engine == "control":
@@ -3176,16 +3216,57 @@ def compile_document(
                     location,
                     f"{opcode_name} carries its event ID in signal_event and has no waits",
                 )
+        # CONTEXT_GUARD/PATCH are consumed directly by the program
+        # sequencer.  The sequencer requires all command-header fields above
+        # the metadata payload (signal, waits and command ID) to be zero;
+        # otherwise it treats those bits as malformed metadata instead of
+        # applying the guard or one-shot AREF patch.  Keep the logical
+        # command_id in CompiledOperation for diagnostics, but emit a zero
+        # wire ID for this private metadata format.
+        wire_command_id = (
+            0
+            if engine == "control"
+            and opcode_name in ("CONTEXT_GUARD", "CONTEXT_PATCH")
+            else command_id
+        )
+        wire_flags = (
+            0
+            if engine == "control"
+            and opcode_name in ("CONTEXT_GUARD", "CONTEXT_PATCH")
+            else flags
+        )
+        wire_wait0 = (
+            0
+            if engine == "control"
+            and opcode_name in ("CONTEXT_GUARD", "CONTEXT_PATCH")
+            else wait0
+        )
+        wire_wait1 = (
+            0
+            if engine == "control"
+            and opcode_name in ("CONTEXT_GUARD", "CONTEXT_PATCH")
+            else wait1
+        )
+        wire_signal = (
+            0
+            if engine == "control"
+            and opcode_name in ("CONTEXT_GUARD", "CONTEXT_PATCH")
+            else signal
+        )
         command = encode_command128(
             payload,
-            command_id,
+            wire_command_id,
             opcode,
             dtype,
-            flags,
+            wire_flags,
             timeout,
-            wait0,
-            wait1,
-            signal,
+            wire_wait0,
+            wire_wait1,
+            wire_signal,
+            metadata_header=(
+                engine == "control"
+                and opcode_name in ("CONTEXT_GUARD", "CONTEXT_PATCH")
+            ),
         )
         command_image.extend(command)
         compiled.append(

@@ -1009,8 +1009,11 @@ static int mqr4_test_continuation_command(void)
     uint64_t first_high;
     uint64_t continue_low;
     uint64_t continue_high;
+    uint64_t inline_low;
+    uint64_t inline_high;
     npu_task_slot_t *first = (npu_task_slot_t *)0;
     npu_task_slot_t *second = (npu_task_slot_t *)0;
+    npu_task_slot_t *inline_task = (npu_task_slot_t *)0;
     uint32_t index;
 
     npu_model_reset(&mqr4_test_model);
@@ -1101,6 +1104,46 @@ static int mqr4_test_continuation_command(void)
     TEST_CHECK(second->request.desc.matrix_mqr4.common_shifts.addr ==
                MQR4_V2_SHIFT_L1 + 16u);
     TEST_CHECK(first->estimated_cycles == second->estimated_cycles + 35u);
+
+    /* Field 55 rebuilds REDUCE tile0 from the retained ACCUM template. */
+    inline_low = UINT64_C(0x18000) |
+        (UINT64_C(0x19000) << 20u) |
+        (UINT64_C(0x17000) << 40u) |
+        ((UINT64_C(0x16000) & UINT64_C(0xf)) << 60u);
+    inline_high = (UINT64_C(0x16000) >> 4u) |
+        (UINT64_C(2) << 18u) |
+        (UINT64_C(0xff) << 24u) |
+        (UINT64_C(0xff) << 32u) |
+        (UINT64_C(0xff) << 40u) |
+        (UINT64_C(33) << 48u) |
+        (UINT64_C(55) << 58u);
+    TEST_CHECK_STATUS(
+        npu_model_submit_wire(&mqr4_test_model, inline_low, inline_high),
+        NPU_STATUS_SUCCESS);
+    for (index = 0u; index < mqr4_test_model.config.task_entries; index++) {
+        if (mqr4_test_model.tasks[index].state != NPU_TASK_FREE &&
+            mqr4_test_model.tasks[index].request.cmd.command_id == 33u) {
+            inline_task = &mqr4_test_model.tasks[index];
+        }
+    }
+    TEST_CHECK(inline_task != (npu_task_slot_t *)0);
+    TEST_CHECK(inline_task->request.desc.matrix_mqr4.phase ==
+               NPU_MATRIX_MQR4_PHASE_REDUCE);
+    TEST_CHECK(inline_task->request.desc.matrix_mqr4.tile_column_base == 0u);
+    TEST_CHECK(inline_task->request.desc.matrix_mqr4.tile_columns == 16u);
+    TEST_CHECK(inline_task->request.desc.matrix_mqr4.first_tile == 1u);
+    TEST_CHECK(inline_task->request.desc.matrix_mqr4.last_tile == 0u);
+    TEST_CHECK(inline_task->request.desc.matrix_mqr4.weights.addr == 0x18000u);
+    TEST_CHECK(inline_task->request.desc.matrix_mqr4.profile_addr == 0x19000u);
+    TEST_CHECK(inline_task->request.desc.matrix_mqr4.wide_accumulators.addr ==
+               0x17000u);
+    TEST_CHECK(inline_task->request.desc.matrix_mqr4.output.addr == 0x16000u);
+    TEST_CHECK(inline_task->request.desc.matrix_mqr4.common_shifts.addr ==
+               MQR4_V2_SHIFT_L1);
+    TEST_CHECK(inline_task->request.desc.matrix_mqr4.profile_region_bytes ==
+               192u);
+    TEST_CHECK(inline_task->request.desc.matrix_mqr4.output.region_bytes ==
+               32u);
 
     npu_model_reset(&mqr4_test_model);
     TEST_CHECK_STATUS(

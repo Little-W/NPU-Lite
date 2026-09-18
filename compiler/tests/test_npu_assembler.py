@@ -85,9 +85,9 @@ class CommandTests(unittest.TestCase):
             )),
             16,
         )
-        with self.assertRaisesRegex(npu_assembler.CompileError, "0..54"):
+        with self.assertRaisesRegex(npu_assembler.CompileError, "0..55"):
             npu_assembler.encode_command128(
-                0, 1, 55, 1, 0, 0, "none", "none", "none"
+                0, 1, 56, 1, 0, 0, "none", "none", "none"
             )
         self.assertEqual(
             len(npu_assembler.encode_command128(
@@ -842,6 +842,15 @@ class AssemblerTests(unittest.TestCase):
         self.assertEqual(bias_raw, (1 << 22) - 128)
         self.assertEqual(low & 0xFFFFFF, 0xC025A7)
         self.assertEqual(high & 0x3, 0)
+        # Sequencer metadata cannot carry the normal ordered flag or a
+        # command/event header.  The compiler may keep the flag in its
+        # scheduling document, but the emitted wire record must remain a
+        # pure CONTEXT_PATCH marker with zero command-id/wait fields.
+        document["operations"][0]["flags"] = {"ordered": True}
+        operations, _commands = npu_assembler.compile_document(document)
+        _low, ordered_high = struct.unpack("<QQ", operations[0].command)
+        self.assertEqual((ordered_high >> 16) & 0xFF, 0x02)
+        self.assertEqual((ordered_high >> 24) & 0xFFFFFF, 0)
         document["operations"][0]["fields"]["control"].update({
             "target": "online_valid_length",
             "stride_bytes": 0,

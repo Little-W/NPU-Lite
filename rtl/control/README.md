@@ -110,6 +110,7 @@ program sequencer; values 55 through 63 are illegal.
 | 52 | Control | EVENT_REARM_RANGE |
 | 53 | Program sequencer | CONTEXT_GUARD; never enters the scheduler |
 | 54 | Matrix | MQR4_CONTINUE; rebuild the next v2/v3 tile from the cached descriptor and four L1 addresses |
+| 55 | Matrix | MQR4_INLINE; rebuild REDUCE/FINAL tile0 from the cached ACCUM template and four L1 addresses |
 
 GATHER_ND and SCATTER_ND are enabled and expand their shared indexed-record
 payload into opposite-direction DMA descriptors. Scatter reads packed records

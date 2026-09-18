@@ -328,7 +328,7 @@ module tb_external_desc_scheduler_integration;
   );
 
   /* verilator lint_off PINCONNECTEMPTY */
-  npu_task_scheduler #(.TASK_SLOTS(8), .EVENT_COUNT(8)) scheduler (
+  npu_task_scheduler #(.TASK_SLOTS(16), .EVENT_COUNT(8)) scheduler (
     .clk_i(clk), .reset_n(reset_n), .enable_i(1'b1), .quiesce_i(1'b0),
     .abort_i(1'b0), .event_clear_i(1'b0),
     .cfe_cmd_valid_i(loaded_cmd_valid), .cfe_cmd_ready_o(loaded_cmd_ready),
@@ -392,7 +392,9 @@ module tb_external_desc_scheduler_integration;
     int unsigned complex_count_before;
     int unsigned request_count_before;
     logic [127:0] bad_command;
+    logic [127:0] inline_command;
     logic [2047:0] expected_continue;
+    logic [2047:0] expected_inline;
     clk = 1'b0;
     reset_n = 1'b0;
     raw_cmd_valid = 1'b0;
@@ -481,6 +483,59 @@ module tb_external_desc_scheduler_integration;
     if (request_count_q != request_count_before)
       $fatal(1, "opcode54 continuation generated descriptor MIF traffic");
     complete_matrix(12'h04b);
+
+    /* The compressed first tile uses the cached ACCUM template.  REDUCE and
+     * FINAL only carry four tile-local L1 addresses plus the phase; no second
+     * descriptor MIF read is allowed. */
+    wait (loader_idle);
+    expected_inline = ddr_descriptor;
+    expected_inline[16'h10*8 +: 64] = 64'h0001_8000;
+    expected_inline[16'h18*8 +: 64] = 64'h0001_9000;
+    expected_inline[16'h20*8 +: 64] = 64'h0001_6000;
+    expected_inline[16'h30*8 +: 64] = 64'h0001_7000;
+    expected_inline[16'h50*8 +: 32] = 32'd0;
+    expected_inline[16'h54*8 +: 32] = 32'd16;
+    expected_inline[16'h58*8 +: 32] = 32'd2;
+    expected_inline[16'h5c*8 +: 32] = 32'd1;
+    expected_inline[16'h70*8 +: 64] = 64'd192;
+    expected_inline[16'h78*8 +: 64] = 64'd32;
+    expected_inline[16'h88*8 +: 64] = 64'd128;
+    expected_inline[16'h90*8 +: 64] = 64'h5800;
+    expected_inline[16'ha8*8 +: 32] = 32'd16;
+    inline_command = continuation_command(
+      10'h04c, 20'h18000, 20'h19000, 20'h17000, 20'h16000
+    );
+    inline_command[127:122] = NPU_CMD_FIELD_MQR4_INLINE;
+    inline_command[83:82] = 2'd2; /* REDUCE */
+    matrix_seen_q = 1'b0;
+    request_count_before = request_count_q;
+    submit(inline_command);
+    wait (matrix_seen_q);
+    @(negedge clk);
+    if (matrix_task_opcode != NPU_OPCODE_MQR4_GEMM ||
+        matrix_task_command_id != 12'h04c ||
+        matrix_seen_desc_q != expected_inline || !mqr4_decode_valid)
+      $fatal(1, "opcode55 inline REDUCE descriptor reconstruction failed");
+    if (request_count_q != request_count_before)
+      $fatal(1, "opcode55 inline REDUCE generated descriptor MIF traffic");
+    complete_matrix(12'h04c);
+
+    wait (loader_idle);
+    expected_inline[16'h58*8 +: 32] = 32'd3;
+    inline_command[121:112] = 10'h04d;
+    inline_command[83:82] = 2'd3; /* FINAL */
+    matrix_seen_q = 1'b0;
+    request_count_before = request_count_q;
+    submit(inline_command);
+    wait (matrix_seen_q);
+    @(negedge clk);
+    if (matrix_task_opcode != NPU_OPCODE_MQR4_GEMM ||
+        matrix_task_command_id != 12'h04d ||
+        matrix_seen_desc_q != expected_inline || !mqr4_decode_valid)
+      $fatal(1, "opcode55 inline FINAL descriptor reconstruction failed");
+    if (request_count_q != request_count_before)
+      $fatal(1, "opcode55 inline FINAL generated descriptor MIF traffic");
+    complete_matrix(12'h04d);
 
     wait (loader_idle);
     descriptor_base = 48'h0000_0000_2000;

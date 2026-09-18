@@ -56,12 +56,19 @@ module npu_external_desc_loader (
   logic failed_q;
   logic [2047:0] descriptor_q;
   logic          mqr4_cache_valid_q;
+  logic [2047:0] mqr4_template_descriptor_q;
+  logic          mqr4_template_valid_q;
   logic [2047:0] continuation_descriptor;
   logic command_is_external;
   logic command_is_continue;
+  logic command_is_inline;
   logic command_needs_materialize;
   logic command_address_valid;
   logic continuation_valid;
+  logic [2047:0] inline_descriptor;
+  logic [1:0] inline_phase;
+  logic [31:0] inline_columns;
+  logic inline_valid;
   logic [7:0] continuation_version;
   logic [31:0] continuation_phase;
   logic [31:0] continuation_n;
@@ -73,6 +80,7 @@ module npu_external_desc_loader (
   logic [31:0] continuation_wide_bytes;
   logic [31:0] continuation_output_bytes;
   logic [31:0] continuation_shift_addr;
+  logic [31:0] inline_shift_addr;
   logic [31:0] continuation_weight_addr;
   logic [31:0] continuation_profile_addr;
   logic [31:0] continuation_wide_addr;
@@ -89,8 +97,10 @@ module npu_external_desc_loader (
                                cmd_i[127:122] == 6'd50;
   assign command_is_continue =
     cmd_i[127:122] == NPU_CMD_FIELD_MQR4_CONTINUE;
+  assign command_is_inline =
+    cmd_i[127:122] == NPU_CMD_FIELD_MQR4_INLINE;
   assign command_needs_materialize =
-    command_is_external || command_is_continue;
+    command_is_external || command_is_continue || command_is_inline;
   assign command_address_valid = cmd_i[79:64] == 16'd0 &&
                                  cmd_i[63:40] == 24'd0 &&
                                  cmd_i[5:0] == 6'd0;
@@ -135,6 +145,7 @@ module npu_external_desc_loader (
     continuation_shift_addr =
       descriptor_q[16'h90 * 8 +: 32] +
       descriptor_q[16'h54 * 8 +: 32];
+    inline_shift_addr = mqr4_template_descriptor_q[16'h90 * 8 +: 32];
     continuation_weight_addr = {12'd0, cmd_i[19:0]};
     continuation_profile_addr = {12'd0, cmd_i[39:20]};
     continuation_wide_addr = {12'd0, cmd_i[59:40]};
@@ -183,6 +194,58 @@ module npu_external_desc_loader (
       continuation_output_addr + continuation_output_bytes <=
         32'h0010_0000 &&
       continuation_shift_addr + continuation_columns <= 32'h0010_0000;
+
+    /* MQR4_INLINE is the compressed first-tile/phase form.  It reuses the
+     * cached ACCUM template, keeps all invariant fields, and supplies only
+     * the four tile-local addresses in the cmd128 payload.  timeout_class
+     * (cmd[83:82]) is interpreted as the requested MQR4 phase only for this
+     * opcode; scheduler timeout handling does not consume that field. */
+    inline_phase = cmd_i[83:82];
+    inline_descriptor = mqr4_template_descriptor_q;
+    inline_columns = mqr4_template_descriptor_q[16'h54 * 8 +: 32];
+    inline_descriptor[16'h10 * 8 +: 64] = {44'd0, cmd_i[19:0]};
+    inline_descriptor[16'h18 * 8 +: 64] = {44'd0, cmd_i[39:20]};
+    inline_descriptor[16'h20 * 8 +: 64] = {44'd0, cmd_i[79:60]};
+    inline_descriptor[16'h30 * 8 +: 64] = {44'd0, cmd_i[59:40]};
+    inline_descriptor[16'h50 * 8 +: 32] = 32'd0;
+    inline_descriptor[16'h54 * 8 +: 32] = inline_columns;
+    inline_descriptor[16'h58 * 8 +: 32] = {30'd0, inline_phase};
+    inline_descriptor[16'h5c * 8 +: 32] = {
+      30'd0,
+      inline_columns == mqr4_template_descriptor_q[16'h44 * 8 +: 32],
+      1'b1
+    };
+    inline_descriptor[16'h70 * 8 +: 64] =
+      {32'd0, 32'd64 +
+        (mqr4_template_descriptor_q[16'h48 * 8 +: 32] >> 7) *
+        (mqr4_template_descriptor_q[7:0] == 8'd3
+          ? (((inline_columns + 1'b1) >> 1) << 3)
+          : (inline_columns << 3))};
+    inline_descriptor[16'h78 * 8 +: 64] =
+      {32'd0, inline_columns << 1};
+    inline_descriptor[16'h88 * 8 +: 64] =
+      {32'd0, inline_columns *
+        (mqr4_template_descriptor_q[7:0] == 8'd3 ? 32'd8 : 32'd16)};
+    inline_valid = mqr4_template_valid_q &&
+        (mqr4_template_descriptor_q[7:0] == 8'd2 ||
+         mqr4_template_descriptor_q[7:0] == 8'd3) &&
+      mqr4_template_descriptor_q[16'h50 * 8 +: 32] == 32'd0 &&
+      inline_columns != 0 && inline_columns <= 32'd16 &&
+      inline_columns <= mqr4_template_descriptor_q[16'h44 * 8 +: 32] &&
+      (inline_phase == 2'd1 || inline_phase == 2'd2 || inline_phase == 2'd3) &&
+      continuation_weight_addr != 0 &&
+      continuation_profile_addr != 0 &&
+      continuation_wide_addr != 0 &&
+      continuation_output_addr != 0 &&
+      continuation_weight_addr +
+        mqr4_template_descriptor_q[16'h68 * 8 +: 32] <= 32'h0010_0000 &&
+      continuation_profile_addr +
+        inline_descriptor[16'h70 * 8 +: 32] <= 32'h0010_0000 &&
+      continuation_wide_addr +
+        inline_descriptor[16'h88 * 8 +: 32] <= 32'h0010_0000 &&
+      continuation_output_addr +
+        inline_descriptor[16'h78 * 8 +: 32] <= 32'h0010_0000 &&
+      inline_shift_addr + inline_columns <= 32'h0010_0000;
   end
 
   /* Stream the complete 256-byte descriptor unless a 4 KiB boundary splits it. */
@@ -244,10 +307,13 @@ module npu_external_desc_loader (
       failed_q <= 1'b0;
       descriptor_q <= 2048'd0;
       mqr4_cache_valid_q <= 1'b0;
+      mqr4_template_descriptor_q <= 2048'd0;
+      mqr4_template_valid_q <= 1'b0;
     end else begin
       if (abort_i) begin
         failed_q <= 1'b1;
         mqr4_cache_valid_q <= 1'b0;
+        mqr4_template_valid_q <= 1'b0;
         if (state_q == LOAD_RESPONSE ||
             state_q == LOAD_ABORT_DRAIN) begin
           /*
@@ -267,7 +333,12 @@ module npu_external_desc_loader (
       end else begin
         unique case (state_q)
           LOAD_IDLE: begin
-            if (cmd_valid_i && command_is_continue) begin
+            if (cmd_valid_i && command_is_inline) begin
+              command_q <= cmd_i;
+              descriptor_q <= inline_descriptor;
+              failed_q <= !inline_valid;
+              state_q <= LOAD_OUTPUT;
+            end else if (cmd_valid_i && command_is_continue) begin
               command_q <= cmd_i;
               descriptor_q <= continuation_descriptor;
               failed_q <= !continuation_valid;
@@ -280,6 +351,7 @@ module npu_external_desc_loader (
               descriptor_q <= 2048'd0;
               failed_q <= !command_address_valid;
               mqr4_cache_valid_q <= 1'b0;
+              mqr4_template_valid_q <= 1'b0;
               state_q <= command_address_valid
                 ? LOAD_REQUEST : LOAD_OUTPUT;
             end
@@ -311,15 +383,26 @@ module npu_external_desc_loader (
           LOAD_OUTPUT: begin
             if (output_fire) begin
               if ((command_q[127:122] == 6'd48 ||
-                   command_q[127:122] == NPU_CMD_FIELD_MQR4_CONTINUE) &&
+                   command_q[127:122] == NPU_CMD_FIELD_MQR4_CONTINUE ||
+                   command_q[127:122] == NPU_CMD_FIELD_MQR4_INLINE) &&
                   !failed_q &&
                   (descriptor_q[7:0] == 8'd2 ||
                    descriptor_q[7:0] == 8'd3)) begin
                 mqr4_cache_valid_q <= 1'b1;
               end else if (command_q[127:122] == 6'd48 ||
                            command_q[127:122] ==
-                             NPU_CMD_FIELD_MQR4_CONTINUE) begin
+                             NPU_CMD_FIELD_MQR4_CONTINUE ||
+                           command_q[127:122] == NPU_CMD_FIELD_MQR4_INLINE) begin
                 mqr4_cache_valid_q <= 1'b0;
+              end
+              if (command_q[127:122] == 6'd48 && !failed_q &&
+                  (descriptor_q[7:0] == 8'd2 ||
+                   descriptor_q[7:0] == 8'd3) &&
+                  descriptor_q[16'h58 * 8 +: 32] == 32'd1 &&
+                  descriptor_q[16'h50 * 8 +: 32] == 32'd0 &&
+                  descriptor_q[16'h5c * 8 + 1] == 1'b0) begin
+                mqr4_template_descriptor_q <= descriptor_q;
+                mqr4_template_valid_q <= 1'b1;
               end
               state_q <= LOAD_IDLE;
             end

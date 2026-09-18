@@ -429,3 +429,44 @@ inter-request idle 的实测下降为准，而不能只按指令字节数估算�
 90%；但整个 token 的 MIF active 只有 59.81%，空闲的 64,306 周期仍会拉低端到端利用率。该
 日志对应的包尚未通过完整 24 层数值和中文语义门禁，不能据此宣称 1.9/2 token/s；它只用于
 校准计数器和区分“DDR 回压”与“请求间空档”。
+
+### MQR4_INLINE 第一版落地与描述符流量变化（2026-09-16）
+
+本轮将前述候选中的轻量增量形式接入 RTL 和 assembler。新增命令字段 `55`（
+`NPU_CMD_FIELD_MQR4_INLINE`），它不携带 DDR 描述符指针，而是复用最近一次成功加载的
+`ACCUM/tile0` MQR4 模板。payload 只保留四个 20-bit L1 地址：weights、profile、wide
+accumulator 和 output；`cmd[83:82]` 在该字段下作为 phase 编码（1=ACCUM、2=REDUCE、
+3=FINAL）。loader 从独立的 `mqr4_template_descriptor_q` 复制 M/N/K、版本、量化表、
+字节数和 state/summary 布局，再覆盖 tile-local 地址与 phase/边界字段，scheduler 仍以
+完整 2048-bit descriptor 向 Matrix 派发。因此动态 A8 数值、KV 内容和 DMA 数据没有被静态
+塞入指令，仍按原运行时流水产生。
+
+模板缓存与普通 continuation 缓存分开：普通 `MQR4_CONTINUE` 可以继续从最近 tile 重建，
+而 `MQR4_INLINE` 永远从首个 ACCUM/tile0 模板重建，避免在 REDUCE/FINAL 位于所有 ACCUM
+tile 之后时引用非零 tile。新外部 descriptor 或 abort 会使模板有效位失效，只有版本 2/3、
+phase=ACCUM、tile base=0 且未标记 last 的成功 descriptor 才能建立模板。
+
+`build_mqr4_v2_tiled_document` 现在为每个 Linear 保留一个外部 `MQR4_GEMM`（ACCUM tile0），
+将 REDUCE tile0 和 FINAL tile0 改为 `MQR4_INLINE`，其余 tile 仍使用
+`MQR4_CONTINUE`。按 168 个 Linear 的图统计，MQR4 外部 descriptor 从 504 个降为 168 个，
+描述符存储从 129,024 B 降为 43,008 B；新增 336 条 field55 增量命令，原有 37,680 条
+field54 continuation 不变。这个数字只表示 descriptor MIF 请求减少，program stream 中的
+128-bit 命令仍需取指；要进一步减少程序字节，还需要把 template/增量扩展接入
+Program Sequencer 的连续 burst ABI。
+
+RTL 集成测试 `make -C rtl external-desc-integration-test` 已覆盖 field55 的 REDUCE 和 FINAL：
+两条命令均检查与预期 descriptor 的逐字段相等、Matrix opcode/command ID、MQR4 decoder
+有效，并断言 descriptor MIF request count 不增加。该测试当前使用 16 个 scheduler slots
+以容纳未 ACK 的连续任务；工程默认 scheduler 参数和完整 SoC package 尚未因此改变。
+CModel wire frontend 也已同步 field55：增加独立的 tile0 模板缓存，按相同 phase 和四地址
+规则重建 descriptor，并在 `cmodel/tests/test_matrix_mqr4.c` 中覆盖 REDUCE tile0。`make -C
+cmodel test` 与 `make driver-test` 均通过；这只证明命令/描述符合同一致，不代表完整 Q25FUL2
+对话已经完成。
+
+这项改动的收益边界必须明确：它消除了 REDUCE/FINAL 首 tile 的二次 descriptor 寻址和
+256B response 等待，但没有实现完整的 256B program-stream extension，也没有证明完整
+Q25FUL2 数值/语义或 2 token/s 目标。完成 SoC 迁移前仍需补充 Program Sequencer 对 field55
+的顺序 burst 取指、全包 assembler/driver ABI 回归，以及真实 DDR 日志中的 descriptor 请求数、
+首响应等待和 inter-request idle 对比。此前关于“field55 仍为候选 ABI”的表述仅适用于落地
+前版本；当前 field55 已在 loader/scheduler/assembler 和局部 RTL test 中实现，但在上述
+全链路门禁通过前仍不得作为最终 SoC 验收依据。

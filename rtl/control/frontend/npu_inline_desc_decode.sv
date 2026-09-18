@@ -437,9 +437,12 @@ module npu_inline_desc_decode (
        * descriptor submission path.  Keep this explicit rather than relying
        * on the default branch: npu_cmd_opcode_valid() recognizes 48 so the
        * scheduler can carry its external descriptor. */
-      6'd48, 6'd50, NPU_CMD_FIELD_MQR4_CONTINUE: begin
+      6'd48, 6'd50, NPU_CMD_FIELD_MQR4_CONTINUE,
+      NPU_CMD_FIELD_MQR4_INLINE: begin
         /* MQR4 and Dynamic-A8 require external descriptors: the former has
-         * six regions and Dynamic-A8 has src/clip/A8/state bindings. */
+         * six regions and Dynamic-A8 has src/clip/A8/state bindings.  The
+         * inline form is materialized by the frontend loader from its
+         * cached template, so it must not fall through as a normal command. */
         valid_o = 1'b0;
       end
       6'd0, 6'd1, 6'd2, 6'd3, 6'd4, 6'd52: begin

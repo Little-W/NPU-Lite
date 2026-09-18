@@ -259,7 +259,9 @@ typedef enum {
     NPU_DRV_OPCODE_COMPLEX_FP32_MUL_SCALE = 51,
     NPU_DRV_OPCODE_CONTROL_EVENT_REARM_RANGE = 52,
     /* Field 53 is reserved for the program sequencer context guard. */
-    NPU_DRV_OPCODE_MATRIX_MQR4_CONTINUE = 54
+    NPU_DRV_OPCODE_MATRIX_MQR4_CONTINUE = 54,
+    /* Cached ACCUM/tile0 template with phase in timeout_class[1:0]. */
+    NPU_DRV_OPCODE_MATRIX_MQR4_INLINE = 55
 } npu_drv_opcode_t;
 
 #define NPU_DRV_MQR4_DESC_BYTES 256u

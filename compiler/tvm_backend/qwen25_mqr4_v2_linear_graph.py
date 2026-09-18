@@ -24,6 +24,7 @@ CAPABILITY = "qwen25.mqr4_v3.dynamic_a8.compact_wide.tile_local.v1"
 MATRIX_COMMAND_FIELD = 48
 DYNAMIC_A8_COMMAND_FIELD = 50
 MQR4_CONTINUE_COMMAND_FIELD = 54
+MQR4_INLINE_COMMAND_FIELD = 55
 L1_BYTES = 1 << 20
 ALIGNMENT = 64
 GADDR_WINDOW_BYTES = 1 << 24
@@ -191,7 +192,9 @@ def build_decoder_linear_document(
             "profile": profile_bytes,
             "state": 64,
             # Dynamic A8 plus first ACCUM, REDUCE and first FINAL.
-            "descriptor": 4 * 256,
+            # One Dynamic-A8 descriptor and one ACCUM MQR4 template per
+            # Linear.  REDUCE and tile-0 FINAL use MQR4_INLINE deltas.
+            "descriptor": 2 * 256,
             "wide": n * 8,
             "shift": n,
         }
@@ -321,6 +324,7 @@ def build_decoder_linear_document(
                 MATRIX_COMMAND_FIELD,
                 DYNAMIC_A8_COMMAND_FIELD,
                 MQR4_CONTINUE_COMMAND_FIELD,
+                MQR4_INLINE_COMMAND_FIELD,
             ],
             "mqr3_fallback": False,
             "runtime_cpu_tensor_math": False,
@@ -374,6 +378,9 @@ def compile_decoder_linear_images(
         str(MQR4_CONTINUE_COMMAND_FIELD): sum(
             item.opcode == MQR4_CONTINUE_COMMAND_FIELD for item in compiled
         ),
+        str(MQR4_INLINE_COMMAND_FIELD): sum(
+            item.opcode == MQR4_INLINE_COMMAND_FIELD for item in compiled
+        ),
     }
     return document, commands, bytes(descriptors)
 
@@ -384,6 +391,7 @@ __all__ = [
     "L1_LAYOUT",
     "MATRIX_COMMAND_FIELD",
     "MQR4_CONTINUE_COMMAND_FIELD",
+    "MQR4_INLINE_COMMAND_FIELD",
     "Qwen25Mqr4V2GraphError",
     "build_decoder_linear_document",
     "compile_decoder_linear_images",

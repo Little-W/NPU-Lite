@@ -483,6 +483,7 @@ def build_mqr4_v2_tiled_document(
             "aux0": "codes", "aux1": f"wide_{tile}",
         }
         continuation = phase_name in ("accum", "final") and tile != 0
+        inline_first = phase_name in ("reduce", "final") and tile == 0
         matrix_fields = {
             "descriptor_version": MQR4_TILED_DESC_VERSION,
             "n": n, "k": k, "phase": phase_name,
@@ -493,13 +494,17 @@ def build_mqr4_v2_tiled_document(
             "output_scale": "output_scale", "state": "state",
             "summaries": "summaries",
         }
-        if not continuation:
+        if not continuation and not inline_first:
             matrix_fields["descriptor_addr"] = (
                 descriptor_ddr + 256 * descriptor_index
             )
         return {
             "name": f"{name}_{phase_name}_{tile}", "engine": "matrix",
-            "opcode": "MQR4_CONTINUE" if continuation else "MQR4_GEMM",
+            "opcode": (
+                "MQR4_CONTINUE" if continuation else
+                "MQR4_INLINE" if inline_first else
+                "MQR4_GEMM"
+            ),
             "depends_on": depends,
             "fields": {"common": dict(matrix_common), "matrix": matrix_fields},
         }

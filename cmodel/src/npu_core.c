@@ -216,6 +216,7 @@ void npu_model_reset(npu_model_t *model)
     model->mqr4_validation_cache_enabled = 0u;
     model->mqr4_validation_cache_valid = 0u;
     model->mqr4_continue_cache_valid = 0u;
+    model->mqr4_template_cache_valid = 0u;
     model->cycle = 0u;
     model->next_submit_seq = 0u;
     model->weight_window = 0u;
