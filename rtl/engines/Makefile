@@ -95,7 +95,8 @@ dma-stream:
 	mkdir -p $(OBJ_ROOT)
 	$(VERILATOR) $(VFLAGS) --top-module tb_npu_dma_system_to_l1_stream \
 		--Mdir $(OBJ_ROOT)/dma-stream \
-		$(PKG) dma/npu_dma_system_to_l1_stream.sv \
+		$(PKG) ../common/npu_sync_sdp_ram.sv \
+		../common/npu_sync_fifo.sv dma/npu_dma_system_to_l1_stream.sv \
 		tb/tb_npu_dma_system_to_l1_stream.sv
 	$(OBJ_ROOT)/dma-stream/Vtb_npu_dma_system_to_l1_stream
 
@@ -103,7 +104,8 @@ dma-stream-prefetch:
 	mkdir -p $(OBJ_ROOT)
 	$(VERILATOR) $(VFLAGS) --top-module tb_npu_dma_system_to_l1_stream_prefetch \
 		--Mdir $(OBJ_ROOT)/dma-stream-prefetch \
-		$(PKG) dma/npu_dma_system_to_l1_stream.sv \
+		$(PKG) ../common/npu_sync_sdp_ram.sv \
+		../common/npu_sync_fifo.sv dma/npu_dma_system_to_l1_stream.sv \
 		tb/tb_npu_dma_system_to_l1_stream_prefetch.sv
 	$(OBJ_ROOT)/dma-stream-prefetch/Vtb_npu_dma_system_to_l1_stream_prefetch
 

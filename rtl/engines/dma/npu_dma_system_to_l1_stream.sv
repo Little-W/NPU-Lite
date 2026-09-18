@@ -1,4 +1,13 @@
-module npu_dma_system_to_l1_stream (
+module npu_dma_system_to_l1_stream #(
+  /*
+   * DDR read latency and L1 arbitration are independent of the AXI data
+   * channel.  A small RAM-backed queue lets the read side continue filling
+   * while an L1 write response is outstanding.  Eight beats cover the
+   * normal two-cycle L1 response burst without turning the stream into a
+   * second large data buffer.
+   */
+  parameter int unsigned FIFO_DEPTH = 8
+) (
   input  logic          clk_i,
   input  logic          reset_n,
 
@@ -51,9 +60,13 @@ module npu_dma_system_to_l1_stream (
   logic [NPU_DMA_FAST_BEAT_COUNT_W:0] read_count_q;
   logic [NPU_DMA_FAST_BEAT_COUNT_W:0] write_issued_q;
   logic [NPU_DMA_FAST_BEAT_COUNT_W:0] write_completed_q;
-  logic [1:0]    fifo_count_q;
-  logic [63:0]   fifo_data0_q;
-  logic [63:0]   fifo_data1_q;
+  logic          fifo_s_valid;
+  logic          fifo_s_ready;
+  logic          fifo_m_valid;
+  logic          fifo_m_ready;
+  logic [63:0]   fifo_s_data;
+  logic [63:0]   fifo_m_data;
+  logic          fifo_empty_after;
   logic          done_q;
   logic          error_valid_q;
   logic [2:0]    error_status_q;
@@ -73,28 +86,30 @@ module npu_dma_system_to_l1_stream (
   logic [NPU_DMA_FAST_BEAT_COUNT_W:0] write_issued_next;
   logic [NPU_DMA_FAST_BEAT_COUNT_W:0] write_completed_next;
   logic [NPU_DMA_FAST_BEAT_COUNT_W:0] beats_next;
-  logic [2:0]    fifo_count_next;
   logic          transfer_finished;
 
   /*
-   * The two entries decouple an AXI read beat from a synchronous L1 write.
-   * One entry may be removed while the other is accepted in the same clock.
+   * The RAM-backed FIFO decouples an AXI read beat from a synchronous L1
+   * write.  A pop and push in the same cycle are allowed, so a full queue
+   * does not add a bubble once the L1 side catches up.
    */
-  assign l1_req_valid_o = active_q && fifo_count_q != 0;
+  assign l1_req_valid_o = active_q && fifo_m_valid;
   assign l1_req_write_o = 1'b1;
   assign l1_req_addr_o = dst_addr_q + {8'd0, write_issued_q, 3'b000};
-  assign l1_req_wdata_o = fifo_data0_q;
+  assign l1_req_wdata_o = fifo_m_data;
   assign l1_req_wstrb_o = 8'hff;
   assign l1_req_fire = l1_req_valid_o && l1_req_ready_i;
+  assign fifo_m_ready = active_q && l1_req_ready_i;
 
   assign l1_rsp_ready_o = active_q &&
     (write_issued_q != write_completed_q);
   assign l1_rsp_fire = l1_rsp_valid_i && l1_rsp_ready_o;
 
-  assign mif_rsp_ready_o = active_q &&
-    ((fifo_count_q < 2) || l1_req_fire);
+  assign mif_rsp_ready_o = active_q && fifo_s_ready;
   assign mif_rsp_fire = mif_rsp_valid_i && mif_rsp_ready_o;
   assign fifo_push = mif_rsp_fire && mif_rsp_status_i == 3'd0;
+  assign fifo_s_valid = fifo_push;
+  assign fifo_s_data = mif_rsp_rdata_i;
 
   always_comb begin
     read_count_next = read_count_q + (mif_rsp_fire ? 10'd1 : 10'd0);
@@ -102,10 +117,8 @@ module npu_dma_system_to_l1_stream (
     write_completed_next = write_completed_q +
       (l1_rsp_fire ? 10'd1 : 10'd0);
     beats_next = beats_q + (prefetch_fire_i ? {1'b0, prefetch_beats_i} : 10'd0);
-    fifo_count_next = {1'b0, fifo_count_q} + (fifo_push ? 3'd1 : 3'd0) -
-      (l1_req_fire ? 3'd1 : 3'd0);
     transfer_finished = active_q && read_count_next == beats_next &&
-      fifo_count_next == 0 && write_issued_next == write_completed_next;
+      fifo_empty_after && write_issued_next == write_completed_next;
   end
 
   assign active_o = active_q;
@@ -135,9 +148,6 @@ module npu_dma_system_to_l1_stream (
       read_count_q <= 10'd0;
       write_issued_q <= 10'd0;
       write_completed_q <= 10'd0;
-      fifo_count_q <= 2'd0;
-      fifo_data0_q <= 64'd0;
-      fifo_data1_q <= 64'd0;
       done_q <= 1'b0;
       error_valid_q <= 1'b0;
       error_status_q <= 3'd0;
@@ -158,7 +168,6 @@ module npu_dma_system_to_l1_stream (
         read_count_q <= 10'd0;
         write_issued_q <= 10'd0;
         write_completed_q <= 10'd0;
-        fifo_count_q <= 2'd0;
         error_valid_q <= 1'b0;
         error_status_q <= 3'd0;
         error_addr_q <= 48'd0;
@@ -180,31 +189,6 @@ module npu_dma_system_to_l1_stream (
           error_addr_q <= current_l1_error_addr;
         end
 
-        case ({fifo_push, l1_req_fire})
-          2'b10: begin
-            if (fifo_count_q == 0)
-              fifo_data0_q <= mif_rsp_rdata_i;
-            else
-              fifo_data1_q <= mif_rsp_rdata_i;
-            fifo_count_q <= fifo_count_q + 2'd1;
-          end
-          2'b01: begin
-            if (fifo_count_q == 2)
-              fifo_data0_q <= fifo_data1_q;
-            fifo_count_q <= fifo_count_q - 2'd1;
-          end
-          2'b11: begin
-            if (fifo_count_q == 1)
-              fifo_data0_q <= mif_rsp_rdata_i;
-            else begin
-              fifo_data0_q <= fifo_data1_q;
-              fifo_data1_q <= mif_rsp_rdata_i;
-            end
-          end
-          default: begin
-          end
-        endcase
-
         read_count_q <= read_count_next;
         write_issued_q <= write_issued_next;
         write_completed_q <= write_completed_next;
@@ -214,5 +198,27 @@ module npu_dma_system_to_l1_stream (
         end
       end
     end
+  end
+
+  npu_sync_fifo #(
+    .WIDTH(64),
+    .DEPTH(FIFO_DEPTH),
+    .CUT_READY(1'b0)
+  ) u_read_data_fifo (
+    .clk_i(clk_i),
+    .reset_n(reset_n),
+    .clear_i(start_i),
+    .s_valid_i(fifo_s_valid),
+    .s_ready_o(fifo_s_ready),
+    .s_data_i(fifo_s_data),
+    .m_valid_o(fifo_m_valid),
+    .m_ready_i(fifo_m_ready),
+    .m_data_o(fifo_m_data),
+    .empty_after_o(fifo_empty_after)
+  );
+
+  initial begin
+    if (FIFO_DEPTH < 2)
+      $fatal(1, "npu_dma_system_to_l1_stream FIFO_DEPTH must be >= 2");
   end
 endmodule

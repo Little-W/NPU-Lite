@@ -1079,3 +1079,22 @@ AR 接收顺序返回。`READ_QUEUE_DEPTH` 限制在 1--16，队列中的首字�
 编译器依赖，而不是 DDR 模型的 pending 深度；本改动只改善了仿真模型对真实 AXI 读环的
 表达，不应宣称为 1.9 token/s 性能优化。保留该队列以便后续 trace 分析，真正的带宽优化
 仍需在不破坏 L1 缓冲生命周期的前提下扩大跨任务读写重叠窗口。
+## 2026-09-18：扩展系统到 L1 流的返回缓冲
+
+SoC telemetry 显示，当前 DDR timing 仿真中的主要空泡并不来自 Matrix 的 L1 请求：在
+`qwen25_soc_q25ful2_l1limit_fix_20260916_full_pkg2.log` 的前 15,000,000 个周期内，
+`matrix_l1_stalls=0`、`complex_l1_stalls=249`，而 MIF 的 `inter_request_idle` 达到
+9,660,252 周期；DMA 返回路径还出现 1,928,740 周期的 R-channel backpressure。原来的
+`npu_dma_system_to_l1_stream` 只有两个数据寄存器，DDR 返回稍快于 L1 应答时就会把
+backpressure 传回 MIF，破坏读写流水。
+
+本轮将该路径改为参数化的 RAM-backed FIFO，默认深度为 8 beat。FIFO 允许 AXI R 通道在
+L1 写响应等待期间继续填充，并允许同周期 push/pop；传输完成条件仍同时检查读 beat 数、
+L1 发出数和 L1 完成数，因此不改变错误 beat 排空、地址递增或 prefetch 语义。8 beat
+只增加 64 B 的暂存，后续可在不同 SoC 配置中通过 `FIFO_DEPTH` 复用同一模块。
+
+验证结果：`make -C rtl/engines dma-stream` 和 `make -C rtl/engines dma-engine` 均通过，
+其中 256 beat 错误排空测试仍接受全部 256 个 R beat，并完成 255 个有效 L1 写；DMA
+8 KiB 流测试的 16-beat/256-beat 对比仍通过。该结果证明 FIFO 扩展没有改变 DMA 数据和
+错误处理协议。SoC 级 DDR 利用率需要用同一 Q25FUL2 包重新运行才能量化，当前不把单元
+测试结果当作 90% DDR 或 1.9 token/s 的证明。
