@@ -404,6 +404,33 @@ Q25FUL2 的基线有 504 个 MQR4 首描述符、96 个 Dynamic-A8 描述符和 
 Linear 一次模板请求，增量记录直接随 program burst 预取；最终收益应以 MIF 首响应等待和
 inter-request idle 的实测下降为准，而不能只按指令字节数估算。
 
+### 2026-09-18：确定 MQR4 的宽指令方向
+
+本轮明确采用**只对需要扩展信息的 MQR4 模板使用可变长度 inline 记录**，不把所有 NPU
+指令统一拓宽到 256 bit 或 2048 bit。普通 128-bit 指令继续保持原 ABI；MQR4 模板由一个
+128-bit 基础头和紧随其后的若干 128-bit extension beat 组成，Program Sequencer 在同一
+program burst 中连续取回并在本地组装成 2048-bit descriptor，再一次性送入现有
+TaskScheduler。这样扩展信息与指令位于同一有序地址流，消除“先取 cmd128、再按指针读
+descriptor”的二次寻址，同时不增加普通指令的存储和取指带宽。
+
+该扩展只内联编译期确定的模板字段：M/N/K、tile 几何和 phase、权重/profile/state/output
+的区域及长度、Q31 multiplier/shift 的表地址、first/last 和边界标志。每 token 的 A8
+scale/absmax、activation codes、KV cache 内容、context position 对 AREF 的动态偏移仍由
+DMA、Complex 和运行时 patch 产生，不能伪装成静态 descriptor 字段；必要时只在基础头携带
+小的 stride/position patch 描述。
+
+第一阶段建议将完整模板限定为最多 16 个 extension beat（256 B），在 4 KiB 边界自动拆分，
+并保留现有外部 descriptor 作为兼容回退。第二阶段再删除可由 M/N/K 和版本推导的字段，令
+模板真正小于 256 B；`MQR4_INLINE`/`MQR4_CONTINUE` 继续承担 tile 增量，不再为每个 tile
+生成完整模板。该方向比全局拓宽指令更节省程序带宽，也比独立 descriptor 指针更适合
+自主 burst fetch。
+
+当前 RTL 已实现 `MQR4_INLINE` 的模板缓存和后续 tile 重建，但**完整首模板 inline extension
+尚未接入 SoC ABI**。在启用前必须增加：extension 与旧 256-B descriptor 的逐字段等价回归、
+Sequencer 跨 4 KiB/abort/backpressure 测试，以及 SoC DDR 日志中 descriptor request、首响应
+等待和 `mif_inter_request_idle` 的前后对比。短程 DDR 仿真仍在 4 M cycles 超时，不能把现有
+field55 局部测试或 descriptor 字节下降宣称为 1.9/2 token/s 完成。
+
 ### 交互式 SoC 单 token 流量测量工具修正与基线（2026-09-16）
 
 `soc/tools/analyze_qwen25_ddr_traffic.py` 原来只识别旧的
