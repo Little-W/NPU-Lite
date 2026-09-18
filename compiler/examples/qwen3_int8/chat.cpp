@@ -14,6 +14,8 @@
 
 namespace {
 
+constexpr std::size_t kMaximumContextTokens = 32768U;
+
 [[noreturn]] void fail(const std::string &message) {
   throw std::runtime_error(message);
 }
@@ -133,8 +135,9 @@ qwen3::RuntimeOptions parse_options(int argc, char **argv) {
   if (options.max_new_tokens < 1 || options.max_new_tokens > 4096) {
     fail("--max-new-tokens must be in 1..4096");
   }
-  if (options.max_context_tokens < 1 || options.max_context_tokens > 4096) {
-    fail("--max-context-tokens must be in 1..4096");
+  if (options.max_context_tokens < 1 ||
+      options.max_context_tokens > kMaximumContextTokens) {
+    fail("--max-context-tokens must be in 1..32768");
   }
   if (!(options.temperature > 0.0)) {
     fail("--temperature must be greater than zero");

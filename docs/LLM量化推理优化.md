@@ -1423,3 +1423,25 @@ v26 SoC 包逐字节一致，故无需重新执行同一 SoC 单 position 仿真
 一位置 Q25FUL1 复制成 1,024 条记录并修补绝对 descriptor 地址。manifest 明确标记
 `test_only_repeated_position_image=true`、`whole_token_executable=false` 和
 `three_turn_acceptance=false`，防止测试镜像误用作精度或发布包；该工具不会改变正式量化策略。
+
+### 10.33  32K 上下文 CPU 语义门禁（2026-09-18）
+
+32K 语义测试首先暴露了前端限制：`compiler/examples/qwen3_int8/chat.cpp` 原先把
+`--max-context-tokens` 限制为 4096，即使运行时和 SoC 的 Q25FUL2 规划已经按 32768
+设计，CPU 参考后端也无法真正启动 32K 配置。现已将命令行上限扩展为 32768；这只扩大
+可配置的历史窗口，不改变量化算子或 KV 数值合同。
+
+远端使用 `-O3` 构建后的 v25 量化包，以 `--max-context-tokens 32768`、官方采样参数和
+三轮事实提示执行，日志为
+`.work/logs/qwen25_cpu_v25_32k_semantic_gate_remote_20260918.log`。输出为：
+
+* 第一轮：`已记住。`，自然输出结束；
+* 第二轮：`314159`，自然输出结束；
+* 第三轮：`Qwen 314159`，自然输出结束。
+
+同一命令行和同一 32K 上限的 AWQ 浮点算子参考日志为
+`.work/logs/qwen25_cpu_float_32k_semantic_gate_remote_20260918.log`。浮点参考第三轮包含
+额外的“已记住。”前缀，而量化路径直接输出约定格式 `Qwen 314159`；名称和数字事实均
+保持一致。两次进程退出码均为 0，说明 32K 参数解析、ChatML 多轮 KV 保留和量化路径的
+事实语义门禁已通过。该结果不等同于 32K SoC DDR 性能或完整 1024-token 开放语义验收，
+后者仍需使用可复用 Q25FUL2 包在 SoC 上单独验证。
