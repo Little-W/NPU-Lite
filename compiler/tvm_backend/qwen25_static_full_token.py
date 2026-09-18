@@ -1632,11 +1632,11 @@ def _layer0_mqr4_static_link(
             })
     for record in records:
         tiles = (int(record["linear"]["n"]) + 15) // 16
-        # Each Linear keeps full descriptors only for the first ACCUM,
-        # REDUCE and first FINAL phases.  Later tiled ACCUM/FINAL commands
-        # carry four L1 addresses in cmd128 and reuse the frontend cache.
+        # Each Linear keeps one full descriptor for ACCUM tile0.  REDUCE
+        # tile0 and FINAL tile0 use MQR4_INLINE; later tiled ACCUM/FINAL
+        # commands use MQR4_CONTINUE and carry only four L1 addresses.
         descriptor_bytes = (
-            3 + int(bool(record["dynamic_a8_owner"]))
+            1 + int(bool(record["dynamic_a8_owner"]))
         ) * 256
         descriptor_offset = append_parameter(
             parameter_suffix, static_parameter_bytes, bytes(descriptor_bytes)
@@ -1847,8 +1847,13 @@ def _layer0_mqr4_static_link(
             item.get("opcode") == "MQR4_CONTINUE"
             for item in fragment["operations"]
         )
+        mqr4_inline_command_count = sum(
+            item.get("opcode") == "MQR4_INLINE"
+            for item in fragment["operations"]
+        )
         mqr4_command_count = (
-            mqr4_full_command_count + mqr4_continue_command_count
+            mqr4_full_command_count + mqr4_continue_command_count +
+            mqr4_inline_command_count
         )
         dynamic_a8_command_count = sum(
             item.get("opcode") in ("DYNAMIC_A8", "RMS_A8")
@@ -1890,6 +1895,7 @@ def _layer0_mqr4_static_link(
             "mqr4_gemm_command_count": mqr4_command_count,
             "mqr4_full_descriptor_command_count": mqr4_full_command_count,
             "mqr4_continue_command_count": mqr4_continue_command_count,
+            "mqr4_inline_command_count": mqr4_inline_command_count,
             "dynamic_a8_command_count": dynamic_a8_command_count,
             "rms_a8_command_count": rms_a8_command_count,
             "dynamic_a8_role": (
@@ -3833,7 +3839,7 @@ def build_structural_document(
         and str(operation.get("name", "")).startswith("full.layer")
     ]
     mqr4_gemm_command_count = sum(
-        operation.get("opcode") in ("MQR4_GEMM", "MQR4_CONTINUE")
+        operation.get("opcode") in ("MQR4_GEMM", "MQR4_CONTINUE", "MQR4_INLINE")
         for operation in mqr4_operations
     )
     mqr4_full_command_count = sum(
@@ -3842,6 +3848,10 @@ def build_structural_document(
     )
     mqr4_continue_command_count = sum(
         operation.get("opcode") == "MQR4_CONTINUE"
+        for operation in mqr4_operations
+    )
+    mqr4_inline_command_count = sum(
+        operation.get("opcode") == "MQR4_INLINE"
         for operation in mqr4_operations
     )
     dynamic_a8_command_count = sum(
@@ -3881,6 +3891,10 @@ def build_structural_document(
             int(binding.get("mqr4_continue_command_count", 0))
             for binding in mqr4_bindings
         )
+        expected_mqr4_inline_commands = sum(
+            int(binding.get("mqr4_inline_command_count", 0))
+            for binding in mqr4_bindings
+        )
         expected_dynamic_commands = sum(
             int(binding.get("dynamic_a8_command_count", 0))
             for binding in mqr4_bindings
@@ -3902,6 +3916,7 @@ def build_structural_document(
             or mqr4_gemm_command_count != expected_mqr4_commands
             or mqr4_full_command_count != expected_mqr4_full_commands
             or mqr4_continue_command_count != expected_mqr4_continue_commands
+            or mqr4_inline_command_count != expected_mqr4_inline_commands
             or dynamic_a8_command_count != expected_dynamic_commands
             or descriptor_bytes != descriptor_count * 256
             or descriptor_count != mqr4_full_command_count + dynamic_a8_command_count
@@ -4030,6 +4045,7 @@ def build_structural_document(
                 "mqr4_gemm_command_count": mqr4_gemm_command_count,
                 "mqr4_full_descriptor_command_count": mqr4_full_command_count,
                 "mqr4_continue_command_count": mqr4_continue_command_count,
+                "mqr4_inline_command_count": mqr4_inline_command_count,
                 "dynamic_a8_command_count": dynamic_a8_command_count,
                 "rms_a8_command_count": rms_a8_command_count,
                 "dynamic_a8_reuse_bound": (
