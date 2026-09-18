@@ -470,3 +470,33 @@ Q25FUL2 数值/语义或 2 token/s 目标。完成 SoC 迁移前仍需补充 Pro
 首响应等待和 inter-request idle 对比。此前关于“field55 仍为候选 ABI”的表述仅适用于落地
 前版本；当前 field55 已在 loader/scheduler/assembler 和局部 RTL test 中实现，但在上述
 全链路门禁通过前仍不得作为最终 SoC 验收依据。
+
+### Q25FUL2 静态导出与自主取指核对（2026-09-18）
+
+用现有 Qwen2.5 AWQ composition 做了一次独立临时目录导出（KV 容量 128，仅用于结构门禁，
+没有替换正式包）。导出结果包含 24 层、168 个 decoder Linear，结构命令共 79,509 条，
+`main_graph_mqr4_v2` 与每个 Linear 的计数完全一致：
+
+| 项目 | 结果 |
+| --- | ---: |
+| MQR4 完整 `MQR4_GEMM`（ACCUM/tile0） | 168 |
+| `MQR4_INLINE`（REDUCE/FINAL/tile0） | 336 |
+| `MQR4_CONTINUE` | 37,680 |
+| MQR4 描述符总数 | 264 |
+| 描述符总字节数 | 67,584 B |
+| MQR4 本体描述符（168 × 256 B） | 43,008 B |
+| Dynamic-A8 描述符（96 × 256 B） | 24,576 B |
+
+生成的包为临时目录 `.work/mqr4_inline_validation_1789731864/` 下的
+`qwen25_static_full_q25ful2.bin`，导出过程返回 0，且 `manifest.json` 的
+`mqr4_full_descriptor_command_count`、`mqr4_inline_command_count`、
+`mqr4_continue_command_count` 和 `descriptor_bytes` 均通过内部一致性检查。
+
+取指侧无需新增主机逐条提交协议：`npu_lsc` 目前提供 program address、command count、
+position/valid-tokens 和 START 寄存器；`npu_program_sequencer` 在 START 后自主从 MIF 取指，
+以最多 8 条命令（16 个 64-bit beat）的 burst 填充双批次环形缓冲，并在 4 KiB 边界自动切分。
+因此 `MQR4_INLINE` 只是 command stream 中的普通 128-bit 记录，仍能和 DMA、Matrix、Complex
+通过 scheduler 事件并行。它只消除 MQR4 REDUCE/FINAL 首 tile 的 descriptor MIF 读取；命令本身
+仍然必须由 ifetch burst 读取。下一步性能测量应在 SoC DDR 日志中分别统计 program-ifetch burst、
+descriptor MIF request、Matrix stall 和 inter-request idle，不能把 descriptor 字节下降直接等同
+于端到端 token/s 提升。
