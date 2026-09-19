@@ -174,6 +174,31 @@ module tb_external_desc_scheduler_integration;
     end
   endfunction
 
+  function automatic logic [127:0] dynamic_inline_command(
+    input logic [9:0] command_id,
+    input logic [19:0] source_address,
+    input logic [19:0] state_address,
+    input logic [19:0] destination_address,
+    input logic [12:0] length,
+    input logic [1:0] source_dtype
+  );
+    logic [127:0] result;
+    begin
+      result = 128'd0;
+      result[127:122] = NPU_CMD_FIELD_DYNAMIC_A8_INLINE;
+      result[121:112] = command_id;
+      result[111:88] = 24'hff_ffff;
+      /* Field 56 always uses the Complex INT32 descriptor contract. */
+      result[81:80] = NPU_DTYPE_INT32;
+      result[19:0] = source_address;
+      result[39:20] = state_address;
+      result[59:40] = destination_address;
+      result[72:60] = length;
+      result[74:73] = source_dtype;
+      return result;
+    end
+  endfunction
+
   task automatic initialize_mqr4_descriptor(input logic [7:0] version);
     begin
       ddr_descriptor = 2048'd0;
@@ -496,7 +521,7 @@ module tb_external_desc_scheduler_integration;
     expected_inline[16'h50*8 +: 32] = 32'd0;
     expected_inline[16'h54*8 +: 32] = 32'd16;
     expected_inline[16'h58*8 +: 32] = 32'd2;
-    expected_inline[16'h5c*8 +: 32] = 32'd1;
+    expected_inline[16'h5c*8 +: 32] = 32'd3;
     expected_inline[16'h70*8 +: 64] = 64'd192;
     expected_inline[16'h78*8 +: 64] = 64'd32;
     expected_inline[16'h88*8 +: 64] = 64'd128;
@@ -522,6 +547,7 @@ module tb_external_desc_scheduler_integration;
 
     wait (loader_idle);
     expected_inline[16'h58*8 +: 32] = 32'd3;
+    expected_inline[16'h5c*8 +: 32] = 32'd1;
     inline_command[121:112] = 10'h04d;
     inline_command[83:82] = 2'd3; /* FINAL */
     matrix_seen_q = 1'b0;
@@ -553,6 +579,29 @@ module tb_external_desc_scheduler_integration;
         complex_seen_desc_q != ddr_descriptor)
       $fatal(1, "opcode50 descriptor did not reach Complex dispatch intact");
     complete_complex(12'h050);
+
+    /* Field 56 reconstructs the same Dynamic-A8 descriptor locally.  It
+     * carries no DDR descriptor pointer, so the MIF request count must not
+     * change while the Complex task is admitted. */
+    wait (loader_idle);
+    expected_inline = ddr_descriptor;
+    expected_inline[16'he8*8 +: 64] = 64'd0;
+    expected_inline[16'h3c*8 +: 32] = 32'h0000_0054;
+    complex_seen_q = 1'b0;
+    request_count_before = request_count_q;
+    submit(dynamic_inline_command(
+      10'h054, 20'h01000, 20'h02000, 20'h03000, 13'd128,
+      NPU_DTYPE_INT32
+    ));
+    wait (complex_seen_q);
+    @(negedge clk);
+    if (complex_task_opcode != NPU_OPCODE_DYNAMIC_A8_I ||
+        complex_task_command_id != 12'h054 ||
+        complex_seen_desc_q != expected_inline)
+      $fatal(1, "opcode56 inline Dynamic-A8 descriptor reconstruction failed");
+    if (request_count_q != request_count_before)
+      $fatal(1, "opcode56 inline generated descriptor MIF traffic");
+    complete_complex(12'h054);
 
     /* Version 1 is invalid for opcode48 and must never dispatch. */
     wait (loader_idle);

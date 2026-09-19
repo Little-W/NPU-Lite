@@ -5461,3 +5461,18 @@ LSC/CRG/WDT smoke 新增两类检查：完成源撤下后 `irq_done` 继续保�
 Q25FUL2 reusable 命令图把每层量化参数分散放在 L1BUF，首个可复用 `REQUANTIZE` 记录地址为 `0xB3500`。SoC Chat 固件原先把 `NPU_DRV_REG_PARAM_L1_LIMIT` 固定为 `0x10000`，会在硬件执行前拒绝合法的高地址参数访问。现将软件边界与 1 MiB 物理 L1BUF aperture 对齐为 `0x100000`；这只放宽地址检查，不改变指令格式、参数布局或 NPU 数据通路。
 
 改动提交为 `fe49873`。使用 `/media/proj_tmp/Transformer_NPU/.work/qwen2_5_0_5b_int4/qwen25_static_full_q25ful2_32k/qwen25_static_full_q25ful2.bin` 重新构建 `qwen25-soc-chat-build`，RV64 GCC 和 Verilator 均通过；静态运行时、可复用上下文 ABI、token 导出测试共 29 项通过。旧的 876 MiB 候选包仍会在输出阶段产生无效 token，不能作为验收包；881 MiB 的 32K 包已越过首轮参数加载并进入连续 token 输入，完整首 token 结果仍在运行中。
+
+### 2026-09-19：修正 MQR4_INLINE REDUCE 的终止标志
+
+远端 DDR SoC 首 token 验证使用重新导出的 32K Q25FUL2 包时，首个压缩 REDUCE 命令返回
+`engine=2, opcode=0x47, status=BAD_DESC`。诊断确认 descriptor 的版本、L1 地址、profile
+大小和数值配置均有效，失败来自 MQR4 控制器的 `RED_CHECK`：全局 reduction 要求 descriptor
+同时标记 `first` 和 `last`，而 `npu_external_desc_loader` 原先只在 tile 列数等于完整 N
+时置 `last`，对多 tile Linear（例如 N=896）错误生成了 `first=1,last=0`。
+
+现在 field 55 的 REDUCE 内联描述符固定生成 `phase_flags=2'b11`；FINAL 仍按照 tile 是否覆盖
+完整 N 维度生成 `last`，保持后续 FINAL/CONTINUE 的分片语义。调度器外部描述符集成回归通过，
+包括 field 55 REDUCE、FINAL 和 field 56 Dynamic-A8 的无额外 descriptor MIF 读取检查。远端
+SoC 使用 `/usr/bin/riscv64-unknown-elf-gcc` + Picolibc、Verilator `-O3 -flto` 重新构建完成，
+当前 32K DDR 语义测试已进入首轮输入 token 的长计算阶段；日志：
+`.work/logs/qwen25_soc_32k_semantic_remote_20260919.log`（远端工程同路径）。

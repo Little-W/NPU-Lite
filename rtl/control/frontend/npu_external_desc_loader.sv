@@ -62,6 +62,7 @@ module npu_external_desc_loader (
   logic command_is_external;
   logic command_is_continue;
   logic command_is_inline;
+  logic command_is_dynamic_inline;
   logic command_needs_materialize;
   logic command_address_valid;
   logic continuation_valid;
@@ -69,6 +70,10 @@ module npu_external_desc_loader (
   logic [1:0] inline_phase;
   logic [31:0] inline_columns;
   logic inline_valid;
+  logic [2047:0] dynamic_a8_inline_descriptor;
+  logic dynamic_a8_inline_valid;
+  logic [12:0] dynamic_a8_inline_length;
+  logic [1:0] dynamic_a8_inline_dtype;
   logic [7:0] continuation_version;
   logic [31:0] continuation_phase;
   logic [31:0] continuation_n;
@@ -99,8 +104,11 @@ module npu_external_desc_loader (
     cmd_i[127:122] == NPU_CMD_FIELD_MQR4_CONTINUE;
   assign command_is_inline =
     cmd_i[127:122] == NPU_CMD_FIELD_MQR4_INLINE;
+  assign command_is_dynamic_inline =
+    cmd_i[127:122] == NPU_CMD_FIELD_DYNAMIC_A8_INLINE;
   assign command_needs_materialize =
-    command_is_external || command_is_continue || command_is_inline;
+    command_is_external || command_is_continue || command_is_inline ||
+    command_is_dynamic_inline;
   assign command_address_valid = cmd_i[79:64] == 16'd0 &&
                                  cmd_i[63:40] == 24'd0 &&
                                  cmd_i[5:0] == 6'd0;
@@ -210,11 +218,18 @@ module npu_external_desc_loader (
     inline_descriptor[16'h50 * 8 +: 32] = 32'd0;
     inline_descriptor[16'h54 * 8 +: 32] = inline_columns;
     inline_descriptor[16'h58 * 8 +: 32] = {30'd0, inline_phase};
-    inline_descriptor[16'h5c * 8 +: 32] = {
-      30'd0,
-      inline_columns == mqr4_template_descriptor_q[16'h44 * 8 +: 32],
-      1'b1
-    };
+    /* REDUCE consumes the complete ACCUM tile set in one command.  It is
+     * therefore both the first and final phase of its reduction stream even
+     * when one command still carries only the first tile's local columns.
+     * FINAL, in contrast, remains a normal tiled stream and marks last only
+     * when its tile covers the complete N dimension. */
+    inline_descriptor[16'h5c * 8 +: 32] = inline_phase == 2'd2
+      ? 32'd3
+      : {
+          30'd0,
+          inline_columns == mqr4_template_descriptor_q[16'h44 * 8 +: 32],
+          1'b1
+        };
     inline_descriptor[16'h70 * 8 +: 64] =
       {32'd0, 32'd64 +
         (mqr4_template_descriptor_q[16'h48 * 8 +: 32] >> 7) *
@@ -246,6 +261,57 @@ module npu_external_desc_loader (
       continuation_output_addr +
         inline_descriptor[16'h78 * 8 +: 32] <= 32'h0010_0000 &&
       inline_shift_addr + inline_columns <= 32'h0010_0000;
+
+    /* DYNAMIC_A8_INLINE uses the same 80-bit payload convention as the
+     * cached MQR4 tile form:
+     *   [19:0] source, [39:20] M4TS state, [59:40] packed A8 destination,
+     *   [72:60] element count, [74:73] source dtype (INT8 or INT32),
+     *   [79:75] reserved.  The scale is deliberately absent; Complex
+     * computes it from this row and publishes M_A/N_A in M4TS. */
+    dynamic_a8_inline_descriptor = 2048'd0;
+    dynamic_a8_inline_length = cmd_i[72:60];
+    dynamic_a8_inline_dtype = cmd_i[74:73];
+    dynamic_a8_inline_descriptor[7:0] = 8'd1;
+    dynamic_a8_inline_descriptor[15:8] = 8'd4;
+    dynamic_a8_inline_descriptor[23:16] = 8'd0;
+    dynamic_a8_inline_descriptor[31:24] = 8'd1;
+    dynamic_a8_inline_descriptor[16'h08 * 8 +: 64] =
+      {44'd0, cmd_i[19:0]};
+    dynamic_a8_inline_descriptor[16'h10 * 8 +: 64] =
+      {44'd0, cmd_i[39:20]};
+    dynamic_a8_inline_descriptor[16'h20 * 8 +: 64] =
+      {44'd0, cmd_i[59:40]};
+    dynamic_a8_inline_descriptor[16'h38 * 8 +: 32] =
+      32'h0001_1044 | {30'd0, dynamic_a8_inline_dtype};
+    dynamic_a8_inline_descriptor[16'h3c * 8 +: 32] =
+      {22'd0, cmd_i[121:112]};
+    dynamic_a8_inline_descriptor[16'h40 * 8 +: 32] = 32'd1;
+    dynamic_a8_inline_descriptor[16'h44 * 8 +: 32] =
+      {19'd0, dynamic_a8_inline_length};
+    dynamic_a8_inline_descriptor[16'h48 * 8 +: 32] =
+      {19'd0, dynamic_a8_inline_length};
+    dynamic_a8_inline_descriptor[16'h4c * 8 +: 32] = 32'd24;
+    dynamic_a8_inline_descriptor[16'h50 * 8 +: 32] =
+      (dynamic_a8_inline_dtype == 2'd1)
+        ? ((({19'd0, dynamic_a8_inline_length} + 32'd7) >> 3) << 3)
+        : ((({19'd0, dynamic_a8_inline_length} + 32'd1) >> 1) << 3);
+    dynamic_a8_inline_descriptor[16'h54 * 8 +: 32] = 32'd64;
+    dynamic_a8_inline_descriptor[16'h5c * 8 +: 32] =
+      ((({19'd0, dynamic_a8_inline_length} + 32'd7) >> 3) << 3);
+    dynamic_a8_inline_valid = command_is_dynamic_inline &&
+      cmd_i[79:75] == 5'd0 &&
+      dynamic_a8_inline_length != 0 &&
+      dynamic_a8_inline_length <= 13'd4864 &&
+      (dynamic_a8_inline_dtype == 2'd1 ||
+       dynamic_a8_inline_dtype == 2'd2) &&
+      cmd_i[39:20] != 0 && cmd_i[25:20] == 0 &&
+      cmd_i[19:0] != 0 && cmd_i[59:40] != 0 &&
+      {12'd0, cmd_i[19:0]} +
+        dynamic_a8_inline_descriptor[16'h50 * 8 +: 32] <=
+        32'h0010_0000 &&
+      {12'd0, cmd_i[39:20]} + 32'd64 <= 32'h0010_0000 &&
+      {12'd0, cmd_i[59:40]} +
+        {19'd0, dynamic_a8_inline_length} <= 32'h0010_0000;
   end
 
   /* Stream the complete 256-byte descriptor unless a 4 KiB boundary splits it. */
@@ -333,7 +399,12 @@ module npu_external_desc_loader (
       end else begin
         unique case (state_q)
           LOAD_IDLE: begin
-            if (cmd_valid_i && command_is_inline) begin
+            if (cmd_valid_i && command_is_dynamic_inline) begin
+              command_q <= cmd_i;
+              descriptor_q <= dynamic_a8_inline_descriptor;
+              failed_q <= !dynamic_a8_inline_valid;
+              state_q <= LOAD_OUTPUT;
+            end else if (cmd_valid_i && command_is_inline) begin
               command_q <= cmd_i;
               descriptor_q <= inline_descriptor;
               failed_q <= !inline_valid;
