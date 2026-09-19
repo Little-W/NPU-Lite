@@ -5630,3 +5630,17 @@ LM-head correction 包内容一致，因此不能预先假定量化结果已经�
 协议检查；在日志出现 `SOC_QWEN25_CHAT_TOKEN token=108386`（“你好”）并完成
 `SOC_QWEN25_CHAT_TURN_END` 前，SoC Chat 仍保持未通过状态。CModel 的通过记录不替代该 SoC
 端到端检查。
+
+### 2026-09-20：本机 CModel/SoC 复核结果更新
+
+CModel 复核保持通过：`.work/logs/qwen25_cmodel_static_prompt_local_correctness_20260920.log`
+给出 `108386`（“你好”）和 `37945`（“！”），交互日志
+`.work/logs/qwen25_cmodel_chat_v26_nihao_local_20260920_long.log` 输出 `Qwen> 你好`。
+
+为获得可在本机有限时间内完成的 SoC 数值证据，已启动历史完整单位置 v26 包
+`.work/qwen2_5_0_5b_int4/qwen25_static_numeric_v26_l1fix.bin` 的本机 DDR 时序复核，期望
+token 为 `21467`，日志为 `.work/logs/qwen25_soc_v26_numeric_local_recheck_20260920.log`。
+进程启动和输入初始化正常，出现 `SOC_QWEN25_FULL_TOKEN token_id=21467 expected=21467`
+及 `SOC_QWEN25_FULL_PASS` 前不判定通过。该单位置数值回归只验证 SoC 执行链路，不能替代
+可交互、多位置 ChatML；当前 31-position Q25FUL1/Q25FUL2 图仍因命令量和 Complex 长指令
+过大无法在短时间内完成首 token，不能把超时或旧的 `token=0/2480` 当作正确输出。
