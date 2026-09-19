@@ -5614,3 +5614,19 @@ SoC 使用本机 Verilator 12 线程、DDR 时序模型和计数修复后的镜�
 约每 10M 周期耗时 280 秒，完整 ChatML 前缀预计超过 40 小时。该长跑仍保留在本机后台，
 但其耗时说明后续必须改为可复用/流式 position 图或提供短图 RTL 冒烟入口，不能用它作为
 当前性能达标证据。
+
+### 2026-09-20：本机重新导出 32K Q25FUL2 并启动 SoC Chat 回归
+
+为避免继续使用 9 月 16 日的旧包，本机在 `tf_2_18` 环境按当前
+`qwen25_awq_w4a8_composition_v8_perchannel_head` 重新导出可复用 32K 包。新包为
+`.work/qwen2_5_0_5b_int4/qwen25_static_full_q25ful2_32k_local_20260920/qwen25_static_full_q25ful2.bin`，
+`kv_capacity_tokens=32768`、`position_program_count=1`、`command_count=2637671`，SHA-256 为
+`2322215d6915e1bfad675865ff0fdab482830fd8c81af29c88be463dd43cabdd`。它与此前 v26
+LM-head correction 包内容一致，因此不能预先假定量化结果已经修复。
+
+本机已使用 Verilator 12 线程、DDR timing 模型和同一输入“你好”启动首 token 回归：
+`.work/logs/qwen25_soc_q25ful2_reexport_local_20260920.log`，标准输出为
+`.work/logs/qwen25_soc_q25ful2_reexport_local_20260920.stdout`。启动阶段已通过包头和 UART
+协议检查；在日志出现 `SOC_QWEN25_CHAT_TOKEN token=108386`（“你好”）并完成
+`SOC_QWEN25_CHAT_TURN_END` 前，SoC Chat 仍保持未通过状态。CModel 的通过记录不替代该 SoC
+端到端检查。
