@@ -114,6 +114,7 @@ module npu_program_sequencer #(
   logic [BUFFER_COUNT_W-1:0] buffer_count_q;
   logic [PREFETCH_BEAT_W-1:0] fetch_beats_remaining_q;
   logic [PREFETCH_BEAT_W-1:0] fetch_beat_index_q;
+  logic [31:0] fetch_base_index_q;
   logic [63:0] command_low_q;
   logic [63:0] command_high_q;
   logic barrier_command_q;
@@ -426,6 +427,7 @@ module npu_program_sequencer #(
       buffer_count_q <= '0;
       fetch_beats_remaining_q <= '0;
       fetch_beat_index_q <= '0;
+      fetch_base_index_q <= '0;
       command_low_q <= 64'd0;
       command_high_q <= 64'd0;
       barrier_command_q <= 1'b0;
@@ -463,6 +465,7 @@ module npu_program_sequencer #(
         buffer_count_q <= '0;
         fetch_beats_remaining_q <= '0;
         fetch_beat_index_q <= '0;
+        fetch_base_index_q <= '0;
         halted_q <= 1'b0;
         ack_pending_q <= 1'b0;
         barrier_command_q <= 1'b0;
@@ -559,6 +562,11 @@ module npu_program_sequencer #(
               fetch_beats_remaining_q <=
                 PREFETCH_BEAT_W'(next_fetch_command_count << 1);
               fetch_beat_index_q <= '0;
+              /* Capture the physical command index represented by this
+               * burst.  fetched_count_q may include responses from a burst
+               * that was aborted by a guard, while the MIF cursor remains
+               * authoritative for the address actually being fetched. */
+              fetch_base_index_q <= (cursor_q - program_base_q) >> 4;
               cursor_q <= cursor_q + 48'(next_fetch_command_count << 4);
               fetch_state_q <= FETCH_BURST;
             end
@@ -594,7 +602,8 @@ module npu_program_sequencer #(
                    * Counter differences are not sufficient when a fetch and
                    * a scheduler response share a cycle; the tag remains the
                    * authoritative absolute command index for guard jumps. */
-                  command_index_q[buffer_write_ptr_q] <= fetched_count_q;
+                  command_index_q[buffer_write_ptr_q] <=
+                    fetch_base_index_q + 32'(fetch_beat_index_q >> 1);
                   fetched_count_q <= fetched_count_q + 1'b1;
                   if (buffer_write_ptr_q == BUFFER_PTR_W'(BUFFER_COMMANDS - 1))
                     buffer_write_ptr_q <= '0;

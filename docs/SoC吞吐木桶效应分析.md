@@ -581,3 +581,8 @@ guard 追踪进一步定位出固定的 8 条命令偏移：预取 FIFO 队首�
 后续追踪发现计数器差分在 fetch/consume 同周期仍可能与环首数据短暂错位，因此最终实现再给
 每个 128-bit FIFO 槽附带一个绝对命令索引 tag；guard 直接使用槽 tag，而不是从全局计数器
 反推。这避免了预取窗口和未完成任务改变跳转目标，代价仅为 16 个 32-bit 控制元数据槽。
+
+若一笔被 guard 中止的 burst 仍有返回 beat，`fetched_count` 也可能短时领先于实际 MIF
+cursor；tag 的写入因此改为使用每笔 burst 在发起时捕获的 `cursor - program_base`，再加上
+beat 在 burst 内的命令偏移。这样即使旧 burst 响应与新 burst 交错，guard 仍绑定到实际取回
+的 DDR 命令地址。
