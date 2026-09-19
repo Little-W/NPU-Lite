@@ -5559,8 +5559,9 @@ CPU/APB，阻止剩余 NPU/DDR 请求推进。
 本次 launch 的 submitted/completed 计数都达到 `command_count` 且相等时才返回；旧的无计数 API
 保留给其他裸机程序。`qwen25_static_full_chat.c` 已切换到该接口，避免读取未排空的 argmax。
 修改后的裸机镜像和 Verilator 12-thread 本机功能镜像均已编译通过。完整 54,366-command
-首轮仍在本机后台运行，日志为
-`.work/logs/qwen25_soc_prompt_q25ful1_wait_count_telemetry_local_20260920.log`；在出现
+首轮仍在本机后台运行，当前计数修复版日志为
+`.work/logs/qwen25_soc_prompt_q25ful1_countfix_local_20260920.log`（旧进程日志
+`.work/logs/qwen25_soc_prompt_q25ful1_wait_count_telemetry_local_20260920.log` 仅作历史记录）；在出现
 `SOC_QWEN25_CHAT_TOKEN` 且 token 为 `108386` 之前，不将 SoC Chat 宣称为正确性通过。
 
 同日另以本机交互前端直接启动 Q25 v26 CModel 包
