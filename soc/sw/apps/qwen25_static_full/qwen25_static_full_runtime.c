@@ -304,7 +304,18 @@ uint32_t qwen25_full_session_init(qwen25_full_session_t *session,
             zero_bytes(session, sizeof(*session));
             return QWEN25_FULL_EPACKAGE;
         }
-        if (!validate_reusable_command_image(session, &descriptor)) {
+        /* New compiler-produced images carry the prevalidated metadata
+         * counts in the descriptor's former reserved fields.  Walking
+         * millions of cmd128 records through uncached DDR at boot would
+         * dominate startup (and is redundant with host/package checks), so
+         * only legacy descriptors use the full fallback scan. */
+        if (descriptor.reserved0 == 0u || descriptor.reserved1 == 0u) {
+            if (!validate_reusable_command_image(session, &descriptor)) {
+                zero_bytes(session, sizeof(*session));
+                return QWEN25_FULL_EPACKAGE;
+            }
+        } else if (descriptor.reserved0 > descriptor.command_count ||
+                   descriptor.reserved1 > descriptor.command_count) {
             zero_bytes(session, sizeof(*session));
             return QWEN25_FULL_EPACKAGE;
         }

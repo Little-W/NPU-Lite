@@ -41,6 +41,23 @@ class Qwen25ReusableContextTests(unittest.TestCase):
         self.assertEqual(descriptor.chunk_tokens, 128)
         self.assertEqual(descriptor.chunk_count, 256)
 
+    def test_descriptor_carries_prevalidated_contract_counts(self) -> None:
+        descriptor = abi.for_reusable_capacity(
+            32768, command_offset=512, command_count=100,
+            max_cycles=10_000_000, context_patch_count=12,
+            online_softmax_pv_count=12,
+        )
+        self.assertEqual(abi.unpack(descriptor.pack()), descriptor)
+        self.assertEqual(descriptor.context_patch_count, 12)
+        self.assertEqual(descriptor.online_softmax_pv_count, 12)
+
+    def test_descriptor_rejects_partial_contract_counts(self) -> None:
+        with self.assertRaisesRegex(abi.ReusableContextAbiError, "both be zero"):
+            abi.for_reusable_capacity(
+                128, command_offset=512, command_count=4,
+                context_patch_count=1,
+            )
+
     def test_descriptor_rejects_wrong_ring_fields(self) -> None:
         descriptor = abi.for_context(0, 128, command_offset=512, command_count=1)
         raw = bytearray(descriptor.pack())
@@ -96,10 +113,21 @@ class Qwen25ReusableContextTests(unittest.TestCase):
             descriptor_offset = header[18]
             descriptor = abi.unpack(raw[descriptor_offset:descriptor_offset + 256])
             self.assertEqual(descriptor.command_count, 2)
+            self.assertEqual(descriptor.context_patch_count, 1)
+            self.assertEqual(descriptor.online_softmax_pv_count, 1)
             self.assertEqual(descriptor.max_cycles, 99)
             self.assertEqual(descriptor.chunk_count, 1)
             self.assertEqual(result["command_contract"]["context_patch_count"], 1)
             self.assertEqual(result["command_contract"]["online_softmax_pv_count"], 1)
+            # Q25FUL2 selector 5 is rooted at constants; the KV ring must be
+            # aligned in that relative address space, even when the package
+            # section itself is not 16 MiB aligned.
+            constants_offset = header[22]
+            initial_kv_offset = header[24]
+            self.assertEqual(
+                (initial_kv_offset - constants_offset) % package.GADDR_WINDOW_BYTES,
+                0,
+            )
             self.assertEqual(len(raw), result["package_bytes"])
 
     def test_builder_rejects_non_reusable_command_image(self) -> None:

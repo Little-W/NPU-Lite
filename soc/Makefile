@@ -511,7 +511,8 @@ sim-qwen25-interactive-build: qwen25-interactive-software
 
 sim-qwen25-interactive: sim-qwen25-interactive-build
 	@test -f "$(NPU_SOC_QWEN25_INTERACTIVE_PACKAGE)" || \
-		{ echo "missing Q25FUL1 package: $(NPU_SOC_QWEN25_INTERACTIVE_PACKAGE)" >&2; exit 1; }
+		{ echo "missing Q25FUL1/Q25FUL2 package: $(NPU_SOC_QWEN25_INTERACTIVE_PACKAGE)" >&2; \
+		  echo "use a multi-position Q25FUL1 image or qwen25-static-reusable-package for Q25FUL2" >&2; exit 1; }
 	cd $(PROJECT_ROOT) && \
 		NPU_SOC_QWEN25_INTERACTIVE_PACKAGE="$(NPU_SOC_QWEN25_INTERACTIVE_PACKAGE)" \
 		NPU_SOC_MAX_CYCLES=$(QWEN25_FULL_MAX_CYCLES) \

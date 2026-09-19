@@ -37,6 +37,7 @@ from compiler.tvm_backend.mqr4_bias_epilogue import (
     pack_mqr4_bias_epilogue_constants,
 )
 from compiler.tvm_backend import qwen25_static_vertical_slice as vertical
+from compiler.tvm_backend import qwen25_static_full_package as full_package
 from compiler.tvm_backend import qwen25_w4a8_calibration as calibration_api
 from compiler.tvm_backend import qwen25_mqr4_mixed_image as mixed_image
 from compiler.tvm_backend import qwen25_mqr4_soc_relocation as mqr4_relocation
@@ -92,15 +93,18 @@ MQR4_RESIDENT_PROFILE_LIMIT = 0xA0000
 # Decoder projections with K=896 consume one 7-KiB W4 panel per output tile.
 # Two adjacent panels fit below both of the legacy ping-pong addresses.  The
 # compiler therefore transfers two contiguous DDR panels with one COPY_1D,
-# then presents their individual subranges to Matrix.  Two 14-KiB batches
-# keep one batch in DMA while Matrix consumes the other without occupying the
-# eight-entry RTL task table with independent panel DMA tasks.  The smaller
-# batch keeps the first Matrix tile close to the dynamic-A8 boundary.
+# then presents their individual subranges to Matrix.  Four 14-KiB batches
+# keep several future transfers in flight while Matrix consumes earlier
+# batches without occupying the eight-entry RTL task table with independent
+# panel DMA tasks.  The smaller batch keeps the first Matrix tile close to the
+# dynamic-A8 boundary.
 MQR4_WEIGHT_PANEL_BYTES = 7 * 1024
 MQR4_WEIGHT_BATCH_PANELS = 2
 MQR4_WEIGHT_BATCH_L1_RING = (
     mqr4_v2_graph.L1_LAYOUT["weight"],
     mqr4_v2_graph.L1_LAYOUT["weight_alt"],
+    0x43000,
+    0x47000,
 )
 
 # Down projection has a 38-KiB weight panel (4864/128 groups * 1024 bytes).
@@ -406,15 +410,34 @@ def _relocate_shared_tensors(
 def _map_layer_arefs(
     tensors: Mapping[str, dict[str, Any]], *, kv_ring_offset: int,
     shared_repack: bool = False,
+    kv_windows: dict[str, int] | None = None,
+    reusable_context: bool = False,
 ) -> dict[str, int]:
     weight_windows: dict[str, int] = {}
     for name, tensor in tensors.items():
         if tensor.get("space") != "ddr":
             continue
-        if name.endswith("full_kv_ring_ddr"):
-            tensor["base_select"] = "output"
-            tensor["addr"] = kv_ring_offset
-        elif "_full_" in name and tensor.get("base_select") == "work":
+        if "full_kv_ring_ddr" in name and tensor.get("kv_layer_offset") is not None:
+            if tensor.get("kv_layer_offset") is not None:
+                # Q25FUL2 uses selector ``kv`` as one windowed address space
+                # for both immutable parameter records and the runtime KV
+                # ring.  The ring is a separate shared artifact in the
+                # package, so its logical offset starts after the constants
+                # and tokenizer sections rather than at selector offset 0.
+                logical = int(kv_ring_offset) + int(tensor["kv_layer_offset"])
+                tensor["base_select"] = "kv"
+                tensor["addr"] = logical % GADDR_WINDOW_BYTES
+                tensor["kv_window"] = logical // GADDR_WINDOW_BYTES
+                if kv_windows is not None:
+                    kv_windows[name] = logical // GADDR_WINDOW_BYTES
+            else:
+                tensor["base_select"] = "output"
+                tensor["addr"] = kv_ring_offset
+        elif (
+            "_full_" in name
+            and tensor.get("base_select") == "work"
+            and not reusable_context
+        ):
             tensor["base_select"] = "kv"
         elif tensor.get("base_select") == "weight":
             if shared_repack:
@@ -549,6 +572,7 @@ def _build_static_parameter_image(
     logical_base: int,
     position: int,
     kv_capacity: int = DEFAULT_KV_CAPACITY,
+    reusable_context: bool = False,
 ) -> tuple[bytes, list[dict[str, Any]], dict[str, int]]:
     """Create every layer's compile-time Complex parameter records."""
 
@@ -640,7 +664,7 @@ def _build_static_parameter_image(
             score_scale = static_attention["qk_score"]
             probability_scale = static_attention["softmax_probability"]
             context_scale = static_attention["pv_context"]
-            for record in (
+            attention_records = (
                 integer_requant.prepare_qrequant_parameters(
                     q_scale * k_scale / math.sqrt(vertical.QWEN25_HEAD_DIM),
                     score_scale, 0, "int16",
@@ -648,10 +672,14 @@ def _build_static_parameter_image(
                 integer_requant.prepare_qsoftmax_parameters(
                     score_scale, 0, probability_scale, 0, "int16",
                 ),
+                integer_requant.prepare_qfp32_requant_parameters(
+                    context_scale, 0, "int8",
+                ) if reusable_context else
                 integer_requant.prepare_qrequant_parameters(
                     probability_scale * v_raw, context_scale, 0, "int8",
                 ),
-            ):
+            )
+            for record in attention_records:
                 payload.extend(record.pack())
             o_output_scale = _calibration_scale(
                 calibration, f"{root}.self_attn.o_proj.output"
@@ -793,7 +821,14 @@ def _build_static_parameter_image(
                 input_dtype="int16",
             ).pack()
         )
-    return bytes(payload), layouts, {"constants": final_start}
+        rope_table_offset = logical_base + len(payload)
+        if reusable_context:
+            for rope_position in range(kv_capacity):
+                payload.extend(vertical._rope_coefficient_record(rope_position, theta))
+    final_layout = {"constants": final_start}
+    if reusable_context:
+        final_layout["rope_table"] = rope_table_offset
+    return bytes(payload), layouts, final_layout
 
 
 def _write_repacked_image(
@@ -3434,6 +3469,8 @@ def build_structural_document(
     kv_capacity: int = DEFAULT_KV_CAPACITY,
     mqr4_layer0_link: Mapping[str, Any] | None = None,
     mqr4_decoder_link: Mapping[str, Any] | None = None,
+    reusable_context: bool = False,
+    reusable_rope_table_offset: int = 0,
 ) -> dict[str, Any]:
     """Build the complete topology while keeping unvalidated scales fail-closed."""
 
@@ -3543,6 +3580,20 @@ def build_structural_document(
             kv_layer=layer,
             wide_residual=True,
             serialize_extra_projections=False,
+            reusable_context=reusable_context,
+            reusable_rope_table_offset=reusable_rope_table_offset,
+            reusable_attention_scales={
+                "qk_score": attention_scales[layer]["qk_score"],
+                # Synthetic structural fixtures predating the attention
+                # calibration field omit ``output_scale``.  Keep those
+                # fixtures deterministic while real compositions continue to
+                # carry the calibrated V projection scale.
+                "value_raw": float(
+                    composition["linears"][layer * 7 + 2].get(
+                        "output_scale", 1.0
+                    )
+                ),
+            },
         )
         if static_layouts is not None:
             _bind_qk_requant(
@@ -3577,6 +3628,8 @@ def build_structural_document(
             _map_layer_arefs(
                 layer_tensors, kv_ring_offset=kv_ring_offset,
                 shared_repack=window_repack is not None,
+                kv_windows=kv_windows,
+                reusable_context=reusable_context,
             )
         )
         collisions = set(tensors) & set(layer_tensors)
@@ -3654,8 +3707,13 @@ def build_structural_document(
             },
         }
     )
-    tensors["full_final_norm_gamma_ddr"]["base_select"] = "kv"
-    tensors["full_final_norm_parameter_bytes_ddr"]["base_select"] = "kv"
+    # Q25FUL1 historically aliases all parameter records through selector 5
+    # (the field called ``tokenizer`` in the package header).  A reusable
+    # Q25FUL2 image has a real constants section and reserves selector 5 for
+    # the windowed KV ring, so keep these final-Norm records on selector 3.
+    if not reusable_context:
+        tensors["full_final_norm_gamma_ddr"]["base_select"] = "kv"
+        tensors["full_final_norm_parameter_bytes_ddr"]["base_select"] = "kv"
     _append_ordered(
         operations,
         "full.final_norm.parameters",
@@ -3759,6 +3817,8 @@ def build_structural_document(
             _map_layer_arefs(
                 segment_tensors, kv_ring_offset=kv_ring_offset,
                 shared_repack=window_repack is not None,
+                kv_windows=kv_windows,
+                reusable_context=reusable_context,
             )
         )
         for operation in segment_operations:
@@ -4099,13 +4159,29 @@ def produce(
     output_dir: Path,
     *,
     kv_capacity: int = DEFAULT_KV_CAPACITY,
+    reusable_context: bool = False,
+    tokenizer_path: Path | None = None,
 ) -> dict[str, Any]:
     if not 1 <= kv_capacity <= vertical.QWEN25_HARDWARE_CONTEXT_MAX_TOKENS:
         raise Qwen25StaticFullTokenError(
             "KV capacity must be in 1..262144 tokens"
         )
+    if reusable_context and kv_capacity & (kv_capacity - 1):
+        raise Qwen25StaticFullTokenError(
+            "reusable context capacity must be a power of two"
+        )
     composition, loaded = load_composition_documents(composition_dir)
     calibration = _read_json(calibration_path)
+    # The reusable package layout needs the exact embedding artifact size
+    # before the first structural compile (the command image length determines
+    # all following shared-section offsets).  Quantize it once here and reuse
+    # the bytes when writing the payload instead of referring to an
+    # uninitialised local during the layout pass.
+    with safe_open(checkpoint / "model.safetensors", framework="np") as handle:
+        embedding = vertical._quantize_embedding_table(
+            handle.get_tensor("model.embed_tokens.weight"),
+            _calibration_scale(calibration, "model.embed_tokens.output"),
+        )
     static_parameters, static_layouts, final_layout = _build_static_parameter_image(
         checkpoint,
         calibration,
@@ -4113,11 +4189,12 @@ def produce(
         logical_base=0,
         position=0,
         kv_capacity=kv_capacity,
+        reusable_context=reusable_context,
     )
     preliminary_repack, _source_weights, _source_parameters = mixed_image.plan(
         composition_dir
     )
-    embedding_bytes = 151936 * vertical.QWEN25_HIDDEN
+    embedding_bytes = len(embedding)
     mqr4_link = _layer0_mqr4_static_link(
         checkpoint,
         composition_dir,
@@ -4138,7 +4215,24 @@ def produce(
         )
     lm_parameter_end = int(repack_plan["shared_parameter_image"]["end_offset"])
     kv_file_offset = (lm_parameter_end + 63) & ~63
+    # In a reusable Q25FUL2 image selector ``kv`` is rooted at the immutable
+    # constants artifact.  The package places tokenizer bytes between
+    # constants and the zero-filled initial KV artifact, then aligns the ring
+    # to a 16 MiB window.  The exact package constants offset depends on the
+    # command image size, so the graph is assembled once to determine that
+    # layout and assembled again with the final ring offset below.
     kv_ring_offset = 0
+    tokenizer_bytes_for_layout = len(b"QWEN25_HOST_TOKENIZER\0")
+    if reusable_context and tokenizer_path is not None:
+        tokenizer_candidate = (
+            tokenizer_path / "tokenizer.json"
+            if tokenizer_path.is_dir() else tokenizer_path
+        )
+        if not tokenizer_candidate.is_file():
+            raise Qwen25StaticFullTokenError(
+                f"cannot read reusable tokenizer artifact: {tokenizer_candidate}"
+            )
+        tokenizer_bytes_for_layout = tokenizer_candidate.stat().st_size
     if kv_capacity * KV_TOKEN_BYTES > GADDR_WINDOW_BYTES * 256:
         raise Qwen25StaticFullTokenError(
             "KV ring exceeds the 256-window KV address space"
@@ -4153,36 +4247,82 @@ def produce(
         kv_ring_offset=kv_ring_offset,
         kv_capacity=kv_capacity,
         mqr4_decoder_link=mqr4_link,
+        reusable_context=reusable_context,
+        reusable_rope_table_offset=int(final_layout.get("rope_table", 0)),
     )
     compiled, command_image = npu_assembler.compile_document(document)
-    try:
-        relocation_check = mqr4_relocation.relocate_external_descriptors(
-            command_image,
-            document,
-            source_parameter_base=int(mqr4_link["parameter_physical_base"]),
-            source_parameter_bytes=kv_file_offset,
-            target_parameter_base=int(mqr4_link["parameter_physical_base"]),
-            target_parameter_bytes=kv_file_offset,
-            axi_guard_base=0,
-            axi_guard_bytes=(
-                int(mqr4_link["parameter_physical_base"]) + kv_file_offset
-            ),
+    if reusable_context:
+        # Mirror build_reusable_context_package's layout using the first
+        # command image length.  Ring alignment is absolute, hence subtract
+        # the constants section start before passing the relative offset to
+        # _map_layer_arefs.
+        descriptor_offset = full_package.HEADER_BYTES
+        command_offset = (
+            descriptor_offset + full_package.REUSABLE_DESCRIPTOR_BYTES + 63
+        ) & -64
+        shared_offset = (command_offset + len(command_image) + 63) & -64
+        embedding_offset = shared_offset
+        weights_offset = (embedding_offset + len(embedding) + 63) & -64
+        constants_offset = (
+            weights_offset + int(mqr4_link["final_weight_bytes"]) + 63
+        ) & -64
+        tokenizer_offset = (constants_offset + kv_file_offset + 63) & -64
+        # Q25FUL2 selector 5 is rooted at ``constants``.  Its AREF windows
+        # therefore start at constants_offset, not at physical address zero;
+        # align the KV ring in that relative coordinate system.
+        constants_relative_end = tokenizer_offset + tokenizer_bytes_for_layout - constants_offset
+        initial_kv_offset = constants_offset + (
+            (constants_relative_end + full_package.GADDR_WINDOW_BYTES - 1)
+            & -full_package.GADDR_WINDOW_BYTES
         )
-    except mqr4_relocation.Qwen25Mqr4SocRelocationError as error:
-        raise Qwen25StaticFullTokenError(
-            f"MQR4 final descriptor relocation contract is invalid: {error}"
-        ) from error
-    if relocation_check.commands != command_image:
-        raise Qwen25StaticFullTokenError(
-            "identity descriptor relocation changed the command image"
+        kv_ring_offset = initial_kv_offset - constants_offset
+        if kv_ring_offset <= kv_file_offset:
+            raise Qwen25StaticFullTokenError(
+                "reusable KV ring must follow the immutable constants and tokenizer"
+            )
+        document = build_structural_document(
+            composition,
+            loaded,
+            calibration,
+            window_repack=repack_plan,
+            static_layouts=static_layouts,
+            final_layout=final_layout,
+            kv_ring_offset=kv_ring_offset,
+            kv_capacity=kv_capacity,
+            mqr4_decoder_link=mqr4_link,
+            reusable_context=reusable_context,
+            reusable_rope_table_offset=int(final_layout.get("rope_table", 0)),
         )
+        compiled, command_image = npu_assembler.compile_document(document)
+    if not reusable_context:
+        try:
+            relocation_check = mqr4_relocation.relocate_external_descriptors(
+                command_image,
+                document,
+                source_parameter_base=int(mqr4_link["parameter_physical_base"]),
+                source_parameter_bytes=kv_file_offset,
+                target_parameter_base=int(mqr4_link["parameter_physical_base"]),
+                target_parameter_bytes=kv_file_offset,
+                axi_guard_base=0,
+                axi_guard_bytes=(
+                    int(mqr4_link["parameter_physical_base"]) + kv_file_offset
+                ),
+            )
+        except mqr4_relocation.Qwen25Mqr4SocRelocationError as error:
+            raise Qwen25StaticFullTokenError(
+                f"MQR4 final descriptor relocation contract is invalid: {error}"
+            ) from error
+        if relocation_check.commands != command_image:
+            raise Qwen25StaticFullTokenError(
+                "identity descriptor relocation changed the command image"
+            )
     document["metadata"]["main_graph_mqr4_v2"].update({
         "descriptor_source_parameter_base": int(
             mqr4_link["parameter_physical_base"]
         ),
         "descriptor_source_parameter_bytes": kv_file_offset,
         "descriptor_relocation_validated_commands": (
-            relocation_check.relocated_commands
+            relocation_check.relocated_commands if not reusable_context else 0
         ),
     })
     operation_names = [str(operation["name"]) for operation in document["operations"]]
@@ -4193,11 +4333,6 @@ def produce(
     checkpoint_image = struct.pack(
         f"<{vertical.QWEN25_LAYERS}I", *layer_checkpoint_indices
     )
-    with safe_open(checkpoint / "model.safetensors", framework="np") as handle:
-        embedding = vertical._quantize_embedding_table(
-            handle.get_tensor("model.embed_tokens.weight"),
-            _calibration_scale(calibration, "model.embed_tokens.output"),
-        )
     output_dir.mkdir(parents=True, exist_ok=True)
     payloads = {
         "document": ("full-token.structure.npuasm.json", (json.dumps(document, sort_keys=True, separators=(",", ":")) + "\n").encode()),
@@ -4248,6 +4383,109 @@ def produce(
             "bytes": path.stat().st_size,
             "sha256": _sha256_file(path),
         }
+    reusable_package_result: dict[str, Any] | None = None
+    if reusable_context:
+        # Q25FUL2 uses selector 5 as one windowed address space rooted at the
+        # constants artifact.  It contains the immutable parameter records,
+        # tokenizer gap, and the runtime KV ring.  MQR4 descriptors therefore
+        # still need a second relocation after the package layout is known;
+        # the old Q25FUL1 identity relocation deliberately remains unchanged.
+        package_base = 0x0000001000000000
+        descriptor_offset = full_package.HEADER_BYTES
+        command_offset = (descriptor_offset + full_package.REUSABLE_DESCRIPTOR_BYTES + 63) & -64
+        shared_offset = (command_offset + len(command_image) + 63) & -64
+        embedding_offset = shared_offset
+        weights_offset = (embedding_offset + len(embedding) + 63) & -64
+        constants_offset = (weights_offset + repacked_weights.stat().st_size + 63) & -64
+        # ``full-token.parameters-kv.bin`` contains the immutable parameter
+        # image followed by the runtime KV ring.  Q25FUL2 has a separate
+        # ``initial_kv`` shared section, so selector 3 must stop at
+        # ``kv_file_offset``; including the zero-filled ring here would both
+        # duplicate hundreds of MiB and make descriptor relocation accept an
+        # address range that the selector does not own.
+        constants_bytes = kv_file_offset
+        tokenizer_source: bytes
+        if tokenizer_path is not None:
+            candidate = tokenizer_path / "tokenizer.json" if tokenizer_path.is_dir() else tokenizer_path
+            try:
+                tokenizer_source = candidate.read_bytes()
+            except OSError as error:
+                raise Qwen25StaticFullTokenError(
+                    f"cannot read reusable tokenizer artifact: {candidate}"
+                ) from error
+        else:
+            # Tokenization is performed by the host UART frontend.  Keep a
+            # small authenticated marker in the package so the shared-section
+            # ABI remains complete without duplicating the model tokenizer.
+            tokenizer_source = b"QWEN25_HOST_TOKENIZER\0"
+        tokenizer_offset = (constants_offset + constants_bytes + 63) & -64
+        initial_kv_offset = (tokenizer_offset + len(tokenizer_source) + 63) & -64
+        initial_kv_bytes = kv_capacity * KV_TOKEN_BYTES
+        total_bytes = initial_kv_offset + initial_kv_bytes
+        try:
+            relocation_check = mqr4_relocation.relocate_external_descriptors(
+                command_image,
+                document,
+                source_parameter_base=int(mqr4_link["parameter_physical_base"]),
+                source_parameter_bytes=kv_file_offset,
+                target_parameter_base=package_base + constants_offset,
+                target_parameter_bytes=constants_bytes,
+                axi_guard_base=package_base,
+                axi_guard_bytes=total_bytes,
+            )
+        except mqr4_relocation.Qwen25Mqr4SocRelocationError as error:
+            raise Qwen25StaticFullTokenError(
+                f"Q25FUL2 descriptor relocation contract is invalid: {error}"
+            ) from error
+        command_image = relocation_check.commands
+        command_path = output_dir / "full-token.structure.q25ful2.cmd128.bin"
+        command_path.write_bytes(command_image)
+        artifacts["commands"] = {
+            "file": command_path.name,
+            "bytes": command_path.stat().st_size,
+            "sha256": _sha256_file(command_path),
+        }
+        constants_path = output_dir / "full-token.constants.bin"
+        with parameter_image.open("rb") as source, constants_path.open("wb") as target:
+            remaining = constants_bytes
+            while remaining:
+                block = source.read(min(8 * 1024 * 1024, remaining))
+                if not block:
+                    raise Qwen25StaticFullTokenError("parameter image ended before constants section")
+                target.write(block)
+                remaining -= len(block)
+        tokenizer_artifact = output_dir / "full-token.tokenizer.bin"
+        tokenizer_artifact.write_bytes(tokenizer_source)
+        initial_kv_path = output_dir / "full-token.initial-kv.bin"
+        with initial_kv_path.open("wb") as initial_kv:
+            initial_kv.seek(initial_kv_bytes - 1)
+            initial_kv.write(b"\0")
+        shared_artifacts = {
+            "embedding": {"file": artifacts["embedding"]["file"], "bytes": len(embedding), "sha256": _sha256_file(output_dir / artifacts["embedding"]["file"])},
+            "weights": {"file": str(repacked_weights.relative_to(output_dir)), "bytes": repacked_weights.stat().st_size, "sha256": _sha256_file(repacked_weights)},
+            "constants": {"file": constants_path.name, "bytes": constants_path.stat().st_size, "sha256": _sha256_file(constants_path)},
+            "tokenizer": {"file": tokenizer_artifact.name, "bytes": tokenizer_artifact.stat().st_size, "sha256": _sha256_file(tokenizer_artifact)},
+            "initial_kv": {"file": initial_kv_path.name, "bytes": initial_kv_bytes, "sha256": _sha256_file(initial_kv_path)},
+        }
+        reusable_package_path = output_dir / "qwen25_static_full_q25ful2.bin"
+        reusable_package_result = full_package.build_reusable_context_package(
+            command_path,
+            reusable_package_path,
+            command_count=len(compiled),
+            capacity_tokens=kv_capacity,
+            shared_artifacts=shared_artifacts,
+            # The command graph is a structural full-model image and its
+            # exact cycle count depends on the DDR/SoC implementation.  Keep
+            # a large ABI bound so the runtime still catches a deadlock or a
+            # runaway launch without rejecting a valid 32K decode token.
+            max_cycles=1_000_000_000_000,
+        )
+        artifacts["reusable_package"] = {
+            "file": reusable_package_path.name,
+            "bytes": reusable_package_path.stat().st_size,
+            "sha256": _sha256_file(reusable_package_path),
+            "format": "Q25FUL2",
+        }
     used_l1_addresses: list[int] = []
     used_l1_region_ends: list[int] = []
 
@@ -4286,6 +4524,7 @@ def produce(
     manifest = {
         "format": FORMAT,
         "whole_token_executable": False,
+        "reusable_context": reusable_context,
         "release_sampling_executable": False,
         "structural_compile_only": True,
         "activation_replay": False,
@@ -4349,6 +4588,8 @@ def produce(
         "calibration_sha256": calibration.get("calibration_sha256"),
         "artifacts": artifacts,
     }
+    if reusable_package_result is not None:
+        manifest["reusable_package"] = reusable_package_result
     (output_dir / "manifest.json").write_text(
         json.dumps(manifest, indent=2, sort_keys=True) + "\n", encoding="utf-8"
     )
@@ -4367,12 +4608,24 @@ def main(argv: Sequence[str] | None = None) -> int:
         default=DEFAULT_KV_CAPACITY,
         help="KV ring capacity in tokens (1..262144)",
     )
+    parser.add_argument(
+        "--reusable-context",
+        action="store_true",
+        help="emit a position-independent Q25FUL2 command graph",
+    )
+    parser.add_argument(
+        "--tokenizer",
+        type=Path,
+        help="optional tokenizer.json (or tokenizer directory) to embed in Q25FUL2",
+    )
     args = parser.parse_args(argv)
     print(
         json.dumps(
             produce(
                 args.checkpoint, args.composition, args.calibration, args.output,
                 kv_capacity=args.kv_capacity,
+                reusable_context=args.reusable_context,
+                tokenizer_path=args.tokenizer,
             ),
             sort_keys=True,
         )

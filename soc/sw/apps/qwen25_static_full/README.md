@@ -15,8 +15,13 @@ The runtime rejects a Q25FUL2 image unless its command range contains both a
 valid `CONTEXT_PATCH` and `ONLINE_SOFTMAX_PV` record.
 
 The fixed selector ABI is `1=embedding`, `2=weights`, `3=constants`,
-`4=initial_kv` (the mutable ring), and `5=tokenizer`.  Every selector root is
-the physical package base plus the corresponding header offset.
+`4=initial_kv`, and `5=tokenizer` for Q25FUL1.  Q25FUL2 keeps those header
+fields for compatibility, but binds selector 5 to the constants offset as a
+16 MiB-windowed address space containing immutable parameter records followed
+by the runtime KV ring.  `SET_KV_WINDOW` then addresses all 24 layer windows
+without making MQR4 state DMA use a second root.  Every selector root is the
+physical package base plus the corresponding header offset (or the Q25FUL2
+constants/KV alias described above).
 
 For one turn, call `qwen25_full_begin_turn`, then process the runnable oracle
 contract as follows:

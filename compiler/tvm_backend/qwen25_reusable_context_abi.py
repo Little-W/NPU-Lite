@@ -54,6 +54,12 @@ class ReusableContextDescriptor:
     values_l1: int
     output_l1: int
     max_cycles: int
+    # Optional producer-provided contract counts.  Keeping them in the two
+    # former reserved u32 fields lets firmware avoid walking a multi-million
+    # command image through uncached DDR during session init.  Zero preserves
+    # the legacy fallback scan for hand-authored descriptors.
+    context_patch_count: int = 0
+    online_softmax_pv_count: int = 0
     flags: int = (
         FLAG_CONTEXT_PATCHED | FLAG_KV_RING | FLAG_ONLINE_SOFTMAX_PV
     )
@@ -74,8 +80,8 @@ class ReusableContextDescriptor:
             self.chunk_tokens,
             self.chunk_count,
             self.command_count,
-            0,
-            0,
+            self.context_patch_count,
+            self.online_softmax_pv_count,
             self.command_offset,
             self.command_bytes,
             self.kv_ddr_offset,
@@ -140,6 +146,14 @@ def validate(value: ReusableContextDescriptor) -> None:
         raise ReusableContextAbiError("chunk_count must be non-zero")
     if value.command_count == 0 or value.command_bytes != value.command_count * 16:
         raise ReusableContextAbiError("command bytes must equal count * 16")
+    if (value.context_patch_count == 0) != (value.online_softmax_pv_count == 0):
+        raise ReusableContextAbiError(
+            "contract counts must both be zero or both be positive"
+        )
+    if value.context_patch_count > value.command_count:
+        raise ReusableContextAbiError("context patch count exceeds command count")
+    if value.online_softmax_pv_count > value.command_count:
+        raise ReusableContextAbiError("online operation count exceeds command count")
     if value.max_cycles == 0:
         raise ReusableContextAbiError("max_cycles must be non-zero")
     if value.kv_l1_offset + value.chunk_tokens * context.KV_TOKEN_STRIDE_BYTES > context.L1_HISTORY_BYTES:
@@ -164,6 +178,8 @@ def unpack(raw: bytes, *, validate_descriptor: bool = True) -> ReusableContextDe
         chunk_tokens=fields[10],
         chunk_count=fields[11],
         command_count=fields[12],
+        context_patch_count=fields[13],
+        online_softmax_pv_count=fields[14],
         command_offset=fields[15],
         command_bytes=fields[16],
         kv_ddr_offset=fields[17],
@@ -234,6 +250,8 @@ def for_reusable_capacity(
     scores_l1: int = 0xE0000,
     values_l1: int = 0xD0000,
     output_l1: int = 0xC0000,
+    context_patch_count: int = 0,
+    online_softmax_pv_count: int = 0,
 ) -> ReusableContextDescriptor:
     """Create the static descriptor for a position-independent command graph.
 
@@ -272,6 +290,8 @@ def for_reusable_capacity(
         values_l1=values_l1,
         output_l1=output_l1,
         max_cycles=max_cycles,
+        context_patch_count=context_patch_count,
+        online_softmax_pv_count=online_softmax_pv_count,
     )
     validate(descriptor)
     return descriptor

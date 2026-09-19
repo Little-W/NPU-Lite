@@ -434,7 +434,8 @@ int npu_soc_npu_irq_wait_program(npu_soc_platform_t *platform,
              status->completed_count == status->submitted_count) ||
             (status->submitted_count != platform->npu_program_submitted_baseline &&
              status->completed_count == status->submitted_count) ||
-            idle_equal_samples >= 256u) {
+            (idle_equal_samples >= 256u &&
+             status->submitted_count != platform->npu_program_submitted_baseline)) {
             if (status->error != 0u ||
                 (causes & (NPU_DRV_IRQ_EXCEPTION | NPU_DRV_IRQ_ERROR)) != 0u) {
                 return NPU_DRV_EDEVICE;
