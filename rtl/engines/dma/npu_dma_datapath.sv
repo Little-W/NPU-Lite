@@ -566,7 +566,7 @@ module npu_dma_datapath (
     current_src_addr_q[2:0] == 3'd0 &&
     current_dst_addr_q[2:0] == 3'd0 &&
     fast_remaining_elements >= {24'd0, fast_elements};
-  assign source_cache_hit_o = byte_mode && src_space == 1 &&
+  assign source_cache_hit_o = byte_mode &&
     source_cache_valid_q &&
     source_cache_addr_q == current_src_addr_q[48:3];
   assign fast_beat_o = fast_beat_q;
@@ -747,7 +747,7 @@ module npu_dma_datapath (
           if (burst_error_beat_i) begin
             fast_beats_remaining_q <= fast_beats_remaining_q - 1'b1;
           end else if (read_capture_i) begin
-            if (byte_mode && src_space == 1) begin
+            if (byte_mode) begin
               source_cache_q <= read_data_i;
               source_cache_addr_q <= current_src_addr_q[48:3];
               source_cache_valid_q <= 1'b1;

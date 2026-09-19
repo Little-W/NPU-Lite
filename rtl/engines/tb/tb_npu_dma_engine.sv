@@ -47,6 +47,8 @@ module tb_npu_dma_engine;
   integer mif_read_trace_count;
   logic [47:0] mif_read_trace_addr [0:MIF_TRACE_DEPTH-1];
   logic [7:0] mif_read_trace_len [0:MIF_TRACE_DEPTH-1];
+  logic l1_trace_clear;
+  integer l1_read_trace_count;
 
   npu_dma_engine dut (
     .clk_i(clk),
@@ -150,6 +152,15 @@ module tb_npu_dma_engine;
     end
   end
 
+  always_ff @(posedge clk or negedge reset_n) begin
+    if (!reset_n)
+      l1_read_trace_count <= 0;
+    else if (l1_trace_clear)
+      l1_read_trace_count <= 0;
+    else if (l1_req_valid && l1_req_ready && !l1_req_write)
+      l1_read_trace_count <= l1_read_trace_count + 1;
+  end
+
   task automatic put8(input integer offset, input logic [7:0] value);
     desc[offset * 8 +: 8] = value;
   endtask
@@ -172,6 +183,15 @@ module tb_npu_dma_engine;
       mif_trace_clear = 1'b1;
       @(negedge clk);
       mif_trace_clear = 1'b0;
+    end
+  endtask
+
+  task automatic clear_l1_read_trace;
+    begin
+      @(negedge clk);
+      l1_trace_clear = 1'b1;
+      @(negedge clk);
+      l1_trace_clear = 1'b0;
     end
   endtask
 
@@ -242,6 +262,7 @@ module tb_npu_dma_engine;
     task_valid = 1'b0;
     done_ready = 1'b1;
     mif_trace_clear = 1'b0;
+    l1_trace_clear = 1'b0;
     opcode = NPU_DMA_COPY_1D;
     command_id = 12'h201;
     desc = '0;
@@ -379,6 +400,54 @@ module tb_npu_dma_engine;
       for (int unsigned lane = 2; lane < 8; lane++) begin
         if (l1.mem['h1000 + record * 8 + lane] !== 8'haa)
           $fatal(1, "DMA SPLIT RMW clobbered byte record=%0d lane=%0d",
+                 record, lane);
+      end
+    end
+
+    /* The Q25 SPLIT graph also uses the same byte pattern wholly in L1.
+     * The cache must cover this path as well: source line reads should still
+     * be 16 rather than one read per source byte. */
+    for (int unsigned byte_index = 0; byte_index < 128; byte_index++) begin
+      l1.mem['h1000 + byte_index] = 8'((byte_index * 31 + 5) & 'hff);
+    end
+    for (int unsigned byte_index = 0; byte_index < 512; byte_index++) begin
+      l1.mem['h2000 + byte_index] = 8'haa;
+    end
+    desc = '0;
+    opcode = NPU_DMA_SPLIT;
+    put8('h00, 8'h01);
+    put8('h01, 8'h01);
+    put16('h02, 16'd256);
+    put64('h08, 64'h1000);
+    put64('h20, 64'h2000);
+    put32('h38, 32'h0000_00c3);
+    put8('h40, 8'd1);
+    put8('h41, 8'd0);
+    put8('h42, 8'd0);
+    put8('h43, 8'd0);
+    put8('h44, 8'd0);
+    put8('h45, 8'd1);
+    put32('h48, 32'd64);
+    put64('h98, 64'd128);
+    put64('ha0, 64'd512);
+    put16('ha8, 16'd64);
+    put16('haa, 16'd2);
+    put32('hac, 32'd8);
+    clear_l1_read_trace();
+    submit_and_expect(NPU_STATUS_SUCCESS);
+    if (l1_read_trace_count != 16)
+      $fatal(1, "DMA SPLIT L1 source-cache reads %0d expected 16",
+             l1_read_trace_count);
+    for (int unsigned record = 0; record < 64; record++) begin
+      if (l1.mem['h2000 + record * 8] !==
+          8'((record * 2 * 31 + 5) & 'hff) ||
+          l1.mem['h2001 + record * 8] !==
+          8'(((record * 2 + 1) * 31 + 5) & 'hff)) begin
+        $fatal(1, "DMA SPLIT L1 source-cache data mismatch record=%0d", record);
+      end
+      for (int unsigned lane = 2; lane < 8; lane++) begin
+        if (l1.mem['h2000 + record * 8 + lane] !== 8'haa)
+          $fatal(1, "DMA SPLIT L1 RMW clobbered byte record=%0d lane=%0d",
                  record, lane);
       end
     end
