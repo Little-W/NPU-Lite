@@ -610,3 +610,7 @@ beat 在 burst 内的命令偏移。这样即使旧 burst 响应与新 burst 交
 没有新的 DDR 请求，而不是响应通道堵塞。Matrix 在当前窗口仍保持 100% PE 槽位有效，后续
 优化应优先做 DMA 分块预取、写回与下一块读取的请求连续化，并以 `mif_inter_request_idle`
 和每 token 的 DDR 字节数为门禁；不能通过盲目增加 PE 数量解决该类空档。
+
+### 2026-09-19：关闭默认逐条 guard 刷屏，保留可选追踪
+
+32K 远端仿真在每个已加载 guard 上都执行 `std::cout << ... << std::flush`，这不会改变 RTL 周期，却会把主机运行时间和磁盘写入量变成主要开销。仿真 testbench 现默认不输出 `PROGRAM_GUARD` 明细；需要定位 command graph 时再设置 `NPU_SOC_TRACE_PROGRAM_GUARDS=1` 恢复完整追踪。该改动已提交为 `50b9604`，远端使用 `make -C soc -j32 sim-qwen25-interactive-build TOOLCHAIN_ROOT=/usr` 编译通过。既有 `CHAT_PROGRESS`、错误、token 和性能摘要仍保持输出，因此不会削弱验收证据。
