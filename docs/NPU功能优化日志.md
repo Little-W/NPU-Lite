@@ -5508,7 +5508,7 @@ Verilator 重编译，日志为
 `.work/logs/qwen25_soc_rearm_fix_first_20260919.log`。该回归仍在长时间运行，只有看到
 `SOC_QWEN25_CHAT_TOKEN`、`SOC_QWEN25_CHAT_TURN_END` 且无 `SOC_NPU_FIRST_TASK_ERROR` 后，
 才将 SoC Chat 判定为通过。
-# 2026-09-19：静态 SoC LM Head scale correction 对齐（进行中）
+# 2026-09-19：静态 SoC LM Head scale correction 对齐（已判定不足）
 
 32K DDR SoC 端到端首 token 复核使用 Q25FUL2 包
 `.work/qwen2_5_0_5b_int4/qwen25_static_full_q25ful2_32k/qwen25_static_full_q25ful2.bin`。
@@ -5526,5 +5526,19 @@ scale correction 会改变接近 logits 的相对排序，表现为 SoC 首词�
 本轮给 `qwen25_awq_compositor.py` 增加 `--lm-head-scale-correction`。它校验 NPZ 格式、
 词表大小、有限正 multiplier，并只修改 LM Head 的 per-output-channel scale；composition
 输出记录 correction 格式、SHA-256 及 code/zero 不变声明。新增单元测试确认 correction
-不会改变 W4 codes/zero points，只按列乘 scale。修正后的 composition 和 Q25FUL2 包仍需
-重新导出并在同一 32K DDR SoC 仿真中确认 token `108386` 后，才能转为已通过状态。
+不会改变 W4 codes/zero points，只按列乘 scale。实际复核中，校正 profile 已确实写入
+composition（`source.lm_head_scale_correction.applied=true`，profile SHA-256 为
+`79b29a3cc72d48934b9fdbe8f9e25fc4fab4ae63642e0a9f978b7beeb884ef2e`），重新导出的 Q25FUL2
+包为 `qwen25_static_full_q25ful2_32k_v26/qwen25_static_full_q25ful2.bin`，SHA-256 为
+`2322215d6915e1bfad675865ff0fdab482830fd8c81af29c88be463dd43cabdd`。带 DDR 时序模型的
+SoC 首 token 日志 `.work/logs/qwen25_soc_q25ful2_v26_correction_first_20260919.log`
+仍输出 `token=2480`（解码为 ` full`），而 Python/AWQ 与已验证的完整 prompt CModel 均应
+输出 `token=108386`（`你好`）。因此仅补 LM Head per-vocabulary scale 不能修复 Q25FUL2；
+该 Q25FUL2 包仍不得作为正确性或性能基线。
+
+为隔离 MQR4 可复用图之外的 SoC/RTL 链路，正在使用已经通过 CModel 数值门禁的旧 MQR3
+完整 prompt 命令流构造临时 Q25FUL1 诊断包。该包保持 selector 1/2/3/4/5 的物理基址和
+W4 参数原样，只重做包头、位置表和文件布局；它不是发布包，也不宣称支持可变上下文。SoC
+前端已接受该包并进入 30-token ChatML 前缀执行，完成后以首 token 是否为 `108386` 作为
+RTL/SoC 链路的二分判据。若该诊断包通过，后续修复范围限定为 MQR4 reusable 编译器/运行时
+合同；若仍失败，再检查 SoC 地址映射或硬件执行路径。
