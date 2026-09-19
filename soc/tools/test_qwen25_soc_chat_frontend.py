@@ -14,6 +14,7 @@ from soc.tools.qwen25_soc_chat_frontend import (
     inspect_q25ful1_details,
     effective_context_capacity,
     build_turn_command,
+    parse_chat_token_line,
     turn_generation_limit,
     validate_requested_context,
 )
@@ -130,6 +131,24 @@ class ConversationStateTest(unittest.TestCase):
 
     def test_turn_wire_matches_firmware_field_order(self):
         self.assertEqual(build_turn_command([10, 11, 12], 7), "T 7 3 10 11 12")
+
+    def test_mirrored_uart_token_line_is_deduplicated_by_index(self):
+        line = (
+            "SOC_QWEN25_CHAT_TOKEN turn=1 index=3 token=2500 "
+            "context=48 program_cycles=12 overlapped_with_npu=1"
+        )
+        self.assertIsNone(parse_chat_token_line(line, 4))
+        self.assertEqual(parse_chat_token_line(line, 3), 2500)
+
+    def test_token_value_repetition_with_next_index_is_valid(self):
+        line = "SOC_QWEN25_CHAT_TOKEN turn=1 index=4 token=2500 context=49"
+        self.assertEqual(parse_chat_token_line(line, 4), 2500)
+
+    def test_token_index_gap_fails_closed(self):
+        with self.assertRaisesRegex(SocChatError, "out-of-order"):
+            parse_chat_token_line(
+                "SOC_QWEN25_CHAT_TOKEN turn=1 index=6 token=7 context=1", 4
+            )
 
     def test_package_preflight_rejects_one_position_numeric_image(self):
         with tempfile.TemporaryDirectory() as directory:

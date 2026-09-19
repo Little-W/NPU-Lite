@@ -31,6 +31,7 @@ ERROR_PREFIXES = (
     "VERILATOR_SOC_QWEN25_CHAT_PROTOCOL_FAIL",
 )
 TOKEN_RE = re.compile(r"(?:^| )token=(\d+)(?: |$)")
+TOKEN_INDEX_RE = re.compile(r"(?:^| )index=(\d+)(?: |$)")
 INTEGER_FIELD_RE = re.compile(r"\b([a-z_]+)=(\d+)\b")
 Q25FUL1_MAGIC = b"Q25FUL1\0"
 Q25FUL2_MAGIC = b"Q25FUL2\0"
@@ -84,6 +85,28 @@ def build_turn_command(delta: Sequence[int], max_new_tokens: int) -> str:
         raise SocChatError("maximum new token count must be positive")
     wire = " ".join(str(int(token)) for token in delta)
     return f"T {max_new_tokens} {len(delta)} {wire}"
+
+
+def parse_chat_token_line(line: str, expected_index: int) -> int | None:
+    """Parse one UART token record and ignore a mirrored duplicate.
+
+    The SoC UART path can mirror a completed telemetry line.  Token values may
+    legitimately repeat, so deduplicating by token value is incorrect.  The
+    firmware's monotonically increasing ``index`` is the stable identity of a
+    generated token and lets the host discard only a repeated record.
+    """
+    token_match = TOKEN_RE.search(line)
+    index_match = TOKEN_INDEX_RE.search(line)
+    if token_match is None or index_match is None:
+        raise SocChatError(f"invalid token record: {line}")
+    index = int(index_match.group(1))
+    if index < expected_index:
+        return None
+    if index != expected_index:
+        raise SocChatError(
+            f"out-of-order token record index={index} expected={expected_index}"
+        )
+    return int(token_match.group(1))
 
 
 def inspect_q25ful1_details(path: Path) -> dict[str, int]:
@@ -447,10 +470,9 @@ def _run_turn(
     while summary is None:
         line = _next_line(process, log)
         if line.startswith(TOKEN_PREFIX):
-            match = TOKEN_RE.search(line)
-            if match is None:
-                raise SocChatError(f"invalid token record: {line}")
-            token = int(match.group(1))
+            token = parse_chat_token_line(line, len(generated))
+            if token is None:
+                continue
             generated.append(token)
             piece = decoder.push(token)
             if piece:

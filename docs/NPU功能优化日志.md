@@ -5476,3 +5476,14 @@ Q25FUL2 reusable 命令图把每层量化参数分散放在 L1BUF，首个可复
 SoC 使用 `/usr/bin/riscv64-unknown-elf-gcc` + Picolibc、Verilator `-O3 -flto` 重新构建完成，
 当前 32K DDR 语义测试已进入首轮输入 token 的长计算阶段；日志：
 `.work/logs/qwen25_soc_32k_semantic_remote_20260919.log`（远端工程同路径）。
+
+### 2026-09-19：SoC Chat 前端按 token 序号去重镜像 UART 记录
+
+远端 32K DDR 仿真显示，SoC UART 会偶发镜像已经完成的控制/遥测行。`READY`、
+`INPUT_READY` 等控制行已有重复保护，但 Chat 前端此前只按 token 数值追加记录；当模型连续
+输出相同 token 时无法区分合法重复与镜像重复，导致一条真实 token 被追加两次，后续上下文和
+中文解码立即偏移。前端现在同时校验固件输出的 `index` 字段：序号小于当前期望值的记录只
+视为镜像并丢弃，跳号则立即报协议错误；相同 token 但序号递增仍正常保留。新增单测覆盖镜像
+去重、合法相同 token 和跳号失败三种情况，20 项前端单测通过。该修复已同步到远端，新的
+首 token 回归日志为 `.work/logs/qwen25_soc_32k_dedup_first_token_20260919.log`；需待长
+仿真完成后再评价量化语义与性能，不把前端去重本身视为模型精度通过。
