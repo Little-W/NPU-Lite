@@ -5562,3 +5562,9 @@ CPU/APB，阻止剩余 NPU/DDR 请求推进。
 首轮仍在本机后台运行，日志为
 `.work/logs/qwen25_soc_prompt_q25ful1_wait_count_telemetry_local_20260920.log`；在出现
 `SOC_QWEN25_CHAT_TOKEN` 且 token 为 `108386` 之前，不将 SoC Chat 宣称为正确性通过。
+
+同日另以本机交互前端直接启动 Q25 v26 CModel 包
+`.work/qwen2_5_0_5b_int4/qwen25_mqr4_v26_nihao_scale_correction_reexport.npu`，输入“你好”
+后日志 `.work/logs/qwen25_cmodel_chat_v26_nihao_local_20260920.log` 输出 `Qwen> 你好`。
+这确认 CModel Chat 的当前包能够给出正确首轮文字；该短测试没有作为 SoC 性能或长上下文
+验收依据。
