@@ -108,6 +108,7 @@ module npu_program_sequencer #(
   logic [OUTSTANDING_W-1:0] outstanding_q;
 
   logic [127:0] command_buffer_q [0:BUFFER_COMMANDS-1];
+  logic [31:0] command_index_q [0:BUFFER_COMMANDS-1];
   logic [BUFFER_PTR_W-1:0] buffer_write_ptr_q;
   logic [BUFFER_PTR_W-1:0] buffer_read_ptr_q;
   logic [BUFFER_COUNT_W-1:0] buffer_count_q;
@@ -247,7 +248,7 @@ module npu_program_sequencer #(
   /* During task draining the acceptance counter can be ahead of the oldest
    * command still held in the prefetch ring.  Control-flow records must use
    * the ring-head absolute index, not processed_count_q, for skip targets. */
-  assign loaded_command_index = fetched_count_q - 32'(buffer_count_q);
+  assign loaded_command_index = command_index_q[buffer_read_ptr_q];
   assign loaded_command_is_guard = loaded_command_is_meta &&
     (command_buffer_q[buffer_read_ptr_q][87:80] ==
      NPU_CONTEXT_META_GUARD_MARKER);
@@ -589,6 +590,11 @@ module npu_program_sequencer #(
                 end else begin
                   command_buffer_q[buffer_write_ptr_q][127:64] <=
                     mif_rsp_rdata_i;
+                  /* Tag each ring slot at the moment its high beat arrives.
+                   * Counter differences are not sufficient when a fetch and
+                   * a scheduler response share a cycle; the tag remains the
+                   * authoritative absolute command index for guard jumps. */
+                  command_index_q[buffer_write_ptr_q] <= fetched_count_q;
                   fetched_count_q <= fetched_count_q + 1'b1;
                   if (buffer_write_ptr_q == BUFFER_PTR_W'(BUFFER_COMMANDS - 1))
                     buffer_write_ptr_q <= '0;
