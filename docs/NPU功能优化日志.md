@@ -5576,3 +5576,20 @@ CPU/APB，阻止剩余 NPU/DDR 请求推进。
 基线，等待条件改为 `baseline + command_count`，并保留累计计数溢出保护。交互裸机镜像以
 `-O3 -Werror` 重新编译通过；该修复需要用新镜像重新跑完整 SoC Chat，不能用旧进程的结果
 代替多轮验收。
+
+### 2026-09-20：本机 CModel/SoC Chat 核验状态
+
+同一轮本机核验中，CModel 已完成静态 prompt 和 decode position：
+`.work/logs/qwen25_cmodel_static_prompt_local_correctness_20260920.log` 记录首 token
+`108386`（“你好”）、下一 token `37945`（“！”），并输出
+`QWEN25_STATIC_PROMPT_CMODEL_PASS`；交互 CModel 日志
+`.work/logs/qwen25_cmodel_chat_v26_nihao_local_20260920.log` 也输出 `Qwen> 你好`。
+SoC 前端和 32K 包检查单元测试共 24 项通过。
+
+SoC 使用本机 Verilator 12 线程、DDR 时序模型和计数修复后的镜像运行，日志为
+`.work/logs/qwen25_soc_prompt_q25ful1_countfix_local_20260920.log`。截至记录时已推进到
+`130000000` 周期，`program_error_status=0`，但尚未出现 `SOC_QWEN25_CHAT_TOKEN`，因此 SoC
+尚未判定通过。该诊断包是 31-position Q25FUL1 图，manifest 的总命令数为 `2890626`；当前
+约每 10M 周期耗时 280 秒，完整 ChatML 前缀预计超过 40 小时。该长跑仍保留在本机后台，
+但其耗时说明后续必须改为可复用/流式 position 图或提供短图 RTL 冒烟入口，不能用它作为
+当前性能达标证据。
