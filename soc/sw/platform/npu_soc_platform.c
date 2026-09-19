@@ -432,11 +432,21 @@ int npu_soc_npu_irq_wait_program_count(
          * still draining through the scheduler.  Treat it as terminal only
          * after the submitted/completed counters agree; otherwise a caller
          * can return early and report a false device failure. */
+        /* Program counters are cumulative across launches.  Compare a
+         * counted wait against the baseline captured by irq_arm(), rather
+         * than against command_count alone; otherwise the second position
+         * could satisfy the predicate using the previous position's total
+         * before its first command has even entered the sequencer. */
+        const uint32_t baseline =
+            platform->npu_program_submitted_baseline;
+        const uint32_t target = baseline + expected_commands;
+        const uint8_t target_reached =
+            expected_commands != 0u && target >= baseline &&
+            status->submitted_count >= target &&
+            status->completed_count >= target;
         const uint32_t launch_drained =
             status->completed_count == status->submitted_count &&
-            (expected_commands == 0u ||
-             (status->submitted_count >= expected_commands &&
-              status->completed_count >= expected_commands));
+            (expected_commands == 0u || target_reached);
         if ((status->done != 0u && launch_drained) ||
             (expected_commands != 0u && launch_drained) ||
             (expected_commands == 0u && idle_equal_samples >= 256u &&

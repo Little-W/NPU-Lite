@@ -5568,3 +5568,10 @@ CPU/APB，阻止剩余 NPU/DDR 请求推进。
 后日志 `.work/logs/qwen25_cmodel_chat_v26_nihao_local_20260920.log` 输出 `Qwen> 你好`。
 这确认 CModel Chat 的当前包能够给出正确首轮文字；该短测试没有作为 SoC 性能或长上下文
 验收依据。
+
+随后复核多轮 SoC 等待逻辑时发现，`submitted_count`/`completed_count` 是跨 launch 累计计数，
+而原计数等待只比较 `command_count` 本身。第一轮之后，旧总数可能已经大于下一轮的命令数，
+使第二轮在首条指令进入 sequencer 前就满足完成条件。`npu_soc_npu_irq_arm()` 已保存本轮
+基线，等待条件改为 `baseline + command_count`，并保留累计计数溢出保护。交互裸机镜像以
+`-O3 -Werror` 重新编译通过；该修复需要用新镜像重新跑完整 SoC Chat，不能用旧进程的结果
+代替多轮验收。
