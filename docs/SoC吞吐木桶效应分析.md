@@ -586,3 +586,27 @@ guard 追踪进一步定位出固定的 8 条命令偏移：预取 FIFO 队首�
 cursor；tag 的写入因此改为使用每笔 burst 在发起时捕获的 `cursor - program_base`，再加上
 beat 在 burst 内的命令偏移。这样即使旧 burst 响应与新 burst 交错，guard 仍绑定到实际取回
 的 DDR 命令地址。
+
+### 2026-09-19：cursor tag 修复后的 10M 周期遥测对比
+
+最新提交 `e7aeea6` 的远端 32K Q25FUL2 仿真继续运行至 10,000,000 个周期时，程序取指已
+推进到 `program_fetched=219512`、`program_processed=219498`，`program_error_status=0`。
+与前一版 guard/取指恢复快照相比，取指响应回压明显消失：
+
+| 指标 | cursor tag 版本 | 前一版快照 |
+| --- | ---: | ---: |
+| AXI R backpressure | 6,294 | 4,392,429 |
+| program owner active | 44,890 | 4,414,640 |
+| program wait | 31,477 | 4,403,836 |
+| MIF active / inter-request idle | 2,289,664 / 7,608,653 | 5,575,249 / 4,378,603 |
+| DMA owner active / DMA wait | 2,249,985 / 9,533 | 1,163,380 / 4,810 |
+| DMA / Matrix / Complex active | 8,031,192 / 2,732,324 / 1,699,311 | 4,370,546 / 1,430,797 / 1,244,506 |
+| Matrix PE slots | 1,189,120 / 1,189,120（100%） | 674,304 / 674,304（100%） |
+| DMA/Matrix overlap | 2,299,699 | 1,187,587 |
+
+这组数据证明 FIFO 槽绝对索引 tag 和 burst cursor tag 已解决 32K reusable graph 的错误跳转
+与程序响应 FIFO 长时间回压；不能再把 program fetch 当作当前主要吞吐短板。MIF 的全周期
+利用率仍只有约 22.9%，但 `mif_r_backpressure` 已降到千级，空档主要来自 DMA/计算阶段
+没有新的 DDR 请求，而不是响应通道堵塞。Matrix 在当前窗口仍保持 100% PE 槽位有效，后续
+优化应优先做 DMA 分块预取、写回与下一块读取的请求连续化，并以 `mif_inter_request_idle`
+和每 token 的 DDR 字节数为门禁；不能通过盲目增加 PE 数量解决该类空档。
