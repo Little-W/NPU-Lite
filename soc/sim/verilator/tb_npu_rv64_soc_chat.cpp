@@ -688,6 +688,17 @@ std::uint64_t progress_cycles_from_environment()
     return end != raw && *end == '\0' ? value : kDefaultProgressCycles;
 }
 
+/* Guard telemetry is useful when debugging the reusable Q25FUL2 command
+ * graph, but printing and flushing one line for every loaded guard turns the
+ * host-side simulator into an I/O benchmark.  Keep the hot path quiet by
+ * default; set NPU_SOC_TRACE_PROGRAM_GUARDS=1 when a guard trace is needed. */
+bool trace_program_guards_from_environment()
+{
+    const char *raw = std::getenv("NPU_SOC_TRACE_PROGRAM_GUARDS");
+    return raw != nullptr && (*raw == '1' || *raw == 'y' || *raw == 'Y' ||
+                              *raw == 't' || *raw == 'T');
+}
+
 }  // namespace
 
 extern "C" unsigned long long npu_soc_ddr_read_word(
@@ -733,6 +744,7 @@ int main(int argc, char **argv)
 #endif
     const std::uint64_t max_cycles = max_cycles_from_environment();
     const std::uint64_t progress_cycles = progress_cycles_from_environment();
+    const bool trace_program_guards = trace_program_guards_from_environment();
     const auto wall_start = std::chrono::steady_clock::now();
     ProfileCounters profile_previous;
     bool profile_started = false;
@@ -1009,7 +1021,7 @@ int main(int argc, char **argv)
                       << '\n' << std::flush;
             return 2;
         }
-        if (top.npu_program_loaded_guard_o) {
+        if (trace_program_guards && top.npu_program_loaded_guard_o) {
             const std::uint64_t guard_key =
                 (std::uint64_t(top.npu_program_processed_o) << 32U) |
                 std::uint64_t(top.npu_program_loaded_guard_compare_o);
