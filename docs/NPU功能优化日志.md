@@ -5542,3 +5542,23 @@ W4 参数原样，只重做包头、位置表和文件布局；它不是发布�
 前端已接受该包并进入 30-token ChatML 前缀执行，完成后以首 token 是否为 `108386` 作为
 RTL/SoC 链路的二分判据。若该诊断包通过，后续修复范围限定为 MQR4 reusable 编译器/运行时
 合同；若仍失败，再检查 SoC 地址映射或硬件执行路径。
+
+### 2026-09-20：本机 SoC Chat 完成条件修正与首 token 核验
+
+本机 CModel 先使用同一份旧 MQR3 完整 prompt 诊断包完成了 30-token ChatML 前缀和 1 个
+ decode position 的回归：日志 `.work/logs/qwen25_cmodel_static_prompt_local_correctness_20260920.log`
+记录首个生成 token `108386`（`你好`），下一个 token `37945`（`！`），并以
+`QWEN25_STATIC_PROMPT_CMODEL_PASS` 正常结束。
+
+SoC Chat 原先在 `PROGRAM_STATUS.DONE` 粘滞且前缀批次恰好排空时提前返回。遥测曾记录
+`program_submitted=3968, program_completed=3960, task_occupancy=8`，此时仍有 8 个任务在
+流水线中，应用已经开始读取输出，导致错误 token `0`。直接在中断返回后忙轮询状态又会占住
+CPU/APB，阻止剩余 NPU/DDR 请求推进。
+
+现在新增 `npu_soc_npu_irq_wait_program_count()`，由中断等待函数在 `WFI` 期间持续检查，只有
+本次 launch 的 submitted/completed 计数都达到 `command_count` 且相等时才返回；旧的无计数 API
+保留给其他裸机程序。`qwen25_static_full_chat.c` 已切换到该接口，避免读取未排空的 argmax。
+修改后的裸机镜像和 Verilator 12-thread 本机功能镜像均已编译通过。完整 54,366-command
+首轮仍在本机后台运行，日志为
+`.work/logs/qwen25_soc_prompt_q25ful1_wait_count_fast12_local_20260920.log`；在出现
+`SOC_QWEN25_CHAT_TOKEN` 且 token 为 `108386` 之前，不将 SoC Chat 宣称为正确性通过。

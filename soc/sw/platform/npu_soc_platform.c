@@ -384,9 +384,11 @@ int npu_soc_npu_irq_dispatch(npu_soc_platform_t *platform, uint64_t cause)
     return NPU_DRV_OK;
 }
 
-int npu_soc_npu_irq_wait_program(npu_soc_platform_t *platform,
-                                 uint32_t ticket,
-                                 npu_drv_program_status_t *status)
+int npu_soc_npu_irq_wait_program_count(
+    npu_soc_platform_t *platform,
+    uint32_t ticket,
+    uint32_t expected_commands,
+    npu_drv_program_status_t *status)
 {
     uint32_t fallback_poll_count = 0u;
     uint32_t idle_equal_samples = 0u;
@@ -430,11 +432,14 @@ int npu_soc_npu_irq_wait_program(npu_soc_platform_t *platform,
          * still draining through the scheduler.  Treat it as terminal only
          * after the submitted/completed counters agree; otherwise a caller
          * can return early and report a false device failure. */
-        if ((status->done != 0u &&
-             status->completed_count == status->submitted_count) ||
-            (status->submitted_count != platform->npu_program_submitted_baseline &&
-             status->completed_count == status->submitted_count) ||
-            (idle_equal_samples >= 256u &&
+        const uint32_t launch_drained =
+            status->completed_count == status->submitted_count &&
+            (expected_commands == 0u ||
+             (status->submitted_count >= expected_commands &&
+              status->completed_count >= expected_commands));
+        if ((status->done != 0u && launch_drained) ||
+            (expected_commands != 0u && launch_drained) ||
+            (expected_commands == 0u && idle_equal_samples >= 256u &&
              status->submitted_count != platform->npu_program_submitted_baseline)) {
             if (status->error != 0u ||
                 (causes & (NPU_DRV_IRQ_EXCEPTION | NPU_DRV_IRQ_ERROR)) != 0u) {
@@ -447,6 +452,14 @@ int npu_soc_npu_irq_wait_program(npu_soc_platform_t *platform,
         }
         platform->npu_irq_causes = 0u;
     }
+}
+
+int npu_soc_npu_irq_wait_program(npu_soc_platform_t *platform,
+                                 uint32_t ticket,
+                                 npu_drv_program_status_t *status)
+{
+    return npu_soc_npu_irq_wait_program_count(
+        platform, ticket, 0u, status);
 }
 
 int npu_soc_npu_irq_disable(npu_soc_platform_t *platform)

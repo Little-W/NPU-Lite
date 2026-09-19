@@ -41,6 +41,14 @@ int npu_soc_npu_irq_dispatch(npu_soc_platform_t *platform, uint64_t cause);
 int npu_soc_npu_irq_wait_program(npu_soc_platform_t *platform,
                                  uint32_t ticket,
                                  npu_drv_program_status_t *status);
+/* Wait for a particular launch to drain completely.  Unlike the legacy
+ * helper, a sticky DONE from an early drained prefix is not terminal until
+ * both counters reach expected_commands. */
+int npu_soc_npu_irq_wait_program_count(
+    npu_soc_platform_t *platform,
+    uint32_t ticket,
+    uint32_t expected_commands,
+    npu_drv_program_status_t *status);
 int npu_soc_npu_irq_disable(npu_soc_platform_t *platform);
 
 int npu_soc_tvm_runtime_register(npu_soc_platform_t *platform,

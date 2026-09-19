@@ -370,7 +370,11 @@ static uint32_t launch_and_wait(void *raw, uint64_t command_address,
      * has just started.  Emit it here so UART polling overlaps the accelerator
      * instead of extending the steady-state token interval. */
     flush_pending_uart(current, 1u);
-    result = npu_soc_npu_irq_wait_program(&current->soc, ticket, &status);
+    /* DONE is sticky and may describe an early drained prefix.  Keep the
+     * wait in the interrupt helper so WFI leaves the NPU/DDR pipeline free to
+     * drain; a tight post-IRQ MMIO loop can itself starve that path. */
+    result = npu_soc_npu_irq_wait_program_count(
+        &current->soc, ticket, command_count, &status);
     *cycles = cycle_counter() - started;
     if (result != NPU_DRV_OK || status.submitted_count > command_count ||
         status.completed_count != status.submitted_count) {
