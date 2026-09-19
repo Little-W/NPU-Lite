@@ -527,3 +527,27 @@ position/valid-tokens 和 START 寄存器；`npu_program_sequencer` 在 START �
 仍然必须由 ifetch burst 读取。下一步性能测量应在 SoC DDR 日志中分别统计 program-ifetch burst、
 descriptor MIF request、Matrix stall 和 inter-request idle，不能把 descriptor 字节下降直接等同
 于端到端 token/s 提升。
+
+### 2026-09-19：32K Q25FUL2 远端实跑的取指/数据争用遥测
+
+重新导出的 Q25FUL2 32K 包已经越过 MQR4_INLINE REDUCE 的描述符错误，远端 DDR timing
+SoC 仿真在首轮输入预填充阶段继续运行。达到 10,000,000 个 SoC 周期时，遥测快照为：
+
+| 指标 | 周期/计数 |
+| --- | ---: |
+| MIF active / inter-request idle | 5,575,249 / 4,378,603 |
+| AXI R backpressure | 4,392,429 |
+| program owner active / program wait | 4,414,640 / 4,403,836 |
+| DMA owner active / DMA wait | 1,163,380 / 4,810 |
+| DMA / Matrix / Complex active | 4,370,546 / 1,430,797 / 1,244,506 |
+| Matrix PE slots | 674,304 / 674,304（100%） |
+| DMA/Matrix overlap | 1,187,587 |
+| accepted / DMA done / Matrix done / Complex done | 3,489 / 982 / 1,962 / 531 |
+
+这组数据把当前短板从“计算单元数量不足”进一步收窄为**程序取指在共享 MIF 上的响应回压**：
+Matrix PE 槽位仍为 100%，DMA 请求几乎没有等待，但 program owner 长时间持有控制 MIF，
+同时 AXI R channel 被 backpressure。仅增大 PE 或继续增加 DMA outstanding 不能解决该问题。
+下一步应在 `npu_program_sequencer`、两级 `npu_mif_arbiter` 和 MIF response FIFO 之间加入
+按 owner 分类的 response-ready 计数，确认回压来自程序 FIFO、descriptor owner 还是顶层
+两项仲裁的 ready 链，再针对实际来源增加取指响应缓存或缩短 owner 持有窗口。不能把这次
+10M 周期快照当作首 token 语义或 1.9 token/s 验收；完整首 token 仍由远端后台任务继续运行。
