@@ -5570,6 +5570,27 @@ CPU/APB，阻止剩余 NPU/DDR 请求推进。
 这确认 CModel Chat 的当前包能够给出正确首轮文字；该短测试没有作为 SoC 性能或长上下文
 验收依据。
 
+### 2026-09-20：切换本机仿真并复核 CModel/SoC Chat
+
+后续仿真固定在本机执行。CModel 交互回归使用
+`.work/qwen2_5_0_5b_int4/qwen25_mqr4_v26_nihao_scale_correction_reexport.npu`，命令输入
+“你好”后，日志 `.work/logs/qwen25_cmodel_chat_v26_nihao_local_20260920_long.log` 给出
+`Qwen> 你好`；同一模型的静态 prompt + decode 回归
+`.work/logs/qwen25_cmodel_static_prompt_local_correctness_20260920.log` 记录
+`108386`（“你好”）和 `37945`（“！”），并以 `QWEN25_STATIC_PROMPT_CMODEL_PASS` 结束。
+因此 CModel Chat 当前本机首轮文字已通过。
+
+SoC Chat 使用本机 Verilator/DDR 时序模型和本地构建镜像，输入同为“你好”。短跑日志
+`.work/logs/qwen25_soc_q25ful2_dma_debug3_local_20260920.log` 在 15M 周期到达超时，
+没有输出 token；DMA stream 在 10M 周期仍处于合法的部分 burst 传输状态，随后程序计数继续
+增加，不能把该超时误报为永久死锁。为确认完整 Q25FUL2 图的首 token，已启动 100M 周期本机
+后台长跑，日志为
+`.work/logs/qwen25_soc_q25ful2_full_first_token_local_20260920.log`，标准输出为
+`.work/logs/qwen25_soc_q25ful2_full_first_token_local_20260920.stdout`。在该长跑产生
+`SOC_QWEN25_CHAT_TOKEN` 且与 CModel/Python 参考一致前，SoC Chat 仍标记为**未通过**；已有
+的 Q25FUL2 旧结果 `token=2480`（“ full”）仍是量化/静态图不一致证据，不能作为正确输出。
+本轮只增加了临时 DMA/AXI 观测后即恢复测试平台源码，未把诊断信号带入功能 RTL。
+
 随后复核多轮 SoC 等待逻辑时发现，`submitted_count`/`completed_count` 是跨 launch 累计计数，
 而原计数等待只比较 `command_count` 本身。第一轮之后，旧总数可能已经大于下一轮的命令数，
 使第二轮在首条指令进入 sequencer 前就满足完成条件。`npu_soc_npu_irq_arm()` 已保存本轮
