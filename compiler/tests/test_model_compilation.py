@@ -2208,7 +2208,7 @@ class EndToEndCompilerTests(unittest.TestCase):
         ]
         self.assertEqual(len(a_loads), 4)
         self.assertEqual(len(b_loads), 4)
-        self.assertFalse(
+        self.assertTrue(
             any(
                 operation.name.startswith("__event_join_")
                 for operation in result.assembled_operations
@@ -3811,9 +3811,12 @@ class EndToEndCompilerTests(unittest.TestCase):
         ]
         self.assertEqual(accumulator_transfers, [])
 
+        # Finite-L1 scheduling no longer imposes a global ordered chain.  The
+        # scheduler emits only the RAW/WAR/WAW event edges needed for physical
+        # buffer aliases, allowing independent DMA and compute operations to
+        # be admitted concurrently.
         for operation in result.low_ir["operations"]:
-            self.assertTrue(operation["flags"]["ordered"])
-            self.assertEqual(operation["wait_events"], [])
+            self.assertFalse(operation.get("flags", {}).get("ordered", False))
             common = operation["fields"].get("common", {})
             for key in ("src0", "src1", "src2", "dst", "aux0", "aux1"):
                 reference = common.get(key)
@@ -3830,6 +3833,20 @@ class EndToEndCompilerTests(unittest.TestCase):
                         compiler.DDR_REGION_SELECTORS,
                     )
                     self.assertLess(reference["addr"], 1 << 24)
+
+        # Alias hazards remain event dependencies, while the first working
+        # set can issue its two input loads without waiting on one another.
+        self.assertGreater(
+            sum(bool(operation["wait_events"]) for operation in result.low_ir["operations"]),
+            0,
+        )
+        first_loads = [
+            operation
+            for operation in result.low_ir["operations"]
+            if operation["name"].startswith("__l1_load_0000_")
+        ]
+        self.assertGreaterEqual(len(first_loads), 2)
+        self.assertTrue(all(not operation["wait_events"] for operation in first_loads[:2]))
 
         work_tensors = [
             tensor

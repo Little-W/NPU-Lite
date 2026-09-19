@@ -1138,3 +1138,19 @@ DDR 源行与同时缓存 DDR/L1 源行的首 token。后者的 `SPLIT(64,1,8)` 
 字节流，而不是只有 DDR→L1 权重搬运。该数据仍是单 token 仿真结果，不能替代 32K
 三轮长对话和 90% DDR 利用率验收；后续需在修复当前 `EVENT_REARM_RANGE` 控制命令
 错误后，重新采集多 token 的 DMA/MIF/Matrix/Complex 遥测。
+### 2026-09-20：L1 物理别名依赖替代全局串行链
+
+此前 finite-L1 工作集调度只要发现一个地址被多个逻辑张量复用，就把整个任务流标记为
+`ordered`，并给每个 DMA、Matrix 和 Complex 任务串接同一个前驱。该策略保证了缓冲区生命
+周期，却把互不相干的读写也串行化，遥测中表现为 MIF 空档和 DMA/Matrix 重叠不足。
+
+编译器现在在完成 L1 地址分配后按物理区间建立最小依赖集：读操作依赖重叠区间的最后写者，
+写操作依赖最后写者和仍在使用该区间的读者（RAW/WAW/WAR）；无重叠的任务不再继承全局
+`ordered` 标志。DMA 改写和计算改写也会清除 stale 的 `ordered` 标志，避免旧状态把新的
+依赖图重新串成一条链。事件合并只在确有多个区间前驱时插入。
+
+当前单元验证结果：`python3 -m unittest compiler.tests.test_model_compilation` 的 73 个测试
+全部通过；finite-L1 transformer 用例从旧版 147 个全 ordered 操作变为 147 个可依赖调度的
+操作（另含必要的 6 个 event-join），前两个独立输入 DMA 可无等待同时进入，所有地址复用
+仍保留事件依赖。该改动尚未宣称 SoC token/s 收益，需在正在运行的 DDR timing SoC 完整
+对话上重新采集 `mif_inter_request_idle`、DMA/Matrix overlap 和每 token 字节数。

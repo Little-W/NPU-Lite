@@ -838,13 +838,15 @@ def _rewrite_task_with_residency(
                 reference_offset=reference_offset,
             )
     descriptor["common"] = common
+    flags = dict(task.flags)
+    if ordered_serial:
+        flags["ordered"] = True
+    else:
+        flags.pop("ordered", None)
     return replace(
         task,
         descriptor=descriptor,
-        flags={
-            **task.flags,
-            **({"ordered": True} if ordered_serial else {}),
-        },
+        flags=flags,
         extra_after=(
             (() if previous is None else (previous,))
             if ordered_serial
@@ -1122,14 +1124,16 @@ def _rewrite_dma_for_working_set(
             # INT8 byte references because DMA does not address nibbles.
             common[key]["dtype"] = original_reference["dtype"]
     descriptor["common"] = common
+    flags = dict(task.flags)
+    if ordered_serial:
+        flags["ordered"] = True
+    else:
+        flags.pop("ordered", None)
     return (
         replace(
             task,
             descriptor=descriptor,
-            flags={
-                **task.flags,
-                **({"ordered": True} if ordered_serial else {}),
-            },
+            flags=flags,
             extra_after=(
                 (() if previous is None else (previous,))
                 if ordered_serial
@@ -1152,6 +1156,82 @@ def _rewrite_dma_to_system(
         task, tensors, {}, previous=previous, ordered_serial=True
     )
     return rewritten
+
+
+def _l1_access_intervals(task: Any) -> tuple[
+    list[tuple[int, int]], list[tuple[int, int]]
+]:
+    """Return physical-L1 read and write intervals for one task."""
+    common = task.descriptor.get("common", {})
+    if not isinstance(common, Mapping):
+        return [], []
+    reads: list[tuple[int, int]] = []
+    writes: list[tuple[int, int]] = []
+    for key, reference in common.items():
+        if not isinstance(reference, Mapping):
+            continue
+        if str(reference.get("space", "")).lower() != "l1":
+            continue
+        try:
+            start = int(reference["addr"])
+            size = int(reference.get("region_bytes", 0))
+        except (KeyError, TypeError, ValueError):
+            continue
+        if start < 0 or size <= 0:
+            continue
+        interval = (start, start + size)
+        if str(key).lower() == "dst":
+            writes.append(interval)
+        else:
+            reads.append(interval)
+    return reads, writes
+
+
+def _attach_l1_alias_dependencies(tasks: Sequence[Any]) -> list[Any]:
+    """Preserve L1 alias hazards while allowing independent engines to overlap."""
+    last_writers: list[tuple[int, int, str]] = []
+    readers: list[tuple[int, int, str]] = []
+    result: list[Any] = []
+
+    def overlaps(left: tuple[int, int], right: tuple[int, int]) -> bool:
+        return left[0] < right[1] and right[0] < left[1]
+
+    for task in tasks:
+        reads, writes = _l1_access_intervals(task)
+        dependencies = list(task.extra_after)
+
+        def add(name: str) -> None:
+            if name != task.name and name not in dependencies:
+                dependencies.append(name)
+
+        for interval in [*reads, *writes]:
+            for old_start, old_end, writer in last_writers:
+                if overlaps(interval, (old_start, old_end)):
+                    add(writer)
+        for interval in writes:
+            for old_start, old_end, reader in readers:
+                if overlaps(interval, (old_start, old_end)):
+                    add(reader)
+
+        result.append(replace(task, extra_after=tuple(dependencies)))
+        for start, end in writes:
+            last_writers = [
+                entry for entry in last_writers
+                if not overlaps((start, end), (entry[0], entry[1]))
+            ]
+            last_writers.append((start, end, task.name))
+            readers = [
+                entry for entry in readers
+                if not overlaps((start, end), (entry[0], entry[1]))
+            ]
+        for start, end in reads:
+            if any(
+                overlaps((start, end), write_interval)
+                for write_interval in writes
+            ):
+                continue
+            readers.append((start, end, task.name))
+    return result
 
 
 def schedule_finite_l1(
@@ -1203,9 +1283,12 @@ def schedule_finite_l1(
         address: {(name, 0, 0) for name in names}
         for address, names in resident_address_owners.items()
     }
-    ordered_serial = any(
-        len(owners) > 1 for owners in resident_address_owners.values()
-    )
+    # Physical L1 address reuse needs explicit interval hazards, not a global
+    # chain.  Keeping every task ordered serialized DMA, Matrix and Complex
+    # even when their working sets are disjoint, which leaves the MIF idle
+    # between stages.  The alias pass below adds only the required RAW/WAR/WAW
+    # edges before the generic dependency scheduler interleaves engines.
+    ordered_serial = False
     load_count = 0
     reload_count = 0
     spill_count = 0
@@ -1334,6 +1417,9 @@ def schedule_finite_l1(
             spill_count += 1
             if segment.tensor_name in output_names:
                 last_output_store = len(scheduled) - 1
+
+    if not ordered_serial:
+        scheduled = _attach_l1_alias_dependencies(scheduled)
 
     if last_output_store is not None:
         scheduled[last_output_store] = replace(
