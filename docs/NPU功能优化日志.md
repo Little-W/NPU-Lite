@@ -5681,3 +5681,21 @@ SoC 侧使用本机 Verilator 12 线程、DDR timing 模型和
 Q25FUL2 manifest 仍标记为 structural compile-only，不能把本次首 token PASS 误报为 32K
 可交互 Chat PASS。后续应在 Q25FUL2 图通过完整 24 层数值门禁后，再恢复 descriptor/patch
 扩展。
+
+### 2026-09-20：SoC Chat 包预检收紧与本机主线回归
+
+本机 CModel 交互复核再次通过：`.work/logs/qwen25_cmodel_chat_default_nihao_local_20260920_rerun.log`
+在默认 v25 MQR4 包上输入“你好”后输出 `Qwen> 您好` 并正常退出；CModel 端到端解码已经有
+可复现实例。SoC Chat 前端单元测试与 32K 接受性测试共 **25 项通过**。
+
+此前 Q25FUL2 包的二进制 descriptor 检查可以通过，但其同目录 `manifest.json` 明确写有
+`structural_compile_only=true`、`whole_token_capability=false`。这类包只完成结构编译，不能
+作为完整模型运行；前端已在启动前读取 manifest 并 fail-closed，报出
+`package is structural-compile-only ... fail_closed_at=full_24_layer_cmodel_numeric_validation`，
+避免 SoC 终端启动后长时间无 token 被误判为性能问题。修改已提交为 `2506ec2`。
+
+在清理临时采样后重新构建的主线 SoC 数值回归仍在本机后台运行：
+`.work/logs/qwen25_soc_v26_numeric_full_local_20260920.log`，进程 PID `1112798`，采用
+Verilator 12 线程、DDR timing 模型、`qwen25_static_numeric_v26_l1fix.bin`，目标为 60M 周期。
+截至 5M 周期没有错误，主线 MIF/DDR 请求持续推进，但尚未到达 token 完成标记；因此当前证据
+仍是 CModel-chat 正常、SoC 单位置数值回归在运行，**完整可交互 SoC Chat 尚未验收**。
