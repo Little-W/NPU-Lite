@@ -614,3 +614,32 @@ beat 在 burst 内的命令偏移。这样即使旧 burst 响应与新 burst 交
 ### 2026-09-19：关闭默认逐条 guard 刷屏，保留可选追踪
 
 32K 远端仿真在每个已加载 guard 上都执行 `std::cout << ... << std::flush`，这不会改变 RTL 周期，却会把主机运行时间和磁盘写入量变成主要开销。仿真 testbench 现默认不输出 `PROGRAM_GUARD` 明细；需要定位 command graph 时再设置 `NPU_SOC_TRACE_PROGRAM_GUARDS=1` 恢复完整追踪。该改动已提交为 `50b9604`，远端使用 `make -C soc -j32 sim-qwen25-interactive-build TOOLCHAIN_ROOT=/usr` 编译通过。既有 `CHAT_PROGRESS`、错误、token 和性能摘要仍保持输出，因此不会削弱验收证据。
+
+## 2026-09-20：本机 Q25FUL1 计数修复版运行中期遥测
+
+为验证 `npu_soc_npu_irq_wait_program_count()` 的累计计数修复，使用本机 12-thread
+Verilator、DDR timing model 和 54,366-command Q25FUL1 诊断首轮运行：
+
+```
+.work/logs/qwen25_soc_prompt_q25ful1_countfix_local_20260920.log
+```
+
+在 60,000,000 个 SoC 周期处，`program_error_status=0`，累计提交/完成为
+`23690/23682`，仍有 8 个已提交任务处于流水线中，尚未读取首 token，因此这组数据不能
+作为 Chat 正确性通过或 token/s 结果。遥测为：
+
+| 指标 | 周期/计数 |
+| --- | ---: |
+| DMA active | 22,850,713 |
+| Matrix active | 15,481,071 |
+| Complex active | 21,489,150 |
+| MIF active | 18,766,796 |
+| MIF inter-request idle | 41,126,053 |
+| DMA / Matrix overlap | 385,759 |
+| Matrix PE slots | 31,489,280 / 31,717,760（99.28%）|
+| AXI/MIF read beats | 17,799,869 |
+
+MIF active 仅占 active+inter-request-idle 的约 31.34%，而 PE 发射槽位约 99.28%；当前
+可确认的木桶短板是 DMA 请求源之间的空洞和跨阶段依赖，暂不把增加 PE 或盲目扩大 MIF
+outstanding 深度作为结论。待首 token 输出后，再依据完整 token 的请求粒度和重复读取统计
+决定编译器预取/驻留改动。
