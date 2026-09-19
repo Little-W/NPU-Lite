@@ -1354,10 +1354,11 @@ module npu_single_core_top #(
 
     npu_mif_arbiter #(
         // Keep the command/program fetch responsive, while allowing the
-        // data-DMA stream to fill four read bursts before yielding the MIF.
-        // This matches the AXI master's eight-entry read ring and removes a
-        // scheduler-imposed gap without changing ownership or response order.
-        .DMA_WINDOW_WHILE_CLIENT1_WAITS(4)
+        // data-DMA stream to fill eight read bursts before yielding the MIF.
+        // The sixteen-entry AXI read ring hides DDR first-word latency while
+        // preserving ordered responses and the existing client priority.
+        .READ_OUTSTANDING(16),
+        .DMA_WINDOW_WHILE_CLIENT1_WAITS(8)
     ) u_control_mif_arbiter (
         .clk_i(core_clk_i),
         .reset_n(functional_reset_n),
@@ -1399,7 +1400,13 @@ module npu_single_core_top #(
     /* Descriptor reads are independent of data DMA and static-program
      * prefetch.  A second two-client arbiter adds the loader without
      * changing ownership rules inside either existing requester. */
-    npu_mif_arbiter u_descriptor_mif_arbiter (
+    npu_mif_arbiter #(
+        // The descriptor/program side shares the same sixteen-entry AXI
+        // response ring.  Matching the control arbiter prevents this second
+        // arbitration layer from reintroducing an eight-request bubble.
+        .READ_OUTSTANDING(16),
+        .DMA_WINDOW_WHILE_CLIENT1_WAITS(8)
+    ) u_descriptor_mif_arbiter (
         .clk_i(core_clk_i),
         .reset_n(functional_reset_n),
         .client0_req_valid_i(control_mif_req_valid),
@@ -1472,7 +1479,8 @@ module npu_single_core_top #(
 
     npu_axi_mif_master #(
         .AXI_ADDR_W(AXI_M_ADDR_W),
-        .AXI_ID_W(AXI_M_ID_W)
+        .AXI_ID_W(AXI_M_ID_W),
+        .READ_OUTSTANDING(16)
     ) u_axi_mif_master (
         .clk_i(core_clk_i),
         .reset_n(functional_reset_n),

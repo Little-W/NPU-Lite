@@ -51,15 +51,15 @@ module tb_npu_rv64_soc_chat (
     output logic [31:0] npu_program_fetched_o,
     output logic [31:0] npu_program_processed_o,
     output logic [5:0]  npu_program_fetch_beats_remaining_o,
-    output logic [11:0] npu_program_mif_responses_remaining_o,
-    output logic [11:0] npu_control_mif_responses_remaining_o,
+    output logic [12:0] npu_program_mif_responses_remaining_o,
+    output logic [12:0] npu_control_mif_responses_remaining_o,
     output logic [11:0] npu_descriptor_mif_responses_remaining_o,
     output logic [3:0]  npu_control_mif_state_o,
     output logic [3:0]  npu_descriptor_mif_state_o,
     output logic [1:0]  npu_mif_response_count_o,
     output logic [8:0]  npu_axi_read_beats_remaining_o,
-    output logic [3:0]  npu_axi_read_count_o,
-    output logic [3:0]  npu_axi_read_issued_o,
+    output logic [4:0]  npu_axi_read_count_o,
+    output logic [4:0]  npu_axi_read_issued_o,
     output logic        npu_axi_ar_handshake_o,
     output logic [63:0] npu_axi_araddr_o,
     output logic [7:0]  npu_axi_arlen_o,
@@ -280,15 +280,15 @@ module tb_npu_rv64_soc_chat (
     assign npu_program_fetched_o = 32'd0;
     assign npu_program_processed_o = 32'd0;
     assign npu_program_fetch_beats_remaining_o = 6'd0;
-    assign npu_program_mif_responses_remaining_o = 12'd0;
-    assign npu_control_mif_responses_remaining_o = 12'd0;
+    assign npu_program_mif_responses_remaining_o = 13'd0;
+    assign npu_control_mif_responses_remaining_o = 13'd0;
     assign npu_descriptor_mif_responses_remaining_o = 12'd0;
     assign npu_control_mif_state_o = 4'd0;
     assign npu_descriptor_mif_state_o = 4'd0;
     assign npu_mif_response_count_o = 2'd0;
     assign npu_axi_read_beats_remaining_o = 9'd0;
-    assign npu_axi_read_count_o = 4'd0;
-    assign npu_axi_read_issued_o = 4'd0;
+    assign npu_axi_read_count_o = 5'd0;
+    assign npu_axi_read_issued_o = 5'd0;
 `endif
     assign cpu_mcause_o = u_dut.u_soc.u_core.u_csr.mcause;
     assign npu_irq_signal_o = u_dut.npu_irq_o;
