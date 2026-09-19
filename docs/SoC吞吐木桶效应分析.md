@@ -565,3 +565,15 @@ MIF response FIFO=2 时的永久停顿，但还没有构成 SoC 语义通过。�
 `npu_program_sequencer` 的 `patch_ref_overflow`（当前 32K reusable graph 的
 `CONTEXT_PATCH`/ONLINE_SOFTMAX_PV 组合）主动报错。该问题需要继续核对 guard 与 patch 的
 运行时位置/valid-tokens 合同，不能把取指恢复误报为 32K 推理完成。
+
+### 2026-09-19：guard 跳转目标改用 FIFO 队首绝对索引
+
+guard 追踪进一步定位出固定的 8 条命令偏移：预取 FIFO 队首实际是命令 `130177`，但
+`processed_count` 已为 `130185`。原实现用后者计算 fast-skip target，目标落在被跳过块内部，
+导致后续 `online_valid_length` patch 使用错误的负位置并触发 `ADDR_FAULT`。
+
+`npu_program_sequencer` 现在用
+`loaded_command_index = fetched_count - buffer_count` 表示当前 FIFO 队首的绝对命令索引，
+并用它检查 guard 剩余范围、更新消费计数和生成 fast-skip target。这样预取深度和未完成任务
+数不会改变控制流跳转位置。该改动已提交为后续 RTL 修复，需在远端重新构建后复核首 token、
+32K 长上下文和 DDR 遥测。

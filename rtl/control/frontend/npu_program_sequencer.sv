@@ -141,6 +141,7 @@ module npu_program_sequencer #(
   logic loaded_command_is_meta;
   logic loaded_command_is_guard;
   logic loaded_command_is_patch;
+  logic [31:0] loaded_command_index;
   logic loaded_guard_valid;
   logic loaded_guard_take;
   logic [15:0] loaded_guard_skip_count;
@@ -243,6 +244,10 @@ module npu_program_sequencer #(
   assign loaded_command_is_meta =
     command_buffer_q[buffer_read_ptr_q][127:122] ==
       NPU_CMD_FIELD_CONTEXT_GUARD;
+  /* During task draining the acceptance counter can be ahead of the oldest
+   * command still held in the prefetch ring.  Control-flow records must use
+   * the ring-head absolute index, not processed_count_q, for skip targets. */
+  assign loaded_command_index = fetched_count_q - 32'(buffer_count_q);
   assign loaded_command_is_guard = loaded_command_is_meta &&
     (command_buffer_q[buffer_read_ptr_q][87:80] ==
      NPU_CONTEXT_META_GUARD_MARKER);
@@ -617,14 +622,14 @@ module npu_program_sequencer #(
           end
           SEQ_LOAD_COMMAND: begin
             if (loaded_command_is_guard) begin
-              processed_count_q <= processed_count_q + 1'b1;
+              processed_count_q <= loaded_command_index + 1'b1;
               if (buffer_read_ptr_q == BUFFER_PTR_W'(BUFFER_COMMANDS - 1))
                 buffer_read_ptr_q <= '0;
               else
                 buffer_read_ptr_q <= buffer_read_ptr_q + 1'b1;
               if (patch_pending_q || !loaded_guard_valid ||
                   (32'(loaded_guard_skip_count) >
-                   (total_count_q - processed_count_q - 1'b1))) begin
+                   (total_count_q - loaded_command_index - 1'b1))) begin
                 error_q <= 1'b1;
                 if (!error_q)
                   error_status_q <= NPU_STATUS_BAD_DESC;
@@ -641,7 +646,7 @@ module npu_program_sequencer #(
                  * MIF protocol remains ordered.  Small skips keep the legacy
                  * FIFO path, preserving its fine-grained backpressure. */
                 if (loaded_guard_skip_count >= 16'(BUFFER_COMMANDS)) begin
-                  fast_skip_target_q <= processed_count_q + 1'b1 +
+                  fast_skip_target_q <= loaded_command_index + 1'b1 +
                                         32'(loaded_guard_skip_count);
                   buffer_count_q <= '0;
                   buffer_read_ptr_q <= '0;
@@ -666,7 +671,7 @@ module npu_program_sequencer #(
                   skip_remaining_q <= loaded_guard_skip_count;
                   state_q <= SEQ_SKIP_COMMANDS;
                 end
-              end else if (processed_count_q + 1'b1 == total_count_q) begin
+              end else if (loaded_command_index + 1'b1 == total_count_q) begin
                 state_q <= SEQ_WAIT_DRAIN;
               end else begin
                 state_q <= SEQ_WAIT_COMMAND;
