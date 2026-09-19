@@ -1054,9 +1054,12 @@ module npu_task_scheduler #(
           (cmd_admit_wait1_q != NPU_EVENT_NONE) ||
           (cmd_admit_signal_q == NPU_EVENT_NONE) ||
           (cmd_admit_signal_q[7:0] >= 8'(EVENT_COUNT)) ||
-          !((cmd_admit_signal_state == NPU_EVENT_SUCCESS) ||
-            (cmd_admit_signal_state == NPU_EVENT_ERROR)) ||
-          event_has_live_waiter(cmd_admit_signal_resolved)) begin
+          (cmd_admit_signal_state == NPU_EVENT_FREE)) begin
+        /* A rearm is an ordered control barrier.  Its producer may still
+         * be PENDING, and consumers may still be parked on that event when
+         * the command is admitted; the predecessor mask holds execution
+         * until those tasks drain.  Rejecting either case here turns a
+         * valid EVENT_REARM_RANGE into BAD_DESC before the barrier can run. */
         cmd_admit_event_resources_valid = 1'b0;
       end
     end else if (cmd_admit_signal_q != NPU_EVENT_NONE) begin

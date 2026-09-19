@@ -5487,3 +5487,24 @@ SoC 使用 `/usr/bin/riscv64-unknown-elf-gcc` + Picolibc、Verilator `-O3 -flto`
 去重、合法相同 token 和跳号失败三种情况，20 项前端单测通过。该修复已同步到远端，新的
 首 token 回归日志为 `.work/logs/qwen25_soc_32k_dedup_first_token_20260919.log`；需待长
 仿真完成后再评价量化语义与性能，不把前端去重本身视为模型精度通过。
+
+### 2026-09-19：允许有序 EVENT_REARM_RANGE 延迟到前驱完成
+
+32K DDR SoC 首 token 在上下文位置 107 首次触发 `EVENT_REARM_RANGE` 时返回
+`engine=0, opcode=8, status=BAD_DESC`。命令 238 的有序 rearm 用于复用前一轮事件槽位；
+它被 scheduler 接纳时，生产者事件仍可能处于 `PENDING`，消费者也可能仍停在该事件上。旧的
+接纳检查把“非 SUCCESS/ERROR”或“存在 live waiter”直接视为资源冲突，于是有序前驱屏障尚未
+生效就把合法命令拒绝为 `BAD_DESC`。
+
+现在接纳阶段只拒绝非法事件编号和 `FREE` 事件；`PENDING`/live waiter 由 ordered predecessor
+mask 延迟到执行阶段处理，待前驱任务排空后再访问事件表并完成 rearm。该修改不改变普通
+`SIGNAL` 的冲突检查，也不放宽运行阶段对事件终态的校验。远端使用 32 线程完成 SoC
+Verilator 重编译，日志为
+`.work/logs/soc_qwen25_interactive_build_rearm_fix_20260919.log`；外部 descriptor 回归
+`TB_EXTERNAL_DESC_SCHEDULER_INTEGRATION_PASS`，日志为
+`.work/logs/rtl_external_desc_rearm_fix_20260919.log`。
+
+带 DDR 时序的 32K 首 token 回归已重新启动，日志为
+`.work/logs/qwen25_soc_rearm_fix_first_20260919.log`。该回归仍在长时间运行，只有看到
+`SOC_QWEN25_CHAT_TOKEN`、`SOC_QWEN25_CHAT_TURN_END` 且无 `SOC_NPU_FIRST_TASK_ERROR` 后，
+才将 SoC Chat 判定为通过。
