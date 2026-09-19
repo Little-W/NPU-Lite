@@ -1122,3 +1122,19 @@ DMA datapath 现加入一个任务内有效的 64-bit source-line cache：缓存
 交互 SoC，并用相同完整首 token 窗口比较
 `ddr_reads`、`mif_inter_request_idle` 和 DMA 活动周期，再决定是否合入长期的 DDR
 带宽预算。
+
+### 2026-09-19：Q25FUL2 首 token 的 L1 源缓存实测
+
+远端使用相同的 Q25FUL2 32K 包、相同 DDR timing 和相同输入“你好”，对比仅缓存
+DDR 源行与同时缓存 DDR/L1 源行的首 token。后者的 `SPLIT(64,1,8)` 命中 L1 源行缓存，
+不再因每个字节重复读取同一 64-bit 行。观测到：
+
+| 配置 | `wall_cycles` | 说明 |
+| --- | ---: | --- |
+| 旧实现（仅 DDR 源行缓存） | 20,461,154 | 同包首 token 基线 |
+| 当前实现（DDR/L1 源行缓存） | 17,973,646 | 首 token 完成，`generated_tokens=1` |
+
+周期下降 `2,487,508`，约 **12.2%**。这项收益确认 Q25 的重复搬运包含 L1→L1
+字节流，而不是只有 DDR→L1 权重搬运。该数据仍是单 token 仿真结果，不能替代 32K
+三轮长对话和 90% DDR 利用率验收；后续需在修复当前 `EVENT_REARM_RANGE` 控制命令
+错误后，重新采集多 token 的 DMA/MIF/Matrix/Complex 遥测。
