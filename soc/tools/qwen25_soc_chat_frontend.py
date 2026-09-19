@@ -10,6 +10,7 @@ remain inside one persistent SoC simulation.
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import re
 import struct
@@ -110,6 +111,26 @@ def parse_chat_token_line(line: str, expected_index: int) -> int | None:
 
 
 def inspect_q25ful1_details(path: Path) -> dict[str, int]:
+    manifest_path = path.with_name("manifest.json")
+    if manifest_path.is_file():
+        try:
+            manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        except (OSError, UnicodeDecodeError, json.JSONDecodeError) as error:
+            raise SocChatError(
+                f"cannot read package manifest {manifest_path}: {error}"
+            ) from error
+        if manifest.get("structural_compile_only") is True:
+            stage = manifest.get("fail_closed_at", "unknown")
+            raise SocChatError(
+                "package is structural-compile-only and cannot run SoC chat "
+                f"(fail_closed_at={stage})"
+            )
+        if manifest.get("whole_token_capability") is False:
+            stage = manifest.get("fail_closed_at", "unknown")
+            raise SocChatError(
+                "package does not advertise whole-token capability and cannot "
+                f"run SoC chat (fail_closed_at={stage})"
+            )
     raw = path.read_bytes()
     header = raw[:256]
     if len(header) < 24:

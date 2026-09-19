@@ -167,6 +167,25 @@ class ConversationStateTest(unittest.TestCase):
             )
             self.assertEqual(inspect_q25ful1(package), 32)
 
+    def test_package_preflight_rejects_structural_only_manifest(self):
+        with tempfile.TemporaryDirectory() as directory:
+            package_dir = Path(directory)
+            package = package_dir / "chat.bin"
+            package.write_bytes(
+                struct.pack("<8s4I", b"Q25FUL2\0", 2, 256, 256, 1)
+                + bytes(232)
+            )
+            (package_dir / "manifest.json").write_text(
+                '{"structural_compile_only": true, '
+                '"whole_token_capability": false, '
+                '"fail_closed_at": "full_24_layer_cmodel_numeric_validation"}',
+                encoding="utf-8",
+            )
+            with self.assertRaisesRegex(
+                SocChatError, "structural-compile-only"
+            ):
+                inspect_q25ful1(package)
+
     def test_package_preflight_reads_independent_32k_kv_capacity(self):
         with tempfile.TemporaryDirectory() as directory:
             package = Path(directory) / "chat-32k.bin"
