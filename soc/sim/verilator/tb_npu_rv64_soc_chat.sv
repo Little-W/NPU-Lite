@@ -86,6 +86,15 @@ module tb_npu_rv64_soc_chat (
     output logic [31:0] npu_program_submitted_o,
     output logic [31:0] npu_program_completed_o,
     output logic [7:0]  npu_program_state_o,
+    output logic [31:0] npu_program_position_o,
+    output logic [31:0] npu_program_valid_tokens_o,
+    output logic        npu_program_loaded_guard_o,
+    output logic        npu_program_loaded_guard_take_o,
+    output logic [15:0] npu_program_loaded_guard_skip_o,
+    output logic [31:0] npu_program_loaded_guard_compare_o,
+    output logic        npu_program_patch_pending_o,
+    output logic [1:0]  npu_program_patch_target_o,
+    output logic        npu_program_patch_length_invalid_o,
     output logic [7:0]  npu_program_outstanding_o,
     output logic [7:0]  npu_task_occupancy_o,
     output logic        npu_completion_valid_o,
@@ -287,6 +296,23 @@ module tb_npu_rv64_soc_chat (
     assign npu_program_submitted_o = u_dut.u_npu.program_submitted_count;
     assign npu_program_completed_o = u_dut.u_npu.program_completed_count;
     assign npu_program_state_o = {4'd0, u_dut.u_npu.u_program_sequencer.state_q};
+    assign npu_program_position_o = u_dut.u_npu.program_position;
+    assign npu_program_valid_tokens_o = u_dut.u_npu.program_valid_tokens;
+    assign npu_program_loaded_guard_o =
+        u_dut.u_npu.u_program_sequencer.loaded_command_is_guard;
+    assign npu_program_loaded_guard_take_o =
+        u_dut.u_npu.u_program_sequencer.loaded_guard_take;
+    assign npu_program_loaded_guard_skip_o =
+        u_dut.u_npu.u_program_sequencer.loaded_guard_skip_count;
+    assign npu_program_loaded_guard_compare_o =
+        u_dut.u_npu.u_program_sequencer.command_buffer_q[
+            u_dut.u_npu.u_program_sequencer.buffer_read_ptr_q][31:0];
+    assign npu_program_patch_pending_o =
+        u_dut.u_npu.u_program_sequencer.patch_pending_q;
+    assign npu_program_patch_target_o =
+        u_dut.u_npu.u_program_sequencer.patch_target_q;
+    assign npu_program_patch_length_invalid_o =
+        u_dut.u_npu.u_program_sequencer.patch_valid_length_invalid;
     assign npu_program_outstanding_o =
         8'(u_dut.u_npu.u_program_sequencer.outstanding_q);
     assign npu_task_occupancy_o = 8'(u_dut.u_npu.task_occupancy);

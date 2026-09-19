@@ -978,6 +978,22 @@ int main(int argc, char **argv)
                       << unsigned(top.npu_program_fetch_state_o)
                       << " fetch_beats="
                       << unsigned(top.npu_program_fetch_beats_remaining_o)
+                      << " position=" << top.npu_program_position_o
+                      << " valid_tokens=" << top.npu_program_valid_tokens_o
+                      << " loaded_guard="
+                      << unsigned(top.npu_program_loaded_guard_o)
+                      << " guard_take="
+                      << unsigned(top.npu_program_loaded_guard_take_o)
+                      << " guard_skip="
+                      << top.npu_program_loaded_guard_skip_o
+                      << " guard_compare="
+                      << top.npu_program_loaded_guard_compare_o
+                      << " patch_pending="
+                      << unsigned(top.npu_program_patch_pending_o)
+                      << " patch_target="
+                      << unsigned(top.npu_program_patch_target_o)
+                      << " patch_length_invalid="
+                      << unsigned(top.npu_program_patch_length_invalid_o)
                       << '\n' << std::flush;
             return 2;
         }
