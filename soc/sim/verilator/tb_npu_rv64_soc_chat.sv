@@ -86,6 +86,9 @@ module tb_npu_rv64_soc_chat (
     output logic [31:0] npu_program_submitted_o,
     output logic [31:0] npu_program_completed_o,
     output logic [7:0]  npu_program_state_o,
+    output logic [15:0] npu_program_buffer_count_o,
+    output logic [15:0] npu_program_skip_remaining_o,
+    output logic [31:0] npu_program_fast_skip_target_o,
     output logic [31:0] npu_program_position_o,
     output logic [31:0] npu_program_valid_tokens_o,
     output logic        npu_program_loaded_guard_o,
@@ -296,6 +299,12 @@ module tb_npu_rv64_soc_chat (
     assign npu_program_submitted_o = u_dut.u_npu.program_submitted_count;
     assign npu_program_completed_o = u_dut.u_npu.program_completed_count;
     assign npu_program_state_o = {4'd0, u_dut.u_npu.u_program_sequencer.state_q};
+    assign npu_program_buffer_count_o =
+        u_dut.u_npu.u_program_sequencer.buffer_count_q;
+    assign npu_program_skip_remaining_o =
+        u_dut.u_npu.u_program_sequencer.skip_remaining_q;
+    assign npu_program_fast_skip_target_o =
+        u_dut.u_npu.u_program_sequencer.fast_skip_target_q;
     assign npu_program_position_o = u_dut.u_npu.program_position;
     assign npu_program_valid_tokens_o = u_dut.u_npu.program_valid_tokens;
     assign npu_program_loaded_guard_o =

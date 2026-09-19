@@ -563,6 +563,9 @@ struct ProfileCounters {
     std::uint8_t descriptor_rsp_ready = 0;
     std::uint8_t descriptor_rsp_valid = 0;
     std::uint8_t program_fetch_state = 0;
+    std::uint16_t program_buffer_count = 0;
+    std::uint16_t program_skip_remaining = 0;
+    std::uint32_t program_fast_skip_target = 0;
     std::uint8_t program_error_status = 0;
     std::uint64_t program_error_addr = 0;
     std::uint64_t program_cursor = 0;
@@ -589,6 +592,7 @@ struct ProfileCounters {
     std::uint64_t complex_l1_stalls = 0;
     std::uint64_t dma_l1_stalls = 0;
     std::uint64_t cpu_instructions = 0;
+    std::uint64_t last_guard_key = UINT64_MAX;
 };
 
 struct AcceptanceSnapshot {
@@ -941,6 +945,8 @@ int main(int argc, char **argv)
         std::cout.flush();
     };
 
+    std::uint64_t last_guard_key = UINT64_MAX;
+
     top.clk_i = 0;
     top.reset_n_i = 0;
     top.uart0_rxd_i = 1;
@@ -994,8 +1000,41 @@ int main(int argc, char **argv)
                       << unsigned(top.npu_program_patch_target_o)
                       << " patch_length_invalid="
                       << unsigned(top.npu_program_patch_length_invalid_o)
+                      << " buffer_count="
+                      << top.npu_program_buffer_count_o
+                      << " skip_remaining="
+                      << top.npu_program_skip_remaining_o
+                      << " fast_skip_target="
+                      << top.npu_program_fast_skip_target_o
                       << '\n' << std::flush;
             return 2;
+        }
+        if (top.npu_program_loaded_guard_o) {
+            const std::uint64_t guard_key =
+                (std::uint64_t(top.npu_program_processed_o) << 32U) |
+                std::uint64_t(top.npu_program_loaded_guard_compare_o);
+            if (guard_key != last_guard_key) {
+                std::cout << kLogPrefix << "_PROGRAM_GUARD processed="
+                          << top.npu_program_processed_o
+                          << " position=" << top.npu_program_position_o
+                          << " valid_tokens=" << top.npu_program_valid_tokens_o
+                          << " take="
+                          << unsigned(top.npu_program_loaded_guard_take_o)
+                          << " skip=" << top.npu_program_loaded_guard_skip_o
+                          << " compare="
+                          << top.npu_program_loaded_guard_compare_o
+                          << " state=" << unsigned(top.npu_program_state_o)
+                          << " buffer_count="
+                          << top.npu_program_buffer_count_o
+                          << " fetch_state="
+                          << unsigned(top.npu_program_fetch_state_o)
+                          << " fast_skip_target="
+                          << top.npu_program_fast_skip_target_o << '\n'
+                          << std::flush;
+                last_guard_key = guard_key;
+            }
+        } else {
+            last_guard_key = UINT64_MAX;
         }
         if (top.npu_irq_signal_o) ++npu_irq_high_cycles;
         if (top.plic_irq_valid_o) ++plic_irq_high_cycles;
