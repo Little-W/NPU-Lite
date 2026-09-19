@@ -92,10 +92,14 @@ QWEN25_LM_HEAD_SCALE_COLUMNS ?= 1
 QWEN25_CHANNEL_SMOOTH_ALPHA ?= 0.5
 QWEN25_CHANNEL_SMOOTH_MAX_FACTOR ?= 8.0
 QWEN25_NPU_COMPOSITION ?= $(PROJECT_ROOT)/.work/qwen2_5_0_5b_int4/qwen25_awq_w4a8_composition_v8_perchannel_head
+# Optional output-aware LM Head correction.  When the calibrated NPZ is
+# present, both the CPU exporter and static SoC compositor use the same
+# per-vocabulary scale-only correction while preserving W4 codes/zero-points.
+QWEN25_LM_HEAD_SCALE_CORRECTION ?= $(PROJECT_ROOT)/.work/qwen2_5_0_5b_int4/nihao_lm_head_scale_correction.npz
+QWEN25_ACTIVE_LM_HEAD_SCALE_CORRECTION = $(if $(wildcard $(QWEN25_LM_HEAD_SCALE_CORRECTION)),--lm-head-scale-correction "$(QWEN25_LM_HEAD_SCALE_CORRECTION)",)
 QWEN25_PACKAGE ?= $(PROJECT_ROOT)/.work/qwen2_5_0_5b_int4/qwen25_mqr4_v25_perchannel_head_release.npu
 QWEN25_MQR4_PACKAGE ?= $(QWEN25_PACKAGE)
 QWEN25_MQR4_QUANT_PROFILE ?= llm-w4a8-token-dynamic-mqr4-v20
-QWEN25_LM_HEAD_SCALE_CORRECTION ?=
 QWEN25_FLOAT_CPU_PACKAGE ?= $(PROJECT_ROOT)/.work/qwen2_5_0_5b_int4/qwen25_awq_float_cpu_reference.npu
 QWEN25_PRECISION_LOG_DIR ?= $(PROJECT_ROOT)/.work/logs
 QWEN25_SOC_ACTIVATIONS ?= $(PROJECT_ROOT)/.work/qwen2_5_0_5b_int4/qwen25_soc_staged_activations_v5.json
@@ -358,7 +362,8 @@ $(QWEN25_NPU_COMPOSITION)/composition.json: \
 		Makefile \
 		$(QWEN25_AWQ_CHECKPOINT)/model.safetensors \
 		$(QWEN25_AWQ_MANIFEST) $(QWEN25_AWQ_CALIBRATION) \
-		compiler/tvm_backend/qwen25_awq_compositor.py
+		compiler/tvm_backend/qwen25_awq_compositor.py \
+		$(wildcard $(QWEN25_LM_HEAD_SCALE_CORRECTION))
 	conda run -n tf_2_18 env \
 		TMPDIR="$(TEMP_ROOT)" TEMP="$(TEMP_ROOT)" TMP="$(TEMP_ROOT)" \
 		PYTHONPATH="$(PROJECT_ROOT)" \
@@ -366,6 +371,7 @@ $(QWEN25_NPU_COMPOSITION)/composition.json: \
 			--checkpoint "$(QWEN25_AWQ_CHECKPOINT)" \
 			--awq-manifest "$(QWEN25_AWQ_MANIFEST)" \
 			--calibration "$(QWEN25_AWQ_CALIBRATION)" \
+			$(QWEN25_ACTIVE_LM_HEAD_SCALE_CORRECTION) \
 			--output-dir "$(QWEN25_NPU_COMPOSITION)" --include-lm-head --replace-existing
 
 $(QWEN25_PACKAGE): compiler/examples/qwen3_int8/export_awq_cpu_package.py \
