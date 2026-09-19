@@ -46,6 +46,8 @@ module npu_dma_engine (
   logic dp_prep_fill;
   logic dp_read_capture;
   logic [63:0] dp_read_data;
+  logic dp_source_cache_capture;
+  logic dp_source_cache_hit;
   logic dp_convert;
   logic dp_rmw_capture;
   logic [63:0] dp_rmw_data;
@@ -61,7 +63,7 @@ module npu_dma_engine (
   logic stream_start;
   logic stream_active;
   logic stream_done;
-  logic stream_prefetch_issued;
+  logic [1:0] stream_prefetch_count;
   logic [npu_engine_pkg::NPU_DMA_FAST_BEAT_COUNT_W:0]
     stream_completed_beats;
   logic stream_error;
@@ -86,6 +88,7 @@ module npu_dma_engine (
   logic dp_fast_burst_row_has_more;
   logic [npu_engine_pkg::NPU_DMA_FAST_BEAT_COUNT_W-1:0]
     dp_fast_prefetch_beats;
+  logic dp_fast_prefetch_repeat;
   logic dp_fast_after_prefetch_row_has_more;
   logic dp_shape_last_bit;
   logic dp_shape_more_dims;
@@ -166,6 +169,7 @@ module npu_dma_engine (
     .dp_prep_fill_o(dp_prep_fill),
     .dp_read_capture_o(dp_read_capture),
     .dp_read_data_o(dp_read_data),
+    .dp_source_cache_capture_o(dp_source_cache_capture),
     .dp_convert_o(dp_convert),
     .dp_rmw_capture_o(dp_rmw_capture),
     .dp_rmw_data_o(dp_rmw_data),
@@ -182,7 +186,7 @@ module npu_dma_engine (
     .stream_prefetch_addr_o(ctrl_stream_prefetch_addr),
     .stream_prefetch_beats_o(ctrl_stream_prefetch_beats),
     .stream_done_i(stream_done),
-    .stream_prefetch_issued_i(stream_prefetch_issued),
+    .stream_prefetch_issued_i(stream_prefetch_count),
     .stream_error_i(stream_error),
     .stream_error_status_i(stream_error_status),
     .stream_error_addr_i(stream_error_addr),
@@ -191,6 +195,7 @@ module npu_dma_engine (
     .dp_current_src_addr_i(dp_current_src_addr),
     .dp_current_dst_addr_i(dp_current_dst_addr),
     .dp_source_in_range_i(dp_source_in_range),
+    .dp_source_cache_hit_i(dp_source_cache_hit),
     .dp_destination_in_range_i(dp_destination_in_range),
     .dp_source_alignment_ok_i(dp_source_alignment_ok),
     .dp_destination_alignment_ok_i(dp_destination_alignment_ok),
@@ -202,6 +207,7 @@ module npu_dma_engine (
     .dp_fast_row_has_more_i(dp_fast_row_has_more),
     .dp_fast_burst_row_has_more_i(dp_fast_burst_row_has_more),
     .dp_fast_prefetch_beats_i(dp_fast_prefetch_beats),
+    .dp_fast_prefetch_repeat_i(dp_fast_prefetch_repeat),
     .dp_fast_after_prefetch_row_has_more_i(
       dp_fast_after_prefetch_row_has_more),
     .dp_shape_last_bit_i(dp_shape_last_bit),
@@ -226,6 +232,7 @@ module npu_dma_engine (
     .prep_fill_i(dp_prep_fill),
     .read_capture_i(dp_read_capture),
     .read_data_i(dp_read_data),
+    .source_cache_capture_i(dp_source_cache_capture),
     .convert_i(dp_convert),
     .rmw_capture_i(dp_rmw_capture),
     .rmw_data_i(dp_rmw_data),
@@ -243,6 +250,7 @@ module npu_dma_engine (
     .current_src_addr_o(dp_current_src_addr),
     .current_dst_addr_o(dp_current_dst_addr),
     .source_in_range_o(dp_source_in_range),
+    .source_cache_hit_o(dp_source_cache_hit),
     .destination_in_range_o(dp_destination_in_range),
     .source_alignment_ok_o(dp_source_alignment_ok),
     .destination_alignment_ok_o(dp_destination_alignment_ok),
@@ -254,6 +262,7 @@ module npu_dma_engine (
     .fast_row_has_more_o(dp_fast_row_has_more),
     .fast_burst_row_has_more_o(dp_fast_burst_row_has_more),
     .fast_prefetch_beats_o(dp_fast_prefetch_beats),
+    .fast_prefetch_repeat_o(dp_fast_prefetch_repeat),
     .fast_after_prefetch_row_has_more_o(
       dp_fast_after_prefetch_row_has_more),
     .shape_last_bit_o(dp_shape_last_bit),
@@ -278,7 +287,7 @@ module npu_dma_engine (
     .beats_i(dp_fast_beats_remaining),
     .prefetch_fire_i(stream_prefetch_fire),
     .prefetch_beats_i(ctrl_stream_prefetch_beats),
-    .prefetch_issued_o(stream_prefetch_issued),
+    .prefetch_count_o(stream_prefetch_count),
     .completed_beats_o(stream_completed_beats),
     .active_o(stream_active),
     .done_o(stream_done),

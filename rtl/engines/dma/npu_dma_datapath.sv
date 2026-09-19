@@ -9,6 +9,7 @@ module npu_dma_datapath (
   input  logic          prep_fill_i,
   input  logic          read_capture_i,
   input  logic [63:0]   read_data_i,
+  input  logic          source_cache_capture_i,
   input  logic          convert_i,
   input  logic          rmw_capture_i,
   input  logic [63:0]   rmw_data_i,
@@ -28,6 +29,7 @@ module npu_dma_datapath (
   output logic [48:0]   current_src_addr_o,
   output logic [48:0]   current_dst_addr_o,
   output logic          source_in_range_o,
+  output logic          source_cache_hit_o,
   output logic          destination_in_range_o,
   output logic          source_alignment_ok_o,
   output logic          destination_alignment_ok_o,
@@ -41,6 +43,7 @@ module npu_dma_datapath (
   output logic          fast_burst_row_has_more_o,
   output logic [npu_engine_pkg::NPU_DMA_FAST_BEAT_COUNT_W-1:0]
                        fast_prefetch_beats_o,
+  output logic          fast_prefetch_repeat_o,
   output logic          fast_after_prefetch_row_has_more_o,
   output logic          shape_last_bit_o,
   output logic          shape_more_dims_o,
@@ -82,6 +85,9 @@ module npu_dma_datapath (
   logic signed [31:0] source_value_q;
   logic signed [31:0] result_q;
   logic [63:0] rmw_beat_q;
+  logic [63:0] source_cache_q;
+  logic [45:0] source_cache_addr_q;
+  logic source_cache_valid_q;
   logic fast_beat_q;
   logic [NPU_DMA_FAST_BEAT_COUNT_W-1:0] fast_beats_remaining_q;
   logic [NPU_DMA_FAST_BEAT_COUNT_W-1:0] fast_row_limit_q;
@@ -210,6 +216,7 @@ module npu_dma_datapath (
   logic [45:0] fast_prefetch_dst_region_beats_left;
   logic [9:0] fast_prefetch_page_beats_left;
   logic [NPU_DMA_FAST_BEAT_COUNT_W-1:0] fast_prefetch_limit;
+  logic fast_prefetch_repeat_ok;
   logic [31:0] stream_completed_elements;
   logic [95:0] shape_mul_sum;
   logic [48:0] gather_mul_sum;
@@ -424,6 +431,20 @@ module npu_dma_datapath (
         fast_prefetch_page_beats_left < {1'b0, fast_prefetch_limit})
       fast_prefetch_limit = {1'b0, fast_prefetch_page_beats_left[7:0]};
 
+    /* Permit a second look-ahead only when two full bursts still fit in
+     * every compiler-provided boundary.  The stream mover can then keep
+     * three AXI bursts in flight without crossing a row, region, or page. */
+    fast_prefetch_repeat_ok =
+      (fast_prefetch_limit == fast_requested_beats) &&
+      (fast_prefetch_row_beats >= ({23'd0, fast_requested_beats} << 1)) &&
+      (fast_prefetch_src_region_beats_left >=
+       ({37'd0, fast_requested_beats} << 1)) &&
+      (fast_prefetch_dst_region_beats_left >=
+       ({37'd0, fast_requested_beats} << 1)) &&
+      ((src_space != 1 || dst_space != 0) ||
+       (fast_prefetch_page_beats_left >=
+        ({1'b0, fast_requested_beats} << 1)));
+
     case (transfer_src_dtype)
       NPU_DTYPE_INT8:
         fast_prefetch_elements = {23'd0, fast_prefetch_limit} << 3;
@@ -545,6 +566,9 @@ module npu_dma_datapath (
     current_src_addr_q[2:0] == 3'd0 &&
     current_dst_addr_q[2:0] == 3'd0 &&
     fast_remaining_elements >= {24'd0, fast_elements};
+  assign source_cache_hit_o = byte_mode && src_space == 1 &&
+    source_cache_valid_q &&
+    source_cache_addr_q == current_src_addr_q[48:3];
   assign fast_beat_o = fast_beat_q;
   assign fast_beats_remaining_o = fast_beats_remaining_q;
   assign fast_row_has_more_o =
@@ -554,6 +578,9 @@ module npu_dma_datapath (
   assign fast_prefetch_beats_o =
     (fast_beat_q && src_space == 1 && dst_space == 0 &&
      fast_burst_row_has_more_o) ? fast_prefetch_limit : 9'd0;
+  assign fast_prefetch_repeat_o =
+    (fast_beat_q && src_space == 1 && dst_space == 0 &&
+     fast_burst_row_has_more_o) ? fast_prefetch_repeat_ok : 1'b0;
   assign fast_after_prefetch_row_has_more_o =
     inner_index_q + fast_burst_elements + fast_prefetch_elements <
       shape_for_inner_dim;
@@ -592,6 +619,9 @@ module npu_dma_datapath (
         progress_q <= 64'd0;
         fast_beat_q <= 1'b0;
         fast_beats_remaining_q <= 9'd0;
+        source_cache_q <= 64'd0;
+        source_cache_addr_q <= 46'd0;
+        source_cache_valid_q <= 1'b0;
     end else case (state_i)
         ST_CHECK: begin
           if (shape_start_i) begin
@@ -688,6 +718,10 @@ module npu_dma_datapath (
         ST_PREP: begin
           rmw_beat_q <= 64'd0;
           fast_beat_q <= 1'b0;
+          if (source_cache_capture_i)
+            source_value_q <= 32'(load_element(
+              source_cache_q, current_src_addr_q[2:0], transfer_src_dtype
+            ));
           if (prep_fill_i)
             result_q <= fill_integer;
         end
@@ -713,6 +747,11 @@ module npu_dma_datapath (
           if (burst_error_beat_i) begin
             fast_beats_remaining_q <= fast_beats_remaining_q - 1'b1;
           end else if (read_capture_i) begin
+            if (byte_mode && src_space == 1) begin
+              source_cache_q <= read_data_i;
+              source_cache_addr_q <= current_src_addr_q[48:3];
+              source_cache_valid_q <= 1'b1;
+            end
             if (fast_beat_q && src_space == dst_space) begin
               rmw_beat_q <= read_data_i;
             end else if (!fast_beat_q) begin

@@ -16,7 +16,7 @@ module tb_npu_dma_system_to_l1_stream;
   logic [NPU_DMA_FAST_BEAT_COUNT_W-1:0] beats;
   logic prefetch_fire;
   logic [NPU_DMA_FAST_BEAT_COUNT_W-1:0] prefetch_beats;
-  logic prefetch_issued;
+  logic [1:0] prefetch_count;
   logic [NPU_DMA_FAST_BEAT_COUNT_W:0] completed_beats;
   logic active;
   logic done;
@@ -58,7 +58,7 @@ module tb_npu_dma_system_to_l1_stream;
     .beats_i(beats),
     .prefetch_fire_i(prefetch_fire),
     .prefetch_beats_i(prefetch_beats),
-    .prefetch_issued_o(prefetch_issued),
+    .prefetch_count_o(prefetch_count),
     .completed_beats_o(completed_beats),
     .active_o(active),
     .done_o(done),
@@ -175,9 +175,9 @@ module tb_npu_dma_system_to_l1_stream;
         l1_response_count != TRANSFER_BEATS - 1)
       $fatal(1, "stream drained with writes=%0d responses=%0d",
              l1_write_count, l1_response_count);
-    if (prefetch_issued || completed_beats != 10'(TRANSFER_BEATS))
+    if (prefetch_count != 0 || completed_beats != 10'(TRANSFER_BEATS))
       $fatal(1, "unexpected prefetch state issued=%0d completed=%0d",
-             prefetch_issued, completed_beats);
+             prefetch_count, completed_beats);
     for (index = 0; index < TRANSFER_BEATS - 1; index = index + 1) begin
       expected_source_index = index < ERROR_BEAT ? index : index + 1;
       if (l1_written_data[index] !== 64'(expected_source_index))

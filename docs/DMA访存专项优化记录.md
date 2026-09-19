@@ -1098,3 +1098,25 @@ L1 发出数和 L1 完成数，因此不改变错误 beat 排空、地址递增�
 8 KiB 流测试的 16-beat/256-beat 对比仍通过。该结果证明 FIFO 扩展没有改变 DMA 数据和
 错误处理协议。SoC 级 DDR 利用率需要用同一 Q25FUL2 包重新运行才能量化，当前不把单元
 测试结果当作 90% DDR 或 1.9 token/s 的证明。
+## 2026-09-19：SPLIT 字节流增加 DDR 源行缓存
+
+Q25FUL2 的 descriptor 统计显示，主要搬运不是对齐的 `COPY_1D`，而是
+`SPLIT(segment_count=64, segment_bytes=2, segment_stride=8)`。该模式从 DDR 连续取
+128 B，再将每两个字节写入 L1 中相隔 8 B 的位置。原实现每处理一个源字节都会按
+64-bit 总线重新读取所在 DDR beat；一个源 64-bit 行最多被重复读取 8 次，既扩大了
+DDR 流量，也把 RMW 等待传播到了后续计算。
+
+DMA datapath 现加入一个任务内有效的 64-bit source-line cache：缓存
+`current_src_addr[48:3]` 和整条 DDR 返回数据。字节模式命中同一行时，控制器直接跳过
+`ST_READ_REQ/ST_READ_RSP`，在 `ST_PREP` 从缓存选取字节；新 task 接收时清空 valid 位，
+不会跨 descriptor 泄漏数据。L1 非目标字节仍由原 RMW 路径保留。
+
+新增 directed SPLIT 回归：64 个两字节记录、8 B 目标步长的 128 B 源区，在目标行的
+其余 6 B 预填 `0xaa`。回归确认每个记录和填充字节正确，并确认 DDR 读请求从理论上的
+128 个单字节访问降为 **16 个 64-bit source-line 访问**。`make -C rtl/engines dma`
+通过，输出仍为 `tb_npu_dma_engine PASS` 和 `tb_npu_dma_system_to_l1_stream PASS`。
+
+该变化证明了 SPLIT 的重复读可被消除；尚未把 16 次单元测试读请求直接换算成 SoC
+token 加速。下一步在远端重建交互 SoC，并用相同 5M-cycle Q25 窗口比较
+`ddr_reads`、`mif_inter_request_idle` 和 DMA 活动周期，再决定是否合入长期的 DDR
+带宽预算。

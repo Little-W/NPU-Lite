@@ -25,7 +25,7 @@ module npu_dma_system_to_l1_stream #(
   input  logic          prefetch_fire_i,
   input  logic [npu_engine_pkg::NPU_DMA_FAST_BEAT_COUNT_W-1:0]
                        prefetch_beats_i,
-  output logic          prefetch_issued_o,
+  output logic [1:0]    prefetch_count_o,
   output logic [npu_engine_pkg::NPU_DMA_FAST_BEAT_COUNT_W:0]
                        completed_beats_o,
 
@@ -71,7 +71,7 @@ module npu_dma_system_to_l1_stream #(
   logic          error_valid_q;
   logic [2:0]    error_status_q;
   logic [47:0]   error_addr_q;
-  logic          prefetch_used_q;
+  logic [1:0]    prefetch_count_q;
 
   wire [47:0] current_mif_error_addr = src_addr_q +
     {35'd0, read_count_q, 3'b000};
@@ -123,8 +123,7 @@ module npu_dma_system_to_l1_stream #(
 
   assign active_o = active_q;
   assign done_o = done_q;
-  /* Keep this result through done_o so the controller advances by both bursts. */
-  assign prefetch_issued_o = prefetch_used_q;
+  assign prefetch_count_o = prefetch_count_q;
   assign completed_beats_o = beats_q;
   assign error_o = error_valid_q ||
     (mif_rsp_fire && mif_rsp_status_i != 3'd0) ||
@@ -152,7 +151,7 @@ module npu_dma_system_to_l1_stream #(
       error_valid_q <= 1'b0;
       error_status_q <= 3'd0;
       error_addr_q <= 48'd0;
-      prefetch_used_q <= 1'b0;
+      prefetch_count_q <= 2'd0;
     end else begin
       /*
        * Completion crosses into the DMA controller through a register.  The
@@ -171,11 +170,12 @@ module npu_dma_system_to_l1_stream #(
         error_valid_q <= 1'b0;
         error_status_q <= 3'd0;
         error_addr_q <= 48'd0;
-        prefetch_used_q <= 1'b0;
+        prefetch_count_q <= 2'd0;
       end else if (active_q) begin
-        if (prefetch_fire_i && !prefetch_used_q && prefetch_beats_i != 0) begin
+        if (prefetch_fire_i && prefetch_count_q != 2'd2 &&
+            prefetch_beats_i != 0) begin
           beats_q <= beats_next;
-          prefetch_used_q <= 1'b1;
+          prefetch_count_q <= prefetch_count_q + 2'd1;
         end
         if (mif_rsp_fire && mif_rsp_status_i != 3'd0 &&
             !error_valid_q) begin

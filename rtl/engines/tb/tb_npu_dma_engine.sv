@@ -330,6 +330,59 @@ module tb_npu_dma_engine;
     desc['h38 * 8 + 8 +: 2] = 2'd1;
     submit_and_expect(NPU_STATUS_BAD_DESC);
 
+    /*
+     * SPLIT source-line cache check.  A 128-byte DDR source is split into
+     * 64 two-byte records at an eight-byte L1 stride.  Without a source-line
+     * cache this byte-mode path would issue one 64-bit DDR read for every
+     * source byte; the cache must reduce it to the 16 distinct source lines
+     * while preserving the surrounding L1 bytes through RMW writes.
+     */
+    for (int unsigned byte_index = 0; byte_index < 128; byte_index++) begin
+      mif.mem['h1000 + byte_index] = 8'((byte_index * 29 + 3) & 'hff);
+    end
+    for (int unsigned byte_index = 0; byte_index < 512; byte_index++) begin
+      l1.mem['h1000 + byte_index] = 8'haa;
+    end
+    desc = '0;
+    opcode = NPU_DMA_SPLIT;
+    put8('h00, 8'h01);
+    put8('h01, 8'h01);
+    put16('h02, 16'd256);
+    put64('h08, 64'h1000);
+    put64('h20, 64'h1000);
+    put32('h38, 32'h0000_00c3);
+    put8('h40, 8'd1);
+    put8('h41, 8'd1);
+    put8('h42, 8'd0);
+    put8('h43, 8'd0);
+    put8('h44, 8'd0);
+    put8('h45, 8'd1);
+    put32('h48, 32'd64);
+    put64('h98, 64'd128);
+    put64('ha0, 64'd512);
+    put16('ha8, 16'd64);
+    put16('haa, 16'd2);
+    put32('hac, 32'd8);
+    clear_mif_read_trace();
+    submit_and_expect(NPU_STATUS_SUCCESS);
+    if (done_progress != 128)
+      $fatal(1, "DMA SPLIT source-cache progress %0d expected 128",
+             done_progress);
+    expect_uniform_mif_read_trace(16, 8'd0, 48'h1000, 48'd8);
+    for (int unsigned record = 0; record < 64; record++) begin
+      if (l1.mem['h1000 + record * 8] !==
+          8'((record * 2 * 29 + 3) & 'hff) ||
+          l1.mem['h1001 + record * 8] !==
+          8'(((record * 2 + 1) * 29 + 3) & 'hff)) begin
+        $fatal(1, "DMA SPLIT source-cache data mismatch record=%0d", record);
+      end
+      for (int unsigned lane = 2; lane < 8; lane++) begin
+        if (l1.mem['h1000 + record * 8 + lane] !== 8'haa)
+          $fatal(1, "DMA SPLIT RMW clobbered byte record=%0d lane=%0d",
+                 record, lane);
+      end
+    end
+
     l1.mem['h300] = 8'hf8;
     desc = '0;
     opcode = NPU_DMA_COPY_1D;
