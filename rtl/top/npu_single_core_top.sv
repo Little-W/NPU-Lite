@@ -1353,11 +1353,11 @@ module npu_single_core_top #(
     );
 
     npu_mif_arbiter #(
-        // Keep the command/program fetch responsive while allowing the
-        // data-DMA stream to use the complete eight-entry AXI read ring.
-        // The arbiter still releases ownership at the response boundary;
-        // the larger window only removes an artificial request-side bubble.
-        .DMA_WINDOW_WHILE_CLIENT1_WAITS(8)
+        // Keep the command/program fetch responsive, while allowing the
+        // data-DMA stream to fill four read bursts before yielding the MIF.
+        // This matches the AXI master's eight-entry read ring and removes a
+        // scheduler-imposed gap without changing ownership or response order.
+        .DMA_WINDOW_WHILE_CLIENT1_WAITS(4)
     ) u_control_mif_arbiter (
         .clk_i(core_clk_i),
         .reset_n(functional_reset_n),
