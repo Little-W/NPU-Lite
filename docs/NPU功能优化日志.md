@@ -5645,18 +5645,14 @@ token 为 `21467`，日志为 `.work/logs/qwen25_soc_v26_numeric_local_recheck_2
 可交互、多位置 ChatML；当前 31-position Q25FUL1/Q25FUL2 图仍因命令量和 Complex 长指令
 过大无法在短时间内完成首 token，不能把超时或旧的 `token=0/2480` 当作正确输出。
 
-### 2026-09-20：MIF 读窗口与 SoC 遥测位宽匹配
+### 2026-09-20：MIF 读窗口扩展实验回归（判负并回退）
 
 针对历史 v26 单 token 日志中 `mif_inter_request_idle=15779562`、而矩阵 PE 利用率已达
-`988122 ppm` 的木桶短板，将 `npu_single_core_top` 的控制/描述符 MIF arbiter 和 AXI MIF
-read ring 从 8 个 outstanding 统一扩展为 16 个；数据 DMA 在程序请求等待时的公平窗口由 4
-扩展为 8 个 burst。该修改只扩大有序读请求的窗口，不改变响应顺序、指令 ABI 或计算单元
-语义。SoC Chat 遥测端口同步扩展 response counter（13 bit）和 AXI read counter（5 bit），
-消除 16-entry 参数下的截断告警。
-
-验证结果：`make -C rtl mif-arbiter-test mif-read-lookahead-test`、`make -C rtl memory-test`
-以及 `make -C rtl/engines dma-stream` 通过；`make -C soc lint-qwen25-interactive` 返回 0，
-新增读环/遥测位宽没有引入新的 WIDTHTRUNC。更新后的 v26 SoC 数值回归正在本机后台运行，日志
-为 `.work/logs/qwen25_soc_v26_numeric_read16_local_20260920.log`；需等待
-`SOC_QWEN25_FULL_TOKEN`/`SOC_QWEN25_FULL_PASS` 后才能量化 DDR 利用率和 token/s 改善，当前不
-预先宣称性能收益。
+`988122 ppm` 的木桶短板，曾将控制/描述符 MIF arbiter 和 AXI MIF read ring 从 8 个
+outstanding 扩展为 16 个，并把 DMA 公平窗口由 4 扩展为 8 个 burst；遥测端口也同步扩大了
+计数器位宽。基础 `mif-arbiter-test`、`mif-read-lookahead-test`、memory 和 DMA stream
+测试均通过，但 SoC 数值回归在 1,000 万周期后稳定停在
+`program_outstanding=8`、`axi_read_beats_remaining=119`，没有继续产生进度，说明读响应计数
+与现有 AXI/DDR 返回路径不兼容。该实验没有可接受的功能或性能结果，已回退到原来的 8-entry
+读环和 4-burst 公平窗口；后续若继续扩大窗口，必须先在 AXI/DDR 级别补充多 outstanding
+响应乱序/跨 burst 回归，再进入 SoC。
