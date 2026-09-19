@@ -87,7 +87,7 @@ internal interface; bits 11 and 10 are always zero for an inline instruction.
 | `[79:0]` | `payload` | Operation-specific inline parameters |
 
 The six-bit opcode has the following decode. Field 53 is consumed only by the
-program sequencer; values 55 through 63 are illegal.
+program sequencer; values 57 through 63 are illegal.
 
 | Values | Engine | Operations |
 | --- | --- | --- |
@@ -111,6 +111,7 @@ program sequencer; values 55 through 63 are illegal.
 | 53 | Program sequencer | CONTEXT_GUARD; never enters the scheduler |
 | 54 | Matrix | MQR4_CONTINUE; rebuild the next v2/v3 tile from the cached descriptor and four L1 addresses |
 | 55 | Matrix | MQR4_INLINE; rebuild REDUCE/FINAL tile0 from the cached ACCUM template and four L1 addresses |
+| 56 | Complex | DYNAMIC_A8_INLINE; build the compact per-token A8 descriptor from three L1 addresses, length, and source dtype |
 
 GATHER_ND and SCATTER_ND are enabled and expand their shared indexed-record
 payload into opposite-direction DMA descriptors. Scatter reads packed records

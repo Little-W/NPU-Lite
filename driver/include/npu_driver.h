@@ -96,6 +96,8 @@ extern "C" {
 #define NPU_DRV_ISA_PROGRAM_CONTEXT_GUARD (UINT64_C(1) << 10u)
 /* MQR4 tile-0 REDUCE/FINAL commands reuse the cached ACCUM descriptor. */
 #define NPU_DRV_ISA_MQR4_INLINE (UINT64_C(1) << 11u)
+/* Compact DYNAMIC_A8 command; scale remains in the runtime M4TS state. */
+#define NPU_DRV_ISA_DYNAMIC_A8_INLINE (UINT64_C(1) << 12u)
 
 #define NPU_DRV_CORE_START UINT64_C(0x1)
 #define NPU_DRV_CORE_STOP UINT64_C(0x2)
@@ -263,7 +265,9 @@ typedef enum {
     /* Field 53 is reserved for the program sequencer context guard. */
     NPU_DRV_OPCODE_MATRIX_MQR4_CONTINUE = 54,
     /* Cached ACCUM/tile0 template with phase in timeout_class[1:0]. */
-    NPU_DRV_OPCODE_MATRIX_MQR4_INLINE = 55
+    NPU_DRV_OPCODE_MATRIX_MQR4_INLINE = 55,
+    /* Three L1 addresses, length, and source dtype in the inline payload. */
+    NPU_DRV_OPCODE_COMPLEX_DYNAMIC_A8_INLINE = 56
 } npu_drv_opcode_t;
 
 #define NPU_DRV_MQR4_DESC_BYTES 256u
@@ -905,6 +909,16 @@ int npu_drv_mqr4_continue_payload_encode(
     uint32_t profile_l1_addr,
     uint32_t wide_l1_addr,
     uint32_t output_l1_addr,
+    npu_drv_payload80_t *payload);
+/* Compact field-56 DYNAMIC_A8 command.  The command carries only the
+ * fixed L1 locations and row length; the changing per-token scale is
+ * published through the M4TS state and is not encoded in cmd128. */
+int npu_drv_dynamic_a8_inline_payload_encode(
+    uint32_t source_l1_addr,
+    uint32_t state_l1_addr,
+    uint32_t destination_l1_addr,
+    uint16_t length,
+    npu_drv_dtype_t source_dtype,
     npu_drv_payload80_t *payload);
 int npu_drv_dynamic_a8_descriptor_encode(
     const npu_drv_dynamic_a8_desc_fields_t *fields,

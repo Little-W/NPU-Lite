@@ -118,6 +118,10 @@ package npu_rtl_pkg;
    * from tile column zero.  The payload remains the four 20-bit L1
    * addresses; timeout_class carries the phase for this Matrix-only ABI. */
   localparam logic [5:0] NPU_CMD_FIELD_MQR4_INLINE = 6'd55;
+  /* Compact per-token A8 producer.  The 80-bit payload carries three L1
+   * addresses, length and source dtype; the M4TS state still carries the
+   * runtime-generated scale and reciprocal. */
+  localparam logic [5:0] NPU_CMD_FIELD_DYNAMIC_A8_INLINE = 6'd56;
   localparam logic [7:0] NPU_OPCODE_DMA_COPY_1D      = 8'h20;
   localparam logic [7:0] NPU_OPCODE_DMA_COPY_ND      = 8'h21;
   localparam logic [7:0] NPU_OPCODE_DMA_FILL         = 8'h22;
@@ -173,7 +177,8 @@ package npu_rtl_pkg;
   );
     return opcode_field <= 6'd52 ||
            opcode_field == NPU_CMD_FIELD_MQR4_CONTINUE ||
-           opcode_field == NPU_CMD_FIELD_MQR4_INLINE;
+           opcode_field == NPU_CMD_FIELD_MQR4_INLINE ||
+           opcode_field == NPU_CMD_FIELD_DYNAMIC_A8_INLINE;
   endfunction
 
   function automatic logic [3:0] npu_cmd_engine_from_opcode(
@@ -186,6 +191,8 @@ package npu_rtl_pkg;
         opcode_field == NPU_CMD_FIELD_MQR4_CONTINUE ||
         opcode_field == NPU_CMD_FIELD_MQR4_INLINE)
       return NPU_ENGINE_MATRIX;
+    if (opcode_field == NPU_CMD_FIELD_DYNAMIC_A8_INLINE)
+      return NPU_ENGINE_COMPLEX;
     if (opcode_field == 6'd44 || opcode_field == 6'd46 ||
         opcode_field == 6'd52)
       return NPU_ENGINE_CONTROL;
@@ -234,6 +241,7 @@ package npu_rtl_pkg;
       6'd48: return NPU_OPCODE_MQR4_GEMM;
       6'd49: return NPU_OPCODE_ONLINE_SOFTMAX_PV_I;
       6'd50: return NPU_OPCODE_DYNAMIC_A8_I;
+      NPU_CMD_FIELD_DYNAMIC_A8_INLINE: return NPU_OPCODE_DYNAMIC_A8_I;
       6'd51: return NPU_OPCODE_FP32_MUL_SCALE_I;
       6'd52: return NPU_OPCODE_EVENT_REARM_RANGE;
       NPU_CMD_FIELD_MQR4_CONTINUE: return NPU_OPCODE_MQR4_GEMM;

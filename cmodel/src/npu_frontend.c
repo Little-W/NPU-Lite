@@ -3,11 +3,30 @@
 
 #include <string.h>
 
+static void npu_frontend_store_u32(uint8_t bytes[16],
+                                   uint32_t offset,
+                                   uint32_t value);
+static void npu_frontend_store_u32(uint8_t bytes[16],
+                                   uint32_t offset,
+                                   uint32_t value)
+{
+    uint32_t index;
+    for (index = 0u; index < 4u; index++) {
+        bytes[offset + index] = (uint8_t)(value >> (index * 8u));
+    }
+}
+
+static void npu_frontend_store_u64(uint8_t bytes[16],
+                                   uint32_t offset,
+                                   uint64_t value);
+static int npu_frontend_l1_range(uint64_t address, uint64_t bytes);
+
 enum {
     NPU_FRONTEND_CMD_MQR4_GEMM = 48u,
     NPU_FRONTEND_CMD_DYNAMIC_A8 = 50u,
     NPU_FRONTEND_CMD_MQR4_CONTINUE = 54u,
     NPU_FRONTEND_CMD_MQR4_INLINE = 55u,
+    NPU_FRONTEND_CMD_DYNAMIC_A8_INLINE = 56u,
     NPU_FRONTEND_MQR4_PHASE_ACCUM = 1u,
     NPU_FRONTEND_MQR4_PHASE_REDUCE = 2u,
     NPU_FRONTEND_MQR4_PHASE_FINAL = 3u,
@@ -29,6 +48,87 @@ static uint32_t npu_frontend_payload20(const npu_cmd_t *command,
         value = (uint64_t)command->inline_payload_hi >> (lsb - 64u);
     }
     return (uint32_t)(value & UINT64_C(0xfffff));
+}
+
+static uint32_t npu_frontend_payload13(const npu_cmd_t *command,
+                                       uint32_t lsb)
+{
+    uint64_t value;
+
+    if (lsb < 64u) {
+        value = command->inline_payload_lo >> lsb;
+        if (lsb + 13u > 64u) {
+            value |= (uint64_t)command->inline_payload_hi << (64u - lsb);
+        }
+    } else {
+        value = (uint64_t)command->inline_payload_hi >> (lsb - 64u);
+    }
+    return (uint32_t)(value & UINT64_C(0x1fff));
+}
+
+static npu_status_t npu_frontend_dynamic_a8_inline(
+    const npu_cmd_t *command,
+    const npu_wire_limits_t *limits,
+    npu_task_request_t *request,
+    npu_wire_meta_t *meta)
+{
+    uint8_t descriptor[NPU_FRONTEND_MQR4_DESC_BYTES];
+    uint32_t source_addr;
+    uint32_t state_addr;
+    uint32_t destination_addr;
+    uint32_t length;
+    uint32_t source_dtype;
+    uint32_t source_stride;
+    uint32_t destination_stride;
+    npu_cmd_t descriptor_command;
+
+    source_addr = npu_frontend_payload20(command, 0u);
+    state_addr = npu_frontend_payload20(command, 20u);
+    destination_addr = npu_frontend_payload20(command, 40u);
+    length = npu_frontend_payload13(command, 60u);
+    source_dtype = (uint32_t)((command->inline_payload_hi >> 9u) & 0x03u);
+    if ((command->inline_payload_hi & UINT16_C(0xF800)) != 0u ||
+        length == 0u || length > 4864u ||
+        (source_dtype != NPU_DTYPE_INT8 &&
+         source_dtype != NPU_DTYPE_INT32) ||
+        source_addr == 0u || state_addr == 0u || destination_addr == 0u ||
+        (state_addr & 63u) != 0u) {
+        return NPU_STATUS_BAD_DESC;
+    }
+    source_stride = source_dtype == NPU_DTYPE_INT8
+        ? ((length + 7u) / 8u) * 8u
+        : ((length + 1u) / 2u) * 8u;
+    destination_stride = ((length + 7u) / 8u) * 8u;
+    if (!npu_frontend_l1_range(source_addr,
+                               source_dtype == NPU_DTYPE_INT8
+                                   ? length : (uint64_t)length * 4u) ||
+        !npu_frontend_l1_range(state_addr, 64u) ||
+        !npu_frontend_l1_range(destination_addr, length)) {
+        return NPU_STATUS_ADDR_FAULT;
+    }
+    memset(descriptor, 0, sizeof(descriptor));
+    descriptor[0x00u] = 1u;
+    descriptor[0x01u] = 4u;
+    descriptor[0x03u] = 1u;
+    npu_frontend_store_u64(descriptor, 0x08u, source_addr);
+    npu_frontend_store_u64(descriptor, 0x10u, state_addr);
+    npu_frontend_store_u64(descriptor, 0x20u, destination_addr);
+    npu_frontend_store_u32(descriptor, 0x38u,
+                            UINT32_C(0x00011044) | source_dtype);
+    npu_frontend_store_u32(descriptor, 0x3cu, command->command_id);
+    npu_frontend_store_u32(descriptor, 0x40u, 1u);
+    npu_frontend_store_u32(descriptor, 0x44u, length);
+    npu_frontend_store_u32(descriptor, 0x48u, length);
+    npu_frontend_store_u32(descriptor, 0x4cu, 24u);
+    npu_frontend_store_u32(descriptor, 0x50u, source_stride);
+    npu_frontend_store_u32(descriptor, 0x54u, 64u);
+    npu_frontend_store_u32(descriptor, 0x5cu, destination_stride);
+    descriptor_command = *command;
+    descriptor_command.inline_format = 0u;
+    descriptor_command.inline_dtype = NPU_DTYPE_INT32;
+    return npu_wire_decode_descriptor(&descriptor_command, descriptor,
+                                      sizeof(descriptor), limits,
+                                      request, meta);
 }
 
 static int npu_frontend_l1_range(uint64_t address, uint64_t bytes)
@@ -372,6 +472,12 @@ npu_status_t npu_model_submit_wire(npu_model_t *model,
         } else if (opcode_field == NPU_FRONTEND_CMD_MQR4_INLINE) {
             status = npu_frontend_mqr4_inline(
                 model, &command, &request);
+            if (status != NPU_STATUS_SUCCESS) {
+                return status;
+            }
+        } else if (opcode_field == NPU_FRONTEND_CMD_DYNAMIC_A8_INLINE) {
+            status = npu_frontend_dynamic_a8_inline(
+                &command, &limits, &request, &meta);
             if (status != NPU_STATUS_SUCCESS) {
                 return status;
             }

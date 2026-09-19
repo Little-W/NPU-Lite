@@ -85,10 +85,12 @@ class CommandTests(unittest.TestCase):
             )),
             16,
         )
-        with self.assertRaisesRegex(npu_assembler.CompileError, "0..55"):
-            npu_assembler.encode_command128(
+        self.assertEqual(
+            len(npu_assembler.encode_command128(
                 0, 1, 56, 1, 0, 0, "none", "none", "none"
-            )
+            )),
+            16,
+        )
         self.assertEqual(
             len(npu_assembler.encode_command128(
                 0, 1, 0, 0, 0, 0, "none", "none", "none"
@@ -2328,6 +2330,41 @@ class AssemblerTests(unittest.TestCase):
         self.assertEqual(struct.unpack_from("<I", descriptor, 0x38)[0], 0x00011045)
         self.assertEqual(struct.unpack_from("<IIII", descriptor, 0x50),
                          (256, 64, 0, 256))
+
+    def test_dynamic_a8_inline_has_no_descriptor_and_static_payload(self) -> None:
+        document = {
+            "schema_version": 1,
+            "target": {"command_format": "cmd128"},
+            "tensors": {
+                "source": {"addr": 0x1000, "space": "l1", "dtype": "int32",
+                           "region_bytes": 512},
+                "state": {"addr": 0x2000, "space": "l1", "dtype": "int8",
+                          "region_bytes": 64},
+                "codes": {"addr": 0x3000, "space": "l1", "dtype": "int8",
+                          "region_bytes": 128},
+            },
+            "operations": [{
+                "name": "dynamic_a8_inline", "engine": "complex",
+                "opcode": "DYNAMIC_A8_INLINE",
+                "fields": {
+                    "common": {"src0": "source", "src1": "state",
+                               "dst": "codes"},
+                    "complex": {"length": 128},
+                },
+            }],
+        }
+        operations, commands = npu_assembler.compile_document(document)
+        low, high = struct.unpack("<QQ", commands)
+        payload = low | ((high & 0xFFFF) << 64)
+        self.assertEqual((high >> 58) & 0x3F, 56)
+        self.assertEqual((high >> 16) & 0x3, 2)
+        self.assertEqual(payload & 0xFFFFF, 0x1000)
+        self.assertEqual((payload >> 20) & 0xFFFFF, 0x2000)
+        self.assertEqual((payload >> 40) & 0xFFFFF, 0x3000)
+        self.assertEqual((payload >> 60) & 0x1FFF, 128)
+        self.assertEqual((payload >> 73) & 0x3, 2)
+        self.assertEqual(payload >> 75, 0)
+        self.assertEqual(operations[0].descriptor, b"")
 
     def test_rms_a8_reuses_dynamic_descriptor_command(self) -> None:
         document = {

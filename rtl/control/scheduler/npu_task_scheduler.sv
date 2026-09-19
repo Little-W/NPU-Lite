@@ -973,7 +973,9 @@ module npu_task_scheduler #(
                                   cfe_cmd_i[127:122] ==
                                     NPU_CMD_FIELD_MQR4_CONTINUE ||
                                   cfe_cmd_i[127:122] ==
-                                    NPU_CMD_FIELD_MQR4_INLINE;
+                                    NPU_CMD_FIELD_MQR4_INLINE ||
+                                  cfe_cmd_i[127:122] ==
+                                    NPU_CMD_FIELD_DYNAMIC_A8_INLINE;
   assign cmd_static_valid = cmd_uses_external_desc
     ? (cfe_desc_present_i && cfe_desc_valid_i &&
        (cfe_desc_flat_i[15:8] == {4'd0, cmd_engine}) &&

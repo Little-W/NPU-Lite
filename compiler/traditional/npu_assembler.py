@@ -106,6 +106,9 @@ OPCODES = {
         # Dynamic-A8/M4TS control path.  This opcode alias lets the IR name
         # the producer fusion without consuming another cmd128 opcode field.
         "RMS_A8": 0x91,
+        # Compact field-56 form.  The command carries fixed L1 locations;
+        # the per-token scale remains in the M4TS state.
+        "DYNAMIC_A8_INLINE": 0x93,
         "FP32_MUL_SCALE": 0x92,
     },
 }
@@ -167,6 +170,7 @@ _OPCODE_NAMES = (
     ("control", "CONTEXT_GUARD"),
     ("matrix", "MQR4_CONTINUE"),
     ("matrix", "MQR4_INLINE"),
+    ("complex", "DYNAMIC_A8_INLINE"),
 )
 OPCODE_FIELDS = {
     pair: opcode for opcode, pair in enumerate(_OPCODE_NAMES)
@@ -2017,6 +2021,67 @@ def encode_dynamic_a8_descriptor(
     return descriptor_addr, DTYPE_CODES["int32"], bytes(descriptor), descriptor_addr
 
 
+def encode_dynamic_a8_inline_payload(
+    common: Mapping[str, Any],
+    fields: Mapping[str, Any],
+    tensors: Mapping[str, Mapping[str, Any]],
+    location: str,
+) -> tuple[int, int]:
+    """Encode field-56 DYNAMIC_A8 without a 256-byte DDR descriptor.
+
+    The command is static across tokens.  Only the M4TS state contents are
+    updated by the runtime producer, so no command rewrite is required for a
+    new token.  The header dtype is INT32 for the Complex descriptor contract;
+    the source dtype is carried in payload[74:73].
+    """
+    source = resolve_tensor(common.get("src0"), tensors, f"{location}.src0")
+    state = resolve_tensor(common.get("src1"), tensors, f"{location}.src1")
+    destination = resolve_tensor(common.get("dst"), tensors, f"{location}.dst")
+    if not source or not state or not destination:
+        raise fail(location, "DYNAMIC_A8_INLINE requires src0, src1 state, and dst")
+    source_dtype = tensor_dtype(source, "int32", f"{location}.src0")
+    if source_dtype not in ("int32", "int8"):
+        raise fail(f"{location}.src0.dtype", "must use FP32-in-INT32 or INT8")
+    for name, tensor, dtype in (
+        ("src1", state, "int8"), ("dst", destination, "int8"),
+    ):
+        if tensor_dtype(tensor, dtype, f"{location}.{name}") != dtype:
+            raise fail(f"{location}.{name}.dtype", f"must use {dtype}")
+        if str(tensor.get("space", "l1")).lower() != "l1":
+            raise fail(f"{location}.{name}.space", "must reside in the 1 MiB L1")
+    length = parse_int(fields.get("length"), f"{location}.length", 1, 4864)
+    source_addr = tensor_addr(source, f"{location}.src0")
+    state_addr = tensor_addr(state, f"{location}.src1")
+    destination_addr = tensor_addr(destination, f"{location}.dst")
+    source_span = length * (1 if source_dtype == "int8" else 4)
+    regions = (
+        ("src0", source, source_addr, source_span),
+        ("src1", state, state_addr, 64),
+        ("dst", destination, destination_addr, length),
+    )
+    for name, tensor, address, span in regions:
+        region_bytes = parse_int(
+            tensor.get("region_bytes"), f"{location}.{name}.region_bytes",
+            span, 1 << 20,
+        )
+        if region_bytes < span:
+            raise fail(f"{location}.{name}.region_bytes", "is smaller than the operand")
+        if address == 0 or address + span > (1 << 20):
+            raise fail(f"{location}.{name}.addr", "operand must fit in the 1 MiB L1")
+    if state_addr % 64:
+        raise fail(f"{location}.src1.addr", "M4TS state must be 64-byte aligned")
+    payload = 0
+    for value, lsb, width, name in (
+        (source_addr, 0, 20, "src0.addr"),
+        (state_addr, 20, 20, "src1.addr"),
+        (destination_addr, 40, 20, "dst.addr"),
+        (length, 60, 13, "length"),
+        (DTYPE_CODES[source_dtype], 73, 2, "src0.dtype"),
+    ):
+        payload = pack_field(payload, value, lsb, width, f"{location}.{name}")
+    return payload, DTYPE_CODES["int32"]
+
+
 def encode_rms_a8_descriptor(
     common: Mapping[str, Any],
     fields: Mapping[str, Any],
@@ -3141,7 +3206,12 @@ def compile_document(
                 f"{location}.fields.vector",
             )
         else:
-            if opcode_name == "DYNAMIC_A8":
+            if opcode_name == "DYNAMIC_A8_INLINE":
+                payload, dtype = encode_dynamic_a8_inline_payload(
+                    common, engine_fields, tensors,
+                    f"{location}.fields.complex",
+                )
+            elif opcode_name == "DYNAMIC_A8":
                 payload, dtype, descriptor, descriptor_addr = \
                     encode_dynamic_a8_descriptor(
                         common, engine_fields, tensors,
