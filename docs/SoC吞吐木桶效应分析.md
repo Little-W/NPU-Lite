@@ -643,3 +643,33 @@ MIF active 仅占 active+inter-request-idle 的约 31.34%，而 PE 发射槽位�
 可确认的木桶短板是 DMA 请求源之间的空洞和跨阶段依赖，暂不把增加 PE 或盲目扩大 MIF
 outstanding 深度作为结论。待首 token 输出后，再依据完整 token 的请求粒度和重复读取统计
 决定编译器预取/驻留改动。
+
+## 2026-09-20：单 position DDR 基线与完整 prompt 规模核对
+
+已有的本机 DDR 数值回归
+`.work/logs/qwen25_soc_v26_l1fix_numeric_background_20260914_1819.log` 完成了一个完整
+position 图，输出 token `21467` 与 golden 一致。使用
+`soc/tools/analyze_qwen25_ddr_traffic.py` 复核得到：
+
+| 指标 | 结果 |
+| --- | ---: |
+| program cycles | 51,333,024 |
+| 100 MHz 等效 token/s | 1.9481 |
+| DDR read bytes | 265,521,040 |
+| 全 token 读带宽利用率（8 B/cycle） | 64.66% |
+| MIF active cycles | 35,454,309 |
+| MIF active-window 读带宽利用率 | 93.61% |
+| MIF inter-request idle | 15,779,562 |
+| Matrix PE 槽位利用率 | 98.81% |
+| DMA/Matrix overlap | 35,010,552 cycles |
+
+该结果说明单 position 计算已经接近 2 token/s，PE 利用率和 MIF active-window 利用率达到
+目标；全 token 带宽利用率低于 90% 的主要原因是请求间空洞，而不是 DDR 峰值带宽不够。
+编译器结构文件的外部 DMA 区间审计为 264,064,960 B，唯一物理区间同样为
+264,064,960 B，当前 position 没有检测到重复读取；后续应优先压缩 MIF inter-request idle、
+把写回与下一块预取连续化，并保持该读流量不被重复放大。
+
+另一方面，当前 Q25FUL1 ChatML 诊断包的 manifest 为 31 个 position、总计 2,890,626 条
+命令。它适合功能二分，不适合直接作为长对话性能回归：本机 12-thread 仿真每 10M 周期约
+耗时 280 s，完整前缀预计超过 40 h。要完成三轮 32K 验收，必须使用可复用/流式 position
+图或提供预填充 KV 的短图入口；不能把单 position 的 1.9481 token/s 外推为完整对话结果。
