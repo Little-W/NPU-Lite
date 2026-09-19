@@ -550,6 +550,12 @@ struct ProfileCounters {
     std::uint64_t mif_r_backpressure = 0;
     std::uint64_t mif_active = 0;
     std::uint64_t mif_inter_request_idle = 0;
+    std::uint64_t mif_dma_requests = 0;
+    std::uint64_t mif_program_requests = 0;
+    std::uint64_t mif_dma_owner_active = 0;
+    std::uint64_t mif_program_owner_active = 0;
+    std::uint64_t mif_dma_wait = 0;
+    std::uint64_t mif_program_wait = 0;
     std::uint64_t pe_issues = 0;
     std::uint64_t matrix_compute_window_cycles = 0;
     std::uint64_t matrix_active_step_cycles = 0;
@@ -750,6 +756,12 @@ int main(int argc, char **argv)
             top.npu_mif_r_backpressure_cycle_count_o,
             top.npu_mif_active_cycle_count_o,
             top.npu_mif_inter_request_idle_cycle_count_o,
+            top.npu_mif_dma_request_count_o,
+            top.npu_mif_program_request_count_o,
+            top.npu_mif_dma_owner_active_cycle_count_o,
+            top.npu_mif_program_owner_active_cycle_count_o,
+            top.npu_mif_dma_wait_cycle_count_o,
+            top.npu_mif_program_wait_cycle_count_o,
             top.npu_matrix_pe_issue_count_o,
             top.npu_matrix_compute_window_cycle_count_o,
             top.npu_matrix_active_step_cycle_count_o,
@@ -814,6 +826,18 @@ int main(int argc, char **argv)
                   << delta(b.mif_r_gaps, a.mif_r_gaps)
                   << " mif_r_backpressure="
                   << delta(b.mif_r_backpressure, a.mif_r_backpressure)
+                  << " mif_dma_requests="
+                  << delta(b.mif_dma_requests, a.mif_dma_requests)
+                  << " mif_program_requests="
+                  << delta(b.mif_program_requests, a.mif_program_requests)
+                  << " mif_dma_owner_active="
+                  << delta(b.mif_dma_owner_active, a.mif_dma_owner_active)
+                  << " mif_program_owner_active="
+                  << delta(b.mif_program_owner_active, a.mif_program_owner_active)
+                  << " mif_dma_wait="
+                  << delta(b.mif_dma_wait, a.mif_dma_wait)
+                  << " mif_program_wait="
+                  << delta(b.mif_program_wait, a.mif_program_wait)
                   << '\n' << std::flush;
     };
     const auto advance_half_cycle = [&]() {
@@ -1183,6 +1207,18 @@ int main(int argc, char **argv)
                       << " mif_active=" << top.npu_mif_active_cycle_count_o
                       << " mif_inter_request_idle="
                       << top.npu_mif_inter_request_idle_cycle_count_o
+                      << " mif_dma_requests="
+                      << top.npu_mif_dma_request_count_o
+                      << " mif_program_requests="
+                      << top.npu_mif_program_request_count_o
+                      << " mif_dma_owner_active="
+                      << top.npu_mif_dma_owner_active_cycle_count_o
+                      << " mif_program_owner_active="
+                      << top.npu_mif_program_owner_active_cycle_count_o
+                      << " mif_dma_wait="
+                      << top.npu_mif_dma_wait_cycle_count_o
+                      << " mif_program_wait="
+                      << top.npu_mif_program_wait_cycle_count_o
                       << " panel_stalls="
                       << top.npu_matrix_panel_stall_cycle_count_o
                       << " dma_l1_stalls="
@@ -1329,6 +1365,18 @@ int main(int argc, char **argv)
                       << " mif_active=" << top.npu_mif_active_cycle_count_o
                       << " mif_inter_request_idle="
                       << top.npu_mif_inter_request_idle_cycle_count_o
+                      << " mif_dma_requests="
+                      << top.npu_mif_dma_request_count_o
+                      << " mif_program_requests="
+                      << top.npu_mif_program_request_count_o
+                      << " mif_dma_owner_active="
+                      << top.npu_mif_dma_owner_active_cycle_count_o
+                      << " mif_program_owner_active="
+                      << top.npu_mif_program_owner_active_cycle_count_o
+                      << " mif_dma_wait="
+                      << top.npu_mif_dma_wait_cycle_count_o
+                      << " mif_program_wait="
+                      << top.npu_mif_program_wait_cycle_count_o
                       << " dma_active="
                       << top.npu_dma_active_cycle_count_o
                       << " matrix_active="

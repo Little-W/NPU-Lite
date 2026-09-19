@@ -32,6 +32,12 @@ module tb_npu_rv64_soc_chat (
     output logic [63:0] npu_mif_r_backpressure_cycle_count_o,
     output logic [63:0] npu_mif_active_cycle_count_o,
     output logic [63:0] npu_mif_inter_request_idle_cycle_count_o,
+    output logic [63:0] npu_mif_dma_request_count_o,
+    output logic [63:0] npu_mif_program_request_count_o,
+    output logic [63:0] npu_mif_dma_owner_active_cycle_count_o,
+    output logic [63:0] npu_mif_program_owner_active_cycle_count_o,
+    output logic [63:0] npu_mif_dma_wait_cycle_count_o,
+    output logic [63:0] npu_mif_program_wait_cycle_count_o,
     output logic        npu_axi_ar_handshake_o,
     output logic [63:0] npu_axi_araddr_o,
     output logic [7:0]  npu_axi_arlen_o,
@@ -157,6 +163,18 @@ module tb_npu_rv64_soc_chat (
         u_dut.u_npu.u_axi_mif_master.mif_telemetry_active_cycle_count_q;
     assign npu_mif_inter_request_idle_cycle_count_o =
         u_dut.u_npu.u_axi_mif_master.mif_telemetry_inter_request_idle_cycle_count_q;
+    assign npu_mif_dma_request_count_o =
+        u_dut.u_npu.u_control_mif_arbiter.mif_telemetry_client0_request_count_q;
+    assign npu_mif_program_request_count_o =
+        u_dut.u_npu.u_control_mif_arbiter.mif_telemetry_client1_request_count_q;
+    assign npu_mif_dma_owner_active_cycle_count_o =
+        u_dut.u_npu.u_control_mif_arbiter.mif_telemetry_owner0_active_cycle_count_q;
+    assign npu_mif_program_owner_active_cycle_count_o =
+        u_dut.u_npu.u_control_mif_arbiter.mif_telemetry_owner1_active_cycle_count_q;
+    assign npu_mif_dma_wait_cycle_count_o =
+        u_dut.u_npu.u_control_mif_arbiter.mif_telemetry_client0_wait_cycle_count_q;
+    assign npu_mif_program_wait_cycle_count_o =
+        u_dut.u_npu.u_control_mif_arbiter.mif_telemetry_client1_wait_cycle_count_q;
 `else
     assign npu_mif_ar_accept_count_o = 64'd0;
     assign npu_mif_r_beat_count_o = 64'd0;
@@ -166,6 +184,12 @@ module tb_npu_rv64_soc_chat (
     assign npu_mif_r_backpressure_cycle_count_o = 64'd0;
     assign npu_mif_active_cycle_count_o = 64'd0;
     assign npu_mif_inter_request_idle_cycle_count_o = 64'd0;
+    assign npu_mif_dma_request_count_o = 64'd0;
+    assign npu_mif_program_request_count_o = 64'd0;
+    assign npu_mif_dma_owner_active_cycle_count_o = 64'd0;
+    assign npu_mif_program_owner_active_cycle_count_o = 64'd0;
+    assign npu_mif_dma_wait_cycle_count_o = 64'd0;
+    assign npu_mif_program_wait_cycle_count_o = 64'd0;
 `endif
     assign cpu_mcause_o = u_dut.u_soc.u_core.u_csr.mcause;
     assign npu_irq_signal_o = u_dut.npu_irq_o;
