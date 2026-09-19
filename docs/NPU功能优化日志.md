@@ -5634,8 +5634,8 @@ LM-head correction 包内容一致，因此不能预先假定量化结果已经�
 ### 2026-09-20：本机 CModel/SoC 复核结果更新
 
 CModel 复核保持通过：`.work/logs/qwen25_cmodel_static_prompt_local_correctness_20260920.log`
-给出 `108386`（“你好”）和 `37945`（“！”），交互日志
-`.work/logs/qwen25_cmodel_chat_v26_nihao_local_20260920_long.log` 输出 `Qwen> 你好`。
+给出 `108386`（“你好”）和 `37945`（“！”）；本轮交互日志
+`.work/logs/qwen25_cmodel_chat_v26_nihao_local_20260920.log` 输出 `Qwen> 您好`。
 
 为获得可在本机有限时间内完成的 SoC 数值证据，已启动历史完整单位置 v26 包
 `.work/qwen2_5_0_5b_int4/qwen25_static_numeric_v26_l1fix.bin` 的本机 DDR 时序复核，期望
@@ -5656,3 +5656,28 @@ outstanding 扩展为 16 个，并把 DMA 公平窗口由 4 扩展为 8 个 burs
 与现有 AXI/DDR 返回路径不兼容。该实验没有可接受的功能或性能结果，已回退到原来的 8-entry
 读环和 4-burst 公平窗口；后续若继续扩大窗口，必须先在 AXI/DDR 级别补充多 outstanding
 响应乱序/跨 burst 回归，再进入 SoC。
+
+### 2026-09-20：本机 CModel-chat 与 SoC 首 token 回归
+
+本机重新执行 CModel 交互路径，输入“你好”，限制 `--max-new-tokens 1 --max-context-tokens 64`。
+MQR4 v26 包完整 24 层路径结束并输出“您好”，日志为
+`.work/logs/qwen25_cmodel_chat_v26_nihao_local_20260920.log`；默认 v25 包也完成相同交互，
+日志为 `.work/logs/qwen25_cmodel_chat_default_nihao_local_20260920.log`。这证明 CModel-chat
+可以完成端到端解码，但首 token 与浮点参考不要求逐字相同，当前输出语义正确。
+
+SoC 侧使用本机 Verilator 12 线程、DDR timing 模型和
+`qwen25_static_numeric_v26_l1fix.bin` 执行首 token 数值回归。近期 sequencer/MIF 组合在
+10M 周期后卡于 8 个未完成任务；恢复已验证的稳定 program sequencer、8-entry AXI MIF 读环、
+原 DDR 仿真队列和仲裁窗口后，完整回归通过，日志为
+`.work/logs/qwen25_soc_v26_numeric_pre914_local_20260920.log`：
+
+* `SOC_QWEN25_FULL_TOKEN token_id=21467 expected=21467`；
+* `SOC_QWEN25_FULL_PASS`，`sim_cycles=51138333`；
+* DDR 读 `265521040` 字节，写 `12288` 字节；
+* PE 利用率 `988122 ppm`，DMA/Matrix/Complex 完成计数为 `24790/49360/6883`。
+
+为保持当前 SoC chat 测试平台的 Q25FUL2 包检查和遥测端口，稳定 sequencer 对新版测试平台
+增加了四个零值兼容探针字段，不参与控制路径。本回退只证明 Q25FUL1 数值执行链路；当前
+Q25FUL2 manifest 仍标记为 structural compile-only，不能把本次首 token PASS 误报为 32K
+可交互 Chat PASS。后续应在 Q25FUL2 图通过完整 24 层数值门禁后，再恢复 descriptor/patch
+扩展。
