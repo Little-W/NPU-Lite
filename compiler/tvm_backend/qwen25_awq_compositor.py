@@ -79,6 +79,7 @@ MAX_BASE_BINDING_REGION_BYTES = 1024 * 1024
 # MQR profile path fits the event and 1 MiB binding limits for Qwen2.5, so the
 # LM Head uses that path as well.
 LM_HEAD_REQUANT_SCALE_COLUMNS = 1
+LM_HEAD_SCALE_CORRECTION_FORMAT = "transformer_npu.qwen25_lm_head_scale_correction.v1"
 _PROJECTION_ORDER = {
     "q_proj": 0,
     "k_proj": 1,
@@ -558,8 +559,48 @@ def quantize_dense_symmetric_w4(
     )
 
 
+def _load_lm_head_scale_correction(
+    path: str | Path | None, *, vocab_size: int
+) -> np.ndarray | None:
+    """Load output-aware LM-head scale multipliers without changing W4 codes.
+
+    The CPU reference applies this profile after per-output-channel W4
+    quantization.  Static NPU composition must apply the same correction to
+    its MQR profile scales; otherwise the SoC graph uses a different LM-head
+    contract and can select a different first token.
+    """
+    if path is None:
+        return None
+    source = Path(path)
+    try:
+        with np.load(source.resolve(), allow_pickle=False) as archive:
+            if "metadata_json" not in archive.files or "multipliers" not in archive.files:
+                raise Qwen25AwqCompositionError(
+                    "LM Head scale correction has no metadata or multipliers"
+                )
+            metadata = json.loads(str(archive["metadata_json"].item()))
+            multipliers = np.asarray(archive["multipliers"], dtype=np.float64)
+    except (OSError, ValueError, json.JSONDecodeError) as error:
+        raise Qwen25AwqCompositionError(
+            f"cannot read LM Head scale correction {source}: {error}"
+        ) from error
+    if (
+        not isinstance(metadata, dict)
+        or metadata.get("format") != LM_HEAD_SCALE_CORRECTION_FORMAT
+        or metadata.get("vocab_size") != vocab_size
+        or multipliers.shape != (vocab_size,)
+        or not np.all(np.isfinite(multipliers))
+        or np.any(multipliers <= 0.0)
+    ):
+        raise Qwen25AwqCompositionError("LM Head scale correction profile is invalid")
+    return np.ascontiguousarray(multipliers)
+
+
 def _lm_head_plan(
-    plan: ModelCompositionPlan, reader: _CheckpointReader
+    plan: ModelCompositionPlan,
+    reader: _CheckpointReader,
+    *,
+    scale_correction: np.ndarray | None = None,
 ) -> tuple[LinearPlan, AwqGemmWeights]:
     group_size = _int_value(
         plan.manifest.get("quantization", {}).get("declared_group_size"),
@@ -570,6 +611,19 @@ def _lm_head_plan(
         group_size=group_size,
         shared_output_columns=LM_HEAD_REQUANT_SCALE_COLUMNS,
     )
+    if scale_correction is not None:
+        if scale_correction.shape != (weights.n,):
+            raise Qwen25AwqCompositionError(
+                "LM Head scale correction vocabulary size does not match checkpoint"
+            )
+        # Keep the native W4 codes/zero points intact.  Only the per-output
+        # MQR scale is corrected, matching export_awq_cpu_package.py.
+        weights = dataclasses.replace(
+            weights,
+            scales=np.ascontiguousarray(
+                weights.scales * scale_correction[np.newaxis, :], dtype=np.float64
+            ),
+        )
     return (
         LinearPlan(
             name="lm_head",
@@ -1304,6 +1358,7 @@ def compose_model(
     expected_linear_count: int = EXPECTED_LINEAR_COUNT,
     expected_layer_count: int = EXPECTED_LAYER_COUNT,
     include_lm_head: bool = False,
+    lm_head_scale_correction: str | Path | None = None,
     replace_existing: bool = False,
 ) -> dict[str, Any]:
     """Write deterministic segmented images and assembler documents."""
@@ -1318,7 +1373,22 @@ def compose_model(
     reader = _CheckpointReader(checkpoint_path)
     if not isinstance(include_lm_head, bool):
         raise Qwen25AwqCompositionError("include_lm_head must be a boolean")
-    lm_head = _lm_head_plan(plan, reader) if include_lm_head else None
+    if lm_head_scale_correction is not None and not include_lm_head:
+        raise Qwen25AwqCompositionError(
+            "LM Head scale correction requires --include-lm-head"
+        )
+    correction = None
+    correction_sha256 = None
+    if include_lm_head and lm_head_scale_correction is not None:
+        correction = _load_lm_head_scale_correction(
+            lm_head_scale_correction, vocab_size=reader.read("lm_head.weight").shape[0]
+        )
+        correction_sha256 = _sha256_file(Path(lm_head_scale_correction).resolve())
+    lm_head = (
+        _lm_head_plan(plan, reader, scale_correction=correction)
+        if include_lm_head
+        else None
+    )
     emitted_linears = plan.linears + (() if lm_head is None else (lm_head[0],))
     destination = Path(output_directory).resolve()
     if destination.exists() and not replace_existing:
@@ -1561,6 +1631,12 @@ def compose_model(
                 "awq_manifest_sha256": manifest_sha,
                 "calibration_format": plan.calibration["format"],
                 "calibration_sha256": plan.calibration["calibration_sha256"],
+                "lm_head_scale_correction": {
+                    "format": LM_HEAD_SCALE_CORRECTION_FORMAT,
+                    "applied": correction is not None,
+                    "sha256": correction_sha256,
+                    "codes_and_zero_points_unchanged": True,
+                },
             },
             "scope": {
                 "implemented": (
@@ -1655,6 +1731,14 @@ def _parse_arguments(argv: Sequence[str] | None = None) -> argparse.Namespace:
         help="offline-quantize the dense tied LM Head into native W4A8",
     )
     parser.add_argument(
+        "--lm-head-scale-correction",
+        type=Path,
+        help=(
+            "optional NPZ of output-aware per-vocabulary LM Head scale "
+            "multipliers; W4 codes and zero points remain unchanged"
+        ),
+    )
+    parser.add_argument(
         "--replace-existing",
         action="store_true",
         help="replace an existing completed composition after staging succeeds",
@@ -1671,6 +1755,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             arguments.calibration,
             arguments.output_dir,
             include_lm_head=arguments.include_lm_head,
+            lm_head_scale_correction=arguments.lm_head_scale_correction,
             replace_existing=arguments.replace_existing,
         )
     except Qwen25AwqCompositionError as error:

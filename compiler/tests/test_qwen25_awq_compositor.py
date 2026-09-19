@@ -20,7 +20,12 @@ from compiler.tvm_backend.awq_safetensors_manifest import (
 from compiler.tvm_backend.awq_w4a8_lowering import AWQ_REVERSE_ORDER
 from compiler.tvm_backend.qwen25_awq_compositor import (
     CompositionArtifactReader,
+    LM_HEAD_SCALE_CORRECTION_FORMAT,
+    ModelCompositionPlan,
     Qwen25AwqCompositionError,
+    _CheckpointReader,
+    _lm_head_plan,
+    _load_lm_head_scale_correction,
     WEIGHT_L1_BASE,
     compose_model,
     plan_model_composition,
@@ -193,6 +198,64 @@ class Qwen25AwqCompositorTests(unittest.TestCase):
         self.assertEqual(weights.scales[0, 0], weights.scales[0, 1])
         self.assertEqual(weights.scales[0, 2], weights.scales[0, 3])
         self.assertNotEqual(weights.scales[0, 0], weights.scales[0, 2])
+
+    def test_lm_head_scale_correction_preserves_codes_and_changes_only_scales(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            dense_lm_head = np.linspace(-1.0, 1.0, 32 * 64, dtype=np.float32).reshape(
+                32, 64
+            )
+            class Reader:
+                def read(self, name: str) -> np.ndarray:
+                    self_name = name
+                    if self_name == "lm_head.weight":
+                        return dense_lm_head
+                    raise AssertionError(self_name)
+
+            plan = ModelCompositionPlan(
+                manifest={"quantization": {"declared_group_size": 64}},
+                calibration={
+                    "tensors": [
+                        {
+                            "name": "model.norm.output",
+                            "quantization": {"scale": 1.0, "zero_point": 0},
+                        },
+                        {
+                            "name": "lm_head.output",
+                            "quantization": {"scale": 1.0, "zero_point": 0},
+                        },
+                    ]
+                },
+                linears=(),
+            )
+            correction_path = root / "correction.npz"
+            multipliers = np.linspace(0.75, 1.25, 32, dtype=np.float32)
+            np.savez(
+                correction_path,
+                metadata_json=np.asarray(
+                    json.dumps(
+                        {
+                            "format": LM_HEAD_SCALE_CORRECTION_FORMAT,
+                            "vocab_size": 32,
+                        }
+                    )
+                ),
+                multipliers=multipliers,
+            )
+            correction = _load_lm_head_scale_correction(
+                correction_path, vocab_size=32
+            )
+            self.assertIsNotNone(correction)
+            reader = Reader()
+            baseline = _lm_head_plan(plan, reader)[1]
+            corrected = _lm_head_plan(plan, reader, scale_correction=correction)[1]
+            np.testing.assert_array_equal(corrected.codes, baseline.codes)
+            np.testing.assert_array_equal(
+                corrected.zero_points, baseline.zero_points
+            )
+            np.testing.assert_allclose(
+                corrected.scales, baseline.scales * multipliers[np.newaxis, :]
+            )
 
     def test_single_linear_artifacts_compile_and_use_only_npu_data_movement(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
