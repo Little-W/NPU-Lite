@@ -551,3 +551,17 @@ Matrix PE 槽位仍为 100%，DMA 请求几乎没有等待，但 program owner �
 按 owner 分类的 response-ready 计数，确认回压来自程序 FIFO、descriptor owner 还是顶层
 两项仲裁的 ready 链，再针对实际来源增加取指响应缓存或缩短 owner 持有窗口。不能把这次
 10M 周期快照当作首 token 语义或 1.9 token/s 验收；完整首 token 仍由远端后台任务继续运行。
+### 2026-09-19：取指状态恢复后暴露的 32K 上下文 PATCH 门禁
+
+在 `FETCH_REQUEST` 状态增加了安全恢复分支：若 `fetch_beats_remaining_q` 非零，说明已经有
+一笔取指 burst 在 MIF 中，状态机必须先回到 `FETCH_BURST` 消费响应，不能继续保持
+`mif_rsp_ready=0`。远端 Verilator 重新构建通过；同一 32K 包在 5M 周期快照中取指响应 FIFO
+不再卡满，随后继续执行到 `program_fetched=131000`、`program_processed=130986`。
+
+这项修复消除了前一版在 `program_fetch_state=FETCH_REQUEST`、`fetch_beats_remaining=16`、
+MIF response FIFO=2 时的永久停顿，但还没有构成 SoC 语义通过。继续运行时暴露出另一个独立
+门禁：`program_error_status=ADDR_FAULT`，在 `cursor=0x10001ffd80`、`fetched=131000`、
+`processed=130986` 时停止。`mif_error_addr` 仍为零，说明不是 DDR 地址窗直接拒绝，而是
+`npu_program_sequencer` 的 `patch_ref_overflow`（当前 32K reusable graph 的
+`CONTEXT_PATCH`/ONLINE_SOFTMAX_PV 组合）主动报错。该问题需要继续核对 guard 与 patch 的
+运行时位置/valid-tokens 合同，不能把取指恢复误报为 32K 推理完成。

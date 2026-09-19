@@ -556,6 +556,28 @@ struct ProfileCounters {
     std::uint64_t mif_program_owner_active = 0;
     std::uint64_t mif_dma_wait = 0;
     std::uint64_t mif_program_wait = 0;
+    std::uint8_t program_rsp_ready = 0;
+    std::uint8_t program_rsp_valid = 0;
+    std::uint8_t control_rsp_ready = 0;
+    std::uint8_t control_rsp_valid = 0;
+    std::uint8_t descriptor_rsp_ready = 0;
+    std::uint8_t descriptor_rsp_valid = 0;
+    std::uint8_t program_fetch_state = 0;
+    std::uint8_t program_error_status = 0;
+    std::uint64_t program_error_addr = 0;
+    std::uint64_t program_cursor = 0;
+    std::uint32_t program_fetched = 0;
+    std::uint32_t program_processed = 0;
+    std::uint8_t program_fetch_beats_remaining = 0;
+    std::uint16_t program_mif_responses_remaining = 0;
+    std::uint16_t control_mif_responses_remaining = 0;
+    std::uint16_t descriptor_mif_responses_remaining = 0;
+    std::uint8_t control_mif_state = 0;
+    std::uint8_t descriptor_mif_state = 0;
+    std::uint8_t mif_response_count = 0;
+    std::uint16_t axi_read_beats_remaining = 0;
+    std::uint8_t axi_read_count = 0;
+    std::uint8_t axi_read_issued = 0;
     std::uint64_t pe_issues = 0;
     std::uint64_t matrix_compute_window_cycles = 0;
     std::uint64_t matrix_active_step_cycles = 0;
@@ -762,6 +784,28 @@ int main(int argc, char **argv)
             top.npu_mif_program_owner_active_cycle_count_o,
             top.npu_mif_dma_wait_cycle_count_o,
             top.npu_mif_program_wait_cycle_count_o,
+            top.npu_program_rsp_ready_o,
+            top.npu_program_rsp_valid_o,
+            top.npu_control_rsp_ready_o,
+            top.npu_control_rsp_valid_o,
+            top.npu_descriptor_rsp_ready_o,
+            top.npu_descriptor_rsp_valid_o,
+            top.npu_program_fetch_state_o,
+            top.npu_program_error_status_o,
+            top.npu_program_error_addr_o,
+            top.npu_program_cursor_o,
+            top.npu_program_fetched_o,
+            top.npu_program_processed_o,
+            top.npu_program_fetch_beats_remaining_o,
+            top.npu_program_mif_responses_remaining_o,
+            top.npu_control_mif_responses_remaining_o,
+            top.npu_descriptor_mif_responses_remaining_o,
+            top.npu_control_mif_state_o,
+            top.npu_descriptor_mif_state_o,
+            top.npu_mif_response_count_o,
+            top.npu_axi_read_beats_remaining_o,
+            top.npu_axi_read_count_o,
+            top.npu_axi_read_issued_o,
             top.npu_matrix_pe_issue_count_o,
             top.npu_matrix_compute_window_cycle_count_o,
             top.npu_matrix_active_step_cycle_count_o,
@@ -838,6 +882,33 @@ int main(int argc, char **argv)
                   << delta(b.mif_dma_wait, a.mif_dma_wait)
                   << " mif_program_wait="
                   << delta(b.mif_program_wait, a.mif_program_wait)
+                  << " program_rsp_ready=" << unsigned(b.program_rsp_ready)
+                  << " program_rsp_valid=" << unsigned(b.program_rsp_valid)
+                  << " control_rsp_ready=" << unsigned(b.control_rsp_ready)
+                  << " control_rsp_valid=" << unsigned(b.control_rsp_valid)
+                  << " descriptor_rsp_ready=" << unsigned(b.descriptor_rsp_ready)
+                  << " descriptor_rsp_valid=" << unsigned(b.descriptor_rsp_valid)
+                  << " program_fetch_state=" << unsigned(b.program_fetch_state)
+                  << " program_error_status=" << unsigned(b.program_error_status)
+                  << " program_error_addr=0x" << std::hex << b.program_error_addr
+                  << " program_cursor=0x" << b.program_cursor << std::dec
+                  << " program_fetched=" << b.program_fetched
+                  << " program_processed=" << b.program_processed
+                  << " program_fetch_beats_remaining="
+                  << unsigned(b.program_fetch_beats_remaining)
+                  << " program_mif_responses_remaining="
+                  << b.program_mif_responses_remaining
+                  << " control_mif_responses_remaining="
+                  << b.control_mif_responses_remaining
+                  << " descriptor_mif_responses_remaining="
+                  << b.descriptor_mif_responses_remaining
+                  << " control_mif_state=" << unsigned(b.control_mif_state)
+                  << " descriptor_mif_state=" << unsigned(b.descriptor_mif_state)
+                  << " mif_response_count=" << unsigned(b.mif_response_count)
+                  << " axi_read_beats_remaining="
+                  << b.axi_read_beats_remaining
+                  << " axi_read_count=" << unsigned(b.axi_read_count)
+                  << " axi_read_issued=" << unsigned(b.axi_read_issued)
                   << '\n' << std::flush;
     };
     const auto advance_half_cycle = [&]() {
@@ -895,6 +966,21 @@ int main(int argc, char **argv)
         top.clk_i = 1;
         top.eval();
         advance_half_cycle();
+        if (top.npu_program_error_status_o != 0U) {
+            std::cerr << kLogPrefix << "_PROGRAM_DIAG status="
+                      << unsigned(top.npu_program_error_status_o)
+                      << " error_addr=0x" << std::hex
+                      << top.npu_program_error_addr_o
+                      << " cursor=0x" << top.npu_program_cursor_o
+                      << std::dec << " fetched=" << top.npu_program_fetched_o
+                      << " processed=" << top.npu_program_processed_o
+                      << " fetch_state="
+                      << unsigned(top.npu_program_fetch_state_o)
+                      << " fetch_beats="
+                      << unsigned(top.npu_program_fetch_beats_remaining_o)
+                      << '\n' << std::flush;
+            return 2;
+        }
         if (top.npu_irq_signal_o) ++npu_irq_high_cycles;
         if (top.plic_irq_valid_o) ++plic_irq_high_cycles;
         if ((top.cpu_mcause_o >> 63U) != 0U &&
@@ -1219,6 +1305,37 @@ int main(int argc, char **argv)
                       << top.npu_mif_dma_wait_cycle_count_o
                       << " mif_program_wait="
                       << top.npu_mif_program_wait_cycle_count_o
+                      << " program_rsp_ready=" << unsigned(top.npu_program_rsp_ready_o)
+                      << " program_rsp_valid=" << unsigned(top.npu_program_rsp_valid_o)
+                      << " control_rsp_ready=" << unsigned(top.npu_control_rsp_ready_o)
+                      << " control_rsp_valid=" << unsigned(top.npu_control_rsp_valid_o)
+                      << " descriptor_rsp_ready=" << unsigned(top.npu_descriptor_rsp_ready_o)
+                      << " descriptor_rsp_valid=" << unsigned(top.npu_descriptor_rsp_valid_o)
+                      << " program_fetch_state=" << unsigned(top.npu_program_fetch_state_o)
+                      << " program_error_status="
+                      << unsigned(top.npu_program_error_status_o)
+                      << " program_error_addr=0x" << std::hex
+                      << top.npu_program_error_addr_o
+                      << " program_cursor=0x" << top.npu_program_cursor_o
+                      << std::dec << " program_fetched="
+                      << top.npu_program_fetched_o
+                      << " program_processed="
+                      << top.npu_program_processed_o
+                      << " program_fetch_beats_remaining="
+                      << unsigned(top.npu_program_fetch_beats_remaining_o)
+                      << " program_mif_responses_remaining="
+                      << top.npu_program_mif_responses_remaining_o
+                      << " control_mif_responses_remaining="
+                      << top.npu_control_mif_responses_remaining_o
+                      << " descriptor_mif_responses_remaining="
+                      << top.npu_descriptor_mif_responses_remaining_o
+                      << " control_mif_state=" << unsigned(top.npu_control_mif_state_o)
+                      << " descriptor_mif_state=" << unsigned(top.npu_descriptor_mif_state_o)
+                      << " mif_response_count=" << unsigned(top.npu_mif_response_count_o)
+                      << " axi_read_beats_remaining="
+                      << top.npu_axi_read_beats_remaining_o
+                      << " axi_read_count=" << unsigned(top.npu_axi_read_count_o)
+                      << " axi_read_issued=" << unsigned(top.npu_axi_read_issued_o)
                       << " panel_stalls="
                       << top.npu_matrix_panel_stall_cycle_count_o
                       << " dma_l1_stalls="
@@ -1377,6 +1494,37 @@ int main(int argc, char **argv)
                       << top.npu_mif_dma_wait_cycle_count_o
                       << " mif_program_wait="
                       << top.npu_mif_program_wait_cycle_count_o
+                      << " program_rsp_ready=" << unsigned(top.npu_program_rsp_ready_o)
+                      << " program_rsp_valid=" << unsigned(top.npu_program_rsp_valid_o)
+                      << " control_rsp_ready=" << unsigned(top.npu_control_rsp_ready_o)
+                      << " control_rsp_valid=" << unsigned(top.npu_control_rsp_valid_o)
+                      << " descriptor_rsp_ready=" << unsigned(top.npu_descriptor_rsp_ready_o)
+                      << " descriptor_rsp_valid=" << unsigned(top.npu_descriptor_rsp_valid_o)
+                      << " program_fetch_state=" << unsigned(top.npu_program_fetch_state_o)
+                      << " program_error_status="
+                      << unsigned(top.npu_program_error_status_o)
+                      << " program_error_addr=0x" << std::hex
+                      << top.npu_program_error_addr_o
+                      << " program_cursor=0x" << top.npu_program_cursor_o
+                      << std::dec << " program_fetched="
+                      << top.npu_program_fetched_o
+                      << " program_processed="
+                      << top.npu_program_processed_o
+                      << " program_fetch_beats_remaining="
+                      << unsigned(top.npu_program_fetch_beats_remaining_o)
+                      << " program_mif_responses_remaining="
+                      << top.npu_program_mif_responses_remaining_o
+                      << " control_mif_responses_remaining="
+                      << top.npu_control_mif_responses_remaining_o
+                      << " descriptor_mif_responses_remaining="
+                      << top.npu_descriptor_mif_responses_remaining_o
+                      << " control_mif_state=" << unsigned(top.npu_control_mif_state_o)
+                      << " descriptor_mif_state=" << unsigned(top.npu_descriptor_mif_state_o)
+                      << " mif_response_count=" << unsigned(top.npu_mif_response_count_o)
+                      << " axi_read_beats_remaining="
+                      << top.npu_axi_read_beats_remaining_o
+                      << " axi_read_count=" << unsigned(top.npu_axi_read_count_o)
+                      << " axi_read_issued=" << unsigned(top.npu_axi_read_issued_o)
                       << " dma_active="
                       << top.npu_dma_active_cycle_count_o
                       << " matrix_active="

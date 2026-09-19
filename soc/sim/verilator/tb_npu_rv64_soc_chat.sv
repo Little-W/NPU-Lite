@@ -38,6 +38,28 @@ module tb_npu_rv64_soc_chat (
     output logic [63:0] npu_mif_program_owner_active_cycle_count_o,
     output logic [63:0] npu_mif_dma_wait_cycle_count_o,
     output logic [63:0] npu_mif_program_wait_cycle_count_o,
+    output logic        npu_program_rsp_ready_o,
+    output logic        npu_program_rsp_valid_o,
+    output logic        npu_control_rsp_ready_o,
+    output logic        npu_control_rsp_valid_o,
+    output logic        npu_descriptor_rsp_ready_o,
+    output logic        npu_descriptor_rsp_valid_o,
+    output logic [3:0]  npu_program_fetch_state_o,
+    output logic [7:0]  npu_program_error_status_o,
+    output logic [47:0] npu_program_error_addr_o,
+    output logic [47:0] npu_program_cursor_o,
+    output logic [31:0] npu_program_fetched_o,
+    output logic [31:0] npu_program_processed_o,
+    output logic [5:0]  npu_program_fetch_beats_remaining_o,
+    output logic [11:0] npu_program_mif_responses_remaining_o,
+    output logic [11:0] npu_control_mif_responses_remaining_o,
+    output logic [11:0] npu_descriptor_mif_responses_remaining_o,
+    output logic [3:0]  npu_control_mif_state_o,
+    output logic [3:0]  npu_descriptor_mif_state_o,
+    output logic [1:0]  npu_mif_response_count_o,
+    output logic [8:0]  npu_axi_read_beats_remaining_o,
+    output logic [3:0]  npu_axi_read_count_o,
+    output logic [3:0]  npu_axi_read_issued_o,
     output logic        npu_axi_ar_handshake_o,
     output logic [63:0] npu_axi_araddr_o,
     output logic [7:0]  npu_axi_arlen_o,
@@ -175,6 +197,49 @@ module tb_npu_rv64_soc_chat (
         u_dut.u_npu.u_control_mif_arbiter.mif_telemetry_client0_wait_cycle_count_q;
     assign npu_mif_program_wait_cycle_count_o =
         u_dut.u_npu.u_control_mif_arbiter.mif_telemetry_client1_wait_cycle_count_q;
+    assign npu_program_rsp_ready_o =
+        u_dut.u_npu.program_mem_rsp_ready;
+    assign npu_program_rsp_valid_o =
+        u_dut.u_npu.program_mem_rsp_valid;
+    assign npu_control_rsp_ready_o =
+        u_dut.u_npu.control_mif_rsp_ready;
+    assign npu_control_rsp_valid_o =
+        u_dut.u_npu.control_mif_rsp_valid;
+    assign npu_descriptor_rsp_ready_o =
+        u_dut.u_npu.descriptor_mem_rsp_ready;
+    assign npu_descriptor_rsp_valid_o =
+        u_dut.u_npu.descriptor_mem_rsp_valid;
+    assign npu_program_fetch_state_o =
+        {2'd0, u_dut.u_npu.u_program_sequencer.fetch_state_q};
+    assign npu_program_error_status_o = u_dut.u_npu.program_error_status;
+    assign npu_program_error_addr_o =
+        u_dut.u_npu.mif_error_addr;
+    assign npu_program_cursor_o = u_dut.u_npu.u_program_sequencer.cursor_q;
+    assign npu_program_fetched_o =
+        u_dut.u_npu.u_program_sequencer.fetched_count_q;
+    assign npu_program_processed_o =
+        u_dut.u_npu.u_program_sequencer.processed_count_q;
+    assign npu_program_fetch_beats_remaining_o =
+        {1'd0, u_dut.u_npu.u_program_sequencer.fetch_beats_remaining_q};
+    assign npu_program_mif_responses_remaining_o =
+        u_dut.u_npu.u_control_mif_arbiter.responses_remaining_q;
+    assign npu_control_mif_responses_remaining_o =
+        u_dut.u_npu.u_descriptor_mif_arbiter.responses_remaining_q;
+    assign npu_descriptor_mif_responses_remaining_o = 12'd0;
+    assign npu_control_mif_state_o =
+        {2'd0, u_dut.u_npu.u_control_mif_arbiter.owner_q,
+         u_dut.u_npu.u_control_mif_arbiter.active_q};
+    assign npu_descriptor_mif_state_o =
+        {2'd0, u_dut.u_npu.u_descriptor_mif_arbiter.owner_q,
+         u_dut.u_npu.u_descriptor_mif_arbiter.active_q};
+    assign npu_mif_response_count_o =
+        u_dut.u_npu.u_axi_mif_master.read_rsp_count_q;
+    assign npu_axi_read_beats_remaining_o =
+        u_dut.u_npu.u_axi_mif_master.read_beats_remaining_q;
+    assign npu_axi_read_count_o =
+        u_dut.u_npu.u_axi_mif_master.read_count_q;
+    assign npu_axi_read_issued_o =
+        u_dut.u_npu.u_axi_mif_master.read_issued_q;
 `else
     assign npu_mif_ar_accept_count_o = 64'd0;
     assign npu_mif_r_beat_count_o = 64'd0;
@@ -190,6 +255,28 @@ module tb_npu_rv64_soc_chat (
     assign npu_mif_program_owner_active_cycle_count_o = 64'd0;
     assign npu_mif_dma_wait_cycle_count_o = 64'd0;
     assign npu_mif_program_wait_cycle_count_o = 64'd0;
+    assign npu_program_rsp_ready_o = 1'b0;
+    assign npu_program_rsp_valid_o = 1'b0;
+    assign npu_control_rsp_ready_o = 1'b0;
+    assign npu_control_rsp_valid_o = 1'b0;
+    assign npu_descriptor_rsp_ready_o = 1'b0;
+    assign npu_descriptor_rsp_valid_o = 1'b0;
+    assign npu_program_fetch_state_o = 4'd0;
+    assign npu_program_error_status_o = 8'd0;
+    assign npu_program_error_addr_o = 48'd0;
+    assign npu_program_cursor_o = 48'd0;
+    assign npu_program_fetched_o = 32'd0;
+    assign npu_program_processed_o = 32'd0;
+    assign npu_program_fetch_beats_remaining_o = 6'd0;
+    assign npu_program_mif_responses_remaining_o = 12'd0;
+    assign npu_control_mif_responses_remaining_o = 12'd0;
+    assign npu_descriptor_mif_responses_remaining_o = 12'd0;
+    assign npu_control_mif_state_o = 4'd0;
+    assign npu_descriptor_mif_state_o = 4'd0;
+    assign npu_mif_response_count_o = 2'd0;
+    assign npu_axi_read_beats_remaining_o = 9'd0;
+    assign npu_axi_read_count_o = 4'd0;
+    assign npu_axi_read_issued_o = 4'd0;
 `endif
     assign cpu_mcause_o = u_dut.u_soc.u_core.u_csr.mcause;
     assign npu_irq_signal_o = u_dut.npu_irq_o;

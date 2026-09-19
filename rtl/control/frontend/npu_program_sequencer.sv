@@ -542,6 +542,13 @@ module npu_program_sequencer #(
           FETCH_REQUEST: begin
             if (halted_q) begin
               fetch_state_q <= FETCH_IDLE;
+            end else if (fetch_beats_remaining_q != 0) begin
+              /* A response can already be queued when the command-side
+               * state machine returns from a fast-skip/guard transition.
+               * Re-enter the burst consumer before issuing another request;
+               * otherwise the shared MIF owner can hold a full response FIFO
+               * forever while FETCH_REQUEST advertises not-ready. */
+              fetch_state_q <= FETCH_BURST;
             end else if (mif_req_valid_o && mif_req_ready_i) begin
               fetch_beats_remaining_q <=
                 PREFETCH_BEAT_W'(next_fetch_command_count << 1);
