@@ -717,15 +717,27 @@ module npu_matrix_direct_array_controller (
     state_q == ST_OUT_STORE && !requant_enable_q;
   wire quant_c_store_request = requant_enable_q &&
     state_q == ST_QUANT_STORE && !awq_group_intermediate;
+  /* Profile panels use the 1024-bit panel path, while the compact decode-A
+   * roots use the independent scalar L1 port.  For grouped MQR4, start
+   * filling the A cache as soon as the profile header is fetched instead of
+   * serializing all sixteen reads after ST_TILE_SETUP.  The counters remain
+   * owned by the ordinary ST_A_CACHE_REQ drain state, so no response may be
+   * reused across an AWQ group boundary. */
+  wire a_cache_profile_prefetch = use_a_cache && awq_grouped_requant_q &&
+    (state_q == ST_PARAM_REQ0 || state_q == ST_PARAM_WAIT0 ||
+     state_q == ST_PARAM_REQ1 || state_q == ST_PARAM_WAIT1 ||
+     state_q == ST_PARAM_CHECK);
+  wire a_cache_load_active = state_q == ST_A_CACHE_REQ ||
+    a_cache_profile_prefetch;
   assign l1_req_valid_o =
-    (state_q == ST_A_CACHE_REQ &&
+    (a_cache_load_active &&
      {5'd0, a_cache_request_count_q} < group_count_q) ||
     compact_c_load_request || compact_c_store_request ||
     quant_c_store_request;
   assign l1_req_write_o = compact_c_store_request || quant_c_store_request;
   assign l1_req_addr_o = quant_c_store_request
     ? c_tile_base_q + {14'd0, quant_chunk_q, 3'd0}
-    : state_q == ST_A_CACHE_REQ
+    : a_cache_load_active
     ? a_tile_base_q +
       (compact_a_q
         ? {7'd0, a_cache_request_count_q, 3'd0}
@@ -742,13 +754,13 @@ module npu_matrix_direct_array_controller (
   assign l1_req_wstrb_o = compact_c_store_request || quant_c_store_request
     ? 8'hff : 8'd0;
   assign l1_rsp_ready_o =
-    state_q == ST_A_CACHE_REQ ||
+    a_cache_load_active ||
     (compact_c_q && state_q == ST_ACCUM_LOAD &&
      (requant_enable_q || accum_load_ready_i)) ||
     (compact_c_q &&
      (state_q == ST_OUT_STORE || state_q == ST_OUT_WAIT)) ||
     state_q == ST_QUANT_WAIT;
-  assign a_cache_write_valid_o = state_q == ST_A_CACHE_REQ &&
+  assign a_cache_write_valid_o = a_cache_load_active &&
     l1_rsp_valid_i && l1_rsp_ready_o && l1_rsp_status_i == 3'd0;
   assign a_cache_write_index_o = a_cache_response_count_q[8:0];
   assign a_cache_write_data_o = l1_rsp_rdata_i;
@@ -992,9 +1004,20 @@ module npu_matrix_direct_array_controller (
               state_q <= ST_ACCUM_LOAD;
             end
           end else if (use_a_cache) begin
-            a_cache_request_count_q <= 10'd0;
-            a_cache_response_count_q <= 10'd0;
-            state_q <= ST_A_CACHE_REQ;
+            if (awq_grouped_requant_q &&
+                {5'd0, a_cache_response_count_q} >= group_count_q) begin
+              request_group_q <= 15'd0;
+              state_q <= ST_PANEL_PRIME;
+            end else begin
+              /* Non-grouped Direct commands retain their original serialized
+               * cache fill.  Grouped MQR4 preserves any profile-overlapped
+               * requests and only enters this state to drain late responses. */
+              if (!awq_grouped_requant_q) begin
+                a_cache_request_count_q <= 10'd0;
+                a_cache_response_count_q <= 10'd0;
+              end
+              state_q <= ST_A_CACHE_REQ;
+            end
           end else if (panel_req_ready_i) begin
             request_group_q <= 15'd1;
             state_q <= ST_PANEL_WAIT;
@@ -1193,6 +1216,11 @@ module npu_matrix_direct_array_controller (
               accumulate_c_q <= 1'b0;
               request_group_q <= 15'd0;
               compute_group_q <= 15'd0;
+              /* Next group uses a different 128-element A window.  Discard
+               * the prior group credits before profile-overlapped prefetch
+               * starts again in ST_PARAM_REQ0. */
+              a_cache_request_count_q <= 10'd0;
+              a_cache_response_count_q <= 10'd0;
               for (integer entry_index = 0; entry_index < 16;
                    entry_index++) begin
                 requant_entry_q[entry_index] <= 64'd0;
@@ -1260,13 +1288,28 @@ module npu_matrix_direct_array_controller (
         end
         default: state_q <= ST_IDLE;
       endcase
+      if (a_cache_profile_prefetch && l1_req_valid_o && l1_req_ready_i)
+        a_cache_request_count_q <= a_cache_request_count_q + 1'b1;
+      if (a_cache_profile_prefetch && l1_rsp_valid_i && l1_rsp_ready_o) begin
+        if (l1_rsp_status_i != 3'd0) begin
+          status_q <= NPU_STATUS_BUS_SLVERR;
+          fault_addr_q <= {28'd0, a_tile_base_q} +
+            (compact_a_q
+              ? {35'd0, a_cache_response_count_q, 3'd0}
+              : {31'd0, a_cache_response_count_q, 7'd0});
+          state_q <= ST_DONE;
+        end else begin
+          a_cache_response_count_q <= a_cache_response_count_q + 1'b1;
+        end
+      end
+
       if (compact_a_q && panel_req_valid_o && panel_req_ready_i &&
           !panel_req_write_o && !panel_req_b_only_o &&
           panel_req_dtype_o != NPU_DTYPE_INT32)
         a_panel_addr_q <= a_panel_addr_q +
                           {12'd0, compact_a_group_bytes_q};
 
-      if (requant_enable_q && state_q == ST_A_CACHE_REQ &&
+      if (requant_enable_q && a_cache_load_active &&
           l1_rsp_valid_i && l1_rsp_ready_o && l1_rsp_status_i == 3'd0)
         activation_sum_q[0] <= activation_sum_q[0] +
           (dtype_q == NPU_DTYPE_INT4
@@ -1364,6 +1407,9 @@ module npu_matrix_direct_array_controller (
     if (compact_c_q && accumulate_c_q && state_q == ST_PANEL_PRIME &&
         accum_response_count_q != 4'd8)
       $fatal(1, "Direct compact-C continuation primed operands before all C words arrived");
+    if (a_cache_profile_prefetch &&
+        {5'd0, a_cache_request_count_q} > group_count_q)
+      $fatal(1, "MQR4 A-cache profile prefetch exceeded its group window");
   end
 `endif
 

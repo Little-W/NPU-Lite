@@ -6068,3 +6068,31 @@ reference 是后续 Direct W4A8 + Complex scale-gather 的 CModel/RTL bit-accura
 `.work/logs/matrix_direct_profile_state_labels_20260920.log`。这项变更只修正测量语义，不改变
 RTL 数据通路；结论是 Direct W4A8 的主要可优化项仍为面板/A-cache 供给和跨组流水，而不是输出
 写回阶段。
+
+### 2026-09-20：MQR4 参数面板与 A-cache 并行预取
+
+MQR4 的 group 参数经 1024-bit panel 端口读取，而 M=1 的 compact-A decode root 经独立的标量
+L1 端口读取。旧控制流先完整执行 `PARAM_REQ0/WAIT0/REQ1/WAIT1/CHECK`，随后进入
+`A_CACHE_REQ` 逐项读取最多 16 个 decode root；两条端口互不竞争，却被状态机人为串行化。
+
+控制器现在仅对 `use_a_cache && awq_grouped_requant` 启用 profile-phase A-cache prefetch：参数
+header 等待期间即发起当前 128 元 group 的 root read，仍由原始 group 请求/响应计数器严格限制；
+`A_CACHE_REQ` 只排空尚未返回的请求。每次 group 量化写回后计数清零，下一 group 不复用前一窗口
+的响应。非 grouped Direct 命令保持原有串行 cache fill 路径。该改变不增加指令、descriptor 或
+额外 L1 端口。
+
+同一 Direct Array 定向 profile（数值 group check、所有 PE active slot check 均通过）显示：
+
+| K | 原总周期 | 预取后周期 | 降幅 |
+| ---: | ---: | ---: | ---: |
+| 256 | 212 | 202 | 4.72% |
+| 896 | 722 | 687 | 4.85% |
+| 1,024 | 824 | 784 | 4.85% |
+| 1,280 | 1,028 | 978 | 4.86% |
+| 4,864 | 3,884 | 3,694 | 4.89% |
+
+K=4,864 的 A-cache 供给状态由 684 降到 494 cycle，compute 为 2,090 cycle 且 PE active slot
+继续为 `9,728/9,728`。完整 Direct Array 回归和 Matrix 引擎集成回归均通过：
+`.work/logs/matrix_direct_acache_profile_prefetch_20260920.log` 及 `tb_npu_matrix_engine PASS`。
+这是 Direct MQR4 微架构的正向周期优化；尚未在语义尚未通过的完整 Q25FUL2 SoC 图上测量，故不将
+约 4.9% 等同于整 token 或 DDR 吞吐收益。
