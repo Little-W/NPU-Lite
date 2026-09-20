@@ -96,17 +96,22 @@ MQR4_RESIDENT_PROFILE_L1 = 0x53000
 MQR4_RESIDENT_PROFILE_LIMIT = 0xA0000
 
 # Decoder projections with K=896 consume one 7-KiB W4 panel per output tile.
-# Four adjacent panels fit in each of two compiler-managed L1 slots: slot 0
-# ends below the resident profile range and slot 1 starts after profile_alt.
-# One COPY_1D therefore transfers 28 KiB of contiguous DDR data, while the
-# individual panel subranges remain visible to Matrix.  Reusing two slots
-# after the last ACCUM consumer retires cuts descriptor/event hand-offs nearly
-# in half without changing the Matrix ABI or the 1 MiB L1 contract.
+# Two adjacent panels fit below both of the legacy ping-pong addresses.  The
+# compiler therefore transfers two contiguous DDR panels with one COPY_1D,
+# then presents their individual subranges to Matrix.  Four 14-KiB batches
+# keep several future transfers in flight while Matrix consumes earlier
+# batches without occupying the eight-entry RTL task table with independent
+# panel DMA tasks.  The smaller batch also keeps the first Matrix tile close
+# to the dynamic-A8 boundary.  A four-panel variant was tested, but its
+# CModel sequence diverged after the third generated position, so it must not
+# be the default until its L1 lifetime contract is repaired.
 MQR4_WEIGHT_PANEL_BYTES = 7 * 1024
-MQR4_WEIGHT_BATCH_PANELS = 4
+MQR4_WEIGHT_BATCH_PANELS = 2
 MQR4_WEIGHT_BATCH_L1_RING = (
     mqr4_v2_graph.L1_LAYOUT["weight"],
+    mqr4_v2_graph.L1_LAYOUT["weight_alt"],
     0x43000,
+    0x47000,
 )
 
 # Down projection has a 38-KiB weight panel (4864/128 groups * 1024 bytes).

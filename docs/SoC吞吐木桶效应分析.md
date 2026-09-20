@@ -972,3 +972,21 @@ PE 槽位为 `11,521,280/11,521,280`（100%），NPU 总活跃度为
 包 SHA-256 为 `e7211b9f…`、命令数为 `75,119`，且 `whole_token_executable=false`；没有重新
 启动 SoC，也已删除该无效大包，避免误用。四面板候选仍需先修复 CModel 第 3 个生成位置的
 数值偏差，不能作为当前性能基线。
+
+### 2026-09-21：四面板候选从默认导出路径撤回
+
+四面板候选虽然减少了 DMA 描述符数量，但 v34 的 CModel 生成序列在第 4 个生成位置开始偏离
+已验证的 v31 基线，不能继续作为默认导出路径。编译器常量
+`MQR4_WEIGHT_BATCH_PANELS` 已恢复为 **2**，并恢复四个 14 KiB 的双槽位地址；这样默认导出
+重新与 v31 的已验证 MQR4 L1 生命周期一致。注释明确保留四面板作为待修复实验，避免后续
+误把结构测试通过当作数值验证通过。
+
+远端回归使用 `/home/yusen/.opt/qwen25-venv/bin/python3` 执行：
+
+```text
+compiler/tests/test_qwen25_static_full_token.py     20 tests: OK
+test_qwen25_dma_parameter_merge.py                  2 tests: OK
+```
+
+这次修改是导出安全性修复，不宣称吞吐提升；四面板要重新进入性能实验，必须先通过完整
+CModel 多 position 数值门禁，再启动 SoC 长对话。
