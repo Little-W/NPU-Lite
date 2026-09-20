@@ -990,3 +990,23 @@ test_qwen25_dma_parameter_merge.py                  2 tests: OK
 
 这次修改是导出安全性修复，不宣称吞吐提升；四面板要重新进入性能实验，必须先通过完整
 CModel 多 position 数值门禁，再启动 SoC 长对话。
+
+### 2026-09-21：按 L1 环槽释放点提前预取权重
+
+后台 v31 SoC 长跑在 `sim_cycles=82,000,000` 的遥测为：NPU 总活跃度
+`81,325,362/82,000,000`（99.18%），Matrix PE 槽位
+`14,226,432/14,226,432`（100%），而 MIF 有效窗口仅为 `26,784,567` 周期，请求间空闲
+`55,107,396` 周期（67.2%）；`mif_ar_stall=29`、`mif_r_backpressure=34,150`。因此 AXI
+读通道没有饱和，当前空档主要来自 DMA 请求没有及时进入可运行状态。
+
+检查普通投影的两面板批量预取后发现，四个 L1 权重槽位中，批次 2/3 原先仍分别等待
+`accum_1/accum_3`，即使它们要写入从未使用过的第三、第四槽位；批次 4 以后也按固定的
+“前两批”等待，而不是等待同一环槽上一次使用的最后一个 ACCUM。编译器现改为按环槽释放点
+建立依赖：首次经过槽位 2/3 时仅保持 profile 依赖，复用槽位时等待该槽位上一次批次的最后
+一个 ACCUM。这样不改变 W4 数据、MQR4 ABI 或 L1 容量，只把可安全并行的 DDR COPY_1D 提前。
+
+修改文件为 `compiler/tvm_backend/qwen25_static_full_token.py`，对应的依赖单测更新在
+`compiler/tests/test_qwen25_static_full_token.py`。远端使用
+`/home/yusen/.opt/qwen25-venv/bin/python3` 执行 20 项测试全部通过；该改动已提交为后续
+待数值门禁的优化候选。隔离导出和 CModel 多位置回归完成前，不把它替换为后台 SoC 包，也不
+宣称 token/s 提升。
