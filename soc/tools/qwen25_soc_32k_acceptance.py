@@ -214,6 +214,52 @@ def _package_info(path: Path) -> dict[str, Any]:
     return info
 
 
+def _runtime_manifest_info(package: Path) -> dict[str, Any]:
+    """Read the exporter manifest that states whether a graph is runnable.
+
+    The Q25FUL2 header proves that a reusable context ring is encoded, but it
+    cannot prove that the static graph has passed the full 24-layer numerical
+    contract.  The exporter records that separate fact in its sibling
+    ``manifest.json``.  Treat an absent or malformed manifest as unready: a
+    multi-day SoC dialogue run is not an appropriate way to discover that an
+    image was intentionally emitted for structural diagnostics only.
+    """
+    manifest_path = package.parent / "manifest.json"
+    result: dict[str, Any] = {
+        "path": str(manifest_path),
+        "exists": manifest_path.is_file(),
+        "valid": False,
+        "structural_compile_only": None,
+        "whole_token_executable": None,
+        "release_sampling_executable": None,
+        "fail_closed_at": None,
+        "long_dialogue_executable": False,
+    }
+    if not manifest_path.is_file():
+        return result
+    try:
+        data = json.loads(manifest_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return result
+    if not isinstance(data, dict):
+        return result
+    result["valid"] = True
+    for key in (
+        "structural_compile_only",
+        "whole_token_executable",
+        "release_sampling_executable",
+        "fail_closed_at",
+    ):
+        result[key] = data.get(key)
+    result["long_dialogue_executable"] = bool(
+        data.get("structural_compile_only") is False
+        and data.get("whole_token_executable") is True
+        and data.get("release_sampling_executable") is True
+        and not data.get("fail_closed_at")
+    )
+    return result
+
+
 def _rtl_info(rtl_root: Path) -> dict[str, Any]:
     complex_root = rtl_root / "engines" / "complex"
     controller_path = complex_root / "npu_complex_controller.sv"
@@ -257,6 +303,7 @@ def check_32k(
             f"requested context must be in [1, {MAX_CONTEXT_TOKENS}]"
         )
     package_info = _package_info(package)
+    runtime_info = _runtime_manifest_info(package)
     rtl_info = _rtl_info(rtl_root)
     checks = {
         "package_present": package_info["exists"],
@@ -278,6 +325,7 @@ def check_32k(
             package_info["valid_header"]
             and package_info["kv_capacity_tokens"] >= requested_context_tokens
         ),
+        "long_dialogue_image": runtime_info["long_dialogue_executable"],
         "rtl_online_softmax_pv": rtl_info["online_softmax_pv"],
     }
     blockers: list[str] = []
@@ -297,6 +345,20 @@ def check_32k(
         blockers.append(
             f"package KV capacity is below requested {requested_context_tokens} tokens"
         )
+    if not checks["long_dialogue_image"]:
+        if not runtime_info["exists"]:
+            blockers.append("package has no exporter manifest proving long-dialogue execution")
+        elif not runtime_info["valid"]:
+            blockers.append("package exporter manifest is unreadable")
+        elif runtime_info["structural_compile_only"] is True:
+            blockers.append("package is structural-compile-only, not a numerical dialogue image")
+        elif runtime_info["fail_closed_at"]:
+            blockers.append(
+                "package is fail-closed before numerical execution at "
+                f"{runtime_info['fail_closed_at']}"
+            )
+        else:
+            blockers.append("package has not enabled whole-token release sampling")
     if not checks["rtl_online_softmax_pv"]:
         blockers.append(
             "Complex RTL has no validated ONLINE_SOFTMAX_PV decoder, route, and datapath"
@@ -304,6 +366,7 @@ def check_32k(
     return {
         "requested_context_tokens": requested_context_tokens,
         "package": package_info,
+        "runtime_manifest": runtime_info,
         "rtl": rtl_info,
         "checks": checks,
         "ready": not blockers,

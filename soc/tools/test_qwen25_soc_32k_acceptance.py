@@ -36,6 +36,24 @@ def _package(path: Path, magic: bytes, version: int, positions: int, capacity: i
     path.write_bytes(header + descriptor + commands)
 
 
+def _runtime_manifest(
+    package: Path, *, structural_only: bool = False, fail_closed_at: str | None = None
+) -> None:
+    import json
+
+    (package.parent / "manifest.json").write_text(
+        json.dumps(
+            {
+                "structural_compile_only": structural_only,
+                "whole_token_executable": not structural_only,
+                "release_sampling_executable": not structural_only,
+                "fail_closed_at": fail_closed_at,
+            }
+        ),
+        encoding="utf-8",
+    )
+
+
 class Qwen25Soc32KAcceptanceTest(unittest.TestCase):
     def _rtl(self, root: Path, *, complete: bool) -> Path:
         complex_root = root / "engines" / "complex"
@@ -95,9 +113,25 @@ class Qwen25Soc32KAcceptanceTest(unittest.TestCase):
             root = Path(temp)
             package = root / "q25ful2.bin"
             _package(package, b"Q25FUL2\0", 2, 1, 32768, 14)
+            _runtime_manifest(package)
             result = check_32k(package, self._rtl(root / "rtl", complete=True), 32768)
             self.assertTrue(result["ready"])
             self.assertEqual(result["blocking_reasons"], [])
+
+    def test_structural_only_manifest_is_rejected(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            package = root / "q25ful2.bin"
+            _package(package, b"Q25FUL2\0", 2, 1, 32768, 14)
+            _runtime_manifest(
+                package,
+                structural_only=True,
+                fail_closed_at="full_24_layer_cmodel_numeric_validation",
+            )
+            result = check_32k(package, self._rtl(root / "rtl", complete=True), 32768)
+            self.assertFalse(result["ready"])
+            self.assertFalse(result["checks"]["long_dialogue_image"])
+            self.assertIn("structural-compile-only", result["blocking_reasons"][-1])
 
 
 if __name__ == "__main__":

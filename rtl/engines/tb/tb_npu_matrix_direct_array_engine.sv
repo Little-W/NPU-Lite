@@ -505,7 +505,10 @@ module tb_npu_matrix_direct_array_engine;
         if (!checked_intermediate && k_size >= 256 &&
             dut.u_controller.awq_group_index_q == 6'd1 &&
             dut.u_controller.state_q >= 1 &&
-            dut.u_controller.state_q <= 5) begin
+            /* A profile may have arrived while the previous group's
+             * epilogue drained, in which case control proceeds through
+             * PARAM_CHECK (7) rather than reissuing PARAM_REQ0..WAIT1. */
+            dut.u_controller.state_q <= 7) begin
           for (integer col = 0; col < 16; col++) begin
             expected_partial = 0;
             for (integer k = 0; k < 128; k++)

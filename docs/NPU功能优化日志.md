@@ -6096,3 +6096,40 @@ K=4,864 的 A-cache 供给状态由 684 降到 494 cycle，compute 为 2,090 cyc
 `.work/logs/matrix_direct_acache_profile_prefetch_20260920.log` 及 `tb_npu_matrix_engine PASS`。
 这是 Direct MQR4 微架构的正向周期优化；尚未在语义尚未通过的完整 Q25FUL2 SoC 图上测量，故不将
 约 4.9% 等同于整 token 或 DDR 吞吐收益。
+
+### 2026-09-21：MQR4 group 尾部 profile/A-cache 双预取
+
+上一轮只把下一 group 的 profile 放进当前 group 的 requant drain，会跳过原 `PARAM_*`
+阶段中已经存在的 A-cache root 预取，K=4,864 从 3,694 退化到 3,731 cycle，故该中间版本没有
+保留。修正后，当前 group 的最后一拍进入 32-lane requant pipeline 后，同时从独立端口请求：
+下一 group 的一至两拍 MQR profile，和下一 128-element A window 的 cache root。当前 profile 的
+multiplier、shift、zero point、sum 和 activation sum 均已在最后一次 input handshake 锁入流水，
+所以预取不会改写在途的数值。
+
+控制器在 `QUANT_DRAIN` 同时等待最后 quant result、profile response 与 A-cache response 完整到达；
+这避免慢响应跨入普通 `PARAM_WAIT` 而被误解释。下一 group 直接经 `PARAM_CHECK` 验证已收到的
+profile，并保留预取 root/sum 进入 `PANEL_PRIME`。不满足完整响应的情况继续停留 drain，不会投机
+跨 group 或命令边界。MQR1 两拍、MQR2/MQR3 一拍 profile 均覆盖；错误响应优先结束任务。
+
+Direct Array 全回归的 K=4,864 从上一正向版本的 **3,694** 降至 **3,546 cycle**（再降 4.01%，
+相对最初的 3,884 降 8.70%）。其中 A-cache 供给状态由 494 降至 13 cycle；profile/A-cache 的
+隐藏代价转入可与 quant epilogue 并行的 drain，PE compute 仍为 2,090 cycle，active slot 仍为
+`9,728/9,728`。K=256/896/1024/1280 与所有通用 Direct 回归均通过；Matrix 引擎集成回归
+`tb_npu_matrix_engine PASS`。日志为
+`.work/logs/matrix_tail_prefetch_regression_20260921.log`。这仍是 Direct 微基准结果，尚未把
+当前尚未通过数值语义的 Q25FUL2 图宣称为完整 SoC token 收益。
+
+### 2026-09-21：32K SoC 长对话启动门禁改为数值可执行门禁
+
+原 `qwen25_soc_32k_acceptance` 仅检查 Q25FUL2 header、context loop、KV ring 与
+ONLINE_SOFTMAX_PV 的 RTL 路由，因而可能将“结构可编译”的 32K 包误判为可以进行长对话。
+该检查现在必须读取包同目录 `manifest.json`，并要求
+`structural_compile_only=false`、`whole_token_executable=true`、
+`release_sampling_executable=true` 且没有 `fail_closed_at`。缺少或损坏 manifest 同样拒绝启动。
+
+当前 v31 32K 包的 header/reusable graph/KV capacity 均有效，但 manifest 为
+`structural_compile_only=true`、`whole_token_executable=false`，并在
+`full_24_layer_cmodel_numeric_validation` fail-closed。因此它尚不能启动三轮 SoC-chat 长对话；
+先修复完整 24 层 CModel 数值合同，才允许后台消耗仿真时间。门禁回归新增结构包拒绝案例，
+`python3 -m unittest soc.tools.test_qwen25_soc_32k_acceptance` 共 5 项通过；实际报告为
+`.work/logs/qwen25_soc_q25ful2_v31_32k_execution_gate_20260921.json`。

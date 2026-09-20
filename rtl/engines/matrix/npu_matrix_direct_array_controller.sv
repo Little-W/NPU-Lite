@@ -161,6 +161,13 @@ module npu_matrix_direct_array_controller (
   logic [2:0] quant_issue_pair_q;
   logic [3:0] quant_response_count_q;
   logic [2:0] quant_chunk_q;
+  /* While the final vector of an AWQ group drains through the registered
+   * epilogue, its profile entries have already been captured by the
+   * pipeline.  Use that otherwise idle panel interval to fetch the next
+   * static profile.  Two beats are required by MQR1, one by MQR2/MQR3. */
+  logic [1:0] quant_profile_prefetch_request_count_q;
+  logic [1:0] quant_profile_prefetch_response_count_q;
+  logic quant_results_complete_q;
   /* verilator lint_off UNUSEDSIGNAL */
   logic [16*64-1:0] quant_chunk_data_q;
   /* verilator lint_on UNUSEDSIGNAL */
@@ -343,6 +350,15 @@ module npu_matrix_direct_array_controller (
     topology_q == TOPOLOGY_1X16;
   wire awq_group_intermediate = awq_grouped_requant_q &&
     awq_group_index_q + 1'b1 < awq_group_count_q;
+  wire [19:0] awq_profile_record_bytes = ultra_compact_requant_q ? 20'd64 :
+    compact_requant_q ? 20'd128 : 20'd192;
+  wire [1:0] quant_profile_prefetch_beats = compact_requant_q ? 2'd1 :
+    2'd2;
+  wire quant_profile_prefetch_active = awq_group_intermediate &&
+    state_q == ST_QUANT_DRAIN;
+  wire quant_profile_prefetch_complete =
+    quant_profile_prefetch_request_count_q >= quant_profile_prefetch_beats &&
+    quant_profile_prefetch_response_count_q >= quant_profile_prefetch_beats;
   wire panel_response_error = panel_rsp_status_i != 3'd0;
   wire [1:0] requant_output_dtype = compact_requant_q
     ? requant_entry_q[0][39:38] : requant_header_q[33:32];
@@ -562,6 +578,10 @@ module npu_matrix_direct_array_controller (
   );
   wire use_a_cache = topology_q == TOPOLOGY_1X16 &&
                      (dtype_q == NPU_DTYPE_INT4 || w4a8_q || w6a8_q);
+  wire a_cache_quant_prefetch_active = quant_profile_prefetch_active &&
+    use_a_cache;
+  wire a_cache_quant_prefetch_complete = !a_cache_quant_prefetch_active ||
+    {5'd0, a_cache_response_count_q} >= group_count_q;
   /* Limit B-panel distance for latency hiding.  It is deliberately not the
    * A-cache safety proof: actual B-only admission below also reserves the
    * datapath-owned cached-A ingress credit. */
@@ -659,6 +679,24 @@ module npu_matrix_direct_array_controller (
     if (state_q == ST_PARAM_WAIT0 || state_q == ST_PARAM_WAIT1)
       panel_rsp_ready_o = 1'b1;
 
+    /* The last epilogue result is still moving through registered stages in
+     * ST_QUANT_DRAIN, so the current profile is no longer read by the
+     * requant datapath.  Fetch the following group's static record on the
+     * independent panel path.  This is deliberately limited to an
+     * intermediate AWQ group: no speculative read crosses a command or
+     * group boundary. */
+    if (quant_profile_prefetch_active) begin
+      panel_rsp_ready_o = 1'b1;
+      if (quant_profile_prefetch_request_count_q <
+          quant_profile_prefetch_beats) begin
+        panel_req_valid_o = 1'b1;
+        panel_req_dtype_o = NPU_DTYPE_INT32;
+        panel_req_c_base_o = requant_addr_q + awq_profile_record_bytes;
+        panel_req_pair_o = {2'd0,
+                            quant_profile_prefetch_request_count_q[0]};
+      end
+    end
+
     if (state_q == ST_TILE_SETUP && accumulate_c_q && !compact_c_q) begin
       panel_req_valid_o = 1'b1;
       panel_req_dtype_o = NPU_DTYPE_INT32;
@@ -726,9 +764,11 @@ module npu_matrix_direct_array_controller (
   wire a_cache_profile_prefetch = use_a_cache && awq_grouped_requant_q &&
     (state_q == ST_PARAM_REQ0 || state_q == ST_PARAM_WAIT0 ||
      state_q == ST_PARAM_REQ1 || state_q == ST_PARAM_WAIT1 ||
-     state_q == ST_PARAM_CHECK);
+     state_q == ST_PARAM_CHECK || a_cache_quant_prefetch_active);
   wire a_cache_load_active = state_q == ST_A_CACHE_REQ ||
     a_cache_profile_prefetch;
+  wire [19:0] a_cache_load_base = a_cache_quant_prefetch_active
+    ? a_tile_base_q + 20'd128 : a_tile_base_q;
   assign l1_req_valid_o =
     (a_cache_load_active &&
      {5'd0, a_cache_request_count_q} < group_count_q) ||
@@ -738,7 +778,7 @@ module npu_matrix_direct_array_controller (
   assign l1_req_addr_o = quant_c_store_request
     ? c_tile_base_q + {14'd0, quant_chunk_q, 3'd0}
     : a_cache_load_active
-    ? a_tile_base_q +
+    ? a_cache_load_base +
       (compact_a_q
         ? {7'd0, a_cache_request_count_q, 3'd0}
         : {3'd0, a_cache_request_count_q, 7'd0})
@@ -798,6 +838,9 @@ module npu_matrix_direct_array_controller (
       quant_issue_pair_q <= 3'd0;
       quant_response_count_q <= 4'd0;
       quant_chunk_q <= 3'd0;
+      quant_profile_prefetch_request_count_q <= 2'd0;
+      quant_profile_prefetch_response_count_q <= 2'd0;
+      quant_results_complete_q <= 1'b0;
       quant_chunk_data_q <= '0;
       compact_a_group_bytes_q <= 8'd128;
       group_count_q <= 15'd0;
@@ -1136,9 +1179,12 @@ module npu_matrix_direct_array_controller (
           if (output_prepare_done_i) begin
             output_response_count_q <= 4'd0;
             output_pair_q <= 3'd0;
-            quant_issue_pair_q <= 3'd0;
-            quant_response_count_q <= 4'd0;
-            quant_chunk_q <= 3'd0;
+              quant_issue_pair_q <= 3'd0;
+              quant_response_count_q <= 4'd0;
+              quant_chunk_q <= 3'd0;
+              quant_profile_prefetch_request_count_q <= 2'd0;
+              quant_profile_prefetch_response_count_q <= 2'd0;
+              quant_results_complete_q <= 1'b0;
             quant_chunk_data_q <= '0;
             if (requant_enable_q)
               state_q <= ST_QUANT_ISSUE;
@@ -1196,12 +1242,35 @@ module npu_matrix_direct_array_controller (
         ST_QUANT_ISSUE: begin
           if (compact_row_requant || quant_issue_pair_q ==
               quant_chunk_q * (quant_pairs_per_chunk_minus1 + 1'b1) +
-              quant_pairs_per_chunk_minus1)
+              quant_pairs_per_chunk_minus1) begin
+            /* The final input has captured all current profile fields.  The
+             * drain state may therefore overwrite them with the next group
+             * profile without changing any in-flight result. */
+            quant_profile_prefetch_request_count_q <= 2'd0;
+            quant_profile_prefetch_response_count_q <= 2'd0;
+            quant_results_complete_q <= 1'b0;
+            if (awq_group_intermediate && use_a_cache) begin
+              a_cache_request_count_q <= 10'd0;
+              a_cache_response_count_q <= 10'd0;
+              for (integer entry_index = 0; entry_index < 16;
+                   entry_index++)
+                activation_sum_q[entry_index] <= 32'sd0;
+            end
             state_q <= ST_QUANT_DRAIN;
-          else
+          end else
             quant_issue_pair_q <= quant_issue_pair_q + 1'b1;
         end
         ST_QUANT_DRAIN: begin
+          /* A speculative profile response can legitimately arrive later
+           * than the six-stage quant pipeline.  Keep the drain state alive
+           * after the final result until every requested beat is accepted;
+           * this prevents a late response being mistaken for a normal
+           * ST_PARAM_WAIT response. */
+          if (quant_results_complete_q &&
+              (!awq_group_intermediate ||
+               (quant_profile_prefetch_complete &&
+                a_cache_quant_prefetch_complete)))
+            state_q <= ST_QUANT_STORE;
         end
         ST_QUANT_STORE: begin
           if (awq_group_intermediate) begin
@@ -1216,17 +1285,26 @@ module npu_matrix_direct_array_controller (
               accumulate_c_q <= 1'b0;
               request_group_q <= 15'd0;
               compute_group_q <= 15'd0;
-              /* Next group uses a different 128-element A window.  Discard
-               * the prior group credits before profile-overlapped prefetch
-               * starts again in ST_PARAM_REQ0. */
-              a_cache_request_count_q <= 10'd0;
-              a_cache_response_count_q <= 10'd0;
-              for (integer entry_index = 0; entry_index < 16;
-                   entry_index++) begin
-                requant_entry_q[entry_index] <= 64'd0;
-                activation_sum_q[entry_index] <= 32'sd0;
+              /* The tail prefetch has already filled the next group's
+               * roots and sums.  Retain those credits; otherwise retain the
+               * original reset-before-profile behavior. */
+              if (!a_cache_quant_prefetch_complete) begin
+                a_cache_request_count_q <= 10'd0;
+                a_cache_response_count_q <= 10'd0;
+                for (integer entry_index = 0; entry_index < 16;
+                     entry_index++)
+                  activation_sum_q[entry_index] <= 32'sd0;
               end
-              state_q <= ST_PARAM_REQ0;
+              if (quant_profile_prefetch_complete) begin
+                /* ST_PARAM_CHECK validates the profile captured while the
+                 * old epilogue drained.  Keep its entries intact. */
+                state_q <= ST_PARAM_CHECK;
+              end else begin
+                for (integer entry_index = 0; entry_index < 16;
+                     entry_index++)
+                  requant_entry_q[entry_index] <= 64'd0;
+                state_q <= ST_PARAM_REQ0;
+              end
             end else begin
               quant_chunk_q <= quant_chunk_q + 1'b1;
               quant_response_count_q <= 4'd0;
@@ -1293,13 +1371,62 @@ module npu_matrix_direct_array_controller (
       if (a_cache_profile_prefetch && l1_rsp_valid_i && l1_rsp_ready_o) begin
         if (l1_rsp_status_i != 3'd0) begin
           status_q <= NPU_STATUS_BUS_SLVERR;
-          fault_addr_q <= {28'd0, a_tile_base_q} +
+          fault_addr_q <= {28'd0, a_cache_load_base} +
             (compact_a_q
               ? {35'd0, a_cache_response_count_q, 3'd0}
               : {31'd0, a_cache_response_count_q, 7'd0});
           state_q <= ST_DONE;
         end else begin
           a_cache_response_count_q <= a_cache_response_count_q + 1'b1;
+        end
+      end
+
+      if (quant_profile_prefetch_active && panel_req_valid_o &&
+          panel_req_ready_i)
+        quant_profile_prefetch_request_count_q <=
+          quant_profile_prefetch_request_count_q + 1'b1;
+      if (quant_profile_prefetch_active && panel_rsp_valid_i &&
+          panel_rsp_ready_o) begin
+        if (panel_response_error) begin
+          status_q <= NPU_STATUS_BUS_SLVERR;
+          fault_addr_q <= {28'd0, requant_addr_q} +
+            {28'd0, awq_profile_record_bytes} +
+            (quant_profile_prefetch_response_count_q[0] ? 48'd128 : 48'd0);
+          state_q <= ST_DONE;
+        end else begin
+          if (compact_requant_q) begin
+            for (integer entry_index = 0; entry_index < 16;
+                 entry_index++) begin
+              if (ultra_compact_requant_q)
+                requant_entry_q[entry_index] <= {
+                  16'd0,
+                  4'd0,
+                  panel_rsp_rdata_i[entry_index*32+26 +: 4],
+                  panel_rsp_rdata_i[entry_index*32+30 +: 2],
+                  (6'd23 + {2'd0,
+                    panel_rsp_rdata_i[entry_index*32+22 +: 4]}),
+                  1'b0,
+                  panel_rsp_rdata_i[entry_index*32 +: 22],
+                  9'd0
+                };
+              else
+                requant_entry_q[entry_index] <=
+                  panel_rsp_rdata_i[entry_index*64 +: 64];
+            end
+          end else if (quant_profile_prefetch_response_count_q == 2'd0) begin
+            requant_header_q <= panel_rsp_rdata_i[511:0];
+            for (integer entry_index = 0; entry_index < 8;
+                 entry_index++)
+              requant_entry_q[entry_index] <=
+                panel_rsp_rdata_i[(8+entry_index)*64 +: 64];
+          end else begin
+            for (integer entry_index = 0; entry_index < 8;
+                 entry_index++)
+              requant_entry_q[8+entry_index] <=
+                panel_rsp_rdata_i[entry_index*64 +: 64];
+          end
+          quant_profile_prefetch_response_count_q <=
+            quant_profile_prefetch_response_count_q + 1'b1;
         end
       end
 
@@ -1320,7 +1447,9 @@ module npu_matrix_direct_array_controller (
         prior_result_q[accum_response_count_q*2] <= l1_rsp_rdata_i[31:0];
         prior_result_q[accum_response_count_q*2+1] <= l1_rsp_rdata_i[63:32];
       end
-      if (quant_output_valid) begin
+      if (quant_output_valid &&
+          !(quant_profile_prefetch_active && panel_rsp_valid_i &&
+            panel_rsp_ready_o && panel_response_error)) begin
         if (awq_group_intermediate && compact_row_requant) begin
           for (integer column = 0; column < 16; column++)
             prior_result_q[column] <= quant_result[column*32 +: 32];
@@ -1386,8 +1515,11 @@ module npu_matrix_direct_array_controller (
           end
         end
         if (quant_response_count_q ==
-            {1'b0, quant_pairs_per_chunk_minus1})
-          state_q <= ST_QUANT_STORE;
+            {1'b0, quant_pairs_per_chunk_minus1}) begin
+          quant_results_complete_q <= 1'b1;
+          if (!awq_group_intermediate)
+            state_q <= ST_QUANT_STORE;
+        end
         else
           quant_response_count_q <= quant_response_count_q + 1'b1;
       end
