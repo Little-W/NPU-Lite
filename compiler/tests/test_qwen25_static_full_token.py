@@ -963,7 +963,10 @@ class Qwen25StaticFullTokenTests(unittest.TestCase):
                 (f"weight_{tile}", "int4"),
             ):
                 tensors[f"{tensor_prefix}{suffix}"] = {
-                    "addr": full_token.MQR4_WEIGHT_BATCH_L1_RING[tile & 1],
+                    "addr": full_token.MQR4_WEIGHT_BATCH_L1_RING[
+                        (tile // full_token.MQR4_WEIGHT_BATCH_PANELS)
+                        % len(full_token.MQR4_WEIGHT_BATCH_L1_RING)
+                    ],
                     "space": "l1",
                     "dtype": dtype,
                     "region_bytes": full_token.MQR4_WEIGHT_PANEL_BYTES,
