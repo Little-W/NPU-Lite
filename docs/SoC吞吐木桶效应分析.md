@@ -831,3 +831,28 @@ INT16 KV：在 32K 上下文和 64-bit/100 MHz DDR 下，完整 token 理论读�
 90% 有效带宽上限约 `1.0776 token/s`。这意味着仅靠 DMA 排队、指令预取或增加 PE 不能达到
 1.9 token/s；完成 SoC 语义门禁后，应优先落地 KV4（或更宽/更高频 DDR），同时保持 KV 读写
 全双工，并以 `mif_inter_request_idle`、DDR 有效带宽和 Matrix/Complex overlap 作为回归门禁。
+
+### 2026-09-21：远端 32K SoC Chat 实际进度与当前优化边界
+
+为避免把结构检查误当成语言验收，远端重新使用带 DDR timing 的交互仿真器，并显式将
+`--progress-cycles` 设为 `1,000,000`。当前后台任务使用 Q25FUL2 v31、`--max-context-tokens
+32768`、三轮中文输入和每轮最多 341 个新 token：
+
+```text
+ua437-tcp-relay:/media/proj_tmp/Transformer_NPU/.work/logs/
+  qwen25_soc_q25ful2_v31_three_turn_remote_20260921_r3.log
+ua437-tcp-relay:/media/proj_tmp/Transformer_NPU/.work/logs/
+  qwen25_soc_q25ful2_v31_three_turn_remote_20260921_r3.stdout
+```
+
+首个百万周期检查点为 `119.894 s` 主机时间，已接受 521 条命令、完成 186 个 DMA、217 个
+Matrix、108 个 Complex 任务；Matrix 活跃窗口内 PE 槽位 `109312/109312`，NPU 总活跃度为
+`949651/1000000`。此时没有 `program_error_status`，也没有 DDR/AXI 错误。由于单个完整
+token 需要多个百万周期窗口，日志必须出现 `SOC_QWEN25_CHAT_TOKEN`、`SOC_QWEN25_CHAT_TURN_END`
+和最终退出标志后，才可判定语言正确性和 token/s；运行期间不提前宣称通过。
+
+该检查点还暴露出优化优先级：Matrix PE 并非当前短板，DMA 活跃约 `892705` 周期，而 MIF
+有效窗口只有 `94131` 周期，`mif_inter_request_idle=827653`。因此下一轮应先针对可连续
+搬运的 DMA burst 和请求间空洞做调度优化；不能通过盲目增加 PE 掩盖外存供给问题。由于 32K
+INT16 KV 的带宽下限仍低于 1.9 token/s，任何调度优化都必须与 KV4/压缩 KV 方案分开计量，避免
+把 host 仿真耗时下降误认为真实 DDR token/s 提升。
