@@ -44,7 +44,10 @@ module npu_dma_datapath (
   output logic [npu_engine_pkg::NPU_DMA_FAST_BEAT_COUNT_W-1:0]
                        fast_prefetch_beats_o,
   output logic          fast_prefetch_repeat_o,
+  output logic          fast_prefetch_triple_o,
   output logic          fast_after_prefetch_row_has_more_o,
+  output logic          fast_after_two_prefetch_row_has_more_o,
+  output logic          fast_after_three_prefetch_row_has_more_o,
   output logic          shape_last_bit_o,
   output logic          shape_more_dims_o,
   output logic          shape_zero_o,
@@ -217,6 +220,7 @@ module npu_dma_datapath (
   logic [9:0] fast_prefetch_page_beats_left;
   logic [NPU_DMA_FAST_BEAT_COUNT_W-1:0] fast_prefetch_limit;
   logic fast_prefetch_repeat_ok;
+  logic fast_prefetch_triple_ok;
   logic [31:0] stream_completed_elements;
   logic [95:0] shape_mul_sum;
   logic [48:0] gather_mul_sum;
@@ -444,6 +448,25 @@ module npu_dma_datapath (
       ((src_space != 1 || dst_space != 0) ||
        (fast_prefetch_page_beats_left >=
         ({1'b0, fast_requested_beats} << 1)));
+    /* A third look-ahead is only admitted when three complete bursts still
+     * fit in every boundary checked above.  This keeps the stream mover
+     * position-independent and avoids crossing a row/region/4 KiB page while
+     * the cursor is intentionally held until the whole stream drains. */
+    fast_prefetch_triple_ok =
+      fast_prefetch_repeat_ok &&
+      (fast_prefetch_row_beats >=
+       ({23'd0, fast_requested_beats} +
+        ({23'd0, fast_requested_beats} << 1))) &&
+      (fast_prefetch_src_region_beats_left >=
+       ({37'd0, fast_requested_beats} +
+        ({37'd0, fast_requested_beats} << 1))) &&
+      (fast_prefetch_dst_region_beats_left >=
+       ({37'd0, fast_requested_beats} +
+        ({37'd0, fast_requested_beats} << 1))) &&
+      ((src_space != 1 || dst_space != 0) ||
+       (fast_prefetch_page_beats_left >=
+        ({1'b0, fast_requested_beats} +
+         ({1'b0, fast_requested_beats} << 1))));
 
     case (transfer_src_dtype)
       NPU_DTYPE_INT8:
@@ -581,9 +604,19 @@ module npu_dma_datapath (
   assign fast_prefetch_repeat_o =
     (fast_beat_q && src_space == 1 && dst_space == 0 &&
      fast_burst_row_has_more_o) ? fast_prefetch_repeat_ok : 1'b0;
+  assign fast_prefetch_triple_o =
+    (fast_beat_q && src_space == 1 && dst_space == 0 &&
+     fast_burst_row_has_more_o) ? fast_prefetch_triple_ok : 1'b0;
   assign fast_after_prefetch_row_has_more_o =
-    inner_index_q + fast_burst_elements + fast_prefetch_elements <
-      shape_for_inner_dim;
+      inner_index_q + fast_burst_elements + fast_prefetch_elements <
+        shape_for_inner_dim;
+  assign fast_after_two_prefetch_row_has_more_o =
+      inner_index_q + fast_burst_elements +
+        (fast_prefetch_elements << 1) < shape_for_inner_dim;
+  assign fast_after_three_prefetch_row_has_more_o =
+      inner_index_q + fast_burst_elements +
+        (fast_prefetch_elements + (fast_prefetch_elements << 1)) <
+        shape_for_inner_dim;
   assign shape_last_bit_o = shape_mul_bit_q == 6'd31;
   assign shape_more_dims_o = {5'd0, shape_dim_q} + 8'd1 < rank;
   assign shape_zero_o = shape_zero_q || shape_for_shape_dim == 0;

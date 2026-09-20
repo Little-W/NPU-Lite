@@ -16,7 +16,7 @@ module tb_npu_dma_system_to_l1_stream;
   logic [NPU_DMA_FAST_BEAT_COUNT_W-1:0] beats;
   logic prefetch_fire;
   logic [NPU_DMA_FAST_BEAT_COUNT_W-1:0] prefetch_beats;
-  logic [1:0] prefetch_count;
+  logic [2:0] prefetch_count;
   logic [NPU_DMA_FAST_BEAT_COUNT_W:0] completed_beats;
   logic active;
   logic done;

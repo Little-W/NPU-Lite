@@ -63,7 +63,7 @@ module npu_dma_engine (
   logic stream_start;
   logic stream_active;
   logic stream_done;
-  logic [1:0] stream_prefetch_count;
+  logic [2:0] stream_prefetch_count;
   logic [npu_engine_pkg::NPU_DMA_FAST_BEAT_COUNT_W:0]
     stream_completed_beats;
   logic stream_error;
@@ -89,7 +89,10 @@ module npu_dma_engine (
   logic [npu_engine_pkg::NPU_DMA_FAST_BEAT_COUNT_W-1:0]
     dp_fast_prefetch_beats;
   logic dp_fast_prefetch_repeat;
+  logic dp_fast_prefetch_triple;
   logic dp_fast_after_prefetch_row_has_more;
+  logic dp_fast_after_two_prefetch_row_has_more;
+  logic dp_fast_after_three_prefetch_row_has_more;
   logic dp_shape_last_bit;
   logic dp_shape_more_dims;
   logic dp_shape_zero;
@@ -208,8 +211,13 @@ module npu_dma_engine (
     .dp_fast_burst_row_has_more_i(dp_fast_burst_row_has_more),
     .dp_fast_prefetch_beats_i(dp_fast_prefetch_beats),
     .dp_fast_prefetch_repeat_i(dp_fast_prefetch_repeat),
+    .dp_fast_prefetch_triple_i(dp_fast_prefetch_triple),
     .dp_fast_after_prefetch_row_has_more_i(
       dp_fast_after_prefetch_row_has_more),
+    .dp_fast_after_two_prefetch_row_has_more_i(
+      dp_fast_after_two_prefetch_row_has_more),
+    .dp_fast_after_three_prefetch_row_has_more_i(
+      dp_fast_after_three_prefetch_row_has_more),
     .dp_shape_last_bit_i(dp_shape_last_bit),
     .dp_shape_more_dims_i(dp_shape_more_dims),
     .dp_shape_zero_i(dp_shape_zero),
@@ -263,8 +271,13 @@ module npu_dma_engine (
     .fast_burst_row_has_more_o(dp_fast_burst_row_has_more),
     .fast_prefetch_beats_o(dp_fast_prefetch_beats),
     .fast_prefetch_repeat_o(dp_fast_prefetch_repeat),
+    .fast_prefetch_triple_o(dp_fast_prefetch_triple),
     .fast_after_prefetch_row_has_more_o(
       dp_fast_after_prefetch_row_has_more),
+    .fast_after_two_prefetch_row_has_more_o(
+      dp_fast_after_two_prefetch_row_has_more),
+    .fast_after_three_prefetch_row_has_more_o(
+      dp_fast_after_three_prefetch_row_has_more),
     .shape_last_bit_o(dp_shape_last_bit),
     .shape_more_dims_o(dp_shape_more_dims),
     .shape_zero_o(dp_shape_zero),

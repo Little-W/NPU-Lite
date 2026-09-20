@@ -17,15 +17,16 @@ module npu_dma_system_to_l1_stream #(
   input  logic [npu_engine_pkg::NPU_DMA_FAST_BEAT_COUNT_W-1:0] beats_i,
 
   /*
-   * One look-ahead burst may be submitted while this burst is flowing into
-   * L1.  The MIF returns both requests in AXI ID order, so the stream can
-   * treat them as one contiguous beat sequence.  Keeping the look-ahead at
-   * one burst limits the required return bookkeeping to two entries.
+   * Up to three look-ahead bursts may be submitted while the initial burst
+   * is flowing into L1.  The MIF returns all requests in AXI ID order, so the
+   * stream can treat them as one contiguous beat sequence.  The bounded
+   * counter matches the MIF read ring without adding per-burst data storage;
+   * returned beats are still absorbed by the existing FIFO.
    */
   input  logic          prefetch_fire_i,
   input  logic [npu_engine_pkg::NPU_DMA_FAST_BEAT_COUNT_W-1:0]
                        prefetch_beats_i,
-  output logic [1:0]    prefetch_count_o,
+  output logic [2:0]    prefetch_count_o,
   output logic [npu_engine_pkg::NPU_DMA_FAST_BEAT_COUNT_W:0]
                        completed_beats_o,
 
@@ -71,7 +72,7 @@ module npu_dma_system_to_l1_stream #(
   logic          error_valid_q;
   logic [2:0]    error_status_q;
   logic [47:0]   error_addr_q;
-  logic [1:0]    prefetch_count_q;
+  logic [2:0]    prefetch_count_q;
 
   wire [47:0] current_mif_error_addr = src_addr_q +
     {35'd0, read_count_q, 3'b000};
@@ -151,7 +152,7 @@ module npu_dma_system_to_l1_stream #(
       error_valid_q <= 1'b0;
       error_status_q <= 3'd0;
       error_addr_q <= 48'd0;
-      prefetch_count_q <= 2'd0;
+      prefetch_count_q <= 3'd0;
     end else begin
       /*
        * Completion crosses into the DMA controller through a register.  The
@@ -170,12 +171,12 @@ module npu_dma_system_to_l1_stream #(
         error_valid_q <= 1'b0;
         error_status_q <= 3'd0;
         error_addr_q <= 48'd0;
-        prefetch_count_q <= 2'd0;
+        prefetch_count_q <= 3'd0;
       end else if (active_q) begin
-        if (prefetch_fire_i && prefetch_count_q != 2'd2 &&
+        if (prefetch_fire_i && prefetch_count_q != 3'd3 &&
             prefetch_beats_i != 0) begin
           beats_q <= beats_next;
-          prefetch_count_q <= prefetch_count_q + 2'd1;
+          prefetch_count_q <= prefetch_count_q + 3'd1;
         end
         if (mif_rsp_fire && mif_rsp_status_i != 3'd0 &&
             !error_valid_q) begin

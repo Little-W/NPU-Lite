@@ -726,3 +726,29 @@ token 改写指令，都会增加 DDR 流量和主机延迟。
 放宽事件和 L1/KV 写槽的覆盖条件，只把取指延迟隐藏在计算排空期间；`make -C rtl
 program-sequencer-test` 已通过。若后续仍需降低气泡，再评估双 scratch bank，不能直接放宽回跳
 条件。
+
+
+## 2026-09-21：DMA 快路径第三笔预取与边界选择
+
+此前 DDR→L1 stream 只允许初始 burst 加两笔 look-ahead。对于仍在同一行、同一 source/destination
+region 和同一 4 KiB 页内的连续搬运，第三笔预取本身是安全的，但旧控制器会等前一组数据完全写入
+L1 后重新经过 `PREP/FAST_LIMITS/FAST_SELECT`，这段时间形成 MIF inter-request 空洞。现在
+`npu_dma_datapath` 增加了三 burst 边界判定：只有三个完整 burst 都满足所有边界条件时才产生
+`fast_prefetch_triple`；stream counter 扩为 3 bit，最多保存三笔 look-ahead 的请求计数。MIF
+仍按 AXI ID 顺序返回，数据 FIFO 和 L1 写回路径没有扩宽，也没有放宽 region/page 检查。
+
+stream 完成后不再使用固定的“至少有一笔预取”判断，而是按实际已发出的预取数分别选择“初始、
+两 burst、三 burst”后的行尾条件。这同时修复了恰好在第二笔预取后到达行尾时可能多走一次
+`PREP`、误报地址错误的边界问题。
+
+验证结果：
+
+* `make -C rtl/engines dma-engine OBJ_ROOT=.work/engine_verilator/dma-debug2` 通过，8 KiB
+  DDR→L1 快路径数据逐字节校验通过；256-beat 请求仍保持 4 个连续 AR，测试周期为 3,167，
+  16-beat 基线为 3,911，减少 744 cycle。
+* `make -C rtl/engines dma-stream OBJ_ROOT=.work/engine_verilator/dma-debug2` 通过，错误拍
+  drain、FIFO 回压和 L1 响应计数均保持原结果。
+
+该修改只减少同一连续 DMA 任务的请求间控制气泡，尚未等价为完整 Qwen token 的收益；必须在带
+DDR timing 的 SoC position-0 和包含 KV 写回的长上下文 workload 中重新采集 `mif_inter_request_idle`、
+DDR 有效带宽和 Matrix/Complex active overlap 后，才能把收益纳入 token/s 预算。
