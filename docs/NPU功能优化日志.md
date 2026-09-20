@@ -5861,3 +5861,17 @@ Q25FUL2 静态 runner 的单位置数值输出和 30-position 控制流完成；
 `.work/logs/qwen25_q25ful2_single_final_local_20260920.log`：输入 token `151644` 得到
 `output=120042`，总模拟周期 `38430466`。这验证的是指令/周期模型执行完成，不代表与
 Python AWQ 的 token 语义一致；同一输入的 Python top-1 仍为 `52643`。
+
+### 2026-09-20：32K 可复用模型编译包入口
+
+为停止把单 position 图当成长上下文方案，导出器增加了显式的可复用上下文接口。`--context-tokens`
+是 `--kv-capacity` 的等价参数；当使用 `--reusable-context` 而未显式给出容量时，默认容量为
+32768 token，位置相关的 KV/RoPE 信息由运行时 patch。导出 manifest 新增 `context_export`，记录
+导出模式、容量和位置无关属性，避免前端把短 position-specialized 图误认为 32K 图。
+
+Makefile 增加 `qwen25-static-32k-package`，生成
+`.work/qwen2_5_0_5b_int4/qwen25_static_full_q25ful2_32k/` 下的 Q25FUL2 可复用包；包布局保留
+共享 embedding、W4 权重、常量、tokenizer 和 32768-token KV ring，命令图只生成一次，不按每个
+position 复制。该入口只改变导出容量和 ABI 标记，不绕过完整 24 层 CModel 数值门禁；在首个
+position 与 Python/AWQ 对齐前，manifest 仍保持 `structural_compile_only=true`，SoC chat 前端应
+继续拒绝它。后续验收必须使用多 position、KV 保留和 32K 边界测试。

@@ -30,7 +30,7 @@ export TEMP := $(TEMP_ROOT)
 	qwen25-w4a8-channel-calibrate qwen25-channel-smooth-profile \
 	qwen25-quant-cpu-first-token \
 	qwen25-cmodel-full-token qwen25-cmodel-full-prompt-token \
-	qwen25-static-reusable-package \
+	qwen25-static-reusable-package qwen25-static-32k-package \
 	qwen25-soc-staged-package qwen25-soc-first-token qwen25-soc-numeric-package \
 	qwen25-soc-numeric-performance-package qwen25-soc-chat-build qwen25-soc-chat \
 	qwen25-soc-chat-q25ful2 \
@@ -607,6 +607,11 @@ $(QWEN25_STATIC_FULL_DIR)/manifest.json: Makefile \
 # and hundreds of MiB of temporary storage.  Keep the package as the make
 # target so an existing validated image is reused on subsequent invocations.
 qwen25-static-reusable-package: $(QWEN25_STATIC_REUSABLE_PACKAGE)
+
+# Explicit long-context entry point.  The exporter keeps this as a reusable
+# ring graph rather than materializing one command image per position.
+qwen25-static-32k-package: QWEN25_STATIC_KV_CAPACITY := 32768
+qwen25-static-32k-package: qwen25-static-reusable-package
 
 $(QWEN25_STATIC_REUSABLE_PACKAGE): Makefile \
 		compiler/tvm_backend/qwen25_static_full_token.py \

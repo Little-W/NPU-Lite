@@ -66,6 +66,11 @@ K_REQUANT_PARAMS_L1 = Q_REQUANT_PARAMS_L1 + 0x40
 GADDR_WINDOW_BYTES = 1 << 24
 L1_BYTES = 1 << 20
 DEFAULT_KV_CAPACITY = 1129
+# A reusable graph is intended for the long-context runtime.  Keep the
+# historical 1129-token default for position-specialized diagnostic exports,
+# but never silently emit a short Q25FUL2 ring when the caller asks for a
+# reusable package.
+DEFAULT_REUSABLE_KV_CAPACITY = 1 << 15
 KV_TOKEN_BYTES = vertical.QWEN25_LAYERS * 2 * vertical.KV_RECORD_BYTES
 INT8_TO_INT16_SCALE = 127.0 / 32767.0
 MQR4_LINEARS_PER_LAYER = 7
@@ -4535,6 +4540,13 @@ def produce(
         "command_count": len(compiled),
         "model_layers": vertical.QWEN25_LAYERS,
         "kv_capacity_tokens": kv_capacity,
+        "context_export": {
+            "mode": "reusable_ring" if reusable_context else "position_specialized",
+            "position_independent": bool(reusable_context),
+            "requested_context_tokens": kv_capacity,
+            "kv_capacity_tokens": kv_capacity,
+            "runtime_position_patch": bool(reusable_context),
+        },
         "kv_token_stride_bytes": KV_TOKEN_BYTES,
         "kv_window_count": (
             (kv_capacity * KV_TOKEN_BYTES + GADDR_WINDOW_BYTES - 1)
@@ -4605,8 +4617,15 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument(
         "--kv-capacity",
         type=int,
-        default=DEFAULT_KV_CAPACITY,
         help="KV ring capacity in tokens (1..262144)",
+    )
+    parser.add_argument(
+        "--context-tokens",
+        type=int,
+        help=(
+            "alias for --kv-capacity; with --reusable-context the default "
+            "is 32768 tokens"
+        ),
     )
     parser.add_argument(
         "--reusable-context",
@@ -4619,11 +4638,21 @@ def main(argv: Sequence[str] | None = None) -> int:
         help="optional tokenizer.json (or tokenizer directory) to embed in Q25FUL2",
     )
     args = parser.parse_args(argv)
+    if args.kv_capacity is not None and args.context_tokens is not None:
+        parser.error("--kv-capacity and --context-tokens cannot be used together")
+    kv_capacity = args.context_tokens
+    if kv_capacity is None:
+        kv_capacity = args.kv_capacity
+    if kv_capacity is None:
+        kv_capacity = (
+            DEFAULT_REUSABLE_KV_CAPACITY
+            if args.reusable_context else DEFAULT_KV_CAPACITY
+        )
     print(
         json.dumps(
             produce(
                 args.checkpoint, args.composition, args.calibration, args.output,
-                kv_capacity=args.kv_capacity,
+                kv_capacity=kv_capacity,
                 reusable_context=args.reusable_context,
                 tokenizer_path=args.tokenizer,
             ),
