@@ -5699,3 +5699,15 @@ Q25FUL2 manifest 仍标记为 structural compile-only，不能把本次首 token
 Verilator 12 线程、DDR timing 模型、`qwen25_static_numeric_v26_l1fix.bin`，目标为 60M 周期。
 截至 5M 周期没有错误，主线 MIF/DDR 请求持续推进，但尚未到达 token 完成标记；因此当前证据
 仍是 CModel-chat 正常、SoC 单位置数值回归在运行，**完整可交互 SoC Chat 尚未验收**。
+
+### 2026-09-20：本机 SoC 主线数值回归完成
+
+主线进程 `.work/logs/qwen25_soc_v26_numeric_full_local_20260920.log` 已完成，不再只是后台运行状态。使用 `qwen25_static_numeric_v26_l1fix.bin`、Verilator 12 线程和 DDR timing 模型，首 token 检查结果为：
+
+* `SOC_QWEN25_FULL_TOKEN token_id=21467 expected=21467`；
+* `SOC_QWEN25_FULL_PASS`，`sim_cycles=51138293`，文本 token 完成周期为 `51108807`；
+* DDR 读取 `265521040` 字节、写回 `12288` 字节；
+* Matrix PE 利用率 `988122 ppm`，`matrix_l1_stalls=0`，DMA/Matrix/Complex 完成计数为 `24790/49360/6883`；
+* `program_error_status=0`，命令提交和完成数均为 `81405`。
+
+这次结果确认本机 SoC 的稳定单位置数值链路和 DDR 仿真可正确输出目标 token。它仍不是 32K 可交互 Chat 验收：当前 Q25FUL2 manifest 仍为 `structural_compile_only`，前端会主动拒绝；交互包必须先通过完整 24 层数值门禁。CModel-chat 的“你好”交互通过记录继续以 `.work/logs/qwen25_cmodel_chat_default_nihao_local_20260920_rerun.log` 为准。
