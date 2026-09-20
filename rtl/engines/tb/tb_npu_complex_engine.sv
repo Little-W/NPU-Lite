@@ -1103,6 +1103,35 @@ module tb_npu_complex_engine;
              $signed(l1.mem['h1b0]),
              $signed(l1.mem['h1b1]));
 
+    // Raw-FP32 RMSNorm keeps binary32 payloads in INT32 containers. The
+    // metadata bit is deliberate: an INT32 NORM without it is rejected,
+    // rather than being accidentally treated as a legacy fixed-point row.
+    for (round_index = 0; round_index < 4; round_index = round_index + 1) begin
+      l1_put32('h1d00 + round_index * 4, 32'h3f80_0000);
+      l1_put32('h1d40 + round_index * 4, 32'h4000_0000);
+    end
+    setup_fp_task(
+      NPU_COMPLEX_NORM, 32'd6,
+      64'h1d00, 64'h1d40, 64'd0, 64'h1d80, 32'd4,
+      32'h3f80_0000, 32'h3f80_0000,
+      32'd0, 32'h3f80_0000, 32'h3586_37bd
+    );
+    put32('h38, 32'h0001_308a);
+    put32('h50, 32'd16); put32('h54, 32'd16); put32('h5c, 32'd16);
+    put8('hac, 8'd0);
+    put8('haf, 8'd1);
+    submit_and_expect(NPU_STATUS_SUCCESS);
+    if (done_progress != 4)
+      $fatal(1, "raw FP32 RMSNorm progress %0d expected 4", done_progress);
+    for (round_index = 0; round_index < 4; round_index = round_index + 1)
+      if (l1_get32('h1d80 + round_index * 4) < 32'h3ff0_0000 ||
+          l1_get32('h1d80 + round_index * 4) > 32'h4000_0000)
+        $fatal(1, "raw FP32 RMSNorm result %0d is not binary32 near 2: %08x",
+               round_index, l1_get32('h1d80 + round_index * 4));
+
+    put8('haf, 8'd0);
+    submit_and_expect(NPU_STATUS_BAD_DESC);
+
     l1.mem['h300] = 8'd1;
     l1.mem['h301] = 8'd2;
     l1.mem['h302] = 8'd3;

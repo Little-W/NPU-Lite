@@ -1900,6 +1900,63 @@ int test_complex(void)
                       NPU_STATUS_SUCCESS);
     TEST_CHECK(test_complex_vector(&desc, rms_expected, 4u));
 
+    /* The high-precision Matrix-to-Complex boundary uses raw binary32 in
+     * INT32 containers.  Verify it cannot be mistaken for the older INT32
+     * fixed-point NORM contract and that the result remains numeric. */
+    {
+        npu_complex_desc_t raw = test_complex_base();
+        static const float raw_input[4] = {1.0f, -2.0f, 3.0f, -4.0f};
+        static const float raw_gamma[4] = {1.0f, 1.0f, 1.0f, 1.0f};
+        float raw_output[4];
+
+        raw.length = 4u;
+        raw.valid_length = 4u;
+        raw.function = NPU_FUNC_RMSNORM;
+        raw.src0 = test_tensor(NPU_DTYPE_INT32, 0x3c00u, 16u, 16u);
+        raw.src1 = test_tensor(NPU_DTYPE_INT32, 0x3c40u, 16u, 16u);
+        raw.src2 = (npu_tensor_t){0};
+        raw.dst = test_tensor(NPU_DTYPE_INT32, 0x3c80u, 16u, 16u);
+        raw.src0_scale = 1.0f;
+        raw.src1_scale = 1.0f;
+        raw.src2_scale = 0.0f;
+        raw.dst_scale = 1.0f;
+        raw.epsilon = 0.00001f;
+        raw.input_clip_min = 0.0f;
+        raw.input_clip_max = 0.0f;
+        raw.beta_enable = 0u;
+        raw.fp32_src0_i32 = 1u;
+        for (index = 0u; index < 4u; index++) {
+            int32_t bits;
+            memcpy(&bits, &raw_input[index], sizeof(bits));
+            memcpy(&test_l1[raw.src0.addr + index * 4u], &bits,
+                   sizeof(bits));
+            memcpy(&bits, &raw_gamma[index], sizeof(bits));
+            memcpy(&test_l1[raw.src1.addr + index * 4u], &bits,
+                   sizeof(bits));
+        }
+        TEST_CHECK_STATUS(npu_complex_execute(&test_model,
+                                              NPU_COMPLEX_NORM,
+                                              &raw, &progress),
+                          NPU_STATUS_SUCCESS);
+        TEST_CHECK(progress == 4u);
+        for (index = 0u; index < 4u; index++) {
+            int32_t bits;
+            TEST_CHECK_STATUS(npu_tensor_read(&test_model, &raw.dst, 0u,
+                                              0u, index, &bits),
+                              NPU_STATUS_SUCCESS);
+            memcpy(&raw_output[index], &bits, sizeof(bits));
+        }
+        TEST_CHECK(raw_output[0] > 0.36f && raw_output[0] < 0.37f);
+        TEST_CHECK(raw_output[1] < -0.72f && raw_output[1] > -0.74f);
+        TEST_CHECK(raw_output[2] > 1.09f && raw_output[2] < 1.11f);
+        TEST_CHECK(raw_output[3] < -1.45f && raw_output[3] > -1.47f);
+        raw.src0_scale = 0.5f;
+        TEST_CHECK_STATUS(npu_complex_execute(&test_model,
+                                              NPU_COMPLEX_NORM,
+                                              &raw, &progress),
+                          NPU_STATUS_BAD_DESC);
+    }
+
     {
         npu_complex_desc_t rope = {0};
         static const int32_t rope_input[4] = {1000, 2000, 3000, 4000};

@@ -2699,7 +2699,8 @@ static npu_status_t npu_wire_decode_complex(
         return NPU_STATUS_DTYPE_UNSUPPORTED;
     }
 
-    if (wire[0xafu] != 0u ||
+    if ((wire[0xafu] != 0u &&
+         !(cmd->opcode == NPU_COMPLEX_NORM && wire[0xafu] == 1u)) ||
         (cmd->opcode == NPU_COMPLEX_MIXED_FMA
              ? (operation_meta & ~UINT32_C(0xfff)) != 0u
              : cmd->opcode == NPU_COMPLEX_I2F
@@ -2721,7 +2722,8 @@ static npu_status_t npu_wire_decode_complex(
          cmd->opcode != NPU_COMPLEX_FP32_MAC &&
          cmd->opcode != NPU_COMPLEX_FP32_MUL_SCALE &&
          cmd->opcode != NPU_COMPLEX_FP32_REDUCE_MAC &&
-         cmd->opcode != NPU_COMPLEX_I2F && pair_mode != 0u) ||
+         cmd->opcode != NPU_COMPLEX_I2F &&
+         pair_mode != 0u) ||
         ((cmd->opcode == NPU_COMPLEX_FP32_SUM ||
           cmd->opcode == NPU_COMPLEX_ARGMAX) && pair_mode > 2u) ||
         ((cmd->opcode == NPU_COMPLEX_FP32_MAC ||
@@ -2774,6 +2776,8 @@ static npu_status_t npu_wire_decode_complex(
          cmd->opcode == NPU_COMPLEX_FP32_MUL_SCALE ||
          cmd->opcode == NPU_COMPLEX_FP32_REDUCE_MAC)
                               ? (uint8_t)(pair_mode & 1u)
+                              : cmd->opcode == NPU_COMPLEX_NORM
+                                ? wire[0xafu]
                               : 0u;
     desc->fp32_argmax_input =
         cmd->opcode == NPU_COMPLEX_ARGMAX

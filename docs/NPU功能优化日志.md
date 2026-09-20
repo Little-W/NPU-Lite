@@ -5950,3 +5950,23 @@ Complex launch validator。验证：`python3 -m unittest compiler.tests.test_npu
 `make -C cmodel test`（44 项）通过；`make -C rtl/engines complex-online-softmax-pv` 通过。
 该项是高精度静态 Attention 的 ABI 前提，不代表当前 Q25FUL2 的 INT16 Norm/RoPE/残差/SwiGLU
 图已经满足长对话语义门禁。
+
+### 2026-09-20：静态高精度图的 Raw-FP32 RMSNorm 边界合同
+
+32K Q25FUL2 的首层分叉证明，静态图采用的 INT8/INT16 `QNorm` 与 CPU reference 的
+`FP32BlockOps` 不是同一数值合同。为使后续静态高精度图可以逐算子复用 Complex 的 floating
+pipeline，`NORM` 增加明确的 `raw_fp32` ABI，而不依赖 dtype 猜测：`src0`、`src1`（LayerNorm
+还包括 `src2`）与 `dst` 都为 `INT32` container，其每个元素保存 IEEE binary32 bit pattern；
+`src0/src1/dst` scale 必须为 `1.0`、zero point 必须为零，且不得携带量化参数。RMSNorm 仍不使用
+`src2`。非量化 NORM inline metadata bit 1 为 raw 标志；inline decoder 将它写入独立的描述符标志字节，避免与 bit 0 的 quant-params/slice ABI 冲突。传统 INT32 fixed-point Norm 没有该标志，因而保持旧 ABI。
+
+汇编器、wire decode、CModel 与 Complex controller 均使用同一标志。CModel 新增直接数值回归，
+以 `[1,-2,3,-4]` 和全 1 gamma 验证 binary32 RMSNorm 输出，并验证非 1.0 scale 被拒绝；汇编器回归
+验证 metadata 标志和非法容器/scale 拒绝。`make -C cmodel test`（44 项，包含 direct descriptor
+和 inline command 的 raw RMSNorm 数值回归）、`python3 -m unittest compiler.tests.test_npu_assembler`
+（57 项）以及 `tb_npu_complex_engine` RTL directed regression 均通过。控制面 `control-test` 正在
+执行既有 scheduler 参数扫描；通过后再将该路径接入静态 Qwen lowering。
+
+这项变更是对齐 CPU/CModel/RTL 的功能前提，不表示 Q25FUL2 已完成语义或吞吐验收。RMSNorm 本身有
+归约依赖，当前实现仍是已有的多阶段 Complex 流程；后续要以流式双缓冲降低其对 Matrix/DMA 的阻塞，
+而不是在 NPU 指令流增加通用 branch。

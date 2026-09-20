@@ -2110,6 +2110,65 @@ static int inline_test_complex(npu_model_t *model,
             NPU_STATUS_BAD_DESC);
     }
     {
+        static const uint32_t raw_input[4] = {
+            UINT32_C(0x3f800000), UINT32_C(0x3f800000),
+            UINT32_C(0x3f800000), UINT32_C(0x3f800000)
+        };
+        static const uint32_t raw_gamma[4] = {
+            UINT32_C(0x40000000), UINT32_C(0x40000000),
+            UINT32_C(0x40000000), UINT32_C(0x40000000)
+        };
+        uint32_t value;
+        uint32_t element;
+
+        memcpy(&inline_l1[0x1680u], raw_input, sizeof(raw_input));
+        memcpy(&inline_l1[0x16c0u], raw_gamma, sizeof(raw_gamma));
+        memset(payload, 0, sizeof(payload));
+        inline_payload_set(payload, 64u, 16u, 0x168u);
+        inline_payload_set(payload, 48u, 16u, 0x16cu);
+        inline_payload_set(payload, 32u, 16u, 0x170u);
+        inline_payload_set(payload, 19u, 8u, 3u);
+        inline_payload_set(payload, 0u, 19u,
+                           (UINT32_C(1) << 18u) | (UINT32_C(2) << 2u) | 2u);
+        cmd = inline_command(
+            payload, 8u, NPU_ENGINE_COMPLEX,
+            NPU_COMPLEX_NORM, NPU_DTYPE_INT32);
+        inline_wire(&cmd, wire, &low, &high);
+        TEST_CHECK_STATUS(
+            npu_wire_decode_task(
+                wire, sizeof(wire), (const uint8_t *)0, 0u,
+                limits, &request, &meta),
+            NPU_STATUS_SUCCESS);
+        TEST_CHECK(request.desc.complex.function == NPU_FUNC_RMSNORM);
+        TEST_CHECK(request.desc.complex.fp32_src0_i32 == 1u);
+        TEST_CHECK(request.desc.complex.src0_scale == 1.0f);
+        TEST_CHECK(request.desc.complex.src1_scale == 1.0f);
+        TEST_CHECK(request.desc.complex.dst_scale == 1.0f);
+        TEST_CHECK_STATUS(
+            npu_complex_execute(
+                model, request.cmd.opcode,
+                &request.desc.complex, &progress),
+            NPU_STATUS_SUCCESS);
+        TEST_CHECK(progress == 4u);
+        for (element = 0u; element < 4u; element++) {
+            memcpy(&value, &inline_l1[0x1700u + element * 4u], sizeof(value));
+            TEST_CHECK(value >= UINT32_C(0x3ff00000));
+            TEST_CHECK(value <= UINT32_C(0x40000000));
+        }
+
+        /* A raw marker cannot carry a legacy non-unity pow2 scale. */
+        inline_payload_set(payload, 4u, 4u, 1u);
+        cmd = inline_command(
+            payload, 9u, NPU_ENGINE_COMPLEX,
+            NPU_COMPLEX_NORM, NPU_DTYPE_INT32);
+        inline_wire(&cmd, wire, &low, &high);
+        TEST_CHECK_STATUS(
+            npu_wire_decode_task(
+                wire, sizeof(wire), (const uint8_t *)0, 0u,
+                limits, &request, &meta),
+            NPU_STATUS_BAD_DESC);
+    }
+    {
         static const uint8_t roles[6] = {
             NPU_COMPLEX_SLICE_REDUCE0_PARTIAL,
             NPU_COMPLEX_SLICE_REDUCE0_FINAL,

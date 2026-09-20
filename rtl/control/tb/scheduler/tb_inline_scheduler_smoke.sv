@@ -999,6 +999,33 @@ module tb_inline_scheduler_smoke;
         $fatal(1, "quantized RMSNorm accepted reduce1 slice role");
     end
 
+    begin
+      logic [79:0] raw_norm_payload;
+
+      raw_norm_payload = 80'd0;
+      raw_norm_payload[79:64] = 16'h0010;
+      raw_norm_payload[63:48] = 16'h0020;
+      raw_norm_payload[47:32] = 16'h0030;
+      raw_norm_payload[31:27] = 5'd1;
+      raw_norm_payload[26:19] = 8'd4;
+      // RMSNorm, epsilon profile 0, INT32 destination and raw-FP32 bit 1.
+      raw_norm_payload[18:0] = (19'd1 << 18) | (19'd2 << 2) | 19'd2;
+      decode_cmd = make_command(
+        6'd28, 10'h001, NPU_DTYPE_INT32, raw_norm_payload
+      );
+      #1;
+      if (!decode_valid || decode_engine != NPU_ENGINE_COMPLEX ||
+          decode_opcode != NPU_OPCODE_VNORM_I ||
+          decode_desc[16'h4c * 8 +: 32] != 32'd6 ||
+          decode_desc[448 +: 32] != 32'h0001_30aa ||
+          decode_desc[16'hac * 8 +: 8] != 8'd0 ||
+          decode_desc[16'haf * 8 +: 8] != 8'd1 ||
+          decode_desc[16'h70 * 8 +: 32] != 32'h3f80_0000 ||
+          decode_desc[16'h74 * 8 +: 32] != 32'h3f80_0000 ||
+          decode_desc[16'h7c * 8 +: 32] != 32'h3f80_0000)
+        $fatal(1, "raw-FP32 RMSNorm inline expansion is incorrect");
+    end
+
     decode_cmd = make_command(
       6'd47, 10'h001, NPU_DTYPE_INT32, payload_for_opcode(6'd47)
     );

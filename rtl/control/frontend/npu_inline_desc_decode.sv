@@ -1294,10 +1294,20 @@ module npu_inline_desc_decode (
                 fp32_pow2(payload[7:4]);
               desc_flat_o[16'h90 * 8 +: 32] =
                 epsilon_bits(payload[17:16]);
-              valid_o = valid_o && (payload[1:0] == 2'd0) &&
-                        (payload[18] || beta_addr[63:20] == 44'd0) &&
-                        npu_dtype_valid(src_dtype) &&
-                        npu_dtype_valid(dst_dtype);
+              /* Non-qparam NORM reserves payload bit 1 for raw binary32
+               * containers.  Keep bit 0 as the qparam selector so this
+               * cannot alias any sliced-Norm code. */
+              if (!payload[0] && payload[1])
+                desc_flat_o[16'haf * 8 +: 8] = 8'd1;
+              valid_o = valid_o &&
+                        ((!payload[0] && payload[1])
+                           ? (src_dtype == NPU_DTYPE_INT32 &&
+                              dst_dtype == NPU_DTYPE_INT32 &&
+                              payload[15:4] == 12'd0)
+                           : (payload[1:0] == 2'd0 &&
+                              npu_dtype_valid(src_dtype) &&
+                              npu_dtype_valid(dst_dtype))) &&
+                        (payload[18] || beta_addr[63:20] == 44'd0);
             end
           end
 

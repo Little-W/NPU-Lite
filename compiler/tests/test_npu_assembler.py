@@ -1688,6 +1688,45 @@ class AssemblerTests(unittest.TestCase):
         with self.assertRaisesRegex(npu_assembler.CompileError, "1..256"):
             npu_assembler.compile_document(document)
 
+    def test_raw_fp32_rmsnorm_has_an_explicit_container_abi(self) -> None:
+        document = {
+            "schema_version": 1,
+            "target": {"command_format": npu_assembler.COMMAND_FORMAT},
+            "tensors": {
+                "x": {"addr": 0x1000, "space": "l1", "dtype": "int32"},
+                "gamma": {"addr": 0x1100, "space": "l1", "dtype": "int32"},
+                "y": {"addr": 0x1200, "space": "l1", "dtype": "int32"},
+            },
+            "operations": [{
+                "name": "raw_rmsnorm",
+                "engine": "complex",
+                "opcode": "NORM",
+                "fields": {
+                    "common": {"src0": "x", "src1": "gamma", "dst": "y"},
+                    "complex": {
+                        "rows": 1,
+                        "length": 16,
+                        "function": "rmsnorm",
+                        "raw_fp32": True,
+                        "epsilon": 1.0e-5,
+                        "src0_scale": 1.0,
+                        "src1_scale": 1.0,
+                        "dst_scale": 1.0,
+                    },
+                },
+            }],
+        }
+        operations, _commands = npu_assembler.compile_document(document)
+        self.assertEqual(operations[0].payload & 3, 2)
+
+        document["operations"][0]["fields"]["complex"]["raw_fp32"] = False
+        with self.assertRaisesRegex(npu_assembler.CompileError, "raw_fp32"):
+            npu_assembler.compile_document(document)
+        document["operations"][0]["fields"]["complex"]["raw_fp32"] = True
+        document["operations"][0]["fields"]["complex"]["dst_scale"] = 0.5
+        with self.assertRaisesRegex(npu_assembler.CompileError, "must equal 1.0"):
+            npu_assembler.compile_document(document)
+
     def test_rope_i2f_and_add_rescale_slots_are_preserved(self) -> None:
         document = {
             "schema_version": 1,

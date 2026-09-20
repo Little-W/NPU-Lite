@@ -1454,6 +1454,7 @@ static npu_status_t npu_inline_decode_complex(
     uint32_t parameter_row_bytes;
     uint64_t beta_address;
     uint64_t beta_offset;
+    int raw_fp32_norm;
     npu_status_t status;
 
     memset(desc, 0, sizeof(*desc));
@@ -1615,18 +1616,30 @@ static npu_status_t npu_inline_decode_complex(
                 return NPU_STATUS_ADDR_FAULT;
             }
         } else {
+            /* bit 1 is reserved by non-qparam NORM for raw binary32 bits in
+             * INT32 containers. Bit 0 remains the qparam/slice selector. */
+            raw_fp32_norm = (meta_bits & 0x03u) == 0x02u;
             desc->epsilon =
                 npu_inline_epsilon((meta_bits >> 16u) & 0x03u);
             desc->src0_scale =
                 npu_inline_pow2_scale((meta_bits >> 12u) & 0x0fu);
             desc->src1_scale =
                 npu_inline_pow2_scale((meta_bits >> 8u) & 0x0fu);
-            desc->src2_scale = desc->src1_scale;
+            desc->src2_scale =
+                ((meta_bits >> 18u) & 0x01u) != 0u
+                    ? 0.0f : desc->src1_scale;
             desc->dst_scale =
                 npu_inline_pow2_scale((meta_bits >> 4u) & 0x0fu);
             destination_dtype =
                 (npu_dtype_t)((meta_bits >> 2u) & 0x03u);
-            if ((meta_bits & 0x03u) != 0u) {
+            if (raw_fp32_norm) {
+                if (source_dtype != NPU_DTYPE_INT32 ||
+                    destination_dtype != NPU_DTYPE_INT32 ||
+                    (meta_bits & UINT32_C(0x0fff0)) != 0u) {
+                    return NPU_STATUS_BAD_DESC;
+                }
+                desc->fp32_src0_i32 = 1u;
+            } else if ((meta_bits & 0x03u) != 0u) {
                 return NPU_STATUS_BAD_DESC;
             }
         }

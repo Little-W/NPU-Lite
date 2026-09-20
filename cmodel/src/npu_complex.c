@@ -1842,7 +1842,12 @@ static npu_status_t npu_complex_validate(const npu_model_t *model,
     if (desc->function == NPU_FUNC_FP32_REQUANTIZE) {
         return npu_complex_fp32_requant_validate(model, desc);
     }
-    if (desc->fp32_src0_i32 != 0u ||
+    /* NORM uses fp32_src0_i32 as the explicit raw-binary32 container
+     * marker.  Other legacy Complex functions must not silently inherit the
+     * FP32_MAC interpretation of this field. */
+    if ((desc->fp32_src0_i32 != 0u &&
+         desc->function != NPU_FUNC_LAYERNORM &&
+         desc->function != NPU_FUNC_RMSNORM) ||
         desc->fp32_row_scale_enable != 0u) {
         return NPU_STATUS_BAD_DESC;
     }
@@ -2261,6 +2266,29 @@ static npu_status_t npu_complex_validate(const npu_model_t *model,
              desc->src2_scale != 0.0f ||
              desc->src2_zero_point != 0)) {
             return NPU_STATUS_BAD_DESC;
+        }
+        /* INT32 normalization containers have a deliberately narrow ABI:
+         * they hold IEEE binary32 payloads, not fixed-point integers.  The
+         * explicit all-ones scale contract prevents a descriptor typo from
+         * silently interpreting a raw float bit-pattern as a 2^31-scale
+         * integer.  This is the high-precision boundary used between MQR4
+         * and the floating Complex block. */
+        if (desc->fp32_src0_i32 != 0u) {
+            if (desc->src0.dtype != NPU_DTYPE_INT32 ||
+                desc->src1.dtype != NPU_DTYPE_INT32 ||
+                desc->dst.dtype != NPU_DTYPE_INT32 ||
+                desc->quantized_norm != 0u ||
+                desc->src0_scale != 1.0f || desc->src1_scale != 1.0f ||
+                desc->dst_scale != 1.0f ||
+                desc->src0_zero_point != 0 ||
+                desc->src1_zero_point != 0 ||
+                desc->dst_zero_point != 0 ||
+                (desc->function == NPU_FUNC_LAYERNORM &&
+                 (desc->src2.dtype != NPU_DTYPE_INT32 ||
+                  desc->src2_scale != 1.0f ||
+                  desc->src2_zero_point != 0))) {
+                return NPU_STATUS_BAD_DESC;
+            }
         }
     }
     if (desc->function == NPU_FUNC_STAT_SUM ||
@@ -2694,6 +2722,53 @@ static npu_status_t npu_complex_softmax(npu_model_t *model,
     return NPU_STATUS_SUCCESS;
 }
 
+static int npu_complex_norm_raw_fp32(const npu_complex_desc_t *desc)
+{
+    return desc->fp32_src0_i32 != 0u &&
+           desc->src0.dtype == NPU_DTYPE_INT32 &&
+           desc->src1.dtype == NPU_DTYPE_INT32 &&
+           desc->dst.dtype == NPU_DTYPE_INT32;
+}
+
+static npu_status_t npu_complex_norm_read(
+    npu_model_t *model, const npu_complex_desc_t *desc,
+    const npu_tensor_t *tensor, uint32_t row, uint32_t element,
+    float scale, int32_t zero_point, float *value)
+{
+    int32_t integer;
+    npu_complex_float_bits_t bits;
+    npu_status_t status;
+
+    status = npu_tensor_read(model, tensor, 0u, row, element, &integer);
+    if (status != NPU_STATUS_SUCCESS) return status;
+    if (npu_complex_norm_raw_fp32(desc)) {
+        bits.bits = (uint32_t)integer;
+        if (!npu_float_is_finite(bits.value)) return NPU_STATUS_NUMERIC_EXCEPTION;
+        *value = bits.value;
+        return NPU_STATUS_SUCCESS;
+    }
+    return npu_complex_i2f(model, tensor, row, element, scale,
+                           zero_point, value);
+}
+
+static npu_status_t npu_complex_norm_write(
+    npu_model_t *model, const npu_complex_desc_t *desc,
+    uint32_t row, uint32_t element, float value,
+    float scale, int32_t zero_point)
+{
+    npu_complex_float_bits_t bits;
+
+    if (npu_complex_norm_raw_fp32(desc)) {
+        if (!npu_float_is_finite(value)) return NPU_STATUS_NUMERIC_EXCEPTION;
+        bits.value = value;
+        return npu_tensor_write(model, &desc->dst, 0u, row, element,
+                                (int32_t)bits.bits);
+    }
+    return npu_complex_f2i(model, &desc->dst, row, element, value, scale,
+                           zero_point, desc->round_mode,
+                           desc->overflow_mode, desc->strict_numeric);
+}
+
 static npu_status_t npu_complex_norm(npu_model_t *model,
                                      const npu_complex_desc_t *desc,
                                      uint64_t *progress)
@@ -2736,9 +2811,9 @@ static npu_status_t npu_complex_norm(npu_model_t *model,
                 if (status != NPU_STATUS_SUCCESS) {
                     return status;
                 }
-                status = npu_complex_i2f(model, &desc->src0,
-                                         row, element, src_scale,
-                                         desc->src0_zero_point, &x);
+                status = npu_complex_norm_read(model, desc, &desc->src0,
+                                               row, element, src_scale,
+                                               desc->src0_zero_point, &x);
                 if (status != NPU_STATUS_SUCCESS) {
                     return status;
                 }
@@ -2779,9 +2854,9 @@ static npu_status_t npu_complex_norm(npu_model_t *model,
                 if (status != NPU_STATUS_SUCCESS) {
                     return status;
                 }
-                status = npu_complex_i2f(model, &desc->src0,
-                                         row, element, src_scale,
-                                         desc->src0_zero_point, &x);
+                status = npu_complex_norm_read(model, desc, &desc->src0,
+                                               row, element, src_scale,
+                                               desc->src0_zero_point, &x);
                 if (status != NPU_STATUS_SUCCESS) {
                     return status;
                 }
@@ -2822,10 +2897,9 @@ static npu_status_t npu_complex_norm(npu_model_t *model,
                 if (status != NPU_STATUS_SUCCESS) {
                     return status;
                 }
-                status = npu_complex_i2f(model, &desc->src0,
-                                         row, element,
-                                         src_scale,
-                                         desc->src0_zero_point, &x);
+                status = npu_complex_norm_read(model, desc, &desc->src0,
+                                               row, element, src_scale,
+                                               desc->src0_zero_point, &x);
                 if (status != NPU_STATUS_SUCCESS) {
                     return status;
                 }
@@ -2888,23 +2962,23 @@ static npu_status_t npu_complex_norm(npu_model_t *model,
             if (status != NPU_STATUS_SUCCESS) {
                 return status;
             }
-            status = npu_complex_i2f(model, &desc->src0, row, element,
-                                     src_scale,
-                                     desc->src0_zero_point, &x);
+            status = npu_complex_norm_read(model, desc, &desc->src0,
+                                           row, element, src_scale,
+                                           desc->src0_zero_point, &x);
             if (status != NPU_STATUS_SUCCESS) {
                 return status;
             }
-            status = npu_complex_i2f(model, &desc->src1, 0u, element,
-                                     desc->src1_scale,
-                                     desc->src1_zero_point, &gamma);
+            status = npu_complex_norm_read(model, desc, &desc->src1, 0u,
+                                           element, desc->src1_scale,
+                                           desc->src1_zero_point, &gamma);
             if (status != NPU_STATUS_SUCCESS) {
                 return status;
             }
             beta = 0.0f;
             if (desc->function == NPU_FUNC_LAYERNORM) {
-                status = npu_complex_i2f(model, &desc->src2, 0u,
-                                         element, desc->src2_scale,
-                                         desc->src2_zero_point, &beta);
+                status = npu_complex_norm_read(model, desc, &desc->src2,
+                                               0u, element, desc->src2_scale,
+                                               desc->src2_zero_point, &beta);
                 if (status != NPU_STATUS_SUCCESS) {
                     return status;
                 }
@@ -2919,12 +2993,9 @@ static npu_status_t npu_complex_norm(npu_model_t *model,
                             model, x, mean)),
                     inverse),
                 beta);
-            status = npu_complex_f2i(model, &desc->dst, row, element,
-                                     normalized, dst_scale,
-                                     desc->dst_zero_point,
-                                     desc->round_mode,
-                                     desc->overflow_mode,
-                                     desc->strict_numeric);
+            status = npu_complex_norm_write(model, desc, row, element,
+                                            normalized, dst_scale,
+                                            desc->dst_zero_point);
             if (status != NPU_STATUS_SUCCESS) {
                 return status;
             }

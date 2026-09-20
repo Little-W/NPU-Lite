@@ -372,6 +372,19 @@ module npu_complex_controller #(
                        zero_point_enable;
   wire qnorm_mode = opcode_q == NPU_COMPLEX_NORM &&
                     zero_point_enable;
+  /* The raw normalization ABI deliberately uses the existing NORM opcode:
+   * matching INT32 containers hold IEEE binary32 payloads and every scale is
+   * one.  It lets an MQR4 FP32 epilogue remain in the shared Complex math
+   * pipeline instead of being rounded into the legacy fixed-point path. */
+  wire raw_fp32_norm = opcode_q == NPU_COMPLEX_NORM && !qnorm_mode &&
+      desc_q[16'haf * 8] &&
+      src0_dtype == NPU_DTYPE_INT32 && src1_dtype == NPU_DTYPE_INT32 &&
+      dst_dtype == NPU_DTYPE_INT32 &&
+      (function_mode != 5 || src2_dtype == NPU_DTYPE_INT32) &&
+      src0_scale_bits == 32'h3f80_0000 &&
+      src1_scale_bits == 32'h3f80_0000 &&
+      dst_scale_bits == 32'h3f80_0000 &&
+      (function_mode != 5 || src2_scale_bits == 32'h3f80_0000);
   wire qfp32_requant_mode =
     opcode_q == NPU_COMPLEX_FP32_REQUANTIZE && zero_point_enable;
   wire packed_int4_dst =
@@ -859,23 +872,25 @@ module npu_complex_controller #(
       MA_LANE_ADD: begin
         math_operation = MATH_ADD;
         math_operand0 = fp_lane_selected;
-        math_operand1 = math_rsp_result;
+        math_operand1 = opcode_q == NPU_COMPLEX_NORM &&
+                        phase_q == PH_NORM_ACC && function_mode == 5
+          ? fp_src0_q : math_rsp_result;
       end
       MA_NORM_SQUARE: begin
         math_operation = MATH_MUL;
-        math_operand0 = math_rsp_result;
-        math_operand1 = math_rsp_result;
+        math_operand0 = phase_q == PH_NORM_VAR ? math_rsp_result : fp_src0_q;
+        math_operand1 = phase_q == PH_NORM_VAR ? math_rsp_result : fp_src0_q;
       end
       MA_NORM_CENTER: begin
         math_operation = MATH_SUB;
         math_operand0 =
-          phase_q == PH_NORM_VAR ? math_rsp_result : fp_src0_q;
+          fp_src0_q;
         math_operand1 = fp_row_mean_q;
       end
       MA_NORM_BASE: begin
         math_operation = MATH_MUL;
         if (function_mode == 6) begin
-          math_operand0 = math_rsp_result;
+          math_operand0 = fp_src1_q;
           math_operand1 = fp_src0_q;
         end else begin
           math_operand0 = fp_src1_q;
@@ -894,7 +909,7 @@ module npu_complex_controller #(
       end
       MA_WELFORD_DELTA: begin
         math_operation = MATH_SUB;
-        math_operand0 = math_rsp_result;
+        math_operand0 = fp_src0_q;
         math_operand1 = fp_row_mean_q;
       end
       MA_WELFORD_COUNT_FP: begin
@@ -1468,6 +1483,10 @@ module npu_complex_controller #(
                    src0_zero_point != 0 || src1_zero_point != 0 ||
                    src2_zero_point != 0 || dst_zero_point != 0)
             begin status_d = NPU_STATUS_BAD_DESC; fault_addr_d = 48'd0; state_d = ST_DONE; end
+          else if (desc_q[16'haf * 8] != 0 &&
+                   (opcode_q != NPU_COMPLEX_NORM ||
+                    desc_q[16'haf * 8] != 1))
+            begin status_d = NPU_STATUS_BAD_DESC; fault_addr_d = 48'd0; state_d = ST_DONE; end
           else
             state_d = ST_CHECK_ADDR;
         end
@@ -1677,6 +1696,13 @@ module npu_complex_controller #(
                     (src0_dtype != NPU_DTYPE_INT4 &&
                      src0_dtype != NPU_DTYPE_INT8 &&
                      src0_dtype != NPU_DTYPE_INT16)))
+            begin status_d = NPU_STATUS_BAD_DESC; fault_addr_d = 48'd0; state_d = ST_DONE; end
+          else if (opcode_q == NPU_COMPLEX_NORM &&
+                   (src0_dtype == NPU_DTYPE_INT32 ||
+                    src1_dtype == NPU_DTYPE_INT32 ||
+                    dst_dtype == NPU_DTYPE_INT32 ||
+                    (function_mode == 5 && src2_dtype == NPU_DTYPE_INT32)) &&
+                   !raw_fp32_norm)
             begin status_d = NPU_STATUS_BAD_DESC; fault_addr_d = 48'd0; state_d = ST_DONE; end
           else if (opcode_q != NPU_COMPLEX_STAT &&
                    opcode_q != NPU_COMPLEX_ARGMAX &&
@@ -2581,6 +2607,29 @@ module npu_complex_controller #(
               end else
                 state_d = ST_ADVANCE;
             end
+          end else if (raw_fp32_norm) begin
+            /* Values arrive as binary32 payloads, so bypass the I2F stage.
+             * The following reduction/rsqrt/FMA actions are unchanged and
+             * still use the shared math pipeline. */
+            fp_src0_d = src0_value_q[31:0];
+            if (phase_q == PH_NORM_OUT) begin
+              fp_src1_d = src1_value_q[31:0];
+              if (function_mode == 5)
+                fp_src2_d = src2_value_q[31:0];
+            end
+            if (phase_q == PH_NORM_ACC) begin
+              if (function_mode == 5 && stats_mode == 1)
+                begin math_action_d = MA_WELFORD_DELTA; state_d = ST_MATH_REQ; end
+              else if (function_mode == 6)
+                begin math_action_d = MA_NORM_SQUARE; state_d = ST_MATH_REQ; end
+              else
+                begin math_action_d = MA_LANE_ADD; state_d = ST_MATH_REQ; end
+            end else if (phase_q == PH_NORM_VAR)
+              begin math_action_d = MA_NORM_CENTER; state_d = ST_MATH_REQ; end
+            else if (function_mode == 5)
+              begin math_action_d = MA_NORM_CENTER; state_d = ST_MATH_REQ; end
+            else
+              begin math_action_d = MA_NORM_BASE; state_d = ST_MATH_REQ; end
           end else begin
             begin math_action_d = MA_SRC0_I2F; state_d = ST_MATH_REQ; end
           end
@@ -2787,9 +2836,18 @@ module npu_complex_controller #(
 
               MA_ACT_VALUE,
               MA_ADD_VALUE,
-              MA_SOFT_VALUE,
-              MA_NORM_VALUE:
+              MA_SOFT_VALUE:
                 begin math_force_zero_d = (math_rsp_result) == 0; math_action_d = MA_F2I; state_d = ST_MATH_REQ; end
+
+              MA_NORM_VALUE:
+                if (raw_fp32_norm) begin
+                  result_d = {32'd0, math_rsp_result};
+                  state_d = ST_WRITE_REQ;
+                end else begin
+                  math_force_zero_d = (math_rsp_result) == 0;
+                  math_action_d = MA_F2I;
+                  state_d = ST_MATH_REQ;
+                end
 
               MA_SOFT_DIFF: begin
                 softmax_difference = math_rsp_result;

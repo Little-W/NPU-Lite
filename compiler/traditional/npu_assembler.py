@@ -2393,11 +2393,34 @@ def encode_complex_payload(
         function = str(fields.get("function", "layernorm")).lower()
         if function not in ("layernorm", "rmsnorm"):
             raise fail(f"{location}.function", "use layernorm or rmsnorm")
+        raw_fp32 = fields.get("raw_fp32", False)
+        if not isinstance(raw_fp32, bool):
+            raise fail(f"{location}.raw_fp32", "must be true or false")
         gamma = resolve_tensor(common.get("src1"), tensors, f"{location}.src1")
         aux_ref = encode_lref(gamma, 4, 16, f"{location}.src1")
         parameter_dtype = tensor_dtype(gamma, source_dtype, f"{location}.src1")
         if parameter_dtype != source_dtype:
             raise fail(f"{location}.src1.dtype", "must match src0 dtype")
+        if raw_fp32:
+            if (source_dtype != "int32" or destination_dtype != "int32" or
+                    parameter_dtype != "int32"):
+                raise fail(
+                    location,
+                    "raw_fp32 NORM requires matching INT32/binary32 containers",
+                )
+            if common.get("quant_params") is not None:
+                raise fail(location, "raw_fp32 NORM does not use quant_params")
+            for scale_name in ("src0_scale", "src1_scale", "dst_scale"):
+                if float(fields.get(scale_name, 1.0)) != 1.0:
+                    raise fail(
+                        f"{location}.{scale_name}",
+                        "raw_fp32 NORM scales are implicit and must equal 1.0",
+                    )
+        elif source_dtype == "int32":
+            raise fail(
+                location,
+                "INT32 NORM containers are raw_fp32; set raw_fp32: true",
+            )
         if function == "layernorm":
             beta = resolve_tensor(common.get("src2"), tensors, f"{location}.src2")
             encode_lref(beta, 4, 16, f"{location}.src2")
@@ -2458,6 +2481,10 @@ def encode_complex_payload(
                 | (power2_exponent(fields.get("src1_scale", 1.0), f"{location}.src1_scale") << 8)
                 | (power2_exponent(fields.get("dst_scale", 1.0), f"{location}.dst_scale") << 4)
                 | (DTYPE_CODES[destination_dtype] << 2)
+                # bit 0 selects the existing qparam/slice ABI. bit 1 is
+                # reserved by non-qparam NORM and carries the explicit
+                # raw-FP32 marker without aliasing a slice role.
+                | (2 if raw_fp32 else 0)
             )
     elif opcode_name == "ROPE":
         if source_dtype != "int16" or destination_dtype != "int16":
