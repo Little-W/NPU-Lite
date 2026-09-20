@@ -25,7 +25,6 @@
 #define EVENT_REARM_RANGE_OPCODE 52u
 #define RTL_TASK_ENTRIES 8u
 #define Q25FUL2_PACKAGE_BASE UINT64_C(0x1000000000)
-#define Q25FUL2_CONSTANTS_OFFSET UINT64_C(445737472)
 #define EXTERNAL_DESCRIPTOR_BYTES 256u
 
 typedef struct {
@@ -95,14 +94,13 @@ static void store_u64(uint8_t *destination, uint64_t value)
  * offset while translating only command fields 48 and 50.  Already-local
  * command images are below the package base and pass through unchanged. */
 static int relocate_external_descriptor(uint8_t *command,
+                                        uint64_t source_base,
                                         size_t parameter_base,
                                         size_t parameter_bytes)
 {
     uint64_t low = load_u64(command);
     uint64_t high = load_u64(command + 8u);
     uint32_t field = (uint32_t)(high >> 58u) & 0x3fu;
-    uint64_t source_base = Q25FUL2_PACKAGE_BASE +
-        Q25FUL2_CONSTANTS_OFFSET;
     uint64_t relative;
     uint64_t local;
 
@@ -133,6 +131,7 @@ static int materialize_context_commands(
     uint32_t source_count,
     uint32_t position,
     uint32_t valid_tokens,
+    uint64_t source_base,
     size_t parameter_base,
     size_t parameter_bytes,
     uint8_t **materialized,
@@ -174,7 +173,7 @@ static int materialize_context_commands(
         int32_t position_bias;
 
         memcpy(command, source + (size_t)input_index * CMD_BYTES, CMD_BYTES);
-        if (relocate_external_descriptor(command, parameter_base,
+        if (relocate_external_descriptor(command, source_base, parameter_base,
                                           parameter_bytes) != 0) {
             free(output);
             free(old_to_new);
@@ -234,7 +233,7 @@ static int materialize_context_commands(
             }
             memcpy(next, source + (size_t)(input_index + 1u) * CMD_BYTES,
                    CMD_BYTES);
-            if (relocate_external_descriptor(next, parameter_base,
+            if (relocate_external_descriptor(next, source_base, parameter_base,
                                               parameter_bytes) != 0) {
                 free(output);
                 free(old_to_new);
@@ -456,6 +455,7 @@ int main(int argc, char **argv)
     size_t command_bytes = 0u, embedding_bytes = 0u, weight_bytes = 0u;
     size_t parameter_bytes = 0u, checkpoint_bytes = 0u;
     size_t weight_base, parameter_base, ddr_bytes;
+    uint64_t source_base;
     uint64_t bases[6] = {0u};
     npu_config_t config;
     npu_model_t model;
@@ -491,6 +491,18 @@ int main(int argc, char **argv)
         goto cleanup;
     }
     command_count = (uint32_t)(command_bytes / CMD_BYTES);
+    /* The reusable package places the command image before the shared
+     * embedding/weight/constants sections.  Do not freeze the constants
+     * physical offset here: changing the command graph changes the aligned
+     * shared-section start and therefore every external descriptor pointer. */
+    {
+        size_t command_offset = 512u; /* 256-byte header + 256-byte ABI */
+        size_t shared_offset = align64(command_offset + command_bytes);
+        size_t embedding_offset = shared_offset;
+        size_t weights_offset = align64(embedding_offset + embedding_bytes);
+        size_t constants_offset = align64(weights_offset + weight_bytes);
+        source_base = Q25FUL2_PACKAGE_BASE + (uint64_t)constants_offset;
+    }
     for (index = 0u; index < LAYERS; ++index) {
         uint32_t checkpoint = load_u32(checkpoint_raw + index * 4u);
         if (checkpoint >= command_count || (index != 0u &&
@@ -502,7 +514,7 @@ int main(int argc, char **argv)
     weight_base = align64(embedding_bytes);
     parameter_base = align64(weight_base + weight_bytes);
     if (materialize_context_commands(
-            source_commands, command_count, 0u, 1u, parameter_base,
+            source_commands, command_count, 0u, 1u, source_base, parameter_base,
             parameter_bytes, &commands, &command_count,
             checkpoint_raw) != 0) {
         fprintf(stderr, "cannot materialize Q25FUL2 context command stream\n");

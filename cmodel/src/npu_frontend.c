@@ -262,7 +262,12 @@ static npu_status_t npu_frontend_mqr4_inline(
     descriptor->tile_columns = columns;
     descriptor->phase = phase;
     descriptor->first_tile = 1u;
-    descriptor->last_tile = (uint8_t)(columns == descriptor->n);
+    /* REDUCE consumes every ACCUM tile even though the compressed command
+     * carries only tile-zero addresses.  Keep its phase boundary explicit;
+     * RTL's inline decoder uses the same contract.  FINAL remains a normal
+     * tiled stream and marks last only for the final N tile. */
+    descriptor->last_tile = (uint8_t)(phase == NPU_FRONTEND_MQR4_PHASE_REDUCE ||
+                                      columns == descriptor->n);
     groups = descriptor->k / 128u;
     profile_group_bytes = descriptor->descriptor_version == 3u
         ? ((columns + 1u) / 2u) * 8u : columns * 8u;

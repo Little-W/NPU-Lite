@@ -1132,7 +1132,7 @@ static int mqr4_test_continuation_command(void)
     TEST_CHECK(inline_task->request.desc.matrix_mqr4.tile_column_base == 0u);
     TEST_CHECK(inline_task->request.desc.matrix_mqr4.tile_columns == 16u);
     TEST_CHECK(inline_task->request.desc.matrix_mqr4.first_tile == 1u);
-    TEST_CHECK(inline_task->request.desc.matrix_mqr4.last_tile == 0u);
+    TEST_CHECK(inline_task->request.desc.matrix_mqr4.last_tile == 1u);
     TEST_CHECK(inline_task->request.desc.matrix_mqr4.weights.addr == 0x18000u);
     TEST_CHECK(inline_task->request.desc.matrix_mqr4.profile_addr == 0x19000u);
     TEST_CHECK(inline_task->request.desc.matrix_mqr4.wide_accumulators.addr ==
