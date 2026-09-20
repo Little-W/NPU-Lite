@@ -390,6 +390,9 @@ int npu_soc_npu_irq_wait_program_count(
     uint32_t expected_commands,
     npu_drv_program_status_t *status)
 {
+    /* Give the just-launched graph WFI time before probing the APB status
+     * path.  An immediate read can contend with the first descriptor response
+     * and was visible as a CPU stop at npu_drv_program_status(). */
     uint32_t fallback_poll_count = 0u;
     uint32_t idle_equal_samples = 0u;
     if (platform == (npu_soc_platform_t *)0 ||
@@ -400,7 +403,10 @@ int npu_soc_npu_irq_wait_program_count(
     for (;;) {
         int result;
         uint64_t causes;
-        static const uint32_t fallback_poll_period = 1024u;
+        /* DONE/ERROR are delivered as sticky PLIC causes.  The sparse read is
+         * only a lost-interrupt escape hatch; probing every 65,536 WFI wakeups
+         * needlessly occupied the same APB path as the running graph. */
+        static const uint32_t fallback_poll_period = 65536u;
 
         /* Keep the interrupt path fast, but do not wait forever if the
          * platform's external-interrupt level is lost.  Some simulation
@@ -408,10 +414,12 @@ int npu_soc_npu_irq_wait_program_count(
          * delivering a machine-external trap.  A sparse status read preserves
          * almost all of the interrupt-driven behavior while making completion
          * level-safe. */
-        if (platform->npu_irq_sequence == ticket &&
-            (fallback_poll_count++ % fallback_poll_period) != 0u) {
-            __asm__ volatile ("wfi" ::: "memory");
-            continue;
+        if (platform->npu_irq_sequence == ticket) {
+            if (fallback_poll_count < fallback_poll_period) {
+                fallback_poll_count++;
+                __asm__ volatile ("wfi" ::: "memory");
+                continue;
+            }
         }
         fallback_poll_count = 0u;
         ticket = platform->npu_irq_sequence;
