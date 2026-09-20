@@ -5899,3 +5899,32 @@ prompt 的 v26 CPU 量化参考已输出“请记住以下设计目标：1. 优�
 只确认固定循环、KV 跨分片和 32K ABI 正常，**不确认静态 Q25FUL2 的长上下文数值语义**。v31 继续
 保持 `structural_compile_only=true`，不得启动 SoC Chat；下一步是按 layer 比对 loop attention 的
 K/V 地址、online-softmax state 和 static MQR4 输出，先使 static graph 与 CPU 量化参考一致。
+
+### 2026-09-20：跨 128-token 块的数值分叉定位
+
+为避免把 loop 控制异常和数值误差混为一谈，CModel runner 增加了可选
+`QWEN25_CMODEL_LAYER_DUMP` / `QWEN25_CMODEL_LAYER_DUMP_POSITION`：仅在指定绝对
+position 导出 `[position][layer][hidden]` 的 INT16 layer output。实现提交为
+`64cdfb3`；直接以 `-O3 -Wall -Wextra -Werror -Wpedantic` 编译通过。
+
+在相同的 136-token ChatML 中文前缀、position 135 上，v31 Q25FUL2 重新完整执行完两个
+attention chunk，最终生成 **token `1`**（结束标记），没有文字回答。日志为
+`.work/logs/qwen25_q25ful2_v31_context136_layerdump_v2_local_20260920.log`，层输出为
+`.work/qwen2_5_0_5b_int4/qwen25_cmodel_context136_pos135_layers_v2.i16`。这否定了此前
+“跨块后只存在采样差异”的乐观解释：静态硬件图当前长上下文功能不正确。
+
+同一 prompt 的 v26 CPU 同量化 reference 完整跑完并导出 position 135 的 24 个 FP32
+`layer_output`，最终仍产生可见 token `请`；其检查点目录为
+`.work/qwen2_5_0_5b_int4/qwen25_cpu_v26_context136_diag_complete/`。以静态图实际使用的
+attention calibration（`75650b...`）将 INT16 checkpoint 反量化后，逐层与 CPU reference
+比较：layer 0 cosine 为 `0.8467`、relative-L2 为 `0.6038`；layer 3 已为
+`0.6193 / 0.8386`；layer 12 为 `0.4180 / 1.0471`；layer 23 为
+`0.4984 / 2.0633`。所以分叉在第一层已存在，经 block 持续放大，并非 128-token loop、KV
+地址或 online-softmax 第二块独有的问题。
+
+根因审查同时发现 CPU v26 的 `FP32BlockOps` 合同会将 RMSNorm、attention、residual、
+SwiGLU 保留为 CPU FP32，而 Q25FUL2 静态导出器当前以 INT8/INT16 的
+`QNorm/QRequant/QAdd/QSiLU` 连续执行这些边界。二者尚非同一计算合同，CPU 结果不能直接作为
+Q25FUL2 的硬件通过证据。下一步必须把静态图改为 Complex 已支持的高精度流水合同，或建立与
+当前 INT16 复杂算子严格一致的 CPU golden；在此之前维持 `structural_compile_only=true`，不运行
+SoC Chat 性能验收。
