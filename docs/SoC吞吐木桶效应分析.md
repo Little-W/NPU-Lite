@@ -774,3 +774,36 @@ fail_closed_at=full_24_layer_cmodel_numeric_validation
 预期序列不一致，说明完整 24 层数值图尚未通过。该探针日志为
 `.work/logs/q25_v31_cmodel_dialogue_probe_20260921.log`。在生成并通过数值可执行包之前，任何
 远端 SoC Chat 日志都不能作为语义或性能验收证据。
+
+### 2026-09-21：Q25FUL2 首轮 CModel 通过与远端 SoC 长对话启动
+
+随后使用同一 v31 包完成了 30 个 ChatML 前缀位置加 8 个生成位置的连续 CModel 运行，生成序列为
+`108386, 0, 104139, 26232, 99663, 26939, 87026, 11319`，与该包的对照序列逐项一致。验证日志为
+`.work/logs/q25_v31_cmodel_dialogue_full_20260921_1.log`，包内副本为
+`dialogue-validation-v31-20260921.log`。据此将包提升为可执行 whole-token 阶段；包 SHA-256 为
+`072b02b612af9c4d2ee946cfd1459eef6cbfc6d804f210aa6987d0abd3ebd347`，在 100 MHz 模型周期下
+首轮连续运行的估算为 **38,350,738 cycles/token、2.6075 token/s**。该数值是 CModel 量化路径
+的基线，不代表 DDR SoC 实测；manifest 仍保留 `release_sampling_executable=false`，所以完整
+开放采样语义门禁尚未宣称通过。
+
+为避免使用旧 SoC 仿真器，已将当前 `rtl/`、`soc/` 和 Q25FUL2 前端源码同步到
+`ua437-tcp-relay:/media/proj_tmp/Transformer_NPU`，并用远端 `/usr/bin/riscv64-unknown-elf-gcc`
+和 Verilator `-O3 --threads 32 -j32` 重建
+`.work/soc_qwen25_interactive_obj/Vtb_npu_rv64_soc_chat`。三轮中文长对话已经在远端后台启动，
+当前日志为：
+
+```text
+/media/proj_tmp/Transformer_NPU/.work/logs/qwen25_soc_q25ful2_v31_three_turn_remote_20260921.log
+/media/proj_tmp/Transformer_NPU/.work/logs/qwen25_soc_q25ful2_v31_three_turn_remote_20260921.stdout
+```
+
+另有一个 `max-new-tokens=1` 的短路径对照在后台运行：
+`.work/logs/qwen25_soc_q25ful2_v31_short_remote_20260921.log`。两项均启用 DDR timing 模型；
+在收到 `SOC_QWEN25_CHAT_TURN_END` 前，不把启动信息当作推理完成证据。
+
+静态 command graph 的 DDR 流量审计结果保存在
+`.work/logs/q25_v31_ddr_static_20260921.json`：单 token 外部 DMA 为 `265,625,536` bytes，
+其中权重 `246,980,608` bytes，静态区间重读仅 `2,944` bytes（约 `0.0011%`）。因此当前优化
+重点不是消除已不存在的大块重复权重读取，而是让 DMA burst、MIF 请求和 Matrix/Complex 运算
+重叠；若实测 `mif_inter_request_idle` 仍高，优先合并相邻 tile 的可连续搬运并前移下一窗口
+预取，不能仅继续增加 PE 数量。
