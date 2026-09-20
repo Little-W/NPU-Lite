@@ -689,3 +689,24 @@ cursor=0x1000002d80 fetched=708 processed=704 fetch_state=1
 在途任务会触发协议错误，不能作为吞吐优化合入。实验镜像已废弃，RTL 恢复默认 8-slot；主线
 10M～20M 周期遥测仍显示 Matrix PE 利用率约 96.4%～96.7%，所以当前短板仍是 DMA/MIF 请求
 间空洞，后续应优化编译器跨任务预取和事件生命周期，而不是增加并发槽位。
+
+## 32K KV 精度选择的实际 bandwidth 门禁（2026-09-20）
+
+此前“改为 INT8 KV 或压缩后重算”的表述不够严格。现在使用
+`soc/tools/qwen25_memory_roofline.py` 固化 Q25FUL2 的完整 token 读流量：W4 权重和静态 profile
+为 `246,980,608 B`，位置零 trace 的固定非 KV 流量为 `18,542,736 B`，其余按 24 层、2 KV
+head、64 元素/head 的历史读取计入。接口保持 100 MHz、64-bit，目标评估按全 token 90% 有效
+带宽，而不是只看 MIF active 窗口。
+
+| 32K KV 格式 | record/layer/token | token payload | 90% DDR 理论上限 | 达到 1.9 token/s 所需总线有效率 |
+|---|---:|---:|---:|---:|
+| 当前 INT16 | 512 B | 637.223 MiB | 1.0776 token/s | 158.69% |
+| INT8 + K/V-head FP16 scale | 264 B | 451.223 MiB | 1.5217 token/s | 112.37% |
+| KV4 + K/V-head FP16 scale | 136 B | 355.223 MiB | 1.9330 token/s | 88.46% |
+
+所以 **INT8 KV 仍不能实现 32K、1.9 token/s**；仅靠扩大任务表、预取深度或增加 PE 都无法弥补。
+KV4 是保持当前接口时首个可进入目标区间的路径，但理论余量只有 1.7%，实现必须维持读写全双工、
+消除 MIF 空档，并保持 Matrix PE 饱和。KV4 的编译器 ABI 已定义为 136 B 紧凑记录；QK 在每个
+score 后合并 K scale，PV 必须在 Dynamic-A8 前将每个 probability 与对应 V scale 相乘，不能把
+V scale 放到归约之后。若这条 KV4 数值合同不能通过长对话门禁，唯一诚实的性能路径是增加外部
+带宽（更宽数据口或更高 DDR 时钟），而不是继续调整控制分支。
