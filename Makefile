@@ -110,7 +110,8 @@ QWEN25_SOC_NUMERIC_EXPECTED_TOKEN ?= 49653
 QWEN25_SOC_CHAT_SIMULATOR ?= $(PROJECT_ROOT)/.work/soc_qwen25_interactive_obj/Vtb_npu_rv64_soc_chat
 QWEN25_SOC_CHAT_PACKAGE ?= $(QWEN25_STATIC_REUSABLE_PACKAGE)
 QWEN25_SOC_CHAT_UART_SMOKE_PACKAGE ?= $(PROJECT_ROOT)/.work/qwen2_5_0_5b_int4/qwen25_static_numeric_position0.bin
-QWEN25_SOC_CHAT_ARGS ?= --max-new-tokens 512 --max-context-tokens 32768
+QWEN25_SOC_CHAT_CONTEXT_TOKENS ?= 32768
+QWEN25_SOC_CHAT_ARGS ?= --max-new-tokens 512 --max-context-tokens $(QWEN25_SOC_CHAT_CONTEXT_TOKENS)
 QWEN25_SOC_CHAT_LOG ?= $(PROJECT_ROOT)/.work/logs/qwen25_soc_chat_interactive.log
 QWEN35_MODEL ?= $(PROJECT_ROOT)/.work/models/qwen3_5_0_8b
 QWEN35_PLAN_DIR ?= $(PROJECT_ROOT)/.work/qwen3_5_0_8b_int4
@@ -829,6 +830,11 @@ endif
 		  echo "one-position qwen25_static_numeric_*.bin files cannot run a ChatML prompt; use qwen25-static-reusable-package for 32K" >&2; exit 1; }
 	@test -f "$(QWEN25_TOKENIZER)/tokenizer.json" || \
 		{ echo "missing tokenizer: $(QWEN25_TOKENIZER)" >&2; exit 1; }
+	@PYTHONPATH="$(PROJECT_ROOT)" python3 -m soc.tools.qwen25_soc_32k_acceptance \
+		--package "$(QWEN25_SOC_CHAT_PACKAGE)" \
+		--rtl-root "$(PROJECT_ROOT)/rtl" \
+		--requested-context-tokens "$(QWEN25_SOC_CHAT_CONTEXT_TOKENS)" \
+		--report "$(QWEN25_SOC_CHAT_LOG).preflight.json"
 	$(MAKE) qwen25-soc-chat-build
 	@test -x "$(QWEN25_SOC_CHAT_SIMULATOR)" || \
 		{ echo "missing SoC chat simulator after build: $(QWEN25_SOC_CHAT_SIMULATOR)" >&2; exit 1; }

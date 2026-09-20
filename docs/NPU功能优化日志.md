@@ -6133,3 +6133,8 @@ ONLINE_SOFTMAX_PV 的 RTL 路由，因而可能将“结构可编译”的 32K �
 先修复完整 24 层 CModel 数值合同，才允许后台消耗仿真时间。门禁回归新增结构包拒绝案例，
 `python3 -m unittest soc.tools.test_qwen25_soc_32k_acceptance` 共 5 项通过；实际报告为
 `.work/logs/qwen25_soc_q25ful2_v31_32k_execution_gate_20260921.json`。
+
+`make qwen25-soc-chat` 也已在构建 Verilator interactive simulator 之前调用同一门禁，并以
+`QWEN25_SOC_CHAT_LOG.preflight.json` 写出报告；`QWEN25_SOC_CHAT_CONTEXT_TOKENS` 是与
+chat 参数一致的上下文容量变量。对 v31 的入口回归在约 2 秒内拒绝，未触发 simulator build，
+日志为 `.work/logs/qwen25_soc_chat_v31_gate_make_20260921.log`。
