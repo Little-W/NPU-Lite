@@ -3,6 +3,7 @@
 #include "npu_cmodel.h"
 
 #include <inttypes.h>
+#include <limits.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -65,6 +66,45 @@ static int write_file(const char *path, const uint8_t *data, size_t bytes)
         fclose(stream) == 0) status = 0;
     else if (stream != NULL) fclose(stream);
     return status;
+}
+
+/* Optional raw INT16 layer-output trace for cross-backend diagnostics.
+ * Layout is [absolute_position][layer][hidden].  The CModel keeps this
+ * completely outside the simulated memories and writes it only when the
+ * explicit QWEN25_CMODEL_LAYER_DUMP path is provided. */
+static int dump_sequence_layer(const char *path, uint32_t position,
+                               uint32_t layer, const uint8_t *data)
+{
+    FILE *stream;
+    uint64_t offset = ((uint64_t)position * LAYERS + layer) * HIDDEN * 2u;
+
+    if (path == NULL || path[0] == '\0' || data == NULL ||
+        offset > (uint64_t)LONG_MAX) {
+        return -1;
+    }
+    /* A filtered trace may start at an arbitrary position, so create the
+     * sparse file on its first selected layer rather than assuming that the
+     * caller also requested position zero. */
+    stream = fopen(path, "r+b");
+    if (stream == NULL) stream = fopen(path, "w+b");
+    if (stream == NULL) return -1;
+    if (fseek(stream, (long)offset, SEEK_SET) != 0 ||
+        fwrite(data, 1u, HIDDEN * 2u, stream) != HIDDEN * 2u) {
+        fclose(stream);
+        return -1;
+    }
+    return fclose(stream) == 0 ? 0 : -1;
+}
+
+static int layer_dump_position_matches(uint32_t position)
+{
+    const char *setting = getenv("QWEN25_CMODEL_LAYER_DUMP_POSITION");
+    char *end = NULL;
+    unsigned long requested;
+
+    if (setting == NULL || setting[0] == '\0') return 1;
+    requested = strtoul(setting, &end, 0);
+    return end != setting && *end == '\0' && requested == position;
 }
 
 static uint64_t load_u64(const uint8_t *source)
@@ -797,6 +837,13 @@ static int run_token_sequence(
             command_start += batch;
             if (next_checkpoint < LAYERS &&
                 command_start == load_u32(checkpoint + next_checkpoint * 4u) + 1u) {
+                const char *layer_dump = getenv("QWEN25_CMODEL_LAYER_DUMP");
+                if (layer_dump != NULL && layer_dump_position_matches(position) &&
+                    dump_sequence_layer(layer_dump, position, next_checkpoint,
+                                        l1 + LAYER_OUTPUT_L1) != 0) {
+                    fprintf(stderr, "cannot write CModel sequence layer dump\n");
+                    goto done;
+                }
                 next_checkpoint++;
             }
         }
