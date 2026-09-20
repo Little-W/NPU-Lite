@@ -753,7 +753,7 @@ stream 完成后不再使用固定的“至少有一笔预取”判断，而是�
 DDR timing 的 SoC position-0 和包含 KV 写回的长上下文 workload 中重新采集 `mif_inter_request_idle`、
 DDR 有效带宽和 Matrix/Complex active overlap 后，才能把收益纳入 token/s 预算。
 
-## 2026-09-21：32K 长上下文启动门禁复核
+## 2026-09-21：32K 长上下文启动门禁复核（历史状态）
 
 本机重新运行 `soc.tools.qwen25_soc_32k_acceptance` 检查
 `.work/qwen2_5_0_5b_int4/qwen25_static_full_q25ful2_32k_v31/qwen25_static_full_q25ful2.bin`。
@@ -768,8 +768,8 @@ long_dialogue_executable=false
 fail_closed_at=full_24_layer_cmodel_numeric_validation
 ```
 
-因此门禁报告 `.work/logs/qwen25_soc_q25ful2_v31_32k_semantic_gate_20260921_recheck.json`
-返回 `ready=false`，远端不能启动长对话 SoC Chat。为确认阻塞不是前端路径问题，又直接调用同一
+该次复核报告 `.work/logs/qwen25_soc_q25ful2_v31_32k_semantic_gate_20260921_recheck.json`
+返回 `ready=false`，当时不能启动长对话 SoC Chat。为确认阻塞不是前端路径问题，又直接调用同一
 包的 CModel runner 运行多 position 探针；它可推进 position，但首个输出为 `38941`，与当前
 预期序列不一致，说明完整 24 层数值图尚未通过。该探针日志为
 `.work/logs/q25_v31_cmodel_dialogue_probe_20260921.log`。在生成并通过数值可执行包之前，任何
