@@ -5794,3 +5794,29 @@ Q25FUL2 静态图与 CModel-chat 的量化/LM-head 数值合同差异。
 `structural_compile_only=true`，日志为
 `.work/logs/qwen25_soc_chat_local_preflight_final_20260920.stdout`；在静态图首 token 与
 CModel-chat 对齐前，不绕过该保护，也不宣称 SoC Chat 已正确。
+
+### 2026-09-20：本机 CModel descriptor 修复与 Q25FUL2 数值门禁复核
+
+本轮提交 `307d0a3` 修复了两个会使可复用图出现假通过或直接中止的问题：
+
+* `qwen25_static_full_token_cmodel_runner.c` 不再写死旧的 Q25FUL2 constants 偏移。命令图长度
+  改变后，embedding、weight 和 constants 的 64-byte 对齐位置会一起改变；runner 现在从当前
+  命令/共享区尺寸重新计算外部 descriptor 的 source base，再映射到 CModel parameter image。
+* CModel 的 MQR4 INLINE REDUCE `last_tile` 与 RTL inline decoder 对齐。REDUCE 阶段即使只有
+  tile-zero 地址，也必须携带 phase-end 标志；ACCUM/FINAL 仍按最后一个 N tile 设置该标志。
+
+`make -C cmodel test` 本机结果为 **44 tests, 0 failures**。重新导出的
+`.work/qwen25_static_full_q25ful2_regen_20260920` Q25FUL2 图现可完整执行 24 层、79,103 条
+物化命令，结束于 `QWEN25_STATIC_FULL_CMODEL_PASS`，周期为 `45,070,741`；无
+`BAD_DESC`、DMA stall 或任务错误。这只证明控制流和 descriptor ABI 已打通。
+
+随后用同一 AWQ Python 模型对 runner 的精确输入（空 KV、单 token `151644`）做独立 argmax：
+Python 输出为 token `52643`（`ascus`），而当前 Q25FUL2 CModel 输出为 token `120042`。因此
+该静态图的全模型数值合同仍未通过，不能把 manifest 中的 `structural_compile_only` 改成可执行，
+也不能据此启动 SoC Chat。CModel 交互终端已有的“你好”→“您好”日志只覆盖正式 ChatML
+路径，不替代 Q25FUL2 全图门禁。
+
+SoC 侧继续使用本机 Verilator/DDR 仿真；前端对 structural-only 包保持 fail-closed。当前可
+确认的是 CModel 单位置/交互已有通过记录、SoC 单位置 numeric 包已有通过记录；**可交互 Q25FUL2
+SoC Chat 尚未通过**。下一步必须先定位静态全图与量化 CPU/Python 的首个 layer divergence，再
+重新生成可复用包并以 SoC 的 `SOC_QWEN25_CHAT_TOKEN` 文本作为最终验收。
