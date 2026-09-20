@@ -894,3 +894,13 @@ v31 包，需待 v32 包导出后再做 CModel 数值回归和带 DDR 的 positi
 这进一步确认当前空档来自任务/搬运请求组织，而不是 Matrix PE 在计算窗口内停顿；同时
 `mif_ar_stall` 很低，不能把提高 AXI outstanding 当作主要修复。v31 长对话仍未出现
 `SOC_QWEN25_CHAT_TOKEN`，因此上述仅是运行中遥测，不构成功能或性能验收。
+
+### 2026-09-21：八面板候选的回归结论
+
+随后把普通投影的合并粒度从四个 panel 扩展为八个 panel（单次 `COPY_1D` 为 56 KiB），
+仍使用两个 L1 槽位并保持原 MQR4 指令 ABI。结构测试通过，导出器也能生成 72,887 条命令的
+32K reusable graph；但使用最新 CModel runner 做首个 token 数值回归时，在首个 q_proj 的
+MQR4 tile 执行处返回 `BAD_DESC`，尚未通过端到端数值门禁。因此该候选没有进入 SoC，已回退
+到四面板实现。这个结果说明减少 DMA 描述符数量必须同时验证 tiled-MQR4 的 profile/state
+生命周期，不能只依据结构命令数判断收益；后续重新设计时先补充 CModel 的 descriptor
+生命周期检查，再评估更大批量。
