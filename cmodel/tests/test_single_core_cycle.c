@@ -1144,7 +1144,9 @@ static int single_test_capability_consistency(
     TEST_CHECK(env->top.core_cycle == preserved_cycle);
     wire.gaddr_limit = SINGLE_TEST_DDR_BYTES;
 
-    lsc.isa_feature = UINT64_C(1) << 7u;
+    /* Bits 7..12 are implemented descriptor/context capabilities; use the
+     * first reserved bit to exercise rejection of an unsupported feature. */
+    lsc.isa_feature = UINT64_C(1) << 13u;
     TEST_CHECK_STATUS(
         npu_single_core_cycle_init(
             &env->top, &env->functional,
