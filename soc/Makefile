@@ -5,6 +5,10 @@ CC ?= cc
 PIPELINE_TARGET_CLK_MHZ ?= 100
 VERILATOR_BUILD_JOBS ?= 32
 VERILATOR_THREADS ?= 2
+# Optional Verilator top-module parameter overrides for controlled SoC
+# performance experiments, e.g. -GNPU_MIF_READ_OUTSTANDING=16.  Empty by
+# default so the functional build retains its frozen eight-burst contract.
+SOC_CHAT_TOP_PARAMS ?=
 VERILATOR_OPT_FLAGS ?= -O3 --output-split 20000 \
 	--output-split-cfuncs 10000
 VERILATOR_ARCH_FLAGS ?= -march=native -mtune=native
@@ -503,7 +507,8 @@ sim-qwen25-interactive-build: qwen25-interactive-software
 		--error-limit 50 $(ALKAID_DEFINES) -DNPU_SOC_DDR_DPI \
 		-DNPU_SOC_QWEN25_INTERACTIVE -DNPU_MIF_TELEMETRY \
 		-j $(VERILATOR_BUILD_JOBS) --threads $(VERILATOR_THREADS) \
-		--top-module tb_npu_rv64_soc_chat --Mdir $(SOC_QWEN25_INTERACTIVE_OBJ) \
+		--top-module tb_npu_rv64_soc_chat $(SOC_CHAT_TOP_PARAMS) \
+		--Mdir $(SOC_QWEN25_INTERACTIVE_OBJ) \
 		-f $(INTEGRATION_FILELIST) $(SOC_CHAT_TB) $(SOC_CHAT_CPP) \
 		-CFLAGS "$(VERILATOR_CFLAGS) -DNPU_SOC_QWEN25_INTERACTIVE" \
 		-LDFLAGS "$(VERILATOR_LDFLAGS)" \

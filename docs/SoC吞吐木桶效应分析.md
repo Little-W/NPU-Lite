@@ -1089,3 +1089,15 @@ r4 在该检查点 `program_error_status=0`、`program_outstanding=8`，中断�
 r4 早期 PC 多次落在 `npu_drv_program_status()`，而程序尚未产生 DONE/ERROR；原回退逻辑会在每次循环立即进行状态 MMIO，实际没有形成稀疏探测。平台层现在先执行 WFI，只有在同一 IRQ ticket 连续 16,777,216 次唤醒后才进行一次状态读取；一旦 IRQ 序列变化仍立即处理 DONE/ERROR。这样正常完成路径只依赖粘滞 PLIC 原因和已验证的提交基线，丢失中断时仍保留有界回退，不会让 CPU 反复占用 NPU 状态响应通道。
 
 该修改只涉及 SoC 裸机等待策略，不改变 NPU 指令或状态寄存器 ABI；将与前一轮累计计数修复一起在新的 r5 远端仿真器中验证。
+
+### 2026-09-21：将 MIF 读并发度开放为 SoC 仿真参数
+
+为验证 DDR 首字延迟对吞吐的影响，`npu_single_core_top`、SoC 集成顶层和
+`tb_npu_rv64_soc_chat` 新增 `MIF_READ_OUTSTANDING`（默认 8）以及 DMA 在程序流等待时的
+窗口参数（默认 4）。默认值与原有 RTL 行为完全一致；性能实验可通过
+`SOC_CHAT_TOP_PARAMS='-GNPU_MIF_READ_OUTSTANDING=16 -GNPU_MIF_DMA_WINDOW_WHILE_PROGRAM_WAITS=8'`
+构建独立仿真对象，不改变指令 ABI 或软件包格式。
+
+在相同 32K v31 包的 1M-cycle 短窗口中，16-entry 变体的请求数、AXI beat 数、MIF active
+和各单元计数与 8-entry 基线一致，尚未观察到收益，因此没有修改默认配置，也没有把该实验
+宣称为吞吐提升。该参数化保留为后续真实 DDR 时序或更长 burst 配置的可复现实验入口。

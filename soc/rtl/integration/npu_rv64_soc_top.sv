@@ -39,7 +39,12 @@ module npu_rv64_soc_top #(
     parameter string DTCM_INIT_FILE = "main_dtcm.mem",
     // 1 MiB keeps all 16 L1 banks inside RAMB36 depth granularity on
     // XC7K325T; larger values spill complete banks into LUTRAM.
-    parameter int unsigned NPU_L1_BYTES = 1024 * 1024
+    parameter int unsigned NPU_L1_BYTES = 1024 * 1024,
+    // Expose the NPU MIF read ring at the SoC boundary.  The default keeps
+    // the legacy eight-burst implementation; DDR-tuned simulations may
+    // increase it to hide longer first-beat latency.
+    parameter int unsigned NPU_MIF_READ_OUTSTANDING = 8,
+    parameter int unsigned NPU_MIF_DMA_WINDOW_WHILE_PROGRAM_WAITS = 4
 ) (
     input  logic clk_i,
     input  logic reset_n_i,
@@ -353,7 +358,10 @@ module npu_rv64_soc_top #(
     );
 
     npu_single_core_top #(
-        .L1_BYTES(NPU_L1_BYTES)
+        .L1_BYTES(NPU_L1_BYTES),
+        .MIF_READ_OUTSTANDING(NPU_MIF_READ_OUTSTANDING),
+        .MIF_DMA_WINDOW_WHILE_PROGRAM_WAITS(
+            NPU_MIF_DMA_WINDOW_WHILE_PROGRAM_WAITS)
     ) u_npu (
         .core_clk_i(clk_i),
         .noc_clk_i(clk_i),

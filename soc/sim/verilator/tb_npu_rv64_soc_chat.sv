@@ -1,6 +1,9 @@
 `timescale 1ns/1ps
 
-module tb_npu_rv64_soc_chat (
+module tb_npu_rv64_soc_chat #(
+    parameter int unsigned NPU_MIF_READ_OUTSTANDING = 8,
+    parameter int unsigned NPU_MIF_DMA_WINDOW_WHILE_PROGRAM_WAITS = 4
+) (
     input  logic clk_i,
     input  logic reset_n_i,
     input  logic uart0_rxd_i,
@@ -127,6 +130,9 @@ module tb_npu_rv64_soc_chat (
         // A pipelined DDR/MIG read burst can return one 64-bit AXI beat per
         // core cycle after its first-word latency.
         .DDR_SIM_T_CCD(1),
+        .NPU_MIF_READ_OUTSTANDING(NPU_MIF_READ_OUTSTANDING),
+        .NPU_MIF_DMA_WINDOW_WHILE_PROGRAM_WAITS(
+            NPU_MIF_DMA_WINDOW_WHILE_PROGRAM_WAITS),
         .INIT_ITCM(1'b1),
         .ITCM_INIT_FILE(
 `ifdef NPU_SOC_QWEN25_MQR4_SMOKE

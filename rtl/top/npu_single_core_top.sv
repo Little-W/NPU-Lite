@@ -10,7 +10,13 @@ module npu_single_core_top #(
     parameter int unsigned TASK_SLOTS   = 8,
     parameter int unsigned EVENT_COUNT  = 255,
     parameter int unsigned BASE_MUL_ROWS = 16,
-    parameter int unsigned BASE_MUL_COLS = 16
+    parameter int unsigned BASE_MUL_COLS = 16,
+    // Keep the AXI read ring configurable so SoC builds can trade a small
+    // amount of buffering for better DDR latency hiding.  The default keeps
+    // the historical eight-burst contract; performance builds may override
+    // this without changing the instruction ABI.
+    parameter int unsigned MIF_READ_OUTSTANDING = 8,
+    parameter int unsigned MIF_DMA_WINDOW_WHILE_PROGRAM_WAITS = 4
 ) (
     input  logic                       core_clk_i,
     input  logic                       noc_clk_i,
@@ -1353,11 +1359,13 @@ module npu_single_core_top #(
     );
 
     npu_mif_arbiter #(
+        .READ_OUTSTANDING(MIF_READ_OUTSTANDING),
         // Keep the command/program fetch responsive, while allowing the
         // data-DMA stream to fill four read bursts before yielding the MIF.
         // This matches the AXI master's eight-entry read ring and removes a
         // scheduler-imposed gap without changing ownership or response order.
-        .DMA_WINDOW_WHILE_CLIENT1_WAITS(4)
+        .DMA_WINDOW_WHILE_CLIENT1_WAITS(
+            MIF_DMA_WINDOW_WHILE_PROGRAM_WAITS)
     ) u_control_mif_arbiter (
         .clk_i(core_clk_i),
         .reset_n(functional_reset_n),
@@ -1472,7 +1480,8 @@ module npu_single_core_top #(
 
     npu_axi_mif_master #(
         .AXI_ADDR_W(AXI_M_ADDR_W),
-        .AXI_ID_W(AXI_M_ID_W)
+        .AXI_ID_W(AXI_M_ID_W),
+        .READ_OUTSTANDING(MIF_READ_OUTSTANDING)
     ) u_axi_mif_master (
         .clk_i(core_clk_i),
         .reset_n(functional_reset_n),
