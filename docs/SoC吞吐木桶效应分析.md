@@ -1086,6 +1086,6 @@ r4 在该检查点 `program_error_status=0`、`program_outstanding=8`，中断�
 
 ### 2026-09-21：降低状态回退轮询对 NPU/APB 的干扰
 
-r4 早期 PC 多次落在 `npu_drv_program_status()`，而程序尚未产生 DONE/ERROR；原回退逻辑会在每次循环立即进行状态 MMIO，实际没有形成稀疏探测。平台层现在先执行 WFI，只有在同一 IRQ ticket 连续 65,536 次唤醒后才进行一次状态读取；一旦 IRQ 序列变化仍立即处理 DONE/ERROR。这样正常完成路径只依赖粘滞 PLIC 原因和已验证的提交基线，丢失中断时仍保留有界回退，不会让 CPU 反复占用 NPU 状态响应通道。
+r4 早期 PC 多次落在 `npu_drv_program_status()`，而程序尚未产生 DONE/ERROR；原回退逻辑会在每次循环立即进行状态 MMIO，实际没有形成稀疏探测。平台层现在先执行 WFI，只有在同一 IRQ ticket 连续 16,777,216 次唤醒后才进行一次状态读取；一旦 IRQ 序列变化仍立即处理 DONE/ERROR。这样正常完成路径只依赖粘滞 PLIC 原因和已验证的提交基线，丢失中断时仍保留有界回退，不会让 CPU 反复占用 NPU 状态响应通道。
 
 该修改只涉及 SoC 裸机等待策略，不改变 NPU 指令或状态寄存器 ABI；将与前一轮累计计数修复一起在新的 r5 远端仿真器中验证。
