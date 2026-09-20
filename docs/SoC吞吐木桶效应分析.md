@@ -904,3 +904,27 @@ MQR4 tile 执行处返回 `BAD_DESC`，尚未通过端到端数值门禁。因�
 到四面板实现。这个结果说明减少 DMA 描述符数量必须同时验证 tiled-MQR4 的 profile/state
 生命周期，不能只依据结构命令数判断收益；后续重新设计时先补充 CModel 的 descriptor
 生命周期检查，再评估更大批量。
+
+### 2026-09-21：四面板 v34 长上下文数值门禁
+
+回退到四面板后重新导出了 `qwen25_static_full_q25ful2_32k_v34`。该包包含 75,119 条
+命令，单个 position 的 CModel 周期约为 `39,040,703`（100 MHz 等效约 `2.56 token/s`），
+但 manifest 将它标记为 `whole_token_executable=false`，并在
+`full_24_layer_cmodel_numeric_validation` 处 fail-closed。远端完整的 30-token ChatML 前缀
+加 8-token 生成序列日志为：
+
+```text
+.work/logs/q25ful2_v34_cmodel_validation_20260921.log
+```
+
+生成 token 为：
+
+```text
+108386, 0, 104139, 86119, 85106, 100364, 101037, 11319
+```
+
+其中首三个 token 与已验证基线一致，但第 4--7 个 token 与基线
+`26232, 99663, 26939, 87026` 不一致。因此 v34 没有被提升为部署包，也没有用它启动新的
+SoC Chat；后台 SoC 仍使用 manifest 标记 `whole_token_executable=true` 的 v31 包。这个结果
+同时说明：当前四面板搬运在结构上可生成、在单 token 周期上接近目标，但必须先统一最新
+CModel/编译器的数值合同，再讨论把它用于 32K SoC 语言验收。
