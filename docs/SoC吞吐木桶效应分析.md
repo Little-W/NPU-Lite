@@ -952,3 +952,23 @@ CModel/编译器的数值合同，再讨论把它用于 32K SoC 语言验收。
 高负载运行，未取得可比较的 token 或吞吐数据，随后停止并删除隔离进程。因此没有把槽位扩大作为
 RTL 优化合入。当前应继续从可连续 DMA 合并、任务依赖边界和 KV 流量压缩入手；32K INT16 KV
 的外存字节下界仍然独立限制 SoC token/s，不能用主机仿真加速代替真实 DDR 带宽优化。
+
+### 2026-09-21：v31 后台长跑与四面板复导复核
+
+后台任务仍保持运行，最新遥测检查点为 `sim_cycles=74,000,000`、`accepted=62,327`、
+`program_error_status=0`、`program_outstanding=8`、`task_occupancy=8`。Matrix 窗口内
+PE 槽位为 `11,521,280/11,521,280`（100%），NPU 总活跃度为
+`73,383,681/74,000,000`（99.17%）；MIF 有效窗口为 `23,750,415` 周期，请求间空闲
+为 `50,020,194` 周期（约 67.6%），`mif_ar_stall=29`。截至该检查点仍没有
+`SOC_QWEN25_CHAT_TOKEN`、`SOC_QWEN25_CHAT_TURN_END`、FAIL 或 TIMEOUT 标记，因此长对话
+语言验收尚未完成。日志路径保持不变：
+
+```text
+/media/proj_tmp/Transformer_NPU/.work/logs/qwen25_soc_q25ful2_v31_three_turn_remote_20260921_r3.log
+/media/proj_tmp/Transformer_NPU/.work/logs/qwen25_soc_q25ful2_v31_three_turn_remote_20260921_r3.stdout
+```
+
+随后在远端按当前四面板编译器重新导出独立 v35 目录。其结果与已判负的 v34 完全相同：
+包 SHA-256 为 `e7211b9f…`、命令数为 `75,119`，且 `whole_token_executable=false`；没有重新
+启动 SoC，也已删除该无效大包，避免误用。四面板候选仍需先修复 CModel 第 3 个生成位置的
+数值偏差，不能作为当前性能基线。
