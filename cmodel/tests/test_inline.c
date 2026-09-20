@@ -2156,10 +2156,73 @@ static int inline_test_complex(npu_model_t *model,
             TEST_CHECK(value <= UINT32_C(0x40000000));
         }
 
-        /* A raw marker cannot carry a legacy non-unity pow2 scale. */
-        inline_payload_set(payload, 4u, 4u, 1u);
+        /* Raw RMSNorm reuses meta[6:4] for slice roles.  A two-piece row
+         * verifies that inline decode resets dst_scale to one instead of
+         * treating that role as a legacy fixed-point exponent. */
+        {
+            static const uint8_t raw_roles[4] = {
+                NPU_COMPLEX_SLICE_REDUCE0_PARTIAL,
+                NPU_COMPLEX_SLICE_REDUCE0_FINAL,
+                NPU_COMPLEX_SLICE_OUTPUT_PARTIAL,
+                NPU_COMPLEX_SLICE_OUTPUT_FINAL,
+            };
+            uint32_t stage;
+
+            memcpy(&inline_l1[0x1740u], raw_input, sizeof(raw_input));
+            memcpy(&inline_l1[0x1750u], raw_input, sizeof(raw_input));
+            memcpy(&inline_l1[0x1780u], raw_gamma, sizeof(raw_gamma));
+            memcpy(&inline_l1[0x1790u], raw_gamma, sizeof(raw_gamma));
+            memset(&inline_l1[0x17c0u], 0, 32u);
+            progress = 0u;
+            for (stage = 0u; stage < 4u; stage++) {
+                uint32_t half = stage & 1u;
+                uint32_t raw_meta = (UINT32_C(1) << 18u) |
+                    ((uint32_t)raw_roles[stage] << 4u) |
+                    (UINT32_C(2) << 2u) | 2u;
+
+                memset(payload, 0, sizeof(payload));
+                inline_payload_set(payload, 64u, 16u, 0x174u + half);
+                inline_payload_set(payload, 48u, 16u, 0x178u + half);
+                inline_payload_set(payload, 32u, 16u, 0x17cu + half);
+                inline_payload_set(payload, 19u, 8u, 3u);
+                inline_payload_set(payload, 0u, 19u, raw_meta);
+                cmd = inline_command(
+                    payload, (uint16_t)(9u + stage), NPU_ENGINE_COMPLEX,
+                    NPU_COMPLEX_NORM, NPU_DTYPE_INT32);
+                inline_wire(&cmd, wire, &low, &high);
+                TEST_CHECK_STATUS(
+                    npu_wire_decode_task(
+                        wire, sizeof(wire), (const uint8_t *)0, 0u,
+                        limits, &request, &meta),
+                    NPU_STATUS_SUCCESS);
+                TEST_CHECK(request.desc.complex.slice_role == raw_roles[stage]);
+                TEST_CHECK(request.desc.complex.dst_scale == 1.0f);
+                TEST_CHECK_STATUS(
+                    npu_complex_execute(
+                        model, request.cmd.opcode,
+                        &request.desc.complex, &progress),
+                    NPU_STATUS_SUCCESS);
+            }
+            TEST_CHECK(progress == 4u);
+            for (element = 0u; element < 8u; element++) {
+                memcpy(&value, &inline_l1[0x17c0u + element * 4u],
+                       sizeof(value));
+                TEST_CHECK(value >= UINT32_C(0x3ff00000));
+                TEST_CHECK(value <= UINT32_C(0x40000000));
+            }
+        }
+
+        /* Raw slice roles leave [15:7] reserved; reject a legacy scale bit. */
+        memset(payload, 0, sizeof(payload));
+        inline_payload_set(payload, 64u, 16u, 0x168u);
+        inline_payload_set(payload, 48u, 16u, 0x16cu);
+        inline_payload_set(payload, 32u, 16u, 0x170u);
+        inline_payload_set(payload, 19u, 8u, 3u);
+        inline_payload_set(payload, 0u, 19u,
+                           (UINT32_C(1) << 18u) | (UINT32_C(2) << 2u) | 2u);
+        inline_payload_set(payload, 7u, 1u, 1u);
         cmd = inline_command(
-            payload, 9u, NPU_ENGINE_COMPLEX,
+            payload, 13u, NPU_ENGINE_COMPLEX,
             NPU_COMPLEX_NORM, NPU_DTYPE_INT32);
         inline_wire(&cmd, wire, &low, &high);
         TEST_CHECK_STATUS(

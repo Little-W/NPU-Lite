@@ -1718,6 +1718,19 @@ class AssemblerTests(unittest.TestCase):
         }
         operations, _commands = npu_assembler.compile_document(document)
         self.assertEqual(operations[0].payload & 3, 2)
+        self.assertEqual((operations[0].payload >> 4) & 7, 0)
+
+        # In the raw-container ABI, the normally unused destination-scale
+        # nibble carries the RMSNorm slice role.  It must not alias a legacy
+        # qparam record or a fixed-point scale exponent.
+        document["operations"][0]["fields"]["complex"]["slice_role"] = "reduce0_partial"
+        operations, _commands = npu_assembler.compile_document(document)
+        self.assertEqual(operations[0].payload & 3, 2)
+        self.assertEqual((operations[0].payload >> 4) & 7, 1)
+        document["operations"][0]["fields"]["complex"]["slice_role"] = "reduce1_partial"
+        with self.assertRaisesRegex(npu_assembler.CompileError, "no REDUCE1"):
+            npu_assembler.compile_document(document)
+        document["operations"][0]["fields"]["complex"]["slice_role"] = "single"
 
         document["operations"][0]["fields"]["complex"]["raw_fp32"] = False
         with self.assertRaisesRegex(npu_assembler.CompileError, "raw_fp32"):

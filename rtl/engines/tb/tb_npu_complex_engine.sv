@@ -1132,6 +1132,71 @@ module tb_npu_complex_engine;
     put8('haf, 8'd0);
     submit_and_expect(NPU_STATUS_BAD_DESC);
 
+    // The hidden dimension is 896, so a raw FP32 RMSNorm must be able to
+    // retain its reduction state across <=256-element pieces.  Exercise two
+    // four-element pieces and ensure metadata role [AC] never aliases the
+    // FP32-container dst scale.
+    for (round_index = 0; round_index < 8; round_index = round_index + 1) begin
+      l1_put32('h1e00 + round_index * 4, 32'h3f80_0000);
+      l1_put32('h1e40 + round_index * 4, 32'h4000_0000);
+    end
+    setup_fp_task(
+      NPU_COMPLEX_NORM, 32'd6,
+      64'h1e00, 64'h1e40, 64'd0, 64'h1e80, 32'd4,
+      32'h3f80_0000, 32'h3f80_0000,
+      32'd0, 32'h3f80_0000, 32'h3586_37bd
+    );
+    put32('h38, 32'h0001_308a);
+    put32('h50, 32'd16); put32('h54, 32'd16); put32('h5c, 32'd16);
+    put8('hac, 8'd1); put8('haf, 8'd1);
+    submit_and_expect(NPU_STATUS_SUCCESS);
+    if (done_progress != 0)
+      $fatal(1, "raw FP32 RMSNorm partial reduction produced progress");
+
+    setup_fp_task(
+      NPU_COMPLEX_NORM, 32'd6,
+      64'h1e10, 64'h1e50, 64'd0, 64'h1e90, 32'd4,
+      32'h3f80_0000, 32'h3f80_0000,
+      32'd0, 32'h3f80_0000, 32'h3586_37bd
+    );
+    put32('h38, 32'h0001_308a);
+    put32('h50, 32'd16); put32('h54, 32'd16); put32('h5c, 32'd16);
+    put8('hac, 8'd2); put8('haf, 8'd1);
+    submit_and_expect(NPU_STATUS_SUCCESS);
+    if (done_progress != 0)
+      $fatal(1, "raw FP32 RMSNorm final reduction produced progress");
+
+    setup_fp_task(
+      NPU_COMPLEX_NORM, 32'd6,
+      64'h1e00, 64'h1e40, 64'd0, 64'h1e80, 32'd4,
+      32'h3f80_0000, 32'h3f80_0000,
+      32'd0, 32'h3f80_0000, 32'h3586_37bd
+    );
+    put32('h38, 32'h0001_308a);
+    put32('h50, 32'd16); put32('h54, 32'd16); put32('h5c, 32'd16);
+    put8('hac, 8'd5); put8('haf, 8'd1);
+    submit_and_expect(NPU_STATUS_SUCCESS);
+    if (done_progress != 4)
+      $fatal(1, "raw FP32 RMSNorm partial output progress %0d", done_progress);
+
+    setup_fp_task(
+      NPU_COMPLEX_NORM, 32'd6,
+      64'h1e10, 64'h1e50, 64'd0, 64'h1e90, 32'd4,
+      32'h3f80_0000, 32'h3f80_0000,
+      32'd0, 32'h3f80_0000, 32'h3586_37bd
+    );
+    put32('h38, 32'h0001_308a);
+    put32('h50, 32'd16); put32('h54, 32'd16); put32('h5c, 32'd16);
+    put8('hac, 8'd6); put8('haf, 8'd1);
+    submit_and_expect(NPU_STATUS_SUCCESS);
+    if (done_progress != 4)
+      $fatal(1, "raw FP32 RMSNorm final output progress %0d", done_progress);
+    for (round_index = 0; round_index < 8; round_index = round_index + 1)
+      if (l1_get32('h1e80 + round_index * 4) < 32'h3ff0_0000 ||
+          l1_get32('h1e80 + round_index * 4) > 32'h4000_0000)
+        $fatal(1, "raw FP32 RMSNorm sliced result %0d: %08x",
+               round_index, l1_get32('h1e80 + round_index * 4));
+
     l1.mem['h300] = 8'd1;
     l1.mem['h301] = 8'd2;
     l1.mem['h302] = 8'd3;

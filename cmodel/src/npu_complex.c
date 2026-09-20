@@ -1895,7 +1895,12 @@ static npu_status_t npu_complex_validate(const npu_model_t *model,
             }
         } else if (desc->function == NPU_FUNC_LAYERNORM ||
                    desc->function == NPU_FUNC_RMSNORM) {
-            if (desc->quantized_norm == 0u ||
+            if ((desc->quantized_norm == 0u &&
+                 !(desc->function == NPU_FUNC_RMSNORM &&
+                   (desc->fp32_src0_i32 != 0u &&
+                   desc->src0.dtype == NPU_DTYPE_INT32 &&
+                   desc->src1.dtype == NPU_DTYPE_INT32 &&
+                   desc->dst.dtype == NPU_DTYPE_INT32))) ||
                 (desc->function == NPU_FUNC_RMSNORM &&
                  (desc->slice_role ==
                       NPU_COMPLEX_SLICE_REDUCE1_PARTIAL ||
@@ -3246,8 +3251,8 @@ static npu_status_t npu_complex_norm_slice(
             return NPU_STATUS_BAD_SHAPE;
         }
         for (element = 0u; element < desc->length; element++) {
-            status = npu_complex_i2f(
-                model, &desc->src0, 0u, element, desc->src0_scale,
+            status = npu_complex_norm_read(
+                model, desc, &desc->src0, 0u, element, desc->src0_scale,
                 desc->src0_zero_point, &x);
             if (status != NPU_STATUS_SUCCESS) {
                 return status;
@@ -3299,8 +3304,8 @@ static npu_status_t npu_complex_norm_slice(
             return NPU_STATUS_BAD_SHAPE;
         }
         for (element = 0u; element < desc->length; element++) {
-            status = npu_complex_i2f(
-                model, &desc->src0, 0u, element, desc->src0_scale,
+            status = npu_complex_norm_read(
+                model, desc, &desc->src0, 0u, element, desc->src0_scale,
                 desc->src0_zero_point, &x);
             if (status != NPU_STATUS_SUCCESS) {
                 return status;
@@ -3345,22 +3350,22 @@ static npu_status_t npu_complex_norm_slice(
         return NPU_STATUS_BAD_SHAPE;
     }
     for (element = 0u; element < desc->length; element++) {
-        status = npu_complex_i2f(
-            model, &desc->src0, 0u, element, desc->src0_scale,
+        status = npu_complex_norm_read(
+            model, desc, &desc->src0, 0u, element, desc->src0_scale,
             desc->src0_zero_point, &x);
         if (status != NPU_STATUS_SUCCESS) {
             return status;
         }
-        status = npu_complex_i2f(
-            model, &desc->src1, 0u, element, desc->src1_scale,
+        status = npu_complex_norm_read(
+            model, desc, &desc->src1, 0u, element, desc->src1_scale,
             desc->src1_zero_point, &gamma);
         if (status != NPU_STATUS_SUCCESS) {
             return status;
         }
         beta = 0.0f;
         if (desc->function == NPU_FUNC_LAYERNORM) {
-            status = npu_complex_i2f(
-                model, &desc->src2, 0u, element, desc->src2_scale,
+            status = npu_complex_norm_read(
+                model, desc, &desc->src2, 0u, element, desc->src2_scale,
                 desc->src2_zero_point, &beta);
             if (status != NPU_STATUS_SUCCESS) {
                 return status;
@@ -3373,11 +3378,10 @@ static npu_status_t npu_complex_norm_slice(
                 npu_fp32_sub_saturating(
                     model, x, model->cme_slice_mean)),
             model->cme_slice_inverse);
-        status = npu_complex_f2i(
-            model, &desc->dst, 0u, element,
+        status = npu_complex_norm_write(
+            model, desc, 0u, element,
             npu_fp32_add_saturating(model, term, beta),
-            desc->dst_scale, desc->dst_zero_point, desc->round_mode,
-            desc->overflow_mode, desc->strict_numeric);
+            desc->dst_scale, desc->dst_zero_point);
         if (status != NPU_STATUS_SUCCESS) {
             return status;
         }

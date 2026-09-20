@@ -1297,13 +1297,23 @@ module npu_inline_desc_decode (
               /* Non-qparam NORM reserves payload bit 1 for raw binary32
                * containers.  Keep bit 0 as the qparam selector so this
                * cannot alias any sliced-Norm code. */
-              if (!payload[0] && payload[1])
+              if (!payload[0] && payload[1]) begin
                 desc_flat_o[16'haf * 8 +: 8] = 8'd1;
+                desc_flat_o[16'hac * 8 +: 8] = {5'd0, payload[6:4]};
+                /* Raw RMSNorm reuses payload[6:4] as the slice role; keep
+                 * the descriptor's FP32-container output scale at one. */
+                desc_flat_o[16'h7c * 8 +: 32] = 32'h3f80_0000;
+              end
               valid_o = valid_o &&
                         ((!payload[0] && payload[1])
-                           ? (src_dtype == NPU_DTYPE_INT32 &&
+                           ? (payload[18] && src_dtype == NPU_DTYPE_INT32 &&
                               dst_dtype == NPU_DTYPE_INT32 &&
-                              payload[15:4] == 12'd0)
+                              payload[15:7] == 9'd0 &&
+                              (payload[6:4] == 3'd0 ||
+                               payload[6:4] == 3'd1 ||
+                               payload[6:4] == 3'd2 ||
+                               payload[6:4] == 3'd5 ||
+                               payload[6:4] == 3'd6))
                            : (payload[1:0] == 2'd0 &&
                               npu_dtype_valid(src_dtype) &&
                               npu_dtype_valid(dst_dtype))) &&

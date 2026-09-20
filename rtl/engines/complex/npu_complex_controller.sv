@@ -1800,9 +1800,10 @@ module npu_complex_controller #(
                    opcode_q != NPU_COMPLEX_NORM &&
                     opcode_q != NPU_COMPLEX_STAT &&
                     opcode_q != NPU_COMPLEX_ARGMAX) ||
-                   (slice_mode &&
-                    (opcode_q == NPU_COMPLEX_SOFTMAX ||
-                     opcode_q == NPU_COMPLEX_NORM) && !qparam_mode) ||
+                   (slice_mode && opcode_q == NPU_COMPLEX_SOFTMAX &&
+                    !qparam_mode) ||
+                   (slice_mode && opcode_q == NPU_COMPLEX_NORM &&
+                    !(qparam_mode || raw_fp32_norm)) ||
                    ((opcode_q == NPU_COMPLEX_STAT ||
                      opcode_q == NPU_COMPLEX_ARGMAX) &&
                     slice_role > SLICE_REDUCE0_FINAL) ||

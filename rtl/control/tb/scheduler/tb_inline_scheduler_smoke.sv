@@ -1024,6 +1024,27 @@ module tb_inline_scheduler_smoke;
           decode_desc[16'h74 * 8 +: 32] != 32'h3f80_0000 ||
           decode_desc[16'h7c * 8 +: 32] != 32'h3f80_0000)
         $fatal(1, "raw-FP32 RMSNorm inline expansion is incorrect");
+
+      raw_norm_payload[18:0] = (19'd1 << 18) | (19'd1 << 4) |
+                                  (19'd2 << 2) | 19'd2;
+      decode_cmd = make_command(
+        6'd28, 10'h001, NPU_DTYPE_INT32, raw_norm_payload
+      );
+      #1;
+      if (!decode_valid ||
+          decode_desc[16'hac * 8 +: 8] != 8'd1 ||
+          decode_desc[16'haf * 8 +: 8] != 8'd1 ||
+          decode_desc[16'h7c * 8 +: 32] != 32'h3f80_0000)
+        $fatal(1, "raw-FP32 RMSNorm slice role decode is incorrect");
+
+      raw_norm_payload[18:0] = (19'd1 << 18) | (19'd3 << 4) |
+                                  (19'd2 << 2) | 19'd2;
+      decode_cmd = make_command(
+        6'd28, 10'h001, NPU_DTYPE_INT32, raw_norm_payload
+      );
+      #1;
+      if (decode_valid)
+        $fatal(1, "raw-FP32 RMSNorm accepted REDUCE1 role");
     end
 
     decode_cmd = make_command(

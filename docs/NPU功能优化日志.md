@@ -5972,3 +5972,31 @@ Verilator 配置单独实例化 `npu_inline_desc_decode` 的 `RAW_FP32_NORM_INLI
 这项变更是对齐 CPU/CModel/RTL 的功能前提，不表示 Q25FUL2 已完成语义或吞吐验收。RMSNorm 本身有
 归约依赖，当前实现仍是已有的多阶段 Complex 流程；后续要以流式双缓冲降低其对 Matrix/DMA 的阻塞，
 而不是在 NPU 指令流增加通用 branch。
+
+### 2026-09-20：Raw-FP32 RMSNorm 的分片 ABI 与缩放别名修复
+
+Qwen2.5 hidden size 为 896，而 Complex 的单条 `NORM` 长度上限为 256；Raw-FP32 RMSNorm 若只能
+处理单段，就无法成为静态高精度图的真实边界。非量化 raw inline ABI 的 bit 1 已表示 binary32
+container，但此前 payload `[6:4]` 仍沿用为 `dst_scale` 的 power-of-two 指数。若直接复用这三位
+表示 `slice_role`，`reduce0_partial` 等角色会被 CModel 当成非 1 的输出缩放，导致 inline
+CModel 与 RTL 数值合同分叉。
+
+现固定 raw RMSNorm inline layout：`payload[1]=1` 为 raw 标志、`payload[0]=0`，
+`payload[18]=1` 为 RMSNorm，`payload[6:4]` 为 slice role，仅接受 single、reduce0 partial/final、
+output partial/final；`payload[15:7]` 保留为零。因为 `[6:4]` 不再是 scale，CModel 与 RTL decoder
+都无条件把 descriptor `dst_scale` 覆写为 `1.0`。LayerNorm 和 RMSNorm 的 reduce1 角色均不接受
+raw ABI，避免把均值/方差两阶段语义误映射到 RMSNorm。
+
+新增两段 raw binary32 RMSNorm 定向回归：两次 reduce 后连续两次 output，所有输入为 `1.0`、
+gamma 为 `2.0`，8 个输出均保持 binary32 的 `2.0` 邻域。该回归覆盖汇编 payload、CModel direct
+execution、inline decode/execution、RTL inline decoder 和 RTL Complex controller。验证结果：
+
+- `make -C cmodel test`：44 项全部通过；
+- `python3 -m unittest compiler.tests.test_npu_assembler`：57 项通过；
+- `make -C rtl/engines complex` 生成的 `tb_npu_complex_engine`：通过，包含新四阶段 raw slice；
+- 独立 Verilator decode test：`RAW_FP32_NORM_INLINE_DECODE_PASS`，同时覆盖 role=1 与非法
+  reduce1 role 拒绝。
+
+这使 896 维及更长的 Raw-FP32 RMSNorm 可以使用连续的静态 inline 命令完成，不需要 CPU 改写
+指令或引入 descriptor 二次访存；尚未把 Q25FUL2 的 MQR4 输出、残差和 attention/MLP block
+全面 lower 到该高精度合同，因此当前 SoC 长对话语义门禁仍未通过。

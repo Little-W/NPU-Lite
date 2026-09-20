@@ -2469,21 +2469,29 @@ def encode_complex_payload(
                 | 1
             )
         else:
-            if slice_role != COMPLEX_SLICE_ROLE_CODES["single"]:
+            if raw_fp32 and function != "rmsnorm":
+                raise fail(location, "raw_fp32 sliced NORM currently supports RMSNorm")
+            if not raw_fp32 and slice_role != COMPLEX_SLICE_ROLE_CODES["single"]:
                 raise fail(
                     location,
                     "sliced normalization requires a quantized parameter record",
                 )
+            if raw_fp32 and slice_role in (
+                COMPLEX_SLICE_ROLE_CODES["reduce1_partial"],
+                COMPLEX_SLICE_ROLE_CODES["reduce1_final"],
+            ):
+                raise fail(location, "raw_fp32 RMSNorm has no REDUCE1 slice phase")
             meta = (
                 ((1 if function == "rmsnorm" else 0) << 18)
                 | (epsilon_profile(fields.get("epsilon", 1.0e-5), f"{location}.epsilon") << 16)
                 | (power2_exponent(fields.get("src0_scale", 1.0), f"{location}.src0_scale") << 12)
                 | (power2_exponent(fields.get("src1_scale", 1.0), f"{location}.src1_scale") << 8)
-                | (power2_exponent(fields.get("dst_scale", 1.0), f"{location}.dst_scale") << 4)
+                | ((slice_role if raw_fp32 else
+                    power2_exponent(fields.get("dst_scale", 1.0), f"{location}.dst_scale")) << 4)
                 | (DTYPE_CODES[destination_dtype] << 2)
-                # bit 0 selects the existing qparam/slice ABI. bit 1 is
-                # reserved by non-qparam NORM and carries the explicit
-                # raw-FP32 marker without aliasing a slice role.
+                # bit 0 selects the existing qparam/slice ABI. In non-qparam
+                # raw NORM bit 1 marks binary32 containers; its otherwise
+                # unused destination-scale nibble [6:4] carries the role.
                 | (2 if raw_fp32 else 0)
             )
     elif opcode_name == "ROPE":

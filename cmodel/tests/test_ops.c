@@ -1955,6 +1955,57 @@ int test_complex(void)
                                               NPU_COMPLEX_NORM,
                                               &raw, &progress),
                           NPU_STATUS_BAD_DESC);
+
+        /* A 896-wide hidden row is dispatched in <=256-element pieces.  Use
+         * two raw binary32 pieces here to prove the reducer and output phase
+         * preserve the same container ABI throughout the stateful sequence. */
+        raw.src0_scale = 1.0f;
+        raw.src0 = test_tensor(NPU_DTYPE_INT32, 0x3d00u, 16u, 16u);
+        raw.src1 = test_tensor(NPU_DTYPE_INT32, 0x3d40u, 16u, 16u);
+        raw.dst = test_tensor(NPU_DTYPE_INT32, 0x3d80u, 16u, 16u);
+        for (index = 0u; index < 8u; index++) {
+            int32_t bits;
+            float value = 1.0f;
+            float gamma = 2.0f;
+            memcpy(&bits, &value, sizeof(bits));
+            memcpy(&test_l1[0x3d00u + index * 4u], &bits, sizeof(bits));
+            memcpy(&bits, &gamma, sizeof(bits));
+            memcpy(&test_l1[0x3d40u + index * 4u], &bits, sizeof(bits));
+        }
+        progress = 0u;
+        raw.slice_role = NPU_COMPLEX_SLICE_REDUCE0_PARTIAL;
+        TEST_CHECK_STATUS(npu_complex_execute(&test_model, NPU_COMPLEX_NORM,
+                                              &raw, &progress),
+                          NPU_STATUS_SUCCESS);
+        raw.src0.addr = 0x3d10u;
+        raw.src1.addr = 0x3d50u;
+        raw.dst.addr = 0x3d90u;
+        raw.slice_role = NPU_COMPLEX_SLICE_REDUCE0_FINAL;
+        TEST_CHECK_STATUS(npu_complex_execute(&test_model, NPU_COMPLEX_NORM,
+                                              &raw, &progress),
+                          NPU_STATUS_SUCCESS);
+        raw.src0.addr = 0x3d00u;
+        raw.src1.addr = 0x3d40u;
+        raw.dst.addr = 0x3d80u;
+        raw.slice_role = NPU_COMPLEX_SLICE_OUTPUT_PARTIAL;
+        TEST_CHECK_STATUS(npu_complex_execute(&test_model, NPU_COMPLEX_NORM,
+                                              &raw, &progress),
+                          NPU_STATUS_SUCCESS);
+        raw.src0.addr = 0x3d10u;
+        raw.src1.addr = 0x3d50u;
+        raw.dst.addr = 0x3d90u;
+        raw.slice_role = NPU_COMPLEX_SLICE_OUTPUT_FINAL;
+        TEST_CHECK_STATUS(npu_complex_execute(&test_model, NPU_COMPLEX_NORM,
+                                              &raw, &progress),
+                          NPU_STATUS_SUCCESS);
+        TEST_CHECK(progress == 4u);
+        for (index = 0u; index < 8u; index++) {
+            int32_t bits;
+            float value;
+            memcpy(&bits, &test_l1[0x3d80u + index * 4u], sizeof(bits));
+            memcpy(&value, &bits, sizeof(value));
+            TEST_CHECK(value > 1.99f && value < 2.01f);
+        }
     }
 
     {

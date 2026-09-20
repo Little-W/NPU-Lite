@@ -1633,11 +1633,21 @@ static npu_status_t npu_inline_decode_complex(
             destination_dtype =
                 (npu_dtype_t)((meta_bits >> 2u) & 0x03u);
             if (raw_fp32_norm) {
+                desc->slice_role = (uint8_t)((meta_bits >> 4u) & 0x07u);
                 if (source_dtype != NPU_DTYPE_INT32 ||
                     destination_dtype != NPU_DTYPE_INT32 ||
-                    (meta_bits & UINT32_C(0x0fff0)) != 0u) {
+                    desc->function != NPU_FUNC_RMSNORM ||
+                    (meta_bits & UINT32_C(0x0ff80)) != 0u ||
+                    (desc->slice_role != NPU_COMPLEX_SLICE_SINGLE &&
+                     desc->slice_role != NPU_COMPLEX_SLICE_REDUCE0_PARTIAL &&
+                     desc->slice_role != NPU_COMPLEX_SLICE_REDUCE0_FINAL &&
+                     desc->slice_role != NPU_COMPLEX_SLICE_OUTPUT_PARTIAL &&
+                     desc->slice_role != NPU_COMPLEX_SLICE_OUTPUT_FINAL)) {
                     return NPU_STATUS_BAD_DESC;
                 }
+                /* Raw RMSNorm reuses [6:4] for the slice role.  It is not
+                 * a destination-scale exponent in this ABI. */
+                desc->dst_scale = 1.0f;
                 desc->fp32_src0_i32 = 1u;
             } else if ((meta_bits & 0x03u) != 0u) {
                 return NPU_STATUS_BAD_DESC;
