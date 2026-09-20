@@ -22,6 +22,39 @@ def _sha(payload: bytes) -> str:
 
 
 class Qwen25StaticFullPackageTests(unittest.TestCase):
+    def test_fixed_context_loop_metadata_is_bounded_and_validated(self) -> None:
+        begin_low = (
+            package.CONTEXT_LOOP_MAGIC | (7 << 32) | (2 << 48)
+        )
+        begin_high = (
+            (package.CONTEXT_META_FIELD << 58)
+            | (package.CONTEXT_LOOP_BEGIN_MARKER << 16)
+        )
+        patch_low = package.CONTEXT_PATCH_MAGIC | (0x80 << 32)
+        patch_high = (
+            (package.CONTEXT_META_FIELD << 58)
+            | (package.CONTEXT_PATCH_MARKER << 16) | 2
+        )
+        online_low = 127 | (127 << 19)
+        online_high = (
+            (package.ONLINE_SOFTMAX_PV_FIELD << 58)
+            | (package.INT16_DTYPE_CODE << 16)
+        )
+        end_low = package.CONTEXT_LOOP_MAGIC
+        end_high = (
+            (package.CONTEXT_META_FIELD << 58)
+            | (package.CONTEXT_LOOP_END_MARKER << 16)
+        )
+        image = b"".join(
+            struct.pack("<QQ", low, high) for low, high in (
+                (begin_low, begin_high), (patch_low, patch_high),
+                (online_low, online_high), (end_low, end_high),
+            )
+        )
+        contract = package.validate_reusable_command_image(image)
+        self.assertEqual(contract["context_loop_count"], 1)
+        self.assertEqual(contract["context_patch_count"], 1)
+
     def _fixture(self, root: Path, count: int = 4) -> list[Path]:
         shared_payloads = {
             "embedding": b"E" * 80,
@@ -184,6 +217,24 @@ class Qwen25StaticFullPackageTests(unittest.TestCase):
             self.assertEqual(header[14], package.REUSABLE_OUTPUT_TOKEN_L1)
             self.assertEqual(result["scalar_interface"]["output_token_l1"],
                              package.REUSABLE_OUTPUT_TOKEN_L1)
+
+    def test_rejects_aref_patch_separated_from_target_by_rearm(self) -> None:
+        patch_low = package.CONTEXT_PATCH_MAGIC | (128 << 48)
+        patch_high = (
+            (package.CONTEXT_META_FIELD << 58)
+            | (package.CONTEXT_PATCH_MARKER << 16)
+        )
+        event_rearm_low = 0
+        event_rearm_high = 52 << 58
+        image = struct.pack(
+            "<QQQQ", patch_low, patch_high,
+            event_rearm_low, event_rearm_high,
+        )
+        with self.assertRaisesRegex(
+            package.Qwen25StaticFullPackageError,
+            "must directly precede an address-bearing command",
+        ):
+            package.validate_reusable_command_image(image)
 
     def test_rejects_staged_activation_replay(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:

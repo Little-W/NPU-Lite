@@ -1060,15 +1060,24 @@ GEMM 的 A、B 和 C 使用 `LREF14`；bias 使用 `LREF12`。在 GEMM 中，bia
 | `46` | `0x06` | `SET_KV_WINDOW` | Control | 有效 | `kv_window`；其余 payload 和三个 Event 字段必须为 0/none | 把后续 KV `AREF28` 的地址根切换到 `KV_BASE + kv_window × 16 MiB`；该命令强制按 ordered 屏障执行。 |
 | `47` | `0x8f` | `COMPLEX_MIXED_FMA` | CME | 有效 | 同格式 `src0`、`src1`、原地 `dst/C`、rows、length、可选输入/输出 Q 格式参数 | 执行单次舍入的 `dst=fma(src0,src1,dst)`；INT32 容器每拍两路 binary32，INT16 容器每次八路 binary16；可隐式执行三输入 I2F 和输出重量化。 |
 | `48` | `0x47` | `MQR4_GEMM` | Matrix | 有效，外部描述符 | MQR4 v2/v3 的 W4A8 分块、宽定点组累加、最终输出参数 | 执行原生 W4 group-128、per-token dynamic A8 的 Matrix 主路径。 |
-| `49` | `0x90` | `COMPLEX_ONLINE_SOFTMAX_PV` | CME | 有效，外部描述符 | online softmax 的分片状态、V/PV 地址和有效上下文 | 流式合并 softmax 归约状态并累计 PV。 |
+| `49` | `0x90` | `COMPLEX_ONLINE_SOFTMAX_PV` | CME | 有效，cmd128 内联 | score、V、状态 `LREF`、分片模式、有效长度与固定点 scale 指数 | 流式合并 softmax 归约状态并累计 PV；不产生外部描述符读取。 |
 | `50` | `0x91` | `COMPLEX_DYNAMIC_A8` | CME | 有效，外部描述符 | FP32 输入、A8 code、token scale 和状态地址 | 在线求 token absmax、生成一个对称 A8 scale 并量化整行。 |
 | `51` | `0x92` | `COMPLEX_FP32_MUL_SCALE` | CME | 有效 | INT32 `src0`、raw binary32 feature scale、逐行 raw binary32 scale、FP32 `dst` | 复用两路 FP32 MAC 流水计算 `dst=fp32(src0)×feature_scale×row_scale`；目的操作数隐式为零，不读取旧 `dst`。用于无 bias Matrix 尾处理，消除零向量预装和目的读端口流量。 |
 | `52` | `0x08` | `EVENT_REARM_RANGE` | Control | 有效 | `signal` 保存闭区间末 Event ID；`wait0/wait1=none`；`payload=0` | 按 ID 0 到 `signal` 每周期处理一个表项；每项必须已经终止且没有活动等待者，全部 generation 各加 1 并恢复 FREE。静态程序以一条命令回收一个稠密事件池。 |
-| `53` | — | `CONTEXT_GUARD` / `CONTEXT_PATCH` | Program Sequencer | 有效，仅静态程序 | Guard：运行时 `position/valid_tokens` 谓词、32-bit 比较值、16-bit 跳过条数；Patch：AREF 目标、stride、环回 log2、signed position bias | Sequencer 在 CFE 之前判定并丢弃不属于当前上下文的后续 cmd128，或将下一条命令的 AREF 按运行时位置重定位；metadata 不占 TaskScheduler 槽位，也不生成任务完成事件。 |
+| `53` | — | `CONTEXT_GUARD` / `CONTEXT_PATCH` / `CONTEXT_LOOP_BEGIN/END` | Program Sequencer | 有效，仅静态程序 | Guard：运行时谓词；Patch：AREF/online metadata 动态补丁；Loop：16-bit 块体长度和 token 块 log2 | Sequencer 在 CFE 前完成跳过、重定位与固定程序块回跳；metadata 不占 TaskScheduler 槽位，也不生成完成事件。 |
 | `54` | `0x47` | `MQR4_CONTINUE` | Matrix | 有效，描述符续接 | 四个 20-bit L1 byte address：weight、profile、wide accumulator、output | 复用前端缓存的上一条 MQR4 v2/v3 ACCUM/FINAL 描述符，按前一 tile 的 base/columns 推导下一 tile，避免再次从 DDR 读取 256-byte 描述符；REDUCE 和每个阶段的首 tile 仍使用字段 48。 |
 
-数值 55～63 未定义，必须返回 `ILLEGAL_OPCODE`。`CONTEXT_GUARD` 只能由静态程序
+未分配的字段必须返回 `ILLEGAL_OPCODE`。字段 53 的四类 metadata 只能由静态程序
 Sequencer 消费；经普通命令入口提交字段 53 仍必须拒绝。
+
+`COMPLEX_ONLINE_SOFTMAX_PV` 的输入 dtype 决定数值格式。INT16 模式的 19-bit
+metadata 使用 `[6:0]=valid_length-1`、`[10:7]=score_scale_exp`、
+`[16:11]=value_scale_exp`、`[18:17]=INIT/UPDATE/FINAL`；两个 scale 都表示
+$2^e$，score 指数为有符号 4 bit，V 指数为有符号 6 bit。七位有效长度直接覆盖
+1～128 个 token，不再使用零哨兵。V 的六位指数可覆盖 W4A8 投影中常见的
+$2^{-17}$ 附近量级；编译器必须让 V 投影的 Matrix F2I 输出 scale 与该指数完全
+一致，不能只在消费端重新解释代码值。字段 49 始终内联，不触发 256-byte 外部
+descriptor 读取。
 
 `COMPLEX_MIXED_FMA` 的 19-bit metadata 中，bit 0 为 `input_fixed`，bit 1 为
 `output_fixed`，bits `[6:2]` 和 `[11:7]` 分别为输入、输出 signed Q 格式的
@@ -1147,14 +1156,26 @@ payload 和全部 Event 字段为 0/none，并形成 ordered 屏障。
 1～65535 条后继记录的跳过数，`[31:0]` 是比较值，其余 payload 位必须为 0。
 它不允许携带 Event。
 
-Q25FUL2 的 `CONTEXT_PATCH` 复用字段 53 的 metadata 编码，但 marker 为
-`payload[23:16]=8'h02`。`payload[63:48]` 为非零字节 stride，
-`payload[39:32]` 为 0～18 的环回 log2，`payload[65:64]` 选择
+Q25FUL2 的 `CONTEXT_PATCH` 复用字段 53 的 metadata 编码，但命令头 marker 为
+`8'h02`。`payload[63:48]` 为非零字节 stride，`payload[38:32]` 为
+0～18 的环回 log2，`payload[39]` 选择普通 runtime position（0）或当前
+attention loop chunk（1），`payload[65:64]` 选择
 `src0_aref`（0）或 `dst_aref`（1）。`payload[47:40]` 与
 `payload[79:66]` 拼成有符号二进制补码 `position_bias[21:0]`；Sequencer
-先计算 `runtime_position + position_bias`，再执行环回掩码并乘以 stride。
+先形成选定的位置源并加 `position_bias`，再执行环回掩码并乘以 stride。
+target 2 修改紧随其后的 `ONLINE_SOFTMAX_PV` 有效长度；loop-relative 模式下
+第 0 次执行保持 INIT，后续执行自动改成 UPDATE。
 有效位置为负数或生成的 24-bit AREF 溢出时，命令图以 `ADDR_FAULT` 停止。
 该记录只对紧随其后的一个普通命令生效，不占 TaskScheduler 槽位，也不生成完成事件。
+
+`CONTEXT_LOOP_BEGIN` 的 marker 为 `8'h03`，低 24 bit magic 为 `C025B0`，
+`payload[63:48]` 是物理块体命令数，`payload[39:32]` 是每块 token 数的 log2。
+紧随其后的块体在 `CONTEXT_LOOP_END`（marker `8'h04`、相同 magic）处结束。
+Sequencer 按 `ceil(valid_tokens / 2^chunk_log2)` 重复取同一物理块体；每次回跳前
+等待块内任务完成，并丢弃 END 后的预取记录。编译器须把稠密 Event 池的
+`EVENT_REARM_RANGE` 放在 END 之前，使重复 command ID/Event generation 安全。
+因此 4K、32K 等不同导出可使用不同 KV 容量与环回掩码，但每层 attention
+只保留一份 128-token 程序，命令段不再随最大上下文的 chunk 数线性增长。
 
 `NOP` 要求三个 Event 字段都是 `8'hff`。`EVENT_SIGNAL`、`EVENT_REARM` 和 `EVENT_REARM_RANGE` 要求 `signal` 有效；range 指令把该字段解释为从 0 开始的稠密池末 ID。`EVENT_JOIN` 要求 `wait0`、`wait1` 和 `signal` 都有效，且 `wait0` 与 `wait1` 不同。
 

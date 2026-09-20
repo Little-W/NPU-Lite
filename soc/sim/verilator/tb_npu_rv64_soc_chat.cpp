@@ -102,6 +102,7 @@ bool validate_q25ful2_graph()
     constexpr std::uint32_t kDescriptorKvRing = 1U << 1;
     constexpr std::uint32_t kDescriptorOnline = 1U << 2;
     constexpr std::uint64_t kContextPatchMagic = 0x00c025a7ULL;
+    constexpr std::uint64_t kContextLoopMagic = 0x00c025b0ULL;
     constexpr std::uint64_t kContextMetaField = 53ULL;
     constexpr std::uint64_t kOnlineSoftmaxField = 49ULL;
     constexpr std::uint64_t kInt16DtypeCode = 3ULL;
@@ -140,6 +141,7 @@ bool validate_q25ful2_graph()
     std::uint32_t patch_count = 0U;
     std::uint32_t online_count = 0U;
     std::uint64_t command_index = 0U;
+    std::uint64_t loop_end_index = UINT64_MAX;
     for (std::uint64_t offset = descriptor_command_offset;
          offset < descriptor_command_offset + descriptor_command_bytes;
          offset += 16U, ++command_index) {
@@ -159,11 +161,14 @@ bool validate_q25ful2_graph()
                     return false;
                 }
             } else if (marker == 2U) {
+                const std::uint64_t encoded_wrap_log2 = (low >> 32U) & 0xffU;
                 if ((low & 0xffffffU) != kContextPatchMagic ||
                     ((low >> 24U) & 0xffU) != 0U ||
                     ((high >> 24U) & 0xffffffU) != 0U ||
                     (high & 0x3U) > 2U ||
-                    ((low >> 32U) & 0xffU) > 18U ||
+                    (encoded_wrap_log2 & 0x7fU) > 18U ||
+                    ((encoded_wrap_log2 & 0x80U) != 0U &&
+                     loop_end_index == UINT64_MAX) ||
                     (((low >> 48U) == 0U) && (high & 0x3U) != 2U)) {
                     return false;
                 }
@@ -179,12 +184,35 @@ bool validate_q25ful2_graph()
                     }
                 }
                 ++patch_count;
+            } else if (marker == 3U) {
+                const std::uint64_t body_commands = (low >> 48U) & 0xffffU;
+                const std::uint64_t chunk_log2 = (low >> 32U) & 0xffU;
+                if (loop_end_index != UINT64_MAX ||
+                    (low & 0xffffffU) != kContextLoopMagic ||
+                    body_commands == 0U || chunk_log2 == 0U ||
+                    chunk_log2 > 18U || ((low >> 24U) & 0xffU) != 0U ||
+                    (high & 0xffffU) != 0U ||
+                    ((high >> 24U) & 0xffffffU) != 0U ||
+                    command_index + 2U >= command_count ||
+                    body_commands > command_count - command_index - 2U) {
+                    return false;
+                }
+                loop_end_index = command_index + body_commands + 1U;
+            } else if (marker == 4U) {
+                if (loop_end_index != command_index ||
+                    (low & 0xffffffU) != kContextLoopMagic ||
+                    (low >> 24U) != 0U || (high & 0xffffU) != 0U ||
+                    ((high >> 24U) & 0xffffffU) != 0U) {
+                    return false;
+                }
+                loop_end_index = UINT64_MAX;
             } else {
                 return false;
             }
         }
     }
-    return patch_count != 0U && online_count != 0U;
+    return loop_end_index == UINT64_MAX && patch_count != 0U &&
+           online_count != 0U;
 }
 
 std::uint64_t overlap_bytes(std::uint64_t first, std::uint64_t bytes,

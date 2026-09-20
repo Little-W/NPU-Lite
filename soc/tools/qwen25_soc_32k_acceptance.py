@@ -35,6 +35,7 @@ CONTEXT_META_FIELD = 53
 ONLINE_SOFTMAX_PV_FIELD = 49
 INT16_DTYPE_CODE = 3
 CONTEXT_PATCH_MAGIC = 0x00C025A7
+CONTEXT_LOOP_MAGIC = 0x00C025B0
 
 
 def _package_info(path: Path) -> dict[str, Any]:
@@ -49,6 +50,7 @@ def _package_info(path: Path) -> dict[str, Any]:
         "reusable_context": False,
         "reusable_command_graph": False,
         "context_patch_count": 0,
+        "context_loop_count": 0,
         "online_softmax_pv_count": 0,
         "valid_header": False,
     }
@@ -117,6 +119,9 @@ def _package_info(path: Path) -> dict[str, Any]:
             ):
                 patch_count = 0
                 online_count = 0
+                loop_count = 0
+                loop_end_index: int | None = None
+                graph_valid = True
                 command_count = int(descriptor_command_bytes // 16)
                 for command_index in range(command_count):
                     offset = int(descriptor_command_offset) + command_index * 16
@@ -131,9 +136,11 @@ def _package_info(path: Path) -> dict[str, Any]:
                                 or (high & 0x3FFF) != 0
                                 or ((high >> 24) & 0xFFFFFF) != 0
                             ):
+                                graph_valid = False
                                 break
                         elif marker == 0x02:
-                            wrap_log2 = (low >> 32) & 0xFF
+                            encoded_wrap_log2 = (low >> 32) & 0xFF
+                            wrap_log2 = encoded_wrap_log2 & 0x7F
                             stride_bytes = (low >> 48) & 0xFFFF
                             if (
                                 low & 0xFFFFFF != CONTEXT_PATCH_MAGIC
@@ -141,11 +148,17 @@ def _package_info(path: Path) -> dict[str, Any]:
                                 or (high >> 24) & 0xFFFFFF
                                 or (high & 0x3) > 2
                                 or wrap_log2 > 18
+                                or (
+                                    encoded_wrap_log2 & 0x80
+                                    and loop_end_index is None
+                                )
                                 or (stride_bytes == 0 and (high & 0x3) != 2)
                             ):
+                                graph_valid = False
                                 break
                             if (high & 0x3) == 2:
                                 if command_index + 1 >= command_count:
+                                    graph_valid = False
                                     break
                                 next_low, next_high = struct.unpack_from(
                                     "<QQ", raw, offset + 16
@@ -155,13 +168,49 @@ def _package_info(path: Path) -> dict[str, Any]:
                                     or ((next_high >> 16) & 0x3) != INT16_DTYPE_CODE
                                     or (next_low & 0x1) == 0
                                 ):
+                                    graph_valid = False
                                     break
                             patch_count += 1
+                        elif marker == 0x03:
+                            body_commands = (low >> 48) & 0xFFFF
+                            chunk_log2 = (low >> 32) & 0xFF
+                            if (
+                                loop_end_index is not None
+                                or low & 0xFFFFFF != CONTEXT_LOOP_MAGIC
+                                or body_commands == 0
+                                or not 1 <= chunk_log2 <= 18
+                                or (low >> 24) & 0xFF
+                                or high & 0xFFFF
+                                or (high >> 24) & 0xFFFFFF
+                                or command_index + body_commands + 1 >= command_count
+                            ):
+                                graph_valid = False
+                                break
+                            loop_end_index = command_index + body_commands + 1
+                            loop_count += 1
+                        elif marker == 0x04:
+                            if (
+                                loop_end_index != command_index
+                                or low & 0xFFFFFF != CONTEXT_LOOP_MAGIC
+                                or low >> 24
+                                or high & 0xFFFF
+                                or (high >> 24) & 0xFFFFFF
+                            ):
+                                graph_valid = False
+                                break
+                            loop_end_index = None
+                        else:
+                            graph_valid = False
+                            break
                     elif field == ONLINE_SOFTMAX_PV_FIELD:
                         online_count += 1
                 info["context_patch_count"] = patch_count
+                info["context_loop_count"] = loop_count
                 info["online_softmax_pv_count"] = online_count
-                info["reusable_command_graph"] = patch_count > 0 and online_count > 0
+                info["reusable_command_graph"] = (
+                    graph_valid and loop_end_index is None and patch_count > 0
+                    and online_count > 0
+                )
     return info
 
 

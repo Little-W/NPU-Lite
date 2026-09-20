@@ -3598,7 +3598,7 @@ npu_status_t npu_program_context_patch_decode(
     if (patch_target > NPU_CONTEXT_PATCH_TARGET_ONLINE_VALID_LENGTH ||
         (patch_target != NPU_CONTEXT_PATCH_TARGET_ONLINE_VALID_LENGTH &&
          stride == 0u) ||
-        patch_wrap_log2 > 18u ||
+        (patch_wrap_log2 & UINT8_C(0x7f)) > 18u ||
         (command_low & UINT64_C(0x00ffffff)) !=
             (uint64_t)NPU_CONTEXT_PATCH_MAGIC ||
         ((command_low >> 24u) & UINT64_C(0xff)) != 0u ||
@@ -3610,6 +3610,51 @@ npu_status_t npu_program_context_patch_decode(
     *wrap_log2 = patch_wrap_log2;
     *stride_bytes = stride;
     *position_bias = bias;
+    return NPU_STATUS_SUCCESS;
+}
+
+npu_status_t npu_program_context_loop_decode(
+    uint64_t command_low,
+    uint64_t command_high,
+    uint8_t *loop_kind,
+    uint16_t *body_commands,
+    uint8_t *chunk_log2)
+{
+    uint8_t field;
+    uint8_t marker;
+    uint16_t body;
+    uint8_t chunk;
+
+    if (loop_kind == (uint8_t *)0 || body_commands == (uint16_t *)0 ||
+        chunk_log2 == (uint8_t *)0) {
+        return NPU_STATUS_BAD_DESC;
+    }
+    *loop_kind = NPU_CONTEXT_LOOP_NONE;
+    *body_commands = 0u;
+    *chunk_log2 = 0u;
+    field = (uint8_t)((command_high >> 58u) & UINT64_C(0x3f));
+    if (field != NPU_CMD_FIELD_CONTEXT_GUARD) return NPU_STATUS_SUCCESS;
+    marker = (uint8_t)((command_high >> 16u) & UINT64_C(0xff));
+    if (marker != 0x03u && marker != 0x04u) return NPU_STATUS_SUCCESS;
+    body = (uint16_t)(command_low >> 48u);
+    chunk = (uint8_t)((command_low >> 32u) & UINT64_C(0xff));
+    if ((command_low & UINT64_C(0x00ffffff)) !=
+            (uint64_t)NPU_CONTEXT_LOOP_MAGIC ||
+        ((command_low >> 24u) & UINT64_C(0xff)) != 0u ||
+        ((command_low >> 40u) & UINT64_C(0xff)) != 0u ||
+        (command_high & UINT64_C(0x0000ffffff00ffff)) != 0u) {
+        return NPU_STATUS_BAD_DESC;
+    }
+    if (marker == 0x03u) {
+        if (body == 0u || chunk == 0u || chunk > 18u)
+            return NPU_STATUS_BAD_DESC;
+        *loop_kind = NPU_CONTEXT_LOOP_BEGIN;
+        *body_commands = body;
+        *chunk_log2 = chunk;
+    } else {
+        if (body != 0u || chunk != 0u) return NPU_STATUS_BAD_DESC;
+        *loop_kind = NPU_CONTEXT_LOOP_END;
+    }
     return NPU_STATUS_SUCCESS;
 }
 
@@ -3631,7 +3676,8 @@ npu_status_t npu_program_context_patch_apply(
 
     if (patched_low == (uint64_t *)0 || patched_high == (uint64_t *)0 ||
         patch_target > NPU_CONTEXT_PATCH_TARGET_DST_AREF ||
-        wrap_log2 > 18u || stride == 0u || position_bias < -(1 << 21) ||
+        (wrap_log2 & UINT8_C(0x7f)) > 18u || stride == 0u ||
+        position_bias < -(1 << 21) ||
         position_bias > (1 << 21) - 1) {
         return NPU_STATUS_BAD_DESC;
     }
@@ -3639,6 +3685,7 @@ npu_status_t npu_program_context_patch_apply(
     *patched_high = command_high;
     effective_position = (int64_t)position + (int64_t)position_bias;
     if (effective_position < 0) return NPU_STATUS_ADDR_FAULT;
+    wrap_log2 &= UINT8_C(0x7f);
     if (wrap_log2 != 0u)
         effective_position &= (INT64_C(1) << wrap_log2) - INT64_C(1);
     delta = (uint64_t)effective_position * (uint64_t)stride;
@@ -3684,10 +3731,9 @@ npu_status_t npu_program_context_patch_apply_valid_length(
         return NPU_STATUS_BAD_DESC;
     }
     /* This patch is intentionally strict: only the compact INT16 online
-     * command carries the [8:1] valid-length field. */
+     * command carries the [6:0] valid_length-1 field. */
     if (((command_high >> 58u) & UINT64_C(0x3f)) != 49u ||
-        ((command_high >> 16u) & UINT64_C(0x3)) != 3u ||
-        (command_low & UINT64_C(1)) == 0u) {
+        ((command_high >> 16u) & UINT64_C(0x3)) != 3u) {
         return NPU_STATUS_BAD_DESC;
     }
     encoded_length = (uint32_t)((command_low >> 19u) & UINT64_C(0xff)) + 1u;
@@ -3695,13 +3741,10 @@ npu_status_t npu_program_context_patch_apply_valid_length(
     if (effective_valid <= 0 || effective_valid > (int64_t)NPU_PROGRAM_CONTEXT_MAX_TOKENS) {
         return NPU_STATUS_ADDR_FAULT;
     }
-    if (effective_valid >= (int64_t)encoded_length) {
-        valid_length = 0u;
-    } else {
-        valid_length = (uint32_t)effective_valid;
-    }
-    *patched_low = command_low & ~UINT64_C(0x1fe);
-    *patched_low |= (uint64_t)valid_length << 1u;
+    valid_length = effective_valid >= (int64_t)encoded_length
+        ? encoded_length : (uint32_t)effective_valid;
+    *patched_low = command_low & ~UINT64_C(0x7f);
+    *patched_low |= (uint64_t)(valid_length - 1u);
     *patched_high = command_high;
     return NPU_STATUS_SUCCESS;
 }

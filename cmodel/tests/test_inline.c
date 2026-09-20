@@ -3123,8 +3123,8 @@ static int inline_test_complex(npu_model_t *model,
         uint32_t score_index;
         uint32_t lane;
         uint32_t meta_bits_int16 =
-            1u | (UINT32_C(3) << 1u) |
-            (UINT32_C(0x0f) << 9u) | (UINT32_C(0x0e) << 13u);
+            UINT32_C(2) |
+            (UINT32_C(0x0f) << 7u) | (UINT32_C(0x3e) << 11u);
         uint8_t int16_payload[10] = {0};
         npu_cmd_t int16_cmd;
         npu_task_request_t int16_request;
@@ -3427,7 +3427,29 @@ static int inline_test_context_patch(void)
     uint8_t target;
     uint8_t wrap_log2;
     uint16_t stride;
+    uint16_t body_commands;
     int32_t position_bias;
+    uint8_t loop_kind;
+    uint8_t chunk_log2;
+
+    /* Loop metadata keeps one physical chunk body independent of the maximum
+     * context.  Marker 3 is BEGIN; marker 4 is END. */
+    patch_low = (uint64_t)NPU_CONTEXT_LOOP_MAGIC |
+                (UINT64_C(7) << 32u) | (UINT64_C(418) << 48u);
+    patch_high = ((uint64_t)NPU_CMD_FIELD_CONTEXT_GUARD << 58u) |
+                 (UINT64_C(0x03) << 16u);
+    TEST_CHECK_STATUS(npu_program_context_loop_decode(
+        patch_low, patch_high, &loop_kind, &body_commands, &chunk_log2),
+        NPU_STATUS_SUCCESS);
+    TEST_CHECK(loop_kind == NPU_CONTEXT_LOOP_BEGIN &&
+               body_commands == 418u && chunk_log2 == 7u);
+    patch_low = (uint64_t)NPU_CONTEXT_LOOP_MAGIC;
+    patch_high = ((uint64_t)NPU_CMD_FIELD_CONTEXT_GUARD << 58u) |
+                 (UINT64_C(0x04) << 16u);
+    TEST_CHECK_STATUS(npu_program_context_loop_decode(
+        patch_low, patch_high, &loop_kind, &body_commands, &chunk_log2),
+        NPU_STATUS_SUCCESS);
+    TEST_CHECK(loop_kind == NPU_CONTEXT_LOOP_END && body_commands == 0u);
 
     patch_low = (uint64_t)NPU_CONTEXT_PATCH_MAGIC | (UINT64_C(15) << 32u) |
                 (UINT64_C(512) << 48u);
@@ -3495,16 +3517,16 @@ static int inline_test_context_patch(void)
     TEST_CHECK(is_patch == 1u && target ==
                NPU_CONTEXT_PATCH_TARGET_ONLINE_VALID_LENGTH && stride == 0u &&
                position_bias == -128);
-    command_low = (UINT64_C(7) << 19u) | UINT64_C(1); /* length = 8, INT16 */
+    command_low = (UINT64_C(7) << 19u) | UINT64_C(7); /* length = 8, INT16 */
     command_high = (UINT64_C(49) << 58u) | (UINT64_C(3) << 16u);
     TEST_CHECK_STATUS(npu_program_context_patch_apply_valid_length(
         command_low, command_high, 130u, position_bias,
         &patched_low, &patched_high), NPU_STATUS_SUCCESS);
-    TEST_CHECK(((patched_low >> 1u) & UINT64_C(0xff)) == 2u);
+    TEST_CHECK((patched_low & UINT64_C(0x7f)) == 1u);
     TEST_CHECK_STATUS(npu_program_context_patch_apply_valid_length(
         command_low, command_high, 256u, position_bias,
         &patched_low, &patched_high), NPU_STATUS_SUCCESS);
-    TEST_CHECK(((patched_low >> 1u) & UINT64_C(0xff)) == 0u);
+    TEST_CHECK((patched_low & UINT64_C(0x7f)) == 7u);
     command_high = (UINT64_C(49) << 58u) | (UINT64_C(1) << 16u);
     TEST_CHECK_STATUS(npu_program_context_patch_apply_valid_length(
         command_low, command_high, 130u, position_bias,

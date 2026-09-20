@@ -43,6 +43,11 @@ OPCODES = {
         # Sequencer-only metadata. It patches the next command's AREF
         # offset with runtime_position * stride_bytes before dispatch.
         "CONTEXT_PATCH": 0x09,
+        # Fixed-program loop metadata. BEGIN precedes one reusable attention
+        # chunk body and END follows it. The sequencer re-fetches that body
+        # for the launch-time number of valid chunks.
+        "CONTEXT_LOOP_BEGIN": 0x09,
+        "CONTEXT_LOOP_END": 0x09,
     },
     "dma": {
         "COPY_1D": 0x20,
@@ -178,6 +183,8 @@ OPCODE_FIELDS = {
 OPCODE_FIELDS[("complex", "F2I")] = OPCODE_FIELDS[("complex", "I2F")]
 OPCODE_FIELDS[("complex", "RMS_A8")] = OPCODE_FIELDS[("complex", "DYNAMIC_A8")]
 OPCODE_FIELDS[("control", "CONTEXT_PATCH")] = OPCODE_FIELDS[("control", "CONTEXT_GUARD")]
+OPCODE_FIELDS[("control", "CONTEXT_LOOP_BEGIN")] = OPCODE_FIELDS[("control", "CONTEXT_GUARD")]
+OPCODE_FIELDS[("control", "CONTEXT_LOOP_END")] = OPCODE_FIELDS[("control", "CONTEXT_GUARD")]
 
 DTYPE_CODES = {"int4": 0, "int8": 1, "int32": 2, "int16": 3}
 DTYPE_BITS = {"int4": 4, "int8": 8, "int32": 32, "int16": 16}
@@ -699,14 +706,24 @@ def positive_product(values: Sequence[Any], location: str) -> int:
     return result
 
 
-def power2_exponent(value: Any, location: str) -> int:
+def power2_exponent(value: Any, location: str, *, bits: int = 4) -> int:
     number = parse_float(value, location)
     if number <= 0.0:
         raise fail(location, "must be a positive power of two")
     exponent = int(round(math.log2(number)))
-    if exponent < -8 or exponent > 7 or number != math.ldexp(1.0, exponent):
-        raise fail(location, "must equal 2^e with e in -8..7")
-    return exponent & 0xF
+    minimum = -(1 << (bits - 1))
+    maximum = (1 << (bits - 1)) - 1
+    if (
+        bits < 2
+        or exponent < minimum
+        or exponent > maximum
+        or number != math.ldexp(1.0, exponent)
+    ):
+        raise fail(
+            location,
+            f"must equal 2^e with e in {minimum}..{maximum}",
+        )
+    return exponent & ((1 << bits) - 1)
 
 
 def epsilon_profile(value: Any, location: str) -> int:
@@ -760,9 +777,8 @@ def encode_control_payload(
         target_names = {
             "src0_aref": 0,
             "dst_aref": 1,
-            # Patch the packed valid-length field of the following INT16
-            # ONLINE_SOFTMAX_PV command.  A zero field means the command's
-            # full static chunk length, so the sequencer can keep one graph
+            # Patch the packed valid_length-1 field of the following INT16
+            # ONLINE_SOFTMAX_PV command, so the sequencer can keep one graph
             # for both full and tail chunks.
             "online_valid_length": 2,
         }
@@ -788,6 +804,11 @@ def encode_control_payload(
         wrap_log2 = parse_int(
             fields.get("wrap_log2", 0), f"{location}.wrap_log2", 0, 18
         )
+        position_source = fields.get("position_source", "runtime")
+        if position_source not in ("runtime", "loop_chunk"):
+            raise fail(
+                f"{location}.position_source", "use runtime or loop_chunk"
+            )
         position_bias = parse_int(
             fields.get("position_bias", 0),
             f"{location}.position_bias",
@@ -795,7 +816,8 @@ def encode_control_payload(
             (1 << 21) - 1,
         )
         unknown = set(fields) - {
-            "target", "stride_bytes", "wrap_log2", "position_bias"
+            "target", "stride_bytes", "wrap_log2", "position_bias",
+            "position_source",
         }
         if unknown:
             field = sorted(unknown)[0]
@@ -808,7 +830,8 @@ def encode_control_payload(
         # position table into the package.
         encoded_bias = position_bias & ((1 << 22) - 1)
         payload = pack_field(payload, 0xC025A7, 0, 24, f"{location}.magic")
-        payload = pack_field(payload, wrap_log2, 32, 8, f"{location}.wrap_log2")
+        encoded_wrap = wrap_log2 | (0x80 if position_source == "loop_chunk" else 0)
+        payload = pack_field(payload, encoded_wrap, 32, 8, f"{location}.wrap_log2")
         payload = pack_field(payload, encoded_bias & 0xFF, 40, 8,
                              f"{location}.position_bias")
         payload = pack_field(payload, stride_bytes, 48, 16, f"{location}.stride_bytes")
@@ -817,6 +840,27 @@ def encode_control_payload(
         payload = pack_field(payload, encoded_bias >> 8, 66, 14,
                              f"{location}.position_bias")
         return payload
+    if opcode_name == "CONTEXT_LOOP_BEGIN":
+        body_commands = parse_int(
+            fields.get("body_commands"), f"{location}.body_commands", 1, 0xFFFF
+        )
+        chunk_log2 = parse_int(
+            fields.get("chunk_log2"), f"{location}.chunk_log2", 1, 18
+        )
+        unknown = set(fields) - {"body_commands", "chunk_log2"}
+        if unknown:
+            field = sorted(unknown)[0]
+            raise fail(f"{location}.{field}", "is not used by CONTEXT_LOOP_BEGIN")
+        payload = pack_field(payload, 0xC025B0, 0, 24, f"{location}.magic")
+        payload = pack_field(payload, chunk_log2, 32, 8, f"{location}.chunk_log2")
+        return pack_field(
+            payload, body_commands, 48, 16, f"{location}.body_commands"
+        )
+    if opcode_name == "CONTEXT_LOOP_END":
+        if fields:
+            field = sorted(fields)[0]
+            raise fail(f"{location}.{field}", "is not used by CONTEXT_LOOP_END")
+        return pack_field(payload, 0xC025B0, 0, 24, f"{location}.magic")
     if opcode_name in ("SET_WEIGHT_WINDOW", "SET_KV_WINDOW"):
         field_name = (
             "weight_window"
@@ -2481,13 +2525,13 @@ def encode_complex_payload(
             fields.get("src0_scale", 1.0), f"{location}.src0_scale"
         ) if int16_mode else 0
         value_exp = power2_exponent(
-            fields.get("src1_scale", 1.0), f"{location}.src1_scale"
+            fields.get("src1_scale", 1.0), f"{location}.src1_scale", bits=6
         ) if int16_mode else 0
         valid_length = parse_int(
             fields.get("valid_length", length),
             f"{location}.valid_length", 1, length,
         )
-        valid_length_code = 0 if valid_length == length else valid_length
+        valid_length_code = valid_length - 1
         if not int16_mode and valid_length != length:
             raise fail(
                 f"{location}.valid_length",
@@ -2495,10 +2539,12 @@ def encode_complex_payload(
             )
         meta = (mode_codes[mode_name] << 17)
         if int16_mode:
-            # bit0 selects fixed-point INT16; bits [8:1] carry a partial
-            # chunk valid length (zero means the full descriptor length), and
-            # bits [12:9] and [16:13] carry signed four-bit powers of two.
-            meta |= 1 | (valid_length_code << 1) | (score_exp << 9) | (value_exp << 13)
+            # INT16 is selected by the command dtype.  Bits [6:0] carry
+            # valid_length-1, [10:7] carry the signed four-bit score
+            # exponent, and [16:11] carry a signed six-bit V exponent.  V
+            # projection scales in real W4A8 models are commonly around
+            # 2^-17, outside the old four-bit exponent range.
+            meta |= valid_length_code | (score_exp << 7) | (value_exp << 11)
         expected_meta = meta
         if "p1_meta" in fields and parse_int(fields["p1_meta"], f"{location}.p1_meta", 0, (1 << 19) - 1) != expected_meta:
             raise fail(f"{location}.p1_meta", "ONLINE_SOFTMAX_PV metadata is derived from online_mode")
@@ -3161,7 +3207,12 @@ def compile_document(
             # CONTEXT_PATCH is sequencer metadata.  Its marker is carried in
             # the command header's dtype/timeout/flags byte (0x02), so keep
             # the normal control dtype for all other control records.
-            dtype = DTYPE_CODES["int32"] if opcode_name == "CONTEXT_PATCH" else DTYPE_CODES["int8"]
+            metadata_markers = {
+                "CONTEXT_PATCH": DTYPE_CODES["int32"],
+                "CONTEXT_LOOP_BEGIN": 3,
+                "CONTEXT_LOOP_END": 0,
+            }
+            dtype = metadata_markers.get(opcode_name, DTYPE_CODES["int8"])
         elif engine == "dma":
             payload, dtype = encode_dma_payload(
                 opcode_name,
@@ -3235,6 +3286,9 @@ def compile_document(
             object_value(operation.get("flags", {}), f"{location}.flags"),
             f"{location}.flags",
         )
+        if opcode_name == "CONTEXT_LOOP_END":
+            # Metadata marker byte 0x04 = dtype 0 + timeout_class 1.
+            timeout = 1
         if opcode_name == "MQR4_INLINE":
             phase_name = engine_fields.get("phase")
             phase_codes = {"accum": 1, "reduce": 2, "final": 3}
@@ -3258,7 +3312,7 @@ def compile_document(
                 raise fail(location, "NOP cannot carry wait or signal events")
             if opcode_name in (
                 "SET_WEIGHT_WINDOW", "SET_KV_WINDOW", "CONTEXT_GUARD",
-                "CONTEXT_PATCH"
+                "CONTEXT_PATCH", "CONTEXT_LOOP_BEGIN", "CONTEXT_LOOP_END"
             ) and (
                 wait0 != EVENT_NONE or wait1 != EVENT_NONE or signal != EVENT_NONE
             ):
@@ -3296,31 +3350,31 @@ def compile_document(
         wire_command_id = (
             0
             if engine == "control"
-            and opcode_name in ("CONTEXT_GUARD", "CONTEXT_PATCH")
+            and opcode_name in ("CONTEXT_GUARD", "CONTEXT_PATCH", "CONTEXT_LOOP_BEGIN", "CONTEXT_LOOP_END")
             else command_id
         )
         wire_flags = (
             0
             if engine == "control"
-            and opcode_name in ("CONTEXT_GUARD", "CONTEXT_PATCH")
+            and opcode_name in ("CONTEXT_GUARD", "CONTEXT_PATCH", "CONTEXT_LOOP_BEGIN", "CONTEXT_LOOP_END")
             else flags
         )
         wire_wait0 = (
             0
             if engine == "control"
-            and opcode_name in ("CONTEXT_GUARD", "CONTEXT_PATCH")
+            and opcode_name in ("CONTEXT_GUARD", "CONTEXT_PATCH", "CONTEXT_LOOP_BEGIN", "CONTEXT_LOOP_END")
             else wait0
         )
         wire_wait1 = (
             0
             if engine == "control"
-            and opcode_name in ("CONTEXT_GUARD", "CONTEXT_PATCH")
+            and opcode_name in ("CONTEXT_GUARD", "CONTEXT_PATCH", "CONTEXT_LOOP_BEGIN", "CONTEXT_LOOP_END")
             else wait1
         )
         wire_signal = (
             0
             if engine == "control"
-            and opcode_name in ("CONTEXT_GUARD", "CONTEXT_PATCH")
+            and opcode_name in ("CONTEXT_GUARD", "CONTEXT_PATCH", "CONTEXT_LOOP_BEGIN", "CONTEXT_LOOP_END")
             else signal
         )
         command = encode_command128(
@@ -3335,7 +3389,7 @@ def compile_document(
             wire_signal,
             metadata_header=(
                 engine == "control"
-                and opcode_name in ("CONTEXT_GUARD", "CONTEXT_PATCH")
+                and opcode_name in ("CONTEXT_GUARD", "CONTEXT_PATCH", "CONTEXT_LOOP_BEGIN", "CONTEXT_LOOP_END")
             ),
         )
         command_image.extend(command)

@@ -5879,3 +5879,23 @@ position 与 Python/AWQ 对齐前，manifest 仍保持 `structural_compile_only=
 `.work/logs/qwen25_q25ful2_32k_export_acceptance_20260920.json`，其中 `ready=true`，包含
 `86064` 个上下文 patch 和 `86352` 个在线 Softmax/PV 标志。后续验收必须使用多 position、KV
 保留和 32K 边界测试。
+
+### 2026-09-20：Q25FUL2 32K 固定循环体跨分片复核
+
+32K 导出允许按容量选择独立的 KV ring、地址窗口和循环参数；它不要求和其它容量的导出使用同一条指令，
+但同一导出包内不能为每个 position 复制完整 decoder 程序。本轮将 Q25FUL2 attention 压缩为每层
+一个 128-token 物理循环体，`CONTEXT_LOOP_BEGIN/END` 在 Sequencer 中按 `ceil(valid_tokens/128)`
+回跳。v31 包的 command image 为 `1,272,560` bytes，相比旧的 32K position 展开 image
+`42,202,736` bytes 缩小约 `33.2` 倍；模型权重没有随上下文扩大，包容量增加来自 32K KV ring。
+
+本机 CModel 用 136-token 完整 ChatML 中文前缀并保留 KV 运行到生成阶段。position 128 后每 token
+物化命令数由 `79,103` 增至 `88,799`，周期由约 `38.36M` 增至 `40.49M`，证明第二个 attention
+chunk 已执行，未发生 KV 清零或 sequencer 中止。静态结构验收
+`python3 soc/tools/qwen25_soc_32k_acceptance.py ... --requested-context-tokens 32768` 与 RTL/CModel
+循环单元测试均通过。
+
+但该长前缀的前八个生成 token 解码为 `"请参考语不等定、`，没有完成“简短确认背景”的请求；同一
+prompt 的 v26 CPU 量化参考已输出“请记住以下设计目标：1. 优化 DDR 带宽、KV 缓…”。因此这次结果
+只确认固定循环、KV 跨分片和 32K ABI 正常，**不确认静态 Q25FUL2 的长上下文数值语义**。v31 继续
+保持 `structural_compile_only=true`，不得启动 SoC Chat；下一步是按 layer 比对 loop attention 的
+K/V 地址、online-softmax state 和 static MQR4 输出，先使 static graph 与 CPU 量化参考一致。

@@ -667,12 +667,16 @@ def _build_static_parameter_image(
                 static_attention["key_post_rope"], k_raw * 1.000001
             )
             score_scale = static_attention["qk_score"]
+            online_score_scale = math.ldexp(
+                1, max(-8, min(7, int(round(math.log2(score_scale)))))
+            )
             probability_scale = static_attention["softmax_probability"]
             context_scale = static_attention["pv_context"]
             attention_records = (
                 integer_requant.prepare_qrequant_parameters(
                     q_scale * k_scale / math.sqrt(vertical.QWEN25_HEAD_DIM),
-                    score_scale, 0, "int16",
+                    online_score_scale if reusable_context else score_scale,
+                    0, "int16",
                 ),
                 integer_requant.prepare_qsoftmax_parameters(
                     score_scale, 0, probability_scale, 0, "int16",
@@ -1453,6 +1457,7 @@ def _layer0_mqr4_static_link(
     embedding_bytes: int,
     layer_count: int = 1,
     mixed_weight_plan: Mapping[str, Any] | None = None,
+    reusable_context: bool = False,
 ) -> dict[str, Any]:
     """Link real decoder AWQ Linears for the main command graph.
 
@@ -1504,6 +1509,16 @@ def _layer0_mqr4_static_link(
         scales, zero_points, max_ratio_error = _decode_composition_mqr3_profile(
             composition, index, linear, parameter_path
         )
+        source_output_scale = float(linear["output_scale"])
+        if reusable_context and index % MQR4_LINEARS_PER_LAYER == 2:
+            # Reusable ONLINE_SOFTMAX_PV carries a signed six-bit power-of-two
+            # V exponent inline.  Make the MQR4 producer emit codes in that
+            # exact scale domain, instead of merely reinterpreting codes that
+            # were produced for an unrelated calibrated FP32 scale.
+            exponent = max(
+                -32, min(31, int(round(math.log2(source_output_scale))))
+            )
+            linear["output_scale"] = math.ldexp(1.0, exponent)
         ranges = linear.get("artifact_ranges")
         if not isinstance(ranges, Mapping) or not isinstance(ranges.get("weights"), Mapping):
             raise Qwen25StaticFullTokenError(f"{name} has no weight artifact range")
@@ -1550,6 +1565,8 @@ def _layer0_mqr4_static_link(
             "weight_scales": scales,
             "weight_zero_points": zero_points,
             "mqr3_ratio_recovery_max_abs_error": max_ratio_error,
+            "source_output_scale": source_output_scale,
+            "runtime_output_scale": float(linear["output_scale"]),
             "weight_offset": candidate,
             "weight_bytes": len(tile_major),
             # The compositor already emits [tile,group] W4A8 panels.  MQR4
@@ -3224,9 +3241,53 @@ def _partition_reusable_event_pools(
         pool_index += 1
 
     for operation in operations:
+        opcode = str(operation.get("opcode", ""))
+        if opcode == "CONTEXT_LOOP_BEGIN":
+            # The loop body owns a fresh event generation.  Keep BEGIN
+            # outside that generation; it is sequencer metadata, not a task.
+            flush()
+            result.append(operation)
+            continue
+        if opcode == "CONTEXT_LOOP_END":
+            # Flush appends EVENT_REARM_RANGE before END.  It therefore runs
+            # on every pass and makes replaying the same command IDs/events
+            # safe.  Rewrite body_commands after this inserted barrier so the
+            # sequencer's physical loop boundary remains exact.
+            begin_index = next(
+                (
+                    index for index in range(len(result) - 1, -1, -1)
+                    if result[index].get("opcode") == "CONTEXT_LOOP_BEGIN"
+                ),
+                None,
+            )
+            if begin_index is None:
+                raise Qwen25StaticFullTokenError(
+                    f"{scope} has CONTEXT_LOOP_END without BEGIN"
+                )
+            flush()
+            body_commands = len(result) - begin_index - 1
+            result[begin_index]["fields"]["control"]["body_commands"] = body_commands
+            result.append(operation)
+            continue
         ordered = bool(operation.get("flags", {}).get("ordered"))
         if ordered:
+            # CONTEXT_PATCH is sequencer metadata for the immediately
+            # following command.  It is not an independently executable
+            # task.  Flushing the current event lifetime after the patch
+            # used to insert EVENT_REARM_RANGE between the two records:
+            #
+            #   CONTEXT_PATCH, EVENT_REARM_RANGE, patched DMA
+            #
+            # The runtime quite correctly applies a patch only to its direct
+            # successor, so the RoPE-table DMA then kept its unpatched source
+            # address.  Move a trailing patch across the generated lifetime
+            # barrier and retain the architectural two-record atom.
+            trailing_patch = None
+            if pending and pending[-1].get("opcode") == "CONTEXT_PATCH":
+                trailing_patch = pending.pop()
             flush()
+            if trailing_patch is not None:
+                result.append(trailing_patch)
             result.append(operation)
             continue
         candidate = [*pending, operation]
@@ -3240,6 +3301,40 @@ def _partition_reusable_event_pools(
         pending.append(operation)
     flush()
     operations[:] = result
+
+
+def _refresh_context_loop_body_counts(
+    operations: list[dict[str, Any]], scope: str
+) -> None:
+    """Bind loop lengths after all event barriers and ordered glue exist."""
+
+    begin_index: int | None = None
+    for index, operation in enumerate(operations):
+        opcode = operation.get("opcode")
+        if opcode == "CONTEXT_LOOP_BEGIN":
+            if begin_index is not None:
+                raise Qwen25StaticFullTokenError(
+                    f"{scope} contains nested context loops"
+                )
+            begin_index = index
+        elif opcode == "CONTEXT_LOOP_END":
+            if begin_index is None:
+                raise Qwen25StaticFullTokenError(
+                    f"{scope} has CONTEXT_LOOP_END without BEGIN"
+                )
+            body_commands = index - begin_index - 1
+            if not 1 <= body_commands <= 0xFFFF:
+                raise Qwen25StaticFullTokenError(
+                    f"{scope} context loop body is outside 1..65535 commands"
+                )
+            operations[begin_index]["fields"]["control"][
+                "body_commands"
+            ] = body_commands
+            begin_index = None
+    if begin_index is not None:
+        raise Qwen25StaticFullTokenError(
+            f"{scope} has unterminated CONTEXT_LOOP_BEGIN"
+        )
 
 
 def _merge_adjacent_parameter_dmas(
@@ -3648,6 +3743,7 @@ def build_structural_document(
     _overlap_cross_layer_q_prefetch(operations)
     _merge_adjacent_parameter_dmas(tensors, operations)
     _partition_reusable_event_pools(operations, "full.decoder")
+    _refresh_context_loop_body_counts(operations, "full.decoder")
 
     tensors.update(
         {
@@ -3895,6 +3991,12 @@ def build_structural_document(
     operations = _insert_address_window_controls(
         operations, weight_windows, kv_windows
     )
+    # Address-window controls are the final structural records inserted into
+    # the graph.  They can land inside a reusable context loop, so bind the
+    # encoded body length only after this pass.  Refreshing it earlier leaves
+    # CONTEXT_LOOP_BEGIN one command short and makes the package validator
+    # reject the otherwise valid compact image.
+    _refresh_context_loop_body_counts(operations, "full.decoder.final")
     _validate_copy_1d_element_spans(tensors, operations)
     for index, operation in enumerate(operations):
         operation["command_id"] = index % (npu_assembler.MAX_COMMAND_ID + 1)
@@ -4209,6 +4311,7 @@ def produce(
         embedding_bytes=embedding_bytes,
         layer_count=vertical.QWEN25_LAYERS,
         mixed_weight_plan=preliminary_repack,
+        reusable_context=reusable_context,
     )
     lm_parameter_base = (int(mqr4_link["final_parameter_bytes"]) + 63) & ~63
     repack_plan, _source_weights, _source_parameters = mixed_image.plan(

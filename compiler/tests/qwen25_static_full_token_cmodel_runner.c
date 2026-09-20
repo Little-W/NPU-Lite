@@ -26,6 +26,8 @@
 #define RTL_TASK_ENTRIES 8u
 #define Q25FUL2_PACKAGE_BASE UINT64_C(0x1000000000)
 #define EXTERNAL_DESCRIPTOR_BYTES 256u
+#define KV_CAPACITY_TOKENS 32768u
+#define KV_RECORD_PAIR_BYTES 512u
 
 typedef struct {
     uint64_t count;
@@ -88,6 +90,30 @@ static void store_u64(uint8_t *destination, uint64_t value)
     }
 }
 
+static void audit_kv_position(const uint8_t *ddr, size_t kv_base,
+                              uint32_t position)
+{
+    uint32_t layer;
+    uint32_t nonzero_layers = 0u;
+    uint64_t hash = UINT64_C(1469598103934665603);
+
+    for (layer = 0u; layer < LAYERS; ++layer) {
+        const uint8_t *record = ddr + kv_base +
+            ((size_t)layer * KV_CAPACITY_TOKENS + position) *
+                KV_RECORD_PAIR_BYTES;
+        uint32_t byte_index;
+        uint8_t nonzero = 0u;
+        for (byte_index = 0u; byte_index < KV_RECORD_PAIR_BYTES; ++byte_index) {
+            nonzero |= record[byte_index];
+            hash ^= record[byte_index];
+            hash *= UINT64_C(1099511628211);
+        }
+        nonzero_layers += nonzero != 0u;
+    }
+    printf("QWEN25_STATIC_FULL_KV_AUDIT position=%u nonzero_layers=%u "
+           "fnv1a=%016" PRIx64 "\n", position, nonzero_layers, hash);
+}
+
 /* Q25FUL2 command images carry MQR4/DYNAMIC_A8 descriptor pointers in the
  * package's 40-bit address space.  The CModel places the same descriptor
  * bytes in the local parameter image, so preserve the descriptor-relative
@@ -143,12 +169,28 @@ static int materialize_context_commands(
     uint32_t input_index = 0u;
     uint32_t output_count = 0u;
     uint32_t checkpoint_index;
+    uint32_t loop_body_start = 0u;
+    uint32_t loop_end_index = 0u;
+    uint32_t loop_iteration = 0u;
+    uint32_t loop_iterations = 0u;
+    uint8_t loop_chunk_log2 = 0u;
+    uint8_t loop_active = 0u;
+    size_t output_capacity;
 
     if (source == NULL || materialized == NULL || materialized_count == NULL ||
         checkpoint_bytes == NULL || source_count == 0u || valid_tokens == 0u) {
         return -1;
     }
-    output = (uint8_t *)malloc((size_t)source_count * CMD_BYTES);
+    /* A compact command image can replay each attention body many times.
+     * Reserve a safe upper bound for this launch; unlike the package itself,
+     * this expanded array exists only in the functional CModel runner. */
+    output_capacity = (size_t)source_count *
+        (((size_t)valid_tokens + 127u) / 128u + 1u);
+    if (output_capacity < source_count ||
+        output_capacity > SIZE_MAX / CMD_BYTES) {
+        return -1;
+    }
+    output = (uint8_t *)malloc(output_capacity * CMD_BYTES);
     old_to_new = (uint32_t *)malloc((size_t)source_count * sizeof(*old_to_new));
     if (output == NULL || old_to_new == NULL) {
         free(output);
@@ -171,6 +213,9 @@ static int materialize_context_commands(
         uint8_t wrap_log2;
         uint16_t stride_bytes;
         int32_t position_bias;
+        uint8_t loop_kind;
+        uint16_t loop_body_commands;
+        uint8_t decoded_chunk_log2;
 
         memcpy(command, source + (size_t)input_index * CMD_BYTES, CMD_BYTES);
         if (relocate_external_descriptor(command, source_base, parameter_base,
@@ -187,6 +232,48 @@ static int materialize_context_commands(
             free(output);
             free(old_to_new);
             return -1;
+        }
+        if (npu_program_context_loop_decode(
+                low, high, &loop_kind, &loop_body_commands,
+                &decoded_chunk_log2) != NPU_STATUS_SUCCESS) {
+            free(output);
+            free(old_to_new);
+            return -1;
+        }
+        if (loop_kind == NPU_CONTEXT_LOOP_BEGIN) {
+            if (loop_active != 0u || input_index + 2u > source_count ||
+                (uint32_t)loop_body_commands >
+                    source_count - input_index - 2u) {
+                free(output);
+                free(old_to_new);
+                return -1;
+            }
+            loop_active = 1u;
+            loop_iteration = 0u;
+            loop_chunk_log2 = decoded_chunk_log2;
+            loop_iterations = (valid_tokens +
+                ((UINT32_C(1) << loop_chunk_log2) - 1u)) >> loop_chunk_log2;
+            loop_body_start = input_index + 1u;
+            loop_end_index = loop_body_start + loop_body_commands;
+            old_to_new[input_index] = output_count;
+            ++input_index;
+            continue;
+        }
+        if (loop_kind == NPU_CONTEXT_LOOP_END) {
+            if (loop_active == 0u || input_index != loop_end_index) {
+                free(output);
+                free(old_to_new);
+                return -1;
+            }
+            old_to_new[input_index] = output_count;
+            if (loop_iteration + 1u < loop_iterations) {
+                ++loop_iteration;
+                input_index = loop_body_start;
+            } else {
+                loop_active = 0u;
+                ++input_index;
+            }
+            continue;
         }
         if (is_patch == 0u && npu_program_context_guard_decode(
                 low, high, position, valid_tokens, &is_guard,
@@ -256,20 +343,50 @@ static int materialize_context_commands(
                 continue;
             }
             if (patch_target == NPU_CONTEXT_PATCH_TARGET_ONLINE_VALID_LENGTH) {
+                uint32_t patch_valid_tokens = valid_tokens;
+                if ((wrap_log2 & NPU_CONTEXT_PATCH_LOOP_RELATIVE) != 0u) {
+                    uint32_t consumed = loop_iteration << loop_chunk_log2;
+                    if (loop_active == 0u || consumed >= valid_tokens) {
+                        free(output);
+                        free(old_to_new);
+                        return -1;
+                    }
+                    patch_valid_tokens -= consumed;
+                }
                 if (npu_program_context_patch_apply_valid_length(
-                        next_low, next_high, valid_tokens, position_bias,
+                        next_low, next_high, patch_valid_tokens, position_bias,
                         &patched_low, &patched_high) != NPU_STATUS_SUCCESS) {
                     free(output);
                     free(old_to_new);
                     return -1;
                 }
-            } else if (npu_program_context_patch_apply(
-                           next_low, next_high, position, patch_target,
-                           wrap_log2, stride_bytes, position_bias,
+                if ((wrap_log2 & NPU_CONTEXT_PATCH_LOOP_RELATIVE) != 0u &&
+                    loop_iteration != 0u) {
+                    /* Compact ONLINE_SOFTMAX_PV metadata [18:17]: UPDATE. */
+                    patched_low &= ~UINT64_C(0x0000000000060000);
+                    patched_low |= UINT64_C(0x0000000000020000);
+                }
+            } else {
+                uint32_t patch_position = position;
+                if ((wrap_log2 & NPU_CONTEXT_PATCH_LOOP_RELATIVE) != 0u) {
+                    uint32_t oldest;
+                    if (loop_active == 0u || valid_tokens > position + 1u) {
+                        free(output);
+                        free(old_to_new);
+                        return -1;
+                    }
+                    oldest = position + 1u - valid_tokens;
+                    patch_position = oldest +
+                        (loop_iteration << loop_chunk_log2);
+                }
+                if (npu_program_context_patch_apply(
+                           next_low, next_high, patch_position, patch_target,
+                           wrap_log2 & UINT8_C(0x7f), stride_bytes, position_bias,
                            &patched_low, &patched_high) != NPU_STATUS_SUCCESS) {
-                free(output);
-                free(old_to_new);
-                return -1;
+                    free(output);
+                    free(old_to_new);
+                    return -1;
+                }
             }
             store_u64(output + (size_t)output_count * CMD_BYTES, patched_low);
             store_u64(output + (size_t)output_count * CMD_BYTES + 8u,
@@ -284,6 +401,11 @@ static int materialize_context_commands(
         old_to_new[input_index] = output_count;
         ++output_count;
         ++input_index;
+    }
+    if (loop_active != 0u) {
+        free(output);
+        free(old_to_new);
+        return -1;
     }
     for (checkpoint_index = 0u; checkpoint_index < LAYERS;
          ++checkpoint_index) {
@@ -316,6 +438,36 @@ static uint16_t command_id_field(const uint8_t *command)
 }
 
 static size_t align64(size_t value) { return (value + 63u) & ~(size_t)63u; }
+
+static size_t align_window(size_t value)
+{
+    return (value + (size_t)WINDOW_BYTES - 1u) &
+           ~((size_t)WINDOW_BYTES - 1u);
+}
+
+/* The loose compiler artifact stores constants and the zero-initialized KV
+ * payload contiguously.  Q25FUL2 inserts tokenizer data between them and
+ * aligns the KV section to a 16 MiB global-address window.  Recreate that
+ * physical layout in CModel so selector 4 writes and windowed selector 5
+ * reads refer to the same bytes, exactly as they do in the final SoC image. */
+static int place_parameter_and_kv_image(
+    uint8_t *ddr, size_t parameter_base,
+    const uint8_t *parameters, size_t parameter_bytes,
+    size_t kv_file_offset, size_t kv_runtime_offset)
+{
+    size_t kv_bytes;
+
+    if (ddr == NULL || parameters == NULL ||
+        kv_file_offset > parameter_bytes ||
+        kv_runtime_offset < kv_file_offset) {
+        return -1;
+    }
+    kv_bytes = parameter_bytes - kv_file_offset;
+    memcpy(ddr + parameter_base, parameters, kv_file_offset);
+    memcpy(ddr + parameter_base + kv_runtime_offset,
+           parameters + kv_file_offset, kv_bytes);
+    return 0;
+}
 
 static const char *engine_name(uint32_t engine)
 {
@@ -517,7 +669,8 @@ static int run_token_sequence(
     const uint8_t *parameters, size_t parameter_bytes,
     const uint8_t *checkpoint_template, uint64_t source_base,
     size_t weight_base, size_t parameter_base, uint64_t kv_offset,
-    const uint32_t *tokens, uint32_t token_count, const char *output_path,
+    const uint32_t *tokens, uint32_t prompt_token_count,
+    uint32_t generated_token_count, const char *output_path,
     int stream_submit, int emit_task_timeline)
 {
     uint8_t *ddr = NULL;
@@ -525,14 +678,35 @@ static int run_token_sequence(
     uint8_t *commands = NULL;
     uint32_t *outputs = NULL;
     uint8_t *checkpoint = NULL;
-    size_t ddr_bytes = align64(parameter_base + parameter_bytes + 8u);
+    size_t kv_file_offset = (size_t)kv_offset;
+    size_t kv_runtime_offset;
+    size_t runtime_parameter_bytes;
+    size_t ddr_bytes;
     uint64_t bases[6] = {0u};
     npu_config_t config;
     npu_model_t model;
     opcode_profile_entry_t profile[NPU_ENGINE_COUNT][256] = {{{0u}}};
     uint32_t position;
+    uint32_t token_count;
     int result = -1;
 
+    if (prompt_token_count == 0u || generated_token_count == 0u ||
+        prompt_token_count > UINT32_MAX - generated_token_count + 1u ||
+        prompt_token_count + generated_token_count - 1u > 32768u) {
+        goto done;
+    }
+    /* The last prompt position already produces generated token zero.  Each
+     * further generated token feeds the previous argmax back as the next
+     * model input while retaining the same DDR-backed KV ring. */
+    token_count = prompt_token_count + generated_token_count - 1u;
+    if ((uint64_t)kv_file_offset != kv_offset ||
+        kv_file_offset > parameter_bytes) {
+        goto done;
+    }
+    kv_runtime_offset = align_window(kv_file_offset);
+    runtime_parameter_bytes = kv_runtime_offset +
+        (parameter_bytes - kv_file_offset);
+    ddr_bytes = align64(parameter_base + runtime_parameter_bytes + 8u);
     ddr = (uint8_t *)calloc(1u, ddr_bytes);
     l1 = (uint8_t *)calloc(1u, L1_BYTES);
     outputs = (uint32_t *)calloc(token_count, sizeof(*outputs));
@@ -541,11 +715,15 @@ static int run_token_sequence(
         goto done;
     memcpy(ddr, embedding, embedding_bytes);
     memcpy(ddr + weight_base, weights, weight_bytes);
-    memcpy(ddr + parameter_base, parameters, parameter_bytes);
+    if (place_parameter_and_kv_image(
+            ddr, parameter_base, parameters, parameter_bytes,
+            kv_file_offset, kv_runtime_offset) != 0) {
+        goto done;
+    }
     bases[1] = 0u;
     bases[2] = (uint64_t)weight_base;
     bases[3] = (uint64_t)parameter_base;
-    bases[4] = (uint64_t)(parameter_base + kv_offset);
+    bases[4] = (uint64_t)(parameter_base + kv_runtime_offset);
     bases[5] = (uint64_t)parameter_base;
     npu_config_reference(&config);
     config.l1_bytes = L1_BYTES;
@@ -561,6 +739,7 @@ static int run_token_sequence(
         uint32_t command_start;
         uint32_t next_checkpoint = 0u;
         uint32_t index;
+        uint32_t input_token;
         uint64_t previous_layer_cycle = model.cycle;
         uint64_t previous_layer_dma = model.perf.dma_active_cycles;
         uint64_t previous_layer_matrix = model.perf.matrix_mac_active_cycles;
@@ -581,7 +760,9 @@ static int run_token_sequence(
         previous_layer_matrix = model.perf.matrix_mac_active_cycles;
 
         memcpy(checkpoint, checkpoint_template, LAYERS * 4u);
-        memcpy(l1 + TOKEN_INDEX_L1, &tokens[position], sizeof(uint32_t));
+        input_token = position < prompt_token_count
+            ? tokens[position] : outputs[position - 1u];
+        memcpy(l1 + TOKEN_INDEX_L1, &input_token, sizeof(input_token));
         if (materialize_context_commands(
                 source_commands, source_count, position, position + 1u,
                 source_base, parameter_base, parameter_bytes, &commands,
@@ -624,11 +805,19 @@ static int run_token_sequence(
         printf("QWEN25_STATIC_FULL_CMODEL_SEQUENCE position=%u input=%u "
                "output=%u commands=%u cycles=%" PRIu64
                " delta_cycles=%" PRIu64 " delta_dma=%" PRIu64
-               " delta_matrix_mac=%" PRIu64 "\n", position, tokens[position],
+               " delta_matrix_mac=%" PRIu64 "\n", position, input_token,
                outputs[position], command_count, model.cycle,
                model.cycle - previous_layer_cycle,
                model.perf.dma_active_cycles - previous_layer_dma,
                model.perf.matrix_mac_active_cycles - previous_layer_matrix);
+        if (position + 1u >= prompt_token_count) {
+            printf("QWEN25_STATIC_FULL_CMODEL_GENERATED index=%u token=%u\n",
+                   position + 1u - prompt_token_count, outputs[position]);
+        }
+        if (getenv("QWEN25_CMODEL_KV_AUDIT") != NULL) {
+            audit_kv_position(ddr, parameter_base + kv_runtime_offset,
+                              position);
+        }
         fflush(stdout);
         free(commands);
         commands = NULL;
@@ -655,6 +844,7 @@ int main(int argc, char **argv)
     size_t command_bytes = 0u, embedding_bytes = 0u, weight_bytes = 0u;
     size_t parameter_bytes = 0u, checkpoint_bytes = 0u;
     size_t weight_base, parameter_base, ddr_bytes;
+    size_t kv_file_offset, kv_runtime_offset, runtime_parameter_bytes;
     uint64_t source_base;
     uint64_t bases[6] = {0u};
     npu_config_t config;
@@ -681,6 +871,7 @@ int main(int argc, char **argv)
     parameters = read_file(argv[4], &parameter_bytes);
     checkpoint_raw = read_file(argv[5], &checkpoint_bytes);
     token_id = (uint32_t)strtoul(argv[7], NULL, 0);
+    kv_file_offset = (size_t)strtoull(argv[6], NULL, 0);
     if (argc == 11) debug_stop = (uint32_t)strtoul(argv[9], NULL, 0);
     if (source_commands == NULL || embedding == NULL || weights == NULL ||
         parameters == NULL || checkpoint_raw == NULL ||
@@ -690,6 +881,13 @@ int main(int argc, char **argv)
         fprintf(stderr, "cannot load full-token images\n");
         goto cleanup;
     }
+    if (kv_file_offset > parameter_bytes) {
+        fprintf(stderr, "invalid KV file offset\n");
+        goto cleanup;
+    }
+    kv_runtime_offset = align_window(kv_file_offset);
+    runtime_parameter_bytes = kv_runtime_offset +
+        (parameter_bytes - kv_file_offset);
     command_count = (uint32_t)(command_bytes / CMD_BYTES);
     /* The reusable package places the command image before the shared
      * embedding/weight/constants sections.  Do not freeze the constants
@@ -718,18 +916,33 @@ int main(int argc, char **argv)
         if (sequence_path != NULL) {
             uint32_t *sequence = NULL;
             uint32_t sequence_count = 0u;
+            uint32_t generated_count = 1u;
             int sequence_status;
+            const char *generated_text =
+                getenv("QWEN25_CMODEL_GENERATE_TOKENS");
             if (read_token_sequence(sequence_path, &sequence,
                                     &sequence_count) != 0) {
                 fprintf(stderr, "cannot read CModel token sequence: %s\n",
                         sequence_path);
                 goto cleanup;
             }
+            if (generated_text != NULL) {
+                char *end = NULL;
+                unsigned long parsed = strtoul(generated_text, &end, 0);
+                if (end == generated_text || *end != '\0' || parsed == 0ul ||
+                    parsed > 32768ul) {
+                    fprintf(stderr, "invalid QWEN25_CMODEL_GENERATE_TOKENS\n");
+                    free(sequence);
+                    goto cleanup;
+                }
+                generated_count = (uint32_t)parsed;
+            }
             sequence_status = run_token_sequence(
                 source_commands, command_count, embedding, embedding_bytes,
                 weights, weight_bytes, parameters, parameter_bytes,
                 checkpoint_raw, source_base, weight_base, parameter_base,
                 strtoull(argv[6], NULL, 0), sequence, sequence_count,
+                generated_count,
                 argv[8], stream_submit, emit_task_timeline);
             free(sequence);
             exit_code = sequence_status == 0 ? 0 : 1;
@@ -746,7 +959,7 @@ int main(int argc, char **argv)
     free(source_commands);
     source_commands = NULL;
     command_bytes = (size_t)command_count * CMD_BYTES;
-    ddr_bytes = align64(parameter_base + parameter_bytes + 8u);
+    ddr_bytes = align64(parameter_base + runtime_parameter_bytes + 8u);
     ddr = (uint8_t *)calloc(1u, ddr_bytes);
     l1 = (uint8_t *)calloc(1u, L1_BYTES);
     output = (uint8_t *)calloc(1u, 4u + LAYERS * HIDDEN * 2u);
@@ -756,7 +969,12 @@ int main(int argc, char **argv)
     }
     memcpy(ddr, embedding, embedding_bytes);
     memcpy(ddr + weight_base, weights, weight_bytes);
-    memcpy(ddr + parameter_base, parameters, parameter_bytes);
+    if (place_parameter_and_kv_image(
+            ddr, parameter_base, parameters, parameter_bytes,
+            kv_file_offset, kv_runtime_offset) != 0) {
+        fprintf(stderr, "cannot place Q25FUL2 constants/KV image\n");
+        goto cleanup;
+    }
     memcpy(l1 + TOKEN_INDEX_L1, &token_id, sizeof(token_id));
     bases[1] = 0u;
     bases[2] = (uint64_t)weight_base;
@@ -766,7 +984,7 @@ int main(int argc, char **argv)
      * the following Complex command fails with BAD_DESC. */
     bases[3] = (uint64_t)parameter_base;
     bases[5] = (uint64_t)parameter_base;
-    bases[4] = (uint64_t)(parameter_base + strtoull(argv[6], NULL, 0));
+    bases[4] = (uint64_t)(parameter_base + kv_runtime_offset);
 
     npu_config_reference(&config);
     config.l1_bytes = L1_BYTES;

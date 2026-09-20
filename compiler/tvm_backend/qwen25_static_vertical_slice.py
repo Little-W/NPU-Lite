@@ -454,72 +454,69 @@ def reusable_tiled_attention_schedule(
             "reusable attention chunk_tokens cannot split a compiler KV chunk"
         )
 
-    schedule: list[dict[str, Any]] = []
-    for index, chunk in enumerate(plan.chunks):
-        prefix = f"reusable_attention.chunk{index}"
-        # The guard skips the complete chunk body.  The source AREF is
-        # intentionally static; history slots are monotonic until the first
-        # wrap at ``capacity``.  Keeping the copy at a stable address also
-        # permits the DMA engine to issue a full 64-KiB burst for every 128
-        # token chunk.
-        schedule.extend(
-            (
-                {
-                    "name": f"{prefix}.guard",
-                    "opcode": "CONTEXT_GUARD",
-                    "predicate": "valid_tokens_le",
-                    "compare_value": chunk.first_token,
-                    # copy/qk/length-patch/online = four records
-                    "skip_commands": 4,
-                    "chunk_first": chunk.first_token,
-                    "chunk_tokens": chunk.token_count,
-                },
-                {
-                    "name": f"{prefix}.kv_copy",
-                    "opcode": "COPY_1D",
-                    "byte_count": chunk.byte_count,
-                    "chunk_first": chunk.first_token,
-                    "chunk_tokens": chunk.token_count,
-                    "source_aref_relocated": False,
-                    "source_ddr_offset": chunk.ddr_offset,
-                },
-                {
-                    "name": f"{prefix}.qk",
-                    "opcode": "MATRIX_QK",
-                    "chunk_tokens": chunk.token_count,
-                    "depends_on": [f"{prefix}.kv_copy"],
-                },
-                {
-                    "name": f"{prefix}.patch_valid_length",
-                    "opcode": "CONTEXT_PATCH",
-                    "target": "online_valid_length",
-                    "stride_bytes": 0,
-                    "wrap_log2": 0,
-                    # Runtime position minus the first token in this chunk.
-                    # A zero metadata length means the full 128-token chunk;
-                    # a positive value is the tail length.  A guard removes
-                    # chunks with ``valid_tokens <= chunk_first`` before this
-                    # patch is interpreted.
-                    "position_bias": -chunk.first_token,
-                    "depends_on": [f"{prefix}.qk"],
-                },
-                {
-                    "name": f"{prefix}.online_softmax_pv",
-                    "opcode": "ONLINE_SOFTMAX_PV",
-                    "online_mode": "init" if index == 0 else "update",
-                    "length": chunk.token_count,
-                    "valid_length_runtime": True,
-                    "depends_on": [f"{prefix}.patch_valid_length"],
-                },
-            )
-        )
+    chunk = plan.chunks[0]
+    prefix = "reusable_attention.chunk_loop"
+    body = [
+        {
+            "name": f"{prefix}.patch_source",
+            "opcode": "CONTEXT_PATCH",
+            "target": "src0_aref",
+            "stride_bytes": 2 * KV_RECORD_BYTES,
+            "wrap_log2": capacity.bit_length() - 1,
+            "position_bias": 0,
+            "position_source": "loop_chunk",
+        },
+        {
+            "name": f"{prefix}.kv_copy",
+            "opcode": "COPY_1D",
+            "byte_count": chunk.byte_count,
+            "chunk_first": 0,
+            "chunk_tokens": chunk.token_count,
+            "source_aref_relocated": True,
+            "source_ddr_offset": chunk.ddr_offset,
+        },
+        {
+            "name": f"{prefix}.qk",
+            "opcode": "MATRIX_QK",
+            "chunk_tokens": chunk.token_count,
+            "depends_on": [f"{prefix}.kv_copy"],
+        },
+        {
+            "name": f"{prefix}.patch_valid_length",
+            "opcode": "CONTEXT_PATCH",
+            "target": "online_valid_length",
+            "stride_bytes": 0,
+            "wrap_log2": 0,
+            "position_bias": 0,
+            "position_source": "loop_chunk",
+            "depends_on": [f"{prefix}.qk"],
+        },
+        {
+            "name": f"{prefix}.online_softmax_pv",
+            "opcode": "ONLINE_SOFTMAX_PV",
+            "online_mode": "init",
+            "length": chunk.token_count,
+            "valid_length_runtime": True,
+            "depends_on": [f"{prefix}.patch_valid_length"],
+        },
+    ]
+    schedule: list[dict[str, Any]] = [
+        {
+            "name": f"{prefix}.begin",
+            "opcode": "CONTEXT_LOOP_BEGIN",
+            "body_commands": len(body),
+            "chunk_log2": int(math.log2(chunk_tokens)),
+        },
+        *body,
+        {"name": f"{prefix}.end", "opcode": "CONTEXT_LOOP_END"},
+    ]
     schedule.append(
         {
             "name": "reusable_attention.final",
             "opcode": "ONLINE_SOFTMAX_PV",
             "online_mode": "final",
             "depends_on": [
-                f"reusable_attention.chunk{len(plan.chunks) - 1}.online_softmax_pv"
+                f"{prefix}.online_softmax_pv"
             ],
         }
     )
@@ -718,12 +715,12 @@ def _append_reusable_attention(
     if not math.isfinite(value_scale) or value_scale <= 0.0:
         raise Qwen25VerticalSliceError("reusable value scale is invalid")
 
-    def power2(value: float) -> float:
-        exponent = max(-8, min(7, int(round(math.log2(value)))))
+    def power2(value: float, minimum: int, maximum: int) -> float:
+        exponent = max(minimum, min(maximum, int(round(math.log2(value)))))
         return math.ldexp(1.0, exponent)
 
-    online_score_scale = power2(score_scale)
-    online_value_scale = power2(value_scale)
+    online_score_scale = power2(score_scale, -8, 7)
+    online_value_scale = power2(value_scale, -32, 31)
     tensors.update(
         {
             "full_rope_table_ddr": {
@@ -780,11 +777,20 @@ def _append_reusable_attention(
         # 0x01/0x02 into 0x11/0x12 and make RTL reject an otherwise valid
         # reusable image.  Metadata is already serialized in the command
         # stream; ordering remains enabled for ordinary engine operations.
-        if not (engine == "control" and opcode in ("CONTEXT_GUARD", "CONTEXT_PATCH")):
+        if not (engine == "control" and opcode in (
+            "CONTEXT_GUARD", "CONTEXT_PATCH",
+            "CONTEXT_LOOP_BEGIN", "CONTEXT_LOOP_END",
+        )):
             operation["flags"] = {"ordered": True}
         return operation
 
-    def patch(target: str, stride: int, bias: int = 0) -> dict[str, Any]:
+    def patch(
+        target: str,
+        stride: int,
+        bias: int = 0,
+        *,
+        position_source: str = "runtime",
+    ) -> dict[str, Any]:
         return command(
             "unused", "control", "CONTEXT_PATCH",
             {"control": {
@@ -792,6 +798,7 @@ def _append_reusable_attention(
                 "stride_bytes": stride,
                 "wrap_log2": wrap_log2 if target != "online_valid_length" else 0,
                 "position_bias": bias,
+                "position_source": position_source,
             }},
         )
 
@@ -814,7 +821,15 @@ def _append_reusable_attention(
         rope_operation = operations[rope_index]
         rope_operation["name"] = "full.layer0.reusable_rope_coefficients"
         rope_operation["fields"]["common"]["src0"] = "full_rope_table_ddr"
-        rope_operation["fields"]["dma"] = {"shape": [128], "count": 128}
+        # COPY_1D counts elements, not bytes.  The former destination kept
+        # the combined fixed-position record's INT8 alias and used count=128;
+        # this converted each Q15 coefficient to INT8 (32767 -> 127) and the
+        # ROPE engine later read pairs of those bytes as 0x7f7f.  Bind the
+        # coefficient-only INT16 view and copy 64 Q15 elements.
+        rope_operation["fields"]["common"]["dst"] = "full_rope_coeff_l1"
+        rope_operation["fields"]["dma"] = {
+            "shape": [QWEN25_HEAD_DIM], "count": QWEN25_HEAD_DIM,
+        }
         operations.insert(rope_index, patch("src0_aref", QWEN25_HEAD_DIM * 2))
         operations.insert(
             rope_index + 2,
@@ -842,7 +857,13 @@ def _append_reusable_attention(
     if scatter_index is not None:
         operations.insert(
             scatter_index,
-            patch("dst_aref", 2 * KV_RECORD_BYTES),
+            # SCATTER_ND reuses the GATHER global-AREF wire slot at cmd128
+            # bits [79:52].  The frontend interprets that slot as a
+            # destination for scatter, but CONTEXT_PATCH names it src0_aref
+            # because target 0 patches the physical [79:52] field.  Using
+            # dst_aref patched the unrelated [47:24] local/index payload and
+            # every position overwrote KV slot zero.
+            patch("src0_aref", 2 * KV_RECORD_BYTES),
         )
         operations[scatter_index]["name"] = "full.layer0.kv_ring_slot_patch"
 
@@ -885,7 +906,12 @@ def _append_reusable_attention(
             }},
         )
     ]
-    for chunk in range(chunk_count):
+    # A layer contains one physical 128-token attention body.  The program
+    # sequencer repeats this body ceil(valid_tokens/128) times and exposes the
+    # current loop chunk to CONTEXT_PATCH.  The maximum context therefore
+    # changes only the ring mask/KV allocation, never the number of emitted
+    # Matrix/Complex commands.
+    for chunk in range(1):
         first = chunk * chunk_tokens
         prefix = f"full.layer0.reusable_attention.chunk{chunk}"
         body: list[dict[str, Any]] = []
@@ -896,7 +922,7 @@ def _append_reusable_attention(
         # the wrong slot after the first token.  Each chunk gets its own
         # windowed tensor below because one 16 MiB KV layer spans the whole
         # 32K ring but a command AREF may address only one window.
-        ring_name = f"full_kv_ring_ddr_chunk{chunk}"
+        ring_name = "full_kv_ring_ddr_loop_chunk"
         tensors[ring_name] = {
             "addr": (layer * capacity * 2 * KV_RECORD_BYTES
                      + first * 2 * KV_RECORD_BYTES) % GADDR_WINDOW_BYTES,
@@ -911,6 +937,12 @@ def _append_reusable_attention(
             "kv_layer_offset": layer * capacity * 2 * KV_RECORD_BYTES
             + first * 2 * KV_RECORD_BYTES,
         }
+        body.append(
+            patch(
+                "src0_aref", 2 * KV_RECORD_BYTES,
+                position_source="loop_chunk",
+            )
+        )
         body.append(
             command(
                 f"{prefix}.kv_history.copy", "dma", "COPY_1D",
@@ -1038,7 +1070,10 @@ def _append_reusable_attention(
         for qhead in range(QWEN25_QUERY_HEADS):
             kv_head = qhead // (QWEN25_QUERY_HEADS // QWEN25_KV_HEADS)
             state = ONLINE_STATE_L1 + qhead * ONLINE_STATE_BYTES
-            valid_patch = patch("online_valid_length", 0, -first)
+            valid_patch = patch(
+                "online_valid_length", 0,
+                position_source="loop_chunk",
+            )
             valid_patch["name"] = f"{prefix}.q{qhead}.valid_length_patch"
             body.append(valid_patch)
             body.append(
@@ -1056,7 +1091,9 @@ def _append_reusable_attention(
                         "dst": {"addr": state, "space": "l1", "dtype": "int32"},
                     }, "complex": {
                         "rows": 1, "length": chunk_tokens,
-                        "online_mode": "init" if chunk == 0 else "update",
+                        # Iteration zero keeps INIT; the loop-relative valid
+                        # patch changes this field to UPDATE on later passes.
+                        "online_mode": "init",
                         "src0_scale": online_score_scale,
                         "src1_scale": online_value_scale,
                     }},
@@ -1065,14 +1102,17 @@ def _append_reusable_attention(
         dynamic.extend(
             [
                 command(
-                    f"{prefix}.guard", "control", "CONTEXT_GUARD",
+                    f"{prefix}.loop_begin", "control", "CONTEXT_LOOP_BEGIN",
                     {"control": {
-                        "predicate": "valid_tokens_le",
-                        "compare_value": first,
-                        "skip_commands": len(body),
+                        "body_commands": len(body),
+                        "chunk_log2": int(math.log2(chunk_tokens)),
                     }},
                 ),
                 *body,
+                command(
+                    f"{prefix}.loop_end", "control", "CONTEXT_LOOP_END",
+                    {"control": {}},
+                ),
             ]
         )
     for qhead in range(QWEN25_QUERY_HEADS):

@@ -208,6 +208,37 @@ class ConversationStateTest(unittest.TestCase):
             self.assertEqual(details["online_softmax_pv_count"], 1)
             validate_requested_context(details, 32768)
 
+    def test_package_preflight_accepts_loop_relative_q25ful2_graph(self):
+        with tempfile.TemporaryDirectory() as directory:
+            package = Path(directory) / "chat-loop.bin"
+            header = bytearray(256)
+            struct.pack_into("<8s4I", header, 0, b"Q25FUL2\0", 2, 256, 256, 1)
+            struct.pack_into("<I", header, 28, 32768)
+            struct.pack_into("<I", header, 64, 1 << 1 | 1 << 2 | 1 << 3)
+            descriptor = bytearray(256)
+            struct.pack_into("<8s3I", descriptor, 0, b"Q25CTX2\0", 2, 256, 7)
+            struct.pack_into("<I", descriptor, 52, 4)
+            struct.pack_into("<Q", descriptor, 64, 512)
+            struct.pack_into("<Q", descriptor, 72, 64)
+            begin_low = 0x00C025B0 | (7 << 32) | (2 << 48)
+            begin_high = (53 << 58) | (0x03 << 16)
+            patch_low = 0x00C025A7 | ((0x80 | 15) << 32) | (512 << 48)
+            patch_high = (53 << 58) | (0x02 << 16)
+            online_high = 49 << 58
+            end_low = 0x00C025B0
+            end_high = (53 << 58) | (0x04 << 16)
+            commands = struct.pack(
+                "<QQQQQQQQ", begin_low, begin_high, patch_low, patch_high,
+                1, online_high, end_low, end_high,
+            )
+            struct.pack_into("<Q", header, 72, 512 + len(commands))
+            struct.pack_into("<Q", header, 80, 256)
+            struct.pack_into("<Q", header, 88, 512)
+            package.write_bytes(header + descriptor + commands)
+            details = inspect_q25ful1_details(package)
+            self.assertEqual(details["reusable_command_graph"], 1)
+            self.assertEqual(details["context_patch_count"], 1)
+
     def test_reusable_capacity_ignores_single_ready_program_marker(self):
         details = {
             "position_count": 1,

@@ -34,9 +34,14 @@ extern "C" {
 #define NPU_CMD_FIELD_CONTEXT_GUARD 53u
 #define NPU_CMD_FIELD_DYNAMIC_A8_INLINE 56u
 #define NPU_CONTEXT_PATCH_MAGIC UINT32_C(0x00c025a7)
+#define NPU_CONTEXT_LOOP_MAGIC UINT32_C(0x00c025b0)
 #define NPU_CONTEXT_PATCH_TARGET_SRC0_AREF 0u
 #define NPU_CONTEXT_PATCH_TARGET_DST_AREF 1u
 #define NPU_CONTEXT_PATCH_TARGET_ONLINE_VALID_LENGTH 2u
+#define NPU_CONTEXT_PATCH_LOOP_RELATIVE 0x80u
+#define NPU_CONTEXT_LOOP_NONE 0u
+#define NPU_CONTEXT_LOOP_BEGIN 1u
+#define NPU_CONTEXT_LOOP_END 2u
 
 #define NPU_MAX_TASKS 32u
 #define NPU_EVENT_NUM 255u
@@ -1056,6 +1061,15 @@ npu_status_t npu_program_context_patch_decode(
     uint8_t *wrap_log2,
     uint16_t *stride_bytes,
     int32_t *position_bias);
+/* Decode fixed-program attention-loop metadata.  BEGIN precedes exactly
+ * body_commands records; END immediately follows that body.  Hardware
+ * repeats the same physical body ceil(valid_tokens / 2^chunk_log2) times. */
+npu_status_t npu_program_context_loop_decode(
+    uint64_t command_low,
+    uint64_t command_high,
+    uint8_t *loop_kind,
+    uint16_t *body_commands,
+    uint8_t *chunk_log2);
 /* Apply decoded patch metadata to the following command.  The patch adds
  * (position + position_bias) * stride_bytes to either the source-0 or
  * destination AREF's low 24-bit byte offset.  A negative effective position
@@ -1072,8 +1086,8 @@ npu_status_t npu_program_context_patch_apply(
     uint64_t *patched_low,
     uint64_t *patched_high);
 /* Apply the target-2 patch to an INT16 ONLINE_SOFTMAX_PV command.  The
- * command's encoded length is retained; a zero valid-length field means a
- * full chunk and a non-zero field carries the runtime tail count. */
+ * command's encoded length is retained and metadata [6:0] carries the
+ * runtime valid length minus one. */
 npu_status_t npu_program_context_patch_apply_valid_length(
     uint64_t command_low,
     uint64_t command_high,

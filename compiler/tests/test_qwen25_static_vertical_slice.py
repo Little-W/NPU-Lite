@@ -170,9 +170,10 @@ class Qwen25StaticVerticalSliceTests(unittest.TestCase):
         self.assertEqual(updates[-1]["depends_on"], ["online_softmax_pv_7"])
         self.assertEqual(tiled_attention_dma_lower_bound_cycles(1023, 1129, layer=23), 65536)
 
-    def test_reusable_32k_attention_template_has_guards_and_tail_patches(self) -> None:
+    def test_reusable_32k_attention_uses_one_fixed_loop_body(self) -> None:
         schedule = reusable_tiled_attention_schedule(32768, layer=23)
-        guards = [item for item in schedule if item["opcode"] == "CONTEXT_GUARD"]
+        begins = [item for item in schedule if item["opcode"] == "CONTEXT_LOOP_BEGIN"]
+        ends = [item for item in schedule if item["opcode"] == "CONTEXT_LOOP_END"]
         length_patches = [
             item for item in schedule
             if item["opcode"] == "CONTEXT_PATCH"
@@ -183,17 +184,16 @@ class Qwen25StaticVerticalSliceTests(unittest.TestCase):
             if item["opcode"] == "ONLINE_SOFTMAX_PV"
             and item.get("online_mode") != "final"
         ]
-        self.assertEqual(len(guards), 256)
+        self.assertEqual(len(begins), 1)
+        self.assertEqual(len(ends), 1)
+        self.assertEqual(begins[0]["chunk_log2"], 7)
         self.assertEqual(
-            sum(1 for item in schedule if item.get("source_aref_relocated")), 0
+            sum(1 for item in schedule if item.get("source_aref_relocated")), 1
         )
-        self.assertEqual(len(length_patches), 256)
-        self.assertEqual(len(online), 256)
-        self.assertEqual(guards[0]["compare_value"], 0)
-        self.assertEqual(guards[-1]["compare_value"], 255 * 128)
+        self.assertEqual(len(length_patches), 1)
+        self.assertEqual(len(online), 1)
         self.assertEqual(length_patches[0]["position_bias"], 0)
-        self.assertEqual(length_patches[-1]["position_bias"], -255 * 128)
-        self.assertEqual(guards[0]["skip_commands"], 4)
+        self.assertEqual(length_patches[0]["position_source"], "loop_chunk")
         with self.assertRaises(Qwen25VerticalSliceError):
             reusable_tiled_attention_schedule(1129, layer=0)
 
@@ -324,14 +324,17 @@ class Qwen25StaticVerticalSliceTests(unittest.TestCase):
         )
         ring = [
             (name, tensor) for name, tensor in document["tensors"].items()
-            if "full_kv_ring_ddr_chunk" in name
+            if name == "full_kv_ring_ddr_loop_chunk"
         ]
         self.assertEqual(len(ring), 1)
         self.assertEqual(ring[0][1]["addr"], 0)
-        self.assertNotIn(
-            ".kv_history.source_patch",
-            [operation["name"] for operation in document["operations"]],
+        source_patch = next(
+            operation for operation in document["operations"]
+            if operation["opcode"] == "CONTEXT_PATCH"
+            and operation["fields"]["control"].get("position_source") == "loop_chunk"
+            and operation["fields"]["control"]["target"] == "src0_aref"
         )
+        self.assertEqual(source_patch["fields"]["control"]["stride_bytes"], 512)
         operations = document["operations"]
         scatter_index = next(
             index for index, operation in enumerate(operations)
@@ -343,7 +346,20 @@ class Qwen25StaticVerticalSliceTests(unittest.TestCase):
         )
         self.assertEqual(
             operations[scatter_index - 1]["fields"]["control"]["target"],
-            "dst_aref",
+            "src0_aref",
+        )
+        rope_copy = next(
+            operation for operation in operations
+            if operation["name"] == "full.layer0.reusable_rope_coefficients"
+        )
+        self.assertEqual(
+            rope_copy["fields"]["common"]["src0"], "full_rope_table_ddr"
+        )
+        self.assertEqual(
+            rope_copy["fields"]["common"]["dst"], "full_rope_coeff_l1"
+        )
+        self.assertEqual(
+            rope_copy["fields"]["dma"], {"shape": [64], "count": 64}
         )
         self.assertTrue(any(
             operation["opcode"] == "CONTEXT_PATCH"

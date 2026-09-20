@@ -49,6 +49,7 @@ Q25FUL2_CONTEXT_META_FIELD = 53
 Q25FUL2_ONLINE_SOFTMAX_PV_FIELD = 49
 Q25FUL2_INT16_DTYPE_CODE = 3
 Q25FUL2_CONTEXT_PATCH_MAGIC = 0x00C025A7
+Q25FUL2_CONTEXT_LOOP_MAGIC = 0x00C025B0
 HARDWARE_CONTEXT_MAX_TOKENS = 262_144
 DEFAULT_CONTEXT_TOKENS = 32_768
 
@@ -225,6 +226,7 @@ def inspect_q25ful1_details(path: Path) -> dict[str, int]:
         raise SocChatError("Q25FUL2 descriptor does not describe a reusable command graph")
     patch_count = 0
     online_count = 0
+    loop_end_index: int | None = None
     command_count_int = int(descriptor_command_bytes // 16)
     for command_index in range(command_count_int):
         offset = int(descriptor_command_offset) + command_index * 16
@@ -243,12 +245,14 @@ def inspect_q25ful1_details(path: Path) -> dict[str, int]:
                 ):
                     raise SocChatError("Q25FUL2 command graph has malformed CONTEXT_GUARD")
             elif marker == 0x02:
+                encoded_wrap_log2 = (low >> 32) & 0xFF
                 if (
                     low & 0xFFFFFF != Q25FUL2_CONTEXT_PATCH_MAGIC
                     or (low >> 24) & 0xFF
                     or (high >> 24) & 0xFFFFFF
                     or (high & 0x3) > 2
-                    or ((low >> 32) & 0xFF) > 18
+                    or (encoded_wrap_log2 & 0x7F) > 18
+                    or (encoded_wrap_log2 & 0x80 and loop_end_index is None)
                     or ((low >> 48) == 0 and (high & 0x3) != 2)
                 ):
                     raise SocChatError("Q25FUL2 command graph has malformed CONTEXT_PATCH")
@@ -267,8 +271,35 @@ def inspect_q25ful1_details(path: Path) -> dict[str, int]:
                             "Q25FUL2 online length patch must precede INT16 ONLINE_SOFTMAX_PV"
                         )
                 patch_count += 1
+            elif marker == 0x03:
+                body_commands = (low >> 48) & 0xFFFF
+                chunk_log2 = (low >> 32) & 0xFF
+                if (
+                    loop_end_index is not None
+                    or low & 0xFFFFFF != Q25FUL2_CONTEXT_LOOP_MAGIC
+                    or body_commands == 0
+                    or not 1 <= chunk_log2 <= 18
+                    or (low >> 24) & 0xFF
+                    or high & 0xFFFF
+                    or (high >> 24) & 0xFFFFFF
+                    or command_index + body_commands + 1 >= command_count_int
+                ):
+                    raise SocChatError("Q25FUL2 command graph has malformed CONTEXT_LOOP_BEGIN")
+                loop_end_index = command_index + body_commands + 1
+            elif marker == 0x04:
+                if (
+                    loop_end_index != command_index
+                    or low & 0xFFFFFF != Q25FUL2_CONTEXT_LOOP_MAGIC
+                    or low >> 24
+                    or high & 0xFFFF
+                    or (high >> 24) & 0xFFFFFF
+                ):
+                    raise SocChatError("Q25FUL2 command graph has malformed CONTEXT_LOOP_END")
+                loop_end_index = None
             else:
                 raise SocChatError("Q25FUL2 command graph has unknown context metadata")
+    if loop_end_index is not None:
+        raise SocChatError("Q25FUL2 command graph has unterminated CONTEXT_LOOP_BEGIN")
     if patch_count == 0 or online_count == 0:
         raise SocChatError(
             "Q25FUL2 command graph must contain CONTEXT_PATCH and ONLINE_SOFTMAX_PV"

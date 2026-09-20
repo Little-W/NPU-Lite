@@ -1482,6 +1482,40 @@ class AssemblerTests(unittest.TestCase):
         operations, _commands = npu_assembler.compile_document(document)
         self.assertEqual((operations[0].payload >> 17) & 0x3, 2)
 
+    def test_online_softmax_pv_int16_encodes_six_bit_value_exponent(self) -> None:
+        document = {
+            "schema_version": 1,
+            "target": {"command_format": npu_assembler.COMMAND_FORMAT},
+            "tensors": {
+                "scores": {"addr": 0x2000, "space": "l1", "dtype": "int16",
+                           "row_stride_bytes": 16},
+                "values": {"addr": 0x2400, "space": "l1", "dtype": "int16",
+                           "row_stride_bytes": 128},
+                "state": {"addr": 0x2800, "space": "l1", "dtype": "int32"},
+            },
+            "operations": [{
+                "name": "attention_online_small_v_scale",
+                "engine": "complex",
+                "opcode": "ONLINE_SOFTMAX_PV",
+                "fields": {
+                    "common": {"src0": "scores", "src1": "values", "dst": "state"},
+                    "complex": {
+                        "rows": 1,
+                        "length": 1,
+                        "valid_length": 1,
+                        "online_mode": "init",
+                        "src0_scale": 2.0 ** -4,
+                        "src1_scale": 2.0 ** -17,
+                    },
+                },
+            }],
+        }
+        operations, _commands = npu_assembler.compile_document(document)
+        meta = operations[0].payload & 0x7FFFF
+        self.assertEqual((meta & 0x7F) + 1, 1)
+        self.assertEqual((meta >> 7) & 0xF, 0xC)
+        self.assertEqual((meta >> 11) & 0x3F, 0x2F)
+
     def test_fp32_reduce_mac_encodes_native_q4_block_reduction(self) -> None:
         document = {
             "schema_version": 1,

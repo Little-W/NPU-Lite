@@ -184,6 +184,45 @@ def _synthetic_layer0_mqr4_link(composition: dict) -> dict:
 
 
 class Qwen25StaticFullTokenTests(unittest.TestCase):
+    def test_event_pool_keeps_context_patch_adjacent_to_ordered_target(self) -> None:
+        operations = [
+            {
+                "name": "producer",
+                "engine": "dma",
+                "opcode": "COPY_1D",
+                "fields": {},
+            },
+            {
+                "name": "consumer",
+                "engine": "matrix",
+                "opcode": "DIRECT_GEMM",
+                "depends_on": ["producer"],
+                "fields": {},
+            },
+            {
+                "name": "rope.patch",
+                "engine": "control",
+                "opcode": "CONTEXT_PATCH",
+                "fields": {"control": {}},
+            },
+            {
+                "name": "rope.dma",
+                "engine": "dma",
+                "opcode": "COPY_1D",
+                "fields": {},
+                "flags": {"ordered": True},
+            },
+        ]
+
+        full_token._partition_reusable_event_pools(operations, "test")
+
+        names = [str(item["name"]) for item in operations]
+        patch_index = names.index("rope.patch")
+        self.assertEqual(names[patch_index + 1], "rope.dma")
+        self.assertEqual(
+            names[patch_index - 1], "test.event_pool0.event_rearm_range"
+        )
+
     def test_shared_relocation_tracks_weight_and_kv_windows(self) -> None:
         tensors = {
             "weight": {

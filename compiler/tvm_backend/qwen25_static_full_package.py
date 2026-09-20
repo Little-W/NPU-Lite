@@ -59,7 +59,10 @@ CONTEXT_META_FIELD = 53
 ONLINE_SOFTMAX_PV_FIELD = 49
 INT16_DTYPE_CODE = 3
 CONTEXT_PATCH_MAGIC = 0x00C025A7
+CONTEXT_LOOP_MAGIC = 0x00C025B0
 CONTEXT_PATCH_MARKER = 0x02
+CONTEXT_LOOP_BEGIN_MARKER = 0x03
+CONTEXT_LOOP_END_MARKER = 0x04
 
 REQUIRED_NPU_OPERATORS = frozenset(
     {
@@ -130,6 +133,8 @@ def validate_reusable_command_image(command_image: bytes) -> dict[str, int]:
         )
     patch_count = 0
     online_count = 0
+    loop_count = 0
+    loop_end_index: int | None = None
     command_count = len(command_image) // 16
     for command_index in range(command_count):
         offset = command_index * 16
@@ -148,12 +153,45 @@ def validate_reusable_command_image(command_image: bytes) -> dict[str, int]:
                         f"reusable command {offset // 16} has malformed CONTEXT_GUARD fields"
                     )
                 continue
+            if marker == CONTEXT_LOOP_BEGIN_MARKER:
+                body_commands = (low >> 48) & 0xFFFF
+                chunk_log2 = (low >> 32) & 0xFF
+                if (
+                    loop_end_index is not None
+                    or low & 0xFFFFFF != CONTEXT_LOOP_MAGIC
+                    or (low >> 24) & 0xFF
+                    or (low >> 40) & 0xFF
+                    or high & 0x0000FFFFFF00FFFF
+                    or body_commands == 0
+                    or not 1 <= chunk_log2 <= 18
+                    or command_index + body_commands + 1 >= command_count
+                ):
+                    raise Qwen25StaticFullPackageError(
+                        f"reusable command {command_index} has malformed CONTEXT_LOOP_BEGIN"
+                    )
+                loop_end_index = command_index + body_commands + 1
+                loop_count += 1
+                continue
+            if marker == CONTEXT_LOOP_END_MARKER:
+                if (
+                    loop_end_index != command_index
+                    or low & 0xFFFFFF != CONTEXT_LOOP_MAGIC
+                    or (low >> 24) & 0xFFFFFFFFFF
+                    or high & 0x0000FFFFFF00FFFF
+                ):
+                    raise Qwen25StaticFullPackageError(
+                        f"reusable command {command_index} has malformed CONTEXT_LOOP_END"
+                    )
+                loop_end_index = None
+                continue
             if marker != CONTEXT_PATCH_MARKER:
                 raise Qwen25StaticFullPackageError(
                     f"reusable command {offset // 16} has an unknown context metadata marker"
                 )
             target = high & 0x3
-            wrap_log2 = (low >> 32) & 0xFF
+            encoded_wrap_log2 = (low >> 32) & 0xFF
+            wrap_log2 = encoded_wrap_log2 & 0x7F
+            loop_relative = bool(encoded_wrap_log2 & 0x80)
             stride_bytes = (low >> 48) & 0xFFFF
             # [47:40] and command-high [79:66] carry a signed 22-bit
             # position bias.  It is intentionally not range-checked here;
@@ -165,6 +203,7 @@ def validate_reusable_command_image(command_image: bytes) -> dict[str, int]:
                 or target > 2
                 or wrap_log2 > 18
                 or (stride_bytes == 0 and target != 2)
+                or (loop_relative and loop_end_index is None)
             ):
                 raise Qwen25StaticFullPackageError(
                     f"reusable command {offset // 16} has malformed CONTEXT_PATCH fields"
@@ -185,10 +224,27 @@ def validate_reusable_command_image(command_image: bytes) -> dict[str, int]:
                 if (
                     ((next_high >> 58) & 0x3F) != ONLINE_SOFTMAX_PV_FIELD
                     or ((next_high >> 16) & 0x3) != INT16_DTYPE_CODE
-                    or (next_low & 0x1) == 0
                 ):
                     raise Qwen25StaticFullPackageError(
                         f"reusable command {offset // 16} online length patch must precede INT16 ONLINE_SOFTMAX_PV"
+                    )
+            else:
+                # AREF patches also apply only to their direct successor.
+                # Reject event-lifetime barriers and other context metadata
+                # here; accepting them silently drops the address update and
+                # makes every later position read position zero (or an
+                # unrelated constants record).
+                if command_index + 1 >= command_count:
+                    raise Qwen25StaticFullPackageError(
+                        f"reusable command {offset // 16} AREF patch has no successor"
+                    )
+                _next_low, next_high = struct.unpack_from(
+                    "<QQ", command_image, offset + 16
+                )
+                next_field = (next_high >> 58) & 0x3F
+                if next_field in (CONTEXT_META_FIELD, 52):
+                    raise Qwen25StaticFullPackageError(
+                        f"reusable command {offset // 16} AREF patch must directly precede an address-bearing command"
                     )
             patch_count += 1
         elif field == ONLINE_SOFTMAX_PV_FIELD:
@@ -201,7 +257,15 @@ def validate_reusable_command_image(command_image: bytes) -> dict[str, int]:
         raise Qwen25StaticFullPackageError(
             "reusable command image has no ONLINE_SOFTMAX_PV operation"
         )
-    return {"context_patch_count": patch_count, "online_softmax_pv_count": online_count}
+    if loop_end_index is not None:
+        raise Qwen25StaticFullPackageError(
+            "reusable command image has unterminated CONTEXT_LOOP_BEGIN"
+        )
+    return {
+        "context_patch_count": patch_count,
+        "context_loop_count": loop_count,
+        "online_softmax_pv_count": online_count,
+    }
 
 
 def _mapping(value: Any, location: str) -> Mapping[str, Any]:

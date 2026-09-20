@@ -130,6 +130,7 @@ static int validate_reusable_command_image(
     uint64_t command_index;
     uint32_t patch_count = 0u;
     uint32_t online_count = 0u;
+    uint64_t loop_end_index = UINT64_MAX;
     for (command_index = 0u;
          command_index < (uint64_t)descriptor->command_count;
          ++command_index) {
@@ -151,13 +152,47 @@ static int validate_reusable_command_image(
                 }
                 continue;
             }
+            if (marker == QWEN25_FULL_CONTEXT_META_LOOP_BEGIN_MARKER) {
+                uint64_t body_commands = (low >> 48u) & UINT64_C(0xffff);
+                uint64_t chunk_log2 = (low >> 32u) & UINT64_C(0xff);
+                if (loop_end_index != UINT64_MAX ||
+                    (low & UINT64_C(0xffffff)) !=
+                        QWEN25_FULL_CONTEXT_LOOP_MAGIC ||
+                    body_commands == 0u || chunk_log2 == 0u ||
+                    chunk_log2 > 18u ||
+                    ((low >> 24u) & UINT64_C(0xff)) != 0u ||
+                    (high & UINT64_C(0xffff)) != 0u ||
+                    ((high >> 24u) & UINT64_C(0xffffff)) != 0u ||
+                    command_index + 2u >=
+                        (uint64_t)descriptor->command_count ||
+                    body_commands > (uint64_t)descriptor->command_count -
+                        command_index - 2u) {
+                    return 0;
+                }
+                loop_end_index = command_index + body_commands + 1u;
+                continue;
+            }
+            if (marker == QWEN25_FULL_CONTEXT_META_LOOP_END_MARKER) {
+                if (loop_end_index != command_index ||
+                    (low & UINT64_C(0xffffff)) !=
+                        QWEN25_FULL_CONTEXT_LOOP_MAGIC ||
+                    (low >> 24u) != 0u ||
+                    (high & UINT64_C(0xffff)) != 0u ||
+                    ((high >> 24u) & UINT64_C(0xffffff)) != 0u) {
+                    return 0;
+                }
+                loop_end_index = UINT64_MAX;
+                continue;
+            }
             if (marker != QWEN25_FULL_CONTEXT_META_PATCH_MARKER ||
                 (low & UINT64_C(0xffffff)) !=
                     QWEN25_FULL_CONTEXT_PATCH_MAGIC ||
                 ((low >> 24u) & UINT64_C(0xff)) != 0u ||
                 ((high >> 24u) & UINT64_C(0xffffff)) != 0u ||
                 (high & UINT64_C(0x3)) > 2u ||
-                ((low >> 32u) & UINT64_C(0xff)) > 18u ||
+                (((low >> 32u) & UINT64_C(0x7f)) > 18u) ||
+                ((((low >> 32u) & UINT64_C(0x80)) != 0u) &&
+                 loop_end_index == UINT64_MAX) ||
                 (((low >> 48u) == 0u) &&
                  ((high & UINT64_C(0x3)) != 2u))) {
                 return 0;
@@ -183,7 +218,8 @@ static int validate_reusable_command_image(
             ++patch_count;
         }
     }
-    return patch_count != 0u && online_count != 0u;
+    return loop_end_index == UINT64_MAX && patch_count != 0u &&
+        online_count != 0u;
 }
 
 static uint32_t add_pe(qwen25_full_pe_counters_t *total,

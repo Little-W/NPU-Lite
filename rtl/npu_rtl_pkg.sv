@@ -107,8 +107,11 @@ package npu_rtl_pkg;
    * the command frontend/task scheduler. */
   localparam logic [5:0] NPU_CMD_FIELD_CONTEXT_GUARD = 6'd53;
   localparam logic [23:0] NPU_CONTEXT_PATCH_MAGIC = 24'hc0_25a7;
+  localparam logic [23:0] NPU_CONTEXT_LOOP_MAGIC = 24'hc0_25b0;
   localparam logic [7:0] NPU_CONTEXT_META_GUARD_MARKER = 8'h01;
   localparam logic [7:0] NPU_CONTEXT_META_PATCH_MARKER = 8'h02;
+  localparam logic [7:0] NPU_CONTEXT_META_LOOP_BEGIN_MARKER = 8'h03;
+  localparam logic [7:0] NPU_CONTEXT_META_LOOP_END_MARKER = 8'h04;
   /* A continuation command reuses the most recently materialized tiled
    * MQR4 descriptor and replaces only the four tile-local L1 addresses.
    * It remains a Matrix MQR4 operation after frontend expansion. */

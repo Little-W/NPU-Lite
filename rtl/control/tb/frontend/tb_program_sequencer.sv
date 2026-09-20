@@ -172,6 +172,33 @@ module tb_program_sequencer;
     end
   endfunction
 
+  function automatic logic [127:0] make_context_loop_begin(
+    input logic [15:0] body_commands,
+    input logic [7:0] chunk_log2
+  );
+    logic [127:0] value;
+    begin
+      value = 128'd0;
+      value[127:122] = NPU_CMD_FIELD_CONTEXT_GUARD;
+      value[87:80] = NPU_CONTEXT_META_LOOP_BEGIN_MARKER;
+      value[63:48] = body_commands;
+      value[39:32] = chunk_log2;
+      value[23:0] = NPU_CONTEXT_LOOP_MAGIC;
+      return value;
+    end
+  endfunction
+
+  function automatic logic [127:0] make_context_loop_end();
+    logic [127:0] value;
+    begin
+      value = 128'd0;
+      value[127:122] = NPU_CMD_FIELD_CONTEXT_GUARD;
+      value[87:80] = NPU_CONTEXT_META_LOOP_END_MARKER;
+      value[23:0] = NPU_CONTEXT_LOOP_MAGIC;
+      return value;
+    end
+  endfunction
+
   npu_program_sequencer #(
     .MAX_OUTSTANDING(WINDOW),
     .CMD_FIFO_DEPTH(8)
@@ -646,7 +673,8 @@ module tb_program_sequencer;
 
     /* A valid-length patch uses the launch token count rather than an AREF
      * address.  Position 129 is the second token in a static eight-token
-     * online chunk when the patch bias is -128, so metadata [8:1] becomes 2.
+     * online chunk when the patch bias is -128, so metadata [6:0] becomes 1
+     * (valid_length-1).
      */
     pulse_reset();
     release_completions = 1'b1;
@@ -659,11 +687,10 @@ module tb_program_sequencer;
     command_memory[1][127:122] = 6'd49;
     command_memory[1][26:19] = 8'd7;
     command_memory[1][81:80] = NPU_DTYPE_INT16;
-    command_memory[1][0] = 1'b1;
-    command_memory[1][1] = 1'b1;
+    command_memory[1][6:0] = 7'd7;
     patch_expected_low = command_memory[1][63:0];
     patch_expected_high = command_memory[1][127:64];
-    patch_expected_low[8:1] = 8'd2;
+    patch_expected_low[6:0] = 7'd1;
     launch(PROGRAM_BASE, 2);
     wait (done);
     if (error || submitted_count != 1 || completed_count != 1 ||
@@ -696,6 +723,30 @@ module tb_program_sequencer;
         "large context guard did not jump cursor submitted=%0d completed=%0d accepted=%0d id=%0d processed=%0d requests=%0d cursor=%h",
         submitted_count, completed_count, accepted_count_q, accepted_ids[0],
         dut.processed_count_q, memory_request_count_q, dut.cursor_q);
+    end
+
+    /* One physical two-command body serves all runtime chunks.  A 257-token
+     * launch requires three passes, then execution continues after END. */
+    pulse_reset();
+    release_completions = 1'b1;
+    runtime_position = 32'd256;
+    runtime_valid_tokens = 32'd257;
+    command_memory[0] = make_context_loop_begin(16'd2, 8'd7);
+    command_memory[1] = make_nop(10'd2);
+    command_memory[2] = make_nop(10'd3);
+    command_memory[3] = make_context_loop_end();
+    command_memory[4] = make_nop(10'd5);
+    launch(PROGRAM_BASE, 5);
+    wait (done);
+    if (error || submitted_count != 7 || completed_count != 7 ||
+        accepted_count_q != 7 || accepted_ids[0] != 12'd2 ||
+        accepted_ids[1] != 12'd3 || accepted_ids[2] != 12'd2 ||
+        accepted_ids[5] != 12'd3 || accepted_ids[6] != 12'd5 ||
+        dut.loop_active_q || dut.processed_count_q != 5) begin
+      $fatal(1,
+        "fixed context loop failed error=%0d submitted=%0d completed=%0d accepted=%0d processed=%0d iteration=%0d",
+        error, submitted_count, completed_count, accepted_count_q,
+        dut.processed_count_q, dut.loop_iteration_q);
     end
 
     $display(

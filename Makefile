@@ -31,6 +31,7 @@ export TEMP := $(TEMP_ROOT)
 	qwen25-quant-cpu-first-token \
 	qwen25-cmodel-full-token qwen25-cmodel-full-prompt-token \
 	qwen25-static-reusable-package qwen25-static-32k-package \
+	qwen25-cmodel-32k-dialogue qwen25-promote-32k-package \
 	qwen25-soc-staged-package qwen25-soc-first-token qwen25-soc-numeric-package \
 	qwen25-soc-numeric-performance-package qwen25-soc-chat-build qwen25-soc-chat \
 	qwen25-soc-chat-q25ful2 \
@@ -130,6 +131,11 @@ QWEN25_STATIC_REUSABLE_DIR ?= $(QWEN25_CHAT_DIR)/qwen25_static_full_q25ful2_32k
 QWEN25_STATIC_REUSABLE_PACKAGE ?= $(QWEN25_STATIC_REUSABLE_DIR)/qwen25_static_full_q25ful2.bin
 QWEN25_STATIC_FULL_RUNNER ?= $(QWEN25_CHAT_DIR)/qwen25_static_full_token_cmodel_runner
 QWEN25_STATIC_FULL_INPUT_TOKEN ?= 151644
+QWEN25_32K_PROMPT_TOKENS ?= $(PROJECT_ROOT)/compiler/tests/data/qwen25_nihao_chatml.tokens
+QWEN25_32K_GENERATE_TOKENS ?= 8
+QWEN25_32K_SEQUENCE_OUTPUT ?= $(QWEN25_STATIC_REUSABLE_DIR)/dialogue-token-outputs.u32.bin
+QWEN25_32K_VALIDATION_LOG ?= $(QWEN25_STATIC_REUSABLE_DIR)/dialogue-validation.log
+QWEN25_32K_EXPECTED_TOKENS ?= 108386 0 104139 26232 99663 26939 87026 11319
 QWEN25_STATIC_PROMPT_DIR ?= $(QWEN25_CHAT_DIR)/qwen25_static_full_prompt_decode
 QWEN25_STATIC_PROMPT_RUNNER ?= $(QWEN25_CHAT_DIR)/qwen25_static_prompt_cmodel_runner
 # Size the shared DDR KV ring for the normal 32K session target.  The number
@@ -612,6 +618,33 @@ qwen25-static-reusable-package: $(QWEN25_STATIC_REUSABLE_PACKAGE)
 # ring graph rather than materializing one command image per position.
 qwen25-static-32k-package: QWEN25_STATIC_KV_CAPACITY := 32768
 qwen25-static-32k-package: qwen25-static-reusable-package
+
+# Execute a real multi-position prompt followed by autoregressive decode in a
+# single CModel process.  DDR/L1 backing memories remain live across every
+# position, so this exercises the 32K KV ring rather than repeating a
+# position-zero smoke test.
+qwen25-cmodel-32k-dialogue: qwen25-static-32k-package $(QWEN25_STATIC_FULL_RUNNER)
+	@kv_offset=$$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["kv_ring_file_offset"])' \
+		"$(QWEN25_STATIC_REUSABLE_DIR)/manifest.json"); \
+	weight_file=$$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["artifacts"]["weights"]["file"])' \
+		"$(QWEN25_STATIC_REUSABLE_DIR)/manifest.json"); \
+	QWEN25_CMODEL_SEQUENCE_FILE="$(QWEN25_32K_PROMPT_TOKENS)" \
+	QWEN25_CMODEL_GENERATE_TOKENS="$(QWEN25_32K_GENERATE_TOKENS)" \
+	"$(QWEN25_STATIC_FULL_RUNNER)" \
+		"$(QWEN25_STATIC_REUSABLE_DIR)/full-token.structure.q25ful2.cmd128.bin" \
+		"$(QWEN25_STATIC_REUSABLE_DIR)/full-token.embedding.i8.bin" \
+		"$(QWEN25_STATIC_REUSABLE_DIR)/$$weight_file" \
+		"$(QWEN25_STATIC_REUSABLE_DIR)/full-token.parameters-kv.bin" \
+		"$(QWEN25_STATIC_REUSABLE_DIR)/full-token.layer-checkpoints.u32.bin" \
+		"$$kv_offset" 151644 "$(QWEN25_32K_SEQUENCE_OUTPUT)" \
+		2>&1 | tee "$(QWEN25_32K_VALIDATION_LOG)"
+
+qwen25-promote-32k-package: qwen25-cmodel-32k-dialogue
+	PYTHONPATH="$(PROJECT_ROOT)" python3 \
+		compiler/tvm_backend/qwen25_promote_reusable_package.py \
+		--artifact "$(QWEN25_STATIC_REUSABLE_DIR)" \
+		--validation-log "$(QWEN25_32K_VALIDATION_LOG)" \
+		--expected-generated-tokens $(QWEN25_32K_EXPECTED_TOKENS)
 
 $(QWEN25_STATIC_REUSABLE_PACKAGE): Makefile \
 		compiler/tvm_backend/qwen25_static_full_token.py \
