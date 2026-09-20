@@ -167,12 +167,19 @@ module npu_axi_mif_master #(
     req_addr_i[2:0] == 3'd0;
   wire request_burst_valid = {1'b0, req_addr_i[11:0]} +
     ({5'd0, req_burst_len_i} << 3) + 13'd7 <= 13'd4095;
+  /* Keep the read ring open while the independent AXI write context is
+   * active.  The old expression gated *all* requests on write_active_q,
+   * which serialized a one-beat writeback response in front of the next
+   * read burst even though the AXI channels and the ordered read ring are
+   * independent.  Only a second write must be rejected; reads can continue
+   * filling the ring until READ_OUTSTANDING is reached. */
   assign req_ready_o = state_q == MIF_IDLE ||
-    (mif_read_state && !write_active_q && !write_response_pending_q &&
+    (mif_read_state &&
      read_count_q < READ_COUNT_W'(READ_OUTSTANDING) &&
      request_common_valid &&
-     ((req_write_i && req_burst_len_i == 8'd0) ||
-      (!req_write_i && request_burst_valid)));
+     ((!req_write_i && request_burst_valid) ||
+      (req_write_i && !write_active_q && !write_response_pending_q &&
+       req_burst_len_i == 8'd0)));
 
   /*
    * AXI R-channel fields first enter this two-entry register queue.  The

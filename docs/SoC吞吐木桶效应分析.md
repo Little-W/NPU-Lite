@@ -1034,3 +1034,27 @@ CModel 多位置序列。候选在第 2 个位置即输出 `18493`，而已验�
 AXI 读 beat `31,558,422`，`mif_ar_stall=29`。读流量约 252.5 MB/0.9 s，MIF 有效比例仍
 只有 37.2%；这是运行中的带宽利用率诊断，不是 token/s 验收值。只有出现 token/turn marker
 后，才能用完整输出时间计算首 token及三轮平均吞吐。
+
+### 2026-09-21：MIF 读写全双工仲裁修复
+
+继续检查 RTL 后确认，`npu_axi_mif_master` 已经有一个独立的 AXI 写上下文，但
+`req_ready_o` 仍使用 `!write_active_q && !write_response_pending_q` 作为整个读环的门控。
+因此只要 DMA 写回的 AW/W 尚未收到 B 响应，下一条 DDR 读 burst 就会被阻塞；这与设计中
+“写回同时预取下一组权重/KV”的目标不一致，也会把 MIF 的请求间空闲放大。
+
+本轮将门控拆开：读请求只受 `READ_OUTSTANDING` 和地址/页边界约束，允许在一个写上下文
+有效或等待 B 响应时继续填充有序读环；第二个写请求仍被拒绝，保证写上下文和响应端口的
+所有权不变。修改文件为 `rtl/memory/npu_axi_mif_master.sv`，未改变 AXI R 响应顺序、写响应
+优先级或 L1 接口时序。
+
+本机 `make -C rtl mif-read-lookahead-test` 已通过：
+
+```text
+TB_MIF_READ_LOOKAHEAD_PASS ar=9 ordered_r=16 write=1
+```
+
+该回归覆盖 8-entry 有序读环、写回重叠和响应顺序；完整 SoC 长跑仍需在远端重编译后
+取得新的 token/轮次标记，不能仅凭 RTL 单测宣称吞吐提升。当前后台 v31 任务的最新状态
+为 `sim_cycles=96,000,000`、`program_completed=79,103`，仍无
+`SOC_QWEN25_CHAT_TOKEN`/`TURN_END`；它已完成一份 command graph 后停在 CPU 程序状态读取
+路径，说明交互前端/中断等待链路还需要单独修复，语言验收暂不通过。
