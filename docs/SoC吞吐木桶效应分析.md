@@ -807,3 +807,27 @@ fail_closed_at=full_24_layer_cmodel_numeric_validation
 重点不是消除已不存在的大块重复权重读取，而是让 DMA burst、MIF 请求和 Matrix/Complex 运算
 重叠；若实测 `mif_inter_request_idle` 仍高，优先合并相邻 tile 的可连续搬运并前移下一窗口
 预取，不能仅继续增加 PE 数量。
+
+### 2026-09-21：Q25FUL2 远端三轮 SoC 长对话运行状态与带宽结论
+
+完成当前 RTL/编译器同步后，使用远端 `/usr/bin/riscv64-unknown-elf-gcc`、Verilator
+`-O3 -j32 --threads 32` 构建交互仿真器，并在 DDR timing model 开启的条件下后台启动三轮中文
+对话。运行日志为：
+
+```text
+/media/proj_tmp/Transformer_NPU/.work/logs/qwen25_soc_q25ful2_v31_three_turn_remote_20260921.log
+/media/proj_tmp/Transformer_NPU/.work/logs/qwen25_soc_q25ful2_v31_three_turn_remote_20260921.stdout
+```
+
+启动输入包含 46 个首轮 ChatML token，程序会逐 token 完成 24 层计算后才开始生成文本；因此
+首个可见 token 前的仿真时间明显长于单 position 回归。当前日志已经通过 `Q25FUL2` 的
+32K graph、DDR model 和输入协议门禁，但在出现 `SOC_QWEN25_CHAT_TURN_END` 之前不计为语言
+正确性或性能通过。重复的 `READY`/`TURN_BEGIN` 行是 SoC UART 镜像的控制行，前端按行号去重，
+不会重复提交 token。
+
+本机 CModel 的完整 30-token 前缀加 8-token 生成序列已通过，连续运行基线为
+`38,350,738 cycles/token`（100 MHz 等效 `2.6075 token/s`）。但 Q25FUL2 当前仍使用
+INT16 KV：在 32K 上下文和 64-bit/100 MHz DDR 下，完整 token 理论读流量约 `637.223 MiB`，
+90% 有效带宽上限约 `1.0776 token/s`。这意味着仅靠 DMA 排队、指令预取或增加 PE 不能达到
+1.9 token/s；完成 SoC 语义门禁后，应优先落地 KV4（或更宽/更高频 DDR），同时保持 KV 读写
+全双工，并以 `mif_inter_request_idle`、DDR 有效带宽和 Matrix/Complex overlap 作为回归门禁。
