@@ -6145,5 +6145,5 @@ chat 参数一致的上下文容量变量。对 v31 的入口回归在约 2 秒�
 能力宏、LSC smoke 期望值和指令规格仍停留在 `0x0fe7`。本轮统一增加 bit 7～12 的
 descriptor/MQR4/context 能力声明，并把 bit 13 作为保留位负例；`make -C cmodel test`
 现为 **44 tests, 0 failures**。LSC/CRG/WDT smoke 也通过；完整 `control-test` 随后在
-既有 `tb_inline_scheduler_smoke.sv:537` 的 KV window decoder-base 断言处停止，该问题与
-ISA 值同步无关，需单独修复后才能宣称全量 control 回归通过。
+随后修正了 smoke 中 8-bit KV window `0x82` 仍按旧 4-bit 偏移 `0x02` 断言的问题；窗口
+语义按 16 MiB 根地址计算后，`make -C rtl control-test` 全量通过。

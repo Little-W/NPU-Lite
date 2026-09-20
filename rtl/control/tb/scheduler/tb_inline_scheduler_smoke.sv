@@ -533,7 +533,7 @@ module tb_inline_scheduler_smoke;
     ));
     wait (dut.kv_window_q == 8'h82);
     #1;
-    if (dut.effective_kv_base != scheduler_kv_base + 48'h0200_0000)
+    if (dut.effective_kv_base != scheduler_kv_base + 48'h8200_0000)
       $fatal(1, "ordered KV window did not update the decoder base");
     submit(make_command(
       6'd46, 10'h3e3, NPU_DTYPE_INT8, 80'd0
