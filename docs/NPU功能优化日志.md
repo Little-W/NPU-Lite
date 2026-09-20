@@ -5856,3 +5856,8 @@ Q25FUL2 仍保持 structural-only，不进入 SoC Chat；本机 SoC 前端明确
 Q25FUL2 静态 runner 的单位置数值输出和 30-position 控制流完成；交互 chat 的宿主机耗时
 或执行路径还需单独定位。SoC 端仍在包前置校验阶段拒绝 structural-only Q25FUL2，尚未进入
 可用 ChatML 推理。
+
+重新编译后的 runner 单位置复核仍可在本机 120 秒内完成，日志为
+`.work/logs/qwen25_q25ful2_single_final_local_20260920.log`：输入 token `151644` 得到
+`output=120042`，总模拟周期 `38430466`。这验证的是指令/周期模型执行完成，不代表与
+Python AWQ 的 token 语义一致；同一输入的 Python top-1 仍为 `52643`。
