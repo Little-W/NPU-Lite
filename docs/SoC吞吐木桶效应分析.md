@@ -894,3 +894,23 @@ v31 包，需待 v32 包导出后再做 CModel 数值回归和带 DDR 的 positi
 这进一步确认当前空档来自任务/搬运请求组织，而不是 Matrix PE 在计算窗口内停顿；同时
 `mif_ar_stall` 很低，不能把提高 AXI outstanding 当作主要修复。v31 长对话仍未出现
 `SOC_QWEN25_CHAT_TOKEN`，因此上述仅是运行中遥测，不构成功能或性能验收。
+
+
+### 2026-09-21：普通投影八面板批量搬运候选
+
+四面板候选的结构测试通过后，继续检查其 L1 生命周期。两个普通权重槽位分别为
+`0x16000..0x1d000` 和 `0x43000..0x4a000`；将批大小从 4 个面板扩大到 8 个面板后，
+槽位只扩展为 `0x16000..0x24000` 和 `0x43000..0x51000`，仍完全位于 resident profile
+起始地址 `0x53000` 之前，且不与 profile、down 权重环或 Complex scratch 重叠。每个槽位
+容纳 56 KiB 连续 W4 数据，Matrix 仍通过每个面板的子地址读取，因此没有改变硬件 ABI、
+W4 code/zero-point、A8 scale 或 1 MiB L1 容量。
+
+编译器现在以 8 个相邻面板生成一个 `COPY_1D`，在前一批最后一个 `ACCUM` 完成后才复用
+对应槽位；两个槽位交替工作，首两批仍分别挂在 resident profile 和跨投影预取链上。这样
+普通投影权重 DMA 从 v31 的 8,832 条降至理论 1,104 条，四面板候选的 4,416 条再减半，
+DDR 字节数不变，预期收益来自 DMA 描述符、事件和 MIF 请求边界减少。20 项本机
+`test_qwen25_static_full_token` 仍全部通过；尚未在 v32 包生成完成前宣称 SoC 性能收益。
+
+该候选属于编译器调度优化，不是把 PE 数量或 MIF outstanding 盲目增大。待 v32 导出结束后，
+必须用 CModel 数值回归和同一 DDR SoC 进程重新采集 `mif_inter_request_idle`、DMA/Matrix
+重叠、PE 槽位及首 token 周期，只有这些实测数据改善才合入后续默认包。
