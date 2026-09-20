@@ -856,3 +856,36 @@ token 需要多个百万周期窗口，日志必须出现 `SOC_QWEN25_CHAT_TOKEN
 搬运的 DMA burst 和请求间空洞做调度优化；不能通过盲目增加 PE 掩盖外存供给问题。由于 32K
 INT16 KV 的带宽下限仍低于 1.9 token/s，任何调度优化都必须与 KV4/压缩 KV 方案分开计量，避免
 把 host 仿真耗时下降误认为真实 DDR token/s 提升。
+
+### 2026-09-21：普通投影权重四面板批量搬运候选
+
+在上述 r3 遥测中，`program_outstanding=8` 长时间保持满载，但每个普通 Q/K/V、Gate/Up
+投影仍由多个小权重 DMA 交接组成。Matrix 的 ACCUM 依赖链不能并行打乱，适合做的是减少
+搬运任务边界，而不是增加 PE。编译器候选将连续的四个 7 KiB W4 panel 合并为一个 28 KiB
+`COPY_1D`，并使用两个 28 KiB 的 L1 槽位交替复用：
+
+```text
+slot0: 0x16000 .. 0x1d000   （位于 resident profile 之前）
+slot1: 0x43000 .. 0x4a000   （位于 profile_alt 之后）
+```
+
+每个 panel 的子地址仍由编译器写入 MQR4 指令，Matrix ABI、W4 code/zp、A8 scale 和
+1 MiB L1 上限均不变；slot 重用等待前一轮最后一个 ACCUM 完成，因而不覆盖仍在计算的数据。
+对 18-panel 合成图，批次数从 9 降到 5，测试不再出现独立 panel DMA；远端
+`test_qwen25_static_full_token` 的 19 项和本机 20 项均通过。候选源码尚未替换正在运行的
+v31 包，需待 v32 包导出后再做 CModel 数值回归和带 DDR 的 position/长对话遥测。
+
+当前 r3 在 8,000,000 周期的最新检查点为：
+
+| 指标 | 值 |
+|---|---:|
+| DMA / Matrix / Complex 活跃周期 | 6,002,924 / 2,734,327 / 1,725,699 |
+| MIF active / inter-request idle | 2,245,384 / 5,678,951 |
+| Matrix PE 槽位 | 1,196,288 / 1,196,288（100%） |
+| DMA–Matrix overlap | 2,300,274 |
+| DDR AXI read beats / AR stall | 2,113,003 / 29 |
+| program error / outstanding | 0 / 8 |
+
+这进一步确认当前空档来自任务/搬运请求组织，而不是 Matrix PE 在计算窗口内停顿；同时
+`mif_ar_stall` 很低，不能把提高 AXI outstanding 当作主要修复。v31 长对话仍未出现
+`SOC_QWEN25_CHAT_TOKEN`，因此上述仅是运行中遥测，不构成功能或性能验收。
