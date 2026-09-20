@@ -96,15 +96,14 @@ MQR4_RESIDENT_PROFILE_L1 = 0x53000
 MQR4_RESIDENT_PROFILE_LIMIT = 0xA0000
 
 # Decoder projections with K=896 consume one 7-KiB W4 panel per output tile.
-# Eight adjacent panels fit in each of two compiler-managed L1 slots: slot 0
+# Four adjacent panels fit in each of two compiler-managed L1 slots: slot 0
 # ends below the resident profile range and slot 1 starts after profile_alt.
-# One COPY_1D therefore transfers 56 KiB of contiguous DDR data, while the
+# One COPY_1D therefore transfers 28 KiB of contiguous DDR data, while the
 # individual panel subranges remain visible to Matrix.  Reusing two slots
-# after the last ACCUM consumer retires cuts ordinary weight hand-offs by a
-# further factor of two versus the four-panel candidate, without changing the
-# Matrix ABI or the 1 MiB L1 contract.
+# after the last ACCUM consumer retires cuts descriptor/event hand-offs nearly
+# in half without changing the Matrix ABI or the 1 MiB L1 contract.
 MQR4_WEIGHT_PANEL_BYTES = 7 * 1024
-MQR4_WEIGHT_BATCH_PANELS = 8
+MQR4_WEIGHT_BATCH_PANELS = 4
 MQR4_WEIGHT_BATCH_L1_RING = (
     mqr4_v2_graph.L1_LAYOUT["weight"],
     0x43000,
@@ -2593,10 +2592,10 @@ def _batch_mqr4_weight_prefetch(
     tensors: dict[str, Any], operations: list[dict[str, Any]],
     weight_windows: dict[str, int], *, layer: int, projection: str,
 ) -> bool:
-    """Transfer ordinary K=896 weights in eight-panel ping-pong batches.
+    """Transfer ordinary K=896 weights in two-panel ping-pong batches.
 
-    Every eight adjacent weight panels are contiguous in DDR.  One byte COPY
-    fills a 56-KiB L1 batch and the eight Matrix ACCUM commands consume disjoint
+    Every two adjacent weight panels are contiguous in DDR.  One byte COPY
+    fills a 14-KiB L1 batch and the two Matrix ACCUM commands consume disjoint
     subranges of it.  Batch 1 is placed where the old tile-1 prefetch lived;
     each later batch is issued after the last consumer of the same ping-pong
     address.  This keeps one future DDR transfer visible while reducing DMA
@@ -2797,7 +2796,7 @@ def _batch_mqr4_weight_prefetch(
         operations.remove(dma)
     operations.insert(batch0_index, batch_operations[0])
     # The old tile-1 DMA was part of the cross-projection prefetch chain.
-    # Reuse its position for batch 1 so eight more panels are filled early.
+    # Reuse its position for batch 1 so four more panels are filled early.
     if len(batch_operations) > 1:
         removed_before = sum(
             original_indices[id(dma)] < batch1_index for dma in tile_dmas
