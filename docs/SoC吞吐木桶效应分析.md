@@ -928,3 +928,27 @@ MQR4 tile 执行处返回 `BAD_DESC`，尚未通过端到端数值门禁。因�
 SoC Chat；后台 SoC 仍使用 manifest 标记 `whole_token_executable=true` 的 v31 包。这个结果
 同时说明：当前四面板搬运在结构上可生成、在单 token 周期上接近目标，但必须先统一最新
 CModel/编译器的数值合同，再讨论把它用于 32K SoC 语言验收。
+
+### 2026-09-21：v31 长对话后台状态与任务槽位实验
+
+在 v31 的 32K Q25FUL2 包完成 CModel 的 30-token ChatML 前缀加 8-token 生成数值门禁后，远端继续
+保持带 DDR timing 的三轮中文 SoC Chat 后台运行。当前日志为：
+
+```text
+/media/proj_tmp/Transformer_NPU/.work/logs/qwen25_soc_q25ful2_v31_three_turn_remote_20260921_r3.log
+/media/proj_tmp/Transformer_NPU/.work/logs/qwen25_soc_q25ful2_v31_three_turn_remote_20260921_r3.stdout
+```
+
+截至 `sim_cycles=61,000,000`，遥测为 `accepted=51,168`、`program_error_status=0`、
+`program_outstanding=8`、`task_occupancy=8`。Matrix 活跃 PE 槽位为
+`9,469,184/9,469,184`（100%），NPU 总活跃度为 `60,485,152/61,000,000`（99.16%）。MIF
+有效窗口为 `19,449,423` 周期，而请求间空闲为 `41,438,900` 周期（约 68.1%）；AXI
+`mif_ar_stall=29`。这再次把短板定位在任务边界和 DMA 请求供给，而不是 PE 或 AXI 地址通道。
+日志截至该检查点仍没有 `SOC_QWEN25_CHAT_TOKEN`、`SOC_QWEN25_CHAT_TURN_END` 或最终退出标记，
+所以不能把它宣称为 SoC 语言/性能通过；进程继续由远端后台保留。
+
+为验证 `WAIT_SLOT` 是否适合直接扩大窗口，额外构建了 SoC 级 `TASK_SLOTS=16` 的隔离仿真器，
+保持 8 槽位默认设计和同一 v31 包不变。该候选在后台仿真阶段迟迟不能产生 UART `READY`，仅持续
+高负载运行，未取得可比较的 token 或吞吐数据，随后停止并删除隔离进程。因此没有把槽位扩大作为
+RTL 优化合入。当前应继续从可连续 DMA 合并、任务依赖边界和 KV 流量压缩入手；32K INT16 KV
+的外存字节下界仍然独立限制 SoC token/s，不能用主机仿真加速代替真实 DDR 带宽优化。
