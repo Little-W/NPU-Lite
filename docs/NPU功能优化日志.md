@@ -5844,3 +5844,15 @@ Q25FUL2 仍保持 structural-only，不进入 SoC Chat；本机 SoC 前端明确
 
 本轮结论是：CModel 交互短路径可运行，Q25FUL2 多 position 控制流已修复，但静态图与 Python
 语义尚未对齐；在完成量化/权重图的数值门禁前，不开放 SoC chat 包。
+
+### 2026-09-20：本机 CModel chat 长超时复核
+
+随后使用当前工作区的 `qwen25_chat`、MQR4 v26 包和本机 CModel 后端，以输入“你好”、
+`--max-new-tokens 1` 重跑，并将等待时间延长到 120 秒。程序能打印启动信息和 `Qwen> `，
+但在 120 秒内没有产生 token，日志为
+`.work/logs/qwen25_cmodel_chat_local_timeout120_20260920.log`，退出码为 124。
+因此此前 `.work/logs/qwen25_cmodel_chat_local_current_20260920.log` 中的“您好”只能作为
+历史一次运行记录，不能作为当前版本的可复现验收结果。当前可复现的 CModel 证据仍是
+Q25FUL2 静态 runner 的单位置数值输出和 30-position 控制流完成；交互 chat 的宿主机耗时
+或执行路径还需单独定位。SoC 端仍在包前置校验阶段拒绝 structural-only Q25FUL2，尚未进入
+可用 ChatML 推理。
