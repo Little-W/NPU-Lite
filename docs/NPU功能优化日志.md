@@ -5734,3 +5734,29 @@ SoC Chat 已使用本机 Verilator/DDR timing 模型启动 Q25FUL1 诊断包
 位置、KV 容量 1129，当前用于确认 UART 输入、持久 KV 和首 token 文本链路，不代表 32K release。
 Q25FUL2 仍因 manifest 的 `structural_compile_only=true`/`whole_token_capability=false` 被前端
 拒绝；在完整 24 层数值门禁通过前，不绕过此保护启动 SoC Chat。
+
+### 2026-09-20：本机仿真边界复核（CModel 通过，SoC 全图仍未通过）
+
+本机直接执行默认 `qwen25-cmodel-chat`，输入“你好”、`--max-new-tokens 1`，CModel 输出
+“您好”，进程正常退出，日志为
+`.work/logs/qwen25_cmodel_chat_local_20260920.log`。此前的 44 项 CModel 回归仍为
+`44 tests, 0 failures`。
+
+为判断 SoC 失败是否只是仿真链路问题，抽取当前 Q25FUL2 结构包的命令、权重和参数，送入
+同一个 `qwen25_static_full_token_cmodel_runner`。它完成 24 层计算但输出 token `114437`
+（tokenizer 解码为“二楼”），而已通过的 CModel-chat 路径输出“您好”。该结果说明当前
+Q25FUL2 结构图的数值合同尚未与 v25 CModel 包一致，不能将它标记为 whole-token capability。
+诊断记录为 `.work/logs/qwen25_q25ful2_cmodel_local_20260920.log`。
+
+默认 `make qwen25-soc-chat` 的包预检仍由 `soc/tools/qwen25_soc_chat_frontend.py` 在启动前拒绝
+`structural_compile_only=true`/`whole_token_capability=false` 的包；直接预检日志为
+`.work/logs/qwen25_soc_chat_local_default_preflight_20260920.stdout`。此前用 Make 目标尝试构建
+默认包时因发现源文件更新而重新导出，已在导出阶段停止，记录为
+`.work/logs/qwen25_soc_chat_local_default_rejected_20260920.log`，不能把它当作运行结果。使用历史 31-position
+Q25FUL1 诊断包的本机 DDR 仿真在 20M 周期仍未产生 token，且同一包已有完整运行记录输出
+`token=0`，因此也不构成 SoC 正确性通过。当前结论是：**本机 CModel-chat 已通过；本机
+SoC-chat 尚未通过，阻塞点是完整静态图/量化参数导出一致性，而不是远端执行环境。**
+
+曾尝试在临时 composition 副本中应用 v25 的 LM-head per-vocabulary scale correction，
+但 263 万条 Q25FUL2 命令图导出在 11 分钟后内存达到约 8.3 GiB，未形成完整制品，已终止并
+清理；该实验不改变主线文件。
