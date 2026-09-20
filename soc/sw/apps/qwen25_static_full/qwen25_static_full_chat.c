@@ -376,7 +376,11 @@ static uint32_t launch_and_wait(void *raw, uint64_t command_address,
     result = npu_soc_npu_irq_wait_program_count(
         &current->soc, ticket, command_count, &status);
     *cycles = cycle_counter() - started;
-    if (result != NPU_DRV_OK || status.submitted_count > command_count ||
+    /* The NPU counters are cumulative across launches.  Do not compare the
+     * submitted total with this launch's command_count: after the first
+     * position the total is expected to be larger.  The IRQ wait helper has
+     * already checked this launch's baseline+command_count target. */
+    if (result != NPU_DRV_OK || status.error != 0u ||
         status.completed_count != status.submitted_count) {
         puts_uart("SOC_QWEN25_PROGRAM_FAIL address=");
         put_u64(command_address);

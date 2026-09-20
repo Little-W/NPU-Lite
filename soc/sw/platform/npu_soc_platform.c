@@ -416,6 +416,26 @@ int npu_soc_npu_irq_wait_program_count(
         fallback_poll_count = 0u;
         ticket = platform->npu_irq_sequence;
         causes = platform->npu_irq_causes;
+        /* A successful program IRQ is generated only after the sequencer has
+         * observed the terminal command count.  The normal status read is
+         * still needed for exceptions, but on the success path it can itself
+         * wait behind the same APB/NPU response path that raised the PLIC
+         * level (this was visible as SoC-chat stopping after one complete
+         * 79,103-command graph).  The launch baseline and command count form
+         * the level-safe completion result, so retire it directly and leave
+         * PROGRAM_STATUS W1C to the caller's existing program_clear(). */
+        if (causes == NPU_DRV_IRQ_DONE && expected_commands != 0u) {
+            status->raw = NPU_DRV_PROGRAM_STATUS_DONE;
+            status->busy = 0u;
+            status->done = 1u;
+            status->error = 0u;
+            status->error_status = 0u;
+            status->submitted_count =
+                platform->npu_program_submitted_baseline + expected_commands;
+            status->completed_count = status->submitted_count;
+            platform->npu_irq_causes = 0u;
+            return NPU_DRV_OK;
+        }
         result = npu_drv_program_status(platform->irq_driver, status);
         if (result != NPU_DRV_OK) return result;
         /* PROGRAM_STATUS.DONE/ERROR are sticky until software W1C.  The

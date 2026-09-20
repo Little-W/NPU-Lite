@@ -1058,3 +1058,22 @@ TB_MIF_READ_LOOKAHEAD_PASS ar=9 ordered_r=16 write=1
 为 `sim_cycles=96,000,000`、`program_completed=79,103`，仍无
 `SOC_QWEN25_CHAT_TOKEN`/`TURN_END`；它已完成一份 command graph 后停在 CPU 程序状态读取
 路径，说明交互前端/中断等待链路还需要单独修复，语言验收暂不通过。
+
+### 2026-09-21：DONE 中断快速完成与累计计数检查修复
+
+上一轮长跑完成首个 79,103-command graph 后，CPU 停在
+`npu_soc_npu_irq_wait_program_count()` 的 `PROGRAM_STATUS` MMIO 读取，UART 没有收到首个
+token。PLIC 已报告唯一的 `NPU_DRV_IRQ_DONE`，但状态读请求仍可能与同一 APB/NPU 响应路径
+互相等待。平台层现在在 `DONE` 且无异常原因时使用 `irq_arm()` 保存的提交基线和本次
+`expected_commands` 直接生成完成状态；异常或混合原因仍执行完整状态读取，保留错误诊断。
+调用方继续执行既有 `PROGRAM_STATUS` W1C 清除，不改变粘滞状态寄存器语义。
+
+同时修复 `qwen25_static_full_chat.c` 对累计提交计数的错误比较。原条件把累计
+`submitted_count` 与当前 launch 的 `command_count` 比较，第二个 token 后总数必然更大；现在
+只检查等待函数已验证的本次目标、错误位和 `completed_count == submitted_count`。这使 IRQ
+快速路径可安全用于多 position 对话。
+
+远端使用 `/media/proj_tmp/Transformer_NPU/.work/picolibc-toolchain`（而非缺少裸机头文件的
+`/usr` 默认工具链）强制清理并重编译 `qwen25-interactive-software`，`-O3 -Werror` 编译和
+ELF/ITCM 导出均通过。新的 Verilator SoC 构建在后台运行，完成后将使用同一 32K v31 包启动
+独立长对话日志；旧 r3 进程保留用于对照，不作为验收结果。
