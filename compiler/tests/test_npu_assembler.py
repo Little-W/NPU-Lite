@@ -1478,6 +1478,17 @@ class AssemblerTests(unittest.TestCase):
         self.assertEqual((operation.payload >> 32) & 0xFFFF, 0x280)
         self.assertEqual((operation.payload >> 19) & 0xFF, 127)
         self.assertEqual(operation.payload & 0x7FFFF, 0)
+        # Raw FP32 preserves the legacy all-zero full-chunk metadata.  A
+        # nonzero low seven-bit value is the physical tail's valid count.
+        document["operations"][0]["fields"]["complex"]["length"] = 4
+        document["tensors"]["scores"]["row_stride_bytes"] = 16
+        document["tensors"]["values"]["row_stride_bytes"] = 256
+        document["operations"][0]["fields"]["complex"]["valid_length"] = 3
+        operations, _commands = npu_assembler.compile_document(document)
+        self.assertEqual(operations[0].payload & 0x7FFFF, 3)
+        document["operations"][0]["fields"]["complex"].pop("valid_length")
+        document["operations"][0]["fields"]["complex"]["length"] = 128
+        document["tensors"]["scores"].pop("row_stride_bytes")
         document["operations"][0]["fields"]["complex"]["online_mode"] = "final"
         operations, _commands = npu_assembler.compile_document(document)
         self.assertEqual((operations[0].payload >> 17) & 0x3, 2)

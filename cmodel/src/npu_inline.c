@@ -1757,7 +1757,10 @@ static npu_status_t npu_inline_decode_complex(
         const uint8_t online_int16 = source_dtype == NPU_DTYPE_INT16;
         const uint32_t score_exp_raw = (meta_bits >> 7u) & 0x0fu;
         const uint32_t value_exp_raw = (meta_bits >> 11u) & 0x3fu;
-        const uint32_t valid_length = (meta_bits & 0x7fu) + 1u;
+        const uint32_t valid_length = online_int16
+            ? (meta_bits & 0x7fu) + 1u
+            : ((meta_bits & 0x7fu) == 0u
+                   ? desc->length : (meta_bits & 0x7fu));
         const uint64_t values_bytes = (uint64_t)desc->length *
             NPU_ONLINE_SOFTMAX_PV_LANES * (online_int16 ? 2u : 4u);
         const uint64_t state_address = (uint64_t)dst_ref << 4u;
@@ -1766,7 +1769,8 @@ static npu_status_t npu_inline_decode_complex(
             online_mode > NPU_ONLINE_SOFTMAX_PV_FINAL ||
             (online_int16
                  ? (valid_length == 0u || valid_length > desc->length)
-                 : ((meta_bits & 0x1ffffu) != 0u)) ||
+                 : ((meta_bits & 0x1ff80u) != 0u ||
+                    valid_length == 0u || valid_length > desc->length)) ||
             desc->rows != 1u ||
             desc->length > 128u || (state_address & 63u) != 0u ||
             !npu_inline_address_in_range(

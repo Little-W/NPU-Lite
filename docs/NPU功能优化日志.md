@@ -5928,3 +5928,25 @@ SwiGLU 保留为 CPU FP32，而 Q25FUL2 静态导出器当前以 INT8/INT16 的
 Q25FUL2 的硬件通过证据。下一步必须把静态图改为 Complex 已支持的高精度流水合同，或建立与
 当前 INT16 复杂算子严格一致的 CPU golden；在此之前维持 `structural_compile_only=true`，不运行
 SoC Chat 性能验收。
+
+### 2026-09-20：raw-FP32 Online Softmax 尾块 ABI 补齐
+
+32K 可复用 KV 环的高精度 Attention 不能因最后一个不足 128 项的历史块回退到
+INT16 路径。此前 `ONLINE_SOFTMAX_PV` 的 raw-FP32 格式把低 17 位 metadata 全部保留为
+零，汇编器和 RTL 因而拒绝 raw FP32 的 `valid_length < length`，虽然 CModel 内核本身已按
+`valid_length` 遍历。
+
+现统一约定如下，且保持已有完整块二进制兼容：
+
+- INT16：metadata `[6:0] = valid_length - 1`，`[10:7]` 为 score exponent，`[16:11]` 为
+  V exponent；
+- raw FP32：metadata `[16:7]` 必须为零，`[6:0] = 0` 表示整块有效，非零值直接表示
+  尾块的有效元素数 `1..127`；
+- `CONTEXT_PATCH(online_valid_length)` 根据命令 dtype 写入相应编码。故同一 128-entry
+  loop body 可服务 raw-FP32 的短末块，仍无需主机改写指令流或额外 descriptor 访存。
+
+修改同步覆盖汇编器、inline decoder、CModel context patcher、RTL inline decoder 与
+Complex launch validator。验证：`python3 -m unittest compiler.tests.test_npu_assembler`（56 项）、
+`make -C cmodel test`（44 项）通过；`make -C rtl/engines complex-online-softmax-pv` 通过。
+该项是高精度静态 Attention 的 ABI 前提，不代表当前 Q25FUL2 的 INT16 Norm/RoPE/残差/SwiGLU
+图已经满足长对话语义门禁。

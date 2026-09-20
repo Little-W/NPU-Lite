@@ -3044,6 +3044,41 @@ static int inline_test_complex(npu_model_t *model,
     TEST_CHECK(request.desc.complex.src1.row_stride_bytes == 256u);
     TEST_CHECK(request.desc.complex.dst.region_bytes ==
                NPU_ONLINE_SOFTMAX_PV_STATE_BYTES);
+    TEST_CHECK(request.desc.complex.valid_length == 2u);
+    /* Raw FP32 keeps zero metadata for a full chunk; a nonzero low seven-bit
+     * field gives a short final chunk without changing its packed row. */
+    inline_payload_set(payload, 0u, 19u, 1u);
+    cmd = inline_command(payload, 49u, NPU_ENGINE_COMPLEX,
+                         NPU_COMPLEX_ONLINE_SOFTMAX_PV,
+                         NPU_DTYPE_INT32);
+    inline_wire(&cmd, wire, &low, &high);
+    TEST_CHECK_STATUS(npu_wire_decode_task(
+                          wire, sizeof(wire), (const uint8_t *)0, 0u,
+                          limits, &request, &meta), NPU_STATUS_SUCCESS);
+    TEST_CHECK(request.desc.complex.online_int16 == 0u);
+    TEST_CHECK(request.desc.complex.valid_length == 1u);
+    /* The reusable-program patcher follows the same raw convention: a full
+     * chunk writes zero and a partial chunk writes its actual valid count. */
+    inline_payload_set(payload, 0u, 19u, 0u);
+    cmd = inline_command(payload, 49u, NPU_ENGINE_COMPLEX,
+                         NPU_COMPLEX_ONLINE_SOFTMAX_PV,
+                         NPU_DTYPE_INT32);
+    inline_wire(&cmd, wire, &low, &high);
+    {
+        uint64_t patched_low = 0u;
+        uint64_t patched_high = 0u;
+        TEST_CHECK_STATUS(npu_program_context_patch_apply_valid_length(
+                              low, high, 1u, 0,
+                              &patched_low, &patched_high),
+                          NPU_STATUS_SUCCESS);
+        TEST_CHECK((patched_low & UINT64_C(0x7f)) == UINT64_C(1));
+        TEST_CHECK(patched_high == high);
+        TEST_CHECK_STATUS(npu_program_context_patch_apply_valid_length(
+                              low, high, 2u, 0,
+                              &patched_low, &patched_high),
+                          NPU_STATUS_SUCCESS);
+        TEST_CHECK((patched_low & UINT64_C(0x7f)) == 0u);
+    }
 
     {
         npu_complex_desc_t online = {0};

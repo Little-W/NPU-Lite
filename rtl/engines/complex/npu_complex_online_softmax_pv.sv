@@ -20,7 +20,7 @@ module npu_complex_online_softmax_pv (
   input  logic [1:0]    stats_mode_i,
   input  logic          int16_mode_i,
   input  logic [3:0]    score_exponent_i,
-  input  logic [3:0]    value_exponent_i,
+  input  logic [5:0]    value_exponent_i,
   output logic          done_valid_o,
   input  logic          done_ready_i,
   output logic [7:0]    done_status_o,
@@ -73,7 +73,8 @@ module npu_complex_online_softmax_pv (
   write_kind_t write_kind_q;
   logic [1:0] mode_q;
   logic       int16_mode_q;
-  logic [3:0] score_exponent_q, value_exponent_q;
+  logic [3:0] score_exponent_q;
+  logic [5:0] value_exponent_q;
   logic [7:0] length_q, valid_length_q, index_q;
   logic [5:0] lane_q;
   logic [19:0] src0_base_q, src1_base_q, dst_base_q;
@@ -100,7 +101,8 @@ module npu_complex_online_softmax_pv (
 
   function automatic [31:0] int16_to_fp32_scaled(
     input logic signed [15:0] value,
-    input logic [3:0] scale_exponent
+    input logic [5:0] scale_exponent,
+    input logic exponent_is_six_bit
   );
     logic [15:0] magnitude;
     logic [22:0] fraction;
@@ -118,7 +120,9 @@ module npu_complex_online_softmax_pv (
         for (bit_index = 0; bit_index < 16; bit_index = bit_index + 1)
           if (magnitude[bit_index]) highest_bit = bit_index;
         unbiased_exponent = highest_bit +
-            $signed({{28{scale_exponent[3]}}, scale_exponent});
+            (exponent_is_six_bit
+              ? $signed({{26{scale_exponent[5]}}, scale_exponent})
+              : $signed({{28{scale_exponent[3]}}, scale_exponent[3:0]}));
         if (unbiased_exponent < -126)
           int16_to_fp32_scaled = {value[15], 31'd0};
         else if (unbiased_exponent > 127)
@@ -172,7 +176,9 @@ module npu_complex_online_softmax_pv (
        read_kind_q == RD_SUM_SCORE || read_kind_q == RD_VALUE)
       ? int16_to_fp32_scaled(
           response_int16(l1_rsp_rdata_i, read_addr[2:0]),
-          read_kind_q == RD_VALUE ? value_exponent_q : score_exponent_q)
+          read_kind_q == RD_VALUE ? value_exponent_q :
+            {2'd0, score_exponent_q},
+          read_kind_q == RD_VALUE)
       : response_raw_value;
 
   assign task_ready_o = state_q == ST_IDLE;
@@ -247,7 +253,7 @@ module npu_complex_online_softmax_pv (
     if (!reset_n) begin
       state_q <= ST_IDLE; read_kind_q <= RD_NONE; math_context_q <= MC_NONE;
       write_kind_q <= WR_MAGIC; mode_q <= 0; int16_mode_q <= 1'b0;
-      score_exponent_q <= 4'd0; value_exponent_q <= 4'd0;
+      score_exponent_q <= 4'd0; value_exponent_q <= 6'd0;
       length_q <= 0; valid_length_q <= 0; index_q <= 0;
       lane_q <= 0; src0_base_q <= 0; src1_base_q <= 0; dst_base_q <= 0;
       running_max_q <= 32'hff80_0000; running_sum_q <= 0; merged_max_q <= 32'hff80_0000;

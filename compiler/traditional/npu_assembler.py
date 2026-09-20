@@ -2531,12 +2531,14 @@ def encode_complex_payload(
             fields.get("valid_length", length),
             f"{location}.valid_length", 1, length,
         )
-        valid_length_code = valid_length - 1
-        if not int16_mode and valid_length != length:
-            raise fail(
-                f"{location}.valid_length",
-                "raw FP32 ONLINE_SOFTMAX_PV does not support a partial chunk",
-            )
+        # The legacy raw-FP32 encoding leaves bits [16:0] clear for a full
+        # chunk.  Retain that binary form: raw metadata [6:0] is zero when
+        # every encoded element is valid, otherwise it carries the actual
+        # valid count (1..127).  INT16 uses the denser valid_length-1 form,
+        # because its score/value exponents already occupy [7:16].
+        valid_length_code = valid_length - 1 if int16_mode else (
+            0 if valid_length == length else valid_length
+        )
         meta = (mode_codes[mode_name] << 17)
         if int16_mode:
             # INT16 is selected by the command dtype.  Bits [6:0] carry
@@ -2545,6 +2547,8 @@ def encode_complex_payload(
             # projection scales in real W4A8 models are commonly around
             # 2^-17, outside the old four-bit exponent range.
             meta |= valid_length_code | (score_exp << 7) | (value_exp << 11)
+        else:
+            meta |= valid_length_code
         expected_meta = meta
         if "p1_meta" in fields and parse_int(fields["p1_meta"], f"{location}.p1_meta", 0, (1 << 19) - 1) != expected_meta:
             raise fail(f"{location}.p1_meta", "ONLINE_SOFTMAX_PV metadata is derived from online_mode")

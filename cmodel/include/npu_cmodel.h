@@ -1085,9 +1085,9 @@ npu_status_t npu_program_context_patch_apply(
     int32_t position_bias,
     uint64_t *patched_low,
     uint64_t *patched_high);
-/* Apply the target-2 patch to an INT16 ONLINE_SOFTMAX_PV command.  The
- * command's encoded length is retained and metadata [6:0] carries the
- * runtime valid length minus one. */
+/* Apply target-2 to an ONLINE_SOFTMAX_PV command.  INT16 metadata [6:0]
+ * carries valid_length-1; raw-FP32 preserves zero for a full chunk and uses
+ * a nonzero [6:0] field as the runtime tail length. */
 npu_status_t npu_program_context_patch_apply_valid_length(
     uint64_t command_low,
     uint64_t command_high,

@@ -1486,9 +1486,11 @@ module npu_inline_desc_decode (
 
           6'd49: begin
             // ONLINE_SOFTMAX_PV consumes either raw binary32 rows or the
-            // compact signed-INT16 attention rows.  INT16 metadata bit 0
-            // selects the mode; bits [12:9] and [16:13] carry signed
-            // four-bit powers-of-two for scores and V respectively.
+            // compact signed-INT16 attention rows.  The command dtype selects
+            // INT16; metadata [6:0] is valid_length-1, [10:7] is the signed
+            // four-bit score exponent and [16:11] is the signed six-bit V
+            // exponent.  Six V bits cover the roughly 2^-17 scales emitted
+            // by real W4A8 projections without an external descriptor.
             function_mode = 32'd23;
             src_dtype = header_dtype;
             src1_dtype = header_dtype;
@@ -1514,18 +1516,14 @@ module npu_inline_desc_decode (
                       (header_dtype == NPU_DTYPE_INT16 ||
                        header_dtype == NPU_DTYPE_INT32) &&
                       (header_dtype == NPU_DTYPE_INT16
-                          ? ((payload[0] == 1'b1) &&
-                             // Zero is the compact full-chunk sentinel;
-                             // a non-zero value is written by the context
-                             // sequencer for the final partial chunk.
-                             ((payload[8:1] == 8'd0) ||
-                              (payload[8:1] <= length[7:0])))
-                          : (payload[16:0] == 17'd0)) &&
+                          ? (({1'b0, payload[6:0]} + 8'd1) <= length[7:0])
+                          : (payload[16:7] == 10'd0 &&
+                             (payload[6:0] == 7'd0 ||
+                              {1'b0, payload[6:0]} <= length[7:0]))) &&
                       (payload[18:17] <= 2'd2) &&
                       (header_dtype == NPU_DTYPE_INT16
-                          ? ((payload[8:1] == 8'd0) ||
-                             (payload[8:1] <= length[7:0]))
-                          : (payload[3:0] == 4'd0));
+                          ? (({1'b0, payload[6:0]} + 8'd1) <= length[7:0])
+                          : (payload[16:7] == 10'd0));
           end
 
           6'd40, 6'd51: begin

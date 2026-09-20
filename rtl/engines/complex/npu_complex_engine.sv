@@ -451,7 +451,7 @@ module npu_complex_engine (
   logic                 launch_online_int16_q;
   logic [7:0]           launch_online_valid_length_q;
   logic [3:0]           launch_online_score_exp_q;
-  logic [3:0]           launch_online_value_exp_q;
+  logic [5:0]           launch_online_value_exp_q;
   logic [12:0]          launch_dynamic_length_q;
   logic                 launch_dynamic_source_int8_q;
   logic [5:0]           launch_rows_q;
@@ -630,17 +630,19 @@ module npu_complex_engine (
   wire online_opcode = opcode_route_q == NPU_COMPLEX_ONLINE_SOFTMAX_PV;
   wire online_int16 = route_src0_dtype == NPU_DTYPE_INT16 &&
       route_src1_dtype == NPU_DTYPE_INT16 &&
-      route_dst_dtype == NPU_DTYPE_INT32 &&
-      route_complex_meta[0];
+      route_dst_dtype == NPU_DTYPE_INT32;
   wire online_raw = route_src0_dtype == NPU_DTYPE_INT32 &&
       route_src1_dtype == NPU_DTYPE_INT32 &&
       route_dst_dtype == NPU_DTYPE_INT32 &&
-      route_complex_meta[16:0] == 17'd0;
-  // Metadata bits [8:1] carry the valid element count for a partial INT16
-  // online chunk.  Zero retains the compact full-length encoding.
-  wire [7:0] route_online_valid_length =
-      route_complex_meta[8:1] == 8'd0 ? route_length[7:0] :
-      route_complex_meta[8:1];
+      route_complex_meta[16:7] == 10'd0;
+  // INT16 metadata [6:0] is valid_length-1.  For raw FP32, zero preserves
+  // the legacy full-chunk encoding; a nonzero value is the tail's actual
+  // valid element count.  This permits one reusable 128-entry command body
+  // to serve a short final FP32 history chunk without a fallback operator.
+  wire [7:0] route_online_valid_length = online_int16
+      ? ({1'b0, route_complex_meta[6:0]} + 8'd1)
+      : (route_complex_meta[6:0] == 7'd0
+          ? route_length[7:0] : {1'b0, route_complex_meta[6:0]});
   wire [1:0] route_online_stats_mode = desc_route_q[16'h9f * 8 +: 2];
   wire [24:0] route_online_src0_span =
       online_int16
@@ -669,7 +671,7 @@ module npu_complex_engine (
   wire online_format = online_opcode &&
       (online_raw ||
        (online_int16 && route_numeric_cfg == 32'h0000_108f &&
-        route_complex_meta[0])) &&
+        route_online_valid_length <= route_length[7:0])) &&
       route_function == 32'd23 &&
       route_rows == 32'd1 && route_length >= 32'd1 &&
       route_length <= 32'd128 && route_valid_length == route_length &&
@@ -1167,7 +1169,7 @@ module npu_complex_engine (
       launch_online_int16_q <= 1'b0;
       launch_online_valid_length_q <= 8'd0;
       launch_online_score_exp_q <= 4'd0;
-      launch_online_value_exp_q <= 4'd0;
+      launch_online_value_exp_q <= 6'd0;
       launch_dynamic_length_q <= 13'd0;
       launch_dynamic_source_int8_q <= 1'b0;
       launch_rows_q <= 6'd0;
@@ -1286,8 +1288,8 @@ module npu_complex_engine (
         launch_online_stats_mode_q <= route_online_stats_mode;
         launch_online_int16_q <= online_int16;
         launch_online_valid_length_q <= route_online_valid_length;
-        launch_online_score_exp_q <= route_complex_meta[12:9];
-        launch_online_value_exp_q <= route_complex_meta[16:13];
+        launch_online_score_exp_q <= route_complex_meta[10:7];
+        launch_online_value_exp_q <= route_complex_meta[16:11];
         launch_src0_dtype_q <= route_src0_dtype;
         launch_src1_dtype_q <= route_src1_dtype;
         launch_dst_dtype_q <= route_dst_dtype;

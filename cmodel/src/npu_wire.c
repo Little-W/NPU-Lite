@@ -3730,10 +3730,11 @@ npu_status_t npu_program_context_patch_apply_valid_length(
         position_bias < -(1 << 21) || position_bias > (1 << 21) - 1) {
         return NPU_STATUS_BAD_DESC;
     }
-    /* This patch is intentionally strict: only the compact INT16 online
-     * command carries the [6:0] valid_length-1 field. */
+    /* Compact ONLINE_SOFTMAX_PV supports INT16 valid_length-1 and the
+     * raw-FP32 tail form.  The command dtype selects the interpretation. */
     if (((command_high >> 58u) & UINT64_C(0x3f)) != 49u ||
-        ((command_high >> 16u) & UINT64_C(0x3)) != 3u) {
+        (((command_high >> 16u) & UINT64_C(0x3)) != 3u &&
+         ((command_high >> 16u) & UINT64_C(0x3)) != 2u)) {
         return NPU_STATUS_BAD_DESC;
     }
     encoded_length = (uint32_t)((command_low >> 19u) & UINT64_C(0xff)) + 1u;
@@ -3744,7 +3745,9 @@ npu_status_t npu_program_context_patch_apply_valid_length(
     valid_length = effective_valid >= (int64_t)encoded_length
         ? encoded_length : (uint32_t)effective_valid;
     *patched_low = command_low & ~UINT64_C(0x7f);
-    *patched_low |= (uint64_t)(valid_length - 1u);
+    *patched_low |= ((command_high >> 16u) & UINT64_C(0x3)) == 3u
+        ? (uint64_t)(valid_length - 1u)
+        : (valid_length == encoded_length ? UINT64_C(0) : (uint64_t)valid_length);
     *patched_high = command_high;
     return NPU_STATUS_SUCCESS;
 }
