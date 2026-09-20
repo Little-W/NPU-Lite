@@ -710,3 +710,19 @@ KV4 是保持当前接口时首个可进入目标区间的路径，但理论余�
 score 后合并 K scale，PV 必须在 Dynamic-A8 前将每个 probability 与对应 V scale 相乘，不能把
 V scale 放到归约之后。若这条 KV4 数值合同不能通过长对话门禁，唯一诚实的性能路径是增加外部
 带宽（更宽数据口或更高 DDR 时钟），而不是继续调整控制分支。
+
+## Program Sequencer 的跳转语义与循环边界开销（2026-09-21）
+
+当前 NPU 指令流不需要通用 `BRANCH` 指令。`CONTEXT_GUARD`、`CONTEXT_PATCH` 和
+`CONTEXT_LOOP_BEGIN/END` 已覆盖 32K 可复用图所需的三类控制：跳过尚未产生的 KV 块、重定位
+AREF/有效长度，以及重放固定的 128-token attention 块。Sequencer 内部仍必须保留受限的
+cursor 回跳和 fast-skip；删除它们会迫使编译器为每个 position 展开完整指令图，或让 CPU 每个
+token 改写指令，都会增加 DDR 流量和主机延迟。
+
+需要单独关注的是，当前 `CONTEXT_LOOP_END` 的实现会丢弃循环尾部的预取项，等待
+`fetch_state=IDLE`、`outstanding=0` 且 ACK 清空后，再把 cursor 回到 loop body。这个“有界跳转”
+保证了同一组 L1/KV scratch 不被下一轮覆盖，语义上是必要的，但会在每个 128-token chunk 之间
+形成控制气泡。它不是增加通用 branch 可以解决的问题。后续若要提高 PE 利用率，应在保持跳转
+语义的前提下，把下一轮 command burst 的取指与当前轮末尾的 DMA/Complex 排空做安全流水化，或
+为 loop body 提供双 scratch bank；不能直接放宽回跳条件，否则会产生旧事件、L1 buffer 和 KV
+写槽的竞争。
