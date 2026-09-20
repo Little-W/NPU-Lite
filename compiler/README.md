@@ -350,7 +350,7 @@ Qwen3-0.6B 的完整 next-token 参考工作可通过 `make qwen3-int8-test` 运
 
 | bit | 字段 | 说明 |
 |---:|---|---|
-| 127:122 | `opcode` | 6-bit 操作码字段；定义 0～55（31、53 保留为特殊用途） |
+| 127:122 | `opcode` | 6-bit 操作码字段；定义 0～56（31、53 保留为特殊用途） |
 | 121:112 | `command_id` | 10-bit，范围 0～1023 |
 | 111:104 | `wait_event0` | 等待事件 ID，`0xFF` 表示不等待 |
 | 103:96 | `wait_event1` | 第二个等待事件 ID |
@@ -371,7 +371,7 @@ ID 的新生产者。高层编译器会生成满足这一顺序要求的批次�
 
 ## 3. 操作码
 
-`opcode` 字段宽度为 6 bit。当前定义数值 0～55；56～63 未定义，汇编器、
+`opcode` 字段宽度为 6 bit。当前定义数值 0～56；57～63 未定义，汇编器、
 驱动和硬件均应拒绝。
 
 | 数值 | 名称 | 状态 |
@@ -432,6 +432,7 @@ ID 的新生产者。高层编译器会生成满足这一顺序要求的批次�
 | 53 | CONTEXT_GUARD | P0，仅由 Program Sequencer 消费；按运行时 position/valid-token 跳过静态命令块 |
 | 54 | MQR4_CONTINUE | P0，复用上一条 MQR4 v2/v3 描述符，仅携带下一 tile 的 weight/profile/wide/output 四个 L1 地址 |
 | 55 | MQR4_INLINE | P0，复用首个 ACCUM/tile0 模板，携带 REDUCE/FINAL phase 和四个 tile-local L1 地址；phase 使用 timeout_class[1:0] |
+| 56 | DYNAMIC_A8_INLINE | P0，使用 M4TS 状态和三个 tile-local L1 地址生成紧凑的 per-token A8 描述符 |
 
 DMA_GATHER_ND 和 DMA_SCATTER_ND 共用紧凑 payload：一个全局地址引用、L1
 UINT32 索引表、一个 L1 连续区、块数和每块字节数。Gather 按
