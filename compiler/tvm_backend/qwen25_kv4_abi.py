@@ -154,3 +154,57 @@ def record_offsets() -> dict[str, int]:
         "v_scales": V_SCALES_OFFSET,
         "record_bytes": KV4_RECORD_BYTES,
     }
+
+
+def quantize_int8(values: Iterable[float]) -> tuple[tuple[int, ...], float]:
+    """Symmetrically quantize one dynamic-A8 row using its stored scale."""
+    row = tuple(float(value) for value in values)
+    if not row or not all(math.isfinite(value) for value in row):
+        raise Kv4AbiError("dynamic A8 row must be non-empty and finite")
+    maximum = max(abs(value) for value in row)
+    if maximum == 0.0:
+        return tuple(0 for _ in row), 1.0
+    scale = maximum / 127.0
+    return (
+        tuple(max(-127, min(127, int(round(value / scale)))) for value in row),
+        scale,
+    )
+
+
+def qk_score_from_w4a8(
+    q_codes: Sequence[int], q_scale: float, k_codes: bytes, k_scale: float,
+) -> float:
+    """Reference one QK score after Direct W4A8's integer dot product.
+
+    This is the legal place to apply the gathered K scale: each output score
+    has exactly one K head/token scale.
+    """
+    if len(q_codes) != HEAD_DIM:
+        raise Kv4AbiError(f"Q code row must have {HEAD_DIM} elements")
+    k_values = dequantize_head(k_codes, k_scale)
+    q_values = tuple(int(value) * float(q_scale) for value in q_codes)
+    return sum(left * right for left, right in zip(q_values, k_values))
+
+
+def pv_dynamic_a8_input(
+    probabilities: Sequence[float], v_scales: Sequence[float],
+) -> tuple[tuple[int, ...], float]:
+    """Create the Direct-W4A8 A row for one PV reduction tile.
+
+    ``v_scales`` is per history token.  Quantizing only ``probabilities`` and
+    trying to multiply a V scale after GEMM would compute
+    ``scale * sum(p*qV)`` and is invalid.  This function forms
+    ``p[t] * sV[t]`` first, then performs the normal per-row Dynamic-A8
+    quantization.  Matrix can therefore accumulate the packed V4 codes with
+    no per-MAC floating operation.
+    """
+    if len(probabilities) != len(v_scales) or not probabilities:
+        raise Kv4AbiError("PV probabilities and V scales must be non-empty and same length")
+    weighted = []
+    for probability, scale in zip(probabilities, v_scales):
+        probability = float(probability)
+        scale = float(scale)
+        if not math.isfinite(probability) or not math.isfinite(scale) or scale <= 0.0:
+            raise Kv4AbiError("PV probabilities must be finite and V scales positive")
+        weighted.append(probability * scale)
+    return quantize_int8(weighted)

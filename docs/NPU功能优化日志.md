@@ -6047,3 +6047,9 @@ $\tilde p_t=p_t s^V_t$，再对 $\tilde p$ 做 Dynamic-A8 并与 V code 执行 D
 $\sum_t p_t(s^V_t q^V_t)$ 的数学意义，且将逐项 FP16 scale 运算放在 Complex 流水，Matrix 仍持续
 消费 8-bit A / 4-bit B。后续 RTL/CModel lowering 必须按此合同提供 scale gather 与流式预缩放；
 在此之前 KV4 ABI 仅为已验证的编译器存储格式，不宣称当前 SoC 已完成 KV4 推理。
+
+KV4 ABI 模块同时提供 QK/PV 数值参考：QK reference 先执行 INT8×INT4 整数 dot，再乘
+$q_s^Q s^K_t$；PV reference 先构造 $p_t s^V_t$，之后按 Dynamic-A8 规则产生 A8 code 和该行
+scale。测试显式构造不同历史 V scale，证明“先把 probability 量化，PV 完成后再乘某个 V scale”
+与正确求和不等价。`python3 -m unittest compiler.tests.test_qwen25_kv4_abi` 共 7 项通过。该
+reference 是后续 Direct W4A8 + Complex scale-gather 的 CModel/RTL bit-accurate 交叉验证基线。

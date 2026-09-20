@@ -61,3 +61,35 @@ class Qwen25Kv4AbiTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class Qwen25Kv4AttentionContractTests(unittest.TestCase):
+    def test_qk_applies_each_k_head_scale_after_integer_dot(self) -> None:
+        q = tuple((index % 11) - 5 for index in range(kv4.HEAD_DIM))
+        k = tuple(math.cos(index * 0.13) * 0.4 for index in range(kv4.HEAD_DIM))
+        packed, k_scale = kv4.quantize_head(k, role="K")
+        q_scale = 0.03125
+        actual = kv4.qk_score_from_w4a8(q, q_scale, packed, k_scale)
+        reference = sum(
+            int(code) * q_scale * value
+            for code, value in zip(q, kv4.dequantize_head(packed, k_scale))
+        )
+        self.assertAlmostEqual(actual, reference, places=7)
+
+    def test_pv_prescales_each_history_value_before_dynamic_a8(self) -> None:
+        probabilities = (0.52, 0.21, 0.17, 0.10)
+        v_scales = (0.125, 0.75, 0.03125, 0.5)
+        codes, a_scale = kv4.pv_dynamic_a8_input(probabilities, v_scales)
+        reconstructed = tuple(code * a_scale for code in codes)
+        expected = tuple(p * scale for p, scale in zip(probabilities, v_scales))
+        self.assertLess(max(abs(left - right) for left, right in zip(reconstructed, expected)), 0.001)
+        # A post-dot scale is not equivalent once V scales vary by history
+        # element.  Make that non-commutativity explicit in the ABI regression.
+        v_codes = (3, -2, 5, 1)
+        correct = sum(value * weight for value, weight in zip(v_codes, expected))
+        wrong = sum(value * probability for value, probability in zip(v_codes, probabilities)) * v_scales[0]
+        self.assertNotAlmostEqual(correct, wrong, places=4)
+
+    def test_pv_rejects_invalid_scale_vector(self) -> None:
+        with self.assertRaises(kv4.Kv4AbiError):
+            kv4.pv_dynamic_a8_input((0.5,), (0.0,))
