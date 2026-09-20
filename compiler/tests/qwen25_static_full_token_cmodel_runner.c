@@ -241,6 +241,20 @@ static int materialize_context_commands(
             }
             next_low = load_u64(next);
             next_high = load_u64(next + 8u);
+            if (((next_high >> 58u) & UINT64_C(0x3f)) == 52u) {
+                /* EVENT_REARM_RANGE has no address payload.  A context
+                 * patch may be placed immediately before it for stream
+                 * alignment, but applying the position delta to its low beat
+                 * turns the reserved-zero control payload into BAD_DESC. */
+                store_u64(output + (size_t)output_count * CMD_BYTES, next_low);
+                store_u64(output + (size_t)output_count * CMD_BYTES + 8u,
+                          next_high);
+                old_to_new[input_index] = output_count;
+                old_to_new[input_index + 1u] = output_count;
+                ++output_count;
+                input_index += 2u;
+                continue;
+            }
             if (patch_target == NPU_CONTEXT_PATCH_TARGET_ONLINE_VALID_LENGTH) {
                 if (npu_program_context_patch_apply_valid_length(
                         next_low, next_high, valid_tokens, position_bias,
@@ -446,6 +460,192 @@ static int run_streaming_range(npu_model_t *model, const uint8_t *commands,
     return 0;
 }
 
+static int read_token_sequence(const char *path, uint32_t **tokens,
+                               uint32_t *count)
+{
+    FILE *stream;
+    uint32_t *values = NULL;
+    uint32_t length = 0u;
+    uint32_t capacity = 0u;
+    char word[64];
+
+    if (path == NULL || tokens == NULL || count == NULL) return -1;
+    stream = fopen(path, "r");
+    if (stream == NULL) return -1;
+    while (fscanf(stream, "%63s", word) == 1) {
+        char *end = NULL;
+        unsigned long value = strtoul(word, &end, 0);
+        uint32_t *grown;
+        if (end == word || *end != '\0' || value >= 151936ul) {
+            free(values);
+            fclose(stream);
+            return -1;
+        }
+        if (length == capacity) {
+            uint32_t next_capacity = capacity == 0u ? 32u : capacity * 2u;
+            grown = (uint32_t *)realloc(values,
+                                        (size_t)next_capacity * sizeof(*values));
+            if (grown == NULL) {
+                free(values);
+                fclose(stream);
+                return -1;
+            }
+            values = grown;
+            capacity = next_capacity;
+        }
+        values[length++] = (uint32_t)value;
+    }
+    fclose(stream);
+    if (length == 0u) {
+        free(values);
+        return -1;
+    }
+    *tokens = values;
+    *count = length;
+    return 0;
+}
+
+/* Execute a reusable Q25FUL2 graph repeatedly while preserving backing
+ * memories (including the KV/session image).  The scheduler is reset at each
+ * token boundary so the event pool starts from the same architectural state
+ * as the SoC feeder.  This is deliberately a diagnostic entry point: it does
+ * not make a structural package executable or replace the SoC manifest gate. */
+static int run_token_sequence(
+    const uint8_t *source_commands, uint32_t source_count,
+    const uint8_t *embedding, size_t embedding_bytes,
+    const uint8_t *weights, size_t weight_bytes,
+    const uint8_t *parameters, size_t parameter_bytes,
+    const uint8_t *checkpoint_template, uint64_t source_base,
+    size_t weight_base, size_t parameter_base, uint64_t kv_offset,
+    const uint32_t *tokens, uint32_t token_count, const char *output_path,
+    int stream_submit, int emit_task_timeline)
+{
+    uint8_t *ddr = NULL;
+    uint8_t *l1 = NULL;
+    uint8_t *commands = NULL;
+    uint32_t *outputs = NULL;
+    uint8_t *checkpoint = NULL;
+    size_t ddr_bytes = align64(parameter_base + parameter_bytes + 8u);
+    uint64_t bases[6] = {0u};
+    npu_config_t config;
+    npu_model_t model;
+    opcode_profile_entry_t profile[NPU_ENGINE_COUNT][256] = {{{0u}}};
+    uint32_t position;
+    int result = -1;
+
+    ddr = (uint8_t *)calloc(1u, ddr_bytes);
+    l1 = (uint8_t *)calloc(1u, L1_BYTES);
+    outputs = (uint32_t *)calloc(token_count, sizeof(*outputs));
+    checkpoint = (uint8_t *)malloc(LAYERS * 4u);
+    if (ddr == NULL || l1 == NULL || outputs == NULL || checkpoint == NULL)
+        goto done;
+    memcpy(ddr, embedding, embedding_bytes);
+    memcpy(ddr + weight_base, weights, weight_bytes);
+    memcpy(ddr + parameter_base, parameters, parameter_bytes);
+    bases[1] = 0u;
+    bases[2] = (uint64_t)weight_base;
+    bases[3] = (uint64_t)parameter_base;
+    bases[4] = (uint64_t)(parameter_base + kv_offset);
+    bases[5] = (uint64_t)parameter_base;
+    npu_config_reference(&config);
+    config.l1_bytes = L1_BYTES;
+    config.task_entries = RTL_TASK_ENTRIES;
+    if (npu_model_init(&model, &config, l1, L1_BYTES, ddr, ddr_bytes) !=
+            NPU_STATUS_SUCCESS ||
+        npu_model_set_global_address_config(
+            &model, bases, 0u, ddr_bytes - 8u) != NPU_STATUS_SUCCESS)
+        goto done;
+
+    for (position = 0u; position < token_count; ++position) {
+        uint32_t command_count;
+        uint32_t command_start;
+        uint32_t next_checkpoint = 0u;
+        uint32_t index;
+        uint64_t previous_layer_cycle = model.cycle;
+        uint64_t previous_layer_dma = model.perf.dma_active_cycles;
+        uint64_t previous_layer_matrix = model.perf.matrix_mac_active_cycles;
+
+        /* Keep the backing memories (including KV cache) across tokens, but
+         * restart the command/event scheduler for each graph invocation.
+         * Q25FUL2 reuses event IDs across layer boundaries; a fresh
+         * scheduler is the same architectural boundary used by the SoC
+         * command feeder and avoids carrying stale event generations into a
+         * new token. */
+        if (npu_model_init(&model, &config, l1, L1_BYTES, ddr, ddr_bytes) !=
+                NPU_STATUS_SUCCESS ||
+            npu_model_set_global_address_config(
+                &model, bases, 0u, ddr_bytes - 8u) != NPU_STATUS_SUCCESS)
+            goto done;
+        previous_layer_cycle = model.cycle;
+        previous_layer_dma = model.perf.dma_active_cycles;
+        previous_layer_matrix = model.perf.matrix_mac_active_cycles;
+
+        memcpy(checkpoint, checkpoint_template, LAYERS * 4u);
+        memcpy(l1 + TOKEN_INDEX_L1, &tokens[position], sizeof(uint32_t));
+        if (materialize_context_commands(
+                source_commands, source_count, position, position + 1u,
+                source_base, parameter_base, parameter_bytes, &commands,
+                &command_count, checkpoint) != 0)
+            goto done;
+        for (command_start = 0u; command_start < command_count;) {
+            uint32_t batch = command_count - command_start;
+            uint32_t layer_checkpoint = next_checkpoint < LAYERS
+                ? load_u32(checkpoint + next_checkpoint * 4u) : UINT32_MAX;
+            if (!stream_submit && batch > config.task_entries)
+                batch = config.task_entries;
+            if (!stream_submit && batch > NPU_MAX_TASKS) batch = NPU_MAX_TASKS;
+            if (layer_checkpoint >= command_start &&
+                layer_checkpoint < command_start + batch)
+                batch = layer_checkpoint - command_start + 1u;
+            for (index = 0u; index < batch; ++index) {
+                const uint8_t *command = commands +
+                    (size_t)(command_start + index) * CMD_BYTES;
+                uint32_t opcode = opcode_field(command);
+                if (opcode == SET_WEIGHT_WINDOW_OPCODE ||
+                    opcode == SET_KV_WINDOW_OPCODE ||
+                    opcode == EVENT_REARM_OPCODE ||
+                    opcode == EVENT_REARM_RANGE_OPCODE) {
+                    batch = index == 0u ? 1u : index;
+                    break;
+                }
+            }
+            if (run_streaming_range(&model, commands, command_start, batch,
+                                    UINT64_C(1000000000), emit_task_timeline,
+                                    profile) != 0)
+                goto done;
+            command_start += batch;
+            if (next_checkpoint < LAYERS &&
+                command_start == load_u32(checkpoint + next_checkpoint * 4u) + 1u) {
+                next_checkpoint++;
+            }
+        }
+        if (next_checkpoint != LAYERS) goto done;
+        outputs[position] = load_u32(l1 + ARGMAX_RESULT_L1);
+        printf("QWEN25_STATIC_FULL_CMODEL_SEQUENCE position=%u input=%u "
+               "output=%u commands=%u cycles=%" PRIu64
+               " delta_cycles=%" PRIu64 " delta_dma=%" PRIu64
+               " delta_matrix_mac=%" PRIu64 "\n", position, tokens[position],
+               outputs[position], command_count, model.cycle,
+               model.cycle - previous_layer_cycle,
+               model.perf.dma_active_cycles - previous_layer_dma,
+               model.perf.matrix_mac_active_cycles - previous_layer_matrix);
+        fflush(stdout);
+        free(commands);
+        commands = NULL;
+    }
+    if (write_file(output_path, (const uint8_t *)outputs,
+                   (size_t)token_count * sizeof(*outputs)) != 0)
+        goto done;
+    result = 0;
+done:
+    free(commands);
+    free(checkpoint);
+    free(outputs);
+    free(ddr);
+    free(l1);
+    return result;
+}
+
 int main(int argc, char **argv)
 {
     uint8_t *commands = NULL, *embedding = NULL, *weights = NULL;
@@ -513,6 +713,29 @@ int main(int argc, char **argv)
     }
     weight_base = align64(embedding_bytes);
     parameter_base = align64(weight_base + weight_bytes);
+    {
+        const char *sequence_path = getenv("QWEN25_CMODEL_SEQUENCE_FILE");
+        if (sequence_path != NULL) {
+            uint32_t *sequence = NULL;
+            uint32_t sequence_count = 0u;
+            int sequence_status;
+            if (read_token_sequence(sequence_path, &sequence,
+                                    &sequence_count) != 0) {
+                fprintf(stderr, "cannot read CModel token sequence: %s\n",
+                        sequence_path);
+                goto cleanup;
+            }
+            sequence_status = run_token_sequence(
+                source_commands, command_count, embedding, embedding_bytes,
+                weights, weight_bytes, parameters, parameter_bytes,
+                checkpoint_raw, source_base, weight_base, parameter_base,
+                strtoull(argv[6], NULL, 0), sequence, sequence_count,
+                argv[8], stream_submit, emit_task_timeline);
+            free(sequence);
+            exit_code = sequence_status == 0 ? 0 : 1;
+            goto cleanup;
+        }
+    }
     if (materialize_context_commands(
             source_commands, command_count, 0u, 1u, source_base, parameter_base,
             parameter_bytes, &commands, &command_count,

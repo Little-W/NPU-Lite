@@ -5820,3 +5820,27 @@ SoC 侧继续使用本机 Verilator/DDR 仿真；前端对 structural-only 包�
 确认的是 CModel 单位置/交互已有通过记录、SoC 单位置 numeric 包已有通过记录；**可交互 Q25FUL2
 SoC Chat 尚未通过**。下一步必须先定位静态全图与量化 CPU/Python 的首个 layer divergence，再
 重新生成可复用包并以 SoC 的 `SOC_QWEN25_CHAT_TOKEN` 文本作为最终验收。
+## 2026-09-20：本机 CModel 多 position 调度复核与 SoC 语义门禁
+
+为响应本机仿真要求，`compiler/tests/qwen25_static_full_token_cmodel_runner.c` 增加了
+`QWEN25_CMODEL_SEQUENCE_FILE` 诊断入口。它读取一串 token，在同一 DDR/L1 backing memory
+上逐 position 执行 Q25FUL2 图并保留 KV 写回；每个 position 重新初始化 CModel 的任务、事件
+和流水状态，避免 Q25FUL2 图在层间重复使用事件 ID 时携带上一个 position 的 generation。
+
+复核中发现一个实际 ABI 问题：`CONTEXT_PATCH` 紧邻 `EVENT_REARM_RANGE` 时，按 position 将
+patch delta 写入 rearm 的 low beat 会破坏控制指令的保留零字段，第二个 position 返回
+`NPU_STATUS_BAD_DESC`。现在 materializer 对该 pair 保留原始 rearm payload，只对地址型后继
+命令执行 patch。CModel 44 项测试和相关 Python 单元测试共 37 项通过；30-token ChatML
+诊断序列完整跑通，日志为
+`.work/logs/qwen25_q25ful2_sequence_fixed_patch_local_20260920.log`。
+
+这次运行只证明命令/事件状态可以连续推进，不能证明静态 Q25FUL2 的模型数值正确。该序列的
+首 position 输出 token 为 `120042`，同一输入 `151644` 的 Python AWQ 浮点参考 top-1 为
+`52643`，对照日志为 `.work/logs/qwen25_python_sequence_top1_local_20260920.log`。因此
+Q25FUL2 仍保持 structural-only，不进入 SoC Chat；本机 SoC 前端明确拒绝并记录
+`.work/logs/qwen25_soc_chat_local_current_preflight_20260920.log`。可运行的 MQR4 CModel
+交互终端单 token 回归仍输出“您好”，日志为
+`.work/logs/qwen25_cmodel_chat_local_current_20260920.log`。
+
+本轮结论是：CModel 交互短路径可运行，Q25FUL2 多 position 控制流已修复，但静态图与 Python
+语义尚未对齐；在完成量化/权重图的数值门禁前，不开放 SoC chat 包。
