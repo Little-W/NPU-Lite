@@ -719,10 +719,10 @@ AREF/有效长度，以及重放固定的 128-token attention 块。Sequencer �
 cursor 回跳和 fast-skip；删除它们会迫使编译器为每个 position 展开完整指令图，或让 CPU 每个
 token 改写指令，都会增加 DDR 流量和主机延迟。
 
-需要单独关注的是，当前 `CONTEXT_LOOP_END` 的实现会丢弃循环尾部的预取项，等待
-`fetch_state=IDLE`、`outstanding=0` 且 ACK 清空后，再把 cursor 回到 loop body。这个“有界跳转”
-保证了同一组 L1/KV scratch 不被下一轮覆盖，语义上是必要的，但会在每个 128-token chunk 之间
-形成控制气泡。它不是增加通用 branch 可以解决的问题。后续若要提高 PE 利用率，应在保持跳转
-语义的前提下，把下一轮 command burst 的取指与当前轮末尾的 DMA/Complex 排空做安全流水化，或
-为 loop body 提供双 scratch bank；不能直接放宽回跳条件，否则会产生旧事件、L1 buffer 和 KV
-写槽的竞争。
+需要单独关注的是，`CONTEXT_LOOP_END` 必须丢弃循环尾部的旧预取项，并等待旧 MIF burst 排空；
+否则会把上一轮 command 混入下一轮。原实现还额外等待 `outstanding=0` 和 ACK 清空后才重新发起
+下一轮 burst，形成不必要的控制气泡。现已在 `9a8ff6c` 中把顺序改为：旧 burst 排空后立即发起
+下一轮 body 的 MIF 预取，随后才等待旧任务/ACK 清空，最后才允许从 FIFO 派发新 body。这样没有
+放宽事件和 L1/KV 写槽的覆盖条件，只把取指延迟隐藏在计算排空期间；`make -C rtl
+program-sequencer-test` 已通过。若后续仍需降低气泡，再评估双 scratch bank，不能直接放宽回跳
+条件。
