@@ -673,3 +673,19 @@ position 图，输出 token `21467` 与 golden 一致。使用
 命令。它适合功能二分，不适合直接作为长对话性能回归：本机 12-thread 仿真每 10M 周期约
 耗时 280 s，完整前缀预计超过 40 h。要完成三轮 32K 验收，必须使用可复用/流式 position
 图或提供预填充 KV 的短图入口；不能把单 position 的 1.9481 token/s 外推为完整对话结果。
+
+## 2026-09-20：任务窗口 8→16 实验判负
+
+为验证 `program_outstanding=8` 是否限制了 DMA/Matrix 并行，将 SoC 顶层和 Chat testbench
+临时参数化为 `NPU_TASK_SLOTS`，并以 `NPU_TASK_SLOTS=16` 构建独立 Verilator 镜像。
+实验没有修改默认 8-slot 配置，也没有扩大 MIF 读环。16-slot 镜像在约 704 条命令处输出：
+
+```text
+VERILATOR_SOC_QWEN25_FULL_PROGRAM_DIAG status=2 error_addr=0x0
+cursor=0x1000002d80 fetched=708 processed=704 fetch_state=1
+```
+
+这表明当前 program sequencer、事件表或软件命令流仍依赖 8-slot 的完成/回收节奏，简单增加
+在途任务会触发协议错误，不能作为吞吐优化合入。实验镜像已废弃，RTL 恢复默认 8-slot；主线
+10M～20M 周期遥测仍显示 Matrix PE 利用率约 96.4%～96.7%，所以当前短板仍是 DMA/MIF 请求
+间空洞，后续应优化编译器跨任务预取和事件生命周期，而不是增加并发槽位。
