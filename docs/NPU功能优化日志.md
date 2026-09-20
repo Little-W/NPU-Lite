@@ -6053,3 +6053,18 @@ $q_s^Q s^K_t$；PV reference 先构造 $p_t s^V_t$，之后按 Dynamic-A8 规则
 scale。测试显式构造不同历史 V scale，证明“先把 probability 量化，PV 完成后再乘某个 V scale”
 与正确求和不等价。`python3 -m unittest compiler.tests.test_qwen25_kv4_abi` 共 7 项通过。该
 reference 是后续 Direct W4A8 + Complex scale-gather 的 CModel/RTL bit-accurate 交叉验证基线。
+
+### 2026-09-20：修正 Direct W4A8 阶段 telemetry 的状态索引
+
+`tb_npu_matrix_direct_array_engine` 的 grouped-W4A8 profile 原先以裸数组下标解释
+`npu_matrix_direct_array_controller.state_t`，从 `ST_PARAM_WAIT1` 起整体错位两项。结果中标为
+`outprep` 的 `qwen_down_proj_k4864=2090` 周期实际是 `ST_COMPUTE`，不能据此误判输出整理成为
+矩阵瓶颈。
+
+回归改为显式镜像控制器的状态编码，并单独报告 `accum_load/outprep/outstore/outwait/block_clear`。
+修正后的 Qwen down projection K=4864 定向数据为：参数读取 192 cycle、A-cache 684、panel wait
+38、**compute 2090**、compute drain 456、真实 outprep 38、quant drain 228；PE active slots
+仍为 `9728/9728`，说明计算窗口内不存在 PE 气泡。完整 `matrix-direct-array` 定向回归通过，日志为
+`.work/logs/matrix_direct_profile_state_labels_20260920.log`。这项变更只修正测量语义，不改变
+RTL 数据通路；结论是 Direct W4A8 的主要可优化项仍为面板/A-cache 供给和跨组流水，而不是输出
+写回阶段。

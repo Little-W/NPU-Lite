@@ -79,6 +79,34 @@ module tb_npu_matrix_direct_array_engine;
   integer l1_read_request_count;
   integer b_only_request_count;
   integer state_cycle_count [0:31];
+
+  // Keep performance telemetry tied to the controller's encoded state order.
+  // The values deliberately mirror npu_matrix_direct_array_controller.state_t;
+  // a mislabeled state profile can otherwise send optimization work to the
+  // wrong pipeline stage even though the numerical test passes.
+  localparam integer ST_VALIDATE = 1;
+  localparam integer ST_VALIDATE_AWQ = 2;
+  localparam integer ST_PARAM_REQ0 = 3;
+  localparam integer ST_PARAM_WAIT0 = 4;
+  localparam integer ST_PARAM_REQ1 = 5;
+  localparam integer ST_PARAM_WAIT1 = 6;
+  localparam integer ST_PARAM_CHECK = 7;
+  localparam integer ST_TILE_SETUP = 8;
+  localparam integer ST_ACCUM_LOAD = 9;
+  localparam integer ST_A_CACHE_REQ = 10;
+  localparam integer ST_PANEL_PRIME = 11;
+  localparam integer ST_PANEL_WAIT = 12;
+  localparam integer ST_COMPUTE = 13;
+  localparam integer ST_COMPUTE_DRAIN = 14;
+  localparam integer ST_OUT_PREP = 15;
+  localparam integer ST_OUT_STORE = 16;
+  localparam integer ST_OUT_WAIT = 17;
+  localparam integer ST_QUANT_ISSUE = 18;
+  localparam integer ST_QUANT_DRAIN = 19;
+  localparam integer ST_QUANT_STORE = 20;
+  localparam integer ST_QUANT_WAIT = 21;
+  localparam integer ST_BLOCK_CLEAR = 22;
+  localparam integer ST_DONE = 23;
   logic matrix_array_issue;
   logic [63:0] compute_window_cycles;
   logic [63:0] active_step_cycles;
@@ -520,25 +548,31 @@ module tb_npu_matrix_direct_array_engine;
                dut.u_controller.requant_entry_q[0],
                dut.u_controller.logical_k_q);
       end
-      $display("DIRECT_ARRAY_W4A8_GROUPED_PROFILE %s K=%0d cycles=%0d param=%0d setup=%0d acache=%0d prime=%0d panel_wait=%0d compute=%0d compute_drain=%0d outprep=%0d quant_issue=%0d quant_drain=%0d quant_store=%0d quant_wait=%0d done=%0d pe_window=%0d pe_step=%0d pe_active=%0d pe_available=%0d",
+      $display("DIRECT_ARRAY_W4A8_GROUPED_PROFILE %s K=%0d cycles=%0d param=%0d setup=%0d accum_load=%0d acache=%0d prime=%0d panel_wait=%0d compute=%0d compute_drain=%0d outprep=%0d outstore=%0d outwait=%0d quant_issue=%0d quant_drain=%0d quant_store=%0d quant_wait=%0d block_clear=%0d done=%0d pe_window=%0d pe_step=%0d pe_active=%0d pe_available=%0d",
                label, k_size, timeout,
-               state_cycle_count[1]-state_before[1] +
-                 state_cycle_count[2]-state_before[2] +
-                 state_cycle_count[3]-state_before[3] +
-                 state_cycle_count[4]-state_before[4] +
-                 state_cycle_count[5]-state_before[5],
-               state_cycle_count[6]-state_before[6],
-               state_cycle_count[8]-state_before[8],
-               state_cycle_count[9]-state_before[9],
-               state_cycle_count[10]-state_before[10],
-               state_cycle_count[11]-state_before[11],
-               state_cycle_count[12]-state_before[12],
-               state_cycle_count[13]-state_before[13],
-               state_cycle_count[16]-state_before[16],
-               state_cycle_count[17]-state_before[17],
-               state_cycle_count[18]-state_before[18],
-               state_cycle_count[19]-state_before[19],
-               state_cycle_count[21]-state_before[21],
+               state_cycle_count[ST_VALIDATE]-state_before[ST_VALIDATE] +
+                 state_cycle_count[ST_VALIDATE_AWQ]-state_before[ST_VALIDATE_AWQ] +
+                 state_cycle_count[ST_PARAM_REQ0]-state_before[ST_PARAM_REQ0] +
+                 state_cycle_count[ST_PARAM_WAIT0]-state_before[ST_PARAM_WAIT0] +
+                 state_cycle_count[ST_PARAM_REQ1]-state_before[ST_PARAM_REQ1] +
+                 state_cycle_count[ST_PARAM_WAIT1]-state_before[ST_PARAM_WAIT1] +
+                 state_cycle_count[ST_PARAM_CHECK]-state_before[ST_PARAM_CHECK],
+               state_cycle_count[ST_TILE_SETUP]-state_before[ST_TILE_SETUP],
+               state_cycle_count[ST_ACCUM_LOAD]-state_before[ST_ACCUM_LOAD],
+               state_cycle_count[ST_A_CACHE_REQ]-state_before[ST_A_CACHE_REQ],
+               state_cycle_count[ST_PANEL_PRIME]-state_before[ST_PANEL_PRIME],
+               state_cycle_count[ST_PANEL_WAIT]-state_before[ST_PANEL_WAIT],
+               state_cycle_count[ST_COMPUTE]-state_before[ST_COMPUTE],
+               state_cycle_count[ST_COMPUTE_DRAIN]-state_before[ST_COMPUTE_DRAIN],
+               state_cycle_count[ST_OUT_PREP]-state_before[ST_OUT_PREP],
+               state_cycle_count[ST_OUT_STORE]-state_before[ST_OUT_STORE],
+               state_cycle_count[ST_OUT_WAIT]-state_before[ST_OUT_WAIT],
+               state_cycle_count[ST_QUANT_ISSUE]-state_before[ST_QUANT_ISSUE],
+               state_cycle_count[ST_QUANT_DRAIN]-state_before[ST_QUANT_DRAIN],
+               state_cycle_count[ST_QUANT_STORE]-state_before[ST_QUANT_STORE],
+               state_cycle_count[ST_QUANT_WAIT]-state_before[ST_QUANT_WAIT],
+               state_cycle_count[ST_BLOCK_CLEAR]-state_before[ST_BLOCK_CLEAR],
+               state_cycle_count[ST_DONE]-state_before[ST_DONE],
                compute_window_cycles, active_step_cycles,
                active_pe_slots, available_pe_slots);
       for (integer col = 0; col < 16; col++) begin
