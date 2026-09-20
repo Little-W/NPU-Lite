@@ -1010,3 +1010,19 @@ CModel 多 position 数值门禁，再启动 SoC 长对话。
 `/home/yusen/.opt/qwen25-venv/bin/python3` 执行 20 项测试全部通过；该改动已提交为后续
 待数值门禁的优化候选。隔离导出和 CModel 多位置回归完成前，不把它替换为后台 SoC 包，也不
 宣称 token/s 提升。
+
+### 2026-09-21：环槽提前预取候选数值门禁失败
+
+隔离导出目录
+`qwen25_static_full_q25ful2_32k_ring4_20260921` 使用上述环槽释放点依赖生成，随后运行完整
+CModel 多位置序列。候选在第 2 个位置即输出 `18493`，而已验证的 v31 两面板基线输出为
+`16`；因此该改动引入了 MQR4/L1 生命周期失配，不能作为性能优化合入。候选 CModel 日志为：
+
+```text
+.work/logs/q25_ring4_cmodel_validation_20260921.log
+```
+
+源码已恢复到 commit `84ab79e` 验证过的两面板依赖，失败候选包和进程均不再用于 SoC。这个
+反例说明仅按 DMA 写入槽位推断释放点是不充分的，MQR4 的 descriptor、profile/state snapshot
+和 ordered command 顺序仍共同约束 panel 生命周期；后续必须先在 CModel 中建立逐 panel 的
+读写区间检查，再尝试缩短依赖。

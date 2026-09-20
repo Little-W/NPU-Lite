@@ -2749,21 +2749,9 @@ def _batch_mqr4_weight_prefetch(
         elif batch == 1:
             dependencies = [profile_name]
         else:
-            # The ring has four independent L1 slots.  A batch only has to
-            # wait when it reuses the slot of an older batch; the first pass
-            # through slots 2 and 3 can therefore be fetched while slots 0
-            # and 1 are being consumed.  The old ``batch-1`` anchor left
-            # these free slots idle and made the MIF request stream bursty.
-            previous_batch = batch - len(ring)
-            if previous_batch >= 0:
-                previous_last_tile = (
-                    (previous_batch + 1) * batch_panels - 1
-                )
-                dependencies = [
-                    f"{operation_prefix}_accum_{previous_last_tile}"
-                ]
-            else:
-                dependencies = [profile_name]
+            dependencies = [
+                f"{operation_prefix}_accum_{first_tile - 1 - batch_panels}"
+            ]
         batch_operation: dict[str, Any] = {
             "name": name, "engine": "dma", "opcode": "COPY_1D",
             "fields": {
@@ -2821,26 +2809,18 @@ def _batch_mqr4_weight_prefetch(
         insertion = batch1_index - removed_before + 1
         operations.insert(insertion, batch_operations[1])
 
-    # Later batches reuse one L1 batch only after its Matrix consumers have
-    # retired.  Insert from the tail so indices of earlier anchors remain
-    # stable while each transfer overlaps the other batch's ACCUM steps.  The
-    # first pass through ring slots 2 and 3 has no release anchor; place those
-    # transfers immediately after batch 1 so they can issue early.
+    # Later batches reuse one L1 batch only after its four Matrix consumers
+    # have retired.  Insert from the tail so indices of earlier anchors remain
+    # stable while each transfer overlaps the other batch's four ACCUM steps.
     for batch in range(len(batch_operations) - 1, 1, -1):
         first_tile = batch * batch_panels
-        previous_batch = batch - len(ring)
-        if previous_batch < 0:
-            insertion = operations.index(batch_operations[1]) + 1
-        else:
-            previous_last_tile = (previous_batch + 1) * batch_panels - 1
-            anchor_name = f"{operation_prefix}_accum_{previous_last_tile}"
-            anchor = by_name.get(anchor_name)
-            if anchor is None:
-                raise Qwen25StaticFullTokenError(
-                    f"layer{layer} {projection} batch {batch} has no release ACCUM"
-                )
-            insertion = operations.index(anchor) + 1
-        operations.insert(insertion, batch_operations[batch])
+        anchor_name = f"{operation_prefix}_accum_{first_tile - 1 - batch_panels}"
+        anchor = by_name.get(anchor_name)
+        if anchor is None:
+            raise Qwen25StaticFullTokenError(
+                f"layer{layer} {projection} batch {batch} has no release ACCUM"
+            )
+        operations.insert(operations.index(anchor) + 1, batch_operations[batch])
     return True
 
 

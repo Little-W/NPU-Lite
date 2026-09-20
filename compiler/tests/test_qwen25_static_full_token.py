@@ -1052,25 +1052,15 @@ class Qwen25StaticFullTokenTests(unittest.TestCase):
                     batch_names[batch],
                     by_name[f"{root}_accum_{tile}"]["depends_on"],
                 )
-        ring = len(full_token.MQR4_WEIGHT_BATCH_L1_RING)
         for batch in range(2, batch_count):
-            previous_batch = batch - ring
-            if previous_batch < 0:
-                self.assertEqual(
-                    by_name[batch_names[batch]]["depends_on"], [profile]
-                )
-                self.assertGreater(
-                    names.index(batch_names[batch]), names.index(batch_names[1])
-                )
-            else:
-                previous_last_tile = (previous_batch + 1) * batch_panels - 1
-                anchor = f"{root}_accum_{previous_last_tile}"
-                self.assertEqual(
-                    by_name[batch_names[batch]]["depends_on"], [anchor]
-                )
-                self.assertEqual(
-                    names.index(batch_names[batch]), names.index(anchor) + 1,
-                )
+            first_tile = batch * batch_panels
+            anchor = f"{root}_accum_{first_tile - 1 - batch_panels}"
+            self.assertEqual(
+                by_name[batch_names[batch]]["depends_on"], [anchor]
+            )
+            self.assertEqual(
+                names.index(batch_names[batch]), names.index(anchor) + 1,
+            )
 
     def test_lm_head_prefetch_overlaps_argmax_with_next_first_panel(self) -> None:
         weight = "full.lm_head.segment1.lm_head_c16_32.wb0.weight_dma"
