@@ -5760,3 +5760,16 @@ SoC-chat 尚未通过，阻塞点是完整静态图/量化参数导出一致性�
 曾尝试在临时 composition 副本中应用 v25 的 LM-head per-vocabulary scale correction，
 但 263 万条 Q25FUL2 命令图导出在 11 分钟后内存达到约 8.3 GiB，未形成完整制品，已终止并
 清理；该实验不改变主线文件。
+
+### 2026-09-20：本机回归结论（最终核对）
+
+本机重新执行的 CModel 回归日志为 `.work/logs/cmodel_test_local_final_20260920.log`，结果为
+`44 tests, 0 failures`。交互终端日志 `.work/logs/qwen25_cmodel_chat_local_final_nihao_20260920.log`
+中输入“你好”后输出“您好”，返回码为 0。
+
+SoC Chat 前端的本机单元测试为 `.work/logs/qwen25_soc_frontend_unittest_local_20260920.log`，
+共 21 项通过。当前默认 Q25FUL2 32K 包的预检日志
+`.work/logs/qwen25_soc_chat_local_default_preflight_20260920.stdout` 明确报告
+`structural-compile-only`，因此 SoC 终端不会启动一个未经完整数值验收的模型图。已验证的 SoC
+证据仍限于 `qwen25_static_numeric_v26_l1fix.bin` 的单位置数值回归；在 Q25FUL2 通过完整
+24 层 CModel 数值门禁并与 v25 CModel 首 token 对齐前，不宣称 SoC Chat 正确。
