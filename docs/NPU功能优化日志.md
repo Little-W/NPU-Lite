@@ -6024,3 +6024,26 @@ Direct W4A8 数据面，并定义每 token/head scale 的精确定点合并合�
 
 该工具不改变运行时 RTL；它仅把长期上下文的物理带宽上界纳入编译器与硬件评审，并防止后续
 性能优化在错误的 KV 精度假设下推进。
+
+### 2026-09-20：32K KV4 的字节 ABI 与 W4A8 计算合同
+
+为把 32K DDR roofline 的 KV4 候选转成可复核的数据面，新增
+`compiler/tvm_backend/qwen25_kv4_abi.py`。Qwen2.5 每层有 2 个 KV head、每 head 64 个元素；
+每个 token/layer 的记录固定为：K 的两个 head 各 32 B packed signed-INT4 code，V 的两个 head
+各 32 B code，随后以相同 head 顺序保存 K0、K1、V0、V1 四个 binary16 scale。总长度为
+`128 + 4×2 = 136 B`，恰为 8-byte 整数倍，DMA 可使用固定 `136 B` stride 的 PACK/GATHER，
+无需填充至 144 B，也无需运行时 branch。INT4 半字节采用项目统一的低 nibble 为低下标元素的
+two's-complement 格式。
+
+量化时先按每 token/head 的 absmax/7 求 scale，再将该 scale 圆整并存为 FP16，最后按**存储后**
+的 FP16 scale 生成 code。故 CModel/RTL 的共同恢复合同为 $\hat{x}_i=q_i s_{h,t}^{\mathrm{FP16}}$，
+避免以未存储的 FP32 scale 编码而解码使用 FP16 scale 所产生的无来源差异。独立 ABI 回归覆盖
+136 B layout、offset、符号半字节、全零 head、FP16 scale 和最大误差界。
+
+这不是把当前 INT16 KV 的 dtype 标志直接改为 INT4。QK 中每个历史 K 向量的 scale 随 token/head
+变化：Direct W4A8 先产生整数 score，再由 Complex 将相应的 K scale 与 Q 的 Dynamic-A8 scale
+应用到该 score。PV 中 V scale 位于归约维度，不能在点积以后统一处理；必须先执行
+$\tilde p_t=p_t s^V_t$，再对 $\tilde p$ 做 Dynamic-A8 并与 V code 执行 Direct W4A8。这一变换保持
+$\sum_t p_t(s^V_t q^V_t)$ 的数学意义，且将逐项 FP16 scale 运算放在 Complex 流水，Matrix 仍持续
+消费 8-bit A / 4-bit B。后续 RTL/CModel lowering 必须按此合同提供 scale gather 与流式预缩放；
+在此之前 KV4 ABI 仅为已验证的编译器存储格式，不宣称当前 SoC 已完成 KV4 推理。
