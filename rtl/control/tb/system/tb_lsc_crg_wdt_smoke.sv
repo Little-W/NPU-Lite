@@ -297,7 +297,7 @@ module tb_lsc_crg_wdt_smoke;
 
     csr_access(1'b0, 16'h0008, 64'd0, read_data, response_status);
     if ((response_status != 2'b00) ||
-        (read_data != 64'h0000_0000_0000_0fe7)) begin
+        (read_data != 64'h0000_0000_0000_1fe7)) begin
       $fatal(1, "LSC descriptor/MQR4/Dynamic-A8/context ISA features are incorrect");
     end
 
