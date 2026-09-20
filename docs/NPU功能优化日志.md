@@ -5773,3 +5773,24 @@ SoC Chat 前端的本机单元测试为 `.work/logs/qwen25_soc_frontend_unittest
 `structural-compile-only`，因此 SoC 终端不会启动一个未经完整数值验收的模型图。已验证的 SoC
 证据仍限于 `qwen25_static_numeric_v26_l1fix.bin` 的单位置数值回归；在 Q25FUL2 通过完整
 24 层 CModel 数值门禁并与 v25 CModel 首 token 对齐前，不宣称 SoC Chat 正确。
+
+### 2026-09-20：可复用 KV patch 顺序修复与本机终端复核
+
+检查 `qwen25_static_vertical_slice.py` 时发现，插入可复用 RoPE patch 后仍使用旧的
+`scatter_index`，会把 `dst_aref` 的 `CONTEXT_PATCH` 插到 ROPE 指令之前，导致后续执行把
+patch 作用到错误的命令。现改为在所有插入完成后按当前操作名重新定位
+`full.layer0.kv_ring_scatter`，并增加测试断言 patch 紧邻 `SCATTER_ND`。提交为 `65fade2`，
+`python3 -m unittest compiler.tests.test_qwen25_static_vertical_slice` 结果为 **16 tests,
+0 failures**。
+
+用修复后的派生命令流运行 Q25FUL2 CModel 全图，周期从约 `45,086,601` 降至
+`38,432,901`，但首 token 仍为 `114437`（“二楼”），而 v25 CModel-chat 的同一“你好”首
+token 为 `108386`（“您好”）。因此该修复确认了调度命令顺序问题并改善了周期，尚未解决
+Q25FUL2 静态图与 CModel-chat 的量化/LM-head 数值合同差异。
+
+本机 CModel 交互终端以 8-token 上限复核，日志为
+`.work/logs/qwen25_cmodel_chat_local_nihao_8tok_20260920.log`，已流式输出“您好！在中文中，
+‘你好’”，随后正常返回提示符。SoC 32K 包预检仍按设计拒绝
+`structural_compile_only=true`，日志为
+`.work/logs/qwen25_soc_chat_local_preflight_final_20260920.stdout`；在静态图首 token 与
+CModel-chat 对齐前，不绕过该保护，也不宣称 SoC Chat 已正确。
