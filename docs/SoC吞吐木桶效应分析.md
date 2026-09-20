@@ -1026,3 +1026,11 @@ CModel 多位置序列。候选在第 2 个位置即输出 `18493`，而已验�
 反例说明仅按 DMA 写入槽位推断释放点是不充分的，MQR4 的 descriptor、profile/state snapshot
 和 ordered command 顺序仍共同约束 panel 生命周期；后续必须先在 CModel 中建立逐 panel 的
 读写区间检查，再尝试缩短依赖。
+
+截至同一后台任务的 `sim_cycles=90,000,000` 检查点，SoC 仍没有
+`SOC_QWEN25_CHAT_TOKEN` 或轮次结束标记，但 `program_error_status=0`、`program_outstanding=8`
+保持正常。遥测为 NPU 活跃 `89,261,093/90,000,000`（99.18%）、Matrix PE
+`26,132,480/26,132,480`（100%）、MIF active `33,450,047`、请求间 idle `56,428,175`，
+AXI 读 beat `31,558,422`，`mif_ar_stall=29`。读流量约 252.5 MB/0.9 s，MIF 有效比例仍
+只有 37.2%；这是运行中的带宽利用率诊断，不是 token/s 验收值。只有出现 token/turn marker
+后，才能用完整输出时间计算首 token及三轮平均吞吐。
