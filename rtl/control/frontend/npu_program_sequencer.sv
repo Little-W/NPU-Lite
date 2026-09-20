@@ -133,6 +133,10 @@ module npu_program_sequencer #(
   logic [31:0] loop_end_index_q;
   logic [31:0] loop_iteration_q;
   logic [7:0]  loop_chunk_log2_q;
+  /* Set once the next loop-body burst has been launched.  This lets command
+   * fetch overlap the drain of the previous iteration without repeatedly
+   * rewinding the cursor while MIF is waiting for a request. */
+  logic        loop_refetch_started_q;
 
   logic [48:0] program_last_byte;
   logic program_range_overflow;
@@ -504,6 +508,7 @@ module npu_program_sequencer #(
       loop_end_index_q <= 32'd0;
       loop_iteration_q <= 32'd0;
       loop_chunk_log2_q <= 8'd0;
+      loop_refetch_started_q <= 1'b0;
     end else begin
       if (clear_i && !busy_q) begin
         done_q <= 1'b0;
@@ -545,6 +550,7 @@ module npu_program_sequencer #(
         loop_end_index_q <= 32'd0;
         loop_iteration_q <= 32'd0;
         loop_chunk_log2_q <= 8'd0;
+        loop_refetch_started_q <= 1'b0;
         if (command_count_i == 0) begin
           busy_q <= 1'b0;
           done_q <= 1'b1;
@@ -841,12 +847,14 @@ module npu_program_sequencer #(
                   fetch_state_q <= FETCH_IDLE;
                 end
                 loop_iteration_q <= loop_iteration_q + 1'b1;
+                loop_refetch_started_q <= 1'b0;
                 state_q <= SEQ_WAIT_LOOP_DRAIN;
               end else begin
                 processed_count_q <= loaded_command_index + 1'b1;
                 loop_active_q <= 1'b0;
                 loop_iteration_q <= 32'd0;
                 loop_chunk_log2_q <= 8'd0;
+                loop_refetch_started_q <= 1'b0;
                 if (loaded_command_index + 1'b1 == total_count_q)
                   state_q <= SEQ_WAIT_DRAIN;
                 else
@@ -994,16 +1002,22 @@ module npu_program_sequencer #(
             if (halted_q) begin
               state_q <= SEQ_WAIT_DRAIN;
             end else if ((fetch_state_q == FETCH_IDLE) &&
-                         (outstanding_after_events == 0) &&
-                         !ack_pending_after_events) begin
+                         !loop_refetch_started_q) begin
+              /* The command ring was cleared at LOOP_END, so the next
+               * physical body can be fetched while the previous body's
+               * tasks and ACKs are still draining.  The body is not
+               * dispatched until the drain condition below holds. */
               cursor_q <= program_base_q +
                           ({16'd0, loop_body_start_q} << 4);
               fetched_count_q <= loop_body_start_q;
               processed_count_q <= loop_body_start_q;
-              buffer_count_q <= '0;
-              buffer_read_ptr_q <= '0;
-              buffer_write_ptr_q <= '0;
               fetch_state_q <= FETCH_REQUEST;
+              loop_refetch_started_q <= 1'b1;
+            end else if ((fetch_state_q == FETCH_IDLE) &&
+                         loop_refetch_started_q &&
+                         (outstanding_after_events == 0) &&
+                         !ack_pending_after_events) begin
+              loop_refetch_started_q <= 1'b0;
               state_q <= SEQ_WAIT_COMMAND;
             end
           end
