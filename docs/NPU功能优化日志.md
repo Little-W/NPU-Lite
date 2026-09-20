@@ -5874,4 +5874,8 @@ Makefile 增加 `qwen25-static-32k-package`，生成
 共享 embedding、W4 权重、常量、tokenizer 和 32768-token KV ring，命令图只生成一次，不按每个
 position 复制。该入口只改变导出容量和 ABI 标记，不绕过完整 24 层 CModel 数值门禁；在首个
 position 与 Python/AWQ 对齐前，manifest 仍保持 `structural_compile_only=true`，SoC chat 前端应
-继续拒绝它。后续验收必须使用多 position、KV 保留和 32K 边界测试。
+继续拒绝它。实际导出包为 841.09 MiB，SHA-256 为
+`a093e708cf45ba51831e08e45cfe88ece047d39fafd4c3d138c34426fe2e641a`；结构/RTL 预检报告为
+`.work/logs/qwen25_q25ful2_32k_export_acceptance_20260920.json`，其中 `ready=true`，包含
+`86064` 个上下文 patch 和 `86352` 个在线 Softmax/PV 标志。后续验收必须使用多 position、KV
+保留和 32K 边界测试。
