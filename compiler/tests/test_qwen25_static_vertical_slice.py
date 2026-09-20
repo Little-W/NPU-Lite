@@ -332,6 +332,19 @@ class Qwen25StaticVerticalSliceTests(unittest.TestCase):
             ".kv_history.source_patch",
             [operation["name"] for operation in document["operations"]],
         )
+        operations = document["operations"]
+        scatter_index = next(
+            index for index, operation in enumerate(operations)
+            if operation["name"] == "full.layer0.kv_ring_scatter"
+        )
+        self.assertGreater(scatter_index, 0)
+        self.assertEqual(
+            operations[scatter_index - 1]["opcode"], "CONTEXT_PATCH"
+        )
+        self.assertEqual(
+            operations[scatter_index - 1]["fields"]["control"]["target"],
+            "dst_aref",
+        )
         self.assertTrue(any(
             operation["opcode"] == "CONTEXT_PATCH"
             and operation["fields"]["control"]["target"] == "online_valid_length"

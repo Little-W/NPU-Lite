@@ -829,7 +829,16 @@ def _append_reusable_attention(
         )
         operations[rope_index]["name"] = "full.layer0.reusable_rope_coeff_patch"
     scatter_name = "full.layer0.kv_ring_scatter"
-    scatter_index = operations_by_name.get(scatter_name)
+    # The rope patch above inserts commands before the scatter operation.  Do
+    # not reuse the stale index captured before those insertions: doing so
+    # places the destination AREF patch in front of a ROPE command, and the
+    # reusable CModel/SoC path then tries to patch the ROPE destination rather
+    # than the KV-ring SCATTER_ND command.
+    scatter_index = next(
+        (index for index, item in enumerate(operations)
+         if str(item.get("name")) == scatter_name),
+        None,
+    )
     if scatter_index is not None:
         operations.insert(
             scatter_index,
