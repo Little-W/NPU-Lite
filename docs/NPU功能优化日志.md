@@ -5964,8 +5964,10 @@ pipeline，`NORM` 增加明确的 `raw_fp32` ABI，而不依赖 dtype 猜测：`
 以 `[1,-2,3,-4]` 和全 1 gamma 验证 binary32 RMSNorm 输出，并验证非 1.0 scale 被拒绝；汇编器回归
 验证 metadata 标志和非法容器/scale 拒绝。`make -C cmodel test`（44 项，包含 direct descriptor
 和 inline command 的 raw RMSNorm 数值回归）、`python3 -m unittest compiler.tests.test_npu_assembler`
-（57 项）以及 `tb_npu_complex_engine` RTL directed regression 均通过。控制面 `control-test` 正在
-执行既有 scheduler 参数扫描；通过后再将该路径接入静态 Qwen lowering。
+（57 项）以及 `tb_npu_complex_engine` RTL directed regression 均通过。完整 `control-test` 在既有
+KV-window scheduler 断言（`tb_inline_scheduler_smoke.sv:537`）处停止，未执行到新增 raw case；以相同
+Verilator 配置单独实例化 `npu_inline_desc_decode` 的 `RAW_FP32_NORM_INLINE_DECODE_PASS` 已验证本次
+128-bit decode 路径。后续将该路径接入静态 Qwen lowering。
 
 这项变更是对齐 CPU/CModel/RTL 的功能前提，不表示 Q25FUL2 已完成语义或吞吐验收。RMSNorm 本身有
 归约依赖，当前实现仍是已有的多阶段 Complex 流程；后续要以流式双缓冲降低其对 Matrix/DMA 的阻塞，
