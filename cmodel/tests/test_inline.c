@@ -3380,7 +3380,13 @@ static int inline_test_context_guard(void)
 
     low = UINT64_C(17) | (UINT64_C(3) << 48u);
     high = ((uint64_t)NPU_CMD_FIELD_CONTEXT_GUARD << 58u) |
-           (UINT64_C(1) << 16u) | (UINT64_C(0xffffff) << 24u);
+           (UINT64_C(1) << 16u);
+    TEST_CHECK_STATUS(npu_program_context_guard_decode(
+        low, high, 16u, 17u, &is_guard, &take, &skip), NPU_STATUS_SUCCESS);
+    TEST_CHECK(is_guard == 1u && take == 1u && skip == 3u);
+    /* Preserve compatibility with the legacy hand-written sentinel while
+     * compiler-generated guards keep the reserved header slice clear. */
+    high |= UINT64_C(0xffffff) << 24u;
     TEST_CHECK_STATUS(npu_program_context_guard_decode(
         low, high, 16u, 17u, &is_guard, &take, &skip), NPU_STATUS_SUCCESS);
     TEST_CHECK(is_guard == 1u && take == 1u && skip == 3u);

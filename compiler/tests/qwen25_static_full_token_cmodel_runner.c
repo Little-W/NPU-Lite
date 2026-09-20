@@ -24,6 +24,9 @@
 #define EVENT_REARM_OPCODE 2u
 #define EVENT_REARM_RANGE_OPCODE 52u
 #define RTL_TASK_ENTRIES 8u
+#define Q25FUL2_PACKAGE_BASE UINT64_C(0x1000000000)
+#define Q25FUL2_CONSTANTS_OFFSET UINT64_C(445737472)
+#define EXTERNAL_DESCRIPTOR_BYTES 256u
 
 typedef struct {
     uint64_t count;
@@ -76,6 +79,217 @@ static uint32_t load_u32(const uint8_t *source)
 {
     return (uint32_t)source[0] | ((uint32_t)source[1] << 8u) |
            ((uint32_t)source[2] << 16u) | ((uint32_t)source[3] << 24u);
+}
+
+static void store_u64(uint8_t *destination, uint64_t value)
+{
+    uint32_t index;
+    for (index = 0u; index < 8u; ++index) {
+        destination[index] = (uint8_t)(value >> (index * 8u));
+    }
+}
+
+/* Q25FUL2 command images carry MQR4/DYNAMIC_A8 descriptor pointers in the
+ * package's 40-bit address space.  The CModel places the same descriptor
+ * bytes in the local parameter image, so preserve the descriptor-relative
+ * offset while translating only command fields 48 and 50.  Already-local
+ * command images are below the package base and pass through unchanged. */
+static int relocate_external_descriptor(uint8_t *command,
+                                        size_t parameter_base,
+                                        size_t parameter_bytes)
+{
+    uint64_t low = load_u64(command);
+    uint64_t high = load_u64(command + 8u);
+    uint32_t field = (uint32_t)(high >> 58u) & 0x3fu;
+    uint64_t source_base = Q25FUL2_PACKAGE_BASE +
+        Q25FUL2_CONSTANTS_OFFSET;
+    uint64_t relative;
+    uint64_t local;
+
+    if (field != 48u && field != 50u) {
+        return 0;
+    }
+    if (low < Q25FUL2_PACKAGE_BASE) {
+        return 0;
+    }
+    if (parameter_bytes < EXTERNAL_DESCRIPTOR_BYTES ||
+        low < source_base ||
+        low - source_base > (uint64_t)parameter_bytes -
+            EXTERNAL_DESCRIPTOR_BYTES) {
+        return -1;
+    }
+    relative = low - source_base;
+    local = (uint64_t)parameter_base + relative;
+    if (local > (uint64_t)parameter_base + parameter_bytes -
+            EXTERNAL_DESCRIPTOR_BYTES) {
+        return -1;
+    }
+    store_u64(command, local);
+    return 0;
+}
+
+static int materialize_context_commands(
+    const uint8_t *source,
+    uint32_t source_count,
+    uint32_t position,
+    uint32_t valid_tokens,
+    size_t parameter_base,
+    size_t parameter_bytes,
+    uint8_t **materialized,
+    uint32_t *materialized_count,
+    uint8_t *checkpoint_bytes)
+{
+    uint8_t *output;
+    uint32_t *old_to_new;
+    uint32_t input_index = 0u;
+    uint32_t output_count = 0u;
+    uint32_t checkpoint_index;
+
+    if (source == NULL || materialized == NULL || materialized_count == NULL ||
+        checkpoint_bytes == NULL || source_count == 0u || valid_tokens == 0u) {
+        return -1;
+    }
+    output = (uint8_t *)malloc((size_t)source_count * CMD_BYTES);
+    old_to_new = (uint32_t *)malloc((size_t)source_count * sizeof(*old_to_new));
+    if (output == NULL || old_to_new == NULL) {
+        free(output);
+        free(old_to_new);
+        return -1;
+    }
+    for (input_index = 0u; input_index < source_count; ++input_index) {
+        old_to_new[input_index] = UINT32_MAX;
+    }
+    input_index = 0u;
+    while (input_index < source_count) {
+        uint8_t command[CMD_BYTES];
+        uint64_t low;
+        uint64_t high;
+        uint8_t is_guard;
+        uint8_t take_guard;
+        uint16_t skip_commands;
+        uint8_t is_patch;
+        uint8_t patch_target;
+        uint8_t wrap_log2;
+        uint16_t stride_bytes;
+        int32_t position_bias;
+
+        memcpy(command, source + (size_t)input_index * CMD_BYTES, CMD_BYTES);
+        if (relocate_external_descriptor(command, parameter_base,
+                                          parameter_bytes) != 0) {
+            free(output);
+            free(old_to_new);
+            return -1;
+        }
+        low = load_u64(command);
+        high = load_u64(command + 8u);
+        if (npu_program_context_patch_decode(
+                low, high, &is_patch, &patch_target, &wrap_log2,
+                &stride_bytes, &position_bias) != NPU_STATUS_SUCCESS) {
+            free(output);
+            free(old_to_new);
+            return -1;
+        }
+        if (is_patch == 0u && npu_program_context_guard_decode(
+                low, high, position, valid_tokens, &is_guard,
+                &take_guard, &skip_commands) != NPU_STATUS_SUCCESS) {
+            free(output);
+            free(old_to_new);
+            return -1;
+        }
+        if (is_patch == 0u && is_guard != 0u) {
+            uint32_t end = input_index + 1u;
+            uint32_t index;
+            if (take_guard != 0u) {
+                if ((uint32_t)skip_commands > source_count - end) {
+                    free(output);
+                    free(old_to_new);
+                    return -1;
+                }
+                end += (uint32_t)skip_commands;
+            }
+            for (index = input_index; index < end; ++index) {
+                old_to_new[index] = output_count;
+            }
+            input_index = end;
+            continue;
+        }
+        if (npu_program_context_patch_decode(
+                low, high, &is_patch, &patch_target, &wrap_log2,
+                &stride_bytes, &position_bias) != NPU_STATUS_SUCCESS) {
+            free(output);
+            free(old_to_new);
+            return -1;
+        }
+        if (is_patch != 0u) {
+            uint8_t next[CMD_BYTES];
+            uint64_t next_low;
+            uint64_t next_high;
+            uint64_t patched_low;
+            uint64_t patched_high;
+
+            if (input_index + 1u >= source_count) {
+                free(output);
+                free(old_to_new);
+                return -1;
+            }
+            memcpy(next, source + (size_t)(input_index + 1u) * CMD_BYTES,
+                   CMD_BYTES);
+            if (relocate_external_descriptor(next, parameter_base,
+                                              parameter_bytes) != 0) {
+                free(output);
+                free(old_to_new);
+                return -1;
+            }
+            next_low = load_u64(next);
+            next_high = load_u64(next + 8u);
+            if (patch_target == NPU_CONTEXT_PATCH_TARGET_ONLINE_VALID_LENGTH) {
+                if (npu_program_context_patch_apply_valid_length(
+                        next_low, next_high, valid_tokens, position_bias,
+                        &patched_low, &patched_high) != NPU_STATUS_SUCCESS) {
+                    free(output);
+                    free(old_to_new);
+                    return -1;
+                }
+            } else if (npu_program_context_patch_apply(
+                           next_low, next_high, position, patch_target,
+                           wrap_log2, stride_bytes, position_bias,
+                           &patched_low, &patched_high) != NPU_STATUS_SUCCESS) {
+                free(output);
+                free(old_to_new);
+                return -1;
+            }
+            store_u64(output + (size_t)output_count * CMD_BYTES, patched_low);
+            store_u64(output + (size_t)output_count * CMD_BYTES + 8u,
+                      patched_high);
+            old_to_new[input_index] = output_count;
+            old_to_new[input_index + 1u] = output_count;
+            ++output_count;
+            input_index += 2u;
+            continue;
+        }
+        memcpy(output + (size_t)output_count * CMD_BYTES, command, CMD_BYTES);
+        old_to_new[input_index] = output_count;
+        ++output_count;
+        ++input_index;
+    }
+    for (checkpoint_index = 0u; checkpoint_index < LAYERS;
+         ++checkpoint_index) {
+        uint32_t old = load_u32(checkpoint_bytes + checkpoint_index * 4u);
+        uint32_t mapped = old < source_count ? old_to_new[old] : UINT32_MAX;
+        uint32_t probe = old;
+        if (mapped == UINT32_MAX) {
+            while (probe < source_count && old_to_new[probe] == UINT32_MAX) {
+                ++probe;
+            }
+            mapped = probe < source_count ? old_to_new[probe] : output_count - 1u;
+        }
+        memcpy(checkpoint_bytes + checkpoint_index * 4u, &mapped,
+               sizeof(mapped));
+    }
+    free(old_to_new);
+    *materialized = output;
+    *materialized_count = output_count;
+    return 0;
 }
 
 static uint32_t opcode_field(const uint8_t *command)
@@ -236,6 +450,7 @@ static int run_streaming_range(npu_model_t *model, const uint8_t *commands,
 int main(int argc, char **argv)
 {
     uint8_t *commands = NULL, *embedding = NULL, *weights = NULL;
+    uint8_t *source_commands = NULL;
     uint8_t *parameters = NULL, *checkpoint_raw = NULL;
     uint8_t *ddr = NULL, *l1 = NULL, *output = NULL;
     size_t command_bytes = 0u, embedding_bytes = 0u, weight_bytes = 0u;
@@ -260,14 +475,14 @@ int main(int argc, char **argv)
         fprintf(stderr, "usage: runner CMD EMBED WEIGHT PARAM_KV CHECKPOINTS KV_OFFSET TOKEN OUTPUT [STOP_COMMAND L1_OUTPUT]\n");
         return 2;
     }
-    commands = read_file(argv[1], &command_bytes);
+    source_commands = read_file(argv[1], &command_bytes);
     embedding = read_file(argv[2], &embedding_bytes);
     weights = read_file(argv[3], &weight_bytes);
     parameters = read_file(argv[4], &parameter_bytes);
     checkpoint_raw = read_file(argv[5], &checkpoint_bytes);
     token_id = (uint32_t)strtoul(argv[7], NULL, 0);
     if (argc == 11) debug_stop = (uint32_t)strtoul(argv[9], NULL, 0);
-    if (commands == NULL || embedding == NULL || weights == NULL ||
+    if (source_commands == NULL || embedding == NULL || weights == NULL ||
         parameters == NULL || checkpoint_raw == NULL ||
         command_bytes % CMD_BYTES != 0u || checkpoint_bytes != LAYERS * 4u ||
         embedding_bytes != (size_t)151936u * HIDDEN ||
@@ -286,6 +501,16 @@ int main(int argc, char **argv)
     }
     weight_base = align64(embedding_bytes);
     parameter_base = align64(weight_base + weight_bytes);
+    if (materialize_context_commands(
+            source_commands, command_count, 0u, 1u, parameter_base,
+            parameter_bytes, &commands, &command_count,
+            checkpoint_raw) != 0) {
+        fprintf(stderr, "cannot materialize Q25FUL2 context command stream\n");
+        goto cleanup;
+    }
+    free(source_commands);
+    source_commands = NULL;
+    command_bytes = (size_t)command_count * CMD_BYTES;
     ddr_bytes = align64(parameter_base + parameter_bytes + 8u);
     ddr = (uint8_t *)calloc(1u, ddr_bytes);
     l1 = (uint8_t *)calloc(1u, L1_BYTES);
@@ -300,7 +525,11 @@ int main(int argc, char **argv)
     memcpy(l1 + TOKEN_INDEX_L1, &token_id, sizeof(token_id));
     bases[1] = 0u;
     bases[2] = (uint64_t)weight_base;
-    bases[3] = (uint64_t)(weight_base + 16u * WINDOW_BYTES);
+    /* Q25FUL2 roots selector 3 at the constants/parameter image.  The SoC
+     * runtime uses the same mapping; pointing it at a weight window makes
+     * the first profile preload copy weight bytes over QREQUANT records and
+     * the following Complex command fails with BAD_DESC. */
+    bases[3] = (uint64_t)parameter_base;
     bases[5] = (uint64_t)parameter_base;
     bases[4] = (uint64_t)(parameter_base + strtoull(argv[6], NULL, 0));
 
@@ -418,6 +647,7 @@ int main(int argc, char **argv)
     exit_code = 0;
 
 cleanup:
+    free(source_commands);
     free(commands);
     free(embedding);
     free(weights);

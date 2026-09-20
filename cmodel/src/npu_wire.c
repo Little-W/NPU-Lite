@@ -3540,10 +3540,12 @@ npu_status_t npu_program_context_guard_decode(
     predicate = (uint8_t)((command_high >> 14u) & UINT64_C(0x3));
     skip = (uint16_t)(command_low >> 48u);
     compare = (uint32_t)command_low;
+    const uint64_t reserved_header =
+        (command_high >> 24u) & UINT64_C(0xffffff);
     if (skip == 0u || ((command_low >> 32u) & UINT64_C(0xffff)) != 0u ||
         (command_high & UINT64_C(0x3fff)) != 0u ||
         ((command_high >> 16u) & UINT64_C(0xff)) != UINT64_C(0x01) ||
-        ((command_high >> 24u) & UINT64_C(0xffffff)) != UINT64_C(0xffffff)) {
+        (reserved_header != 0u && reserved_header != UINT64_C(0xffffff))) {
         return NPU_STATUS_BAD_DESC;
     }
     *is_guard = 1u;

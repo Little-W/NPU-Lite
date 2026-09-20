@@ -5711,3 +5711,26 @@ Verilator 12 线程、DDR timing 模型、`qwen25_static_numeric_v26_l1fix.bin`�
 * `program_error_status=0`，命令提交和完成数均为 `81405`。
 
 这次结果确认本机 SoC 的稳定单位置数值链路和 DDR 仿真可正确输出目标 token。它仍不是 32K 可交互 Chat 验收：当前 Q25FUL2 manifest 仍为 `structural_compile_only`，前端会主动拒绝；交互包必须先通过完整 24 层数值门禁。CModel-chat 的“你好”交互通过记录继续以 `.work/logs/qwen25_cmodel_chat_default_nihao_local_20260920_rerun.log` 为准。
+
+### 2026-09-20：本机 CModel/SoC Chat 功能复核
+
+后续仿真统一转为本机执行。本轮修复了两个会阻断完整 CModel 图的兼容性问题：
+
+* `ONLINE_SOFTMAX_PV` 使用 320 字节紧凑状态记录，CModel 的通用 Complex preflight 不再把该
+  地址当作普通二维输出张量重复探测；专用校验仍负责 score、value 和 state 的边界检查。
+* `CONTEXT_GUARD` 的编译器编码将保留字段清零，CModel 按规范接受清零编码，同时保留旧手写
+  测试流使用的 `24'hffffff` 头部哨兵兼容性。
+
+对应的 Q25FUL2 完整 runner 还会在本地把 guard/patch 元数据物化为当前 position 的 cmd128，
+并将 MQR4 descriptor 从包地址空间重定位到 CModel parameter image；这样 CModel 不再依赖 SoC
+启动时才有的 Program Sequencer 地址改写。`make -C cmodel test` 结果为 **44 tests, 0 failures**。
+
+本机真实 CModel 终端验证日志为 `.work/logs/qwen25_cmodel_chat_local_20260920.log`：输入“你好”
+输出“您好”，进程正常退出。
+
+SoC Chat 已使用本机 Verilator/DDR timing 模型启动 Q25FUL1 诊断包
+`.work/qwen2_5_0_5b_int4/qwen25_static_prompt_q25ful1_probe/qwen25_static_prompt_q25ful1.bin`，
+日志为 `.work/logs/qwen25_soc_chat_local_nihao_q25ful1_ctx31_20260920.log`。该包仅有 31 个
+位置、KV 容量 1129，当前用于确认 UART 输入、持久 KV 和首 token 文本链路，不代表 32K release。
+Q25FUL2 仍因 manifest 的 `structural_compile_only=true`/`whole_token_capability=false` 被前端
+拒绝；在完整 24 层数值门禁通过前，不绕过此保护启动 SoC Chat。

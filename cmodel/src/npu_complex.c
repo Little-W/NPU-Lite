@@ -4209,6 +4209,15 @@ static npu_status_t npu_complex_preflight(
     int writes_output;
     npu_status_t status;
 
+    /* ONLINE_SOFTMAX_PV uses a compact state record at dst.addr rather than
+     * a regular rows-by-elements output tensor.  Its validator already
+     * checks every score/value/state byte range; walking dst as a normal
+     * tensor here would probe past the 320-byte state record and report a
+     * false ADDR_FAULT before the specialized implementation runs. */
+    if (desc->function == NPU_FUNC_ONLINE_SOFTMAX_PV) {
+        return NPU_STATUS_SUCCESS;
+    }
+
     reads_output_operands =
         desc->slice_role == NPU_COMPLEX_SLICE_SINGLE ||
         desc->slice_role == NPU_COMPLEX_SLICE_OUTPUT_PARTIAL ||
