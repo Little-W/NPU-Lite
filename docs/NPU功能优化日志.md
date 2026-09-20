@@ -6000,3 +6000,27 @@ execution、inline decode/execution、RTL inline decoder 和 RTL Complex control
 这使 896 维及更长的 Raw-FP32 RMSNorm 可以使用连续的静态 inline 命令完成，不需要 CPU 改写
 指令或引入 descriptor 二次访存；尚未把 Q25FUL2 的 MQR4 输出、残差和 attention/MLP block
 全面 lower 到该高精度合同，因此当前 SoC 长对话语义门禁仍未通过。
+
+### 2026-09-20：32K 上下文 DDR roofline 回归检查
+
+32K Qwen2.5 SoC 的性能目标不能只从 Matrix PE 利用率或 DMA 窗口利用率推断。基于 Q25FUL2
+静态图已测得的每 token 固定读流量，新增
+`soc/tools/qwen25_memory_roofline.py`，并以单元测试固定外存 payload 合同。工具把必须完整读取的
+W4 权重/静态 profile `246,980,608 B`、位置零 trace 中的固定非 KV 读流量 `18,542,736 B` 与逐
+层历史 KV 流量分开计算，默认接口为 100 MHz、64-bit、90% 有效带宽。
+
+当前 INT16 KV 的两个 KV head、每 head 64 维 K 和 V 共为 `512 B/layer/token`。在 24 层、
+32,768 token 时，历史读取为 `384 MiB`，单 token 总 payload 为 `637.223 MiB`；90% 有效带宽的
+理论上限只有 **1.0776 token/s**。所以当前 32K 目标不可能通过增加 PE、改 branch 或单纯提高
+DMA 命令密度达到 1.9 token/s。
+
+候选格式也已量化为同一口径：带每个 K/V-head 一个 FP16 scale 的 INT8 KV 为
+`264 B/layer/token`，总 payload `451.223 MiB`、理论上限 **1.5217 token/s**，仍低于目标；同样
+带 scale 的 KV4 为 `136 B/layer/token`，总 payload `355.223 MiB`、理论上限 **1.9330 token/s**，
+达到 1.9 token/s 时需要约 **88.46%** 的全 token DDR 有效利用率。KV4 因而是既有 64-bit
+接口下唯一可进入 1.9 token/s 验收的压缩候选，但几乎没有调度余量；实际实现还需复用现有
+Direct W4A8 数据面，并定义每 token/head scale 的精确定点合并合同。若 KV4 的精度门禁不能
+通过，则应扩大外部总线宽度或提高 DDR 时钟，而不是把不可实现的 INT8-KV 目标归咎于控制逻辑。
+
+该工具不改变运行时 RTL；它仅把长期上下文的物理带宽上界纳入编译器与硬件评审，并防止后续
+性能优化在错误的 KV 精度假设下推进。
