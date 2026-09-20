@@ -6138,3 +6138,12 @@ ONLINE_SOFTMAX_PV 的 RTL 路由，因而可能将“结构可编译”的 32K �
 `QWEN25_SOC_CHAT_LOG.preflight.json` 写出报告；`QWEN25_SOC_CHAT_CONTEXT_TOKENS` 是与
 chat 参数一致的上下文容量变量。对 v31 的入口回归在约 2 秒内拒绝，未触发 simulator build，
 日志为 `.work/logs/qwen25_soc_chat_v31_gate_make_20260921.log`。
+
+### 2026-09-21：ISA 能力寄存器与 CModel/RTL 测试同步
+
+紧凑 `DYNAMIC_A8_INLINE`（bit 12）已经进入 RTL 的 `ISA_FEATURE=0x1fe7`，但此前 CModel
+能力宏、LSC smoke 期望值和指令规格仍停留在 `0x0fe7`。本轮统一增加 bit 7～12 的
+descriptor/MQR4/context 能力声明，并把 bit 13 作为保留位负例；`make -C cmodel test`
+现为 **44 tests, 0 failures**。LSC/CRG/WDT smoke 也通过；完整 `control-test` 随后在
+既有 `tb_inline_scheduler_smoke.sv:537` 的 KV window decoder-base 断言处停止，该问题与
+ISA 值同步无关，需单独修复后才能宣称全量 control 回归通过。
