@@ -417,11 +417,13 @@ int npu_soc_npu_irq_wait_program_count(
     for (;;) {
         int result;
         uint64_t causes;
-        /* DONE/ERROR are delivered as sticky PLIC causes.  The sparse read is
-         * only a lost-interrupt escape hatch; probing every 16,777,216 WFI
-         * wakeups
-         * needlessly occupied the same APB path as the running graph. */
-        static const uint32_t fallback_poll_period = UINT32_C(1) << 24;
+        /* DONE/ERROR are delivered as sticky PLIC causes.  The periodic read
+         * is a lost-interrupt escape hatch: a task-level IRQ may clear the
+         * PLIC level before the final program counters become observable.
+         * Keep the interval bounded so a completed graph cannot spend hours
+         * in WFI under the DDR timing model; one APB status read per 65,536
+         * simulated cycles is negligible while the graph is active. */
+        static const uint32_t fallback_poll_period = UINT32_C(1) << 16;
 
         /* Keep the interrupt path fast, but do not wait forever if the
          * platform's external-interrupt level is lost.  Some simulation
