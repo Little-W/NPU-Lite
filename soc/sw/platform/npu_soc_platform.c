@@ -330,7 +330,13 @@ int npu_soc_npu_irq_enable(npu_soc_platform_t *platform,
     PLIC->int_pri[NPU_IRQn] = 1u;
     PLIC->int_en |= UINT32_C(1) << NPU_IRQn;
     npu_soc_fence();
-    npu_soc_machine_external_enable();
+    /* Do not enable MIE while this setup routine is still returning.  The
+     * NPU/PLIC level may already be asserted by a stale completion or by the
+     * APB acknowledgement pipeline.  Taking an external trap in the middle
+     * of this routine can make the RV64 core restore a stale IFU PC and leave
+     * the application parked in the irq-enable epilogue.  The wait helper
+     * enables the global interrupt after the new program has been submitted,
+     * so a pending level is still serviced without interrupting setup. */
     return NPU_DRV_OK;
 }
 
@@ -400,6 +406,10 @@ int npu_soc_npu_irq_wait_program_count(
         status == (npu_drv_program_status_t *)0) {
         return NPU_DRV_EINVAL;
     }
+    /* Enable external interrupts only after the caller has launched this
+     * program.  npu_soc_npu_irq_enable() intentionally leaves MIE disabled
+     * to avoid an asynchronous trap in the setup epilogue. */
+    npu_soc_machine_external_enable();
     for (;;) {
         int result;
         uint64_t causes;

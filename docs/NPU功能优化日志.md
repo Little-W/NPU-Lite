@@ -6147,3 +6147,20 @@ descriptor/MQR4/context 能力声明，并把 bit 13 作为保留位负例；`ma
 现为 **44 tests, 0 failures**。LSC/CRG/WDT smoke 也通过；完整 `control-test` 随后在
 随后修正了 smoke 中 8-bit KV window `0x82` 仍按旧 4-bit 偏移 `0x02` 断言的问题；窗口
 语义按 16 MiB 根地址计算后，`make -C rtl control-test` 全量通过。
+
+### 2026-09-21：SoC NPU 中断初始化窗口修复
+
+32K Q25FUL2 SoC 仿真中，NPU 的 79,535 条程序指令已经全部提交并完成，
+`program_error_status=0`，但 CPU 没有回到聊天主循环，UART 只输出启动提示，
+没有产生 `SOC_QWEN25_CHAT_INPUT_READY` 或 token。遥测显示取指 PC 长时间停在
+`npu_soc_npu_irq_enable` 的返回路径，说明外部中断在 IRQ/PLIC 初始化函数尚未返回时
+抢占了 CPU。
+
+修复 `soc/sw/platform/npu_soc_platform.c`：`npu_soc_npu_irq_enable()` 现在只清除并配置
+NPU/PLIC，不再在初始化函数内部打开全局 `MIE/MEIE`；程序提交后由
+`npu_soc_npu_irq_wait_program_count()` 在等待入口打开全局外部中断。这样既保留了中断驱动的
+完成等待，又消除了初始化写寄存器、PLIC 电平传播和函数返回之间的异步抢占窗口。原有
+`npu_soc_npu_irq_arm()` 的状态清除和累计计数等待语义保持不变。
+
+该修复需要重新编译 SoC 裸机 ELF 和 Verilator 镜像后复跑 32K chat；在新镜像验证前，远端
+旧进程的“程序完成但无 token”结果不能作为功能通过依据。
