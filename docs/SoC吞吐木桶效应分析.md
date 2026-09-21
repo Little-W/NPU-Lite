@@ -1101,3 +1101,20 @@ r4 早期 PC 多次落在 `npu_drv_program_status()`，而程序尚未产生 DON
 在相同 32K v31 包的 1M-cycle 短窗口中，16-entry 变体的请求数、AXI beat 数、MIF active
 和各单元计数与 8-entry 基线一致，尚未观察到收益，因此没有修改默认配置，也没有把该实验
 宣称为吞吐提升。该参数化保留为后续真实 DDR 时序或更长 burst 配置的可复现实验入口。
+
+### 2026-09-21：32K v31 SoC 长跑的 DMA 木桶定位
+
+远端后台任务继续使用
+`qwen25_soc_q25ful2_v31_three_turn_irqfix_remote_20260921.log`，在
+`sim_cycles=23,000,000` 时仍处于首个 token 的 79,535-command graph 内，尚未产生 UART
+`TOKEN` 标记，因此本点不是语言验收结果。遥测为：NPU active `22,778,037/23,000,000`
+（99.03%），Matrix PE 槽位 `3,555,328/3,555,328`（100%），DMA active `16,560,282`，
+Matrix active `8,767,134`，Complex active `5,755,339`；MIF active `7,243,467`，请求间
+idle `15,695,184`，AXI read `6,820,839` beats，`mif_ar_stall=29`。这说明 AXI 地址通道
+没有饱和，PE 也没有因阵列规模不足而空转，主要空洞来自 DMA 内部 L1 变换与外部读流共享
+同一 DMA 引擎。
+
+对 v31 静态图的分类统计为：DDR→L1 DMA 12,190 条，L1→L1 的 SPLIT/PACK/TRANSPOSE/COPY
+6,672 条，L1→DDR 写回 24 条；外部区间重复读只有 2,944 bytes。下一步性能优化应优先考虑
+内部变换与 DDR stream 的双通道/流水化，或编译器把可静态布局的变换前移，不能继续通过增加
+Matrix PE 或重复预取来解决。
