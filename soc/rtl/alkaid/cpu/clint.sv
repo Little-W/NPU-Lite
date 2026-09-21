@@ -156,6 +156,10 @@ module clint #(
     reg misaligned_fetch_pending_q;
     reg other_trap_pending_q;
     reg mret_pending_q;
+    // 外部中断不能只依赖某一拍的 inst_valid/exu_stall 窗口。PLIC
+    // 输出在流水线上到达时，CPU 可能正处于 WFI、访存回压或取指空洞；
+    // 这里把已允许的外部请求锁存到真正进入异常状态机为止。
+    reg external_irq_pending_q;
 
     wire cause_misaligned_fetch_r = misaligned_fetch_pending_q;
 
@@ -214,7 +218,11 @@ module clint #(
 
     wire int_env_valid = (atom_opt_busy_i == 1'b0);
 
-    wire int_req = (ext_irq_en | timer_irq_en | soft_irq_en) & global_int_en;
+    // ext_irq_en 是 PLIC 的当前电平，external_irq_pending_q 是已经被
+    // CLINT 观察到但尚未进入 trap 的事件。两者合并后再受全局使能控制，
+    // 因而全局中断关闭期间到达的 NPU IRQ 会在重新打开后继续生效。
+    wire int_req = (ext_irq_en | external_irq_pending_q |
+                    timer_irq_en | soft_irq_en) & global_int_en;
 
     // 旧 exception_valid 的布尔等价分解：
     //   ((other_exception_req || misaligned_fetch_i) && !exu_stall_i &&
@@ -223,9 +231,9 @@ module clint #(
     wire misaligned_fetch_valid = misaligned_fetch_i && !exu_stall_i;
     wire other_exception_valid = other_exception_req && !exu_stall_i &&
                                  inst_valid_i;
-    // 异步中断只在依赖记分牌和未完成存储路径空闲时置位 int_valid
-    // 若过早置位待处理中断有效位，int_assert_o 可能持续多个周期
-    // 此时中断处理可能取消不属于当前被中断指令的发射级分配
+    // 外部请求已经由 external_irq_pending_q 独立锁存，不会因错过一拍而
+    // 丢失；真正推进 trap 仍只在有效指令边界、流水不 stall 且原子操作
+    // 空闲时发生，保证 MEPC 保存的是可恢复的当前指令。
     wire int_valid = int_req && int_env_valid && !exu_stall_i && inst_valid_i;
     wire [`INST_ADDR_WIDTH-1:0] saved_pc =
         cause[`REG_DATA_WIDTH-1] ?
@@ -271,13 +279,25 @@ module clint #(
         if (~rst_n) begin
             misaligned_fetch_pending_q <= 1'b0;
             other_trap_pending_q       <= 1'b0;
-        end else if (clint_idle) begin
-            misaligned_fetch_pending_q <= misaligned_fetch_valid;
-            other_trap_pending_q       <= other_exception_valid || int_valid;
-        end else if ((int_state == S_INT_MCAUSE) ||
-                     (int_state == S_INT_MSTATUS_MRET)) begin
-            misaligned_fetch_pending_q <= 1'b0;
-            other_trap_pending_q       <= 1'b0;
+            external_irq_pending_q     <= 1'b0;
+        end else begin
+            if (clint_idle) begin
+                misaligned_fetch_pending_q <= misaligned_fetch_valid;
+                other_trap_pending_q       <= other_exception_valid || int_valid;
+            end else if ((int_state == S_INT_MCAUSE) ||
+                         (int_state == S_INT_MSTATUS_MRET)) begin
+                misaligned_fetch_pending_q <= 1'b0;
+                other_trap_pending_q       <= 1'b0;
+            end
+
+            // 只在 CLINT 空闲时接收新的外部电平；清除由 trap 接受时的
+            // 状态机负责，避免同一个尚未 W1C 的电平在 CSR 序列中被
+            // 重复排队。若软件尚未清除源，回到 IDLE 后该电平会按
+            // RISC-V level-triggered 语义再次请求处理。
+            if (pending_release && trap_pending_q && cause_ext_irq_r)
+                external_irq_pending_q <= 1'b0;
+            else if (ext_irq_en && (int_state == S_INT_IDLE))
+                external_irq_pending_q <= 1'b1;
         end
     end
 
@@ -346,7 +366,8 @@ module clint #(
             cause_misaligned_load_r  <= misaligned_load_i;
             cause_misaligned_store_r <= misaligned_store_i;
             cause_illegal_inst_r     <= illegal_inst_i;
-            cause_ext_irq_r          <= ext_irq_en && global_int_en;
+            cause_ext_irq_r          <= (ext_irq_en || external_irq_pending_q) &&
+                                         global_int_en;
             cause_timer_irq_r        <= timer_irq_en && global_int_en;
             cause_soft_irq_r         <= soft_irq_en && global_int_en;
         end

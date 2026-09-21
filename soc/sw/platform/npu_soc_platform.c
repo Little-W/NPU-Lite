@@ -400,10 +400,6 @@ int npu_soc_npu_irq_wait_program_count(
     uint32_t expected_commands,
     npu_drv_program_status_t *status)
 {
-    /* Give the just-launched graph WFI time before probing the APB status
-     * path.  An immediate read can contend with the first descriptor response
-     * and was visible as a CPU stop at npu_drv_program_status(). */
-    uint32_t fallback_poll_count = 0u;
     uint32_t idle_equal_samples = 0u;
     if (platform == (npu_soc_platform_t *)0 ||
         platform->irq_driver == (npu_driver_t *)0 ||
@@ -417,28 +413,16 @@ int npu_soc_npu_irq_wait_program_count(
     for (;;) {
         int result;
         uint64_t causes;
-        /* DONE/ERROR are delivered as sticky PLIC causes.  The periodic read
-         * is a lost-interrupt escape hatch: a task-level IRQ may clear the
-         * PLIC level before the final program counters become observable.
-         * Keep the interval bounded so a completed graph cannot spend hours
-         * in WFI under the DDR timing model; one APB status read per 65,536
-         * simulated cycles is negligible while the graph is active. */
-        static const uint32_t fallback_poll_period = UINT32_C(1) << 16;
-
-        /* Keep the interrupt path fast, but do not wait forever if the
-         * platform's external-interrupt level is lost.  Some simulation
-         * configurations currently expose the sticky device cause without
-         * delivering a machine-external trap.  A sparse status read preserves
-         * almost all of the interrupt-driven behavior while making completion
-         * level-safe. */
+        /* NPU status, PLIC source and CLINT pending are sticky.  Completion
+         * therefore waits for a hardware external-interrupt wakeup instead
+         * of periodically reading APB to compensate for a lost level. */
+        __asm__ volatile ("wfi" ::: "memory");
         if (platform->npu_irq_sequence == ticket) {
-            if (fallback_poll_count < fallback_poll_period) {
-                fallback_poll_count++;
-                __asm__ volatile ("wfi" ::: "memory");
-                continue;
-            }
+            /* WFI may also return for an implementation-specific wakeup
+             * without a machine-external trap.  Do not turn that into an APB
+             * polling loop; wait for the retained level to reach CLINT. */
+            continue;
         }
-        fallback_poll_count = 0u;
         ticket = platform->npu_irq_sequence;
         causes = platform->npu_irq_causes;
         /* IRQ_DONE is also allowed on individual successful tasks.  It is
