@@ -6164,3 +6164,10 @@ NPU/PLIC，不再在初始化函数内部打开全局 `MIE/MEIE`；程序提交�
 
 该修复需要重新编译 SoC 裸机 ELF 和 Verilator 镜像后复跑 32K chat；在新镜像验证前，远端
 旧进程的“程序完成但无 token”结果不能作为功能通过依据。
+
+后续首 token 运行进一步确认：程序计数已经达到 `submitted=completed=79535`，但等待函数仍
+停在 `WFI`，原因是 PLIC 的电平唤醒与 APB `IRQ_STATUS` 读取存在一个桥接时序窗口，ISR 可能
+读到 0 并丢弃本次唤醒，导致 ticket 不变而进入很长的 fallback 轮询。现在 ISR 对每个合法的
+machine-external 唤醒都推进 `npu_irq_sequence`；只有读到非零状态时才执行 W1C 并记录具体原因。
+等待逻辑仍以本次提交的累计 `submitted/completed` 计数为终止条件，因此伪唤醒不会提前结束图，
+同时不会因状态读窗口错位而丢失完成事件。

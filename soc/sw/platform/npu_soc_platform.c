@@ -379,13 +379,17 @@ int npu_soc_npu_irq_dispatch(npu_soc_platform_t *platform, uint64_t cause)
      * directly instead of traversing the generic driver callback table. */
     irq_status = *npu_soc_reg(platform, NPU_DRV_REG_IRQ_STATUS)
                & NPU_DRV_IRQ_ALL;
-    if (irq_status == 0u) {
-        /* A registered PLIC level may survive briefly after device ACK. */
-        return NPU_DRV_OK;
-    }
-    *npu_soc_reg(platform, NPU_DRV_REG_IRQ_STATUS) = irq_status;
-    platform->npu_irq_causes |= irq_status;
+    /* The PLIC is level-sensitive, while the APB status read can observe the
+     * level one bridge beat before or after the sticky device bit.  Advance
+     * the wait ticket for every machine-external wakeup, including the case
+     * where the status aperture reads zero.  The wait routine still checks
+     * the cumulative submitted/completed counters, so a spurious wakeup
+     * cannot complete a program early. */
     platform->npu_irq_sequence++;
+    if (irq_status != 0u) {
+        *npu_soc_reg(platform, NPU_DRV_REG_IRQ_STATUS) = irq_status;
+        platform->npu_irq_causes |= irq_status;
+    }
     npu_soc_fence();
     return NPU_DRV_OK;
 }
