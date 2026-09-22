@@ -1132,3 +1132,12 @@ RTL 已在 `npu_external_desc_loader` 增加 512 项跨 token 直接映射缓存
 valid 位，以免约 1 Mbit 存储形成复位扇出。`make -C rtl external-desc-integration-test` 已通过。
 该缓存不会改变 128-bit 指令 ABI，也不会替代 DMA/L1 变换流水或 KV 流量优化；1.2 token/s 必须
 以启用 DDR timing 的 SoC 完整 token 日志验收。
+
+当前启用 DDR timing 的本机首 token probe 日志为
+`.work/logs/qwen25_soc_desc_cache_20260922.log`。在 `50,000,000` 个 SoC 周期检查点，
+程序已提交 42,154/79,535 条命令，尚未产生 token。NPU 活跃度为 `49,571,192/50,000,000`
+（99.14%），Matrix PE 槽位为 `7,803,136/7,803,136`（100%）；MIF active 为 `15,928,151`，
+请求间 idle 为 `33,992,037`，有效窗口比例约 31.9%，DMA-L1 stall 为 `253,063`。因此该点
+只能定位流水短板，不能作为 token/s 通过结果；按命令进度粗略外推首 token 可能接近
+`90M` 周期，须等待 `SOC_QWEN25_CHAT_TOKEN/PASS` 后再计算真实值。一个 `max-new-tokens=2`
+的 probe 已排队，专门测量第二 token 对 descriptor cache 的命中收益。
