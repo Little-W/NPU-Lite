@@ -410,12 +410,12 @@ module npu_external_desc_loader #(
       mqr4_cache_valid_q <= 1'b0;
       mqr4_template_descriptor_q <= 2048'd0;
       mqr4_template_valid_q <= 1'b0;
+      /* The valid vector is the only reset state required for the static
+       * descriptor store.  Tags/opcodes/payloads are don't-care while their
+       * entry is invalid; leaving those RAM words unreset avoids a reset
+       * tree across roughly 1 Mbit of storage and keeps RAM inference
+       * possible in FPGA builds. */
       descriptor_cache_valid_q <= '0;
-      for (int unsigned i = 0; i < DESC_CACHE_ENTRIES; i++) begin
-        descriptor_cache_tag_q[i] <= 40'd0;
-        descriptor_cache_opcode_q[i] <= 6'd0;
-        descriptor_cache_data_q[i] <= 2048'd0;
-      end
     end else begin
       if (abort_i) begin
         failed_q <= 1'b1;

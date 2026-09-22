@@ -6231,3 +6231,13 @@ MIF burst 和 4-KiB 边界拆分。为防止非静态调试记录被误缓存，
 
 验证：`make -C rtl external-desc-integration-test` 通过；`make -C soc sim-qwen25-interactive-build`
 使用新的 loader 编译通过。对应实现提交为 `70bd220 perf: cache reusable external descriptors`。
+
+### 2026-09-22：descriptor cache 复位路径收敛
+
+descriptor cache 的命中由 `descriptor_cache_valid_q`、完整指针 tag 和 opcode tag 共同保护，
+因此无效 entry 中的 payload 不需要复位。loader 现只复位 valid 位，不再在 reset 分支逐项清零
+512 项 tag、opcode 和 2048-bit payload。这样移除了约 1 Mbit 存储的复位扇出，减少 FPGA 综合时
+被实现为普通寄存器的风险，同时不改变命中、abort 清空和错误路径语义。该修改不增加任何运行时
+周期；命中仍为原来的 `LOAD_OUTPUT` 路径。
+
+验证：`make -C rtl external-desc-integration-test` 通过（`TB_EXTERNAL_DESC_SCHEDULER_INTEGRATION_PASS`）。
