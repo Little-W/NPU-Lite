@@ -462,7 +462,20 @@ int npu_soc_npu_irq_wait_program_count(
         const uint32_t launch_drained =
             status->completed_count == status->submitted_count &&
             (expected_commands == 0u || target_reached);
-        if ((status->done != 0u && launch_drained) ||
+        /* Q25FUL2 command graphs contain CONTEXT_GUARD/PATCH/LOOP metadata
+         * consumed by the program sequencer.  Those records advance
+         * program_processed, but deliberately do not create submitted or
+         * completed tasks.  Consequently a valid terminal state can have
+         * submitted==completed below baseline+command_count.  DONE is only
+         * accepted as this fallback once the sequencer is also idle; while
+         * BUSY is asserted, an equal submitted/completed pair can be a
+         * temporary drain at a barrier and must not finish a launch early. */
+        const uint32_t terminal_idle =
+            status->done != 0u &&
+            (status->raw & NPU_DRV_PROGRAM_STATUS_BUSY) == 0u &&
+            status->completed_count == status->submitted_count;
+        if (terminal_idle ||
+            (status->done != 0u && launch_drained) ||
             (expected_commands != 0u && launch_drained) ||
             (expected_commands == 0u && idle_equal_samples >= 256u &&
              status->submitted_count != platform->npu_program_submitted_baseline)) {
