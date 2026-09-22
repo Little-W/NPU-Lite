@@ -1,5 +1,21 @@
 # NPU 功能优化日志
 
+## 2026-09-22：Q25FUL2 RMS_A8 描述符重放缓存
+
+- 32K Q25FUL2 每个 token 都会重复使用相同的 `DYNAMIC_A8` RMSNorm 描述符。原先
+  `npu_external_desc_loader` 每次都从 DDR/MIF 重新读取 256 字节描述符，在 DMA 正忙时
+  增加仲裁和响应等待，异常时还可能在第二个 token 的 Complex 入口触发 `BAD_DESC`。
+- 新增一项单项缓存，仅对 ABI 已确认的 `function=25`、`numeric_cfg=0x0001105f`
+  RMS_A8 描述符生效；缓存命中仍检查 40 位物理指针和 `command_address_valid`，所以不会
+  绕过保留位、未对齐指针或 MIF 错误。普通 Dynamic-A8 描述符继续走原始 DDR 路径，abort
+  会清空缓存。
+- 外部描述符调度回归新增“首次 DDR 读取、第二次零 MIF 请求”的 RMS_A8 重放测试，并覆盖
+  注入 MIF 地址错误及非法命令字段；`make -C rtl external-desc-integration-test` 通过。
+- 本地 DDR SoC 探针已重新编译（Verilator `-O3`），运行至 5,000,000 周期未再出现此前的
+  `SOC_NPU_FIRST_TASK_ERROR ... opcode=145/BAD_DESC`；由于完整 Q25FUL2 首 token 仍需更长
+  仿真，当前只记为链路修复候选，不能宣称 SoC 语义或性能验收完成。探针日志：
+  `.work/logs/qwen25_soc_cache_probe_20260922.log`。
+
 ## 2026-09-15：修正 Q25FUL2 上下文元指令的 cmd128 线格式
 
 - Program Sequencer 对 `CONTEXT_GUARD`/`CONTEXT_PATCH` 直接消费完整 cmd128

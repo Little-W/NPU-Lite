@@ -58,6 +58,13 @@ module npu_external_desc_loader (
   logic          mqr4_cache_valid_q;
   logic [2047:0] mqr4_template_descriptor_q;
   logic          mqr4_template_valid_q;
+  // Static RMS-A8 field-50 descriptors are immutable across token launches.
+  // Cache the last record so replaying a Q25FUL2 graph does not contend for
+  // DDR/MIF while DMA is already moving the next tile.  Other Dynamic-A8
+  // records remain on the normal descriptor path.
+  logic          dynamic_cache_valid_q;
+  logic [39:0]   dynamic_cache_base_q;
+  logic [2047:0] dynamic_cache_descriptor_q;
   logic [2047:0] continuation_descriptor;
   logic command_is_external;
   logic command_is_continue;
@@ -375,11 +382,15 @@ module npu_external_desc_loader (
       mqr4_cache_valid_q <= 1'b0;
       mqr4_template_descriptor_q <= 2048'd0;
       mqr4_template_valid_q <= 1'b0;
+      dynamic_cache_valid_q <= 1'b0;
+      dynamic_cache_base_q <= 40'd0;
+      dynamic_cache_descriptor_q <= 2048'd0;
     end else begin
       if (abort_i) begin
         failed_q <= 1'b1;
         mqr4_cache_valid_q <= 1'b0;
         mqr4_template_valid_q <= 1'b0;
+        dynamic_cache_valid_q <= 1'b0;
         if (state_q == LOAD_RESPONSE ||
             state_q == LOAD_ABORT_DRAIN) begin
           /*
@@ -413,6 +424,17 @@ module npu_external_desc_loader (
               command_q <= cmd_i;
               descriptor_q <= continuation_descriptor;
               failed_q <= !continuation_valid;
+              state_q <= LOAD_OUTPUT;
+            end else if (cmd_valid_i && command_is_external &&
+                         cmd_i[127:122] == 6'd50 &&
+                         command_address_valid &&
+                         dynamic_cache_valid_q &&
+                         dynamic_cache_base_q == cmd_i[39:0] &&
+                         dynamic_cache_descriptor_q[16'h4c*8 +: 32] == 32'd25 &&
+                         dynamic_cache_descriptor_q[16'h38*8 +: 32] == 32'h0001_105f) begin
+              command_q <= cmd_i;
+              descriptor_q <= dynamic_cache_descriptor_q;
+              failed_q <= 1'b0;
               state_q <= LOAD_OUTPUT;
             end else if (cmd_valid_i && command_is_external) begin
               command_q <= cmd_i;
@@ -453,6 +475,13 @@ module npu_external_desc_loader (
           end
           LOAD_OUTPUT: begin
             if (output_fire) begin
+              if (command_q[127:122] == 6'd50 && !failed_q &&
+                  descriptor_q[16'h4c*8 +: 32] == 32'd25 &&
+                  descriptor_q[16'h38*8 +: 32] == 32'h0001_105f) begin
+                dynamic_cache_valid_q <= 1'b1;
+                dynamic_cache_base_q <= command_q[39:0];
+                dynamic_cache_descriptor_q <= descriptor_q;
+              end
               if ((command_q[127:122] == 6'd48 ||
                    command_q[127:122] == NPU_CMD_FIELD_MQR4_CONTINUE ||
                    command_q[127:122] == NPU_CMD_FIELD_MQR4_INLINE) &&

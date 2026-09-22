@@ -580,10 +580,40 @@ module tb_external_desc_scheduler_integration;
       $fatal(1, "opcode50 descriptor did not reach Complex dispatch intact");
     complete_complex(12'h050);
 
+    /* RMS-A8 descriptors are immutable in the reusable Q25FUL2 token graph.
+     * The loader may replay the same record without another DDR descriptor
+     * burst, but only after the first copy has passed through the normal
+     * loader path. */
+    wait (loader_idle);
+    initialize_dynamic_descriptor();
+    ddr_descriptor[16'h38*8 +: 32] = 32'h0001_105f;
+    ddr_descriptor[16'h4c*8 +: 32] = 32'd25;
+    complex_seen_q = 1'b0;
+    submit(external_command(6'd50, 10'h055, descriptor_base[39:0]));
+    wait (complex_seen_q);
+    if (complex_task_opcode != NPU_OPCODE_DYNAMIC_A8_I ||
+        complex_task_command_id != 12'h055 ||
+        complex_seen_desc_q != ddr_descriptor)
+      $fatal(1, "opcode50 RMS-A8 descriptor did not reach Complex intact");
+    complete_complex(12'h055);
+    wait (loader_idle);
+    request_count_before = request_count_q;
+    complex_seen_q = 1'b0;
+    submit(external_command(6'd50, 10'h056, descriptor_base[39:0]));
+    wait (complex_seen_q);
+    if (complex_task_opcode != NPU_OPCODE_DYNAMIC_A8_I ||
+        complex_task_command_id != 12'h056 ||
+        complex_seen_desc_q != ddr_descriptor)
+      $fatal(1, "cached opcode50 RMS-A8 descriptor was corrupted");
+    if (request_count_q != request_count_before)
+      $fatal(1, "cached opcode50 RMS-A8 descriptor generated MIF traffic");
+    complete_complex(12'h056);
+
     /* Field 56 reconstructs the same Dynamic-A8 descriptor locally.  It
      * carries no DDR descriptor pointer, so the MIF request count must not
      * change while the Complex task is admitted. */
     wait (loader_idle);
+    initialize_dynamic_descriptor();
     expected_inline = ddr_descriptor;
     expected_inline[16'he8*8 +: 64] = 64'd0;
     expected_inline[16'h3c*8 +: 32] = 32'h0000_0054;
@@ -617,7 +647,10 @@ module tb_external_desc_scheduler_integration;
     injected_status = NPU_MEM_ADDR;
     initialize_dynamic_descriptor();
     complex_count_before = complex_seen_count_q;
-    submit(external_command(6'd50, 10'h051, descriptor_base[39:0]));
+    /* Use a fresh pointer so this injected transport failure cannot be
+     * satisfied by the immutable RMS-A8 replay cache above. */
+    submit(external_command(6'd50, 10'h051,
+                            descriptor_base[39:0] + 40'h100));
     expect_bad_desc(12'h051);
     if (complex_seen_count_q != complex_count_before)
       $fatal(1, "MIF-failed descriptor reached Complex dispatch");
