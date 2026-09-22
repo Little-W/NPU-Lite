@@ -1118,3 +1118,17 @@ idle `15,695,184`，AXI read `6,820,839` beats，`mif_ar_stall=29`。这说明 A
 6,672 条，L1→DDR 写回 24 条；外部区间重复读只有 2,944 bytes。下一步性能优化应优先考虑
 内部变换与 DDR stream 的双通道/流水化，或编译器把可静态布局的变换前移，不能继续通过增加
 Matrix PE 或重复预取来解决。
+
+### 2026-09-22：descriptor 常驻缓存的收益边界
+
+对当前 Q25FUL2 32K v31 包的 `full-token.structure.npuasm.json` 和 `manifest.json` 做静态审计：
+单个 token 图包含 264 个外部 descriptor，指针全部唯一且 256-byte 对齐，descriptor 总大小为
+67,584 B；同一图的 DDR→L1 外部 DMA 传输为 265,625,536 B，连同程序和 descriptor 读取的预测总量
+为 266,965,680 B。descriptor 只占约 0.025%，所以减少重复 descriptor fetch 的主要收益是
+减少 264 次小 burst 的 MIF 仲裁、首字延迟和请求间空洞，而不是降低 DDR 字节总量。
+
+RTL 已在 `npu_external_desc_loader` 增加 512 项跨 token 直接映射缓存：首个 token 将 264 条
+记录装入，后续重放命中缓存并绕过 descriptor MIF；payload/tag 不再在 reset 时逐项清零，只复位
+valid 位，以免约 1 Mbit 存储形成复位扇出。`make -C rtl external-desc-integration-test` 已通过。
+该缓存不会改变 128-bit 指令 ABI，也不会替代 DMA/L1 变换流水或 KV 流量优化；1.2 token/s 必须
+以启用 DDR timing 的 SoC 完整 token 日志验收。
