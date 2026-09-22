@@ -110,14 +110,20 @@ def write_filtered(
     follow: bool,
     poll_seconds: float,
     tokenizer: Any | None,
+    uart_only: bool,
 ) -> None:
     output.parent.mkdir(parents=True, exist_ok=True)
     with source.open("r", encoding="utf-8", errors="replace") as input_stream, \
          output.open("w", encoding="utf-8", buffering=1) as output_stream:
-        output_stream.write("===== QWEN25 SOC FILTERED STDOUT =====\n")
-        output_stream.write(
-            "[CHAT] protocol and token records; [PROGRESS] compact execution state\n"
-        )
+        if uart_only:
+            output_stream.write(
+                "Qwen2.5-0.5B-Instruct INT4 SoC UART 输出（实时重建）\n"
+            )
+        else:
+            output_stream.write("===== QWEN25 SOC FILTERED STDOUT =====\n")
+            output_stream.write(
+                "[CHAT] protocol and token records; [PROGRESS] compact execution state\n"
+            )
         output_stream.flush()
         previous: str | None = None
         decoder = IncrementalDecoder(tokenizer)
@@ -125,10 +131,29 @@ def write_filtered(
             raw = input_stream.readline()
             if raw:
                 rendered = filtered_line(raw)
+                if uart_only:
+                    rendered = None
+                    line = raw.rstrip("\n")
+                    if line.startswith("SOC_QWEN25_CHAT_READY "):
+                        rendered = "[UART] " + line
+                    elif line.startswith("SOC_QWEN25_CHAT_TURN_BEGIN "):
+                        rendered = "\nQwen> "
+                    elif line.startswith(TOKEN_PREFIX):
+                        piece = decoder.push(line)
+                        rendered = piece if piece else ""
+                    elif line.startswith("SOC_QWEN25_CHAT_TURN_END "):
+                        rendered = "\n[SoC] " + line
+                    elif line.startswith("SOC_QWEN25_CHAT_FAIL"):
+                        rendered = "\n[SoC][FAIL] " + line
+                    elif line.startswith("SOC_QWEN25_CHAT_EXIT"):
+                        rendered = "\n[SoC] " + line
+                    if rendered == "":
+                        continue
                 if rendered is not None and raw.startswith(TOKEN_PREFIX):
-                    piece = decoder.push(raw.rstrip("\n"))
-                    if piece:
-                        rendered += " text=" + json.dumps(piece, ensure_ascii=False)
+                    if not uart_only:
+                        piece = decoder.push(raw.rstrip("\n"))
+                        if piece:
+                            rendered += " text=" + json.dumps(piece, ensure_ascii=False)
                 if rendered is not None and rendered != previous:
                     output_stream.write(rendered + "\n")
                     output_stream.flush()
@@ -149,6 +174,10 @@ def main() -> int:
         "--tokenizer", type=Path,
         help="optional local HuggingFace tokenizer for decoded token text",
     )
+    parser.add_argument(
+        "--uart-only", action="store_true",
+        help="emit terminal-style UART text without progress telemetry",
+    )
     args = parser.parse_args()
     if args.poll_seconds <= 0:
         parser.error("--poll-seconds must be positive")
@@ -159,7 +188,10 @@ def main() -> int:
         tokenizer = AutoTokenizer.from_pretrained(
             args.tokenizer, local_files_only=True
         )
-    write_filtered(args.source, args.output, args.follow, args.poll_seconds, tokenizer)
+    write_filtered(
+        args.source, args.output, args.follow, args.poll_seconds, tokenizer,
+        args.uart_only,
+    )
     return 0
 
 
