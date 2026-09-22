@@ -11,12 +11,15 @@ beside a still-running simulation.
 from __future__ import annotations
 
 import argparse
+import json
 import re
 import time
 from pathlib import Path
+from typing import Any
 
 
 PROGRESS_PREFIX = "VERILATOR_SOC_QWEN25_CHAT_PROGRESS "
+TOKEN_PREFIX = "SOC_QWEN25_CHAT_TOKEN "
 KEEP_PREFIXES = (
     "SOC_QWEN25_CHAT_READY ",
     "SOC_DDR_MODEL ",
@@ -68,7 +71,46 @@ def filtered_line(line: str) -> str | None:
     return None
 
 
-def write_filtered(source: Path, output: Path, follow: bool, poll_seconds: float) -> None:
+class IncrementalDecoder:
+    def __init__(self, tokenizer: Any | None) -> None:
+        self.tokenizer = tokenizer
+        self.turn: int | None = None
+        self.ids: list[int] = []
+        self.text = ""
+
+    def push(self, line: str) -> str:
+        if self.tokenizer is None:
+            return ""
+        values = dict(FIELD_RE.findall(line))
+        try:
+            turn = int(values["turn"])
+            index = int(values["index"])
+            token = int(values["token"])
+        except (KeyError, ValueError):
+            return ""
+        if self.turn != turn or index == 0:
+            self.turn = turn
+            self.ids = []
+            self.text = ""
+        if index != len(self.ids):
+            return ""
+        self.ids.append(token)
+        decoded = self.tokenizer.decode(
+            self.ids, skip_special_tokens=True,
+            clean_up_tokenization_spaces=False,
+        )
+        suffix = decoded[len(self.text):] if decoded.startswith(self.text) else decoded
+        self.text = decoded
+        return suffix
+
+
+def write_filtered(
+    source: Path,
+    output: Path,
+    follow: bool,
+    poll_seconds: float,
+    tokenizer: Any | None,
+) -> None:
     output.parent.mkdir(parents=True, exist_ok=True)
     with source.open("r", encoding="utf-8", errors="replace") as input_stream, \
          output.open("w", encoding="utf-8", buffering=1) as output_stream:
@@ -78,10 +120,15 @@ def write_filtered(source: Path, output: Path, follow: bool, poll_seconds: float
         )
         output_stream.flush()
         previous: str | None = None
+        decoder = IncrementalDecoder(tokenizer)
         while True:
             raw = input_stream.readline()
             if raw:
                 rendered = filtered_line(raw)
+                if rendered is not None and raw.startswith(TOKEN_PREFIX):
+                    piece = decoder.push(raw.rstrip("\n"))
+                    if piece:
+                        rendered += " text=" + json.dumps(piece, ensure_ascii=False)
                 if rendered is not None and rendered != previous:
                     output_stream.write(rendered + "\n")
                     output_stream.flush()
@@ -98,10 +145,21 @@ def main() -> int:
     parser.add_argument("output", type=Path, help="filtered stdout log")
     parser.add_argument("--follow", action="store_true", help="follow a growing log")
     parser.add_argument("--poll-seconds", type=float, default=0.5)
+    parser.add_argument(
+        "--tokenizer", type=Path,
+        help="optional local HuggingFace tokenizer for decoded token text",
+    )
     args = parser.parse_args()
     if args.poll_seconds <= 0:
         parser.error("--poll-seconds must be positive")
-    write_filtered(args.source, args.output, args.follow, args.poll_seconds)
+    tokenizer = None
+    if args.tokenizer is not None:
+        from transformers import AutoTokenizer
+
+        tokenizer = AutoTokenizer.from_pretrained(
+            args.tokenizer, local_files_only=True
+        )
+    write_filtered(args.source, args.output, args.follow, args.poll_seconds, tokenizer)
     return 0
 
 
