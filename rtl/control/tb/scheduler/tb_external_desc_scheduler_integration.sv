@@ -465,6 +465,10 @@ module tb_external_desc_scheduler_integration;
 
     /* Compact-wide v3 uses the same external opcode and dispatch path. */
     wait (loader_idle);
+    /* Use a distinct immutable record: the preceding command deliberately
+     * populated the cache at descriptor_base, so changing its contents at
+     * the same pointer would violate the static-descriptor ABI. */
+    descriptor_base = 48'h0000_0000_10c0;
     initialize_mqr4_descriptor(8'd3);
     ddr_descriptor[16'h44*8 +: 32] = 32'd32;
     ddr_descriptor[16'h5c*8 +: 32] = 32'd1;
@@ -586,10 +590,12 @@ module tb_external_desc_scheduler_integration;
     descriptor_base = 48'h0000_0000_2000;
     initialize_dynamic_descriptor();
     $display("EXTERNAL_DESC_TEST opcode50 begin");
+    request_count_before = request_count_q;
     submit(external_command(6'd50, 10'h050, descriptor_base[39:0]));
     $display("EXTERNAL_DESC_TEST opcode50 admitted");
-    if (request_count_q != 6 || request_addr_q[5] != 48'h2000 ||
-        request_len_q[5] != 8'd31)
+    wait (request_count_q == request_count_before + 1);
+    if (request_addr_q[request_count_before] != 48'h2000 ||
+        request_len_q[request_count_before] != 8'd31)
       $fatal(1, "aligned descriptor was not fetched as one 32-beat stream");
     wait (complex_seen_q);
     @(negedge clk);
@@ -602,11 +608,13 @@ module tb_external_desc_scheduler_integration;
     /* RMS-A8 descriptors are immutable in the reusable Q25FUL2 token graph.
      * The loader may replay the same record without another DDR descriptor
      * burst, but only after the first copy has passed through the normal
-     * loader path. */
+     * loader path.  Keep the record 64-byte aligned but deliberately leave
+     * bits [7:6] set: the package ABI does not require 256-byte placement,
+     * and this is the layout that previously bypassed the cache. */
     wait (loader_idle);
     /* A changed descriptor at an already cached pointer violates the static
      * descriptor ABI. Use a distinct aligned record for the RMS variant. */
-    descriptor_base = 48'h0000_0000_2200;
+    descriptor_base = 48'h0000_0000_2280;
     initialize_dynamic_descriptor();
     ddr_descriptor[16'h38*8 +: 32] = 32'h0001_105f;
     ddr_descriptor[16'h4c*8 +: 32] = 32'd25;

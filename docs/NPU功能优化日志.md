@@ -6248,3 +6248,19 @@ descriptor、等待 MIF 或没有输入命令时，不再读取 2048-bit cache p
 无效组合活动，避免性能优化 cache 反过来成为仿真或时序负担。
 
 验证：`make -C rtl external-desc-integration-test` 继续通过。
+
+### 2026-09-22：放宽 descriptor cache 的对齐条件
+
+Q25FUL2 的 descriptor 指针 ABI 只要求 64-byte 对齐。此前 cache eligibility 额外要求
+`cmd[7:6] == 0`，等价于把可缓存记录错误地限制为 256-byte 对齐；例如 Q25 的静态指针
+`0x1019256780` 低字节为 `0x80`，因此每次 token 重放都会绕过 cache，再次从 DDR 读取同一
+descriptor。现改为只检查完整指针的 64-byte 对齐（`cmd[5:0] == 0`），cache 仍保存完整
+40-bit 指针和 opcode tag，不会因 index 冲突产生别名命中。
+
+回归测试新增了低 8 位为 `0x80` 的 64-byte 对齐 descriptor，验证首次请求仍按原有 MIF
+burst 读取、第二次相同指针零 descriptor 读，并保留跨 4-KiB 边界拆分和错误闭合检查。为避免
+测试违反静态 descriptor ABI，内容变化的 compact-wide 记录使用独立指针。
+
+验证：`make -C rtl external-desc-integration-test` 通过（`TB_EXTERNAL_DESC_SCHEDULER_INTEGRATION_PASS`）。
+该修复只减少重复 descriptor fetch，不改变指令编码和计算结果；SoC DDR 长对话吞吐需在远端
+2-thread 仿真中重新测量。

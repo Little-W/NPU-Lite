@@ -127,14 +127,15 @@ module npu_external_desc_loader #(
                                  cmd_i[63:40] == 24'd0 &&
                                  cmd_i[5:0] == 6'd0;
 
-  /* Generated descriptors are 256-byte records.  Bits [8 +: INDEX_W]
-   * therefore provide a collision-free index for the contiguous Q25
-   * parameter suffix.  The full pointer and opcode remain tags, so a
-   * collision for another layout only causes a miss, never an alias hit. */
+  /* Generated descriptors are 256-byte records, but the descriptor suffix
+   * itself is only required to be 64-byte aligned by the command ABI.  Q25
+   * packages can therefore place the first record at an address whose bits
+   * [7:6] are non-zero.  Bits [8 +: INDEX_W] still provide an inexpensive
+   * set index; the full pointer and opcode remain tags, so collisions only
+   * cause a miss and can never create an alias hit. */
   assign descriptor_cache_index = cmd_i[8 +: DESC_CACHE_INDEX_W];
   assign descriptor_cache_eligible = state_q == LOAD_IDLE &&
-    cmd_valid_i && command_is_external &&
-    command_address_valid && (cmd_i[7:6] == 2'b00);
+    cmd_valid_i && command_is_external && command_address_valid;
   always_comb begin
     descriptor_cache_hit = 1'b0;
     descriptor_cache_hit_data = 2048'd0;
@@ -503,7 +504,7 @@ module npu_external_desc_loader #(
             if (output_fire) begin
               if ((command_q[127:122] == 6'd48 ||
                    command_q[127:122] == 6'd50) && !failed_q &&
-                  command_q[7:6] == 2'b00) begin
+                  command_q[5:0] == 6'd0) begin
                 descriptor_cache_valid_q[
                   command_q[8 +: DESC_CACHE_INDEX_W]] <= 1'b1;
                 descriptor_cache_tag_q[
