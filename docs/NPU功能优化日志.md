@@ -6241,3 +6241,10 @@ descriptor cache 的命中由 `descriptor_cache_valid_q`、完整指针 tag 和 
 周期；命中仍为原来的 `LOAD_OUTPUT` 路径。
 
 验证：`make -C rtl external-desc-integration-test` 通过（`TB_EXTERNAL_DESC_SCHEDULER_INTEGRATION_PASS`）。
+
+同一轮又将 cache 查找组合逻辑门控到 `LOAD_IDLE && cmd_valid_i`。在 loader 正在接收
+descriptor、等待 MIF 或没有输入命令时，不再读取 2048-bit cache payload、比较 tag；命中
+语义和 miss/错误路径不变。这同时减少了 Verilator 每周期的宽数组访问和 FPGA 数据路径的
+无效组合活动，避免性能优化 cache 反过来成为仿真或时序负担。
+
+验证：`make -C rtl external-desc-integration-test` 继续通过。

@@ -132,7 +132,8 @@ module npu_external_desc_loader #(
    * parameter suffix.  The full pointer and opcode remain tags, so a
    * collision for another layout only causes a miss, never an alias hit. */
   assign descriptor_cache_index = cmd_i[8 +: DESC_CACHE_INDEX_W];
-  assign descriptor_cache_eligible = command_is_external &&
+  assign descriptor_cache_eligible = state_q == LOAD_IDLE &&
+    cmd_valid_i && command_is_external &&
     command_address_valid && (cmd_i[7:6] == 2'b00);
   always_comb begin
     descriptor_cache_hit = 1'b0;
