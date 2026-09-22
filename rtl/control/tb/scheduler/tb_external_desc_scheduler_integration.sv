@@ -563,14 +563,33 @@ module tb_external_desc_scheduler_integration;
       $fatal(1, "opcode55 inline FINAL generated descriptor MIF traffic");
     complete_matrix(12'h04d);
 
+    /* A 256-byte-aligned MQR4 record is retained across commands.  This is
+     * the same pattern used when the reusable Q25FUL2 token graph is replayed
+     * for the next token. */
+    wait (loader_idle);
+    descriptor_base = 48'h0000_0000_3000;
+    initialize_mqr4_descriptor(8'd2);
+    matrix_seen_q = 1'b0;
+    submit(external_command(6'd48, 10'h04e, descriptor_base[39:0]));
+    wait (matrix_seen_q);
+    complete_matrix(12'h04e);
+    wait (loader_idle);
+    request_count_before = request_count_q;
+    matrix_seen_q = 1'b0;
+    submit(external_command(6'd48, 10'h04f, descriptor_base[39:0]));
+    wait (matrix_seen_q);
+    if (request_count_q != request_count_before)
+      $fatal(1, "cached MQR4 descriptor generated MIF traffic");
+    complete_matrix(12'h04f);
+
     wait (loader_idle);
     descriptor_base = 48'h0000_0000_2000;
     initialize_dynamic_descriptor();
     $display("EXTERNAL_DESC_TEST opcode50 begin");
     submit(external_command(6'd50, 10'h050, descriptor_base[39:0]));
     $display("EXTERNAL_DESC_TEST opcode50 admitted");
-    if (request_count_q != 5 || request_addr_q[4] != 48'h2000 ||
-        request_len_q[4] != 8'd31)
+    if (request_count_q != 6 || request_addr_q[5] != 48'h2000 ||
+        request_len_q[5] != 8'd31)
       $fatal(1, "aligned descriptor was not fetched as one 32-beat stream");
     wait (complex_seen_q);
     @(negedge clk);
@@ -585,6 +604,9 @@ module tb_external_desc_scheduler_integration;
      * burst, but only after the first copy has passed through the normal
      * loader path. */
     wait (loader_idle);
+    /* A changed descriptor at an already cached pointer violates the static
+     * descriptor ABI. Use a distinct aligned record for the RMS variant. */
+    descriptor_base = 48'h0000_0000_2200;
     initialize_dynamic_descriptor();
     ddr_descriptor[16'h38*8 +: 32] = 32'h0001_105f;
     ddr_descriptor[16'h4c*8 +: 32] = 32'd25;

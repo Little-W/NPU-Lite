@@ -6,7 +6,12 @@
  * the 256-byte descriptor, so a successful command response means both the
  * command and its complete descriptor have entered the scheduler together.
  */
-module npu_external_desc_loader (
+module npu_external_desc_loader #(
+  /* Q25FUL2 currently uses 264 immutable external descriptors per token
+   * program.  Keep the complete descriptor set resident after the first
+   * token without changing the command ABI. */
+  parameter int unsigned DESC_CACHE_ENTRIES = 512
+) (
   input  logic          clk_i,
   input  logic          reset_n,
   input  logic          abort_i,
@@ -55,16 +60,18 @@ module npu_external_desc_loader (
   logic [47:0] request_addr;
   logic failed_q;
   logic [2047:0] descriptor_q;
+  localparam int unsigned DESC_CACHE_INDEX_W = $clog2(DESC_CACHE_ENTRIES);
+  logic [DESC_CACHE_ENTRIES-1:0] descriptor_cache_valid_q;
+  logic [39:0] descriptor_cache_tag_q [0:DESC_CACHE_ENTRIES-1];
+  logic [5:0] descriptor_cache_opcode_q [0:DESC_CACHE_ENTRIES-1];
+  logic [2047:0] descriptor_cache_data_q [0:DESC_CACHE_ENTRIES-1];
+  logic [DESC_CACHE_INDEX_W-1:0] descriptor_cache_index;
+  logic descriptor_cache_eligible;
+  logic descriptor_cache_hit;
+  logic [2047:0] descriptor_cache_hit_data;
   logic          mqr4_cache_valid_q;
   logic [2047:0] mqr4_template_descriptor_q;
   logic          mqr4_template_valid_q;
-  // Static RMS-A8 field-50 descriptors are immutable across token launches.
-  // Cache the last record so replaying a Q25FUL2 graph does not contend for
-  // DDR/MIF while DMA is already moving the next tile.  Other Dynamic-A8
-  // records remain on the normal descriptor path.
-  logic          dynamic_cache_valid_q;
-  logic [39:0]   dynamic_cache_base_q;
-  logic [2047:0] dynamic_cache_descriptor_q;
   logic [2047:0] continuation_descriptor;
   logic command_is_external;
   logic command_is_continue;
@@ -119,6 +126,27 @@ module npu_external_desc_loader (
   assign command_address_valid = cmd_i[79:64] == 16'd0 &&
                                  cmd_i[63:40] == 24'd0 &&
                                  cmd_i[5:0] == 6'd0;
+
+  /* Generated descriptors are 256-byte records.  Bits [8 +: INDEX_W]
+   * therefore provide a collision-free index for the contiguous Q25
+   * parameter suffix.  The full pointer and opcode remain tags, so a
+   * collision for another layout only causes a miss, never an alias hit. */
+  assign descriptor_cache_index = cmd_i[8 +: DESC_CACHE_INDEX_W];
+  assign descriptor_cache_eligible = command_is_external &&
+    command_address_valid && (cmd_i[7:6] == 2'b00);
+  always_comb begin
+    descriptor_cache_hit = 1'b0;
+    descriptor_cache_hit_data = 2048'd0;
+    if (descriptor_cache_eligible) begin
+      descriptor_cache_hit =
+        descriptor_cache_valid_q[descriptor_cache_index] &&
+        descriptor_cache_tag_q[descriptor_cache_index] == cmd_i[39:0] &&
+        descriptor_cache_opcode_q[descriptor_cache_index] == cmd_i[127:122];
+      if (descriptor_cache_hit)
+        descriptor_cache_hit_data =
+          descriptor_cache_data_q[descriptor_cache_index];
+    end
+  end
 
   /*
    * MQR4 tiled descriptors differ only in tile-local L1 addresses, tile
@@ -382,15 +410,18 @@ module npu_external_desc_loader (
       mqr4_cache_valid_q <= 1'b0;
       mqr4_template_descriptor_q <= 2048'd0;
       mqr4_template_valid_q <= 1'b0;
-      dynamic_cache_valid_q <= 1'b0;
-      dynamic_cache_base_q <= 40'd0;
-      dynamic_cache_descriptor_q <= 2048'd0;
+      descriptor_cache_valid_q <= '0;
+      for (int unsigned i = 0; i < DESC_CACHE_ENTRIES; i++) begin
+        descriptor_cache_tag_q[i] <= 40'd0;
+        descriptor_cache_opcode_q[i] <= 6'd0;
+        descriptor_cache_data_q[i] <= 2048'd0;
+      end
     end else begin
       if (abort_i) begin
         failed_q <= 1'b1;
         mqr4_cache_valid_q <= 1'b0;
         mqr4_template_valid_q <= 1'b0;
-        dynamic_cache_valid_q <= 1'b0;
+        descriptor_cache_valid_q <= '0;
         if (state_q == LOAD_RESPONSE ||
             state_q == LOAD_ABORT_DRAIN) begin
           /*
@@ -425,15 +456,9 @@ module npu_external_desc_loader (
               descriptor_q <= continuation_descriptor;
               failed_q <= !continuation_valid;
               state_q <= LOAD_OUTPUT;
-            end else if (cmd_valid_i && command_is_external &&
-                         cmd_i[127:122] == 6'd50 &&
-                         command_address_valid &&
-                         dynamic_cache_valid_q &&
-                         dynamic_cache_base_q == cmd_i[39:0] &&
-                         dynamic_cache_descriptor_q[16'h4c*8 +: 32] == 32'd25 &&
-                         dynamic_cache_descriptor_q[16'h38*8 +: 32] == 32'h0001_105f) begin
+            end else if (cmd_valid_i && descriptor_cache_hit) begin
               command_q <= cmd_i;
-              descriptor_q <= dynamic_cache_descriptor_q;
+              descriptor_q <= descriptor_cache_hit_data;
               failed_q <= 1'b0;
               state_q <= LOAD_OUTPUT;
             end else if (cmd_valid_i && command_is_external) begin
@@ -475,12 +500,17 @@ module npu_external_desc_loader (
           end
           LOAD_OUTPUT: begin
             if (output_fire) begin
-              if (command_q[127:122] == 6'd50 && !failed_q &&
-                  descriptor_q[16'h4c*8 +: 32] == 32'd25 &&
-                  descriptor_q[16'h38*8 +: 32] == 32'h0001_105f) begin
-                dynamic_cache_valid_q <= 1'b1;
-                dynamic_cache_base_q <= command_q[39:0];
-                dynamic_cache_descriptor_q <= descriptor_q;
+              if ((command_q[127:122] == 6'd48 ||
+                   command_q[127:122] == 6'd50) && !failed_q &&
+                  command_q[7:6] == 2'b00) begin
+                descriptor_cache_valid_q[
+                  command_q[8 +: DESC_CACHE_INDEX_W]] <= 1'b1;
+                descriptor_cache_tag_q[
+                  command_q[8 +: DESC_CACHE_INDEX_W]] <= command_q[39:0];
+                descriptor_cache_opcode_q[
+                  command_q[8 +: DESC_CACHE_INDEX_W]] <= command_q[127:122];
+                descriptor_cache_data_q[
+                  command_q[8 +: DESC_CACHE_INDEX_W]] <= descriptor_q;
               end
               if ((command_q[127:122] == 6'd48 ||
                    command_q[127:122] == NPU_CMD_FIELD_MQR4_CONTINUE ||

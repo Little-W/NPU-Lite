@@ -6209,3 +6209,25 @@ RTL 保持明确的电平协议：PLIC 只接受外设保持到软件 W1C 后才
 软件等待路径已恢复为纯 `WFI` + 中断唤醒，不再通过降低轮询周期掩盖丢中断。PLIC/CLINT
 SoC lint 已通过；下一步用包含 WFI、stall、短脉冲和同周期 W1C 的 RTL 回归验证事件保持，
 再重建远端 32K chat 镜像确认首 token 回到中断驱动路径。
+
+### 2026-09-22：外部 descriptor 跨 token 常驻缓存
+
+Q25FUL2 的单个可复用 token 程序包含 264 个 256-byte 外部 descriptor。此前 loader 只缓存
+最近一条 RMS-A8 记录；程序在下一个 token 重放时，MQR4 和普通 Dynamic-A8/RMS-A8 descriptor
+仍会重新占用 DDR/MIF 描述符读通路。由于 descriptor 内容和指针在静态 package 中不变，这些
+读取不提供新的计算信息。
+
+`rtl/control/frontend/npu_external_desc_loader.sv` 现在增加默认 512 项的直接映射 descriptor
+cache，每项保存完整 40-bit 指针、opcode 和 2048-bit descriptor。命中时直接进入原有
+`LOAD_OUTPUT`，不改变 scheduler、engine 或 128-bit 指令 ABI；未命中仍使用原来的 256-byte
+MIF burst 和 4-KiB 边界拆分。为防止非静态调试记录被误缓存，只有 256-byte 对齐的静态记录
+进入 cache，完整指针和 opcode tag 仍参与命中判断；abort 清空 valid 位。descriptor cache
+使用的是控制路径本地存储，不占 L1BUF 操作数容量。
+
+外部 descriptor 集成回归通过，覆盖 MQR4 v2/v3、MQR4 continue/inline、Dynamic-A8、RMS-A8
+重放、非法地址和 MIF 错误路径。Q25FUL2 的 264 条 descriptor 指针在首个 token 装入后可
+保持在 cache 中，理论上后续 token 的 descriptor MIF 读取从约 264 条降为 0 条；实际 DDR
+计算吞吐仍需 SoC DDR 仿真测量，不能把该理论上限直接当作 1.2 token/s 结果。
+
+验证：`make -C rtl external-desc-integration-test` 通过；`make -C soc sim-qwen25-interactive-build`
+使用新的 loader 编译通过。对应实现提交为 `70bd220 perf: cache reusable external descriptors`。
