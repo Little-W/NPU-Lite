@@ -6264,3 +6264,20 @@ burst 读取、第二次相同指针零 descriptor 读，并保留跨 4-KiB 边�
 验证：`make -C rtl external-desc-integration-test` 通过（`TB_EXTERNAL_DESC_SCHEDULER_INTEGRATION_PASS`）。
 该修复只减少重复 descriptor fetch，不改变指令编码和计算结果；SoC DDR 长对话吞吐需在远端
 2-thread 仿真中重新测量。
+
+### 2026-09-24：固定 ChatML 前缀 KV 的临时 SoC 启动测试
+
+为评估启动时预置 KV 是否能缩短已知提示词的首 token 延迟，新增独立的 Q25FUL2 测试副本，
+只缓存完整 ChatML 前缀“你好”的 30 个 token。CModel 从现有包的命令图、权重和参数重放该前缀，
+导出 24 层共 368,640 字节的 K/V；首个生成 token 为 `108386`（解码文本“你好”）。副本包保存
+KV 前缀、token 数、FNV-1a 64-bit token 序列校验值和预计算的首 token。交互固件仅在新会话首轮、
+输入 token 数及校验值完全匹配时命中；其他输入继续执行原有逐 token prefill。
+
+远端 SoC DDR 仿真通过：UART 输出 token `108386` / “你好”，并打印
+`SOC_QWEN25_CHAT_PREFILL_CACHE_HIT tokens=30 next_token=108386`。此命中路径用时 151,746 SoC
+周期（100 MHz 下约 1.52 ms），NPU 执行周期为 0；该结果只说明相同固定前缀可以跳过 prefill，
+不能作为普通输入的 token/s 性能，也不验证 cache miss 以外的长对话语义。测试包位于远端
+`.work/qwen2_5_0_5b_int4/qwen25_nihao_prefill_cache_test_20260924/`，UART 记录为 `soc_uart.log`，
+终端文本为 `soc.stdout`。该副本沿用 v31 包的 `release_sampling_executable=false` 能力标志，
+因此 32K release-sampling preflight 仍未通过；本轮只验收精确前缀的一 token 快速路径。通用
+Q25FUL2 导出产物与默认导出逻辑均未改变。

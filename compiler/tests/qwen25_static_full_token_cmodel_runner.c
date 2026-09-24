@@ -68,6 +68,35 @@ static int write_file(const char *path, const uint8_t *data, size_t bytes)
     return status;
 }
 
+/* Export a compact, layer-major prefix KV image for Q25FUL2's initial KV
+ * ring.  Each layer stores [capacity][K,V record pair], so only the populated
+ * prefix slots are written here; the package patcher places them at the
+ * corresponding per-layer offsets in the full ring. */
+static int dump_kv_prefix(const char *path, const uint8_t *ddr,
+                          size_t kv_base, uint32_t positions)
+{
+    FILE *stream;
+    uint32_t layer;
+    if (path == NULL || path[0] == '\0' || ddr == NULL || positions == 0u ||
+        positions > KV_CAPACITY_TOKENS) return -1;
+    stream = fopen(path, "wb");
+    if (stream == NULL) return -1;
+    for (layer = 0u; layer < LAYERS; ++layer) {
+        uint32_t position;
+        for (position = 0u; position < positions; ++position) {
+            const uint8_t *record = ddr + kv_base +
+                ((size_t)layer * KV_CAPACITY_TOKENS + position) *
+                    KV_RECORD_PAIR_BYTES;
+            if (fwrite(record, 1u, KV_RECORD_PAIR_BYTES, stream) !=
+                KV_RECORD_PAIR_BYTES) {
+                fclose(stream);
+                return -1;
+            }
+        }
+    }
+    return fclose(stream) == 0 ? 0 : -1;
+}
+
 /* Optional raw INT16 layer-output trace for cross-backend diagnostics.
  * Layout is [absolute_position][layer][hidden].  The CModel keeps this
  * completely outside the simulated memories and writes it only when the
@@ -872,6 +901,16 @@ static int run_token_sequence(
     if (write_file(output_path, (const uint8_t *)outputs,
                    (size_t)token_count * sizeof(*outputs)) != 0)
         goto done;
+    {
+        const char *kv_dump = getenv("QWEN25_CMODEL_KV_DUMP_PREFIX");
+        if (kv_dump != NULL && kv_dump[0] != '\0' &&
+            dump_kv_prefix(kv_dump, ddr,
+                           parameter_base + kv_runtime_offset,
+                           prompt_token_count) != 0) {
+            fprintf(stderr, "cannot write CModel prefix KV dump: %s\n", kv_dump);
+            goto done;
+        }
+    }
     result = 0;
 done:
     free(commands);

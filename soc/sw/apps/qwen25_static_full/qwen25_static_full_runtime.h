@@ -36,6 +36,8 @@ extern "C" {
 #define QWEN25_FULL_CONTEXT_META_LOOP_END_MARKER UINT32_C(4)
 #define QWEN25_FULL_CONTEXT_PATCH_MAGIC UINT64_C(0x00c025a7)
 #define QWEN25_FULL_CONTEXT_LOOP_MAGIC UINT64_C(0x00c025b0)
+#define QWEN25_FULL_PREFILL_META_OFFSET UINT32_C(168)
+#define QWEN25_FULL_PREFILL_META_MAGIC UINT64_C(0x0031465250353251)
 
 typedef struct {
     uint64_t magic;
@@ -153,6 +155,10 @@ typedef struct {
     uint32_t initialized;
     uint32_t turn_open;
     uint32_t reusable_context;
+    uint32_t prefill_token_count;
+    uint32_t prefill_next_token;
+    uint64_t prefill_token_hash;
+    uint32_t prefill_cache_valid;
     qwen25_full_reusable_descriptor_t reusable_descriptor;
 } qwen25_full_session_t;
 
@@ -172,6 +178,14 @@ uint32_t qwen25_full_session_init(qwen25_full_session_t *session,
                                   const qwen25_full_platform_t *platform);
 
 uint32_t qwen25_full_begin_turn(qwen25_full_session_t *session);
+
+/* If the first input exactly matches the immutable prefix embedded in a
+ * Q25FUL2 package, seed logical KV state and emit its precomputed next token.
+ * Returns 1 on a cache hit, 0 on a normal prefill path, or a runtime error. */
+uint32_t qwen25_full_try_cached_prefill(qwen25_full_session_t *session,
+                                        const uint32_t *tokens,
+                                        uint32_t token_count,
+                                        uint32_t *output_token);
 
 /* Select an executable context limit without rebuilding the session.  The
  * limit must not exceed the package position table; KV retention is handled

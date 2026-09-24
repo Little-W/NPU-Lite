@@ -906,6 +906,9 @@ int main(void)
             uint32_t output = 0u;
             uint32_t generated = 0u;
             uint32_t index;
+            uint32_t buffered_count = 0u;
+            uint32_t cache_result = 0u;
+            uint32_t buffered_tokens[64];
             uint32_t context_limit = qwen25_full_context_limit(&session);
             uint64_t turn_started;
 
@@ -934,26 +937,62 @@ int main(void)
             put_u64(session.absolute_position);
             puts_uart("\n");
 
-            for (index = 0u; index < input_count; ++index) {
-                uint32_t input_token;
-                uint64_t program_started;
-                puts_uart("SOC_QWEN25_CHAT_INPUT_READY index=");
-                put_u64(index);
-                puts_uart("\n");
-                if (uart_read_u32(&input_token) != 0u ||
-                    input_token >= session.package.vocabulary_size) {
-                    fail(12u, QWEN25_FULL_ETOKEN);
+            /* Fixed-prefix packages may consume the exact cached prompt and
+             * return its precomputed first token without replaying those
+             * positions.  Other inputs retain the normal streaming prefill. */
+            if (input_count <= 64u &&
+                input_count == session.prefill_token_count) {
+                for (index = 0u; index < input_count; ++index) {
+                    puts_uart("SOC_QWEN25_CHAT_INPUT_READY index=");
+                    put_u64(index);
+                    puts_uart("\n");
+                    if (uart_read_u32(&buffered_tokens[index]) != 0u ||
+                        buffered_tokens[index] >= session.package.vocabulary_size) {
+                        fail(12u, QWEN25_FULL_ETOKEN);
+                    }
                 }
-                program_started = session.turn_cycles;
-                result = qwen25_full_run_token(
-                    &session, input_token,
-                    index + 1u == input_count ? 1u : 0u, &output);
-                if (result != QWEN25_FULL_OK) fail(13u, result);
-                if (index + 1u == input_count) {
+                buffered_count = input_count;
+                cache_result = qwen25_full_try_cached_prefill(
+                    &session, buffered_tokens, input_count, &output);
+                if (cache_result > 1u) fail(13u, cache_result);
+                if (cache_result == 1u) {
+                    puts_uart("SOC_QWEN25_CHAT_PREFILL_CACHE_HIT tokens=");
+                    put_u64(input_count);
+                    puts_uart(" next_token=");
+                    put_u64(output);
+                    puts_uart("\n");
                     token_perf(&device, session.turn_index, 0u,
-                               session.absolute_position,
-                               session.turn_cycles - program_started);
+                               session.absolute_position, 0u);
                     generated = 1u;
+                }
+            }
+
+            if (cache_result == 0u) {
+                for (index = 0u; index < input_count; ++index) {
+                    uint32_t input_token;
+                    uint64_t program_started;
+                    if (index < buffered_count) {
+                        input_token = buffered_tokens[index];
+                    } else {
+                        puts_uart("SOC_QWEN25_CHAT_INPUT_READY index=");
+                        put_u64(index);
+                        puts_uart("\n");
+                        if (uart_read_u32(&input_token) != 0u ||
+                            input_token >= session.package.vocabulary_size) {
+                            fail(12u, QWEN25_FULL_ETOKEN);
+                        }
+                    }
+                    program_started = session.turn_cycles;
+                    result = qwen25_full_run_token(
+                        &session, input_token,
+                        index + 1u == input_count ? 1u : 0u, &output);
+                    if (result != QWEN25_FULL_OK) fail(13u, result);
+                    if (index + 1u == input_count) {
+                        token_perf(&device, session.turn_index, 0u,
+                                   session.absolute_position,
+                                   session.turn_cycles - program_started);
+                        generated = 1u;
+                    }
                 }
             }
 

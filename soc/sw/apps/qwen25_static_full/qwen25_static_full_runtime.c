@@ -27,6 +27,20 @@ static uint64_t load_le64(const uint8_t *source)
     return value;
 }
 
+static uint64_t prefill_token_hash(const uint32_t *tokens, uint32_t count)
+{
+    uint64_t hash = UINT64_C(14695981039346656037);
+    uint32_t index;
+    for (index = 0u; index < count; ++index) {
+        uint32_t byte;
+        for (byte = 0u; byte < 4u; ++byte) {
+            hash ^= (uint8_t)(tokens[index] >> (byte * 8u));
+            hash *= UINT64_C(1099511628211);
+        }
+    }
+    return hash;
+}
+
 static void decode_header(const uint8_t *source,
                           qwen25_full_package_header_t *header)
 {
@@ -311,6 +325,28 @@ uint32_t qwen25_full_session_init(qwen25_full_session_t *session,
     session->retained_first_position = header->first_position;
     session->next_kv_write_slot = header->first_position % header->kv_capacity_tokens;
     session->reusable_context = reusable_package;
+    if (reusable_package &&
+        load_le64(package_bytes + QWEN25_FULL_PREFILL_META_OFFSET) ==
+            QWEN25_FULL_PREFILL_META_MAGIC) {
+        const uint8_t *metadata = package_bytes + QWEN25_FULL_PREFILL_META_OFFSET;
+        uint32_t metadata_version = load_le32(metadata + 8u);
+        uint32_t cached_tokens = load_le32(metadata + 12u);
+        uint32_t cached_next = load_le32(metadata + 24u);
+        if (metadata_version != 1u || cached_tokens == 0u ||
+            cached_tokens >= header->kv_capacity_tokens ||
+            cached_next >= header->vocabulary_size ||
+            !checked_range(header->initial_kv_offset,
+                           (uint64_t)header->kv_capacity_tokens *
+                               header->kv_token_stride_bytes,
+                           header->total_bytes)) {
+            zero_bytes(session, sizeof(*session));
+            return QWEN25_FULL_EPACKAGE;
+        }
+        session->prefill_token_count = cached_tokens;
+        session->prefill_token_hash = load_le64(metadata + 16u);
+        session->prefill_next_token = cached_next;
+        session->prefill_cache_valid = 1u;
+    }
     session->context_limit_tokens = session->reusable_context != 0u
         ? header->kv_capacity_tokens : header->position_count;
     if (session->reusable_context != 0u) {
@@ -398,6 +434,36 @@ uint32_t qwen25_full_begin_turn(qwen25_full_session_t *session)
     zero_bytes(&session->turn_pe, sizeof(session->turn_pe));
     session->turn_open = 1u;
     return QWEN25_FULL_OK;
+}
+
+uint32_t qwen25_full_try_cached_prefill(qwen25_full_session_t *session,
+                                        const uint32_t *tokens,
+                                        uint32_t token_count,
+                                        uint32_t *output_token)
+{
+    if (session == NULL || session->initialized == 0u ||
+        session->turn_open == 0u || tokens == NULL || output_token == NULL) {
+        return QWEN25_FULL_EINVAL;
+    }
+    if (session->prefill_cache_valid == 0u ||
+        session->reusable_context == 0u || session->absolute_position != 0u ||
+        session->retained_token_count != 0u ||
+        token_count != session->prefill_token_count ||
+        prefill_token_hash(tokens, token_count) != session->prefill_token_hash) {
+        return 0u;
+    }
+    session->absolute_position = token_count;
+    session->retained_first_position = 0u;
+    session->retained_token_count = token_count;
+    session->next_kv_write_slot = token_count %
+                                 session->package.kv_capacity_tokens;
+    session->platform.uart_token(session->platform.context,
+                                 session->turn_index,
+                                 session->turn_token_index,
+                                 session->prefill_next_token);
+    session->turn_token_index++;
+    *output_token = session->prefill_next_token;
+    return 1u;
 }
 
 uint32_t qwen25_full_set_context_limit(qwen25_full_session_t *session,
