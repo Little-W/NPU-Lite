@@ -44,6 +44,73 @@ class Qwen25DdrTrafficTests(unittest.TestCase):
         self.assertEqual(report["program_cycles"], 100)
         self.assertEqual(report["ddr_read_bytes"], 80)
 
+    def test_progress_interval_attributes_idle_and_utilization(self) -> None:
+        fields = (
+            "host_wall_seconds=1 accepted=4 dma_done=1 matrix_done=2 "
+            "complex_done=1 dma_active=10 matrix_active=8 complex_active=12 "
+            "mif_r_beats={beats} mif_active={active} "
+            "mif_inter_request_idle={idle} mif_dma_valid_idle={dma_idle} "
+            "mif_program_valid_idle={program_idle} "
+            "mif_no_request_idle={none_idle} "
+            "matrix_active_pe_slots={pe} matrix_available_pe_slots={slots} "
+            "dma_matrix_overlap_cycles={overlap} "
+            "matrix_compute_window_cycles={window}"
+        )
+        text = (
+            "VERILATOR_SOC_QWEN25_CHAT_PROGRESS sim_cycles=100 "
+            + fields.format(
+                beats=50, active=60, idle=40, dma_idle=8,
+                program_idle=10, none_idle=22, pe=75, slots=100,
+                overlap=5, window=30,
+            )
+            + "\nVERILATOR_SOC_QWEN25_CHAT_PROGRESS sim_cycles=200 "
+            + fields.format(
+                beats=100, active=120, idle=80, dma_idle=18,
+                program_idle=25, none_idle=37, pe=175, slots=200,
+                overlap=15, window=60,
+            )
+            + "\n"
+        )
+        with tempfile.NamedTemporaryFile(mode="w", suffix=".log") as handle:
+            handle.write(text)
+            handle.flush()
+            report = ANALYZER.audit_log(Path(handle.name))
+        interval = report["latest_progress_interval"]
+        self.assertEqual(interval["interval_cycles"], 100)
+        self.assertEqual(interval["mif_dma_valid_idle_cycles"], 10)
+        self.assertEqual(interval["mif_program_valid_idle_cycles"], 15)
+        self.assertEqual(interval["mif_no_request_idle_cycles"], 15)
+        self.assertEqual(interval["ddr_read_bytes"], 400)
+        self.assertAlmostEqual(interval["ddr_read_bus_fraction_of_peak"], 0.5)
+        self.assertAlmostEqual(interval["matrix_pe_utilization"], 1.0)
+
+    def test_mirrored_progress_line_does_not_create_zero_interval(self) -> None:
+        text = (
+            "VERILATOR_SOC_QWEN25_CHAT_PROGRESS sim_cycles=100 mif_active=20\n"
+            "VERILATOR_SOC_QWEN25_CHAT_PROGRESS sim_cycles=200 mif_active=40\n"
+            "VERILATOR_SOC_QWEN25_CHAT_PROGRESS sim_cycles=200 mif_active=40\n"
+        )
+        rows = ANALYZER._progress_rows(text)
+        self.assertEqual(len(rows), 2)
+        self.assertEqual(rows[-1]["sim_cycles"], 200)
+        interval = ANALYZER._progress_interval_diagnostics(text)
+        self.assertEqual(interval["interval_cycles"], 100)
+        self.assertEqual(interval["mif_active_cycles"], 20)
+
+    def test_first_progress_snapshot_reports_cumulative_window(self) -> None:
+        text = (
+            "VERILATOR_SOC_QWEN25_CHAT_PROGRESS sim_cycles=1000 "
+            "mif_r_beats=250 mif_active=300 mif_inter_request_idle=700 "
+            "mif_dma_valid_idle=5 mif_program_valid_idle=3 "
+            "mif_no_request_idle=692 matrix_active_pe_slots=40 "
+            "matrix_available_pe_slots=50\n"
+        )
+        interval = ANALYZER._progress_interval_diagnostics(text)
+        self.assertEqual(interval["from_sim_cycles"], 0)
+        self.assertEqual(interval["interval_cycles"], 1000)
+        self.assertAlmostEqual(interval["ddr_read_bus_fraction_of_peak"], 0.25)
+        self.assertAlmostEqual(interval["matrix_pe_utilization"], 0.8)
+
 
 if __name__ == "__main__":
     unittest.main()

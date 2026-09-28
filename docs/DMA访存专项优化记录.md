@@ -1276,6 +1276,22 @@ valid 的周期。前两类独立计数，因此两个 client 同时等待时会
 可报告的 prefill 收益。远端仿真速度很慢，需按相同 `INPUT_READY` 索引读取这些分类计数后，才
 能判断空洞主要应由 DMA 提前发起、程序预取/队列供给，还是跨算子依赖调度解决。
 
+为避免从长日志中手工比对累计量，`soc/tools/analyze_qwen25_ddr_traffic.py --soc-log`
+现会解析最后两个不同 SoC 周期点的进度快照，输出区间 DDR peak fraction、MIF 活动/请求空闲
+来源、DMA/Matrix/Complex 活动、DMA-Matrix 重叠和 PE 利用率。镜像 UART 重复打印的同一周期
+快照会去重；DMA-valid 与 program-valid 空闲比例允许重叠，不会错误相加成总空闲。5 项日志解析
+回归在本机和远端都通过。随着后台仿真产生新的周期快照，可直接运行该工具检查真实 prefill 区间。
+
+短窗口仿真首个 10M 周期快照已生成，尚在处理第一个输入位置，故只作启动区诊断：DDR 返回
+3,012,235 个 64-bit beat（24,097,880 B），全区间理论峰值利用率 30.12%；但 MIF active 的
+3,198,534 周期内利用率为 94.18%。MIF inter-request idle 为 6,750,852 周期，其中 DMA valid
+只有 6,965 周期、program-fetch valid 1,457 周期、双方都未请求 6,769,547 周期。该快照说明
+DDR 有请求时的返回率接近饱和，首要机会是把 DMA 发起窗口覆盖到 Matrix/Complex 正在计算的
+时段，而不是先增加 outstanding 或改变 DDR latency。Matrix compute window 仅占该段 387,072
+周期（3.87%），但窗口内 PE 槽位利用率为 100%；Complex active 为 2,495,359 周期（24.95%）。
+这些是位置开头样本，待完整 layer mix 的后续快照复核后再决定 DMA 预取跨度和是否需要增加
+计算资源。
+
 这一改动是测量工具，不是性能优化。当前经 SoC 验证的 prefill 仍约 165–174M 周期/position，
 距 120 MHz 下 1.5 position/s 的 80M 周期预算约差 2.1 倍。恢复有效 Q25FUL2 prefetch 或做
 新的调度改动时必须先检查生成的物理地址不越过 DDR image；此前一个 prefetch 候选越界，不能

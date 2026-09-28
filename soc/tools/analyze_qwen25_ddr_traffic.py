@@ -173,6 +173,78 @@ def _last_key_values(text: str, marker: str) -> dict[str, int | float]:
     return result
 
 
+def _progress_rows(text: str) -> list[dict[str, int | float]]:
+    marker = "VERILATOR_SOC_QWEN25_CHAT_PROGRESS"
+    rows: list[dict[str, int | float]] = []
+    for line in text.splitlines():
+        if marker not in line:
+            continue
+        row: dict[str, int | float] = {}
+        for key, value in re.findall(
+            r"([A-Za-z0-9_]+)=([0-9]+(?:\.[0-9]+)?)", line
+        ):
+            row[key] = float(value) if "." in value else int(value)
+        if "sim_cycles" not in row:
+            continue
+        # The UART monitor may mirror the same line. Keep one snapshot per
+        # cycle count so interval deltas do not collapse to zero.
+        if rows and row["sim_cycles"] == rows[-1]["sim_cycles"]:
+            rows[-1] = row
+        else:
+            rows.append(row)
+    return rows
+
+
+def _progress_interval_diagnostics(text: str) -> dict[str, Any] | None:
+    rows = _progress_rows(text)
+    if not rows:
+        return None
+    after = rows[-1]
+    before = rows[-2] if len(rows) >= 2 else {"sim_cycles": 0}
+
+    def delta(name: str) -> int:
+        return int(after.get(name, 0)) - int(before.get(name, 0))
+
+    cycles = delta("sim_cycles")
+    if cycles <= 0:
+        return None
+    mif_active = delta("mif_active")
+    read_beats = delta("mif_r_beats")
+    pe_available = delta("matrix_available_pe_slots")
+    pe_active = delta("matrix_active_pe_slots")
+    return {
+        "from_sim_cycles": int(before["sim_cycles"]),
+        "to_sim_cycles": int(after["sim_cycles"]),
+        "interval_cycles": cycles,
+        "mif_active_cycles": mif_active,
+        "mif_inter_request_idle_cycles": delta("mif_inter_request_idle"),
+        # These client-valid counters can overlap when DMA and program fetch
+        # are both requesting while the MIF is between bursts.
+        "mif_dma_valid_idle_cycles": delta("mif_dma_valid_idle"),
+        "mif_program_valid_idle_cycles": delta("mif_program_valid_idle"),
+        "mif_no_request_idle_cycles": delta("mif_no_request_idle"),
+        "mif_dma_valid_idle_fraction": delta("mif_dma_valid_idle") / cycles,
+        "mif_program_valid_idle_fraction": delta("mif_program_valid_idle") / cycles,
+        "mif_no_request_idle_fraction": delta("mif_no_request_idle") / cycles,
+        "ddr_read_beats": read_beats,
+        "ddr_read_bytes": read_beats * 8,
+        "ddr_read_bus_fraction_of_peak": read_beats / cycles,
+        "ddr_read_fraction_while_mif_active": (
+            read_beats / mif_active if mif_active > 0 else None
+        ),
+        "dma_active_cycles": delta("dma_active"),
+        "matrix_active_cycles": delta("matrix_active"),
+        "complex_active_cycles": delta("complex_active"),
+        "dma_matrix_overlap_cycles": delta("dma_matrix_overlap_cycles"),
+        "matrix_compute_window_cycles": delta("matrix_compute_window_cycles"),
+        "matrix_pe_active_slots": pe_active,
+        "matrix_pe_available_slots": pe_available,
+        "matrix_pe_utilization": (
+            pe_active / pe_available if pe_available > 0 else None
+        ),
+    }
+
+
 def audit_log(path: Path) -> dict[str, Any]:
     text = path.read_text(encoding="utf-8", errors="replace")
     phase = _last_key_values(text, "VERILATOR_SOC_QWEN25_FULL_PHASE_COUNTERS")
@@ -203,6 +275,7 @@ def audit_log(path: Path) -> dict[str, Any]:
             read_bytes / (mif_active * width_bytes) if mif_active else None
         ),
         "token_per_second_at_100mhz": 100_000_000 / cycles if cycles else None,
+        "latest_progress_interval": _progress_interval_diagnostics(text),
     }
 
 
