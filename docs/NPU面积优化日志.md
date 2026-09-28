@@ -59,6 +59,7 @@
 | A/B 双缓冲阵列 | 17,660 → 18,182 LUT（+522），FF +1,284，WNS +1.555 不变。 | 功能/吞吐隔离增加面积，不记正向面积收益。 |
 | Scheduler Vector 重解码 | 8,189 → 8,405 LUT（+216），FF -368，WNS +0.141。 | 组合重解码成本高于宽寄存器，淘汰。 |
 | Complex 宽端口/低精度流水功能扩展 | 当时未形成同口径 Vivado A/B。 | 不得写入面积收益或时序通过结论。 |
+| 2026-09-29 SoC A200 120 MHz（Vivado 2024.2，完整 `npu_rv64_soc_top`） | 349,033 LUT（器件上限 134,600）；306,328 Logic LUT、23,644 LUTRAM；363 RAMB36 + 4 RAMB18；WNS -15.049 ns、TNS -151,225.172 ns、154,079 个 setup 失败端点。层级：Matrix/Vector 164,867 LUT、Complex 69,728 LUT、L1BUF 40,483 LUT。 | 失败，不可作为 A200 实现；综合 gate 在布线前拒绝。报告目录：`.work/vivado_soc_xc7a200t_120mhz_ramv2/`；详细审查见 [XC7A200T SoC 120 MHz 综合审查](XC7A200T%20SoC%20120MHz%E7%BB%BC%E5%90%88%E5%AE%A1%E6%9F%A5.md)。 |
 
 ## 当前资源结论与下一步
 
