@@ -18,6 +18,11 @@ slack, then runs placement, physical optimization and routing with the same
 gates. Reports and checkpoints are written under
 `.work/vivado_soc_xc7a200t_120mhz/`.
 
+The generic XDC constrains the primary `clk_i` domain to 120 MHz. The separate
+`low_speed_clk_i` domain and asynchronous top-level I/O are intentionally left
+unconstrained until their board frequencies and interface delays are supplied;
+review the unconstrained-path report before treating this as board timing signoff.
+
 This is a generic device timing/resource acceptance flow. Board-specific pin
 locations, I/O standards, external DDR PHY/MIG and board clock-generation
 constraints must be added from the actual XC7A200T board before bitstream
