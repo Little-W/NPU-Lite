@@ -382,7 +382,7 @@ class Qwen25StaticVerticalSliceTests(unittest.TestCase):
         compiled, image = npu_assembler.compile_document(document)
         self.assertEqual(len(image), len(compiled) * 16)
 
-    def test_reusable_attention_chunk_size_can_reduce_short_prefix_padding(self) -> None:
+    def test_reusable_attention_chunk32_reduces_short_prefix_padding(self) -> None:
         documents = (
             _minimal_q_projection(),
             _minimal_kv_projection("k"),
@@ -403,43 +403,44 @@ class Qwen25StaticVerticalSliceTests(unittest.TestCase):
             reusable_context=True,
             reusable_rope_table_offset=8192,
             reusable_attention_scales={"qk_score": 1.0, "value_raw": 1.0},
-            reusable_attention_chunk_tokens=16,
+            reusable_attention_chunk_tokens=32,
         )
         operations = document["operations"]
         loop = next(
             item for item in operations if item["opcode"] == "CONTEXT_LOOP_BEGIN"
         )
-        self.assertEqual(loop["fields"]["control"]["chunk_log2"], 4)
+        self.assertEqual(loop["fields"]["control"]["chunk_log2"], 5)
         history_copy = next(
             item for item in operations
             if item["name"].endswith(".kv_history.copy")
         )
-        self.assertEqual(history_copy["fields"]["dma"]["count"], 16 * 512)
+        self.assertEqual(history_copy["fields"]["dma"]["count"], 32 * 512)
         self.assertEqual(
             sum(item["opcode"] == "DIRECT_GEMM" for item in operations),
-            QWEN25_QUERY_HEADS,
+            2 * QWEN25_QUERY_HEADS,
         )
         online_update = next(
             item for item in operations if item["opcode"] == "ONLINE_SOFTMAX_PV"
         )
         self.assertEqual(
-            online_update["fields"]["common"]["src0"]["row_stride_bytes"], 32
+            online_update["fields"]["common"]["src0"]["row_stride_bytes"], 64
         )
         compiled, image = npu_assembler.compile_document(document)
         self.assertEqual(len(image), len(compiled) * 16)
-        with self.assertRaises(Qwen25VerticalSliceError):
-            build_document(
-                *documents,
-                projection_segments=segments,
-                constants_parameter_bytes=4096,
-                position=0,
-                kv_capacity=128,
-                wide_residual=True,
-                reusable_context=True,
-                reusable_rope_table_offset=8192,
-                reusable_attention_scales={"qk_score": 1.0, "value_raw": 1.0},
-                reusable_attention_chunk_tokens=24,
-            )
+        for invalid_chunk in (16, 24):
+            with self.assertRaises(Qwen25VerticalSliceError):
+                build_document(
+                    *documents,
+                    projection_segments=segments,
+                    constants_parameter_bytes=4096,
+                    position=0,
+                    kv_capacity=128,
+                    wide_residual=True,
+                    reusable_context=True,
+                    reusable_rope_table_offset=8192,
+                    reusable_attention_scales={"qk_score": 1.0, "value_raw": 1.0},
+                    reusable_attention_chunk_tokens=invalid_chunk,
+                )
 
     def test_wide_residual_history_is_one_layer_major_dma_copy(self) -> None:
         documents = (

@@ -4303,14 +4303,14 @@ def produce(
             "reusable context capacity must be a power of two"
         )
     if reusable_context and (
-        reusable_attention_chunk_tokens < 16
+        reusable_attention_chunk_tokens < 32
         or reusable_attention_chunk_tokens > context_contract.KV_CHUNK_TOKENS
         or reusable_attention_chunk_tokens & (reusable_attention_chunk_tokens - 1)
         or reusable_attention_chunk_tokens % 16
         or kv_capacity % reusable_attention_chunk_tokens
     ):
         raise Qwen25StaticFullTokenError(
-            "reusable attention chunk must be a power of two in 16..128 "
+            "reusable attention chunk must be a power of two in 32..128 "
             "and divide KV capacity"
         )
     composition, loaded = load_composition_documents(composition_dir)
@@ -4778,7 +4778,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         type=int,
         default=context_contract.KV_CHUNK_TOKENS,
         help=(
-            "reusable Attention KV chunk size (16, 32, 64, or 128); "
+            "reusable Attention KV chunk size (32, 64, or 128); "
             "smaller chunks reduce padded short-prefix work"
         ),
     )

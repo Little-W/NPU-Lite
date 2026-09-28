@@ -707,14 +707,14 @@ def _append_reusable_attention(
     if not 0 <= layer < QWEN25_LAYERS:
         raise Qwen25VerticalSliceError("reusable attention layer is invalid")
     if (
-        chunk_tokens < 16
+        chunk_tokens < 32
         or chunk_tokens > context_contract.KV_CHUNK_TOKENS
         or chunk_tokens & (chunk_tokens - 1)
         or chunk_tokens % 16
         or capacity % chunk_tokens
     ):
         raise Qwen25VerticalSliceError(
-            "reusable attention chunk_tokens must be a power of two in 16..128 "
+            "reusable attention chunk_tokens must be a power of two in 32..128 "
             "and divide the context capacity"
         )
     chunk_count = (capacity + chunk_tokens - 1) // chunk_tokens
