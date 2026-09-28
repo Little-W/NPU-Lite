@@ -52,6 +52,9 @@ rtl/engines/complex/npu_complex_engine.sv
 rtl/engines/complex/npu_complex_math_seq.sv
 rtl/engines/dma/npu_dma_controller.sv
 rtl/engines/dma/npu_dma_datapath.sv
+rtl/engines/dma/npu_dma_axis_rx_stream.sv
+rtl/engines/dma/npu_eth_dma_axis_frontend.sv
+rtl/engines/dma/npu_eth_udp_axis_parser.sv
 rtl/engines/dma/npu_dma_engine.sv
 rtl/engines/dma/npu_dma_system_to_l1_stream.sv
 rtl/engines/matrix/npu_matrix_base_mul4.sv
@@ -82,3 +85,4 @@ rtl/engines/vector/npu_vector_exec_pipeline.sv
 rtl/top/npu_axi_slave_frontend.sv
 rtl/top/npu_axi_slave_sync_ram.sv
 rtl/top/npu_single_core_top.sv
+rtl/integration/npu_mig_axi64_bridge.sv

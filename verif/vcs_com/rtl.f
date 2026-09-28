@@ -41,6 +41,9 @@
 /home/etc/FPGA/Transformer_NPU/rtl/common/npu_sync_sdp_ram.sv
 /home/etc/FPGA/Transformer_NPU/rtl/common/npu_sync_fifo.sv
 /home/etc/FPGA/Transformer_NPU/rtl/engines/dma/npu_dma_datapath.sv
+/home/etc/FPGA/Transformer_NPU/rtl/engines/dma/npu_dma_axis_rx_stream.sv
+/home/etc/FPGA/Transformer_NPU/rtl/engines/dma/npu_eth_dma_axis_frontend.sv
+/home/etc/FPGA/Transformer_NPU/rtl/engines/dma/npu_eth_udp_axis_parser.sv
 /home/etc/FPGA/Transformer_NPU/rtl/engines/dma/npu_dma_system_to_l1_stream.sv
 /home/etc/FPGA/Transformer_NPU/rtl/engines/dma/npu_dma_controller.sv
 /home/etc/FPGA/Transformer_NPU/rtl/engines/dma/npu_dma_engine.sv

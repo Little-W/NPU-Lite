@@ -6,6 +6,7 @@ rtl_snapshot/control/frontend/npu_cmd_fifo_payload_ram.sv
 rtl_snapshot/control/frontend/npu_cmd_frontend.sv
 rtl_snapshot/control/frontend/npu_inline_desc_decode.sv
 rtl_snapshot/control/frontend/npu_external_desc_loader.sv
+rtl_snapshot/control/frontend/npu_external_desc_loader.sv
 rtl_snapshot/control/scheduler/npu_event_table_sync.sv
 rtl_snapshot/control/scheduler/npu_task_cmd_sync_mem.sv
 rtl_snapshot/control/scheduler/npu_task_desc_sync_mem.sv
@@ -23,6 +24,9 @@ rtl_snapshot/engines/dma/npu_dma_datapath.sv
 rtl_snapshot/engines/dma/npu_dma_system_to_l1_stream.sv
 rtl_snapshot/engines/dma/npu_dma_controller.sv
 rtl_snapshot/engines/dma/npu_dma_engine.sv
+rtl_snapshot/engines/dma/npu_dma_axis_rx_stream.sv
+rtl_snapshot/engines/dma/npu_eth_dma_axis_frontend.sv
+rtl_snapshot/engines/dma/npu_eth_udp_axis_parser.sv
 rtl_snapshot/engines/matrix/npu_matrix_scalar_local_psum_ram.sv
 rtl_snapshot/engines/matrix/npu_matrix_scalar_datapath.sv
 rtl_snapshot/engines/matrix/npu_matrix_scalar_engine.sv

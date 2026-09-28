@@ -17,6 +17,7 @@ DMA_SRCS := \
 	../common/npu_sync_sdp_ram.sv \
 	../common/npu_sync_fifo.sv \
 	dma/npu_dma_datapath.sv \
+	dma/npu_dma_axis_rx_stream.sv \
 	dma/npu_dma_system_to_l1_stream.sv \
 	dma/npu_dma_controller.sv \
 	dma/npu_dma_engine.sv
@@ -55,7 +56,7 @@ MV_ENGINE_SRCS := \
 	outer-pe-packed vector vector-fast vector-serial complex \
 	complex-input-cache complex-rope-pipeline complex-rope-stream fp32-add-pipeline \
 	fp32-mul-pipeline mixed-fma-pipeline complex-fp32-add-stream complex-fp32-mac-stream \
-	complex-online-softmax-pv \
+	complex-online-softmax-pv dma-axis-rx-stream eth-udp-parser \
 	mv-infra mv-bypass-cache \
 	mv-l1-request-fifo mv-engine mv-infra-lint clean
 
@@ -64,7 +65,7 @@ all: test
 test: dma matrix matrix-direct-array matrix-cache-credit matrix-requant matrix-mqr4-wide matrix-mqr4-scale matrix-mqr4-exec matrix-mqr4-group-pipeline matrix-mqr4-desc base-mul outer-pe-packed \
 	vector vector-serial complex complex-input-cache complex-rope-pipeline \
 	complex-rope-stream fp32-add-pipeline fp32-mul-pipeline mixed-fma-pipeline \
-	complex-fp32-add-stream complex-fp32-mac-stream mv-infra
+	complex-fp32-add-stream complex-fp32-mac-stream eth-udp-parser mv-infra
 
 fp32-mul-pipeline:
 	mkdir -p $(OBJ_ROOT)
@@ -82,7 +83,7 @@ mixed-fma-pipeline:
 		tb/tb_npu_mixed_fma_pipeline.sv
 	$(OBJ_ROOT)/mixed-fma-pipeline/Vtb_npu_mixed_fma_pipeline
 
-dma: dma-engine dma-stream
+dma: dma-engine dma-stream dma-axis-rx-stream
 
 dma-engine:
 	mkdir -p $(OBJ_ROOT)
@@ -108,6 +109,20 @@ dma-stream-prefetch:
 		../common/npu_sync_fifo.sv dma/npu_dma_system_to_l1_stream.sv \
 		tb/tb_npu_dma_system_to_l1_stream_prefetch.sv
 	$(OBJ_ROOT)/dma-stream-prefetch/Vtb_npu_dma_system_to_l1_stream_prefetch
+
+dma-axis-rx-stream:
+	mkdir -p $(OBJ_ROOT)
+	$(VERILATOR) $(VFLAGS) --top-module tb_npu_dma_axis_rx_stream \
+		--Mdir $(OBJ_ROOT)/dma-axis-rx-stream \
+		dma/npu_dma_axis_rx_stream.sv tb/tb_npu_dma_axis_rx_stream.sv
+	$(OBJ_ROOT)/dma-axis-rx-stream/Vtb_npu_dma_axis_rx_stream
+
+eth-udp-parser:
+	mkdir -p $(OBJ_ROOT)
+	$(VERILATOR) $(VFLAGS) --top-module tb_npu_eth_udp_axis_parser \
+		--Mdir $(OBJ_ROOT)/eth-udp-parser \
+		dma/npu_eth_udp_axis_parser.sv tb/tb_npu_eth_udp_axis_parser.sv
+	$(OBJ_ROOT)/eth-udp-parser/Vtb_npu_eth_udp_axis_parser
 
 matrix:
 	mkdir -p $(OBJ_ROOT)

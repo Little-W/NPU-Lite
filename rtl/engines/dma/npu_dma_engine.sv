@@ -35,7 +35,25 @@ module npu_dma_engine (
   input  logic          mif_rsp_valid_i,
   output logic          mif_rsp_ready_o,
   input  logic [63:0]   mif_rsp_rdata_i,
-  input  logic [2:0]    mif_rsp_status_i
+  input  logic [2:0]    mif_rsp_status_i,
+
+  // Board Ethernet RX sideband.  This path bypasses the descriptor command
+  // decoder and uses the same response-backed MIF writer as descriptor DMA.
+  input  logic [63:0]   s_axis_eth_rx_tdata_i,
+  input  logic [7:0]    s_axis_eth_rx_tkeep_i,
+  input  logic          s_axis_eth_rx_tlast_i,
+  input  logic          s_axis_eth_rx_tvalid_i,
+  output logic          s_axis_eth_rx_tready_o,
+  input  logic          external_axis_start_i,
+  input  logic [47:0]   external_axis_dst_addr_i,
+  input  logic [20:0]   external_axis_byte_count_i,
+  output logic          external_axis_ready_o,
+  output logic          external_axis_active_o,
+  output logic          external_axis_done_o,
+  output logic          external_axis_protocol_error_o,
+  output logic          external_axis_bus_error_o,
+  output logic [2:0]    external_axis_bus_error_status_o,
+  output logic [47:0]   external_axis_fault_addr_o
 );
 
   logic [4:0] dp_state;
@@ -130,12 +148,27 @@ module npu_dma_engine (
   logic [7:0] stream_l1_req_wstrb;
   logic stream_l1_rsp_ready;
   logic stream_mif_rsp_ready;
+  logic ctrl_task_ready;
+  logic axis_rx_active;
+  logic axis_rx_done;
+  logic axis_rx_protocol_error;
+  logic axis_rx_bus_error;
+  logic [2:0] axis_rx_bus_error_status;
+  logic [47:0] axis_rx_fault_addr;
+  logic axis_rx_mif_req_valid;
+  logic axis_rx_mif_req_write;
+  logic [47:0] axis_rx_mif_req_addr;
+  logic [63:0] axis_rx_mif_req_wdata;
+  logic [7:0] axis_rx_mif_req_wstrb;
+  logic [7:0] axis_rx_mif_req_burst_len;
+  logic axis_rx_mif_rsp_ready;
+  logic axis_rx_start;
 
   npu_dma_controller u_controller (
     .clk_i(clk_i),
     .reset_n(reset_n),
-    .task_valid_i(task_valid_i),
-    .task_ready_o(task_ready_o),
+    .task_valid_i(task_valid_i && !axis_rx_active && !axis_rx_start),
+    .task_ready_o(ctrl_task_ready),
     .opcode_i(opcode_i),
     .command_id_i(command_id_i),
     .desc_i(desc_i),
@@ -149,10 +182,10 @@ module npu_dma_engine (
     .l1_req_addr_o(ctrl_l1_req_addr),
     .l1_req_wdata_o(ctrl_l1_req_wdata),
     .l1_req_wstrb_o(ctrl_l1_req_wstrb),
-    .l1_rsp_valid_i(stream_active ? 1'b0 : l1_rsp_valid_i),
+    .l1_rsp_valid_i((stream_active || axis_rx_active) ? 1'b0 : l1_rsp_valid_i),
     .l1_rsp_ready_o(ctrl_l1_rsp_ready),
-    .l1_rsp_rdata_i(stream_active ? 64'd0 : l1_rsp_rdata_i),
-    .l1_rsp_status_i(stream_active ? 3'd0 : l1_rsp_status_i),
+    .l1_rsp_rdata_i((stream_active || axis_rx_active) ? 64'd0 : l1_rsp_rdata_i),
+    .l1_rsp_status_i((stream_active || axis_rx_active) ? 3'd0 : l1_rsp_status_i),
     .mif_req_valid_o(ctrl_mif_req_valid),
     .mif_req_ready_i(mif_req_ready_i),
     .mif_req_write_o(ctrl_mif_req_write),
@@ -160,10 +193,10 @@ module npu_dma_engine (
     .mif_req_wdata_o(ctrl_mif_req_wdata),
     .mif_req_wstrb_o(ctrl_mif_req_wstrb),
     .mif_req_burst_len_o(ctrl_mif_req_burst_len),
-    .mif_rsp_valid_i(stream_active ? 1'b0 : mif_rsp_valid_i),
+    .mif_rsp_valid_i((stream_active || axis_rx_active) ? 1'b0 : mif_rsp_valid_i),
     .mif_rsp_ready_o(ctrl_mif_rsp_ready),
-    .mif_rsp_rdata_i(stream_active ? 64'd0 : mif_rsp_rdata_i),
-    .mif_rsp_status_i(stream_active ? 3'd0 : mif_rsp_status_i),
+    .mif_rsp_rdata_i((stream_active || axis_rx_active) ? 64'd0 : mif_rsp_rdata_i),
+    .mif_rsp_status_i((stream_active || axis_rx_active) ? 3'd0 : mif_rsp_status_i),
     .dp_state_o(dp_state),
     .dp_desc_o(dp_desc),
     .dp_opcode_o(dp_opcode),
@@ -322,6 +355,43 @@ module npu_dma_engine (
     .l1_rsp_status_i(l1_rsp_status_i)
   );
 
+  // Ethernet packets are written directly to the configured destination in
+  // external memory.  The receiver only drives MIF while active, so the
+  // descriptor/prefetch path remains unchanged for normal DMA traffic.
+  always_comb begin
+    axis_rx_start = (external_axis_start_i === 1'b1) &&
+                    ctrl_task_ready && !stream_active && !axis_rx_active;
+  end
+
+  npu_dma_axis_rx_stream u_axis_rx_stream (
+    .clk_i(clk_i),
+    .reset_n(reset_n),
+    .start_i(axis_rx_start),
+    .dst_addr_i(external_axis_dst_addr_i),
+    .byte_count_i(external_axis_byte_count_i),
+    .active_o(axis_rx_active),
+    .done_o(axis_rx_done),
+    .protocol_error_o(axis_rx_protocol_error),
+    .bus_error_o(axis_rx_bus_error),
+    .bus_error_status_o(axis_rx_bus_error_status),
+    .fault_addr_o(axis_rx_fault_addr),
+    .s_axis_tdata_i(s_axis_eth_rx_tdata_i),
+    .s_axis_tkeep_i(s_axis_eth_rx_tkeep_i),
+    .s_axis_tlast_i(s_axis_eth_rx_tlast_i),
+    .s_axis_tvalid_i(s_axis_eth_rx_tvalid_i),
+    .s_axis_tready_o(s_axis_eth_rx_tready_o),
+    .mif_req_valid_o(axis_rx_mif_req_valid),
+    .mif_req_ready_i(mif_req_ready_i),
+    .mif_req_write_o(axis_rx_mif_req_write),
+    .mif_req_addr_o(axis_rx_mif_req_addr),
+    .mif_req_wdata_o(axis_rx_mif_req_wdata),
+    .mif_req_wstrb_o(axis_rx_mif_req_wstrb),
+    .mif_req_burst_len_o(axis_rx_mif_req_burst_len),
+    .mif_rsp_valid_i(mif_rsp_valid_i),
+    .mif_rsp_ready_o(axis_rx_mif_rsp_ready),
+    .mif_rsp_status_i(mif_rsp_status_i)
+  );
+
   always_comb begin
     l1_req_valid_o = stream_active ? stream_l1_req_valid : ctrl_l1_req_valid;
     l1_req_write_o = stream_active ? stream_l1_req_write : ctrl_l1_req_write;
@@ -329,20 +399,42 @@ module npu_dma_engine (
     l1_req_wdata_o = stream_active ? stream_l1_req_wdata : ctrl_l1_req_wdata;
     l1_req_wstrb_o = stream_active ? stream_l1_req_wstrb : ctrl_l1_req_wstrb;
     l1_rsp_ready_o = stream_active ? stream_l1_rsp_ready : ctrl_l1_rsp_ready;
-    mif_req_valid_o = stream_active ? ctrl_stream_prefetch_valid
-                                    : ctrl_mif_req_valid;
-    mif_req_write_o = stream_active ? 1'b0 : ctrl_mif_req_write;
-    mif_req_addr_o = stream_active ? ctrl_stream_prefetch_addr
-                                   : ctrl_mif_req_addr;
-    mif_req_wdata_o = stream_active ? 64'd0 : ctrl_mif_req_wdata;
-    mif_req_wstrb_o = stream_active ? 8'd0 : ctrl_mif_req_wstrb;
-    mif_req_burst_len_o = stream_active
-      ? ctrl_stream_prefetch_beats[7:0] - 8'd1 : ctrl_mif_req_burst_len;
-    mif_rsp_ready_o = stream_active ? stream_mif_rsp_ready : ctrl_mif_rsp_ready;
+    if (axis_rx_active || axis_rx_start) begin
+      mif_req_valid_o = axis_rx_mif_req_valid;
+      mif_req_write_o = axis_rx_mif_req_write;
+      mif_req_addr_o = axis_rx_mif_req_addr;
+      mif_req_wdata_o = axis_rx_mif_req_wdata;
+      mif_req_wstrb_o = axis_rx_mif_req_wstrb;
+      mif_req_burst_len_o = axis_rx_mif_req_burst_len;
+      mif_rsp_ready_o = axis_rx_mif_rsp_ready;
+    end else begin
+      mif_req_valid_o = stream_active ? ctrl_stream_prefetch_valid
+                                      : ctrl_mif_req_valid;
+      mif_req_write_o = stream_active ? 1'b0 : ctrl_mif_req_write;
+      mif_req_addr_o = stream_active ? ctrl_stream_prefetch_addr
+                                     : ctrl_mif_req_addr;
+      mif_req_wdata_o = stream_active ? 64'd0 : ctrl_mif_req_wdata;
+      mif_req_wstrb_o = stream_active ? 8'd0 : ctrl_mif_req_wstrb;
+      mif_req_burst_len_o = stream_active
+        ? ctrl_stream_prefetch_beats[7:0] - 8'd1 : ctrl_mif_req_burst_len;
+      mif_rsp_ready_o = stream_active ? stream_mif_rsp_ready : ctrl_mif_rsp_ready;
+    end
   end
 
   assign stream_prefetch_fire = stream_active &&
     ctrl_stream_prefetch_valid && mif_req_ready_i;
+
+  always_comb begin
+    task_ready_o = ctrl_task_ready && !axis_rx_active && !axis_rx_start;
+    external_axis_ready_o = ctrl_task_ready && !stream_active &&
+                             !axis_rx_active && !task_valid_i;
+    external_axis_active_o = axis_rx_active;
+    external_axis_done_o = axis_rx_done;
+    external_axis_protocol_error_o = axis_rx_protocol_error;
+    external_axis_bus_error_o = axis_rx_bus_error;
+    external_axis_bus_error_status_o = axis_rx_bus_error_status;
+    external_axis_fault_addr_o = axis_rx_fault_addr;
+  end
 
   assign done_progress_o = dp_progress;
 endmodule

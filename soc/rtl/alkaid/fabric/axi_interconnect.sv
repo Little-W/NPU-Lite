@@ -74,7 +74,10 @@ module axi_interconnect #(
     parameter int unsigned DDR_SIM_T_RCD = 6,
     parameter int unsigned DDR_SIM_T_CL = 6,
     parameter int unsigned DDR_SIM_T_RP = 6,
-    parameter int unsigned DDR_SIM_T_CCD = 2
+    parameter int unsigned DDR_SIM_T_CCD = 2,
+    // Export the decoded DDR window to a board-side AXI slave such as MIG.
+    // Disabled by default so simulation/OOC integrations remain unchanged.
+    parameter bit ENABLE_EXTERNAL_DDR = 1'b0
 ) (
     // clk 驱动互连中的所有选择寄存器和计数器；rst_n 为低时清空在途事务状态
     input wire clk,
@@ -470,6 +473,47 @@ module axi_interconnect #(
     input  wire                           DMEM_AXI_RVALID,
     output wire                           DMEM_AXI_RREADY,
 
+    // Optional external DDR AXI4-Full slave.  When enabled, addresses in
+    // DDR_SIM_BASE_ADDR .. DDR_SIM_BASE_ADDR+DDR_SIM_SIZE_BYTES are routed
+    // to this port.
+    output wire [C_AXI_ID_WIDTH-1:0]       DDR_AXI_AWID,
+    output wire [C_AXI_ADDR_WIDTH-1:0]     DDR_AXI_AWADDR,
+    output wire [7:0]                      DDR_AXI_AWLEN,
+    output wire [2:0]                      DDR_AXI_AWSIZE,
+    output wire [1:0]                      DDR_AXI_AWBURST,
+    output wire                            DDR_AXI_AWLOCK,
+    output wire [3:0]                      DDR_AXI_AWCACHE,
+    output wire [2:0]                      DDR_AXI_AWPROT,
+    output wire [3:0]                      DDR_AXI_AWQOS,
+    output wire                            DDR_AXI_AWVALID,
+    input  wire                            DDR_AXI_AWREADY,
+    output wire [C_AXI_DATA_WIDTH-1:0]     DDR_AXI_WDATA,
+    output wire [(C_AXI_DATA_WIDTH/8)-1:0] DDR_AXI_WSTRB,
+    output wire                            DDR_AXI_WLAST,
+    output wire                            DDR_AXI_WVALID,
+    input  wire                            DDR_AXI_WREADY,
+    input  wire [C_AXI_ID_WIDTH-1:0]       DDR_AXI_BID,
+    input  wire [1:0]                      DDR_AXI_BRESP,
+    input  wire                            DDR_AXI_BVALID,
+    output wire                            DDR_AXI_BREADY,
+    output wire [C_AXI_ID_WIDTH-1:0]       DDR_AXI_ARID,
+    output wire [C_AXI_ADDR_WIDTH-1:0]     DDR_AXI_ARADDR,
+    output wire [7:0]                      DDR_AXI_ARLEN,
+    output wire [2:0]                      DDR_AXI_ARSIZE,
+    output wire [1:0]                      DDR_AXI_ARBURST,
+    output wire                            DDR_AXI_ARLOCK,
+    output wire [3:0]                      DDR_AXI_ARCACHE,
+    output wire [2:0]                      DDR_AXI_ARPROT,
+    output wire [3:0]                      DDR_AXI_ARQOS,
+    output wire                            DDR_AXI_ARVALID,
+    input  wire                            DDR_AXI_ARREADY,
+    input  wire [C_AXI_ID_WIDTH-1:0]       DDR_AXI_RID,
+    input  wire [C_AXI_DATA_WIDTH-1:0]     DDR_AXI_RDATA,
+    input  wire [1:0]                      DDR_AXI_RRESP,
+    input  wire                            DDR_AXI_RLAST,
+    input  wire                            DDR_AXI_RVALID,
+    output wire                            DDR_AXI_RREADY,
+
     // 调试模块 AXI-Lite 接口
     output wire [C_AXI_ID_WIDTH-1:0]       DM_AXI_AWID,
     output wire [C_AXI_ADDR_WIDTH-1:0]     DM_AXI_AWADDR,
@@ -518,6 +562,9 @@ module axi_interconnect #(
         end
         if (ENABLE_DDR_SIM && (C_AXI_ADDR_WIDTH != 64)) begin : gen_ddr_address_width_error
             initial $fatal(1, "ENABLE_DDR_SIM requires a 64-bit physical-address fabric");
+        end
+        if (ENABLE_DDR_SIM && ENABLE_EXTERNAL_DDR) begin : gen_ddr_target_conflict
+            initial $fatal(1, "ENABLE_DDR_SIM and ENABLE_EXTERNAL_DDR are mutually exclusive");
         end
     endgenerate
 
@@ -1087,7 +1134,7 @@ module axi_interconnect #(
     wire is_m1_npu_r   = ENABLE_NPU_AXI &&
                          (m1_fabric_axi_araddr[C_AXI_ADDR_WIDTH-1:NPU_ADDR_WIDTH] ==
                           NPU_BASE_ADDR[C_AXI_ADDR_WIDTH-1:NPU_ADDR_WIDTH]);
-    wire is_m1_ddr_r   = ENABLE_DDR_SIM &&
+    wire is_m1_ddr_r   = (ENABLE_DDR_SIM || ENABLE_EXTERNAL_DDR) &&
                          (m1_fabric_axi_araddr >= DDR_SIM_BASE_ADDR) &&
                          ((m1_fabric_axi_araddr - DDR_SIM_BASE_ADDR) < DDR_SIM_SIZE_BYTES);
 
@@ -1107,7 +1154,7 @@ module axi_interconnect #(
     wire is_m1_npu_w   = ENABLE_NPU_AXI &&
                          (m1_fabric_axi_awaddr[C_AXI_ADDR_WIDTH-1:NPU_ADDR_WIDTH] ==
                           NPU_BASE_ADDR[C_AXI_ADDR_WIDTH-1:NPU_ADDR_WIDTH]);
-    wire is_m1_ddr_w   = ENABLE_DDR_SIM &&
+    wire is_m1_ddr_w   = (ENABLE_DDR_SIM || ENABLE_EXTERNAL_DDR) &&
                          (m1_fabric_axi_awaddr >= DDR_SIM_BASE_ADDR) &&
                          ((m1_fabric_axi_awaddr - DDR_SIM_BASE_ADDR) < DDR_SIM_SIZE_BYTES);
 
@@ -1120,10 +1167,10 @@ module axi_interconnect #(
     wire is_m2_dmem_w  = ENABLE_NPU_AXI &&
                          (M2_AXI_AWADDR[C_AXI_ADDR_WIDTH-1:DMEM_ADDR_WIDTH_L] ==
                           DMEM_BASE_ADDR_L[C_AXI_ADDR_WIDTH-1:DMEM_ADDR_WIDTH_L]);
-    wire is_m2_ddr_r   = ENABLE_NPU_AXI && ENABLE_DDR_SIM &&
+    wire is_m2_ddr_r   = ENABLE_NPU_AXI && (ENABLE_DDR_SIM || ENABLE_EXTERNAL_DDR) &&
                          (M2_AXI_ARADDR >= DDR_SIM_BASE_ADDR) &&
                          ((M2_AXI_ARADDR - DDR_SIM_BASE_ADDR) < DDR_SIM_SIZE_BYTES);
-    wire is_m2_ddr_w   = ENABLE_NPU_AXI && ENABLE_DDR_SIM &&
+    wire is_m2_ddr_w   = ENABLE_NPU_AXI && (ENABLE_DDR_SIM || ENABLE_EXTERNAL_DDR) &&
                          (M2_AXI_AWADDR >= DDR_SIM_BASE_ADDR) &&
                          ((M2_AXI_AWADDR - DDR_SIM_BASE_ADDR) < DDR_SIM_SIZE_BYTES);
     wire is_m3_dmem_r  = ENABLE_SOC_DMA &&
@@ -1132,10 +1179,10 @@ module axi_interconnect #(
     wire is_m3_dmem_w  = ENABLE_SOC_DMA &&
                          (M3_AXI_AWADDR[C_AXI_ADDR_WIDTH-1:DMEM_ADDR_WIDTH_L] ==
                           DMEM_BASE_ADDR_L[C_AXI_ADDR_WIDTH-1:DMEM_ADDR_WIDTH_L]);
-    wire is_m3_ddr_r   = ENABLE_SOC_DMA && ENABLE_DDR_SIM &&
+    wire is_m3_ddr_r   = ENABLE_SOC_DMA && (ENABLE_DDR_SIM || ENABLE_EXTERNAL_DDR) &&
                          (M3_AXI_ARADDR >= DDR_SIM_BASE_ADDR) &&
                          ((M3_AXI_ARADDR - DDR_SIM_BASE_ADDR) < DDR_SIM_SIZE_BYTES);
-    wire is_m3_ddr_w   = ENABLE_SOC_DMA && ENABLE_DDR_SIM &&
+    wire is_m3_ddr_w   = ENABLE_SOC_DMA && (ENABLE_DDR_SIM || ENABLE_EXTERNAL_DDR) &&
                          (M3_AXI_AWADDR >= DDR_SIM_BASE_ADDR) &&
                          ((M3_AXI_AWADDR - DDR_SIM_BASE_ADDR) < DDR_SIM_SIZE_BYTES);
 
@@ -2396,7 +2443,7 @@ module axi_interconnect #(
         .S_AXI_RLAST(ddr_sim_AXI_RLAST), .S_AXI_RVALID(ddr_sim_AXI_RVALID),
         .S_AXI_RREADY(ddr_sim_AXI_RREADY)
     );
-    end else begin : gen_no_ddr_sim_target
+    end else if (!ENABLE_EXTERNAL_DDR) begin : gen_no_ddr_sim_target
         assign ddr_sim_AXI_AWREADY = 1'b0;
         assign ddr_sim_AXI_WREADY  = 1'b0;
         assign ddr_sim_AXI_BID     = '0;
@@ -2410,7 +2457,7 @@ module axi_interconnect #(
     assign ddr_sim_AXI_RVALID  = 1'b0;
     end
 `else
-    begin : gen_no_ddr_sim_target
+    if (!ENABLE_EXTERNAL_DDR) begin : gen_no_ddr_sim_target
         assign ddr_sim_AXI_AWREADY = 1'b0;
         assign ddr_sim_AXI_WREADY  = 1'b0;
         assign ddr_sim_AXI_BID     = '0;
@@ -2424,6 +2471,78 @@ module axi_interconnect #(
         assign ddr_sim_AXI_RVALID  = 1'b0;
     end
 `endif
+    endgenerate
+
+    // Reuse the decoded DDR target boundary for a real MIG/AXI slave.  The
+    // simulation target is disabled in this configuration, leaving these
+    // nets driven solely by the external port below.
+    generate
+        if (ENABLE_EXTERNAL_DDR) begin : gen_external_ddr_link
+            assign DDR_AXI_AWID    = ddr_sim_AXI_AWID;
+            assign DDR_AXI_AWADDR  = ddr_sim_AXI_AWADDR;
+            assign DDR_AXI_AWLEN   = ddr_sim_AXI_AWLEN;
+            assign DDR_AXI_AWSIZE  = ddr_sim_AXI_AWSIZE;
+            assign DDR_AXI_AWBURST = ddr_sim_AXI_AWBURST;
+            assign DDR_AXI_AWLOCK  = ddr_sim_AXI_AWLOCK;
+            assign DDR_AXI_AWCACHE = ddr_sim_AXI_AWCACHE;
+            assign DDR_AXI_AWPROT  = ddr_sim_AXI_AWPROT;
+            assign DDR_AXI_AWQOS   = ddr_sim_AXI_AWQOS;
+            assign DDR_AXI_AWVALID = ddr_sim_AXI_AWVALID;
+            assign ddr_sim_AXI_AWREADY = DDR_AXI_AWREADY;
+            assign DDR_AXI_WDATA   = ddr_sim_AXI_WDATA;
+            assign DDR_AXI_WSTRB   = ddr_sim_AXI_WSTRB;
+            assign DDR_AXI_WLAST   = ddr_sim_AXI_WLAST;
+            assign DDR_AXI_WVALID  = ddr_sim_AXI_WVALID;
+            assign ddr_sim_AXI_WREADY = DDR_AXI_WREADY;
+            assign ddr_sim_AXI_BID    = DDR_AXI_BID;
+            assign ddr_sim_AXI_BRESP  = DDR_AXI_BRESP;
+            assign ddr_sim_AXI_BVALID = DDR_AXI_BVALID;
+            assign DDR_AXI_BREADY     = ddr_sim_AXI_BREADY;
+            assign DDR_AXI_ARID    = ddr_sim_AXI_ARID;
+            assign DDR_AXI_ARADDR  = ddr_sim_AXI_ARADDR;
+            assign DDR_AXI_ARLEN   = ddr_sim_AXI_ARLEN;
+            assign DDR_AXI_ARSIZE  = ddr_sim_AXI_ARSIZE;
+            assign DDR_AXI_ARBURST = ddr_sim_AXI_ARBURST;
+            assign DDR_AXI_ARLOCK  = ddr_sim_AXI_ARLOCK;
+            assign DDR_AXI_ARCACHE = ddr_sim_AXI_ARCACHE;
+            assign DDR_AXI_ARPROT  = ddr_sim_AXI_ARPROT;
+            assign DDR_AXI_ARQOS   = ddr_sim_AXI_ARQOS;
+            assign DDR_AXI_ARVALID = ddr_sim_AXI_ARVALID;
+            assign ddr_sim_AXI_ARREADY = DDR_AXI_ARREADY;
+            assign ddr_sim_AXI_RID    = DDR_AXI_RID;
+            assign ddr_sim_AXI_RDATA  = DDR_AXI_RDATA;
+            assign ddr_sim_AXI_RRESP  = DDR_AXI_RRESP;
+            assign ddr_sim_AXI_RLAST  = DDR_AXI_RLAST;
+            assign ddr_sim_AXI_RVALID = DDR_AXI_RVALID;
+            assign DDR_AXI_RREADY     = ddr_sim_AXI_RREADY;
+        end else begin : gen_no_external_ddr_link
+            assign DDR_AXI_AWID = '0;
+            assign DDR_AXI_AWADDR = '0;
+            assign DDR_AXI_AWLEN = '0;
+            assign DDR_AXI_AWSIZE = '0;
+            assign DDR_AXI_AWBURST = '0;
+            assign DDR_AXI_AWLOCK = 1'b0;
+            assign DDR_AXI_AWCACHE = '0;
+            assign DDR_AXI_AWPROT = '0;
+            assign DDR_AXI_AWQOS = '0;
+            assign DDR_AXI_AWVALID = 1'b0;
+            assign DDR_AXI_WDATA = '0;
+            assign DDR_AXI_WSTRB = '0;
+            assign DDR_AXI_WLAST = 1'b0;
+            assign DDR_AXI_WVALID = 1'b0;
+            assign DDR_AXI_BREADY = 1'b0;
+            assign DDR_AXI_ARID = '0;
+            assign DDR_AXI_ARADDR = '0;
+            assign DDR_AXI_ARLEN = '0;
+            assign DDR_AXI_ARSIZE = '0;
+            assign DDR_AXI_ARBURST = '0;
+            assign DDR_AXI_ARLOCK = 1'b0;
+            assign DDR_AXI_ARCACHE = '0;
+            assign DDR_AXI_ARPROT = '0;
+            assign DDR_AXI_ARQOS = '0;
+            assign DDR_AXI_ARVALID = 1'b0;
+            assign DDR_AXI_RREADY = 1'b0;
+        end
     endgenerate
 
     // Every crossbar target gets the same complete AXI4-Full boundary.  The
