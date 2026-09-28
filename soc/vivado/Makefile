@@ -1,6 +1,6 @@
 SHELL := /bin/bash
 .SHELLFLAGS := -o pipefail -c
-VIVADO ?= /home/yusen/opt/Xilinx/Vivado/2024.2/bin/vivado
+VIVADO ?= vivado
 PART ?= xc7a200tfbg484-3
 JOBS ?= 4
 ROOT := $(abspath ../..)
