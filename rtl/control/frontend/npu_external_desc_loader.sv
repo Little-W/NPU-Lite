@@ -44,6 +44,7 @@ module npu_external_desc_loader #(
 
   typedef enum logic [2:0] {
     LOAD_IDLE,
+    LOAD_CACHE_LOOKUP,
     LOAD_REQUEST,
     LOAD_RESPONSE,
     LOAD_OUTPUT,
@@ -62,13 +63,17 @@ module npu_external_desc_loader #(
   logic [2047:0] descriptor_q;
   localparam int unsigned DESC_CACHE_INDEX_W = $clog2(DESC_CACHE_ENTRIES);
   logic [DESC_CACHE_ENTRIES-1:0] descriptor_cache_valid_q;
-  logic [39:0] descriptor_cache_tag_q [0:DESC_CACHE_ENTRIES-1];
-  logic [5:0] descriptor_cache_opcode_q [0:DESC_CACHE_ENTRIES-1];
-  logic [2047:0] descriptor_cache_data_q [0:DESC_CACHE_ENTRIES-1];
+  (* ram_style = "block" *) logic [39:0] descriptor_cache_tag_q
+      [0:DESC_CACHE_ENTRIES-1];
+  (* ram_style = "block" *) logic [5:0] descriptor_cache_opcode_q
+      [0:DESC_CACHE_ENTRIES-1];
+  (* ram_style = "block" *) logic [2047:0] descriptor_cache_data_q
+      [0:DESC_CACHE_ENTRIES-1];
   logic [DESC_CACHE_INDEX_W-1:0] descriptor_cache_index;
-  logic descriptor_cache_eligible;
-  logic descriptor_cache_hit;
-  logic [2047:0] descriptor_cache_hit_data;
+  logic descriptor_cache_lookup_valid_q;
+  logic [39:0] descriptor_cache_tag_read_q;
+  logic [5:0] descriptor_cache_opcode_read_q;
+  logic [2047:0] descriptor_cache_data_read_q;
   logic          mqr4_cache_valid_q;
   logic [2047:0] mqr4_template_descriptor_q;
   logic          mqr4_template_valid_q;
@@ -134,21 +139,6 @@ module npu_external_desc_loader #(
    * set index; the full pointer and opcode remain tags, so collisions only
    * cause a miss and can never create an alias hit. */
   assign descriptor_cache_index = cmd_i[8 +: DESC_CACHE_INDEX_W];
-  assign descriptor_cache_eligible = state_q == LOAD_IDLE &&
-    cmd_valid_i && command_is_external && command_address_valid;
-  always_comb begin
-    descriptor_cache_hit = 1'b0;
-    descriptor_cache_hit_data = 2048'd0;
-    if (descriptor_cache_eligible) begin
-      descriptor_cache_hit =
-        descriptor_cache_valid_q[descriptor_cache_index] &&
-        descriptor_cache_tag_q[descriptor_cache_index] == cmd_i[39:0] &&
-        descriptor_cache_opcode_q[descriptor_cache_index] == cmd_i[127:122];
-      if (descriptor_cache_hit)
-        descriptor_cache_hit_data =
-          descriptor_cache_data_q[descriptor_cache_index];
-    end
-  end
 
   /*
    * MQR4 tiled descriptors differ only in tile-local L1 addresses, tile
@@ -400,6 +390,34 @@ module npu_external_desc_loader #(
   assign output_fire = cmd_valid_o && cmd_ready_i;
   assign idle_o = state_q == LOAD_IDLE;
 
+  // The descriptor payload is 512 x 2048 bits. Synchronous reads and writes
+  // let Vivado map it into BRAM instead of expanding the lookup into LUTs.
+  // Cache hits therefore take one extra internal cycle before LOAD_OUTPUT.
+  always_ff @(posedge clk_i) begin
+    if (state_q == LOAD_IDLE && cmd_valid_i && command_is_external &&
+        command_address_valid) begin
+      descriptor_cache_lookup_valid_q <=
+          descriptor_cache_valid_q[descriptor_cache_index];
+      descriptor_cache_tag_read_q <=
+          descriptor_cache_tag_q[descriptor_cache_index];
+      descriptor_cache_opcode_read_q <=
+          descriptor_cache_opcode_q[descriptor_cache_index];
+      descriptor_cache_data_read_q <=
+          descriptor_cache_data_q[descriptor_cache_index];
+    end
+    if (state_q == LOAD_OUTPUT && output_fire &&
+        (command_q[127:122] == 6'd48 ||
+         command_q[127:122] == 6'd50) && !failed_q &&
+        command_q[5:0] == 6'd0) begin
+      descriptor_cache_tag_q[
+          command_q[8 +: DESC_CACHE_INDEX_W]] <= command_q[39:0];
+      descriptor_cache_opcode_q[
+          command_q[8 +: DESC_CACHE_INDEX_W]] <= command_q[127:122];
+      descriptor_cache_data_q[
+          command_q[8 +: DESC_CACHE_INDEX_W]] <= descriptor_q;
+    end
+  end
+
   always_ff @(posedge clk_i or negedge reset_n) begin
     if (!reset_n) begin
       state_q <= LOAD_IDLE;
@@ -458,11 +476,6 @@ module npu_external_desc_loader #(
               descriptor_q <= continuation_descriptor;
               failed_q <= !continuation_valid;
               state_q <= LOAD_OUTPUT;
-            end else if (cmd_valid_i && descriptor_cache_hit) begin
-              command_q <= cmd_i;
-              descriptor_q <= descriptor_cache_hit_data;
-              failed_q <= 1'b0;
-              state_q <= LOAD_OUTPUT;
             end else if (cmd_valid_i && command_is_external) begin
               command_q <= cmd_i;
               descriptor_base_q <= {8'd0, cmd_i[39:0]};
@@ -473,7 +486,18 @@ module npu_external_desc_loader #(
               mqr4_cache_valid_q <= 1'b0;
               mqr4_template_valid_q <= 1'b0;
               state_q <= command_address_valid
-                ? LOAD_REQUEST : LOAD_OUTPUT;
+                ? LOAD_CACHE_LOOKUP : LOAD_OUTPUT;
+            end
+          end
+          LOAD_CACHE_LOOKUP: begin
+            if (descriptor_cache_lookup_valid_q &&
+                descriptor_cache_tag_read_q == command_q[39:0] &&
+                descriptor_cache_opcode_read_q == command_q[127:122]) begin
+              descriptor_q <= descriptor_cache_data_read_q;
+              failed_q <= 1'b0;
+              state_q <= LOAD_OUTPUT;
+            end else begin
+              state_q <= LOAD_REQUEST;
             end
           end
           LOAD_REQUEST: begin
@@ -507,12 +531,6 @@ module npu_external_desc_loader #(
                   command_q[5:0] == 6'd0) begin
                 descriptor_cache_valid_q[
                   command_q[8 +: DESC_CACHE_INDEX_W]] <= 1'b1;
-                descriptor_cache_tag_q[
-                  command_q[8 +: DESC_CACHE_INDEX_W]] <= command_q[39:0];
-                descriptor_cache_opcode_q[
-                  command_q[8 +: DESC_CACHE_INDEX_W]] <= command_q[127:122];
-                descriptor_cache_data_q[
-                  command_q[8 +: DESC_CACHE_INDEX_W]] <= descriptor_q;
               end
               if ((command_q[127:122] == 6'd48 ||
                    command_q[127:122] == NPU_CMD_FIELD_MQR4_CONTINUE ||
