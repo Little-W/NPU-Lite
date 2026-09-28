@@ -1224,3 +1224,35 @@ KV 字节数不变，控制迭代与较短 DMA burst 的额外开销可能抵消
 仍需进一步计量。当前 SoC 遥测显示每个输入位置都会再次流过约 267 MB 权重，而 MQR4
 descriptor 将 `rows_o` 限制为 1；因此要把真实 SoC prefill 推近 1.5 token/s，主要下一步仍是
 MQR4 多行权重共享执行，chunk 调整只是已验证的低风险增益。
+
+### 2026-09-29：真实 prefill 的请求供给瓶颈与多行复用优先级
+
+重新按 SoC 遥测拆分 AXI 活动、DDR 返回间隙和无请求周期后，瓶颈不支持继续盲目增加
+MIF outstanding 或 PE 数量。32K Q25FUL2 v31 在累计 3.3B SoC 周期时读取
+638,028,543 个 64-bit beat；MIF DMA owner 活动约 671M 周期，而 inter-request idle 为
+2.620B 周期（79.40%）。AR 被拒绝/等待仅 676 周期，首个 R beat 等待累计 22.09M 周期，
+R beat gap 为 11.47M 周期，分别只占总周期约 0.00002%、0.67%、0.35%。因此 DDR 在实际
+读 burst 内能持续返回数据，主要空档发生在两个可发起的 DMA 流之间，而非 AXI AR 队列
+太浅或每个 burst 内传输断续。
+
+同一检查点 Matrix compute window 只占总周期 4.27%，窗口内 PE 槽位利用率为 100%；Complex
+活动占 58.26%，DMA 活动占 39.47%。当前优先事项是让独立 DMA 与 Complex/Matrix 的依赖窗口
+重叠，并减少真实 prefill 对同一组静态权重的重复读取；在每 token 仍完整重读约 267 MB
+权重的单行图上增加 PE，会扩大硬件但不会消除这一主成本。
+
+下一项主架构优化为 **prefill 多行 MQR4 权重共享**：将同一层的一批 prompt rows 一起送入
+Q/K/V、O、gate/up/down 投影，权重 panel 在该批 rows 间只从 DDR 读取一次。该功能不是只把
+descriptor `rows` 从 1 改大：RTL 还必须保存每行的 A8 scale 与未舍入 group partial，支持
+`M×N` 宽累加和每行最终量化；编译器要改成按 decoder layer 的 prefill 图，正确生成 causal
+attention、KV 写入及残差/NORM 次序。应先完成 2-row/4-row 小批量功能原型，再按 L1 容量、
+Matrix PE、Complex 与 DDR 实测选择批量，不能把权重复用倍数直接当作端到端加速比。
+
+性能门槛按 120 MHz 计：1.5 prefill position/s 对应最多约 80M SoC 周期/position。当前
+真实 SoC 遥测估计约 165–174M 周期/position，需至少约 2.1×改善。按每 position 267 MB
+外存权重流量，目标要求约 400 MB/s（约 42% 的 64-bit、120 MHz 理论峰值），低于硬件峰值；
+所以多行权重复用和把现有 79.4% 请求空档填满是可行方向。CModel chunk32 的 4.168% 只影响
+短历史 attention 控制开销，不能替代此项，也不能证明 SoC 已达到目标。
+
+SoC 上的跨层 Q 预取、attention chunk32 与未修改 v31 基线仍分别运行于上文列出的独立日志中。
+必须等同输入、DDR timing 下出现首 token 并比较 token 前周期、每 position AXI beat、MIF idle、
+DMA/Complex/Matrix overlap 后，才能判断两项局部候选在 SoC 上是否有收益。
