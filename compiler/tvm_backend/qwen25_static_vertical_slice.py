@@ -939,7 +939,10 @@ def _append_reusable_attention(
         q_cache = ATTENTION_Q_CACHE_L1 + qhead * QWEN25_HEAD_DIM * 2
         dynamic.append(
             command(
-                f"full.layer{layer}.reusable_attention.q_cache.head{qhead}",
+                # build_document always describes a layer-zero template;
+                # _namespace_layer_document rewrites this prefix for each
+                # decoder layer just like the loop and QK GEMM operations.
+                f"full.layer0.reusable_attention.q_cache.head{qhead}",
                 "dma", "SPLIT", {"common": {
                     "src0": {"addr": Q_ROPE_L1
                              + qhead * QWEN25_HEAD_DIM * 2,

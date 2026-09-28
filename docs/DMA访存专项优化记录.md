@@ -1316,6 +1316,11 @@ chunk）计，每层的 Q split 从理论上的 `112×256` 降为 14；24 层合
 buffer `0xA0000..0xA0FFF` 分开，后续 PV 阶段才复用 staging 区。当前为待验证候选：要先通过编译器
 结构/地址边界、CModel 数值一致性，再用 SoC DDR timing 比较 MIF/周期与真实 prefill 输出时间。
 
+首个完整导出包的跨层审计发现模板命名不匹配：Q cache 预取只出现在 layer0，而 23 个后续层的
+QK GEMM 已改读该 cache。该包判为无效，未运行或交给 SoC；修复为使用 layer-zero 模板名，使
+`_namespace_layer_document` 将每层的 cache 填充命令和 QK body 一起复制。已增加专门回归检查，
+需以新包确认最终每层都有 14 个 cache 填充命令。
+
 这一改动是测量工具，不是性能优化。当前经 SoC 验证的 prefill 仍约 165–174M 周期/position，
 距 120 MHz 下 1.5 position/s 的 80M 周期预算约差 2.1 倍。恢复有效 Q25FUL2 prefetch 或做
 新的调度改动时必须先检查生成的物理地址不越过 DDR image；此前一个 prefetch 候选越界，不能

@@ -184,6 +184,50 @@ def _synthetic_layer0_mqr4_link(composition: dict) -> dict:
 
 
 class Qwen25StaticFullTokenTests(unittest.TestCase):
+    def test_layer_namespace_copies_qcache_setup_with_attention_body(self) -> None:
+        template = {
+            "tensors": {},
+            "operations": [
+                {
+                    "name": "full.layer0.reusable_attention.q_cache.head0",
+                    "engine": "dma",
+                    "opcode": "SPLIT",
+                    "fields": {"common": {
+                        "src0": {"addr": vertical.Q_ROPE_L1,
+                                 "space": "l1", "dtype": "int16"},
+                        "dst": {"addr": vertical.ATTENTION_Q_CACHE_L1,
+                                "space": "l1", "dtype": "int16"},
+                    }},
+                },
+                {
+                    "name": "full.layer0.reusable_attention.chunk0.loop_begin",
+                    "engine": "control",
+                    "opcode": "CONTEXT_LOOP_BEGIN",
+                    "fields": {"control": {"body_commands": 1}},
+                },
+                {
+                    "name": "full.layer0.reusable_attention.chunk0.qk.t0.q0.gemm",
+                    "engine": "matrix",
+                    "opcode": "DIRECT_GEMM",
+                    "fields": {"common": {
+                        "src0": {"addr": vertical.ATTENTION_Q_CACHE_L1,
+                                 "space": "l1", "dtype": "int16"},
+                    }},
+                },
+            ],
+        }
+        _tensors, operations = full_token._namespace_layer_document(
+            template, layer=3
+        )
+        names = [operation["name"] for operation in operations]
+        self.assertIn("full.layer3.reusable_attention.q_cache.head0", names)
+        self.assertIn(
+            "full.layer3.reusable_attention.chunk0.loop_begin", names
+        )
+        self.assertIn(
+            "full.layer3.reusable_attention.chunk0.qk.t0.q0.gemm", names
+        )
+
     def test_event_pool_keeps_context_patch_adjacent_to_ordered_target(self) -> None:
         operations = [
             {
