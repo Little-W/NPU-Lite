@@ -11,6 +11,11 @@ Run from this directory with Vivado 2024.2:
 make synth JOBS=4
 ```
 
+Set `SYNTH_DIRECTIVE=AreaOptimized_high` to run a separate area-focused synthesis
+experiment; the default is `Default`. The same LUT and WNS gates apply to either
+directive, and each experiment should use a distinct `BUILD_DIR` so reports remain
+comparable.
+
 The flow reads `soc/rtl/filelists/integration_rtl.f` recursively, creates an
 8.333 ns clock constraint, performs synthesis, checks the post-synthesis LUT
 count against the XC7A200T's 134,600 LUT capacity and requires positive setup

@@ -1,11 +1,12 @@
-if {$argc != 3} {
-  puts stderr "usage: run_xc7a200t_soc_120mhz.tcl BUILD_DIR PART JOBS"
+if {$argc != 4} {
+  puts stderr "usage: run_xc7a200t_soc_120mhz.tcl BUILD_DIR PART JOBS SYNTH_DIRECTIVE"
   exit 2
 }
 
 set build_dir [file normalize [lindex $argv 0]]
 set part_name [lindex $argv 1]
 set jobs [lindex $argv 2]
+set synth_directive [lindex $argv 3]
 set period_ns 8.333
 set required_part xc7a200tfbg484-3
 if {$part_name ne $required_part} {
@@ -13,6 +14,13 @@ if {$part_name ne $required_part} {
 }
 if {![string is integer -strict $jobs] || $jobs < 1} {
   error "JOBS must be a positive integer"
+}
+set valid_synth_directives {
+  Default AreaOptimized_high AreaOptimized_medium PerformanceOptimized
+  PerformanceOptimized_high Flow_AreaOptimized_high Flow_RuntimeOptimized
+}
+if {$synth_directive ni $valid_synth_directives} {
+  error "unsupported SYNTH_DIRECTIVE '$synth_directive'"
 }
 
 set repo_root [file normalize [file join [file dirname [info script]] ../..]]
@@ -57,7 +65,7 @@ set sources [lsort -unique $sources]
 foreach f $sources {
   if {![file exists $f]} { error "filelist source does not exist: $f" }
 }
-puts "INFO: target=$part_name frequency_mhz=[expr {1000.0/$period_ns}] jobs=$jobs"
+puts "INFO: target=$part_name frequency_mhz=[expr {1000.0/$period_ns}] jobs=$jobs synth_directive=$synth_directive"
 puts "INFO: source_count=[llength $sources] include_dir_count=[llength $incdirs]"
 create_project -in_memory -part $part_name
 set_property include_dirs $incdirs [current_fileset]
@@ -66,6 +74,7 @@ read_xdc [file join [file dirname [info script]] xc7a200t_soc_120mhz.xdc]
 
 synth_design -top npu_rv64_soc_top -part $part_name \
   -flatten_hierarchy rebuilt \
+  -directive $synth_directive \
   -generic {ENABLE_EXTERNAL_DDR=1 ENABLE_DDR_SIM=0 NPU_L1_BYTES=1048576}
 opt_design
 report_utilization -hierarchical -file [file join $build_dir utilization_post_synth.rpt]
