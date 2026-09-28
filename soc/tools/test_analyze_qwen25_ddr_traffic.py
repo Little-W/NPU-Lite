@@ -52,6 +52,8 @@ class Qwen25DdrTrafficTests(unittest.TestCase):
             "mif_inter_request_idle={idle} mif_dma_valid_idle={dma_idle} "
             "mif_program_valid_idle={program_idle} "
             "mif_no_request_idle={none_idle} "
+            "mif_no_req_mask0={mask0} mif_no_req_mask1={mask1} "
+            "mif_no_req_mask2={mask2} mif_no_req_mask4={mask4} "
             "matrix_active_pe_slots={pe} matrix_available_pe_slots={slots} "
             "dma_matrix_overlap_cycles={overlap} "
             "matrix_compute_window_cycles={window}"
@@ -61,12 +63,13 @@ class Qwen25DdrTrafficTests(unittest.TestCase):
             + fields.format(
                 beats=50, active=60, idle=40, dma_idle=8,
                 program_idle=10, none_idle=22, pe=75, slots=100,
-                overlap=5, window=30,
+                mask0=10, mask1=5, mask2=4, mask4=3, overlap=5, window=30,
             )
             + "\nVERILATOR_SOC_QWEN25_CHAT_PROGRESS sim_cycles=200 "
             + fields.format(
                 beats=100, active=120, idle=80, dma_idle=18,
                 program_idle=25, none_idle=37, pe=175, slots=200,
+                mask0=18, mask1=8, mask2=7, mask4=4,
                 overlap=15, window=60,
             )
             + "\n"
@@ -80,6 +83,10 @@ class Qwen25DdrTrafficTests(unittest.TestCase):
         self.assertEqual(interval["mif_dma_valid_idle_cycles"], 10)
         self.assertEqual(interval["mif_program_valid_idle_cycles"], 15)
         self.assertEqual(interval["mif_no_request_idle_cycles"], 15)
+        self.assertEqual(
+            interval["mif_no_request_engine_mask_cycles"],
+            {0: 8, 1: 3, 2: 3, 3: 0, 4: 1, 5: 0, 6: 0, 7: 0},
+        )
         self.assertEqual(interval["ddr_read_bytes"], 400)
         self.assertAlmostEqual(interval["ddr_read_bus_fraction_of_peak"], 0.5)
         self.assertAlmostEqual(interval["matrix_pe_utilization"], 1.0)

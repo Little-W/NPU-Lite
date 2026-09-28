@@ -212,6 +212,9 @@ def _progress_interval_diagnostics(text: str) -> dict[str, Any] | None:
     read_beats = delta("mif_r_beats")
     pe_available = delta("matrix_available_pe_slots")
     pe_active = delta("matrix_active_pe_slots")
+    no_request_engine_mask = {
+        mask: delta(f"mif_no_req_mask{mask}") for mask in range(8)
+    }
     return {
         "from_sim_cycles": int(before["sim_cycles"]),
         "to_sim_cycles": int(after["sim_cycles"]),
@@ -223,6 +226,10 @@ def _progress_interval_diagnostics(text: str) -> dict[str, Any] | None:
         "mif_dma_valid_idle_cycles": delta("mif_dma_valid_idle"),
         "mif_program_valid_idle_cycles": delta("mif_program_valid_idle"),
         "mif_no_request_idle_cycles": delta("mif_no_request_idle"),
+        # Bit 0=DMA active, bit 1=Matrix active, bit 2=Complex active.
+        # Buckets are disjoint and sum to no-request idle when the simulator
+        # emits the host-side engine mask counters.
+        "mif_no_request_engine_mask_cycles": no_request_engine_mask,
         "mif_dma_valid_idle_fraction": delta("mif_dma_valid_idle") / cycles,
         "mif_program_valid_idle_fraction": delta("mif_program_valid_idle") / cycles,
         "mif_no_request_idle_fraction": delta("mif_no_request_idle") / cycles,

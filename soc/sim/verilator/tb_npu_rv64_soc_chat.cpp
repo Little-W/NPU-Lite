@@ -788,6 +788,8 @@ int main(int argc, char **argv)
     std::uint64_t npu_irq_high_cycles = 0;
     std::uint64_t plic_irq_high_cycles = 0;
     std::uint64_t external_trap_cycles = 0;
+    std::array<std::uint64_t, 8> mif_no_request_engine_mask_cycles{};
+    std::uint64_t last_mif_no_request_cycles = 0;
     const auto mqr4_state_range_cycles = [&](unsigned int first,
                                               unsigned int last) {
         std::uint64_t total = 0;
@@ -1027,6 +1029,18 @@ int main(int argc, char **argv)
         top.clk_i = 1;
         top.eval();
         advance_half_cycle();
+        const std::uint64_t no_request_cycles =
+            top.npu_mif_no_request_idle_cycle_count_o;
+        if (no_request_cycles > last_mif_no_request_cycles) {
+            const std::uint64_t idle_delta =
+                no_request_cycles - last_mif_no_request_cycles;
+            const unsigned int engine_mask =
+                (top.npu_dma_active_o ? 1U : 0U) |
+                (top.npu_matrix_active_o ? 2U : 0U) |
+                (top.npu_complex_active_o ? 4U : 0U);
+            mif_no_request_engine_mask_cycles[engine_mask] += idle_delta;
+        }
+        last_mif_no_request_cycles = no_request_cycles;
         if (top.npu_program_error_status_o != 0U) {
             std::cerr << kLogPrefix << "_PROGRAM_DIAG status="
                       << unsigned(top.npu_program_error_status_o)
@@ -1421,6 +1435,22 @@ int main(int argc, char **argv)
                       << top.npu_mif_program_valid_idle_cycle_count_o
                       << " mif_no_request_idle="
                       << top.npu_mif_no_request_idle_cycle_count_o
+                      << " mif_no_req_mask0="
+                      << mif_no_request_engine_mask_cycles[0]
+                      << " mif_no_req_mask1="
+                      << mif_no_request_engine_mask_cycles[1]
+                      << " mif_no_req_mask2="
+                      << mif_no_request_engine_mask_cycles[2]
+                      << " mif_no_req_mask3="
+                      << mif_no_request_engine_mask_cycles[3]
+                      << " mif_no_req_mask4="
+                      << mif_no_request_engine_mask_cycles[4]
+                      << " mif_no_req_mask5="
+                      << mif_no_request_engine_mask_cycles[5]
+                      << " mif_no_req_mask6="
+                      << mif_no_request_engine_mask_cycles[6]
+                      << " mif_no_req_mask7="
+                      << mif_no_request_engine_mask_cycles[7]
                       << " program_rsp_ready=" << unsigned(top.npu_program_rsp_ready_o)
                       << " program_rsp_valid=" << unsigned(top.npu_program_rsp_valid_o)
                       << " control_rsp_ready=" << unsigned(top.npu_control_rsp_ready_o)

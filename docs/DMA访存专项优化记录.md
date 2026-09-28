@@ -1292,6 +1292,13 @@ DDR 有请求时的返回率接近饱和，首要机会是把 DMA 发起窗口�
 这些是位置开头样本，待完整 layer mix 的后续快照复核后再决定 DMA 预取跨度和是否需要增加
 计算资源。
 
+后续 telemetry 在 host testbench 增加了 MIF 无请求周期的引擎重叠分桶：mask bit0/1/2 分别
+表示 DMA/Matrix/Complex active。mask0 是三类单元都不活跃的真正供给空洞；其他桶用于区分
+Matrix 或 Complex 正在消耗 L1 中已有数据、DMA 正在做 L1 内部变换，以及多个引擎同时工作。
+该计数由 Verilator host 依据 RTL 累计的 `mif_no_request_idle` 增量归类，只进入仿真日志，不
+进入可综合 RTL 数据通路。需在完整输入位置或完整层区间比较桶计数，避免把启动位置的混合
+阶段当成稳定占比。
+
 这一改动是测量工具，不是性能优化。当前经 SoC 验证的 prefill 仍约 165–174M 周期/position，
 距 120 MHz 下 1.5 position/s 的 80M 周期预算约差 2.1 倍。恢复有效 Q25FUL2 prefetch 或做
 新的调度改动时必须先检查生成的物理地址不越过 DDR image；此前一个 prefetch 候选越界，不能

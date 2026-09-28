@@ -114,6 +114,8 @@ module tb_npu_rv64_soc_chat #(
     output logic [11:0] npu_completion_id_o,
     output logic [6:0]  npu_mqr4_state_o,
     output logic [1:0]  npu_mqr4_phase_o,
+    output logic        npu_dma_active_o,
+    output logic        npu_matrix_active_o,
     output logic        npu_complex_active_o,
     output logic [7:0]  npu_complex_opcode_o
 );
@@ -354,6 +356,10 @@ module tb_npu_rv64_soc_chat #(
     assign npu_mqr4_phase_o =
         u_dut.u_npu.u_matrix_vector_engine.u_matrix_engine.u_mqr4_controller.desc_phase;
     assign npu_complex_active_o = complex_active_q;
+    assign npu_dma_active_o = dma_active_q ||
+        (u_dut.u_npu.dma_task_valid && u_dut.u_npu.dma_task_ready);
+    assign npu_matrix_active_o = matrix_active_q ||
+        (u_dut.u_npu.matrix_task_valid && u_dut.u_npu.matrix_task_ready);
     assign npu_complex_opcode_o =
         u_dut.u_npu.u_complex_engine.opcode_route_q;
     always_ff @(posedge clk_i or negedge reset_n_i) begin
