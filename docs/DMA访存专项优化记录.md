@@ -1299,6 +1299,23 @@ Matrix 或 Complex 正在消耗 L1 中已有数据、DMA 正在做 L1 内部变�
 进入可综合 RTL 数据通路。需在完整输入位置或完整层区间比较桶计数，避免把启动位置的混合
 阶段当成稳定占比。
 
+远端 10M-cycle mask 快照中，无请求的 6,769,547 周期分布为：mask0（三引擎皆闲）119,588；
+mask1（仅 DMA）3,431,385；mask2（仅 Matrix）522,336；mask3（DMA+Matrix）350,615；
+mask4（仅 Complex）2,110,141；mask5（DMA+Complex）157,616；mask6（Matrix+Complex）7,979；
+mask7（三引擎都忙）87,295。换言之约 59.5% 的 MIF 无请求周期 DMA 仍活跃，而真正三引擎皆闲约
+占 1.8%。这指向 DMA 在 L1 本地重排/拷贝期间没有外部读请求，符合单 DMA 引擎串行执行本地变换
+与 DDR stream 的结构；但这是输入位置 0 的启动窗口，必须由后续长测确认是否同样出现在稳定层区间。
+
+静态图审计又找到一项可先由编译器降低的重复本地搬运：可复用 Attention 的 QK body 对每个
+16-token K tile 都从同一 RoPE 后 Q 向量做 14 个 `SPLIT`，把 14 个 query head 复制到同一个
+临时 Q panel。单层一个 128-token body 因此发出 112 个重复 Q split；Q 在整段 KV history 内不变。
+候选改法是在进入 context loop 前将 14 个压缩 Q head 分别写入一个 1,792-byte L1 cache，之后
+每个 QK GEMM 直接读取对应 head，移除 loop body 中的 Q split。以 32K context（256 个 128-token
+chunk）计，每层的 Q split 从理论上的 `112×256` 降为 14；24 层合计最多少做 687,792 次本地
+变换，另加静态图命令减少 2,352 条。L1 cache 计划放在 `0xA1000..0xA16FF`，与两个 K staging
+buffer `0xA0000..0xA0FFF` 分开，后续 PV 阶段才复用 staging 区。当前为待验证候选：要先通过编译器
+结构/地址边界、CModel 数值一致性，再用 SoC DDR timing 比较 MIF/周期与真实 prefill 输出时间。
+
 这一改动是测量工具，不是性能优化。当前经 SoC 验证的 prefill 仍约 165–174M 周期/position，
 距 120 MHz 下 1.5 position/s 的 80M 周期预算约差 2.1 倍。恢复有效 Q25FUL2 prefetch 或做
 新的调度改动时必须先检查生成的物理地址不越过 DDR image；此前一个 prefetch 候选越界，不能
