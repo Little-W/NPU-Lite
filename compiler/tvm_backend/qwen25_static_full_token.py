@@ -37,6 +37,7 @@ from compiler.tvm_backend.mqr4_bias_epilogue import (
     pack_mqr4_bias_epilogue_constants,
 )
 from compiler.tvm_backend import qwen25_static_vertical_slice as vertical
+from compiler.tvm_backend import qwen25_32k_context as context_contract
 from compiler.tvm_backend import qwen25_static_full_package as full_package
 from compiler.tvm_backend import qwen25_w4a8_calibration as calibration_api
 from compiler.tvm_backend import qwen25_mqr4_mixed_image as mixed_image
@@ -3592,6 +3593,7 @@ def build_structural_document(
     mqr4_decoder_link: Mapping[str, Any] | None = None,
     reusable_context: bool = False,
     reusable_rope_table_offset: int = 0,
+    reusable_attention_chunk_tokens: int = context_contract.KV_CHUNK_TOKENS,
 ) -> dict[str, Any]:
     """Build the complete topology while keeping unvalidated scales fail-closed."""
 
@@ -3715,6 +3717,7 @@ def build_structural_document(
                     )
                 ),
             },
+            reusable_attention_chunk_tokens=reusable_attention_chunk_tokens,
         )
         if static_layouts is not None:
             _bind_qk_requant(
@@ -4288,6 +4291,7 @@ def produce(
     *,
     kv_capacity: int = DEFAULT_KV_CAPACITY,
     reusable_context: bool = False,
+    reusable_attention_chunk_tokens: int = context_contract.KV_CHUNK_TOKENS,
     tokenizer_path: Path | None = None,
 ) -> dict[str, Any]:
     if not 1 <= kv_capacity <= vertical.QWEN25_HARDWARE_CONTEXT_MAX_TOKENS:
@@ -4297,6 +4301,17 @@ def produce(
     if reusable_context and kv_capacity & (kv_capacity - 1):
         raise Qwen25StaticFullTokenError(
             "reusable context capacity must be a power of two"
+        )
+    if reusable_context and (
+        reusable_attention_chunk_tokens < 16
+        or reusable_attention_chunk_tokens > context_contract.KV_CHUNK_TOKENS
+        or reusable_attention_chunk_tokens & (reusable_attention_chunk_tokens - 1)
+        or reusable_attention_chunk_tokens % 16
+        or kv_capacity % reusable_attention_chunk_tokens
+    ):
+        raise Qwen25StaticFullTokenError(
+            "reusable attention chunk must be a power of two in 16..128 "
+            "and divide KV capacity"
         )
     composition, loaded = load_composition_documents(composition_dir)
     calibration = _read_json(calibration_path)
@@ -4378,6 +4393,7 @@ def produce(
         mqr4_decoder_link=mqr4_link,
         reusable_context=reusable_context,
         reusable_rope_table_offset=int(final_layout.get("rope_table", 0)),
+        reusable_attention_chunk_tokens=reusable_attention_chunk_tokens,
     )
     compiled, command_image = npu_assembler.compile_document(document)
     if reusable_context:
@@ -4421,6 +4437,7 @@ def produce(
             mqr4_decoder_link=mqr4_link,
             reusable_context=reusable_context,
             reusable_rope_table_offset=int(final_layout.get("rope_table", 0)),
+            reusable_attention_chunk_tokens=reusable_attention_chunk_tokens,
         )
         compiled, command_image = npu_assembler.compile_document(document)
     if not reusable_context:
@@ -4757,6 +4774,15 @@ def main(argv: Sequence[str] | None = None) -> int:
         help="emit a position-independent Q25FUL2 command graph",
     )
     parser.add_argument(
+        "--attention-chunk-tokens",
+        type=int,
+        default=context_contract.KV_CHUNK_TOKENS,
+        help=(
+            "reusable Attention KV chunk size (16, 32, 64, or 128); "
+            "smaller chunks reduce padded short-prefix work"
+        ),
+    )
+    parser.add_argument(
         "--tokenizer",
         type=Path,
         help="optional tokenizer.json (or tokenizer directory) to embed in Q25FUL2",
@@ -4778,6 +4804,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 args.checkpoint, args.composition, args.calibration, args.output,
                 kv_capacity=kv_capacity,
                 reusable_context=args.reusable_context,
+                reusable_attention_chunk_tokens=args.attention_chunk_tokens,
                 tokenizer_path=args.tokenizer,
             ),
             sort_keys=True,

@@ -20,6 +20,7 @@ from compiler.tvm_backend.qwen25_static_vertical_slice import (
     Q_PROJ_OUTPUT_L1,
     V_PROJ_OUTPUT_L1,
     QWEN25_HIDDEN,
+    QWEN25_QUERY_HEADS,
     Qwen25VerticalSliceError,
     _layer0_kv_record_indices,
     _rope_coefficient_record,
@@ -358,16 +359,14 @@ class Qwen25StaticVerticalSliceTests(unittest.TestCase):
         self.assertEqual(
             rope_copy["fields"]["common"]["dst"], "full_rope_coeff_l1"
         )
-        self.assertEqual(
-            rope_copy["fields"]["dma"], {"shape": [64], "count": 64}
-        )
+        self.assertEqual(rope_copy["fields"]["dma"], {"shape": [64], "count": 64})
         self.assertTrue(any(
             operation["opcode"] == "CONTEXT_PATCH"
             and operation["fields"]["control"]["target"] == "online_valid_length"
-            for operation in document["operations"]
+            for operation in operations
         ))
         parameter_copy = next(
-            operation for operation in document["operations"]
+            operation for operation in operations
             if operation["name"] == "full.layer0.reusable_attention.parameters"
         )
         self.assertEqual(parameter_copy["opcode"], "COPY_1D")
@@ -378,10 +377,69 @@ class Qwen25StaticVerticalSliceTests(unittest.TestCase):
         )
         self.assertFalse(any(
             ".attention.score_requant." in operation["name"]
-            for operation in document["operations"]
+            for operation in operations
         ))
         compiled, image = npu_assembler.compile_document(document)
         self.assertEqual(len(image), len(compiled) * 16)
+
+    def test_reusable_attention_chunk_size_can_reduce_short_prefix_padding(self) -> None:
+        documents = (
+            _minimal_q_projection(),
+            _minimal_kv_projection("k"),
+            _minimal_kv_projection("v"),
+            _minimal_o_projection(),
+        )
+        segments = [
+            {"weight_image": {"offset": 0}, "parameter_image": {"offset": 0}}
+            for _ in documents
+        ]
+        document = build_document(
+            *documents,
+            projection_segments=segments,
+            constants_parameter_bytes=4096,
+            position=0,
+            kv_capacity=128,
+            wide_residual=True,
+            reusable_context=True,
+            reusable_rope_table_offset=8192,
+            reusable_attention_scales={"qk_score": 1.0, "value_raw": 1.0},
+            reusable_attention_chunk_tokens=16,
+        )
+        operations = document["operations"]
+        loop = next(
+            item for item in operations if item["opcode"] == "CONTEXT_LOOP_BEGIN"
+        )
+        self.assertEqual(loop["fields"]["control"]["chunk_log2"], 4)
+        history_copy = next(
+            item for item in operations
+            if item["name"].endswith(".kv_history.copy")
+        )
+        self.assertEqual(history_copy["fields"]["dma"]["count"], 16 * 512)
+        self.assertEqual(
+            sum(item["opcode"] == "DIRECT_GEMM" for item in operations),
+            QWEN25_QUERY_HEADS,
+        )
+        online_update = next(
+            item for item in operations if item["opcode"] == "ONLINE_SOFTMAX_PV"
+        )
+        self.assertEqual(
+            online_update["fields"]["common"]["src0"]["row_stride_bytes"], 32
+        )
+        compiled, image = npu_assembler.compile_document(document)
+        self.assertEqual(len(image), len(compiled) * 16)
+        with self.assertRaises(Qwen25VerticalSliceError):
+            build_document(
+                *documents,
+                projection_segments=segments,
+                constants_parameter_bytes=4096,
+                position=0,
+                kv_capacity=128,
+                wide_residual=True,
+                reusable_context=True,
+                reusable_rope_table_offset=8192,
+                reusable_attention_scales={"qk_score": 1.0, "value_raw": 1.0},
+                reusable_attention_chunk_tokens=24,
+            )
 
     def test_wide_residual_history_is_one_layer_major_dma_copy(self) -> None:
         documents = (

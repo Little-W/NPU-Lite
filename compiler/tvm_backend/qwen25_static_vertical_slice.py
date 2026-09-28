@@ -689,10 +689,11 @@ def _append_reusable_attention(
     layer: int,
     rope_table_offset: int,
     attention_scales: Mapping[str, float],
+    chunk_tokens: int = context_contract.KV_CHUNK_TOKENS,
 ) -> None:
     """Replace the position-specialized attention body with a Q25FUL2 graph.
 
-    The graph is a bounded ring template.  A 128-token chunk is copied once
+    The graph is a bounded ring template.  Each configured chunk is copied once
     from the layer-major KV ring, QK is evaluated in 16-token Direct tiles,
     and the Complex online Softmax/PV state is updated before the next chunk
     reuses the L1 workspace.  Only the final state is converted to INT8, so
@@ -705,7 +706,17 @@ def _append_reusable_attention(
         )
     if not 0 <= layer < QWEN25_LAYERS:
         raise Qwen25VerticalSliceError("reusable attention layer is invalid")
-    chunk_tokens = context_contract.KV_CHUNK_TOKENS
+    if (
+        chunk_tokens < 16
+        or chunk_tokens > context_contract.KV_CHUNK_TOKENS
+        or chunk_tokens & (chunk_tokens - 1)
+        or chunk_tokens % 16
+        or capacity % chunk_tokens
+    ):
+        raise Qwen25VerticalSliceError(
+            "reusable attention chunk_tokens must be a power of two in 16..128 "
+            "and divide the context capacity"
+        )
     chunk_count = (capacity + chunk_tokens - 1) // chunk_tokens
     wrap_log2 = capacity.bit_length() - 1
     score_scale = float(attention_scales.get("qk_score", 1.0))
@@ -721,6 +732,7 @@ def _append_reusable_attention(
 
     online_score_scale = power2(score_scale, -8, 7)
     online_value_scale = power2(value_scale, -32, 31)
+    online_score_stride = ((chunk_tokens + 7) // 8) * 16
     tensors.update(
         {
             "full_rope_table_ddr": {
@@ -906,10 +918,10 @@ def _append_reusable_attention(
             }},
         )
     ]
-    # A layer contains one physical 128-token attention body.  The program
-    # sequencer repeats this body ceil(valid_tokens/128) times and exposes the
-    # current loop chunk to CONTEXT_PATCH.  The maximum context therefore
-    # changes only the ring mask/KV allocation, never the number of emitted
+    # A layer contains one physical attention body of ``chunk_tokens`` rows.
+    # The program sequencer repeats this body ceil(valid_tokens/chunk_tokens)
+    # times and exposes the current loop chunk to CONTEXT_PATCH.  Maximum
+    # context changes only the ring mask/KV allocation, never the number of emitted
     # Matrix/Complex commands.
     for chunk in range(1):
         first = chunk * chunk_tokens
@@ -1083,7 +1095,7 @@ def _append_reusable_attention(
                         "src0": {"addr": ONLINE_SCORES_L1
                                   + qhead * ONLINE_SCORE_ROW_BYTES,
                                   "space": "l1", "dtype": "int16",
-                                  "row_stride_bytes": ONLINE_SCORE_ROW_BYTES},
+                                  "row_stride_bytes": online_score_stride},
                         "src1": {"addr": ONLINE_VALUES_L1
                                   + kv_head * ONLINE_VALUE_HEAD_BYTES,
                                   "space": "l1", "dtype": "int16",
@@ -1122,10 +1134,10 @@ def _append_reusable_attention(
             command(
                 f"full.layer0.attention.context_requant.head{qhead}.c0",
                 "complex", "ONLINE_SOFTMAX_PV", {"common": {
-                    "src0": {"addr": ONLINE_SCORES_L1
+                "src0": {"addr": ONLINE_SCORES_L1
                               + qhead * ONLINE_SCORE_ROW_BYTES,
                               "space": "l1", "dtype": "int16",
-                              "row_stride_bytes": ONLINE_SCORE_ROW_BYTES},
+                              "row_stride_bytes": online_score_stride},
                         "src1": {"addr": ONLINE_VALUES_L1 + kv_head * ONLINE_VALUE_HEAD_BYTES,
                               "space": "l1", "dtype": "int16",
                               "row_stride_bytes": 128,
@@ -1174,6 +1186,7 @@ def build_document(
     reusable_context: bool = False,
     reusable_rope_table_offset: int = 0,
     reusable_attention_scales: Mapping[str, float] | None = None,
+    reusable_attention_chunk_tokens: int = context_contract.KV_CHUNK_TOKENS,
 ) -> dict[str, Any]:
     """Connect embedding through the complete position-zero layer-0 graph."""
 
@@ -2806,6 +2819,7 @@ def build_document(
             layer=kv_layer,
             rope_table_offset=reusable_rope_table_offset,
             attention_scales=reusable_attention_scales or {},
+            chunk_tokens=reusable_attention_chunk_tokens,
         )
 
     for command_index, operation in enumerate(operations):

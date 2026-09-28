@@ -1185,3 +1185,33 @@ down 最后 ACCUM 之后，
 `.work/logs/qwen25_soc_nihao_uncached_20260926.sim.log`。两者仍在真实 prefill，尚未完成首 token，
 所以暂不报告调度收益；按相同 `INPUT_READY` 索引比较累计周期和 MIF/Matrix/Complex 计数，最终再比
 首 token 周期。
+
+### 2026-09-29：短前缀 Attention chunk 调整的 CModel A/B
+
+Q25FUL2 原来固定每个 attention loop 处理 128 个 KV token。真实“你好”ChatML prefill 有
+30 个输入 token，因此每个位置都只进入一次 128-token loop，却仍发出 8 个 16-row QK tile。
+加入 `--attention-chunk-tokens` 编译期选项后，候选将每个 loop 设为 32 tokens：loop 的尾长
+仍由运行时有效上下文 patch 提供，QK 只生成两个 tile。模型权重、embedding、calibration 和
+MQR4 schedule 均不变；Q25FUL2 默认导出仍为 128，实验参数不会静默改变现有包。
+
+先试的 16-token chunk 在 CModel 的同一完整 prompt 上产生错误首 token `4102`（NBSP），而
+128-token 基线为 `108386`（“你好”），因此判负并停止对应 SoC 仿真。32-token 候选则以相同
+30-token ChatML 输入完成 CModel 对照，30 个位置的 argmax 全部与 128-token 基线一致，首个
+生成 token 仍为 `108386`。末位置实际执行命令由 79,103 降到 72,143，周期由
+38,416,766 降到 36,815,534，减少 1,601,232 cycle（4.168%）。按 120 MHz 换算，单位置模型
+图估算由 3.124 提升到 3.260 token/s；这只是 CModel 命令/周期模型结果。
+
+候选 Q25FUL2 包为
+`.work/qwen2_5_0_5b_int4/qwen25_static_full_q25ful2_32k_chunk32_20260929/`，包 SHA-256
+`6182bfba25b8397fcd97c6dba80d68bc59bcf612b3e744f5fa22fc6ff389b2d9`。CModel 基线和候选日志分别为
+`.work/logs/qwen25_cmodel_prefill_chunk128_nihao_20260929.log` 与
+`.work/logs/qwen25_cmodel_prefill_chunk32_nihao_20260929.log`。DDR timing SoC 候选正在运行，日志
+为 `.work/logs/qwen25_soc_nihao_chunk32_20260929.sim.log`，UART 输出为
+`.work/logs/qwen25_soc_nihao_chunk32_20260929.stdout`；在它完成首 token 前，不把 4.168% CModel
+降幅外推成 SoC token/s，也不宣称已达到 1.5 token/s。
+
+32-token chunk 每 32K 历史最多要执行 1,024 次 loop，而 128-token 需要 256 次；总 QK 行数和
+KV 字节数不变，控制迭代与较短 DMA burst 的额外开销可能抵消短前缀收益。长上下文 SoC A/B
+仍需进一步计量。当前 SoC 遥测显示每个输入位置都会再次流过约 267 MB 权重，而 MQR4
+descriptor 将 `rows_o` 限制为 1；因此要把真实 SoC prefill 推近 1.5 token/s，主要下一步仍是
+MQR4 多行权重共享执行，chunk 调整只是已验证的低风险增益。
