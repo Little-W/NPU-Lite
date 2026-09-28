@@ -1141,3 +1141,33 @@ valid 位，以免约 1 Mbit 存储形成复位扇出。`make -C rtl external-de
 只能定位流水短板，不能作为 token/s 通过结果；按命令进度粗略外推首 token 可能接近
 `90M` 周期，须等待 `SOC_QWEN25_CHAT_TOKEN/PASS` 后再计算真实值。一个 `max-new-tokens=2`
 的 probe 已排队，专门测量第二 token 对 descriptor cache 的命中收益。
+
+## 2026-09-29：真实 ChatML prefill 的 DDR 与计算阶段占比
+
+远端继续运行未缓存的 32K Q25FUL2 v31 SoC 对话，使用完整 ChatML“你好”输入、DDR timing
+模型和 2-thread Verilator。`sim_cycles=3.3e9` 时固件刚报告
+`SOC_QWEN25_CHAT_INPUT_READY index=19`，还没有任何生成 token；因此这是 prefill 中途遥测，
+不是完整首 token 或语言正确性结果。日志为
+`.work/logs/qwen25_soc_nihao_uncached_20260926.sim.log`，UART 过滤输出为
+`.work/logs/qwen25_soc_nihao_uncached_20260926.stdout`。
+
+该检查点累计读取 `638,028,543` 个 64-bit AXI beat，即约 `5.10 GB`；MIF active 为
+`675,987,459` 周期（20.48%），request 间 idle 为 `2,620,221,565` 周期（79.40%）。按
+120 MHz 换算，已观测 DDR 读流约 `186 MB/s`。Matrix、Complex、DMA 活动周期分别为
+`745,897,253`（22.60%）、`1,922,536,162`（58.26%）和 `1,302,441,372`（39.47%）；PE
+在 Matrix compute window 内为 `563,584,768 / 563,584,768` 槽位（100%），但该窗口只占总周期
+约 4.27%。因此“PE 工作时满利用”与“端到端计算资源占空比很低”同时成立，现有数据不支持
+直接增加 PE。
+
+从结构上看，Q25FUL2 可复用命令图中的 MQR4 descriptor 将 `rows_o` 固定校验为 1；在 prompt
+阶段每个输入位置都重放一遍模型图，并再次流过约 267 MB 的权重。达到 1.5 position/s 在
+120 MHz 下要求平均不超过约 80 M 周期/position，对应至少约 400 MB/s 的模型权重流量；本检查点
+约为 165–174 M 周期/position、186 MB/s。单纯提升 MIF 并发深度未必有效，因为此前 8→16
+outstanding 短测请求与 beat 数完全相同。优化方向因此分成两条可测路径：先用跨层 Q 权重预取
+候选做同包周期 A/B，测量 Complex 尾部是否能隐藏更多 DMA；若收益不足，再扩展 MQR4 的多行
+累加/输出语义，使多个 prompt positions 共享一次 W4 权重读取。后一项涉及 descriptor、累加状态、
+KV 更新和编译器图，不是改一个 `rows` 字段就能实现。
+
+当前 `host_wall_seconds=182,437.776` 对应约 50.7 小时仿真器墙钟时间。SoC 结果尚未达到
+1.5 token/s，也尚无“你好”生成 token 可与同包 CModel 对照；该后台任务继续运行，不能把这个
+中途检查点记成首 token 通过。

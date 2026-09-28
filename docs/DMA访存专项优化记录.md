@@ -1168,9 +1168,20 @@ FINAL 与 Complex epilogue 之后才提交，错过了前一层最后 MQR4 ACCUM
 由现有 L1 合同可知，down 最后 ACCUM 之后其权重与 profile 已不再被消费，而 REDUCE/FINAL
 使用不同的 summary/state/output 暂存，因此预取可与该层尾部并行。
 
-验证：`test_qwen25_static_full_token` 21 项通过；基于已导出的真实 v31 79,535 条命令图，
-重新运行跨层调度和 event-pool 降低后，assembler 成功生成 79,527 条命令、1,272,432 B
-指令映像。23 个层间 Q-to-Q 边界中，prefetch producer 均被移到前一层 down 最后 ACCUM 之后，
+验证：`test_qwen25_static_full_token` 21 项通过；用真实 v31 输入重新导出后，assembler 生成
+79,535 条命令、1,272,560 B 指令映像。23 个层间 Q-to-Q 边界中，prefetch producer 均被移到前一层
+down 最后 ACCUM 之后，
 在 command order 上紧邻 REDUCE/FINAL 窗口，形成约 14 KiB 权重、profile、再约 14 KiB
 权重的早期传输链。这个结果证明调度图和指令 ABI 可编译；尚未运行相同包的 CModel/SoC
 周期 A/B，因此暂不声称具体 token/s 或 DDR 利用率收益。
+随后用相同 calibration、权重、静态参数和 embedding 在远端正式导出独立候选包，路径为
+`.work/qwen2_5_0_5b_int4/qwen25_static_full_q25ful2_32k_prefetch_candidate_20260929/`。
+候选 command image SHA 从 v31 的 `01ad078f...37d97a` 变为
+`9bc1b0c4...d6aa`，command count 保持 79,535；权重、静态参数和 embedding SHA 均与基线一致，
+完整 package SHA 为 `c2c3edaafc3a216f60e6c0463e21641aa97de22fa144784a8c0529eef4edd34b`。
+同输入“你好”、同一 2-thread Verilator binary 和 DDR timing 模型的 SoC 周期 A/B 已后台启动：
+候选日志 `.work/logs/qwen25_soc_nihao_prefetch_candidate_20260929.sim.log`，UART 过滤文件
+`.work/logs/qwen25_soc_nihao_prefetch_candidate_20260929.stdout`；v31 基线继续运行于
+`.work/logs/qwen25_soc_nihao_uncached_20260926.sim.log`。两者仍在真实 prefill，尚未完成首 token，
+所以暂不报告调度收益；按相同 `INPUT_READY` 索引比较累计周期和 MIF/Matrix/Complex 计数，最终再比
+首 token 周期。
