@@ -11,7 +11,7 @@ FLOW := $(abspath run_xc7a200t_soc_120mhz.tcl)
 synth:
 	mkdir -p "$(BUILD_DIR)"
 	cd "$(BUILD_DIR)" && env XILINX_LOCAL_USER_DATA=no \
-	  RDI_SESSION_INFO="$(ROOT)/.work/vivado_session:soc_xc7a200t_120mhz" \
+	  RDI_SESSION_INFO="$(BUILD_DIR)/vivado_session" \
 	  "$(VIVADO)" -mode batch -notrace -journal vivado.jou \
 	  -log vivado_internal.log -source "$(FLOW)" \
 	  -tclargs "$(BUILD_DIR)" "$(PART)" "$(JOBS)" 2>&1 | tee vivado.log
