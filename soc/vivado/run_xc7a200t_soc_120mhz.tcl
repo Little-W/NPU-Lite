@@ -21,6 +21,7 @@ set_param general.maxThreads $jobs
 set_msg_config -id {Timing 38-242} -new_severity ERROR
 
 proc collect_filelist {filelist incdirs_var sources_var visited_var} {
+  global repo_root
   upvar 1 $incdirs_var incdirs $sources_var sources $visited_var visited
   set filelist [file normalize $filelist]
   if {[dict exists $visited $filelist]} { return }
