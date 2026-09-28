@@ -128,8 +128,8 @@ module npu_complex_rms_a8_stream (
   // Pass 1 already fetches every source/gamma beat. Keep those beats in
   // RAM-inferable arrays so pass 2 does not re-arbitrate the same L1 lines.
   // 4864 INT16 elements is the architectural maximum (1216 beats).
-  (* ram_style = "block" *) logic [63:0] source_cache_q [0:1215];
-  (* ram_style = "block" *) logic [63:0] gamma_cache_q [0:1215];
+  localparam int unsigned CACHE_DEPTH = 1216;
+  localparam int unsigned CACHE_ADDR_W = $clog2(CACHE_DEPTH);
   logic [12:0] pass2_cache_issue_q;
   logic cache_read_valid_q;
   logic [12:0] cache_read_group_q;
@@ -524,22 +524,29 @@ module npu_complex_rms_a8_stream (
   wire l1_response_fire = l1_rsp_valid_i && l1_rsp_ready_o;
 
   // Source and gamma beats are written during pass 1 and read synchronously
-  // during pass 2. Keep the large payload arrays outside the asynchronous
-  // reset process so Vivado can map them to block RAM instead of attempting
-  // to dissolve 155 kbits into flip-flops.
-  always_ff @(posedge clk_i) begin
-    if (l1_response_fire && tag_m_valid && state_q == ST_PASS1 &&
-        l1_rsp_status_i == 0) begin
-      if (tag_is_gamma)
-        gamma_cache_q[tag_index[10:0]] <= l1_rsp_rdata_i;
-      else
-        source_cache_q[tag_index[10:0]] <= l1_rsp_rdata_i;
-    end
-    if (cache_read_req) begin
-      source_cache_read_q <= source_cache_q[pass2_cache_issue_q[10:0]];
-      gamma_cache_read_q <= gamma_cache_q[pass2_cache_issue_q[10:0]];
-    end
-  end
+  // during pass 2. Use the shared simple-dual-port RAM primitive so FPGA
+  // synthesis sees the canonical one-write/one-read inference template.
+  wire cache_write_valid = l1_response_fire && tag_m_valid &&
+      state_q == ST_PASS1 && l1_rsp_status_i == 0;
+  wire [CACHE_ADDR_W-1:0] cache_write_addr = tag_index[CACHE_ADDR_W-1:0];
+  wire [CACHE_ADDR_W-1:0] cache_read_addr =
+      pass2_cache_issue_q[CACHE_ADDR_W-1:0];
+
+  npu_sync_sdp_ram #(.WIDTH(64), .DEPTH(CACHE_DEPTH)) u_source_cache (
+    .clk_i,
+    .write_valid_i(cache_write_valid && !tag_is_gamma),
+    .write_addr_i(cache_write_addr), .write_data_i(l1_rsp_rdata_i),
+    .read_valid_i(cache_read_req), .read_addr_i(cache_read_addr),
+    .read_data_o(source_cache_read_q)
+  );
+
+  npu_sync_sdp_ram #(.WIDTH(64), .DEPTH(CACHE_DEPTH)) u_gamma_cache (
+    .clk_i,
+    .write_valid_i(cache_write_valid && tag_is_gamma),
+    .write_addr_i(cache_write_addr), .write_data_i(l1_rsp_rdata_i),
+    .read_valid_i(cache_read_req), .read_addr_i(cache_read_addr),
+    .read_data_o(gamma_cache_read_q)
+  );
 
   logic qparam_word_valid;
   always_comb begin
