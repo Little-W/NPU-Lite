@@ -2453,24 +2453,43 @@ def _overlap_mqr4_linear_prefetch(
     if not previous_accum:
         return False
     release_name = str(previous_accum[-1]["name"])
-    suffixes = (
-        "_dma_weight_0",
-        "_dma_profile_resident",
-        "_dma_weight_1",
+    # The original MQR4 graph exposed one DMA task per tile.  The current
+    # compiler combines two adjacent 7-KiB tiles into ``weight_batch_N``;
+    # keep this pass attached to the batched operations or the intended
+    # cross-layer prefetch silently falls through to the legacy graph path.
+    by_name = {
+        str(operation.get("name", "")): operation
+        for operation in operations
+    }
+    next_operation_prefix = next_prefix.rstrip(".").rsplit(".", 1)[-1]
+    batched_names = (
+        f"{next_prefix}{next_operation_prefix}_dma_weight_batch_0",
+        f"{next_prefix}{next_operation_prefix}_dma_profile_resident",
+        f"{next_prefix}{next_operation_prefix}_dma_weight_batch_1",
     )
-    prefetch: list[dict[str, Any]] = []
-    for suffix in suffixes:
-        match = next(
-            (
-                operation for operation in operations
-                if str(operation.get("name", "")).startswith(next_prefix)
-                and str(operation.get("name", "")).endswith(suffix)
-            ),
-            None,
+    if all(name in by_name for name in batched_names):
+        prefetch = [by_name[name] for name in batched_names]
+    else:
+        suffixes = (
+            "_dma_weight_0",
+            "_dma_profile_resident",
+            "_dma_weight_1",
         )
-        if match is None or match.get("engine") != "dma":
-            return False
-        prefetch.append(match)
+        prefetch = []
+        for suffix in suffixes:
+            match = next(
+                (
+                    operation for operation in operations
+                    if str(operation.get("name", "")).startswith(next_prefix)
+                    and str(operation.get("name", "")).endswith(suffix)
+                ),
+                None,
+            )
+            if match is None:
+                return False
+            prefetch.append(match)
+    if any(operation.get("engine") != "dma" for operation in prefetch):
+        return False
 
     weight0_name = str(prefetch[0]["name"])
     profile_name = str(prefetch[1]["name"])

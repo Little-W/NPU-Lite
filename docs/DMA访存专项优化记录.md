@@ -1154,3 +1154,23 @@ DDR 源行与同时缓存 DDR/L1 源行的首 token。后者的 `SPLIT(64,1,8)` 
 操作（另含必要的 6 个 event-join），前两个独立输入 DMA 可无等待同时进入，所有地址复用
 仍保留事件依赖。该改动尚未宣称 SoC token/s 收益，需在正在运行的 DDR timing SoC 完整
 对话上重新采集 `mif_inter_request_idle`、DMA/Matrix overlap 和每 token 字节数。
+
+### 2026-09-29：MQR4 批量权重预取跨到前一层尾部
+
+现有编译器已经把相邻两个 7 KiB 权重 panel 合并为 `weight_batch_N`，但跨层预取 pass 仍
+只查找旧版逐 panel 名称 `dma_weight_0/1`。真实 Q25FUL2 32K v31 命令图因此无法匹配
+该 pass：下一层 Q projection 的前两个 batch 和常驻 profile 留在前一层完整 REDUCE、
+FINAL 与 Complex epilogue 之后才提交，错过了前一层最后 MQR4 ACCUM 结束后的权重缓冲空窗。
+
+修复后 pass 同时识别批量命令，将下一层 Q projection 的 batch 0、常驻 profile 和 batch 1
+移到前一层 down projection 最后一个 ACCUM 之后。三者保持 DMA 顺序依赖；权重读取不再错误
+依赖下一层的动态 A8 state，首个 Q ACCUM 仍等待自己的 profile、state snapshot 和数据依赖。
+由现有 L1 合同可知，down 最后 ACCUM 之后其权重与 profile 已不再被消费，而 REDUCE/FINAL
+使用不同的 summary/state/output 暂存，因此预取可与该层尾部并行。
+
+验证：`test_qwen25_static_full_token` 21 项通过；基于已导出的真实 v31 79,535 条命令图，
+重新运行跨层调度和 event-pool 降低后，assembler 成功生成 79,527 条命令、1,272,432 B
+指令映像。23 个层间 Q-to-Q 边界中，prefetch producer 均被移到前一层 down 最后 ACCUM 之后，
+在 command order 上紧邻 REDUCE/FINAL 窗口，形成约 14 KiB 权重、profile、再约 14 KiB
+权重的早期传输链。这个结果证明调度图和指令 ABI 可编译；尚未运行相同包的 CModel/SoC
+周期 A/B，因此暂不声称具体 token/s 或 DDR 利用率收益。

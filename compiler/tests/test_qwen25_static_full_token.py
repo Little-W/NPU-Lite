@@ -772,6 +772,79 @@ class Qwen25StaticFullTokenTests(unittest.TestCase):
             by_name["next.linear_dma_state"]["depends_on"], ["prev.final_0"]
         )
 
+    def test_mqr4_batched_prefetch_moves_next_q_weights_before_reduce_final(self) -> None:
+        operations = [
+            {
+                "name": "prev.down_accum_last", "engine": "matrix",
+                "opcode": "MQR4_CONTINUE",
+                "fields": {"matrix": {"phase": "accum"}},
+            },
+            {
+                "name": "prev.down_reduce", "engine": "matrix",
+                "opcode": "MQR4_GEMM",
+                "depends_on": ["prev.down_accum_last"],
+                "fields": {"matrix": {"phase": "reduce"}},
+            },
+            {
+                "name": "prev.down_final", "engine": "matrix",
+                "opcode": "MQR4_GEMM", "depends_on": ["prev.down_reduce"],
+                "fields": {"matrix": {"phase": "final"}},
+            },
+            {
+                "name": "next.q_proj.q_proj_dma_state", "engine": "dma",
+                "opcode": "COPY_1D",
+            },
+            {
+                "name": "next.q_proj.q_proj_dma_weight_batch_0", "engine": "dma",
+                "opcode": "COPY_1D",
+                "depends_on": ["next.q_proj.q_proj_dma_state"],
+            },
+            {
+                "name": "next.q_proj.q_proj_dma_profile_resident", "engine": "dma",
+                "opcode": "COPY_1D",
+                "depends_on": ["next.q_proj.q_proj_dma_weight_batch_0"],
+            },
+            {
+                "name": "next.q_proj.q_proj_accum_0", "engine": "matrix",
+                "opcode": "MQR4_GEMM",
+                "depends_on": ["next.q_proj.q_proj_dma_profile_resident"],
+                "fields": {"matrix": {"phase": "accum"}},
+            },
+            {
+                "name": "next.q_proj.q_proj_dma_weight_batch_1", "engine": "dma",
+                "opcode": "COPY_1D",
+                "depends_on": ["next.q_proj.q_proj_dma_profile_resident"],
+            },
+        ]
+
+        self.assertTrue(
+            full_token._overlap_mqr4_linear_prefetch(
+                operations,
+                previous_prefix="prev.",
+                next_prefix="next.q_proj.",
+            )
+        )
+        by_name = {operation["name"]: operation for operation in operations}
+        self.assertEqual(
+            by_name["next.q_proj.q_proj_dma_weight_batch_0"]["depends_on"],
+            ["prev.down_accum_last"],
+        )
+        self.assertEqual(
+            by_name["next.q_proj.q_proj_dma_profile_resident"]["depends_on"],
+            ["next.q_proj.q_proj_dma_weight_batch_0"],
+        )
+        self.assertEqual(
+            by_name["next.q_proj.q_proj_dma_weight_batch_1"]["depends_on"],
+            ["next.q_proj.q_proj_dma_profile_resident"],
+        )
+        self.assertLess(
+            operations.index(by_name["next.q_proj.q_proj_dma_weight_batch_1"]),
+            operations.index(by_name["prev.down_reduce"]),
+        )
+        self.assertEqual(
+            by_name["next.q_proj.q_proj_dma_state"].get("depends_on"), None
+        )
+
     def test_down_state_dma_overlaps_explicit_swiglu_event_chain(self) -> None:
         layer = 3
         scope = f"full.layer{layer}"
