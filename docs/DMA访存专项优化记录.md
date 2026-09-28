@@ -1256,3 +1256,28 @@ Matrix PE、Complex 与 DDR 实测选择批量，不能把权重复用倍数直�
 SoC 上的跨层 Q 预取、attention chunk32 与未修改 v31 基线仍分别运行于上文列出的独立日志中。
 必须等同输入、DDR timing 下出现首 token 并比较 token 前周期、每 position AXI beat、MIF idle、
 DMA/Complex/Matrix overlap 后，才能判断两项局部候选在 SoC 上是否有收益。
+
+### 2026-09-29：为真实 prefill 空洞区分请求供给来源
+
+现有 `mif_inter_request_idle` 只能说明 MIF 当前没有执行 burst，不能区分 DMA 尚未准备好、程序
+取指没有请求，或两边都空闲。为使下一轮 RTL/调度优化有明确靶点，在 `NPU_MIF_TELEMETRY`
+仿真宏下新增三类 64-bit 计数器：MIF 空闲时 DMA valid、program-fetch valid，以及双方均无
+valid 的周期。前两类独立计数，因此两个 client 同时等待时会同时加一；这不会把未被仲裁到的
+请求错误归到另一侧。计数器只存在于仿真遥测宏下，不进入综合网表。
+
+远端定向 MIF arbiter 回归通过，观测到
+`dma_valid_idle=4 program_valid_idle=3 no_request_idle=2`，包括同时请求周期的重叠计数；
+`sim-qwen25-interactive-build` 在独立对象目录构建通过，Verilator 报告 191 个模块、构建耗时
+31.671 秒。带 DDR timing、32K Q25FUL2 v31、真实 30-token ChatML“你好”前缀和 1-token 输出
+上限的遥测仿真已在远端后台启动：
+`.work/logs/qwen25_soc_nihao_mif_idle_20260929.sim.log`，PID 文件为
+`.work/logs/qwen25_soc_nihao_mif_idle_20260929.pid`。它与现有基线使用相同输入和模型，输出新增
+`mif_dma_valid_idle`、`mif_program_valid_idle`、`mif_no_request_idle`，但在首个位置完成前还没有
+可报告的 prefill 收益。远端仿真速度很慢，需按相同 `INPUT_READY` 索引读取这些分类计数后，才
+能判断空洞主要应由 DMA 提前发起、程序预取/队列供给，还是跨算子依赖调度解决。
+
+这一改动是测量工具，不是性能优化。当前经 SoC 验证的 prefill 仍约 165–174M 周期/position，
+距 120 MHz 下 1.5 position/s 的 80M 周期预算约差 2.1 倍。恢复有效 Q25FUL2 prefetch 或做
+新的调度改动时必须先检查生成的物理地址不越过 DDR image；此前一个 prefetch 候选越界，不能
+作为有效性能对照。硬件结构方向仍是按层批量处理多个 prefill row、让 MQR4 panel 跨 rows 复用
+权重；仅增加 outstanding 或 PE 并未解决已观测到的主要 MIF 无请求窗口。

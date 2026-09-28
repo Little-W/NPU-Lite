@@ -85,6 +85,9 @@ module npu_mif_arbiter #(
   logic [63:0] mif_telemetry_owner1_active_cycle_count_q;
   logic [63:0] mif_telemetry_client0_wait_cycle_count_q;
   logic [63:0] mif_telemetry_client1_wait_cycle_count_q;
+  logic [63:0] mif_telemetry_dma_valid_idle_cycle_count_q;
+  logic [63:0] mif_telemetry_program_valid_idle_cycle_count_q;
+  logic [63:0] mif_telemetry_no_request_idle_cycle_count_q;
 `endif
 
   /* The data DMA owns an independent write context in npu_axi_mif_master.
@@ -152,9 +155,23 @@ module npu_mif_arbiter #(
       mif_telemetry_owner1_active_cycle_count_q <= 64'd0;
       mif_telemetry_client0_wait_cycle_count_q <= 64'd0;
       mif_telemetry_client1_wait_cycle_count_q <= 64'd0;
+      mif_telemetry_dma_valid_idle_cycle_count_q <= 64'd0;
+      mif_telemetry_program_valid_idle_cycle_count_q <= 64'd0;
+      mif_telemetry_no_request_idle_cycle_count_q <= 64'd0;
 `endif
     end else begin
 `ifdef NPU_MIF_TELEMETRY
+      if (!active_q) begin
+        if (client0_req_valid_i)
+          mif_telemetry_dma_valid_idle_cycle_count_q <=
+              mif_telemetry_dma_valid_idle_cycle_count_q + 64'd1;
+        if (client1_req_valid_i)
+          mif_telemetry_program_valid_idle_cycle_count_q <=
+              mif_telemetry_program_valid_idle_cycle_count_q + 64'd1;
+        if (!client0_req_valid_i && !client1_req_valid_i)
+          mif_telemetry_no_request_idle_cycle_count_q <=
+              mif_telemetry_no_request_idle_cycle_count_q + 64'd1;
+      end
       if (active_q) begin
         if (owner_q) begin
           mif_telemetry_owner1_active_cycle_count_q <=

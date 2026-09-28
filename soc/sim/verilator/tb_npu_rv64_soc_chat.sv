@@ -41,6 +41,9 @@ module tb_npu_rv64_soc_chat #(
     output logic [63:0] npu_mif_program_owner_active_cycle_count_o,
     output logic [63:0] npu_mif_dma_wait_cycle_count_o,
     output logic [63:0] npu_mif_program_wait_cycle_count_o,
+    output logic [63:0] npu_mif_dma_valid_idle_cycle_count_o,
+    output logic [63:0] npu_mif_program_valid_idle_cycle_count_o,
+    output logic [63:0] npu_mif_no_request_idle_cycle_count_o,
     output logic        npu_program_rsp_ready_o,
     output logic        npu_program_rsp_valid_o,
     output logic        npu_control_rsp_ready_o,
@@ -215,6 +218,12 @@ module tb_npu_rv64_soc_chat #(
         u_dut.u_npu.u_control_mif_arbiter.mif_telemetry_client0_wait_cycle_count_q;
     assign npu_mif_program_wait_cycle_count_o =
         u_dut.u_npu.u_control_mif_arbiter.mif_telemetry_client1_wait_cycle_count_q;
+    assign npu_mif_dma_valid_idle_cycle_count_o =
+        u_dut.u_npu.u_control_mif_arbiter.mif_telemetry_dma_valid_idle_cycle_count_q;
+    assign npu_mif_program_valid_idle_cycle_count_o =
+        u_dut.u_npu.u_control_mif_arbiter.mif_telemetry_program_valid_idle_cycle_count_q;
+    assign npu_mif_no_request_idle_cycle_count_o =
+        u_dut.u_npu.u_control_mif_arbiter.mif_telemetry_no_request_idle_cycle_count_q;
     assign npu_program_rsp_ready_o =
         u_dut.u_npu.program_mem_rsp_ready;
     assign npu_program_rsp_valid_o =
@@ -273,6 +282,9 @@ module tb_npu_rv64_soc_chat #(
     assign npu_mif_program_owner_active_cycle_count_o = 64'd0;
     assign npu_mif_dma_wait_cycle_count_o = 64'd0;
     assign npu_mif_program_wait_cycle_count_o = 64'd0;
+    assign npu_mif_dma_valid_idle_cycle_count_o = 64'd0;
+    assign npu_mif_program_valid_idle_cycle_count_o = 64'd0;
+    assign npu_mif_no_request_idle_cycle_count_o = 64'd0;
     assign npu_program_rsp_ready_o = 1'b0;
     assign npu_program_rsp_valid_o = 1'b0;
     assign npu_control_rsp_ready_o = 1'b0;

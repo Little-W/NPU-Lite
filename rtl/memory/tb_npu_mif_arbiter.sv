@@ -407,16 +407,22 @@ module tb_npu_mif_arbiter;
         (dut.mif_telemetry_client1_request_count_q != 64'd2) ||
         (dut.mif_telemetry_owner0_active_cycle_count_q == 64'd0) ||
         (dut.mif_telemetry_owner1_active_cycle_count_q == 64'd0) ||
-        (dut.mif_telemetry_client1_wait_cycle_count_q == 64'd0)) begin
+        (dut.mif_telemetry_client1_wait_cycle_count_q == 64'd0) ||
+        (dut.mif_telemetry_dma_valid_idle_cycle_count_q == 64'd0) ||
+        (dut.mif_telemetry_program_valid_idle_cycle_count_q == 64'd0) ||
+        (dut.mif_telemetry_no_request_idle_cycle_count_q == 64'd0)) begin
       $fatal(1, "MIF arbiter telemetry did not match the ownership trace");
     end
     $display(
-      "MIF_ARBITER_TELEMETRY c0_req=%0d c1_req=%0d c0_owner=%0d c1_owner=%0d c1_wait=%0d",
+      "MIF_ARBITER_TELEMETRY c0_req=%0d c1_req=%0d c0_owner=%0d c1_owner=%0d c1_wait=%0d dma_valid_idle=%0d program_valid_idle=%0d no_request_idle=%0d",
       dut.mif_telemetry_client0_request_count_q,
       dut.mif_telemetry_client1_request_count_q,
       dut.mif_telemetry_owner0_active_cycle_count_q,
       dut.mif_telemetry_owner1_active_cycle_count_q,
-      dut.mif_telemetry_client1_wait_cycle_count_q
+      dut.mif_telemetry_client1_wait_cycle_count_q,
+      dut.mif_telemetry_dma_valid_idle_cycle_count_q,
+      dut.mif_telemetry_program_valid_idle_cycle_count_q,
+      dut.mif_telemetry_no_request_idle_cycle_count_q
     );
 `endif
 

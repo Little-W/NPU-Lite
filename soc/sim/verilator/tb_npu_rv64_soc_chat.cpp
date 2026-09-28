@@ -584,6 +584,9 @@ struct ProfileCounters {
     std::uint64_t mif_program_owner_active = 0;
     std::uint64_t mif_dma_wait = 0;
     std::uint64_t mif_program_wait = 0;
+    std::uint64_t mif_dma_valid_idle = 0;
+    std::uint64_t mif_program_valid_idle = 0;
+    std::uint64_t mif_no_request_idle = 0;
     std::uint8_t program_rsp_ready = 0;
     std::uint8_t program_rsp_valid = 0;
     std::uint8_t control_rsp_ready = 0;
@@ -828,6 +831,9 @@ int main(int argc, char **argv)
             top.npu_mif_program_owner_active_cycle_count_o,
             top.npu_mif_dma_wait_cycle_count_o,
             top.npu_mif_program_wait_cycle_count_o,
+            top.npu_mif_dma_valid_idle_cycle_count_o,
+            top.npu_mif_program_valid_idle_cycle_count_o,
+            top.npu_mif_no_request_idle_cycle_count_o,
             top.npu_program_rsp_ready_o,
             top.npu_program_rsp_valid_o,
             top.npu_control_rsp_ready_o,
@@ -929,6 +935,12 @@ int main(int argc, char **argv)
                   << delta(b.mif_dma_wait, a.mif_dma_wait)
                   << " mif_program_wait="
                   << delta(b.mif_program_wait, a.mif_program_wait)
+                  << " mif_dma_valid_idle="
+                  << delta(b.mif_dma_valid_idle, a.mif_dma_valid_idle)
+                  << " mif_program_valid_idle="
+                  << delta(b.mif_program_valid_idle, a.mif_program_valid_idle)
+                  << " mif_no_request_idle="
+                  << delta(b.mif_no_request_idle, a.mif_no_request_idle)
                   << " program_rsp_ready=" << unsigned(b.program_rsp_ready)
                   << " program_rsp_valid=" << unsigned(b.program_rsp_valid)
                   << " control_rsp_ready=" << unsigned(b.control_rsp_ready)
@@ -1403,6 +1415,12 @@ int main(int argc, char **argv)
                       << top.npu_mif_dma_wait_cycle_count_o
                       << " mif_program_wait="
                       << top.npu_mif_program_wait_cycle_count_o
+                      << " mif_dma_valid_idle="
+                      << top.npu_mif_dma_valid_idle_cycle_count_o
+                      << " mif_program_valid_idle="
+                      << top.npu_mif_program_valid_idle_cycle_count_o
+                      << " mif_no_request_idle="
+                      << top.npu_mif_no_request_idle_cycle_count_o
                       << " program_rsp_ready=" << unsigned(top.npu_program_rsp_ready_o)
                       << " program_rsp_valid=" << unsigned(top.npu_program_rsp_valid_o)
                       << " control_rsp_ready=" << unsigned(top.npu_control_rsp_ready_o)
@@ -1592,6 +1610,12 @@ int main(int argc, char **argv)
                       << top.npu_mif_dma_wait_cycle_count_o
                       << " mif_program_wait="
                       << top.npu_mif_program_wait_cycle_count_o
+                      << " mif_dma_valid_idle="
+                      << top.npu_mif_dma_valid_idle_cycle_count_o
+                      << " mif_program_valid_idle="
+                      << top.npu_mif_program_valid_idle_cycle_count_o
+                      << " mif_no_request_idle="
+                      << top.npu_mif_no_request_idle_cycle_count_o
                       << " program_rsp_ready=" << unsigned(top.npu_program_rsp_ready_o)
                       << " program_rsp_valid=" << unsigned(top.npu_program_rsp_valid_o)
                       << " control_rsp_ready=" << unsigned(top.npu_control_rsp_ready_o)
