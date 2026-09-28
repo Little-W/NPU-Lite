@@ -1210,6 +1210,15 @@ MQR4 schedule 均不变；Q25FUL2 默认导出仍为 128，实验参数不会静
 `.work/logs/qwen25_soc_nihao_chunk32_20260929.stdout`；在它完成首 token 前，不把 4.168% CModel
 降幅外推成 SoC token/s，也不宣称已达到 1.5 token/s。
 
+复建候选时应给它独立输出目录，避免覆盖默认 128-token 包：
+
+```sh
+make qwen25-static-reusable-package \
+  QWEN25_STATIC_REUSABLE_DIR=.work/qwen2_5_0_5b_int4/qwen25_static_full_q25ful2_32k_chunk32 \
+  QWEN25_STATIC_REUSABLE_PACKAGE=.work/qwen2_5_0_5b_int4/qwen25_static_full_q25ful2_32k_chunk32/qwen25_static_full_q25ful2.bin \
+  QWEN25_STATIC_ATTENTION_CHUNK_TOKENS=32
+```
+
 32-token chunk 每 32K 历史最多要执行 1,024 次 loop，而 128-token 需要 256 次；总 QK 行数和
 KV 字节数不变，控制迭代与较短 DMA burst 的额外开销可能抵消短前缀收益。长上下文 SoC A/B
 仍需进一步计量。当前 SoC 遥测显示每个输入位置都会再次流过约 267 MB 权重，而 MQR4

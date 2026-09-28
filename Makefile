@@ -131,6 +131,7 @@ QWEN25_CMODEL_CHAT_PROMPT ?=
 QWEN25_STATIC_FULL_DIR ?= $(QWEN25_CHAT_DIR)/qwen25_static_full_position0
 QWEN25_STATIC_REUSABLE_DIR ?= $(QWEN25_CHAT_DIR)/qwen25_static_full_q25ful2_32k
 QWEN25_STATIC_REUSABLE_PACKAGE ?= $(QWEN25_STATIC_REUSABLE_DIR)/qwen25_static_full_q25ful2.bin
+QWEN25_STATIC_ATTENTION_CHUNK_TOKENS ?= 128
 QWEN25_STATIC_FULL_RUNNER ?= $(QWEN25_CHAT_DIR)/qwen25_static_full_token_cmodel_runner
 QWEN25_STATIC_FULL_INPUT_TOKEN ?= 151644
 QWEN25_32K_PROMPT_TOKENS ?= $(PROJECT_ROOT)/compiler/tests/data/qwen25_nihao_chatml.tokens
@@ -699,7 +700,8 @@ $(QWEN25_STATIC_REUSABLE_PACKAGE): Makefile \
 			--calibration "$(QWEN25_AWQ_CALIBRATION)" \
 			--output "$(QWEN25_STATIC_REUSABLE_DIR)" \
 			--kv-capacity "$(QWEN25_STATIC_KV_CAPACITY)" \
-			--reusable-context --tokenizer "$(QWEN25_TOKENIZER)"
+			--reusable-context --tokenizer "$(QWEN25_TOKENIZER)" \
+			--attention-chunk-tokens "$(QWEN25_STATIC_ATTENTION_CHUNK_TOKENS)"
 
 $(QWEN25_STATIC_FULL_RUNNER): compiler/tests/qwen25_static_full_token_cmodel_runner.c \
 		cmodel/build/libnpu_cmodel.a
