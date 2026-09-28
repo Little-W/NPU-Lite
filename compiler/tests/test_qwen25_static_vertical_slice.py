@@ -8,8 +8,6 @@ import numpy as np
 from compiler.traditional import npu_assembler
 from compiler.tvm_backend.qwen25_static_vertical_slice import (
     ATTENTION_CONTEXT_L1,
-    ATTENTION_Q_CACHE_BYTES,
-    ATTENTION_Q_CACHE_L1,
     ATTENTION_KV_HISTORY_L1,
     ATTENTION_PROBABILITY_PANEL_L1,
     KV_RECORD_BYTES,
@@ -381,41 +379,25 @@ class Qwen25StaticVerticalSliceTests(unittest.TestCase):
             ".attention.score_requant." in operation["name"]
             for operation in operations
         ))
-        q_cache_ops = [
+        q_panel_ops = [
             operation for operation in operations
-            if ".reusable_attention.q_cache.head" in operation["name"]
+            if ".qk." in operation["name"] and ".a_panel" in operation["name"]
         ]
-        self.assertEqual(len(q_cache_ops), QWEN25_QUERY_HEADS)
-        loop_index = next(
-            index for index, operation in enumerate(operations)
-            if operation["opcode"] == "CONTEXT_LOOP_BEGIN"
-        )
-        self.assertTrue(all(
-            operations.index(operation) < loop_index for operation in q_cache_ops
-        ))
-        self.assertFalse(any(
-            ".qk." in operation["name"] and ".a_panel" in operation["name"]
-            for operation in operations
-        ))
         qk_gemms = [
             operation for operation in operations
             if operation["opcode"] == "DIRECT_GEMM"
             and ".reusable_attention.chunk0.qk." in operation["name"]
         ]
         self.assertEqual(len(qk_gemms), 8 * QWEN25_QUERY_HEADS)
-        q_addresses = {
-            operation["fields"]["common"]["src0"]["addr"]
-            for operation in qk_gemms
-        }
-        self.assertEqual(len(q_addresses), QWEN25_QUERY_HEADS)
-        self.assertEqual(min(q_addresses), ATTENTION_Q_CACHE_L1)
-        self.assertEqual(
-            max(q_addresses) + 128 - min(q_addresses), ATTENTION_Q_CACHE_BYTES
-        )
-        self.assertEqual(
-            document["tensors"]["full_attention_q_cache_l1"]["region_bytes"],
-            ATTENTION_Q_CACHE_BYTES,
-        )
+        self.assertEqual(len(q_panel_ops), len(qk_gemms))
+        q_panel_names = {operation["name"] for operation in q_panel_ops}
+        for gemm in qk_gemms:
+            panel_name = gemm["name"].removesuffix(".gemm") + ".a_panel"
+            self.assertIn(panel_name, q_panel_names)
+            self.assertEqual(
+                gemm["fields"]["common"]["src0"],
+                "full_attention_q_panel_l1",
+            )
         compiled, image = npu_assembler.compile_document(document)
         self.assertEqual(len(image), len(compiled) * 16)
 

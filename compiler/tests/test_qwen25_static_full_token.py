@@ -184,19 +184,18 @@ def _synthetic_layer0_mqr4_link(composition: dict) -> dict:
 
 
 class Qwen25StaticFullTokenTests(unittest.TestCase):
-    def test_layer_namespace_copies_qcache_setup_with_attention_body(self) -> None:
+    def test_layer_namespace_copies_q_panel_producer_with_attention_body(self) -> None:
         template = {
             "tensors": {},
             "operations": [
                 {
-                    "name": "full.layer0.reusable_attention.q_cache.head0",
+                    "name": "full.layer0.reusable_attention.chunk0.qk.t0.q0.a_panel",
                     "engine": "dma",
                     "opcode": "SPLIT",
                     "fields": {"common": {
                         "src0": {"addr": vertical.Q_ROPE_L1,
                                  "space": "l1", "dtype": "int16"},
-                        "dst": {"addr": vertical.ATTENTION_Q_CACHE_L1,
-                                "space": "l1", "dtype": "int16"},
+                        "dst": "full_attention_q_panel_l1",
                     }},
                 },
                 {
@@ -210,8 +209,7 @@ class Qwen25StaticFullTokenTests(unittest.TestCase):
                     "engine": "matrix",
                     "opcode": "DIRECT_GEMM",
                     "fields": {"common": {
-                        "src0": {"addr": vertical.ATTENTION_Q_CACHE_L1,
-                                 "space": "l1", "dtype": "int16"},
+                        "src0": "full_attention_q_panel_l1",
                     }},
                 },
             ],
@@ -220,7 +218,9 @@ class Qwen25StaticFullTokenTests(unittest.TestCase):
             template, layer=3
         )
         names = [operation["name"] for operation in operations]
-        self.assertIn("full.layer3.reusable_attention.q_cache.head0", names)
+        self.assertIn(
+            "full.layer3.reusable_attention.chunk0.qk.t0.q0.a_panel", names
+        )
         self.assertIn(
             "full.layer3.reusable_attention.chunk0.loop_begin", names
         )

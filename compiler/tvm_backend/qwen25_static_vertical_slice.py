@@ -65,11 +65,6 @@ ATTENTION_PROBABILITY_L1 = 0xB4700
 # the matrix engine can then consume the whole PV history without alignment
 # fixups or CPU-side gathers.
 ATTENTION_PROBABILITY_PANEL_L1 = 0xA0000
-# QK's two 16x64 INT16 staging panels occupy 0xA0000..0xA0fff only while
-# building the current K tile. Keep each RoPE-transformed Q head's compact
-# 64-element panel in the following disjoint window, so it can be reused for
-# every KV chunk instead of being split again inside the context loop.
-ATTENTION_Q_CACHE_L1 = 0xA1000
 ATTENTION_V_PANEL_L1 = 0xB4B00
 ATTENTION_CONTEXT_L1 = 0xB4C00
 ATTENTION_ACCUM_L1 = 0xB5000
@@ -125,7 +120,6 @@ QWEN25_LAYERS = 24
 QWEN25_QUERY_HEADS = 14
 QWEN25_KV_HEADS = 2
 QWEN25_HEAD_DIM = 64
-ATTENTION_Q_CACHE_BYTES = QWEN25_QUERY_HEADS * QWEN25_HEAD_DIM * 2
 QWEN25_HARDWARE_CONTEXT_MAX_TOKENS = 1 << 18
 QWEN25_DEFAULT_CONTEXT_TOKENS = 1 << 15
 KV_RECORD_BYTES = QWEN25_KV_HEADS * QWEN25_HEAD_DIM * 2
@@ -779,12 +773,6 @@ def _append_reusable_attention(
                 "dtype": "int16",
                 "region_bytes": 16 * QWEN25_HEAD_DIM * 2,
             },
-            "full_attention_q_cache_l1": {
-                "addr": ATTENTION_Q_CACHE_L1,
-                "space": "l1",
-                "dtype": "int16",
-                "region_bytes": ATTENTION_Q_CACHE_BYTES,
-            },
         }
     )
 
@@ -930,32 +918,6 @@ def _append_reusable_attention(
             }},
         )
     ]
-    # The RoPE output is immutable for the whole attention operation. Split
-    # its fourteen interleaved query heads into dedicated compact panels once,
-    # before entering the KV chunk loop. The previous graph repeated these
-    # same L1-to-L1 transforms for every 16-token K tile; at 32K context that
-    # multiplied 14 small DMA operations by 128 tiles per layer.
-    for qhead in range(QWEN25_QUERY_HEADS):
-        q_cache = ATTENTION_Q_CACHE_L1 + qhead * QWEN25_HEAD_DIM * 2
-        dynamic.append(
-            command(
-                # build_document always describes a layer-zero template;
-                # _namespace_layer_document rewrites this prefix for each
-                # decoder layer just like the loop and QK GEMM operations.
-                f"full.layer0.reusable_attention.q_cache.head{qhead}",
-                "dma", "SPLIT", {"common": {
-                    "src0": {"addr": Q_ROPE_L1
-                             + qhead * QWEN25_HEAD_DIM * 2,
-                             "space": "l1", "dtype": "int16"},
-                    "dst": {"addr": q_cache, "space": "l1",
-                            "dtype": "int16", "region_bytes":
-                            QWEN25_HEAD_DIM * 2},
-                }, "dma": {
-                    "segment_count": QWEN25_HEAD_DIM,
-                    "segment_bytes": 2, "segment_stride": 8,
-                }},
-            )
-        )
     # A layer contains one physical attention body of ``chunk_tokens`` rows.
     # The program sequencer repeats this body ceil(valid_tokens/chunk_tokens)
     # times and exposes the current loop chunk to CONTEXT_PATCH.  Maximum
@@ -1073,16 +1035,24 @@ def _append_reusable_attention(
                 )
                 for subhead in range(QWEN25_QUERY_HEADS // QWEN25_KV_HEADS):
                     qhead = kv_head * (QWEN25_QUERY_HEADS // QWEN25_KV_HEADS) + subhead
-                    q_cache = ATTENTION_Q_CACHE_L1 + qhead * QWEN25_HEAD_DIM * 2
                     body.extend(
                         [
                             command(
+                                f"{prefix}.qk.t{tile}.q{qhead}.a_panel",
+                                "dma", "SPLIT", {"common": {
+                                    "src0": {"addr": Q_ROPE_L1
+                                              + qhead * QWEN25_HEAD_DIM * 2,
+                                              "space": "l1", "dtype": "int16"},
+                                    "dst": "full_attention_q_panel_l1",
+                                }, "dma": {
+                                    "segment_count": QWEN25_HEAD_DIM,
+                                    "segment_bytes": 2, "segment_stride": 8,
+                                }},
+                            ),
+                            command(
                                 f"{prefix}.qk.t{tile}.q{qhead}.gemm",
                                 "matrix", "DIRECT_GEMM", {"common": {
-                                    "src0": {"addr": q_cache,
-                                             "space": "l1", "dtype": "int16",
-                                             "region_bytes":
-                                             QWEN25_HEAD_DIM * 2},
+                                    "src0": "full_attention_q_panel_l1",
                                     "src1": "full_attention_k_panel_l1",
                                     "dst": "full_attention_matrix_c_l1",
                                 }, "matrix": {

@@ -1326,3 +1326,15 @@ QK GEMM 已改读该 cache。该包判为无效，未运行或交给 SoC；修�
 新的调度改动时必须先检查生成的物理地址不越过 DDR image；此前一个 prefetch 候选越界，不能
 作为有效性能对照。硬件结构方向仍是按层批量处理多个 prefill row、让 MQR4 panel 跨 rows 复用
 权重；仅增加 outstanding 或 PE 并未解决已观测到的主要 MIF 无请求窗口。
+
+### 2026-09-29：Q-head L1 cache 数值回归失败，撤回默认调度
+
+对每个 KV chunk 重做 Q-head `SPLIT` 看起来可省掉 L1 变换，但把结果留存在跨 chunk Q cache 的候选没有通过真实序列数值门禁。两个独立布局分别测试：候选 A 使用 `0xA9800`，候选 B 使用 `0xA9000..0xA9700` 的空隙。二者在 position 0 都复现 v31 基线输出 `38941`，但 position 1 已输出 `287`（基线为 `14`）；A 的完整 30-token ChatML 输入最终生成 `21690`，而 v31 基线生成 `108386`。B 在第 5 个位置前已持续分叉。候选 B CModel 记录为 `.work/logs/qwen25_qcache_gap_cmodel_nihao_20260929.log`，候选 A 记录为 `.work/logs/qwen25_qcache_live_cmodel_nihao_20260929.log`。候选包没有交给 SoC。
+
+当前证据只说明跨 chunk/cache 调度改变了后续位置数值；两个 cache 地址都在声明的 Q cache 范围内，且空隙地址不与 down-weight ring 声明区重叠，尚不足以断言具体是 DMA 顺序、未建模 alias 还是另一处生命周期冲突。因此已从默认编译器恢复每个 QK tile 显式生成 Q panel 的原始图，并将结构测试改为检查每个 QK GEMM 都有对应的 tile-local Q-panel producer。该路径需在远端重新跑 compiler unittest 与 baseline 包 CModel 首 token/多位置门禁后再用于 SoC。
+
+这项试验也说明它不是达成首 token/pre-fill 目标的主优化：位置级 CModel 约 38.35M 周期，而被省去的是 attention 内 L1→L1 Q-panel 整理；其周期占比远小于权重矩阵重载。当前编译器及 RTL 均将 MQR4 限定为 `rows=1`，所以 prompt 中每个输入位置都单独发出 Q/K/V、O、gate/up/down 投影并重新搬入静态 W4 权重。要显著降低真实 prefill wall time，应实现有每行动态 A8 scale 和独立输出/累加状态的多行 MQR4，让一组 prompt rows 共享同一权重 panel；须同时覆盖因果 attention/KV 写入和多行投影的数值合同。旧式逐 position graph 的理论 DDR payload 约 267 MB/位置、SoC 约 165–174M 周期/位置；120 MHz 下 1.5 position/s 预算约 80M 周期/位置，尚差至少约 2.1 倍。多行方案尚未实现或验收，不将权重流量的理论复用倍数等同端到端加速比。
+
+Q cache 回退后的验证补充：远端 `python3 -m unittest compiler.tests.test_qwen25_static_vertical_slice compiler.tests.test_qwen25_static_full_token` 为 **39 项通过**。从回退后的编译器重新导出 Q25FUL2，manifest `command_count=79535`，实际 CModel sequence 每次 materialize 为 `79103` commands；同一 30-token ChatML“你好”输入完成 prefill，首个生成 token 为 `108386`，与 v31 发布参考一致。日志：`.work/logs/qwen25_prefill_qcache_rollback_cmodel_20260929.log`；包 SHA-256：`c2c3edaafc3a216f60e6c0463e21641aa97de22fa144784a8c0529eef4edd34b`。
+
+该次 CModel 单 position 约 `38,416,766` 周期，其中 DMA active `35,550,832` 周期、Matrix MAC active `17,224,520` 周期；按 100 MHz 折算的理想模型执行率约 `2.60 token/s`，不包含 SoC DDR timing 的额外停顿，不能替代真实 SoC 速度。两种 Q-cache candidate 的 CModel 首个生成 token 分别为 `21690`，故明确判负。当前只完成 CModel prefill 末端 token 的数值检查，没有完成长对话逐层 KV 对照或 SoC 性能验收；Q cache 相关编译器回退尚未作为 SoC package promotion。
