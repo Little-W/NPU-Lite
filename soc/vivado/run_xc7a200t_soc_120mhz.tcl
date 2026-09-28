@@ -59,7 +59,9 @@ foreach f $sources {
 }
 puts "INFO: target=$part_name frequency_mhz=[expr {1000.0/$period_ns}] jobs=$jobs"
 puts "INFO: source_count=[llength $sources] include_dir_count=[llength $incdirs]"
-read_verilog -sv -include_dirs $incdirs $sources
+create_project -in_memory -part $part_name
+set_property include_dirs $incdirs [current_fileset]
+read_verilog -sv $sources
 read_xdc [file join [file dirname [info script]] xc7a200t_soc_120mhz.xdc]
 
 synth_design -top npu_rv64_soc_top -part $part_name \
