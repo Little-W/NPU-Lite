@@ -128,7 +128,10 @@ module npu_complex_rms_a8_stream (
   // Pass 1 already fetches every source/gamma beat. Keep those beats in
   // RAM-inferable arrays so pass 2 does not re-arbitrate the same L1 lines.
   // 4864 INT16 elements is the architectural maximum (1216 beats).
-  localparam int unsigned CACHE_DEPTH = 1216;
+  // The supported descriptor length is at most 1216 beats. Round the physical
+  // RAM depth to 2048 so FPGA tools infer BRAM without a non-power-of-two
+  // depth shim; the state machine never reads beyond group_count_q.
+  localparam int unsigned CACHE_DEPTH = 2048;
   localparam int unsigned CACHE_ADDR_W = $clog2(CACHE_DEPTH);
   logic [12:0] pass2_cache_issue_q;
   logic cache_read_valid_q;
