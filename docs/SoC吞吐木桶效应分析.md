@@ -1419,6 +1419,14 @@ DMA 为 3,078,373 cycles。DDR 忙时 beat 密度约 94.4%，但全窗口仅返�
 `.work/logs/qwen25_soc_ddr_2tps_reusable_fix_20260930.stdout` 和同名 `.sim.log`，尚无 token/s
 结论。
 
+同一长跑到 40M cycles 仍未出现首个 UART token。20M→40M 区间新增 DDR beat `8,628,496`，即
+理论 64-bit 总线带宽的 **43.14%**；MIF active 增量 `9,160,253` cycles，忙时 beat 密度为
+**94.19%**，AR stall 累计仍为 23。L1→L1 DMA 累计增至 `11,886,059` cycles，区间增量
+`5,780,945`（总周期的 **28.90%**）；Matrix compute window 增量 `1,101,760` cycles（**5.51%**），
+PE slots 仍全部有效。故此区间的主要供给缺口仍在本地搬运，DDR 控制器忙时效率已高；但整段
+prefill 还未产出可见文字，不能把 DDR busy density 或单元窗口换算成 token/s。此检查点与后续
+首 token / 完整可见输出耗时分别保留在上述 `.stdout`、`.sim.log`。
+
 该完整会话随后推进到 20M 周期，仍处于首轮 prompt prefill，尚无 UART token。10M→20M 区间新增
 DDR beat `4,051,748`（约 40.52% 理论 64-bit、100 MHz 带宽），MIF active `4,302,165` cycles，
 no-request `5,678,291` cycles；其中 L1→L1 DMA `3,027,741` cycles。Matrix compute window 新增
