@@ -41,6 +41,13 @@ module tb_npu_dma_engine;
   logic s_axis_eth_rx_tlast;
   logic s_axis_eth_rx_tvalid;
   logic s_axis_eth_rx_tready;
+  logic unused_external_axis_ready;
+  logic unused_external_axis_active;
+  logic unused_external_axis_done;
+  logic unused_external_axis_protocol_error;
+  logic unused_external_axis_bus_error;
+  logic [2:0] unused_external_axis_bus_error_status;
+  logic [47:0] unused_external_axis_fault_addr;
   longint unsigned cycle_count;
   longint unsigned transfer_start_cycle;
   longint unsigned burst16_cycles;
@@ -97,13 +104,13 @@ module tb_npu_dma_engine;
     .external_axis_start_i(1'b0),
     .external_axis_dst_addr_i(48'd0),
     .external_axis_byte_count_i(21'd0),
-    .external_axis_ready_o(),
-    .external_axis_active_o(),
-    .external_axis_done_o(),
-    .external_axis_protocol_error_o(),
-    .external_axis_bus_error_o(),
-    .external_axis_bus_error_status_o(),
-    .external_axis_fault_addr_o()
+    .external_axis_ready_o(unused_external_axis_ready),
+    .external_axis_active_o(unused_external_axis_active),
+    .external_axis_done_o(unused_external_axis_done),
+    .external_axis_protocol_error_o(unused_external_axis_protocol_error),
+    .external_axis_bus_error_o(unused_external_axis_bus_error),
+    .external_axis_bus_error_status_o(unused_external_axis_bus_error_status),
+    .external_axis_fault_addr_o(unused_external_axis_fault_addr)
   );
 
   npu_single_beat_memory_model #(
