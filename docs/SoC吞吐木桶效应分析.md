@@ -1548,3 +1548,18 @@ reusable-attention context-loop 主体均为 290 条操作；未做 query panel 
 量出长上下文收益，也还没有完整输出 token 的 SoC 周期数据。下一检查点应同时记录更长上下文
 下的 context-loop 迭代数、MIF active/no-request、DDR beat 和 UART token 周期，区分命令数减少
 与实际 DDR/端到端吞吐提升。
+
+### 2026-09-30：四批跨层 Q 预取的 CModel 对照
+
+为判断在前一层 down-projection 尾部预取下一层 Q projection 的四个 weight batch 是否能进一步
+隐藏权重 DMA，生成了隔离包
+`.work/qwen2_5_0_5b_int4/qwen25_static_full_q25ful2_32k_qpanel_prepack_qprefetch4_try3_20260930/`，
+并用当前 CModel runner 重放完整的 30-position ChatML “你好”前缀。候选和已验收的两批预取基线
+逐 position 输出 **30/30 一致**，首个生成 token 均为 `108386`（“你好”），所以这次变更没有复现
+旧候选的数值分叉。
+
+候选最后 position 为 `38,214,614` cycles，基线 proof 为 `38,143,682` cycles；候选增加
+`70,932` cycles（**+0.186%**），折算从 `2.6217` 降至 `2.6168 token/s`。因此四批跨层 Q 预取在
+当前软件 CModel 时序合同下判为**无性能收益**，不提升为默认设置。完整输出和周期日志为
+`.work/logs/qwen25_qprefetch4_nihao_cmodel_20260930.log`；该 CModel 对照不代表 DDR timing
+SoC 的访存重叠结果。
