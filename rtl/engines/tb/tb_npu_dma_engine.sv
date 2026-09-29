@@ -663,6 +663,62 @@ module tb_npu_dma_engine;
         l1.mem['h524] != 8'h30 || l1.mem['h525] != 8'h75)
       $fatal(1, "DMA INT16 COPY_1D mismatch");
 
+    /* A tiled 8x8 INT16 transpose should read/write four elements per beat. */
+    for (int unsigned row = 0; row < 8; row++) begin
+      for (int unsigned col = 0; col < 8; col++) begin
+        logic [15:0] source_word;
+        source_word = 16'h4000 + row * 16 + col;
+        l1.mem['h1000 + row * 16 + col * 2] = source_word[7:0];
+        l1.mem['h1001 + row * 16 + col * 2] = source_word[15:8];
+        l1.mem['h1800 + row * 16 + col * 2] = 8'haa;
+        l1.mem['h1801 + row * 16 + col * 2] = 8'haa;
+      end
+    end
+    desc = '0;
+    opcode = NPU_DMA_TRANSPOSE_2D;
+    put8('h00, 8'h01);
+    put8('h01, 8'h01);
+    put16('h02, 16'd256);
+    put64('h08, 64'h1000);
+    put64('h20, 64'h1800);
+    put32('h38, 32'h0000_00c3);
+    put8('h40, 8'd2);
+    put8('h41, 8'd0);
+    put8('h42, 8'd0);
+    put8('h43, 8'd0);
+    put8('h45, 8'd1);
+    put32('h48, 32'd8);
+    put32('h4c, 32'd8);
+    put32('h60, 32'd16);
+    put32('h64, 32'd2);
+    put32('h78, 32'd16);
+    put32('h7c, 32'd2);
+    put64('h98, 64'd128);
+    put64('ha0, 64'd128);
+    clear_l1_read_trace();
+    submit_and_expect(NPU_STATUS_SUCCESS);
+    if (done_progress != 128)
+      $fatal(1, "DMA tiled transpose progress=%0d expected 128",
+             done_progress);
+    if (l1_read_trace_count != 16)
+      $fatal(1, "DMA tiled transpose L1 reads=%0d expected 16",
+             l1_read_trace_count);
+    for (int unsigned row = 0; row < 8; row++) begin
+      for (int unsigned col = 0; col < 8; col++) begin
+        logic [15:0] expected_word;
+        logic [15:0] actual_word;
+        expected_word = 16'h4000 + row * 16 + col;
+        actual_word = {
+          l1.mem['h1801 + col * 16 + row * 2],
+          l1.mem['h1800 + col * 16 + row * 2]
+        };
+        if (actual_word !== expected_word)
+          $fatal(1,
+            "DMA tiled transpose[%0d,%0d]=%04x expected %04x",
+            col, row, actual_word, expected_word);
+      end
+    end
+
     /*
      * Deterministic RTL unit benchmark.  Both runs copy the same aligned
      * 8 KiB DDR range with the SoC DDR target's closed-bank first response

@@ -48,6 +48,10 @@ module npu_dma_datapath (
   output logic          fast_after_prefetch_row_has_more_o,
   output logic          fast_after_two_prefetch_row_has_more_o,
   output logic          fast_after_three_prefetch_row_has_more_o,
+  output logic          transpose_tile_mode_o,
+  output logic          transpose_tile_read_last_o,
+  output logic          transpose_tile_write_last_o,
+  output logic          transpose_tile_more_o,
   output logic          shape_last_bit_o,
   output logic          shape_more_dims_o,
   output logic          shape_zero_o,
@@ -68,12 +72,14 @@ module npu_dma_datapath (
   localparam logic [4:0] ST_SHAPE_MUL    = 5'd3;
   localparam logic [4:0] ST_CURSOR_INIT  = 5'd5;
   localparam logic [4:0] ST_PREP         = 5'd6;
+  localparam logic [4:0] ST_READ_REQ     = 5'd9;
   localparam logic [4:0] ST_FAST_LIMITS  = 5'd7;
   localparam logic [4:0] ST_FAST_SELECT  = 5'd8;
   localparam logic [4:0] ST_READ_RSP     = 5'd10;
   localparam logic [4:0] ST_CONVERT      = 5'd11;
   localparam logic [4:0] ST_RMW_RSP      = 5'd13;
   localparam logic [4:0] ST_WRITE_RSP    = 5'd15;
+  localparam logic [4:0] ST_WRITE_REQ    = 5'd14;
   localparam logic [4:0] ST_BURST_DRAIN  = 5'd16;
   localparam logic [4:0] ST_ADVANCE      = 5'd17;
   localparam logic [4:0] ST_STREAM_WAIT  = 5'd19;
@@ -119,6 +125,13 @@ module npu_dma_datapath (
   logic [31:0] transpose_col_q;
   logic [48:0] transpose_src_row_base_q;
   logic [48:0] transpose_dst_inner_base_q;
+  logic [48:0] transpose_dst_col_base_q;
+  logic [48:0] transpose_dst_row_offset_q;
+  logic [48:0] transpose_tile_src_cursor_q;
+  logic [48:0] transpose_tile_dst_cursor_q;
+  logic [1:0] transpose_tile_read_index_q;
+  logic [1:0] transpose_tile_write_index_q;
+  logic [255:0] transpose_tile_data_q;
 
   logic [8:0] gather_block_index_q;
   logic [48:0] indexed_linear_base_q;
@@ -198,6 +211,17 @@ module npu_dma_datapath (
   wire [31:0] dst_stride_2 = dst_stride_packed[95:64];
   wire [31:0] dst_stride_3 = dst_stride_packed[127:96];
   wire [31:0] dst_stride_4 = dst_stride_packed[159:128];
+
+  wire transpose_tile_mode =
+    opcode_i == NPU_DMA_TRANSPOSE_2D && rank == 8'd2 &&
+    src_space == 8'd0 && dst_space == 8'd0 &&
+    src_dtype == NPU_DTYPE_INT16 && dst_dtype == NPU_DTYPE_INT16 &&
+    convert_mode == 8'd0 && shape_0 != 0 && shape_1 != 0 &&
+    shape_0[1:0] == 2'b00 && shape_1[1:0] == 2'b00 &&
+    src_base[2:0] == 3'b000 && dst_base[2:0] == 3'b000 &&
+    src_stride_0[2:0] == 3'b000 && dst_stride_0[2:0] == 3'b000 &&
+    {2'b00, src_stride_0} >= {1'b0, shape_1, 1'b0} &&
+    {2'b00, dst_stride_0} >= {1'b0, shape_0, 1'b0};
 
   logic [31:0] shape_for_shape_dim;
   logic [31:0] shape_for_inner_dim;
@@ -552,8 +576,14 @@ module npu_dma_datapath (
 
   assign src_space_o = src_space;
   assign dst_space_o = dst_space;
-  assign current_src_addr_o = current_src_addr_q;
-  assign current_dst_addr_o = current_dst_addr_q;
+  assign current_src_addr_o =
+    transpose_tile_mode &&
+    (state_i == ST_READ_REQ || state_i == ST_READ_RSP)
+      ? transpose_tile_src_cursor_q : current_src_addr_q;
+  assign current_dst_addr_o =
+    transpose_tile_mode &&
+    (state_i == ST_WRITE_REQ || state_i == ST_WRITE_RSP)
+      ? transpose_tile_dst_cursor_q : current_dst_addr_q;
   assign source_in_range_o =
     src_region_bytes != 0 &&
     source_addr_fits_space &&
@@ -596,6 +626,14 @@ module npu_dma_datapath (
     current_src_addr_q[2:0] == 3'd0 &&
     current_dst_addr_q[2:0] == 3'd0 &&
     fast_remaining_elements >= {24'd0, fast_elements};
+  assign transpose_tile_mode_o = transpose_tile_mode;
+  assign transpose_tile_read_last_o =
+    transpose_tile_read_index_q == 2'd3;
+  assign transpose_tile_write_last_o =
+    transpose_tile_write_index_q == 2'd3;
+  assign transpose_tile_more_o =
+    transpose_col_q + 32'd4 < shape_1 ||
+    transpose_row_q + 32'd4 < shape_0;
   assign source_cache_hit_o = byte_mode &&
     source_cache_valid_q &&
     source_cache_addr_q == current_src_addr_q[48:3];
@@ -642,6 +680,18 @@ module npu_dma_datapath (
     if (fast_beat_q) begin
       write_data_o = rmw_beat_q;
       write_strb_o = 8'hff;
+    end else if (transpose_tile_mode) begin
+      write_strb_o = 8'hff;
+      write_data_o = {
+        transpose_tile_data_q[
+          192 + {transpose_tile_write_index_q, 4'b0000} +: 16],
+        transpose_tile_data_q[
+          128 + {transpose_tile_write_index_q, 4'b0000} +: 16],
+        transpose_tile_data_q[
+           64 + {transpose_tile_write_index_q, 4'b0000} +: 16],
+        transpose_tile_data_q[
+                {transpose_tile_write_index_q, 4'b0000} +: 16]
+      };
     end else begin
       write_data_o = store_element_data(
         64'd0, result_q, current_dst_addr_q[2:0], transfer_dst_dtype
@@ -664,6 +714,8 @@ module npu_dma_datapath (
         source_cache_q <= 64'd0;
         source_cache_addr_q <= 46'd0;
         source_cache_valid_q <= 1'b0;
+        transpose_tile_read_index_q <= 2'd0;
+        transpose_tile_write_index_q <= 2'd0;
     end else case (state_i)
         ST_CHECK: begin
           if (shape_start_i) begin
@@ -718,6 +770,12 @@ module npu_dma_datapath (
           transpose_col_q <= 32'd0;
           transpose_src_row_base_q <= {1'b0, src_base[47:0]};
           transpose_dst_inner_base_q <= {1'b0, dst_base[47:0]};
+          transpose_dst_col_base_q <= {1'b0, dst_base[47:0]};
+          transpose_dst_row_offset_q <= 49'd0;
+          transpose_tile_src_cursor_q <= {1'b0, src_base[47:0]};
+          transpose_tile_dst_cursor_q <= {1'b0, dst_base[47:0]};
+          transpose_tile_read_index_q <= 2'd0;
+          transpose_tile_write_index_q <= 2'd0;
           gather_block_index_q <= 9'd0;
           indexed_linear_base_q <= scatter_mode
             ? {1'b0, src_base[47:0]}
@@ -789,7 +847,18 @@ module npu_dma_datapath (
           if (burst_error_beat_i) begin
             fast_beats_remaining_q <= fast_beats_remaining_q - 1'b1;
           end else if (read_capture_i) begin
-            if (byte_mode) begin
+            if (transpose_tile_mode) begin
+              transpose_tile_data_q[
+                {transpose_tile_read_index_q, 6'b000000} +: 64
+              ] <= read_data_i;
+              transpose_tile_src_cursor_q <=
+                transpose_tile_src_cursor_q + {17'd0, src_stride_0};
+              if (transpose_tile_read_index_q == 2'd3)
+                transpose_tile_read_index_q <= 2'd0;
+              else
+                transpose_tile_read_index_q <=
+                  transpose_tile_read_index_q + 2'd1;
+            end else if (byte_mode) begin
               source_cache_q <= read_data_i;
               source_cache_addr_q <= current_src_addr_q[48:3];
               source_cache_valid_q <= 1'b1;
@@ -823,7 +892,48 @@ module npu_dma_datapath (
           if (burst_error_beat_i) begin
             fast_beats_remaining_q <= fast_beats_remaining_q - 1'b1;
           end else if (write_success_i) begin
-            if (fast_beat_q) begin
+            if (transpose_tile_mode) begin
+              progress_q <= progress_q + 64'd8;
+              if (transpose_tile_write_index_q != 2'd3) begin
+                transpose_tile_write_index_q <=
+                  transpose_tile_write_index_q + 2'd1;
+                transpose_tile_dst_cursor_q <=
+                  transpose_tile_dst_cursor_q + {17'd0, dst_stride_0};
+              end else begin
+                transpose_tile_write_index_q <= 2'd0;
+                if (transpose_col_q + 32'd4 < shape_1) begin
+                  transpose_col_q <= transpose_col_q + 32'd4;
+                  transpose_dst_col_base_q <= transpose_dst_col_base_q +
+                    {15'd0, dst_stride_0, 2'b00};
+                  transpose_tile_src_cursor_q <= transpose_src_row_base_q +
+                    {16'd0, transpose_col_q, 1'b0} + 49'd8;
+                  transpose_tile_dst_cursor_q <= transpose_dst_col_base_q +
+                    {15'd0, dst_stride_0, 2'b00} +
+                    transpose_dst_row_offset_q;
+                  current_src_addr_q <= transpose_src_row_base_q +
+                    {16'd0, transpose_col_q, 1'b0} + 49'd8;
+                  current_dst_addr_q <= transpose_dst_col_base_q +
+                    {15'd0, dst_stride_0, 2'b00} +
+                    transpose_dst_row_offset_q;
+                end else if (transpose_row_q + 32'd4 < shape_0) begin
+                  transpose_row_q <= transpose_row_q + 32'd4;
+                  transpose_col_q <= 32'd0;
+                  transpose_src_row_base_q <= transpose_src_row_base_q +
+                    {15'd0, src_stride_0, 2'b00};
+                  transpose_dst_row_offset_q <=
+                    transpose_dst_row_offset_q + 49'd8;
+                  transpose_dst_col_base_q <= {1'b0, dst_base[47:0]};
+                  transpose_tile_src_cursor_q <= transpose_src_row_base_q +
+                    {15'd0, src_stride_0, 2'b00};
+                  transpose_tile_dst_cursor_q <= {1'b0, dst_base[47:0]} +
+                    transpose_dst_row_offset_q + 49'd8;
+                  current_src_addr_q <= transpose_src_row_base_q +
+                    {15'd0, src_stride_0, 2'b00};
+                  current_dst_addr_q <= {1'b0, dst_base[47:0]} +
+                    transpose_dst_row_offset_q + 49'd8;
+                end
+              end
+            end else if (fast_beat_q) begin
               progress_q <= progress_q + 64'd8;
               if (byte_mode) begin
                 segment_byte_q <= segment_byte_q + 16'd8;

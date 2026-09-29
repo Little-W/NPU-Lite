@@ -92,6 +92,10 @@ module npu_dma_controller (
   input  logic          dp_fast_after_prefetch_row_has_more_i,
   input  logic          dp_fast_after_two_prefetch_row_has_more_i,
   input  logic          dp_fast_after_three_prefetch_row_has_more_i,
+  input  logic          dp_transpose_tile_mode_i,
+  input  logic          dp_transpose_tile_read_last_i,
+  input  logic          dp_transpose_tile_write_last_i,
+  input  logic          dp_transpose_tile_more_i,
   input  logic          dp_shape_last_bit_i,
   input  logic          dp_shape_more_dims_i,
   input  logic          dp_shape_zero_i,
@@ -571,6 +575,8 @@ module npu_dma_controller (
             fail_task(NPU_STATUS_ADDR_FAULT, dp_current_src_addr_i[47:0]);
           else if (dp_source_cache_hit_i)
             state_q <= ST_CONVERT;
+          else if (dp_transpose_tile_mode_i)
+            state_q <= ST_READ_REQ;
           else if (dp_fast_candidate_i)
             state_q <= ST_FAST_LIMITS;
           else
@@ -644,6 +650,11 @@ module npu_dma_controller (
                 state_q <= ST_WRITE_REQ;
               else
                 state_q <= ST_WRITE_RSP;
+            end else if (dp_transpose_tile_mode_i) begin
+              if (dp_transpose_tile_read_last_i)
+                state_q <= ST_WRITE_REQ;
+              else
+                state_q <= ST_READ_REQ;
             end else begin
               state_q <= ST_CONVERT;
             end
@@ -685,6 +696,13 @@ module npu_dma_controller (
                 fail_task(memory_status_to_task(write_rsp_status),
                           dp_current_dst_addr_i[47:0]);
               end
+            end else if (dp_transpose_tile_mode_i) begin
+              if (!dp_transpose_tile_write_last_i)
+                state_q <= ST_WRITE_REQ;
+              else if (dp_transpose_tile_more_i)
+                state_q <= ST_PREP;
+              else
+                finish_task();
             end else if (dp_fast_beat_i) begin
               if (dp_fast_beats_remaining_i > 9'd1)
                 state_q <= ST_READ_RSP;

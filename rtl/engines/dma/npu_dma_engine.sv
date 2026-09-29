@@ -111,6 +111,10 @@ module npu_dma_engine (
   logic dp_fast_after_prefetch_row_has_more;
   logic dp_fast_after_two_prefetch_row_has_more;
   logic dp_fast_after_three_prefetch_row_has_more;
+  logic dp_transpose_tile_mode;
+  logic dp_transpose_tile_read_last;
+  logic dp_transpose_tile_write_last;
+  logic dp_transpose_tile_more;
   logic dp_shape_last_bit;
   logic dp_shape_more_dims;
   logic dp_shape_zero;
@@ -251,6 +255,10 @@ module npu_dma_engine (
       dp_fast_after_two_prefetch_row_has_more),
     .dp_fast_after_three_prefetch_row_has_more_i(
       dp_fast_after_three_prefetch_row_has_more),
+    .dp_transpose_tile_mode_i(dp_transpose_tile_mode),
+    .dp_transpose_tile_read_last_i(dp_transpose_tile_read_last),
+    .dp_transpose_tile_write_last_i(dp_transpose_tile_write_last),
+    .dp_transpose_tile_more_i(dp_transpose_tile_more),
     .dp_shape_last_bit_i(dp_shape_last_bit),
     .dp_shape_more_dims_i(dp_shape_more_dims),
     .dp_shape_zero_i(dp_shape_zero),
@@ -311,6 +319,10 @@ module npu_dma_engine (
       dp_fast_after_two_prefetch_row_has_more),
     .fast_after_three_prefetch_row_has_more_o(
       dp_fast_after_three_prefetch_row_has_more),
+    .transpose_tile_mode_o(dp_transpose_tile_mode),
+    .transpose_tile_read_last_o(dp_transpose_tile_read_last),
+    .transpose_tile_write_last_o(dp_transpose_tile_write_last),
+    .transpose_tile_more_o(dp_transpose_tile_more),
     .shape_last_bit_o(dp_shape_last_bit),
     .shape_more_dims_o(dp_shape_more_dims),
     .shape_zero_o(dp_shape_zero),
