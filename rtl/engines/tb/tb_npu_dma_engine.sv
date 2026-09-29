@@ -93,7 +93,17 @@ module tb_npu_dma_engine;
     .s_axis_eth_rx_tkeep_i(s_axis_eth_rx_tkeep),
     .s_axis_eth_rx_tlast_i(s_axis_eth_rx_tlast),
     .s_axis_eth_rx_tvalid_i(s_axis_eth_rx_tvalid),
-    .s_axis_eth_rx_tready_o(s_axis_eth_rx_tready)
+    .s_axis_eth_rx_tready_o(s_axis_eth_rx_tready),
+    .external_axis_start_i(1'b0),
+    .external_axis_dst_addr_i(48'd0),
+    .external_axis_byte_count_i(21'd0),
+    .external_axis_ready_o(),
+    .external_axis_active_o(),
+    .external_axis_done_o(),
+    .external_axis_protocol_error_o(),
+    .external_axis_bus_error_o(),
+    .external_axis_bus_error_status_o(),
+    .external_axis_fault_addr_o()
   );
 
   npu_single_beat_memory_model #(
@@ -667,7 +677,7 @@ module tb_npu_dma_engine;
     for (int unsigned row = 0; row < 8; row++) begin
       for (int unsigned col = 0; col < 8; col++) begin
         logic [15:0] source_word;
-        source_word = 16'(16'h4000 + row * 16 + col);
+        source_word = 16'(16384 + row * 16 + col);
         l1.mem['h1000 + row * 16 + col * 2] = source_word[7:0];
         l1.mem['h1001 + row * 16 + col * 2] = source_word[15:8];
         l1.mem['h1800 + row * 16 + col * 2] = 8'haa;
@@ -707,7 +717,7 @@ module tb_npu_dma_engine;
       for (int unsigned col = 0; col < 8; col++) begin
         logic [15:0] expected_word;
         logic [15:0] actual_word;
-        expected_word = 16'(16'h4000 + row * 16 + col);
+        expected_word = 16'(16384 + row * 16 + col);
         actual_word = {
           l1.mem['h1801 + col * 16 + row * 2],
           l1.mem['h1800 + col * 16 + row * 2]
