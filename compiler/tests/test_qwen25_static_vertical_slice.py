@@ -7,6 +7,8 @@ import numpy as np
 
 from compiler.traditional import npu_assembler
 from compiler.tvm_backend.qwen25_static_vertical_slice import (
+    ATTENTION_Q_PANEL_BANKS_L1,
+    ATTENTION_Q_PANEL_BYTES,
     ATTENTION_CONTEXT_L1,
     ATTENTION_KV_HISTORY_L1,
     ATTENTION_PROBABILITY_PANEL_L1,
@@ -15,6 +17,11 @@ from compiler.tvm_backend.qwen25_static_vertical_slice import (
     K_PROJ_OUTPUT_L1,
     NORM_PARAMETER_BYTES,
     O_PROJ_OUTPUT_L1,
+    ONLINE_SCORES_BYTES,
+    ONLINE_SCORES_L1,
+    ONLINE_STATE_L1,
+    ONLINE_VALUES_BYTES,
+    ONLINE_VALUES_L1,
     POST_ATTENTION_RESIDUAL_L1,
     Q_PROJ_INPUT_L1,
     Q_PROJ_OUTPUT_L1,
@@ -382,7 +389,9 @@ class Qwen25StaticVerticalSliceTests(unittest.TestCase):
         ))
         q_panel_ops = [
             operation for operation in operations
-            if ".qk." in operation["name"] and ".a_panel" in operation["name"]
+            if operation["name"].startswith(
+                "full.layer0.reusable_attention.q"
+            ) and operation["name"].endswith(".a_panel")
         ]
         full_tile_transposes = [
             operation for operation in operations
@@ -406,14 +415,37 @@ class Qwen25StaticVerticalSliceTests(unittest.TestCase):
             and ".reusable_attention.chunk0.qk." in operation["name"]
         ]
         self.assertEqual(len(qk_gemms), 8 * QWEN25_QUERY_HEADS)
-        self.assertEqual(len(q_panel_ops), len(qk_gemms))
-        q_panel_names = {operation["name"] for operation in q_panel_ops}
+        self.assertEqual(len(q_panel_ops), QWEN25_QUERY_HEADS)
+        loop_begin = next(
+            index for index, operation in enumerate(operations)
+            if operation["name"].endswith("reusable_attention.chunk0.loop_begin")
+        )
+        self.assertTrue(all(
+            index < loop_begin
+            for index, operation in enumerate(operations)
+            if operation in q_panel_ops
+        ))
+        self.assertEqual(
+            {operation["fields"]["common"]["dst"] for operation in q_panel_ops},
+            {f"full_attention_q_panel_head{qhead}_l1"
+             for qhead in range(QWEN25_QUERY_HEADS)},
+        )
+        q_panel_start = ATTENTION_Q_PANEL_BANKS_L1
+        q_panel_end = q_panel_start + (
+            QWEN25_QUERY_HEADS * ATTENTION_Q_PANEL_BYTES
+        )
+        online_score_end = ONLINE_SCORES_L1 + ONLINE_SCORES_BYTES
+        online_value_end = ONLINE_VALUES_L1 + ONLINE_VALUES_BYTES
+        self.assertGreaterEqual(q_panel_start, online_score_end)
+        self.assertLessEqual(q_panel_end, ONLINE_STATE_L1)
+        self.assertTrue(
+            q_panel_end <= ONLINE_VALUES_L1 or q_panel_start >= online_value_end
+        )
         for gemm in qk_gemms:
-            panel_name = gemm["name"].removesuffix(".gemm") + ".a_panel"
-            self.assertIn(panel_name, q_panel_names)
+            qhead = int(gemm["name"].rsplit(".q", 1)[1].split(".", 1)[0])
             self.assertEqual(
                 gemm["fields"]["common"]["src0"],
-                "full_attention_q_panel_l1",
+                f"full_attention_q_panel_head{qhead}_l1",
             )
         compiled, image = npu_assembler.compile_document(document)
         self.assertEqual(len(image), len(compiled) * 16)

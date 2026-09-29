@@ -184,18 +184,18 @@ def _synthetic_layer0_mqr4_link(composition: dict) -> dict:
 
 
 class Qwen25StaticFullTokenTests(unittest.TestCase):
-    def test_layer_namespace_copies_q_panel_producer_with_attention_body(self) -> None:
+    def test_layer_namespace_copies_q_panel_producer_before_attention_loop(self) -> None:
         template = {
             "tensors": {},
             "operations": [
                 {
-                    "name": "full.layer0.reusable_attention.chunk0.qk.t0.q0.a_panel",
+                    "name": "full.layer0.reusable_attention.q0.a_panel",
                     "engine": "dma",
                     "opcode": "SPLIT",
                     "fields": {"common": {
                         "src0": {"addr": vertical.Q_ROPE_L1,
                                  "space": "l1", "dtype": "int16"},
-                        "dst": "full_attention_q_panel_l1",
+                        "dst": "full_attention_q_panel_head0_l1",
                     }},
                 },
                 {
@@ -209,7 +209,7 @@ class Qwen25StaticFullTokenTests(unittest.TestCase):
                     "engine": "matrix",
                     "opcode": "DIRECT_GEMM",
                     "fields": {"common": {
-                        "src0": "full_attention_q_panel_l1",
+                        "src0": "full_attention_q_panel_head0_l1",
                     }},
                 },
             ],
@@ -219,7 +219,7 @@ class Qwen25StaticFullTokenTests(unittest.TestCase):
         )
         names = [operation["name"] for operation in operations]
         self.assertIn(
-            "full.layer3.reusable_attention.chunk0.qk.t0.q0.a_panel", names
+            "full.layer3.reusable_attention.q0.a_panel", names
         )
         self.assertIn(
             "full.layer3.reusable_attention.chunk0.loop_begin", names
@@ -227,6 +227,16 @@ class Qwen25StaticFullTokenTests(unittest.TestCase):
         self.assertIn(
             "full.layer3.reusable_attention.chunk0.qk.t0.q0.gemm", names
         )
+        q_panel_start = vertical.ATTENTION_Q_PANEL_BANKS_L1
+        q_panel_end = q_panel_start + (
+            vertical.QWEN25_QUERY_HEADS * vertical.ATTENTION_Q_PANEL_BYTES
+        )
+        mqr4_output_start = full_token.MQR4_BATCH_FINAL_OUTPUT_L1
+        mqr4_output_end = (
+            mqr4_output_start + full_token.MQR4_MAX_OUTPUT_COLUMNS * 2
+        )
+        self.assertEqual(q_panel_start, mqr4_output_start)
+        self.assertLessEqual(q_panel_end, mqr4_output_end)
 
     def test_event_pool_keeps_context_patch_adjacent_to_ordered_target(self) -> None:
         operations = [

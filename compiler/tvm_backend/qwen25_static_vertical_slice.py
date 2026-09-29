@@ -56,6 +56,11 @@ ROPE_COEFFICIENT_L1 = 0xB3400
 KV_INDEX_L1 = 0xB3480
 ATTENTION_PARAMS_L1 = 0xB3500
 ATTENTION_Q_PANEL_L1 = 0xB3800
+# Per-query-head panels stay resident across the reusable context loop.  They
+# alias the MQR4 final-output scratch at 0xE1000, whose lifetime ends before
+# Q-panel production and resumes only for O projection after the last QK read.
+# The range is after online-score rows and before the online Softmax state.
+ATTENTION_Q_PANEL_BANKS_L1 = 0xE1000
 ATTENTION_K_PANEL_L1 = 0xB3A00
 ATTENTION_MATRIX_C_L1 = 0xB4200
 ATTENTION_SCORE_L1 = 0xB4300
@@ -120,6 +125,7 @@ QWEN25_LAYERS = 24
 QWEN25_QUERY_HEADS = 14
 QWEN25_KV_HEADS = 2
 QWEN25_HEAD_DIM = 64
+ATTENTION_Q_PANEL_BYTES = QWEN25_HEAD_DIM * 8
 QWEN25_HARDWARE_CONTEXT_MAX_TOKENS = 1 << 18
 QWEN25_DEFAULT_CONTEXT_TOKENS = 1 << 15
 KV_RECORD_BYTES = QWEN25_KV_HEADS * QWEN25_HEAD_DIM * 2
@@ -775,6 +781,14 @@ def _append_reusable_attention(
             },
         }
     )
+    for qhead in range(QWEN25_QUERY_HEADS):
+        tensors[f"full_attention_q_panel_head{qhead}_l1"] = {
+            "addr": ATTENTION_Q_PANEL_BANKS_L1
+            + qhead * ATTENTION_Q_PANEL_BYTES,
+            "space": "l1",
+            "dtype": "int16",
+            "region_bytes": ATTENTION_Q_PANEL_BYTES,
+        }
 
     def command(name: str, engine: str, opcode: str, fields: dict[str, Any]) -> dict[str, Any]:
         operation = {
@@ -918,6 +932,24 @@ def _append_reusable_attention(
             }},
         )
     ]
+    # Q_ROPE is fixed for this token while the context loop walks KV chunks.
+    # Materialize each query head's strided Direct-A panel once, then retain it
+    # in its own 512-byte slot for every QK tile.
+    for qhead in range(QWEN25_QUERY_HEADS):
+        dynamic.append(
+            command(
+                f"full.layer0.reusable_attention.q{qhead}.a_panel",
+                "dma", "SPLIT", {"common": {
+                    "src0": {"addr": Q_ROPE_L1
+                             + qhead * QWEN25_HEAD_DIM * 2,
+                             "space": "l1", "dtype": "int16"},
+                    "dst": f"full_attention_q_panel_head{qhead}_l1",
+                }, "dma": {
+                    "segment_count": QWEN25_HEAD_DIM,
+                    "segment_bytes": 2, "segment_stride": 8,
+                }},
+            )
+        )
     # A layer contains one physical attention body of ``chunk_tokens`` rows.
     # The program sequencer repeats this body ceil(valid_tokens/chunk_tokens)
     # times and exposes the current loop chunk to CONTEXT_PATCH.  Maximum
@@ -1046,21 +1078,9 @@ def _append_reusable_attention(
                     body.extend(
                         [
                             command(
-                                f"{prefix}.qk.t{tile}.q{qhead}.a_panel",
-                                "dma", "SPLIT", {"common": {
-                                    "src0": {"addr": Q_ROPE_L1
-                                              + qhead * QWEN25_HEAD_DIM * 2,
-                                              "space": "l1", "dtype": "int16"},
-                                    "dst": "full_attention_q_panel_l1",
-                                }, "dma": {
-                                    "segment_count": QWEN25_HEAD_DIM,
-                                    "segment_bytes": 2, "segment_stride": 8,
-                                }},
-                            ),
-                            command(
                                 f"{prefix}.qk.t{tile}.q{qhead}.gemm",
                                 "matrix", "DIRECT_GEMM", {"common": {
-                                    "src0": "full_attention_q_panel_l1",
+                                    "src0": f"full_attention_q_panel_head{qhead}_l1",
                                     "src1": "full_attention_k_panel_l1",
                                     "dst": "full_attention_matrix_c_l1",
                                 }, "matrix": {

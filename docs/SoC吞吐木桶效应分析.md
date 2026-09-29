@@ -1492,3 +1492,28 @@ DDR SoC 对话，也没有实测周期收益或新版全核 120 MHz 综合结果
 并保持 `xc7a200tfbg484-3` 的 120 MHz FPGA 流程可综合，最终以正 setup slack 和器件资源报告
 确认实现约束。DMA tile 只通过了单元级功能与短周期 SoC 计数门槛，完整对话吞吐、长上下文语义、
 以及 120 MHz FPGA 结果仍未通过验收。
+
+### 2026-09-30：复用 QK 查询面板并前移到上下文循环外
+
+可复用 attention 原先在每个 16-token KV tile、每个 query head 上重复从同一 token 的
+`Q_ROPE_L1` 执行 `SPLIT`，再将 panel 送入 QK GEMM。现把 14 个 query head 的 INT16 panel
+分别写入 14 个独立 L1 槽位，并在 reusable context loop 开始前一次生成；loop 内所有 tile
+直接读取对应 head 的 panel。地址从 `0xE1000` 开始，14×512 B 共占 7 KiB，与 MQR4
+final-output scratch 时间复用：Q panel 在 QK loop 结束后释放，O projection 才重新使用该区；
+该范围位于 online-score 与 online-state 之间，不覆盖 online-value 缓冲区。编译器回归覆盖了
+producer 位置、各 QK GEMM 的 head-to-panel 连线及 L1 区间不重叠。
+
+32K reusable Q25FUL2 候选包位于远端
+`.work/qwen2_5_0_5b_int4/qwen25_static_full_q25ful2_32k_qpanel_prepack_20260930/`，静态
+命令数由 79,151 降至 76,799（减少 2,352 条）。30-position ChatML “你好”CModel 对照中，
+候选输出与基线 30/30 一致，生成首 token `108386` 一致；最后 position 为 38,143,682 cycles，
+基线为 38,257,250 cycles，约减少 0.30%，对应 CModel 折算 2.62 token/s。候选包已通过
+`qwen25_promote_reusable_package.py` 数值门禁，SHA-256 为
+`087d3e9e4aa203a8f014befc248f55802bc5c077e56e7f182f0bb59f0d2e6370`。该 CModel 测试上下文
+只有 30 token，不能代表 32K attention 的节省，也不能作为 SoC DDR 吞吐验收。
+
+随后已用 promoted 包启动 30-token 输入、单生成 token 的 DDR timing SoC 仿真，UART stdout 与
+完整周期遥测分别记录在远端 `.work/logs/qwen25_soc_qpanel_prepack_nihao_1token_20260930.stdout`
+和同名 `.sim.log`。仿真尚未完成，未取得生成 token 的 SoC 周期，故当前仍不能宣称达到
+100 MHz 下 2 token/s。120 MHz `xc7a200tfbg484-3` 全 SoC Vivado 作业也仍在综合中，尚无
+LUT/时序结论；必须等 SoC 完整文字输出和 FPGA 报告后再确认目标。
