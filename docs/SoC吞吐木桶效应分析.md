@@ -1517,3 +1517,24 @@ producer 位置、各 QK GEMM 的 head-to-panel 连线及 L1 区间不重叠。
 和同名 `.sim.log`。仿真尚未完成，未取得生成 token 的 SoC 周期，故当前仍不能宣称达到
 100 MHz 下 2 token/s。120 MHz `xc7a200tfbg484-3` 全 SoC Vivado 作业也仍在综合中，尚无
 LUT/时序结论；必须等 SoC 完整文字输出和 FPGA 报告后再确认目标。
+
+### 2026-09-30：32K Q25FUL2 的真实 prompt prefill 检查点
+
+在 DDR timing 长对话运行 `.work/logs/qwen25_soc_dmaopt_three_turn_20260930.sim.log` 中，
+`sim_cycles=200,000,000` 时 SoC 已打印 `SOC_QWEN25_CHAT_INPUT_READY index=3`。固件在每个
+prompt token 完成 `qwen25_full_run_token` 后才请求下一个输入，因此 `index=3` 表示前三个
+prompt 位置已完成，输入长度为 46 token 的首轮仍在 prefill，尚未产生 assistant UART token。
+按 100 MHz SoC 周期折算，这个检查点是约 **66.7M 周期/位置，即 1.50 个 prompt token/s**；
+它是 prefill 速率，不是含完整可见回答的 chat token/s。
+
+同一 200M 周期遥测累计读取 `92,906,475` 个 64-bit beat，约 `743.25 MB`，折算 DDR 平均
+读取带宽约 `371.6 MB/s`。静态指令流分析得到每个 token 图的唯一 W4 权重区间约
+`246,980,608 B`，外部 DMA 权重区间仅有 `2,944 B` 的重复读取（来自 work 区间；权重自身
+重复读取为零）。三次权重读取约 `741 MB`，与上述 SoC 读流量同量级，说明该阶段没有证据表明
+DDR 权重重复搬运是主因；测得的 prefill 吞吐已接近当前实际权重读带宽对应的 1.5 token/s。
+
+200M 检查点中 MIF active 为 `98,476,415` 周期（49.2%），读地址 stall 仅 `93` 周期；Matrix
+计算窗口为 `18,776,832` 周期（9.39%），窗口内 PE slots `75,107,328/75,107,328`。因此 PE
+在被调度计算时已满载，但只占较少总周期；目前证据支持继续减少 L1/DMA 空窗并重叠预取，
+不支持增加 PE 数量。该长跑仍未输出首个可见回答 token，故完整 UART 输出速度、三轮语义和
+长对话验收仍待完成；120 MHz Vivado 综合/布局布线亦尚未有报告。
