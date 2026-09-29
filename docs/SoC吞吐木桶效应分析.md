@@ -1171,3 +1171,220 @@ KV 更新和编译器图，不是改一个 `rows` 字段就能实现。
 当前 `host_wall_seconds=182,437.776` 对应约 50.7 小时仿真器墙钟时间。SoC 结果尚未达到
 1.5 token/s，也尚无“你好”生成 token 可与同包 CModel 对照；该后台任务继续运行，不能把这个
 中途检查点记成首 token 通过。
+
+### 2026-09-29：MQR4 有界多行执行原型
+
+针对“每个 prompt position 重读同一份 W4 权重”的结构性成本，增加 MQR4 descriptor v4，允许
+2–4 条独立 activation row 共用当前已装入 L1 的 weight/profile panel。每一行有独立的 A8 codes、
+M4TS state、wide accumulator、shift、summary 与 output scale；`DYNAMIC_A8` 按行发单行命令生成
+动态 scale，矩阵 v4 控制器再用固定隐式行步幅执行同一 panel。FINAL 结果按 `[row,N]` 连续放置，
+整批只发一条 DDR output DMA。该原型要求 N 可按 4 对齐且 wide accumulator 全驻留 L1，暂不允许
+批量 wide spill。
+
+编译器 lowerer 已能生成此 v4 batch fragment；默认 `batch_rows=1` 保持原 descriptor v3 图不变。
+远端 `test_awq_w4a8_lowering` 与 `test_npu_assembler` 共 73 项通过；CModel 全套 44 项通过；
+Verilator 的 MQR4 group pipeline、profile stream 与 descriptor decode 测试通过，驱动测试也通过。
+这验证了行隔离、descriptor 步幅和汇编字段合同，但尚未把 batch fragment 接入 Q25FUL2 完整
+Transformer prefill 图，也没有减少现行对话包的 DDR 权重读取或测得 token/s 提升。因此当前
+1.5 position/s 目标仍未通过；下一步必须把同层 Linear 批处理与 causal attention/KV 写入排序
+整合进编译器的 position graph，并以真实 ChatML prefill 的 DDR timing SoC trace 验证权重只读一次。
+
+### 2026-09-29：MIF 空洞与候选 SoC 地址故障复核
+
+另启动未修改模型图的 32K v31 全 ChatML “你好”+DDR timing 基线，2-thread Verilator 在
+200M sim cycles 检查点仍未输出首 token。计数为 MIF active `71,876,609`、no-request idle
+`127,778,765`（63.9%），64-bit read beat `67,832,734`（约 542.7 MB），AR stall 仅 93，
+first-R wait `2,353,941`。DMA active 为 `139,535,201` 周期，Matrix active 为 `79,383,667`；
+PE 在 `14,940,800` 周期计算窗口中占满 `59,763,200/59,763,200` 槽位，DMA-Matrix 重叠
+`66,504,662` 周期。由此全局 DDR 字节利用率约 33.9%，而 MIF 忙碌时读 beat 密度接近满速；
+下一优化点仍是让 DMA/MIF 请求连续供给，并把 DMA active 的本地变换阶段按 opcode 拆分统计，
+目前没有证据支持增加 PE 数或 MIF outstanding。
+
+同日的 attention chunk32 与跨层 Q prefetch 候选均能在 CModel 检查数值/周期，但 SoC 在第二
+个 position 早期因非法 MIF 地址退出（exit=2）；两次报告均为 `status=4, fetched=16,
+processed=8`，故不能引用其 CModel 周期变化作为 SoC 性能收益。基线与候选日志分别为
+`.work/logs/qwen25_soc_nihao_mif_idle_20260929.sim.log`、
+`.work/logs/qwen25_soc_nihao_chunk32_20260929.sim.log` 和
+`.work/logs/qwen25_soc_nihao_prefetch_candidate_20260929.sim.log`。MQR4 v4 批行虽通过片段级
+验证，尚未进入完整 Transformer prefill 图；1.5 token/s 仍未达成。
+
+### 2026-09-29：SoC 性能验收目标调整为 100 MHz 下 2 token/s
+
+当前 SoC 目标统一为：开启 DDR 时序仿真，以 **100 MHz 等效频率至少输出 2 个完整文字 token/s**；
+即稳态平均每个输出 token 不超过 **50 M SoC cycles**。验收以实际 SoC chat UART 输出和完整
+生成文字的计时为准，CModel、单 position、固定 KV 或仿真器 host wall time 均不能替代。RTL
+同时必须能在 `xc7a200tfbg484-3` 上以 **120 MHz** 综合/实现，并确认 setup WNS 为正。
+
+最新可解析的 DDR SoC opcode-profile 检查点为
+`.work/logs/qwen25_soc_complex_opcode_profile_20260929.sim.log` 的 80 M-cycle 行：读回
+`24,043,840` 个 64-bit beat，约 `192.35 MB`，按 100 MHz 折算平均约 `240.4 MB/s`。MIF active
+为 `25,529,752/80,000,000` cycles（31.91%），no-request idle 为 `54,337,351` cycles
+（67.92%），AR stall 仅 23 cycles；MIF 忙碌期间的读速率约 `754 MB/s`，接近 64-bit、100 MHz
+接口的 `800 MB/s` 理论值。由此可见当下不是 DDR 数据通道持续跑不满，而是大量周期没有请求到达
+MIF。若每个输出 token 需读取约 267 MB 权重，2 token/s 仅权重就要求约 `534 MB/s` 平均读带宽
+（约为接口峰值的 66.8%，尚未计 KV、指令和输出）；当前检查点的平均流量不足以证明达标，且
+它属于 prefill/profiling 检查点，不是稳态 decode token 计时。
+
+同一检查点 Matrix PE 在 compute window 内为 `12,472,832/12,472,832` 槽位（100%），但
+compute window 只占 `3,118,208/80,000,000` cycles（3.90%）。DMA-Matrix 同时活跃
+`26,406,742` cycles，DMA 与 Matrix 的主要问题仍是任务/请求供给及算子间空泡，不支持仅因
+DDR 平均流量偏低就增加 PE。新的 Complex online Softmax/PV 四 lane 流水候选已完成局部 RTL
+周期回归；全 SoC DDR 对话运行及 XC7A200T 120 MHz Vivado 结果仍在等待，尚不能把算子局部收益
+折算成整机 token/s。
+
+这一阶段的门禁按顺序为：先以当前完整 SoC chat 完成至少两个连续输出 token，记录每 token
+SoC 周期、DDR beats/bytes、MIF no-request 与各 MQR4 phase；再验证三轮长对话的累计完整文字
+吞吐达到 2 token/s；并用同一 RTL 源码完成 120 MHz FPGA 综合/实现和正 setup WNS。若每 token
+字节流量符合预算而周期仍超 50 M，继续优化 MQR4 profile/activation/final 与 Complex 的并行
+调度；若 MIF 忙时速率高而 no-request 占比仍高，应修复静态指令/ DMA panel 的供给空泡，不再
+盲目提高 outstanding 或 PE 数量。
+
+### 2026-09-30：2 token/s 目标与 120 MHz 资源/时序复核
+
+当前目标保持为 DDR timing SoC 在 100 MHz 等效频率下至少 2 个完整文字 token/s（平均不高于
+50 M SoC cycles/token），并要求 `xc7a200tfbg484-3` 上 120 MHz 综合/实现时序为正。当前全 SoC
+Verilator 运行 `.work/logs/qwen25_soc_vec4_three_turn_20260929.sim.log` 使用 32K KV、真实 46-token
+ChatML 首轮输入和 DDR 时序模型。最新检查点为 `sim_cycles=100,000,000`，仿真主机累计耗时
+5,593.206 秒；日志仍在 `INPUT_READY index=1`，没有输出 token，因此不能从该长对话结果报告
+SoC token/s。该仿真仍在远端运行。
+
+上一份完整 SoC post-synth 报告 `.work/vivado_soc_xc7a200t_120mhz_vec4_20260929/` 显示顶层
+342,188 LUT（其中 23,644 LUTRAM）、363 RAMB36、500 DSP；Matrix/Vector 子层 165,987 LUT，
+Complex 子层 80,487 LUT。Matrix/Vector 的主要逻辑热点是 direct-array controller 92,525 LUT
+和 requant pipeline 69,172 LUT。该报告的 setup WNS 为 **-15.051 ns**，154,003 个 endpoint
+失败；最差路径从 L1 response-count 寄存器到 Complex Dynamic-A8 `int_absmax_q`，逻辑 34 级、
+数据延迟 22.857 ns（未布局估计中的 route delay 16.804 ns）。因此该版本既超出 XC7A200T 的 LUT
+容量，也没有通过 120 MHz setup 检查。另一轮 `AreaOptimized_high` 综合仍在运行，尚无最终报告。
+
+针对最差路径的八路 INT8 absmax 归约，RTL 已把串行最大值比较改成 8→4→2→1 的平衡树；每个
+L1 beat 的输入/输出速率不变，数值合同不变。随后又把 INT8 scale 的 32×8 乘积与 RNE/饱和拆成
+两个带弹性 valid/ready 的流水级，目标仍是每周期接收一个 L1 beat。远端 Complex engine
+全量回归通过，最终 `tb_npu_complex_engine PASS`。
+
+针对同一个 Complex 动态 A8 子模块的 XC7A200T speed-grade -3、8.333 ns out-of-context
+综合结果如下；这是综合时序估计，不含布局布线，不能替代全 SoC implementation：
+
+| 版本 | LUT | FF | WNS | setup 失败端点 | 最差路径 |
+| --- | ---: | ---: | ---: | ---: | --- |
+| 原串行 max 与 scale 输出 | 6,754 | 1,648 | -13.274 ns | 283 | pass1 receive 到 INT8 absmax，21.280 ns 数据延迟、35 个逻辑级 |
+| 平衡 max tree | 6,702 | 1,641 | -5.211 ns | 239 | code multiplier 到输出 FIFO RAM，13.194 ns 数据延迟 |
+| 平衡树 + 单级 scale 输出流水 | 6,742 | 1,741 | -4.557 ns | 219 | INT8 乘积到输出量化寄存器，12.739 ns 数据延迟 |
+| 平衡树 + 乘积/RNE 两级拆分 | 6,942 | 2,082 | -3.173 ns | 111 | pass1 response beat index 到 INT8 absmax 寄存器，11.179 ns 数据延迟、17 个逻辑级 |
+
+两级拆分把 multiplier 到输出量化寄存器的长路径移走，局部 WNS 再改善 1.384 ns，但该模块仍未
+达到 120 MHz（WNS 为负），关键路径已经回到 pass1 absmax 更新。因此不能据此宣称 Complex 或
+SoC 时序通过。该局部模块约 6.9k LUT；顶层之前的 342k LUT 结果仍超出器件容量，且 SoC
+120 MHz WNS 为 -15.051 ns，必须继续拆解矩阵/L1 控制及高扇出路径。完整 chat 任务在远端运行约
+约 100 分钟时仍未输出 token；随后到达上述 100 M-cycle 检查点。另有历史 profiler 进程继续占用
+远端核，所以 host-wall 仿真速度不代表 100 MHz 硬件周期吞吐。
+
+同日导出了一个独立的四批跨层 Q 权重预取实验包
+`.work/qwen2_5_0_5b_int4/qwen25_static_full_q25ful2_prefetch4_32k/`，SHA-256
+`8a26d1176a8fd05c031794b42cfe264bd17c46cbba8ba9402be2e5b6d099f701`。它使用两个额外的
+14 KiB L1 窗口 `0xF2000..0xF5800` 和 `0xF6000..0xF9800`，仅用于跨层预取阶段，未更改默认包。
+此前将四批候选与 9 月 21 日导出的 v31 包比较，并据此记录“第 3 个输入位置分叉”。该比较
+不是同源实验：v31 使用旧版编译器图，而现在默认的两批导出同时包含后续 MQR4、attention 和
+DMA 调度修改。因此 v31 的 token `16` 与候选 `18493` 不能归因于四批预取；旧结论撤回，不能据此
+判定四批候选数值错误。
+
+2026-09-30 使用当前相同编译器源、相同 AWQ 权重、32K KV 容量、128-token Attention chunk，重新
+导出默认两批包与四批跨层 Q 预取包，并用同一个 CModel runner、同一 30-token ChatML“你好”前缀及
+8 个生成 token 并行复测。37 个执行位置的输出文件逐位相同，覆盖完整 prompt 和 8 个自回归生成
+token。两批平均 `38,458,367` cycles/position（范围 `38,456,978..38,460,002`）；四批平均
+`38,529,299`（范围 `38,527,910..38,530,934`），多 `70,932` cycles，即慢约 `0.184%`。两边每位置
+`delta_dma=35,550,832`、`delta_matrix_mac=17,224,520` 完全相同，所以四批预取既没有减少模型权重
+搬运，也没有改善关键路径周期。旧差异确实是版本不一致导致；本轮同源结果不支持启用四批方案。
+两批包 SHA-256 为 `862eca9694d70e5209a4522a2a6c583ace941d537903951ca70f1bb8c8d95947`，四批包为
+`8a26d1176a8fd05c031794b42cfe264bd17c46cbba8ba9402be2e5b6d099f701`；输出日志分别位于各自包目录
+内的 `p2-same-source-8gen.log` 和 `p4-same-source-8gen.log`。
+
+这仍不是可部署 SoC 包：两份导出清单都保持
+`fail_closed_at=full_24_layer_cmodel_numeric_validation`。当前两批生成序列与已验证 v31 的历史序列
+在第 4 个生成 token 分叉，所以没有通过 promotion gate，也不能拿本轮包启动 SoC chat。这个对照
+只证明两种调度对相同 CModel 数值一致，不证明模型语义正确；需要先把 current-source 输出与可信
+CPU/Python reference 做 teacher-forced logits/首 token 对照，再生成允许 SoC 使用的验证包。短 prompt
+还不能证明 32K KV 满载时高位 L1 暂存窗的生命周期安全。
+
+尝试以两批 current-source 包启动 32-token DDR SoC chat 时，前端按设计在仿真启动前拒绝该包，原因
+仍是上述 fail-closed 标志；stdout 记录在
+`.work/logs/qwen25_soc_current2_ddr_32tok_20260930.stdout`，没有产生 SoC 仿真周期数据。远端 120 MHz
+Vivado `AreaOptimized_high` 综合仍在执行，当前停留在 `npu_vector_controller` FSM 编码阶段，尚无
+最终 utilization/timing 报告；因此本轮也不能宣称 XC7A200T 资源或 120 MHz 时序通过。
+
+按两批 CModel 的 `38.458M` 平均周期/位置折算，100 MHz 理想上限约 `2.60` token/s；这是不包含 SoC
+DDR 时序、CPU 调度和串口完整文字输出的模型周期值，不能作为 SoC 达到 2 token/s 的证据。现有
+DDR SoC 长跑在 100M-cycle 检查点尚未生成首 token，且使用 v31 旧包；需待当前同源包完成数值检查
+后再以它做长对话 DDR 复测。实现目标仍要求实际 SoC 完整文字输出平均不低于 2 token/s。
+
+### 2026-09-30：短窗口 DMA/MIF 状态审计与目标收敛
+
+当前验收目标明确为：开启 DDR 时序仿真、等效 100 MHz 下完整输出速度不低于 **2 个用户可见
+token/s**；完整 SoC 针对 `xc7a200tfbg484-3` 的 FPGA 流程还必须在 **120 MHz（8.333 ns）**
+约束下综合并实现正 setup slack，且 LUT 不超过器件容量。token/s 以 SoC 周期计数换算，UART
+完整文字输出事件作为结束边界；单独的 CModel cycles/position 或仿真主机速度不能替代该验收。
+
+为细分 DDR 无请求窗口，`tb_npu_rv64_soc_chat` 增加 DMA FSM 状态、DMA opcode 和源/目的地址空间
+遥测。短窗口运行使用已验证格式的旧 v31 Q25FUL2 32K 包和当前 RTL，启用真实 DDR timing，运行
+到 10M 周期上限；5M 周期检查点统计如下：
+
+| 指标 | 5M 周期观测 |
+| --- | ---: |
+| MIF 有效周期 / 总周期 | 1,506,954 / 5,000,000（30.14%） |
+| MIF 无请求周期 / 总周期 | 3,468,637 / 5,000,000（69.37%） |
+| DMA 活跃周期 | 3,948,558（78.97%） |
+| Matrix / Complex 活跃周期 | 1,805,652 / 824,755 |
+| DMA 与 Matrix 同时活跃 | 1,519,635 |
+| Matrix PE slot 占用 / 可用 slot | 773,888 / 773,888（计算窗口内 100%） |
+| Matrix PE 计算窗口 / 总周期 | 193,472 / 5,000,000（3.87%） |
+| MIF AXI read beats / AR stall | 1,417,729 / 23 |
+
+按 DMA 状态空间统计，MIF 无请求且 DMA 活跃的周期中 L1→L1 为 2,379,949，DDR→L1 为 60,084，
+L1→DDR 为 850。无请求时间主要集中在 L1→L1 数据路径；DMA FSM 的高占比状态包括
+`ST_WRITE_RSP` 861,645、`ST_READ_RSP` 271,014、`ST_CONVERT` 287,128、`ST_WRITE_REQ`
+287,178、`ST_ADVANCE` 287,830 和 `ST_PREP` 290,137 周期。此轮状态统计尚未按 opcode 与状态
+交叉分桶，第二轮专门采集 opcode 分布；因此当前结论是“局部 DMA/L1 流程造成大块 MIF 空窗”，
+不能把所有 L1→L1 时间都归因于可删除的格式转换。
+
+受 10M 周期上限影响，该短跑在首个 prompt position 内超时，没有产生生成 token，不属于语义或
+chat 失败结论。完整的 v31 SoC 长跑仍在后台，已推进到首轮输入 index 2，尚无 token 输出；它用于
+确认长上下文行为，不能代表当前编译器产物。下一轮优化优先依据 opcode 交叉统计削减静态权重图
+中的串行 L1 交接/变换，并令这些可预知操作与 DDR→L1 预取重叠；保留 MQR4 累加依赖和现有 8-PE
+计算规模，除非更完整的计数证明 PE 阵列成为服务率瓶颈。
+
+远端 SoC 120 MHz `AreaOptimized_high` Vivado 作业仍运行超过一天，日志停留在
+`npu_vector_controller` FSM 编码，没有产生 utilization、timing 或 route 结果。该流程目标器件为
+`xc7a200tfbg484-3`，脚本约束 LUT 上限 134,600，并在综合与布局布线后分别检查 120 MHz setup
+slack；当前状态不等同于综合通过。短窗口仿真日志为
+`.work/logs/qwen25_dma_state_audit.sim.log`，完整长跑日志为
+`.work/logs/qwen25_soc_vec4_three_turn_20260929.sim.log`。
+
+### 2026-09-30：对齐 L1 PACK/SPLIT 批量通路
+
+DMA 单元原有的 byte-mode PACK/SPLIT 即使源、目的都在 L1，也逐字节执行读、转换和写；对齐的
+整字节段因此没有利用已经存在的 64-bit L1 读写宽度。本次在 datapath 中增加受限快路径：仅当
+PACK/SPLIT 两端均为 L1、段长度至少 8 字节且为 8 的倍数、段间距为 8 的倍数、当前源/目的地址
+均对齐且传输类型相同、无需数值转换时，一次搬运一个 64-bit beat。非对齐、尾段和其他转换继续
+走原 byte-mode 路径，维持原语义。
+
+DMA 单元 Verilator 测试通过：同一组 4×16-byte、stride=24 的 PACK 中，对齐版本为 67 周期、8 次
+L1 读；非对齐 fallback 为 211 周期、12 次 L1 读，数据逐字节一致，padding 未被覆盖。对齐 SPLIT
+同样为 67 周期、8 次 L1 读，输出和行间 padding 检查通过。该用例局部延迟降低约 68.2%。
+
+随后使用相同 v31 Q25FUL2 DDR 仿真输入，比较当前 RTL 与旧基线在相同 3M 仿真周期检查点的累计
+计数。当前 SoC 仿真中完成的程序命令从 2,753 增至 3,413（+24.0%），Matrix done 从 1,645 增至
+1,941（+18.0%），Matrix 计算窗口由 126,784 增至 163,200 周期，窗口内 PE slots 两边都是
+100% 占用。MIF 有效周期由 1,075,316 增至 1,169,830（+8.8%），AXI read beats 由 1,012,681
+增至 1,100,050（+8.6%），MIF 无请求周期由 1,902,284 降至 1,807,217（-5.0%）。DMA 活跃周期
+反而由 2,406,122 降至 2,320,569，说明同周期完成更多图节点并不依赖让 DMA 长时间忙等。
+
+MIF 无请求且 DMA 执行 L1→L1 操作的累计周期由 1,287,418 降至 1,103,407（-14.3%）；其中
+PACK opcode 周期由 491,579 降至 175,315（-64.3%），SPLIT 由 353,456 降至 281,097（-20.5%）。
+该短窗证实快路径命中了实际图中的 PACK/SPLIT，并使 SoC 每个固定周期窗口推进更多命令和矩阵
+工作。因为两个检查点的工作进度不同，状态绝对值不是稳态 token/s；而且仿真仍在首个 prefill
+位置内，不能据此宣称 2 token/s，也不能换算为硬件真实时间性能。
+
+SoC A/B 日志保存在远端 `.work/logs/qwen25_dma_opcode_audit.sim.log`（旧基线）和
+`.work/logs/qwen25_dmaopt_opcode_audit_4m.sim.log`（新 RTL，3M 检查点）；完整 DDR 长对话后台任务
+使用当前 DMA RTL，输出在 `.work/logs/qwen25_soc_dmaopt_three_turn_20260930.stdout`，仿真遥测在
+同名 `.sim.log`。新 RTL 仍需由正在进行的 XC7A200T 全核 120 MHz 流程验证 setup slack 与 LUT；该
+Vivado 流程目前尚无结果，因此时序验收未完成。

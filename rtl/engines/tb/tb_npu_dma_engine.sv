@@ -316,6 +316,144 @@ module tb_npu_dma_engine;
         l1.mem['h203] != 8'h55)
       $fatal(1, "DMA COPY_1D data mismatch");
 
+    /* Aligned L1 PACK segments can move eight bytes per DMA beat. */
+    for (int unsigned byte_index = 0; byte_index < 96; byte_index++)
+      l1.mem['h3000 + byte_index] = 8'((byte_index * 17 + 9) & 'hff);
+    for (int unsigned byte_index = 0; byte_index < 64; byte_index++)
+      l1.mem['h3400 + byte_index] = 8'haa;
+    desc = '0;
+    opcode = NPU_DMA_PACK;
+    put8('h00, 8'h01);
+    put8('h01, 8'h01);
+    put16('h02, 16'd256);
+    put64('h08, 64'h3000);
+    put64('h20, 64'h3400);
+    put32('h38, 32'h0000_00c3);
+    put8('h40, 8'd1);
+    put8('h41, 8'd0);
+    put8('h42, 8'd0);
+    put8('h43, 8'd0);
+    put8('h44, 8'd0);
+    put8('h45, 8'd1);
+    put32('h48, 32'd4);
+    put64('h98, 64'd96);
+    put64('ha0, 64'd64);
+    put16('ha8, 16'd4);
+    put16('haa, 16'd16);
+    put32('hac, 32'd24);
+    transfer_start_cycle = cycle_count;
+    clear_l1_read_trace();
+    submit_and_expect(NPU_STATUS_SUCCESS);
+    burst16_cycles = cycle_count - transfer_start_cycle;
+    if (done_progress != 64 || l1_read_trace_count != 8 ||
+        burst16_cycles > 120)
+      $fatal(1, "DMA aligned PACK progress=%0d reads=%0d cycles=%0d",
+             done_progress, l1_read_trace_count, burst16_cycles);
+    $display("TB_DMA_ALIGNED_BYTE_PACK bytes=64 cycles=%0d l1_reads=%0d",
+             burst16_cycles, l1_read_trace_count);
+    for (int unsigned segment = 0; segment < 4; segment++) begin
+      for (int unsigned byte_index = 0; byte_index < 16; byte_index++) begin
+        if (l1.mem['h3400 + segment * 16 + byte_index] !==
+            l1.mem['h3000 + segment * 24 + byte_index])
+          $fatal(1, "DMA aligned PACK mismatch segment=%0d byte=%0d",
+                 segment, byte_index);
+      end
+    end
+
+    /* Misaligned addresses retain the byte-serial correctness fallback. */
+    for (int unsigned byte_index = 0; byte_index < 96; byte_index++)
+      l1.mem['h3901 + byte_index] = 8'((byte_index * 11 + 7) & 'hff);
+    for (int unsigned byte_index = 0; byte_index < 64; byte_index++)
+      l1.mem['h3a01 + byte_index] = 8'haa;
+    desc = '0;
+    opcode = NPU_DMA_PACK;
+    put8('h00, 8'h01);
+    put8('h01, 8'h01);
+    put16('h02, 16'd256);
+    put64('h08, 64'h3901);
+    put64('h20, 64'h3a01);
+    put32('h38, 32'h0000_00c3);
+    put8('h40, 8'd1);
+    put8('h41, 8'd0);
+    put8('h42, 8'd0);
+    put8('h43, 8'd0);
+    put8('h44, 8'd0);
+    put8('h45, 8'd1);
+    put32('h48, 32'd4);
+    put64('h98, 64'd96);
+    put64('ha0, 64'd64);
+    put16('ha8, 16'd4);
+    put16('haa, 16'd16);
+    put32('hac, 32'd24);
+    transfer_start_cycle = cycle_count;
+    clear_l1_read_trace();
+    submit_and_expect(NPU_STATUS_SUCCESS);
+    burst256_cycles = cycle_count - transfer_start_cycle;
+    if (done_progress != 64 || l1_read_trace_count < 8 ||
+        burst256_cycles < burst16_cycles * 2)
+      $fatal(1, "DMA unaligned PACK progress=%0d reads=%0d cycles=%0d fast=%0d",
+             done_progress, l1_read_trace_count, burst256_cycles,
+             burst16_cycles);
+    $display("TB_DMA_UNALIGNED_BYTE_PACK bytes=64 cycles=%0d l1_reads=%0d",
+             burst256_cycles, l1_read_trace_count);
+    for (int unsigned segment = 0; segment < 4; segment++) begin
+      for (int unsigned byte_index = 0; byte_index < 16; byte_index++) begin
+        if (l1.mem['h3a01 + segment * 16 + byte_index] !==
+            l1.mem['h3901 + segment * 24 + byte_index])
+          $fatal(1, "DMA unaligned PACK mismatch segment=%0d byte=%0d",
+                 segment, byte_index);
+      end
+    end
+
+    /* SPLIT uses the same fast beat in reverse while preserving row gaps. */
+    for (int unsigned byte_index = 0; byte_index < 64; byte_index++)
+      l1.mem['h3600 + byte_index] = 8'((byte_index * 23 + 5) & 'hff);
+    for (int unsigned byte_index = 0; byte_index < 96; byte_index++)
+      l1.mem['h3800 + byte_index] = 8'haa;
+    desc = '0;
+    opcode = NPU_DMA_SPLIT;
+    put8('h00, 8'h01);
+    put8('h01, 8'h01);
+    put16('h02, 16'd256);
+    put64('h08, 64'h3600);
+    put64('h20, 64'h3800);
+    put32('h38, 32'h0000_00c3);
+    put8('h40, 8'd1);
+    put8('h41, 8'd0);
+    put8('h42, 8'd0);
+    put8('h43, 8'd0);
+    put8('h44, 8'd0);
+    put8('h45, 8'd1);
+    put32('h48, 32'd4);
+    put64('h98, 64'd64);
+    put64('ha0, 64'd96);
+    put16('ha8, 16'd4);
+    put16('haa, 16'd16);
+    put32('hac, 32'd24);
+    transfer_start_cycle = cycle_count;
+    clear_l1_read_trace();
+    submit_and_expect(NPU_STATUS_SUCCESS);
+    burst16_cycles = cycle_count - transfer_start_cycle;
+    if (done_progress != 64 || l1_read_trace_count != 8 ||
+        burst16_cycles > 120)
+      $fatal(1, "DMA aligned SPLIT progress=%0d reads=%0d cycles=%0d",
+             done_progress, l1_read_trace_count, burst16_cycles);
+    $display("TB_DMA_ALIGNED_BYTE_SPLIT bytes=64 cycles=%0d l1_reads=%0d",
+             burst16_cycles, l1_read_trace_count);
+    for (int unsigned segment = 0; segment < 4; segment++) begin
+      for (int unsigned byte_index = 0; byte_index < 16; byte_index++) begin
+        if (l1.mem['h3800 + segment * 24 + byte_index] !==
+            l1.mem['h3600 + segment * 16 + byte_index])
+          $fatal(1, "DMA aligned SPLIT mismatch segment=%0d byte=%0d",
+                 segment, byte_index);
+      end
+      for (int unsigned byte_index = 16; byte_index < 24; byte_index++) begin
+        if (l1.mem['h3800 + segment * 24 + byte_index] !== 8'haa)
+          $fatal(1, "DMA aligned SPLIT overwrote padding segment=%0d byte=%0d",
+                 segment, byte_index);
+      end
+    end
+
     // The byte-wide descriptor encodes the complete AXI4 range: LEN=255 is
     // legal and represents 256 beats without a separate sentinel encoding.
     put8('h44, 8'd255);

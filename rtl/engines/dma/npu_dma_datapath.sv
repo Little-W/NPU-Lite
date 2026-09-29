@@ -233,7 +233,13 @@ module npu_dma_datapath (
     {1'b0, current_dst_addr_q} +
     {47'd0, dtype_storage_bytes(transfer_dst_dtype)};
   wire [31:0] fast_remaining_elements =
-    shape_for_inner_dim - inner_index_q;
+    byte_mode
+      ? ({16'd0, segment_bytes} - {16'd0, segment_byte_q})
+      : (shape_for_inner_dim - inner_index_q);
+  wire fast_aligned_byte_segment =
+    byte_mode && src_space == 0 && dst_space == 0 &&
+    segment_bytes >= 16'd8 && segment_bytes[2:0] == 3'd0 &&
+    segment_stride[2:0] == 3'd0;
   wire [NPU_DMA_FAST_BEAT_COUNT_W-1:0] fast_requested_beats =
     (src_space == 1 && dst_space == 0)
       ? ({1'b0, burst_beats_minus1} + 9'd1)
@@ -581,9 +587,10 @@ module npu_dma_datapath (
     {1'b0, src_base[47:0]} < dst_region_end &&
     {1'b0, dst_base[47:0]} < src_region_end;
   assign fast_candidate_o =
-    (opcode_i == NPU_DMA_COPY_1D || opcode_i == NPU_DMA_COPY_ND ||
-     opcode_i == NPU_DMA_GATHER_ND ||
-     opcode_i == NPU_DMA_SCATTER_ND) &&
+    (((opcode_i == NPU_DMA_COPY_1D || opcode_i == NPU_DMA_COPY_ND ||
+       opcode_i == NPU_DMA_GATHER_ND ||
+       opcode_i == NPU_DMA_SCATTER_ND) && !byte_mode) ||
+     fast_aligned_byte_segment) &&
     convert_mode == 8'd0 &&
     transfer_src_dtype == transfer_dst_dtype &&
     current_src_addr_q[2:0] == 3'd0 &&
@@ -595,7 +602,9 @@ module npu_dma_datapath (
   assign fast_beat_o = fast_beat_q;
   assign fast_beats_remaining_o = fast_beats_remaining_q;
   assign fast_row_has_more_o =
-    inner_index_q + {24'd0, fast_elements} < shape_for_inner_dim;
+    byte_mode
+      ? ({16'd0, segment_byte_q} + 32'd8 < {16'd0, segment_bytes})
+      : (inner_index_q + {24'd0, fast_elements} < shape_for_inner_dim);
   assign fast_burst_row_has_more_o =
     inner_index_q + fast_burst_elements < shape_for_inner_dim;
   assign fast_prefetch_beats_o =
@@ -816,7 +825,11 @@ module npu_dma_datapath (
           end else if (write_success_i) begin
             if (fast_beat_q) begin
               progress_q <= progress_q + 64'd8;
-              if (fast_beats_remaining_q > 9'd1) begin
+              if (byte_mode) begin
+                segment_byte_q <= segment_byte_q + 16'd8;
+                current_src_addr_q <= current_src_addr_q + 49'd8;
+                current_dst_addr_q <= current_dst_addr_q + 49'd8;
+              end else if (fast_beats_remaining_q > 9'd1) begin
                 fast_beats_remaining_q <= fast_beats_remaining_q - 1'b1;
                 inner_index_q <= inner_index_q + {24'd0, fast_elements};
                 current_src_addr_q <= current_src_addr_q + 49'd8;
