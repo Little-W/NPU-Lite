@@ -132,6 +132,8 @@ module npu_dma_datapath (
   logic [1:0] transpose_tile_read_index_q;
   logic [1:0] transpose_tile_write_index_q;
   logic [255:0] transpose_tile_data_q;
+  wire [7:0] transpose_tile_write_bit_index =
+    {2'b00, transpose_tile_write_index_q, 4'b0000};
 
   logic [8:0] gather_block_index_q;
   logic [48:0] indexed_linear_base_q;
@@ -683,14 +685,10 @@ module npu_dma_datapath (
     end else if (transpose_tile_mode) begin
       write_strb_o = 8'hff;
       write_data_o = {
-        transpose_tile_data_q[
-          192 + {transpose_tile_write_index_q, 4'b0000} +: 16],
-        transpose_tile_data_q[
-          128 + {transpose_tile_write_index_q, 4'b0000} +: 16],
-        transpose_tile_data_q[
-           64 + {transpose_tile_write_index_q, 4'b0000} +: 16],
-        transpose_tile_data_q[
-                {transpose_tile_write_index_q, 4'b0000} +: 16]
+        transpose_tile_data_q[8'd192 + transpose_tile_write_bit_index +: 16],
+        transpose_tile_data_q[8'd128 + transpose_tile_write_bit_index +: 16],
+        transpose_tile_data_q[8'd64 + transpose_tile_write_bit_index +: 16],
+        transpose_tile_data_q[transpose_tile_write_bit_index +: 16]
       };
     end else begin
       write_data_o = store_element_data(

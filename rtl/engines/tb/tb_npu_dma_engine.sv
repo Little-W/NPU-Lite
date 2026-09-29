@@ -667,7 +667,7 @@ module tb_npu_dma_engine;
     for (int unsigned row = 0; row < 8; row++) begin
       for (int unsigned col = 0; col < 8; col++) begin
         logic [15:0] source_word;
-        source_word = 16'h4000 + row * 16 + col;
+        source_word = 16'(16'h4000 + row * 16 + col);
         l1.mem['h1000 + row * 16 + col * 2] = source_word[7:0];
         l1.mem['h1001 + row * 16 + col * 2] = source_word[15:8];
         l1.mem['h1800 + row * 16 + col * 2] = 8'haa;
@@ -707,7 +707,7 @@ module tb_npu_dma_engine;
       for (int unsigned col = 0; col < 8; col++) begin
         logic [15:0] expected_word;
         logic [15:0] actual_word;
-        expected_word = 16'h4000 + row * 16 + col;
+        expected_word = 16'(16'h4000 + row * 16 + col);
         actual_word = {
           l1.mem['h1801 + col * 16 + row * 2],
           l1.mem['h1800 + col * 16 + row * 2]
