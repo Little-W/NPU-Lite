@@ -1442,3 +1442,6 @@ no-request `5,678,291` cycles；其中 L1→L1 DMA `3,027,741` cycles。Matrix c
 attention 与 position-specialized 两条编译路径，新增回归断言验证满块直写、尾块回退以及最终
 指令可编码。`test_qwen25_static_vertical_slice` 本机和远端各 17 项通过。当前尚未用新版指令包重跑
 DDR SoC 对话，也没有实测周期收益或新版全核 120 MHz 综合结果，因此暂不计为 token/s 或时序验收。
+按 32K 满上下文估算，每层 2 个 KV head、2048 个 16-token tile，删除 SPLIT 可省去每 head/tile
+一次 2 KiB 读取和 2 KiB 写入，即约 16 MiB/LAYER、24 层约 384 MiB/token 的 L1 本地流量；这是
+指令数据量上界估算，不等同于周期收益，也未计入较短历史的尾块回退。
