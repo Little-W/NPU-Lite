@@ -1454,3 +1454,41 @@ DDR SoC 对话，也没有实测周期收益或新版全核 120 MHz 综合结果
 按 32K 满上下文估算，每层 2 个 KV head、2048 个 16-token tile，删除 SPLIT 可省去每 head/tile
 一次 2 KiB 读取和 2 KiB 写入，即约 16 MiB/LAYER、24 层约 384 MiB/token 的 L1 本地流量；这是
 指令数据量上界估算，不等同于周期收益，也未计入较短历史的尾块回退。
+
+### 2026-09-30：INT16 L1 转置 4×4 tile DMA SoC 固定周期复核
+
+在 DMA datapath 增加 4×4 INT16 对齐 tile 转置路径后，先用 `rtl/engines/tb/tb_npu_dma_engine.sv`
+验证 8×8 矩阵转置：tile 实现为 16 次 L1 读，而逐元素通路需要 64 次；逐元素结果、边界和
+`done_progress=128` 均通过。构建了独立对象目录
+`.work/soc_qwen25_dma_tile_obj`，避免覆盖仍在运行的 SoC 仿真器。随后用同一 v31 Q25FUL2 32K
+包、同一 30-token ChatML “你好”输入、DDR timing 和 3M SoC 周期上限，对照 PACK/SPLIT 版本的
+3M 检查点。两份遥测分别为
+`.work/logs/qwen25_dmaopt_opcode_audit_4m.sim.log` 与
+`.work/logs/qwen25_soc_dma_tile_4m_v31_20260930.sim.log`。
+
+| 3M 周期计数 | PACK/SPLIT 版本 | 新 RTL 候选 | 变化 |
+| --- | ---: | ---: | ---: |
+| 已接收程序指令 | 3,413 | 3,517 | +3.0% |
+| DMA 完成 | 954 | 982 | +2.9% |
+| Matrix 完成 | 1,941 | 1,962 | +1.1% |
+| Complex 完成 | 496 | 552 | +11.3% |
+| DDR 读 beat | 1,100,050 | 1,100,290 | +0.02% |
+| MIF active cycles | 1,169,830 | 1,170,247 | +0.04% |
+| MIF no-request cycles | 1,807,217 | 1,806,770 | -0.02% |
+| DMA L1→L1 no-request cycles | 1,103,407 | 865,747 | -21.5% |
+| TRANSPOSE_2D no-request cycles | 340,050 | 69,856 | -79.5% |
+| Matrix compute window | 163,200 | 168,576 | +3.3% |
+
+新候选计算窗口内 PE slot 仍为 100%，但 compute window 只占 3M 总周期的 5.62%；DDR MIF active
+约 39.0%，读 beat 约占 64-bit、100 MHz 理论带宽的 36.7%。因此 tile 路径明显压低了转置操作
+占用的 DMA 本地服务周期，尚未让系统整体 DDR 带宽利用率接近 90%；MIF no-request 总量基本不变，
+仍需继续查找其他 L1→L1 流量、MIF 请求供给及 Matrix/Complex 之间的空窗。两版当前仿真构建
+时间不同且工作树中另有 RTL 更新，所以该 SoC 对照视为候选 RTL bundle 的固定周期结果，不将
+所有系统级增量单独归因于 tile 电路。该短跑没有生成用户可见 token，不能据此宣称达到 2 token/s；
+新 RTL 的 XC7A200T 120 MHz 综合/实现结果也尚未产出。3M 周期仿真耗时约 229 秒是主机仿真时间，
+不是 SoC 的硬件执行时间。
+
+本轮验收目标再次确认为：DDR timing SoC 在 100 MHz 等效频率下至少 **2 个完整文字 token/s**，
+并保持 `xc7a200tfbg484-3` 的 120 MHz FPGA 流程可综合，最终以正 setup slack 和器件资源报告
+确认实现约束。DMA tile 只通过了单元级功能与短周期 SoC 计数门槛，完整对话吞吐、长上下文语义、
+以及 120 MHz FPGA 结果仍未通过验收。
