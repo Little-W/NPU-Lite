@@ -1538,3 +1538,13 @@ DDR 权重重复搬运是主因；测得的 prefill 吞吐已接近当前实际�
 在被调度计算时已满载，但只占较少总周期；目前证据支持继续减少 L1/DMA 空窗并重叠预取，
 不支持增加 PE 数量。该长跑仍未输出首个可见回答 token，故完整 UART 输出速度、三轮语义和
 长对话验收仍待完成；120 MHz Vivado 综合/布局布线亦尚未有报告。
+
+进一步核对该长跑实际使用的 Q-panel 预打包结构包（静态操作数 `76,799`）后，24 层各自的
+reusable-attention context-loop 主体均为 290 条操作；未做 query panel 预打包的结构主体为
+418 条，差值正好是 128 条 query-panel `SPLIT`。这些 SPLIT 已移到 context loop 外部，避免
+每个 KV chunk 重做 query layout 转换。200M 周期时 NPU 已接收 `228,258` 条任务，完成三个
+输入位置后折算 `76,086` 条/位置，与静态图操作数相符，确认当前测试确实运行了该候选图。
+这一结构避免了长上下文循环内的重复控制和 L1 转换；但首轮当前只有 46 个输入 token，尚不足以
+量出长上下文收益，也还没有完整输出 token 的 SoC 周期数据。下一检查点应同时记录更长上下文
+下的 context-loop 迭代数、MIF active/no-request、DDR beat 和 UART token 周期，区分命令数减少
+与实际 DDR/端到端吞吐提升。
