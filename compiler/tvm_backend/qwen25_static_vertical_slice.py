@@ -997,29 +997,38 @@ def _append_reusable_attention(
         for tile in range(0, chunk_tokens, 16):
             tile_count = min(16, chunk_tokens - tile)
             for kv_head in range(QWEN25_KV_HEADS):
-                body.extend(
-                    [
-                        command(
-                            f"{prefix}.qk.t{tile}.kv{kv_head}.stage",
-                            "dma", "PACK", {"common": {
-                                "src0": {"addr": ATTENTION_KV_HISTORY_L1
-                                          + tile * 2 * KV_RECORD_BYTES
-                                          + kv_head * QWEN25_HEAD_DIM * 2,
-                                          "space": "l1", "dtype": "int16"},
-                                "dst": "full_attention_online_kv_stage_l1",
-                            }, "dma": {
-                                "segment_count": tile_count,
-                                "segment_bytes": QWEN25_HEAD_DIM * 2,
-                                "segment_stride": 2 * KV_RECORD_BYTES,
-                            }},
-                        ),
-                        command(
-                            f"{prefix}.qk.t{tile}.kv{kv_head}.transpose",
-                            "dma", "TRANSPOSE_2D", {"common": {
-                                "src0": "full_attention_online_kv_stage_l1",
-                                "dst": "full_attention_online_kv_transpose_l1",
-                            }, "dma": {"shape": [tile_count, QWEN25_HEAD_DIM]}},
-                        ),
+                panel_is_dense = tile_count == 16
+                body.append(
+                    command(
+                        f"{prefix}.qk.t{tile}.kv{kv_head}.stage",
+                        "dma", "PACK", {"common": {
+                            "src0": {"addr": ATTENTION_KV_HISTORY_L1
+                                      + tile * 2 * KV_RECORD_BYTES
+                                      + kv_head * QWEN25_HEAD_DIM * 2,
+                                      "space": "l1", "dtype": "int16"},
+                            "dst": "full_attention_online_kv_stage_l1",
+                        }, "dma": {
+                            "segment_count": tile_count,
+                            "segment_bytes": QWEN25_HEAD_DIM * 2,
+                            "segment_stride": 2 * KV_RECORD_BYTES,
+                        }},
+                    )
+                )
+                body.append(
+                    command(
+                        f"{prefix}.qk.t{tile}.kv{kv_head}.transpose",
+                        "dma", "TRANSPOSE_2D", {"common": {
+                            "src0": "full_attention_online_kv_stage_l1",
+                            # A full 16-token tile already transposes to the
+                            # Direct B-panel's 32-byte row stride.  Write it
+                            # there directly and omit the redundant SPLIT.
+                            "dst": ("full_attention_k_panel_l1" if panel_is_dense
+                                    else "full_attention_online_kv_transpose_l1"),
+                        }, "dma": {"shape": [tile_count, QWEN25_HEAD_DIM]}},
+                    )
+                )
+                if not panel_is_dense:
+                    body.append(
                         command(
                             f"{prefix}.qk.t{tile}.kv{kv_head}.b_panel",
                             "dma", "SPLIT", {"common": {
@@ -1030,9 +1039,8 @@ def _append_reusable_attention(
                                 "segment_bytes": tile_count * 2,
                                 "segment_stride": 32,
                             }},
-                        ),
-                    ]
-                )
+                        )
+                    )
                 for subhead in range(QWEN25_QUERY_HEADS // QWEN25_KV_HEADS):
                     qhead = kv_head * (QWEN25_QUERY_HEADS // QWEN25_KV_HEADS) + subhead
                     body.extend(
@@ -2046,6 +2054,7 @@ def build_document(
             # reused by all seven Q rows.
             for tile_index, (history_start, history_count) in enumerate(history_tiles):
                 for kv_head in range(QWEN25_KV_HEADS):
+                    panel_is_dense = history_count == 16
                     append(
                         f"full.layer0.attention.qk.t{tile_index}.kv{kv_head}.stage",
                         "dma", "PACK",
@@ -2072,26 +2081,35 @@ def build_document(
                         {
                             "common": {
                                 "src0": "full_attention_history_stage_l1",
-                                "dst": "full_attention_history_transpose_l1",
+                                # A 16-token transpose has a native 32-byte
+                                # destination row stride, matching the Direct
+                                # B panel.  Avoid writing and rereading a
+                                # temporary panel through SPLIT.
+                                "dst": (
+                                    "full_attention_k_panel_l1"
+                                    if panel_is_dense
+                                    else "full_attention_history_transpose_l1"
+                                ),
                             },
                             "dma": {"shape": [history_count, QWEN25_HEAD_DIM]},
                         },
                     )
-                    append(
-                        f"full.layer0.attention.qk.t{tile_index}.kv{kv_head}.b_panel",
-                        "dma", "SPLIT",
-                        {
-                            "common": {
-                                "src0": "full_attention_history_transpose_l1",
-                                "dst": "full_attention_k_panel_l1",
+                    if not panel_is_dense:
+                        append(
+                            f"full.layer0.attention.qk.t{tile_index}.kv{kv_head}.b_panel",
+                            "dma", "SPLIT",
+                            {
+                                "common": {
+                                    "src0": "full_attention_history_transpose_l1",
+                                    "dst": "full_attention_k_panel_l1",
+                                },
+                                "dma": {
+                                    "segment_count": QWEN25_HEAD_DIM,
+                                    "segment_bytes": history_count * 2,
+                                    "segment_stride": 32,
+                                },
                             },
-                            "dma": {
-                                "segment_count": QWEN25_HEAD_DIM,
-                                "segment_bytes": history_count * 2,
-                                "segment_stride": 32,
-                            },
-                        },
-                    )
+                        )
                     for subhead in range(query_heads_per_kv_head):
                         query_head = kv_head * query_heads_per_kv_head + subhead
                         append(

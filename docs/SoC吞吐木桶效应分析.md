@@ -1388,3 +1388,49 @@ SoC A/B 日志保存在远端 `.work/logs/qwen25_dma_opcode_audit.sim.log`（旧
 使用当前 DMA RTL，输出在 `.work/logs/qwen25_soc_dmaopt_three_turn_20260930.stdout`，仿真遥测在
 同名 `.sim.log`。新 RTL 仍需由正在进行的 XC7A200T 全核 120 MHz 流程验证 setup slack 与 LUT；该
 Vivado 流程目前尚无结果，因此时序验收未完成。
+
+### 2026-09-30：100M 周期区间的请求供给复核
+
+重新用 `analyze_qwen25_ddr_traffic.py` 解析旧 `soc_qwen25_vec4_obj` 长跑的 100M→200M 周期区间，
+而不是比较从启动累计的绝对数。该二进制使用 32K v31 包，早于对齐 PACK/SPLIT RTL 快路径；因此
+它作为 DMA 优化前基线，不代表当前 DMA 候选。区间 DDR 返回 `38,623,114` 个 64-bit beat，理论
+总带宽利用率为 **38.62%**；MIF active 为 `40,930,951/100,000,000` cycles，忙时 beat 密度为
+**94.36%**。MIF no-request 占 `58.88%`，而 DMA-valid idle 与 program-valid idle 分别只有
+`0.0845%`、`0.0118%`。无请求周期中，只有 DMA 活跃的 mask1 占 `33,365,094` cycles（区间的
+33.37%）；Matrix 与 Complex 单独活跃的 mask2/mask4 分别占 `7.28%`、`11.31%`。所以本窗口的
+首要问题是可用 DMA 控制器被 L1 本地转换占住，导致没有 DDR 请求可发；并非 MIF 忙时传输率不足、
+MIF 等待 DMA-valid 请求，或指令取指供给不足。
+
+Matrix compute window 占该区间 **8.06%**，窗口内 PE slots 为 `32,220,160/32,220,160`（100%）；
+这说明阵列在获准计算时已饱和，却不能据此增加 PE，因为占主导的空档在 DMA/L1 请求供给。结合
+3M 周期 A/B 中 PACK 与 SPLIT 快路径分别减少 64.3% 与 20.5% 的 opcode 周期，下一 RTL 候选应先
+瞄准仍逐元素执行的 L1→L1 `TRANSPOSE_2D`，并保持旧路径对非对齐、非 INT16 或边界 tile 的回退。
+该区间 A/B 还需在当前 DMA RTL 上重跑；完整长对话仍须等 UART token 和整轮 wall-cycle 计数，且
+120 MHz 全 SoC 综合/实现报告尚未产出，故这些局部数据不构成 token/s 或 FPGA 时序通过。
+
+同一轮另启动了完整 Q25FUL2 固定会话 SoC 验收，使用 32K 包、DDR timing 和 100 MHz 等效周期；
+首轮包含 46 个输入 token、预期最多生成 61 个 token。10M-cycle 检查点仍在 prefill，没有输出
+token，因此不计作速度结果。该窗口 MIF 有效 `4,395,320/10,000,000` cycles、无请求
+`5,538,351` cycles；Matrix PE slots 在计算窗口内为 `2,175,744/2,175,744`（100%），但
+compute window 仅占总周期 5.44%。DMA 活跃 7,650,764 cycles，其中 MIF 无请求且执行 L1→L1
+DMA 为 3,078,373 cycles。DDR 忙时 beat 密度约 94.4%，但全窗口仅返回 4,138,173 个 beat。
+这再次支持先削减 L1 本地搬运/格式变换占用并增加其与 DDR 预取重叠；不能仅凭 PE 饱和增加
+阵列规模。UART 与遥测日志分别为
+`.work/logs/qwen25_soc_ddr_2tps_reusable_fix_20260930.stdout` 和同名 `.sim.log`，尚无 token/s
+结论。
+
+该完整会话随后推进到 20M 周期，仍处于首轮 prompt prefill，尚无 UART token。10M→20M 区间新增
+DDR beat `4,051,748`（约 40.52% 理论 64-bit、100 MHz 带宽），MIF active `4,302,165` cycles，
+no-request `5,678,291` cycles；其中 L1→L1 DMA `3,027,741` cycles。Matrix compute window 新增
+`538,112` cycles（总周期的 5.38%），其 PE slot 仍为 100%。DDR AR stall 累计仍只有 23 cycles，
+所以此窗口没有证据支持增加 PE 或扩大 DDR outstanding 深度；优先级仍是降低本地 L1 重排与复制，
+并把 token/s 验收留给完整 UART 输出计时。当前 2 token/s 的硬门槛等价于完整可见输出间隔平均不
+超过 50M SoC cycles；20M prefill 检查点不能用于声称达到目标。仿真主机累计耗时约 1,094 s，
+这是远端 RTL 仿真速度，不等同于 100 MHz SoC 的实时时间。
+
+针对该瓶颈，QK attention 的完整 16-token INT16 tile 已改为 `TRANSPOSE_2D` 直接写入
+`full_attention_k_panel_l1`。该转置自然形成 32-byte 行距，与 Direct B panel ABI 一致，因此省去
+后续 L1→L1 `SPLIT`；不足 16 token 的尾块继续写临时区并走原 `SPLIT` 路径。此改动覆盖可复用
+attention 与 position-specialized 两条编译路径，新增回归断言验证满块直写、尾块回退以及最终
+指令可编码。`test_qwen25_static_vertical_slice` 本机和远端各 17 项通过。当前尚未用新版指令包重跑
+DDR SoC 对话，也没有实测周期收益或新版全核 120 MHz 综合结果，因此暂不计为 token/s 或时序验收。

@@ -20,6 +20,7 @@ from compiler.tvm_backend.qwen25_static_vertical_slice import (
     Q_PROJ_OUTPUT_L1,
     V_PROJ_OUTPUT_L1,
     QWEN25_HIDDEN,
+    QWEN25_KV_HEADS,
     QWEN25_QUERY_HEADS,
     Qwen25VerticalSliceError,
     _layer0_kv_record_indices,
@@ -383,6 +384,22 @@ class Qwen25StaticVerticalSliceTests(unittest.TestCase):
             operation for operation in operations
             if ".qk." in operation["name"] and ".a_panel" in operation["name"]
         ]
+        full_tile_transposes = [
+            operation for operation in operations
+            if ".reusable_attention.chunk0.qk.t" in operation["name"]
+            and operation["opcode"] == "TRANSPOSE_2D"
+        ]
+        self.assertEqual(len(full_tile_transposes), 8 * 2)
+        self.assertTrue(all(
+            operation["fields"]["common"]["dst"]
+            == "full_attention_k_panel_l1"
+            for operation in full_tile_transposes
+        ))
+        self.assertFalse(any(
+            ".reusable_attention.chunk0.qk." in operation["name"]
+            and operation["name"].endswith(".b_panel")
+            for operation in operations
+        ))
         qk_gemms = [
             operation for operation in operations
             if operation["opcode"] == "DIRECT_GEMM"
@@ -400,6 +417,46 @@ class Qwen25StaticVerticalSliceTests(unittest.TestCase):
             )
         compiled, image = npu_assembler.compile_document(document)
         self.assertEqual(len(image), len(compiled) * 16)
+
+        tail_document = build_document(
+            *documents,
+            projection_segments=segments,
+            constants_parameter_bytes=4096,
+            position=16,
+            kv_capacity=128,
+            wide_residual=True,
+        )
+        tail_operations = tail_document["operations"]
+        dense_tail_transposes = [
+            operation for operation in tail_operations
+            if ".attention.qk.t0." in operation["name"]
+            and operation["opcode"] == "TRANSPOSE_2D"
+        ]
+        partial_tail_transposes = [
+            operation for operation in tail_operations
+            if ".attention.qk.t1." in operation["name"]
+            and operation["opcode"] == "TRANSPOSE_2D"
+        ]
+        self.assertEqual(len(dense_tail_transposes), QWEN25_KV_HEADS)
+        self.assertTrue(all(
+            operation["fields"]["common"]["dst"]
+            == "full_attention_k_panel_l1"
+            for operation in dense_tail_transposes
+        ))
+        self.assertEqual(len(partial_tail_transposes), QWEN25_KV_HEADS)
+        self.assertTrue(all(
+            operation["fields"]["common"]["dst"]
+            == "full_attention_history_transpose_l1"
+            for operation in partial_tail_transposes
+        ))
+        tail_b_panels = [
+            operation for operation in tail_operations
+            if ".attention.qk.t1." in operation["name"]
+            and operation["name"].endswith(".b_panel")
+        ]
+        self.assertEqual(len(tail_b_panels), QWEN25_KV_HEADS)
+        tail_compiled, tail_image = npu_assembler.compile_document(tail_document)
+        self.assertEqual(len(tail_image), len(tail_compiled) * 16)
 
     def test_reusable_attention_chunk32_reduces_short_prefix_padding(self) -> None:
         documents = (
