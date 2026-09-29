@@ -1549,6 +1549,21 @@ reusable-attention context-loop 主体均为 290 条操作；未做 query panel 
 下的 context-loop 迭代数、MIF active/no-request、DDR beat 和 UART token 周期，区分命令数减少
 与实际 DDR/端到端吞吐提升。
 
+随后同一 SoC 后台运行到 `sim_cycles=300,000,000`。累计接收任务 `339,641` 条，按静态图每
+position `76,799` 条折算约 **4.42 个图 position**，平均约 **1.47 position/s**；`INPUT_READY`
+已到 `index=4`，仍在 46-token 首轮 prefill，UART 尚无 assistant token。该换算只描述输入位置
+推进，不是生成 token/s。
+
+此检查点读取 `141,644,409` 个 64-bit DDR beat，即 `1,133,155,272` byte；按 3 秒 SoC 模型时间
+折算平均约 **377.7 MB/s**，约为 64-bit、100 MHz 理论 `800 MB/s` 的 **47.2%**。MIF active 为
+`150,091,318/300,000,000` 周期（50.0%）；只看 active 窗口，读流约 **754.6 MB/s**（理论带宽
+94.3%），说明主要缺口是请求空窗而非 active burst 速率。Matrix compute window 为
+`30,626,496` 周期（10.2%），PE slots `122,505,984/122,505,984`（100%），DMA-Matrix overlap
+为 `139,575,876` 周期（46.5%）。DMA L1→L1 无请求周期达 `73,948,050`（24.6% 总周期），是下一步
+应优先拆解/消除的可见本地搬运成本；目前数据不支持增加 PE。完整遥测仍在
+`.work/logs/qwen25_soc_dmaopt_three_turn_20260930.sim.log`，该检查点尚未产生 token，不能作为
+2 token/s 或语义验收。
+
 ### 2026-09-30：四批跨层 Q 预取的 CModel 对照
 
 为判断在前一层 down-projection 尾部预取下一层 Q projection 的四个 weight batch 是否能进一步
