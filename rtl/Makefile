@@ -525,7 +525,9 @@ engine-test:
 		common/npu_sync_sdp_ram.sv \
 		common/npu_sync_fifo.sv \
 		engines/dma/npu_dma_datapath.sv \
+		engines/dma/npu_dma_axis_rx_stream.sv \
 		engines/dma/npu_dma_system_to_l1_stream.sv \
+		engines/dma/npu_dma_l1_copy_pipeline.sv \
 		engines/dma/npu_dma_controller.sv \
 		engines/dma/npu_dma_engine.sv \
 		engines/matrix/npu_matrix_scalar_local_psum_ram.sv \

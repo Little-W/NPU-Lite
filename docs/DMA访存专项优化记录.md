@@ -1338,3 +1338,19 @@ QK GEMM 已改读该 cache。该包判为无效，未运行或交给 SoC；修�
 Q cache 回退后的验证补充：远端 `python3 -m unittest compiler.tests.test_qwen25_static_vertical_slice compiler.tests.test_qwen25_static_full_token` 为 **39 项通过**。从回退后的编译器重新导出 Q25FUL2，manifest `command_count=79535`，实际 CModel sequence 每次 materialize 为 `79103` commands；同一 30-token ChatML“你好”输入完成 prefill，首个生成 token 为 `108386`，与 v31 发布参考一致。日志：`.work/logs/qwen25_prefill_qcache_rollback_cmodel_20260929.log`；包 SHA-256：`c2c3edaafc3a216f60e6c0463e21641aa97de22fa144784a8c0529eef4edd34b`。
 
 该次 CModel 单 position 约 `38,416,766` 周期，其中 DMA active `35,550,832` 周期、Matrix MAC active `17,224,520` 周期；按 100 MHz 折算的理想模型执行率约 `2.60 token/s`，不包含 SoC DDR timing 的额外停顿，不能替代真实 SoC 速度。两种 Q-cache candidate 的 CModel 首个生成 token 分别为 `21690`，故明确判负。当前只完成 CModel prefill 末端 token 的数值检查，没有完成长对话逐层 KV 对照或 SoC 性能验收；Q cache 相关编译器回退尚未作为 SoC package promotion。
+
+### 2026-09-30：L1 本地复制独立流水子模块
+
+把 DMA `COPY_1D` 的 L1→L1 快速路径从通用 DMA 控制器的状态机中拆成
+`npu_dma_l1_copy_pipeline`，使用 `npu_engine_pkg` 定义的 packed command/read/write
+request/response 类型，数据暂存改用通用 `npu_sync_fifo` 双项 FIFO。控制器负责识别合法的
+L1→L1 对齐复制并路由握手；子模块独立维护最多两个未完成读、两个未完成写和错误排空。DMA
+控制器为 860 行，复制子模块为 146 行，均低于 2,000 行，且局部复制状态、缓存和地址推进不再
+混在通用 DMA FSM 中。
+
+功能与吞吐回归：`make -C rtl/engines dma-engine` 通过，64B 复制为 61 周期；`make -C rtl
+engine-test` 通过真实 banked L1，64B 为 61 周期、1KiB 为 241 周期（约 4.25B/周期），两种情况
+都观察到读写请求重叠。模块级 Vivado OOC 目标器件为 XC7A200T，时钟约束 120MHz：1,576 LUT、
+2,372 FF，WNS `+0.806ns`。原始无 L1-copy 快速路径的控制器基线约 937 LUT；因此这是用约 639 LUT
+换本地复制吞吐的面积/性能权衡，不能计作面积下降。DMA OOC 小于 2,000 LUT；整核资源与 SoC
+时序仍需另行综合，不由本结果推断。

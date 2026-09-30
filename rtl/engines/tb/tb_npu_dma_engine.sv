@@ -24,6 +24,14 @@ module tb_npu_dma_engine;
   logic l1_rsp_ready;
   logic [63:0] l1_rsp_rdata;
   logic [2:0] l1_rsp_status;
+  logic l1_copy_write_req_valid;
+  logic l1_copy_write_req_ready;
+  logic [20:0] l1_copy_write_req_addr;
+  logic [63:0] l1_copy_write_req_data;
+  logic [7:0] l1_copy_write_req_strb;
+  logic l1_copy_write_rsp_valid;
+  logic l1_copy_write_rsp_ready;
+  logic [2:0] l1_copy_write_rsp_status;
 
   logic mif_req_valid;
   logic mif_req_ready;
@@ -51,6 +59,7 @@ module tb_npu_dma_engine;
   longint unsigned cycle_count;
   longint unsigned transfer_start_cycle;
   longint unsigned burst16_cycles;
+  longint unsigned burst64_cycles;
   longint unsigned burst256_cycles;
 
   localparam integer FAST_BURST_BENCH_BYTES = 8192;
@@ -85,6 +94,14 @@ module tb_npu_dma_engine;
     .l1_rsp_ready_o(l1_rsp_ready),
     .l1_rsp_rdata_i(l1_rsp_rdata),
     .l1_rsp_status_i(l1_rsp_status),
+    .l1_copy_write_req_valid_o(l1_copy_write_req_valid),
+    .l1_copy_write_req_ready_i(l1_copy_write_req_ready),
+    .l1_copy_write_req_addr_o(l1_copy_write_req_addr),
+    .l1_copy_write_req_data_o(l1_copy_write_req_data),
+    .l1_copy_write_req_strb_o(l1_copy_write_req_strb),
+    .l1_copy_write_rsp_valid_i(l1_copy_write_rsp_valid),
+    .l1_copy_write_rsp_ready_o(l1_copy_write_rsp_ready),
+    .l1_copy_write_rsp_status_i(l1_copy_write_rsp_status),
     .mif_req_valid_o(mif_req_valid),
     .mif_req_ready_i(mif_req_ready),
     .mif_req_write_o(mif_req_write),
@@ -115,7 +132,8 @@ module tb_npu_dma_engine;
 
   npu_single_beat_memory_model #(
     .ADDR_W(21),
-    .MEM_BYTES(32768)
+    .MEM_BYTES(32768),
+    .ENABLE_SECOND_WRITE_PORT(1'b1)
   ) l1 (
     .clk_i(clk),
     .reset_n(reset_n),
@@ -129,7 +147,15 @@ module tb_npu_dma_engine;
     .rsp_valid_o(l1_rsp_valid),
     .rsp_ready_i(l1_rsp_ready),
     .rsp_rdata_o(l1_rsp_rdata),
-    .rsp_status_o(l1_rsp_status)
+    .rsp_status_o(l1_rsp_status),
+    .write2_valid_i(l1_copy_write_req_valid),
+    .write2_ready_o(l1_copy_write_req_ready),
+    .write2_addr_i(l1_copy_write_req_addr),
+    .write2_data_i(l1_copy_write_req_data),
+    .write2_strb_i(l1_copy_write_req_strb),
+    .write2_rsp_valid_o(l1_copy_write_rsp_valid),
+    .write2_rsp_ready_i(l1_copy_write_rsp_ready),
+    .write2_rsp_status_o(l1_copy_write_rsp_status)
   );
 
   npu_single_beat_memory_model #(
@@ -153,7 +179,15 @@ module tb_npu_dma_engine;
     .rsp_valid_o(mif_rsp_valid),
     .rsp_ready_i(mif_rsp_ready),
     .rsp_rdata_o(mif_rsp_rdata),
-    .rsp_status_o(mif_rsp_status)
+    .rsp_status_o(mif_rsp_status),
+    .write2_valid_i(1'b0),
+    .write2_ready_o(),
+    .write2_addr_i(48'd0),
+    .write2_data_i(64'd0),
+    .write2_strb_i(8'd0),
+    .write2_rsp_valid_o(),
+    .write2_rsp_ready_i(1'b0),
+    .write2_rsp_status_o()
   );
 
   always #5 clk = ~clk;
@@ -269,7 +303,19 @@ module tb_npu_dma_engine;
         timeout = timeout + 1;
       end
       if (!done_valid)
-        $fatal(1, "dma done timeout");
+        $fatal(1, "dma done timeout opcode=%02x state=%0d copy=%0d dp=%0d l1req=%0d/%0d rsp=%0d/%0d dstspace=%0d addr=%x reads=%0d/%0d writes=%0d/%0d data=%0d pending=%0d outstanding=%0d",
+               opcode, dut.u_controller.state_q, dut.ctrl_l1_copy_mode,
+               dut.dp_state, l1_req_valid, l1_req_ready,
+               l1_rsp_valid, l1_rsp_ready, dut.dp_dst_space,
+               l1_req_addr,
+               dut.u_controller.u_l1_copy_pipeline.reads_issued_q,
+               dut.u_controller.u_l1_copy_pipeline.total_beats_q,
+               dut.u_controller.u_l1_copy_pipeline.writes_issued_q,
+               dut.u_controller.u_l1_copy_pipeline.total_beats_q,
+               {dut.u_controller.u_l1_copy_pipeline.u_copy_payload_fifo.g_two_entries.full_q,
+                dut.u_controller.u_l1_copy_pipeline.u_copy_payload_fifo.g_two_entries.valid_q},
+               dut.u_controller.u_l1_copy_pipeline.reads_outstanding_q,
+               dut.u_controller.u_l1_copy_pipeline.writes_outstanding_q);
       if (done_status !== expected_status)
         $fatal(1, "dma status %02x expected %02x",
                done_status, expected_status);
@@ -332,6 +378,46 @@ module tb_npu_dma_engine;
         l1.mem['h202] != 8'h7f ||
         l1.mem['h203] != 8'h55)
       $fatal(1, "DMA COPY_1D data mismatch");
+
+    /* Baseline for the aligned L1->L1 copy path.  The SoC profile shows
+     * COPY_1D as the largest local-DMA no-request opcode, so retain a cycle
+     * count here when changing its request pipeline. */
+    for (int unsigned byte_index = 0; byte_index < 64; byte_index++) begin
+      l1.mem['h1000 + byte_index] = 8'((byte_index * 29 + 7) & 'hff);
+      l1.mem['h2000 + byte_index] = 8'hcc;
+    end
+    desc = '0;
+    opcode = NPU_DMA_COPY_1D;
+    put8('h00, 8'h01);
+    put8('h01, 8'h01);
+    put16('h02, 16'd256);
+    put64('h08, 64'h1000);
+    put64('h20, 64'h2000);
+    put32('h38, 32'h0000_0041);
+    put8('h40, 8'd1);
+    put8('h41, 8'd0);
+    put8('h42, 8'd0);
+    put8('h43, 8'd0);
+    put8('h44, 8'd0);
+    put8('h45, 8'd2);
+    put32('h48, 32'd64);
+    put64('h98, 64'd64);
+    put64('ha0, 64'd64);
+    l1_trace_clear = 1'b1;
+    @(negedge clk);
+    l1_trace_clear = 1'b0;
+    transfer_start_cycle = cycle_count;
+    submit_and_expect(NPU_STATUS_SUCCESS);
+    burst64_cycles = cycle_count - transfer_start_cycle;
+    if (done_progress != 64 || l1_read_trace_count != 8)
+      $fatal(1, "DMA aligned L1 COPY progress=%0d reads=%0d",
+             done_progress, l1_read_trace_count);
+    for (int unsigned byte_index = 0; byte_index < 64; byte_index++)
+      if (l1.mem['h2000 + byte_index] !==
+          8'((byte_index * 29 + 7) & 'hff))
+        $fatal(1, "DMA aligned L1 COPY mismatch byte=%0d", byte_index);
+    $display("TB_DMA_ALIGNED_L1_COPY bytes=64 cycles=%0d reads=%0d",
+             burst64_cycles, l1_read_trace_count);
 
     /* Aligned L1 PACK segments can move eight bytes per DMA beat. */
     for (int unsigned byte_index = 0; byte_index < 96; byte_index++)
@@ -733,6 +819,59 @@ module tb_npu_dma_engine;
           $fatal(1,
             "DMA tiled transpose[%0d,%0d]=%04x expected %04x",
             col, row, actual_word, expected_word);
+      end
+    end
+
+    /* Reproduce the Qwen inline transpose contract: 16 rows of 64 INT16
+     * elements, source rows 512 bytes apart, compact 32-byte output rows.
+     * This catches descriptor validation and high-stride cursor errors
+     * without running the full SoC model. */
+    for (int unsigned row = 0; row < 16; row++) begin
+      for (int unsigned col = 0; col < 64; col++) begin
+        logic [15:0] source_word;
+        source_word = 16'(row * 64 + col + 1);
+        l1.mem['h1000 + row * 512 + col * 2] = source_word[7:0];
+        l1.mem['h1001 + row * 512 + col * 2] = source_word[15:8];
+      end
+    end
+    desc = '0;
+    opcode = NPU_DMA_TRANSPOSE_2D;
+    put8('h00, 8'h01);
+    put8('h01, 8'h01);
+    put16('h02, 16'd256);
+    put64('h08, 64'h1000);
+    put64('h20, 64'h4000);
+    put32('h38, 32'h0000_00ff);
+    put8('h40, 8'd2);
+    put8('h41, 8'd0);
+    put8('h42, 8'd0);
+    put8('h43, 8'd0);
+    put8('h44, 8'd7);
+    put8('h45, 8'd1);
+    put8('h46, 8'd0);
+    put8('h47, 8'd0);
+    put32('h48, 32'd16);
+    put32('h4c, 32'd64);
+    put32('h60, 32'd512);
+    put32('h78, 32'd32);
+    put64('h98, 64'd7808);
+    put64('ha0, 64'd2048);
+    submit_and_expect(NPU_STATUS_SUCCESS);
+    if (done_progress != 2048)
+      $fatal(1, "Qwen strided transpose progress=%0d expected 2048",
+             done_progress);
+    for (int unsigned row = 0; row < 64; row++) begin
+      for (int unsigned col = 0; col < 16; col++) begin
+        logic [15:0] expected_word;
+        logic [15:0] actual_word;
+        expected_word = 16'(col * 64 + row + 1);
+        actual_word = {
+          l1.mem['h4001 + row * 32 + col * 2],
+          l1.mem['h4000 + row * 32 + col * 2]
+        };
+        if (actual_word !== expected_word)
+          $fatal(1, "Qwen strided transpose[%0d,%0d]=%04x expected %04x",
+                 row, col, actual_word, expected_word);
       end
     end
 

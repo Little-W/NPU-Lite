@@ -19,6 +19,7 @@ DMA_SRCS := \
 	dma/npu_dma_datapath.sv \
 	dma/npu_dma_axis_rx_stream.sv \
 	dma/npu_dma_system_to_l1_stream.sv \
+	dma/npu_dma_l1_copy_pipeline.sv \
 	dma/npu_dma_controller.sv \
 	dma/npu_dma_engine.sv
 MATRIX_SRCS := \

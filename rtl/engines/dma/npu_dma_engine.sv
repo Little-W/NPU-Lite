@@ -25,6 +25,15 @@ module npu_dma_engine (
   input  logic [63:0]   l1_rsp_rdata_i,
   input  logic [2:0]    l1_rsp_status_i,
 
+  output logic          l1_copy_write_req_valid_o,
+  input  logic          l1_copy_write_req_ready_i,
+  output logic [20:0]   l1_copy_write_req_addr_o,
+  output logic [63:0]   l1_copy_write_req_data_o,
+  output logic [7:0]    l1_copy_write_req_strb_o,
+  input  logic          l1_copy_write_rsp_valid_i,
+  output logic          l1_copy_write_rsp_ready_o,
+  input  logic [2:0]    l1_copy_write_rsp_status_i,
+
   output logic          mif_req_valid_o,
   input  logic          mif_req_ready_i,
   output logic          mif_req_write_o,
@@ -133,6 +142,13 @@ module npu_dma_engine (
   logic [63:0] ctrl_l1_req_wdata;
   logic [7:0] ctrl_l1_req_wstrb;
   logic ctrl_l1_rsp_ready;
+  logic ctrl_l1_copy_write_req_valid;
+  logic [20:0] ctrl_l1_copy_write_req_addr;
+  logic [63:0] ctrl_l1_copy_write_req_data;
+  logic [7:0] ctrl_l1_copy_write_req_strb;
+  logic ctrl_l1_copy_write_rsp_ready;
+  logic ctrl_l1_copy_mode;
+  logic [63:0] ctrl_l1_copy_progress;
   logic ctrl_mif_req_valid;
   logic ctrl_mif_req_write;
   logic [47:0] ctrl_mif_req_addr;
@@ -180,6 +196,8 @@ module npu_dma_engine (
     .done_ready_i(done_ready_i),
     .done_status_o(done_status_o),
     .done_fault_addr_o(done_fault_addr_o),
+    .l1_copy_mode_o(ctrl_l1_copy_mode),
+    .l1_copy_progress_o(ctrl_l1_copy_progress),
     .l1_req_valid_o(ctrl_l1_req_valid),
     .l1_req_ready_i(l1_req_ready_i),
     .l1_req_write_o(ctrl_l1_req_write),
@@ -190,6 +208,16 @@ module npu_dma_engine (
     .l1_rsp_ready_o(ctrl_l1_rsp_ready),
     .l1_rsp_rdata_i((stream_active || axis_rx_active) ? 64'd0 : l1_rsp_rdata_i),
     .l1_rsp_status_i((stream_active || axis_rx_active) ? 3'd0 : l1_rsp_status_i),
+    .l1_copy_write_req_valid_o(ctrl_l1_copy_write_req_valid),
+    .l1_copy_write_req_ready_i(l1_copy_write_req_ready_i),
+    .l1_copy_write_req_addr_o(ctrl_l1_copy_write_req_addr),
+    .l1_copy_write_req_data_o(ctrl_l1_copy_write_req_data),
+    .l1_copy_write_req_strb_o(ctrl_l1_copy_write_req_strb),
+    .l1_copy_write_rsp_valid_i(
+      stream_active ? 1'b0 : l1_copy_write_rsp_valid_i),
+    .l1_copy_write_rsp_ready_o(ctrl_l1_copy_write_rsp_ready),
+    .l1_copy_write_rsp_status_i(
+      stream_active ? 3'd0 : l1_copy_write_rsp_status_i),
     .mif_req_valid_o(ctrl_mif_req_valid),
     .mif_req_ready_i(mif_req_ready_i),
     .mif_req_write_o(ctrl_mif_req_write),
@@ -410,6 +438,11 @@ module npu_dma_engine (
     l1_req_addr_o = stream_active ? stream_l1_req_addr : ctrl_l1_req_addr;
     l1_req_wdata_o = stream_active ? stream_l1_req_wdata : ctrl_l1_req_wdata;
     l1_req_wstrb_o = stream_active ? stream_l1_req_wstrb : ctrl_l1_req_wstrb;
+    l1_copy_write_req_valid_o = ctrl_l1_copy_write_req_valid;
+    l1_copy_write_req_addr_o = ctrl_l1_copy_write_req_addr;
+    l1_copy_write_req_data_o = ctrl_l1_copy_write_req_data;
+    l1_copy_write_req_strb_o = ctrl_l1_copy_write_req_strb;
+    l1_copy_write_rsp_ready_o = ctrl_l1_copy_write_rsp_ready;
     l1_rsp_ready_o = stream_active ? stream_l1_rsp_ready : ctrl_l1_rsp_ready;
     if (axis_rx_active || axis_rx_start) begin
       mif_req_valid_o = axis_rx_mif_req_valid;
@@ -448,5 +481,6 @@ module npu_dma_engine (
     external_axis_fault_addr_o = axis_rx_fault_addr;
   end
 
-  assign done_progress_o = dp_progress;
+  assign done_progress_o = ctrl_l1_copy_mode
+    ? ctrl_l1_copy_progress : dp_progress;
 endmodule

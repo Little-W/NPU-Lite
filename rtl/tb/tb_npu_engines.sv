@@ -63,6 +63,14 @@ module tb_npu_engines;
     logic dma_l1_rsp_ready;
     logic [63:0] dma_l1_rsp_rdata;
     logic [2:0] dma_l1_rsp_status;
+    logic dma_copy_l1_req_valid;
+    logic dma_copy_l1_req_ready;
+    logic [20:0] dma_copy_l1_req_addr;
+    logic [63:0] dma_copy_l1_req_wdata;
+    logic [7:0] dma_copy_l1_req_wstrb;
+    logic dma_copy_l1_rsp_valid;
+    logic dma_copy_l1_rsp_ready;
+    logic [2:0] dma_copy_l1_rsp_status;
     logic dma_mif_req_valid;
     logic dma_mif_req_ready;
     logic dma_mif_req_write;
@@ -165,32 +173,35 @@ module tb_npu_engines;
     logic [31:0] cycle_count_q;
     logic [31:0] l1_engine_handshakes_q;
     logic [31:0] mif_handshakes_q;
+    logic [31:0] l1_copy_bench_start_cycle;
+    logic [31:0] l1_copy_bench_cycles;
+    logic l1_copy_saw_read_overlap;
     logic unused_l1_client5;
     logic unused_shared_pe_status;
     integer byte_index;
 
     assign l1_req_valid = {
-        1'b0, complex_l1_req_valid, vector_l1_req_valid,
+        dma_copy_l1_req_valid, complex_l1_req_valid, vector_l1_req_valid,
         matrix_l1_req_valid, dma_l1_req_valid, bfm_req_valid
     };
     assign l1_req_write = {
-        1'b0, complex_l1_req_write, vector_l1_req_write,
+        1'b1, complex_l1_req_write, vector_l1_req_write,
         matrix_l1_req_write, dma_l1_req_write, bfm_req_write
     };
     assign l1_req_addr = {
-        21'd0, {1'b0, complex_l1_req_addr}, {1'b0, vector_l1_req_addr},
+        dma_copy_l1_req_addr, {1'b0, complex_l1_req_addr}, {1'b0, vector_l1_req_addr},
         {1'b0, matrix_l1_req_addr}, dma_l1_req_addr, bfm_req_addr
     };
     assign l1_req_wdata = {
-        64'd0, complex_l1_req_wdata, vector_l1_req_wdata,
+        dma_copy_l1_req_wdata, complex_l1_req_wdata, vector_l1_req_wdata,
         matrix_l1_req_wdata, dma_l1_req_wdata, bfm_req_wdata
     };
     assign l1_req_wstrb = {
-        8'd0, complex_l1_req_wstrb, vector_l1_req_wstrb,
+        dma_copy_l1_req_wstrb, complex_l1_req_wstrb, vector_l1_req_wstrb,
         matrix_l1_req_wstrb, dma_l1_req_wstrb, bfm_req_wstrb
     };
     assign l1_rsp_ready = {
-        1'b0, complex_l1_rsp_ready, vector_l1_rsp_ready,
+        dma_copy_l1_rsp_ready, complex_l1_rsp_ready, vector_l1_rsp_ready,
         matrix_l1_rsp_ready, dma_l1_rsp_ready, bfm_rsp_ready
     };
 
@@ -214,12 +225,22 @@ module tb_npu_engines;
     assign matrix_l1_rsp_status = l1_rsp_status[2*3 +: 3];
     assign vector_l1_rsp_status = l1_rsp_status[3*3 +: 3];
     assign complex_l1_rsp_status = l1_rsp_status[4*3 +: 3];
-    assign unused_l1_client5 = ^{
-        l1_req_ready[5],
-        l1_rsp_valid[5],
-        l1_rsp_rdata[5*64 +: 64],
-        l1_rsp_status[5*3 +: 3]
-    };
+
+    always_ff @(posedge clk_i or negedge reset_n) begin
+        if (!reset_n) begin
+            l1_copy_saw_read_overlap <= 1'b0;
+        end else if (
+            u_dma.u_controller.state_q == 5'd23 &&
+            u_dma.u_controller.u_l1_copy_pipeline.reads_outstanding_q == 2'd1 &&
+            dma_l1_req_valid && dma_l1_req_ready
+        ) begin
+            l1_copy_saw_read_overlap <= 1'b1;
+        end
+    end
+    assign dma_copy_l1_req_ready = l1_req_ready[5];
+    assign dma_copy_l1_rsp_valid = l1_rsp_valid[5];
+    assign dma_copy_l1_rsp_status = l1_rsp_status[5*3 +: 3];
+    assign unused_l1_client5 = ^l1_rsp_rdata[5*64 +: 64];
     assign unused_shared_pe_status = ^{
         matrix_outer_supported,
         matrix_local_psum_valid,
@@ -296,6 +317,14 @@ module tb_npu_engines;
         .l1_rsp_ready_o(dma_l1_rsp_ready),
         .l1_rsp_rdata_i(dma_l1_rsp_rdata),
         .l1_rsp_status_i(dma_l1_rsp_status),
+        .l1_copy_write_req_valid_o(dma_copy_l1_req_valid),
+        .l1_copy_write_req_ready_i(dma_copy_l1_req_ready),
+        .l1_copy_write_req_addr_o(dma_copy_l1_req_addr),
+        .l1_copy_write_req_data_o(dma_copy_l1_req_wdata),
+        .l1_copy_write_req_strb_o(dma_copy_l1_req_wstrb),
+        .l1_copy_write_rsp_valid_i(dma_copy_l1_rsp_valid),
+        .l1_copy_write_rsp_ready_o(dma_copy_l1_rsp_ready),
+        .l1_copy_write_rsp_status_i(dma_copy_l1_rsp_status),
         .mif_req_valid_o(dma_mif_req_valid),
         .mif_req_ready_i(dma_mif_req_ready),
         .mif_req_write_o(dma_mif_req_write),
@@ -1279,6 +1308,101 @@ module tb_npu_engines;
               "invalid numeric configuration reported nonzero progress");
         check(l1_engine_handshakes_q == handshakes_before_bad_numeric,
               "invalid numeric configuration issued an L1 request");
+
+        // Exercise the pipelined L1->L1 COPY against the real banked L1BUF.
+        // The fast path must keep two source reads in flight and preserve the
+        // byte order while its independent write client drains the data FIFO.
+        for (int unsigned beat = 0; beat < 8; beat++) begin
+            l1_write_word(
+                21'h02000 + 21'(beat * 8),
+                64'hd00d_0000_0000_0000 | 64'(beat * 64'h0101_0101),
+                8'hff
+            );
+            l1_write_word(21'h03000 + 21'(beat * 8), 64'd0, 8'hff);
+        end
+        init_common(
+            dma_desc, 8'h01, 16'd256,
+            64'h02000, 64'd0, 64'd0, 64'h03000, 32'h0000_0041
+        );
+        put_u8(dma_desc, 16'h40, 8'd1);
+        put_u8(dma_desc, 16'h41, 8'd0);
+        put_u8(dma_desc, 16'h42, 8'd0);
+        put_u8(dma_desc, 16'h43, 8'd0);
+        put_u8(dma_desc, 16'h44, 8'd0);
+        put_u8(dma_desc, 16'h45, 8'd2);
+        put_u32(dma_desc, 16'h48, 32'd64);
+        put_u64(dma_desc, 16'h98, 64'd64);
+        put_u64(dma_desc, 16'ha0, 64'd64);
+        l1_copy_bench_start_cycle = cycle_count_q;
+        start_dma();
+        do @(posedge clk_i); while (!dma_done_valid);
+        check(dma_done_status == 8'h00,
+              "pipelined L1 COPY returned a failure status");
+        check(dma_done_progress == 64,
+              "pipelined L1 COPY progress mismatch");
+        l1_copy_bench_cycles = cycle_count_q - l1_copy_bench_start_cycle;
+        check(l1_copy_saw_read_overlap,
+              "L1 COPY never overlapped a source response and next read");
+        for (int unsigned beat = 0; beat < 8; beat++) begin
+            l1_read_word(21'h03000 + 21'(beat * 8), read_word);
+            check(
+                read_word == (64'hd00d_0000_0000_0000 |
+                              64'(beat * 64'h0101_0101)),
+                "pipelined L1 COPY data mismatch"
+            );
+        end
+        $display(
+            "DMA_BANKED_L1_COPY bytes=64 cycles=%0d read_overlap=1",
+            l1_copy_bench_cycles
+        );
+
+        // Repeat at a size large enough to amortize descriptor/startup cost;
+        // this exposes steady-state read/write overlap rather than only the
+        // fixed latency of an eight-beat transfer.
+        for (int unsigned beat = 0; beat < 128; beat++) begin
+            l1_write_word(
+                21'h04000 + 21'(beat * 8),
+                64'hface_0000_0000_0000 | 64'(beat * 64'h0101_0101),
+                8'hff
+            );
+            l1_write_word(21'h05000 + 21'(beat * 8), 64'd0, 8'hff);
+        end
+        init_common(
+            dma_desc, 8'h01, 16'd256,
+            64'h04000, 64'd0, 64'd0, 64'h05000, 32'h0000_0041
+        );
+        put_u8(dma_desc, 16'h40, 8'd1);
+        put_u8(dma_desc, 16'h41, 8'd0);
+        put_u8(dma_desc, 16'h42, 8'd0);
+        put_u8(dma_desc, 16'h43, 8'd0);
+        put_u8(dma_desc, 16'h44, 8'd0);
+        put_u8(dma_desc, 16'h45, 8'd2);
+        put_u32(dma_desc, 16'h48, 32'd1024);
+        put_u64(dma_desc, 16'h98, 64'd1024);
+        put_u64(dma_desc, 16'ha0, 64'd1024);
+        l1_copy_bench_start_cycle = cycle_count_q;
+        start_dma();
+        do @(posedge clk_i); while (!dma_done_valid);
+        check(dma_done_status == 8'h00,
+              "large pipelined L1 COPY returned a failure status");
+        check(dma_done_progress == 1024,
+              "large pipelined L1 COPY progress mismatch");
+        l1_copy_bench_cycles = cycle_count_q - l1_copy_bench_start_cycle;
+        check(l1_copy_saw_read_overlap,
+              "large L1 COPY never overlapped a source response and next read");
+        for (int unsigned beat = 0; beat < 128; beat++) begin
+            l1_read_word(21'h05000 + 21'(beat * 8), read_word);
+            check(
+                read_word == (64'hface_0000_0000_0000 |
+                              64'(beat * 64'h0101_0101)),
+                "large pipelined L1 COPY data mismatch"
+            );
+        end
+        $display(
+            "DMA_BANKED_L1_COPY bytes=1024 cycles=%0d read_overlap=1 bytes_per_cycle=%0d",
+            l1_copy_bench_cycles,
+            1024 / l1_copy_bench_cycles
+        );
 
         $display(
             "TB_MODULE_ENGINES_PASS l1_handshakes=%0d mif_handshakes=%0d",

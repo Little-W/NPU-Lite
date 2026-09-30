@@ -50,6 +50,7 @@ rtl/engines/complex/npu_complex_quant_stream.sv
 rtl/engines/complex/npu_complex_online_softmax_pv.sv
 rtl/engines/complex/npu_complex_engine.sv
 rtl/engines/complex/npu_complex_math_seq.sv
+rtl/engines/dma/npu_dma_l1_copy_pipeline.sv
 rtl/engines/dma/npu_dma_controller.sv
 rtl/engines/dma/npu_dma_datapath.sv
 rtl/engines/dma/npu_dma_axis_rx_stream.sv

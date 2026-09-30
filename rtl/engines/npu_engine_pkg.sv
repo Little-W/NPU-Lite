@@ -27,6 +27,37 @@ package npu_engine_pkg;
   localparam logic [NPU_DMA_FAST_BEAT_COUNT_W-1:0]
     NPU_DMA_FAST_MAX_BEATS = 9'd256;
 
+  // L1-to-L1 DMA copy command and single-beat request payloads. These packed
+  // records keep the internal copy pipeline interface aligned across modules.
+  typedef struct packed {
+    logic [20:0] src_base;
+    logic [20:0] dst_base;
+    logic [17:0] beat_count;
+  } npu_dma_l1_copy_cmd_t;
+
+  typedef struct packed {
+    logic        valid;
+    logic [20:0] addr;
+  } npu_dma_l1_read_req_t;
+
+  typedef struct packed {
+    logic        valid;
+    logic [20:0] addr;
+    logic [63:0] data;
+    logic [7:0]  strb;
+  } npu_dma_l1_write_req_t;
+
+  typedef struct packed {
+    logic        valid;
+    logic [63:0] data;
+    logic [2:0]  status;
+  } npu_dma_l1_read_rsp_t;
+
+  typedef struct packed {
+    logic        valid;
+    logic [2:0]  status;
+  } npu_dma_l1_write_rsp_t;
+
   localparam logic [7:0] NPU_MATRIX_GEMM       = 8'h40;
   localparam logic [7:0] NPU_MATRIX_BMM        = 8'h41;
   localparam logic [7:0] NPU_MATRIX_GEMM_ACCUM = 8'h42;

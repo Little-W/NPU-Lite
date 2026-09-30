@@ -140,7 +140,7 @@ module npu_single_core_top #(
 
     import npu_rtl_pkg::*;
 
-    localparam int unsigned L1_CLIENTS = 5;
+    localparam int unsigned L1_CLIENTS = 6;
 
     logic crg_core_reset_n;
     logic crg_noc_reset_n;
@@ -278,6 +278,14 @@ module npu_single_core_top #(
     logic dma_l1_rsp_ready;
     logic [63:0] dma_l1_rsp_rdata;
     logic [2:0] dma_l1_rsp_status;
+    logic dma_copy_l1_req_valid;
+    logic dma_copy_l1_req_ready;
+    logic [20:0] dma_copy_l1_req_addr;
+    logic [63:0] dma_copy_l1_req_wdata;
+    logic [7:0] dma_copy_l1_req_wstrb;
+    logic dma_copy_l1_rsp_valid;
+    logic dma_copy_l1_rsp_ready;
+    logic [2:0] dma_copy_l1_rsp_status;
 
     logic [1:0] mv_l1_req_valid;
     logic [1:0] mv_l1_req_ready;
@@ -534,9 +542,10 @@ module npu_single_core_top #(
         (|(l1_req_valid & l1_req_ready));
 
     always_comb begin
-        logic [2:0] write_candidates;
+        logic [3:0] write_candidates;
         write_candidates = {
             complex_write_intent,
+            dma_copy_l1_req_valid && !dma_copy_l1_req_addr[20],
             dma_l1_req_valid && dma_l1_req_write && !dma_l1_req_addr[20],
             fe_l1_req_valid && fe_l1_req_write
         };
@@ -545,16 +554,22 @@ module npu_single_core_top #(
         mv_external_write_hazard_all =
             (write_candidates[0] && write_candidates[1]) ||
             (write_candidates[0] && write_candidates[2]) ||
-            (write_candidates[1] && write_candidates[2]);
-        if (write_candidates[0]) begin
+            (write_candidates[0] && write_candidates[3]) ||
+            (write_candidates[1] && write_candidates[2]) ||
+            (write_candidates[1] && write_candidates[3]) ||
+            (write_candidates[2] && write_candidates[3]);
+        if (write_candidates[3]) begin
             mv_external_write_hazard_valid = 1'b1;
-            mv_external_write_hazard_addr = fe_l1_req_addr;
+            mv_external_write_hazard_addr = complex_write_intent_addr;
+        end else if (write_candidates[2]) begin
+            mv_external_write_hazard_valid = 1'b1;
+            mv_external_write_hazard_addr = dma_copy_l1_req_addr[19:0];
         end else if (write_candidates[1]) begin
             mv_external_write_hazard_valid = 1'b1;
             mv_external_write_hazard_addr = dma_l1_req_addr[19:0];
-        end else if (write_candidates[2]) begin
+        end else if (write_candidates[0]) begin
             mv_external_write_hazard_valid = 1'b1;
-            mv_external_write_hazard_addr = complex_write_intent_addr;
+            mv_external_write_hazard_addr = fe_l1_req_addr;
         end
     end
 
@@ -656,6 +671,13 @@ module npu_single_core_top #(
                 mv_external_write_valid_q <= 1'b1;
                 mv_external_write_addr_q <= fe_l1_req_addr;
                 mv_external_write_wstrb_q <= fe_l1_req_wstrb;
+            end else if (
+                dma_copy_l1_req_valid &&
+                dma_copy_l1_req_ready
+            ) begin
+                mv_external_write_valid_q <= 1'b1;
+                mv_external_write_addr_q <= dma_copy_l1_req_addr[19:0];
+                mv_external_write_wstrb_q <= dma_copy_l1_req_wstrb;
             end else if (
                 dma_l1_req_valid &&
                 dma_l1_req_ready &&
@@ -1145,6 +1167,14 @@ module npu_single_core_top #(
         .l1_rsp_ready_o(dma_l1_rsp_ready),
         .l1_rsp_rdata_i(dma_l1_rsp_rdata),
         .l1_rsp_status_i(dma_l1_rsp_status),
+        .l1_copy_write_req_valid_o(dma_copy_l1_req_valid),
+        .l1_copy_write_req_ready_i(dma_copy_l1_req_ready),
+        .l1_copy_write_req_addr_o(dma_copy_l1_req_addr),
+        .l1_copy_write_req_data_o(dma_copy_l1_req_wdata),
+        .l1_copy_write_req_strb_o(dma_copy_l1_req_wstrb),
+        .l1_copy_write_rsp_valid_i(dma_copy_l1_rsp_valid),
+        .l1_copy_write_rsp_ready_o(dma_copy_l1_rsp_ready),
+        .l1_copy_write_rsp_status_i(dma_copy_l1_rsp_status),
         .mif_req_valid_o(dma_mem_req_valid),
         .mif_req_ready_i(dma_mem_req_ready),
         .mif_req_write_o(dma_mem_req_write),
@@ -1268,8 +1298,9 @@ module npu_single_core_top #(
     npu_complex_engine u_complex_engine (
         .write_intent_o(complex_write_intent),
         .write_intent_addr_o(complex_write_intent_addr),
-        .external_write_hazard_i((|unused_l1_write_pending[3:0]) || panel_write_pending
+        .external_write_hazard_i((|unused_l1_write_pending[3:0]) || unused_l1_write_pending[5] || panel_write_pending
             || (fe_l1_req_valid && fe_l1_req_write)
+            || dma_copy_l1_req_valid
             || (dma_l1_req_valid && dma_l1_req_write)
             || (|(mv_l1_req_valid & mv_l1_req_write))),
         .clk_i(core_clk_i),
@@ -1297,18 +1328,21 @@ module npu_single_core_top #(
     );
 
     assign l1_req_valid = {
+        dma_copy_l1_req_valid,
         complex_l1_req_valid,
         mv_l1_req_valid,
         dma_l1_req_valid,
         fe_l1_req_valid
     };
     assign l1_req_write = {
+        1'b1,
         complex_l1_req_write,
         mv_l1_req_write,
         dma_l1_req_write,
         fe_l1_req_write
     };
     assign l1_req_addr = {
+        dma_copy_l1_req_addr,
         1'b0, complex_l1_req_addr,
         1'b0, mv_l1_req_addr[39:20],
         1'b0, mv_l1_req_addr[19:0],
@@ -1316,18 +1350,21 @@ module npu_single_core_top #(
         1'b0, fe_l1_req_addr
     };
     assign l1_req_wdata = {
+        dma_copy_l1_req_wdata,
         complex_l1_req_wdata,
         mv_l1_req_wdata,
         dma_l1_req_wdata,
         fe_l1_req_wdata
     };
     assign l1_req_wstrb = {
+        dma_copy_l1_req_wstrb,
         complex_l1_req_wstrb,
         mv_l1_req_wstrb,
         dma_l1_req_wstrb,
         fe_l1_req_wstrb
     };
     assign l1_rsp_ready = {
+        dma_copy_l1_rsp_ready,
         complex_l1_rsp_ready,
         mv_l1_rsp_ready,
         dma_l1_rsp_ready,
@@ -1338,11 +1375,13 @@ module npu_single_core_top #(
     assign dma_l1_req_ready = l1_req_ready[1];
     assign mv_l1_req_ready = l1_req_ready[2 +: 2];
     assign complex_l1_req_ready = l1_req_ready[4];
+    assign dma_copy_l1_req_ready = l1_req_ready[5];
 
     assign fe_l1_rsp_valid = l1_rsp_valid[0];
     assign dma_l1_rsp_valid = l1_rsp_valid[1];
     assign mv_l1_rsp_valid = l1_rsp_valid[2 +: 2];
     assign complex_l1_rsp_valid = l1_rsp_valid[4];
+    assign dma_copy_l1_rsp_valid = l1_rsp_valid[5];
 
     assign fe_l1_rsp_rdata = l1_rsp_rdata[0*64 +: 64];
     assign dma_l1_rsp_rdata = l1_rsp_rdata[1*64 +: 64];
@@ -1353,6 +1392,7 @@ module npu_single_core_top #(
     assign dma_l1_rsp_status = l1_rsp_status[1*3 +: 3];
     assign mv_l1_rsp_status = l1_rsp_status[2*3 +: 6];
     assign complex_l1_rsp_status = l1_rsp_status[4*3 +: 3];
+    assign dma_copy_l1_rsp_status = l1_rsp_status[5*3 +: 3];
 
     npu_l1buf #(
         .CLIENTS(L1_CLIENTS),

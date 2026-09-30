@@ -12,6 +12,8 @@ module npu_dma_controller (
   input  logic          done_ready_i,
   output logic [7:0]    done_status_o,
   output logic [47:0]   done_fault_addr_o,
+  output logic          l1_copy_mode_o,
+  output logic [63:0]   l1_copy_progress_o,
 
   output logic          l1_req_valid_o,
   input  logic          l1_req_ready_i,
@@ -23,6 +25,15 @@ module npu_dma_controller (
   output logic          l1_rsp_ready_o,
   input  logic [63:0]   l1_rsp_rdata_i,
   input  logic [2:0]    l1_rsp_status_i,
+
+  output logic          l1_copy_write_req_valid_o,
+  input  logic          l1_copy_write_req_ready_i,
+  output logic [20:0]   l1_copy_write_req_addr_o,
+  output logic [63:0]   l1_copy_write_req_data_o,
+  output logic [7:0]    l1_copy_write_req_strb_o,
+  input  logic          l1_copy_write_rsp_valid_i,
+  output logic          l1_copy_write_rsp_ready_o,
+  input  logic [2:0]    l1_copy_write_rsp_status_i,
 
   output logic          mif_req_valid_o,
   input  logic          mif_req_ready_i,
@@ -133,7 +144,8 @@ module npu_dma_controller (
     ST_STREAM_WAIT,
     ST_GATHER_INDEX_REQ,
     ST_GATHER_INDEX_RSP,
-    ST_GATHER_MUL
+    ST_GATHER_MUL,
+    ST_L1_COPY_RUN = 5'd23
   } state_t;
 
   localparam logic [1:0] ADVANCE_PREP  = 2'd0;
@@ -145,6 +157,18 @@ module npu_dma_controller (
   logic [7:0] opcode_q;
   logic [7:0] status_q;
   logic [47:0] fault_addr_q;
+  logic l1_copy_mode_q;
+  npu_dma_l1_copy_cmd_t l1_copy_cmd;
+  npu_dma_l1_read_req_t l1_copy_read_req;
+  npu_dma_l1_read_rsp_t l1_copy_read_rsp;
+  npu_dma_l1_write_req_t l1_copy_write_req;
+  npu_dma_l1_write_rsp_t l1_copy_write_rsp;
+  logic l1_copy_pipeline_done;
+  logic [7:0] l1_copy_status;
+  logic [47:0] l1_copy_fault_addr;
+  logic [63:0] l1_copy_progress;
+  logic l1_copy_read_rsp_ready;
+  logic l1_copy_write_rsp_ready;
 
   wire [7:0] desc_version = desc_q[7:0];
   wire [7:0] desc_type = desc_q[15:8];
@@ -163,9 +187,40 @@ module npu_dma_controller (
   wire src_reserved_bit = desc_q[16'h46 * 8];
   wire dst_reserved_bit = desc_q[16'h47 * 8];
   wire [159:0] shape_packed = desc_q[16'h48 * 8 +: 160];
+  wire [63:0] src_region_bytes = desc_q[16'h98 * 8 +: 64];
+  wire [63:0] dst_region_bytes = desc_q[16'ha0 * 8 +: 64];
   wire [15:0] segment_count = desc_q[16'ha8 * 8 +: 16];
   wire [15:0] segment_bytes = desc_q[16'haa * 8 +: 16];
   wire [31:0] segment_stride = desc_q[16'hac * 8 +: 32];
+  wire [33:0] l1_copy_transfer_bytes =
+    src_dtype == NPU_DTYPE_INT32
+      ? ({2'd0, shape_packed[31:0]} << 2)
+      : src_dtype == NPU_DTYPE_INT16
+        ? ({2'd0, shape_packed[31:0]} << 1)
+        : {2'd0, shape_packed[31:0]};
+  wire [17:0] l1_copy_transfer_beats =
+    l1_copy_transfer_bytes[20:3];
+  assign l1_copy_cmd = {
+    dp_current_src_addr_i[20:0], dp_current_dst_addr_i[20:0],
+    l1_copy_transfer_beats
+  };
+  assign l1_copy_read_rsp = {
+    l1_rsp_valid_i, l1_rsp_rdata_i, l1_rsp_status_i
+  };
+  assign l1_copy_write_rsp = {
+    l1_copy_write_rsp_valid_i, l1_copy_write_rsp_status_i
+  };
+  assign l1_copy_write_req_valid_o = l1_copy_write_req.valid;
+  assign l1_copy_write_req_addr_o = l1_copy_write_req.addr;
+  assign l1_copy_write_req_data_o = l1_copy_write_req.data;
+  assign l1_copy_write_req_strb_o = l1_copy_write_req.strb;
+  assign l1_copy_write_rsp_ready_o = l1_copy_write_rsp_ready;
+  assign l1_copy_progress_o = l1_copy_progress;
+
+  wire [20:0] l1_copy_src_offset =
+    dp_current_src_addr_i[20:0] - src_base[20:0];
+  wire [20:0] l1_copy_dst_offset =
+    dp_current_dst_addr_i[20:0] - dst_base[20:0];
   wire unused_command_id = ^command_id_i;
   wire unused_desc_fields = ^{
     src_base[20:0],
@@ -242,6 +297,47 @@ module npu_dma_controller (
        shape_packed[159:32] != 0)) &&
     !(opcode_q == NPU_DMA_FILL && convert_mode != 0) &&
     dtype_conversion_valid;
+  wire l1_copy_pipeline_eligible =
+    opcode_q == NPU_DMA_COPY_1D && rank == 8'd1 &&
+    src_space == 8'd0 && dst_space == 8'd0 &&
+    src_dtype == dst_dtype && convert_mode == 8'd0 &&
+    dp_source_in_range_i && dp_destination_in_range_i &&
+    dp_fast_candidate_i && dp_current_src_addr_i[2:0] == 3'd0 &&
+    dp_current_dst_addr_i[2:0] == 3'd0 &&
+    l1_copy_transfer_bytes != 0 &&
+    l1_copy_transfer_bytes[33:21] == 0 &&
+    l1_copy_transfer_bytes[2:0] == 0 &&
+    l1_copy_transfer_bytes[20:0] <= src_region_bytes[20:0] &&
+    l1_copy_transfer_bytes[20:0] <= dst_region_bytes[20:0] &&
+    dp_current_src_addr_i[48:21] == 0 &&
+    dp_current_dst_addr_i[48:21] == 0 &&
+    src_base[63:21] == 0 && dst_base[63:21] == 0 &&
+    src_region_bytes[63:21] == 0 && dst_region_bytes[63:21] == 0 &&
+    dp_current_src_addr_i[20:0] >= src_base[20:0] &&
+    dp_current_dst_addr_i[20:0] >= dst_base[20:0] &&
+    l1_copy_src_offset <=
+      src_region_bytes[20:0] - l1_copy_transfer_bytes[20:0] &&
+    l1_copy_dst_offset <=
+      dst_region_bytes[20:0] - l1_copy_transfer_bytes[20:0];
+
+  npu_dma_l1_copy_pipeline u_l1_copy_pipeline (
+    .clk_i,
+    .reset_n,
+    .start_i(state_q == ST_FAST_SELECT && l1_copy_pipeline_eligible),
+    .cmd_i(l1_copy_cmd),
+    .done_o(l1_copy_pipeline_done),
+    .status_o(l1_copy_status),
+    .fault_addr_o(l1_copy_fault_addr),
+    .progress_o(l1_copy_progress),
+    .read_req_o(l1_copy_read_req),
+    .read_req_ready_i(l1_req_ready_i),
+    .read_rsp_i(l1_copy_read_rsp),
+    .read_rsp_ready_o(l1_copy_read_rsp_ready),
+    .write_req_o(l1_copy_write_req),
+    .write_req_ready_i(l1_copy_write_req_ready_i),
+    .write_rsp_i(l1_copy_write_rsp),
+    .write_rsp_ready_o(l1_copy_write_rsp_ready)
+  );
 
   wire read_rsp_valid =
     dp_src_space_i == 0 ? l1_rsp_valid_i : mif_rsp_valid_i;
@@ -290,6 +386,7 @@ module npu_dma_controller (
     done_valid_o = state_q == ST_DONE;
     done_status_o = status_q;
     done_fault_addr_o = fault_addr_q;
+    l1_copy_mode_o = l1_copy_mode_q;
 
     dp_state_o = state_q;
     dp_desc_o = desc_q;
@@ -382,6 +479,12 @@ module npu_dma_controller (
       end
     end
 
+    if (state_q == ST_L1_COPY_RUN) begin
+      l1_req_valid_o = l1_copy_read_req.valid;
+      l1_req_addr_o = l1_copy_read_req.addr;
+      l1_rsp_ready_o = l1_copy_read_rsp_ready;
+    end
+
     if (state_q == ST_RMW_REQ) begin
       if (dp_dst_space_i == 0) begin
         l1_req_valid_o = 1'b1;
@@ -442,11 +545,13 @@ module npu_dma_controller (
   always_ff @(posedge clk_i or negedge reset_n) begin
     if (!reset_n) begin
       state_q <= ST_IDLE;
+      l1_copy_mode_q <= 1'b0;
     end else begin
       case (state_q)
         ST_IDLE: begin
           status_q <= NPU_STATUS_SUCCESS;
           fault_addr_q <= 48'd0;
+          l1_copy_mode_q <= 1'b0;
           if (task_valid_i) begin
             desc_q <= desc_i;
             opcode_q <= opcode_i;
@@ -586,8 +691,22 @@ module npu_dma_controller (
         ST_FAST_LIMITS:
           state_q <= ST_FAST_SELECT;
 
-        ST_FAST_SELECT:
-          state_q <= ST_READ_REQ;
+        ST_FAST_SELECT: begin
+          if (l1_copy_pipeline_eligible) begin
+            l1_copy_mode_q <= 1'b1;
+            state_q <= ST_L1_COPY_RUN;
+          end else begin
+            state_q <= ST_READ_REQ;
+          end
+        end
+
+        ST_L1_COPY_RUN:
+          if (l1_copy_pipeline_done) begin
+            if (l1_copy_status != NPU_STATUS_SUCCESS)
+              fail_task(l1_copy_status, l1_copy_fault_addr);
+            else
+              finish_task();
+          end
 
         ST_READ_REQ:
           if (read_req_ready) begin
