@@ -437,6 +437,7 @@ static npu_status_t npu_inline_decode_dma(
     uint32_t rows;
     uint32_t columns;
     uint32_t row_bytes;
+    uint32_t encoded_source_stride;
     uint64_t source_bytes;
     uint64_t destination_bytes;
     uint64_t total;
@@ -590,19 +591,28 @@ static npu_status_t npu_inline_decode_dma(
             return NPU_STATUS_BAD_SHAPE;
         }
         if (destination_dtype != source_dtype ||
-            npu_inline_bits(cmd, 0u, 6u) != 0u ||
             !npu_inline_row_bytes(source_dtype, columns, &row_bytes)) {
             return NPU_STATUS_BAD_DESC;
         }
         desc->rank = 2u;
         desc->shape[0] = rows;
         desc->shape[1] = columns;
-        desc->src_stride_bytes[0] = row_bytes;
+        encoded_source_stride =
+            (uint32_t)npu_inline_bits(cmd, 0u, 6u) << 4u;
+        desc->src_stride_bytes[0] = encoded_source_stride == 0u
+            ? row_bytes : encoded_source_stride;
+        if (desc->src_stride_bytes[0] < row_bytes) {
+            return NPU_STATUS_BAD_DESC;
+        }
         if (!npu_inline_row_bytes(destination_dtype, rows, &row_bytes)) {
             return NPU_STATUS_BAD_DESC;
         }
         desc->dst_stride_bytes[0] = row_bytes;
-        if (!npu_inline_mul_u64(rows, desc->src_stride_bytes[0],
+        if (!npu_inline_mul_u64(rows - 1u, desc->src_stride_bytes[0],
+                                &source_bytes) ||
+            !npu_inline_add_u64(source_bytes,
+                                (uint64_t)columns *
+                                    npu_inline_dtype_bytes(source_dtype),
                                 &source_bytes) ||
             !npu_inline_mul_u64(columns, desc->dst_stride_bytes[0],
                                 &destination_bytes)) {

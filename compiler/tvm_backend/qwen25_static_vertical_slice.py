@@ -696,6 +696,7 @@ def _append_reusable_attention(
     rope_table_offset: int,
     attention_scales: Mapping[str, float],
     chunk_tokens: int = context_contract.KV_CHUNK_TOKENS,
+    fuse_strided_kv_transpose: bool = True,
 ) -> None:
     """Replace the position-specialized attention body with a Q25FUL2 graph.
 
@@ -1030,33 +1031,44 @@ def _append_reusable_attention(
             tile_count = min(16, chunk_tokens - tile)
             for kv_head in range(QWEN25_KV_HEADS):
                 panel_is_dense = tile_count == 16
-                body.append(
-                    command(
-                        f"{prefix}.qk.t{tile}.kv{kv_head}.stage",
-                        "dma", "PACK", {"common": {
-                            "src0": {"addr": ATTENTION_KV_HISTORY_L1
-                                      + tile * 2 * KV_RECORD_BYTES
-                                      + kv_head * QWEN25_HEAD_DIM * 2,
-                                      "space": "l1", "dtype": "int16"},
-                            "dst": "full_attention_online_kv_stage_l1",
-                        }, "dma": {
-                            "segment_count": tile_count,
-                            "segment_bytes": QWEN25_HEAD_DIM * 2,
-                            "segment_stride": 2 * KV_RECORD_BYTES,
-                        }},
+                fuse_dense_tile = panel_is_dense and fuse_strided_kv_transpose
+                if not fuse_dense_tile:
+                    body.append(
+                        command(
+                            f"{prefix}.qk.t{tile}.kv{kv_head}.stage",
+                            "dma", "PACK", {"common": {
+                                "src0": {"addr": ATTENTION_KV_HISTORY_L1
+                                          + tile * 2 * KV_RECORD_BYTES
+                                          + kv_head * QWEN25_HEAD_DIM * 2,
+                                          "space": "l1", "dtype": "int16"},
+                                "dst": "full_attention_online_kv_stage_l1",
+                            }, "dma": {
+                                "segment_count": tile_count,
+                                "segment_bytes": QWEN25_HEAD_DIM * 2,
+                                "segment_stride": 2 * KV_RECORD_BYTES,
+                            }},
+                        )
                     )
-                )
                 body.append(
                     command(
                         f"{prefix}.qk.t{tile}.kv{kv_head}.transpose",
                         "dma", "TRANSPOSE_2D", {"common": {
-                            "src0": "full_attention_online_kv_stage_l1",
+                            "src0": ({"addr": ATTENTION_KV_HISTORY_L1
+                                      + tile * 2 * KV_RECORD_BYTES
+                                      + kv_head * QWEN25_HEAD_DIM * 2,
+                                      "space": "l1", "dtype": "int16"}
+                                     if fuse_dense_tile else
+                                     "full_attention_online_kv_stage_l1"),
                             # A full 16-token tile already transposes to the
                             # Direct B-panel's 32-byte row stride.  Write it
                             # there directly and omit the redundant SPLIT.
                             "dst": ("full_attention_k_panel_l1" if panel_is_dense
                                     else "full_attention_online_kv_transpose_l1"),
-                        }, "dma": {"shape": [tile_count, QWEN25_HEAD_DIM]}},
+                        }, "dma": {
+                            "shape": [tile_count, QWEN25_HEAD_DIM],
+                            **({"src_stride_bytes": 2 * KV_RECORD_BYTES}
+                               if fuse_dense_tile else {}),
+                        }},
                     )
                 )
                 if not panel_is_dense:
@@ -1215,6 +1227,7 @@ def build_document(
     reusable_rope_table_offset: int = 0,
     reusable_attention_scales: Mapping[str, float] | None = None,
     reusable_attention_chunk_tokens: int = context_contract.KV_CHUNK_TOKENS,
+    fuse_strided_kv_transpose: bool = True,
 ) -> dict[str, Any]:
     """Connect embedding through the complete position-zero layer-0 graph."""
 
@@ -2075,32 +2088,43 @@ def build_document(
             for tile_index, (history_start, history_count) in enumerate(history_tiles):
                 for kv_head in range(QWEN25_KV_HEADS):
                     panel_is_dense = history_count == 16
-                    append(
-                        f"full.layer0.attention.qk.t{tile_index}.kv{kv_head}.stage",
-                        "dma", "PACK",
-                        {
-                            "common": {
-                                "src0": {
-                                    "addr": ATTENTION_KV_HISTORY_L1
-                                    + history_start * 2 * KV_RECORD_BYTES
-                                    + kv_head * QWEN25_HEAD_DIM * 2,
-                                    "space": "l1", "dtype": "int16",
+                    fuse_dense_tile = panel_is_dense and fuse_strided_kv_transpose
+                    if not fuse_dense_tile:
+                        append(
+                            f"full.layer0.attention.qk.t{tile_index}.kv{kv_head}.stage",
+                            "dma", "PACK",
+                            {
+                                "common": {
+                                    "src0": {
+                                        "addr": ATTENTION_KV_HISTORY_L1
+                                        + history_start * 2 * KV_RECORD_BYTES
+                                        + kv_head * QWEN25_HEAD_DIM * 2,
+                                        "space": "l1", "dtype": "int16",
+                                    },
+                                    "dst": "full_attention_history_stage_l1",
                                 },
-                                "dst": "full_attention_history_stage_l1",
+                                "dma": {
+                                    "segment_count": history_count,
+                                    "segment_bytes": QWEN25_HEAD_DIM * 2,
+                                    "segment_stride": 2 * KV_RECORD_BYTES,
+                                },
                             },
-                            "dma": {
-                                "segment_count": history_count,
-                                "segment_bytes": QWEN25_HEAD_DIM * 2,
-                                "segment_stride": 2 * KV_RECORD_BYTES,
-                            },
-                        },
-                    )
+                        )
                     append(
                         f"full.layer0.attention.qk.t{tile_index}.kv{kv_head}.transpose",
                         "dma", "TRANSPOSE_2D",
                         {
                             "common": {
-                                "src0": "full_attention_history_stage_l1",
+                                "src0": (
+                                    {
+                                        "addr": ATTENTION_KV_HISTORY_L1
+                                        + history_start * 2 * KV_RECORD_BYTES
+                                        + kv_head * QWEN25_HEAD_DIM * 2,
+                                        "space": "l1", "dtype": "int16",
+                                    }
+                                    if fuse_dense_tile
+                                    else "full_attention_history_stage_l1"
+                                ),
                                 # A 16-token transpose has a native 32-byte
                                 # destination row stride, matching the Direct
                                 # B panel.  Avoid writing and rereading a
@@ -2111,7 +2135,11 @@ def build_document(
                                     else "full_attention_history_transpose_l1"
                                 ),
                             },
-                            "dma": {"shape": [history_count, QWEN25_HEAD_DIM]},
+                            "dma": {
+                                "shape": [history_count, QWEN25_HEAD_DIM],
+                                **({"src_stride_bytes": 2 * KV_RECORD_BYTES}
+                                   if fuse_dense_tile else {}),
+                            },
                         },
                     )
                     if not panel_is_dense:
@@ -2858,6 +2886,7 @@ def build_document(
             rope_table_offset=reusable_rope_table_offset,
             attention_scales=reusable_attention_scales or {},
             chunk_tokens=reusable_attention_chunk_tokens,
+            fuse_strided_kv_transpose=fuse_strided_kv_transpose,
         )
 
     for command_index, operation in enumerate(operations):

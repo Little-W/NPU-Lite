@@ -1109,14 +1109,38 @@ def encode_dma_payload(
         payload = pack_field(
             payload, DTYPE_CODES[destination_dtype], 6, 2, f"{location}.dst_dtype"
         )
+        # TRANSPOSE_2D normally assumes packed source rows.  Optional source
+        # row stride is encoded in 16-byte units; zero preserves the legacy
+        # contiguous-row ABI.  This lets a transpose consume strided L1 data
+        # directly, without an intermediate PACK command.
+        src_stride_bytes = parse_int(
+            fields.get("src_stride_bytes", 0),
+            f"{location}.src_stride_bytes",
+            0,
+            63 * 16,
+        )
+        source_row_bytes = columns * (DTYPE_BITS[source_dtype] // 8)
+        if src_stride_bytes != 0:
+            if src_stride_bytes % 16:
+                raise fail(
+                    f"{location}.src_stride_bytes",
+                    "must be zero or a multiple of 16 bytes",
+                )
+            if src_stride_bytes < source_row_bytes:
+                raise fail(
+                    f"{location}.src_stride_bytes",
+                    "must be at least the source row byte width",
+                )
+            payload = pack_field(
+                payload, src_stride_bytes // 16, 0, 6,
+                f"{location}.src_stride_bytes",
+            )
         for removed_field in ("src_nibble", "dst_nibble"):
             if removed_field in fields:
                 raise fail(
                     f"{location}.{removed_field}",
                     "is not supported",
                 )
-        payload = pack_field(payload, 0, 5, 1, f"{location}.reserved_bit_5")
-        payload = pack_field(payload, 0, 4, 1, f"{location}.reserved_bit_4")
     elif opcode_name in ("PACK", "SPLIT"):
         segment_count = parse_int(
             fields.get("segment_count"),

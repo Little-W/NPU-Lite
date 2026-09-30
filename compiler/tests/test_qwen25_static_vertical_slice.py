@@ -404,6 +404,54 @@ class Qwen25StaticVerticalSliceTests(unittest.TestCase):
             == "full_attention_k_panel_l1"
             for operation in full_tile_transposes
         ))
+        strided_transposes = [
+            operation for operation in full_tile_transposes
+            if "src_stride_bytes" in operation["fields"]["dma"]
+        ]
+        self.assertTrue(strided_transposes)
+        self.assertTrue(all(
+            operation["fields"]["common"]["src0"]["addr"]
+            >= ATTENTION_KV_HISTORY_L1
+            and operation["fields"]["dma"]["src_stride_bytes"]
+            == 2 * KV_RECORD_BYTES
+            for operation in strided_transposes
+        ))
+        optimized_stage_names = {
+            operation["name"][:-len(".transpose")] + ".stage"
+            for operation in strided_transposes
+        }
+        self.assertFalse(any(
+            operation["name"] in optimized_stage_names
+            for operation in operations
+        ))
+        legacy_document = build_document(
+            *documents,
+            projection_segments=segments,
+            constants_parameter_bytes=4096,
+            position=0,
+            kv_capacity=128,
+            wide_residual=True,
+            reusable_context=True,
+            reusable_rope_table_offset=8192,
+            reusable_attention_scales={"qk_score": 1.0, "value_raw": 1.0},
+            fuse_strided_kv_transpose=False,
+        )
+        legacy_operations = legacy_document["operations"]
+        legacy_full_tile_transposes = [
+            operation for operation in legacy_operations
+            if ".reusable_attention.chunk0.qk.t" in operation["name"]
+            and operation["opcode"] == "TRANSPOSE_2D"
+        ]
+        self.assertEqual(len(legacy_full_tile_transposes), 8 * 2)
+        self.assertTrue(all(
+            "src_stride_bytes" not in operation["fields"]["dma"]
+            for operation in legacy_full_tile_transposes
+        ))
+        self.assertTrue(all(
+            operation["name"][:-len(".transpose")] + ".stage"
+            in {item["name"] for item in legacy_operations}
+            for operation in legacy_full_tile_transposes
+        ))
         self.assertFalse(any(
             ".reusable_attention.chunk0.qk." in operation["name"]
             and operation["name"].endswith(".b_panel")

@@ -599,6 +599,33 @@ class AssemblerTests(unittest.TestCase):
                                 opcode.lower(),
                             )
 
+    def test_transpose_optional_strided_source_rows(self) -> None:
+        tensors = {
+            "src": {"addr": 0x100, "space": "l1", "dtype": "int16"},
+            "dst": {"addr": 0x200, "space": "l1", "dtype": "int16"},
+        }
+        payload, _dtype = npu_assembler.encode_dma_payload(
+            "TRANSPOSE_2D",
+            {"src0": "src", "dst": "dst"},
+            {"shape": [16, 64], "src_stride_bytes": 512},
+            tensors,
+            {"axi_addr_bits": 40},
+            "transpose.strided",
+        )
+        self.assertEqual((payload & 0x3F) * 16, 512)
+
+        for stride in (127, 64, 1024):
+            with self.subTest(stride=stride):
+                with self.assertRaises(npu_assembler.CompileError):
+                    npu_assembler.encode_dma_payload(
+                        "TRANSPOSE_2D",
+                        {"src0": "src", "dst": "dst"},
+                        {"shape": [16, 64], "src_stride_bytes": stride},
+                        tensors,
+                        {"axi_addr_bits": 40},
+                        "transpose.invalid_stride",
+                    )
+
     def test_pack_uses_wide_stride_block_fields(self) -> None:
         tensors = {
             "src": {"addr": 0x100, "space": "l1", "dtype": "int8"},

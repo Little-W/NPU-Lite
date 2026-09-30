@@ -28,6 +28,8 @@ module npu_inline_desc_decode (
   logic [31:0] length;
   logic [31:0] row_bytes_src;
   logic [31:0] row_bytes_dst;
+  logic [9:0] transpose_src_stride;
+  logic [17:0] transpose_src_span;
   logic [31:0] numeric_cfg;
   logic [1:0]  src_dtype;
   logic [1:0]  src1_dtype;
@@ -412,6 +414,8 @@ module npu_inline_desc_decode (
     length = {24'd0, payload[15:8]};
     row_bytes_src = 32'd0;
     row_bytes_dst = 32'd0;
+    transpose_src_stride = 10'd0;
+    transpose_src_span = 18'd0;
     numeric_cfg = 32'd0;
     src_dtype = header_dtype;
     src1_dtype = header_dtype;
@@ -573,6 +577,12 @@ module npu_inline_desc_decode (
         length = {24'd0, payload[15:8]};
         row_bytes_src = storage_bytes(length, src_dtype);
         row_bytes_dst = storage_bytes(rows, dst_dtype);
+        transpose_src_stride = payload[5:0] == 6'd0
+          ? row_bytes_src[9:0] : {payload[5:0], 4'b0000};
+        transpose_src_span =
+          ({10'd0, (rows[7:0] - 8'd1)} *
+           {8'd0, transpose_src_stride}) +
+          {8'd0, row_bytes_src[9:0]};
         numeric_cfg[1:0] = src_dtype;
         numeric_cfg[3:2] = src_dtype;
         numeric_cfg[5:4] = src_dtype;
@@ -582,8 +592,8 @@ module npu_inline_desc_decode (
                   (src_dtype != NPU_DTYPE_INT4) &&
                   npu_dtype_valid(src_dtype) &&
                   (rows != 0) && (length != 0) &&
-                  (payload[5:4] == 2'd0) &&
-                  (payload[3:0] == 4'd0);
+                  ((payload[5:0] == 6'd0) ||
+                   ({22'd0, payload[5:0], 4'b0000} >= row_bytes_src));
         desc_flat_o[39:32] = {
           4'd0, dst_aref[27], 2'd0, src_aref[27]
         };
@@ -599,10 +609,11 @@ module npu_inline_desc_decode (
         desc_flat_o[16'h47 * 8] = 1'b0;
         desc_flat_o[16'h48 * 8 +: 32] = rows;
         desc_flat_o[16'h4c * 8 +: 32] = length;
-        desc_flat_o[16'h60 * 8 +: 32] = row_bytes_src;
+        desc_flat_o[16'h60 * 8 +: 32] =
+          {22'd0, transpose_src_stride};
         desc_flat_o[16'h78 * 8 +: 32] = row_bytes_dst;
         desc_flat_o[16'h98 * 8 +: 64] =
-          {32'd0, rows * row_bytes_src};
+          {46'd0, transpose_src_span};
         desc_flat_o[16'ha0 * 8 +: 64] =
           {32'd0, length * row_bytes_dst};
       end

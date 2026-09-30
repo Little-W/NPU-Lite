@@ -842,6 +842,36 @@ module tb_inline_scheduler_smoke;
       $fatal(1, "DMA accepted packed INT4 destination conversion");
 
     begin
+      logic [79:0] transpose_payload;
+
+      transpose_payload = 80'd0;
+      transpose_payload[79:52] = 28'h000_4000;
+      transpose_payload[51:24] = 28'h001_0000;
+      transpose_payload[23:16] = 8'd16;
+      transpose_payload[15:8] = 8'd64;
+      transpose_payload[7:6] = NPU_DTYPE_INT16;
+      transpose_payload[5:0] = 6'd32; // 512-byte source row stride
+      decode_cmd = make_command(
+        6'd8, 10'h025, NPU_DTYPE_INT16, transpose_payload
+      );
+      #1;
+      if (!decode_valid ||
+          decode_desc[16'h60 * 8 +: 32] != 32'd512 ||
+          decode_desc[16'h78 * 8 +: 32] != 32'd32 ||
+          decode_desc[16'h98 * 8 +: 64] != 64'd7808 ||
+          decode_desc[16'ha0 * 8 +: 64] != 64'd2048)
+        $fatal(1, "strided inline transpose descriptor decode is incorrect");
+
+      transpose_payload[5:0] = 6'd4;
+      decode_cmd = make_command(
+        6'd8, 10'h026, NPU_DTYPE_INT16, transpose_payload
+      );
+      #1;
+      if (decode_valid)
+        $fatal(1, "inline transpose accepted a source stride smaller than its row");
+    end
+
+    begin
       logic [79:0] qactivation_payload;
       logic [18:0] qactivation_meta;
 

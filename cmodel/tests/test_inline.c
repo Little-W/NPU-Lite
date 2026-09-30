@@ -612,6 +612,83 @@ static int inline_test_dma(npu_model_t *model,
     TEST_CHECK(inline_l1[0x302u] == 0x33u);
     TEST_CHECK(inline_l1[0x303u] == 0x44u);
 
+    /* A strided inline transpose replaces PACK-to-temp plus transpose. */
+    (void)memset(payload, 0, sizeof(payload));
+    source_ref = UINT32_C(0x4000);
+    inline_payload_set(payload, 52u, 28u, source_ref);
+    inline_payload_set(payload, 24u, 28u, UINT32_C(0x10000));
+    inline_payload_set(payload, 16u, 8u, 16u);
+    inline_payload_set(payload, 8u, 8u, 64u);
+    inline_payload_set(payload, 6u, 2u, NPU_DTYPE_INT16);
+    inline_payload_set(payload, 0u, 6u, 32u); /* 512-byte source stride */
+    {
+        uint32_t row;
+        uint32_t column;
+        for (row = 0u; row < 16u; row++) {
+            for (column = 0u; column < 64u; column++) {
+                uint32_t value = row * 64u + column;
+                size_t source_offset = 0x4000u + row * 512u + column * 2u;
+                inline_l1[source_offset] = (uint8_t)value;
+                inline_l1[source_offset + 1u] = (uint8_t)(value >> 8u);
+            }
+        }
+    }
+    cmd = inline_command(
+        payload, 13u, NPU_ENGINE_DMA,
+        NPU_DMA_TRANSPOSE_2D, NPU_DTYPE_INT16);
+    inline_wire(&cmd, wire, &low, &high);
+    TEST_CHECK_STATUS(
+        npu_wire_decode_task(
+            wire, sizeof(wire), (const uint8_t *)0, 0u,
+            limits, &request, &meta),
+        NPU_STATUS_SUCCESS);
+    TEST_CHECK(request.desc.dma.shape[0] == 16u);
+    TEST_CHECK(request.desc.dma.shape[1] == 64u);
+    TEST_CHECK(request.desc.dma.src_stride_bytes[0] == 512u);
+    TEST_CHECK(request.desc.dma.dst_stride_bytes[0] == 32u);
+    TEST_CHECK(request.desc.dma.src_region_bytes == 7808u);
+    TEST_CHECK(request.desc.dma.dst_region_bytes == 2048u);
+    TEST_CHECK_STATUS(
+        npu_dma_execute(
+            model, request.cmd.opcode,
+            &request.desc.dma, &progress),
+        NPU_STATUS_SUCCESS);
+    TEST_CHECK(progress == 2048u);
+    {
+        uint32_t row;
+        uint32_t column;
+        for (row = 0u; row < 16u; row++) {
+            for (column = 0u; column < 64u; column++) {
+                uint32_t expected = row * 64u + column;
+                size_t destination_offset =
+                    0x10000u + column * 32u + row * 2u;
+                uint32_t actual = inline_l1[destination_offset] |
+                    ((uint32_t)inline_l1[destination_offset + 1u] << 8u);
+                TEST_CHECK(actual == expected);
+            }
+        }
+    }
+
+    /* Strides smaller than a row are rejected by the inline decoder. */
+    inline_payload_set(payload, 0u, 6u, 4u); /* 64 bytes < 128-byte row */
+    cmd = inline_command(
+        payload, 14u, NPU_ENGINE_DMA,
+        NPU_DMA_TRANSPOSE_2D, NPU_DTYPE_INT16);
+    inline_wire(&cmd, wire, &low, &high);
+    TEST_CHECK_STATUS(
+        npu_wire_decode_task(
+            wire, sizeof(wire), (const uint8_t *)0, 0u,
+            limits, &request, &meta),
+        NPU_STATUS_BAD_DESC);
+
+    (void)memset(payload, 0, sizeof(payload));
+    source_ref = UINT32_C(0x08000000) |
+                 UINT32_C(0x01000000) |
+                 UINT32_C(0x20);
+    inline_payload_set(payload, 52u, 28u, source_ref);
+    inline_payload_set(payload, 24u, 28u, 0x300u);
+    inline_payload_set(payload, 4u, 20u, 4u);
+    inline_payload_set(payload, 2u, 2u, NPU_DTYPE_INT8);
     inline_payload_set(payload, 0u, 1u, 1u);
     cmd = inline_command(
         payload, 10u, NPU_ENGINE_DMA,
