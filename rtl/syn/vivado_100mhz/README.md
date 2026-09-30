@@ -27,3 +27,13 @@ make syn
 输入、输出延迟均设为 1.0 ns，时钟不确定度设为 0.2 ns。`core_clk_i` 与 `noc_clk_i` 被声明为异步时钟组；跨时钟数据必须通过设计中的异步 FIFO。
 
 运行前先执行 `make clean`，不要复用旧的 `build/` 报告。脚本每次都会重新读取 RTL 和 XDC 并执行综合，不提供从旧综合检查点继续验收的入口。若源文件发生变化，必须重新执行完整流程，最终结论以最新的 `summary.txt` 和详细时序报告为准。
+
+MQR4 final-RNE 子模块的同参数 OOC A/B 可单独运行：
+
+```sh
+make mqr4-final-rne-ooc-ab \
+  BUILD_DIR="/media/proj_tmp/Transformer_NPU/.work/mqr4_final_rne_ab" \
+  PART=xc7a200tfbg484-3 PERIOD_NS=10.000 JOBS=2
+```
+
+该目标将 `HEAD` 中的 RTL 与当前工作树 RTL 各自冻结到独立目录，并记录 source SHA-256、LUT/FF、时序摘要和综合检查点。它只用于筛查候选，不替代 Matrix engine 或 SoC 层级的面积、时序与吞吐验收。按项目约定，应在远端执行该目标；本机不启动 Vivado。
