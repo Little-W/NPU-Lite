@@ -87,6 +87,9 @@ module npu_matrix_mqr4_final_rne (
 
   assign round_up = guard_q && (sticky_q || quotient_q[0]);
   assign rounded_magnitude = {1'b0,quotient_q}+{95'd0,round_up};
+  wire result_saturated = |rounded_magnitude[95:16] ||
+    (!sign_q && rounded_magnitude[15:0] > 16'd32767) ||
+    (sign_q && rounded_magnitude[15:0] > 16'd32768);
 
   always_ff @(posedge clk_i or negedge reset_n) begin
     if (!reset_n) begin
@@ -122,10 +125,8 @@ module npu_matrix_mqr4_final_rne (
         result_valid_o <= 1'b1;
         stage_q <= 0;
         overflow_o <= 1'b0;
-        saturated_o <= (!sign_q && rounded_magnitude > 96'd32767) ||
-                       (sign_q && rounded_magnitude > 96'd32768);
-        if ((!sign_q && rounded_magnitude > 96'd32767) ||
-            (sign_q && rounded_magnitude > 96'd32768))
+        saturated_o <= result_saturated;
+        if (result_saturated)
           code_o <= sign_q ? -16'sd32768 : 16'sd32767;
         else if (sign_q)
           code_o <= -$signed(rounded_magnitude[15:0]);
