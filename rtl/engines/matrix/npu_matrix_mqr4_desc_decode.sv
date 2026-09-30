@@ -72,11 +72,16 @@ module npu_matrix_mqr4_desc_decode (
     input logic [63:0] address,
     input logic [63:0] bytes
   );
-    logic [64:0] end_address;
+    logic [20:0] end_address;
     begin
-      end_address = {1'b0, address} + {1'b0, bytes};
-      l1_range_valid = address[63:20] == 44'd0 && bytes != 0 &&
-        end_address <= 65'd1048576;
+      /* The Matrix-visible L1 address space is exactly 20 bits.  Reject
+       * nonzero upper bits first, then do the bounds sum at 21 bits.  This is
+       * equivalent to the former 65-bit add/compare without building a wide
+       * carry chain for address bits that can never be valid. */
+      end_address = {1'b0, address[19:0]} + {1'b0, bytes[19:0]};
+      l1_range_valid = address[63:20] == 44'd0 &&
+        bytes[63:20] == 44'd0 && bytes[19:0] != 20'd0 &&
+        (!end_address[20] || end_address[19:0] == 20'd0);
     end
   endfunction
 

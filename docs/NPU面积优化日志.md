@@ -43,6 +43,7 @@
 | 2026-09-06 | L1 panel pipeline | L1BUF OOC | 17,636 → 17,524 (-112) | 3,916 FF, 256 RAMB36 | -0.164 → +0.070 | BRAM 输出直作 panel response；`.work/l1_panel_pipeline_20260906/`。 |
 | 2026-09-07 | FP32 shared arithmetic | 全核 post-synth | 114,973 → 111,264 (-3,709) | 74,597 FF, 264 RAMB36+4 RAMB18, 31 DSP | -3.883 → -3.395 | 复用 Complex FP32 算术入口；资源正向但全核仍未过 100 MHz。 |
 | 2026-09-09 | MQR1 affine requant pipeline | Direct controller OOC（`synth_design`+`opt_design`） | 6,804 → 6,778 (-26) | 3,089 → 4,199 FF，24 → 22 DSP，0 BRAM | -5.008 → +0.370 | 将三项仿射校正、Q31 乘法、RNE 和输出偏置/饱和分为连续寄存器级；保持每周期接收/输出一条 32-lane 向量。报告：`.work/mqr1_vivado_100m_20260909/controller_round_ooc/`。 |
+| 2026-09-30 | MQR4 descriptor decoder OOC | `npu_matrix_mqr4_desc_decode`：2,253 → 1,704 LUT（-549，-24.4%） | 0 FF、0 BRAM、0 DSP | 组合模块，无有效寄存器 WNS | L1 bounds 验证从 65-bit 求和/比较收窄为 21-bit 求和，并显式检查地址及长度高位为零；描述符回归覆盖精确到达 1 MiB 边界、越界和高位非零。相同 XC7A200T `synth_design`+`opt_design` OOC：`.work/ooc_mqr4_desc_decode_baseline_20260930/` → `.work/ooc_mqr4_desc_decode_candidate_20260930/`。两轮均包含相同工作区 v4 batch descriptor RTL；模块单独占 1.27% A200 LUT，但不能据此判定全 SoC 容量满足。 |
 
 ## 面积/时序筛选与负向结果
 
