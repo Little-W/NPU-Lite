@@ -44,6 +44,7 @@
 | 2026-09-07 | FP32 shared arithmetic | 全核 post-synth | 114,973 → 111,264 (-3,709) | 74,597 FF, 264 RAMB36+4 RAMB18, 31 DSP | -3.883 → -3.395 | 复用 Complex FP32 算术入口；资源正向但全核仍未过 100 MHz。 |
 | 2026-09-09 | MQR1 affine requant pipeline | Direct controller OOC（`synth_design`+`opt_design`） | 6,804 → 6,778 (-26) | 3,089 → 4,199 FF，24 → 22 DSP，0 BRAM | -5.008 → +0.370 | 将三项仿射校正、Q31 乘法、RNE 和输出偏置/饱和分为连续寄存器级；保持每周期接收/输出一条 32-lane 向量。报告：`.work/mqr1_vivado_100m_20260909/controller_round_ooc/`。 |
 | 2026-09-30 | MQR4 descriptor decoder OOC | `npu_matrix_mqr4_desc_decode`：2,253 → 1,704 LUT（-549，-24.4%） | 0 FF、0 BRAM、0 DSP | 组合模块，无有效寄存器 WNS | L1 bounds 验证从 65-bit 求和/比较收窄为 21-bit 求和，并显式检查地址及长度高位为零；描述符回归覆盖精确到达 1 MiB 边界、越界和高位非零。相同 XC7A200T `synth_design`+`opt_design` OOC：`.work/ooc_mqr4_desc_decode_baseline_20260930/` → `.work/ooc_mqr4_desc_decode_candidate_20260930/`。两轮均包含相同工作区 v4 batch descriptor RTL；模块单独占 1.27% A200 LUT，但不能据此判定全 SoC 容量满足。 |
+| 2026-09-30 | MQR4 v4 batch descriptor OOC | `npu_matrix_mqr4_desc_decode`：1,704 → 1,423 LUT（-281，-16.5%） | 0 FF、0 BRAM、0 DSP | 无寄存器，组合 OOC 未生成有意义的 WNS | 将 2–4 行区域长度乘法与比较由 64-bit 缩至足够覆盖 L1 区域和行数的 22-bit；v4 的 `n` 超出可由 L1 wide 区域表示的范围时拒绝，避免截断接受。Vivado 2024.2.1、`xc7a200tfbg484-3`，同一 `synth_design`+`opt_design` 流程；基线快照 `.work/ooc_mqr4_desc_v4_pre_narrow_20260930/`，候选 `.work/ooc_mqr4_desc_v4_current_20260930/`。`make -C rtl/engines matrix-mqr4-desc` 通过，覆盖 v2/v3/v4 与 L1 边界。OOC 占 A200 总 LUT 1.06%；本地 SoC 最新已完成报告仍约 362,285 LUT，远超 134,600 上限，此局部收益不代表整机可装入 FPGA。 |
 
 ## 面积/时序筛选与负向结果
 

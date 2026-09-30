@@ -45,7 +45,11 @@ module tb_npu_matrix_mqr4_desc_decode;
     begin
       #1;
       if (valid != expected)
-        $fatal(1, "MQR4 descriptor %0s valid=%0b expected=%0b", label, valid, expected);
+        $fatal(1, "MQR4 descriptor %0s valid=%0b expected=%0b rows=%0d batch=%0b ranges=%0b phase=%0b common=%0d wide=%0d state=%0d summary=%0d scale=%0d source=%0d act=%0d",
+          label, valid, expected, rows, dut.batch_regions_valid,
+          dut.l1_ranges_valid, dut.phase_regions_valid, dut.common_shift_bytes,
+          wide_bytes, state_bytes, summary_bytes, dut.output_scale_bytes,
+          source_bytes, activation_bytes);
     end
   endtask
 
@@ -104,7 +108,33 @@ module tb_npu_matrix_mqr4_desc_decode;
              v2, compact_wide);
     put64(136, 64'd127);
     check_valid(1'b0, "v3_compact_wide_short");
+    put64(136, 64'd272);
+    desc[7:0] = 8'd4;
+    put32(64, 32'd2);
+    put64(96, 64'd2048);
+    put64(128, 64'd512);
+    put64(136, 64'd272);
+    put64(144, 64'd48);
+    put32(168, 32'd48);
+    put64(160, 64'h0000_0000_0000_7200);
+    put32(176, 32'd8);
+    put32(192, 32'd128);
+    put32(208, 32'd128);
+    check_valid(1'b1, "v4_two_row_compact_wide");
+    if (!compact_wide || rows != 2)
+      $fatal(1, "MQR4 v4 rows decode compact=%0b rows=%0d",
+             compact_wide, rows);
+    put64(136, 64'd271);
+    check_valid(1'b0, "v4_short_wide_rows_rejected");
     desc[7:0] = 8'd2;
+    put32(64, 32'd1);
+    put64(96, 64'd1024);
+    put64(128, 64'd256);
+    put64(144, 64'd16);
+    put64(160, 64'h0000_0000_0000_7200);
+    put32(176, 32'd4);
+    put32(192, 32'd64);
+    put32(208, 32'd64);
     put64(136, 64'd256);
     put64(144, 64'h0000_0000_0000_7001);
     check_valid(1'b0, "unaligned_common_shift_rejected");
@@ -123,7 +153,7 @@ module tb_npu_matrix_mqr4_desc_decode;
     check_valid(1'b0, "prep_rejected");
     put32(88, 32'd4);
     check_valid(1'b0, "invalid_phase_rejected");
-    $display("PASS: MQR4 v2/v3 descriptor decode and L1 boundary");
+    $display("PASS: MQR4 v2/v3/v4 descriptor decode and L1 boundary");
     $finish;
   end
 endmodule

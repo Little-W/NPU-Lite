@@ -67,6 +67,28 @@ module npu_matrix_mqr4_desc_decode (
   logic [5:0] output_min_bytes;
   logic [31:0] expected_tiles;
   logic [36:0] summary_min_bytes;
+  logic batch_version;
+  logic [21:0] source_batch_min_bytes;
+  logic [21:0] activation_batch_min_bytes;
+  logic [21:0] shift_batch_min_bytes;
+  logic [21:0] wide_batch_min_bytes;
+  logic [21:0] state_batch_min_bytes;
+  logic [21:0] summary_batch_min_bytes;
+  logic batch_regions_valid;
+
+  function automatic logic [21:0] rows_multiply(
+    input logic [19:0] value,
+    input logic [31:0] rows
+  );
+    begin
+      case (rows[2:0])
+        3'd2: rows_multiply = {1'b0, value, 1'b0};
+        3'd3: rows_multiply = {1'b0, value, 1'b0} + {2'b0, value};
+        3'd4: rows_multiply = {value, 2'b0};
+        default: rows_multiply = 22'd0;
+      endcase
+    end
+  endfunction
 
   function automatic logic l1_range_valid(
     input logic [63:0] address,
@@ -120,6 +142,11 @@ module npu_matrix_mqr4_desc_decode (
     total_tiles_o = desc_i[32'hc4*8 +: 32];
     summary_bytes_o = desc_i[32'hd0*8 +: 32];
     summary_stride_o = desc_i[32'hd4*8 +: 32];
+    numeric_cfg = desc_i[32'h38*8 +: 32];
+    common_shift_bytes = desc_i[32'ha8*8 +: 32];
+    bias_bytes = desc_i[32'hac*8 +: 32];
+    output_scale_bytes = desc_i[32'hb0*8 +: 32];
+    extra_spaces = desc_i[32'hb4*8 +: 32];
     group_count = k_o[12:7];
     weights_min_bytes = {group_count,10'd0};
     /* The profile header selects legacy 8-byte or compact 4-byte entries.
@@ -127,20 +154,49 @@ module npu_matrix_mqr4_desc_decode (
     profile_min_bytes = 16'd64+
       (({5'd0,group_count}*
         {6'd0,((tile_cols_o[4:0]+5'd1)>>1)}) << 3);
-    wide_min_bytes = version == 8'd3
+    wide_min_bytes = (version == 8'd3 || version == 8'd4)
       ? {tile_cols_o[6:0],3'd0}
       : {tile_cols_o[5:0],4'd0};
     output_min_bytes = {tile_cols_o[4:0],1'b0};
     expected_tiles = (n_o+32'd15) >> 4;
     summary_min_bytes = {total_tiles_o,5'd0};
-    numeric_cfg = desc_i[32'h38*8 +: 32];
-    common_shift_bytes = desc_i[32'ha8*8 +: 32];
-    bias_bytes = desc_i[32'hac*8 +: 32];
-    output_scale_bytes = desc_i[32'hb0*8 +: 32];
-    extra_spaces = desc_i[32'hb4*8 +: 32];
+    batch_version = version == 8'd4;
+    source_batch_min_bytes = rows_multiply(
+      {5'd0,((({2'd0,k_o[12:0]}<<2)+15'd7) & 15'h7ff8)}, rows_o);
+    activation_batch_min_bytes = rows_multiply(
+      {7'd0,((k_o[12:0]+13'd7)&13'h1ff8)}, rows_o);
+    shift_batch_min_bytes = rows_multiply(
+      {1'd0,((n_o[18:0]+19'd7)&19'h7fff8)}, rows_o);
+    wide_batch_min_bytes = rows_multiply({3'd0,n_o[16:0],3'b000}, rows_o);
+    state_batch_min_bytes = rows_multiply(20'd64, rows_o);
+    summary_batch_min_bytes = rows_multiply(
+      summary_min_bytes[19:0], rows_o);
+    batch_regions_valid =
+      (!batch_version && rows_o == 32'd1) ||
+      (batch_version && rows_o >= 2 && rows_o <= 4 &&
+       n_o[31:17] == 0 &&
+       source_bytes_o[63:20] == 0 &&
+       {2'd0,source_bytes_o[19:0]} >= source_batch_min_bytes &&
+       activation_bytes_o[63:20] == 0 &&
+       {2'd0,activation_bytes_o[19:0]} >= activation_batch_min_bytes &&
+       common_shift_bytes[31:20] == 0 &&
+       {2'd0,common_shift_bytes[19:0]} >= shift_batch_min_bytes &&
+       wide_bytes_o[63:20] == 0 &&
+       {2'd0,wide_bytes_o[19:0]} >= wide_batch_min_bytes &&
+       state_bytes_o[31:20] == 0 &&
+       {2'd0,state_bytes_o[19:0]} >= state_batch_min_bytes &&
+       summary_bytes_o[31:20] == 0 && summary_min_bytes[36:20] == 0 &&
+       {2'd0,summary_bytes_o[19:0]} >= summary_batch_min_bytes &&
+       output_scale_bytes[31:20] == 0 &&
+       {2'd0,output_scale_bytes[19:0]} >= {18'd0,rows_o[1:0],2'b00});
+    if (batch_version && phase_o == 2'd3)
+      batch_regions_valid = batch_regions_valid &&
+        output_bytes_o[63:20] == 0 &&
+        {2'd0,output_bytes_o[19:0]} >= rows_multiply(
+          {1'd0,((n_o[18:0]*19'd2+19'd7)&19'h7fff8)}, rows_o);
     v2_o = version == 8'd2;
-    compact_wide_o = version == 8'd3;
-    tiled_version = v2_o || compact_wide_o;
+    compact_wide_o = version == 8'd3 || version == 8'd4;
+    tiled_version = v2_o || compact_wide_o || batch_version;
     /* Descriptor v2 reserves every byte outside the frozen map.  Checking
      * these fields makes unknown ABI extensions fail closed and keeps unused
      * descriptor bits from masking a layout error. */
@@ -174,7 +230,8 @@ module npu_matrix_mqr4_desc_decode (
     valid_o = engine == NPU_ENGINE_MATRIX && descriptor_bytes == 16'd256 &&
       tiled_version && operands_in_l1 && l1_ranges_valid &&
       phase_regions_valid &&
-      numeric_cfg == 32'h0000_10c2 && rows_o == 32'd1 &&
+      numeric_cfg == 32'h0000_10c2 &&
+      batch_regions_valid &&
       n_o != 0 && k_o >= 256 && k_o <= 4864 && k_o[6:0] == 7'd0 &&
       phase_o >= 2'd1 && phase_flags[31:2] == 30'd0 &&
       total_tiles_o == expected_tiles &&
