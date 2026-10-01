@@ -56,8 +56,10 @@ module npu_matrix_requant_pipeline #(
   logic [5:0] shift_terms_q [0:LANES-1];
   logic signed [31:0] prior_result_terms_q [0:LANES-1];
 
-  logic signed [39:0] correction_accum_group_q [0:LANES-1];
-  logic signed [39:0] correction_offset_group_q [0:LANES-1];
+  logic signed [31:0] accumulator_group_q [0:LANES-1];
+  logic signed [39:0] activation_correction_group_q [0:LANES-1];
+  logic signed [23:0] weight_correction_group_q [0:LANES-1];
+  logic signed [28:0] group_correction_group_q [0:LANES-1];
   logic [31:0] multiplier_group_q [0:LANES-1];
   logic [5:0] shift_group_q [0:LANES-1];
   logic signed [31:0] prior_result_group_q [0:LANES-1];
@@ -109,8 +111,8 @@ module npu_matrix_requant_pipeline #(
     logic signed [39:0] activation_correction_next;
     logic signed [23:0] weight_correction_next;
     logic signed [28:0] group_correction_next;
-    logic signed [39:0] correction_accum_next;
-    logic signed [39:0] correction_offset_next;
+    logic signed [39:0] accumulator_group_wide;
+    logic signed [39:0] activation_correction_group_wide;
     logic signed [39:0] weight_correction_group_wide;
     logic signed [39:0] group_correction_group_wide;
     logic signed [39:0] corrected_next;
@@ -118,14 +120,7 @@ module npu_matrix_requant_pipeline #(
     logic signed [63:0] product_next;
     logic signed [63:0] quotient;
     logic signed [63:0] quotient_product_next;
-    logic [7:0] sticky_group_any;
-    logic [7:0] sticky_group_prefix;
-    logic [7:0] sticky_selected_group;
-    logic [5:0] sticky_count;
-    logic [2:0] sticky_group_index;
-    logic [2:0] sticky_remainder;
-    logic sticky_full_groups;
-    logic sticky_partial_group;
+    logic [63:0] sticky_window;
     logic guard_bit;
     logic sticky_bit;
     logic increment;
@@ -153,20 +148,22 @@ module npu_matrix_requant_pipeline #(
         $signed(input_zero_point_i[7:0]) * weight_sum_value;
       group_correction_next =
         group_zero_scale_q * weight_zero_point_terms_q[lane];
-      correction_accum_next = {
-        {8{accumulator_terms_q[lane][31]}}, accumulator_terms_q[lane]
-      } - activation_correction_terms_q[lane];
+      accumulator_group_wide = {
+        {8{accumulator_group_q[lane][31]}}, accumulator_group_q[lane]
+      };
+      activation_correction_group_wide = activation_correction_group_q[lane];
       weight_correction_group_wide = {
-        {16{weight_correction_terms_q[lane][23]}},
-        weight_correction_terms_q[lane]
+        {16{weight_correction_group_q[lane][23]}},
+        weight_correction_group_q[lane]
       };
       group_correction_group_wide = {
-        {11{group_correction_next[28]}}, group_correction_next
+        {11{group_correction_group_q[lane][28]}},
+        group_correction_group_q[lane]
       };
-      correction_offset_next = group_correction_group_wide
-        - weight_correction_group_wide;
-      corrected_next = correction_accum_group_q[lane]
-        + correction_offset_group_q[lane];
+      corrected_next = accumulator_group_wide
+        - activation_correction_group_wide
+        - weight_correction_group_wide
+        + group_correction_group_wide;
       if (corrected_next > $signed(40'sh00_7fff_ffff))
         corrected_saturated = 32'sh7fff_ffff;
       else if (corrected_next < $signed(40'shff_8000_0000))
@@ -178,42 +175,13 @@ module npu_matrix_requant_pipeline #(
 
       quotient_product_next = $signed(product_q[lane]) >>> shift_product_q[lane];
       guard_product_next = 1'b0;
-      sticky_group_any = 8'd0;
-      sticky_group_prefix = 8'd0;
-      for (integer sticky_group = 0; sticky_group < 8; sticky_group++) begin
-        sticky_group_any[sticky_group] =
-          |product_q[lane][sticky_group*8 +: 8];
-        if (sticky_group == 0)
-          sticky_group_prefix[sticky_group] = sticky_group_any[sticky_group];
-        else
-          sticky_group_prefix[sticky_group] =
-            sticky_group_prefix[sticky_group-1] |
-            sticky_group_any[sticky_group];
-      end
-      sticky_count = shift_product_q[lane] - 6'd1;
-      sticky_group_index = sticky_count[5:3];
-      sticky_remainder = sticky_count[2:0];
-      sticky_selected_group = product_q[lane][sticky_group_index*8 +: 8];
-      sticky_full_groups = 1'b0;
-      if (sticky_group_index != 0)
-        sticky_full_groups = sticky_group_prefix[sticky_group_index-1'b1];
-      sticky_partial_group = 1'b0;
-      case (sticky_remainder)
-        3'd1: sticky_partial_group = sticky_selected_group[0];
-        3'd2: sticky_partial_group = |sticky_selected_group[1:0];
-        3'd3: sticky_partial_group = |sticky_selected_group[2:0];
-        3'd4: sticky_partial_group = |sticky_selected_group[3:0];
-        3'd5: sticky_partial_group = |sticky_selected_group[4:0];
-        3'd6: sticky_partial_group = |sticky_selected_group[5:0];
-        3'd7: sticky_partial_group = |sticky_selected_group[6:0];
-        default: sticky_partial_group = 1'b0;
-      endcase
+      sticky_window = 64'd0;
       if (shift_product_q[lane] != 0) begin
         guard_product_next = product_q[lane][shift_product_q[lane] - 1'b1];
-        sticky_product_next = sticky_full_groups | sticky_partial_group;
-      end else begin
-        sticky_product_next = 1'b0;
+        sticky_window = $unsigned(product_q[lane]) <<
+          (7'd65 - {1'b0, shift_product_q[lane]});
       end
+      sticky_product_next = |sticky_window;
       increment_product_next = guard_product_next &&
         (sticky_product_next || quotient_product_next[0]);
       quotient = quotient_round_q[lane];
@@ -270,8 +238,12 @@ module npu_matrix_requant_pipeline #(
         prior_result_terms_q[lane] <= prior_result_i[lane*32 +: 32];
       end
       if (valid_terms_q) begin
-        correction_accum_group_q[lane] <= correction_accum_next;
-        correction_offset_group_q[lane] <= correction_offset_next;
+        accumulator_group_q[lane] <= accumulator_terms_q[lane];
+        activation_correction_group_q[lane] <=
+          activation_correction_terms_q[lane];
+        weight_correction_group_q[lane] <=
+          weight_correction_terms_q[lane];
+        group_correction_group_q[lane] <= group_correction_next;
         multiplier_group_q[lane] <= multiplier_terms_q[lane];
         shift_group_q[lane] <= shift_terms_q[lane];
         prior_result_group_q[lane] <= prior_result_terms_q[lane];
