@@ -296,7 +296,7 @@ module npu_matrix_direct_array_datapath (
     array_pe_enable = 16'd0;
     array_accum_load_valid = accum_load_active_q;
     array_accum_control_context = 4'd0;
-    array_accum_read_context = result_capture_context_q[4];
+    array_accum_read_context = result_capture_context_q[3];
     array_accum_load_mask = 16'd0;
     array_accum_load_data = '0;
 

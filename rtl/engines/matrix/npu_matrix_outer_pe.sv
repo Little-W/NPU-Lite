@@ -63,8 +63,27 @@ module npu_matrix_outer_pe #(
   logic signed [33:0] int16_product_comb;
   logic [63:0] contribution_comb;
 
-  logic [63:0] lane_accum_q [0:ACCUM_CONTEXTS-1];
-  logic signed [47:0] seed_q [0:ACCUM_CONTEXTS-1];
+  /* Keep the 64 logical accumulation contexts explicitly grouped as four
+   * 16-entry banks. Each independent read port still selects any legal
+   * context. Smaller standalone PE configurations remain a single bank. */
+  localparam int unsigned ACCUM_CONTEXTS_PER_BANK =
+    (ACCUM_CONTEXTS == 64) ? 16 : ACCUM_CONTEXTS;
+  localparam int unsigned ACCUM_CONTEXT_BANKS =
+    (ACCUM_CONTEXTS + ACCUM_CONTEXTS_PER_BANK - 1) /
+      ACCUM_CONTEXTS_PER_BANK;
+  localparam int unsigned ACCUM_CONTEXT_BANK_W =
+    (ACCUM_CONTEXT_BANKS <= 1) ? 1 : $clog2(ACCUM_CONTEXT_BANKS);
+  localparam int unsigned ACCUM_CONTEXT_SLOT_W =
+    (ACCUM_CONTEXTS_PER_BANK <= 1) ? 1 :
+      $clog2(ACCUM_CONTEXTS_PER_BANK);
+  logic [63:0] lane_accum_q
+    [0:ACCUM_CONTEXT_BANKS-1][0:ACCUM_CONTEXTS_PER_BANK-1];
+  logic signed [47:0] seed_q
+    [0:ACCUM_CONTEXT_BANKS-1][0:ACCUM_CONTEXTS_PER_BANK-1];
+  logic [ACCUM_CONTEXT_BANK_W-1:0] write_context_bank;
+  logic [ACCUM_CONTEXT_SLOT_W-1:0] write_context_slot;
+  logic [ACCUM_CONTEXT_BANK_W-1:0] active_context_bank;
+  logic [ACCUM_CONTEXT_SLOT_W-1:0] active_context_slot;
   logic [63:0] active_lane_accum;
   logic [63:0] read_lane_accum;
   logic [63:0] read_alt_lane_accum;
@@ -74,6 +93,7 @@ module npu_matrix_outer_pe #(
   logic signed [47:0] read_alt_seed;
   logic signed [47:0] read_third_seed;
   logic signed [47:0] read_fourth_seed;
+  logic signed [47:0] active_seed;
   logic [63:0] lane_accum_sum;
   logic [63:0] active_contribution;
   logic [1:0] active_dtype;
@@ -356,17 +376,193 @@ module npu_matrix_outer_pe #(
     end
   end
 
-  always @* begin
-    active_lane_accum = lane_accum_q[active_context];
-    read_lane_accum = lane_accum_q[accum_read_context_i];
-    read_alt_lane_accum = lane_accum_q[accum_read_alt_context_i];
-    read_third_lane_accum = lane_accum_q[accum_read_third_context_i];
-    read_fourth_lane_accum = lane_accum_q[accum_read_fourth_context_i];
-    read_seed = seed_q[accum_read_context_i];
-    read_alt_seed = seed_q[accum_read_alt_context_i];
-    read_third_seed = seed_q[accum_read_third_context_i];
-    read_fourth_seed = seed_q[accum_read_fourth_context_i];
-  end
+  generate
+    if ((ACCUM_CONTEXTS == 64) && PIPELINED_PRODUCT) begin : g_phase_bram_accum
+      logic [111:0] bank_a_data_q [0:3];
+      logic [111:0] bank_b_data_q [0:3];
+      logic [111:0] bank_last_write_q [0:3];
+      logic [15:0] bank_valid_q [0:3];
+      logic [3:0] bank_last_write_valid_q;
+      logic [3:0] bank_a_valid_q;
+      logic [3:0] bank_b_valid_q;
+      logic [3:0] bank_a_read_slot_q [0:3];
+      logic [3:0] bank_last_write_slot_q [0:3];
+      logic [111:0] bank_a_selected_data [0:3];
+      logic [3:0] bank_b_read;
+      logic [3:0] bank_b_write;
+      logic [3:0] bank_b_load;
+      logic [3:0] bank_b_shift;
+      logic [3:0] output_read_slot;
+      logic [3:0] input_read_slot;
+
+      assign write_context_bank = accum_control_context_i[5:4];
+      assign write_context_slot = accum_control_context_i[3:0];
+      assign active_context_bank = active_context[5:4];
+      assign active_context_slot = active_context[3:0];
+      assign output_read_slot = accum_read_context_i[3:0];
+      assign input_read_slot = accum_control_context_i[3:0];
+      assign bank_b_load = {4{accum_load_i}} &
+        (4'b0001 << write_context_bank);
+      assign bank_b_shift = {4{output_shift_i}} &
+        (4'b0001 << write_context_bank);
+      assign bank_b_write = {4{product_valid_q}} &
+        (4'b0001 << active_context_bank);
+      assign bank_b_read = {4{step_valid_i}} &
+        (4'b0001 << accum_control_context_i[5:4]);
+
+      for (genvar bank = 0; bank < 4; bank++) begin : g_context_bank
+        logic bank_b_en;
+        logic bank_b_we;
+        logic [3:0] bank_b_addr;
+        logic [111:0] bank_b_din;
+
+        always @* begin
+          bank_b_en = 1'b0;
+          bank_b_we = 1'b0;
+          bank_b_addr = input_read_slot;
+          bank_b_din = 112'd0;
+          if (bank_b_load[bank]) begin
+            bank_b_en = 1'b1;
+            bank_b_we = 1'b1;
+            bank_b_addr = write_context_slot;
+            bank_b_din = {accum_load_value_i, 64'd0};
+          end else if (bank_b_shift[bank]) begin
+            bank_b_en = 1'b1;
+            bank_b_we = 1'b1;
+            bank_b_addr = write_context_slot;
+            bank_b_din = {output_shift_value_i, 64'd0};
+          end else if (bank_b_write[bank]) begin
+            bank_b_en = 1'b1;
+            bank_b_we = 1'b1;
+            bank_b_addr = active_context_slot;
+            bank_b_din = {active_seed, lane_accum_sum};
+          end else if (bank_b_read[bank]) begin
+            bank_b_en = 1'b1;
+            bank_b_addr = input_read_slot;
+          end
+        end
+
+        npu_matrix_pe_context_ram #(
+          .WIDTH(112), .DEPTH(16), .ADDR_W(4)
+        ) u_context_ram (
+          .clk_i(clk_i),
+          .a_en_i(1'b1),
+          .a_addr_i(output_read_slot),
+          .a_data_o(bank_a_data_q[bank]),
+          .b_en_i(bank_b_en && !accum_clear_i),
+          .b_we_i(bank_b_we),
+          .b_addr_i(bank_b_addr),
+          .b_data_i(bank_b_din),
+          .b_data_o(bank_b_data_q[bank])
+        );
+
+        always_ff @(posedge clk_i or negedge reset_n) begin
+          if (!reset_n) begin
+            bank_valid_q[bank] <= 16'd0;
+            bank_a_valid_q[bank] <= 1'b0;
+            bank_b_valid_q[bank] <= 1'b0;
+            bank_last_write_valid_q[bank] <= 1'b0;
+            bank_a_read_slot_q[bank] <= 4'd0;
+            bank_last_write_slot_q[bank] <= 4'd0;
+            bank_last_write_q[bank] <= 112'd0;
+          end else if (accum_clear_i) begin
+            bank_valid_q[bank] <= 16'd0;
+            bank_a_valid_q[bank] <= 1'b0;
+            bank_b_valid_q[bank] <= 1'b0;
+            bank_last_write_valid_q[bank] <= 1'b0;
+            bank_a_read_slot_q[bank] <= 4'd0;
+          end else begin
+            bank_a_read_slot_q[bank] <= output_read_slot;
+            bank_a_valid_q[bank] <= bank_valid_q[bank][output_read_slot];
+            if (bank_b_en && bank_b_we) begin
+              bank_last_write_valid_q[bank] <= 1'b1;
+              bank_last_write_slot_q[bank] <= bank_b_addr;
+              bank_last_write_q[bank] <= bank_b_din;
+            end
+            if (bank_b_load[bank] || bank_b_shift[bank]) begin
+              bank_valid_q[bank][write_context_slot] <= 1'b1;
+              bank_b_valid_q[bank] <= 1'b0;
+            end else if (bank_b_write[bank]) begin
+              bank_valid_q[bank][active_context_slot] <= 1'b1;
+              bank_b_valid_q[bank] <= bank_valid_q[bank][active_context_slot];
+            end else if (bank_b_read[bank]) begin
+              bank_b_valid_q[bank] <= bank_valid_q[bank][input_read_slot];
+            end
+          end
+        end
+      end
+
+      always @* begin
+        for (integer bank = 0; bank < 4; bank++) begin
+          if (bank_last_write_valid_q[bank] &&
+              bank_last_write_slot_q[bank] == bank_a_read_slot_q[bank])
+            bank_a_selected_data[bank] = bank_last_write_q[bank];
+          else if (bank_a_valid_q[bank])
+            bank_a_selected_data[bank] = bank_a_data_q[bank];
+          else
+            bank_a_selected_data[bank] = 112'd0;
+        end
+        read_lane_accum = bank_a_selected_data[0][63:0];
+        read_alt_lane_accum = bank_a_selected_data[1][63:0];
+        read_third_lane_accum = bank_a_selected_data[2][63:0];
+        read_fourth_lane_accum = bank_a_selected_data[3][63:0];
+        read_seed = $signed(bank_a_selected_data[0][111:64]);
+        read_alt_seed = $signed(bank_a_selected_data[1][111:64]);
+        read_third_seed = $signed(bank_a_selected_data[2][111:64]);
+        read_fourth_seed = $signed(bank_a_selected_data[3][111:64]);
+        active_lane_accum = bank_b_valid_q[active_context_bank]
+          ? bank_b_data_q[active_context_bank][63:0] : 64'd0;
+        active_seed = bank_b_valid_q[active_context_bank]
+          ? $signed(bank_b_data_q[active_context_bank][111:64]) : 48'sd0;
+      end
+    end else if (ACCUM_CONTEXTS == 64) begin : g_phase_banked_accum_reads
+      assign write_context_bank = accum_control_context_i[5:4];
+      assign write_context_slot = accum_control_context_i[3:0];
+      assign active_context_bank = active_context[5:4];
+      assign active_context_slot = active_context[3:0];
+      assign active_lane_accum = lane_accum_q[
+        active_context_bank][active_context_slot];
+      assign active_seed = seed_q[
+        active_context_bank][active_context_slot];
+      assign read_lane_accum = lane_accum_q[
+        accum_read_context_i[5:4]][accum_read_context_i[3:0]];
+      assign read_alt_lane_accum = lane_accum_q[
+        accum_read_alt_context_i[5:4]][accum_read_alt_context_i[3:0]];
+      assign read_third_lane_accum =
+        lane_accum_q[accum_read_third_context_i[5:4]]
+                    [accum_read_third_context_i[3:0]];
+      assign read_fourth_lane_accum =
+        lane_accum_q[accum_read_fourth_context_i[5:4]]
+                    [accum_read_fourth_context_i[3:0]];
+      assign read_seed = seed_q[
+        accum_read_context_i[5:4]][accum_read_context_i[3:0]];
+      assign read_alt_seed = seed_q[
+        accum_read_alt_context_i[5:4]][accum_read_alt_context_i[3:0]];
+      assign read_third_seed = seed_q[accum_read_third_context_i[5:4]]
+                                   [accum_read_third_context_i[3:0]];
+      assign read_fourth_seed = seed_q[accum_read_fourth_context_i[5:4]]
+                                    [accum_read_fourth_context_i[3:0]];
+    end else begin : g_single_bank_accum_reads
+      assign write_context_bank = '0;
+      assign write_context_slot = accum_control_context_i;
+      assign active_context_bank = '0;
+      assign active_context_slot = active_context;
+      assign active_lane_accum = lane_accum_q[0][active_context];
+      assign read_lane_accum = lane_accum_q[0][accum_read_context_i];
+      assign read_alt_lane_accum = lane_accum_q[0][accum_read_alt_context_i];
+      assign read_third_lane_accum =
+        lane_accum_q[0][accum_read_third_context_i];
+      assign read_fourth_lane_accum =
+        lane_accum_q[0][accum_read_fourth_context_i];
+      assign read_seed = seed_q[0][accum_read_context_i];
+      assign read_alt_seed = seed_q[0][accum_read_alt_context_i];
+      assign read_third_seed = seed_q[0][accum_read_third_context_i];
+      assign read_fourth_seed = seed_q[0][accum_read_fourth_context_i];
+      assign active_seed = seed_q[active_context_bank][active_context_slot];
+      assign active_lane_accum = lane_accum_q[
+        active_context_bank][active_context_slot];
+    end
+  endgenerate
 
   npu_matrix_segmented_adder64 u_accum_adder (
     .dtype_i(active_dtype),
@@ -472,49 +668,117 @@ module npu_matrix_outer_pe #(
     int16_accum_o = normalized_value[47:0];
   end
 
-  always_ff @(posedge clk_i or negedge reset_n) begin
-    if (!reset_n) begin
-      for (integer ctx = 0; ctx < ACCUM_CONTEXTS; ctx++) begin
-        lane_accum_q[ctx] <= 64'd0;
-        seed_q[ctx] <= 48'sd0;
-      end
-      product_dtype_q <= NPU_DTYPE_INT8;
-      product_w4a8_q <= 1'b0;
-      product_context_q <= '0;
-      product_valid_q <= 1'b0;
-    end else if (accum_clear_i) begin
-      for (integer ctx = 0; ctx < ACCUM_CONTEXTS; ctx++) begin
-        lane_accum_q[ctx] <= 64'd0;
-        seed_q[ctx] <= 48'sd0;
-      end
-      product_valid_q <= 1'b0;
-    end else if (accum_load_i) begin
-      lane_accum_q[accum_control_context_i] <= 64'd0;
-      seed_q[accum_control_context_i] <= accum_load_value_i;
-      product_valid_q <= 1'b0;
-    end else if (output_shift_i) begin
-      lane_accum_q[accum_control_context_i] <= 64'd0;
-      seed_q[accum_control_context_i] <= output_shift_value_i;
-      product_valid_q <= 1'b0;
-    end else begin
-      if (PIPELINED_PRODUCT) begin
-        product_valid_q <= step_valid_i;
-        if (step_valid_i) begin
-          for (integer index = 0; index < 16; index++)
-            product_q[index] <= product_comb[index];
-          product_dtype_q <= dtype_i;
-          product_w4a8_q <= w4a8_i;
-          product_context_q <= accum_control_context_i;
+  generate
+    if ((ACCUM_CONTEXTS == 64) && PIPELINED_PRODUCT) begin : g_bram_product_state
+      always_ff @(posedge clk_i or negedge reset_n) begin
+        if (!reset_n) begin
+          product_dtype_q <= NPU_DTYPE_INT8;
+          product_w4a8_q <= 1'b0;
+          product_context_q <= '0;
+          product_valid_q <= 1'b0;
+        end else if (accum_clear_i || accum_load_i || output_shift_i) begin
+          product_valid_q <= 1'b0;
+        end else begin
+          product_valid_q <= step_valid_i;
+          if (step_valid_i) begin
+            product_dtype_q <= dtype_i;
+            product_w4a8_q <= w4a8_i;
+            product_context_q <= accum_control_context_i;
+          end
         end
-      end else begin
-        product_valid_q <= 1'b0;
       end
 
-      if (accumulation_step)
-        lane_accum_q[active_context] <= lane_accum_sum;
+      /* The product payload is protected by product_valid_q and has no reset
+       * value. Keep it out of the asynchronously reset control process so
+       * synthesis does not infer ambiguous set/reset behavior for these bits.
+       */
+      always_ff @(posedge clk_i) begin
+        if (reset_n && !accum_clear_i && !accum_load_i && !output_shift_i &&
+            step_valid_i) begin
+          for (integer index = 0; index < 16; index++)
+            product_q[index] <= product_comb[index];
+        end
+      end
+    end else begin : g_register_context_state
+      always_ff @(posedge clk_i or negedge reset_n) begin
+        if (!reset_n) begin
+          for (integer bank = 0; bank < ACCUM_CONTEXT_BANKS; bank++)
+            for (integer ctx = 0; ctx < ACCUM_CONTEXTS_PER_BANK; ctx++) begin
+              lane_accum_q[bank][ctx] <= 64'd0;
+              seed_q[bank][ctx] <= 48'sd0;
+            end
+          product_dtype_q <= NPU_DTYPE_INT8;
+          product_w4a8_q <= 1'b0;
+          product_context_q <= '0;
+          product_valid_q <= 1'b0;
+        end else if (accum_clear_i) begin
+          for (integer bank = 0; bank < ACCUM_CONTEXT_BANKS; bank++)
+            for (integer ctx = 0; ctx < ACCUM_CONTEXTS_PER_BANK; ctx++) begin
+              lane_accum_q[bank][ctx] <= 64'd0;
+              seed_q[bank][ctx] <= 48'sd0;
+            end
+          product_valid_q <= 1'b0;
+        end else if (accum_load_i) begin
+          lane_accum_q[write_context_bank][write_context_slot] <= 64'd0;
+          seed_q[write_context_bank][write_context_slot] <= accum_load_value_i;
+          product_valid_q <= 1'b0;
+        end else if (output_shift_i) begin
+          lane_accum_q[write_context_bank][write_context_slot] <= 64'd0;
+          seed_q[write_context_bank][write_context_slot] <= output_shift_value_i;
+          product_valid_q <= 1'b0;
+        end else begin
+          if (PIPELINED_PRODUCT) begin
+            product_valid_q <= step_valid_i;
+            if (step_valid_i) begin
+              for (integer index = 0; index < 16; index++)
+                product_q[index] <= product_comb[index];
+              product_dtype_q <= dtype_i;
+              product_w4a8_q <= w4a8_i;
+              product_context_q <= accum_control_context_i;
+            end
+          end else begin
+            product_valid_q <= 1'b0;
+          end
+
+          if (accumulation_step)
+            lane_accum_q[active_context_bank][active_context_slot] <= lane_accum_sum;
+        end
+      end
     end
-  end
+  endgenerate
 
   assign pipeline_pending_o = PIPELINED_PRODUCT && product_valid_q;
 
+endmodule
+
+module npu_matrix_pe_context_ram #(
+  parameter int unsigned WIDTH = 112,
+  parameter int unsigned DEPTH = 16,
+  parameter int unsigned ADDR_W = 4
+) (
+  input logic clk_i,
+  input logic a_en_i,
+  input logic [ADDR_W-1:0] a_addr_i,
+  output logic [WIDTH-1:0] a_data_o,
+  input logic b_en_i,
+  input logic b_we_i,
+  input logic [ADDR_W-1:0] b_addr_i,
+  input logic [WIDTH-1:0] b_data_i,
+  output logic [WIDTH-1:0] b_data_o
+);
+  (* ram_style = "block" *) logic [WIDTH-1:0] mem [0:DEPTH-1];
+
+  always_ff @(posedge clk_i) begin
+    if (a_en_i)
+      a_data_o <= mem[a_addr_i];
+  end
+
+  always_ff @(posedge clk_i) begin
+    if (b_en_i) begin
+      if (b_we_i)
+        mem[b_addr_i] <= b_data_i;
+      else
+        b_data_o <= mem[b_addr_i];
+    end
+  end
 endmodule
