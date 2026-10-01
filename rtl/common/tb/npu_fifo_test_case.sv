@@ -1,6 +1,7 @@
 module npu_fifo_test_case #(
   parameter int unsigned WIDTH = 64,
-  parameter int unsigned DEPTH = 2
+  parameter int unsigned DEPTH = 2,
+  parameter bit CIRCULAR_DEPTH2 = 1'b0
 ) (output logic done_o);
   logic clk;
   logic reset_n;
@@ -17,7 +18,9 @@ module npu_fifo_test_case #(
   int unsigned random_state = 32'h6358fa91;
 
   always #5 clk = ~clk;
-  npu_sync_fifo #(.WIDTH(WIDTH), .DEPTH(DEPTH)) dut (
+  npu_sync_fifo #(
+    .WIDTH(WIDTH), .DEPTH(DEPTH), .CIRCULAR_DEPTH2(CIRCULAR_DEPTH2)
+  ) dut (
     .clk_i(clk), .reset_n(reset_n), .clear_i(clear),
     .s_valid_i(s_valid), .s_ready_o(s_ready), .s_data_i(s_data),
     .m_valid_o(m_valid), .m_ready_i(m_ready), .m_data_o(m_data),

@@ -5,6 +5,11 @@
 module npu_sync_fifo #(
   parameter int unsigned WIDTH = 64,
   parameter int unsigned DEPTH = 2,
+  // For very wide, shallow payload queues, keep the two entries stationary
+  // and rotate head/tail pointers instead of copying the tail payload into
+  // the head register on a full pop. This can reduce write-side muxing at the
+  // cost of a combinational head-select mux. Disabled for ordinary queues.
+  parameter bit CIRCULAR_DEPTH2 = 1'b0,
   // When set, a full FIFO does not expose the downstream ready signal at its
   // input. This deliberately trades one upstream stall at the full-to-not-full
   // transition for a hard combinational timing boundary.
@@ -39,6 +44,46 @@ module npu_sync_fifo #(
     end
     always_ff @(posedge clk_i) begin
       if (!clear_i && push) data_q <= s_data_i;
+    end
+  end else if (DEPTH == 2 && CIRCULAR_DEPTH2) begin : g_two_entries_circular
+    logic [WIDTH-1:0] entry0_q, entry1_q;
+    logic head_q, tail_q;
+    logic [1:0] count_q;
+    wire push = s_valid_i && s_ready_o;
+    wire pop = m_valid_o && m_ready_i;
+    wire full = count_q == 2'd2;
+
+    assign s_ready_o = !full || (!CUT_READY && pop);
+    assign m_valid_o = count_q != 0;
+    assign m_data_o = head_q ? entry1_q : entry0_q;
+    assign empty_after_o = !push &&
+      (count_q == 0 || (pop && !full));
+
+    always_ff @(posedge clk_i or negedge reset_n) begin
+      if (!reset_n) begin
+        head_q <= 1'b0;
+        tail_q <= 1'b0;
+        count_q <= 2'd0;
+      end else if (clear_i) begin
+        head_q <= 1'b0;
+        tail_q <= 1'b0;
+        count_q <= 2'd0;
+      end else begin
+        if (push) tail_q <= ~tail_q;
+        if (pop) head_q <= ~head_q;
+        case ({push, pop})
+          2'b10: count_q <= count_q + 1'b1;
+          2'b01: count_q <= count_q - 1'b1;
+          default: begin end
+        endcase
+      end
+    end
+
+    always_ff @(posedge clk_i) begin
+      if (!clear_i && push) begin
+        if (tail_q) entry1_q <= s_data_i;
+        else entry0_q <= s_data_i;
+      end
     end
   end else if (DEPTH == 2) begin : g_two_entries
     logic valid_q, full_q;

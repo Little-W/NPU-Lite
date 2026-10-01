@@ -104,7 +104,8 @@ module npu_reconfigurable_matrix_vector_array (
 
   npu_sync_fifo #(
     .WIDTH(16*64),
-    .DEPTH(2)
+    .DEPTH(2),
+    .CIRCULAR_DEPTH2(1'b1)
   ) u_a_double_buffer (
     .clk_i(clk_i),
     .reset_n(reset_n),
@@ -120,7 +121,8 @@ module npu_reconfigurable_matrix_vector_array (
 
   npu_sync_fifo #(
     .WIDTH(16*64),
-    .DEPTH(2)
+    .DEPTH(2),
+    .CIRCULAR_DEPTH2(1'b1)
   ) u_b_double_buffer (
     .clk_i(clk_i),
     .reset_n(reset_n),
