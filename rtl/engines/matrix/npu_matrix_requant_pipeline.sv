@@ -45,20 +45,21 @@ module npu_matrix_requant_pipeline #(
   logic valid_correct_q;
   logic valid_product_q;
   logic valid_round_q;
+  logic valid_rounded_q;
   logic valid_result_q;
 
   logic signed [31:0] accumulator_terms_q [0:LANES-1];
   logic signed [39:0] activation_correction_terms_q [0:LANES-1];
-  logic signed [47:0] weight_correction_terms_q [0:LANES-1];
-  logic signed [20:0] group_weight_terms_q [0:LANES-1];
+  logic signed [23:0] weight_correction_terms_q [0:LANES-1];
+  logic signed [7:0] weight_zero_point_terms_q [0:LANES-1];
   logic [31:0] multiplier_terms_q [0:LANES-1];
   logic [5:0] shift_terms_q [0:LANES-1];
   logic signed [31:0] prior_result_terms_q [0:LANES-1];
 
   logic signed [31:0] accumulator_group_q [0:LANES-1];
   logic signed [39:0] activation_correction_group_q [0:LANES-1];
-  logic signed [47:0] weight_correction_group_q [0:LANES-1];
-  logic signed [52:0] group_correction_group_q [0:LANES-1];
+  logic signed [23:0] weight_correction_group_q [0:LANES-1];
+  logic signed [28:0] group_correction_group_q [0:LANES-1];
   logic [31:0] multiplier_group_q [0:LANES-1];
   logic [5:0] shift_group_q [0:LANES-1];
   logic signed [31:0] prior_result_group_q [0:LANES-1];
@@ -71,11 +72,18 @@ module npu_matrix_requant_pipeline #(
   logic signed [63:0] product_q [0:LANES-1];
   logic [5:0] shift_product_q [0:LANES-1];
   logic signed [31:0] prior_result_product_q [0:LANES-1];
-  logic signed [64:0] rounded_q [0:LANES-1];
+  /* The rounded product is only consumed after adding two signed INT32
+   * offsets. Values outside [-2^34, 2^34-1] cannot return to INT32 range,
+   * so retain a saturated 35-bit result instead of the full 65-bit quotient. */
+  logic signed [63:0] quotient_round_q [0:LANES-1];
+  logic increment_round_q [0:LANES-1];
+  logic signed [34:0] rounded_q [0:LANES-1];
   logic signed [31:0] prior_result_round_q [0:LANES-1];
+  logic signed [31:0] prior_result_rounded_q [0:LANES-1];
   logic signed [31:0] result_q [0:LANES-1];
 
-  logic signed [31:0] input_zero_point_terms_q;
+  logic signed [20:0] group_zero_scale_input;
+  logic signed [20:0] group_zero_scale_q;
   logic signed [31:0] output_zero_point_terms_q;
   logic signed [31:0] activation_min_terms_q;
   logic signed [31:0] activation_max_terms_q;
@@ -91,6 +99,9 @@ module npu_matrix_requant_pipeline #(
   logic signed [31:0] output_zero_point_round_q;
   logic signed [31:0] activation_min_round_q;
   logic signed [31:0] activation_max_round_q;
+  logic signed [31:0] output_zero_point_rounded_q;
+  logic signed [31:0] activation_min_rounded_q;
+  logic signed [31:0] activation_max_rounded_q;
 
   for (genvar lane = 0; lane < LANES; lane++) begin : g_lane
     logic signed [31:0] accumulator_value;
@@ -98,9 +109,8 @@ module npu_matrix_requant_pipeline #(
     logic signed [15:0] weight_sum_value;
     logic signed [7:0] weight_zero_point_value;
     logic signed [39:0] activation_correction_next;
-    logic signed [47:0] weight_correction_next;
-    logic signed [20:0] group_weight_next;
-    logic signed [52:0] group_correction_next;
+    logic signed [23:0] weight_correction_next;
+    logic signed [28:0] group_correction_next;
     logic signed [63:0] accumulator_group_wide;
     logic signed [63:0] activation_correction_group_wide;
     logic signed [63:0] weight_correction_group_wide;
@@ -108,18 +118,23 @@ module npu_matrix_requant_pipeline #(
     logic signed [63:0] corrected_next;
     logic signed [31:0] corrected_saturated;
     logic signed [63:0] product_next;
-    logic [63:0] product_magnitude;
-    logic [63:0] quotient;
-    logic [63:0] remainder;
-    logic [63:0] remainder_mask;
-    logic [63:0] halfway;
+    logic signed [63:0] quotient;
+    logic signed [63:0] quotient_product_next;
+    logic [63:0] sticky_window;
+    logic guard_bit;
+    logic sticky_bit;
     logic increment;
-    logic signed [64:0] rounded_signed;
-    logic signed [64:0] prior_result_round_wide;
-    logic signed [64:0] output_zero_point_round_wide;
-    logic signed [64:0] activation_min_round_wide;
-    logic signed [64:0] activation_max_round_wide;
-    logic signed [64:0] offset_value;
+    logic guard_product_next;
+    logic sticky_product_next;
+    logic increment_product_next;
+    logic signed [34:0] quotient_low_plus_increment;
+    logic signed [34:0] rounded_signed;
+    logic signed [35:0] rounded_wide;
+    logic signed [35:0] prior_result_round_wide;
+    logic signed [35:0] output_zero_point_round_wide;
+    logic signed [35:0] activation_min_round_wide;
+    logic signed [35:0] activation_max_round_wide;
+    logic signed [35:0] offset_value;
     logic signed [31:0] result_next;
 
     always @* begin
@@ -129,11 +144,10 @@ module npu_matrix_requant_pipeline #(
       weight_zero_point_value = weight_zero_point_i[lane*8 +: 8];
       activation_correction_next =
         weight_zero_point_value * activation_sum_value;
-      weight_correction_next = input_zero_point_i * weight_sum_value;
-      group_weight_next =
-        $signed({1'b0, group_size_i}) * weight_zero_point_value;
+      weight_correction_next =
+        $signed(input_zero_point_i[7:0]) * weight_sum_value;
       group_correction_next =
-        input_zero_point_terms_q * group_weight_terms_q[lane];
+        group_zero_scale_q * weight_zero_point_terms_q[lane];
       accumulator_group_wide = {
         {32{accumulator_group_q[lane][31]}}, accumulator_group_q[lane]
       };
@@ -142,11 +156,11 @@ module npu_matrix_requant_pipeline #(
         activation_correction_group_q[lane]
       };
       weight_correction_group_wide = {
-        {16{weight_correction_group_q[lane][47]}},
+        {40{weight_correction_group_q[lane][23]}},
         weight_correction_group_q[lane]
       };
       group_correction_group_wide = {
-        {11{group_correction_group_q[lane][52]}},
+        {35{group_correction_group_q[lane][28]}},
         group_correction_group_q[lane]
       };
       corrected_next = accumulator_group_wide
@@ -162,31 +176,50 @@ module npu_matrix_requant_pipeline #(
       product_next = corrected_q[lane]
         * $signed(multiplier_correct_q[lane]);
 
-      product_magnitude = product_q[lane][63]
-        ? (~$unsigned(product_q[lane]) + 1'b1)
-        : $unsigned(product_q[lane]);
-      quotient = product_magnitude >> shift_product_q[lane];
-      remainder_mask = (64'd1 << shift_product_q[lane]) - 1'b1;
-      remainder = product_magnitude & remainder_mask;
-      halfway = 64'd1 << (shift_product_q[lane] - 1'b1);
-      increment = remainder > halfway ||
-        (remainder == halfway && quotient[0]);
-      rounded_signed = product_q[lane][63]
-        ? -$signed({1'b0, quotient + {{63{1'b0}}, increment}})
-        : $signed({1'b0, quotient + {{63{1'b0}}, increment}});
+      quotient_product_next = $signed(product_q[lane]) >>> shift_product_q[lane];
+      guard_product_next = 1'b0;
+      sticky_window = 64'd0;
+      if (shift_product_q[lane] != 0) begin
+        guard_product_next = product_q[lane][shift_product_q[lane] - 1'b1];
+        sticky_window = $unsigned(product_q[lane]) <<
+          (7'd65 - {1'b0, shift_product_q[lane]});
+      end
+      sticky_product_next = |sticky_window;
+      increment_product_next = guard_product_next &&
+        (sticky_product_next || quotient_product_next[0]);
+      quotient = quotient_round_q[lane];
+      increment = increment_round_q[lane];
+      quotient_low_plus_increment = $signed(quotient[34:0]) +
+        $signed({34'd0, increment});
+      rounded_signed = '0;
+      if (quotient[63]) begin
+        if (!( &quotient[63:35]) || !quotient[34])
+          rounded_signed = -35'sd17179869184;
+        else
+          rounded_signed = quotient_low_plus_increment;
+      end else begin
+        if ((|quotient[63:35]) || quotient[34] ||
+            quotient_low_plus_increment[34])
+          rounded_signed = 35'sd17179869183;
+        else
+          rounded_signed = quotient_low_plus_increment;
+      end
+      rounded_wide = {
+        {1{rounded_q[lane][34]}}, rounded_q[lane]
+      };
       prior_result_round_wide = {
-        {33{prior_result_round_q[lane][31]}}, prior_result_round_q[lane]
+        {4{prior_result_rounded_q[lane][31]}}, prior_result_rounded_q[lane]
       };
       output_zero_point_round_wide = {
-        {33{output_zero_point_round_q[31]}}, output_zero_point_round_q
+        {4{output_zero_point_rounded_q[31]}}, output_zero_point_rounded_q
       };
       activation_min_round_wide = {
-        {33{activation_min_round_q[31]}}, activation_min_round_q
+        {4{activation_min_rounded_q[31]}}, activation_min_rounded_q
       };
       activation_max_round_wide = {
-        {33{activation_max_round_q[31]}}, activation_max_round_q
+        {4{activation_max_rounded_q[31]}}, activation_max_rounded_q
       };
-      offset_value = rounded_q[lane]
+      offset_value = rounded_wide
         + prior_result_round_wide
         + output_zero_point_round_wide;
       if (offset_value < activation_min_round_wide)
@@ -202,7 +235,7 @@ module npu_matrix_requant_pipeline #(
         accumulator_terms_q[lane] <= accumulator_value;
         activation_correction_terms_q[lane] <= activation_correction_next;
         weight_correction_terms_q[lane] <= weight_correction_next;
-        group_weight_terms_q[lane] <= group_weight_next;
+        weight_zero_point_terms_q[lane] <= weight_zero_point_value;
         multiplier_terms_q[lane] <= multiplier_i[lane*32 +: 32];
         shift_terms_q[lane] <= shift_i[lane*6 +: 6];
         prior_result_terms_q[lane] <= prior_result_i[lane*32 +: 32];
@@ -230,10 +263,14 @@ module npu_matrix_requant_pipeline #(
         prior_result_product_q[lane] <= prior_result_correct_q[lane];
       end
       if (valid_product_q) begin
-        rounded_q[lane] <= rounded_signed;
+        quotient_round_q[lane] <= quotient_product_next;
+        increment_round_q[lane] <= increment_product_next;
         prior_result_round_q[lane] <= prior_result_product_q[lane];
       end
       if (valid_round_q)
+        rounded_q[lane] <= rounded_signed;
+        prior_result_rounded_q[lane] <= prior_result_round_q[lane];
+      if (valid_rounded_q)
         result_q[lane] <= result_next;
     end
 
@@ -247,6 +284,7 @@ module npu_matrix_requant_pipeline #(
       valid_correct_q <= 1'b0;
       valid_product_q <= 1'b0;
       valid_round_q <= 1'b0;
+      valid_rounded_q <= 1'b0;
       valid_result_q <= 1'b0;
     end else if (flush_i) begin
       valid_terms_q <= 1'b0;
@@ -254,6 +292,7 @@ module npu_matrix_requant_pipeline #(
       valid_correct_q <= 1'b0;
       valid_product_q <= 1'b0;
       valid_round_q <= 1'b0;
+      valid_rounded_q <= 1'b0;
       valid_result_q <= 1'b0;
     end else begin
       valid_terms_q <= valid_i;
@@ -261,13 +300,24 @@ module npu_matrix_requant_pipeline #(
       valid_correct_q <= valid_group_q;
       valid_product_q <= valid_correct_q;
       valid_round_q <= valid_product_q;
-      valid_result_q <= valid_round_q;
+      valid_rounded_q <= valid_round_q;
+      valid_result_q <= valid_rounded_q;
     end
+  end
+
+  /* The Direct controller validates input_zero_point_i as sign-extended
+   * INT8 before issuing this pipeline. K and za are common to every output
+   * lane, so form their 21-bit product once, then apply each lane's signed
+   * INT8 weight zero point. This preserves K*za*zb while avoiding repeated
+   * wide multiplies; the 32-bit port remains for ABI compatibility. */
+  always @* begin
+    group_zero_scale_input =
+      $signed({1'b0, group_size_i}) * $signed(input_zero_point_i[7:0]);
   end
 
   always_ff @(posedge clk_i) begin
     if (valid_i) begin
-      input_zero_point_terms_q <= input_zero_point_i;
+      group_zero_scale_q <= group_zero_scale_input;
       output_zero_point_terms_q <= output_zero_point_i;
       activation_min_terms_q <= activation_min_i;
       activation_max_terms_q <= activation_max_i;
@@ -292,6 +342,11 @@ module npu_matrix_requant_pipeline #(
       activation_min_round_q <= activation_min_product_q;
       activation_max_round_q <= activation_max_product_q;
     end
+    if (valid_round_q) begin
+      output_zero_point_rounded_q <= output_zero_point_round_q;
+      activation_min_rounded_q <= activation_min_round_q;
+      activation_max_rounded_q <= activation_max_round_q;
+    end
   end
 
   assign valid_o = valid_result_q;
@@ -299,6 +354,8 @@ module npu_matrix_requant_pipeline #(
 `ifndef SYNTHESIS
   always_ff @(posedge clk_i) begin
     if (valid_i) begin
+      if (input_zero_point_i[31:8] != {24{input_zero_point_i[7]}})
+        $fatal(1, "Matrix requant input zero point must be sign-extended INT8");
       for (integer lane = 0; lane < LANES; lane++) begin
         if (multiplier_i[lane*32 +: 32] == 0 ||
             multiplier_i[lane*32 + 31] ||

@@ -72,3 +72,10 @@
 4. 后续正向提交需附独立 Vivado 报告、资源分布、WNS/TNS、告警/DRC 对比和明确的功能回归链接。功能、编译器、CModel、SoC 与部署事实只追加到 [NPU功能优化日志](NPU功能优化日志.md)。
 5. 2026-09-09 MQR1 结果是 `npu_matrix_direct_array_controller` 的 OOC 综合和 `opt_design` 后静态时序，器件为 `xc7a200tfbg484-3`，时钟 10 ns、uncertainty 0.2 ns。最终资源为 6,778 LUT、4,199 FF、22 DSP、0 BRAM，WNS +0.370 ns、TNS 0、setup 失败端点 0。Direct Matrix Icarus 回归和独立 requant 回归均通过；流水只增加量化收尾的排空延迟，阵列计算阶段、32-lane 接收带宽和输出带宽不变。尚未替代完整 Direct engine 的布局布线或 SoC 全局时序验收。
 2026-10-01 MQR4 scale-align shared-shifter OOC A/B：ACCUM 既有值/新乘积、TILE_MAX、FIN_ALIGN 与 RED3 的 80-bit 对齐只在互斥状态发生，改为每 lane 一条共享变量移位通路；`ACC_PREP` 提前寄存既有值/溢出，未增 FSM 状态或计算延迟。回归 `make -C rtl/engines matrix-mqr4-exec` 通过，覆盖 MQR4 v2/v3、dense shift、多 tile reduction 与 N=17，phase 周期不变（日志 `.work/logs/mqr4_shared_shifter_regression_final_20261001.log`）。同一当前源码快照、同器件/约束的 Vivado 2024.2 OOC A/B（`xc7a200tfbg484-3`，8.333 ns，0.2 ns uncertainty，`synth_design` + `opt_design`）：LUT 19,270 → 16,493（−2,777，−14.4%），FF 9,606 → 9,623（+17），DSP 均 16，BRAM tile 均 0.5，LUTRAM 均 0；WNS −2.160 ns → −2.031 ns（改善 0.129 ns，但两者仍未满足 120 MHz）。报告在远端 `.work/ooc_mqr4_shared_shift_baseline_20261001/` 和 `.work/ooc_mqr4_shared_shift_current_20261001/`。这是 OOC 正向面积结果，不能外推成整机 70k 达标；SoC 同源综合仍在 `.work/vivado_soc_area_baseline_20261001/`，需继续核对 hierarchy LUT、BRAM/LUTRAM 和全局时序。
+
+
+### 2026-10-01 MQR1 signed-RNE 面积及时序优化
+
+在当前 MQR1 affine correction INT8 合同上，将每 lane 的 Q31 结果舍入改为有符号算术右移 + guard/sticky ties-to-even，并将商移位与舍入/饱和拆为两级。与同一当前基线 OOC 比较，`npu_matrix_requant_pipeline` 从 27,497 LUT 降至 22,733 LUT（−4,764，−17.3%）；FF 从 15,528 增至 18,729，257 DSP、0 BRAM 不变。XC7A200T、8.333 ns、0.2 ns uncertainty 下 WNS 从 −4.726 ns 改善到 +1.651 ns。增加一拍结果延迟，输入与输出仍保持 32 lane、每周期一组。
+
+验证：远端逐位差分 1,000 个连续输入向量、每向量 32 lane；`tb_npu_matrix_requant_pipeline`、完整 `make -C rtl/engines matrix` 和 Direct Array Verilator 全量回归均通过。完整 Matrix/Vector OOC 正在远端复跑，尚未把子模块 LUT 节省外推成全引擎结果。OOC A/B 目录：`/tmp/npu_matrix_area_20261001/ooc_signed_pipe/`。
