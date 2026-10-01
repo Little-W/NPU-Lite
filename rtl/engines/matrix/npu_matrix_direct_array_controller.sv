@@ -1477,41 +1477,44 @@ module npu_matrix_direct_array_controller (
             end
           end
         end else begin
+          /* Results arrive in increasing output-pair order.  Insert the new
+           * pair at the high end while shifting older pairs down, so the
+           * first pair settles in the low bits after the final pair.  This
+           * replaces a 1024-bit variable part-select write network indexed by
+           * quant_response_count_q with fixed-width shifts. */
           for (integer row = 0; row < 16; row++) begin
-            unique case (requant_output_dtype)
-            NPU_DTYPE_INT4: begin
-              if ({1'b0, quant_output_pair, 1'b0} < logical_n_q)
-                quant_chunk_data_q[row*64+quant_response_count_q*8 +: 4] <=
-                  quant_result[(row*2)*32 +: 4];
-              if ({quant_output_pair, 1'b0} + 1'b1 < logical_n_q)
-                quant_chunk_data_q[row*64+quant_response_count_q*8+4 +: 4] <=
-                  quant_result[(row*2+1)*32 +: 4];
+            if (requant_output_dtype == NPU_DTYPE_INT4) begin
+              quant_chunk_data_q[row*64 +: 64] <= {
+                ({quant_output_pair, 1'b0} + 1'b1 < logical_n_q
+                  ? quant_result[(row*2+1)*32 +: 4] : 4'd0),
+                ({1'b0, quant_output_pair, 1'b0} < logical_n_q
+                  ? quant_result[(row*2)*32 +: 4] : 4'd0),
+                quant_chunk_data_q[row*64+8 +: 56]
+              };
+            end else if (requant_output_dtype == NPU_DTYPE_INT8) begin
+              quant_chunk_data_q[row*64 +: 64] <= {
+                ({quant_output_pair, 1'b0} + 1'b1 < logical_n_q
+                  ? quant_result[(row*2+1)*32 +: 8] : 8'd0),
+                ({1'b0, quant_output_pair, 1'b0} < logical_n_q
+                  ? quant_result[(row*2)*32 +: 8] : 8'd0),
+                quant_chunk_data_q[row*64+16 +: 48]
+              };
+            end else if (requant_output_dtype == NPU_DTYPE_INT16) begin
+              quant_chunk_data_q[row*64 +: 64] <= {
+                ({quant_output_pair, 1'b0} + 1'b1 < logical_n_q
+                  ? quant_result[(row*2+1)*32 +: 16] : 16'd0),
+                ({1'b0, quant_output_pair, 1'b0} < logical_n_q
+                  ? quant_result[(row*2)*32 +: 16] : 16'd0),
+                quant_chunk_data_q[row*64+32 +: 32]
+              };
+            end else begin
+              quant_chunk_data_q[row*64 +: 64] <= {
+                ({quant_output_pair, 1'b0} + 1'b1 < logical_n_q
+                  ? quant_result[(row*2+1)*32 +: 32] : 32'd0),
+                ({1'b0, quant_output_pair, 1'b0} < logical_n_q
+                  ? quant_result[(row*2)*32 +: 32] : 32'd0)
+              };
             end
-            NPU_DTYPE_INT8: begin
-              if ({1'b0, quant_output_pair, 1'b0} < logical_n_q)
-                quant_chunk_data_q[row*64+quant_response_count_q*16 +: 8] <=
-                  quant_result[(row*2)*32 +: 8];
-              if ({quant_output_pair, 1'b0} + 1'b1 < logical_n_q)
-                quant_chunk_data_q[row*64+quant_response_count_q*16+8 +: 8] <=
-                  quant_result[(row*2+1)*32 +: 8];
-            end
-            NPU_DTYPE_INT16: begin
-              if ({1'b0, quant_output_pair, 1'b0} < logical_n_q)
-                quant_chunk_data_q[row*64+quant_response_count_q*32 +: 16] <=
-                  quant_result[(row*2)*32 +: 16];
-              if ({quant_output_pair, 1'b0} + 1'b1 < logical_n_q)
-                quant_chunk_data_q[row*64+quant_response_count_q*32+16 +: 16] <=
-                  quant_result[(row*2+1)*32 +: 16];
-            end
-            default: begin
-              if ({1'b0, quant_output_pair, 1'b0} < logical_n_q)
-                quant_chunk_data_q[row*64 +: 32] <=
-                  quant_result[(row*2)*32 +: 32];
-              if ({quant_output_pair, 1'b0} + 1'b1 < logical_n_q)
-                quant_chunk_data_q[row*64+32 +: 32] <=
-                  quant_result[(row*2+1)*32 +: 32];
-            end
-            endcase
           end
         end
         if (quant_response_count_q ==
