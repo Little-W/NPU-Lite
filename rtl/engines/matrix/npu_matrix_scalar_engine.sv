@@ -88,7 +88,9 @@ module npu_matrix_scalar_engine (
     ST_ADVANCE_OUTPUT,
     ST_LOCAL_PSUM_READ,
     ST_LOCAL_PSUM_USE,
-    ST_LOCAL_PSUM_WRITE
+    ST_LOCAL_PSUM_WRITE,
+    ST_MAC_COMMIT,
+    ST_MAC_COMMIT_HOLD
   } state_t;
 
   state_t state_q;
@@ -1259,7 +1261,7 @@ module npu_matrix_scalar_engine (
               else if (
                 opcode_q == NPU_MATRIX_GEMM_ACCUM_HOLD
               )
-                state_d = ST_LOCAL_PSUM_WRITE;
+                state_d = ST_MAC_COMMIT_HOLD;
               else if (mac_use_src2_q)
                 state_d = ST_SRC2_REQ;
               else if (mac_bias_enable_q)
@@ -1267,7 +1269,7 @@ module npu_matrix_scalar_engine (
               else if (mac_requant_enable_q)
                 state_d = ST_REQUANT_REQ;
               else
-                state_d = ST_EPILOGUE;
+                state_d = ST_MAC_COMMIT;
             end
           end
         end
@@ -1514,6 +1516,12 @@ module npu_matrix_scalar_engine (
             state_d = ST_ADVANCE_OUTPUT;
           end
         end
+
+        ST_MAC_COMMIT:
+          state_d = ST_EPILOGUE;
+
+        ST_MAC_COMMIT_HOLD:
+          state_d = ST_LOCAL_PSUM_WRITE;
 
         ST_ADVANCE_OUTPUT: begin
           if (col_q + 1 < matrix_n) begin

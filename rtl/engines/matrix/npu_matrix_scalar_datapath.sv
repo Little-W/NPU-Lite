@@ -76,6 +76,8 @@ module npu_matrix_scalar_datapath (
   logic signed [15:0] a_value_q;
   logic signed [15:0] b_value_q;
   logic signed [63:0] accum_q;
+  logic signed [31:0] pe_mac_result_q;
+  logic pe_mac_commit_q;
   logic signed [31:0] result_q;
   logic signed [63:0] epilogue_input_q;
   logic signed [63:0] epilogue_value_q;
@@ -254,6 +256,9 @@ module npu_matrix_scalar_datapath (
         rmw_beat_d = 64'd0;
       end
 
+      if (pe_mac_commit_q)
+        accum_d = accum_q + {{32{pe_mac_result_q[31]}}, pe_mac_result_q};
+
       if (capture_a_i)
         a_value_d = 16'(load_element(
           l1_rdata_i, a_byte_offset_i, a_dtype_i
@@ -263,10 +268,6 @@ module npu_matrix_scalar_datapath (
         b_value_d = 16'(load_element(
           l1_rdata_i, b_byte_offset_i, b_dtype_i
         ));
-
-      if (mac_accumulate_i)
-        accum_d = accum_q + {{32{pe_rsp_elements_i[31]}},
-                              pe_rsp_elements_i[31:0]};
 
       if (local_psum_use_i)
         accum_d = accum_q + {{32{local_psum_read_q[31]}},
@@ -388,10 +389,15 @@ module npu_matrix_scalar_datapath (
       requant_high_product_q <= 65'sd0;
       requant_low_product_q <= 64'd0;
       requant_mul_phase_q <= 1'b0;
+      pe_mac_result_q <= 32'sd0;
+      pe_mac_commit_q <= 1'b0;
     end else begin
       requant_high_product_q <= requant_high_product_d;
       requant_low_product_q <= requant_low_product_d;
       requant_mul_phase_q <= requant_mul_phase_d;
+      pe_mac_commit_q <= mac_accumulate_i;
+      if (mac_accumulate_i)
+        pe_mac_result_q <= pe_rsp_elements_i[31:0];
     end
   end
 

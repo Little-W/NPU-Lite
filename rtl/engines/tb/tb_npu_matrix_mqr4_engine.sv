@@ -7,8 +7,9 @@ module tb_npu_matrix_mqr4_engine;
   integer cycle_count;
   import npu_engine_pkg::*;
 
-  localparam integer MEM_BYTES = 4096;
+  localparam integer MEM_BYTES = 8192;
   localparam integer ACT_BASE = 'h000;
+  localparam integer BATCH_ACT_BASE = 'h1000;
   localparam integer WEIGHT_BASE = 'h100;
   localparam integer PROFILE_BASE = 'ha00;
   localparam integer SCRATCH_BASE = 'hb40;
@@ -16,6 +17,8 @@ module tb_npu_matrix_mqr4_engine;
   localparam integer SHIFT0_BASE = 'hc80;
   localparam integer STATE_BASE = 'hcc0;
   localparam integer SUMMARY_BASE = 'hd00;
+  localparam integer BATCH_STATE_BASE = 'he00;
+  localparam integer BATCH_SUMMARY_BASE = 'he80;
   localparam integer SCALE_BASE = 'hd40;
   localparam integer WIDE1_BASE = 'hd80;
   localparam integer SHIFT1_BASE = 'hda0;
@@ -57,7 +60,7 @@ module tb_npu_matrix_mqr4_engine;
   integer first_accum_cycles;
   integer second_accum_cycles;
   logic matrix_pe_issue;
-  integer expected_dot [0:16];
+  integer expected_dot [0:31];
   integer expected_shift;
 
   npu_matrix_engine #(
@@ -363,6 +366,29 @@ module tb_npu_matrix_mqr4_engine;
     end
   endtask
 
+  task automatic make_batch_desc(
+    input integer phase, input integer phase_flags
+  );
+    begin
+      make_desc(phase,0,16,phase_flags,WIDE0_BASE,SHIFT0_BASE);
+      put8('h00,8'd4);
+      put32('h40,32'd2);
+      put32('h44,32'd16);
+      put32('hc4,32'd1);
+      put64('h60,64'd2048);
+      put64('h78,64'd64);
+      put64('h80,64'd512);
+      put64('h88,64'd256);
+      put32('ha8,32'd32);
+      put32('hb0,32'd8);
+      put32('hc0,32'd128);
+      put32('hd0,32'd64);
+      put64('hb8,64'(BATCH_STATE_BASE));
+      put64('hc8,64'(BATCH_SUMMARY_BASE));
+      put64('h28,64'(BATCH_ACT_BASE));
+    end
+  endtask
+
   task automatic submit_success(input integer expected_progress);
     integer timeout;
     integer start_cycle;
@@ -381,8 +407,22 @@ module tb_npu_matrix_mqr4_engine;
       end
       if (!done_valid) $fatal(1,"MQR4 task timeout state=%0d",dut.u_mqr4_controller.state_q);
       if (done_status != NPU_STATUS_SUCCESS)
-        $fatal(1,"MQR4 status=%0d fault=%h state=%0d",done_status,
-               done_fault_addr,dut.u_mqr4_controller.state_q);
+        $fatal(1,"MQR4 status=%0d fault=%h state=%0d valid=%0d rows=%0d row=%0d n=%0d k=%0d tiles=%0d cols=%0d phase=%0d first/last=%0d/%0d accum/reduce/final=%0d/%0d/%0d counts=%0d/%0d prog=%0d statecnt=%0d stateflags=%h bytes(src/act/wide/shift/state/sum/scale/out)=%0d/%0d/%0d/%0d/%0d/%0d/%0d/%0d",
+               done_status,done_fault_addr,dut.u_mqr4_controller.state_q,
+               dut.u_mqr4_controller.desc_valid,dut.u_mqr4_controller.desc_rows,
+               dut.u_mqr4_controller.batch_row_q,
+               dut.u_mqr4_controller.desc_n,dut.u_mqr4_controller.desc_k,
+               dut.u_mqr4_controller.desc_total_tiles,
+               dut.u_mqr4_controller.desc_tile_cols,
+               dut.u_mqr4_controller.desc_phase,dut.u_mqr4_controller.desc_first,
+               dut.u_mqr4_controller.desc_last,dut.u_mqr4_controller.accum_count_q,
+               dut.u_mqr4_controller.reduce_count_q,dut.u_mqr4_controller.final_count_q,
+               dut.u_mqr4_controller.state_rsp_q,dut.u_mqr4_controller.state_req_q,
+               dut.u_mqr4_controller.progress_q,dut.u_mqr4_controller.state_total_q,
+               dut.u_mqr4_controller.state_flags_q,
+               desc['h60*8+:64],desc['h80*8+:64],
+               desc['h88*8+:64],desc['ha8*8+:32],desc['hc0*8+:32],
+               desc['hd0*8+:32],desc['hb0*8+:32],desc['h78*8+:64]);
       if (done_progress != 64'(expected_progress))
         $fatal(1,"MQR4 progress=%0d expected=%0d",done_progress,expected_progress);
       $display("MQR4_PHASE_CYCLES version=%0d phase=%0d columns=%0d cycles=%0d",
@@ -532,6 +572,67 @@ module tb_npu_matrix_mqr4_engine;
     $display("PASS: MQR4 v3 compact-wide K=256 N=17 Direct reuse direct=%0d pe_issue=%0d shift=%0d",
              direct_task_count,pe_issue_count,expected_shift);
 
+    /* MQR4 v4 batches two rows with one static descriptor.  Keep the two
+     * activation vectors and M4TS states distinct, then check each row's
+     * accumulation, REDUCE shift, and packed INT16 output independently. */
+    for (integer row=0; row<2; row++) begin
+      for (integer k=0; k<256; k++)
+        l1.mem[BATCH_ACT_BASE+row*256+k] = 8'(row == 0
+          ? activation_value(k) : 3+(k%11));
+      for (integer index=0; index<64; index++)
+        l1.mem[BATCH_STATE_BASE+row*64+index] = 8'd0;
+      write_u32(BATCH_STATE_BASE+row*64+0,32'h5354_344d);
+      write_u32(BATCH_STATE_BASE+row*64+4,32'd2);
+      write_u32(BATCH_STATE_BASE+row*64+8,32'd1);
+      write_u32(BATCH_STATE_BASE+row*64+12,32'd1);
+      write_u32(BATCH_STATE_BASE+row*64+20,32'h3f80_0000);
+      write_u64(BATCH_STATE_BASE+row*64+24,64'h0000_001e_4000_0000);
+      for (integer column=0; column<16; column++) begin
+        expected_dot[row*16+column] = 0;
+        for (integer k=0; k<256; k++)
+          expected_dot[row*16+column] += (row == 0
+            ? activation_value(k) : 3+(k%11)) *
+            (weight_code_value(k,column)-weight_zero_value(k/128,column));
+      end
+    end
+    for (integer index=0; index<64; index++)
+      l1.mem[BATCH_SUMMARY_BASE+index] = 8'd0;
+    load_tile(0,16);
+    write_u32(PROFILE_BASE+16,32'd16);
+    make_batch_desc(1,3);
+    submit_success(32);
+    for (integer row=0; row<2; row++)
+      if (read_u32(BATCH_STATE_BASE+row*64+48) != 1)
+        $fatal(1,"batch ACCUM row=%0d did not publish count=1",row);
+
+    make_batch_desc(2,3);
+    submit_success(2);
+    for (integer row=0; row<2; row++) begin
+      expected_shift = l1.mem[BATCH_STATE_BASE+row*64+30];
+      maximum = 0;
+      for (integer column=0; column<16; column++)
+        if ((expected_dot[row*16+column] < 0
+             ? -expected_dot[row*16+column] : expected_dot[row*16+column])
+            > maximum)
+          maximum = expected_dot[row*16+column] < 0
+            ? -expected_dot[row*16+column] : expected_dot[row*16+column];
+      if (read_u64(BATCH_SUMMARY_BASE+row*32+16) == 64'd0 || maximum == 0)
+        $fatal(1,"batch REDUCE row=%0d missing row-local summary",row);
+    end
+
+    make_batch_desc(3,3);
+    submit_success(32);
+    for (integer row=0; row<2; row++) begin
+      expected_shift = l1.mem[BATCH_STATE_BASE+row*64+30];
+      for (integer column=0; column<16; column++) begin
+        expected = rne_reference(expected_dot[row*16+column],expected_shift);
+        if (read_s16(SCRATCH_BASE+row*32+column*2) !== expected)
+          $fatal(1,"batch FINAL row=%0d col=%0d got=%0d expected=%0d",
+                 row,column,read_s16(SCRATCH_BASE+row*32+column*2),expected);
+      end
+    end
+    $display("PASS: MQR4 v4 two-row accumulate/reduce/final");
+
     /* A dense high-amplitude row needs output_shift=64.  This guards the
      * 0..126 M4TS shift contract and catches the former artificial 63 limit. */
     for (integer k=0; k<256; k++)
@@ -586,6 +687,12 @@ module tb_npu_matrix_mqr4_engine;
     write_u64(STATE_BASE+24,64'h0000_001e_4000_0000);
     for (integer k=0; k<256; k++)
       l1.mem[ACT_BASE+k] = 8'(activation_value(k));
+    for (integer column=0; column<17; column++) begin
+      expected_dot[column] = 0;
+      for (integer k=0; k<256; k++)
+        expected_dot[column] += activation_value(k) *
+          (weight_code_value(k,column)-weight_zero_value(k/128,column));
+    end
     load_tile(0,16);
     make_desc(1,0,16,1,WIDE0_BASE,SHIFT0_BASE);
     put8('h00,8'd2); put64('h88,64'd256);

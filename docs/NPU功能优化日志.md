@@ -6281,3 +6281,183 @@ KV 前缀、token 数、FNV-1a 64-bit token 序列校验值和预计算的首 to
 终端文本为 `soc.stdout`。该副本沿用 v31 包的 `release_sampling_executable=false` 能力标志，
 因此 32K release-sampling preflight 仍未通过；本轮只验收精确前缀的一 token 快速路径。通用
 Q25FUL2 导出产物与默认导出逻辑均未改变。
+
+### 2026-09-26：拒绝固定前缀缓存作为真实推理验收
+
+固定 KV 命中只验证缓存返回值，不能证明 SoC 能在运行时完成 prefill，因此不计为“你好”真实推理通过。
+此前未缓存的远端 SoC 运行使用 32K v31 包和完整 30-token ChatML 输入；截至
+`sim_cycles=5.28e9`，固件已打印到 `SOC_QWEN25_CHAT_INPUT_READY index=26`，尚在处理输入前缀，
+没有 `SOC_QWEN25_CHAT_TOKEN`，`program_error_status=0`。它表现为真实 prefill 极慢，而不是已经观察到
+的硬件错误。该旧进程已被停止，避免继续占用远端 CPU。
+
+现以未写入 prefill KV 的原始 v31 包重新启动完整 SoC 仿真，输入仍为相同的 ChatML“你好”前缀，
+上下文上限 32768，生成上限 1；启动命令不启用 cache 命中包。远端任务与 UART 重建日志为：
+`.work/logs/qwen25_soc_nihao_uncached_20260926.sim.log`、
+`.work/logs/qwen25_soc_nihao_uncached_20260926.stdout`。待其输出 token 后，必须与同包 CModel
+完整前缀结果 `108386`（文本“你好”）逐项核对；在出现该 token 前，SoC 真实推理仍未验收。
+### 2026-09-29：Online Softmax/PV 复用 score 权重
+
+`npu_complex_online_softmax_pv` 原先按输出 lane 重复读取每个 score，并对同一个 score 重复执行
+`exp(score - merged_max)`。现改成 score-major：每个 score 的权重只算一次，再顺序用于 64 个 value
+lane；每个 lane 的 FP32 multiply/add 顺序保持不变。同步重排 CModel，避免参考后端继续重复算指数。
+
+RTL testbench 同时补上非均匀 FP32 score 检查，并修正 FP32 score 奇数索引地址漏加 4-byte lane
+offset 的问题。该问题此前会把 score `[0, 1]` 读成 `[0, 0]`，旧测试未覆盖数值结果。
+
+相同 Verilator/L1 模型下，INIT/UPDATE 的 128-score 用例由 3,392,222 cycles 降到 402,122 cycles
+（8.44×），L1 read 请求由 16,707 降至 8,515；2-score 与 3-score 尾块分别为 8.21×、8.28×。
+`make -C rtl/engines complex-online-softmax-pv` 与 `make -C cmodel test`（44 项）通过。该结果是
+Complex 算子级数据，不代表整模性能比例。远端已用同一 32K Q25FUL2/v31、完整 ChatML“你好”输入、
+DDR timing 和 2-thread O3 SoC 仿真启动整机 A/B，日志：
+`.work/logs/qwen25_soc_onlinepv_opt_nihao_ddr_20260929.sim.log`；待取得共同 SoC 周期窗口后再报告
+整机 prefill 加速。跨 position 的 layer-major 权重复用仍未实现；该处记录的 1.5 token/s 是旧阶段目标，已由 2026-09-29 的 2 token/s 总体目标取代。
+
+### 2026-09-29：SoC 性能验收目标调整
+
+当前整机目标为开启 DDR 时序仿真的 SoC 在 100 MHz 等效频率下达到 **2 个完整输出 token/s**，并保持 `xc7a200tfbg484-3` 上 120 MHz FPGA 综合/实现 setup WNS 为正。周期口径为平均不超过 50M SoC cycles/完整输出 token；prefill position/s 单独作为阶段诊断，不等同端到端 token/s。
+
+score-major Online Softmax/PV 的 8.21–8.44× 算子局部提速及 CModel/RTL 回归已完成；完整 ChatML DDR SoC 运行与 120 MHz Vivado flow 尚在执行，暂不宣称满足整机吞吐和时序目标。
+
+### 2026-09-29：Online Softmax/PV 四 lane 乘加流水
+
+在 score-major 和 64-bit L1 word cache 基础上，将每个 score 的 value 加权累加改成 4-lane
+并行流水：先连续取齐 4 个 value，再用 4 个混合 FMA lane 执行乘法；乘法结果写入小寄存器组后，
+第二级并行执行 `lane_num + product`。分开两级是为了保留现有 FP32 `MUL` 舍入后再 `ADD`
+舍入语义，避免改成单次 fused-rounding 而改变模型数值。剩余 60 个 lane 以 4-lane 组推进，
+不再在每个 lane 间等待标量 FPU 往返。
+
+`make -C rtl/engines complex-online-softmax-pv OBJ_ROOT=/tmp/npu_complex_vec4_20260929`
+通过：FP32 两位置、INT16 两位置、INT16 三位置有效尾块及 128-score 用例均通过，检查了
+归一化数值、部分和、有效长度和 L1 请求上限。128-score FP32 INIT 用例从上一版 cache 命中后的
+397,898 cycles 降为 139,850 cycles（2.85×）；四 lane 版本计算/流水等待状态合计 118,528
+cycles，L1 请求仍为 4,291，故本次总周期收益不是来自减少访存。两位置 FP32 用例从 6,415 降到
+2,383 cycles。`make -C cmodel test` 仍为 44 项通过。
+
+该优化增加四套 FP32 混合 FMA 流水，资源与 120 MHz 时序尚未由 FPGA 综合确认；四 lane 也只
+覆盖 Online Softmax/PV，不可外推为全 Complex 引擎或 SoC 达到目标。DDR SoC 完整 ChatML 和
+120 MHz `xc7a200tfbg484-3` 综合/实现仍是后续验收门槛，100 MHz SoC 目标维持 2 个完整输出
+token/s。
+
+远端使用系统 `/usr/bin/riscv64-unknown-elf-gcc` 覆盖默认工具链路径后，新的交互式 SoC Verilator
+构建通过（32 个编译 job，O3，2 个 runtime threads）。以未预载 KV 的 32K v31 包、真实 46-token
+ChatML 首轮输入及 DDR timing 启动三轮长对话；仿真仍在 prefill，首 token 和耗时尚未产生。常规
+`make qwen25-soc-chat` 被包的 `release_sampling_executable=false` 结构门禁拒绝，因此当前仅通过
+交互 Python 前端直接启动同一仿真器做诊断，结果不会记为部署包验收通过。远端 120 MHz 全 SoC
+Vivado 新 RTL flow 已进入综合，最终资源和 WNS 尚未出具。
+
+### 2026-09-30：区分 Q25FUL2 可复用图与单位置数值包
+
+SoC 32K Q25FUL2 的头部 `position_count=1` 表示一条可复用程序，不表示只能运行一个位置。
+固件原先仅凭该字段进入单位置数值基准分支，导致 Q25FUL2 长会话验收实际只启动一个数字基准
+token，不能测真实 ChatML prefill、KV 增长或对话性能。分支现在同时要求
+`session.reusable_context == 0`，单位置基准因此只适用于 position-specialized Q25FUL1。
+
+随后发现第二处 Q25FUL2 兼容错误：三轮验收入口要求 `position_count >= 1129`，把可复用包的
+单条静态描述符数误当成位置数，因此在 `session_init` 后以 `EPACKAGE` 退出。现在该长度门禁仅对
+Q25FUL1 检查 `position_count`，Q25FUL2 改按 KV 容量检查。包头与描述符检查确认 v31 包具有
+32K KV 容量、可复用图、在线 Softmax/PV 标志及有效命令区间。修正后的远端 DDR 仿真已进入真实
+首轮：`prompt_tokens=46`、`expected_tokens=61`，日志为
+`.work/logs/qwen25_soc_ddr_2tps_reusable_fix_20260930.stdout`（UART 文本）和
+`.work/logs/qwen25_soc_ddr_2tps_reusable_fix_20260930.sim.log`（仿真诊断）。首 token 尚未产生，
+因此长对话语义与吞吐结果仍待运行完成。远端 full-app 构建需显式传入
+`RISCV_SYSROOT=/usr/lib/picolibc/riscv64-unknown-elf`；未指定时系统 `riscv64-unknown-elf-gcc`
+找不到 `string.h`。
+
+同一轮全 SoC Vivado `AreaOptimized_high` 120 MHz 综合已成功推断
+`npu_program_sequencer` 的命令环形缓冲 RAM；新日志未出现此前
+`command_buffer_q`/`command_index_q` 被异步复位强制拆成寄存器的告警。Verilator
+`program-sequencer-test` 通过 1,032 条命令与 ID wrap 用例。整机 LUT、WNS 和布局布线仍待
+最终报告，故这仅证明该缓冲存储推断路径恢复，不代表全 SoC 资源/时序验收通过。
+
+### 2026-09-30：Dynamic-A8 INT8 absmax 分段流水候选
+
+全 SoC 120 MHz 旧综合报告的最差路径曾落在 L1 响应到 Dynamic-A8 INT8 `absmax` 更新。为把输入
+beat 的 8-lane 局部归约与跨 beat 全局最大值更新分开，本轮将局部 beat 最大值寄存，再由下一拍
+更新全局最大值；最后一个 beat 进入一个 drain 状态，保证其最大值进入 scale 计算前不会被漏掉。
+L1 响应仍可每周期接收一个 beat，没有为扫描流插入 backpressure。
+
+远端 `make -C rtl/engines complex OBJ_ROOT=/tmp/npu_complex_pipe_20260930` 全量 Complex
+引擎测试通过，覆盖 INT8 Dynamic-A8、奇数尾部、空行、数值异常及其他 Complex 运算。该流水候选
+尚未进入 SoC 仿真二进制，也未由 Vivado 对当前版本出具面积和 WNS；因此暂不宣称降低整机周期或
+满足 120 MHz。下一步以子模块/全 SoC 时序报告确认关键路径是否离开该归约链，再运行同一
+Q25FUL2 DDR token 对照。
+
+### 2026-10-01：补充 Matrix/Complex 并发在途调度验证
+
+调度器已有 DMA/Matrix 并发覆盖，但 `tb_scheduler_join_fence` 原先没有同时覆盖 Matrix 与
+Complex。测试现新增一组 GEMM 与 FP32_ADD 命令，分别确认两类引擎收到正确 command ID，且两路
+done-ready 同时有效，证明调度器允许 Matrix 和 Complex 工作重叠在途。`make -C rtl control-test`
+通过，包括新增用例及原有 join、fence、依赖扫描和 inline scheduler 回归。同步修正
+`ram-attribute-check`：保留明确的 block-RAM 推断声明，只允许约 2 Kibit 的 QACT SiLU 查表作为
+distributed RAM，其余 distributed RAM 声明会使检查失败。该策略不会把存储转成 LUTRAM 来省 BRAM，
+也避免旧检查将所有合法 BRAM 属性误报为违规；当前 RAM 检查通过。
+
+该结果只验证 scheduler 发派及活动槽并发，不代表两个数据通路已在 SoC 互不争用 L1/AXI，也不
+证明 DDR 带宽利用率、PE 利用率或 token/s 指标已达标；这些仍需集成仿真计数器和 DDR 模型测量。
+
+### 2026-10-01：MQR1 仿射校正收窄与 Matrix 回归复核
+
+为验证 `npu_matrix_requant_pipeline` 的 INT8 zero-point 窄化候选，重新运行
+`make -C rtl/engines matrix-direct-array`。完整 Direct Array 回归通过，覆盖 W4A4、W4A8、累加和
+MQR2/MQR3 紧凑格式路径；Qwen 下投影 K=4864 用例显示 `pe_active=9728`、`pe_available=9728`，
+其余 K=256/896/1024/1280 grouped profile 也相等，即**PE 计算窗口内**槽位利用率为 100%。这不等于
+含 DMA 等待的整 token 利用率，也不能证明 Matrix/Complex 在 SoC 上已达到 95%。
+
+同时运行 `make -C rtl/engines matrix-mqr4-wide`，wide summary、reduce 和 final-RNE 回归通过。
+本轮由本机 Icarus 执行，因为当前远端同步仍失败；回归证明功能语义，没有测 LUT、WNS、DDR 流量或
+完整 SoC 周期。MQR1 位宽收窄仍是待远端 Vivado OOC A/B 的面积候选，不将部分积位数代理记为 LUT 收益。
+
+### 2026-10-01：Complex Online Softmax/PV 合并相邻 numerator 读取
+
+`ONLINE_SOFTMAX_PV` 的 persistent numerator 是连续 64 个 FP32 值，L1 每次返回 64-bit beat。此前
+`UPDATE` 与 `FINAL` 逐个发起 32-bit lane 读取，同一个 beat 的另一个 lane 随后又从 L1 重读。本轮在
+Complex 模块中增加单项 64-bit numerator beat 暂存，以物理 beat 地址（`read_addr[19:3]`）为 tag；命中时
+从缓存 beat 选取对应的低/高 32-bit 值。缓存只是一项寄存器，不是 LUTRAM；任务启动时失效，未改数学
+公式和外部状态格式。非 64-bit 对齐的状态地址也按实际 beat 地址匹配，不假定相邻 lane 总在同一拍。
+
+`make -C rtl/engines complex-online-softmax-pv` 的 Verilator 回归通过，包含新增的 128-score UPDATE、
+FINAL 和 4-byte 对齐但非 8-byte 对齐状态用例。固定两分数测试中，UPDATE 的 L1 请求从 **199 降至
+167**（-16.1%），仿真周期从 **4246 降至 4214**；FINAL 请求从 **130 降至 98**（-24.6%），周期从
+**1898 降至 1866**。在未 8-byte 对齐的状态记录上，INIT/FINAL 数值逐 lane 一致，FINAL 使用 99 次
+请求并通过检查。额外的 128-score UPDATE 用例在候选上为 **4,326 次 L1 请求、141,681 周期**，并
+校验 sum/numerator 从 128 正确累计为 256；它用于覆盖真实长度路径，本轮没有在无缓存 RTL 上重跑这一
+长用例，因此不报告其对照增益。所有测试仍输出期望 PV 值。
+
+这减少重复 L1 beat 请求，但小型单模块用例的周期收益有限，不能据此推算完整 token 的 DDR 带宽或
+SoC token/s；该寄存器新增的面积也尚未由 Vivado 量化。远端 SoC 仿真应进一步测量实际 Qwen attention
+层的 Complex cycles、DDR beats 与 Matrix/Complex 重叠率，远端链路恢复后再确认全局吞吐和 120 MHz。
+
+### 2026-10-01：恢复 DMA L1 COPY 完成握手连接
+
+DMA 引擎回归在 `COPY_1D` 对齐 L1→L1 快路径中超时：控制器停在 `ST_L1_COPY_RUN`，流水已完成读入，
+但写请求输出未驱动，因而无法退休写响应。检查工作区差异发现 `l1_copy_write_req_*`、
+`l1_copy_write_rsp_ready_o` 和 `l1_copy_progress_o` 的连续赋值曾随 descriptor 结构赋值整理一起被删除。
+已恢复这六条模块边界连接，保留 descriptor 的字段级组合赋值。`make -C rtl/engines dma-engine`
+回归通过：64-byte L1 COPY 为 61 cycles、8 次 L1 读请求；byte-pack 和 8-KiB burst 用例也通过。
+这次修复恢复已有功能，不是双 DMA 并行或性能提升证据；local COPY 与外部 DDR DMA 的任务槽隔离仍未实现。
+
+### 2026-10-02：MQR4 v4 多行批处理的 RTL 与编译器合同回归
+
+为核对编译器 `batch_rows=2` 导出的 MQR4 v4 描述符与 RTL 行步进语义，在 `tb_npu_matrix_mqr4_engine`
+加入两行端到端 ACCUM→REDUCE→FINAL 用例。两行使用不同 activation 向量、独立 M4TS state、summary、wide
+scratch、shift 与输出区域；测试逐行逐列对照整数参考结果。回归发现并修正了测试夹具中的地址重叠：第二行
+activation 原先覆盖 weight panel，第二行 state 原先覆盖 summary；把它们迁至独立 L1/测试存储区后，数值
+对照通过。MQR4 v4 的三阶段周期分别为 858、235、274 cycles；既有 v2、v3 compact-wide、dense shift=64
+用例也在同一 `make -C rtl/engines matrix-mqr4-exec` 远端 Verilator 回归中通过。日志：
+`.work/logs/goal_mqr4_batch_verified_remote_20261002.log`。
+
+远端运行 `AwqW4A8LoweringTests.test_mqr4_batch_graph_shares_panel_and_keeps_rows_private` 通过，确认两条
+`DYNAMIC_A8` 行指令配一组 `rows=2, descriptor_version=4` 的 Matrix 阶段描述符，state/summary 按行私有，
+输出 DMA 合并。对 `K=256,N=32` 的 compiler fragment 计数，两个单行 fragment 合计 10 条 Matrix 命令、
+而两行批处理 fragment 为 5 条，Matrix 命令数减半；两种形式各需两条 DYNAMIC_A8。这个静态图计数说明
+批处理减少了按行重复发射的 Matrix 阶段命令，不等价于 DDR 带宽、整 token 周期或 PE 利用率已经改善；还须
+在 Qwen SoC DDR 仿真中测量 command issue gaps、DMA beats、Matrix/Complex overlap 和 PE active cycles。
+
+### Matrix Scalar PE 结果捕获流水（2026-10-02）
+
+为切断 PE context BRAM 读出到 Scalar 64-bit 累加器的同周期跨层路径，Scalar datapath 先将 PE 的 32-bit
+响应写入本地结果寄存器，再由下一拍的 commit 更新累加值；控制器只在最终输出/局部部分和写回路径插入
+commit 状态，非最终 MAC 迭代继续发起下一组取数。这样保留 PE 个数和阵列逐拍吞吐，增加的是 Scalar 累加提交
+边界的一拍延迟。`make -C rtl matrix-stream-test OPT_FAST=-O0 OPT_GLOBAL=-O0` 通过：12 个任务（8 GEMM、4
+GEMM_ACCUM）全部完成，task gaps=0、L1 request wait=0。该合成 testbench 的窗口统计为 963,764 cycles、
+shared-MAC 请求 65,536 cycles；测试没有 DDR timing，不能据此代表 Qwen SoC 吞吐或 95% PE 利用率。

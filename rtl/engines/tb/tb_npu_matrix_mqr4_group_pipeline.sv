@@ -16,7 +16,7 @@ module tb_npu_matrix_mqr4_group_pipeline;
   localparam integer WIDE_BASE = 'h1680;
   localparam integer SHIFT_BASE = 'h1740;
   localparam integer STATE_BASE = 'h1780;
-  localparam integer SUMMARY_BASE = 'h17c0;
+  localparam integer SUMMARY_BASE = 'h1840;
   localparam integer SCALE_BASE = 'h1800;
   localparam integer DIRECT_LATENCY = 64;
 
@@ -37,10 +37,11 @@ module tb_npu_matrix_mqr4_group_pipeline;
   logic [7:0] mem [0:16383];
   integer cycle_q, direct_timer_q, direct_count_q, direct_busy_q;
   integer direct_output_addr_q;
-  integer direct_cycle [0:GROUPS-1];
+  integer direct_cycle [0:2*GROUPS-1];
   integer scale_overlap_q, context_overlap_q, inject_error_q;
   integer context_error_issued_q;
   integer parent_done_seen_q;
+  integer row1_state_seen_q;
   logic [7:0] parent_status_q;
 
   /* Four scale lanes exercise the upcoming 4-PE/32x24 throughput point;
@@ -111,6 +112,7 @@ module tb_npu_matrix_mqr4_group_pipeline;
       context_error_issued_q <= 0;
       parent_done_seen_q <= 0;
       parent_status_q <= NPU_STATUS_SUCCESS;
+      row1_state_seen_q <= 0;
     end else begin
       cycle_q <= cycle_q+1;
       if (rsp_valid && rsp_ready) rsp_valid <= 1'b0;
@@ -131,6 +133,9 @@ module tb_npu_matrix_mqr4_group_pipeline;
             ((req_addr >= PROFILE_BASE+64 && req_addr < SCRATCH_BASE) ||
              (req_addr >= ACT_BASE && req_addr < ACT_BASE+GROUPS*128)))
           context_overlap_q <= context_overlap_q+1;
+        if (inject_error_q == 3 && !req_write &&
+            req_addr >= STATE_BASE+64 && req_addr < STATE_BASE+128)
+          row1_state_seen_q <= row1_state_seen_q+1;
         if (inject_error_q == 2 && !context_error_issued_q &&
             direct_count_q >= 2 && direct_busy_q && !req_write &&
             req_addr >= PROFILE_BASE+64 && req_addr < SCRATCH_BASE) begin
@@ -143,8 +148,8 @@ module tb_npu_matrix_mqr4_group_pipeline;
         if (direct_busy_q || direct_done_valid)
           $fatal(1,"second Direct task accepted before prior completion");
         group_index = (direct_desc[16'h10*8 +: 20]-WEIGHT_BASE) >> 10;
-        if (group_index != direct_count_q)
-          $fatal(1,"Direct group order=%0d expected=%0d",group_index,direct_count_q);
+        if (group_index != direct_count_q%GROUPS)
+          $fatal(1,"Direct group order=%0d expected=%0d",group_index,direct_count_q%GROUPS);
         direct_cycle[direct_count_q] <= cycle_q;
         direct_output_addr_q <= direct_desc[16'h20*8 +: 20];
         direct_count_q <= direct_count_q+1;
@@ -186,6 +191,9 @@ module tb_npu_matrix_mqr4_group_pipeline;
     write_u32(STATE_BASE+8,32'd1);
     write_u32(STATE_BASE+12,32'd1);
     write_u64(STATE_BASE+24,64'h0000_001e_4000_0000);
+    if (error_mode == 3)
+      for (integer byte_index=0; byte_index<64; byte_index++)
+        mem[STATE_BASE+64+byte_index] = mem[STATE_BASE+byte_index];
     write_u32(PROFILE_BASE+0,32'h3452_514d);
     write_u32(PROFILE_BASE+4,32'd3);
     write_u32(PROFILE_BASE+8,32'd128);
@@ -199,20 +207,27 @@ module tb_npu_matrix_mqr4_group_pipeline;
       for (integer column=0; column<16; column++)
         write_u32(PROFILE_BASE+64+(group_index*16+column)*4,32'd0);
     end
-    put8('h00,8'd3); put8('h01,8'd2); put16('h02,16'd256);
+    put8('h00,error_mode == 3 ? 8'd4 : 8'd3);
+    put8('h01,8'd2); put16('h02,16'd256);
     put64('h10,64'(WEIGHT_BASE)); put64('h18,64'(PROFILE_BASE));
     put64('h20,64'(SCRATCH_BASE)); put64('h28,64'(ACT_BASE));
     put64('h30,64'(WIDE_BASE)); put32('h38,32'h0000_10c2);
-    put32('h40,32'd1); put32('h44,32'd16); put32('h48,32'(GROUPS*128));
+    put32('h40,error_mode == 3 ? 32'd2 : 32'd1);
+    put32('h44,32'd16); put32('h48,32'(GROUPS*128));
     put32('h50,32'd0); put32('h54,32'd16); put32('h58,32'd1);
-    put32('h5c,32'd3); put64('h60,64'(GROUPS*128*4));
+    put32('h5c,32'd3);
+    put64('h60,error_mode == 3 ? 64'd4096 : 64'(GROUPS*128*4));
     put64('h68,64'(GROUPS*1024)); put64('h70,64'(64+GROUPS*16*4));
-    put64('h78,64'd128); put64('h80,64'(GROUPS*128));
-    put64('h88,64'd128); put64('h90,64'(SHIFT_BASE));
-    put64('ha0,64'(SCALE_BASE)); put32('ha8,32'd16);
-    put32('hb0,32'd1); put64('hb8,64'(STATE_BASE)); put32('hc0,32'd64);
+    put64('h78,64'd128);
+    put64('h80,error_mode == 3 ? 64'd1024 : 64'(GROUPS*128));
+    put64('h88,error_mode == 3 ? 64'd256 : 64'd128);
+    put64('h90,64'(SHIFT_BASE));
+    put64('ha0,64'(SCALE_BASE)); put32('ha8,error_mode == 3 ? 32'd32 : 32'd16);
+    put32('hb0,error_mode == 3 ? 32'd8 : 32'd4);
+    put64('hb8,64'(STATE_BASE));
+    put32('hc0,error_mode == 3 ? 32'd128 : 32'd64);
     put32('hc4,32'd1); put64('hc8,64'(SUMMARY_BASE));
-    put32('hd0,32'd32); put32('hd4,32'd32);
+    put32('hd0,error_mode == 3 ? 32'd64 : 32'd32); put32('hd4,32'd32);
   endtask
 
   task automatic launch;
@@ -289,6 +304,19 @@ module tb_npu_matrix_mqr4_group_pipeline;
              parent_done_seen_q,parent_status_q,context_error_issued_q,
              direct_count_q,direct_busy_q,direct_done_valid);
     $display("PASS: context error drains accepted Direct producer before parent DONE");
+    reset_n = 1'b0;
+    repeat (4) @(posedge clk);
+    initialize(3);
+    reset_n = 1'b1;
+    launch();
+    timeout = 0;
+    while (!done_valid && timeout < 4000) begin @(posedge clk); timeout++; end
+    if (!done_valid || done_status != NPU_STATUS_SUCCESS ||
+        direct_count_q != 2*GROUPS || done_progress != 32 ||
+        row1_state_seen_q == 0 || direct_busy_q || direct_done_valid)
+      $fatal(1,"two-row batch MQR4 failed status=%0d count=%0d progress=%0d row1_state=%0d",
+             done_status,direct_count_q,done_progress,row1_state_seen_q);
+    $display("PASS: MQR4 batch rows use independent state and preserve progress");
     $finish;
   end
 endmodule

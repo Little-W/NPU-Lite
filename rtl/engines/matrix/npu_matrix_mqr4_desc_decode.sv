@@ -167,7 +167,7 @@ module npu_matrix_mqr4_desc_decode (
       {7'd0,((k_o[12:0]+13'd7)&13'h1ff8)}, rows_o);
     shift_batch_min_bytes = rows_multiply(
       {1'd0,((n_o[18:0]+19'd7)&19'h7fff8)}, rows_o);
-    wide_batch_min_bytes = rows_multiply({3'd0,n_o[16:0],3'b000}, rows_o);
+    wide_batch_min_bytes = rows_multiply({n_o[16:0],3'b000}, rows_o);
     state_batch_min_bytes = rows_multiply(20'd64, rows_o);
     summary_batch_min_bytes = rows_multiply(
       summary_min_bytes[19:0], rows_o);

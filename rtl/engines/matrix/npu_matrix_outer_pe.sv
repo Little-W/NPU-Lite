@@ -32,6 +32,8 @@ module npu_matrix_outer_pe #(
 );
 
   import npu_engine_pkg::*;
+  localparam bit PAIR_REDUCE_PIPE =
+    (ACCUM_CONTEXTS == 64) && PIPELINED_PRODUCT;
 
   /*
    * Sixteen physical 4x4 multipliers are shared by every dtype:
@@ -54,6 +56,10 @@ module npu_matrix_outer_pe #(
   logic [ACCUM_CONTEXT_W-1:0] product_context_q;
   logic [1:0] product_tree_dtype;
   logic       product_tree_w4a8;
+  logic [1:0] term_dtype;
+  logic       term_w4a8;
+  logic signed [16:0] group_pair01_q [0:3];
+  logic signed [16:0] group_pair23_q [0:3];
   logic product_valid_q;
 
   logic signed [16:0] group_term_comb [0:3][0:3];
@@ -234,13 +240,19 @@ module npu_matrix_outer_pe #(
   always @* begin
     product_tree_dtype = dtype_i;
     product_tree_w4a8 = w4a8_i;
+    term_dtype = dtype_i;
+    term_w4a8 = w4a8_i;
     for (integer index = 0; index < 16; index++)
       active_product[index] = product_comb[index];
     if (PIPELINED_PRODUCT) begin
       product_tree_dtype = product_dtype_q;
       product_tree_w4a8 = product_w4a8_q;
-      for (integer index = 0; index < 16; index++)
-        active_product[index] = product_q[index];
+      if (!PAIR_REDUCE_PIPE) begin
+        term_dtype = product_tree_dtype;
+        term_w4a8 = product_tree_w4a8;
+        for (integer index = 0; index < 16; index++)
+          active_product[index] = product_q[index];
+      end
     end
   end
 
@@ -254,12 +266,12 @@ module npu_matrix_outer_pe #(
     end
 
     for (integer group = 0; group < 4; group++) begin
-      if (product_tree_dtype == NPU_DTYPE_INT4) begin
+      if (term_dtype == NPU_DTYPE_INT4) begin
         for (integer digit = 0; digit < 4; digit++)
           group_term_comb[group][digit] =
             $signed({{9{active_product[group*4+digit][7]}},
                      active_product[group*4+digit]});
-      end else if (product_tree_w4a8) begin
+      end else if (term_w4a8) begin
         if (group < 2) begin
           group_term_comb[group][0] =
             $signed({{9{active_product[group*4][7]}},
@@ -290,21 +302,21 @@ module npu_matrix_outer_pe #(
       end else begin
         group_term_comb[group][0] =
           $signed({9'd0, active_product[group*4]});
-        if ((product_tree_dtype == NPU_DTYPE_INT8) || ((group & 1) == 1))
+        if ((term_dtype == NPU_DTYPE_INT8) || ((group & 1) == 1))
           group_term_comb[group][1] =
             $signed({{5{active_product[group*4+1][7]}},
                      active_product[group*4+1], 4'd0});
         else
           group_term_comb[group][1] =
             $signed({5'd0, active_product[group*4+1], 4'd0});
-        if ((product_tree_dtype == NPU_DTYPE_INT8) || (group >= 2))
+        if ((term_dtype == NPU_DTYPE_INT8) || (group >= 2))
           group_term_comb[group][2] =
             $signed({{5{active_product[group*4+2][7]}},
                      active_product[group*4+2], 4'd0});
         else
           group_term_comb[group][2] =
             $signed({5'd0, active_product[group*4+2], 4'd0});
-        if ((product_tree_dtype == NPU_DTYPE_INT8) ||
+        if ((term_dtype == NPU_DTYPE_INT8) ||
             (group >= 2) || ((group & 1) == 1))
           group_term_comb[group][3] =
             $signed({active_product[group*4+3][7],
@@ -313,9 +325,12 @@ module npu_matrix_outer_pe #(
           group_term_comb[group][3] =
             $signed({1'b0, active_product[group*4+3], 8'd0});
       end
-      group_sum_comb[group] =
-        (group_term_comb[group][0] + group_term_comb[group][1]) +
-        (group_term_comb[group][2] + group_term_comb[group][3]);
+      if (PAIR_REDUCE_PIPE)
+        group_sum_comb[group] = group_pair01_q[group] + group_pair23_q[group];
+      else
+        group_sum_comb[group] =
+          (group_term_comb[group][0] + group_term_comb[group][1]) +
+          (group_term_comb[group][2] + group_term_comb[group][3]);
     end
   end
 
@@ -695,8 +710,12 @@ module npu_matrix_outer_pe #(
       always_ff @(posedge clk_i) begin
         if (reset_n && !accum_clear_i && !accum_load_i && !output_shift_i &&
             step_valid_i) begin
-          for (integer index = 0; index < 16; index++)
-            product_q[index] <= product_comb[index];
+          for (integer group = 0; group < 4; group++) begin
+            group_pair01_q[group] <= group_term_comb[group][0] +
+              group_term_comb[group][1];
+            group_pair23_q[group] <= group_term_comb[group][2] +
+              group_term_comb[group][3];
+          end
         end
       end
     end else begin : g_register_context_state

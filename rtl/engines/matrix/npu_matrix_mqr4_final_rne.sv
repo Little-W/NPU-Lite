@@ -1,6 +1,8 @@
 /* Three-stage ties-to-even normalization for the exact signed95 MQR4 product.
- * The right shift is split into low-nibble and 16-bit-granularity stages so a
- * 95-bit barrel shifter and rounding compare never occupy one clock path. */
+ * Stage 1 applies the low-nibble shift and captures guard/sticky.  Stage 2
+ * selects only the 16-bit quotient at 16-bit boundaries and records upper
+ * overflow separately, avoiding a second 95-bit barrel shifter.  Stage 3
+ * performs the single RNE and INT16 saturation. */
 module npu_matrix_mqr4_final_rne (
   input  logic               clk_i,
   input  logic               reset_n,
@@ -16,18 +18,45 @@ module npu_matrix_mqr4_final_rne (
   logic [1:0] stage_q;
   logic sign_q;
   logic [3:0] high_shift_q;
-  logic [94:0] stage1_q, quotient_q;
-  logic low_guard_q, low_sticky_q, guard_q, sticky_q;
+  logic [94:0] stage1_q;
+  logic [15:0] quotient_q;
+  logic low_guard_q, low_sticky_q, guard_q, sticky_q, upper_nonzero_q;
   logic [94:0] start_magnitude, start_stage1;
   logic start_guard, start_sticky;
-  logic [94:0] stage2_quotient;
-  logic stage2_guard, stage2_sticky;
+  logic [15:0] stage2_quotient;
+  logic stage2_guard, stage2_sticky, stage2_upper_nonzero;
+  logic [5:0] stage1_chunk_nonzero;
+  logic [3:0] stage1_low_prefix;
+  logic [5:1] stage1_high_suffix;
   logic round_up;
-  logic [95:0] rounded_magnitude;
+  logic [16:0] rounded_magnitude;
 
   assign ready_o = stage_q == 0 && !result_valid_o;
   assign start_magnitude = raw_i[94] ? (~raw_i+1'b1) : raw_i;
   assign start_stage1 = start_magnitude >> output_shift_i[3:0];
+
+  assign stage1_chunk_nonzero[0] = |stage1_q[15:0];
+  assign stage1_chunk_nonzero[1] = |stage1_q[31:16];
+  assign stage1_chunk_nonzero[2] = |stage1_q[47:32];
+  assign stage1_chunk_nonzero[3] = |stage1_q[63:48];
+  assign stage1_chunk_nonzero[4] = |stage1_q[79:64];
+  assign stage1_chunk_nonzero[5] = |stage1_q[94:80];
+  assign stage1_low_prefix[0] = stage1_chunk_nonzero[0];
+  assign stage1_low_prefix[1] = stage1_low_prefix[0] |
+                                stage1_chunk_nonzero[1];
+  assign stage1_low_prefix[2] = stage1_low_prefix[1] |
+                                stage1_chunk_nonzero[2];
+  assign stage1_low_prefix[3] = stage1_low_prefix[2] |
+                                stage1_chunk_nonzero[3];
+  assign stage1_high_suffix[5] = stage1_chunk_nonzero[5];
+  assign stage1_high_suffix[4] = stage1_high_suffix[5] |
+                                 stage1_chunk_nonzero[4];
+  assign stage1_high_suffix[3] = stage1_high_suffix[4] |
+                                 stage1_chunk_nonzero[3];
+  assign stage1_high_suffix[2] = stage1_high_suffix[3] |
+                                 stage1_chunk_nonzero[2];
+  assign stage1_high_suffix[1] = stage1_high_suffix[2] |
+                                 stage1_chunk_nonzero[1];
 
   always @* begin
     start_guard = 1'b0;
@@ -53,41 +82,59 @@ module npu_matrix_mqr4_final_rne (
   end
 
   always @* begin
-    stage2_quotient = stage1_q;
-    stage2_guard = low_guard_q;
-    stage2_sticky = low_sticky_q;
+    stage2_quotient = 16'd0;
+    stage2_guard = 1'b0;
+    stage2_sticky = 1'b0;
+    stage2_upper_nonzero = 1'b0;
     case (high_shift_q)
-      4'd0: begin end
+      4'd0: begin
+        stage2_quotient = stage1_q[15:0];
+        stage2_guard = low_guard_q;
+        stage2_sticky = low_sticky_q;
+        stage2_upper_nonzero = stage1_high_suffix[1];
+      end
       4'd1: begin
-        stage2_quotient=stage1_q>>16; stage2_guard=stage1_q[15];
-        stage2_sticky=|stage1_q[14:0] | low_guard_q | low_sticky_q;
+        stage2_quotient = stage1_q[31:16];
+        stage2_guard = stage1_q[15];
+        stage2_sticky = (|stage1_q[14:0]) | low_guard_q | low_sticky_q;
+        stage2_upper_nonzero = stage1_high_suffix[2];
       end
       4'd2: begin
-        stage2_quotient=stage1_q>>32; stage2_guard=stage1_q[31];
-        stage2_sticky=|stage1_q[30:0] | low_guard_q | low_sticky_q;
+        stage2_quotient = stage1_q[47:32];
+        stage2_guard = stage1_q[31];
+        stage2_sticky = stage1_low_prefix[0] |
+          (|stage1_q[30:16]) | low_guard_q | low_sticky_q;
+        stage2_upper_nonzero = stage1_high_suffix[3];
       end
       4'd3: begin
-        stage2_quotient=stage1_q>>48; stage2_guard=stage1_q[47];
-        stage2_sticky=|stage1_q[46:0] | low_guard_q | low_sticky_q;
+        stage2_quotient = stage1_q[63:48];
+        stage2_guard = stage1_q[47];
+        stage2_sticky = stage1_low_prefix[1] |
+          (|stage1_q[46:32]) | low_guard_q | low_sticky_q;
+        stage2_upper_nonzero = stage1_high_suffix[4];
       end
       4'd4: begin
-        stage2_quotient=stage1_q>>64; stage2_guard=stage1_q[63];
-        stage2_sticky=|stage1_q[62:0] | low_guard_q | low_sticky_q;
+        stage2_quotient = stage1_q[79:64];
+        stage2_guard = stage1_q[63];
+        stage2_sticky = stage1_low_prefix[2] |
+          (|stage1_q[62:48]) | low_guard_q | low_sticky_q;
+        stage2_upper_nonzero = stage1_chunk_nonzero[5];
       end
       4'd5: begin
-        stage2_quotient=stage1_q>>80; stage2_guard=stage1_q[79];
-        stage2_sticky=|stage1_q[78:0] | low_guard_q | low_sticky_q;
+        stage2_quotient = {1'b0,stage1_q[94:80]};
+        stage2_guard = stage1_q[79];
+        stage2_sticky = stage1_low_prefix[3] |
+          (|stage1_q[78:64]) | low_guard_q | low_sticky_q;
       end
       default: begin
-        stage2_quotient='0; stage2_guard=1'b0;
-        stage2_sticky=|stage1_q | low_guard_q | low_sticky_q;
+        /* Shift >= 96: a signed95 magnitude is strictly below one half. */
       end
     endcase
   end
 
   assign round_up = guard_q && (sticky_q || quotient_q[0]);
-  assign rounded_magnitude = {1'b0,quotient_q}+{95'd0,round_up};
-  wire result_saturated = |rounded_magnitude[95:16] ||
+  assign rounded_magnitude = {1'b0,quotient_q}+{16'd0,round_up};
+  wire result_saturated = upper_nonzero_q || rounded_magnitude[16] ||
     (!sign_q && rounded_magnitude[15:0] > 16'd32767) ||
     (sign_q && rounded_magnitude[15:0] > 16'd32768);
 
@@ -100,6 +147,7 @@ module npu_matrix_mqr4_final_rne (
       quotient_q <= 0;
       low_guard_q <= 0;
       low_sticky_q <= 0;
+      upper_nonzero_q <= 1'b0;
       guard_q <= 0;
       sticky_q <= 0;
       result_valid_o <= 0;
@@ -120,6 +168,7 @@ module npu_matrix_mqr4_final_rne (
         quotient_q <= stage2_quotient;
         guard_q <= stage2_guard;
         sticky_q <= stage2_sticky;
+        upper_nonzero_q <= stage2_upper_nonzero;
         stage_q <= 2;
       end else if (stage_q == 2) begin
         result_valid_o <= 1'b1;

@@ -556,7 +556,9 @@ module npu_matrix_direct_array_controller (
 
   assign quant_input_valid = state_q == ST_QUANT_ISSUE;
 
-  npu_matrix_requant_pipeline #(.LANES(32)) u_requant_pipeline (
+  npu_matrix_requant_pipeline #(
+    .LANES(32), .ACTIVATION_SUM_BITS(21)
+  ) u_requant_pipeline (
     .clk_i(clk_i),
     .reset_n(reset_n),
     .flush_i(state_q == ST_IDLE),
