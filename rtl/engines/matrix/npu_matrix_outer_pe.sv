@@ -127,89 +127,63 @@ module npu_matrix_outer_pe #(
   logic signed [47:0] third_normalized_value;
   logic signed [47:0] fourth_normalized_value;
 
-  always @* begin
-    for (integer index = 0; index < 16; index++) begin
-      mul_a[index] = 4'd0;
-      mul_b[index] = 4'd0;
-      mul_a_signed[index] = 1'b0;
-      mul_b_signed[index] = 1'b0;
-    end
+  wire mode_int4 = (dtype_i == NPU_DTYPE_INT4);
+  wire mode_w4a8 = (dtype_i == NPU_DTYPE_INT8) && w4a8_i;
+  wire mode_int8 = (dtype_i == NPU_DTYPE_INT8) && !w4a8_i;
+  wire mode_int16 = !mode_int4 && (dtype_i != NPU_DTYPE_INT8);
 
-    case (dtype_i)
-      NPU_DTYPE_INT4: begin
-        for (integer group = 0; group < 4; group++) begin
-          for (integer digit = 0; digit < 4; digit++) begin
-            mul_a[group*4+digit] =
-              operand_a_i[(group*4+digit)*4 +: 4];
-            mul_b[group*4+digit] =
-              operand_b_i[(group*4+digit)*4 +: 4];
-            mul_a_signed[group*4+digit] = 1'b1;
-            mul_b_signed[group*4+digit] = 1'b1;
-          end
-        end
-      end
+  /* Decode format once, then use constant slices and one-hot bit masks for
+   * each shared 4x4 leaf. This keeps the mode mux below the product leaves
+   * explicit and avoids procedural variable part-select lowering. */
+  for (genvar leaf = 0; leaf < 16; leaf++) begin : g_leaf_operands
+    localparam integer GROUP = leaf / 4;
+    localparam integer DIGIT = leaf % 4;
+    localparam integer W4A8_A_NIBBLE = (GROUP < 2)
+      ? ((GROUP*2 + (DIGIT/2))*2 + (DIGIT%2))
+      : ((GROUP*2 + (DIGIT%2))*2 + (DIGIT/2));
+    localparam integer W4A8_B_NIBBLE = (GROUP < 2)
+      ? (GROUP*2 + (DIGIT/2))
+      : (GROUP*2 + (DIGIT%2));
+    localparam integer I8_A_NIBBLE = GROUP*2 + (DIGIT/2);
+    localparam integer I8_B_NIBBLE = GROUP*2 + (DIGIT%2);
+    localparam integer I16_A_NIBBLE = (GROUP/2)*2 + (DIGIT/2);
+    localparam integer I16_B_NIBBLE = (GROUP%2)*2 + (DIGIT%2);
 
-      NPU_DTYPE_INT8: begin
-        if (w4a8_i) begin
-          for (integer group = 0; group < 4; group++) begin
-            for (integer digit = 0; digit < 4; digit++) begin
-              if (group < 2) begin
-                mul_a[group*4+digit] = operand_a_i[
-                  (group*2+digit/2)*8+(digit%2)*4 +: 4
-                ];
-                mul_b[group*4+digit] = operand_b_i[
-                  (group*2+digit/2)*4 +: 4
-                ];
-                mul_a_signed[group*4+digit] = (digit%2) == 1;
-              end else begin
-                mul_a[group*4+digit] = operand_a_i[
-                  (group*2+digit%2)*8+(digit/2)*4 +: 4
-                ];
-                mul_b[group*4+digit] = operand_b_i[
-                  (group*2+digit%2)*4 +: 4
-                ];
-                mul_a_signed[group*4+digit] = (digit/2) == 1;
-              end
-              mul_b_signed[group*4+digit] = 1'b1;
-            end
-          end
-        end else begin
-          for (integer group = 0; group < 4; group++) begin
-            for (integer digit = 0; digit < 4; digit++) begin
-              mul_a[group*4+digit] =
-                operand_a_i[group*8+(digit/2)*4 +: 4];
-              if (w6a8_i && (digit%2) == 1)
-                mul_b[group*4+digit] = {
-                  {2{operand_b_i[group*8+5]}},
-                  operand_b_i[group*8+4 +: 2]
-                };
-              else
-                mul_b[group*4+digit] =
-                  operand_b_i[group*8+(digit%2)*4 +: 4];
-              mul_a_signed[group*4+digit] = (digit/2) == 1;
-              mul_b_signed[group*4+digit] = (digit%2) == 1;
-            end
-          end
-        end
-      end
+    wire [3:0] a_int4 = operand_a_i[leaf*4 +: 4];
+    wire [3:0] b_int4 = operand_b_i[leaf*4 +: 4];
+    wire [3:0] a_w4a8 = operand_a_i[W4A8_A_NIBBLE*4 +: 4];
+    wire [3:0] b_w4a8 = operand_b_i[W4A8_B_NIBBLE*4 +: 4];
+    wire [3:0] a_int8 = operand_a_i[I8_A_NIBBLE*4 +: 4];
+    wire [3:0] b_int8 = operand_b_i[I8_B_NIBBLE*4 +: 4];
+    wire [3:0] b_w6a8 = ((DIGIT % 2) == 1)
+      ? {{2{operand_b_i[GROUP*8+5]}}, operand_b_i[GROUP*8+4 +: 2]}
+      : operand_b_i[GROUP*8 +: 4];
+    wire [3:0] a_int16 = operand_a_i[I16_A_NIBBLE*4 +: 4];
+    wire [3:0] b_int16 = operand_b_i[I16_B_NIBBLE*4 +: 4];
+    wire mode_i16 = mode_int16;
+    wire mode_i8_w6 = mode_int8 && w6a8_i;
 
-      default: begin
-        for (integer group = 0; group < 4; group++) begin
-          for (integer digit = 0; digit < 4; digit++) begin
-            mul_a[group*4+digit] = operand_a_i[
-              (group/2)*8+(digit/2)*4 +: 4
-            ];
-            mul_b[group*4+digit] = operand_b_i[
-              (group%2)*8+(digit%2)*4 +: 4
-            ];
-            mul_a_signed[group*4+digit] =
-              ((group/2) == 1) && ((digit/2) == 1);
-            mul_b_signed[group*4+digit] =
-              ((group%2) == 1) && ((digit%2) == 1);
-          end
-        end
-      end
-    endcase
+    assign mul_a[leaf] =
+      (a_int4  & {4{mode_int4}}) |
+      (a_w4a8 & {4{mode_w4a8}}) |
+      (a_int8  & {4{mode_int8}}) |
+      (a_int16 & {4{mode_i16}});
+    assign mul_b[leaf] =
+      (b_int4 & {4{mode_int4}}) |
+      (b_w4a8 & {4{mode_w4a8}}) |
+      ((b_int8 & {4{mode_int8 && !w6a8_i}}) |
+       (b_w6a8 & {4{mode_i8_w6}})) |
+      (b_int16 & {4{mode_i16}});
+    assign mul_a_signed[leaf] =
+      mode_int4 |
+      (mode_w4a8 && ((GROUP < 2) ? ((DIGIT % 2) == 1)
+                                  : ((DIGIT / 2) == 1))) |
+      (mode_int8 && ((DIGIT / 2) == 1)) |
+      (mode_i16 && (GROUP >= 2) && (DIGIT >= 2));
+    assign mul_b_signed[leaf] =
+      mode_int4 | mode_w4a8 |
+      (mode_int8 && ((DIGIT % 2) == 1)) |
+      (mode_i16 && ((GROUP % 2) == 1) && ((DIGIT % 2) == 1));
   end
 
   for (genvar group = 0; group < 4; group++) begin : g_group
