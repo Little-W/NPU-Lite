@@ -210,39 +210,32 @@ module npu_reconfigurable_matrix_vector_array (
     logic pe_step;
     logic [3:0] active_a_group;
     logic [1:0] active_b_group;
-    integer logical_pe;
-    integer a_index;
-    integer b_index;
-    integer row_4x4;
-    integer col_4x4;
-    integer row_2x8;
-    integer col_2x8;
+    logic [3:0] logical_pe;
+    logic [3:0] a_index;
+    logic [3:0] b_index;
+    localparam logic [1:0] PE_ID = 2'(pe);
 
     always @* begin
       active_a_group = (step_phase_q != 2'd0) ? a_group_q : a_group_i;
       active_b_group = (step_phase_q != 2'd0) ? b_group_q : b_group_i;
-      logical_pe = pe + step_phase_q * 4;
-      row_4x4 = logical_pe / 4;
-      col_4x4 = logical_pe % 4;
-      row_2x8 = logical_pe / 8;
-      col_2x8 = logical_pe % 8;
-      a_index = {28'd0, active_a_group};
+      logical_pe = {step_phase_q, PE_ID};
+      a_index = active_a_group;
       b_index = logical_pe;
       case (topology_q)
         TOPOLOGY_4X4: begin
-          a_index = active_a_group[1:0] * 4 + row_4x4;
-          b_index = active_b_group * 4 + col_4x4;
+          a_index = {active_a_group[1:0], logical_pe[3:2]};
+          b_index = {active_b_group, logical_pe[1:0]};
         end
         TOPOLOGY_2X8: begin
-          a_index = active_a_group[2:0] * 2 + row_2x8;
-          b_index = active_b_group[0] * 8 + col_2x8;
+          a_index = {active_a_group[2:0], logical_pe[3]};
+          b_index = {active_b_group[0], logical_pe[2:0]};
         end
         TOPOLOGY_ELEMENTWISE: begin
           a_index = logical_pe;
           b_index = logical_pe;
         end
         default: begin
-          a_index = {28'd0, active_a_group};
+          a_index = active_a_group;
           b_index = logical_pe;
         end
       endcase

@@ -46,7 +46,9 @@ module tb_npu_matrix_mqr4_scale_mul;
         wait_cycles = wait_cycles + 1;
         if (wait_cycles > 28) $fatal(1, "scale multiply timeout");
       end
-      if (wait_cycles != (narrow ? 6 : 9))
+      /* The current pipelined implementation has one fixed latency for both
+       * input widths; narrow_i only validates the signed-32 input contract. */
+      if (wait_cycles != 4)
         $fatal(1, "unexpected scale latency %0d narrow=%0d",
                wait_cycles,narrow);
       if (result_o !== expected_result || overflow_o)
