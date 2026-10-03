@@ -220,6 +220,58 @@ module npu_matrix_mqr4_controller #(
   wire [5:0] direct_descriptor_group =
     pipe_direct_pending_q || pipe_direct_inflight_q
       ? direct_group_q : group_q;
+
+  /* Capture the execution fields with the command.  The full descriptor
+   * validator continues to inspect desc_q, while the executor consumes these
+   * stable registers instead of keeping wide decoder wires on request paths. */
+  always_ff @(posedge clk_i or negedge reset_n) begin
+    if (!reset_n) begin
+      desc_first <= 1'b0;
+      desc_last <= 1'b0;
+      desc_compact_wide <= 1'b0;
+      desc_phase <= 2'd0;
+      desc_rows <= 32'd0;
+      desc_n <= 32'd0;
+      desc_k <= 32'd0;
+      desc_tile_base <= 32'd0;
+      desc_tile_cols <= 32'd0;
+      desc_total_tiles <= 32'd0;
+      weights_addr_base <= 20'd0;
+      profile_addr_base <= 20'd0;
+      output_addr_base <= 20'd0;
+      activation_addr_base <= 20'd0;
+      wide_addr_base <= 20'd0;
+      shift_addr_base <= 20'd0;
+      output_scale_addr_base <= 20'd0;
+      state_addr_base <= 20'd0;
+      summary_addr_base <= 20'd0;
+      profile_bytes <= 64'd0;
+      output_bytes <= 64'd0;
+    end else if (task_fire) begin
+      desc_first <= desc_i[32'h5c*8];
+      desc_last <= desc_i[32'h5c*8+1];
+      desc_compact_wide <= desc_i[7:0] == 8'd3 || desc_i[7:0] == 8'd4;
+      desc_phase <= desc_i[32'h58*8 +: 2];
+      desc_rows <= desc_i[32'h40*8 +: 32];
+      desc_n <= desc_i[32'h44*8 +: 32];
+      desc_k <= desc_i[32'h48*8 +: 32];
+      desc_tile_base <= desc_i[32'h50*8 +: 32];
+      desc_tile_cols <= desc_i[32'h54*8 +: 32];
+      desc_total_tiles <= desc_i[32'hc4*8 +: 32];
+      weights_addr_base <= desc_i[32'h10*8 +: 20];
+      profile_addr_base <= desc_i[32'h18*8 +: 20];
+      output_addr_base <= desc_i[32'h20*8 +: 20];
+      activation_addr_base <= desc_i[32'h28*8 +: 20];
+      wide_addr_base <= desc_i[32'h30*8 +: 20];
+      shift_addr_base <= desc_i[32'h90*8 +: 20];
+      output_scale_addr_base <= desc_i[32'ha0*8 +: 20];
+      state_addr_base <= desc_i[32'hb8*8 +: 20];
+      summary_addr_base <= desc_i[32'hc8*8 +: 20];
+      profile_bytes <= desc_i[32'h70*8 +: 64];
+      output_bytes <= desc_i[32'h78*8 +: 64];
+    end
+  end
+
   wire profile_req_fire = state_q == PROF_ENTRY && l1_req_valid_o &&
                           l1_req_ready_i;
   wire profile_rsp_fire = state_q == PROF_ENTRY && l1_rsp_valid_i &&
@@ -411,18 +463,15 @@ module npu_matrix_mqr4_controller #(
   /* verilator lint_off PINCONNECTEMPTY */
   npu_matrix_mqr4_desc_decode u_desc_decode (
     .desc_i(desc_q), .valid_o(desc_valid), .v2_o(),
-    .compact_wide_o(desc_compact_wide),
-    .phase_o(desc_phase), .first_o(desc_first), .last_o(desc_last),
-    .rows_o(desc_rows), .n_o(desc_n), .k_o(desc_k),
-    .tile_base_o(desc_tile_base), .tile_cols_o(desc_tile_cols),
-    .total_tiles_o(desc_total_tiles), .source_addr_o(),
-    .weights_addr_o(weights_addr_base), .profile_addr_o(profile_addr_base),
-    .output_addr_o(output_addr_base), .activation_addr_o(activation_addr_base),
-    .wide_addr_o(wide_addr_base), .common_shift_addr_o(shift_addr_base),
-    .bias_addr_o(), .output_scale_addr_o(output_scale_addr_base),
-    .state_addr_o(state_addr_base), .summary_addr_o(summary_addr_base),
-    .source_bytes_o(), .weights_bytes_o(), .profile_bytes_o(profile_bytes),
-    .output_bytes_o(output_bytes), .activation_bytes_o(), .wide_bytes_o(),
+    .compact_wide_o(), .phase_o(), .first_o(), .last_o(),
+    .rows_o(), .n_o(), .k_o(), .tile_base_o(), .tile_cols_o(),
+    .total_tiles_o(), .source_addr_o(),
+    .weights_addr_o(), .profile_addr_o(), .output_addr_o(), .activation_addr_o(),
+    .wide_addr_o(), .common_shift_addr_o(),
+    .bias_addr_o(), .output_scale_addr_o(),
+    .state_addr_o(), .summary_addr_o(),
+    .source_bytes_o(), .weights_bytes_o(), .profile_bytes_o(),
+    .output_bytes_o(), .activation_bytes_o(), .wide_bytes_o(),
     .state_bytes_o(), .summary_bytes_o(), .summary_stride_o()
   );
   always @* begin
