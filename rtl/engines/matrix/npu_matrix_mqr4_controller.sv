@@ -62,8 +62,14 @@ module npu_matrix_mqr4_controller #(
 
   logic desc_valid, desc_first, desc_last, desc_compact_wide;
   logic [1:0] desc_phase;
-  logic [31:0] desc_n, desc_k, desc_tile_base, desc_tile_cols;
-  logic [31:0] desc_total_tiles, desc_rows;
+  /* Keep the full descriptor in desc_q for validation, but size execution
+   * registers from the accepted L1 contract: N/tile base <= 20 bits,
+   * K <= 4864, tile columns <= 16, rows <= 4, and summary tiles <= 32767. */
+  logic [19:0] desc_n, desc_tile_base;
+  logic [12:0] desc_k;
+  logic [4:0] desc_tile_cols;
+  logic [14:0] desc_total_tiles;
+  logic [2:0] desc_rows;
   logic [1:0] batch_row_q;
   logic [19:0] weights_addr_base, profile_addr_base, output_addr_base;
   logic [19:0] activation_addr_base, wide_addr_base, shift_addr_base;
@@ -79,7 +85,7 @@ module npu_matrix_mqr4_controller #(
   logic [19:0] summary_row_offset, scale_row_offset;
   logic [63:0] output_bytes, profile_bytes;
   logic [63:0] profile_bytes_q;
-  logic [10:0] profile_entry_count_q;
+  logic [9:0] profile_entry_count_q;
   logic [13:0] required_profile_bytes_compact_q;
   logic [13:0] required_profile_bytes_legacy_q;
   logic [4:0] profile_tile_cols_q;
@@ -230,12 +236,12 @@ module npu_matrix_mqr4_controller #(
       desc_last <= 1'b0;
       desc_compact_wide <= 1'b0;
       desc_phase <= 2'd0;
-      desc_rows <= 32'd0;
-      desc_n <= 32'd0;
-      desc_k <= 32'd0;
-      desc_tile_base <= 32'd0;
-      desc_tile_cols <= 32'd0;
-      desc_total_tiles <= 32'd0;
+      desc_rows <= 3'd0;
+      desc_n <= 20'd0;
+      desc_k <= 13'd0;
+      desc_tile_base <= 20'd0;
+      desc_tile_cols <= 5'd0;
+      desc_total_tiles <= 15'd0;
       weights_addr_base <= 20'd0;
       profile_addr_base <= 20'd0;
       output_addr_base <= 20'd0;
@@ -252,12 +258,12 @@ module npu_matrix_mqr4_controller #(
       desc_last <= desc_i[32'h5c*8+1];
       desc_compact_wide <= desc_i[7:0] == 8'd3 || desc_i[7:0] == 8'd4;
       desc_phase <= desc_i[32'h58*8 +: 2];
-      desc_rows <= desc_i[32'h40*8 +: 32];
-      desc_n <= desc_i[32'h44*8 +: 32];
-      desc_k <= desc_i[32'h48*8 +: 32];
-      desc_tile_base <= desc_i[32'h50*8 +: 32];
-      desc_tile_cols <= desc_i[32'h54*8 +: 32];
-      desc_total_tiles <= desc_i[32'hc4*8 +: 32];
+      desc_rows <= desc_i[32'h40*8 +: 3];
+      desc_n <= desc_i[32'h44*8 +: 20];
+      desc_k <= desc_i[32'h48*8 +: 13];
+      desc_tile_base <= desc_i[32'h50*8 +: 20];
+      desc_tile_cols <= desc_i[32'h54*8 +: 5];
+      desc_total_tiles <= desc_i[32'hc4*8 +: 15];
       weights_addr_base <= desc_i[32'h10*8 +: 20];
       profile_addr_base <= desc_i[32'h18*8 +: 20];
       output_addr_base <= desc_i[32'h20*8 +: 20];
@@ -369,7 +375,8 @@ module npu_matrix_mqr4_controller #(
       : state_addr+20'd48;
   wire [63:0] accum_meta_req_data = accum_meta_req_is_shift
     ? (accum_meta_req_q == 0 ? shift_store_data0 : shift_store_data1)
-    : accum_meta_req_index == 0 ? {desc_tile_cols,desc_tile_base}
+    : accum_meta_req_index == 0
+      ? {27'd0,desc_tile_cols,12'd0,desc_tile_base}
     : accum_meta_req_index == 1 ? {56'd0,tile_shift_q}
     : accum_meta_req_index == 2 ? tile_max_q
     : accum_meta_req_index == 3 ? 64'd0
