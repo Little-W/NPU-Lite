@@ -125,7 +125,14 @@ module npu_matrix_requant_pipeline #(
     logic signed [63:0] product_next;
     logic signed [63:0] quotient;
     logic signed [63:0] quotient_product_next;
-    logic [63:0] sticky_prefix;
+    logic [6:0] byte_any;
+    logic [7:0] byte_prefix;
+    logic [7:0] round_byte;
+    logic [7:0] round_partial;
+    logic [2:0] round_byte_index;
+    logic [2:0] round_byte_bit;
+    logic [5:0] round_lsb_index;
+    logic [3:0] round_partial_shift;
     logic guard_bit;
     logic sticky_bit;
     logic increment;
@@ -185,16 +192,30 @@ module npu_matrix_requant_pipeline #(
 
       quotient_product_next = $signed(product_q[lane]) >>> shift_product_q[lane];
       guard_product_next = 1'b0;
-      sticky_prefix[0] = product_q[lane][0];
-      for (integer bit_index = 1; bit_index < 64; bit_index++)
-        sticky_prefix[bit_index] =
-          sticky_prefix[bit_index-1] | product_q[lane][bit_index];
+      byte_any = 8'd0;
+      byte_prefix = 8'd0;
+      for (integer byte_index = 0; byte_index < 7; byte_index++) begin
+        byte_any[byte_index] = |product_q[lane][byte_index*8 +: 8];
+        byte_prefix[byte_index+1] = byte_prefix[byte_index] |
+                                    byte_any[byte_index];
+      end
+      round_byte = 8'd0;
+      round_partial = 8'd0;
+      round_byte_index = 3'd0;
+      round_byte_bit = 3'd0;
+      round_lsb_index = 6'd0;
+      round_partial_shift = 4'd8;
       sticky_product_next = 1'b0;
       if (shift_product_q[lane] != 0) begin
-        guard_product_next = product_q[lane][shift_product_q[lane] - 1'b1];
-        if (shift_product_q[lane] > 1)
-          sticky_product_next =
-            sticky_prefix[shift_product_q[lane] - 6'd2];
+        round_lsb_index = shift_product_q[lane] - 6'd1;
+        round_byte_index = round_lsb_index[5:3];
+        round_byte_bit = round_lsb_index[2:0];
+        round_byte = 8'(product_q[lane] >> {round_byte_index, 3'b000});
+        round_partial_shift = 4'd8 - {1'b0, round_byte_bit};
+        round_partial = round_byte << round_partial_shift;
+        guard_product_next = round_byte[round_byte_bit];
+        sticky_product_next = byte_prefix[round_byte_index] |
+                              (|round_partial);
       end
       increment_product_next = guard_product_next &&
         (sticky_product_next || quotient_product_next[0]);

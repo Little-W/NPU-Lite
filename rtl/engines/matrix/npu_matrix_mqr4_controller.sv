@@ -569,35 +569,40 @@ module npu_matrix_mqr4_controller #(
                            final_wide_req_q < final_wide_beat_count) ||
                          (state_q == SHIFT_WR && !accum_meta_error_q &&
                            accum_meta_req_q < accum_meta_beat_count);
-  assign l1_req_write_o = (state_q == STATE0 || state_q == PROF_HEAD ||
-                           state_q == PROF_ENTRY ||
-                           state_q == SCRATCH || state_q == FIN_WIDE0 ||
-                           state_q == ACT_SUM) ? 1'b0 :
-                          (state_q == WIDE_LO || state_q == SHIFT_WR)
-                            ? 1'b1 : mem_write_q;
-  assign l1_req_addr_o = state_q == STATE0 ? state_stream_addr :
-                         state_q == PROF_HEAD ? profile_header_stream_addr :
-                         state_q == PROF_ENTRY ? profile_stream_addr :
-                         state_q == SCRATCH ? scratch_stream_addr :
-                         state_q == ACT_SUM ? activation_stream_addr :
-                         state_q == WIDE_LO ? wide_stream_addr :
-                         state_q == FIN_WIDE0 ? final_wide_stream_addr :
-                         state_q == SHIFT_WR ? accum_meta_req_addr :
-                         mem_addr_q;
-  assign l1_req_wdata_o = (state_q == STATE0 || state_q == PROF_HEAD ||
-                           state_q == PROF_ENTRY ||
-                           state_q == SCRATCH || state_q == FIN_WIDE0 ||
-                           state_q == ACT_SUM) ? 64'd0 :
-                          state_q == WIDE_LO ? wide_stream_data :
-                         state_q == SHIFT_WR ? accum_meta_req_data :
-                         mem_wdata_q;
-  assign l1_req_wstrb_o = (state_q == STATE0 || state_q == PROF_HEAD ||
-                           state_q == PROF_ENTRY ||
-                           state_q == SCRATCH || state_q == FIN_WIDE0 ||
-                           state_q == ACT_SUM) ? 8'd0 :
-                          state_q == WIDE_LO ? 8'hff :
-                         state_q == SHIFT_WR ? accum_meta_req_strobe :
-                         mem_wstrb_q;
+  wire sel_state0 = state_q == STATE0;
+  wire sel_prof_head = state_q == PROF_HEAD;
+  wire sel_prof_entry = state_q == PROF_ENTRY;
+  wire sel_scratch = state_q == SCRATCH;
+  wire sel_act_sum = state_q == ACT_SUM;
+  wire sel_wide_lo = state_q == WIDE_LO;
+  wire sel_final_wide = state_q == FIN_WIDE0;
+  wire sel_shift_wr = state_q == SHIFT_WR;
+  wire sel_mem_default = !(sel_state0 || sel_prof_head || sel_prof_entry ||
+                           sel_scratch || sel_act_sum || sel_wide_lo ||
+                           sel_final_wide || sel_shift_wr);
+  /* These states are mutually exclusive by construction.  Decode the bus
+   * source once and OR masked terms, avoiding priority mux chains on the
+   * wide L1 request payload. */
+  assign l1_req_write_o = (sel_wide_lo || sel_shift_wr) ||
+                          (sel_mem_default && mem_write_q);
+  assign l1_req_addr_o =
+      ({20{sel_state0}}      & state_stream_addr) |
+      ({20{sel_prof_head}}   & profile_header_stream_addr) |
+      ({20{sel_prof_entry}}  & profile_stream_addr) |
+      ({20{sel_scratch}}    & scratch_stream_addr) |
+      ({20{sel_act_sum}}    & activation_stream_addr) |
+      ({20{sel_wide_lo}}    & wide_stream_addr) |
+      ({20{sel_final_wide}} & final_wide_stream_addr) |
+      ({20{sel_shift_wr}}   & accum_meta_req_addr) |
+      ({20{sel_mem_default}}& mem_addr_q);
+  assign l1_req_wdata_o =
+      ({64{sel_wide_lo}}     & wide_stream_data) |
+      ({64{sel_shift_wr}}    & accum_meta_req_data) |
+      ({64{sel_mem_default}} & mem_wdata_q);
+  assign l1_req_wstrb_o =
+      ({8{sel_wide_lo}}     & 8'hff) |
+      ({8{sel_shift_wr}}    & accum_meta_req_strobe) |
+      ({8{sel_mem_default}} & mem_wstrb_q);
   assign l1_rsp_ready_o = state_q == MEM_WAIT || state_q == STATE0 ||
                           state_q == PROF_HEAD ||
                           state_q == PROF_ENTRY ||
