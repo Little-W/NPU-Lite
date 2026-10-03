@@ -77,10 +77,13 @@ module npu_matrix_requant_pipeline #(
   logic signed [63:0] product_q [0:LANES-1];
   logic [5:0] shift_product_q [0:LANES-1];
   logic signed [31:0] prior_result_product_q [0:LANES-1];
-  /* The rounded product is only consumed after adding two signed INT32
+  /* The product quotient is consumed only after adding two signed INT32
    * offsets. Values outside [-2^34, 2^34-1] cannot return to INT32 range,
-   * so retain a saturated 35-bit result instead of the full 65-bit quotient. */
-  logic signed [63:0] quotient_round_q [0:LANES-1];
+   * so keep its low 35 bits plus predecoded overflow/sign flags. This avoids
+   * carrying a 64-bit quotient per lane into the round stage. */
+  logic signed [34:0] quotient_low_round_q [0:LANES-1];
+  logic quotient_overflow_round_q [0:LANES-1];
+  logic quotient_negative_round_q [0:LANES-1];
   logic increment_round_q [0:LANES-1];
   logic signed [34:0] rounded_q [0:LANES-1];
   logic signed [31:0] prior_result_round_q [0:LANES-1];
@@ -123,7 +126,6 @@ module npu_matrix_requant_pipeline #(
     logic signed [CORRECTED_BITS-1:0] corrected_next;
     logic signed [31:0] corrected_saturated;
     logic signed [63:0] product_next;
-    logic signed [63:0] quotient;
     logic signed [63:0] quotient_product_next;
     logic [6:0] byte_any;
     logic [7:0] byte_prefix;
@@ -219,18 +221,17 @@ module npu_matrix_requant_pipeline #(
       end
       increment_product_next = guard_product_next &&
         (sticky_product_next || quotient_product_next[0]);
-      quotient = quotient_round_q[lane];
       increment = increment_round_q[lane];
-      quotient_low_plus_increment = $signed(quotient[34:0]) +
+      quotient_low_plus_increment = $signed(quotient_low_round_q[lane]) +
         $signed({34'd0, increment});
       rounded_signed = '0;
-      if (quotient[63]) begin
-        if (!( &quotient[63:35]) || !quotient[34])
+      if (quotient_overflow_round_q[lane]) begin
+        if (quotient_negative_round_q[lane])
           rounded_signed = -35'sd17179869184;
         else
-          rounded_signed = quotient_low_plus_increment;
+          rounded_signed = 35'sd17179869183;
       end else begin
-        if ((|quotient[63:35]) || quotient[34] ||
+        if (!quotient_negative_round_q[lane] &&
             quotient_low_plus_increment[34])
           rounded_signed = 35'sd17179869183;
         else
@@ -295,7 +296,10 @@ module npu_matrix_requant_pipeline #(
         prior_result_product_q[lane] <= prior_result_correct_q[lane];
       end
       if (valid_product_q) begin
-        quotient_round_q[lane] <= quotient_product_next;
+        quotient_low_round_q[lane] <= quotient_product_next[34:0];
+        quotient_overflow_round_q[lane] <=
+          quotient_product_next[63:35] != {29{quotient_product_next[34]}};
+        quotient_negative_round_q[lane] <= quotient_product_next[63];
         increment_round_q[lane] <= increment_product_next;
         prior_result_round_q[lane] <= prior_result_product_q[lane];
       end
