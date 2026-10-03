@@ -12,8 +12,9 @@
 module npu_matrix_requant_pipeline #(
   parameter int unsigned LANES = 32,
   parameter int unsigned ACTIVATION_SUM_BITS = 32,
+  localparam int unsigned ACTIVATION_DELTA_BITS = ACTIVATION_SUM_BITS + 1,
   localparam int unsigned ACTIVATION_CORRECTION_BITS =
-    ACTIVATION_SUM_BITS + 8,
+    ACTIVATION_DELTA_BITS + 8,
   localparam int unsigned CORRECTED_BITS =
     (ACTIVATION_SUM_BITS <= 21) ? 33 : 40
 ) (
@@ -54,7 +55,7 @@ module npu_matrix_requant_pipeline #(
   logic valid_result_q;
 
   logic signed [31:0] accumulator_terms_q [0:LANES-1];
-  logic signed [ACTIVATION_CORRECTION_BITS-1:0] activation_correction_terms_q [0:LANES-1];
+  logic signed [ACTIVATION_SUM_BITS-1:0] activation_sum_terms_q [0:LANES-1];
   logic signed [23:0] weight_correction_terms_q [0:LANES-1];
   logic signed [7:0] weight_zero_point_terms_q [0:LANES-1];
   logic [31:0] multiplier_terms_q [0:LANES-1];
@@ -64,7 +65,6 @@ module npu_matrix_requant_pipeline #(
   logic signed [31:0] accumulator_group_q [0:LANES-1];
   logic signed [ACTIVATION_CORRECTION_BITS-1:0] activation_correction_group_q [0:LANES-1];
   logic signed [23:0] weight_correction_group_q [0:LANES-1];
-  logic signed [28:0] group_correction_group_q [0:LANES-1];
   logic [31:0] multiplier_group_q [0:LANES-1];
   logic [5:0] shift_group_q [0:LANES-1];
   logic signed [31:0] prior_result_group_q [0:LANES-1];
@@ -116,13 +116,12 @@ module npu_matrix_requant_pipeline #(
     logic signed [ACTIVATION_SUM_BITS-1:0] activation_sum_value;
     logic signed [15:0] weight_sum_value;
     logic signed [7:0] weight_zero_point_value;
+    logic signed [ACTIVATION_DELTA_BITS-1:0] activation_delta_next;
     logic signed [ACTIVATION_CORRECTION_BITS-1:0] activation_correction_next;
     logic signed [23:0] weight_correction_next;
-    logic signed [28:0] group_correction_next;
     logic signed [CORRECTED_BITS-1:0] accumulator_group_wide;
     logic signed [CORRECTED_BITS-1:0] activation_correction_group_wide;
     logic signed [CORRECTED_BITS-1:0] weight_correction_group_wide;
-    logic signed [CORRECTED_BITS-1:0] group_correction_group_wide;
     logic signed [CORRECTED_BITS-1:0] corrected_next;
     logic signed [31:0] corrected_saturated;
     logic signed [63:0] product_next;
@@ -156,12 +155,15 @@ module npu_matrix_requant_pipeline #(
       activation_sum_value = $signed(activation_sum_i[lane*32 +: ACTIVATION_SUM_BITS]);
       weight_sum_value = weight_sum_i[lane*16 +: 16];
       weight_zero_point_value = weight_zero_point_i[lane*8 +: 8];
-      activation_correction_next =
-        weight_zero_point_value * activation_sum_value;
+      activation_delta_next =
+        $signed({activation_sum_terms_q[lane][ACTIVATION_SUM_BITS-1],
+                 activation_sum_terms_q[lane]})
+        - $signed({{(ACTIVATION_DELTA_BITS-21){group_zero_scale_q[20]}},
+                   group_zero_scale_q});
+      activation_correction_next = weight_zero_point_terms_q[lane] *
+                                   activation_delta_next;
       weight_correction_next =
         $signed(input_zero_point_i[7:0]) * weight_sum_value;
-      group_correction_next =
-        group_zero_scale_q * weight_zero_point_terms_q[lane];
       accumulator_group_wide = {
         {(CORRECTED_BITS-32){accumulator_group_q[lane][31]}},
         accumulator_group_q[lane]
@@ -175,14 +177,9 @@ module npu_matrix_requant_pipeline #(
         {(CORRECTED_BITS-24){weight_correction_group_q[lane][23]}},
         weight_correction_group_q[lane]
       };
-      group_correction_group_wide = {
-        {(CORRECTED_BITS-29){group_correction_group_q[lane][28]}},
-        group_correction_group_q[lane]
-      };
       corrected_next = accumulator_group_wide
         - activation_correction_group_wide
-        - weight_correction_group_wide
-        + group_correction_group_wide;
+        - weight_correction_group_wide;
       if (corrected_next > $signed({{(CORRECTED_BITS-32){1'b0}}, 32'h7fff_ffff}))
         corrected_saturated = 32'sh7fff_ffff;
       else if (corrected_next < $signed({{(CORRECTED_BITS-32){1'b1}}, 32'h8000_0000}))
@@ -266,7 +263,7 @@ module npu_matrix_requant_pipeline #(
     always_ff @(posedge clk_i) begin
       if (valid_i) begin
         accumulator_terms_q[lane] <= accumulator_value;
-        activation_correction_terms_q[lane] <= activation_correction_next;
+        activation_sum_terms_q[lane] <= activation_sum_value;
         weight_correction_terms_q[lane] <= weight_correction_next;
         weight_zero_point_terms_q[lane] <= weight_zero_point_value;
         multiplier_terms_q[lane] <= multiplier_i[lane*32 +: 32];
@@ -275,11 +272,9 @@ module npu_matrix_requant_pipeline #(
       end
       if (valid_terms_q) begin
         accumulator_group_q[lane] <= accumulator_terms_q[lane];
-        activation_correction_group_q[lane] <=
-          activation_correction_terms_q[lane];
+        activation_correction_group_q[lane] <= activation_correction_next;
         weight_correction_group_q[lane] <=
           weight_correction_terms_q[lane];
-        group_correction_group_q[lane] <= group_correction_next;
         multiplier_group_q[lane] <= multiplier_terms_q[lane];
         shift_group_q[lane] <= shift_terms_q[lane];
         prior_result_group_q[lane] <= prior_result_terms_q[lane];
