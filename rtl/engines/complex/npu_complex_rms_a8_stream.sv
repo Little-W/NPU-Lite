@@ -66,7 +66,16 @@ module npu_complex_rms_a8_stream (
   input  logic          fma1_rsp_valid_i,
   output logic          fma1_rsp_ready_o,
   input  logic [31:0]   fma1_rsp_result_i,
-  input  logic [22:0]   fma1_rsp_tag_i
+  input  logic [22:0]   fma1_rsp_tag_i,
+
+  output logic          math_req_valid_o,
+  input  logic          math_req_ready_i,
+  output logic [3:0]    math_operation_o,
+  output logic [31:0]   math_operand0_o,
+  output logic [31:0]   math_operand1_o,
+  input  logic          math_rsp_valid_i,
+  output logic          math_rsp_ready_o,
+  input  logic [31:0]   math_result_i
 );
   import npu_engine_pkg::*;
 
@@ -92,6 +101,10 @@ module npu_complex_rms_a8_stream (
     ST_CLEAR_READY_REQ, ST_CLEAR_READY_RSP,
     ST_PASS1,
     ST_MATH_REQ, ST_MATH_RSP,
+    ST_INT_TO_FP32_CAPTURE,
+    ST_INT_TO_FP32_LEADING,
+    ST_INT_TO_FP32_ROUND,
+    ST_INT_TO_FP32_PACK,
     ST_PASS2,
     ST_META_REQ, ST_META_RSP,
     ST_DONE
@@ -104,7 +117,17 @@ module npu_complex_rms_a8_stream (
   logic [31:0] flags_q, total_tiles_q, clipping_q;
   logic [31:0] input_scale_q, gamma_scale_q, epsilon_q;
   logic [63:0] source_beat_q;
-  logic [63:0] sumsq_q;
+  // length_i is 13 bits, so a row contains at most 8191 signed INT16
+  // values. 8191 * 32768^2 is strictly less than 2^43; keep the reduction
+  // at its proven 43-bit bound instead of carrying 21 unused upper bits.
+  logic [42:0] sumsq_q;
+  logic [42:0] int_to_fp32_value_q;
+  logic [5:0] int_to_fp32_leading_q;
+  logic [22:0] int_to_fp32_fraction_q;
+  logic int_to_fp32_round_up_q;
+  logic [7:0] int_to_fp32_exponent_q;
+  logic [31:0] maximum_fp32_q;
+  logic [31:0] sumsq_fp32_q;
   logic [30:0] maximum_q;
   logic [31:0] clipped_max_q, math_work_q;
   logic [24:0] code_multiplier_q;
@@ -142,9 +165,12 @@ module npu_complex_rms_a8_stream (
   logic [9:0] output_enqueue_q;
   logic prefer_write_q;
 
-  logic p1_reduce_valid_q;
-  logic [63:0] p1_reduce_sumsq_q;
+  logic p0_reduce_valid_q, p1_reduce_valid_q;
+  logic [32:0] p0_reduce_sumsq_q;
+  logic [30:0] p0_reduce_magnitude_q [0:3];
+  logic [32:0] p1_reduce_sumsq_q;
   logic [30:0] p1_reduce_maximum_q;
+  logic [30:0] p0_reduce_maximum;
 
   logic p2_product_valid_q;
   logic [12:0] p2_product_group_q;
@@ -165,14 +191,12 @@ module npu_complex_rms_a8_stream (
   wire [7:0] out_strb = out_m_data[71:64];
   wire [9:0] out_index = out_m_data[81:72];
 
-  logic math_req_valid, math_req_ready, math_rsp_valid, math_rsp_ready;
+  wire math_req_valid = math_req_valid_o;
+  wire math_req_ready = math_req_ready_i;
+  wire math_rsp_valid = math_rsp_valid_i;
+  wire math_rsp_ready = math_rsp_ready_o;
   logic [3:0] math_operation;
   logic [31:0] math_operand0, math_operand1, math_result;
-  logic math_alu_req_valid, math_alu_req_ready;
-  logic [1:0] math_alu_operation;
-  logic [31:0] math_alu_operand0, math_alu_operand1;
-  logic math_alu_rsp_valid, math_alu_rsp_ready;
-  logic [31:0] math_alu_rsp_result;
 
   function automatic logic fp32_positive_finite(input logic [31:0] value);
     return !value[31] && value[30:0] != 0 && value[30:23] != 8'hff;
@@ -220,6 +244,37 @@ module npu_complex_rms_a8_stream (
     end
   endfunction
 
+  logic [5:0] int_to_fp32_leading_comb;
+  logic [5:0] int_to_fp32_shift_comb;
+  logic [63:0] int_to_fp32_remainder_comb, int_to_fp32_halfway_comb;
+  logic [22:0] int_to_fp32_fraction_comb;
+  logic int_to_fp32_round_up_comb;
+  always_comb begin
+    int_to_fp32_leading_comb = 6'd0;
+    for (int bit_index = 0; bit_index < 43; bit_index++) begin
+      if (int_to_fp32_value_q[bit_index])
+        int_to_fp32_leading_comb = 6'(bit_index);
+    end
+    int_to_fp32_shift_comb = int_to_fp32_leading_q - 6'd23;
+    int_to_fp32_fraction_comb = 23'd0;
+    int_to_fp32_remainder_comb = 64'd0;
+    int_to_fp32_halfway_comb = 64'd0;
+    int_to_fp32_round_up_comb = 1'b0;
+    if (int_to_fp32_leading_q <= 6'd23) begin
+      int_to_fp32_fraction_comb = 23'(int_to_fp32_value_q <<
+                                      (6'd23 - int_to_fp32_leading_q));
+    end else begin
+      int_to_fp32_fraction_comb = 23'(int_to_fp32_value_q >> int_to_fp32_shift_comb);
+      int_to_fp32_remainder_comb = int_to_fp32_value_q &
+          ((64'd1 << int_to_fp32_shift_comb) - 64'd1);
+      int_to_fp32_halfway_comb = 64'd1 << (int_to_fp32_shift_comb - 6'd1);
+      int_to_fp32_round_up_comb = int_to_fp32_remainder_comb >
+          int_to_fp32_halfway_comb ||
+          (int_to_fp32_remainder_comb == int_to_fp32_halfway_comb &&
+           int_to_fp32_fraction_comb[0]);
+    end
+  end
+
   function automatic logic q31_valid(input logic [31:0] value);
     integer fixed_shift;
     begin
@@ -237,45 +292,12 @@ module npu_complex_rms_a8_stream (
     return 8'(157 - integer'(exponent));
   endfunction
 
-  function automatic logic [7:0] quantize_product(
-    input logic signed [31:0] value,
-    input logic [24:0] compact_multiplier,
-    input logic [7:0] shift_value
-  );
-    logic negative;
-    logic [31:0] magnitude;
-    logic [56:0] product;
-    logic [63:0] quotient, remainder, halfway;
-    logic [7:0] compact_shift;
-    begin
-      negative = value[31];
-      magnitude = negative ? (~value) + 1'b1 : value;
-      // The exported Q31 coefficient has seven hard-wired zero LSBs.  Drop
-      // them before multiplication and adjust the shift; this preserves the
-      // exact RNE result while reducing each lane from 32x32 to 32x25.
-      compact_shift = shift_value > 7 ? shift_value - 8'd7 : 8'd0;
-      product = magnitude * compact_multiplier;
-      quotient = compact_shift >= 57 ? 0 :
-          {7'd0, product} >> compact_shift;
-      remainder = compact_shift == 0 ? 0 :
-          ({7'd0, product} & ((64'd1 << compact_shift) - 1'b1));
-      halfway = compact_shift == 0 ? 0 :
-          64'd1 << (compact_shift - 1'b1);
-      if (compact_shift != 0 &&
-          (remainder > halfway || (remainder == halfway && quotient[0])))
-        quotient = quotient + 1'b1;
-      if (negative) begin
-        if (quotient >= 127) quantize_product = 8'h81;
-        else quantize_product = (~quotient[7:0]) + 1'b1;
-      end else if (quotient >= 127)
-        quantize_product = 8'h7f;
-      else
-        quantize_product = quotient[7:0];
-    end
-  endfunction
-
-  logic [63:0] pair_sumsq;
-  logic [30:0] pair_maximum;
+  logic [32:0] pair_sumsq;
+  logic [31:0] pair_square_lane [0:3];
+  logic signed [31:0] pair_product_lane [0:3];
+  logic [30:0] pair_magnitude_lane [0:3];
+  logic [31:0] pair_sumsq_01, pair_sumsq_23;
+  logic [32:0] pair_sumsq_total;
   wire [3:0] response_valid_lanes =
       tag_index + 1'b1 == group_count_q && |length_q[1:0]
           ? {2'd0, length_q[1:0]} : 4'd4;
@@ -285,62 +307,157 @@ module npu_complex_rms_a8_stream (
   integer pair_lane;
   integer reset_lane;
   integer product_lane;
-  logic signed [15:0] pair_input, pair_gamma;
-  logic signed [31:0] pair_product;
-  logic [30:0] pair_magnitude;
-  logic [31:0] pair_square;
   always_comb begin
-    pair_sumsq = 64'd0;
-    pair_maximum = 31'd0;
-    pair_input = 16'sd0;
-    pair_gamma = 16'sd0;
-    pair_product = 32'sd0;
-    pair_magnitude = 31'd0;
-    pair_square = 32'd0;
+    pair_sumsq = 33'd0;
+    pair_sumsq_01 = 32'd0;
+    pair_sumsq_23 = 32'd0;
+    pair_sumsq_total = 33'd0;
     for (pair_lane = 0; pair_lane < 4; pair_lane = pair_lane + 1) begin
       if (pair_lane < response_valid_lanes) begin
-        pair_input = source_beat_q[pair_lane*16 +: 16];
-        pair_gamma = l1_rsp_rdata_i[pair_lane*16 +: 16];
-        pair_product = pair_input * pair_gamma;
-        pair_magnitude = pair_product[31]
-            ? 31'((~pair_product) + 1'b1) : pair_product[30:0];
-        pair_square = pair_input * pair_input;
-        pair_sumsq = pair_sumsq + {32'd0, pair_square};
-        if (pair_magnitude > pair_maximum)
-          pair_maximum = pair_magnitude;
+        pair_product_lane[pair_lane] =
+            $signed(source_beat_q[pair_lane*16 +: 16]) *
+            $signed(l1_rsp_rdata_i[pair_lane*16 +: 16]);
+        pair_magnitude_lane[pair_lane] = pair_product_lane[pair_lane][31]
+            ? 31'((~pair_product_lane[pair_lane]) + 1'b1)
+            : pair_product_lane[pair_lane][30:0];
+        pair_square_lane[pair_lane] =
+            $signed(source_beat_q[pair_lane*16 +: 16]) *
+            $signed(source_beat_q[pair_lane*16 +: 16]);
+      end else begin
+        pair_product_lane[pair_lane] = 32'sd0;
+        pair_magnitude_lane[pair_lane] = 31'd0;
+        pair_square_lane[pair_lane] = 32'd0;
       end
+    end
+    pair_sumsq_01 = pair_square_lane[0] + pair_square_lane[1];
+    pair_sumsq_23 = pair_square_lane[2] + pair_square_lane[3];
+    pair_sumsq_total = {1'b0, pair_sumsq_01} + {1'b0, pair_sumsq_23};
+    pair_sumsq = pair_sumsq_total;
+  end
+
+  /* Keep the four-lane product/magnitude stage separate from max reduction.
+   * This preserves one response per cycle while preventing the DSP product,
+   * absolute-value conversion and 4-way compare tree from sharing one path. */
+  always_comb begin
+    p0_reduce_maximum = p0_reduce_magnitude_q[0] > p0_reduce_magnitude_q[1]
+        ? p0_reduce_magnitude_q[0] : p0_reduce_magnitude_q[1];
+    if (p0_reduce_magnitude_q[2] > p0_reduce_magnitude_q[3]) begin
+      if (p0_reduce_magnitude_q[2] > p0_reduce_maximum)
+        p0_reduce_maximum = p0_reduce_magnitude_q[2];
+    end else if (p0_reduce_magnitude_q[3] > p0_reduce_maximum) begin
+      p0_reduce_maximum = p0_reduce_magnitude_q[3];
     end
   end
 
   logic [63:0] pack_with_codes;
   logic [31:0] pipeline_codes;
   logic [7:0] pipeline_strb;
-  wire p2_last_group = p2_product_group_q + 1'b1 == group_count_q;
-  wire p2_complete_pack = output_bytes_q + p2_product_lanes_q == 8 ||
-      p2_last_group;
-  wire p2_codes_ready = !p2_product_valid_q ||
-      !p2_complete_pack || out_s_ready;
+  logic scale_product_valid_q;
+  logic [12:0] scale_product_group_q;
+  logic [3:0] scale_product_lanes_q;
+  logic signed [56:0] scale_product_q [0:3];
+  logic [7:0] scale_product_shift_q;
+  logic quotient_valid_q;
+  logic [12:0] quotient_group_q;
+  logic [3:0] quotient_lanes_q;
+  logic [6:0] quotient_low_q [0:3];
+  logic quotient_high_nonzero_q [0:3];
+  logic quotient_guard_q [0:3];
+  logic quotient_sticky_q [0:3];
+  logic quotient_negative_q [0:3];
+  logic code_valid_q;
+  logic [12:0] code_group_q;
+  logic [3:0] code_lanes_q;
+  logic [31:0] code_data_q;
+  wire code_last_group = code_group_q + 1'b1 == group_count_q;
+  wire code_complete_pack = output_bytes_q + code_lanes_q == 8 ||
+      code_last_group;
+  wire code_stage_ready = !code_valid_q || !code_complete_pack || out_s_ready;
+  wire quotient_stage_ready = !quotient_valid_q || code_stage_ready;
+  wire scale_product_ready = !scale_product_valid_q || quotient_stage_ready;
+  wire p2_codes_ready = !p2_product_valid_q || scale_product_ready;
   wire cache_read_req = state_q == ST_PASS2 && !error_q &&
       pass2_cache_issue_q < group_count_q && !cache_read_valid_q &&
       p2_codes_ready;
+  logic signed [56:0] scale_product_next [0:3];
+  logic [7:0] scale_product_shift_next;
+  logic signed [56:0] quotient_magnitude [0:3];
+  logic [56:0] quotient_shifted [0:3];
+  logic quotient_guard_next [0:3];
+  logic quotient_sticky_next [0:3];
+  logic quotient_high_nonzero_next [0:3];
+  logic [6:0] quotient_low_next [0:3];
+  logic [7:0] code_next [0:3];
+  integer requant_lane;
+  integer sticky_bit;
+  always_comb begin
+    scale_product_shift_next = code_shift_q > 7
+        ? code_shift_q - 8'd7 : 8'd0;
+    for (requant_lane = 0; requant_lane < 4; requant_lane++) begin
+      scale_product_next[requant_lane] =
+          $signed({{25{p2_product_q[requant_lane][31]}},
+                   p2_product_q[requant_lane]}) *
+          $signed({32'd0, code_multiplier_q});
+      quotient_magnitude[requant_lane] = scale_product_q[requant_lane][56]
+          ? -scale_product_q[requant_lane] : scale_product_q[requant_lane];
+      quotient_shifted[requant_lane] = scale_product_shift_q >= 57
+          ? 57'd0
+          : quotient_magnitude[requant_lane] >> scale_product_shift_q;
+      quotient_guard_next[requant_lane] = 1'b0;
+      quotient_sticky_next[requant_lane] = 1'b0;
+      if (scale_product_shift_q != 0 && scale_product_shift_q <= 57) begin
+        quotient_guard_next[requant_lane] =
+            quotient_magnitude[requant_lane]
+                [6'(scale_product_shift_q - 8'd1)];
+        for (sticky_bit = 0; sticky_bit < 57; sticky_bit++)
+          if (sticky_bit < int'(scale_product_shift_q) - 1)
+            quotient_sticky_next[requant_lane] =
+                quotient_sticky_next[requant_lane] |
+                quotient_magnitude[requant_lane][sticky_bit];
+      end
+      quotient_low_next[requant_lane] = quotient_shifted[requant_lane][6:0];
+      quotient_high_nonzero_next[requant_lane] =
+          |quotient_shifted[requant_lane][56:7];
+      if (quotient_negative_q[requant_lane]) begin
+        if (quotient_high_nonzero_q[requant_lane] ||
+            quotient_low_q[requant_lane] +
+              (quotient_guard_q[requant_lane] &&
+               (quotient_sticky_q[requant_lane] || quotient_low_q[requant_lane][0])) >= 127)
+          code_next[requant_lane] = 8'h81;
+        else
+          code_next[requant_lane] = -$signed({1'b0,
+              quotient_low_q[requant_lane] +
+              (quotient_guard_q[requant_lane] &&
+               (quotient_sticky_q[requant_lane] || quotient_low_q[requant_lane][0]))});
+      end else if (quotient_high_nonzero_q[requant_lane] ||
+          quotient_low_q[requant_lane] +
+            (quotient_guard_q[requant_lane] &&
+             (quotient_sticky_q[requant_lane] || quotient_low_q[requant_lane][0])) >= 127)
+        code_next[requant_lane] = 8'h7f;
+      else
+        code_next[requant_lane] = quotient_low_q[requant_lane] +
+            (quotient_guard_q[requant_lane] &&
+             (quotient_sticky_q[requant_lane] || quotient_low_q[requant_lane][0]));
+    end
+  end
+
   integer quant_lane;
   always_comb begin
     pipeline_codes = 32'd0;
     pack_with_codes = output_pack_q;
     for (quant_lane = 0; quant_lane < 4; quant_lane = quant_lane + 1) begin
-      if (quant_lane < p2_product_lanes_q)
-        pipeline_codes[quant_lane*8 +: 8] = maximum_q == 0 ? 8'd0 :
-            quantize_product(p2_product_q[quant_lane],
-                             code_multiplier_q, code_shift_q);
+      if (quant_lane < code_lanes_q)
+        pipeline_codes[quant_lane*8 +: 8] = maximum_q == 0
+            ? 8'd0 : code_data_q[quant_lane*8 +: 8];
       pack_with_codes[(integer'(output_bytes_q) + quant_lane)*8 +: 8] =
           pipeline_codes[quant_lane*8 +: 8];
     end
-    pipeline_strb = output_bytes_q + p2_product_lanes_q == 8
+    pipeline_strb = output_bytes_q + code_lanes_q == 8
         ? 8'hff
-        : 8'((9'd1 << (output_bytes_q + p2_product_lanes_q)) - 1'b1);
+        : 8'((9'd1 << (output_bytes_q + code_lanes_q)) - 1'b1);
   end
 
-  assign out_s_valid = p2_product_valid_q && p2_complete_pack;
+  assign out_s_valid = code_valid_q && code_complete_pack;
   assign out_s_data = {output_enqueue_q, pipeline_strb, pack_with_codes};
 
   wire task_start = task_valid_i && task_ready_o;
@@ -358,45 +475,32 @@ module npu_complex_rms_a8_stream (
     .empty_after_o(unused_tag_empty_after)
   );
 
-  npu_sync_fifo #(.WIDTH(82), .DEPTH(8), .CUT_READY(1'b1)) u_output_fifo (
+  // A completed output beat is produced every two four-lane groups at most.
+  // Two stationary register entries preserve one-beat-per-cycle acceptance
+  // while avoiding the shallow 82x8 LUTRAM payload and its wide bypass mux.
+  npu_sync_fifo #(
+    .WIDTH(82), .DEPTH(2), .CIRCULAR_DEPTH2(1'b1), .CUT_READY(1'b1)
+  ) u_output_fifo (
     .clk_i(clk_i), .reset_n(reset_n), .clear_i(task_start),
     .s_valid_i(out_s_valid), .s_ready_o(out_s_ready), .s_data_i(out_s_data),
     .m_valid_o(out_m_valid), .m_ready_i(out_m_ready), .m_data_o(out_m_data),
     .empty_after_o(unused_out_empty_after)
   );
 
-  npu_complex_math_seq u_math_seq (
-    .clk_i(clk_i), .reset_n(reset_n),
-    .req_valid_i(math_req_valid), .req_ready_o(math_req_ready),
-    .operation_i(math_operation), .operand0_i(math_operand0),
-    .operand1_i(math_operand1), .rsp_valid_o(math_rsp_valid),
-    .rsp_ready_i(math_rsp_ready), .result_o(math_result),
-    .alu_req_valid_o(math_alu_req_valid),
-    .alu_req_ready_i(math_alu_req_ready),
-    .alu_operation_o(math_alu_operation),
-    .alu_operand0_o(math_alu_operand0),
-    .alu_operand1_o(math_alu_operand1),
-    .alu_rsp_valid_i(math_alu_rsp_valid),
-    .alu_rsp_ready_o(math_alu_rsp_ready),
-    .alu_rsp_result_i(math_alu_rsp_result)
-  );
-
   always_comb begin
-    math_req_valid = state_q == ST_MATH_REQ;
-    math_rsp_ready = state_q == ST_MATH_RSP;
     math_operation = MATH_MUL;
     math_operand0 = math_work_q;
     math_operand1 = 32'h3f80_0000;
-    case (math_step_q)
+      case (math_step_q)
       4'd0: begin
-        math_operand0 = uint64_to_fp32({33'd0, maximum_q});
+        math_operand0 = maximum_fp32_q;
         math_operand1 = clipping_q;
       end
       4'd1: begin math_operand0 = math_work_q; math_operand1 = ONE_OVER_127; end
       4'd2: begin math_operation = MATH_RECIP; math_operand0 = math_work_q; end
       4'd3: begin
         math_operation = MATH_DIV;
-        math_operand0 = uint64_to_fp32(sumsq_q);
+        math_operand0 = sumsq_fp32_q;
         math_operand1 = uint64_to_fp32({51'd0, length_q});
       end
       4'd4, 4'd5: begin math_operand0 = math_work_q; math_operand1 = input_scale_q; end
@@ -413,21 +517,18 @@ module npu_complex_rms_a8_stream (
     endcase
   end
 
-  wire [31:0] math_c = math_alu_operation == FP_ALU_MUL ? 32'd0 :
-      (math_alu_operation == FP_ALU_SUB
-       ? {~math_alu_operand1[31], math_alu_operand1[30:0]}
-       : math_alu_operand1);
-  wire [31:0] math_b = math_alu_operation == FP_ALU_MUL
-      ? math_alu_operand1 : 32'h3f80_0000;
-  assign fma0_req_valid_o = math_alu_req_valid;
-  assign fma0_req_a_o = math_alu_operand0;
-  assign fma0_req_b_o = math_b;
-  assign fma0_req_c_o = math_c;
-  assign fma0_req_tag_o = 23'h52_4d53;
-  assign math_alu_req_ready = fma0_req_ready_i;
-  assign math_alu_rsp_valid = fma0_rsp_valid_i;
-  assign math_alu_rsp_result = fma0_rsp_result_i;
-  assign fma0_rsp_ready_o = math_alu_rsp_ready;
+  assign math_req_valid_o = state_q == ST_MATH_REQ;
+  assign math_rsp_ready_o = state_q == ST_MATH_RSP;
+  assign math_operation_o = math_operation;
+  assign math_operand0_o = math_operand0;
+  assign math_operand1_o = math_operand1;
+  assign math_result = math_result_i;
+  assign fma0_req_valid_o = 1'b0;
+  assign fma0_req_a_o = 32'd0;
+  assign fma0_req_b_o = 32'd0;
+  assign fma0_req_c_o = 32'd0;
+  assign fma0_req_tag_o = 23'd0;
+  assign fma0_rsp_ready_o = 1'b0;
   assign fma1_req_valid_o = 1'b0;
   assign fma1_req_a_o = 32'd0;
   assign fma1_req_b_o = 32'd0;
@@ -585,7 +686,10 @@ module npu_complex_rms_a8_stream (
       flags_q <= 0; total_tiles_q <= 0; clipping_q <= 0;
       input_scale_q <= 0; gamma_scale_q <= 0; epsilon_q <= 0;
       source_beat_q <= 0;
-      sumsq_q <= 0; maximum_q <= 0; clipped_max_q <= 0;
+      sumsq_q <= 0; int_to_fp32_value_q <= 0; int_to_fp32_leading_q <= 0;
+      int_to_fp32_fraction_q <= 0; int_to_fp32_round_up_q <= 0;
+      int_to_fp32_exponent_q <= 0; maximum_fp32_q <= 0; sumsq_fp32_q <= 0;
+      maximum_q <= 0; clipped_max_q <= 0;
       math_work_q <= 0; code_multiplier_q <= 0; code_shift_q <= 0;
       scale_multiplier_q <= 32'h4000_0000; scale_shift_q <= 8'd54;
       activation_scale_q <= SCALE_FLOOR;
@@ -600,8 +704,22 @@ module npu_complex_rms_a8_stream (
       p1_reduce_valid_q <= 1'b0; p1_reduce_sumsq_q <= 0;
       p1_reduce_maximum_q <= 0; p2_product_valid_q <= 1'b0;
       p2_product_group_q <= 0; p2_product_lanes_q <= 0;
+      scale_product_valid_q <= 1'b0; scale_product_group_q <= 0;
+      scale_product_lanes_q <= 0; scale_product_shift_q <= 0;
+      quotient_valid_q <= 1'b0; quotient_group_q <= 0;
+      quotient_lanes_q <= 0;
+      code_valid_q <= 1'b0; code_group_q <= 0; code_lanes_q <= 0;
+      code_data_q <= 0;
       for (reset_lane = 0; reset_lane < 4; reset_lane = reset_lane + 1)
-        p2_product_q[reset_lane] <= 0;
+        begin
+          p2_product_q[reset_lane] <= 0;
+          scale_product_q[reset_lane] <= 0;
+          quotient_low_q[reset_lane] <= 0;
+          quotient_high_nonzero_q[reset_lane] <= 1'b0;
+          quotient_guard_q[reset_lane] <= 1'b0;
+          quotient_sticky_q[reset_lane] <= 1'b0;
+          quotient_negative_q[reset_lane] <= 1'b0;
+        end
       status_q <= NPU_STATUS_SUCCESS; fault_addr_q <= 0; progress_q <= 0;
       error_q <= 1'b0;
     end else begin
@@ -611,7 +729,10 @@ module npu_complex_rms_a8_stream (
         dst_base_q <= dst_base_i; length_q <= length_i;
         group_count_q <= {1'b0, length_i[12:2]} +
             {12'd0, |length_i[1:0]};
-        sumsq_q <= 0; maximum_q <= 0;
+        sumsq_q <= 0; int_to_fp32_value_q <= 0; int_to_fp32_leading_q <= 0;
+        int_to_fp32_fraction_q <= 0; int_to_fp32_round_up_q <= 0;
+        int_to_fp32_exponent_q <= 0; maximum_fp32_q <= 0; sumsq_fp32_q <= 0;
+        maximum_q <= 0;
         qparam_index_q <= 0; math_step_q <= 0; meta_index_q <= 0;
         output_pack_q <= 0; output_bytes_q <= 0;
         pass_issue_q <= 0; pass1_reduce_q <= 0;
@@ -619,7 +740,13 @@ module npu_complex_rms_a8_stream (
         cache_read_valid_q <= 1'b0;
         pass2_write_rsp_q <= 0;
         output_enqueue_q <= 0; prefer_write_q <= 1'b0;
-        p1_reduce_valid_q <= 1'b0; p2_product_valid_q <= 1'b0;
+      p0_reduce_valid_q <= 1'b0; p1_reduce_valid_q <= 1'b0;
+      p0_reduce_sumsq_q <= '0;
+      for (reset_lane = 0; reset_lane < 4; reset_lane = reset_lane + 1)
+        p0_reduce_magnitude_q[reset_lane] <= '0;
+      p2_product_valid_q <= 1'b0;
+        scale_product_valid_q <= 1'b0; quotient_valid_q <= 1'b0;
+        code_valid_q <= 1'b0;
         progress_q <= 0; fault_addr_q <= 0; error_q <= !desc_valid_i;
         status_q <= desc_valid_i ? NPU_STATUS_SUCCESS : NPU_STATUS_BAD_DESC;
         state_q <= desc_valid_i ? ST_STATE0_REQ : ST_DONE;
@@ -686,16 +813,25 @@ module npu_complex_rms_a8_stream (
           if (l1_rsp_status_i != 0) fail_memory(state_base_q + 20'd8);
           else begin
             pass_issue_q <= 0; pass1_reduce_q <= 0;
+            p0_reduce_valid_q <= 1'b0;
             p1_reduce_valid_q <= 1'b0; state_q <= ST_PASS1;
           end
         end
         ST_PASS1: begin
           if (l1_request_fire) pass_issue_q <= pass_issue_q + 1'b1;
 
+          /* Stage 0 carries products and sumsq; stage 1 reduces max. Both
+           * stages accept one gamma response every cycle. */
+          p0_reduce_valid_q <= 1'b0;
+          p1_reduce_valid_q <= p0_reduce_valid_q;
+          if (p0_reduce_valid_q) begin
+            p1_reduce_sumsq_q <= p0_reduce_sumsq_q;
+            p1_reduce_maximum_q <= p0_reduce_maximum;
+          end
+
           // Registered four-lane reduction stage.  The next source response
           // can arrive while this stage updates the row accumulators.
           if (p1_reduce_valid_q) begin
-            p1_reduce_valid_q <= 1'b0;
             pass1_reduce_q <= pass1_reduce_q + 1'b1;
             sumsq_q <= sumsq_q + p1_reduce_sumsq_q;
             if (p1_reduce_maximum_q > maximum_q)
@@ -716,7 +852,7 @@ module npu_complex_rms_a8_stream (
                 p2_product_valid_q <= 1'b0;
                 state_q <= ST_PASS2;
               end else begin
-                math_step_q <= 0; state_q <= ST_MATH_REQ;
+              math_step_q <= 0; state_q <= ST_INT_TO_FP32_CAPTURE;
               end
             end
           end
@@ -730,15 +866,17 @@ module npu_complex_rms_a8_stream (
                   {4'd0, tag_index, 3'b000}};
             end else if (l1_rsp_status_i == 0) begin
               if (tag_is_gamma) begin
-                p1_reduce_valid_q <= 1'b1;
-                p1_reduce_sumsq_q <= pair_sumsq;
-                p1_reduce_maximum_q <= pair_maximum;
+                p0_reduce_valid_q <= 1'b1;
+                p0_reduce_sumsq_q <= pair_sumsq;
+                for (integer lane = 0; lane < 4; lane = lane + 1)
+                  p0_reduce_magnitude_q[lane] <= pair_magnitude_lane[lane];
               end else begin
                 source_beat_q <= l1_rsp_rdata_i;
               end
             end
           end
-          if (error_q && !tag_m_valid && !p1_reduce_valid_q)
+          if (error_q && !tag_m_valid && !p0_reduce_valid_q &&
+              !p1_reduce_valid_q)
             state_q <= ST_DONE;
         end
         ST_MATH_REQ: if (math_req_valid && math_req_ready) state_q <= ST_MATH_RSP;
@@ -751,7 +889,7 @@ module npu_complex_rms_a8_stream (
             end else begin
               code_multiplier_q <= {1'b0, 1'b1, math_result[22:0]};
               code_shift_q <= q31_shift(math_result[30:23]);
-              math_step_q <= 4'd3; state_q <= ST_MATH_REQ;
+              math_step_q <= 4'd3; state_q <= ST_INT_TO_FP32_CAPTURE;
             end
           end else if (math_step_q == 4'd11) begin
             if (math_result[30:0] < SCALE_FLOOR[30:0]) begin
@@ -782,25 +920,109 @@ module npu_complex_rms_a8_stream (
             state_q <= ST_MATH_REQ;
           end
         end
+        ST_INT_TO_FP32_CAPTURE: begin
+          if (math_step_q == 4'd3)
+            int_to_fp32_value_q <= sumsq_q;
+          else
+            int_to_fp32_value_q <= {12'd0, maximum_q};
+          state_q <= ST_INT_TO_FP32_LEADING;
+        end
+        ST_INT_TO_FP32_LEADING: begin
+          // The highest set-bit scan is registered before the barrel shift
+          // and round-bit calculation; maximum and sumsq share this one
+          // converter rather than building parallel 43-bit paths.
+          int_to_fp32_leading_q <= int_to_fp32_leading_comb;
+          state_q <= ST_INT_TO_FP32_ROUND;
+        end
+        ST_INT_TO_FP32_ROUND: begin
+          int_to_fp32_fraction_q <= int_to_fp32_fraction_comb;
+          int_to_fp32_round_up_q <= int_to_fp32_round_up_comb;
+          int_to_fp32_exponent_q <= 8'(127 + int_to_fp32_leading_q);
+          state_q <= ST_INT_TO_FP32_PACK;
+        end
+        ST_INT_TO_FP32_PACK: begin
+          if (int_to_fp32_value_q == 0) begin
+            if (math_step_q == 4'd3) sumsq_fp32_q <= 32'd0;
+            else maximum_fp32_q <= 32'd0;
+          end else if (int_to_fp32_round_up_q &&
+                       int_to_fp32_fraction_q == 23'h7f_ffff) begin
+            if (math_step_q == 4'd3)
+              sumsq_fp32_q <= {1'b0, int_to_fp32_exponent_q + 1'b1, 23'd0};
+            else
+              maximum_fp32_q <= {1'b0, int_to_fp32_exponent_q + 1'b1, 23'd0};
+          end else if (math_step_q == 4'd3) begin
+            sumsq_fp32_q <= {1'b0, int_to_fp32_exponent_q,
+                int_to_fp32_fraction_q + {22'd0, int_to_fp32_round_up_q}};
+          end else begin
+            maximum_fp32_q <= {1'b0, int_to_fp32_exponent_q,
+                int_to_fp32_fraction_q + {22'd0, int_to_fp32_round_up_q}};
+          end
+          state_q <= ST_MATH_REQ;
+        end
         ST_PASS2: begin
           if (l1_request_fire) begin
             prefer_write_q <= ~prefer_write_q;
             if (!choose_pass_write) pass_issue_q <= pass_issue_q + 1'b1;
           end
 
-          // Stage 2 consumes four registered INT16 products in parallel.
-          // Complete 8-byte rows enter an output FIFO, allowing their writes
-          // to interleave with requests for the next source/gamma pairs.
-          if (p2_product_valid_q && p2_codes_ready) begin
-            p2_product_valid_q <= 1'b0;
-            progress_q <= progress_q + {60'd0, p2_product_lanes_q};
-            if (p2_complete_pack) begin
+          // Elastic stages keep the four lane products, scale multiply,
+          // quotient/round bits, and packed output on separate cycle paths.
+          if (code_stage_ready) begin
+            code_valid_q <= quotient_valid_q;
+            if (quotient_valid_q) begin
+              code_group_q <= quotient_group_q;
+              code_lanes_q <= quotient_lanes_q;
+              for (product_lane = 0; product_lane < 4;
+                   product_lane = product_lane + 1)
+                code_data_q[product_lane*8 +: 8] <=
+                    code_next[product_lane];
+            end
+          end
+          if (quotient_stage_ready) begin
+            quotient_valid_q <= scale_product_valid_q;
+            if (scale_product_valid_q) begin
+              quotient_group_q <= scale_product_group_q;
+              quotient_lanes_q <= scale_product_lanes_q;
+              for (product_lane = 0; product_lane < 4;
+                   product_lane = product_lane + 1) begin
+                quotient_low_q[product_lane] <= quotient_low_next[product_lane];
+                quotient_high_nonzero_q[product_lane] <=
+                    quotient_high_nonzero_next[product_lane];
+                quotient_guard_q[product_lane] <= quotient_guard_next[product_lane];
+                quotient_sticky_q[product_lane] <= quotient_sticky_next[product_lane];
+                quotient_negative_q[product_lane] <=
+                    scale_product_q[product_lane][56];
+              end
+            end
+          end
+          if (scale_product_ready) begin
+            scale_product_valid_q <= p2_product_valid_q;
+            if (p2_product_valid_q) begin
+              scale_product_group_q <= p2_product_group_q;
+              scale_product_lanes_q <= p2_product_lanes_q;
+              scale_product_shift_q <= scale_product_shift_next;
+              for (product_lane = 0; product_lane < 4;
+                   product_lane = product_lane + 1)
+                scale_product_q[product_lane] <=
+                    scale_product_next[product_lane];
+            end
+          end
+
+          // Consume one rounded four-lane group per cycle. Complete 8-byte
+          // rows enter the output FIFO while newer groups are requantized.
+          if (code_valid_q && code_stage_ready) begin
+            progress_q <= progress_q + {60'd0, code_lanes_q};
+            if (code_complete_pack) begin
               output_pack_q <= 0; output_bytes_q <= 0;
               output_enqueue_q <= output_enqueue_q + 1'b1;
             end else begin
               output_pack_q <= pack_with_codes;
-              output_bytes_q <= output_bytes_q + p2_product_lanes_q;
+              output_bytes_q <= output_bytes_q + code_lanes_q;
             end
+          end
+
+          if (p2_product_valid_q && p2_codes_ready) begin
+            p2_product_valid_q <= 1'b0;
           end
 
           // Pass 1 populated both local beat arrays.  Generate the next
@@ -852,10 +1074,12 @@ module npu_complex_rms_a8_stream (
           end
 
           if (error_q && !tag_m_valid && !out_m_valid &&
-              !p2_product_valid_q) state_q <= ST_DONE;
+              !p2_product_valid_q && !scale_product_valid_q &&
+              !quotient_valid_q && !code_valid_q) state_q <= ST_DONE;
           else if (!error_q && pass2_cache_issue_q == group_count_q &&
               pass2_write_rsp_q == output_beat_count &&
               !tag_m_valid && !out_m_valid && !p2_product_valid_q &&
+              !scale_product_valid_q && !quotient_valid_q && !code_valid_q &&
               !cache_read_valid_q &&
               output_bytes_q == 0) begin
             meta_index_q <= 0; state_q <= ST_META_REQ;

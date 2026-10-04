@@ -1084,6 +1084,45 @@ module tb_npu_complex_engine;
         $signed(l1.mem['h3aa]) != 0)
       $fatal(1, "complex causal softmax row result mismatch");
 
+    // Exercise the dedicated ONLINE_SOFTMAX_PV opcode through the Complex
+    // task router and shared L1 port, not only through its leaf-module test.
+    // Scores [0,1] with value rows [1,2] should normalize to about 1.731.
+    for (integer pv_lane = 0; pv_lane < 64; pv_lane++) begin
+      l1_put32('h600 + pv_lane * 4, 32'h3f80_0000);
+      l1_put32('h700 + pv_lane * 4, 32'h4000_0000);
+    end
+    l1_put32('h500, 32'h0000_0000);
+    l1_put32('h504, 32'h3f80_0000);
+    opcode = NPU_COMPLEX_ONLINE_SOFTMAX_PV;
+    desc = '0;
+    put8('h00, 8'h01);
+    put8('h01, 8'h04);
+    put16('h02, 16'd256);
+    put64('h08, 64'h500);
+    put64('h10, 64'h600);
+    put64('h20, 64'h8000);
+    put32('h38, 32'h0000_008a); // INT32 score, value and destination
+    put32('h40, 32'd1);
+    put32('h44, 32'd2);
+    put32('h48, 32'd2);
+    put32('h4c, 32'd23);
+    put32('h50, 32'd8);
+    put32('h54, 32'd256);
+    put32('h5c, 32'd4);
+    put8('h9f, 8'd0); // INIT_UPDATE
+    submit_and_expect(NPU_STATUS_SUCCESS);
+    if (l1_get32('h8000) != 32'h4f53_5056 ||
+        l1_get32('h800c) == 0)
+      $fatal(1, "online PV INIT did not commit state/progress=%0d",
+             done_progress);
+    put8('h9f, 8'd2); // FINAL
+    submit_and_expect(NPU_STATUS_SUCCESS);
+    if (done_progress != 64 ||
+        l1_get32('h8010) < 32'h3fdc_28f6 ||
+        l1_get32('h8010) > 32'h3fde_b852)
+      $fatal(1, "online PV engine route result=%h progress=%0d",
+             l1_get32('h8010), done_progress);
+
     l1.mem['h120] = 8'hff;
     l1.mem['h121] = 8'h01;
     l1.mem['h130] = 8'h01;
@@ -1270,7 +1309,7 @@ module tb_npu_complex_engine;
     l1.mem['h1300 + 64 + 5] = 8'd125;
     setup_fp_task(
       NPU_COMPLEX_ARGMAX, 32'd20,
-      64'h1300, 64'd0, 64'd0, 64'h1400, 32'd40,
+      64'h1300, 64'd0, 64'd0, 64'h1400, 32'd37,
       32'd0, 32'd0, 32'd0, 32'd0, 32'd0
     );
     put32('h38, 32'h0002_1095);
@@ -1285,7 +1324,7 @@ module tb_npu_complex_engine;
     if (argmax_tiled40_cycles >= 100)
       $fatal(1, "Matrix tiled-C ARGMAX stream too slow: %0d cycles",
              argmax_tiled40_cycles);
-    $display("COMPLEX_ARGMAX_TILED_INT8_40 cycles=%0d",
+    $display("COMPLEX_ARGMAX_TILED_INT8_37 cycles=%0d",
              argmax_tiled40_cycles);
 
     // Full 256-column slices exercise all 32 stream reads and verify that

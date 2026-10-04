@@ -295,6 +295,22 @@ module npu_complex_engine (
   logic                 unused_dynamic_write_intent;
   logic [19:0]          unused_dynamic_write_intent_addr;
   logic                 online_task_ready, online_done_valid;
+  logic [3:0]           online_fma_req_valid, online_fma_req_ready;
+  logic [255:0]         online_fma_req_a, online_fma_req_b, online_fma_req_c;
+  logic [23:0]          online_fma_req_tag;
+  logic [3:0]           online_fma_rsp_valid, online_fma_rsp_ready;
+  logic [255:0]         online_fma_rsp_result;
+  logic [23:0]          online_fma_rsp_tag;
+  logic                 online_math_req_valid, online_math_req_ready;
+  logic [3:0]           online_math_operation;
+  logic [31:0]          online_math_operand0, online_math_operand1;
+  logic                 online_math_rsp_valid, online_math_rsp_ready;
+  logic [31:0]          online_math_result;
+  logic                 dynamic_math_req_valid, dynamic_math_req_ready;
+  logic [3:0]           dynamic_math_operation;
+  logic [31:0]          dynamic_math_operand0, dynamic_math_operand1;
+  logic                 dynamic_math_rsp_valid, dynamic_math_rsp_ready;
+  logic [31:0]          dynamic_math_result;
   logic [7:0]           online_done_status;
   logic [47:0]          online_done_fault_addr;
   logic [63:0]          online_done_progress;
@@ -339,6 +355,20 @@ module npu_complex_engine (
   logic [22:0]          rms_fma0_req_tag, rms_fma1_req_tag;
   logic                 rms_fma0_rsp_valid, rms_fma0_rsp_ready;
   logic                 rms_fma1_rsp_valid, rms_fma1_rsp_ready;
+  logic                 rms_math_req_valid, rms_math_req_ready;
+  logic [3:0]           rms_math_operation;
+  logic [31:0]          rms_math_operand0, rms_math_operand1;
+  logic                 rms_math_rsp_valid, rms_math_rsp_ready;
+  logic [31:0]          rms_math_result;
+  logic                 datapath_math_req_valid;
+  logic                 datapath_math_req_ready;
+  logic [3:0]           datapath_math_operation;
+  logic [31:0]          datapath_math_operand0, datapath_math_operand1;
+  logic                 datapath_math_rsp_valid;
+  logic                 datapath_math_rsp_ready;
+  logic [31:0]          datapath_math_rsp_result;
+  logic                 shared_alu_flight_q;
+  logic [3:0]           fma0_vector_outstanding_q;
 
   logic                 fp_alu_req_valid;
   logic                 fp_alu_req_ready;
@@ -405,6 +435,22 @@ module npu_complex_engine (
   logic [63:0]          fma1_pipe_result;
   logic [22:0]          fma1_pipe_tag;
   logic [86:0]          fma1_fifo_data;
+  logic                 fma2_s_valid, fma2_s_ready, fma2_m_valid, fma2_m_ready;
+  logic [63:0]          fma2_s_a, fma2_s_b, fma2_s_c;
+  logic [22:0]          fma2_s_tag, fma2_m_tag;
+  logic [63:0]          fma2_m_result;
+  logic                 fma2_pipe_valid, fma2_pipe_ready;
+  logic [63:0]          fma2_pipe_result;
+  logic [22:0]          fma2_pipe_tag;
+  logic [86:0]          fma2_fifo_data;
+  logic                 fma3_s_valid, fma3_s_ready, fma3_m_valid, fma3_m_ready;
+  logic [63:0]          fma3_s_a, fma3_s_b, fma3_s_c;
+  logic [22:0]          fma3_s_tag, fma3_m_tag;
+  logic [63:0]          fma3_m_result;
+  logic                 fma3_pipe_valid, fma3_pipe_ready;
+  logic [63:0]          fma3_pipe_result;
+  logic [22:0]          fma3_pipe_tag;
+  logic [86:0]          fma3_fifo_data;
   logic                 l1_req_mux_valid, l1_req_mux_ready;
   logic                 l1_req_mux_write;
   logic [19:0]          l1_req_mux_addr;
@@ -1519,13 +1565,60 @@ module npu_complex_engine (
   wire slow_selected = task_active_q && !stream_selected_q &&
       !fp32_selected_q && !sum_selected_q && !mac_selected_q &&
       !mixed_selected_q && !dynamic_selected_q && !online_selected_q;
+  wire stream_math_selected = online_selected_q || dynamic_selected_q;
+  wire stream_math_req_valid = online_selected_q ? online_math_req_valid :
+      (dynamic_rms_q ? rms_math_req_valid : dynamic_math_req_valid);
+  wire [3:0] stream_math_operation = online_selected_q
+      ? online_math_operation
+      : (dynamic_rms_q ? rms_math_operation : dynamic_math_operation);
+  wire [31:0] stream_math_operand0 = online_selected_q
+      ? online_math_operand0
+      : (dynamic_rms_q ? rms_math_operand0 : dynamic_math_operand0);
+  wire [31:0] stream_math_operand1 = online_selected_q
+      ? online_math_operand1
+      : (dynamic_rms_q ? rms_math_operand1 : dynamic_math_operand1);
+  wire stream_math_rsp_ready = online_selected_q ? online_math_rsp_ready :
+      (dynamic_rms_q ? rms_math_rsp_ready : dynamic_math_rsp_ready);
+  assign datapath_math_req_valid = stream_math_selected
+      ? stream_math_req_valid : math_req_valid;
+  assign datapath_math_operation = stream_math_selected
+      ? stream_math_operation : math_operation;
+  assign datapath_math_operand0 = stream_math_selected
+      ? stream_math_operand0 : math_operand0;
+  assign datapath_math_operand1 = stream_math_selected
+      ? stream_math_operand1 : math_operand1;
+  assign math_req_ready = !stream_math_selected && datapath_math_req_ready;
+  assign {online_math_req_ready, dynamic_math_req_ready, rms_math_req_ready} =
+      {3{datapath_math_req_ready}} &
+      {stream_math_selected && online_selected_q,
+       stream_math_selected && dynamic_selected_q && !dynamic_rms_q,
+       stream_math_selected && dynamic_selected_q && dynamic_rms_q};
+  assign math_rsp_valid = datapath_math_rsp_valid && !stream_math_selected;
+  assign math_rsp_result = datapath_math_rsp_result;
+  assign datapath_math_rsp_ready = stream_math_selected
+      ? stream_math_rsp_ready : math_rsp_ready;
+  assign online_math_rsp_valid = datapath_math_rsp_valid && online_selected_q;
+  assign dynamic_math_rsp_valid = datapath_math_rsp_valid &&
+      dynamic_selected_q && !dynamic_rms_q;
+  assign rms_math_rsp_valid = datapath_math_rsp_valid &&
+      dynamic_selected_q && dynamic_rms_q;
+  assign online_math_result = datapath_math_rsp_result;
+  assign dynamic_math_result = datapath_math_rsp_result;
+  assign rms_math_result = datapath_math_rsp_result;
   // Keep arithmetic valids cleared for the entire idle interval.  This both
   // guarantees a clean task boundary and avoids feeding the wide descriptor
   // acceptance decode into every pipeline register's synchronous clear pin.
   wire fp_arith_clear = !task_active_q;
-  wire slow_add_request = slow_selected && fp_alu_req_valid &&
+  wire math_alu_selected = slow_selected || stream_math_selected;
+  // The microcoded datapath accepts one scalar ALU operation at a time.
+  // Hold lane zero until its response has been consumed; otherwise a second
+  // request can overtake the single in-flight ownership bit and be routed to
+  // the wrong client.
+  wire math_alu_request = math_alu_selected && fp_alu_req_valid &&
+      !shared_alu_flight_q && (fma0_vector_outstanding_q == 0);
+  wire slow_add_request = math_alu_request &&
       fp_alu_operation != FP_ALU_MUL;
-  wire slow_mul_request = slow_selected && fp_alu_req_valid &&
+  wire slow_mul_request = math_alu_request &&
       fp_alu_operation == FP_ALU_MUL;
 
   wire [31:0] slow_c = fp_alu_operation == FP_ALU_MUL ? 32'd0 :
@@ -1535,7 +1628,9 @@ module npu_complex_engine (
   wire [31:0] slow_b = fp_alu_operation == FP_ALU_MUL
       ? fp_alu_operand1 : 32'h3f80_0000;
 
-  assign fma0_s_valid = dynamic_selected_q
+  assign fma0_s_valid = math_alu_request ? 1'b1 :
+      shared_alu_flight_q ? 1'b0 :
+      online_selected_q ? online_fma_req_valid[0] : dynamic_selected_q
       ? (dynamic_rms_q ? rms_fma0_req_valid : dynamic_fma0_req_valid) :
       mixed_selected_q ? mixed_fma0_req_valid :
       mac_selected_q ? mac_fma0_req_valid :
@@ -1543,7 +1638,9 @@ module npu_complex_engine (
                                       sum_pair_req_valid) :
       fp32_selected_q ? fp32_add0_req_valid :
       (slow_add_request || slow_mul_request);
-  assign fma0_s_a = dynamic_selected_q
+  assign fma0_s_a = math_alu_request ? {32'd0, fp_alu_operand0} :
+      online_selected_q ? online_fma_req_a[0*64 +: 64] :
+      dynamic_selected_q
       ? {32'd0, (dynamic_rms_q ? rms_fma0_req_a : dynamic_fma0_req_a)} :
       mixed_selected_q ? mixed_fma0_req_a :
       mac_selected_q ? {32'd0, mac_fma0_req_a} :
@@ -1551,87 +1648,123 @@ module npu_complex_engine (
                                       {32'd0, sum_pair_req_lhs}) :
       fp32_selected_q ? {32'd0, fp32_add0_req_lhs} :
                         {32'd0, fp_alu_operand0};
-  assign fma0_s_b = dynamic_selected_q
+  assign fma0_s_b = math_alu_request ? {32'd0, slow_b} :
+      online_selected_q ? online_fma_req_b[0*64 +: 64] :
+      dynamic_selected_q
       ? {32'd0, (dynamic_rms_q ? rms_fma0_req_b : dynamic_fma0_req_b)} :
       mixed_selected_q ? mixed_fma0_req_b :
       mac_selected_q ? {32'd0, mac_fma0_req_b} :
       sum_selected_q ? (sum_fp16_q ? hsum_fma0_req_b :
                                       64'h0000_0000_3f80_0000) :
       fp32_selected_q ? 64'h0000_0000_3f80_0000 : {32'd0, slow_b};
-  assign fma0_s_c = dynamic_selected_q
+  assign fma0_s_c = math_alu_request ? {32'd0, slow_c} :
+      online_selected_q ? online_fma_req_c[0*64 +: 64] :
+      dynamic_selected_q
       ? {32'd0, (dynamic_rms_q ? rms_fma0_req_c : dynamic_fma0_req_c)} :
       mixed_selected_q ? mixed_fma0_req_c :
       mac_selected_q ? {32'd0, mac_fma0_req_c} :
       sum_selected_q ? (sum_fp16_q ? hsum_fma0_req_c :
                                       {32'd0, sum_pair_req_rhs}) :
       fp32_selected_q ? {32'd0, fp32_add0_req_rhs} : {32'd0, slow_c};
-  assign fma0_s_a_i32 = dynamic_selected_q ? 1'b0 :
+  assign fma0_s_a_i32 = (math_alu_request || online_selected_q) ? 1'b0 : dynamic_selected_q ? 1'b0 :
       mixed_selected_q ? mixed_fma0_req_a_i32 :
       (mac_selected_q && mac_fma0_req_a_i32);
-  assign fma0_s_a_fraction_bits = dynamic_selected_q ? 5'd0 : mixed_selected_q
+  assign fma0_s_a_fraction_bits = (math_alu_request || online_selected_q || dynamic_selected_q)
+      ? 5'd0 : mixed_selected_q
       ? mixed_fma0_req_fraction_bits : 5'd0;
-  assign fma0_s_tag = dynamic_selected_q
+  assign fma0_s_tag = math_alu_request ? 23'd0 :
+      online_selected_q ? {17'd0, online_fma_req_tag[0*6 +: 6]} : dynamic_selected_q
       ? (dynamic_rms_q ? rms_fma0_req_tag : dynamic_fma0_req_tag) :
       mixed_selected_q ? mixed_fma0_req_tag :
       mac_selected_q ? mac_fma0_req_tag :
       sum_selected_q ? (sum_fp16_q ? hsum_fma0_req_tag :
                                       {18'd0, sum_pair_req_tag}) :
       fp32_selected_q ? {1'b0, fp32_add0_req_tag} : 23'd0;
-  assign fma0_m_ready = dynamic_selected_q
+  assign fma0_m_ready = shared_alu_flight_q ? fp_alu_rsp_ready :
+      online_selected_q ? online_fma_rsp_ready[0] : dynamic_selected_q
       ? (dynamic_rms_q ? rms_fma0_rsp_ready : dynamic_fma0_rsp_ready) :
       mixed_selected_q ? mixed_fma0_rsp_ready :
       mac_selected_q ? mac_fma0_rsp_ready :
       sum_selected_q ? (sum_fp16_q ? hsum_fma0_rsp_ready :
                                       sum_pair_rsp_ready) :
       fp32_selected_q ? fp32_add0_rsp_ready :
-      slow_selected ? fp_alu_rsp_ready : 1'b1;
+      1'b1;
 
-  assign fma1_s_valid = dynamic_selected_q
+  assign fma1_s_valid = online_selected_q ? online_fma_req_valid[1] :
+      dynamic_selected_q
       ? (dynamic_rms_q ? rms_fma1_req_valid : dynamic_fma1_req_valid) :
       mixed_selected_q ? mixed_fma1_req_valid :
       mac_selected_q ? mac_fma1_req_valid :
       sum_selected_q ? (sum_fp16_q ? hsum_fma1_req_valid :
                                       sum_accum_req_valid) :
       fp32_selected_q ? fp32_add1_req_valid : 1'b0;
-  assign fma1_s_a = dynamic_selected_q
+  assign fma1_s_a = online_selected_q ? online_fma_req_a[1*64 +: 64] :
+      dynamic_selected_q
       ? {32'd0, (dynamic_rms_q ? rms_fma1_req_a : dynamic_fma1_req_a)} :
       mixed_selected_q ? mixed_fma1_req_a :
       mac_selected_q ? {32'd0, mac_fma1_req_a} :
       sum_selected_q ? (sum_fp16_q ? hsum_fma1_req_a :
                                       {32'd0, sum_accum_req_lhs}) :
       {32'd0, fp32_add1_req_lhs};
-  assign fma1_s_b = dynamic_selected_q
+  assign fma1_s_b = online_selected_q ? online_fma_req_b[1*64 +: 64] :
+      dynamic_selected_q
       ? {32'd0, (dynamic_rms_q ? rms_fma1_req_b : dynamic_fma1_req_b)} :
       mixed_selected_q ? mixed_fma1_req_b :
       mac_selected_q ? {32'd0, mac_fma1_req_b} :
       sum_selected_q && sum_fp16_q ? hsum_fma1_req_b :
       64'h0000_0000_3f80_0000;
-  assign fma1_s_c = dynamic_selected_q
+  assign fma1_s_c = online_selected_q ? online_fma_req_c[1*64 +: 64] :
+      dynamic_selected_q
       ? {32'd0, (dynamic_rms_q ? rms_fma1_req_c : dynamic_fma1_req_c)} :
       mixed_selected_q ? mixed_fma1_req_c :
       mac_selected_q ? {32'd0, mac_fma1_req_c} :
       sum_selected_q ? (sum_fp16_q ? hsum_fma1_req_c :
                                       {32'd0, sum_accum_req_rhs}) :
       {32'd0, fp32_add1_req_rhs};
-  assign fma1_s_a_i32 = dynamic_selected_q ? 1'b0 :
+  assign fma1_s_a_i32 = online_selected_q ? 1'b0 : dynamic_selected_q ? 1'b0 :
       mixed_selected_q ? mixed_fma1_req_a_i32 :
       (mac_selected_q && mac_fma1_req_a_i32);
-  assign fma1_s_a_fraction_bits = dynamic_selected_q ? 5'd0 : mixed_selected_q
+  assign fma1_s_a_fraction_bits = (online_selected_q || dynamic_selected_q) ? 5'd0 : mixed_selected_q
       ? mixed_fma1_req_fraction_bits : 5'd0;
-  assign fma1_s_tag = dynamic_selected_q
+  assign fma1_s_tag = online_selected_q ? {17'd0, online_fma_req_tag[1*6 +: 6]} :
+      dynamic_selected_q
       ? (dynamic_rms_q ? rms_fma1_req_tag : dynamic_fma1_req_tag) :
       mixed_selected_q ? mixed_fma1_req_tag :
       mac_selected_q ? mac_fma1_req_tag :
       sum_selected_q ? (sum_fp16_q ? hsum_fma1_req_tag :
                                       {20'd0, sum_accum_req_tag}) :
       {1'b0, fp32_add1_req_tag};
-  assign fma1_m_ready = dynamic_selected_q
+  assign fma1_m_ready = online_selected_q ? online_fma_rsp_ready[1] :
+      dynamic_selected_q
       ? (dynamic_rms_q ? rms_fma1_rsp_ready : dynamic_fma1_rsp_ready) :
       mixed_selected_q ? mixed_fma1_rsp_ready :
       mac_selected_q ? mac_fma1_rsp_ready :
       sum_selected_q ? (sum_fp16_q ? hsum_fma1_rsp_ready :
                                       sum_accum_rsp_ready) :
       fp32_selected_q ? fp32_add1_rsp_ready : 1'b1;
+
+  // Composite stream math and vector FMAs can be live together.  Lane zero
+  // gives the scalar math request priority; backpressure the vector client
+  // for that cycle so it cannot retire an operand that the FMA did not take.
+  assign online_fma_req_ready[0] = online_selected_q && !math_alu_request &&
+      !shared_alu_flight_q &&
+      fma0_s_ready;
+  assign online_fma_req_ready[1] = online_selected_q && fma1_s_ready;
+  assign online_fma_req_ready[2] = online_selected_q && fma2_s_ready;
+  assign online_fma_req_ready[3] = online_selected_q && fma3_s_ready;
+  assign online_fma_rsp_valid[0] = online_selected_q &&
+      !shared_alu_flight_q && fma0_m_valid;
+  assign online_fma_rsp_valid[1] = online_selected_q && fma1_m_valid;
+  assign online_fma_rsp_valid[2] = online_selected_q && fma2_m_valid;
+  assign online_fma_rsp_valid[3] = online_selected_q && fma3_m_valid;
+  assign online_fma_rsp_result[0*64 +: 64] = fma0_m_result;
+  assign online_fma_rsp_result[1*64 +: 64] = fma1_m_result;
+  assign online_fma_rsp_result[2*64 +: 64] = fma2_m_result;
+  assign online_fma_rsp_result[3*64 +: 64] = fma3_m_result;
+  assign online_fma_rsp_tag[0*6 +: 6] = fma0_m_tag[5:0];
+  assign online_fma_rsp_tag[1*6 +: 6] = fma1_m_tag[5:0];
+  assign online_fma_rsp_tag[2*6 +: 6] = fma2_m_tag[5:0];
+  assign online_fma_rsp_tag[3*6 +: 6] = fma3_m_tag[5:0];
 
   assign fp32_add0_req_ready = fp32_selected_q && fma0_s_ready;
   assign fp32_add1_req_ready = fp32_selected_q && fma1_s_ready;
@@ -1679,25 +1812,49 @@ module npu_complex_engine (
   assign mixed_fma1_rsp_tag = fma1_m_tag;
 
   assign dynamic_fma0_req_ready = dynamic_selected_q && !dynamic_rms_q &&
-      fma0_s_ready;
+      !math_alu_request && !shared_alu_flight_q && fma0_s_ready;
   assign dynamic_fma1_req_ready = dynamic_selected_q && !dynamic_rms_q &&
       fma1_s_ready;
   assign dynamic_fma0_rsp_valid = dynamic_selected_q && !dynamic_rms_q &&
-      fma0_m_valid;
+      !shared_alu_flight_q && fma0_m_valid;
   assign dynamic_fma1_rsp_valid = dynamic_selected_q && !dynamic_rms_q &&
       fma1_m_valid;
   assign dynamic_fma0_rsp_result = fma0_m_result[31:0];
   assign dynamic_fma1_rsp_result = fma1_m_result[31:0];
   assign dynamic_fma0_rsp_tag = fma0_m_tag;
   assign dynamic_fma1_rsp_tag = fma1_m_tag;
-  assign rms_fma0_req_ready = dynamic_selected_q && dynamic_rms_q && fma0_s_ready;
+  assign rms_fma0_req_ready = dynamic_selected_q && dynamic_rms_q &&
+      !math_alu_request && !shared_alu_flight_q && fma0_s_ready;
   assign rms_fma1_req_ready = dynamic_selected_q && dynamic_rms_q && fma1_s_ready;
-  assign rms_fma0_rsp_valid = dynamic_selected_q && dynamic_rms_q && fma0_m_valid;
+  assign rms_fma0_rsp_valid = dynamic_selected_q && dynamic_rms_q &&
+      !shared_alu_flight_q && fma0_m_valid;
   assign rms_fma1_rsp_valid = dynamic_selected_q && dynamic_rms_q && fma1_m_valid;
 
-  assign fp_alu_req_ready = slow_selected && fma0_s_ready;
-  assign fp_alu_rsp_valid = slow_selected && fma0_m_valid;
+  assign fp_alu_req_ready = math_alu_selected && !shared_alu_flight_q &&
+      (fma0_vector_outstanding_q == 0) && fma0_s_ready;
+  assign fp_alu_rsp_valid = shared_alu_flight_q && fma0_m_valid;
   assign fp_alu_rsp_result = fma0_m_result[31:0];
+
+  always_ff @(posedge clk_i or negedge reset_n) begin
+    if (!reset_n) begin
+      shared_alu_flight_q <= 1'b0;
+      fma0_vector_outstanding_q <= 4'd0;
+    end else if (!task_active_q) begin
+      shared_alu_flight_q <= 1'b0;
+      fma0_vector_outstanding_q <= 4'd0;
+    end else begin
+      if (fp_alu_req_valid && fp_alu_req_ready)
+        shared_alu_flight_q <= 1'b1;
+      else if (fp_alu_rsp_valid && fp_alu_rsp_ready)
+        shared_alu_flight_q <= 1'b0;
+      case ({fma0_s_valid && fma0_s_ready && !math_alu_request,
+             fma0_m_valid && fma0_m_ready && !shared_alu_flight_q})
+        2'b10: fma0_vector_outstanding_q <= fma0_vector_outstanding_q + 1'b1;
+        2'b01: fma0_vector_outstanding_q <= fma0_vector_outstanding_q - 1'b1;
+        default: begin end
+      endcase
+    end
+  end
 
   npu_mixed_fma_pipeline #(.TAG_WIDTH(23)) u_mixed_fma0 (
     .clk_i(clk_i), .reset_n(reset_n), .clear_i(fp_arith_clear),
@@ -1749,6 +1906,55 @@ module npu_complex_engine (
     .m_data_o(fma1_fifo_data), .empty_after_o(unused_fma1_empty_after)
   );
   assign {fma1_m_tag, fma1_m_result} = fma1_fifo_data;
+
+  assign fma2_s_valid = online_selected_q && online_fma_req_valid[2];
+  assign fma2_s_a = online_fma_req_a[2*64 +: 64];
+  assign fma2_s_b = online_fma_req_b[2*64 +: 64];
+  assign fma2_s_c = online_fma_req_c[2*64 +: 64];
+  assign fma2_s_tag = {17'd0, online_fma_req_tag[2*6 +: 6]};
+  assign fma2_m_ready = online_selected_q && online_fma_rsp_ready[2];
+  assign fma3_s_valid = online_selected_q && online_fma_req_valid[3];
+  assign fma3_s_a = online_fma_req_a[3*64 +: 64];
+  assign fma3_s_b = online_fma_req_b[3*64 +: 64];
+  assign fma3_s_c = online_fma_req_c[3*64 +: 64];
+  assign fma3_s_tag = {17'd0, online_fma_req_tag[3*6 +: 6]};
+  assign fma3_m_ready = online_selected_q && online_fma_rsp_ready[3];
+
+  npu_mixed_fma_pipeline #(.TAG_WIDTH(23)) u_mixed_fma2 (
+    .clk_i(clk_i), .reset_n(reset_n), .clear_i(fp_arith_clear),
+    .s_valid_i(fma2_s_valid), .s_ready_o(fma2_s_ready), .s_fp16_i(1'b0),
+    .s_a_i(fma2_s_a), .s_b_i(fma2_s_b), .s_c_i(fma2_s_c),
+    .s_a_i32_i(1'b0), .s_a_fraction_bits_i(5'd0), .s_tag_i(fma2_s_tag),
+    .m_valid_o(fma2_pipe_valid), .m_ready_i(fma2_pipe_ready),
+    .m_result_o(fma2_pipe_result), .m_tag_o(fma2_pipe_tag)
+  );
+  npu_sync_fifo #(.WIDTH(87), .DEPTH(2), .CUT_READY(1'b1))
+      u_fma2_result_fifo (
+    .clk_i(clk_i), .reset_n(reset_n), .clear_i(fp_arith_clear),
+    .s_valid_i(fma2_pipe_valid), .s_ready_o(fma2_pipe_ready),
+    .s_data_i({fma2_pipe_tag, fma2_pipe_result}),
+    .m_valid_o(fma2_m_valid), .m_ready_i(fma2_m_ready),
+    .m_data_o(fma2_fifo_data), .empty_after_o()
+  );
+  assign {fma2_m_tag, fma2_m_result} = fma2_fifo_data;
+
+  npu_mixed_fma_pipeline #(.TAG_WIDTH(23)) u_mixed_fma3 (
+    .clk_i(clk_i), .reset_n(reset_n), .clear_i(fp_arith_clear),
+    .s_valid_i(fma3_s_valid), .s_ready_o(fma3_s_ready), .s_fp16_i(1'b0),
+    .s_a_i(fma3_s_a), .s_b_i(fma3_s_b), .s_c_i(fma3_s_c),
+    .s_a_i32_i(1'b0), .s_a_fraction_bits_i(5'd0), .s_tag_i(fma3_s_tag),
+    .m_valid_o(fma3_pipe_valid), .m_ready_i(fma3_pipe_ready),
+    .m_result_o(fma3_pipe_result), .m_tag_o(fma3_pipe_tag)
+  );
+  npu_sync_fifo #(.WIDTH(87), .DEPTH(2), .CUT_READY(1'b1))
+      u_fma3_result_fifo (
+    .clk_i(clk_i), .reset_n(reset_n), .clear_i(fp_arith_clear),
+    .s_valid_i(fma3_pipe_valid), .s_ready_o(fma3_pipe_ready),
+    .s_data_i({fma3_pipe_tag, fma3_pipe_result}),
+    .m_valid_o(fma3_m_valid), .m_ready_i(fma3_m_ready),
+    .m_data_o(fma3_fifo_data), .empty_after_o()
+  );
+  assign {fma3_m_tag, fma3_m_result} = fma3_fifo_data;
 
   npu_complex_controller #(.INPUT_STABLE_FOR_TASK(1'b1)) u_controller (
     .clk_i(clk_i),
@@ -1896,14 +2102,14 @@ module npu_complex_engine (
     .src1_value_o(src1_value),
     .src2_value_o(src2_value),
     .mask_value_o(mask_value),
-    .math_req_valid_i(math_req_valid),
-    .math_req_ready_o(math_req_ready),
-    .math_operation_i(math_operation),
-    .math_operand0_i(math_operand0),
-    .math_operand1_i(math_operand1),
-    .math_rsp_valid_o(math_rsp_valid),
-    .math_rsp_ready_i(math_rsp_ready),
-    .math_rsp_result_o(math_rsp_result),
+    .math_req_valid_i(datapath_math_req_valid),
+    .math_req_ready_o(datapath_math_req_ready),
+    .math_operation_i(datapath_math_operation),
+    .math_operand0_i(datapath_math_operand0),
+    .math_operand1_i(datapath_math_operand1),
+    .math_rsp_valid_o(datapath_math_rsp_valid),
+    .math_rsp_ready_i(datapath_math_rsp_ready),
+    .math_rsp_result_o(datapath_math_rsp_result),
     .fp_alu_req_valid_o(fp_alu_req_valid),
     .fp_alu_req_ready_i(fp_alu_req_ready),
     .fp_alu_operation_o(fp_alu_operation),
@@ -2215,7 +2421,11 @@ module npu_complex_engine (
     .fma1_rsp_tag_i(mixed_fma1_rsp_tag)
   );
 
-  npu_complex_online_softmax_pv u_online_softmax_pv (
+  // All four engine FMAs are available while this stream owns the Complex
+  // engine. Reuse them as a matched-latency lane group instead of building a
+  // second local set; keeping all lanes on the same result-FIFO path preserves
+  // the vector's cycle alignment.
+  npu_complex_online_softmax_pv #(.EXTERNAL_FMA_MASK(4'b1111)) u_online_softmax_pv (
     .clk_i(clk_i), .reset_n(reset_n),
     .task_valid_i(online_task_valid), .task_ready_o(online_task_ready),
     .desc_valid_i(launch_desc_valid_q),
@@ -2228,6 +2438,24 @@ module npu_complex_engine (
     .int16_mode_i(launch_online_int16_q),
     .score_exponent_i(launch_online_score_exp_q),
     .value_exponent_i(launch_online_value_exp_q),
+    .fma_req_valid_o(online_fma_req_valid),
+    .fma_req_ready_i(online_fma_req_ready),
+    .fma_req_a_o(online_fma_req_a),
+    .fma_req_b_o(online_fma_req_b),
+    .fma_req_c_o(online_fma_req_c),
+    .fma_req_tag_o(online_fma_req_tag),
+    .fma_rsp_valid_i(online_fma_rsp_valid),
+    .fma_rsp_ready_o(online_fma_rsp_ready),
+    .fma_rsp_result_i(online_fma_rsp_result),
+    .fma_rsp_tag_i(online_fma_rsp_tag),
+    .math_req_valid_o(online_math_req_valid),
+    .math_req_ready_i(online_math_req_ready),
+    .math_operation_o(online_math_operation),
+    .math_operand0_o(online_math_operand0),
+    .math_operand1_o(online_math_operand1),
+    .math_rsp_valid_i(online_math_rsp_valid),
+    .math_rsp_ready_o(online_math_rsp_ready),
+    .math_result_i(online_math_result),
     .done_valid_o(online_done_valid),
     .done_ready_i(task_active_q && online_selected_q && done_ready_i),
     .done_status_o(online_done_status),
@@ -2291,7 +2519,15 @@ module npu_complex_engine (
     .fma1_rsp_valid_i(dynamic_fma1_rsp_valid),
     .fma1_rsp_ready_o(dynamic_fma1_rsp_ready),
     .fma1_rsp_result_i(dynamic_fma1_rsp_result),
-    .fma1_rsp_tag_i(dynamic_fma1_rsp_tag)
+    .fma1_rsp_tag_i(dynamic_fma1_rsp_tag),
+    .math_req_valid_o(dynamic_math_req_valid),
+    .math_req_ready_i(dynamic_math_req_ready),
+    .math_operation_o(dynamic_math_operation),
+    .math_operand0_o(dynamic_math_operand0),
+    .math_operand1_o(dynamic_math_operand1),
+    .math_rsp_valid_i(dynamic_math_rsp_valid),
+    .math_rsp_ready_o(dynamic_math_rsp_ready),
+    .math_result_i(dynamic_math_result)
   );
 
   npu_complex_rms_a8_stream u_rms_a8_stream (
@@ -2340,7 +2576,15 @@ module npu_complex_engine (
     .fma1_rsp_valid_i(rms_fma1_rsp_valid),
     .fma1_rsp_ready_o(rms_fma1_rsp_ready),
     .fma1_rsp_result_i(fma1_m_result[31:0]),
-    .fma1_rsp_tag_i(fma1_m_tag)
+    .fma1_rsp_tag_i(fma1_m_tag),
+    .math_req_valid_o(rms_math_req_valid),
+    .math_req_ready_i(rms_math_req_ready),
+    .math_operation_o(rms_math_operation),
+    .math_operand0_o(rms_math_operand0),
+    .math_operand1_o(rms_math_operand1),
+    .math_rsp_valid_i(rms_math_rsp_valid),
+    .math_rsp_ready_o(rms_math_rsp_ready),
+    .math_result_i(rms_math_result)
   );
 
   npu_complex_fp32_sum_stream u_fp32_sum_stream (

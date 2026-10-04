@@ -9,6 +9,21 @@ module tb_npu_complex_online_softmax_pv;
   logic       int16_mode;
   logic [3:0] score_exponent;
   logic [5:0] value_exponent;
+  logic math_req_valid, math_req_ready;
+  logic [3:0] math_operation;
+  logic [31:0] math_operand0, math_operand1, math_result;
+  logic math_rsp_valid, math_rsp_ready;
+  logic alu_req_valid, alu_req_ready;
+  logic [1:0] alu_operation;
+  logic [31:0] alu_operand0, alu_operand1;
+  logic alu_rsp_valid, alu_rsp_ready;
+  logic fma_req_valid, fma_req_ready;
+  logic fma_rsp_valid, fma_rsp_ready;
+  logic [63:0] fma_rsp_result;
+  logic [3:0] unused_ext_fma_req_valid, unused_ext_fma_rsp_ready;
+  logic [255:0] unused_ext_fma_req_a, unused_ext_fma_req_b;
+  logic [255:0] unused_ext_fma_req_c, unused_ext_fma_rsp_result;
+  logic [23:0] unused_ext_fma_req_tag, unused_ext_fma_rsp_tag;
   logic done_valid, done_ready;
   logic [7:0] done_status;
   logic [47:0] done_fault_addr;
@@ -23,6 +38,10 @@ module tb_npu_complex_online_softmax_pv;
   logic [63:0] rsp_rdata;
   logic [2:0] rsp_status;
   integer index;
+  integer launch_cycles;
+  integer launch_reads;
+  integer launch_math_cycles;
+  integer launch_read_cycles;
 
   npu_complex_online_softmax_pv dut (
     .clk_i(clk), .reset_n(reset_n),
@@ -33,6 +52,18 @@ module tb_npu_complex_online_softmax_pv;
     .stats_mode_i(stats_mode),
     .int16_mode_i(int16_mode), .score_exponent_i(score_exponent),
     .value_exponent_i(value_exponent),
+    .fma_req_valid_o(unused_ext_fma_req_valid),
+    .fma_req_ready_i(4'b0),
+    .fma_req_a_o(unused_ext_fma_req_a),
+    .fma_req_b_o(unused_ext_fma_req_b),
+    .fma_req_c_o(unused_ext_fma_req_c),
+    .fma_req_tag_o(unused_ext_fma_req_tag),
+    .fma_rsp_valid_i(4'b0), .fma_rsp_ready_o(unused_ext_fma_rsp_ready),
+    .fma_rsp_result_i(256'b0), .fma_rsp_tag_i(24'b0),
+    .math_req_valid_o(math_req_valid), .math_req_ready_i(math_req_ready),
+    .math_operation_o(math_operation), .math_operand0_o(math_operand0),
+    .math_operand1_o(math_operand1), .math_rsp_valid_i(math_rsp_valid),
+    .math_rsp_ready_o(math_rsp_ready), .math_result_i(math_result),
     .done_valid_o(done_valid), .done_ready_i(done_ready),
     .done_status_o(done_status), .done_fault_addr_o(done_fault_addr),
     .done_progress_o(done_progress), .write_intent_o(write_intent),
@@ -42,6 +73,35 @@ module tb_npu_complex_online_softmax_pv;
     .l1_req_wdata_o(req_wdata), .l1_req_wstrb_o(req_wstrb),
     .l1_rsp_valid_i(rsp_valid), .l1_rsp_ready_o(rsp_ready),
     .l1_rsp_rdata_i(rsp_rdata), .l1_rsp_status_i(rsp_status)
+  );
+
+  npu_complex_math_seq shared_math_seq (
+    .clk_i(clk), .reset_n(reset_n),
+    .req_valid_i(math_req_valid), .req_ready_o(math_req_ready),
+    .operation_i(math_operation), .operand0_i(math_operand0),
+    .operand1_i(math_operand1), .rsp_valid_o(math_rsp_valid),
+    .rsp_ready_i(math_rsp_ready), .result_o(math_result),
+    .alu_req_valid_o(alu_req_valid), .alu_req_ready_i(alu_req_ready),
+    .alu_operation_o(alu_operation), .alu_operand0_o(alu_operand0),
+    .alu_operand1_o(alu_operand1), .alu_rsp_valid_i(alu_rsp_valid),
+    .alu_rsp_ready_o(alu_rsp_ready), .alu_rsp_result_i(fma_rsp_result[31:0])
+  );
+  assign alu_req_ready = fma_req_ready;
+  assign alu_rsp_valid = fma_rsp_valid;
+  assign fma_rsp_ready = alu_rsp_ready;
+  assign fma_req_valid = alu_req_valid;
+  npu_mixed_fma_pipeline #(.TAG_WIDTH(1)) shared_scalar_fma (
+    .clk_i(clk), .reset_n(reset_n), .clear_i(!task_valid && task_ready),
+    .s_valid_i(fma_req_valid), .s_ready_o(fma_req_ready), .s_fp16_i(1'b0),
+    .s_a_i({32'd0, alu_operand0}),
+    .s_b_i({32'd0, alu_operation == 2'd2
+        ? alu_operand1 : 32'h3f80_0000}),
+    .s_c_i({32'd0, alu_operation == 2'd2 ? 32'd0 :
+        (alu_operation == 2'd1
+          ? {~alu_operand1[31], alu_operand1[30:0]} : alu_operand1)}),
+    .s_a_i32_i(1'b0), .s_a_fraction_bits_i(5'd0), .s_tag_i(1'b0),
+    .m_valid_o(fma_rsp_valid), .m_ready_i(fma_rsp_ready),
+    .m_result_o(fma_rsp_result), .m_tag_o()
   );
 
   npu_pipelined_memory_model #(
@@ -79,16 +139,41 @@ module tb_npu_complex_online_softmax_pv;
   endfunction
 
   task automatic launch(input logic [1:0] mode);
+    integer local_cycles;
+    integer local_reads;
+    integer local_math_cycles;
+    integer local_read_cycles;
     begin
       @(negedge clk);
       stats_mode = mode;
       task_valid = 1'b1;
       @(negedge clk);
       task_valid = 1'b0;
-      wait (done_valid);
+      local_cycles = 0;
+      local_reads = 0;
+      local_math_cycles = 0;
+      local_read_cycles = 0;
+      while (!done_valid) begin
+        @(posedge clk);
+        local_cycles = local_cycles + 1;
+        if (req_valid && req_ready)
+          local_reads = local_reads + 1;
+        if (dut.state_q == 4'd3 || dut.state_q == 4'd4 ||
+            (dut.state_q >= 4'd7 && dut.state_q <= 4'd10))
+          local_math_cycles = local_math_cycles + 1;
+        if (dut.state_q == 4'd1 || dut.state_q == 4'd2)
+          local_read_cycles = local_read_cycles + 1;
+      end
+      launch_cycles = local_cycles;
+      launch_reads = local_reads;
+      launch_math_cycles = local_math_cycles;
+      launch_read_cycles = local_read_cycles;
       if (done_status != NPU_STATUS_SUCCESS || done_fault_addr != 0)
         $fatal(1, "online status=%0d fault=%h progress=%0d",
                done_status, done_fault_addr, done_progress);
+      $display("ONLINE_SOFTMAX_PROFILE mode=%0d length=%0d valid=%0d cycles=%0d l1_requests=%0d compute_cycles=%0d read_cycles=%0d",
+               mode, length, valid_length, launch_cycles, launch_reads,
+               launch_math_cycles, launch_read_cycles);
       @(posedge clk);
     end
   endtask
@@ -129,12 +214,31 @@ module tb_npu_complex_online_softmax_pv;
     end
 
     launch(2'd0);
+    if (launch_reads > 132)
+      $fatal(1, "FP32 word reuse did not reduce INIT requests: %0d",
+             launch_reads);
     if (get32('h8000) != 32'h4f53_5056 || get32('h800c) == 0)
       $fatal(1, "INIT state record was not committed");
+    $display("ONLINE_SOFTMAX_STATE max=%h sum=%h num0=%h num1=%h",
+             get32('h8008), get32('h800c), get32('h8010), get32('h8014));
 
+    // Update the same two-score chunk once more before normalization.  The
+    // previous numerator vector is contiguous FP32 and two lanes share one
+    // 64-bit L1 word; this path exposes duplicate-word reads in the baseline.
+    launch(2'd1);
+    if (launch_reads > 167)
+      $fatal(1, "FP32 UPDATE numerator beat reuse regressed: %0d",
+             launch_reads);
     launch(2'd2);
+    if (launch_reads > 98)
+      $fatal(1, "FP32 FINAL numerator beat reuse regressed: %0d",
+             launch_reads);
     if (get32('h8010) == 0 || get32('h800c) == 0)
       $fatal(1, "FINAL normalized state is empty");
+    if (get32('h8010) < 32'h3fdc_28f6 ||
+        get32('h8010) > 32'h3fde_b852)
+      $fatal(1, "FP32 PV output is outside expected 1.72..1.74 range: %h",
+             get32('h8010));
 
     // Compact fixed-point path: scores and values are signed INT16 codes
     // with power-of-two scale metadata.  The values rows are 128 bytes apart
@@ -153,10 +257,17 @@ module tb_npu_complex_online_softmax_pv;
       put16('h4080 + index * 2, 16'sd2);
     end
     launch(2'd0);
+    if (launch_reads > 100)
+      $fatal(1, "INT16 word reuse did not reduce INIT requests: %0d",
+             launch_reads);
     launch(2'd2);
     if (get32('h9010) == 0 || done_progress != 64)
       $fatal(1, "INT16 FINAL normalized state is empty progress=%0d",
              done_progress);
+    if (get32('h9010) < 32'h3fdc_28f6 ||
+        get32('h9010) > 32'h3fde_b852)
+      $fatal(1, "INT16 PV output is outside expected 1.72..1.74 range: %h",
+             get32('h9010));
 
     // A tail chunk may occupy the full packed row while only the first
     // valid_length entries belong to the logical history.  The final entry
@@ -179,18 +290,92 @@ module tb_npu_complex_online_softmax_pv;
       put16('h7180 + index * 2, 16'sd999); // invalid tail row
     end
     launch(2'd0);
+    if (launch_reads > 116)
+      $fatal(1, "INT16 tail word reuse did not reduce INIT requests: %0d",
+             launch_reads);
     launch(2'd2);
     if (get32('ha010) == 0 || done_progress != 64)
       $fatal(1, "INT16 partial FINAL normalized state is empty progress=%0d",
              done_progress);
+    if (get32('ha010) < 32'h4020_0000 ||
+        get32('ha010) > 32'h4030_0000)
+      $fatal(1, "INT16 partial PV output is outside expected 2.5..2.75 range: %h",
+             get32('ha010));
+
+    reset_online_state();
+    int16_mode = 1'b0;
+    src0_base = 20'h1000;
+    src1_base = 20'h2000;
+    dst_base = 20'hd000;
+    length = 8'd128;
+    valid_length = 8'd128;
+    for (index = 0; index < 128; index = index + 1) begin
+      put32('h1000 + index * 4, 32'h0000_0000);
+      for (integer lane = 0; lane < 64; lane = lane + 1)
+        put32('h2000 + index * 256 + lane * 4, 32'h3f80_0000);
+    end
+    launch(2'd0);
+    if (launch_reads > 4291)
+      $fatal(1, "128-score FP32 word reuse request count regressed: %0d",
+             launch_reads);
+    if (get32('hd008) != 32'h0000_0000 ||
+        get32('hd0_0c) != 32'h4300_0000 ||
+        get32('hd0_10) != 32'h4300_0000)
+      $fatal(1, "128-score unnormalized PV mismatch max=%h sum=%h num0=%h",
+             get32('hd008), get32('hd00c), get32('hd010));
+    launch(2'd1);
+    if (launch_reads > 4326)
+      $fatal(1, "128-score UPDATE numerator beat reuse regressed: %0d",
+             launch_reads);
+    if (get32('hd00c) != 32'h4380_0000 ||
+        get32('hd010) != 32'h4380_0000)
+      $fatal(1, "128-score UPDATE accumulation mismatch sum=%h num0=%h",
+             get32('hd00c), get32('hd010));
+    launch(2'd2);
+    if (get32('hd010) != 32'h3f80_0000)
+      $fatal(1, "128-score normalized PV output mismatch: %h", get32('hd010));
+
+    // A single score has exact unit probability. Alternate value lanes to
+    // check every 4-lane gather/compute/store position independently.
+    reset_online_state();
+    int16_mode = 1'b0;
+    src0_base = 20'he000;
+    src1_base = 20'he100;
+    dst_base = 20'he800;
+    length = 8'd1;
+    valid_length = 8'd1;
+    put32('he000, 32'h0000_0000);
+    for (index = 0; index < 64; index = index + 1)
+      put32('he100 + index * 4,
+            index[0] ? 32'h4000_0000 : 32'h3f80_0000);
+    launch(2'd0);
+    for (index = 0; index < 64; index = index + 1) begin
+      if (get32('he810 + index * 4) !=
+          (index[0] ? 32'h4000_0000 : 32'h3f80_0000))
+        $fatal(1, "4-lane PV gather/store mismatch lane=%0d got=%h",
+               index, get32('he810 + index * 4));
+    end
+    // State records may be word-aligned without being 64-bit aligned. The
+    // numerator cache must key the physical L1 beat, not assume lane pairs
+    // always share a beat.
+    reset_online_state();
+    dst_base = 20'he804;
+    launch(2'd0);
+    launch(2'd2);
+    for (index = 0; index < 64; index = index + 1) begin
+      if (get32('he814 + index * 4) !=
+          (index[0] ? 32'h4000_0000 : 32'h3f80_0000))
+        $fatal(1, "unaligned PV numerator cache mismatch lane=%0d got=%h",
+               index, get32('he814 + index * 4));
+    end
 
     $display("tb_npu_complex_online_softmax_pv PASS progress=%0d sum=%h",
-             done_progress, get32('h800c));
+             done_progress, get32('hd00c));
     $finish;
   end
 
   initial begin
-    #2000000;
+    #20000000;
     $fatal(1, "tb_npu_complex_online_softmax_pv timeout");
   end
 endmodule

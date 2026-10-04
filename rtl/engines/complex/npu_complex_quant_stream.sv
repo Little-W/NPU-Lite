@@ -229,9 +229,10 @@ module npu_complex_quant_stream (
           end
         endcase
       end else if (qmul_mode) begin
-        q31_req_value[lane] =
-            ($signed(issue_src0[lane]) + $signed(qparam_q[1])) *
-            ($signed(issue_src1[lane]) + $signed(qparam_q[2]));
+        // QMul's centered operands are captured before multiplication below.
+        // Keeping the product out of this decode/unpack cone avoids chaining
+        // a variable-width input mux and a 32x32 product in one cycle.
+        q31_req_value[lane] = 32'sd0;
         q31_req_multiplier[lane] = $signed(qparam_q[4]);
         q31_req_shift[lane] = $signed(qparam_q[5][5:0]);
       end
@@ -242,7 +243,14 @@ module npu_complex_quant_stream (
                        compute_issue_q < total_compute_ops &&
                        qadd_issue_dependency_ready;
   logic [4:0] q31_req_tag [0:1];
-  logic q31_s0_valid_q, q31_s1_valid_q, q31_s2_valid_q, q31_rsp_valid_q;
+  logic q31_input_valid_q, q31_s0_valid_q, q31_s1_valid_q;
+  logic q31_s2_valid_q, q31_rsp_valid_q;
+  logic signed [31:0] q31_input_value_q [0:1];
+  logic signed [31:0] q31_input_center0_q [0:1];
+  logic signed [31:0] q31_input_center1_q [0:1];
+  logic signed [31:0] q31_input_multiplier_q [0:1];
+  logic signed [5:0] q31_input_shift_q [0:1];
+  logic [4:0] q31_input_tag_q [0:1];
   logic q31_s1_saturate_q [0:1];
   logic signed [31:0] q31_s0_value_q [0:1];
   logic signed [31:0] q31_s0_multiplier_q [0:1];
@@ -273,31 +281,44 @@ module npu_complex_quant_stream (
     end
   endfunction
 
-  logic signed [31:0] q31_shifted_value [0:1];
-  logic [4:0] q31_req_exponent [0:1];
   logic signed [31:0] q31_high_next [0:1];
+  logic signed [31:0] q31_input_product [0:1];
+  logic signed [31:0] q31_input_value_next [0:1];
   always_comb begin
     for (int lane = 0; lane < 2; lane++) begin
       q31_req_tag[lane] = {issue_phase, issue_element[lane]};
-      q31_shifted_value[lane] = q31_req_shift[lane] > 0
-          ? q31_req_value[lane] <<< q31_req_shift[lane][4:0]
-          : q31_req_value[lane];
-      q31_req_exponent[lane] = q31_req_shift[lane] > 0
-          ? 5'd0 : 5'(-q31_req_shift[lane]);
       q31_high_next[lane] = q31_s1_saturate_q[lane]
           ? 32'sh7fff_ffff
           : $signed(q31_product_q[lane][62:31]) +
             $signed({31'd0, q31_product_q[lane][30]});
+      q31_input_product[lane] =
+          q31_input_center0_q[lane] * q31_input_center1_q[lane];
+      if (qmul_mode) begin
+        q31_input_value_next[lane] = q31_input_shift_q[lane] > 0
+            ? q31_input_product[lane] <<< q31_input_shift_q[lane][4:0]
+            : q31_input_product[lane];
+      end else begin
+        q31_input_value_next[lane] = q31_input_shift_q[lane] > 0
+            ? q31_input_value_q[lane] <<< q31_input_shift_q[lane][4:0]
+            : q31_input_value_q[lane];
+      end
     end
   end
 
   always_ff @(posedge clk_i or negedge reset_n) begin
     if (!reset_n) begin
+      q31_input_valid_q <= 1'b0;
       q31_s0_valid_q <= 1'b0;
       q31_s1_valid_q <= 1'b0;
       q31_s2_valid_q <= 1'b0;
       q31_rsp_valid_q <= 1'b0;
       for (int lane = 0; lane < 2; lane++) begin
+        q31_input_value_q[lane] <= 32'sd0;
+        q31_input_center0_q[lane] <= 32'sd0;
+        q31_input_center1_q[lane] <= 32'sd0;
+        q31_input_multiplier_q[lane] <= 32'sd0;
+        q31_input_shift_q[lane] <= 6'sd0;
+        q31_input_tag_q[lane] <= 5'd0;
         q31_s1_saturate_q[lane] <= 1'b0;
         q31_s0_value_q[lane] <= 32'sd0;
         q31_s0_multiplier_q[lane] <= 32'sd0;
@@ -313,21 +334,34 @@ module npu_complex_quant_stream (
         q31_rsp_result_q[lane] <= 32'sd0;
       end
     end else if (state_q != ST_COMPUTE) begin
+      q31_input_valid_q <= 1'b0;
       q31_s0_valid_q <= 1'b0;
       q31_s1_valid_q <= 1'b0;
       q31_s2_valid_q <= 1'b0;
       q31_rsp_valid_q <= 1'b0;
     end else begin
-      q31_s0_valid_q <= q31_req_valid;
+      q31_input_valid_q <= q31_req_valid;
+      q31_s0_valid_q <= q31_input_valid_q;
       q31_s1_valid_q <= q31_s0_valid_q;
       q31_s2_valid_q <= q31_s1_valid_q;
       q31_rsp_valid_q <= q31_s2_valid_q;
       for (int lane = 0; lane < 2; lane++) begin
         if (q31_req_valid) begin
-          q31_s0_value_q[lane] <= q31_shifted_value[lane];
-          q31_s0_multiplier_q[lane] <= q31_req_multiplier[lane];
-          q31_s0_exponent_q[lane] <= q31_req_exponent[lane];
-          q31_s0_tag_q[lane] <= q31_req_tag[lane];
+          q31_input_value_q[lane] <= q31_req_value[lane];
+          q31_input_center0_q[lane] <=
+              $signed(issue_src0[lane]) + $signed(qparam_q[1]);
+          q31_input_center1_q[lane] <=
+              $signed(issue_src1[lane]) + $signed(qparam_q[2]);
+          q31_input_multiplier_q[lane] <= q31_req_multiplier[lane];
+          q31_input_shift_q[lane] <= q31_req_shift[lane];
+          q31_input_tag_q[lane] <= q31_req_tag[lane];
+        end
+        if (q31_input_valid_q) begin
+          q31_s0_value_q[lane] <= q31_input_value_next[lane];
+          q31_s0_multiplier_q[lane] <= q31_input_multiplier_q[lane];
+          q31_s0_exponent_q[lane] <= q31_input_shift_q[lane] > 0
+              ? 5'd0 : 5'(-q31_input_shift_q[lane]);
+          q31_s0_tag_q[lane] <= q31_input_tag_q[lane];
         end
         if (q31_s0_valid_q) begin
           q31_product_q[lane] <=

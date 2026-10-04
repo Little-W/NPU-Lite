@@ -360,3 +360,29 @@ Verilator 回归也通过，包括 W4A8 与 INT8/INT16 的 MQR2/MQR3 覆盖。
 满足时序，但并不替代全 SoC 时序验收。Matrix+Complex 当前约 **123,878 LUT**，比 80,000 上限多约 **43,878 LUT**，
 且不含 SoC 其余逻辑。候选报告和波形在远端 `.work/ooc_mqr1_q31_affine_20261005/`、
 `.work/ooc_q31_20261005/mv/` 与 `.work/logs/mqr1_q31_equiv_20261005.log`。
+
+### 7.30 Complex 控制/缓存和流式算术复用（2026-10-05）
+
+Complex 候选将切片 INT16 RMSNorm 的 4K×32 源缓存明确映射到同步 BRAM，避免控制器内部的大型
+异步数组落入 LUTRAM；同时让 Dynamic-A8、RMS-A8、Online Softmax/PV 共用 math sequencer，重排
+流式结果暂存和量化阶段，并保留完整 Complex 命令路由。Online Softmax/PV 的 64-lane 分组缓存
+与控制也一并按 score/value 流重构。该候选在 `rtl/engines` 全 Complex 回归中通过，覆盖新接入
+engine router 的 Online Softmax/PV INIT/FINAL 状态、输出和进度；`complex-online-softmax-pv`、
+`matrix-mqr4-group-pipeline`、`matrix-mqr4-exec` 均通过。
+
+使用 Vivado 2024.2、`xc7a200tfbg484-3`、相同 Complex OOC Tcl 与 8.333 ns 约束，对干净基线
+`2cc7f1b` 和当前候选做综合加 `opt_design` 比较。Complex 从 **70,330 LUT / 39,857 FF / 8 RAMB36 /
+3,146 LUTRAM / 88 DSP** 降到 **62,483 LUT / 39,521 FF / 12 RAMB36 / 466 LUTRAM / 92 DSP**：净减
+**7,847 LUT（11.2%）**、2,680 LUTRAM 和 336 FF，增加 4 个 RAMB36 与 4 DSP。120 MHz setup WNS
+从 **−13.688 ns** 改善到 **−1.012 ns**，失败端点从 996 降到 255；hold WHS 从 −0.067 改善到
+−0.064 ns，hold 失败端点由 2,344 降到 294。候选 DCP 改施加 10.0 ns 约束后 setup WNS 为
+**+0.655 ns**，但 OOC hold 仍未过，需完整 SoC 实现再确认物理 hold 修复。
+
+当前 Complex `make complex` 对照基线测试通过。部分 INT8/INT16 QADD/QMUL/REQUANT 任务周期增加
+约 **5–11%**，RMS-A8 896 元素用例增加 12 cycles；因此这是面积/时序向好的候选，不可视为完全
+无性能代价。Matrix/Vector 在相同 OOC 条件为 **61,345 LUT**，两者合计 **123,828 LUT**，距
+80,000 LUT 上限仍差 **43,828 LUT**；SoC 其余模块尚未计入。本候选改善 FPGA 收敛余量，但不代表
+全 SoC 已达到面积门槛或部署验收。报告和测试日志在远端
+`.work/ooc_refresh_20261005/complex/`、`.work/ooc_baseline_2cc7f1b/complex/`、
+`.work/logs/rtl_parallel_area_candidate_tests_20261005.log` 和
+`.work/logs/complex_baseline_2cc7f1b_sim.log`。

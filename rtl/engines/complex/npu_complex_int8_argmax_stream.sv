@@ -46,7 +46,9 @@ module npu_complex_int8_argmax_stream (
   localparam logic [2:0] SLICE_REDUCE0_PARTIAL = 3'd1;
   localparam logic [2:0] SLICE_REDUCE0_FINAL   = 3'd2;
 
-  typedef enum logic [1:0] {ST_IDLE, ST_READ, ST_WRITE, ST_DONE} state_t;
+  typedef enum logic [2:0] {
+    ST_IDLE, ST_READ, ST_DRAIN, ST_WRITE, ST_DONE
+  } state_t;
   state_t state_q;
 
   logic [19:0] src_base_q, dst_base_q;
@@ -64,6 +66,10 @@ module npu_complex_int8_argmax_stream (
   logic max_valid_q;
   logic signed [7:0] max_value_q;
   logic [31:0] max_index_q;
+  logic pair_reduce_valid_q, beat_reduce_valid_q;
+  logic [11:0] pair01_q, pair23_q, pair45_q, pair67_q;
+  logic [31:0] pair_global_base_q;
+  logic [40:0] beat_candidate_q;
 
   wire task_start = task_valid_i && task_ready_o;
   wire read_request = state_q == ST_READ && !error_q &&
@@ -75,69 +81,96 @@ module npu_complex_int8_argmax_stream (
   wire [8:0] response_element_base = {read_rsp_q, 3'b000};
   wire [31:0] response_global_base = slice_total_count_q +
       {23'd0, response_element_base};
+  wire response_is_last_beat = read_rsp_q + 6'd1 == total_beats_q;
+  wire response_last_is_full = !(|length_q[2:0]);
+  wire [7:0] lane_valid;
+  for (genvar lane = 0; lane < 8; lane++) begin : g_lane_valid
+    // Every non-final beat has eight elements. Only the final beat needs a
+    // length-dependent mask, so avoid eight 9-bit add/compare cones driven by
+    // length_q on the hot response-to-maximum path.
+    if (lane == 7) begin : g_lane7
+      assign lane_valid[lane] = !response_is_last_beat ||
+                                response_last_is_full;
+    end else begin : g_lane0_to6
+      localparam logic [2:0] LANE_INDEX = lane;
+      assign lane_valid[lane] = !response_is_last_beat ||
+                                response_last_is_full ||
+                                length_q[2:0] > LANE_INDEX;
+    end
+  end
 
   /*
    * A candidate is {valid, signed_value, global_index}.  max_candidate keeps
    * its left operand on equal values, which implements architectural
    * first-maximum tie breaking across lanes, beats and slices.
    */
-  function automatic logic [40:0] max_candidate(
-    input logic [40:0] left,
-    input logic [40:0] right
+  function automatic logic [11:0] max_candidate(
+    input logic [11:0] left,
+    input logic [11:0] right
   );
     begin
-      if (!left[40])
+      if (!left[11])
         max_candidate = right;
-      else if (!right[40])
+      else if (!right[11])
         max_candidate = left;
-      else if ($signed(right[39:32]) > $signed(left[39:32]))
+      else if ($signed(right[10:3]) > $signed(left[10:3]))
         max_candidate = right;
       else
         max_candidate = left;
     end
   endfunction
 
-  wire [40:0] lane0 = {
-    response_element_base < length_q,
-    l1_rsp_rdata_i[7:0], response_global_base
+  // Keep only the value and its lane number in the reduction tree. Carrying
+  // the 32-bit global index through every compare/mux level created a long
+  // carry-and-select path to max_index_q. The winning beat/lane is sufficient;
+  // form its global index once, after the winner is known.
+  wire [11:0] lane0 = {
+    lane_valid[0],
+    l1_rsp_rdata_i[7:0], 3'd0
   };
-  wire [40:0] lane1 = {
-    response_element_base + 9'd1 < length_q,
-    l1_rsp_rdata_i[15:8], response_global_base + 32'd1
+  wire [11:0] lane1 = {
+    lane_valid[1],
+    l1_rsp_rdata_i[15:8], 3'd1
   };
-  wire [40:0] lane2 = {
-    response_element_base + 9'd2 < length_q,
-    l1_rsp_rdata_i[23:16], response_global_base + 32'd2
+  wire [11:0] lane2 = {
+    lane_valid[2],
+    l1_rsp_rdata_i[23:16], 3'd2
   };
-  wire [40:0] lane3 = {
-    response_element_base + 9'd3 < length_q,
-    l1_rsp_rdata_i[31:24], response_global_base + 32'd3
+  wire [11:0] lane3 = {
+    lane_valid[3],
+    l1_rsp_rdata_i[31:24], 3'd3
   };
-  wire [40:0] lane4 = {
-    response_element_base + 9'd4 < length_q,
-    l1_rsp_rdata_i[39:32], response_global_base + 32'd4
+  wire [11:0] lane4 = {
+    lane_valid[4],
+    l1_rsp_rdata_i[39:32], 3'd4
   };
-  wire [40:0] lane5 = {
-    response_element_base + 9'd5 < length_q,
-    l1_rsp_rdata_i[47:40], response_global_base + 32'd5
+  wire [11:0] lane5 = {
+    lane_valid[5],
+    l1_rsp_rdata_i[47:40], 3'd5
   };
-  wire [40:0] lane6 = {
-    response_element_base + 9'd6 < length_q,
-    l1_rsp_rdata_i[55:48], response_global_base + 32'd6
+  wire [11:0] lane6 = {
+    lane_valid[6],
+    l1_rsp_rdata_i[55:48], 3'd6
   };
-  wire [40:0] lane7 = {
-    response_element_base + 9'd7 < length_q,
-    l1_rsp_rdata_i[63:56], response_global_base + 32'd7
+  wire [11:0] lane7 = {
+    lane_valid[7],
+    l1_rsp_rdata_i[63:56], 3'd7
   };
-  wire [40:0] pair01 = max_candidate(lane0, lane1);
-  wire [40:0] pair23 = max_candidate(lane2, lane3);
-  wire [40:0] pair45 = max_candidate(lane4, lane5);
-  wire [40:0] pair67 = max_candidate(lane6, lane7);
-  wire [40:0] half0 = max_candidate(pair01, pair23);
-  wire [40:0] half1 = max_candidate(pair45, pair67);
-  wire [40:0] beat_max = max_candidate(half0, half1);
-  wire [40:0] accumulated_max = max_candidate(
-      {max_valid_q, max_value_q, max_index_q}, beat_max);
+  wire [11:0] pair01 = max_candidate(lane0, lane1);
+  wire [11:0] pair23 = max_candidate(lane2, lane3);
+  wire [11:0] pair45 = max_candidate(lane4, lane5);
+  wire [11:0] pair67 = max_candidate(lane6, lane7);
+  wire [11:0] half0_q = max_candidate(pair01_q, pair23_q);
+  wire [11:0] half1_q = max_candidate(pair45_q, pair67_q);
+  wire [11:0] beat_max_q = max_candidate(half0_q, half1_q);
+  wire [40:0] beat_candidate_in = {
+    beat_max_q[11], beat_max_q[10:3],
+    pair_global_base_q + {29'd0, beat_max_q[2:0]}
+  };
+  wire beat_candidate_wins = beat_candidate_q[40] &&
+      (!max_valid_q || $signed(beat_candidate_q[39:32]) > max_value_q);
+  wire response_reduce_fire = response_fire && state_q == ST_READ &&
+                              l1_rsp_status_i == 0;
 
   assign task_ready_o = state_q == ST_IDLE;
   assign done_valid_o = state_q == ST_DONE;
@@ -177,7 +210,35 @@ module npu_complex_int8_argmax_stream (
       max_valid_q <= 1'b0;
       max_value_q <= -8'sd128;
       max_index_q <= 32'd0;
+      pair_reduce_valid_q <= 1'b0;
+      beat_reduce_valid_q <= 1'b0;
+      pair01_q <= 12'd0;
+      pair23_q <= 12'd0;
+      pair45_q <= 12'd0;
+      pair67_q <= 12'd0;
+      pair_global_base_q <= 32'd0;
+      beat_candidate_q <= 41'd0;
     end else begin
+      // Two registered reductions keep length masking and the eight-lane
+      // compare tree off the global accumulator feedback path. These stages
+      // accept one returned beat per cycle; only task completion drains them.
+      pair_reduce_valid_q <= response_reduce_fire;
+      if (response_reduce_fire) begin
+        pair01_q <= pair01;
+        pair23_q <= pair23;
+        pair45_q <= pair45;
+        pair67_q <= pair67;
+        pair_global_base_q <= response_global_base;
+      end
+      beat_reduce_valid_q <= pair_reduce_valid_q;
+      if (pair_reduce_valid_q)
+        beat_candidate_q <= beat_candidate_in;
+      if (beat_reduce_valid_q && beat_candidate_wins) begin
+        max_valid_q <= 1'b1;
+        max_value_q <= $signed(beat_candidate_q[39:32]);
+        max_index_q <= beat_candidate_q[31:0];
+      end
+
       if (task_start) begin
         src_base_q <= src_base_i;
         dst_base_q <= dst_base_i;
@@ -192,6 +253,8 @@ module npu_complex_int8_argmax_stream (
         fault_addr_q <= 48'd0;
         progress_q <= 64'd0;
         error_q <= 1'b0;
+        pair_reduce_valid_q <= 1'b0;
+        beat_reduce_valid_q <= 1'b0;
         if (slice_role_i == SLICE_SINGLE || !slice_active_q) begin
           slice_total_count_q <= 32'd0;
           max_valid_q <= 1'b0;
@@ -221,21 +284,27 @@ module npu_complex_int8_argmax_stream (
                 {16'd0, read_rsp_q[0], 3'd0}};
             error_q <= 1'b1;
             slice_active_q <= 1'b0;
-          end else begin
-            max_valid_q <= accumulated_max[40];
-            max_value_q <= $signed(accumulated_max[39:32]);
-            max_index_q <= accumulated_max[31:0];
           end
         end
 
         if ((error_q || response_error) &&
             read_rsp_q + {5'd0, response_fire} ==
             read_issue_q + {5'd0, request_fire}) begin
-          state_q <= ST_DONE;
+          state_q <= ST_DRAIN;
         end else if (!error_q && response_fire &&
                      l1_rsp_status_i == 0 &&
                      read_rsp_q + 1'b1 == total_beats_q) begin
-          if (slice_role_q == SLICE_REDUCE0_PARTIAL) begin
+          state_q <= ST_DRAIN;
+        end
+      end else if (state_q == ST_DRAIN) begin
+        // beat_reduce_valid_q is committed on this edge. Once pair reduction
+        // has drained and either that final beat is committing or an error
+        // has no valid beat behind it, the global result is stable.
+        if (!pair_reduce_valid_q &&
+            (beat_reduce_valid_q || error_q)) begin
+          if (error_q) begin
+            state_q <= ST_DONE;
+          end else if (slice_role_q == SLICE_REDUCE0_PARTIAL) begin
             slice_total_count_q <= slice_total_count_q +
                                    {23'd0, length_q};
             slice_active_q <= 1'b1;

@@ -215,6 +215,7 @@ module npu_complex_controller #(
     MA_VARIANCE,
     MA_VARIANCE_EPSILON,
     MA_INVSTD,
+    MA_QFP32_RECIP_SCALE,
     MA_F2I
   } math_action_t;
 
@@ -269,6 +270,8 @@ module npu_complex_controller #(
   logic [31:0] slice_total_count_q;
   logic [31:0] slice_phase_count_q;
   logic [31:0] slice_output_count_q;
+  logic norm_source_cache_valid_q;
+  logic [31:0] norm_source_cache_rdata;
   logic signed [63:0] result_q;
   logic [3:0] int4_low_result_q;
   logic [1:0] rope_read_step_q;
@@ -752,6 +755,8 @@ module npu_complex_controller #(
   logic [31:0] fp_src1_q;
   logic [31:0] fp_src2_q;
   logic [31:0] fp_active_inverse_q;
+  logic [31:0] qfp32_recip_scale_q;
+  logic [31:0] qfp32_recip_scale_d;
   logic [31:0] fp_tmp0_q;
   logic [31:0] fp_tmp1_q;
   logic [31:0] fp_tmp2_q;
@@ -801,7 +806,7 @@ module npu_complex_controller #(
     opcode_q == NPU_COMPLEX_NORM && function_mode == 6 &&
     src0_dtype == NPU_DTYPE_INT16 && phase_q == PH_NORM_OUT;
   wire signed [31:0] norm_src0_value = norm_source_cache_mode
-    ? $signed(norm_source_cache_q[norm_source_cache_position[11:0]])
+    ? $signed(norm_source_cache_rdata)
     : src0_value_q;
 
   always_comb begin
@@ -991,11 +996,16 @@ module npu_complex_controller #(
         math_operand0 = math_rsp_result;
       end
       MA_F2I: begin
-        math_operation = MATH_DIV_APRX;
+        math_operation = qfp32_requant_mode ? MATH_MUL : MATH_DIV_APRX;
         math_operand0 =
           math_force_zero_q ? 32'd0 :
           (qfp32_requant_mode ? fp_tmp0_q : math_rsp_result);
-        math_operand1 = active_dst_scale_bits;
+        math_operand1 = qfp32_requant_mode ?
+          qfp32_recip_scale_q : active_dst_scale_bits;
+      end
+      MA_QFP32_RECIP_SCALE: begin
+        math_operation = MATH_RECIP;
+        math_operand0 = active_dst_scale_bits;
       end
       default: begin end
     endcase
@@ -1080,7 +1090,6 @@ module npu_complex_controller #(
   logic [31:0] slice_total_count_d;
   logic [31:0] slice_phase_count_d;
   logic [31:0] slice_output_count_d;
-  logic norm_source_cache_valid_q;
   logic norm_source_cache_valid_d;
   logic [$bits(fp_src0_q)-1:0] fp_src0_d;
   logic [$bits(fp_src1_q)-1:0] fp_src1_d;
@@ -1141,7 +1150,21 @@ module npu_complex_controller #(
   // Sliced INT16 RMSNorm reads its source row once during reduction and
   // again during output. Keep the reduction values in BRAM-inferable
   // storage so the output phase does not re-arbitrate those L1 lines.
-  (* ram_style = "block" *) logic [31:0] norm_source_cache_q [0:4095];
+  wire norm_source_cache_write = state_q == ST_COMPUTE && slice_mode &&
+      phase_q == PH_NORM_ACC && function_mode == 6 &&
+      src0_dtype == NPU_DTYPE_INT16;
+  wire norm_source_cache_read = state_q == ST_ADDR_PREP &&
+      norm_source_cache_mode;
+
+  npu_sync_sdp_ram #(.WIDTH(32), .DEPTH(4096)) u_norm_source_cache (
+    .clk_i(clk_i),
+    .write_valid_i(norm_source_cache_write),
+    .write_addr_i(norm_source_reduce_position[11:0]),
+    .write_data_i(src0_value_i[31:0]),
+    .read_valid_i(norm_source_cache_read),
+    .read_addr_i(norm_source_cache_position[11:0]),
+    .read_data_o(norm_source_cache_rdata)
+  );
 
 
 
@@ -1273,6 +1296,7 @@ module npu_complex_controller #(
     logic signed [31:0] qinput;
     logic signed [31:0] qshift;
     math_action_d = math_action_q;
+    qfp32_recip_scale_d = qfp32_recip_scale_q;
     state_d = state_q;
     math_force_zero_d = math_force_zero_q;
     // Status and fault address are only architecturally observed in ST_DONE.
@@ -2016,7 +2040,9 @@ module npu_complex_controller #(
                 $signed(qparam_q[3]) > $signed(qparam_q[4]))
               begin status_d = NPU_STATUS_BAD_DESC; fault_addr_d = {28'd0, qparams_base[19:0]}; state_d = ST_DONE; end
             else begin
-              state_d = ST_ROW_INIT;
+              math_force_zero_d = 1'b0;
+              math_action_d = MA_QFP32_RECIP_SCALE;
+              state_d = ST_MATH_REQ;
             end
           end else if (qsoftmax_mode &&
                    (qparam_q[0] != 32'h314d_5351 ||
@@ -3014,6 +3040,11 @@ module npu_complex_controller #(
                 end
               end
 
+              MA_QFP32_RECIP_SCALE: begin
+                qfp32_recip_scale_d = math_rsp_result;
+                state_d = ST_ROW_INIT;
+              end
+
               MA_F2I: begin
                 f2i_input_d = math_rsp_result;
                 f2i_sign_d = math_rsp_result[31];
@@ -3450,6 +3481,7 @@ module npu_complex_controller #(
       progress_q <= 64'd0;
       qparam_index_q <= 4'd0;
       qparam_addr_q <= 21'd0;
+      qfp32_recip_scale_q <= 32'h3f80_0000;
       qact_lut_build_active_q <= 1'b0;
       qact_lut_build_index_q <= 8'd0;
       qact_lut_preload_word_q <= 6'd0;
@@ -3506,6 +3538,7 @@ module npu_complex_controller #(
       progress_q <= progress_d;
       qparam_index_q <= qparam_index_d;
       qparam_addr_q <= qparam_addr_d;
+      qfp32_recip_scale_q <= qfp32_recip_scale_d;
       qact_lut_build_active_q <= qact_lut_build_active_d;
       qact_lut_build_index_q <= qact_lut_build_index_d;
       qact_lut_preload_word_q <= qact_lut_preload_word_d;
@@ -3557,12 +3590,6 @@ module npu_complex_controller #(
           mem_rsp_element_i[23:16];
         qact_lut_q[{qact_lut_preload_word_q, 2'b00} + 8'd3] <=
           mem_rsp_element_i[31:24];
-      end
-      if (state_q == ST_COMPUTE && slice_mode &&
-          phase_q == PH_NORM_ACC && function_mode == 6 &&
-          src0_dtype == NPU_DTYPE_INT16) begin
-        norm_source_cache_q[norm_source_reduce_position[11:0]] <=
-          src0_value_i[31:0];
       end
       math_action_q <= math_action_d;
       math_force_zero_q <= math_force_zero_d;
