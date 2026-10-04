@@ -12,6 +12,9 @@
 module npu_matrix_requant_pipeline #(
   parameter int unsigned LANES = 32,
   parameter int unsigned ACTIVATION_SUM_BITS = 32,
+  /* Specialized LLM profiles use symmetric per-token A8 (za=0).  Keep the
+   * general affine path as the default for all existing integrations. */
+  parameter bit ASSUME_ZERO_INPUT_ZERO_POINT = 1'b0,
   localparam int unsigned ACTIVATION_DELTA_BITS = ACTIVATION_SUM_BITS + 1,
   localparam int unsigned ACTIVATION_CORRECTION_BITS =
     ACTIVATION_DELTA_BITS + 8,
@@ -155,15 +158,24 @@ module npu_matrix_requant_pipeline #(
       activation_sum_value = $signed(activation_sum_i[lane*32 +: ACTIVATION_SUM_BITS]);
       weight_sum_value = weight_sum_i[lane*16 +: 16];
       weight_zero_point_value = weight_zero_point_i[lane*8 +: 8];
-      activation_delta_next =
-        $signed({activation_sum_terms_q[lane][ACTIVATION_SUM_BITS-1],
-                 activation_sum_terms_q[lane]})
-        - $signed({{(ACTIVATION_DELTA_BITS-21){group_zero_scale_q[20]}},
-                   group_zero_scale_q});
+      if (ASSUME_ZERO_INPUT_ZERO_POINT)
+        activation_delta_next = $signed({
+          activation_sum_terms_q[lane][ACTIVATION_SUM_BITS-1],
+          activation_sum_terms_q[lane]
+        });
+      else
+        activation_delta_next =
+          $signed({activation_sum_terms_q[lane][ACTIVATION_SUM_BITS-1],
+                   activation_sum_terms_q[lane]})
+          - $signed({{(ACTIVATION_DELTA_BITS-21){group_zero_scale_q[20]}},
+                     group_zero_scale_q});
       activation_correction_next = weight_zero_point_terms_q[lane] *
                                    activation_delta_next;
-      weight_correction_next =
-        $signed(input_zero_point_i[7:0]) * weight_sum_value;
+      if (ASSUME_ZERO_INPUT_ZERO_POINT)
+        weight_correction_next = 24'sd0;
+      else
+        weight_correction_next =
+          $signed(input_zero_point_i[7:0]) * weight_sum_value;
       accumulator_group_wide = {
         {(CORRECTED_BITS-32){accumulator_group_q[lane][31]}},
         accumulator_group_q[lane]
@@ -343,10 +355,9 @@ module npu_matrix_requant_pipeline #(
    * lane, so form their 21-bit product once, then apply each lane's signed
    * INT8 weight zero point. This preserves K*za*zb while avoiding repeated
    * wide multiplies; the 32-bit port remains for ABI compatibility. */
-  always @* begin
-    group_zero_scale_input =
-      $signed({1'b0, group_size_i}) * $signed(input_zero_point_i[7:0]);
-  end
+  assign group_zero_scale_input = ASSUME_ZERO_INPUT_ZERO_POINT
+    ? 21'sd0
+    : $signed({1'b0, group_size_i}) * $signed(input_zero_point_i[7:0]);
 
   always_ff @(posedge clk_i) begin
     if (valid_i) begin
@@ -387,6 +398,8 @@ module npu_matrix_requant_pipeline #(
 `ifndef SYNTHESIS
   always_ff @(posedge clk_i) begin
     if (valid_i) begin
+      if (ASSUME_ZERO_INPUT_ZERO_POINT && input_zero_point_i != 0)
+        $fatal(1, "symmetric-A8 requant profile requires input zero point zero");
       if (input_zero_point_i[31:8] != {24{input_zero_point_i[7]}})
         $fatal(1, "Matrix requant input zero point must be sign-extended INT8");
       for (integer lane = 0; lane < LANES; lane++) begin

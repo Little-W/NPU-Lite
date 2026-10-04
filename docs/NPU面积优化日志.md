@@ -329,3 +329,10 @@ Matrix/Vector 专用参数相关源文件与远端 OOC 源码 SHA-256 一致。�
 Complex RoPE 输出 FIFO 的 4×168-bit payload 原先推断为 LUTRAM，最短 hold 路径从 RoPE 流水输出触及该 FIFO 存储端。为避免地址/写控制直接落在 RAMD32 输入并减少 LUTRAM，`npu_sync_fifo` 增加默认关闭的 `REGISTER_STORAGE` 选项；逐项常量索引写使能和显式读 mux 确保 Vivado 不会再次将寄存器数组推断成 LUTRAM。该选项只用于 RoPE 输出 FIFO，其他 FIFO 的默认推断方式保持不变。
 
 远端 Vivado 2024.2、`xc7a200tfbg484-3`、相同 Complex OOC 顶层和 8.333 ns 约束对照结果：Slice LUT **62,533→62,483（−50）**，LUTRAM **578→466（−112）**，FF **38,875→39,521（+646）**，BRAM tile 12、DSP 92 不变。120 MHz setup WNS 仍为 **−1.012 ns**；hold WHS 从 **−0.076 改善到 −0.064 ns**，失败端点从 328 减至 294，尚未修复。相同 checkpoint 在 10.0 ns 下 setup WNS 为 **+0.655 ns**，但 hold 仍为 −0.064 ns、294 个失败端点。`make -C rtl/common test`、`make -C rtl/engines complex-rope-stream` 与完整 `make -C rtl/engines complex` 均通过；FIFO 深度、握手和每拍吞吐合同不变。候选 OOC 报告位于远端 `.work/complex_rope_regfifo_explicit_20261005/`。与 Matrix/Vector 的 63,045 LUT 合计为 **125,528 LUT**，距 80,000 仍差 **45,528 LUT**。这是净 LUT 小幅下降和 LUTRAM 减少，不代表时序或 SoC FPGA 部署验收。
+# 2026-10-05：MQR1 对称 A8 零点专用化候选
+
+MQR1 通用路径需要支持非零 activation zero point，因此每个输出 lane 都保留 `za × weight_sum` 修正，另有 `group_size × za` 项从 activation sum 中扣除。新增 `ASSUME_ZERO_INPUT_ZERO_POINT` 静态参数后，对称 per-token A8 profile 可在 elaboration 时消除这两类零点修正；参数默认关闭，非对称量化与既有集成行为不变。仿真模式下专用分支遇到非零 `za` 会立即报错，避免错误包静默使用该优化。
+
+以 `xc7a200tfbg484-3`、Vivado 2024.2、LANES=16、ACTIVATION_SUM_BITS=21、8.333 ns 时钟及 0.235 ns uncertainty 对同一 MQR1 RTL 做 OOC A/B。通用版为 **7,525 LUT / 8,311 FF / 97 DSP**，专用版为 **7,397 LUT / 8,311 FF / 80 DSP**：减少 **128 LUT（1.70%）和 17 DSP**。两者 WNS 均为 **+2.161 ns**、WHS 均为 **+0.029 ns**，约束均通过。400 个连续有效周期、16 lane 的 Verilator 差分回归逐拍比较了 valid 与结果，全部一致。
+
+该收益只针对 MQR1 子模块；专用参数尚未接入默认 Matrix/SoC profile，所以不能折算为当前 Matrix+Complex 总 LUT 节省。启用前还需由编译器/包格式证明该 profile 的每条 MQR1 指令均使用 `za=0`，并完成完整 Matrix 与 SoC 综合和对话回归。当前 Matrix+Complex 约 **125,528 LUT**，距 80,000 上限约 **45,528 LUT**；本候选只是低风险局部改进，不改变总目标的可达性判断。
