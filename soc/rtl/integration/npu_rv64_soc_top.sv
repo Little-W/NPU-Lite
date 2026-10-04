@@ -53,6 +53,7 @@ module npu_rv64_soc_top #(
     // the generic scalar GEMM fallback selectable for other models, but omit
     // it from the FPGA-oriented default to save fabric area.
     parameter bit NPU_MATRIX_SCALAR_ENABLE = 1'b0,
+    parameter bit NPU_MATRIX_W4A8_ONLY = 1'b1,
     // Qwen LLM command streams use Matrix Direct/MQR4 and Complex opcodes;
     // generic standalone Vector opcodes remain available by overriding this.
     parameter bit NPU_VECTOR_ENABLE = 1'b0
@@ -500,6 +501,7 @@ module npu_rv64_soc_top #(
     npu_single_core_top #(
         .L1_BYTES(NPU_L1_BYTES),
         .MATRIX_SCALAR_ENABLE(NPU_MATRIX_SCALAR_ENABLE),
+        .MATRIX_W4A8_ONLY(NPU_MATRIX_W4A8_ONLY),
         .VECTOR_ENABLE(NPU_VECTOR_ENABLE),
         .MIF_READ_OUTSTANDING(NPU_MIF_READ_OUTSTANDING),
         .MIF_DMA_WINDOW_WHILE_PROGRAM_WAITS(

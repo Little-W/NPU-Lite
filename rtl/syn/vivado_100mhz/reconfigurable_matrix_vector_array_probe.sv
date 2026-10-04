@@ -1,9 +1,13 @@
-module npu_reconfigurable_matrix_vector_array_probe (
+module npu_reconfigurable_matrix_vector_array_probe #(
+  parameter bit W4A8_ONLY = 1'b0
+) (
   input  logic              clk_i,
   input  logic              reset_n,
   input  logic              config_valid_i,
   input  logic [1:0]        topology_i,
   input  logic [1:0]        dtype_i,
+  input  logic              w4a8_i,
+  input  logic              w6a8_i,
   input  logic              operand_clear_i,
   input  logic              a_valid_i,
   output logic              a_ready_o,
@@ -34,14 +38,16 @@ module npu_reconfigurable_matrix_vector_array_probe (
   output logic              pipeline_pending_o
 );
 
-  npu_reconfigurable_matrix_vector_array u_array (
+  npu_reconfigurable_matrix_vector_array #(
+    .W4A8_ONLY(W4A8_ONLY)
+  ) u_array (
     .clk_i(clk_i),
     .reset_n(reset_n),
     .config_valid_i(config_valid_i),
     .topology_i(topology_i),
     .dtype_i(dtype_i),
-    .w4a8_i(1'b0),
-    .w6a8_i(1'b0),
+    .w4a8_i(w4a8_i),
+    .w6a8_i(w6a8_i),
     .operand_clear_i(operand_clear_i),
     .a_valid_i(a_valid_i),
     .a_ready_o(a_ready_o),

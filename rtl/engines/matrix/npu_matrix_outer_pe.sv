@@ -1,5 +1,6 @@
 module npu_matrix_outer_pe #(
   parameter bit PIPELINED_PRODUCT = 1'b0,
+  parameter bit W4A8_ONLY = 1'b0,
   parameter int unsigned ACCUM_CONTEXTS = 1,
   localparam int unsigned ACCUM_CONTEXT_W =
     (ACCUM_CONTEXTS <= 1) ? 1 : $clog2(ACCUM_CONTEXTS)
@@ -35,22 +36,19 @@ module npu_matrix_outer_pe #(
   localparam bit PAIR_REDUCE_PIPE =
     (ACCUM_CONTEXTS == 64) && PIPELINED_PRODUCT;
 
-  /*
-   * Sixteen physical 4x4 multipliers are shared by every dtype:
-   *   W4A4  : sixteen independent signed nibble products;
-   *   W4A8  : eight signed byte-by-nibble products, two base cells each;
-   *   W8A8  : four signed byte products, four base cells per byte;
-   *   INT16 : one signed half-word product, four byte quadrants.
-   * This preserves 16/8/4/1 MAC per PE per cycle without parallel dtype
-   * multiplier paths.
-   */
-  logic [3:0] mul_a [0:15];
-  logic [3:0] mul_b [0:15];
-  logic       mul_a_signed [0:15];
-  logic       mul_b_signed [0:15];
-  logic [7:0] product_comb [0:15];
-  logic [7:0] product_q [0:15];
-  logic [7:0] active_product [0:15];
+  /* The minimum supported multiply is W4A8. INT4 x INT4 commands are
+   * rejected by the descriptor decoder; the PE accepts only INT8-based
+   * W4A8/W8A8/W6A8 and INT16 arithmetic modes. */
+  logic [3:0] mul_a [0:7];
+  logic [7:0] mul_b [0:7];
+  logic       mul_a_signed [0:7];
+  logic       mul_b_signed [0:7];
+  logic [11:0] product_comb [0:7];
+  logic [11:0] product_q [0:7];
+  logic [11:0] active_product [0:7];
+  logic       product_signed [0:7];
+  logic       product_signed_q [0:7];
+  logic       active_product_signed [0:7];
   logic [1:0] product_dtype_q;
   logic       product_w4a8_q;
   logic [ACCUM_CONTEXT_W-1:0] product_context_q;
@@ -106,18 +104,6 @@ module npu_matrix_outer_pe #(
   logic accumulation_step;
   logic [ACCUM_CONTEXT_W-1:0] active_context;
 
-  logic signed [16:0] int4_pair01;
-  logic signed [16:0] int4_pair23;
-  logic signed [17:0] int4_total;
-  logic signed [16:0] alt_int4_pair01;
-  logic signed [16:0] alt_int4_pair23;
-  logic signed [17:0] alt_int4_total;
-  logic signed [16:0] third_int4_pair01;
-  logic signed [16:0] third_int4_pair23;
-  logic signed [17:0] third_int4_total;
-  logic signed [16:0] fourth_int4_pair01;
-  logic signed [16:0] fourth_int4_pair23;
-  logic signed [17:0] fourth_int4_total;
   logic signed [32:0] int8_total;
   logic signed [47:0] normalized_value;
   logic signed [32:0] alt_int8_total;
@@ -127,111 +113,99 @@ module npu_matrix_outer_pe #(
   logic signed [47:0] third_normalized_value;
   logic signed [47:0] fourth_normalized_value;
 
-  wire mode_int4 = (dtype_i == NPU_DTYPE_INT4);
-  wire mode_w4a8 = (dtype_i == NPU_DTYPE_INT8) && w4a8_i;
-  wire mode_int8 = (dtype_i == NPU_DTYPE_INT8) && !w4a8_i;
-  wire mode_int16 = !mode_int4 && (dtype_i != NPU_DTYPE_INT8);
+  wire [1:0] decoded_dtype = W4A8_ONLY ? NPU_DTYPE_INT8 : dtype_i;
+  wire dtype_supported = W4A8_ONLY
+    ? (dtype_i == NPU_DTYPE_INT8)
+    : ((dtype_i == NPU_DTYPE_INT8) ||
+       (dtype_i == NPU_DTYPE_INT16));
+  wire mode_w4a8 = W4A8_ONLY ||
+                   ((dtype_i == NPU_DTYPE_INT8) && w4a8_i);
+  wire mode_int8 = !W4A8_ONLY &&
+                   (dtype_i == NPU_DTYPE_INT8) && !w4a8_i;
+  wire mode_int16 = !W4A8_ONLY && (dtype_i == NPU_DTYPE_INT16);
 
-  /* Decode format once, then use constant slices and one-hot bit masks for
-   * each shared 4x4 leaf. This keeps the mode mux below the product leaves
-   * explicit and avoids procedural variable part-select lowering. */
-  for (genvar leaf = 0; leaf < 16; leaf++) begin : g_leaf_operands
-    localparam integer GROUP = leaf / 4;
-    localparam integer DIGIT = leaf % 4;
-    localparam integer W4A8_A_NIBBLE = (GROUP < 2)
-      ? ((GROUP*2 + (DIGIT/2))*2 + (DIGIT%2))
-      : ((GROUP*2 + (DIGIT%2))*2 + (DIGIT/2));
-    localparam integer W4A8_B_NIBBLE = (GROUP < 2)
-      ? (GROUP*2 + (DIGIT/2))
-      : (GROUP*2 + (DIGIT%2));
-    localparam integer I8_A_NIBBLE = GROUP*2 + (DIGIT/2);
-    localparam integer I8_B_NIBBLE = GROUP*2 + (DIGIT%2);
-    localparam integer I16_A_NIBBLE = (GROUP/2)*2 + (DIGIT/2);
-    localparam integer I16_B_NIBBLE = (GROUP%2)*2 + (DIGIT%2);
+  /* Eight shared 4x8 cells form the supported products. W4A8 maps one full
+   * activation byte by one weight nibble per cell; INT8 maps each signed byte
+   * product to its low/high activation-nibble pair; INT16 maps each 16x16
+   * product to four activation nibbles by two weight bytes. */
+  for (genvar mul_idx = 0; mul_idx < 8; mul_idx++) begin : g_mul4x8
+    localparam integer GROUP = mul_idx / 2;
+    localparam integer HALF = mul_idx % 2;
+    localparam integer W4A8_A_BYTE = (GROUP < 2)
+      ? (GROUP*2 + HALF) : (GROUP*2 + HALF);
+    localparam integer W4A8_B_NIBBLE = GROUP*2 + HALF;
+    wire [3:0] w4a8_weight = operand_b_i[W4A8_B_NIBBLE*4 +: 4];
+    wire [7:0] w4a8_activation = operand_a_i[W4A8_A_BYTE*8 +: 8];
+    wire [3:0] int8_activation = operand_a_i[GROUP*8 + HALF*4 +: 4];
+    wire [7:0] int8_weight = w6a8_i
+      ? {{2{operand_b_i[GROUP*8+5]}}, operand_b_i[GROUP*8 +: 6]}
+      : operand_b_i[GROUP*8 +: 8];
+    localparam integer I16_A_NIBBLE = (GROUP/2)*2 + HALF;
+    wire [3:0] int16_activation = operand_a_i[I16_A_NIBBLE*4 +: 4];
+    wire [7:0] int16_weight = operand_b_i[(GROUP%2)*8 +: 8];
+    wire [3:0] selected_a =
+      (w4a8_weight & {4{mode_w4a8}}) |
+      (int8_activation & {4{mode_int8}}) |
+      (int16_activation & {4{mode_int16}});
+    wire [7:0] selected_b =
+      (w4a8_activation & {8{mode_w4a8}}) |
+      (int8_weight & {8{mode_int8}}) |
+      (int16_weight & {8{mode_int16}});
+    wire selected_a_signed =
+      mode_w4a8 |
+      (mode_int8 && (HALF == 1)) |
+      (mode_int16 && (I16_A_NIBBLE == 3));
+    wire selected_b_signed =
+      mode_w4a8 || (mode_int8 && w6a8_i) ||
+      (mode_int8 && !w6a8_i) ||
+      (mode_int16 && ((GROUP % 2) == 1));
 
-    wire [3:0] a_int4 = operand_a_i[leaf*4 +: 4];
-    wire [3:0] b_int4 = operand_b_i[leaf*4 +: 4];
-    wire [3:0] a_w4a8 = operand_a_i[W4A8_A_NIBBLE*4 +: 4];
-    wire [3:0] b_w4a8 = operand_b_i[W4A8_B_NIBBLE*4 +: 4];
-    wire [3:0] a_int8 = operand_a_i[I8_A_NIBBLE*4 +: 4];
-    wire [3:0] b_int8 = operand_b_i[I8_B_NIBBLE*4 +: 4];
-    wire [3:0] b_w6a8 = ((DIGIT % 2) == 1)
-      ? {{2{operand_b_i[GROUP*8+5]}}, operand_b_i[GROUP*8+4 +: 2]}
-      : operand_b_i[GROUP*8 +: 4];
-    wire [3:0] a_int16 = operand_a_i[I16_A_NIBBLE*4 +: 4];
-    wire [3:0] b_int16 = operand_b_i[I16_B_NIBBLE*4 +: 4];
-    wire mode_i16 = mode_int16;
-    wire mode_i8_w6 = mode_int8 && w6a8_i;
+    assign mul_a[mul_idx] = selected_a;
+    assign mul_b[mul_idx] = selected_b;
+    assign mul_a_signed[mul_idx] = selected_a_signed;
+    assign mul_b_signed[mul_idx] = selected_b_signed;
+    assign product_signed[mul_idx] = selected_a_signed || selected_b_signed;
 
-    assign mul_a[leaf] =
-      (a_int4  & {4{mode_int4}}) |
-      (a_w4a8 & {4{mode_w4a8}}) |
-      (a_int8  & {4{mode_int8}}) |
-      (a_int16 & {4{mode_i16}});
-    assign mul_b[leaf] =
-      (b_int4 & {4{mode_int4}}) |
-      (b_w4a8 & {4{mode_w4a8}}) |
-      ((b_int8 & {4{mode_int8 && !w6a8_i}}) |
-       (b_w6a8 & {4{mode_i8_w6}})) |
-      (b_int16 & {4{mode_i16}});
-    assign mul_a_signed[leaf] =
-      mode_int4 |
-      (mode_w4a8 && ((GROUP < 2) ? ((DIGIT % 2) == 1)
-                                  : ((DIGIT / 2) == 1))) |
-      (mode_int8 && ((DIGIT / 2) == 1)) |
-      (mode_i16 && (GROUP >= 2) && (DIGIT >= 2));
-    assign mul_b_signed[leaf] =
-      mode_int4 | mode_w4a8 |
-      (mode_int8 && ((DIGIT % 2) == 1)) |
-      (mode_i16 && ((GROUP % 2) == 1) && ((DIGIT % 2) == 1));
+    npu_matrix_base_mul4x8 u_mul4x8 (
+      .a_i(mul_a[mul_idx]),
+      .b_i(mul_b[mul_idx]),
+      .a_signed_i(mul_a_signed[mul_idx]),
+      .b_signed_i(mul_b_signed[mul_idx]),
+      .product_o(product_comb[mul_idx])
+    );
   end
 
-  for (genvar group = 0; group < 4; group++) begin : g_group
-    for (genvar digit = 0; digit < 4; digit++) begin : g_digit
-      localparam integer INDEX = group*4+digit;
-      localparam integer A_FIXED_SIGNED =
-        ((group >= 2) && (digit >= 2)) ? 1 : -1;
-      localparam integer B_FIXED_SIGNED =
-        (((group & 1) == 1) && ((digit & 1) == 1)) ? 1 : -1;
-      npu_matrix_base_mul4 #(
-        .A_SIGN_MODE(A_FIXED_SIGNED),
-        .B_SIGN_MODE(B_FIXED_SIGNED)
-      ) u_mul4 (
-        .a_i(mul_a[INDEX]),
-        .b_i(mul_b[INDEX]),
-        .a_signed_i(mul_a_signed[INDEX]),
-        .b_signed_i(mul_b_signed[INDEX]),
-        .product_o(product_comb[INDEX])
-      );
-    end
-  end
-
-  /* Register the sixteen shared 4x4 leaf products before the dtype-specific
+  /* Register the eight shared 4x8 cell products before the dtype-specific
    * reduction tree.  The old boundary followed the complete reduction and
    * left multiply, sign selection and partial-product addition in one cycle.
    * Moving the same one-cycle boundary here keeps II=1 and the externally
    * visible product latency while splitting that long cone for synthesis. */
   always @* begin
-    product_tree_dtype = dtype_i;
-    product_tree_w4a8 = w4a8_i;
-    term_dtype = dtype_i;
-    term_w4a8 = w4a8_i;
-    for (integer index = 0; index < 16; index++)
+    product_tree_dtype = W4A8_ONLY ? NPU_DTYPE_INT8 : decoded_dtype;
+      product_tree_w4a8 = W4A8_ONLY || w4a8_i;
+    term_dtype = W4A8_ONLY ? NPU_DTYPE_INT8 : decoded_dtype;
+    term_w4a8 = W4A8_ONLY || w4a8_i;
+    for (integer index = 0; index < 8; index++) begin
       active_product[index] = product_comb[index];
+      active_product_signed[index] = product_signed[index];
+    end
     if (PIPELINED_PRODUCT) begin
       product_tree_dtype = product_dtype_q;
       product_tree_w4a8 = product_w4a8_q;
       if (!PAIR_REDUCE_PIPE) begin
         term_dtype = product_tree_dtype;
         term_w4a8 = product_tree_w4a8;
-        for (integer index = 0; index < 16; index++)
+        for (integer index = 0; index < 8; index++) begin
           active_product[index] = product_q[index];
+          active_product_signed[index] = product_signed_q[index];
+        end
       end
     end
   end
 
-  /* Each four-cell group is either one W4A4 dot4 or part of a wider
-   * product reconstructed from the same 4x4 leaves. */
+  /* Each pair of 4x8 cells forms a group partial. INT8/INT16 use the second
+   * cell for the upper activation nibble; W4A8 uses both for adjacent dot
+   * products. */
   always @* begin
     for (integer group = 0; group < 4; group++) begin
       for (integer digit = 0; digit < 4; digit++)
@@ -240,64 +214,35 @@ module npu_matrix_outer_pe #(
     end
 
     for (integer group = 0; group < 4; group++) begin
-      if (term_dtype == NPU_DTYPE_INT4) begin
-        for (integer digit = 0; digit < 4; digit++)
-          group_term_comb[group][digit] =
-            $signed({{9{active_product[group*4+digit][7]}},
-                     active_product[group*4+digit]});
-      end else if (term_w4a8) begin
-        if (group < 2) begin
-          group_term_comb[group][0] =
-            $signed({{9{active_product[group*4][7]}},
-                     active_product[group*4]});
-          group_term_comb[group][1] =
-            $signed({{5{active_product[group*4+1][7]}},
-                     active_product[group*4+1], 4'd0});
-          group_term_comb[group][2] =
-            $signed({{9{active_product[group*4+2][7]}},
-                     active_product[group*4+2]});
-          group_term_comb[group][3] =
-            $signed({{5{active_product[group*4+3][7]}},
-                     active_product[group*4+3], 4'd0});
-        end else begin
-          group_term_comb[group][0] =
-            $signed({{9{active_product[group*4][7]}},
-                     active_product[group*4]});
-          group_term_comb[group][1] =
-            $signed({{9{active_product[group*4+1][7]}},
-                     active_product[group*4+1]});
-          group_term_comb[group][2] =
-            $signed({{5{active_product[group*4+2][7]}},
-                     active_product[group*4+2], 4'd0});
-          group_term_comb[group][3] =
-            $signed({{5{active_product[group*4+3][7]}},
-                     active_product[group*4+3], 4'd0});
-        end
-      end else begin
+      if (term_w4a8) begin
         group_term_comb[group][0] =
-          $signed({9'd0, active_product[group*4]});
-        if ((term_dtype == NPU_DTYPE_INT8) || ((group & 1) == 1))
+          $signed({{5{active_product[group*2][11]}},
+                   active_product[group*2]});
+        group_term_comb[group][1] =
+          $signed({{5{active_product[group*2+1][11]}},
+                   active_product[group*2+1]});
+      end else if (term_dtype == NPU_DTYPE_INT8) begin
+        group_term_comb[group][0] =
+          $signed({{5{active_product[group*2][11]}},
+                   active_product[group*2]});
+        group_term_comb[group][1] =
+          $signed({active_product[group*2+1][11],
+                   active_product[group*2+1], 4'd0});
+      end else begin
+        if (active_product_signed[group*2])
+          group_term_comb[group][0] =
+            $signed({{5{active_product[group*2][11]}},
+                     active_product[group*2]});
+        else
+          group_term_comb[group][0] =
+            $signed({5'd0, active_product[group*2]});
+        if (active_product_signed[group*2+1])
           group_term_comb[group][1] =
-            $signed({{5{active_product[group*4+1][7]}},
-                     active_product[group*4+1], 4'd0});
+            $signed({active_product[group*2+1][11],
+                     active_product[group*2+1], 4'd0});
         else
           group_term_comb[group][1] =
-            $signed({5'd0, active_product[group*4+1], 4'd0});
-        if ((term_dtype == NPU_DTYPE_INT8) || (group >= 2))
-          group_term_comb[group][2] =
-            $signed({{5{active_product[group*4+2][7]}},
-                     active_product[group*4+2], 4'd0});
-        else
-          group_term_comb[group][2] =
-            $signed({5'd0, active_product[group*4+2], 4'd0});
-        if ((term_dtype == NPU_DTYPE_INT8) ||
-            (group >= 2) || ((group & 1) == 1))
-          group_term_comb[group][3] =
-            $signed({active_product[group*4+3][7],
-                     active_product[group*4+3], 8'd0});
-        else
-          group_term_comb[group][3] =
-            $signed({1'b0, active_product[group*4+3], 8'd0});
+            $signed({1'b0, active_product[group*2+1], 4'd0});
       end
       if (PAIR_REDUCE_PIPE)
         group_sum_comb[group] = group_pair01_q[group] + group_pair23_q[group];
@@ -318,11 +263,6 @@ module npu_matrix_outer_pe #(
     contribution_comb = 64'd0;
 
     case (product_tree_dtype)
-      NPU_DTYPE_INT4: begin
-        for (integer lane = 0; lane < 4; lane++)
-          contribution_comb[lane*16 +: 16] =
-            group_sum_comb[lane][15:0];
-      end
       NPU_DTYPE_INT8: begin
         int8_lane_sum_comb[0] =
           $signed({group_sum_comb[0][16], group_sum_comb[0]}) +
@@ -335,6 +275,7 @@ module npu_matrix_outer_pe #(
         contribution_comb[63:32] =
           {{14{int8_lane_sum_comb[1][17]}}, int8_lane_sum_comb[1]};
       end
+      NPU_DTYPE_INT4: contribution_comb = 64'd0;
       default: begin
         int16_cross_sum_comb =
           $signed({group_sum_comb[1][16], group_sum_comb[1]}) +
@@ -354,14 +295,14 @@ module npu_matrix_outer_pe #(
   always @* begin
     if (PIPELINED_PRODUCT) begin
       active_contribution = contribution_comb;
-      active_dtype = product_dtype_q;
+      active_dtype = W4A8_ONLY ? NPU_DTYPE_INT8 : product_dtype_q;
       active_context = product_context_q;
-      accumulation_step = product_valid_q;
+      accumulation_step = product_valid_q && dtype_supported;
     end else begin
       active_contribution = contribution_comb;
-      active_dtype = dtype_i;
+      active_dtype = decoded_dtype;
       active_context = accum_control_context_i;
-      accumulation_step = step_valid_i;
+      accumulation_step = step_valid_i && dtype_supported;
     end
   end
 
@@ -561,46 +502,8 @@ module npu_matrix_outer_pe #(
   );
 
   /* Normalize the private segmented state only at the result boundary, then
-   * add the independent old-C seed.  W4A4 keeps four signed16 partial lanes
-   * during the hot loop and pays the three-add reduction only when a result
-   * context is read. */
+   * add the independent old-C seed. */
   always @* begin
-    int4_pair01 =
-      $signed({read_lane_accum[15], read_lane_accum[15:0]}) +
-      $signed({read_lane_accum[31], read_lane_accum[31:16]});
-    int4_pair23 =
-      $signed({read_lane_accum[47], read_lane_accum[47:32]}) +
-      $signed({read_lane_accum[63], read_lane_accum[63:48]});
-    int4_total =
-      $signed({int4_pair01[16], int4_pair01}) +
-      $signed({int4_pair23[16], int4_pair23});
-    alt_int4_pair01 =
-      $signed({read_alt_lane_accum[15], read_alt_lane_accum[15:0]}) +
-      $signed({read_alt_lane_accum[31], read_alt_lane_accum[31:16]});
-    alt_int4_pair23 =
-      $signed({read_alt_lane_accum[47], read_alt_lane_accum[47:32]}) +
-      $signed({read_alt_lane_accum[63], read_alt_lane_accum[63:48]});
-    alt_int4_total =
-      $signed({alt_int4_pair01[16], alt_int4_pair01}) +
-      $signed({alt_int4_pair23[16], alt_int4_pair23});
-    third_int4_pair01 =
-      $signed({read_third_lane_accum[15], read_third_lane_accum[15:0]}) +
-      $signed({read_third_lane_accum[31], read_third_lane_accum[31:16]});
-    third_int4_pair23 =
-      $signed({read_third_lane_accum[47], read_third_lane_accum[47:32]}) +
-      $signed({read_third_lane_accum[63], read_third_lane_accum[63:48]});
-    third_int4_total =
-      $signed({third_int4_pair01[16], third_int4_pair01}) +
-      $signed({third_int4_pair23[16], third_int4_pair23});
-    fourth_int4_pair01 =
-      $signed({read_fourth_lane_accum[15], read_fourth_lane_accum[15:0]}) +
-      $signed({read_fourth_lane_accum[31], read_fourth_lane_accum[31:16]});
-    fourth_int4_pair23 =
-      $signed({read_fourth_lane_accum[47], read_fourth_lane_accum[47:32]}) +
-      $signed({read_fourth_lane_accum[63], read_fourth_lane_accum[63:48]});
-    fourth_int4_total =
-      $signed({fourth_int4_pair01[16], fourth_int4_pair01}) +
-      $signed({fourth_int4_pair23[16], fourth_int4_pair23});
     int8_total =
       $signed({read_lane_accum[31], read_lane_accum[31:0]}) +
       $signed({read_lane_accum[63], read_lane_accum[63:32]});
@@ -618,17 +521,7 @@ module npu_matrix_outer_pe #(
     alt_normalized_value = read_alt_seed;
     third_normalized_value = read_third_seed;
     fourth_normalized_value = read_fourth_seed;
-    case (dtype_i)
-      NPU_DTYPE_INT4: begin
-        normalized_value = read_seed +
-          {{30{int4_total[17]}}, int4_total};
-        alt_normalized_value = read_alt_seed +
-          {{30{alt_int4_total[17]}}, alt_int4_total};
-        third_normalized_value = read_third_seed +
-          {{30{third_int4_total[17]}}, third_int4_total};
-        fourth_normalized_value = read_fourth_seed +
-          {{30{fourth_int4_total[17]}}, fourth_int4_total};
-      end
+    case (decoded_dtype)
       NPU_DTYPE_INT8: begin
         normalized_value = read_seed +
           {{15{int8_total[32]}}, int8_total};
@@ -668,9 +561,9 @@ module npu_matrix_outer_pe #(
         end else if (accum_clear_i || accum_load_i || output_shift_i) begin
           product_valid_q <= 1'b0;
         end else begin
-          product_valid_q <= step_valid_i;
-          if (step_valid_i) begin
-            product_dtype_q <= dtype_i;
+          product_valid_q <= step_valid_i && dtype_supported;
+          if (step_valid_i && dtype_supported) begin
+            product_dtype_q <= decoded_dtype;
             product_w4a8_q <= w4a8_i;
             product_context_q <= accum_control_context_i;
           end
@@ -721,11 +614,13 @@ module npu_matrix_outer_pe #(
           product_valid_q <= 1'b0;
         end else begin
           if (PIPELINED_PRODUCT) begin
-            product_valid_q <= step_valid_i;
-            if (step_valid_i) begin
-              for (integer index = 0; index < 16; index++)
+            product_valid_q <= step_valid_i && dtype_supported;
+            if (step_valid_i && dtype_supported) begin
+              for (integer index = 0; index < 8; index++) begin
                 product_q[index] <= product_comb[index];
-              product_dtype_q <= dtype_i;
+                product_signed_q[index] <= product_signed[index];
+              end
+              product_dtype_q <= decoded_dtype;
               product_w4a8_q <= w4a8_i;
               product_context_q <= accum_control_context_i;
             end

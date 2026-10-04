@@ -1,5 +1,5 @@
-if {$argc < 2 || $argc > 4} {
-  puts stderr "usage: run_matrix_vector_ooc_xc7a200t.tcl BUILD_DIR JOBS ?SCALAR_ENABLE? ?VECTOR_ENABLE?"
+if {$argc < 2 || $argc > 5} {
+  puts stderr "usage: run_matrix_vector_ooc_xc7a200t.tcl BUILD_DIR JOBS ?SCALAR_ENABLE? ?VECTOR_ENABLE? ?MATRIX_W4A8_ONLY?"
   exit 2
 }
 
@@ -9,6 +9,8 @@ set scalar_enable 1
 if {$argc >= 3} { set scalar_enable [lindex $argv 2] }
 set vector_enable 1
 if {$argc >= 4} { set vector_enable [lindex $argv 3] }
+set w4a8_only 0
+if {$argc >= 5} { set w4a8_only [lindex $argv 4] }
 set root [file normalize [file join [file dirname [info script]] ../..]]
 if {![string is integer -strict $jobs] || $jobs < 1} {
   error "JOBS must be a positive integer"
@@ -18,6 +20,9 @@ if {$scalar_enable ni {0 1}} {
 }
 if {$vector_enable ni {0 1}} {
   error "VECTOR_ENABLE must be 0 or 1"
+}
+if {$w4a8_only ni {0 1}} {
+  error "MATRIX_W4A8_ONLY must be 0 or 1"
 }
 set_param general.maxThreads $jobs
 file mkdir $build_dir
@@ -62,7 +67,8 @@ read_verilog -sv $sources
 synth_design -top npu_matrix_vector_engine -part xc7a200tfbg484-3 \
   -mode out_of_context -flatten_hierarchy rebuilt \
   -generic SCALAR_ENABLE=$scalar_enable \
-  -generic VECTOR_ENABLE=$vector_enable
+  -generic VECTOR_ENABLE=$vector_enable \
+  -generic MATRIX_W4A8_ONLY=$w4a8_only
 create_clock -name core_clk -period 8.333 [get_ports clk_i]
 set_clock_uncertainty 0.235 [get_clocks core_clk]
 opt_design

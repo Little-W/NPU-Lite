@@ -2,7 +2,9 @@
  * Direct-array Matrix engine.  Matrix instructions outside the complete,
  * aligned GEMM subset are selected by npu_matrix_engine's Scalar path.
  */
-module npu_matrix_direct_array_engine (
+module npu_matrix_direct_array_engine #(
+  parameter bit W4A8_ONLY = 1'b0
+) (
   input  logic          clk_i,
   input  logic          reset_n,
   input  logic          task_valid_i,
@@ -210,6 +212,11 @@ module npu_matrix_direct_array_engine (
     end
   end
 
+  logic decoded_task_supported;
+
+  assign task_supported_o = decoded_task_supported &&
+    (!W4A8_ONLY || (dtype == npu_engine_pkg::NPU_DTYPE_INT8 && w4a8));
+
   npu_matrix_direct_array_controller u_controller (
     .clk_i(clk_i),
     .reset_n(reset_n),
@@ -218,7 +225,7 @@ module npu_matrix_direct_array_engine (
     .opcode_i(opcode_i),
     .command_id_i(command_id_i),
     .desc_i(desc_i),
-    .task_supported_o(task_supported_o),
+    .task_supported_o(decoded_task_supported),
     .done_valid_o(done_valid_o),
     .done_ready_i(done_ready_i),
     .done_status_o(done_status_o),
@@ -330,7 +337,9 @@ module npu_matrix_direct_array_engine (
   /* Performance counters are test-only observability signals. Production
    * completion uses compute_pipeline_pending_o instead. */
   /* verilator lint_off PINCONNECTEMPTY */
-  npu_matrix_direct_array_datapath u_datapath (
+  npu_matrix_direct_array_datapath #(
+    .W4A8_ONLY(W4A8_ONLY)
+  ) u_datapath (
     .clk_i(clk_i),
     .reset_n(reset_n),
     .perf_clear_i((task_valid_i && task_ready_o) ||

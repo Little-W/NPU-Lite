@@ -44,6 +44,7 @@ SoC 集成顶层 `NPU_MATRIX_SCALAR_ENABLE` 默认值从 1 改为 0。底层参�
 - 远端 SoC Verilator `lint-integration` 通过；日志仍报告既有 CPU/互连宽度类 warning，以及 PE 的 `product_q/product_signed_q` 未驱动 warning（对应非活动的产品流水分支），本轮参数修改没有增加新 warning。
 - 远端编译器调度单测 `test_ready_prefetch_precedes_blocked_output_store` 和 `test_ready_future_prefetch_precedes_unrelated_compute` 通过；这验证 admission 顺序，不是完整模型的 overlap/周期 A/B。
 - Scalar fallback 开/关的 Matrix/Vector OOC 均完成；BRAM 映射正常，没有看到 LUTRAM。
+- 当前 W4A8 专用 PE 参数的 OOC A/B 显示 Matrix/Vector 由 64,952 降至 63,045 LUT，PE 数和吞吐保持；120 MHz WNS 由 −0.515 改善至 −0.176 ns，但仍未通过 120 MHz。相同 checkpoint 在 100 MHz 重定时均为正 WNS（+1.152 / +1.491 ns）。独立重跑当前 Complex 为 62,533 LUT；Matrix/Vector+Complex 合计 125,578 LUT，距离 80,000 上限仍差 45,578 LUT。Complex 120 MHz setup/hold 均未通过（WNS −1.012 ns、WHS −0.076 ns）；100 MHz setup 为 +0.655 ns，但仍有 328 个 hold 失败端点（WHS −0.076 ns）。
 - WNS 分别为 −0.515 ns 与 −0.813 ns，120 MHz 尚未满足时序；不能称为可部署综合通过。
 - SoC 顶层默认参数裁剪后，仍需重跑 SoC elaboration 与当前真实 Qwen 包对话测试；本轮没有做完整 SoC token 性能验收。
 
@@ -57,3 +58,11 @@ OOC 报告和 DCP 位于远端：
 同一 Matrix/Vector OOC 中同时关闭 Scalar 和 Vector 得到 **64,952 LUT**，相对两者均启用的 73,917 LUT 减少 **8,965 LUT（12.1%）**，相对仅关闭 Scalar 的 69,455 LUT 再减少 **4,503 LUT**。BRAM Tile 为 57.5，DSP 为 121；层级报告未见 LUTRAM。WNS 仍为 **−0.515 ns**，故 120 MHz 时序没有变好，也没有通过。加上当前 Complex OOC 65,066 LUT，合计为 **130,018 LUT**，仍比 80,000 目标高 **50,018 LUT**。
 
 远端 SoC `lint-integration` 通过，通用 Vector engine Verilator 回归 `tb_npu_vector_engine PASS pe_requests=47`，Scalar/Vector 双关闭 Matrix/Vector OOC 综合完成。结构包的 opcode census 是工作负载覆盖证据而非数值对话验收；本轮没有跑 SoC Qwen 完整聊天，也没有测到 Vector-disabled error response 的运行时握手波形。下一步应继续压缩高占比 Matrix Direct controller/MQR1 requant 与 Complex controller/Softmax 通路，再以真实 Qwen 包检查功能与时序。
+
+## Online Softmax FMA 共享候选
+
+`npu_complex_engine` 已经有四条 FMA 流水及结果 FIFO；Online Softmax/PV 子模块原先又实例化四条本地 FMA。现将四个向量 lane 统一接入引擎内流水，保留四 lane 并行度和逐组同步返回。只外接 lane 2/3 的首个候选因 lane 0/1 本地返回、lane 2/3 经全局 FIFO 返回而不同拍，集成检查发现 PV 结果为零；该配置已弃用。全 lane 外接版本通过远端 `tb_npu_complex_engine`，覆盖 Online Softmax INIT/FINAL 数值与完成状态。
+
+XC7A200T Complex OOC 对照：Slice LUT 从 **65,066** 降到 **62,533**（−2,533，−3.9%），FF 从 41,677 降到 39,202（−2,475）；四路计算通道保持，未削减 lane 数。当前 Matrix/Vector Scalar 与 standalone Vector 关闭配置为 64,952 LUT，因此合计 **127,485 LUT**，仍比 80,000 上限高 47,485。候选 Complex 的 OOC WNS 为 **−1.012 ns**，基线为 −0.813 ns；setup 仍未通过，且 WNS 恶化 0.199 ns。两版最差路径都经过 Online Softmax 的响应数据/状态更新，数据路径约 8.7–8.9 ns，且大部分延迟来自未布局估算的 routing。该候选记录为正向面积、时序待修复，不代表可部署验收；需在修复关键路径并完成 SoC 综合后才能作为 FPGA 发布版本。
+
+窗口重叠仍按实测门禁筛选。当前 Q25FUL2 profile 中 Matrix/Complex overlap 约占总周期 1.2%，PE issue 窗口利用率为 100%。此前 epilogue 双 bank 方案虽然让 Matrix/Complex overlap 增长约 10%（绝对增加 15,072 周期），却令每个 position 周期增加 0.321%，DMA/计算 overlap 减少 0.855%，故不保留该性能候选。此次 FMA 共享保持 Softmax 四 lane 吞吐结构，但没有单独取得完整 token 周期 A/B 数据；不会据此宣称 token/s 上升。

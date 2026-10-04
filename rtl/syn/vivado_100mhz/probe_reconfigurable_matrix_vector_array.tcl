@@ -1,9 +1,13 @@
 set script_dir [file dirname [file normalize [info script]]]
 set root [file normalize [file join $script_dir ../../..]]
-if {[llength $argv] != 1} {
-    error "usage: probe_reconfigurable_matrix_vector_array.tcl BUILD_DIR"
+if {[llength $argv] < 1 || [llength $argv] > 2} {
+    error "usage: probe_reconfigurable_matrix_vector_array.tcl BUILD_DIR ?W4A8_ONLY?"
 }
 set out [file normalize [lindex $argv 0]]
+set w4a8_only 0
+if {[llength $argv] == 2} {
+    set w4a8_only [lindex $argv 1]
+}
 file mkdir $out
 set_param general.maxThreads 2
 
@@ -11,7 +15,7 @@ set sources [list \
     $root/rtl/common/npu_sync_sdp_ram.sv \
     $root/rtl/common/npu_sync_fifo.sv \
     $root/rtl/engines/npu_engine_pkg.sv \
-    $root/rtl/engines/matrix/npu_matrix_base_mul4.sv \
+    $root/rtl/engines/matrix/npu_matrix_base_mul4x8.sv \
     $root/rtl/engines/matrix/npu_matrix_segmented_adder64.sv \
     $root/rtl/engines/matrix/npu_matrix_outer_pe.sv \
     $root/rtl/engines/matrix/npu_reconfigurable_matrix_vector_array.sv \
@@ -30,6 +34,7 @@ close $manifest
 create_project -in_memory -part xc7a200tfbg484-3
 read_verilog -sv $snapshots
 synth_design -top npu_reconfigurable_matrix_vector_array_probe \
+    -generic W4A8_ONLY=$w4a8_only \
     -part xc7a200tfbg484-3 -mode out_of_context -flatten_hierarchy rebuilt
 create_clock -name core_clk -period 10 [get_ports clk_i]
 set_clock_uncertainty 0.2 [get_clocks core_clk]

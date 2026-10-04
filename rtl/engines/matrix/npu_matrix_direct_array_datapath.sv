@@ -6,7 +6,9 @@
  * accumulator contexts remain live across K groups, so every accepted panel
  * is reused across the complete logical MxN tile.
  */
-module npu_matrix_direct_array_datapath (
+module npu_matrix_direct_array_datapath #(
+  parameter bit W4A8_ONLY = 1'b0
+) (
   input  logic          clk_i,
   input  logic          reset_n,
   input  logic          perf_clear_i,
@@ -156,7 +158,6 @@ module npu_matrix_direct_array_datapath (
   logic a_cache_ingress_push;
 
   wire uop_dtype_supported =
-    array_uop_dtype_i == NPU_DTYPE_INT4 ||
     array_uop_dtype_i == NPU_DTYPE_INT8 ||
     array_uop_dtype_i == NPU_DTYPE_INT16;
   wire uop_outer_request_supported =
@@ -182,14 +183,7 @@ module npu_matrix_direct_array_datapath (
   always @* begin
     panel_a_roots = '0;
     panel_b_roots = '0;
-    if (dtype_i == NPU_DTYPE_INT4) begin
-      for (integer row = 0; row < 16; row++)
-        panel_a_roots[row*64 +: 64] =
-          operand_panel_data_i[row*64 +: 64];
-      for (integer col = 0; col < 16; col++)
-        panel_b_roots[col*64 +: 64] =
-          operand_panel_data_i[(16+col)*64 +: 64];
-    end else if (dtype_i == NPU_DTYPE_INT8 && w4a8_i) begin
+    if (dtype_i == NPU_DTYPE_INT8 && w4a8_i) begin
       for (integer row = 0; row < 16; row++)
         panel_a_roots[row*64 +: 64] =
           operand_panel_data_i[row*64 +: 64];
@@ -544,7 +538,9 @@ module npu_matrix_direct_array_datapath (
     end
   end
 
-  npu_reconfigurable_matrix_vector_array u_array (
+  npu_reconfigurable_matrix_vector_array #(
+    .W4A8_ONLY(W4A8_ONLY)
+  ) u_array (
     .clk_i(clk_i),
     .reset_n(reset_n),
     .config_valid_i(array_config_valid),

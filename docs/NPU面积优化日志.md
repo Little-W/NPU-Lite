@@ -248,7 +248,78 @@ MQR1 独立 OOC 候选筛选（器件 `xc7a200tfbg484-3`，8.333 ns）：sticky-
 
 2026-10-03 MQR1 quotient 暂存收窄（合入）：将每 lane 的 64-bit quotient 寄存器改为 35-bit 低位、符号和溢出标志；溢出判定保持原 signed-35 饱和语义，舍入仍在同一级、逐周期吞吐和接口延迟不变。逐周期参考差分 **5,012 cycles / 3,906 个有效响应**逐位通过；完整 Direct Array 回归通过，含 W4A4/W4A8、INT8/INT16、多组 K、尾块、长 K 与 PE 活跃周期计数（测试中 `pe_active=pe_available`）。以当前生产 RTL 的同一 `npu_matrix_vector_engine` OOC、Vivado 2024.2、`xc7a200tfbg484-3`、100 MHz 与相同 `synth_design`+`opt_design` 对照：基线 **85,800 LUT / 57,000 FF / 289 DSP / 53 RAMB36+17 RAMB18**，候选 **85,297 LUT / 56,169 FF / 289 DSP / BRAM 不变**；减少 **503 LUT（0.59%）**与 831 FF，LUTRAM 不增加。Setup WNS **+0.026→+0.025 ns**，两者 TNS 为 0 且 setup 失败端点为 0；hold 报告两者均为 −0.011 ns、16 个端点，不因候选变化。OOC 结果证明 100 MHz setup slack 保持正值，但余量仅 25 ps；全 SoC 综合仍在运行，未据此宣称 FPGA 全 SoC 已通过。报告和可执行回归位于远端 `/dev/shm/mqr1_quotient_compress_current_20261003/{baseline,candidate}/` 与 `/dev/shm/mqr1_quotient_compress_20261003/`。
 
-2026-10-04 MQR1 affine zero-point 乘积合并（合入）：利用
-`acc - zb*sumA - za*sumB + K*za*zb = acc - zb*(sumA-K*za) - za*sumB`，将每输出 lane 的激活零点校正与 `K*za*zb` 两项合为一个乘积，保持原始仿射量化语义及 1 vector/cycle 接口吞吐。Verilator 对生产实现和候选执行 **1,574 个有效 transaction × 32 lane** 逐位差分通过；`tb_npu_matrix_requant_pipeline` 通过。Vivado 2024.2、`xc7a200tfbg484-3`、100 MHz、完整 Matrix/Vector OOC 对照：LUT **85,297→85,206（−91）**，DSP **289→225（−64）**，FF **56,169→58,197（+2,028）**；setup WNS **+0.025→+0.185 ns**，setup 失败端点为 0。FF 增量及全 SoC 未通过综合的限制仍需纳入后续资源账本；该局部优化不代表 SoC 已可部署。报告在远端 `/dev/shm/mqr1_factored_zero_point_vivado_ooc_20261004/`。
+2026-10-04 Complex 大型归约缓存改 BRAM OOC 候选（面积正向、时序拒收）：将 sliced INT16 RMSNorm 的 4K×32 源缓存改用同步单读单写 RAM，避免异步数组综合成 LUTRAM；同时把每 beat 的四 lane RMS max/sumsq 归约改成平衡树。远端 Complex OOC（Vivado 2024.2、`xc7a200tfbg484-3`、120 MHz、`synth_design`+`opt_design`）相对同日旧结构从 **77,088 LUT / 3,298 LUTRAM / 8 RAMB36 / 45,053 FF** 降到 **73,858 LUT / 482 LUTRAM / 12 RAMB36 / 45,039 FF**，减少 **3,230 LUT**，其中 4 个 RAMB36 承载 4K×32 源缓存。功能回归 `make -C rtl/engines complex` 通过。但 setup WNS 仅从 **−5.598 ns 改善到 −5.171 ns**，仍有 656 个失败端点，故不能作为满足时序的生产优化提交；最差路径转至 FP32→INT8 量化和输出 FIFO 写入。尝试在该边界增加结果寄存级后面积升至 **74,419 LUT（+561）**，WNS 为 **−5.078 ns**，改进不足且面积反增，已撤销该尝试。OOC 报告保存在远端 `/dev/shm/complex_ooc_pipe5_20261004/`（BRAM 映射候选）与 `/dev/shm/complex_ooc_pipe6_20261004/`（额外流水的拒收候选）。
 
-2026-10-04 Complex FP32→INT8 舍入器定宽候选（未合入，等待时序收敛）：将通用 32-bit 变量移位、余数掩码替换为指数 126–133 的常量切片、guard/sticky 与 RNE；全指数域边界加随机逐位对照 **2,000,000 样本**通过。Vivado Complex OOC（`xc7a200tfbg484-3`、120 MHz）LUT **73,858→73,224（−634）**，setup WNS **−5.171→−5.113 ns**、失败端点 **656→477**，但仍明显未满足时序。最差路径已转为 `npu_complex_quant_stream` 输入 dtype/参数选择到 Q31 乘法流水输入级，并非该转换器，因此本候选暂不改生产 RTL、不提交；报告在远端 `/dev/shm/complex_a8_converter_ooc_20261004/`。
+2026-10-04 Complex Softmax/PV 存储与 A8 RNE 后续 OOC（面积正向、120 MHz 时序仍拒收）：在四组 16×32 synchronous BRAM 中缓存 PV lane 向量，替换 64×32 lane-number 寄存器阵列，并将 QMul 输入预先寄存；随后把 FP32→INT8 RNE 改成按 FP32 指数范围选择的窄 8-bit guard/sticky 舍入，避免 32-bit 可变移位和宽 remainder 比较。远端 `make -C rtl/engines complex` 通过；分指数随机模型覆盖 768,000 个 binary32 bit pattern 和舍入/饱和边界。Vivado 2024.2、`xc7a200tfbg484-3`、8.333 ns、`synth_design`+`opt_design`：相对 2026-10-04 Complex 基线 **73,858 LUT / 45,039 FF / 12 RAMB36 / 482 LUTRAM / 100 DSP、WNS −5.206 ns**，最终候选为 **64,954 LUT（−8,904，−12.1%）/ 41,331 FF（−3,708）/ 12 RAMB36 / 578 LUTRAM / 100 DSP**，setup WNS **−3.241 ns**、261 个失败端点，hold WNS −0.076 ns、328 个失败端点。面积下降明显且 slack 有改善，但仍不能满足 120 MHz。关键路径已由 A8 转换迁移到在线 Softmax/PV bank 地址/归约控制（`dst_base_q` 至 `chunk_max_q` CE，20 级逻辑、11.121 ns 数据延迟，路由估计占 66.9%）；需优化地址/控制扇出或将比较控制分级，并重验任务周期后才能接受。`npu_complex_quant_stream` 的 QMul 预流水曾导致 QADD/QMUL/REQUANT 任务总周期分别增加 96/32/32 拍（256 元素），每个 8 元素块约增加 1 拍；虽保持 lane pipeline 每拍接收，端到端任务吞吐有回退，不能据此宣称整体性能不变。报告与 DCP 位于远端 `.work/complex_area_compact_rne_20261004/`，前序 RAM 与 QMul OOC 分别位于 `.work/complex_area_lane_ram_pipe_20261004/` 和 `.work/complex_area_qmul_pipe_20261004/`。该候选仅作实验，不作为时序验收或正式通过结果。
+
+2026-10-04 MQR4 累加关键路径寄存拆分（面积目标拒收、时序局部改善）：当前完整 Matrix/Vector 120 MHz OOC 基线 **85,109 LUT / 58,206 FF / 53 RAMB36+17 RAMB18 / 225 DSP**，setup WNS **−1.330 ns**、TNS −279.815 ns、1,661 个失败端点；关键路径为 `common_shift_q` 经过 MQR4 乘积对齐、累加与溢出检测。候选在乘法结果后暂存对齐乘积，再单独执行累加，保留四个并行 scale lane；MQR4 engine 回归覆盖 v2/v3/v4、双行 reduce、dense shift 与 legacy-wide readback，通过。完整 M/V OOC 变为 **85,161 LUT（+52）/58,449 FF（+243）/BRAM、DSP 不变**，WNS **−1.307 ns**、TNS −243.018 ns、1,610 个失败端点。MQR4 原关键路径已移除，但总引擎 slack 只改善 23 ps，瓶颈转到 Direct controller 到 8-entry L1 bypass-cache 更新路径（高扇出、路由占主导）。该改动没有面积收益，且当前 OOC 仍未达 120 MHz，因此不作为面积优化合入；后续应先处理 bypass-cache 更新控制并评估整条矩阵通路，而不是继续增加累加寄存器。报告位于远端 `.work/mv_area_current_20261004/` 与 `.work/mv_area_accpost_pipe_20261004/`。
+
+### 2026-10-04：W4A4 移除与 4×8 物理乘法叶 OOC 候选（暂不验收）
+
+在 `xc7a200tfbg484-3` 上远端运行 Matrix/Vector OOC（Vivado 2024.2，8.333 ns 约束，`synth_design`+`opt_design`）。4×8 候选报告：**82,140 Slice LUT、57,298 FF、61.5 BRAM tile、225 DSP**；setup WNS **−0.474 ns**，85 个失败端点。对照 2026-10-04 W4A4-disabled/4×4 参考的 82,394 LUT，LUT 仅减少 254（约 **0.3%**），FF 减少 218（57,516→57,298），但 WNS 退化 202 ps（−0.272→−0.474 ns）。因此这次映射没有达到可接受的面积收敛幅度，且时序更差；不能作为已验收的正向面积优化或据此提交。报告位于远端 `.work/mv_area_4x8_min_20261004/{utilization.rpt,timing.rpt,paths.rpt}`；参考位于 `.work/mv_area_no_w4a4_20261004/`。随后又清除了 Direct 控制器中已不可达的 INT4 activation 缓存/求和分支，因此上述数字对应分支清理前的候选快照，不能代表当前工作树；远端复测待网络恢复后补做。下一步需针对 4×8 选择/符号扩展 mux 与部分积压缩树继续优化，并用同一 Vivado flow 重测。
+
+### 2026-10-04：W4A4 移除与 4×8 物理乘法叶最终快照 OOC（时序未通过）
+
+对清除 Direct INT4 activation 死分支后的当前 RTL，在 `xc7a200tfbg484-3`、Vivado 2024.2、8.333 ns（120 MHz）约束下完成 `synth_design`+`opt_design`。Matrix/Vector OOC 为 **80,998 LUT / 57,231 FF / 53 RAMB36+17 RAMB18 / 225 DSP**，LUTRAM 为 0；setup WNS **−0.765 ns**、TNS −105.155 ns、211 个失败端点，hold WHS −0.046 ns、32 个失败端点。最差 setup 路径从 MQR4 descriptor K 经 tile 地址/边界算术、fault/hold-address 更新到 L1 hold 地址寄存器，16 级逻辑、估算数据延迟 8.822 ns。该数值对应最终清理快照；上一条 82,140 LUT / −0.474 ns 是死分支清理前候选，不能直接作为同源 A/B。当前快照未满足 120 MHz，且没有匹配的最终基线，因此不宣称面积优化收益，也不作为已验收 FPGA 实现。报告和 DCP 位于远端 `/media/proj_tmp/Transformer_NPU/.work/mv_area_4x8_clean_20261004/`。
+
+### 2026-10-04：Matrix/Vector 与 Complex 当前 OOC 面积分布复核
+
+按当前最终 RTL 的同器件 OOC 层次报告复核，Matrix/Vector 为 **80,998 LUT**、Complex compact-RNE 为 **64,954 LUT**；两者合计 **145,952 LUT**，尚未计 SoC CPU、互连和外设，已高于 XC7A200T 约 133.8k LUT 的器件总量。Matrix Engine 自身为 74,895 LUT，Direct Array Engine 为 55,583 LUT（全模块 68.62%）。Direct Array 的 controller 子树为 27,193 LUT，其中 controller 本体 6,931、MQR1 requant pipeline 20,262；datapath 子树为 28,374 LUT，其中 datapath 本体 6,189、PE array 22,097。PE array 占 Matrix/Vector 总量 27.28%、datapath 子树 77.88%，四个物理 PE 各约 4.6k LUT。另有 Scalar datapath 2,221 LUT、Vector controller 2,061 LUT、Vector datapath 869 LUT。父子层次不可重复相加。
+
+### 2026-10-05：MQR1 行重量化通路减半（OOC 面积正向，时序仍待收敛）
+
+Matrix Direct 控制器已限制所有重量化 descriptor 为 W4A8、M=1、compact-C，输出恰为一个 16 列向量；控制器原来却实例化 32-lane MQR1。将 Direct MQR1 实例收窄为 16 lane，保留同一周期的完整 16 列结果通路，不改变 PE 数量或非重量化矩阵路径。Direct Array 回归通过：W4A8 requant、累加、compact MQR2/MQR3、分组 profile K=256/896/1024/1280/4864，以及 INT8/INT16 与不同矩阵形状均通过；Qwen down projection K=4864 的分组测试为 3,547 cycles，`pe_active=pe_available=9728`，与改动前测试周期一致。
+
+远端 Vivado 2024.2、`xc7a200tfbg484-3`、8.333 ns OOC 比较：Matrix/Vector 从 80,860 降至 **73,917 LUT（−6,943，−8.6%）**，FF 从 57,236 降至 52,753，DSP 从 225 降至 129；MQR1 层级从 20,262 降至 **12,190 LUT（−8,072）**。setup WNS 从 −0.730 ns 改善至 **−0.515 ns**，TNS 从 −103.078 ns 改善至 −43.260 ns，但仍有 155 个 setup 失败端点；hold WNS −0.046 ns、32 个失败端点。因此本次是面积和时序方向均正向的候选，尚未满足 120 MHz FPGA 时序验收。
+
+与当前 Complex OOC 65,066 LUT 相加，Matrix/Vector + Complex 的独立 OOC 估算为 **138,983 LUT**，距离 80,000 LUT 目标仍差 58,983 LUT；独立 OOC 相加不代表全 SoC flatten 结果。报告位于远端 `.work/matrix_complex_80k_20261005/mv_requant16/`。下一步继续压缩控制器/MQR4 与 Complex 的高占用通路，并保持以同一 Vivado OOC 和代表性算子周期回归做门禁。
+
+Complex OOC 的主要直接子模块为：controller 17,313 LUT（26.65%）、Online Softmax/PV 7,801（12.01%）、dynamic A8 stream 4,481（6.90%）、RMS/A8 stream 3,940（6.07%）、quant stream 3,495（5.38%）、mixed-FMA stream 5,348（8.23%），另有两条 mixed-FMA lane 各 4,947（各 7.62%）；FP32 MAC stream 1,728、RoPE stream 1,431、FP32 sum stream 686、FP16 sum stream 634、INT8 argmax 542 LUT。Complex 同一 OOC 的 setup WNS 为 −3.241 ns，Matrix/Vector 当前 120 MHz OOC setup WNS 为 −0.765 ns；因此当前生产快照尚未通过 120 MHz，面积候选必须同时解决时序，不能仅凭局部 LUT 下降合入。Matrix/Vector 报告位于远端 `.work/mv_area_4x8_clean_20261004/`，Complex 报告位于 `.work/complex_area_compact_rne_20261004/`。
+
+### 2026-10-04：Matrix/Vector 与 Complex 独立 OOC 复核（当前层级面积基线）
+
+在远端以 Vivado 2024.2 分别综合 `npu_matrix_vector_engine` 与 `npu_complex_engine`，目标器件
+`xc7a200tfbg484-3`，8.333 ns 时钟约束，报告取 `synth_design` 和 `opt_design` 后层级。Matrix/Vector
+为 **80,998 LUT、57,231 FF、53 RAMB36+17 RAMB18、225 DSP、0 LUTRAM**；setup WNS −0.765 ns、TNS
+−105.155 ns，211 个失败端点。Direct Array 子树 55,583 LUT，占顶层 68.62%；其中 PE array 为
+22,097 LUT（顶层 27.28%），Direct controller 子树 27,193 LUT（顶层 33.57%），内含
+`npu_matrix_requant_pipeline` 20,262 LUT（顶层 25.02%）。MQR4 controller 子树为 14,788 LUT
+（顶层 18.26%）。这些值按父子层级报告，父项已包含子项，不能相加。
+
+Complex 为 **64,929 LUT、41,649 FF、12 RAMB36、100 DSP**，其中 LUTRAM 578；setup WNS −0.790 ns、
+TNS −32.376 ns，263 个失败端点。直接子模块面积靠前的是 controller 17,283 LUT（26.62%）、
+Online Softmax/PV 7,768（11.96%）、mixed-FMA stream 5,283（8.14%）、dynamic A8 stream 4,499
+（6.93%）、RMS/A8 stream 3,886（5.98%）和 quant stream 3,494（5.38%）。Matrix/Vector 与 Complex
+OOC 合计 145,927 LUT，已超过 XC7A200T 标称约 133.8k LUT，且尚未加入 CPU、互连和外设；因此面积
+主攻应先落在 MQR1 requant、PE array、Complex controller 与 Softmax/PV 的结构优化。两个 OOC 的
+WNS 都是负值，当前综合不满足 120 MHz；这轮没有改变 RTL 面积，不记录面积收益。报告与 DCP：
+远端 `.work/area_recheck_20261004/{mv,complex}/`。
+
+### 7.26 Complex Softmax/PV 复用全局 FMA lane（2026-10-05，面积正向但时序拒收）
+
+尝试把 `ONLINE_SOFTMAX_PV` 内的四条 32-bit 向量 FMA 改接 Complex 全局 lane 0–3，目标是移除 Online 子模块重复实例化的乘加流水。独立 Online Softmax/PV 与完整 Complex engine Verilator 回归通过；完整 Complex OOC 同源 A/B 使用远端 Vivado 2024.2、`xc7a200tfbg484-3`、8.333 ns 约束，基线（本地四 lane）为 **65,066 LUT / 41,677 FF / 12 RAMB36 / 100 DSP**，共享候选为 **62,533 LUT（−2,533，−3.9%）/ 39,202 FF / 12 RAMB36 / 92 DSP**。LUTRAM 均为 578。
+
+面积下降没有通过时序门禁：setup WNS 从 **−0.813 ns 恶化至 −1.012 ns**，TNS 从 −27.179 ns 恶化至 −100.469 ns，失败端点从 84 增至 255；WHS 均为 −0.076 ns。最差路径仍在 Online PV buffer/read-kind 控制，逻辑深度从 12 增至 14 级。当前 SoC 生产实例因此恢复为本地 FMA lane，共享模式保留为实验接口，不计为已接受优化、不提交该面积候选。候选与基线 OOC 报告、DCP、层级利用率及时序报告在远端 `.work/area_fma_share_20261005/{candidate,baseline}/`；两组 Complex 仿真日志在同目录 `sim/`。
+
+这次结果表明 FMA lane 共享确实消除了重复算术面积，但全局仲裁/响应所有权控制成为 timing 代价，不能直接在全局层级合并。后续面积主线应优先拆分可静态裁剪的 opcode 数据通路，并以真实 Qwen 指令图验证 feature profile；对任何 lane/PE 折减，先测完整 token 周期，再做器件 OOC，要求结果正确、吞吐不退且 120 MHz setup WNS 为正。当前 M/V+Complex OOC 合计仍约 145,952 LUT，距 80,000 上限约 65,952 LUT；本轮没有可接受的面积收益。
+
+补充的“两条 lane 外接、两条保留本地”折中候选保持四 lane 并行数，但完整 Complex engine Verilator 在仿真时间 341,465,000 ns 触发任务完成超时，未通过功能门禁，因此没有运行 OOC；随后已将生产实例恢复为 `EXTERNAL_FMA_MASK=4'b0000`。该失败说明部分 lane 混用仍存在共享响应归属或状态推进问题，不能仅凭 lane 数和模块级回归推定可替换。
+
+### 7.27 SoC W4A8 专用 PE 数据通路裁剪（2026-10-05，OOC 正向）
+
+对 Qwen SoC 的 Direct Array PE 增加编译期 `W4A8_ONLY` 专用模式：固定选择既有 4×8 乘法叶的 W4A8 路径，综合时移除 PE 内 INT8、INT16 的 operand 选择与归约模式。四个物理 PE、乘法器数量、流水级和 Direct Array/MQR4 接口均不变；通用 RTL 默认仍保留原多位宽路径，SoC 顶层提供 W4A8 专用配置。它只适用于 Matrix 命令被编译器约束为 INT8 dtype + W4A8 标志的模型包。
+
+远端 Vivado 2024.2、`xc7a200tfbg484-3`、同一 Matrix/Vector 顶层 OOC 对照中，Scalar/Vector fallback 均关闭，120 MHz setup 约束为 8.333 ns、uncertainty 0.235 ns：
+
+| 配置 | Slice LUT | FF | BRAM tile | DSP | 120 MHz WNS / TNS | setup 失败端点 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 通用多位宽 PE | 64,952 | 44,838 | 57.5 | 121 | −0.515 / −36.549 ns | 160 |
+| W4A8 专用 PE | 63,045 | 44,752 | 57.5 | 121 | −0.176 / −12.640 ns | 72 |
+
+净减少 **1,907 LUT（2.94%）**，阵列子树由 22,376 降至 20,467 LUT；FF 减少 86，BRAM、DSP 和 PE 发射吞吐不变。120 MHz WNS 仍为负，不能据此声称 120 MHz 收敛。对两份同一综合 checkpoint 重新应用 10.0 ns 约束后，100 MHz WNS 分别为 **+1.152 ns** 与 **+1.491 ns**，均无 setup/hold 失败端点。
+
+Direct Array 覆盖 W4A8 重量化、MQR2/MQR3 compact 输出、Qwen K=256/896/1024/1280/4864 和 INT8/INT16 通用基线路径回归通过；独立 W4A8 专用 PE 测试通过；远端 SoC `lint-integration` 通过。上述验证没有替代完整 Qwen SoC 对话验收。该步是同一吞吐下的小幅面积进展，但 Matrix/Complex 80,000 LUT 总目标尚未接近；后续需优先压缩 MQR1 requant（12,190 LUT）、MQR4 controller（14,332 LUT）和 Complex 的浮点/控制复用。
+
+同一远端机器另对当前 Complex 源码执行了独立 OOC，结果为 **62,533 LUT / 39,202 FF / 12 BRAM tile / 92 DSP / 578 LUTRAM**；120 MHz setup WNS **−1.012 ns**、hold WHS **−0.076 ns**。在 100 MHz 重定时下 setup WNS 为 **+0.655 ns**，但 hold 仍有 328 个失败端点、WHS **−0.076 ns**。与上述 W4A8 专用 Matrix/Vector 合计 **125,578 LUT**，高于 80,000 上限 **45,578 LUT**，也只比 XC7A200T 标称 134,600 Slice LUT 少约 9,022 LUT，尚未计 CPU、SoC interconnect 和外设。故本轮只能记录为 Matrix/Vector 局部正向进展，不能声称全 SoC 已可部署；Complex 还需修复 hold 与减少 LUT。Complex OOC 报告位于远端 `.work/complex_current_20261005/`，100 MHz 重定时报告为 `.work/complex_current_20261005_100_timing.rpt`。
+
+Matrix/Vector 专用参数相关源文件与远端 OOC 源码 SHA-256 一致。本次相关 RTL、OOC 脚本与面积记录已单独提交为 `1c04d62`；工作树中仍有其他模块的既有未提交改动，没有纳入该提交。

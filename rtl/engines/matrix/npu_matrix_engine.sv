@@ -2,6 +2,7 @@ module npu_matrix_engine #(
   parameter bit LOCAL_PSUM_ENABLE = 1'b1,
   parameter bit SCALAR_ENABLE = 1'b1,
   parameter bit OUTER_ENABLE = 1'b1,
+  parameter bit W4A8_ONLY = 1'b0,
   parameter int unsigned BASE_MUL_ROWS = 16,
   parameter int unsigned BASE_MUL_COLS = 16,
   localparam int unsigned GROUP_COUNT =
@@ -208,7 +209,9 @@ module npu_matrix_engine #(
     (scalar_pe_req_dtype_a == NPU_DTYPE_INT4 ||
      scalar_pe_req_dtype_a == NPU_DTYPE_INT8) &&
     (scalar_pe_req_dtype_b == NPU_DTYPE_INT4 ||
-     scalar_pe_req_dtype_b == NPU_DTYPE_INT8);
+     scalar_pe_req_dtype_b == NPU_DTYPE_INT8) &&
+    (scalar_pe_req_dtype_a != NPU_DTYPE_INT4 ||
+     scalar_pe_req_dtype_b != NPU_DTYPE_INT4);
   wire scalar_array_int16_pair =
     scalar_pe_req_dtype_a == NPU_DTYPE_INT16 &&
     scalar_pe_req_dtype_b == NPU_DTYPE_INT16;
@@ -242,14 +245,6 @@ module npu_matrix_engine #(
     shared_array_uop_row_operands = '0;
     shared_array_uop_col_operands = '0;
     case (shared_pe_req_dtype_a_i)
-      NPU_DTYPE_INT4: begin
-        for (integer lane = 0; lane < 16; lane++) begin
-          shared_array_uop_row_operands[lane*32 +: 4] =
-            shared_pe_req_operand_a_i[lane*4 +: 4];
-          shared_array_uop_col_operands[lane*32 +: 4] =
-            shared_pe_req_operand_b_i[lane*4 +: 4];
-        end
-      end
       NPU_DTYPE_INT8: begin
         for (integer lane = 0; lane < 8; lane++) begin
           shared_array_uop_row_operands[lane*32 +: 8] =
@@ -271,10 +266,6 @@ module npu_matrix_engine #(
 
   always_comb begin
     case (shared_pe_req_dtype_a_i)
-      NPU_DTYPE_INT4: begin
-        shared_pe_element_count = 5'd16;
-        shared_pe_lane_mask = 16'hffff;
-      end
       NPU_DTYPE_INT8: begin
         shared_pe_element_count = 5'd8;
         shared_pe_lane_mask = 16'h00ff;
@@ -293,6 +284,7 @@ module npu_matrix_engine #(
   assign shared_pe_request_supported =
     shared_pe_req_elementwise_i &&
     shared_pe_req_dtype_a_i == shared_pe_req_dtype_b_i &&
+    shared_pe_req_dtype_a_i != NPU_DTYPE_INT4 &&
     shared_pe_req_group_enable_i == 4'b0001 &&
     shared_pe_element_count != 5'd0;
 
@@ -520,7 +512,9 @@ module npu_matrix_engine #(
 
   generate
     if (OUTER_ENABLE) begin : g_outer_engine
-      npu_matrix_direct_array_engine u_multi_dtype_outer_engine (
+      npu_matrix_direct_array_engine #(
+        .W4A8_ONLY(W4A8_ONLY)
+      ) u_multi_dtype_outer_engine (
         .clk_i(clk_i),
         .reset_n(reset_n),
         .task_valid_i(multi_dtype_outer_task_valid),
