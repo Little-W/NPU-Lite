@@ -54,6 +54,18 @@ Complex RoPE stream 的 4×168-bit 输出 FIFO 改用显式寄存器项后，Com
 
 窗口调度先受同源完整前缀 A/B 结果约束：epilogue 双 bank 将 Matrix/Complex overlap 增加 15,072 cycles，却令每个 position 周期上升 0.321%、DMA/compute overlap 下降 0.855%，因此不保留；当前可测 Matrix/Complex overlap 约占总周期 1.2%，Matrix 活跃计算窗口 PE issue 利用率为 100%。这些数据不支持直接砍 Matrix PE 来换面积，也不支持仅为提高重叠百分比接受更慢的 token。下一轮面积应集中到 MQR1 requant、MQR4 控制/地址通路与 Complex controller/Softmax 控制；要做 PE 或 Complex SIMD 缩减，先用真实 token 的周期增量判定能否被 DMA 空窗覆盖，再决定面积交换。
 
+### 面积压缩量级审查
+
+按当前远端 OOC hierarchy，达到 80,000 LUT 的工程拆分至少要求 Matrix/Vector 进入约 44,000 LUT、Complex 进入约 36,000 LUT；这是从总额度倒推的阶段目标，尚未包含 SoC CPU、AXI 和外设的 LUT 预算：
+
+| 分区 | 当前 LUT | 阶段目标 | 需压缩 |
+| --- | ---: | ---: | ---: |
+| Matrix/Vector W4A8 profile | 63,045 | 44,000 | 19,045 |
+| Complex | 62,483 | 36,000 | 26,483 |
+| 合计 | 125,528 | 80,000 | 45,528 |
+
+Matrix 当前大块为 Direct Array 48,674 LUT（内含 MQR1 12,190、Direct controller 本体 8,068 与 datapath 28,404）和 MQR4 controller 14,323 LUT。Complex 当前大块为 controller 17,251 LUT、四条 FMA pipeline 合计约 12,516 LUT、dynamic A8 4,608、RMS A8 3,982、quant 3,492 LUT。因而单独删除小型 FIFO/辅助 opcode 只能带来几百 LUT，无法达到分区目标；下一轮应以 MQR1/MQR4 控制通路和 Complex 控制/算子共享为主要结构候选，同时做真实 token 延迟 A/B。若功能与吞吐门禁不允许相应裁剪，则需要重新审视 80k cap 与完整功能集之间的可实现性，不能把局部 OOC 减少当作达标。
+
 OOC 报告和 DCP 位于远端：
 `.work/matrix_complex_current_20261005/{mv_scalar1,mv_scalar0,complex}/`。
 
