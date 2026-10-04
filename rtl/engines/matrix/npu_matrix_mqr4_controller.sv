@@ -327,7 +327,7 @@ module npu_matrix_mqr4_controller #(
     (double_scratch ? ({19'd0,group_q[0]}<<6) : 20'd0)+
     ({16'd0,scratch_req_q}<<3);
   wire [19:0] activation_stream_addr = activation_addr+
-    ({14'd0,group_q}<<7)+({15'd0,activation_req_q}<<3);
+    {7'd0,group_q,activation_req_q[3:0],3'b000};
   wire [5:0] wide_beat_count = desc_compact_wide
     ? {1'b0,desc_tile_cols[4:0]} : {desc_tile_cols[4:0],1'b0};
   wire [19:0] wide_stream_addr = wide_addr+({14'd0,wide_req_q}<<3);
@@ -1046,8 +1046,8 @@ module npu_matrix_mqr4_controller #(
               activation_sum_q <= activation_sum_q+activation_beat_sum;
             if (l1_rsp_status_i != 0) begin
               status_q <= memory_status_to_task(l1_rsp_status_i);
-              fault_q <= {28'd0,activation_addr+({14'd0,group_q}<<7)+
-                          ({15'd0,activation_rsp_q}<<3)};
+              fault_q <= {28'd0,activation_addr+
+                          {7'd0,group_q,activation_rsp_q[3:0],3'b000}};
               activation_error_q <= 1'b1;
             end
             if (activation_error_q || l1_rsp_status_i != 0) begin
