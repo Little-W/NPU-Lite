@@ -48,6 +48,12 @@ SoC 集成顶层 `NPU_MATRIX_SCALAR_ENABLE` 默认值从 1 改为 0。底层参�
 - WNS 分别为 −0.515 ns 与 −0.813 ns，120 MHz 尚未满足时序；不能称为可部署综合通过。
 - SoC 顶层默认参数裁剪后，仍需重跑 SoC elaboration 与当前真实 Qwen 包对话测试；本轮没有做完整 SoC token 性能验收。
 
+## 2026-10-05 后续：面积基线和窗口重叠门禁
+
+Complex RoPE stream 的 4×168-bit 输出 FIFO 改用显式寄存器项后，Complex OOC 净减少 50 LUT、LUTRAM 减少 112，增加 646 FF；120 MHz WHS 从 −0.076 改善到 −0.064 ns、失败端点减少 34，但 setup WNS 仍为 −1.012 ns，不能算作 FPGA 时序通过。组合最新 W4A8 专用 Matrix/Vector OOC 后，Matrix+Complex 为 125,528 LUT，离 80,000 上限仍差 45,528 LUT；本项是很小的稳妥改善，不能掩盖主要面积缺口。
+
+窗口调度先受同源完整前缀 A/B 结果约束：epilogue 双 bank 将 Matrix/Complex overlap 增加 15,072 cycles，却令每个 position 周期上升 0.321%、DMA/compute overlap 下降 0.855%，因此不保留；当前可测 Matrix/Complex overlap 约占总周期 1.2%，Matrix 活跃计算窗口 PE issue 利用率为 100%。这些数据不支持直接砍 Matrix PE 来换面积，也不支持仅为提高重叠百分比接受更慢的 token。下一轮面积应集中到 MQR1 requant、MQR4 控制/地址通路与 Complex controller/Softmax 控制；要做 PE 或 Complex SIMD 缩减，先用真实 token 的周期增量判定能否被 DMA 空窗覆盖，再决定面积交换。
+
 OOC 报告和 DCP 位于远端：
 `.work/matrix_complex_current_20261005/{mv_scalar1,mv_scalar0,complex}/`。
 

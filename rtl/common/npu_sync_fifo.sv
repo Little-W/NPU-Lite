@@ -13,7 +13,10 @@ module npu_sync_fifo #(
   // When set, a full FIFO does not expose the downstream ready signal at its
   // input. This deliberately trades one upstream stall at the full-to-not-full
   // transition for a hard combinational timing boundary.
-  parameter bit CUT_READY = 1'b0
+  parameter bit CUT_READY = 1'b0,
+  // Store shallow payloads in registers instead of inferring a distributed
+  // or block RAM. Useful when direct RAM-address paths need extra hold delay.
+  parameter bit REGISTER_STORAGE = 1'b0
 ) (
   input  logic             clk_i,
   input  logic             reset_n,
@@ -126,6 +129,58 @@ module npu_sync_fifo #(
           head_q <= s_data_i;
         if (push && valid_q && (!pop || full_q))
           tail_q <= s_data_i;
+      end
+    end
+  end else if (REGISTER_STORAGE) begin : g_register_entries
+    localparam int unsigned PTR_WIDTH = $clog2(DEPTH);
+    localparam int unsigned COUNT_WIDTH = $clog2(DEPTH + 1);
+    logic [WIDTH-1:0] payload_q [0:DEPTH-1];
+    logic [PTR_WIDTH-1:0] head_q, tail_q;
+    logic [COUNT_WIDTH-1:0] count_q;
+    wire [PTR_WIDTH-1:0] next_head = head_q == PTR_WIDTH'(DEPTH - 1)
+        ? '0 : head_q + 1'b1;
+    wire [PTR_WIDTH-1:0] next_tail = tail_q == PTR_WIDTH'(DEPTH - 1)
+        ? '0 : tail_q + 1'b1;
+    wire push = s_valid_i && s_ready_o;
+    wire pop = m_valid_o && m_ready_i;
+
+    assign s_ready_o = count_q < COUNT_WIDTH'(DEPTH) || (!CUT_READY && pop);
+    assign m_valid_o = count_q != 0;
+    assign empty_after_o = !push &&
+        (count_q == 0 || (pop && count_q == COUNT_WIDTH'(1)));
+
+    always_comb begin
+      m_data_o = '0;
+      for (integer entry = 0; entry < DEPTH; entry++) begin
+        if (head_q == PTR_WIDTH'(entry))
+          m_data_o = payload_q[entry];
+      end
+    end
+
+    always_ff @(posedge clk_i or negedge reset_n) begin
+      if (!reset_n) begin
+        head_q <= '0;
+        tail_q <= '0;
+        count_q <= '0;
+      end else if (clear_i) begin
+        head_q <= '0;
+        tail_q <= '0;
+        count_q <= '0;
+      end else begin
+        if (pop) head_q <= next_head;
+        if (push) tail_q <= next_tail;
+        case ({push, pop})
+          2'b10: count_q <= count_q + 1'b1;
+          2'b01: count_q <= count_q - 1'b1;
+          default: begin end
+        endcase
+      end
+    end
+
+    for (genvar entry = 0; entry < DEPTH; entry++) begin : g_entry_register
+      always_ff @(posedge clk_i) begin
+        if (!clear_i && push && tail_q == PTR_WIDTH'(entry))
+          payload_q[entry] <= s_data_i;
       end
     end
   end else begin : g_ram_entries

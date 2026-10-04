@@ -1,7 +1,8 @@
 module npu_fifo_test_case #(
   parameter int unsigned WIDTH = 64,
   parameter int unsigned DEPTH = 2,
-  parameter bit CIRCULAR_DEPTH2 = 1'b0
+  parameter bit CIRCULAR_DEPTH2 = 1'b0,
+  parameter bit REGISTER_STORAGE = 1'b0
 ) (output logic done_o);
   logic clk;
   logic reset_n;
@@ -19,7 +20,8 @@ module npu_fifo_test_case #(
 
   always #5 clk = ~clk;
   npu_sync_fifo #(
-    .WIDTH(WIDTH), .DEPTH(DEPTH), .CIRCULAR_DEPTH2(CIRCULAR_DEPTH2)
+    .WIDTH(WIDTH), .DEPTH(DEPTH), .CIRCULAR_DEPTH2(CIRCULAR_DEPTH2),
+    .REGISTER_STORAGE(REGISTER_STORAGE)
   ) dut (
     .clk_i(clk), .reset_n(reset_n), .clear_i(clear),
     .s_valid_i(s_valid), .s_ready_o(s_ready), .s_data_i(s_data),

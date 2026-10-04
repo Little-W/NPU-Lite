@@ -322,4 +322,10 @@ Direct Array 覆盖 W4A8 重量化、MQR2/MQR3 compact 输出、Qwen K=256/896/1
 
 同一远端机器另对当前 Complex 源码执行了独立 OOC，结果为 **62,533 LUT / 39,202 FF / 12 BRAM tile / 92 DSP / 578 LUTRAM**；120 MHz setup WNS **−1.012 ns**、hold WHS **−0.076 ns**。在 100 MHz 重定时下 setup WNS 为 **+0.655 ns**，但 hold 仍有 328 个失败端点、WHS **−0.076 ns**。与上述 W4A8 专用 Matrix/Vector 合计 **125,578 LUT**，高于 80,000 上限 **45,578 LUT**，也只比 XC7A200T 标称 134,600 Slice LUT 少约 9,022 LUT，尚未计 CPU、SoC interconnect 和外设。故本轮只能记录为 Matrix/Vector 局部正向进展，不能声称全 SoC 已可部署；Complex 还需修复 hold 与减少 LUT。Complex OOC 报告位于远端 `.work/complex_current_20261005/`，100 MHz 重定时报告为 `.work/complex_current_20261005_100_timing.rpt`。
 
-Matrix/Vector 专用参数相关源文件与远端 OOC 源码 SHA-256 一致。本次相关 RTL、OOC 脚本与面积记录已单独提交为 `1c04d62`；工作树中仍有其他模块的既有未提交改动，没有纳入该提交。
+Matrix/Vector 专用参数相关源文件与远端 OOC 源码 SHA-256 一致。本次相关 RTL、OOC 脚本与面积记录已单独提交为 `f281fd4`；工作树中仍有其他模块的既有未提交改动，没有纳入该提交。
+
+### 7.28 RoPE 输出 FIFO 改为显式寄存器项（2026-10-05，微小 LUT 改善，时序仍未过）
+
+Complex RoPE 输出 FIFO 的 4×168-bit payload 原先推断为 LUTRAM，最短 hold 路径从 RoPE 流水输出触及该 FIFO 存储端。为避免地址/写控制直接落在 RAMD32 输入并减少 LUTRAM，`npu_sync_fifo` 增加默认关闭的 `REGISTER_STORAGE` 选项；逐项常量索引写使能和显式读 mux 确保 Vivado 不会再次将寄存器数组推断成 LUTRAM。该选项只用于 RoPE 输出 FIFO，其他 FIFO 的默认推断方式保持不变。
+
+远端 Vivado 2024.2、`xc7a200tfbg484-3`、相同 Complex OOC 顶层和 8.333 ns 约束对照结果：Slice LUT **62,533→62,483（−50）**，LUTRAM **578→466（−112）**，FF **38,875→39,521（+646）**，BRAM tile 12、DSP 92 不变。120 MHz setup WNS 仍为 **−1.012 ns**；hold WHS 从 **−0.076 改善到 −0.064 ns**，失败端点从 328 减至 294，尚未修复。`make -C rtl/common test`、`make -C rtl/engines complex-rope-stream` 与完整 `make -C rtl/engines complex` 均通过；FIFO 深度、握手和每拍吞吐合同不变。候选 OOC 报告位于远端 `.work/complex_rope_regfifo_explicit_20261005/`。与 Matrix/Vector 的 63,045 LUT 合计为 **125,528 LUT**，距 80,000 仍差 **45,528 LUT**。这是净 LUT 小幅下降和 LUTRAM 减少，不代表时序或 SoC FPGA 部署验收。

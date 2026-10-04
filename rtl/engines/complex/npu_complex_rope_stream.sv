@@ -130,7 +130,8 @@ module npu_complex_rope_stream (
   wire [19:0] out_addr1 = out_m_data[167:148];
   logic out_write_second_q;
 
-  npu_sync_fifo #(.WIDTH(168), .DEPTH(4)) u_output_fifo (
+  npu_sync_fifo #(.WIDTH(168), .DEPTH(4), .REGISTER_STORAGE(1'b1))
+  u_output_fifo (
     .clk_i(clk_i),
     .reset_n(reset_n),
     .clear_i(task_start),
