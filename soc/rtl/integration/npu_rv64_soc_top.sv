@@ -48,7 +48,11 @@ module npu_rv64_soc_top #(
     // the legacy eight-burst implementation; DDR-tuned simulations may
     // increase it to hide longer first-beat latency.
     parameter int unsigned NPU_MIF_READ_OUTSTANDING = 8,
-    parameter int unsigned NPU_MIF_DMA_WINDOW_WHILE_PROGRAM_WAITS = 4
+    parameter int unsigned NPU_MIF_DMA_WINDOW_WHILE_PROGRAM_WAITS = 4,
+    // The Qwen/LLM SoC profile emits Direct Array and MQR4 matrix work. Keep
+    // the generic scalar GEMM fallback selectable for other models, but omit
+    // it from the FPGA-oriented default to save fabric area.
+    parameter bit NPU_MATRIX_SCALAR_ENABLE = 1'b0
 ) (
     input  logic clk_i,
     input  logic reset_n_i,
@@ -492,6 +496,7 @@ module npu_rv64_soc_top #(
 
     npu_single_core_top #(
         .L1_BYTES(NPU_L1_BYTES),
+        .MATRIX_SCALAR_ENABLE(NPU_MATRIX_SCALAR_ENABLE),
         .MIF_READ_OUTSTANDING(NPU_MIF_READ_OUTSTANDING),
         .MIF_DMA_WINDOW_WHILE_PROGRAM_WAITS(
             NPU_MIF_DMA_WINDOW_WHILE_PROGRAM_WAITS)

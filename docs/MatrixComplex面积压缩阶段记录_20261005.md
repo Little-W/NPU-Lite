@@ -1,0 +1,51 @@
+# Matrix/Complex 面积压缩阶段记录（2026-10-05）
+
+## 目标与当前结论
+
+本轮以 XC7A200T `xc7a200tfbg484-3` 的 Vivado 2024.2 OOC 综合为依据，目标是 Matrix+Complex 不超过 80,000 LUT，同时保持当前 Qwen 指令路径可用。结果显示，当前 Matrix/Vector 与 Complex 合计仍明显高于目标；本轮落实的是一项面向 LLM SoC 配置的低风险裁剪，不能据此宣称 80k 目标已经达到，也不能宣称 FPGA 时序已经通过。
+
+## 同源综合结果
+
+远端综合脚本与源文件 SHA-256 已逐项核对，Matrix/Vector、Complex 的 OOC 结果均来自当前工作区 RTL。时钟约束为 8.333 ns（120 MHz），另设 0.235 ns uncertainty。
+
+| 配置 | Slice LUT | FF | BRAM Tile | DSP | WNS |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Matrix/Vector，通用 Scalar GEMM fallback 开启 | 73,917 | 52,753 | 61.5 | 129 | −0.515 ns |
+| Matrix/Vector，Scalar GEMM fallback 关闭 | 69,455 | 48,836 | 57.5 | 121 | −0.515 ns |
+| Complex | 65,066 | 41,677 | 12 | 100 | −0.813 ns |
+
+关闭 Scalar fallback 减少 4,462 LUT（相对开启配置约 6.0%），并未改变 OOC 最差路径；这项收益足以支持把该路径从面向 Qwen 的 SoC 默认构建中裁掉，但不能修复当前负 WNS。
+
+## 面积分布与可优化空间
+
+Matrix/Vector 的主要面积块为：Direct Array Engine 48,751 LUT，其中 controller 19,884、requant pipeline 12,190、datapath 28,860；阵列 22,658 LUT，四个 PE 各约 4.6–4.8k LUT。MQR4 controller 为 14,521 LUT，独立 Vector controller 为 2,054 LUT。父级层级已经包含子级面积，表中这些数字不能直接相加。
+
+Complex 为 65,066 LUT。最大层级包括 Complex controller 17,157、Online Softmax/PV 7,736、Dynamic A8 4,449、RMS/A8 3,910 LUT。Complex controller 的 RTL 状态和配置逻辑仍是主要压缩方向；单纯收窄 PE 或删除计算 opcode 会损伤当前算子覆盖，必须先有指令流和端到端语义证据。
+
+因此 Matrix+Complex 当前基线合计为 138,983 LUT；关闭 Scalar fallback 后为 134,521 LUT，距 80,000 LUT 仍差 54,521 LUT。此差距不能通过本轮 4,462 LUT 的裁剪解决，后续需要更大幅度的 datapath/控制复用，且需要以性能 A/B 证明代价可接受。
+
+## 已实施裁剪及指令覆盖依据
+
+SoC 集成顶层 `NPU_MATRIX_SCALAR_ENABLE` 默认值从 1 改为 0。底层参数仍可显式设为 1，恢复通用 Scalar GEMM fallback；其它集成若需要常规 GEMM/BMM 回退，也可以覆盖该参数。关闭时遇到既非 MQR4、也不满足 Direct Array 入口条件的 Matrix 指令会被拒绝，因此该构建应与面向 Direct Array/MQR4 的 LLM 编译输出配套使用。
+
+用于核对的现存 Qwen2.5 结构包中，cmd128 Matrix 编码包含 Direct GEMM 和 MQR4/MQR4_CONTINUE/MQR4_INLINE；没有基础 GEMM/BMM/GEMM_ACCUM/GEMM_ZERO 的 opcode 字段。该包 manifest 标为 `structural_compile_only`，所以 opcode 统计只能证明结构包没有依赖 Scalar opcode，不能替代当前权重包的 SoC 端到端推理验收。若将此默认用于新导出的包，必须先检查包内 Matrix opcode 覆盖；通用模型回归需要显式打开参数。
+
+## 调度窗口与性能约束
+
+历史同周期 SoC profile 中，Matrix 发射窗口内 PE slot 利用率约 100%，Matrix/Complex 重叠多在总周期的 1.3–1.7%；三 PE 的粗估需要约 4.5–4.8% 的有效重叠才能掩蔽峰值吞吐下降。近期的预取窗口与 epilogue 重排实验没有建立可复现的完整 token 周期收益，故本轮没有再削减物理 PE，也不把 task admission 顺序变化当作性能改善。
+
+继续寻求跨引擎窗口时，应优先检查 gate/up 等独立投影与可提前执行的 Complex SiLU/量化片段是否真正进入同一硬件 Task Table 窗口，再用同一模型包比较 Matrix/Complex 同周期计数、L1/DDR 等待、PE slots、完整 token 周期及输出语义。若实测 overlap 未覆盖削减 PE 引入的额外计算时间，则保留 PE 数量。
+
+## 验证与限制
+
+- 当前 Direct Array 回归通过，覆盖 W4A8、紧凑量化、多个 K 尺寸及阵列 PE 发射计数。
+- MQR4 execution 回归通过，覆盖 v3/v4、dense shift 与 legacy readback。
+- Complex engine 回归通过。
+- 远端 SoC Verilator `lint-integration` 通过；日志仍报告既有 CPU/互连宽度类 warning，以及 PE 的 `product_q/product_signed_q` 未驱动 warning（对应非活动的产品流水分支），本轮参数修改没有增加新 warning。
+- 远端编译器调度单测 `test_ready_prefetch_precedes_blocked_output_store` 和 `test_ready_future_prefetch_precedes_unrelated_compute` 通过；这验证 admission 顺序，不是完整模型的 overlap/周期 A/B。
+- Scalar fallback 开/关的 Matrix/Vector OOC 均完成；BRAM 映射正常，没有看到 LUTRAM。
+- WNS 分别为 −0.515 ns 与 −0.813 ns，120 MHz 尚未满足时序；不能称为可部署综合通过。
+- SoC 顶层默认参数裁剪后，仍需重跑 SoC elaboration 与当前真实 Qwen 包对话测试；本轮没有做完整 SoC token 性能验收。
+
+OOC 报告和 DCP 位于远端：
+`.work/matrix_complex_current_20261005/{mv_scalar1,mv_scalar0,complex}/`。
