@@ -556,28 +556,32 @@ module npu_matrix_direct_array_controller (
 
   assign quant_input_valid = state_q == ST_QUANT_ISSUE;
 
+  /* Requant descriptors accepted by incoming_base_valid are M=1 compact-C
+   * rows. Their complete output vector is exactly 16 columns; the former
+   * second 16-lane half duplicated width in the Q31 lane datapath. */
   npu_matrix_requant_pipeline #(
-    .LANES(32), .ACTIVATION_SUM_BITS(21)
+    .LANES(16), .ACTIVATION_SUM_BITS(21)
   ) u_requant_pipeline (
     .clk_i(clk_i),
     .reset_n(reset_n),
     .flush_i(state_q == ST_IDLE),
     .valid_i(quant_input_valid),
-    .accumulator_i(quant_accumulator),
-    .activation_sum_i(quant_activation_sum),
-    .weight_sum_i(quant_weight_sum),
-    .weight_zero_point_i(quant_weight_zero_point),
-    .prior_result_i(quant_prior_result),
-    .multiplier_i(quant_multiplier),
-    .shift_i(quant_shift),
+    .accumulator_i(quant_accumulator[16*32-1:0]),
+    .activation_sum_i(quant_activation_sum[16*32-1:0]),
+    .weight_sum_i(quant_weight_sum[16*16-1:0]),
+    .weight_zero_point_i(quant_weight_zero_point[16*8-1:0]),
+    .prior_result_i(quant_prior_result[16*32-1:0]),
+    .multiplier_i(quant_multiplier[16*32-1:0]),
+    .shift_i(quant_shift[16*6-1:0]),
     .input_zero_point_i(requant_input_zero_point),
     .group_size_i(logical_k_q),
     .output_zero_point_i(requant_output_zero_point),
     .activation_min_i(requant_activation_min),
     .activation_max_i(requant_activation_max),
     .valid_o(quant_output_valid),
-    .result_o(quant_result)
+    .result_o(quant_result[16*32-1:0])
   );
+  assign quant_result[32*32-1:16*32] = '0;
   wire use_a_cache = topology_q == TOPOLOGY_1X16 &&
                      (dtype_q == NPU_DTYPE_INT4 || w4a8_q || w6a8_q);
   wire a_cache_quant_prefetch_active = quant_profile_prefetch_active &&

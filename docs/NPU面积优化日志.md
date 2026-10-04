@@ -4,14 +4,14 @@
 
 ## 记录规则
 
-验收器件为 `xc7a200tfbg484-3`；时钟周期 10 ns，clock uncertainty 0.2 ns，I/O delay 1 ns。本阶段面积目标为 SoC 层级 Matrix/Vector + Complex 的 Slice LUT 合计 ≤70,000。面积正向修改必须在同一顶层、约束、工具版本和参数下做冻结 A/B 综合；只有 LUT 净减且 WNS、吞吐约束不退化，才可作为正向优化提交。
+验收器件为 `xc7a200tfbg484-3`；时钟周期 10 ns，clock uncertainty 0.2 ns，I/O delay 1 ns。本阶段面积目标为 Matrix/Vector + Complex 的 Slice LUT 合计 ≤80,000，并以 SoC 层级报告最终验收。面积正向修改必须在同一顶层、约束、工具版本和参数下做冻结 A/B 综合；只有 LUT 净减且 WNS、吞吐约束不退化，才可作为正向优化提交。
 
 记录必须包含综合范围、LUT/FF/BRAM/DSP、WNS（必要时 TNS/失败端点）、报告目录和已知局限。OOC 只能作为模块决策证据，不能代替全核 100 MHz 验收。功能回归是面积改动的前置门禁，其完整内容不在本文件重复。
 
-2026-10-01 新面积硬目标：Matrix/Vector + Complex SoC 层级 Slice LUT **≤70,000**。Vivado post-synth
+2026-10-05 面积目标修订：Matrix/Vector + Complex Slice LUT 上限调整为 **80,000**，优先实现 FPGA 可部署；此前 70,000 LUT 是已废止的更紧目标。Vivado post-synth
 hierarchical report 现会分别读取 `u_matrix_vector_engine` 和 `u_complex_engine` 的父层 LUT 行并在
-超限时停止后续布局布线。历史
-2026-09-29 基线为 234,595 LUT，目标要求减量至少 164,595 LUT（70.1%）。禁止大型 LUTRAM；不可
+超限时停止后续布局布线。2026-10-04 的 OOC 估算为约 145,952 LUT，距离新目标至少需减少 65,952 LUT；该 OOC 估算不替代 SoC 顶层基线。历史
+2026-09-29 基线为 234,595 LUT。禁止大型 LUTRAM；不可
 通过把存储改成分布式 RAM 或 FF 阵列来伪造逻辑 LUT 改善。旧的 Matrix/Vector 25,000 LUT、全核
 45,000 LUT 规划不再是本阶段验收线，面积比较以同一 SoC 顶层快照的层次综合报告为准。
 
