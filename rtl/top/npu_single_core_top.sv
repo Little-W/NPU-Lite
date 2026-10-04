@@ -11,6 +11,8 @@ module npu_single_core_top #(
     parameter int unsigned EVENT_COUNT  = 255,
     parameter int unsigned BASE_MUL_ROWS = 16,
     parameter int unsigned BASE_MUL_COLS = 16,
+    parameter bit MATRIX_SCALAR_ENABLE = 1'b1,
+    parameter bit VECTOR_ENABLE = 1'b1,
     // Keep the AXI read ring configurable so SoC builds can trade a small
     // amount of buffering for better DDR latency hiding.  The default keeps
     // the historical eight-burst contract; performance builds may override
@@ -1206,6 +1208,8 @@ module npu_single_core_top #(
     npu_matrix_vector_engine #(
         .RESPONSE_TAG_DEPTH(2),
         .BYPASS_ENTRIES(2),
+        .SCALAR_ENABLE(MATRIX_SCALAR_ENABLE),
+        .VECTOR_ENABLE(VECTOR_ENABLE),
         .BASE_MUL_ROWS(BASE_MUL_ROWS),
         .BASE_MUL_COLS(BASE_MUL_COLS)
     ) u_matrix_vector_engine (

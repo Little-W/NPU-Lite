@@ -5,6 +5,8 @@ module npu_matrix_vector_engine #(
   parameter int unsigned PE_ISSUE_INTERVAL = 1,
   parameter int unsigned BASE_MUL_ROWS = 16,
   parameter int unsigned BASE_MUL_COLS = 16,
+  parameter bit SCALAR_ENABLE = 1'b1,
+  parameter bit VECTOR_ENABLE = 1'b1,
   localparam int unsigned GROUP_COUNT =
     (BASE_MUL_ROWS / 4) * (BASE_MUL_COLS / 4),
   localparam int unsigned TAG_COUNT_W =
@@ -94,6 +96,8 @@ module npu_matrix_vector_engine #(
   output logic [31:0]                pe_idle_cycle_count_o
 );
 
+  import npu_engine_pkg::*;
+
   logic matrix_l1_req_valid;
   logic matrix_l1_req_ready;
   logic matrix_l1_req_write;
@@ -132,6 +136,7 @@ module npu_matrix_vector_engine #(
   logic matrix_engine_task_ready;
   logic vector_engine_task_valid;
   logic vector_engine_task_ready;
+  logic vector_disabled_done_q;
   logic matrix_task_inflight_q;
 
   logic memory_matrix_rsp_valid;
@@ -231,6 +236,7 @@ module npu_matrix_vector_engine #(
 
   npu_matrix_engine #(
     .OUTER_ENABLE(1'b1),
+    .SCALAR_ENABLE(SCALAR_ENABLE),
     .BASE_MUL_ROWS(BASE_MUL_ROWS),
     .BASE_MUL_COLS(BASE_MUL_COLS)
   ) u_matrix_engine (
@@ -359,62 +365,101 @@ module npu_matrix_vector_engine #(
     end
   end
 
-  npu_vector_engine u_vector_engine (
-    .clk_i(clk_i),
-    .reset_n(reset_n),
-    .task_valid_i(vector_engine_task_valid),
-    .task_ready_o(vector_engine_task_ready),
-    .opcode_i(vector_opcode_i),
-    .command_id_i(vector_command_id_i),
-    .desc_i(vector_desc_i),
-    .done_valid_o(vector_done_valid_o),
-    .done_ready_i(vector_done_ready_i),
-    .done_status_o(vector_done_status_o),
-    .done_fault_addr_o(vector_done_fault_addr_o),
-    .done_progress_o(vector_done_progress_o),
-    .l1_req_valid_o(vector_l1_req_valid),
-    .l1_req_ready_i(vector_l1_req_ready),
-    .l1_req_write_o(vector_l1_req_write),
-    .l1_req_addr_o(vector_l1_req_addr),
-    .l1_req_wdata_o(vector_l1_req_wdata),
-    .l1_req_wstrb_o(vector_l1_req_wstrb),
-    .l1_rsp_valid_i(vector_l1_rsp_valid),
-    .l1_rsp_ready_o(vector_l1_rsp_ready),
-    .l1_rsp_rdata_i(vector_l1_rsp_rdata),
-    .l1_rsp_status_i(vector_l1_rsp_status),
-    .fast_pair_req_valid_o(vector_fast_pair_req_valid),
-    .fast_pair_req_ready_i(vector_fast_pair_req_ready),
-    .fast_pair_src0_addr_o(vector_fast_pair_src0_addr),
-    .fast_pair_src1_addr_o(vector_fast_pair_src1_addr),
-    .fast_pair_src0_rsp_valid_i(vector_fast_pair_src0_rsp_valid),
-    .fast_pair_src0_rsp_ready_o(vector_fast_pair_src0_rsp_ready),
-    .fast_pair_src0_rsp_rdata_i(vector_fast_pair_src0_rsp_rdata),
-    .fast_pair_src0_rsp_status_i(vector_fast_pair_src0_rsp_status),
-    .fast_pair_src1_rsp_valid_i(vector_fast_pair_src1_rsp_valid),
-    .fast_pair_src1_rsp_ready_o(vector_fast_pair_src1_rsp_ready),
-    .fast_pair_src1_rsp_rdata_i(vector_fast_pair_src1_rsp_rdata),
-    .fast_pair_src1_rsp_status_i(vector_fast_pair_src1_rsp_status),
-    .pe_req_valid_o(vector_pe_req_valid),
-    .pe_req_ready_i(vector_pe_req_ready),
-    .pe_req_local_tag_o(vector_pe_req_tag),
-    .pe_req_elementwise_o(vector_pe_req_elementwise),
-    .pe_req_dtype_a_o(vector_pe_req_dtype_a),
-    .pe_req_dtype_b_o(vector_pe_req_dtype_b),
-    .pe_req_group_enable_o(vector_pe_req_group_enable),
-    .pe_req_operand_a_o(vector_pe_req_operand_a),
-    .pe_req_operand_b_o(vector_pe_req_operand_b),
-    .pe_rsp_valid_i(vector_pe_rsp_valid),
-    .pe_rsp_local_tag_i(vector_pe_rsp_tag),
-    .pe_rsp_elementwise_i(vector_pe_rsp_elementwise),
-    .pe_rsp_dtype_a_i(vector_pe_rsp_dtype_a),
-    .pe_rsp_dtype_b_i(vector_pe_rsp_dtype_b),
-    .pe_rsp_group_enable_i(vector_pe_rsp_group_enable),
-    .pe_rsp_pair_valid_i(vector_pe_rsp_pair_valid),
-    .pe_rsp_error_i(vector_pe_rsp_error),
-    .pe_rsp_dot_contributions_i(vector_pe_rsp_dot_contributions),
-    .pe_rsp_element_count_i(vector_pe_rsp_element_count),
-    .pe_rsp_elements_i(vector_pe_rsp_elements)
-  );
+  generate
+    if (VECTOR_ENABLE) begin : g_vector_engine
+      npu_vector_engine u_vector_engine (
+        .clk_i(clk_i),
+        .reset_n(reset_n),
+        .task_valid_i(vector_engine_task_valid),
+        .task_ready_o(vector_engine_task_ready),
+        .opcode_i(vector_opcode_i),
+        .command_id_i(vector_command_id_i),
+        .desc_i(vector_desc_i),
+        .done_valid_o(vector_done_valid_o),
+        .done_ready_i(vector_done_ready_i),
+        .done_status_o(vector_done_status_o),
+        .done_fault_addr_o(vector_done_fault_addr_o),
+        .done_progress_o(vector_done_progress_o),
+        .l1_req_valid_o(vector_l1_req_valid),
+        .l1_req_ready_i(vector_l1_req_ready),
+        .l1_req_write_o(vector_l1_req_write),
+        .l1_req_addr_o(vector_l1_req_addr),
+        .l1_req_wdata_o(vector_l1_req_wdata),
+        .l1_req_wstrb_o(vector_l1_req_wstrb),
+        .l1_rsp_valid_i(vector_l1_rsp_valid),
+        .l1_rsp_ready_o(vector_l1_rsp_ready),
+        .l1_rsp_rdata_i(vector_l1_rsp_rdata),
+        .l1_rsp_status_i(vector_l1_rsp_status),
+        .fast_pair_req_valid_o(vector_fast_pair_req_valid),
+        .fast_pair_req_ready_i(vector_fast_pair_req_ready),
+        .fast_pair_src0_addr_o(vector_fast_pair_src0_addr),
+        .fast_pair_src1_addr_o(vector_fast_pair_src1_addr),
+        .fast_pair_src0_rsp_valid_i(vector_fast_pair_src0_rsp_valid),
+        .fast_pair_src0_rsp_ready_o(vector_fast_pair_src0_rsp_ready),
+        .fast_pair_src0_rsp_rdata_i(vector_fast_pair_src0_rsp_rdata),
+        .fast_pair_src0_rsp_status_i(vector_fast_pair_src0_rsp_status),
+        .fast_pair_src1_rsp_valid_i(vector_fast_pair_src1_rsp_valid),
+        .fast_pair_src1_rsp_ready_o(vector_fast_pair_src1_rsp_ready),
+        .fast_pair_src1_rsp_rdata_i(vector_fast_pair_src1_rsp_rdata),
+        .fast_pair_src1_rsp_status_i(vector_fast_pair_src1_rsp_status),
+        .pe_req_valid_o(vector_pe_req_valid),
+        .pe_req_ready_i(vector_pe_req_ready),
+        .pe_req_local_tag_o(vector_pe_req_tag),
+        .pe_req_elementwise_o(vector_pe_req_elementwise),
+        .pe_req_dtype_a_o(vector_pe_req_dtype_a),
+        .pe_req_dtype_b_o(vector_pe_req_dtype_b),
+        .pe_req_group_enable_o(vector_pe_req_group_enable),
+        .pe_req_operand_a_o(vector_pe_req_operand_a),
+        .pe_req_operand_b_o(vector_pe_req_operand_b),
+        .pe_rsp_valid_i(vector_pe_rsp_valid),
+        .pe_rsp_local_tag_i(vector_pe_rsp_tag),
+        .pe_rsp_elementwise_i(vector_pe_rsp_elementwise),
+        .pe_rsp_dtype_a_i(vector_pe_rsp_dtype_a),
+        .pe_rsp_dtype_b_i(vector_pe_rsp_dtype_b),
+        .pe_rsp_group_enable_i(vector_pe_rsp_group_enable),
+        .pe_rsp_pair_valid_i(vector_pe_rsp_pair_valid),
+        .pe_rsp_error_i(vector_pe_rsp_error),
+        .pe_rsp_dot_contributions_i(vector_pe_rsp_dot_contributions),
+        .pe_rsp_element_count_i(vector_pe_rsp_element_count),
+        .pe_rsp_elements_i(vector_pe_rsp_elements)
+      );
+    end else begin : g_vector_disabled
+      assign vector_engine_task_ready = !vector_disabled_done_q;
+      assign vector_done_valid_o = vector_disabled_done_q;
+      assign vector_done_status_o = NPU_STATUS_ILLEGAL_OPCODE;
+      assign vector_done_fault_addr_o = 48'd0;
+      assign vector_done_progress_o = 64'd0;
+      assign vector_l1_req_valid = 1'b0;
+      assign vector_l1_req_write = 1'b0;
+      assign vector_l1_req_addr = 20'd0;
+      assign vector_l1_req_wdata = 64'd0;
+      assign vector_l1_req_wstrb = 8'd0;
+      assign vector_l1_rsp_ready = 1'b0;
+      assign vector_fast_pair_req_valid = 1'b0;
+      assign vector_fast_pair_src0_addr = 20'd0;
+      assign vector_fast_pair_src1_addr = 20'd0;
+      assign vector_fast_pair_src0_rsp_ready = 1'b0;
+      assign vector_fast_pair_src1_rsp_ready = 1'b0;
+      assign vector_pe_req_valid = 1'b0;
+      assign vector_pe_req_tag = 11'd0;
+      assign vector_pe_req_elementwise = 1'b0;
+      assign vector_pe_req_dtype_a = 2'd0;
+      assign vector_pe_req_dtype_b = 2'd0;
+      assign vector_pe_req_group_enable = 4'd0;
+      assign vector_pe_req_operand_a = 256'd0;
+      assign vector_pe_req_operand_b = 256'd0;
+      always_ff @(posedge clk_i or negedge reset_n) begin
+        if (!reset_n)
+          vector_disabled_done_q <= 1'b0;
+        else begin
+          if (vector_disabled_done_q && vector_done_ready_i)
+            vector_disabled_done_q <= 1'b0;
+          if (vector_engine_task_valid && vector_engine_task_ready)
+            vector_disabled_done_q <= 1'b1;
+        end
+      end
+    end
+  endgenerate
 
   /* Fast Vector MUL reads both source beats atomically into the two
    * registered memory-path request holders.  Port 0 temporarily uses the

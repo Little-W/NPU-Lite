@@ -49,3 +49,11 @@ SoC 集成顶层 `NPU_MATRIX_SCALAR_ENABLE` 默认值从 1 改为 0。底层参�
 
 OOC 报告和 DCP 位于远端：
 `.work/matrix_complex_current_20261005/{mv_scalar1,mv_scalar0,complex}/`。
+
+## SoC 专用 Vector 引擎裁剪候选
+
+层级报告显示独立 `npu_vector_engine` 占 3,005 LUT；Qwen2.5 结构命令包没有 Vector engine opcode 字段（cmd128 字段 16–25），其矩阵运算使用 Direct GEMM/MQR4，RMSNorm、Softmax、RoPE 等映射在 Complex。为避免把这 3k LUT 的通用 Vector 控制器和 ALU 固定带入 LLM SoC，新增 `VECTOR_ENABLE` 参数：通用 `npu_single_core_top` 与 `npu_matrix_vector_engine` 默认仍为 1，SoC LLM profile 默认设为 0；禁用时不发起 Vector L1/PE 请求，并把误发的 Vector task 以 `NPU_STATUS_ILLEGAL_OPCODE` 完成，不会无响应挂起。需要通用 Vector 指令的 SoC 可覆盖 `NPU_VECTOR_ENABLE=1`。
+
+同一 Matrix/Vector OOC 中同时关闭 Scalar 和 Vector 得到 **64,952 LUT**，相对两者均启用的 73,917 LUT 减少 **8,965 LUT（12.1%）**，相对仅关闭 Scalar 的 69,455 LUT 再减少 **4,503 LUT**。BRAM Tile 为 57.5，DSP 为 121；层级报告未见 LUTRAM。WNS 仍为 **−0.515 ns**，故 120 MHz 时序没有变好，也没有通过。加上当前 Complex OOC 65,066 LUT，合计为 **130,018 LUT**，仍比 80,000 目标高 **50,018 LUT**。
+
+远端 SoC `lint-integration` 通过，通用 Vector engine Verilator 回归 `tb_npu_vector_engine PASS pe_requests=47`，Scalar/Vector 双关闭 Matrix/Vector OOC 综合完成。结构包的 opcode census 是工作负载覆盖证据而非数值对话验收；本轮没有跑 SoC Qwen 完整聊天，也没有测到 Vector-disabled error response 的运行时握手波形。下一步应继续压缩高占比 Matrix Direct controller/MQR1 requant 与 Complex controller/Softmax 通路，再以真实 Qwen 包检查功能与时序。
