@@ -15,6 +15,10 @@ module npu_matrix_requant_pipeline #(
   /* Specialized LLM profiles use symmetric per-token A8 (za=0).  Keep the
    * general affine path as the default for all existing integrations. */
   parameter bit ASSUME_ZERO_INPUT_ZERO_POINT = 1'b0,
+  /* The standard MQR1 Q31 ABI stores a normalized positive multiplier with
+   * seven low zero bits.  This optional specialization computes the exact
+   * 24-bit significand product and restores those seven zeros after multiply. */
+  parameter bit ASSUME_Q31_LOW7_ZERO = 1'b0,
   localparam int unsigned ACTIVATION_DELTA_BITS = ACTIVATION_SUM_BITS + 1,
   localparam int unsigned ACTIVATION_CORRECTION_BITS =
     ACTIVATION_DELTA_BITS + 8,
@@ -128,6 +132,7 @@ module npu_matrix_requant_pipeline #(
     logic signed [CORRECTED_BITS-1:0] corrected_next;
     logic signed [31:0] corrected_saturated;
     logic signed [63:0] product_next;
+    logic signed [56:0] product_m24_next;
     logic signed [63:0] quotient_product_next;
     logic [6:0] byte_any;
     logic [7:0] byte_prefix;
@@ -198,8 +203,15 @@ module npu_matrix_requant_pipeline #(
         corrected_saturated = 32'sh8000_0000;
       else
         corrected_saturated = corrected_next[31:0];
-      product_next = corrected_q[lane]
-        * $signed(multiplier_correct_q[lane]);
+      if (ASSUME_Q31_LOW7_ZERO) begin
+        product_m24_next = $signed(corrected_q[lane]) *
+          $signed({1'b0, multiplier_correct_q[lane][30:7]});
+        product_next = {product_m24_next, 7'b0};
+      end else begin
+        product_m24_next = 57'sd0;
+        product_next = corrected_q[lane]
+          * $signed(multiplier_correct_q[lane]);
+      end
 
       quotient_product_next = $signed(product_q[lane]) >>> shift_product_q[lane];
       guard_product_next = 1'b0;
@@ -407,6 +419,10 @@ module npu_matrix_requant_pipeline #(
             multiplier_i[lane*32 + 31] ||
             shift_i[lane*6 +: 6] == 0)
           $fatal(1, "Matrix requant multiplier/shift is invalid");
+        if (ASSUME_Q31_LOW7_ZERO &&
+            (!multiplier_i[lane*32 + 30] ||
+             multiplier_i[lane*32 +: 7] != 7'd0))
+          $fatal(1, "Q31 low-7 specialization requires normalized M24 multiplier");
       end
       if (ACTIVATION_SUM_BITS < 32) begin
         for (integer lane = 0; lane < LANES; lane++) begin

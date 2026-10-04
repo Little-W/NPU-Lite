@@ -16,8 +16,8 @@ module tb_npu_matrix_requant_zero_a_equiv;
   logic signed [31:0] output_zero_point = 0;
   logic signed [31:0] activation_min = -32'sd32768;
   logic signed [31:0] activation_max = 32'sd32767;
-  logic generic_valid, specialized_valid;
-  logic signed [LANES*32-1:0] generic_result, specialized_result;
+  logic generic_valid, specialized_valid, q31_valid;
+  logic signed [LANES*32-1:0] generic_result, specialized_result, q31_result;
   integer accepted = 0;
   integer returned = 0;
   logic signed [20:0] random_activation_sum;
@@ -37,8 +37,22 @@ module tb_npu_matrix_requant_zero_a_equiv;
 
   npu_matrix_requant_pipeline #(
     .LANES(LANES), .ACTIVATION_SUM_BITS(21),
-    .ASSUME_ZERO_INPUT_ZERO_POINT(1'b1)
+    .ASSUME_ZERO_INPUT_ZERO_POINT(1'b1), .ASSUME_Q31_LOW7_ZERO(1'b1)
   ) u_specialized (
+    .clk_i(clk), .reset_n(reset_n), .flush_i(flush), .valid_i(valid_i),
+    .accumulator_i(accumulator), .activation_sum_i(activation_sum),
+    .weight_sum_i(weight_sum), .weight_zero_point_i(weight_zero_point),
+    .prior_result_i(prior_result), .multiplier_i(multiplier), .shift_i(shift),
+    .input_zero_point_i(input_zero_point), .group_size_i(group_size),
+    .output_zero_point_i(output_zero_point), .activation_min_i(activation_min),
+    .activation_max_i(activation_max), .valid_o(q31_valid),
+    .result_o(q31_result)
+  );
+
+  npu_matrix_requant_pipeline #(
+    .LANES(LANES), .ACTIVATION_SUM_BITS(21),
+    .ASSUME_ZERO_INPUT_ZERO_POINT(1'b1)
+  ) u_zero_a_generic_product (
     .clk_i(clk), .reset_n(reset_n), .flush_i(flush), .valid_i(valid_i),
     .accumulator_i(accumulator), .activation_sum_i(activation_sum),
     .weight_sum_i(weight_sum), .weight_zero_point_i(weight_zero_point),
@@ -54,10 +68,14 @@ module tb_npu_matrix_requant_zero_a_equiv;
   always @(negedge clk) begin
     if (generic_valid !== specialized_valid)
       $fatal(1, "specialized MQR1 valid timing diverged");
+    if (generic_valid !== q31_valid)
+      $fatal(1, "Q31-specialized MQR1 valid timing diverged");
     if (generic_valid) begin
       if (generic_result !== specialized_result)
         $fatal(1, "symmetric-A8 result mismatch at response %0d lane0 generic=%0d specialized=%0d",
           returned, $signed(generic_result[31:0]), $signed(specialized_result[31:0]));
+      if (generic_result !== q31_result)
+        $fatal(1, "Q31-specialized MQR1 result mismatch at response %0d", returned);
       returned <= returned + 1;
     end
   end
@@ -79,7 +97,7 @@ module tb_npu_matrix_requant_zero_a_equiv;
           weight_zero_point[lane*8 +: 8] = $random;
           prior_result[lane*32 +: 32] = $random;
           multiplier[lane*32 +: 32] =
-            32'h4000_0000 | ($random & 32'h3fff_ffff);
+            32'h4000_0000 | (($random & 32'h007f_ffff) << 7);
           shift[lane*6 +: 6] = 6'((cycle % 63) + 1);
         end
         output_zero_point = $random;

@@ -560,7 +560,8 @@ module npu_matrix_direct_array_controller (
    * rows. Their complete output vector is exactly 16 columns; the former
    * second 16-lane half duplicated width in the Q31 lane datapath. */
   npu_matrix_requant_pipeline #(
-    .LANES(16), .ACTIVATION_SUM_BITS(21)
+    .LANES(16), .ACTIVATION_SUM_BITS(21),
+    .ASSUME_Q31_LOW7_ZERO(1'b1)
   ) u_requant_pipeline (
     .clk_i(clk_i),
     .reset_n(reset_n),

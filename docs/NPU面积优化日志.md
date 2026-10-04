@@ -336,3 +336,27 @@ MQR1 通用路径需要支持非零 activation zero point，因此每个输出 l
 以 `xc7a200tfbg484-3`、Vivado 2024.2、LANES=16、ACTIVATION_SUM_BITS=21、8.333 ns 时钟及 0.235 ns uncertainty 对同一 MQR1 RTL 做 OOC A/B。通用版为 **7,525 LUT / 8,311 FF / 97 DSP**，专用版为 **7,397 LUT / 8,311 FF / 80 DSP**：减少 **128 LUT（1.70%）和 17 DSP**。两者 WNS 均为 **+2.161 ns**、WHS 均为 **+0.029 ns**，约束均通过。400 个连续有效周期、16 lane 的 Verilator 差分回归逐拍比较了 valid 与结果，全部一致。
 
 该收益只针对 MQR1 子模块；专用参数尚未接入默认 Matrix/SoC profile，所以不能折算为当前 Matrix+Complex 总 LUT 节省。启用前还需由编译器/包格式证明该 profile 的每条 MQR1 指令均使用 `za=0`，并完成完整 Matrix 与 SoC 综合和对话回归。当前 Matrix+Complex 约 **125,528 LUT**，距 80,000 上限约 **45,528 LUT**；本候选只是低风险局部改进，不改变总目标的可达性判断。
+
+### 7.29 MQR1 Q31 乘数低位静态裁剪（2026-10-05）
+
+标准 MQR1 multiplier 使用归一化正 Q31 格式：`M[30]=1`、`M[31]=0`，低 7 位恒为零。因此
+`accumulator × M` 可精确改写成 `accumulator × {1'b0, M[30:7]} << 7`。新增默认关闭的
+`ASSUME_Q31_LOW7_ZERO` 静态参数；Direct Array 的 AWQ requant 配置启用该分支，仿真断言检查
+归一化位和低 7 位合同。它不改累加、最终移位/RNE、饱和或流水级，只将每 lane 的乘数缩窄为
+24-bit significand，常规 affine 参数仍保留通用 32-bit 路径。
+
+同一 Vivado 2024.2 / `xc7a200tfbg484-3` / 16-lane MQR1 affine OOC A/B（8.333 ns、0.235 ns
+uncertainty）由 **7,525 LUT / 8,311 FF / 97 DSP** 降至 **6,949 LUT / 7,911 FF / 65 DSP**，
+节省 **576 LUT、400 FF、32 DSP**；WNS 从 +2.161 ns 改善至 +2.773 ns，WHS 均为 +0.029 ns。
+400 个连续有效周期、16 lane 差分检查逐拍验证通用与窄乘数结果及 valid 时序相同；Direct Array
+Verilator 回归也通过，包括 W4A8 与 INT8/INT16 的 MQR2/MQR3 覆盖。
+
+完整 Matrix/Vector OOC 的通用 W4A8 专用基线为 **63,045 LUT / 44,752 FF / 121 DSP**；接入 Q31
+缩窄后的当前候选为 **61,345 LUT / 44,554 FF / 89 DSP**，净减 **1,700 LUT（2.7%）、198 FF、
+32 DSP**。层级面积仍以阵列 **20,735 LUT**、Direct datapath **27,648 LUT**、requant pipeline
+**10,964 LUT** 为主；后续压缩应继续针对这些实测大块。120 MHz OOC WNS 从基线 −0.176 ns
+变为 −0.992 ns，候选未通过 120 MHz 门禁。对候选 OOC DCP 重新施加 10.0 ns 时钟后，WNS 为
++0.675 ns、WHS 为 +0.013 ns、setup/hold 失败端点均为 0；这说明 Matrix/Vector OOC 在 100 MHz
+满足时序，但并不替代全 SoC 时序验收。Matrix+Complex 当前约 **123,878 LUT**，比 80,000 上限多约 **43,878 LUT**，
+且不含 SoC 其余逻辑。候选报告和波形在远端 `.work/ooc_mqr1_q31_affine_20261005/`、
+`.work/ooc_q31_20261005/mv/` 与 `.work/logs/mqr1_q31_equiv_20261005.log`。
