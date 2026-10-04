@@ -178,6 +178,14 @@ matrix-requant:
 		tb/tb_npu_matrix_requant_pipeline.sv
 	vvp $(OBJ_ROOT)/matrix-requant/tb_npu_matrix_requant_pipeline.vvp
 
+matrix-requant-zero-a:
+	verilator --binary --timing -Wno-fatal \
+		--top-module tb_npu_matrix_requant_zero_a_equiv \
+		-Mdir $(OBJ_ROOT)/matrix-requant-zero-a \
+		matrix/npu_matrix_requant_pipeline.sv \
+		tb/tb_npu_matrix_requant_zero_a_equiv.sv
+	$(OBJ_ROOT)/matrix-requant-zero-a/Vtb_npu_matrix_requant_zero_a_equiv
+
 matrix-mqr4-wide:
 	mkdir -p $(OBJ_ROOT)/matrix-mqr4-wide
 	iverilog -g2012 -s tb_npu_matrix_mqr4_wide_reduce \
