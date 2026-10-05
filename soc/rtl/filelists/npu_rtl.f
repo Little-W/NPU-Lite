@@ -58,6 +58,7 @@ rtl/engines/dma/npu_eth_dma_axis_frontend.sv
 rtl/engines/dma/npu_eth_udp_axis_parser.sv
 rtl/engines/dma/npu_dma_engine.sv
 rtl/engines/dma/npu_dma_system_to_l1_stream.sv
+rtl/engines/matrix/npu_matrix_base_mul4x8.sv
 rtl/engines/matrix/npu_matrix_base_mul4.sv
 rtl/engines/matrix/npu_matrix_direct_array_controller.sv
 rtl/engines/matrix/npu_matrix_direct_array_datapath.sv

@@ -234,7 +234,9 @@ qwen3-rtl-sim-plugin: $(QWEN3_RTL_SIMV) $(QWEN3_RTL_SIM_LIB)
 qwen3-rtl-sim-fgp: $(QWEN3_RTL_SIMV_FGP) $(QWEN3_RTL_SIM_LIB)
 
 ram-attribute-check:
-	! rg -n '\(\*[[:space:]]*ram_style' --glob '*.sv' .
+	# Block RAM attributes are valid; reject distributed RAM except the 2-Kibit QACT lookup table.
+	! rg -n 'ram_style[[:space:]]*=[[:space:]]*"distributed"' --glob '*.sv' . | \
+		rg -v 'npu_complex_controller\.sv:.*qact_lut_q'
 
 lint: ram-attribute-check
 	$(VERILATOR) --lint-only $(VERILATOR_COMMON) --top-module npu_single_core_top $(RTL_SRCS)
@@ -540,6 +542,7 @@ engine-test:
 		engines/matrix/npu_matrix_requant_pipeline.sv \
 		engines/matrix/npu_matrix_direct_array_controller.sv \
 		engines/matrix/npu_matrix_direct_array_engine.sv \
+		engines/matrix/npu_matrix_base_mul4x8.sv \
 		engines/matrix/npu_matrix_base_mul4.sv \
 		engines/matrix/npu_matrix_mqr4_desc_decode.sv \
 		engines/matrix/npu_matrix_mqr4_scale_mul.sv \
@@ -591,7 +594,7 @@ direct-array-test:
 		engines/npu_engine_pkg.sv \
 		common/npu_sync_sdp_ram.sv \
 		common/npu_sync_fifo.sv \
-		engines/matrix/npu_matrix_base_mul4.sv \
+		engines/matrix/npu_matrix_base_mul4x8.sv \
 		engines/matrix/npu_matrix_segmented_adder64.sv \
 		engines/matrix/npu_matrix_outer_pe.sv \
 		engines/matrix/npu_reconfigurable_matrix_vector_array.sv \
@@ -623,7 +626,7 @@ direct-l1-test:
 		common/npu_sync_sdp_ram.sv \
 		common/npu_sync_fifo.sv \
 		memory/npu_l1buf.sv \
-		engines/matrix/npu_matrix_base_mul4.sv \
+		engines/matrix/npu_matrix_base_mul4x8.sv \
 		engines/matrix/npu_matrix_segmented_adder64.sv \
 		engines/matrix/npu_matrix_outer_pe.sv \
 		engines/matrix/npu_reconfigurable_matrix_vector_array.sv \
@@ -658,7 +661,7 @@ matrix-stream-test:
 		engines/matrix/npu_matrix_requant_pipeline.sv \
 		engines/matrix/npu_matrix_direct_array_controller.sv \
 		engines/matrix/npu_matrix_direct_array_engine.sv \
-		engines/matrix/npu_matrix_base_mul4.sv \
+		engines/matrix/npu_matrix_base_mul4x8.sv \
 		engines/matrix/npu_matrix_mqr4_desc_decode.sv \
 		engines/matrix/npu_matrix_mqr4_scale_mul.sv \
 		engines/matrix/npu_matrix_mqr4_summary_reduce.sv \

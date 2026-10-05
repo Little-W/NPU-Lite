@@ -5,7 +5,7 @@ set out [file normalize [lindex $argv 0]]
 file mkdir $out
 set_param general.maxThreads 1
 set sources [list $root/rtl/engines/npu_engine_pkg.sv \
-    $root/rtl/engines/matrix/npu_matrix_base_mul4.sv \
+    $root/rtl/engines/matrix/npu_matrix_base_mul4x8.sv \
     $root/rtl/engines/matrix/npu_matrix_segmented_adder64.sv \
     $root/rtl/engines/matrix/npu_matrix_outer_pe.sv \
     $script_dir/outer_pe_probe.sv]

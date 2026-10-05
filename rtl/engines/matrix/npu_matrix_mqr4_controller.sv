@@ -37,8 +37,10 @@ module npu_matrix_mqr4_controller #(
     IDLE, CHECK, VALIDATE, MEM_REQ, MEM_WAIT, STATE0,
     ACC_CHECK, PROF_HEAD, PROF_ENTRY, ACT_SUM, DIRECT_REQ, DIRECT_WAIT,
     PIPE_WAIT, PIPE_ABORT,
-    SCRATCH, CACHE_SUM, ACC_PREP, ACC_MUL_REQ, ACC_MUL_WAIT, ACC_COMMIT,
-    TILE_MAX_SHIFT_PREP, TILE_MAX_PREP, TILE_MAX_COMMIT,
+    SCRATCH, CACHE_SUM, ACC_PREP, ACC_MUL_REQ, ACC_MUL_WAIT, ACC_MUL_ADD,
+    ACC_COMMIT,
+    TILE_MAX_SHIFT_PREP, TILE_MAX_PREP,
+    TILE_MAX_REDUCE_PAIR, TILE_MAX_REDUCE_GROUP, TILE_MAX_COMMIT,
     WIDE_LO, SHIFT_WR, ACC_FINISH,
     RED_CHECK, RED0, RED1, RED2, RED3, RED_MUL_REQ, RED_MUL_WAIT,
     RED_MAX0, RED_MAX1, RED_CONTROL, RED_COUNTS, RED_FLAGS,
@@ -166,8 +168,11 @@ module npu_matrix_mqr4_controller #(
   logic signed [32:0] corrected_partial [0:SCALE_LANES-1];
   logic signed [32:0] corrected_partial_q [0:SCALE_LANES-1];
   logic signed [63:0] accum_candidate_q [0:SCALE_LANES-1];
+  logic signed [63:0] shifted_product_q [0:SCALE_LANES-1];
   logic [7:0] accum_shift_q [0:SCALE_LANES-1];
+  logic [SCALE_LANES-1:0] accum_product_error_q;
   logic [SCALE_LANES-1:0] accum_error_q;
+  logic [SCALE_LANES-1:0] shift_align_error_q;
   logic signed [79:0] shifted_existing_q [0:SCALE_LANES-1];
   logic [SCALE_LANES-1:0] shifted_existing_overflow_q;
   /* ACCUM, TILE_MAX, row-output and RED3 alignments are mutually exclusive;
@@ -191,7 +196,8 @@ module npu_matrix_mqr4_controller #(
   logic [SCALE_LANES-1:0] align_overflow;
   logic [63:0] aligned_magnitude_q [0:SCALE_LANES-1];
   logic [SCALE_LANES-1:0] align_overflow_q;
-  logic [63:0] tile_batch_max;
+  logic [63:0] tile_pair_max_q [0:1];
+  logic [63:0] tile_batch_max_q;
   logic [7:0] accum_batch_shift_max;
   logic [63:0] red_existing, red_incoming;
   logic red_overflow;
@@ -745,6 +751,8 @@ module npu_matrix_mqr4_controller #(
         output_code_q[lane] <= '0;
       end
       accum_error_q <= '0;
+      accum_product_error_q <= '0;
+      shift_align_error_q <= '0;
       align_overflow_q <= '0;
       final_align_overflow_q <= '0;
       tile_align_range_error_q <= '0;
@@ -752,12 +760,16 @@ module npu_matrix_mqr4_controller #(
         corrected_partial_q[lane] <= '0;
         shifted_existing_q[lane] <= '0;
         accum_candidate_q[lane] <= '0;
+        shifted_product_q[lane] <= '0;
         accum_shift_q[lane] <= '0;
         aligned_magnitude_q[lane] <= '0;
         tile_align_operand_q[lane] <= '0;
         tile_align_amount_q[lane] <= '0;
         final_aligned_q[lane] <= '0;
       end
+      tile_pair_max_q[0] <= '0;
+      tile_pair_max_q[1] <= '0;
+      tile_batch_max_q <= '0;
       shifted_existing_overflow_q <= '0;
     end else begin
       /* After the current group's compact-C image has been captured, the
@@ -1152,13 +1164,37 @@ module npu_matrix_mqr4_controller #(
               shifted_existing_overflow_q[lane] <= group_q != 0 &&
                 scale_shift_result[lane][79:64] !=
                   {16{scale_shift_result[lane][63]}};
+              shift_align_error_q[lane] <= group_q != 0 &&
+                ((weight_shift_q[column_q[3:0]+4'(lane)] >
+                  common_shift_q[column_q[3:0]+4'(lane)] &&
+                  weight_shift_q[column_q[3:0]+4'(lane)] -
+                    common_shift_q[column_q[3:0]+4'(lane)] > 8'd15) ||
+                 (common_shift_q[column_q[3:0]+4'(lane)] >
+                  weight_shift_q[column_q[3:0]+4'(lane)] &&
+                  common_shift_q[column_q[3:0]+4'(lane)] -
+                    weight_shift_q[column_q[3:0]+4'(lane)] > 8'd15));
+            end else begin
+              shift_align_error_q[lane] <= 1'b0;
             end
           end
           state_q <= ACC_MUL_REQ;
         end
         ACC_MUL_REQ: if (mul_issue_ready) state_q <= ACC_MUL_WAIT;
         ACC_MUL_WAIT: if (mul_response_valid) begin
-          accum_error_q <= (mul_overflow | accum_overflow) & mul_lane_active;
+          for (integer lane=0; lane<SCALE_LANES; lane=lane+1)
+            if (mul_lane_active[lane]) begin
+              shifted_product_q[lane] <= shifted_product[lane][63:0];
+              accum_product_error_q[lane] <= mul_overflow[lane] ||
+                (mul_result[lane][94:64] !=
+                  {31{mul_result[lane][63]}}) ||
+                (shifted_product[lane][79:64] !=
+                  {16{shifted_product[lane][63]}});
+            end
+          state_q <= ACC_MUL_ADD;
+        end
+        ACC_MUL_ADD: begin
+          accum_error_q <= (accum_product_error_q | accum_overflow) &
+                           mul_lane_active;
           for (integer lane=0; lane<SCALE_LANES; lane=lane+1)
             if (mul_lane_active[lane]) begin
               accum_candidate_q[lane] <= accum_candidate[lane];
@@ -1281,13 +1317,25 @@ module npu_matrix_mqr4_controller #(
               aligned_magnitude_q[lane] <= 0;
               align_overflow_q[lane] <= 0;
             end
+          state_q <= TILE_MAX_REDUCE_PAIR;
+        end
+        TILE_MAX_REDUCE_PAIR: begin
+          tile_pair_max_q[0] <= aligned_magnitude_q[0] > aligned_magnitude_q[1]
+            ? aligned_magnitude_q[0] : aligned_magnitude_q[1];
+          tile_pair_max_q[1] <= aligned_magnitude_q[2] > aligned_magnitude_q[3]
+            ? aligned_magnitude_q[2] : aligned_magnitude_q[3];
+          state_q <= TILE_MAX_REDUCE_GROUP;
+        end
+        TILE_MAX_REDUCE_GROUP: begin
+          tile_batch_max_q <= tile_pair_max_q[0] > tile_pair_max_q[1]
+            ? tile_pair_max_q[0] : tile_pair_max_q[1];
           state_q <= TILE_MAX_COMMIT;
         end
         TILE_MAX_COMMIT: begin
           if (|align_overflow_q) begin
             status_q <= NPU_STATUS_NUMERIC_EXCEPTION; state_q <= DONE;
           end else begin
-            if (tile_batch_max > tile_max_q) tile_max_q <= tile_batch_max;
+            if (tile_batch_max_q > tile_max_q) tile_max_q <= tile_batch_max_q;
             if ({27'd0,column_q} + 32'd4 >= desc_tile_cols) begin
               column_q <= 0;
               mem_write_q <= 1;
@@ -1745,6 +1793,7 @@ module npu_matrix_mqr4_controller #(
 
   always @* begin
     mul_narrow = state_q == ACC_MUL_REQ || state_q == ACC_MUL_WAIT ||
+                 state_q == ACC_MUL_ADD ||
                  state_q == ACC_COMMIT;
     mul_issue_ready = 1'b1;
     mul_response_valid = 1'b1;
@@ -1754,6 +1803,7 @@ module npu_matrix_mqr4_controller #(
       mul_value[lane] = '0;
       mul_multiplier[lane] = '0;
       if ((state_q == ACC_MUL_REQ || state_q == ACC_MUL_WAIT ||
+           state_q == ACC_MUL_ADD ||
            state_q == ACC_COMMIT ||
            state_q == FIN_MUL_REQ || state_q == FIN_MUL_WAIT ||
            state_q == FIN_RNE_REQ || state_q == FIN_RNE_WAIT) &&
@@ -1771,6 +1821,7 @@ module npu_matrix_mqr4_controller #(
         (state_q == ACC_MUL_REQ || state_q == RED_MUL_REQ ||
          state_q == FIN_MUL_REQ);
       if (state_q == ACC_MUL_REQ || state_q == ACC_MUL_WAIT ||
+          state_q == ACC_MUL_ADD ||
           state_q == ACC_COMMIT) begin
         mul_value[lane] = {{31{corrected_partial_q[lane][32]}},
                            corrected_partial_q[lane]};
@@ -1868,24 +1919,12 @@ module npu_matrix_mqr4_controller #(
         accum_shift[lane] = weight_shift_q[column_q[3:0]+4'(lane)];
       end
       accum_sum[lane] = $signed(shifted_existing_q[lane][63:0]) +
-                        $signed(shifted_product[lane][63:0]);
+                        $signed(shifted_product_q[lane]);
       accum_candidate[lane] = accum_sum[lane][63:0];
       accum_overflow[lane] =
-        mul_result[lane][94:64] != {31{mul_result[lane][63]}} ||
         shifted_existing_overflow_q[lane] ||
-        shifted_product[lane][79:64] !=
-          {16{shifted_product[lane][63]}} ||
         accum_sum[lane][64] != accum_sum[lane][63] ||
-        (group_q != 0 &&
-         (weight_shift_q[column_q[3:0]+4'(lane)] >
-          common_shift_q[column_q[3:0]+4'(lane)]) &&
-         (weight_shift_q[column_q[3:0]+4'(lane)]-
-          common_shift_q[column_q[3:0]+4'(lane)] > 8'd15)) ||
-        (group_q != 0 &&
-         (common_shift_q[column_q[3:0]+4'(lane)] >
-          weight_shift_q[column_q[3:0]+4'(lane)]) &&
-         (common_shift_q[column_q[3:0]+4'(lane)]-
-          weight_shift_q[column_q[3:0]+4'(lane)] > 8'd15));
+        shift_align_error_q[lane];
     end
   end
 
@@ -1914,13 +1953,6 @@ module npu_matrix_mqr4_controller #(
       if (state_q == TILE_MAX_PREP)
         aligned_magnitude[lane] = scale_shift_result[lane][63:0];
     end
-  end
-
-  always @* begin
-    tile_batch_max = aligned_magnitude_q[0];
-    for (integer lane=1; lane<SCALE_LANES; lane=lane+1)
-      if (aligned_magnitude_q[lane] > tile_batch_max)
-        tile_batch_max = aligned_magnitude_q[lane];
   end
 
   always @* begin

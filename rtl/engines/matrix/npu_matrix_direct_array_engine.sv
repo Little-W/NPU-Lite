@@ -217,7 +217,9 @@ module npu_matrix_direct_array_engine #(
   assign task_supported_o = decoded_task_supported &&
     (!W4A8_ONLY || (dtype == npu_engine_pkg::NPU_DTYPE_INT8 && w4a8));
 
-  npu_matrix_direct_array_controller u_controller (
+  npu_matrix_direct_array_controller #(
+    .W4A8_ONLY(W4A8_ONLY)
+  ) u_controller (
     .clk_i(clk_i),
     .reset_n(reset_n),
     .task_valid_i(task_valid_i),

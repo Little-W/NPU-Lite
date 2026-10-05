@@ -632,3 +632,32 @@ implementation 进行 hold repair 与真实 token 周期验收。
 该局部改动保留为正向面积优化；当前 Matrix/Vector **55,135 LUT** 与本次 Complex **60,512 LUT**
 相加约 **115,647 LUT**，仍比 80,000 LUT 上限多 **35,647 LUT**。OOC 合计不是 SoC 最终 LUT 数，
 也不代表 FPGA 整机部署验收。
+
+### 7.42 W4A8 对称 A8 重定量专用化（2026-10-05）
+
+Qwen W4A8 的动态 per-token A8 输入 zero-point 固定为 0。此前 Direct Matrix 仍为通用 affine
+输入 zero-point 保留每个输出 lane 的 `za × weight_sum` 修正乘法和公共 `K × za` 计算。现将
+`W4A8_ONLY` 参数传至 Direct 控制器和 16-lane requant pipeline：该配置选择 zero-point=0 的精确
+数据通路，继续保留权重 zero-point 修正、16-lane 接收节奏、Q31 multiplier、舍入、输出 zero-point
+及饱和；descriptor 验证同时拒绝非零输入 zero-point。通用 Matrix 配置仍使用原 affine 通路。
+
+同一组 Matrix RTL 更新移除了 W4A4 执行描述符，最小乘法模式为 4×8 的 W4A8；W4A4 descriptor
+在 inline decoder 和执行回归中被拒绝。MQR4 scale multiply/error check 与 TILE_MAX 四路归约分别
+增加寄存阶段，以控制组合深度；group-pipeline 回归仍测得 Direct/scale intervals 为
+67/72/72 cycles，未减少 W4A8 PE 数或每拍 MAC 数。下面的面积 A/B 专门隔离 zero-point=0
+特化，不能把其他结构改动的面积收益混算进该数字。
+
+重定量 testbench 对非零输入 zero-point 的通用路径执行两组原有定点检查，并对 zero-point=0 的
+输入并行比较通用/专用路径的 32 lane 输出，三项均通过。Matrix 引擎、MQR4 engine 与 MQR4 group
+pipeline 的远端 Verilator 回归通过；`iverilog` 专用测试因远端未安装 Icarus 而改用 Verilator 运行。
+
+Vivado 2024.2 `xc7a200tfbg484-3`、相同 100 MHz OOC 参数（Matrix/Vector，Scalar/Vector 关闭，
+W4A8-only）比较中，Matrix LUT 从 **55,135** 降至 **53,775**（−**1,360 LUT / 2.47%**），DSP
+从 **89** 降至 **72**；FF 为 **40,214→40,250**，BRAM tile 等效数保持 **41.5**。100 MHz setup
+WNS 保持 **+0.675 ns**，setup/hold 失败 endpoint 均为 0。报告位于远端
+`.work/area_priority_20261005/matrix_a8_symmetric_requant_ooc/`，回归记录位于
+`.work/area_priority_20261005/matrix_w4a4_off_tests/`。
+
+结合同日 Complex OOC **60,512 LUT**，当前 Matrix+Complex 估算为 **114,287 LUT**，距 80,000 上限
+仍差 **34,287 LUT**；本项是保持计算 lane 吞吐的局部压缩，不代表总面积目标已经达成。完整 SoC
+实现和 token 性能仍待同一源码版本验证。

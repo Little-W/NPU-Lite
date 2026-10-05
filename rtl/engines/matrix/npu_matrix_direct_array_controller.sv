@@ -2,17 +2,19 @@
  * Control path for the direct 16x16 array.
  *
  * The array reads a complete operand panel through the L1 panel port.  An
- * W4A4 panel has 16 A and 16 B words; an INT8 panel has 16 A words and
+ * W4A8 panel has 16 A words and 8 packed B words; an INT8 panel has 16 A words and
  * 8 B words; an INT16 panel has 16 A words and 4 B words.  Each word is
  * 64 bit.  The next panel is requested while the
  * current panel is consumed by the PE array. A missing next response returns
  * the controller to PANEL_WAIT; each accepted panel is computed exactly once.
  * With 1R1W banks, general tiles gather A and B in two read phases.  A
- * decode-row W4A4/W4A8 tile first caches its compact A stream, then each
+ * decode-row W4A8 tile first caches its compact A stream, then each
  * panel request uses one B-only phase.  Result pairs use the same panel port,
  * writing one 64-bit word for every output row in parallel.
  */
-module npu_matrix_direct_array_controller (
+module npu_matrix_direct_array_controller #(
+  parameter bit W4A8_ONLY = 1'b0
+) (
   input  logic          clk_i,
   input  logic          reset_n,
   input  logic          task_valid_i,
@@ -201,8 +203,6 @@ module npu_matrix_direct_array_controller (
   wire [31:0] incoming_k = desc_i[16'h48 * 8 +: 32];
   wire [1:0] incoming_a_dtype = desc_i[448 +: 2];
   wire [1:0] incoming_b_dtype = desc_i[450 +: 2];
-  wire incoming_w4a4 = incoming_a_dtype == NPU_DTYPE_INT4 &&
-                       incoming_b_dtype == NPU_DTYPE_INT4;
   wire incoming_w4a8 = incoming_a_dtype == NPU_DTYPE_INT8 &&
                        incoming_b_dtype == NPU_DTYPE_INT4;
   wire incoming_accumulate_c = desc_i[16'h5c * 8 + 6];
@@ -235,23 +235,8 @@ module npu_matrix_direct_array_controller (
       return total;
     end
   endfunction
-  function automatic logic signed [31:0] sum_int4_word(
-    input logic [63:0] value
-  );
-    logic signed [31:0] total;
-    begin
-      total = 32'sd0;
-      for (integer nibble_index = 0; nibble_index < 16; nibble_index++)
-        total = total +
-          {{28{value[nibble_index*4+3]}},
-           value[nibble_index*4 +: 4]};
-      return total;
-    end
-  endfunction
   always @* begin
     case (incoming_a_dtype)
-      NPU_DTYPE_INT4:
-        incoming_group_count = 15'((incoming_k + 32'd15) >> 4);
       NPU_DTYPE_INT8:
         incoming_group_count = incoming_w4a8
           ? 15'((incoming_k + 32'd7) >> 3)
@@ -284,18 +269,12 @@ module npu_matrix_direct_array_controller (
    */
   wire incoming_direct_opcode = opcode_i == NPU_MATRIX_DIRECT_GEMM;
   wire incoming_same_dtype = incoming_a_dtype == incoming_b_dtype &&
-    (incoming_a_dtype == NPU_DTYPE_INT4 ||
-     incoming_a_dtype == NPU_DTYPE_INT8 ||
+    (incoming_a_dtype == NPU_DTYPE_INT8 ||
      incoming_a_dtype == NPU_DTYPE_INT16);
   wire incoming_dtype_supported = incoming_same_dtype || incoming_w4a8 ||
     incoming_w6a8;
-  /* Four signed16 W4A4 accumulation lanes keep the historical conservative
-   * K<=511 contract.  Larger products are split by software and chained via
-   * accumulate_c, so no lane can silently wrap. */
-  wire incoming_k_supported = incoming_a_dtype == NPU_DTYPE_INT4
-    ? incoming_k <= 32'd511
-    : (incoming_w4a8 ? incoming_k <= 32'd4864
-                     : (incoming_w6a8 ? incoming_k <= 32'd2048 : 1'b1));
+  wire incoming_k_supported = incoming_w4a8 ? incoming_k <= 32'd4864
+    : (incoming_w6a8 ? incoming_k <= 32'd2048 : 1'b1);
   wire incoming_awq_grouped_shape_valid =
     !incoming_awq_grouped_requant ||
     (incoming_w4a8 && incoming_m == 32'd1 && incoming_compact_c &&
@@ -318,7 +297,7 @@ module npu_matrix_direct_array_controller (
       incoming_compact_c && !incoming_accumulate_c &&
       !incoming_q4_block_partials)) &&
     (!incoming_requant_enable ||
-     ((incoming_w4a8 || incoming_w4a4) && incoming_m == 32'd1 &&
+     (incoming_w4a8 && incoming_m == 32'd1 &&
       incoming_compact_c &&
       !incoming_q4_block_partials && !incoming_q6_block_partials &&
       incoming_requant_addr[2:0] == 3'd0)) &&
@@ -410,6 +389,7 @@ module npu_matrix_direct_array_controller (
        (requant_entry_count == 32'd16 && requant_per_output)) &&
       requant_input_zero_point[31:8] ==
         {24{requant_input_zero_point[7]}} &&
+      (!W4A8_ONLY || requant_input_zero_point == 32'sd0) &&
       $signed(requant_activation_min) <= $signed(requant_activation_max);
     unique case (requant_output_dtype)
       NPU_DTYPE_INT4:
@@ -467,7 +447,8 @@ module npu_matrix_direct_array_controller (
         if (requant_per_output) begin
           quant_multiplier[lane*32 +: 32] =
             requant_entry_q[lane][31:0];
-          quant_shift[lane*6 +: 6] = requant_entry_q[lane][37:32];
+          quant_shift[lane*6 +: 6] =
+            requant_entry_q[lane][37:32];
           quant_weight_zero_point[lane*8 +: 8] = compact_requant_q
             ? {{4{requant_entry_q[lane][43]}},
                requant_entry_q[lane][43:40]}
@@ -557,10 +538,10 @@ module npu_matrix_direct_array_controller (
   assign quant_input_valid = state_q == ST_QUANT_ISSUE;
 
   /* Requant descriptors accepted by incoming_base_valid are M=1 compact-C
-   * rows. Their complete output vector is exactly 16 columns; the former
-   * second 16-lane half duplicated width in the Q31 lane datapath. */
+   * rows. Their complete output vector is exactly 16 columns. */
   npu_matrix_requant_pipeline #(
     .LANES(16), .ACTIVATION_SUM_BITS(21),
+    .ASSUME_ZERO_INPUT_ZERO_POINT(W4A8_ONLY),
     .ASSUME_Q31_LOW7_ZERO(1'b1)
   ) u_requant_pipeline (
     .clk_i(clk_i),
@@ -584,7 +565,7 @@ module npu_matrix_direct_array_controller (
   );
   assign quant_result[32*32-1:16*32] = '0;
   wire use_a_cache = topology_q == TOPOLOGY_1X16 &&
-                     (dtype_q == NPU_DTYPE_INT4 || w4a8_q || w6a8_q);
+                     (w4a8_q || w6a8_q);
   wire a_cache_quant_prefetch_active = quant_profile_prefetch_active &&
     use_a_cache;
   wire a_cache_quant_prefetch_complete = !a_cache_quant_prefetch_active ||
@@ -916,17 +897,13 @@ module npu_matrix_direct_array_controller (
                 activation_sum_q[entry_index] <= 32'sd0;
                 prior_result_q[entry_index] <= 32'sd0;
               end
-              case (incoming_a_dtype)
-                NPU_DTYPE_INT4:
-                  compact_a_group_bytes_q <= {incoming_m[4:0], 3'b000};
-                NPU_DTYPE_INT8:
-                  compact_a_group_bytes_q <= incoming_w4a8
-                    ? {incoming_m[4:0], 3'b000}
-                    : {(incoming_m[4:0] + 1'b1) >> 1, 3'b000};
-                default:
-                  compact_a_group_bytes_q <=
-                    {(incoming_m[4:0] + 5'd3) >> 2, 3'b000};
-              endcase
+              if (incoming_a_dtype == NPU_DTYPE_INT8)
+                compact_a_group_bytes_q <= incoming_w4a8
+                  ? {incoming_m[4:0], 3'b000}
+                  : {(incoming_m[4:0] + 1'b1) >> 1, 3'b000};
+              else
+                compact_a_group_bytes_q <=
+                  {(incoming_m[4:0] + 5'd3) >> 2, 3'b000};
               group_count_q <= incoming_awq_grouped_requant
                 ? 15'd16 : incoming_group_count[14:0];
               a_tile_base_q <= desc_i[64 +: 20];
@@ -1446,16 +1423,14 @@ module npu_matrix_direct_array_controller (
       if (requant_enable_q && a_cache_load_active &&
           l1_rsp_valid_i && l1_rsp_ready_o && l1_rsp_status_i == 3'd0)
         activation_sum_q[0] <= activation_sum_q[0] +
-          (dtype_q == NPU_DTYPE_INT4
-            ? sum_int4_word(l1_rsp_rdata_i)
-            : sum_int8_word(l1_rsp_rdata_i));
+          sum_int8_word(l1_rsp_rdata_i);
       if (requant_enable_q && state_q == ST_ACCUM_LOAD &&
           l1_rsp_valid_i && l1_rsp_ready_o && l1_rsp_status_i == 3'd0) begin
         prior_result_q[accum_response_count_q*2] <= l1_rsp_rdata_i[31:0];
         prior_result_q[accum_response_count_q*2+1] <= l1_rsp_rdata_i[63:32];
       end
       if (quant_output_valid &&
-          !(quant_profile_prefetch_active && panel_rsp_valid_i &&
+        !(quant_profile_prefetch_active && panel_rsp_valid_i &&
             panel_rsp_ready_o && panel_response_error)) begin
         if (awq_group_intermediate && compact_row_requant) begin
           for (integer column = 0; column < 16; column++)
@@ -1529,8 +1504,7 @@ module npu_matrix_direct_array_controller (
           quant_results_complete_q <= 1'b1;
           if (!awq_group_intermediate)
             state_q <= ST_QUANT_STORE;
-        end
-        else
+        end else
           quant_response_count_q <= quant_response_count_q + 1'b1;
       end
     end

@@ -29,7 +29,7 @@ MATRIX_SRCS := \
 	matrix/npu_matrix_mqr4_scale_mul.sv \
 	matrix/npu_matrix_mqr4_controller.sv \
 	matrix/npu_matrix_mqr4_summary_reduce.sv matrix/npu_matrix_mqr4_final_rne.sv \
-	matrix/npu_matrix_base_mul4.sv \
+	matrix/npu_matrix_base_mul4x8.sv \
 	matrix/npu_matrix_scalar_local_psum_ram.sv \
 	matrix/npu_matrix_scalar_datapath.sv \
 	matrix/npu_matrix_scalar_engine.sv \
@@ -54,7 +54,7 @@ MV_ENGINE_SRCS := \
 
 .PHONY: all test lint dma dma-engine dma-stream dma-stream-prefetch matrix matrix-direct-array matrix-requant matrix-mqr4-wide matrix-mqr4-scale matrix-mqr4-exec matrix-mqr4-profile matrix-mqr4-group-pipeline matrix-mqr4-desc \
 	matrix-cache-credit base-mul \
-	outer-pe-packed vector vector-fast vector-serial complex \
+	outer-pe-packed outer-pe-w4a8-compact vector vector-fast vector-serial complex \
 	complex-input-cache complex-rope-pipeline complex-rope-stream fp32-add-pipeline \
 	fp32-mul-pipeline mixed-fma-pipeline complex-fp32-add-stream complex-fp32-mac-stream \
 	complex-online-softmax-pv dma-axis-rx-stream eth-udp-parser \
@@ -142,7 +142,7 @@ matrix-direct-array:
 		$(PKG) \
 		../common/npu_sync_sdp_ram.sv \
 		../common/npu_sync_fifo.sv \
-		matrix/npu_matrix_base_mul4.sv \
+		matrix/npu_matrix_base_mul4x8.sv \
 		matrix/npu_matrix_segmented_adder64.sv \
 		matrix/npu_matrix_outer_pe.sv \
 		matrix/npu_reconfigurable_matrix_vector_array.sv \
@@ -162,7 +162,7 @@ matrix-cache-credit:
 		$(PKG) \
 		../common/npu_sync_sdp_ram.sv \
 		../common/npu_sync_fifo.sv \
-		matrix/npu_matrix_base_mul4.sv \
+		matrix/npu_matrix_base_mul4x8.sv \
 		matrix/npu_matrix_segmented_adder64.sv \
 		matrix/npu_matrix_outer_pe.sv \
 		matrix/npu_reconfigurable_matrix_vector_array.sv \
@@ -249,11 +249,21 @@ outer-pe-packed:
 	mkdir -p $(OBJ_ROOT)/outer-pe-packed
 	$(VERILATOR) $(VFLAGS) --top-module tb_npu_matrix_outer_pe_packed \
 		--Mdir $(OBJ_ROOT)/outer-pe-packed \
-		$(PKG) matrix/npu_matrix_base_mul4.sv \
+		$(PKG) matrix/npu_matrix_base_mul4x8.sv \
 		matrix/npu_matrix_segmented_adder64.sv \
 		matrix/npu_matrix_outer_pe.sv \
 		tb/tb_npu_matrix_outer_pe_packed.sv
 	$(OBJ_ROOT)/outer-pe-packed/Vtb_npu_matrix_outer_pe_packed
+
+outer-pe-w4a8-compact:
+	mkdir -p $(OBJ_ROOT)/outer-pe-w4a8-compact
+	$(VERILATOR) $(VFLAGS) --top-module tb_npu_matrix_outer_pe_w4a8_seed \
+		--Mdir $(OBJ_ROOT)/outer-pe-w4a8-compact \
+		$(PKG) matrix/npu_matrix_base_mul4x8.sv \
+		matrix/npu_matrix_segmented_adder64.sv \
+		matrix/npu_matrix_outer_pe.sv \
+		tb/tb_npu_matrix_outer_pe_w4a8_seed.sv
+	$(OBJ_ROOT)/outer-pe-w4a8-compact/Vtb_npu_matrix_outer_pe_w4a8_seed
 
 base-mul:
 	mkdir -p $(OBJ_ROOT)/base-mul
@@ -355,7 +365,7 @@ complex-online-softmax-pv:
 	mkdir -p $(OBJ_ROOT)
 	$(VERILATOR) $(VFLAGS) --top-module tb_npu_complex_online_softmax_pv \
 		--Mdir $(OBJ_ROOT)/complex-online-softmax-pv \
-		$(PKG) complex/npu_complex_math_seq.sv \
+		$(PKG) ../common/npu_sync_sdp_ram.sv complex/npu_complex_math_seq.sv \
 		complex/npu_mixed_fma_pipeline.sv \
 		complex/npu_complex_online_softmax_pv.sv \
 		tb/npu_pipelined_memory_model.sv tb/tb_npu_complex_online_softmax_pv.sv

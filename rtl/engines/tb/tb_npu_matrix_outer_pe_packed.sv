@@ -139,7 +139,10 @@ module tb_npu_matrix_outer_pe_packed;
         w4a8 = 1'b0;
         w6a8 = 1'b0;
         case ((cycle / 127) % 5)
-          0: dtype = NPU_DTYPE_INT4;
+          0: begin
+            dtype = NPU_DTYPE_INT8;
+            w4a8 = 1'b1;
+          end
           1: begin
             dtype = NPU_DTYPE_INT8;
             w4a8 = 1'b1;
