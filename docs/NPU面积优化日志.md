@@ -805,3 +805,11 @@ Vivado 2024.2、`xc7a200tfbg484-3`、100 MHz、`SCALAR_ENABLE=0/VECTOR_ENABLE=0/
 净减 **1,148 LUT（2.41%）**；其中 Dynamic A8 stream 从 **4,491 降至 3,346 LUT**。Setup slack 改善 0.214 ns 且无 setup 失败端点，原有 OOC hold 失败数和最差值未恶化。报告位于远端 `.work/area_priority_20261005/complex_dynamic_a8_rne_20261005/`。该 OOC 为综合与 `opt_design` 结果，hold 仍需 SoC 放置布线确认，不能据此宣称 FPGA 顶层时序已验收。
 
 以当前 Matrix/Vector W4A8-only OOC **48,356 LUT** 相加，Matrix+Complex 约 **94,857 LUT**，仍高于 80,000 LUT 目标 **14,857 LUT**。因此本项是有效的局部面积与 setup 收益，不代表总面积收敛；继续优化必须保护 W4A8 MAC 吞吐，并用同一 DDR-timed 完整 token 对比确认调度/窗口重叠没有退化。
+
+### 7.60 Qwen RMSNorm function 常量化候选拒收（2026-10-05）
+
+尝试在 Qwen NORM-only 慢控制器中把内部 function 选择固定为 RMSNorm function 6，同时保留对 descriptor 原始 function 字段的合法性检查。此候选对默认通用 Complex 的功能回归没有影响，但只运行默认参数的全量 Complex 仿真不能覆盖 Qwen 专用参数组合，因此不把该回归作为 profile 特化的完整功能证明。
+
+远端 Vivado 2024.2、`xc7a200tfbg484-3`、Qwen Complex OOC、8.333 ns 下，候选相对 7.59 基线从 **46,501 LUT / 31,142 FF** 降为 **46,203 LUT / 30,884 FF**，少 298 LUT 与 258 FF；但 Setup WNS 从 **+0.115 ns** 降到 **−0.217 ns**，setup 失败端点从 0 增为 32。Hold 从 177 个失败端点、WHS −0.052 ns 改善到 114 个、WHS −0.025 ns，仍未通过。最差 setup 路径位于 Online Softmax/PV 的地址/cache 响应选择链，与被裁剪的 Norm function 分支无关，说明共享布局扰动带来了时序回归，有限的 LUT 收益不足以接受该结果。
+
+故此常量化特化已从工作 RTL 撤回，不进入部署 profile。报告保留在远端 `.work/area_priority_20261005/complex_norm_const_candidate_20261005/`。后续如再试，应先解决 Online Softmax/PV 关键路径，且需加入 Qwen 专用 function-6/非法 function descriptor 的定向 RTL 测试；面积收益必须和正 Setup WNS、SoC 放置布线时序共同验收。
