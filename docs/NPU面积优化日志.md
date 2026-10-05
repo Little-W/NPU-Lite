@@ -387,6 +387,88 @@ engine router 的 Online Softmax/PV INIT/FINAL 状态、输出和进度；`compl
 `.work/logs/rtl_parallel_area_candidate_tests_20261005.log` 和
 `.work/logs/complex_baseline_2cc7f1b_sim.log`。
 
+### 7.31 Matrix/Vector 精简 profile 与 SoC 全层级综合（2026-10-05）
+
+为避免把可选算子误算为生产面积，在相同的当前 RTL 快照、Vivado 2024.2、
+`xc7a200tfbg484-3`、8.333 ns OOC 约束下，对 W4A8-only Matrix/Vector 做配置 A/B。
+关闭 Scalar 与独立 Vector 后为 **61,345 LUT / 44,554 FF / 49 RAMB36 / 17 RAMB18 / 89 DSP**；
+两者都打开时为 **70,021 LUT / 52,453 FF / 53 RAMB36 / 17 RAMB18 / 97 DSP**，净增
+**8,676 LUT**。层级差异主要来自 Scalar 4,490 LUT、Vector 3,004 LUT 和 L1/顶层路由开销。
+SoC 顶层当前默认 `NPU_MATRIX_SCALAR_ENABLE=0`、`NPU_VECTOR_ENABLE=0`，所以生产 profile 已经
+采用较小配置；这组对照用于确认参数配置，不把关闭已默认关闭的单元重复记成新面积收益。
+
+两个 OOC 配置都没有通过 120 MHz：关闭 Scalar/Vector 时 WNS **−0.992 ns**、WHS **+0.013 ns**；
+都打开时 WNS **−0.729 ns**、WHS **−0.046 ns**。关闭配置的同一 DCP 在 10.0 ns 重约束后，
+此前测得 setup/hold 均通过（WNS +0.675 ns、WHS +0.013 ns）；这只证明 Matrix/Vector OOC 的
+100 MHz 收敛，不是 SoC 部署通过。对应详细报告保存于远端
+`.work/area_priority_20261005/mv_matrixonly/` 与 `.work/area_priority_20261005/mv_full/`，本机副本在
+`.work/area_priority_20261005/remote_results/`。
+
+按当前已完成的生产配置 OOC，Matrix/Vector 61,345 LUT 与 Complex 62,483 LUT 合计 **123,828 LUT**，
+仍高于 80,000 LUT 上限 **43,828 LUT**。为获得 SoC flatten 后的实际层级与器件总量，远端并行运行
+两种 120 MHz 全 SoC 综合：`AreaOptimized_high`（32 threads，目录
+`.work/area_priority_20261005/soc_area/`）和 `Default`（8 threads，目录
+`.work/area_priority_20261005/soc_default/`），两者均关闭 Scalar/Vector。2026-10-05 07:07 CST
+复查时前者已运行约 45 分钟，主进程仍活跃但综合日志自 MQR4 final-RNE FSM 阶段后未刷新；后者运行约
+11 分钟，已完成综合映射和 XDC 约束并进入 timing optimization，`.Xil` 时序数据库仍在更新。两者均
+尚未生成顶层 utilization/timing 报告，因此当前仍不能宣称 SoC 面积达标或 FPGA 部署通过。
+
+### 7.32 SoC 级资源复核与 PE 上下文存储实验（2026-10-05）
+
+远端 Vivado 2024.2 对当前 SoC 默认综合到 `opt_design`，得到 post-synth 层级表和时序报告；
+此报告来自 `xc7a200tfbg484-3`、120 MHz 约束，尚未进入布局布线。顶层为 **280,976 LUT**，
+其中逻辑 LUT **213,904**、LUTRAM **66,804**；Matrix/Vector 为 **60,221 LUT**，Complex 为
+**64,998 LUT**，两者合计 **125,219 LUT**，超出 80,000 上限 **45,219 LUT**。Complex LUTRAM
+466、Matrix/Vector LUTRAM 720。SoC top 的 LUTRAM 大部分来自 L1BUF：**100,156 LUT**，其中
+**62,976 LUTRAM**；L1BUF 当前只有 **174 RAMB36**，其余 5 个完整 bank 和一个部分 bank 被映射
+为 LUTRAM。全 SoC 已用 **353 RAMB36 + 21 RAMB18**，接近器件 365 个 RAMB36 等效容量，说明
+1 MiB L1 与其它 NPU/SoC BRAM 需求相冲突，不能只靠约束脚本要求 256 个 L1 RAMB36 解决。
+
+同一 post-synth 报告的 120 MHz setup WNS 为 **−15.379 ns**，TNS **−598,192.875 ns**，
+494,327 个失败 endpoint；最差路径从 `u_npu/u_dma_engine/u_controller/desc_q_reg[516]`
+到 descriptor MIF arbiter 的 `responses_remaining_q_reg[11]`，逻辑 57 级、数据延迟 23.398 ns。
+这还不是 route timing，但已经证明当前默认全 SoC 在面积与时序上都不能通过部署门禁。
+
+Vivado 2024.2 改变了 utilization report 格式，不再输出旧版 `LUT as Distributed RAM` 汇总行，
+导致旧 Tcl 在报表生成后误报“缺少 LUTRAM 行”并提前退出。现在 `assert_distributed_ram_budget`
+从层级表顶层 `LUTRAMs` 列读取总量；针对这份报告的小型 `tclsh` 检查读回 66,804。下一次全 SoC
+运行将继续执行明确的 LUT、LUTRAM、L1 BRAM 与 WNS 门禁。
+
+为检查小型 PE 上下文表是否挤占 L1 BRAM，曾将每个 PE 的 16×112-bit、双同步读上下文表强制
+映射为寄存器。Direct Array Verilator 功能回归通过，Qwen K=4864 用例为 3,547 cycles，计算窗口
+PE 槽位 9,728/9,728；但 Matrix/Vector OOC LUT 从 **61,345 增至 76,387**，FF 从 **44,554 增至
+76,812**，RAMB36/RAMB18 从 **49/17 降至 1/1**，120 MHz WNS 仍为 −0.992 ns。该候选通过了
+功能与吞吐检查，但 LUT 面积增加 15,042，和本轮 M+C 面积目标冲突，故已撤回，不进入主实现。
+
+随后完成 **distributed-RAM 上下文表**实验。它保留同步双读和写语义，将 16×112-bit PE 上下文表
+从 block RAM 改为分布式 RAM。相同 Matrix/Vector OOC 条件下，Slice LUT 从 **61,345 增至 64,999**
+（+3,654），其中 LUTRAM 从 0 增至 3,584；RAMB36/RAMB18 从 **49/17 降至 1/1**。120 MHz setup
+WNS 仍为 **−0.992 ns**，没有时序收益。该折中能释放约 56.5 个 RAMB36 等效块，但会增加 Matrix LUT，
+与 M+C 80k 硬门槛冲突，因此已撤回，生产 RTL 恢复 block RAM 推断。OOC 报告位于
+`.work/area_priority_20261005/remote_results/mv_distributed_context_{utilization,timing}.rpt`；该实验
+说明 L1 BRAM 映射问题不能用增加计算引擎 LUTRAM 的方式解决。当前 M+C 面积目标和 SoC FPGA 部署
+均未达成。
+
+### 7.33 Matrix/Complex OOC 面积热点与综合状态（2026-10-05）
+
+当前 W4A8-only、关闭 Scalar/Vector 的 Matrix/Vector OOC hierarchy 为 **61,345 LUT**：Direct Array
+子树约 **44,934 LUT**，其中 PE 阵列 **20,735 LUT**、Direct controller **17,261 LUT**（MQR1 requant
+pipeline 占 **10,964 LUT**）；独立 MQR4 子树约 **14,477 LUT**。因此面积优化要同时覆盖 PE 数据路、MQR1
+舍入/缩放流水和 MQR4 控制，单改乘法叶无法提供所需的 35% 降幅。
+
+当前 Complex OOC hierarchy 为 **62,483 LUT**：`npu_complex_controller` **17,251 LUT**；四条 mixed-FMA
+lane 合计约 **12,516 LUT**；Dynamic-A8 **4,608 LUT**、RMS-A8 **3,982 LUT**、quant **3,492 LUT**、Online
+Softmax/PV **2,421 LUT**。其中控制器和 FMA lane 是首要热点；共享 FMA 的历史候选虽省 2,533 LUT，
+却使 WNS 从 −0.813 ns 恶化到 −1.012 ns，未通过时序门禁，不能作为当前方案。
+
+这两份同 profile OOC 合计 **123,828 LUT**，要满足 80,000 上限需再减 **43,828 LUT（35.4%）**。
+2026-10-05 的 SoC post-synth 则为 Matrix/Vector **60,221 LUT**、Complex **64,998 LUT**、全 SoC
+**280,976 LUT**；与 XC7A200T 的 134,600 Slice LUT 容量相比，全 SoC 仍约为器件容量的 **2.09 倍**。
+L1BUF 当前溢出的约 62,976 LUTRAM、BRAM 使用 353 RAMB36+21 RAMB18，以及 −15.379 ns 的 SoC setup
+WNS，均需与 M+C 面积一起处理。远端 `AreaOptimized_high` SoC 综合进程仍占用约一个 CPU 核，但
+`vivado.log` 自 06:26 CST 起超过一小时没有刷新，尚无新报告；保留后台作业供后续检查，不把未完成结果
+视为面积优化或时序通过。
+
 ### 7.34 Qwen SoC 静态裁剪 FP32/FP16 SUM（2026-10-05）
 
 32K reusable Q25FUL2 指令图共 2,638,007 条命令；按 `rtl/npu_rtl_pkg.sv` 的 Complex opcode 字段解析，FP32_SUM/FP16_SUM 对应字段 39 的出现次数为 0。给 `npu_complex_engine` 新增 `ENABLE_GENERIC_SUM_STREAMS` elaboration 参数，通用引擎与 `npu_single_core_top` 默认保持开启；Qwen SoC profile 默认关闭，并允许通过 `NPU_COMPLEX_GENERIC_SUM_STREAMS=1` 恢复通用归约支持。关闭后两个 SUM stream 在综合层级中消失，未改动 Online Softmax/PV 共用的四条 FMA lane，也没有裁掉 Matrix/Complex 实际使用的其它 Qwen opcode。
@@ -397,6 +479,7 @@ engine router 的 Online Softmax/PV INIT/FINAL 状态、输出和进度；`compl
 
 面积收敛距离仍大：按本轮刷新后的 Matrix/Vector 61,345 LUT 与本次 Complex 60,676 LUT 估算合计约 **122,021 LUT**，仍高于 80,000 LUT 上限约 **42,021 LUT**；OOC 综合结果也不代表 SoC 全局时序或 FPGA 部署通过。报告与临时回归文件保存在本机 `.work/area_priority_20261005/complex_{generic_baseline,qwen_profile}/`。
 
+
 ### 7.35 MQR1 零点特化收益与当前 Matrix OOC 复核（2026-10-05）
 
 为评估 MQR1 的对称 A8 零点特化，先对独立 `npu_matrix_requant_pipeline` 做 Vivado 2024.2 OOC A/B：LANES=16、ACTIVATION_SUM_BITS=21、Q31 low-7 specialization 开启；generic `ASSUME_ZERO_INPUT_ZERO_POINT=0` 为 **6,949 LUT / 7,911 FF / 65 DSP**、WNS +2.773 ns，特化为 1 后为 **6,901 LUT / 7,911 FF / 48 DSP**、WNS +3.079 ns。该特化仅节省 **48 LUT**，主要收益是少用 17 DSP，不能有效推动本轮 LUT 上限目标，因此没有接入 RTL。
@@ -404,3 +487,33 @@ engine router 的 Online Softmax/PV INIT/FINAL 状态、输出和进度；`compl
 同时直接扫描 32K Q25FUL2 的 42,208,080-byte cmd128 指令图（2,638,005 条记录），按 assembler 的 opcode/profile 位域统计出 697,624 条 DIRECT_GEMM，其中 688,128 条 profile=0，另有 **9,496 条带非零 Matrix requant profile**。因此 Qwen 部署确实会经过 Direct 的 MQR1/MQR2/MQR3 epilogue；不能基于“主要输出 int32”就把整个 MQR1 requant 流水删除。可继续研究紧凑 profile 的硬件专用化或降低其并行 lane 数，但必须连同 compiler ABI、结果吞吐和整模型周期验证。
 
 远端重新综合当前 Matrix/Vector 精简配置（Vivado 2024.2、xc7a200tfbg484-3、8.333 ns、Scalar/Vector 关闭、W4A8_ONLY 开启）再次得到 **61,345 LUT / 44,554 FF / 49 RAMB36 / 17 RAMB18 / 89 DSP**，setup WNS **−0.992 ns**、TNS **−88.886 ns**，仍不满足 120 MHz。结合 7.34 节 Complex Qwen profile 的 60,676 LUT，最新 M+C OOC 估算为 **122,021 LUT**，距 80,000 上限 **42,021 LUT**。Matrix 报告在 `.work/area_priority_20261005/mv_current_20261005_2/`；MQR1 A/B 在 `.work/area_priority_20261005/mqr1_zero_point_ab/`。
+
+### 7.36 Qwen Complex 未用 Softmax/Stat 路径裁剪评估与 MQR1 并行度边界（2026-10-05）
+
+为了确认 Complex 慢路径能否因指令图裁剪而明显缩小，直接解析 32K Q25FUL2 cmd128 流：通用
+`SOFTMAX` 和 `STAT` 都是 **0**，专用 `ONLINE_SOFTMAX_PV` 为 **86,352** 条。曾临时给
+Complex controller 增加 SoC 专用开关，并对同一 Vivado 2024.2 / `xc7a200tfbg484-3` / 8.333 ns
+OOC 快照做 A/B；Matrix 及其它 Complex 参数不变，FP32/FP16 SUM 在两组中都关闭。
+
+| Complex 配置 | LUT | FF | DSP | WNS @120 MHz | TNS | 失败 endpoint |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| generic SOFTMAX/STAT 开启 | 60,301 | 38,115 | 92 | −0.994 ns | −34.661 ns | 289 |
+| Qwen profile 关闭 | 60,184 | 38,032 | 92 | −0.712 ns | −23.190 ns | 74 |
+
+裁剪只减少 **117 LUT（0.19%）**，控制器层级反而增加 458 LUT；WNS 改善约 0.282 ns，但仍未通过
+120 MHz。这个精简不够推动 80k LUT 目标，因此已撤回参数和控制器 RTL 修改，通用路径仍按原设计
+保留。OOC 报告与综合日志位于 `.work/area_priority_20261005/complex_softmax_stat_ab/`。
+
+同日对独立 MQR1 做 `LANES=16/8/4` 参数扫描，面积分别为 **6,949/3,477/1,741 LUT**，FF 为
+**7,911/4,247/2,415**，DSP 为 **65/33/17**，三者 WNS 均为 +2.773 ns。这只验证了流水数据宽度
+近似线性影响面积；Direct controller 每次当前发射 16 个 MQR1 输入值，实际降低 lane 数需要扩展
+量化分批/背压状态，会增加 MQR1 epilogue 周期。本次没有把孤立模块结果当作可直接替换的矩阵配置，
+也未更改量化吞吐合同。报告位于 `.work/area_priority_20261005/lanes{16,8,4}_*.rpt`。
+
+当前精简配置 OOC 基线为 Matrix/Vector **61,345 LUT** 加 Complex **60,301 LUT**，合计 **121,646 LUT**，
+距 M+C 80,000 LUT 上限还差 **41,646 LUT（34.2%）**；这一目标无法靠删除少量通用指令路径达到。
+关于缩 PE 的门槛，SoC 吞吐分析记录的中期 profile 里 PE 发射窗口内利用率为 100%，但 Matrix/Complex
+重叠仅约 **1.2%**；已测调度重排目前只有微基准上的跨引擎重叠证据。完整对话周期尚未证明能隐藏
+降 PE 引入的额外矩阵周期，因此本轮没有为换 LUT 而降低峰值 PE 并行度。下一步面积主攻应转向
+Matrix Direct/MQR4 与 Complex 控制/算术结构的成组重构，并用同一 32K package、DDR 仿真和 SoC
+token 边界计时门禁验证调度收益；不能将小幅 OOC 收益或 issue overlap 微基准等同于性能保持。
