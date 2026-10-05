@@ -3,7 +3,12 @@ module npu_complex_controller #(
   // complete task.  Its instance can therefore bypass this controller's
   // duplicate 204-byte holding register; standalone users keep the original
   // input-capture behavior by default.
-  parameter bit INPUT_STABLE_FOR_TASK = 1'b0
+  parameter bit INPUT_STABLE_FOR_TASK = 1'b0,
+  // Some deployment profiles use the dedicated online Softmax/PV stream and
+  // never issue the legacy generic Softmax or STAT commands. Keep those
+  // commands available to standalone/general users, while allowing the SoC
+  // profile to make their decode paths unreachable at elaboration.
+  parameter bit ENABLE_GENERIC_SOFTMAX_STAT = 1'b1
 ) (
   input  logic          clk_i,
   input  logic          reset_n,
@@ -371,7 +376,11 @@ module npu_complex_controller #(
   assign qact_lut_value5_o = qact_lut_q[qact_lut_index5_i];
   assign qact_lut_value6_o = qact_lut_q[qact_lut_index6_i];
   assign qact_lut_value7_o = qact_lut_q[qact_lut_index7_i];
-  wire qsoftmax_mode = opcode_q == NPU_COMPLEX_SOFTMAX &&
+  wire generic_softmax_mode = ENABLE_GENERIC_SOFTMAX_STAT &&
+      opcode_q == NPU_COMPLEX_SOFTMAX;
+  wire generic_stat_mode = ENABLE_GENERIC_SOFTMAX_STAT &&
+      opcode_q == NPU_COMPLEX_STAT;
+  wire qsoftmax_mode = generic_softmax_mode &&
                        zero_point_enable;
   wire qnorm_mode = opcode_q == NPU_COMPLEX_NORM &&
                     zero_point_enable;
@@ -514,10 +523,10 @@ module npu_complex_controller #(
 
   function automatic logic opcode_known(input logic [7:0] opcode);
     return opcode == NPU_COMPLEX_ACT ||
-           opcode == NPU_COMPLEX_SOFTMAX ||
+           (ENABLE_GENERIC_SOFTMAX_STAT && opcode == NPU_COMPLEX_SOFTMAX) ||
            opcode == NPU_COMPLEX_NORM ||
            opcode == NPU_COMPLEX_ROPE ||
-           opcode == NPU_COMPLEX_STAT ||
+           (ENABLE_GENERIC_SOFTMAX_STAT && opcode == NPU_COMPLEX_STAT) ||
            opcode == NPU_COMPLEX_ARGMAX ||
            opcode == NPU_COMPLEX_ADD_RESCALE ||
            opcode == NPU_COMPLEX_MUL_RESCALE ||
@@ -534,13 +543,13 @@ module npu_complex_controller #(
       NPU_COMPLEX_ACT:
         return function_value <= 3 || function_value == 26;
       NPU_COMPLEX_SOFTMAX:
-        return function_value == 4;
+        return ENABLE_GENERIC_SOFTMAX_STAT && function_value == 4;
       NPU_COMPLEX_NORM:
         return function_value == 5 || function_value == 6;
       NPU_COMPLEX_ROPE:
         return function_value == 15;
       NPU_COMPLEX_STAT:
-        return function_value >= 7 && function_value <= 9;
+        return ENABLE_GENERIC_SOFTMAX_STAT && function_value >= 7 && function_value <= 9;
       NPU_COMPLEX_ARGMAX:
         return function_value == 20;
       NPU_COMPLEX_ADD_RESCALE:
@@ -1502,7 +1511,7 @@ module npu_complex_controller #(
                     opcode_q != NPU_COMPLEX_REQUANTIZE &&
                     opcode_q != NPU_COMPLEX_FP32_REQUANTIZE &&
                     opcode_q != NPU_COMPLEX_ACT &&
-                    opcode_q != NPU_COMPLEX_SOFTMAX &&
+                    !generic_softmax_mode &&
                     opcode_q != NPU_COMPLEX_NORM) ||
                    src0_zero_point != 0 || src1_zero_point != 0 ||
                    src2_zero_point != 0 || dst_zero_point != 0)
@@ -1555,10 +1564,10 @@ module npu_complex_controller #(
                    (opcode_q == NPU_COMPLEX_NORM &&
                     function_mode == 5 &&
                     src2_row_stride_high) ||
-                   (opcode_q == NPU_COMPLEX_SOFTMAX &&
+                   (generic_softmax_mode &&
                     mask_mode == 1 &&
                     |mask_row_stride[31:20]) ||
-                   (opcode_q == NPU_COMPLEX_SOFTMAX &&
+                   (generic_softmax_mode &&
                     mask_mode == 3 &&
                     |valid_length_stride[31:20]))
             begin status_d = NPU_STATUS_ADDR_FAULT; fault_addr_d = 48'd0; state_d = ST_DONE; end
@@ -1595,11 +1604,11 @@ module npu_complex_controller #(
           // check.  Preload the common code so the long opcode-specific
           // predicate chain controls only the state transition.
           status_d = NPU_STATUS_BAD_DESC;
-          if ((opcode_q == NPU_COMPLEX_STAT ||
+          if ((generic_stat_mode ||
                     opcode_q == NPU_COMPLEX_ARGMAX) &&
                    dst_dtype != NPU_DTYPE_INT32)
             begin status_d = NPU_STATUS_DTYPE_UNSUPPORTED; fault_addr_d = 48'd0; state_d = ST_DONE; end
-          else if (opcode_q == NPU_COMPLEX_STAT &&
+          else if (generic_stat_mode &&
                    (scale_mode != 0 || internal_fp32_enable ||
                     zero_point_enable ||
                     saturate_enable != (overflow_mode == 0)))
@@ -1728,7 +1737,7 @@ module npu_complex_controller #(
                     (function_mode == 5 && src2_dtype == NPU_DTYPE_INT32)) &&
                    !raw_fp32_norm)
             begin status_d = NPU_STATUS_BAD_DESC; fault_addr_d = 48'd0; state_d = ST_DONE; end
-          else if (opcode_q != NPU_COMPLEX_STAT &&
+          else if (!generic_stat_mode &&
                    opcode_q != NPU_COMPLEX_ARGMAX &&
                    opcode_q != NPU_COMPLEX_ROPE && !qparam_mode &&
                    (scale_mode != 1 || !internal_fp32_enable ||
@@ -1739,7 +1748,7 @@ module npu_complex_controller #(
                    (src0_scale_bits != 0 || src1_scale_bits != 0 ||
                     src2_scale_bits != 0 || dst_scale_bits != 0))
             begin status_d = NPU_STATUS_BAD_DESC; fault_addr_d = 48'd0; state_d = ST_DONE; end
-          else if (opcode_q != NPU_COMPLEX_STAT &&
+          else if (!generic_stat_mode &&
                    opcode_q != NPU_COMPLEX_ARGMAX &&
                    opcode_q != NPU_COMPLEX_ROPE && !qparam_mode &&
                    (!fp32_finite_positive(src0_scale_bits) ||
@@ -1765,7 +1774,7 @@ module npu_complex_controller #(
                    !qrequant_mode)
             begin status_d = NPU_STATUS_BAD_DESC; fault_addr_d = 48'd0; state_d = ST_DONE; end
           else if (((opcode_q == NPU_COMPLEX_ACT && !qact_mode) ||
-                    opcode_q == NPU_COMPLEX_SOFTMAX) &&
+                    generic_softmax_mode) &&
                    (!fp32_less_than(
                       input_clip_min_bits, input_clip_max_bits
                     ) ||
@@ -1777,21 +1786,21 @@ module npu_complex_controller #(
                     input_clip_max_bits != 0))
             begin status_d = NPU_STATUS_BAD_DESC; fault_addr_d = 48'd0; state_d = ST_DONE; end
           else if (!(opcode_q == NPU_COMPLEX_ACT ||
-                     opcode_q == NPU_COMPLEX_SOFTMAX) &&
+                     generic_softmax_mode) &&
                    (input_clip_min_bits != 0 ||
                     input_clip_max_bits != 0))
             begin status_d = NPU_STATUS_BAD_DESC; fault_addr_d = 48'd0; state_d = ST_DONE; end
-          else if (opcode_q != NPU_COMPLEX_SOFTMAX &&
+          else if (!generic_softmax_mode &&
                    all_mask_mode != 0)
             begin status_d = NPU_STATUS_BAD_DESC; fault_addr_d = 48'd0; state_d = ST_DONE; end
-          else if (opcode_q == NPU_COMPLEX_SOFTMAX &&
+          else if (generic_softmax_mode &&
                    ((mask_mode == 1 &&
                      (mask_row_stride < length)) ||
                     (mask_mode == 3 &&
                      (valid_length_stride < 4 ||
                       valid_length_stride[1:0] != 0))))
             begin status_d = NPU_STATUS_BAD_DESC; fault_addr_d = 48'd0; state_d = ST_DONE; end
-          else if (opcode_q != NPU_COMPLEX_SOFTMAX &&
+          else if (!generic_softmax_mode &&
                    mask_mode != 0)
             begin status_d = NPU_STATUS_BAD_DESC; fault_addr_d = 48'd0; state_d = ST_DONE; end
           else if (opcode_q == NPU_COMPLEX_NORM &&
@@ -1820,15 +1829,15 @@ module npu_complex_controller #(
                    slice_role > SLICE_OUTPUT_FINAL ||
                    (slice_mode && rows != 1) ||
                    (slice_mode &&
-                   opcode_q != NPU_COMPLEX_SOFTMAX &&
+                   !generic_softmax_mode &&
                    opcode_q != NPU_COMPLEX_NORM &&
-                    opcode_q != NPU_COMPLEX_STAT &&
+                    !generic_stat_mode &&
                     opcode_q != NPU_COMPLEX_ARGMAX) ||
-                   (slice_mode && opcode_q == NPU_COMPLEX_SOFTMAX &&
+                   (slice_mode && generic_softmax_mode &&
                     !qparam_mode) ||
                    (slice_mode && opcode_q == NPU_COMPLEX_NORM &&
                     !(qparam_mode || raw_fp32_norm)) ||
-                   ((opcode_q == NPU_COMPLEX_STAT ||
+                   ((generic_stat_mode ||
                      opcode_q == NPU_COMPLEX_ARGMAX) &&
                     slice_role > SLICE_REDUCE0_FINAL) ||
                    (opcode_q == NPU_COMPLEX_NORM &&
@@ -2231,11 +2240,11 @@ module npu_complex_controller #(
             fp_row_invstd_d = 32'd0;
             fp_row_inverse_d = 32'd0;
             fp_active_inverse_d = 32'd0;
-            if (opcode_q == NPU_COMPLEX_SOFTMAX)
+            if (generic_softmax_mode)
               phase_d = PH_SOFT_MAX;
             else if (opcode_q == NPU_COMPLEX_NORM)
               phase_d = PH_NORM_ACC;
-            else if (opcode_q == NPU_COMPLEX_STAT ||
+            else if (generic_stat_mode ||
                      opcode_q == NPU_COMPLEX_ARGMAX)
               phase_d = PH_STAT_ACC;
             else
@@ -2260,7 +2269,7 @@ module npu_complex_controller #(
               fp_row_inverse_d = 32'd0;
               fp_active_inverse_d = 32'd0;
             end
-            if (opcode_q == NPU_COMPLEX_SOFTMAX)
+            if (generic_softmax_mode)
               phase_d = PH_SOFT_MAX;
             else if (opcode_q == NPU_COMPLEX_NORM)
               phase_d = PH_NORM_ACC;
@@ -2273,14 +2282,14 @@ module npu_complex_controller #(
               fp_lane_sum_d[2] = 32'd0;
               fp_lane_sum_d[3] = 32'd0;
             end
-            phase_d = opcode_q == NPU_COMPLEX_SOFTMAX ?
+            phase_d = generic_softmax_mode ?
                       PH_SOFT_SUM : PH_NORM_VAR;
           end else begin
-            phase_d = opcode_q == NPU_COMPLEX_SOFTMAX ?
+            phase_d = generic_softmax_mode ?
                       PH_SOFT_OUT : PH_NORM_OUT;
           end
 
-          if (opcode_q == NPU_COMPLEX_SOFTMAX &&
+          if (generic_softmax_mode &&
               mask_mode == 3) begin
             state_d = ST_VLEN_CHECK;
           end else begin
@@ -2336,7 +2345,7 @@ module npu_complex_controller #(
         end
 
         ST_ADDR_PREP: begin
-          if (opcode_q == NPU_COMPLEX_SOFTMAX &&
+          if (generic_softmax_mode &&
               mask_mode == 1) begin
             if (mask_addr_q[20])
               begin status_d = NPU_STATUS_ADDR_FAULT; fault_addr_d = {27'd0, mask_addr_q}; state_d = ST_DONE; end

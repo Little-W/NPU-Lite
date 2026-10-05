@@ -3,7 +3,8 @@ module npu_complex_engine #(
   // commands.  Keep the general-purpose implementation as the default, and
   // let the FPGA deployment profile prove this legacy route unreachable at
   // elaboration so its stream datapaths can be removed by synthesis.
-  parameter bit ENABLE_GENERIC_SUM_STREAMS = 1'b1
+  parameter bit ENABLE_GENERIC_SUM_STREAMS = 1'b1,
+  parameter bit ENABLE_GENERIC_SOFTMAX_STAT = 1'b1
 ) (
   input  logic          clk_i,
   input  logic          reset_n,
@@ -1967,7 +1968,10 @@ module npu_complex_engine #(
   );
   assign {fma3_m_tag, fma3_m_result} = fma3_fifo_data;
 
-  npu_complex_controller #(.INPUT_STABLE_FOR_TASK(1'b1)) u_controller (
+  npu_complex_controller #(
+    .INPUT_STABLE_FOR_TASK(1'b1),
+    .ENABLE_GENERIC_SOFTMAX_STAT(ENABLE_GENERIC_SOFTMAX_STAT)
+  ) u_controller (
     .clk_i(clk_i),
     .reset_n(reset_n),
     .task_valid_i(slow_task_valid),

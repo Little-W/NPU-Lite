@@ -15,6 +15,7 @@ module npu_single_core_top #(
     parameter bit MATRIX_W4A8_ONLY = 1'b0,
     parameter bit VECTOR_ENABLE = 1'b1,
     parameter bit COMPLEX_GENERIC_SUM_STREAMS = 1'b1,
+    parameter bit COMPLEX_GENERIC_SOFTMAX_STAT = 1'b1,
     // Keep the AXI read ring configurable so SoC builds can trade a small
     // amount of buffering for better DDR latency hiding.  The default keeps
     // the historical eight-burst contract; performance builds may override
@@ -1303,7 +1304,8 @@ module npu_single_core_top #(
     );
 
     npu_complex_engine #(
-        .ENABLE_GENERIC_SUM_STREAMS(COMPLEX_GENERIC_SUM_STREAMS)
+        .ENABLE_GENERIC_SUM_STREAMS(COMPLEX_GENERIC_SUM_STREAMS),
+        .ENABLE_GENERIC_SOFTMAX_STAT(COMPLEX_GENERIC_SOFTMAX_STAT)
     ) u_complex_engine (
         .write_intent_o(complex_write_intent),
         .write_intent_addr_o(complex_write_intent_addr),

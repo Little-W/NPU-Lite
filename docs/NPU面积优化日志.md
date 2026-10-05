@@ -680,3 +680,28 @@ Qwen 的 compact-row/M=1 W4A8 任务仍输出最多 16 列，但其 MQR1 量化�
 profile 回归同时发现 task-ready 对 `W4A8_ONLY` 使用上一条任务的锁存 dtype 判断新任务，导致复位后的第一条合法 W4A8 描述符被拒绝。接收判断现直接检查当前 descriptor 的 A/B dtype 字段；通用 profile 行为不变。
 
 本候选 Matrix/Vector 51,641 LUT 与 Complex 当前 OOC 60,512 LUT 合计约 **112,153 LUT**，仍比 Matrix+Complex 80,000 LUT 上限高 **32,153 LUT**。目标尚未达到；后续面积工作应针对更大层级的数据通路和 Complex 逻辑继续压缩，并以同一 DDR 时序模型的完整 token 测试守住吞吐。OOC 日志、层级资源、时序报告和 DCP 位于远端 `.work/area_mqr1_lanes8_ooc_final/`。
+
+### 7.44 Qwen profile 静态裁剪通用 Softmax/STAT 控制分支（2026-10-05）
+
+对两份 32K Q25FUL2 指令图按 128-bit 指令 opcode 字段统计，`NPU_COMPLEX_SOFTMAX` 与
+`NPU_COMPLEX_STAT` 均为 0 条，而专用 `NPU_COMPLEX_ONLINE_SOFTMAX_PV` 为 86,352 条。因此为 Complex
+controller 增加 `ENABLE_GENERIC_SOFTMAX_STAT` 编译期参数：通用模块默认保留全部功能；SoC 的 Qwen
+profile 默认关闭通用 Softmax/STAT，并将相关状态分支的比较条件一并参数化，使静态综合可删除其
+不可达控制逻辑。Online Softmax/PV 路径及 RMSNorm、RoPE 等其他操作保持开启。
+
+远端 Vivado 2024.2、`xc7a200tfbg484-3`、相同 Complex OOC 脚本和 8.333 ns 时钟约束，同一源码
+版本 A/B（均关闭未使用的 generic SUM streams）：
+
+| 配置 | LUT | FF | DSP | Setup WNS / 失败端点 |
+| --- | ---: | ---: | ---: | ---: |
+| 通用 Softmax/STAT 开启 | 60,215 | 38,111 | 92 | −0.796 ns / 294 |
+| Qwen profile 静态关闭 | 60,085 | 38,031 | 92 | −0.712 ns / 74 |
+
+净减 **130 LUT（0.22%）** 与 80 FF，setup slack 改善 84 ps，未增加 MQR/PE 计算周期。Complex testbench
+通用默认配置回归通过，`make -C soc lint-integration` 通过。SoC 参数默认使用 Qwen profile，但其他应用
+可重新打开这两类指令。该变化只有小幅净收益，不能据此宣称大面积目标已经接近；120 MHz OOC
+setup 仍为负，当前 Complex 尚未满足 FPGA 时序部署门槛。
+
+与同日 Matrix/Vector 51,641 LUT OOC 合计约 **111,726 LUT**，仍高于 80,000 上限 **31,726 LUT**；此处
+只合计两个 OOC 模块，不能替代 SoC 全局综合/实现。报告目录为远端
+`.work/complex_qwen_base_gated_20261005/` 与 `.work/complex_qwen_gated_20261005/`。

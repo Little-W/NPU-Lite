@@ -57,6 +57,10 @@ module npu_rv64_soc_top #(
     // The production Qwen instruction profile has no FP32_SUM opcode.
     // Enable this only for SoC images that require the generic reduction API.
     parameter bit NPU_COMPLEX_GENERIC_SUM_STREAMS = 1'b0,
+    // The production Qwen graph uses ONLINE_SOFTMAX_PV and has no legacy
+    // generic SOFTMAX/STAT commands. Keep the latter selectable for other
+    // images while pruning their controller decode by default on FPGA.
+    parameter bit NPU_COMPLEX_GENERIC_SOFTMAX_STAT = 1'b0,
     // Qwen LLM command streams use Matrix Direct/MQR4 and Complex opcodes;
     // generic standalone Vector opcodes remain available by overriding this.
     parameter bit NPU_VECTOR_ENABLE = 1'b0
@@ -506,6 +510,7 @@ module npu_rv64_soc_top #(
         .MATRIX_SCALAR_ENABLE(NPU_MATRIX_SCALAR_ENABLE),
         .MATRIX_W4A8_ONLY(NPU_MATRIX_W4A8_ONLY),
         .COMPLEX_GENERIC_SUM_STREAMS(NPU_COMPLEX_GENERIC_SUM_STREAMS),
+        .COMPLEX_GENERIC_SOFTMAX_STAT(NPU_COMPLEX_GENERIC_SOFTMAX_STAT),
         .VECTOR_ENABLE(NPU_VECTOR_ENABLE),
         .MIF_READ_OUTSTANDING(NPU_MIF_READ_OUTSTANDING),
         .MIF_DMA_WINDOW_WHILE_PROGRAM_WAITS(

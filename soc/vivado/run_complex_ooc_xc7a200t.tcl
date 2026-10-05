@@ -1,13 +1,17 @@
-if {$argc != 2} {
-  puts stderr "usage: run_complex_ooc_xc7a200t.tcl BUILD_DIR JOBS"
+if {$argc < 2 || $argc > 3} {
+  puts stderr "usage: run_complex_ooc_xc7a200t.tcl BUILD_DIR JOBS ?generic|qwen_base|qwen?"
   exit 2
 }
 
 set build_dir [file normalize [lindex $argv 0]]
 set jobs [lindex $argv 1]
+set profile [expr {$argc == 3 ? [lindex $argv 2] : "generic"}]
 set root [file normalize [file join [file dirname [info script]] ../..]]
 if {![string is integer -strict $jobs] || $jobs < 1} {
   error "JOBS must be a positive integer"
+}
+if {$profile ni {generic qwen_base qwen}} {
+  error "PROFILE must be generic, qwen_base, or qwen"
 }
 set_param general.maxThreads $jobs
 file mkdir $build_dir
@@ -40,8 +44,16 @@ foreach source $sources {
 
 create_project -in_memory -part xc7a200tfbg484-3
 read_verilog -sv $sources
-synth_design -top npu_complex_engine -part xc7a200tfbg484-3 \
-  -mode out_of_context -flatten_hierarchy rebuilt
+set synth_args [list -top npu_complex_engine -part xc7a200tfbg484-3 \
+  -mode out_of_context -flatten_hierarchy rebuilt]
+if {$profile eq "qwen_base" || $profile eq "qwen"} {
+  # The production Qwen command graph has no generic SUM opcodes.
+  lappend synth_args -generic ENABLE_GENERIC_SUM_STREAMS=0
+}
+if {$profile eq "qwen"} {
+  lappend synth_args -generic ENABLE_GENERIC_SOFTMAX_STAT=0
+}
+eval synth_design $synth_args
 create_clock -name core_clk -period 8.333 [get_ports clk_i]
 set_clock_uncertainty 0.235 [get_clocks core_clk]
 opt_design
