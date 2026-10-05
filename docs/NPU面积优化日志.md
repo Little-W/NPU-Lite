@@ -735,6 +735,157 @@ Matrix/Vector W4A8-only OOC 得 **47,859 LUT**，相对同配置的 4-lane 基�
 `.work/area_priority_20261005/mqr4_two_scale_lane_candidate/`。后续若重做，需先修复并通过 context
 预取/结果一致性回归，再比较 120 MHz 时序和 DDR-timed 完整 token 周期；当前 4-lane 设计保持不变。
 
+### 7.47 Qwen Complex FP16 mixed-pipeline 静态裁剪候选（2026-10-05，面积正向但时序未通过）
+
+Qwen25 的 32K 静态指令图不包含 packed-FP16 mixed FMA/MAC/SUM 指令，但通用 Complex 必须保留这些
+能力。为模型专用 FPGA profile 增加 `ENABLE_FP16_MIXED_PIPELINE`，通用 Complex 默认开启；SoC Qwen
+profile 可关闭，并在被关闭时拒绝 FP16 mixed 命令，避免软件误发后静默按 FP32 执行。关闭后综合可
+从两个共享 mixed-FMA 流水中删除半精度分支。
+
+远端 Vivado 2024.2、`xc7a200tfbg484-3`、Qwen Complex OOC（generic SUM 与通用 Softmax/STAT 已关闭）、
+8.333 ns 时钟约束的原型 A/B 结果：
+
+| 配置 | LUT | FF | BRAM36 | DSP | Setup WNS / 失败端点 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| FP16 mixed 开启 | 60,085 | 38,031 | 12 | 92 | −0.712 ns / 74 |
+| FP16 mixed 关闭 | 52,454 | 31,361 | 12 | 90 | −1.012 ns / 62 |
+
+候选净减 **7,631 LUT（12.70%）** 与 6,670 FF，BRAM 映射不变；但最差 setup slack 恶化 0.300 ns，仍
+未达到 120 MHz 的正 WNS 部署门槛。关闭分支后最差路径落在 Online Softmax/PV 响应选择，原型报告在
+远端 `.work/area_priority_20261005/fp16_prune_candidate/`。当前工作树已把原型参数名统一为
+`ENABLE_FP16_MIXED_PIPELINE` 并接入 SoC 参数；此处面积数字来自同逻辑的前一版原型命名，精确当前
+源码的 SoC 综合和时序仍须复跑。因此这项先列为**面积候选、FPGA 时序未验收**，不作为已完成的部署
+收益，也不抵扣最终 80k 指标。
+
+按该 OOC 面积与已验收 Matrix/Vector W4A8-only OOC **51,641 LUT** 粗略相加，候选仍约
+**104,095 LUT**，比 Matrix+Complex 80,000 LUT 上限高 **24,095 LUT**。为修复 FP16 裁剪后恶化的时序，
+RMS-A8 将 4 个源 lane 的平方乘法先寄存，再在 gamma 响应周期做归约；Online Softmax/PV 将状态 magic
+响应先寄存再判断。Complex 全量 Verilator 回归通过，包含 7 元素尾块，RMS-A8 7 元素为 1,057 cycles、
+896 元素为 2,389 cycles，流式吞吐未增加任务周期。当前源码 Qwen OOC 重综合将 WNS 从
+**−1.012 ns 改善到 −0.417 ns**，最差路径已从 RMS 平方/归约转移至 Q31 quant stream 的
+`q31_input_center0_q → q31_s0_value_q`（2 个 DSP48E1、3 级 CARRY4）；LUT 从 52,454 增至 52,875，
+FF 从 31,361 增至 31,522。面积仍较 FP16 开启基线低 7,210 LUT，但 WNS 仍为负，因此当前不能将
+FP16 裁剪列作已验收 FPGA 配置，也不提交该候选。报告与 DCP 位于远端
+`.work/area_priority_20261005/complex_current_rtl_exact/out/pruned_retime/`；回归命令为
+`make -C rtl/engines complex`，SoC lint `make -C soc lint-integration` 退出码为 0。
+
+随后用 QMul 的 ABI 范围把中心化乘数试收窄到 16×16，QMul INT8/INT16 回归均通过，但 OOC LUT
+**52,875→52,978（+103）**、FF 31,522→31,458（−64）、DSP 90→86；WNS **−0.417→−0.493 ns**，
+最差路径转到 `opcode_q → q31_input_value_q` 的 18 级逻辑。它节省了 4 个 DSP，却增加 LUT 且没有
+修复时序，故已撤回，不进入默认 RTL。候选报告保留在远端
+`.work/area_priority_20261005/complex_current_rtl_exact/out/pruned_qmul16/`。
+
+下一步先切短 Complex quant 的 opcode/输入选择路径，再重新综合确认时序；面积方面仍需在 Matrix PE array、
+requant 和 Complex controller 上寻找更大级别可归因压缩。当前统一快照尚未完成 Matrix+Complex 同顶层
+综合，不能声称 80,000 LUT 目标达成。历史 SoC 遥测中的 Matrix/Complex 同周期重叠约 1.2–1.7%，
+Matrix 窗口 PE slots 满载；因此不能仅凭 Complex-only 区间削减 PE，必须用完整 DDR-timed token A/B
+证明 token 周期不增加。已有预取窗口扩大实验也没有缩短同一 position 的完整周期，调度优化继续以
+完整 DDR-timed token A/B 为准。
+
+### 7.48 SoC 实际 W4A8-only Matrix/Vector OOC 与计数器重写候选（2026-10-05）
+
+为避免使用通用 Matrix 参数误判部署面积，本轮按 SoC 当前参数
+`SCALAR_ENABLE=0, VECTOR_ENABLE=0, MATRIX_W4A8_ONLY=1` 重新运行远端 OOC。当前 Matrix/Vector 为
+**51,641 LUT / 48 RAMB36+17 RAMB18 / 48 DSP**，WNS **+0.158 ns**，setup 无失败端点。层级热点为：
+Matrix engine 49,700 LUT；MQR4 controller 14,559 LUT；Direct array 35,127 LUT，其中 PE 阵列
+16,705、MQR1 requant pipeline 7,760、Direct controller 自身 6,376 LUT。报告位于远端
+`.work/area_priority_20261005/mv_countdown_soc_profile/`。该配置没有 LUTRAM，主要状态阵列成功映射到
+BRAM。
+
+与当前 Qwen Complex 精确 profile 的 **52,875 LUT** 相加，两个 OOC block 为 **104,516 LUT**，比
+Matrix+Complex 的 80,000 LUT 上限多 **24,516 LUT**。Complex 当前 WNS 为 −0.417 ns，因此组合目标
+仍未达到；OOC 加和只用于分块预算，不等价于全 SoC 实现结果。
+
+针对 Direct controller 的 group-index carry/compare 扇出，曾试验用 `groups_remaining` 倒数计数替代
+`group_index + 1 < group_count`，避免该判断经过高扇出预取、L1 ready 和 bypass-cache 更新控制。对应
+`matrix-direct-array` 全回归通过，K=256、896、1024、1280、4864 的 grouped W4A8 case 计算周期与 PE
+窗口统计均未改变，PE 活跃窗口为 100%。但实际 SoC W4A8-only OOC 仍为 **51,641 LUT / +0.158 ns**，
+没有可测面积收益；因此已撤回 RTL 和测试中的计数器改名，不保留为优化提交。通用参数的 OOC 数值
+不用于 A/B，因为它与 SoC 参数和旧报告快照不一致。
+
+面积预算结论：小型控制比较优化不足以闭合 24.5k 缺口。后续优先验证 MQR4、PE context/读取网络、
+Complex controller 的结构级裁剪；任何减少 PE/lane 的方案都要同时通过矩阵窗口重叠、group 预取、
+120 MHz 正 WNS 和 DDR-timed token A/B，不以单模块 LUT 下降作为验收。
+
+### 7.49 W4A8 MQR1 四 lane 面积候选与时序拒收（2026-10-05）
+
+尝试把 SoC 专用 W4A8 compact-C 的 MQR1 从 8 个结果 lane 减为 4 个，每拍完成 4 列、16 列分四拍。
+为避免动态输出 bit-slice 产生大写回 mux，候选再将四 lane 响应展开到固定 16 列位置，以固定 bit-slice
+更新结果和部分和。远端 Vivado OOC 在同一当前源码快照、`SCALAR=0/VECTOR=0/W4A8_ONLY=1`、
+`xc7a200tfbg484-3`、8.333 ns 下进行了 8-lane 基线与 4-lane A/B：
+
+| 配置 | LUT | FF | RAMB36 + RAMB18 | DSP | Setup WNS / 失败端点 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 8 lane 基线 | 51,641 | 36,088 | 33 + 17 | 36 | +0.158 ns / 0 |
+| 4 lane，动态索引回写 | 52,617 | 34,425 | 33 + 17 | 36 | +0.012 ns / 0 |
+| 4 lane，固定列展开 | 49,458 | 34,273 | 33 + 17 | 36 | −0.327 ns / 74 |
+
+固定列版本净省 **2,183 LUT（4.23%）**，但最差路径转至 MQR4 的 `common_shift_q → accum_shift/align_overflow`
+网络，setup WNS 为负，因此不能作为 FPGA 部署实现。功能仿真中 grouped W4A8 的 K=256/896/1024/1280/4864
+结果全部通过；PE 窗口仍为 100%。K=4864 用例由 3,585 增至 3,661 cycles（+76，+2.12%），增加量是每个
+AWQ group 的两拍额外 MQR1 发射。该变体未通过时序，未保留在工作 RTL；不提交为正向面积优化。
+
+固定列版本 OOC 报告在 `.work/area_priority_20261005/mv_4lane_staticexpand/`，同快照基线在
+`.work/area_priority_20261005/mv_8lane_baseline_current/`。该实验显示，仅缩窄 MQR1 lane 并不足以降低
+部署面积：必须把固定列写回节省的 LUT 与 MQR4 路径时序一起处理，并重新核验 group prefetch 和整 token
+延时，方可重试。
+
+### 7.50 MQR4 共享左移器收窄到 64 bit 的反例（2026-10-05）
+
+尝试把 MQR4 多用途缩放通路的 80-bit 变量左移器、左移结果寄存器和部分和对齐寄存器改为 64 bit，
+另加按 shift amount 选择的 signed/unsigned 溢出检测，避免把 64-bit 有效数据连同 16-bit 扩展位一起移位。
+完整 MQR4 engine、wide reduce、profile stream、group pipeline 和 descriptor 回归均通过，输出及现有
+流水周期保持不变。
+
+远端 `xc7a200tfbg484-3` W4A8-only Matrix/Vector OOC 结果为 **52,485 LUT / 36,095 FF / 33 RAMB36 +
+17 RAMB18 / 48 DSP**，setup WNS **+0.151 ns**、setup/hold 失败端点均为 0。相同当前快照 80-bit 基线
+为 **51,641 LUT / 36,088 FF / 33 RAMB36 + 17 RAMB18 / 48 DSP**，WNS **+0.158 ns**。该改写反而增加
+**844 LUT（1.63%）**，时序余量也少 0.007 ns，说明溢出检测逻辑抵消了缩窄 shifter 的收益。候选已撤回，
+不作为面积优化提交。报告保留在远端 `.work/area_priority_20261005/mqr4_64bit_shift/`。
+
+### 7.51 Qwen Complex 慢控制器裁剪的功能下界与时序复核（2026-10-05）
+
+Q25FUL2 指令图中 `NORM` 仅有 8 条，均属于最终 RMSNorm 的分段 reduction/output；其余 Complex
+工作由流式算术、RoPE、RMS-A8、在线 Softmax/PV、argmax 和量化通路承担。当前 Qwen OOC profile
+关闭通用 SUM、通用 Softmax/STAT 和 FP16 mixed pipeline，并只保留慢控制器的 NORM 路径。远端
+Vivado 2024.2、`xc7a200tfbg484-3`、8.333 ns / 0.235 ns uncertainty 的 OOC 为 **48,629 LUT、
+31,170 FF、12 RAMB36、90 DSP、450 LUTRAM**。Setup WNS **−0.600 ns**、TNS **−5.033 ns**、220
+个失败端点；hold WHS **−0.052 ns**、177 个失败端点。因此当前 NORM-only 控制器既未达到
+120 MHz，也不能作为可部署 profile。
+
+同一候选中慢控制器层级为 12,751 LUT，Complex datapath 为 2,548 LUT，RoPE 专用通路为 195 LUT，
+控制请求 FIFO 另占约 365 LUT。彻底移除慢控制器的对照只有 **29,223 LUT**，但会拒绝上述 8 条
+最终 Norm 指令，属于不具备模型功能的面积下界；不能作为正向优化。当前 W4A8-only Matrix/Vector
+OOC 为 **51,641 LUT / WNS +0.158 ns**，与功能保留的 NORM-only Complex 候选相加仍为
+**100,270 LUT**，比 Matrix+Complex 80,000 LUT 上限高 **20,270 LUT**。两者是独立 OOC 数字，不
+替代 SoC 顶层报告。
+
+这次结果否决“直接关掉通用慢控制器即可满足面积目标”的判断。后续裁剪需要先把最终 Norm 改为
+已有流水算子或专用小控制通路，并在相同输入、gamma、epsilon、量化参数和输出舍入合同下完成
+CModel/RTL 对照；只有其功能等价后才重新测 Complex OOC。矩阵侧仍需对 MQR4 控制/缩放网络和
+Direct/MQR1 大层级做结构重构；不能以单独删 lane、降低峰值或未通过时序的 4-lane MQR1 版本充当
+已完成面积收益。本节记录的是未通过的筛选证据，没有产生可接受的面积提交。
+
+### 7.52 Qwen NORM 专用 profile 裁掉 raw FP32 NORM 分支（2026-10-05，收益有限）
+
+Qwen25 静态图的 `NORM` 使用切片参数合同；raw FP32 NORM 是通用控制器兼容 ABI，不在该图中发射。本轮给 `npu_complex_controller` 增加默认开启的 `ENABLE_RAW_FP32_NORM` 参数，并只在 SoC Qwen NORM-only controller profile 中关闭。通用/default Complex 保持原行为，非法/不支持的操作仍按现有 profile 检查拒绝。
+
+同一远端 Vivado OOC 源快照、`xc7a200tfbg484-3`、8.333 ns 约束下，裁剪前后结果为：
+
+| Qwen NORM-only Complex | LUT | FF | RAMB36 | DSP | Setup WNS / 失败端点 | Hold WHS / 失败端点 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| raw FP32 NORM 保留 | 48,629 | 31,170 | 12 | 90 | −0.600 ns / 220 | −0.052 ns / 177 |
+| raw FP32 NORM 裁剪 | 48,335 | 31,177 | 12 | 90 | −0.600 ns / 246 | −0.025 ns / 114 |
+
+该特化净减 **294 LUT（0.60%）**，setup 最差 slack 未变化，hold slack 改善 0.027 ns；但 setup 失败端点反而增加 26 个，仍不能通过 120 MHz，故它只是模型 profile 的小幅静态裁剪，不构成 FPGA 部署验收。复用现有 `make -C rtl/engines complex` 与 SoC integration lint 检查通过；综合报告位于远端 `.work/area_priority_20261005/complex_norm_no_raw_fp32/`。
+
+按匹配的 W4A8-only Matrix/Vector OOC 51,641 LUT 与该 Complex profile 48,335 LUT 相加为 **99,976 LUT**，比 Matrix+Complex 80,000 LUT 预算多 **19,976 LUT**。这是两个独立 OOC 模块面积的阶段性估算，不代表 SoC 顶层结果；当前主要任务必须转向 MQR4/MQR1、PE 操作数与上下文外围、以及 Complex NORM 专用控制路径的结构级压缩。后续面积候选应同时报告功能回归、矩阵/Complex 活跃窗口和 120 MHz 时序，不能把本次 294 LUT 作为目标已收敛。
+
+### 7.53 MQR4 缩放/RNE lane 4→2 的快速拒收（2026-10-05）
+
+为估算裁掉一半 MQR4 scale-multiply/final-RNE 并行资源的代价，临时把
+`npu_matrix_mqr4_controller` 的 `SCALE_LANES/SCALE_LANE_COUNT` 从 4 改为 2，并只运行 MQR4 execution、group-pipeline、descriptor 三组 RTL 回归。仿真在 `FINAL0 col=14` 立即出现错误（输出 0，期望 −960），因此说明目前四 lane 合同还存在固定 lane 映射/写回假设，不能只改并行宽度。该试验未进入综合，代码已恢复到四 lane；不把面积下降或吞吐保持作为已验证结论。若以后要继续，必须先把 lane mask、列索引、写回和尾块都参数化，再完成完整 MQR4 与 Direct Array 回归，并测完整 SoC DDR-timed token 周期后才综合。
+
 ### 7.54 W4A8 PE 累加状态合并（2026-10-05，OOC 正向）
 
 W4A8 PE 的八个 4×8 乘积树先形成两组 24-bit 部分和；两组只为乘法器排布服务，输出边界本来就要相加。本轮在每个 PE 的上下文 RAM 写回前合并两组部分和，保留一个 24-bit dot-product 状态，并仍将 32-bit C seed 单独保存，因此每项状态由 80 bit 降为 56 bit。合法 Direct W4A8 的 K 上限为 4864，最坏绝对点积不超过 `4864×8×128=4,980,736 < 2^23`，24-bit 有符号状态足够；C seed 未并入该界限，仍保持原 32-bit 精度。此改写没有减少乘法器、lane、相位或每拍 MAC 数。
@@ -747,8 +898,6 @@ W4A8 PE 的八个 4×8 乘积树先形成两组 24-bit 部分和；两组只为�
 | 合并为一个 24-bit partial + 32-bit seed | 50,864 | 35,689 | 33.5 | 48 | +0.158 ns | +0.013 ns |
 
 结果净减 **777 LUT（1.50%）**、399 FF 与 8 BRAM tile，setup/hold slack 与基线相同；Direct 计算窗口周期和 PE 利用率未变。报告位于远端 `.work/area_priority_20261005/mv_w4a8_single_accum/`。它是正向 Matrix OOC 面积点，但尚非 SoC 顶层实现验收。按 Qwen Complex 48,335 LUT 的 OOC 数字相加，Matrix+Complex 为 **99,199 LUT**，离 80,000 上限仍差 **19,199 LUT**；下阶段继续压缩 PE context外围和 Complex 慢控制器，同时保留 DDR 计时性能合同。
-
-
 
 ### 7.55 W4A8 C seed 与点积状态合并候选拒收（2026-10-05）
 
@@ -813,3 +962,15 @@ Vivado 2024.2、`xc7a200tfbg484-3`、100 MHz、`SCALAR_ENABLE=0/VECTOR_ENABLE=0/
 远端 Vivado 2024.2、`xc7a200tfbg484-3`、Qwen Complex OOC、8.333 ns 下，候选相对 7.59 基线从 **46,501 LUT / 31,142 FF** 降为 **46,203 LUT / 30,884 FF**，少 298 LUT 与 258 FF；但 Setup WNS 从 **+0.115 ns** 降到 **−0.217 ns**，setup 失败端点从 0 增为 32。Hold 从 177 个失败端点、WHS −0.052 ns 改善到 114 个、WHS −0.025 ns，仍未通过。最差 setup 路径位于 Online Softmax/PV 的地址/cache 响应选择链，与被裁剪的 Norm function 分支无关，说明共享布局扰动带来了时序回归，有限的 LUT 收益不足以接受该结果。
 
 故此常量化特化已从工作 RTL 撤回，不进入部署 profile。报告保留在远端 `.work/area_priority_20261005/complex_norm_const_candidate_20261005/`。后续如再试，应先解决 Online Softmax/PV 关键路径，且需加入 Qwen 专用 function-6/非法 function descriptor 的定向 RTL 测试；面积收益必须和正 Setup WNS、SoC 放置布线时序共同验收。
+
+### 7.61 Qwen stream-only Complex 面积下界与部署门槛（2026-10-06）
+
+使用相同 Vivado 2024.2、`xc7a200tfbg484-3`、8.333 ns / 0.235 ns uncertainty 的 OOC 脚本，对当前 SoC Qwen profile 复测：Matrix/Vector `SCALAR_ENABLE=0, VECTOR_ENABLE=0, MATRIX_W4A8_ONLY=1` 为 **48,356 LUT**，Setup WNS **+0.137 ns**、Hold WHS **+0.013 ns**，setup/hold 均无失败端点；Complex `qwen` profile 为 **46,501 LUT**，Setup WNS **+0.115 ns**、无 setup 失败端点。按独立 OOC 加和为 **94,857 LUT**，距离 Matrix+Complex 80,000 LUT 限额还差 **14,857 LUT**。这是两模块 OOC 估算，不是 SoC 顶层实现结果。
+
+为量出裁掉 NORM-only 慢控制器的收益，对 `qwen_stream` profile 进行综合：初版 Complex 为 **30,294 LUT**，相对 Qwen NORM-only profile 减少 **16,207 LUT**；与 W4A8-only Matrix 相加为 **78,650 LUT**。初版存在 Setup WNS **−0.206 ns**、1 个失败端点，Hold WHS **−0.016 ns**、136 个失败端点。
+
+随后针对 `u_online_softmax_pv` 做了两项时序和面积调整：NUM 累加器缓存命中改为比较目标基址与 32-bit lane-pair 索引，命中数据由 lane 奇偶选择 64-bit 字的高/低半字；INT16 chunk 最大值的规格转换结果先寄存，再在下一状态与历史最大值比较，隔开 leading-bit 归一化、FP32 比较和选择路径。完整 `make -C rtl/engines complex` 回归通过。重新对 `qwen_stream` profile 执行 OOC 后，Complex 为 **30,162 LUT**，比初版减少 **132 LUT**；Setup WNS **+0.573 ns**，setup 失败端点为 0；Matrix/Vector 仍为 **48,356 LUT**，两者独立 OOC 加和为 **78,518 LUT**，比 80,000 上限低 **1,482 LUT**。最差 setup 路径已转移到 `u_dynamic_a8_stream` 的 INT8 absmax 部分归约（11 级，数据路径 7.484 ns，路由估算 5.238 ns）。OOC Hold WHS 仍为 **−0.016 ns**、136 个端点，必须以完整 SoC 实现/布线结果确认 hold 修复，不能据此宣称 FPGA 时序全通过。结果文件在 `.work/area_priority_20261006/complex_qwen_stream_chunkmax_pipe/`。
+
+该 profile 仍有明确功能缺口：当前 Qwen 导出器仍生成 8 条分片最终 `NORM`，再执行 `REQUANTIZE`（`qwen25_static_full_token.py` 的 `full.final_norm.*` 序列）；`qwen_stream` 关闭 NORM controller 后会拒绝这些命令。因此 **78,518 LUT 是未覆盖最终 Norm 的功能下界，不是可部署结果**，也不能代表 SoC 顶层综合面积。完整 Qwen/SoC 功能包与 120 MHz SoC 综合通过前，不改变生产参数、不将 80,000 LUT 目标标记为达成。
+
+后续应先把最终 RMSNorm 与 per-token A8 输出融合到现有 `RMS_A8` 流水通路，逐位比较完整 hidden row 的归一化/量化结果及 MQR4 消费状态；同时拆分 Softmax/PV 的地址/cache-hit 关键组合链，再重跑 Complex OOC、完整 Qwen 指令回归和 SoC 120 MHz 综合。流式最终 Norm 还可减少 8 条 NORM 与 4 条 REQUANT 指令的尾部窗口，只有完整对话 token 周期不回退、输出一致、Matrix PE 发射率不下降时，才以窗口重叠收益支持移除慢控制器。
