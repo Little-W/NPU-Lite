@@ -43,7 +43,11 @@ module npu_dma_l1_copy_pipeline (
   wire [63:0] fifo_m_data;
   wire fifo_pop = fifo_m_valid && write_req_ready_i && write_req_o.valid;
 
-  npu_sync_fifo #(.WIDTH(64), .DEPTH(2)) u_copy_payload_fifo (
+  npu_sync_fifo #(
+    .WIDTH(64),
+    .DEPTH(2),
+    .CIRCULAR_DEPTH2(1'b1)
+  ) u_copy_payload_fifo (
     .clk_i,
     .reset_n,
     .clear_i(fifo_clear),

@@ -974,3 +974,15 @@ Vivado 2024.2、`xc7a200tfbg484-3`、100 MHz、`SCALAR_ENABLE=0/VECTOR_ENABLE=0/
 该 profile 仍有明确功能缺口：当前 Qwen 导出器仍生成 8 条分片最终 `NORM`，再执行 `REQUANTIZE`（`qwen25_static_full_token.py` 的 `full.final_norm.*` 序列）；`qwen_stream` 关闭 NORM controller 后会拒绝这些命令。因此 **78,518 LUT 是未覆盖最终 Norm 的功能下界，不是可部署结果**，也不能代表 SoC 顶层综合面积。完整 Qwen/SoC 功能包与 120 MHz SoC 综合通过前，不改变生产参数、不将 80,000 LUT 目标标记为达成。
 
 后续应先把最终 RMSNorm 与 per-token A8 输出融合到现有 `RMS_A8` 流水通路，逐位比较完整 hidden row 的归一化/量化结果及 MQR4 消费状态；同时拆分 Softmax/PV 的地址/cache-hit 关键组合链，再重跑 Complex OOC、完整 Qwen 指令回归和 SoC 120 MHz 综合。流式最终 Norm 还可减少 8 条 NORM 与 4 条 REQUANT 指令的尾部窗口，只有完整对话 token 周期不回退、输出一致、Matrix PE 发射率不下降时，才以窗口重叠收益支持移除慢控制器。
+
+### 7.66 DMA 两项 payload FIFO 环形实现 OOC 优化（2026-10-06）
+
+将 `npu_dma_l1_copy_pipeline` 的 64-bit、深度 2 payload FIFO 切换到已有的
+`CIRCULAR_DEPTH2` 存储组织。XC7A200T (`xc7a200tfbg484-3`) 远端 Vivado OOC A/B 在相同
+FIFO 端口和参数下，普通实现为 **70 LUT / 130 FF**，环形实现为 **39 LUT / 132 FF**，节省
+**31 LUT（44.3%）**，增加 2 个控制 FF。远端 `make -C rtl engine-test` 通过，L1 copy 64 B 用时
+61 cycles，1 KiB 用时 241 cycles（4 B/cycle），读写重叠标志保持为 1，未观察到接口吞吐下降。
+
+这是 FIFO 局部综合和功能回归结果；完整 SoC 面积及时序 A/B 尚在运行，尚不能把 31 LUT 直接等同
+为 SoC 净收益。DMA 最差路径报告的算术/状态逻辑深度仍需独立处理；当前改动只针对 payload FIFO
+存储面积，不声称修复 DMA fast-burst timing。
