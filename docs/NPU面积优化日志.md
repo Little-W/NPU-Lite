@@ -705,3 +705,18 @@ setup 仍为负，当前 Complex 尚未满足 FPGA 时序部署门槛。
 与同日 Matrix/Vector 51,641 LUT OOC 合计约 **111,726 LUT**，仍高于 80,000 上限 **31,726 LUT**；此处
 只合计两个 OOC 模块，不能替代 SoC 全局综合/实现。报告目录为远端
 `.work/complex_qwen_base_gated_20261005/` 与 `.work/complex_qwen_gated_20261005/`。
+
+### 7.45 ONLINE Softmax/PV INT16 转换器窄化候选判负（2026-10-05）
+
+尝试将 `int16_to_fp32_scaled` 的 16 位最高位检测改为 `casez`、把归一化变量移位从 32 位收窄为
+16 位，并依据 INT16 与有符号 4/6 位指数的范围删除不可达 FP32 underflow/overflow 分支。其数学范围
+为最高位 `0..15`、无偏指数 `-32..46`。原 RTL 全部指数编码和 INT16 归一化边界的直接函数等价测试
+通过，Complex 全回归及 SoC lint 也通过。
+
+为隔离量化该结构，在远端使用同一 Qwen Complex OOC 配置（generic SUM、Softmax/STAT 均关闭）、相同
+Vivado 2024.2、`xc7a200tfbg484-3` 与 8.333 ns 约束，对 HEAD 原函数和窄化候选重新综合。原函数为
+**60,085 LUT / 38,031 FF / 92 DSP**，候选为 **60,164 LUT / 38,027 FF / 92 DSP**：LUT 反而增加
+79，setup WNS 均为 **−0.712 ns**，失败端点由 74 增至 296，TNS 由 −23.190 ns 恶化至 −28.909 ns。
+两边最差 setup 路径都在 RMS-A8 的平方部分和 33 位累加器，与本次转换器无关。因此该候选判负，已
+从工作源码撤回；不计作面积收益。远端 A/B 报告保留于
+`.work/area_priority_20261005/complex_lzc_{baseline,candidate}/`。
