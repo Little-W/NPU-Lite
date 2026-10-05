@@ -1894,7 +1894,8 @@ module npu_complex_engine #(
    * external L1 interface in the same cycle.  Two entries preserve one-result
    * per cycle throughput while cutting that cross-module control path.
    */
-  npu_sync_fifo #(.WIDTH(87), .DEPTH(2), .CUT_READY(1'b1))
+  npu_sync_fifo #(.WIDTH(87), .DEPTH(2), .CUT_READY(1'b1),
+                  .CIRCULAR_DEPTH2(1'b1))
       u_fma0_result_fifo (
     .clk_i(clk_i), .reset_n(reset_n), .clear_i(fp_arith_clear),
     .s_valid_i(fma0_pipe_valid), .s_ready_o(fma0_pipe_ready),
@@ -1904,7 +1905,8 @@ module npu_complex_engine #(
   );
   assign {fma0_m_tag, fma0_m_result} = fma0_fifo_data;
 
-  npu_sync_fifo #(.WIDTH(87), .DEPTH(2), .CUT_READY(1'b1))
+  npu_sync_fifo #(.WIDTH(87), .DEPTH(2), .CUT_READY(1'b1),
+                  .CIRCULAR_DEPTH2(1'b1))
       u_fma1_result_fifo (
     .clk_i(clk_i), .reset_n(reset_n), .clear_i(fp_arith_clear),
     .s_valid_i(fma1_pipe_valid), .s_ready_o(fma1_pipe_ready),
@@ -1935,7 +1937,8 @@ module npu_complex_engine #(
     .m_valid_o(fma2_pipe_valid), .m_ready_i(fma2_pipe_ready),
     .m_result_o(fma2_pipe_result), .m_tag_o(fma2_pipe_tag)
   );
-  npu_sync_fifo #(.WIDTH(87), .DEPTH(2), .CUT_READY(1'b1))
+  npu_sync_fifo #(.WIDTH(87), .DEPTH(2), .CUT_READY(1'b1),
+                  .CIRCULAR_DEPTH2(1'b1))
       u_fma2_result_fifo (
     .clk_i(clk_i), .reset_n(reset_n), .clear_i(fp_arith_clear),
     .s_valid_i(fma2_pipe_valid), .s_ready_o(fma2_pipe_ready),
@@ -1953,7 +1956,8 @@ module npu_complex_engine #(
     .m_valid_o(fma3_pipe_valid), .m_ready_i(fma3_pipe_ready),
     .m_result_o(fma3_pipe_result), .m_tag_o(fma3_pipe_tag)
   );
-  npu_sync_fifo #(.WIDTH(87), .DEPTH(2), .CUT_READY(1'b1))
+  npu_sync_fifo #(.WIDTH(87), .DEPTH(2), .CUT_READY(1'b1),
+                  .CIRCULAR_DEPTH2(1'b1))
       u_fma3_result_fifo (
     .clk_i(clk_i), .reset_n(reset_n), .clear_i(fp_arith_clear),
     .s_valid_i(fma3_pipe_valid), .s_ready_o(fma3_pipe_ready),

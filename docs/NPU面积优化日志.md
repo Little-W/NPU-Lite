@@ -614,3 +614,21 @@ setup 通过称为全 FPGA 部署通过。
 60,676 LUT、Matrix/Vector 55,135 LUT 的不同 OOC 快照粗估，Matrix+Complex 仍约 **115,811 LUT**，
 距 80,000 上限约 **35,811 LUT**；不同 OOC 顶层简单相加只用于面积量级判断，最终仍需同一源码
 快照的 SoC post-synth 与 implementation 结果。
+
+### 7.41 Complex FMA 结果 FIFO 环形双项存储（2026-10-05）
+
+四条 Complex FMA 结果边界均为 87-bit、深度 2，原 FIFO 在满项 pop 时需要把 tail 数据搬到 head。
+将它们改为 `CIRCULAR_DEPTH2` 后，宽 payload 保持驻留，只轮转读写指针；`CUT_READY`、队列深度及
+每拍接受/返回能力不变。远端 `make -C rtl/engines complex` 完整回归通过，输出
+`tb_npu_complex_engine PASS`，覆盖 Online Softmax/PV、RMS-A8、Mixed-FMA 与量化用例。
+
+Vivado 2024.2、`xc7a200tfbg484-3`、Qwen Complex profile（generic sum streams disabled）的同源
+OOC A/B 显示 LUT 从 **60,676** 降至 **60,512**（−164，−0.27%），FF 为 **38,117→38,118**，
+BRAM tile **12**、DSP **92** 不变。10 ns/100 MHz 下 setup WNS 为 **+0.672 ns**、setup violation
+为 0；保持检查 WHS 为 **−0.017 ns**，48 个 hold endpoints 失败，较先前共享 FMA DCP 的 −0.041 ns
+有所改善。该项维持 FMA FIFO 的深度和吞吐，不会因该结构本身增加任务周期；仍需由 SoC
+implementation 进行 hold repair 与真实 token 周期验收。
+
+该局部改动保留为正向面积优化；当前 Matrix/Vector **55,135 LUT** 与本次 Complex **60,512 LUT**
+相加约 **115,647 LUT**，仍比 80,000 LUT 上限多 **35,647 LUT**。OOC 合计不是 SoC 最终 LUT 数，
+也不代表 FPGA 整机部署验收。
