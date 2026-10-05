@@ -1,5 +1,5 @@
-if {$argc != 4} {
-  puts stderr "usage: run_xc7a200t_soc_120mhz.tcl BUILD_DIR PART JOBS SYNTH_DIRECTIVE"
+if {$argc < 4 || $argc > 6} {
+  puts stderr "usage: run_xc7a200t_soc_120mhz.tcl BUILD_DIR PART JOBS SYNTH_DIRECTIVE ?MATRIX_SCALAR_ENABLE? ?COMPLEX_QWEN_PROFILE(0=generic,1=qwen_norm,2=qwen_stream)?"
   exit 2
 }
 
@@ -7,13 +7,25 @@ set build_dir [file normalize [lindex $argv 0]]
 set part_name [lindex $argv 1]
 set jobs [lindex $argv 2]
 set synth_directive [lindex $argv 3]
+set matrix_scalar_enable 1
+if {$argc >= 5} { set matrix_scalar_enable [lindex $argv 4] }
+set complex_qwen_profile 1
+if {$argc == 6} { set complex_qwen_profile [lindex $argv 5] }
 set period_ns 8.333
 set required_part xc7a200tfbg484-3
+set matrix_complex_lut_budget 80000
+set matrix_complex_lutram_budget 512
 if {$part_name ne $required_part} {
   error "this acceptance flow targets $required_part, got $part_name"
 }
 if {![string is integer -strict $jobs] || $jobs < 1} {
   error "JOBS must be a positive integer"
+}
+if {$matrix_scalar_enable ni {0 1}} {
+  error "MATRIX_SCALAR_ENABLE must be 0 or 1"
+}
+if {$complex_qwen_profile ni {0 1 2}} {
+  error "COMPLEX_QWEN_PROFILE must be 0 (generic), 1 (Qwen NORM controller), or 2 (stream-only)"
 }
 set valid_synth_directives {
   Default AreaOptimized_high AreaOptimized_medium PerformanceOptimized
@@ -56,6 +68,150 @@ proc collect_filelist {filelist incdirs_var sources_var visited_var} {
   close $fd
 }
 
+proc get_memory_cells {scope_pattern ref_filter} {
+  return [lsort [get_cells -quiet -hierarchical -filter \
+    "NAME =~ $scope_pattern && ($ref_filter)"]]
+}
+
+proc write_memory_primitive_report {report_path} {
+  set all_ramb36 [get_memory_cells "*" {REF_NAME =~ RAMB36*}]
+  set all_ramb18 [get_memory_cells "*" {REF_NAME =~ RAMB18*}]
+  set all_lutram [get_memory_cells "*" {
+    REF_NAME =~ RAMD* || REF_NAME =~ RAMS* ||
+    REF_NAME =~ RAM32* || REF_NAME =~ RAM64* ||
+    REF_NAME =~ RAM128* || REF_NAME =~ RAM256*
+  }]
+  set l1_ramb36 [get_memory_cells "*u_l1buf/*" {REF_NAME =~ RAMB36*}]
+  set l1_ramb18 [get_memory_cells "*u_l1buf/*" {REF_NAME =~ RAMB18*}]
+  set l1_lutram [get_memory_cells "*u_l1buf/*" {
+    REF_NAME =~ RAMD* || REF_NAME =~ RAMS* ||
+    REF_NAME =~ RAM32* || REF_NAME =~ RAM64* ||
+    REF_NAME =~ RAM128* || REF_NAME =~ RAM256*
+  }]
+  set l1_memory_ff [get_memory_cells "*u_l1buf/*memory_q*" {REF_NAME =~ FD*}]
+  set fd [open $report_path w]
+  foreach {name cells} [list \
+    all_ramb36 $all_ramb36 all_ramb18 $all_ramb18 all_lutram $all_lutram \
+    l1_ramb36 $l1_ramb36 l1_ramb18 $l1_ramb18 \
+    l1_lutram $l1_lutram l1_memory_ff $l1_memory_ff] {
+    puts $fd "${name}_primitive_count=[llength $cells]"
+    puts $fd "\[$name\]"
+    foreach cell $cells {
+      puts $fd "$cell ref_name=[get_property REF_NAME $cell]"
+    }
+  }
+  close $fd
+}
+
+proc assert_l1_bram_mapping {} {
+  set l1_ramb36 [get_memory_cells "*u_l1buf/*" {REF_NAME =~ RAMB36*}]
+  set l1_ramb18 [get_memory_cells "*u_l1buf/*" {REF_NAME =~ RAMB18*}]
+  set l1_lutram [get_memory_cells "*u_l1buf/*" {
+    REF_NAME =~ RAMD* || REF_NAME =~ RAMS* ||
+    REF_NAME =~ RAM32* || REF_NAME =~ RAM64* ||
+    REF_NAME =~ RAM128* || REF_NAME =~ RAM256*
+  }]
+  set l1_memory_ff [get_memory_cells "*u_l1buf/*memory_q*" {REF_NAME =~ FD*}]
+  set n36 [llength $l1_ramb36]
+  set n18 [llength $l1_ramb18]
+  set nlut [llength $l1_lutram]
+  set nff [llength $l1_memory_ff]
+  if {($n36 != 256) || ($n18 != 0) || ($nlut != 0) || ($nff != 0)} {
+    error "1 MiB L1 mapping failed: expected 256 RAMB36 and no RAMB18/LUTRAM/memory FF; got RAMB36=$n36 RAMB18=$n18 LUTRAM=$nlut memory_FF=$nff. Reduce BRAM demand or resize/remap the memory; large LUTRAM spill is prohibited."
+  }
+  puts "INFO: 1 MiB L1 mapping passed: 256 RAMB36, no RAMB18/LUTRAM/memory FF"
+}
+
+proc assert_distributed_ram_budget {report_path stage} {
+  set fd [open $report_path r]
+  set distributed_ram_count -1
+  while {[gets $fd line] >= 0} {
+    # Vivado 2024.2's hierarchical report no longer emits the old
+    # "LUT as Distributed RAM" summary row.  It reports a LUTRAMs column;
+    # read the top-level aggregate row and keep the same hard budget.
+    if {[string first "|" $line] < 0} { continue }
+    set fields [split $line "|"]
+    if {[llength $fields] < 6} { continue }
+    set instance [string trim [lindex $fields 1]]
+    if {$instance ne "npu_rv64_soc_top"} { continue }
+    set count [string trim [lindex $fields 5]]
+    if {![regexp {^[0-9,]+$} $count]} { continue }
+    if {$count ne ""} {
+      regsub -all {,} $count {} count
+      set distributed_ram_count $count
+      break
+    }
+  }
+  close $fd
+  if {$distributed_ram_count < 0} {
+    error "$stage utilization report has no 'LUT as Distributed RAM' row: $report_path"
+  }
+  if {$distributed_ram_count > 2000} {
+    error "$stage distributed RAM budget exceeded: LUT as Distributed RAM=$distributed_ram_count > 2000 LUT. Large LUTRAM is prohibited; move the storage to BRAM or reduce the memory footprint. See $report_path and memory_primitives_${stage}.rpt"
+  }
+  puts "INFO: $stage distributed RAM budget passed: LUT as Distributed RAM=$distributed_ram_count (limit 2000)"
+}
+
+proc get_hierarchy_lut_count {report_path instance_name} {
+  set fd [open $report_path r]
+  set result -1
+  set pattern [format {^\|\s*[^|]*%s\s*\|\s*[^|]*\|\s*([0-9,]+)} $instance_name]
+  while {[gets $fd line] >= 0} {
+    if {[regexp $pattern $line -> count]} {
+      regsub -all {,} $count {} count
+      set result $count
+      break
+    }
+  }
+  close $fd
+  if {$result < 0} {
+    error "hierarchical utilization report is missing the $instance_name instance row: $report_path"
+  }
+  return $result
+}
+
+proc get_hierarchy_lutram_count {report_path instance_name} {
+  set fd [open $report_path r]
+  set result -1
+  while {[gets $fd line] >= 0} {
+    if {[string first "|" $line] < 0} { continue }
+    set fields [split $line "|"]
+    if {[llength $fields] < 6} { continue }
+    set instance [string trim [lindex $fields 1]]
+    if {$instance ne $instance_name} { continue }
+    set count [string trim [lindex $fields 5]]
+    regsub -all {,} $count {} count
+    if {![string is integer -strict $count]} { continue }
+    set result $count
+    break
+  }
+  close $fd
+  if {$result < 0} {
+    error "hierarchical utilization report is missing the $instance_name LUTRAM row: $report_path"
+  }
+  return $result
+}
+
+proc assert_matrix_complex_lut_budget {report_path budget} {
+  set matrix_luts [get_hierarchy_lut_count $report_path u_matrix_vector_engine]
+  set complex_luts [get_hierarchy_lut_count $report_path u_complex_engine]
+  set combined_luts [expr {$matrix_luts + $complex_luts}]
+  puts "INFO: Matrix/Vector LUT=$matrix_luts Complex LUT=$complex_luts combined=$combined_luts limit=$budget"
+  if {$combined_luts > $budget} {
+    error "Matrix/Vector + Complex LUT budget exceeded: $combined_luts > $budget; see $report_path"
+  }
+}
+
+proc assert_matrix_complex_lutram_budget {report_path budget} {
+  set matrix_lutram [get_hierarchy_lutram_count $report_path u_matrix_vector_engine]
+  set complex_lutram [get_hierarchy_lutram_count $report_path u_complex_engine]
+  set combined_lutram [expr {$matrix_lutram + $complex_lutram}]
+  puts "INFO: Matrix/Vector LUTRAM=$matrix_lutram Complex LUTRAM=$complex_lutram combined=$combined_lutram limit=$budget"
+  if {$combined_lutram > $budget} {
+    error "Matrix/Vector + Complex LUTRAM budget exceeded: $combined_lutram > $budget; large LUTRAM is prohibited, move data storage to BRAM or reduce the memory footprint. See $report_path"
+  }
+}
+
 set incdirs [list $repo_root]
 set sources {}
 set visited [dict create]
@@ -72,19 +228,43 @@ set_property include_dirs $incdirs [current_fileset]
 read_verilog -sv $sources
 read_xdc [file join [file dirname [info script]] xc7a200t_soc_120mhz.xdc]
 
+set complex_legacy_slow 1
+set complex_norm_only 0
+if {$complex_qwen_profile == 1} {
+  set complex_legacy_slow 0
+  set complex_norm_only 1
+} elseif {$complex_qwen_profile == 2} {
+  set complex_legacy_slow 0
+  set complex_norm_only 0
+}
+
 synth_design -top npu_rv64_soc_top -part $part_name \
   -flatten_hierarchy rebuilt \
   -directive $synth_directive \
-  -generic {ENABLE_EXTERNAL_DDR=1 ENABLE_DDR_SIM=0 NPU_L1_BYTES=1048576}
+  -generic [list ENABLE_EXTERNAL_DDR=1 ENABLE_DDR_SIM=0 NPU_L1_BYTES=1048576 \
+    NPU_MATRIX_SCALAR_ENABLE=$matrix_scalar_enable \
+    NPU_COMPLEX_LEGACY_SLOW_CONTROLLER=$complex_legacy_slow \
+    NPU_COMPLEX_QWEN_NORM_ONLY_CONTROLLER=$complex_norm_only]
 opt_design
 report_utilization -hierarchical -file [file join $build_dir utilization_post_synth.rpt]
 report_timing_summary -delay_type max -report_unconstrained \
   -file [file join $build_dir timing_post_synth.rpt]
 report_timing -delay_type max -max_paths 100 -path_type full \
   -file [file join $build_dir paths_post_synth.rpt]
+write_memory_primitive_report [file join $build_dir memory_primitives_post_synth.rpt]
 write_checkpoint -force [file join $build_dir post_synth.dcp]
+assert_distributed_ram_budget [file join $build_dir utilization_post_synth.rpt] post_synth
+assert_l1_bram_mapping
 
-set lut_count [llength [get_cells -hierarchical -filter {REF_NAME =~ LUT*}]]
+# Use the same canonical utilization report as the hierarchy budget checks.
+# The rebuilt-hierarchy cell query disagrees with Vivado's device resource
+# summary (155240 queried cells vs 134126 reported LUTs in the same run), so
+# use report_utilization for both the device limit and the per-engine budgets.
+set lut_count [get_hierarchy_lut_count \
+  [file join $build_dir utilization_post_synth.rpt] npu_rv64_soc_top]
+if {$lut_count < 0} {
+  error "post-synthesis utilization report has no top-level LUT count"
+}
 set setup_path [get_timing_paths -quiet -setup -max_paths 1]
 if {[llength $setup_path] == 0} { error "no constrained setup path found after synthesis" }
 set synth_wns [get_property SLACK [lindex $setup_path 0]]
@@ -96,6 +276,10 @@ puts $summary "target_frequency_mhz=[expr {1000.0/$period_ns}]"
 puts $summary "post_synth_lut_count=$lut_count"
 puts $summary "post_synth_setup_wns_ns=$synth_wns"
 close $summary
+assert_matrix_complex_lut_budget \
+  [file join $build_dir utilization_post_synth.rpt] $matrix_complex_lut_budget
+assert_matrix_complex_lutram_budget \
+  [file join $build_dir utilization_post_synth.rpt] $matrix_complex_lutram_budget
 if {$lut_count > 134600} { error "LUT limit exceeded: $lut_count > 134600" }
 if {$synth_wns < 0.0} { error "post-synthesis 120 MHz setup timing failed: WNS=$synth_wns ns" }
 
@@ -108,13 +292,16 @@ report_timing_summary -delay_type max -report_unconstrained \
   -file [file join $build_dir timing_post_route.rpt]
 report_timing -delay_type max -max_paths 100 -path_type full \
   -file [file join $build_dir paths_post_route.rpt]
+write_memory_primitive_report [file join $build_dir memory_primitives_post_route.rpt]
+assert_distributed_ram_budget [file join $build_dir utilization_post_route.rpt] post_route
+assert_l1_bram_mapping
 write_checkpoint -force [file join $build_dir post_route.dcp]
 set route_path [get_timing_paths -quiet -setup -max_paths 1]
 if {[llength $route_path] == 0} { error "no routed setup path found" }
 set route_wns [get_property SLACK [lindex $route_path 0]]
 set summary [open [file join $build_dir summary.txt] a]
 puts $summary "post_route_setup_wns_ns=$route_wns"
-puts $summary "post_route_lut_count=[llength [get_cells -hierarchical -filter {REF_NAME =~ LUT*}]]"
+puts $summary "post_route_lut_count=[get_hierarchy_lut_count [file join $build_dir utilization_post_route.rpt] npu_rv64_soc_top]"
 close $summary
 if {$route_wns < 0.0} { error "post-route 120 MHz setup timing failed: WNS=$route_wns ns" }
 puts "INFO: SoC 120 MHz synthesis and implementation passed; summary=[file join $build_dir summary.txt]"

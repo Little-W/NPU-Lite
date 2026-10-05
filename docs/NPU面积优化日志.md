@@ -975,6 +975,150 @@ Vivado 2024.2、`xc7a200tfbg484-3`、100 MHz、`SCALAR_ENABLE=0/VECTOR_ENABLE=0/
 
 后续应先把最终 RMSNorm 与 per-token A8 输出融合到现有 `RMS_A8` 流水通路，逐位比较完整 hidden row 的归一化/量化结果及 MQR4 消费状态；同时拆分 Softmax/PV 的地址/cache-hit 关键组合链，再重跑 Complex OOC、完整 Qwen 指令回归和 SoC 120 MHz 综合。流式最终 Norm 还可减少 8 条 NORM 与 4 条 REQUANT 指令的尾部窗口，只有完整对话 token 周期不回退、输出一致、Matrix PE 发射率不下降时，才以窗口重叠收益支持移除慢控制器。
 
+### 7.62 最终 RMS_A8 静态输出 scale 与 stream-only SoC 综合候选（2026-10-06）
+
+按 7.61 的面积下界实施了最终 `RMS_A8` 静态输出 scale 模式：Qwen 尾段把 8 条 `NORM` 与
+4 条 `REQUANTIZE` 合并为 1 条 `RMS_A8`，M4TS `flags=2` 从 QNorm 读取编译期确定的 INT8
+输出 scale。由此可让 SoC 综合选择 `COMPLEX_QWEN_PROFILE=2`，同时移除 legacy 与 NORM-only
+控制器；图级回归确认完整 Qwen Complex opcode 集中没有剩余 `NORM`，其余量化、RoPE、Softmax、
+ArgMax 与 MQR4 通路保留。此模式仍须配套新导出包，未改变默认综合 profile。
+
+当前工作树的独立 OOC 已复核：Matrix/Vector **48,356 LUT**、Complex `qwen_stream`
+**29,636 LUT**，合计 **77,992 LUT**，比 80,000 上限少 **2,008 LUT**。Matrix 为
+`SCALAR_ENABLE=0/VECTOR_ENABLE=0/MATRIX_W4A8_ONLY=1`，Setup WNS **+0.137 ns**、Hold WHS
+**+0.013 ns**，setup/hold 均无失败端点；Complex 为 `qwen_stream`，Setup WNS **+0.573 ns**、
+setup 无失败端点，但 OOC Hold WHS **−0.016 ns**、136 个失败端点。报告位于远端
+`.work/area_priority_20261006/mv_ooc_current/` 和
+`.work/area_priority_20261006/complex_ooc_current/`。因此 OOC LUT 合计已低于门槛，但 Complex
+hold 仍未通过，且 OOC 相加不能证明 SoC 顶层可部署。远端仍在运行 `COMPLEX_QWEN_PROFILE=2`
+的完整 SoC `AreaOptimized_high` 综合/布线：
+`.work/logs/soc_area_stream_only_20261006.log`，构建目录
+`.work/area_priority_20261006/soc_stream_only/`。截至本记录，Vivado 尚处于 flattened
+`Iterative Area Optimization`，没有产生 utilization/WNS 报告；所以 80k 与 120 MHz 仍未验收，
+该候选暂不列为已达标实现。CModel 44 项、Complex RTL 和 compiler 58 项回归通过；32K SoC
+语义与新包 token 周期对比仍未完成。
+
+### 7.63 SoC post-synth 面积与 BRAM 溢出实测（2026-10-06）
+
+同一 `soc_stream_only` 快照的 Vivado post-synth 报告已生成。Matrix/Vector 为 **45,529 LUT**，
+Complex stream-only 为 **25,054 LUT**，合计 **70,583 LUT**，比 80,000 上限低 **9,417 LUT**；
+因此当前主要 SoC 面积瓶颈已经不在两个计算引擎，而在存储和 SoC 其余逻辑。全 SoC post-synth
+为 **208,773 LUT**（157,171 logic LUT、51,334 LUTRAM LUT、268 SRL），超过
+XC7A200T 的 134,600 LUT 容量。仅 `u_l1buf` 就占 **89,681 LUT**，其中 47,616 为 LUTRAM、
+41,799 为逻辑 LUT。
+
+1 MiB L1 设计目标为 256 个 RAMB36，但本次网表只映射到 194 个 RAMB36，另有 **47,616 LUTRAM LUT**
+承接溢出的 L1 存储；SoC 总计使用 353 个 RAMB36 与 21 个 RAMB18，而器件只有 365 个 RAMB36。
+L1 的 16 个 bank 中，bank 0–2 完全落入 LUTRAM，bank 3 部分落入 LUTRAM；bank 4–15 映射到
+BRAM。直接给 L1 阵列强制 `ram_style="block"` 会要求额外 62 个 RAMB36，超过器件剩余容量，
+不是单独可接受的修复。报告还显示 post-synth setup WNS **−15.316 ns**、378,486 个违例端点；
+脚本因 LUTRAM 总量 51,334 超过 2,000 的硬门禁退出，尚未执行 place/route，不能当作最终时序结论。
+
+最差路径从 DMA descriptor FIFO 的 `desc_q_reg[516]` 到 `rmw_beat_q_reg[0]/CE`，跨越
+L1-copy FIFO 的 fast-row 计数、`fast_remaining_elements` 和 `beats_q` 相关组合逻辑；报告为
+57 级、23.122 ns 数据延迟（9.092 ns 逻辑、14.030 ns 未布局路由估算）。该路径尚未布局，
+但已指明后续要把 DMA 的行剩余量/beat 限制分阶段寄存，保持每拍请求率而缩短控制关键链。
+
+BRAM 占用的主要非 L1 使用者为 Matrix/Vector 32 RAMB36、Complex 8、SoC IMEM 32、DMEM 16、
+NPU external descriptor cache 29、task scheduler descriptor table 28、AXI D-cache 8、I-cache 4，
+另有少量控制存储。当前优化重点据此转向 descriptor 数据的重复驻留：task scheduler 的每槽
+2048-bit descriptor 表与 external descriptor cache 同时保存大 descriptor，二者合计占约 57 个
+RAMB36。后续评估用缓存项索引/固定指针替代 scheduler 内的宽 descriptor 副本，并确保缓存项在
+任务待发期间不被替换；这样可以避免额外 descriptor DDR fetch，同时释放 BRAM 给完整 L1。任何
+缓存压缩都须通过多任务依赖、并发读写、descriptor eviction 定向回归，再重跑全 SoC 报告。
+
+并行启动了 512 KiB L1 的独立 SoC 综合候选，保持 Matrix/Complex 配置及 RTL 不变，仅把 L1 行深减半，
+并将该候选的 L1 BRAM 期望数调整为 128。远端 Vivado 任务 PID `1754756`，日志
+`.work/logs/soc_area_l1_512k_20261006.log`，构建目录
+`.work/area_priority_20261006/soc_l1_512k/`。本次只用于判断 512 KiB 是否能通过 LUT/BRAM/时序门禁；
+容量变更是否可接受还要用同一完整对话包实测 DMA 流量、PE 活跃率和 token 周期。
+
+同一远端 Q25FUL2 32K manifest 显示 `l1_bytes=1,048,576`、`max_l1_declared_region_end=1,048,576`，
+descriptor 基址为 `0xFFFF0`；常用 `layer_output_l1=0xD7C00`、`argmax_result_l1=0xE0000`。
+因此 512 KiB 硬件候选不能直接运行现有包，必须在编译期重排/压缩 L1 生命周期布局并重定位 descriptor、
+输出与 ArgMax 暂存。该 manifest 标记 `whole_token_executable=false`，这里只用它确认当前 ABI 的地址上界，
+不把它当作可执行性证据。512 KiB 综合若通过，也只说明硬件资源映射可行；后续必须导出紧凑布局包并在同一
+DDR 时序 SoC 仿真中验证 token 正确、窗口统计和完整周期，才能接受容量折减。
+
+当前 FPGA 可部署门槛仍未满足：L1 不能有大 LUTRAM 溢出，全 SoC LUT 必须不超过器件容量，
+120 MHz setup/hold 需在 placement/route 后通过。不得把 70,583 LUT 的引擎子树结果误报为完整
+SoC 面积收敛。
+
+### 7.64 面积优先级与 80k/FPGA 双门槛（2026-10-06）
+
+本阶段将面积设为首要约束：Matrix+Complex 不超过 80,000 LUT，且必须能在 XC7A200T 上部署；
+任何裁减都要先通过功能回归，并以同一 DDR-timed 完整 token 的周期与窗口统计检查性能代价。
+“矩阵/Complex 子树低于 80k”只是必要条件，不能替代全 SoC LUT、BRAM、LUTRAM 与 120 MHz
+实现时序门禁。
+
+当前同一 SoC post-synth 快照的 Matrix/Vector 为 **45,529 LUT**，Complex stream-only 为
+**25,054 LUT**，合计 **70,583 LUT**，距 80k 还剩 **9,417 LUT** 余量。Matrix+Complex 预算
+已经满足；不应为了继续压低这两个模块而先削减正在满载的 MAC lane。独立 OOC 快照中 Matrix
+为 **48,356 LUT**，Complex stream-only 为 **29,636 LUT**，加和 **77,992 LUT**；OOC 与 SoC
+post-synth 的统计边界不同，分别保留原始口径，不将两组数字混算。Complex OOC 运行于
+`xc7a200tfbg484-3`、8.333 ns 时钟，Setup WNS **+0.573 ns**、无 setup 失败；Hold WHS
+**−0.016 ns**、136 个失败端点，因此还需整机物理实现确认 hold 修复。报告在远端
+`.work/area_priority_20261006/complex_stream_current/`。
+
+整机 post-synth 为 **208,773 LUT**，高于器件 134,600 LUT 容量；其中 `u_l1buf` 为 **89,681
+LUT**，含 **47,616 LUTRAM**。因此当前面积收敛工作的主攻点转到片上存储映射、L1 容量和 SoC
+其他非计算逻辑，Matrix+Complex 只接受不破坏既有吞吐合同的局部整理。512 KiB L1 SoC 候选现已
+取得 post-synth 报告，实测值和失败项见下方 7.65；它通过了 L1→BRAM 与 M+C 80k 检查，但在
+整机 LUT、LUTRAM 和 setup WNS 门槛失败，未执行 P&R。当前 32K Q25 包仍声明 1 MiB L1，descriptor
+基址 `0xFFFF0`，因此该硬件候选还必须配套编译器 L1 生命周期压紧和地址重定位，并在 SoC 仿真
+验证后才有部署意义。
+
+调度与面积的验收也统一到完整 token：只在完整 SoC 快照上比较 DDR 读写字节、DMA/Matrix/Complex
+窗口重叠、PE active/available 和 token wall cycles。历史样本显示 PE 计算窗口利用率可达 100%，
+但 Matrix/Complex overlap 仅约 1–2%；更深预取和 epilogue 双缓冲曾增加完整位置周期。故不能
+仅为“提高重叠率”增加缓存/控制逻辑，也不能依据不同版本的局部活跃比例削减 PE；若必须让出
+计算资源换面积，应明确记录峰值吞吐损失，并确认完整对话性能仍满足项目门槛。
+
+按层级报告复核，L1 溢出的面积不只是 47,616 LUTRAM：bank 0–2 各有约 6.4k 额外逻辑 LUT，
+bank 3 也有约 6.1k 逻辑 LUT 与 LUTRAM 混合映射；完整 BRAM bank 的对应逻辑约为 0.6–0.9k LUT。
+因此“只减掉 LUTRAM”的 161,157 LUT 估算过于保守。独立 512 KiB L1 OOC 预估的 136,323 LUT
+已被同源 SoC post-synth 实测 134,615 LUT 取代；实测比 XC7A200T 上限多 15 LUT，且全设计
+distributed RAM 为 2,230 LUT，超过 2,000 门槛 230。512 KiB L1 实际占 17,227 LUT、128 RAMB36，
+没有 LUTRAM 或 memory FF。Matrix/Vector 为 44,628 LUT，Complex 为 24,809 LUT，合计 69,437 LUT，
+比 80k 限额低 10,563。该候选尚未通过 post-synth 门禁，也未进入 P&R；RTL 的 16-bank 与 32-lane
+panel 接口承担带宽合同，不能只为面积直接裁掉。
+
+该 post-synth 快照的 WNS 为 −15.317 ns，最差未布局路径是 DMA fast burst/remaining-beat 控制经
+L1-copy payload FIFO 和 RMW 数据选择，到 `rmw_beat_q_reg[0]/CE`，57 级、23.123 ns（9.092 ns
+逻辑、14.031 ns 估算路由）。后续需先对 DMA 区域边界和 burst-limit 计算做分阶段寄存，同时保持
+每拍发起能力与读写并行；不得以限速/插气泡伪造时序改善。全芯片 distributed RAM 的层级归因约为
+SoC 1,778 LUT（cache tag/valid 等双组合读表）和 NPU 452 LUT（scheduler result store 304、Complex
+stream FIFO/tag 148）。下一项 A/B 应评估 cache tag 的同步 BRAM 双读组织或缩小 cache 参数，并
+用缓存命中率/完整 token 周期判定是否保留。此处是失败候选分析，不是正向面积优化或部署通过记录。
+
+编译器侧也不能只改容量常量：`qwen25_static_full_token.py` 当前固定 `L1_BYTES=1 MiB`，且将
+MQR4 参数、共享动态状态、输出 scratch 和 panel ring 放在多个固定 L1 地址，最高使用到 `0xF...`。
+512 KiB 包需先完成统一的静态生命周期布局、地址重定位与冲突验证；布局和完整可执行 token 包
+未验收前，不能把缩小后的 RTL 记为可部署配置。
+
+### 7.65 512 KiB L1 SoC post-synth 实测与缓存 LUTRAM 收敛候选（2026-10-06）
+
+在 `xc7a200tfbg484-3`、8.333 ns、Vivado 2024.2、`AreaOptimized_high`、Matrix scalar disabled、
+Qwen stream-only 条件下，512 KiB L1 的完整 SoC post-synth 报告得到：整机 134,615 LUT、101,755 FF、
+296 RAMB36、35 RAMB18、185 DSP；Matrix/Vector 44,628 LUT，Complex 24,809 LUT，合计 69,437 LUT，
+低于 80,000 上限。L1 为 17,227 LUT、128 RAMB36、零 LUTRAM、零 memory FF，说明半容量 L1 能在本次
+综合约束下完整映射 BRAM。
+
+该网表仍未通过部署门槛：整机 LUT 比 A200 可用的 134,600 多 15；distributed RAM 为 2,230 LUT，
+比 2,000 门槛多 230。Tcl 因 LUTRAM 门禁退出，未运行 place/route。Post-synth setup WNS −15.317 ns，
+最差估算路径为 DMA descriptor/fast burst limit 经 `u_copy_payload_fifo` 和 RMW 控制后到
+`rmw_beat_q_reg[0]/CE`，57 级、23.123 ns（9.092 ns cell delay、14.031 ns estimated net delay）。
+这属于未布局报告，不能当作最终布线 WNS；下一轮需拆开 burst 限制和 beat 状态更新，并在可通过
+面积门禁后继续到物理实现验证。
+
+LUTRAM 层级归因显示 SoC 约 1,778 LUT，主要为 I/D cache tag/valid 的双组合读阵列；NPU 约 452 LUT，
+其中 scheduler result store 304 LUT、Complex stream FIFOs/tag 148 LUT。已在远端启动参数隔离候选：
+L1 保持 512 KiB，`ICACHE_ENTRIES=1024`、`DCACHE_ENTRIES=2048`，其他功能参数不变，作业 PID
+`1858959`，日志 `.work/logs/soc_area_l1_512k_smallcache_20261006.log`，构建目录
+`.work/area_priority_20261006/soc_l1_512k_smallcache/`。该候选用于测量是否能同时收回至少 15 个
+logic LUT 与 230 个分布式 RAM LUT；cache 缩小可能改变 CPU miss 行为，面积结果只能作为 A/B 候选，
+须再用同一 SoC 对话包评估完整 token 周期后才可接受。此记录是实测基线与在途实验，不是正向优化提交。
+
 ### 7.66 DMA 两项 payload FIFO 环形实现 OOC 优化（2026-10-06）
 
 将 `npu_dma_l1_copy_pipeline` 的 64-bit、深度 2 payload FIFO 切换到已有的
@@ -986,3 +1130,22 @@ FIFO 端口和参数下，普通实现为 **70 LUT / 130 FF**，环形实现为 
 这是 FIFO 局部综合和功能回归结果；完整 SoC 面积及时序 A/B 尚在运行，尚不能把 31 LUT 直接等同
 为 SoC 净收益。DMA 最差路径报告的算术/状态逻辑深度仍需独立处理；当前改动只针对 payload FIFO
 存储面积，不声称修复 DMA fast-burst timing。
+
+### 7.67 SoC LUT 门禁统一到 Vivado 利用率报告（2026-10-06）
+
+复核 512 KiB L1、小缓存 SoC 候选时发现，同一份 post-synth 网表的 `report_utilization -hierarchical`
+顶层报告为 **134,126 LUT**，Matrix/Vector 为 **44,615 LUT**、Complex 为 **24,809 LUT**；而 Tcl
+对 `get_cells -hierarchical -filter {REF_NAME =~ LUT*}` 的计数返回 **155,240**。该 cell 查询和器件
+资源报告口径冲突，会错误触发 XC7A200T 的 LUT 上限门禁，因此候选在 place/route 前就退出。
+
+SoC 综合脚本现改为从顶层层级利用率行提取 post-synth 与 post-route LUT 数；全芯片和
+Matrix+Complex 预算因此统一使用 Vivado `report_utilization` 的同一口径。Tcl 解析器已用样例及远端
+真实报告核验，读回顶层 **134,126**、Matrix **44,615**、Complex **24,809**。这项修改只修正资源
+统计和门禁，不代表面积下降或 FPGA 部署通过。该快照的 post-synth WNS 仍为 **−15.317 ns**，当前
+环形 FIFO SoC A/B 还在综合；必须待其报告完成后再判断面积净收益，并继续修复 DMA 控制关键路径。
+
+为给完整 SoC 留出更多布局余量，已在远端追加 512 KiB L1、`ICACHE_ENTRIES=512`、
+`DCACHE_ENTRIES=1024` 的面积隔离综合，保留 4-PE Matrix 和 Qwen stream Complex 配置。作业 PID
+`1963856`，日志 `.work/logs/soc_area_l1_512k_tinycache_20261006.log`，目录
+`.work/area_priority_20261006/soc_l1_512k_tinycache/`。该候选只用于量出 LUT/LUTRAM 下降幅度；若面积改善，
+还需在同一 SoC DDR 对话中检查 CPU cache miss 对 DMA 提交节奏和完整 token 周期的影响，才能决定是否保留。
