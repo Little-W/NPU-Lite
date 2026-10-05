@@ -517,3 +517,17 @@ OOC 快照做 A/B；Matrix 及其它 Complex 参数不变，FP32/FP16 SUM 在两
 降 PE 引入的额外矩阵周期，因此本轮没有为换 LUT 而降低峰值 PE 并行度。下一步面积主攻应转向
 Matrix Direct/MQR4 与 Complex 控制/算术结构的成组重构，并用同一 32K package、DDR 仿真和 SoC
 token 边界计时门禁验证调度收益；不能将小幅 OOC 收益或 issue overlap 微基准等同于性能保持。
+
+### 7.37 MQR1 8-lane 分两批输出候选（功能拒收，未综合）
+
+为降低 M=1 紧凑行 requant 的复制乘法器数量，曾将 MQR1 从 16 lane 改成 8 lane，按列 0–7、8–15
+分两次 issue，并让同一条 8-lane pipeline 处理两半。独立流水历史 OOC 数据为 16/8 lane 分别
+6,949/3,477 LUT；因此只能把约 3,472 LUT 视为该子模块的理想上限，不能外推成完整 Direct 或
+Matrix OOC 的面积收益。
+
+该候选通过了普通 W4A8 requant、MQR2/MQR3 和 grouped K=256 用例，但在 Qwen down-projection
+形状 K=896 的 grouped requant 中，后续 group 的列 0 部分和偏离参考（最终得到 62，期望 −19）。
+故候选已撤回，恢复 16-lane 一拍处理；恢复后的 `make -C rtl/engines matrix-direct-array`
+完整回归通过。未运行 Vivado OOC，也不计入面积节省。当前多批执行会改变 MQR1 epilogue 与
+profile/A-cache 预取窗口的交错关系；后续若再尝试缩 lane，必须先将 profile 和激活和缓存的
+预取生命周期与分批输出握手明确解耦，再同时通过全部 grouped K 回归和同源完整 M/V OOC。
