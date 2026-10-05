@@ -395,4 +395,12 @@ engine router 的 Online Softmax/PV INIT/FINAL 状态、输出和进度；`compl
 
 验证方面，默认 generic `make -C rtl/engines complex` 全回归通过；SoC `make -C soc lint-integration` 通过；32K Q25FUL2 包字段计数确认裁剪 opcode 为零。`ENABLE_GENERIC_SUM_STREAMS=0` 的 profile testbench 跳过两项 SUM 指令后，Complex 其余完整用例全部通过。日志为 `.work/area_priority_20261005/complex_qwen_profile_test/build.log`。该裁剪不改变 SoC 对话指令路径；若未来模型需要 FP32_SUM/FP16_SUM，必须显式开启参数并重新综合。
 
-面积收敛距离仍大：按最近记录 Matrix/Vector 73,917 LUT 与本次 Complex 60,676 LUT 估算合计约 **134,593 LUT**，仍高于 80,000 LUT 上限约 **54,593 LUT**；OOC 综合结果也不代表 SoC 全局时序或 FPGA 部署通过。报告与临时回归文件保存在本机 `.work/area_priority_20261005/complex_{generic_baseline,qwen_profile}/`。
+面积收敛距离仍大：按本轮刷新后的 Matrix/Vector 61,345 LUT 与本次 Complex 60,676 LUT 估算合计约 **122,021 LUT**，仍高于 80,000 LUT 上限约 **42,021 LUT**；OOC 综合结果也不代表 SoC 全局时序或 FPGA 部署通过。报告与临时回归文件保存在本机 `.work/area_priority_20261005/complex_{generic_baseline,qwen_profile}/`。
+
+### 7.35 MQR1 零点特化收益与当前 Matrix OOC 复核（2026-10-05）
+
+为评估 MQR1 的对称 A8 零点特化，先对独立 `npu_matrix_requant_pipeline` 做 Vivado 2024.2 OOC A/B：LANES=16、ACTIVATION_SUM_BITS=21、Q31 low-7 specialization 开启；generic `ASSUME_ZERO_INPUT_ZERO_POINT=0` 为 **6,949 LUT / 7,911 FF / 65 DSP**、WNS +2.773 ns，特化为 1 后为 **6,901 LUT / 7,911 FF / 48 DSP**、WNS +3.079 ns。该特化仅节省 **48 LUT**，主要收益是少用 17 DSP，不能有效推动本轮 LUT 上限目标，因此没有接入 RTL。
+
+同时直接扫描 32K Q25FUL2 的 42,208,080-byte cmd128 指令图（2,638,005 条记录），按 assembler 的 opcode/profile 位域统计出 697,624 条 DIRECT_GEMM，其中 688,128 条 profile=0，另有 **9,496 条带非零 Matrix requant profile**。因此 Qwen 部署确实会经过 Direct 的 MQR1/MQR2/MQR3 epilogue；不能基于“主要输出 int32”就把整个 MQR1 requant 流水删除。可继续研究紧凑 profile 的硬件专用化或降低其并行 lane 数，但必须连同 compiler ABI、结果吞吐和整模型周期验证。
+
+远端重新综合当前 Matrix/Vector 精简配置（Vivado 2024.2、xc7a200tfbg484-3、8.333 ns、Scalar/Vector 关闭、W4A8_ONLY 开启）再次得到 **61,345 LUT / 44,554 FF / 49 RAMB36 / 17 RAMB18 / 89 DSP**，setup WNS **−0.992 ns**、TNS **−88.886 ns**，仍不满足 120 MHz。结合 7.34 节 Complex Qwen profile 的 60,676 LUT，最新 M+C OOC 估算为 **122,021 LUT**，距 80,000 上限 **42,021 LUT**。Matrix 报告在 `.work/area_priority_20261005/mv_current_20261005_2/`；MQR1 A/B 在 `.work/area_priority_20261005/mqr1_zero_point_ab/`。
