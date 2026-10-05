@@ -186,7 +186,9 @@ module npu_matrix_outer_pe #(
     assign mul_b_signed[mul_idx] = selected_b_signed;
     assign product_signed[mul_idx] = selected_a_signed || selected_b_signed;
 
-    npu_matrix_base_mul4x8 u_mul4x8 (
+    npu_matrix_base_mul4x8 #(
+      .FPGA_DSP_ENABLE(W4A8_ONLY)
+    ) u_mul4x8 (
       .a_i(mul_a[mul_idx]),
       .b_i(mul_b[mul_idx]),
       .a_signed_i(mul_a_signed[mul_idx]),

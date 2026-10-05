@@ -763,3 +763,18 @@ W4A8 PE 的八个 4×8 乘积树先形成两组 24-bit 部分和；两组只为�
 补充边界复核后，7.54 的“两个 24-bit partial 合并为一个 24-bit 状态”并不满足全输入范围的数值合同，7.54 的面积收益不能计入有效结果。将 C seed 保持独立并不能规避 PE 自身累加器边界：K=8191 的正累加定向用例在合并版得到 −2,048，期望值为 16,775,168；W4A8 grouped profile 也出现中间值不符（−16,777,252 对 −36）。进一步尝试扩为 26-bit 合并状态及调整符号扩展后，grouped/boundary 检查仍分别出现不匹配，最后一个负边界用例差 1。故不保留这些候选，也不以未通过完整功能合同的综合数字宣称面积优化。
 
 生产 RTL 已恢复为两个 24-bit partial 累加 lane 加独立 32-bit C seed。恢复后运行 `make -C rtl/engines outer-pe-w4a8-compact matrix-direct-array-w4a8-profile matrix-direct-array`：PE seed 定向检查通过；W4A8 grouped K=256/896/1024/1280/4864 全部通过，K=4864 为 3,547 cycles、PE active/available 均为 9,728；通用 Direct Array 回归通过。当前有效 Matrix OOC 回到 **51,641 LUT / 36,088 FF / 41.5 BRAM tile / 48 DSP**，8.333 ns 下 setup WNS **+0.158 ns**、WHS **+0.013 ns**。与 Qwen Complex 48,335 LUT OOC 合计 **99,976 LUT**，比 80,000 上限高 **19,976 LUT**。7.54 与 7.55 的候选记录仅作失败实验历史，不能作为当前面积/时序状态；下轮应从有效基线继续寻找不改变 MAC 吞吐及位精确语义的结构级收益。
+
+### 7.57 W4A8 FPGA profile 将 4×8 leaf 乘法映射到 DSP（2026-10-05，OOC 正向）
+
+Matrix/Vector OOC 的 4 个物理 PE 共包含 32 个 4×8 乘法 leaf。新增参数 `FPGA_DSP_ENABLE`，默认关闭；仅由 `W4A8_ONLY` FPGA profile 打开。在该部署 profile 中，leaf 的乘法仍由普通 `*` 表达式描述，并通过 Vivado `use_dsp` 属性把 32 个 leaf 映射到 DSP48，减少 LUT 乘法逻辑。通用多位宽路径和默认综合配置仍走原有综合器选择。该映射不改变 PE 数、乘积位宽、流水寄存器、发射间隔或每周期 MAC 数；它是 FPGA 资源映射选项，不代表 ASIC 门级面积结论。
+
+本地回归命令 `make -C rtl/engines outer-pe-w4a8-compact matrix-direct-array-w4a8-profile matrix-direct-array` 退出码为 0。W4A8 K=4864 grouped case 仍为 3,547 cycles，PE active/available 均为 9,728；通用 INT8/INT16 与 Direct Array 回归也通过。远端 Vivado 2024.2、`xc7a200tfbg484-3`、`SCALAR_ENABLE=0/VECTOR_ENABLE=0/MATRIX_W4A8_ONLY=1`、8.333 ns 时钟及相同 OOC 脚本的 A/B 为：
+
+| Matrix/Vector W4A8-only | LUT | FF | RAMB36 + RAMB18 | DSP | Setup WNS / 失败端点 | Hold WHS / 失败端点 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| DSP 映射关闭 | 51,641 | 36,088 | 33 + 17 | 48 | +0.158 ns / 0 | +0.013 ns / 0 |
+| 32 个 4×8 leaf 映射 DSP48 | 50,344 | 36,085 | 33 + 17 | 80 | +0.107 ns / 0 | +0.013 ns / 0 |
+
+净减 **1,297 LUT（2.51%）**，FF 少 3，BRAM 不变；增加 32 个 DSP48（器件总量 740），setup slack 减少 0.051 ns 但仍为正，hold slack 不变。候选报告位于远端 `.work/area_priority_20261005/mv_w4a8_leaf_dsp_profile/`，功能回归记录在本地 `.work/area_priority_20261005/rtl_regression.log`。
+
+该局部收益不足以闭合 80,000 LUT 目标：与 Qwen NORM-only Complex 的 48,335 LUT OOC 相加为 **98,679 LUT**，仍高出 **18,679 LUT**；这是独立 OOC 加和，不是 SoC 最终面积。相同候选 RTL 的 SoC 120 MHz 综合已在远端后台启动，PID `1458913`，日志 `.work/logs/soc_w4a8_dsp_profile_synth_20261005.log`；须以其 Matrix/Vector、Complex 层级 LUT 与时序报告确认是否可部署。未获得 SoC 报告前，本项仅作为已通过 OOC 的 FPGA profile 面积优化，不宣称全 SoC 达标。

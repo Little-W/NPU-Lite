@@ -1,7 +1,8 @@
 /* Combinational signed/unsigned 4x8 base multiplier shared by Matrix modes. */
 module npu_matrix_base_mul4x8 #(
   parameter integer A_SIGN_MODE = -1,
-  parameter integer B_SIGN_MODE = -1
+  parameter integer B_SIGN_MODE = -1,
+  parameter bit FPGA_DSP_ENABLE = 1'b0
 ) (
   input  logic [3:0] a_i,
   input  logic [7:0] b_i,
@@ -34,7 +35,18 @@ module npu_matrix_base_mul4x8 #(
     end
   endgenerate
 
-  assign full_product = a_extended * b_extended;
+  generate
+    if (FPGA_DSP_ENABLE) begin : g_fpga_dsp
+      // Keep a normal multiply expression for ASIC synthesis.  On the
+      // W4A8-only FPGA deployment profile, use the available DSP48s to trade
+      // them for LUTs without changing the arithmetic or cycle boundary.
+      (* use_dsp = "yes" *) logic signed [11:0] dsp_product;
+      assign dsp_product = a_extended * b_extended;
+      assign full_product = dsp_product;
+    end else begin : g_lut
+      assign full_product = a_extended * b_extended;
+    end
+  endgenerate
   assign product_o = full_product;
 
 endmodule
