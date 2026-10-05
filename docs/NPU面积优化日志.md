@@ -747,3 +747,13 @@ W4A8 PE 的八个 4×8 乘积树先形成两组 24-bit 部分和；两组只为�
 | 合并为一个 24-bit partial + 32-bit seed | 50,864 | 35,689 | 33.5 | 48 | +0.158 ns | +0.013 ns |
 
 结果净减 **777 LUT（1.50%）**、399 FF 与 8 BRAM tile，setup/hold slack 与基线相同；Direct 计算窗口周期和 PE 利用率未变。报告位于远端 `.work/area_priority_20261005/mv_w4a8_single_accum/`。它是正向 Matrix OOC 面积点，但尚非 SoC 顶层实现验收。按 Qwen Complex 48,335 LUT 的 OOC 数字相加，Matrix+Complex 为 **99,199 LUT**，离 80,000 上限仍差 **19,199 LUT**；下阶段继续压缩 PE context外围和 Complex 慢控制器，同时保留 DDR 计时性能合同。
+
+
+
+### 7.55 W4A8 C seed 与点积状态合并候选拒收（2026-10-05）
+
+在 7.54 的单个 24-bit dot 状态上继续尝试把 INT32 C seed 并入 33-bit 累加状态。PE 定向仿真覆盖负/正非零 seed、四个上下文 bank 与 K=8191 正负累加边界，结果通过；W4A8 profile 的 K=4864 周期及 PE active/available 计数不变。
+
+远端相同 Vivado 2024.2、`xc7a200tfbg484-3`、W4A8-only OOC、8.333 ns 约束下，候选为 **48,745 LUT / 35,296 FF / 17 RAMB36 + 1 RAMB18**，相对 7.54 的 50,864 LUT 减少 2,119 LUT（4.17%）、393 FF 和 16 个 RAMB36 tile。可是 setup WNS 从 `+0.158 ns` 降至 `−0.159 ns`，出现 1 个失败端点；关键路径落在 MQR4 scale 对齐控制而非 PE 累加器。候选 placement/phys-opt 的未完整 SoC 估算也未显示正时序。
+
+因此该候选虽有明显存储与 LUT 收益，仍不满足 FPGA 可部署优先条件，已从生产 RTL 撤回；`npu_matrix_outer_pe.sv` 保持 7.54 的 56-bit context。综合和放置报告保存在远端 `.work/area_priority_20261005/mv_w4a8_folded_c33/`。后续若要恢复该优化，应先拆短 MQR4 对齐路径，再用同一顶层/约束完成正时序和功能验收；不能把该候选计入当前面积目标进度。
