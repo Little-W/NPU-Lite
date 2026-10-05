@@ -720,3 +720,17 @@ Vivado 2024.2、`xc7a200tfbg484-3` 与 8.333 ns 约束，对 HEAD 原函数和�
 两边最差 setup 路径都在 RMS-A8 的平方部分和 33 位累加器，与本次转换器无关。因此该候选判负，已
 从工作源码撤回；不计作面积收益。远端 A/B 报告保留于
 `.work/area_priority_20261005/complex_lzc_{baseline,candidate}/`。
+
+### 7.46 MQR4 两路 scale lane 面积候选判负（2026-10-05）
+
+为评估用两个复用的 scale multiplier 替代四个并行 lane，将 MQR4 控制器候选的 lane 数设为 2，
+并相应调整列步进、最后一批列数和输出写回边界。远端 Vivado 2024.2、`xc7a200tfbg484-3`、
+Matrix/Vector W4A8-only OOC 得 **47,859 LUT**，相对同配置的 4-lane 基线 **51,641 LUT**，表面
+减少 **3,782 LUT（7.33%）**。但 8.333 ns/120 MHz setup WNS 为 **−0.325 ns**，有 75 个失败端点；
+4-lane 基线 WNS 为 **+0.158 ns** 且无失败端点，因此候选时序不达标。
+
+此外，远端 Verilator 的 `tb_npu_matrix_mqr4_group_pipeline` 在检查跨组 Direct/context 预取时失败：
+`Direct/context L1 overlap missing requests=0`。这表明减少 lane 数破坏了现有 group-pipeline 重叠
+合同；面积收益不能独立验收。该候选没有进入 RTL，也未纳入 80k 预算。综合和仿真材料位于远端
+`.work/area_priority_20261005/mqr4_two_scale_lane_candidate/`。后续若重做，需先修复并通过 context
+预取/结果一致性回归，再比较 120 MHz 时序和 DDR-timed 完整 token 周期；当前 4-lane 设计保持不变。
