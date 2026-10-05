@@ -43,13 +43,7 @@ module npu_matrix_outer_pe #(
   // currently caps W4A8 K at 4864; use the wider 13-bit field maximum 8191 as
   // a conservative PE bound. Keep generic modes on their existing 32-bit lanes.
   localparam int unsigned ACCUM_LANE_BITS = W4A8_ONLY ? 24 : 32;
-  // In the W4A8-only profile the two packed partial lanes are only an
-  // implementation detail of the 4x8 product tree.  Their sum is the
-  // architectural dot-product contribution, so retain one signed 24-bit
-  // accumulator instead of two independent 24-bit values.  K is bounded by
-  // 4864 and |A8*W4| <= 1024, hence the complete dot product is below 2^23.
-  localparam int unsigned ACCUM_STATE_BITS =
-    W4A8_ONLY ? ACCUM_LANE_BITS : 2 * ACCUM_LANE_BITS;
+  localparam int unsigned ACCUM_STATE_BITS = 2 * ACCUM_LANE_BITS;
   localparam int unsigned CONTEXT_WORD_BITS = ACCUM_STATE_BITS + SEED_BITS;
 
   function automatic logic [63:0] expand_accumulator_lanes(
@@ -57,7 +51,7 @@ module npu_matrix_outer_pe #(
   );
     if (W4A8_ONLY)
       expand_accumulator_lanes = {
-        32'd0, {{(32-ACCUM_STATE_BITS){value[ACCUM_STATE_BITS-1]}}, value}};
+        {8{value[47]}}, value[47:24], {8{value[23]}}, value[23:0]};
     else
       expand_accumulator_lanes = {{(64-ACCUM_STATE_BITS){1'b0}}, value};
   endfunction
@@ -89,7 +83,6 @@ module npu_matrix_outer_pe #(
   logic signed [16:0] group_term_comb [0:3][0:3];
   logic signed [16:0] group_sum_comb [0:3];
   logic signed [17:0] int8_lane_sum_comb [0:1];
-  logic signed [18:0] w4a8_sum_comb;
   logic signed [17:0] int16_cross_sum_comb;
   logic signed [33:0] int16_product_comb;
   logic [63:0] contribution_comb;
@@ -284,7 +277,6 @@ module npu_matrix_outer_pe #(
   always @* begin
     int8_lane_sum_comb[0] = 18'sd0;
     int8_lane_sum_comb[1] = 18'sd0;
-    w4a8_sum_comb = 19'sd0;
     int16_cross_sum_comb = 18'sd0;
     int16_product_comb = 34'sd0;
     contribution_comb = 64'd0;
@@ -298,13 +290,10 @@ module npu_matrix_outer_pe #(
           $signed({group_sum_comb[2][16], group_sum_comb[2]}) +
           $signed({group_sum_comb[3][16], group_sum_comb[3]});
         if (W4A8_ONLY) begin
-          // Merge the two product-tree halves before the context RAM.  This
-          // is exact integer addition and removes 24 stored bits per context.
-          w4a8_sum_comb =
-            $signed({int8_lane_sum_comb[0][17], int8_lane_sum_comb[0]}) +
-            $signed({int8_lane_sum_comb[1][17], int8_lane_sum_comb[1]});
           contribution_comb[23:0] =
-            {{5{w4a8_sum_comb[18]}}, w4a8_sum_comb};
+            {{6{int8_lane_sum_comb[0][17]}}, int8_lane_sum_comb[0]};
+          contribution_comb[47:24] =
+            {{6{int8_lane_sum_comb[1][17]}}, int8_lane_sum_comb[1]};
         end else begin
           contribution_comb[31:0] =
             {{14{int8_lane_sum_comb[0][17]}}, int8_lane_sum_comb[0]};
@@ -545,7 +534,10 @@ module npu_matrix_outer_pe #(
 
   generate
     if (W4A8_ONLY) begin : g_w4a8_accum_adder
-      assign lane_accum_sum = active_lane_accum + active_contribution;
+      assign lane_accum_sum[23:0] =
+        active_lane_accum[23:0] + active_contribution[23:0];
+      assign lane_accum_sum[47:24] =
+        active_lane_accum[47:24] + active_contribution[47:24];
     end else begin : g_generic_accum_adder
       npu_matrix_segmented_adder64 u_accum_adder (
         .dtype_i(active_dtype),

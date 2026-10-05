@@ -757,3 +757,9 @@ W4A8 PE 的八个 4×8 乘积树先形成两组 24-bit 部分和；两组只为�
 远端相同 Vivado 2024.2、`xc7a200tfbg484-3`、W4A8-only OOC、8.333 ns 约束下，候选为 **48,745 LUT / 35,296 FF / 17 RAMB36 + 1 RAMB18**，相对 7.54 的 50,864 LUT 减少 2,119 LUT（4.17%）、393 FF 和 16 个 RAMB36 tile。可是 setup WNS 从 `+0.158 ns` 降至 `−0.159 ns`，出现 1 个失败端点；关键路径落在 MQR4 scale 对齐控制而非 PE 累加器。候选 placement/phys-opt 的未完整 SoC 估算也未显示正时序。
 
 因此该候选虽有明显存储与 LUT 收益，仍不满足 FPGA 可部署优先条件，已从生产 RTL 撤回；`npu_matrix_outer_pe.sv` 保持 7.54 的 56-bit context。综合和放置报告保存在远端 `.work/area_priority_20261005/mv_w4a8_folded_c33/`。后续若要恢复该优化，应先拆短 MQR4 对齐路径，再用同一顶层/约束完成正时序和功能验收；不能把该候选计入当前面积目标进度。
+
+### 7.56 W4A8 PE 状态合并回归撤销（2026-10-05）
+
+补充边界复核后，7.54 的“两个 24-bit partial 合并为一个 24-bit 状态”并不满足全输入范围的数值合同，7.54 的面积收益不能计入有效结果。将 C seed 保持独立并不能规避 PE 自身累加器边界：K=8191 的正累加定向用例在合并版得到 −2,048，期望值为 16,775,168；W4A8 grouped profile 也出现中间值不符（−16,777,252 对 −36）。进一步尝试扩为 26-bit 合并状态及调整符号扩展后，grouped/boundary 检查仍分别出现不匹配，最后一个负边界用例差 1。故不保留这些候选，也不以未通过完整功能合同的综合数字宣称面积优化。
+
+生产 RTL 已恢复为两个 24-bit partial 累加 lane 加独立 32-bit C seed。恢复后运行 `make -C rtl/engines outer-pe-w4a8-compact matrix-direct-array-w4a8-profile matrix-direct-array`：PE seed 定向检查通过；W4A8 grouped K=256/896/1024/1280/4864 全部通过，K=4864 为 3,547 cycles、PE active/available 均为 9,728；通用 Direct Array 回归通过。当前有效 Matrix OOC 回到 **51,641 LUT / 36,088 FF / 41.5 BRAM tile / 48 DSP**，8.333 ns 下 setup WNS **+0.158 ns**、WHS **+0.013 ns**。与 Qwen Complex 48,335 LUT OOC 合计 **99,976 LUT**，比 80,000 上限高 **19,976 LUT**。7.54 与 7.55 的候选记录仅作失败实验历史，不能作为当前面积/时序状态；下轮应从有效基线继续寻找不改变 MAC 吞吐及位精确语义的结构级收益。
