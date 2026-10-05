@@ -1,4 +1,10 @@
-module npu_complex_engine (
+module npu_complex_engine #(
+  // Qwen's 32K reusable instruction graph does not contain FP32_SUM/FP16_SUM
+  // commands.  Keep the general-purpose implementation as the default, and
+  // let the FPGA deployment profile prove this legacy route unreachable at
+  // elaboration so its stream datapaths can be removed by synthesis.
+  parameter bit ENABLE_GENERIC_SUM_STREAMS = 1'b1
+) (
   input  logic          clk_i,
   input  logic          reset_n,
   input  logic          external_write_hazard_i,
@@ -1292,8 +1298,9 @@ module npu_complex_engine (
         stream_quant_q <= routed_quant_stream_eligible;
         online_selected_q <= routed_online_desc_valid;
         fp32_selected_q <= 1'b0;
-        sum_selected_q <= sum_opcode;
-        sum_fp16_q <= sum_opcode && route_mixed_fp16;
+        sum_selected_q <= ENABLE_GENERIC_SUM_STREAMS && sum_opcode;
+        sum_fp16_q <= ENABLE_GENERIC_SUM_STREAMS && sum_opcode &&
+                      route_mixed_fp16;
         mac_selected_q <= mac_opcode && !mac_fp16_mode;
         mixed_selected_q <= mixed_opcode;
         dynamic_selected_q <= dynamic_opcode;

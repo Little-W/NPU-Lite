@@ -386,3 +386,13 @@ engine router 的 Online Softmax/PV INIT/FINAL 状态、输出和进度；`compl
 `.work/ooc_refresh_20261005/complex/`、`.work/ooc_baseline_2cc7f1b/complex/`、
 `.work/logs/rtl_parallel_area_candidate_tests_20261005.log` 和
 `.work/logs/complex_baseline_2cc7f1b_sim.log`。
+
+### 7.34 Qwen SoC 静态裁剪 FP32/FP16 SUM（2026-10-05）
+
+32K reusable Q25FUL2 指令图共 2,638,007 条命令；按 `rtl/npu_rtl_pkg.sv` 的 Complex opcode 字段解析，FP32_SUM/FP16_SUM 对应字段 39 的出现次数为 0。给 `npu_complex_engine` 新增 `ENABLE_GENERIC_SUM_STREAMS` elaboration 参数，通用引擎与 `npu_single_core_top` 默认保持开启；Qwen SoC profile 默认关闭，并允许通过 `NPU_COMPLEX_GENERIC_SUM_STREAMS=1` 恢复通用归约支持。关闭后两个 SUM stream 在综合层级中消失，未改动 Online Softmax/PV 共用的四条 FMA lane，也没有裁掉 Matrix/Complex 实际使用的其它 Qwen opcode。
+
+使用同一源码、Vivado 2024.2、`xc7a200tfbg484-3`、8.333 ns 时钟、0.235 ns uncertainty、相同 OOC 脚本做 generic-enabled/disabled A/B。关闭 SUM 后 Complex 从 **62,483 LUT / 39,521 FF / 466 LUTRAM / 12 RAMB36 / 92 DSP** 降至 **60,676 LUT / 38,117 FF / 450 LUTRAM / 12 RAMB36 / 92 DSP**，减少 **1,807 LUT（2.9%）**、1,404 FF 和 16 LUTRAM。120 MHz setup WNS 两边均为 **−1.012 ns**；TNS 从 −100.469 ns 改善到 −23.817 ns，失败端点 255 降至 72。WHS −0.064→−0.066 ns 有 0.002 ns 小幅变化。该优化降低面积且没有 setup WNS 回退，但 Complex 仍未通过 120 MHz 正时序，不能称作 FPGA 时序验收。
+
+验证方面，默认 generic `make -C rtl/engines complex` 全回归通过；SoC `make -C soc lint-integration` 通过；32K Q25FUL2 包字段计数确认裁剪 opcode 为零。`ENABLE_GENERIC_SUM_STREAMS=0` 的 profile testbench 跳过两项 SUM 指令后，Complex 其余完整用例全部通过。日志为 `.work/area_priority_20261005/complex_qwen_profile_test/build.log`。该裁剪不改变 SoC 对话指令路径；若未来模型需要 FP32_SUM/FP16_SUM，必须显式开启参数并重新综合。
+
+面积收敛距离仍大：按最近记录 Matrix/Vector 73,917 LUT 与本次 Complex 60,676 LUT 估算合计约 **134,593 LUT**，仍高于 80,000 LUT 上限约 **54,593 LUT**；OOC 综合结果也不代表 SoC 全局时序或 FPGA 部署通过。报告与临时回归文件保存在本机 `.work/area_priority_20261005/complex_{generic_baseline,qwen_profile}/`。

@@ -54,6 +54,9 @@ module npu_rv64_soc_top #(
     // it from the FPGA-oriented default to save fabric area.
     parameter bit NPU_MATRIX_SCALAR_ENABLE = 1'b0,
     parameter bit NPU_MATRIX_W4A8_ONLY = 1'b1,
+    // The production Qwen instruction profile has no FP32_SUM opcode.
+    // Enable this only for SoC images that require the generic reduction API.
+    parameter bit NPU_COMPLEX_GENERIC_SUM_STREAMS = 1'b0,
     // Qwen LLM command streams use Matrix Direct/MQR4 and Complex opcodes;
     // generic standalone Vector opcodes remain available by overriding this.
     parameter bit NPU_VECTOR_ENABLE = 1'b0
@@ -502,6 +505,7 @@ module npu_rv64_soc_top #(
         .L1_BYTES(NPU_L1_BYTES),
         .MATRIX_SCALAR_ENABLE(NPU_MATRIX_SCALAR_ENABLE),
         .MATRIX_W4A8_ONLY(NPU_MATRIX_W4A8_ONLY),
+        .COMPLEX_GENERIC_SUM_STREAMS(NPU_COMPLEX_GENERIC_SUM_STREAMS),
         .VECTOR_ENABLE(NPU_VECTOR_ENABLE),
         .MIF_READ_OUTSTANDING(NPU_MIF_READ_OUTSTANDING),
         .MIF_DMA_WINDOW_WHILE_PROGRAM_WAITS(
