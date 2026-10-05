@@ -531,3 +531,31 @@ Matrix OOC 的面积收益。
 完整回归通过。未运行 Vivado OOC，也不计入面积节省。当前多批执行会改变 MQR1 epilogue 与
 profile/A-cache 预取窗口的交错关系；后续若再尝试缩 lane，必须先将 profile 和激活和缓存的
 预取生命周期与分批输出握手明确解耦，再同时通过全部 grouped K 回归和同源完整 M/V OOC。
+
+### 7.38 W4A8-only PE seed 窄化（2026-10-05）
+
+SoC 的 `MATRIX_W4A8_ONLY=1` 配置只接受 INT8/W4A8 运算；Direct Array 把 L1 中每个 INT32 的 C 值
+符号扩展到 PE 的 48-bit seed 接口。PE 的 64-bit 分段累加状态保持不变，只把该 profile 的 seed
+存储从 48 bit 收到 32 bit，并在 PE 输出端符号扩展回 48 bit；通用多位宽配置仍保留原 48-bit seed
+合同。四个 PE、全部 64 个 context、每拍产品接受率和 MQR 输出路径都没有改变。
+
+远端同源码集 Vivado 2024.2 OOC A/B（`xc7a200tfbg484-3`、Scalar/Vector 关闭、W4A8-only 开启）：
+Matrix/Vector 从 **61,345 LUT / 44,554 FF / 49 RAMB36 / 17 RAMB18 / 89 DSP** 降至
+**55,674 LUT / 40,749 FF / 49 RAMB36 / 1 RAMB18 / 89 DSP**。即减少 **5,671 LUT（9.24%）**、
+3,805 FF 和 16 个 RAMB18；Direct Engine 从 44,934 LUT 降至 39,263 LUT，MQR1 量化流水和 PE 数量
+未变。120 MHz（8.333 ns）下两者 setup WNS 都是 −0.992 ns，候选 TNS 为 −91.751 ns、104 个失败
+端点，基线为 −88.886 ns、100 个失败端点；最差 setup 没有变化，但仍未通过 120 MHz。相同候选
+单独按 100 MHz（10 ns）约束综合，setup WNS 为 **+0.675 ns**、TNS 0、失败端点 0。以上是
+Matrix/Vector OOC，不代表完整 SoC 已通过 FPGA 综合。
+
+新增的 `tb_npu_matrix_outer_pe_w4a8_seed.sv` 用 64-context/BRAM 配置验证负 seed、接近 INT32 上限的
+seed、W4A8 乘加以及跨 bank 读出；远端 Verilator 输出 `TB_NPU_MATRIX_OUTER_PE_W4A8_SEED_PASS`。
+OOC 基线/候选分别保存在远端 `.work/area_priority_20261005/mv_current_20261005_2/` 与
+`.work/area_priority_20261005/mv_seed32_candidate/`；100 MHz 报告在
+`.work/area_priority_20261005/mv_seed32_candidate_100m/`。
+
+按已特化的 Complex **60,676 LUT** 估算，M+Complex 合计从 122,021 降至 **116,350 LUT**，仍比
+80,000 上限高 **36,350 LUT**。该窄化保留为正向面积改动；面积目标尚未达成。调度方面，本轮没有
+接受新的窗口重排：同一完整 ChatML 前缀上的 epilogue 双 bank 候选慢 0.32%，4-batch 预取候选的
+短 CModel 生成段慢 0.186%；现有优先级调整仅有微基准 overlap 计数，不能据此削减 PE。后续调度
+改动须以相同 DDR 时序模型下完整 UART token 周期与输出一致作为门禁。

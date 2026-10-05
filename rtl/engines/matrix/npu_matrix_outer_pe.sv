@@ -35,6 +35,11 @@ module npu_matrix_outer_pe #(
   import npu_engine_pkg::*;
   localparam bit PAIR_REDUCE_PIPE =
     (ACCUM_CONTEXTS == 64) && PIPELINED_PRODUCT;
+  // Direct-array W4A8 mode loads an INT32 C/partial-sum seed (sign-extended
+  // by the datapath). Keep the generic 48-bit contract for other profiles,
+  // but avoid storing sixteen redundant sign bits in each of 64 contexts.
+  localparam int unsigned SEED_BITS = W4A8_ONLY ? 32 : 48;
+  localparam int unsigned CONTEXT_WORD_BITS = 64 + SEED_BITS;
 
   /* The minimum supported multiply is W4A8. INT4 x INT4 commands are
    * rejected by the descriptor decoder; the PE accepts only INT8-based
@@ -82,7 +87,7 @@ module npu_matrix_outer_pe #(
       $clog2(ACCUM_CONTEXTS_PER_BANK);
   logic [63:0] lane_accum_q
     [0:ACCUM_CONTEXT_BANKS-1][0:ACCUM_CONTEXTS_PER_BANK-1];
-  logic signed [47:0] seed_q
+  logic signed [SEED_BITS-1:0] seed_q
     [0:ACCUM_CONTEXT_BANKS-1][0:ACCUM_CONTEXTS_PER_BANK-1];
   logic [ACCUM_CONTEXT_BANK_W-1:0] write_context_bank;
   logic [ACCUM_CONTEXT_SLOT_W-1:0] write_context_slot;
@@ -308,16 +313,16 @@ module npu_matrix_outer_pe #(
 
   generate
     if ((ACCUM_CONTEXTS == 64) && PIPELINED_PRODUCT) begin : g_phase_bram_accum
-      logic [111:0] bank_a_data_q [0:3];
-      logic [111:0] bank_b_data_q [0:3];
-      logic [111:0] bank_last_write_q [0:3];
+      logic [CONTEXT_WORD_BITS-1:0] bank_a_data_q [0:3];
+      logic [CONTEXT_WORD_BITS-1:0] bank_b_data_q [0:3];
+      logic [CONTEXT_WORD_BITS-1:0] bank_last_write_q [0:3];
       logic [15:0] bank_valid_q [0:3];
       logic [3:0] bank_last_write_valid_q;
       logic [3:0] bank_a_valid_q;
       logic [3:0] bank_b_valid_q;
       logic [3:0] bank_a_read_slot_q [0:3];
       logic [3:0] bank_last_write_slot_q [0:3];
-      logic [111:0] bank_a_selected_data [0:3];
+      logic [CONTEXT_WORD_BITS-1:0] bank_a_selected_data [0:3];
       logic [3:0] bank_b_read;
       logic [3:0] bank_b_write;
       logic [3:0] bank_b_load;
@@ -344,23 +349,23 @@ module npu_matrix_outer_pe #(
         logic bank_b_en;
         logic bank_b_we;
         logic [3:0] bank_b_addr;
-        logic [111:0] bank_b_din;
+        logic [CONTEXT_WORD_BITS-1:0] bank_b_din;
 
         always @* begin
           bank_b_en = 1'b0;
           bank_b_we = 1'b0;
           bank_b_addr = input_read_slot;
-          bank_b_din = 112'd0;
+          bank_b_din = '0;
           if (bank_b_load[bank]) begin
             bank_b_en = 1'b1;
             bank_b_we = 1'b1;
             bank_b_addr = write_context_slot;
-            bank_b_din = {accum_load_value_i, 64'd0};
+            bank_b_din = {accum_load_value_i[SEED_BITS-1:0], 64'd0};
           end else if (bank_b_shift[bank]) begin
             bank_b_en = 1'b1;
             bank_b_we = 1'b1;
             bank_b_addr = write_context_slot;
-            bank_b_din = {output_shift_value_i, 64'd0};
+            bank_b_din = {output_shift_value_i[SEED_BITS-1:0], 64'd0};
           end else if (bank_b_write[bank]) begin
             bank_b_en = 1'b1;
             bank_b_we = 1'b1;
@@ -373,7 +378,7 @@ module npu_matrix_outer_pe #(
         end
 
         npu_matrix_pe_context_ram #(
-          .WIDTH(112), .DEPTH(16), .ADDR_W(4)
+          .WIDTH(CONTEXT_WORD_BITS), .DEPTH(16), .ADDR_W(4)
         ) u_context_ram (
           .clk_i(clk_i),
           .a_en_i(1'b1),
@@ -394,7 +399,7 @@ module npu_matrix_outer_pe #(
             bank_last_write_valid_q[bank] <= 1'b0;
             bank_a_read_slot_q[bank] <= 4'd0;
             bank_last_write_slot_q[bank] <= 4'd0;
-            bank_last_write_q[bank] <= 112'd0;
+            bank_last_write_q[bank] <= '0;
           end else if (accum_clear_i) begin
             bank_valid_q[bank] <= 16'd0;
             bank_a_valid_q[bank] <= 1'b0;
@@ -430,20 +435,26 @@ module npu_matrix_outer_pe #(
           else if (bank_a_valid_q[bank])
             bank_a_selected_data[bank] = bank_a_data_q[bank];
           else
-            bank_a_selected_data[bank] = 112'd0;
+            bank_a_selected_data[bank] = '0;
         end
         read_lane_accum = bank_a_selected_data[0][63:0];
         read_alt_lane_accum = bank_a_selected_data[1][63:0];
         read_third_lane_accum = bank_a_selected_data[2][63:0];
         read_fourth_lane_accum = bank_a_selected_data[3][63:0];
-        read_seed = $signed(bank_a_selected_data[0][111:64]);
-        read_alt_seed = $signed(bank_a_selected_data[1][111:64]);
-        read_third_seed = $signed(bank_a_selected_data[2][111:64]);
-        read_fourth_seed = $signed(bank_a_selected_data[3][111:64]);
+        read_seed = {{(48-SEED_BITS){bank_a_selected_data[0][CONTEXT_WORD_BITS-1]}},
+                     bank_a_selected_data[0][CONTEXT_WORD_BITS-1:64]};
+        read_alt_seed = {{(48-SEED_BITS){bank_a_selected_data[1][CONTEXT_WORD_BITS-1]}},
+                         bank_a_selected_data[1][CONTEXT_WORD_BITS-1:64]};
+        read_third_seed = {{(48-SEED_BITS){bank_a_selected_data[2][CONTEXT_WORD_BITS-1]}},
+                           bank_a_selected_data[2][CONTEXT_WORD_BITS-1:64]};
+        read_fourth_seed = {{(48-SEED_BITS){bank_a_selected_data[3][CONTEXT_WORD_BITS-1]}},
+                            bank_a_selected_data[3][CONTEXT_WORD_BITS-1:64]};
         active_lane_accum = bank_b_valid_q[active_context_bank]
           ? bank_b_data_q[active_context_bank][63:0] : 64'd0;
         active_seed = bank_b_valid_q[active_context_bank]
-          ? $signed(bank_b_data_q[active_context_bank][111:64]) : 48'sd0;
+          ? {{(48-SEED_BITS){bank_b_data_q[active_context_bank][CONTEXT_WORD_BITS-1]}},
+             bank_b_data_q[active_context_bank][CONTEXT_WORD_BITS-1:64]}
+          : 48'sd0;
       end
     end else if (ACCUM_CONTEXTS == 64) begin : g_phase_banked_accum_reads
       assign write_context_bank = accum_control_context_i[5:4];
@@ -606,11 +617,13 @@ module npu_matrix_outer_pe #(
           product_valid_q <= 1'b0;
         end else if (accum_load_i) begin
           lane_accum_q[write_context_bank][write_context_slot] <= 64'd0;
-          seed_q[write_context_bank][write_context_slot] <= accum_load_value_i;
+          seed_q[write_context_bank][write_context_slot] <=
+            accum_load_value_i[SEED_BITS-1:0];
           product_valid_q <= 1'b0;
         end else if (output_shift_i) begin
           lane_accum_q[write_context_bank][write_context_slot] <= 64'd0;
-          seed_q[write_context_bank][write_context_slot] <= output_shift_value_i;
+          seed_q[write_context_bank][write_context_slot] <=
+            output_shift_value_i[SEED_BITS-1:0];
           product_valid_q <= 1'b0;
         end else begin
           if (PIPELINED_PRODUCT) begin
