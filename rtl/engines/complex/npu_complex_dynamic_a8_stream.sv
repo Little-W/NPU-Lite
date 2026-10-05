@@ -267,20 +267,62 @@ module npu_complex_dynamic_a8_stream (
     input logic [39:0] product,
     input logic [7:0] shift
   );
-    logic [39:0] quotient, remainder, halfway;
+    logic [39:0] shifted_product;
+    logic [38:0] sticky_prefix;
+    logic [7:0] quotient_low, rounded_low;
+    logic guard_bit, sticky_bit, increment;
+    logic quotient_overflow;
+    logic [5:0] guard_index, sticky_index;
+    integer prefix_index;
     begin
-      quotient = shift >= 40 ? 0 : product >> shift;
-      remainder = shift == 0 ? 0 :
-          (shift >= 40 ? product : product & ((40'd1 << shift) - 1'b1));
-      halfway = shift == 0 || shift > 40 ? 0 : 40'd1 << (shift - 1'b1);
-      if (shift != 0 && (remainder > halfway ||
-          (remainder == halfway && quotient[0])))
-        quotient = quotient + 1'b1;
+      shifted_product = 40'd0;
+      sticky_prefix = '0;
+      quotient_low = 8'd0;
+      rounded_low = 8'd0;
+      guard_bit = 1'b0;
+      sticky_bit = 1'b0;
+      increment = 1'b0;
+      quotient_overflow = 1'b0;
+      guard_index = 6'd0;
+      sticky_index = 6'd0;
+      for (prefix_index = 0; prefix_index < 39; prefix_index++) begin
+        if (prefix_index == 0)
+          sticky_prefix[prefix_index] = product[prefix_index];
+        else
+          sticky_prefix[prefix_index] = sticky_prefix[prefix_index-1] |
+                                        product[prefix_index];
+      end
+
+      /* Only the rounded low byte and a single overflow bit are needed for
+       * signed INT8 saturation.  Avoid constructing 40-bit remainder and
+       * halfway vectors and avoid incrementing the full 40-bit quotient. */
+      if (shift <= 40) begin
+        shifted_product = product >> shift;
+        quotient_low = shifted_product[7:0];
+        quotient_overflow = |shifted_product[39:8];
+        if (shift != 0) begin
+          guard_index = shift[5:0] - 6'd1;
+          guard_bit = product[guard_index];
+          if (shift > 1) begin
+            sticky_index = shift[5:0] - 6'd2;
+            sticky_bit = sticky_prefix[sticky_index];
+          end
+          increment = guard_bit && (sticky_bit || quotient_low[0]);
+        end
+      end
+      rounded_low = quotient_low + {7'd0, increment};
       if (negative) begin
-        if (quotient >= 128) int8_product_to_int8_rne = 8'h80;
-        else int8_product_to_int8_rne = (~quotient[7:0]) + 1'b1;
-      end else if (quotient >= 127) int8_product_to_int8_rne = 8'h7f;
-      else int8_product_to_int8_rne = quotient[7:0];
+        if (quotient_overflow || quotient_low >= 8'd128 ||
+            rounded_low >= 8'd128)
+          int8_product_to_int8_rne = 8'h80;
+        else
+          int8_product_to_int8_rne = (~rounded_low) + 1'b1;
+      end else if (quotient_overflow || quotient_low >= 8'd127 ||
+                   rounded_low >= 8'd127) begin
+        int8_product_to_int8_rne = 8'h7f;
+      end else begin
+        int8_product_to_int8_rne = rounded_low;
+      end
     end
   endfunction
 

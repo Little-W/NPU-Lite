@@ -788,3 +788,20 @@ Vivado 2024.2、`xc7a200tfbg484-3`、100 MHz、`SCALAR_ENABLE=0/VECTOR_ENABLE=0/
 功能检查方面，通用 Matrix Direct Array 全回归通过；W4A8-only `+only_grouped_profile` 的 Qwen K=256/896/1024/1280/4864 用例全部通过，K=4864 的 PE active/available 均为 9,728；窄结果正负饱和、INT32 边界和 MQR partial 定向检查也通过。全套 W4A8-only engine bench 仍有非分组 requant 场景报 `status=2/state=23`；以 HEAD 48-bit datapath 重跑会复现，属于基线已有的 profile/bench 不兼容。故目前证明了部署相关分组场景通过，但不能宣称全套 W4A8 profile 回归通过。
 
 与 Qwen Complex OOC **47,649 LUT** 相加，当前两单元约 **96,005 LUT**，仍超出 80,000 上限 **16,005 LUT**；这是 OOC 估算和，不是 SoC 顶层综合结果。下一步优先检查 Matrix 控制器与 MQR4 requant 的重复译码/并行乘法资源，再评估 Complex NORM 控制路径；每个候选均以同配置 OOC 面积、100 MHz 时序和有效功能合同共同验收。
+
+### 7.59 Dynamic A8 INT8 RNE 缩窄（2026-10-05，Complex OOC 正向）
+
+`npu_complex_dynamic_a8_stream` 原先为每个 lane 构造完整 40-bit quotient、remainder、halfway，舍入后还递增 40-bit 商；但最终输出是有符号 INT8 饱和值。本轮将该路径改为 8-bit 商、一个溢出标志、guard/sticky 位和 8-bit RNE 增量。sticky 前缀只描述乘积低位，移位量采用小索引，避免大位宽可变掩码和全宽进位链。饱和判定同时检查舍入前溢出与舍入后的 INT8 边界。移位大于 40 时按 RNE 数学合同输出零，修正了旧实现把任意非零乘积误舍入为 1 的边界错误。
+
+完整 Complex 仿真 `make -C rtl/engines complex OBJ_ROOT=.work/area_priority_20261005/complex_dynamic_a8_rne_candidate` 通过；额外加入 2,048 组 40-bit 乘积/移位对照，覆盖全部 0–255 移位值，并与独立宽商、余数及 halfway 参考逐项比对。该改动不增减流水级或指令周期。
+
+远端 Vivado 2024.2、`xc7a200tfbg484-3`、Qwen Complex OOC、8.333 ns 时钟下，与同一配置基线比较：
+
+| Complex Qwen OOC | LUT | FF | RAMB36 | DSP | Setup WNS / 失败端点 | Hold WHS / 失败端点 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 基线 | 47,649 | 31,134 | 12 | 90 | −0.099 ns / 6 | −0.052 ns / 177 |
+| Dynamic A8 RNE 缩窄 | 46,501 | 31,142 | 12 | 90 | +0.115 ns / 0 | −0.052 ns / 177 |
+
+净减 **1,148 LUT（2.41%）**；其中 Dynamic A8 stream 从 **4,491 降至 3,346 LUT**。Setup slack 改善 0.214 ns 且无 setup 失败端点，原有 OOC hold 失败数和最差值未恶化。报告位于远端 `.work/area_priority_20261005/complex_dynamic_a8_rne_20261005/`。该 OOC 为综合与 `opt_design` 结果，hold 仍需 SoC 放置布线确认，不能据此宣称 FPGA 顶层时序已验收。
+
+以当前 Matrix/Vector W4A8-only OOC **48,356 LUT** 相加，Matrix+Complex 约 **94,857 LUT**，仍高于 80,000 LUT 目标 **14,857 LUT**。因此本项是有效的局部面积与 setup 收益，不代表总面积收敛；继续优化必须保护 W4A8 MAC 吞吐，并用同一 DDR-timed 完整 token 对比确认调度/窗口重叠没有退化。

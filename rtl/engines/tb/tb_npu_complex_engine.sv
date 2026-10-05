@@ -51,6 +51,10 @@ module tb_npu_complex_engine;
   integer argmax_tiled40_cycles;
   integer argmax_tiled256_cycles;
   integer dynamic_ready_publish_count;
+  logic [39:0] rne_product, rne_quotient, rne_remainder, rne_halfway;
+  logic [7:0] rne_shift, rne_expected, rne_actual;
+  logic rne_negative;
+  integer rne_test_index;
   logic dynamic_monitor_enable;
 
   wire unused_complex_write_intent;
@@ -477,6 +481,46 @@ module tb_npu_complex_engine;
     dynamic_monitor_enable = 1'b0;
     repeat (4) @(posedge clk);
     reset_n = 1'b1;
+
+    // Exercise the same compact per-token A8 rounding function used by all
+    // eight INT8 lanes. Compare against an independent wide quotient/remainder
+    // reference, including shifts below, at, and above the 40-bit product.
+    for (rne_test_index = 0; rne_test_index < 2048;
+         rne_test_index = rne_test_index + 1) begin
+      rne_product = {8'($urandom), $urandom};
+      rne_shift = rne_test_index < 256 ? 8'(rne_test_index) :
+                  8'($urandom);
+      rne_negative = rne_test_index[0];
+      rne_quotient = rne_shift >= 40 ? 40'd0 :
+                     rne_product >> rne_shift;
+      rne_remainder = 40'd0;
+      rne_halfway = 40'd0;
+      if (rne_shift != 0 && rne_shift < 40) begin
+        rne_remainder = rne_product &
+                        ((40'd1 << rne_shift) - 40'd1);
+        rne_halfway = 40'd1 << (rne_shift - 8'd1);
+      end else if (rne_shift == 40) begin
+        rne_remainder = rne_product;
+        rne_halfway = 40'd1 << 39;
+      end
+      if (rne_shift != 0 && rne_shift <= 40 &&
+          (rne_remainder > rne_halfway ||
+           (rne_remainder == rne_halfway && rne_quotient[0])))
+        rne_quotient = rne_quotient + 1'b1;
+      if (rne_negative) begin
+        rne_expected = rne_quotient >= 128 ? 8'h80 :
+                       (~rne_quotient[7:0]) + 1'b1;
+      end else begin
+        rne_expected = rne_quotient >= 127 ? 8'h7f :
+                       rne_quotient[7:0];
+      end
+      rne_actual = dut.u_dynamic_a8_stream.int8_product_to_int8_rne(
+          rne_negative, rne_product, rne_shift);
+      if (rne_actual !== rne_expected)
+        $fatal(1, "DYNAMIC_A8 RNE mismatch product=%h shift=%0d neg=%0d got=%h expected=%h",
+               rne_product, rne_shift, rne_negative, rne_actual,
+               rne_expected);
+    end
 
     // Qwen split-half RoPE.  The coefficient row stores cos[H/2]
     // followed by sin[H/2], all in signed Q1.15.
