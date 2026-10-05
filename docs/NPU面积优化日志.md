@@ -559,3 +559,33 @@ OOC 基线/候选分别保存在远端 `.work/area_priority_20261005/mv_current_
 接受新的窗口重排：同一完整 ChatML 前缀上的 epilogue 双 bank 候选慢 0.32%，4-batch 预取候选的
 短 CModel 生成段慢 0.186%；现有优先级调整仅有微基准 overlap 计数，不能据此削减 PE。后续调度
 改动须以相同 DDR 时序模型下完整 UART token 周期与输出一致作为门禁。
+
+### 7.39 W4A8-only PE 双累加 lane 窄化（2026-10-05）
+
+继续压缩 PE context RAM 时，把 W4A8-only 配置中每个 packed INT32 子和从 32 bit 收到 24 bit，
+通用多位宽配置保持两条原 32-bit lane。依据是 descriptor 的 K 字段为 13 bit，最大 K=8191；
+有符号 A8×W4 单项范围为 `[-1016, 1024]`，因此按字段上界计算，每个 lane 的全 K 极值为 `−8,322,056`
+和 `+8,387,584`，都在 signed 24-bit 范围 `[-8,388,608, 8,388,607]` 内。32-bit C seed
+仍独立保存并在结果端与两条 24-bit lane 合并；不会把 C seed 计入窄累加范围。
+当前 Direct W4A8 descriptor validator 进一步限制合法 K≤4864；K=8191 是覆盖编码字段上界的
+保守 PE 极值测试，不代表编译器可以发射该非法 descriptor。
+
+远端 Verilator 以四个物理 bank 轮转，分别覆盖 K=8191 下的正、负极值以及之前的负 seed、
+接近 INT32 上限 seed 和 W4A8 乘加，输出 `TB_NPU_MATRIX_OUTER_PE_W4A8_SEED_PASS`；
+原通用 packed PE 400,000-cycle 回归也通过。该仿真保持原 pipeline 发射节奏和每拍接收能力，
+没有减少 PE 数或吞吐。
+
+Vivado 2024.2、`xc7a200tfbg484-3`、相同 W4A8-only Matrix/Vector OOC 在 seed32 基线上继续
+比较：候选从 **55,674 LUT / 40,749 FF / 49 RAMB36 + 1 RAMB18 / 89 DSP** 降至
+**55,135 LUT / 40,214 FF / 33 RAMB36 + 17 RAMB18 / 89 DSP**。即减少 **539 LUT**、535 FF，
+BRAM tile 等价数从 49.5 降至 41.5（少 8 tile）。120 MHz setup WNS 两边均为 **−0.992 ns**；
+TNS 从 −91.751 改善到 −89.585 ns，失败 endpoint 104→101。面积压缩未扩大最差时序路径，
+但 OOC 仍未通过 120 MHz；不能作为完整 SoC FPGA 时序通过的证据。报告在远端
+`.work/area_priority_20261005/mv_accum24_ooc/`。
+
+结合 Qwen Complex profile **60,676 LUT**，当前 M+Complex OOC 合计估算为 **115,811 LUT**，
+距离 80,000 LUT 上限还差 **35,811 LUT**。PE issue 窗口利用率约 98.8%，所以没有通过削减
+矩阵 PE 换面积；目前调度基线显示 DMA/Matrix overlap 为 66.08%，DDR/MIF inter-request idle
+约 31.19%，更值得继续压缩的是发起间隙和重复读取。此前两个预取/epilogue 重排候选分别慢
+0.186% 和 0.32%，均没有获得可接受的端到端窗口重叠收益。本轮不宣称调度已改善；后续需要以
+相同 DDR-timed SoC token 测试证明 overlap 增加且 token 周期不退化。

@@ -22,6 +22,8 @@ module tb_npu_matrix_outer_pe_w4a8_seed;
   logic signed [23:0] unused_int8_result;
   logic signed [47:0] unused_int16_result;
   logic pipeline_pending;
+  integer cycle;
+  integer context_bank;
 
   npu_matrix_outer_pe #(
     .PIPELINED_PRODUCT(1'b1),
@@ -98,6 +100,63 @@ module tb_npu_matrix_outer_pe_w4a8_seed;
     tick(3);
     if (result1 !== 48'sd2_147_483_008)
       $fatal(1, "bank-1 seed/W4A8 result mismatch: got %0d", $signed(result1));
+
+    // The command K field is 13 bits. Exercise its maximum value with the
+    // largest positive signed W4xA8 product (−128 × −8 = 1024) in both
+    // packed accumulator lanes. Rotate through all four physical banks so
+    // each context follows the PE's legal synchronous-RAM read/write cadence.
+    seed_in = 48'sd0;
+    for (context_bank = 0; context_bank < 4; context_bank++) begin
+      context_id = {context_bank[1:0], 4'b0000};
+      accum_load = 1'b1;
+      tick(1);
+      accum_load = 1'b0;
+      tick(1);
+    end
+    operand_a = 64'h8080_8080_8080_8080;
+    operand_b = 64'h8888_8888_8888_8888;
+    step_valid = 1'b1;
+    for (cycle = 0; cycle < 8192; cycle++) begin
+      context_bank = cycle % 4;
+      context_id = {context_bank[1:0], 4'b0000};
+      if (cycle >= 8188)
+        // Each context's final step has three valid terms in each lane.
+        operand_a = 64'h0080_8080_0080_8080;
+      else
+        operand_a = 64'h8080_8080_8080_8080;
+      tick(1);
+    end
+    step_valid = 1'b0;
+    tick(4);
+    if (result0 !== 48'sd16_775_168 || result1 !== 48'sd16_775_168 ||
+        result2 !== 48'sd16_775_168 || result3 !== 48'sd16_775_168)
+      $fatal(1, "K=8191 positive-bound mismatch: %0d %0d %0d %0d",
+        $signed(result0), $signed(result1), $signed(result2), $signed(result3));
+
+    for (context_bank = 0; context_bank < 4; context_bank++) begin
+      context_id = {context_bank[1:0], 4'b0000};
+      accum_load = 1'b1;
+      tick(1);
+      accum_load = 1'b0;
+      tick(1);
+    end
+    operand_a = 64'h7f7f_7f7f_7f7f_7f7f;
+    step_valid = 1'b1;
+    for (cycle = 0; cycle < 8192; cycle++) begin
+      context_bank = cycle % 4;
+      context_id = {context_bank[1:0], 4'b0000};
+      if (cycle >= 8188)
+        operand_a = 64'h007f_7f7f_007f_7f7f;
+      else
+        operand_a = 64'h7f7f_7f7f_7f7f_7f7f;
+      tick(1);
+    end
+    step_valid = 1'b0;
+    tick(4);
+    if (result0 !== -48'sd16_644_112 || result1 !== -48'sd16_644_112 ||
+        result2 !== -48'sd16_644_112 || result3 !== -48'sd16_644_112)
+      $fatal(1, "K=8191 negative-bound mismatch: %0d %0d %0d %0d",
+        $signed(result0), $signed(result1), $signed(result2), $signed(result3));
 
     $display("TB_NPU_MATRIX_OUTER_PE_W4A8_SEED_PASS");
     $finish;
