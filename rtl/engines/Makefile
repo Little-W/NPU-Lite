@@ -9,6 +9,7 @@ export TEMP := $(TEMP_ROOT)
 VFLAGS := --binary --timing -Wall --Wno-fatal --Wno-UNUSEDPARAM \
 	--timescale 1ns/1ps
 DIRECT_ARRAY_PLUSARGS ?=
+MATRIX_DIRECT_ARRAY_W4A8_PROFILE ?= 0
 export OBJCACHE :=
 
 PKG := npu_engine_pkg.sv
@@ -58,7 +59,7 @@ MV_ENGINE_SRCS := \
 	complex-input-cache complex-rope-pipeline complex-rope-stream fp32-add-pipeline \
 	fp32-mul-pipeline mixed-fma-pipeline complex-fp32-add-stream complex-fp32-mac-stream \
 	complex-online-softmax-pv dma-axis-rx-stream eth-udp-parser \
-	mv-infra mv-bypass-cache \
+	mv-infra mv-bypass-cache matrix-direct-array-w4a8-profile \
 	mv-l1-request-fifo mv-engine mv-infra-lint clean
 
 all: test
@@ -138,6 +139,7 @@ matrix:
 matrix-direct-array:
 	mkdir -p $(OBJ_ROOT)/matrix-direct-array
 	iverilog -g2012 -s tb_npu_matrix_direct_array_engine \
+		-Ptb_npu_matrix_direct_array_engine.W4A8_PROFILE=$(MATRIX_DIRECT_ARRAY_W4A8_PROFILE) \
 		-o $(OBJ_ROOT)/matrix-direct-array/tb_npu_matrix_direct_array_engine.vvp \
 		$(PKG) \
 		../common/npu_sync_sdp_ram.sv \
@@ -154,6 +156,12 @@ matrix-direct-array:
 		tb/tb_npu_matrix_direct_array_engine.sv
 	vvp $(OBJ_ROOT)/matrix-direct-array/tb_npu_matrix_direct_array_engine.vvp \
 		$(DIRECT_ARRAY_PLUSARGS)
+
+matrix-direct-array-w4a8-profile:
+	$(MAKE) matrix-direct-array \
+		MATRIX_DIRECT_ARRAY_W4A8_PROFILE=1 \
+		DIRECT_ARRAY_PLUSARGS=+only_grouped_profile \
+		OBJ_ROOT=$(OBJ_ROOT)/w4a8-profile
 
 matrix-cache-credit:
 	mkdir -p $(OBJ_ROOT)/matrix-cache-credit

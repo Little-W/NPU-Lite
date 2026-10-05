@@ -661,3 +661,22 @@ WNS 保持 **+0.675 ns**，setup/hold 失败 endpoint 均为 0。报告位于远
 结合同日 Complex OOC **60,512 LUT**，当前 Matrix+Complex 估算为 **114,287 LUT**，距 80,000 上限
 仍差 **34,287 LUT**；本项是保持计算 lane 吞吐的局部压缩，不代表总面积目标已经达成。完整 SoC
 实现和 token 性能仍待同一源码版本验证。
+
+### 7.43 W4A8 M=1 重定量流水改为 8 lane 双拍复用（2026-10-05）
+
+Qwen 的 compact-row/M=1 W4A8 任务仍输出最多 16 列，但其 MQR1 量化尾段没有必要同时复制 16 条乘法流水。本候选把 W4A8-only profile 的 requant lane 收到 8 条，同一条流水连续处理列 0–7 和列 8–15；通用 profile 仍使用 16 lane。PE 数、每拍 MAC 数、A/B 面板读取和计算发射节奏均未改变。第二拍写回使用常量列索引分支，避免宽移位选择网络。
+
+远端同源码集 Vivado 2024.2、`xc7a200tfbg484-3`、Scalar/Vector 关闭、`MATRIX_W4A8_ONLY=1`、8.333 ns 时钟和 0.235 ns uncertainty 的 Matrix/Vector OOC A/B：
+
+| 配置 | LUT | FF | BRAM tile | DSP | 120 MHz setup WNS / failing endpoints | hold WHS / failing endpoints |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 16-lane 基线 | 53,775 | 40,250 | 41.5 | 72 | −0.992 ns / 148 | +0.013 ns / 0 |
+| 8-lane 双拍候选 | 51,641 | 36,088 | 41.5 | 48 | +0.158 ns / 0 | +0.013 ns / 0 |
+
+净减 **2,134 LUT（3.97%）**、4,162 FF 和 24 DSP，BRAM 映射不变；同时 120 MHz OOC setup 从不通过变为正 slack。层级上 Direct Array engine 为 37,450→35,127 LUT；其中控制器及 MQR1 pipeline 为 17,188→14,136 LUT，requant pipeline 为 10,556→7,760 LUT。完整 SoC 实现尚未用这份候选重新验收，故这里仅记录 Matrix/Vector OOC 结果。
+
+远端 Icarus 回归启用真实 `W4A8_ONLY` engine 参数，K=256、896、1024、1280、4864 全部通过；普通 16-lane profile 下 Direct Array 全回归也通过，SoC `lint-integration` 通过。PE 计算窗口在分组用例中保持 100% active。量化尾段多一拍/每组：K=896 为 664→671 cycles（+1.05%），K=4864 为 3547→3585 cycles（+1.07%）；其他测试形状增幅约 1.0%。这是一项有限且已量化的尾段代价，不改变阵列计算吞吐。
+
+profile 回归同时发现 task-ready 对 `W4A8_ONLY` 使用上一条任务的锁存 dtype 判断新任务，导致复位后的第一条合法 W4A8 描述符被拒绝。接收判断现直接检查当前 descriptor 的 A/B dtype 字段；通用 profile 行为不变。
+
+本候选 Matrix/Vector 51,641 LUT 与 Complex 当前 OOC 60,512 LUT 合计约 **112,153 LUT**，仍比 Matrix+Complex 80,000 LUT 上限高 **32,153 LUT**。目标尚未达到；后续面积工作应针对更大层级的数据通路和 Complex 逻辑继续压缩，并以同一 DDR 时序模型的完整 token 测试守住吞吐。OOC 日志、层级资源、时序报告和 DCP 位于远端 `.work/area_mqr1_lanes8_ooc_final/`。

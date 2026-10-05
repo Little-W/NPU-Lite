@@ -1,6 +1,8 @@
 `timescale 1ns/1ps
 
-module tb_npu_matrix_direct_array_engine;
+module tb_npu_matrix_direct_array_engine #(
+  parameter bit W4A8_PROFILE = 1'b0
+);
   import npu_engine_pkg::*;
 
   /* Reserve independent A, B, and C panel regions. */
@@ -135,7 +137,7 @@ module tb_npu_matrix_direct_array_engine;
     array_uop_rsp_high[16*48-1:3*48]
   };
 
-  npu_matrix_direct_array_engine dut (
+  npu_matrix_direct_array_engine #(.W4A8_ONLY(W4A8_PROFILE)) dut (
     .clk_i(clk),
     .reset_n(reset_n),
     .task_valid_i(task_valid),
@@ -1384,6 +1386,7 @@ module tb_npu_matrix_direct_array_engine;
       run_w4a8_grouped_requant_case(896, "qwen_k896");
       run_w4a8_grouped_requant_case(1024, "qwen_k1024");
       run_w4a8_grouped_requant_case(1280, "qwen_k1280");
+      run_w4a8_grouped_requant_case(4864, "qwen_down_proj_k4864");
       $finish;
     end
 

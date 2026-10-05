@@ -215,7 +215,9 @@ module npu_matrix_direct_array_engine #(
   logic decoded_task_supported;
 
   assign task_supported_o = decoded_task_supported &&
-    (!W4A8_ONLY || (dtype == npu_engine_pkg::NPU_DTYPE_INT8 && w4a8));
+    (!W4A8_ONLY ||
+     (desc_i[449:448] == npu_engine_pkg::NPU_DTYPE_INT8 &&
+      desc_i[451:450] == npu_engine_pkg::NPU_DTYPE_INT4));
 
   npu_matrix_direct_array_controller #(
     .W4A8_ONLY(W4A8_ONLY)
