@@ -589,3 +589,28 @@ TNS 从 −91.751 改善到 −89.585 ns，失败 endpoint 104→101。面积压
 约 31.19%，更值得继续压缩的是发起间隙和重复读取。此前两个预取/epilogue 重排候选分别慢
 0.186% 和 0.32%，均没有获得可接受的端到端窗口重叠收益。本轮不宣称调度已改善；后续需要以
 相同 DDR-timed SoC token 测试证明 overlap 增加且 token 周期不退化。
+
+### 7.40 Complex Softmax/PV 共享 FMA 按 100 MHz 目标复核（2026-10-05）
+
+当前 Complex 生产实例已由提交 `cfe11b7` 将 `ONLINE_SOFTMAX_PV` 的四条向量 FMA 接到 Complex 全局
+四条 FMA 流水（`EXTERNAL_FMA_MASK=4'b1111`）。旧的 7.26 记录按当时 120 MHz OOC 门槛拒收该结构；
+本项目当前目标为 100 MHz，因此重新以同一份保留 DCP、Vivado 2024.2、`xc7a200tfbg484-3` 和
+0.2 ns uncertainty，在 10 ns 时钟下重算 timing。100 MHz setup WNS：共享候选 **+0.690 ns**、
+本地 FMA 基线 **+0.889 ns**，两者 setup violation 均为 0。Hold WNS 都是 **−0.041 ns**；共享候选
+hold failing endpoints 为 105、TNS −1.615 ns，基线为 108、TNS −1.632 ns。共享没有恶化 hold，
+但 OOC DCP 的 hold slack 仍略负，需由 SoC 实际 implementation/hold repair 验收，不能把 OOC
+setup 通过称为全 FPGA 部署通过。
+
+同源 Complex OOC 的共享候选为 **62,533 LUT / 39,202 FF / 12 RAMB36 / 92 DSP**，本地 FMA
+基线为 **65,066 LUT / 41,677 FF / 12 RAMB36 / 100 DSP**：净减 **2,533 LUT（3.9%）**、
+2,475 FF 和 8 DSP。远端重新执行 `make -C rtl/engines complex`，完整 Complex Verilator 回归以
+`tb_npu_complex_engine PASS` 结束。共享由 Complex 单任务入口仲裁，Online PV 与外部 Mixed-FMA
+不会作为两个独立 Complex task 同时执行；因此资源共用没有缩减任一内部逐拍 FMA lane 接收宽度，
+仍须以长 SoC token 周期确认跨任务控制没有引入额外等待。
+
+报告和复核 DCP 位于远端 `.work/area_fma_share_20261005/{baseline,candidate}/`，100 MHz timing
+重算位于 `.work/area_priority_20261005/fma_{baseline,share}_100m_timing.rpt`，回归日志为
+`.work/area_priority_20261005/complex_shared_fma_regression.log`。按现有 Qwen Complex profile
+60,676 LUT、Matrix/Vector 55,135 LUT 的不同 OOC 快照粗估，Matrix+Complex 仍约 **115,811 LUT**，
+距 80,000 上限约 **35,811 LUT**；不同 OOC 顶层简单相加只用于面积量级判断，最终仍需同一源码
+快照的 SoC post-synth 与 implementation 结果。
