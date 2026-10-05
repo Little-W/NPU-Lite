@@ -734,3 +734,16 @@ Matrix/Vector W4A8-only OOC 得 **47,859 LUT**，相对同配置的 4-lane 基�
 合同；面积收益不能独立验收。该候选没有进入 RTL，也未纳入 80k 预算。综合和仿真材料位于远端
 `.work/area_priority_20261005/mqr4_two_scale_lane_candidate/`。后续若重做，需先修复并通过 context
 预取/结果一致性回归，再比较 120 MHz 时序和 DDR-timed 完整 token 周期；当前 4-lane 设计保持不变。
+
+### 7.54 W4A8 PE 累加状态合并（2026-10-05，OOC 正向）
+
+W4A8 PE 的八个 4×8 乘积树先形成两组 24-bit 部分和；两组只为乘法器排布服务，输出边界本来就要相加。本轮在每个 PE 的上下文 RAM 写回前合并两组部分和，保留一个 24-bit dot-product 状态，并仍将 32-bit C seed 单独保存，因此每项状态由 80 bit 降为 56 bit。合法 Direct W4A8 的 K 上限为 4864，最坏绝对点积不超过 `4864×8×128=4,980,736 < 2^23`，24-bit 有符号状态足够；C seed 未并入该界限，仍保持原 32-bit 精度。此改写没有减少乘法器、lane、相位或每拍 MAC 数。
+
+本地回归通过：`make -C rtl/engines matrix-direct-array`、`matrix-direct-array-w4a8-profile`、`matrix-mqr4-exec`、`matrix-mqr4-group-pipeline`、`matrix-mqr4-desc`；代表性 Qwen K=4864 分组 GEMM 仍为 3,585 cycles，PE active/available 均为 9,728。SoC `make -C soc lint-integration` 退出码为 0（工具仍报告既有宽度/命名等 lint warning）。远端 Vivado 2024.2、`xc7a200tfbg484-3`、W4A8-only Matrix/Vector OOC、8.333 ns 时钟与相同脚本对比如下：
+
+| PE context 状态 | LUT | FF | BRAM tile | DSP | Setup WNS | WHS |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 两个 24-bit partial + 32-bit seed（基线） | 51,641 | 36,088 | 41.5 | 48 | +0.158 ns | +0.013 ns |
+| 合并为一个 24-bit partial + 32-bit seed | 50,864 | 35,689 | 33.5 | 48 | +0.158 ns | +0.013 ns |
+
+结果净减 **777 LUT（1.50%）**、399 FF 与 8 BRAM tile，setup/hold slack 与基线相同；Direct 计算窗口周期和 PE 利用率未变。报告位于远端 `.work/area_priority_20261005/mv_w4a8_single_accum/`。它是正向 Matrix OOC 面积点，但尚非 SoC 顶层实现验收。按 Qwen Complex 48,335 LUT 的 OOC 数字相加，Matrix+Complex 为 **99,199 LUT**，离 80,000 上限仍差 **19,199 LUT**；下阶段继续压缩 PE context外围和 Complex 慢控制器，同时保留 DDR 计时性能合同。
