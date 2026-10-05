@@ -75,6 +75,13 @@ module npu_matrix_direct_array_datapath #(
 
   import npu_engine_pkg::*;
 
+  /* W4A8-only descriptors cap K at 16384. With signed INT8 A and centered
+   * affine INT4 B, |A*B| <= 128*15, so the dot product is below 2^25. A
+   * possible signed INT32 seed still needs one guard bit to preserve the
+   * existing final INT32 saturation behavior. Keep the generic 48-bit result
+   * format for other dtypes, but store W4A8 results in 33 bits. */
+  localparam integer RESULT_BITS = W4A8_ONLY ? 33 : 48;
+
   localparam logic [1:0] TOPOLOGY_4X4 = 2'd0;
   localparam logic [1:0] TOPOLOGY_2X8 = 2'd1;
   localparam logic [1:0] TOPOLOGY_1X16 = 2'd2;
@@ -146,7 +153,7 @@ module npu_matrix_direct_array_datapath #(
   logic [3:0] result_capture_context_q [0:4];
   logic [3:0] result_capture_a_group_q [0:4];
   logic [1:0] result_capture_b_group_q [0:4];
-  logic signed [47:0] result_tile_q [0:255];
+  logic signed [RESULT_BITS-1:0] result_tile_q [0:255];
 
   logic [1:0] accum_load_last_a_group;
   logic [63:0] a_cache_read_data;
@@ -495,48 +502,68 @@ module npu_matrix_direct_array_datapath #(
     end
   end
 
-  always @* begin
-    output_low_o = '0;
-    output_high_o = '0;
-    mqr4_partial_o = '0;
-    for (integer row = 0; row < 16; row++) begin
-      integer result_index;
-      result_index = output_compact_row_i
-        ? row*2 : row*16+output_pair_select_i*2;
-      if (result_tile_q[result_index][47]) begin
-        if (&result_tile_q[result_index][47:31])
-          output_low_o[row*32 +: 32] =
-            result_tile_q[result_index][31:0];
-        else
-          output_low_o[row*32 +: 32] = 32'h8000_0000;
-      end else begin
-        if (~|result_tile_q[result_index][47:31])
-          output_low_o[row*32 +: 32] =
-            result_tile_q[result_index][31:0];
-        else
-          output_low_o[row*32 +: 32] = 32'h7fff_ffff;
+  generate
+    if (W4A8_ONLY) begin : g_w4a8_result_output
+      always @* begin
+        output_low_o = '0;
+        output_high_o = '0;
+        mqr4_partial_o = '0;
+        for (integer row = 0; row < 16; row++) begin
+          integer result_index;
+          result_index = output_compact_row_i
+            ? row*2 : row*16+output_pair_select_i*2;
+          if (result_tile_q[result_index][32] == result_tile_q[result_index][31])
+            output_low_o[row*32 +: 32] = result_tile_q[result_index][31:0];
+          else if (result_tile_q[result_index][32])
+            output_low_o[row*32 +: 32] = 32'h8000_0000;
+          else
+            output_low_o[row*32 +: 32] = 32'h7fff_ffff;
+          if (result_tile_q[result_index+1][32] == result_tile_q[result_index+1][31])
+            output_high_o[row*32 +: 32] = result_tile_q[result_index+1][31:0];
+          else if (result_tile_q[result_index+1][32])
+            output_high_o[row*32 +: 32] = 32'h8000_0000;
+          else
+            output_high_o[row*32 +: 32] = 32'h7fff_ffff;
+          mqr4_partial_o[row*32 +: 32] = result_tile_q[row];
+        end
       end
+    end else begin : g_wide_result_output
+      always @* begin
+        output_low_o = '0;
+        output_high_o = '0;
+        mqr4_partial_o = '0;
+        for (integer row = 0; row < 16; row++) begin
+          integer result_index;
+          result_index = output_compact_row_i
+            ? row*2 : row*16+output_pair_select_i*2;
+          if (result_tile_q[result_index][47]) begin
+            if (&result_tile_q[result_index][47:31])
+              output_low_o[row*32 +: 32] = result_tile_q[result_index][31:0];
+            else
+              output_low_o[row*32 +: 32] = 32'h8000_0000;
+          end else begin
+            if (~|result_tile_q[result_index][47:31])
+              output_low_o[row*32 +: 32] = result_tile_q[result_index][31:0];
+            else
+              output_low_o[row*32 +: 32] = 32'h7fff_ffff;
+          end
 
-      if (result_tile_q[result_index+1][47]) begin
-        if (&result_tile_q[result_index+1][47:31])
-          output_high_o[row*32 +: 32] =
-            result_tile_q[result_index+1][31:0];
-        else
-          output_high_o[row*32 +: 32] = 32'h8000_0000;
-      end else begin
-        if (~|result_tile_q[result_index+1][47:31])
-          output_high_o[row*32 +: 32] =
-            result_tile_q[result_index+1][31:0];
-        else
-          output_high_o[row*32 +: 32] = 32'h7fff_ffff;
+          if (result_tile_q[result_index+1][47]) begin
+            if (&result_tile_q[result_index+1][47:31])
+              output_high_o[row*32 +: 32] = result_tile_q[result_index+1][31:0];
+            else
+              output_high_o[row*32 +: 32] = 32'h8000_0000;
+          end else begin
+            if (~|result_tile_q[result_index+1][47:31])
+              output_high_o[row*32 +: 32] = result_tile_q[result_index+1][31:0];
+            else
+              output_high_o[row*32 +: 32] = 32'h7fff_ffff;
+          end
+          mqr4_partial_o[row*32 +: 32] = result_tile_q[row][31:0];
+        end
       end
-
-      /* An MQR4 child computes one 128-element row by sixteen columns.  Its
-       * dot-product bound is well inside INT32, so this low word is exactly
-       * the compact-C value otherwise serialized through L1. */
-      mqr4_partial_o[row*32 +: 32] = result_tile_q[row][31:0];
     end
-  end
+  endgenerate
 
   npu_reconfigurable_matrix_vector_array #(
     .W4A8_ONLY(W4A8_ONLY)

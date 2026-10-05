@@ -778,3 +778,13 @@ Matrix/Vector OOC 的 4 个物理 PE 共包含 32 个 4×8 乘法 leaf。新增�
 净减 **1,297 LUT（2.51%）**，FF 少 3，BRAM 不变；增加 32 个 DSP48（器件总量 740），setup slack 减少 0.051 ns 但仍为正，hold slack 不变。候选报告位于远端 `.work/area_priority_20261005/mv_w4a8_leaf_dsp_profile/`，功能回归记录在本地 `.work/area_priority_20261005/rtl_regression.log`。
 
 该局部收益不足以闭合 80,000 LUT 目标：与 Qwen NORM-only Complex 的 48,335 LUT OOC 相加为 **98,679 LUT**，仍高出 **18,679 LUT**；这是独立 OOC 加和，不是 SoC 最终面积。相同候选 RTL 的 SoC 120 MHz 综合已在远端后台启动，PID `1458913`，日志 `.work/logs/soc_w4a8_dsp_profile_synth_20261005.log`；须以其 Matrix/Vector、Complex 层级 LUT 与时序报告确认是否可部署。未获得 SoC 报告前，本项仅作为已通过 OOC 的 FPGA profile 面积优化，不宣称全 SoC 达标。
+
+### 7.58 W4A8-only 结果缓存缩至 33 bit（2026-10-05，Matrix OOC 正向）
+
+W4A8-only 部署 profile 中，Direct Array 的 256 项 `result_tile_q` 原按通用路径保存 48-bit 值。该 profile 的 K 上限为 16,384；有符号 INT8 激活与中心化 affine INT4 权重满足单项乘积绝对值不超过 `128×15`，完整点积上界为 `16,384×128×15 = 31,457,280 < 2^25`。初始 C 保持独立的有符号 INT32 值，因此结果暂存保留一位保护位，共 33 bit；输出端按 bit[32:31] 做 INT32 饱和。非 W4A8 profile 仍使用原 48-bit 存储和输出逻辑，PE 数量、MAC 数、分组顺序和发射周期不变。
+
+Vivado 2024.2、`xc7a200tfbg484-3`、100 MHz、`SCALAR_ENABLE=0/VECTOR_ENABLE=0/MATRIX_W4A8_ONLY=1` 的同脚本 OOC A/B：48-bit 基线为 **50,344 LUT / 36,085 FF / 41.5 BRAM tile / 80 DSP**，33-bit 候选为 **48,356 LUT / 36,059 FF / 41.5 BRAM tile / 80 DSP**。净减 **1,988 LUT（3.95%）**、26 FF；Setup WNS 从 `+0.107 ns` 到 `+0.137 ns`，WHS 均为 `+0.013 ns`，无 setup/hold 失败端点。报告分别在 `.work/area_priority_20261005/mv_baseline48_20261005/` 与 `.work/area_priority_20261005/mv_narrow33_20261005/`。
+
+功能检查方面，通用 Matrix Direct Array 全回归通过；W4A8-only `+only_grouped_profile` 的 Qwen K=256/896/1024/1280/4864 用例全部通过，K=4864 的 PE active/available 均为 9,728；窄结果正负饱和、INT32 边界和 MQR partial 定向检查也通过。全套 W4A8-only engine bench 仍有非分组 requant 场景报 `status=2/state=23`；以 HEAD 48-bit datapath 重跑会复现，属于基线已有的 profile/bench 不兼容。故目前证明了部署相关分组场景通过，但不能宣称全套 W4A8 profile 回归通过。
+
+与 Qwen Complex OOC **47,649 LUT** 相加，当前两单元约 **96,005 LUT**，仍超出 80,000 上限 **16,005 LUT**；这是 OOC 估算和，不是 SoC 顶层综合结果。下一步优先检查 Matrix 控制器与 MQR4 requant 的重复译码/并行乘法资源，再评估 Complex NORM 控制路径；每个候选均以同配置 OOC 面积、100 MHz 时序和有效功能合同共同验收。
