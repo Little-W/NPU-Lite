@@ -65,6 +65,9 @@ module npu_rv64_soc_top #(
     // general Complex engine configurable, but prune this datapath by default
     // in the FPGA-oriented SoC profile.
     parameter bit NPU_COMPLEX_FP16_MIXED_PIPELINE = 1'b0,
+    // The shipped Qwen instruction graph does not issue MIXED_FMA. Keep the
+    // stream available to general SoC images, but omit it in the Qwen profile.
+    parameter bit NPU_COMPLEX_MIXED_FMA_STREAM = 1'b0,
     // The default FPGA image targets the Qwen command graph: retain the
     // generic NORM fallback, while rejecting scalar fallback opcodes that
     // must use the pipelined stream datapaths. Other images can override both.
@@ -523,6 +526,7 @@ module npu_rv64_soc_top #(
         .COMPLEX_GENERIC_SUM_STREAMS(NPU_COMPLEX_GENERIC_SUM_STREAMS),
         .COMPLEX_GENERIC_SOFTMAX_STAT(NPU_COMPLEX_GENERIC_SOFTMAX_STAT),
         .COMPLEX_FP16_MIXED_PIPELINE(NPU_COMPLEX_FP16_MIXED_PIPELINE),
+        .COMPLEX_MIXED_FMA_STREAM(NPU_COMPLEX_MIXED_FMA_STREAM),
         .COMPLEX_LEGACY_SLOW_CONTROLLER(
             NPU_COMPLEX_LEGACY_SLOW_CONTROLLER),
         .COMPLEX_QWEN_NORM_ONLY_CONTROLLER(

@@ -1,5 +1,5 @@
 if {$argc < 2 || $argc > 3} {
-  puts stderr "usage: run_complex_ooc_xc7a200t.tcl BUILD_DIR JOBS ?generic|qwen_base|qwen?"
+  puts stderr "usage: run_complex_ooc_xc7a200t.tcl BUILD_DIR JOBS ?generic|qwen_base|qwen|qwen_stream?"
   exit 2
 }
 
@@ -10,8 +10,8 @@ set root [file normalize [file join [file dirname [info script]] ../..]]
 if {![string is integer -strict $jobs] || $jobs < 1} {
   error "JOBS must be a positive integer"
 }
-if {$profile ni {generic qwen_base qwen}} {
-  error "PROFILE must be generic, qwen_base, or qwen"
+if {$profile ni {generic qwen_base qwen qwen_stream qwen_stream_nomixed qwen_soc qwen_soc_nomixed}} {
+  error "PROFILE must be generic, qwen_base, qwen, qwen_stream, qwen_stream_nomixed, qwen_soc, or qwen_soc_nomixed"
 }
 set_param general.maxThreads $jobs
 file mkdir $build_dir
@@ -50,8 +50,29 @@ if {$profile eq "qwen_base" || $profile eq "qwen"} {
   # The production Qwen command graph has no generic SUM opcodes.
   lappend synth_args -generic ENABLE_GENERIC_SUM_STREAMS=0
 }
-if {$profile eq "qwen"} {
+if {$profile eq "qwen" || $profile eq "qwen_stream" ||
+    $profile eq "qwen_stream_nomixed"} {
   lappend synth_args -generic ENABLE_GENERIC_SOFTMAX_STAT=0
+  lappend synth_args -generic ENABLE_FP16_MIXED_PIPELINE=0
+  lappend synth_args -generic ENABLE_LEGACY_SLOW_CONTROLLER=0
+  lappend synth_args -generic ENABLE_QWEN_NORM_ONLY_CONTROLLER=[expr {$profile eq "qwen" ? 1 : 0}]
+}
+if {$profile eq "qwen_stream_nomixed"} {
+  lappend synth_args -generic ENABLE_MIXED_FMA_STREAM=0
+}
+if {$profile eq "qwen_soc" || $profile eq "qwen_soc_nomixed"} {
+  # Match the FPGA SoC's Qwen stream profile exactly: generic sum/softmax,
+  # legacy controller, FP16 mixed arithmetic, and mixed-FMA command stream
+  # are absent; retain the generic NORM fallback and its 256-beat RMS cache.
+  lappend synth_args -generic ENABLE_GENERIC_SUM_STREAMS=0
+  lappend synth_args -generic ENABLE_GENERIC_SOFTMAX_STAT=0
+  lappend synth_args -generic ENABLE_FP16_MIXED_PIPELINE=0
+  lappend synth_args -generic ENABLE_LEGACY_SLOW_CONTROLLER=0
+  lappend synth_args -generic ENABLE_QWEN_NORM_ONLY_CONTROLLER=0
+  lappend synth_args -generic RMS_A8_CACHE_DEPTH=256
+  if {$profile eq "qwen_soc_nomixed"} {
+    lappend synth_args -generic ENABLE_MIXED_FMA_STREAM=0
+  }
 }
 eval synth_design $synth_args
 create_clock -name core_clk -period 8.333 [get_ports clk_i]

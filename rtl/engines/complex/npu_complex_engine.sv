@@ -16,6 +16,9 @@ module npu_complex_engine #(
   // Tie the mode off in that deployment profile so synthesis can remove the
   // packed-FP16 arithmetic branches from the two shared mixed-FMA lanes.
   parameter bit ENABLE_FP16_MIXED_PIPELINE = 1'b1,
+  // Deployment profiles may omit the standalone MIXED_FMA command stream
+  // while retaining the shared FMA lanes used by other Complex operators.
+  parameter bit ENABLE_MIXED_FMA_STREAM = 1'b1,
   parameter int unsigned RMS_A8_CACHE_DEPTH = 2048
 ) (
   input  logic          clk_i,
@@ -1347,7 +1350,7 @@ module npu_complex_engine #(
         sum_fp16_q <= ENABLE_GENERIC_SUM_STREAMS && sum_opcode &&
                       route_mixed_fp16;
         mac_selected_q <= mac_opcode && !mac_fp16_mode;
-        mixed_selected_q <= mixed_opcode &&
+        mixed_selected_q <= ENABLE_MIXED_FMA_STREAM && mixed_opcode &&
             (ENABLE_FP16_MIXED_PIPELINE || !route_mixed_fp16);
         dynamic_selected_q <= dynamic_opcode;
         dynamic_rms_q <= dynamic_opcode && rms_a8_function;
@@ -2465,6 +2468,8 @@ module npu_complex_engine #(
     .fma1_rsp_result_i(mac_fma1_rsp_result), .fma1_rsp_tag_i(mac_fma1_rsp_tag)
   );
 
+  generate
+  if (ENABLE_MIXED_FMA_STREAM) begin : g_mixed_fma_stream
   npu_complex_mixed_fma_stream u_mixed_fma_stream (
     .clk_i(clk_i), .reset_n(reset_n),
     .task_valid_i(mixed_task_valid), .task_ready_o(mixed_task_ready),
@@ -2514,6 +2519,46 @@ module npu_complex_engine #(
     .fma1_rsp_result_i(mixed_fma1_rsp_result),
     .fma1_rsp_tag_i(mixed_fma1_rsp_tag)
   );
+  end else begin : g_no_mixed_fma_stream
+    assign mixed_task_ready = 1'b0;
+    assign mixed_done_valid = 1'b0;
+    assign mixed_done_status = NPU_STATUS_ILLEGAL_OPCODE;
+    assign mixed_done_fault_addr = 48'd0;
+    assign mixed_done_progress = 64'd0;
+    assign unused_mixed_write_intent = 1'b0;
+    assign unused_mixed_write_intent_addr = 20'd0;
+    assign mixed_l1_req_valid = 1'b0;
+    assign mixed_l1_req_write = 1'b0;
+    assign mixed_l1_req_addr = 20'd0;
+    assign mixed_l1_req_wdata = 64'd0;
+    assign mixed_l1_req_wstrb = 8'd0;
+    assign mixed_l1_rsp_ready = 1'b0;
+    assign mixed_fma0_req_valid = 1'b0;
+    assign mixed_fma0_req_ready = 1'b0;
+    assign mixed_fma0_req_a = 64'd0;
+    assign mixed_fma0_req_b = 64'd0;
+    assign mixed_fma0_req_c = 64'd0;
+    assign mixed_fma0_req_a_i32 = 1'b0;
+    assign mixed_fma0_req_fraction_bits = 5'd0;
+    assign mixed_fma0_req_tag = 23'd0;
+    assign mixed_fma0_rsp_valid = 1'b0;
+    assign mixed_fma0_rsp_ready = 1'b0;
+    assign mixed_fma0_rsp_result = 64'd0;
+    assign mixed_fma0_rsp_tag = 23'd0;
+    assign mixed_fma1_req_valid = 1'b0;
+    assign mixed_fma1_req_ready = 1'b0;
+    assign mixed_fma1_req_a = 64'd0;
+    assign mixed_fma1_req_b = 64'd0;
+    assign mixed_fma1_req_c = 64'd0;
+    assign mixed_fma1_req_a_i32 = 1'b0;
+    assign mixed_fma1_req_fraction_bits = 5'd0;
+    assign mixed_fma1_req_tag = 23'd0;
+    assign mixed_fma1_rsp_valid = 1'b0;
+    assign mixed_fma1_rsp_ready = 1'b0;
+    assign mixed_fma1_rsp_result = 64'd0;
+    assign mixed_fma1_rsp_tag = 23'd0;
+  end
+  endgenerate
 
   // All four engine FMAs are available while this stream owns the Complex
   // engine. Reuse them as a matched-latency lane group instead of building a

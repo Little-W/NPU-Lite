@@ -1286,3 +1286,16 @@ setup WNS 从 **−0.454 ns 恶化到 −0.828 ns**，两版各有一个 setup �
 远端同配置 `xc7a200tfbg484-3`、512 KiB L1、I-cache 2,048 项、D-cache 4,096 项、Complex profile 2、`AreaOptimized_high` 的 SoC post-synth 总量从 **134,416 LUT** 降至 **134,295 LUT**；Matrix/Vector 从 **45,123** 降至 **44,645 LUT**。post-synth WNS 从 **−16.538 ns** 改善至 **−11.914 ns**。SoC 综合仍因 LUTRAM 为 **2,230** 超过 2,000 的门槛而未通过；这一项是局部面积和时序正收益，不代表达到 100k LUT 或完成 SoC 时序验收。
 
 远端 `tb_npu_matrix_stream` 通过 12 个任务，accepted/dispatched/done 均为 12，`total task gaps=0`，L1 wait=0；完整运行日志为 `.work/area_priority_20261006/matrix_stream_fifo_circular.log`。同配置原始 SoC 报告位于远端 `.work/area_priority_20261006/soc_512k_dma_offset/`，循环 FIFO 候选位于 `.work/area_priority_20261006/soc_panel_fifo_circular/`。
+
+### 7.76 Qwen SoC profile 剪除未使用的 `MIXED_FMA` 命令流（2026-10-06，Complex OOC 正向）
+
+检查 Qwen2.5 导出的静态指令图后，未发现 `COMPLEX_MIXED_FMA`（opcode 47）；实际 Qwen 图使用 `FP32_MAC`、RoPE、RMS-A8、动态 A8、在线 Softmax/PV 等路径。原 SoC 仍例化了完整 `npu_complex_mixed_fma_stream`，其中包含独立的 descriptor/访存控制、tag FIFO 和多路结果握手。新增 `ENABLE_MIXED_FMA_STREAM` elaboration 参数：通用 Complex 与 `npu_single_core_top` 默认仍开启，仅 Qwen SoC 默认关闭；关断时 opcode 47 沿现有 unsupported-opcode 路径明确返回 `ILLEGAL_OPCODE`。FP32 MAC、共享 FMA lane、FP16 配置开关以及其他 Complex stream 不变。
+
+远端 Vivado 2024.2、XC7A200T、8.333 ns OOC、与 SoC 相同 Complex profile（generic SUM/Softmax、legacy controller 和 FP16 mixed 关闭，Norm fallback 保留，RMS-A8 cache 256 beat）A/B：
+
+| Qwen Complex 配置 | Slice LUT | Logic LUT | LUTRAM | DSP | Setup WNS | Hold WHS / 失败端点 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| mixed stream 保留 | 27,962 | 27,566 | 396 | 78 | +0.769 ns | −0.016 ns / 104 |
+| mixed stream 剪除 | 22,459 | 22,087 | 372 | 78 | +0.769 ns | −0.016 ns / 64 |
+
+本配置 OOC 减少 **5,503 LUT（19.7%）**；setup WNS 不变，hold 失败端点减少 40。通用 `make -C rtl/engines complex` 回归通过，SoC `make -C soc lint-integration` 退出码为 0。完整 SoC `AreaOptimized_high` post-synth 正在远端运行，目录为 `.work/area_priority_20261006/soc_mixed_fma_pruned/`；在整机报告出炉前，本项只记为 Complex OOC 正向，不把 OOC 减量外推成 SoC 实测，也不声称达到 100,000 LUT 目标。OOC 对照报告在 `.work/area_priority_20261006/complex_soc_{base,nomixed}/`。
