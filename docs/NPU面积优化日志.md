@@ -1703,11 +1703,12 @@ SHA-256 分别为 `77d95872c713fa7e07dc3438decd8698bf7c6501c12c04c91b52e371b2615
 存储映射为 LUTRAM。
 
 4 槽的 OOC setup WNS 为 **−0.866 ns**，8 槽为 **−0.496 ns**，两者均未达到 100 MHz 正时序，4
-槽还退化 0.370 ns。远端 `make -C rtl scheduler-param-test-4` 的依赖扫描用例通过，但它没有覆盖
-SoC 中 DMA、Matrix、Complex 的同时在途任务窗口、descriptor 高并发接收或 Qwen 指令流吞吐。
-因此当前只保留参数化综合脚本和实验结果，不把生产 `TASK_SLOTS` 从 8 改为 4；需补充端到端
-并行/性能证据，并在同一完整 SoC 综合中确认 BRAM、LUT 与时序影响后再决定是否采纳。
+槽还退化 0.370 ns。远端 `make -C rtl scheduler-param-test-4` 的依赖扫描用例通过；但将
+`tb_scheduler_dual_matrix` 参数化后以 4 槽运行，命令 `0x023` 因 admission timeout 失败。该场景
+需要在两条 Matrix 指令同时 active 后继续接收第三条 Matrix work，说明 4 槽会提前耗尽可用任务
+窗口，直接损害现有并行行为。因此不把生产 `TASK_SLOTS` 从 8 改为 4。
 
 远端报告位于 `.work/area_scheduler_slots4_20261007/` 与 `.work/area_scheduler_slots8_20261007/`；
-4 槽任务扫描回归通过。该候选面积收益真实但规模有限，不能单独解决全 SoC 距 100,000 LUT
-目标的缺口；后续优先级仍应放在多千 LUT 的 datapath/controller 与 RAM 外围选择逻辑上。
+参数化双 Matrix 测试使用 `.work/rtl_verilator/control_scheduler_dual_matrix_slots4/`。该候选面积
+收益真实但功能并行窗口不足、时序也更差，故拒收；后续优先级仍应放在保持调度窗口的
+datapath/controller 与 RAM 外围选择逻辑上。

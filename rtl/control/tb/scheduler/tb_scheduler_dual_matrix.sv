@@ -1,6 +1,8 @@
 `timescale 1ns/1ps
 
-module tb_scheduler_dual_matrix;
+module tb_scheduler_dual_matrix #(
+  parameter int unsigned TASK_SLOTS = 8
+);
   import npu_rtl_pkg::*;
 
   logic clk;
@@ -182,7 +184,7 @@ module tb_scheduler_dual_matrix;
 
   /* verilator lint_off PINCONNECTEMPTY */
   npu_task_scheduler #(
-    .TASK_SLOTS(8),
+    .TASK_SLOTS(TASK_SLOTS),
     .EVENT_COUNT(255)
   ) dut (
     .clk_i(clk),
