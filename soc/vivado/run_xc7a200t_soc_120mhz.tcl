@@ -1,5 +1,5 @@
-if {$argc < 4 || $argc > 10} {
-  puts stderr "usage: run_xc7a200t_soc_120mhz.tcl BUILD_DIR PART JOBS SYNTH_DIRECTIVE ?MATRIX_SCALAR_ENABLE? ?COMPLEX_QWEN_PROFILE(0=generic,1=qwen_norm,2=qwen_stream)? ?ICACHE_ENTRIES? ?DCACHE_ENTRIES? ?NPU_L1_BYTES? ?NPU_DESC_CACHE_ENTRIES?"
+if {$argc < 4 || $argc > 11} {
+  puts stderr "usage: run_xc7a200t_soc_120mhz.tcl BUILD_DIR PART JOBS SYNTH_DIRECTIVE ?MATRIX_SCALAR_ENABLE? ?COMPLEX_QWEN_PROFILE(0=generic,1=qwen_norm,2=qwen_stream)? ?ICACHE_ENTRIES? ?DCACHE_ENTRIES? ?NPU_L1_BYTES? ?NPU_DESC_CACHE_ENTRIES? ?NPU_MATRIX_MQR1_REQUANT_ENABLE?"
   exit 2
 }
 
@@ -15,12 +15,15 @@ set icache_entries 2048
 set dcache_entries 4096
 set npu_l1_bytes 1048576
 set npu_desc_cache_entries 512
+set matrix_mqr1_requant_enable 0
 if {$argc >= 7} { set icache_entries [lindex $argv 6] }
 if {$argc >= 8} { set dcache_entries [lindex $argv 7] }
 if {$argc >= 9} { set npu_l1_bytes [lindex $argv 8] }
 if {$argc >= 10} { set npu_desc_cache_entries [lindex $argv 9] }
+if {$argc >= 11} { set matrix_mqr1_requant_enable [lindex $argv 10] }
 set period_ns 8.333
 set required_part xc7a200tfbg484-3
+set full_soc_lut_budget 100000
 set matrix_complex_lut_budget 80000
 set matrix_complex_lutram_budget 512
 if {$part_name ne $required_part} {
@@ -31,6 +34,9 @@ if {![string is integer -strict $jobs] || $jobs < 1} {
 }
 if {$matrix_scalar_enable ni {0 1}} {
   error "MATRIX_SCALAR_ENABLE must be 0 or 1"
+}
+if {$matrix_mqr1_requant_enable ni {0 1}} {
+  error "NPU_MATRIX_MQR1_REQUANT_ENABLE must be 0 or 1"
 }
 if {$complex_qwen_profile ni {0 1 2}} {
   error "COMPLEX_QWEN_PROFILE must be 0 (generic), 1 (Qwen NORM controller), or 2 (stream-only)"
@@ -244,6 +250,7 @@ foreach f $sources {
 }
 puts "INFO: target=$part_name frequency_mhz=[expr {1000.0/$period_ns}] jobs=$jobs synth_directive=$synth_directive"
 puts "INFO: ICACHE_ENTRIES=$icache_entries DCACHE_ENTRIES=$dcache_entries NPU_L1_BYTES=$npu_l1_bytes NPU_DESC_CACHE_ENTRIES=$npu_desc_cache_entries"
+puts "INFO: NPU_MATRIX_MQR1_REQUANT_ENABLE=$matrix_mqr1_requant_enable"
 puts "INFO: source_count=[llength $sources] include_dir_count=[llength $incdirs]"
 create_project -in_memory -part $part_name
 set_property include_dirs $incdirs [current_fileset]
@@ -269,6 +276,7 @@ synth_design -top npu_rv64_soc_top -part $part_name \
     ICACHE_ENTRIES=$icache_entries DCACHE_ENTRIES=$dcache_entries \
     NPU_DESC_CACHE_ENTRIES=$npu_desc_cache_entries \
     NPU_MATRIX_SCALAR_ENABLE=$matrix_scalar_enable \
+    NPU_MATRIX_MQR1_REQUANT_ENABLE=$matrix_mqr1_requant_enable \
     NPU_COMPLEX_LEGACY_SLOW_CONTROLLER=$complex_legacy_slow \
     NPU_COMPLEX_QWEN_NORM_ONLY_CONTROLLER=$complex_norm_only \
     NPU_COMPLEX_RMS_A8_CACHE_DEPTH=$complex_rms_a8_cache_depth]
@@ -301,13 +309,17 @@ puts $summary "part=$part_name"
 puts $summary "target_period_ns=$period_ns"
 puts $summary "target_frequency_mhz=[expr {1000.0/$period_ns}]"
 puts $summary "post_synth_lut_count=$lut_count"
+puts $summary "full_soc_lut_budget=$full_soc_lut_budget"
 puts $summary "post_synth_setup_wns_ns=$synth_wns"
 close $summary
 assert_matrix_complex_lut_budget \
   [file join $build_dir utilization_post_synth.rpt] $matrix_complex_lut_budget
 assert_matrix_complex_lutram_budget \
   [file join $build_dir utilization_post_synth.rpt] $matrix_complex_lutram_budget
-if {$lut_count > 134600} { error "LUT limit exceeded: $lut_count > 134600" }
+if {$lut_count > $full_soc_lut_budget} {
+  error "full SoC LUT target exceeded: $lut_count > $full_soc_lut_budget"
+}
+if {$lut_count > 134600} { error "device LUT limit exceeded: $lut_count > 134600" }
 if {$synth_wns < 0.0} { error "post-synthesis 120 MHz setup timing failed: WNS=$synth_wns ns" }
 
 place_design

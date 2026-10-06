@@ -54,6 +54,10 @@ module npu_rv64_soc_top #(
     // it from the FPGA-oriented default to save fabric area.
     parameter bit NPU_MATRIX_SCALAR_ENABLE = 1'b0,
     parameter bit NPU_MATRIX_W4A8_ONLY = 1'b1,
+    // The production Qwen W4A8 image uses MQR4 epilogues. Keep the legacy
+    // MQR1 requant lane available as an explicit build option, but omit it
+    // from the area-focused SoC default.
+    parameter bit NPU_MATRIX_MQR1_REQUANT_ENABLE = 1'b0,
     // The production Qwen instruction profile has no FP32_SUM opcode.
     // Enable this only for SoC images that require the generic reduction API.
     parameter bit NPU_COMPLEX_GENERIC_SUM_STREAMS = 1'b0,
@@ -523,6 +527,7 @@ module npu_rv64_soc_top #(
         .L1_BYTES(NPU_L1_BYTES),
         .MATRIX_SCALAR_ENABLE(NPU_MATRIX_SCALAR_ENABLE),
         .MATRIX_W4A8_ONLY(NPU_MATRIX_W4A8_ONLY),
+        .MATRIX_MQR1_REQUANT_ENABLE(NPU_MATRIX_MQR1_REQUANT_ENABLE),
         .COMPLEX_GENERIC_SUM_STREAMS(NPU_COMPLEX_GENERIC_SUM_STREAMS),
         .COMPLEX_GENERIC_SOFTMAX_STAT(NPU_COMPLEX_GENERIC_SOFTMAX_STAT),
         .COMPLEX_FP16_MIXED_PIPELINE(NPU_COMPLEX_FP16_MIXED_PIPELINE),

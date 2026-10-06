@@ -13,7 +13,8 @@
  * writing one 64-bit word for every output row in parallel.
  */
 module npu_matrix_direct_array_controller #(
-  parameter bit W4A8_ONLY = 1'b0
+  parameter bit W4A8_ONLY = 1'b0,
+  parameter bit MQR1_REQUANT_ENABLE = 1'b1
 ) (
   input  logic          clk_i,
   input  logic          reset_n,
@@ -288,6 +289,7 @@ module npu_matrix_direct_array_controller #(
   wire incoming_base_valid = incoming_direct_opcode &&
     incoming_dtype_supported && incoming_dimensions_supported &&
     incoming_k_supported &&
+    (!incoming_requant_enable || MQR1_REQUANT_ENABLE) &&
     incoming_awq_grouped_shape_valid &&
     (!incoming_compact_c || incoming_m == 32'd1) &&
     (!incoming_q4_block_partials ||
@@ -566,7 +568,10 @@ module npu_matrix_direct_array_controller #(
 
   /* Requant descriptors accepted by incoming_base_valid are M=1 compact-C
    * rows. Their complete output vector is exactly 16 columns. */
-  if (W4A8_ONLY) begin : g_requant_result_zero_extend
+  if (!MQR1_REQUANT_ENABLE) begin : g_no_mqr1_requant
+    assign quant_output_valid = 1'b0;
+    assign quant_result = '0;
+  end else if (W4A8_ONLY) begin : g_requant_result_zero_extend
     npu_matrix_requant_pipeline #(
       .LANES(8), .ACTIVATION_SUM_BITS(21),
       .ASSUME_ZERO_INPUT_ZERO_POINT(1'b1),

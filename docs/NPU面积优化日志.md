@@ -1735,3 +1735,46 @@ loader OOC A/B 结果：LUT **7,939→7,779（−160，−2.0%）**，FF **4,406
 `f183523ff2221b26cfc12956d80ea6ce0f214ea0134b0b07d30a2862d713933c`。远端 OOC 报告位于
 `.work/external_desc_area_ab/{baseline_run,candidate_run}/`。该项作为一个低风险面积点保留；后续
 仍优先寻找千级 LUT 的结构收益，不能用大量零碎改写替代 SoC 100k 门禁。
+
+### 7.105 Scheduler 描述符存储的 OOC/SoC 映射差异（2026-10-07，未合入）
+
+1 MiB SoC hierarchy 中 `u_task_desc_mem` 为 8×2048-bit 同步存储，使用 **1,441 LUT**，其中
+**1,348 LUTRAM**。隔离 OOC wrapper 中给该阵列添加 `ram_style="block"` 后，描述符阵列映射为
+**28 RAMB36 + 1 RAMB18**。但同参数的既有 8-slot OOC wrapper 在没有该属性时也已把它推断为块 RAM，
+所以这个 OOC 对照不能证明属性本身带来变化，也不能外推为 SoC 的 LUT 节省；它揭示的是 OOC 与
+完整 SoC 的综合上下文存在映射差异。
+
+若完整 SoC 中强制该映射，按 OOC 的切片形状估算将额外需要约 **28.5 个 RAMB36 等价块**；当前
+整机基线已使用 **364 RAMB36 + 1 RAMB18**，明显无法承载。尚未对带属性的完整 SoC 候选做综合，
+因此不把推测记作实测收益，也未修改生产 RTL。要处理这 1,348 LUTRAM，下一步须先减小实际存储字段
+或改变 descriptor ABI，同时验证 RAM 映射和引擎接口，而不能仅靠综合属性。
+
+隔离候选与 OOC 报告在 `.work/sched_desc_bram_candidate/`。远端现行 RTL 的
+`external-desc-integration-test`、`scheduler-dual-matrix-test` 和 `scheduler-result-store-test`
+均通过；这些回归只确认未修改的生产基线行为。
+
+### 7.106 Scheduler 任务槽 8→6 的功能与 OOC 筛选（2026-10-07，拒绝）
+
+为避免 8→4 对双 Matrix admission 的破坏，尝试 6-slot 参数。远端
+`tb_scheduler_dual_matrix` 在双 Matrix active 后继续压入后续工作时，command `0x032` admission
+超时，说明 6 槽仍不足以满足该并行窗口，候选不合入。单独 OOC 为 **8,230 LUT、11,798 FF、
+30 RAMB36 + 5 RAMB18**，相对此前同 wrapper 的 8-slot **8,504 LUT、12,017 FF、30 RAMB36 +
+5 RAMB18** 只节省 **274 LUT（3.2%）**；setup WNS 从 **−0.496 ns** 退化到 **−0.866 ns**，两版均
+未达到 100 MHz 正时序。该面积收益不足以补偿已实测的 admission 失败与时序恶化，保留生产 8-slot
+配置。6-slot RTL/OOC 报告及回归产物位于 `.work/area_scheduler_slots6_20261007/`。
+
+### 7.107 W4A8-only Direct Array 面板解包静态化（OOC 正向，待整机复综合）
+
+SoC 的 `MATRIX_W4A8_ONLY=1` 配置下，Direct Array 入口只接受 INT8 activation + INT4 weight 的 W4A8 descriptor。面板解包原先仍按运行时 dtype、W4A8 标志和 compact-A 形态选择通用 INT8/INT16/W4A8 布线。本次在 `W4A8_ONLY` 参数分支中直接解出固定 W4A8 A/B panel 格式；通用参数分支保持原实现。PE 数、缓冲深度、计算周期及吞吐接口均未改变。
+
+Icarus Direct Array 回归覆盖通用 INT8/INT16、W4A8、requant、compact/MQR2/MQR3 与分组 profile；独立 `W4A8_ONLY` 分组 profile 覆盖 Qwen K=256/896/1024/1280/4864。全部通过，K=4864 为 3,547 cycles，PE active/available 均为 9,728。远端 Vivado 2024.2、XC7A200T、100 MHz、同一 OOC 源集 A/B：Direct Array datapath 从 **19,081 LUT** 降至 **18,461 LUT（−620，−3.25%）**，寄存器 15,705→15,703，LUTRAM 均为 0；setup WNS **+0.239→+0.188 ns**，TNS 均为 0、setup fail 均为 0，hold WNS 均为 +0.029 ns。OOC DRC 零错误。OOC 面积约省整机 22,182 LUT 缺口的 2.8%，因此只是小幅收益。
+
+生产 RTL 已保留此参数化分支。整机 post-synthesis 面积尚未验证，不能把 620 LUT 直接从 SoC 基线扣除；需待当前同配置整机综合结束后，以包含此改动的 RTL 复综合确认。源文件 SHA-256 为 `282533157214aa4588bc74f368bc0e4a5fda0415fdc8e1a359459d636dcac0a5`，OOC A/B、层次面积、时序与路径报告位于 `.work/matrix_panel_w4a8_specialize_20261007/{baseline_run,candidate_run}/`。
+
+### 7.108 Qwen SoC 编译期移除未使用的 MQR1 requant（OOC 正向，整机综合待完成）
+
+Qwen 静态部署包的矩阵 epilogue 使用 MQR4 v2；矩阵 Direct Array 的 MQR1 requant 流水不参与该模型。为使这条非产品路径不再占据 SoC LUT，Direct Array 新增 `MQR1_REQUANT_ENABLE` 编译期参数：通用矩阵引擎默认保留 MQR1 支持，SoC 的 W4A8 产品配置默认关闭它；若需要通用 MQR1 requant，可在 SoC 顶层参数或 Vivado Tcl 参数中重新启用。关闭时相关描述符在入口被拒绝，不会被错误地当作普通 GEMM 执行。MQR4 计算、吞吐和接口保持原样。
+
+远端 Vivado 2024.2、XC7A200T、W4A8-only Direct Array Engine、120 MHz OOC A/B：关闭前 **30,504 LUT**，关闭后 **22,517 LUT**，减少 **7,987 LUT（26.2%）**；FF 为 **17,440**，BRAM 25 tile、DSP 32，均符合该 OOC 配置预期。setup WNS 从 **+0.149 ns** 到 **+0.107 ns**，两版 TNS 均为 0，setup/hold 失败端点均为 0，hold WHS 均为 **+0.023 ns**。关闭 MQR1 后运行 `make -C rtl/engines matrix-mqr4-exec`，MQR4 v2/v3/v4、direct reuse、分段 reduce/final/readback 测试全部通过；`make -C soc lint-integration` 退出码为 0（保留已有 SoC lint warning）。
+
+相同 1 MiB SoC 的 MQR1-disabled 完整综合仍在远端运行，目录为 `.work/area100k_mqr1off_20261007/`；在整机层级报告出来前，7,987 LUT 仅记作 OOC 结果，不外推为整机收益或宣称已达到 100k LUT。OOC A/B 报告位于 `.work/mqr1_requant_prune_20261007/{baseline_run,pruned_run}/`。

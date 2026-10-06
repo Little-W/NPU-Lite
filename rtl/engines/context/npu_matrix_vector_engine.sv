@@ -8,6 +8,7 @@ module npu_matrix_vector_engine #(
   parameter bit SCALAR_ENABLE = 1'b1,
   parameter bit VECTOR_ENABLE = 1'b1,
   parameter bit MATRIX_W4A8_ONLY = 1'b0,
+  parameter bit MATRIX_MQR1_REQUANT_ENABLE = 1'b1,
   localparam int unsigned GROUP_COUNT =
     (BASE_MUL_ROWS / 4) * (BASE_MUL_COLS / 4),
   localparam int unsigned TAG_COUNT_W =
@@ -239,6 +240,7 @@ module npu_matrix_vector_engine #(
     .OUTER_ENABLE(1'b1),
     .SCALAR_ENABLE(SCALAR_ENABLE),
     .W4A8_ONLY(MATRIX_W4A8_ONLY),
+    .MQR1_REQUANT_ENABLE(MATRIX_MQR1_REQUANT_ENABLE),
     .BASE_MUL_ROWS(BASE_MUL_ROWS),
     .BASE_MUL_COLS(BASE_MUL_COLS)
   ) u_matrix_engine (

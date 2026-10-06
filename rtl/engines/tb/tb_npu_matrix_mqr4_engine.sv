@@ -65,6 +65,8 @@ module tb_npu_matrix_mqr4_engine;
 
   npu_matrix_engine #(
     .OUTER_ENABLE(1'b1), .SCALAR_ENABLE(1'b0),
+    .W4A8_ONLY(1'b1),
+    .MQR1_REQUANT_ENABLE(1'b0),
     .BASE_MUL_ROWS(8), .BASE_MUL_COLS(16)
   ) dut (
     .clk_i(clk), .reset_n(reset_n),

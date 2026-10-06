@@ -3,7 +3,8 @@
  * aligned GEMM subset are selected by npu_matrix_engine's Scalar path.
  */
 module npu_matrix_direct_array_engine #(
-  parameter bit W4A8_ONLY = 1'b0
+  parameter bit W4A8_ONLY = 1'b0,
+  parameter bit MQR1_REQUANT_ENABLE = 1'b1
 ) (
   input  logic          clk_i,
   input  logic          reset_n,
@@ -220,7 +221,8 @@ module npu_matrix_direct_array_engine #(
       desc_i[451:450] == npu_engine_pkg::NPU_DTYPE_INT4));
 
   npu_matrix_direct_array_controller #(
-    .W4A8_ONLY(W4A8_ONLY)
+    .W4A8_ONLY(W4A8_ONLY),
+    .MQR1_REQUANT_ENABLE(MQR1_REQUANT_ENABLE)
   ) u_controller (
     .clk_i(clk_i),
     .reset_n(reset_n),

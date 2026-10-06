@@ -3,6 +3,7 @@ module npu_matrix_engine #(
   parameter bit SCALAR_ENABLE = 1'b1,
   parameter bit OUTER_ENABLE = 1'b1,
   parameter bit W4A8_ONLY = 1'b0,
+  parameter bit MQR1_REQUANT_ENABLE = 1'b1,
   parameter int unsigned BASE_MUL_ROWS = 16,
   parameter int unsigned BASE_MUL_COLS = 16,
   localparam int unsigned GROUP_COUNT =
@@ -513,7 +514,8 @@ module npu_matrix_engine #(
   generate
     if (OUTER_ENABLE) begin : g_outer_engine
       npu_matrix_direct_array_engine #(
-        .W4A8_ONLY(W4A8_ONLY)
+        .W4A8_ONLY(W4A8_ONLY),
+        .MQR1_REQUANT_ENABLE(MQR1_REQUANT_ENABLE)
       ) u_multi_dtype_outer_engine (
         .clk_i(clk_i),
         .reset_n(reset_n),

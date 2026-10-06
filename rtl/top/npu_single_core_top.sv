@@ -13,6 +13,7 @@ module npu_single_core_top #(
     parameter int unsigned BASE_MUL_COLS = 16,
     parameter bit MATRIX_SCALAR_ENABLE = 1'b1,
     parameter bit MATRIX_W4A8_ONLY = 1'b0,
+    parameter bit MATRIX_MQR1_REQUANT_ENABLE = 1'b1,
     parameter bit VECTOR_ENABLE = 1'b1,
     parameter bit COMPLEX_GENERIC_SUM_STREAMS = 1'b1,
     parameter bit COMPLEX_GENERIC_SOFTMAX_STAT = 1'b1,
@@ -1223,6 +1224,7 @@ module npu_single_core_top #(
         .BYPASS_ENTRIES(2),
         .SCALAR_ENABLE(MATRIX_SCALAR_ENABLE),
         .MATRIX_W4A8_ONLY(MATRIX_W4A8_ONLY),
+        .MATRIX_MQR1_REQUANT_ENABLE(MATRIX_MQR1_REQUANT_ENABLE),
         .VECTOR_ENABLE(VECTOR_ENABLE),
         .BASE_MUL_ROWS(BASE_MUL_ROWS),
         .BASE_MUL_COLS(BASE_MUL_COLS)
