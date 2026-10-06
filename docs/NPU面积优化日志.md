@@ -1792,3 +1792,9 @@ Icarus Direct Array 回归覆盖通用 INT8/INT16、W4A8、requant、compact/MQR
 Scheduler 的事件等待者查询会对每个任务槽重复判断“非 FREE 且非终态”。将这组状态译码提取为共享 `task_waiter_active` 向量，供等待者搜索复用；任务状态转移、8 槽容量、255 项事件表和双 Matrix 并行接口均未改变。Scheduler 双 Matrix 调度、派发预取及结果存储回归通过。
 
 远端 Vivado 2024.2、XC7A200T、8 槽/255 事件、相同 wrapper 与 100 MHz OOC A/B：Slice LUT 从 **8,504 降至 8,496（−8，约 −0.09%）**，FF 从 12,017 降至 12,016；BRAM/DSP 未变。setup WNS 两版均为 **−0.454 ns**，hold WNS 均为 **+0.048 ns**。这是可重复的轻微 OOC 收益，没有时序回退，但不足以对 122,182 LUT SoC 的约 22,182 LUT 缺口产生可见影响，不能外推或抵扣整机面积。RTL 仅因该项收益保留；后续需要转向千级 LUT 的描述符/控制存储与 SoC 外围结构，且保留 100 MHz 正时序门禁。A/B 利用率、层级和时序报告位于远端 `.work/scheduler_waiter_share_20261007/{baseline,candidate}/`。
+
+### 7.111 MQR1 将 Q31 乘积寄存器缩到 56 位的候选拒收（2026-10-07）
+
+隔离候选利用 Q31 multiplier 的 7 个低零位，把有符号 `INT32×M24` product 从 64 位保存改为 56 位，并将这些低零位折入 shift。低位宽专用流水与通用流水逐位差分覆盖 32 lane、随机输入和 shift 1–63；Direct Array 全回归通过。Qwen K=4864 与未改流水同为 **3,586 cycles**、PE active/available 均为 **9,728/9,728**。
+
+同一 Direct Array Engine、XC7A200T、Vivado 2024.2、100 MHz OOC A/B 结果拒绝此写法：Slice LUT **30,504→31,913（+1,409）**，FF **22,800→22,813**，DSP 56、BRAM 17 均不变；setup WNS **+1.816→+1.915 ns**，hold WNS 均为 +0.023 ns。乘积寄存器虽然缩窄，但候选仍将其扩展到 64 位进入动态移位，并增加 shift<7 的左移回退，导致选择/移位网络抵消并超过寄存器节省。候选仅保存在 `.work/mqr1_product_width_20261007/ooc/`，未修改生产 RTL。下一轮若继续利用 M24，应以实际 profile 的 shift≥7 合同直接缩窄 quotient/舍入锥并验证真实 32K profile；仍须完整 Matrix/Vector 和 SoC OOC 面积时序门禁，不能只凭乘法器位宽推断收益。
