@@ -1771,10 +1771,10 @@ Icarus Direct Array 回归覆盖通用 INT8/INT16、W4A8、requant、compact/MQR
 
 生产 RTL 已保留此参数化分支。整机 post-synthesis 面积尚未验证，不能把 620 LUT 直接从 SoC 基线扣除；需待当前同配置整机综合结束后，以包含此改动的 RTL 复综合确认。源文件 SHA-256 为 `282533157214aa4588bc74f368bc0e4a5fda0415fdc8e1a359459d636dcac0a5`，OOC A/B、层次面积、时序与路径报告位于 `.work/matrix_panel_w4a8_specialize_20261007/{baseline_run,candidate_run}/`。
 
-### 7.108 Qwen SoC 编译期移除未使用的 MQR1 requant（OOC 正向，整机综合待完成）
+### 7.108 MQR1 requant 裁剪候选被 Qwen 指令图门禁拒绝（2026-10-07）
 
-Qwen 静态部署包的矩阵 epilogue 使用 MQR4 v2；矩阵 Direct Array 的 MQR1 requant 流水不参与该模型。为使这条非产品路径不再占据 SoC LUT，Direct Array 新增 `MQR1_REQUANT_ENABLE` 编译期参数：通用矩阵引擎默认保留 MQR1 支持，SoC 的 W4A8 产品配置默认关闭它；若需要通用 MQR1 requant，可在 SoC 顶层参数或 Vivado Tcl 参数中重新启用。关闭时相关描述符在入口被拒绝，不会被错误地当作普通 GEMM 执行。MQR4 计算、吞吐和接口保持原样。
+本轮曾尝试通过 `MQR1_REQUANT_ENABLE=0` 在 Qwen SoC profile 删除 Direct Array 的 MQR1 requant 流水。隔离 OOC 显示 W4A8 Direct Array Engine 从 **30,504 LUT** 降至 **22,517 LUT（−7,987）**，120 MHz setup WNS 从 **+0.149 ns** 变为 **+0.107 ns**，两版 setup/hold 均无失败端点；关闭配置下 MQR4 v2/v3/v4 测试也通过。
 
-远端 Vivado 2024.2、XC7A200T、W4A8-only Direct Array Engine、120 MHz OOC A/B：关闭前 **30,504 LUT**，关闭后 **22,517 LUT**，减少 **7,987 LUT（26.2%）**；FF 为 **17,440**，BRAM 25 tile、DSP 32，均符合该 OOC 配置预期。setup WNS 从 **+0.149 ns** 到 **+0.107 ns**，两版 TNS 均为 0，setup/hold 失败端点均为 0，hold WHS 均为 **+0.023 ns**。关闭 MQR1 后运行 `make -C rtl/engines matrix-mqr4-exec`，MQR4 v2/v3/v4、direct reuse、分段 reduce/final/readback 测试全部通过；`make -C soc lint-integration` 退出码为 0（保留已有 SoC lint warning）。
+随后复核真实 32K Q25FUL2 cmd128 指令图发现共有 697,624 条 DIRECT_GEMM，其中 **9,496 条带非零 Matrix requant profile**，对应 MQR1/MQR2/MQR3 epilogue。MQR4 回归没有覆盖这些 requant 命令，不能作为关闭 MQR1 的充分证据。因此该面积候选对当前 Qwen SoC **功能不完整，拒绝作为默认配置**；SoC 和 Vivado Tcl 默认已恢复 `NPU_MATRIX_MQR1_REQUANT_ENABLE=1`。MQR1 参数化裁剪只适用于经完整指令扫描证明不含非零 Matrix requant profile 的其他模型包。
 
-相同 1 MiB SoC 的 MQR1-disabled 完整综合仍在远端运行，目录为 `.work/area100k_mqr1off_20261007/`；在整机层级报告出来前，7,987 LUT 仅记作 OOC 结果，不外推为整机收益或宣称已达到 100k LUT。OOC A/B 报告位于 `.work/mqr1_requant_prune_20261007/{baseline_run,pruned_run}/`。
+关闭 MQR1 的完整 SoC 综合任务在生成层级/时序报告前停止；不计作 SoC 面积结果。隔离 OOC 报告位于 `.work/mqr1_requant_prune_20261007/{baseline_run,pruned_run}/`。后续应针对实际 Qwen requant 配置优化共享乘法/舍入通路或评估低并行 lane 候选，并同时做 9,496 条真实描述符覆盖、端到端周期和语义门禁。

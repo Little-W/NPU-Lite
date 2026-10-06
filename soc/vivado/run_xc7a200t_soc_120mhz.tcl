@@ -15,7 +15,7 @@ set icache_entries 2048
 set dcache_entries 4096
 set npu_l1_bytes 1048576
 set npu_desc_cache_entries 512
-set matrix_mqr1_requant_enable 0
+set matrix_mqr1_requant_enable 1
 if {$argc >= 7} { set icache_entries [lindex $argv 6] }
 if {$argc >= 8} { set dcache_entries [lindex $argv 7] }
 if {$argc >= 9} { set npu_l1_bytes [lindex $argv 8] }
