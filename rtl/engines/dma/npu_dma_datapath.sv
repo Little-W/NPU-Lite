@@ -246,11 +246,10 @@ module npu_dma_datapath (
   logic [NPU_DMA_FAST_BEAT_COUNT_W-1:0] fast_dst_region_limit;
   logic [NPU_DMA_FAST_BEAT_COUNT_W-1:0] fast_page_limit;
   logic [NPU_DMA_FAST_BEAT_COUNT_W-1:0] fast_selected_limit;
-  logic [11:0] fast_burst_elements;
-  logic [11:0] fast_prefetch_elements;
-  logic [31:0] fast_prefetch_row_beats;
-  logic [45:0] fast_prefetch_src_region_beats_left;
-  logic [45:0] fast_prefetch_dst_region_beats_left;
+  logic [10:0] fast_row_beats_after_burst;
+  logic [9:0] fast_prefetch_row_beats;
+  logic [9:0] fast_prefetch_src_region_beats_left;
+  logic [9:0] fast_prefetch_dst_region_beats_left;
   logic [9:0] fast_prefetch_page_beats_left;
   logic [NPU_DMA_FAST_BEAT_COUNT_W-1:0] fast_prefetch_limit;
   logic fast_prefetch_repeat_ok;
@@ -270,13 +269,13 @@ module npu_dma_datapath (
     byte_mode
       ? ({16'd0, segment_bytes} - {16'd0, segment_byte_q})
       : (shape_for_inner_dim - inner_index_q);
-  wire [12:0] fast_burst_plus_prefetch_elements =
-    {1'b0, fast_burst_elements} + {1'b0, fast_prefetch_elements};
-  wire [12:0] fast_burst_plus_two_prefetch_elements =
-    {1'b0, fast_burst_elements} + {fast_prefetch_elements, 1'b0};
-  wire [13:0] fast_burst_plus_three_prefetch_elements =
-    {2'b0, fast_burst_elements} + {2'b0, fast_prefetch_elements} +
-    {1'b0, fast_prefetch_elements, 1'b0};
+  wire [9:0] fast_prefetch_two_beats =
+    {fast_requested_beats, 1'b0};
+  wire [9:0] fast_prefetch_three_beats =
+    {1'b0, fast_requested_beats} + {fast_requested_beats, 1'b0};
+  wire [9:0] fast_prefetch_three_limit =
+    {1'b0, fast_prefetch_limit} + {fast_prefetch_limit, 1'b0};
+  wire [9:0] fast_prefetch_limit_beats = {1'b0, fast_prefetch_limit};
   wire fast_inner_index_in_row = inner_index_q <= shape_for_inner_dim;
   wire fast_aligned_byte_segment =
     byte_mode && src_space == 0 && dst_space == 0 &&
@@ -308,6 +307,12 @@ module npu_dma_datapath (
       : (transfer_src_dtype == NPU_DTYPE_INT16
          ? (fast_remaining_elements >> 2)
          : (fast_remaining_elements >> 1));
+  wire fast_row_partial =
+    transfer_src_dtype == NPU_DTYPE_INT8
+      ? (|fast_remaining_elements[2:0])
+      : (transfer_src_dtype == NPU_DTYPE_INT16
+         ? (|fast_remaining_elements[1:0])
+         : fast_remaining_elements[0]);
   wire [9:0] fast_page_beats_left =
     10'((13'd4096 - {1'b0, current_src_addr_q[11:0]}) >> 3);
   wire [11:0] fast_prefetch_src_page_offset = current_src_addr_q[11:0] +
@@ -424,15 +429,6 @@ module npu_dma_datapath (
         stream_completed_elements = {22'd0, stream_completed_beats_i} << 1;
     endcase
 
-    case (transfer_src_dtype)
-      NPU_DTYPE_INT8:
-        fast_burst_elements = {fast_selected_limit, 3'b000};
-      NPU_DTYPE_INT16:
-        fast_burst_elements = {1'b0, fast_selected_limit, 2'b00};
-      default:
-        fast_burst_elements = {2'b00, fast_selected_limit, 1'b0};
-    endcase
-
     if (fast_row_beats >= NPU_DMA_FAST_MAX_BEATS)
       fast_row_limit = NPU_DMA_FAST_MAX_BEATS;
     else
@@ -457,37 +453,45 @@ module npu_dma_datapath (
       fast_page_limit = 9'd1;
     end
 
-    /* Calculate the next contiguous legal burst from the post-first cursor. */
-    if (fast_remaining_elements > fast_burst_elements) begin
-      case (transfer_src_dtype)
-        NPU_DTYPE_INT8:
-          fast_prefetch_row_beats =
-            (fast_remaining_elements - {20'd0, fast_burst_elements}) >> 3;
-        NPU_DTYPE_INT16:
-          fast_prefetch_row_beats =
-            (fast_remaining_elements - {20'd0, fast_burst_elements}) >> 2;
-        default:
-          fast_prefetch_row_beats =
-            (fast_remaining_elements - {20'd0, fast_burst_elements}) >> 1;
-      endcase
+    /* Every fast burst is capped at 256 beats and lookahead at three bursts.
+     * The row/region comparisons therefore need at most 768 beats. Saturate
+     * post-burst capacities at 1023 before comparing; this avoids carrying
+     * 32/46-bit subtract-and-compare cones through prefetch selection. */
+    if (|fast_row_beats[31:11]) begin
+      fast_row_beats_after_burst = 11'd1023;
+      fast_prefetch_row_beats = 10'd1023;
+    end else if (fast_row_beats[10:0] > {2'b0, fast_selected_limit}) begin
+      fast_row_beats_after_burst =
+        fast_row_beats[10:0] - {2'b0, fast_selected_limit};
+      if (fast_row_beats_after_burst[10])
+        fast_prefetch_row_beats = 10'd1023;
+      else
+        fast_prefetch_row_beats = fast_row_beats_after_burst[9:0];
     end else begin
-      fast_prefetch_row_beats = 32'd0;
+      fast_row_beats_after_burst = 11'd0;
+      fast_prefetch_row_beats = 10'd0;
     end
-    fast_prefetch_src_region_beats_left =
-      fast_src_region_beats_left > {37'd0, fast_selected_limit}
-        ? fast_src_region_beats_left - {37'd0, fast_selected_limit}
-        : 46'd0;
-    fast_prefetch_dst_region_beats_left =
-      fast_dst_region_beats_left > {37'd0, fast_selected_limit}
-        ? fast_dst_region_beats_left - {37'd0, fast_selected_limit}
-        : 46'd0;
+    if (|fast_src_region_beats_left[45:10])
+      fast_prefetch_src_region_beats_left = 10'd1023;
+    else if (fast_src_region_beats_left[9:0] > {1'b0, fast_selected_limit})
+      fast_prefetch_src_region_beats_left =
+        fast_src_region_beats_left[9:0] - {1'b0, fast_selected_limit};
+    else
+      fast_prefetch_src_region_beats_left = 10'd0;
+    if (|fast_dst_region_beats_left[45:10])
+      fast_prefetch_dst_region_beats_left = 10'd1023;
+    else if (fast_dst_region_beats_left[9:0] > {1'b0, fast_selected_limit})
+      fast_prefetch_dst_region_beats_left =
+        fast_dst_region_beats_left[9:0] - {1'b0, fast_selected_limit};
+    else
+      fast_prefetch_dst_region_beats_left = 10'd0;
     fast_prefetch_page_beats_left = fast_prefetch_page_beats_left_wire;
     fast_prefetch_limit = fast_requested_beats;
-    if (fast_prefetch_row_beats < {23'd0, fast_prefetch_limit})
+    if (fast_prefetch_row_beats < {1'b0, fast_prefetch_limit})
       fast_prefetch_limit = {1'b0, fast_prefetch_row_beats[7:0]};
-    if (fast_prefetch_src_region_beats_left < {37'd0, fast_prefetch_limit})
+    if (fast_prefetch_src_region_beats_left < {1'b0, fast_prefetch_limit})
       fast_prefetch_limit = {1'b0, fast_prefetch_src_region_beats_left[7:0]};
-    if (fast_prefetch_dst_region_beats_left < {37'd0, fast_prefetch_limit})
+    if (fast_prefetch_dst_region_beats_left < {1'b0, fast_prefetch_limit})
       fast_prefetch_limit = {1'b0, fast_prefetch_dst_region_beats_left[7:0]};
     if (src_space == 1 && dst_space == 0 &&
         fast_prefetch_page_beats_left < {1'b0, fast_prefetch_limit})
@@ -498,42 +502,24 @@ module npu_dma_datapath (
      * three AXI bursts in flight without crossing a row, region, or page. */
     fast_prefetch_repeat_ok =
       (fast_prefetch_limit == fast_requested_beats) &&
-      (fast_prefetch_row_beats >= ({23'd0, fast_requested_beats} << 1)) &&
-      (fast_prefetch_src_region_beats_left >=
-       ({37'd0, fast_requested_beats} << 1)) &&
-      (fast_prefetch_dst_region_beats_left >=
-       ({37'd0, fast_requested_beats} << 1)) &&
+      (fast_prefetch_row_beats >= fast_prefetch_two_beats) &&
+      (fast_prefetch_src_region_beats_left >= fast_prefetch_two_beats) &&
+      (fast_prefetch_dst_region_beats_left >= fast_prefetch_two_beats) &&
       ((src_space != 1 || dst_space != 0) ||
        (fast_prefetch_page_beats_left >=
-        ({1'b0, fast_requested_beats} << 1)));
+        fast_prefetch_two_beats));
     /* A third look-ahead is only admitted when three complete bursts still
      * fit in every boundary checked above.  This keeps the stream mover
      * position-independent and avoids crossing a row/region/4 KiB page while
      * the cursor is intentionally held until the whole stream drains. */
     fast_prefetch_triple_ok =
       fast_prefetch_repeat_ok &&
-      (fast_prefetch_row_beats >=
-       ({23'd0, fast_requested_beats} +
-        ({23'd0, fast_requested_beats} << 1))) &&
-      (fast_prefetch_src_region_beats_left >=
-       ({37'd0, fast_requested_beats} +
-        ({37'd0, fast_requested_beats} << 1))) &&
-      (fast_prefetch_dst_region_beats_left >=
-       ({37'd0, fast_requested_beats} +
-        ({37'd0, fast_requested_beats} << 1))) &&
+      (fast_prefetch_row_beats >= fast_prefetch_three_beats) &&
+      (fast_prefetch_src_region_beats_left >= fast_prefetch_three_beats) &&
+      (fast_prefetch_dst_region_beats_left >= fast_prefetch_three_beats) &&
       ((src_space != 1 || dst_space != 0) ||
        (fast_prefetch_page_beats_left >=
-        ({1'b0, fast_requested_beats} +
-         ({1'b0, fast_requested_beats} << 1))));
-
-    case (transfer_src_dtype)
-      NPU_DTYPE_INT8:
-        fast_prefetch_elements = {fast_prefetch_limit, 3'b000};
-      NPU_DTYPE_INT16:
-        fast_prefetch_elements = {1'b0, fast_prefetch_limit, 2'b00};
-      default:
-        fast_prefetch_elements = {2'b00, fast_prefetch_limit, 1'b0};
-    endcase
+        fast_prefetch_three_beats));
 
     shape_mul_sum = shape_mul_accum_q +
       (shape_mul_multiplier_q[0] ? shape_mul_multiplicand_q : 96'd0);
@@ -857,21 +843,26 @@ module npu_dma_datapath (
           fast_prefetch_limit_q <= fast_prefetch_limit;
           fast_burst_row_has_more_q <=
             fast_inner_index_in_row &&
-            fast_remaining_elements > {20'd0, fast_burst_elements};
+            (fast_row_beats > {23'd0, fast_selected_limit} ||
+             (fast_row_beats == {23'd0, fast_selected_limit} &&
+              fast_row_partial));
           fast_prefetch_repeat_q <= fast_prefetch_repeat_ok;
           fast_prefetch_triple_q <= fast_prefetch_triple_ok;
           fast_after_prefetch_row_has_more_q <=
             fast_inner_index_in_row &&
-            fast_remaining_elements >
-              {19'd0, fast_burst_plus_prefetch_elements};
+            (fast_prefetch_row_beats > fast_prefetch_limit_beats ||
+             (fast_prefetch_row_beats == fast_prefetch_limit_beats &&
+              fast_row_partial));
           fast_after_two_prefetch_row_has_more_q <=
             fast_inner_index_in_row &&
-            fast_remaining_elements >
-              {19'd0, fast_burst_plus_two_prefetch_elements};
+            (fast_prefetch_row_beats > fast_prefetch_two_beats ||
+             (fast_prefetch_row_beats == fast_prefetch_two_beats &&
+              fast_row_partial));
           fast_after_three_prefetch_row_has_more_q <=
             fast_inner_index_in_row &&
-            fast_remaining_elements >
-              {18'd0, fast_burst_plus_three_prefetch_elements};
+            (fast_prefetch_row_beats > fast_prefetch_three_limit ||
+             (fast_prefetch_row_beats == fast_prefetch_three_limit &&
+              fast_row_partial));
           if (fast_selected_limit == 0) begin
             fast_beat_q <= 1'b0;
           end else begin

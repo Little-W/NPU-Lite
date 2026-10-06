@@ -1507,3 +1507,165 @@ MQR4 controller 仅逐字段检查 descriptor 的前 216 bytes，尾部 40 bytes
 ### 7.92 Descriptor continuation 中间算术窄化（2026-10-06，功能通过但 LUT 增加，撤回）
 
 Continuation tile 最多处理 16 列，试着把列数和 profile group count 从 32 bit 显式收窄，并把 profile 字节计算改写为 25×5 bit 乘法后左移 3 位。`make -C rtl external-desc-integration-test` 通过，新增位宽告警已消除；但同一外部 descriptor loader、Vivado 2024.2/XC7A200T/10 ns OOC 中，LUT **7,939→8,133（+194）**、FF **4,406→4,426（+20）**、BRAM Tile 均为 30。候选撤回。原始 32-bit 表达式已由综合器得到更小实现，显式收窄并没有转化成更低成本的乘法网络。A/B 报告位于 `.work/area_priority_20261006/desc_width_ab/`。
+
+### 7.93 Scheduler 事件表缩容试验（2026-10-06，收益无效且不兼容 Qwen 程序）
+
+以同一 `npu_task_scheduler_actual_wrapper` 做 Vivado 2024.2/XC7A200T OOC，比较 `EVENT_COUNT=255`
+和 `EVENT_COUNT=64`。总 LUT 仅从 **8,504 降至 8,497（−7）**，FF 从 12,017 降至 12,013，
+RAMB36 tile 保持 30、RAMB18 保持 5；scheduler 本体只少 11 LUT，事件表少 40 LUT，但 result store
+多 9 LUT。10 ns OOC WNS 由 **−0.454 ns** 恶化到 **−0.828 ns**，两版各有 1 个 setup failing
+endpoint。
+
+该缩容也不满足现有模型指令 ABI：生成的 Qwen2.5 32k 与 full-token assembler 清单实际分配到
+event ID **252–254**，故 64 项配置会截断合法依赖。它既没有有效面积收益，也破坏当前程序可执行性，
+不进入 RTL。报告位于远端 `.work/area_priority_20261006/scheduler_event_sweep_run/event_{255,64}/`。
+后续 scheduler 面积工作应集中在 2048-bit task descriptor 存储的 BRAM 切片效率和地址/控制逻辑，
+而不是减少 event ID 空间。
+
+### 7.94 L1BUF 1 MiB BRAM 字节写分解试验（2026-10-06，LUT 增加，撤回）
+
+Vivado 在 16-bank、每 bank 8192 行的 1 MiB 配置下报告 byte-write-enable 深度超过其推荐阈值，提示试用
+`ram_decomp=power`。只在 bank RAM 上增加该综合属性后，XC7A200T OOC 的 BRAM 仍为 256 RAMB36，
+但 LUT **17,359→20,915（+3,556，+20.5%）**，FF **3,927→3,980**；10 ns WNS 从 **+0.042 ns**
+降为 **−0.389 ns**，setup 失败端点从 0 增至 27，hold 仍有 18 个失败端点。虽然 byte-write 映射
+警告从 17 条降为 0，面积和时序均变差，故该属性不进入 RTL。
+
+同轮评估将 16 个逻辑 bank 直接改为 32 个也不可仅靠参数完成：SoC 面板端固定 16×64-bit 写数据，
+而生成旋转网络会静态访问不存在的第 17–32 个写 lane；Vivado OOC 报越界 part-select 并拒绝综合。
+临时放宽仿真断言后的 32-bank随机读写测试通过，但不能覆盖综合越界语义，也不能作为硬件有效证据。
+若未来采用 32 bank，必须先重构面板 lane/旋转接口，再做功能、性能与综合完整验证；当前保留 16-bank
+结构。报告位于远端 `.work/area_priority_20261006/l1_bank_count_ooc/{banks16,banks32,ram_decomp_power}/`。
+
+### 7.95 SoC 综合加入 100,000 LUT 目标硬门禁（2026-10-06）
+
+`run_xc7a200t_soc_120mhz.tcl` 过去只在 SoC LUT 超过器件可用的 134,600 时停止；这会让超过项目
+100,000 LUT 目标的网表继续进入昂贵的布局布线，且容易把“可放入器件”和“达到面积目标”混为一谈。
+脚本现将 **100,000 LUT** 作为独立整机综合门禁，写入 summary，并保留 134,600 LUT 器件上限及
+Matrix/Vector+Complex 80,000 LUT 子系统门禁。Tcl 完整性检查和 `git diff --check` 通过；该门禁只
+保证结果会被明确判定，不改变当前 RTL 面积。正在运行的旧 Vivado 任务使用启动时已读取的脚本，需由
+后续新运行应用此门禁。
+
+### 7.96 全 SoC 100,000 LUT 收敛约束与 descriptor 剪枝检查（2026-10-07）
+
+最新完成的同类全 SoC post-synth 仍是 512 KiB L1、MQR4 双 scale lane 快照：**125,871 LUT**，距离
+100,000 目标还差 **25,871 LUT**。其中 Matrix/Vector+Complex 为 61,129 LUT；L1BUF 17,244、DMA
+7,127、Scheduler 5,155 LUT，剩余面积还包含 descriptor/program path、RV64 CPU、AXI 与外设。
+因此 80,000 LUT 的 Matrix+Complex 子预算不能代表全 SoC 已接近目标，后续面积 A/B 必须以整机层级
+报告为准。
+
+当前 SoC 源码已经采用 MQR4 单 scale lane；相对双 lane 的 controller OOC，之前实测减少 2,381 LUT，
+但没有同一源码、同一 1 MiB 配置的完整 SoC post-synth 结果，不能把 OOC 数值外推为全机最终面积。
+2026-10-06 启动的 1 MiB、MQR4 单 lane SoC Vivado 任务在 2026-10-07 00:14 CST 复查时仍为
+PID `3048369`，CPU 使用率约 103%；日志停留在综合 FSM 编码阶段，尚无 utilization/timing 报告。
+它仍在运行，保留该任务，不以日志静止判定失败，也不据此宣称面积或时序通过。
+
+为判断是否可删除 external descriptor loader，直接统计当前 Q25FUL2 32K 包的 2,637,671 条命令：
+其中 opcode 48 `MQR4_GEMM` 有 168 条、opcode 50 external `COMPLEX_DYNAMIC_A8/RMS_A8` 有 96 条；
+同时有 86,352 条 opcode 49 online Softmax/PV。外部 descriptor fetch 是当前模型的真实执行依赖，不能
+靠关掉 loader 获得约 5.8k LUT 的表面节省。面积剪枝应保持这些功能，转向减少 loader 内地址/缓存控制
+逻辑、SoC shell 与运算通路中的实际重复逻辑；任何剪枝需先对这份包通过 opcode 覆盖检查，再做 OOC
+和完整 SoC 综合。
+
+### 7.97 L1BUF 获胜行号直接比较复测（2026-10-07，面积及时序均变差，撤回）
+
+为减少每 bank 对读写 grant 的两两比较，试过使用已选中的 `normal_read_client` 和
+`normal_write_client` 索引 `request_row`，只比较两个获胜行号。`make -C rtl l1-bank-test memory-test`
+通过，包含 L1BUF bank 与直连物理地址 AXI MIF 测试；但同一 Vivado 2024.2、XC7A200T、1 MiB L1、
+16 bank、6 clients、32 panel lanes、8.333 ns 的 OOC A/B 显示，LUT 从 **17,359 增至 17,422**（+63），
+FF 从 **3,927 增至 3,980**（+53），BRAM 均为 256 RAMB36。setup WNS 从 **−1.625 ns 恶化到
+−3.317 ns**，setup 失败端点由 **2,651 增至 6,924**。原因是按动态客户端编号索引行号综合出较大的
+多路选择网络；源码更短并不等于映射面积更低。已撤回此 RTL 改写，保留逐对行比较的原实现。
+
+基线和候选报告保存在 `.work/l1_alias_grant_ooc/{baseline,candidate}/`。这是一组 1 MiB L1 的
+OOC 复测，不能与 512 KiB OOC 数值直接相减，也不能推导为完整 SoC LUT 变化。
+
+### 7.98 MQR4 progress counter 位宽收窄（2026-10-07，LUT 增加，拒绝）
+
+按 W4A8 descriptor 边界，最大单命令进度为 `4 × 32767 × 16 = 2,097,088`，可用 21 bit
+计数；尝试把 controller 的内部 64-bit `progress_q` 收窄为 21 bit，并保留 64-bit 状态输出的零扩展。
+engine v2/v3/v4、batched row、dense shift 和 legacy-wide 定向测试通过。
+
+同一 Vivado 2024.2、XC7A200T、10 ns MQR4 controller OOC A/B 中，LUT **7,929→8,152（+223）**，
+FF **7,544→7,513（−31）**，BRAM/DSP 均为 1 RAMB18 / 6 DSP；WNS **+1.040→+1.378 ns**，
+两版 setup/hold 均无失败端点。Vivado 将窄位宽版本映射成更大的控制/舍入逻辑，故恢复 64-bit
+计数器，不合入。报告与源快照保存在 `.work/mqr4_progress_width_ab/{baseline,candidate}/`。
+
+本轮核对到的完整 SoC post-synth 报告来自 1 MiB L1、XC7A200T、Vivado 2024.2 快照：总 LUT
+**129,248**（其中逻辑 LUT 126,771、LUTRAM 2,206、SRL 271），距 100,000 目标 **29,248**。
+层级主要项为 Matrix/Vector **44,165**、Complex **20,392**、L1BUF **17,196**、DMA **7,127**、
+Scheduler **5,149** LUT；Matrix/Vector+Complex 为 64,557 LUT。由此后续优先检查 Direct controller
+及 PE/context RAM 外围逻辑、Complex 多算术 lane 的实际并行需求，以及 SoC/NPU 前端和 DMA 的控制锥；
+不得把单模块短 RTL、OOC FF 减少或 BRAM/LUTRAM 转移当作整机 LUT 收益。报告为
+`.work/area_priority_20261006/soc_mixed_fma_pruned/utilization_post_synth.rpt`；它尚不证明
+当前工作树的 100 MHz 时序或完整 SoC 100k 门禁。
+
+### 7.99  当前 1 MiB SoC 层级基线与 MQR4 描述符寄存裁剪（2026-10-07，候选拒收）
+
+远端 XC7A200T/Vivado 2024.2 SoC stream-profile 综合得到 **125,901 LUT**：逻辑 LUT 120,039、
+LUTRAM 5,594、SRL 268；1 MiB L1 映射为 256 RAMB36。该次时钟约束为 8.333 ns（120 MHz），
+post-synth WNS 为 **−11.511 ns**、TNS −30,868.152 ns、19,139 个 setup 失败端点，因此既未满足
+100 MHz，也不能作为 DDR 仿真下性能结果。主要层级为 Matrix/Vector **38,266 LUT**、Complex
+**20,632**、L1BUF **17,168**、DMA **7,353**、Scheduler **6,837**、program sequencer **1,852**；
+Matrix/Vector+Complex 合计 58,898 LUT。NPU 子树本身为 101,649 LUT，已经高于整机 100,000 LUT
+目标，故整机收敛必须同时覆盖 L1BUF、Scheduler、DMA/命令前端与计算通路。SoC 层级报告在远端
+`.work/area_100k_stream_profile_20261007/utilization_post_synth.rpt`，时序报告在同目录
+`timing_post_synth.rpt`。该 run 的 DDR 仿真模型关闭，时钟为 120 MHz，不能和目标工作点混用。
+
+另对 MQR4 controller 做同脚本 120 MHz OOC A/B，尝试去除重复锁存的完整 256-byte descriptor，
+在 task 接受时直接锁存 decoder 结果及执行字段。MQR4 descriptor、profile、v2/v3/v4 engine 的
+Verilator 回归通过，SoC `lint-integration` 退出码为 0；但 controller LUT 仅从 **7,649 降到
+7,620（−29）**，FF 从 7,141 降至 5,453（−1,688），setup WNS 从 **−1.304 ns 恶化至 −1.544 ns**，
+失败端点从 6 增至 47。主要时序链不变，仍由 `common_shift_q` 经 MQR4 对齐/溢出路径驱动。LUT
+收益过小且时序变差，故已撤回 RTL，不计入优化结果。A/B 报告保存在远端
+`.work/area_100k_mqr4_desc_register_ab/{baseline,candidate}/`。
+
+### 7.100 W4A8 B/C bank 旋转简化（2026-10-07，整机验证进行中）
+
+1 MiB L1BUF 的 16-bank panel 读写旋转是明显的外围逻辑热点。编译器 Direct W4A8 布局保证 B
+group、tile C 和 C pair 起址按 64B 对齐，但 compact-A 的 group 步长随 M 变化：M=1 时只有
+8B。因此不能对 A 也施加 64B 对齐要求，也不能把所有 panel 旋转都替换成半阵列交换。
+
+候选 `PANEL_BC_64B_ALIGNED` 保留 A 的通用读 barrel；对已按 ABI 对齐的 B 读和 C 写，bank 起点只
+可能为 0/8，改用一组半阵列交换。SoC W4A8 profile 打开该综合参数，并在 L1BUF 对活动 B/C 地址
+执行 64B 校验；未打开参数的通用 profile 保持所有 16 个起始 bank 的原行为。compact-A 可继续从
+任意 8B 对齐 bank 起址读取。
+
+远端 Verilator 通用地址/仲裁回归、专用 B/C 对齐与 compact-A 全 16 bank 定向回归均通过；SoC
+`lint-integration` 通过。1 MiB、XC7A200T、100 MHz L1BUF OOC A/B 中，LUT 从 **17,359 降至
+15,805（−1,554，−9.0%）**，FF 从 3,927 降至 3,875，RAMB36 均为 256。OOC setup WNS 从
+**+0.077ns 变为 −0.791ns**，失败端点由 0 增至 30；最坏路径位于普通 bank 仲裁/请求计数，未经过
+panel 旋转。因此此 OOC 数据证明面积收益，但尚不接受时序结论。
+
+符合 compact-A 合同的 SoC 完整综合正在远端运行，目录为
+`.work/soc_l1_bc_aligned_20261007/`。只有整机 LUT 与 post-synth/route 时序报告齐全后，才决定
+是否保留该候选；此前一版“所有面板 64B 对齐”的初步候选已停止，不计为有效结果。
+
+对同一 125,901 LUT 基线的层级表继续下钻后，Matrix/Vector 的面积热点可分为：Direct controller
+12,358 LUT（其中 requant pipeline 7,019、其余 controller 5,339），datapath 16,844（A-root cache
+880、PE array 12,637、datapath 本层逻辑 3,327）。PE array 已是 4 个物理 PE、每 PE 8 个 4×8
+乘法单元；乘法器主要映射到 DSP，阵列的 12.6k LUT 主要落在 4-bank/64-context 累加存储、端口
+选择与控制逻辑，不能简单把它归因于乘法器。后续 PE 面积实验应优先针对上下文 RAM 周边的地址、
+读旁路和写控制，保持四 PE 与现有每周期吞吐合同；requant pipeline 则要保留与 MAC 输出匹配的并行
+度。该分解来自基线报告，不代表新候选综合结果。
+
+### 7.101 DMA prefetch 边界计数饱和窄化（2026-10-07，DMA OOC 正向）
+
+DMA fast-prefetch 原先在 `fast_remaining_elements`、区域剩余拍数与三段 lookahead 标志之间传播
+32/46-bit 减法和比较。最大预取边界为三个 256-beat burst，即 768 beats；超过该范围的剩余容量
+只需饱和，不必保留全宽数值。候选先计算 burst 后的行拍数，再将行/区域容量饱和到 10 bit，
+repeat/triple 阈值分别限制在 512/768 beats；burst 后行剩余计算缩至 11 bit，并保留 INT4/8/16
+尾元素标志，以免非整拍行长的边界语义变化。
+
+远端 Verilator `dma-engine`、`dma-stream`、`dma-stream-prefetch` 均通过。DMA engine 基准仍为
+8 KiB、burst16 **3,911 cycles**、burst256 **3,167 cycles**；三级预取仍为 768 beats、1,538 cycles。
+SoC `lint-integration` 退出码为 0；该流程仍报告其他模块的既有 warning。相同 Vivado 2024.2、
+XC7A200T、8.333 ns OOC A/B 中，DMA engine LUT 从 **7,656 降至 7,373（−283，−3.7%）**，
+FF 从 4,225 增至 4,226，BRAM/DSP 均为 0。最差路径仍到达 `fast_after_three_prefetch_row_has_more_q`，
+但数据路径由 **20.620 ns / 52 级**降至 **16.460 ns / 35 级**，WNS 从 **−12.563 ns 改善至
+−8.403 ns**；setup failing endpoints 为 490→572，TNS 为 −719.165→−944.196 ns。因此 OOC 已证明
+面积与最差 slack 正向，但仍未满足时序，亦未证明全 SoC LUT 改善幅度。
+
+A/B 报告位于远端 `.work/dma_datapath_narrow_ooc_ab/{baseline,candidate}/`；datapath 基线与候选
+SHA-256 分别为 `77d95872c713fa7e07dc3438decd8698bf7c6501c12c04c91b52e371b2615a4a` 和
+`e88fa067299ee5e605306ed0732a5a665d0fbaf665e2b78777831fb1e9a76e21`。完整 SoC 综合仍需在
+当前相同源码快照下复测，再决定这项优化是否进入整机配置；100,000 LUT 总目标尚未达到。
