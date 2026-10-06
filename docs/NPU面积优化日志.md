@@ -1225,3 +1225,24 @@ bank 仍有 7,680 LUTRAM，仅映射 6 个 RAMB36，其他 15 个 bank 各映射
 覆盖 Matrix 活跃窗口约 90.86%，跨 chunk Q cache 候选因后续 token 数值错误已回退；下一步应
 先从统一 Vivado 层级报告中削减 NPU 控制/存储开销，并解决 BRAM 容量竞争与 DMA 关键路径，再
 用同一 DDR 对话 workload 证明窗口重叠提升没有增加 token 周期。
+
+### 7.71 512 KiB L1 SoC 面积档位复测（2026-10-06，未达到器件资源门槛）
+
+为评估保留现有 4-PE Matrix 与 Qwen stream Complex 时 L1 容量能否作为系统面积旋钮，Vivado
+入口新增 `NPU_L1_BYTES` 参数，默认仍为 1 MiB；512 KiB 与 256 KiB 均可单独综合，不改变 RTL
+默认配置。512 KiB 候选使用 XC7A200T、120 MHz、Matrix scalar disabled、Complex stream-only、
+RMS-A8 cache 256 beat、I/D cache 512/1024 项，并在远端运行完整 SoC post-synth。
+
+512 KiB 层级面积为 **147,417 LUT**（145,044 logic LUT、2,102 LUTRAM）、102,622 FF、277 RAMB36、
+26 RAMB18、178 DSP；Matrix/Vector **47,515 LUT**，Complex **27,505 LUT**，合计 **75,020 LUT**，
+满足 Matrix+Complex 80,000 LUT 子预算，余量 4,980 LUT。L1 为 18,035 LUT、128 RAMB36；与 1 MiB
+同 profile 的 164,955 LUT 比，总面积减少 17,538 LUT，M+C 保持在预算内。
+
+512 KiB 仍不能用于 FPGA 部署：整机超过 134,600 LUT 上限 **12,817 LUT**，LUTRAM 也超过 2,000
+门槛 **102 LUT**；post-synth setup WNS **−14.705 ns**。综合门禁在分布式 RAM检查处退出，未进行
+place/route。结果证明单纯把 L1 减半有显著面积收益，但不足以同时满足资源与时序目标；256 KiB
+当前正在作为进一步的面积可行性候选综合，尚无结果。容量降低可能增加权重/中间数据的 DDR 重读，
+只有后续用固定长对话包验证 token 周期、DDR 字节数和引擎窗口后才能考虑采纳。
+
+512 KiB 远端报告位于 `.work/area_priority_20261006/soc_l1_512k_stream_cache256/`，控制台日志同名
+`.log`。本次仅增加可配置综合参数，不改默认 1 MiB 容量。
