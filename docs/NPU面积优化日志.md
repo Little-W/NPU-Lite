@@ -1298,7 +1298,9 @@ setup WNS 从 **−0.454 ns 恶化到 −0.828 ns**，两版各有一个 setup �
 | mixed stream 保留 | 27,962 | 27,566 | 396 | 78 | +0.769 ns | −0.016 ns / 104 |
 | mixed stream 剪除 | 22,459 | 22,087 | 372 | 78 | +0.769 ns | −0.016 ns / 64 |
 
-本配置 OOC 减少 **5,503 LUT（19.7%）**；setup WNS 不变，hold 失败端点减少 40。通用 `make -C rtl/engines complex` 回归通过，SoC `make -C soc lint-integration` 退出码为 0。完整 SoC `AreaOptimized_high` post-synth 正在远端运行，目录为 `.work/area_priority_20261006/soc_mixed_fma_pruned/`；在整机报告出炉前，本项只记为 Complex OOC 正向，不把 OOC 减量外推成 SoC 实测，也不声称达到 100,000 LUT 目标。OOC 对照报告在 `.work/area_priority_20261006/complex_soc_{base,nomixed}/`。
+本配置 OOC 减少 **5,503 LUT（19.7%）**；setup WNS 不变，hold 失败端点减少 40。通用 `make -C rtl/engines complex` 回归通过，SoC `make -C soc lint-integration` 退出码为 0。随后以 XC7A200T、512 KiB L1、I-cache 2,048 项、D-cache 4,096 项、descriptor cache 256 项、Complex profile 2、`AreaOptimized_high` 完成完整 SoC post-synth：**129,248 LUT**（126,771 Logic LUT、2,206 LUTRAM）、98,337 FF、290 RAMB36、19 RAMB18、185 DSP；Matrix/Vector **44,165 LUT**，Complex **20,392 LUT**，合计 **64,557 LUT**，低于 Matrix+Complex 80k 子预算 15,443 LUT。相较此前记录的 134,295 LUT 快照总量低 5,047 LUT，但当前测量时工作区还有其他已同步的 Matrix/PE RTL 修改，不能把整段差值全部归因于本次 Complex 剪枝；可归因的单模块 OOC 数仍为 5,503 LUT。
+
+整机 post-synth setup WNS 为 **−11.914 ns**，8,665 个失败端点；distributed RAM 为 2,206 LUT，超过既有 2,000 LUT 门槛 206。因此综合在 RAM 门禁处停止，未进入 place/route，既未满足 100,000 LUT 整机目标，也未满足 FPGA 时序门槛。整机层级报告位于远端 `.work/area_priority_20261006/soc_mixed_fma_pruned/`；OOC 对照报告在 `.work/area_priority_20261006/complex_soc_{base,nomixed}/`。
 
 ### 7.77 W4A8-only 下静态屏蔽 W6A8 descriptor（2026-10-06，判负并撤回）
 
