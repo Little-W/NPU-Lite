@@ -1364,3 +1364,27 @@ interconnect 6,329。后续不能把零散的十至数百 LUT 编码风格收益
 才能决定是否保留。第一次临时脚本误用了 8.333 ns XDC，未作为 100 MHz 证据，已终止；正确的 10 ns
 运行目录为 `.work/area_priority_20261006/soc_mqr4_2lane_100mhz_corrected/`。3-lane 中间候选已撤回：
 其 OOC 面积 **48,909 LUT**，大于 4-lane 基线，MQR4 microtest 也慢约 6.7%，不进入 RTL。
+
+### 7.81 两路 MQR4 候选的 SoC 100 MHz 综合门禁（2026-10-06）
+
+正确使用 10.000 ns 时钟约束完成 XC7A200T SoC 综合，并生成 post-synthesis utilization 与 timing
+报告。全 SoC 为 **125,871 LUT**（123,394 logic LUT、2,206 LUTRAM）、96,499 FF、290 RAMB36、19
+RAMB18、173 DSP；其中 Matrix/Vector 为 **40,775 LUT**，Complex 为 **20,354 LUT**，二者合计
+**61,129 LUT**。L1BUF 为 17,244 LUT，DMA 为 7,127 LUT，任务调度器为 5,155 LUT。相对 100,000
+LUT 总目标仍差 **25,871 LUT**，因此这版还没有达到 FPGA 部署面积目标。
+
+该轮报告没有通过现有 **2,000 LUTRAM** 门槛：实现了 2,206 LUTRAM，超出 206。L1BUF 的 512 KiB
+存储映射为 128 RAMB36，没有 L1 数据存储映射成 LUTRAM；LUTRAM 主要需要继续从小型 FIFO/控制表中
+排查。由于门禁在综合后停止，未运行 place/route，不能据此宣称 100 MHz 时序通过。
+
+Post-synthesis setup WNS 为 **−10.247 ns**，TNS 为 −8,014.374 ns，有 6,552 个失败端点。最差路径
+位于 DMA 快速预取控制：`fast_src_region_limit_q_reg[0]` 到
+`fast_after_three_prefetch_row_has_more_q_reg/D`，组合延迟 19.933 ns、50 级逻辑，其中 32 个
+CARRY4。该证据将当前时序首要问题定位到 burst/prefetch 限额和行边界判断的宽位串行算术，而非
+Matrix PE。本节面积数据是 post-synthesis 结果，不等同于布局后可部署资源；报告和 DCP 保存在远端
+`.work/area_priority_20261006/soc_mqr4_2lane_100mhz_corrected/`。
+
+本轮结论：Matrix/Vector+Complex 已处于 80,000 LUT 子目标以内，但全 SoC 距 100,000 LUT 仍有明显
+差距。下一步优先检查 DMA、L1 周边控制、descriptor loader、scheduler 与 CPU/互连中可删减或可复用的
+逻辑，同时分别压缩面积和拆分 DMA 关键组合链；任何候选都需复跑完整 SoC 层级综合，不能仅凭局部
+OOC 面积判定通过。
