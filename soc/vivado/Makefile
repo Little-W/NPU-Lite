@@ -10,6 +10,7 @@ MATRIX_SCALAR_ENABLE ?= 0
 COMPLEX_QWEN_PROFILE ?= 1
 ICACHE_ENTRIES ?= 2048
 DCACHE_ENTRIES ?= 4096
+NPU_L1_BYTES ?= 1048576
 ROOT := $(abspath ../..)
 BUILD_DIR ?= $(ROOT)/.work/vivado_soc_xc7a200t_120mhz
 FLOW := $(abspath run_xc7a200t_soc_120mhz.tcl)
@@ -21,7 +22,7 @@ synth:
 	  RDI_SESSION_INFO="$(BUILD_DIR)/vivado_session" \
 	  "$(VIVADO)" -mode batch -notrace -journal vivado.jou \
 	  -log vivado_internal.log -source "$(FLOW)" \
-	  -tclargs "$(BUILD_DIR)" "$(PART)" "$(JOBS)" "$(SYNTH_DIRECTIVE)" "$(MATRIX_SCALAR_ENABLE)" "$(COMPLEX_QWEN_PROFILE)" "$(ICACHE_ENTRIES)" "$(DCACHE_ENTRIES)" 2>&1 | tee vivado.log
+	  -tclargs "$(BUILD_DIR)" "$(PART)" "$(JOBS)" "$(SYNTH_DIRECTIVE)" "$(MATRIX_SCALAR_ENABLE)" "$(COMPLEX_QWEN_PROFILE)" "$(ICACHE_ENTRIES)" "$(DCACHE_ENTRIES)" "$(NPU_L1_BYTES)" 2>&1 | tee vivado.log
 
 clean:
 	rm -rf "$(BUILD_DIR)"

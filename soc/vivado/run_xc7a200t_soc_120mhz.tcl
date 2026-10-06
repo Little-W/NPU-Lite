@@ -1,5 +1,5 @@
-if {$argc < 4 || $argc > 8} {
-  puts stderr "usage: run_xc7a200t_soc_120mhz.tcl BUILD_DIR PART JOBS SYNTH_DIRECTIVE ?MATRIX_SCALAR_ENABLE? ?COMPLEX_QWEN_PROFILE(0=generic,1=qwen_norm,2=qwen_stream)? ?ICACHE_ENTRIES? ?DCACHE_ENTRIES?"
+if {$argc < 4 || $argc > 9} {
+  puts stderr "usage: run_xc7a200t_soc_120mhz.tcl BUILD_DIR PART JOBS SYNTH_DIRECTIVE ?MATRIX_SCALAR_ENABLE? ?COMPLEX_QWEN_PROFILE(0=generic,1=qwen_norm,2=qwen_stream)? ?ICACHE_ENTRIES? ?DCACHE_ENTRIES? ?NPU_L1_BYTES?"
   exit 2
 }
 
@@ -13,8 +13,10 @@ set complex_qwen_profile 1
 if {$argc >= 6} { set complex_qwen_profile [lindex $argv 5] }
 set icache_entries 2048
 set dcache_entries 4096
+set npu_l1_bytes 1048576
 if {$argc >= 7} { set icache_entries [lindex $argv 6] }
 if {$argc >= 8} { set dcache_entries [lindex $argv 7] }
+if {$argc >= 9} { set npu_l1_bytes [lindex $argv 8] }
 set period_ns 8.333
 set required_part xc7a200tfbg484-3
 set matrix_complex_lut_budget 80000
@@ -35,6 +37,9 @@ foreach {name value} [list ICACHE_ENTRIES $icache_entries DCACHE_ENTRIES $dcache
   if {![string is integer -strict $value] || $value < 64 || ($value & ($value - 1)) != 0} {
     error "$name must be a power of two >= 64, got $value"
   }
+}
+if {![string is integer -strict $npu_l1_bytes] || $npu_l1_bytes < 65536 || ($npu_l1_bytes & ($npu_l1_bytes - 1)) != 0} {
+  error "NPU_L1_BYTES must be a power of two >= 65536, got $npu_l1_bytes"
 }
 set valid_synth_directives {
   Default AreaOptimized_high AreaOptimized_medium PerformanceOptimized
@@ -231,7 +236,7 @@ foreach f $sources {
   if {![file exists $f]} { error "filelist source does not exist: $f" }
 }
 puts "INFO: target=$part_name frequency_mhz=[expr {1000.0/$period_ns}] jobs=$jobs synth_directive=$synth_directive"
-puts "INFO: ICACHE_ENTRIES=$icache_entries DCACHE_ENTRIES=$dcache_entries"
+puts "INFO: ICACHE_ENTRIES=$icache_entries DCACHE_ENTRIES=$dcache_entries NPU_L1_BYTES=$npu_l1_bytes"
 puts "INFO: source_count=[llength $sources] include_dir_count=[llength $incdirs]"
 create_project -in_memory -part $part_name
 set_property include_dirs $incdirs [current_fileset]
@@ -253,7 +258,7 @@ if {$complex_qwen_profile == 1} {
 synth_design -top npu_rv64_soc_top -part $part_name \
   -flatten_hierarchy rebuilt \
   -directive $synth_directive \
-  -generic [list ENABLE_EXTERNAL_DDR=1 ENABLE_DDR_SIM=0 NPU_L1_BYTES=1048576 \
+  -generic [list ENABLE_EXTERNAL_DDR=1 ENABLE_DDR_SIM=0 NPU_L1_BYTES=$npu_l1_bytes \
     ICACHE_ENTRIES=$icache_entries DCACHE_ENTRIES=$dcache_entries \
     NPU_MATRIX_SCALAR_ENABLE=$matrix_scalar_enable \
     NPU_COMPLEX_LEGACY_SLOW_CONTROLLER=$complex_legacy_slow \
