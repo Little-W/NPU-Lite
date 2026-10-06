@@ -1388,3 +1388,22 @@ Matrix PE。本节面积数据是 post-synthesis 结果，不等同于布局后�
 差距。下一步优先检查 DMA、L1 周边控制、descriptor loader、scheduler 与 CPU/互连中可删减或可复用的
 逻辑，同时分别压缩面积和拆分 DMA 关键组合链；任何候选都需复跑完整 SoC 层级综合，不能仅凭局部
 OOC 面积判定通过。
+
+### 7.82 DMA 预取行边界比较收窄（2026-10-06）
+
+DMA 的三组预取边界原先分别计算 `inner_index + burst + n*prefetch`，综合形成多段 32-bit 加法和比较。
+这里改为先共享计算行剩余元素数，再把 burst 与 prefetch 的元素数限制在 12 bit、组合成 13/14-bit
+阈值后与剩余量比较；另外显式处理 `inner_index` 越界，避免减法下溢产生错误的“行还有数据”结果。
+这不改变 burst 上限、地址窗口或预取数量。
+
+同时将 fast-path 中由 `ST_FAST_SELECT` 确定的 burst/prefetch 标志和 prefetch 数量寄存，避免后续
+输出组合路径重新展开行边界算术；在 `ST_CHECK` 锁存源/目的地址空间相同标志，供后续 read response
+路径复用。DMA engine 与 stream 回归通过：8 KiB 基准仍为 burst16 **3,911 cycles**、burst256
+**3,167 cycles**，DMA system-to-L1 error-drain 和 AXIS RX 测试也通过。相同 Vivado
+2024.2/XC7A200T/10 ns OOC 流程中，以提交版 datapath 为基线，DMA engine LUT **7,807→7,666
+(−141，−1.81%)**，其中 datapath **3,449→3,419（−30）**；FF **4,209→4,225（+16）**。setup WNS
+从 **−10.806 ns** 小幅改善至 **−10.770 ns**，仍未达到时序要求。报告位于远端
+`.work/area_priority_20261006/dma_{baseline,narrow_row_compare}/`。
+
+这是已验证的小幅面积进展，不代表 SoC 100 MHz 通过；剩余宽位串行链还包含 burst limit 选择和
+prefetch-limit 计算，后续应以分阶段计算或可证明的更窄计数边界继续压缩，并复跑 SoC 报告。

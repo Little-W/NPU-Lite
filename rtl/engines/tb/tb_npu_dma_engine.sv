@@ -312,8 +312,8 @@ module tb_npu_dma_engine;
                dut.u_controller.u_l1_copy_pipeline.total_beats_q,
                dut.u_controller.u_l1_copy_pipeline.writes_issued_q,
                dut.u_controller.u_l1_copy_pipeline.total_beats_q,
-               {dut.u_controller.u_l1_copy_pipeline.u_copy_payload_fifo.g_two_entries.full_q,
-                dut.u_controller.u_l1_copy_pipeline.u_copy_payload_fifo.g_two_entries.valid_q},
+               {dut.u_controller.u_l1_copy_pipeline.fifo_s_ready,
+                dut.u_controller.u_l1_copy_pipeline.fifo_m_valid},
                dut.u_controller.u_l1_copy_pipeline.reads_outstanding_q,
                dut.u_controller.u_l1_copy_pipeline.writes_outstanding_q);
       if (done_status !== expected_status)
