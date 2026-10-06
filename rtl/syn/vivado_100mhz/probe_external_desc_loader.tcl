@@ -1,0 +1,44 @@
+if {[llength $argv] != 3} {
+  error "usage: probe_external_desc_loader.tcl REPO_ROOT RTL_SOURCE BUILD_DIR"
+}
+set root [file normalize [lindex $argv 0]]
+set source [file normalize [lindex $argv 1]]
+set out [file normalize [lindex $argv 2]]
+file mkdir $out
+
+set_param general.maxThreads 2
+set pkg_snapshot $out/npu_rtl_pkg.sv
+set rtl_snapshot $out/npu_external_desc_loader.sv
+file copy -force $root/rtl/npu_rtl_pkg.sv $pkg_snapshot
+file copy -force $source $rtl_snapshot
+set manifest [open $out/source_sha256.txt w]
+puts $manifest [exec sha256sum $pkg_snapshot]
+puts $manifest [exec sha256sum $rtl_snapshot]
+close $manifest
+
+create_project -in_memory -part xc7a200tfbg484-3
+read_verilog -sv [list $pkg_snapshot $rtl_snapshot]
+synth_design -top npu_external_desc_loader \
+  -part xc7a200tfbg484-3 -mode out_of_context \
+  -flatten_hierarchy rebuilt
+create_clock -name core_clk -period 10 [get_ports clk_i]
+set_property HD.CLK_SRC BUFGCTRL_X0Y0 [get_ports clk_i]
+set_clock_uncertainty 0.2 [get_clocks core_clk]
+set data_inputs [get_ports -quiet -filter {
+  DIRECTION == IN && NAME != clk_i && NAME != reset_n
+}]
+if {[llength $data_inputs] > 0} {
+  set_input_delay 1.0 -clock core_clk $data_inputs
+}
+set data_outputs [get_ports -quiet -filter {DIRECTION == OUT}]
+if {[llength $data_outputs] > 0} {
+  set_output_delay 1.0 -clock core_clk $data_outputs
+}
+opt_design
+report_utilization -file $out/utilization.rpt
+report_utilization -hierarchical -file $out/utilization_hier.rpt
+report_timing_summary -file $out/timing.rpt
+report_drc -file $out/drc.rpt
+write_checkpoint -force $out/design.dcp
+close_project
+exit

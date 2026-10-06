@@ -1712,3 +1712,26 @@ SHA-256 分别为 `77d95872c713fa7e07dc3438decd8698bf7c6501c12c04c91b52e371b2615
 参数化双 Matrix 测试使用 `.work/rtl_verilator/control_scheduler_dual_matrix_slots4/`。该候选面积
 收益真实但功能并行窗口不足、时序也更差，故拒收；后续优先级仍应放在保持调度窗口的
 datapath/controller 与 RAM 外围选择逻辑上。
+
+### 7.104 外置描述符 profile 字节乘法窄化（2026-10-07，OOC 正向）
+
+`npu_external_desc_loader` 在 MQR4 continuation 与 inline 两条路径中都计算
+`64 + (K >> 7) * (columns 或 ceil(columns/2)) * 8`。原代码把有效 25-bit 分组数和最多
+5-bit 列字数扩展为 32-bit 通用乘法。改写后显式取 `K[31:7]`，把列字数限制为 5 bit，乘积限制为
+29 bit，再拼接三个低零位得到字节数。对合法 descriptor（列数 1–16）数学结果保持精确；32-bit
+字节字段的边界值也不回绕。MQR4 descriptor 布局、命令 ABI、地址校验和请求时序均未改变。
+
+远端 Verilator `external-desc-integration-test` 通过，覆盖 MQR4 v2/v3 外部 descriptor、v3
+continuation/inline REDUCE/FINAL 及 Dynamic-A8 descriptor 路径。候选未新增位宽告警；日志中剩余的
+`WIDTHEXPAND` 来自 scheduler 的既有连接。相同 XC7A200T、Vivado 2024.2、10 ns、同一顶层和约束的
+loader OOC A/B 结果：LUT **7,939→7,779（−160，−2.0%）**，FF **4,406→4,395**，RAMB36 均为
+29，DSP48E1 **6→2**。setup WNS **−7.785→−5.807 ns**、TNS **−104.442→−41.290 ns**，失败端点
+33→30；两版均有负 slack，因此 OOC 的时序改善不能代替模块级时序收敛。完整 SoC 尚未用此快照
+重综合：最近完整 SoC post-synth 基线为 122,182 LUT，本项的 160 LUT 不能解决约 22k LUT 缺口，
+且不得将 OOC 结果直接从 SoC 总量中扣除。
+
+基线与候选 RTL SHA-256 分别为
+`c7ab4503057192c4792dc7beaf978f3aed4df10313dd38508b135498c42e799d` 和
+`f183523ff2221b26cfc12956d80ea6ce0f214ea0134b0b07d30a2862d713933c`。远端 OOC 报告位于
+`.work/external_desc_area_ab/{baseline_run,candidate_run}/`。该项作为一个低风险面积点保留；后续
+仍优先寻找千级 LUT 的结构收益，不能用大量零碎改写替代 SoC 100k 门禁。

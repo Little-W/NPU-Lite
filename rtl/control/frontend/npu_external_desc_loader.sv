@@ -96,10 +96,11 @@ module npu_external_desc_loader #(
   logic [7:0] continuation_version;
   logic [31:0] continuation_phase;
   logic [31:0] continuation_n;
-  logic [31:0] continuation_k;
   logic [31:0] continuation_base;
   logic [31:0] continuation_columns;
-  logic [31:0] continuation_profile_group_bytes;
+  logic [24:0] continuation_group_count;
+  logic [4:0] continuation_group_words;
+  logic [28:0] continuation_profile_word_product;
   logic [31:0] continuation_profile_bytes;
   logic [31:0] continuation_wide_bytes;
   logic [31:0] continuation_output_bytes;
@@ -109,6 +110,10 @@ module npu_external_desc_loader #(
   logic [31:0] continuation_profile_addr;
   logic [31:0] continuation_wide_addr;
   logic [31:0] continuation_output_addr;
+  logic [24:0] inline_group_count;
+  logic [4:0] inline_group_words;
+  logic [28:0] inline_profile_word_product;
+  logic [31:0] inline_profile_bytes;
   logic request_fire;
   logic response_fire;
   logic response_last;
@@ -155,7 +160,6 @@ module npu_external_desc_loader #(
     continuation_descriptor = descriptor_q;
     continuation_version = descriptor_q[7:0];
     continuation_n = descriptor_q[16'h44 * 8 +: 32];
-    continuation_k = descriptor_q[16'h48 * 8 +: 32];
     continuation_phase = descriptor_q[16'h58 * 8 +: 32];
     continuation_base =
       descriptor_q[16'h50 * 8 +: 32] +
@@ -167,13 +171,20 @@ module npu_external_desc_loader #(
       else
         continuation_columns = continuation_n - continuation_base;
     end
+    continuation_group_count = descriptor_q[16'h48 * 8 + 7 +: 25];
     if (continuation_version == 8'd3)
-      continuation_profile_group_bytes =
-        ((continuation_columns + 1'b1) >> 1) << 3;
+      continuation_group_words = (continuation_columns[4:0] + 1'b1) >> 1;
     else
-      continuation_profile_group_bytes = continuation_columns << 3;
-    continuation_profile_bytes = 32'd64 +
-      (continuation_k >> 7) * continuation_profile_group_bytes;
+      continuation_group_words = continuation_columns[4:0];
+    /* Only 25 x 5 useful operand bits participate.  The legacy expression
+     * widened both operands to 32 bits before multiplication, obscuring this
+     * bound from synthesis.  The 29-bit result preserves the low 32 bits
+     * after the final <<3, including the descriptor ABI's wrap behavior. */
+    continuation_profile_word_product =
+      {4'd0, continuation_group_count} *
+      {24'd0, continuation_group_words};
+    continuation_profile_bytes =
+      32'd64 + {continuation_profile_word_product, 3'b000};
     continuation_wide_bytes = continuation_columns *
       (continuation_version == 8'd3 ? 32'd8 : 32'd16);
     continuation_output_bytes =
@@ -260,12 +271,17 @@ module npu_external_desc_loader #(
           inline_columns == mqr4_template_descriptor_q[16'h44 * 8 +: 32],
           1'b1
         };
-    inline_descriptor[16'h70 * 8 +: 64] =
-      {32'd0, 32'd64 +
-        (mqr4_template_descriptor_q[16'h48 * 8 +: 32] >> 7) *
-        (mqr4_template_descriptor_q[7:0] == 8'd3
-          ? (((inline_columns + 1'b1) >> 1) << 3)
-          : (inline_columns << 3))};
+    inline_group_count =
+      mqr4_template_descriptor_q[16'h48 * 8 + 7 +: 25];
+    if (mqr4_template_descriptor_q[7:0] == 8'd3)
+      inline_group_words = (inline_columns[4:0] + 1'b1) >> 1;
+    else
+      inline_group_words = inline_columns[4:0];
+    inline_profile_word_product =
+      {4'd0, inline_group_count} * {24'd0, inline_group_words};
+    inline_profile_bytes =
+      32'd64 + {inline_profile_word_product, 3'b000};
+    inline_descriptor[16'h70 * 8 +: 64] = {32'd0, inline_profile_bytes};
     inline_descriptor[16'h78 * 8 +: 64] =
       {32'd0, inline_columns << 1};
     inline_descriptor[16'h88 * 8 +: 64] =
