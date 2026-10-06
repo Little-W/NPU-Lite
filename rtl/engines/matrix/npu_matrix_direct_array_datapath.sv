@@ -190,7 +190,21 @@ module npu_matrix_direct_array_datapath #(
   always @* begin
     panel_a_roots = '0;
     panel_b_roots = '0;
-    if (dtype_i == NPU_DTYPE_INT8 && w4a8_i) begin
+    if (W4A8_ONLY) begin
+      /* The SoC deployment profile admits only W4A8 Direct GEMM. Decode its
+       * fixed panel layout directly instead of retaining runtime dtype and
+       * compact-A selection muxes for generic INT8/INT16 paths. */
+      for (integer row = 0; row < 16; row++)
+        panel_a_roots[row*64 +: 64] =
+          operand_panel_data_i[row*64 +: 64];
+      for (integer k = 0; k < 8; k++) begin
+        for (integer col = 0; col < 16; col++) begin
+          panel_b_roots[col*64+k*4 +: 4] =
+            operand_panel_data_i[(16+k)*64+(col/2)*8+
+                                 (col%2)*4 +: 4];
+        end
+      end
+    end else if (dtype_i == NPU_DTYPE_INT8 && w4a8_i) begin
       for (integer row = 0; row < 16; row++)
         panel_a_roots[row*64 +: 64] =
           operand_panel_data_i[row*64 +: 64];
