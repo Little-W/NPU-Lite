@@ -1647,6 +1647,13 @@ panel 旋转。因此此 OOC 数据证明面积收益，但尚不接受时序结
 其它 LUTRAM 映射，并继续降低整机关键路径和 LUT 总量。此前一版“所有面板 64B 对齐”的候选已停止，
 不计入结果。
 
+随后尝试将每个 bank 的宽地址/写数据选择由已编码的 client index mux 改成 one-hot grant 掩码 OR，
+仲裁、公平轮转和握手状态均保持不变。通用、对齐 B/C 和 bank 仲裁 Verilator 回归都通过，但同一
+XC7A200T、10 ns L1BUF OOC A/B 证明此写法不适合目标器件：已提交的半阵列旋转版本为 **15,805 LUT /
+3,875 FF / 256 RAMB36，WNS −0.591 ns，30 个 setup 失败端点**；one-hot 候选为 **16,876 LUT /
+3,911 FF / 256 RAMB36，WNS −0.667 ns，4,565 个 setup 失败端点**。宽 6:1 mux 原本可利用 FPGA LUT
+及 MUXF 结构，手写掩码 OR 反而增加复制的掩码和归约逻辑；候选已撤回，不进入 SoC 配置。
+
 对同一 125,901 LUT 基线的层级表继续下钻后，Matrix/Vector 的面积热点可分为：Direct controller
 12,358 LUT（其中 requant pipeline 7,019、其余 controller 5,339），datapath 16,844（A-root cache
 880、PE array 12,637、datapath 本层逻辑 3,327）。PE array 已是 4 个物理 PE、每 PE 8 个 4×8
