@@ -12,27 +12,23 @@ module npu_l1buf_bank #(
   input logic [63:0] wdata_i,
   input logic [7:0] wstrb_i
 );
-  // Simple dual-port (1R1W): one array, one read port, one write port.
-  // The controller serializes same-address read/write collisions. There is
-  // no second writer, memory replication, multipumping or content reset.
-  // Byte slices share the same read/write addresses and together store each
-  // word exactly once. At this bank depth Vivado uses two 8192x4 RAMB36s per
-  // byte; explicit full-byte writes match that mapping without asking for a
-  // byte-enable mode unavailable at the inferred primitive width.
-  for (genvar byte_idx = 0; byte_idx < 8; byte_idx++) begin : g_byte
-    npu_sync_sdp_ram #(
-      .WIDTH(8),
-      .DEPTH(ROWS),
-      .BLOCK_RAM(1'b1)
-    ) u_byte_ram (
-      .clk_i(clk_i),
-      .write_valid_i(write_enable_i && wstrb_i[byte_idx]),
-      .write_addr_i(write_row_i),
-      .write_data_i(wdata_i[byte_idx*8 +: 8]),
-      .read_valid_i(read_enable_i),
-      .read_addr_i(read_row_i),
-      .read_data_o(rdata_o[byte_idx*8 +: 8])
-    );
+  // One 64-bit 1R1W bank with explicit byte write enables. Keeping the
+  // byte-enable conditions at the memory write port lets Vivado infer the
+  // BRAM write lanes directly instead of replicating eight RAM wrapper
+  // interfaces. The controller prevents same-row read/write collisions.
+  (* ram_style = "block" *) logic [63:0] memory_q [0:ROWS-1];
+  always_ff @(posedge clk_i) begin
+    if (write_enable_i) begin
+      if (wstrb_i[0]) memory_q[write_row_i][7:0] <= wdata_i[7:0];
+      if (wstrb_i[1]) memory_q[write_row_i][15:8] <= wdata_i[15:8];
+      if (wstrb_i[2]) memory_q[write_row_i][23:16] <= wdata_i[23:16];
+      if (wstrb_i[3]) memory_q[write_row_i][31:24] <= wdata_i[31:24];
+      if (wstrb_i[4]) memory_q[write_row_i][39:32] <= wdata_i[39:32];
+      if (wstrb_i[5]) memory_q[write_row_i][47:40] <= wdata_i[47:40];
+      if (wstrb_i[6]) memory_q[write_row_i][55:48] <= wdata_i[55:48];
+      if (wstrb_i[7]) memory_q[write_row_i][63:56] <= wdata_i[63:56];
+    end
+    if (read_enable_i) rdata_o <= memory_q[read_row_i];
   end
 endmodule
 `endif

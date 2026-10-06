@@ -1407,3 +1407,20 @@ DMA 的三组预取边界原先分别计算 `inner_index + burst + n*prefetch`�
 
 这是已验证的小幅面积进展，不代表 SoC 100 MHz 通过；剩余宽位串行链还包含 burst limit 选择和
 prefetch-limit 计算，后续应以分阶段计算或可证明的更窄计数边界继续压缩，并复跑 SoC 报告。
+
+### 7.83 L1 bank 改用单个 64-bit byte-enable BRAM（2026-10-06，OOC 小幅正向）
+
+将每个 L1 bank 内 8 个 `npu_sync_sdp_ram(WIDTH=8)` wrapper 改写为一个 64-bit 同步 1R1W
+BRAM 数组，在写口显式列出 8 个 byte strobe。数据仍只存一份，保留独立读写端口、字节写入和同步
+read-first 行为；未增加复制 RAM 或 LUTRAM。
+
+Verilator 的 `l1-bank-test`、`memory-test` 与 SoC `lint-integration` 均通过。XC7A200T、512 KiB
+L1（每 bank 4096 rows）的 L1BUF OOC A/B 中，总量从 **17,545 降至 17,407 LUT（−138，−0.79%）**，
+FF **3,894→3,896**，RAMB36 均为 **128**，LUTRAM 均为 **402**；setup WNS 从 **−2.462 ns** 改善至
+**−1.893 ns**，失败端点从 1,502 降至 545。bank-only 4096-row 对照是 8→0 LUT、8 RAMB36 不变；
+该局部结果本身很小，整块 L1BUF OOC 的 138 LUT 才是本次采用依据。
+
+本项只证明 L1BUF OOC 的净收益，尚未获得包含该 RTL 的完整 SoC post-synth A/B，不能把 138 LUT
+直接计入整机结果。综合报告和 Verilator 构建保存在 `.work/area_priority_20261006/l1_priority_shared/`。
+同时测了两种 L1 仲裁扁平化候选：从 one-hot grant 重新编码银行选择的版本多 **203 LUT**；将 64-bit
+银行数据改为 one-hot AND/OR 归约的版本多 **1,785 LUT**，均不进入正式 RTL。
