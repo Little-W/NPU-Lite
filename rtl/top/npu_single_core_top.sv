@@ -20,6 +20,9 @@ module npu_single_core_top #(
     parameter bit COMPLEX_LEGACY_SLOW_CONTROLLER = 1'b1,
     parameter bit COMPLEX_QWEN_NORM_ONLY_CONTROLLER = 1'b0,
     parameter int unsigned COMPLEX_RMS_A8_CACHE_DEPTH = 2048,
+    // Static Qwen packages use fewer than 512 external descriptors.  Keep
+    // the cache capacity configurable so SoC builds can trade BRAM for hits.
+    parameter int unsigned DESC_CACHE_ENTRIES = 512,
     // Keep the AXI read ring configurable so SoC builds can trade a small
     // amount of buffering for better DDR latency hiding.  The default keeps
     // the historical eight-burst contract; performance builds may override
@@ -845,7 +848,9 @@ module npu_single_core_top #(
         .cmd_accepted_o(cmd_accepted)
     );
 
-    npu_external_desc_loader u_external_desc_loader (
+    npu_external_desc_loader #(
+        .DESC_CACHE_ENTRIES(DESC_CACHE_ENTRIES)
+    ) u_external_desc_loader (
         .clk_i(core_clk_i),
         .reset_n(functional_reset_n),
         .abort_i(|eng_abort),

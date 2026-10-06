@@ -7,9 +7,9 @@
  * command and its complete descriptor have entered the scheduler together.
  */
 module npu_external_desc_loader #(
-  /* Q25FUL2 currently uses 264 immutable external descriptors per token
-   * program.  Keep the complete descriptor set resident after the first
-   * token without changing the command ABI. */
+  /* Descriptor index aliases are checked against the full address/opcode
+   * tag, so reducing this power-of-two capacity can lower BRAM use without
+   * changing correctness; it may only lower the cache hit rate. */
   parameter int unsigned DESC_CACHE_ENTRIES = 512
 ) (
   input  logic          clk_i,
@@ -138,6 +138,9 @@ module npu_external_desc_loader #(
    * [7:6] are non-zero.  Bits [8 +: INDEX_W] still provide an inexpensive
    * set index; the full pointer and opcode remain tags, so collisions only
    * cause a miss and can never create an alias hit. */
+  /* Use the low index bits as a direct-mapped set.  With a 256-entry cache,
+   * the Qwen package's 265 records alias six pairs; full tags turn those
+   * collisions into misses rather than false hits. */
   assign descriptor_cache_index = cmd_i[8 +: DESC_CACHE_INDEX_W];
 
   /*

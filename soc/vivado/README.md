@@ -36,6 +36,13 @@ SoC workload before changing a deployment configuration.
 remains 1 MiB. The memory-mapping gate scales with the selected capacity and
 requires all L1 storage to map to RAMB36/RAMB18, with no L1 LUTRAM or storage FFs.
 
+`NPU_DESC_CACHE_ENTRIES` selects the power-of-two external descriptor cache
+capacity (default 512). Full pointer/opcode tags protect correctness when two
+descriptors alias the smaller direct-mapped index; aliasing can only cause an
+additional descriptor fetch. A 256-entry run is an area experiment for static
+packages with roughly that many unique descriptors, not a default change until
+DDR timing and repeated-token performance are measured.
+
 The flow reads `soc/rtl/filelists/integration_rtl.f` recursively, creates an
 8.333 ns clock constraint, performs synthesis, checks the post-synthesis LUT
 count against the XC7A200T's 134,600 LUT capacity and requires positive setup

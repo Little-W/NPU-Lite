@@ -274,7 +274,8 @@ module tb_external_desc_scheduler_integration;
         timeout++;
       end
       if (!raw_cmd_ready)
-        $fatal(1, "external command did not enter scheduler");
+        $fatal(1, "external command did not enter scheduler opcode=%0d id=%03x",
+               command[127:122], command[121:112]);
       @(posedge clk);
       @(negedge clk);
       raw_cmd_valid = 1'b0;
@@ -322,7 +323,9 @@ module tb_external_desc_scheduler_integration;
     end
   endtask
 
-  npu_external_desc_loader loader (
+  /* Small direct-mapped cache intentionally creates address-index aliases;
+   * the full descriptor tag must turn every alias into a miss. */
+  npu_external_desc_loader #(.DESC_CACHE_ENTRIES(64)) loader (
     .clk_i(clk), .reset_n(reset_n), .abort_i(1'b0),
     .cmd_valid_i(raw_cmd_valid), .cmd_ready_o(raw_cmd_ready), .cmd_i(raw_cmd),
     .cmd_valid_o(loaded_cmd_valid), .cmd_ready_i(loaded_cmd_ready),
@@ -468,7 +471,8 @@ module tb_external_desc_scheduler_integration;
     /* Use a distinct immutable record: the preceding command deliberately
      * populated the cache at descriptor_base, so changing its contents at
      * the same pointer would violate the static-descriptor ABI. */
-    descriptor_base = 48'h0000_0000_10c0;
+    /* Same direct-mapped cache index as 0x0fc0, with a different full tag. */
+    descriptor_base = 48'h0000_0000_4fc0;
     initialize_mqr4_descriptor(8'd3);
     ddr_descriptor[16'h44*8 +: 32] = 32'd32;
     ddr_descriptor[16'h5c*8 +: 32] = 32'd1;
