@@ -30,8 +30,8 @@ module npu_matrix_mqr4_controller #(
   localparam logic [31:0] M4TS_MAGIC = 32'h5354_344d;
   localparam logic [31:0] M4TS_READY = 32'h1;
   localparam logic [31:0] M4TS_REDUCED = 32'h2;
-  localparam integer unsigned SCALE_LANES = 2;
-  localparam logic [4:0] SCALE_LANE_COUNT = 5'd2;
+  localparam integer unsigned SCALE_LANES = 1;
+  localparam logic [4:0] SCALE_LANE_COUNT = 5'd1;
 
   typedef enum logic [6:0] {
     IDLE, CHECK, VALIDATE, MEM_REQ, MEM_WAIT, STATE0,

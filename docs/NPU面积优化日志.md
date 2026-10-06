@@ -1477,3 +1477,21 @@ INT32 seed 推导后，signed 33-bit 已覆盖总和，但须重新通过全 K �
 LUT 多 **619**，BRAM 不变；WNS 从 **+1.315 ns** 降为 **+0.816 ns**，WHS 均为 +0.022 ns。
 因此窄化没有带来物理存储块收益，反而增加 LUT 并减小 setup 余量。候选 RTL 已撤回，继续采用
 40-bit context。报告位于远端 `.work/area_priority_20261006/pe_singleaccum33_candidate_100m/ooc/`。
+
+### 7.87 MQR4 缩放乘法器时分复用试验（2026-10-06，LUT收益不足，撤回）
+
+为减少 64-bit 定点缩放器的乘法硬件，试将两套并行的 32×24 limb product 改为一套 32×24 乘法器，先算低 32 位、再算高 32 位，然后拼接为原 88-bit magnitude product；signed95 输出、Q31 的 `M[6:0]==0` 合同和 RNE 数值均保持不变。代价是每次缩放结果增加一拍。
+
+XC7A200T/Vivado 2024.2/10 ns 独立 OOC A/B 中，scale multiplier 从 **322 LUT、305 FF、4 DSP** 变为 **320 LUT、383 FF、2 DSP**；WNS 从 **+4.599 ns** 降为 **+3.400 ns**，两者 setup/hold 均通过。单位逻辑节省只有 2 LUT，新增 78 FF；即便 DSP 减半，也没有满足本轮 LUT 优先目标，且增加 MQR4 缩放延迟。因此候选 RTL 与延迟测试改动均已撤回，不计为面积优化。报告在远端 `.work/area_priority_20261006/mqr4_scale_mul_serial_ab/`。该试验说明应优先定位 MQR4 控制器/数据对齐逻辑和更大块的复制逻辑，不再单凭乘法器数量减少判断 LUT 会下降。
+
+### 7.88 MQR4 descriptor 保留区压缩试验（2026-10-06，LUT 增加，撤回）
+
+MQR4 controller 仅逐字段检查 descriptor 的前 216 bytes，尾部 40 bytes 只要求全零。候选将尾部 320 个 descriptor FF 改为十个 32-bit 非零摘要，保持解码器的 256-byte 接口及全零语义。controller OOC 中 FF **8,458→8,144（−314）**，但 LUT **10,310→10,350（+40）**；100 MHz setup WNS **+1.413→+1.533 ns**，两版均无 setup/hold 失败。`matrix-mqr4-desc` 与完整 `matrix-mqr4-exec` 功能测试通过，但 LUT 净增，因此恢复原 RTL，不合入。该结果表明小型保留区 FF 压缩会增加输入摘要/比较逻辑，后续应把重点放在控制器重复的 64/80-bit 运算和多 lane 复制电路上。报告位于远端 `.work/area_priority_20261006/mqr4_desc_reg_ab/`。
+
+### 7.89 MQR4 scale/requant lane 从 2 路减为 1 路（2026-10-06，面积正向并通过 100 MHz OOC）
+
+为优先降低 SoC LUT，MQR4 控制器把每轮并行处理的输出列从 2 列改为 1 列，并将其对应的 80-bit 对齐、乘法和最终 RNE lane 一起减半。Direct PE 阵列数量、MAC 发射宽度和 K 方向读取不变；代价是 MQR4 输出缩放/收尾工作串行化。
+
+`make -C rtl/engines matrix-mqr4-exec matrix-mqr4-profile` 通过，v2/v3/v4、双行状态归约、边界 shift、profile 错误 drain 均覆盖。代表性 MQR4 phase 周期变化：v3 phase1 `513→665`（+29.6%），v4 双行 phase1 `1022→1326`（+29.7%）；v3 phase3 `171→275`（+60.8%），v4 phase3 `338→546`（+61.5%）。PE issue 计数保持不变。全模型 token 性能影响尚未测得，不能据此推断端到端 token/s。
+
+远端 Vivado 2024.2、XC7A200T、10 ns standalone MQR4 controller OOC（同一 committed 2-lane baseline 对比 1-lane candidate）：LUT **10,310→7,929（−2,381，−23.1%）**，FF **8,458→7,544（−914）**，DSP **12→6**，BRAM tile 均为 0.5；setup WNS **+1.413→+0.990 ns**，WHS 均为 +0.008 ns，均无 setup/hold failing endpoint。OOC 证明该候选在 100 MHz 有正 slack；尚不等于全 SoC WNS 或 <100k LUT 验收。报告在远端 `.work/area_priority_20261006/mqr4_scale_lanes_ab/lane1/`。
