@@ -1,8 +1,13 @@
-if {[llength $argv] != 2} {
-  error "usage: probe_scheduler_actual.tcl REPO_ROOT BUILD_DIR"
+if {[llength $argv] < 2 || [llength $argv] > 3} {
+  error "usage: probe_scheduler_actual.tcl REPO_ROOT BUILD_DIR ?TASK_SLOTS?"
 }
 set root [file normalize [lindex $argv 0]]
 set out [file normalize [lindex $argv 1]]
+set task_slots 8
+if {[llength $argv] == 3} { set task_slots [lindex $argv 2] }
+if {![string is integer -strict $task_slots] || $task_slots < 1} {
+  error "TASK_SLOTS must be a positive integer"
+}
 set harness [file normalize [file join [file dirname [info script]] npu_task_scheduler_actual_wrapper.sv]]
 file mkdir $out
 set_param general.maxThreads 2
@@ -29,6 +34,7 @@ close $manifest
 create_project -in_memory -part xc7a200tfbg484-3
 read_verilog -sv $snapshots
 synth_design -top npu_task_scheduler_actual_wrapper \
+  -generic TASK_SLOTS=$task_slots \
   -part xc7a200tfbg484-3 -mode out_of_context \
   -flatten_hierarchy rebuilt
 create_clock -name core_clk -period 10 [get_ports clk_i]

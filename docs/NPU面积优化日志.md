@@ -1691,3 +1691,23 @@ SHA-256 分别为 `77d95872c713fa7e07dc3438decd8698bf7c6501c12c04c91b52e371b2615
 针对 SoC 中 scheduler 约 1,976 LUTRAM 的观测，为五份 255×19 同步事件表增加 `ram_style="block"`，尝试把复制读口存储移入 BRAM。远端 Vivado 2024.2、XC7A200T OOC 确认候选确实映射到块 RAM：`u_event_table` 使用 4 个 RAMB36 tile，层级报告为 2,101 个 Logic LUT、0 LUTRAM；整块 scheduler OOC 为 11,015 Slice LUT、30 RAMB36 与 5 RAMB18，setup WNS −0.881 ns、1 个失败端点。当前 SoC 的 BRAM 已接近 XC7A200T 上限，而事件表总 LUT 未显示下降，不能把 LUTRAM→BRAM 的资源转移算成 LUT 优化，因此恢复原 RTL 属性，不合入候选。
 
 `make -C rtl control-test` 通过，覆盖 descriptor/scheduler 集成、预取派发、等待扫描参数、join fence、双 Matrix 调度及 inline scheduler。为使后续 OOC 与生产设计一致，`probe_scheduler_actual.tcl` 补齐现行 descriptor RAM 源文件，wrapper 补齐 descriptor 输入口并将默认 `TASK_SLOTS` 对齐为 SoC 的 8。实验报告在远端 `.work/area_event_bram_20261007_r3/`。结论：这条显式属性路径只改变存储资源种类，没有达到当前的总 LUT 压缩目标。
+
+### 7.103 Scheduler 任务槽 8→4 OOC 对照（2026-10-07，候选暂不合入）
+
+为量化降低最大未完成任务数对调度器面积的影响，给 `probe_scheduler_actual.tcl` 增加可选
+`TASK_SLOTS` 参数，并在远端对同一 RTL 快照、同一 OOC wrapper、同一器件与 10 ns 时钟约束分别
+综合 8 槽和 4 槽。4 槽 OOC 为 **7,635 LUT、11,681 FF、28 RAMB36+5 RAMB18**；8 槽为
+**8,504 LUT、12,017 FF、30 RAMB36+5 RAMB18**。局部节省 **869 LUT（10.2%）**、336 FF 和
+2 个 RAMB36。主要差异来自 scheduler 控制逻辑及槽深相关存储，不能直接外推为完整 SoC 等量
+下降；尤其该 wrapper 下 descriptor RAM 映射为 BRAM，而现有 SoC hierarchy 报告曾显示其部分
+存储映射为 LUTRAM。
+
+4 槽的 OOC setup WNS 为 **−0.866 ns**，8 槽为 **−0.496 ns**，两者均未达到 100 MHz 正时序，4
+槽还退化 0.370 ns。远端 `make -C rtl scheduler-param-test-4` 的依赖扫描用例通过，但它没有覆盖
+SoC 中 DMA、Matrix、Complex 的同时在途任务窗口、descriptor 高并发接收或 Qwen 指令流吞吐。
+因此当前只保留参数化综合脚本和实验结果，不把生产 `TASK_SLOTS` 从 8 改为 4；需补充端到端
+并行/性能证据，并在同一完整 SoC 综合中确认 BRAM、LUT 与时序影响后再决定是否采纳。
+
+远端报告位于 `.work/area_scheduler_slots4_20261007/` 与 `.work/area_scheduler_slots8_20261007/`；
+4 槽任务扫描回归通过。该候选面积收益真实但规模有限，不能单独解决全 SoC 距 100,000 LUT
+目标的缺口；后续优先级仍应放在多千 LUT 的 datapath/controller 与 RAM 外围选择逻辑上。
