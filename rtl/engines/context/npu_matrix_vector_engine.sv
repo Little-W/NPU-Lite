@@ -321,6 +321,7 @@ module npu_matrix_vector_engine #(
   npu_sync_fifo #(
     .WIDTH(PANEL_REQ_W),
     .DEPTH(2),
+    .CIRCULAR_DEPTH2(1'b1),
     .CUT_READY(1'b1)
   ) u_panel_request_fifo (
     .clk_i(clk_i),

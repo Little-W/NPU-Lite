@@ -1272,3 +1272,17 @@ DMA stream-prefetch 地址原先由 48-bit 源地址连续经过 beat offset 加
 远端 Vivado 2024.2、XC7A200T `xc7a200tfbg484-3`、相同 OOC 源文件与 10 ns 时钟约束下，对照 `HEAD` 和当前控制器：总 LUT 从 **1,526 降至 1,516**（−10，−0.66%），FF 均为 **2,374**，LUTRAM/BRAM/DSP 均为 0。setup WNS 从 **+2.473 ns** 增至 **+2.851 ns**，两边均无 setup failing endpoint。此结果仅覆盖 DMA controller 与 L1-copy 子模块的 OOC，不等价于整机 LUT/WNS 改善，也尚未证明完整 SoC 的 <100,000 LUT 目标。
 
 远端 `make -C rtl engine-test` 通过，日志 `.work/area_priority_20261006/dma_engine_test_20261006.log`；L1-copy 64 B 为 61 cycles，1 KiB 为 241 cycles（4 B/cycle），读写重叠标志为 1。当前控制器 RTL SHA-256 为 `25aa3833071ef769c6b1e1615f99d2a1b44d565cb2928ad98746bc41dfa224b3`，OOC 报告分别在 `.work/area_priority_20261006/dma_controller_ooc_retry/` 与 `dma_controller_ooc_head_retry/`。全 SoC 的 AreaOptimized_high 与 Default A/B 仍在 timing/synthesis 阶段，最终层级面积及时序待其报告完成后核验。
+
+### 7.74 Scheduler 事件表容量窄化 OOC（2026-10-06，收益不足并恶化 setup）
+
+为检查静态事件 ID 池是否值得从默认 255 项缩小，对当前 scheduler 做临时 OOC A/B：SoC 对应的 `TASK_SLOTS=8` 固定，分别综合 `EVENT_COUNT=255` 与 64；只改 wrapper 参数，没有修改生产 RTL 或编译器 ABI。XC7A200T、Vivado 2024.2、10 ns 约束下，LUT 从 **8,504 降到 8,497（−7）**，FF 从 12,017 降到 12,013（−4），BRAM tile、RAMB18、LUTRAM 与 DSP 均不变。事件表子层仅由 1,164 LUT 降到 1,124 LUT；事件存储仍映射为 4 RAMB18。
+
+setup WNS 从 **−0.454 ns 恶化到 −0.828 ns**，两版各有一个 setup 失败端点。7 LUT 收益远小于全 SoC 47k LUT 缺口，且出现时序退化，因此不接入 SoC 参数，不增加编译器事件上界限制。报告位于远端 `.work/area_priority_20261006/scheduler_event_sweep/event_{255,64}/`；总日志为 `.work/area_priority_20261006/scheduler_event_sweep.log`。
+
+### 7.75 Matrix/Vector 宽面板 FIFO 循环读写（2026-10-06）
+
+`npu_matrix_vector_engine` 的 panel 请求 FIFO 深度为 2、每项 1,107 bit。原 FIFO 用移位方式移除队首，综合出 **1,392 LUT、2,234 FF**。改用 `npu_sync_fifo` 已有的 `CIRCULAR_DEPTH2` 实现后，同一层级变为 **867 LUT、2,226 FF**，减少 **525 LUT**，FIFO 延迟和深度合同不变。
+
+远端同配置 `xc7a200tfbg484-3`、512 KiB L1、I-cache 2,048 项、D-cache 4,096 项、Complex profile 2、`AreaOptimized_high` 的 SoC post-synth 总量从 **134,416 LUT** 降至 **134,295 LUT**；Matrix/Vector 从 **45,123** 降至 **44,645 LUT**。post-synth WNS 从 **−16.538 ns** 改善至 **−11.914 ns**。SoC 综合仍因 LUTRAM 为 **2,230** 超过 2,000 的门槛而未通过；这一项是局部面积和时序正收益，不代表达到 100k LUT 或完成 SoC 时序验收。
+
+远端 `tb_npu_matrix_stream` 通过 12 个任务，accepted/dispatched/done 均为 12，`total task gaps=0`，L1 wait=0；完整运行日志为 `.work/area_priority_20261006/matrix_stream_fifo_circular.log`。同配置原始 SoC 报告位于远端 `.work/area_priority_20261006/soc_512k_dma_offset/`，循环 FIFO 候选位于 `.work/area_priority_20261006/soc_panel_fifo_circular/`。
