@@ -8,6 +8,8 @@
 
 记录必须包含综合范围、LUT/FF/BRAM/DSP、WNS（必要时 TNS/失败端点）、报告目录和已知局限。OOC 只能作为模块决策证据，不能代替全核 100 MHz 验收。功能回归是面积改动的前置门禁，其完整内容不在本文件重复。
 
+2026-10-07 全 SoC 目标修订：SoC 总 Slice LUT 必须低于 **100,000**，优先做可综合、易映射的面积压缩；时序仍是 FPGA 部署门槛，不能把单纯挪用 BRAM/LUTRAM 或牺牲关键吞吐当作 LUT 收益。Matrix/Vector + Complex 的 80,000 LUT 子预算继续作为内部上限。
+
 2026-10-05 面积目标修订：Matrix/Vector + Complex Slice LUT 上限调整为 **80,000**，优先实现 FPGA 可部署；此前 70,000 LUT 是已废止的更紧目标。Vivado post-synth
 hierarchical report 现会分别读取 `u_matrix_vector_engine` 和 `u_complex_engine` 的父层 LUT 行并在
 超限时停止后续布局布线。2026-10-04 的 OOC 估算为约 145,952 LUT，距离新目标至少需减少 65,952 LUT；该 OOC 估算不替代 SoC 顶层基线。历史
@@ -1683,3 +1685,9 @@ A/B 报告位于远端 `.work/dma_datapath_narrow_ooc_ab/{baseline,candidate}/`�
 SHA-256 分别为 `77d95872c713fa7e07dc3438decd8698bf7c6501c12c04c91b52e371b2615a4a` 和
 `e88fa067299ee5e605306ed0732a5a665d0fbaf665e2b78777831fb1e9a76e21`。完整 SoC 综合仍需在
 当前相同源码快照下复测，再决定这项优化是否进入整机配置；100,000 LUT 总目标尚未达到。
+
+### 7.102 调度器事件表强制 BRAM 映射试验（2026-10-07，LUT 未下降，拒绝）
+
+针对 SoC 中 scheduler 约 1,976 LUTRAM 的观测，为五份 255×19 同步事件表增加 `ram_style="block"`，尝试把复制读口存储移入 BRAM。远端 Vivado 2024.2、XC7A200T OOC 确认候选确实映射到块 RAM：`u_event_table` 使用 4 个 RAMB36 tile，层级报告为 2,101 个 Logic LUT、0 LUTRAM；整块 scheduler OOC 为 11,015 Slice LUT、30 RAMB36 与 5 RAMB18，setup WNS −0.881 ns、1 个失败端点。当前 SoC 的 BRAM 已接近 XC7A200T 上限，而事件表总 LUT 未显示下降，不能把 LUTRAM→BRAM 的资源转移算成 LUT 优化，因此恢复原 RTL 属性，不合入候选。
+
+`make -C rtl control-test` 通过，覆盖 descriptor/scheduler 集成、预取派发、等待扫描参数、join fence、双 Matrix 调度及 inline scheduler。为使后续 OOC 与生产设计一致，`probe_scheduler_actual.tcl` 补齐现行 descriptor RAM 源文件，wrapper 补齐 descriptor 输入口并将默认 `TASK_SLOTS` 对齐为 SoC 的 8。实验报告在远端 `.work/area_event_bram_20261007_r3/`。结论：这条显式属性路径只改变存储资源种类，没有达到当前的总 LUT 压缩目标。

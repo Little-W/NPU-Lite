@@ -11,6 +11,7 @@ set sources [list \
   $root/rtl/control/frontend/npu_inline_desc_decode.sv \
   $root/rtl/control/scheduler/npu_event_table_sync.sv \
   $root/rtl/control/scheduler/npu_task_cmd_sync_mem.sv \
+  $root/rtl/control/scheduler/npu_task_desc_sync_mem.sv \
   $root/rtl/control/scheduler/npu_scheduler_status_ram.sv \
   $root/rtl/control/scheduler/npu_scheduler_result_ram.sv \
   $root/rtl/control/scheduler/npu_scheduler_result_store.sv \

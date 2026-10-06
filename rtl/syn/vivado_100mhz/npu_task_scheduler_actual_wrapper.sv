@@ -4,7 +4,7 @@
  * deliberately absent from this synthesis boundary.
  */
 module npu_task_scheduler_actual_wrapper #(
-  parameter int unsigned TASK_SLOTS = 16,
+  parameter int unsigned TASK_SLOTS = 8,
   parameter int unsigned EVENT_COUNT = 255
 ) (
   input  logic          clk_i,
@@ -15,6 +15,9 @@ module npu_task_scheduler_actual_wrapper #(
   input  logic          cfe_cmd_valid_i,
   output logic          cfe_cmd_ready_o,
   input  logic [127:0]  cfe_cmd_i,
+  input  logic          cfe_desc_present_i,
+  input  logic          cfe_desc_valid_i,
+  input  logic [2047:0] cfe_desc_flat_i,
   input  logic [47:0]   input_base_i,
   input  logic [47:0]   weight_base_i,
   input  logic [47:0]   work_base_i,
