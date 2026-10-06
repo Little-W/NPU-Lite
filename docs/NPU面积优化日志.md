@@ -1149,3 +1149,79 @@ Matrix+Complex 预算因此统一使用 Vivado `report_utilization` 的同一口
 `1963856`，日志 `.work/logs/soc_area_l1_512k_tinycache_20261006.log`，目录
 `.work/area_priority_20261006/soc_l1_512k_tinycache/`。该候选只用于量出 LUT/LUTRAM 下降幅度；若面积改善，
 还需在同一 SoC DDR 对话中检查 CPU cache miss 对 DMA 提交节奏和完整 token 周期的影响，才能决定是否保留。
+
+### 7.68 512 KiB L1 tiny-cache SoC post-synth 更新（2026-10-06）
+
+远端 `soc_l1_512k_tinycache` 报告已生成，配置为 XC7A200T、120 MHz、512 KiB L1、
+`ICACHE_ENTRIES=512`、`DCACHE_ENTRIES=1024`、Matrix W4A8-only、Qwen stream-only Complex。
+同一 Vivado 层级口径下，SoC 为 **133,838 LUT**（131,865 logic LUT、1,702 LUTRAM、271 SRL）、
+101,744 FF、288 RAMB36、35 RAMB18、185 DSP；Matrix/Vector 为 **44,634 LUT**，Complex 为
+**24,809 LUT**，合计 **69,443 LUT**。因此 M+C 低于 80,000 限额 10,557 LUT，SoC 综合 LUT
+低于 XC7A200T 的 134,600 上限 762 LUT，LUTRAM 低于 2,000 的工作门槛 298 LUT。
+
+该结果相较 512 KiB、小缓存上一份 post-synth 快照的 134,126 LUT 少 **288 LUT**、LUTRAM 少
+**208**；Matrix+Complex 净增 6 LUT，说明本轮主要收益来自 CPU cache 面积，而不是计算引擎。
+PE 阵列仍保持 4 个有效 PE 配置，不以裁减计算并行度换面积。以上是 post-synth 统计，尚无布局布线
+结果，余量也很窄，暂不能宣称达到 FPGA 部署条件。
+
+时序仍是当前硬阻塞：post-synth setup WNS **−15.317 ns**，9,000 个端点失败；最差路径从 DMA
+描述符 `desc_q_reg[516]` 到 RMW beat 寄存器的 CE，经过 57 个逻辑级，估算数据延迟 23.123 ns
+（逻辑 9.092 ns、未布局路由 14.031 ns）。在增加更多面积实验前，先完成已运行的
+`same_space` DMA 预解码 OOC A/B，确认候选的 LUT、WNS 与逻辑深度；随后对 fast-burst/remaining-beat
+计算做分段流水，保持每拍接受能力和 DMA 读写重叠，再推进物理实现。当前远端报告位于
+`.work/area_priority_20261006/soc_l1_512k_tinycache/{utilization_post_synth.rpt,timing_post_synth.rpt}`。
+
+当前 M+C 子树的下一处面积复核点是 direct-array controller（11,595 LUT，其中 requant pipeline
+6,659 LUT）和 PE/datapath（约 18,005 LUT）。后续面积候选必须保留 W4A8 的 4-PE 有效吞吐，并用
+同一冻结包检查完整 token 周期及引擎窗口；不因局部 LUT 下降就裁减正在饱和的 PE 或把阶段改成串行。
+
+### 7.69 DMA `same_space` 预解码 OOC A/B（2026-10-06，面积候选拒收）
+
+为减少 L1-copy RMW 读取路径中的实时空间比较，候选在 `ST_CHECK` 锁存 `src_space == dst_space`，
+并在读响应阶段消费该标志。XC7A200T、Vivado 2024.2、相同 OOC 约束下，基线为 **5,281 LUT**、
+WNS **−0.061 ns**、16 个 setup 失败端点；候选为 **5,284 LUT**、WNS **+0.078 ns**、setup 失败
+端点为 0。两边关键路径均为 `desc_i` 到 `fast_dst_region_limit_q`，逻辑级数同为 30；这说明
+0.139 ns 的局部变化并非关键路径逻辑级数缩短，且候选增加 3 LUT。
+
+同一候选已包含在 tiny-cache SoC post-synth 快照中，但 SoC 最差路径仍为 DMA descriptor 到 RMW
+beat 控制的 57 级路径、WNS −15.317 ns。因此该 A/B 不能解释为整机时序修复，也不是正向面积
+优化；暂不为它单独提交面积收益，后续应直接拆分 burst/remaining-beat 组合计算并重新做整机门禁。
+OOC 文件位于远端 `.work/area_priority_20261006/dma_same_space_predecode_ab/{baseline,candidate}/`。
+
+### 7.70 1 MiB L1 下 Complex 精简配置与 RMS-A8 缓存缩容（2026-10-06）
+
+将 Qwen stream-only Complex 的 RMS-A8 双缓存从固定 2,048 beat 改为编译期可配置；Qwen hidden
+width 896 使用 256 beat（每缓存 2 KiB，容量覆盖 896 个 INT16 元素），generic 配置仍保留
+2,048 beat。缓存描述符超过所选容量时返回 `BAD_DESC`，避免静默越界。Complex 配置同时关闭
+Qwen 指令流未使用的 legacy slow controller 和 FP16 mixed-FMA 路径；独立 Complex 回归使用
+256-beat cache 跑完整 K=896 RMS-A8 数据向量，结果为 **2,389 cycles**，与原有吞吐路径一致；
+远端 `make -C rtl/engines complex` 全部通过。
+
+远端 XC7A200T、Vivado 2024.2、`Default`、120 MHz 约束、1 MiB L1、Matrix scalar disabled、
+`COMPLEX_QWEN_PROFILE=2`、512/1024 项 I/D cache 的 post-synth hierarchy 报告为：
+
+| 区域 | 总 LUT | Logic LUT | LUTRAM |
+| --- | ---: | ---: | ---: |
+| Matrix/Vector | 48,398 | 47,678 | 720 |
+| Complex | 28,350 | 27,266 | 1,084 |
+| Matrix/Vector + Complex | **76,748** | 74,944 | 1,804 |
+
+计算子系统低于 80,000 LUT 上限 3,252。与此前 1 MiB stream-only 2,048-beat 缓存快照的
+Matrix/Vector 48,409、Complex 34,527 相比，Matrix 减 11 LUT，Complex 减 6,177 LUT，合计减
+6,188 LUT。缓存缩容与 Complex 精简配置使这次 M+C 子目标首次收敛到预算内。
+
+该结果仍**不满足整机 FPGA 部署门槛**。完整 SoC post-synth 为 **164,955 LUT**（148,517 logic、
+16,170 LUTRAM）、105,397 FF、356 RAMB36、17 RAMB18、178 DSP；L1 为 28,285 LUT，其中一个
+bank 仍有 7,680 LUTRAM，仅映射 6 个 RAMB36，其他 15 个 bank 各映射 16 个 RAMB36。两块
+256×64 RMS 缓存也仍由 RAM64M 推断为 LUTRAM，故不能把 `ram_style=block` 属性记作 BRAM 映射
+成功。SoC 总 LUT 超出 XC7A200T 的 134,600 上限 30,355，distributed RAM 为 16,170，超过
+2,000 门槛；post-synth setup WNS **−14.705 ns**，75,396 个失败端点。Tcl 在 distributed-RAM
+门禁停止，未进入 place/route，不能宣称 FPGA 可部署或 120 MHz 通过。
+
+远端综合目录为 `.work/area_priority_20261006/soc_l1_1m_stream_cache256_bram_default/`，层级报告
+为 `utilization_post_synth.rpt`、`memory_primitives_post_synth.rpt` 和 `timing_post_synth.rpt`；完整
+控制台日志为 `.work/area_priority_20261006/soc_l1_1m_stream_cache256_bram_default.log`。本轮
+编译器窗口调度未作未经数值门禁的变更；direct-outer 调度单元测试 4 项通过。现有实测中 DMA
+覆盖 Matrix 活跃窗口约 90.86%，跨 chunk Q cache 候选因后续 token 数值错误已回退；下一步应
+先从统一 Vivado 层级报告中削减 NPU 控制/存储开销，并解决 BRAM 容量竞争与 DMA 关键路径，再
+用同一 DDR 对话 workload 证明窗口重叠提升没有增加 token 周期。

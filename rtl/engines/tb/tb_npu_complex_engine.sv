@@ -59,7 +59,9 @@ module tb_npu_complex_engine;
 
   wire unused_complex_write_intent;
   wire [19:0] unused_complex_write_intent_addr;
-  npu_complex_engine dut (
+  // Exercise the Qwen stream-only cache allocation: K=896 still fits in the
+  // 256-beat source/gamma windows (1024 INT16 elements).
+  npu_complex_engine #(.RMS_A8_CACHE_DEPTH(256)) dut (
     .write_intent_o(unused_complex_write_intent),
     .write_intent_addr_o(unused_complex_write_intent_addr),
     .external_write_hazard_i(1'b0),
@@ -247,15 +249,19 @@ module tb_npu_complex_engine;
                  l1_req_write && l1_req_addr == 20'h21208 &&
                  l1_req_wdata[0]) begin
       dynamic_ready_publish_count <= dynamic_ready_publish_count + 1;
-      if ($signed(l1.mem['h21300]) != 16 ||
-          $signed(l1.mem['h21301]) != -32 ||
-          $signed(l1.mem['h21302]) != 48 ||
-          $signed(l1.mem['h21303]) != -64 ||
-          $signed(l1.mem['h21304]) != 79 ||
-          $signed(l1.mem['h21305]) != -95 ||
-          $signed(l1.mem['h21306]) != 111 ||
-          $signed(l1.mem['h21307]) != -127)
-        $fatal(1, "RMS_A8 published before code row was ready");
+      if ($signed(l1.mem['h21300]) != 18 ||
+          $signed(l1.mem['h21301]) != -36 ||
+          $signed(l1.mem['h21302]) != 54 ||
+          $signed(l1.mem['h21303]) != -73 ||
+          $signed(l1.mem['h21304]) != 91 ||
+          $signed(l1.mem['h21305]) != -109 ||
+          $signed(l1.mem['h21306]) != 127 ||
+        l1.mem['h21307] != 8'h5a)
+        $fatal(1, "RMS_A8 code mismatch at publish: %0d %0d %0d %0d %0d %0d %0d tail=%02x",
+            $signed(l1.mem['h21300]), $signed(l1.mem['h21301]),
+            $signed(l1.mem['h21302]), $signed(l1.mem['h21303]),
+            $signed(l1.mem['h21304]), $signed(l1.mem['h21305]),
+            $signed(l1.mem['h21306]), l1.mem['h21307]);
       if (l1_get32('h21210) == 0 ||
           l1_get32('h21210) >= 32'h7f80_0000 ||
           l1_get32('h21218) == 0 ||
@@ -2266,9 +2272,9 @@ module tb_npu_complex_engine;
         $fatal(1, "DYNAMIC_A8 odd tail overwrote byte %0d", byte_index);
 
     // Function 25 fuses symmetric INT16 RMSNorm and Dynamic A8.  The common
-    // inverse-RMS factor cancels from the codes, so this exact vector checks
-    // the four-lane product/max reduction, single fixed-point scale, packing,
-    // and final M4TS publication while the scalar FP path emits metadata.
+    // inverse-RMS factor cancels from the codes, so this seven-element vector
+    // checks a partial four-lane tail, product/max reduction, one fixed-point
+    // scale, packing, and final M4TS publication.
     for (int rms_index = 0; rms_index < 8; rms_index++) begin
       case (rms_index)
         0: l1_put16('h21000 + rms_index * 2, 16'(1));
@@ -2297,7 +2303,7 @@ module tb_npu_complex_engine;
     l1_put32('h21254, 32'h3727_c5ac); // epsilon 1e-5
     setup_fp_task(
       NPU_COMPLEX_DYNAMIC_A8, 32'd25,
-      64'h21000, 64'h21100, 64'h21200, 64'h21300, 32'd8,
+      64'h21000, 64'h21100, 64'h21200, 64'h21300, 32'd7,
       32'd0, 32'd0, 32'd0, 32'd0, 32'd0
     );
     put64('h28, 64'h21240);
@@ -2308,22 +2314,52 @@ module tb_npu_complex_engine;
     dynamic_monitor_enable = 1'b1;
     submit_and_measure(NPU_STATUS_SUCCESS, rms_a8_8_cycles);
     dynamic_monitor_enable = 1'b0;
-    if (done_progress != 8 || dynamic_ready_publish_count != 1 ||
+    if (done_progress != 7 || dynamic_ready_publish_count != 1 ||
         l1_get32('h21208) !== 32'd1 || l1_get32('h2120c) !== 32'd7 ||
         l1_get32('h21210) == 0 || l1_get32('h21210) >= 32'h7f80_0000 ||
         l1_get32('h21218) == 0 || l1_get32('h21218) > 32'h7fff_ffff ||
         l1.mem['h2121c] == 0)
       $fatal(1, "RMS_A8 state/progress/publication mismatch");
-    if ($signed(l1.mem['h21300]) != 16 ||
-        $signed(l1.mem['h21301]) != -32 ||
-        $signed(l1.mem['h21302]) != 48 ||
-        $signed(l1.mem['h21303]) != -64 ||
-        $signed(l1.mem['h21304]) != 79 ||
-        $signed(l1.mem['h21305]) != -95 ||
-        $signed(l1.mem['h21306]) != 111 ||
-        $signed(l1.mem['h21307]) != -127)
+    if ($signed(l1.mem['h21300]) != 18 ||
+        $signed(l1.mem['h21301]) != -36 ||
+        $signed(l1.mem['h21302]) != 54 ||
+        $signed(l1.mem['h21303]) != -73 ||
+        $signed(l1.mem['h21304]) != 91 ||
+        $signed(l1.mem['h21305]) != -109 ||
+        $signed(l1.mem['h21306]) != 127 ||
+        l1.mem['h21307] != 8'h5a)
       $fatal(1, "RMS_A8 code vector mismatch");
-    $display("COMPLEX_RMS_A8_INT16_8 cycles=%0d", rms_a8_8_cycles);
+    $display("COMPLEX_RMS_A8_INT16_7_TAIL cycles=%0d", rms_a8_8_cycles);
+
+    // A static M4TS mode applies the compiler-provided output scale after
+    // RMSNorm. Reusing the dynamic result scale must reproduce the same A8
+    // codes and preserve STATIC_OUTPUT_SCALE when A8_READY is published.
+    begin
+      logic [31:0] dynamic_scale_bits;
+      dynamic_scale_bits = l1_get32('h21210);
+      l1_put32('h21208, 32'd2);
+      l1_put32('h2120c, 32'd7);
+      l1_put32('h21210, 32'hdead_beef);
+      l1_put32('h21214, 32'h3f80_0000);
+      l1_put32('h21250, dynamic_scale_bits);
+      for (int rms_state = 'h21218; rms_state < 'h21240; rms_state++)
+        l1.mem[rms_state] = 8'ha5;
+      for (int rms_index = 0; rms_index < 8; rms_index++)
+        l1.mem['h21300 + rms_index] = 8'h5a;
+      submit_and_expect(NPU_STATUS_SUCCESS);
+      if (done_progress != 7 || l1_get32('h21208) !== 32'd3 ||
+          l1_get32('h21210) !== dynamic_scale_bits)
+        $fatal(1, "RMS_A8 static output scale state mismatch");
+      if ($signed(l1.mem['h21300]) != 18 ||
+          $signed(l1.mem['h21301]) != -36 ||
+          $signed(l1.mem['h21302]) != 54 ||
+          $signed(l1.mem['h21303]) != -73 ||
+          $signed(l1.mem['h21304]) != 91 ||
+          $signed(l1.mem['h21305]) != -109 ||
+          $signed(l1.mem['h21306]) != 127 ||
+          l1.mem['h21307] != 8'h5a)
+        $fatal(1, "RMS_A8 static output scale code mismatch");
+    end
 
     // The Qwen2.5 hidden-width case is the throughput contract.  Uniform
     // positive codes also exercise every source beat, destination beat and

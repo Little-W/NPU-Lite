@@ -20,12 +20,19 @@ module npu_l1buf_bank #(
   // byte; explicit full-byte writes match that mapping without asking for a
   // byte-enable mode unavailable at the inferred primitive width.
   for (genvar byte_idx = 0; byte_idx < 8; byte_idx++) begin : g_byte
-    logic [7:0] memory_q [0:ROWS-1];
-    always_ff @(posedge clk_i)
-      if (read_enable_i) rdata_o[byte_idx*8 +: 8] <= memory_q[read_row_i];
-    always_ff @(posedge clk_i)
-      if (write_enable_i && wstrb_i[byte_idx])
-        memory_q[write_row_i] <= wdata_i[byte_idx*8 +: 8];
+    npu_sync_sdp_ram #(
+      .WIDTH(8),
+      .DEPTH(ROWS),
+      .BLOCK_RAM(1'b1)
+    ) u_byte_ram (
+      .clk_i(clk_i),
+      .write_valid_i(write_enable_i && wstrb_i[byte_idx]),
+      .write_addr_i(write_row_i),
+      .write_data_i(wdata_i[byte_idx*8 +: 8]),
+      .read_valid_i(read_enable_i),
+      .read_addr_i(read_row_i),
+      .read_data_o(rdata_o[byte_idx*8 +: 8])
+    );
   end
 endmodule
 `endif

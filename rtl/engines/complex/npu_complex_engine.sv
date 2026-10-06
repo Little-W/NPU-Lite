@@ -4,7 +4,19 @@ module npu_complex_engine #(
   // let the FPGA deployment profile prove this legacy route unreachable at
   // elaboration so its stream datapaths can be removed by synthesis.
   parameter bit ENABLE_GENERIC_SUM_STREAMS = 1'b1,
-  parameter bit ENABLE_GENERIC_SOFTMAX_STAT = 1'b1
+  parameter bit ENABLE_GENERIC_SOFTMAX_STAT = 1'b1,
+  // The Qwen FPGA command graph can use a deployment profile without the
+  // legacy scalar sequencer.  Unsupported fallback commands complete with an
+  // explicit ILLEGAL_OPCODE status instead of silently dropping the task.
+  parameter bit ENABLE_LEGACY_SLOW_CONTROLLER = 1'b1,
+  // The compact Qwen deployment retains only the generic NORM command in the
+  // scalar sequencer; all other supported operations must use stream engines.
+  parameter bit ENABLE_QWEN_NORM_ONLY_CONTROLLER = 1'b0,
+  // Qwen's production stream contains no binary16 mixed-arithmetic commands.
+  // Tie the mode off in that deployment profile so synthesis can remove the
+  // packed-FP16 arithmetic branches from the two shared mixed-FMA lanes.
+  parameter bit ENABLE_FP16_MIXED_PIPELINE = 1'b1,
+  parameter int unsigned RMS_A8_CACHE_DEPTH = 2048
 ) (
   input  logic          clk_i,
   input  logic          reset_n,
@@ -104,6 +116,17 @@ module npu_complex_engine #(
   logic                 slow_l1_rsp_ready;
   logic [63:0]          slow_l1_rsp_rdata;
   logic [2:0]           slow_l1_rsp_status;
+  logic                 controller_task_ready;
+  logic                 controller_done_valid;
+  logic [7:0]           controller_done_status;
+  logic [47:0]          controller_done_fault_addr;
+  logic [63:0]          controller_done_progress;
+  logic                 controller_l1_req_valid;
+  logic                 controller_l1_req_write;
+  logic [19:0]          controller_l1_req_addr;
+  logic [63:0]          controller_l1_req_wdata;
+  logic [7:0]           controller_l1_req_wstrb;
+  logic                 controller_l1_rsp_ready;
   logic                 unused_slow_write_intent;
   logic [19:0]          unused_slow_write_intent_addr;
 
@@ -1105,6 +1128,27 @@ module npu_complex_engine #(
   wire slow_task_valid = launch_q && !stream_selected_q &&
       !fp32_selected_q && !sum_selected_q && !mac_selected_q &&
       !mixed_selected_q && !dynamic_selected_q && !online_selected_q;
+  wire slow_profile_unsupported = !ENABLE_LEGACY_SLOW_CONTROLLER &&
+      (!ENABLE_QWEN_NORM_ONLY_CONTROLLER ||
+       opcode_route_q != NPU_COMPLEX_NORM);
+  wire controller_task_valid = slow_task_valid &&
+      !slow_profile_unsupported;
+  assign slow_task_ready = slow_profile_unsupported
+      ? 1'b1 : controller_task_ready;
+  assign slow_done_valid = slow_profile_unsupported
+      ? slow_task_valid : controller_done_valid;
+  assign slow_done_status = slow_profile_unsupported
+      ? NPU_STATUS_ILLEGAL_OPCODE : controller_done_status;
+  assign slow_done_fault_addr = slow_profile_unsupported
+      ? 48'd0 : controller_done_fault_addr;
+  assign slow_done_progress = slow_profile_unsupported
+      ? 64'd0 : controller_done_progress;
+  assign slow_l1_req_valid = controller_l1_req_valid;
+  assign slow_l1_req_write = controller_l1_req_write;
+  assign slow_l1_req_addr = controller_l1_req_addr;
+  assign slow_l1_req_wdata = controller_l1_req_wdata;
+  assign slow_l1_req_wstrb = controller_l1_req_wstrb;
+  assign slow_l1_rsp_ready = controller_l1_rsp_ready;
   wire stream_task_valid = launch_q && stream_selected_q;
   wire fp32_task_valid = launch_q && fp32_selected_q;
   wire sum_task_valid = launch_q && sum_selected_q && !sum_fp16_q;
@@ -1303,7 +1347,8 @@ module npu_complex_engine #(
         sum_fp16_q <= ENABLE_GENERIC_SUM_STREAMS && sum_opcode &&
                       route_mixed_fp16;
         mac_selected_q <= mac_opcode && !mac_fp16_mode;
-        mixed_selected_q <= mixed_opcode;
+        mixed_selected_q <= mixed_opcode &&
+            (ENABLE_FP16_MIXED_PIPELINE || !route_mixed_fp16);
         dynamic_selected_q <= dynamic_opcode;
         dynamic_rms_q <= dynamic_opcode && rms_a8_function;
         mixed_fp16_q <= route_mixed_fp16;
@@ -1327,6 +1372,9 @@ module npu_complex_engine #(
             fp32_opcode ? routed_fp32_desc_valid :
             mac_opcode ? routed_mac_desc_valid :
             sum_opcode ? routed_sum_desc_valid : routed_fp32_desc_valid;
+        if (!ENABLE_FP16_MIXED_PIPELINE && route_mixed_fp16 &&
+            (mixed_opcode || mac_opcode || sum_opcode))
+          launch_desc_valid_q <= 1'b0;
         launch_mac_i32_q <= route_fp32_mac_i32;
         launch_mac_row_scale_q <= route_fp32_mac_row_scale;
         launch_mac_dst_zero_q <= mul_scale_opcode;
@@ -1867,8 +1915,8 @@ module npu_complex_engine #(
   npu_mixed_fma_pipeline #(.TAG_WIDTH(23)) u_mixed_fma0 (
     .clk_i(clk_i), .reset_n(reset_n), .clear_i(fp_arith_clear),
     .s_valid_i(fma0_s_valid), .s_ready_o(fma0_s_ready),
-    .s_fp16_i((mixed_selected_q && mixed_fp16_q) ||
-              (sum_selected_q && sum_fp16_q)),
+    .s_fp16_i(ENABLE_FP16_MIXED_PIPELINE && ((mixed_selected_q && mixed_fp16_q) ||
+              (sum_selected_q && sum_fp16_q))),
     .s_a_i(fma0_s_a), .s_b_i(fma0_s_b), .s_c_i(fma0_s_c),
     .s_a_i32_i(fma0_s_a_i32),
     .s_a_fraction_bits_i(fma0_s_a_fraction_bits), .s_tag_i(fma0_s_tag),
@@ -1879,8 +1927,8 @@ module npu_complex_engine #(
   npu_mixed_fma_pipeline #(.TAG_WIDTH(23)) u_mixed_fma1 (
     .clk_i(clk_i), .reset_n(reset_n), .clear_i(fp_arith_clear),
     .s_valid_i(fma1_s_valid), .s_ready_o(fma1_s_ready),
-    .s_fp16_i((mixed_selected_q && mixed_fp16_q) ||
-              (sum_selected_q && sum_fp16_q)),
+    .s_fp16_i(ENABLE_FP16_MIXED_PIPELINE && ((mixed_selected_q && mixed_fp16_q) ||
+              (sum_selected_q && sum_fp16_q))),
     .s_a_i(fma1_s_a), .s_b_i(fma1_s_b), .s_c_i(fma1_s_c),
     .s_a_i32_i(fma1_s_a_i32),
     .s_a_fraction_bits_i(fma1_s_a_fraction_bits), .s_tag_i(fma1_s_tag),
@@ -1968,21 +2016,27 @@ module npu_complex_engine #(
   );
   assign {fma3_m_tag, fma3_m_result} = fma3_fifo_data;
 
+  generate
+  if (ENABLE_LEGACY_SLOW_CONTROLLER ||
+      ENABLE_QWEN_NORM_ONLY_CONTROLLER) begin : g_slow_controller
   npu_complex_controller #(
     .INPUT_STABLE_FOR_TASK(1'b1),
-    .ENABLE_GENERIC_SOFTMAX_STAT(ENABLE_GENERIC_SOFTMAX_STAT)
+    .ENABLE_GENERIC_SOFTMAX_STAT(ENABLE_GENERIC_SOFTMAX_STAT),
+    .ENABLE_RAW_FP32_NORM(ENABLE_LEGACY_SLOW_CONTROLLER),
+    .ENABLE_LAYER_NORM(ENABLE_LEGACY_SLOW_CONTROLLER)
   ) u_controller (
     .clk_i(clk_i),
     .reset_n(reset_n),
-    .task_valid_i(slow_task_valid),
-    .task_ready_o(slow_task_ready),
-    .opcode_i(opcode_route_q),
+    .task_valid_i(controller_task_valid),
+    .task_ready_o(controller_task_ready),
+    .opcode_i(ENABLE_QWEN_NORM_ONLY_CONTROLLER &&
+        !ENABLE_LEGACY_SLOW_CONTROLLER ? NPU_COMPLEX_NORM : opcode_route_q),
     .desc_i(desc_route_q),
-    .done_valid_o(slow_done_valid),
+    .done_valid_o(controller_done_valid),
     .done_ready_i(task_active_q && !stream_selected_q && done_ready_i),
-    .done_status_o(slow_done_status),
-    .done_fault_addr_o(slow_done_fault_addr),
-    .done_progress_o(slow_done_progress),
+    .done_status_o(controller_done_status),
+    .done_fault_addr_o(controller_done_fault_addr),
+    .done_progress_o(controller_done_progress),
     .mem_req_valid_o(ctl_mem_req_valid),
     .mem_req_ready_i(ctl_mem_req_ready),
     .mem_req_write_o(ctl_mem_req_write),
@@ -2133,17 +2187,42 @@ module npu_complex_engine #(
     .fp_alu_rsp_valid_i(fp_alu_rsp_valid),
     .fp_alu_rsp_ready_o(fp_alu_rsp_ready),
     .fp_alu_rsp_result_i(fp_alu_rsp_result),
-    .l1_req_valid_o(slow_l1_req_valid),
+    .l1_req_valid_o(controller_l1_req_valid),
     .l1_req_ready_i(slow_l1_req_ready),
-    .l1_req_write_o(slow_l1_req_write),
-    .l1_req_addr_o(slow_l1_req_addr),
-    .l1_req_wdata_o(slow_l1_req_wdata),
-    .l1_req_wstrb_o(slow_l1_req_wstrb),
+    .l1_req_write_o(controller_l1_req_write),
+    .l1_req_addr_o(controller_l1_req_addr),
+    .l1_req_wdata_o(controller_l1_req_wdata),
+    .l1_req_wstrb_o(controller_l1_req_wstrb),
     .l1_rsp_valid_i(slow_l1_rsp_valid),
-    .l1_rsp_ready_o(slow_l1_rsp_ready),
+    .l1_rsp_ready_o(controller_l1_rsp_ready),
     .l1_rsp_rdata_i(slow_l1_rsp_rdata),
     .l1_rsp_status_i(slow_l1_rsp_status)
   );
+  end else begin : g_no_legacy_slow_controller
+    assign controller_task_ready = 1'b1;
+    assign controller_done_valid = 1'b0;
+    assign controller_done_status = NPU_STATUS_ILLEGAL_OPCODE;
+    assign controller_done_fault_addr = 48'd0;
+    assign controller_done_progress = 64'd0;
+    assign controller_l1_req_valid = 1'b0;
+    assign controller_l1_req_write = 1'b0;
+    assign controller_l1_req_addr = 20'd0;
+    assign controller_l1_req_wdata = 64'd0;
+    assign controller_l1_req_wstrb = 8'd0;
+    assign controller_l1_rsp_ready = 1'b0;
+    assign ctl_mem_req_valid = 1'b0;
+    assign ctl_mem_req_write = 1'b0;
+    assign ctl_mem_req_kind = 3'd0;
+    assign ctl_mem_req_addr = 20'd0;
+    assign ctl_mem_req_dtype = 2'd0;
+    assign ctl_mem_req_value = 32'sd0;
+    assign ctl_input_word = 51'd0;
+    assign ctl_math_req_valid = 1'b0;
+    assign ctl_math_operation = 4'd0;
+    assign ctl_math_operand0 = 32'd0;
+    assign ctl_math_operand1 = 32'd0;
+  end
+  endgenerate
 
   assign unused_slow_write_intent = mem_req_write;
 
@@ -2545,7 +2624,9 @@ module npu_complex_engine #(
     .math_result_i(dynamic_math_result)
   );
 
-  npu_complex_rms_a8_stream u_rms_a8_stream (
+  npu_complex_rms_a8_stream #(
+    .CACHE_DEPTH(RMS_A8_CACHE_DEPTH)
+  ) u_rms_a8_stream (
     .clk_i(clk_i), .reset_n(reset_n),
     .task_valid_i(rms_task_valid), .task_ready_o(rms_task_ready),
     .desc_valid_i(launch_desc_valid_q),

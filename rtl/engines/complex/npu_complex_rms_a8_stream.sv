@@ -12,7 +12,11 @@
  * fixed-point scale multiplier.  A8_READY is published only after the row and
  * all Matrix-consumed M4TS words are visible.
  */
-module npu_complex_rms_a8_stream (
+module npu_complex_rms_a8_stream #(
+  // A Qwen deployment may select a smaller row cache from its known hidden
+  // size; generic builds retain enough entries for the full 8191-element ABI.
+  parameter int unsigned CACHE_DEPTH = 2048
+) (
   input  logic          clk_i,
   input  logic          reset_n,
 
@@ -81,6 +85,7 @@ module npu_complex_rms_a8_stream (
 
   localparam logic [31:0] M4TS_MAGIC = 32'h5354_344d;
   localparam logic [31:0] M4TS_VERSION = 32'd2;
+  localparam logic [31:0] M4TS_STATIC_OUTPUT_SCALE = 32'd2;
   localparam logic [31:0] QNORM_MAGIC = 32'h314d_4e51;
   localparam logic [31:0] SCALE_FLOOR = 32'h3380_0000;
   localparam logic [31:0] ONE_OVER_127 = 32'h3c01_0204;
@@ -115,7 +120,7 @@ module npu_complex_rms_a8_stream (
   logic [19:0] qparams_base_q, dst_base_q;
   logic [12:0] length_q, group_count_q;
   logic [31:0] flags_q, total_tiles_q, clipping_q;
-  logic [31:0] input_scale_q, gamma_scale_q, epsilon_q;
+  logic [31:0] input_scale_q, gamma_scale_q, epsilon_q, output_scale_q;
   logic [63:0] source_beat_q;
   // length_i is 13 bits, so a row contains at most 8191 signed INT16
   // values. 8191 * 32768^2 is strictly less than 2^43; keep the reduction
@@ -151,11 +156,10 @@ module npu_complex_rms_a8_stream (
   // Pass 1 already fetches every source/gamma beat. Keep those beats in
   // RAM-inferable arrays so pass 2 does not re-arbitrate the same L1 lines.
   // 4864 INT16 elements is the architectural maximum (1216 beats).
-  // The supported descriptor length is at most 1216 beats. Round the physical
-  // RAM depth to 2048 so FPGA tools infer BRAM without a non-power-of-two
-  // depth shim; the state machine never reads beyond group_count_q.
-  localparam int unsigned CACHE_DEPTH = 2048;
+  // The state machine never reads beyond group_count_q. A deployment-selected
+  // depth must be a power of two and large enough for the descriptor length.
   localparam int unsigned CACHE_ADDR_W = $clog2(CACHE_DEPTH);
+  localparam logic [13:0] CACHE_ELEMENTS = CACHE_DEPTH * 4;
   logic [12:0] pass2_cache_issue_q;
   logic cache_read_valid_q;
   logic [12:0] cache_read_group_q;
@@ -293,7 +297,7 @@ module npu_complex_rms_a8_stream (
   endfunction
 
   logic [32:0] pair_sumsq;
-  logic [31:0] pair_square_lane [0:3];
+  logic [31:0] source_square_q [0:3];
   logic signed [31:0] pair_product_lane [0:3];
   logic [30:0] pair_magnitude_lane [0:3];
   logic [31:0] pair_sumsq_01, pair_sumsq_23;
@@ -320,17 +324,15 @@ module npu_complex_rms_a8_stream (
         pair_magnitude_lane[pair_lane] = pair_product_lane[pair_lane][31]
             ? 31'((~pair_product_lane[pair_lane]) + 1'b1)
             : pair_product_lane[pair_lane][30:0];
-        pair_square_lane[pair_lane] =
-            $signed(source_beat_q[pair_lane*16 +: 16]) *
-            $signed(source_beat_q[pair_lane*16 +: 16]);
       end else begin
         pair_product_lane[pair_lane] = 32'sd0;
         pair_magnitude_lane[pair_lane] = 31'd0;
-        pair_square_lane[pair_lane] = 32'd0;
       end
     end
-    pair_sumsq_01 = pair_square_lane[0] + pair_square_lane[1];
-    pair_sumsq_23 = pair_square_lane[2] + pair_square_lane[3];
+    pair_sumsq_01 = (response_valid_lanes > 0 ? source_square_q[0] : 32'd0) +
+                    (response_valid_lanes > 1 ? source_square_q[1] : 32'd0);
+    pair_sumsq_23 = (response_valid_lanes > 2 ? source_square_q[2] : 32'd0) +
+                    (response_valid_lanes > 3 ? source_square_q[3] : 32'd0);
     pair_sumsq_total = {1'b0, pair_sumsq_01} + {1'b0, pair_sumsq_23};
     pair_sumsq = pair_sumsq_total;
   end
@@ -512,7 +514,16 @@ module npu_complex_rms_a8_stream (
       4'd7: begin math_operation = MATH_RSQRT; math_operand0 = math_work_q; end
       4'd8: begin math_operand0 = math_work_q; math_operand1 = input_scale_q; end
       4'd9: begin math_operand0 = math_work_q; math_operand1 = gamma_scale_q; end
-      4'd10: begin math_operand0 = math_work_q; math_operand1 = clipped_max_q; end
+      4'd10: begin
+        if ((flags_q & M4TS_STATIC_OUTPUT_SCALE) != 0) begin
+          math_operation = MATH_DIV;
+          math_operand0 = math_work_q;
+          math_operand1 = output_scale_q;
+        end else begin
+          math_operand0 = math_work_q;
+          math_operand1 = clipped_max_q;
+        end
+      end
       default: begin math_operand0 = math_work_q; math_operand1 = ONE_OVER_127; end
     endcase
   end
@@ -636,7 +647,9 @@ module npu_complex_rms_a8_stream (
   wire [CACHE_ADDR_W-1:0] cache_read_addr =
       pass2_cache_issue_q[CACHE_ADDR_W-1:0];
 
-  npu_sync_sdp_ram #(.WIDTH(64), .DEPTH(CACHE_DEPTH)) u_source_cache (
+  npu_sync_sdp_ram #(
+    .WIDTH(64), .DEPTH(CACHE_DEPTH), .BLOCK_RAM(1'b1)
+  ) u_source_cache (
     .clk_i,
     .write_valid_i(cache_write_valid && !tag_is_gamma),
     .write_addr_i(cache_write_addr), .write_data_i(l1_rsp_rdata_i),
@@ -644,7 +657,9 @@ module npu_complex_rms_a8_stream (
     .read_data_o(source_cache_read_q)
   );
 
-  npu_sync_sdp_ram #(.WIDTH(64), .DEPTH(CACHE_DEPTH)) u_gamma_cache (
+  npu_sync_sdp_ram #(
+    .WIDTH(64), .DEPTH(CACHE_DEPTH), .BLOCK_RAM(1'b1)
+  ) u_gamma_cache (
     .clk_i,
     .write_valid_i(cache_write_valid && tag_is_gamma),
     .write_addr_i(cache_write_addr), .write_data_i(l1_rsp_rdata_i),
@@ -664,7 +679,9 @@ module npu_complex_rms_a8_stream (
           l1_rsp_rdata_i[63:32] == 0;
       4'd2: qparam_word_valid =
           fp32_positive_finite(l1_rsp_rdata_i[31:0]) &&
-          fp32_positive_finite(l1_rsp_rdata_i[63:32]);
+          fp32_positive_finite(l1_rsp_rdata_i[63:32]) &&
+          (((flags_q & M4TS_STATIC_OUTPUT_SCALE) == 0) ||
+           q31_valid(l1_rsp_rdata_i[31:0]));
       default: qparam_word_valid = l1_rsp_rdata_i == 0;
     endcase
   end
@@ -685,6 +702,7 @@ module npu_complex_rms_a8_stream (
       group_count_q <= 0;
       flags_q <= 0; total_tiles_q <= 0; clipping_q <= 0;
       input_scale_q <= 0; gamma_scale_q <= 0; epsilon_q <= 0;
+      output_scale_q <= 0;
       source_beat_q <= 0;
       sumsq_q <= 0; int_to_fp32_value_q <= 0; int_to_fp32_leading_q <= 0;
       int_to_fp32_fraction_q <= 0; int_to_fp32_round_up_q <= 0;
@@ -712,6 +730,7 @@ module npu_complex_rms_a8_stream (
       code_data_q <= 0;
       for (reset_lane = 0; reset_lane < 4; reset_lane = reset_lane + 1)
         begin
+          source_square_q[reset_lane] <= 0;
           p2_product_q[reset_lane] <= 0;
           scale_product_q[reset_lane] <= 0;
           quotient_low_q[reset_lane] <= 0;
@@ -742,14 +761,19 @@ module npu_complex_rms_a8_stream (
         output_enqueue_q <= 0; prefer_write_q <= 1'b0;
       p0_reduce_valid_q <= 1'b0; p1_reduce_valid_q <= 1'b0;
       p0_reduce_sumsq_q <= '0;
-      for (reset_lane = 0; reset_lane < 4; reset_lane = reset_lane + 1)
+      for (reset_lane = 0; reset_lane < 4; reset_lane = reset_lane + 1) begin
         p0_reduce_magnitude_q[reset_lane] <= '0;
+        source_square_q[reset_lane] <= '0;
+      end
       p2_product_valid_q <= 1'b0;
         scale_product_valid_q <= 1'b0; quotient_valid_q <= 1'b0;
         code_valid_q <= 1'b0;
-        progress_q <= 0; fault_addr_q <= 0; error_q <= !desc_valid_i;
-        status_q <= desc_valid_i ? NPU_STATUS_SUCCESS : NPU_STATUS_BAD_DESC;
-        state_q <= desc_valid_i ? ST_STATE0_REQ : ST_DONE;
+        progress_q <= 0; fault_addr_q <= 0;
+        error_q <= !(desc_valid_i && length_i <= CACHE_ELEMENTS);
+        status_q <= (desc_valid_i && length_i <= CACHE_ELEMENTS)
+            ? NPU_STATUS_SUCCESS : NPU_STATUS_BAD_DESC;
+        state_q <= (desc_valid_i && length_i <= CACHE_ELEMENTS)
+            ? ST_STATE0_REQ : ST_DONE;
       end else case (state_q)
         ST_IDLE: begin end
         ST_STATE0_REQ: if (l1_request_fire) state_q <= ST_STATE0_RSP;
@@ -763,7 +787,8 @@ module npu_complex_rms_a8_stream (
         ST_STATE1_REQ: if (l1_request_fire) state_q <= ST_STATE1_RSP;
         ST_STATE1_RSP: if (l1_response_fire) begin
           if (l1_rsp_status_i != 0) fail_memory(state_base_q + 20'd8);
-          else if (l1_rsp_rdata_i[31:0] != 0 ||
+          else if ((l1_rsp_rdata_i[31:0] != 0 &&
+                    l1_rsp_rdata_i[31:0] != M4TS_STATIC_OUTPUT_SCALE) ||
                    l1_rsp_rdata_i[63:32] == 0) begin
             status_q <= NPU_STATUS_BAD_DESC; state_q <= ST_DONE;
           end else begin
@@ -799,6 +824,7 @@ module npu_complex_rms_a8_stream (
                 gamma_scale_q <= l1_rsp_rdata_i[31:0];
               end
               4'd2: begin
+                output_scale_q <= l1_rsp_rdata_i[31:0];
                 epsilon_q <= l1_rsp_rdata_i[63:32];
               end
               default: begin end
@@ -841,9 +867,17 @@ module npu_complex_rms_a8_stream (
                 maximum_q <= p1_reduce_maximum_q;
               if ((p1_reduce_maximum_q > maximum_q
                    ? p1_reduce_maximum_q : maximum_q) == 0) begin
-                activation_scale_q <= SCALE_FLOOR;
-                scale_multiplier_q <= 32'h4000_0000;
-                scale_shift_q <= 8'd54;
+                activation_scale_q <=
+                    (flags_q & M4TS_STATIC_OUTPUT_SCALE) != 0
+                        ? output_scale_q : SCALE_FLOOR;
+                if ((flags_q & M4TS_STATIC_OUTPUT_SCALE) != 0 &&
+                    q31_valid(output_scale_q)) begin
+                  scale_multiplier_q <= q31_multiplier(output_scale_q[22:0]);
+                  scale_shift_q <= q31_shift(output_scale_q[30:23]);
+                end else begin
+                  scale_multiplier_q <= 32'h4000_0000;
+                  scale_shift_q <= 8'd54;
+                end
                 code_multiplier_q <= 0; code_shift_q <= 0;
                 pass_issue_q <= 0; pass2_pair_rsp_q <= 0;
                 pass2_cache_issue_q <= 0;
@@ -872,6 +906,10 @@ module npu_complex_rms_a8_stream (
                   p0_reduce_magnitude_q[lane] <= pair_magnitude_lane[lane];
               end else begin
                 source_beat_q <= l1_rsp_rdata_i;
+                for (integer lane = 0; lane < 4; lane = lane + 1)
+                  source_square_q[lane] <=
+                      $signed(l1_rsp_rdata_i[lane*16 +: 16]) *
+                      $signed(l1_rsp_rdata_i[lane*16 +: 16]);
               end
             end
           end
@@ -890,6 +928,22 @@ module npu_complex_rms_a8_stream (
               code_multiplier_q <= {1'b0, 1'b1, math_result[22:0]};
               code_shift_q <= q31_shift(math_result[30:23]);
               math_step_q <= 4'd3; state_q <= ST_INT_TO_FP32_CAPTURE;
+            end
+          end else if (math_step_q == 4'd10 &&
+                       (flags_q & M4TS_STATIC_OUTPUT_SCALE) != 0) begin
+            if (!q31_valid(math_result) || !q31_valid(output_scale_q)) begin
+              status_q <= NPU_STATUS_NUMERIC_EXCEPTION; state_q <= ST_DONE;
+            end else begin
+              code_multiplier_q <= {1'b0, 1'b1, math_result[22:0]};
+              code_shift_q <= q31_shift(math_result[30:23]);
+              activation_scale_q <= output_scale_q;
+              scale_multiplier_q <= q31_multiplier(output_scale_q[22:0]);
+              scale_shift_q <= q31_shift(output_scale_q[30:23]);
+              pass_issue_q <= 0; pass2_pair_rsp_q <= 0;
+              pass2_cache_issue_q <= 0;
+              cache_read_valid_q <= 1'b0;
+              pass2_write_rsp_q <= 0; output_enqueue_q <= 0;
+              p2_product_valid_q <= 1'b0; state_q <= ST_PASS2;
             end
           end else if (math_step_q == 4'd11) begin
             if (math_result[30:0] < SCALE_FLOOR[30:0]) begin
@@ -1099,6 +1153,12 @@ module npu_complex_rms_a8_stream (
         default: state_q <= ST_IDLE;
       endcase
     end
+  end
+
+  initial begin
+    if (CACHE_DEPTH < 2 || CACHE_DEPTH > 2048 ||
+        (CACHE_DEPTH & (CACHE_DEPTH - 1)) != 0)
+      $error("RMS_A8 CACHE_DEPTH must be a power of two in [2, 2048]");
   end
 
   wire unused_fma_inputs = ^{fma0_rsp_tag_i, fma1_req_ready_i,

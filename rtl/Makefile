@@ -421,6 +421,7 @@ memory-test: mif-arbiter-test mif-read-lookahead-test
 		-Mdir $(GEN_DIR)/memory_smoke \
 		-o Vtb_memory_smoke \
 		npu_rtl_pkg.sv \
+		common/npu_sync_sdp_ram.sv \
 		memory/npu_l1buf.sv \
 		memory/npu_axi_mif_master.sv \
 		memory/tb_memory_smoke.sv
@@ -455,7 +456,7 @@ l1-bank-test: l1-panel-address-test
 		--top-module tb_l1_bank_parallel \
 		-Mdir $(BUILD_DIR)/l1_bank_parallel \
 		-MAKEFLAGS "OBJCACHE= OPT_FAST=-O2 OPT_SLOW=-O0" \
-		npu_rtl_pkg.sv memory/npu_l1buf.sv memory/tb_l1_bank_parallel.sv
+		npu_rtl_pkg.sv common/npu_sync_sdp_ram.sv memory/npu_l1buf.sv memory/tb_l1_bank_parallel.sv
 	$(BUILD_DIR)/l1_bank_parallel/Vtb_l1_bank_parallel
 
 .PHONY: l1-panel-address-test
@@ -465,7 +466,7 @@ l1-panel-address-test:
 		--top-module tb_l1_panel_address \
 		--Mdir $(BUILD_DIR)/l1_panel_address \
 		-MAKEFLAGS "OBJCACHE= OPT_FAST=-O2 OPT_SLOW=-O0" \
-		npu_rtl_pkg.sv memory/npu_l1buf.sv memory/tb_l1_panel_address.sv
+		npu_rtl_pkg.sv common/npu_sync_sdp_ram.sv memory/npu_l1buf.sv memory/tb_l1_panel_address.sv
 	$(BUILD_DIR)/l1_panel_address/Vtb_l1_panel_address
 
 mv-bank-test:
@@ -473,7 +474,7 @@ mv-bank-test:
 	$(VERILATOR) --binary -j 4 $(VERILATOR_SIM) \
 		--top-module tb_mv_bank_parallel -Mdir $(BUILD_DIR)/mv_bank_parallel \
 		-MAKEFLAGS "OBJCACHE= OPT_FAST=-O2 OPT_SLOW=-O0" \
-		npu_rtl_pkg.sv memory/npu_l1buf.sv \
+		npu_rtl_pkg.sv common/npu_sync_sdp_ram.sv memory/npu_l1buf.sv \
 		engines/context/npu_mv_bypass_cache.sv \
 		engines/context/npu_mv_l1_request_fifo.sv \
 		engines/context/npu_mv_memory_path.sv engines/tb/tb_mv_bank_parallel.sv
@@ -650,6 +651,7 @@ matrix-stream-test:
 		npu_rtl_pkg.sv \
 		engines/npu_engine_pkg.sv \
 		$(CONTROL_SCHEDULER_SRCS) \
+		common/npu_sync_sdp_ram.sv \
 		memory/npu_l1buf.sv \
 		engines/matrix/npu_matrix_scalar_local_psum_ram.sv \
 		engines/matrix/npu_matrix_scalar_datapath.sv \

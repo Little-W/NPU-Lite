@@ -4,6 +4,12 @@ VIVADO ?= vivado
 PART ?= xc7a200tfbg484-3
 JOBS ?= 4
 SYNTH_DIRECTIVE ?= Default
+MATRIX_SCALAR_ENABLE ?= 0
+# 0=generic legacy controller, 1=Qwen NORM-only controller, 2=stream-only
+# (select only when the exported program replaces final NORM with RMS_A8).
+COMPLEX_QWEN_PROFILE ?= 1
+ICACHE_ENTRIES ?= 2048
+DCACHE_ENTRIES ?= 4096
 ROOT := $(abspath ../..)
 BUILD_DIR ?= $(ROOT)/.work/vivado_soc_xc7a200t_120mhz
 FLOW := $(abspath run_xc7a200t_soc_120mhz.tcl)
@@ -15,7 +21,7 @@ synth:
 	  RDI_SESSION_INFO="$(BUILD_DIR)/vivado_session" \
 	  "$(VIVADO)" -mode batch -notrace -journal vivado.jou \
 	  -log vivado_internal.log -source "$(FLOW)" \
-	  -tclargs "$(BUILD_DIR)" "$(PART)" "$(JOBS)" "$(SYNTH_DIRECTIVE)" 2>&1 | tee vivado.log
+	  -tclargs "$(BUILD_DIR)" "$(PART)" "$(JOBS)" "$(SYNTH_DIRECTIVE)" "$(MATRIX_SCALAR_ENABLE)" "$(COMPLEX_QWEN_PROFILE)" "$(ICACHE_ENTRIES)" "$(DCACHE_ENTRIES)" 2>&1 | tee vivado.log
 
 clean:
 	rm -rf "$(BUILD_DIR)"

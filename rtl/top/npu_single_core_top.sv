@@ -16,6 +16,10 @@ module npu_single_core_top #(
     parameter bit VECTOR_ENABLE = 1'b1,
     parameter bit COMPLEX_GENERIC_SUM_STREAMS = 1'b1,
     parameter bit COMPLEX_GENERIC_SOFTMAX_STAT = 1'b1,
+    parameter bit COMPLEX_FP16_MIXED_PIPELINE = 1'b1,
+    parameter bit COMPLEX_LEGACY_SLOW_CONTROLLER = 1'b1,
+    parameter bit COMPLEX_QWEN_NORM_ONLY_CONTROLLER = 1'b0,
+    parameter int unsigned COMPLEX_RMS_A8_CACHE_DEPTH = 2048,
     // Keep the AXI read ring configurable so SoC builds can trade a small
     // amount of buffering for better DDR latency hiding.  The default keeps
     // the historical eight-burst contract; performance builds may override
@@ -1305,7 +1309,12 @@ module npu_single_core_top #(
 
     npu_complex_engine #(
         .ENABLE_GENERIC_SUM_STREAMS(COMPLEX_GENERIC_SUM_STREAMS),
-        .ENABLE_GENERIC_SOFTMAX_STAT(COMPLEX_GENERIC_SOFTMAX_STAT)
+        .ENABLE_GENERIC_SOFTMAX_STAT(COMPLEX_GENERIC_SOFTMAX_STAT),
+        .ENABLE_FP16_MIXED_PIPELINE(COMPLEX_FP16_MIXED_PIPELINE),
+        .ENABLE_LEGACY_SLOW_CONTROLLER(COMPLEX_LEGACY_SLOW_CONTROLLER),
+        .ENABLE_QWEN_NORM_ONLY_CONTROLLER(
+            COMPLEX_QWEN_NORM_ONLY_CONTROLLER),
+        .RMS_A8_CACHE_DEPTH(COMPLEX_RMS_A8_CACHE_DEPTH)
     ) u_complex_engine (
         .write_intent_o(complex_write_intent),
         .write_intent_addr_o(complex_write_intent_addr),
