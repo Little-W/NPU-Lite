@@ -1499,3 +1499,7 @@ MQR4 controller 仅逐字段检查 descriptor 的前 216 bytes，尾部 40 bytes
 ### 7.90 L1 响应移位队列缩至 3 项试验（2026-10-06，SRL 未推断且 LUT 增加，撤回）
 
 每个普通 L1 客户端的响应 credit 上限为 3，尝试把逐 bit 的 4 级响应 shift register 缩成 3 级。`make -C rtl l1-bank-test memory-test` 功能回归通过，但 XC7A200T、512 KiB L1、16 bank 的 Vivado 2024.2 OOC 显示，4 项基线为 **17,407 LUT（其中 402 个 SRL/LUT）/3,896 FF**；3 项候选没有继续推断 SRL，改为 **17,761 LUT/5,080 FF**，多 **354 LUT 和 1,184 FF**，BRAM 仍为 128。候选因此撤回。该综合结果说明浅于工具 SRL 推断阈值的移位链会把节省的 SRL 展开为触发器和选择逻辑；不能仅按队列最大占用缩窄 RTL 向量。A/B 报告在 `.work/area_priority_20261006/l1_rsp_depth_ab/`。
+
+### 7.91 外部 descriptor cache 容量 OOC 扫描（2026-10-06，缩小后 LUT 增加，保留 512 项）
+
+为评估 cache 是否能成为全 SoC 的 LUT 压缩点，用同一 Vivado 2024.2、XC7A200T、10 ns OOC 源码扫描 `DESC_CACHE_ENTRIES=64/128/512`。LUT 分别为 **8,221/8,398/7,939**，BRAM Tile 均为 **30**；64/128 项分别比 512 项多 **282/459 LUT**，只少 421/372 FF。由于 2,048-bit descriptor 的宽存储使 BRAM 横向切片数不随深度明显变化，单纯缩小直接映射容量没有省下 BRAM，反而增加 LUT。SoC 默认 512 项保持不变；报告位于 `.work/area_priority_20261006/desc_cache_sweep/entries{64,128,512}/`。
