@@ -1347,3 +1347,20 @@ interconnect 6,329。后续不能把零散的十至数百 LUT 编码风格收益
 再以同一整机 profile 做 OOC 与 SoC A/B。基线和候选报告位于远端
 `.work/area_priority_20261006/desc_profile_mul_ooc/{baseline_run,candidate_run,candidate2_run}/`，
 日志为 `logs/ab.log` 和 `logs/candidate2.log`。
+
+### 7.80 MQR4 scale/requant 并行 lane 减半（2026-10-06，SoC 100 MHz A/B 待整机报告）
+
+为降低 Matrix/Vector 主面积，尝试将 MQR4 scale、tile-max 和最终 requant 的并行 lane 从 4 路减到
+2 路；矩阵乘法 PE 数、输入输出 ABI 和计算结果不变，较宽输出按每批 2 列推进。控制器中的列边界
+判断同步使用 lane 数，tile-max 仅对有效的两路做比较。矩阵功能和 MQR4 执行测试通过。
+
+远端 Vivado 2024.2、XC7A200T 的 Matrix/Vector OOC A/B（W4A8 profile、8.333 ns）显示，LUT
+**47,341→44,417（−2,924，−6.18%）**，FF **35,749→33,928（−1,821）**，DSP **80→68**；setup WNS
+**+0.137→−0.501 ns**，候选有 74 个 setup failing endpoints。MQR4 phase microtest 中，v3 为
+**702→814 cycles（+16.0%）**，v4 为 **1,367→1,585 cycles（+16.0%）**。因此该方法以控制器/后处理吞吐
+换取可观的 Matrix OOC 面积，不能声称保持了 120 MHz 时序或完整模型性能。
+
+整机候选综合正在远端执行，目标约束为 10.000 ns；只有整机 post-synth LUT、LUTRAM 和 WNS 报告生成后，
+才能决定是否保留。第一次临时脚本误用了 8.333 ns XDC，未作为 100 MHz 证据，已终止；正确的 10 ns
+运行目录为 `.work/area_priority_20261006/soc_mqr4_2lane_100mhz_corrected/`。3-lane 中间候选已撤回：
+其 OOC 面积 **48,909 LUT**，大于 4-lane 基线，MQR4 microtest 也慢约 6.7%，不进入 RTL。

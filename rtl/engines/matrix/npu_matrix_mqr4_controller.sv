@@ -30,8 +30,8 @@ module npu_matrix_mqr4_controller #(
   localparam logic [31:0] M4TS_MAGIC = 32'h5354_344d;
   localparam logic [31:0] M4TS_READY = 32'h1;
   localparam logic [31:0] M4TS_REDUCED = 32'h2;
-  localparam integer unsigned SCALE_LANES = 4;
-  localparam logic [4:0] SCALE_LANE_COUNT = 5'd4;
+  localparam integer unsigned SCALE_LANES = 2;
+  localparam logic [4:0] SCALE_LANE_COUNT = 5'd2;
 
   typedef enum logic [6:0] {
     IDLE, CHECK, VALIDATE, MEM_REQ, MEM_WAIT, STATE0,
@@ -344,7 +344,8 @@ module npu_matrix_mqr4_controller #(
     : wide_q[wide_stream_column][63:0];
   wire [4:0] final_columns_remaining = desc_tile_cols[4:0]-column_q;
   wire [2:0] final_batch_columns = final_columns_remaining >=
-    SCALE_LANE_COUNT ? 3'd4 : final_columns_remaining[2:0];
+    SCALE_LANE_COUNT ? {1'b0,SCALE_LANE_COUNT[1:0]} :
+    final_columns_remaining[2:0];
   wire [3:0] final_wide_beat_count = desc_compact_wide
     ? {1'b0,final_batch_columns} : {final_batch_columns,1'b0};
   wire [3:0] final_wide_req_column = desc_compact_wide
@@ -1217,7 +1218,7 @@ module npu_matrix_mqr4_controller #(
                 wide_q[column_q[3:0]+4'(lane)] <= accum_candidate_q[lane];
                 common_shift_q[column_q[3:0]+4'(lane)] <= accum_shift_q[lane];
               end
-            if ({27'd0,column_q} + 32'd4 >= desc_tile_cols) begin
+            if ({27'd0,column_q} + {27'd0,SCALE_LANE_COUNT} >= desc_tile_cols) begin
               if (group_q+1'b1 >= group_count_q) begin
                 if (!activation_sum_cache_hit_q)
                   activation_sum_cache_valid_q <= 1'b1;
@@ -1322,8 +1323,7 @@ module npu_matrix_mqr4_controller #(
         TILE_MAX_REDUCE_PAIR: begin
           tile_pair_max_q[0] <= aligned_magnitude_q[0] > aligned_magnitude_q[1]
             ? aligned_magnitude_q[0] : aligned_magnitude_q[1];
-          tile_pair_max_q[1] <= aligned_magnitude_q[2] > aligned_magnitude_q[3]
-            ? aligned_magnitude_q[2] : aligned_magnitude_q[3];
+          tile_pair_max_q[1] <= '0;
           state_q <= TILE_MAX_REDUCE_GROUP;
         end
         TILE_MAX_REDUCE_GROUP: begin
@@ -1336,7 +1336,7 @@ module npu_matrix_mqr4_controller #(
             status_q <= NPU_STATUS_NUMERIC_EXCEPTION; state_q <= DONE;
           end else begin
             if (tile_batch_max_q > tile_max_q) tile_max_q <= tile_batch_max_q;
-            if ({27'd0,column_q} + 32'd4 >= desc_tile_cols) begin
+            if ({27'd0,column_q} + {27'd0,SCALE_LANE_COUNT} >= desc_tile_cols) begin
               column_q <= 0;
               mem_write_q <= 1;
               wide_req_q <= 0;
@@ -1704,7 +1704,7 @@ module npu_matrix_mqr4_controller #(
             for (integer lane=0; lane<SCALE_LANES; lane=lane+1)
               if (mul_lane_active[lane])
                 output_code_q[column_q[3:0]+4'(lane)] <= final_code[lane];
-            if ({27'd0,column_q} + 32'd4 >= desc_tile_cols) begin
+            if ({27'd0,column_q} + {27'd0,SCALE_LANE_COUNT} >= desc_tile_cols) begin
               beat_q <= 0;
               mem_write_q <= 1;
               state_q <= FIN_STORE_PREP;
