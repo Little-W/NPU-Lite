@@ -1503,3 +1503,7 @@ MQR4 controller 仅逐字段检查 descriptor 的前 216 bytes，尾部 40 bytes
 ### 7.91 外部 descriptor cache 容量 OOC 扫描（2026-10-06，缩小后 LUT 增加，保留 512 项）
 
 为评估 cache 是否能成为全 SoC 的 LUT 压缩点，用同一 Vivado 2024.2、XC7A200T、10 ns OOC 源码扫描 `DESC_CACHE_ENTRIES=64/128/512`。LUT 分别为 **8,221/8,398/7,939**，BRAM Tile 均为 **30**；64/128 项分别比 512 项多 **282/459 LUT**，只少 421/372 FF。由于 2,048-bit descriptor 的宽存储使 BRAM 横向切片数不随深度明显变化，单纯缩小直接映射容量没有省下 BRAM，反而增加 LUT。SoC 默认 512 项保持不变；报告位于 `.work/area_priority_20261006/desc_cache_sweep/entries{64,128,512}/`。
+
+### 7.92 Descriptor continuation 中间算术窄化（2026-10-06，功能通过但 LUT 增加，撤回）
+
+Continuation tile 最多处理 16 列，试着把列数和 profile group count 从 32 bit 显式收窄，并把 profile 字节计算改写为 25×5 bit 乘法后左移 3 位。`make -C rtl external-desc-integration-test` 通过，新增位宽告警已消除；但同一外部 descriptor loader、Vivado 2024.2/XC7A200T/10 ns OOC 中，LUT **7,939→8,133（+194）**、FF **4,406→4,426（+20）**、BRAM Tile 均为 30。候选撤回。原始 32-bit 表达式已由综合器得到更小实现，显式收窄并没有转化成更低成本的乘法网络。A/B 报告位于 `.work/area_priority_20261006/desc_width_ab/`。
