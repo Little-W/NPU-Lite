@@ -1299,3 +1299,16 @@ setup WNS 从 **−0.454 ns 恶化到 −0.828 ns**，两版各有一个 setup �
 | mixed stream 剪除 | 22,459 | 22,087 | 372 | 78 | +0.769 ns | −0.016 ns / 64 |
 
 本配置 OOC 减少 **5,503 LUT（19.7%）**；setup WNS 不变，hold 失败端点减少 40。通用 `make -C rtl/engines complex` 回归通过，SoC `make -C soc lint-integration` 退出码为 0。完整 SoC `AreaOptimized_high` post-synth 正在远端运行，目录为 `.work/area_priority_20261006/soc_mixed_fma_pruned/`；在整机报告出炉前，本项只记为 Complex OOC 正向，不把 OOC 减量外推成 SoC 实测，也不声称达到 100,000 LUT 目标。OOC 对照报告在 `.work/area_priority_20261006/complex_soc_{base,nomixed}/`。
+
+### 7.77 W4A8-only 下静态屏蔽 W6A8 descriptor（2026-10-06，判负并撤回）
+
+尝试在 `W4A8_ONLY=1` 时将 direct-array controller 的 `incoming_w6a8` 译码条件常量化为 0，保留
+通用参数关闭时的 W6A8 路径。完整 `matrix-direct-array` 与 `matrix-direct-array-w4a8-profile` 仿真
+均通过，但相同 Vivado OOC 配置 `SCALAR_ENABLE=0`、`VECTOR_ENABLE=0`、`MATRIX_W4A8_ONLY=1` 下，
+候选从 **47,341 增至 49,541 LUT**（+2,200）；controller 层从 13,987 增至 15,005 LUT，PE 层也
+出现少量网表增长。setup WNS 从 **+0.137 ns 降至 −0.531 ns**。因此仅把未由 SoC 包使用的 W6
+译码写成参数常量没有减少网表，且恶化 OOC setup；候选已撤回，当前 RTL 保留原行为。
+
+候选和基线报告分别在远端 `.work/area_priority_20261006/matrix_w6_candidate/` 与
+`matrix_w6_base/`。该结果提示 W4A8 专用化要围绕 PE、控制状态和 descriptor 合同整体裁剪并作
+层级 A/B，局部常量布尔条件不能作为面积收益的替代证据。
