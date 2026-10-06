@@ -1800,3 +1800,9 @@ Scheduler 的事件等待者查询会对每个任务槽重复判断“非 FREE �
 同一 Direct Array Engine、XC7A200T、Vivado 2024.2、100 MHz OOC A/B 结果拒绝此写法：Slice LUT **30,504→31,913（+1,409）**，FF **22,800→22,813**，DSP 56、BRAM 17 均不变；setup WNS **+1.816→+1.915 ns**，hold WNS 均为 +0.023 ns。乘积寄存器虽然缩窄，但候选仍将其扩展到 64 位进入动态移位，并增加 shift<7 的左移回退，导致选择/移位网络抵消并超过寄存器节省。候选仅保存在 `.work/mqr1_product_width_20261007/ooc/`，未修改生产 RTL。下一轮若继续利用 M24，应以实际 profile 的 shift≥7 合同直接缩窄 quotient/舍入锥并验证真实 32K profile；仍须完整 Matrix/Vector 和 SoC OOC 面积时序门禁，不能只凭乘法器位宽推断收益。
 
 同日追加的“Q31 shift≥7 专用窄 quotient”候选在通用 Direct Array 回归中失败：合法 W4A8 requant 向量使用小于 7 的 shift，结果从参考 `−19` 错到饱和值 `127`。由于 MQR1 公共 ABI 允许 shift 1–63，当前通用硬件不能把 Qwen profile 的窄范围当全局前提。该隔离候选在取得 OOC 报告前终止；结论为功能合同不足、无生产 RTL 修改，也不计面积收益。完整 Direct Array 日志位于 `.work/mqr1_product_width_20261007/direct_array_v2_run.log`。
+
+### 7.112 MQR1 byte 选择显式 case 化的候选拒收（2026-10-07）
+
+尝试将 RNE guard/sticky 路径中按 `round_byte_index` 选择 64-bit product 字节的变量右移，改写为 8 路静态 byte-slice `case`。MQR1 随机舍入等价回归与完整 Direct Array 回归通过；K=4864 仍为 3,586 cycles，PE active/available 9,728/9,728。
+
+远端同一 Direct Array Engine、XC7A200T、Vivado 2024.2、100 MHz OOC A/B 显示 LUT **30,504→30,787（+283）**，FF **22,800→22,823**，DSP/BRAM 不变；setup WNS **+1.816→+1.873 ns**，hold 两版均 +0.023 ns。显式 case 提高了 slack，却增加 LUT，因此不符合当前面积首要目标，生产 RTL 保持原始可变 byte-select 写法。报告位于远端 `.work/mqr1_byte_mux_20261007/ooc/candidate/`，回归日志位于 `.work/mqr1_byte_mux_20261007/direct_array_run.log`。
