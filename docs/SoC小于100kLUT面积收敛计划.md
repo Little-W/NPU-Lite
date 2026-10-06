@@ -78,3 +78,9 @@ INT32 seed 与全 K 界限允许时，是否能把状态进一步压至 33-bit�
 33-bit 的进一步 OOC 尝试已判负：它相对 40-bit 增加 619 LUT、BRAM 数不变，且 WNS 从 +1.315 ns
 降为 +0.816 ns，故 RTL 已恢复为 40-bit。下一轮重点转向 MQR4/SoC shell 等层级，而不是继续压缩
 PE context 的数学最小宽度。
+
+已启动包含 40-bit PE 的新一轮完整 SoC 综合：XC7A200T、100 MHz、`AreaOptimized_high`、1 MiB L1、
+I-cache 2048 项、D-cache 4096 项、descriptor cache 512 项、Vivado 16 threads。远端 PID **3003424**，
+工作目录/日志为 `.work/area_priority_20261006/soc_after_pe40_16t/`；最近日志仍在 Matrix MQR4 FSM
+综合，post-synth LUT/层级/timing 报告尚未生成。原 PID 2869037 的单线程综合仍保留运行，不作为
+本版 SoC 结果。
