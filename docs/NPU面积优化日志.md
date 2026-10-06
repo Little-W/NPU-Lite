@@ -1467,3 +1467,13 @@ tile；WNS 都为 **+1.166 ns**，WHS 都为 **+0.013 ns**，setup/hold 失败�
 这是 Matrix/Vector OOC 结果，尚未复跑同配置完整 SoC；当前 SoC 综合任务在本候选改动前已开始，
 不能用其结果代表本版。后续可以验证 33-bit 最小有符号状态：由 `8×1024×4864` 点积界限与
 INT32 seed 推导后，signed 33-bit 已覆盖总和，但须重新通过全 K 边界与 OOC setup/hold 门禁。
+
+### 7.86 W4A8 33-bit 状态缩窄候选（2026-10-06，拒绝）
+
+按 signed 范围，W4A8 最大点积与 signed INT32 seed 可放入 33-bit；因此试将 40-bit context/累加器
+再缩为 33-bit。PE、Direct Array 与 Qwen `K=4864` profile 回归均通过，周期仍为 **3,585**，
+`pe_active=pe_available=9,728`。但远端同条件 100 MHz Matrix/Vector OOC 从 40-bit 版本的
+**42,745 LUT / 33,469 FF / 17.5 BRAM tile** 变为 **43,364 LUT / 33,451 FF / 17.5 BRAM tile**：
+LUT 多 **619**，BRAM 不变；WNS 从 **+1.315 ns** 降为 **+0.816 ns**，WHS 均为 +0.022 ns。
+因此窄化没有带来物理存储块收益，反而增加 LUT 并减小 setup 余量。候选 RTL 已撤回，继续采用
+40-bit context。报告位于远端 `.work/area_priority_20261006/pe_singleaccum33_candidate_100m/ooc/`。
