@@ -136,6 +136,7 @@ module npu_task_scheduler #(
   localparam int unsigned MATRIX_ACTIVE_ENTRIES = 2;
 
   logic [3:0]    task_state_q        [TASK_SLOTS];
+  logic [TASK_SLOTS-1:0] task_waiter_active;
   logic [11:0]   task_command_id_q   [TASK_SLOTS];
   logic [3:0]    task_engine_q       [TASK_SLOTS];
   logic [7:0]    task_opcode_q       [TASK_SLOTS];
@@ -678,6 +679,15 @@ module npu_task_scheduler #(
     return (state == NPU_TASK_SUCCESS) || (state == NPU_TASK_ERROR);
   endfunction
 
+  /* Share the per-slot live-task decode across event-reference searches. */
+  always_comb begin
+    for (int unsigned slot = 0; slot < TASK_SLOTS; slot++) begin
+      task_waiter_active[slot] =
+        (task_state_q[slot] != NPU_TASK_FREE) &&
+        !terminal_state(task_state_q[slot]);
+    end
+  end
+
   function automatic logic event_has_live_waiter(
     input logic [11:0] event_ref
   );
@@ -686,8 +696,7 @@ module npu_task_scheduler #(
       found = 1'b0;
       if (event_ref != NPU_EVENT_NONE) begin
         for (int unsigned slot = 0; slot < TASK_SLOTS; slot++) begin
-          if ((task_state_q[slot] != NPU_TASK_FREE) &&
-              !terminal_state(task_state_q[slot]) &&
+          if (task_waiter_active[slot] &&
               ((task_wait0_q[slot] == event_ref) ||
                ((task_wait1_q[slot] == event_ref) &&
                 (task_wait1_q[slot] != task_wait0_q[slot])))) begin

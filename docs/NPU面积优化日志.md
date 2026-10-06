@@ -1786,3 +1786,9 @@ Icarus Direct Array 回归覆盖通用 INT8/INT16、W4A8、requant、compact/MQR
 同一 XC7A200T、Vivado 2024.2、W4A8_ONLY=1、MQR1 enabled、100 MHz OOC A/B 否定了该候选：Direct Array Engine 从 **30,504 LUT 增至 38,373 LUT（+7,869）**，FF 从 22,800 降至 21,514，DSP 从 56 降至 44，BRAM tile 均为 25；setup WNS **+1.816→+1.809 ns**，hold WNS **+0.023→+0.019 ns**。层级报告显示 requant pipeline 从 7,721 增至 12,742 LUT，controller 本体从 4,832 增至 7,632 LUT。面积增加远超可接受范围，不能以减少 DSP/FF 作为 LUT 收益，因此恢复 8 路生产结构，不合入 RTL。
 
 该结果说明减少流水 lane 并不必然降低 LUT；当前候选中运行时 chunk 索引和更窄 pipeline 参数还导致综合映射明显变差。OOC 报告与源 SHA 位于远端 `.work/mqr1_lane4_ooc_20261007/{baseline,candidate}/`。下一步针对 MQR1 优先检查流水内部常量乘法/舍入的 LUT 映射与多位宽共享，再对 scheduler、descriptor 和 SoC shell 做层级 OOC；全 SoC 100k 门槛仍以同配置整机综合为准。
+
+### 7.110 Scheduler 等待者活跃判定共享（OOC 正向，收益很小）
+
+Scheduler 的事件等待者查询会对每个任务槽重复判断“非 FREE 且非终态”。将这组状态译码提取为共享 `task_waiter_active` 向量，供等待者搜索复用；任务状态转移、8 槽容量、255 项事件表和双 Matrix 并行接口均未改变。Scheduler 双 Matrix 调度、派发预取及结果存储回归通过。
+
+远端 Vivado 2024.2、XC7A200T、8 槽/255 事件、相同 wrapper 与 100 MHz OOC A/B：Slice LUT 从 **8,504 降至 8,496（−8，约 −0.09%）**，FF 从 12,017 降至 12,016；BRAM/DSP 未变。setup WNS 两版均为 **−0.454 ns**，hold WNS 均为 **+0.048 ns**。这是可重复的轻微 OOC 收益，没有时序回退，但不足以对 122,182 LUT SoC 的约 22,182 LUT 缺口产生可见影响，不能外推或抵扣整机面积。RTL 仅因该项收益保留；后续需要转向千级 LUT 的描述符/控制存储与 SoC 外围结构，且保留 100 MHz 正时序门禁。A/B 利用率、层级和时序报告位于远端 `.work/scheduler_waiter_share_20261007/{baseline,candidate}/`。
