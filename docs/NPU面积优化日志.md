@@ -1446,3 +1446,24 @@ tile；WNS 都为 **+1.166 ns**，WHS 都为 **+0.013 ns**，setup/hold 失败�
 
 这是局部 OOC 的面积收益，不抵扣 100k SoC 缺口 25,871 LUT。合入后仍须以相同 1 MiB SoC 配置
 复综合，并继续压缩 MQR1/MQR4、Complex 与 SoC shell。
+
+### 7.85 W4A8 双部分和折叠为单 40-bit 累加态（2026-10-06，100 MHz OOC 正向）
+
+在同一个 W4A8 静态配置下，将每拍两个有符号 24-bit subtotal 先相加为有符号 25-bit contribution，
+再累加到每个 context 的 40-bit 状态。INT32 C/partial seed 符号扩展后直接装入该状态；读出时直接
+符号扩展，不再将两条独立累加 lane 相加。W4A8 每个 PE 每个 K 最多处理 8 个 4×8 MAC，绝对点积
+上界为 `4864×8×1024=39,845,888`；加上完整 signed INT32 seed 仍远在 signed 40-bit 范围内。描述符
+校验继续限制 `K<=4864`。乘法器数量、每周期 MAC 发射量、累加 context 数和 Direct Array 指令均不变。
+
+`make -C rtl outer-pe-test direct-array-test` 与
+`make -C rtl/engines outer-pe-w4a8-compact matrix-direct-array-w4a8-profile` 通过。`K=4864` 分组
+测试仍为 **3,585 cycles**，`pe_active=pe_available=9,728`。远端 Vivado 2024.2，XC7A200T、
+`MATRIX_W4A8_ONLY=1`，Matrix/Vector OOC 同源基线为 44,417 LUT、33,928 FF、33.5 BRAM tile、68 DSP；
+本候选为 **42,745 LUT、33,469 FF、17.5 BRAM tile、68 DSP**，净减 **1,672 LUT（3.76%）**、459 FF
+及 16 BRAM tile。100 MHz WNS/WHS 从 +1.166/+0.013 ns 改善到 **+1.315/+0.022 ns**，setup/hold
+失败端点均为 0。相对 80-bit seed+partial 原始基线，累计节省 2,087 LUT 与 24 BRAM tile。报告位于
+远端 `.work/area_priority_20261006/pe_singleaccum_candidate_100m/ooc/`。
+
+这是 Matrix/Vector OOC 结果，尚未复跑同配置完整 SoC；当前 SoC 综合任务在本候选改动前已开始，
+不能用其结果代表本版。后续可以验证 33-bit 最小有符号状态：由 `8×1024×4864` 点积界限与
+INT32 seed 推导后，signed 33-bit 已覆盖总和，但须重新通过全 K 边界与 OOC setup/hold 门禁。

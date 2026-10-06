@@ -68,3 +68,9 @@ W4A8 专用 PE 候选完成严格远端 OOC A/B：同一输入源树中，仅 PE
 100k 收敛。候选在 120 MHz 单独综合为 WNS −0.501 ns，最差路径位于 MQR4 `red_overflow_q`，
 所以 120 MHz 仍未通过。本轮详细记录见 `NPU面积优化日志.md` 7.84 节及远端目录
 `.work/area_priority_20261006/pe_compact_candidate_100m/`。
+
+随后将 W4A8 两个 subtotal 在累加前折叠为一个 25-bit contribution，PE context 从 64-bit 再压到
+40-bit。100 MHz Matrix/Vector OOC 为 42,745 LUT、33,469 FF、17.5 BRAM tile、68 DSP；相对先前
+64-bit context 版本再减 1,672 LUT、459 FF、16 BRAM tile，WNS/WHS 为 +1.315/+0.022 ns，K=4864
+周期与 PE 利用率不变。该结果仍是 OOC；系统面积目标只认完整 SoC 同配置复综合。下一步验证完整
+INT32 seed 与全 K 界限允许时，是否能把状态进一步压至 33-bit。详见 `NPU面积优化日志.md` 7.85 节。
