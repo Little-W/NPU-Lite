@@ -1495,3 +1495,7 @@ MQR4 controller 仅逐字段检查 descriptor 的前 216 bytes，尾部 40 bytes
 `make -C rtl/engines matrix-mqr4-exec matrix-mqr4-profile` 通过，v2/v3/v4、双行状态归约、边界 shift、profile 错误 drain 均覆盖。代表性 MQR4 phase 周期变化：v3 phase1 `513→665`（+29.6%），v4 双行 phase1 `1022→1326`（+29.7%）；v3 phase3 `171→275`（+60.8%），v4 phase3 `338→546`（+61.5%）。PE issue 计数保持不变。全模型 token 性能影响尚未测得，不能据此推断端到端 token/s。
 
 远端 Vivado 2024.2、XC7A200T、10 ns standalone MQR4 controller OOC（同一 committed 2-lane baseline 对比 1-lane candidate）：LUT **10,310→7,929（−2,381，−23.1%）**，FF **8,458→7,544（−914）**，DSP **12→6**，BRAM tile 均为 0.5；setup WNS **+1.413→+0.990 ns**，WHS 均为 +0.008 ns，均无 setup/hold failing endpoint。OOC 证明该候选在 100 MHz 有正 slack；尚不等于全 SoC WNS 或 <100k LUT 验收。报告在远端 `.work/area_priority_20261006/mqr4_scale_lanes_ab/lane1/`。
+
+### 7.90 L1 响应移位队列缩至 3 项试验（2026-10-06，SRL 未推断且 LUT 增加，撤回）
+
+每个普通 L1 客户端的响应 credit 上限为 3，尝试把逐 bit 的 4 级响应 shift register 缩成 3 级。`make -C rtl l1-bank-test memory-test` 功能回归通过，但 XC7A200T、512 KiB L1、16 bank 的 Vivado 2024.2 OOC 显示，4 项基线为 **17,407 LUT（其中 402 个 SRL/LUT）/3,896 FF**；3 项候选没有继续推断 SRL，改为 **17,761 LUT/5,080 FF**，多 **354 LUT 和 1,184 FF**，BRAM 仍为 128。候选因此撤回。该综合结果说明浅于工具 SRL 推断阈值的移位链会把节省的 SRL 展开为触发器和选择逻辑；不能仅按队列最大占用缩窄 RTL 向量。A/B 报告在 `.work/area_priority_20261006/l1_rsp_depth_ab/`。
