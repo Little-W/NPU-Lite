@@ -39,19 +39,28 @@ module npu_matrix_outer_pe #(
   // by the datapath). Keep the generic 48-bit contract for other profiles,
   // but avoid storing sixteen redundant sign bits in each of 64 contexts.
   localparam int unsigned SEED_BITS = W4A8_ONLY ? 32 : 48;
-  // A W4xA8 product is bounded by 1024 in magnitude. The descriptor validator
-  // currently caps W4A8 K at 4864; use the wider 13-bit field maximum 8191 as
-  // a conservative PE bound. Keep generic modes on their existing 32-bit lanes.
+  // A W4xA8 product is bounded by 1024 in magnitude. Even the 13-bit K field
+  // maximum of 8191 keeps one signed 24-bit product lane in range; the
+  // descriptor validator applies the tighter operational cap of 4864.
+  // Generic modes retain their existing 32-bit lanes.
   localparam int unsigned ACCUM_LANE_BITS = W4A8_ONLY ? 24 : 32;
-  localparam int unsigned ACCUM_STATE_BITS = 2 * ACCUM_LANE_BITS;
-  localparam int unsigned CONTEXT_WORD_BITS = ACCUM_STATE_BITS + SEED_BITS;
+  localparam bit COMPACT_W4A8_CONTEXTS = W4A8_ONLY &&
+      (ACCUM_CONTEXTS == 64) && PIPELINED_PRODUCT;
+  // W4A8 has two independently accumulated product lanes plus a 32-bit C
+  // seed. Store the seed in a widened first lane (40 bits) instead of
+  // keeping a separate 32-bit field. K<=4864 bounds each product lane below
+  // 24 bits, and 40 bits safely holds signed INT32 C plus the dot product.
+  localparam int unsigned ACCUM_STATE_BITS = COMPACT_W4A8_CONTEXTS ? 64 :
+                                             2 * ACCUM_LANE_BITS;
+  localparam int unsigned CONTEXT_SEED_BITS = COMPACT_W4A8_CONTEXTS ? 0 : SEED_BITS;
+  localparam int unsigned CONTEXT_WORD_BITS = ACCUM_STATE_BITS +
+                                              CONTEXT_SEED_BITS;
 
   function automatic logic [63:0] expand_accumulator_lanes(
     input logic [ACCUM_STATE_BITS-1:0] value
   );
-    if (W4A8_ONLY)
-      expand_accumulator_lanes = {
-        {8{value[47]}}, value[47:24], {8{value[23]}}, value[23:0]};
+    if (COMPACT_W4A8_CONTEXTS)
+      expand_accumulator_lanes = value;
     else
       expand_accumulator_lanes = {{(64-ACCUM_STATE_BITS){1'b0}}, value};
   endfunction
@@ -132,6 +141,7 @@ module npu_matrix_outer_pe #(
   logic signed [47:0] alt_normalized_value;
   logic signed [47:0] third_normalized_value;
   logic signed [47:0] fourth_normalized_value;
+  logic signed [40:0] w4a8_total [0:3];
 
   wire [1:0] decoded_dtype = W4A8_ONLY ? NPU_DTYPE_INT8 : dtype_i;
   wire dtype_supported = W4A8_ONLY
@@ -339,6 +349,11 @@ module npu_matrix_outer_pe #(
       logic [CONTEXT_WORD_BITS-1:0] bank_a_data_q [0:3];
       logic [CONTEXT_WORD_BITS-1:0] bank_b_data_q [0:3];
       logic [CONTEXT_WORD_BITS-1:0] bank_last_write_q [0:3];
+      logic signed [47:0] bank_a_seed [0:3];
+      logic signed [47:0] bank_b_seed [0:3];
+      logic [CONTEXT_WORD_BITS-1:0] bank_load_word [0:3];
+      logic [CONTEXT_WORD_BITS-1:0] bank_shift_word [0:3];
+      logic [CONTEXT_WORD_BITS-1:0] bank_write_word [0:3];
       logic [15:0] bank_valid_q [0:3];
       logic [3:0] bank_last_write_valid_q;
       logic [3:0] bank_a_valid_q;
@@ -374,6 +389,29 @@ module npu_matrix_outer_pe #(
         logic [3:0] bank_b_addr;
         logic [CONTEXT_WORD_BITS-1:0] bank_b_din;
 
+        if (COMPACT_W4A8_CONTEXTS) begin : g_compact_seed
+          assign bank_a_seed[bank] = 48'sd0;
+          assign bank_b_seed[bank] = 48'sd0;
+          assign bank_load_word[bank] = {
+            24'd0, {8{accum_load_value_i[31]}}, accum_load_value_i[31:0]};
+          assign bank_shift_word[bank] = {
+            24'd0, {8{output_shift_value_i[31]}}, output_shift_value_i[31:0]};
+          assign bank_write_word[bank] = lane_accum_sum;
+        end else begin : g_seed_field
+          assign bank_a_seed[bank] = {{(48-SEED_BITS){
+              bank_a_selected_data[bank][CONTEXT_WORD_BITS-1]}},
+              bank_a_selected_data[bank][CONTEXT_WORD_BITS-1:ACCUM_STATE_BITS]};
+          assign bank_b_seed[bank] = {{(48-SEED_BITS){
+              bank_b_data_q[bank][CONTEXT_WORD_BITS-1]}},
+              bank_b_data_q[bank][CONTEXT_WORD_BITS-1:ACCUM_STATE_BITS]};
+          assign bank_load_word[bank] = {
+            accum_load_value_i[SEED_BITS-1:0], {ACCUM_STATE_BITS{1'b0}}};
+          assign bank_shift_word[bank] = {
+            output_shift_value_i[SEED_BITS-1:0], {ACCUM_STATE_BITS{1'b0}}};
+          assign bank_write_word[bank] = {
+            active_seed[SEED_BITS-1:0], lane_accum_sum};
+        end
+
         always @* begin
           bank_b_en = 1'b0;
           bank_b_we = 1'b0;
@@ -383,19 +421,17 @@ module npu_matrix_outer_pe #(
             bank_b_en = 1'b1;
             bank_b_we = 1'b1;
             bank_b_addr = write_context_slot;
-            bank_b_din = {accum_load_value_i[SEED_BITS-1:0],
-                          {ACCUM_STATE_BITS{1'b0}}};
+            bank_b_din = bank_load_word[bank];
           end else if (bank_b_shift[bank]) begin
             bank_b_en = 1'b1;
             bank_b_we = 1'b1;
             bank_b_addr = write_context_slot;
-            bank_b_din = {output_shift_value_i[SEED_BITS-1:0],
-                          {ACCUM_STATE_BITS{1'b0}}};
+            bank_b_din = bank_shift_word[bank];
           end else if (bank_b_write[bank]) begin
             bank_b_en = 1'b1;
             bank_b_we = 1'b1;
             bank_b_addr = active_context_slot;
-            bank_b_din = {active_seed[SEED_BITS-1:0], lane_accum_sum};
+            bank_b_din = bank_write_word[bank];
           end else if (bank_b_read[bank]) begin
             bank_b_en = 1'b1;
             bank_b_addr = input_read_slot;
@@ -462,28 +498,37 @@ module npu_matrix_outer_pe #(
           else
             bank_a_selected_data[bank] = '0;
         end
-        read_lane_accum = expand_accumulator_lanes(
-          bank_a_selected_data[0][ACCUM_STATE_BITS-1:0]);
-        read_alt_lane_accum = expand_accumulator_lanes(
-          bank_a_selected_data[1][ACCUM_STATE_BITS-1:0]);
-        read_third_lane_accum = expand_accumulator_lanes(
-          bank_a_selected_data[2][ACCUM_STATE_BITS-1:0]);
-        read_fourth_lane_accum = expand_accumulator_lanes(
-          bank_a_selected_data[3][ACCUM_STATE_BITS-1:0]);
-        read_seed = {{(48-SEED_BITS){bank_a_selected_data[0][CONTEXT_WORD_BITS-1]}},
-                     bank_a_selected_data[0][CONTEXT_WORD_BITS-1:ACCUM_STATE_BITS]};
-        read_alt_seed = {{(48-SEED_BITS){bank_a_selected_data[1][CONTEXT_WORD_BITS-1]}},
-                         bank_a_selected_data[1][CONTEXT_WORD_BITS-1:ACCUM_STATE_BITS]};
-        read_third_seed = {{(48-SEED_BITS){bank_a_selected_data[2][CONTEXT_WORD_BITS-1]}},
-                           bank_a_selected_data[2][CONTEXT_WORD_BITS-1:ACCUM_STATE_BITS]};
-        read_fourth_seed = {{(48-SEED_BITS){bank_a_selected_data[3][CONTEXT_WORD_BITS-1]}},
-                            bank_a_selected_data[3][CONTEXT_WORD_BITS-1:ACCUM_STATE_BITS]};
-        active_lane_accum = bank_b_valid_q[active_context_bank]
-          ? bank_b_data_q[active_context_bank][ACCUM_STATE_BITS-1:0] : '0;
-        active_seed = bank_b_valid_q[active_context_bank]
-          ? {{(48-SEED_BITS){bank_b_data_q[active_context_bank][CONTEXT_WORD_BITS-1]}},
-             bank_b_data_q[active_context_bank][CONTEXT_WORD_BITS-1:ACCUM_STATE_BITS]}
-          : 48'sd0;
+        if (COMPACT_W4A8_CONTEXTS) begin
+          read_lane_accum = bank_a_selected_data[0][63:0];
+          read_alt_lane_accum = bank_a_selected_data[1][63:0];
+          read_third_lane_accum = bank_a_selected_data[2][63:0];
+          read_fourth_lane_accum = bank_a_selected_data[3][63:0];
+          read_seed = bank_a_seed[0];
+          read_alt_seed = bank_a_seed[1];
+          read_third_seed = bank_a_seed[2];
+          read_fourth_seed = bank_a_seed[3];
+          active_lane_accum = bank_b_valid_q[active_context_bank]
+            ? bank_b_data_q[active_context_bank][63:0] : '0;
+          active_seed = bank_b_valid_q[active_context_bank]
+            ? bank_b_seed[active_context_bank] : 48'sd0;
+        end else begin
+          read_lane_accum = expand_accumulator_lanes(
+            bank_a_selected_data[0][ACCUM_STATE_BITS-1:0]);
+          read_alt_lane_accum = expand_accumulator_lanes(
+            bank_a_selected_data[1][ACCUM_STATE_BITS-1:0]);
+          read_third_lane_accum = expand_accumulator_lanes(
+            bank_a_selected_data[2][ACCUM_STATE_BITS-1:0]);
+          read_fourth_lane_accum = expand_accumulator_lanes(
+            bank_a_selected_data[3][ACCUM_STATE_BITS-1:0]);
+          read_seed = bank_a_seed[0];
+          read_alt_seed = bank_a_seed[1];
+          read_third_seed = bank_a_seed[2];
+          read_fourth_seed = bank_a_seed[3];
+          active_lane_accum = bank_b_valid_q[active_context_bank]
+            ? bank_b_data_q[active_context_bank][ACCUM_STATE_BITS-1:0] : '0;
+          active_seed = bank_b_valid_q[active_context_bank]
+            ? bank_b_seed[active_context_bank] : 48'sd0;
+        end
       end
     end else if (ACCUM_CONTEXTS == 64) begin : g_phase_banked_accum_reads
       assign write_context_bank = accum_control_context_i[5:4];
@@ -535,7 +580,12 @@ module npu_matrix_outer_pe #(
   endgenerate
 
   generate
-    if (W4A8_ONLY) begin : g_w4a8_accum_adder
+    if (COMPACT_W4A8_CONTEXTS) begin : g_compact_w4a8_accum_adder
+      assign lane_accum_sum[39:0] = active_lane_accum[39:0] +
+        {{16{active_contribution[23]}}, active_contribution[23:0]};
+      assign lane_accum_sum[63:40] = active_lane_accum[63:40] +
+        active_contribution[47:24];
+    end else if (W4A8_ONLY) begin : g_w4a8_accum_adder
       assign lane_accum_sum[23:0] =
         active_lane_accum[23:0] + active_contribution[23:0];
       assign lane_accum_sum[47:24] =
@@ -553,6 +603,14 @@ module npu_matrix_outer_pe #(
   /* Normalize the private segmented state only at the result boundary, then
    * add the independent old-C seed. */
   always @* begin
+    w4a8_total[0] = $signed({read_lane_accum[39], read_lane_accum[39:0]}) +
+                    $signed({{17{read_lane_accum[63]}}, read_lane_accum[63:40]});
+    w4a8_total[1] = $signed({read_alt_lane_accum[39], read_alt_lane_accum[39:0]}) +
+                    $signed({{17{read_alt_lane_accum[63]}}, read_alt_lane_accum[63:40]});
+    w4a8_total[2] = $signed({read_third_lane_accum[39], read_third_lane_accum[39:0]}) +
+                    $signed({{17{read_third_lane_accum[63]}}, read_third_lane_accum[63:40]});
+    w4a8_total[3] = $signed({read_fourth_lane_accum[39], read_fourth_lane_accum[39:0]}) +
+                    $signed({{17{read_fourth_lane_accum[63]}}, read_fourth_lane_accum[63:40]});
     int8_total =
       $signed({read_lane_accum[31], read_lane_accum[31:0]}) +
       $signed({read_lane_accum[63], read_lane_accum[63:32]});
@@ -572,14 +630,21 @@ module npu_matrix_outer_pe #(
     fourth_normalized_value = read_fourth_seed;
     case (decoded_dtype)
       NPU_DTYPE_INT8: begin
-        normalized_value = read_seed +
-          {{15{int8_total[32]}}, int8_total};
-        alt_normalized_value = read_alt_seed +
-          {{15{alt_int8_total[32]}}, alt_int8_total};
-        third_normalized_value = read_third_seed +
-          {{15{third_int8_total[32]}}, third_int8_total};
-        fourth_normalized_value = read_fourth_seed +
-          {{15{fourth_int8_total[32]}}, fourth_int8_total};
+        if (COMPACT_W4A8_CONTEXTS) begin
+          normalized_value = {{7{w4a8_total[0][40]}}, w4a8_total[0]};
+          alt_normalized_value = {{7{w4a8_total[1][40]}}, w4a8_total[1]};
+          third_normalized_value = {{7{w4a8_total[2][40]}}, w4a8_total[2]};
+          fourth_normalized_value = {{7{w4a8_total[3][40]}}, w4a8_total[3]};
+        end else begin
+          normalized_value = read_seed +
+            {{15{int8_total[32]}}, int8_total};
+          alt_normalized_value = read_alt_seed +
+            {{15{alt_int8_total[32]}}, alt_int8_total};
+          third_normalized_value = read_third_seed +
+            {{15{third_int8_total[32]}}, third_int8_total};
+          fourth_normalized_value = read_fourth_seed +
+            {{15{fourth_int8_total[32]}}, fourth_int8_total};
+        end
       end
       default: begin
         normalized_value = read_seed + read_lane_accum[47:0];

@@ -60,3 +60,11 @@ MQR4 one-lane 实验目录。
 final-RNE FSM 阶段，尚未产出层级资源报告。本轮 L1 OOC 改写的 138 LUT 收益不能抵消整机缺口；
 先等待该整机报告，再决定是否复跑包含最新 L1 RTL 的同配置综合，并推进 Matrix/Complex 与 SoC
 shell 的大块裁剪或并行度取舍。
+
+W4A8 专用 PE 候选完成严格远端 OOC A/B：同一输入源树中，仅 PE 文件分别使用提交基线与候选，
+其余 RTL、Vivado 版本和 XC7A200T 目标保持一致。100 MHz 下候选从 44,832 LUT 降到 44,417 LUT，
+同时减少 300 FF 和 8 BRAM tile；WNS/WHS 与基线分别同为 +1.166/+0.013 ns，setup/hold 失败端点
+均为 0。此 415 LUT 收益只属于 Matrix/Vector OOC，不能直接从 SoC 快照扣减，也不足以证明整机
+100k 收敛。候选在 120 MHz 单独综合为 WNS −0.501 ns，最差路径位于 MQR4 `red_overflow_q`，
+所以 120 MHz 仍未通过。本轮详细记录见 `NPU面积优化日志.md` 7.84 节及远端目录
+`.work/area_priority_20261006/pe_compact_candidate_100m/`。

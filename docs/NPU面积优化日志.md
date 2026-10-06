@@ -1424,3 +1424,25 @@ FF **3,894→3,896**，RAMB36 均为 **128**，LUTRAM 均为 **402**；setup WNS
 直接计入整机结果。综合报告和 Verilator 构建保存在 `.work/area_priority_20261006/l1_priority_shared/`。
 同时测了两种 L1 仲裁扁平化候选：从 one-hot grant 重新编码银行选择的版本多 **203 LUT**；将 64-bit
 银行数据改为 one-hot AND/OR 归约的版本多 **1,785 LUT**，均不进入正式 RTL。
+
+### 7.84 W4A8-only PE 合并 seed 与部分和（2026-10-06，100 MHz OOC 正向）
+
+在 `W4A8_ONLY && ACCUM_CONTEXTS==64 && PIPELINED_PRODUCT` 静态配置下，把独立 INT32 seed 并入
+64-bit context word：低 40 bit 保存有符号 seed 与低部分和，高 24 bit 保存第二个部分和。W4A8
+描述符校验将 K 限制为 4864；单条部分和的绝对值最多为 `4864×8×128=4,980,736`，40-bit 合并
+状态可同时容纳该部分和与完整 INT32 seed。通用多位宽配置仍使用原状态布局。没有减少 PE、乘法器、
+发射相位或每周期 MAC 数。
+
+`make -C rtl outer-pe-test direct-array-test` 与
+`make -C rtl/engines outer-pe-w4a8-compact matrix-direct-array-w4a8-profile` 均通过；Qwen
+`K=4864` 分组用例为 **3,585 cycles**，`pe_active=pe_available=9,728`。远端 Vivado 2024.2、
+`xc7a200tfbg484-3`、`SCALAR_ENABLE=0/VECTOR_ENABLE=0/MATRIX_W4A8_ONLY=1`、相同 RTL 其余文件、
+`synth_design+opt_design` 的 100 MHz OOC A/B：基线 **44,832 LUT / 34,228 FF / 41.5 BRAM tile**；
+候选 **44,417 LUT / 33,928 FF / 33.5 BRAM tile**。减少 **415 LUT（0.93%）**、300 FF 和 8 BRAM
+tile；WNS 都为 **+1.166 ns**，WHS 都为 **+0.013 ns**，setup/hold 失败端点均为 0。该 A/B 证明
+本次修改没有恶化 100 MHz OOC 时序。候选单独在 120 MHz 约束下 WNS 为 **−0.501 ns**，最差路径
+落在 MQR4 `red_overflow_q`，因此它不是 120 MHz 时序通过证明；整机 SoC 综合仍在运行。报告保存在
+远端 `.work/area_priority_20261006/pe_compact_candidate_100m/{ooc_100m,ooc_100m_base,ooc_120m}/`。
+
+这是局部 OOC 的面积收益，不抵扣 100k SoC 缺口 25,871 LUT。合入后仍须以相同 1 MiB SoC 配置
+复综合，并继续压缩 MQR1/MQR4、Complex 与 SoC shell。
