@@ -38,6 +38,7 @@ module npu_l1buf #(
   parameter int unsigned L1_BYTES  = 1024 * 1024,
   parameter int unsigned BANKS     = 16,
   parameter int unsigned PANEL_LANES = 32,
+  parameter bit PANEL_BC_64B_ALIGNED = 1'b0,
   localparam int unsigned CLIENT_W = (CLIENTS <= 1) ? 1 : $clog2(CLIENTS),
   localparam int unsigned WORDS    = L1_BYTES / 8,
   localparam int unsigned ROWS     = WORDS / BANKS,
@@ -146,6 +147,8 @@ module npu_l1buf #(
   logic [BANKS-1:0] panel_b_bank_enable_q;
   logic [ROW_W-1:0] panel_bank_row [BANKS];
   logic [63:0] panel_bank_wdata [BANKS];
+  logic [63:0] panel_rotated_write_data [BANKS];
+  logic [63:0] panel_rotated_read_data [BANKS];
   logic panel_capture_valid_q, panel_capture_last_q;
   logic panel_capture_phase_q, panel_capture_b_only_q, panel_capture_read_q;
   logic [PANEL_LANES-1:0] panel_capture_lanes_q;
@@ -297,6 +300,17 @@ module npu_l1buf #(
         panel_req_dtype_i != NPU_DTYPE_INT8 && panel_req_dtype_i != NPU_DTYPE_INT16 &&
         panel_req_dtype_i != NPU_DTYPE_INT32)
       panel_input_status = NPU_L1_PROTOCOL_ERROR;
+    // Optional SoC profile: W4A8 B/C storage is 64-byte aligned. Compact-A
+    // deliberately remains byte-group packed and can start in any bank.
+    if (PANEL_BC_64B_ALIGNED) begin
+      if (panel_req_write_i || panel_req_dtype_i == NPU_DTYPE_INT32) begin
+        if (panel_input_c_start[5:0] != 0)
+          panel_input_status = NPU_L1_PROTOCOL_ERROR;
+      end else begin
+        if (panel_input_b_start[5:0] != 0)
+          panel_input_status = NPU_L1_PROTOCOL_ERROR;
+      end
+    end
   end
 
   assign panel_input_main_start =
@@ -344,25 +358,58 @@ module npu_l1buf #(
     end
     assign panel_bank_row[bank] = panel_phase_q || panel_stage_b_only_q
         ? b_row_q : main_row_q;
-    assign panel_bank_wdata[bank] = g_panel_rotate[BANK_W].write_data[bank];
+    assign panel_bank_wdata[bank] = panel_rotated_write_data[bank];
   end
-  // A shared circular permutation preserves all bank lanes with four mux
-  // stages. Writes map logical lanes to banks; reads perform the inverse.
-  for (genvar level = 0; level <= BANK_W; level++) begin : g_panel_rotate
-    logic [63:0] write_data [BANKS];
-    logic [63:0] read_data [BANKS];
+  // B/C starts are 64-byte aligned, so their bank index is only 0 or 8 and
+  // needs one half swap. Compact-A keeps its generic barrel read because its
+  // per-group byte stride can be smaller than 64 bytes (M=1 uses 8 bytes).
+  if (PANEL_BC_64B_ALIGNED && BANKS == 16) begin : g_panel_rotate_bc_aligned
     for (genvar bank = 0; bank < BANKS; bank++) begin : g_word
-      if (level == 0) begin : g_input
-        assign write_data[bank] = panel_stage_wdata_q[bank*64 +: 64];
-        assign read_data[bank] = bank_rdata[bank];
-      end else begin : g_stage
-        assign write_data[bank] = panel_main_start_bank_q[level-1]
-            ? g_panel_rotate[level-1].write_data[(bank + BANKS - (1 << (level-1))) % BANKS]
-            : g_panel_rotate[level-1].write_data[bank];
-        assign read_data[bank] = panel_capture_start_bank_q[level-1]
-            ? g_panel_rotate[level-1].read_data[(bank + (1 << (level-1))) % BANKS]
-            : g_panel_rotate[level-1].read_data[bank];
+      assign panel_rotated_write_data[bank] = panel_main_start_bank_q[BANK_W-1]
+          ? panel_stage_wdata_q[((bank + BANKS/2) % BANKS)*64 +: 64]
+          : panel_stage_wdata_q[bank*64 +: 64];
+    end
+    for (genvar level = 0; level <= BANK_W; level++) begin : g_a_read_rotate
+      logic [63:0] read_data [BANKS];
+      for (genvar bank = 0; bank < BANKS; bank++) begin : g_word
+        if (level == 0) begin : g_input
+          assign read_data[bank] = bank_rdata[bank];
+        end else begin : g_stage
+          assign read_data[bank] = panel_capture_start_bank_q[level-1]
+              ? g_a_read_rotate[level-1].read_data[(bank + (1 << (level-1))) % BANKS]
+              : g_a_read_rotate[level-1].read_data[bank];
+        end
       end
+    end
+    for (genvar bank = 0; bank < BANKS; bank++) begin : g_read_output
+      wire [63:0] half_swap_read_data = panel_capture_start_bank_q[BANK_W-1]
+          ? bank_rdata[(bank + BANKS/2) % BANKS]
+          : bank_rdata[bank];
+      assign panel_rotated_read_data[bank] =
+          (panel_capture_phase_q || panel_capture_b_only_q)
+          ? half_swap_read_data : g_a_read_rotate[BANK_W].read_data[bank];
+    end
+  end else begin : g_panel_rotate_generic
+    for (genvar level = 0; level <= BANK_W; level++) begin : g_panel_rotate
+      logic [63:0] write_data [BANKS];
+      logic [63:0] read_data [BANKS];
+      for (genvar bank = 0; bank < BANKS; bank++) begin : g_word
+        if (level == 0) begin : g_input
+          assign write_data[bank] = panel_stage_wdata_q[bank*64 +: 64];
+          assign read_data[bank] = bank_rdata[bank];
+        end else begin : g_stage
+          assign write_data[bank] = panel_main_start_bank_q[level-1]
+              ? g_panel_rotate[level-1].write_data[(bank + BANKS - (1 << (level-1))) % BANKS]
+              : g_panel_rotate[level-1].write_data[bank];
+          assign read_data[bank] = panel_capture_start_bank_q[level-1]
+              ? g_panel_rotate[level-1].read_data[(bank + (1 << (level-1))) % BANKS]
+              : g_panel_rotate[level-1].read_data[bank];
+        end
+      end
+    end
+    for (genvar bank = 0; bank < BANKS; bank++) begin : g_output
+      assign panel_rotated_write_data[bank] = g_panel_rotate[BANK_W].write_data[bank];
+      assign panel_rotated_read_data[bank] = g_panel_rotate[BANK_W].read_data[bank];
     end
   end
 
@@ -486,7 +533,7 @@ module npu_l1buf #(
         ? {{(PANEL_LANES-16)*64{1'b0}}, panel_gather_q} : '0;
     for (int lane = 0; lane < PANEL_LANES; lane++)
       if (panel_capture_read_q && panel_capture_lanes_q[lane])
-        panel_capture_data[lane*64 +: 64] = g_panel_rotate[BANK_W].read_data[lane % BANKS];
+        panel_capture_data[lane*64 +: 64] = panel_rotated_read_data[lane % BANKS];
   end
 
   always_ff @(posedge clk_i or negedge reset_n) begin

@@ -1619,7 +1619,7 @@ Verilator 回归通过，SoC `lint-integration` 退出码为 0；但 controller 
 收益过小且时序变差，故已撤回 RTL，不计入优化结果。A/B 报告保存在远端
 `.work/area_100k_mqr4_desc_register_ab/{baseline,candidate}/`。
 
-### 7.100 W4A8 B/C bank 旋转简化（2026-10-07，整机验证进行中）
+### 7.100 W4A8 B/C bank 旋转简化（2026-10-07，L1 面积正向、整机未通过）
 
 1 MiB L1BUF 的 16-bank panel 读写旋转是明显的外围逻辑热点。编译器 Direct W4A8 布局保证 B
 group、tile C 和 C pair 起址按 64B 对齐，但 compact-A 的 group 步长随 M 变化：M=1 时只有
@@ -1636,9 +1636,16 @@ group、tile C 和 C pair 起址按 64B 对齐，但 compact-A 的 group 步长�
 **+0.077ns 变为 −0.791ns**，失败端点由 0 增至 30；最坏路径位于普通 bank 仲裁/请求计数，未经过
 panel 旋转。因此此 OOC 数据证明面积收益，但尚不接受时序结论。
 
-符合 compact-A 合同的 SoC 完整综合正在远端运行，目录为
-`.work/soc_l1_bc_aligned_20261007/`。只有整机 LUT 与 post-synth/route 时序报告齐全后，才决定
-是否保留该候选；此前一版“所有面板 64B 对齐”的初步候选已停止，不计为有效结果。
+符合 compact-A 合同的完整 SoC post-synth 已结束，远端目录为
+`.work/soc_l1_bc_aligned_20261007/`。结果为 **122,182 LUT**（116,320 logic LUT、5,594 LUTRAM、
+268 SRL）、96,572 FF、364 RAMB36、1 RAMB18、167 DSP；NPU 子系统为 97,930 LUT。L1BUF 层级为
+**13,585 LUT**，相对同表旧基线 17,168 LUT 减少 **3,583 LUT（20.9%）**。但全 SoC setup WNS
+**−11.511 ns**、19,121 个失败端点；综合脚本还因 LUTRAM **5,594 > 2,000** 的整机门槛拒绝，
+未进入 post-route。1 MiB L1BUF 的 BRAM 映射检查通过（256 RAMB36、该层级没有 LUTRAM），因此超限
+来自 SoC 其它存储/逻辑，不能归咎于 L1 主存阵列。该候选的 L1 局部 LUT 收益和地址合同回归有效，
+但当前整机配置仍不满足 FPGA 资源与时序要求；后续需按 `memory_primitives_post_synth.rpt` 清理
+其它 LUTRAM 映射，并继续降低整机关键路径和 LUT 总量。此前一版“所有面板 64B 对齐”的候选已停止，
+不计入结果。
 
 对同一 125,901 LUT 基线的层级表继续下钻后，Matrix/Vector 的面积热点可分为：Direct controller
 12,358 LUT（其中 requant pipeline 7,019、其余 controller 5,339），datapath 16,844（A-root cache

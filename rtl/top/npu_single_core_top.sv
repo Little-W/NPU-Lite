@@ -1424,7 +1424,8 @@ module npu_single_core_top #(
     npu_l1buf #(
         .CLIENTS(L1_CLIENTS),
         .L1_BYTES(L1_BYTES),
-        .BANKS(L1_BANKS)
+        .BANKS(L1_BANKS),
+        .PANEL_BC_64B_ALIGNED(MATRIX_W4A8_ONLY)
     ) u_l1buf (
         .clk_i(core_clk_i),
         .reset_n(functional_reset_n),
