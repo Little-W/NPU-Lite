@@ -1778,3 +1778,11 @@ Icarus Direct Array 回归覆盖通用 INT8/INT16、W4A8、requant、compact/MQR
 随后复核真实 32K Q25FUL2 cmd128 指令图发现共有 697,624 条 DIRECT_GEMM，其中 **9,496 条带非零 Matrix requant profile**，对应 MQR1/MQR2/MQR3 epilogue。MQR4 回归没有覆盖这些 requant 命令，不能作为关闭 MQR1 的充分证据。因此该面积候选对当前 Qwen SoC **功能不完整，拒绝作为默认配置**；SoC 和 Vivado Tcl 默认已恢复 `NPU_MATRIX_MQR1_REQUANT_ENABLE=1`。MQR1 参数化裁剪只适用于经完整指令扫描证明不含非零 Matrix requant profile 的其他模型包。
 
 关闭 MQR1 的完整 SoC 综合任务在生成层级/时序报告前停止；不计作 SoC 面积结果。隔离 OOC 报告位于 `.work/mqr1_requant_prune_20261007/{baseline_run,pruned_run}/`。后续应针对实际 Qwen requant 配置优化共享乘法/舍入通路或评估低并行 lane 候选，并同时做 9,496 条真实描述符覆盖、端到端周期和语义门禁。
+
+### 7.109 MQR1 W4A8 requant 8 路降至 4 路的候选拒绝（2026-10-07）
+
+保留 MQR1 功能，只将 W4A8 紧凑行 epilogue 从每拍处理 8 列改为 4 列、每行分 4 拍处理；PE 的 4 路计算和输入/输出 ABI 不变。W4A8 专项 Direct Array 回归及通用 Direct Array 全回归通过。Qwen K=4864 profile 从 3,585 拍变为 3,661 拍（+76，约 +2.1%），PE 有效计算拍数保持 9,728/9,728。
+
+同一 XC7A200T、Vivado 2024.2、W4A8_ONLY=1、MQR1 enabled、100 MHz OOC A/B 否定了该候选：Direct Array Engine 从 **30,504 LUT 增至 38,373 LUT（+7,869）**，FF 从 22,800 降至 21,514，DSP 从 56 降至 44，BRAM tile 均为 25；setup WNS **+1.816→+1.809 ns**，hold WNS **+0.023→+0.019 ns**。层级报告显示 requant pipeline 从 7,721 增至 12,742 LUT，controller 本体从 4,832 增至 7,632 LUT。面积增加远超可接受范围，不能以减少 DSP/FF 作为 LUT 收益，因此恢复 8 路生产结构，不合入 RTL。
+
+该结果说明减少流水 lane 并不必然降低 LUT；当前候选中运行时 chunk 索引和更窄 pipeline 参数还导致综合映射明显变差。OOC 报告与源 SHA 位于远端 `.work/mqr1_lane4_ooc_20261007/{baseline,candidate}/`。下一步针对 MQR1 优先检查流水内部常量乘法/舍入的 LUT 映射与多位宽共享，再对 scheduler、descriptor 和 SoC shell 做层级 OOC；全 SoC 100k 门槛仍以同配置整机综合为准。
