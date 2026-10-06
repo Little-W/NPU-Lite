@@ -1246,3 +1246,20 @@ place/route。结果证明单纯把 L1 减半有显著面积收益，但不足�
 
 512 KiB 远端报告位于 `.work/area_priority_20261006/soc_l1_512k_stream_cache256/`，控制台日志同名
 `.log`。本次仅增加可配置综合参数，不改默认 1 MiB 容量。
+
+### 7.72 256 KiB L1 进一步缩容对照（2026-10-06，LUT 无收益）
+
+以 512 KiB 同一综合配置将 `NPU_L1_BYTES` 再减半到 256 KiB。远端 XC7A200T post-synth 顶层为
+**147,571 LUT**（145,198 logic LUT、2,102 LUTRAM）、102,629 FF、149 RAMB36、154 RAMB18、
+178 DSP；Matrix/Vector **47,497 LUT**、Complex **27,509 LUT**，M+C **75,006 LUT**。对照 512 KiB
+的 147,417 LUT，256 KiB 反而多 **154 LUT**，distributed RAM 数量完全相同；WNS 仍为
+**−14.705 ns**，TNS −41,525.840 ns。门禁在 LUTRAM 数量超过 2,000 时退出，未进行布局布线。
+
+256 KiB 将存储器资源从 512 KiB 的 277 RAMB36 + 26 RAMB18 降到 149 RAMB36 + 154 RAMB18，减少
+BRAM36 等价用量约 64 块，但 LUT 与时序没有改善。相比之下，512 KiB 保留较大的片上驻留空间，
+BRAM 也未到 XC7A200T 的上限；因此不继续缩 L1 来换取无用 LUT 面积，优先保留 512 KiB 作为后续
+性能与资源对照基线。当前 SoC 仍比 134,600 LUT 上限高 12,971，下一轮面积工作应转向逻辑本身，
+重点审查 external descriptor loader（7,703 LUT）、scheduler（7,914 LUT）、DMA（7,612 LUT）和
+AXI interconnect（6,041 LUT），再用同一 workload 做吞吐回归。
+
+远端报告在 `.work/area_priority_20261006/soc_l1_256k_stream_cache256/`，控制台日志同名 `.log`。
