@@ -1806,3 +1806,26 @@ Scheduler 的事件等待者查询会对每个任务槽重复判断“非 FREE �
 尝试将 RNE guard/sticky 路径中按 `round_byte_index` 选择 64-bit product 字节的变量右移，改写为 8 路静态 byte-slice `case`。MQR1 随机舍入等价回归与完整 Direct Array 回归通过；K=4864 仍为 3,586 cycles，PE active/available 9,728/9,728。
 
 远端同一 Direct Array Engine、XC7A200T、Vivado 2024.2、100 MHz OOC A/B 显示 LUT **30,504→30,787（+283）**，FF **22,800→22,823**，DSP/BRAM 不变；setup WNS **+1.816→+1.873 ns**，hold 两版均 +0.023 ns。显式 case 提高了 slack，却增加 LUT，因此不符合当前面积首要目标，生产 RTL 保持原始可变 byte-select 写法。报告位于远端 `.work/mqr1_byte_mux_20261007/ooc/candidate/`，回归日志位于 `.work/mqr1_byte_mux_20261007/direct_array_run.log`。
+
+
+### 7.113 Scheduler 任务槽降容候选拒收（2026-10-07）
+
+为检验控制通路能否用更小的表项数量直接压面积，在 `tb_scheduler_dual_matrix` 上分别以
+`TASK_SLOTS=4/6` 运行回归。4 槽候选在提交到 command 23 时超时；6 槽候选在 command 32 时超时。
+这说明现有双矩阵并行回归需要至少 8 槽的接纳余量，不能只凭调度器能容纳两个 active Matrix
+任务就把队列深度砍半。两次均为隔离 Verilator 参数覆盖，没有修改生产 RTL。
+
+远端 Vivado 2024.2、XC7A200T、相同 `npu_task_scheduler_actual_wrapper` OOC 的已有 4/8 槽对照中，
+4 槽为 **7,635 LUT / 11,681 FF / 30.5 BRAM tile / 744 LUTRAM**，8 槽为
+**8,504 LUT / 12,017 FF / 32.5 BRAM tile / 656 LUTRAM**。虽然逻辑 LUT 少 869、FF 少 336、
+BRAM tile 少 2，4 槽 LUTRAM 反而多 88，而且功能回归已失败；因此该容量缩减不能作为可接受的
+面积优化，生产 SoC 维持 8 槽。回归日志在远端 `.work/area_scheduler_slots{4,6}_regression_20261007/`，
+4/8 槽 OOC 报告在 `.work/area_scheduler_slots{4,8}_20261007/`。
+
+同日完成的 1 MiB SoC stream-profile post-synth 快照为 **125,901 LUT**，其中 120,039 logic LUT、
+5,594 LUTRAM LUT、268 SRL；层级为 Matrix/Vector **38,266**、Complex **20,632**、L1BUF
+**17,168**、DMA **7,353**、Scheduler **6,837**、External Descriptor Loader **6,262**、SoC
+shell **23,820 LUT**。该快照的 LUTRAM 超过 2,000 门槛，post-synth setup 也未通过；另有同源
+基线及 cache-half/DMA-narrow 全 SoC 任务仍在运行，完成前不把其中任何候选外推为可部署结果。
+该层级快照说明降 Scheduler 槽数不能同时满足功能与并行调度，后续应优先在 SoC shell、DMA
+控制锥及可综合存储结构上找可等价化简的重复逻辑，或者明确评估保性能的微架构重组。
