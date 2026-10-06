@@ -1264,3 +1264,11 @@ BRAM 也未到 XC7A200T 的上限；因此不继续缩 L1 来换取无用 LUT �
 AXI interconnect（6,041 LUT），再用同一 workload 做吞吐回归。
 
 远端报告在 `.work/area_priority_20261006/soc_l1_256k_stream_cache256/`，控制台日志同名 `.log`。
+
+### 7.73 DMA 控制器预取偏移窄化（2026-10-06，OOC 正向）
+
+DMA stream-prefetch 地址原先由 48-bit 源地址连续经过 beat offset 加法、issued-burst 乘法和第二次 48-bit 加法生成。look-ahead 最多只有两笔，因此改为先在 10-bit beat 域按 0/1/2 笔选择并组合偏移，再移位成 byte offset，最后只做一次 48-bit 地址加法；L1-copy 命令的 packed struct 字段也改为逐字段赋值，减少对字段拼接顺序的隐式依赖。
+
+远端 Vivado 2024.2、XC7A200T `xc7a200tfbg484-3`、相同 OOC 源文件与 10 ns 时钟约束下，对照 `HEAD` 和当前控制器：总 LUT 从 **1,526 降至 1,516**（−10，−0.66%），FF 均为 **2,374**，LUTRAM/BRAM/DSP 均为 0。setup WNS 从 **+2.473 ns** 增至 **+2.851 ns**，两边均无 setup failing endpoint。此结果仅覆盖 DMA controller 与 L1-copy 子模块的 OOC，不等价于整机 LUT/WNS 改善，也尚未证明完整 SoC 的 <100,000 LUT 目标。
+
+远端 `make -C rtl engine-test` 通过，日志 `.work/area_priority_20261006/dma_engine_test_20261006.log`；L1-copy 64 B 为 61 cycles，1 KiB 为 241 cycles（4 B/cycle），读写重叠标志为 1。当前控制器 RTL SHA-256 为 `25aa3833071ef769c6b1e1615f99d2a1b44d565cb2928ad98746bc41dfa224b3`，OOC 报告分别在 `.work/area_priority_20261006/dma_controller_ooc_retry/` 与 `dma_controller_ooc_head_retry/`。全 SoC 的 AreaOptimized_high 与 Default A/B 仍在 timing/synthesis 阶段，最终层级面积及时序待其报告完成后核验。

@@ -200,10 +200,12 @@ module npu_dma_controller (
         : {2'd0, shape_packed[31:0]};
   wire [17:0] l1_copy_transfer_beats =
     l1_copy_transfer_bytes[20:3];
-  assign l1_copy_cmd = {
-    dp_current_src_addr_i[20:0], dp_current_dst_addr_i[20:0],
-    l1_copy_transfer_beats
-  };
+  always_comb begin
+    l1_copy_cmd = '0;
+    l1_copy_cmd.src_base = dp_current_src_addr_i[20:0];
+    l1_copy_cmd.dst_base = dp_current_dst_addr_i[20:0];
+    l1_copy_cmd.beat_count = l1_copy_transfer_beats;
+  end
   assign l1_copy_read_rsp = {
     l1_rsp_valid_i, l1_rsp_rdata_i, l1_rsp_status_i
   };
@@ -362,6 +364,8 @@ module npu_dma_controller (
   wire write_req_ready =
     dp_dst_space_i == 0 ? l1_req_ready_i : mif_req_ready_i;
   logic [47:0] stream_prefetch_addr_sum;
+  logic [9:0] stream_prefetch_offset_beats;
+  logic [12:0] stream_prefetch_offset_bytes;
 
   task automatic fail_task(
     input logic [7:0] fail_status,
@@ -434,12 +438,24 @@ module npu_dma_controller (
         dp_fast_prefetch_repeat_i) ||
        (stream_prefetch_issued_i == 3'd2 &&
         dp_fast_prefetch_triple_i));
-    stream_prefetch_addr_sum = dp_current_src_addr_i[47:0];
-    stream_prefetch_addr_sum = stream_prefetch_addr_sum +
-      {36'd0, dp_fast_beats_remaining_i, 3'b000};
-    stream_prefetch_addr_sum = stream_prefetch_addr_sum +
-      ({45'd0, stream_prefetch_issued_i} *
-       {36'd0, dp_fast_prefetch_beats_i, 3'b000});
+    /* The stream window admits at most two look-ahead bursts.  Combine the
+     * beat offset at its natural 10-bit width, then use one address adder.
+     * Keeping the offset narrow avoids synthesizing two cascaded 48-bit
+     * additions and a wide multiply on the prefetch request path. */
+    case (stream_prefetch_issued_i)
+      3'd0: stream_prefetch_offset_beats =
+        {1'b0, dp_fast_beats_remaining_i};
+      3'd1: stream_prefetch_offset_beats =
+        {1'b0, dp_fast_beats_remaining_i} +
+        {1'b0, dp_fast_prefetch_beats_i};
+      3'd2: stream_prefetch_offset_beats =
+        {1'b0, dp_fast_beats_remaining_i} +
+        {dp_fast_prefetch_beats_i, 1'b0};
+      default: stream_prefetch_offset_beats = 10'd0;
+    endcase
+    stream_prefetch_offset_bytes = {stream_prefetch_offset_beats, 3'b000};
+    stream_prefetch_addr_sum = dp_current_src_addr_i[47:0] +
+      {35'd0, stream_prefetch_offset_bytes};
     stream_prefetch_addr_o = stream_prefetch_addr_sum;
     stream_prefetch_beats_o = dp_fast_prefetch_beats_i;
 
