@@ -117,7 +117,7 @@ proc write_memory_primitive_report {report_path} {
   close $fd
 }
 
-proc assert_l1_bram_mapping {} {
+proc assert_l1_bram_mapping {l1_bytes} {
   set l1_ramb36 [get_memory_cells "*u_l1buf/*" {REF_NAME =~ RAMB36*}]
   set l1_ramb18 [get_memory_cells "*u_l1buf/*" {REF_NAME =~ RAMB18*}]
   set l1_lutram [get_memory_cells "*u_l1buf/*" {
@@ -130,10 +130,12 @@ proc assert_l1_bram_mapping {} {
   set n18 [llength $l1_ramb18]
   set nlut [llength $l1_lutram]
   set nff [llength $l1_memory_ff]
-  if {($n36 != 256) || ($n18 != 0) || ($nlut != 0) || ($nff != 0)} {
-    error "1 MiB L1 mapping failed: expected 256 RAMB36 and no RAMB18/LUTRAM/memory FF; got RAMB36=$n36 RAMB18=$n18 LUTRAM=$nlut memory_FF=$nff. Reduce BRAM demand or resize/remap the memory; large LUTRAM spill is prohibited."
+  set expected_bram18_equiv [expr {2 * $l1_bytes / 4096}]
+  set actual_bram18_equiv [expr {2 * $n36 + $n18}]
+  if {($actual_bram18_equiv != $expected_bram18_equiv) || ($nlut != 0) || ($nff != 0)} {
+    error "${l1_bytes}-byte L1 mapping failed: expected $expected_bram18_equiv RAMB18-equivalent blocks and no LUTRAM/memory FF; got RAMB36=$n36 RAMB18=$n18 LUTRAM=$nlut memory_FF=$nff. Reduce BRAM demand or resize/remap the memory; large LUTRAM spill is prohibited."
   }
-  puts "INFO: 1 MiB L1 mapping passed: 256 RAMB36, no RAMB18/LUTRAM/memory FF"
+  puts "INFO: ${l1_bytes}-byte L1 mapping passed: $actual_bram18_equiv RAMB18-equivalent blocks, no LUTRAM/memory FF"
 }
 
 proc assert_distributed_ram_budget {report_path stage} {
@@ -272,8 +274,8 @@ report_timing -delay_type max -max_paths 100 -path_type full \
   -file [file join $build_dir paths_post_synth.rpt]
 write_memory_primitive_report [file join $build_dir memory_primitives_post_synth.rpt]
 write_checkpoint -force [file join $build_dir post_synth.dcp]
+assert_l1_bram_mapping $npu_l1_bytes
 assert_distributed_ram_budget [file join $build_dir utilization_post_synth.rpt] post_synth
-assert_l1_bram_mapping
 
 # Use the same canonical utilization report as the hierarchy budget checks.
 # The rebuilt-hierarchy cell query disagrees with Vivado's device resource
@@ -312,8 +314,8 @@ report_timing_summary -delay_type max -report_unconstrained \
 report_timing -delay_type max -max_paths 100 -path_type full \
   -file [file join $build_dir paths_post_route.rpt]
 write_memory_primitive_report [file join $build_dir memory_primitives_post_route.rpt]
+assert_l1_bram_mapping $npu_l1_bytes
 assert_distributed_ram_budget [file join $build_dir utilization_post_route.rpt] post_route
-assert_l1_bram_mapping
 write_checkpoint -force [file join $build_dir post_route.dcp]
 set route_path [get_timing_paths -quiet -setup -max_paths 1]
 if {[llength $route_path] == 0} { error "no routed setup path found" }

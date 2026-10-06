@@ -1,7 +1,8 @@
 # XC7A200T full-SoC Vivado acceptance
 
 This flow synthesizes the complete `npu_rv64_soc_top` CPU/NPU integration for
-`xc7a200tfbg484-3`, using the external-DDR AXI interface and a 1 MiB NPU L1.
+`xc7a200tfbg484-3`, using the external-DDR AXI interface and a 1 MiB NPU L1 by
+default.
 It excludes the behavioral DDR timing model, which is a simulation model, and
 keeps the external DDR master ports observable at the SoC boundary.
 
@@ -31,6 +32,10 @@ resource-fit experiments; defaults remain 2048 and 4096 entries. Use a distinct
 build directory for each pair and compare both FPGA resource reports and the same
 SoC workload before changing a deployment configuration.
 
+`NPU_L1_BYTES` selects a power-of-two L1 capacity of at least 64 KiB; the default
+remains 1 MiB. The memory-mapping gate scales with the selected capacity and
+requires all L1 storage to map to RAMB36/RAMB18, with no L1 LUTRAM or storage FFs.
+
 The flow reads `soc/rtl/filelists/integration_rtl.f` recursively, creates an
 8.333 ns clock constraint, performs synthesis, checks the post-synthesis LUT
 count against the XC7A200T's 134,600 LUT capacity and requires positive setup
@@ -38,11 +43,12 @@ slack, then runs placement, physical optimization and routing with the same
 gates. Reports and checkpoints are written under
 `.work/vivado_soc_xc7a200t_120mhz/`.
 
-Memory mapping is checked at synthesis and after routing: the 1 MiB L1BUF must
-use exactly 256 RAMB36 blocks and no distributed RAM or storage FFs; the whole
-design is limited to 2,000 `LUT as Distributed RAM` LUTs for small control
-queues. SRL shift-register LUTs are reported separately and do not count toward
-this limit. The `memory_primitives_post_synth.rpt` and
+Memory mapping is checked at synthesis and after routing: L1BUF must use the
+RAMB36/RAMB18-equivalent block count implied by its configured capacity and no
+distributed RAM or storage FFs; the whole design is limited to 2,000 `LUT as
+Distributed RAM` LUTs for small control queues. SRL shift-register LUTs are
+reported separately and do not count toward this limit. The
+`memory_primitives_post_synth.rpt` and
 `memory_primitives_post_route.rpt` inventories identify the hierarchy that
 inferred each memory primitive. Large LUTRAM spill is a hard failure; free BRAM
 or change the memory organization instead.

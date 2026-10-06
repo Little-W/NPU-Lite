@@ -1230,7 +1230,8 @@ bank 仍有 7,680 LUTRAM，仅映射 6 个 RAMB36，其他 15 个 bank 各映射
 
 为评估保留现有 4-PE Matrix 与 Qwen stream Complex 时 L1 容量能否作为系统面积旋钮，Vivado
 入口新增 `NPU_L1_BYTES` 参数，默认仍为 1 MiB；512 KiB 与 256 KiB 均可单独综合，不改变 RTL
-默认配置。512 KiB 候选使用 XC7A200T、120 MHz、Matrix scalar disabled、Complex stream-only、
+默认配置。L1 BRAM 门禁同步改为按容量检查 RAMB36/RAMB18 等价块数，并禁止 L1 LUTRAM 与存储 FF，
+避免低容量实验仍被 1 MiB 固定门禁误判。512 KiB 候选使用 XC7A200T、120 MHz、Matrix scalar disabled、Complex stream-only、
 RMS-A8 cache 256 beat、I/D cache 512/1024 项，并在远端运行完整 SoC post-synth。
 
 512 KiB 层级面积为 **147,417 LUT**（145,044 logic LUT、2,102 LUTRAM）、102,622 FF、277 RAMB36、
