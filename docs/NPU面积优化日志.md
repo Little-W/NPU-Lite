@@ -1326,3 +1326,24 @@ WHS 均为 **−0.037 ns**、18 个端点。虽然失败端点计数减少，但
 且 95 LUT 不足以推动全 SoC 100k LUT 收敛，因此撤回 RTL，不作为面积优化合入。两份报告在远端
 `.work/area_priority_20261006/l1_alias_ooc/{baseline_run,candidate_run}/`，综合日志为
 `.work/area_priority_20261006/l1_alias_ooc/logs/ab.log`。
+
+### 7.79 External descriptor profile-byte 乘法器窄化试验（2026-10-06，LUT 增加，撤回）
+
+尝试将 MQR4 CONTINUE/INLINE profile 字节数计算中的 32-bit 表达式改为 ABI 范围内的
+`6×8` 位乘法。集成回归 `external-desc-integration-test` 通过，覆盖外部描述符、CONTINUE、INLINE
+与矩阵 descriptor 解码。远端 Vivado 2024.2、XC7A200T、`DESC_CACHE_ENTRIES=256`、8.333 ns 的
+同配置 OOC 基线为 **7,712 LUT、4,167 FF、6 DSP、30 RAMB36**，setup WNS **−9.689 ns**、34 个
+失败端点。共享乘法器候选为 **8,394 LUT、4,164 FF、0 DSP、30 RAMB36**，setup WNS **−5.472 ns**、
+11 个失败端点；保留两条窄乘法支路的候选为 **8,444 LUT、4,181 FF、0 DSP、30 RAMB36**，setup
+WNS **−4.273 ns**、11 个失败端点。两候选都将原本可被 Vivado 映射到 6 个 DSP 的乘法网络改为
+LUT 实现，导致 LUT 多 **682/732**；尽管 OOC slack 改善，DSP 资源尚有余量，故这两个候选均不满足
+本阶段的 LUT 优先门槛，RTL 已撤回。
+
+同一 129,248-LUT SoC 层级报告进一步表明，全 SoC 距 100,000 LUT 仍差 **29,248 LUT**：计算单元
+Matrix/Vector 44,165、Complex 20,392（合计 64,557）；L1BUF 17,196、DMA 7,127、external
+descriptor loader 5,835、scheduler 5,149；SoC subtree 23,782，其中 CPU core 12,431、AXI
+interconnect 6,329。后续不能把零散的十至数百 LUT 编码风格收益当作收敛路径；需要重点量化 PE
+上下文读端口/累加存储复制、MQR4 的四路 requant 并行资源以及 SoC 内存互连的实际可裁剪并行度，
+再以同一整机 profile 做 OOC 与 SoC A/B。基线和候选报告位于远端
+`.work/area_priority_20261006/desc_profile_mul_ooc/{baseline_run,candidate_run,candidate2_run}/`，
+日志为 `logs/ab.log` 和 `logs/candidate2.log`。
