@@ -1314,3 +1314,15 @@ setup WNS 从 **−0.454 ns 恶化到 −0.828 ns**，两版各有一个 setup �
 候选和基线报告分别在远端 `.work/area_priority_20261006/matrix_w6_candidate/` 与
 `matrix_w6_base/`。该结果提示 W4A8 专用化要围绕 PE、控制状态和 descriptor 合同整体裁剪并作
 层级 A/B，局部常量布尔条件不能作为面积收益的替代证据。
+
+### 7.78 L1BUF 同 bank 读写冲突比较窄化（2026-10-06，面积收益不足且 setup 恶化，撤回）
+
+尝试删除所有客户端两两生成的 `request_same_row` 比较矩阵，改为在读写仲裁选出获胜客户端后只比较
+两条获胜请求的行地址。`make -C rtl l1-bank-test` 通过，覆盖同 bank 读写、同地址冲突、随机访问和
+响应反压。远端 Vivado 2024.2、XC7A200T、512 KiB L1、16 bank、6 clients、8.333 ns OOC 的同源 A/B
+结果为：LUT **17,545→17,450（−95，−0.54%）**，FF **3,894→3,891**，BRAM 均为 128 RAMB36，
+LUTRAM/SRL 资源不变；setup WNS **−2.462→−2.974 ns**，setup 失败端点 **1,502→829**，hold
+WHS 均为 **−0.037 ns**、18 个端点。虽然失败端点计数减少，但最差 setup slack 恶化 0.512 ns，
+且 95 LUT 不足以推动全 SoC 100k LUT 收敛，因此撤回 RTL，不作为面积优化合入。两份报告在远端
+`.work/area_priority_20261006/l1_alias_ooc/{baseline_run,candidate_run}/`，综合日志为
+`.work/area_priority_20261006/l1_alias_ooc/logs/ab.log`。
