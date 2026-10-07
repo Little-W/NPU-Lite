@@ -295,4 +295,13 @@ $$
 
 新增图回归覆盖连续/双槽/单槽/地址部分重叠、两 event 上限、Matrix row-state 顺序、末尾 store 收敛及 Complex scratch 生命周期。31 项远端编译器测试通过；只含本轮改动的 HEAD 隔离模块也通过 4 项新回归。实际 DDR 模型下的窗口重叠和完整 token 改善尚待 A/B；依赖放宽本身不构成完整对话性能达标。
 
-RTL 复现：`make -C rtl/engines matrix-mqr4-final-stream`。该回归使用六周期 L1、最多 16 在途请求，随机 ready 停顿、首次/中间/最后 wide beat 错误注入，验证正确输出、fault 地址和 DONE 前完全排空；最大观测 7 个在途请求，完整 tile 的 shift/wide 读取为 2/16。另有 profile-stream、64-cycle Direct mock group-pipeline、长 K=256/896/4864 独立整数参考。通用 OOC 53,971 LUT，100 MHz setup +1.033 ns，120 MHz −0.669 ns，hold 未修复。测试和报告都在远端执行。
+RTL 复现：`make -C rtl/engines matrix-mqr4-final-stream`。该回归使用六周期 L1、最多 16 在途请求，确定性周期 ready 停顿、首次/中间/最后 wide beat 错误注入，验证正确输出、fault 地址和 DONE 前完全排空；最大观测 7 个在途请求，完整 tile 的 shift/wide 读取为 2/16。另有 profile-stream、64-cycle Direct mock group-pipeline、长 K=256/896/4864 独立整数参考。通用 OOC 53,971 LUT，100 MHz setup +1.033 ns，120 MHz −0.669 ns，hold 未修复。测试和报告都在远端执行。
+
+
+### 13.1 用真实 child 计时分离核心空窗
+
+生产源码的长 K 回归增加 task acceptance→completion 计时和 panel 读握手计数。K=256/896/4864 均得到每个 Direct child **121 cycles、64-cycle PE window、16 个 panel read**；group 间隔仍为 122–123 cycles。K4864 的 38 child 合计 4,598 cycles，其中计算窗口 2,432、窗口之外 **2,166 cycles（47.11%）**。ACCUM 总计 4,887 cycles，说明该轮 II=2 scale 流水已经掩蔽在大部分 child 时间内；不能继续把当前主要空窗归咎于“每列串行 multiplier”。
+
+这里的 panel 接口是一拍返回完整逻辑 panel 的测试模型，**不是 DDR 字节计数**；16 次 panel read 不能乘以接口 payload 宽度冒充真实 DDR 流量。非计算窗口尚未按取数、验证、输出/drain 分解，不应把全部 57 cycles 都称为 L1 仲裁阻塞。下一轮通用结构重点是保持分组 MAC 连续运行、由标签/FIFO 将 group partial/scale 处理与 child 启动和结果发布解耦；必须保留完整 group reduction、异常排空、兼容消费者与实际 DDR/L1 地址生命周期。先消除短命令重启/供给空窗，再由同精度多行 prefill 和完整 decode A/B 决定削减 PE；当前测量不支持先砍半并宣称不损失性能。
+
+日志：远端 `.work/mqr4_final_prefetch_20261007/production.long.log`。计时 hook 在通用 Matrix TB 中，复现命令仍为 `make -C rtl/engines matrix-mqr4-long-group`。

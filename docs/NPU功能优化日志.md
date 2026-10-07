@@ -6525,6 +6525,13 @@ shared-MAC 请求 65,536 cycles；测试没有 DDR timing，不能据此代表 Q
 ### 2026-10-08：MQR4 FINAL 预取与输出消费槽生命周期
 
 - 复用现有宽值/shift 缓存，整块预取后归一化，不增加 lane、改精度或缩减 PE；v2/v3/v4、dense、尾列独立整数参考通过。K4864 FINAL 275→233 cycles，完整三阶段 5281→5239；不能将阶段 −15.27% 当作完整模型收益。
-- 实际生产 Matrix 回归使用六周期、多在途 L1，默认/随机停顿、wide response 0/3/15 错误全部通过；核对 fault 地址、请求/响应配对以及 DONE 前排空。profile/group mock 和 K256/896/4864 回归通过。
+- 实际生产 Matrix 回归使用六周期、多在途 L1，默认/确定性周期停顿、wide response 0/3/15 错误全部通过；核对 fault 地址、请求/响应配对以及 DONE 前排空。profile/group mock 和 K256/896/4864 回归通过。
 - 编译器 FINAL/DMA 仅等待真实输出槽最后读者；相同/部分重叠槽和单 Complex scratch 保留必要依赖。31 项远端测试及 HEAD 隔离 4 项回归通过；完整 DDR SoC 对话吞吐尚未据此验收。
 - 设计与测量口径见《NPU计算与访存平衡及分块重叠设计》第 13 节；面积另记面积日志 7.163，不调整 CPU/SoC 配置。
+
+
+### 2026-10-08：Direct 子任务空窗计数与面积报告来源复核
+
+长 K 回归增加 Direct acceptance→completion、PE window 和 panel 握手计数，不修改 DUT。远端实际生产 K256/896/4864 数值检查通过：每 group child 121 cycles、PE window 64、panel read 16；K4864 合计 task=4598/window=2432，2166 cycles 在有效计算窗口之外。阶段量化 II=2 已不是主要空窗；下一步先拆分 Direct 供给、命令启动和输出/drain，不能直接归为 DDR 等待。详见《NPU计算与访存平衡及分块重叠设计》13.1。
+
+复核远端发现旧 Direct requant controller，已经同步当前 Matrix 源码。Matrix/Vector OOC 脚本将时钟 XDC 放在 synth_design 前，并保存实际 source SHA-256 与配置，防止不一致报告参与面积对比；不改变 CPU/SoC 配置。更正后生产 OOC 正在执行，冻结同源实验与该报告分别保留。

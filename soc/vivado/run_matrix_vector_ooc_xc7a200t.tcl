@@ -63,15 +63,31 @@ foreach source $sources {
   if {![file exists $source]} { error "missing source $source" }
 }
 
+# Save the actual source/configuration used by this run; a stale remote file
+# must not be mistaken for an area or timing change.
+set source_manifest [open [file join $build_dir source_sha256.txt] w]
+puts $source_manifest [exec sha256sum {*}$sources]
+close $source_manifest
+set config_manifest [open [file join $build_dir configuration.txt] w]
+puts $config_manifest "part=xc7a200tfbg484-3 clock_ns=8.333 uncertainty_ns=0.235"
+puts $config_manifest "scalar=$scalar_enable vector=$vector_enable w4a8_only=$w4a8_only threads=$jobs"
+close $config_manifest
+
 create_project -in_memory -part xc7a200tfbg484-3
 read_verilog -sv $sources
+# Apply the target clock before synthesis so arithmetic sharing and timing
+# optimization use the deployment frequency, not an unconstrained netlist.
+set clock_xdc [file join $build_dir core_clock.xdc]
+set clock_file [open $clock_xdc w]
+puts $clock_file {create_clock -name core_clk -period 8.333 [get_ports clk_i]}
+puts $clock_file {set_clock_uncertainty 0.235 [get_clocks core_clk]}
+close $clock_file
+read_xdc $clock_xdc
 synth_design -top npu_matrix_vector_engine -part xc7a200tfbg484-3 \
   -mode out_of_context -flatten_hierarchy rebuilt \
   -generic SCALAR_ENABLE=$scalar_enable \
   -generic VECTOR_ENABLE=$vector_enable \
   -generic MATRIX_W4A8_ONLY=$w4a8_only
-create_clock -name core_clk -period 8.333 [get_ports clk_i]
-set_clock_uncertainty 0.235 [get_clocks core_clk]
 opt_design
 report_utilization -hierarchical -file $build_dir/utilization_hier.rpt
 report_utilization -file $build_dir/utilization.rpt

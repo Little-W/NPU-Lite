@@ -8,12 +8,22 @@ module tb_npu_matrix_mqr4_long_group;
   logic [63:0] perf_window, perf_steps, perf_active_slots, perf_available_slots;
   longint sum_window=0,sum_steps=0,sum_active_slots=0,sum_available_slots=0;
   integer last_direct_cycle=0, interval_min=100000, interval_max=0, interval_sum=0;
+  longint sum_direct_task_cycles=0;
+  integer direct_completions=0, panel_read_count=0, panel_read_start=0;
   always @(posedge clk) if (reset_n) begin
     cycle_count=cycle_count+1;
     if (dut.multi_dtype_outer_done_valid && dut.mqr4_direct_done_ready) begin
       sum_window+=perf_window;sum_steps+=perf_steps;
       sum_active_slots+=perf_active_slots;sum_available_slots+=perf_available_slots;
+      sum_direct_task_cycles+=cycle_count-last_direct_cycle;
+      direct_completions++;
+      if (direct_completions<=3 || direct_completions==test_groups)
+        $display("MQR4_DIRECT_CHILD group=%0d task_cycles=%0d pe_window=%0d panel_reads=%0d",
+          direct_completions-1,cycle_count-last_direct_cycle,perf_window,
+          panel_read_count-panel_read_start);
     end
+    if (panel_req_valid && panel_req_ready && !panel_req_write)
+      panel_read_count++;
     if (dut.mqr4_direct_task_valid && dut.multi_dtype_outer_task_ready) begin
       if (direct_task_count>0) begin
         interval_min=(cycle_count-last_direct_cycle)<interval_min ? (cycle_count-last_direct_cycle) : interval_min;
@@ -21,6 +31,7 @@ module tb_npu_matrix_mqr4_long_group;
         interval_sum+=cycle_count-last_direct_cycle;
       end
       last_direct_cycle=cycle_count;
+      panel_read_start=panel_read_count;
     end
   end
   integer cycle_count;
@@ -524,6 +535,8 @@ module tb_npu_matrix_mqr4_long_group;
       $fatal(1,"physical counters window=%0d steps=%0d active=%0d available=%0d",
           sum_window,sum_steps,sum_active_slots,sum_available_slots);
     $display("MQR4_PHYSICAL_WINDOW cycles=%0d logical_steps=%0d active_slots=%0d available_slots=%0d",sum_window,sum_steps,sum_active_slots,sum_available_slots);
+    $display("MQR4_CHILD_OCCUPANCY total_task_cycles=%0d pe_window_cycles=%0d idle_cycles=%0d",
+        sum_direct_task_cycles,sum_window,sum_direct_task_cycles-sum_window);
     $display("MQR4_LONG_STEADY K=%0d groups=%0d interval_min=%0d interval_max=%0d interval_sum=%0d",test_k,test_groups,interval_min,interval_max,interval_sum);
     $display("PASS: long MQR4 K=%0d groups=%0d exact wide/one-RNE output pe_issue=%0d",test_k,test_groups,pe_issue_count);
     $finish;
