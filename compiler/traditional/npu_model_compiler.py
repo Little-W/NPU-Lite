@@ -29,6 +29,7 @@ import conv_lowering
 import l1_memory_scheduler
 import l1_bank_allocator
 import matrix_outer_product
+from direct_pipeline_partition import compact_elementwise_tile_elements
 import model_artifacts
 from frontends import (
     FrontendError,
@@ -3085,6 +3086,7 @@ def make_direct_complex_tasks(
     plan: DirectGemmPlan,
     operator: OperatorInfo,
     tensors: Mapping[str, TensorInfo],
+    target: TargetConfig | None = None,
 ) -> list[VirtualTask]:
     """Run one in-place Complex stage on packed Direct C tiles."""
 
@@ -3144,8 +3146,12 @@ def make_direct_complex_tasks(
         stage = plan.post_op_names.index(operator.name)
         actual_source = panel if stage == 0 else source
         tasks: list[VirtualTask] = []
-        for start in range(0, plan.n, 256):
-            chunk_length = min(256, plan.n - start)
+        tile_elements = compact_elementwise_tile_elements(
+            DTYPE_BITS[actual_source.dtype], DTYPE_BITS[destination.dtype],
+            (target or TargetConfig()).task_entries,
+        )
+        for start in range(0, plan.n, tile_elements):
+            chunk_length = min(tile_elements, plan.n - start)
             source_offset = start * 4 if stage == 0 else element_byte_offset(
                 start, source.dtype
             )
@@ -3176,7 +3182,7 @@ def make_direct_complex_tasks(
                 common["internal_fp32_enable"] = True
             task_name = (
                 operator.name
-                if plan.n <= 256
+                if plan.n <= tile_elements
                 else f"{operator.name}_n{start}"
             )
             tasks.append(VirtualTask(
@@ -7170,7 +7176,7 @@ def lower_model_tasks(
                     item for item in operators if item.name == post_name
                 )
                 tasks.extend(
-                    make_direct_complex_tasks(plan, post_operator, tensors)
+                    make_direct_complex_tasks(plan, post_operator, tensors, target)
                 )
             if plan.compact_c and not plan.post_op_names:
                 tasks.append(make_direct_compact_c_copy_task(plan, tensors))

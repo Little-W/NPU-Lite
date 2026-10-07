@@ -107,3 +107,18 @@ MATRIX(t) 等待 STORE(t-banks) 释放输出槽
 | Complex mixed FMA stream 前端 | 4,815 | 两个共享 FMA 已独立计入 Complex，前端需压缩数据/tag 调度逻辑 |
 
 表中每行使用互不包含的对应层级；不把父模块及其子模块重复相加。通用 Matrix 报告为零 LUTRAM；Complex 合计 466 LUTRAM，当前大面积主要是算术/选择/控制逻辑，而非大量分布式存储。后续裁剪应以功能集合、完整流水周期及同源资源对照决定，保留通用性。
+
+## 7. Compact Matrix 输出后的消费块接入正式编译器
+
+`make_direct_complex_tasks` 的 compact-C 分支原先将静态 Requantize/ACT 固定分成 256 元素。新的 `direct_pipeline_partition.py` 依据目标任务表容量与输入/输出位宽选择消费块：以一个 Direct producer 最多 16 列计，预留 consumer 和预取位置；块边界同时满足输入和输出 64-byte 对齐、16 列量子和 Complex 256 长度上限。对默认八项任务窗口，INT32→INT8 与 INT8→INT8 选择 64 元素；INT4 输出至少 128 元素以保持 packed-byte 起点对齐。若对齐要求超出窗口预算，优先保证地址正确，不能声称所有 dtype 均能一次容纳整个流水组。
+
+此修改正式作用于通用 Direct compact-C 静态逐元素链，保持每块完整 K 归约及原有 read/write spans、event 依赖。它不放松动态 A8、RMSNorm、Softmax 或 MQR4 per-token output scale 的全行屏障，也没有改变 CPU/SoC 参数。原本已经分块的非 compact 16×16 panel 分支不变。
+
+远端同源 CModel 对照使用 M=1、K=32、W4A8 Matrix→静态 affine INT8 Requantize→SiLU 链、相同输入及 constant image；两版输出逐元素完全一致。
+
+| N | 固定 256 元素：总周期 | 窗口块：总周期 | Matrix/Complex overlap | DMA active（两版相同） | 指令数 |
+|---:|---:|---:|---:|---:|---:|
+| 256 | 6,876 | 6,653（−3.24%） | 0→396 | 5,586 | 37→39 |
+| 512 | 13,474 | 13,029（−3.30%） | 132→924 | 11,026 | 69→75 |
+
+较小消费块增加指令，但消除了等待全 256 列的部分空窗。DMA/compute overlap 仍为零，不能由这两个小图宣称全双工、DDR 90% 或完整模型达标。`test_direct_pipeline_partition`、`test_model_compilation`、`test_direct_outer_schedule` 共 80 项远端测试通过，覆盖全 dtype 起点对齐、合法长度、完整块生产者/消费者衔接和已有编译器行为。A/B 完整 JSON 及旧编译器快照位于 `.work/compact_post_tiles_20261007/`。CModel 周期只用于同合同 A/B，不代替 SoC DDR 时序模型实测。

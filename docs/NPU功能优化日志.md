@@ -6468,3 +6468,7 @@ shared-MAC 请求 65,536 cycles；测试没有 DDR timing，不能据此代表 Q
 新增 `compiler/traditional/compute_memory_balance.py`，按矩阵形状、实际 DMA 字节、PE 数和目标有效率计算 MAC/访存周期下界，并区分 decode 与多行权重复用的 prefill。分块模型分别将输入槽最后读者绑定到 Matrix、输出槽最后读者绑定到最终 STORE；全行归约未完成或 output scale 未确定时，拒绝套用逐 tile elementwise 消费模型。读写 DMA 默认共用资源，避免未验证全双工时高估吞吐。
 
 远端 `python3 -m unittest compiler.tests.test_compute_memory_balance -v` 的 5 项测试通过，覆盖 decode/prefill 不同瓶颈、额外流量、双槽依赖和全局归约屏障。该工具输出是规划下界，尚未接入正式指令生成器，也未证明完整模型性能改善；设计与限制记录在《NPU计算与访存平衡及分块重叠设计》。CPU/SoC 参数和物理 PE 数未在本次工具变更中调整。
+
+### 2026-10-07：通用 Direct compact 输出按任务窗口分块消费
+
+静态 Requantize/ACT 的 compact-C 消费块由固定 256 改为按 task_entries 和输入/输出位宽选择、保持双端 64-byte 对齐；默认 INT8 输出 64 元素、packed INT4 输出至少 128。保持完整 K、span/event 依赖与全行动态量化屏障，不修改 CPU/SoC 配置。80 项远端编译器测试通过；M=1/K=32/W4A8→Requantize→SiLU 的同源 CModel A/B 输出一致，N=256 总周期 6,876→6,653、N=512 为 13,474→13,029，Matrix/Complex 重叠增加，DMA 活跃周期不变。设计、全部指标及验收边界见《NPU计算与访存平衡及分块重叠设计》第 7 节；这不是完整模型性能验收。
