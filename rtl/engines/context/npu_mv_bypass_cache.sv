@@ -3,7 +3,9 @@ module npu_mv_bypass_cache #(
   localparam int unsigned ENTRY_IDX_W =
     (ENTRIES <= 1) ? 1 : $clog2(ENTRIES),
   localparam int unsigned OCCUPANCY_W =
-    (ENTRIES <= 1) ? 1 : $clog2(ENTRIES + 1)
+    (ENTRIES <= 1) ? 1 : $clog2(ENTRIES + 1),
+  localparam int unsigned ENTRY_TAG_W =
+    (ENTRY_IDX_W >= 17) ? 1 : 17 - ENTRY_IDX_W
 ) (
   input  logic                       clk_i,
   input  logic                       reset_n,
@@ -47,31 +49,41 @@ module npu_mv_bypass_cache #(
 );
 
   logic entry_valid_q [0:ENTRIES-1];
-  logic [16:0] entry_tag_q [0:ENTRIES-1];
+  logic [ENTRY_TAG_W-1:0] entry_tag_q [0:ENTRIES-1];
   logic [63:0] entry_data_q [0:ENTRIES-1];
   logic [7:0] entry_bytes_q [0:ENTRIES-1];
 
   logic entry_valid_d [0:ENTRIES-1];
-  logic [16:0] entry_tag_d [0:ENTRIES-1];
+  logic [ENTRY_TAG_W-1:0] entry_tag_d [0:ENTRIES-1];
   logic [63:0] entry_data_d [0:ENTRIES-1];
   logic [7:0] entry_bytes_d [0:ENTRIES-1];
 
   logic entry_stage_valid [0:ENTRIES-1];
-  logic [16:0] entry_stage_tag [0:ENTRIES-1];
+  logic [ENTRY_TAG_W-1:0] entry_stage_tag [0:ENTRIES-1];
   logic [63:0] entry_stage_data [0:ENTRIES-1];
   logic [7:0] entry_stage_bytes [0:ENTRIES-1];
   logic [ENTRY_IDX_W-1:0] lookup_index;
 
-  wire [16:0] matrix_write_tag = matrix_write_addr_i[19:3];
-  wire [16:0] matrix_request_write_tag =
+  wire [16:0] matrix_write_address_tag = matrix_write_addr_i[19:3];
+  wire [16:0] matrix_request_write_address_tag =
     matrix_request_write_addr_i[19:3];
-  wire [16:0] lookup_tag = lookup_addr_i[19:3];
-  wire [16:0] external_write_tag = external_write_addr_i[19:3];
-  wire [16:0] vector_write_tag = vector_write_addr_i[19:3];
+  wire [16:0] lookup_address_tag = lookup_addr_i[19:3];
+  wire [16:0] external_write_address_tag = external_write_addr_i[19:3];
+  wire [16:0] vector_write_address_tag = vector_write_addr_i[19:3];
+  wire [ENTRY_TAG_W-1:0] matrix_write_tag =
+    matrix_write_address_tag >> ENTRY_IDX_W;
+  wire [ENTRY_TAG_W-1:0] matrix_request_write_tag =
+    matrix_request_write_address_tag >> ENTRY_IDX_W;
+  wire [ENTRY_TAG_W-1:0] lookup_tag =
+    lookup_address_tag >> ENTRY_IDX_W;
+  wire [ENTRY_TAG_W-1:0] external_write_tag =
+    external_write_address_tag >> ENTRY_IDX_W;
+  wire [ENTRY_TAG_W-1:0] vector_write_tag =
+    vector_write_address_tag >> ENTRY_IDX_W;
   wire [ENTRY_IDX_W-1:0] matrix_fill_index =
-    matrix_write_tag[ENTRY_IDX_W-1:0];
+    matrix_write_address_tag[ENTRY_IDX_W-1:0];
   wire [ENTRY_IDX_W-1:0] lookup_slot =
-    lookup_tag[ENTRY_IDX_W-1:0];
+    lookup_address_tag[ENTRY_IDX_W-1:0];
   wire unused_address_low_bits = ^{
     matrix_write_addr_i[2:0],
     matrix_request_write_addr_i[2:0],
@@ -82,12 +94,12 @@ module npu_mv_bypass_cache #(
   wire [7:0] concurrent_write_mask =
     (
       external_write_valid_i &&
-      external_write_tag == matrix_write_tag ?
+      external_write_address_tag == matrix_write_address_tag ?
         external_write_byte_mask_i : 8'd0
     ) |
     (
       vector_write_valid_i &&
-      vector_write_tag == matrix_write_tag ?
+      vector_write_address_tag == matrix_write_address_tag ?
         vector_write_byte_mask_i : 8'd0
     );
   wire [7:0] matrix_write_effective_strb =
@@ -111,14 +123,18 @@ module npu_mv_bypass_cache #(
       end else begin
         if (external_write_valid_i &&
             entry_stage_valid[entry] &&
-            entry_stage_tag[entry] == external_write_tag) begin
+            entry_stage_tag[entry] == external_write_tag &&
+            external_write_address_tag[ENTRY_IDX_W-1:0] ==
+              ENTRY_IDX_W'(entry)) begin
           entry_stage_bytes[entry] = entry_stage_bytes[entry] &
                                      ~external_write_byte_mask_i;
           entry_stage_valid[entry] = |entry_stage_bytes[entry];
         end
         if (vector_write_valid_i &&
             entry_stage_valid[entry] &&
-            entry_stage_tag[entry] == vector_write_tag) begin
+            entry_stage_tag[entry] == vector_write_tag &&
+            vector_write_address_tag[ENTRY_IDX_W-1:0] ==
+              ENTRY_IDX_W'(entry)) begin
           entry_stage_bytes[entry] = entry_stage_bytes[entry] &
                                      ~vector_write_byte_mask_i;
           entry_stage_valid[entry] = |entry_stage_bytes[entry];
@@ -172,12 +188,12 @@ module npu_mv_bypass_cache #(
       entry_tag_q[lookup_slot] == lookup_tag &&
       !clear_i &&
       !(
-        external_write_valid_i &&
-        external_write_tag == lookup_tag
+      external_write_valid_i &&
+        external_write_address_tag == lookup_address_tag
       ) &&
       !(
-        vector_write_valid_i &&
-        vector_write_tag == lookup_tag
+      vector_write_valid_i &&
+        vector_write_address_tag == lookup_address_tag
       )
     ) begin
       lookup_data_o = entry_data_q[lookup_index];
@@ -212,7 +228,9 @@ module npu_mv_bypass_cache #(
 
       if (!clear_i && matrix_request_write_valid_i &&
           entry_valid_d[entry] &&
-          entry_tag_d[entry] == matrix_request_write_tag) begin
+          entry_tag_d[entry] == matrix_request_write_tag &&
+          matrix_request_write_address_tag[ENTRY_IDX_W-1:0] ==
+            ENTRY_IDX_W'(entry)) begin
           entry_bytes_d[entry] =
             entry_bytes_d[entry] &
             ~matrix_request_write_byte_mask_i;
@@ -251,6 +269,8 @@ module npu_mv_bypass_cache #(
       $error("ENTRIES must be at least two");
     if ((ENTRIES & (ENTRIES - 1)) != 0)
       $error("ENTRIES must be a power of two for direct-map indexing");
+    if (ENTRY_IDX_W >= 17)
+      $error("ENTRIES must be smaller than the number of addressable beats");
   end
 
 endmodule

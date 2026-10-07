@@ -2213,3 +2213,11 @@ WNS −0.341 ns，88 个 setup 失败端点**。MQR 子树 LUT 下降 76，但�
 ### 7.142 PE dtype 操作数选择改为掩码 OR（Direct Array OOC 拒绝，2026-10-07）
 
 尝试把每个共享 4×8 乘法单元的 dtype 优先 mux 改为 mutually-exclusive mode mask 与按位 OR，意图缩短选择链并减少 LUT。PE 400,000-cycle 和 W4A8 compact seed 测试通过，Direct Array 默认及 `+panel_gaps` 测试也通过；但同条件完整 Direct Array OOC 中 LUT **45,542→45,608（+66）**、FF **32,186→32,194（+8）**，setup WNS **−0.251→−0.446 ns**，失败端点均为 83，hold WNS 均为 +0.058 ns。逻辑等价但综合映射更差，故不保留 RTL 改动。A/B 源码和 Vivado 报告在 `.work/pe_onehot_select_20261007/`。
+
+### 7.143 Matrix/Vector 旁路缓存省略可由索引隐含的 tag 位（集成 OOC 正向，2026-10-07）
+
+在通用直映缓存中，slot index 已由对齐 beat 地址的低 `ENTRY_IDX_W` 位唯一确定；原缓存仍在每项 tag 中重复保存这些位。候选只保存高位 tag，并在外部写、Vector 写和 Matrix 请求写的 snoop/失效匹配中同时验证索引位，因此不改变命中地址、逐字节有效掩码或写后读一致性语义。改动适用于任意合法的 2 的幂 `ENTRIES`，没有模型专用逻辑。
+
+`make -C rtl/engines mv-bypass-cache` 定向仿真通过。远端 Vivado 2024.2、XC7A200T、8.333 ns OOC A/B 中，8-entry 缓存单体从 **1,305 LUT / 720 FF** 降至 **1,257 LUT / 696 FF**（−48 LUT、−24 FF），WNS **+2.004→+1.815 ns**，仍为正。集成 `npu_matrix_vector_engine` 的同源 A/B 综合确认全模块从 **66,445 LUT / 50,164 FF** 降至 **66,422 LUT / 50,137 FF**（−23 LUT、−27 FF）；层级缓存从 **1,267 LUT / 720 FF** 降至 **1,217 LUT / 696 FF**。集成 WNS 均为 **−0.758 ns**，但 TNS 从 **−117.634 ns** 变为 **−127.170 ns**，因此该修改有小幅 LUT 收益且 WNS 未变，不能据此声称时序改善或达到目标频率。
+
+报告与 A/B RTL 快照位于 `.work/mv_cache_tag_compress_20261007/`。该收益较小，但无需牺牲功能或性能并已在集成层确认，故保留为通用面积优化。
