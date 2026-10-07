@@ -37,8 +37,7 @@ module npu_matrix_mqr4_controller #(
     IDLE, CHECK, VALIDATE, MEM_REQ, MEM_WAIT, STATE0,
     ACC_CHECK, PROF_HEAD, PROF_ENTRY, ACT_SUM, DIRECT_REQ, DIRECT_WAIT,
     PIPE_WAIT, PIPE_ABORT,
-    SCRATCH, CACHE_SUM, ACC_PREP, ACC_MUL_REQ, ACC_MUL_WAIT, ACC_MUL_ADD,
-    ACC_COMMIT,
+    SCRATCH, CACHE_SUM, ACC_PREP, ACC_PIPE,
     TILE_MAX_SHIFT_PREP, TILE_MAX_PREP,
     TILE_MAX_COMMIT,
     WIDE_LO, SHIFT_WR, ACC_FINISH,
@@ -164,16 +163,18 @@ module npu_matrix_mqr4_controller #(
   logic signed [63:0] mul_value [0:SCALE_LANES-1];
   logic signed [94:0] mul_result [0:SCALE_LANES-1];
   logic [30:0] mul_multiplier [0:SCALE_LANES-1];
-  logic signed [32:0] corrected_partial [0:SCALE_LANES-1];
-  logic signed [32:0] corrected_partial_q [0:SCALE_LANES-1];
-  logic signed [63:0] accum_candidate_q [0:SCALE_LANES-1];
-  logic signed [63:0] shifted_product_q [0:SCALE_LANES-1];
-  logic [7:0] accum_shift_q [0:SCALE_LANES-1];
-  logic [SCALE_LANES-1:0] accum_product_error_q;
-  logic [SCALE_LANES-1:0] accum_error_q;
-  logic [SCALE_LANES-1:0] shift_align_error_q;
-  logic signed [79:0] shifted_existing_q [0:SCALE_LANES-1];
-  logic [SCALE_LANES-1:0] shifted_existing_overflow_q;
+  logic [3:0] acc_select_column, acc_commit_column;
+  wire [3:0] scale_read_column = state_q == ACC_PIPE
+      ? acc_select_column : column_q[3:0];
+  logic acc_mul_start, acc_commit_valid, acc_done, acc_error, acc_released;
+  logic profile_prefetch_q, profile_complete_q;
+  wire profile_active = state_q == PROF_ENTRY ||
+      (state_q == ACC_PIPE && profile_prefetch_q);
+  logic signed [63:0] acc_mul_value, acc_commit_value;
+  logic [30:0] acc_mul_multiplier;
+  logic [7:0] acc_commit_shift;
+  logic signed [79:0] acc_shift_operand;
+  logic [3:0] acc_shift_amount;
   /* ACCUM, TILE_MAX, row-output and RED3 alignments are mutually exclusive;
    * each lane shares one 80-bit variable shifter across those FSM states. */
   logic signed [79:0] scale_shift_operand [0:SCALE_LANES-1];
@@ -182,11 +183,6 @@ module npu_matrix_mqr4_controller #(
    * the datapath so synthesis does not build an 80-bit, 8-stage barrel shifter. */
   logic [3:0] scale_shift_amount [0:SCALE_LANES-1];
   logic signed [79:0] scale_shift_result [0:SCALE_LANES-1];
-  logic signed [79:0] shifted_product [0:SCALE_LANES-1];
-  logic signed [64:0] accum_sum [0:SCALE_LANES-1];
-  logic signed [63:0] accum_candidate [0:SCALE_LANES-1];
-  logic [7:0] accum_shift [0:SCALE_LANES-1];
-  logic [SCALE_LANES-1:0] accum_overflow;
   logic [63:0] aligned_input_magnitude [0:SCALE_LANES-1];
   logic [63:0] tile_align_operand_q [0:SCALE_LANES-1];
   logic [3:0] tile_align_amount_q [0:SCALE_LANES-1];
@@ -195,11 +191,9 @@ module npu_matrix_mqr4_controller #(
   logic [SCALE_LANES-1:0] align_overflow;
   logic [63:0] aligned_magnitude_q [0:SCALE_LANES-1];
   logic [SCALE_LANES-1:0] align_overflow_q;
-  logic [7:0] accum_batch_shift_max;
-  logic [63:0] red_existing, red_incoming;
-  logic red_overflow;
   logic [63:0] red_existing_q, red_incoming_q;
   logic red_overflow_q;
+  logic red_alignment_pending_q, red_align_existing_q;
   logic [31:0] selected_output_scale;
   logic signed [63:0] final_aligned [0:SCALE_LANES-1];
   logic signed [63:0] final_aligned_q [0:SCALE_LANES-1];
@@ -281,9 +275,9 @@ module npu_matrix_mqr4_controller #(
     end
   end
 
-  wire profile_req_fire = state_q == PROF_ENTRY && l1_req_valid_o &&
+  wire profile_req_fire = profile_active && l1_req_valid_o &&
                           l1_req_ready_i;
-  wire profile_rsp_fire = state_q == PROF_ENTRY && l1_rsp_valid_i &&
+  wire profile_rsp_fire = profile_active && l1_rsp_valid_i &&
                           l1_rsp_ready_o;
   wire profile_header_req_fire = state_q == PROF_HEAD && l1_req_valid_o &&
                                  l1_req_ready_i;
@@ -531,7 +525,7 @@ module npu_matrix_mqr4_controller #(
   /* verilator lint_on PINCONNECTEMPTY */
   generate
     for (genvar scale_lane=0; scale_lane<SCALE_LANES; scale_lane++) begin : g_scale_lane
-      npu_matrix_mqr4_scale_mul u_scale_mul (
+      npu_matrix_mqr4_scale_mul #(.PIPELINED(1'b1)) u_scale_mul (
         .clk_i(clk_i), .reset_n(reset_n), .start_i(mul_start[scale_lane]),
         .narrow_i(mul_narrow),
         .value_i(mul_value[scale_lane]),
@@ -553,6 +547,28 @@ module npu_matrix_mqr4_controller #(
     end
   endgenerate
 
+  npu_matrix_mqr4_accum_pipeline u_accum_pipeline (
+    .clk_i(clk_i), .reset_n(reset_n), .start_i(state_q == ACC_PREP),
+    .columns_i(desc_tile_cols), .first_group_i(group_q == 0),
+    .select_column_o(acc_select_column),
+    .partial_i(partial_q[scale_read_column]),
+    .activation_sum_i(activation_sum_q),
+    .weight_zero_i(weight_zero_q[scale_read_column]),
+    .weight_multiplier_i(weight_multiplier_q[scale_read_column]),
+    .weight_shift_i(weight_shift_q[scale_read_column]),
+    .common_shift_i(common_shift_q[scale_read_column]),
+    .wide_i(wide_q[scale_read_column]),
+    .mul_start_o(acc_mul_start), .mul_ready_i(mul_ready[0]),
+    .mul_valid_i(mul_valid[0]), .mul_overflow_i(mul_overflow[0]),
+    .mul_value_o(acc_mul_value), .mul_multiplier_o(acc_mul_multiplier),
+    .mul_result_i(mul_result[0]),
+    .shift_operand_o(acc_shift_operand), .shift_amount_o(acc_shift_amount),
+    .shift_result_i(scale_shift_result[0]),
+    .commit_valid_o(acc_commit_valid), .commit_column_o(acc_commit_column),
+    .commit_value_o(acc_commit_value), .commit_shift_o(acc_commit_shift),
+    .released_o(acc_released), .done_o(acc_done), .error_o(acc_error)
+  );
+
   assign task_supported_o = opcode_i == NPU_MATRIX_MQR4_GEMM;
   assign task_ready_o = state_q == IDLE;
   assign done_valid_o = state_q == DONE;
@@ -568,7 +584,7 @@ module npu_matrix_mqr4_controller #(
                            state_req_q < 3'd5) ||
                          (state_q == PROF_HEAD && !profile_header_error_q &&
                            profile_header_req_q < 4'd8) ||
-                         (state_q == PROF_ENTRY && !profile_error_q &&
+                         (profile_active && !profile_error_q &&
                            profile_req_q < profile_beat_count_q) ||
                          (state_q == SCRATCH && !scratch_error_q &&
                            scratch_req_q < 4'd8) ||
@@ -582,7 +598,7 @@ module npu_matrix_mqr4_controller #(
                            accum_meta_req_q < accum_meta_beat_count);
   wire sel_state0 = state_q == STATE0;
   wire sel_prof_head = state_q == PROF_HEAD;
-  wire sel_prof_entry = state_q == PROF_ENTRY;
+  wire sel_prof_entry = profile_active;
   wire sel_scratch = state_q == SCRATCH;
   wire sel_act_sum = state_q == ACT_SUM;
   wire sel_wide_lo = state_q == WIDE_LO;
@@ -616,7 +632,7 @@ module npu_matrix_mqr4_controller #(
       ({8{sel_mem_default}} & mem_wstrb_q);
   assign l1_rsp_ready_o = state_q == MEM_WAIT || state_q == STATE0 ||
                           state_q == PROF_HEAD ||
-                          state_q == PROF_ENTRY ||
+                          profile_active ||
                           state_q == SCRATCH || state_q == ACT_SUM ||
                           state_q == WIDE_LO || state_q == FIN_WIDE0 ||
                           state_q == SHIFT_WR;
@@ -657,6 +673,10 @@ module npu_matrix_mqr4_controller #(
   always_ff @(posedge clk_i or negedge reset_n) begin
     if (!reset_n) begin
       state_q <= IDLE;
+      profile_prefetch_q <= 1'b0;
+      profile_complete_q <= 1'b0;
+      red_alignment_pending_q <= 1'b0;
+      red_align_existing_q <= 1'b0;
       mem_resume_q <= IDLE;
       desc_valid_q <= 1'b0;
       mem_write_q <= 1'b0;
@@ -747,25 +767,26 @@ module npu_matrix_mqr4_controller #(
         common_shift_q[lane] <= '0;
         output_code_q[lane] <= '0;
       end
-      accum_error_q <= '0;
-      accum_product_error_q <= '0;
-      shift_align_error_q <= '0;
       align_overflow_q <= '0;
       final_align_overflow_q <= '0;
       tile_align_range_error_q <= '0;
       for (integer lane=0; lane<SCALE_LANES; lane=lane+1) begin
-        corrected_partial_q[lane] <= '0;
-        shifted_existing_q[lane] <= '0;
-        accum_candidate_q[lane] <= '0;
-        shifted_product_q[lane] <= '0;
-        accum_shift_q[lane] <= '0;
         aligned_magnitude_q[lane] <= '0;
         tile_align_operand_q[lane] <= '0;
         tile_align_amount_q[lane] <= '0;
         final_aligned_q[lane] <= '0;
       end
-      shifted_existing_overflow_q <= '0;
     end else begin
+      /* RED2's shift inputs are captured into the existing TILE_MAX operand
+       * registers. Alignment retires during the next memory request, cutting
+       * the state/column-select -> shift -> overflow path without another
+       * shifter or an added reduction cycle. */
+      red_alignment_pending_q <= state_q == RED2;
+      if (red_alignment_pending_q) begin
+        if (red_align_existing_q) red_existing_q <= scale_shift_result[0][63:0];
+        else red_incoming_q <= scale_shift_result[0][63:0];
+        red_overflow_q <= red_overflow_q || |scale_shift_result[0][79:64];
+      end
       /* After the current group's compact-C image has been captured, the
        * Direct array may produce the following group while the single scale
        * bank consumes the captured partials.  Keep the child transaction
@@ -782,6 +803,79 @@ module npu_matrix_mqr4_controller #(
         pipe_direct_fault_q <= direct_done_fault_addr_i;
         pipe_direct_result_q <= direct_result_i;
       end
+      if (profile_active) begin
+          if (profile_req_fire)
+            profile_req_q <= profile_req_q+1'b1;
+          if (profile_rsp_fire) begin
+            profile_rsp_q <= profile_rsp_q+1'b1;
+            if (!profile_error_q) begin
+              if (l1_rsp_status_i != 0) begin
+                status_q <= memory_status_to_task(l1_rsp_status_i);
+                fault_q <= {28'd0,profile_group_addr_q+
+                  ({15'd0,profile_rsp_q}<<3)};
+                profile_error_q <= 1'b1;
+              end else if (profile_entry_invalid) begin
+                status_q <= NPU_STATUS_BAD_DESC;
+                profile_error_q <= 1'b1;
+              end else begin
+                if (profile_compact_q) begin
+                  weight_multiplier_q[{profile_rsp_q[2:0],1'b0}] <=
+                    {1'b1,l1_rsp_rdata_i[22:0],7'd0};
+                  weight_shift_q[{profile_rsp_q[2:0],1'b0}] <=
+                    compact_shift0;
+                  weight_zero_q[{profile_rsp_q[2:0],1'b0}] <=
+                    {{4{l1_rsp_rdata_i[27]}},l1_rsp_rdata_i[27:24]};
+                  if (compact_has_entry1) begin
+                    weight_multiplier_q[{profile_rsp_q[2:0],1'b0}+1'b1] <=
+                      {1'b1,l1_rsp_rdata_i[54:32],7'd0};
+                    weight_shift_q[{profile_rsp_q[2:0],1'b0}+1'b1] <=
+                      compact_shift1;
+                    weight_zero_q[{profile_rsp_q[2:0],1'b0}+1'b1] <=
+                      {{4{l1_rsp_rdata_i[59]}},l1_rsp_rdata_i[59:56]};
+                  end
+                end else begin
+                  weight_multiplier_q[profile_rsp_q[3:0]] <=
+                    l1_rsp_rdata_i[30:0];
+                  weight_shift_q[profile_rsp_q[3:0]] <=
+                    l1_rsp_rdata_i[39:32];
+                  weight_zero_q[profile_rsp_q[3:0]] <=
+                    l1_rsp_rdata_i[47:40];
+                end
+              end
+            end
+
+            /* A bad response may coincide with one final accepted request.
+             * Stop issuing immediately after that edge and drain every already
+             * accepted response before DONE, preserving the shared L1 stream. */
+            if (profile_error_q || l1_rsp_status_i != 0 ||
+                profile_entry_invalid) begin
+              if (profile_rsp_q+1'b1 ==
+                  profile_req_q+{4'd0,profile_req_fire}) begin
+                if (state_q == PROF_ENTRY) begin
+                  if (pipe_direct_pending_q || pipe_direct_inflight_q) begin
+                    pipe_direct_pending_q <= 1'b0;
+                    state_q <= PIPE_ABORT;
+                  end else state_q <= DONE;
+                end
+              end
+            end else if (profile_rsp_q+5'd1 >= profile_beat_count_q) begin
+              profile_complete_q <= 1'b1;
+              if (state_q == PROF_ENTRY) begin
+              column_q <= 0;
+              beat_q <= 0;
+              if (activation_sum_cache_hit_q) begin
+                state_q <= CACHE_SUM;
+              end else begin
+                activation_sum_q <= 0;
+                activation_req_q <= 0;
+                activation_rsp_q <= 0;
+                activation_error_q <= 1'b0;
+                state_q <= ACT_SUM;
+              end
+              end
+            end
+          end
+      end
       case (state_q)
         IDLE: begin
           status_q <= NPU_STATUS_SUCCESS;
@@ -792,6 +886,8 @@ module npu_matrix_mqr4_controller #(
           pipe_direct_inflight_q <= 1'b0;
           pipe_direct_done_q <= 1'b0;
           context_before_scratch_q <= 1'b0;
+          profile_prefetch_q <= 1'b0;
+          profile_complete_q <= 1'b0;
           batch_row_q <= 0;
           if (task_fire) begin
             desc_valid_q <= desc_valid;
@@ -924,8 +1020,6 @@ module npu_matrix_mqr4_controller #(
             group_q <= 0;
             column_q <= 0;
             tile_shift_q <= 0;
-            for (integer lane=0; lane<SCALE_LANES; lane=lane+1)
-              accum_shift_q[lane] <= 0;
             profile_header_req_q <= 0;
             profile_header_rsp_q <= 0;
             profile_header_error_q <= 1'b0;
@@ -973,74 +1067,7 @@ module npu_matrix_mqr4_controller #(
             end
           end
         end
-        PROF_ENTRY: begin
-          if (profile_req_fire)
-            profile_req_q <= profile_req_q+1'b1;
-          if (profile_rsp_fire) begin
-            profile_rsp_q <= profile_rsp_q+1'b1;
-            if (!profile_error_q) begin
-              if (l1_rsp_status_i != 0) begin
-                status_q <= memory_status_to_task(l1_rsp_status_i);
-                fault_q <= {28'd0,profile_group_addr_q+
-                  ({15'd0,profile_rsp_q}<<3)};
-                profile_error_q <= 1'b1;
-              end else if (profile_entry_invalid) begin
-                status_q <= NPU_STATUS_BAD_DESC;
-                profile_error_q <= 1'b1;
-              end else begin
-                if (profile_compact_q) begin
-                  weight_multiplier_q[{profile_rsp_q[2:0],1'b0}] <=
-                    {1'b1,l1_rsp_rdata_i[22:0],7'd0};
-                  weight_shift_q[{profile_rsp_q[2:0],1'b0}] <=
-                    compact_shift0;
-                  weight_zero_q[{profile_rsp_q[2:0],1'b0}] <=
-                    {{4{l1_rsp_rdata_i[27]}},l1_rsp_rdata_i[27:24]};
-                  if (compact_has_entry1) begin
-                    weight_multiplier_q[{profile_rsp_q[2:0],1'b0}+1'b1] <=
-                      {1'b1,l1_rsp_rdata_i[54:32],7'd0};
-                    weight_shift_q[{profile_rsp_q[2:0],1'b0}+1'b1] <=
-                      compact_shift1;
-                    weight_zero_q[{profile_rsp_q[2:0],1'b0}+1'b1] <=
-                      {{4{l1_rsp_rdata_i[59]}},l1_rsp_rdata_i[59:56]};
-                  end
-                end else begin
-                  weight_multiplier_q[profile_rsp_q[3:0]] <=
-                    l1_rsp_rdata_i[30:0];
-                  weight_shift_q[profile_rsp_q[3:0]] <=
-                    l1_rsp_rdata_i[39:32];
-                  weight_zero_q[profile_rsp_q[3:0]] <=
-                    l1_rsp_rdata_i[47:40];
-                end
-              end
-            end
-
-            /* A bad response may coincide with one final accepted request.
-             * Stop issuing immediately after that edge and drain every already
-             * accepted response before DONE, preserving the shared L1 stream. */
-            if (profile_error_q || l1_rsp_status_i != 0 ||
-                profile_entry_invalid) begin
-              if (profile_rsp_q+1'b1 ==
-                  profile_req_q+{4'd0,profile_req_fire}) begin
-                if (pipe_direct_pending_q || pipe_direct_inflight_q) begin
-                  pipe_direct_pending_q <= 1'b0;
-                  state_q <= PIPE_ABORT;
-                end else state_q <= DONE;
-              end
-            end else if (profile_rsp_q+5'd1 >= profile_beat_count_q) begin
-              column_q <= 0;
-              beat_q <= 0;
-              if (activation_sum_cache_hit_q) begin
-                state_q <= CACHE_SUM;
-              end else begin
-                activation_sum_q <= 0;
-                activation_req_q <= 0;
-                activation_rsp_q <= 0;
-                activation_error_q <= 1'b0;
-                state_q <= ACT_SUM;
-              end
-            end
-          end
-        end
+        PROF_ENTRY: begin end /* Shared stream capture runs above the FSM. */
         ACT_SUM: begin
           if (activation_req_fire)
             activation_req_q <= activation_req_q+1'b1;
@@ -1148,68 +1175,43 @@ module npu_matrix_mqr4_controller #(
           end
         end
         ACC_PREP: begin
-          for (integer lane=0; lane<SCALE_LANES; lane=lane+1) begin
-            if ({27'd0,column_q} + 32'(lane) < desc_tile_cols) begin
-              corrected_partial_q[lane] <= corrected_partial[lane];
-              shifted_existing_q[lane] <= group_q == 0
-                ? 80'sd0 : scale_shift_result[lane];
-              shifted_existing_overflow_q[lane] <= group_q != 0 &&
-                scale_shift_result[lane][79:64] !=
-                  {16{scale_shift_result[lane][63]}};
-              shift_align_error_q[lane] <= group_q != 0 &&
-                ((weight_shift_q[column_q[3:0]+4'(lane)] >
-                  common_shift_q[column_q[3:0]+4'(lane)] &&
-                  weight_shift_q[column_q[3:0]+4'(lane)] -
-                    common_shift_q[column_q[3:0]+4'(lane)] > 8'd15) ||
-                 (common_shift_q[column_q[3:0]+4'(lane)] >
-                  weight_shift_q[column_q[3:0]+4'(lane)] &&
-                  common_shift_q[column_q[3:0]+4'(lane)] -
-                    weight_shift_q[column_q[3:0]+4'(lane)] > 8'd15));
-            end else begin
-              shift_align_error_q[lane] <= 1'b0;
-            end
+          profile_prefetch_q <= 1'b0;
+          profile_complete_q <= 1'b0;
+          state_q <= ACC_PIPE;
+        end
+        ACC_PIPE: begin
+          /* Every old-group operand and metadata is captured after the last
+           * multiply issue. Refill the same profile registers while those
+           * accepted products retire; no second register bank is required. */
+          if (acc_released && !profile_prefetch_q &&
+              group_q+1'b1 < group_count_q) begin
+            profile_prefetch_q <= 1'b1;
+            profile_group_addr_q <= profile_group_addr_q+
+                ({15'd0,profile_beat_count_q}<<3);
+            profile_req_q <= 0;
+            profile_rsp_q <= 0;
+            profile_error_q <= 1'b0;
           end
-          state_q <= ACC_MUL_REQ;
-        end
-        ACC_MUL_REQ: if (mul_issue_ready) state_q <= ACC_MUL_WAIT;
-        ACC_MUL_WAIT: if (mul_response_valid) begin
-          for (integer lane=0; lane<SCALE_LANES; lane=lane+1)
-            if (mul_lane_active[lane]) begin
-              shifted_product_q[lane] <= shifted_product[lane][63:0];
-              accum_product_error_q[lane] <= mul_overflow[lane] ||
-                (mul_result[lane][94:64] !=
-                  {31{mul_result[lane][63]}}) ||
-                (shifted_product[lane][79:64] !=
-                  {16{shifted_product[lane][63]}});
-            end
-          state_q <= ACC_MUL_ADD;
-        end
-        ACC_MUL_ADD: begin
-          accum_error_q <= (accum_product_error_q | accum_overflow) &
-                           mul_lane_active;
-          for (integer lane=0; lane<SCALE_LANES; lane=lane+1)
-            if (mul_lane_active[lane]) begin
-              accum_candidate_q[lane] <= accum_candidate[lane];
-              accum_shift_q[lane] <= accum_shift[lane];
-            end
-          state_q <= ACC_COMMIT;
-        end
-        ACC_COMMIT: begin
-            if (|accum_error_q) begin
-            status_q <= NPU_STATUS_NUMERIC_EXCEPTION;
-            if (pipe_direct_pending_q || pipe_direct_inflight_q) begin
-              pipe_direct_pending_q <= 1'b0;
-              state_q <= PIPE_ABORT;
-            end else state_q <= DONE;
-          end else begin
-            if (accum_batch_shift_max > tile_shift_q)
-              tile_shift_q <= accum_batch_shift_max;
-            for (integer lane=0; lane<SCALE_LANES; lane=lane+1)
-              if (mul_lane_active[lane]) begin
-                wide_q[column_q[3:0]+4'(lane)] <= accum_candidate_q[lane];
-                common_shift_q[column_q[3:0]+4'(lane)] <= accum_shift_q[lane];
-              end
-            if ({27'd0,column_q} + {27'd0,SCALE_LANE_COUNT} >= desc_tile_cols) begin
+          if (acc_commit_valid) begin
+            wide_q[acc_commit_column] <= acc_commit_value;
+            common_shift_q[acc_commit_column] <= acc_commit_shift;
+            if (acc_commit_shift > tile_shift_q) tile_shift_q <= acc_commit_shift;
+          end
+          if (acc_done) begin
+            if (acc_error || profile_error_q ||
+                (profile_rsp_fire && (l1_rsp_status_i != 0 || profile_entry_invalid))) begin
+              if (acc_error && !profile_error_q) status_q <= NPU_STATUS_NUMERIC_EXCEPTION;
+              profile_error_q <= 1'b1;
+              /* Both accepted streams must be drained on failure. The profile
+               * FSM already drains outstanding L1 responses before Direct. */
+              if (profile_prefetch_q &&
+                  profile_rsp_q+{4'd0,profile_rsp_fire} !=
+                  profile_req_q+{4'd0,profile_req_fire}) state_q <= PROF_ENTRY;
+              else if (pipe_direct_pending_q || pipe_direct_inflight_q) begin
+                pipe_direct_pending_q <= 1'b0;
+                state_q <= PIPE_ABORT;
+              end else state_q <= DONE;
+            end else begin
               if (group_q+1'b1 >= group_count_q) begin
                 if (!activation_sum_cache_hit_q)
                   activation_sum_cache_valid_q <= 1'b1;
@@ -1218,22 +1220,28 @@ module npu_matrix_mqr4_controller #(
                 state_q <= TILE_MAX_SHIFT_PREP;
               end else begin
                 group_q <= group_q+1'b1;
-                profile_group_addr_q <= profile_group_addr_q+
-                  ({15'd0,profile_beat_count_q}<<3);
                 column_q <= 0;
-                /* The following Direct child was launched after SCRATCH.
-                 * Fetch this group's scale context now, after the previous
-                 * scale batch has stopped using the shared registers but
-                 * before that child completes. */
-                profile_req_q <= 0;
-                profile_rsp_q <= 0;
-                profile_error_q <= 1'b0;
                 context_before_scratch_q <= 1'b1;
-                state_q <= PROF_ENTRY;
+                if (!profile_prefetch_q) begin
+                  profile_group_addr_q <= profile_group_addr_q+
+                      ({15'd0,profile_beat_count_q}<<3);
+                  profile_req_q <= 0;
+                  profile_rsp_q <= 0;
+                  profile_error_q <= 1'b0;
+                  state_q <= PROF_ENTRY;
+                end else if (profile_complete_q ||
+                    (profile_rsp_fire && profile_rsp_q+5'd1 >= profile_beat_count_q)) begin
+                  beat_q <= 0;
+                  if (activation_sum_cache_hit_q) state_q <= CACHE_SUM;
+                  else begin
+                    activation_sum_q <= 0;
+                    activation_req_q <= 0;
+                    activation_rsp_q <= 0;
+                    activation_error_q <= 1'b0;
+                    state_q <= ACT_SUM;
+                  end
+                end else state_q <= PROF_ENTRY;
               end
-            end else begin
-              column_q <= column_q+SCALE_LANE_COUNT;
-              state_q <= ACC_PREP;
             end
           end
         end
@@ -1282,14 +1290,14 @@ module npu_matrix_mqr4_controller #(
           for (integer lane=0; lane<SCALE_LANES; lane=lane+1)
             if ({27'd0,column_q} + 32'(lane) < desc_tile_cols) begin
               tile_align_operand_q[lane] <= aligned_input_magnitude[lane];
-              if (tile_shift_q > common_shift_q[column_q[3:0]+4'(lane)] &&
-                  tile_shift_q-common_shift_q[column_q[3:0]+4'(lane)] > 8'd15) begin
+              if (tile_shift_q > common_shift_q[scale_read_column+4'(lane)] &&
+                  tile_shift_q-common_shift_q[scale_read_column+4'(lane)] > 8'd15) begin
                 tile_align_amount_q[lane] <= 0;
                 tile_align_range_error_q[lane] <= 1'b1;
               end else begin
                 tile_align_amount_q[lane] <= tile_shift_q >
-                  common_shift_q[column_q[3:0]+4'(lane)]
-                  ? 4'(tile_shift_q-common_shift_q[column_q[3:0]+4'(lane)])
+                  common_shift_q[scale_read_column+4'(lane)]
+                  ? 4'(tile_shift_q-common_shift_q[scale_read_column+4'(lane)])
                   : 4'd0;
                 tile_align_range_error_q[lane] <= 1'b0;
               end
@@ -1438,9 +1446,18 @@ module npu_matrix_mqr4_controller #(
         end
         RED2: begin
           summary_value_q[63:0] <= mem_rdata_q;
-          red_existing_q <= red_existing;
-          red_incoming_q <= red_incoming;
-          red_overflow_q <= red_overflow;
+          red_existing_q <= global_max_q;
+          red_incoming_q <= mem_rdata_q;
+          red_align_existing_q <= summary_shift_q > global_shift_q;
+          if (summary_shift_q > global_shift_q) begin
+            tile_align_operand_q[0] <= global_max_q;
+            tile_align_amount_q[0] <= 4'(summary_shift_q-global_shift_q);
+            red_overflow_q <= summary_shift_q-global_shift_q > 8'd15;
+          end else begin
+            tile_align_operand_q[0] <= mem_rdata_q;
+            tile_align_amount_q[0] <= 4'(global_shift_q-summary_shift_q);
+            red_overflow_q <= global_shift_q-summary_shift_q > 8'd15;
+          end
           mem_addr_q <= summary_addr+({4'd0,reduce_tile_q}<<5)+20'd24;
           mem_resume_q <= RED3;
           state_q <= MEM_REQ;
@@ -1599,12 +1616,12 @@ module npu_matrix_mqr4_controller #(
             if ({27'd0,column_q} + 32'(lane) < desc_tile_cols) begin
               if (!shift_second_q &&
                   {1'b0,shift_byte_address[2:0]}+4'(lane) < 4'd8)
-                common_shift_q[column_q[3:0]+4'(lane)] <=
+                common_shift_q[scale_read_column+4'(lane)] <=
                   mem_rdata_q[((({1'b0,shift_byte_address[2:0]}+
                                   4'(lane))*8)) +: 8];
               else if (shift_second_q &&
                        {1'b0,shift_byte_address[2:0]}+4'(lane) >= 4'd8)
-                common_shift_q[column_q[3:0]+4'(lane)] <=
+                common_shift_q[scale_read_column+4'(lane)] <=
                   mem_rdata_q[((({1'b0,shift_byte_address[2:0]}+
                                   4'(lane)-4'd8)*8)) +: 8];
             end
@@ -1687,7 +1704,7 @@ module npu_matrix_mqr4_controller #(
           end else begin
             for (integer lane=0; lane<SCALE_LANES; lane=lane+1)
               if (mul_lane_active[lane])
-                output_code_q[column_q[3:0]+4'(lane)] <= final_code[lane];
+                output_code_q[scale_read_column+4'(lane)] <= final_code[lane];
             if ({27'd0,column_q} + {27'd0,SCALE_LANE_COUNT} >= desc_tile_cols) begin
               beat_q <= 0;
               mem_write_q <= 1;
@@ -1776,9 +1793,7 @@ module npu_matrix_mqr4_controller #(
   end
 
   always @* begin
-    mul_narrow = state_q == ACC_MUL_REQ || state_q == ACC_MUL_WAIT ||
-                 state_q == ACC_MUL_ADD ||
-                 state_q == ACC_COMMIT;
+    mul_narrow = state_q == ACC_PIPE;
     mul_issue_ready = 1'b1;
     mul_response_valid = 1'b1;
     for (integer lane=0; lane<SCALE_LANES; lane=lane+1) begin
@@ -1786,10 +1801,7 @@ module npu_matrix_mqr4_controller #(
       mul_start[lane] = 1'b0;
       mul_value[lane] = '0;
       mul_multiplier[lane] = '0;
-      if ((state_q == ACC_MUL_REQ || state_q == ACC_MUL_WAIT ||
-           state_q == ACC_MUL_ADD ||
-           state_q == ACC_COMMIT ||
-           state_q == FIN_MUL_REQ || state_q == FIN_MUL_WAIT ||
+      if ((state_q == FIN_MUL_REQ || state_q == FIN_MUL_WAIT ||
            state_q == FIN_RNE_REQ || state_q == FIN_RNE_WAIT) &&
           {27'd0,column_q} + 32'(lane) < desc_tile_cols)
         mul_lane_active[lane] = 1'b1;
@@ -1802,15 +1814,11 @@ module npu_matrix_mqr4_controller #(
     end
     for (integer lane=0; lane<SCALE_LANES; lane=lane+1) begin
       mul_start[lane] = mul_lane_active[lane] && mul_issue_ready &&
-        (state_q == ACC_MUL_REQ || state_q == RED_MUL_REQ ||
-         state_q == FIN_MUL_REQ);
-      if (state_q == ACC_MUL_REQ || state_q == ACC_MUL_WAIT ||
-          state_q == ACC_MUL_ADD ||
-          state_q == ACC_COMMIT) begin
-        mul_value[lane] = {{31{corrected_partial_q[lane][32]}},
-                           corrected_partial_q[lane]};
-        mul_multiplier[lane] =
-          weight_multiplier_q[column_q[3:0]+4'(lane)];
+        (state_q == RED_MUL_REQ || state_q == FIN_MUL_REQ);
+      if (state_q == ACC_PIPE) begin
+        mul_start[lane] = acc_mul_start;
+        mul_value[lane] = acc_mul_value;
+        mul_multiplier[lane] = acc_mul_multiplier;
       end else if (state_q == RED_MUL_REQ || state_q == RED_MUL_WAIT) begin
         mul_value[lane] = $signed(global_max_q[63:0]);
         mul_multiplier[lane] = activation_multiplier_q;
@@ -1843,88 +1851,32 @@ module npu_matrix_mqr4_controller #(
     for (integer lane=0; lane<SCALE_LANES; lane=lane+1) begin
       scale_shift_operand[lane] = '0;
           scale_shift_amount[lane] = 0;
-      if (state_q == ACC_PREP) begin
-        scale_shift_operand[lane] = {
-          {16{wide_q[column_q[3:0]+4'(lane)][63]}},
-          wide_q[column_q[3:0]+4'(lane)]};
-        if (group_q != 0 &&
-            weight_shift_q[column_q[3:0]+4'(lane)] >
-              common_shift_q[column_q[3:0]+4'(lane)] &&
-            weight_shift_q[column_q[3:0]+4'(lane)] -
-              common_shift_q[column_q[3:0]+4'(lane)] <= 8'd15)
-          scale_shift_amount[lane] = 4'(
-            weight_shift_q[column_q[3:0]+4'(lane)] -
-            common_shift_q[column_q[3:0]+4'(lane)]);
-      end else if (state_q == TILE_MAX_PREP) begin
+      if (state_q == ACC_PIPE) begin
+        scale_shift_operand[lane] = acc_shift_operand;
+        scale_shift_amount[lane] = acc_shift_amount;
+      end else if (state_q == TILE_MAX_PREP || red_alignment_pending_q) begin
         scale_shift_operand[lane] = {16'd0,tile_align_operand_q[lane]};
           scale_shift_amount[lane] = tile_align_amount_q[lane];
       end else if (state_q == FIN_ALIGN) begin
         scale_shift_operand[lane] = {
-          {16{wide_q[column_q[3:0]+4'(lane)][63]}},
-          wide_q[column_q[3:0]+4'(lane)]};
-        if (row_shift_q >= common_shift_q[column_q[3:0]+4'(lane)] &&
-            row_shift_q-common_shift_q[column_q[3:0]+4'(lane)] <= 8'd15)
+          {16{wide_q[scale_read_column+4'(lane)][63]}},
+          wide_q[scale_read_column+4'(lane)]};
+        if (row_shift_q >= common_shift_q[scale_read_column+4'(lane)] &&
+            row_shift_q-common_shift_q[scale_read_column+4'(lane)] <= 8'd15)
           scale_shift_amount[lane] = 4'(
-            row_shift_q-common_shift_q[column_q[3:0]+4'(lane)]);
-      end else if (state_q == RED2 && lane == 0) begin
-        if (summary_shift_q > global_shift_q) begin
-          scale_shift_operand[lane] = {16'd0,global_max_q};
-          if (summary_shift_q-global_shift_q <= 8'd15)
-            scale_shift_amount[lane] = 4'(summary_shift_q-global_shift_q);
-        end else if (global_shift_q > summary_shift_q) begin
-          scale_shift_operand[lane] = {16'd0,mem_rdata_q};
-          if (global_shift_q-summary_shift_q <= 8'd15)
-            scale_shift_amount[lane] = 4'(global_shift_q-summary_shift_q);
-        end
-      end else begin
-        scale_shift_operand[lane] = {
-          {16{mul_result[lane][63]}}, mul_result[lane][63:0]};
-        if (group_q != 0 &&
-            common_shift_q[column_q[3:0]+4'(lane)] >
-              weight_shift_q[column_q[3:0]+4'(lane)] &&
-            common_shift_q[column_q[3:0]+4'(lane)] -
-              weight_shift_q[column_q[3:0]+4'(lane)] <= 8'd15)
-          scale_shift_amount[lane] = 4'(
-            common_shift_q[column_q[3:0]+4'(lane)] -
-            weight_shift_q[column_q[3:0]+4'(lane)]);
+            row_shift_q-common_shift_q[scale_read_column+4'(lane)]);
       end
       scale_shift_result[lane] = scale_shift_operand[lane] <<<
                                  scale_shift_amount[lane];
-      corrected_partial[lane] =
-        $signed(partial_q[column_q[3:0]+4'(lane)]) -
-        ($signed(weight_zero_q[column_q[3:0]+4'(lane)]) *
-         $signed(activation_sum_q));
-      shifted_product[lane] = scale_shift_result[lane];
-      accum_shift[lane] = common_shift_q[column_q[3:0]+4'(lane)];
-      if (group_q == 0) begin
-        accum_shift[lane] = weight_shift_q[column_q[3:0]+4'(lane)];
-      end else if (weight_shift_q[column_q[3:0]+4'(lane)] >
-                   common_shift_q[column_q[3:0]+4'(lane)]) begin
-        accum_shift[lane] = weight_shift_q[column_q[3:0]+4'(lane)];
-      end
-      accum_sum[lane] = $signed(shifted_existing_q[lane][63:0]) +
-                        $signed(shifted_product_q[lane]);
-      accum_candidate[lane] = accum_sum[lane][63:0];
-      accum_overflow[lane] =
-        shifted_existing_overflow_q[lane] ||
-        accum_sum[lane][64] != accum_sum[lane][63] ||
-        shift_align_error_q[lane];
     end
-  end
-
-  always @* begin
-    accum_batch_shift_max = accum_shift_q[0];
-    for (integer lane=1; lane<SCALE_LANES; lane=lane+1)
-      if (accum_shift_q[lane] > accum_batch_shift_max)
-        accum_batch_shift_max = accum_shift_q[lane];
   end
 
   always @* begin
     for (integer lane=0; lane<SCALE_LANES; lane=lane+1)
       aligned_input_magnitude[lane] =
-        wide_q[column_q[3:0]+4'(lane)][63]
-          ? (~wide_q[column_q[3:0]+4'(lane)] + 1'b1)
-          : wide_q[column_q[3:0]+4'(lane)];
+        wide_q[scale_read_column+4'(lane)][63]
+          ? (~wide_q[scale_read_column+4'(lane)] + 1'b1)
+          : wide_q[scale_read_column+4'(lane)];
   end
 
   always @* begin
@@ -1940,27 +1892,6 @@ module npu_matrix_mqr4_controller #(
   end
 
   always @* begin
-    red_overflow = 1'b0;
-    red_existing = global_max_q;
-    red_incoming = mem_rdata_q;
-    if (summary_shift_q > global_shift_q) begin
-      if (summary_shift_q-global_shift_q > 8'd15)
-        red_overflow = 1'b1;
-      else begin
-        red_existing = scale_shift_result[0][63:0];
-        if (|scale_shift_result[0][79:64]) red_overflow = 1'b1;
-      end
-    end else if (global_shift_q > summary_shift_q) begin
-      if (global_shift_q-summary_shift_q > 8'd15)
-        red_overflow = 1'b1;
-      else begin
-        red_incoming = scale_shift_result[0][63:0];
-        if (|scale_shift_result[0][79:64]) red_overflow = 1'b1;
-      end
-    end
-  end
-
-  always @* begin
     scale_exponent = $signed({3'd0,output_shift_q}) -
                      $signed({3'd0,global_shift_q}) -
                      $signed({3'd0,activation_shift_q});
@@ -1972,9 +1903,9 @@ module npu_matrix_mqr4_controller #(
   always @* begin
     for (integer lane=0; lane<SCALE_LANES; lane=lane+1) begin
       final_align_overflow[lane] =
-        common_shift_q[column_q[3:0]+4'(lane)] > row_shift_q;
+        common_shift_q[scale_read_column+4'(lane)] > row_shift_q;
       if (!final_align_overflow[lane]) begin
-        if (row_shift_q-common_shift_q[column_q[3:0]+4'(lane)] > 8'd15)
+        if (row_shift_q-common_shift_q[scale_read_column+4'(lane)] > 8'd15)
           final_align_overflow[lane] = 1'b1;
         else if (scale_shift_result[lane][79:64] !=
                  {16{scale_shift_result[lane][63]}})

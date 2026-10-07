@@ -2346,3 +2346,25 @@ MQR1 当前对每 lane 的 64-bit 乘积建立符号不匹配向量和 64-bit �
 实际 Matrix engine 回归覆盖 v2 legacy-wide、v3 compact-wide、v4 双行、尾列、dense shift 与 reduce/final，全部输出/状态检查通过。K=256/N=16 的 v3 ACCUM **665→633 cycles（−4.81%）**，v4 双行 **1326→1262（−4.83%）**；1 列 ACCUM 307→305，REDUCE/FINAL 不变。Profile 的连续供给与非法头部排空检查通过。256-cycle Direct mock A/B 保持组间隔 259/260/260、scale overlap=32、context overlap=48；全任务 1333→1301，Direct error、context error 后在途 child 排空与独立 batch-row state 检查通过。
 
 **64-cycle Direct mock 两版都失败**（context_overlap=0），暴露单 lane scale/context 供给不能匹配理想 PE 节拍；不把此失败隐藏或将较慢 mock 冒充峰值吞吐。生产数值变更不依赖 mock 延迟，完整 Matrix 回归验证了真实输出；尚未完成全 SoC/完整对话性能验收。实验源码、35 文件 SHA-256 快照、日志和 OOC/120 MHz 报告位于 `.work/mqr4_single_lane_summary_20261007/`。
+
+
+### 7.160 MQR4 列流水的面积与时序选型（2026-10-07）
+
+以下均为冻结同源完整通用 Matrix/Vector（SCALAR_ENABLE=1）、Vivado 2024.2、XC7A200T、未布局 OOC。100 MHz 约束为 10 ns/0.2 ns uncertainty，120 MHz 为同一 DCP 的 8.333 ns/0.235 ns 约束复核；不能视为全 FPGA 时序通过。
+
+| 结构 | LUT | FF | DSP | BRAM36/18 | LUTRAM | 100 MHz setup WNS |
+|---|---:|---:|---:|---:|---:|---:|
+| 7.159 生产基线 | 61,015 | 43,539 | 47 | 53/17 | 0 | +0.988 ns |
+| 原始列 issue/retire | 61,275 | 43,839 | 47 | 53/17 | 0 | −0.212 ns |
+| profile 提前释放 + RED 对齐注册（选中） | 61,457 | 43,841 | 47 | 53/17 | 0 | +0.978 ns |
+| parent 暂存宽和、18-bit metadata | 61,336 | 43,655 | 47 | 53/17 | 0 | +0.377 ns |
+| 选中流水 + bounded sum/zero | 61,431 | 43,774 | 45 | 53/16 | 15 | +0.890 ns |
+| 原串行 controller + bounded sum/zero | 60,948 | 43,462 | 45 | 53/16 | 15 | +0.988 ns |
+
+选中流水是面积 **+442 LUT（+0.72%）** 的吞吐折中，不写成面积下降。其 120 MHz setup −0.724 ns、TNS −37.002 ns/115 endpoints；hold −0.046 ns/32 endpoints，与基线相同 hold，仍需修复 setup。原始流水的 state→shared shift→overflow 路径超时，拒绝；parent 暂存虽比选中方案省 121 LUT/186 FF，却使 100 MHz setup 余量减少 0.601 ns，拒绝。bounded 组合仅省 26 LUT，120 MHz setup −0.812 ns/TNS −72.377 ns/255 endpoints、hold −0.046 ns/62 endpoints，不为该微小面积收益牺牲时序，未采用。其 15 LUTRAM 仅为 64×15 activation sum 小表，不是大 LUTRAM；原 32-bit 端口保留但高位被裁剪，一颗 RAMB18 与两个 DSP 被优化掉。
+
+bounded 独立候选的依据是 MQR4 固定 128 个 signed INT8，sum(A)∈[−16384,16256]，一个 8-byte beat 的 sum∈[−1024,1016]，合法 zero∈[−8,7]。15-bit sum/11-bit beat/4-bit zero 足够，4×15 修正产品为 19 bit，33-bit corrected partial 仍保留。该候选单独面积 −67 LUT/−77 FF，不改变长 K 周期；只作为独立可继续评估项，生产未切换。第一版 helper 中 unsigned concat 导致负数错误，经独立数值 TB 检出，修正显式 signed extension 后重跑才得到表中报告，错误版报告不用作收益证据。
+
+选中版本 MQR4 controller 子树 9,098 LUT，其中 controller 自身 6,118、scale mul 650、accum pipeline 2,007（含 metadata FIFO 598）、final RNE 170、activation-sum RAM 周边 153；hierarchical 数字不可重复相加到全核。实际 Matrix/Vector 61,457 与通用 Complex 60,441 合计 **121,898 LUT**，仍远超 70,000 目标。Direct 子树 42,328 LUT 内，datapath 28,842、controller 13,472；PE array 22,226 的大量逻辑位于 context RAM 周边，而不是基本 4×8 multiplier。继续面积压缩应优先检查这些周边控制/读写选择与 Complex，不能仅凭裸乘法器数削减算力。
+
+功能/周期证据单独记入《NPU功能优化日志》和《NPU计算与访存平衡及分块重叠设计》第 10 节。实验目录：`.work/mqr4_scale_issue_pipeline_20261007/`、`.work/mqr4_scale_context_pipeline_20261007/`、`.work/mqr4_scale_psum_reuse_20261007/`、`.work/mqr4_bounded_correction_20261007/`。

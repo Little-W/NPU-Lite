@@ -182,3 +182,56 @@ Core 瘦身顺序为去除上述缩放/供给空窗，再比较 2/4 PE 和不同
 ### 9.4 CModel 估算的匹配缺口
 
 功能模型没有因这次 TILE_MAX 去冗余改变数值合同。但 `npu_engine_data_prepare_compute` 对 tiled MQR4 的 scale_per_group 仍用 `ceil(tile_columns/4)×16`，16 列估为 64 cycles；实际单 lane scale 为 128 cycles。其 FINAL 也按四列粒度估算，不能当成逐周期 RTL 模型。该 CModel 还分别处理内存服务，不能简单拿 compute estimate 与全 RTL 任务周期相减。后续必须用这些逐阶段实测校正单 lane issue/drain 与 group overlap，再评价完整模型性能；本轮没有通过人为缩短 CModel 周期来宣称 2.7 token/s。
+
+
+## 10. 共享 MQR4 列流水与 profile 生命周期解耦（2026-10-07）
+
+### 10.1 实施结构与数值合同
+
+将逐列串行的 ACC_MUL_REQ/WAIT/ADD/COMMIT 替换为 `npu_matrix_mqr4_accum_pipeline`。保留一个共享 scale multiplier，仍为两个 32×24 limb；新增的 PIPELINED 选项将乘法有效、符号、错误标记按固定四拍传递，能够每拍接收，默认选项保持旧握手。控制器每两拍准备/发起一列，使用深度 2、宽 82 bit 的标准 `npu_sync_fifo` 保存 column、已对齐旧宽和、指数差与错误标记。乘法返回、产品移位、65-bit 加法、提交分段注册，不增加每列独立乘法器，也没有额外宽移位器。
+
+对于组部分和 $P_{g,j}$、signed zero $z_{g,j}$ 和激活整数和 $S_g$，先计算 $P'_{g,j}=P_{g,j}-z_{g,j}S_g$；所有已接受的列在公共指数域按原合同宽累加。仍在 FINAL 执行一次 RNE/饱和并使用全 row 的动态 INT16 scale。既有 multiplier 低七位为零、指数差不超过 15、产品/对齐/加法溢出检查均保留。这里不引入逐 group 舍入、FP32 回退或新的量化策略。
+
+最后一列的输入与 metadata 全部捕获后，`released_o` 允许下一组 profile 覆盖原 16-entry 参数表，当前组的已接受乘积同时退休。复用原表，避免再复制参数 bank；`group_q`、activation sum 和 Direct scratch 的生命周期仍分别推进。L1 profile 出错、Direct 出错及缩放末列出错时均排空已接受的访问/子任务。RED2 的移位操作数借用原 TILE_MAX 寄存器，下一 MEM_REQ 时退休，从而截断 state→column mux→80-bit shift→overflow 长路径；没有额外 REDUCE 周期。新子模块 173 行、主控制器 1,918 行。
+
+### 10.2 实际阵列的长 K A/B
+
+同一完整 Matrix engine、驻留 L1、16 输出列、固定 compact profile v3；每组 K=128。权重含非零 affine zero，检查全部宽域值、摘要尺度及最终 INT16 输出的独立整数结果。该模型没有 DDR 时序，不是完整模型/token 测速。
+
+| K / groups | 原 ACCUM cycles | 列流水 ACCUM cycles | REDUCE cycles | FINAL cycles |
+|---|---:|---:|---:|---:|
+| 256 / 2 | 601 | 459 | 115 | 275 |
+| 896 / 7 | 1,486 | 1,074 | 117 | 275 |
+| 4,864 / 38 | 6,973 | 4,887 | 119 | 275 |
+
+长 K 下 ACCUM 减少 **29.92%**；ACCUM+REDUCE+FINAL 为 **7,367→5,281 cycles（−28.32%）**。组间 Direct launch 稳态由 177 cycles 降至 122–123 cycles。物理计算窗口仍为 **2,432 cycles**，logical steps 608，active/available slots 都为 9,728：有效窗口利用率 100%，但占完整 ACCUM 仅 **49.76%**，ACCUM 实际 **15.92 MAC/cycle**，完整三阶段 **14.74 MAC/cycle**。这是调度/供给尚未达到裸 32 MAC/cycle 的直接证据，不能将窗口内 100% 写成全任务 PE 忙碌 100%。
+
+单行同一 group 的权重流量 1,024 B，8 B/cycle、90% 下需要约 143 cycles。122–123 的阵列稳态组间隔已小于这个仅权重传输下界；但 REDUCE/FINAL、profile/activation、DMA 指令启动与全行屏障仍可能消耗余量。因此单行 decode 接下来应同时改善 FINAL/consumer 分块和 DMA 供给，不宜先砍半 PE。多行 prefill 的算术强度提高，仍要单独验证 compute roofline，不能据此判为纯内存瓶颈。
+
+### 10.3 功能与供给压力测试
+
+远端测试通过：列流水 4,097 组独立参考（含指数差、符号、溢出、reset），连续乘法 3,133 个有效/无效/符号 tag，旧默认乘法 1,013 例；完整 Matrix v2/v3/v4、尾列、dense shift、profile 回读均通过。严格 64-cycle Direct mock 的三次间隔为 **67/76/74**，context_overlap=35、scale_overlap=32；保持既有不超过 76-cycle 的门槛，没有改慢 child 来掩盖供给问题。额外覆盖“最后一列数值溢出、下一 profile 和 Direct 已在途”，检查所有 L1 request/response 配对且无残留 busy 后才 DONE。
+
+可在远端仓库复现新增测试：
+
+```bash
+make -C rtl/engines matrix-mqr4-accum-pipeline matrix-mqr4-scale-stream \
+  matrix-mqr4-group-pipeline matrix-mqr4-profile matrix-mqr4-exec \
+  matrix-mqr4-long-group
+```
+
+`matrix-mqr4-long-group` 一次构建、运行 K=256/896/4864，报告物理窗口和完整阶段周期。远端未安装 Icarus，因此旧 `matrix-mqr4-scale` 的现有 Icarus target 不能运行；用 Verilator 执行同一旧 TB 通过，详见 `production_final.log`。该环境限制不等于算术测试失败。
+
+### 10.4 面积、时序与选择
+
+同源完整通用 Matrix/Vector OOC，Vivado 2024.2、XC7A200T：选中版本 **61,015→61,457 LUT（+442，+0.72%）**，FF 43,539→43,841，DSP 47，BRAM 53 RAMB36+17 RAMB18，LUTRAM 0。100 MHz setup +0.988→+0.978 ns，hold −0.011 ns/16 endpoints 不变。120 MHz 约束复核 setup −0.714→−0.724 ns、hold −0.046 ns/32 endpoints；两者都没有通过 120 MHz，亦非布局布线结果。本次是吞吐重构，不宣称面积压缩；与当前通用 Complex 60,441 LUT 合计 **121,898 LUT**，仍未满足 70,000 预算。
+
+裸 issue/retire 候选有跨 state 的 shared-shift 长路径，100 MHz setup −0.212 ns，拒绝。将宽和暂存移入 parent、metadata 收窄到 18 bit 的候选虽省 121 LUT，但 setup 余量降为 +0.377 ns，未采用。将固定 128-element activation sum/zero 分别收窄到 15/4 bit 的组合候选为 61,431 LUT，setup +0.890 ns；只省 26 LUT，却退化 120 MHz 的 setup/hold endpoint 数，未纳入选中流水。独立串行宽度候选为 60,948 LUT，保持 +0.988 ns，但尚未作为生产路径；它只证明规范内的宽度收紧可省面积，不证明流水的最终最优实现。
+
+完整源码快照/原始报告见 `.work/mqr4_scale_issue_pipeline_20261007/`、`.work/mqr4_scale_context_pipeline_20261007/`、`.work/mqr4_scale_psum_reuse_20261007/`、`.work/mqr4_bounded_correction_20261007/`。控制器功能日志为 `production_final.log`，物理计数日志为 `production_physical.log`。
+
+### 10.5 剩余工作与模型边界
+
+CModel 的数值合同未变，但其粗粒度 MQR4 compute estimate 尚未表达这个两拍列 issue、固定四拍 multiplier、profile 提前释放和真实 child 启动/drain，不能只调小 scale 常数后报告 token/s。下一步应建立逐阶段、同形状 RTL→CModel 对照，再接入完整 LLM 与 DDR 时序，检查精度/语义、真实字节和完整 UART 输出时间。
+
+既有编译器 Direct 权重分窗和逐元素 consumer 分块已提供通用并行入口（第 7/8 节），MQR4 的 row scale 归约屏障仍保留。DMA 当前单 descriptor/单任务语义也未改变，独立读写全双工仍是未完成项。当前优先处理量化 FINAL 供给、PE context RAM 周边逻辑与 Complex 通用面积；是否减少 PE/lane，必须由相同精度的完整 DDR-timing A/B 决定。

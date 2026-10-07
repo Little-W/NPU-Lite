@@ -6484,3 +6484,14 @@ shared-MAC 请求 65,536 cycles；测试没有 DDR timing，不能据此代表 Q
 ### 2026-10-07：MQR4 单 lane 摘要流水与实际缩放瓶颈
 
 删除单 scale lane 不再需要的两级 TILE_MAX 归约、三项 64-bit 中间寄存器及越界第二路引用，保留移位/溢出注册边界、全行尺度和一次最终 RNE。远端完整 Matrix 输出回归和 profile 错误排空通过，16-column ACCUM 665→633 cycles，双行 1326→1262；通用 Matrix/Vector OOC 61,159→61,015 LUT，100 MHz setup +0.988 ns 不变，120 MHz 复核仍 −0.714 ns。256-cycle child 的并行/在途错误排空检查通过，64-cycle 理想 child 的 context overlap 两版都失败，保留为吞吐短板证据。实际两组 scale 占 256 cycles、FINAL 算术占 160 cycles，说明下一步要流水化 scale issue/retire 与 context 供给。完整计时、DDR 匹配和 CModel 四列估算与 RTL 单 lane 的差异见《NPU计算与访存平衡及分块重叠设计》第 9 节；面积证据见面积日志 7.159。未修改 CPU/SoC 或宣称完整对话性能达标。
+
+
+### 2026-10-07：MQR4 共享列流水、profile 提前释放与实际阵列吞吐回归
+
+将 MQR4 ACCUM 逐列串行乘加改为两拍 issue 的 column-tag 流水，复用原两个 32×24 limb、一个 80-bit shifter 和深度 2 标准 metadata FIFO。旧 multiplier 默认握手保留；PIPELINED 选项的符号/错误和数据按固定四拍传递。最后一列输入捕获后，下一组 profile 重用原参数表，已接受乘积同时退休；不复制第二参数 bank。RED2 移位输入使用既有 TILE_MAX 注册边界，避免共享移位器导致的跨状态组合长路径。主 controller 1,918 行，新增 helper 173 行。
+
+远端生产源码回归：连续乘法 3,133 例、独立列参考 4,097 例（II=2）、默认旧乘法 1,013 例；profile/完整 Matrix v2/v3/v4、tail/dense、Direct/context fault、batch row 隔离均通过。新增“末列数值错误时下一组 L1/Direct 已在途”用例，确认排空已接受子任务和 memory stream 才 DONE。严格 64-cycle Direct 的间隔为 67/76/74，scale_overlap=32、context_overlap=35，原不超过 76-cycle 门槛通过。
+
+同源实际 Matrix、驻留 L1、compact v3、16 列的 ACCUM：K=256 **601→459**，K=896 **1,486→1,074**，K=4,864 **6,973→4,887 cycles**。最后一组完整 ACCUM+REDUCE+FINAL **7,367→5,281（−28.32%）**，全部整数宽域与一次 RNE 输出一致。物理 compute window=2,432、steps=608、active/available slots=9,728/9,728；窗口虽满，ACCUM 窗口占比仅 49.76%，完整三阶段实际 14.74 MAC/cycle，仍有供给/控制/收尾短板。不得写成 DDR/完整模型 token/s 或已实现全程 PE 95%。
+
+通用 Matrix/Vector OOC 是以 **+0.72% LUT** 换吞吐，100 MHz setup 余量接近基线；不是面积优化成功，120 MHz 和全核面积目标仍未通过。具体资源、时序及拒绝候选只记于《NPU面积优化日志》7.160；设计、带宽匹配、分块归约限制与复现命令见《NPU计算与访存平衡及分块重叠设计》第 10 节。源码实验与远端最终生产回归日志：`.work/mqr4_scale_context_pipeline_20261007/production_final.log`。CModel 粗粒度时序模型、完整 DDR/SoC 对话仍需后续校准/验收，不为获取性能数字而人为减少模型周期。

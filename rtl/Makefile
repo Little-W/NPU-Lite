@@ -562,6 +562,7 @@ engine-test:
 		engines/matrix/npu_matrix_mqr4_scale_mul.sv \
 		engines/matrix/npu_matrix_mqr4_summary_reduce.sv \
 		engines/matrix/npu_matrix_mqr4_final_rne.sv \
+		engines/matrix/npu_matrix_mqr4_accum_pipeline.sv \
 		engines/matrix/npu_matrix_mqr4_controller.sv \
 		engines/matrix/npu_matrix_engine.sv \
 		engines/vector/npu_vector_engine.sv \
@@ -665,6 +666,7 @@ matrix-stream-test:
 		engines/npu_engine_pkg.sv \
 		$(CONTROL_SCHEDULER_SRCS) \
 		common/npu_sync_sdp_ram.sv \
+		common/npu_sync_fifo.sv \
 		memory/npu_l1buf.sv \
 		engines/matrix/npu_matrix_scalar_local_psum_ram.sv \
 		engines/matrix/npu_matrix_scalar_datapath.sv \
@@ -681,6 +683,7 @@ matrix-stream-test:
 		engines/matrix/npu_matrix_mqr4_scale_mul.sv \
 		engines/matrix/npu_matrix_mqr4_summary_reduce.sv \
 		engines/matrix/npu_matrix_mqr4_final_rne.sv \
+		engines/matrix/npu_matrix_mqr4_accum_pipeline.sv \
 		engines/matrix/npu_matrix_mqr4_controller.sv \
 		engines/matrix/npu_matrix_engine.sv \
 		tb/tb_npu_matrix_stream.sv

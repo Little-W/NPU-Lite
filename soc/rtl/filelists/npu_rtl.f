@@ -68,6 +68,7 @@ rtl/engines/matrix/npu_matrix_mqr4_desc_decode.sv
 rtl/engines/matrix/npu_matrix_mqr4_scale_mul.sv
 rtl/engines/matrix/npu_matrix_mqr4_summary_reduce.sv
 rtl/engines/matrix/npu_matrix_mqr4_final_rne.sv
+rtl/engines/matrix/npu_matrix_mqr4_accum_pipeline.sv
 rtl/engines/matrix/npu_matrix_mqr4_controller.sv
 rtl/engines/matrix/npu_matrix_engine.sv
 rtl/engines/matrix/npu_matrix_outer_pe.sv

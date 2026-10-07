@@ -28,6 +28,7 @@ MATRIX_SRCS := \
 	../common/npu_sync_fifo.sv \
 	matrix/npu_matrix_mqr4_desc_decode.sv \
 	matrix/npu_matrix_mqr4_scale_mul.sv \
+	matrix/npu_matrix_mqr4_accum_pipeline.sv \
 	matrix/npu_matrix_mqr4_controller.sv \
 	matrix/npu_matrix_mqr4_summary_reduce.sv matrix/npu_matrix_mqr4_final_rne.sv \
 	matrix/npu_matrix_base_mul4x8.sv \
@@ -53,7 +54,7 @@ MV_ENGINE_SRCS := \
 	context/npu_mv_memory_path.sv \
 	context/npu_matrix_vector_engine.sv
 
-.PHONY: all test lint dma dma-engine dma-stream dma-stream-prefetch matrix matrix-direct-array matrix-requant matrix-mqr4-wide matrix-mqr4-scale matrix-mqr4-exec matrix-mqr4-profile matrix-mqr4-group-pipeline matrix-mqr4-desc \
+.PHONY: all test lint dma dma-engine dma-stream dma-stream-prefetch matrix matrix-direct-array matrix-requant matrix-mqr4-wide matrix-mqr4-scale matrix-mqr4-exec matrix-mqr4-profile matrix-mqr4-group-pipeline matrix-mqr4-accum-pipeline matrix-mqr4-scale-stream matrix-mqr4-long-group matrix-mqr4-desc \
 	matrix-cache-credit base-mul \
 	outer-pe-packed outer-pe-w4a8-compact vector vector-fast vector-serial complex \
 	complex-input-cache complex-rope-pipeline complex-rope-stream fp32-add-pipeline \
@@ -64,7 +65,7 @@ MV_ENGINE_SRCS := \
 
 all: test
 
-test: dma matrix matrix-direct-array matrix-cache-credit matrix-requant matrix-mqr4-wide matrix-mqr4-scale matrix-mqr4-exec matrix-mqr4-group-pipeline matrix-mqr4-desc base-mul outer-pe-packed \
+test: dma matrix matrix-direct-array matrix-cache-credit matrix-requant matrix-mqr4-wide matrix-mqr4-scale matrix-mqr4-exec matrix-mqr4-group-pipeline matrix-mqr4-accum-pipeline matrix-mqr4-scale-stream matrix-mqr4-long-group matrix-mqr4-desc base-mul outer-pe-packed \
 	vector vector-serial complex complex-input-cache complex-rope-pipeline \
 	complex-rope-stream fp32-add-pipeline fp32-mul-pipeline mixed-fma-pipeline \
 	complex-fp32-add-stream complex-fp32-mac-stream eth-udp-parser mv-infra
@@ -228,6 +229,8 @@ matrix-mqr4-profile:
 		matrix/npu_matrix_mqr4_scale_mul.sv \
 		matrix/npu_matrix_mqr4_final_rne.sv \
 		../common/npu_sync_sdp_ram.sv \
+		../common/npu_sync_fifo.sv \
+		matrix/npu_matrix_mqr4_accum_pipeline.sv \
 		matrix/npu_matrix_mqr4_controller.sv \
 		tb/tb_npu_matrix_mqr4_profile_stream.sv
 	$(OBJ_ROOT)/matrix-mqr4-profile/Vtb_npu_matrix_mqr4_profile_stream
@@ -241,9 +244,36 @@ matrix-mqr4-group-pipeline:
 		matrix/npu_matrix_mqr4_scale_mul.sv \
 		matrix/npu_matrix_mqr4_final_rne.sv \
 		../common/npu_sync_sdp_ram.sv \
+		../common/npu_sync_fifo.sv \
+		matrix/npu_matrix_mqr4_accum_pipeline.sv \
 		matrix/npu_matrix_mqr4_controller.sv \
 		tb/tb_npu_matrix_mqr4_group_pipeline.sv
 	$(OBJ_ROOT)/matrix-mqr4-group-pipeline/Vtb_npu_matrix_mqr4_group_pipeline
+
+matrix-mqr4-accum-pipeline:
+	mkdir -p $(OBJ_ROOT)/matrix-mqr4-accum-pipeline
+	$(VERILATOR) $(VFLAGS) --top-module tb_npu_matrix_mqr4_accum_pipeline \
+		--Mdir $(OBJ_ROOT)/matrix-mqr4-accum-pipeline \
+		../common/npu_sync_fifo.sv matrix/npu_matrix_mqr4_scale_mul.sv \
+		matrix/npu_matrix_mqr4_accum_pipeline.sv tb/tb_npu_matrix_mqr4_accum_pipeline.sv
+	$(OBJ_ROOT)/matrix-mqr4-accum-pipeline/Vtb_npu_matrix_mqr4_accum_pipeline
+
+matrix-mqr4-scale-stream:
+	mkdir -p $(OBJ_ROOT)/matrix-mqr4-scale-stream
+	$(VERILATOR) $(VFLAGS) --top-module tb_npu_matrix_mqr4_scale_stream \
+		--Mdir $(OBJ_ROOT)/matrix-mqr4-scale-stream \
+		matrix/npu_matrix_mqr4_scale_mul.sv tb/tb_npu_matrix_mqr4_scale_stream.sv
+	$(OBJ_ROOT)/matrix-mqr4-scale-stream/Vtb_npu_matrix_mqr4_scale_stream
+
+matrix-mqr4-long-group:
+	mkdir -p $(OBJ_ROOT)/matrix-mqr4-long-group
+	$(VERILATOR) $(VFLAGS) --top-module tb_npu_matrix_mqr4_long_group \
+		--Mdir $(OBJ_ROOT)/matrix-mqr4-long-group \
+		../npu_rtl_pkg.sv $(PKG) ../control/frontend/npu_inline_desc_decode.sv \
+		$(MATRIX_SRCS) $(MEM) tb/tb_npu_matrix_mqr4_long_group.sv
+	$(OBJ_ROOT)/matrix-mqr4-long-group/Vtb_npu_matrix_mqr4_long_group +K=256
+	$(OBJ_ROOT)/matrix-mqr4-long-group/Vtb_npu_matrix_mqr4_long_group +K=896
+	$(OBJ_ROOT)/matrix-mqr4-long-group/Vtb_npu_matrix_mqr4_long_group +K=4864
 
 matrix-mqr4-desc:
 	mkdir -p $(OBJ_ROOT)/matrix-mqr4-desc

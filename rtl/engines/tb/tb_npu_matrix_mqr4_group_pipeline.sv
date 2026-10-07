@@ -44,8 +44,8 @@ module tb_npu_matrix_mqr4_group_pipeline;
   integer row1_state_seen_q;
   logic [7:0] parent_status_q;
 
-  /* Four scale lanes exercise the upcoming 4-PE/32x24 throughput point;
-   * the control contract itself is independent of the multiplier shape. */
+  /* The shared single scale lane issues columns every two cycles.
+   * A 64-cycle child exposes supply bubbles that a slow child can hide. */
   npu_matrix_mqr4_controller dut (
     .clk_i(clk), .reset_n(reset_n),
     .task_valid_i(task_valid), .task_ready_o(task_ready),
@@ -166,6 +166,7 @@ module tb_npu_matrix_mqr4_group_pipeline;
           direct_done_fault <= 48'h0000_0000_5a80;
           for (integer lane=0; lane<16; lane++)
             write_u32(direct_output_addr_q+lane*4,
+                      inject_error_q == 4 && lane == 15 ? 32'h7fffffff :
                       32'(direct_count_q*100+lane+1));
         end
       end
@@ -207,6 +208,8 @@ module tb_npu_matrix_mqr4_group_pipeline;
       for (integer column=0; column<16; column++)
         write_u32(PROFILE_BASE+64+(group_index*16+column)*4,32'd0);
     end
+    if (error_mode == 4)
+      write_u32(PROFILE_BASE+64+(16+15)*4,32'h40000000);
     put8('h00,error_mode == 3 ? 8'd4 : 8'd3);
     put8('h01,8'd2); put16('h02,16'd256);
     put64('h10,64'(WEIGHT_BASE)); put64('h18,64'(PROFILE_BASE));
@@ -252,7 +255,7 @@ module tb_npu_matrix_mqr4_group_pipeline;
       $fatal(1,"pipeline stalled direct_count=%0d state=%0d done=%0b status=%0d parent=%0b/%0d group=%0d column=%0d mul_ov=%b acc_ov=%b",
              direct_count_q,dut.state_q,done_valid,done_status,
              parent_done_seen_q,parent_status_q,dut.group_q,
-             dut.column_q,dut.mul_overflow,dut.accum_overflow);
+             dut.column_q,dut.mul_overflow,dut.acc_error);
     if (scale_overlap_q < 2)
       $fatal(1,"Direct/scale did not overlap scale_starts=%0d",scale_overlap_q);
     if (context_overlap_q < 16)
@@ -317,6 +320,21 @@ module tb_npu_matrix_mqr4_group_pipeline;
       $fatal(1,"two-row batch MQR4 failed status=%0d count=%0d progress=%0d row1_state=%0d",
              done_status,direct_count_q,done_progress,row1_state_seen_q);
     $display("PASS: MQR4 batch rows use independent state and preserve progress");
+    /* Fail the last scale column after the next profile stream has already
+     * started. Accepted L1 requests and the next Direct child must both drain. */
+    reset_n = 1'b0;
+    repeat (4) @(posedge clk);
+    initialize(4);
+    reset_n = 1'b1;
+    launch();
+    timeout = 0;
+    while (!parent_done_seen_q && timeout < 3000) begin @(posedge clk); timeout++; end
+    if (!parent_done_seen_q || parent_status_q != NPU_STATUS_NUMERIC_EXCEPTION ||
+        direct_count_q != 3 || direct_busy_q || direct_done_valid ||
+        dut.profile_req_q != dut.profile_rsp_q)
+      $fatal(1,"late numeric error did not drain both streams status=%0d count=%0d profile=%0d/%0d busy=%0d",
+             parent_status_q,direct_count_q,dut.profile_req_q,dut.profile_rsp_q,direct_busy_q);
+    $display("PASS: late numeric error drains prefetched profile and accepted Direct child");
     $finish;
   end
 endmodule

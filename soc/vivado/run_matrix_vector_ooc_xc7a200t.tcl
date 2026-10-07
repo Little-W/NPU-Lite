@@ -35,6 +35,7 @@ set sources [list \
   $root/rtl/common/npu_sync_fifo.sv \
   $root/rtl/engines/matrix/npu_matrix_mqr4_desc_decode.sv \
   $root/rtl/engines/matrix/npu_matrix_mqr4_scale_mul.sv \
+  $root/rtl/engines/matrix/npu_matrix_mqr4_accum_pipeline.sv \
   $root/rtl/engines/matrix/npu_matrix_mqr4_controller.sv \
   $root/rtl/engines/matrix/npu_matrix_mqr4_summary_reduce.sv \
   $root/rtl/engines/matrix/npu_matrix_mqr4_final_rne.sv \
