@@ -2276,3 +2276,9 @@ W4A8-only PE 的 compact context RAM 原先以 40-bit signed 状态同时保存 
 四个 accumulator context bank 同一拍最多只有一个 bank 写入，因此试验将每 bank 各自保存的最近写入数据、bank/slot 和 valid 合并成一份共享旁路寄存器。候选只在 `.work/pe_w4a8_global_lastwrite_20261007/`，没有改动生产 RTL。
 
 候选 PE 的 INT32 seed 正负端点及 W4A8 正负部分和测试通过；W4A8 K=4,864 分组 profile 与通用 Direct Array 全回归通过，周期和 PE active/available 与基线相同（3,547 cycles、9,728/9,728）。但远端 XC7A200T、Vivado 2024.2、W4A8-only `npu_matrix_vector_engine` OOC 中，LUT **39,147→39,311（+164）**，FF **30,546→30,105（−441）**，BRAM/DSP 不变；120 MHz setup WNS **−0.663→−0.879 ns**。共享 bank/slot 判定与跨 bank 数据选择的 LUT 成本超过了寄存器节省，而且关键路径 slack 恶化，因此按 LUT 面积目标拒绝该候选。
+
+### 7.151 MQR1 溢出检测复用算术右移结果（requant OOC 拒绝，2026-10-07）
+
+MQR1 当前对每 lane 的 64-bit 乘积建立符号不匹配向量和 64-bit 前缀 OR，再按 `shift+34` 选择溢出标志。候选直接复用本级已有的算术右移商，检查其 `[63:35]` 是否等于 bit 34 的符号扩展；随机差分仿真连续 5,000 周期、32 lane 逐拍比较 valid 和输出，覆盖通用 affine 校正、Q31 low-7 及 shift 1–63，结果完全一致。
+
+远端 Vivado 2024.2、XC7A200T、16-lane、`ACTIVATION_SUM_BITS=21`、Q31 low-7、8.333 ns OOC：LUT **6,484→6,949（+465，+7.2%）**，FF **7,911→7,911**，DSP 均为 **65**；WNS **+2.781→+2.808 ns**，WHS 均为 **+0.064 ns**，两版 setup/hold 均通过，DRC 均为 0 error。算术商高位比较引入的逻辑高于原前缀检测映射成本，故该候选拒绝，不修改生产 RTL。差分 bench、候选快照和 Vivado 报告位于 `.work/mqr1_overflow_quotient_compare_20261007/`。
