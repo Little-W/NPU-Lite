@@ -2184,3 +2184,16 @@ low-7、8.333 ns OOC：基线 **6,484 LUT / 7,911 FF / 65 DSP**，候选 **7,023
 WNS +2.781→+2.808 ns。候选增加 539 LUT，说明原三操作数表达式映射更紧凑；不合入。Icarus 在原 baseline
 testbench 上也触发运行时内部断言，因此本轮功能验证采用 Verilator。候选与报告位于
 `.work/mqr_offset_add_narrow_20261007/`。
+
+### 7.140 MQR1 符号扩展饱和检测（Direct Array 集成拒绝，2026-10-07）
+
+为替换 33/40-bit corrected value 对 INT32 上下界的比较，候选改用高位是否全部等于 bit31 的符号扩展检测，
+不改变饱和结果。generic/symmetric requant testbench 和另加的正负 corrected-overflow 边界用例均通过。
+16-lane MQR standalone OOC 为 **6,484→6,421 LUT（−63）**、FF **7,911→7,639（−272）**、65 DSP 不变，
+WNS +2.781→+3.430 ns。
+
+但同配置 Direct Array Engine 全部展开综合中，基线 **45,542 LUT / 32,186 FF / 49 RAMB36 + 16 RAMB18 /
+65 DSP，WNS −0.251 ns，83 个 setup 失败端点**；候选为 **45,792 LUT / 32,231 FF / 相同 BRAM 与 DSP，
+WNS −0.341 ns，88 个 setup 失败端点**。MQR 子树 LUT 下降 76，但全阵列反增 250 LUT；该结构替换不合入。
+实验说明局部比较器节省不能替代集成层级资源验证。测试与报告位于
+`.work/mqr_saturation_signextend_20261007/`。
