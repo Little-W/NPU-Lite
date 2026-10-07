@@ -2308,3 +2308,11 @@ MQR1 当前对每 lane 的 64-bit 乘积建立符号不匹配向量和 64-bit �
 完整通用 Matrix/Vector 的远端 Vivado 2024.2、XC7A200T、10 ns、0.2 ns uncertainty 同源 OOC：LUT **63,059→61,159（−1,900，−3.01%）**，FF **47,678→43,682（−3,996）**，DSP **79→47（−32）**，BRAM **53 RAMB36 + 17 RAMB18** 不变、LUTRAM 均为 0。Setup WNS **+0.899→+0.988 ns**，hold WHS 两边 **−0.011 ns**、16 failing endpoint、THS −0.171 ns 不变，DRC 0 errors。因此正向面积已确认，完整 FPGA 时序仍未完成。Generic 路径以约 1% 分组周期增加换取资源减少，已使用 RTL 实测明确列出，不能将它称为零性能代价。
 
 报告、A/B 代码和测试位于 `.work/mqr1_generic_eight_lanes_20261007/`。CModel 的功能计算合同未变化；其原 Direct 周期估算并未逐项模拟 MQR1 issue/drain，不能拿该估算替代本轮 RTL 周期或宣称完整 token/s 达标。后续完整 SoC 模型性能比较应使用相同 DDR 特性与量化包。
+
+### 7.155 Mixed FMA 操作数缓冲固定 word 读写重构（集成面积判负，2026-10-07）
+
+候选将四 slot×六 word 的操作数缓冲动态二维索引改为固定 word 更新、slot 比较使能与共享 compute-word 选择，保留 L1/FMA 同拍写入优先级、四个在途块、FP32/FP16/定点转换能力及流水节拍。远端完整 `tb_npu_complex_engine` 通过，包括 SIMD8 FP16 ADD/FMA、FP32 和固定输入输出转换。
+
+远端 XC7A200T、8.333 ns、0.235 ns uncertainty 的前端独立 OOC 为 LUT **6,209→5,811（−398）**、FF **3,189→3,187**，setup **+1.591→+1.845 ns**，hold 两边 **−0.009 ns**。但完整通用 Complex 集成、与上轮源快照逐项核对一致且已包含树形 FMA 检测时，LUT **60,441→60,610（+169）**、FF **39,920→39,922**，BRAM **12 tiles**、DSP **92** 不变，setup **+0.370 ns**、hold **−0.025 ns** 两边相同。前端本身在集成层级从 4,815 降到 4,198 LUT，但其他层级的映射/共享变化抵消了收益；不能把子模块减少值直接累加为全引擎节省。
+
+按最终引擎面积目标拒绝组合候选，生产 mixed-FMA stream 保持不变。代码、源 SHA-256 清单、功能日志及两层级报告位于 `.work/complex_operand_slots_20261007/`；`baseline_provenance.json` 说明复用上轮完整 Complex 报告的逐源一致性（FMA 实验文件等于当前生产版本）。该实验再次证明易于综合的写法必须经过真实集成综合决定是否合入。

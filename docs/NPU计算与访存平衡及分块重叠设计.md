@@ -122,3 +122,5 @@ MATRIX(t) 等待 STORE(t-banks) 释放输出槽
 | 512 | 13,474 | 13,029（−3.30%） | 132→924 | 11,026 | 69→75 |
 
 较小消费块增加指令，但消除了等待全 256 列的部分空窗。DMA/compute overlap 仍为零，不能由这两个小图宣称全双工、DDR 90% 或完整模型达标。`test_direct_pipeline_partition`、`test_model_compilation`、`test_direct_outer_schedule` 共 80 项远端测试通过，覆盖全 dtype 起点对齐、合法长度、完整块生产者/消费者衔接和已有编译器行为。A/B 完整 JSON 及旧编译器快照位于 `.work/compact_post_tiles_20261007/`。CModel 周期只用于同合同 A/B，不代替 SoC DDR 时序模型实测。
+
+同一分块策略随后对 K=896 复测：N=256 的 CModel 总周期 **27,902→27,374（−1.89%）**、Matrix/Complex overlap **0→699**；N=512 为 **54,788→54,260（−0.96%）**、overlap **761→1,631**。DMA active 分别维持 **19,700/39,146**，输出均逐元素一致。长 K 下 Matrix 持续占用增加，消费分块能隐藏的占比变小，这是正常的计算/传输/消费者平衡；结果文件为 `.work/compact_post_tiles_20261007/ab_extended.log`。
