@@ -134,6 +134,10 @@ module npu_matrix_requant_pipeline #(
     logic signed [63:0] product_next;
     logic signed [56:0] product_m24_next;
     logic signed [63:0] quotient_product_next;
+    logic [62:0] product_sign_mismatch;
+    logic [63:0] product_sign_mismatch_prefix;
+    logic [5:0] overflow_check_index;
+    logic quotient_overflow_next;
     logic [6:0] byte_any;
     logic [7:0] byte_prefix;
     logic [7:0] round_byte;
@@ -214,6 +218,17 @@ module npu_matrix_requant_pipeline #(
       end
 
       quotient_product_next = $signed(product_q[lane]) >>> shift_product_q[lane];
+      product_sign_mismatch = product_q[lane][62:0] ^
+        {63{product_q[lane][63]}};
+      product_sign_mismatch_prefix[63] = 1'b0;
+      for (integer mismatch_index = 62; mismatch_index >= 0;
+           mismatch_index = mismatch_index - 1)
+        product_sign_mismatch_prefix[mismatch_index] =
+          product_sign_mismatch_prefix[mismatch_index+1] |
+          product_sign_mismatch[mismatch_index];
+      overflow_check_index = shift_product_q[lane] + 6'd34;
+      quotient_overflow_next = (shift_product_q[lane] < 6'd29) &&
+        product_sign_mismatch_prefix[overflow_check_index];
       guard_product_next = 1'b0;
       byte_any = 8'd0;
       byte_prefix = 8'd0;
@@ -316,9 +331,8 @@ module npu_matrix_requant_pipeline #(
       end
       if (valid_product_q) begin
         quotient_low_round_q[lane] <= quotient_product_next[34:0];
-        quotient_overflow_round_q[lane] <=
-          quotient_product_next[63:35] != {29{quotient_product_next[34]}};
-        quotient_negative_round_q[lane] <= quotient_product_next[63];
+        quotient_overflow_round_q[lane] <= quotient_overflow_next;
+        quotient_negative_round_q[lane] <= product_q[lane][63];
         increment_round_q[lane] <= increment_product_next;
         prior_result_round_q[lane] <= prior_result_product_q[lane];
       end

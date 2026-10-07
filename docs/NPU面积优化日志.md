@@ -2056,3 +2056,22 @@ WNS 均为 **+3.114 ns**，hold WHS 均为 **+0.064 ns**，无失败端点。该
 能证明 32..42 的假设对所有任务成立。故该实验不能用于当前 NPU 通用 requant 通路，不修改生产 RTL，
 也不计入实际面积收益。只有未来出现独立、可验证的全任务 shift 范围合同后，才重新评估专用实例。
 候选、逐拍差分 bench 和远端 OOC 报告位于 `.work/mqr_shift32_42_20261007/`。
+
+### 7.130 MQR1 符号前缀溢出检测与故障地址窄加法（OOC 正向，2026-10-07）
+
+MQR1 原本先对 64 位乘积做可变算术右移，再比较商的高位是否为符号扩展。候选用乘积符号失配位的前缀 OR
+直接判断 35 位商是否溢出，保留 1..63 的通用 shift 合同、舍入结果和饱和语义。Direct Array controller
+的 AXI/L1 故障地址计算也按实际操作数宽度收窄：一般 base+offset 用 21 位，requant 地址、profile
+记录长度及 128-byte 偏移的三项和用 22 位，最终仍零扩展到 48 位故障地址。后者避免原 48 位加法器
+进入控制状态判定关键路径。
+
+以 XC7A200T、Vivado 2024.2、Direct Array controller OOC，在 120 MHz（8.333 ns，uncertainty 0.2 ns）
+进行 A/B 综合。基线为 **15,529 LUT / 11,479 FF / 65 DSP**；组合候选为 **15,319 LUT / 11,294 FF /
+65 DSP**，减少 **210 LUT（1.35%）和 185 FF（1.61%）**。WNS 从 **+0.239 ns** 增至 **+0.587 ns**，WHS
+从 **+0.055 ns** 增至 **+0.065 ns**，两者均无失败端点。层级报告中 MQR1 子树减少 237 LUT、192 FF；
+控制器自身增加 27 LUT、7 FF，整体仍有净收益。
+
+组合 RTL 通过 `make -C rtl direct-array-test`，覆盖 grouped W4A8 requant、MQR2/MQR3、不同矩阵位宽、
+panel gaps、backpressure 及多种 tile 形状；测试输出 `TB_NPU_MATRIX_DIRECT_ARRAY_ENGINE_PASS`。
+远端 A/B 报告位于 `.work/mqr_sign_prefix_20261007/combined_120/`。这是 controller OOC 结果，不代表
+完整 Matrix/Vector 或 SoC 面积及时序；完整模块及 SoC 综合仍需分别验证。

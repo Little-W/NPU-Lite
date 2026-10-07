@@ -1050,7 +1050,7 @@ module npu_matrix_direct_array_controller #(
           if (panel_rsp_valid_i && panel_rsp_ready_o) begin
             if (panel_response_error) begin
               status_q <= NPU_STATUS_BUS_SLVERR;
-              fault_addr_q <= {28'd0, requant_addr_q} + 48'd128;
+              fault_addr_q <= {27'd0, ({1'b0, requant_addr_q} + 21'd128)};
               state_q <= ST_DONE;
             end else begin
               for (integer entry_index = 0; entry_index < 8;
@@ -1139,10 +1139,11 @@ module npu_matrix_direct_array_controller #(
           if (l1_rsp_valid_i && l1_rsp_ready_o) begin
             if (l1_rsp_status_i != 3'd0) begin
               status_q <= NPU_STATUS_BUS_SLVERR;
-              fault_addr_q <= {28'd0, a_tile_base_q} +
-                  (compact_a_q
-                    ? {35'd0, a_cache_response_count_q, 3'd0}
-                    : {31'd0, a_cache_response_count_q, 7'd0});
+              fault_addr_q <= {27'd0,
+                ({1'b0, a_tile_base_q} +
+                 (compact_a_q
+                   ? {8'd0, a_cache_response_count_q, 3'd0}
+                   : {4'd0, a_cache_response_count_q, 7'd0}))};
               state_q <= ST_DONE;
             end else if ({5'd0, a_cache_response_count_q} + 1'b1 >=
                          group_count_q) begin
@@ -1375,8 +1376,9 @@ module npu_matrix_direct_array_controller #(
           if (l1_rsp_valid_i && l1_rsp_ready_o) begin
             if (l1_rsp_status_i != 3'd0) begin
               status_q <= NPU_STATUS_BUS_SLVERR;
-              fault_addr_q <= {28'd0, c_tile_base_q} +
-                {42'd0, quant_chunk_q, 3'd0};
+              fault_addr_q <= {27'd0,
+                ({1'b0, c_tile_base_q} +
+                 {15'd0, quant_chunk_q, 3'd0})};
               state_q <= ST_DONE;
             end else if (quant_chunk_q == quant_chunk_count_minus1) begin
               progress_q <= logical_m_q * logical_n_q;
@@ -1418,10 +1420,11 @@ module npu_matrix_direct_array_controller #(
       if (a_cache_profile_prefetch && l1_rsp_valid_i && l1_rsp_ready_o) begin
         if (l1_rsp_status_i != 3'd0) begin
           status_q <= NPU_STATUS_BUS_SLVERR;
-          fault_addr_q <= {28'd0, a_cache_load_base} +
-            (compact_a_q
-              ? {35'd0, a_cache_response_count_q, 3'd0}
-              : {31'd0, a_cache_response_count_q, 7'd0});
+          fault_addr_q <= {27'd0,
+            ({1'b0, a_cache_load_base} +
+             (compact_a_q
+               ? {8'd0, a_cache_response_count_q, 3'd0}
+               : {4'd0, a_cache_response_count_q, 7'd0}))};
           state_q <= ST_DONE;
         end else begin
           a_cache_response_count_q <= a_cache_response_count_q + 1'b1;
@@ -1436,9 +1439,11 @@ module npu_matrix_direct_array_controller #(
           panel_rsp_ready_o) begin
         if (panel_response_error) begin
           status_q <= NPU_STATUS_BUS_SLVERR;
-          fault_addr_q <= {28'd0, requant_addr_q} +
-            {28'd0, awq_profile_record_bytes} +
-            (quant_profile_prefetch_response_count_q[0] ? 48'd128 : 48'd0);
+          fault_addr_q <= {26'd0,
+            ({2'b0, requant_addr_q} +
+             {2'b0, awq_profile_record_bytes} +
+             (quant_profile_prefetch_response_count_q[0]
+               ? 22'd128 : 22'd0))};
           state_q <= ST_DONE;
         end else begin
           if (compact_requant_q) begin
