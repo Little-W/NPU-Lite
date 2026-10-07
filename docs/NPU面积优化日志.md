@@ -2165,3 +2165,12 @@ K=4864、INT8/INT16、backpressure 和多 tile 序列。
 BRAM/DSP 不变；PE[0] 组合核 LUT **3,260→3,537（+277）**。WNS **−0.251→−0.446 ns**，setup 失败端点均为 83。
 因此综合器已能更好地处理原优先级选择，这种手工 one-hot 写法反而扩大逻辑并损失时序，不合入。实验位于
 `.work/pe_onehot_select_20261007/`。
+
+### 7.138 PE 输出归一化 INT8/INT16 加法器共享（PE OOC 拒绝，2026-10-07）
+
+尝试将四个并行输出的 INT8“两个 32-bit lane 合并后加 seed”与 INT16“48-bit 累加值加 seed”改成共享
+48-bit 加法器：按 dtype 先选择待加数，再与 seed 相加；保留 compact W4A8 分支。Direct Array 默认与
+`+panel_gaps` 功能仿真通过。远端 XC7A200T、Vivado 2024.2、单 PE（64 contexts、流水乘积、通用位宽）OOC
+中，基线 **2,166 LUT / 621 FF / 12 RAMB36**，候选 **2,232 LUT / 621 FF / 12 RAMB36**；WNS 均为
++0.942 ns。候选增加 66 LUT，故不进入整阵列综合和生产 RTL。差分 RTL、测试和报告位于
+`.work/pe_output_add_share_20261007/`。
