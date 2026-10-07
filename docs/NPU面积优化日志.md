@@ -2156,3 +2156,12 @@ K=4864、INT8/INT16、backpressure 和多 tile 序列。
 循环存储为 **519 LUT / 2,052 FF**；WNS 分别为 +6.229 ns 和 +6.359 ns。顺序版本约多一倍 LUT，setup 也
 略差，确认当前循环 head-select 结构更适合宽浅 operand FIFO。本轮只做独立 FIFO 映射比较，没有改 RTL；
 报告位于 `.work/pe_global_lastwrite_20261007/fifo_probe/`。
+
+### 7.137 PE 位宽输入选择改为 one-hot 掩码 OR（Direct Array OOC 拒绝，2026-10-07）
+
+将 W4A8、INT8/W6A8、INT16 互斥数据选择从优先级 `if/else` 改成掩码后 OR，保持 4×8 cell 配置、符号规则、
+流水边界和输出合同不变。Direct Array 默认与 `+panel_gaps` 功能仿真均通过，但远端 XC7A200T、Vivado 2024.2、
+`W4A8_ONLY=0 MQR1_REQUANT_ENABLE=1`、8.333 ns OOC 显示 LUT **45,542→45,608（+66）**，FF **32,186→32,194**，
+BRAM/DSP 不变；PE[0] 组合核 LUT **3,260→3,537（+277）**。WNS **−0.251→−0.446 ns**，setup 失败端点均为 83。
+因此综合器已能更好地处理原优先级选择，这种手工 one-hot 写法反而扩大逻辑并损失时序，不合入。实验位于
+`.work/pe_onehot_select_20261007/`。
