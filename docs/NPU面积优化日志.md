@@ -1944,3 +1944,16 @@ Array 报告位于远端 `.work/matrix_pe_mode_mux_20261007/`。
 Direct Array A/B 两边使用了同一临时 controller 副本，将 `desc_i[384 +: 20]` 改写为等价的
 `desc_i[403:384]`，只为绕过 Vivado 对原 part-select 的解析错误；该 controller 改写没有进入正式
 RTL，因而 A/B 差异仅来自 PE 模式选择。面积收益较小，但已在集成层确认且时序未退化。
+
+### 7.123 Matrix requant 范围校验改为符号扩展检查（OOC 拒绝，2026-10-07）
+
+尝试用“高位均为目标符号位”替代 INT4/8/16 的 signed min/max 比较，以减少 requant 参数范围
+校验逻辑。功能上与原合法范围等价，候选 Direct Array Verilator 全回归通过；但 XC7A200T、
+Vivado 2024.2、100 MHz 完整 Direct Array OOC 中，基线 **47,016 LUT / 32,379 FF**，候选
+**48,076 LUT / 32,425 FF**，增加 **1,060 LUT** 与 46 FF，DSP、BRAM 不变。setup WNS 从
+**+1.291 ns** 变为 **+1.328 ns**，两者 hold WHS 均为 +0.013 ns；面积增量明显，候选拒绝，未改
+正式 RTL。范围比较器由常量界限改成宽符号位比较并未带来 LUT 节省。
+
+A/B 都以相同临时 controller 语法副本将 `desc_i[384 +: 20]` 写成 `desc_i[403:384]`，用来绕开
+Vivado 解析问题；其余唯一差异是三个有符号范围校验。日志和隔离候选位于远端
+`.work/matrix_controller_signedfit_20261007/`。
