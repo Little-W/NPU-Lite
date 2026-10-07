@@ -2025,3 +2025,17 @@ RAMB36/RAMB18 为 **17/16**、DSP 为 **32**，均不变。setup WNS **+0.239→
 `.work/matrix_panel_w4a8_specialize_20261007/{baseline_run,candidate_run}/`，差分测试位于
 `.work/panel_decode_equiv_20261007/`。此项面积收益仅在构建显式选择 W4A8-only profile 时成立；通用
 构建仍保留全部受支持的数据模式。
+
+### 7.128 Requant header 保留字段寄存器压缩（OOC 拒绝，2026-10-07）
+
+Direct Array controller 原先将 512-bit requant header 全部寄存，但格式只使用低 288 bit；高
+224 bit 仅用于验证必须为零。候选把 header 寄存器缩到 288 bit，并增加一个标志寄存器保存高位
+全零检查结果。候选通过本地 `make -C rtl direct-array-test` 对应的 Verilator 全回归，覆盖默认
+及 panel gap 场景。
+
+远端 Vivado 2024.2、XC7A200T、10 ns OOC A/B 以同一生产 controller 基线源码
+`abc5c9a4745c2faf70bf62c47bf6742cd50db322721ddc64c7485aedd472f993` 综合。基线为 **15,529 LUT /
+11,479 FF / 65 DSP**；候选 `2573ab777ff73abfac4e945fdc93952fb7a4f13e93836b30d19a2c167eacf6d3` 为
+**16,366 LUT / 11,267 FF / 65 DSP**。虽然减少 212 FF，LUT 反增 **837（5.39%）**；setup WNS
+`+1.906→+2.147 ns`，hold WHS `+0.055→+0.065 ns`，均无失败端点。综合为高位检查及其状态标志增加的组合逻辑
+超过了寄存器压缩收益，因此候选未进入生产 RTL。候选和报告留在 `.work/mqr_header_224red_20261007/`。
