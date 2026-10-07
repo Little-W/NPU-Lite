@@ -2270,3 +2270,9 @@ W4A8-only PE 的 compact context RAM 原先以 40-bit signed 状态同时保存 
 定向 Verilator 测试验证四个 context bank 中 INT32 最大/最小 seed 分别与正、负 W4A8 边界部分和组合，结果均匹配；`matrix-direct-array-w4a8-profile` 与完整 `matrix-direct-array` 回归通过，K=4,864 profile 保持 3,547 cycles，PE active/available 为 9,728/9,728。远端 XC7A200T、Vivado 2024.2、W4A8-only `npu_matrix_vector_engine` OOC 同源 A/B：LUT **39,469→39,147（−322，−0.82%）**，FF **30,556→30,546（−10）**，BRAM **17 RAMB36 + 1 RAMB18**、DSP **62** 均不变。120 MHz setup WNS **−0.658→−0.663 ns**，仅差 −5 ps；两边关键路径相同，均为 Matrix MQR4 grant 到 bypass-cache 数据寄存器，候选路径延迟 8.720 ns、逻辑 18 级，故本项没有解决既有时序违例，也没有显著改变其关键路径。DRC 报告均无错误；已有的 activation-sum RAM async-control 警告两边相同。
 
 面积收益为集成层级确认的正向结果，故保留。报告位于远端 `.work/pe_w4a8_state33_20261007/{baseline,candidate}/`；本地边界测试和综合快照位于 `.work/pe_w4a8_state33_20261007/`。该收益幅度有限，后续面积工作仍需优先找可减少大规模重复算术/选择逻辑或存储外围逻辑的通用改动。
+
+### 7.150 四 bank PE 写后读旁路合并为单份寄存器（W4A8-only 集成 OOC 拒绝，2026-10-07）
+
+四个 accumulator context bank 同一拍最多只有一个 bank 写入，因此试验将每 bank 各自保存的最近写入数据、bank/slot 和 valid 合并成一份共享旁路寄存器。候选只在 `.work/pe_w4a8_global_lastwrite_20261007/`，没有改动生产 RTL。
+
+候选 PE 的 INT32 seed 正负端点及 W4A8 正负部分和测试通过；W4A8 K=4,864 分组 profile 与通用 Direct Array 全回归通过，周期和 PE active/available 与基线相同（3,547 cycles、9,728/9,728）。但远端 XC7A200T、Vivado 2024.2、W4A8-only `npu_matrix_vector_engine` OOC 中，LUT **39,147→39,311（+164）**，FF **30,546→30,105（−441）**，BRAM/DSP 不变；120 MHz setup WNS **−0.663→−0.879 ns**。共享 bank/slot 判定与跨 bank 数据选择的 LUT 成本超过了寄存器节省，而且关键路径 slack 恶化，因此按 LUT 面积目标拒绝该候选。
