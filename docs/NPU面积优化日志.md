@@ -1986,3 +1986,23 @@ setup WNS 均为 **+4.781 ns**，hold WHS 均为 **+0.064 ns**。映射器已把
 `.work/mqr_prior_zp_combine_20261007/{baseline,candidate}/`。本机 Icarus `matrix-requant` 目标在
 原始基线 RTL 上也触发 VVP 内部断言，因此该目标不能用于判断此候选；等价性以远端 Verilator
 双实例对照为准。
+
+### 7.126 INT8 字节和缩窄到 12 位（OOC 拒绝，2026-10-07）
+
+`sum_int8_word` 将 8 个有符号字节相加，其数学范围为 −1024…1016，理论上 12 位有符号数足够。
+尝试把函数内部 32 位累加收窄至 12 位，最后再符号扩展回原 32 位接口；Direct Array 候选通过
+Verilator 回归，包括 W4A8 grouped requant、panel gaps、反压以及矩阵 datatype 用例，计算周期和
+PE 活跃统计保持一致。
+
+但远端 Vivado 2024.2、`xc7a200tfbg484-3`、10 ns controller OOC 表明这一改写破坏了工具对该求和与
+`activation_sum_q` 更新的跨表达式合并：基线 **15,529 LUT / 11,479 FF / 65 DSP**，候选
+**16,682 LUT / 11,498 FF / 65 DSP**，增加 **1,153 LUT**。controller 自身从 3,317 LUT 增至
+4,537 LUT；MQR1 子树变化为 12,212→12,145 LUT。setup WNS 从 **+1.906 ns** 降至 **+1.609 ns**，
+WHS 均为 **+0.055 ns**。虽然窄归约本身从 9 输入 32 位变成 8 输入 12 位，最终结构却更大，
+因此已撤回，不进入生产 RTL。
+
+功能日志显示全量 Direct Array 用例通过。A/B 源快照 SHA-256 分别为基线
+`abc5c9a4745c2faf70bf62c47bf6742cd50db322721ddc64c7485aedd472f993`、候选
+`a2501b2654513487e9a69447c3421d6b224f54173c7129d9a3e92807c9c558ad`；远端报告位于
+`.work/matrix_controller_sum12_ab_20261007/{baseline,candidate_correct}/`。该结果说明局部最小位宽
+并不保证 LUT 更低，后续算术改写必须以完整表达式锥的综合结果为准。
