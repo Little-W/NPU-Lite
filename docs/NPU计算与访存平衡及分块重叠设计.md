@@ -235,3 +235,25 @@ make -C rtl/engines matrix-mqr4-accum-pipeline matrix-mqr4-scale-stream \
 CModel 的数值合同未变，但其粗粒度 MQR4 compute estimate 尚未表达这个两拍列 issue、固定四拍 multiplier、profile 提前释放和真实 child 启动/drain，不能只调小 scale 常数后报告 token/s。下一步应建立逐阶段、同形状 RTL→CModel 对照，再接入完整 LLM 与 DDR 时序，检查精度/语义、真实字节和完整 UART 输出时间。
 
 既有编译器 Direct 权重分窗和逐元素 consumer 分块已提供通用并行入口（第 7/8 节），MQR4 的 row scale 归约屏障仍保留。DMA 当前单 descriptor/单任务语义也未改变，独立读写全双工仍是未完成项。当前优先处理量化 FINAL 供给、PE context RAM 周边逻辑与 Complex 通用面积；是否减少 PE/lane，必须由相同精度的完整 DDR-timing A/B 决定。
+
+
+## 11. 利用率必须按物理 PE slots 计算（2026-10-07）
+
+一个逻辑 step 经四个 phase 执行，`active_step_cycles` 实为逻辑 issue 数。四 PE 峰值的物理槽口径是：
+
+$$
+U_{window}=\frac{active\_pe\_slots}{available\_pe\_slots},\qquad
+U_{task}=\frac{active\_pe\_slots}{4T_{task}},\qquad
+available\_pe\_slots=4T_{window}.
+$$
+
+两个比例都计入尾部形状导致的空间空槽，必须同时报告 raw slots、窗口和任务周期。旧 Direct TB 中 `logical_steps/window` 的满窗口 25% 已纠正；并不是新 RTL 将利用率突然提高四倍。M=16/N=16/K=1024 的 INT8 Direct，原有实测 task=16401/window=16384/slots=65536，实际窗口 100%、完整任务 99.896%。M=1/N=13/K=65 的 native W4A8，task=98/window=38/active=117/available=152，窗口只有 76.97%，完整任务 29.85%；除了供给/drain，也有尾列的空间空槽。上述测试并未模拟 DDR，不能据此估算完整对话 token/s。
+
+远端生产复现：
+
+```bash
+make -C rtl/engines matrix-array-context matrix-direct-array-verilator
+make -C rtl/engines matrix-direct-array-verilator DIRECT_ARRAY_PLUSARGS=+panel_gaps
+```
+
+保留了独立输出与槽计数断言，修改仅修正观察口径。这是判断“减少 PE 是否可被窗口重叠隐藏”的前提：满窗口的长 prefill 有明确计算压力；单行小尾块低利用率须拆开空间填充、供给空窗和 FINAL/Complex 依赖，不能仅从逻辑 issue 计数判断计算资源过剩。

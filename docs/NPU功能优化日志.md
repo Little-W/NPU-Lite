@@ -6504,3 +6504,12 @@ shared-MAC 请求 65,536 cycles；测试没有 DDR timing，不能据此代表 Q
 保留 unsupported INT4 测试，改为验证它不能累加乘积；支持的 INT8/INT16、全部 topology/context 仍用独立整数参考。context 读值检查移到地址被同步采样之后，不增加 DUT 延迟、不放宽数值门槛。新增 `make -C rtl/engines matrix-array-context`，纳入标准 engine test。远端生产源码实跑为 `TB_NPU_RECONFIGURABLE_MATRIX_VECTOR_ARRAY_PASS`，日志 `.work/pe_context_mapping_20261007/production_array.log`。
 
 本轮三个 PE context 写法候选均通过 12,000-cycle 随机基线对照，覆盖写入/读出碰撞、seed 与旧 product 对不同 bank 同拍写入、clear/reset、INT8/INT16/W4A8/W6A8。实际 Direct 默认与 `+panel_gaps`、Matrix MQR4 v2/v3/v4/tail/dense 均通过。但 LUT 全部增加，所以没有修改生产 PE；资源结果仅记《NPU面积优化日志》7.161。不能用基线等价测试替代独立算术测试，亦不将局部回归称为 SoC 长对话验收。
+
+
+### Direct 的物理 PE 利用率口径修正（2026-10-07）
+
+四物理 PE 执行一个逻辑 step 要经过四个 phase。旧 Direct TB 以逻辑 step 数除以窗口周期，得到满阵列的 `pe_steady_x1000=250`，这不是物理 PE 利用率。本轮保持既有独立输出、logical step、active slot 和窗口计数断言，改为输出 raw `logical_steps/physical_window/active_slots/available_slots`；窗口利用率为 `active_slots/available_slots`，完整任务利用率为 `active_slots/(4×task_cycles)`，两者都包含空间空槽；padding 比例另列。没有改变 DUT、性能计数器或执行周期。
+
+新增 `make -C rtl/engines matrix-direct-array-verilator`，便于远端没有 Icarus 的环境复现，主机 C++ 编译使用 `-O3`，仿真 worker 仍为默认单线程。远端生产源码默认和 `+panel_gaps` 均通过全部数值/握手检查。M=16/N=16/K=1024 的 INT8：task=16401、window=16384、active/available=65536/65536，窗口 100%，完整任务 99.896%；注入握手空窗后 task=16418，窗口仍 16384。M=1/N=13/K=65 的 native W4A8：task=98、window=38、active/available=117/152，窗口 76.97%、完整任务 29.85%；空窗版本为 102/41/117/164。尾列填充和供给气泡不能合并当成相同原因，更不能要求小尾块仍有 95% 物理槽利用率。
+
+日志位于 `.work/direct_result_decode_20261007/production_telemetry.log` 和 `.gaps.log`。这是独立 Direct/L1 fixture，尚未覆盖完整 MQR4 收尾、DDR/Complex/模型/UART；满尺寸矩阵的 100% 窗口不代表 token 内 100% 或全 SoC 性能完成。

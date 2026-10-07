@@ -55,7 +55,7 @@ MV_ENGINE_SRCS := \
 	context/npu_matrix_vector_engine.sv
 
 .PHONY: all test lint dma dma-engine dma-stream dma-stream-prefetch matrix matrix-direct-array matrix-requant matrix-mqr4-wide matrix-mqr4-scale matrix-mqr4-exec matrix-mqr4-profile matrix-mqr4-group-pipeline matrix-mqr4-accum-pipeline matrix-mqr4-scale-stream matrix-mqr4-long-group matrix-mqr4-desc \
-	matrix-cache-credit matrix-array-context base-mul \
+	matrix-cache-credit matrix-array-context matrix-direct-array-verilator base-mul \
 	outer-pe-packed outer-pe-w4a8-compact vector vector-fast vector-serial complex \
 	complex-input-cache complex-rope-pipeline complex-rope-stream fp32-add-pipeline \
 	fp32-mul-pipeline mixed-fma-pipeline complex-fp32-add-stream complex-fp32-mac-stream \
@@ -166,6 +166,23 @@ matrix-direct-array:
 		tb/npu_pipelined_memory_model.sv \
 		tb/tb_npu_matrix_direct_array_engine.sv
 	vvp $(OBJ_ROOT)/matrix-direct-array/tb_npu_matrix_direct_array_engine.vvp \
+		$(DIRECT_ARRAY_PLUSARGS)
+
+# Equivalent Direct regression for hosts without Icarus. Simulation worker
+# threads remain at the Verilator default; callers may set -j for build jobs.
+matrix-direct-array-verilator:
+	mkdir -p $(OBJ_ROOT)/matrix-direct-array-verilator
+	$(VERILATOR) $(VFLAGS) --assert -CFLAGS "-O3" \
+		--top-module tb_npu_matrix_direct_array_engine \
+		-GW4A8_PROFILE=$(MATRIX_DIRECT_ARRAY_W4A8_PROFILE) \
+		--Mdir $(OBJ_ROOT)/matrix-direct-array-verilator \
+		$(PKG) ../common/npu_sync_sdp_ram.sv ../common/npu_sync_fifo.sv \
+		matrix/npu_matrix_base_mul4x8.sv matrix/npu_matrix_segmented_adder64.sv \
+		matrix/npu_matrix_outer_pe.sv matrix/npu_reconfigurable_matrix_vector_array.sv \
+		matrix/npu_matrix_direct_array_datapath.sv matrix/npu_matrix_requant_pipeline.sv \
+		matrix/npu_matrix_direct_array_controller.sv matrix/npu_matrix_direct_array_engine.sv \
+		tb/npu_pipelined_memory_model.sv tb/tb_npu_matrix_direct_array_engine.sv
+	$(OBJ_ROOT)/matrix-direct-array-verilator/Vtb_npu_matrix_direct_array_engine \
 		$(DIRECT_ARRAY_PLUSARGS)
 
 matrix-direct-array-w4a8-profile:

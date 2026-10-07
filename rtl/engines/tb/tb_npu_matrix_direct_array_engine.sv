@@ -1168,11 +1168,11 @@ module tb_npu_matrix_direct_array_engine #(
               ? ((64'(k_size) + 31) / 32) * n_size : m_size * n_size)))
         $fatal(1, "%s progress=%0d", label, done_progress);
       if (compute_cycles != expected_groups * expected_contexts)
-        $fatal(1, "%s physical PE steps=%0d expected=%0d",
+        $fatal(1, "%s logical array steps=%0d expected=%0d",
                label, compute_cycles, expected_groups * expected_contexts);
       if (active_step_cycles !=
           expected_groups * expected_contexts)
-        $fatal(1, "%s accepted PE steps=%0d expected=%0d",
+        $fatal(1, "%s accepted logical steps=%0d expected=%0d",
                label, active_step_cycles,
                expected_groups * expected_contexts);
       if (!panel_gaps &&
@@ -1251,10 +1251,17 @@ module tb_npu_matrix_direct_array_engine #(
                      label, row, col, read_s32(address), expected);
           end
       end
-      $display("DIRECT_ARRAY_PASS %s M=%0d N=%0d K=%0d cycles=%0d compute=%0d pe_time_x1000=%0d pe_steady_x1000=%0d pe_space_x1000=%0d",
+      // One accepted logical step occupies four physical phases. Slot
+      // counters include every enabled physical PE in those phases; dividing
+      // the logical-step count by cycles understates occupancy by up to 4x.
+      // These two ratios also include spatial underfill, unlike pe_space's
+      // independent shape/padding ratio. Whole-task occupancy includes load,
+      // drain and output waits and must remain separate from window occupancy.
+      $display("DIRECT_ARRAY_PASS %s M=%0d N=%0d K=%0d cycles=%0d logical_steps=%0d physical_window=%0d active_slots=%0d available_slots=%0d pe_time_x1000=%0d pe_steady_x1000=%0d pe_space_x1000=%0d",
                label, m_size, n_size, k_size, timeout, compute_cycles,
-               (compute_cycles * 1000) / timeout,
-               (active_step_cycles * 1000) / compute_window_cycles,
+               compute_window_cycles, active_pe_slots, available_pe_slots,
+               (active_pe_slots * 1000) / (64'(timeout) * 4),
+               (active_pe_slots * 1000) / available_pe_slots,
                (m_size * n_size * 1000) /
                  (expected_contexts * 16));
       @(negedge clk);
