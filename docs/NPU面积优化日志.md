@@ -2227,3 +2227,11 @@ WNS −0.341 ns，88 个 setup 失败端点**。MQR 子树 LUT 下降 76，但�
 针对 Complex controller 中按 dtype 分支重复书写 `row_base + scaled_col` 的地址函数，试验先依据 INT8/INT16/INT32 选择 21-bit 字节偏移，再统一执行一次 `row_base + byte_offset`，算术结果保持模 $2^{21}$ 等价。候选不改生产 RTL，文件快照为 `.work/complex_addr_share_20261007/npu_complex_controller_candidate.sv`。
 
 远端 XC7A200T、Vivado 2024.2、8.333 ns OOC 中，controller 子树 LUT 从 **17,451 降至 17,211**（−240），综合统计的 21-bit 加法器从 42 个降至 37 个；但跨层映射后 Complex 顶层 LUT **61,296 增至 61,441**（+145），FF **39,945 降至 39,933**。WNS 从 **+0.365 ns 改善至 +0.445 ns**，BRAM/DSP 不变。由于用户关注的顶层 LUT 反而增加，该改写拒绝合入；controller 子树的局部节省不能代表 NPU 顶层面积收益。基线报告在 `.work/npu_area_complex_20261007/`，候选报告在 `.work/complex_addr_share_20261007/`。
+
+### 7.145 Complex mixed-FMA 请求标签复用互斥字段（OOC 正向，2026-10-07）
+
+Mixed-FMA 的每个 L1 请求标签原先为 29 bit：20-bit fault address、读写标志、2-bit 槽位、3-bit 读 stream，以及仅写请求使用的 3-bit lane count。读 stream 和写 lane count 由请求方向互斥选择，候选将其合并为一个 3-bit `tag_aux`，标签 FIFO 从 29 bit 缩为 26 bit；fault address、槽位编号、错误返回和进度计数语义不变。
+
+远端 XC7A200T、Vivado 2024.2、generic Complex OOC 的同源 A/B 已重复验证。两轮基线/候选结果相同：Complex 顶层 **61,296→60,748 LUT（−548，约 −0.89%）**、FF **39,945→39,922（−23）**，12 RAMB36、92 DSP 不变；WNS **+0.365→+0.370 ns**。层级统计中 mixed-FMA stream 从 4,929 降至 4,815 LUT；FIFO 单体 LUT 计数受综合映射变化影响并未下降，因此面积结论只按完整 Complex 顶层 A/B 统计，不把 bit 数减少直接等同于 FIFO LUT 收益。
+
+使用候选 stream 的 `tb_npu_complex_engine` Verilator 仿真通过，覆盖 FP32/FP16 Mixed-FMA 计算与写回；候选 RTL lint 通过。综合报告与复跑日志位于 `.work/complex_tag_compact_20261007/`。此项是通用标签编码压缩，不依赖模型或 workload。

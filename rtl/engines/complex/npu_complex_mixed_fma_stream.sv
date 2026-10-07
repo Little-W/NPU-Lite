@@ -229,15 +229,16 @@ module npu_complex_mixed_fma_stream (
     endcase
   end
 
+  // The three auxiliary bits are a read stream index for loads and a lane
+  // count for stores; request direction makes the fields mutually exclusive.
   logic tag_s_valid, tag_s_ready, tag_m_valid, tag_m_ready;
-  logic [28:0] tag_s_data, tag_m_data;
-  wire [19:0] tag_addr = tag_m_data[28:9];
-  wire tag_write = tag_m_data[8];
-  wire [2:0] tag_count = tag_m_data[7:5];
+  logic [25:0] tag_s_data, tag_m_data;
+  wire [19:0] tag_addr = tag_m_data[25:6];
+  wire tag_write = tag_m_data[5];
   wire [1:0] tag_slot = tag_m_data[4:3];
-  wire [2:0] tag_stream = tag_m_data[2:0];
+  wire [2:0] tag_aux = tag_m_data[2:0];
   logic tag_empty_after;
-  npu_sync_fifo #(.WIDTH(29), .DEPTH(16)) u_tag_fifo (
+  npu_sync_fifo #(.WIDTH(26), .DEPTH(16)) u_tag_fifo (
     .clk_i(clk_i), .reset_n(reset_n), .clear_i(task_start),
     .s_valid_i(tag_s_valid), .s_ready_o(tag_s_ready),
     .s_data_i(tag_s_data), .m_valid_o(tag_m_valid),
@@ -258,9 +259,8 @@ module npu_complex_mixed_fma_stream (
   wire request_fire = l1_req_valid_o && l1_req_ready_i;
   assign tag_s_valid = request_fire;
   assign tag_s_data = {l1_req_addr_o, l1_req_write_o,
-      l1_req_write_o ? write_lane_count[2:0] : 3'd0,
       l1_req_write_o ? write_slot : read_slot,
-      l1_req_write_o ? 3'd0 : read_stream};
+      l1_req_write_o ? write_lane_count[2:0] : read_stream};
   assign write_intent_o = l1_req_valid_o && l1_req_write_o;
   assign write_intent_addr_o = l1_req_addr_o;
   assign l1_rsp_ready_o = tag_m_valid;
@@ -480,9 +480,9 @@ module npu_complex_mixed_fma_stream (
             error_q <= 1'b1; status_q <= memory_status_to_task(l1_rsp_status_i);
             fault_addr_q <= {28'd0, tag_addr};
           end else if (tag_write) begin
-            progress_q <= progress_q + {61'd0, tag_count};
+            progress_q <= progress_q + {61'd0, tag_aux};
           end else begin
-            slot_data_q[tag_slot][tag_stream] <= l1_rsp_rdata_i;
+            slot_data_q[tag_slot][tag_aux] <= l1_rsp_rdata_i;
             slot_received_q[tag_slot] <= slot_received_q[tag_slot] + 1'b1;
             if (slot_received_q[tag_slot] + 1'b1 == reads_per_block_q)
               slot_state_q[tag_slot] <= input_fixed_q && !convert_only_q
