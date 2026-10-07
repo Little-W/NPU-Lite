@@ -2209,3 +2209,7 @@ WNS −0.341 ns，88 个 setup 失败端点**。MQR 子树 LUT 下降 76，但�
 直映会比原 8-way associative cache 更容易发生冲突替换，可能降低某些访问序列的旁路命中率；容量和数据一致性语义不变，冲突只导致回到 L1 读。面积收益明确，但吞吐影响尚未用完整模型流量量化，因此保留为通用面积优化并记录该性能限制，不把这项 OOC 收益外推为 Matrix/Vector 整体同幅度下降。
 
 随后对集成顶层 `npu_matrix_vector_engine` 做同约束 OOC A/B（XC7A200T、8.333 ns、相同源码快照）确认综合器中的实际收益：全模块 LUT 从 **66,928** 降至 **66,445**（−483，约 **0.72%**），FF 从 **50,170** 降至 **50,164**；层级报告中的 `u_bypass_cache` 从 **1,692 LUT** 降至 **1,267 LUT**（−425）。集成级综合/优化估算 WNS 从 **−2.124 ns** 改善至 **−0.758 ns**，但仍未满足 120 MHz；因此此项没有恶化时序，且缩短了关键路径，仍不能据此宣称 Matrix/Vector 已达到 120 MHz。完整报告为 `.work/mv_bypass_directmap_20261007/engine_{baseline,candidate}_{utilization,utilization_hier,timing}.rpt`。
+
+### 7.142 PE dtype 操作数选择改为掩码 OR（Direct Array OOC 拒绝，2026-10-07）
+
+尝试把每个共享 4×8 乘法单元的 dtype 优先 mux 改为 mutually-exclusive mode mask 与按位 OR，意图缩短选择链并减少 LUT。PE 400,000-cycle 和 W4A8 compact seed 测试通过，Direct Array 默认及 `+panel_gaps` 测试也通过；但同条件完整 Direct Array OOC 中 LUT **45,542→45,608（+66）**、FF **32,186→32,194（+8）**，setup WNS **−0.251→−0.446 ns**，失败端点均为 83，hold WNS 均为 +0.058 ns。逻辑等价但综合映射更差，故不保留 RTL 改动。A/B 源码和 Vivado 报告在 `.work/pe_onehot_select_20261007/`。
