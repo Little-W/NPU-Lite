@@ -1957,3 +1957,16 @@ Vivado 2024.2、100 MHz 完整 Direct Array OOC 中，基线 **47,016 LUT / 32,3
 A/B 都以相同临时 controller 语法副本将 `desc_i[384 +: 20]` 写成 `desc_i[403:384]`，用来绕开
 Vivado 解析问题；其余唯一差异是三个有符号范围校验。日志和隔离候选位于远端
 `.work/matrix_controller_signedfit_20261007/`。
+
+### 7.124 阵列级共享 A 操作数选择（OOC 拒绝，2026-10-07）
+
+观察到 4×4/2×8 拓扑中四个物理 PE 每相位使用相同的 A root，尝试把 A 的动态选择器从 PE 局部
+提到阵列层共享；elementwise 仍保留 PE 独立索引。通用 Direct Array 与 W4A8 分组功能回归均通过，
+包括 K=4864 用例，PE 活跃周期统计不变。
+
+远端 Vivado 2024.2、`xc7a200tfbg484-3`、10 ns、`W4A8_ONLY=1` 的同脚本阵列 OOC A/B 否定了
+该写法：基线 **4,958 LUT / 4,783 FF**，候选 **5,840 LUT / 4,783 FF**，增加 **882 LUT（17.8%）**；
+RAMB36/RAMB18 均为 16/16，DSP 均为 32。setup WNS 从 **+1.936 ns** 降为 **+1.381 ns**，hold
+WHS 为 **+0.105→+0.107 ns**，无 setup/hold 失败端点。显式建立共享选择器造成额外的选择/拓扑
+门控逻辑，综合器原先已能较好地共享等价部分。候选 RTL 已撤回，未进入生产设计。A/B 报告位于
+远端 `.work/matrix_shared_a_20261007/{baseline,candidate}/`。
