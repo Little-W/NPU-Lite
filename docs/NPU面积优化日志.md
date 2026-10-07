@@ -2384,3 +2384,22 @@ bounded 独立候选的依据是 MQR4 固定 128 个 signed INT8，sum(A)∈[−
 三个候选分别增加 232、100、121 LUT，因此全部不切换生产；共享 payload 的 −1,070 FF 和 TNS 改善不能替代面积下降，更不能宣称 120 MHz 通过。hold 均为 −0.046 ns/32 endpoints。保留原 RAM 模板，没有用 LUTRAM 取代 context BRAM，也没有降低 PE 数或输出精度。
 
 通用 context payload 只有四 PE×64×112 bit = 3,584 B，却因四 bank 的双读路径配置占用 48 RAMB36+16 RAMB18，等效 56 个 BRAM36 tile；外围选择逻辑和读取组织才是下一阶段重点，不能仅删除旁路寄存器。真实面积与 BRAM 数必须在完整模块上复核，不把 hierarchy 下吸收的上游逻辑当作 RAM 位单元面积。基线与候选均通过 12,000-cycle 随机 context 对照，以及完整阵列、Direct 默认/握手空窗、Matrix MQR4 回归；功能证据另记功能日志。冻结源哈希、候选及报告位于远端/本机实验目录 `.work/pe_context_mapping_20261007/`。生产 PE RTL 保持不变。
+
+
+### 7.162 Direct 结果缓存固定槽写入与饱和标志编码（通用面积正向，2026-10-07）
+
+保留四物理 PE、所有通用 datatype、48/64-bit PE 累加精度和输出节拍。将 Direct 256-slot 结果缓存的十六路变量索引写入改为每槽固定 source lane、按 topology/group 解码写使能，消除冗余全缓存写选择。普通消费者只使用 INT32 饱和值，MQR4 使用未饱和的低 INT32 字，因此将缓存的 48-bit 原值编码为低 32 bit 加正/负溢出标志，共 34 bit；W4A8-only 的原 33-bit 格式不变。不是将 PE accumulator 降为 INT32，也没有改变 MQR4 的宽域组累加。
+
+本轮完整通用 Matrix/Vector OOC 在 **synth_design 前读取 8.333 ns/0.235 ns 的时钟 XDC**，Vivado 2024.2、XC7A200T、其余 35 文件冻结。早期日志在综合后才加时钟，不能混用其 61,457 LUT 基线。此次同流程结果：
+
+| 同源结构 | LUT | FF | DSP | RAMB36/18 | LUTRAM | 120 MHz setup WNS |
+|---|---:|---:|---:|---:|---:|---:|
+| 原结果缓存 | 61,652 | 43,828 | 47 | 53/17 | 0 | −0.890 ns |
+| 固定写入 + 拆分读选择 | 59,610 | 43,901 | 47 | 53/17 | 0 | −1.305 ns |
+| 固定写入 + 34-bit 编码（选中） | **54,063** | **40,213** | 47 | 53/17 | 0 | −1.040 ns |
+
+选中版本减少 **7,589 LUT（12.31%）**、**3,615 FF**，没有新增 DSP/BRAM 或 LUTRAM。同一 DCP 改为 10 ns/0.2 ns 复核，setup **+0.812→+0.662 ns**；hold 两版均 **−0.011 ns/16 endpoints**。120 MHz TNS **−30.890→−34.844 ns**、failing endpoints **111→112**，hold 均 **−0.046 ns/32 endpoints**。这次面积收益有 0.150 ns setup 余量代价，**120 MHz 和 hold 尚未达标**；不将面积下降写成 FPGA 时序通过。最长路径仍来自 MQR4 parent state→shared shift→accum overflow，下一阶段继续修复。
+
+生产 RTL 已用远端默认、panel_gaps、saturate_int16 的独立 Direct 数值检查及完整 Matrix v2/v3/v4/tail/dense 回归复核。A/B 旧 15 项 Direct、18 项 MQR4 phase 和新增 19 项 Direct 边界记录完全同周期；正/负 seeded overflow 既检查普通饱和输出，也检查 raw low-word 不受饱和污染。测试证据另记功能日志。快照、源哈希、同源报告与周期 JSON 位于 `.work/direct_result_decode_20261007/`。
+
+通用 Matrix/Vector 54,063 与上一轮通用 Complex 60,441 合计 **114,504 LUT**，仍高于 70,000 预算；两个模块不是本轮全 SoC 同时综合的资源总数。未削减 PE、未修改 CPU/SoC 配置、未以 Qwen 特化替代通用实现。

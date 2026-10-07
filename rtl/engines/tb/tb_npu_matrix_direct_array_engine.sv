@@ -1251,6 +1251,19 @@ module tb_npu_matrix_direct_array_engine #(
                      label, row, col, read_s32(address), expected);
           end
       end
+      // MQR4 receives the original low INT32 partial, while the normal
+      // output saturates. Verify both contracts independently, including
+      // overflow; a compressed result tile must not saturate this raw port.
+      if (!q4_block_partials && !q6_block_partials) begin
+        for (integer col = 0; col < n_size; col++) begin
+          expected = 64'(c_seed);
+          for (integer k = 0; k < k_size; k++)
+            expected += a_value(dtype, 0, k) * b_value(dtype, k, col);
+          if (dut.direct_result_o[col*32 +: 32] != expected[31:0])
+            $fatal(1, "%s raw partial col=%0d got=%h expected=%h",
+              label, col, dut.direct_result_o[col*32 +: 32], expected[31:0]);
+        end
+      end
       // One accepted logical step occupies four physical phases. Slot
       // counters include every enabled physical PE in those phases; dividing
       // the logical-step count by cycles understates occupancy by up to 4x.
@@ -1452,6 +1465,14 @@ module tb_npu_matrix_direct_array_engine #(
              "int8_single_tile_tail_k");
     run_case(npu_engine_pkg::NPU_DTYPE_INT8, 16, 16, 5, 37, 1'b0, 1'b0,
              "int8_accumulate_c");
+    run_case(npu_engine_pkg::NPU_DTYPE_INT8, 16, 16, 5,
+             32'sh7fff_ffff, 1'b0, 1'b0, "int8_positive_seed_saturation");
+    run_case(npu_engine_pkg::NPU_DTYPE_INT8, 16, 16, 5,
+             32'sh8000_0000, 1'b0, 1'b0, "int8_negative_seed_saturation");
+    run_case(npu_engine_pkg::NPU_DTYPE_INT16, 16, 16, 3,
+             32'sh7fff_ffff, 1'b0, 1'b0, "int16_positive_seed_saturation");
+    run_case(npu_engine_pkg::NPU_DTYPE_INT16, 16, 16, 3,
+             32'sh8000_0000, 1'b0, 1'b0, "int16_negative_seed_saturation");
     if (!$test$plusargs("skip_max_k"))
       run_case(npu_engine_pkg::NPU_DTYPE_INT8, 16, 16, 1024, 0, 1'b0, 1'b0,
                "int8_single_tile_k1024");

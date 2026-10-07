@@ -257,3 +257,20 @@ make -C rtl/engines matrix-direct-array-verilator DIRECT_ARRAY_PLUSARGS=+panel_g
 ```
 
 保留了独立输出与槽计数断言，修改仅修正观察口径。这是判断“减少 PE 是否可被窗口重叠隐藏”的前提：满窗口的长 prefill 有明确计算压力；单行小尾块低利用率须拆开空间填充、供给空窗和 FINAL/Complex 依赖，不能仅从逻辑 issue 计数判断计算资源过剩。
+
+
+## 12. 结果缓存压缩保持吞吐与完整累加精度（2026-10-07）
+
+四物理 PE 的累加结果仍为 signed 48 bit，vector 微操作直接使用该原值。Direct 缓存的两类消费者仅需要 raw low-32 或 SAT32，因而可用下式保存其足够信息：
+
+$$
+f_+(v)=\neg v_{47}\land\bigvee_{k=31}^{47}v_k,\quad
+f_-(v)=v_{47}\land\neg\bigwedge_{k=31}^{47}v_k,
+\quad E(v)=\{f_+(v),f_-(v),v_{31:0}\}.
+$$
+
+普通输出由标志选择 INT32_MAX/INT32_MIN 或 raw word；MQR4 始终读取 raw word。这是私有缓存编码，不改变 ISA、量化 profile、PE 或 CModel 数值合同。固定槽写入避免多个动态索引形成全缓存选择；拓扑仍支持 4×4/2×8/1×16，未插入流水气泡。
+
+同源完整通用 OOC（综合前约束 120 MHz）为 61,652→54,063 LUT，FF 43,828→40,213，DSP/BRAM 不变。生产远端 Direct 默认、panel_gaps、saturate_int16 与完整 MQR4 回归通过；19 个扩展 Direct case 覆盖正负溢出、seed、INT16 饱和和未饱和部分和，A/B 周期均相同。100 MHz setup +0.662 ns，120 MHz −1.040 ns，原 hold 违例未解决；面积收益不等于完整 FPGA 时序/性能验收。
+
+后续重构首先截断 MQR4 shared-shift 的高扇出状态控制路径，再评估 Complex 面积与分块 consumer 重叠。仅权重的带宽下界与真实 MQR4 group 间隔已接近，不能通过削减 PE 然后缩短 CModel 常数掩盖瓶颈；完整 DDR-timing 模型仍须分别报告有效字节、总线忙拍、等待原因和 UART 文本时间。

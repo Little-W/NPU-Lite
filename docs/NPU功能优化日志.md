@@ -6513,3 +6513,10 @@ shared-MAC 请求 65,536 cycles；测试没有 DDR timing，不能据此代表 Q
 新增 `make -C rtl/engines matrix-direct-array-verilator`，便于远端没有 Icarus 的环境复现，主机 C++ 编译使用 `-O3`，仿真 worker 仍为默认单线程。远端生产源码默认和 `+panel_gaps` 均通过全部数值/握手检查。M=16/N=16/K=1024 的 INT8：task=16401、window=16384、active/available=65536/65536，窗口 100%，完整任务 99.896%；注入握手空窗后 task=16418，窗口仍 16384。M=1/N=13/K=65 的 native W4A8：task=98、window=38、active/available=117/152，窗口 76.97%、完整任务 29.85%；空窗版本为 102/41/117/164。尾列填充和供给气泡不能合并当成相同原因，更不能要求小尾块仍有 95% 物理槽利用率。
 
 日志位于 `.work/direct_result_decode_20261007/production_telemetry.log` 和 `.gaps.log`。这是独立 Direct/L1 fixture，尚未覆盖完整 MQR4 收尾、DDR/Complex/模型/UART；满尺寸矩阵的 100% 窗口不代表 token 内 100% 或全 SoC 性能完成。
+
+
+### 2026-10-07：Direct 缓存编码保持原始部分和与饱和输出
+
+将私有结果缓存改为固定槽写入，通用缓存保存 raw INT32 加正/负溢出标志，PE 48/64-bit 累加和 vector 原值响应保持不变。普通输出仍 SAT32，MQR4 partial 始终取 raw low word，不改变量化合同或 ISA。新增 INT8/INT16 正负 seeded overflow、INT16 大乘积饱和检查，并对普通 Direct row 的 raw word 作独立 64-bit 参考校验。
+
+远端同源 A/B：旧 15 项 Direct 默认/空窗记录和 18 项 MQR4 phase 周期均相同；新增 19 项 Direct 默认、panel_gaps、saturate_int16 的输出、原始低字与周期全部一致。实际生产路径的上述三项 Direct 加完整 Matrix v2/v3/v4/tail/dense 回归全部通过。日志与周期 JSON 为 `.work/direct_result_decode_20261007/production_selected*.log`、`narrow_cycles_comparison.json`。未改变 PE 数、吞吐、数值精度或 CPU/SoC；面积与未解决的 120 MHz/hold 问题仅记面积日志 7.162。

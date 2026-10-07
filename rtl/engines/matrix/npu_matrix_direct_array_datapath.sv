@@ -1,5 +1,5 @@
 /*
- * Datapath for a logical 16x16 Direct GEMM tile on sixteen physical PEs.
+ * Datapath for a logical 16x16 Direct GEMM tile on four physical PEs.
  *
  * A complete A/B panel is buffered once.  The controller selects 1x16 for a
  * decode row, 2x8 for two rows, and 4x4 for larger tiles.  Up to sixteen
@@ -75,12 +75,11 @@ module npu_matrix_direct_array_datapath #(
 
   import npu_engine_pkg::*;
 
-  /* W4A8-only descriptors cap K at 16384. With signed INT8 A and centered
-   * affine INT4 B, |A*B| <= 128*15, so the dot product is below 2^25. A
-   * possible signed INT32 seed still needs one guard bit to preserve the
-   * existing final INT32 saturation behavior. Keep the generic 48-bit result
-   * format for other dtypes, but store W4A8 results in 33 bits. */
-  localparam integer RESULT_BITS = W4A8_ONLY ? 33 : 48;
+  /* Generic result consumers use either the raw low INT32 word (MQR4)
+   * or its INT32 saturation (normal output). Encode both overflow directions
+   * beside the low word; PE accumulation and vector responses retain all
+   * 48 bits. Compact W4A8 storage keeps its original 33-bit format. */
+  localparam integer RESULT_BITS = W4A8_ONLY ? 33 : 34;
 
   localparam logic [1:0] TOPOLOGY_4X4 = 2'd0;
   localparam logic [1:0] TOPOLOGY_2X8 = 2'd1;
@@ -154,6 +153,20 @@ module npu_matrix_direct_array_datapath #(
   logic [3:0] result_capture_a_group_q [0:4];
   logic [1:0] result_capture_b_group_q [0:4];
   logic signed [RESULT_BITS-1:0] result_tile_q [0:255];
+  wire [16*RESULT_BITS-1:0] captured_result;
+  generate
+    for (genvar lane = 0; lane < 16; lane++) begin : g_capture_encode
+      if (W4A8_ONLY) begin : g_compact
+        assign captured_result[lane*RESULT_BITS +: RESULT_BITS] =
+          array_accums[lane*48 +: RESULT_BITS];
+      end else begin : g_saturation_flags
+        wire [47:0] value = array_accums[lane*48 +: 48];
+        assign captured_result[lane*RESULT_BITS +: RESULT_BITS] = {
+          !value[47] && (|value[47:31]),
+           value[47] && !(&value[47:31]), value[31:0]};
+      end
+    end
+  endgenerate
 
   logic [1:0] accum_load_last_a_group;
   logic [63:0] a_cache_read_data;
@@ -550,29 +563,18 @@ module npu_matrix_direct_array_datapath #(
           integer result_index;
           result_index = output_compact_row_i
             ? row*2 : row*16+output_pair_select_i*2;
-          if (result_tile_q[result_index][47]) begin
-            if (&result_tile_q[result_index][47:31])
-              output_low_o[row*32 +: 32] = result_tile_q[result_index][31:0];
-            else
-              output_low_o[row*32 +: 32] = 32'h8000_0000;
-          end else begin
-            if (~|result_tile_q[result_index][47:31])
-              output_low_o[row*32 +: 32] = result_tile_q[result_index][31:0];
-            else
-              output_low_o[row*32 +: 32] = 32'h7fff_ffff;
-          end
-
-          if (result_tile_q[result_index+1][47]) begin
-            if (&result_tile_q[result_index+1][47:31])
-              output_high_o[row*32 +: 32] = result_tile_q[result_index+1][31:0];
-            else
-              output_high_o[row*32 +: 32] = 32'h8000_0000;
-          end else begin
-            if (~|result_tile_q[result_index+1][47:31])
-              output_high_o[row*32 +: 32] = result_tile_q[result_index+1][31:0];
-            else
-              output_high_o[row*32 +: 32] = 32'h7fff_ffff;
-          end
+          if (result_tile_q[result_index][33])
+            output_low_o[row*32 +: 32] = 32'h7fff_ffff;
+          else if (result_tile_q[result_index][32])
+            output_low_o[row*32 +: 32] = 32'h8000_0000;
+          else
+            output_low_o[row*32 +: 32] = result_tile_q[result_index][31:0];
+          if (result_tile_q[result_index+1][33])
+            output_high_o[row*32 +: 32] = 32'h7fff_ffff;
+          else if (result_tile_q[result_index+1][32])
+            output_high_o[row*32 +: 32] = 32'h8000_0000;
+          else
+            output_high_o[row*32 +: 32] = result_tile_q[result_index+1][31:0];
           mqr4_partial_o[row*32 +: 32] = result_tile_q[row][31:0];
         end
       end
@@ -715,8 +717,6 @@ module npu_matrix_direct_array_datapath #(
       result_capture_b_group_q[2] <= 2'd0;
       result_capture_b_group_q[3] <= 2'd0;
       result_capture_b_group_q[4] <= 2'd0;
-      for (integer element = 0; element < 256; element++)
-        result_tile_q[element] <= 48'sd0;
     end else begin
       result_capture_valid_q[0] <=
         direct_step_accept && compute_capture_result_i;
@@ -749,42 +749,40 @@ module npu_matrix_direct_array_datapath #(
         result_capture_a_group_q[4] <= result_capture_a_group_q[3];
         result_capture_b_group_q[4] <= result_capture_b_group_q[3];
       end
-      if (result_capture_valid_q[4]) begin
-        case (topology_i)
-          TOPOLOGY_4X4: begin
-            for (integer local_row = 0; local_row < 4; local_row++) begin
-              for (integer local_col = 0; local_col < 4; local_col++) begin
-                result_tile_q[
-                  (result_capture_a_group_q[4]*4+local_row)*16+
-                  result_capture_b_group_q[4]*4+local_col
-                ] <= array_accums[(local_row*4+local_col)*48 +: 48];
-              end
-            end
-          end
-          TOPOLOGY_2X8: begin
-            for (integer local_row = 0; local_row < 2; local_row++) begin
-              for (integer local_col = 0; local_col < 8; local_col++) begin
-                result_tile_q[
-                  (result_capture_a_group_q[4]*2+local_row)*16+
-                  result_capture_b_group_q[4]*8+local_col
-                ] <= array_accums[(local_row*8+local_col)*48 +: 48];
-              end
-            end
-          end
-          TOPOLOGY_1X16: begin
-            for (integer local_col = 0; local_col < 16; local_col++) begin
-              result_tile_q[result_capture_a_group_q[4]*16+local_col] <=
-                array_accums[local_col*48 +: 48];
-            end
-          end
-          default: begin
-          end
-        endcase
-      end
       if (accum_clear_i)
         result_capture_valid_q <= 5'b00000;
     end
   end
+
+  // Each tile slot has a fixed source lane in each topology. Decode the
+  // destination group once per slot rather than describing sixteen writes
+  // through independent variable indices into the full tile register array.
+  generate
+    for (genvar r = 0; r < 16; r++) begin : g_result_row
+      for (genvar c = 0; c < 16; c++) begin : g_result_col
+        wire write_4x4 = topology_i == TOPOLOGY_4X4 &&
+          result_capture_a_group_q[4] == (r / 4) &&
+          result_capture_b_group_q[4] == (c / 4);
+        wire write_2x8 = topology_i == TOPOLOGY_2X8 &&
+          result_capture_a_group_q[4] == (r / 2) &&
+          result_capture_b_group_q[4] == (c / 8);
+        wire write_1x16 = topology_i == TOPOLOGY_1X16 &&
+          result_capture_a_group_q[4] == r;
+        always_ff @(posedge clk_i or negedge reset_n) begin
+          if (!reset_n)
+            result_tile_q[r*16+c] <= '0;
+          else if (result_capture_valid_q[4]) begin
+            if (write_4x4)
+              result_tile_q[r*16+c] <= captured_result[((r%4)*4+c%4)*RESULT_BITS +: RESULT_BITS];
+            else if (write_2x8)
+              result_tile_q[r*16+c] <= captured_result[((r%2)*8+c%8)*RESULT_BITS +: RESULT_BITS];
+            else if (write_1x16)
+              result_tile_q[r*16+c] <= captured_result[c*RESULT_BITS +: RESULT_BITS];
+          end
+        end
+      end
+    end
+  endgenerate
 
   always_ff @(posedge clk_i or negedge reset_n) begin
     if (!reset_n) begin
