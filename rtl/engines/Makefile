@@ -54,7 +54,7 @@ MV_ENGINE_SRCS := \
 	context/npu_mv_memory_path.sv \
 	context/npu_matrix_vector_engine.sv
 
-.PHONY: all test lint dma dma-engine dma-stream dma-stream-prefetch matrix matrix-direct-array matrix-requant matrix-mqr4-wide matrix-mqr4-scale matrix-mqr4-exec matrix-mqr4-final-stream matrix-mqr4-profile matrix-mqr4-group-pipeline matrix-mqr4-accum-pipeline matrix-mqr4-scale-stream matrix-mqr4-long-group matrix-mqr4-desc \
+.PHONY: all test lint dma dma-engine dma-stream dma-stream-prefetch matrix matrix-direct-array matrix-requant matrix-mqr4-wide matrix-mqr4-scale matrix-mqr4-exec matrix-mqr4-final-stream matrix-mqr4-profile matrix-mqr4-group-pipeline matrix-mqr4-accum-pipeline matrix-mqr4-scale-stream matrix-mqr4-long-group matrix-mqr4-supply-profile matrix-pe-seed-accum matrix-mqr4-desc \
 	matrix-cache-credit matrix-array-context matrix-direct-array-verilator base-mul \
 	outer-pe-packed outer-pe-w4a8-compact vector vector-fast vector-serial complex \
 	complex-input-cache complex-rope-pipeline complex-rope-stream fp32-add-pipeline \
@@ -65,7 +65,7 @@ MV_ENGINE_SRCS := \
 
 all: test
 
-test: dma matrix matrix-array-context matrix-direct-array matrix-cache-credit matrix-requant matrix-mqr4-wide matrix-mqr4-scale matrix-mqr4-exec matrix-mqr4-group-pipeline matrix-mqr4-accum-pipeline matrix-mqr4-scale-stream matrix-mqr4-long-group matrix-mqr4-desc base-mul outer-pe-packed \
+test: dma matrix matrix-array-context matrix-direct-array matrix-cache-credit matrix-requant matrix-mqr4-wide matrix-mqr4-scale matrix-mqr4-exec matrix-mqr4-group-pipeline matrix-mqr4-accum-pipeline matrix-mqr4-scale-stream matrix-mqr4-long-group matrix-mqr4-supply-profile matrix-pe-seed-accum matrix-mqr4-desc base-mul outer-pe-packed \
 	vector vector-serial complex complex-input-cache complex-rope-pipeline \
 	complex-rope-stream fp32-add-pipeline fp32-mul-pipeline mixed-fma-pipeline \
 	complex-fp32-add-stream complex-fp32-mac-stream eth-udp-parser mv-infra
@@ -307,6 +307,19 @@ matrix-mqr4-long-group:
 	$(OBJ_ROOT)/matrix-mqr4-long-group/Vtb_npu_matrix_mqr4_long_group +K=256
 	$(OBJ_ROOT)/matrix-mqr4-long-group/Vtb_npu_matrix_mqr4_long_group +K=896
 	$(OBJ_ROOT)/matrix-mqr4-long-group/Vtb_npu_matrix_mqr4_long_group +K=4864
+
+# Compare identical Matrix data/arithmetic under two L1 service contracts.
+# Default serial model is intentionally retained by the normal regression.
+matrix-mqr4-supply-profile: matrix-mqr4-long-group
+	mkdir -p $(OBJ_ROOT)/matrix-mqr4-supply-profile
+	$(VERILATOR) $(VFLAGS) -O3 -CFLAGS "-O3" -j 8 +define+MQR4_PIPELINED_L1_TEST \
+		--top-module tb_npu_matrix_mqr4_long_group \
+		--Mdir $(OBJ_ROOT)/matrix-mqr4-supply-profile \
+		../npu_rtl_pkg.sv $(PKG) ../control/frontend/npu_inline_desc_decode.sv \
+		$(MATRIX_SRCS) $(MEM) tb/npu_pipelined_memory_model.sv \
+		tb/tb_npu_matrix_mqr4_long_group.sv
+	$(OBJ_ROOT)/matrix-mqr4-supply-profile/Vtb_npu_matrix_mqr4_long_group +K=4864
+
 
 matrix-mqr4-desc:
 	mkdir -p $(OBJ_ROOT)/matrix-mqr4-desc
@@ -550,3 +563,14 @@ lint: mv-infra-lint
 
 clean:
 	rm -rf $(OBJ_ROOT)
+
+# Full public seed width must survive generic context storage compression.
+matrix-pe-seed-accum:
+	mkdir -p $(OBJ_ROOT)/matrix-pe-seed-accum
+	$(VERILATOR) $(VFLAGS) -O3 -CFLAGS "-O3" -j 8 \
+		--top-module tb_npu_matrix_pe_seed_accum \
+		--Mdir $(OBJ_ROOT)/matrix-pe-seed-accum \
+		$(PKG) matrix/npu_matrix_base_mul4x8.sv \
+		matrix/npu_matrix_segmented_adder64.sv matrix/npu_matrix_outer_pe.sv \
+		tb/tb_npu_matrix_pe_seed_accum.sv
+	$(OBJ_ROOT)/matrix-pe-seed-accum/Vtb_npu_matrix_pe_seed_accum

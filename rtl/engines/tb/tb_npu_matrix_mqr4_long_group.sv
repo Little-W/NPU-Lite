@@ -35,6 +35,44 @@ module tb_npu_matrix_mqr4_long_group;
     end
   end
   integer cycle_count;
+  integer child_state_cycles [0:31];
+  integer child_panel_wait_cycles, child_l1_wait_cycles;
+  integer profiled_children=0;
+  logic child_active = 1'b0;
+  wire [4:0] direct_state =
+    dut.g_outer_engine.u_multi_dtype_outer_engine.u_controller.state_q;
+
+  // State occupancy is not PE activity: a COMPUTE state can contain idle
+  // slots. Keep physical window, task duration and backpressure separate.
+  always @(posedge clk) if (reset_n) begin
+    if (child_active) begin
+      child_state_cycles[direct_state]++;
+      if (panel_req_valid && !panel_req_ready)
+        child_panel_wait_cycles++;
+      if (dut.multi_dtype_outer_l1_req_valid &&
+          !dut.g_outer_engine.u_multi_dtype_outer_engine.l1_req_ready_i)
+        child_l1_wait_cycles++;
+    end
+    if (dut.multi_dtype_outer_done_valid && dut.mqr4_direct_done_ready) begin
+      if (profiled_children<3 || profiled_children+1==test_groups) begin
+        for (integer state_index=0; state_index<32; state_index++)
+          if (child_state_cycles[state_index]!=0)
+            $display("MQR4_CHILD_STATE group=%0d state=%0d cycles=%0d",
+              profiled_children,state_index,child_state_cycles[state_index]);
+        $display("MQR4_CHILD_BACKPRESSURE group=%0d panel_wait=%0d scalar_l1_wait=%0d",
+          profiled_children,child_panel_wait_cycles,child_l1_wait_cycles);
+      end
+      profiled_children++;
+      child_active=1'b0;
+    end
+    if (dut.mqr4_direct_task_valid && dut.multi_dtype_outer_task_ready) begin
+      for (integer state_index=0; state_index<32; state_index++)
+        child_state_cycles[state_index]=0;
+      child_panel_wait_cycles=0;
+      child_l1_wait_cycles=0;
+      child_active=1'b1;
+    end
+  end
   import npu_engine_pkg::*;
 
   localparam integer MEM_BYTES = 131072;
@@ -144,14 +182,28 @@ module tb_npu_matrix_mqr4_long_group;
     .panel_rsp_status_i(panel_rsp_status)
   );
 
+  // A controlled L1 service comparison. This does not model DDR traffic or
+  // change the production memory path; default regressions remain unchanged.
+`ifdef MQR4_PIPELINED_L1_TEST
+  npu_pipelined_memory_model #(
+    .ADDR_W(20), .MEM_BYTES(MEM_BYTES),
+    .QUEUE_DEPTH(16), .RESPONSE_LATENCY(2)
+  ) l1 (
+`else
   npu_single_beat_memory_model #(
     .ADDR_W(20), .MEM_BYTES(MEM_BYTES)
   ) l1 (
+`endif
     .clk_i(clk), .reset_n(reset_n),
     .req_valid_i(l1_req_valid), .req_ready_o(l1_req_ready),
     .req_write_i(l1_req_write), .req_addr_i(l1_req_addr),
     .req_wdata_i(l1_req_wdata), .req_wstrb_i(l1_req_wstrb),
-    .req_burst_len_i(8'd0), .rsp_valid_o(l1_rsp_valid),
+`ifdef MQR4_PIPELINED_L1_TEST
+    .stall_mode_i(1'b0),
+`else
+    .req_burst_len_i(8'd0),
+`endif
+    .rsp_valid_o(l1_rsp_valid),
     .rsp_ready_i(l1_rsp_ready), .rsp_rdata_o(l1_rsp_rdata),
     .rsp_status_o(l1_rsp_status)
   );

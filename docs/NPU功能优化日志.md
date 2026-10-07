@@ -6540,3 +6540,12 @@ shared-MAC 请求 65,536 cycles；测试没有 DDR timing，不能据此代表 Q
 ### 2026-10-08：校正源码后的生产 OOC 完成
 
 远端真实生产 Matrix/Vector OOC 完成，同源冻结候选的 53,971 LUT/39,713 FF/47 DSP 及 setup/hold 结果均复现。31 个输入 RTL 的本机/远端 SHA-256 相同；生产 Direct panel_gaps、Matrix K256/896/4864 数值回归通过。报告与 post-run 哈希在 `.work/mqr4_final_prefetch_20261007/production_ooc/`；120 MHz 和 hold 尚未通过，完整 DDR 对话性能未据此验收。
+
+
+## 2026-10-08：通用 PE seed context 压缩与 L1 供给拆分
+
+生产 generic 64-context pipelined PE 将完整 signed 48-bit seed 合入已有 64-bit accumulation state；不改变任何 ISA、量化 profile、公开结果、PE 数或节拍。远端旧/新逐拍对照 12,000 拍及独立 384 项全位宽 seed/overflow、W4A8/W8A8/W6A8/W16A16/SHIFT oracle 通过。Direct 默认、panel_gaps、INT16 饱和、阵列和完整 MQR4 回归通过；K256/896/4864 的原始阶段与物理 window 周期不变。面积数据仅记录于面积日志 7.164。
+
+长 group TB 增加各 Direct child 状态占用与 scalar L1/panel ready 停顿。新增 `make -C rtl/engines matrix-mqr4-supply-profile` 保持原 single-beat 默认，再用两拍、16 在途的 pipelined L1 比较同一算术；两种 oracle 都通过。K4864 child 121→101、A fill 32→18、store/wait 16→10、PE window 64 不变；完整三阶段 5239→4429。该收益来自 TB 供给合同，**不是生产 RTL/DDR/token 收益**，没有通过减少 CModel 估算周期宣称达标。细节见《NPU计算与访存平衡及分块重叠设计》第 14 节和 `.work/pe_seed_fold_20261008/production.supply.log`。
+
+新增 `matrix-pe-seed-accum` 使完整初值数值门禁可从生产目录复现；默认测试仍维持既有输入/响应时序。完整对话、DDR 利用率、Matrix/Complex overlap 和 120 MHz/hold 仍待验收。

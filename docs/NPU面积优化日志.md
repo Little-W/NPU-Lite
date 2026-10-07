@@ -2414,3 +2414,29 @@ FINAL 原来逐列重复读取 packed shift，并在每个缩放结果后重启�
 额外注册 ACCUM arithmetic ownership 的组合候选为 54,086 LUT、40,231 FF、120 MHz setup −0.477 ns/TNS −19.044 ns/95 endpoints。相对整块预取多 115 LUT/518 FF，暂保留为时序实验，未替换本项生产版本。原源快照、candidate SHA-256、utilization/timing 报告位于 `.work/mqr4_final_prefetch_20261007/`。面积比较仅使用冻结且同源的快照；远端生产目录曾含旧 16-lane requant controller 的 57,366 LUT 报告不是当前代码基线，已识别并完成源码校正后的重新综合：生产报告同为 53,971 LUT/39,713 FF/47 DSP，120 MHz WNS −0.669 ns，31 个输入 RTL SHA-256 与本机匹配。
 
 功能/周期回归证据另记功能日志；不将 FINAL 的阶段收益宣称为整个模型 token 收益。通用 Matrix/Vector 53,971 加前次 Complex 60,441 为 114,412 LUT，仍未满足计算单元总预算，也不等于同次全 SoC 资源报告。
+
+
+### 7.164 通用 PE 初值合入 64-bit context，消除重复读端加法（2026-10-08）
+
+通用 64-context、pipelined PE 的 INT8/W4A8/W6A8 contribution 已折叠为带符号整数，实际使用完整 64-bit 加法；INT16 同样如此。旧结构仍将 48-bit seed 与 64-bit sum 分开存储，并在四个读取端各执行一次 48-bit 加法。新结构在 LOAD/SHIFT 时将完整 signed 48-bit seed 符号扩展到 64 bit，随后累加，读取低 48 bit。由模加法结合律，该变换保持全部公开输出，包括 seed 超过 INT32 的值和低 48-bit 回绕；不缩减累加器、PE 或吞吐。W4A8-only 33-bit 模式和其它 context 数配置不变。
+
+同源通用 Matrix/Vector OOC，Vivado 2024.2、XC7A200T、综合前 8.333 ns/0.235 ns 约束：
+
+| 指标 | 生产基线 | seed 合入状态 |
+|---|---:|---:|
+| LUT | 53,971 | **52,087（−1,884，−3.49%）** |
+| FF | 39,713 | **38,995（−718）** |
+| DSP | 47 | 47 |
+| RAMB36 / RAMB18 | 53 / 17 | **37 / 1** |
+| BRAM tile | 61.5 | **37.5（−24）** |
+| LUTRAM | 0 | 0 |
+| 120 MHz setup WNS / TNS / failing endpoints | −0.669 / −28.338 / 108 | −0.669 / −28.162 / 108 |
+| 120 MHz hold WHS / failing endpoints | −0.046 / 32 | −0.046 / 32 |
+| 100 MHz setup WNS | +1.033 | +1.033 |
+| 100 MHz hold WHS / failing endpoints | −0.011 / 16 | −0.011 / 16 |
+
+每个 BRAM context word 从 112 降到 64 bit；四 PE×四 bank 的状态载荷从 3,584 降到 2,048 B，标准 context RAM 端口、深度及读延迟保持。减少的 FPGA tile 主要来自浅 RAM 的宽度映射，并不表示 L1 缩容。没有引入 LUTRAM、额外 DSP、CPU/SoC 配置变化或模型特化。
+
+远端逐拍旧/新对照 12,000 拍和独立全 48-bit seed/overflow/W4A8/W8A8/W6A8/W16A16/SHIFT oracle 384 项通过；Direct 默认、panel_gaps、INT16 饱和、阵列及完整 MQR4 回归通过，长 K256/896/4864 周期均不变。功能和供给实验另记功能日志。快照、脚本、源 SHA-256、报告和原始日志位于 `.work/pe_seed_fold_20261008/`。
+
+新 Matrix/Vector 加旧通用 Complex 60,441 为 **112,528 LUT**，仍高于计算单元预算；Complex 旧报告是在综合后加 clock 的口径，不能据此宣称当前同源全 SoC 或 120 MHz FPGA 已通过。Complex 正在以综合前约束重新建立通用基线，不将 profile 裁剪作为通用面积收益。

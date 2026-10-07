@@ -1,6 +1,6 @@
 # NPU 计算与访存平衡及分块重叠设计
 
-更新时间：2026-10-07。当前优先目标是 Matrix + Complex 不超过 70,000 LUT；性能验收仍需使用正确的完整对话、DDR 时序模拟和 UART 完整文字输出时间。本文的速率预算与调度模型不能代替 SoC 实测。
+更新时间：2026-10-08。当前优先目标是 Matrix + Complex 不超过 70,000 LUT；性能验收仍需使用正确的完整对话、DDR 时序模拟和 UART 完整文字输出时间。本文的速率预算与调度模型不能代替 SoC 实测。
 
 ## 1. 实际硬件与速率预算
 
@@ -312,3 +312,37 @@ RTL 复现：`make -C rtl/engines matrix-mqr4-final-stream`。该回归使用六
 源码校正后，远端 `soc/vivado/run_matrix_vector_ooc_xc7a200t.tcl` 在真实生产目录完成通用配置（Scalar=1、Vector=1、W4A8-only=0），结果与冻结候选逐项一致：**53,971 LUT、39,713 FF、47 DSP、53 RAMB36+17 RAMB18、LUTRAM=0、120 MHz WNS −0.669 ns/TNS −28.338 ns/108 endpoints、WHS −0.046 ns/32 endpoints**。本机/远端 31 个输入 RTL 的 post-run SHA-256 相同。报告在 `.work/mqr4_final_prefetch_20261007/production_ooc/`；自动 source/config manifest 是 OOC 脚本本轮新增的后续运行功能，本次运行的哈希另存 `postrun_source_sha256.json`。
 
 未使用旧 16-lane controller 的 57,366 LUT 报告推算收益，未改变 CPU/SoC 配置。生产 Direct 带 panel_gaps 及 K256/896/4864 Matrix 数值/计时回归通过；完整 DDR 对话的 token/s、Matrix/Complex overlap、DDR 利用率仍须用同版本完整模型重新测量，当前报告不构成这些验收。
+
+
+## 14. 分离 L1 供给空窗与必要计算 drain（2026-10-08）
+
+远端 `matrix-mqr4-supply-profile` 对同一真实 Matrix 和独立整数 oracle，仅改变 TB 的 L1 服务合同：默认 single-beat 每次只有一个请求；对照允许 16 在途、固定两拍响应、每拍接收，面板路径、数据及算术不变。两种模型都不是 DDR 时序模型，不能用这个对照宣称生产 DMA 或 token 性能已提高。
+
+| M=1/K=4,864/N=16 | 单请求 L1 | 流水 L1 对照 |
+|---|---:|---:|
+| 每个 Direct child 总周期 | 121 | 101 |
+| A-cache fill 状态 | 32 | 18 |
+| COMPUTE 状态 | 55 | 55 |
+| COMPUTE_DRAIN 状态 | 12 | 12 |
+| 输出 store / wait 状态 | 15 / 1 | 8 / 2 |
+| scalar L1 ready 停顿/child | 22 | 0 |
+| 面板 ready 停顿/child | 0 | 0 |
+| 实际 PE window/child | 64 | 64 |
+| ACCUM / REDUCE / FINAL | 4,887 / 119 / 233 | 4,079 / 127 / 223 |
+| 完整三阶段 | 5,239 | 4,429 |
+| 38 child 的 PE window / task 周期 | 2,432 / 4,598 | 2,432 / 3,838 |
+
+状态时长包含物理计算阶段的交叠：55 拍 COMPUTE 加 12 拍 drain 中仍有尾部乘积执行，所以不能把 12 拍全视为无效控制。供给模型改变使完整三阶段减少 15.46%，但生产 RTL 未获得这项收益。它明确支持优化真实 L1 接收/退休和 A 填充、结果输出的重叠；不支持优先削减乘法器。
+
+新私有状态组织已落地：通用 PE 将 48-bit seed 合入原 64-bit context，去除重复保存和四读端加法。数学上旧输出为 `(seed + sum(delta)) mod 2^48`，新输出为 `((sign_extend(seed)+sum(delta)) mod 2^64) mod 2^48`，两者严格相同。Matrix/Vector 52,087 LUT、37.5 BRAM tile；不变的 32 MAC/cycle W4A8 峰值和完整数值/周期对照说明它是无吞吐损失的面积优化，尚不是完整模型速率优化。
+
+### 14.1 后续流水线的明确边界
+
+1. 优先审查 MQR4 的内部结果路由：当前父模块已捕获 registered Direct partial，仍可能存在没有消费者的 L1 scratch 写回。只可取消私有 workspace 的重复存储；独立 Direct 指令及 compatibility scratch reader 的输出合同必须保留。
+2. 使 A-cache fill 与 B-panel/PE 的 producer-consumer 路径并行：B 请求必须同时获得已写入 A root 和入口 credit，不可只用请求距离猜测容量；错误时须停止发新请求、排空已接受的响应和乘积。
+3. 完整 K 归约并确定 scale 后，依原图 read/write spans 与 last-reader 事件，形成 LOAD(t+1)、Matrix(t)、Complex(t−1)、STORE(t−2)。保持跨块输出 scale/Norm/Softmax 的全行屏障，不能把独立 Linear 误当成无依赖全 block。
+4. 核查真实 DMA 的独立读写任务能力。当前 DMA 仍为共享 task resource；MIF 读写可同时在途不等于独立 LOAD/STORE 已全双工，预算不得先打开这一假设。
+
+仅权重的 DDR 90% 下界约 5,405 cycles，已经高于流水 L1 对照的 4,429；单行 decode 的裸算力足够，但真实供给、重复流量及依赖空窗仍需完整 DDR A/B。M>1 prefill 重用权重后算术强度增加，可能直接成为 compute-bound，此时较低 DDR duty cycle 可以是正确结果，不应为了数字 90% 强行重复读权重。两 PE 的 MAC 下界就需 4,864 拍，还未加入控制和量化，因此本轮没有减半 PE。
+
+日志 `.work/pe_seed_fold_20261008/production.supply.log`；硬件面积回归 `.work/pe_seed_fold_20261008/`。新增 phase/backpressure 观测不改变 DUT 或旧默认数值测试。
