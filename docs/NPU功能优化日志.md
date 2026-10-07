@@ -6461,3 +6461,10 @@ commit 状态，非最终 MAC 迭代继续发起下一组取数。这样保留 P
 边界的一拍延迟。`make -C rtl matrix-stream-test OPT_FAST=-O0 OPT_GLOBAL=-O0` 通过：12 个任务（8 GEMM、4
 GEMM_ACCUM）全部完成，task gaps=0、L1 request wait=0。该合成 testbench 的窗口统计为 963,764 cycles、
 shared-MAC 请求 65,536 cycles；测试没有 DDR timing，不能据此代表 Qwen SoC 吞吐或 95% PE 利用率。
+
+
+### 2026-10-07：通用计算/访存预算与分块缓冲生命周期分析器
+
+新增 `compiler/traditional/compute_memory_balance.py`，按矩阵形状、实际 DMA 字节、PE 数和目标有效率计算 MAC/访存周期下界，并区分 decode 与多行权重复用的 prefill。分块模型分别将输入槽最后读者绑定到 Matrix、输出槽最后读者绑定到最终 STORE；全行归约未完成或 output scale 未确定时，拒绝套用逐 tile elementwise 消费模型。读写 DMA 默认共用资源，避免未验证全双工时高估吞吐。
+
+远端 `python3 -m unittest compiler.tests.test_compute_memory_balance -v` 的 5 项测试通过，覆盖 decode/prefill 不同瓶颈、额外流量、双槽依赖和全局归约屏障。该工具输出是规划下界，尚未接入正式指令生成器，也未证明完整模型性能改善；设计与限制记录在《NPU计算与访存平衡及分块重叠设计》。CPU/SoC 参数和物理 PE 数未在本次工具变更中调整。

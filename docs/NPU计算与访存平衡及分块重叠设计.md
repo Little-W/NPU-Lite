@@ -1,0 +1,84 @@
+# NPU 计算与访存平衡及分块重叠设计
+
+更新时间：2026-10-07。当前优先目标是 Matrix + Complex 不超过 70,000 LUT；性能验收仍需使用正确的完整对话、DDR 时序模拟和 UART 完整文字输出时间。本文的速率预算与调度模型不能代替 SoC 实测。
+
+## 1. 实际硬件与速率预算
+
+当前 `npu_reconfigurable_matrix_vector_array` 实际实例化 **4 个物理 PE**，每个 PE 为 8 个 4×8 乘法单元。16 个逻辑输出 lane 分四个物理 phase 执行；`BASE_MUL_ROWS/COLS` 不等于物理 PE 数，不能通过修改它们假定阵列已经缩小。峰值为 W4A8 32 MAC/cycle、W8A8/W6A8 16 MAC/cycle、W16A16 4 MAC/cycle。100 MHz 对应 6.4/3.2/0.8 GOPS，按一次 MAC 为两次运算计。
+
+对 $C_{M\times N}=A_{M\times K}B_{K\times N}$，每组输入读取一次时：
+
+$$
+F=MKN,\qquad
+V=\left\lceil MKb_A/8\right\rceil+
+\left\lceil KNb_W/8\right\rceil+
+\left\lceil MNb_C/8\right\rceil+V_{profile}+V_{extra}.
+$$
+
+令总线峰值 $B=8$ B/cycle、目标有效率 $\eta_B=0.9$、计算有效率 $\eta_P=0.95$，则：
+
+$$
+T_B\ge\left\lceil V/(B\eta_B)\right\rceil,\quad
+T_P\ge\left\lceil F/(P\cdot r\cdot\eta_P)\right\rceil,\quad
+T_{rate}\ge\max(T_B,T_P).
+$$
+
+$P$ 为物理 PE 数，W4A8 的 $r=8$ MAC/PE/cycle。该式没有加入 MQR4 归并、命令供给、尾块、L1 争用、Complex、UART 或全局归约开销，因此是下界。真实 DMA 字节应覆盖 padding、profile、KV、重复读取及写回，不能仅按权重文件体积估算。
+
+以下为通用 W4A8 GEMM 的示例：K=896、N=4864、INT16 输出，不含额外 profile/KV 流量。2/8 PE 仅为尚未实现的设计备选。
+
+| M | PE | MAC 下界周期 | 总传输下界周期 | 限制速率 |
+|---:|---:|---:|---:|---|
+| 1 | 2 | 286,720 | 304,125 | 访存；计算余量很小 |
+| 1 | 4 | 143,360 | 304,125 | 访存 |
+| 2 | 2 | 573,440 | 305,600 | 计算 |
+| 2 | 4 | 286,720 | 305,600 | 接近平衡 |
+| 16 | 2 | 4,587,520 | 326,258 | 计算 |
+| 16 | 4 | 2,293,760 | 326,258 | 计算 |
+| 16 | 8 | 1,146,880 | 326,258 | 计算 |
+
+**单行 decode 与多行 prefill 必须分开决策。** M=1、只计 W4 权重时需要约 $8/0.5=16$ MAC/cycle；两 PE 有机会匹配总线。但 M=16 时每个权重被复用 16 次，理想计算需求大幅增加。四 PE 在上述 prefill 下，仅受计算下界限制的总线占用上限约为 $V/(8T_P)=12.8\%$；此时要求整体 DDR 90% 并不合理，继续削减 PE 还会降低 prefill 吞吐。PE 的 95% 门槛应按有效计算窗口统计，不能把整个 token 内的等待时间算成同一指标。
+
+`compiler/traditional/compute_memory_balance.py` 提供上述预算及分块缓冲生命周期模型。调用者可输入实际传输字节；输出明确标记为估算。它目前是编译期分析工具，尚未接入正式指令生成器，不代表编译包已自动采用新调度。
+
+## 2. 已有运行证据与瓶颈判断
+
+《SoC吞吐木桶效应分析》记录的 1.54B-cycle **未完成运行快照**：DDR 整体读占用约 47.8%，MIF 活跃窗口约 94.3%，Matrix compute window 约占 10.6%，窗口内 PE slots 100%，Matrix/Complex 重叠约占 1.19%。这些数据表明已发出的 burst 服务效率较高，存在大量请求空窗；它们不证明当前完整模型的 token/s，也不证明首 token 语义正确。
+
+完整 ChatML CModel 的 epilogue 双 bank A/B 曾保持同一输出 token，却让总周期增加约 0.32%：Matrix/Complex 重叠增加 15,072 周期，DMA/计算重叠反而减少 137,774 周期。**不能只优化两个计算引擎的 overlap 数值，必须同时比较完整输出周期和 DDR 流量。**
+
+因此先检查各窗口的真实最后读者、MQR4 group merge、profile 供给和下块权重预取；减少 PE 必须有同版本、同输入、同 DDR 时序的 A/B 结果支持。扩大 cache、outstanding 或任务表，不会自动修复错误的依赖链。
+
+## 3. 采用独立输入/输出槽生命周期
+
+对已经完成完整 K reduction、且输出 scale 已确定的 tile，建立：
+
+```text
+LOAD(t) → MATRIX(t) → COMPLEX(t) → STORE(t)
+LOAD(t)   等待 MATRIX(t-banks) 释放输入槽
+MATRIX(t) 等待 STORE(t-banks) 释放输出槽
+```
+
+输入槽与输出槽必须是独立、不重叠的物理区域。下一块 LOAD 不需要等待上块 STORE；相同输出槽的下一次写入必须等待前一块最终读者结束。原图的生产者依赖、常量更新、地址窗口及事件生命周期仍须保留，不能仅按 tile 下标放松。
+
+理想稳态可形成 `LOAD(t+1) || MATRIX(t) || COMPLEX(t-1) || STORE(t-2)`。读写 DMA 是否可并行还取决于实际 DMA、MIF、DDR 及 L1 bank 路径，分析工具默认把读写放到同一 DMA 资源；只有验证全双工链路后才打开独立资源估算。分块增多会增加任务开销，所以选择依据是端到端周期和 L1 容量，而不是越小越好。
+
+## 4. 不可消除的归约屏障
+
+以下依赖不能通过重排指令消除：
+
+- Dynamic per-token A8 的 absmax 依赖整条 row；先归约再量化。可缓存 row，避免再次 DDR 读取。
+- RMSNorm 的 sum-of-squares 依赖整条 row；分片提交部分统计，FINAL 后才应用归一化。
+- Softmax 需要整条逻辑 row 的归一化；使用在线 max/sum/PV 递推可降低外存中间结果，但仍须保留跨片状态与最终归一化语义。
+- MQR4 的动态 INT16 output scale 依赖同一 row 的全部输出摘要；先生成各 tile 宽域结果与摘要，再 REDUCE，再流水 FINAL/Complex。不能提前对每 group 舍入或给各 tile 使用不同 scale，却声称与原 per-token 合同等价。
+- SwiGLU 是逐元素操作，可在同范围 gate/up 完成后分块执行；down projection 的输入 A8 scale 若为 per-token，仍有整条 SwiGLU row 的 absmax 屏障。
+
+因此采用“两阶段归约 + 局部流水”，保留 quantization、一次最终 RNE、bias 与残差顺序。分析工具会拒绝把未完成 reduction 或未知 scale 的 tile 当成可立即消费的 elementwise tile。
+
+## 5. 当前推进顺序与验收条件
+
+1. 压缩重复/过宽的算术和控制通路，先保留四 PE 作为性能基线；通用 MQR1 的 16→8 路复用正在实验，W4A8 现有八路路径保持原节拍。
+2. 将输入释放事件与输出释放事件分离，先在正确的完整可执行包中做 DMA、Matrix、Complex 窗口对照；历史 epilogue 双 bank 候选已被周期结果否定，不能直接当成完成方案。
+3. 对 2/4 PE、不同 Complex 并行度建立相同精度合同的 OOC 与功能 A/B；缩减的额外计算时间必须能由访存/其他计算窗口隐藏，且真实 prefill 延迟单独达标。
+4. 在同次 SoC DDR-timing 对话中记录 UART 文本完成周期、读写 bytes、读写重叠、请求空窗、Matrix/Complex busy overlap、有效 PE/lane 槽占用。
+5. 最终仍需证明 Matrix + Complex ≤70K LUT、全 SoC FPGA 资源及时序通过、三轮 1024-token 中文对话语义及 ≥1.9 token/s；本轮 OOC 和速率预算不代替这些验收。
