@@ -2134,3 +2134,17 @@ RTL 中显式缩短寄存字段可能改变分段/符号扩展映射；后续必
 65 DSP**。Vivado 报告 `ram_style="block"` 不可满足并回退到 LUTRAM；WNS 也由 **−0.251 ns** 降至
 **−0.440 ns**。虽然功能测试通过，BRAM 映射破坏、LUT 增加 5,198 且时序变差，因此拒绝该写法，
 保留原 RAM 模块模板。候选和 OOC 报告位于 `.work/pe_writefirst_ram_20261007/`。
+
+### 7.135 PE 四 bank 最近写旁路合并为单份寄存器（Direct Array OOC 拒绝，2026-10-07）
+
+在保留原 `npu_matrix_pe_context_ram` BRAM 推断模板的前提下，将每个 PE 的 4 份最近写入数据/槽位旁路
+改为一份全局最近写记录（数据、bank、slot、valid）。四个 context bank 的同步 RAM、读延迟和有效位管理均
+保持不变。Direct Array testbench 默认与 `+panel_gaps` 两种运行均通过，覆盖 grouped W4A8 requant、MQR2/MQR3、
+K=4864、INT8/INT16、backpressure 和多 tile 序列。
+
+远端 XC7A200T、Vivado 2024.2、`W4A8_ONLY=0 MQR1_REQUANT_ENABLE=1`、8.333 ns OOC A/B：基线为
+**45,542 LUT / 32,186 FF / 49 RAMB36 + 16 RAMB18 / 65 DSP**；候选为 **45,797 LUT / 30,790 FF /
+49 RAMB36 + 16 RAMB18 / 65 DSP**。FF 减少 1,396，但 LUT 增加 255；WNS 从 **−0.251 ns** 降至
+**−0.313 ns**，hold WHS 均为 +0.058 ns，setup 失败端点均为 83。BRAM 映射正常，但本项目当前以 LUT 面积
+收敛为首要门槛，该候选净 LUT 面积变差且 setup 略差，因此不合入。候选与 OOC 报告位于
+`.work/pe_global_lastwrite_20261007/`。
