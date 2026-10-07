@@ -2006,3 +2006,22 @@ WHS 均为 **+0.055 ns**。虽然窄归约本身从 9 输入 32 位变成 8 输�
 `a2501b2654513487e9a69447c3421d6b224f54173c7129d9a3e92807c9c558ad`；远端报告位于
 `.work/matrix_controller_sum12_ab_20261007/{baseline,candidate_correct}/`。该结果说明局部最小位宽
 并不保证 LUT 更低，后续算术改写必须以完整表达式锥的综合结果为准。
+
+### 7.127 W4A8-only 面板解码专用化（OOC 正向，2026-10-07）
+
+Direct Array datapath 的通用面板解码支持 INT4/INT8/INT16、W4A8、Q6 及紧凑/兼容 A 排布。
+在 `W4A8_ONLY=1` 的专用构建中，这些运行时选择已由参数固定；提交 `0b0567a`
+（`Specialize W4A8 direct-array panel decode`）为该参数分支直接映射 16 路 A root 和 16 路 packed
+W4 权重 root，保留默认 `W4A8_ONLY=0` 的通用实现与接口。
+
+XC7A200T、Vivado 2024.2、同一 Direct Array datapath OOC、`W4A8_ONLY=1`、8.333 ns A/B：基线
+**19,081 LUT / 15,705 FF**，候选 **18,461 LUT / 15,703 FF**，减少 **620 LUT（3.25%）**、2 FF；
+RAMB36/RAMB18 为 **17/16**、DSP 为 **32**，均不变。setup WNS **+0.239→+0.188 ns**，hold WHS
+均为 **+0.029 ns**，均无失败端点。候选不会改变通用默认参数下的实现面积，也不是完整 Matrix 或 SoC
+面积结果。
+
+当前 `make -C rtl direct-array-test` 全回归通过；另对基线与候选的 `W4A8_ONLY=1` 面板 A/B 做了
+1,000 组随机 2,048-bit 输入差分，`panel_a_roots` 与 `panel_b_roots` 每组完全一致。OOC 文件位于
+`.work/matrix_panel_w4a8_specialize_20261007/{baseline_run,candidate_run}/`，差分测试位于
+`.work/panel_decode_equiv_20261007/`。此项面积收益仅在构建显式选择 W4A8-only profile 时成立；通用
+构建仍保留全部受支持的数据模式。
