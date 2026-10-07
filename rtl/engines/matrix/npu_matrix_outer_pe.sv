@@ -92,7 +92,7 @@ module npu_matrix_outer_pe #(
   logic signed [16:0] group_sum_comb [0:3];
   logic signed [17:0] int8_lane_sum_comb [0:1];
   logic signed [17:0] int16_cross_sum_comb;
-  logic signed [33:0] int16_product_comb;
+  logic signed [31:0] int16_product_comb;
   logic [63:0] contribution_comb;
   logic signed [24:0] w4a8_folded_contribution;
 
@@ -298,7 +298,7 @@ module npu_matrix_outer_pe #(
     int8_lane_sum_comb[0] = 18'sd0;
     int8_lane_sum_comb[1] = 18'sd0;
     int16_cross_sum_comb = 18'sd0;
-    int16_product_comb = 34'sd0;
+    int16_product_comb = 32'sd0;
     contribution_comb = 64'd0;
 
     case (product_tree_dtype)
@@ -326,14 +326,14 @@ module npu_matrix_outer_pe #(
         int16_cross_sum_comb =
           $signed({group_sum_comb[1][16], group_sum_comb[1]}) +
           $signed({group_sum_comb[2][16], group_sum_comb[2]});
-        int16_product_comb =
+        int16_product_comb = 32'(
           $signed({17'd0, group_sum_comb[0]}) +
           ($signed({{16{int16_cross_sum_comb[17]}},
                     int16_cross_sum_comb}) <<< 8) +
           ($signed({{17{group_sum_comb[3][16]}},
-                    group_sum_comb[3]}) <<< 16);
+                    group_sum_comb[3]}) <<< 16));
         contribution_comb =
-          {{30{int16_product_comb[33]}}, int16_product_comb};
+          {{32{int16_product_comb[31]}}, int16_product_comb};
       end
     endcase
   end

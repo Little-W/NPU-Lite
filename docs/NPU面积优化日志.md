@@ -2245,3 +2245,12 @@ MQR4 接收描述符时已经把执行所需字段分别锁存到窄寄存器，
 集成报告与候选源码保存在 `.work/mqr4_desc_reg_20261007/`，远端完整 OOC 报告目录为 `ua437-tcp-relay:/media/proj_tmp/Transformer_NPU/.work/mqr4_desc_reg_20261007/mv_{baseline,candidate}/`。
 
 同轮探索的状态机 `FSM_ENCODING="sequential"` 对当前自动综合结果没有面积变化；把 Q31 乘法改成有符号高 limb 与无符号低 limb后，MQR4 controller OOC 增加 **87 LUT**（7,929→8,016），故两项均不进入生产 RTL。
+
+
+### 7.147 INT16 PE 乘积结果显式收窄至 32 bit（Matrix/Vector OOC 微幅正向，2026-10-07）
+
+16×16 有符号乘积的精确结果范围可由 32-bit signed 表示。PE 原先把分解后的乘积和保留为 34 bit，再将其符号扩展到 64 bit；候选通过显式 32-bit sized cast 保留模 2³² 结果，并以 bit31 符号扩展。这样去掉了不参与输出的高位逻辑，INT8、W4A8、W6A8 分支、累加器、接口和流水节拍不变。显式 cast 同时消除了候选表达式的 Verilator `WIDTHTRUNC` 警告。
+
+`make -C rtl/engines outer-pe-packed` 与 `make -C rtl/engines matrix-direct-array` 均通过；后者覆盖 W4A8、INT8、INT16、累加、尾块和长 K。远端 Vivado 2024.2、XC7A200T、100 MHz、0.2 ns uncertainty 的同源 Matrix/Vector OOC A/B 中，LUT **66,445→66,437（−8）**、FF **50,164→50,164**，BRAM/DSP 不变；setup slack **+0.909 ns**、hold slack **−0.011 ns** 均与基线相同，DRC 成功。PE[0] 层级 LUT 为 **4,674→4,672**。收益很小，但功能、吞吐和时序保持，故作为 PE 的微小通用面积优化保留，不据此推断阵列面积已显著收敛。
+
+A/B 综合报告位于 `.work/mv_pe_int16_width_20261007/{baseline,candidate}/`。
