@@ -2089,3 +2089,20 @@ panel gaps、backpressure 及多种 tile 形状；测试输出 `TB_NPU_MATRIX_DI
 改善但面积方向不符本阶段首要目标，因此不进入生产 RTL。结论是 standalone multiplier OOC 的
 面积收益不能代表完整 MQR4 综合；必须用完整 controller 的层级结果作面积门禁。候选和 A/B 报告在
 `.work/mqr4_signed_product_ooc_20261007/`。
+
+### 7.132 MQR4 末级移位前移以减少流水寄存器（controller OOC 拒绝，2026-10-07）
+
+在 7.131 的直接有符号乘法基础上，第二版候选把 95-bit 结果移位从第三级输出组合路径移到第一级，
+移除中间的 95-bit `result_shift_q`，同时保持 `result_valid_o` 对消费者可见的周期不变。scale-mul
+testbench 的 1,013 项随机、边界及非法合同用例继续全部通过。独立 scale-mul OOC 从基线
+**322 LUT / 305 FF / 4 DSP** 降至 **120 LUT / 216 FF / 4 DSP**，WNS 均为 +3.064 ns。
+
+完整 MQR4 controller OOC 则未达到面积正收益：基线 **7,929 LUT / 7,544 FF / 6 DSP**，候选
+**7,945 LUT / 7,468 FF / 6 DSP**，减少 76 FF 但增加 16 LUT。层级结果显示 scale-mul 子树减少
+352 LUT、89 FF，`final_rne` 增加 118 LUT，controller 自身增加 249 LUT；局部寄存器/乘法器优化
+的收益被相邻组合逻辑映射抵消。WNS 从 −0.611 ns 改善至 −0.273 ns，但仍未通过 120 MHz；setup
+失败端点从 5 个降至 2 个，hold WHS 从 +0.061 ns 变为 +0.055 ns。
+
+该候选既没有降低完整 controller LUT，也未达到目标时序，因此不进入生产 RTL。此结果再次说明面积门禁
+应以实际层级集成结果为准；不把独立算术单元的显著收益直接外推到 NPU 总面积。A/B 报告及候选保存在
+`.work/mqr4_signed_product_ooc_20261007/controller_ooc_v2/`，生产 RTL 未改动。
