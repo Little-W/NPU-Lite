@@ -2148,3 +2148,11 @@ K=4864、INT8/INT16、backpressure 和多 tile 序列。
 **−0.313 ns**，hold WHS 均为 +0.058 ns，setup 失败端点均为 83。BRAM 映射正常，但本项目当前以 LUT 面积
 收敛为首要门槛，该候选净 LUT 面积变差且 setup 略差，因此不合入。候选与 OOC 报告位于
 `.work/pe_global_lastwrite_20261007/`。
+
+### 7.136 深 2 宽 FIFO 改回顺序 head/tail 存储（独立 FIFO OOC 拒绝，2026-10-07）
+
+针对 A/B operand FIFO 的宽浅结构，比较 `npu_sync_fifo` 的 `CIRCULAR_DEPTH2=1` 与标准 head/tail
+实现。宽度 1024、深度 2 的 XC7A200T Vivado 2024.2 OOC 结果：标准 head/tail 为 **1,048 LUT / 2,068 FF**，
+循环存储为 **519 LUT / 2,052 FF**；WNS 分别为 +6.229 ns 和 +6.359 ns。顺序版本约多一倍 LUT，setup 也
+略差，确认当前循环 head-select 结构更适合宽浅 operand FIFO。本轮只做独立 FIFO 映射比较，没有改 RTL；
+报告位于 `.work/pe_global_lastwrite_20261007/fifo_probe/`。
