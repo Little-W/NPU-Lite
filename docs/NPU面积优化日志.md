@@ -2328,3 +2328,10 @@ MQR1 当前对每 lane 的 64-bit 乘积建立符号不匹配向量和 64-bit �
 ### 7.157 FMA 结果 FIFO 改用 head/tail 两项结构（面积/hold 判负，2026-10-07）
 
 仅将完整 Complex 中四个结果 FIFO 的 `CIRCULAR_DEPTH2` 从 1 改为 0，保持 DEPTH=2、WIDTH=87、CUT_READY=1、注册握手边界及通用功能，比较相同标准 FIFO 的 stationary-slot 与 head/tail 实现。完整引擎功能回归通过。远端同源 XC7A200T、8.333 ns、0.235 ns uncertainty OOC：LUT **60,441→60,509（+68）**，FF **39,920→39,919**，BRAM/DSP 不变；setup 两版均 **+0.370 ns**，hold **−0.025→−0.064 ns**，failing endpoint **142→227**，THS **−1.577→−3.934 ns**。面积与 hold 均退化，拒绝候选，生产注册边界和 circular FIFO 不变。报告与代码在 `.work/complex_result_fifo_20261007/`。
+
+
+### 7.158 Complex FP32→整数共享对齐右移网络（集成面积/时序判负，2026-10-07）
+
+候选将通用 controller 的 F2I_ALIGN 商右移、余数掩码和半值阈值生成合并为一个 57-bit 右移网络，余数转成公共分数域；保持原状态周期、有效输出、限幅及四种舍入判断。远端差分覆盖指数 −140..140、零/边界 significand、异常与限幅输入和正负四种舍入，共 **292,240** 项通过；完整 Complex engine 回归通过。这里保持现有舍入合同，未借面积实验改变数值语义。
+
+但完整通用 Complex 的同源 XC7A200T、8.333 ns、0.235 ns uncertainty OOC：LUT **60,441→60,827（+386）**、FF **39,920→39,911（−9）**，BRAM 12 tiles、DSP 92、LUTRAM 466 不变；setup **+0.370→+0.067 ns**，hold **−0.025→−0.052 ns**，failing hold endpoints **142→205**、THS **−1.577→−3.964 ns**。共享控制/移位写法没有取得集成收益且时序退化，因此候选拒绝，生产 RTL 不变。实验源码、差分与完整功能日志、完整引擎报告位于 `.work/complex_f2i_shared_shift_20261007/`，其余源使用 7.155 的冻结快照。该结果不等于所有共享移位架构都不可用，只说明本次同状态替换不成立。
