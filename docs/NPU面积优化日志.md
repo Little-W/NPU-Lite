@@ -2106,3 +2106,19 @@ testbench 的 1,013 项随机、边界及非法合同用例继续全部通过。
 该候选既没有降低完整 controller LUT，也未达到目标时序，因此不进入生产 RTL。此结果再次说明面积门禁
 应以实际层级集成结果为准；不把独立算术单元的显著收益直接外推到 NPU 总面积。A/B 报告及候选保存在
 `.work/mqr4_signed_product_ooc_20261007/controller_ooc_v2/`，生产 RTL 未改动。
+
+### 7.133 MQR1 Q31 multiplier 流水寄存压缩（Direct Array OOC 拒绝，2026-10-07）
+
+Q31 multiplier 的 7 个低位在 `ASSUME_Q31_LOW7_ZERO=1` 路径不参与乘法，候选将流水中的 32-bit multiplier
+寄存表示改成存储 `[30:7]` 的 24-bit significand，并在乘法点恢复原数值。原版与候选的 16-lane
+symmetric-A8 等价测试连续输入 400 组随机向量，输出和 valid 延迟逐拍一致。
+
+远端 Vivado 2024.2、XC7A200T、Direct Array Engine、`W4A8_ONLY=1`、`MQR1_REQUANT_ENABLE=1`，
+8.333 ns 时钟及 0.2 ns uncertainty 的 OOC A/B 显示：基线 **30,417 LUT / 22,825 FF / 56 DSP /
+25 BRAM tile**，候选 **30,501 LUT / 22,789 FF / 56 DSP / 25 BRAM tile**。候选少 36 FF，但增加
+84 LUT；requant pipeline 子树 LUT **7,049→7,181（+132）**。WNS **+0.241→+0.184 ns**，WHS 均为
+**+0.048 ns**，setup/hold 均无失败端点。寄存器窄化没有变成 LUT 收益，且略损时序，因此不合入。
+
+差分 bench、同步的 OOC 源和报告位于 `.work/mqr1_q31_register_pack_20261007/`。该实验也说明，
+RTL 中显式缩短寄存字段可能改变分段/符号扩展映射；后续必须检查完整流水层级资源，而不能把理论 FF
+位数差直接当成 LUT 面积改进。
