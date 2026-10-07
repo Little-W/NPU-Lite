@@ -2075,3 +2075,17 @@ MQR1 原本先对 64 位乘积做可变算术右移，再比较商的高位是�
 panel gaps、backpressure 及多种 tile 形状；测试输出 `TB_NPU_MATRIX_DIRECT_ARRAY_ENGINE_PASS`。
 远端 A/B 报告位于 `.work/mqr_sign_prefix_20261007/combined_120/`。这是 controller OOC 结果，不代表
 完整 Matrix/Vector 或 SoC 面积及时序；完整模块及 SoC 综合仍需分别验证。
+### 7.131 MQR4 scale multiplier 改为直接有符号乘法（controller OOC 拒绝，2026-10-07）
+
+为减少原 64-bit 绝对值转换、两段 32×24 乘积及末端符号恢复，实验以 64-bit signed value 乘以
+零扩展的 24-bit Q31 significand，并保留原 3 级 valid 延迟、非法 multiplier/narrow 合同和 95-bit
+结果接口。MQR4 scale-mul testbench 的 1,013 项随机、边界及非法合同用例全部通过。独立子模块 OOC
+（XC7A200T、120 MHz、uncertainty 0.2 ns）从 **322 LUT / 305 FF / 4 DSP** 降至
+**127 LUT / 304 FF / 4 DSP**，WNS 均为 +3.064 ns。
+
+但同设置的完整 MQR4 controller OOC 中，基线 **7,929 LUT / 7,544 FF / 6 DSP**，候选为
+**8,173 LUT / 7,179 FF / 6 DSP**：尽管少 365 FF，实际只少 38 个 scale 子模块 LUT，而 controller
+整体反增 **244 LUT**。WNS 从 −0.611 ns 改善到 +0.061 ns，WHS 为 +0.061 ns 与 +0.055 ns，候选时序
+改善但面积方向不符本阶段首要目标，因此不进入生产 RTL。结论是 standalone multiplier OOC 的
+面积收益不能代表完整 MQR4 综合；必须用完整 controller 的层级结果作面积门禁。候选和 A/B 报告在
+`.work/mqr4_signed_product_ooc_20261007/`。
