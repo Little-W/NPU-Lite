@@ -2039,3 +2039,20 @@ Direct Array controller 原先将 512-bit requant header 全部寄存，但格�
 **16,366 LUT / 11,267 FF / 65 DSP**。虽然减少 212 FF，LUT 反增 **837（5.39%）**；setup WNS
 `+1.906→+2.147 ns`，hold WHS `+0.055→+0.065 ns`，均无失败端点。综合为高位检查及其状态标志增加的组合逻辑
 超过了寄存器压缩收益，因此候选未进入生产 RTL。候选和报告留在 `.work/mqr_header_224red_20261007/`。
+
+### 7.129 MQR1 固定 shift 窗口专用移位器（面积正向但合同不适用，拒绝合入，2026-10-07）
+
+为测量 MQR1 最后的商移位与舍入网络，建立了 `shift=32..42` 的 compile-time 专用候选：商从
+乘积高 32 bit 做最多 10 bit 右移，guard/sticky 只检查对应的 11-bit 窗口；默认通用实现仍支持
+全部合法 shift。针对 8-lane、21-bit activation sum、zero-A、Q31 low-7 的 3,000 组连续随机向量，
+候选与通用 RTL 逐周期比较，valid 延迟、输出结果全部相同。
+
+远端 Vivado 2024.2、XC7A200T、8.333 ns 同 wrapper OOC：通用路径为 **3,453 LUT / 4,247 FF /
+24 DSP**，候选为 **2,189 LUT / 4,207 FF / 24 DSP**，减少 1,264 LUT（36.6%）和 40 FF；setup
+WNS 均为 **+3.114 ns**，hold WHS 均为 **+0.064 ns**，无失败端点。该数字仅适用于 shift 已由
+编译期合同保证落在 32..42 的专用实例。
+
+当前通用 MQR1 ABI 明确允许 shift **1..63**，MQR3 的 compact 编码范围则为 **23..38**；两者均不
+能证明 32..42 的假设对所有任务成立。故该实验不能用于当前 NPU 通用 requant 通路，不修改生产 RTL，
+也不计入实际面积收益。只有未来出现独立、可验证的全任务 shift 范围合同后，才重新评估专用实例。
+候选、逐拍差分 bench 和远端 OOC 报告位于 `.work/mqr_shift32_42_20261007/`。
