@@ -47,9 +47,9 @@ module npu_matrix_outer_pe #(
   localparam bit COMPACT_W4A8_CONTEXTS = W4A8_ONLY &&
       (ACCUM_CONTEXTS == 64) && PIPELINED_PRODUCT;
   // W4A8 folds both signed 24-bit product lanes into one 25-bit contribution
-  // before accumulation. The resulting 40-bit state includes the INT32 seed;
-  // K<=4864 keeps the complete dot product well within the remaining range.
-  localparam int unsigned ACCUM_STATE_BITS = COMPACT_W4A8_CONTEXTS ? 40 :
+  // before accumulation. A signed 33-bit state covers an INT32 seed plus the
+  // worst legal K<=4864 dot product (less than 5 million in magnitude).
+  localparam int unsigned ACCUM_STATE_BITS = COMPACT_W4A8_CONTEXTS ? 33 :
                                              2 * ACCUM_LANE_BITS;
   localparam int unsigned CONTEXT_SEED_BITS = COMPACT_W4A8_CONTEXTS ? 0 : SEED_BITS;
   localparam int unsigned CONTEXT_WORD_BITS = ACCUM_STATE_BITS +
@@ -653,10 +653,10 @@ module npu_matrix_outer_pe #(
     case (decoded_dtype)
       NPU_DTYPE_INT8: begin
         if (COMPACT_W4A8_CONTEXTS) begin
-          normalized_value = {{8{read_lane_accum[39]}}, read_lane_accum[39:0]};
-          alt_normalized_value = {{8{read_alt_lane_accum[39]}}, read_alt_lane_accum[39:0]};
-          third_normalized_value = {{8{read_third_lane_accum[39]}}, read_third_lane_accum[39:0]};
-          fourth_normalized_value = {{8{read_fourth_lane_accum[39]}}, read_fourth_lane_accum[39:0]};
+          normalized_value = read_lane_accum[47:0];
+          alt_normalized_value = read_alt_lane_accum[47:0];
+          third_normalized_value = read_third_lane_accum[47:0];
+          fourth_normalized_value = read_fourth_lane_accum[47:0];
         end else if (W4A8_ONLY) begin
           normalized_value = read_seed +
             {{15{int8_total[32]}}, int8_total};

@@ -2262,3 +2262,11 @@ A/B 综合报告位于 `.work/mv_pe_int16_width_20261007/{baseline,candidate}/`�
 `outer-pe-packed` Verilator 回归通过，覆盖 400,000 个测试周期；`matrix-direct-array` Icarus 回归通过，覆盖 generic INT8、INT16、W4A8、累加、尾块、长 K 和背压；`matrix-direct-array-w4a8-profile` 分组吞吐回归通过，K=4,864 仍为 3,585 周期、PE active/available 均为 9,728/9,728。远端 XC7A200T、Vivado 2024.2、100 MHz、0.2 ns uncertainty 的同源 `npu_matrix_vector_engine` OOC 综合中，顶层 LUT **66,437→65,331（−1,106，−1.66%）**，FF **50,164→49,901（−263）**，BRAM 保持 **53 RAMB36 + 17 RAMB18**，DSP 保持 **79**。Setup slack **+0.909→+0.261 ns**，仍为正且无 setup failing endpoint；hold slack 两边均 **−0.011 ns**（16 个端点），DRC 为 0 error。该候选降低面积但消耗了约 0.65 ns setup 裕量，后续完整 SoC 时序仍需单独验证。
 
 集成 OOC 报告位于 `.work/mv_pe_int8_fold_ooc_20261007/{baseline,candidate}/`，远端综合日志记录 0 errors、0 critical warnings。该变更适用于通用矩阵 INT8 累加，不针对特定模型；W4A8 compact 特例及其周期数保持不变。
+
+### 7.149 W4A8 compact PE 累加状态由 40 bit 收窄至 33 bit（Matrix/Vector OOC 正向，2026-10-07）
+
+W4A8-only PE 的 compact context RAM 原先以 40-bit signed 状态同时保存 INT32 seed 和逐拍合并后的 W4A8 部分和。合法 reduction 长度上限为 K=4,864；每个乘积的最大绝对值为 `8×128=1,024`，因此最坏点积绝对值不超过 `4,864×1,024=4,980,736`。与任意 signed INT32 seed 相加仍可由 33-bit signed 表示，因此把 context 状态及读出符号扩展收窄为 33 bit；接口、每拍 MAC 数、上下文数和运算节拍不变。RAM 的深度/宽度仍映射为 4 个 RAMB36，本次未减少 BRAM。
+
+定向 Verilator 测试验证四个 context bank 中 INT32 最大/最小 seed 分别与正、负 W4A8 边界部分和组合，结果均匹配；`matrix-direct-array-w4a8-profile` 与完整 `matrix-direct-array` 回归通过，K=4,864 profile 保持 3,547 cycles，PE active/available 为 9,728/9,728。远端 XC7A200T、Vivado 2024.2、W4A8-only `npu_matrix_vector_engine` OOC 同源 A/B：LUT **39,469→39,147（−322，−0.82%）**，FF **30,556→30,546（−10）**，BRAM **17 RAMB36 + 1 RAMB18**、DSP **62** 均不变。120 MHz setup WNS **−0.658→−0.663 ns**，仅差 −5 ps；两边关键路径相同，均为 Matrix MQR4 grant 到 bypass-cache 数据寄存器，候选路径延迟 8.720 ns、逻辑 18 级，故本项没有解决既有时序违例，也没有显著改变其关键路径。DRC 报告均无错误；已有的 activation-sum RAM async-control 警告两边相同。
+
+面积收益为集成层级确认的正向结果，故保留。报告位于远端 `.work/pe_w4a8_state33_20261007/{baseline,candidate}/`；本地边界测试和综合快照位于 `.work/pe_w4a8_state33_20261007/`。该收益幅度有限，后续面积工作仍需优先找可减少大规模重复算术/选择逻辑或存储外围逻辑的通用改动。

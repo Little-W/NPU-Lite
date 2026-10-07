@@ -158,6 +158,62 @@ module tb_npu_matrix_outer_pe_w4a8_seed;
       $fatal(1, "K=8191 negative-bound mismatch: %0d %0d %0d %0d",
         $signed(result0), $signed(result1), $signed(result2), $signed(result3));
 
+    // Compact context state must retain the complete INT32 seed while the
+    // W4A8 dot-product term is accumulated in the same signed state. Exercise
+    // both INT32 endpoints with positive and negative legal PE contributions.
+    for (context_bank = 0; context_bank < 4; context_bank++) begin
+      context_id = {context_bank[1:0], 4'b0000};
+      seed_in = context_bank[0] ? -48'sd2_147_483_648 : 48'sd2_147_483_647;
+      accum_load = 1'b1;
+      tick(1);
+      accum_load = 1'b0;
+      tick(1);
+    end
+    operand_a = 64'h8080_8080_8080_8080;
+    operand_b = 64'h8888_8888_8888_8888;
+    step_valid = 1'b1;
+    for (cycle = 0; cycle < 8192; cycle++) begin
+      context_bank = cycle % 4;
+      context_id = {context_bank[1:0], 4'b0000};
+      if (cycle >= 8188)
+        operand_a = 64'h0080_8080_0080_8080;
+      else
+        operand_a = 64'h8080_8080_8080_8080;
+      tick(1);
+    end
+    step_valid = 1'b0;
+    tick(4);
+    if (result0 !== 48'sd2_164_258_815 || result1 !== -48'sd2_130_708_480 ||
+        result2 !== 48'sd2_164_258_815 || result3 !== -48'sd2_130_708_480)
+      $fatal(1, "INT32 seed plus positive W4A8 bound mismatch: %0d %0d %0d %0d",
+        $signed(result0), $signed(result1), $signed(result2), $signed(result3));
+
+    for (context_bank = 0; context_bank < 4; context_bank++) begin
+      context_id = {context_bank[1:0], 4'b0000};
+      seed_in = context_bank[0] ? -48'sd2_147_483_648 : 48'sd2_147_483_647;
+      accum_load = 1'b1;
+      tick(1);
+      accum_load = 1'b0;
+      tick(1);
+    end
+    operand_a = 64'h7f7f_7f7f_7f7f_7f7f;
+    step_valid = 1'b1;
+    for (cycle = 0; cycle < 8192; cycle++) begin
+      context_bank = cycle % 4;
+      context_id = {context_bank[1:0], 4'b0000};
+      if (cycle >= 8188)
+        operand_a = 64'h007f_7f7f_007f_7f7f;
+      else
+        operand_a = 64'h7f7f_7f7f_7f7f_7f7f;
+      tick(1);
+    end
+    step_valid = 1'b0;
+    tick(4);
+    if (result0 !== 48'sd2_130_839_535 || result1 !== -48'sd2_164_127_760 ||
+        result2 !== 48'sd2_130_839_535 || result3 !== -48'sd2_164_127_760)
+      $fatal(1, "INT32 seed plus negative W4A8 bound mismatch: %0d %0d %0d %0d",
+        $signed(result0), $signed(result1), $signed(result2), $signed(result3));
+
     $display("TB_NPU_MATRIX_OUTER_PE_W4A8_SEED_PASS");
     $finish;
   end
