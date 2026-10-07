@@ -6479,3 +6479,8 @@ shared-MAC 请求 65,536 cycles；测试没有 DDR timing，不能据此代表 Q
 普通驻留 Direct 的 packed B load 按完整消费窗口拆分；Matrix 声明实际 A/B 及续算 C read spans，仅等待覆盖该范围的 load。权重仍一次加载、同一 L1 分配、跨 M tile 共享；小于 4 KiB 的窗口保留整包搬运以避免指令启动开销。多 K 分片的 admission group 加入 K 起点，保持原权重块与全部 M tile 的执行顺序。没有修改 CPU/SoC 参数、量化数值合同或物理 PE 数。
 
 远端九组 CModel A/B 输出一致，K=896/N=256、512 总周期分别 27,374→24,597（−10.14%）、54,260→49,665（−8.47%），DMA/计算重叠从零增加到 2,973/4,833。K=32 小传输两组周期不变，M=16/K=128/N=256 仅改善 0.41%。完整指标、首次回归暴露的 K 调度顺序问题及修复见《NPU计算与访存平衡及分块重叠设计》第 8 节；本轮不是完整 MQR4 LLM 或 SoC 性能验收。DMA 审查确认目前仅一个独立任务上下文，读写全双工尚未实现，不作已完成声明。
+
+
+### 2026-10-07：MQR4 单 lane 摘要流水与实际缩放瓶颈
+
+删除单 scale lane 不再需要的两级 TILE_MAX 归约、三项 64-bit 中间寄存器及越界第二路引用，保留移位/溢出注册边界、全行尺度和一次最终 RNE。远端完整 Matrix 输出回归和 profile 错误排空通过，16-column ACCUM 665→633 cycles，双行 1326→1262；通用 Matrix/Vector OOC 61,159→61,015 LUT，100 MHz setup +0.988 ns 不变，120 MHz 复核仍 −0.714 ns。256-cycle child 的并行/在途错误排空检查通过，64-cycle 理想 child 的 context overlap 两版都失败，保留为吞吐短板证据。实际两组 scale 占 256 cycles、FINAL 算术占 160 cycles，说明下一步要流水化 scale issue/retire 与 context 供给。完整计时、DDR 匹配和 CModel 四列估算与 RTL 单 lane 的差异见《NPU计算与访存平衡及分块重叠设计》第 9 节；面积证据见面积日志 7.159。未修改 CPU/SoC 或宣称完整对话性能达标。

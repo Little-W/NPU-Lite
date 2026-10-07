@@ -40,7 +40,7 @@ module npu_matrix_mqr4_controller #(
     SCRATCH, CACHE_SUM, ACC_PREP, ACC_MUL_REQ, ACC_MUL_WAIT, ACC_MUL_ADD,
     ACC_COMMIT,
     TILE_MAX_SHIFT_PREP, TILE_MAX_PREP,
-    TILE_MAX_REDUCE_PAIR, TILE_MAX_REDUCE_GROUP, TILE_MAX_COMMIT,
+    TILE_MAX_COMMIT,
     WIDE_LO, SHIFT_WR, ACC_FINISH,
     RED_CHECK, RED0, RED1, RED2, RED3, RED_MUL_REQ, RED_MUL_WAIT,
     RED_MAX0, RED_MAX1, RED_CONTROL, RED_COUNTS, RED_FLAGS,
@@ -195,8 +195,6 @@ module npu_matrix_mqr4_controller #(
   logic [SCALE_LANES-1:0] align_overflow;
   logic [63:0] aligned_magnitude_q [0:SCALE_LANES-1];
   logic [SCALE_LANES-1:0] align_overflow_q;
-  logic [63:0] tile_pair_max_q [0:1];
-  logic [63:0] tile_batch_max_q;
   logic [7:0] accum_batch_shift_max;
   logic [63:0] red_existing, red_incoming;
   logic red_overflow;
@@ -766,9 +764,6 @@ module npu_matrix_mqr4_controller #(
         tile_align_amount_q[lane] <= '0;
         final_aligned_q[lane] <= '0;
       end
-      tile_pair_max_q[0] <= '0;
-      tile_pair_max_q[1] <= '0;
-      tile_batch_max_q <= '0;
       shifted_existing_overflow_q <= '0;
     end else begin
       /* After the current group's compact-C image has been captured, the
@@ -1314,24 +1309,17 @@ module npu_matrix_mqr4_controller #(
               aligned_magnitude_q[lane] <= 0;
               align_overflow_q[lane] <= 0;
             end
-          state_q <= TILE_MAX_REDUCE_PAIR;
-        end
-        TILE_MAX_REDUCE_PAIR: begin
-          tile_pair_max_q[0] <= aligned_magnitude_q[0] > aligned_magnitude_q[1]
-            ? aligned_magnitude_q[0] : aligned_magnitude_q[1];
-          tile_pair_max_q[1] <= '0;
-          state_q <= TILE_MAX_REDUCE_GROUP;
-        end
-        TILE_MAX_REDUCE_GROUP: begin
-          tile_batch_max_q <= tile_pair_max_q[0] > tile_pair_max_q[1]
-            ? tile_pair_max_q[0] : tile_pair_max_q[1];
+          /* The shared scale path has one lane. Keep the alignment register
+           * boundary, then update the tile maximum directly; no lane tree or
+           * additional batch registers are needed. */
           state_q <= TILE_MAX_COMMIT;
         end
         TILE_MAX_COMMIT: begin
           if (|align_overflow_q) begin
             status_q <= NPU_STATUS_NUMERIC_EXCEPTION; state_q <= DONE;
           end else begin
-            if (tile_batch_max_q > tile_max_q) tile_max_q <= tile_batch_max_q;
+            if (aligned_magnitude_q[0] > tile_max_q)
+              tile_max_q <= aligned_magnitude_q[0];
             if ({27'd0,column_q} + {27'd0,SCALE_LANE_COUNT} >= desc_tile_cols) begin
               column_q <= 0;
               mem_write_q <= 1;

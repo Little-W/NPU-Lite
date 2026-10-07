@@ -2335,3 +2335,14 @@ MQR1 当前对每 lane 的 64-bit 乘积建立符号不匹配向量和 64-bit �
 候选将通用 controller 的 F2I_ALIGN 商右移、余数掩码和半值阈值生成合并为一个 57-bit 右移网络，余数转成公共分数域；保持原状态周期、有效输出、限幅及四种舍入判断。远端差分覆盖指数 −140..140、零/边界 significand、异常与限幅输入和正负四种舍入，共 **292,240** 项通过；完整 Complex engine 回归通过。这里保持现有舍入合同，未借面积实验改变数值语义。
 
 但完整通用 Complex 的同源 XC7A200T、8.333 ns、0.235 ns uncertainty OOC：LUT **60,441→60,827（+386）**、FF **39,920→39,911（−9）**，BRAM 12 tiles、DSP 92、LUTRAM 466 不变；setup **+0.370→+0.067 ns**，hold **−0.025→−0.052 ns**，failing hold endpoints **142→205**、THS **−1.577→−3.964 ns**。共享控制/移位写法没有取得集成收益且时序退化，因此候选拒绝，生产 RTL 不变。实验源码、差分与完整功能日志、完整引擎报告位于 `.work/complex_f2i_shared_shift_20261007/`，其余源使用 7.155 的冻结快照。该结果不等于所有共享移位架构都不可用，只说明本次同状态替换不成立。
+
+
+### 7.159 MQR4 单 scale lane 的摘要归约去冗余（面积与周期正向，2026-10-07）
+
+当前 SCALE_LANES 为 1，TILE_MAX 仍保留两级多路归约和三个 64-bit 中间寄存器，并引用不存在的 aligned_magnitude_q[1]。本轮删除两级归约、pair/batch 寄存器和越界引用，保留 SHIFT_PREP→PREP→COMMIT 的移位、溢出检查与注册边界。每列减少两拍，不改变 W4 code/zero-point、group scale、一次最终 RNE、动态 output scale、PE 数或有效输出。
+
+远端冻结源码、Vivado 2024.2、XC7A200T 的完整通用 Matrix/Vector OOC：LUT **61,159→61,015（−144）**，FF **43,682→43,539（−143）**，DSP 47、BRAM 53 RAMB36+17 RAMB18、LUTRAM 0 均不变；100 MHz/0.2 ns uncertainty 下 setup **+0.988 ns**、hold **−0.011 ns**、16 failing endpoint、THS −0.171 ns 两边相同。MQR4 controller 子树 LUT 8,804→8,666；父子不可相加为额外收益。对同一综合 DCP 改为 8.333 ns/0.235 ns uncertainty 复核，120 MHz setup 两版均 **−0.714 ns**，hold **−0.046 ns**；TNS −41.336→−26.309 ns、failing setup endpoints 125→95。这是未布局 OOC 的约束复核，不是全 FPGA 120 MHz 时序通过。
+
+实际 Matrix engine 回归覆盖 v2 legacy-wide、v3 compact-wide、v4 双行、尾列、dense shift 与 reduce/final，全部输出/状态检查通过。K=256/N=16 的 v3 ACCUM **665→633 cycles（−4.81%）**，v4 双行 **1326→1262（−4.83%）**；1 列 ACCUM 307→305，REDUCE/FINAL 不变。Profile 的连续供给与非法头部排空检查通过。256-cycle Direct mock A/B 保持组间隔 259/260/260、scale overlap=32、context overlap=48；全任务 1333→1301，Direct error、context error 后在途 child 排空与独立 batch-row state 检查通过。
+
+**64-cycle Direct mock 两版都失败**（context_overlap=0），暴露单 lane scale/context 供给不能匹配理想 PE 节拍；不把此失败隐藏或将较慢 mock 冒充峰值吞吐。生产数值变更不依赖 mock 延迟，完整 Matrix 回归验证了真实输出；尚未完成全 SoC/完整对话性能验收。实验源码、35 文件 SHA-256 快照、日志和 OOC/120 MHz 报告位于 `.work/mqr4_single_lane_summary_20261007/`。

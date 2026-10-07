@@ -153,3 +153,32 @@ MATRIX(t) 等待 STORE(t-banks) 释放输出槽
 `npu_dma_controller` 只在 ST_IDLE 拉高 task_ready，每次锁存一个 descriptor；`npu_dma_engine` 的快速读 stream 也是当前任务的子路径，并非第二条独立写任务。MIF/AXI 能同时有读写事务，不等于 DMA 可以并行接收两个不同方向的任务。当前模型必须继续把 LOAD/STORE 视为共享 DMA 资源，不能打开未实现的 full-duplex 估算。后续独立读写队列及完成关联需要 NPU RTL、scheduler、CModel 同步实现并用两个方向同时在途的测试证明。
 
 四 PE 暂时保留。M=1 的理论速率有余量，但已测完整 Matrix 任务只有 21.71 MAC/cycle，有 profile/量化 drain 空窗；把 PE 减半后的额外计算时间可能反而超过访存窗口。先隐藏 supply/epilogue 空窗，再以完整模型 DDR-timing A/B 判定可缩减的 PE 和 Complex lane 数。不能用“PE active-window 100%”代替完整任务或完整 token 的利用率。
+
+
+## 9. MQR4 的单 lane 缩放是裸 PE 峰值之后的短板
+
+### 9.1 同源 RTL 计时与已合入重构
+
+在冻结的实际 Matrix engine bench（L1 单 beat 延迟模型、并行 panel 接口，非 DDR/SoC）中，K=256、N=16 的 v3 ACCUM 为 665 cycles。本轮把只剩一路 scale 的旧两级 TILE_MAX lane reduction 去掉，每列少两拍，变为 **633 cycles**；v4 两行 1326→1262。全部宽域值、动态输出尺度、最终 INT16 结果及状态检查通过。完整通用 Matrix/Vector OOC **61,159→61,015 LUT**，100 MHz setup WNS +0.988 ns 不变。120 MHz 同一 DCP 约束复核 WNS −0.714 ns、hold −0.046 ns，两版相同，仍需修复时序；不能将 100 MHz setup 正值写成 FPGA 已通过。
+
+候选的同一 16-column/2-group ACCUM：scale 状态占 **256 cycles**、tile max 占 **48 cycles**，逻辑 PE issue=32；每次逻辑 issue 包含四个物理 phase，裸 MAC 下界是 4096/32=128 cycles。scale、PE 和存取可部分重叠，不能将这些窗口直接相加。当前每个 group 的 16-column scale 仍为 **128 cycles**，即每输出列 8 cycles；FINAL 的 align/multiply/RNE 状态为 **160 cycles**，每输出列 10 cycles。FINAL 不执行 PE MAC，不能把其 active 算成 PE 利用率。
+
+256-cycle Direct mock 能重叠 scale 和下组 context，两个版本的 child launch 间隔均为 259/260/260 cycles；本次只减少任务尾部 32 cycles。改用 64-cycle 理想 Direct child，两个版本的 context_overlap 均为 0，既有严格测试失败。这明确区分了“能够并行”与“能够按峰值稳态供给”。该失败不是本次去除两级摘要造成的回退，也不能用较慢 mock 的通过绕过。代码和日志见 `.work/mqr4_single_lane_summary_20261007/`。
+
+### 9.2 与 DDR 的匹配不能只看 32 MAC/cycle
+
+W4A8 group K=128、16 个输出有 2048 MAC，四 PE 的计算下界为 64 cycles。只计权重 1024 B，在 8 B/cycle×90% 下传输下界约为 143 cycles；叠加 profile、activation/KV 及实际 padding 会增加流量。当前 128-cycle scale 的理想稳态上限为 16 MAC/cycle，已经比裸峰值 32 减半；它只比权重流量需要的 14.4 MAC/cycle 高约 11%，再加 context、尾部、FINAL 和全行归约屏障，余量可能不足。单个短 tile 的实测 4096/633=6.47 MAC/cycle 包含启动和收尾，不能直接代替大模型稳态速率，但足以否定“峰值有余量就能无损砍半”的推理。
+
+因此目前的结论分三层：单行 decode 的裸 PE 算力可匹配总线；完整 MQR4 路径的 scale/context/FINAL 存在计算与控制短板；真实 token 内仍有 DMA 供给空窗，尚不能仅凭局部数据证明整个模型纯内存受限。M>1 prefill 的权重复用会显著提高算术强度，必须单独比较 PE 下界。低整体 DDR 占用可能来自计算限制、依赖屏障或供给失衡，不能一概当作 DDR 控制器问题。
+
+### 9.3 后续核心计算通路的吞吐合同
+
+下一阶段保留现有共享 scale 乘法资源，优先将逐列“发起→等待→提交”的控制改为带 column tag 的 issue/retire 流水；静态 profile 与下组 partial 采用独立生命周期。要求对一个 16-column group，scale issue 的稳态 II 至少降到 4（16×4=64 cycles），若要为 context 和握手留出余量，目标是 II≤3。乘法 latency 可以大于 3，只要前后输入/tag/宽累加提交都持续供给；单改 ready_o 而不流水化 controller 不会改善当前吞吐。
+
+必须同时保持：各 group 对齐后的宽域累加、溢出检查、一次最终 RNE、共用 token output scale，以及错误发生后在途 Direct/L1 请求排空。下一组 profile 的写入不能覆盖当前 scale 尚未消费的数据。内存用标准小 RAM/FIFO，不能用大 LUTRAM 或增加无界 slot 来隐藏生命周期错误。Matrix(t+1)、Complex(t) 和 DMA(t+2) 的窗口仍按第 3/4 节的独立槽及全行归约边界决定。
+
+Core 瘦身顺序为去除上述缩放/供给空窗，再比较 2/4 PE 和不同 Complex lane 的完整 DDR-timing A/B；不依据孤立 active 百分比削减。Complex 共享 F2I 移位候选本轮功能通过但完整面积/时序判负，生产不变，详见面积日志 7.158。
+
+### 9.4 CModel 估算的匹配缺口
+
+功能模型没有因这次 TILE_MAX 去冗余改变数值合同。但 `npu_engine_data_prepare_compute` 对 tiled MQR4 的 scale_per_group 仍用 `ceil(tile_columns/4)×16`，16 列估为 64 cycles；实际单 lane scale 为 128 cycles。其 FINAL 也按四列粒度估算，不能当成逐周期 RTL 模型。该 CModel 还分别处理内存服务，不能简单拿 compute estimate 与全 RTL 任务周期相减。后续必须用这些逐阶段实测校正单 lane issue/drain 与 group overlap，再评价完整模型性能；本轮没有通过人为缩短 CModel 周期来宣称 2.7 token/s。
