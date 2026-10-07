@@ -1970,3 +1970,19 @@ RAMB36/RAMB18 均为 16/16，DSP 均为 32。setup WNS 从 **+1.936 ns** 降为 
 WHS 为 **+0.105→+0.107 ns**，无 setup/hold 失败端点。显式建立共享选择器造成额外的选择/拓扑
 门控逻辑，综合器原先已能较好地共享等价部分。候选 RTL 已撤回，未进入生产设计。A/B 报告位于
 远端 `.work/matrix_shared_a_20261007/{baseline,candidate}/`。
+
+### 7.125 Requant 合并 prior-result 与 output-zero-point（OOC 无面积收益，2026-10-07）
+
+尝试在 MQR1 输入级把每 lane 的 `prior_result + output_zero_point` 预先合成有符号 33-bit 值，
+沿现有流水传递，末级从三个操作数相加变成两个操作数相加，并移除各级重复延迟的公共
+output-zero-point 寄存器。该变换保持两项 INT32 相加的完整 33-bit 精度，不改 valid latency 或
+LANES 吞吐。远端 Verilator baseline/candidate 双实例对照接受 800 个连续向量，逐周期比较 valid
+和 16 lane 输出均一致。
+
+远端 Vivado 2024.2、`xc7a200tfbg484-3`、10 ns OOC，按 SoC W4A8 参数（8 lane、21-bit activation
+sum、zero-A、Q31 low-7）综合，baseline 和 candidate 都是 **3,453 LUT / 4,247 FF / 24 DSP**；
+setup WNS 均为 **+4.781 ns**，hold WHS 均为 **+0.064 ns**。映射器已把原三操作数末级加法和新
+预加结构映射成相同资源规模，候选无 LUT/FF 收益，已撤回。独立 OOC 报告位于远端
+`.work/mqr_prior_zp_combine_20261007/{baseline,candidate}/`。本机 Icarus `matrix-requant` 目标在
+原始基线 RTL 上也触发 VVP 内部断言，因此该目标不能用于判断此候选；等价性以远端 Verilator
+双实例对照为准。
