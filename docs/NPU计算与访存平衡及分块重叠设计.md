@@ -49,6 +49,14 @@ $P$ 为物理 PE 数，W4A8 的 $r=8$ MAC/PE/cycle。该式没有加入 MQR4 归
 
 因此先检查各窗口的真实最后读者、MQR4 group merge、profile 供给和下块权重预取；减少 PE 必须有同版本、同输入、同 DDR 时序的 A/B 结果支持。扩大 cache、outstanding 或任务表，不会自动修复错误的依赖链。
 
+### 2.1 不能把计算窗口 100% 当作完整引擎 100%
+
+本轮同源 RTL W4A8 分组 profile 的 K=4,864、N=16、M=1 任务共 **3,585 cycles**；完成 77,824 MAC，理论最低 compute 为 **2,432 cycles**，因而完整任务的有效速度为 **21.71 MAC/cycle**，相对 32 MAC/cycle 峰值的总体利用率为 **67.84%**。报告中的 PE active/available=9,728/9,728 是有效计算窗口内统计；它没有包括 profile 读取、归并、重量化 issue/drain 和完成开销，不能用来证明引擎总体已经达到 95%。
+
+同一任务的 `quant_issue=76`、`quant_drain=710`、`compute=2,090`、`compute_drain=456`。这些分类覆盖同一任务执行区间，不能将它们重复加到总周期以外。常规 grouped-MQR1 microbenchmark 也不能直接替代完整 MQR4 模型性能。当前 W4A8 八路重量化与 Matrix 峰值关系应按“每 group 128 个 K 的计算时间 vs. 16 个结果的两拍 issue 与 drain”比较，而不是要求每一拍都有 32 个重量化输出。
+
+若减少为两个 PE，单此任务的 MAC 下界就增到 4,864 cycles；原有缩放/归并开销不会自动消失。因此减少 PE 必须同时验证这些开销是否能被下一组预取及 Complex 窗口隐藏，不能只由裸 DDR roofline 认定减半不损失实际性能。
+
 ## 3. 采用独立输入/输出槽生命周期
 
 对已经完成完整 K reduction、且输出 scale 已确定的 tile，建立：
