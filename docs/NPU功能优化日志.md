@@ -6495,3 +6495,12 @@ shared-MAC 请求 65,536 cycles；测试没有 DDR timing，不能据此代表 Q
 同源实际 Matrix、驻留 L1、compact v3、16 列的 ACCUM：K=256 **601→459**，K=896 **1,486→1,074**，K=4,864 **6,973→4,887 cycles**。最后一组完整 ACCUM+REDUCE+FINAL **7,367→5,281（−28.32%）**，全部整数宽域与一次 RNE 输出一致。物理 compute window=2,432、steps=608、active/available slots=9,728/9,728；窗口虽满，ACCUM 窗口占比仅 49.76%，完整三阶段实际 14.74 MAC/cycle，仍有供给/控制/收尾短板。不得写成 DDR/完整模型 token/s 或已实现全程 PE 95%。
 
 通用 Matrix/Vector OOC 是以 **+0.72% LUT** 换吞吐，100 MHz setup 余量接近基线；不是面积优化成功，120 MHz 和全核面积目标仍未通过。具体资源、时序及拒绝候选只记于《NPU面积优化日志》7.160；设计、带宽匹配、分块归约限制与复现命令见《NPU计算与访存平衡及分块重叠设计》第 10 节。源码实验与远端最终生产回归日志：`.work/mqr4_scale_context_pipeline_20261007/production_final.log`。CModel 粗粒度时序模型、完整 DDR/SoC 对话仍需后续校准/验收，不为获取性能数字而人为减少模型周期。
+
+
+### 同步 BRAM context 的阵列回归修正（2026-10-07）
+
+独立阵列 TB 仍以已经移除的 W4A4 执行模式作为正向乘加参考，且在改变 context 地址后不等待同步 BRAM 的采样边沿。未改动的生产 PE 也在原 TB 上失败：首个 INT4 case 得到 0 而期望 408；修正 unsupported 参考后，full-tile context 8 得到前一地址的 7756，而期望 1186。两个失败是测试合同陈旧，不能归因于本轮旁路候选。
+
+保留 unsupported INT4 测试，改为验证它不能累加乘积；支持的 INT8/INT16、全部 topology/context 仍用独立整数参考。context 读值检查移到地址被同步采样之后，不增加 DUT 延迟、不放宽数值门槛。新增 `make -C rtl/engines matrix-array-context`，纳入标准 engine test。远端生产源码实跑为 `TB_NPU_RECONFIGURABLE_MATRIX_VECTOR_ARRAY_PASS`，日志 `.work/pe_context_mapping_20261007/production_array.log`。
+
+本轮三个 PE context 写法候选均通过 12,000-cycle 随机基线对照，覆盖写入/读出碰撞、seed 与旧 product 对不同 bank 同拍写入、clear/reset、INT8/INT16/W4A8/W6A8。实际 Direct 默认与 `+panel_gaps`、Matrix MQR4 v2/v3/v4/tail/dense 均通过。但 LUT 全部增加，所以没有修改生产 PE；资源结果仅记《NPU面积优化日志》7.161。不能用基线等价测试替代独立算术测试，亦不将局部回归称为 SoC 长对话验收。

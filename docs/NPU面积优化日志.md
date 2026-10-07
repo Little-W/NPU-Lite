@@ -2368,3 +2368,19 @@ bounded 独立候选的依据是 MQR4 固定 128 个 signed INT8，sum(A)∈[−
 选中版本 MQR4 controller 子树 9,098 LUT，其中 controller 自身 6,118、scale mul 650、accum pipeline 2,007（含 metadata FIFO 598）、final RNE 170、activation-sum RAM 周边 153；hierarchical 数字不可重复相加到全核。实际 Matrix/Vector 61,457 与通用 Complex 60,441 合计 **121,898 LUT**，仍远超 70,000 目标。Direct 子树 42,328 LUT 内，datapath 28,842、controller 13,472；PE array 22,226 的大量逻辑位于 context RAM 周边，而不是基本 4×8 multiplier。继续面积压缩应优先检查这些周边控制/读写选择与 Complex，不能仅凭裸乘法器数削减算力。
 
 功能/周期证据单独记入《NPU功能优化日志》和《NPU计算与访存平衡及分块重叠设计》第 10 节。实验目录：`.work/mqr4_scale_issue_pipeline_20261007/`、`.work/mqr4_scale_context_pipeline_20261007/`、`.work/mqr4_scale_psum_reuse_20261007/`、`.work/mqr4_bounded_correction_20261007/`。
+
+
+### 7.161 PE context 旁路缓存写法的同源判负（2026-10-07）
+
+目标是缩减 64-context PE 的四 bank 输出旁路外围，保留四物理 PE、全部通用 datatype、112-bit context word、同步 BRAM、MAC issue 与输出时序。冻结生产 `048096e` 的 Matrix/Vector 其余源码，Vivado 2024.2、XC7A200T、完整通用 OOC、8.333 ns/0.235 ns uncertainty；以下时序均是未布局 120 MHz 报告。
+
+| 候选 | LUT | FF | DSP | BRAM36/18 | LUTRAM | Setup WNS / TNS / failing endpoints |
+|---|---:|---:|---:|---:|---:|---|
+| 生产基线 | 61,457 | 43,841 | 47 | 53/17 | 0 | −0.724 / −37.002 ns / 115 |
+| 每 bank 的旁路 valid 改为单拍 | 61,689 | 43,842 | 47 | 53/17 | 0 | −0.724 / −37.002 ns / 115 |
+| 共享 product/seed payload、注册碰撞标记 | 61,557 | 42,771 | 47 | 53/17 | 0 | −0.724 / −29.406 ns / 101 |
+| RAM/seed/product 的互斥 mask 提前注册 | 61,578 | 42,771 | 47 | 53/17 | 0 | −0.724 / −29.406 ns / 101 |
+
+三个候选分别增加 232、100、121 LUT，因此全部不切换生产；共享 payload 的 −1,070 FF 和 TNS 改善不能替代面积下降，更不能宣称 120 MHz 通过。hold 均为 −0.046 ns/32 endpoints。保留原 RAM 模板，没有用 LUTRAM 取代 context BRAM，也没有降低 PE 数或输出精度。
+
+通用 context payload 只有四 PE×64×112 bit = 3,584 B，却因四 bank 的双读路径配置占用 48 RAMB36+16 RAMB18，等效 56 个 BRAM36 tile；外围选择逻辑和读取组织才是下一阶段重点，不能仅删除旁路寄存器。真实面积与 BRAM 数必须在完整模块上复核，不把 hierarchy 下吸收的上游逻辑当作 RAM 位单元面积。基线与候选均通过 12,000-cycle 随机 context 对照，以及完整阵列、Direct 默认/握手空窗、Matrix MQR4 回归；功能证据另记功能日志。冻结源哈希、候选及报告位于远端/本机实验目录 `.work/pe_context_mapping_20261007/`。生产 PE RTL 保持不变。

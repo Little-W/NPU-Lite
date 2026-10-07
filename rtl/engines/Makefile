@@ -55,7 +55,7 @@ MV_ENGINE_SRCS := \
 	context/npu_matrix_vector_engine.sv
 
 .PHONY: all test lint dma dma-engine dma-stream dma-stream-prefetch matrix matrix-direct-array matrix-requant matrix-mqr4-wide matrix-mqr4-scale matrix-mqr4-exec matrix-mqr4-profile matrix-mqr4-group-pipeline matrix-mqr4-accum-pipeline matrix-mqr4-scale-stream matrix-mqr4-long-group matrix-mqr4-desc \
-	matrix-cache-credit base-mul \
+	matrix-cache-credit matrix-array-context base-mul \
 	outer-pe-packed outer-pe-w4a8-compact vector vector-fast vector-serial complex \
 	complex-input-cache complex-rope-pipeline complex-rope-stream fp32-add-pipeline \
 	fp32-mul-pipeline mixed-fma-pipeline complex-fp32-add-stream complex-fp32-mac-stream \
@@ -65,7 +65,7 @@ MV_ENGINE_SRCS := \
 
 all: test
 
-test: dma matrix matrix-direct-array matrix-cache-credit matrix-requant matrix-mqr4-wide matrix-mqr4-scale matrix-mqr4-exec matrix-mqr4-group-pipeline matrix-mqr4-accum-pipeline matrix-mqr4-scale-stream matrix-mqr4-long-group matrix-mqr4-desc base-mul outer-pe-packed \
+test: dma matrix matrix-array-context matrix-direct-array matrix-cache-credit matrix-requant matrix-mqr4-wide matrix-mqr4-scale matrix-mqr4-exec matrix-mqr4-group-pipeline matrix-mqr4-accum-pipeline matrix-mqr4-scale-stream matrix-mqr4-long-group matrix-mqr4-desc base-mul outer-pe-packed \
 	vector vector-serial complex complex-input-cache complex-rope-pipeline \
 	complex-rope-stream fp32-add-pipeline fp32-mul-pipeline mixed-fma-pipeline \
 	complex-fp32-add-stream complex-fp32-mac-stream eth-udp-parser mv-infra
@@ -136,6 +136,16 @@ matrix:
 		$(MATRIX_SRCS) \
 		$(MEM) tb/tb_npu_matrix_engine.sv
 	$(OBJ_ROOT)/matrix/Vtb_npu_matrix_engine
+
+matrix-array-context:
+	mkdir -p $(OBJ_ROOT)/matrix-array-context
+	$(VERILATOR) $(VFLAGS) --assert --top-module tb_npu_reconfigurable_matrix_vector_array \
+		--Mdir $(OBJ_ROOT)/matrix-array-context \
+		$(PKG) ../common/npu_sync_sdp_ram.sv ../common/npu_sync_fifo.sv \
+		matrix/npu_matrix_base_mul4x8.sv matrix/npu_matrix_segmented_adder64.sv \
+		matrix/npu_matrix_outer_pe.sv matrix/npu_reconfigurable_matrix_vector_array.sv \
+		tb/tb_npu_reconfigurable_matrix_vector_array.sv
+	$(OBJ_ROOT)/matrix-array-context/Vtb_npu_reconfigurable_matrix_vector_array
 
 matrix-direct-array:
 	mkdir -p $(OBJ_ROOT)/matrix-direct-array

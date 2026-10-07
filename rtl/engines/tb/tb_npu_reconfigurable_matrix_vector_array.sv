@@ -95,13 +95,9 @@ module tb_npu_reconfigurable_matrix_vector_array;
     begin
       total = 0;
       case (mode)
-        NPU_DTYPE_INT4: begin
-          for (integer lane = 0; lane < 16; lane++) begin
-            av = $signed({{28{a[lane*4+3]}}, a[lane*4 +: 4]});
-            bv = $signed({{28{b[lane*4+3]}}, b[lane*4 +: 4]});
-            total += av * bv;
-          end
-        end
+        // W4A4 was removed from the execution contract. These test cases
+        // verify that an unsupported dtype cannot accumulate a product.
+        NPU_DTYPE_INT4: total = 0;
         NPU_DTYPE_INT8: begin
           for (integer lane = 0; lane < 4; lane++) begin
             av = $signed({{24{a[lane*8+7]}}, a[lane*8 +: 8]});
@@ -226,6 +222,9 @@ module tb_npu_reconfigurable_matrix_vector_array;
            context_index < 16; context_index++) begin
         @(negedge clk);
         accum_read_context = context_index[3:0];
+        // Context payloads reside in synchronous BRAM. Check after the
+        // selected address has been sampled, including the first context.
+        @(posedge clk);
         #1;
         for (integer pe = 0; pe < 16; pe++) begin
           observed = $signed({{16{accums[pe*48+47]}},
