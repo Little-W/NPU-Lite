@@ -25,6 +25,9 @@ module npu_single_core_top #(
     // Static Qwen packages use fewer than 512 external descriptors.  Keep
     // the cache capacity configurable so SoC builds can trade BRAM for hits.
     parameter int unsigned DESC_CACHE_ENTRIES = 512,
+    // Current external Matrix/Complex descriptor ABI defines at most 1728
+    // payload bits. Generic integrations retain the full 2048-bit context.
+    parameter int unsigned DESC_CONTEXT_W = 2048,
     // Keep the AXI read ring configurable so SoC builds can trade a small
     // amount of buffering for better DDR latency hiding.  The default keeps
     // the historical eight-burst contract; performance builds may override
@@ -851,7 +854,8 @@ module npu_single_core_top #(
     );
 
     npu_external_desc_loader #(
-        .DESC_CACHE_ENTRIES(DESC_CACHE_ENTRIES)
+        .DESC_CACHE_ENTRIES(DESC_CACHE_ENTRIES),
+        .DESC_CONTEXT_W(DESC_CONTEXT_W)
     ) u_external_desc_loader (
         .clk_i(core_clk_i),
         .reset_n(functional_reset_n),

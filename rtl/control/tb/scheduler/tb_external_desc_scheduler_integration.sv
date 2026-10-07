@@ -6,7 +6,9 @@
  * intact at the scheduler's Matrix/Complex dispatch ports.  The Matrix copy
  * is also checked by the real MQR4 v2 descriptor decoder.
  */
-module tb_external_desc_scheduler_integration;
+module tb_external_desc_scheduler_integration #(
+  parameter int unsigned DESC_CONTEXT_W = 2048
+);
   import npu_rtl_pkg::*;
 
   logic clk;
@@ -325,7 +327,9 @@ module tb_external_desc_scheduler_integration;
 
   /* Small direct-mapped cache intentionally creates address-index aliases;
    * the full descriptor tag must turn every alias into a miss. */
-  npu_external_desc_loader #(.DESC_CACHE_ENTRIES(64)) loader (
+  npu_external_desc_loader #(
+    .DESC_CACHE_ENTRIES(64), .DESC_CONTEXT_W(DESC_CONTEXT_W)
+  ) loader (
     .clk_i(clk), .reset_n(reset_n), .abort_i(1'b0),
     .cmd_valid_i(raw_cmd_valid), .cmd_ready_o(raw_cmd_ready), .cmd_i(raw_cmd),
     .cmd_valid_o(loaded_cmd_valid), .cmd_ready_i(loaded_cmd_ready),
@@ -605,7 +609,9 @@ module tb_external_desc_scheduler_integration;
     @(negedge clk);
     if (complex_task_opcode != NPU_OPCODE_DYNAMIC_A8_I ||
         complex_task_command_id != 12'h050 ||
-        complex_seen_desc_q != ddr_descriptor)
+        complex_seen_desc_q[DESC_CONTEXT_W-1:0] !=
+          ddr_descriptor[DESC_CONTEXT_W-1:0] ||
+        (complex_seen_desc_q >> DESC_CONTEXT_W) != 0)
       $fatal(1, "opcode50 descriptor did not reach Complex dispatch intact");
     complete_complex(12'h050);
 
@@ -627,7 +633,10 @@ module tb_external_desc_scheduler_integration;
     wait (complex_seen_q);
     if (complex_task_opcode != NPU_OPCODE_DYNAMIC_A8_I ||
         complex_task_command_id != 12'h055 ||
-        complex_seen_desc_q != ddr_descriptor)
+        complex_seen_desc_q[1631:0] != ddr_descriptor[1631:0] ||
+        (DESC_CONTEXT_W == 2048 && complex_seen_desc_q != ddr_descriptor) ||
+        (DESC_CONTEXT_W < 2048 &&
+         (complex_seen_desc_q >> DESC_CONTEXT_W) != 0))
       $fatal(1, "opcode50 RMS-A8 descriptor did not reach Complex intact");
     complete_complex(12'h055);
     wait (loader_idle);
@@ -637,7 +646,10 @@ module tb_external_desc_scheduler_integration;
     wait (complex_seen_q);
     if (complex_task_opcode != NPU_OPCODE_DYNAMIC_A8_I ||
         complex_task_command_id != 12'h056 ||
-        complex_seen_desc_q != ddr_descriptor)
+        complex_seen_desc_q[1631:0] != ddr_descriptor[1631:0] ||
+        (DESC_CONTEXT_W == 2048 && complex_seen_desc_q != ddr_descriptor) ||
+        (DESC_CONTEXT_W < 2048 &&
+         (complex_seen_desc_q >> DESC_CONTEXT_W) != 0))
       $fatal(1, "cached opcode50 RMS-A8 descriptor was corrupted");
     if (request_count_q != request_count_before)
       $fatal(1, "cached opcode50 RMS-A8 descriptor generated MIF traffic");
@@ -667,14 +679,18 @@ module tb_external_desc_scheduler_integration;
       $fatal(1, "opcode56 inline generated descriptor MIF traffic");
     complete_complex(12'h054);
 
-    /* Version 1 is invalid for opcode48 and must never dispatch. */
+    /* A narrow Qwen context may discard the final five beats only because
+     * the MQR4 ABI reserves them as zero. Check the physical DDR tail even
+     * though those bits are no longer stored in the 1728-bit context. */
     wait (loader_idle);
-    initialize_mqr4_descriptor(8'd1);
+    descriptor_base = 48'h0000_0000_2380;
+    initialize_mqr4_descriptor(8'd2);
+    ddr_descriptor[16'hd8*8 +: 64] = 64'h1;
     matrix_count_before = matrix_seen_count_q;
     submit(external_command(6'd48, 10'h049, descriptor_base[39:0]));
     expect_bad_desc(12'h049);
     if (matrix_seen_count_q != matrix_count_before)
-      $fatal(1, "bad MQR4 version reached Matrix dispatch");
+      $fatal(1, "nonzero MQR4 reserved tail reached Matrix dispatch");
 
     /* A MIF address failure invalidates the descriptor atomically. */
     wait (loader_idle);

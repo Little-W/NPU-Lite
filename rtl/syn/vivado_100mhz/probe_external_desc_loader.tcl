@@ -1,9 +1,16 @@
-if {[llength $argv] != 3} {
-  error "usage: probe_external_desc_loader.tcl REPO_ROOT RTL_SOURCE BUILD_DIR"
+if {[llength $argv] < 3 || [llength $argv] > 4} {
+  error "usage: probe_external_desc_loader.tcl REPO_ROOT RTL_SOURCE BUILD_DIR ?DESC_CONTEXT_W?"
 }
 set root [file normalize [lindex $argv 0]]
 set source [file normalize [lindex $argv 1]]
 set out [file normalize [lindex $argv 2]]
+set context_w 2048
+if {[llength $argv] == 4} {
+  set context_w [lindex $argv 3]
+}
+if {$context_w < 1728 || $context_w > 2048 || ($context_w % 64) != 0} {
+  error "DESC_CONTEXT_W must be a 64-bit multiple from 1728 through 2048"
+}
 file mkdir $out
 
 set_param general.maxThreads 2
@@ -19,6 +26,7 @@ close $manifest
 create_project -in_memory -part xc7a200tfbg484-3
 read_verilog -sv [list $pkg_snapshot $rtl_snapshot]
 synth_design -top npu_external_desc_loader \
+  -generic DESC_CONTEXT_W=$context_w \
   -part xc7a200tfbg484-3 -mode out_of_context \
   -flatten_hierarchy rebuilt
 create_clock -name core_clk -period 10 [get_ports clk_i]

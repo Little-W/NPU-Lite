@@ -10,7 +10,14 @@ module npu_external_desc_loader #(
   /* Descriptor index aliases are checked against the full address/opcode
    * tag, so reducing this power-of-two capacity can lower BRAM use without
    * changing correctness; it may only lower the cache hit rate. */
-  parameter int unsigned DESC_CACHE_ENTRIES = 512
+  parameter int unsigned DESC_CACHE_ENTRIES = 512,
+  /*
+   * Internal task contexts only carry defined descriptor bytes.  The
+   * software-visible external record remains 256 bytes; bytes above this
+   * width are streamed and checked where the opcode ABI reserves them.
+   * 1728 bits covers the current MQR4 summary fields through byte 0xd7.
+   */
+  parameter int unsigned DESC_CONTEXT_W = 2048
 ) (
   input  logic          clk_i,
   input  logic          reset_n,
@@ -60,24 +67,26 @@ module npu_external_desc_loader #(
   logic [9:0] beats_to_4k;
   logic [47:0] request_addr;
   logic failed_q;
-  logic [2047:0] descriptor_q;
+  localparam int unsigned DESC_CONTEXT_BEATS = DESC_CONTEXT_W / 64;
+  localparam int unsigned MQR4_DEFINED_BEATS = 27;
+  logic [DESC_CONTEXT_W-1:0] descriptor_q;
   localparam int unsigned DESC_CACHE_INDEX_W = $clog2(DESC_CACHE_ENTRIES);
   logic [DESC_CACHE_ENTRIES-1:0] descriptor_cache_valid_q;
   (* ram_style = "block" *) logic [39:0] descriptor_cache_tag_q
       [0:DESC_CACHE_ENTRIES-1];
   (* ram_style = "block" *) logic [5:0] descriptor_cache_opcode_q
       [0:DESC_CACHE_ENTRIES-1];
-  (* ram_style = "block" *) logic [2047:0] descriptor_cache_data_q
+  (* ram_style = "block" *) logic [DESC_CONTEXT_W-1:0] descriptor_cache_data_q
       [0:DESC_CACHE_ENTRIES-1];
   logic [DESC_CACHE_INDEX_W-1:0] descriptor_cache_index;
   logic descriptor_cache_lookup_valid_q;
   logic [39:0] descriptor_cache_tag_read_q;
   logic [5:0] descriptor_cache_opcode_read_q;
-  logic [2047:0] descriptor_cache_data_read_q;
+  logic [DESC_CONTEXT_W-1:0] descriptor_cache_data_read_q;
   logic          mqr4_cache_valid_q;
-  logic [2047:0] mqr4_template_descriptor_q;
+  logic [DESC_CONTEXT_W-1:0] mqr4_template_descriptor_q;
   logic          mqr4_template_valid_q;
-  logic [2047:0] continuation_descriptor;
+  logic [DESC_CONTEXT_W-1:0] continuation_descriptor;
   logic command_is_external;
   logic command_is_continue;
   logic command_is_inline;
@@ -85,11 +94,11 @@ module npu_external_desc_loader #(
   logic command_needs_materialize;
   logic command_address_valid;
   logic continuation_valid;
-  logic [2047:0] inline_descriptor;
+  logic [DESC_CONTEXT_W-1:0] inline_descriptor;
   logic [1:0] inline_phase;
   logic [31:0] inline_columns;
   logic inline_valid;
-  logic [2047:0] dynamic_a8_inline_descriptor;
+  logic [DESC_CONTEXT_W-1:0] dynamic_a8_inline_descriptor;
   logic dynamic_a8_inline_valid;
   logic [12:0] dynamic_a8_inline_length;
   logic [1:0] dynamic_a8_inline_dtype;
@@ -314,7 +323,7 @@ module npu_external_desc_loader #(
      *   [72:60] element count, [74:73] source dtype (INT8 or INT32),
      *   [79:75] reserved.  The scale is deliberately absent; Complex
      * computes it from this row and publishes M_A/N_A in M4TS. */
-    dynamic_a8_inline_descriptor = 2048'd0;
+    dynamic_a8_inline_descriptor = '0;
     dynamic_a8_inline_length = cmd_i[72:60];
     dynamic_a8_inline_dtype = cmd_i[74:73];
     dynamic_a8_inline_descriptor[7:0] = 8'd1;
@@ -390,7 +399,7 @@ module npu_external_desc_loader #(
       cmd_o = command_q;
       desc_present_o = 1'b1;
       desc_valid_o = !failed_q;
-      desc_flat_o = descriptor_q;
+      desc_flat_o = {{(2048-DESC_CONTEXT_W){1'b0}}, descriptor_q};
     end
   end
 
@@ -409,8 +418,8 @@ module npu_external_desc_loader #(
   assign output_fire = cmd_valid_o && cmd_ready_i;
   assign idle_o = state_q == LOAD_IDLE;
 
-  // The descriptor payload is 512 x 2048 bits. Synchronous reads and writes
-  // let Vivado map it into BRAM instead of expanding the lookup into LUTs.
+  // Synchronous reads and writes let Vivado map the descriptor cache into
+  // BRAM instead of expanding the lookup into LUTs.
   // Cache hits therefore take one extra internal cycle before LOAD_OUTPUT.
   always_ff @(posedge clk_i) begin
     if (state_q == LOAD_IDLE && cmd_valid_i && command_is_external &&
@@ -445,9 +454,9 @@ module npu_external_desc_loader #(
       beat_index_q <= 6'd0;
       response_beats_q <= 6'd0;
       failed_q <= 1'b0;
-      descriptor_q <= 2048'd0;
+      descriptor_q <= '0;
       mqr4_cache_valid_q <= 1'b0;
-      mqr4_template_descriptor_q <= 2048'd0;
+      mqr4_template_descriptor_q <= '0;
       mqr4_template_valid_q <= 1'b0;
       /* The valid vector is the only reset state required for the static
        * descriptor store.  Tags/opcodes/payloads are don't-care while their
@@ -500,7 +509,7 @@ module npu_external_desc_loader #(
               descriptor_base_q <= {8'd0, cmd_i[39:0]};
               beat_index_q <= 6'd0;
               response_beats_q <= 6'd0;
-              descriptor_q <= 2048'd0;
+              descriptor_q <= '0;
               failed_q <= !command_address_valid;
               mqr4_cache_valid_q <= 1'b0;
               mqr4_template_valid_q <= 1'b0;
@@ -527,11 +536,22 @@ module npu_external_desc_loader #(
           end
           LOAD_RESPONSE: begin
             if (response_fire) begin
-              if (mif_rsp_status_i == NPU_MEM_OK)
-                descriptor_q[beat_index_q * 64 +: 64] <=
-                  mif_rsp_rdata_i;
-              else
+              if (mif_rsp_status_i == NPU_MEM_OK) begin
+                if (beat_index_q < 6'(DESC_CONTEXT_BEATS)) begin
+                  descriptor_q[beat_index_q * 64 +: 64] <=
+                    mif_rsp_rdata_i;
+                end
+                if (command_q[127:122] == 6'd48 &&
+                    beat_index_q >= 6'(MQR4_DEFINED_BEATS) &&
+                    mif_rsp_rdata_i != 64'd0) begin
+                  /* MQR4 ABI requires all bytes above the defined 216-byte
+                   * context to be zero, whether those beats are stored or
+                   * streamed only for validation. */
+                  failed_q <= 1'b1;
+                end
+              end else begin
                 failed_q <= 1'b1;
+              end
               beat_index_q <= beat_index_q + 1'b1;
               response_beats_q <= response_beats_q - 1'b1;
               if (response_last) begin
@@ -587,5 +607,11 @@ module npu_external_desc_loader #(
         endcase
       end
     end
+  end
+
+  initial begin
+    if (DESC_CONTEXT_W < 1728 || DESC_CONTEXT_W > 2048 ||
+        (DESC_CONTEXT_W % 64) != 0)
+      $error("DESC_CONTEXT_W must be 64-bit aligned and in [1728,2048]");
   end
 endmodule

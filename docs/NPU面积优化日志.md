@@ -1829,3 +1829,25 @@ shell **23,820 LUT**。该快照的 LUTRAM 超过 2,000 门槛，post-synth setu
 基线及 cache-half/DMA-narrow 全 SoC 任务仍在运行，完成前不把其中任何候选外推为可部署结果。
 该层级快照说明降 Scheduler 槽数不能同时满足功能与并行调度，后续应优先在 SoC shell、DMA
 控制锥及可综合存储结构上找可等价化简的重复逻辑，或者明确评估保性能的微架构重组。
+
+### 7.119 外部描述符任务上下文收窄至 1728 bit（OOC 正向，SoC 综合待完成，2026-10-07）
+
+当前外部描述符只由 opcode 48 的 MQR4 和 opcode 50 的 Dynamic-A8 Complex 使用。MQR4 解码器要求
+`[2047:1728]` 为零，最后一个定义字段 `summary_stride` 位于 byte `0xd4..0xd7`；Complex 引擎只消费
+低 1632 bit。由此将软件/DDR 记录保持为 256 byte、32-beat burst 不变，只把 loader 内部 cache、模板和
+暂存宽度参数化；1728-bit SoC profile 在每次 MQR4 读取时仍检查被省略的 5 个尾 beat 为零，输出到
+Scheduler/engine 时零扩展回 2048 bit。通用 `npu_single_core_top` 的默认仍为 2048 bit，SoC 的 Qwen
+profile 可用 `NPU_DESC_CONTEXT_W=2048` 恢复完整上下文。
+
+远端 Verilator `external-desc-integration-test` 与新增的 `external-desc-context-narrow-test` 均通过，后者
+显式注入非零 MQR4 reserved-tail 并确认在 dispatch 前拒绝，同时覆盖 Complex 已定义字段、缓存命中及
+DDR 不重复读取；SoC integration lint 通过。相同 Vivado 2024.2/XC7A200T/10 ns loader OOC A/B：
+2048-bit 为 **7,852 LUT、4,446 FF、30 BRAM tile**；1728-bit 为 **6,922 LUT、3,786 FF、25.5 BRAM
+tile**，分别减少 **930 LUT（11.8%）、660 FF 和 4.5 BRAM tile**。两者 setup 都未通过，WNS 为
+−5.402 ns 与 −5.128 ns；候选不能视为时序收敛。
+
+SoC Qwen 参数、Vivado generic 和 Make 入口现已接入 `NPU_DESC_CONTEXT_W`，默认 1728，并允许通用构建
+恢复到 2048。含 1 MiB L1、I/D cache 各减半的完整 SoC 综合在远端运行：
+`.work/area100k_cachehalf_desc1728_20261007/`；同配置但未收窄 descriptor 的前一轮仍在
+`.work/area100k_tagbram_cachehalf_20261007/`。在整机 LUT/BRAM 与时序报告生成前，不将 930 LUT OOC
+差值外推为整机收益，也不宣称达到 100k 目标。

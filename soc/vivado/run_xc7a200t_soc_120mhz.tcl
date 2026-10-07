@@ -1,5 +1,5 @@
-if {$argc < 4 || $argc > 11} {
-  puts stderr "usage: run_xc7a200t_soc_120mhz.tcl BUILD_DIR PART JOBS SYNTH_DIRECTIVE ?MATRIX_SCALAR_ENABLE? ?COMPLEX_QWEN_PROFILE(0=generic,1=qwen_norm,2=qwen_stream)? ?ICACHE_ENTRIES? ?DCACHE_ENTRIES? ?NPU_L1_BYTES? ?NPU_DESC_CACHE_ENTRIES? ?NPU_MATRIX_MQR1_REQUANT_ENABLE?"
+if {$argc < 4 || $argc > 12} {
+  puts stderr "usage: run_xc7a200t_soc_120mhz.tcl BUILD_DIR PART JOBS SYNTH_DIRECTIVE ?MATRIX_SCALAR_ENABLE? ?COMPLEX_QWEN_PROFILE(0=generic,1=qwen_norm,2=qwen_stream)? ?ICACHE_ENTRIES? ?DCACHE_ENTRIES? ?NPU_L1_BYTES? ?NPU_DESC_CACHE_ENTRIES? ?NPU_MATRIX_MQR1_REQUANT_ENABLE? ?NPU_DESC_CONTEXT_W?"
   exit 2
 }
 
@@ -16,11 +16,13 @@ set dcache_entries 4096
 set npu_l1_bytes 1048576
 set npu_desc_cache_entries 512
 set matrix_mqr1_requant_enable 1
+set npu_desc_context_w 1728
 if {$argc >= 7} { set icache_entries [lindex $argv 6] }
 if {$argc >= 8} { set dcache_entries [lindex $argv 7] }
 if {$argc >= 9} { set npu_l1_bytes [lindex $argv 8] }
 if {$argc >= 10} { set npu_desc_cache_entries [lindex $argv 9] }
 if {$argc >= 11} { set matrix_mqr1_requant_enable [lindex $argv 10] }
+if {$argc >= 12} { set npu_desc_context_w [lindex $argv 11] }
 set period_ns 8.333
 set required_part xc7a200tfbg484-3
 set full_soc_lut_budget 100000
@@ -51,6 +53,9 @@ if {![string is integer -strict $npu_l1_bytes] || $npu_l1_bytes < 65536 || ($npu
 }
 if {![string is integer -strict $npu_desc_cache_entries] || $npu_desc_cache_entries < 64 || ($npu_desc_cache_entries & ($npu_desc_cache_entries - 1)) != 0} {
   error "NPU_DESC_CACHE_ENTRIES must be a power of two >= 64, got $npu_desc_cache_entries"
+}
+if {![string is integer -strict $npu_desc_context_w] || $npu_desc_context_w < 1728 || $npu_desc_context_w > 2048 || ($npu_desc_context_w % 64) != 0} {
+  error "NPU_DESC_CONTEXT_W must be a 64-bit multiple from 1728 through 2048, got $npu_desc_context_w"
 }
 set valid_synth_directives {
   Default AreaOptimized_high AreaOptimized_medium PerformanceOptimized
@@ -250,6 +255,7 @@ foreach f $sources {
 }
 puts "INFO: target=$part_name frequency_mhz=[expr {1000.0/$period_ns}] jobs=$jobs synth_directive=$synth_directive"
 puts "INFO: ICACHE_ENTRIES=$icache_entries DCACHE_ENTRIES=$dcache_entries NPU_L1_BYTES=$npu_l1_bytes NPU_DESC_CACHE_ENTRIES=$npu_desc_cache_entries"
+puts "INFO: NPU_DESC_CONTEXT_W=$npu_desc_context_w"
 puts "INFO: NPU_MATRIX_MQR1_REQUANT_ENABLE=$matrix_mqr1_requant_enable"
 puts "INFO: source_count=[llength $sources] include_dir_count=[llength $incdirs]"
 create_project -in_memory -part $part_name
@@ -275,6 +281,7 @@ synth_design -top npu_rv64_soc_top -part $part_name \
   -generic [list ENABLE_EXTERNAL_DDR=1 ENABLE_DDR_SIM=0 NPU_L1_BYTES=$npu_l1_bytes \
     ICACHE_ENTRIES=$icache_entries DCACHE_ENTRIES=$dcache_entries \
     NPU_DESC_CACHE_ENTRIES=$npu_desc_cache_entries \
+    NPU_DESC_CONTEXT_W=$npu_desc_context_w \
     NPU_MATRIX_SCALAR_ENABLE=$matrix_scalar_enable \
     NPU_MATRIX_MQR1_REQUANT_ENABLE=$matrix_mqr1_requant_enable \
     NPU_COMPLEX_LEGACY_SLOW_CONTROLLER=$complex_legacy_slow \

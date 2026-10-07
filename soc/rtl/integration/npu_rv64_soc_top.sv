@@ -79,6 +79,9 @@ module npu_rv64_soc_top #(
     parameter bit NPU_COMPLEX_QWEN_NORM_ONLY_CONTROLLER = 1'b1,
     parameter int unsigned NPU_COMPLEX_RMS_A8_CACHE_DEPTH = 2048,
     parameter int unsigned NPU_DESC_CACHE_ENTRIES = 512,
+    // Current SoC command profile uses only the defined first 216 descriptor
+    // bytes. Override to 2048 for integrations that use the full generic ABI.
+    parameter int unsigned NPU_DESC_CONTEXT_W = 1728,
     // Qwen LLM command streams use Matrix Direct/MQR4 and Complex opcodes;
     // generic standalone Vector opcodes remain available by overriding this.
     parameter bit NPU_VECTOR_ENABLE = 1'b0
@@ -539,6 +542,7 @@ module npu_rv64_soc_top #(
         .COMPLEX_RMS_A8_CACHE_DEPTH(
             NPU_COMPLEX_RMS_A8_CACHE_DEPTH),
         .DESC_CACHE_ENTRIES(NPU_DESC_CACHE_ENTRIES),
+        .DESC_CONTEXT_W(NPU_DESC_CONTEXT_W),
         .VECTOR_ENABLE(NPU_VECTOR_ENABLE),
         .MIF_READ_OUTSTANDING(NPU_MIF_READ_OUTSTANDING),
         .MIF_DMA_WINDOW_WHILE_PROGRAM_WAITS(

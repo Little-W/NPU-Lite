@@ -163,6 +163,7 @@ VERILATOR_TRANSFORMER := $(VERILATOR_SIM) \
 .PHONY: all lint ram-attribute-check fixture-generator-test control-test \
 	program-sequencer-test \
 	external-desc-integration-test \
+	external-desc-context-narrow-test \
 	mif-arbiter-test mif-read-lookahead-test \
 	scheduler-dispatch-prefetch-test \
 	scheduler-param-test \
@@ -346,6 +347,18 @@ external-desc-integration-test:
 		engines/matrix/npu_matrix_mqr4_desc_decode.sv \
 		control/tb/scheduler/tb_external_desc_scheduler_integration.sv
 	$(BUILD_DIR)/control_external_desc_integration/Vtb_external_desc_scheduler_integration
+
+external-desc-context-narrow-test:
+	mkdir -p $(BUILD_DIR)/control_external_desc_context_narrow
+	$(VERILATOR) --binary -j 2 $(VERILATOR_SIM) \
+		-Wno-MULTIDRIVEN -GDESC_CONTEXT_W=1728 \
+		--top-module tb_external_desc_scheduler_integration \
+		--Mdir $(BUILD_DIR)/control_external_desc_context_narrow \
+		npu_rtl_pkg.sv \
+		$(CONTROL_SCHEDULER_SRCS) \
+		engines/matrix/npu_matrix_mqr4_desc_decode.sv \
+		control/tb/scheduler/tb_external_desc_scheduler_integration.sv
+	$(BUILD_DIR)/control_external_desc_context_narrow/Vtb_external_desc_scheduler_integration
 
 scheduler-dispatch-prefetch-test:
 	mkdir -p $(GEN_DIR)/control_scheduler_dispatch_prefetch
