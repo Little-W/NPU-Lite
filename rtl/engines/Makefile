@@ -54,7 +54,7 @@ MV_ENGINE_SRCS := \
 	context/npu_mv_memory_path.sv \
 	context/npu_matrix_vector_engine.sv
 
-.PHONY: all test lint dma dma-engine dma-stream dma-stream-prefetch matrix matrix-direct-array matrix-requant matrix-mqr4-wide matrix-mqr4-scale matrix-mqr4-exec matrix-mqr4-profile matrix-mqr4-group-pipeline matrix-mqr4-accum-pipeline matrix-mqr4-scale-stream matrix-mqr4-long-group matrix-mqr4-desc \
+.PHONY: all test lint dma dma-engine dma-stream dma-stream-prefetch matrix matrix-direct-array matrix-requant matrix-mqr4-wide matrix-mqr4-scale matrix-mqr4-exec matrix-mqr4-final-stream matrix-mqr4-profile matrix-mqr4-group-pipeline matrix-mqr4-accum-pipeline matrix-mqr4-scale-stream matrix-mqr4-long-group matrix-mqr4-desc \
 	matrix-cache-credit matrix-array-context matrix-direct-array-verilator base-mul \
 	outer-pe-packed outer-pe-w4a8-compact vector vector-fast vector-serial complex \
 	complex-input-cache complex-rope-pipeline complex-rope-stream fp32-add-pipeline \
@@ -244,8 +244,14 @@ matrix-mqr4-exec:
 		--Mdir $(OBJ_ROOT)/matrix-mqr4-exec \
 		../npu_rtl_pkg.sv $(PKG) \
 		../control/frontend/npu_inline_desc_decode.sv \
-		$(MATRIX_SRCS) $(MEM) tb/tb_npu_matrix_mqr4_engine.sv
+		$(MATRIX_SRCS) tb/npu_pipelined_memory_model.sv tb/tb_npu_matrix_mqr4_engine.sv
 	$(OBJ_ROOT)/matrix-mqr4-exec/Vtb_npu_matrix_mqr4_engine
+
+matrix-mqr4-final-stream: matrix-mqr4-exec
+	$(OBJ_ROOT)/matrix-mqr4-exec/Vtb_npu_matrix_mqr4_engine +l1_stalls
+	$(OBJ_ROOT)/matrix-mqr4-exec/Vtb_npu_matrix_mqr4_engine +l1_stalls +final_fault=0
+	$(OBJ_ROOT)/matrix-mqr4-exec/Vtb_npu_matrix_mqr4_engine +l1_stalls +final_fault=3
+	$(OBJ_ROOT)/matrix-mqr4-exec/Vtb_npu_matrix_mqr4_engine +l1_stalls +final_fault=15
 
 matrix-mqr4-profile:
 	mkdir -p $(OBJ_ROOT)/matrix-mqr4-profile

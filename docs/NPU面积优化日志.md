@@ -2403,3 +2403,14 @@ bounded 独立候选的依据是 MQR4 固定 128 个 signed INT8，sum(A)∈[−
 生产 RTL 已用远端默认、panel_gaps、saturate_int16 的独立 Direct 数值检查及完整 Matrix v2/v3/v4/tail/dense 回归复核。A/B 旧 15 项 Direct、18 项 MQR4 phase 和新增 19 项 Direct 边界记录完全同周期；正/负 seeded overflow 既检查普通饱和输出，也检查 raw low-word 不受饱和污染。测试证据另记功能日志。快照、源哈希、同源报告与周期 JSON 位于 `.work/direct_result_decode_20261007/`。
 
 通用 Matrix/Vector 54,063 与上一轮通用 Complex 60,441 合计 **114,504 LUT**，仍高于 70,000 预算；两个模块不是本轮全 SoC 同时综合的资源总数。未削减 PE、未修改 CPU/SoC 配置、未以 Qwen 特化替代通用实现。
+
+
+### 7.163 MQR4 FINAL 整块预取与固定 shift 槽写入（面积/吞吐正向，2026-10-08）
+
+FINAL 原来逐列重复读取 packed shift，并在每个缩放结果后重启宽域读请求。改为一次读取不超过 16 列的完整 tile：compact 取 16 个 64-bit beat，legacy 取 32 beat 并检查高字符号扩展；8-byte 对齐的 shift 一次最多两 beat，固定写入已有 16 个槽。仍共享原 multiplier/RNE 和缓存，没有增加输出 lane 或削减 PE。
+
+同源完整通用 Matrix/Vector、综合前约束 8.333 ns/0.235 ns、Vivado 2024.2、XC7A200T：LUT **54,063→53,971（−92）**，FF **40,213→39,713（−500）**，DSP 47、RAMB36/18 53/17、LUTRAM 0 不变。120 MHz setup WNS **−1.040→−0.669 ns**、TNS **−34.844→−28.338 ns**、失败端点 **112→108**；hold 均 −0.046 ns/32 endpoints。相同 DCP 按 100 MHz/0.2 ns 复核，setup **+0.662→+1.033 ns**，hold 仍 −0.011 ns/16 endpoints。**120 MHz 和 hold 尚未通过**，不是布局布线验收。
+
+额外注册 ACCUM arithmetic ownership 的组合候选为 54,086 LUT、40,231 FF、120 MHz setup −0.477 ns/TNS −19.044 ns/95 endpoints。相对整块预取多 115 LUT/518 FF，暂保留为时序实验，未替换本项生产版本。原源快照、candidate SHA-256、utilization/timing 报告位于 `.work/mqr4_final_prefetch_20261007/`。面积比较仅使用冻结且同源的快照；远端生产目录曾含旧 16-lane requant controller 的 57,366 LUT 报告不是当前代码基线，已识别并启动源码校正后的重新综合。
+
+功能/周期回归证据另记功能日志；不将 FINAL 的阶段收益宣称为整个模型 token 收益。通用 Matrix/Vector 53,971 加前次 Complex 60,441 为 114,412 LUT，仍未满足计算单元总预算，也不等于同次全 SoC 资源报告。

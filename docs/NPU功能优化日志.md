@@ -6520,3 +6520,11 @@ shared-MAC 请求 65,536 cycles；测试没有 DDR timing，不能据此代表 Q
 将私有结果缓存改为固定槽写入，通用缓存保存 raw INT32 加正/负溢出标志，PE 48/64-bit 累加和 vector 原值响应保持不变。普通输出仍 SAT32，MQR4 partial 始终取 raw low word，不改变量化合同或 ISA。新增 INT8/INT16 正负 seeded overflow、INT16 大乘积饱和检查，并对普通 Direct row 的 raw word 作独立 64-bit 参考校验。
 
 远端同源 A/B：旧 15 项 Direct 默认/空窗记录和 18 项 MQR4 phase 周期均相同；新增 19 项 Direct 默认、panel_gaps、saturate_int16 的输出、原始低字与周期全部一致。实际生产路径的上述三项 Direct 加完整 Matrix v2/v3/v4/tail/dense 回归全部通过。日志与周期 JSON 为 `.work/direct_result_decode_20261007/production_selected*.log`、`narrow_cycles_comparison.json`。未改变 PE 数、吞吐、数值精度或 CPU/SoC；面积与未解决的 120 MHz/hold 问题仅记面积日志 7.162。
+
+
+### 2026-10-08：MQR4 FINAL 预取与输出消费槽生命周期
+
+- 复用现有宽值/shift 缓存，整块预取后归一化，不增加 lane、改精度或缩减 PE；v2/v3/v4、dense、尾列独立整数参考通过。K4864 FINAL 275→233 cycles，完整三阶段 5281→5239；不能将阶段 −15.27% 当作完整模型收益。
+- 实际生产 Matrix 回归使用六周期、多在途 L1，默认/随机停顿、wide response 0/3/15 错误全部通过；核对 fault 地址、请求/响应配对以及 DONE 前排空。profile/group mock 和 K256/896/4864 回归通过。
+- 编译器 FINAL/DMA 仅等待真实输出槽最后读者；相同/部分重叠槽和单 Complex scratch 保留必要依赖。31 项远端测试及 HEAD 隔离 4 项回归通过；完整 DDR SoC 对话吞吐尚未据此验收。
+- 设计与测量口径见《NPU计算与访存平衡及分块重叠设计》第 13 节；面积另记面积日志 7.163，不调整 CPU/SoC 配置。

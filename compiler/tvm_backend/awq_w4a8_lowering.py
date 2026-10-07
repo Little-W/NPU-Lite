@@ -567,6 +567,15 @@ def build_mqr4_v2_tiled_document(
     reduce_op["fields"]["matrix"]["last_tile"] = True
     operations.append(reduce_op)
     previous = f"{name}_reduce_0"
+    # FINAL updates shared row state, but its output DMA is not a Matrix
+    # dependency when output tiles have distinct storage. Keep the prior
+    # FINAL edge and wait only for the last reader of a reused output bank.
+    overlap_final_dma = resident_wide and (
+        final_output_l1 is not None or (
+            output_l1_alt is not None
+            and abs(int(output_l1_alt) - int(output_l1)) >= 32
+        )
+    )
     for tile in range(tiles):
         columns = min(16, n - tile * 16)
         if not resident_wide:
@@ -584,20 +593,27 @@ def build_mqr4_v2_tiled_document(
                 }
                 operations.append(op)
                 previous = op["name"]
+        final_dependencies = [previous]
+        if overlap_final_dma and final_output_l1 is None and tile >= 2:
+            final_dependencies.append(f"{name}_dma_output_{tile - 2}")
         operations.append(matrix_phase(
-            "final", tile, 3, [previous]
+            "final", tile, 3, final_dependencies,
         ))
         previous = f"{name}_final_{tile}"
         output_bytes = columns * 2
         operations.append({
             "name": f"{name}_dma_output_{tile}", "engine": "dma",
-            "opcode": "COPY_1D", "depends_on": [previous],
+            "opcode": "COPY_1D", "depends_on": [previous] + (
+                [f"{name}_dma_output_{tile - 1}"]
+                if overlap_final_dma and tile > 0 else []
+            ),
             "fields": {"common": {
                 "src0": f"output_l1_{tile}_bytes",
                 "dst": f"output_ddr_{tile}_bytes"},
                 "dma": {"shape": [output_bytes], "count": output_bytes}},
         })
-        previous = f"{name}_dma_output_{tile}"
+        if not overlap_final_dma:
+            previous = f"{name}_dma_output_{tile}"
     return {"schema_version": 1, "target": {"axi_addr_bits": 40},
             "tensors": tensors, "operations": operations}
 

@@ -2,8 +2,15 @@
 
 /* End-to-end MQR4 v2 execution test.  The Matrix wrapper owns four physical
  * PEs behind a sixteen-lane logical interface; MQR4 must issue the existing
- * Direct W4A8 path rather than instantiate a second multiply array. */
+ * Direct W4A8 path rather than instantiate a second multiply array.
+ * Six-cycle, multi-outstanding L1 validates whole-tile FINAL prefetch and drain;
+ * +l1_stalls and +final_fault=0/3/15 exercise backpressure and error returns. */
 module tb_npu_matrix_mqr4_engine;
+  logic stall_mode, inject_fault, fault_seen;
+  integer fault_index, accepted_count, response_count, max_pending;
+  logic [2:0] model_status;
+  logic [47:0] observed_fault;
+  integer final_shift_reads, final_wide_reads;
   integer cycle_count;
   import npu_engine_pkg::*;
 
@@ -114,17 +121,51 @@ module tb_npu_matrix_mqr4_engine;
     .panel_rsp_status_i(panel_rsp_status)
   );
 
-  npu_single_beat_memory_model #(
-    .ADDR_W(20), .MEM_BYTES(MEM_BYTES)
+  npu_pipelined_memory_model #(
+    .ADDR_W(20), .MEM_BYTES(MEM_BYTES), .RESPONSE_LATENCY(6)
   ) l1 (
-    .clk_i(clk), .reset_n(reset_n),
+    .clk_i(clk), .reset_n(reset_n), .stall_mode_i(stall_mode),
     .req_valid_i(l1_req_valid), .req_ready_o(l1_req_ready),
     .req_write_i(l1_req_write), .req_addr_i(l1_req_addr),
     .req_wdata_i(l1_req_wdata), .req_wstrb_i(l1_req_wstrb),
-    .req_burst_len_i(8'd0), .rsp_valid_o(l1_rsp_valid),
+    .rsp_valid_o(l1_rsp_valid),
     .rsp_ready_i(l1_rsp_ready), .rsp_rdata_o(l1_rsp_rdata),
-    .rsp_status_o(l1_rsp_status)
+    .rsp_status_o(model_status)
   );
+
+  initial begin
+    stall_mode = $test$plusargs("l1_stalls");
+    inject_fault = $value$plusargs("final_fault=%d", fault_index);
+  end
+  assign l1_rsp_status = inject_fault && !fault_seen &&
+      desc['h58*8 +: 32] == 3 &&
+      dut.u_mqr4_controller.sel_final_wide &&
+      dut.u_mqr4_controller.final_wide_rsp_q == 6'(fault_index)
+      ? 3'd2 : model_status;
+  always @(posedge clk) begin
+    if (!reset_n) begin
+      accepted_count = 0; response_count = 0; max_pending = 0;
+      fault_seen = 0; final_shift_reads = 0; final_wide_reads = 0;
+    end else begin
+      if (l1_req_valid && l1_req_ready) begin
+        accepted_count++;
+        if (!l1_req_write && desc['h58*8 +: 32] == 3) begin
+          if (l1_req_addr >= SHIFT0_BASE && l1_req_addr < SHIFT0_BASE+16)
+            final_shift_reads++;
+          if (l1_req_addr >= WIDE0_BASE && l1_req_addr < WIDE0_BASE+128)
+            final_wide_reads++;
+        end
+      end
+      if (l1_rsp_valid && l1_rsp_ready) begin
+        response_count++;
+        if (inject_fault && l1_rsp_status == 2) fault_seen = 1;
+      end
+      if (accepted_count-response_count > max_pending)
+        max_pending = accepted_count-response_count;
+      if (done_valid && accepted_count != response_count)
+        $fatal(1,"DONE with outstanding L1 %0d/%0d",accepted_count,response_count);
+    end
+  end
 
   assign panel_req_ready = !panel_pending_q ||
     (panel_rsp_valid && panel_rsp_ready);
@@ -452,6 +493,7 @@ module tb_npu_matrix_mqr4_engine;
       while (!done_valid && timeout < 100000) begin
         @(posedge clk); timeout++;
       end
+      observed_fault = done_fault_addr;
       if (!done_valid || done_status != expected_status)
         $fatal(1,"MQR4 status=%0d expected=%0d state=%0d",
                done_status,expected_status,dut.u_mqr4_controller.state_q);
@@ -551,7 +593,22 @@ module tb_npu_matrix_mqr4_engine;
              dut.u_mqr4_controller.scale_threshold_q);
 
     make_desc(3,0,16,1,WIDE0_BASE,SHIFT0_BASE);
+    if (inject_fault) begin
+      submit_status(NPU_STATUS_ADDR_FAULT);
+      if (!fault_seen || observed_fault != 48'(WIDE0_BASE+fault_index*8) ||
+          accepted_count != response_count || l1.count_q != 0)
+        $fatal(1,"FINAL fault/drain mismatch fault=%h expected=%h L1=%0d/%0d queue=%0d",
+          observed_fault,48'(WIDE0_BASE+fault_index*8),
+          accepted_count,response_count,l1.count_q);
+      $display("MQR4_FINAL_FAULT_PASS index=%0d max_pending=%0d",fault_index,max_pending);
+      $finish;
+    end
     submit_success(16);
+    if (final_shift_reads != 2 || final_wide_reads != 16)
+      $fatal(1,"FINAL reads shifts=%0d wide=%0d expected=2/16",
+          final_shift_reads,final_wide_reads);
+    $display("MQR4_FINAL_PREFETCH_READS shifts=%0d wide=%0d max_pending=%0d",
+        final_shift_reads,final_wide_reads,max_pending);
     for (integer column=0; column<16; column++) begin
       expected = rne_reference(expected_dot[column],expected_shift);
       if (read_s16(SCRATCH_BASE+column*2) !== expected)

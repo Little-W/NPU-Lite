@@ -274,3 +274,25 @@ $$
 同源完整通用 OOC（综合前约束 120 MHz）为 61,652→54,063 LUT，FF 43,828→40,213，DSP/BRAM 不变。生产远端 Direct 默认、panel_gaps、saturate_int16 与完整 MQR4 回归通过；19 个扩展 Direct case 覆盖正负溢出、seed、INT16 饱和和未饱和部分和，A/B 周期均相同。100 MHz setup +0.662 ns，120 MHz −1.040 ns，原 hold 违例未解决；面积收益不等于完整 FPGA 时序/性能验收。
 
 后续重构首先截断 MQR4 shared-shift 的高扇出状态控制路径，再评估 Complex 面积与分块 consumer 重叠。仅权重的带宽下界与真实 MQR4 group 间隔已接近，不能通过削减 PE 然后缩短 CModel 常数掩盖瓶颈；完整 DDR-timing 模型仍须分别报告有效字节、总线忙拍、等待原因和 UART 文本时间。
+
+
+## 13. FINAL 整块预取与输出槽调度（2026-10-08）
+
+将 FINAL 的「读本列 shift/宽值→乘法/RNE→再读下列」改为「一次预取本 tile 的 shift/宽值→连续归一化→写回」。复用已有 `wide_q/common_shift_q`，支持 v2 legacy、v3 compact、v4 多行、尾列、dense shift，数值合同不变。接受请求后即使遇到 L1 错误也先排空全部在途响应，才发布 DONE。
+
+驻留 L1、同一真实四 PE Matrix engine 的对照：
+
+| 工作负载 | 原 FINAL | 整块预取 FINAL | 完整三阶段 |
+|---|---:|---:|---:|
+| compact 16 列 | 275 | 233 | 依 K 决定 |
+| legacy 16 列 | 307 | 265 | 依 K 决定 |
+| compact v4 两行×16 列 | 546 | 462 | 依 K 决定 |
+| K=4,864、38 group、16 列 | 275 | 233 | 5,281→5,239（−0.795%） |
+
+最后一项 ACCUM=4,887、REDUCE=119 保持，物理 PE window=2,432、slots=9,728 保持；完整三阶段为 **14.85 MAC/cycle**。只计一次 W4 权重流量 38×1,024 B，在 DDR 8 B/cycle、目标 90% 下的传输下界为 5,405 cycles。计算与供给已接近平衡，但这不包含 profile/KV/其它 DMA 或调度开销；仍不能证明完整 decode 为纯 DDR 瓶颈或达到 token/s 目标。若 PE 减半，单计算 window 就变成 4,864 cycles，原 ACCUM 其它 2,455 cycles 若不被掩蔽，则完整路径约 7,671 cycles，已经超过仅权重的传输下界。该保守估算不是两 PE RTL 实测，不据此直接削减 PE。多行 prefill 更受算术量限制，须单独验收。
+
+编译器改为以真实存储生命周期决定 FINAL/DMA 等待：不重叠的连续输出无需等待上一块 store；两输出槽在 t≥2 时只等待 store(t−2)；相同或重叠槽保留串行。FINAL(t) 始终等待 FINAL(t−1)，全行 REDUCE 屏障保持。DMA store 加前一 store 的依赖，使末尾完成也覆盖此前所有输出。只有一个 Complex widening/MAC scratch bank 时仍等待上块消费者；两 bank 的 epilogue 保持现有 Matrix/Complex/DMA 独立 last-reader 链。行级动态 scale、Norm、Softmax 等全局归约不能因为希望并行就擅自取消屏障。
+
+新增图回归覆盖连续/双槽/单槽/地址部分重叠、两 event 上限、Matrix row-state 顺序、末尾 store 收敛及 Complex scratch 生命周期。31 项远端编译器测试通过；只含本轮改动的 HEAD 隔离模块也通过 4 项新回归。实际 DDR 模型下的窗口重叠和完整 token 改善尚待 A/B；依赖放宽本身不构成完整对话性能达标。
+
+RTL 复现：`make -C rtl/engines matrix-mqr4-final-stream`。该回归使用六周期 L1、最多 16 在途请求，随机 ready 停顿、首次/中间/最后 wide beat 错误注入，验证正确输出、fault 地址和 DONE 前完全排空；最大观测 7 个在途请求，完整 tile 的 shift/wide 读取为 2/16。另有 profile-stream、64-cycle Direct mock group-pipeline、长 K=256/896/4864 独立整数参考。通用 OOC 53,971 LUT，100 MHz setup +1.033 ns，120 MHz −0.669 ns，hold 未修复。测试和报告都在远端执行。

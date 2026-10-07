@@ -124,7 +124,7 @@ module npu_matrix_mqr4_controller #(
   logic scratch_error_q;
   logic [5:0] wide_req_q, wide_rsp_q;
   logic wide_error_q;
-  logic [3:0] final_wide_req_q, final_wide_rsp_q;
+  logic [5:0] final_wide_req_q, final_wide_rsp_q;
   logic final_wide_error_q;
   logic [3:0] accum_meta_req_q, accum_meta_rsp_q;
   logic accum_meta_error_q;
@@ -333,24 +333,17 @@ module npu_matrix_mqr4_controller #(
   wire [63:0] wide_stream_data = !desc_compact_wide && wide_req_q[0]
     ? {64{wide_q[wide_stream_column][63]}}
     : wide_q[wide_stream_column][63:0];
-  wire [4:0] final_columns_remaining = desc_tile_cols[4:0]-column_q;
-  wire [2:0] final_batch_columns = final_columns_remaining >=
-    SCALE_LANE_COUNT ? {1'b0,SCALE_LANE_COUNT[1:0]} :
-    final_columns_remaining[2:0];
-  wire [3:0] final_wide_beat_count = desc_compact_wide
-    ? {1'b0,final_batch_columns} : {final_batch_columns,1'b0};
-  wire [3:0] final_wide_req_column = desc_compact_wide
-    ? final_wide_req_q : {1'b0,final_wide_req_q[3:1]};
+  // Fetch the entire <=16-column result tile once before scalar normalization.
+  // Reuse wide_q/common_shift_q; no extra data cache or per-column multiplier.
+  wire [5:0] final_wide_beat_count = desc_compact_wide
+    ? {1'b0,desc_tile_cols[4:0]} : {desc_tile_cols[4:0],1'b0};
   wire [3:0] final_wide_rsp_column = desc_compact_wide
-    ? final_wide_rsp_q : {1'b0,final_wide_rsp_q[3:1]};
+    ? final_wide_rsp_q[3:0] : final_wide_rsp_q[4:1];
   wire [19:0] final_wide_stream_addr = wide_addr+
-    (desc_compact_wide
-      ? (({15'd0,column_q}+{16'd0,final_wide_req_column})<<3)
-      : (({15'd0,column_q}+{16'd0,final_wide_req_column})<<4)+
-        ({19'd0,final_wide_req_q[0]}<<3));
+    ({14'd0,final_wide_req_q}<<3);
   wire final_wide_high_invalid = !desc_compact_wide &&
     final_wide_rsp_q[0] && l1_rsp_rdata_i !=
-      {64{wide_q[column_q[3:0]+final_wide_rsp_column][63]}};
+      {64{wide_q[final_wide_rsp_column][63]}};
   wire [3:0] accum_shift_beat_count = desc_tile_cols > 8 ? 4'd2 : 4'd1;
   wire [3:0] accum_meta_beat_count = accum_shift_beat_count+4'd5;
   wire accum_meta_req_is_shift = accum_meta_req_q < accum_shift_beat_count;
@@ -1609,29 +1602,17 @@ module npu_matrix_mqr4_controller #(
           end
         end
         FIN_SHIFT: begin
-          /* Up to eight consecutive shifts occupy at most two L1 beats.
-           * Capture every byte present in this beat instead of rereading the
-           * same packed word once per scale lane. */
-          for (integer lane=0; lane<SCALE_LANES; lane=lane+1) begin
-            if ({27'd0,column_q} + 32'(lane) < desc_tile_cols) begin
-              if (!shift_second_q &&
-                  {1'b0,shift_byte_address[2:0]}+4'(lane) < 4'd8)
-                common_shift_q[scale_read_column+4'(lane)] <=
-                  mem_rdata_q[((({1'b0,shift_byte_address[2:0]}+
-                                  4'(lane))*8)) +: 8];
-              else if (shift_second_q &&
-                       {1'b0,shift_byte_address[2:0]}+4'(lane) >= 4'd8)
-                common_shift_q[scale_read_column+4'(lane)] <=
-                  mem_rdata_q[((({1'b0,shift_byte_address[2:0]}+
-                                  4'(lane)-4'd8)*8)) +: 8];
-            end
+          // Descriptor validation guarantees eight-byte aligned shift_addr.
+          // Each packed shift beat feeds eight fixed cache entries once.
+          for (integer lane=0; lane<8; lane=lane+1) begin
+            if (!shift_second_q && 32'(lane) < desc_tile_cols)
+              common_shift_q[lane] <= mem_rdata_q[lane*8 +: 8];
+            else if (shift_second_q && 32'(lane)+32'd8 < desc_tile_cols)
+              common_shift_q[lane+8] <= mem_rdata_q[lane*8 +: 8];
           end
-          if (!shift_second_q &&
-              ({1'b0,shift_byte_address[2:0]}+SCALE_LANE_COUNT > 8) &&
-              {27'd0,column_q}+(32'd8-{29'd0,shift_byte_address[2:0]}) <
-                desc_tile_cols) begin
+          if (!shift_second_q && desc_tile_cols > 8) begin
             shift_second_q <= 1'b1;
-            mem_addr_q <= {shift_byte_address[19:3]+1'b1,3'd0};
+            mem_addr_q <= shift_addr+20'd8;
             mem_resume_q <= FIN_SHIFT;
             state_q <= MEM_REQ;
           end else begin
@@ -1650,26 +1631,20 @@ module npu_matrix_mqr4_controller #(
             if (!final_wide_error_q) begin
               if (l1_rsp_status_i != 0) begin
                 status_q <= memory_status_to_task(l1_rsp_status_i);
-                fault_q <= {28'd0,wide_addr+
-                  (desc_compact_wide
-                    ? (({15'd0,column_q}+
-                        {16'd0,final_wide_rsp_column})<<3)
-                    : (({15'd0,column_q}+
-                        {16'd0,final_wide_rsp_column})<<4)+
-                      ({19'd0,final_wide_rsp_q[0]}<<3))};
+                fault_q <= {28'd0,wide_addr+({14'd0,final_wide_rsp_q}<<3)};
                 final_wide_error_q <= 1'b1;
               end else if (final_wide_high_invalid) begin
                 status_q <= NPU_STATUS_NUMERIC_EXCEPTION;
                 final_wide_error_q <= 1'b1;
               end else if (desc_compact_wide || !final_wide_rsp_q[0]) begin
-                wide_q[column_q[3:0]+final_wide_rsp_column][63:0] <=
+                wide_q[final_wide_rsp_column][63:0] <=
                   l1_rsp_rdata_i;
               end
             end
             if (final_wide_error_q || l1_rsp_status_i != 0 ||
                 final_wide_high_invalid) begin
               if (final_wide_rsp_q+1'b1 ==
-                  final_wide_req_q+{3'd0,final_wide_req_fire})
+                  final_wide_req_q+{5'd0,final_wide_req_fire})
                 state_q <= DONE;
             end else if (final_wide_rsp_q+1'b1 >= final_wide_beat_count) begin
               state_q <= FIN_ALIGN;
@@ -1711,14 +1686,8 @@ module npu_matrix_mqr4_controller #(
               state_q <= FIN_STORE_PREP;
             end else begin
               column_q <= column_q+SCALE_LANE_COUNT;
-              shift_second_q <= 1'b0;
-              shift_byte_address <= shift_addr+{15'd0,column_q}+
-                                    {15'd0,SCALE_LANE_COUNT};
-              mem_write_q <= 0;
-              mem_addr_q <= (shift_addr+{15'd0,column_q}+
-                             {15'd0,SCALE_LANE_COUNT}) & 20'hffff8;
-              mem_resume_q <= FIN_SHIFT;
-              state_q <= MEM_REQ;
+              // All shifts and wide values are resident for this tile.
+              state_q <= FIN_ALIGN;
             end
           end
         end

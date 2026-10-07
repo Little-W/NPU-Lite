@@ -348,18 +348,22 @@ def add_mqr4_v2_bias_epilogue(
             f"replaced {replaced} output tiles, expected {tiles}"
         )
 
-    if pipelined:
-        by_rewritten_name = {
-            str(item.get("name")): item for item in rewritten
-        }
-        for tile in range(1, tiles):
-            final = by_rewritten_name[f"{name}_final_{tile}"]
+    by_rewritten_name = {
+        str(item.get("name")): item for item in rewritten
+    }
+    for tile in range(1, tiles):
+        final = by_rewritten_name[f"{name}_final_{tile}"]
+        if pipelined:
             dependencies = [f"{name}_final_{tile - 1}"]
             if tile >= 2:
                 dependencies.append(
                     f"{name}_bias_epilogue_widen_{tile - 2}"
                 )
-            final["depends_on"] = dependencies
+        else:
+            # The INT16 destinations may be disjoint, but widening/MAC still
+            # reuse one scratch bank. Preserve its last-reader dependency.
+            dependencies = [f"{name}_dma_output_{tile - 1}"]
+        final["depends_on"] = dependencies
 
     result = dict(document)
     result["tensors"] = tensors
