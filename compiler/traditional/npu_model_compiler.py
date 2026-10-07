@@ -30,6 +30,7 @@ import l1_memory_scheduler
 import l1_bank_allocator
 import matrix_outer_product
 from direct_pipeline_partition import compact_elementwise_tile_elements
+from direct_weight_prefetch import split_direct_panel_loads
 import model_artifacts
 from frontends import (
     FrontendError,
@@ -3052,6 +3053,7 @@ def make_direct_matrix_tasks(
                 ],
                 "admission_pipeline_group": (
                     f"direct:{plan.operator_name}:{row_tile}:{column_tile}"
+                    + (f":k{k_start}" if len(chunks) > 1 else "")
                 ),
                 "logical_m": command_m,
                 "logical_n": command_n,
@@ -3076,6 +3078,11 @@ def make_direct_matrix_tasks(
                 "compact_a": plan.compact_a,
                 "compact_c": plan.compact_c,
             },
+            read_spans=(
+                (source.name, a_offset, a_region_bytes),
+                (weight.name, b_offset, chunk_groups * b_group_bytes),
+            ) + (((destination.name, c_offset, c_region_bytes),)
+                 if accumulate_c else ()),
             write_spans=((destination.name, c_offset, c_region_bytes),),
             high_level_node=plan.operator_name,
         ))
@@ -7189,10 +7196,24 @@ def lower_model_tasks(
     if include_runtime_transfers and runtime_load_count:
         load_tasks = tasks[:runtime_load_count]
         compute_tasks = tasks[runtime_load_count:]
+        # Direct B is column-panel contiguous. Transfer a complete consumer
+        # window at a time, retaining the allocated L1 image and every byte
+        # exactly once. Precise Matrix read spans gate only the required panel
+        # load, allowing later panels to arrive during earlier computation.
+        load_tasks = split_direct_panel_loads(load_tasks, {
+            plan.packed_weight_name: direct_panel_b_tile_bytes(
+                plan.k, plan.weight_dtype, plan.dtype
+            ) for plan in selected_direct.values()
+        }, target.task_entries)
         first_compute_use: dict[str, int] = {}
+        first_span_use: dict[str, list[tuple[int, int, int]]] = {}
         for compute_index, task in enumerate(compute_tasks):
             for name in task.reads:
                 first_compute_use.setdefault(name, compute_index)
+            for name, start, count in task.read_spans:
+                first_span_use.setdefault(name, []).append(
+                    (start, start + count, compute_index)
+                )
 
         # A fused Direct panel must be admitted as a Matrix/Complex pipeline.
         # Preload its small static Complex parameter records with the Matrix
@@ -7237,18 +7258,23 @@ def lower_model_tasks(
         # covers its inputs; transitive dependency reduction removes earlier
         # input/parameter waits and avoids EVENT_JOIN inflation.
         never_used = len(compute_tasks) + len(load_tasks)
+
+        def first_load_use(task: VirtualTask) -> int:
+            if task.planning.get("direct_panel_prefetch"):
+                return min((index
+                    for name, start, count in task.write_spans
+                    for read_start, read_end, index in first_span_use.get(name, ())
+                    if start < read_end and read_start < start + count),
+                    default=never_used)
+            return min((first_compute_use.get(name, never_used)
+                        for name in task.writes), default=never_used)
+
         original_load_index = {
             task.name: index for index, task in enumerate(load_tasks)
         }
         load_tasks.sort(
             key=lambda task: (
-                min(
-                    (
-                        first_compute_use.get(name, never_used)
-                        for name in task.writes
-                    ),
-                    default=never_used,
-                ),
+                first_load_use(task),
                 original_load_index[task.name],
             )
         )
@@ -7262,13 +7288,7 @@ def lower_model_tasks(
             planning.update(
                 {
                     "prefetch_order": load_index,
-                    "prefetch_first_compute_use": min(
-                        (
-                            first_compute_use.get(name, never_used)
-                            for name in task.writes
-                        ),
-                        default=never_used,
-                    ),
+                    "prefetch_first_compute_use": first_load_use(task),
                     "runtime_load_chain": True,
                 }
             )

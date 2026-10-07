@@ -22,3 +22,23 @@ def compact_elementwise_tile_elements(source_bits: int, output_bits: int,
     quantum = lcm(16, 512 // gcd(512, source_bits), 512 // gcd(512, output_bits))
     budget = min(256, 16 * max(1, task_entries - 2))
     return max(quantum, (budget // quantum) * quantum)
+
+
+def direct_weight_prefetch_ranges(
+    total_bytes: int, panel_bytes: int, task_entries: int,
+) -> tuple[tuple[int, int], ...]:
+    """Load whole column panels once, amortizing DMA command startup.
+
+    Four panels match a default INT8 elementwise consumer window. Retain
+    a single transfer when that window is below 4 KiB: measured small-panel
+    command overhead can exceed the compute time hidden by prefetch.
+    Allocation and weight format remain unchanged, including tail padding.
+    """
+    if total_bytes <= 0 or panel_bytes <= 0 or panel_bytes % 64:
+        raise ValueError("positive transport-aligned panel sizes are required")
+    panels = compact_elementwise_tile_elements(32, 8, task_entries) // 16
+    block_bytes = panels * panel_bytes
+    if block_bytes < 4096:
+        return ((0, total_bytes),)
+    return tuple((start, min(block_bytes, total_bytes - start))
+                 for start in range(0, total_bytes, block_bytes))

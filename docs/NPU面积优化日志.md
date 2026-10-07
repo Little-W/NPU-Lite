@@ -2316,3 +2316,15 @@ MQR1 当前对每 lane 的 64-bit 乘积建立符号不匹配向量和 64-bit �
 远端 XC7A200T、8.333 ns、0.235 ns uncertainty 的前端独立 OOC 为 LUT **6,209→5,811（−398）**、FF **3,189→3,187**，setup **+1.591→+1.845 ns**，hold 两边 **−0.009 ns**。但完整通用 Complex 集成、与上轮源快照逐项核对一致且已包含树形 FMA 检测时，LUT **60,441→60,610（+169）**、FF **39,920→39,922**，BRAM **12 tiles**、DSP **92** 不变，setup **+0.370 ns**、hold **−0.025 ns** 两边相同。前端本身在集成层级从 4,815 降到 4,198 LUT，但其他层级的映射/共享变化抵消了收益；不能把子模块减少值直接累加为全引擎节省。
 
 按最终引擎面积目标拒绝组合候选，生产 mixed-FMA stream 保持不变。代码、源 SHA-256 清单、功能日志及两层级报告位于 `.work/complex_operand_slots_20261007/`；`baseline_provenance.json` 说明复用上轮完整 Complex 报告的逐源一致性（FMA 实验文件等于当前生产版本）。该实验再次证明易于综合的写法必须经过真实集成综合决定是否合入。
+
+
+### 7.156 Mixed FMA 缓冲读/写拆分独立复核（完整 Complex 均判负，2026-10-07）
+
+将 7.155 的组合候选拆为两条独立实验：仅共享 compute-word 读选择，或仅固定 word 写使能；二者都保留原 FMA、四在途 slot、流水边界和通用能力。远端完整 `tb_npu_complex_engine` 两版均通过。与逐源校验一致的 60,441 LUT 基线相比，完整通用 Complex 的只改读选择版为 **61,389 LUT（+948）**、39,936 FF、setup **+0.365 ns**；只改写使能版为 **60,694 LUT（+253）**、39,928 FF、setup **+0.370 ns**。BRAM/DSP 仍为 12 tiles/92，hold 均为 **−0.025 ns**，原 142 个 failing endpoints 未解决。
+
+两条独立候选均未取得集成面积收益，因此不合入生产 RTL，也不把子层级减少视为完整引擎正向优化。代码、功能日志和报告在 `.work/complex_operand_slots_20261007/complex_readonly` 与 `complex_writeonly`；基线及 provenance 与 7.155 相同。
+
+
+### 7.157 FMA 结果 FIFO 改用 head/tail 两项结构（面积/hold 判负，2026-10-07）
+
+仅将完整 Complex 中四个结果 FIFO 的 `CIRCULAR_DEPTH2` 从 1 改为 0，保持 DEPTH=2、WIDTH=87、CUT_READY=1、注册握手边界及通用功能，比较相同标准 FIFO 的 stationary-slot 与 head/tail 实现。完整引擎功能回归通过。远端同源 XC7A200T、8.333 ns、0.235 ns uncertainty OOC：LUT **60,441→60,509（+68）**，FF **39,920→39,919**，BRAM/DSP 不变；setup 两版均 **+0.370 ns**，hold **−0.025→−0.064 ns**，failing endpoint **142→227**，THS **−1.577→−3.934 ns**。面积与 hold 均退化，拒绝候选，生产注册边界和 circular FIFO 不变。报告与代码在 `.work/complex_result_fifo_20261007/`。

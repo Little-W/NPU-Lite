@@ -124,3 +124,32 @@ MATRIX(t) 等待 STORE(t-banks) 释放输出槽
 较小消费块增加指令，但消除了等待全 256 列的部分空窗。DMA/compute overlap 仍为零，不能由这两个小图宣称全双工、DDR 90% 或完整模型达标。`test_direct_pipeline_partition`、`test_model_compilation`、`test_direct_outer_schedule` 共 80 项远端测试通过，覆盖全 dtype 起点对齐、合法长度、完整块生产者/消费者衔接和已有编译器行为。A/B 完整 JSON 及旧编译器快照位于 `.work/compact_post_tiles_20261007/`。CModel 周期只用于同合同 A/B，不代替 SoC DDR 时序模型实测。
 
 同一分块策略随后对 K=896 复测：N=256 的 CModel 总周期 **27,902→27,374（−1.89%）**、Matrix/Complex overlap **0→699**；N=512 为 **54,788→54,260（−0.96%）**、overlap **761→1,631**。DMA active 分别维持 **19,700/39,146**，输出均逐元素一致。长 K 下 Matrix 持续占用增加，消费分块能隐藏的占比变小，这是正常的计算/传输/消费者平衡；结果文件为 `.work/compact_post_tiles_20261007/ab_extended.log`。
+
+
+## 8. Direct B 面板预取解除整包 DMA 屏障
+
+普通驻留 L1 的 Direct 路径原先一次搬入全部 packed B，Matrix 虽按列执行，却没有声明 A/B 的精确 read spans，所有输出块都等整包 B DMA 完成。改为在固定 L1 地址中顺序加载完整列面板窗口；Matrix 的 read spans 包含本次 A、B 和续算 C 的实际范围，因此只等待覆盖自己范围的 load。每个 packed B 字节仍恰好搬一次，没有复制权重、增加 L1 缓冲容量或改变模型码本。不同 M tile 继续共享同一驻留 B。
+
+新增 `direct_weight_prefetch.py` 负责任务拆分，策略放在 `direct_pipeline_partition.py`。默认八项任务窗口每次搬四个 16-column B panel；如果该窗口小于 4 KiB，则保留一次 load，摊薄 DMA 启动/指令开销。4 KiB 是当前 CModel 对照得到的保守启发式，尚不是所有模型或真实 DDR 的最优解。最后一块只传实际 storage_bytes（包括既有 padding），两端起点保持 64-byte 对齐；常量参数仍提前供给，归约屏障不变。
+
+| 形状 M/K/N | CModel 总周期 | 变化 | DMA/compute overlap | Matrix/Complex overlap |
+|---|---:|---:|---:|---:|
+| m1 / k32 / n256 | 6,653→6,653 | +0.00% | 0→0 | 396→396 |
+| m1 / k32 / n512 | 13,029→13,029 | +0.00% | 0→0 | 924→924 |
+| m1 / k128 / n256 | 8,690→8,269 | -4.84% | 0→669 | 699→516 |
+| m1 / k128 / n512 | 16,988→16,337 | -3.83% | 0→993 | 1,631→1,448 |
+| m1 / k256 / n256 | 11,804→10,973 | -7.04% | 0→1,053 | 699→516 |
+| m1 / k896 / n256 | 27,374→24,597 | -10.14% | 0→2,973 | 699→516 |
+| m1 / k896 / n512 | 54,260→49,665 | -8.47% | 0→4,833 | 1,631→1,448 |
+| m16 / k128 / n256 | 385,145→383,583 | -0.41% | 0→1,626 | 15,600→15,600 |
+| m1 / k4480 / n65 | 36,390→31,858 | -12.45% | 0→4,562 | 213→213 |
+
+九组远端 CModel A/B 的输出全部逐元素一致。K=896/N=256 的 DMA active 是 19,700→19,712，N=512 是 39,146→39,200；有效 B payload 未增加，少量 active 开销来自额外 load 指令。小 K=32 两组命令/周期完全不变。多行 prefill 的变化仅 −0.41%，不能用 decode 的 −10.14% 收益推断 prefill 同样改善。K=4,480/N=65 覆盖 Direct 的 K 分片及尾列。
+
+首次 82 项编译器回归发现：精确 spans 放松了续算对不相关 C 的等待，原 admission group 会把同一 M/N 的下一 K 段过早拉入，破坏 K-block→N-tile→M-tile 的权重复用顺序。现给多 K 段的 admission group 加上 K 起点，保留原 M 复用顺序，而不重新增加整张 C 的伪依赖。修复后 88 项编译器及 CModel 集成回归全部通过。实验快照、A/B JSON 和日志位于 `.work/direct_weight_prefetch_20261007/`。`ab_release.log` 记录最终工作树；`ab_staged.log` 使用 HEAD 与仅含本次修改的编译器快照重新对照，九组计数和输出相同，排除了既有未提交调度修改对本次收益的影响。该改动面向通用静态 Direct 图；完整 AWQ/MQR4 LLM 仍须另行接入和实测，不能据此报告完整对话 token/s。
+
+### 8.1 全双工审查与剩余限制
+
+`npu_dma_controller` 只在 ST_IDLE 拉高 task_ready，每次锁存一个 descriptor；`npu_dma_engine` 的快速读 stream 也是当前任务的子路径，并非第二条独立写任务。MIF/AXI 能同时有读写事务，不等于 DMA 可以并行接收两个不同方向的任务。当前模型必须继续把 LOAD/STORE 视为共享 DMA 资源，不能打开未实现的 full-duplex 估算。后续独立读写队列及完成关联需要 NPU RTL、scheduler、CModel 同步实现并用两个方向同时在途的测试证明。
+
+四 PE 暂时保留。M=1 的理论速率有余量，但已测完整 Matrix 任务只有 21.71 MAC/cycle，有 profile/量化 drain 空窗；把 PE 减半后的额外计算时间可能反而超过访存窗口。先隐藏 supply/epilogue 空窗，再以完整模型 DDR-timing A/B 判定可缩减的 PE 和 Complex lane 数。不能用“PE active-window 100%”代替完整任务或完整 token 的利用率。
