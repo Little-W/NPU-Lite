@@ -2221,3 +2221,9 @@ WNS −0.341 ns，88 个 setup 失败端点**。MQR 子树 LUT 下降 76，但�
 `make -C rtl/engines mv-bypass-cache` 定向仿真通过。远端 Vivado 2024.2、XC7A200T、8.333 ns OOC A/B 中，8-entry 缓存单体从 **1,305 LUT / 720 FF** 降至 **1,257 LUT / 696 FF**（−48 LUT、−24 FF），WNS **+2.004→+1.815 ns**，仍为正。集成 `npu_matrix_vector_engine` 的同源 A/B 综合确认全模块从 **66,445 LUT / 50,164 FF** 降至 **66,422 LUT / 50,137 FF**（−23 LUT、−27 FF）；层级缓存从 **1,267 LUT / 720 FF** 降至 **1,217 LUT / 696 FF**。集成 WNS 均为 **−0.758 ns**，但 TNS 从 **−117.634 ns** 变为 **−127.170 ns**，因此该修改有小幅 LUT 收益且 WNS 未变，不能据此声称时序改善或达到目标频率。
 
 报告与 A/B RTL 快照位于 `.work/mv_cache_tag_compress_20261007/`。该收益较小，但无需牺牲功能或性能并已在集成层确认，故保留为通用面积优化。
+
+### 7.144 Complex `element_addr` 先选偏移再统一加基址（集成 OOC 拒绝，2026-10-07）
+
+针对 Complex controller 中按 dtype 分支重复书写 `row_base + scaled_col` 的地址函数，试验先依据 INT8/INT16/INT32 选择 21-bit 字节偏移，再统一执行一次 `row_base + byte_offset`，算术结果保持模 $2^{21}$ 等价。候选不改生产 RTL，文件快照为 `.work/complex_addr_share_20261007/npu_complex_controller_candidate.sv`。
+
+远端 XC7A200T、Vivado 2024.2、8.333 ns OOC 中，controller 子树 LUT 从 **17,451 降至 17,211**（−240），综合统计的 21-bit 加法器从 42 个降至 37 个；但跨层映射后 Complex 顶层 LUT **61,296 增至 61,441**（+145），FF **39,945 降至 39,933**。WNS 从 **+0.365 ns 改善至 +0.445 ns**，BRAM/DSP 不变。由于用户关注的顶层 LUT 反而增加，该改写拒绝合入；controller 子树的局部节省不能代表 NPU 顶层面积收益。基线报告在 `.work/npu_area_complex_20261007/`，候选报告在 `.work/complex_addr_share_20261007/`。
