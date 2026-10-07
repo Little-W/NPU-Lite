@@ -2197,3 +2197,13 @@ WNS +2.781→+3.430 ns。
 WNS −0.341 ns，88 个 setup 失败端点**。MQR 子树 LUT 下降 76，但全阵列反增 250 LUT；该结构替换不合入。
 实验说明局部比较器节省不能替代集成层级资源验证。测试与报告位于
 `.work/mqr_saturation_signextend_20261007/`。
+
+### 7.141 Matrix/Vector bypass cache 改为通用直映索引（OOC 正向，2026-10-07）
+
+`npu_mv_bypass_cache` 原先对所有缓存项并行比较 tag，再按命中项、空项或轮换指针选择填充位置；lookup 和写入选择逻辑形成较大的比较/优先级网络。候选使用对齐 beat 地址的低位选择固定 cache slot，保留完整 tag 比较、逐字节有效掩码、外部/Vector 写失效和 Matrix 写后读一致性。它不依赖模型或算子类型；`ENTRIES` 必须为 2 的幂，现有默认 8-entry 和 SoC 的 2-entry 配置均满足。
+
+缓存定向 Icarus 测试通过。完整 `tb_npu_matrix_vector_engine` 在候选和 HEAD 基线都于同一 `Packed INT4 Vector context completion mismatch` 断言失败，因此该失败归属当前测试基线，不能作为本候选的通过证据；其他 NPU 功能仍需后续修复该基线用例后再做整机回归。
+
+远端 XC7A200T、Vivado 2024.2、8.333 ns OOC、`ENTRIES=8` 的 A/B 综合结果为：基线 **1,848 LUT / 723 FF**，候选 **1,305 LUT / 720 FF**，减少 **543 LUT（29.4%）**、3 FF；无 BRAM/DSP。WNS 从 **−2.349 ns** 改善到 **+2.004 ns**，候选没有 setup/hold 失败端点。综合脚本及报告位于 `.work/mv_bypass_directmap_20261007/`。
+
+直映会比原 8-way associative cache 更容易发生冲突替换，可能降低某些访问序列的旁路命中率；容量和数据一致性语义不变，冲突只导致回到 L1 读。面积收益明确，但吞吐影响尚未用完整模型流量量化，因此保留为通用面积优化并记录该性能限制，不把这项 OOC 收益外推为 Matrix/Vector 整体同幅度下降。

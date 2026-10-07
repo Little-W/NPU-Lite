@@ -50,20 +50,16 @@ module npu_mv_bypass_cache #(
   logic [16:0] entry_tag_q [0:ENTRIES-1];
   logic [63:0] entry_data_q [0:ENTRIES-1];
   logic [7:0] entry_bytes_q [0:ENTRIES-1];
-  logic [ENTRY_IDX_W-1:0] replace_q;
 
   logic entry_valid_d [0:ENTRIES-1];
   logic [16:0] entry_tag_d [0:ENTRIES-1];
   logic [63:0] entry_data_d [0:ENTRIES-1];
   logic [7:0] entry_bytes_d [0:ENTRIES-1];
-  logic [ENTRY_IDX_W-1:0] replace_d;
 
   logic entry_stage_valid [0:ENTRIES-1];
   logic [16:0] entry_stage_tag [0:ENTRIES-1];
   logic [63:0] entry_stage_data [0:ENTRIES-1];
   logic [7:0] entry_stage_bytes [0:ENTRIES-1];
-  logic [ENTRY_IDX_W-1:0] replace_stage;
-  logic lookup_match_found;
   logic [ENTRY_IDX_W-1:0] lookup_index;
 
   wire [16:0] matrix_write_tag = matrix_write_addr_i[19:3];
@@ -72,6 +68,10 @@ module npu_mv_bypass_cache #(
   wire [16:0] lookup_tag = lookup_addr_i[19:3];
   wire [16:0] external_write_tag = external_write_addr_i[19:3];
   wire [16:0] vector_write_tag = vector_write_addr_i[19:3];
+  wire [ENTRY_IDX_W-1:0] matrix_fill_index =
+    matrix_write_tag[ENTRY_IDX_W-1:0];
+  wire [ENTRY_IDX_W-1:0] lookup_slot =
+    lookup_tag[ENTRY_IDX_W-1:0];
   wire unused_address_low_bits = ^{
     matrix_write_addr_i[2:0],
     matrix_request_write_addr_i[2:0],
@@ -93,14 +93,6 @@ module npu_mv_bypass_cache #(
   wire [7:0] matrix_write_effective_strb =
     matrix_write_strb_i & ~concurrent_write_mask;
 
-  function automatic logic [ENTRY_IDX_W-1:0] next_entry(
-    input logic [ENTRY_IDX_W-1:0] current
-  );
-    if (current == ENTRY_IDX_W'(ENTRIES - 1))
-      return '0;
-    return current + 1'b1;
-  endfunction
-
   /*
    * First form the state visible to lookup from completed transactions.
    * An external write and a Matrix response to the same beat can occur
@@ -108,100 +100,56 @@ module npu_mv_bypass_cache #(
    * response fill so older data cannot be returned.
    */
   always_comb begin : build_fill_state
-    logic fill_match_found;
-    logic fill_invalid_found;
-    logic [ENTRY_IDX_W-1:0] fill_match_index;
-    logic [ENTRY_IDX_W-1:0] fill_invalid_index;
-    logic [ENTRY_IDX_W-1:0] fill_index;
-
     for (integer entry = 0; entry < ENTRIES; entry++) begin
       entry_stage_valid[entry] = entry_valid_q[entry];
       entry_stage_tag[entry] = entry_tag_q[entry];
       entry_stage_data[entry] = entry_data_q[entry];
       entry_stage_bytes[entry] = entry_bytes_q[entry];
-    end
-    replace_stage = replace_q;
-
-    fill_match_found = 1'b0;
-    fill_invalid_found = 1'b0;
-    fill_match_index = '0;
-    fill_invalid_index = '0;
-    fill_index = '0;
-
-    if (clear_i) begin
-      for (integer entry = 0; entry < ENTRIES; entry++) begin
+      if (clear_i) begin
         entry_stage_valid[entry] = 1'b0;
         entry_stage_bytes[entry] = 8'd0;
-      end
-      replace_stage = '0;
-    end else begin
-      if (external_write_valid_i) begin
-        for (integer entry = 0; entry < ENTRIES; entry++) begin
-          if (
+      end else begin
+        if (external_write_valid_i &&
             entry_stage_valid[entry] &&
-            entry_stage_tag[entry] == external_write_tag
-          ) begin
-            entry_stage_bytes[entry] =
-              entry_stage_bytes[entry] &
-              ~external_write_byte_mask_i;
-            if (entry_stage_bytes[entry] == 0)
-              entry_stage_valid[entry] = 1'b0;
-          end
+            entry_stage_tag[entry] == external_write_tag) begin
+          entry_stage_bytes[entry] = entry_stage_bytes[entry] &
+                                     ~external_write_byte_mask_i;
+          entry_stage_valid[entry] = |entry_stage_bytes[entry];
+        end
+        if (vector_write_valid_i &&
+            entry_stage_valid[entry] &&
+            entry_stage_tag[entry] == vector_write_tag) begin
+          entry_stage_bytes[entry] = entry_stage_bytes[entry] &
+                                     ~vector_write_byte_mask_i;
+          entry_stage_valid[entry] = |entry_stage_bytes[entry];
         end
       end
-      if (vector_write_valid_i) begin
-        for (integer entry = 0; entry < ENTRIES; entry++) begin
-          if (
-            entry_stage_valid[entry] &&
-            entry_stage_tag[entry] == vector_write_tag
-          ) begin
-            entry_stage_bytes[entry] =
-              entry_stage_bytes[entry] &
-              ~vector_write_byte_mask_i;
-            if (entry_stage_bytes[entry] == 0)
-              entry_stage_valid[entry] = 1'b0;
-          end
-        end
-      end
+    end
 
+    /* Matrix write-through fills use the low line-address bits as a direct
+     * slot.  Sequential panel writes therefore occupy successive slots,
+     * while eliminating the associative match/invalid/replacement priority
+     * chain from the L1 response-ready path. */
+    if (!clear_i && matrix_write_valid_i &&
+        matrix_write_effective_strb != 0) begin
       for (integer entry = 0; entry < ENTRIES; entry++) begin
-        if (
-          !fill_match_found &&
-          entry_stage_valid[entry] &&
-          entry_stage_tag[entry] == matrix_write_tag
-        ) begin
-          fill_match_found = 1'b1;
-          fill_match_index = ENTRY_IDX_W'(entry);
+        if (matrix_fill_index == ENTRY_IDX_W'(entry)) begin
+          if (!entry_stage_valid[entry] ||
+              entry_stage_tag[entry] != matrix_write_tag) begin
+            entry_stage_valid[entry] = 1'b1;
+            entry_stage_tag[entry] = matrix_write_tag;
+            entry_stage_data[entry] = 64'd0;
+            entry_stage_bytes[entry] = 8'd0;
+          end
+          for (integer byte_lane = 0; byte_lane < 8; byte_lane++) begin
+            if (matrix_write_effective_strb[byte_lane])
+              entry_stage_data[entry][byte_lane * 8 +: 8] =
+                matrix_write_data_i[byte_lane * 8 +: 8];
+          end
+          entry_stage_bytes[entry] = entry_stage_bytes[entry] |
+                                     matrix_write_effective_strb;
+          entry_stage_valid[entry] = 1'b1;
         end
-        if (!fill_invalid_found && !entry_stage_valid[entry]) begin
-          fill_invalid_found = 1'b1;
-          fill_invalid_index = ENTRY_IDX_W'(entry);
-        end
-      end
-
-      fill_index =
-        fill_match_found ? fill_match_index :
-        fill_invalid_found ? fill_invalid_index : replace_stage;
-
-      if (
-        matrix_write_valid_i &&
-        matrix_write_effective_strb != 0
-      ) begin
-        if (!fill_match_found) begin
-          entry_stage_valid[fill_index] = 1'b1;
-          entry_stage_tag[fill_index] = matrix_write_tag;
-          entry_stage_data[fill_index] = 64'd0;
-          entry_stage_bytes[fill_index] = 8'd0;
-          replace_stage = next_entry(fill_index);
-        end
-        for (integer byte_lane = 0; byte_lane < 8; byte_lane++) begin
-          if (matrix_write_effective_strb[byte_lane])
-            entry_stage_data[fill_index][byte_lane * 8 +: 8] =
-              matrix_write_data_i[byte_lane * 8 +: 8];
-        end
-        entry_stage_bytes[fill_index] =
-          entry_stage_bytes[fill_index] |
-          matrix_write_effective_strb;
       end
     end
   end
@@ -213,26 +161,15 @@ module npu_mv_bypass_cache #(
    * request cannot consume bytes that are being invalidated.
    */
   always_comb begin : form_lookup
-    lookup_match_found = 1'b0;
-    lookup_index = '0;
+    lookup_index = lookup_slot;
     lookup_hit_o = 1'b0;
     lookup_data_o = 64'd0;
     lookup_valid_bytes_o = 8'd0;
 
-    for (integer entry = 0; entry < ENTRIES; entry++) begin
-      if (
-        !lookup_match_found &&
-        entry_valid_q[entry] &&
-        entry_tag_q[entry] == lookup_tag
-      ) begin
-        lookup_match_found = 1'b1;
-        lookup_index = ENTRY_IDX_W'(entry);
-      end
-    end
-
     if (
       lookup_valid_i &&
-      lookup_match_found &&
+      entry_valid_q[lookup_slot] &&
+      entry_tag_q[lookup_slot] == lookup_tag &&
       !clear_i &&
       !(
         external_write_valid_i &&
@@ -256,44 +193,30 @@ module npu_mv_bypass_cache #(
    * Build the registered state after lookup consumption, then apply a
    * newly accepted Matrix write last.  A newer request therefore removes
    * any overlapping bytes inserted by an older response in this cycle.
-   */
+  */
   always_comb begin : update_registered_state
-    logic [7:0] remaining_bytes;
-
     for (integer entry = 0; entry < ENTRIES; entry++) begin
       entry_valid_d[entry] = entry_stage_valid[entry];
       entry_tag_d[entry] = entry_stage_tag[entry];
       entry_data_d[entry] = entry_stage_data[entry];
       entry_bytes_d[entry] = entry_stage_bytes[entry];
-    end
-    replace_d = replace_stage;
-    remaining_bytes = 8'd0;
+      /* Keep consumption writes statically indexed. A variable-index write
+       * first muxed all entry byte masks together, then demultiplexed the
+       * result back into the array. That read/modify/write cone sat directly
+       * on the Matrix response-ready path. */
+      if (!clear_i && lookup_valid_i && lookup_consume_i &&
+          lookup_hit_o && lookup_index == ENTRY_IDX_W'(entry)) begin
+        entry_bytes_d[entry] = entry_bytes_d[entry] & ~lookup_byte_mask_i;
+        entry_valid_d[entry] = |entry_bytes_d[entry];
+      end
 
-    if (
-      !clear_i &&
-      lookup_valid_i &&
-      lookup_consume_i &&
-      lookup_hit_o
-    ) begin
-      remaining_bytes =
-        entry_bytes_d[lookup_index] & ~lookup_byte_mask_i;
-      entry_bytes_d[lookup_index] = remaining_bytes;
-      if (remaining_bytes == 0)
-        entry_valid_d[lookup_index] = 1'b0;
-    end
-
-    if (!clear_i && matrix_request_write_valid_i) begin
-      for (integer entry = 0; entry < ENTRIES; entry++) begin
-        if (
+      if (!clear_i && matrix_request_write_valid_i &&
           entry_valid_d[entry] &&
-          entry_tag_d[entry] == matrix_request_write_tag
-        ) begin
+          entry_tag_d[entry] == matrix_request_write_tag) begin
           entry_bytes_d[entry] =
             entry_bytes_d[entry] &
             ~matrix_request_write_byte_mask_i;
-          if (entry_bytes_d[entry] == 0)
-            entry_valid_d[entry] = 1'b0;
-        end
+          entry_valid_d[entry] = |entry_bytes_d[entry];
       end
     end
   end
@@ -307,7 +230,6 @@ module npu_mv_bypass_cache #(
 
   always_ff @(posedge clk_i or negedge reset_n) begin
     if (!reset_n) begin
-      replace_q <= '0;
       for (integer entry = 0; entry < ENTRIES; entry++) begin
         entry_valid_q[entry] <= 1'b0;
         entry_tag_q[entry] <= 17'd0;
@@ -315,7 +237,6 @@ module npu_mv_bypass_cache #(
         entry_bytes_q[entry] <= 8'd0;
       end
     end else begin
-      replace_q <= replace_d;
       for (integer entry = 0; entry < ENTRIES; entry++) begin
         entry_valid_q[entry] <= entry_valid_d[entry];
         entry_tag_q[entry] <= entry_tag_d[entry];
@@ -328,6 +249,8 @@ module npu_mv_bypass_cache #(
   initial begin
     if (ENTRIES < 2)
       $error("ENTRIES must be at least two");
+    if ((ENTRIES & (ENTRIES - 1)) != 0)
+      $error("ENTRIES must be a power of two for direct-map indexing");
   end
 
 endmodule
