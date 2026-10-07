@@ -2282,3 +2282,19 @@ W4A8-only PE 的 compact context RAM 原先以 40-bit signed 状态同时保存 
 MQR1 当前对每 lane 的 64-bit 乘积建立符号不匹配向量和 64-bit 前缀 OR，再按 `shift+34` 选择溢出标志。候选直接复用本级已有的算术右移商，检查其 `[63:35]` 是否等于 bit 34 的符号扩展；随机差分仿真连续 5,000 周期、32 lane 逐拍比较 valid 和输出，覆盖通用 affine 校正、Q31 low-7 及 shift 1–63，结果完全一致。
 
 远端 Vivado 2024.2、XC7A200T、16-lane、`ACTIVATION_SUM_BITS=21`、Q31 low-7、8.333 ns OOC：LUT **6,484→6,949（+465，+7.2%）**，FF **7,911→7,911**，DSP 均为 **65**；WNS **+2.781→+2.808 ns**，WHS 均为 **+0.064 ns**，两版 setup/hold 均通过，DRC 均为 0 error。算术商高位比较引入的逻辑高于原前缀检测映射成本，故该候选拒绝，不修改生产 RTL。差分 bench、候选快照和 Vivado 报告位于 `.work/mqr1_overflow_quotient_compare_20261007/`。
+
+### 7.152 Scalar fallback 构建开关的通用 Matrix/Vector 面积对照（2026-10-07）
+
+使用当前生产 Matrix RTL，仅把既有 `SCALAR_ENABLE` 从 1 改为 0，其他参数保持默认，未修改生产配置。远端 Vivado 2024.2、XC7A200T、10 ns clock、0.2 ns uncertainty，同一 Tcl 的完整 Matrix/Vector OOC 中，LUT **63,059→58,572（−4,487，−7.12%）**，FF **47,678→43,760（−3,918）**，BRAM **61.5→57.5 tiles**，DSP **79→71**。Setup WNS 两边均为 **+0.899 ns**；hold slack **−0.011→+0.048 ns**，关闭 fallback 的候选 setup/hold 均为正。此处是新的同源参数对照，不能与不同试验脚本/快照的历史总数相减。
+
+关闭 fallback 会让未被 Direct/MQR4 接收的 Matrix 任务返回 BAD_DESC，因此属于可选能力裁剪，不能称为完全等价的 RTL 优化。现有 SoC 配置已经选择关闭 Scalar；本轮没有修改 CPU/SoC 默认参数，也没有把这一收益重复计入已部署配置。保留通用 NPU 的 Scalar 开关，后续应按编译包实际使用的指令能力决定配置。该裁剪幅度仍远不足以独立达到 Matrix + Complex 70K LUT 的目标。
+
+报告位于 `.work/matrix_no_scalar_path_20261007/{ooc,candidate_ooc}/`。其中 `ooc` 是 SCALAR_ENABLE=1 基线，`candidate_ooc` 是 SCALAR_ENABLE=0；该实验没有新增 RTL 功能回归，故只能报告面积/时序及明确的能力影响。
+
+### 7.153 Mixed FMA 前导位检测采用平衡树（Complex 集成 OOC 正向，2026-10-07）
+
+将 mixed FMA 中 24/11-bit LZC、54/28-bit 前导位查找的逐位优先扫描改为共享的 `leading32_tree` 常量切片二分检测。保留零输入结果、FP32/四路 FP16、定点转换的数值合同、寄存器边界和 valid/ready 流水；不减少计算 lane，也不引入模型特化。20,000 周期随机差分覆盖取消、subnormal、clear 和 backpressure，11,727 个有效响应与原实现逐拍完全一致；原 `tb_npu_mixed_fma_pipeline` 单元回归通过。
+
+远端 Vivado 2024.2、XC7A200T、8.333 ns OOC：单 FMA、TAG_WIDTH=23、0.2 ns uncertainty 时，LUT **5,018→4,941（−77）**、FF **5,098→5,099**、DSP **5→5**，setup **+0.762→+0.762 ns**、hold **+0.048→+0.048 ns**。完整通用 Complex 使用相同 22 个文件快照、仅替换 FMA、0.235 ns uncertainty，LUT **60,748→60,441（−307）**，FF **39,922→39,920（−2）**，BRAM **12 tiles**、DSP **92** 不变。Setup WNS 两边 **+0.370 ns**；hold WHS 两边 **−0.025 ns**，142 个 failing endpoint、THS −1.577 ns 均不变。因此是功能/吞吐保持的面积收益，尚未解决原有 hold 违例，不能据此宣称完整 FPGA 时序通过。
+
+报告与源码快照位于 `.work/complex_fma_tree_leading_20261007/`：`baseline/candidate` 为单 FMA，`complex_baseline/complex_candidate` 为完整 Complex，`snapshot_hashes.json` 固定其他文件版本。生产仅合入 FMA 检测逻辑；实验中的其他既有工作区修改不随本提交合入。

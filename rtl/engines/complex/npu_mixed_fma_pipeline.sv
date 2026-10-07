@@ -117,55 +117,52 @@ module npu_mixed_fma_pipeline #(
     end
   endfunction
 
-  function automatic logic [5:0] lzc24(input logic [23:0] value);
-    logic found;
+  // Balanced, constant-slice encoders. Zero is handled by each caller.
+  function automatic logic [4:0] leading32_tree(input logic [31:0] value);
+    logic [15:0] half;
+    logic [7:0] octet;
+    logic [3:0] nibble;
+    logic [1:0] pair;
     begin
-      lzc24 = 6'd24;
-      found = 1'b0;
-      for (integer bit_index = 23; bit_index >= 0; bit_index--)
-        if (!found && value[bit_index]) begin
-          lzc24 = 6'(23 - bit_index);
-          found = 1'b1;
-        end
+      leading32_tree[4] = |value[31:16];
+      half = leading32_tree[4] ? value[31:16] : value[15:0];
+      leading32_tree[3] = |half[15:8];
+      octet = leading32_tree[3] ? half[15:8] : half[7:0];
+      leading32_tree[2] = |octet[7:4];
+      nibble = leading32_tree[2] ? octet[7:4] : octet[3:0];
+      leading32_tree[1] = |nibble[3:2];
+      pair = leading32_tree[1] ? nibble[3:2] : nibble[1:0];
+      leading32_tree[0] = pair[1];
+    end
+  endfunction
+
+  function automatic logic [5:0] lzc24(input logic [23:0] value);
+    begin
+      lzc24 = value == 0 ? 6'd24 :
+          6'd23 - {1'b0, leading32_tree({8'd0, value})};
     end
   endfunction
 
   function automatic logic [3:0] lzc11(input logic [10:0] value);
-    logic found;
     begin
-      lzc11 = 4'd11;
-      found = 1'b0;
-      for (integer bit_index = 10; bit_index >= 0; bit_index--)
-        if (!found && value[bit_index]) begin
-          lzc11 = 4'(10 - bit_index);
-          found = 1'b1;
-        end
+      lzc11 = value == 0 ? 4'd11 :
+          4'(5'd10 - leading32_tree({21'd0, value}));
     end
   endfunction
 
   function automatic logic [5:0] leading54(input logic [53:0] value);
-    logic found;
+    logic upper;
+    logic [31:0] half;
     begin
-      leading54 = 6'd0;
-      found = 1'b0;
-      for (integer bit_index = 53; bit_index >= 0; bit_index--)
-        if (!found && value[bit_index]) begin
-          leading54 = 6'(bit_index);
-          found = 1'b1;
-        end
+      upper = |value[53:32];
+      half = upper ? {10'd0, value[53:32]} : value[31:0];
+      leading54 = {upper, leading32_tree(half)};
     end
   endfunction
 
   function automatic logic [4:0] leading28(input logic [27:0] value);
-    logic found;
     begin
-      leading28 = 5'd0;
-      found = 1'b0;
-      for (integer bit_index = 27; bit_index >= 0; bit_index--)
-        if (!found && value[bit_index]) begin
-          leading28 = 5'(bit_index);
-          found = 1'b1;
-        end
+      leading28 = leading32_tree({4'd0, value});
     end
   endfunction
 
