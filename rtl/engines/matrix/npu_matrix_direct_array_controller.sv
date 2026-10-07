@@ -14,6 +14,7 @@
  */
 module npu_matrix_direct_array_controller #(
   parameter bit W4A8_ONLY = 1'b0,
+  parameter bit HALF_ROW_REQUANT = 1'b1,
   parameter bit MQR1_REQUANT_ENABLE = 1'b1
 ) (
   input  logic          clk_i,
@@ -442,8 +443,8 @@ module npu_matrix_direct_array_controller #(
     quant_shift = '0;
     for (integer lane = 0; lane < 32; lane++) begin
       if (compact_row_requant) begin
-        if (lane < (W4A8_ONLY ? 8 : 16)) begin
-          if (W4A8_ONLY) begin
+        if (lane < (HALF_ROW_REQUANT ? 8 : 16)) begin
+          if (HALF_ROW_REQUANT) begin
             quant_accumulator[lane*32 +: 32] = lane[0]
               ? output_high_i[((lane + (quant_issue_half_q ? 8 : 0))/2)*32 +: 32]
               : output_low_i[((lane + (quant_issue_half_q ? 8 : 0))/2)*32 +: 32];
@@ -571,54 +572,30 @@ module npu_matrix_direct_array_controller #(
   if (!MQR1_REQUANT_ENABLE) begin : g_no_mqr1_requant
     assign quant_output_valid = 1'b0;
     assign quant_result = '0;
-  end else if (W4A8_ONLY) begin : g_requant_result_zero_extend
+  end else begin : g_requant_result_zero_extend
     npu_matrix_requant_pipeline #(
-      .LANES(8), .ACTIVATION_SUM_BITS(21),
-      .ASSUME_ZERO_INPUT_ZERO_POINT(1'b1),
+      .LANES(HALF_ROW_REQUANT ? 8 : 16), .ACTIVATION_SUM_BITS(21),
+      .ASSUME_ZERO_INPUT_ZERO_POINT(W4A8_ONLY),
       .ASSUME_Q31_LOW7_ZERO(1'b1)
     ) u_requant_pipeline (
       .clk_i(clk_i), .reset_n(reset_n), .flush_i(state_q == ST_IDLE),
       .valid_i(quant_input_valid),
-      .accumulator_i(quant_accumulator[8*32-1:0]),
-      .activation_sum_i(quant_activation_sum[8*32-1:0]),
-      .weight_sum_i(quant_weight_sum[8*16-1:0]),
-      .weight_zero_point_i(quant_weight_zero_point[8*8-1:0]),
-      .prior_result_i(quant_prior_result[8*32-1:0]),
-      .multiplier_i(quant_multiplier[8*32-1:0]),
-      .shift_i(quant_shift[8*6-1:0]),
+      .accumulator_i(quant_accumulator[(HALF_ROW_REQUANT ? 8 : 16)*32-1:0]),
+      .activation_sum_i(quant_activation_sum[(HALF_ROW_REQUANT ? 8 : 16)*32-1:0]),
+      .weight_sum_i(quant_weight_sum[(HALF_ROW_REQUANT ? 8 : 16)*16-1:0]),
+      .weight_zero_point_i(quant_weight_zero_point[(HALF_ROW_REQUANT ? 8 : 16)*8-1:0]),
+      .prior_result_i(quant_prior_result[(HALF_ROW_REQUANT ? 8 : 16)*32-1:0]),
+      .multiplier_i(quant_multiplier[(HALF_ROW_REQUANT ? 8 : 16)*32-1:0]),
+      .shift_i(quant_shift[(HALF_ROW_REQUANT ? 8 : 16)*6-1:0]),
       .input_zero_point_i(requant_input_zero_point),
       .group_size_i(logical_k_q),
       .output_zero_point_i(requant_output_zero_point),
       .activation_min_i(requant_activation_min),
       .activation_max_i(requant_activation_max),
       .valid_o(quant_output_valid),
-      .result_o(quant_result[8*32-1:0])
+      .result_o(quant_result[(HALF_ROW_REQUANT ? 8 : 16)*32-1:0])
     );
-    assign quant_result[32*32-1:8*32] = '0;
-  end else begin : g_requant_result_zero_extend_generic
-    npu_matrix_requant_pipeline #(
-      .LANES(16), .ACTIVATION_SUM_BITS(21),
-      .ASSUME_ZERO_INPUT_ZERO_POINT(1'b0),
-      .ASSUME_Q31_LOW7_ZERO(1'b1)
-    ) u_requant_pipeline (
-      .clk_i(clk_i), .reset_n(reset_n), .flush_i(state_q == ST_IDLE),
-      .valid_i(quant_input_valid),
-      .accumulator_i(quant_accumulator[16*32-1:0]),
-      .activation_sum_i(quant_activation_sum[16*32-1:0]),
-      .weight_sum_i(quant_weight_sum[16*16-1:0]),
-      .weight_zero_point_i(quant_weight_zero_point[16*8-1:0]),
-      .prior_result_i(quant_prior_result[16*32-1:0]),
-      .multiplier_i(quant_multiplier[16*32-1:0]),
-      .shift_i(quant_shift[16*6-1:0]),
-      .input_zero_point_i(requant_input_zero_point),
-      .group_size_i(logical_k_q),
-      .output_zero_point_i(requant_output_zero_point),
-      .activation_min_i(requant_activation_min),
-      .activation_max_i(requant_activation_max),
-      .valid_o(quant_output_valid),
-      .result_o(quant_result[16*32-1:0])
-    );
-    assign quant_result[32*32-1:16*32] = '0;
+    assign quant_result[32*32-1:(HALF_ROW_REQUANT ? 8 : 16)*32] = '0;
   end
   wire use_a_cache = topology_q == TOPOLOGY_1X16 &&
                      (w4a8_q || w6a8_q);
@@ -1283,8 +1260,8 @@ module npu_matrix_direct_array_controller #(
           end
         end
         ST_QUANT_ISSUE: begin
-          if (compact_row_requant && W4A8_ONLY && !quant_issue_half_q) begin
-            /* The W4A8 FPGA profile uses eight requant lanes. Issue the
+          if (compact_row_requant && HALF_ROW_REQUANT && !quant_issue_half_q) begin
+            /* The row epilogue uses eight shared requant lanes. Issue the
              * second half of the compact M=1 vector on the next beat. */
             quant_issue_half_q <= 1'b1;
           end else if (compact_row_requant || quant_issue_pair_q ==
@@ -1501,7 +1478,7 @@ module npu_matrix_direct_array_controller #(
         !(quant_profile_prefetch_active && panel_rsp_valid_i &&
             panel_rsp_ready_o && panel_response_error)) begin
         if (awq_group_intermediate && compact_row_requant) begin
-          if (W4A8_ONLY) begin
+          if (HALF_ROW_REQUANT) begin
             if (quant_response_count_q[0]) begin
               for (integer column = 0; column < 8; column++)
                 prior_result_q[column+8] <= quant_result[column*32 +: 32];
@@ -1518,7 +1495,7 @@ module npu_matrix_direct_array_controller #(
           prior_result_q[quant_output_pair*2+1] <= quant_result[63:32];
         end
         if (compact_row_requant) begin
-          if (W4A8_ONLY) begin
+          if (HALF_ROW_REQUANT) begin
             if (quant_response_count_q[0]) begin
               for (integer column = 0; column < 8; column++) begin
                 if (column + 8 < logical_n_q) begin
@@ -1619,9 +1596,9 @@ module npu_matrix_direct_array_controller #(
             end
           end
         end
-        if ((compact_row_requant && W4A8_ONLY &&
+        if ((compact_row_requant && HALF_ROW_REQUANT &&
              quant_response_count_q == 4'd1) ||
-            (!(compact_row_requant && W4A8_ONLY) &&
+            (!(compact_row_requant && HALF_ROW_REQUANT) &&
              quant_response_count_q == {1'b0, quant_pairs_per_chunk_minus1})) begin
           quant_results_complete_q <= 1'b1;
           if (!awq_group_intermediate)

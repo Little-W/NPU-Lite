@@ -2298,3 +2298,13 @@ MQR1 当前对每 lane 的 64-bit 乘积建立符号不匹配向量和 64-bit �
 远端 Vivado 2024.2、XC7A200T、8.333 ns OOC：单 FMA、TAG_WIDTH=23、0.2 ns uncertainty 时，LUT **5,018→4,941（−77）**、FF **5,098→5,099**、DSP **5→5**，setup **+0.762→+0.762 ns**、hold **+0.048→+0.048 ns**。完整通用 Complex 使用相同 22 个文件快照、仅替换 FMA、0.235 ns uncertainty，LUT **60,748→60,441（−307）**，FF **39,922→39,920（−2）**，BRAM **12 tiles**、DSP **92** 不变。Setup WNS 两边 **+0.370 ns**；hold WHS 两边 **−0.025 ns**，142 个 failing endpoint、THS −1.577 ns 均不变。因此是功能/吞吐保持的面积收益，尚未解决原有 hold 违例，不能据此宣称完整 FPGA 时序通过。
 
 报告与源码快照位于 `.work/complex_fma_tree_leading_20261007/`：`baseline/candidate` 为单 FMA，`complex_baseline/complex_candidate` 为完整 Complex，`snapshot_hashes.json` 固定其他文件版本。生产仅合入 FMA 检测逻辑；实验中的其他既有工作区修改不随本提交合入。
+
+### 7.154 通用 MQR1 复用八路重量化流水（Matrix/Vector 集成 OOC 正向，2026-10-07）
+
+将 Direct controller 的通用 16-lane MQR1 改为八路、每逻辑行两拍 issue，并复用原 W4A8 compact-row 的半行选择、响应关联和组间 partial 保存逻辑。`HALF_ROW_REQUANT=1` 为默认，可在 controller 诊断实例中选 0 保留十六路比较；`W4A8_ONLY` 仍只决定输入类型能力与零点算术裁剪，**通用八路仍支持非零 activation/weight/output zero-point**。所有原有 MQR1/2/3 功能保留，PE 数和 MAC 峰值不变，没有影响独立 MQR4 scale 流水。
+
+远端 Verilator 同源通用 Direct 全回归 A/B 均通过，追加 N=1/7/8/9/15 的 affine requant、续算、MQR2/MQR3 尾列回归通过。通用 affine 任务周期 **40→41**，续算 **49→50**；分组 K=4,864 **3,547→3,585（+38，+1.07%）**，PE active/available 保持 **9,728/9,728**。原 W4A8-only 已为八路，同源 `+only_grouped_profile` A/B 的 K=256/896/1024/1280/4864 周期分别为 **201/671/765/953/3585**，全部保持不变。初次误用 W4A8-only 配置执行全通用 bench，在不支持的 INT8 micro-op 阶段失败；随后采用正式 profile 入口，仅执行其合法分组任务，两版均通过，此失败不能隐去或当成重量化缺陷。
+
+完整通用 Matrix/Vector 的远端 Vivado 2024.2、XC7A200T、10 ns、0.2 ns uncertainty 同源 OOC：LUT **63,059→61,159（−1,900，−3.01%）**，FF **47,678→43,682（−3,996）**，DSP **79→47（−32）**，BRAM **53 RAMB36 + 17 RAMB18** 不变、LUTRAM 均为 0。Setup WNS **+0.899→+0.988 ns**，hold WHS 两边 **−0.011 ns**、16 failing endpoint、THS −0.171 ns 不变，DRC 0 errors。因此正向面积已确认，完整 FPGA 时序仍未完成。Generic 路径以约 1% 分组周期增加换取资源减少，已使用 RTL 实测明确列出，不能将它称为零性能代价。
+
+报告、A/B 代码和测试位于 `.work/mqr1_generic_eight_lanes_20261007/`。CModel 的功能计算合同未变化；其原 Direct 周期估算并未逐项模拟 MQR1 issue/drain，不能拿该估算替代本轮 RTL 周期或宣称完整 token/s 达标。后续完整 SoC 模型性能比较应使用相同 DDR 特性与量化包。

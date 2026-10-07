@@ -90,3 +90,20 @@ MATRIX(t) 等待 STORE(t-banks) 释放输出槽
 3. 对 2/4 PE、不同 Complex 并行度建立相同精度合同的 OOC 与功能 A/B；缩减的额外计算时间必须能由访存/其他计算窗口隐藏，且真实 prefill 延迟单独达标。
 4. 在同次 SoC DDR-timing 对话中记录 UART 文本完成周期、读写 bytes、读写重叠、请求空窗、Matrix/Complex busy overlap、有效 PE/lane 槽占用。
 5. 最终仍需证明 Matrix + Complex ≤70K LUT、全 SoC FPGA 资源及时序通过、三轮 1024-token 中文对话语义及 ≥1.9 token/s；本轮 OOC 和速率预算不代替这些验收。
+
+## 6. 本轮面积瓶颈与缩减优先级
+
+远端同源通用 Matrix/Vector 基线为 63,059 LUT；Complex 树形前导检测候选为 60,441 LUT。这是两个模块的 OOC 资源数，不等于完整 SoC 综合总数，也不能计入此前已关闭功能的部署配置。两者仍明显高于 70K LUT 目标。
+
+| 模块层级 | LUT | 对优化的含义 |
+|---|---:|---|
+| Matrix PE array（含阵列组织） | 21,000 | 仅占 Matrix/Vector 约三分之一；减少 PE 无法单独解决面积目标 |
+| Matrix 通用 16-lane MQR1 | 10,667 | 相比合法单行输出规模配置偏大，优先测量八路复用 |
+| Matrix MQR4 controller（含 scale/reduce） | 8,870 | 需要保持跨 group 宽域合并及一次最终舍入 |
+| Matrix Scalar fallback | 4,483 | 关闭会减少指令能力；SoC 已关闭，不能重复计收益 |
+| Vector 独立附加运算 | 3,000 | 要保持 ADD/MAX/CMP 等非 GEMM 操作 |
+| Complex 通用 legacy controller | 17,485 | 大控制器是面积重点，不能把关闭它宣称为等价优化 |
+| Complex legacy datapath | 2,762 | 含共享数学 sequencer，不应随意删除通用函数 |
+| Complex mixed FMA stream 前端 | 4,815 | 两个共享 FMA 已独立计入 Complex，前端需压缩数据/tag 调度逻辑 |
+
+表中每行使用互不包含的对应层级；不把父模块及其子模块重复相加。通用 Matrix 报告为零 LUTRAM；Complex 合计 466 LUTRAM，当前大面积主要是算术/选择/控制逻辑，而非大量分布式存储。后续裁剪应以功能集合、完整流水周期及同源资源对照决定，保留通用性。

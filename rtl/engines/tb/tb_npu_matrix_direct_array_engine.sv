@@ -667,7 +667,7 @@ module tb_npu_matrix_direct_array_engine #(
     end
   endtask
 
-  task automatic run_w4a8_requant_case;
+  task automatic run_w4a8_requant_case(input integer n_size = 16);
     localparam integer K_SIZE = 16;
     integer address;
     integer timeout;
@@ -736,7 +736,7 @@ module tb_npu_matrix_direct_array_engine #(
       set_word('h38, {24'd0, NPU_DTYPE_INT32, NPU_DTYPE_INT32,
                       NPU_DTYPE_INT4, NPU_DTYPE_INT8});
       set_word('h40, 32'd1);
-      set_word('h44, 32'd16);
+      set_word('h44, 32'(n_size));
       set_word('h48, 32'(K_SIZE));
       set_word('h4c, 32'd1);
       set_word('h5c, 32'h0000_03a0);
@@ -761,7 +761,7 @@ module tb_npu_matrix_direct_array_engine #(
       if (!done_valid || done_status != NPU_STATUS_SUCCESS)
         $fatal(1, "W4A8 requant failed status=%0d state=%0d fault=%h",
                done_status, dut.u_controller.state_q, done_fault_addr);
-      for (integer col = 0; col < 16; col++) begin
+      for (integer col = 0; col < n_size; col++) begin
         dot = 0;
         weight_sum = 0;
         for (integer k = 0; k < K_SIZE; k++) begin
@@ -781,7 +781,7 @@ module tb_npu_matrix_direct_array_engine #(
           $fatal(1, "W4A8 requant col=%0d got=%0d expected=%0d raw=%0d",
                  col, $signed(l1.mem[C_BASE + col]), expected, dot);
       end
-      if (done_progress != 64'd16)
+      if (done_progress != 64'(n_size))
         $fatal(1, "W4A8 requant progress=%0d", done_progress);
       $display("DIRECT_ARRAY_W4A8_REQUANT_PASS cycles=%0d", timeout);
       @(negedge clk);
@@ -807,7 +807,7 @@ module tb_npu_matrix_direct_array_engine #(
       if (!done_valid || done_status != NPU_STATUS_SUCCESS)
         $fatal(1, "W4A8 requant continuation failed status=%0d state=%0d fault=%h",
                done_status, dut.u_controller.state_q, done_fault_addr);
-      for (integer col = 0; col < 16; col++) begin
+      for (integer col = 0; col < n_size; col++) begin
         dot = 0;
         weight_sum = 0;
         for (integer k = 0; k < K_SIZE; k++) begin
@@ -827,7 +827,7 @@ module tb_npu_matrix_direct_array_engine #(
           $fatal(1, "W4A8 requant continuation col=%0d got=%0d expected=%0d",
                  col, $signed(l1.mem[C_BASE + col]), expected);
       end
-      if (done_progress != 64'd16)
+      if (done_progress != 64'(n_size))
         $fatal(1, "W4A8 requant continuation progress=%0d", done_progress);
       $display("DIRECT_ARRAY_W4A8_REQUANT_ACCUM_PASS cycles=%0d", timeout);
       @(negedge clk);
@@ -865,7 +865,7 @@ module tb_npu_matrix_direct_array_engine #(
       if (!done_valid || done_status != NPU_STATUS_SUCCESS)
         $fatal(1, "W4A8 compact MQR2 failed status=%0d state=%0d fault=%h",
                done_status, dut.u_controller.state_q, done_fault_addr);
-      for (integer col = 0; col < 16; col++) begin
+      for (integer col = 0; col < n_size; col++) begin
         dot = 0;
         for (integer k = 0; k < K_SIZE; k++)
           dot += a_value(NPU_DTYPE_INT8, 0, k) *
@@ -879,7 +879,7 @@ module tb_npu_matrix_direct_array_engine #(
           $fatal(1, "W4A8 compact MQR2 col=%0d got=%0d expected=%0d",
                  col, $signed(l1.mem[C_BASE + col]), expected);
       end
-      if (done_progress != 64'd16)
+      if (done_progress != 64'(n_size))
         $fatal(1, "W4A8 compact MQR2 progress=%0d", done_progress);
       $display("DIRECT_ARRAY_W4A8_COMPACT_MQR2_PASS cycles=%0d", timeout);
       @(negedge clk);
@@ -907,7 +907,7 @@ module tb_npu_matrix_direct_array_engine #(
       if (!done_valid || done_status != NPU_STATUS_SUCCESS)
         $fatal(1, "W4A8 ultra-compact MQR3 failed status=%0d state=%0d fault=%h",
                done_status, dut.u_controller.state_q, done_fault_addr);
-      for (integer col = 0; col < 16; col++) begin
+      for (integer col = 0; col < n_size; col++) begin
         dot = 0;
         for (integer k = 0; k < K_SIZE; k++)
           dot += a_value(NPU_DTYPE_INT8, 0, k) *
@@ -921,7 +921,7 @@ module tb_npu_matrix_direct_array_engine #(
           $fatal(1, "W4A8 ultra-compact MQR3 col=%0d got=%0d expected=%0d",
                  col, $signed(l1.mem[C_BASE + col]), expected);
       end
-      if (done_progress != 64'd16)
+      if (done_progress != 64'(n_size))
         $fatal(1, "W4A8 ultra-compact MQR3 progress=%0d", done_progress);
       $display("DIRECT_ARRAY_W4A8_ULTRA_COMPACT_MQR3_PASS cycles=%0d", timeout);
       @(negedge clk);
@@ -1411,6 +1411,11 @@ module tb_npu_matrix_direct_array_engine #(
     run_array_uop_mask_case();
     run_array_uop_int16_case();
     run_w4a8_requant_case();
+    run_w4a8_requant_case(1);
+    run_w4a8_requant_case(7);
+    run_w4a8_requant_case(8);
+    run_w4a8_requant_case(9);
+    run_w4a8_requant_case(15);
     run_w4a8_grouped_requant_case(256, "grouped_k256");
     run_w4a8_grouped_requant_case(896, "qwen_k896");
     run_w4a8_grouped_requant_case(1024, "qwen_k1024");
