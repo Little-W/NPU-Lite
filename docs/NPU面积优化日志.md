@@ -2254,3 +2254,11 @@ MQR4 接收描述符时已经把执行所需字段分别锁存到窄寄存器，
 `make -C rtl/engines outer-pe-packed` 与 `make -C rtl/engines matrix-direct-array` 均通过；后者覆盖 W4A8、INT8、INT16、累加、尾块和长 K。远端 Vivado 2024.2、XC7A200T、100 MHz、0.2 ns uncertainty 的同源 Matrix/Vector OOC A/B 中，LUT **66,445→66,437（−8）**、FF **50,164→50,164**，BRAM/DSP 不变；setup slack **+0.909 ns**、hold slack **−0.011 ns** 均与基线相同，DRC 成功。PE[0] 层级 LUT 为 **4,674→4,672**。收益很小，但功能、吞吐和时序保持，故作为 PE 的微小通用面积优化保留，不据此推断阵列面积已显著收敛。
 
 A/B 综合报告位于 `.work/mv_pe_int16_width_20261007/{baseline,candidate}/`。
+
+### 7.148 通用 INT8 PE 合并部分和并复用宽累加状态（Matrix/Vector OOC 正向，2026-10-07）
+
+通用模式下，每个 PE 原先把 INT8 的两组 4×8 部分和分别保存在 32-bit 累加 lane，读取四个并行结果时再分别合并两 lane。候选在每拍先将两组有符号部分和精确合并为 19-bit 贡献，并复用 PE 的 64-bit 累加状态；输出直接读取该状态低 48 bit，再与 seed 相加。W4A8_ONLY 的 compact 累加布局保持原样，因此此项不改变其 W4A8 执行路径，也不减少 PE 数或每拍 MAC 数。
+
+`outer-pe-packed` Verilator 回归通过，覆盖 400,000 个测试周期；`matrix-direct-array` Icarus 回归通过，覆盖 generic INT8、INT16、W4A8、累加、尾块、长 K 和背压；`matrix-direct-array-w4a8-profile` 分组吞吐回归通过，K=4,864 仍为 3,585 周期、PE active/available 均为 9,728/9,728。远端 XC7A200T、Vivado 2024.2、100 MHz、0.2 ns uncertainty 的同源 `npu_matrix_vector_engine` OOC 综合中，顶层 LUT **66,437→65,331（−1,106，−1.66%）**，FF **50,164→49,901（−263）**，BRAM 保持 **53 RAMB36 + 17 RAMB18**，DSP 保持 **79**。Setup slack **+0.909→+0.261 ns**，仍为正且无 setup failing endpoint；hold slack 两边均 **−0.011 ns**（16 个端点），DRC 为 0 error。该候选降低面积但消耗了约 0.65 ns setup 裕量，后续完整 SoC 时序仍需单独验证。
+
+集成 OOC 报告位于 `.work/mv_pe_int8_fold_ooc_20261007/{baseline,candidate}/`，远端综合日志记录 0 errors、0 critical warnings。该变更适用于通用矩阵 INT8 累加，不针对特定模型；W4A8 compact 特例及其周期数保持不变。

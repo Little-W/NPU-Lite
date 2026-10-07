@@ -91,6 +91,7 @@ module npu_matrix_outer_pe #(
   logic signed [16:0] group_term_comb [0:3][0:3];
   logic signed [16:0] group_sum_comb [0:3];
   logic signed [17:0] int8_lane_sum_comb [0:1];
+  logic signed [18:0] int8_combined_contribution;
   logic signed [17:0] int16_cross_sum_comb;
   logic signed [31:0] int16_product_comb;
   logic [63:0] contribution_comb;
@@ -297,6 +298,7 @@ module npu_matrix_outer_pe #(
   always @* begin
     int8_lane_sum_comb[0] = 18'sd0;
     int8_lane_sum_comb[1] = 18'sd0;
+    int8_combined_contribution = 19'sd0;
     int16_cross_sum_comb = 18'sd0;
     int16_product_comb = 32'sd0;
     contribution_comb = 64'd0;
@@ -309,16 +311,18 @@ module npu_matrix_outer_pe #(
         int8_lane_sum_comb[1] =
           $signed({group_sum_comb[2][16], group_sum_comb[2]}) +
           $signed({group_sum_comb[3][16], group_sum_comb[3]});
+        int8_combined_contribution =
+          $signed({int8_lane_sum_comb[0][17], int8_lane_sum_comb[0]}) +
+          $signed({int8_lane_sum_comb[1][17], int8_lane_sum_comb[1]});
         if (W4A8_ONLY) begin
           contribution_comb[23:0] =
             {{6{int8_lane_sum_comb[0][17]}}, int8_lane_sum_comb[0]};
           contribution_comb[47:24] =
             {{6{int8_lane_sum_comb[1][17]}}, int8_lane_sum_comb[1]};
         end else begin
-          contribution_comb[31:0] =
-            {{14{int8_lane_sum_comb[0][17]}}, int8_lane_sum_comb[0]};
-          contribution_comb[63:32] =
-            {{14{int8_lane_sum_comb[1][17]}}, int8_lane_sum_comb[1]};
+          contribution_comb =
+            {{45{int8_combined_contribution[18]}},
+             int8_combined_contribution};
         end
       end
       NPU_DTYPE_INT4: contribution_comb = 64'd0;
@@ -348,6 +352,8 @@ module npu_matrix_outer_pe #(
       else
         active_contribution = contribution_comb[ACCUM_STATE_BITS-1:0];
       active_dtype = W4A8_ONLY ? NPU_DTYPE_INT8 : product_dtype_q;
+      if (!W4A8_ONLY && active_dtype == NPU_DTYPE_INT8)
+        active_dtype = NPU_DTYPE_INT16;
       active_context = product_context_q;
       accumulation_step = product_valid_q && dtype_supported;
     end else begin
@@ -357,6 +363,8 @@ module npu_matrix_outer_pe #(
       else
         active_contribution = contribution_comb[ACCUM_STATE_BITS-1:0];
       active_dtype = decoded_dtype;
+      if (!W4A8_ONLY && active_dtype == NPU_DTYPE_INT8)
+        active_dtype = NPU_DTYPE_INT16;
       active_context = accum_control_context_i;
       accumulation_step = step_valid_i && dtype_supported;
     end
@@ -649,7 +657,7 @@ module npu_matrix_outer_pe #(
           alt_normalized_value = {{8{read_alt_lane_accum[39]}}, read_alt_lane_accum[39:0]};
           third_normalized_value = {{8{read_third_lane_accum[39]}}, read_third_lane_accum[39:0]};
           fourth_normalized_value = {{8{read_fourth_lane_accum[39]}}, read_fourth_lane_accum[39:0]};
-        end else begin
+        end else if (W4A8_ONLY) begin
           normalized_value = read_seed +
             {{15{int8_total[32]}}, int8_total};
           alt_normalized_value = read_alt_seed +
@@ -658,6 +666,13 @@ module npu_matrix_outer_pe #(
             {{15{third_int8_total[32]}}, third_int8_total};
           fourth_normalized_value = read_fourth_seed +
             {{15{fourth_int8_total[32]}}, fourth_int8_total};
+        end else begin
+          normalized_value = read_seed + read_lane_accum[47:0];
+          alt_normalized_value = read_alt_seed + read_alt_lane_accum[47:0];
+          third_normalized_value = read_third_seed +
+            read_third_lane_accum[47:0];
+          fourth_normalized_value = read_fourth_seed +
+            read_fourth_lane_accum[47:0];
         end
       end
       default: begin
