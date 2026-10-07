@@ -2122,3 +2122,15 @@ symmetric-A8 等价测试连续输入 400 组随机向量，输出和 valid 延�
 差分 bench、同步的 OOC 源和报告位于 `.work/mqr1_q31_register_pack_20261007/`。该实验也说明，
 RTL 中显式缩短寄存字段可能改变分段/符号扩展映射；后续必须检查完整流水层级资源，而不能把理论 FF
 位数差直接当成 LUT 面积改进。
+
+### 7.134 PE context RAM 写后读旁路移入 RAM（BRAM 推断失败，拒绝，2026-10-07）
+
+尝试把 context RAM 的同址写后读行为移动到 RAM 模块内部，并删除 PE 每个 bank 的最近写旁路寄存器，
+希望减少分散在 PE 外部的旁路控制。候选没有修改生产 RTL。Direct Array testbench 的默认场景与
+`+panel_gaps` 场景均通过，覆盖 W4A8 requant、MQR2/MQR3、K=4864、INT8/INT16 和 backpressure。
+
+但 XC7A200T、Vivado 2024.2、8.333 ns 下的 Direct Array OOC 显示，基线为 **45,542 LUT / 32,186 FF /
+49 RAMB36 + 16 RAMB18 / 65 DSP**，候选为 **50,740 LUT / 33,926 FF / 1 RAMB36 / 3,584 LUTRAM /
+65 DSP**。Vivado 报告 `ram_style="block"` 不可满足并回退到 LUTRAM；WNS 也由 **−0.251 ns** 降至
+**−0.440 ns**。虽然功能测试通过，BRAM 映射破坏、LUT 增加 5,198 且时序变差，因此拒绝该写法，
+保留原 RAM 模块模板。候选和 OOC 报告位于 `.work/pe_writefirst_ram_20261007/`。
