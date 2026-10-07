@@ -305,3 +305,10 @@ RTL 复现：`make -C rtl/engines matrix-mqr4-final-stream`。该回归使用六
 这里的 panel 接口是一拍返回完整逻辑 panel 的测试模型，**不是 DDR 字节计数**；16 次 panel read 不能乘以接口 payload 宽度冒充真实 DDR 流量。非计算窗口尚未按取数、验证、输出/drain 分解，不应把全部 57 cycles 都称为 L1 仲裁阻塞。下一轮通用结构重点是保持分组 MAC 连续运行、由标签/FIFO 将 group partial/scale 处理与 child 启动和结果发布解耦；必须保留完整 group reduction、异常排空、兼容消费者与实际 DDR/L1 地址生命周期。先消除短命令重启/供给空窗，再由同精度多行 prefill 和完整 decode A/B 决定削减 PE；当前测量不支持先砍半并宣称不损失性能。
 
 日志：远端 `.work/mqr4_final_prefetch_20261007/production.long.log`。计时 hook 在通用 Matrix TB 中，复现命令仍为 `make -C rtl/engines matrix-mqr4-long-group`。
+
+
+### 13.2 生产目录综合复现
+
+源码校正后，远端 `soc/vivado/run_matrix_vector_ooc_xc7a200t.tcl` 在真实生产目录完成通用配置（Scalar=1、Vector=1、W4A8-only=0），结果与冻结候选逐项一致：**53,971 LUT、39,713 FF、47 DSP、53 RAMB36+17 RAMB18、LUTRAM=0、120 MHz WNS −0.669 ns/TNS −28.338 ns/108 endpoints、WHS −0.046 ns/32 endpoints**。本机/远端 31 个输入 RTL 的 post-run SHA-256 相同。报告在 `.work/mqr4_final_prefetch_20261007/production_ooc/`；自动 source/config manifest 是 OOC 脚本本轮新增的后续运行功能，本次运行的哈希另存 `postrun_source_sha256.json`。
+
+未使用旧 16-lane controller 的 57,366 LUT 报告推算收益，未改变 CPU/SoC 配置。生产 Direct 带 panel_gaps 及 K256/896/4864 Matrix 数值/计时回归通过；完整 DDR 对话的 token/s、Matrix/Complex overlap、DDR 利用率仍须用同版本完整模型重新测量，当前报告不构成这些验收。

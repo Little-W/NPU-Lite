@@ -6535,3 +6535,8 @@ shared-MAC 请求 65,536 cycles；测试没有 DDR timing，不能据此代表 Q
 长 K 回归增加 Direct acceptance→completion、PE window 和 panel 握手计数，不修改 DUT。远端实际生产 K256/896/4864 数值检查通过：每 group child 121 cycles、PE window 64、panel read 16；K4864 合计 task=4598/window=2432，2166 cycles 在有效计算窗口之外。阶段量化 II=2 已不是主要空窗；下一步先拆分 Direct 供给、命令启动和输出/drain，不能直接归为 DDR 等待。详见《NPU计算与访存平衡及分块重叠设计》13.1。
 
 复核远端发现旧 Direct requant controller，已经同步当前 Matrix 源码。Matrix/Vector OOC 脚本将时钟 XDC 放在 synth_design 前，并保存实际 source SHA-256 与配置，防止不一致报告参与面积对比；不改变 CPU/SoC 配置。更正后生产 OOC 正在执行，冻结同源实验与该报告分别保留。
+
+
+### 2026-10-08：校正源码后的生产 OOC 完成
+
+远端真实生产 Matrix/Vector OOC 完成，同源冻结候选的 53,971 LUT/39,713 FF/47 DSP 及 setup/hold 结果均复现。31 个输入 RTL 的本机/远端 SHA-256 相同；生产 Direct panel_gaps、Matrix K256/896/4864 数值回归通过。报告与 post-run 哈希在 `.work/mqr4_final_prefetch_20261007/production_ooc/`；120 MHz 和 hold 尚未通过，完整 DDR 对话性能未据此验收。

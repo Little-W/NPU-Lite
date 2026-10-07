@@ -2411,6 +2411,6 @@ FINAL 原来逐列重复读取 packed shift，并在每个缩放结果后重启�
 
 同源完整通用 Matrix/Vector、综合前约束 8.333 ns/0.235 ns、Vivado 2024.2、XC7A200T：LUT **54,063→53,971（−92）**，FF **40,213→39,713（−500）**，DSP 47、RAMB36/18 53/17、LUTRAM 0 不变。120 MHz setup WNS **−1.040→−0.669 ns**、TNS **−34.844→−28.338 ns**、失败端点 **112→108**；hold 均 −0.046 ns/32 endpoints。相同 DCP 按 100 MHz/0.2 ns 复核，setup **+0.662→+1.033 ns**，hold 仍 −0.011 ns/16 endpoints。**120 MHz 和 hold 尚未通过**，不是布局布线验收。
 
-额外注册 ACCUM arithmetic ownership 的组合候选为 54,086 LUT、40,231 FF、120 MHz setup −0.477 ns/TNS −19.044 ns/95 endpoints。相对整块预取多 115 LUT/518 FF，暂保留为时序实验，未替换本项生产版本。原源快照、candidate SHA-256、utilization/timing 报告位于 `.work/mqr4_final_prefetch_20261007/`。面积比较仅使用冻结且同源的快照；远端生产目录曾含旧 16-lane requant controller 的 57,366 LUT 报告不是当前代码基线，已识别并启动源码校正后的重新综合。
+额外注册 ACCUM arithmetic ownership 的组合候选为 54,086 LUT、40,231 FF、120 MHz setup −0.477 ns/TNS −19.044 ns/95 endpoints。相对整块预取多 115 LUT/518 FF，暂保留为时序实验，未替换本项生产版本。原源快照、candidate SHA-256、utilization/timing 报告位于 `.work/mqr4_final_prefetch_20261007/`。面积比较仅使用冻结且同源的快照；远端生产目录曾含旧 16-lane requant controller 的 57,366 LUT 报告不是当前代码基线，已识别并完成源码校正后的重新综合：生产报告同为 53,971 LUT/39,713 FF/47 DSP，120 MHz WNS −0.669 ns，31 个输入 RTL SHA-256 与本机匹配。
 
 功能/周期回归证据另记功能日志；不将 FINAL 的阶段收益宣称为整个模型 token 收益。通用 Matrix/Vector 53,971 加前次 Complex 60,441 为 114,412 LUT，仍未满足计算单元总预算，也不等于同次全 SoC 资源报告。
