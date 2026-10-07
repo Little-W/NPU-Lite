@@ -2235,3 +2235,13 @@ Mixed-FMA 的每个 L1 请求标签原先为 29 bit：20-bit fault address、读
 远端 XC7A200T、Vivado 2024.2、generic Complex OOC 的同源 A/B 已重复验证。两轮基线/候选结果相同：Complex 顶层 **61,296→60,748 LUT（−548，约 −0.89%）**、FF **39,945→39,922（−23）**，12 RAMB36、92 DSP 不变；WNS **+0.365→+0.370 ns**。层级统计中 mixed-FMA stream 从 4,929 降至 4,815 LUT；FIFO 单体 LUT 计数受综合映射变化影响并未下降，因此面积结论只按完整 Complex 顶层 A/B 统计，不把 bit 数减少直接等同于 FIFO LUT 收益。
 
 使用候选 stream 的 `tb_npu_complex_engine` Verilator 仿真通过，覆盖 FP32/FP16 Mixed-FMA 计算与写回；候选 RTL lint 通过。综合报告与复跑日志位于 `.work/complex_tag_compact_20261007/`。此项是通用标签编码压缩，不依赖模型或 workload。
+
+### 7.146 MQR4 删除冗余整条描述符寄存器（Matrix/Vector OOC 正向，2026-10-07）
+
+MQR4 接收描述符时已经把执行所需字段分别锁存到窄寄存器，但又把完整 2048-bit `desc_i` 保存到 `desc_q`，供下一周期的描述符校验器读取。候选让校验器直接检查握手周期的 `desc_i`，并在握手时锁存 `desc_valid`；后续执行仍使用原先锁存的字段，接口、描述符 ABI、执行周期与错误状态语义不变，移除 `desc_q` 的 2048-bit 寄存器。
+
+`make -C rtl/engines matrix-mqr4-scale` 的 1,013 项算术用例通过，`make -C rtl/engines matrix-mqr4-exec` 的 MQR4 v2/v3/v4、compact-wide、两行归约、尾列和 readback 回归通过。远端 Vivado 2024.2、XC7A200T、100 MHz、0.2 ns uncertainty 的 MQR4 controller OOC：LUT **7,929→7,919（−10）**，FF **7,544→5,558（−1,986）**，setup slack **+1.040→+0.904 ns**。集成 `npu_matrix_vector_engine` 同源 OOC A/B：LUT **66,445→66,404（−41）**，FF **50,164→48,177（−1,987）**；setup slack **+0.909→+0.893 ns**，hold slack 两边均为 **−0.011 ns**。因此收益以删除约 2K 个 FF 为主，同时有小幅 LUT 减少；没有改变 PE 数、吞吐或执行延迟。该优化适用于通用 MQR4 描述符，不依赖 Qwen 或特定模型。
+
+集成报告与候选源码保存在 `.work/mqr4_desc_reg_20261007/`，远端完整 OOC 报告目录为 `ua437-tcp-relay:/media/proj_tmp/Transformer_NPU/.work/mqr4_desc_reg_20261007/mv_{baseline,candidate}/`。
+
+同轮探索的状态机 `FSM_ENCODING="sequential"` 对当前自动综合结果没有面积变化；把 Q31 乘法改成有符号高 limb 与无符号低 limb后，MQR4 controller OOC 增加 **87 LUT**（7,929→8,016），故两项均不进入生产 RTL。

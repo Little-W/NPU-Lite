@@ -52,7 +52,6 @@ module npu_matrix_mqr4_controller #(
     DONE
   } state_t;
   state_t state_q, mem_resume_q;
-  logic [2047:0] desc_q;
   logic desc_valid_q;
   logic mem_write_q;
   logic [19:0] mem_addr_q;
@@ -233,9 +232,9 @@ module npu_matrix_mqr4_controller #(
     pipe_direct_pending_q || pipe_direct_inflight_q
       ? direct_group_q : group_q;
 
-  /* Capture the execution fields with the command.  The full descriptor
-   * validator continues to inspect desc_q, while the executor consumes these
-   * stable registers instead of keeping wide decoder wires on request paths. */
+  /* Capture only execution fields and the validator result with the command.
+   * Keeping a second 2048-bit descriptor register served no execution state;
+   * the decoder can validate the accepted input while it is present. */
   always_ff @(posedge clk_i or negedge reset_n) begin
     if (!reset_n) begin
       desc_first <= 1'b0;
@@ -476,7 +475,7 @@ module npu_matrix_mqr4_controller #(
    * validation still covers the complete frozen ABI in the decoder. */
   /* verilator lint_off PINCONNECTEMPTY */
   npu_matrix_mqr4_desc_decode u_desc_decode (
-    .desc_i(desc_q), .valid_o(desc_valid), .v2_o(),
+    .desc_i(desc_i), .valid_o(desc_valid), .v2_o(),
     .compact_wide_o(), .phase_o(), .first_o(), .last_o(),
     .rows_o(), .n_o(), .k_o(), .tile_base_o(), .tile_cols_o(),
     .total_tiles_o(), .source_addr_o(),
@@ -661,7 +660,6 @@ module npu_matrix_mqr4_controller #(
     if (!reset_n) begin
       state_q <= IDLE;
       mem_resume_q <= IDLE;
-      desc_q <= '0;
       desc_valid_q <= 1'b0;
       mem_write_q <= 1'b0;
       mem_addr_q <= '0;
@@ -801,15 +799,13 @@ module npu_matrix_mqr4_controller #(
           context_before_scratch_q <= 1'b0;
           batch_row_q <= 0;
           if (task_fire) begin
-            desc_q <= desc_i;
+            desc_valid_q <= desc_valid;
             state_q <= CHECK;
           end
         end
         CHECK: begin
-          /* Register the potentially broad descriptor contract before it
-           * controls memory/FSM enables.  VALIDATE is an intentional timing
-           * boundary; one setup cycle is immaterial beside tile execution. */
-          desc_valid_q <= desc_valid;
+          /* Capture derived profile sizes after the accepted descriptor's
+           * validity result has been registered at the task handshake. */
           group_count_q <= desc_k[12:7];
           profile_bytes_q <= profile_bytes;
           profile_entry_count_q <=
