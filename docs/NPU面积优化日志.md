@@ -2174,3 +2174,13 @@ BRAM/DSP 不变；PE[0] 组合核 LUT **3,260→3,537（+277）**。WNS **−0.2
 中，基线 **2,166 LUT / 621 FF / 12 RAMB36**，候选 **2,232 LUT / 621 FF / 12 RAMB36**；WNS 均为
 +0.942 ns。候选增加 66 LUT，故不进入整阵列综合和生产 RTL。差分 RTL、测试和报告位于
 `.work/pe_output_add_share_20261007/`。
+
+### 7.139 MQR1 prior-result 与 output-zero-point 预加窄化（requant OOC 拒绝，2026-10-07）
+
+针对末级 `rounded + prior_result + output_zero_point`，尝试先将两个 INT32 偏置合成精确 33-bit 和，再与
+rounded 值做 36-bit 相加，保持完整 signed range 与 saturate 语义。Verilator 的 generic/symmetric requant
+testbench 通过。远端 XC7A200T、Vivado 2024.2、16 lanes、21-bit activation sum、通用 affine correction、Q31
+low-7、8.333 ns OOC：基线 **6,484 LUT / 7,911 FF / 65 DSP**，候选 **7,023 LUT / 7,911 FF / 65 DSP**；
+WNS +2.781→+2.808 ns。候选增加 539 LUT，说明原三操作数表达式映射更紧凑；不合入。Icarus 在原 baseline
+testbench 上也触发运行时内部断言，因此本轮功能验证采用 Verilator。候选与报告位于
+`.work/mqr_offset_add_narrow_20261007/`。
