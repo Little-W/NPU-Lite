@@ -346,3 +346,10 @@ RTL 复现：`make -C rtl/engines matrix-mqr4-final-stream`。该回归使用六
 仅权重的 DDR 90% 下界约 5,405 cycles，已经高于流水 L1 对照的 4,429；单行 decode 的裸算力足够，但真实供给、重复流量及依赖空窗仍需完整 DDR A/B。M>1 prefill 重用权重后算术强度增加，可能直接成为 compute-bound，此时较低 DDR duty cycle 可以是正确结果，不应为了数字 90% 强行重复读权重。两 PE 的 MAC 下界就需 4,864 拍，还未加入控制和量化，因此本轮没有减半 PE。
 
 日志 `.work/pe_seed_fold_20261008/production.supply.log`；硬件面积回归 `.work/pe_seed_fold_20261008/`。新增 phase/backpressure 观测不改变 DUT 或旧默认数值测试。
+
+
+### 14.2 Complex 缩减资源之前的供给门槛
+
+当前通用 Complex 在综合前 120 MHz 约束下为 60,975 LUT；原 60,441 是旧约束/源文件口径，不能当成新结构收益。shared-FMA 前端约 5,332 LUT，两个 mixed FMA 约 4,899/4,904 LUT，两路 online FP32-only FMA 约 1,203/1,202 LUT；去掉后两者的理论面积上限仅约 2,405 LUT，并不足以解决整个计算单元预算，还必须重排 online softmax/PV 的 issue/tag/退休。
+
+64-bit L1 一拍最多承载两 FP32 或四 FP16 元素，三输入 FMA 若没有驻留/广播，实际操作供给还要除以源操作数数量。应按各指令的 operand reuse、读写总 beat、归约 latency、在途 tag 和有效 MAC/FMA 流水计数评价 lane 数，不能只由接口宽度认定所有指令可无损减半。每元素 SiLU/RoPE 等可在合法 tile 完成后消费；row 范围统计仍须等完整统计。当前没有完成少 lane Complex 的完整 DDR 对照，本轮不减少它的通用运算能力。

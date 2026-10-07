@@ -6549,3 +6549,8 @@ shared-MAC 请求 65,536 cycles；测试没有 DDR timing，不能据此代表 Q
 长 group TB 增加各 Direct child 状态占用与 scalar L1/panel ready 停顿。新增 `make -C rtl/engines matrix-mqr4-supply-profile` 保持原 single-beat 默认，再用两拍、16 在途的 pipelined L1 比较同一算术；两种 oracle 都通过。K4864 child 121→101、A fill 32→18、store/wait 16→10、PE window 64 不变；完整三阶段 5239→4429。该收益来自 TB 供给合同，**不是生产 RTL/DDR/token 收益**，没有通过减少 CModel 估算周期宣称达标。细节见《NPU计算与访存平衡及分块重叠设计》第 14 节和 `.work/pe_seed_fold_20261008/production.supply.log`。
 
 新增 `matrix-pe-seed-accum` 使完整初值数值门禁可从生产目录复现；默认测试仍维持既有输入/响应时序。完整对话、DDR 利用率、Matrix/Complex overlap 和 120 MHz/hold 仍待验收。
+
+
+## 2026-10-08：Complex OOC 约束与基线可追溯
+
+Complex OOC 脚本改为综合前加载 120 MHz clock/uncertainty，记录实际源 SHA-256 和 profile，保持 generic 默认。远端综合成功；资源/时序和工作区源文件边界只记录于面积日志 7.165。CPU/SoC RTL 与通用算子能力不变。后续 lane 削减仍须验证 issue/tag/退休、数值合同和完整 DDR 性能，不能由 isolated 接口宽度推定不损失性能。

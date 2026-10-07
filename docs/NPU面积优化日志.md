@@ -2440,3 +2440,12 @@ FINAL 原来逐列重复读取 packed shift，并在每个缩放结果后重启�
 远端逐拍旧/新对照 12,000 拍和独立全 48-bit seed/overflow/W4A8/W8A8/W6A8/W16A16/SHIFT oracle 384 项通过；Direct 默认、panel_gaps、INT16 饱和、阵列及完整 MQR4 回归通过，长 K256/896/4864 周期均不变。功能和供给实验另记功能日志。快照、脚本、源 SHA-256、报告和原始日志位于 `.work/pe_seed_fold_20261008/`。
 
 新 Matrix/Vector 加旧通用 Complex 60,441 为 **112,528 LUT**，仍高于计算单元预算；Complex 旧报告是在综合后加 clock 的口径，不能据此宣称当前同源全 SoC 或 120 MHz FPGA 已通过。Complex 正在以综合前约束重新建立通用基线，不将 profile 裁剪作为通用面积收益。
+
+
+### 7.165 Complex 通用 OOC 改为综合前约束，并记录真实源文件（2026-10-08）
+
+此前脚本在 `synth_design` 后才建立 clock；其 60,441 LUT 报告不能与 Matrix 的综合前 120 MHz 口径直接比较。`run_complex_ooc_xc7a200t.tcl` 现在提前读入 8.333 ns/0.235 ns XDC，并保存 21 个输入源 SHA-256 和 profile/threads 配置。未修改 CPU/SoC RTL，也未选择模型特化 profile。
+
+当前工作区 Complex 的完整通用快照，Vivado 2024.2、XC7A200T、generic profile、threads=2：**60,975 LUT（logic 60,509，distributed RAM 466）、39,900 FF、120 MHz setup +0.176 ns、hold −0.052 ns/205 endpoints/THS −3.964 ns**。报告保留当前工作区既有 controller/quant-stream 改动，源文件由 manifest 固定；本项不将这些未由本轮提交的 RTL 归入优化收益。与旧综合后约束报告的差值属于基线/约束差异，**不是面积优化结果**；setup 为正亦不代表 hold 或完整 FPGA 实现通过。
+
+面积优先级仍为 slow controller、mixed-FMA stream 前端和共享 FMA 周边/量化供给，不能只缩减几个 4×8 乘法单元期待解决整个预算。新报告/快照在 `.work/complex_constrained_baseline_20261008/`；后续候选必须与这一明确口径做同源对照。Matrix 52,087 + 本项 Complex 60,975 = 113,062 LUT，仅用于预算，非同一次全 SoC 综合总数。

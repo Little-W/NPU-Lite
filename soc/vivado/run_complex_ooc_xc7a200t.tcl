@@ -42,8 +42,24 @@ foreach source $sources {
   if {![file exists $source]} { error "missing source $source" }
 }
 
+# Capture source identity before synthesis; generic and pruned profiles must
+# not be mixed when assessing resource savings.
+set manifest [open [file join $build_dir source_sha256.txt] w]
+puts $manifest [exec sha256sum {*}$sources]
+close $manifest
+set config [open [file join $build_dir configuration.txt] w]
+puts $config "part=xc7a200tfbg484-3 clock_ns=8.333 uncertainty_ns=0.235 profile=$profile threads=$jobs"
+close $config
+
 create_project -in_memory -part xc7a200tfbg484-3
 read_verilog -sv $sources
+# The clock must constrain synthesis, not just the subsequent timing report.
+set clock_xdc [file join $build_dir core_clock.xdc]
+set clock_file [open $clock_xdc w]
+puts $clock_file {create_clock -name core_clk -period 8.333 [get_ports clk_i]}
+puts $clock_file {set_clock_uncertainty 0.235 [get_clocks core_clk]}
+close $clock_file
+read_xdc $clock_xdc
 set synth_args [list -top npu_complex_engine -part xc7a200tfbg484-3 \
   -mode out_of_context -flatten_hierarchy rebuilt]
 if {$profile eq "qwen_base" || $profile eq "qwen"} {
@@ -75,8 +91,6 @@ if {$profile eq "qwen_soc" || $profile eq "qwen_soc_nomixed"} {
   }
 }
 eval synth_design $synth_args
-create_clock -name core_clk -period 8.333 [get_ports clk_i]
-set_clock_uncertainty 0.235 [get_clocks core_clk]
 opt_design
 report_utilization -hierarchical -file $build_dir/utilization_hier.rpt
 report_utilization -file $build_dir/utilization.rpt
