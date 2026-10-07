@@ -172,21 +172,30 @@ module npu_matrix_outer_pe #(
     localparam integer I16_A_NIBBLE = (GROUP/2)*2 + HALF;
     wire [3:0] int16_activation = operand_a_i[I16_A_NIBBLE*4 +: 4];
     wire [7:0] int16_weight = operand_b_i[(GROUP%2)*8 +: 8];
-    wire [3:0] selected_a =
-      (w4a8_weight & {4{mode_w4a8}}) |
-      (int8_activation & {4{mode_int8}}) |
-      (int16_activation & {4{mode_int16}});
-    wire [7:0] selected_b =
-      (w4a8_activation & {8{mode_w4a8}}) |
-      (int8_weight & {8{mode_int8}}) |
-      (int16_weight & {8{mode_int16}});
-    wire selected_a_signed =
-      mode_w4a8 |
-      (mode_int8 && (HALF == 1)) |
+    logic [3:0] selected_a;
+    logic [7:0] selected_b;
+    logic selected_a_signed;
+    logic selected_b_signed;
+    always @* begin
+      selected_a = 4'd0;
+      selected_b = 8'd0;
+      if (mode_w4a8) begin
+        selected_a = w4a8_weight;
+        selected_b = w4a8_activation;
+      end else if (mode_int8) begin
+        selected_a = int8_activation;
+        selected_b = int8_weight;
+      end else if (mode_int16) begin
+        selected_a = int16_activation;
+        selected_b = int16_weight;
+      end
+    end
+    assign selected_a_signed =
+      mode_w4a8 ||
+      (mode_int8 && (HALF == 1)) ||
       (mode_int16 && (I16_A_NIBBLE == 3));
-    wire selected_b_signed =
-      mode_w4a8 || (mode_int8 && w6a8_i) ||
-      (mode_int8 && !w6a8_i) ||
+    assign selected_b_signed =
+      mode_w4a8 || mode_int8 ||
       (mode_int16 && ((GROUP % 2) == 1));
 
     assign mul_a[mul_idx] = selected_a;

@@ -1830,6 +1830,38 @@ shell **23,820 LUT**。该快照的 LUTRAM 超过 2,000 门槛，post-synth setu
 该层级快照说明降 Scheduler 槽数不能同时满足功能与并行调度，后续应优先在 SoC shell、DMA
 控制锥及可综合存储结构上找可等价化简的重复逻辑，或者明确评估保性能的微架构重组。
 
+### 7.114 SoC I/D cache tag BRAM 映射可行性探针（2026-10-07，未合入）
+
+为定位 SoC post-synth 中 5,594 LUTRAM 的来源，在 XC7A200T、Vivado 2024.2、100 MHz 下单独综合了当前异步 tag 阵列及同步 BRAM 1R1W 候选。探针使用 I-cache 2-way/2,048-entry、D-cache 2-way/4,096-entry 的实际几何，比较的 tag+valid 总量为 3,328 LUTRAM 和 764 逻辑 LUT；将 tag 存储改为同步 BRAM 后，存储映射为 4 RAMB36 + 2 RAMB18，tag 模块控制逻辑为 4 LUT，OOC 可少用约 4,088 LUT。
+
+该探针只综合了 tag 存储，不是 cache/SoC 集成结果。I-cache 控制器需要将同步 tag 输出与数据 BRAM 返回拍对齐；D-cache 还通过独立读口执行写探测，不能直接套用单读口 BRAM。当前整机 BRAM 约 364.5/365 RAMB36 等效块，原 cache 容量下增加 tag BRAM 会超资源；与半容量 I/D cache 配置组合时，新增 tag BRAM 有机会由缩小 data RAM 释放的块数覆盖。后续增加了双读口/同步流水候选，见 7.115。
+
+### 7.115 I/D cache tag 同步 BRAM 双读候选（2026-10-07，待整机资源门禁）
+
+将 tag/valid 改成两个同步 BRAM 副本：I-cache 使用一个同步读口，D-cache 的读命中查询和写探测分别使用独立读副本；写入及失效清零广播到副本。对应控制器改为用请求接收沿锁存的 tag/index，在下一拍比较同步 tag/data BRAM 输出，保持 hit 响应一拍延迟。
+
+远端 Vivado 2024.2、XC7A200T 的双读 OOC A/B 顶层同时保留异步基线和同步候选：总量为 **6,722 LUT**，其中基线 tag 为 **6,718 LUT**（5,504 LUTRAM、1,214 logic LUT），同步候选为 **4 LUT**；候选额外使用 **6 RAMB36 + 4 RAMB18**，约 8 个 RAMB36 等效块。按 I-cache 2-way/2,048-entry、D-cache 2-way/4,096-entry 几何估算，tag/valid 逻辑约可回收 6.7k LUT。BRAM 代价不可忽略：当前 1 MiB SoC 快照使用 364 RAMB36 + 1 RAMB18，接近器件 365 个 tile 上限；原 cache 容量下不能直接启用该候选，需与减半 I/D cache 配置一起重新跑整机综合。
+
+远端 Verilator 通过同步双读 RAM 的独立地址读写测试、D-cache 两个 tag 读副本的不同地址并行测试，以及 2-way I-cache 同组冲突下的 miss、refill、两路 hit 小型集成仿真；hit 不再发出外部 AR 且返回数据正确。`make -C soc lint-alkaid lint-integration` 通过。SoC bare-metal smoke 因远端预期 GCC 安装缺少 `string.h`，未能进入软件编译/仿真，不能记为通过。半容量 I/D cache 与此 tag 候选的整机 post-synth 已在远端启动，8 线程，PID `3693011`，构建目录 `.work/area100k_tagbram_cachehalf_20261007/`，启动日志 `.work/area100k_tagbram_cachehalf_20261007.launch.log`。在报告产出前不视为整机 LUT/BRAM/时序验收；候选仍待资源门禁。
+
+### 7.116 SoC 当前面积分布与 100k 缺口（2026-10-07）
+
+当前最近一份 1 MiB、AreaOptimized_high post-synth 报告为 `.work/soc_l1_bc_aligned_20261007/`：总计 **122,182 LUT**，距 100,000 目标 **22,182 LUT**；Matrix/Vector **36,805**（其中 Matrix **35,805**）、Complex **20,632**、L1BUF **13,585**、External Descriptor Loader **6,261**、DMA **7,355**、Scheduler **8,160**、Program Sequencer **1,852**、SoC shell **23,820 LUT**。L1BUF 的 1 MiB 主存已映射为 256 RAMB36，没有 L1 LUTRAM；全芯片当前使用 364 RAMB36 + 1 RAMB18，BRAM 余量极小。post-synth setup WNS 为 **−11.511 ns**，所以面积目标和时序目标都未通过。
+
+该报告仍使用分布式 tag RAM，不能把 7.115 的局部节省从 122,182 直接扣成整机结果。即使全几何 6.7k LUT tag 节省完整兑现，仍至少有约 **15.5k LUT** 需要从其他模块收敛；而半缓存下 tag 基线规模也会随 entry 数下降。后续优先级是等待当前半容量+同步 tag 整机报告，随后从 6.3k LUT 的 descriptor loader、Scheduler/descriptor 控制存储、Matrix requant 与 SoC shell 中筛选千级 LUT 级候选；每项需做同配置 OOC A/B 和功能门禁，不凭写法“更底层”推定面积必然下降。
+
+### 7.117 L1 compact-A 64B 对齐半交换候选（OOC 正向，等待 ABI/整机验证）
+
+当前 compact-A 的每个 K-group 按 `align_up(M * root_bytes, 8)` 紧凑存放，W4A8 的 M=1 每组仅 8 字节；L1BUF 因此要为 A 保留 16-bank 通用旋转网络。临时候选要求每组 A 起始地址对齐到 64 字节，使 A/B/C 都只需选择 bank 两半交换。远端 XC7A200T、Vivado 2024.2、1 MiB L1BUF、相同的 `PANEL_BC_64B_ALIGNED=1` OOC A/B 得到：基线 **15,805 LUT**，候选 **12,377 LUT**，减少 **3,428 LUT（21.7%）**；FF 均为 3,875、LUTRAM 均为 402、BRAM 均为 256 tile。100 MHz setup WNS 从 **−0.791 ns** 改善到 **−0.122 ns**，失败端点从 30 减为 10；局部时序仍未转正。候选 Verilator panel 地址回归通过，覆盖 compact A、对齐 B/C、W4A8/W4A4 及地址错误。
+
+此结果来自隔离参数和临时 RTL，不代表当前 SoC 已使用这条数据布局，也不可以直接将 3,428 LUT 从整机报告扣减。要启用它，compiler packer、L1 scratch 分配和 Direct Array controller 的 `compact_a_group_bytes` 必须共同改成 64B group stride；每组填充会增加激活面板空间和搬运量，尤其 M=1 W4A8 的单组占用从 8B 增至 64B。因此下一步必须先核实当前模型所有 compact-A producer/consumer、评估 DDR/L1 搬运增长，再做编译器包回归和同配置完整 SoC 综合。未通过这些门禁前，不改变生产 ABI/参数。脚本、临时 RTL、仿真和远端 OOC 报告位于 `.work/l1_a64_aligned_ooc_20261007/`。
+
+对保留的 Q25FUL2 32K 结构图（2026-09-20，`whole_token_executable=false`，仅用于布局代价静态估算）统计，697,624 条 compact-A DIRECT_GEMM 全为 M=1：688,128 条 INT16×INT16、9,496 条 W4A8；A 组步长均为 8B。按每组 64B 地址步长推算，逻辑 group span 从约 360.8 MB 增到 2,886.6 MB，8.0 倍；不同 source tensor 的区域和从 8.52 MB 增到 68.17 MB。该数字是展开指令图上的 L1 地址/逻辑跨度，不是 DDR 实际传输量，且结构图不是可执行 release 包；但足以说明全局 64B padding 会显著扩大 A 布局和 L1 周转压力。该候选暂不进入生产，后续只在不扩大紧凑数据布局的方案上继续压缩旋转网络。
+
+### 7.118 Compact-A barrel 旋转改为共享 one-hot 选择（OOC 拒绝，2026-10-07）
+
+为避免 64B 填充导致 compact-A 数据布局扩张，另测了共享 start-bank 译码、16 路 one-hot AND/OR 的任意 bank 旋转。Verilator 全 bank 地址回归通过，但 XC7A200T、Vivado 2024.2、1 MiB L1BUF、B/C aligned OOC 得到 **21,716 LUT**，相同源基线 **15,805 LUT**，增加 **5,911 LUT（37.4%）**；FF 基本不变，BRAM 仍为 256 tile。setup WNS 为 −0.183 ns，优于基线 −0.791 ns，但面积显著恶化，故拒绝该写法，不进入生产 RTL。报告和临时文件位于 `.work/l1_onehot_rotate_ooc_20261007/`。
+
 ### 7.119 外部描述符任务上下文收窄至 1728 bit（OOC 正向，SoC 综合待完成，2026-10-07）
 
 当前外部描述符只由 opcode 48 的 MQR4 和 opcode 50 的 Dynamic-A8 Complex 使用。MQR4 解码器要求
@@ -1851,3 +1883,64 @@ SoC Qwen 参数、Vivado generic 和 Make 入口现已接入 `NPU_DESC_CONTEXT_W
 `.work/area100k_cachehalf_desc1728_20261007/`；同配置但未收窄 descriptor 的前一轮仍在
 `.work/area100k_tagbram_cachehalf_20261007/`。在整机 LUT/BRAM 与时序报告生成前，不将 930 LUT OOC
 差值外推为整机收益，也不宣称达到 100k 目标。
+
+### 7.120 通用 Matrix/Vector 与 Complex OOC 当前基线（2026-10-07）
+
+为给后续通用 NPU 面积优化建立同工具、同器件的对照，在远端 Vivado 2024.2、
+`xc7a200tfbg484-3` 上分别综合当前工作树的 `npu_matrix_vector_engine` 和
+`npu_complex_engine`，未启用 Qwen-only 参数裁剪。Matrix/Vector OOC 使用 10 ns 时钟；Complex OOC
+使用 8.333 ns 时钟，因此面积可作层级热点参考，时序数值需按各自约束理解。
+
+| OOC 顶层 | Slice LUT | FF | RAMB36 + RAMB18 | DSP | setup WNS | hold WHS |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Matrix/Vector | 65,678 | 50,169 | 53 + 17 | 79 | +0.994 ns @ 100 MHz | −0.011 ns，16 endpoints |
+| Complex | 61,296 | 39,945 | 12 + 0 | 92 | +0.365 ns @ 120 MHz | −0.025 ns，146 endpoints |
+
+Matrix/Vector 层级中，`npu_matrix_engine` 为 60,123 LUT，Vector engine 为 3,009 LUT；Matrix Direct
+Array 为 46,828 LUT，其中 controller 17,251、requant pipeline 10,962、PE 阵列
+`npu_reconfigurable_matrix_vector_array` 为 23,641 LUT。Scalar 控制路径约 4,492 LUT。Complex
+层级中 controller 为 17,451 LUT，RMS-A8 stream 为 4,211 LUT，Dynamic-A8 stream 为
+3,250 LUT，Online Softmax/PV 为 2,623 LUT；四条混合 FMA 流水合计约 12,514 LUT。
+
+按 Matrix engine（不含 Vector ALU）加 Complex 计算，当前通用 OOC 合计约 **121,419 LUT**，比
+80,000 LUT 上限高 **41,419 LUT**；若按完整 Matrix/Vector 顶层计，则合计 **126,974 LUT**。
+两项 OOC 的 setup slack 为正，但 hold 均有少量失败；这不是 SoC 综合或 FPGA 部署通过结论。
+下一步面积实验优先针对 Matrix Direct Array 控制与 requant 数据通路和 Complex controller/FMA
+共享结构，保留通用命令语义；每个候选都需同参数 OOC A/B、功能回归及 setup/hold 检查。
+
+报告与日志位于远端 `.work/npu_area_baseline_20261007/mv_retry/` 和
+`.work/npu_area_baseline_20261007/complex/`。Matrix OOC 首次尝试因临时脚本遗漏
+`npu_matrix_base_mul4x8.sv` 失败；修正文件列表后完成综合，本文只引用修正后的结果。
+
+### 7.121 MQR1 低 7 位折叠乘积候选（OOC 拒绝，2026-10-07）
+
+针对 requant pipeline 的 Q31 乘积尝试不物化乘积低 7 个零位，并将这 7 位折入 shift；shift 1–6
+走左移支路，shift 7–63 走右移支路。与通用 MQR1 RTL 的 99 组 lane 向量差分回归通过，覆盖
+随机正负累加值、zero point 及完整 shift 范围。但 XC7A200T、Vivado 2024.2、32 lane 独立 OOC
+显示候选为 **21,783 LUT**，基线为 **15,397 LUT**，增加 **6,386 LUT（41.5%）**；FF 均为
+18,009，DSP 均为 161，100 MHz setup WNS 均为 +3.096 ns。额外的 shift 分支和宽左移选择网络抵消
+了 8 个乘积位的节省，因此候选拒绝，不进入生产 RTL。
+
+Direct Array 集成 OOC 暂未完成：基线与候选都被 controller 第 219 行的常量 part-select
+`desc_i[384 +: 20]` 触发 Vivado `[Synth 8-525] part-select width could not be resolved to a constant`。
+该失败与候选数据通路无关；后续集成 A/B 需在不改变描述符功能的前提下修正综合兼容写法，再运行同配置测试。
+独立综合报告和隔离候选位于远端 `.work/mqr1_foldshift_20261007/pipeline_baseline/`、
+`.work/mqr1_foldshift_20261007/pipeline_candidate/`；候选源码只保存在 `.work`，未改动正式 RTL。
+
+### 7.122 PE 模式输入互斥选择（面积正向，2026-10-07）
+
+PE 的 W4A8、INT8 和 INT16 三种模式由 dtype 与 W4A8 标志互斥。原实现对每个 multiplier 的 A/B
+输入分别生成三路 AND 掩码后 OR 合并；改为互斥 `if/else` 选择，并将 INT8 两个等价的 B signed
+条件化简为 `mode_int8`。乘法器、累加器、吞吐和指令接口均保持不变。
+
+远端 Verilator 的 3,000 周期双实例随机差分通过；正式 PE 的 `outer-pe-packed` 400,000-cycle、
+`outer-pe-w4a8-compact` 测试以及 Direct Array 全回归通过，覆盖 W4A8、INT8、INT16、W6A8、
+MQR1/MQR2/MQR3、累加、长 K 和多 tile。Vivado 2024.2、`xc7a200tfbg484-3`、100 MHz 同参数 OOC
+A/B：单 PE **2,270→2,166 LUT（−104，−4.6%）**；Direct Array **47,123→47,016 LUT（−107，
+0.23%）**，FF **32,385→32,379**，RAMB36/RAMB18 **49/16**、DSP **65** 均不变。Direct Array
+setup WNS **+1.152→+1.291 ns**，hold WHS **+0.013 ns** 不变，均无失败端点。独立 PE 与 Direct
+Array 报告位于远端 `.work/matrix_pe_mode_mux_20261007/`。
+
+Direct Array A/B 两边使用了同一临时 controller 副本，将 `desc_i[384 +: 20]` 改写为等价的
+`desc_i[403:384]`，只为绕过 Vivado 对原 part-select 的解析错误；该 controller 改写没有进入正式
+RTL，因而 A/B 差异仅来自 PE 模式选择。面积收益较小，但已在集成层确认且时序未退化。
