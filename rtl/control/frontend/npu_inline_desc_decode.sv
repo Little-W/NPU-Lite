@@ -70,6 +70,20 @@ module npu_inline_desc_decode (
   logic [31:0] direct_group_count;
   logic [9:0]  direct_requant_profile;
   logic [20:0] direct_requant_addr;
+  // Only a legal K >= 256, K <= 4864 and K%128==0 may reach
+  // the AWQ profile-range check. K's encoded maximum is 16384;
+  // floor(K/128)-1 therefore fits seven bits on every valid path.
+  // Keep the invalid K checks independent rather than propagating a
+  // 32-bit underflow/multiply through the final admission predicate.
+  wire [6:0] direct_awq_tail_groups = direct_k[13:7] - 7'd1;
+  wire [8:0] direct_awq_profile_span = direct_ultra_compact_requant
+      ? {2'd0, direct_awq_tail_groups}
+      : direct_compact_requant
+          ? {1'd0, direct_awq_tail_groups, 1'b0}
+          : ({2'd0, direct_awq_tail_groups} +
+             {1'd0, direct_awq_tail_groups, 1'b0});
+  wire [10:0] direct_awq_profile_end =
+      {1'b0, direct_requant_profile} + {2'd0, direct_awq_profile_span};
   wire         direct_compact_requant = cmd_i[3] && cmd_i[5] &&
     ({cmd_i[37:36], cmd_i[31:30], cmd_i[11:6]} != 10'd0);
   wire         direct_ultra_compact_requant = direct_compact_requant &&
@@ -869,10 +883,7 @@ module npu_inline_desc_decode (
              (direct_requant_profile != 10'd0 &&
               direct_k >= 32'd256 && direct_k <= 32'd4864 &&
               direct_k[6:0] == 7'd0 &&
-              ({22'd0, direct_requant_profile} +
-               (((direct_k >> 7) - 1'b1) *
-                (direct_ultra_compact_requant ? 32'd1 :
-                 direct_compact_requant ? 32'd2 : 32'd3))) <= 32'd1023)))) &&
+              direct_awq_profile_end <= 11'd1023)))) &&
           (!payload[5] ||
            (payload[3]
              ? direct_compact_requant

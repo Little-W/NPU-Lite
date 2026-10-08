@@ -2892,3 +2892,10 @@ L1普通写口把动态client mux改成grant one-hot masked-OR：**15372→17106
 compact/legacy profile共享两个奇偶归一化payload，16列仅保留固定列写使能。weight multiplier/shift/zero寄存器从主FSM的变量索引写改为独立每列FF；保持复位、成功响应/错误验证、compact尾列和两个profile格式。不增拍、不改变乘数或计算顺序。
 
 以上述42337 LUT联合实现为基线，完整通用Matrix/Vector OOC **41901 LUT（−436） /37669 FF /71 DSP /29.5 BRAM /0 LUTRAM**；setup **+1.588→+2.008ns**，TNS0；未布局hold保持−.011ns/THS−.171ns/16端点。PE/array/context/Direct/MQR4和K=4864完整回归PASS（76.53秒）。证据远端`.work/matrix_mqr4_profile_write_20261009/`。本项尚未全核验证，不把OOC正setup视为部署通过。
+
+
+### 7.203  Inline AWQ profile 范围验证的有界算术（2026-10-09）
+
+Direct inline的AWQ验证原以32-bit减法/乘法检查profile末端。合法分支已要求K在256..4864且128整除，因此tail group可用7 bit、profile跨度9 bit、末端加法11 bit表示；无效K检查保留并独立合取，不能通过截断把非法K变成合法命令。三个profile布局、参数L1基址、所有descriptor输出和命令字段不变。
+
+远端原版/候选decode miter逐一覆盖所有K=1..16384、三种flag组合、八个profile边界，再加入100000随机完整命令与48-bit基址，**493216组 valid/engine/opcode/2048-bit descriptor完全一致**。输入/输出均登记的同源decode probe（100MHz/.200ns预约束）**2810→2786 LUT（−24） /1110→1116 FF /8 DSP /0 BRAM /0 LUTRAM**，setup **+.289→+1.425ns**，hold两版+.064ns，TNS/THS0。面积收益小，但直接缩短7.201中Scheduler admission关键算术链；仍须当前源全核核验。证据`.work/inline_profile_bounds_20261009/`。
