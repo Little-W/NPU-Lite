@@ -123,7 +123,7 @@ module npu_complex_mixed_fma_stream (
   logic [33:0] quant_rounded_q;
   logic quant_pack_sign_q;
   logic [1:0] quant_pack_special_q;
-  logic [19:0] slot_src0_q [0:3], slot_src1_q [0:3], slot_dst_q [0:3];
+  logic [19:0] slot_read_addr_q [0:3], slot_src1_q [0:3], slot_dst_q [0:3];
   logic [3:0] slot_count_q [0:3];
 
   wire task_start = task_valid_i && task_ready_o;
@@ -160,37 +160,7 @@ module npu_complex_mixed_fma_stream (
         read_valid = 1'b1;
         read_slot = 2'(slot);
         read_stream = slot_issue_q[slot];
-        if (convert_only_q || f2i_only_q) begin
-          read_addr = slot_src0_q[slot] +
-              (fp16_q && slot_issue_q[slot] != 0 ? 20'd8 : 20'd0);
-        end else if (add_q) begin
-          if (!fp16_q)
-            read_addr = slot_issue_q[slot] == 0
-                ? slot_src0_q[slot] : slot_src1_q[slot];
-          else begin
-            case (slot_issue_q[slot])
-              0: read_addr = slot_src0_q[slot];
-              1: read_addr = slot_src0_q[slot] + 20'd8;
-              2: read_addr = slot_src1_q[slot];
-              default: read_addr = slot_src1_q[slot] + 20'd8;
-            endcase
-          end
-        end else if (!fp16_q) begin
-          case (slot_issue_q[slot])
-            0: read_addr = slot_src0_q[slot];
-            1: read_addr = slot_src1_q[slot];
-            default: read_addr = slot_dst_q[slot];
-          endcase
-        end else begin
-          case (slot_issue_q[slot])
-            0: read_addr = slot_src0_q[slot];
-            1: read_addr = slot_src0_q[slot] + 20'd8;
-            2: read_addr = slot_src1_q[slot];
-            3: read_addr = slot_src1_q[slot] + 20'd8;
-            4: read_addr = slot_dst_q[slot];
-            default: read_addr = slot_dst_q[slot] + 20'd8;
-          endcase
-        end
+        read_addr = slot_read_addr_q[slot];
       end
     end
   end
@@ -249,7 +219,7 @@ module npu_complex_mixed_fma_stream (
   wire choose_write = write_valid && (!read_valid || prefer_write_q);
   wire selected_valid = state_q == ST_RUN && !error_q && (read_valid || write_valid);
   wire [19:0] selected_addr = choose_write
-      ? slot_dst_q[write_slot] + (write_second ? 20'd8 : 20'd0) : read_addr;
+      ? slot_dst_q[write_slot] : read_addr;
   wire [63:0] selected_data = choose_write
       ? slot_result_q[write_slot][write_second] : 64'd0;
   wire [7:0] selected_strb = choose_write ? write_strb : 8'd0;
@@ -459,7 +429,7 @@ module npu_complex_mixed_fma_stream (
           slot_state_q[free_slot] <= SLOT_FILL;
           slot_quant_prep_pending_q[free_slot] <= 1'b0;
           slot_issue_q[free_slot] <= 0; slot_received_q[free_slot] <= 0;
-          slot_src0_q[free_slot] <= src0_row_q +
+          slot_read_addr_q[free_slot] <= src0_row_q +
               (fp16_q ? {8'd0, alloc_block_q, 4'b0000} :
                           {9'd0, alloc_block_q, 3'b000});
           slot_src1_q[free_slot] <= src1_row_q +
@@ -485,10 +455,27 @@ module npu_complex_mixed_fma_stream (
         if (request_admit) begin
           if (read_valid && write_valid) prefer_write_q <= !choose_write;
           if (choose_write) begin
-            if (fp16_q && !write_second && slot_count_q[write_slot] > 4)
+            if (fp16_q && !write_second && slot_count_q[write_slot] > 4) begin
               slot_state_q[write_slot] <= SLOT_WRITE1;
-            else slot_state_q[write_slot] <= SLOT_FREE;
-          end else slot_issue_q[read_slot] <= slot_issue_q[read_slot] + 1'b1;
+              slot_dst_q[write_slot] <= slot_dst_q[write_slot] + 20'd8;
+            end else slot_state_q[write_slot] <= SLOT_FREE;
+          end else begin
+            // Per-slot address progression is captured on queue admission.
+            // The L1 arbitration path selects registered pointers only.
+            for (slot_index = 0; slot_index < 4; slot_index++) begin
+              if (read_slot == 2'(slot_index)) begin
+                slot_issue_q[slot_index] <= slot_issue_q[slot_index] + 1'b1;
+                if (slot_issue_q[slot_index] + 1'b1 < reads_per_block_q) begin
+                  if (fp16_q && !slot_issue_q[slot_index][0])
+                    slot_read_addr_q[slot_index] <= slot_read_addr_q[slot_index] + 20'd8;
+                  else if ((fp16_q && slot_issue_q[slot_index] == 3'd1) ||
+                           (!fp16_q && slot_issue_q[slot_index] == 3'd0))
+                    slot_read_addr_q[slot_index] <= slot_src1_q[slot_index];
+                  else slot_read_addr_q[slot_index] <= slot_dst_q[slot_index];
+                end
+              end
+            end
+          end
         end
         if (response_fire) begin
           if (l1_rsp_status_i != 0 && !error_q) begin

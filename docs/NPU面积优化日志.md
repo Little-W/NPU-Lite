@@ -2629,3 +2629,18 @@ Matrix53,112+Complex46,610的OOC预算和为**99,722 LUT**，当前70,000目标�
 K4864/N16的完整MQR4三个阶段4,631→4,685cycles（+1.17%）；MQR1 grouped长K的3,585→3,699（+3.18%）。这些是明确的时序/面积折中，不能写成吞吐完全无损；32MAC物理峰值和group稳态107～108cycles未降低。数值、反压、cache新旧随机等价及四行指针回归见功能日志。
 
 证据`.work/core_balance_20261008/{rtl_balance_comparison.json,row_pointers_reports,row_pointers_production_match.json}`；生产RTL与采用版OOC **31/31 SHA-256一致**。当前Matrix50,838+Complex46,610的独立OOC预算和为**97,448 LUT**，仍比70,000目标多27,448；不是全SoC同次报告。后续应继续压缩控制/上下文/算子recipe开销，不能仅依据decode roofline无测量砍半Matrix PE。
+
+### 7.177  Complex 流水槽使用寄存读写指针，保持吞吐压缩地址选择逻辑（2026-10-08）
+
+`npu_complex_mixed_fma_stream` 的四个 resident slot 各自保存下一次读取地址。在请求进入 FIFO 时推进该 slot 指针，L1 仲裁只选择已经登记的地址，不再为每个候选 slot 重复组合 FP32/FP16、ADD/FMA/转换的 stream 解码及地址加法。FP16 第二拍写回地址同样在第一拍请求准入后推进。FIFO 保留已准入的原地址、数据和 tag；推进条件不是外部 ready 的假设，反压期间 payload 不变。四槽、共享 FMA、转换合同及算术发射能力未裁剪。
+
+同一 25 源通用配置、Vivado 2024.2、threads=2、xc7a200tfbg484-3，综合前施加 8.333 ns/0.235 ns 约束，综合后 opt_design：
+
+| 实现 | LUT | FF | DSP | BRAM tile | LUTRAM | setup WNS / TNS | hold WHS / THS / 失败端点 |
+| --- | ---: | ---: | ---: | ---: | ---: | --- | --- |
+| 改动前 | 46,610 | 31,480 | 79 | 12 | 878 | +0.455 / 0 ns | −0.052 / −3.655 ns / 169 |
+| 寄存 slot 指针 | **46,107** | **31,454** | 79 | 12 | 878 | +0.455 / 0 ns | −0.052 / −3.655 ns / 169 |
+
+净减 503 LUT（1.08%）、26 FF，无新增 RAM/DSP。完整 engine 与 mixed-stream 两类测试分别运行正常及反压配置，90 项配对周期测量全部相同，数值/尾片/故障 drain/下一任务无 reset 检查通过。raw FP32/FP16/fixed FP16 的 4×256 元素周期仍为 3,860/1,190/3,464；地址逻辑优化不能写成算术性能提升。
+
+证据：`.work/core_overlap_20261008/complex_{baseline,pointer}_reports`、`complex_pointer_cycle_comparison.json`、`complex_pointer_production_match.json`。生产源与候选 25/25 SHA-256 相同。该报告为 OOC setup 结果，hold 尚未闭合，未进行全 SoC place/route。Matrix 50,838 + Complex 46,107 的独立 OOC 面积预算合计 **96,945 LUT**，距离 70,000 目标仍差 26,945；继续压缩 NPU 控制及数据组织，不以 CPU/SoC 裁剪或模型专用开关冒充节省量。
