@@ -54,12 +54,37 @@ MV_ENGINE_SRCS := \
 	context/npu_mv_memory_path.sv \
 	context/npu_matrix_vector_engine.sv
 
+COMPLEX_SRCS := \
+	$(PKG) ../common/npu_sync_sdp_ram.sv ../common/npu_sync_fifo.sv \
+	complex/npu_complex_math_seq.sv \
+	complex/npu_complex_datapath.sv \
+	complex/npu_mixed_fma_pipeline.sv \
+	complex/npu_fp32_add_pipeline.sv \
+	complex/npu_complex_shared_fma_pipeline.sv \
+	complex/npu_complex_fma_pair_share.sv \
+	complex/npu_complex_fp32_add_stream.sv \
+	complex/npu_complex_fp32_mac_stream.sv \
+	complex/npu_complex_fp32_sum_stream.sv \
+	complex/npu_complex_fp16_sum_stream.sv \
+	complex/npu_complex_mixed_fma_stream.sv \
+	complex/npu_complex_dynamic_a8_stream.sv \
+	complex/npu_complex_rms_a8_stream.sv \
+	complex/npu_complex_rope_pipeline.sv \
+	complex/npu_complex_rope_stream.sv \
+	complex/npu_complex_int8_lut_stream.sv \
+	complex/npu_complex_int8_argmax_stream.sv \
+	complex/npu_complex_quant_stream.sv \
+	complex/npu_complex_online_softmax_pv.sv \
+	../common/npu_byte_lookup_table.sv \
+	complex/npu_complex_controller.sv \
+	complex/npu_complex_engine.sv
+
 .PHONY: all test lint dma dma-engine dma-stream dma-stream-prefetch matrix matrix-direct-array matrix-requant matrix-mqr4-wide matrix-mqr4-scale matrix-mqr4-exec matrix-mqr4-final-stream matrix-mqr4-profile matrix-mqr4-group-pipeline matrix-mqr4-accum-pipeline matrix-mqr4-scale-stream matrix-mqr4-long-group matrix-mqr4-supply-profile matrix-pe-seed-accum matrix-mqr4-desc \
 	matrix-cache-credit matrix-array-context matrix-direct-array-verilator base-mul \
 	outer-pe-packed outer-pe-w4a8-compact vector vector-fast vector-serial complex \
 	complex-input-cache complex-rope-pipeline complex-rope-stream fp32-add-pipeline \
 	fp32-mul-pipeline mixed-fma-pipeline complex-fp32-add-stream complex-fp32-mac-stream \
-	complex-online-softmax-pv complex-mixed-fma-stream dma-axis-rx-stream eth-udp-parser \
+	complex-online-softmax-pv complex-mixed-fma-stream complex-shared-fma-stream complex-throughput complex-scalar-add-equivalence dma-axis-rx-stream eth-udp-parser \
 	mv-infra mv-bypass-cache matrix-direct-array-w4a8-profile \
 	mv-l1-request-fifo mv-engine mv-infra-lint clean
 
@@ -68,7 +93,7 @@ all: test
 test: dma matrix matrix-array-context matrix-direct-array matrix-cache-credit matrix-requant matrix-mqr4-wide matrix-mqr4-scale matrix-mqr4-exec matrix-mqr4-group-pipeline matrix-mqr4-accum-pipeline matrix-mqr4-scale-stream matrix-mqr4-long-group matrix-mqr4-supply-profile matrix-pe-seed-accum matrix-mqr4-desc base-mul outer-pe-packed \
 	vector vector-serial complex complex-input-cache complex-rope-pipeline \
 	complex-rope-stream fp32-add-pipeline fp32-mul-pipeline mixed-fma-pipeline \
-	complex-fp32-add-stream complex-fp32-mac-stream complex-mixed-fma-stream eth-udp-parser mv-infra
+	complex-fp32-add-stream complex-fp32-mac-stream complex-mixed-fma-stream complex-shared-fma-stream complex-throughput complex-scalar-add-equivalence eth-udp-parser mv-infra
 
 fp32-mul-pipeline:
 	mkdir -p $(OBJ_ROOT)
@@ -80,14 +105,45 @@ fp32-mul-pipeline:
 
 complex-mixed-fma-stream:
 	mkdir -p $(OBJ_ROOT)
-	$(VERILATOR) $(VFLAGS) -O3 -CFLAGS -O3 -j 8 \
+	$(VERILATOR) $(VFLAGS) --assert -O3 -CFLAGS -O3 -j 8 \
 		--top-module tb_npu_complex_mixed_fma_stream \
 		--Mdir $(OBJ_ROOT)/complex-mixed-fma-stream \
 		$(PKG) ../common/npu_sync_sdp_ram.sv ../common/npu_sync_fifo.sv \
-		complex/npu_mixed_fma_pipeline.sv complex/npu_complex_mixed_fma_stream.sv \
+		complex/npu_mixed_fma_pipeline.sv complex/npu_complex_shared_fma_pipeline.sv \
+		complex/npu_complex_mixed_fma_stream.sv \
 		tb/npu_pipelined_memory_model.sv tb/tb_npu_complex_mixed_fma_stream.sv
 	$(OBJ_ROOT)/complex-mixed-fma-stream/Vtb_npu_complex_mixed_fma_stream
 	$(OBJ_ROOT)/complex-mixed-fma-stream/Vtb_npu_complex_mixed_fma_stream +stall
+
+complex-shared-fma-stream:
+	mkdir -p $(OBJ_ROOT)
+	$(VERILATOR) $(VFLAGS) --assert -O3 -CFLAGS -O3 -j 8 \
+		--top-module tb_npu_complex_mixed_fma_stream -GSHARE_FMA=1 \
+		--Mdir $(OBJ_ROOT)/complex-shared-fma-stream \
+		$(PKG) ../common/npu_sync_sdp_ram.sv ../common/npu_sync_fifo.sv \
+		complex/npu_mixed_fma_pipeline.sv complex/npu_complex_shared_fma_pipeline.sv \
+		complex/npu_complex_mixed_fma_stream.sv \
+		tb/npu_pipelined_memory_model.sv tb/tb_npu_complex_mixed_fma_stream.sv
+	$(OBJ_ROOT)/complex-shared-fma-stream/Vtb_npu_complex_mixed_fma_stream
+	$(OBJ_ROOT)/complex-shared-fma-stream/Vtb_npu_complex_mixed_fma_stream +stall
+
+complex-scalar-add-equivalence:
+	mkdir -p $(OBJ_ROOT)
+	$(VERILATOR) $(VFLAGS) --assert -O3 -CFLAGS -O3 -j 8 \
+		--top-module tb_npu_complex_scalar_add_equivalence \
+		--Mdir $(OBJ_ROOT)/complex-scalar-add-equivalence \
+		$(PKG) complex/npu_fp32_add_pipeline.sv complex/npu_mixed_fma_pipeline.sv \
+		tb/tb_npu_complex_scalar_add_equivalence.sv
+	$(OBJ_ROOT)/complex-scalar-add-equivalence/Vtb_npu_complex_scalar_add_equivalence
+
+complex-throughput:
+	mkdir -p $(OBJ_ROOT)
+	$(VERILATOR) $(VFLAGS) --assert -O3 -CFLAGS -O3 -j 8 -Itb \
+		+define+COMPLEX_PIPELINED_TEST --top-module tb_npu_complex_engine \
+		--Mdir $(OBJ_ROOT)/complex-throughput $(COMPLEX_SRCS) \
+		$(MEM) tb/npu_pipelined_memory_model.sv tb/tb_npu_complex_engine.sv
+	$(OBJ_ROOT)/complex-throughput/Vtb_npu_complex_engine
+	$(OBJ_ROOT)/complex-throughput/Vtb_npu_complex_engine +stall
 
 mixed-fma-pipeline:
 	mkdir -p $(OBJ_ROOT)
@@ -486,27 +542,7 @@ complex:
 	mkdir -p $(OBJ_ROOT)
 	$(VERILATOR) $(VFLAGS) --top-module tb_npu_complex_engine \
 		--Mdir $(OBJ_ROOT)/complex \
-		$(PKG) ../common/npu_sync_sdp_ram.sv ../common/npu_sync_fifo.sv \
-		complex/npu_complex_math_seq.sv \
-		complex/npu_complex_datapath.sv \
-		complex/npu_mixed_fma_pipeline.sv \
-		complex/npu_complex_fma_pair_share.sv \
-		complex/npu_complex_fp32_add_stream.sv \
-		complex/npu_complex_fp32_mac_stream.sv \
-		complex/npu_complex_fp32_sum_stream.sv \
-		complex/npu_complex_fp16_sum_stream.sv \
-		complex/npu_complex_mixed_fma_stream.sv \
-		complex/npu_complex_dynamic_a8_stream.sv \
-		complex/npu_complex_rms_a8_stream.sv \
-		complex/npu_complex_rope_pipeline.sv \
-		complex/npu_complex_rope_stream.sv \
-		complex/npu_complex_int8_lut_stream.sv \
-		complex/npu_complex_int8_argmax_stream.sv \
-		complex/npu_complex_quant_stream.sv \
-		complex/npu_complex_online_softmax_pv.sv \
-		../common/npu_byte_lookup_table.sv \
-		complex/npu_complex_controller.sv \
-		complex/npu_complex_engine.sv \
+		$(COMPLEX_SRCS) \
 		$(MEM) tb/tb_npu_complex_engine.sv
 	$(OBJ_ROOT)/complex/Vtb_npu_complex_engine
 
@@ -559,27 +595,7 @@ lint: mv-infra-lint
 		vector/npu_vector_exec_pipeline.sv vector/npu_vector_datapath.sv \
 		vector/npu_vector_controller.sv vector/npu_vector_engine.sv
 	$(VERILATOR) --lint-only -Wall --Wno-fatal --Wno-UNUSEDPARAM \
-		--top-module npu_complex_engine $(PKG) \
-		../common/npu_sync_sdp_ram.sv ../common/npu_sync_fifo.sv \
-		complex/npu_complex_math_seq.sv \
-		complex/npu_complex_datapath.sv complex/npu_mixed_fma_pipeline.sv \
-		complex/npu_complex_datapath.sv complex/npu_complex_fma_pair_share.sv \
-		complex/npu_complex_fp32_add_stream.sv \
-		complex/npu_complex_fp32_mac_stream.sv \
-		complex/npu_complex_fp32_sum_stream.sv \
-		complex/npu_complex_fp16_sum_stream.sv \
-		complex/npu_complex_mixed_fma_stream.sv \
-		complex/npu_complex_dynamic_a8_stream.sv \
-		complex/npu_complex_rms_a8_stream.sv \
-		complex/npu_complex_rope_pipeline.sv \
-		complex/npu_complex_rope_stream.sv \
-		complex/npu_complex_int8_lut_stream.sv \
-		complex/npu_complex_int8_argmax_stream.sv \
-		complex/npu_complex_quant_stream.sv \
-		complex/npu_complex_online_softmax_pv.sv \
-		../common/npu_byte_lookup_table.sv \
-		complex/npu_complex_controller.sv \
-		complex/npu_complex_engine.sv
+		--top-module npu_complex_engine $(COMPLEX_SRCS)
 
 clean:
 	rm -rf $(OBJ_ROOT)

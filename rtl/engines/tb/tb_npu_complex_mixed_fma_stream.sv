@@ -1,5 +1,5 @@
 // Sustained stream contract: real mixed-FMA pipelines and beat/cycle L1.
-module tb_npu_complex_mixed_fma_stream;
+module tb_npu_complex_mixed_fma_stream #(parameter bit SHARE_FMA = 1'b0);
   import npu_engine_pkg::*;
   logic clk=0, reset_n=0;
   always #5 clk=~clk;
@@ -59,6 +59,40 @@ module tb_npu_complex_mixed_fma_stream;
     .fma1_rsp_result_i(result[1]),
     .fma1_rsp_tag_i(result_tag[1])
   );
+  if (SHARE_FMA) begin : g_shared_backend
+  logic [1:0] pipe_valid,pipe_ready;
+  logic [1:0][63:0] pipe_result;
+  logic [1:0][22:0] pipe_tag;
+  npu_complex_shared_fma_pipeline shared_fma (
+    .clk_i(clk),.reset_n(reset_n),.clear_i(task_ready),.fp16_i(fp16),
+    .s_valid_i(fv),.s_ready_o(fr),.s_a_i(fa),.s_b_i(fb),.s_c_i(fc),
+    .s_a_i32_i(ai32),.s_fraction_i(frac),.s_tag_i(tag),
+    .m_valid_o(pipe_valid),.m_ready_i(pipe_ready),
+    .m_result_o(pipe_result),.m_tag_o(pipe_tag)
+  );
+  for(genvar i=0;i<2;i++) begin : g_result
+    npu_sync_fifo #(.WIDTH(87),.DEPTH(2),.CUT_READY(1'b1),.CIRCULAR_DEPTH2(1'b1)) fifo (
+      .clk_i(clk),.reset_n(reset_n),.clear_i(task_ready),
+      .s_valid_i(pipe_valid[i]),.s_ready_o(pipe_ready[i]),
+      .s_data_i({pipe_tag[i],pipe_result[i]}),
+      .m_valid_o(mv[i]),.m_ready_i(mr[i]),
+      .m_data_o({result_tag[i],result[i]}),.empty_after_o()
+    );
+  end
+  logic backend_blocked=0;
+  logic [222:0] backend_packet;
+  always @(posedge clk) begin
+    if(!reset_n || task_ready) backend_blocked<=0;
+    else begin
+      if(backend_blocked && (!shared_fma.request_valid ||
+        {shared_fma.selected,shared_fma.selected_head}!=backend_packet))
+        $fatal(1,"shared backend changed blocked packet");
+      backend_blocked<=shared_fma.request_valid && !shared_fma.request_ready;
+      if(shared_fma.request_valid && !shared_fma.request_ready)
+        backend_packet<={shared_fma.selected,shared_fma.selected_head};
+    end
+  end
+  end else begin : g_independent_backends
   for(genvar i=0;i<2;i++) begin : g_fma
     npu_mixed_fma_pipeline #(.TAG_WIDTH(23)) fma (
       .clk_i(clk),.reset_n(reset_n),.clear_i(task_ready),
@@ -67,6 +101,7 @@ module tb_npu_complex_mixed_fma_stream;
       .s_a_i32_i(ai32[i]),.s_a_fraction_bits_i(frac[i]),.s_tag_i(tag[i]),
       .m_valid_o(mv[i]),.m_ready_i(mr[i]),.m_result_o(result[i]),.m_tag_o(result_tag[i])
     );
+  end
   end
   logic stall_mode;
   logic blocked=0;

@@ -1663,8 +1663,34 @@ module npu_complex_engine #(
   // Hold lane zero until its response has been consumed; otherwise a second
   // request can overtake the single in-flight ownership bit and be routed to
   // the wrong client.
+  logic scalar_add_flight_q, scalar_add_ready, scalar_add_valid;
+  logic [31:0] scalar_add_result;
+  wire scalar_add_request = math_alu_selected && fp_alu_req_valid &&
+      fp_alu_operation != FP_ALU_MUL && !scalar_add_flight_q && !shared_alu_flight_q;
   wire math_alu_request = math_alu_selected && fp_alu_req_valid &&
+      fp_alu_operation == FP_ALU_MUL && !scalar_add_flight_q &&
       !shared_alu_flight_q && (fma0_vector_outstanding_q == 0);
+  wire [31:0] scalar_add_rhs_raw = fp_alu_operation == FP_ALU_SUB ?
+      {~fp_alu_operand1[31],fp_alu_operand1[30:0]} : fp_alu_operand1;
+  // Match the shared FMA's RNE signed-zero result for (+0)+(-0).
+  wire [31:0] scalar_add_rhs = fp_alu_operand0[30:0] == 0 &&
+      scalar_add_rhs_raw[30:0] == 0 ?
+      {fp_alu_operand0[31] && scalar_add_rhs_raw[31],31'd0} : scalar_add_rhs_raw;
+  npu_fp32_add_pipeline #(.TAG_WIDTH(1)) u_scalar_add (
+    .clk_i(clk_i),.reset_n(reset_n),.clear_i(fp_arith_clear),
+    .s_valid_i(scalar_add_request),.s_ready_o(scalar_add_ready),
+    .s_lhs_i(fp_alu_operand0),
+    .s_rhs_i(scalar_add_rhs),
+    .s_tag_i(1'b0),.m_valid_o(scalar_add_valid),
+    .m_ready_i(fp_alu_rsp_ready && scalar_add_flight_q),
+    .m_result_o(scalar_add_result),.m_tag_o()
+  );
+  always_ff @(posedge clk_i or negedge reset_n) begin
+    if(!reset_n) scalar_add_flight_q <= 1'b0;
+    else if(!task_active_q) scalar_add_flight_q <= 1'b0;
+    else if(scalar_add_request && scalar_add_ready) scalar_add_flight_q <= 1'b1;
+    else if(scalar_add_valid && fp_alu_rsp_ready) scalar_add_flight_q <= 1'b0;
+  end
   wire slow_add_request = math_alu_request &&
       fp_alu_operation != FP_ALU_MUL;
   wire slow_mul_request = math_alu_request &&
@@ -1882,10 +1908,13 @@ module npu_complex_engine #(
       !shared_alu_flight_q && fma0_m_valid;
   assign rms_fma1_rsp_valid = dynamic_selected_q && dynamic_rms_q && fma1_m_valid;
 
-  assign fp_alu_req_ready = math_alu_selected && !shared_alu_flight_q &&
+  assign fp_alu_req_ready = fp_alu_operation != FP_ALU_MUL ?
+      math_alu_selected && !scalar_add_flight_q && !shared_alu_flight_q && scalar_add_ready :
+      math_alu_selected && !scalar_add_flight_q && !shared_alu_flight_q &&
       (fma0_vector_outstanding_q == 0) && fma0_s_ready;
-  assign fp_alu_rsp_valid = shared_alu_flight_q && fma0_m_valid;
-  assign fp_alu_rsp_result = fma0_m_result[31:0];
+  assign fp_alu_rsp_valid = scalar_add_flight_q ? scalar_add_valid :
+      shared_alu_flight_q && fma0_m_valid;
+  assign fp_alu_rsp_result = scalar_add_flight_q ? scalar_add_result : fma0_m_result[31:0];
 
   always_ff @(posedge clk_i or negedge reset_n) begin
     if (!reset_n) begin
@@ -1895,7 +1924,7 @@ module npu_complex_engine #(
       shared_alu_flight_q <= 1'b0;
       fma0_vector_outstanding_q <= 6'd0;
     end else begin
-      if (fp_alu_req_valid && fp_alu_req_ready)
+      if (math_alu_request && fma0_s_ready)
         shared_alu_flight_q <= 1'b1;
       else if (fp_alu_rsp_valid && fp_alu_rsp_ready)
         shared_alu_flight_q <= 1'b0;
@@ -1908,28 +1937,21 @@ module npu_complex_engine #(
     end
   end
 
-  npu_mixed_fma_pipeline #(.TAG_WIDTH(23)) u_mixed_fma0 (
-    .clk_i(clk_i), .reset_n(reset_n), .clear_i(fp_arith_clear),
-    .s_valid_i(fma0_s_valid), .s_ready_o(fma0_s_ready),
-    .s_fp16_i(ENABLE_FP16_MIXED_PIPELINE && ((mixed_selected_q && mixed_fp16_q) ||
-              (sum_selected_q && sum_fp16_q))),
-    .s_a_i(fma0_s_a), .s_b_i(fma0_s_b), .s_c_i(fma0_s_c),
-    .s_a_i32_i(fma0_s_a_i32),
-    .s_a_fraction_bits_i(fma0_s_a_fraction_bits), .s_tag_i(fma0_s_tag),
-    .m_valid_o(fma0_pipe_valid), .m_ready_i(fma0_pipe_ready),
-    .m_result_o(fma0_pipe_result), .m_tag_o(fma0_pipe_tag)
-  );
-
-  npu_mixed_fma_pipeline #(.TAG_WIDTH(23)) u_mixed_fma1 (
-    .clk_i(clk_i), .reset_n(reset_n), .clear_i(fp_arith_clear),
-    .s_valid_i(fma1_s_valid), .s_ready_o(fma1_s_ready),
-    .s_fp16_i(ENABLE_FP16_MIXED_PIPELINE && ((mixed_selected_q && mixed_fp16_q) ||
-              (sum_selected_q && sum_fp16_q))),
-    .s_a_i(fma1_s_a), .s_b_i(fma1_s_b), .s_c_i(fma1_s_c),
-    .s_a_i32_i(fma1_s_a_i32),
-    .s_a_fraction_bits_i(fma1_s_a_fraction_bits), .s_tag_i(fma1_s_tag),
-    .m_valid_o(fma1_pipe_valid), .m_ready_i(fma1_pipe_ready),
-    .m_result_o(fma1_pipe_result), .m_tag_o(fma1_pipe_tag)
+  npu_complex_shared_fma_pipeline u_shared_mixed_fma (
+    .clk_i(clk_i),.reset_n(reset_n),.clear_i(fp_arith_clear),
+    .fp16_i(ENABLE_FP16_MIXED_PIPELINE && ((mixed_selected_q && mixed_fp16_q) ||
+               (sum_selected_q && sum_fp16_q))),
+    .s_valid_i({fma1_s_valid,fma0_s_valid}),
+    .s_ready_o({fma1_s_ready,fma0_s_ready}),
+    .s_a_i({fma1_s_a,fma0_s_a}),.s_b_i({fma1_s_b,fma0_s_b}),
+    .s_c_i({fma1_s_c,fma0_s_c}),
+    .s_a_i32_i({fma1_s_a_i32,fma0_s_a_i32}),
+    .s_fraction_i({fma1_s_a_fraction_bits,fma0_s_a_fraction_bits}),
+    .s_tag_i({fma1_s_tag,fma0_s_tag}),
+    .m_valid_o({fma1_pipe_valid,fma0_pipe_valid}),
+    .m_ready_i({fma1_pipe_ready,fma0_pipe_ready}),
+    .m_result_o({fma1_pipe_result,fma0_pipe_result}),
+    .m_tag_o({fma1_pipe_tag,fma0_pipe_tag})
   );
 
   /*

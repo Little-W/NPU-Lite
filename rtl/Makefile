@@ -571,6 +571,8 @@ engine-test:
 		engines/vector/npu_vector_controller.sv \
 		engines/complex/npu_complex_datapath.sv \
 		engines/complex/npu_mixed_fma_pipeline.sv \
+		engines/complex/npu_fp32_add_pipeline.sv \
+		engines/complex/npu_complex_shared_fma_pipeline.sv \
 		engines/complex/npu_complex_fma_pair_share.sv \
 		engines/complex/npu_complex_fp32_add_stream.sv \
 		engines/complex/npu_complex_fp32_mac_stream.sv \

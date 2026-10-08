@@ -89,6 +89,26 @@ module tb_npu_complex_engine;
     .l1_rsp_status_i(l1_rsp_status)
   );
 
+`ifdef COMPLEX_PIPELINED_TEST
+  npu_pipelined_memory_model #(
+    .ADDR_W(20),
+    .MEM_BYTES(1048576), .QUEUE_DEPTH(16), .RESPONSE_LATENCY(1)
+  ) l1 (
+    .stall_mode_i($test$plusargs("stall")),
+    .clk_i(clk),
+    .reset_n(reset_n),
+    .req_valid_i(l1_req_valid),
+    .req_ready_o(l1_req_ready),
+    .req_write_i(l1_req_write),
+    .req_addr_i(l1_req_addr),
+    .req_wdata_i(l1_req_wdata),
+    .req_wstrb_i(l1_req_wstrb),
+    .rsp_valid_o(l1_rsp_valid),
+    .rsp_ready_i(l1_rsp_ready),
+    .rsp_rdata_o(l1_rsp_rdata),
+    .rsp_status_o(l1_rsp_status)
+  );
+`else
   npu_single_beat_memory_model #(
     .ADDR_W(20),
     .MEM_BYTES(1048576)
@@ -107,6 +127,7 @@ module tb_npu_complex_engine;
     .rsp_rdata_o(l1_rsp_rdata),
     .rsp_status_o(l1_rsp_status)
   );
+`endif
 
   // Integer ABI golden values from integer_requant.reference_qrequant.
   // Covers INT32 limits, negative ties, and every supported right shift.
@@ -475,6 +496,10 @@ module tb_npu_complex_engine;
                  lane, l1.mem['h28000 + lane], expected_word[lane*8 +: 8]);
     end
   endtask
+
+`ifdef COMPLEX_PIPELINED_TEST
+  `include "tb_npu_complex_engine_stream_cases.svh"
+`endif
 
   initial begin
     clk = 1'b0;
@@ -1231,6 +1256,9 @@ module tb_npu_complex_engine;
                pv_lane,l1_get32('h8010+pv_lane*4),expected_lane,error_lane);
     end
     $display("ONLINE_PV_ALL64_RISING_MAX_PASS");
+`ifdef COMPLEX_PIPELINED_TEST
+    check_long_online_pv();
+`endif
 
 
     l1.mem['h120] = 8'hff;
@@ -2828,7 +2856,7 @@ module tb_npu_complex_engine;
         $signed({l1.mem['h331fd], l1.mem['h331fc]}) != 63 ||
         $signed({l1.mem['h331ff], l1.mem['h331fe]}) != 64)
       $fatal(1, "packed in-place REQUANT INT16-to-INT16 result mismatch");
-    if (requant_int16_int16_inplace_256_cycles !=
+    if (!$test$plusargs("stall") && requant_int16_int16_inplace_256_cycles !=
         requant_int16_int16_256_cycles)
       $fatal(1, "in-place REQUANT did not use packed stream: %0d != %0d",
              requant_int16_int16_inplace_256_cycles,
@@ -2871,6 +2899,9 @@ module tb_npu_complex_engine;
     $display("COMPLEX_REQUANT_INT32_INT16_256 cycles=%0d",
              requant_int32_int16_256_cycles);
 
+`ifdef COMPLEX_PIPELINED_TEST
+    check_long_mixed();
+`endif
     $display("tb_npu_complex_engine PASS");
     $finish;
   end

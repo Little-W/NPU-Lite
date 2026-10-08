@@ -6654,3 +6654,12 @@ Online PV在读取当前score后，启动独立且仅一个在途请求的value 
 ### 2026-10-08：Mixed-FMA反压请求捕获与故障退休
 
 Mixed-FMA使用标准98bit request FIFO捕获一次仲裁结果，地址/数据/byte mask及slot owner一起保持到L1接受。写slot可在完整payload入队后释放，但done必须等待request FIFO、response tags和resident slots全部退休。ADDR_FAULT停止新准入，已入队请求照常drain；不复位即可运行后续任务。新`make -C rtl/engines complex-mixed-fma-stream`覆盖4row×256/255、FP32/FP16/fixed输出全部元素与padding、反压载荷稳定、错误drain和无reset恢复；远端普通和+stall均PASS，测试确实覆盖3,199个受阻周期。两物理FMA和四slot保持，通用指令数值合同未改变。面积和hold取舍记面积日志7.174；该L1测试不代表DDR对话达标。
+
+
+### 2026-10-08：共享mixed FMA、独立短ADD和流水回归
+
+Complex保留两logical算术流、四resident slots和全部通用指令，底层通过两个标准两项FIFO公平共享一个物理FMA。owner/tag/数据成套捕获，后端被阻塞时owner锁定；已有每owner result FIFO防止成对响应形成死锁。scalar ADD/SUB改用五级adder，可与不冲突的向量请求并行；MUL继续共享，单在途owner保证响应路由正确。原FMA的(+0)+(−0)返回+0，旧独立adder返回−0，本轮对双零输入做符号校正后20,000组特殊/随机值bit-exact通过。
+
+新增`complex-throughput`目标：在完整engine原测试中可选16项/1cycle L1 BFM及128score Online、4row×256 Mixed长流；默认single-beat测试入口保留。长用例提取到69行SVH，源依赖复用`COMPLEX_SRCS`。`complex-shared-fma-stream`使用同一叶TB切换共享/独立后端，检查全部结果、255尾padding、L1/backend blocked payload、ADDR_FAULT drain及无reset恢复。普通和+stall所有入口远端PASS，生产25/25源hash与OOC一致。
+
+Online INIT/UPDATE/FINAL为59,792/60,351/648，反压为60,014/60,626/813；普通Mixed长流3,860/1,190/3,464，反压4,130/1,398/3,667。算术结果保持，但单FMA物理峰值降到1FP32/4FP16，普通长流较双FMA捕获请求版有2.8%～7.9%代价，必须明确记录面积折中。generic OOC46,610LUT、120MHz setup+0.455ns、hold仍负，详面积日志7.175；不是完整模型DDR吞吐验收。

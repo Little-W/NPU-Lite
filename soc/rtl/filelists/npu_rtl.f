@@ -36,6 +36,8 @@ rtl/common/npu_byte_lookup_table.sv
 rtl/engines/complex/npu_complex_controller.sv
 rtl/engines/complex/npu_complex_datapath.sv
 rtl/engines/complex/npu_mixed_fma_pipeline.sv
+rtl/engines/complex/npu_fp32_add_pipeline.sv
+rtl/engines/complex/npu_complex_shared_fma_pipeline.sv
 rtl/engines/complex/npu_complex_fma_pair_share.sv
 rtl/engines/complex/npu_complex_fp32_add_stream.sv
 rtl/engines/complex/npu_complex_fp32_mac_stream.sv

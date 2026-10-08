@@ -1632,3 +1632,33 @@ Compiler已有packed Direct tile的requant/unary consumer及有限Task Table跨e
 新Online PV实验在同一score的SUB/EXP/sum期间预取value到已有四bank，既不增加算术lane也不改变最终RNE顺序。它改善供给等待，但共享FMA0的scalar recipe与向量运算仍有所有权排他（`npu_complex_engine.sv:fp_alu_req_ready`要求vector outstanding=0），因此还不是连续score级算术流水，更不能宣称PE95%已经满足。
 
 总token层面的DDR90%与PE“时刻繁忙”需要区分窗口。单行W4 decode理想90% DDR只提供约14.4MAC/cycle，32MAC/cycle阵列若没有其它可用独立计算，其全token平均issue占比上限约45%；运算窗口95%并不矛盾。prefill M>2.22时权重复用可使算力成为瓶颈，不能用decode带宽结论直接砍PE。Attention的EXP/PV长分片则是独立瓶颈，单纯降低Matrix PE既不能填满它，也不能修复完整token期间的DDR空窗。
+
+
+### 2026-10-08：精确profile带宽口径与Online数学链路瓶颈
+
+检查当前`pack_mqr4_v3_profile`：W4 code以`q−8`存为signed INT4、zero以`zp−8`保留，二者差值不变；group的zero-point修正在MQR4应用sum(A)，没有用5bit权重损失W4A8峰值。compact v3 profile每tile为64B header+4B/group/output entry。忽略A、bias、KV、状态及DDR读写切换，对N=16、group K=128：
+
+$$
+B_W=64NG,\quad B_{profile}=64+4NG,\quad I=\frac{128NG}{68NG+64}\;\mathrm{MAC/B}.
+$$
+
+K896/G7时7,168+512=7,680 B、14,336 MAC，90%×8 B/cycle供给13.44MAC/cycle；K4864/G38时38,912+2,496=41,408 B、77,824 MAC，供给13.53MAC/cycle。四PE32MAC/cycle足以覆盖此单行理想供给，M-row权重复用时按M增加MAC/B，交点约M=2.36～2.38；prefill不应按decode结论无测量减PE。既有K4864/N16 MQR4基准4,631cycles（含供给/缩放/控制）与该90%字节搬运下界5,751.1cycles相比，仍有有限余量；不能把32→16峰值直接当作任务时间无损，也不能把此局部任务当作全token。
+
+真实Online RTL阶段计数，128个INT16 zero score、64个非均匀value、原单在途L1 BFM、双FMA：INIT65,424cycles，其中SUB/EXP/sum51,456（78.65%）、vector13,056（19.96%）、value wait128、显式L1阶段777；physical FMA launch18,944/(2×65,424)=14.48%，L1 accepted2,179/65,424=3.33%。UPDATE也约78.52%数学阶段。这是**数学recipe/依赖/供给组织限制**，不是此测试中DDR不够快；request busy和任务busy不能当作PE发射率。数据见`.work/complex_pv_overlap_20261008/online_phase_profile.json`。这没有证明整个模型唯一瓶颈，因为Matrix、Online与其它Complex指令的工作量不同。
+
+生产改为单physical FMA＋短scalar ADD并保持四slot。同一快速L1完整engine，Online128 INIT65,424→59,792、UPDATE66,047→60,351、FINAL655→648；双FMA＋短ADD可达50,064/50,579/607，但面积50,886LUT且该RAM tag候选hold变差，未作为面积优先生产选择。共享版46,610LUT、setup+0.455ns、hold−0.052ns，普通Mixed长流仍有2.8%～7.9%代价。独立FP16/两FMA测试能以1,024 requests/1,077cycles达到95.08%**L1请求拍占用**；共享版为1,024/1,180≈86.78%。不能用它们宣称whole-token DDR90%，更不能忽略实际FP16量化转换成本。
+
+继续按24层/14heads、每128KV一片，仅把固定输入微基准代入现有调用序列：
+
+$$
+C_{PV}(L)=336[59792+(L/128-1)60351+648],\quad L\in128\mathbb{N}.
+$$
+
+128/1024/32768实际KV分别20,307,840/162,253,392/5,191,181,520cycles，即100MHz下0.2031/1.6225/51.9118s，**只是该score分布、该Online调用序列外推**，不是全token实测或任意输入严格下界。即便权重流与DDR匹配，该attention映射仍会阻碍长上下文目标。主要下一步应是分片内并行score math与PV递推的合法重组，并测数值等价，不能继续以多加裸FMA掩盖低issue。
+
+编译调度按完整K归约已完成的输出tile、确定的输出scale与独立buffer槽生成事件链：`DMA(tile n+1) || Matrix(tile n) || Complex(retired tile n−1)`；仅后续tile消费者可提前准入，global token absmax/RMS/Softmax屏障仍保留。通用compiler已有consumer/earliest-use prefetch优先与有界DMA准入，Q25FUL2独立linker仍须显式接入同类事件图，当前没有完整模型的重叠率验收。最大32K容量与实际KV长度须分别记录；whole-token DDR byte、数学issue/available slots、Matrix/Complex overlap和UART完成时刻须来自同次可执行SoC测试，不能拿上述叶测试充当2token/s。
+
+物理目标也必须区分窗口：单行90%DDR仅供给约13.5/32=42.3%的Matrix峰值工作量；“计算窗口PE95%”与“全token每周期所有PE95%”不是同一个要求。后者在固定外存供给、无额外独立工作时无法同时满足。优先填满可执行窗口、消除descriptor/准入/算子屏障之外的空窗，并确认unique bytes/token，避免通过重复DDR读取制造高占用。
+
+
+对普通elementwise FMA，若A/B/C/Y都经同一个64-bit L1口，raw FP32每元素16B，对应理想0.5element/cycle，单physical FP32 FMA的1/cycle仍有两倍峰值余量；raw FP16每元素8B，理想1element/cycle，对应single mixed FMA的4FP16/cycle仍有四倍余量。这支持面积优先时减少重复算术，而不能保证握手、result joining或fixed转换没有气泡。共享FP16实测86.78% L1拍占用已显示剩余供给组织代价；fixed模式有额外转换算术，不得直接套用raw FMA字节roofline。

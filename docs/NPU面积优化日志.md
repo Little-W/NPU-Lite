@@ -2576,3 +2576,34 @@ Matrix53,112+Complex50,193的OOC预算和为 **103,305 LUT**。当前续跑目�
 同源generic Complex OOC、Vivado2024.2/threads2、xc7a200tfbg484-3、预设8.333ns/0.235ns：50,368→**50,213 LUT**（−155）、34,798→35,267FF；84DSP/12BRAM tile，LUTRAM898→878。120MHz setup保持+0.455ns/TNS0；hold−0.052ns，失败端点205→169、THS−3.964→−3.655ns，仍未闭合全部时序。深度1 request + 原RAM tags虽为50,079LUT却恶化hold至−0.076ns/233端点；标准head深度2为50,552LUT且hold仍−0.076ns，因此均不采用。
 
 远端完整引擎、Online叶、Mixed普通/反压/ADDR_FAULT drain/无reset恢复均通过。普通4row×256叶rawFP32/rawFP16/fixedFP16为3,344/1,077/3,043cycles，相对原不稳定请求版3,215/1,045/3,010有1.1%～4.0%代价，不能宣称其单独提速。FP16的1,024个64bit请求/1,077cycles约95.08%是**该L1微基准请求占用**，不是DDR利用率。证据`.work/complex_pv_overlap_20261008/tag_register_reports/`与`tag_register_production_match.json`（23/23同源）。Matrix53,112+Complex50,213预算和103,325，70,000目标仍未达成。
+
+
+### 7.175  共享单FMA与短标量加法流水：面积优先的通用重构（2026-10-08）
+
+将两条logical mixed-FMA request stream收敛到一个物理mixed FMA，两侧各使用标准两项stationary FIFO，owner bit随tag通过流水；后端反压时锁定选中owner，既有两路result FIFO保证成对消费者不会互相等待。四resident slots保留。原scalar ADD/SUB经`FMA(a,1,b)`，改用已有五级`npu_fp32_add_pipeline`；MUL仍复用mixed FMA。标量数学保持单在途，防止新响应抢占旧owner；浮点±0修正与既有FMA合同一致。新增模块75行，没有DSP专用wrapper或Qwen功能裁剪。
+
+同源generic OOC、全部默认功能开启、Vivado2024.2/threads2、xc7a200tfbg484-3、8.333ns/0.235ns：
+
+| 结构 | LUT | FF | DSP / BRAM tile | setup WNS/TNS | hold WHS / 端点 |
+| --- | ---: | ---: | ---: | --- | --- |
+| `5e663e7`两FMA生产 | 50,368 | 34,798 | 84 / 12 | +0.455/0ns | −0.052/205 |
+| `b9b3110`请求捕获+register tags | 50,213 | 35,267 | 84 / 12 | +0.455/0ns | −0.052/169 |
+| 两FMA+短ADD，head request FIFO2 / RAM tags | 50,886 | 35,366 | 84 / 12 | +0.455/0ns | −0.076/233 |
+| 单FMA+短ADD，head request FIFO2 / RAM tags | 46,761 | 31,188 | 79 / 12 | +0.455/0ns | −0.076/233 |
+| **单FMA+短ADD，request FIFO1 / register tags** | **46,610** | **31,480** | **79 / 12** | **+0.455/0ns** | **−0.052/169** |
+
+最终相对`b9b3110`净减3,603 LUT（7.18%）、3,787FF、5DSP；相对`5e663e7`净减3,758LUT（7.46%）。LUTRAM878、hold THS−3.655ns，setup余量保持但仍未完成hold/SoC时序闭合。层级为shared FMA子树5,354LUT（其中实际FMA4,945）、短ADD454、Mixed frontend5,111、Online2,672、slow controller8,746；父子不能相加。
+
+同一beat/cycle L1、4row×256全元素、128-score/64lane数值测试：
+
+| 实现 | Online INIT / UPDATE / FINAL | raw FP32 / raw FP16 / fixed FP16长流 |
+| --- | --- | --- |
+| 两FMA、无短ADD，已捕获request | 65,424 / 66,047 / 655 | 3,604 / 1,158 / 3,210 |
+| 两FMA+短ADD | 50,064 / 50,579 / 607 | 3,604 / 1,158 / 3,210 |
+| **单FMA+短ADD** | **59,792 / 60,351 / 648** | **3,860 / 1,190 / 3,464** |
+
+选中版Online128 INIT降8.61%、UPDATE降8.62%，但普通长流分别增加7.10%/2.76%/7.91%；选择理由是当前面积优先且scalar recipe延迟是主要瓶颈，**不是无损减PE或全部算子提速**。mixed算术物理峰值从2FP32/8FP16变为1FP32/4FP16 FMA/cycle；公开向量长度、两logical端口、既有转换/量化与generic指令保留。两slot减法曾造成近一倍周期，仍判负。
+
+远端生产`complex-throughput`全engine普通/+stall、`complex-mixed-fma-stream`双后端、`complex-shared-fma-stream`共享后端、`complex-scalar-add-equivalence`20,000随机/特殊值均PASS；共享后端3,616个blocked周期与L1/后端payload稳定，故障drain和无reset下一任务通过。原生短ADD最初存在(+0)+(−0)差异，修正后20,000次bit-exact FMA对照无差异。生产RTL与冻结OOC源25/25 hash一致；SoC仅补NPU RTL依赖，不改CPU/SoC架构配置。证据`.work/complex_scalar_add_20261008/{final_reports,production.test.log,production_match.json,area_throughput_comparison.json}`。
+
+Matrix53,112+Complex46,610的OOC预算和为**99,722 LUT**，当前70,000目标仍差29,722；这不是同次全SoC资源报告，也不是DDR90%/PE95%/2token/s验收完成。CModel旧mixed/Online计时模型还不能准确反映新资源和scalar recipe，应继续以RTL周期作瓶颈判断，不能用粗粒度估计冒充性能达标。

@@ -56,6 +56,8 @@ rtl_snapshot/engines/context/npu_matrix_vector_engine.sv
 rtl_snapshot/engines/complex/npu_complex_math_seq.sv
 rtl_snapshot/engines/complex/npu_complex_datapath.sv
 rtl_snapshot/engines/complex/npu_mixed_fma_pipeline.sv
+rtl_snapshot/engines/complex/npu_fp32_add_pipeline.sv
+rtl_snapshot/engines/complex/npu_complex_shared_fma_pipeline.sv
 rtl_snapshot/engines/complex/npu_complex_fma_pair_share.sv
 rtl_snapshot/engines/complex/npu_complex_fp32_add_stream.sv
 rtl_snapshot/engines/complex/npu_complex_fp32_mac_stream.sv

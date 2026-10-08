@@ -24,6 +24,8 @@ set sources [list \
   $root/rtl/engines/complex/npu_complex_math_seq.sv \
   $root/rtl/engines/complex/npu_complex_datapath.sv \
   $root/rtl/engines/complex/npu_mixed_fma_pipeline.sv \
+  $root/rtl/engines/complex/npu_fp32_add_pipeline.sv \
+  $root/rtl/engines/complex/npu_complex_shared_fma_pipeline.sv \
   $root/rtl/engines/complex/npu_complex_fma_pair_share.sv \
   $root/rtl/engines/complex/npu_complex_fp32_add_stream.sv \
   $root/rtl/engines/complex/npu_complex_fp32_mac_stream.sv \
