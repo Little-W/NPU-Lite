@@ -59,7 +59,7 @@ MV_ENGINE_SRCS := \
 	outer-pe-packed outer-pe-w4a8-compact vector vector-fast vector-serial complex \
 	complex-input-cache complex-rope-pipeline complex-rope-stream fp32-add-pipeline \
 	fp32-mul-pipeline mixed-fma-pipeline complex-fp32-add-stream complex-fp32-mac-stream \
-	complex-online-softmax-pv dma-axis-rx-stream eth-udp-parser \
+	complex-online-softmax-pv complex-mixed-fma-stream dma-axis-rx-stream eth-udp-parser \
 	mv-infra mv-bypass-cache matrix-direct-array-w4a8-profile \
 	mv-l1-request-fifo mv-engine mv-infra-lint clean
 
@@ -68,7 +68,7 @@ all: test
 test: dma matrix matrix-array-context matrix-direct-array matrix-cache-credit matrix-requant matrix-mqr4-wide matrix-mqr4-scale matrix-mqr4-exec matrix-mqr4-group-pipeline matrix-mqr4-accum-pipeline matrix-mqr4-scale-stream matrix-mqr4-long-group matrix-mqr4-supply-profile matrix-pe-seed-accum matrix-mqr4-desc base-mul outer-pe-packed \
 	vector vector-serial complex complex-input-cache complex-rope-pipeline \
 	complex-rope-stream fp32-add-pipeline fp32-mul-pipeline mixed-fma-pipeline \
-	complex-fp32-add-stream complex-fp32-mac-stream eth-udp-parser mv-infra
+	complex-fp32-add-stream complex-fp32-mac-stream complex-mixed-fma-stream eth-udp-parser mv-infra
 
 fp32-mul-pipeline:
 	mkdir -p $(OBJ_ROOT)
@@ -77,6 +77,17 @@ fp32-mul-pipeline:
 		$(PKG) complex/npu_fp32_mul_pipeline.sv \
 		tb/tb_npu_fp32_mul_pipeline.sv
 	$(OBJ_ROOT)/fp32-mul-pipeline/Vtb_npu_fp32_mul_pipeline
+
+complex-mixed-fma-stream:
+	mkdir -p $(OBJ_ROOT)
+	$(VERILATOR) $(VFLAGS) -O3 -CFLAGS -O3 -j 8 \
+		--top-module tb_npu_complex_mixed_fma_stream \
+		--Mdir $(OBJ_ROOT)/complex-mixed-fma-stream \
+		$(PKG) ../common/npu_sync_sdp_ram.sv ../common/npu_sync_fifo.sv \
+		complex/npu_mixed_fma_pipeline.sv complex/npu_complex_mixed_fma_stream.sv \
+		tb/npu_pipelined_memory_model.sv tb/tb_npu_complex_mixed_fma_stream.sv
+	$(OBJ_ROOT)/complex-mixed-fma-stream/Vtb_npu_complex_mixed_fma_stream
+	$(OBJ_ROOT)/complex-mixed-fma-stream/Vtb_npu_complex_mixed_fma_stream +stall
 
 mixed-fma-pipeline:
 	mkdir -p $(OBJ_ROOT)

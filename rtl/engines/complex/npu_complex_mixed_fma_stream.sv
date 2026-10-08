@@ -238,7 +238,7 @@ module npu_complex_mixed_fma_stream (
   wire [1:0] tag_slot = tag_m_data[4:3];
   wire [2:0] tag_aux = tag_m_data[2:0];
   logic tag_empty_after;
-  npu_sync_fifo #(.WIDTH(26), .DEPTH(16)) u_tag_fifo (
+  npu_sync_fifo #(.WIDTH(26), .DEPTH(16), .REGISTER_STORAGE(1'b1)) u_tag_fifo (
     .clk_i(clk_i), .reset_n(reset_n), .clear_i(task_start),
     .s_valid_i(tag_s_valid), .s_ready_o(tag_s_ready),
     .s_data_i(tag_s_data), .m_valid_o(tag_m_valid),
@@ -247,25 +247,39 @@ module npu_complex_mixed_fma_stream (
   );
 
   wire choose_write = write_valid && (!read_valid || prefer_write_q);
-  assign l1_req_valid_o = state_q == ST_RUN && !error_q &&
-      (read_valid || write_valid) && tag_s_ready;
-  assign l1_req_write_o = choose_write;
-  assign l1_req_addr_o = choose_write
-      ? slot_dst_q[write_slot] + (write_second ? 20'd8 : 20'd0)
-      : read_addr;
-  assign l1_req_wdata_o = choose_write
+  wire selected_valid = state_q == ST_RUN && !error_q && (read_valid || write_valid);
+  wire [19:0] selected_addr = choose_write
+      ? slot_dst_q[write_slot] + (write_second ? 20'd8 : 20'd0) : read_addr;
+  wire [63:0] selected_data = choose_write
       ? slot_result_q[write_slot][write_second] : 64'd0;
-  assign l1_req_wstrb_o = choose_write ? write_strb : 8'd0;
+  wire [7:0] selected_strb = choose_write ? write_strb : 8'd0;
+  wire [1:0] selected_slot = choose_write ? write_slot : read_slot;
+  wire [2:0] selected_aux = choose_write ? write_lane_count[2:0] : read_stream;
+  logic request_queue_ready, request_queue_valid;
+  logic [97:0] request_queue_data;
+  wire [1:0] queued_slot;
+  wire [2:0] queued_aux;
+  // Slot progress follows queue admission; the captured payload and owner
+  // travel together until L1 accepts them. This is also a timing boundary.
+  npu_sync_fifo #(.WIDTH(98), .DEPTH(1)) u_request_fifo (
+    .clk_i(clk_i),.reset_n(reset_n),.clear_i(task_start),
+    .s_valid_i(selected_valid),.s_ready_o(request_queue_ready),
+    .s_data_i({choose_write,selected_addr,selected_data,selected_strb,selected_slot,selected_aux}),
+    .m_valid_o(request_queue_valid),.m_ready_i(l1_req_ready_i && tag_s_ready),
+    .m_data_o(request_queue_data),.empty_after_o()
+  );
+  assign {l1_req_write_o,l1_req_addr_o,l1_req_wdata_o,l1_req_wstrb_o,
+          queued_slot,queued_aux}=request_queue_data;
+  assign l1_req_valid_o=request_queue_valid && tag_s_ready;
+  wire request_admit = selected_valid && request_queue_ready;
   wire request_fire = l1_req_valid_o && l1_req_ready_i;
-  assign tag_s_valid = request_fire;
-  assign tag_s_data = {l1_req_addr_o, l1_req_write_o,
-      l1_req_write_o ? write_slot : read_slot,
-      l1_req_write_o ? write_lane_count[2:0] : read_stream};
-  assign write_intent_o = l1_req_valid_o && l1_req_write_o;
-  assign write_intent_addr_o = l1_req_addr_o;
-  assign l1_rsp_ready_o = tag_m_valid;
-  assign tag_m_ready = l1_rsp_valid_i && l1_rsp_ready_o;
-  wire response_fire = tag_m_ready;
+  assign tag_s_valid=request_fire;
+  assign tag_s_data={l1_req_addr_o,l1_req_write_o,queued_slot,queued_aux};
+  assign write_intent_o=l1_req_valid_o && l1_req_write_o;
+  assign write_intent_addr_o=l1_req_addr_o;
+  assign l1_rsp_ready_o=tag_m_valid;
+  assign tag_m_ready=l1_rsp_valid_i && l1_rsp_ready_o;
+  wire response_fire=tag_m_ready;
 
   logic compute_valid;
   logic [1:0] compute_slot;
@@ -360,11 +374,12 @@ module npu_complex_mixed_fma_stream (
   wire all_slots_free = slot_state_q[0] == SLOT_FREE &&
       slot_state_q[1] == SLOT_FREE && slot_state_q[2] == SLOT_FREE &&
       slot_state_q[3] == SLOT_FREE;
-  // A slot is released only after its write request is accepted, and the tag
-  // FIFO retains that request until its response returns.  Consequently these
-  // three conditions already prove every allocated block completed; a second
-  // rows*length counter would duplicate progress_q and its multiplier.
-  wire success_complete = alloc_done_q && all_slots_free && !tag_m_valid;
+  // A write releases its slot after the request FIFO captures the complete
+  // payload. The request and response-tag FIFOs retain ownership until L1
+  // completes it; completion requires both queues empty and every slot free.
+  // A separate rows*length counter would duplicate progress_q and its multiplier.
+  wire success_complete = alloc_done_q && all_slots_free &&
+      !tag_m_valid && !request_queue_valid;
   wire unused_fifo_lookahead = tag_empty_after;
 
   integer slot_index;
@@ -467,7 +482,7 @@ module npu_complex_mixed_fma_stream (
             end
           end else alloc_block_q <= alloc_block_q + 1'b1;
         end
-        if (request_fire) begin
+        if (request_admit) begin
           if (read_valid && write_valid) prefer_write_q <= !choose_write;
           if (choose_write) begin
             if (fp16_q && !write_second && slot_count_q[write_slot] > 4)
@@ -720,7 +735,7 @@ module npu_complex_mixed_fma_stream (
               (!fp16_q && quant_pack_lane_q == 3'd1))
             slot_state_q[quant_pack_slot_q] <= SLOT_WRITE0;
         end
-        if (state_q == ST_RUN && error_q && !tag_m_valid && !l1_rsp_valid_i)
+        if (state_q == ST_RUN && error_q && !tag_m_valid && !request_queue_valid && !l1_rsp_valid_i)
           state_q <= ST_DONE;
         else if (state_q == ST_RUN && success_complete) begin
           status_q <= NPU_STATUS_SUCCESS; state_q <= ST_DONE;

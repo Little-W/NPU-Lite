@@ -2567,3 +2567,12 @@ Matrix53,112+Complex50,193的OOC预算和为 **103,305 LUT**。当前续跑目�
 另外同时尝试Mixed-FMA的6-bit受阻选择保持和“先选slot后统一地址译码”。该组合虽降到50,050 LUT/34,576FF/950LUTRAM，120MHz却为 **−1.144ns/TNS−14.155/32 endpoints**；critical为read-ready/slot选择→异步小地址RAM→加8→顶层L1 request FIFO，共15级。该分支不合入，已冻结`final_snapshot`/`final_reports`；面积下降不能优先于时序。后续改用标准两项request FIFO切断路径，单独重新回归/OOC，不改CPU/SoC。
 
 生产报告`.work/complex_pv_overlap_20261008/recovery_reports/`、`pv_production_match.json`。Matrix53,112加Complex50,368的OOC预算和 **103,480 LUT**，仍超70,000，不把OOC和当作全核同一次报告。
+
+
+### 7.174  Mixed-FMA 请求捕获与小tag FIFO寄存化（2026-10-08）
+
+保持两物理FMA、四resident slot与全部通用ISA。read/write仲裁结果、地址、payload、mask及slot/aux共98 bit由标准深度1 request FIFO一次捕获；slot推进以queue admission为准，外部L1响应由tag FIFO跟踪。反压期间不再重选载荷；错误停止新准入并drain已入队请求，done等待request/tag均空。16×26 bit response tags仅416 bit，改用标准FIFO的REGISTER_STORAGE，避免request寄存器直接驱动RAMD32的短hold路径，没有增加大LUTRAM。
+
+同源generic Complex OOC、Vivado2024.2/threads2、xc7a200tfbg484-3、预设8.333ns/0.235ns：50,368→**50,213 LUT**（−155）、34,798→35,267FF；84DSP/12BRAM tile，LUTRAM898→878。120MHz setup保持+0.455ns/TNS0；hold−0.052ns，失败端点205→169、THS−3.964→−3.655ns，仍未闭合全部时序。深度1 request + 原RAM tags虽为50,079LUT却恶化hold至−0.076ns/233端点；标准head深度2为50,552LUT且hold仍−0.076ns，因此均不采用。
+
+远端完整引擎、Online叶、Mixed普通/反压/ADDR_FAULT drain/无reset恢复均通过。普通4row×256叶rawFP32/rawFP16/fixedFP16为3,344/1,077/3,043cycles，相对原不稳定请求版3,215/1,045/3,010有1.1%～4.0%代价，不能宣称其单独提速。FP16的1,024个64bit请求/1,077cycles约95.08%是**该L1微基准请求占用**，不是DDR利用率。证据`.work/complex_pv_overlap_20261008/tag_register_reports/`与`tag_register_production_match.json`（23/23同源）。Matrix53,112+Complex50,213预算和103,325，70,000目标仍未达成。

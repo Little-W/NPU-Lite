@@ -6649,3 +6649,8 @@ Online PV在读取当前score后，启动独立且仅一个在途请求的value 
 完整engine和既有短Mixed/转换用例通过；尚在实验的Mixed请求保持修复不包含在本提交，不把未通过时序的统一地址译码候选合入。
 
 证据`.work/complex_pv_overlap_20261008/recovery.engine.run.log`、`recovery.leaf{,.stall}.run.log`、`pv_production_match.json`；同源23文件OOC见`recovery_reports/`和面积日志7.173。
+
+
+### 2026-10-08：Mixed-FMA反压请求捕获与故障退休
+
+Mixed-FMA使用标准98bit request FIFO捕获一次仲裁结果，地址/数据/byte mask及slot owner一起保持到L1接受。写slot可在完整payload入队后释放，但done必须等待request FIFO、response tags和resident slots全部退休。ADDR_FAULT停止新准入，已入队请求照常drain；不复位即可运行后续任务。新`make -C rtl/engines complex-mixed-fma-stream`覆盖4row×256/255、FP32/FP16/fixed输出全部元素与padding、反压载荷稳定、错误drain和无reset恢复；远端普通和+stall均PASS，测试确实覆盖3,199个受阻周期。两物理FMA和四slot保持，通用指令数值合同未改变。面积和hold取舍记面积日志7.174；该L1测试不代表DDR对话达标。
