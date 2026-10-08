@@ -21,6 +21,46 @@ def _address(reference: Any, tensors: Mapping[str, Any]) -> int | None:
     return None
 
 
+def _complete_row_writer(tasks: Sequence[Any], stage: Any, start: int,
+                         count: int, tensors: Mapping[str, Any]) -> Any | None:
+    """Find the last actual writer of this span, not the last whole-buffer user.
+
+    Earlier partial sums are harmless only when a complete final Matrix write
+    supersedes them. Any later overlapping DMA/partial/strided write keeps the
+    materialization barrier. Do not infer publication from task names.
+    """
+    for task in reversed(tasks):
+        if stage.name not in task.writes:
+            continue
+        spans = [(offset, size) for name, offset, size in task.write_spans
+                 if name == stage.name] or [(0, stage.storage_bytes)]
+        if not any(offset < start + count and start < offset + size
+                   for offset, size in spans):
+            continue
+        if not any(offset <= start and start + count <= offset + size
+                   for offset, size in spans):
+            return None
+        fields = task.descriptor.get("matrix", {})
+        common = task.descriptor.get("common", {})
+        bits = {"int4": 4, "int8": 8, "int16": 16, "int32": 32}.get(stage.dtype, 0)
+        rows, columns = int(fields.get("m", 0)), int(fields.get("n", 0))
+        row_bytes = (columns * bits + 7) // 8
+        address = _address(common.get("dst"), tensors)
+        if (task.engine != "matrix" or
+                task.opcode not in ("GEMM", "GEMM_ACCUM", "BMM") or
+                fields.get("final_output") is False or
+                int(fields.get("batch_count", 1)) != 1 or rows <= 0 or
+                row_bytes <= 0 or columns * bits % 8 or
+                int(fields.get("ldc_bytes", row_bytes)) != row_bytes or
+                address is None):
+            return None
+        offset = address - stage.l1_addr
+        if offset <= start and start + count <= offset + rows * row_bytes:
+            return task
+        return None
+    return None
+
+
 def forward_resident_matrix_consumers(
     tasks: Sequence[Any], tensors: Mapping[str, Any], output_names: Sequence[str],
 ) -> list[Any]:
@@ -80,13 +120,7 @@ def forward_resident_matrix_consumers(
                     stage_offset < 0 or
                     stage_offset + byte_count > stage.storage_bytes):
                 break
-            producer = next((task for task in reversed(tasks[:positions[store.name]])
-                             if stage.name in task.writes), None)
-            if (producer is None or producer.engine != "matrix" or
-                    producer.opcode not in ("GEMM", "GEMM_ACCUM", "BMM") or
-                    producer.descriptor.get("matrix", {}).get("final_output") is False):
-                break
-            blocks.append((store, producer, start, byte_count, stage_offset))
+            blocks.append((store, stage, start, byte_count, stage_offset))
         if len(blocks) != len(stores):
             continue
         pending: list[tuple[int, Any]] = []
@@ -96,11 +130,14 @@ def forward_resident_matrix_consumers(
                         if block[2] <= start and start + count <= block[2] + block[3]]
             if len(matching) != 1:
                 break
-            store, producer, block_start, _block_count, stage_offset = matching[0]
+            store, stage, block_start, _block_count, stage_offset = matching[0]
             if positions[consumer.name] <= positions[store.name]:
                 break
-            stage = tensors[store.reads[0]]
             offset = stage_offset + start - block_start
+            producer = _complete_row_writer(tasks[:positions[store.name]], stage,
+                                            offset, count, tensors)
+            if producer is None:
+                break
             common = consumer.descriptor.get("common", {})
             # The logical span must describe the actual contiguous operand.
             fields = consumer.descriptor.get("complex", {})

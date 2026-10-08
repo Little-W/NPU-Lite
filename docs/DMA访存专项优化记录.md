@@ -1374,3 +1374,22 @@ engine-test` 通过真实 banked L1，64B 为 61 周期、1KiB 为 241 周期（
 输出分别2048/4096元素逐位一致，DDR总有效载荷减少48.39%/49.14%，总周期减少29.14%/29.21%；64行原驻留路径不变。DMA/compute overlap绝对周期550→450、1650→1350，不能把消除DMA任务后更小的绝对重叠计数误判为性能倒退。有效载荷来自指令端点统计，未计DDR burst填充/descriptor/总线空窗；DMA active也不是有效beat计数。本轮为指令级CModel证据，不替代DDR时序SoC完整token/三轮对话验收。Q25FUL2独立静态LLM导出路径仍需单独接入。
 
 实现：`compiler/traditional/resident_matrix_consumers.py`、`l1_memory_scheduler.py`；远端89项测试通过。报告：`.work/core_overlap_20261008/{forward_comparison.json,regression.log}`。
+
+### 2026-10-08：驻留静态重量化参数，去掉行块间的重复小 DMA
+
+通用 finite-L1 scheduler 识别只通过 `aux1` 引用、被至少两个 Matrix/Complex 任务读取且无 writer/alias 的小型常量表。每表 ≤4KiB，按 64B 对齐计入可用 L1 1/64 的软件驻留预算；容量不足回退旧 scratch/reload 路径。首次消费者前 DMA 加载一次，所有后续消费者使用同一只读 L1 区域，原有物理 RAW/WAR/WAW 事件仍生效。未修改 DDR/INT4 ABI、动态 state、CPU 或硬件 RAM 容量。
+
+| 可执行配对样例 | 指标 | 行块转发基线 | 加参数驻留 |
+| --- | --- | ---: | ---: |
+| GEMM→SiLU，128 行 | DDR 读有效载荷 B | 2320 | 2312 |
+| 同上 | 参数 reload / 总指令数 | 1 / 15 | 0 / 14 |
+| 同上 | Matrix/Complex overlap cycle | 131 | 162 |
+| 同上 | 完整 CModel cycle | 96320 | 96320 |
+| GEMM→SiLU，256 行 | DDR 读有效载荷 B | 4384 | 4360 |
+| 同上 | 参数 reload / 总指令数 | 3 / 29 | 0 / 26 |
+| 同上 | Matrix/Complex overlap cycle | 393 | 486 |
+| 同上 | 完整 CModel cycle | 191996 | 191996 |
+
+两例所有输出逐位相同；512B scratch 对齐/寿命浪费消除后，峰值 L1 各减少 512B（4928→4416、6976→6464），并不代表 8B 参数本身占用 512B。更复杂通用 Transformer 的编译检查重载 11→2、指令147→138；完整执行基线另有 status −4，未用它做数值/性能通过声明。
+
+过细的 16 行 publication 候选增加 task/参数装载次数并降低 Matrix/Complex overlap，判负为默认调度；冻结候选与比较记录在 `.work/core_overlap_20261008`，正式版本保留既有 64 行 staging 的寿命重叠。97 项远端回归通过。本轮不改变 GEMM→SiLU 总周期，不把任务 active 或更多 overlap 当作 whole-token DDR90% 或 token/s 提升。精确数据为 `resident_parameters_comparison.json`，测试为 `final_parameter.tests.log`。

@@ -6697,3 +6697,15 @@ Matrix 最后写入之后立即插入相应 Complex 行块，移除中间 DDR st
 远端 89 项测试通过，包含完整 CModel 指令运行、2048/4096 元素逐位对照、归约/fanout/显式排序/partial/strided/alias 拒绝和紧容量回退。128×16 GEMM→SiLU 的完整周期 135,923→96,320（−29.14%），DDR有效载荷8,464→4,368 byte（−48.39%），Matrix/Complex overlap 0→131 cycles；256行271,233→191,996（−29.21%），16,672→8,480 byte（−49.14%），overlap0→393。两例各增加1088 byte峰值L1驻留；64行原驻留用例保持20,636cycles、294overlap不变。
 
 该修改进入通用模型编译器；Q25FUL2独立LLM静态链接器尚未自动迁移。CModel active计数不是AXI有效beat率，本轮不能据此宣称DDR90%、完整SoC三轮速度或32K语义达标。证据：`.work/core_overlap_20261008/{regression.log,forward_comparison.json,inspect_handoff.log}`。
+
+### 2026-10-08：保持 W4A8 算力，压缩供给逻辑并消除小参数重载
+
+Complex 四 slot 的请求地址改为寄存指针，在请求 FIFO 准入时推进地址，L1 仲裁不再重复各 slot 的格式/stream 解码加法。完整 generic OOC LUT 46,610→46,107（−503），120MHz setup WNS +0.455 ns 不变，hold −0.052 ns 未闭合。正常/反压的完整 engine 和 mixed 长流 90 项配对周期均不变，25 源 SHA-256 与生产一致；合入 `6209b54`。面积数据归档在面积日志 7.177，不把本次面积收益当作性能提升。
+
+编译器按有限 L1 预算，为重复读取且没有任何 writer/alias 的小型 `aux1` 常量表保留跨任务寿命，并在首次消费者前用 DMA 加载一次。单表不超过 4KiB，总候选对齐空间不超过可用 L1 的 1/64；紧容量自动回退到原 scratch/reload 路径。普通权重及需要成对排布的 Norm gamma/beta 不采用此策略，动态 A8/state 不按常量缓存。没有新增硬件缓存、固定模型地址或 CPU 数值处理。
+
+128/256 行 GEMM→SiLU，当前行块转发基线与本轮参数驻留的 CModel 配对结果：Matrix/Complex overlap 131→162、393→486；参数 reload 1→0、3→0；DDR 有效读载荷 2320→2312、4384→4360 B；总周期保持 96,320/191,996，全部输出逐位一致。通用小 Transformer 编译结果 reload 11→2、指令数 147→138，resident 参数实际只有 8B。远端 97 项测试通过；严格 row-span writer 证明更新后追加 13 项测试通过（见实际测试日志）。
+
+尝试把 streaming 64 行 staging 再切成 16 行、提前发布单行片，虽然输出完全一致且总周期略降，Matrix/Complex overlap 却降到 67/201（参数驻留后为 0/193）；128/256 行任务数增到 35/69。因此此 row-hint 候选不设为默认。保留按实际 write span 寻找最终 Matrix writer 的证明，防止把最后一个其它行片的 writer 错当作整个 staging 屏障，且任何 overlapping partial/non-Matrix/strided writer 均回退。
+
+证据 `.work/core_overlap_20261008/{resident_parameters_comparison.json,final_parameter.tests.log,span_final.tests.log}`。独立 finite-Transformer 完整运行探针在未启用参数驻留的基线即返回 driver/CModel status −4，不能用该探针声称 Transformer 完整运行验收通过。此轮数值/重叠证据限定为上述可执行 GEMM→SiLU，Q25FUL2 的独立 LLM linker 尚未自动继承全部通用排程，完整 SoC 长对话速度与语义仍待验收。

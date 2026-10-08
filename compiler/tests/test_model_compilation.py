@@ -3752,11 +3752,13 @@ class EndToEndCompilerTests(unittest.TestCase):
             schedule["local_psum_fallback_sequence_count"], 0
         )
         self.assertEqual(schedule["load_task_count"], 15)
-        self.assertEqual(schedule["reload_task_count"], 11)
+        self.assertEqual(schedule["reload_task_count"], 2)
+        self.assertEqual(schedule["resident_parameter_names"], ["__requant_shift_0"])
+        self.assertEqual(schedule["resident_parameter_bytes"], 8)
         self.assertEqual(schedule["spill_task_count"], 9)
         self.assertEqual(schedule["direct_system_dma_task_count"], 0)
         self.assertEqual(schedule["direct_l1_dma_task_count"], 84)
-        self.assertEqual(schedule["scheduled_task_count"], 147)
+        self.assertEqual(schedule["scheduled_task_count"], 138)
         self.assertGreater(len(result.constant_image), target.l1_bytes)
         self.assertGreater(
             result.runtime["ddr_regions"]["work"]["bytes"], 0

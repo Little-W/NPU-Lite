@@ -1681,3 +1681,15 @@ $$
 128/256行通用GEMM→SiLU证明另一个原因：完成块被写回DDR再加载，同时物理L1寿命过短。驻留转发、发布后立即消费、保留至下一Matrix的双块寿命，分别减少DDR有效载荷48.39%/49.14%，完整CModel周期29.14%/29.21%，且恢复131/393周期Matrix/Complex overlap；原64行路径不变。计算active不变，收益来自调度和流量消除，不是增加算力。全部输出逐位一致，远端89项测试通过，细节见《DMA访存专项优化记录》2026-10-08条目。
 
 剩余瓶颈：静态小参数仍有reload、完整任务启动/输出控制开销、Complex Online依赖链、Q25FUL2独立有序LLM链接器。Matrix+Complex最新独立OOC合计97,448LUT，仍超70,000目标27,448；本轮编译器修改没有RTL面积收益，不将其宣称为面积达标。完整SoC DDR90%、compute-window PE95%、100MHz2token/s/三轮≥1.9及32K语义均须继续验收。
+
+### 2026-10-08：减 PE 的必要条件及分块调度反例
+
+当前 4 个 Matrix 物理 PE 的 W4A8 峰值32 MAC/cycle。K4864/N16 完整 MQR4 微基准为4685cycle、77824MAC，即16.61 MAC/cycle；已有采样 compute-window PE98.46%，说明不应只把窗口内忙碌当成整任务无空窗。compact profile+W4 41,408B，在假设64-bit每拍、90%利用率下搬运至少5751.1cycle（13.53 MAC/cycle）。四 PE 有局部余量，但总体工作量还包括 A/KV/state/方向切换，不能证明完整模型仅受 DDR 限制。
+
+以理想计算2432cycle与完整任务4685之差2253cycle作不可隐藏开销，若 PE 从4减到2而这些开销保持，预测任务为4864+2253=7117cycle，即10.94 MAC/cycle，会低于上述 DDR 供给率。这只是受明确假设约束的估算，不是2PE RTL实测。要让2PE覆盖5751.1cycle预算，非计算开销必须降到约887cycle：约需隐藏或消除当前估计开销的60.6%。应先消除 A-cache填充、group启动、归约交接空窗，或证明它们能跨独立任务流水；当前不采用盲目砍半。多行 prefill 权重复用使MAC/B随行数增加，M≥3时四PE也可能转为计算瓶颈，不能套用M=1结论。
+
+同样，分块更小不等于重叠更好。16行 staging publication 配对数值通过，却让128/256行 Matrix/Complex overlap从131/393降至67/201，任务15/29增至35/69；加参数驻留后128行甚至无重叠，候选不作默认。相反，保持原块大小、跨任务保留8B静态参数表，可让 overlap增至162/486并去掉1/3次reload，但总任务cycle仍96320/191996。说明调度依赖与实际搬运开销必须联合评估，而不能优化单一overlap计数。
+
+Complex仍受Online score math/PV递推依赖链限制；raw FP32/FP16 FMA的共享64-bit L1口供给上界分别0.5/1 element/cycle，当前单物理FMA的1FP32/4FP16峰值已覆盖原始流量，但格式转换及归约不能套用普通elementwise roofline。新四slot地址指针布局净减503 LUT，周期不变。最新独立OOC Matrix50,838+Complex46,107合计96,945LUT，仍超70,000；setup正不等于hold/place/route闭合。
+
+必须用同次真实SoC运行的有效byte/token、unique/re-read字节、AXI完成beat、读写turnaround、队列empty/full、physical arithmetic launches、跨engine重叠及UART最后字符cycle确认整机瓶颈。当前局部数据支持“先优化供给/发布/数学依赖链，再判断PE数量”，不能宣称whole-token DDR90%或100MHz2token/s已达成。全token所有PE95%与运算窗口PE95%须区别：M=1的13.53 MAC/cycle供给只能维持32MAC峰值的约42.3%，若无其它可执行工作，要求全token每拍所有PE都忙在数学上不成立。

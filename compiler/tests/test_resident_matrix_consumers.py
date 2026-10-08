@@ -78,6 +78,48 @@ class ResidentMatrixConsumerTests(unittest.TestCase):
         self.assertEqual(fallback["stage"].l1_addr, compact["stage"].l1_addr)
         self.assertLessEqual(peak, compact_peak)
 
+    def test_publish_each_completed_span_without_waiting_for_later_rows(self):
+        tasks, tensors = self.fixture()
+        first = replace(tasks[0], name="matrix0",
+                        descriptor={"common": {"dst": {"addr": 0x1800}},
+                                    "matrix": {"m": 32, "n": 16, "k": 16}},
+                        write_spans=(("stage", 0, 512),))
+        second = replace(first, name="matrix1",
+                         descriptor={"common": {"dst": {"addr": 0x1a00}},
+                                     "matrix": {"m": 32, "n": 16, "k": 16}},
+                         write_spans=(("stage", 512, 512),))
+        result = forward_resident_matrix_consumers([first, second, *tasks[1:]], tensors, ("y",))
+        self.assertEqual([task.name for task in result], ["matrix0", "act0", "matrix1", "act32"])
+
+    def test_later_partial_or_nonmatrix_overlap_keeps_materialization(self):
+        tasks, tensors = self.fixture()
+        for kind in ("partial", "dma", "strided", "short"):
+            with self.subTest(kind=kind):
+                descriptor = copy.deepcopy(tasks[0].descriptor)
+                if kind == "partial": descriptor["matrix"]["final_output"] = False
+                if kind == "strided": descriptor["matrix"]["ldc_bytes"] = 32
+                if kind == "short": descriptor["matrix"]["m"] = 1
+                writer = replace(tasks[0], name="last_writer", descriptor=descriptor,
+                                 engine="dma" if kind == "dma" else "matrix")
+                sequence = [tasks[0], writer, *tasks[1:]]
+                self.assertEqual(forward_resident_matrix_consumers(sequence, tensors, ("y",)), sequence)
+
+    def test_immutable_requant_table_stays_resident_but_mutable_or_aliased_does_not(self):
+        tasks, tensors = self.fixture()
+        tensors["params"] = compiler.TensorInfo("params", (2,), "int32", "constant",
+                                                storage_bytes=8, l1_addr=0x3000)
+        descriptor = copy.deepcopy(tasks[0].descriptor)
+        descriptor["common"]["aux1"] = "params"
+        first = replace(tasks[0], reads=(*tasks[0].reads, "params"), descriptor=descriptor)
+        second = replace(first, name="matrix_next")
+        def allocation(sequence):
+            return memory._allocate_working_set(sequence, tensors, l1_base=0, l1_limit=8192)[0]
+        self.assertIn("params", allocation([first, second]))
+        changed = replace(first, name="change_params", engine="complex", writes=("params",))
+        self.assertNotIn("params", allocation([first, changed, second]))
+        tensors["params_alias"] = replace(tensors["params"], name="params_alias", alias_of="params")
+        self.assertNotIn("params", allocation([first, second]))
+
 
 if __name__ == "__main__":
     unittest.main()

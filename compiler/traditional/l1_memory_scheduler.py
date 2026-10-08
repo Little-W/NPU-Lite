@@ -596,6 +596,7 @@ def _allocate_working_set_impl(
     banks: int = 16,
     bank_coloring: bool = True,
     retain_handoff: bool = True,
+    retain_parameters: bool = True,
 ) -> tuple[
     dict[str, ResidentAllocation],
     dict[int, dict[LogicalSegment, SegmentUse]],
@@ -605,6 +606,35 @@ def _allocate_working_set_impl(
     """Linear-scan allocate resident tensors and one-cycle scratch bundles."""
 
     readers = l1_bank_allocator.reader_engines(tasks)
+    parameter_names: set[str] = set()
+    if retain_parameters:
+        # Small immutable configuration tables should not occupy a fresh
+        # scratch slot (and trigger a DDR reload) for every Matrix row tile.
+        # Leave ordinary weights and coupled Norm gamma/beta allocations to
+        # their existing layout policies. This budget is compiler placement,
+        # not an additional hardware cache or a model-specific register bank.
+        budget = max(0, (l1_limit - l1_base) // 64)
+        for name, tensor in tensors.items():
+            reserved_bytes = _align_up(int(tensor.storage_bytes), 64)
+            if (tensor.kind != "constant" or tensor.alias_of is not None or
+                    tensor.storage_bytes <= 0 or tensor.storage_bytes > 4096 or
+                    reserved_bytes > budget or
+                    any(name in task.writes for task in tasks) or
+                    any(other.name != name and (other.alias_of == name or
+                        tensor.storage_id is not None and other.storage_id == tensor.storage_id)
+                        for other in tensors.values())):
+                continue
+            uses = [task for task in tasks if name in task.reads]
+            if len(uses) < 2 or any(task.engine not in ("matrix", "complex") for task in uses):
+                continue
+            keys = [key for task in uses for key, ref in task.descriptor.get("common", {}).items()
+                    if key in REFERENCE_KEYS
+                    if ref == name or isinstance(ref, Mapping) and
+                    _reference_tensor(ref, tensors, location=f"task {task.name}.{key}")[0].name == name]
+            if not keys or any(key != "aux1" for key in keys):
+                continue
+            parameter_names.add(name)
+            budget -= reserved_bytes
     lifetimes: dict[str, list[int]] = {}
     scratch_inputs: dict[
         int, tuple[Any, dict[str, SegmentUse], dict[str, LogicalSegment], int]
@@ -612,7 +642,7 @@ def _allocate_working_set_impl(
     for task_index, task in enumerate(tasks):
         for name in (*task.reads, *task.writes):
             tensor = tensors.get(name)
-            if tensor is None or tensor.kind != "internal":
+            if tensor is None or (tensor.kind != "internal" and name not in parameter_names):
                 continue
             lifetime = lifetimes.setdefault(name, [task_index, task_index])
             lifetime[0] = min(lifetime[0], task_index)
@@ -627,12 +657,14 @@ def _allocate_working_set_impl(
         scratch_raw_uses = {
             name: use
             for name, use in raw_uses.items()
-            if tensors[use.segment.tensor_name].kind != "internal"
+            if tensors[use.segment.tensor_name].kind != "internal" and
+               use.segment.tensor_name not in parameter_names
         }
         scratch_key_segments = {
             key: segment
             for key, segment in key_segments.items()
-            if tensors[segment.tensor_name].kind != "internal"
+            if tensors[segment.tensor_name].kind != "internal" and
+               segment.tensor_name not in parameter_names
         }
         scratch_end, _uses = _allocate_task_segments(
             task,
@@ -802,15 +834,17 @@ def _allocate_working_set(tasks, tensors, *, l1_base, l1_limit,
     # a tight working set cannot hold two concurrent publication blocks.
     last_error = None
     for retain_handoff in (True, False):
-        for colored in ((True, False) if bank_coloring else (False,)):
-            try:
-                return _allocate_working_set_impl(
-                    tasks, tensors, l1_base=l1_base, l1_limit=l1_limit,
-                    banks=banks, bank_coloring=colored,
-                    retain_handoff=retain_handoff,
-                )
-            except L1MemoryScheduleError as error:
-                last_error = error
+        for retain_parameters in (True, False):
+            for colored in ((True, False) if bank_coloring else (False,)):
+                try:
+                    return _allocate_working_set_impl(
+                        tasks, tensors, l1_base=l1_base, l1_limit=l1_limit,
+                        banks=banks, bank_coloring=colored,
+                        retain_handoff=retain_handoff,
+                        retain_parameters=retain_parameters,
+                    )
+                except L1MemoryScheduleError as error:
+                    last_error = error
     assert last_error is not None
     raise last_error
 
@@ -1305,6 +1339,7 @@ def schedule_finite_l1(
     scheduled: list[Any] = []
     previous: str | None = None
     seen_loads: set[tuple[str, int, int]] = set()
+    initialized_parameters: set[str] = set()
     address_owners: dict[int, set[tuple[str, int, int]]] = {
         address: {(name, 0, 0) for name in names}
         for address, names in resident_address_owners.items()
@@ -1324,6 +1359,21 @@ def schedule_finite_l1(
     resident_dma_count = 0
 
     for task_index, task in enumerate(prepared_tasks):
+        for name in task.reads:
+            if (name in initialized_parameters or name not in resident or
+                    tensors[name].kind != "constant"):
+                continue
+            allocation = resident[name]
+            transfer = _transfer_task(
+                task_type, name=f"__l1_parameter_{task_index:04d}_{name}",
+                tensor=tensors[name], segment=allocation.segment,
+                use=_resident_use(allocation), load=True, previous=previous,
+                high_level_node=task.high_level_node, ordered_serial=ordered_serial,
+            )
+            scheduled.append(transfer)
+            previous = transfer.name
+            initialized_parameters.add(name)
+            load_count += 1
         if task.engine == "dma" and task.opcode not in (
             "GATHER_ND",
             "SCATTER_ND",
@@ -1477,6 +1527,9 @@ def schedule_finite_l1(
         "peak_l1_bytes": peak_end - schedule_base,
         "resident_working_set_bytes": peak_end - schedule_base,
         "resident_tensor_count": len(resident),
+        "resident_parameter_names": sorted(initialized_parameters),
+        "resident_parameter_bytes": sum(resident[name].segment.byte_count
+                                        for name in initialized_parameters),
         "load_task_count": load_count,
         "reload_task_count": reload_count,
         "spill_task_count": spill_count,
