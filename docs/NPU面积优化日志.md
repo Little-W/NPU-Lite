@@ -2867,3 +2867,12 @@ L1普通写口把动态client mux改成grant one-hot masked-OR：**15372→17106
 7.196的全核关键路径从awq_group_index的加法/比较开始，继续经过panel ready和L1普通队列仲裁。下一group存在与否只在命令接收或group推进时改变，改为该两处登记1-bit谓词；group推进的比较使用7-bit扩展，避免计数回绕。不增加状态、流水拍或panel请求，不变更K/group上限、MQR1/MQR4语义和吞吐。
 
 独立同源通用Matrix/Vector OOC，以7.193的48014 LUT为基线、尚不含7.198的capture共享：**48014→46322 LUT（−1692）**、FF37717→37651，71DSP/29.5BRAM/0LUTRAM不变。setup **+1.823→+1.983ns**，TNS0；未布局hold−.011ns/THS−.171ns/16端点不变。远端PE/array/Direct/MQR4和K=4864完整回归PASS，93.63秒。本项与7.198独立测量，不能把−1692和−4517相加当作实际联合收益；合并后须再次OOC及全核综合。证据`.work/matrix_group_predicate_20261009/{candidate_mv_ooc,mv_tests.json}`。
+
+
+### 7.200  全 SoC 默认入口切换为100MHz部署目标（2026-10-09）
+
+按照当前优先级，`soc/vivado/Makefile`及公共时钟函数的默认值从120MHz改为100MHz；默认BUILD_DIR包含频率，防止把10ns结果放到120MHz命名的目录。显式120MHz仍使用历史8.333ns。约束仍在综合前应用，CPU/SoC RTL、缓存容量、通用NPU配置、硬件资源和面积/存储门禁不变。远端配置与资源/hold门禁回归`SOC_FPGA_ACCEPTANCE_TEST_PASS`。这是入口配置修正，不是面积或时序通过记录。
+
+含7.198/7.199的冻结源identity `2785a25c0dd3873b2cd35ae1c3de3e01f978b8c3a7de313c47e30243a4a09a0e` 已启动远端全SoC `.work/soc_fpga_100mhz_resultshare_20261009/launch.log`；联合Matrix功能回归PASS（78.69秒），联合OOC及全核结果尚未完成。旧AreaOptimized_medium全核源不含这些修改，已标记superseded并停止；仍CPU活跃，不以运行时间推断卡死或时序失败。
+
+额外使用7.196的原始post_synth checkpoint分别试`opt_design -directive ExploreArea/ExploreSequentialArea`，证据`.work/soc_netlist_area_20261009/`。AMD Vivado2024.2官方定义分别为逻辑面积重综合、顺序面积重综合；两版均保留原10ns约束并单独记录输入DCP SHA及源identity，不能包装为当前联合源的结果。[官方命令说明](https://docs.amd.com/r/2024.2-English/ug835-vivado-tcl-commands/opt_design)。最终是否采用取决于实际资源、全核setup/hold与完整功能，不预先声称可部署。

@@ -3,6 +3,8 @@ source [file join [file dirname [info script]] soc_fpga_acceptance.tcl]
 proc expect {condition message} {
   if {![uplevel 1 [list expr $condition]]} { error $message }
 }
+unset -nocomplain ::env(TARGET_CLK_MHZ)
+expect {[soc_fpga_period_ns] == 10.0} {default deployment target must be 100 MHz}
 set ::env(TARGET_CLK_MHZ) 100
 expect {[soc_fpga_period_ns] == 10.0} {100 MHz must be constrained to 10 ns}
 set ::env(TARGET_CLK_MHZ) 120

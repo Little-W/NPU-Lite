@@ -15,8 +15,10 @@ make synth TARGET_CLK_MHZ=100 JOBS=2 \
   BUILD_DIR="$PWD/../../.work/vivado_soc_xc7a200t_100mhz"
 ```
 
-Execute builds on `ua437-tcp-relay`. `TARGET_CLK_MHZ` defaults to 120 for
-historical comparisons; 100 generates a 10 ns clock **before** synthesis.
+Execute builds on `ua437-tcp-relay`. `TARGET_CLK_MHZ` defaults to 100 for the
+current deployment target and generates a 10 ns clock **before** synthesis.
+Use `TARGET_CLK_MHZ=120` explicitly for historical comparisons. The default
+build directory includes the selected frequency to keep reports distinct.
 `JOBS` defaults to 2, matching the established Vivado thread setting.
 
 `SOC_NPU_PROFILE=generic` is the default acceptance configuration. It explicitly

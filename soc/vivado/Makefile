@@ -4,7 +4,7 @@ VIVADO ?= vivado
 PART ?= xc7a200tfbg484-3
 JOBS ?= 2
 SYNTH_DIRECTIVE ?= Default
-TARGET_CLK_MHZ ?= 120
+TARGET_CLK_MHZ ?= 100
 # generic explicitly enables all supported NPU paths; top preserves RTL defaults.
 SOC_NPU_PROFILE ?= generic
 MATRIX_SCALAR_ENABLE ?= 0
@@ -24,7 +24,7 @@ NPU_DESC_CACHE_ENTRIES ?= 64
 NPU_DESC_CONTEXT_W ?= 1728
 NPU_MATRIX_MQR1_REQUANT_ENABLE ?= 1
 ROOT := $(abspath ../..)
-BUILD_DIR ?= $(ROOT)/.work/vivado_soc_xc7a200t_120mhz
+BUILD_DIR ?= $(ROOT)/.work/vivado_soc_xc7a200t_$(TARGET_CLK_MHZ)mhz
 FLOW := $(abspath run_xc7a200t_soc_120mhz.tcl)
 
 .PHONY: synth clean
