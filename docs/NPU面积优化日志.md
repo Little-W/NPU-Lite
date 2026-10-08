@@ -2539,3 +2539,31 @@ Matrix53,112+Complex50,193的OOC预算和为 **103,305 LUT**。当前续跑目�
 选中版相对基线+104LUT/+8FF，**不是单独的面积压缩收益**；相对无寄存并行版−359LUT/+94FF，并保留同等setup余量。Online叶2,512LUT/1,306FF，相对原2,142/1,286有所增加，顶层映射的变化不能用叶面积相加代替。LUTRAM898不变，仍无大数据LUTRAM。相对本轮查表优化前58,583仍净减8,286LUT（约14.14%）。Matrix53,112+Complex50,297预算和103,409，当前70,000目标未达成。
 
 寄存抽取切开format/byte-offset选择→INT16幅度/LZC/移位→RAM写口的长逻辑；一拍最多写四独立小bank，payload寄存不复位，状态控制有效期。供给比原逐lane缓存握手少周期，128-score三任务−12.14%，详见功能日志；该局部性能不能替代完整DDR对话验收。三种candidate各自冻结，最终production_match23/23。setup正、hold THS−3.964ns仍负，未完成FPGA时序闭合。OOC报告`.work/complex_value_beat_20261008/{first,fixed,pipeline}_reports/`。
+
+
+### 7.172  两个resident slot候选：面积下降但长流吞吐不合格，未采用（2026-10-08）
+
+仅将通用Mixed-FMA stream的四个private resident slot缩为两个，物理FMA、FP16x8/FP32x2算术、tag FIFO深度和ISA均保持。与整拍Online value流水组合后，generic Complex OOC为 **47,514 LUT/33,608FF/84DSP/12BRAM tile/898 LUTRAM**，相对生产50,297减少2,783（5.53%）；120MHz setup +0.455ns/TNS0，hold−0.052ns/205 endpoints。独立旧Online基线的46,953LUT不能替代组合报告。
+
+普通单在途BFM及快速L1原完整engine全部通过，33计时条目没有Mixed长流指标，因此不能用短回归证明性能保持。补充4row×256元素的完整engine压力测试后：
+
+| Mixed任务、同一beat/cycle L1 | 四slot生产 | 两slot候选 | 周期代价 |
+| --- | ---: | ---: | ---: |
+| raw FP32 FMA | 3,475 | 6,921 | +99.17% |
+| raw FP16 SIMD8 FMA | 1,112 | 2,059 | +85.16% |
+| fixed-Q FP16 FMA/输出转换 | 3,177 | 6,288 | +97.92% |
+
+标准叶模块压力测试独立复现：四/两slot的raw FP32为3,215/6,405、raw FP16为1,045/1,927、fixed FP16为3,010/5,964；每项均检查所有1,024个输出。另测length255×4row尾元素保持和可变L1反压。驻留不足使read→compute→write占用无法重叠，是明确供给瓶颈，**判负，保留四slot生产实现**。不以减少面积换取近一半流吞吐。
+
+远端证据`.work/complex_two_slots_20261008/combined_reports/`、`long_fast.{baseline,candidate,combined}.run.log`、`mixed_leaf.{baseline,candidate}{,.stall}.run.log`；23-source组合快照冻结，未复制候选RTL到主工程。新标准回归入口`make -C rtl/engines complex-mixed-fma-stream`防止以后只依赖短向量通过；此命令必须按当前执行约定在远端运行。
+
+
+### 7.173  Online EXP/value读取并行：小面积开销与长分片供给收益（2026-10-08）
+
+同一score的scalar SUB/EXP/sum与独立value请求、转换、四bank写入重叠，仅一个value请求在途，没有增加FMA或大型存储；故障必须drain已接受的scalar recipe，再返回done。与四slotMixed-FMA旧地址组织组合、generic全部功能开启，23源hash与生产一一一致：**50,368 LUT、34,798FF、84DSP、12BRAM tile、898LUTRAM**。对生产50,297增加71 LUT/5FF；120MHz setup仍 **+0.455ns/TNS0**，hold **−0.052ns/205 endpoints/THS−3.964ns**。不是单独面积节省，也不是SoC完整时序闭合。
+
+128-score INT16 INIT73,488→65,424、UPDATE74,111→66,047、FINAL655不变；合计148,254→132,126（−10.88%），相对早先逐lane供给168,734减少21.70%。四slot及两物理FMA均保留，scalar/quad次数和所有64-lane数值合同不变。错误注入/无reset恢复、17组word/符号/指数边界、4,885受阻周期payload保持以及全部engine通过。功能细节记功能日志，未通过SoC完整DDR token性能验收。
+
+另外同时尝试Mixed-FMA的6-bit受阻选择保持和“先选slot后统一地址译码”。该组合虽降到50,050 LUT/34,576FF/950LUTRAM，120MHz却为 **−1.144ns/TNS−14.155/32 endpoints**；critical为read-ready/slot选择→异步小地址RAM→加8→顶层L1 request FIFO，共15级。该分支不合入，已冻结`final_snapshot`/`final_reports`；面积下降不能优先于时序。后续改用标准两项request FIFO切断路径，单独重新回归/OOC，不改CPU/SoC。
+
+生产报告`.work/complex_pv_overlap_20261008/recovery_reports/`、`pv_production_match.json`。Matrix53,112加Complex50,368的OOC预算和 **103,480 LUT**，仍超70,000，不把OOC和当作全核同一次报告。

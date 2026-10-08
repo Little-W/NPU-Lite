@@ -6636,3 +6636,16 @@ Online PV原供给把一拍64-bit中的四个INT16/two FP32值逐lane送入PV ba
 此前保留value cache的实验在半拍leaf输入出现错读，未采用；无寄存并行版功能通过但增加463LUT，寄存抽取版仅增加104LUT且120MHz setup仍+0.455ns，因此选择后者。Complex50,193→50,297 LUT、34,785→34,793FF、84DSP/12BRAM不变；这是以很小面积换供给周期，不能宣称其单独压面积。hold仍−0.052ns/205端点，完整SoC/DDR利用率及token/s未验收。CModel数值合同没有变化，但Online时序仍需按真实逐score流水校准，不能用旧粗粒度lane模型宣布2.7token/s。
 
 证据：`.work/complex_value_beat_20261008/pipeline_reports/`、`pipeline_cycle_comparison.json`、`production_match.json`、`compact.leaf{,.stall}.run.log`、`pipeline.engine.run.log`。失败、修复和寄存版分别有冻结snapshot及报告，未覆盖旧证据。
+
+
+### 2026-10-08：Online EXP/value供给并行与故障drain
+
+Online PV在读取当前score后，启动独立且仅一个在途请求的value intake；SUB、EXP及sum ADD运行期间，value的L1读取、raw抽取和转换/写入既有四bank可并行推进。标量math和value两者退休后才发vector MUL/ADD，不改变任何FP32算术次序、EXP次数、RNE、chunk max或UPDATE/FINAL语义，不增加算术lane或大型缓存。主模块925行，供给活动通过三bit有界控制状态与主recipe解耦。
+
+33项全engine计时中仅7项Online改变；128-score INT16 INIT73,488→65,424、UPDATE74,111→66,047、FINAL655不变，三项148,254→132,126（−10.88%）。对更早逐lane供给基线168,734减少21.70%。全64lane非均匀值、max变化、17个符号/指数/半拍边界及反压通过；本轮反压4,885受阻周期检查请求保持。scalar/quad发射次数仍相同，没有通过删算术获得计时收益。
+
+并行后可能在scalar math尚未返回时收到L1错误；新增math-inflight/drain边界，错误优先覆盖同拍的正常state更新。只有已接受recipe返回后才发done，下一任务初始化自己的fault地址。故障注入回归检查accepted/retired math请求相等、正确DECERR及fault=0x2000，再无reset启动合法INIT/FINAL，全64输出仍为1.0。清除的是新任务private fault记录，没有修改NPU中断/软件主动清除的sticky状态寄存器。
+
+完整engine和既有短Mixed/转换用例通过；尚在实验的Mixed请求保持修复不包含在本提交，不把未通过时序的统一地址译码候选合入。
+
+证据`.work/complex_pv_overlap_20261008/recovery.engine.run.log`、`recovery.leaf{,.stall}.run.log`、`pv_production_match.json`；同源23文件OOC见`recovery_reports/`和面积日志7.173。

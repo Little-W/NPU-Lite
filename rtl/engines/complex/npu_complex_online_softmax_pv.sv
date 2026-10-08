@@ -77,7 +77,7 @@ module npu_complex_online_softmax_pv #(
     ST_IDLE, ST_READ_REQ, ST_READ_RSP, ST_MATH_REQ, ST_MATH_RSP,
     ST_WRITE_REQ, ST_WRITE_RSP, ST_VEC_MUL_PRIME, ST_VEC_MUL_ISSUE,
     ST_VEC_MUL_WAIT, ST_VEC_ADD_PRIME, ST_VEC_ADD_ISSUE,
-    ST_VEC_ADD_WAIT, ST_MAX_DRAIN, ST_MERGE_MAX, ST_DONE, ST_VALUE_COMMIT
+    ST_VEC_ADD_WAIT, ST_MAX_DRAIN, ST_MERGE_MAX, ST_DONE, ST_VALUE_COMMIT, ST_VALUE_WAIT, ST_MATH_DRAIN
   } state_t;
   typedef enum logic [3:0] {
     RD_NONE, RD_MAGIC, RD_MAX, RD_SUM, RD_NUM, RD_SCORE,
@@ -92,6 +92,15 @@ module npu_complex_online_softmax_pv #(
   typedef enum logic [2:0] { WR_MAGIC, WR_MAX, WR_SUM, WR_NUM, WR_FINAL_NUM }
       write_kind_t;
 
+  // One bounded read/commit stream runs while scalar EXP/sum math is busy.
+  localparam logic [1:0] VALUE_REQ = 2'd0, VALUE_RSP = 2'd1,
+                         VALUE_COMMIT = 2'd2, VALUE_DONE = 2'd3;
+  logic value_prefetch_q;
+  logic math_inflight_q;
+  logic [1:0] value_stage_q;
+  wire value_response_event = value_prefetch_q &&
+      value_stage_q == VALUE_RSP && response_fire;
+  wire value_commit_event = value_prefetch_q && value_stage_q == VALUE_COMMIT;
   state_t state_q;
   read_kind_t read_kind_q;
   math_context_t math_context_q;
@@ -268,8 +277,8 @@ module npu_complex_online_softmax_pv #(
           ? score_cache_word_q[63:32] : score_cache_word_q[31:0]);
   wire [31:0] cached_num_value = read_addr[2]
       ? num_cache_word_q[63:32] : num_cache_word_q[31:0];
-  wire read_response_event = state_q == ST_READ_RSP &&
-      (cache_response_q || response_fire);
+  wire read_response_event = (state_q == ST_READ_RSP &&
+      (cache_response_q || response_fire)) || value_response_event;
   wire [19:0] read_addr =
       (read_kind_q == RD_SCORE || read_kind_q == RD_LANE_SCORE ||
        read_kind_q == RD_SUM_SCORE)
@@ -365,7 +374,7 @@ module npu_complex_online_softmax_pv #(
         pv_bank_read_addr[bank] = vector_base_q[5:2] + 4'd1;
     end
 
-    if (state_q == ST_VALUE_COMMIT) begin
+    if (state_q == ST_VALUE_COMMIT || value_commit_event) begin
       for (integer bank = 0; bank < 4; bank++) begin
         pv_bank_write_valid[bank] = value_bank_valid[bank];
         pv_bank_write_addr[bank] = value_bank_lane[bank][5:2];
@@ -448,7 +457,8 @@ module npu_complex_online_softmax_pv #(
   assign done_fault_addr_o = fault_addr_q;
   assign done_progress_o = progress_q;
   assign l1_req_valid_o = (state_q == ST_READ_REQ && !request_cache_hit) ||
-                          state_q == ST_WRITE_REQ;
+                          state_q == ST_WRITE_REQ ||
+                          (value_prefetch_q && value_stage_q == VALUE_REQ);
   assign l1_req_write_o = state_q == ST_WRITE_REQ;
   assign l1_req_addr_o = state_q == ST_WRITE_REQ ? {write_addr_q[19:3], 3'b000} :
                          {read_addr[19:3], 3'b000};
@@ -457,7 +467,8 @@ module npu_complex_online_softmax_pv #(
   assign l1_req_wstrb_o = state_q == ST_WRITE_REQ
       ? (write_addr_q[2] ? 8'hf0 : 8'h0f) : 8'd0;
   assign l1_rsp_ready_o = (state_q == ST_READ_RSP && !cache_response_q) ||
-                          state_q == ST_WRITE_RSP;
+                          state_q == ST_WRITE_RSP ||
+                          (value_prefetch_q && value_stage_q == VALUE_RSP);
   assign write_intent_o = state_q == ST_WRITE_REQ;
   assign write_intent_addr_o = write_addr_q;
 
@@ -478,7 +489,7 @@ module npu_complex_online_softmax_pv #(
   end
 
   assign math_req_valid_o = state_q == ST_MATH_REQ;
-  assign math_rsp_ready_o = state_q == ST_MATH_RSP;
+  assign math_rsp_ready_o = state_q == ST_MATH_RSP || state_q == ST_MATH_DRAIN;
   assign math_operation_o = math_operation;
   assign math_operand0_o = math_operand0;
   assign math_operand1_o = math_operand1;
@@ -528,6 +539,8 @@ module npu_complex_online_softmax_pv #(
   always_ff @(posedge clk_i or negedge reset_n) begin
     if (!reset_n) begin
       state_q <= ST_IDLE; read_kind_q <= RD_NONE; math_context_q <= MC_NONE;
+      value_prefetch_q <= 1'b0; value_stage_q <= VALUE_DONE;
+      math_inflight_q <= 1'b0;
       write_kind_q <= WR_MAGIC; mode_q <= 0; int16_mode_q <= 1'b0;
       score_exponent_q <= 4'd0; value_exponent_q <= 6'd0;
       length_q <= 0; valid_length_q <= 0; index_q <= 0;
@@ -560,6 +573,9 @@ module npu_complex_online_softmax_pv #(
       vector_base_q <= 0;
     end else begin
       if (task_start) begin
+        fault_addr_q <= 48'd0;
+        value_prefetch_q <= 1'b0; value_stage_q <= VALUE_DONE;
+      math_inflight_q <= 1'b0;
         state_q <= (desc_valid_i && length_i != 0 && length_i <= 8'd128 &&
                     valid_length_i != 0 && valid_length_i <= length_i &&
                     stats_mode_i <= 2) ? ST_READ_REQ : ST_DONE;
@@ -590,6 +606,9 @@ module npu_complex_online_softmax_pv #(
         lane_num_valid_q <= 64'd0;
         lane_num_bank_valid_q <= 4'd0;
       end else begin
+        if(math_req_valid_o && math_req_ready_i) math_inflight_q <= 1'b1;
+        if(math_rsp_valid_i && math_rsp_ready_o) math_inflight_q <= 1'b0;
+        if(state_q == ST_MATH_DRAIN && !math_inflight_q) state_q <= ST_DONE;
         // Register each returned score before updating the running maximum.
         // READ_REQ provides the cycle needed to commit this candidate while
         // the next L1 request is issued, so steady-state score throughput is
@@ -630,7 +649,21 @@ module npu_complex_online_softmax_pv #(
         end
         if (state_q == ST_WRITE_REQ && request_fire) state_q <= ST_WRITE_RSP;
 
+        if (value_prefetch_q && value_stage_q == VALUE_REQ && request_fire) begin
+          response_byte_offset_q <= read_addr[2:0];
+          value_stage_q <= VALUE_RSP;
+        end
+        if (value_response_event && l1_rsp_status_i == 0)
+          value_stage_q <= VALUE_COMMIT;
+        if (value_commit_event) begin
+          if (value_next_lane < 7'd64) begin
+            lane_q <= value_next_lane[5:0];
+            value_stage_q <= VALUE_REQ;
+          end else value_stage_q <= VALUE_DONE;
+        end
+
         if (response_fire && l1_rsp_status_i != 0) begin
+          value_prefetch_q <= 1'b0;
           status_q <= l1_rsp_status_i == 3'd2 ? NPU_STATUS_BUS_DECERR :
                       l1_rsp_status_i == 3'd3 ? NPU_STATUS_BUS_SLVERR : NPU_STATUS_ADDR_FAULT;
           fault_addr_q <= {28'd0, l1_req_addr_o}; state_q <= ST_DONE;
@@ -705,9 +738,14 @@ module npu_complex_online_softmax_pv #(
                 state_q <= ST_VEC_MUL_PRIME;
               end
             end
-            RD_LANE_SCORE, RD_SUM_SCORE: begin score_q <= response_value; math_context_q <=
-                read_kind_q == RD_SUM_SCORE ? MC_SUM_DIFF : MC_SCORE_DIFF; state_q <= ST_MATH_REQ; end
-            RD_VALUE: state_q <= ST_VALUE_COMMIT;
+            RD_LANE_SCORE, RD_SUM_SCORE: begin
+              score_q <= response_value;
+              math_context_q <= read_kind_q == RD_SUM_SCORE ? MC_SUM_DIFF : MC_SCORE_DIFF;
+              state_q <= ST_MATH_REQ;
+              lane_q <= 0; read_kind_q <= RD_VALUE;
+              value_prefetch_q <= 1'b1; value_stage_q <= VALUE_REQ;
+            end
+            RD_VALUE: if (!value_prefetch_q) state_q <= ST_VALUE_COMMIT;
             
             default: begin status_q <= NPU_STATUS_BAD_DESC; state_q <= ST_DONE; end
           endcase
@@ -789,12 +827,17 @@ module npu_complex_online_softmax_pv #(
             MC_SUM_EXP: begin math_context_q <= MC_SUM_ADD; state_q <= ST_MATH_REQ; end
             MC_SUM_ADD: begin
               running_sum_q <= math_rsp_result;
-              lane_q <= 0;
-              read_kind_q <= RD_VALUE;
-              state_q <= ST_READ_REQ;
+              state_q <= ST_VALUE_WAIT;
             end
                   default: begin end
           endcase
+        end
+
+        if (state_q == ST_VALUE_WAIT && value_stage_q == VALUE_DONE) begin
+          value_prefetch_q <= 1'b0;
+          vector_base_q <= 6'd0;
+          vector_issue_count_q <= 5'd0;
+          state_q <= ST_VEC_MUL_PRIME;
         end
 
         if (state_q == ST_VALUE_COMMIT) begin
@@ -869,6 +912,13 @@ module npu_complex_online_softmax_pv #(
           end
         end
 
+        // An L1 fault can coincide with a scalar math response. Fault owns
+        // the state transition; drain the accepted recipe before returning
+        // completion so the next task cannot consume a stale math result.
+        if(response_fire && l1_rsp_status_i != 0) begin
+          value_prefetch_q <= 1'b0;
+          state_q <= ST_MATH_DRAIN;
+        end
       end
     end
   end

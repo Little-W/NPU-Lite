@@ -47,7 +47,21 @@ module tb_npu_complex_online_softmax_pv;
   logic [7:0] req_wstrb;
   logic rsp_valid, rsp_ready;
   logic [63:0] rsp_rdata;
-  logic [2:0] rsp_status;
+  logic [2:0] rsp_status, memory_rsp_status;
+  logic inject_fault, fault_pending;
+  logic [7:0] expected_status;
+  integer math_accepted, math_retired;
+  assign rsp_status = fault_pending ? 3'd2 : memory_rsp_status;
+  always @(posedge clk) begin
+    if(!reset_n) begin fault_pending <= 0; math_accepted <= 0; math_retired <= 0; end
+    else begin
+      if(req_valid && req_ready)
+        fault_pending <= inject_fault && !req_write && req_addr == src1_base;
+      if(rsp_valid && rsp_ready) fault_pending <= 0;
+      if(math_req_valid && math_req_ready) math_accepted <= math_accepted+1;
+      if(math_rsp_valid && math_rsp_ready) math_retired <= math_retired+1;
+    end
+  end
   logic memory_stall_mode;
   logic blocked_request_q = 1'b0;
   integer blocked_cycles = 0;
@@ -139,7 +153,7 @@ module tb_npu_complex_online_softmax_pv;
     .req_write_i(req_write), .req_addr_i(req_addr),
     .req_wdata_i(req_wdata), .req_wstrb_i(req_wstrb),
     .rsp_valid_o(rsp_valid), .rsp_ready_i(rsp_ready),
-    .rsp_rdata_o(rsp_rdata), .rsp_status_o(rsp_status)
+    .rsp_rdata_o(rsp_rdata), .rsp_status_o(memory_rsp_status)
   );
 
   always #5 clk = ~clk;
@@ -195,7 +209,7 @@ module tb_npu_complex_online_softmax_pv;
       launch_reads = local_reads;
       launch_math_cycles = local_math_cycles;
       launch_read_cycles = local_read_cycles;
-      if (done_status != NPU_STATUS_SUCCESS || done_fault_addr != 0)
+      if (done_status != expected_status || (expected_status == NPU_STATUS_SUCCESS && done_fault_addr != 0))
         $fatal(1, "online status=%0d fault=%h progress=%0d",
                done_status, done_fault_addr, done_progress);
       $display("ONLINE_SOFTMAX_PROFILE mode=%0d length=%0d valid=%0d cycles=%0d l1_requests=%0d compute_cycles=%0d read_cycles=%0d",
@@ -216,6 +230,7 @@ module tb_npu_complex_online_softmax_pv;
   endtask
 
   initial begin
+    inject_fault=0;expected_status=NPU_STATUS_SUCCESS;
     memory_stall_mode = $test$plusargs("stall");
     clk = 1'b0;
     reset_n = 1'b0;
@@ -425,6 +440,24 @@ module tb_npu_complex_online_softmax_pv;
     for(index=0;index<64;index++)
       if(get32('he910+index*4)!=(index[0]?32'hbf800000:32'h40000000))
         $fatal(1,"FP32 beat head/tail mismatch lane=%0d got=%h",index,get32('he910+index*4));
+
+    // A read fault while SUB/EXP is in flight must drain before completion.
+    reset_online_state();
+    int16_mode=0;src0_base=20'h1000;src1_base=20'h2000;dst_base=20'h8000;
+    length=1;valid_length=1;put32('h1000,32'd0);
+    for(index=0;index<64;index++) put32('h2000+index*4,32'h3f800000);
+    inject_fault=1;expected_status=NPU_STATUS_BUS_DECERR;
+    launch(2'd0);
+    @(negedge clk);
+    if(math_accepted != math_retired || done_fault_addr != 48'h2000)
+      $fatal(1,"fault did not drain accepted=%0d retired=%0d fault=%h",math_accepted,math_retired,done_fault_addr);
+    inject_fault=0;expected_status=NPU_STATUS_SUCCESS;
+    // No reset: a following valid task proves stale arithmetic is not reused.
+    launch(2'd0);launch(2'd2);
+    for(index=0;index<64;index++)
+      if(get32('h8010+index*4)!=32'h3f800000)
+        $fatal(1,"post fault recovery lane=%0d",index);
+    $display("ONLINE_PREFETCH_FAULT_DRAIN_RECOVERY_PASS");
 
     if(memory_stall_mode && blocked_cycles == 0)
       $fatal(1, "memory backpressure was not exercised");

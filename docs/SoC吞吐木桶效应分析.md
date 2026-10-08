@@ -1619,3 +1619,16 @@ $$
 | 32768 | 18,972,448 | 6,374,742,528 | 63.747425 s |
 
 这不是完整token实测，也不是对所有score分布成立的严格下界；EXP范围/特殊值路径可能改变周期，未来不同映射更不能套用。它明确提示：当前Matrix权重流roofline合理，**不等于整个NPU已经与DDR匹配**。仅此Complex序列在1024实际KV下就外推接近2秒，低总线占用可来自EXP/score/value依赖供给空窗。下一步应把L1 value预取、score EXP和PV累加解耦成有限在途流水，并验证chunk级Matrix QK/Complex/PV槽所有权；不能再按`ceil(elements/cme_lanes)`把Online当作普通elementwise。当前CModel该分支仍是粗粒度cme_lanes加固定pipeline估计，未复现此逐score、两物理FMA、缓存及L1握手组织，不能用其低周期掩盖RTL瓶颈或宣称2.7token/s。
+
+
+### 2026-10-08：驻留、吞吐与分块重叠的实测约束
+
+缩小Mixed-FMA缓存容量不能仅看短向量回归：在beat/cycle L1、4row×256元素上，两slot虽保存全部结果，却将raw FP32/FP16/fixed FP16任务周期从3,475/1,112/3,177增到6,921/2,059/6,288。维持四slot。标准独立压力TB覆盖256/255尾片、全部1,024输出和受阻请求保持；该门禁后续必须与面积报告同时审查。
+
+Compiler已有packed Direct tile的requant/unary consumer及有限Task Table跨engine准入排序，可让前一Complex tile与后一Matrix tile重叠，但**不能跨未完成的K归约或动态全row scale屏障**。通用编译器的排序入口位于`compiler/traditional/npu_model_compiler.py:schedule_parallel_admission`，Q25FUL2另有独立静态linker：目前其普通指令仍大多ordered，仅显式允许next-KV DMA与当前chunk的PV更新并行。没有把通用编译器的微基准收益冒充这个完整SoC图已自动重排。
+
+进一步重叠应满足三项所有权条件：tile完成全部K后才向Complex发事件；双buffer在consumer退休前禁止覆盖；全row absmax/RMS/Softmax必须显式归约后才发最终输出。纯逐元素变换可以早消费，动态token scale不能为追求重叠改成局部tile scale而无量化语义验收。DMA读写AXI同时在途不等于DDR物理数据总线同时翻倍；请求利用率、真实有效byte/token和读写切换要分开计数。
+
+新Online PV实验在同一score的SUB/EXP/sum期间预取value到已有四bank，既不增加算术lane也不改变最终RNE顺序。它改善供给等待，但共享FMA0的scalar recipe与向量运算仍有所有权排他（`npu_complex_engine.sv:fp_alu_req_ready`要求vector outstanding=0），因此还不是连续score级算术流水，更不能宣称PE95%已经满足。
+
+总token层面的DDR90%与PE“时刻繁忙”需要区分窗口。单行W4 decode理想90% DDR只提供约14.4MAC/cycle，32MAC/cycle阵列若没有其它可用独立计算，其全token平均issue占比上限约45%；运算窗口95%并不矛盾。prefill M>2.22时权重复用可使算力成为瓶颈，不能用decode带宽结论直接砍PE。Attention的EXP/PV长分片则是独立瓶颈，单纯降低Matrix PE既不能填满它，也不能修复完整token期间的DDR空窗。
