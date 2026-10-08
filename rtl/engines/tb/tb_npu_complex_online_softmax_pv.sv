@@ -1,5 +1,16 @@
 module tb_npu_complex_online_softmax_pv;
   import npu_engine_pkg::*;
+  // Literal independent IEEE-754 oracles, not DUT conversion helpers.
+  localparam logic signed [15:0] INTAKE_CODES [0:7] = '{16'h0000,16'h0001,16'hffff,16'h7fff,16'h8000,16'h000f,16'hff01,16'h1000};
+  localparam logic [5:0] INTAKE_EXP [0:3] = '{6'd32,6'd61,6'd0,6'd31};
+  localparam logic [31:0] INTAKE_ORACLE [0:3][0:7] = '{
+    '{32'h00000000,32'h2f800000,32'haf800000,32'h36fffe00,32'hb7000000,32'h31700000,32'hb37f0000,32'h35800000},
+    '{32'h00000000,32'h3e000000,32'hbe000000,32'h457ffe00,32'hc5800000,32'h3ff00000,32'hc1ff0000,32'h44000000},
+    '{32'h00000000,32'h3f800000,32'hbf800000,32'h46fffe00,32'hc7000000,32'h41700000,32'hc37f0000,32'h45800000},
+    '{32'h00000000,32'h4f000000,32'hcf000000,32'h567ffe00,32'hd6800000,32'h50f00000,32'hd2ff0000,32'h55000000}
+  };
+  integer intake_exponent, intake_offset;
+
 
   logic clk, reset_n;
   logic task_valid, task_ready, desc_valid;
@@ -385,6 +396,35 @@ module tb_npu_complex_online_softmax_pv;
         $fatal(1, "unaligned PV numerator cache mismatch lane=%0d got=%h",
                index, get32('he814 + index * 4));
     end
+
+    // Leaf-only boundary coverage extends beyond the public instruction's
+    // stricter base alignment. All row banks, signed extrema and exponents
+    // must remain correct even when the first/last L1 beats are partial.
+    for(intake_exponent=0;intake_exponent<4;intake_exponent++) begin
+      for(intake_offset=0;intake_offset<4;intake_offset++) begin
+        reset_online_state();
+        int16_mode=1'b1;src0_base=20'he000;
+        src1_base=20'he100+20'(intake_offset*2);dst_base=20'he900;
+        score_exponent=4'd0;value_exponent=INTAKE_EXP[intake_exponent];
+        length=8'd1;valid_length=8'd1;put16('he000,16'sd0);
+        for(index=0;index<64;index++)
+          put16('he100+intake_offset*2+index*2,INTAKE_CODES[index%8]);
+        launch(2'd0);launch(2'd2);
+        for(index=0;index<64;index++)
+          if(get32('he910+index*4)!=INTAKE_ORACLE[intake_exponent][index%8])
+            $fatal(1,"INT16 beat mismatch offset=%0d exponent=%0d lane=%0d got=%h",
+                   intake_offset*2,INTAKE_EXP[intake_exponent],index,get32('he910+index*4));
+      end
+    end
+    reset_online_state();
+    int16_mode=1'b0;src0_base=20'he000;src1_base=20'he104;dst_base=20'he900;
+    length=8'd1;valid_length=8'd1;put32('he000,32'd0);
+    for(index=0;index<64;index++)
+      put32('he104+index*4,index[0]?32'hbf800000:32'h40000000);
+    launch(2'd0);launch(2'd2);
+    for(index=0;index<64;index++)
+      if(get32('he910+index*4)!=(index[0]?32'hbf800000:32'h40000000))
+        $fatal(1,"FP32 beat head/tail mismatch lane=%0d got=%h",index,get32('he910+index*4));
 
     if(memory_stall_mode && blocked_cycles == 0)
       $fatal(1, "memory backpressure was not exercised");

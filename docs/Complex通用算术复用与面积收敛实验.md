@@ -69,3 +69,17 @@ CModel Online PV仍为粗粒度`cme_lanes`/pipeline估计，不是上述RTL微�
 第一候选50,279 LUT，但120MHz setup−0.366ns，最差是Online PV组合地址/cache-hit/request-FIFO反馈，故未直接合入。改为numerator物理地址寄存步进后，最终 **50,193 LUT、34,785 FF、84 DSP、12 BRAM tile、898 LUTRAM**；120MHz setup **+0.455ns/TNS0**，hold−0.052ns/205 endpoints仍失败。对生产58,583减8,390（14.32%），同一engine TB37条周期/结果记录相同，128-score三任务仍83,728/84,351/655。新增四bankunit74,304比较、1/9端口lint及请求反压1,745周期保持检查通过。
 
 最终23源hash与生产一致，完整证据在`.work/complex_lut_banks_20261008/`：`reports/`为负setup第一版、`pointer_reports/`为最终版，`pointer_cycle_comparison.json`、`production_match.json`、`pointer.stall.backpressure.run.log`。Matrix+Complex OOC预算和103,305，续跑70,000目标仍未达成；不是SoC同次综合，不宣称2token/s或整个token的利用率已通过。
+
+
+## 拍内并行与寄存抽取的最终取舍
+
+后续供给实验保持上述两物理FMA，只消除value每lane的缓存握手：一拍最多四INT16/two FP32码字写入四独立bank。首次保留旧value cache的分支在叶模块半拍起点错读且setup−1.279ns，判负；删除cache后功能通过、50,656LUT/setup+0.256ns。再将字节抽取寄存后转换，得到 **50,297LUT/34,793FF/84DSP/12BRAM、setup+0.455ns、hold−0.052ns/205端点**。它相对50,193基线多104LUT，但比无寄存并行版少359，选择寄存版。不是新的单独面积节省。
+
+| 128-score INT16任务 | 供给基线 | 寄存整拍供给 | 变化 |
+| --- | ---: | ---: | ---: |
+| INIT | 83,728 | 73,488 | −12.23% |
+| UPDATE | 84,351 | 74,111 | −12.14% |
+| FINAL | 655 | 655 | 不变 |
+| 合计 | 168,734 | 148,254 | −12.14% |
+
+engine所有检查通过，33周期计数仅7条Online改变；四bank/部分拍/INT16极值及六位指数端点独立literal oracle普通、反压均通过，反压4,461周期。公开ISA对齐未放宽。23源hash与综合一致，`.work/complex_value_beat_20261008/pipeline_reports/`及`production_match.json`保留最终证明。对当前矩阵预算和为103,409LUT，未满足70k。该微基准不代表SoC真实DDR利用率/2token/s；CModel Online的粗粒度时序还未准确对应此逐score流水。

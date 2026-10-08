@@ -73,11 +73,11 @@ module npu_complex_online_softmax_pv #(
   localparam logic [1:0] ALU_SUB = 2'd1;
   localparam logic [1:0] ALU_MUL = 2'd2;
 
-  typedef enum logic [3:0] {
+  typedef enum logic [4:0] {
     ST_IDLE, ST_READ_REQ, ST_READ_RSP, ST_MATH_REQ, ST_MATH_RSP,
     ST_WRITE_REQ, ST_WRITE_RSP, ST_VEC_MUL_PRIME, ST_VEC_MUL_ISSUE,
     ST_VEC_MUL_WAIT, ST_VEC_ADD_PRIME, ST_VEC_ADD_ISSUE,
-    ST_VEC_ADD_WAIT, ST_MAX_DRAIN, ST_MERGE_MAX, ST_DONE
+    ST_VEC_ADD_WAIT, ST_MAX_DRAIN, ST_MERGE_MAX, ST_DONE, ST_VALUE_COMMIT
   } state_t;
   typedef enum logic [3:0] {
     RD_NONE, RD_MAGIC, RD_MAX, RD_SUM, RD_NUM, RD_SCORE,
@@ -138,10 +138,9 @@ module npu_complex_online_softmax_pv #(
   logic pv_bank_read_valid;
   logic [5:0] vector_base_q;
   logic [4:0] vector_issue_count_q;
-  logic score_cache_valid_q, value_cache_valid_q, cache_response_q;
-  logic [63:0] score_cache_word_q, value_cache_word_q;
-  logic [7:0] score_cache_base_q, value_cache_score_q;
-  logic [6:0] value_cache_base_lane_q;
+  logic score_cache_valid_q, cache_response_q;
+  logic [63:0] score_cache_word_q;
+  logic [7:0] score_cache_base_q;
   logic num_cache_valid_q;
   logic [63:0] num_cache_word_q;
   logic [16:0] num_cache_beat_q;
@@ -254,34 +253,19 @@ module npu_complex_online_softmax_pv #(
   wire score_read_kind = read_kind_q == RD_SCORE ||
                          read_kind_q == RD_LANE_SCORE ||
                          read_kind_q == RD_SUM_SCORE;
-  wire value_read_kind = read_kind_q == RD_VALUE;
   wire num_read_kind = read_kind_q == RD_NUM || read_kind_q == RD_FINAL_NUM;
   wire [7:0] score_cache_end_q = score_cache_base_q +
       (int16_mode_q ? 8'd4 : 8'd2);
-  wire [6:0] value_cache_end_lane = value_cache_base_lane_q +
-      (int16_mode_q ? 7'd4 : 7'd2);
   wire score_cache_hit = score_cache_valid_q && score_read_kind &&
       index_q >= score_cache_base_q && index_q < score_cache_end_q;
-  wire value_cache_hit = value_cache_valid_q && value_read_kind &&
-      value_cache_score_q == index_q &&
-      {1'b0,lane_q} >= value_cache_base_lane_q &&
-      {1'b0,lane_q} < value_cache_end_lane;
   wire [2:0] cache_score_byte_offset = int16_mode_q
       ? {index_q[1:0],1'b0} : {index_q[0],2'b00};
-  wire [2:0] cache_value_byte_offset = int16_mode_q
-      ? {lane_q[1:0],1'b0} : {lane_q[0],2'b00};
   wire [31:0] cached_score_value = int16_mode_q
       ? int16_to_fp32_scaled(
           response_int16(score_cache_word_q,cache_score_byte_offset),
           {2'd0,score_exponent_q},1'b0)
       : (cache_score_byte_offset[2]
           ? score_cache_word_q[63:32] : score_cache_word_q[31:0]);
-  wire [31:0] cached_value_value = int16_mode_q
-      ? int16_to_fp32_scaled(
-          response_int16(value_cache_word_q,cache_value_byte_offset),
-          value_exponent_q,1'b1)
-      : (cache_value_byte_offset[2]
-          ? value_cache_word_q[63:32] : value_cache_word_q[31:0]);
   wire [31:0] cached_num_value = read_addr[2]
       ? num_cache_word_q[63:32] : num_cache_word_q[31:0];
   wire read_response_event = state_q == ST_READ_RSP &&
@@ -306,7 +290,7 @@ module npu_complex_online_softmax_pv #(
        read_kind_q == RD_SUM ? dst_base_q + 20'd12 : dst_base_q);
   wire num_cache_hit = num_cache_valid_q && num_read_kind &&
       num_cache_beat_q == read_addr[19:3];
-  wire request_cache_hit = score_cache_hit || value_cache_hit || num_cache_hit;
+  wire request_cache_hit = score_cache_hit || num_cache_hit;
   wire [31:0] response_raw_value = response_byte_offset_q[2] ? l1_rsp_rdata_i[63:32] :
                                                          l1_rsp_rdata_i[31:0];
   wire [31:0] response_value = cache_response_q
@@ -327,6 +311,42 @@ module npu_complex_online_softmax_pv #(
                              {2'd0, score_exponent_q}, 1'b0)
       : chunk_max_q;
 
+  // Gather all elements of a returned physical beat into the four existing
+  // banks. Head/tail beats may start halfway through the 64-element row.
+  wire [2:0] value_byte_offset = response_byte_offset_q;
+  wire [63:0] value_beat = l1_rsp_rdata_i;
+  wire [2:0] value_count_in_beat = int16_mode_q
+      ? 3'd4 - {1'b0, value_byte_offset[2:1]}
+      : 3'd2 - {2'b0, value_byte_offset[2]};
+  wire [6:0] value_lanes_left = 7'd64 - {1'b0, lane_q};
+  wire [2:0] value_intake_count = value_lanes_left < {4'd0, value_count_in_beat}
+      ? value_lanes_left[2:0] : value_count_in_beat;
+  wire [6:0] value_next_lane = {1'b0, lane_q} + {4'd0, value_intake_count};
+  wire [3:0][31:0] value_bank_data;
+  wire [3:0][31:0] value_bank_raw;
+  logic [3:0][31:0] value_bank_raw_q;
+  wire [3:0][5:0] value_bank_lane;
+  wire [3:0] value_bank_valid;
+  for (genvar bank = 0; bank < 4; bank++) begin : g_value_intake
+    wire [1:0] delta = 2'(bank) - lane_q[1:0];
+    wire [2:0] byte_offset = value_byte_offset +
+        (int16_mode_q ? {delta, 1'b0} : {delta[0], 2'b00});
+    assign value_bank_valid[bank] = {1'b0, delta} < value_intake_count;
+    assign value_bank_lane[bank] = lane_q + {4'd0, delta};
+    // Register extraction before LZC/normalization, so the byte offset
+    // and format mux do not form a long path into the bank write port.
+    assign value_bank_raw[bank] = int16_mode_q
+        ? {16'd0,response_int16(value_beat,byte_offset)}
+        : (byte_offset[2] ? value_beat[63:32] : value_beat[31:0]);
+    assign value_bank_data[bank] = int16_mode_q
+        ? int16_to_fp32_scaled($signed(value_bank_raw_q[bank][15:0]),
+                               value_exponent_q, 1'b1)
+        : value_bank_raw_q[bank];
+    always_ff @(posedge clk_i)
+      if(read_response_event && read_kind_q == RD_VALUE &&
+         l1_rsp_status_i == 0) value_bank_raw_q[bank] <= value_bank_raw[bank];
+  end
+
   always_comb begin
     pv_bank_write_valid = 4'b0;
     pv_bank_write_addr = '0;
@@ -345,8 +365,14 @@ module npu_complex_online_softmax_pv #(
         pv_bank_read_addr[bank] = vector_base_q[5:2] + 4'd1;
     end
 
-    if (read_response_event && (read_kind_q == RD_VALUE ||
-                                read_kind_q == RD_NUM ||
+    if (state_q == ST_VALUE_COMMIT) begin
+      for (integer bank = 0; bank < 4; bank++) begin
+        pv_bank_write_valid[bank] = value_bank_valid[bank];
+        pv_bank_write_addr[bank] = value_bank_lane[bank][5:2];
+        pv_bank_write_data[bank] = value_bank_data[bank];
+      end
+    end
+    if (read_response_event && (read_kind_q == RD_NUM ||
                                 read_kind_q == RD_FINAL_NUM)) begin
       pv_bank_write_valid[lane_q[1:0]] = 1'b1;
       pv_bank_write_addr[lane_q[1:0]] = lane_q[5:2];
@@ -518,11 +544,11 @@ module npu_complex_online_softmax_pv #(
       math_result_q <= 0; magic_response_q <= 0;
       magic_check_pending_q <= 1'b0;
       write_value_q <= 0; write_addr_q <= 0;
-      score_cache_valid_q <= 1'b0; value_cache_valid_q <= 1'b0;
+      score_cache_valid_q <= 1'b0;
       cache_response_q <= 1'b0;
-      score_cache_word_q <= 64'd0; value_cache_word_q <= 64'd0;
-      score_cache_base_q <= 8'd0; value_cache_score_q <= 8'd0;
-      value_cache_base_lane_q <= 7'd0; cache_response_value_q <= 32'd0;
+      score_cache_word_q <= 64'd0;
+      score_cache_base_q <= 8'd0;
+      cache_response_value_q <= 32'd0;
       num_cache_valid_q <= 1'b0; num_cache_word_q <= 64'd0;
       num_cache_beat_q <= 17'd0;
       response_byte_offset_q <= 3'd0;
@@ -546,7 +572,7 @@ module npu_complex_online_softmax_pv #(
         int16_mode_q <= int16_mode_i;
         score_exponent_q <= score_exponent_i;
         value_exponent_q <= value_exponent_i;
-        score_cache_valid_q <= 1'b0; value_cache_valid_q <= 1'b0;
+        score_cache_valid_q <= 1'b0;
         num_cache_valid_q <= 1'b0;
         num_read_addr_q <= dst_base_i + 20'd16;
         cache_response_q <= 1'b0;
@@ -596,8 +622,7 @@ module npu_complex_online_softmax_pv #(
         if (state_q == ST_READ_REQ && request_cache_hit) begin
           cache_response_q <= 1'b1;
           cache_response_value_q <= score_cache_hit
-              ? cached_score_value : value_cache_hit
-                  ? cached_value_value : cached_num_value;
+              ? cached_score_value : cached_num_value;
           state_q <= ST_READ_RSP;
         end else if (state_q == ST_READ_REQ && request_fire) begin
           response_byte_offset_q <= read_addr[2:0];
@@ -634,14 +659,6 @@ module npu_complex_online_softmax_pv #(
               score_cache_base_q <= int16_mode_q
                   ? {index_q[7:2],2'b00} : {index_q[7:1],1'b0};
               score_cache_valid_q <= 1'b1;
-            end
-            if (value_read_kind) begin
-              value_cache_word_q <= l1_rsp_rdata_i;
-              value_cache_base_lane_q <= int16_mode_q
-                  ? {1'b0,lane_q[5:2],2'b00}
-                  : {1'b0,lane_q[5:1],1'b0};
-              value_cache_score_q <= index_q;
-              value_cache_valid_q <= 1'b1;
             end
             if (num_read_kind) begin
               num_cache_word_q <= l1_rsp_rdata_i;
@@ -690,16 +707,7 @@ module npu_complex_online_softmax_pv #(
             end
             RD_LANE_SCORE, RD_SUM_SCORE: begin score_q <= response_value; math_context_q <=
                 read_kind_q == RD_SUM_SCORE ? MC_SUM_DIFF : MC_SCORE_DIFF; state_q <= ST_MATH_REQ; end
-            RD_VALUE: begin
-              if (lane_q != 6'd63) begin
-                lane_q <= lane_q + 1'b1;
-                state_q <= ST_READ_REQ;
-              end else begin
-                vector_base_q <= 6'd0;
-                vector_issue_count_q <= 5'd0;
-                state_q <= ST_VEC_MUL_PRIME;
-              end
-            end
+            RD_VALUE: state_q <= ST_VALUE_COMMIT;
             
             default: begin status_q <= NPU_STATUS_BAD_DESC; state_q <= ST_DONE; end
           endcase
@@ -787,6 +795,17 @@ module npu_complex_online_softmax_pv #(
             end
                   default: begin end
           endcase
+        end
+
+        if (state_q == ST_VALUE_COMMIT) begin
+          if(value_next_lane < 7'd64) begin
+            lane_q <= value_next_lane[5:0];
+            state_q <= ST_READ_REQ;
+          end else begin
+            vector_base_q <= 6'd0;
+            vector_issue_count_q <= 5'd0;
+            state_q <= ST_VEC_MUL_PRIME;
+          end
         end
 
         if (state_q == ST_VEC_MUL_PRIME) state_q <= ST_VEC_MUL_ISSUE;

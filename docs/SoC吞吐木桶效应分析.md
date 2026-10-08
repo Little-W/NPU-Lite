@@ -1578,3 +1578,44 @@ position `76,799` 条折算约 **4.42 个图 position**，平均约 **1.47 posit
 当前软件 CModel 时序合同下判为**无性能收益**，不提升为默认设置。完整输出和周期日志为
 `.work/logs/qwen25_qprefetch4_nihao_cmodel_20260930.log`；该 CModel 对照不代表 DDR timing
 SoC 的访存重叠结果。
+
+
+### 2026-10-08：供给空窗、带宽匹配和分块边界复核
+
+当前四个物理 Matrix PE 的 W4A8 峰值为32 MAC/cycle，Complex 已让 Online PV 复用两条 FP32 FMA，普通八lane FP16合同仍保留。不能用任务busy时间代替算术发射率，也不能把DMA/Matrix重叠当成Matrix/Complex重叠。
+
+对单行decode，若W4权重不重复读、不含metadata，每个权重byte对应2 MAC；64-bit、100 MHz、每周期一拍的读端达到90%时，只能供给`8×0.9×2=14.4 MAC/cycle`。若每128个W4权重另外含8 B配置，这是一个明确标注的估算假设，需求降为`8×0.9×128/(64+8)=12.8 MAC/cycle`；实际应以当前包的code/profile/KV审计计算，不能拿该metadata假设代替实测。四PE的32峰值足以覆盖这两个单行条件，两PE的16峰值只剩约11%无metadata余量，任何入阵气泡、尾块或MQR4输出占用都可能吃掉它。
+
+prefill复用同一权重处理M行时，权重侧算术强度升为2M MAC/B，32MAC峰值与90%读带宽的交点为`M=32/(8×0.9×2)≈2.22`。因此“decode带宽受限”不能推导出“真实prefill也能无代价减PE”；应先让编译器批处理行并保持A8每行scale/因果依赖正确，再测完整前缀。同样，最大上下文32K是容量配置，不代表此次真实输入有32K token。
+
+独立既有DDR字节审计的264,064,960 B，仅在假设它就是当前token全部外存流量、8 B/cycle物理容量且忽略读写切换时，给出：
+
+| 时间口径 | 周期下界/上限（100 MHz） | 含义 |
+| --- | ---: | --- |
+| 理想纯搬运下界 | 33,008,120 | 没有DDR等待、计算或主机空窗 |
+| 全token有效字节达到90% | 36,675,689 | 约2.73 token/s，严格假设条件下 |
+| 2 token/s总预算 | 50,000,000 | 相对90%纯搬运还余13,324,311 cycles |
+| 1.9 token/s总预算 | 52,631,579 | 相对90%纯搬运还余15,955,890 cycles |
+
+这不是当前SoC已测速度。并且在固定264MB实际流量下，2token/s对应的全token有效DDR占用只有66.0%；要声称90%必须缩短整个token至约36.7Mcycles，不能通过重复搬运或把AXI读写端的独立峰值相加来凑比例。DDR物理读写共享带宽及方向切换成本应由时序模型计入。
+
+分块流水只对已完成全部K累加、已确定输出scale的elementwise消费者提前释放。逐token absmax、MQR4全行动态INT16输出归一化、RMSNorm及Softmax需要全行/分片合并屏障，不可去掉事件依赖伪造重叠。应并行的是下一weight panel预取、已退休且不会再修改的输出tile消费和无地址冲突的写回；双缓冲槽的最后reader/writer退休事件负责回收。当前通用准入排序已有直接消费者优先、提前预取和有限预算防止DMA填满任务窗口，但Q25FUL2独立静态图没有自动经过同一排序器；微基准窗口收益不等于原生完整模型收益。
+
+面积优先仍针对NPU。`29f5205`将Complex小查表拆成四单写bank，并寄存Online numerator物理读地址：Complex58,583→50,193 LUT，120 MHz setup+0.455ns；hold仍负。Matrix53,112与之求和103,305，尚高于70,000。改变存储描述比仅削减裸乘法器更有收益；没有修改CPU/SoC架构或其配置，也未用模型专用裁剪作为通用节省量。
+
+另一项更强的风险证据是实际Online PV流水，而非单行GEMM的roofline。通用源
+`qwen25_static_vertical_slice.py` 定义24层、14 query heads、64 head_dim，按128-token KV片调用Online PV、最后一次FINAL。把本轮寄存抽取候选的INT16 score=0/非均匀value微基准（INIT73,488、UPDATE74,111、FINAL655）代入
+
+$$
+C_{PV}(L)=24\times14\times[73488+(L/128-1)\times74111+655],\quad L\in128\mathbb{N},
+$$
+
+可得以下**限定于该指令序列和测试输入的外推**，尚未计入QK、权重GEMM、DMA、UART和CPU。
+
+| 实际KV长度L | 单head的Online周期 | 24层14head总周期 | 100 MHz时间 |
+| --- | ---: | ---: | ---: |
+| 128 | 74,143 | 24,912,048 | 0.249120 s |
+| 1024 | 592,920 | 199,221,120 | 1.992211 s |
+| 32768 | 18,972,448 | 6,374,742,528 | 63.747425 s |
+
+这不是完整token实测，也不是对所有score分布成立的严格下界；EXP范围/特殊值路径可能改变周期，未来不同映射更不能套用。它明确提示：当前Matrix权重流roofline合理，**不等于整个NPU已经与DDR匹配**。仅此Complex序列在1024实际KV下就外推接近2秒，低总线占用可来自EXP/score/value依赖供给空窗。下一步应把L1 value预取、score EXP和PV累加解耦成有限在途流水，并验证chunk级Matrix QK/Complex/PV槽所有权；不能再按`ceil(elements/cme_lanes)`把Online当作普通elementwise。当前CModel该分支仍是粗粒度cme_lanes加固定pipeline估计，未复现此逐score、两物理FMA、缓存及L1握手组织，不能用其低周期掩盖RTL瓶颈或宣称2.7token/s。

@@ -6625,3 +6625,14 @@ Complex通用INT8 lookup table改为四byte bank；byte写和word预加载维持
 Online numerator地址从每请求重算state+16+4×lane，改为task开始登记state+16、每个成功读退休递增4的20-bit指针；命中key仍是物理beat，4字节对齐情况下半字选择正确。请求反压不推进指针，没有额外状态或周期。周期性L1 ready停顿/可变响应延迟回归确认1,745个受阻周期中请求保持；128-score、尾片、非对齐及全64-lane独立oracle通过。
 
 远端单元表74,304次读写比较、1/9端口严格lint、完整engine回归及生产Makefile lookup/lint通过。与原双FMA生产基线对照，37条任务计时和结果行完全一致；INIT83,728、UPDATE84,351、FINAL655等128-score周期不变。保留原共享结构相对四FMA的长切片代价，不用这轮局部保持周期声称全模型吞吐提升。日志及23源身份`.work/complex_lut_banks_20261008/`，面积/时序只记面积日志7.170。
+
+
+### 2026-10-08：Online PV整拍入bank及转换边界流水
+
+Online PV原供给把一拍64-bit中的四个INT16/two FP32值逐lane送入PV bank，两次缓存握手仍有串行空窗。新实现一拍抽取最多四个INT16或两个FP32码字，再经寄存抽取边界转换/写入既有四bank；删去已无必要的value cache，score/num缓存保留，未增加FMA数量、不改EXP/求和/MUL→ADD的数值与舍入次序。公开对齐要求和ISA不变。实现与OOC23源hash一致。
+
+远端完整engine33条周期计数仅Online7条改变，其他指令26条不变；128-score INT16 INIT83,728→73,488、UPDATE84,351→74,111、FINAL655不变，三任务168,734→148,254（−12.14%）。全64lane非均匀值、changing-max解析oracle及既有全部指令通过；新增17个leaf-only输入word位置/符号极值/指数端点的独立FP32 bit oracle，普通/反压都通过，反压版本4,461blocked cycles仍保持请求稳定。叶额外地址位置不等于公开ISA放宽。
+
+此前保留value cache的实验在半拍leaf输入出现错读，未采用；无寄存并行版功能通过但增加463LUT，寄存抽取版仅增加104LUT且120MHz setup仍+0.455ns，因此选择后者。Complex50,193→50,297 LUT、34,785→34,793FF、84DSP/12BRAM不变；这是以很小面积换供给周期，不能宣称其单独压面积。hold仍−0.052ns/205端点，完整SoC/DDR利用率及token/s未验收。CModel数值合同没有变化，但Online时序仍需按真实逐score流水校准，不能用旧粗粒度lane模型宣布2.7token/s。
+
+证据：`.work/complex_value_beat_20261008/pipeline_reports/`、`pipeline_cycle_comparison.json`、`production_match.json`、`compact.leaf{,.stall}.run.log`、`pipeline.engine.run.log`。失败、修复和寄存版分别有冻结snapshot及报告，未覆盖旧证据。

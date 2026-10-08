@@ -2523,3 +2523,19 @@ INT16单任务 INIT 827→861、UPDATE 2,743→2,777、FINAL 1,946→1,946；该
 四bank单元74,304次独立oracle比较、1/9端口严格lint、完整engine/全部256INT8码、静态表预加载/生成缓存/最大值变化UPDATE、128-score全64-lane全部通过；37条任务周期/结果记录与基线完全相同。额外叶模块4-byte对齐、尾片及周期性反压通过，确认1,745受阻请求周期的地址/载荷保持。证据`.work/complex_lut_banks_20261008/`，第一版`reports/`保留判负时序，最终`pointer_reports/`、`production_match.json`证明23/23生产RTL与OOC源一致。两个controller默认开启配置接口已由engine引用，本轮补齐其提交；generic A/B均开启，没有把关闭Norm/LayerNorm作为面积收益。
 
 Matrix53,112+Complex50,193的OOC预算和为 **103,305 LUT**。当前续跑目标为70,000，仍差33,305；此前80,000口径历史原样保留。相对通用最初Complex60,975净减10,782，但OOC求和不能代替同次SoC报告，未宣称DDR90%、PE95%或对话token/s目标完成。CPU/SoC设计和Matrix PE数量保持，SoC仅更新RTL依赖列表。
+
+
+### 7.171  Online value拍内并行与寄存边界：面积/时序取舍（2026-10-08）
+
+比较通用同源Complex、Vivado2024.2/threads2、xc7a200tfbg484-3、synthesis前8.333ns clock/0.235ns uncertainty。保持两FP32/八FP16物理算术、公开指令和全部legacy能力。
+
+| 实现 | LUT | FF | DSP / BRAM tile | setup WNS/TNS | hold WHS/失败端点 |
+| --- | ---: | ---: | ---: | --- | --- |
+| `29f5205`供给基线 | 50,193 | 34,785 | 84 / 12 | +0.455/0ns | −0.052/205 |
+| 整拍转换，仍保留value cache（leaf数值失败） | 50,747 | 34,776 | 84 / 12 | −1.279/−74.916ns | −0.052/205 |
+| 去value cache，无抽取寄存 | 50,656 | 34,699 | 84 / 12 | +0.256/0ns | −0.052/205 |
+| **去cache，寄存抽取后转换** | **50,297** | **34,793** | **84 / 12** | **+0.455/0ns** | −0.052/205 |
+
+选中版相对基线+104LUT/+8FF，**不是单独的面积压缩收益**；相对无寄存并行版−359LUT/+94FF，并保留同等setup余量。Online叶2,512LUT/1,306FF，相对原2,142/1,286有所增加，顶层映射的变化不能用叶面积相加代替。LUTRAM898不变，仍无大数据LUTRAM。相对本轮查表优化前58,583仍净减8,286LUT（约14.14%）。Matrix53,112+Complex50,297预算和103,409，当前70,000目标未达成。
+
+寄存抽取切开format/byte-offset选择→INT16幅度/LZC/移位→RAM写口的长逻辑；一拍最多写四独立小bank，payload寄存不复位，状态控制有效期。供给比原逐lane缓存握手少周期，128-score三任务−12.14%，详见功能日志；该局部性能不能替代完整DDR对话验收。三种candidate各自冻结，最终production_match23/23。setup正、hold THS−3.964ns仍负，未完成FPGA时序闭合。OOC报告`.work/complex_value_beat_20261008/{first,fixed,pipeline}_reports/`。
