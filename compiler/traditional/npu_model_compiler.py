@@ -7581,7 +7581,7 @@ def schedule_parallel_admission(
     previous_engine: str | None = None
     previous_compute_engine: str | None = None
     while ready:
-        def priority(name: str) -> tuple[int, int, int, int, int, int, int]:
+        def priority(name: str) -> tuple[int, int, int, int, int, int, int, int]:
             task = by_name[name]
             previous_planning = (
                 by_name[previous_name].planning
@@ -7623,9 +7623,20 @@ def schedule_parallel_admission(
             )
             return (
                 0 if same_atomic_group else 1,
-                0 if different_compute_engine else 1,
                 0 if direct_compute_consumer else 1,
+                # Admit a useful future load before unrelated compute when
+                # the finite Task Table is the limiting window.  Its event
+                # still gates the consumer, so this only creates an earlier
+                # opportunity for DMA/compute overlap; it cannot bypass a
+                # true data dependency.  Keep immediate producer/consumer
+                # handoff ahead of prefetch to avoid delaying ready work.
                 0 if ready_prefetch else 1,
+                # Among independently ready loads, fill the earliest-use
+                # tile first rather than consume the finite window with a
+                # distant weight block. RAW/WAR/WAW events remain unchanged.
+                int(task.planning.get("prefetch_first_compute_use", 0))
+                if ready_prefetch else 0,
+                0 if different_compute_engine else 1,
                 0 if different_engine else 1,
                 0 if direct_cross_engine else 1,
                 original_index[name],

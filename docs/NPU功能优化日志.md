@@ -6588,3 +6588,10 @@ K4864/N16 的真实四 PE、单请求 L1、38 group 独立整数对照：child 1
 已通过同源数值/协议/OOC后，将四逻辑FP32端口按pair共享已有FMA0/1，去除额外FMA2/3。原子quad的两pair通过phase-tag合并退休；下游阻塞时保持首pair结果和次pair响应，clear与物理流水/FIFO一起清空。PV/num同步RAM只在实际接受一组时预取下一组，避免两拍映射的issue停顿引起跳列。普通FP32/FP16吞吐与ISA保持，Online峰值明确减半。
 
 远端随机协议、飞行clear、稳态192pair/194cycles，以及完整Complex engine的全64-lane非均匀INT16/FP32、INIT/UPDATE/FINAL通过。面积独立记录于面积日志7.167；后续UPDATE/FINAL向量化另行验收，不能把新流水的周期收益算给本共享提交。CPU/SoC RTL和配置没有修改；只补充NPU源码依赖清单。
+
+
+### 2026-10-08：有限任务窗口内优先准入直接消费者和最早使用的预取
+
+通用编译器的dependency-ready admission保留原子Complex分片组优先，随后优先准入刚完成producer的跨引擎计算consumer，再填充合法未来DMA预取。多个独立ready load竞争时按`prefetch_first_compute_use`从早到晚，而不是仅按原始列举顺序，避免有限Task Table被遥远weight block占用。仍以原RAW/WAR/WAW span和事件约束执行，不删除整行统计/scale屏障，也不假定独立DMA读写task全双工。
+
+远端运行完整模型编译测试及6项CModel流水回归；单独抽取实际提交源码（不包含其余工作区修改）也通过全部6项数值流水回归。日志 `.work/complex_pair_share_20261008/compiler.admission.full.log` / `compiler.admission.staged.log`。现有DMA/Matrix重叠542、Matrix/Complex162、Direct/Complex98、requant/activation528cycles；这些指标与旧回归相同，证明准入调整不破坏数值和依赖，不能宣称完整模型DDR利用率或token/s已提升。
