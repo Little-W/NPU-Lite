@@ -2683,3 +2683,18 @@ K4864/N16的完整MQR4三个阶段4,631→4,685cycles（+1.17%）；MQR1 grouped
 采用版净减298 LUT（0.60%），增加62 FF；完整 MV 以及 K256/896/4864 的 MQR4 context-memory 测试周期和数值与基线相同。depth2/8 的完成覆盖写、部分 byte 更新、错误响应、clear、L1/response反压、16拍有序读取均PASS。扩大入口 FIFO 虽将 K4864 context-memory 三阶段合计4880→4233周期（−13.26%），但较生产基线增加1022 LUT，当前面积优先不合入；不能把它的提速记到采用版。
 
 证据 `.work/core_result_read_mux_20261008/{fill_current_reports,fill_fifo_reports,fill_current_context_tests.exit,fill_memory_stream_tests.exit,fill_supply_tests.exit,fill_supply_stall_tests.exit}`。Matrix49,437+Complex46,107的独立OOC预算和为95,544 LUT，仍未达到70,000目标。OOC hold尚负，以上不是全SoC 100MHz部署通过；下一步以冻结的通用全SoC综合检查真实资源和时序。
+
+### 7.180  全 SoC 100 MHz 通用配置综合与资源门禁（2026-10-08）
+
+本轮优先项改为 XC7A200T 上至少100MHz的全SoC综合/实现。综合脚本支持 `TARGET_CLK_MHZ=100`，在 synth_design 前生成10ns/0.200ns clock约束；历史120MHz仍使用8.333ns。默认 Vivado threads=2。综合/route阶段均保存 min/max timing、primitive inventory和LUT/FF/DSP/BRAM容量报告；post-route新增hold门禁。器件容量为134600LUT/269200FF/740DSP/365BRAM36-equivalent，项目面积门槛仍是全SoC100000LUT、Matrix+Complex70000LUT。新版收集全部门禁失败原因，不让首个LUTRAM错误遮住同次时序与容量证据。
+
+`SOC_NPU_PROFILE=generic` 显式开启 Matrix scalar、多位宽、Vector、Complex SUM/SOFTMAX/STAT、FP16/mixed-FMA及完整2048-bit descriptor context；过去只设置 Complex profile=0仍继承SoC顶层其他裁剪项，不能代表通用设计。CPU cache/pingpong采用当前已经关闭的参数，CPU/SoC RTL保持当前源树。配置测试验证NPU覆盖项不改CPU参数、没有重复generic、错误时钟/各器件超限/负hold拒绝，以及全部失败门禁留痕；真实182源filelist和10ns-before-synthesis preflight也通过。
+
+已在远端 `ua437-tcp-relay` 启动两个同NPU/CPU RTL快照的全SoC100MHz任务：
+
+- Default：`.work/soc_fpga_100mhz_20261008/launch.log`，源码identity `26c81855195c342d28c86f780e4b784205390c296201763106a007e0d93dc3f5`；
+- AreaOptimized_high：`.work/soc_fpga_100mhz_area_20261008/launch.log`，源码identity `942892b4de502699d0762f2d842d489db5b4d6330a83446b3931d345064084d1`。两者仅综合directive和诊断脚本修订不同，304个文件冻结，源清单及配置单独保存；不会因后台源码同步而改变正在运行的版本。
+
+上述任务目前仍在综合，**未取得当前全SoC资源或100MHz通过结果**。Matrix采用版49,437LUT/+0.025ns@120MHz仍只是OOC，不能当作全SoC结果。此前1MiB全SoC122,182LUT/5,594LUTRAM/−11.511ns为裁剪NPU且cache开启的旧配置；与本轮通用NPU、cache关闭配置不相同，不能直接相减。L1 `ram_decomp=power` 已在7.94判负（+3556LUT、setup变负），没有为消警告重复采用。
+
+本流程仍为外部DDR AXI可观察的SoC shell；A200实际板级IO、MIG/DDR PHY及时钟约束须在板级实现阶段核验。现有K325T board XDC不可套用到A200。最终验收包括资源未超限、L1完全BRAM映射、布线后setup/hold和板级接口，而不是仅改目标频率或拿OOC正WNS宣称可部署。复现入口见 `soc/vivado/README.md`。

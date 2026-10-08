@@ -2,14 +2,21 @@ SHELL := /bin/bash
 .SHELLFLAGS := -o pipefail -c
 VIVADO ?= vivado
 PART ?= xc7a200tfbg484-3
-JOBS ?= 4
+JOBS ?= 2
 SYNTH_DIRECTIVE ?= Default
+TARGET_CLK_MHZ ?= 120
+# generic explicitly enables all supported NPU paths; top preserves RTL defaults.
+SOC_NPU_PROFILE ?= generic
 MATRIX_SCALAR_ENABLE ?= 0
 # 0=generic legacy controller, 1=Qwen NORM-only controller, 2=stream-only
 # (select only when the exported program replaces final NORM with RMS_A8).
 COMPLEX_QWEN_PROFILE ?= 1
 ICACHE_ENTRIES ?= 2048
 DCACHE_ENTRIES ?= 4096
+ENABLE_ICACHE ?= 0
+ENABLE_DCACHE ?= 0
+AXI_PINGPONG_MASTER_STAGES ?= 0
+AXI_PINGPONG_SLAVE_STAGES ?= 0
 NPU_L1_BYTES ?= 1048576
 NPU_DESC_CACHE_ENTRIES ?= 512
 NPU_DESC_CONTEXT_W ?= 1728
@@ -22,10 +29,11 @@ FLOW := $(abspath run_xc7a200t_soc_120mhz.tcl)
 synth:
 	mkdir -p "$(BUILD_DIR)"
 	cd "$(BUILD_DIR)" && env XILINX_LOCAL_USER_DATA=no \
+	  TARGET_CLK_MHZ="$(TARGET_CLK_MHZ)" SOC_NPU_PROFILE="$(SOC_NPU_PROFILE)" \
 	  RDI_SESSION_INFO="$(BUILD_DIR)/vivado_session" \
 	  "$(VIVADO)" -mode batch -notrace -journal vivado.jou \
 	  -log vivado_internal.log -source "$(FLOW)" \
-	  -tclargs "$(BUILD_DIR)" "$(PART)" "$(JOBS)" "$(SYNTH_DIRECTIVE)" "$(MATRIX_SCALAR_ENABLE)" "$(COMPLEX_QWEN_PROFILE)" "$(ICACHE_ENTRIES)" "$(DCACHE_ENTRIES)" "$(NPU_L1_BYTES)" "$(NPU_DESC_CACHE_ENTRIES)" "$(NPU_MATRIX_MQR1_REQUANT_ENABLE)" "$(NPU_DESC_CONTEXT_W)" 2>&1 | tee vivado.log
+	  -tclargs "$(BUILD_DIR)" "$(PART)" "$(JOBS)" "$(SYNTH_DIRECTIVE)" "$(MATRIX_SCALAR_ENABLE)" "$(COMPLEX_QWEN_PROFILE)" "$(ICACHE_ENTRIES)" "$(DCACHE_ENTRIES)" "$(NPU_L1_BYTES)" "$(NPU_DESC_CACHE_ENTRIES)" "$(NPU_MATRIX_MQR1_REQUANT_ENABLE)" "$(NPU_DESC_CONTEXT_W)" "$(ENABLE_ICACHE)" "$(ENABLE_DCACHE)" "$(AXI_PINGPONG_MASTER_STAGES)" "$(AXI_PINGPONG_SLAVE_STAGES)" 2>&1 | tee vivado.log
 
 clean:
 	rm -rf "$(BUILD_DIR)"

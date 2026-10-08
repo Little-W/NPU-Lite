@@ -9,18 +9,27 @@ keeps the external DDR master ports observable at the SoC boundary.
 Run from this directory with Vivado 2024.2:
 
 ```sh
-make synth JOBS=4
+make synth TARGET_CLK_MHZ=100 JOBS=2 \
+  VIVADO=/opt/Xilinx/Vivado/2024.2/bin/vivado \
+  SOC_NPU_PROFILE=generic \
+  BUILD_DIR="$PWD/../../.work/vivado_soc_xc7a200t_100mhz"
 ```
 
-The FPGA synthesis target defaults to `COMPLEX_QWEN_PROFILE=1`: it prunes the
-generic Complex fallback while preserving the NORM opcode used by existing Qwen
-deployment packages. Set `COMPLEX_QWEN_PROFILE=0` when the bitstream must retain
-the general-purpose Complex scalar fallback. `COMPLEX_QWEN_PROFILE=2` removes
-both slow controllers and is reserved for packages whose graph uses streamed
-operations, including the fused final `RMS_A8`, with no `NORM` opcode. This is
-an elaboration-time profile choice; runtime software does not rewrite hardware
-modes. Keep the default at 1 until the stream-only package passes full SoC
-semantic validation.
+Execute builds on `ua437-tcp-relay`. `TARGET_CLK_MHZ` defaults to 120 for
+historical comparisons; 100 generates a 10 ns clock **before** synthesis.
+`JOBS` defaults to 2, matching the established Vivado thread setting.
+
+`SOC_NPU_PROFILE=generic` is the default acceptance configuration. It explicitly
+enables Matrix scalar fallback, W8/W16 modes, Vector, Complex SUM/SOFTMAX/STAT,
+FP16 and mixed FMA, the legacy Complex controller, and the full 2048-bit descriptor
+context. This overrides the independent NPU pruning defaults in the SoC top;
+`COMPLEX_QWEN_PROFILE=0` alone did not enable all those paths. The resolved
+parameters are recorded in `configuration.txt`. Existing CPU cache and pingpong
+settings remain disabled; this flow does not change CPU RTL or cache capacities.
+
+`SOC_NPU_PROFILE=top` preserves the top's workload profile and the existing
+`COMPLEX_QWEN_PROFILE=0/1/2` controller choices. Such reports must be identified
+as a reduced instruction-set configuration and cannot count as generic acceptance.
 
 Set `SYNTH_DIRECTIVE=AreaOptimized_high` to run a separate area-focused synthesis
 experiment; the default is `Default`. The same LUT and WNS gates apply to either
@@ -43,12 +52,20 @@ additional descriptor fetch. A 256-entry run is an area experiment for static
 packages with roughly that many unique descriptors, not a default change until
 DDR timing and repeated-token performance are measured.
 
-The flow reads `soc/rtl/filelists/integration_rtl.f` recursively, creates an
-8.333 ns clock constraint, performs synthesis, checks the post-synthesis LUT
-count against the XC7A200T's 134,600 LUT capacity and requires positive setup
-slack, then runs placement, physical optimization and routing with the same
-gates. Reports and checkpoints are written under
-`.work/vivado_soc_xc7a200t_120mhz/`.
+The flow reads `soc/rtl/filelists/integration_rtl.f` recursively. It synthesizes,
+optimizes and writes hierarchical utilization, min/max timing, memory primitive
+inventories and checkpoints. Hard device limits are 134,600 LUT, 269,200 FF,
+740 DSP and 365 BRAM36-equivalent tiles; the design area objective is 100,000 LUT.
+BRAM18 counts as half a tile. Both area objectives and memory gates must pass
+before placement, physical optimization and routing. Routed setup **and hold**
+slack must be nonnegative; the routed DRC report is also saved. A positive OOC
+setup number does not substitute for these full-SoC results.
+
+`resources_post_synth.txt`, `resources_post_route.txt`, `configuration.txt` and
+`summary.txt` identify the actual resource counts and timing target. Build
+directories should be distinct for each frozen source/configuration combination.
+The historical script name `run_xc7a200t_soc_120mhz.tcl` is retained for existing
+invocations; its clock period now follows `TARGET_CLK_MHZ`.
 
 Memory mapping is checked at synthesis and after routing: L1BUF must use the
 RAMB36/RAMB18-equivalent block count implied by its configured capacity and no
@@ -66,20 +83,30 @@ tables while rejecting large distributed memories in either compute engine.
 The check uses the two parent rows in the hierarchical utilization report and
 runs after reports are saved, before placement.
 
-The generic XDC constrains the primary `clk_i` domain to 120 MHz. The separate
+The generated XDC constrains the primary `clk_i` domain to `TARGET_CLK_MHZ`. The separate
 `low_speed_clk_i` domain and asynchronous top-level I/O are intentionally left
 unconstrained until their board frequencies and interface delays are supplied;
 review the unconstrained-path report before treating this as board timing signoff.
 
 The post-synthesis hierarchical utilization report also gates the combined
-`u_matrix_vector_engine` and `u_complex_engine` Slice LUT count at 80,000. The
+`u_matrix_vector_engine` and `u_complex_engine` Slice LUT count at 70,000. The
 gate reads each engine's parent hierarchy row (which includes its descendants)
 and stops before placement when the combined cap is exceeded; child rows are
 not added again. This is the current area objective, not evidence that the
-current design already meets it. The previous 70,000-LUT cap has been retired.
+current design already meets it. The 70,000-LUT cap is the current NPU compute-engine objective.
 
 This is a generic device timing/resource acceptance flow. Board-specific pin
 locations, I/O standards, external DDR PHY/MIG and board clock-generation
 constraints must be added from the actual XC7A200T board before bitstream
 release. A passing generic flow does not replace board-level pin and DDR
 interface signoff.
+
+Configuration/device-gate regression (run remotely, requires only Tcl):
+
+```sh
+tclsh soc/vivado/test_soc_fpga_acceptance.tcl
+```
+
+It checks the 100 MHz constraint, complete generic feature expansion, duplicate
+parameter prevention, unchanged CPU options, all four resource overflow gates,
+and rejection of negative routed hold slack.
