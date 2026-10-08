@@ -49,14 +49,14 @@ module npu_matrix_outer_pe #(
   // W4A8 folds both signed 24-bit product lanes into one 25-bit contribution
   // before accumulation. A signed 33-bit state covers an INT32 seed plus the
   // worst legal K<=4864 dot product (less than 5 million in magnitude).
-  localparam int unsigned ACCUM_STATE_BITS = COMPACT_W4A8_CONTEXTS ? 33 :
-                                             2 * ACCUM_LANE_BITS;
-  // Generic INT8 and INT16 contributions already share a full 64-bit adder.
-  // Fold the signed 48-bit seed into this state on load instead of storing a
-  // second seed and adding it again on each of the four result read ports.
-  // Arithmetic modulo 2^48 at the public output is unchanged.
+  // Generic pipelined contexts fold their signed seed into the state.
+  // All public results expose at most the low 48 bits. Addition modulo
+  // 2^48 preserves those bits through load, shift and every MAC, including
+  // wraparound, so the unobservable upper sixteen bits need no storage.
   localparam bit FOLDED_GENERIC_SEED = !W4A8_ONLY &&
     (ACCUM_CONTEXTS == 64) && PIPELINED_PRODUCT;
+  localparam int unsigned ACCUM_STATE_BITS = COMPACT_W4A8_CONTEXTS ? 33 :
+    FOLDED_GENERIC_SEED ? 48 : 2 * ACCUM_LANE_BITS;
   localparam int unsigned CONTEXT_SEED_BITS =
     (COMPACT_W4A8_CONTEXTS || FOLDED_GENERIC_SEED) ? 0 : SEED_BITS;
   localparam int unsigned CONTEXT_WORD_BITS = ACCUM_STATE_BITS +
@@ -636,6 +636,8 @@ module npu_matrix_outer_pe #(
         active_lane_accum[23:0] + active_contribution[23:0];
       assign lane_accum_sum[47:24] =
         active_lane_accum[47:24] + active_contribution[47:24];
+    end else if (FOLDED_GENERIC_SEED) begin : g_public_width_accum_adder
+      assign lane_accum_sum = active_lane_accum + active_contribution;
     end else begin : g_generic_accum_adder
       npu_matrix_segmented_adder64 u_accum_adder (
         .dtype_i(active_dtype),

@@ -2744,3 +2744,11 @@ K4864/N16的完整MQR4三个阶段4,631→4,685cycles（+1.17%）；MQR1 grouped
 远端 Vivado 2024.2、A200-3、Default、2 threads、综合前 10 ns / 0.200 ns 的通用 Complex 同源 A/B：**45,898 → 45,573 LUT（−325，0.71%）**，FF **31,454 → 31,437**，RAMB36 **12 → 10**，DSP 79、LUTRAM 878 不变；两版 setup WNS 均 **+2.157 ns / TNS 0**，未布局 hold 均 −0.017 ns。对照源是同一时刻工作区，不和历史 120MHz OOC 直接相减。完整 normal / +stall 回归两版均 PASS；新增 −32768/−16384/16384/32767 分片 INT16 RMSNorm 独立结果检查为 −5/−3/3/5，覆盖符号恢复和两阶段回放。
 
 证据 `.work/complex_norm_cache16_20261009/{baseline,candidate}_ooc/` 及 `{baseline,candidate}_{normal,stall}.log`。这是单模块正向结果，当前全核资源仍超限，尚不构成 FPGA 部署通过。另试 L1 64-bit 数据以 8×9-bit byte lane 存储，叶模块仍为 16 LUT / 16 RAMB36，与原写法完全相同，判定无收益，未修改生产 L1。
+
+### 7.185  通用 PE 按公开 48-bit 数值合同收窄状态（2026-10-09）
+
+64-context、pipelined 通用 PE 的所有公开结果最多读取低 48 bit；此前折叠 seed 后仍保存 64-bit 状态。由 `(a+b) mod 2^48 = ((a mod 2^48)+(b mod 2^48)) mod 2^48`，LOAD/SHIFT/MAC 的高 16 bit 对所有公开结果不可观察。将这一配置的状态和加法收至 48 bit；其他 context 配置和 W4A8-only 的 33-bit 路径不变。完整 48-bit seed 与输出回绕保留，MQR4 宽域累加不变，不减少 PE 或 MAC 吞吐。
+
+远端通用 Matrix/Vector 同源 A/B（Vivado 2024.2、A200-3、Default、threads=2、综合前 10 ns / 0.200 ns、synth+opt）：**49,404 → 49,039 LUT（−365）**，FF **37,576 → 37,716**，DSP 23、LUTRAM 0 不变；BRAM 从 **37 RAMB36+1 RAMB18（37.5 tiles）**降为 **21 RAMB36+17 RAMB18（29.5 tiles）**，释放 **8 tiles**；setup **+1.717 → +1.823 ns / TNS 0**。两版未布局 hold −0.011 ns / THS −0.171 ns / 16 端点，最终须全核布线验证。独立 PE leaf −122 LUT / −2 BRAM tile，不能将 leaf 与父模块收益重复相加。
+
+12,000 拍新旧逐位 miter、384 项独立全 48-bit seed/overflow/多位宽/SHIFT 检查、阵列与 Direct 完整回归、MQR4 执行及 K256/896/4864 的宽域一次 RNE 结果均 PASS。长 K=4864 仍有 608 个 PE issue，ACCUM/FINAL/output 为 4333/119/233 周期，没有因本项面积优化增加周期。证据 `.work/pe_public_width_20261009/`。Matrix49,039+Complex45,573的 100MHz OOC 预算和仍为 **94,612 LUT**，尚未达到 70,000 预算，也不表示全 SoC 可部署。
