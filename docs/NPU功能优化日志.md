@@ -6554,3 +6554,16 @@ shared-MAC 请求 65,536 cycles；测试没有 DDR timing，不能据此代表 Q
 ## 2026-10-08：Complex OOC 约束与基线可追溯
 
 Complex OOC 脚本改为综合前加载 120 MHz clock/uncertainty，记录实际源 SHA-256 和 profile，保持 generic 默认。远端综合成功；资源/时序和工作区源文件边界只记录于面积日志 7.165。CPU/SoC RTL 与通用算子能力不变。后续 lane 削减仍须验证 issue/tag/退休、数值合同和完整 DDR 性能，不能由 isolated 接口宽度推定不损失性能。
+
+
+### 2026-10-08：MQR4 私有结果直通及共享缩放控制重构
+
+Direct child 在任务接收时锁存内部 result-only 属性；Matrix 仅在 MQR4 路径置位，独立 Direct 为零。父模块接收已注册的 raw partial 后，子任务不再向无人读取的 compact-C scratch 写回；仍等待 output preparation 和在途乘积/捕获排空，保留独立 Direct 的存储、饱和、requant 与错误行为。无需新 ISA、描述符、模型重导出或驱动参数。共享乘法/移位控制权独立注册，FINAL/summary 使用自身 column，与 ACCUM 的地址选择分离；未增加 PE 或乘法器。
+
+K4864/N16 的真实四 PE、单请求 L1、38 group 独立整数对照：child 121→105，ACCUM4887→4279，REDUCE119/FINAL233不变，完整5239→4631（−11.61%），PE window2432/slots9728不变，取消2432B L1 scratch写回；这不是DDR字节或完整token/s收益。Direct默认/gaps/INT16饱和、MQR4v2/v3/v4/尾列/dense shift、长K256/896/4864、FINAL首/中/尾故障及ready停顿、profile/group流水通过，断言验证bypass无scratch写和DONE前无在途乘积。远端另复核编译器/驱动/CModel两项独立输出回归：DMA/Matrix重叠542cycles、Direct Matrix/Complex重叠98cycles；并行功能存在，但尚非完整DDR会话验收。
+
+最终通用OOC为53112LUT，较已合入seed-fold回增1025，但较本轮初始仍减少859；100MHzsetup+1.318ns，120MHzsetup−0.384ns、hold未通过，不能宣称FPGA120MHz完成。详细取舍及源哈希见面积日志7.166和《NPU计算与访存平衡及分块重叠设计》第15节。CPU/SoC未改动，未削减通用算子或物理PE。
+
+真实L1BUF回归修正旧W4A4测试为当前W4A8（K511尾K填零、完整INT8激活范围、独立点积oracle），同时按acceptance→DONE计时，去掉输出验证BFM的32cycles。默认/四拍尾部响应延迟均343cycles，窗口256、有效PEslot1024：窗口100%、整任务74.6%；四拍延迟确实注入且被缓冲掩蔽。普通compact-C INT8/K1/seed延续为57cycles并通过。日志`production.direct_l1_w4a8.log`；旧指令BAD_DESC失败保留`production.direct_l1.log`。
+
+通用模式补充验收：MQR4 engine/long-group 测试默认改为 `W4A8_ONLY=0`、启用 MQR1，保留参数可单独复核精简 profile。生产通用路径的 FINAL 停顿/故障、v2/v3/v4/尾列与 K256/896/4864 均通过；冻结的 seed-fold 通用基线和候选对照分别为 4,887/119/233 与 4,279/119/233 周期，完整 5,239→4,631，独立整数 oracle 一致。这排除了只在 W4A8 精简参数下取得周期收益的误判；日志 `baseline_generic_long.log` 与 `production.generic.log`。

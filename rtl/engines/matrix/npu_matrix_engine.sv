@@ -525,6 +525,7 @@ module npu_matrix_engine #(
           ? NPU_MATRIX_DIRECT_GEMM : opcode_i),
         .command_id_i(command_id_i),
         .desc_i(active_path_q == PATH_MQR4 ? mqr4_direct_desc : desc_i),
+        .result_only_i(active_path_q == PATH_MQR4),
         .task_supported_o(multi_dtype_outer_task_supported),
         .direct_array_candidate_o(
           multi_dtype_outer_direct_array_candidate

@@ -24,6 +24,7 @@ module npu_matrix_direct_array_controller #(
   input  logic [7:0]    opcode_i,
   input  logic [11:0]   command_id_i,
   input  logic [2047:0] desc_i,
+  input  logic          result_only_i,
   output logic          task_supported_o,
 
   output logic          done_valid_o,
@@ -134,6 +135,7 @@ module npu_matrix_direct_array_controller #(
   } state_t;
 
   state_t state_q;
+  logic result_only_q;
   logic incoming_base_valid_q;
   logic [7:0] status_q;
   logic [47:0] fault_addr_q;
@@ -832,6 +834,7 @@ module npu_matrix_direct_array_controller #(
   always_ff @(posedge clk_i or negedge reset_n) begin
     if (!reset_n) begin
       state_q <= ST_IDLE;
+      result_only_q <= 1'b0;
       incoming_base_valid_q <= 1'b0;
       status_q <= NPU_STATUS_SUCCESS;
       fault_addr_q <= 48'd0;
@@ -954,6 +957,7 @@ module npu_matrix_direct_array_controller #(
               a_cache_request_count_q <= 10'd0;
               a_cache_response_count_q <= 10'd0;
               partial_block_q <= 7'd0;
+              result_only_q <= result_only_i;
               state_q <= ST_VALIDATE;
           end
         end
@@ -1206,7 +1210,14 @@ module npu_matrix_direct_array_controller #(
               quant_profile_prefetch_response_count_q <= 2'd0;
               quant_results_complete_q <= 1'b0;
             quant_chunk_data_q <= '0;
-            if (requant_enable_q)
+            if (result_only_q && topology_q == TOPOLOGY_1X16 &&
+                !requant_enable_q && !q4_block_partials_q &&
+                !q6_block_partials_q) begin
+              // The parent captures the registered raw result at DONE.
+              // All operand/capture responses have drained before this point.
+              progress_q <= logical_m_q * logical_n_q;
+              state_q <= ST_DONE;
+            end else if (requant_enable_q)
               state_q <= ST_QUANT_ISSUE;
             else
               state_q <= ST_OUT_STORE;

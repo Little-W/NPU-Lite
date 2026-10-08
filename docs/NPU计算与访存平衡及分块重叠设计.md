@@ -353,3 +353,48 @@ RTL 复现：`make -C rtl/engines matrix-mqr4-final-stream`。该回归使用六
 当前通用 Complex 在综合前 120 MHz 约束下为 60,975 LUT；原 60,441 是旧约束/源文件口径，不能当成新结构收益。shared-FMA 前端约 5,332 LUT，两个 mixed FMA 约 4,899/4,904 LUT，两路 online FP32-only FMA 约 1,203/1,202 LUT；去掉后两者的理论面积上限仅约 2,405 LUT，并不足以解决整个计算单元预算，还必须重排 online softmax/PV 的 issue/tag/退休。
 
 64-bit L1 一拍最多承载两 FP32 或四 FP16 元素，三输入 FMA 若没有驻留/广播，实际操作供给还要除以源操作数数量。应按各指令的 operand reuse、读写总 beat、归约 latency、在途 tag 和有效 MAC/FMA 流水计数评价 lane 数，不能只由接口宽度认定所有指令可无损减半。每元素 SiLU/RoPE 等可在合法 tile 完成后消费；row 范围统计仍须等完整统计。当前没有完成少 lane Complex 的完整 DDR 对照，本轮不减少它的通用运算能力。
+
+
+## 15. 私有部分和直通与流水控制候选（2026-10-08）
+
+MQR4 的 `DIRECT_RESULT_BYPASS=1` 已使用注册的 16×32-bit Direct 结果。现有子任务仍将相同结果经 compact-C 写入 L1 scratch，每个 group 八个 64-bit beat；父模块在 bypass 配置下没有读取这些 beat。实验候选使用内部 `result_only_i`，在任务接收时锁存，仅由 Matrix 的 MQR4 路径置位。它在数据通路完成 output preparation 后发布 DONE，保留独立 Direct 的正常 C 存储、完整乘积退休、状态与异常排空。未改变外部 ISA、W4 code/zp、量化参数或模型专用分支。
+
+同一 single-beat L1/真实四 PE engine、独立整数 oracle，K=4,864/N=16 的 38 个 group（最终合入的列索引拆分版本保持以下周期）：
+
+| 指标 | 生产 seed-fold 基线 | 私有结果直通候选 |
+|---|---:|---:|
+| 每 child | 121 | 105 |
+| PE window / child | 64 | 64 |
+| ACCUM | 4,887 | 4,279 |
+| REDUCE / FINAL | 119 / 233 | 119 / 233 |
+| 完整三阶段 | 5,239 | **4,631（−11.61%）** |
+| child scratch writes | 38×8 beat | **0** |
+| group 间隔 | 122–123 | 106–107 |
+| 物理 PE window / 有效槽 | 2,432 / 9,728 | 2,432 / 9,728 |
+
+消除的是 **2,432 B 的 L1 内部重复写回**，不是 DDR 读写量下降；panel 读次数及数值保持。完整 Direct（gaps、INT16 饱和）、MQR4 v2/v3/v4/尾列/dense shift、长 K256/896/4864 均通过。额外断言要求 bypass 子任务无 L1 写请求，成功 DONE 前无在途乘积；FINAL 首/中/尾响应故障、ready 停顿、profile stream 与 group pipeline 的回归通过。原始候选与日志在 `.work/mqr4_private_result_20261008/`。
+
+**面积和时序门禁不能省略。** 裸直通候选为 52,436 LUT，较生产 52,087 增加 349；120 MHz setup 从 −0.669 变为 −1.264 ns，100 MHz 为 +0.438 ns。因此尚不将该裸候选合入。独立注册共享缩放控制权的候选为 52,922 LUT、120 MHz −0.807 ns、100 MHz +0.895 ns，仍未通过面积/时序门禁；仅有驻留 L1 周期收益不能替代 FPGA 可部署要求。随后将 ACCUM 列选择与 FINAL/summary 列选择拆开，保留注册的共享算术控制权：最终候选为 **53,112 LUT、39,529 FF、47 DSP、37.5 BRAM tile、LUTRAM=0**，120 MHz setup −0.384 ns/TNS −12.737 ns，100 MHz setup +1.318 ns；hold 仍为 120 MHz −0.046 ns/32 endpoints、100 MHz −0.011 ns/16 endpoints。它比 seed-fold 版回增 1,025 LUT，但同时减少核心周期并改善 setup WNS/TNS，低于本轮初始 53,971 LUT；因此作为吞吐/面积折中合入，不能称为单独的面积下降，也不能称 120 MHz 已通过。31 个生产源文件与综合 manifest 的 SHA-256 全部一致，复核表在 `phase_ooc/production_source_match.json`。
+
+远端生产源码另执行编译器/驱动/CModel 两项功能回归：`test_next_weight_prefetch_overlaps_matrix_execution` 数值通过，DMA/Matrix 重叠 542 cycles；`test_direct_matrix_panel_streams_into_complex` 数值通过，Matrix/Complex 重叠 98 cycles。日志 `compiler.overlap.log`。这是已有分块编译器在当前工作区的功能复核，没有新增 PE，也不是新旧性能 A/B 或完整 DDR 对话 token/s。它证明合法的 consumer 可以在下一 producer 执行时开始；不能推导 Norm/Softmax 或动态整行 scale 已取消屏障。
+
+四 PE 的 W4A8 峰值为 32 MAC/cycle，而 DDR 一次流入 W4 权重、8 B/cycle 且 90% 有效时只能供给约 14.4 MAC/cycle。单行 decode 不可能同时保持 32 MAC/cycle 的整任务满负荷、零重复读取和这一外存供给上限；须分别报告活动计算窗口占用、完整任务占用和总线有效字节。候选的 77,824/4,631≈16.80 MAC/cycle 已高于仅权重的供给速率，后续应将预取/输出流水与控制开销一并实测，而不是继续增 PE。多行 prefill 因权重复用增加算术强度，必须独立判断，不可按 decode 结果直接减半 PE。
+
+### 15.1 通用面积重构优先级
+
+同源生产通用 OOC 的层级面积进一步约束了“先削减 PE”的判断：Matrix/Vector 52,087 LUT 中，Direct controller 含 requant 为 14,021（其中传统 requant 7,463），Direct datapath 18,955（其中阵列 14,796），MQR4 控制与流水共 9,037，legacy scalar 4,562，Vector 2,929。这些是父子包含关系，不能直接相加。rebuilt 层级中 4×8 基础乘法器实例归属约 5–11 LUT，但共享/融合逻辑可能归到父级或 context bank，不能视为独立乘法器 OOC 成本或据此预测删除收益。当前 PE 周边 context RAM 的读写/累加与输出组织需整体重构和同源实测。
+
+Complex 通用 OOC 60,975 LUT 中，slow controller 17,214、slow datapath 2,597、mixed FMA stream 5,332、dynamic A8 stream 3,337、online Softmax/PV 2,523；两 mixed FMA 4,899/4,904，两 online FP32-only FMA 1,203/1,202。面积包含小型 tag/response FIFO 和统计 bank，未出现大型 LUTRAM；466 个 distributed RAM LUT 不应被误称为大容量 L1 映射失败。
+
+据此后续结构应优先缩减控制译码、重复状态/输出缓存与不必要的结果搬运；在标准 FIFO/同步 RAM 中保存数据，以小的 issue/tag/retire 控制驱动共享算术流水。通用 scalar 或 slow fallback 虽占面积，但删除会丢失仍受支持的指令/输入布局，不能作为保持通用性的收益。只有实际 issue/退休和 L1 流量证明算术 lane 长期供给不足，且多行 prefill、归约和错误排空回归保持，才降低其数量。
+
+
+### 15.2 真实 L1BUF 复核与旧测试修正
+
+`make -C rtl direct-l1-test` 的旧默认用例仍发送已删除的 W4A4，当前硬件返回 BAD_DESC 正确；不是本轮 result-only 改动造成的算术失败。测试改为原生 W4A8：每 A root 八个 INT8、每 B group 八 K×十六列的 64 B nibble 面板，K511 最后一个 K 填零；点积 oracle 逐元素独立计算。取消旧八 PE 的逻辑 issue/窗口比例，以四物理 PE 的 MAC/slot 下界评价。计时改为 task acceptance→DONE，不再把测试 BFM 读取/验证输出的 32 cycles 算入执行耗时。
+
+远端默认和四拍尾部响应延迟均通过：**command=343 cycles、64 个 A read、64 个 B-only panel、64 logical issue、256 physical-window cycles、1,024 有效 PE slot，窗口100%、完整任务74.6%**。延迟回归新增断言确认四拍停顿确实注入；它被缓冲掩蔽，不增加执行周期。独立 compact-C 的 INT8/K1/C seed 延续回归为 **57 cycles、八 C read、一 panel、一 logical issue**，全部输出符合 oracle。这里没有 DDR 或其它引擎竞争，也未运行完整模型，不能把窗口100%推广为系统95%。
+
+这次实测把后续优先级进一步收敛到填充/启动/输出与其它 tile 的重叠，而非提高裸 PE 数量。最终日志 `.work/mqr4_private_result_20261008/production.direct_l1_w4a8.log`；首次旧 W4A4 的失败保存在 `production.direct_l1.log`，不隐藏失败记录。
+
+通用模式补充验收：MQR4 engine/long-group 测试默认改为 `W4A8_ONLY=0`、启用 MQR1，保留参数可单独复核精简 profile。生产通用路径的 FINAL 停顿/故障、v2/v3/v4/尾列与 K256/896/4864 均通过；冻结的 seed-fold 通用基线和候选对照分别为 4,887/119/233 与 4,279/119/233 周期，完整 5,239→4,631，独立整数 oracle 一致。这排除了只在 W4A8 精简参数下取得周期收益的误判；日志 `baseline_generic_long.log` 与 `production.generic.log`。

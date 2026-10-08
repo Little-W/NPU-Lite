@@ -2449,3 +2449,22 @@ FINAL 原来逐列重复读取 packed shift，并在每个缩放结果后重启�
 当前工作区 Complex 的完整通用快照，Vivado 2024.2、XC7A200T、generic profile、threads=2：**60,975 LUT（logic 60,509，distributed RAM 466）、39,900 FF、120 MHz setup +0.176 ns、hold −0.052 ns/205 endpoints/THS −3.964 ns**。报告保留当前工作区既有 controller/quant-stream 改动，源文件由 manifest 固定；本项不将这些未由本轮提交的 RTL 归入优化收益。与旧综合后约束报告的差值属于基线/约束差异，**不是面积优化结果**；setup 为正亦不代表 hold 或完整 FPGA 实现通过。
 
 面积优先级仍为 slow controller、mixed-FMA stream 前端和共享 FMA 周边/量化供给，不能只缩减几个 4×8 乘法单元期待解决整个预算。新报告/快照在 `.work/complex_constrained_baseline_20261008/`；后续候选必须与这一明确口径做同源对照。Matrix 52,087 + 本项 Complex 60,975 = 113,062 LUT，仅用于预算，非同一次全 SoC 综合总数。
+
+
+### 7.166 私有结果直通的面积/时序对照与最终折中（2026-10-08）
+
+MQR4 父模块已通过注册结果总线接收部分和，Direct child 仍向 L1 scratch 重复写回。本轮增加内部 result-only 任务属性，并试验缩放控制权/列选择组织；外部 ISA、量化合同、四 PE 与 CPU/SoC 配置保持。周期与功能记录在功能日志及《NPU计算与访存平衡及分块重叠设计》，本节仅记录综合取舍。
+
+同一 31 个源、Scalar=1/Vector=1/W4A8-only=0、Vivado2024.2/XC7A200T、综合前 120 MHz 约束：
+
+| 实现 | LUT | FF | 120 MHz setup WNS / TNS | 100 MHz setup WNS | 决定 |
+|---|---:|---:|---:|---:|---|
+| 本轮初始 | 53,971 | 39,713 | −0.669 / −28.338 | +1.033 | 对照 |
+| 已合入 seed-fold | 52,087 | 38,995 | −0.669 / −28.162 | +1.033 | 面积收益保留 |
+| 仅跳过私有 scratch 写回 | 52,436 | 39,575 | −1.264 / −27.372 | +0.438 | 时序判负，不合入 |
+| 加独立注册算术控制权 | 52,922 | 39,587 | −0.807 / −58.660 | +0.895 | 面积/时序不合入 |
+| 再分离 ACCUM 与 FINAL/summary 列索引 | **53,112** | **39,529** | **−0.384 / −12.737** | **+1.318** | 吞吐/时序折中合入 |
+
+最终版本较 seed-fold 回增 **1,025 LUT / 534 FF**，不能归为该子步的纯面积压缩；相对本轮初始仍少 **859 LUT / 184 FF**。DSP 47、37 RAMB36+1 RAMB18、37.5 BRAM tile、LUTRAM=0 保持，初始的 61.5 BRAM tile 收益未退回。120 MHz setup failing endpoints 143、hold −0.046 ns/32 endpoints/THS −1.002 ns；100 MHz hold −0.011 ns/16 endpoints/THS −0.171 ns，**120 MHz 与 hold 尚未通过**。
+
+最终列索引候选输出严格一致、核心长 K 周期减少 11.61%；因此采用小幅面积回增换吞吐与 setup 改善，不以关闭通用算子伪造面积收益。通用 Complex 同口径基线 60,975，规划和为 **114,087 LUT**，仍未满足计算单元面积预算，亦非全 SoC 同次综合面积。报告/快照/哈希/判负分支在 `.work/mqr4_private_result_20261008/`；31 个生产 RTL 与最终 OOC 源哈希逐项一致。

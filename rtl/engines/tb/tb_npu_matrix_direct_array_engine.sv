@@ -145,6 +145,7 @@ module tb_npu_matrix_direct_array_engine #(
     .opcode_i(opcode),
     .command_id_i(command_id),
     .desc_i(desc),
+    .result_only_i(1'b0),
     .task_supported_o(task_supported),
     .direct_array_candidate_o(direct_array_candidate),
     .local_psum_valid_o(local_psum_valid),

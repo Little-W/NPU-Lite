@@ -3,7 +3,7 @@
 /* End-to-end compact MQR4 v3 long-group regression.  The Matrix wrapper owns four physical
  * PEs behind a sixteen-lane logical interface; MQR4 must issue the existing
  * Direct W4A8 path rather than instantiate a second multiply array. */
-module tb_npu_matrix_mqr4_long_group;
+module tb_npu_matrix_mqr4_long_group #(parameter bit W4A8_PROFILE = 1'b0);
   integer test_k, test_groups;
   logic [63:0] perf_window, perf_steps, perf_active_slots, perf_available_slots;
   longint sum_window=0,sum_steps=0,sum_active_slots=0,sum_available_slots=0;
@@ -38,6 +38,7 @@ module tb_npu_matrix_mqr4_long_group;
   integer child_state_cycles [0:31];
   integer child_panel_wait_cycles, child_l1_wait_cycles;
   integer profiled_children=0;
+  integer child_scratch_writes=0;
   logic child_active = 1'b0;
   wire [4:0] direct_state =
     dut.g_outer_engine.u_multi_dtype_outer_engine.u_controller.state_q;
@@ -45,6 +46,12 @@ module tb_npu_matrix_mqr4_long_group;
   // State occupancy is not PE activity: a COMPUTE state can contain idle
   // slots. Keep physical window, task duration and backpressure separate.
   always @(posedge clk) if (reset_n) begin
+    if (dut.multi_dtype_outer_l1_req_valid &&
+        dut.g_outer_engine.u_multi_dtype_outer_engine.l1_req_ready_i &&
+        dut.multi_dtype_outer_l1_req_write) begin
+      child_scratch_writes++;
+      $fatal(1,"MQR4 registered-result child issued an unnecessary scratch write");
+    end
     if (child_active) begin
       child_state_cycles[direct_state]++;
       if (panel_req_valid && !panel_req_ready)
@@ -54,6 +61,9 @@ module tb_npu_matrix_mqr4_long_group;
         child_l1_wait_cycles++;
     end
     if (dut.multi_dtype_outer_done_valid && dut.mqr4_direct_done_ready) begin
+      if (dut.multi_dtype_outer_done_status==NPU_STATUS_SUCCESS &&
+          dut.g_outer_engine.u_multi_dtype_outer_engine.compute_datapath_pipeline_pending)
+        $fatal(1,"result-only DONE overtook an in-flight product or capture");
       if (profiled_children<3 || profiled_children+1==test_groups) begin
         for (integer state_index=0; state_index<32; state_index++)
           if (child_state_cycles[state_index]!=0)
@@ -133,8 +143,8 @@ module tb_npu_matrix_mqr4_long_group;
 
   npu_matrix_engine #(
     .OUTER_ENABLE(1'b1), .SCALAR_ENABLE(1'b0),
-    .W4A8_ONLY(1'b1),
-    .MQR1_REQUANT_ENABLE(1'b0),
+    .W4A8_ONLY(W4A8_PROFILE),
+    .MQR1_REQUANT_ENABLE(!W4A8_PROFILE),
     .BASE_MUL_ROWS(8), .BASE_MUL_COLS(16)
   ) dut (
     .clk_i(clk), .reset_n(reset_n),

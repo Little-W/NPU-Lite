@@ -160,11 +160,12 @@ module npu_matrix_mqr4_controller #(
   logic [SCALE_LANES-1:0] mul_lane_active;
   logic mul_issue_ready, mul_response_valid;
   logic mul_narrow;
+  logic acc_mode_q;
   logic signed [63:0] mul_value [0:SCALE_LANES-1];
   logic signed [94:0] mul_result [0:SCALE_LANES-1];
   logic [30:0] mul_multiplier [0:SCALE_LANES-1];
   logic [3:0] acc_select_column, acc_commit_column;
-  wire [3:0] scale_read_column = state_q == ACC_PIPE
+  wire [3:0] scale_read_column = acc_mode_q
       ? acc_select_column : column_q[3:0];
   logic acc_mul_start, acc_commit_valid, acc_done, acc_error, acc_released;
   logic profile_prefetch_q, profile_complete_q;
@@ -1283,14 +1284,14 @@ module npu_matrix_mqr4_controller #(
           for (integer lane=0; lane<SCALE_LANES; lane=lane+1)
             if ({27'd0,column_q} + 32'(lane) < desc_tile_cols) begin
               tile_align_operand_q[lane] <= aligned_input_magnitude[lane];
-              if (tile_shift_q > common_shift_q[scale_read_column+4'(lane)] &&
-                  tile_shift_q-common_shift_q[scale_read_column+4'(lane)] > 8'd15) begin
+              if (tile_shift_q > common_shift_q[column_q+4'(lane)] &&
+                  tile_shift_q-common_shift_q[column_q+4'(lane)] > 8'd15) begin
                 tile_align_amount_q[lane] <= 0;
                 tile_align_range_error_q[lane] <= 1'b1;
               end else begin
                 tile_align_amount_q[lane] <= tile_shift_q >
-                  common_shift_q[scale_read_column+4'(lane)]
-                  ? 4'(tile_shift_q-common_shift_q[scale_read_column+4'(lane)])
+                  common_shift_q[column_q+4'(lane)]
+                  ? 4'(tile_shift_q-common_shift_q[column_q+4'(lane)])
                   : 4'd0;
                 tile_align_range_error_q[lane] <= 1'b0;
               end
@@ -1679,7 +1680,7 @@ module npu_matrix_mqr4_controller #(
           end else begin
             for (integer lane=0; lane<SCALE_LANES; lane=lane+1)
               if (mul_lane_active[lane])
-                output_code_q[scale_read_column+4'(lane)] <= final_code[lane];
+                output_code_q[column_q+4'(lane)] <= final_code[lane];
             if ({27'd0,column_q} + {27'd0,SCALE_LANE_COUNT} >= desc_tile_cols) begin
               beat_q <= 0;
               mem_write_q <= 1;
@@ -1746,6 +1747,14 @@ module npu_matrix_mqr4_controller #(
       end
   end
 
+  // Register shared arithmetic ownership independently of the large FSM.
+  // It spans preparation through the last retired column, including errors.
+  always_ff @(posedge clk_i or negedge reset_n) begin
+    if (!reset_n) acc_mode_q <= 1'b0;
+    else if (state_q == ACC_PREP) acc_mode_q <= 1'b1;
+    else if (acc_done) acc_mode_q <= 1'b0;
+  end
+
   always @* begin
     rne_issue_ready = 1'b1;
     rne_response_valid = 1'b1;
@@ -1762,7 +1771,7 @@ module npu_matrix_mqr4_controller #(
   end
 
   always @* begin
-    mul_narrow = state_q == ACC_PIPE;
+    mul_narrow = acc_mode_q;
     mul_issue_ready = 1'b1;
     mul_response_valid = 1'b1;
     for (integer lane=0; lane<SCALE_LANES; lane=lane+1) begin
@@ -1784,7 +1793,7 @@ module npu_matrix_mqr4_controller #(
     for (integer lane=0; lane<SCALE_LANES; lane=lane+1) begin
       mul_start[lane] = mul_lane_active[lane] && mul_issue_ready &&
         (state_q == RED_MUL_REQ || state_q == FIN_MUL_REQ);
-      if (state_q == ACC_PIPE) begin
+      if (acc_mode_q) begin
         mul_start[lane] = acc_mul_start;
         mul_value[lane] = acc_mul_value;
         mul_multiplier[lane] = acc_mul_multiplier;
@@ -1820,7 +1829,7 @@ module npu_matrix_mqr4_controller #(
     for (integer lane=0; lane<SCALE_LANES; lane=lane+1) begin
       scale_shift_operand[lane] = '0;
           scale_shift_amount[lane] = 0;
-      if (state_q == ACC_PIPE) begin
+      if (acc_mode_q) begin
         scale_shift_operand[lane] = acc_shift_operand;
         scale_shift_amount[lane] = acc_shift_amount;
       end else if (state_q == TILE_MAX_PREP || red_alignment_pending_q) begin
@@ -1828,12 +1837,12 @@ module npu_matrix_mqr4_controller #(
           scale_shift_amount[lane] = tile_align_amount_q[lane];
       end else if (state_q == FIN_ALIGN) begin
         scale_shift_operand[lane] = {
-          {16{wide_q[scale_read_column+4'(lane)][63]}},
-          wide_q[scale_read_column+4'(lane)]};
-        if (row_shift_q >= common_shift_q[scale_read_column+4'(lane)] &&
-            row_shift_q-common_shift_q[scale_read_column+4'(lane)] <= 8'd15)
+          {16{wide_q[column_q+4'(lane)][63]}},
+          wide_q[column_q+4'(lane)]};
+        if (row_shift_q >= common_shift_q[column_q+4'(lane)] &&
+            row_shift_q-common_shift_q[column_q+4'(lane)] <= 8'd15)
           scale_shift_amount[lane] = 4'(
-            row_shift_q-common_shift_q[scale_read_column+4'(lane)]);
+            row_shift_q-common_shift_q[column_q+4'(lane)]);
       end
       scale_shift_result[lane] = scale_shift_operand[lane] <<<
                                  scale_shift_amount[lane];
@@ -1843,9 +1852,9 @@ module npu_matrix_mqr4_controller #(
   always @* begin
     for (integer lane=0; lane<SCALE_LANES; lane=lane+1)
       aligned_input_magnitude[lane] =
-        wide_q[scale_read_column+4'(lane)][63]
-          ? (~wide_q[scale_read_column+4'(lane)] + 1'b1)
-          : wide_q[scale_read_column+4'(lane)];
+        wide_q[column_q+4'(lane)][63]
+          ? (~wide_q[column_q+4'(lane)] + 1'b1)
+          : wide_q[column_q+4'(lane)];
   end
 
   always @* begin
@@ -1872,9 +1881,9 @@ module npu_matrix_mqr4_controller #(
   always @* begin
     for (integer lane=0; lane<SCALE_LANES; lane=lane+1) begin
       final_align_overflow[lane] =
-        common_shift_q[scale_read_column+4'(lane)] > row_shift_q;
+        common_shift_q[column_q+4'(lane)] > row_shift_q;
       if (!final_align_overflow[lane]) begin
-        if (row_shift_q-common_shift_q[scale_read_column+4'(lane)] > 8'd15)
+        if (row_shift_q-common_shift_q[column_q+4'(lane)] > 8'd15)
           final_align_overflow[lane] = 1'b1;
         else if (scale_shift_result[lane][79:64] !=
                  {16{scale_shift_result[lane][63]}})

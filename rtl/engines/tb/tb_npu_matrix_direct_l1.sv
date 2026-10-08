@@ -11,7 +11,7 @@ module tb_npu_matrix_direct_l1;
   localparam int unsigned M_SIZE = 1;
   localparam int unsigned N_SIZE = 16;
   localparam int unsigned K_SIZE = 511;
-  localparam int unsigned GROUPS = (K_SIZE + 15) / 16;
+  localparam int unsigned GROUPS = (K_SIZE + 7) / 8;
 
   logic clk;
   logic reset_n;
@@ -98,7 +98,7 @@ module tb_npu_matrix_direct_l1;
   always #5 clk = ~clk;
 
   function automatic integer a_value(input integer k);
-    return ((k * 5 + 1) % 13) - 6;
+    return ((k * 5 + 1) % 251) - 125;
   endfunction
 
   function automatic integer b_value(input integer k, input integer col);
@@ -110,10 +110,10 @@ module tb_npu_matrix_direct_l1;
     integer k;
     begin
       value = '0;
-      for (integer lane = 0; lane < 16; lane++) begin
-        k = group_index * 16 + lane;
+      for (integer lane = 0; lane < 8; lane++) begin
+        k = group_index * 8 + lane;
         if (k < K_SIZE)
-          value[lane*4 +: 4] = 4'(a_value(k));
+          value[lane*8 +: 8] = 8'(a_value(k));
       end
       return value;
     end
@@ -121,16 +121,18 @@ module tb_npu_matrix_direct_l1;
 
   function automatic logic [63:0] packed_b_word(
     input integer group_index,
-    input integer col
+    input integer k_lane
   );
     logic [63:0] value;
     integer k;
     begin
       value = '0;
-      for (integer lane = 0; lane < 16; lane++) begin
-        k = group_index * 16 + lane;
-        if (k < K_SIZE)
-          value[lane*4 +: 4] = 4'(b_value(k, col));
+      k = group_index * 8 + k_lane;
+      for (integer pair = 0; pair < 8; pair++) begin
+        if (k < K_SIZE) begin
+          value[pair*8 +: 4] = 4'(b_value(k, pair*2));
+          value[pair*8+4 +: 4] = 4'(b_value(k, pair*2+1));
+        end
       end
       return value;
     end
@@ -197,6 +199,7 @@ module tb_npu_matrix_direct_l1;
     integer issues_before;
     integer command_cycle_before;
     integer timeout;
+    integer completion_cycles;
     integer seed;
     integer a_value_k1;
     integer b_value_k1;
@@ -272,6 +275,7 @@ module tb_npu_matrix_direct_l1;
         @(posedge clk);
         timeout++;
       end
+      completion_cycles = cycle_count - command_cycle_before;
       compact_c_sequence_check = 1'b0;
       if (!done_valid)
         $fatal(1, "real-L1 compact-C K1 command timeout");
@@ -304,7 +308,7 @@ module tb_npu_matrix_direct_l1;
         end
       end
       $display("DIRECT_REAL_L1_COMPACT_C_K1_PASS command_cycles=%0d c_reads=8 panel=1 pe_steps=1",
-               cycle_count - command_cycle_before);
+               completion_cycles);
     end
   endtask
 
@@ -365,6 +369,7 @@ module tb_npu_matrix_direct_l1;
   );
 
   npu_matrix_direct_array_engine dut (
+    .result_only_i(1'b0),
     .clk_i(clk),
     .reset_n(reset_n),
     .task_valid_i(task_valid),
@@ -491,6 +496,7 @@ module tb_npu_matrix_direct_l1;
     logic [63:0] read_data;
     longint signed expected;
     integer timeout;
+    integer completion_cycles;
 
     clk = 1'b0;
     reset_n = 1'b0;
@@ -515,9 +521,9 @@ module tb_npu_matrix_direct_l1;
     for (integer group_index = 0; group_index < GROUPS; group_index++) begin
       l1_write_word(20'(A_BASE + group_index * 128),
                     packed_a_word(group_index));
-      for (integer col = 0; col < N_SIZE; col++)
-        l1_write_word(20'(B_BASE + group_index * 128 + col * 8),
-                      packed_b_word(group_index, col));
+      for (integer k_lane = 0; k_lane < 8; k_lane++)
+        l1_write_word(20'(B_BASE + group_index * 64 + k_lane * 8),
+                      packed_b_word(group_index, k_lane));
     end
 
     set_byte('h00, 8'h01);
@@ -527,21 +533,21 @@ module tb_npu_matrix_direct_l1;
     set_dword('h10, 64'(B_BASE));
     set_dword('h20, 64'(C_BASE));
     set_word('h38, {24'd0, NPU_DTYPE_INT32, NPU_DTYPE_INT32,
-                    NPU_DTYPE_INT4, NPU_DTYPE_INT4});
+                    NPU_DTYPE_INT4, NPU_DTYPE_INT8});
     set_word('h40, M_SIZE);
     set_word('h44, N_SIZE);
     set_word('h48, K_SIZE);
     set_word('h4c, 32'd1);
     set_word('h5c, 32'h0000_0080);
     set_word('h60, GROUPS * 128);
-    set_word('h64, GROUPS * 128);
+    set_word('h64, GROUPS * 64);
     set_word('h68, 32'd1024);
     set_byte('h90, 8'd7);
     set_byte('h91, 8'd8);
     set_byte('h92, 8'd11);
     #1;
     if (!task_supported || !direct_array_candidate)
-      $fatal(1, "M1 INT4 descriptor rejected");
+      $fatal(1, "M1 W4A8 descriptor rejected");
 
     @(negedge clk);
     command_start_cycle = cycle_count;
@@ -555,6 +561,7 @@ module tb_npu_matrix_direct_l1;
       @(posedge clk);
       timeout++;
     end
+    completion_cycles = cycle_count - command_start_cycle;
     if (!done_valid)
       $fatal(1, "real-L1 Direct command timeout");
     if (done_status != NPU_STATUS_SUCCESS || done_fault_addr != 0 ||
@@ -562,6 +569,8 @@ module tb_npu_matrix_direct_l1;
       $fatal(1, "Direct completion status=%0d fault=%h progress=%0d",
              done_status, done_fault_addr, done_progress);
 
+    if (tail_rsp_delay_enabled && tail_rsp_delay_count_q != 3'd4)
+      $fatal(1, "tail response delay was not exercised");
     if (direct_a_read_count != GROUPS)
       $fatal(1, "A reads=%0d expected=%0d", direct_a_read_count, GROUPS);
     if (b_only_request_count != GROUPS)
@@ -572,26 +581,27 @@ module tb_npu_matrix_direct_l1;
              GROUPS);
     if (issue_count != GROUPS)
       $fatal(1, "array issues=%0d expected=%0d", issue_count, GROUPS);
-    // The compute window includes one setup cycle before the first array
-    // issue and one drain cycle after the last issue.  The issued beats
-    // therefore span GROUPS*2-3 cycles rather than the full window.
-    if (last_issue_cycle - first_issue_cycle + 1 != GROUPS * 2 - 3)
-      $fatal(1, "two-phase array issue spacing mismatch first=%0d last=%0d count=%0d",
-             first_issue_cycle, last_issue_cycle, issue_count);
-    if (dut.u_datapath.compute_window_cycles_o !=
-          64'(GROUPS * 2 + (tail_rsp_delay_enabled ? 1 : 0)) ||
+    // Four physical PEs perform 8x16 W4A8 products in four cycles.
+    // Command-FIFO issue distance is not physical PE utilization: use the
+    // independent MAC/slot bound and allow only bounded tail-response delay.
+    if (last_issue_cycle - first_issue_cycle + 1 < GROUPS ||
+        last_issue_cycle - first_issue_cycle + 1 >
+          dut.u_datapath.compute_window_cycles_o)
+      $fatal(1, "logical issue span outside physical window");
+    if (dut.u_datapath.compute_window_cycles_o < 64'(GROUPS * 4) ||
+        dut.u_datapath.compute_window_cycles_o >
+          64'(GROUPS * 4 + (tail_rsp_delay_enabled ? 4 : 0)) ||
         dut.u_datapath.active_step_cycles_o != 64'(GROUPS))
-      $fatal(1, "compute counters window=%0d active=%0d expected=%0d",
+      $fatal(1, "compute counters window=%0d active=%0d min_window=%0d",
              dut.u_datapath.compute_window_cycles_o,
-             dut.u_datapath.active_step_cycles_o,
-             GROUPS * 2 + (tail_rsp_delay_enabled ? 1 : 0));
-    if (dut.u_datapath.active_pe_slots_o != GROUPS * 16 ||
+             dut.u_datapath.active_step_cycles_o, GROUPS * 4);
+    if (dut.u_datapath.active_pe_slots_o != GROUPS * N_SIZE ||
         dut.u_datapath.available_pe_slots_o !=
-          GROUPS * 16 + (tail_rsp_delay_enabled ? 8 : 0))
-      $fatal(1, "PE slots active=%0d available=%0d expected=%0d",
+          dut.u_datapath.compute_window_cycles_o * 4)
+      $fatal(1, "PE slots active=%0d available=%0d window=%0d",
              dut.u_datapath.active_pe_slots_o,
              dut.u_datapath.available_pe_slots_o,
-             GROUPS * 16 + (tail_rsp_delay_enabled ? 8 : 0));
+             dut.u_datapath.compute_window_cycles_o);
 
     for (integer col = 0; col < N_SIZE; col += 2) begin
       l1_read_word(20'(C_BASE + (col / 2) * 128), read_data);
@@ -607,19 +617,27 @@ module tb_npu_matrix_direct_l1;
     end
 
     if (tail_rsp_delay_enabled)
-      $display("DIRECT_REAL_L1_TAIL_RSP_PASS m=%0d n=%0d k=%0d groups=%0d command_cycles=%0d issue_window=%0d a_reads=%0d b_only=%0d pe_time_x1000=%0d pe_steady_x1000=1000 pe_space_x1000=1000",
+      $display("DIRECT_REAL_L1_TAIL_RSP_PASS m=%0d n=%0d k=%0d groups=%0d command_cycles=%0d issue_window=%0d a_reads=%0d b_only=%0d pe_time_x1000=%0d physical_window=%0d pe_window_x1000=%0d",
                M_SIZE, N_SIZE, K_SIZE, GROUPS,
-               cycle_count - command_start_cycle,
+               completion_cycles,
                last_issue_cycle - first_issue_cycle + 1,
                direct_a_read_count, b_only_request_count,
-               (issue_count * 1000) / (cycle_count - command_start_cycle));
+               (dut.u_datapath.active_pe_slots_o * 1000) /
+                 (4 * completion_cycles),
+               dut.u_datapath.compute_window_cycles_o,
+               (dut.u_datapath.active_pe_slots_o * 1000) /
+                 dut.u_datapath.available_pe_slots_o);
     else
-      $display("DIRECT_REAL_L1_PASS m=%0d n=%0d k=%0d groups=%0d command_cycles=%0d issue_window=%0d a_reads=%0d b_only=%0d pe_time_x1000=%0d pe_steady_x1000=1000 pe_space_x1000=1000",
+      $display("DIRECT_REAL_L1_PASS m=%0d n=%0d k=%0d groups=%0d command_cycles=%0d issue_window=%0d a_reads=%0d b_only=%0d pe_time_x1000=%0d physical_window=%0d pe_window_x1000=%0d",
                M_SIZE, N_SIZE, K_SIZE, GROUPS,
-               cycle_count - command_start_cycle,
+               completion_cycles,
                last_issue_cycle - first_issue_cycle + 1,
                direct_a_read_count, b_only_request_count,
-               (issue_count * 1000) / (cycle_count - command_start_cycle));
+               (dut.u_datapath.active_pe_slots_o * 1000) /
+                 (4 * completion_cycles),
+               dut.u_datapath.compute_window_cycles_o,
+               (dut.u_datapath.active_pe_slots_o * 1000) /
+                 dut.u_datapath.available_pe_slots_o);
     $finish;
   end
 endmodule

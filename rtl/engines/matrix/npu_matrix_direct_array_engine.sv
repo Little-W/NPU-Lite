@@ -13,6 +13,8 @@ module npu_matrix_direct_array_engine #(
   input  logic [7:0]    opcode_i,
   input  logic [11:0]   command_id_i,
   input  logic [2047:0] desc_i,
+  // Private parent/child result route, independent of the public ISA.
+  input  logic          result_only_i,
   output logic          task_supported_o,
   output logic          direct_array_candidate_o,
   output logic          local_psum_valid_o,
@@ -231,6 +233,7 @@ module npu_matrix_direct_array_engine #(
     .opcode_i(opcode_i),
     .command_id_i(command_id_i),
     .desc_i(desc_i),
+    .result_only_i(result_only_i),
     .task_supported_o(decoded_task_supported),
     .done_valid_o(done_valid_o),
     .done_ready_i(done_ready_i),

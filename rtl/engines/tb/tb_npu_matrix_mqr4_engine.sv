@@ -5,7 +5,7 @@
  * Direct W4A8 path rather than instantiate a second multiply array.
  * Six-cycle, multi-outstanding L1 validates whole-tile FINAL prefetch and drain;
  * +l1_stalls and +final_fault=0/3/15 exercise backpressure and error returns. */
-module tb_npu_matrix_mqr4_engine;
+module tb_npu_matrix_mqr4_engine #(parameter bit W4A8_PROFILE = 1'b0);
   logic stall_mode, inject_fault, fault_seen;
   integer fault_index, accepted_count, response_count, max_pending;
   logic [2:0] model_status;
@@ -72,8 +72,8 @@ module tb_npu_matrix_mqr4_engine;
 
   npu_matrix_engine #(
     .OUTER_ENABLE(1'b1), .SCALAR_ENABLE(1'b0),
-    .W4A8_ONLY(1'b1),
-    .MQR1_REQUANT_ENABLE(1'b0),
+    .W4A8_ONLY(W4A8_PROFILE),
+    .MQR1_REQUANT_ENABLE(!W4A8_PROFILE),
     .BASE_MUL_ROWS(8), .BASE_MUL_COLS(16)
   ) dut (
     .clk_i(clk), .reset_n(reset_n),
