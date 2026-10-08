@@ -6741,3 +6741,7 @@ Matrix→Vector bypass 的成功写响应经一级寄存后插入；同一拍及
 ### 2026-10-09：NPU sequencer 修补流水与 32K 分块循环指令回归
 
 指令 patch 依次计算运行时 position/valid-length、整数 stride 乘积、AREF 验证与合并，再提交原有两拍指令；未 patch 的命令不增加这三拍。同步 BRAM 指令环保持入队/出队合同，guard、barrier 与 loop 不通过放宽验证规则绕过错误。远端 Verilator O3/assert 验证了原 1032 条命令、ID wrap、负 bias、尾片 patch 与 guard/loop，同时增加 32,768 和 32,767 token 的 256-chunk 循环，逐条核对地址、长度和 ONLINE 更新标志，均完成 513 条命令并正确停止。此测试验证指令控制器，不代表完整模型或长对话语义通过。面积及时序结果见面积日志 7.182，证据 `.work/sequencer_patch_pipeline_20261009/`。
+
+### 2026-10-09：DMA 预取元数据分阶段计算
+
+当前 burst min、后继容量、预取 min 和尾片/重复标志各经寄存阶段；DDR→L1 每个流组增加三拍准备，实际 burst 数据流吞吐、请求长度和 region/page 限制保持。L1-copy 准入结果提前在既有准备状态锁存，短包与 L1-copy 没有新增周期。远端完整 DMA RTL 回归与 6,000 组预取边界 A/B 均通过；8 KiB/256-beat 单元搬运从 3167 到 3173 周期，全部字节和四次 AR 请求正确。没有指令 ABI 变更；周期估算器若以旧准备常数建模，应在后续整合时计入每个 DDR stream group 的三拍差额。面积/100 MHz OOC 结果详见面积日志 7.183；全 SoC 和长对话性能尚未验收。

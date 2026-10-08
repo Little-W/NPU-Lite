@@ -145,7 +145,10 @@ module npu_dma_controller (
     ST_GATHER_INDEX_REQ,
     ST_GATHER_INDEX_RSP,
     ST_GATHER_MUL,
-    ST_L1_COPY_RUN = 5'd23
+    ST_L1_COPY_RUN = 5'd23,
+    ST_FAST_PREFETCH_LIMITS = 5'd24,
+    ST_FAST_PREFETCH_SELECT = 5'd25,
+    ST_FAST_PREFETCH_FLAGS = 5'd26
   } state_t;
 
   localparam logic [1:0] ADVANCE_PREP  = 2'd0;
@@ -158,6 +161,7 @@ module npu_dma_controller (
   logic [7:0] status_q;
   logic [47:0] fault_addr_q;
   logic l1_copy_mode_q;
+  logic l1_copy_pipeline_eligible_q;
   npu_dma_l1_copy_cmd_t l1_copy_cmd;
   npu_dma_l1_read_req_t l1_copy_read_req;
   npu_dma_l1_read_rsp_t l1_copy_read_rsp;
@@ -325,7 +329,7 @@ module npu_dma_controller (
   npu_dma_l1_copy_pipeline u_l1_copy_pipeline (
     .clk_i,
     .reset_n,
-    .start_i(state_q == ST_FAST_SELECT && l1_copy_pipeline_eligible),
+    .start_i(state_q == ST_FAST_SELECT && l1_copy_pipeline_eligible_q),
     .cmd_i(l1_copy_cmd),
     .done_o(l1_copy_pipeline_done),
     .status_o(l1_copy_status),
@@ -704,17 +708,30 @@ module npu_dma_controller (
             state_q <= ST_READ_REQ;
         end
 
-        ST_FAST_LIMITS:
+        ST_FAST_LIMITS: begin
+          l1_copy_pipeline_eligible_q <= l1_copy_pipeline_eligible;
           state_q <= ST_FAST_SELECT;
+        end
 
         ST_FAST_SELECT: begin
-          if (l1_copy_pipeline_eligible) begin
+          if (l1_copy_pipeline_eligible_q) begin
             l1_copy_mode_q <= 1'b1;
             state_q <= ST_L1_COPY_RUN;
+          end else if (dp_src_space_i == 1 && dp_dst_space_i == 0) begin
+            state_q <= ST_FAST_PREFETCH_LIMITS;
           end else begin
             state_q <= ST_READ_REQ;
           end
         end
+
+        ST_FAST_PREFETCH_LIMITS:
+          state_q <= ST_FAST_PREFETCH_SELECT;
+
+        ST_FAST_PREFETCH_SELECT:
+          state_q <= ST_FAST_PREFETCH_FLAGS;
+
+        ST_FAST_PREFETCH_FLAGS:
+          state_q <= ST_READ_REQ;
 
         ST_L1_COPY_RUN:
           if (l1_copy_pipeline_done) begin

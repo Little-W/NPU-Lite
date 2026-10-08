@@ -2728,3 +2728,11 @@ K4864/N16的完整MQR4三个阶段4,631→4,685cycles（+1.17%）；MQR1 grouped
 远端同源 A/B 使用 Vivado 2024.2、A200-3、Default、2 threads、综合前 10 ns / 0.200 ns、OOC 后 opt。基线 **2,025 LUT / 678 FF / 2 RAMB36 + 1 RAMB18 / 2 DSP，WNS −6.533 ns、TNS −1200.610 ns**；候选 **1,897 LUT / 761 FF / 相同 BRAM 与 DSP，WNS +0.927 ns、TNS 0**。净减少 **128 LUT（6.32%）**，增加 83 FF，OOC hold +0.101 ns。报告在 `.work/sequencer_patch_pipeline_20261009/{baseline,candidate}_ooc/`，这不是全 SoC 布局布线时序结论。
 
 原 sequencer 功能回归通过；追加实际 256 次分块循环指令流，对 32,768 与 32,767 token 的每个 chunk 检查运行时 AREF、128/127 尾片 valid-length 和 ONLINE 更新标志。两次均提交/完成 **513 条指令**且循环正确退出，完整指令环回归还覆盖 1032 条命令与 ID wrap。每个需要 patch 的指令增加三拍准备时间；本实验没有执行完整 LLM，不宣称 32K 对话语义或 token/s 已通过。正向修改纳入主仓库，后续全核需重新核实其跨模块时序。
+
+### 7.183  DMA 预取计算流水与 L1-copy 准入寄存：100 MHz OOC 通过（2026-10-09）
+
+对全 SoC −8.744 ns 的最差 DMA 预取组合链，改为平衡 min tree，依次登记当前 burst、后继 row/region/page 剩余容量、预取长度、repeat/triple 与尾片标志。只在 DDR→L1 的流式路径增加三个准备周期；L1-copy eligibility 在既有 FAST_LIMITS 状态寄存，下一状态启动标准 FIFO，切断 descriptor range 判定到 FIFO clear 的长路径。DMA 原有读写 stream、burst 计数、边界和错误语义保留，没有改变 PE 或 CPU/SoC RTL。
+
+远端同源 DMA engine OOC（Vivado 2024.2、A200-3、Default、2 threads、综合前 10 ns / 0.200 ns、opt）从 **7,340 LUT / 4,225 FF / 0 DSP / 0 BRAM / 44 LUTRAM、WNS −7.727 ns / TNS −69.772 ns**，降为 **7,080 LUT / 4,278 FF / 相同其他资源、WNS +0.982 ns / TNS 0**：减少 **260 LUT（3.54%）**，增加 53 FF。OOC hold −0.021 ns / THS −1.676 ns / 108 端点不变，仍须在全核布线后验收。两拍中间候选 WNS −3.250 ns，三拍但未寄存 L1-copy eligibility 的候选 WNS −0.392 ns；两者不作为最终实现。
+
+完整 DMA 回归通过。拆分前后 6,000 组 dtype、burst 1..256、row/region 容量、部分元素与 4 KiB 边界的预取元数据逐位一致。64 B L1-copy **61 周期**、aligned PACK/SPLIT **67 周期**、unaligned PACK **211 周期**均不变。包含 first-response 12 cycles 和 tCCD 2 cycles 的 8 KiB DDR 单元 bench：16-beat **3911→3959**，256-beat **3167→3173**（+6，0.19%），AR 请求仍为 64/4 次，所有输出字节一致。这是单元测试，不代替 DDR SoC token/s。证据 `.work/dma_prefetch_pipeline_20261009/{baseline,candidate_fit}_ooc/`、`candidate_fit_test.log` 和 `equivalence_final.log`；正式采用 candidate_fit 的两模块，继续全核资源和时序验证。
