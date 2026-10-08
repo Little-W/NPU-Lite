@@ -529,22 +529,21 @@ module npu_mixed_fma_pipeline #(
     end
 
     if (advance && vi_q) begin : integer_normalize_stage
-      integer shift_amount;
+      logic [3:0] shift_amount;
       logic [31:0] mask;
       fp16_x_q <= fp16_i_q;
       a_i32_x_q <= a_i32_i_q;
       ai_sign_x_q <= ai_sign_q;
       ai_zero_x_q <= ai_mag_q == 0;
-      ai_exponent_x_q <= 8'(127 + integer'(ai_msb_q) -
-                                integer'(a_fraction_bits_i_q));
+      ai_exponent_x_q <= 8'd127 + {3'd0, ai_msb_q} - {3'd0, a_fraction_bits_i_q};
       ai_mant_x_q <= 24'd0;
       ai_remainder_x_q <= 32'd0;
       ai_halfway_x_q <= 32'd0;
       if (ai_mag_q != 0) begin
         if (ai_msb_q <= 23) begin
-          ai_mant_x_q <= 24'(ai_mag_q << (23 - integer'(ai_msb_q)));
+          ai_mant_x_q <= 24'(ai_mag_q << (5'd23 - ai_msb_q));
         end else begin
-          shift_amount = integer'(ai_msb_q) - 23;
+          shift_amount = ai_msb_q[3:0] - 4'd7;
           mask = ~(32'hffff_ffff << shift_amount);
           ai_mant_x_q <= 24'(ai_mag_q >> shift_amount);
           ai_remainder_x_q <= ai_mag_q & mask;
@@ -552,10 +551,12 @@ module npu_mixed_fma_pipeline #(
         end
       end
       for (lane = 0; lane < 4; lane++) begin
-        integer exponent, lane_shift;
+        logic signed [5:0] exponent, lane_shift;
+        logic [3:0] left_shift;
         logic [15:0] lane_mask;
-        exponent = integer'(ai16_msb_q[lane]) -
-                   integer'(a_fraction_bits_i_q);
+        // Exact ranges: exponent -31..15, lane_shift -24..7.
+        exponent = $signed({2'd0, ai16_msb_q[lane]}) -
+                   $signed({1'b0, a_fraction_bits_i_q});
         ai16_sign_x_q[lane] <= ai16_sign_q[lane];
         ai16_zero_x_q[lane] <= ai16_mag_q[lane] == 0;
         ai16_subnormal_x_q[lane] <= exponent < -14;
@@ -565,16 +566,19 @@ module npu_mixed_fma_pipeline #(
         ai16_halfway_x_q[lane] <= 16'd0;
         if (ai16_mag_q[lane] != 0) begin
           lane_shift = exponent >= -14
-              ? integer'(ai16_msb_q[lane]) - 10
-              : integer'(a_fraction_bits_i_q) - 24;
+              ? $signed({2'd0, ai16_msb_q[lane]}) - 6'sd10
+              : $signed({1'b0, a_fraction_bits_i_q}) - 6'sd24;
           if (lane_shift <= 0) begin
+            // Normal left shifts are at most ten bits; the subnormal
+            // branch implies fraction_bits > msb+14, so at most nine.
+            left_shift = 4'(-lane_shift);
             ai16_work_x_q[lane] <=
-                ai16_mag_q[lane] << -lane_shift;
+                ai16_mag_q[lane] << left_shift;
           end else if (lane_shift <= 15) begin
-            lane_mask = ~(16'hffff << lane_shift);
-            ai16_work_x_q[lane] <= ai16_mag_q[lane] >> lane_shift;
+            lane_mask = ~(16'hffff << lane_shift[3:0]);
+            ai16_work_x_q[lane] <= ai16_mag_q[lane] >> lane_shift[3:0];
             ai16_remainder_x_q[lane] <= ai16_mag_q[lane] & lane_mask;
-            ai16_halfway_x_q[lane] <= 16'd1 << (lane_shift - 1);
+            ai16_halfway_x_q[lane] <= 16'd1 << (lane_shift[3:0] - 4'd1);
           end
         end
       end

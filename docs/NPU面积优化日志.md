@@ -2908,3 +2908,24 @@ Direct inline的AWQ验证原以32-bit减法/乘法检查profile末端。合法�
 对7.196的旧checkpoint执行面积重综合：ExploreArea **155672→152780 LUT（−2892）**，但WNS−2.589→−3.236ns，TNS−3878.640→−4124.864ns；ExploreSequentialArea **154170 LUT（−1502）**、FF108576→107562，WNS略升至−2.475ns，但TNS恶化至−4063.998ns，失败端点7671→7713。两者均未达到资源/时序要求，当前不采用；不能把旧网表结果包装成当前RTL结果。证据`.work/soc_netlist_area_20261009/`。
 
 L1将普通口alias冲突的全局client-pair行比较改成每bank的已选读写行比较，bank/address/aligned回归PASS，但同约束OOC **15372→15359 LUT仅减13**，setup **−.092→−1.452ns /TNS−.745→−274.155ns**，FF3923→3933，256BRAM/0LUTRAM不变；判负，不合入。证据`.work/l1_alias_selected_rows_20261009/`。面积和时序需同时实测，不能仅凭比较器数量判断优化。
+
+
+### 7.205  Inline/MQR4 联合源全 SoC：100MHz仍未通过（2026-10-09）
+
+冻结源 `6a03733899994cec2761e905bda8206479889750651656c49c6e9ffffceef98b` 含7.202/7.203，远端Default/threads2、100MHz/.200ns综合前约束、通用完整ISA、1MiB L1、CPU cache/pingpong关闭。全核 **149315 LUT /108477 FF /165 DSP /351 BRAM tiles /4132 LUTRAM**；Matrix/Vector **38241**、Complex **46201**，合计84442，L1BUF17436。相对7.204，Matrix减少383但全核增加703，不把局部收益包装成全核收益。超134600 LUT器件容量14715；100k/compute70k/LUTRAM预算也未通过。
+
+setup **−.967ns /TNS−97.282ns /387失败端点**，相对−1.531ns有所改善；关键路径转为L1 client3 request-head选择→bank arbitration/alias冲突→client2 reserved-count，16级、10.617ns，其中逻辑2.000ns、估计路由8.617ns。未布局hold−.171ns/THS−2568.398ns/56025端点。门禁退出2，未布局布线，仍不满足100MHz部署。证据远端`.work/soc_fpga_100mhz_profilebounds_20261009/reports/`，源清单、命令和退出状态独立保存，本机仅同步文本报告。
+
+### 7.206  Mixed FMA 整数转换阶段有界移位（2026-10-09）
+
+保持FP32、4-lane FP16、整数转浮点、valid/tag/stall/clear和流水级数，仅将转换阶段32-bit integer移位控制与指数差改为其数学范围对应的位宽：INT32右移量1..8用4 bit；INT16 exponent在−31..15、shift在−24..7用signed6 bit；normal左移最多10、subnormal分支最多9，均用4-bit控制。移位前分支判定及RNE sticky/halfway不变，不裁剪数据精度或ISA。
+
+同源完整Complex OOC **45573→45216 LUT（−357） /31437→31475 FF /79 DSP /10 BRAM /878 LUTRAM**。100MHz/.200ns约束下setup **+2.157ns /TNS0**不变，未布局hold−.017ns/THS−.549ns/48端点不变。完整normal/+stall Complex回归两版PASS；20000-cycle FP32/FP16/整数模式、随机clear/stall miter PASS；随后穷举 **65536种INT16位模式×32种fraction_bits**，baseline与候选输出/tag/握手逐拍完全一致（另含此前随机序列）。不增加计算延时或减少并行度。证据远端`.work/complex_fma_convert_bounds_20261009/{candidate_ooc,exhaustive.json,exhaustive.log,miter.json,candidate_test.json}`。全核收益尚待联合源复核。
+
+### 7.207  否决及保留的面积实验（2026-10-09）
+
+MQR4 partial寄存器写口从FSM拆成每列固定使能，Matrix完整回归PASS但 **41901→41930 LUT（+29）**，不合入；首次因冻结源缺少context文件退出，补齐同源文件后重跑，保留初次工具失败日志。证据`.work/matrix_mqr4_partial_write_20261009/`。QMUL centered operand缩为16 bit的实验normal/+stall PASS，但Complex **45573→45666 LUT（+93），DSP79→75**，重复确认7.188的负结果，不采用。证据`.work/complex_qmul_operand_width_20261009/`。
+
+Complex量化两lane减为一lane虽完整normal/+stall PASS，**45573→44843 LUT（−730），FF31437→31189，DSP79→72**，但256元素QADD-INT8 **1199→1583 cycles**、QMUL-INT8 **559→687**、INT32→INT8 requant **623→751**。节省不足以抵消吞吐损失，当前保留两lane，不以功能PASS代替性能等价。证据`.work/complex_quant_single_lane_20261009/`。
+
+L1每bank 64-bit byte-enable RAM改为八个独立byte RAM，bank/address/aligned功能回归PASS；OOC **15372→15149 LUT（−223）**、FF3923→3918、256BRAM/0LUTRAM不变，但setup **−.092→−.114ns**、TNS−.745→−1.091ns，未改善当前关键时序，暂不合入。仅增加RAM_DECOMP=area则面积、时序完全不变。证据`.work/l1_byte_memory_mapping_20261009/`。上述均为独立OOC，不直接从全SoC面积扣减。
