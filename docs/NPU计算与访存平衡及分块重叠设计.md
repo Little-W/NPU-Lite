@@ -398,3 +398,62 @@ Complex 通用 OOC 60,975 LUT 中，slow controller 17,214、slow datapath 2,597
 这次实测把后续优先级进一步收敛到填充/启动/输出与其它 tile 的重叠，而非提高裸 PE 数量。最终日志 `.work/mqr4_private_result_20261008/production.direct_l1_w4a8.log`；首次旧 W4A4 的失败保存在 `production.direct_l1.log`，不隐藏失败记录。
 
 通用模式补充验收：MQR4 engine/long-group 测试默认改为 `W4A8_ONLY=0`、启用 MQR1，保留参数可单独复核精简 profile。生产通用路径的 FINAL 停顿/故障、v2/v3/v4/尾列与 K256/896/4864 均通过；冻结的 seed-fold 通用基线和候选对照分别为 4,887/119/233 与 4,279/119/233 周期，完整 5,239→4,631，独立整数 oracle 一致。这排除了只在 W4A8 精简参数下取得周期收益的误判；日志 `baseline_generic_long.log` 与 `production.generic.log`。
+
+
+## 16. 算力与 DDR 的匹配边界及本轮重构方向
+
+令一个 tile 执行 $C$ 次 MAC、从 DDR 实际读取/写回共 $D$ 字节，峰值为 $P$ MAC/cycle，总线宽度 $B$ B/cycle、有效比例 $u$。资源下界为
+
+$$T_{compute}\ge\lceil C/P\rceil,\quad T_{memory}\ge\lceil D/(Bu)\rceil,\quad T\ge\max(T_{compute},T_{memory}).$$
+
+这个 max 只有依赖允许流水且工作充分重叠才可能逼近。当前硬件没有证明独立 DMA LOAD/STORE 都可并行 dispatch；不能仅凭 AXI R/W 独立就使用完全双工下界。实际 $D$ 必须包括 profile、指令、重复读取、KV、输出，不能只统计 W4 code。
+
+按 8 B/cycle、90%、每 token 每权重一次读取的理想 W4 decode，权重供给上限 14.4 MAC/cycle；若每 group-128/output 额外读取 8 B scale/profile，降到 $7.2/(0.5+8/128)=12.8$ MAC/cycle（8 B 为分析假设，实际 profile 格式须从包流量取值）。
+
+| 物理配置 | W4A8 峰值 | 仅 W4 decode 供给/算力 | 判断 |
+| --- | ---: | ---: | --- |
+| 当前四 PE | 32 MAC/cycle | 45% | 裸算力有余量，优化输入/控制/末端/跨引擎重叠优先 |
+| 假设两 PE | 16 MAC/cycle | 90% | 仅有10%峰值余量，不能覆盖已测控制和量化开销，不直接合入 |
+
+M 行 prefill 在 DDR 权重只读一次时，理想算术强度从 2 MAC/B 提升到 $2M$，而 peak 不变。四 PE 的纯权重边界在 $M>32/14.4\approx2.22$ 后可能成为计算瓶颈；该近似未计 A/C/KV 等流量。不能用 decode 的低 DDR duty cycle 证明所有场景可削减 PE，也不能要求权重复用后 compute-bound prefill 仍90%读总线。验收分别报告计算活动窗口95%、完整 token DDR有效利用率和实际字节，不能把三者混为一个指标。
+
+历史 1.54B-cycle SoC 快照（未完成 token）DDR有效读利用率47.8%，活跃窗口约94.3%；Matrix compute window10.6%、窗口槽100%，Complex active22.6%、Matrix/Complex overlap仅1.19%。它表明大量时间没有外存请求，支持审查依赖、启动和串行算子，但不足以认定 DDR 为唯一瓶颈或换算实际token/s。
+
+### 16.1 分块解除的依赖与不可解除的屏障
+
+保持 tile 的唯一 owner 和 last-reader 事件，目标窗口为预取(t+1)、Matrix(t)、Complex(t−1)、写回(t−2)。逐元素激活、逐输出列静态缩放可立即消费已完成 tile；完整 K/group 未合并之前不能送最终激活。全行 absmax/RMS/Softmax 的统计则必须完整，之后才允许 apply 分片并与其它无关 tile 并行；为增加 overlap 不能提前使用尚未确定的 scale。
+
+```mermaid
+flowchart LR
+  L0["LOAD tile t"] --> M0["Matrix tile t"]
+  M0 --> C0["Complex apply tile t"]
+  C0 --> S0["STORE tile t"]
+  L1["LOAD tile t+1"] --> M1["Matrix tile t+1"]
+  M1 --> C1["Complex apply tile t+1"]
+  S0 -. "只有复用同一 L1 slot 时才等待 last reader" .-> L1
+```
+
+实线表示真数据依赖，不增加全局 engine fence；不同 tile 的 Complex/Matrix 可重叠，虚线只在地址 alias 时生效。当前通用编译器 span-dependency/admission 和已验收的短 CModel 流水具备这类能力，但静态 Q25FUL2 模型图仍需独立对照，不能把通用微基准直接当作全模型收益。
+
+### 16.2 Complex 的共享算术和状态向量流水
+
+候选取消 Online PV 独立 FMA2/3，让四逻辑请求通过两 pair 复用 mixed FMA0/1；保持普通两 FP32/八 FP16 并行能力。更关键的是 UPDATE 旧 numerator 的 max correction、FINAL 的 reciprocal multiply 不再每 lane 与 scalar ALU往返，而先装入已有四 bank PV RAM，沿同一 issue/tag/retire 向量通路写回已有 lane-num RAM。没有增加 PE、opcode、外部布局或大型 LUTRAM。
+
+原生产故障已单独修复并提交 `e5b285c`；共享候选先后暴露并修复 PV RAM 在发射停顿时跳列，当前全64-lane、正负/零、INIT/UPDATE/FINAL回归通过。两物理候选 INT16 UPDATE 2,743→1,484，FINAL 1,946→655 周期，是单任务/单请求 L1的结果；不是 DDR 或完整 token 测量。变化 max 的解析 oracle 已通过；最终共享+状态流水+物理beat缓存修复通用OOC为58,583 LUT、120MHz setup+0.062ns，hold−0.052ns仍未解决。22源生产hash与最终报告一致。完整证据/负例见 [Complex通用算术复用与面积收敛实验](Complex通用算术复用与面积收敛实验.md)。
+
+
+### 16.3 编译器准入修订的实际范围
+
+通用调度器已依次合入 `b9e60e6` / `e41039f`：原子分片组→刚就绪的跨引擎计算consumer→最早使用的未来prefetch；一次投机DMA后，若有独立计算就让它先进入有限Task Table，防止远期load链占满窗口。跨度RAW/WAR/WAW与真实producer依赖不变，不把临时准入顺序当成任务已执行完成。远端81项（编译74、数值流水6、有限窗口1）通过，提交源码独立7项也通过。新的2-entry窗口回归证明8个未来load组成的链不会将独立Matrix留在窗外，且图仍完整拓扑有序。
+
+完整LLM还有部署图上的限制：`direct_gemm_plans` 目前主要优化外部input→外部output（至多两个layout-invariant后处理）的分块链；它不能自动把任意Transformer中间值拓扑改成全block流水。Q25FUL2原生静态图也不直接由此通用准入函数生成。必须在其导出器中保留对应tile生命周期、prefix统计事件和消费者跨度后，做同包/相同DDR的完整token A/B；不能把通用CModel的98/162/542/528重叠窗口当作新LLM端到端收益。
+
+
+prefill应另建成本口径：当前原生可复用position程序按token写KV时，每个prefill token仍会扫描模型权重；即使每次scan不重复，一个30-token前缀也不是“全部prefill权重只读一次”。在固定prefix KV以外，合理的高性能方向是分批多row prefill与跨row权重复用；它需要每row A8/输出scale、因果attention统计和MQR4宽累加的完整软件/RTL合同，不是单独调高DMA预取深度。当前没有证明该全模型批处理已实现，因此保留四Matrix PE来避免后续权重复用后算力变成短板。
+
+
+### 16.4 长切片揭示的性能取舍与下一轮验收
+
+128-score全engine INIT→UPDATE→FINAL，四FMA修复基线162,614cycles、两FMA共享向量状态流水168,734（+3.76%）；两者全64-lane oracle通过。尽管FINAL快66.34%，长切片仍被逐score读取/EXP/PV组织限制；共享面积下降3.92%，但不得宣称端到端吞吐无损。完整实验及失败证据见Complex实验文档。
+
+下一轮实际性能验收应对同一量化包逐tile统计LOAD/STORE有效字节、重复weight/profile/KV读取、producer完成至consumer issue间隙、scalar EXP占用、FMA发射/在途/退休、L1 bank冲突以及同周期Matrix/Complex活跃交集。优先将score预取、EXP与前一score PV流水，并在原生静态图传递tile完成事件，保持全行归约屏障与RAM owner；只有完整DDR轨迹仍显示算术单元连续满载且数据排队，才增加lane。若删lane后造成待消费数据积压或长prefill算术瓶颈，不能用短decode供给上限为其辩护。当前未获得此新全模型轨迹，因此不声称全系统瓶颈已被唯一定位或目标token/s已达成。
