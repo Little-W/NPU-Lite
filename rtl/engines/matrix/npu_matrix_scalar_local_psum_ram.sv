@@ -19,7 +19,7 @@ module npu_matrix_scalar_local_psum_ram #(
 
   localparam int unsigned WORDS = 1 << ADDR_W;
 
-  logic signed [31:0] memory_q [0:WORDS-1];
+  (* ram_style = "block" *) logic signed [31:0] memory_q [0:WORDS-1];
 
   always_ff @(posedge clk_i) begin
     if (read_en_i)

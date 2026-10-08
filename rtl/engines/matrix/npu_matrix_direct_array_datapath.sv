@@ -277,7 +277,8 @@ module npu_matrix_direct_array_datapath #(
 
   npu_sync_sdp_ram #(
     .WIDTH(64),
-    .DEPTH(512)
+    .DEPTH(512),
+    .BLOCK_RAM(1'b1)
   ) u_a_root_cache (
     .clk_i(clk_i),
     .write_valid_i(a_cache_write_valid_i),

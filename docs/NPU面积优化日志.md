@@ -2836,3 +2836,18 @@ Complex legacy controller尝试 `fsm_encoding="sequential"`：同源完整Comple
 CFE命令在loader最终`cmd_ready_o`握手之前保持不变。因此materialized命令输出不再将当前CFE与保存副本按LOAD_OUTPUT做128-bit选择；内部缓存tag/template仍使用保存副本。descriptor payload始终来自登记的descriptor_q，只有desc_present/valid和cmd_valid限定其可见性，删除此前2048-bit输出置零网络。这符合原握手合同，不改变正常/错误命令、cache延时或DDR访问；无valid时的payload为don't-care。它直接针对7.194中loader phase进入inline地址算术的20级路径。
 
 同64-entry、2048context、A200-3、Default、threads2、综合前10ns/.200ns、端口delay1ns的loader A/B：**4417→2611 LUT（−1806，40.89%）**，FF3918→3839；5.5 BRAM tiles/1DSP/0LUTRAM不变，setup **+2.210→+2.338ns**，hold两版+.055ns，TNS/THS均0。2048及1728完整descriptor/Scheduler回归两版均PASS，含CFE等待/4KiB burst/cache别名/SLVERR半覆盖恢复及MQR4、动态A8内联。证据`.work/descriptor_output_mux_20261009/`。能否在全核消除该负路径仍须冻结源重新综合，OOC结果不能代替SoC100MHz部署。
+
+
+### 7.196  全核 descriptor word-cache 与 Matrix 存储恢复 BRAM（2026-10-09）
+
+冻结源 `8321130075e6bfc516cd0aae32999c233a57b2f92cb1a6b632155788488a6b54` 完成通用全 SoC 综合：A200-3、100MHz/0.200ns综合前约束、Default/threads2、2048-bit descriptor、1MiB L1、既定CPU cache/pingpong关闭配置。**155672 LUT /108576 FF /117 DSP /351 BRAM tiles（342 RAMB36+18 RAMB18）/4132 LUTRAM**；Matrix/Vector **45326**、Complex **45312**，合计90638。相对7.194全核净减 **7330 LUT /13 BRAM tiles**，但变化同时包含descriptor缓存结构/容量与Matrix RAM映射，不能全部归因于某一属性。仍超134600 LUT容量 **21072**，setup **−2.589ns**，未布局布线、未达到100MHz部署。
+
+本轮正式采用两个存储映射修正：scalar local psum指定`ram_style="block"`，同步A-root cache指定标准RAM的`BLOCK_RAM=1`。端口、容量、read-first语义及读延时不变，不裁剪通用scalar指令。全核scalar psum **2359→167 LUT /2048→0 LUTRAM /0→4 BRAM**；A-root cache **832→88 LUT /688→0 LUTRAM /0→1 BRAM**；Matrix/Vector LUTRAM由3056降至32。这里是两次全核的具体存储实例对比；总体净收益仍以上述全核差值为准。远端完整Matrix scalar/local-psum、Direct grouped/cache及Matrix/Vector并发回归PASS，43.35秒；初次测试因远端无Icarus工具退出，后改用已存在的Verilator完整回归，不将工具缺失记成硬件失败。
+
+最差路径转为Matrix AWQ group控制→panel response ready→L1 bank仲裁/普通请求计数，共20级、12.239ns。descriptor输出去phase-mux与通用PE乘法映射（7.193/7.195）尚不在此冻结源中，将纳入下一轮。证据远端`.work/soc_fpga_100mhz_wordcache_20261009/reports/`及`.work/matrix_ram_mapping_20261009/{test_status.json,test.log}`。
+
+### 7.197  判负：Complex sticky-prefix 和 L1 浅队列改写（2026-10-09）
+
+同源100MHz OOC将RMS-A8的逐bit sticky判定改成prefix-OR加动态索引：Complex **45573→45982 LUT（+409）**，FF31437→31464，79DSP/10BRAM/878LUTRAM不变。normal/+stall功能两版PASS，但面积退化，不合入。证据`.work/complex_rms_prefix_sticky_20261009/`。
+
+L1普通写口把动态client mux改成grant one-hot masked-OR：**15372→17106 LUT（+1734）**，故不合入。另一候选仅移除两entry请求payload的异步reset：15372→15358 LUT仅减14，FF3923→2774，但LUTRAM402→810、setup−.092→−.153ns；不利当前LUTRAM和时序预算，同样不合入。这些是独立L1 OOC，不与全核L1面积直接相减；证据`.work/l1_request_mux_20261009/`。大面积问题不能靠语法改写推定收益。
