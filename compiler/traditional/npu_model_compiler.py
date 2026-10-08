@@ -7630,7 +7630,10 @@ def schedule_parallel_admission(
                 # opportunity for DMA/compute overlap; it cannot bypass a
                 # true data dependency.  Keep immediate producer/consumer
                 # handoff ahead of prefetch to avoid delaying ready work.
-                0 if ready_prefetch else 1,
+                # After one speculative DMA admission, expose an available
+                # compute task before filling the finite table with a load
+                # chain whose first consumer is much later.
+                0 if ready_prefetch and previous_engine != "dma" else 1,
                 # Among independently ready loads, fill the earliest-use
                 # tile first rather than consume the finite window with a
                 # distant weight block. RAW/WAR/WAW events remain unchanged.

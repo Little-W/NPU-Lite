@@ -6602,3 +6602,10 @@ K4864/N16 的真实四 PE、单请求 L1、38 group 独立整数对照：child 1
 复用已有四bank PV buffer、lane-num RAM与vector MUL/输出流，UPDATE和FINAL不再逐lane往返scalar ALU。old-scale/reciprocal只在阶段边界确定，所有numerator在issue/tag/retire流水中处理；既有SUM、max、状态格式和64个输出保持，不增加PE。清除不再使用的scalar context与寄存器。
 
 远端同源完整engine回归、全64-lane非均匀正负/零及变化max解析oracle通过；普通其他指令周期未变。两物理FMA时INT16 UPDATE2,743→1,484（−45.9%）、FINAL1,946→655（−66.3%）。综合/源身份详见面积日志7.168。CModel仍是粗粒度周期估计，没有根据本微基准伪造完整对话速率；32K/DDR/多轮对话需另验收。
+
+
+### 2026-10-08：限制连续投机预取，保留有限窗口内的独立计算任务
+
+预取不能占满整个Task Table：当未来load之间有链式事件，而当前另有已就绪的独立Matrix时，持续优先DMA会把计算留在窗口外。准入排序在一次投机DMA后优先暴露已就绪计算；真正的立即consumer和原子Complex组仍优先，只有没有计算可入窗时才继续load链。全部真依赖保留，不增加运行时CPU计算。
+
+新增有限窗口回归用8个事件串联的远期load与一个独立Matrix，要求前两个准入任务同时含DMA/Matrix，且完整图仍拓扑有序；这验证资源窗口不会退化成串行load队列。远端全模型编译74项+流水6项+窗口1项共81通过，独立提交源码的流水6+窗口1也通过。日志 `compiler.admission.bounded.full.log` / `compiler.admission.bounded.staged.log`。完整LLM图仍需同包DDR对照，不把窗口合法性和旧微基准重叠值当作新增token/s收益。
