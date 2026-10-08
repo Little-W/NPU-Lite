@@ -6581,3 +6581,10 @@ K4864/N16 的真实四 PE、单请求 L1、38 group 独立整数对照：child 1
 为复核 Complex 算术共享而新增全 64-lane 非均匀 INT16 数值门禁，发现原生产实现亦失败：单元素尾片在最后 score 的注册最大值比较提交前读取 chunk max；UPDATE 第一个 numerator 后错误地用上一 lane 的 math_result 代替稳定的 old_scale。修复为等待 score_max_valid 排空再转换最大值，并让所有旧 numerator 使用同一个 old_scale。ISA、输入布局及 scale 合同不变，切片边界增加一拍 drain，不影响连续 score 读取。
 
 远端冻结的生产算术结构运行完整 Complex engine 回归通过；新增 INIT/UPDATE/FINAL 使用 score=0、V0[lane]=lane−32、V1[lane]=lane+32，独立 oracle 为最终输出 lane，验证所有 64 lane（含负数和零）；旧 FP32 PV 全 64 lane 也通过。原始失败与诊断保留在 `.work/complex_pair_share_20261008/baseline.extended.run.log` / `baseline.diag.run.log`，修复成功为 `baseline.fixed.run.log`。共享 FMA 候选需另经握手与综合验收，不将其结果混作本修复的验证。
+
+
+### 2026-10-08：Online PV FMA 共享与停顿时的 bank 读保持
+
+已通过同源数值/协议/OOC后，将四逻辑FP32端口按pair共享已有FMA0/1，去除额外FMA2/3。原子quad的两pair通过phase-tag合并退休；下游阻塞时保持首pair结果和次pair响应，clear与物理流水/FIFO一起清空。PV/num同步RAM只在实际接受一组时预取下一组，避免两拍映射的issue停顿引起跳列。普通FP32/FP16吞吐与ISA保持，Online峰值明确减半。
+
+远端随机协议、飞行clear、稳态192pair/194cycles，以及完整Complex engine的全64-lane非均匀INT16/FP32、INIT/UPDATE/FINAL通过。面积独立记录于面积日志7.167；后续UPDATE/FINAL向量化另行验收，不能把新流水的周期收益算给本共享提交。CPU/SoC RTL和配置没有修改；只补充NPU源码依赖清单。

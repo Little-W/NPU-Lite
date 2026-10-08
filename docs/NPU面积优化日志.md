@@ -2468,3 +2468,21 @@ MQR4 父模块已通过注册结果总线接收部分和，Direct child 仍向 L
 最终版本较 seed-fold 回增 **1,025 LUT / 534 FF**，不能归为该子步的纯面积压缩；相对本轮初始仍少 **859 LUT / 184 FF**。DSP 47、37 RAMB36+1 RAMB18、37.5 BRAM tile、LUTRAM=0 保持，初始的 61.5 BRAM tile 收益未退回。120 MHz setup failing endpoints 143、hold −0.046 ns/32 endpoints/THS −1.002 ns；100 MHz hold −0.011 ns/16 endpoints/THS −0.171 ns，**120 MHz 与 hold 尚未通过**。
 
 最终列索引候选输出严格一致、核心长 K 周期减少 11.61%；因此采用小幅面积回增换吞吐与 setup 改善，不以关闭通用算子伪造面积收益。通用 Complex 同口径基线 60,975，规划和为 **114,087 LUT**，仍未满足计算单元面积预算，亦非全 SoC 同次综合面积。报告/快照/哈希/判负分支在 `.work/mqr4_private_result_20261008/`；31 个生产 RTL 与最终 OOC 源哈希逐项一致。
+
+
+### 7.167  通用 Complex：Online PV 四逻辑端口复用两物理 FMA（2026-10-08）
+
+远端同源 generic OOC，xc7a200tfbg484-3、综合前 8.333 ns clock/0.235 ns uncertainty、Vivado 2024.2/threads=2。删除 Online PV 独立 FP32 FMA2/3 及其响应 FIFO，97行通用 pair-share 模块把四个原子逻辑请求按两 pair 映射到现有 mixed FMA0/1，保持 opcode/FP32/FP16/量化/归约布局。普通两 FP32/八 FP16 lane 不变；Online vector峰值四→二 FP32/cycle，明确保留该局部性能代价。未采用模型裁剪。
+
+| 指标 | 通用基线 | 修正握手共享候选 |
+| --- | ---: | ---: |
+| Slice LUT | 60,975 | **58,702（−2,273，−3.73%）** |
+| FF | 39,900 | 36,858 |
+| DSP | 92 | 84 |
+| BRAM tile / LUTRAM | 12 / 466 | 12 / 466 |
+| 120 MHz setup WNS / TNS | +0.176 / 0 ns | +0.063 / 0 ns |
+| hold WHS / violating endpoints | −0.052 / 205 | −0.052 / 205 |
+
+setup为正，hold仍失败，不宣称完整120MHz时序或全SoC验收。随机独立两物理ready/响应延迟、四路消费停顿、飞行clear和稳态连续发射通过；96 quad稳态192 pair为194 cycles（含启动），匹配两FMA/cycle下界。完整 engine A/B、全64-lane非均匀INT16 INIT/UPDATE/FINAL通过。握手修复前跳列的负例保留，不以初次均匀TB替代验收。
+
+INT16单任务 INIT 827→861、UPDATE 2,743→2,777、FINAL 1,946→1,946；该面积里程碑自身不是吞吐提升。后续复用banked buffer的状态缩放流水是另一个候选，尚待综合。Matrix 53,112 与本Complex OOC预算和为111,814，仍超过现行80,000；OOC求和不是全SoC报告。日志 `.work/complex_pair_share_20261008/validated_ooc/`、`baseline.handshake.run.log`、`candidate.handshake.run.log`、`pair_steady.random.log` / `steady.log`，22源hash与生产全部一致：`validated_production_match.json`。

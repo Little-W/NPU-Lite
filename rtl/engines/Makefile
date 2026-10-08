@@ -83,7 +83,9 @@ mixed-fma-pipeline:
 	$(VERILATOR) $(VFLAGS) --top-module tb_npu_mixed_fma_pipeline \
 		--Mdir $(OBJ_ROOT)/mixed-fma-pipeline \
 		complex/npu_mixed_fma_pipeline.sv \
+		complex/npu_complex_fma_pair_share.sv \
 		tb/tb_npu_mixed_fma_pipeline.sv
+		tb/tb_npu_complex_fma_pair_share.sv
 	$(OBJ_ROOT)/mixed-fma-pipeline/Vtb_npu_mixed_fma_pipeline
 
 dma: dma-engine dma-stream dma-axis-rx-stream
@@ -440,6 +442,7 @@ complex-fp32-mac-stream:
 		--Mdir $(OBJ_ROOT)/complex-fp32-mac-stream \
 		$(PKG) ../common/npu_sync_sdp_ram.sv ../common/npu_sync_fifo.sv \
 		complex/npu_mixed_fma_pipeline.sv \
+		complex/npu_complex_fma_pair_share.sv \
 		complex/npu_complex_fp32_mac_stream.sv \
 		tb/npu_pipelined_memory_model.sv \
 		tb/tb_npu_complex_fp32_mac_stream.sv
@@ -451,6 +454,7 @@ complex-online-softmax-pv:
 		--Mdir $(OBJ_ROOT)/complex-online-softmax-pv \
 		$(PKG) ../common/npu_sync_sdp_ram.sv complex/npu_complex_math_seq.sv \
 		complex/npu_mixed_fma_pipeline.sv \
+		complex/npu_complex_fma_pair_share.sv \
 		complex/npu_complex_online_softmax_pv.sv \
 		tb/npu_pipelined_memory_model.sv tb/tb_npu_complex_online_softmax_pv.sv
 	$(OBJ_ROOT)/complex-online-softmax-pv/Vtb_npu_complex_online_softmax_pv
@@ -474,6 +478,7 @@ complex:
 		complex/npu_complex_math_seq.sv \
 		complex/npu_complex_datapath.sv \
 		complex/npu_mixed_fma_pipeline.sv \
+		complex/npu_complex_fma_pair_share.sv \
 		complex/npu_complex_fp32_add_stream.sv \
 		complex/npu_complex_fp32_mac_stream.sv \
 		complex/npu_complex_fp32_sum_stream.sv \
@@ -545,6 +550,7 @@ lint: mv-infra-lint
 		../common/npu_sync_sdp_ram.sv ../common/npu_sync_fifo.sv \
 		complex/npu_complex_math_seq.sv \
 		complex/npu_complex_datapath.sv complex/npu_mixed_fma_pipeline.sv \
+		complex/npu_complex_datapath.sv complex/npu_complex_fma_pair_share.sv \
 		complex/npu_complex_fp32_add_stream.sv \
 		complex/npu_complex_fp32_mac_stream.sv \
 		complex/npu_complex_fp32_sum_stream.sv \
@@ -574,3 +580,12 @@ matrix-pe-seed-accum:
 		matrix/npu_matrix_segmented_adder64.sv matrix/npu_matrix_outer_pe.sv \
 		tb/tb_npu_matrix_pe_seed_accum.sv
 	$(OBJ_ROOT)/matrix-pe-seed-accum/Vtb_npu_matrix_pe_seed_accum
+
+.PHONY: complex-fma-pair-share
+complex-fma-pair-share:
+	mkdir -p $(OBJ_ROOT)/complex_fma_pair_share
+	$(VERILATOR) $(VFLAGS) --assert --Mdir $(OBJ_ROOT)/complex_fma_pair_share \
+		--top-module tb_npu_complex_fma_pair_share \
+		complex/npu_complex_fma_pair_share.sv tb/tb_npu_complex_fma_pair_share.sv
+	$(OBJ_ROOT)/complex_fma_pair_share/Vtb_npu_complex_fma_pair_share
+	$(OBJ_ROOT)/complex_fma_pair_share/Vtb_npu_complex_fma_pair_share +steady
