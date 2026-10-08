@@ -46,11 +46,13 @@ remains 1 MiB. The memory-mapping gate scales with the selected capacity and
 requires all L1 storage to map to RAMB36/RAMB18, with no L1 LUTRAM or storage FFs.
 
 `NPU_DESC_CACHE_ENTRIES` selects the power-of-two external descriptor cache
-capacity (default 512). Full pointer/opcode tags protect correctness when two
-descriptors alias the smaller direct-mapped index; aliasing can only cause an
-additional descriptor fetch. A 256-entry run is an area experiment for static
-packages with roughly that many unique descriptors, not a default change until
-DDR timing and repeated-token performance are measured.
+capacity (A200 flow default 64; generic RTL default 512). Full pointer/opcode
+tags protect correctness when descriptors alias the direct-mapped index; aliasing
+causes a refetch without changing instruction support. Payloads use a 64-bit
+block RAM word port. A hit assembles the descriptor without DDR traffic, at the
+cost of 33 additional cycles for a 2048-bit context or 28 for a 1728-bit context.
+The smaller capacity frees BRAM for other NPU storage; repeated-token DDR traffic
+and throughput still require measurement before deployment performance signoff.
 
 The flow reads `soc/rtl/filelists/integration_rtl.f` recursively. It synthesizes,
 optimizes and writes hierarchical utilization, min/max timing, memory primitive

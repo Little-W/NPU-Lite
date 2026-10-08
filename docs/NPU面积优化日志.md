@@ -2809,3 +2809,8 @@ K4864/N16的完整MQR4三个阶段4,631→4,685cycles（+1.17%）；MQR1 grouped
 新冻结源 identity `8321130075e6bfc516cd0aae32999c233a57b2f92cb1a6b632155788488a6b54` 已在远端启动 `.work/soc_fpga_100mhz_wordcache_20261009/launch.log`，通用NPU/2048context/1MiB L1、A200-3、100MHz/Default/threads2。它含7.190的64-entry descriptor RAM，并实验性强制scalar psum和A-root cache使用block RAM；这两项mapping attribute尚未合入生产，须查看全核primitive及资源收益。不改CPU/SoC RTL，不因缓存容量减少删除指令功能。它与前两路最新流水快照并行运行，结果未完成。
 
 Complex legacy controller尝试 `fsm_encoding="sequential"`：同源完整Complex OOC两版均45573 LUT、31437 FF、79DSP、10BRAM、878LUTRAM、setup+2.157ns及hold−.017ns。Vivado未产生资源变化，normal/+stall回归均PASS，故该属性不合入、不宣称收益。实验`.work/complex_fsm_sequential_20261009/`。面积优化不能仅靠换语法或添加属性推定有效，仍以全功能回归及相同约束A/B报告决定。
+
+
+### 7.192  Descriptor OOC 入口统一综合前 100MHz 约束（2026-10-09）
+
+正式 `probe_external_desc_loader.tcl` 以前在综合后才创建时钟，不能作为100MHz时序驱动综合的入口。本轮在 `synth_design` 前写入并读取10ns/.200ns XDC，保留原输入/输出1ns delay与综合后HD.CLK_SRC检查；标准RAM依赖已经在7.190加入。远端使用暂存区的实际脚本和当前通用512-entry word-cache loader完成复核：**4981 LUT / 4395 FF / 33.5 BRAM tiles / 1 DSP / 0 LUTRAM**，setup **+2.210ns**、hold **+0.055ns**、TNS/THS均0，170.86秒完成。这个probe包含1ns端口delay，不能将其WNS与7.190无端口delay的内部OOC直接相减。本项统一测量入口，不是新增面积收益。证据`.work/descriptor_probe_clock_20261009/reports/`（远端）。A200综合README同步为64-entry默认及word-hit延时，通用RTL仍512。

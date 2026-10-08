@@ -28,13 +28,17 @@ close $manifest
 
 create_project -in_memory -part xc7a200tfbg484-3
 read_verilog -sv [list $pkg_snapshot $ram_snapshot $rtl_snapshot]
+set clock_xdc $out/core_clock.xdc
+set clock_file [open $clock_xdc w]
+puts $clock_file {create_clock -name core_clk -period 10 [get_ports clk_i]}
+puts $clock_file {set_clock_uncertainty 0.2 [get_clocks core_clk]}
+close $clock_file
+read_xdc $clock_xdc
 synth_design -top npu_external_desc_loader \
   -generic DESC_CONTEXT_W=$context_w \
   -part xc7a200tfbg484-3 -mode out_of_context \
   -flatten_hierarchy rebuilt
-create_clock -name core_clk -period 10 [get_ports clk_i]
 set_property HD.CLK_SRC BUFGCTRL_X0Y0 [get_ports clk_i]
-set_clock_uncertainty 0.2 [get_clocks core_clk]
 set data_inputs [get_ports -quiet -filter {
   DIRECTION == IN && NAME != clk_i && NAME != reset_n
 }]
