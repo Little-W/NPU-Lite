@@ -2814,3 +2814,18 @@ Complex legacy controller尝试 `fsm_encoding="sequential"`：同源完整Comple
 ### 7.192  Descriptor OOC 入口统一综合前 100MHz 约束（2026-10-09）
 
 正式 `probe_external_desc_loader.tcl` 以前在综合后才创建时钟，不能作为100MHz时序驱动综合的入口。本轮在 `synth_design` 前写入并读取10ns/.200ns XDC，保留原输入/输出1ns delay与综合后HD.CLK_SRC检查；标准RAM依赖已经在7.190加入。远端使用暂存区的实际脚本和当前通用512-entry word-cache loader完成复核：**4981 LUT / 4395 FF / 33.5 BRAM tiles / 1 DSP / 0 LUTRAM**，setup **+2.210ns**、hold **+0.055ns**、TNS/THS均0，170.86秒完成。这个probe包含1ns端口delay，不能将其WNS与7.190无端口delay的内部OOC直接相减。本项统一测量入口，不是新增面积收益。证据`.work/descriptor_probe_clock_20261009/reports/`（远端）。A200综合README同步为64-entry默认及word-hit延时，通用RTL仍512。
+
+
+### 7.193  通用多位宽 PE 的 FPGA 乘法映射（2026-10-09）
+
+4×8共享基本乘法器此前仅W4A8-only档开启DSP映射，通用W4A8/W6A8/W8A8/W16A16路径仍由LUT完成。将通用PE也使用现有leaf的FPGA乘法映射，不新增强调DSP的模块或wrapper，不减少PE、context、公开48-bit结果或scalar/vector功能。ASIC仍为相同普通乘法表达式；本项不声称ASIC面积收益。
+
+同源完整通用Matrix/Vector OOC（A200-3、Default、2threads、综合前10ns/.200ns、scalar/vector开启、W4A8_ONLY=0）：**49039→48014 LUT（−1025）**，FF37716→37717，DSP23→71（+48），BRAM29.5tiles及LUTRAM0不变。setup两版均 **+1.823ns / TNS0**；未布局hold两版均−.011ns / THS−.171ns /16端点，仍须全核布线修复。不能把OOC正setup记为FPGA部署完成。
+
+远端PE seed/overflow、array context、Direct、MQR4执行及K=4864长group回归PASS；另补完整Matrix/Vector engine与通用Matrix scalar/direct功能回归PASS。数值和周期边界不改；映射属性在Verilator中不替代FPGA时序检查。证据`.work/matrix_generic_mul_mapping_20261009/{baseline_mv_ooc,candidate_mv_ooc,mv_tests.json,mv_engine_test.log}`。
+
+### 7.194  剩余100MHz全核路径与面积门禁（2026-10-09）
+
+包含7.187/7.188、尚无word-cache和通用PE DSP映射的冻结源identity `2971b7cbade1b69849afde10371f44823da1e2d4a9a4b9dbd91e2c7471c49482` 完成：**163002 LUT /109808 FF /117 DSP /364 BRAM tiles**，Matrix47654、Complex46019，合计93673。setup **−1.463ns**，较7.189−5.055ns明显改善，但LUT仍超器件容量28402、不能布局布线；时序流水变化不应包装成面积正向收益。
+
+最差路径从外部loader phase选择→共享inline decoder→Scheduler admission（20级、11.151ns）；L1跨client仲裁/reservation约−1.024ns；现有CPU AXI→LSU内部约−.950ns。继续切断NPU数据输出的无效phase mux并压缩资源，CPU/SoC RTL保持冻结。全核报告远端`.work/soc_fpga_100mhz_latest_20261009/reports/`，本机回收仅文本到`downloaded_reports/`。新word-cache/BRAM映射全核仍在运行，未宣称通过。

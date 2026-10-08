@@ -38,7 +38,7 @@ module npu_matrix_base_mul4x8 #(
   generate
     if (FPGA_DSP_ENABLE) begin : g_fpga_dsp
       // Keep a normal multiply expression for ASIC synthesis.  On the
-      // W4A8-only FPGA deployment profile, use the available DSP48s to trade
+      // FPGA Matrix path, use the available DSP48s to trade
       // them for LUTs without changing the arithmetic or cycle boundary.
       (* use_dsp = "yes" *) logic signed [11:0] dsp_product;
       assign dsp_product = a_extended * b_extended;
