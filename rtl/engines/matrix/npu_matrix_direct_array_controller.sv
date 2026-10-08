@@ -15,6 +15,9 @@
 module npu_matrix_direct_array_controller #(
   parameter bit W4A8_ONLY = 1'b0,
   parameter bit HALF_ROW_REQUANT = 1'b1,
+  /* Physical epilogue width is independent of the sixteen logical outputs.
+   * Four lanes retire one compact row in four beats without adding DDR reads. */
+  parameter int unsigned ROW_REQUANT_LANES = HALF_ROW_REQUANT ? 4 : 16,
   parameter bit MQR1_REQUANT_ENABLE = 1'b1
 ) (
   input  logic          clk_i,
@@ -165,7 +168,8 @@ module npu_matrix_direct_array_controller #(
   logic signed [31:0] activation_sum_q [0:15];
   logic signed [31:0] prior_result_q [0:15];
   logic [2:0] quant_issue_pair_q;
-  logic quant_issue_half_q;
+  localparam int unsigned ROW_REQUANT_BEATS = 16 / ROW_REQUANT_LANES;
+  logic [3:0] quant_issue_slice_q;
   logic [3:0] quant_response_count_q;
   logic [2:0] quant_chunk_q;
   /* While the final vector of an AWQ group drains through the registered
@@ -445,55 +449,32 @@ module npu_matrix_direct_array_controller #(
     quant_shift = '0;
     for (integer lane = 0; lane < 32; lane++) begin
       if (compact_row_requant) begin
-        if (lane < (HALF_ROW_REQUANT ? 8 : 16)) begin
-          if (HALF_ROW_REQUANT) begin
-            quant_accumulator[lane*32 +: 32] = lane[0]
-              ? output_high_i[((lane + (quant_issue_half_q ? 8 : 0))/2)*32 +: 32]
-              : output_low_i[((lane + (quant_issue_half_q ? 8 : 0))/2)*32 +: 32];
-            quant_prior_result[lane*32 +: 32] =
-              prior_result_q[lane + (quant_issue_half_q ? 8 : 0)];
-            if (requant_per_output) begin
-              quant_multiplier[lane*32 +: 32] =
-                requant_entry_q[lane + (quant_issue_half_q ? 8 : 0)][31:0];
-              quant_shift[lane*6 +: 6] =
-                requant_entry_q[lane + (quant_issue_half_q ? 8 : 0)][37:32];
-              quant_weight_zero_point[lane*8 +: 8] = compact_requant_q
-                ? {{4{requant_entry_q[lane + (quant_issue_half_q ? 8 : 0)][43]}},
-                   requant_entry_q[lane + (quant_issue_half_q ? 8 : 0)][43:40]}
-                : requant_entry_q[lane + (quant_issue_half_q ? 8 : 0)][47:40];
-              quant_weight_sum[lane*16 +: 16] =
-                requant_entry_q[lane + (quant_issue_half_q ? 8 : 0)][63:48];
-            end else begin
-              quant_multiplier[lane*32 +: 32] = requant_entry_q[0][31:0];
-              quant_shift[lane*6 +: 6] = requant_entry_q[0][37:32];
-              quant_weight_zero_point[lane*8 +: 8] = compact_requant_q
-                ? {{4{requant_entry_q[0][43]}}, requant_entry_q[0][43:40]}
-                : requant_entry_q[0][47:40];
-              quant_weight_sum[lane*16 +: 16] = requant_entry_q[0][63:48];
-            end
-          end else begin
-            quant_accumulator[lane*32 +: 32] = lane[0]
-              ? output_high_i[(lane/2)*32 +: 32]
-              : output_low_i[(lane/2)*32 +: 32];
-            quant_activation_sum[lane*32 +: 32] = activation_sum_q[0];
-            quant_prior_result[lane*32 +: 32] = prior_result_q[lane];
-            if (requant_per_output) begin
-              quant_multiplier[lane*32 +: 32] = requant_entry_q[lane][31:0];
-              quant_shift[lane*6 +: 6] = requant_entry_q[lane][37:32];
-              quant_weight_zero_point[lane*8 +: 8] = compact_requant_q
-                ? {{4{requant_entry_q[lane][43]}}, requant_entry_q[lane][43:40]}
-                : requant_entry_q[lane][47:40];
-              quant_weight_sum[lane*16 +: 16] = requant_entry_q[lane][63:48];
-            end else begin
-              quant_multiplier[lane*32 +: 32] = requant_entry_q[0][31:0];
-              quant_shift[lane*6 +: 6] = requant_entry_q[0][37:32];
-              quant_weight_zero_point[lane*8 +: 8] = compact_requant_q
-                ? {{4{requant_entry_q[0][43]}}, requant_entry_q[0][43:40]}
-                : requant_entry_q[0][47:40];
-              quant_weight_sum[lane*16 +: 16] = requant_entry_q[0][63:48];
-            end
-          end
+        if (lane < ROW_REQUANT_LANES) begin
+          quant_accumulator[lane*32 +: 32] = lane[0]
+            ? output_high_i[((lane + quant_issue_slice_q*ROW_REQUANT_LANES)/2)*32 +: 32]
+            : output_low_i[((lane + quant_issue_slice_q*ROW_REQUANT_LANES)/2)*32 +: 32];
           quant_activation_sum[lane*32 +: 32] = activation_sum_q[0];
+          quant_prior_result[lane*32 +: 32] =
+            prior_result_q[lane + quant_issue_slice_q*ROW_REQUANT_LANES];
+          if (requant_per_output) begin
+            quant_multiplier[lane*32 +: 32] =
+              requant_entry_q[lane + quant_issue_slice_q*ROW_REQUANT_LANES][31:0];
+            quant_shift[lane*6 +: 6] =
+              requant_entry_q[lane + quant_issue_slice_q*ROW_REQUANT_LANES][37:32];
+            quant_weight_zero_point[lane*8 +: 8] = compact_requant_q
+              ? {{4{requant_entry_q[lane + quant_issue_slice_q*ROW_REQUANT_LANES][43]}},
+                 requant_entry_q[lane + quant_issue_slice_q*ROW_REQUANT_LANES][43:40]}
+              : requant_entry_q[lane + quant_issue_slice_q*ROW_REQUANT_LANES][47:40];
+            quant_weight_sum[lane*16 +: 16] =
+              requant_entry_q[lane + quant_issue_slice_q*ROW_REQUANT_LANES][63:48];
+          end else begin
+            quant_multiplier[lane*32 +: 32] = requant_entry_q[0][31:0];
+            quant_shift[lane*6 +: 6] = requant_entry_q[0][37:32];
+            quant_weight_zero_point[lane*8 +: 8] = compact_requant_q
+              ? {{4{requant_entry_q[0][43]}}, requant_entry_q[0][43:40]}
+              : requant_entry_q[0][47:40];
+            quant_weight_sum[lane*16 +: 16] = requant_entry_q[0][63:48];
+          end
         end
       end else begin
         quant_accumulator[lane*32 +: 32] = lane[0]
@@ -576,28 +557,28 @@ module npu_matrix_direct_array_controller #(
     assign quant_result = '0;
   end else begin : g_requant_result_zero_extend
     npu_matrix_requant_pipeline #(
-      .LANES(HALF_ROW_REQUANT ? 8 : 16), .ACTIVATION_SUM_BITS(21),
+      .LANES(ROW_REQUANT_LANES), .ACTIVATION_SUM_BITS(21),
       .ASSUME_ZERO_INPUT_ZERO_POINT(W4A8_ONLY),
       .ASSUME_Q31_LOW7_ZERO(1'b1)
     ) u_requant_pipeline (
       .clk_i(clk_i), .reset_n(reset_n), .flush_i(state_q == ST_IDLE),
       .valid_i(quant_input_valid),
-      .accumulator_i(quant_accumulator[(HALF_ROW_REQUANT ? 8 : 16)*32-1:0]),
-      .activation_sum_i(quant_activation_sum[(HALF_ROW_REQUANT ? 8 : 16)*32-1:0]),
-      .weight_sum_i(quant_weight_sum[(HALF_ROW_REQUANT ? 8 : 16)*16-1:0]),
-      .weight_zero_point_i(quant_weight_zero_point[(HALF_ROW_REQUANT ? 8 : 16)*8-1:0]),
-      .prior_result_i(quant_prior_result[(HALF_ROW_REQUANT ? 8 : 16)*32-1:0]),
-      .multiplier_i(quant_multiplier[(HALF_ROW_REQUANT ? 8 : 16)*32-1:0]),
-      .shift_i(quant_shift[(HALF_ROW_REQUANT ? 8 : 16)*6-1:0]),
+      .accumulator_i(quant_accumulator[ROW_REQUANT_LANES*32-1:0]),
+      .activation_sum_i(quant_activation_sum[ROW_REQUANT_LANES*32-1:0]),
+      .weight_sum_i(quant_weight_sum[ROW_REQUANT_LANES*16-1:0]),
+      .weight_zero_point_i(quant_weight_zero_point[ROW_REQUANT_LANES*8-1:0]),
+      .prior_result_i(quant_prior_result[ROW_REQUANT_LANES*32-1:0]),
+      .multiplier_i(quant_multiplier[ROW_REQUANT_LANES*32-1:0]),
+      .shift_i(quant_shift[ROW_REQUANT_LANES*6-1:0]),
       .input_zero_point_i(requant_input_zero_point),
       .group_size_i(logical_k_q),
       .output_zero_point_i(requant_output_zero_point),
       .activation_min_i(requant_activation_min),
       .activation_max_i(requant_activation_max),
       .valid_o(quant_output_valid),
-      .result_o(quant_result[(HALF_ROW_REQUANT ? 8 : 16)*32-1:0])
+      .result_o(quant_result[ROW_REQUANT_LANES*32-1:0])
     );
-    assign quant_result[32*32-1:(HALF_ROW_REQUANT ? 8 : 16)*32] = '0;
+    assign quant_result[32*32-1:ROW_REQUANT_LANES*32] = '0;
   end
   wire use_a_cache = topology_q == TOPOLOGY_1X16 &&
                      (w4a8_q || w6a8_q);
@@ -860,7 +841,7 @@ module npu_matrix_direct_array_controller #(
       logical_k_q <= 13'd0;
       requant_header_q <= '0;
       quant_issue_pair_q <= 3'd0;
-      quant_issue_half_q <= 1'b0;
+      quant_issue_slice_q <= 4'd0;
       quant_response_count_q <= 4'd0;
       quant_chunk_q <= 3'd0;
       quant_profile_prefetch_request_count_q <= 2'd0;
@@ -1203,7 +1184,7 @@ module npu_matrix_direct_array_controller #(
             output_response_count_q <= 4'd0;
             output_pair_q <= 3'd0;
               quant_issue_pair_q <= 3'd0;
-              quant_issue_half_q <= 1'b0;
+              quant_issue_slice_q <= 4'd0;
               quant_response_count_q <= 4'd0;
               quant_chunk_q <= 3'd0;
               quant_profile_prefetch_request_count_q <= 2'd0;
@@ -1271,14 +1252,14 @@ module npu_matrix_direct_array_controller #(
           end
         end
         ST_QUANT_ISSUE: begin
-          if (compact_row_requant && HALF_ROW_REQUANT && !quant_issue_half_q) begin
-            /* The row epilogue uses eight shared requant lanes. Issue the
-             * second half of the compact M=1 vector on the next beat. */
-            quant_issue_half_q <= 1'b1;
+          if (compact_row_requant && quant_issue_slice_q < ROW_REQUANT_BEATS-1) begin
+            /* Feed the next disjoint column slice; every profile field is
+             * registered by the epilogue before speculative profile refill. */
+            quant_issue_slice_q <= quant_issue_slice_q + 1'b1;
           end else if (compact_row_requant || quant_issue_pair_q ==
               quant_chunk_q * (quant_pairs_per_chunk_minus1 + 1'b1) +
               quant_pairs_per_chunk_minus1) begin
-            quant_issue_half_q <= 1'b0;
+            quant_issue_slice_q <= 4'd0;
             /* The final input has captured all current profile fields.  The
              * drain state may therefore overwrite them with the next group
              * profile without changing any in-flight result. */
@@ -1489,81 +1470,35 @@ module npu_matrix_direct_array_controller #(
         !(quant_profile_prefetch_active && panel_rsp_valid_i &&
             panel_rsp_ready_o && panel_response_error)) begin
         if (awq_group_intermediate && compact_row_requant) begin
-          if (HALF_ROW_REQUANT) begin
-            if (quant_response_count_q[0]) begin
-              for (integer column = 0; column < 8; column++)
-                prior_result_q[column+8] <= quant_result[column*32 +: 32];
-            end else begin
-              for (integer column = 0; column < 8; column++)
-                prior_result_q[column] <= quant_result[column*32 +: 32];
-            end
-          end else begin
-            for (integer column = 0; column < 16; column++)
-              prior_result_q[column] <= quant_result[column*32 +: 32];
+          for (integer column = 0; column < 16; column++) begin
+            if (quant_response_count_q == column / ROW_REQUANT_LANES)
+              prior_result_q[column] <=
+                quant_result[(column % ROW_REQUANT_LANES)*32 +: 32];
           end
         end else if (awq_group_intermediate) begin
           prior_result_q[quant_output_pair*2] <= quant_result[31:0];
           prior_result_q[quant_output_pair*2+1] <= quant_result[63:32];
         end
         if (compact_row_requant) begin
-          if (HALF_ROW_REQUANT) begin
-            if (quant_response_count_q[0]) begin
-              for (integer column = 0; column < 8; column++) begin
-                if (column + 8 < logical_n_q) begin
-                  unique case (requant_output_dtype)
-                    NPU_DTYPE_INT4:
-                      quant_chunk_data_q[(column+8)*4 +: 4] <=
-                        quant_result[column*32 +: 4];
-                    NPU_DTYPE_INT8:
-                      quant_chunk_data_q[(column+8)*8 +: 8] <=
-                        quant_result[column*32 +: 8];
-                    NPU_DTYPE_INT16:
-                      quant_chunk_data_q[(column+8)*16 +: 16] <=
-                        quant_result[column*32 +: 16];
-                    default:
-                      quant_chunk_data_q[(column+8)*32 +: 32] <=
-                        quant_result[column*32 +: 32];
-                  endcase
-                end
-              end
-            end else begin
-              for (integer column = 0; column < 8; column++) begin
-                if (column < logical_n_q) begin
-                  unique case (requant_output_dtype)
-                    NPU_DTYPE_INT4:
-                      quant_chunk_data_q[column*4 +: 4] <=
-                        quant_result[column*32 +: 4];
-                    NPU_DTYPE_INT8:
-                      quant_chunk_data_q[column*8 +: 8] <=
-                        quant_result[column*32 +: 8];
-                    NPU_DTYPE_INT16:
-                      quant_chunk_data_q[column*16 +: 16] <=
-                        quant_result[column*32 +: 16];
-                    default:
-                      quant_chunk_data_q[column*32 +: 32] <=
-                        quant_result[column*32 +: 32];
-                  endcase
-                end
-              end
-            end
-          end else begin
-            for (integer column = 0; column < 16; column++) begin
-              if (column < logical_n_q) begin
-                unique case (requant_output_dtype)
-                  NPU_DTYPE_INT4:
-                    quant_chunk_data_q[column*4 +: 4] <=
-                      quant_result[column*32 +: 4];
-                  NPU_DTYPE_INT8:
-                    quant_chunk_data_q[column*8 +: 8] <=
-                      quant_result[column*32 +: 8];
-                  NPU_DTYPE_INT16:
-                    quant_chunk_data_q[column*16 +: 16] <=
-                      quant_result[column*32 +: 16];
-                  default:
-                    quant_chunk_data_q[column*32 +: 32] <=
-                      quant_result[column*32 +: 32];
-                endcase
-              end
+          /* Decode the slice once per stationary destination.  Fixed part
+           * selects avoid a sixteen-column variable write crossbar. */
+          for (integer column = 0; column < 16; column++) begin
+            if (column < logical_n_q &&
+                quant_response_count_q == column / ROW_REQUANT_LANES) begin
+              unique case (requant_output_dtype)
+                NPU_DTYPE_INT4:
+                  quant_chunk_data_q[column*4 +: 4] <=
+                    quant_result[(column % ROW_REQUANT_LANES)*32 +: 4];
+                NPU_DTYPE_INT8:
+                  quant_chunk_data_q[column*8 +: 8] <=
+                    quant_result[(column % ROW_REQUANT_LANES)*32 +: 8];
+                NPU_DTYPE_INT16:
+                  quant_chunk_data_q[column*16 +: 16] <=
+                    quant_result[(column % ROW_REQUANT_LANES)*32 +: 16];
+                default:
+                  quant_chunk_data_q[column*32 +: 32] <=
+                    quant_result[(column % ROW_REQUANT_LANES)*32 +: 32];
+              endcase
             end
           end
         end else begin
@@ -1607,9 +1542,9 @@ module npu_matrix_direct_array_controller #(
             end
           end
         end
-        if ((compact_row_requant && HALF_ROW_REQUANT &&
-             quant_response_count_q == 4'd1) ||
-            (!(compact_row_requant && HALF_ROW_REQUANT) &&
+        if ((compact_row_requant &&
+             quant_response_count_q == ROW_REQUANT_BEATS-1) ||
+            (!compact_row_requant &&
              quant_response_count_q == {1'b0, quant_pairs_per_chunk_minus1})) begin
           quant_results_complete_q <= 1'b1;
           if (!awq_group_intermediate)
@@ -1621,6 +1556,11 @@ module npu_matrix_direct_array_controller #(
   end
 
 `ifndef SYNTHESIS
+  initial begin
+    if (!(ROW_REQUANT_LANES == 2 || ROW_REQUANT_LANES == 4 ||
+          ROW_REQUANT_LANES == 8 || ROW_REQUANT_LANES == 16))
+      $fatal(1, "ROW_REQUANT_LANES must divide a sixteen-column row");
+  end
   /* Compact M=1 C is served by the scalar L1 port.  A continuation must
    * consume all eight packed C words before its first operand panel enters
    * the panel path; otherwise a response would be stranded while this state

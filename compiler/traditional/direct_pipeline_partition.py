@@ -46,7 +46,7 @@ def direct_weight_prefetch_ranges(
 
 def matrix_complex_row_tile(k: int, n: int, source_bits: int,
                             output_bits: int) -> int:
-    """Release at most one 256-element row block to the next engine.
+    """Prefer a 256-element row block when transport alignment permits.
 
     K is completed before a row is published. Feature axes of reductions are
     never divided here. Both Matrix endpoints retain their 64-byte alignment.

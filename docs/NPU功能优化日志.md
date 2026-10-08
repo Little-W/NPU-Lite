@@ -6672,3 +6672,18 @@ Online INIT/UPDATE/FINAL为59,792/60,351/648，反压为60,014/60,626/813；普�
 远端5项partition、74项模型编译、6项CModel完整指令流水测试通过。48-token Attention的Softmax从3×32行改为6×16行，各行48个特征仍完整，既有量化输出格式不变。64×16 GEMM→SiLU同数据逐元素一致，Matrix/Complex overlap从162增为294cycles，完整调度20,688→20,636cycles（−0.251%），DMA为19,969cycles不变；Matrix active290→292，说明更多任务有少量启动代价。128行用例输出2048元素，两策略都135,923cycles、DMA134,724、overlap0，没有改善，不将小例的81.48%重叠提升称为模型吞吐提升。
 
 证据`.work/core_balance_20261008/{compiler_partition.log,compiler_model.log,compiler_cmodel_e2e.log,pipeline_comparison.json}`。结果定位为通用行流水的正向里程碑；DDR90%、完整SoC对话速度和32K语义尚未由此验收。
+
+
+### 2026-10-08：Matrix输入捕获、分片requant及寄存行地址
+
+四PE一拍完整operand/context/enable使用pkg packed packet通过标准540bit深度1 FIFO，消费者II=1。seed load须等该FIFO与PE arithmetic全部退休；pipeline_pending覆盖新级，16上下文测试确认最后一phase不会读到下一个panel。结果tag改用packed结构，捕获由五级改为六级，实际issue/active-slot计数改为寄存后的物理发射。每个独立group增加一个真实启动周期，测试窗口不再漏计：K128×16为65cycle、256/260 active/available slots，长group为98.46%，并非整个任务/整个token利用率。
+
+MQR1四lane对16逻辑列连续发四slice，profile在输入接受时捕获，prefetch不能覆盖在途乘数；输出按固定column/slice位置退休。MQR4 column capture→prepare→issue为II=3，16列48cycle不超过该group的64cycle W4A8物理计算。共享shifter返回优先，准备输入保持到可使用，group乘积仍先宽域累加、末端一次RNE。4097个累加器边界/反压案例通过，未修改数值ABI、W4码/zero或输出scale。
+
+batch stride在CHECK锁存，只有成功完成ACCUM/REDUCE/FINAL当前行后更新寄存地址；ACCUM共享scratch-C，FINAL才递增最终输出地址。两行原回归及四行非均匀A、独立wide/shift/M4TS/summary/output全部通过。四行测试覆盖row=3，普通与L1反压逐列检查RNE，另在FINAL第0/3/15读取位置注入故障，正确fault与accepted request drain通过。初次四行测试的source FP32 region仍沿用两行2048B，descriptor正确拒绝；修正为4096B后通过，未放宽validator以迁就测试。
+
+旁路cache把fill、external/vector invalidation、lookup consume和new accepted write的优先级改为每entry/byte并行逻辑，不改端口/占用/查找时序。生产directed测试和新旧实现100,000随机cycle的hit/data/valid-byte/occupancy对照bit-exact通过。Direct普通、panel gaps、INT16 saturation、MQR4 v2/v3、K256/896/4864及array上下文回归通过。K4864三个阶段4333/119/233=4685cycle，group间隔107～108，9728/9880 active/available slots；相对无新级基线增加54cycle。MQR1 K4864为3699cycle，相对3585增加114cycle，保留真实代价。
+
+已有完整Vector TB中的INT4×INT4 MUL在原基线也2000cycle超时：Vector控制仍接受此dtype，shared PE已拒绝，能力检查不一致。私有INT8/INT16 Matrix/Vector集成测试不包含该废弃case，不能替代完整生产Vector回归，也不能宣称INT4挂起已修好。此项须独立统一compiler/CModel/RTL capability并做错误退休测试。
+
+远端证据`.work/core_balance_20261008/{row_pointers_tests.exit,row_pointers_long_k4864.log,row_pointers_four.run.log,row_pointers_four.stall.log,row_pointers_four.fault0.log,row_pointers_four.fault3.log,row_pointers_four.fault15.log,cache_equivalence.run.log,scale_capture_accum.run.log,pipelined_context.run.log}`；面积及时序采用结果记录于面积日志7.176。未以叶模块结果代替DDR完整对话验收。

@@ -592,8 +592,8 @@ module tb_npu_matrix_mqr4_long_group #(parameter bit W4A8_PROFILE = 1'b0);
     end
     if (direct_task_count!=test_groups || pe_issue_count!=test_groups*16)
       $fatal(1,"long group PE count=%0d tasks=%0d",pe_issue_count,direct_task_count);
-    if (sum_window != test_groups*64 || sum_steps != test_groups*16 ||
-        sum_active_slots != test_groups*256 || sum_available_slots != sum_active_slots)
+    if (sum_window != test_groups*65 || sum_steps != test_groups*16 ||
+        sum_active_slots != test_groups*256 || sum_available_slots != test_groups*260)
       $fatal(1,"physical counters window=%0d steps=%0d active=%0d available=%0d",
           sum_window,sum_steps,sum_active_slots,sum_available_slots);
     $display("MQR4_PHYSICAL_WINDOW cycles=%0d logical_steps=%0d active_slots=%0d available_slots=%0d",sum_window,sum_steps,sum_active_slots,sum_available_slots);

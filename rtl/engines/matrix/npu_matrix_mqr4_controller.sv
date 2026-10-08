@@ -77,12 +77,9 @@ module npu_matrix_mqr4_controller #(
   logic [19:0] weights_addr, profile_addr, output_addr, activation_addr;
   logic [19:0] wide_addr, shift_addr, output_scale_addr;
   logic [19:0] state_addr, summary_addr;
-  logic [31:0] batch_activation_stride;
-  logic [31:0] batch_output_stride, batch_wide_stride, batch_shift_stride;
-  logic [31:0] batch_summary_stride;
-  logic [19:0] output_row_offset, activation_row_offset;
-  logic [19:0] wide_row_offset, shift_row_offset, state_row_offset;
-  logic [19:0] summary_row_offset, scale_row_offset;
+  logic [19:0] batch_activation_stride_q, batch_output_stride_q;
+  logic [19:0] batch_wide_stride_q, batch_shift_stride_q;
+  logic [19:0] batch_summary_stride_q;
   logic [63:0] output_bytes, profile_bytes;
   logic [63:0] profile_bytes_q;
   logic [9:0] profile_entry_count_q;
@@ -214,9 +211,16 @@ module npu_matrix_mqr4_controller #(
 
   wire [31:0] tile_index = desc_tile_base >> 4;
   wire task_fire = task_valid_i && task_ready_o;
-  wire batch_rows_enabled = desc_rows > 1;
   wire [31:0] batch_row_next = {30'd0,batch_row_q}+32'd1;
   wire batch_row_last = batch_row_next >= desc_rows;
+  /* Advance registered row pointers only at a completed row boundary.
+   * Strides are prepared in CHECK, removing row*stride and base+offset from
+   * every request and fault-address path. The scratch-C pointer is shared
+   * between rows in ACCUM; only FINAL advances the output pointer. */
+  wire batch_advance = !batch_row_last &&
+    (state_q == RED_FINISH ||
+      ((state_q == ACC_FINISH || state_q == FIN_FINISH) &&
+        desc_last == (tile_index+1'b1 == desc_total_tiles)));
   /* Two compact-C images let Direct fill one 64-byte bank while SCRATCH
    * drains the other.  A 64-byte output region remains the compatible
    * single-buffer path for older descriptors. */
@@ -273,6 +277,31 @@ module npu_matrix_mqr4_controller #(
       summary_addr_base <= desc_i[32'hc8*8 +: 20];
       profile_bytes <= desc_i[32'h70*8 +: 64];
       output_bytes <= desc_i[32'h78*8 +: 64];
+    end else if (batch_advance) begin
+      if (desc_phase == 2'd3)
+        output_addr_base <= output_addr_base+batch_output_stride_q;
+      activation_addr_base <= activation_addr_base+batch_activation_stride_q;
+      wide_addr_base <= wide_addr_base+batch_wide_stride_q;
+      shift_addr_base <= shift_addr_base+batch_shift_stride_q;
+      state_addr_base <= state_addr_base+20'd64;
+      summary_addr_base <= summary_addr_base+batch_summary_stride_q;
+      output_scale_addr_base <= output_scale_addr_base+20'd4;
+    end
+  end
+
+  always_ff @(posedge clk_i or negedge reset_n) begin
+    if (!reset_n) begin
+      batch_activation_stride_q <= 0;
+      batch_output_stride_q <= 0;
+      batch_wide_stride_q <= 0;
+      batch_shift_stride_q <= 0;
+      batch_summary_stride_q <= 0;
+    end else if (state_q == CHECK) begin
+      batch_activation_stride_q <= (20'(desc_k)+20'd7)&20'hffff8;
+      batch_output_stride_q <= ((desc_n<<1)+20'd7)&20'hffff8;
+      batch_wide_stride_q <= desc_n<<3;
+      batch_shift_stride_q <= (desc_n+20'd7)&20'hffff8;
+      batch_summary_stride_q <= 20'(desc_total_tiles)<<5;
     end
   end
 
@@ -443,20 +472,6 @@ module npu_matrix_mqr4_controller #(
        l1_rsp_rdata_i[39:32] == 0 || l1_rsp_rdata_i[39:32] > 63));
   wire unused_command_id = ^{command_id_i, output_bytes[63:6]};
 
-  function automatic logic [19:0] row_offset20(
-    input logic [31:0] stride,
-    input logic [1:0] row
-  );
-    begin
-      case (row)
-        2'd0: row_offset20 = 20'd0;
-        2'd1: row_offset20 = stride[19:0];
-        2'd2: row_offset20 = {stride[18:0],1'b0};
-        default: row_offset20 = {stride[18:0],1'b0}+stride[19:0];
-      endcase
-    end
-  endfunction
-
   /* Only the fields consumed by the executor are named here; descriptor
    * validation still covers the complete frozen ABI in the decoder. */
   /* verilator lint_off PINCONNECTEMPTY */
@@ -473,36 +488,15 @@ module npu_matrix_mqr4_controller #(
     .output_bytes_o(), .activation_bytes_o(), .wide_bytes_o(),
     .state_bytes_o(), .summary_bytes_o(), .summary_stride_o()
   );
-  always @* begin
-    batch_activation_stride = (desc_k+32'd7)&32'hffff_fff8;
-    batch_output_stride = (desc_n*32'd2+32'd7)&32'hffff_fff8;
-    batch_wide_stride = desc_n<<3;
-    batch_shift_stride = (desc_n+32'd7)&32'hffff_fff8;
-    batch_summary_stride = desc_total_tiles<<5;
-    output_row_offset = batch_rows_enabled && desc_phase == 2'd3
-      ? row_offset20(batch_output_stride,batch_row_q) : 20'd0;
-    activation_row_offset = batch_rows_enabled
-      ? row_offset20(batch_activation_stride,batch_row_q) : 20'd0;
-    wide_row_offset = batch_rows_enabled
-      ? row_offset20(batch_wide_stride,batch_row_q) : 20'd0;
-    shift_row_offset = batch_rows_enabled
-      ? row_offset20(batch_shift_stride,batch_row_q) : 20'd0;
-    state_row_offset = batch_rows_enabled
-      ? row_offset20(32'd64,batch_row_q) : 20'd0;
-    summary_row_offset = batch_rows_enabled
-      ? row_offset20(batch_summary_stride,batch_row_q) : 20'd0;
-    scale_row_offset = batch_rows_enabled
-      ? row_offset20(32'd4,batch_row_q) : 20'd0;
-    weights_addr = weights_addr_base;
-    profile_addr = profile_addr_base;
-    output_addr = output_addr_base+output_row_offset;
-    activation_addr = activation_addr_base+activation_row_offset;
-    wide_addr = wide_addr_base+wide_row_offset;
-    shift_addr = shift_addr_base+shift_row_offset;
-    output_scale_addr = output_scale_addr_base+scale_row_offset;
-    state_addr = state_addr_base+state_row_offset;
-    summary_addr = summary_addr_base+summary_row_offset;
-  end
+  assign weights_addr = weights_addr_base;
+  assign profile_addr = profile_addr_base;
+  assign output_addr = output_addr_base;
+  assign activation_addr = activation_addr_base;
+  assign wide_addr = wide_addr_base;
+  assign shift_addr = shift_addr_base;
+  assign output_scale_addr = output_scale_addr_base;
+  assign state_addr = state_addr_base;
+  assign summary_addr = summary_addr_base;
   npu_sync_sdp_ram #(.WIDTH(32), .DEPTH(64)) u_activation_sum_cache (
     .clk_i(clk_i),
     .write_valid_i(activation_rsp_fire && activation_rsp_q == 5'd15 &&

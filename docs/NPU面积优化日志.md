@@ -2607,3 +2607,25 @@ Matrix53,112+Complex50,193的OOC预算和为 **103,305 LUT**。当前续跑目�
 远端生产`complex-throughput`全engine普通/+stall、`complex-mixed-fma-stream`双后端、`complex-shared-fma-stream`共享后端、`complex-scalar-add-equivalence`20,000随机/特殊值均PASS；共享后端3,616个blocked周期与L1/后端payload稳定，故障drain和无reset下一任务通过。原生短ADD最初存在(+0)+(−0)差异，修正后20,000次bit-exact FMA对照无差异。生产RTL与冻结OOC源25/25 hash一致；SoC仅补NPU RTL依赖，不改CPU/SoC架构配置。证据`.work/complex_scalar_add_20261008/{final_reports,production.test.log,production_match.json,area_throughput_comparison.json}`。
 
 Matrix53,112+Complex46,610的OOC预算和为**99,722 LUT**，当前70,000目标仍差29,722；这不是同次全SoC资源报告，也不是DDR90%/PE95%/2token/s验收完成。CModel旧mixed/Online计时模型还不能准确反映新资源和scalar recipe，应继续以RTL周期作瓶颈判断，不能用粗粒度估计冒充性能达标。
+
+
+### 7.176  Matrix operand/scale流水与并行cache有效位：面积下降并恢复120MHz setup（2026-10-08）
+
+保留四物理PE、32 W4A8/16 W8A8或W6A8/4 W16A16 MAC/cycle、16逻辑lane及所有既有generic Matrix能力。MQR1 compact row使用四个物理requant lane替代八个；phase/topology operand mux之后以标准深度1 FIFO捕获四PE输入；MQR4增加column输入捕获，cached-A/Vector旁路有效位改为每byte并行布尔更新，行地址改为CHECK预计算stride、完成一行后递增寄存指针。没有新增大LUTRAM或扩大缓存，没有CPU/SoC配置改动。
+
+同一31源generic OOC（SCALAR=1、VECTOR=1、W4A8_ONLY=0）、Vivado2024.2/threads2、xc7a200tfbg484-3、synth之前8.333ns/0.235ns约束：
+
+| 候选 | LUT | FF | DSP | setup WNS / TNS / 失败端点 |
+| --- | ---: | ---: | ---: | --- |
+| 原基线 | 53,112 | 39,529 | 47 | −0.384 / −12.737 / 143 |
+| 仅MQR1四lane | 51,761 | 37,714 | 31 | −0.529 / −16.781 / 79 |
+| 加operand捕获 | 50,771 | 38,132 | 31 | −0.599 / −43.611 / 78 |
+| 加并行byte-valid | 51,047 | 38,139 | 31 | −0.205 / −0.465 / 5 |
+| 加MQR4 column捕获 | 51,520 | 38,310 | 31 | −0.149 / −3.474 / 25 |
+| **再改寄存行指针，采用版** | **50,838** | **38,413** | **31** | **+0.146 / 0 / 0** |
+
+采用版相对基线净减**2,274 LUT（4.28%）、1,116FF、16DSP**。所有候选均37 RAMB36+1RAMB18（37.5 tile），LUTRAM为0；hold仍−0.046ns/THS−1.002ns/32端点，未place/route，不能称完整120MHz FPGA时序闭合。两个只节省面积却恶化setup的中间组合不单独合入。最差路径先由PE operand选择转到cache有效位串行链，再到MQR4选择/移位及row×stride+故障地址的连续加法；按报告逐项切断，而非笼统增加流水寄存器。
+
+K4864/N16的完整MQR4三个阶段4,631→4,685cycles（+1.17%）；MQR1 grouped长K的3,585→3,699（+3.18%）。这些是明确的时序/面积折中，不能写成吞吐完全无损；32MAC物理峰值和group稳态107～108cycles未降低。数值、反压、cache新旧随机等价及四行指针回归见功能日志。
+
+证据`.work/core_balance_20261008/{rtl_balance_comparison.json,row_pointers_reports,row_pointers_production_match.json}`；生产RTL与采用版OOC **31/31 SHA-256一致**。当前Matrix50,838+Complex46,610的独立OOC预算和为**97,448 LUT**，仍比70,000目标多27,448；不是全SoC同次报告。后续应继续压缩控制/上下文/算子recipe开销，不能仅依据decode roofline无测量砍半Matrix PE。

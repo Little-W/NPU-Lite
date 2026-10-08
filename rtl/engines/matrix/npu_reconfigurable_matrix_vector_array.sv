@@ -88,6 +88,24 @@ module npu_reconfigurable_matrix_vector_array #(
   logic [16*48-1:0] load_data_q;
 
   logic [3:0] pe_pipeline_pending;
+  npu_matrix_operand_step_t [3:0] operand_step_d;
+  npu_matrix_operand_step_t [3:0] operand_step_q;
+  logic operand_pipe_valid;
+  logic operand_pipe_ready;
+  wire physical_issue = step_accept || (step_phase_q != 2'd0);
+
+  // One complete four-PE step per cycle. This standard register FIFO cuts
+  // phase/topology/root selection from the multiply/reduction path. Its
+  // unconditional consumer preserves II=1; it is not another panel cache.
+  npu_sync_fifo #(
+    .WIDTH(4*$bits(npu_matrix_operand_step_t)), .DEPTH(1)
+  ) u_operand_step_pipeline (
+    .clk_i(clk_i), .reset_n(reset_n),
+    .clear_i(operand_clear_i || accum_clear_i),
+    .s_valid_i(physical_issue), .s_ready_o(operand_pipe_ready),
+    .s_data_i(operand_step_d), .m_valid_o(operand_pipe_valid),
+    .m_ready_i(1'b1), .m_data_o(operand_step_q), .empty_after_o()
+  );
   wire step_accept = step_valid_i && step_ready_o;
   wire load_accept = accum_load_valid_i && accum_load_ready_o;
 
@@ -149,7 +167,8 @@ module npu_reconfigurable_matrix_vector_array #(
     (step_phase_q == 2'd3) && b_advance_q;
   assign accum_load_ready_o = (step_phase_q == 2'd0) &&
     (load_phase_q == 2'd0) &&
-    !step_valid_i && !operand_clear_i;
+    !step_valid_i && !operand_clear_i &&
+    !operand_pipe_valid && !(|pe_pipeline_pending);
 
   always_ff @(posedge clk_i or negedge reset_n) begin
     if (!reset_n) begin
@@ -261,6 +280,8 @@ module npu_reconfigurable_matrix_vector_array #(
         control_context = {2'd0, step_context_i};
     end
 
+    assign operand_step_d[pe] = {pe_step, control_context, operand_a, operand_b};
+
     npu_matrix_outer_pe #(
       .PIPELINED_PRODUCT(1'b1),
       .ACCUM_CONTEXTS(64),
@@ -270,7 +291,7 @@ module npu_reconfigurable_matrix_vector_array #(
       .reset_n(reset_n),
       .accum_clear_i(accum_clear_i),
       .accum_load_i(pe_load),
-      .accum_control_context_i(control_context),
+      .accum_control_context_i(pe_load ? control_context : operand_step_q[pe].context_id),
       .accum_read_context_i({2'd0, accum_read_context_i}),
       .accum_read_alt_context_i({2'd1, accum_read_context_i}),
       .accum_read_third_context_i({2'd2, accum_read_context_i}),
@@ -280,12 +301,12 @@ module npu_reconfigurable_matrix_vector_array #(
         : accum_load_data_i[pe*48 +: 48]),
       .output_shift_i(1'b0),
       .output_shift_value_i(48'sd0),
-      .step_valid_i(pe_step),
+      .step_valid_i(operand_pipe_valid && operand_step_q[pe].enable),
       .dtype_i(dtype_q),
       .w4a8_i(w4a8_q),
       .w6a8_i(w6a8_q),
-      .operand_a_i(operand_a),
-      .operand_b_i(operand_b),
+      .operand_a_i(operand_step_q[pe].a),
+      .operand_b_i(operand_step_q[pe].b),
       .accum_o(accum_phase0),
       .accum_alt_o(accum_phase1),
       .accum_third_o(accum_phase2),
@@ -303,19 +324,25 @@ module npu_reconfigurable_matrix_vector_array #(
 
   assign pipeline_pending_o = (step_phase_q != 2'd0) ||
     (load_phase_q != 2'd0) ||
-    (|pe_pipeline_pending);
-  assign physical_step_active_o = step_accept || (step_phase_q != 2'd0);
+    (|pe_pipeline_pending) || operand_pipe_valid;
+  assign physical_step_active_o = operand_pipe_valid;
 
   always @* begin
     physical_active_pe_count_o = 5'd0;
     for (integer lane = 0; lane < 4; lane++) begin
-      if (step_phase_q != 2'd0)
+      if (operand_pipe_valid)
         physical_active_pe_count_o = physical_active_pe_count_o +
-          {4'd0, pe_enable_q[step_phase_q*4+lane]};
-      else if (step_accept)
-        physical_active_pe_count_o = physical_active_pe_count_o +
-          {4'd0, pe_enable_i[lane]};
+          {4'd0, operand_step_q[lane].enable};
     end
   end
 
+`ifndef SYNTHESIS
+  always @(posedge clk_i) begin
+    if (reset_n && physical_issue && !operand_pipe_ready &&
+        !operand_clear_i && !accum_clear_i)
+      $fatal(1, "Matrix operand pipeline could not accept a physical step");
+    if (reset_n && load_accept && (operand_pipe_valid || |pe_pipeline_pending))
+      $fatal(1, "Matrix seed load overtook pending arithmetic");
+  end
+`endif
 endmodule

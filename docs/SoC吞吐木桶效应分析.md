@@ -1662,3 +1662,14 @@ $$
 
 
 对普通elementwise FMA，若A/B/C/Y都经同一个64-bit L1口，raw FP32每元素16B，对应理想0.5element/cycle，单physical FP32 FMA的1/cycle仍有两倍峰值余量；raw FP16每元素8B，理想1element/cycle，对应single mixed FMA的4FP16/cycle仍有四倍余量。这支持面积优先时减少重复算术，而不能保证握手、result joining或fixed转换没有气泡。共享FP16实测86.78% L1拍占用已显示剩余供给组织代价；fixed模式有额外转换算术，不得直接套用raw FMA字节roofline。
+
+
+### 2026-10-08：Matrix计算窗口与完整任务的差距
+
+四PE仍有32 W4A8 MAC/cycle。采用operand FIFO、四lane MQR1、MQR4 column捕获及寄存row pointer后，K4864/N16同一BFM完整MQR4为4333 ACCUM+119 REDUCE+233 FINAL=4685cycle；宽累加与最终一次RNE所有输出相同。38个group总PE窗口2470cycle，9728/9880有效物理slot=98.46%；Direct子任务总4028cycle，窗口之外1558cycle，即**计算窗口繁忙不等于整个任务繁忙**。每child106cycle中，A-cache填充32cycle、compute/drain等仍有依赖开销，panel等待0而scalar L1等待15；这定位了可继续隐藏的缓存填充/任务交接空窗，并非要增加裸乘法器。
+
+此任务77824 MAC/4685cycle=16.61MAC/cycle；同一tile的W4+compact profile41,408B在90%×8B/cycle下至少5751.1cycle，表明当前四PE全任务速度有约22.8%局部余量。忽略工作量外的A/KV/状态/切换和真实burst效率，故仅是roofline匹配判断，不能推导整个模型达到目标。把PE减为两后虽峰值16仍高于13.53的字节供给率，但加上缓存/控制/scale后可能超过这个下界，必须实际测完整tile，不能用峰值比较宣称减PE无损。
+
+普通Matrix→Complex行分块的CModel正向结果已由162→294 overlap/20,688→20,636cycle验证，128行则没有改善。DMA active占完整运行的大部分不是DDR beat利用率；CModel的MQR4/Online时间仍有粗粒度估算，不能把此模型计时当作最新RTL周期或2.7token/s证明。当前应并行考虑三条供给链：下一A/B group预取与当前compute；完整K、确定scale的输出tile发布与上一Complex consumer；score math/value intake/PV递推的合法有限在途流水。动态全row absmax、RMS、Softmax和最后RNE仍需显式屏障。
+
+采用版Matrix/Vector120MHz OOC setup+0.146ns、50,838 LUT；hold仍负，整体Matrix+Complex预算97,448LUT超过70k。当前没有新的完整SoC DDR中文长对话速度/语义验收，whole-token DDR90%也未证明。下一阶段以真实unique bytes/token、read/write有效beat及turnaround、stage queue empty/full、physical launches、Matrix/Complex overlap和UART最后字符cycle为同一次测量口径；不能通过重复搬运“填满”DDR，也不能把最大KV容量32K等同实际KV长度32K。

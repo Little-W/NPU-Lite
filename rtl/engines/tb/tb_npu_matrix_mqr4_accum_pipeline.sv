@@ -43,8 +43,8 @@ module tb_npu_matrix_mqr4_accum_pipeline;
   always @(posedge clk) if (reset_n) begin
     cycle++;
     if (mul_start) begin
-      if (check_interval && last_issue >= 0 && cycle-last_issue != 2)
-        $fatal(1,"issue interval=%0d expected=2",cycle-last_issue);
+      if (check_interval && last_issue >= 0 && cycle-last_issue != 3)
+        $fatal(1,"issue interval=%0d expected=3",cycle-last_issue);
       last_issue = cycle;
     end
     if (commit_valid && check_outputs) begin
@@ -102,7 +102,7 @@ module tb_npu_matrix_mqr4_accum_pipeline;
       if (!done || error != any_error || (!any_error && commits != columns))
         $fatal(1,"done=%b error=%b expected_error=%b commits=%0d columns=%0d",
           done,error,any_error,commits,columns);
-      if (!any_error && cycle-start_cycle > 2*integer'(columns)+14)
+      if (!any_error && cycle-start_cycle > 3*integer'(columns)+14)
         $fatal(1,"batch cycle=%0d columns=%0d",cycle-start_cycle,columns);
       cases++;
       @(negedge clk);
@@ -151,7 +151,7 @@ module tb_npu_matrix_mqr4_accum_pipeline;
     end
     first_group = 1; columns = 16;
     run_case();
-    $display("MQR4_ACCUM_PIPELINE_PASS cases=%0d II=2",cases);
+    $display("MQR4_ACCUM_PIPELINE_PASS cases=%0d II=3",cases);
     $finish;
   end
 endmodule

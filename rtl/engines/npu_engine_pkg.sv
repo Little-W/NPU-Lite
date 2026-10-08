@@ -1,5 +1,21 @@
 package npu_engine_pkg;
 
+  // Physical Matrix step after the operand mux. Context travels with both
+  // operands so a queued final phase cannot read the following panel head.
+  typedef struct packed {
+    logic enable;
+    logic [5:0] context_id;
+    logic [63:0] a;
+    logic [63:0] b;
+  } npu_matrix_operand_step_t;
+
+  typedef struct packed {
+    logic [3:0] context_id;
+    logic [3:0] a_group;
+    logic [1:0] b_group;
+  } npu_matrix_result_capture_t;
+
+
   localparam logic [7:0] NPU_STATUS_SUCCESS           = 8'h00;
   localparam logic [7:0] NPU_STATUS_ILLEGAL_OPCODE    = 8'h01;
   localparam logic [7:0] NPU_STATUS_BAD_DESC          = 8'h02;

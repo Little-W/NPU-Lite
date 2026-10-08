@@ -602,14 +602,15 @@ module tb_npu_matrix_direct_array_engine #(
       if (active_step_cycles != 64'((k_size / 128) * 16) ||
           active_pe_slots != 64'((k_size / 128) * 256) ||
           (!panel_gaps &&
-           (compute_window_cycles != 64'((k_size / 128) * 64) ||
-            available_pe_slots != 64'((k_size / 128) * 256))) ||
+           (compute_window_cycles != 64'((k_size / 128) * 65) ||
+            available_pe_slots != 64'((k_size / 128) * 260))) ||
           (panel_gaps && available_pe_slots < active_pe_slots))
         $fatal(1,
                "grouped W4A8 %s PE counters window=%0d step=%0d active=%0d available=%0d",
                label, compute_window_cycles, active_step_cycles,
                active_pe_slots, available_pe_slots);
-      $display("DIRECT_ARRAY_W4A8_GROUPED_REQUANT_PASS %s", label);
+      $display("DIRECT_ARRAY_W4A8_GROUPED_REQUANT_PASS %s cycles=%0d",
+               label, timeout);
       @(negedge clk);
     end
   endtask
@@ -1180,11 +1181,11 @@ module tb_npu_matrix_direct_array_engine #(
           (compute_window_cycles <
              expected_groups * expected_contexts * 4 ||
            compute_window_cycles >
-             expected_groups * expected_contexts * 5))
+             expected_groups * expected_contexts * 5 + 1))
         $fatal(1, "%s four-PE compute window=%0d outside [%0d,%0d]",
                label, compute_window_cycles,
                expected_groups * expected_contexts * 4,
-               expected_groups * expected_contexts * 5);
+               expected_groups * expected_contexts * 5 + 1);
       if (active_pe_slots !=
           expected_groups * m_size * n_size)
         $fatal(1, "%s active PE slots=%0d expected=%0d", label,

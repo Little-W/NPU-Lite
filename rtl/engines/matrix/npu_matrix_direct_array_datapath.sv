@@ -148,10 +148,10 @@ module npu_matrix_direct_array_datapath #(
 
   /* Four physical phases plus the PE product register must retire before
    * the logical sixteen-lane result is sampled. */
-  logic [4:0] result_capture_valid_q;
-  logic [3:0] result_capture_context_q [0:4];
-  logic [3:0] result_capture_a_group_q [0:4];
-  logic [1:0] result_capture_b_group_q [0:4];
+  // Four physical phases, the operand register and the BRAM result boundary.
+  localparam int unsigned RESULT_CAPTURE_STAGES = 6;
+  logic [RESULT_CAPTURE_STAGES-1:0] result_capture_valid_q;
+  npu_matrix_result_capture_t result_capture_tag_q [0:RESULT_CAPTURE_STAGES-1];
   logic signed [RESULT_BITS-1:0] result_tile_q [0:255];
   wire [16*RESULT_BITS-1:0] captured_result;
   generate
@@ -324,7 +324,7 @@ module npu_matrix_direct_array_datapath #(
     array_pe_enable = 16'd0;
     array_accum_load_valid = accum_load_active_q;
     array_accum_control_context = 4'd0;
-    array_accum_read_context = result_capture_context_q[3];
+    array_accum_read_context = result_capture_tag_q[RESULT_CAPTURE_STAGES-2].context_id;
     array_accum_load_mask = 16'd0;
     array_accum_load_data = '0;
 
@@ -701,56 +701,21 @@ module npu_matrix_direct_array_datapath #(
 
   always_ff @(posedge clk_i or negedge reset_n) begin
     if (!reset_n) begin
-      result_capture_valid_q <= 5'b00000;
-      result_capture_context_q[0] <= 4'd0;
-      result_capture_context_q[1] <= 4'd0;
-      result_capture_context_q[2] <= 4'd0;
-      result_capture_context_q[3] <= 4'd0;
-      result_capture_context_q[4] <= 4'd0;
-      result_capture_a_group_q[0] <= 4'd0;
-      result_capture_a_group_q[1] <= 4'd0;
-      result_capture_a_group_q[2] <= 4'd0;
-      result_capture_a_group_q[3] <= 4'd0;
-      result_capture_a_group_q[4] <= 4'd0;
-      result_capture_b_group_q[0] <= 2'd0;
-      result_capture_b_group_q[1] <= 2'd0;
-      result_capture_b_group_q[2] <= 2'd0;
-      result_capture_b_group_q[3] <= 2'd0;
-      result_capture_b_group_q[4] <= 2'd0;
+      result_capture_valid_q <= '0;
+      for (integer stage = 0; stage < RESULT_CAPTURE_STAGES; stage++)
+        result_capture_tag_q[stage] <= '0;
+    end else if (accum_clear_i) begin
+      result_capture_valid_q <= '0;
     end else begin
-      result_capture_valid_q[0] <=
-        direct_step_accept && compute_capture_result_i;
-      result_capture_valid_q[1] <= result_capture_valid_q[0];
-      result_capture_valid_q[2] <= result_capture_valid_q[1];
-      result_capture_valid_q[3] <= result_capture_valid_q[2];
-      result_capture_valid_q[4] <= result_capture_valid_q[3];
-      if (direct_step_accept && compute_capture_result_i) begin
-        result_capture_context_q[0] <= compute_context_i;
-        result_capture_a_group_q[0] <= compute_a_group_i;
-        result_capture_b_group_q[0] <= compute_b_group_i;
-      end
-      if (result_capture_valid_q[0]) begin
-        result_capture_context_q[1] <= result_capture_context_q[0];
-        result_capture_a_group_q[1] <= result_capture_a_group_q[0];
-        result_capture_b_group_q[1] <= result_capture_b_group_q[0];
-      end
-      if (result_capture_valid_q[1]) begin
-        result_capture_context_q[2] <= result_capture_context_q[1];
-        result_capture_a_group_q[2] <= result_capture_a_group_q[1];
-        result_capture_b_group_q[2] <= result_capture_b_group_q[1];
-      end
-      if (result_capture_valid_q[2]) begin
-        result_capture_context_q[3] <= result_capture_context_q[2];
-        result_capture_a_group_q[3] <= result_capture_a_group_q[2];
-        result_capture_b_group_q[3] <= result_capture_b_group_q[2];
-      end
-      if (result_capture_valid_q[3]) begin
-        result_capture_context_q[4] <= result_capture_context_q[3];
-        result_capture_a_group_q[4] <= result_capture_a_group_q[3];
-        result_capture_b_group_q[4] <= result_capture_b_group_q[3];
-      end
-      if (accum_clear_i)
-        result_capture_valid_q <= 5'b00000;
+      result_capture_valid_q <= {
+        result_capture_valid_q[RESULT_CAPTURE_STAGES-2:0],
+        direct_step_accept && compute_capture_result_i};
+      if (direct_step_accept && compute_capture_result_i)
+        result_capture_tag_q[0] <=
+          {compute_context_i, compute_a_group_i, compute_b_group_i};
+      for (integer stage = 1; stage < RESULT_CAPTURE_STAGES; stage++)
+        if (result_capture_valid_q[stage-1])
+          result_capture_tag_q[stage] <= result_capture_tag_q[stage-1];
     end
   end
 
@@ -761,17 +726,17 @@ module npu_matrix_direct_array_datapath #(
     for (genvar r = 0; r < 16; r++) begin : g_result_row
       for (genvar c = 0; c < 16; c++) begin : g_result_col
         wire write_4x4 = topology_i == TOPOLOGY_4X4 &&
-          result_capture_a_group_q[4] == (r / 4) &&
-          result_capture_b_group_q[4] == (c / 4);
+          result_capture_tag_q[RESULT_CAPTURE_STAGES-1].a_group == (r / 4) &&
+          result_capture_tag_q[RESULT_CAPTURE_STAGES-1].b_group == (c / 4);
         wire write_2x8 = topology_i == TOPOLOGY_2X8 &&
-          result_capture_a_group_q[4] == (r / 2) &&
-          result_capture_b_group_q[4] == (c / 8);
+          result_capture_tag_q[RESULT_CAPTURE_STAGES-1].a_group == (r / 2) &&
+          result_capture_tag_q[RESULT_CAPTURE_STAGES-1].b_group == (c / 8);
         wire write_1x16 = topology_i == TOPOLOGY_1X16 &&
-          result_capture_a_group_q[4] == r;
+          result_capture_tag_q[RESULT_CAPTURE_STAGES-1].a_group == r;
         always_ff @(posedge clk_i or negedge reset_n) begin
           if (!reset_n)
             result_tile_q[r*16+c] <= '0;
-          else if (result_capture_valid_q[4]) begin
+          else if (result_capture_valid_q[RESULT_CAPTURE_STAGES-1]) begin
             if (write_4x4)
               result_tile_q[r*16+c] <= captured_result[((r%4)*4+c%4)*RESULT_BITS +: RESULT_BITS];
             else if (write_2x8)
