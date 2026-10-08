@@ -52,6 +52,7 @@ module npu_external_desc_loader #(
   typedef enum logic [3:0] {
     LOAD_IDLE,
     LOAD_CACHE_LOOKUP,
+    LOAD_CACHE_READ,
     LOAD_MQR_BASE,
     LOAD_MQR_COLUMNS,
     LOAD_MQR_PRODUCT,
@@ -80,13 +81,34 @@ module npu_external_desc_loader #(
       [0:DESC_CACHE_ENTRIES-1];
   (* ram_style = "block" *) logic [5:0] descriptor_cache_opcode_q
       [0:DESC_CACHE_ENTRIES-1];
-  (* ram_style = "block" *) logic [DESC_CONTEXT_W-1:0] descriptor_cache_data_q
-      [0:DESC_CACHE_ENTRIES-1];
   logic [DESC_CACHE_INDEX_W-1:0] descriptor_cache_index;
   logic descriptor_cache_lookup_valid_q;
   logic [39:0] descriptor_cache_tag_read_q;
   logic [5:0] descriptor_cache_opcode_read_q;
-  logic [DESC_CONTEXT_W-1:0] descriptor_cache_data_read_q;
+  logic [63:0] descriptor_cache_word;
+  logic [5:0] cache_word_issue_q, cache_word_response_q;
+  logic cache_word_pending_q;
+  wire cache_word_read = state_q == LOAD_CACHE_READ &&
+                         cache_word_issue_q < 6'(DESC_CONTEXT_BEATS);
+  wire cache_word_write = state_q == LOAD_RESPONSE && response_fire &&
+      mif_rsp_status_i == NPU_MEM_OK && beat_index_q < 6'(DESC_CONTEXT_BEATS);
+  // Both paths transfer one native MIF word per cycle. No 2048-bit cache
+  // read register or whole-descriptor write mux is required. A failed miss
+  // invalidates its set before any partial payload can overwrite an old tag.
+  npu_sync_sdp_ram #(.WIDTH(64), .DEPTH(DESC_CACHE_ENTRIES*32),
+                    .BLOCK_RAM(1'b1)) u_descriptor_payload_ram (
+    .clk_i(clk_i), .write_valid_i(cache_word_write),
+    .write_addr_i({command_q[8 +: DESC_CACHE_INDEX_W], beat_index_q[4:0]}),
+    .write_data_i(mif_rsp_rdata_i), .read_valid_i(cache_word_read),
+    .read_addr_i({command_q[8 +: DESC_CACHE_INDEX_W], cache_word_issue_q[4:0]}),
+    .read_data_o(descriptor_cache_word)
+  );
+  wire descriptor_word_update = cache_word_write ||
+      (state_q == LOAD_CACHE_READ && cache_word_pending_q);
+  wire [4:0] descriptor_word_index = state_q == LOAD_CACHE_READ
+      ? cache_word_response_q[4:0] : beat_index_q[4:0];
+  wire [63:0] descriptor_word_data = state_q == LOAD_CACHE_READ
+      ? descriptor_cache_word : mif_rsp_rdata_i;
   logic          mqr4_cache_valid_q;
   logic [DESC_CONTEXT_W-1:0] mqr4_template_descriptor_q;
   logic          mqr4_template_valid_q;
@@ -439,8 +461,6 @@ module npu_external_desc_loader #(
           descriptor_cache_tag_q[descriptor_cache_index];
       descriptor_cache_opcode_read_q <=
           descriptor_cache_opcode_q[descriptor_cache_index];
-      descriptor_cache_data_read_q <=
-          descriptor_cache_data_q[descriptor_cache_index];
     end
     if (state_q == LOAD_OUTPUT && output_fire &&
         (command_q[127:122] == 6'd48 ||
@@ -450,8 +470,6 @@ module npu_external_desc_loader #(
           command_q[8 +: DESC_CACHE_INDEX_W]] <= command_q[39:0];
       descriptor_cache_opcode_q[
           command_q[8 +: DESC_CACHE_INDEX_W]] <= command_q[127:122];
-      descriptor_cache_data_q[
-          command_q[8 +: DESC_CACHE_INDEX_W]] <= descriptor_q;
     end
   end
 
@@ -477,6 +495,9 @@ module npu_external_desc_loader #(
        * tree across roughly 1 Mbit of storage and keeps RAM inference
        * possible in FPGA builds. */
       descriptor_cache_valid_q <= '0;
+      cache_word_issue_q <= 6'd0;
+      cache_word_response_q <= 6'd0;
+      cache_word_pending_q <= 1'b0;
     end else begin
       if (abort_i) begin
         failed_q <= 1'b1;
@@ -500,6 +521,13 @@ module npu_external_desc_loader #(
           state_q <= LOAD_IDLE;
         end
       end else begin
+        // One shared native-word insert port for DDR misses and RAM replays.
+        // Constant part-selects avoid two independent variable write networks.
+        if (descriptor_word_update) begin
+          for (integer word_index = 0; word_index < DESC_CONTEXT_BEATS; word_index++)
+            if (descriptor_word_index == 5'(word_index))
+              descriptor_q[word_index*64 +: 64] <= descriptor_word_data;
+        end
         unique case (state_q)
           LOAD_IDLE: begin
             if (cmd_valid_i && command_is_dynamic_inline) begin
@@ -558,11 +586,24 @@ module npu_external_desc_loader #(
             if (descriptor_cache_lookup_valid_q &&
                 descriptor_cache_tag_read_q == command_q[39:0] &&
                 descriptor_cache_opcode_read_q == command_q[127:122]) begin
-              descriptor_q <= descriptor_cache_data_read_q;
+              cache_word_issue_q <= 6'd0;
+              cache_word_response_q <= 6'd0;
+              cache_word_pending_q <= 1'b0;
               failed_q <= 1'b0;
-              state_q <= LOAD_OUTPUT;
+              state_q <= LOAD_CACHE_READ;
             end else begin
+              descriptor_cache_valid_q[command_q[8 +: DESC_CACHE_INDEX_W]] <= 1'b0;
               state_q <= LOAD_REQUEST;
+            end
+          end
+          LOAD_CACHE_READ: begin
+            cache_word_pending_q <= cache_word_read;
+            if (cache_word_read)
+              cache_word_issue_q <= cache_word_issue_q + 1'b1;
+            if (cache_word_pending_q) begin
+              cache_word_response_q <= cache_word_response_q + 1'b1;
+              if (cache_word_response_q == 6'(DESC_CONTEXT_BEATS-1))
+                state_q <= LOAD_OUTPUT;
             end
           end
           LOAD_REQUEST: begin
@@ -574,10 +615,6 @@ module npu_external_desc_loader #(
           LOAD_RESPONSE: begin
             if (response_fire) begin
               if (mif_rsp_status_i == NPU_MEM_OK) begin
-                if (beat_index_q < 6'(DESC_CONTEXT_BEATS)) begin
-                  descriptor_q[beat_index_q * 64 +: 64] <=
-                    mif_rsp_rdata_i;
-                end
                 if (command_q[127:122] == 6'd48 &&
                     beat_index_q >= 6'(MQR4_DEFINED_BEATS) &&
                     mif_rsp_rdata_i != 64'd0) begin

@@ -427,6 +427,7 @@ module tb_external_desc_scheduler_integration #(
     logic [127:0] inline_command;
     logic [2047:0] expected_continue;
     logic [2047:0] expected_inline;
+    logic [2047:0] expected_cached;
     clk = 1'b0;
     reset_n = 1'b0;
     raw_cmd_valid = 1'b0;
@@ -723,6 +724,53 @@ module tb_external_desc_scheduler_integration #(
     expect_bad_desc(12'h053);
     if (request_count_q != request_count_before)
       $fatal(1, "payload bit outside physical pointer generated MIF traffic");
+
+    // A same-set failed miss must never publish a partially overwritten
+    // cache line under the old valid tag. The first four words arrive OK,
+    // so testing only an address error before the first beat is insufficient.
+    wait (loader_idle);
+    // Start a separate scenario so the 16-slot scheduler is not filled by
+    // earlier bad commands whose status was intentionally retained for query.
+    @(negedge clk);
+    reset_n = 1'b0;
+    repeat (4) @(negedge clk);
+    reset_n = 1'b1;
+    descriptor_base = 48'h8000;
+    initialize_dynamic_descriptor();
+    expected_cached = ddr_descriptor;
+    complex_seen_q = 1'b0;
+    submit(external_command(6'd50, 10'h060, descriptor_base[39:0]));
+    wait (complex_seen_q);
+    complete_complex(12'h060);
+    wait (loader_idle);
+    descriptor_base = 48'hc000; // same set in the 64-entry test cache
+    initialize_dynamic_descriptor();
+    ddr_descriptor[16'h08*8 +: 64] = 64'habcd;
+    complex_count_before = complex_seen_count_q;
+    fork
+      begin
+        wait (rsp_active_q && rsp_index_q == 6'd4);
+        @(negedge clk);
+        injected_status = NPU_MEM_SLVERR;
+      end
+      begin
+        submit(external_command(6'd50, 10'h061, descriptor_base[39:0]));
+      end
+    join
+    expect_bad_desc(12'h061);
+    if (complex_seen_count_q != complex_count_before)
+      $fatal(1, "partially failed aliased descriptor reached dispatch");
+    wait (loader_idle);
+    injected_status = NPU_MEM_OK;
+    descriptor_base = 48'h8000;
+    ddr_descriptor = expected_cached;
+    complex_seen_q = 1'b0;
+    submit(external_command(6'd50, 10'h062, descriptor_base[39:0]));
+    wait (complex_seen_q);
+    if (complex_seen_desc_q[DESC_CONTEXT_W-1:0] !=
+        expected_cached[DESC_CONTEXT_W-1:0])
+      $fatal(1, "failed aliased miss corrupted old descriptor cache payload");
+    complete_complex(12'h062);
 
     $display("TB_EXTERNAL_DESC_SCHEDULER_INTEGRATION_PASS");
     $finish;

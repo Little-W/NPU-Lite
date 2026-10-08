@@ -342,7 +342,7 @@ external-desc-integration-test:
 		-Wno-MULTIDRIVEN \
 		--top-module tb_external_desc_scheduler_integration \
 		--Mdir $(BUILD_DIR)/control_external_desc_integration \
-		npu_rtl_pkg.sv \
+		npu_rtl_pkg.sv common/npu_sync_sdp_ram.sv \
 		$(CONTROL_SCHEDULER_SRCS) \
 		engines/matrix/npu_matrix_mqr4_desc_decode.sv \
 		control/tb/scheduler/tb_external_desc_scheduler_integration.sv
@@ -354,7 +354,7 @@ external-desc-context-narrow-test:
 		-Wno-MULTIDRIVEN -GDESC_CONTEXT_W=1728 \
 		--top-module tb_external_desc_scheduler_integration \
 		--Mdir $(BUILD_DIR)/control_external_desc_context_narrow \
-		npu_rtl_pkg.sv \
+		npu_rtl_pkg.sv common/npu_sync_sdp_ram.sv \
 		$(CONTROL_SCHEDULER_SRCS) \
 		engines/matrix/npu_matrix_mqr4_desc_decode.sv \
 		control/tb/scheduler/tb_external_desc_scheduler_integration.sv

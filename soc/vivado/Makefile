@@ -18,7 +18,9 @@ ENABLE_DCACHE ?= 0
 AXI_PINGPONG_MASTER_STAGES ?= 0
 AXI_PINGPONG_SLAVE_STAGES ?= 0
 NPU_L1_BYTES ?= 1048576
-NPU_DESC_CACHE_ENTRIES ?= 512
+# Capacity affects cache hit rate only; preserve the full descriptor ABI.
+# Word-organized replay RAM frees BRAM for NPU payload storage on A200.
+NPU_DESC_CACHE_ENTRIES ?= 64
 NPU_DESC_CONTEXT_W ?= 1728
 NPU_MATRIX_MQR1_REQUANT_ENABLE ?= 1
 ROOT := $(abspath ../..)

@@ -6753,3 +6753,8 @@ MQR4_INLINE/CONTINUE先锁存命令，再分别计算base、尾列数、group/pr
 ### 取指批长度先登记再参与MIF仲裁（2026-10-09）
 
 Sequencer新增FETCH_PLAN，锁存batch长度与buffer预约后进入FETCH_REQUEST，使MIF请求valid和burst length保持稳定，不再依赖32-bit剩余命令数减法的组合路径。start、guard快速跳过及context loop refetch统一经过准备阶段；已有burst响应仍优先drain/consume，不能重复发出请求。远端完整指令环、id-wrap、32K/32767尾片循环回归PASS。每burst多一拍，目标是全核100MHz时序；未改CPU或SoC RTL。详见面积日志7.188。
+
+
+### Descriptor缓存的原生字RAM与失败miss恢复（2026-10-09）
+
+外部descriptor loader将静态payload缓存改为64-bit同步RAM，DDR miss填充与cache replay使用同一字插入通路；Cache miss覆盖payload前无效化旧tag，错误/abort不发布新valid。通用默认512entry保持，A200综合使用64entry以减少物理RAM需求。Scheduler上下文仍完整2048bit，缓存hit组装增加33cycle（1728bit为28cycle），INLINE/CONTINUE无DDR访问合同不变。远端集成回归包含部分成功后SLVERR的同set替换与旧tag恢复，两种context宽度均PASS；不构成长对话或token/s验收。面积、BRAM和时序证据见面积日志7.190。

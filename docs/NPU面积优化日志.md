@@ -2783,3 +2783,22 @@ K4864/N16的完整MQR4三个阶段4,631→4,685cycles（+1.17%）；MQR1 grouped
 全核仍超器件134600 LUT容量 **26662**，大存储LUTRAM仍包括scalar psum2048和其他Scheduler/Matrix缓存，全部部署门禁尚未通过。setup **−5.055ns**，冻结源尚不含7.187描述符算术流水及7.188取指寄存边界，不能把该值记成新流水的失败。未进入布局布线。报告远端 `.work/soc_fpga_100mhz_storage_20261009/reports/`，本机仅回收文本到 `downloaded_reports/`。
 
 描述符缓存另做64-bit word RAM实验：同512-entry容量，7203→8514 LUT，30→33.5 BRAM tiles，setup+3.250→+2.856ns；减少至64-entry时8842 LUT/5.5 tiles/+3.148ns。集成2048/1728 context回归虽通过，但额外的独立动态写入网络增加LUT，同容量版本还增加BRAM，故该初版不合入；正在隔离共享字插入通路的候选收益。不可只报告64-entry BRAM节省而遗漏LUT和命中延时退化。
+
+
+### 7.190  共享字插入的 descriptor replay RAM：采用（2026-10-09）
+
+缓存payload改为标准64-bit同步1R1W RAM，每个descriptor占32 words；DDR miss每beat写RAM，hit按原context宽度逐字组装。DDR/缓存读复用一个64-bit数据选择与constant-select写口，删除双重可变part-select的大选择网络。miss在覆盖任何word前清除set valid，完整读取、校验和Scheduler接收后才置valid；tag/opcode仍全宽比较，不缓存动态数据。原始指令、2048-bit context、1728-bit兼容、4KiB拆burst和INLINE/CONTINUE语义保留。
+
+同源loader OOC（10ns/.200ns before synth、A200-3、Default、threads2）：
+
+| 版本 | entry | LUT | FF | BRAM tiles | DSP | setup WNS | hold WHS |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 7.187宽payload基线 | 512 | 7203 | 4413 | 30 | 1 | +3.250ns | +0.048ns |
+| 共享字插入，相同容量 | 512 | **4981** | 4395 | 33.5 | 1 | **+3.192ns** | +0.048ns |
+| A200综合默认配置 | 64 | **4417** | 3918 | **5.5** | 1 | **+3.345ns** | +0.048ns |
+
+相同512-entry架构净减 **2222 LUT**，但BRAM增加3.5 tiles；64-entry相对宽基线净减2786 LUT、24.5 tiles。后者是容量与实现共同变化，不能都归因于写口优化。通用RTL默认仍512，A200综合Makefile默认64，不裁剪opcode或descriptor字段；只改变可容纳的缓存记录数。2048-bit hit额外33个组装周期、1728-bit额外28周期；hit无DDR读，miss带宽不变，容量减少可能增加miss，尚无完整token吞吐验收。
+
+2048/1728完整集成回归PASS，补测同set冲突miss先成功4words再SLVERR、随后访问旧tag：必须重新取得正确完整payload，不得将半覆盖数据作为旧cache命中。恢复测试使用独立reset场景，避免16-slot Scheduler中故意保留的BAD_DESC状态占满；该测试修正不能计作硬件死锁修复。最初双独立写口候选8514/8842 LUT判负，仍未采用。证据`.work/descriptor_word_cache_20261009/{shared64_ooc,shared512_ooc,shared_insert_tests.json}`（远端）。全核资源收益与setup须下一次冻结综合核验。
+
+当前源码尚不含本项的Default/AreaOptimized_medium两路全SoC已在远端运行，冻结identity `2971b7cbade1b69849afde10371f44823da1e2d4a9a4b9dbd91e2c7471c49482`，包含7.187/7.188的时序流水。旧AreaOptimized_high任务运行两小时仍CPU活跃，但源已过时；明确标记为被新任务取代并终止，未将其认定为卡死或综合失败。

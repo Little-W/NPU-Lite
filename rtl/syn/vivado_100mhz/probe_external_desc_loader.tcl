@@ -15,16 +15,19 @@ file mkdir $out
 
 set_param general.maxThreads 2
 set pkg_snapshot $out/npu_rtl_pkg.sv
+set ram_snapshot $out/npu_sync_sdp_ram.sv
 set rtl_snapshot $out/npu_external_desc_loader.sv
 file copy -force $root/rtl/npu_rtl_pkg.sv $pkg_snapshot
 file copy -force $source $rtl_snapshot
+file copy -force $root/rtl/common/npu_sync_sdp_ram.sv $ram_snapshot
 set manifest [open $out/source_sha256.txt w]
 puts $manifest [exec sha256sum $pkg_snapshot]
 puts $manifest [exec sha256sum $rtl_snapshot]
+puts $manifest [exec sha256sum $ram_snapshot]
 close $manifest
 
 create_project -in_memory -part xc7a200tfbg484-3
-read_verilog -sv [list $pkg_snapshot $rtl_snapshot]
+read_verilog -sv [list $pkg_snapshot $ram_snapshot $rtl_snapshot]
 synth_design -top npu_external_desc_loader \
   -generic DESC_CONTEXT_W=$context_w \
   -part xc7a200tfbg484-3 -mode out_of_context \
