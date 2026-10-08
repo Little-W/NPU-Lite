@@ -6749,3 +6749,7 @@ Matrix→Vector bypass 的成功写响应经一级寄存后插入；同一拍及
 ### MQR4 缓存描述符生成的四阶段算术流水（2026-10-09）
 
 MQR4_INLINE/CONTINUE先锁存命令，再分别计算base、尾列数、group/profile乘积，最后验证范围并组装已有描述符。保持外部ABI、静态模板及DDR请求数量；CFE在最后Scheduler admission前保持命令，abort可从新增阶段直接取消且不产生未拥有的MIF响应。缓存命令增加4个准备周期，外部描述符与动态A8内联保持原行为。远端2048/1728 context集成回归通过，包含MQR4三阶段、4KiB拆分、cache别名与reserved尾部拒绝。面积和100MHz OOC证据见面积日志7.187；尚未宣称全SoC布线通过。
+
+### 取指批长度先登记再参与MIF仲裁（2026-10-09）
+
+Sequencer新增FETCH_PLAN，锁存batch长度与buffer预约后进入FETCH_REQUEST，使MIF请求valid和burst length保持稳定，不再依赖32-bit剩余命令数减法的组合路径。start、guard快速跳过及context loop refetch统一经过准备阶段；已有burst响应仍优先drain/consume，不能重复发出请求。远端完整指令环、id-wrap、32K/32767尾片循环回归PASS。每burst多一拍，目标是全核100MHz时序；未改CPU或SoC RTL。详见面积日志7.188。

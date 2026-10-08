@@ -87,8 +87,9 @@ module npu_program_sequencer #(
     SEQ_PATCH_APPLY
   } sequencer_state_e;
 
-  typedef enum logic [1:0] {
+  typedef enum logic [2:0] {
     FETCH_IDLE,
+    FETCH_PLAN,
     FETCH_REQUEST,
     FETCH_BURST,
     FETCH_ABORT_DRAIN
@@ -154,6 +155,7 @@ module npu_program_sequencer #(
   logic [31:0] remaining_fetch_count;
   logic [8:0] commands_to_4k_boundary;
   logic [PREFETCH_COUNT_W-1:0] next_fetch_command_count;
+  logic [PREFETCH_COUNT_W-1:0] fetch_command_count_q;
   logic [BUFFER_COUNT_W-1:0] free_buffer_slots;
   logic loaded_command_is_barrier;
   logic loaded_command_is_meta;
@@ -222,17 +224,17 @@ module npu_program_sequencer #(
       next_fetch_command_count = PREFETCH_COUNT_W'(commands_to_4k_boundary);
   end
 
-  assign mif_req_valid_o = busy_q && !halted_q && !abort_i
-                         && (fetch_state_q == FETCH_REQUEST)
-                         && (fetched_count_q < total_count_q)
-                         && (free_buffer_slots >=
-                             BUFFER_COUNT_W'(next_fetch_command_count));
+  // FETCH_PLAN reserves a bounded batch before exposing a request. No
+  // command-count subtraction or chained min remains in the shared MIF
+  // valid/ready path. With no active burst, the dispatcher only frees slots.
+  assign mif_req_valid_o = busy_q && !halted_q && !abort_i &&
+                          (fetch_state_q == FETCH_REQUEST);
   assign mif_req_write_o = 1'b0;
   assign mif_req_addr_o = cursor_q;
   assign mif_req_wdata_o = 64'd0;
   assign mif_req_wstrb_o = 8'd0;
   assign mif_req_burst_len_o =
-    ({4'd0, next_fetch_command_count} << 1) - 1'b1;
+    ({4'd0, fetch_command_count_q} << 1) - 1'b1;
   assign mif_rsp_ready_o = busy_q &&
     ((fetch_state_q == FETCH_BURST) ||
      (fetch_state_q == FETCH_ABORT_DRAIN));
@@ -520,6 +522,7 @@ module npu_program_sequencer #(
       fetch_beats_remaining_q <= '0;
       fetch_beat_index_q <= '0;
       fetch_base_index_q <= '0;
+      fetch_command_count_q <= '0;
       command_low_q <= 64'd0;
       command_high_q <= 64'd0;
       barrier_command_q <= 1'b0;
@@ -598,7 +601,7 @@ module npu_program_sequencer #(
         end else begin
           busy_q <= 1'b1;
           state_q <= SEQ_WAIT_COMMAND;
-          fetch_state_q <= FETCH_REQUEST;
+          fetch_state_q <= FETCH_PLAN;
         end
       end else if (abort_i && busy_q && !halted_q) begin
         outstanding_q <= outstanding_after_events[OUTSTANDING_W-1:0];
@@ -652,7 +655,18 @@ module npu_program_sequencer #(
             if (!halted_q && (fetched_count_q < total_count_q) &&
                 (free_buffer_slots >=
                  BUFFER_COUNT_W'(next_fetch_command_count)))
+              fetch_state_q <= FETCH_PLAN;
+          end
+          FETCH_PLAN: begin
+            if (halted_q || fetched_count_q >= total_count_q) begin
+              fetch_state_q <= FETCH_IDLE;
+            end else if (fetch_beats_remaining_q != 0) begin
+              fetch_state_q <= FETCH_BURST;
+            end else if (free_buffer_slots >=
+                         BUFFER_COUNT_W'(next_fetch_command_count)) begin
+              fetch_command_count_q <= next_fetch_command_count;
               fetch_state_q <= FETCH_REQUEST;
+            end
           end
           FETCH_REQUEST: begin
             if (halted_q) begin
@@ -666,7 +680,7 @@ module npu_program_sequencer #(
               fetch_state_q <= FETCH_BURST;
             end else if (mif_req_valid_o && mif_req_ready_i) begin
               fetch_beats_remaining_q <=
-                PREFETCH_BEAT_W'(next_fetch_command_count << 1);
+                PREFETCH_BEAT_W'(fetch_command_count_q << 1);
               fetch_beat_index_q <= '0;
               /* Capture the physical command index represented by this
                * burst.  fetched_count_q may include responses from a burst
@@ -674,7 +688,7 @@ module npu_program_sequencer #(
                * authoritative for the address actually being fetched. */
               fetch_base_index_q <=
                 32'((cursor_q - program_base_q) >> 4);
-              cursor_q <= cursor_q + 48'(next_fetch_command_count << 4);
+              cursor_q <= cursor_q + 48'(fetch_command_count_q << 4);
               fetch_state_q <= FETCH_BURST;
             end
           end
@@ -1033,7 +1047,7 @@ module npu_program_sequencer #(
               if (fast_skip_target_q >= total_count_q) begin
                 state_q <= SEQ_WAIT_DRAIN;
               end else begin
-                fetch_state_q <= FETCH_REQUEST;
+                fetch_state_q <= FETCH_PLAN;
                 state_q <= SEQ_WAIT_COMMAND;
               end
             end
@@ -1051,7 +1065,7 @@ module npu_program_sequencer #(
                           ({16'd0, loop_body_start_q} << 4);
               fetched_count_q <= loop_body_start_q;
               processed_count_q <= loop_body_start_q;
-              fetch_state_q <= FETCH_REQUEST;
+              fetch_state_q <= FETCH_PLAN;
               loop_refetch_started_q <= 1'b1;
             end else if ((fetch_state_q == FETCH_IDLE) &&
                          loop_refetch_started_q &&

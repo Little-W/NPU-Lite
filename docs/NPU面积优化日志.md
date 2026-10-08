@@ -2766,3 +2766,11 @@ K4864/N16的完整MQR4三个阶段4,631→4,685cycles（+1.17%）；MQR1 grouped
 远端同源 loader OOC，A200-3/Default/threads2/综合前10ns/.200ns，DESC_CONTEXT_W=2048、DESC_CACHE_ENTRIES=512：**7,745 → 7,203 LUT（−542，7.00%）**，FF **4,369 → 4,413**，DSP **2 → 1**，30 BRAM tiles / 0 LUTRAM不变；setup **−4.505 → +3.250ns**、TNS −40.866→0，hold +0.074→+0.048ns均正。2048及1728 context的完整外部descriptor/Scheduler集成测试两版均PASS，覆盖4KiB拆burst、cache tag别名、MQR4继续/INLINE REDUCE/FINAL、DYNAMIC_A8及reserved tail拒绝。INLINE/CONTINUE每条增加4个准备周期，descriptor DDR请求仍为零；这不是token/s测量。证据`.work/desc_continuation_pipeline_20261009/`。
 
 同时排除了 PE context register-storage：相同48-bit状态的leaf从1356→3160 LUT（+1804），FF365→3821，虽然释放6 BRAM tiles且setup+2.921→+4.113ns，但面积退化，未采用。大存储继续按RAM组织，不将BRAM压力转成大量寄存器与选择器。
+
+### 7.188  Sequencer 取指批长度寄存：修复跨 MIF 的组合传播（2026-10-09）
+
+7.186 全核中，total_count减法、两级min、buffer空间比较串联到MIF request-valid，再经仲裁/ready返回DMA FIFO控制，出现−2.432ns setup。新增FETCH_PLAN，先登记已预留的batch长度，再从FETCH_REQUEST发送稳定burst。请求等待期间不存在另一活动burst，dispatcher只会释放buffer槽；abort/guard/loop仍取消或drain已有请求。每burst增加一拍准备，不改变命令顺序、4KiB边界或最大并行任务数。
+
+同源100MHz OOC：**1897 → 1948 LUT（+51）**、FF **761 → 766**，2RAMB36+1RAMB18/2DSP不变，setup **+0.927 → +1.020ns**，hold +0.101ns相同。本项是必要时序边界，明确不是面积正向收益；跨模块时序最终仍以全核报告核验。远端1032命令/id-wrap及32768/32767 context分块指令回归两版PASS，完整bench模拟长度约245→251us，不能将这项增加一拍的取指流水宣称为token加速。证据`.work/sequencer_fetch_plan_20261009/`。
+
+另试Complex QMUL原生16×16输入乘法（INT16无offset、INT8 centered值在±255内），同源完整Complex OOC45,573→45,666 LUT（+93）、FF31,437→31,350、DSP79→75，setup+2.157ns不变。normal/+stall回归及QMUL-256周期559/975不变，但不利LUT预算，判负不采用；生产量化流保持原实现。
