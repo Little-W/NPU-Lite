@@ -2885,3 +2885,10 @@ L1普通写口把动态client mux改成grant one-hot masked-OR：**15372→17106
 另一个不含上述两项的全核冻结源 `5afb292dabdc519c6f64a78a9107633e5ca84985df5485974dfbdb8f59f3a0e2`（含BRAM映射、PE自动DSP和descriptor输出共享）已完成：**156521 LUT /108595 FF /165 DSP /351 BRAM tiles /4132 LUTRAM**，Matrix/Vector45162、Complex46218，合计91380；setup **−1.531ns /TNS−111.437ns /209失败端点**。这比7.196增加849 LUT，不能将各个OOC收益当成全核收益。仍超器件134600 LUT容量21921，也未达100k面积预算；综合门禁退出2，未进入布局布线。最差路径从Scheduler dispatch_decode_cmd寄存器经过共享inline decoder的profile范围算术进入cmd_admit_static_valid，共20级、11.181ns；CPU/SoC RTL保持冻结。证据远端`.work/soc_fpga_100mhz_bram_dsp_desc_20261009/reports/`。
 
 两项Complex实验判负：移除read请求的无效wdata置零网络，完整normal/+stall回归PASS，但 **45573→45775 LUT（+202）**；显式`synth_design -resource_sharing on`则保持45573 LUT、setup+2.157ns完全不变，未提供资源收益，不合入。MQR4把wide寄存器的两处写口归并成共享data/地址、每列独立FF写使能，功能回归PASS但联合MV **42337→42600 LUT（+263）**，也不合入。证据分别为`.work/complex_read_payload_20261009/`、`.work/complex_resource_share_20261009/`、`.work/matrix_mqr4_wide_write_20261009/`。所有结果均在相同100MHz/0.200ns综合前约束下测量。
+
+
+### 7.202  MQR4 profile 公共数据选择与每列写使能（2026-10-09）
+
+compact/legacy profile共享两个奇偶归一化payload，16列仅保留固定列写使能。weight multiplier/shift/zero寄存器从主FSM的变量索引写改为独立每列FF；保持复位、成功响应/错误验证、compact尾列和两个profile格式。不增拍、不改变乘数或计算顺序。
+
+以上述42337 LUT联合实现为基线，完整通用Matrix/Vector OOC **41901 LUT（−436） /37669 FF /71 DSP /29.5 BRAM /0 LUTRAM**；setup **+1.588→+2.008ns**，TNS0；未布局hold保持−.011ns/THS−.171ns/16端点。PE/array/context/Direct/MQR4和K=4864完整回归PASS（76.53秒）。证据远端`.work/matrix_mqr4_profile_write_20261009/`。本项尚未全核验证，不把OOC正setup视为部署通过。

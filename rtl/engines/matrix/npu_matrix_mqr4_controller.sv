@@ -658,6 +658,41 @@ module npu_matrix_mqr4_controller #(
     direct_desc_o[16'h68*8 +: 32] = 32'd64;
   end
 
+  // All columns reuse the same two decoded profile payloads.  Legacy
+  // records broadcast their single payload; compact records select parity.
+  wire profile_write_valid = profile_rsp_fire && !profile_error_q &&
+      l1_rsp_status_i == 0 && !profile_entry_invalid;
+  wire [30:0] profile_multiplier_data [0:1];
+  wire [7:0] profile_shift_data [0:1];
+  wire [7:0] profile_zero_data [0:1];
+  assign profile_multiplier_data[0] = profile_compact_q
+      ? {1'b1,l1_rsp_rdata_i[22:0],7'd0} : l1_rsp_rdata_i[30:0];
+  assign profile_multiplier_data[1] = profile_compact_q
+      ? {1'b1,l1_rsp_rdata_i[54:32],7'd0} : l1_rsp_rdata_i[30:0];
+  assign profile_shift_data[0] = profile_compact_q ? compact_shift0 : l1_rsp_rdata_i[39:32];
+  assign profile_shift_data[1] = profile_compact_q ? compact_shift1 : l1_rsp_rdata_i[39:32];
+  assign profile_zero_data[0] = profile_compact_q
+      ? {{4{l1_rsp_rdata_i[27]}},l1_rsp_rdata_i[27:24]} : l1_rsp_rdata_i[47:40];
+  assign profile_zero_data[1] = profile_compact_q
+      ? {{4{l1_rsp_rdata_i[59]}},l1_rsp_rdata_i[59:56]} : l1_rsp_rdata_i[47:40];
+  for (genvar profile_column = 0; profile_column < 16; profile_column++) begin : g_profile_column
+    wire selected_column = profile_compact_q
+        ? (profile_rsp_q[2:0] == 3'(profile_column/2) &&
+           (profile_column%2 == 0 || compact_has_entry1))
+        : profile_rsp_q[3:0] == 4'(profile_column);
+    always_ff @(posedge clk_i or negedge reset_n) begin
+      if (!reset_n) begin
+        weight_multiplier_q[profile_column] <= '0;
+        weight_shift_q[profile_column] <= '0;
+        weight_zero_q[profile_column] <= '0;
+      end else if (profile_write_valid && selected_column) begin
+        weight_multiplier_q[profile_column] <= profile_multiplier_data[profile_column%2];
+        weight_shift_q[profile_column] <= profile_shift_data[profile_column%2];
+        weight_zero_q[profile_column] <= profile_zero_data[profile_column%2];
+      end
+    end
+  end
+
   always_ff @(posedge clk_i or negedge reset_n) begin
     if (!reset_n) begin
       state_q <= IDLE;
@@ -748,9 +783,6 @@ module npu_matrix_mqr4_controller #(
       scale_threshold_q <= '0;
       for (integer lane=0; lane<16; lane=lane+1) begin
         partial_q[lane] <= '0;
-        weight_multiplier_q[lane] <= '0;
-        weight_shift_q[lane] <= '0;
-        weight_zero_q[lane] <= '0;
         wide_q[lane] <= '0;
         common_shift_q[lane] <= '0;
         output_code_q[lane] <= '0;
@@ -805,30 +837,6 @@ module npu_matrix_mqr4_controller #(
               end else if (profile_entry_invalid) begin
                 status_q <= NPU_STATUS_BAD_DESC;
                 profile_error_q <= 1'b1;
-              end else begin
-                if (profile_compact_q) begin
-                  weight_multiplier_q[{profile_rsp_q[2:0],1'b0}] <=
-                    {1'b1,l1_rsp_rdata_i[22:0],7'd0};
-                  weight_shift_q[{profile_rsp_q[2:0],1'b0}] <=
-                    compact_shift0;
-                  weight_zero_q[{profile_rsp_q[2:0],1'b0}] <=
-                    {{4{l1_rsp_rdata_i[27]}},l1_rsp_rdata_i[27:24]};
-                  if (compact_has_entry1) begin
-                    weight_multiplier_q[{profile_rsp_q[2:0],1'b0}+1'b1] <=
-                      {1'b1,l1_rsp_rdata_i[54:32],7'd0};
-                    weight_shift_q[{profile_rsp_q[2:0],1'b0}+1'b1] <=
-                      compact_shift1;
-                    weight_zero_q[{profile_rsp_q[2:0],1'b0}+1'b1] <=
-                      {{4{l1_rsp_rdata_i[59]}},l1_rsp_rdata_i[59:56]};
-                  end
-                end else begin
-                  weight_multiplier_q[profile_rsp_q[3:0]] <=
-                    l1_rsp_rdata_i[30:0];
-                  weight_shift_q[profile_rsp_q[3:0]] <=
-                    l1_rsp_rdata_i[39:32];
-                  weight_zero_q[profile_rsp_q[3:0]] <=
-                    l1_rsp_rdata_i[47:40];
-                end
               end
             end
 
