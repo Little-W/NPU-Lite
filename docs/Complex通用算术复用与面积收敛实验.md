@@ -60,3 +60,12 @@ CModel Online PV仍为粗粒度`cme_lanes`/pipeline估计，不是上述RTL微�
 新INIT的8,192个物理pair发射相对于83,728总周期，比例约9.78%；这只是pair发射周期/完整任务的结构指标，不等同于累积在途FMA活跃率，也不能表示DDR饱和。随机/稳态接口192pairs/194cycles表明共享器本身可连续发射，但score读取、EXP标量计算与PV读取的串行组织没有让它持续满载。因此**共享算术本身是有约3.8%长切片延迟代价的面积取舍**；后续要流水这些供给阶段、与无关Matrix tile重叠，不应把单score UPDATE加速推广为完整token加速。
 
 完整实验全部在远端执行。结果：`cache_final.exit=0`、`long128.launch.log`两variant TEST_PASS；原始日志`{scalar,candidate}.long128.run.log`、`candidate.cache_final.run.log`、`leaf_cache_{validated_snapshot,pipeline_snapshot}.run.log`，综合`cache_ooc/`与本地小报告副本`cache_reports/`。未做同包DDR完整token新旧A/B；2token/s、DDR90%、全任务PE95%仍待验证。
+
+
+## 四bank小查找表与请求地址流水补充
+
+2026-10-08的新通用实验把controller内256-byte表提取为四单写bank，保持九异步读、byte构建和word预加载。拆掉原多写FF表后，slow controller从17,089 LUT降至最终8,838。表自身767 LUT（其中432为浅LUTRAM）、0 FF，逻辑容量256 B；其它大容量缓存仍使用BRAM。没有减少lane或裁剪Norm/Softmax/FP16通用能力。
+
+第一候选50,279 LUT，但120MHz setup−0.366ns，最差是Online PV组合地址/cache-hit/request-FIFO反馈，故未直接合入。改为numerator物理地址寄存步进后，最终 **50,193 LUT、34,785 FF、84 DSP、12 BRAM tile、898 LUTRAM**；120MHz setup **+0.455ns/TNS0**，hold−0.052ns/205 endpoints仍失败。对生产58,583减8,390（14.32%），同一engine TB37条周期/结果记录相同，128-score三任务仍83,728/84,351/655。新增四bankunit74,304比较、1/9端口lint及请求反压1,745周期保持检查通过。
+
+最终23源hash与生产一致，完整证据在`.work/complex_lut_banks_20261008/`：`reports/`为负setup第一版、`pointer_reports/`为最终版，`pointer_cycle_comparison.json`、`production_match.json`、`pointer.stall.backpressure.run.log`。Matrix+Complex OOC预算和103,305，续跑70,000目标仍未达成；不是SoC同次综合，不宣称2token/s或整个token的利用率已通过。

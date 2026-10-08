@@ -8,7 +8,14 @@ module npu_complex_controller #(
   // never issue the legacy generic Softmax or STAT commands. Keep those
   // commands available to standalone/general users, while allowing the SoC
   // profile to make their decode paths unreachable at elaboration.
-  parameter bit ENABLE_GENERIC_SOFTMAX_STAT = 1'b1
+  parameter bit ENABLE_GENERIC_SOFTMAX_STAT = 1'b1,
+  // Raw FP32 payload normalization is part of the generic controller ABI.
+  // Qwen's NORM commands use the quantized INT16 path, so FPGA Qwen builds
+  // may constant-prune the unused raw-float recognition and datapath branches.
+  parameter bit ENABLE_RAW_FP32_NORM = 1'b1,
+  // Qwen RMSNorm uses function 6. The model-specific controller profile may
+  // reject LayerNorm function 5 and prune its mean/variance datapath.
+  parameter bit ENABLE_LAYER_NORM = 1'b1
 ) (
   input  logic          clk_i,
   input  logic          reset_n,
@@ -298,12 +305,11 @@ module npu_complex_controller #(
   logic [20:0] qparam_addr_q;
   logic signed [31:0] qparam_q [0:15];
 
-  // A static W4A8 model uses a fixed QACT parameter record for all 18 SiLU
-  // tiles in an FFN layer.  Cache the exact legacy-RTL result for every INT8
-  // source code once, then reuse it without changing the arithmetic result.
-  // The array has no reset because cache_valid is the architectural owner;
-  // synthesis may map this 2-Kbit store to distributed RAM.
-  (* ram_style = "distributed" *) logic [7:0] qact_lut_q [0:255];
+  // The cache is a generic 256-byte INT8 mapping. Four single-write byte
+  // banks allow both one-code builds and four-code static preloads without
+  // turning the nine asynchronous lookup ports into a register mux table.
+  wire [71:0] qact_lut_read_data;
+  wire [7:0] qact_lut_scalar_value = qact_lut_read_data[71:64];
   logic qact_lut_build_active_q;
   logic [7:0] qact_lut_build_index_q;
   logic [5:0] qact_lut_preload_word_q;
@@ -368,14 +374,14 @@ module npu_complex_controller #(
   wire [7:0] qact_lut_lookup_index = src0_value_q[7:0] ^ 8'h80;
   assign qact_lut_cache_valid_o = qact_lut_cache_valid_q;
   assign qact_lut_cache_params_addr_o = qact_lut_cache_params_addr_q;
-  assign qact_lut_value0_o = qact_lut_q[qact_lut_index0_i];
-  assign qact_lut_value1_o = qact_lut_q[qact_lut_index1_i];
-  assign qact_lut_value2_o = qact_lut_q[qact_lut_index2_i];
-  assign qact_lut_value3_o = qact_lut_q[qact_lut_index3_i];
-  assign qact_lut_value4_o = qact_lut_q[qact_lut_index4_i];
-  assign qact_lut_value5_o = qact_lut_q[qact_lut_index5_i];
-  assign qact_lut_value6_o = qact_lut_q[qact_lut_index6_i];
-  assign qact_lut_value7_o = qact_lut_q[qact_lut_index7_i];
+  assign qact_lut_value0_o = qact_lut_read_data[0 +: 8];
+  assign qact_lut_value1_o = qact_lut_read_data[8 +: 8];
+  assign qact_lut_value2_o = qact_lut_read_data[16 +: 8];
+  assign qact_lut_value3_o = qact_lut_read_data[24 +: 8];
+  assign qact_lut_value4_o = qact_lut_read_data[32 +: 8];
+  assign qact_lut_value5_o = qact_lut_read_data[40 +: 8];
+  assign qact_lut_value6_o = qact_lut_read_data[48 +: 8];
+  assign qact_lut_value7_o = qact_lut_read_data[56 +: 8];
   wire generic_softmax_mode = ENABLE_GENERIC_SOFTMAX_STAT &&
       opcode_q == NPU_COMPLEX_SOFTMAX;
   wire generic_stat_mode = ENABLE_GENERIC_SOFTMAX_STAT &&
@@ -388,7 +394,8 @@ module npu_complex_controller #(
    * matching INT32 containers hold IEEE binary32 payloads and every scale is
    * one.  It lets an MQR4 FP32 epilogue remain in the shared Complex math
    * pipeline instead of being rounded into the legacy fixed-point path. */
-  wire raw_fp32_norm = opcode_q == NPU_COMPLEX_NORM && !qnorm_mode &&
+  wire raw_fp32_norm = ENABLE_RAW_FP32_NORM &&
+      opcode_q == NPU_COMPLEX_NORM && !qnorm_mode &&
       desc_q[16'haf * 8] &&
       src0_dtype == NPU_DTYPE_INT32 && src1_dtype == NPU_DTYPE_INT32 &&
       dst_dtype == NPU_DTYPE_INT32 &&
@@ -424,6 +431,7 @@ module npu_complex_controller #(
     {7'd0, compact_a_group_count, 3'b000};
   wire [31:0] valid_length = desc_q[16'h48 * 8 +: 32];
   wire [31:0] function_mode = desc_q[16'h4c * 8 +: 32];
+  wire layer_norm_mode = ENABLE_LAYER_NORM && (function_mode == 32'd5);
   wire [19:0] src0_row_stride = desc_q[16'h50 * 8 +: 20];
   wire [19:0] src1_row_stride = desc_q[16'h54 * 8 +: 20];
   wire [19:0] src2_row_stride = desc_q[16'h58 * 8 +: 20];
@@ -545,7 +553,8 @@ module npu_complex_controller #(
       NPU_COMPLEX_SOFTMAX:
         return ENABLE_GENERIC_SOFTMAX_STAT && function_value == 4;
       NPU_COMPLEX_NORM:
-        return function_value == 5 || function_value == 6;
+        return (ENABLE_LAYER_NORM && function_value == 5) ||
+               function_value == 6;
       NPU_COMPLEX_ROPE:
         return function_value == 15;
       NPU_COMPLEX_STAT:
@@ -887,7 +896,7 @@ module npu_complex_controller #(
         math_operation = MATH_ADD;
         math_operand0 = fp_lane_selected;
         math_operand1 = opcode_q == NPU_COMPLEX_NORM &&
-                        phase_q == PH_NORM_ACC && function_mode == 5
+                        phase_q == PH_NORM_ACC && layer_norm_mode
           ? fp_src0_q : math_rsp_result;
       end
       MA_NORM_SQUARE: begin
@@ -919,7 +928,7 @@ module npu_complex_controller #(
       MA_NORM_VALUE: begin
         math_operation = MATH_ADD;
         math_operand0 = math_rsp_result;
-        math_operand1 = function_mode == 5 ? fp_src2_q : 32'd0;
+        math_operand1 = layer_norm_mode ? fp_src2_q : 32'd0;
       end
       MA_WELFORD_DELTA: begin
         math_operation = MATH_SUB;
@@ -1176,6 +1185,22 @@ module npu_complex_controller #(
   );
 
 
+
+  npu_byte_lookup_table #(.READ_PORTS(9)) u_qact_lookup_table (
+    .clk_i(clk_i),
+    .byte_write_i(qact_lut_store_d),
+    .byte_addr_i(qact_lut_store_index_d),
+    .byte_data_i(qact_lut_store_value_d),
+    .row_write_i(state_q == ST_QACT_LUT_PRELOAD && mem_rsp_valid_i &&
+        mem_rsp_ready_o && mem_rsp_status_i == 0),
+    .row_addr_i(qact_lut_preload_word_q),
+    .row_data_i(mem_rsp_element_i[31:0]),
+    .read_addr_i({qact_lut_lookup_index, qact_lut_index7_i,
+        qact_lut_index6_i, qact_lut_index5_i, qact_lut_index4_i,
+        qact_lut_index3_i, qact_lut_index2_i, qact_lut_index1_i,
+        qact_lut_index0_i}),
+    .read_data_o(qact_lut_read_data)
+  );
 
   function automatic logic phase_writes_tensor(input logic [3:0] phase);
     return phase == PH_ELEMENT || phase == PH_SOFT_OUT ||
@@ -1473,7 +1498,7 @@ module npu_complex_controller #(
                      opcode_q == NPU_COMPLEX_ROPE) &&
                     !dtype_valid(src1_dtype)) ||
                    (opcode_q == NPU_COMPLEX_NORM &&
-                    function_mode == 5 &&
+                    layer_norm_mode &&
                     !dtype_valid(src2_dtype)) ||
                    !dtype_valid(dst_dtype) ||
                    numeric_cfg[9:8] != 0 ||
@@ -1531,7 +1556,7 @@ module npu_complex_controller #(
         ST_CHECK_ADDR: begin
           if (stats_mode != 0 &&
                    !(opcode_q == NPU_COMPLEX_NORM &&
-                     function_mode == 5))
+                     layer_norm_mode))
             begin status_d = NPU_STATUS_BAD_DESC; fault_addr_d = 48'd0; state_d = ST_DONE; end
           else if (src0_base[63:20] != 0 || dst_base[63:20] != 0 ||
                    ((opcode_q == NPU_COMPLEX_ADD_RESCALE ||
@@ -1540,7 +1565,7 @@ module npu_complex_controller #(
                      opcode_q == NPU_COMPLEX_ROPE) &&
                     src1_base[63:20] != 0) ||
                    (opcode_q == NPU_COMPLEX_NORM &&
-                    function_mode == 5 && src2_base[63:20] != 0) ||
+                    layer_norm_mode && src2_base[63:20] != 0) ||
                    (mask_mode == 1 && mask_base[63:20] != 0) ||
                    (mask_mode == 3 &&
                     valid_length_base[63:20] != 0) ||
@@ -1562,7 +1587,7 @@ module npu_complex_controller #(
                      opcode_q == NPU_COMPLEX_ROPE) &&
                     src1_row_stride_high) ||
                    (opcode_q == NPU_COMPLEX_NORM &&
-                    function_mode == 5 &&
+                    layer_norm_mode &&
                     src2_row_stride_high) ||
                    (generic_softmax_mode &&
                     mask_mode == 1 &&
@@ -1579,7 +1604,7 @@ module npu_complex_controller #(
                      opcode_q == NPU_COMPLEX_ROPE) &&
                     !length_fits_l1(length, src1_dtype)) ||
                    (opcode_q == NPU_COMPLEX_NORM &&
-                    function_mode == 5 &&
+                    layer_norm_mode &&
                     !length_fits_l1(length, src2_dtype)))
             begin status_d = NPU_STATUS_ADDR_FAULT; fault_addr_d = 48'd0; state_d = ST_DONE; end
           else if ((rows == 0 || length == 0) &&
@@ -1723,7 +1748,7 @@ module npu_complex_controller #(
                     !saturate_enable || overflow_mode != 0 ||
                     src0_dtype != src1_dtype ||
                     src0_dtype != dst_dtype ||
-                    (function_mode == 5 &&
+                    (layer_norm_mode &&
                      src0_dtype != src2_dtype) ||
                     epsilon_bits != 0 ||
                     (src0_dtype != NPU_DTYPE_INT4 &&
@@ -1734,7 +1759,7 @@ module npu_complex_controller #(
                    (src0_dtype == NPU_DTYPE_INT32 ||
                     src1_dtype == NPU_DTYPE_INT32 ||
                     dst_dtype == NPU_DTYPE_INT32 ||
-                    (function_mode == 5 && src2_dtype == NPU_DTYPE_INT32)) &&
+                    (layer_norm_mode && src2_dtype == NPU_DTYPE_INT32)) &&
                    !raw_fp32_norm)
             begin status_d = NPU_STATUS_BAD_DESC; fault_addr_d = 48'd0; state_d = ST_DONE; end
           else if (!generic_stat_mode &&
@@ -1758,7 +1783,7 @@ module npu_complex_controller #(
                       opcode_q == NPU_COMPLEX_NORM) &&
                      !fp32_finite_positive(src1_scale_bits)) ||
                     (opcode_q == NPU_COMPLEX_NORM &&
-                     function_mode == 5 &&
+                     layer_norm_mode &&
                      !fp32_finite_positive(src2_scale_bits))))
             begin status_d = NPU_STATUS_BAD_DESC; fault_addr_d = 48'd0; state_d = ST_DONE; end
           else if (opcode_q == NPU_COMPLEX_NORM && !qnorm_mode &&
@@ -2196,7 +2221,7 @@ module npu_complex_controller #(
               !fp32_finite_positive(qparam_q[2]) ||
               !fp32_finite_positive(qparam_q[4]) ||
               !fp32_finite_positive(qparam_q[5]) ||
-              (function_mode == 5 &&
+              (layer_norm_mode &&
                !fp32_finite_positive(qparam_q[3])) ||
               (function_mode == 6 &&
                (qparam_q[3] != 0 || qparam_q[8] != 0)))
@@ -2205,7 +2230,7 @@ module npu_complex_controller #(
                    (!fits_signed_dtype(qparam_q[6], src0_dtype) ||
                     !fits_signed_dtype(qparam_q[7], src0_dtype) ||
                     !fits_signed_dtype(qparam_q[9], src0_dtype) ||
-                    (function_mode == 5 &&
+                    (layer_norm_mode &&
                      !fits_signed_dtype(qparam_q[8], src0_dtype))))
             state_d = ST_DONE;
           else
@@ -2439,7 +2464,7 @@ module npu_complex_controller #(
             else begin
               if (opcode_q == NPU_COMPLEX_ROPE) begin
                 state_d = ST_ROPE_CAPTURE;
-              end else if (phase_q == PH_NORM_OUT && function_mode == 5) begin
+              end else if (phase_q == PH_NORM_OUT && layer_norm_mode) begin
                 if (src2_addr_q[20])
                   begin status_d = NPU_STATUS_ADDR_FAULT; fault_addr_d = {27'd0, src2_addr_q}; state_d = ST_DONE; end
                 else if (crosses_beat(src2_addr_q[2:0],
@@ -2562,8 +2587,8 @@ module npu_complex_controller #(
 
         ST_COMPUTE: begin
           if (qact_lut_lookup_active) begin
-            result_d = {{56{qact_lut_q[qact_lut_lookup_index][7]}},
-                        qact_lut_q[qact_lut_lookup_index]};
+            result_d = {{56{qact_lut_scalar_value[7]}},
+                        qact_lut_scalar_value};
             state_d = ST_WRITE_REQ;
           end else if (qfp32_requant_mode) begin
             fp_tmp0_d = src0_value_q[31:0];
@@ -2650,11 +2675,11 @@ module npu_complex_controller #(
             fp_src0_d = src0_value_q[31:0];
             if (phase_q == PH_NORM_OUT) begin
               fp_src1_d = src1_value_q[31:0];
-              if (function_mode == 5)
+              if (layer_norm_mode)
                 fp_src2_d = src2_value_q[31:0];
             end
             if (phase_q == PH_NORM_ACC) begin
-              if (function_mode == 5 && stats_mode == 1)
+              if (layer_norm_mode && stats_mode == 1)
                 begin math_action_d = MA_WELFORD_DELTA; state_d = ST_MATH_REQ; end
               else if (function_mode == 6)
                 begin math_action_d = MA_NORM_SQUARE; state_d = ST_MATH_REQ; end
@@ -2662,7 +2687,7 @@ module npu_complex_controller #(
                 begin math_action_d = MA_LANE_ADD; state_d = ST_MATH_REQ; end
             end else if (phase_q == PH_NORM_VAR)
               begin math_action_d = MA_NORM_CENTER; state_d = ST_MATH_REQ; end
-            else if (function_mode == 5)
+            else if (layer_norm_mode)
               begin math_action_d = MA_NORM_CENTER; state_d = ST_MATH_REQ; end
             else
               begin math_action_d = MA_NORM_BASE; state_d = ST_MATH_REQ; end
@@ -2836,7 +2861,7 @@ module npu_complex_controller #(
                     begin math_action_d = MA_SOFT_DIFF; state_d = ST_MATH_REQ; end
 
                   PH_NORM_ACC: begin
-                    if (function_mode == 5 && stats_mode == 1)
+                    if (layer_norm_mode && stats_mode == 1)
                       begin math_action_d = MA_WELFORD_DELTA; state_d = ST_MATH_REQ; end
                     else if (function_mode == 6)
                       begin math_action_d = MA_NORM_SQUARE; state_d = ST_MATH_REQ; end
@@ -2859,7 +2884,7 @@ module npu_complex_controller #(
                 fp_src1_d = math_rsp_result;
                 if (phase_q == PH_ELEMENT)
                   begin math_action_d = MA_ADD_VALUE; state_d = ST_MATH_REQ; end
-                else if (function_mode == 5)
+                else if (layer_norm_mode)
                   begin math_action_d = MA_SRC2_I2F; state_d = ST_MATH_REQ; end
                 else
                   begin math_action_d = MA_NORM_BASE; state_d = ST_MATH_REQ; end
@@ -3003,7 +3028,7 @@ module npu_complex_controller #(
                   end
                 end else begin
                   fp_active_inverse_d = math_rsp_result;
-                  if (function_mode == 5 && stats_mode == 0)
+                  if (layer_norm_mode && stats_mode == 0)
                     begin math_action_d = MA_MEAN_DONE; state_d = ST_MATH_REQ; end
                   else
                     begin math_action_d = MA_VARIANCE; state_d = ST_MATH_REQ; end
@@ -3329,7 +3354,7 @@ module npu_complex_controller #(
                     status_d = NPU_STATUS_SUCCESS;
                     state_d = ST_DONE;
                   end
-                end else if (function_mode == 5 && stats_mode == 1) begin
+                end else if (layer_norm_mode && stats_mode == 1) begin
                   fp_tmp2_d = fp_row_sumsq_q;
                   begin math_action_d = MA_COUNT_FP; state_d = ST_MATH_REQ; end
                 end else
@@ -3587,19 +3612,6 @@ module npu_complex_controller #(
 
   always_ff @(posedge clk_i) begin
     begin
-      if (qact_lut_store_d)
-        qact_lut_q[qact_lut_store_index_d] <= qact_lut_store_value_d;
-      if (state_q == ST_QACT_LUT_PRELOAD && mem_rsp_valid_i &&
-          mem_rsp_ready_o && mem_rsp_status_i == 0) begin
-        qact_lut_q[{qact_lut_preload_word_q, 2'b00} + 8'd0] <=
-          mem_rsp_element_i[7:0];
-        qact_lut_q[{qact_lut_preload_word_q, 2'b00} + 8'd1] <=
-          mem_rsp_element_i[15:8];
-        qact_lut_q[{qact_lut_preload_word_q, 2'b00} + 8'd2] <=
-          mem_rsp_element_i[23:16];
-        qact_lut_q[{qact_lut_preload_word_q, 2'b00} + 8'd3] <=
-          mem_rsp_element_i[31:24];
-      end
       math_action_q <= math_action_d;
       math_force_zero_q <= math_force_zero_d;
       row_q <= row_d;

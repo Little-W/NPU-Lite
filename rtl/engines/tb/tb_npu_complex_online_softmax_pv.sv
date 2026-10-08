@@ -37,6 +37,22 @@ module tb_npu_complex_online_softmax_pv;
   logic rsp_valid, rsp_ready;
   logic [63:0] rsp_rdata;
   logic [2:0] rsp_status;
+  logic memory_stall_mode;
+  logic blocked_request_q = 1'b0;
+  integer blocked_cycles = 0;
+  logic [92:0] held_request_q;
+  always @(posedge clk) begin
+    if (!reset_n) blocked_request_q <= 1'b0;
+    else begin
+      if (blocked_request_q)
+        assert(req_valid && {req_write,req_addr,req_wdata,req_wstrb} == held_request_q)
+          else $fatal(1, "online request changed under memory backpressure");
+      if(req_valid && !req_ready) blocked_cycles++;
+      blocked_request_q <= req_valid && !req_ready;
+      if(req_valid && !req_ready)
+        held_request_q <= {req_write,req_addr,req_wdata,req_wstrb};
+    end
+  end
   integer index;
   integer launch_cycles;
   integer launch_reads;
@@ -107,7 +123,7 @@ module tb_npu_complex_online_softmax_pv;
   npu_pipelined_memory_model #(
     .ADDR_W(20), .MEM_BYTES(65536), .QUEUE_DEPTH(16), .RESPONSE_LATENCY(2)
   ) l1 (
-    .clk_i(clk), .reset_n(reset_n), .stall_mode_i(1'b0),
+    .clk_i(clk), .reset_n(reset_n), .stall_mode_i(memory_stall_mode),
     .req_valid_i(req_valid), .req_ready_o(req_ready),
     .req_write_i(req_write), .req_addr_i(req_addr),
     .req_wdata_i(req_wdata), .req_wstrb_i(req_wstrb),
@@ -189,6 +205,7 @@ module tb_npu_complex_online_softmax_pv;
   endtask
 
   initial begin
+    memory_stall_mode = $test$plusargs("stall");
     clk = 1'b0;
     reset_n = 1'b0;
     task_valid = 1'b0;
@@ -369,6 +386,9 @@ module tb_npu_complex_online_softmax_pv;
                index, get32('he814 + index * 4));
     end
 
+    if(memory_stall_mode && blocked_cycles == 0)
+      $fatal(1, "memory backpressure was not exercised");
+    $display("ONLINE_BACKPRESSURE stall=%0d blocked_cycles=%0d",memory_stall_mode,blocked_cycles);
     $display("tb_npu_complex_online_softmax_pv PASS progress=%0d sum=%h",
              done_progress, get32('hd00c));
     $finish;

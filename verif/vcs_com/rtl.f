@@ -37,6 +37,7 @@
 /home/etc/FPGA/Transformer_NPU/rtl/engines/complex/npu_complex_int8_lut_stream.sv
 /home/etc/FPGA/Transformer_NPU/rtl/engines/complex/npu_complex_int8_argmax_stream.sv
 /home/etc/FPGA/Transformer_NPU/rtl/engines/complex/npu_complex_quant_stream.sv
+/home/etc/FPGA/Transformer_NPU/rtl/common/npu_byte_lookup_table.sv
 /home/etc/FPGA/Transformer_NPU/rtl/engines/complex/npu_complex_controller.sv
 /home/etc/FPGA/Transformer_NPU/rtl/engines/complex/npu_complex_engine.sv
 /home/etc/FPGA/Transformer_NPU/rtl/common/npu_sync_sdp_ram.sv

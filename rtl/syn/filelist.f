@@ -69,6 +69,7 @@ rtl_snapshot/engines/complex/npu_complex_rope_stream.sv
 rtl_snapshot/engines/complex/npu_complex_int8_lut_stream.sv
 rtl_snapshot/engines/complex/npu_complex_int8_argmax_stream.sv
 rtl_snapshot/engines/complex/npu_complex_quant_stream.sv
+rtl_snapshot/common/npu_byte_lookup_table.sv
 rtl_snapshot/engines/complex/npu_complex_controller.sv
 rtl_snapshot/engines/complex/npu_complex_engine.sv
 

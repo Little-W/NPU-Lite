@@ -458,6 +458,7 @@ complex-online-softmax-pv:
 		complex/npu_complex_online_softmax_pv.sv \
 		tb/npu_pipelined_memory_model.sv tb/tb_npu_complex_online_softmax_pv.sv
 	$(OBJ_ROOT)/complex-online-softmax-pv/Vtb_npu_complex_online_softmax_pv
+	$(OBJ_ROOT)/complex-online-softmax-pv/Vtb_npu_complex_online_softmax_pv +stall
 
 complex-fp32-sum-stream:
 	mkdir -p $(OBJ_ROOT)
@@ -492,6 +493,7 @@ complex:
 		complex/npu_complex_int8_argmax_stream.sv \
 		complex/npu_complex_quant_stream.sv \
 		complex/npu_complex_online_softmax_pv.sv \
+		../common/npu_byte_lookup_table.sv \
 		complex/npu_complex_controller.sv \
 		complex/npu_complex_engine.sv \
 		$(MEM) tb/tb_npu_complex_engine.sv
@@ -564,6 +566,7 @@ lint: mv-infra-lint
 		complex/npu_complex_int8_argmax_stream.sv \
 		complex/npu_complex_quant_stream.sv \
 		complex/npu_complex_online_softmax_pv.sv \
+		../common/npu_byte_lookup_table.sv \
 		complex/npu_complex_controller.sv \
 		complex/npu_complex_engine.sv
 

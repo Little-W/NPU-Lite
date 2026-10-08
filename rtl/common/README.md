@@ -20,3 +20,8 @@ npu_sync_fifo #(.WIDTH(64), .DEPTH(8)) u_read_fifo (...);
 `npu_sync_sdp_ram` 的同址同时读写返回旧数据；调用者必须保证地址在范围内。FIFO 的满队列替换读取下一槽、写入刚弹出的槽，两者不同址，不依赖 RAM 的冲突转发。
 
 运行 `make -C rtl/common test lint` 验证深度 1/2/3/5/16/255/512 的队列次序、满时替换、反压、回绕与清空。实际 RAM 映射及面积仍须通过对应参数的综合报告核查。
+
+
+`npu_byte_lookup_table` 是小容量256字节映射表，`READ_PORTS` 默认9（八向量读、一个标量读）。索引低2位选择byte bank，高6位选择64行；四bank各只有一个同步写端口，可每拍写一个byte或预加载一个32-bit word。两种写请求同时出现时word预加载优先；读为组合读，写入在时钟沿提交，不复位载荷，调用者用cache-valid管理可见性。它不适合作为大容量数据RAM；浅表的多读端口会复制少量LUTRAM，最终资源必须检查综合报告。
+
+运行 `make -C rtl/common lookup-table` 检查所有索引、九并行读、随机byte/word覆盖和写优先级；`make -C rtl/common lint` 同时检查1/9读端口实例。Complex的静态和运行时生成INT8激活表复用此模块，数值和流水延迟不变。

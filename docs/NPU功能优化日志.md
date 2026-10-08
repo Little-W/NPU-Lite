@@ -6616,3 +6616,12 @@ K4864/N16 的真实四 PE、单请求 L1、38 group 独立整数对照：child 1
 numerator读缓存改用物理64-bit beat地址及地址bit2选择FP32半字，修复state基址4字节对齐时错误命中相邻lane的既有叶模块故障。生产顶层仍要求64字节对齐，没有放宽ISA或增加特殊模型布局。原scalar、共享vector两种实现均通过既有128-score/尾片/非对齐叶模块回归；共享版完整engine、所有64 lane、变化max的UPDATE解析oracle通过。
 
 额外同输入全engine128-score测试：scalar四FMA与共享两FMA的INIT为79,376/83,728，UPDATE为81,292/84,351，FINAL为1,946/655cycles。三阶段合计162,614/168,734（共享版慢3.76%），输出全64 lane均为`lane−28.5`。双FMA稳态192pair/194cycles已达结构下界，但长任务仍有大量scalar EXP/读控制间隙，不能以双FMA少量活跃指令证明任务流水饱和。保留共享的面积折中；后续优先流水score/EXP/PV读取而非进一步削减Matrix PE或宣称无性能损失。原始日志`.work/complex_pair_share_20261008/{scalar,candidate}.long128.run.log`；通用OOC及源hash见面积日志7.169。
+
+
+### 小表单写bank与Online PV寄存地址步进（2026-10-08）
+
+Complex通用INT8 lookup table改为四byte bank；byte写和word预加载维持原任务流程，八向量读及一个标量读、signed-code索引和全部256码结果不变。提取标准小存储子模块，载荷不复位，cache-valid仍由原控制器管理；不改变ISA或CModel数值/周期合同。同时保留engine已使用的默认开启raw-FP32/LayerNorm配置接口，generic测试与综合没有裁剪这些算子。
+
+Online numerator地址从每请求重算state+16+4×lane，改为task开始登记state+16、每个成功读退休递增4的20-bit指针；命中key仍是物理beat，4字节对齐情况下半字选择正确。请求反压不推进指针，没有额外状态或周期。周期性L1 ready停顿/可变响应延迟回归确认1,745个受阻周期中请求保持；128-score、尾片、非对齐及全64-lane独立oracle通过。
+
+远端单元表74,304次读写比较、1/9端口严格lint、完整engine回归及生产Makefile lookup/lint通过。与原双FMA生产基线对照，37条任务计时和结果行完全一致；INIT83,728、UPDATE84,351、FINAL655等128-score周期不变。保留原共享结构相对四FMA的长切片代价，不用这轮局部保持周期声称全模型吞吐提升。日志及23源身份`.work/complex_lut_banks_20261008/`，面积/时序只记面积日志7.170。

@@ -2504,3 +2504,22 @@ INT16单任务 INIT 827→861、UPDATE 2,743→2,777、FINAL 1,946→1,946；该
 最终22源generic OOC：**58,583 LUT、36,824 FF、84 DSP、12 BRAM tile、466 LUTRAM**；120MHz setup WNS **+0.062 ns/TNS0**，hold **−0.052 ns/205 endpoints/THS−3.879 ns**。相对初始通用60,975 LUT净减 **2,392（3.92%）**。setup为正仍不代表hold或全FPGA通过。Matrix53,112+Complex58,583预算和 **111,695 LUT**，距80,000仍差31,695；非全SoC综合。
 
 四FMA/双FMA同输入128-score、64非均匀lane回归全部通过。共享流水完整INIT→UPDATE→FINAL从162,614增到168,734周期（+3.76%），明确记录长切片性能代价；不能用单score状态缩放加速宣称完整模型更快。最终报告与22/22生产hash核对在`.work/complex_pair_share_20261008/cache_reports/`、`cache_production_match.json`，协议/叶模块/完整engine及128-score日志同目录保留。
+
+
+### 7.170  Complex 四byte bank查表及Online地址指针：通用面积/时序双收益（2026-10-08）
+
+前述generic Complex58,583 LUT的slow controller仍占17,089 LUT/5,128 FF。256-byte INT8表用一个byte写加四个动态索引word预加载写、九个组合读描述，综合后没有成为RAM；四写端口描述使小表变成寄存器及大选择网络。本轮提取34行通用`npu_byte_lookup_table`：四bank×64行×8bit，各bank一个同步写口，保持八向量读+一个标量读；每拍byte更新或32-bit预加载，不改变ISA、opcode、数值或查表延迟。不用模型裁剪。浅表读副本为432 LUTRAM，逻辑容量仍只有256 B；这不是把L1或大数据FIFO迁入LUTRAM。
+
+同源Vivado2024.2/xc7a200tfbg484-3/threads2、综合前120MHz clock8.333ns/uncertainty0.235ns：
+
+| 实现 | LUT | FF | DSP / BRAM tile | LUTRAM | setup WNS / TNS | hold WHS / endpoints |
+| --- | ---: | ---: | --- | ---: | --- | --- |
+| 生产缓存修复基线 | 58,583 | 36,824 | 84 / 12 | 466 | +0.062 / 0ns | −0.052 / 205 |
+| 仅四bank查表 | 50,279 | 34,771 | 84 / 12 | 898 | **−0.366 / −4.156ns** | −0.052 / 205 |
+| 加numerator递增寄存地址 | **50,193** | **34,785** | 84 / 12 | 898 | **+0.455 / 0ns** | −0.052 / 205 |
+
+仅bank版省8,304 LUT却让既有Online PV `dst_base→两次地址相加→num cache-hit→请求FIFO`成为负setup路径，未直接合入。新增20-bit numerator读地址寄存器：task初始化state+16，每个成功退休元素递增4 B，去掉cache命中判断前的base/offset相加；没有增加状态或访问周期。最终较基线净减 **8,390 LUT（14.32%）/2,039 FF**，较仅bank版再减86 LUT；setup改善0.393ns。最终slow controller8,838 LUT/3,076 FF，其中table767 LUT（335 logic+432 RAM）、0 FF；Online叶2,142 LUT。父子包含关系不得叠加。hold THS仍−3.964ns，未通过全部时序，更非完整FPGA部署通过。
+
+四bank单元74,304次独立oracle比较、1/9端口严格lint、完整engine/全部256INT8码、静态表预加载/生成缓存/最大值变化UPDATE、128-score全64-lane全部通过；37条任务周期/结果记录与基线完全相同。额外叶模块4-byte对齐、尾片及周期性反压通过，确认1,745受阻请求周期的地址/载荷保持。证据`.work/complex_lut_banks_20261008/`，第一版`reports/`保留判负时序，最终`pointer_reports/`、`production_match.json`证明23/23生产RTL与OOC源一致。两个controller默认开启配置接口已由engine引用，本轮补齐其提交；generic A/B均开启，没有把关闭Norm/LayerNorm作为面积收益。
+
+Matrix53,112+Complex50,193的OOC预算和为 **103,305 LUT**。当前续跑目标为70,000，仍差33,305；此前80,000口径历史原样保留。相对通用最初Complex60,975净减10,782，但OOC求和不能代替同次SoC报告，未宣称DDR90%、PE95%或对话token/s目标完成。CPU/SoC设计和Matrix PE数量保持，SoC仅更新RTL依赖列表。

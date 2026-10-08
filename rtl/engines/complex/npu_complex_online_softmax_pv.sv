@@ -145,6 +145,10 @@ module npu_complex_online_softmax_pv #(
   logic num_cache_valid_q;
   logic [63:0] num_cache_word_q;
   logic [16:0] num_cache_beat_q;
+  // A numerator walk starts at state+16 and advances four bytes per retired
+  // element. Keeping its physical address registered removes two base/offset
+  // adders from cache-hit -> request-valid -> L1 queue feedback.
+  logic [19:0] num_read_addr_q;
   logic [31:0] cache_response_value_q;
   logic [7:0] status_q;
   logic [47:0] fault_addr_q;
@@ -297,7 +301,7 @@ module npu_complex_online_softmax_pv #(
             : src1_base_q + {4'd0, index_q, 8'd0} +
               {12'd0, lane_q, 2'b00}) :
       (read_kind_q == RD_NUM || read_kind_q == RD_FINAL_NUM)
-        ? dst_base_q + 20'd16 + {12'd0, lane_q, 2'b00} :
+        ? num_read_addr_q :
        (read_kind_q == RD_MAX ? dst_base_q + 20'd8 :
        read_kind_q == RD_SUM ? dst_base_q + 20'd12 : dst_base_q);
   wire num_cache_hit = num_cache_valid_q && num_read_kind &&
@@ -544,6 +548,7 @@ module npu_complex_online_softmax_pv #(
         value_exponent_q <= value_exponent_i;
         score_cache_valid_q <= 1'b0; value_cache_valid_q <= 1'b0;
         num_cache_valid_q <= 1'b0;
+        num_read_addr_q <= dst_base_i + 20'd16;
         cache_response_q <= 1'b0;
         index_q <= 0; lane_q <= 0; chunk_max_q <= 32'hff80_0000;
         chunk_max_i16_q <= -16'sd32768;
@@ -671,6 +676,7 @@ module npu_complex_online_softmax_pv #(
               end
             end
             RD_NUM, RD_FINAL_NUM: begin
+              num_read_addr_q <= num_read_addr_q + 20'd4;
               // Gather old numerators in the existing banked value buffer;
               // one vector MUL pass replaces 64 scalar round trips.
               if (lane_q != 6'd63) begin

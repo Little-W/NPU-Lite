@@ -585,6 +585,7 @@ engine-test:
 		engines/complex/npu_complex_int8_argmax_stream.sv \
 		engines/complex/npu_complex_quant_stream.sv \
 		engines/complex/npu_complex_online_softmax_pv.sv \
+		common/npu_byte_lookup_table.sv \
 		engines/complex/npu_complex_controller.sv \
 		engines/complex/npu_complex_engine.sv \
 		tb/tb_npu_engines.sv

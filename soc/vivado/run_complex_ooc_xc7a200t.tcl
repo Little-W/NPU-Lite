@@ -19,6 +19,7 @@ file mkdir $build_dir
 set sources [list \
   $root/rtl/engines/npu_engine_pkg.sv \
   $root/rtl/common/npu_sync_sdp_ram.sv \
+  $root/rtl/common/npu_byte_lookup_table.sv \
   $root/rtl/common/npu_sync_fifo.sv \
   $root/rtl/engines/complex/npu_complex_math_seq.sv \
   $root/rtl/engines/complex/npu_complex_datapath.sv \

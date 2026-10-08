@@ -32,6 +32,7 @@ rtl/control/system/npu_wdt.sv
 rtl/memory/npu_axi_mif_master.sv
 rtl/memory/npu_mif_arbiter.sv
 rtl/memory/npu_l1buf.sv
+rtl/common/npu_byte_lookup_table.sv
 rtl/engines/complex/npu_complex_controller.sv
 rtl/engines/complex/npu_complex_datapath.sv
 rtl/engines/complex/npu_mixed_fma_pipeline.sv
