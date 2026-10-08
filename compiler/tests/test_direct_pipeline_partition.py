@@ -6,12 +6,28 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'traditional'))
 from direct_pipeline_partition import (
     compact_elementwise_tile_elements, direct_weight_prefetch_ranges,
+    matrix_complex_row_tile,
 )
 import npu_model_compiler as compiler
 import integer_requant
 
 
 class DirectPipelinePartitionTests(unittest.TestCase):
+    def test_row_pipeline_aligns_complete_reduction_rows(self):
+        self.assertEqual(matrix_complex_row_tile(16, 16, 8, 8), 16)
+        self.assertEqual(matrix_complex_row_tile(32, 64, 8, 16), 4)
+        self.assertEqual(matrix_complex_row_tile(16, 8, 8, 8), 32)
+        for k in (8, 16, 32, 48, 64):
+            for n in (8, 16, 32, 48, 64):
+                for source in (8, 16, 32):
+                    for output in (8, 16, 32):
+                        tile = matrix_complex_row_tile(k, n, source, output)
+                        self.assertEqual(tile * k * source % 512, 0)
+                        self.assertEqual(tile * n * output % 512, 0)
+                        self.assertLessEqual(tile, 32)
+        # No silent byte/nibble padding when a required quantum is too large.
+        self.assertEqual(matrix_complex_row_tile(1, 1, 4, 4), 32)
+
     def test_prefetch_ranges_cover_each_byte_once_and_amortize_small_transfers(self):
         self.assertEqual(direct_weight_prefetch_ranges(8192, 256, 8), ((0, 8192),))
         for panel in (1024, 7168, 35840):

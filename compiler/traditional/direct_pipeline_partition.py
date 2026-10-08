@@ -42,3 +42,22 @@ def direct_weight_prefetch_ranges(
         return ((0, total_bytes),)
     return tuple((start, min(block_bytes, total_bytes - start))
                  for start in range(0, total_bytes, block_bytes))
+
+
+def matrix_complex_row_tile(k: int, n: int, source_bits: int,
+                            output_bits: int) -> int:
+    """Release at most one 256-element row block to the next engine.
+
+    K is completed before a row is published. Feature axes of reductions are
+    never divided here. Both Matrix endpoints retain their 64-byte alignment.
+    A transport quantum larger than 32 keeps the legacy limit: lowering still
+    rejects a genuinely unrepresentable address rather than silently pad it.
+    """
+    if k < 1 or n < 1 or source_bits not in (4, 8, 16, 32) or output_bits not in (4, 8, 16, 32):
+        raise ValueError("positive dimensions and supported element widths required")
+    quantum = lcm(512 // gcd(512, k * source_bits),
+                  512 // gcd(512, n * output_bits))
+    if quantum > 32:
+        return 32
+    budget = max(1, min(32, 256 // n))
+    return max(quantum, (budget // quantum) * quantum)

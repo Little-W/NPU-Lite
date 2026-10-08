@@ -29,7 +29,9 @@ import conv_lowering
 import l1_memory_scheduler
 import l1_bank_allocator
 import matrix_outer_product
-from direct_pipeline_partition import compact_elementwise_tile_elements
+from direct_pipeline_partition import (
+    compact_elementwise_tile_elements, matrix_complex_row_tile,
+)
 from direct_weight_prefetch import split_direct_panel_loads
 import model_artifacts
 from frontends import (
@@ -7365,6 +7367,7 @@ def lower_model_tasks(
 
 def annotate_cross_engine_pipelines(
     tasks: Sequence[VirtualTask],
+    tensors: Mapping[str, TensorInfo] | None = None,
 ) -> list[VirtualTask]:
     """Mark L1-resident Matrix results consumed by the Complex engine.
 
@@ -7380,6 +7383,7 @@ def annotate_cross_engine_pipelines(
         for name in task.reads
     }
     result: list[VirtualTask] = []
+    consumer_row_tiles: dict[str, int] = {}
     for task in tasks:
         if task.engine != "matrix" or not (set(task.writes) & complex_reads):
             result.append(task)
@@ -7401,15 +7405,38 @@ def annotate_cross_engine_pipelines(
                 }
             )
         else:
+            fields = task.descriptor.get("matrix", {})
+            row_tile = matrix_complex_row_tile(
+                int(fields.get("k", 1)), int(fields.get("n", 1)),
+                DTYPE_BITS[tensors[task.reads[0]].dtype]
+                if tensors is not None and task.reads else 32,
+                DTYPE_BITS[tensors[task.writes[0]].dtype]
+                if tensors is not None and task.writes else 32,
+            )
+            for name in task.writes:
+                consumer_row_tiles[name] = min(
+                    row_tile, consumer_row_tiles.get(name, row_tile)
+                )
             planning.update(
                 {
                     "pipeline_consumer_engine": "complex",
-                    "pipeline_row_tile": 32,
+                    "pipeline_row_tile": row_tile,
                     "pipeline_storage": "l1_resident",
                 }
             )
         result.append(replace(task, planning=planning))
-    return result
+    return [
+        replace(task, planning={
+            **task.planning,
+            "pipeline_row_tile": min(consumer_row_tiles[name]
+                                     for name in task.reads
+                                     if name in consumer_row_tiles),
+            "pipeline_producer_engine": "matrix",
+        }) if task.engine == "complex" and
+             any(name in consumer_row_tiles for name in task.reads)
+        else task
+        for task in result
+    ]
 
 
 def storage_root(name: str, tensors: Mapping[str, TensorInfo]) -> str:
@@ -8088,7 +8115,8 @@ def expand_inline_complex_task(
     )
     rows = parse_int(fields.get("rows"), f"task {task.name}.rows", 1)
     length = parse_int(fields.get("length"), f"task {task.name}.length", 1)
-    if rows <= 32 and length <= 256:
+    row_limit = min(32, int(task.planning.get("pipeline_row_tile", 32)))
+    if rows <= row_limit and length <= 256:
         return [task]
     staged_reduction = length > 256 and task.opcode in ("SOFTMAX", "NORM")
     if length > 256 and task.opcode not in (
@@ -8145,8 +8173,8 @@ def expand_inline_complex_task(
         ]
     else:
         row_ranges = [
-            (row, min(32, rows - row))
-            for row in range(0, rows, 32)
+            (row, min(row_limit, rows - row))
+            for row in range(0, rows, row_limit)
         ]
         feature_ranges = [(0, length)]
 
@@ -8517,7 +8545,7 @@ def expand_inline_matrix_task(
             "no packed-B stride field, so this axis cannot be split safely",
         )
     row_limit = (
-        32
+        int(task.planning.get("pipeline_row_tile", 32))
         if task.planning.get("pipeline_consumer_engine") == "complex"
         else 64
     )
@@ -9335,7 +9363,7 @@ def _compile_model_document_mode(
         include_runtime_transfers=not streaming,
         direct_plans=selected_direct,
     )
-    tasks = annotate_cross_engine_pipelines(tasks)
+    tasks = annotate_cross_engine_pipelines(tasks, tensors)
     if not streaming and any(
         task.planning.get("block_method") == "block_outer_product"
         for task in tasks

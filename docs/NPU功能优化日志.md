@@ -6663,3 +6663,12 @@ Complex保留两logical算术流、四resident slots和全部通用指令，底�
 新增`complex-throughput`目标：在完整engine原测试中可选16项/1cycle L1 BFM及128score Online、4row×256 Mixed长流；默认single-beat测试入口保留。长用例提取到69行SVH，源依赖复用`COMPLEX_SRCS`。`complex-shared-fma-stream`使用同一叶TB切换共享/独立后端，检查全部结果、255尾padding、L1/backend blocked payload、ADDR_FAULT drain及无reset恢复。普通和+stall所有入口远端PASS，生产25/25源hash与OOC一致。
 
 Online INIT/UPDATE/FINAL为59,792/60,351/648，反压为60,014/60,626/813；普通Mixed长流3,860/1,190/3,464，反压4,130/1,398/3,667。算术结果保持，但单FMA物理峰值降到1FP32/4FP16，普通长流较双FMA捕获请求版有2.8%～7.9%代价，必须明确记录面积折中。generic OOC46,610LUT、120MHz setup+0.455ns、hold仍负，详面积日志7.175；不是完整模型DDR吞吐验收。
+
+
+### 2026-10-08：按完整输出行配对 Matrix/Complex 分块
+
+普通 Matrix→Complex 路径不再统一等待32行。编译器按256个输出元素预算、A/C两端64-byte transport quantum选择行块，并把同一行边界传递给对应的Complex消费者。K仍完整累加；Norm/Softmax的feature轴、静态/动态scale归约语义没有拆开；RAW/WAR/WAW和最后消费者仍通过原事件依赖保证。Direct已有16列/256元素panel分块保持，未特化任何模型。该改动不自动迁移Q25FUL2独立静态链接器。
+
+远端5项partition、74项模型编译、6项CModel完整指令流水测试通过。48-token Attention的Softmax从3×32行改为6×16行，各行48个特征仍完整，既有量化输出格式不变。64×16 GEMM→SiLU同数据逐元素一致，Matrix/Complex overlap从162增为294cycles，完整调度20,688→20,636cycles（−0.251%），DMA为19,969cycles不变；Matrix active290→292，说明更多任务有少量启动代价。128行用例输出2048元素，两策略都135,923cycles、DMA134,724、overlap0，没有改善，不将小例的81.48%重叠提升称为模型吞吐提升。
+
+证据`.work/core_balance_20261008/{compiler_partition.log,compiler_model.log,compiler_cmodel_e2e.log,pipeline_comparison.json}`。结果定位为通用行流水的正向里程碑；DDR90%、完整SoC对话速度和32K语义尚未由此验收。

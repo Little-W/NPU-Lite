@@ -728,9 +728,9 @@ class EndToEndCompilerTests(unittest.TestCase):
 
         self.assertEqual(
             [operation.engine for operation in pipeline],
-            ["matrix", "complex", "matrix", "complex"],
+            ["matrix", "complex"] * 4,
         )
-        first_matrix, first_complex, second_matrix, second_complex = pipeline
+        first_matrix, first_complex, second_matrix, second_complex = pipeline[:4]
         self.assertIn(first_matrix.signal_event, first_complex.wait_events)
         self.assertNotIn(second_matrix.signal_event, first_complex.wait_events)
         self.assertIn(second_matrix.signal_event, second_complex.wait_events)
@@ -742,7 +742,7 @@ class EndToEndCompilerTests(unittest.TestCase):
         self.assertEqual(
             [operation["planning"]["pipeline_row_tile"]
              for operation in matrix_runtime],
-            [32, 32],
+            [16, 16, 16, 16],
         )
         self.assertEqual(
             {operation["planning"]["pipeline_storage"]
@@ -753,7 +753,7 @@ class EndToEndCompilerTests(unittest.TestCase):
         self.assertEqual(
             schedule["policy"], "dependency_ready_engine_interleave"
         )
-        self.assertEqual(schedule["matrix_complex_dependency_edges"], 2)
+        self.assertEqual(schedule["matrix_complex_dependency_edges"], 4)
         self.assertGreaterEqual(schedule["adjacent_cross_engine_pairs"], 2)
 
     def test_fp32_sum_uses_static_sliced_reduction_commands(self) -> None:
@@ -2588,14 +2588,14 @@ class EndToEndCompilerTests(unittest.TestCase):
             for operation in result.assembled_operations
             if operation.name.startswith("attention_softmax__rows_")
         ]
-        self.assertEqual(len(softmax_chunks), 3)
+        self.assertEqual(len(softmax_chunks), 6)
         self.assertEqual(
             [((item.payload >> 27) & 0x1F) + 1 for item in softmax_chunks],
-            [32, 32, 32],
+            [16] * 6,
         )
         self.assertEqual(
             [((item.payload >> 19) & 0xFF) + 1 for item in softmax_chunks],
-            [48, 48, 48],
+            [48] * 6,
         )
 
     def test_attention_is_expanded_without_device_fields_in_source(self) -> None:
