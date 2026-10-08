@@ -2802,3 +2802,10 @@ K4864/N16的完整MQR4三个阶段4,631→4,685cycles（+1.17%）；MQR1 grouped
 2048/1728完整集成回归PASS，补测同set冲突miss先成功4words再SLVERR、随后访问旧tag：必须重新取得正确完整payload，不得将半覆盖数据作为旧cache命中。恢复测试使用独立reset场景，避免16-slot Scheduler中故意保留的BAD_DESC状态占满；该测试修正不能计作硬件死锁修复。最初双独立写口候选8514/8842 LUT判负，仍未采用。证据`.work/descriptor_word_cache_20261009/{shared64_ooc,shared512_ooc,shared_insert_tests.json}`（远端）。全核资源收益与setup须下一次冻结综合核验。
 
 当前源码尚不含本项的Default/AreaOptimized_medium两路全SoC已在远端运行，冻结identity `2971b7cbade1b69849afde10371f44823da1e2d4a9a4b9dbd91e2c7471c49482`，包含7.187/7.188的时序流水。旧AreaOptimized_high任务运行两小时仍CPU活跃，但源已过时；明确标记为被新任务取代并终止，未将其认定为卡死或综合失败。
+
+
+### 7.191  100MHz全核后续快照与无收益 FSM 编码实验（2026-10-09）
+
+新冻结源 identity `8321130075e6bfc516cd0aae32999c233a57b2f92cb1a6b632155788488a6b54` 已在远端启动 `.work/soc_fpga_100mhz_wordcache_20261009/launch.log`，通用NPU/2048context/1MiB L1、A200-3、100MHz/Default/threads2。它含7.190的64-entry descriptor RAM，并实验性强制scalar psum和A-root cache使用block RAM；这两项mapping attribute尚未合入生产，须查看全核primitive及资源收益。不改CPU/SoC RTL，不因缓存容量减少删除指令功能。它与前两路最新流水快照并行运行，结果未完成。
+
+Complex legacy controller尝试 `fsm_encoding="sequential"`：同源完整Complex OOC两版均45573 LUT、31437 FF、79DSP、10BRAM、878LUTRAM、setup+2.157ns及hold−.017ns。Vivado未产生资源变化，normal/+stall回归均PASS，故该属性不合入、不宣称收益。实验`.work/complex_fsm_sequential_20261009/`。面积优化不能仅靠换语法或添加属性推定有效，仍以全功能回归及相同约束A/B报告决定。
