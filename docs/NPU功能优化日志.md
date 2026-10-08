@@ -6737,3 +6737,7 @@ CModel `npu_vector_validate`和assembler `encode_vector_payload`同步该乘法�
 ### Matrix 完成写入旁路一级填充与覆盖保护（2026-10-08）
 
 Matrix→Vector bypass 的成功写响应经一级寄存后插入；同一拍及下一拍的 Matrix/Vector/外部覆盖写、clear、错误响应均不能发布旧数据。pending fill 为同 beat Vector read 增加 hazard，完成 metadata 在 response 反压时保持稳定。深度2/8独立测试及完整MV generic测试通过，K256/896/4864 MQR4集成记忆通路正常及停顿测试数值、周期保持一致。可复核命令：`make -C rtl mv-memory-path-test`；编译/运行在远端。扩大请求FIFO的吞吐候选仅保留实验，因为面积增加，未进入生产RTL。面积数字见面积日志7.179。
+
+### 2026-10-09：NPU sequencer 修补流水与 32K 分块循环指令回归
+
+指令 patch 依次计算运行时 position/valid-length、整数 stride 乘积、AREF 验证与合并，再提交原有两拍指令；未 patch 的命令不增加这三拍。同步 BRAM 指令环保持入队/出队合同，guard、barrier 与 loop 不通过放宽验证规则绕过错误。远端 Verilator O3/assert 验证了原 1032 条命令、ID wrap、负 bias、尾片 patch 与 guard/loop，同时增加 32,768 和 32,767 token 的 256-chunk 循环，逐条核对地址、长度和 ONLINE 更新标志，均完成 513 条命令并正确停止。此测试验证指令控制器，不代表完整模型或长对话语义通过。面积及时序结果见面积日志 7.182，证据 `.work/sequencer_patch_pipeline_20261009/`。

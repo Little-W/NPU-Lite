@@ -2720,3 +2720,11 @@ K4864/N16的完整MQR4三个阶段4,631→4,685cycles（+1.17%）；MQR1 grouped
 综合后 `opt_design` 的 **WNS = −8.744 ns、TNS = −3576.858 ns，2606 个 setup 失败端点**；未布局 hold 为 −0.171 ns，需后续布线评估。最差路径位于 DMA `fast_src_region_limit_q → fast_after_three_prefetch_row_has_more_q`，包含当前 burst 的多级 min、后继容量减法、第二次 min 与预取计数比较，39 级逻辑、18.394 ns 数据路径。其次为 sequencer loop iteration 到错误/停止/命令寄存器使能的长链，最差 −7.152 ns。应优先隔开预取元数据的级联组合计算，再处理 sequencer 的算术与验证链；NPU 之外 RTL 不作为本轮修改对象。
 
 该任务耗时 1632.38 s，因 10,700 > 2000 LUTRAM 门禁停止，**未进入布局布线，不构成 100 MHz 部署通过**。原始层级、时序、100 条路径与内存 primitive 报告位于远端 `.work/soc_fpga_100mhz_20261008/reports/`，本机仅回收文本到同目录的 `downloaded_reports/`。源相同的 `AreaOptimized_high` 对照仍在运行。外部 AXI SoC shell 存在 154 个输入和 240 个输出无 I/O delay；实际 A200 板卡的管脚、DDR/MIG 与 I/O 约束仍须补齐，不能复用 K325T 板级约束宣称上板成功。
+
+### 7.182  Sequencer 指令修补流水：面积减少且 100 MHz OOC 通过（2026-10-09）
+
+针对通用全 SoC 中 `loop_iteration → patch arithmetic → address overflow → command/error enable` 的 −7.152 ns 长路径，将普通指令的修补拆为位置/valid-length 计算、W32×W16 位移乘法、地址验证与合并三个寄存阶段。未修补的指令仍保持原调度路径；guard、loop、barrier、任务完成与中断合同不变。源文件仍为一个 1,100 行以内的 NPU sequencer，没有 CPU/SoC RTL 修改。此前工作区中的同步 BRAM 指令环和注册头部读取一并经此次完整回归验证纳入提交。
+
+远端同源 A/B 使用 Vivado 2024.2、A200-3、Default、2 threads、综合前 10 ns / 0.200 ns、OOC 后 opt。基线 **2,025 LUT / 678 FF / 2 RAMB36 + 1 RAMB18 / 2 DSP，WNS −6.533 ns、TNS −1200.610 ns**；候选 **1,897 LUT / 761 FF / 相同 BRAM 与 DSP，WNS +0.927 ns、TNS 0**。净减少 **128 LUT（6.32%）**，增加 83 FF，OOC hold +0.101 ns。报告在 `.work/sequencer_patch_pipeline_20261009/{baseline,candidate}_ooc/`，这不是全 SoC 布局布线时序结论。
+
+原 sequencer 功能回归通过；追加实际 256 次分块循环指令流，对 32,768 与 32,767 token 的每个 chunk 检查运行时 AREF、128/127 尾片 valid-length 和 ONLINE 更新标志。两次均提交/完成 **513 条指令**且循环正确退出，完整指令环回归还覆盖 1032 条命令与 ID wrap。每个需要 patch 的指令增加三拍准备时间；本实验没有执行完整 LLM，不宣称 32K 对话语义或 token/s 已通过。正向修改纳入主仓库，后续全核需重新核实其跨模块时序。

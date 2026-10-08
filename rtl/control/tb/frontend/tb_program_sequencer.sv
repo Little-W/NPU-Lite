@@ -83,6 +83,7 @@ module tb_program_sequencer;
   logic [11:0] consumed_completion_id_q;
   logic [10:0] expected_command_index;
   logic patch_expectation;
+  logic loop_patch_expectation = 0;
   logic [63:0] patch_expected_low;
   logic [63:0] patch_expected_high;
 
@@ -353,7 +354,7 @@ module tb_program_sequencer;
               (ack_count_q <= KV_WINDOW_INDEX)) begin
             $fatal(1, "command crossed an incomplete SET_KV_WINDOW barrier");
           end
-          if ((!patch_expectation || response_index_q != 0) &&
+          if (!loop_patch_expectation && (!patch_expectation || response_index_q != 0) &&
               (captured_low_q !=
                command_memory[expected_command_index][63:0] ||
                cmd_data != command_memory[expected_command_index][127:64])) begin
@@ -363,6 +364,23 @@ module tb_program_sequencer;
               (captured_low_q != patch_expected_low ||
                cmd_data != patch_expected_high)) begin
             $fatal(1, "context patch produced the wrong AREF");
+          end
+          if (loop_patch_expectation && response_index_q < 512) begin
+            logic [127:0] expected_loop_command;
+            int unsigned chunk, valid_length;
+            chunk = response_index_q / 2;
+            if (!response_index_q[0]) begin
+              expected_loop_command = command_memory[2];
+              expected_loop_command[47:24] = 24'h100 + 24'(chunk*128*8);
+            end else begin
+              expected_loop_command = command_memory[4];
+              valid_length = runtime_valid_tokens - chunk*128;
+              if(valid_length>128) valid_length=128;
+              expected_loop_command[6:0] = 7'(valid_length-1);
+              if(chunk!=0) expected_loop_command[18:17]=2'd1;
+            end
+            if ({cmd_data,captured_low_q} !== expected_loop_command)
+              $fatal(1,"32K loop patch mismatch response=%0d expected=%h actual=%h",response_index_q,expected_loop_command,{cmd_data,captured_low_q});
           end
           response_pending_q <= 1'b1;
           response_id_q <= {2'd0, cmd_data[57:48]};
@@ -747,6 +765,32 @@ module tb_program_sequencer;
         "fixed context loop failed error=%0d submitted=%0d completed=%0d accepted=%0d processed=%0d iteration=%0d",
         error, submitted_count, completed_count, accepted_count_q,
         dut.processed_count_q, dut.loop_iteration_q);
+    end
+
+    for(int context_case=0;context_case<2;context_case++)begin
+      pulse_reset();
+      release_completions=1;
+      loop_patch_expectation=1;
+      runtime_valid_tokens=32768-context_case;
+      runtime_position=runtime_valid_tokens-1;
+      command_memory[0]=make_context_loop_begin(16'd4,8'd7);
+      command_memory[1]=make_context_patch(10'd2,2'd1,8'h92,16'd8,22'sd0);
+      command_memory[2]=make_nop(10'd3);
+      command_memory[2][47:24]=24'h100;
+      command_memory[3]=make_context_patch(10'd4,2'd2,8'h80,16'd0,22'sd0);
+      command_memory[4]=make_nop(10'd5);
+      command_memory[4][127:122]=6'd49;
+      command_memory[4][26:19]=8'd127;
+      command_memory[4][81:80]=NPU_DTYPE_INT16;
+      command_memory[4][6:0]=7'd127;
+      command_memory[5]=make_context_loop_end();
+      command_memory[6]=make_nop(10'd7);
+      launch(PROGRAM_BASE,7);
+      wait(done);
+      if(error || submitted_count!=513 || completed_count!=513 || accepted_count_q!=513 || dut.processed_count_q!=7 || dut.loop_active_q)
+        $fatal(1,"32K patch loop incomplete context=%0d error=%0d submitted=%0d completed=%0d",runtime_valid_tokens,error,submitted_count,completed_count);
+      $display("SEQ_LOOP_PATCH_PASS context=%0d submitted=%0d",runtime_valid_tokens,submitted_count);
+      loop_patch_expectation=0;
     end
 
     $display(
