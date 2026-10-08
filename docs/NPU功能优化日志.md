@@ -6567,3 +6567,10 @@ K4864/N16 的真实四 PE、单请求 L1、38 group 独立整数对照：child 1
 真实L1BUF回归修正旧W4A4测试为当前W4A8（K511尾K填零、完整INT8激活范围、独立点积oracle），同时按acceptance→DONE计时，去掉输出验证BFM的32cycles。默认/四拍尾部响应延迟均343cycles，窗口256、有效PEslot1024：窗口100%、整任务74.6%；四拍延迟确实注入且被缓冲掩蔽。普通compact-C INT8/K1/seed延续为57cycles并通过。日志`production.direct_l1_w4a8.log`；旧指令BAD_DESC失败保留`production.direct_l1.log`。
 
 通用模式补充验收：MQR4 engine/long-group 测试默认改为 `W4A8_ONLY=0`、启用 MQR1，保留参数可单独复核精简 profile。生产通用路径的 FINAL 停顿/故障、v2/v3/v4/尾列与 K256/896/4864 均通过；冻结的 seed-fold 通用基线和候选对照分别为 4,887/119/233 与 4,279/119/233 周期，完整 5,239→4,631，独立整数 oracle 一致。这排除了只在 W4A8 精简参数下取得周期收益的误判；日志 `baseline_generic_long.log` 与 `production.generic.log`。
+
+
+### 2026-10-08：Complex Online PV 算术复用候选准备（未验收）
+
+建立独立四逻辑端口→两物理 FMA 的分时复用候选：保留原 tag/lane，phase0 暂存与 phase1 原子退休，普通 FP32 双 lane / FP16 八 lane 不变；移除两个专用 online FMA 后预计可避免重复算术，新增仲裁与缓存的净面积必须以 OOC 确认。冻结 22 个源文件与完整基线；准备随机背压/响应延迟、在途 clear 协议测试及完整 Complex A/B，另计 Online INIT/FINAL 周期。向量 online 峰值四→二的削减不能隐瞒，未测完整吞吐前不宣称无性能损失。
+
+远端 SSH 代理与直接连接均超时，rsync 返回 255，未传出源文件；候选尚未编译、仿真或综合，不合入生产 RTL。轻量连接重试进程等待恢复后在远端启动，使用原子 launch lock 防止重复任务；日志 `.work/complex_pair_share_20261008/retry_remote.log`。实验设计、验收门槛与完整路径见《Complex通用算术复用与面积收敛实验》。当前 Matrix+Complex 资源预算和仍为 114,087 LUT，70,000 LUT 目标未达成。
