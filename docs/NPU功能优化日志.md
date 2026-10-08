@@ -6609,3 +6609,10 @@ K4864/N16 的真实四 PE、单请求 L1、38 group 独立整数对照：child 1
 预取不能占满整个Task Table：当未来load之间有链式事件，而当前另有已就绪的独立Matrix时，持续优先DMA会把计算留在窗口外。准入排序在一次投机DMA后优先暴露已就绪计算；真正的立即consumer和原子Complex组仍优先，只有没有计算可入窗时才继续load链。全部真依赖保留，不增加运行时CPU计算。
 
 新增有限窗口回归用8个事件串联的远期load与一个独立Matrix，要求前两个准入任务同时含DMA/Matrix，且完整图仍拓扑有序；这验证资源窗口不会退化成串行load队列。远端全模型编译74项+流水6项+窗口1项共81通过，独立提交源码的流水6+窗口1也通过。日志 `compiler.admission.bounded.full.log` / `compiler.admission.bounded.staged.log`。完整LLM图仍需同包DDR对照，不把窗口合法性和旧微基准重叠值当作新增token/s收益。
+
+
+### Online PV 物理 beat 缓存修复及长切片回归（2026-10-08）
+
+numerator读缓存改用物理64-bit beat地址及地址bit2选择FP32半字，修复state基址4字节对齐时错误命中相邻lane的既有叶模块故障。生产顶层仍要求64字节对齐，没有放宽ISA或增加特殊模型布局。原scalar、共享vector两种实现均通过既有128-score/尾片/非对齐叶模块回归；共享版完整engine、所有64 lane、变化max的UPDATE解析oracle通过。
+
+额外同输入全engine128-score测试：scalar四FMA与共享两FMA的INIT为79,376/83,728，UPDATE为81,292/84,351，FINAL为1,946/655cycles。三阶段合计162,614/168,734（共享版慢3.76%），输出全64 lane均为`lane−28.5`。双FMA稳态192pair/194cycles已达结构下界，但长任务仍有大量scalar EXP/读控制间隙，不能以双FMA少量活跃指令证明任务流水饱和。保留共享的面积折中；后续优先流水score/EXP/PV读取而非进一步削减Matrix PE或宣称无性能损失。原始日志`.work/complex_pair_share_20261008/{scalar,candidate}.long128.run.log`；通用OOC及源hash见面积日志7.169。

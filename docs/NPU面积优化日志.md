@@ -2495,3 +2495,12 @@ INT16单任务 INIT 827→861、UPDATE 2,743→2,777、FINAL 1,946→1,946；该
 完整engine、全64-lane正负/零、INT16 INIT/UPDATE/FINAL、FP32最大值由0增至ln2的解析oracle通过；后者旧state权重约1/2而非恒1。UPDATE 2,743→1,484、FINAL1,946→655cycles，是单任务/单请求L1微基准，不是完整DDR/token/s结果。源hash22/22吻合 `pipeline_production_match.json`；日志 `pipeline_ooc/`、`candidate.pipeline_final.run.log`。
 
 复核既有叶模块时另发现4字节对齐state的numerator缓存错误命中；顶层指令限定64字节对齐，以上顶层数值/面积不受影响。叶模块物理beat-key修复另行回归和综合，不能用本报告代替其源身份。当前Matrix53,112+本Complex58,547预算和111,659，仍超过80,000，不宣称部署门槛已达成。
+
+
+### 7.169  Online PV 缓存物理 beat 修复后的最终通用 OOC（2026-10-08）
+
+既有叶模块允许4字节对齐state，原numerator缓存按逻辑lane-pair命中会跨越两个物理64-bit beat。改为`read_addr[19:3]`缓存key、`read_addr[2]`选择半字；顶层ISA原64字节对齐合同不变。数值修复详见功能日志，不将此子步36 LUT回增写成纯面积收益。
+
+最终22源generic OOC：**58,583 LUT、36,824 FF、84 DSP、12 BRAM tile、466 LUTRAM**；120MHz setup WNS **+0.062 ns/TNS0**，hold **−0.052 ns/205 endpoints/THS−3.879 ns**。相对初始通用60,975 LUT净减 **2,392（3.92%）**。setup为正仍不代表hold或全FPGA通过。Matrix53,112+Complex58,583预算和 **111,695 LUT**，距80,000仍差31,695；非全SoC综合。
+
+四FMA/双FMA同输入128-score、64非均匀lane回归全部通过。共享流水完整INIT→UPDATE→FINAL从162,614增到168,734周期（+3.76%），明确记录长切片性能代价；不能用单score状态缩放加速宣称完整模型更快。最终报告与22/22生产hash核对在`.work/complex_pair_share_20261008/cache_reports/`、`cache_production_match.json`，协议/叶模块/完整engine及128-score日志同目录保留。

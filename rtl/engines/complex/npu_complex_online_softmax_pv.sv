@@ -144,8 +144,7 @@ module npu_complex_online_softmax_pv #(
   logic [6:0] value_cache_base_lane_q;
   logic num_cache_valid_q;
   logic [63:0] num_cache_word_q;
-  logic [19:0] num_cache_dst_base_q;
-  logic [4:0] num_cache_lane_pair_q;
+  logic [16:0] num_cache_beat_q;
   logic [31:0] cache_response_value_q;
   logic [7:0] status_q;
   logic [47:0] fault_addr_q;
@@ -279,7 +278,7 @@ module npu_complex_online_softmax_pv #(
           value_exponent_q,1'b1)
       : (cache_value_byte_offset[2]
           ? value_cache_word_q[63:32] : value_cache_word_q[31:0]);
-  wire [31:0] cached_num_value = lane_q[0]
+  wire [31:0] cached_num_value = read_addr[2]
       ? num_cache_word_q[63:32] : num_cache_word_q[31:0];
   wire read_response_event = state_q == ST_READ_RSP &&
       (cache_response_q || response_fire);
@@ -302,8 +301,7 @@ module npu_complex_online_softmax_pv #(
        (read_kind_q == RD_MAX ? dst_base_q + 20'd8 :
        read_kind_q == RD_SUM ? dst_base_q + 20'd12 : dst_base_q);
   wire num_cache_hit = num_cache_valid_q && num_read_kind &&
-      num_cache_dst_base_q == dst_base_q &&
-      num_cache_lane_pair_q == lane_q[5:1];
+      num_cache_beat_q == read_addr[19:3];
   wire request_cache_hit = score_cache_hit || value_cache_hit || num_cache_hit;
   wire [31:0] response_raw_value = response_byte_offset_q[2] ? l1_rsp_rdata_i[63:32] :
                                                          l1_rsp_rdata_i[31:0];
@@ -522,7 +520,7 @@ module npu_complex_online_softmax_pv #(
       score_cache_base_q <= 8'd0; value_cache_score_q <= 8'd0;
       value_cache_base_lane_q <= 7'd0; cache_response_value_q <= 32'd0;
       num_cache_valid_q <= 1'b0; num_cache_word_q <= 64'd0;
-      num_cache_dst_base_q <= 20'd0; num_cache_lane_pair_q <= 5'd0;
+      num_cache_beat_q <= 17'd0;
       response_byte_offset_q <= 3'd0;
       status_q <= NPU_STATUS_SUCCESS; fault_addr_q <= 0; progress_q <= 0;
       lane_num_valid_q <= 64'd0;
@@ -642,8 +640,7 @@ module npu_complex_online_softmax_pv #(
             end
             if (num_read_kind) begin
               num_cache_word_q <= l1_rsp_rdata_i;
-              num_cache_dst_base_q <= dst_base_q;
-              num_cache_lane_pair_q <= lane_q[5:1];
+              num_cache_beat_q <= read_addr[19:3];
               num_cache_valid_q <= 1'b1;
             end
           end
