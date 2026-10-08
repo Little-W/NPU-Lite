@@ -720,6 +720,20 @@ module npu_matrix_direct_array_datapath #(
     end
   end
 
+  // Select the result source once for each repeating row/column class.
+  // Tile location only determines the register write enable.
+  wire [RESULT_BITS-1:0] capture_class_data [0:3][0:15];
+  for (genvar row_class = 0; row_class < 4; row_class++) begin : g_capture_class
+    for (genvar column = 0; column < 16; column++) begin : g_column
+      assign capture_class_data[row_class][column] =
+          topology_i == TOPOLOGY_4X4
+          ? captured_result[(row_class*4+column%4)*RESULT_BITS +: RESULT_BITS]
+          : topology_i == TOPOLOGY_2X8
+          ? captured_result[((row_class%2)*8+column%8)*RESULT_BITS +: RESULT_BITS]
+          : captured_result[column*RESULT_BITS +: RESULT_BITS];
+    end
+  end
+
   // Each tile slot has a fixed source lane in each topology. Decode the
   // destination group once per slot rather than describing sixteen writes
   // through independent variable indices into the full tile register array.
@@ -737,14 +751,9 @@ module npu_matrix_direct_array_datapath #(
         always_ff @(posedge clk_i or negedge reset_n) begin
           if (!reset_n)
             result_tile_q[r*16+c] <= '0;
-          else if (result_capture_valid_q[RESULT_CAPTURE_STAGES-1]) begin
-            if (write_4x4)
-              result_tile_q[r*16+c] <= captured_result[((r%4)*4+c%4)*RESULT_BITS +: RESULT_BITS];
-            else if (write_2x8)
-              result_tile_q[r*16+c] <= captured_result[((r%2)*8+c%8)*RESULT_BITS +: RESULT_BITS];
-            else if (write_1x16)
-              result_tile_q[r*16+c] <= captured_result[c*RESULT_BITS +: RESULT_BITS];
-          end
+          else if (result_capture_valid_q[RESULT_CAPTURE_STAGES-1] &&
+                       (write_4x4 || write_2x8 || write_1x16))
+            result_tile_q[r*16+c] <= capture_class_data[r%4][c];
         end
       end
     end

@@ -2851,3 +2851,12 @@ CFE命令在loader最终`cmd_ready_o`握手之前保持不变。因此materializ
 同源100MHz OOC将RMS-A8的逐bit sticky判定改成prefix-OR加动态索引：Complex **45573→45982 LUT（+409）**，FF31437→31464，79DSP/10BRAM/878LUTRAM不变。normal/+stall功能两版PASS，但面积退化，不合入。证据`.work/complex_rms_prefix_sticky_20261009/`。
 
 L1普通写口把动态client mux改成grant one-hot masked-OR：**15372→17106 LUT（+1734）**，故不合入。另一候选仅移除两entry请求payload的异步reset：15372→15358 LUT仅减14，FF3923→2774，但LUTRAM402→810、setup−.092→−.153ns；不利当前LUTRAM和时序预算，同样不合入。这些是独立L1 OOC，不与全核L1面积直接相减；证据`.work/l1_request_mux_20261009/`。大面积问题不能靠语法改写推定收益。
+
+
+### 7.198  Matrix result capture 按拓扑共享数据选择（2026-10-09）
+
+原256个结果寄存槽分别把4×4、2×8、1×16拓扑选择与写使能嵌套。新实现先对重复的row-class/column选择64组数据，寄存槽只保留位置写使能。结果容量、34-bit结果、拓扑、PE数、各数据类型和写回周期保持不变，不借助额外LUTRAM。
+
+同源完整通用Matrix/Vector OOC，A200-3、Default、threads2、综合前10ns/.200ns：**48014→43497 LUT（−4517，9.41%）**，FF37717→37702，71DSP/29.5BRAM/0LUTRAM不变。setup **+1.823→+1.755ns**，TNS均0；未布局hold两版−.011ns/THS−.171ns/16端点不变，仍需全核布线核验，不能作为SoC部署通过。远端完整PE、array/context、Direct、MQR4和K=4864回归PASS（43.02秒）。初次OOC/编译因远端系统盘满退出，保存initial_storage_failure.json，释放可再生编译产物后重新运行，两次OOC均正常完成；不得将存储故障计为硬件失败。证据`.work/matrix_result_capture_share_20261009/{baseline_mv_ooc,candidate_mv_ooc,mv_tests.json}`。
+
+另试Complex mixed-FMA把异号的两个减法和同号加法写成显式major/minor、取反进位公共加法链。20000-cycle随机stall/特殊值miter及normal/+stall全Complex回归PASS，但同源Complex OOC **45573→45843 LUT（+270）**、setup+2.157→+1.842ns，故判负不合入。浮点表达式在Vivado中已能共享部分逻辑，手写加减复用不保证面积更优。证据`.work/complex_fma_shared_adder_20261009/`。
