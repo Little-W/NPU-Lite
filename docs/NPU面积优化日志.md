@@ -2486,3 +2486,12 @@ MQR4 父模块已通过注册结果总线接收部分和，Direct child 仍向 L
 setup为正，hold仍失败，不宣称完整120MHz时序或全SoC验收。随机独立两物理ready/响应延迟、四路消费停顿、飞行clear和稳态连续发射通过；96 quad稳态192 pair为194 cycles（含启动），匹配两FMA/cycle下界。完整 engine A/B、全64-lane非均匀INT16 INIT/UPDATE/FINAL通过。握手修复前跳列的负例保留，不以初次均匀TB替代验收。
 
 INT16单任务 INIT 827→861、UPDATE 2,743→2,777、FINAL 1,946→1,946；该面积里程碑自身不是吞吐提升。后续复用banked buffer的状态缩放流水是另一个候选，尚待综合。Matrix 53,112 与本Complex OOC预算和为111,814，仍超过现行80,000；OOC求和不是全SoC报告。日志 `.work/complex_pair_share_20261008/validated_ooc/`、`baseline.handshake.run.log`、`candidate.handshake.run.log`、`pair_steady.random.log` / `steady.log`，22源hash与生产全部一致：`validated_production_match.json`。
+
+
+### 7.168  Complex 状态缩放复用向量通路、删除过期 scalar 控制（2026-10-08）
+
+在7.167共享算术基础上，Online PV UPDATE的64个旧numerator乘old-scale及FINAL的64个reciprocal multiply，改为已有四bank PV→vector MUL→lane-num bank→既有输出流；移除不再可达的scalar缩放context/寄存器，不添加乘法器或大LUTRAM。相同generic22源、综合前120MHz约束，远端OOC从58,702进一步降到 **58,547 LUT（再减155）**，36,824 FF、84 DSP、12 BRAM tile；LUTRAM466不变。120MHz setup +0.063 ns/TNS0，hold−0.052 ns/205 endpoints仍未解决。相对通用原基线60,975净减2,428 LUT（3.98%），不能把OOC当全SoC资源。
+
+完整engine、全64-lane正负/零、INT16 INIT/UPDATE/FINAL、FP32最大值由0增至ln2的解析oracle通过；后者旧state权重约1/2而非恒1。UPDATE 2,743→1,484、FINAL1,946→655cycles，是单任务/单请求L1微基准，不是完整DDR/token/s结果。源hash22/22吻合 `pipeline_production_match.json`；日志 `pipeline_ooc/`、`candidate.pipeline_final.run.log`。
+
+复核既有叶模块时另发现4字节对齐state的numerator缓存错误命中；顶层指令限定64字节对齐，以上顶层数值/面积不受影响。叶模块物理beat-key修复另行回归和综合，不能用本报告代替其源身份。当前Matrix53,112+本Complex58,547预算和111,659，仍超过80,000，不宣称部署门槛已达成。

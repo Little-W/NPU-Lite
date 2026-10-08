@@ -6595,3 +6595,10 @@ K4864/N16 的真实四 PE、单请求 L1、38 group 独立整数对照：child 1
 通用编译器的dependency-ready admission保留原子Complex分片组优先，随后优先准入刚完成producer的跨引擎计算consumer，再填充合法未来DMA预取。多个独立ready load竞争时按`prefetch_first_compute_use`从早到晚，而不是仅按原始列举顺序，避免有限Task Table被遥远weight block占用。仍以原RAW/WAR/WAW span和事件约束执行，不删除整行统计/scale屏障，也不假定独立DMA读写task全双工。
 
 远端运行完整模型编译测试及6项CModel流水回归；单独抽取实际提交源码（不包含其余工作区修改）也通过全部6项数值流水回归。日志 `.work/complex_pair_share_20261008/compiler.admission.full.log` / `compiler.admission.staged.log`。现有DMA/Matrix重叠542、Matrix/Complex162、Direct/Complex98、requant/activation528cycles；这些指标与旧回归相同，证明准入调整不破坏数值和依赖，不能宣称完整模型DDR利用率或token/s已提升。
+
+
+### 2026-10-08：Online PV UPDATE/FINAL 改成共享向量流水
+
+复用已有四bank PV buffer、lane-num RAM与vector MUL/输出流，UPDATE和FINAL不再逐lane往返scalar ALU。old-scale/reciprocal只在阶段边界确定，所有numerator在issue/tag/retire流水中处理；既有SUM、max、状态格式和64个输出保持，不增加PE。清除不再使用的scalar context与寄存器。
+
+远端同源完整engine回归、全64-lane非均匀正负/零及变化max解析oracle通过；普通其他指令周期未变。两物理FMA时INT16 UPDATE2,743→1,484（−45.9%）、FINAL1,946→655（−66.3%）。综合/源身份详见面积日志7.168。CModel仍是粗粒度周期估计，没有根据本微基准伪造完整对话速率；32K/DDR/多轮对话需另验收。

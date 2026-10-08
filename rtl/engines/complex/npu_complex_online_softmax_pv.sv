@@ -84,10 +84,10 @@ module npu_complex_online_softmax_pv #(
     RD_LANE_SCORE, RD_SUM_SCORE, RD_VALUE, RD_FINAL_NUM
   } read_kind_t;
   typedef enum logic [3:0] {
-    MC_NONE, MC_OLD_DIFF, MC_OLD_EXP, MC_OLD_NUM_SCALE,
-    MC_SCORE_DIFF, MC_SCORE_EXP, MC_WEIGHT_VALUE, MC_LANE_ADD,
+    MC_NONE, MC_OLD_DIFF, MC_OLD_EXP,
+    MC_SCORE_DIFF, MC_SCORE_EXP,
     MC_SUM_SCALE, MC_SUM_DIFF, MC_SUM_EXP, MC_SUM_ADD,
-    MC_RECIP, MC_FINAL_SCALE
+    MC_RECIP
   } math_context_t;
   typedef enum logic [2:0] { WR_MAGIC, WR_MAX, WR_SUM, WR_NUM, WR_FINAL_NUM }
       write_kind_t;
@@ -109,8 +109,10 @@ module npu_complex_online_softmax_pv #(
   logic score_max_valid_q, score_max_i16_q;
   logic [31:0] score_max_fp32_q;
   logic signed [15:0] score_max_int16_q;
-  logic [31:0] score_q, value_q, weight_q, lane_acc_q, old_num_q, recip_q;
+  logic [31:0] score_q, weight_q, recip_q;
   logic [31:0] old_scale_q;
+  logic old_rescale_q;
+  logic final_scale_q;
   logic [31:0] math_result_q;
   logic [31:0] magic_response_q;
   logic magic_check_pending_q;
@@ -165,7 +167,8 @@ module npu_complex_online_softmax_pv #(
   wire vec_fma_all_valid = &vec_fma_m_valid;
   wire vec_fma_issue = (state_q == ST_VEC_MUL_ISSUE ||
                         state_q == ST_VEC_ADD_ISSUE) &&
-                       vector_issue_count_q < 5'd16;
+                       vector_issue_count_q < 5'd16 &&
+                       !(final_scale_q && state_q == ST_VEC_ADD_ISSUE);
   wire vec_fma_multiply = state_q == ST_VEC_MUL_ISSUE;
 
   function automatic [31:0] int16_to_fp32_scaled(
@@ -340,13 +343,16 @@ module npu_complex_online_softmax_pv #(
         pv_bank_read_addr[bank] = vector_base_q[5:2] + 4'd1;
     end
 
-    if (read_response_event && read_kind_q == RD_VALUE) begin
+    if (read_response_event && (read_kind_q == RD_VALUE ||
+                                read_kind_q == RD_NUM ||
+                                read_kind_q == RD_FINAL_NUM)) begin
       pv_bank_write_valid[lane_q[1:0]] = 1'b1;
       pv_bank_write_addr[lane_q[1:0]] = lane_q[5:2];
       pv_bank_write_data[lane_q[1:0]] = response_value;
     end
     if (vec_fma_all_valid &&
-        (state_q == ST_VEC_MUL_ISSUE || state_q == ST_VEC_MUL_WAIT)) begin
+        (state_q == ST_VEC_MUL_ISSUE || state_q == ST_VEC_MUL_WAIT) &&
+        !old_rescale_q) begin
       for (integer bank = 0; bank < 4; bank++) begin
         pv_bank_write_valid[bank] = 1'b1;
         pv_bank_write_addr[bank] = vec_fma_m_tag[bank][5:2];
@@ -376,17 +382,13 @@ module npu_complex_online_softmax_pv #(
     for (integer bank = 0; bank < 4; bank++) begin
       lane_num_bank_read_addr[bank] = lane_num_read_index[5:2];
       if (vec_fma_all_valid &&
-          (state_q == ST_VEC_ADD_ISSUE || state_q == ST_VEC_ADD_WAIT)) begin
+          (state_q == ST_VEC_ADD_ISSUE || state_q == ST_VEC_ADD_WAIT ||
+           (old_rescale_q && (state_q == ST_VEC_MUL_ISSUE ||
+                              state_q == ST_VEC_MUL_WAIT)))) begin
         lane_num_bank_write_valid[bank] = 1'b1;
         lane_num_bank_write_addr[bank] = vec_fma_m_tag[bank][5:2];
         lane_num_bank_write_data[bank] = vec_fma_m_result[bank][31:0];
       end
-    end
-    if (state_q == ST_MATH_RSP && math_rsp_valid &&
-        math_context_q == MC_OLD_NUM_SCALE) begin
-      lane_num_bank_write_valid[lane_q[1:0]] = 1'b1;
-      lane_num_bank_write_addr[lane_q[1:0]] = lane_q[5:2];
-      lane_num_bank_write_data[lane_q[1:0]] = math_rsp_result;
     end
   end
 
@@ -438,15 +440,11 @@ module npu_complex_online_softmax_pv #(
     case (math_context_q)
       MC_OLD_DIFF: begin math_operation = MATH_SUB; math_operand0 = running_max_q; math_operand1 = merged_max_q; end
       MC_OLD_EXP: begin math_operation = MATH_EXP; math_operand0 = math_result_q; end
-      MC_OLD_NUM_SCALE: begin math_operation = MATH_MUL; math_operand0 = old_num_q; math_operand1 = old_scale_q; end
       MC_SCORE_DIFF, MC_SUM_DIFF: begin math_operation = MATH_SUB; math_operand0 = score_q; math_operand1 = merged_max_q; end
       MC_SCORE_EXP, MC_SUM_EXP: begin math_operation = MATH_EXP; math_operand0 = math_result_q; end
-      MC_WEIGHT_VALUE: begin math_operation = MATH_MUL; math_operand0 = weight_q; math_operand1 = value_q; end
-      MC_LANE_ADD: begin math_operation = MATH_ADD; math_operand0 = lane_acc_q; math_operand1 = math_result_q; end
       MC_SUM_SCALE: begin math_operation = MATH_MUL; math_operand0 = running_sum_q; math_operand1 = old_scale_q; end
       MC_SUM_ADD: begin math_operation = MATH_ADD; math_operand0 = running_sum_q; math_operand1 = math_result_q; end
       MC_RECIP: begin math_operation = MATH_RECIP; math_operand0 = running_sum_q; end
-      MC_FINAL_SCALE: begin math_operation = MATH_MUL; math_operand0 = old_num_q; math_operand1 = recip_q; end
       default: begin end
     endcase
   end
@@ -464,7 +462,7 @@ module npu_complex_online_softmax_pv #(
       assign fma_req_a_o[vec_lane*64 +: 64] =
           {32'd0, pv_bank_rdata[vec_lane]};
       assign fma_req_b_o[vec_lane*64 +: 64] =
-          {32'd0, vec_fma_multiply ? weight_q : 32'h3f80_0000};
+          {32'd0, vec_fma_multiply ? (old_rescale_q ? (final_scale_q ? recip_q : old_scale_q) : weight_q) : 32'h3f80_0000};
       assign fma_req_c_o[vec_lane*64 +: 64] =
           {32'd0, vec_fma_multiply ? 32'd0 :
             (lane_num_bank_valid_q[vec_lane] ?
@@ -512,8 +510,9 @@ module npu_complex_online_softmax_pv #(
       chunk_max_value_q <= 32'hff80_0000;
       score_max_valid_q <= 1'b0; score_max_i16_q <= 1'b0;
       score_max_fp32_q <= 32'd0; score_max_int16_q <= -16'sd32768;
-      score_q <= 0; value_q <= 0; weight_q <= 0;
-      lane_acc_q <= 0; old_num_q <= 0; old_scale_q <= 0; recip_q <= 0;
+      score_q <= 0; weight_q <= 0;
+      old_scale_q <= 0;
+      old_rescale_q <= 1'b0; final_scale_q <= 1'b0; recip_q <= 0;
       math_result_q <= 0; magic_response_q <= 0;
       magic_check_pending_q <= 1'b0;
       write_value_q <= 0; write_addr_q <= 0;
@@ -555,6 +554,7 @@ module npu_complex_online_softmax_pv #(
         vector_base_q <= 0;
         vector_issue_count_q <= 0;
         running_max_q <= 32'hff80_0000; running_sum_q <= 0; old_scale_q <= 0;
+        old_rescale_q <= 1'b0; final_scale_q <= 1'b0;
         progress_q <= 0;
         read_kind_q <= stats_mode_i == 2 ? RD_MAGIC :
                        stats_mode_i == 1 ? RD_MAGIC : RD_SCORE;
@@ -589,9 +589,6 @@ module npu_complex_online_softmax_pv #(
             lane_num_bank_valid_q[init_lane] <=
                 lane_num_valid_q[{lane_num_read_index[5:2], 2'(init_lane)}];
         end
-        if (state_q == ST_MATH_RSP && math_rsp_valid &&
-            math_context_q == MC_OLD_NUM_SCALE)
-          lane_num_valid_q[lane_q] <= 1'b1;
         if (state_q == ST_DONE && done_ready_i) state_q <= ST_IDLE;
         if (state_q == ST_READ_REQ && request_cache_hit) begin
           cache_response_q <= 1'b1;
@@ -676,7 +673,18 @@ module npu_complex_online_softmax_pv #(
                 state_q <= ST_MAX_DRAIN;
               end
             end
-            RD_NUM: begin old_num_q <= response_value; math_context_q <= MC_OLD_NUM_SCALE; state_q <= ST_MATH_REQ; end
+            RD_NUM, RD_FINAL_NUM: begin
+              // Gather old numerators in the existing banked value buffer;
+              // one vector MUL pass replaces 64 scalar round trips.
+              if (lane_q != 6'd63) begin
+                lane_q <= lane_q + 1'b1;
+                state_q <= ST_READ_REQ;
+              end else begin
+                vector_base_q <= 6'd0;
+                vector_issue_count_q <= 5'd0;
+                state_q <= ST_VEC_MUL_PRIME;
+              end
+            end
             RD_LANE_SCORE, RD_SUM_SCORE: begin score_q <= response_value; math_context_q <=
                 read_kind_q == RD_SUM_SCORE ? MC_SUM_DIFF : MC_SCORE_DIFF; state_q <= ST_MATH_REQ; end
             RD_VALUE: begin
@@ -689,7 +697,7 @@ module npu_complex_online_softmax_pv #(
                 state_q <= ST_VEC_MUL_PRIME;
               end
             end
-            RD_FINAL_NUM: begin old_num_q <= response_value; math_context_q <= MC_FINAL_SCALE; state_q <= ST_MATH_REQ; end
+            
             default: begin status_q <= NPU_STATUS_BAD_DESC; state_q <= ST_DONE; end
           endcase
         end
@@ -728,7 +736,6 @@ module npu_complex_online_softmax_pv #(
           if (mode_q == 0 || running_sum_q == 0) begin
             lane_q <= 0;
             index_q <= 0;
-            lane_acc_q <= 0;
             old_scale_q <= 32'h3f80_0000;
             read_kind_q <= RD_LANE_SCORE;
             state_q <= ST_READ_REQ;
@@ -740,23 +747,19 @@ module npu_complex_online_softmax_pv #(
         if (state_q == ST_MATH_RSP && math_rsp_valid) begin
           math_result_q <= math_rsp_result;
           case (math_context_q)
-            MC_RECIP: begin recip_q <= math_rsp_result; lane_q <= 0; read_kind_q <= RD_FINAL_NUM; state_q <= ST_READ_REQ; end
+            MC_RECIP: begin
+              recip_q <= math_rsp_result;
+              old_rescale_q <= 1'b1; final_scale_q <= 1'b1;
+              lane_q <= 0; read_kind_q <= RD_FINAL_NUM;
+              state_q <= ST_READ_REQ;
+            end
             MC_OLD_DIFF: begin math_context_q <= MC_OLD_EXP; state_q <= ST_MATH_REQ; end
             MC_OLD_EXP: begin
               old_scale_q <= math_rsp_result;
+              old_rescale_q <= 1'b1;
               lane_q <= 0;
               read_kind_q <= RD_NUM;
               state_q <= ST_READ_REQ;
-            end
-            MC_OLD_NUM_SCALE: begin
-              if (lane_q == 63) begin
-                math_context_q <= MC_SUM_SCALE;
-                state_q <= ST_MATH_REQ;
-              end else begin
-                lane_q <= lane_q + 1'b1;
-                read_kind_q <= RD_NUM;
-                state_q <= ST_READ_REQ;
-              end
             end
             MC_SCORE_DIFF: begin math_context_q <= MC_SCORE_EXP; state_q <= ST_MATH_REQ; end
             MC_SCORE_EXP: begin
@@ -764,7 +767,6 @@ module npu_complex_online_softmax_pv #(
               math_context_q <= MC_SUM_ADD;
               state_q <= ST_MATH_REQ;
             end
-            MC_WEIGHT_VALUE, MC_LANE_ADD: begin end
             MC_SUM_SCALE: begin
               running_sum_q <= math_rsp_result;
               lane_q <= 0;
@@ -780,13 +782,19 @@ module npu_complex_online_softmax_pv #(
               read_kind_q <= RD_VALUE;
               state_q <= ST_READ_REQ;
             end
-            MC_FINAL_SCALE: begin write_kind_q <= WR_FINAL_NUM; write_addr_q <= dst_base_q + 20'd16 + {12'd0, lane_q, 2'b00}; write_value_q <= math_rsp_result; state_q <= ST_WRITE_REQ; end
-            default: begin end
+                  default: begin end
           endcase
         end
 
         if (state_q == ST_VEC_MUL_PRIME) state_q <= ST_VEC_MUL_ISSUE;
         if (state_q == ST_VEC_ADD_PRIME) state_q <= ST_VEC_ADD_ISSUE;
+        if (state_q == ST_VEC_ADD_ISSUE && final_scale_q) begin
+          lane_q <= 6'd0;
+          write_kind_q <= WR_NUM;
+          write_addr_q <= dst_base_q + 20'd16;
+          write_value_q <= lane_num_bank_rdata[0];
+          state_q <= ST_WRITE_REQ;
+        end
 
         if (vec_fma_issue && vec_fma_all_ready) begin
           vector_issue_count_q <= vector_issue_count_q + 1'b1;
@@ -803,8 +811,22 @@ module npu_complex_online_softmax_pv #(
             if (vec_fma_m_tag[0] == 6'd60) begin
               vector_base_q <= 6'd0;
               vector_issue_count_q <= 5'd0;
-              state_q <= ST_VEC_ADD_PRIME;
+              if (old_rescale_q) begin
+                if (final_scale_q) begin
+                  // PRIME reads the registered first output bank. The next
+                  // cycle commits its first word before normal WR_NUM flow.
+                  state_q <= ST_VEC_ADD_PRIME;
+                end else begin
+                  old_rescale_q <= 1'b0;
+                  math_context_q <= MC_SUM_SCALE;
+                  state_q <= ST_MATH_REQ;
+                end
+              end else state_q <= ST_VEC_ADD_PRIME;
             end
+            if (old_rescale_q)
+              for (init_lane = 0; init_lane < 4; init_lane = init_lane + 1)
+                lane_num_valid_q[
+                    vec_fma_m_tag[init_lane] + 6'(init_lane)] <= 1'b1;
           end else if (state_q == ST_VEC_ADD_ISSUE || state_q == ST_VEC_ADD_WAIT) begin
             for (init_lane = 0; init_lane < 4; init_lane = init_lane + 1)
               lane_num_valid_q[

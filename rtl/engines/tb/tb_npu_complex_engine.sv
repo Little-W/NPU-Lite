@@ -1207,6 +1207,32 @@ module tb_npu_complex_engine;
     end
     $display("ONLINE_PV_ALL64_RAW_AND_INT16_MERGE_PASS");
 
+    // A rising FP32 maximum rescales old state by exp(-ln(2)) ~= 1/2.
+    // The 64 nonuniform results must equal (0.5*old + new)/1.5.
+    put32('h38,32'h0000_008a);
+    put32('h50,32'd8); put32('h54,32'd256);
+    l1_put32('h500,32'd0);
+    for(integer pv_lane=0;pv_lane<64;pv_lane++)
+      l1_put32('h600+pv_lane*4,fp32_from_int(64'(pv_lane-32)));
+    put8('h9f,8'd0); submit_and_expect(NPU_STATUS_SUCCESS);
+    l1_put32('h500,32'h3f31_7218);
+    for(integer pv_lane=0;pv_lane<64;pv_lane++)
+      l1_put32('h600+pv_lane*4,fp32_from_int(64'(pv_lane+32)));
+    put8('h9f,8'd1); submit_and_expect(NPU_STATUS_SUCCESS);
+    put8('h9f,8'd2); submit_and_expect(NPU_STATUS_SUCCESS);
+    for(integer pv_lane=0;pv_lane<64;pv_lane++) begin
+      logic[31:0] expected_lane,error_lane;
+      expected_lane=fp32_div(fp32_add(
+          fp32_mul(fp32_from_int(64'(pv_lane-32)),32'h3f00_0000),
+          fp32_from_int(64'(pv_lane+32))),32'h3fc0_0000);
+      error_lane=fp32_abs(fp32_sub(l1_get32('h8010+pv_lane*4),expected_lane));
+      if(error_lane>32'h3a83_126f)
+        $fatal(1,"rising-max PV mismatch lane=%0d result=%h target=%h error=%h",
+               pv_lane,l1_get32('h8010+pv_lane*4),expected_lane,error_lane);
+    end
+    $display("ONLINE_PV_ALL64_RISING_MAX_PASS");
+
+
     l1.mem['h120] = 8'hff;
     l1.mem['h121] = 8'h01;
     l1.mem['h130] = 8'h01;
