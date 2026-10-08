@@ -2929,3 +2929,12 @@ MQR4 partial寄存器写口从FSM拆成每列固定使能，Matrix完整回归PA
 Complex量化两lane减为一lane虽完整normal/+stall PASS，**45573→44843 LUT（−730），FF31437→31189，DSP79→72**，但256元素QADD-INT8 **1199→1583 cycles**、QMUL-INT8 **559→687**、INT32→INT8 requant **623→751**。节省不足以抵消吞吐损失，当前保留两lane，不以功能PASS代替性能等价。证据`.work/complex_quant_single_lane_20261009/`。
 
 L1每bank 64-bit byte-enable RAM改为八个独立byte RAM，bank/address/aligned功能回归PASS；OOC **15372→15149 LUT（−223）**、FF3923→3918、256BRAM/0LUTRAM不变，但setup **−.092→−.114ns**、TNS−.745→−1.091ns，未改善当前关键时序，暂不合入。仅增加RAM_DECOMP=area则面积、时序完全不变。证据`.work/l1_byte_memory_mapping_20261009/`。上述均为独立OOC，不直接从全SoC面积扣减。
+
+
+### 7.208  L1请求元数据在入口预解码（2026-10-09）
+
+普通请求进入两entry队列时，一同保存已验证status和one-hot bank mask；bank仲裁读取队列中的元数据，避免每个bank重复对request-head之后的地址做范围/对齐/相等比较。request row/payload、1MiB容量、16个1R1W bank、仲裁公平性、错误优先级、队列credit和读响应延时均不变。非法地址仍先报alignment再报range，预解码使用完整21-bit输入，不能通过截断合法化。
+
+同源100MHz/.200ns L1 OOC **15372→14983 LUT（−389） /256 BRAM /0 LUTRAM**，另有402 SRL计入utilization的LUT-as-memory；setup **−.092→−.053ns**、失败端点21→16，但TNS−.745→−.844ns，仍需全核核验，不能称时序闭合。hold−.002ns/THS−.015ns/6端点不变。bank并发/同bank冲突/随机backpressure/非法地址、generic和64B-aligned panel地址完整回归PASS（27.77秒）。证据远端`.work/l1_predecoded_request_20261009/`。
+
+其他L1候选均不合入：ring-head改成固定head/tail虽回归PASS，面积仅 **15372→15331（−41）**，setup恶化到−.734ns/TNS−503.990ns；8192-row bank分成两个4096-row RAM后，完整bank 8192行与100000随机读写/byte-enable miter及panel回归PASS，但面积 **15617（+245）**、setup−.153ns/TNS−2.200ns。证据`.work/l1_head_tail_20261009/`及`.work/l1_bram_depth_partition_20261009/`。RAM写法需以综合与时序实测决定，不能仅因减少选择器推断收益。

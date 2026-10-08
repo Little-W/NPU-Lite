@@ -94,6 +94,10 @@ module npu_l1buf #(
   logic [20:0] request_addr_mem [CLIENTS][2];
   logic [63:0] request_wdata_mem [CLIENTS][2];
   logic [7:0] request_wstrb_mem [CLIENTS][2];
+  logic [2:0] request_status_mem [CLIENTS][2];
+  logic [BANKS-1:0] request_bank_mem [CLIENTS][2];
+  logic [BANKS-1:0] request_bank_hit [CLIENTS];
+  logic [2:0] input_status [CLIENTS];
   logic [CLIENTS-1:0] request_write_q;
   logic [20:0] request_addr_q [CLIENTS];
   logic [63:0] request_wdata_q [CLIENTS];
@@ -175,9 +179,11 @@ module npu_l1buf #(
     assign request_wstrb_q[client] = request_wstrb_mem[client][request_head_q[client]];
     assign request_bank[client] = BANK_W'(request_addr_q[client][20:3] % BANKS);
     assign request_row[client] = ROW_W'(request_addr_q[client][20:3] / BANKS);
-    assign request_status[client] = request_addr_q[client][2:0] != 0
+    assign request_status[client] = request_status_mem[client][request_head_q[client]];
+    assign request_bank_hit[client] = request_bank_mem[client][request_head_q[client]];
+    assign input_status[client] = req_addr_i[client*21 +: 3] != 0
         ? NPU_L1_PROTOCOL_ERROR
-        : request_addr_q[client] > 21'(L1_BYTES - 8)
+        : req_addr_i[client*21 +: 21] > 21'(L1_BYTES - 8)
           ? NPU_L1_ADDR_FAULT : NPU_L1_OK;
     assign rsp_read_slot[client] = rsp_count_q[client] - 1'b1;
     assign rsp_valid_o[client] = rsp_count_q[client] != 0;
@@ -219,6 +225,8 @@ module npu_l1buf #(
         request_tail_q[client] <= 1'b0;
         reserved_count_q[client] <= '0;
         for (int slot = 0; slot < 2; slot++) begin
+          request_status_mem[client][slot] <= NPU_L1_OK;
+          request_bank_mem[client][slot] <= '0;
           request_write_mem[client][slot] <= 1'b0;
           request_addr_mem[client][slot] <= '0;
           request_wdata_mem[client][slot] <= '0;
@@ -231,6 +239,10 @@ module npu_l1buf #(
         rsp_count_q[client] <= '0;
       end else begin
         if (request_push[client]) begin
+          request_status_mem[client][request_tail_q[client]] <= input_status[client];
+          for (int bank=0;bank<BANKS;bank++)
+            request_bank_mem[client][request_tail_q[client]][bank] <=
+                BANK_W'(req_addr_i[client*21+3 +: 18] % BANKS) == BANK_W'(bank);
           request_write_mem[client][request_tail_q[client]] <= req_write_i[client];
           request_addr_mem[client][request_tail_q[client]] <= req_addr_i[client*21 +: 21];
           request_wdata_mem[client][request_tail_q[client]] <= req_wdata_i[client*64 +: 64];
@@ -447,13 +459,13 @@ module npu_l1buf #(
         for (int client = 0; client < CLIENTS; client++) begin
           read_eligible[client] = request_valid_q[client] && !request_write_q[client]
               && request_credit[client] && request_status[client] == NPU_L1_OK
-              && request_bank[client] == BANK_W'(bank)
+              && request_bank_hit[client][bank]
               && !panel_capture_read_stall
               && !(panel_request_execute && panel_bank_enable[bank] &&
                    (!panel_stage_write_q || panel_bank_row[bank] == request_row[client]));
           write_eligible[client] = request_valid_q[client] && request_write_q[client]
               && request_credit[client] && request_status[client] == NPU_L1_OK
-              && request_bank[client] == BANK_W'(bank)
+              && request_bank_hit[client][bank]
               && !(panel_request_execute && panel_bank_enable[bank] &&
                    (panel_stage_write_q || panel_bank_row[bank] == request_row[client]));
           read_tail[client] = read_eligible[client] && CLIENT_W'(client) >= rr_read_q[bank];
