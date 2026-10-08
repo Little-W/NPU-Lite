@@ -2899,3 +2899,12 @@ compact/legacy profile共享两个奇偶归一化payload，16列仅保留固定�
 Direct inline的AWQ验证原以32-bit减法/乘法检查profile末端。合法分支已要求K在256..4864且128整除，因此tail group可用7 bit、profile跨度9 bit、末端加法11 bit表示；无效K检查保留并独立合取，不能通过截断把非法K变成合法命令。三个profile布局、参数L1基址、所有descriptor输出和命令字段不变。
 
 远端原版/候选decode miter逐一覆盖所有K=1..16384、三种flag组合、八个profile边界，再加入100000随机完整命令与48-bit基址，**493216组 valid/engine/opcode/2048-bit descriptor完全一致**。输入/输出均登记的同源decode probe（100MHz/.200ns预约束）**2810→2786 LUT（−24） /1110→1116 FF /8 DSP /0 BRAM /0 LUTRAM**，setup **+.289→+1.425ns**，hold两版+.064ns，TNS/THS0。面积收益小，但直接缩短7.201中Scheduler admission关键算术链；仍须当前源全核核验。证据`.work/inline_profile_bounds_20261009/`。
+
+
+### 7.204  Matrix capture/group 联合修改的全 SoC 收益与否决实验（2026-10-09）
+
+冻结源 `2785a25c0dd3873b2cd35ae1c3de3e01f978b8c3a7de313c47e30243a4a09a0e` 完成100MHz通用全核综合：**148612 LUT /108514 FF /165 DSP /351 BRAM tiles /4132 LUTRAM**；Matrix/Vector **38624**、Complex **45616**，合计 **84240**，L1BUF16645。相对7.201的156521 LUT下降 **7909**；这是全核实测收益，不能用OOC差值代替。仍超A200的134600 LUT **14012**，也未达100k/compute70k/LUTRAM预算。setup **−1.531ns /TNS−200.270ns /835失败端点**，未布局hold−.171ns/THS−2575.345ns/55762端点；综合门禁退出2，未进入布局布线，不能声称100MHz可部署。最差路径仍为Scheduler dispatch_decode_cmd→inline范围检查→cmd_admit_static_valid，11.181ns/20级。本源尚不包含7.202/7.203，新冻结源已另行启动。证据远端`.work/soc_fpga_100mhz_resultshare_20261009/reports/`，本机仅拉取文本报告。
+
+对7.196的旧checkpoint执行面积重综合：ExploreArea **155672→152780 LUT（−2892）**，但WNS−2.589→−3.236ns，TNS−3878.640→−4124.864ns；ExploreSequentialArea **154170 LUT（−1502）**、FF108576→107562，WNS略升至−2.475ns，但TNS恶化至−4063.998ns，失败端点7671→7713。两者均未达到资源/时序要求，当前不采用；不能把旧网表结果包装成当前RTL结果。证据`.work/soc_netlist_area_20261009/`。
+
+L1将普通口alias冲突的全局client-pair行比较改成每bank的已选读写行比较，bank/address/aligned回归PASS，但同约束OOC **15372→15359 LUT仅减13**，setup **−.092→−1.452ns /TNS−.745→−274.155ns**，FF3923→3933，256BRAM/0LUTRAM不变；判负，不合入。证据`.work/l1_alias_selected_rows_20261009/`。面积和时序需同时实测，不能仅凭比较器数量判断优化。
