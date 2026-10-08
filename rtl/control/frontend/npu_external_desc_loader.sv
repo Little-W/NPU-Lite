@@ -419,7 +419,9 @@ module npu_external_desc_loader #(
     cmd_o = cmd_i;
     desc_present_o = 1'b0;
     desc_valid_o = 1'b0;
-    desc_flat_o = 2048'd0;
+    // Payload is meaningful only with desc_present_o. Keep it independent
+    // of the loader phase so the downstream builder sees registered fields.
+    desc_flat_o = {{(2048-DESC_CONTEXT_W){1'b0}}, descriptor_q};
 
     if (state_q == LOAD_IDLE && !command_needs_materialize) begin
       cmd_ready_o = cmd_ready_i;
@@ -427,10 +429,12 @@ module npu_external_desc_loader #(
     end else if (state_q == LOAD_OUTPUT) begin
       cmd_ready_o = cmd_ready_i;
       cmd_valid_o = cmd_valid_i;
-      cmd_o = command_q;
+      // CFE holds the source command until cmd_ready_o handshakes. It is
+      // identical to command_q here; avoiding this phase-controlled mux
+      // keeps state_q out of the Scheduler inline-address arithmetic cone.
       desc_present_o = 1'b1;
       desc_valid_o = !failed_q;
-      desc_flat_o = {{(2048-DESC_CONTEXT_W){1'b0}}, descriptor_q};
+
     end
   end
 

@@ -2829,3 +2829,10 @@ Complex legacy controller尝试 `fsm_encoding="sequential"`：同源完整Comple
 包含7.187/7.188、尚无word-cache和通用PE DSP映射的冻结源identity `2971b7cbade1b69849afde10371f44823da1e2d4a9a4b9dbd91e2c7471c49482` 完成：**163002 LUT /109808 FF /117 DSP /364 BRAM tiles**，Matrix47654、Complex46019，合计93673。setup **−1.463ns**，较7.189−5.055ns明显改善，但LUT仍超器件容量28402、不能布局布线；时序流水变化不应包装成面积正向收益。
 
 最差路径从外部loader phase选择→共享inline decoder→Scheduler admission（20级、11.151ns）；L1跨client仲裁/reservation约−1.024ns；现有CPU AXI→LSU内部约−.950ns。继续切断NPU数据输出的无效phase mux并压缩资源，CPU/SoC RTL保持冻结。全核报告远端`.work/soc_fpga_100mhz_latest_20261009/reports/`，本机回收仅文本到`downloaded_reports/`。新word-cache/BRAM映射全核仍在运行，未宣称通过。
+
+
+### 7.195  Descriptor 输出按 valid 限定去除宽 phase mux（2026-10-09）
+
+CFE命令在loader最终`cmd_ready_o`握手之前保持不变。因此materialized命令输出不再将当前CFE与保存副本按LOAD_OUTPUT做128-bit选择；内部缓存tag/template仍使用保存副本。descriptor payload始终来自登记的descriptor_q，只有desc_present/valid和cmd_valid限定其可见性，删除此前2048-bit输出置零网络。这符合原握手合同，不改变正常/错误命令、cache延时或DDR访问；无valid时的payload为don't-care。它直接针对7.194中loader phase进入inline地址算术的20级路径。
+
+同64-entry、2048context、A200-3、Default、threads2、综合前10ns/.200ns、端口delay1ns的loader A/B：**4417→2611 LUT（−1806，40.89%）**，FF3918→3839；5.5 BRAM tiles/1DSP/0LUTRAM不变，setup **+2.210→+2.338ns**，hold两版+.055ns，TNS/THS均0。2048及1728完整descriptor/Scheduler回归两版均PASS，含CFE等待/4KiB burst/cache别名/SLVERR半覆盖恢复及MQR4、动态A8内联。证据`.work/descriptor_output_mux_20261009/`。能否在全核消除该负路径仍须冻结源重新综合，OOC结果不能代替SoC100MHz部署。
