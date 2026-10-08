@@ -20,6 +20,7 @@ from dataclasses import dataclass, replace
 from typing import Any, Mapping, Sequence
 
 import l1_bank_allocator
+from memory_access_hazards import subtract_access_interval
 
 
 DTYPE_BITS = {"int4": 4, "int8": 8, "int16": 16, "int32": 32}
@@ -138,7 +139,7 @@ def _task_reference_element_count(task: Any, key: str) -> int | None:
         length = _positive_descriptor_integer(fields.get("length"))
         if rows is None or length is None:
             return None
-        if task.opcode == "ACT" and key in ("src0", "dst"):
+        if task.opcode in ("ACT", "NORM", "SOFTMAX") and key in ("src0", "dst"):
             return rows * length
         if (
             task.opcode == "ADD_RESCALE"
@@ -223,6 +224,14 @@ def _task_reference_byte_count(
     bits = DTYPE_BITS.get(dtype)
     if bits is None:
         return None
+    if task.engine == "complex" and task.opcode in ("NORM", "SOFTMAX"):
+        # A row chunk produces only its own output span. Spilling the whole
+        # tensor would overwrite other chunks with uninitialized scratch data.
+        fields = task.descriptor.get("complex", {})
+        row_bytes = (int(fields["length"]) * bits + 7) // 8
+        if (int(fields["rows"]) > 1 and
+                int(fields.get(f"{key}_row_stride_bytes", row_bytes)) != row_bytes):
+            return None
     total_bits = elements * bits
     return (total_bits + 7) // 8
 
@@ -1275,22 +1284,13 @@ def _attach_l1_alias_dependencies(tasks: Sequence[Any]) -> list[Any]:
 
         result.append(replace(task, extra_after=tuple(dependencies)))
         for start, end in writes:
-            last_writers = [
-                entry for entry in last_writers
-                if not overlaps((start, end), (entry[0], entry[1]))
-            ]
+            last_writers = subtract_access_interval(last_writers, start, end)
             last_writers.append((start, end, task.name))
-            readers = [
-                entry for entry in readers
-                if not overlaps((start, end), (entry[0], entry[1]))
-            ]
-        for start, end in reads:
-            if any(
-                overlaps((start, end), write_interval)
-                for write_interval in writes
-            ):
-                continue
-            readers.append((start, end, task.name))
+            readers = subtract_access_interval(readers, start, end)
+        current_readers = [(start, end, task.name) for start, end in reads]
+        for start, end in writes:
+            current_readers = subtract_access_interval(current_readers, start, end)
+        readers.extend(current_readers)
     return result
 
 

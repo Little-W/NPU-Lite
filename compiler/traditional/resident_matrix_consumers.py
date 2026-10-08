@@ -1,9 +1,9 @@
-"""Forward complete Matrix row blocks to unary Complex consumers in L1.
+"""Forward complete Matrix row blocks to Complex consumers in L1.
 
 This pass operates before finite-L1 relocation. It removes a system-memory
-round trip only when every reader of the intermediate is a contiguous ACT
-tile covered by exactly one complete Matrix output block. Reduction kernels,
-strided column blocks, fanout and explicit ordering keep the existing path.
+round trip only when every reader is covered by a complete Matrix output
+block. Row reductions require all feature columns and never publish partial
+statistics. Strided blocks, fanout and explicit ordering keep the old path.
 """
 from __future__ import annotations
 
@@ -61,6 +61,45 @@ def _complete_row_writer(tasks: Sequence[Any], stage: Any, start: int,
     return None
 
 
+def _eligible_consumer(task: Any, tensor: Any, tasks: Sequence[Any],
+                       tensors: Mapping[str, Any], referenced: set[str]) -> bool:
+    if (task.engine != "complex" or task.opcode not in ("ACT", "NORM", "SOFTMAX") or
+            not task.reads or task.reads[0] != tensor.name or task.extra_after or
+            task.name in referenced or tensor.name in task.writes or
+            len(task.read_spans) != 1 or task.read_spans[0][0] != tensor.name):
+        return False
+    # Gamma/beta and quantization tables may move with the consumer only if
+    # they are immutable. The ordinary RAW pass still orders their DMA loads.
+    for name in task.reads[1:]:
+        parameter = tensors.get(name)
+        if (parameter is None or parameter.kind != "constant" or
+                parameter.alias_of is not None or any(name in item.writes for item in tasks) or
+                any(other.name != name and (other.alias_of == name or
+                    parameter.storage_id is not None and
+                    other.storage_id == parameter.storage_id)
+                    for other in tensors.values())):
+            return False
+    if task.opcode == "ACT":
+        return True
+    fields = task.descriptor.get("complex", {})
+    common = task.descriptor.get("common", {})
+    length = int(fields.get("length", 0))
+    bits = {"int4": 4, "int8": 8, "int16": 16, "int32": 32}.get(tensor.dtype, 0)
+    row_bits = length * bits
+    if (not tensor.shape or length != tensor.shape[-1] or not 0 < length <= 256 or
+            row_bits % 8 or row_bits == 0 or
+            int(fields.get("valid_length", length)) != length or
+            fields.get("slice_role", "none") != "none"):
+        return False
+    _, start, count = task.read_spans[0]
+    if start % (row_bits // 8) or count % (row_bits // 8):
+        return False
+    if task.opcode == "SOFTMAX":
+        return (fields.get("function", "softmax") == "softmax" and
+                fields.get("mask_mode", "none") == "none" and "aux0" not in common)
+    return fields.get("function") in ("layernorm", "rmsnorm")
+
+
 def forward_resident_matrix_consumers(
     tasks: Sequence[Any], tensors: Mapping[str, Any], output_names: Sequence[str],
 ) -> list[Any]:
@@ -86,12 +125,7 @@ def forward_resident_matrix_consumers(
         stores = [task for task in tasks if name in task.writes]
         if not readers or not stores or tensor.l1_addr is None:
             continue
-        # Unary elementwise operations can consume a completed row block.
-        # Softmax/Norm require a feature-wide barrier and remain untouched.
-        if any(task.engine != "complex" or task.opcode != "ACT" or
-               task.reads != (name,) or task.extra_after or
-               task.name in referenced or name in task.writes or
-               len(task.read_spans) != 1 or task.read_spans[0][0] != name
+        if any(not _eligible_consumer(task, tensor, tasks, tensors, referenced)
                for task in readers):
             continue
         blocks: list[tuple[Any, Any, int, int, int]] = []
@@ -138,6 +172,18 @@ def forward_resident_matrix_consumers(
                                             offset, count, tensors)
             if producer is None:
                 break
+            if consumer.opcode != "ACT":
+                # A flattened contiguous span is insufficient for reduction:
+                # it must also preserve the producer's complete row shape.
+                matrix = producer.descriptor.get("matrix", {})
+                columns = int(matrix.get("n", 0))
+                row_bytes = tensor.shape[-1] * {
+                    "int4": 4, "int8": 8, "int16": 16, "int32": 32,
+                }[tensor.dtype] // 8
+                writer_addr = _address(producer.descriptor.get("common", {}).get("dst"), tensors)
+                if (columns != tensor.shape[-1] or writer_addr is None or
+                        (stage.l1_addr + offset - writer_addr) % row_bytes):
+                    break
             common = consumer.descriptor.get("common", {})
             # The logical span must describe the actual contiguous operand.
             fields = consumer.descriptor.get("complex", {})
@@ -155,11 +201,12 @@ def forward_resident_matrix_consumers(
                 "dtype": stage.dtype, "region_bytes": count,
             }
             forwarded = replace(
-                consumer, reads=(stage.name,), descriptor=descriptor,
+                consumer, reads=(stage.name, *consumer.reads[1:]), descriptor=descriptor,
                 read_spans=((stage.name, offset, count),),
                 planning={**consumer.planning,
                           "pipeline_storage": "resident_matrix_row_block",
                           "pipeline_producer_engine": "matrix",
+                          "resident_reduction_full_row": consumer.opcode != "ACT",
                           "resident_forwarded_bytes": count},
             )
             pending.append((positions[producer.name], forwarded))

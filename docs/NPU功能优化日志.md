@@ -6709,3 +6709,14 @@ Complex 四 slot 的请求地址改为寄存指针，在请求 FIFO 准入时推
 尝试把 streaming 64 行 staging 再切成 16 行、提前发布单行片，虽然输出完全一致且总周期略降，Matrix/Complex overlap 却降到 67/201（参数驻留后为 0/193）；128/256 行任务数增到 35/69。因此此 row-hint 候选不设为默认。保留按实际 write span 寻找最终 Matrix writer 的证明，防止把最后一个其它行片的 writer 错当作整个 staging 屏障，且任何 overlapping partial/non-Matrix/strided writer 均回退。
 
 证据 `.work/core_overlap_20261008/{resident_parameters_comparison.json,final_parameter.tests.log,span_final.tests.log}`。独立 finite-Transformer 完整运行探针在未启用参数驻留的基线即返回 driver/CModel status −4，不能用该探针声称 Transformer 完整运行验收通过。此轮数值/重叠证据限定为上述可执行 GEMM→SiLU，Q25FUL2 的独立 LLM linker 尚未自动继承全部通用排程，完整 SoC 长对话速度与语义仍待验收。
+
+
+### 2026-10-08：按完成的完整行发布归约块，修复部分覆盖依赖
+
+通用 finite-L1 编译器允许 RMSNorm/LayerNorm/无 mask Softmax 直接读取已完成全部 K 的 Matrix 连续行块，保留 gamma/beta 常量及所有数据类型、scale、归约和输出舍入语义。只转发行长度≤256的完整 feature 行；分片统计、causal mask、外部 mask 指针、mutable/alias 参数与不完整 Matrix 输出保持物化屏障。后续 Matrix 行块可与已发布块的 Complex 消费并行，地址必须在消费者退休后才回收。
+
+验证中发现并修复有限L1的两处错误：NORM/SOFTMAX块输出spill搬运范围由整张量改为实际连续行块；逻辑与物理依赖跟踪由删除整个重叠owner改为字节区间相减，保留小写入未覆盖部分的RAW/WAR/WAW及partial in-place reader。真实LayerNorm回归曾因beta加载过早被Matrix覆盖而出现481/2048元素差异，修复后与独立resident参考逐位一致。
+
+在远端运行108项回归，全部通过。三个归约各128/256行的完整指令执行，优化/物化/32行resident参考拼接全部逐位一致，独立FP64公式误差≤1 LSB；完整周期约下降28.85%～28.97%，DDR有效载荷减少47.72%～49.21%，Matrix/Complex overlap由0变为411～1257cycle。具体六组结果及基线定义记录在《DMA访存专项优化记录》同日条目，机器可读记录为`.work/core_row_reductions_20261008/comparison.json`，测试日志`final_regression.log`。
+
+此轮是编译器功能及调度修复，不修改CPU/SoC、RTL算术或面积。CModel时间模型和DDR有效载荷不能冒充DDR timing实际利用率；Q25FUL2独立链接器、宽行分片归约、完整SoC中文多轮对话尚未由本条验收。

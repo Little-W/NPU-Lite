@@ -1393,3 +1393,28 @@ engine-test` 通过真实 banked L1，64B 为 61 周期、1KiB 为 241 周期（
 两例所有输出逐位相同；512B scratch 对齐/寿命浪费消除后，峰值 L1 各减少 512B（4928→4416、6976→6464），并不代表 8B 参数本身占用 512B。更复杂通用 Transformer 的编译检查重载 11→2、指令147→138；完整执行基线另有 status −4，未用它做数值/性能通过声明。
 
 过细的 16 行 publication 候选增加 task/参数装载次数并降低 Matrix/Complex overlap，判负为默认调度；冻结候选与比较记录在 `.work/core_overlap_20261008`，正式版本保留既有 64 行 staging 的寿命重叠。97 项远端回归通过。本轮不改变 GEMM→SiLU 总周期，不把任务 active 或更多 overlap 当作 whole-token DDR90% 或 token/s 提升。精确数据为 `resident_parameters_comparison.json`，测试为 `final_parameter.tests.log`。
+
+
+### 2026-10-08：完整行归约的驻留发布与字节区间依赖修复
+
+将通用 Matrix→Complex 驻留发布从 ACT 扩展到 RMSNorm、LayerNorm 和无 mask Softmax。一个块必须完成全部 K、覆盖每行全部 feature、具有确定输出 scale，才允许发布；Complex 消费该块时，Matrix 可以在另一驻留区处理后续行块。gamma/beta 仍为普通不可变常量，装载和地址复用受事件保护。保留原行块大小，不以细切 feature、改变 token scale 或放松归约屏障制造重叠。当前准入限于单指令完整行长度 ≤256；更宽的分片 Norm、causal/外部 mask Softmax、partial state 均回退，不能据此声称 Qwen 的 896-wide RMSNorm 已接入。
+
+先修复两项在有限 L1 路径暴露的正确性问题，再进行配对计时：
+
+1. 多行 NORM/SOFTMAX 的输出 DMA 曾以整个张量为搬运范围，未生成的 scratch 尾部会覆盖其它块；现在连续行块只搬运 rows×length×element_bytes，strided 情况保留原保守路径。
+2. 小范围写入曾删除整个重叠旧范围的 writer/reader 记录。Matrix 写 `4096..5120` 后 gamma 加载 `4096..4112`，原代码移除整个 Matrix owner，beta 加载 `4160..4176` 就可能提前运行并被 Matrix 覆盖。逻辑 storage-root 与物理 L1 两级依赖统一使用 `memory_access_hazards.subtract_access_interval`，只更新被写的字节，剩余范围保留 RAW/WAR/WAW owner；部分 in-place 读同样保留未写区间的 reader。
+
+下表的“原路径”已包含上述正确性修复，仅关闭驻留发布；没有用错误 baseline 作性能对照。输入/权重/scale/舍入相同，三个算子各测试128/256行，所有2048/4096元素逐位一致；另与32行纯L1参考拼接逐位一致，并与独立FP64公式对照误差≤1个INT8 LSB。
+
+| 完整指令运行（16列） | 原周期 | 驻留周期 | 周期下降 | DDR读+写有效载荷 B | 载荷下降 | Matrix/Complex overlap cycle | 峰值L1 B |
+| --- | ---: | ---: | ---: | --- | ---: | --- | --- |
+| softmax，128行 | 136,920 | 97,348 | 28.90% | 8,456 → 4,360 | 48.44% | 0 → 419 | 3392 → 4416 |
+| softmax，256行 | 273,196 | 194,052 | 28.97% | 16,648 → 8,456 | 49.21% | 0 → 1257 | 5440 → 6464 |
+| rmsnorm，128行 | 137,016 | 97,444 | 28.88% | 8,520 → 4,424 | 48.08% | 0 → 411 | 3392 → 5440 |
+| rmsnorm，256行 | 273,388 | 194,244 | 28.95% | 16,776 → 8,584 | 48.83% | 0 → 822 | 5440 → 7488 |
+| layernorm，128行 | 137,144 | 97,572 | 28.85% | 8,584 → 4,488 | 47.72% | 0 → 411 | 3392 → 5440 |
+| layernorm，256行 | 273,644 | 194,500 | 28.92% | 16,904 → 8,712 | 48.46% | 0 → 822 | 5440 → 7488 |
+
+DMA active 也下降约29%，但 active 周期不是 AXI 有效 beat。DDR 载荷按实际 COPY/SPLIT 端点统计，未包含 burst padding、descriptor、延迟和方向切换；总周期来自当前指令级 CModel 调度模型。该结果证明通用编译路径的流量消除、正确性和跨引擎重叠，不是 DDR-timing SoC 性能。减少搬运后 DMA/compute overlap 的绝对计数可以降低，不据此判退。
+
+远端 `ua437-tcp-relay` 108 项回归通过；证据 `.work/core_row_reductions_20261008/{comparison.json,final_comparison.log,final_regression.log}`。测试覆盖正常发布、feature/mask/alias/partial 拒绝、DMA块范围及逻辑/物理部分区间的依赖保留。Q25FUL2 独立静态 LLM linker 尚未迁移；没有新增 RTL、PE 或硬件 RAM，也没有宣称完整 token 的 DDR90%、PE95% 或 token/s 目标已达成。

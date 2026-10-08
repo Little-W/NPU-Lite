@@ -29,6 +29,7 @@ import conv_lowering
 import l1_memory_scheduler
 import l1_bank_allocator
 import matrix_outer_product
+from memory_access_hazards import subtract_access_interval
 from resident_matrix_consumers import forward_resident_matrix_consumers
 from direct_pipeline_partition import (
     compact_elementwise_tile_elements, matrix_complex_row_tile,
@@ -7557,26 +7558,16 @@ def task_dependencies(
 
         dependencies[task.name] = tuple(ordered)
         for root, start, end in sorted(write_accesses):
-            retained_writers = [
-                entry
-                for entry in last_writers.get(root, ())
-                if not overlaps(start, end, entry[0], entry[1])
-            ]
+            retained_writers = subtract_access_interval(last_writers.get(root, ()), start, end)
             retained_writers.append((start, end, task.name))
             last_writers[root] = retained_writers
-            readers[root] = [
-                entry
-                for entry in readers.get(root, ())
-                if not overlaps(start, end, entry[0], entry[1])
-            ]
+            readers[root] = subtract_access_interval(readers.get(root, ()), start, end)
         for root, start, end in sorted(read_accesses):
-            if any(
-                write_root == root
-                and overlaps(start, end, write_start, write_end)
-                for write_root, write_start, write_end in write_accesses
-            ):
-                continue
-            readers.setdefault(root, []).append((start, end, task.name))
+            current_readers = [(start, end, task.name)]
+            for write_root, write_start, write_end in write_accesses:
+                if write_root == root:
+                    current_readers = subtract_access_interval(current_readers, write_start, write_end)
+            readers.setdefault(root, []).extend(current_readers)
     return dependencies
 
 

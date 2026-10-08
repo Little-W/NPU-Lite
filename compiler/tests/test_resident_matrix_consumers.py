@@ -120,6 +120,95 @@ class ResidentMatrixConsumerTests(unittest.TestCase):
         tensors["params_alias"] = replace(tensors["params"], name="params_alias", alias_of="params")
         self.assertNotIn("params", allocation([first, second]))
 
+    def reduction_fixture(self, opcode="NORM"):
+        tasks, tensors = self.fixture()
+        tensors["gamma"] = compiler.TensorInfo("gamma", (16,), "int8", "constant",
+                                               storage_bytes=16, l1_addr=0x3000)
+        for index in (2, 3):
+            descriptor = copy.deepcopy(tasks[index].descriptor)
+            descriptor["complex"]["function"] = "rmsnorm" if opcode == "NORM" else "softmax"
+            if opcode == "NORM": descriptor["common"]["src1"] = "gamma"
+            tasks[index] = replace(tasks[index], opcode=opcode,
+                                   reads=("hidden", "gamma") if opcode == "NORM" else ("hidden",),
+                                   descriptor=descriptor)
+        return tasks, tensors
+
+    def test_complete_row_reduction_preserves_parameters_and_row_boundary(self):
+        for opcode in ("NORM", "SOFTMAX"):
+            with self.subTest(opcode=opcode):
+                tasks, tensors = self.reduction_fixture(opcode)
+                result = forward_resident_matrix_consumers(tasks, tensors, ("y",))
+                self.assertEqual([task.name for task in result], ["matrix", "act0", "act32"])
+                self.assertEqual(result[1].reads,
+                                 ("stage", "gamma") if opcode == "NORM" else ("stage",))
+                self.assertTrue(result[1].planning["resident_reduction_full_row"])
+                self.assertEqual(result[2].descriptor["common"]["src0"]["addr"], 0x1a00)
+                self.assertEqual(result[2].descriptor["complex"], tasks[3].descriptor["complex"])
+
+    def test_reduction_dma_extent_is_the_chunk_not_the_remaining_tensor(self):
+        tasks, tensors = self.reduction_fixture()
+        task = tasks[3]
+        raw, _ = memory._task_segment_uses(task, tensors)
+        hidden = next(use.segment for use in raw.values() if use.segment.tensor_name == "hidden")
+        output = next(use.segment for use in raw.values() if use.segment.tensor_name == "y")
+        self.assertEqual((hidden.byte_offset, hidden.byte_count), (512, 512))
+        self.assertEqual((output.byte_offset, output.byte_count), (512, 512))
+        task.descriptor["complex"]["src0_row_stride_bytes"] = 32
+        self.assertIsNone(memory._task_reference_byte_count(task, "src0", "int8"))
+
+    def test_partial_reuse_keeps_hazards_for_the_uncovered_bytes(self):
+        def task(name, read=None, write=None):
+            common = {}
+            if read: common["src0"] = {"space": "l1", "addr": read[0], "region_bytes": read[1]}
+            if write: common["dst"] = {"space": "l1", "addr": write[0], "region_bytes": write[1]}
+            return compiler.VirtualTask(name, "dma", "COPY_1D", (), (), {"common": common})
+        for first in (task("matrix", write=(4096, 1024)),
+                      task("matrix", read=(4096, 1024)),
+                      task("matrix", read=(4096, 1024), write=(4096, 16))):
+            result = memory._attach_l1_alias_dependencies(
+                [first, task("gamma", write=(4096, 16)), task("beta", write=(4160, 16))])
+            self.assertIn("matrix", result[2].extra_after)
+        result = memory._attach_l1_alias_dependencies(
+            [task("matrix", write=(4096, 1024)), task("gamma", write=(4096, 16)),
+             task("read_gamma", read=(4096, 16)), task("read_tail", read=(4112, 16))])
+        self.assertEqual(result[2].extra_after, ("gamma",))
+        self.assertEqual(result[3].extra_after, ("matrix",))
+
+    def test_logical_partial_writer_and_reader_hazards_match_physical_ranges(self):
+        _tasks, tensors = self.fixture()
+        for first_read in (False, True):
+            first = compiler.VirtualTask("full", "matrix", "GEMM",
+                                         ("stage",) if first_read else (),
+                                         () if first_read else ("stage",), {},
+                                         read_spans=(("stage", 0, 1024),) if first_read else (),
+                                         write_spans=() if first_read else (("stage", 0, 1024),))
+            writers = [compiler.VirtualTask(name, "dma", "COPY_1D", (), ("stage",), {},
+                                            write_spans=(("stage", offset, 16),))
+                       for name, offset in (("head", 0), ("tail", 64))]
+            deps = compiler.task_dependencies([first, *writers], tensors)
+            self.assertIn("full", deps["tail"])
+
+    def test_reduction_never_publishes_features_slices_masks_or_mutable_parameters(self):
+        for reason in ("feature_chunk", "matrix_columns", "partial_valid", "slice",
+                       "unaligned_row", "mask", "mask_pointer", "mutable", "alias"):
+            with self.subTest(reason=reason):
+                tasks, tensors = self.reduction_fixture("SOFTMAX" if reason.startswith("mask") else "NORM")
+                fields = tasks[2].descriptor["complex"]
+                if reason == "feature_chunk": tensors["hidden"].shape = (32, 32)
+                if reason == "matrix_columns":
+                    tasks[0].descriptor["matrix"].update(m=128, n=8)
+                if reason == "partial_valid": fields["valid_length"] = 15
+                if reason == "slice": fields["slice_role"] = "output_final"
+                if reason == "unaligned_row":
+                    tasks[2] = replace(tasks[2], read_spans=(("hidden", 8, 512),))
+                if reason == "mask": fields["mask_mode"] = "causal"
+                if reason == "mask_pointer": tasks[2].descriptor["common"]["aux0"] = "gamma"
+                if reason == "mutable":
+                    tensors["gamma"].kind = "intermediate"
+                if reason == "alias":
+                    tensors["alias"] = replace(tensors["gamma"], name="alias", alias_of="gamma")
+                self.assertEqual(forward_resident_matrix_consumers(tasks, tensors, ("y",)), tasks)
+
 
 if __name__ == "__main__":
     unittest.main()

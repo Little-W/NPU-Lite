@@ -1693,3 +1693,18 @@ $$
 Complex仍受Online score math/PV递推依赖链限制；raw FP32/FP16 FMA的共享64-bit L1口供给上界分别0.5/1 element/cycle，当前单物理FMA的1FP32/4FP16峰值已覆盖原始流量，但格式转换及归约不能套用普通elementwise roofline。新四slot地址指针布局净减503 LUT，周期不变。最新独立OOC Matrix50,838+Complex46,107合计96,945LUT，仍超70,000；setup正不等于hold/place/route闭合。
 
 必须用同次真实SoC运行的有效byte/token、unique/re-read字节、AXI完成beat、读写turnaround、队列empty/full、physical arithmetic launches、跨engine重叠及UART最后字符cycle确认整机瓶颈。当前局部数据支持“先优化供给/发布/数学依赖链，再判断PE数量”，不能宣称whole-token DDR90%或100MHz2token/s已达成。全token所有PE95%与运算窗口PE95%须区别：M=1的13.53 MAC/cycle供给只能维持32MAC峰值的约42.3%，若无其它可执行工作，要求全token每拍所有PE都忙在数学上不成立。
+
+
+### 2026-10-08：完整行归约流水及 DMA 并发边界
+
+本轮以“完整K且完整feature的行块”为Matrix→Complex发布单元，新增RMSNorm、LayerNorm和无mask Softmax驻留转发；不是拆开同一行的统计。采用原行块大小，已完成块由Complex消费，下一块Matrix使用独立L1寿命区间；软件事件保持数据与gamma/beta加载的RAW/WAR/WAW。六组128/256行配对CModel全部逐位相同，总周期约−29%、DDR有效载荷约−48%，Matrix/Complex重叠0→411～1257cycle。数据、正确性修复与限制详《DMA访存专项优化记录》同日“完整行归约”条目。当前完整行能力≤256，不能将此局部通用收益当作896-wide LLM Norm、Online Attention或Q25FUL2完整图已经改善。
+
+审计读写并发必须区分层级：
+
+- `rtl/memory/npu_axi_mif_master.sv:164–198`：ordered read ring之外有一个独立write context，可在读窗口接受一个合法单拍写请求；这证明MIF具备局部AXI读写在途重叠，不代表任意写burst或两条DMA搬运可同时执行。
+- `rtl/engines/dma/npu_dma_controller.sv:389`：`task_ready_o = state_q == ST_IDLE`；单task控制器在任务完成前不接受下一DMA任务。
+- `rtl/control/scheduler/npu_task_scheduler.sv`：只有一份`dma_active_q`，每次DMA dispatch设置、对应done后清除。因此两条独立DDR→L1/L1→DDR DMA指令仍共享一个任务槽；L1本地变换也占用此DMA引擎。AXI端并行能力不能修复上游任务准入串行。
+
+因此“DDR未满”不能简单归因于乘法器太少。当前还存在DMA任务单槽、Matrix group启动/缓存填充、Complex score数学链路以及全行scale/归约屏障。重构优先顺序为：消除中间DDR往返与重复参数装载；完成块发布并保留buffer至consumer退休；将下一panel供给与当前算术解耦；再验证是否需要分离DMA读/写执行上下文。若改为双上下文，必须同步任务完成tag/错误drain、MIF响应路由、L1仲裁和compiler事件，不可只删除`dma_active`互斥。
+
+保留四PE的决定仍基于完整任务而非峰值：32MAC/cycle下MQR4实测16.61MAC/cycle，当前单行compact W4/profile的理想90%总线仅供给13.53MAC/cycle；若降为两PE且不隐藏原交接开销，估算仅10.94MAC/cycle，反而可能计算受限。Prefill跨行权重复用又提高MAC/B，约M≥3应重新测量。此次没有减PE，也未以局部CModel缩短周期声称whole-token DDR90%、SoC100MHz2token/s或面积收敛；Matrix+Complex最新独立OOC仍合计96,945LUT，setup正而hold未闭合。
