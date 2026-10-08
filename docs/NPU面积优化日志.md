@@ -2698,3 +2698,25 @@ K4864/N16的完整MQR4三个阶段4,631→4,685cycles（+1.17%）；MQR1 grouped
 上述任务目前仍在综合，**未取得当前全SoC资源或100MHz通过结果**。Matrix采用版49,437LUT/+0.025ns@120MHz仍只是OOC，不能当作全SoC结果。此前1MiB全SoC122,182LUT/5,594LUTRAM/−11.511ns为裁剪NPU且cache开启的旧配置；与本轮通用NPU、cache关闭配置不相同，不能直接相减。L1 `ram_decomp=power` 已在7.94判负（+3556LUT、setup变负），没有为消警告重复采用。
 
 本流程仍为外部DDR AXI可观察的SoC shell；A200实际板级IO、MIG/DDR PHY及时钟约束须在板级实现阶段核验。现有K325T board XDC不可套用到A200。最终验收包括资源未超限、L1完全BRAM映射、布线后setup/hold和板级接口，而不是仅改目标频率或拿OOC正WNS宣称可部署。复现入口见 `soc/vivado/README.md`。
+
+### 7.181  通用全 SoC 100 MHz 首轮结果：资源和时序仍未通过（2026-10-09）
+
+远端对冻结源 `26c81855195c342d28c86f780e4b784205390c296201763106a007e0d93dc3f5` 执行 Vivado 2024.2、Default、`general.maxThreads=2`，器件 `xc7a200tfbg484-3`，综合前约束 10 ns / 0.200 ns。使用通用 NPU：Matrix 标量控制与 Vector、INT16、Complex 通用归约/Softmax、FP16/shared FMA 和 legacy 算子均启用，descriptor context 2048 bit；CPU I/D cache 与 AXI pingpong 按既有配置关闭，L1 为 1 MiB。该结果不能和历史裁剪算子/启用 CPU cache 的 SoC 报告直接相减。
+
+| 模块 | LUT | LUTRAM | RAMB36 | RAMB18 | DSP |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 全 SoC | 171,174 | 10,700 | 364 | 1 | 118 |
+| NPU | 150,146 | 9,818 | 316 | 1 | 114 |
+| Matrix/Vector | 51,534 | 3,264 | 22 | 0 | 23 |
+| Complex | 49,129 | 3,694 | 8 | 0 | 79 |
+| L1BUF | 16,955 | 0 | 256 | 0 | 0 |
+| Scheduler | 11,294 | 2,144 | 0 | 0 | 8 |
+| 外部 descriptor loader | 8,158 | 496 | 28 | 1 | 2 |
+| DMA | 7,252 | 44 | 0 | 0 | 0 |
+| CPU/SoC 子系统 | 20,578 | 882 | 48 | 0 | 4 |
+
+全 SoC LUT 为器件 134,600 LUT 的 **127.17%**，超过 36,574；Matrix+Complex 合计 **100,663 LUT**，超过当前 70,000 预算 30,663。BRAM 为 364.5 / 365 tile（99.86%）。L1 的 512 个 RAMB18-equivalent 检查通过，无 L1 LUTRAM 或 memory FF，但其他存储出现大量 LUTRAM：Complex norm source cache 2,816、Matrix scalar psum 2,048、Scheduler descriptor RAM 1,348。OOC 中能映射到 BRAM 的存储，在全核中未保持相同映射；不可据 OOC 小于器件上限就宣称全核可放下，也不可通过放宽 LUTRAM 门禁掩盖问题。
+
+综合后 `opt_design` 的 **WNS = −8.744 ns、TNS = −3576.858 ns，2606 个 setup 失败端点**；未布局 hold 为 −0.171 ns，需后续布线评估。最差路径位于 DMA `fast_src_region_limit_q → fast_after_three_prefetch_row_has_more_q`，包含当前 burst 的多级 min、后继容量减法、第二次 min 与预取计数比较，39 级逻辑、18.394 ns 数据路径。其次为 sequencer loop iteration 到错误/停止/命令寄存器使能的长链，最差 −7.152 ns。应优先隔开预取元数据的级联组合计算，再处理 sequencer 的算术与验证链；NPU 之外 RTL 不作为本轮修改对象。
+
+该任务耗时 1632.38 s，因 10,700 > 2000 LUTRAM 门禁停止，**未进入布局布线，不构成 100 MHz 部署通过**。原始层级、时序、100 条路径与内存 primitive 报告位于远端 `.work/soc_fpga_100mhz_20261008/reports/`，本机仅回收文本到同目录的 `downloaded_reports/`。源相同的 `AreaOptimized_high` 对照仍在运行。外部 AXI SoC shell 存在 154 个输入和 240 个输出无 I/O delay；实际 A200 板卡的管脚、DDR/MIG 与 I/O 约束仍须补齐，不能复用 K325T 板级约束宣称上板成功。
