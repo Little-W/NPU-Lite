@@ -147,16 +147,14 @@ static npu_status_t npu_vector_validate(uint8_t opcode,
         return NPU_STATUS_DTYPE_UNSUPPORTED;
     }
     if (opcode == NPU_VECTOR_MUL &&
-        !((desc->src0.dtype == NPU_DTYPE_INT4 ||
-           desc->src0.dtype == NPU_DTYPE_INT8 ||
+        !((desc->src0.dtype == NPU_DTYPE_INT8 ||
            desc->src0.dtype == NPU_DTYPE_INT16) &&
           desc->src1.dtype == desc->src0.dtype &&
           desc->dst.dtype == NPU_DTYPE_INT32)) {
         return NPU_STATUS_DTYPE_UNSUPPORTED;
     }
     if (opcode == NPU_VECTOR_FMA &&
-        !((desc->src0.dtype == NPU_DTYPE_INT4 ||
-           desc->src0.dtype == NPU_DTYPE_INT8 ||
+        !((desc->src0.dtype == NPU_DTYPE_INT8 ||
            desc->src0.dtype == NPU_DTYPE_INT16) &&
           desc->src1.dtype == desc->src0.dtype &&
           desc->src2.dtype == NPU_DTYPE_INT32 &&

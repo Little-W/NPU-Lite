@@ -2644,3 +2644,26 @@ K4864/N16的完整MQR4三个阶段4,631→4,685cycles（+1.17%）；MQR1 grouped
 净减 503 LUT（1.08%）、26 FF，无新增 RAM/DSP。完整 engine 与 mixed-stream 两类测试分别运行正常及反压配置，90 项配对周期测量全部相同，数值/尾片/故障 drain/下一任务无 reset 检查通过。raw FP32/FP16/fixed FP16 的 4×256 元素周期仍为 3,860/1,190/3,464；地址逻辑优化不能写成算术性能提升。
 
 证据：`.work/core_overlap_20261008/complex_{baseline,pointer}_reports`、`complex_pointer_cycle_comparison.json`、`complex_pointer_production_match.json`。生产源与候选 25/25 SHA-256 相同。该报告为 OOC setup 结果，hold 尚未闭合，未进行全 SoC place/route。Matrix 50,838 + Complex 46,107 的独立 OOC 面积预算合计 **96,945 LUT**，距离 70,000 目标仍差 26,945；继续压缩 NPU 控制及数据组织，不以 CPU/SoC 裁剪或模型专用开关冒充节省量。
+
+
+### 7.178  两路 MQR1 与 cache-miss 响应控制简化：保持四 PE 的面积折中（2026-10-08）
+
+保持四物理 PE、32 W4A8/16 W8A8或W6A8/4 W16A16 MAC/cycle，以及通用 Matrix/Vector 配置。MQR1 compact-row 的物理输出 lane 从四路收窄为两路，16 逻辑输出分八拍处理；MQR4 的独立宽累加及最终输出通路不变。Scalar fallback 的 cache hit 在 REQ 状态已直接完成，因此 RSP 只能属于已发出的 miss。删除 RSP 中重复的 64-bit cache 比较、数据选择及本地 capture 分支，response ready 仅由状态译码产生；仿真断言验证该状态不变量。没有新增大 LUTRAM、裁剪 CPU/SoC 或模型专用功能。
+
+同一31源、全部通用功能开启（SCALAR=1、VECTOR=1、W4A8_ONLY=0），远端 Vivado2024.2/threads2、xc7a200tfbg484-3、综合前8.333ns/0.235ns约束，synth后opt_design：
+
+| 候选 | LUT | FF | DSP | setup WNS / TNS / 失败端点 |
+| --- | ---: | ---: | ---: | --- |
+| 生产基线 | 50,838 | 38,413 | 31 | +0.146 / 0 / 0 |
+| 固定行结果选择改写 | 50,522 | 38,386 | 31 | −0.316 / −2.695 / 9 |
+| 上项加两路MQR1 | 49,685 | 37,467 | 23 | −0.911 / −7.582 / 26 |
+| 仅两路MQR1 | 49,030 | 37,472 | 23 | −0.308 / −8.347 / 33 |
+| 仅cache-miss响应简化 | 50,546 | 38,424 | 31 | +0.247 / 0 / 0 |
+| 两路MQR1＋响应简化 | 49,678 | 37,503 | 23 | +0.214 / 0 / 0 |
+| **再修复Vector非法乘法准入，采用版** | **49,735** | **37,514** | **23** | **+0.080 / 0 / 0** |
+
+采用版净减 **1,103 LUT（2.17%）、899 FF、8 DSP**。各版均37RAMB36+1RAMB18、0LUTRAM；hold仍 **−0.046ns/THS−1.002ns/32端点**，未place/route，不能称完整120MHz FPGA时序闭合。面积更低但setup负的分支不采用。另一个“寄存旁路cache fill＋非投机credit”候选为48,983LUT/+0.139ns；其冻结版完整MV测试被已有非法W4A4请求卡住，尚未完成覆盖写/反压/数值全门禁，因此不合入，也不把它作为当前面积。
+
+两路MQR1每group增加4cycle：K4864为3699→3851（+4.11%），K256为207→215；峰值算术未裁剪，不能宣称全部任务无损。完整MQR4 K4864/N16仍4333 ACCUM＋119 REDUCE＋233 FINAL＝4685cycle，physical PE slot为9728/9880＝98.46%。Direct普通/间断panel/饱和、MQR4完整及K256/896/4864、Matrix fallback、MV正常及非法MUL/FMA/标量广播回归通过。功能边界及CModel/汇编器同步见功能日志。
+
+证据`.work/core_result_read_mux_20261008/{comparison.json,final_reports,final_production_match.json}`；生产RTL与最终OOC **31/31 SHA-256一致**。Complex仍46,107LUT，独立OOC预算和为 **95,842 LUT**，距70,000仍差25,842；不是同次全SoC报告，也未达到whole-token DDR90%或长对话速度验收。

@@ -1915,6 +1915,8 @@ def encode_vector_payload(
             if not (opcode_name == "FMA" and name == "src2" and
                     tensor_dtype(tensor, dtype, f"{location}.{name}") == "int32"):
                 raise fail(f"{location}.{name}.dtype", "does not match the opcode")
+    if opcode_name in ("MUL", "FMA") and dtype not in ("int8", "int16"):
+        raise fail(location, "shared Matrix PE multiplication supports INT8/INT16 operands")
     expected_dst = "int32" if opcode_name in ("MUL", "FMA") else (
         "int8" if opcode_name == "CMP" else dtype
     )

@@ -644,25 +644,22 @@ module tb_npu_matrix_vector_engine;
       timeout++;
     end
     if (vector_done_count != 3 ||
-        vector_last_status != NPU_STATUS_SUCCESS ||
-        vector_last_progress != 16)
-      $fatal(1, "Packed INT4 Vector context completion mismatch");
-    for (lane = 0; lane < 16; lane++) begin
-      if (read_i32('ha00 + lane * 4) !=
-          (lane - 8) * ((lane % 5) - 2))
-        $fatal(1, "Packed INT4 Vector context lane %0d mismatch", lane);
-    end
-    if (fast_pair_issue_count - pair_issue_before != 1 ||
-        fast_pair_src0_rsp_count - pair_src0_before != 1 ||
-        fast_pair_src1_rsp_count - pair_src1_before != 1 ||
-        l1_read_accept_count - l1_reads_before != 2 ||
-        vector_pe_grant_count - vector_grants_before != 1)
-      $fatal(1, "INT4 full-beat shared-PE transaction count mismatch");
-    if (serialized_pair_response_cycles - serialized_rsp_before != 2)
-      $fatal(1, "same-bank A/B responses were not serialized by the bank");
+        vector_last_status != NPU_STATUS_DTYPE_UNSUPPORTED ||
+        vector_last_progress != 0)
+      $fatal(1, "Packed INT4 multiply must be rejected before memory or PE issue");
+    if (fast_pair_issue_count != pair_issue_before ||
+        fast_pair_src0_rsp_count != pair_src0_before ||
+        fast_pair_src1_rsp_count != pair_src1_before ||
+        l1_read_accept_count != l1_reads_before ||
+        vector_pe_grant_count != vector_grants_before)
+      $fatal(1, "Rejected INT4 multiply issued memory or PE work");
+    for (lane = 0; lane < 16; lane++)
+      if (read_i32('ha00 + lane * 4) != 0)
+        $fatal(1, "Rejected INT4 multiply changed its output");
+    $display("MV_VECTOR_INT4_REJECTION_PASS");
 
     // INT8 consumes eight lanes and INT16 consumes four lanes from the same
-    // sixteen physical PEs.  Each complete 64-bit beat must still take one
+    // shared physical PEs.  Each complete 64-bit beat must still take one
     // paired read and one shared-array issue.
     for (lane = 0; lane < 8; lane++) begin
       l1.mem['hb00 + lane] = 8'(lane - 4);
@@ -753,6 +750,39 @@ module tb_npu_matrix_vector_engine;
         vector_l1_count,
         pe_idle_cycle_count
       );
+
+    // Unsupported operand widths must retire even when the scalar-source
+    // flags bypass pair validation. Neither source memory nor shared PE may
+    // observe any work. A subsequent supported request was checked above.
+    for (integer mode = 0; mode < 4; mode++) begin
+      integer done_before;
+      done_before = vector_done_count;
+      pair_issue_before = fast_pair_issue_count;
+      l1_reads_before = l1_read_accept_count;
+      vector_grants_before = vector_pe_grant_count;
+      while (!vector_task_ready) @(posedge clk);
+      @(negedge clk);
+      vector_desc = build_vector_packed_mul_desc(
+        NPU_DTYPE_INT4, 20'h00900, 20'h00980, 20'h00a00, 32'd16);
+      vector_opcode = mode[1] ? NPU_VECTOR_FMA : NPU_VECTOR_MUL;
+      vector_desc[8'h4c * 8 +: 32] = mode[0] ? (mode[1] ? 32'd12 : 32'd4) : 32'd0;
+      vector_task_valid = 1'b1;
+      @(negedge clk);
+      vector_task_valid = 1'b0;
+      timeout = 0;
+      while (vector_done_count == done_before && timeout < 100) begin
+        @(posedge clk);
+        timeout++;
+      end
+      if (vector_done_count != done_before+1 ||
+          vector_last_status != NPU_STATUS_DTYPE_UNSUPPORTED ||
+          vector_last_progress != 0 ||
+          fast_pair_issue_count != pair_issue_before ||
+          l1_read_accept_count != l1_reads_before ||
+          vector_pe_grant_count != vector_grants_before)
+        $fatal(1, "INT4 MUL/FMA rejection mode %0d mismatch", mode);
+    end
+    $display("MV_VECTOR_INT4_MUL_FMA_SCALAR_REJECTION_PASS");
 
     $display(
       "MV_ENGINE_CONCURRENT cycles=%0d grants=%0d/%0d conflicts=%0d matrix_wait=%0d vector_wait=%0d",

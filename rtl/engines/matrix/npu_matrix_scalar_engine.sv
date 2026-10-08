@@ -332,9 +332,9 @@ module npu_matrix_scalar_engine (
   wire b_beat_cache_hit = b_beat_cache_valid_q &&
     b_beat_cache_addr_q == b_beat_addr;
   wire [63:0] datapath_l1_rdata =
-    ((state_q == ST_A_REQ || state_q == ST_A_RSP) && a_beat_cache_hit) ?
+    (state_q == ST_A_REQ && a_beat_cache_hit) ?
       a_beat_cache_data_q :
-    ((state_q == ST_B_REQ || state_q == ST_B_RSP) && b_beat_cache_hit) ?
+    (state_q == ST_B_REQ && b_beat_cache_hit) ?
       b_beat_cache_data_q :
     l1_rsp_rdata_i;
   /*
@@ -391,14 +391,10 @@ module npu_matrix_scalar_engine (
   wire dp_start_output = state_q == ST_START_OUTPUT;
   wire dp_capture_a =
     ((state_q == ST_A_REQ && a_beat_cache_hit) ||
-     (state_q == ST_A_RSP &&
-      ((a_beat_cache_hit && !l1_rsp_valid_i) ||
-       (l1_rsp_valid_i && l1_rsp_status_i == 0))));
+     (state_q == ST_A_RSP && l1_rsp_valid_i && l1_rsp_status_i == 0));
   wire dp_capture_b =
     ((state_q == ST_B_REQ && b_beat_cache_hit) ||
-     (state_q == ST_B_RSP &&
-      ((b_beat_cache_hit && !l1_rsp_valid_i) ||
-       (l1_rsp_valid_i && l1_rsp_status_i == 0))));
+     (state_q == ST_B_RSP && l1_rsp_valid_i && l1_rsp_status_i == 0));
   wire dp_pe_issue = state_q == ST_MAC_MUL;
   wire dp_mac_accumulate =
     state_q == ST_MAC_ACC && pe_rsp_valid_i && pe_rsp_protocol_ok;
@@ -559,12 +555,23 @@ module npu_matrix_scalar_engine (
       ST_SRC2_RSP,
       ST_BIAS_RSP,
       ST_REQUANT_RSP,
-      ST_WRITE_RSP: l1_rsp_ready_o =
-        (state_q == ST_A_RSP) ? !a_beat_cache_hit :
-        (state_q == ST_B_RSP) ? !b_beat_cache_hit : 1'b1;
+      ST_WRITE_RSP: l1_rsp_ready_o = 1'b1;
       default: begin end
     endcase
   end
+
+  // A cache hit is completed in REQ without entering RSP. Once a miss
+  // has been accepted, the address/cache tag remain unchanged until its
+  // response arrives. RSP therefore always owns an external response and
+  // must not put a 64-bit cache comparison in its ready path.
+  // synthesis translate_off
+  always_ff @(posedge clk_i) begin
+    if (reset_n) begin
+      assert (!(state_q == ST_A_RSP && a_beat_cache_hit));
+      assert (!(state_q == ST_B_RSP && b_beat_cache_hit));
+    end
+  end
+  // synthesis translate_on
 
   state_t state_d;
   logic [$bits(status_q)-1:0] status_d;
@@ -1162,7 +1169,7 @@ module npu_matrix_scalar_engine (
         end
 
         ST_A_RSP:
-          if (a_beat_cache_hit || l1_rsp_valid_i) begin
+          if (l1_rsp_valid_i) begin
             if (l1_rsp_valid_i && l1_rsp_status_i != 0)
               begin
       status_d = (memory_status_to_task(l1_rsp_status_i));
@@ -1201,7 +1208,7 @@ module npu_matrix_scalar_engine (
             state_d = ST_B_RSP;
 
         ST_B_RSP:
-          if (b_beat_cache_hit || l1_rsp_valid_i) begin
+          if (l1_rsp_valid_i) begin
             if (l1_rsp_valid_i && l1_rsp_status_i != 0)
               begin
       status_d = (memory_status_to_task(l1_rsp_status_i));

@@ -16,8 +16,8 @@ module npu_matrix_direct_array_controller #(
   parameter bit W4A8_ONLY = 1'b0,
   parameter bit HALF_ROW_REQUANT = 1'b1,
   /* Physical epilogue width is independent of the sixteen logical outputs.
-   * Four lanes retire one compact row in four beats without adding DDR reads. */
-  parameter int unsigned ROW_REQUANT_LANES = HALF_ROW_REQUANT ? 4 : 16,
+   * Two lanes retire one compact row in eight beats without adding DDR reads. */
+  parameter int unsigned ROW_REQUANT_LANES = HALF_ROW_REQUANT ? 2 : 16,
   parameter bit MQR1_REQUANT_ENABLE = 1'b1
 ) (
   input  logic          clk_i,

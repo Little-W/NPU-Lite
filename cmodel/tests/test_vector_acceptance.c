@@ -501,6 +501,32 @@ static int vector_accept_shapes(void)
     return 0;
 }
 
+static int vector_accept_int4_multiply_rejection(void)
+{
+    uint32_t mode;
+
+    for (mode = 0u; mode < 4u; mode++) {
+        npu_vector_desc_t desc;
+        uint64_t progress = UINT64_MAX;
+        uint32_t byte;
+
+        TEST_CHECK(vector_accept_init());
+        desc = vector_accept_desc(NPU_DTYPE_INT4, NPU_DTYPE_INT4,
+                                  NPU_DTYPE_INT32, NPU_DTYPE_INT32, 16u);
+        desc.src1_from_scalar0 = mode & 1u;
+        desc.src2_from_scalar1 = (mode & 2u) != 0u ? mode & 1u : 0u;
+        for (byte = 0u; byte < 64u; byte++)
+            vector_accept_l1[0x4000u + byte] = 0x5au;
+        TEST_CHECK(npu_vector_execute(&vector_accept_model,
+                    (mode & 2u) != 0u ? NPU_VECTOR_FMA : NPU_VECTOR_MUL,
+                    &desc, &progress) == NPU_STATUS_DTYPE_UNSUPPORTED);
+        TEST_CHECK(progress == 0u);
+        for (byte = 0u; byte < 64u; byte++)
+            TEST_CHECK(vector_accept_l1[0x4000u + byte] == 0x5au);
+    }
+    return 0;
+}
+
 int test_vector_acceptance(void)
 {
     int line;
@@ -510,6 +536,10 @@ int test_vector_acceptance(void)
         return line;
     }
     line = vector_accept_cmp_mul_fma();
+    if (line != 0) {
+        return line;
+    }
+    line = vector_accept_int4_multiply_rejection();
     if (line != 0) {
         return line;
     }

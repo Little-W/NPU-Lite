@@ -6720,3 +6720,16 @@ Complex 四 slot 的请求地址改为寄存指针，在请求 FIFO 准入时推
 在远端运行108项回归，全部通过。三个归约各128/256行的完整指令执行，优化/物化/32行resident参考拼接全部逐位一致，独立FP64公式误差≤1 LSB；完整周期约下降28.85%～28.97%，DDR有效载荷减少47.72%～49.21%，Matrix/Complex overlap由0变为411～1257cycle。具体六组结果及基线定义记录在《DMA访存专项优化记录》同日条目，机器可读记录为`.work/core_row_reductions_20261008/comparison.json`，测试日志`final_regression.log`。
 
 此轮是编译器功能及调度修复，不修改CPU/SoC、RTL算术或面积。CModel时间模型和DDR有效载荷不能冒充DDR timing实际利用率；Q25FUL2独立链接器、宽行分片归约、完整SoC中文多轮对话尚未由本条验收。
+
+
+### 2026-10-08：两路 MQR1、miss 响应合同与 Vector 非法乘法退役
+
+MQR1 compact-row改为两路物理重量化，逻辑列数、逐列参数、RNE/饱和及布局保持；每group发射八拍代替四拍。独立MQR4 partial/宽累加/REDUCE/FINAL不受该参数影响。K4864的MQR1任务3699→3851cycle（+4.11%），K256为207→215；单次MQR1为44→48，accumulate为53→57。MQR4 K4864/N16仍4685cycle，计算窗口2470cycle、9728/9880活跃/可用physical slots＝98.46%。这是明确的面积/尾部吞吐折中，没有削减四PE峰值，也没有证明SoC整个token无性能代价。
+
+Scalar fallback只在REQ消费cache hit；只有miss准入才进入RSP，期间地址和cache tag保持，成功响应填充与退出RSP发生在同一边沿。因此RSP无需再次选择cache或以cache命中门控ready。RTL删除不可达分支，加入两条仿真断言。Matrix回归覆盖INT8/INT16、共享PE回退、局部部分和、溢出、错误失效及无reset后续任务；与基线的合法回退周期相同。
+
+完整MV回归另外揭示已有接口不一致：Vector仍准入INT4×INT4乘法，但最小4×8共享PE不接受该elementwise dtype，任务会等不到PE准入。修复Vector MUL/FMA的dtype检查（包括scalar-source绕过pair检查的情形），在任何源访存前返回DTYPE_UNSUPPORTED/progress=0。测试将旧W4A4成功预期改为显式拒绝，检查无paired read、无PE issue、输出未改，随后INT8/INT16任务仍正常完成；另覆盖MUL/FMA的普通及合法标量广播四种组合。INT4非乘法ALU、Matrix W4A8权重路径保持。
+
+CModel `npu_vector_validate`和assembler `encode_vector_payload`同步该乘法宽度合同；汇编器拒绝INT4/INT32 MUL/FMA，保留INT4 RELU。新增独立dtype合同测试3项，既有assembler59项、model-compilation74项均在远端通过；CModel完整Vector acceptance及新增四组合拒绝/输出哨兵检查通过。测试显式从工程traditional路径加载assembler，避免远端根目录旧同名文件遮蔽新源码。
+
+全部编译、Verilator5.048（--assert、-O3、CFLAGS -O3、-j8）和Vivado在远端进行。最终Direct普通/间断panel/饱和、MQR4及长K、Matrix、MV、附加拒绝模式等11次RTL运行通过；`final_tests.exit`、`final_context_tests.exit`、`final_reject_modes_tests.exit`和`cmodel_vector/tests.exit`均为0。证据`.work/core_result_read_mux_20261008/`。CModel Vector数值/错误合同已同步，整体引擎计时器仍是粗粒度模型，不能用其估算冒充两路MQR1或Online的真实RTL周期。面积结果单独记录在面积日志7.178。

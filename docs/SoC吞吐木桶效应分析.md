@@ -1708,3 +1708,14 @@ Complex仍受Online score math/PV递推依赖链限制；raw FP32/FP16 FMA的共
 因此“DDR未满”不能简单归因于乘法器太少。当前还存在DMA任务单槽、Matrix group启动/缓存填充、Complex score数学链路以及全行scale/归约屏障。重构优先顺序为：消除中间DDR往返与重复参数装载；完成块发布并保留buffer至consumer退休；将下一panel供给与当前算术解耦；再验证是否需要分离DMA读/写执行上下文。若改为双上下文，必须同步任务完成tag/错误drain、MIF响应路由、L1仲裁和compiler事件，不可只删除`dma_active`互斥。
 
 保留四PE的决定仍基于完整任务而非峰值：32MAC/cycle下MQR4实测16.61MAC/cycle，当前单行compact W4/profile的理想90%总线仅供给13.53MAC/cycle；若降为两PE且不隐藏原交接开销，估算仅10.94MAC/cycle，反而可能计算受限。Prefill跨行权重复用又提高MAC/B，约M≥3应重新测量。此次没有减PE，也未以局部CModel缩短周期声称whole-token DDR90%、SoC100MHz2token/s或面积收敛；Matrix+Complex最新独立OOC仍合计96,945LUT，setup正而hold未闭合。
+
+
+### 2026-10-08：收窄低占空比输出路径，保留算术供给能力
+
+本轮采用四PE不变、MQR1两lane、miss响应ready简化及Vector非法乘法拒绝。通用Matrix/Vector OOC为49,735LUT/120MHz setup+0.080ns，Complex46,107LUT，预算合计95,842，70k目标仍差25,842；hold未闭合。固定行结果mux及仅两lane候选虽省面积却setup负，不采用。
+
+决定收窄的是MQR1 group尾部输出，而非每拍32MAC的Matrix算术。K4864 MQR1增加152cycle（4cycle/group，+4.11%）；MQR4完整任务仍4685cycle、77,824MAC＝16.61MAC/cycle，PE运算窗口仍98.46%。对同一41,408B compact W4/profile，90%×8B/cycle供给下界仍5751.1cycle、13.53MAC/cycle。该局部比较支持先压缩低占空比/控制逻辑，不能证明完整token仅受DDR限制，更不能把MQR1额外周期假定全部可被DMA遮蔽。
+
+两PE方案若保留2253cycle非计算开销仍估计7117cycle（10.94MAC/cycle），不能匹配上述理想供给。多行prefill权重复用又提高MAC/B，因此当前保留四PE。下一步仍应减少group启动/归约/发布空窗，使完整K及输出scale完成的块在L1交给Complex，并对其退休事件保留buffer；不能在全行归约未结束时让消费者读部分数据。
+
+DMA单任务准入与Complex Online逐score数学依赖链仍未消除；Q25FUL2独立有序链接器也未自动继承通用编译器的全部分块调度。本轮没有新的完整SoC DDR语义或token/s结果。DDR90%与运算窗口PE95%必须以同次完整运行的unique bytes/token、有效AXI beat、turnaround、队列empty/full、Matrix/Complex overlap和UART最后字符cycle验收。Matrix运算窗口98.46%不能替代whole-token供给率；本轮Vector拒绝修复仅防止非法请求卡住，不是LLM语义精度修复。

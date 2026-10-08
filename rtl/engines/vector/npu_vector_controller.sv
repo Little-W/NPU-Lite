@@ -285,8 +285,6 @@ module npu_vector_controller #(
     input logic [1:0] dtype_b
   );
     return
-      (dtype_a == NPU_DTYPE_INT4 &&
-       dtype_b == NPU_DTYPE_INT4) ||
       (dtype_a == NPU_DTYPE_INT16 &&
        dtype_b == NPU_DTYPE_INT16) ||
       (dtype_a == NPU_DTYPE_INT8 &&
@@ -749,7 +747,9 @@ module npu_vector_controller #(
             fail_task(NPU_STATUS_DTYPE_UNSUPPORTED, 33'd0);
           else if ((opcode_q == NPU_VECTOR_MUL ||
                     opcode_q == NPU_VECTOR_FMA) &&
-                   ((src0_dtype == NPU_DTYPE_INT32) ||
+                   ((src0_dtype == NPU_DTYPE_INT4) ||
+                    (src1_dtype == NPU_DTYPE_INT4) ||
+                    (src0_dtype == NPU_DTYPE_INT32) ||
                     (src1_dtype == NPU_DTYPE_INT32) ||
                     (!src1_from_scalar0 &&
                      !mul_dtype_pair_supported(
