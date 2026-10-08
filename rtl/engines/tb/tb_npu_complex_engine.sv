@@ -1173,6 +1173,40 @@ module tb_npu_complex_engine;
       $fatal(1, "online PV engine route result=%h progress=%0d",
              l1_get32('h8010), done_progress);
 
+    // Check every logical lane, not just the first shared-FMA result.
+    for (integer pv_lane=0; pv_lane<64; pv_lane++)
+      if (l1_get32('h8010 + pv_lane*4) < 32'h3fdc_28f6 ||
+          l1_get32('h8010 + pv_lane*4) > 32'h3fde_b852)
+        $fatal(1,"online raw PV lane mismatch lane=%0d",pv_lane);
+
+    // Compact INT16 INIT followed by UPDATE exercises both pair phases and
+    // state merges. Equal zero scores give the exact lane-wise average:
+    // ((lane-32) + (lane+32))/2 = lane, independently for all 64 lanes.
+    l1_put16('h500,16'd0);
+    for (integer pv_lane=0; pv_lane<64; pv_lane++)
+      l1_put16('h600 + pv_lane*2,16'(pv_lane-32));
+    put32('h38,32'h0000_108f);
+    put32('h44,32'd1); put32('h48,32'd1);
+    put32('h50,32'd16); put32('h54,32'd128);
+    put8('h9f,8'd0); put32('hac,32'd0);
+    submit_and_expect(NPU_STATUS_SUCCESS);
+    for (integer pv_lane=0; pv_lane<64; pv_lane++)
+      l1_put16('h600 + pv_lane*2,16'(pv_lane+32));
+    put8('h9f,8'd1);
+    submit_and_expect(NPU_STATUS_SUCCESS);
+    put8('h9f,8'd2);
+    submit_and_expect(NPU_STATUS_SUCCESS);
+    for (integer pv_lane=0; pv_lane<64; pv_lane++) begin
+      logic [31:0] expected_lane, actual_lane;
+      expected_lane=fp32_from_int(64'(pv_lane));
+      actual_lane=l1_get32('h8010 + pv_lane*4);
+      if ((pv_lane==0 && actual_lane[30:0]!=0) ||
+          (pv_lane!=0 && (actual_lane+2<expected_lane || actual_lane>expected_lane+2)))
+        $fatal(1,"online compact PV merged lane=%0d actual=%h expected=%h",
+               pv_lane,actual_lane,expected_lane);
+    end
+    $display("ONLINE_PV_ALL64_RAW_AND_INT16_MERGE_PASS");
+
     l1.mem['h120] = 8'hff;
     l1.mem['h121] = 8'h01;
     l1.mem['h130] = 8'h01;

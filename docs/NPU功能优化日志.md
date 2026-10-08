@@ -6574,3 +6574,10 @@ K4864/N16 的真实四 PE、单请求 L1、38 group 独立整数对照：child 1
 建立独立四逻辑端口→两物理 FMA 的分时复用候选：保留原 tag/lane，phase0 暂存与 phase1 原子退休，普通 FP32 双 lane / FP16 八 lane 不变；移除两个专用 online FMA 后预计可避免重复算术，新增仲裁与缓存的净面积必须以 OOC 确认。冻结 22 个源文件与完整基线；准备随机背压/响应延迟、在途 clear 协议测试及完整 Complex A/B，另计 Online INIT/FINAL 周期。向量 online 峰值四→二的削减不能隐瞒，未测完整吞吐前不宣称无性能损失。
 
 远端 SSH 代理与直接连接均超时，rsync 返回 255，未传出源文件；候选尚未编译、仿真或综合，不合入生产 RTL。轻量连接重试进程等待恢复后在远端启动，使用原子 launch lock 防止重复任务；日志 `.work/complex_pair_share_20261008/retry_remote.log`。实验设计、验收门槛与完整路径见《Complex通用算术复用与面积收敛实验》。当前 Matrix+Complex 资源预算和仍为 114,087 LUT，70,000 LUT 目标未达成。
+
+
+### 2026-10-08：修复 Online PV 单元素尾片与多 lane UPDATE
+
+为复核 Complex 算术共享而新增全 64-lane 非均匀 INT16 数值门禁，发现原生产实现亦失败：单元素尾片在最后 score 的注册最大值比较提交前读取 chunk max；UPDATE 第一个 numerator 后错误地用上一 lane 的 math_result 代替稳定的 old_scale。修复为等待 score_max_valid 排空再转换最大值，并让所有旧 numerator 使用同一个 old_scale。ISA、输入布局及 scale 合同不变，切片边界增加一拍 drain，不影响连续 score 读取。
+
+远端冻结的生产算术结构运行完整 Complex engine 回归通过；新增 INIT/UPDATE/FINAL 使用 score=0、V0[lane]=lane−32、V1[lane]=lane+32，独立 oracle 为最终输出 lane，验证所有 64 lane（含负数和零）；旧 FP32 PV 全 64 lane 也通过。原始失败与诊断保留在 `.work/complex_pair_share_20261008/baseline.extended.run.log` / `baseline.diag.run.log`，修复成功为 `baseline.fixed.run.log`。共享 FMA 候选需另经握手与综合验收，不将其结果混作本修复的验证。

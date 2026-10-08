@@ -438,7 +438,9 @@ module npu_complex_online_softmax_pv #(
     case (math_context_q)
       MC_OLD_DIFF: begin math_operation = MATH_SUB; math_operand0 = running_max_q; math_operand1 = merged_max_q; end
       MC_OLD_EXP: begin math_operation = MATH_EXP; math_operand0 = math_result_q; end
-      MC_OLD_NUM_SCALE: begin math_operation = MATH_MUL; math_operand0 = old_num_q; math_operand1 = math_result_q; end
+      // UPDATE rescales every saved numerator by the same max correction.
+      // math_result_q changes after each lane; only old_scale_q is stable.
+      MC_OLD_NUM_SCALE: begin math_operation = MATH_MUL; math_operand0 = old_num_q; math_operand1 = old_scale_q; end
       MC_SCORE_DIFF, MC_SUM_DIFF: begin math_operation = MATH_SUB; math_operand0 = score_q; math_operand1 = merged_max_q; end
       MC_SCORE_EXP, MC_SUM_EXP: begin math_operation = MATH_EXP; math_operand0 = math_result_q; end
       MC_WEIGHT_VALUE: begin math_operation = MATH_MUL; math_operand0 = weight_q; math_operand1 = value_q; end
@@ -712,8 +714,10 @@ module npu_complex_online_softmax_pv #(
         end
 
         if (state_q == ST_MATH_REQ && math_req_ready_i) state_q <= ST_MATH_RSP;
-        if (state_q == ST_MAX_DRAIN) begin
-          /* Convert the INT16 chunk maximum in its own cycle. Keeping this
+        if (state_q == ST_MAX_DRAIN && !score_max_valid_q) begin
+          /* Wait for the registered last-score comparison to commit before
+           * converting the INT16 maximum, including one-element tail chunks.
+           * Convert the INT16 chunk maximum in its own cycle. Keeping this
            * result registered prevents the leading-bit normalization and
            * FP32 compare/mux from forming one long path into merged_max_q. */
           chunk_max_value_q <= chunk_max_value;
