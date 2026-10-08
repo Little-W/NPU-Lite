@@ -1673,3 +1673,11 @@ $$
 普通Matrix→Complex行分块的CModel正向结果已由162→294 overlap/20,688→20,636cycle验证，128行则没有改善。DMA active占完整运行的大部分不是DDR beat利用率；CModel的MQR4/Online时间仍有粗粒度估算，不能把此模型计时当作最新RTL周期或2.7token/s证明。当前应并行考虑三条供给链：下一A/B group预取与当前compute；完整K、确定scale的输出tile发布与上一Complex consumer；score math/value intake/PV递推的合法有限在途流水。动态全row absmax、RMS、Softmax和最后RNE仍需显式屏障。
 
 采用版Matrix/Vector120MHz OOC setup+0.146ns、50,838 LUT；hold仍负，整体Matrix+Complex预算97,448LUT超过70k。当前没有新的完整SoC DDR中文长对话速度/语义验收，whole-token DDR90%也未证明。下一阶段以真实unique bytes/token、read/write有效beat及turnaround、stage queue empty/full、physical launches、Matrix/Complex overlap和UART最后字符cycle为同一次测量口径；不能通过重复搬运“填满”DDR，也不能把最大KV容量32K等同实际KV长度32K。
+
+### 2026-10-08：先消除结果往返和寿命别名，再决定是否削减 PE
+
+4-PE W4A8峰值32MAC/cycle与M=1有效weights/profile的90%理想64-bit总线需求约13.44–13.53MAC/cycle相比有峰值余量，但当前完整MQR4 K4864任务仅16.61MAC/cycle；不能据峰值余量直接将PE减半。Prefill跨多行复用权重后计算密度升高，约M≥3时峰值计算已可能先于理想内存roofline受限。DDR模型还须计实际延迟/turnaround；低DDR利用率并不能单独证明只有计算瓶颈。
+
+128/256行通用GEMM→SiLU证明另一个原因：完成块被写回DDR再加载，同时物理L1寿命过短。驻留转发、发布后立即消费、保留至下一Matrix的双块寿命，分别减少DDR有效载荷48.39%/49.14%，完整CModel周期29.14%/29.21%，且恢复131/393周期Matrix/Complex overlap；原64行路径不变。计算active不变，收益来自调度和流量消除，不是增加算力。全部输出逐位一致，远端89项测试通过，细节见《DMA访存专项优化记录》2026-10-08条目。
+
+剩余瓶颈：静态小参数仍有reload、完整任务启动/输出控制开销、Complex Online依赖链、Q25FUL2独立有序LLM链接器。Matrix+Complex最新独立OOC合计97,448LUT，仍超70,000目标27,448；本轮编译器修改没有RTL面积收益，不将其宣称为面积达标。完整SoC DDR90%、compute-window PE95%、100MHz2token/s/三轮≥1.9及32K语义均须继续验收。

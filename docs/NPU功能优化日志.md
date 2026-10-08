@@ -6687,3 +6687,13 @@ batch stride在CHECK锁存，只有成功完成ACCUM/REDUCE/FINAL当前行后更
 已有完整Vector TB中的INT4×INT4 MUL在原基线也2000cycle超时：Vector控制仍接受此dtype，shared PE已拒绝，能力检查不一致。私有INT8/INT16 Matrix/Vector集成测试不包含该废弃case，不能替代完整生产Vector回归，也不能宣称INT4挂起已修好。此项须独立统一compiler/CModel/RTL capability并做错误退休测试。
 
 远端证据`.work/core_balance_20261008/{row_pointers_tests.exit,row_pointers_long_k4864.log,row_pointers_four.run.log,row_pointers_four.stall.log,row_pointers_four.fault0.log,row_pointers_four.fault3.log,row_pointers_four.fault15.log,cache_equivalence.run.log,scale_capture_accum.run.log,pipelined_context.run.log}`；面积及时序采用结果记录于面积日志7.176。未以叶模块结果代替DDR完整对话验收。
+
+### 2026-10-08：完整 Matrix 行块在 L1 驻留并立即交给 Complex
+
+新增通用 `resident_matrix_consumers.py`，在 finite-L1 重定位之前，将完整 K 的连续 Matrix 输出块直接提供给对应的 unary ACT 消费者。要求中间张量无外部观察、alias、额外 fanout 或显式排序，全部消费区间连续覆盖原输出；strided column block、Norm/Softmax、partial/hold 结果保留原路径。W4 code、激活 scale、舍入与饱和、DMA/Matrix/Complex ISA 均不变，不针对 Qwen 特化。
+
+Matrix 最后写入之后立即插入相应 Complex 行块，移除中间 DDR store/reload。L1 分配器把完成块及该消费者的 scratch 生命周期延长到下一条 Matrix，避免相邻输出块落入同一物理地址而重新产生 WAR 串行屏障；随后仍由 RAW/WAR/WAW 事件保护重用。空间不足时先取消 bank coloring，再取消重叠寿命，保持原容量和正确性；不增加硬件 cache 或 RAM 参数。
+
+远端 89 项测试通过，包含完整 CModel 指令运行、2048/4096 元素逐位对照、归约/fanout/显式排序/partial/strided/alias 拒绝和紧容量回退。128×16 GEMM→SiLU 的完整周期 135,923→96,320（−29.14%），DDR有效载荷8,464→4,368 byte（−48.39%），Matrix/Complex overlap 0→131 cycles；256行271,233→191,996（−29.21%），16,672→8,480 byte（−49.14%），overlap0→393。两例各增加1088 byte峰值L1驻留；64行原驻留用例保持20,636cycles、294overlap不变。
+
+该修改进入通用模型编译器；Q25FUL2独立LLM静态链接器尚未自动迁移。CModel active计数不是AXI有效beat率，本轮不能据此宣称DDR90%、完整SoC三轮速度或32K语义达标。证据：`.work/core_overlap_20261008/{regression.log,forward_comparison.json,inspect_handoff.log}`。

@@ -1354,3 +1354,23 @@ engine-test` 通过真实 banked L1，64B 为 61 周期、1KiB 为 241 周期（
 2,372 FF，WNS `+0.806ns`。原始无 L1-copy 快速路径的控制器基线约 937 LUT；因此这是用约 639 LUT
 换本地复制吞吐的面积/性能权衡，不能计作面积下降。DMA OOC 小于 2,000 LUT；整核资源与 SoC
 时序仍需另行综合，不由本结果推断。
+
+### 2026-10-08：消除分块 Matrix→Complex 中间结果的 DDR 往返
+
+128行GEMM→SiLU原调度虽已无全局ordered chain，但Matrix先把两个完整输出块写到DDR，Complex随后再读回；L1中相邻staging/output scratch立即复用，又形成物理WAR屏障。问题属于编译器发布边界和驻留安排，不能通过增加PE解决。
+
+本轮在通用finite-L1编译路径加入完整连续输出块转发：完成全部K累加后，Complex直接读取Matrix staging，下一块Matrix使用另一驻留地址；DMA继续处理操作数和最终输出。中间张量必须无外部输出/alias/额外fanout，且全部ACT区间精确覆盖；归约及strided列块不改变语义。L1不足时回退紧凑寿命分配，事件依赖仍保护地址复用。没有改变CPU/SoC、硬件端口、数据类型或量化策略。
+
+| 同输入完整CModel指令运行 | 128行原路径 | 128行驻留转发 | 256行原路径 | 256行驻留转发 |
+| --- | ---: | ---: | ---: | ---: |
+| 完整周期 | 135,923 | 96,320 | 271,233 | 191,996 |
+| DDR读有效载荷byte | 4,368 | 2,320 | 8,480 | 4,384 |
+| DDR写有效载荷byte | 4,096 | 2,048 | 8,192 | 4,096 |
+| Matrix/Complex重叠周期 | 0 | 131 | 0 | 393 |
+| Matrix active周期 | 578 | 578 | 1,156 | 1,156 |
+| DMA active周期 | 134,724 | 95,152 | 269,386 | 190,242 |
+| 峰值L1驻留byte | 3,840 | 4,928 | 5,888 | 6,976 |
+
+输出分别2048/4096元素逐位一致，DDR总有效载荷减少48.39%/49.14%，总周期减少29.14%/29.21%；64行原驻留路径不变。DMA/compute overlap绝对周期550→450、1650→1350，不能把消除DMA任务后更小的绝对重叠计数误判为性能倒退。有效载荷来自指令端点统计，未计DDR burst填充/descriptor/总线空窗；DMA active也不是有效beat计数。本轮为指令级CModel证据，不替代DDR时序SoC完整token/三轮对话验收。Q25FUL2独立静态LLM导出路径仍需单独接入。
+
+实现：`compiler/traditional/resident_matrix_consumers.py`、`l1_memory_scheduler.py`；远端89项测试通过。报告：`.work/core_overlap_20261008/{forward_comparison.json,regression.log}`。

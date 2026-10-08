@@ -29,6 +29,7 @@ import conv_lowering
 import l1_memory_scheduler
 import l1_bank_allocator
 import matrix_outer_product
+from resident_matrix_consumers import forward_resident_matrix_consumers
 from direct_pipeline_partition import (
     compact_elementwise_tile_elements, matrix_complex_row_tile,
 )
@@ -9375,6 +9376,9 @@ def _compile_model_document_mode(
     if streaming:
         allocate_streaming_backings(tensors, ddr_allocators)
         inline_tasks = expand_inline_tasks(tasks, tensors, target)
+        inline_tasks = forward_resident_matrix_consumers(
+            inline_tasks, tensors, outputs
+        )
         try:
             schedule = l1_memory_scheduler.schedule_finite_l1(
                 inline_tasks,

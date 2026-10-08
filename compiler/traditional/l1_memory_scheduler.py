@@ -595,6 +595,7 @@ def _allocate_working_set_impl(
     l1_limit: int,
     banks: int = 16,
     bank_coloring: bool = True,
+    retain_handoff: bool = True,
 ) -> tuple[
     dict[str, ResidentAllocation],
     dict[int, dict[LogicalSegment, SegmentUse]],
@@ -647,6 +648,25 @@ def _allocate_working_set_impl(
             _align_up(scratch_end, 256),
         )
 
+    # Keep one completed block alive while the next Matrix block starts.
+    # Otherwise linear-scan immediately aliases the two output buffers and
+    # recreates a Matrix -> Complex -> Matrix barrier through physical WAR.
+    # The alias pass still protects later reuse; this is a software lifetime
+    # decision and does not change hardware memory capacity or bank ports.
+    handoff_last: dict[int, int] = {}
+    if retain_handoff:
+        next_matrix: int | None = None
+        for index in range(len(tasks) - 1, -1, -1):
+            task = tasks[index]
+            if task.engine == "matrix":
+                next_matrix = index
+            elif (task.planning.get("pipeline_storage") ==
+                  "resident_matrix_row_block" and next_matrix is not None):
+                handoff_last[index] = next_matrix
+                for name in task.reads:
+                    if name in lifetimes:
+                        lifetimes[name][1] = max(lifetimes[name][1], next_matrix)
+
     requests: list[tuple[int, int, str, int, int]] = []
     for name, (first_task, last_task) in lifetimes.items():
         tensor = tensors[name]
@@ -662,7 +682,8 @@ def _allocate_working_set_impl(
     for task_index, (_task, _raw, _keys, size) in scratch_inputs.items():
         if size:
             requests.append(
-                (task_index, task_index, f"scratch:{task_index}", size, 256)
+                (task_index, handoff_last.get(task_index, task_index),
+                 f"scratch:{task_index}", size, 256)
             )
 
     cursor = _align_up(l1_base, 256)
@@ -777,16 +798,21 @@ def _allocate_working_set_impl(
 
 def _allocate_working_set(tasks, tensors, *, l1_base, l1_limit,
                           banks=16, bank_coloring=True):
-    try:
-        return _allocate_working_set_impl(tasks, tensors, l1_base=l1_base,
-                                         l1_limit=l1_limit, banks=banks,
-                                         bank_coloring=bank_coloring)
-    except L1MemoryScheduleError:
-        if not bank_coloring:
-            raise
-        return _allocate_working_set_impl(tasks, tensors, l1_base=l1_base,
-                                         l1_limit=l1_limit, banks=banks,
-                                         bank_coloring=False)
+    # Prefer overlap, then compact placement, and finally ordinary reuse when
+    # a tight working set cannot hold two concurrent publication blocks.
+    last_error = None
+    for retain_handoff in (True, False):
+        for colored in ((True, False) if bank_coloring else (False,)):
+            try:
+                return _allocate_working_set_impl(
+                    tasks, tensors, l1_base=l1_base, l1_limit=l1_limit,
+                    banks=banks, bank_coloring=colored,
+                    retain_handoff=retain_handoff,
+                )
+            except L1MemoryScheduleError as error:
+                last_error = error
+    assert last_error is not None
+    raise last_error
 
 
 def _resident_use(allocation: ResidentAllocation) -> SegmentUse:

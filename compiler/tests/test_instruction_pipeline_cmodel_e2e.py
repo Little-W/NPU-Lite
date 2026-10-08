@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import sys
 import unittest
+from unittest.mock import patch
 from pathlib import Path
 
 import numpy as np
@@ -239,6 +240,40 @@ def _direct_matrix_w4a8_requant_description() -> tuple[dict, object]:
 
 
 class InstructionPipelineCModelEndToEndTests(unittest.TestCase):
+    def test_blocked_matrix_forwards_complete_rows_without_ddr_round_trip(self):
+        compiler = tvm_relax_backend.npu_model_compiler
+        for rows in (128, 256):
+            with self.subTest(rows=rows):
+                description = _matrix_silu_description(rows)
+                with patch.object(compiler, "forward_resident_matrix_consumers",
+                                  side_effect=lambda tasks, *_: list(tasks)):
+                    baseline = tvm_relax_backend.compile_relax_function(description)
+                candidate = tvm_relax_backend.compile_relax_function(description)
+                consumers = [task for task in candidate.tasks
+                             if task.planning.get("pipeline_storage") ==
+                             "resident_matrix_row_block"]
+                self.assertEqual(sum(task.read_spans[0][2] for task in consumers), rows * 16)
+                # The original intermediate has no remaining DDR store/load.
+                self.assertFalse(any("hidden" in (*task.reads, *task.writes)
+                                     for task in candidate.tasks))
+                source = ((np.arange(rows * 16, dtype=np.int16) % 31) - 15)
+                source = source.astype(np.int8).reshape(rows, 16)
+                measurements = []
+                with CModelRuntime() as runtime:
+                    for model in (baseline, candidate):
+                        before = runtime.counters()
+                        output = runtime.invoke_many(model, model.constant_image, [source])[0]
+                        after = runtime.counters()
+                        measurements.append((output.copy(), {
+                            name: after[name] - before[name]
+                            for name in ("cycles", "dma_active_cycles", "matrix_complex_overlap_cycles")
+                        }))
+                np.testing.assert_array_equal(measurements[0][0], measurements[1][0])
+                self.assertLess(measurements[1][1]["cycles"], measurements[0][1]["cycles"])
+                self.assertLess(measurements[1][1]["dma_active_cycles"],
+                                measurements[0][1]["dma_active_cycles"])
+                self.assertGreater(measurements[1][1]["matrix_complex_overlap_cycles"], 0)
+
     def test_direct_m1_w4a8_compact_c_requantizes_without_host_panel(
         self,
     ) -> None:
