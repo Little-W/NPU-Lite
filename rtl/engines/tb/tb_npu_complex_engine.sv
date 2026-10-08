@@ -2243,6 +2243,38 @@ module tb_npu_complex_engine;
         $signed(l1.mem['h633]) != 5)
       $fatal(1, "complex sliced QRMSNORM global result mismatch");
 
+    // Sliced INT16 RMSNorm replay must preserve the full signed source,
+    // including -32768. The output scale 1/4 makes the independent oracle
+    // [-5,-3,3,5], with all four outputs far from the INT16 clipping limits.
+    l1_put16('h610, 16'h8000); l1_put16('h612, 16'hc000);
+    l1_put16('h614, 16'h4000); l1_put16('h616, 16'h7fff);
+    for (round_index = 0; round_index < 4; round_index++)
+      l1_put16('h620 + round_index*2, 16'h7fff);
+    l1_put32('h504, 32'h3800_0000);
+    l1_put32('h508, 32'h3800_0000);
+    setup_fp_task(NPU_COMPLEX_NORM, 32'd6,
+      64'h610, 64'h620, 64'd0, 64'h630, 32'd2,
+      32'd0, 32'd0, 32'd0, 32'd0, 32'd0);
+    put32('h38, 32'h0001_9000 | (32'(NPU_DTYPE_INT16) << 6) |
+          (32'(NPU_DTYPE_INT16) << 2) | 32'(NPU_DTYPE_INT16));
+    put32('h50, 32'd4); put32('h5c, 32'd4);
+    put64('ha0, 64'h500); put8('hac, 8'd1);
+    submit_and_expect(NPU_STATUS_SUCCESS);
+    put64('h08, 64'h614); put64('h10, 64'h624); put8('hac, 8'd2);
+    submit_and_expect(NPU_STATUS_SUCCESS);
+    put64('h08, 64'h610); put64('h10, 64'h620);
+    put64('h20, 64'h630); put8('hac, 8'd5);
+    submit_and_expect(NPU_STATUS_SUCCESS);
+    put64('h08, 64'h614); put64('h10, 64'h624);
+    put64('h20, 64'h634); put8('hac, 8'd6);
+    submit_and_expect(NPU_STATUS_SUCCESS);
+    if ($signed({l1.mem['h631], l1.mem['h630]}) != -5 ||
+        $signed({l1.mem['h633], l1.mem['h632]}) != -3 ||
+        $signed({l1.mem['h635], l1.mem['h634]}) != 3 ||
+        $signed({l1.mem['h637], l1.mem['h636]}) != 5)
+      $fatal(1, "INT16 norm cache sign/replay mismatch");
+    $display("COMPLEX_NORM_INT16_CACHE_SIGN_PASS");
+
     l1.mem['h570] = 8'sd4;
     l1.mem['h571] = 8'sd6;
     l1.mem['h580] = 8'sd4;

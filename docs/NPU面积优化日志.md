@@ -2736,3 +2736,11 @@ K4864/N16的完整MQR4三个阶段4,631→4,685cycles（+1.17%）；MQR1 grouped
 远端同源 DMA engine OOC（Vivado 2024.2、A200-3、Default、2 threads、综合前 10 ns / 0.200 ns、opt）从 **7,340 LUT / 4,225 FF / 0 DSP / 0 BRAM / 44 LUTRAM、WNS −7.727 ns / TNS −69.772 ns**，降为 **7,080 LUT / 4,278 FF / 相同其他资源、WNS +0.982 ns / TNS 0**：减少 **260 LUT（3.54%）**，增加 53 FF。OOC hold −0.021 ns / THS −1.676 ns / 108 端点不变，仍须在全核布线后验收。两拍中间候选 WNS −3.250 ns，三拍但未寄存 L1-copy eligibility 的候选 WNS −0.392 ns；两者不作为最终实现。
 
 完整 DMA 回归通过。拆分前后 6,000 组 dtype、burst 1..256、row/region 容量、部分元素与 4 KiB 边界的预取元数据逐位一致。64 B L1-copy **61 周期**、aligned PACK/SPLIT **67 周期**、unaligned PACK **211 周期**均不变。包含 first-response 12 cycles 和 tCCD 2 cycles 的 8 KiB DDR 单元 bench：16-beat **3911→3959**，256-beat **3167→3173**（+6，0.19%），AR 请求仍为 64/4 次，所有输出字节一致。这是单元测试，不代替 DDR SoC token/s。证据 `.work/dma_prefetch_pipeline_20261009/{baseline,candidate_fit}_ooc/`、`candidate_fit_test.log` 和 `equivalence_final.log`；正式采用 candidate_fit 的两模块，继续全核资源和时序验证。
+
+### 7.184  Complex INT16 RMSNorm 回放缓存按原生位宽存储（2026-10-09）
+
+回放缓存只在 sliced INT16 RMSNorm 的归约与输出阶段启用，原实现每项储存 32 bit，后 16 bit 是重复符号扩展。改为 16-bit × 4096 同步 1R1W BRAM，读取后恢复符号位，地址、容量、读延迟和归约语义不变；显式 BLOCK_RAM 防止全核因资源竞争把大缓存映射为 LUTRAM。FP32 与其他 Complex 算子不经过该回放缓存。
+
+远端 Vivado 2024.2、A200-3、Default、2 threads、综合前 10 ns / 0.200 ns 的通用 Complex 同源 A/B：**45,898 → 45,573 LUT（−325，0.71%）**，FF **31,454 → 31,437**，RAMB36 **12 → 10**，DSP 79、LUTRAM 878 不变；两版 setup WNS 均 **+2.157 ns / TNS 0**，未布局 hold 均 −0.017 ns。对照源是同一时刻工作区，不和历史 120MHz OOC 直接相减。完整 normal / +stall 回归两版均 PASS；新增 −32768/−16384/16384/32767 分片 INT16 RMSNorm 独立结果检查为 −5/−3/3/5，覆盖符号恢复和两阶段回放。
+
+证据 `.work/complex_norm_cache16_20261009/{baseline,candidate}_ooc/` 及 `{baseline,candidate}_{normal,stall}.log`。这是单模块正向结果，当前全核资源仍超限，尚不构成 FPGA 部署通过。另试 L1 64-bit 数据以 8×9-bit byte lane 存储，叶模块仍为 16 LUT / 16 RAMB36，与原写法完全相同，判定无收益，未修改生产 L1。

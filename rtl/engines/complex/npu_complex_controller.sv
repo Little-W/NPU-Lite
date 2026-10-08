@@ -283,7 +283,9 @@ module npu_complex_controller #(
   logic [31:0] slice_phase_count_q;
   logic [31:0] slice_output_count_q;
   logic norm_source_cache_valid_q;
-  logic [31:0] norm_source_cache_rdata;
+  logic [15:0] norm_source_cache_word;
+  wire [31:0] norm_source_cache_rdata =
+      {{16{norm_source_cache_word[15]}}, norm_source_cache_word};
   logic signed [63:0] result_q;
   logic [3:0] int4_low_result_q;
   logic [1:0] rope_read_step_q;
@@ -1174,14 +1176,16 @@ module npu_complex_controller #(
   wire norm_source_cache_read = state_q == ST_ADDR_PREP &&
       norm_source_cache_mode;
 
-  npu_sync_sdp_ram #(.WIDTH(32), .DEPTH(4096)) u_norm_source_cache (
+  // Replay is enabled only for sliced INT16 RMSNorm. Store its native
+  // signed payload; regenerate the repeated sign bits after the RAM read.
+  npu_sync_sdp_ram #(.WIDTH(16), .DEPTH(4096), .BLOCK_RAM(1'b1)) u_norm_source_cache (
     .clk_i(clk_i),
     .write_valid_i(norm_source_cache_write),
     .write_addr_i(norm_source_reduce_position[11:0]),
-    .write_data_i(src0_value_i[31:0]),
+    .write_data_i(src0_value_i[15:0]),
     .read_valid_i(norm_source_cache_read),
     .read_addr_i(norm_source_cache_position[11:0]),
-    .read_data_o(norm_source_cache_rdata)
+    .read_data_o(norm_source_cache_word)
   );
 
 
