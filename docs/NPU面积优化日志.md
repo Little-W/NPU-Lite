@@ -2774,3 +2774,12 @@ K4864/N16的完整MQR4三个阶段4,631→4,685cycles（+1.17%）；MQR1 grouped
 同源100MHz OOC：**1897 → 1948 LUT（+51）**、FF **761 → 766**，2RAMB36+1RAMB18/2DSP不变，setup **+0.927 → +1.020ns**，hold +0.101ns相同。本项是必要时序边界，明确不是面积正向收益；跨模块时序最终仍以全核报告核验。远端1032命令/id-wrap及32768/32767 context分块指令回归两版PASS，完整bench模拟长度约245→251us，不能将这项增加一拍的取指流水宣称为token加速。证据`.work/sequencer_fetch_plan_20261009/`。
 
 另试Complex QMUL原生16×16输入乘法（INT16无offset、INT8 centered值在±255内），同源完整Complex OOC45,573→45,666 LUT（+93）、FF31,437→31,350、DSP79→75，setup+2.157ns不变。normal/+stall回归及QMUL-256周期559/975不变，但不利LUT预算，判负不采用；生产量化流保持原实现。
+
+
+### 7.189  INT16 replay cache 与 48-bit PE 状态的全 SoC 复核（2026-10-09）
+
+远端冻结源 `77ccd1c678f2e38d10a63b885670617324af5b6be3ff24452d7e9bf1b323e297`（HEAD cfca60b 的工作树），A200-3、通用 NPU、1MiB L1、CPU cache/pingpong 已关闭、Default/threads2、综合前10ns/.200ns。全核 **161262 LUT**，较7.186的165756减少 **4494**；Matrix/Vector **47607**，Complex **45360**，合计 **92967**。LUTRAM10700→7676；BRAM357 RAMB36+14 RAMB18=364 tiles，DSP118。Norm source cache 在全核中由2816 LUTRAM恢复为 **2 BRAM / 0 LUTRAM**，说明7.184的原生16-bit缓存压缩确实解决了该处映射。
+
+全核仍超器件134600 LUT容量 **26662**，大存储LUTRAM仍包括scalar psum2048和其他Scheduler/Matrix缓存，全部部署门禁尚未通过。setup **−5.055ns**，冻结源尚不含7.187描述符算术流水及7.188取指寄存边界，不能把该值记成新流水的失败。未进入布局布线。报告远端 `.work/soc_fpga_100mhz_storage_20261009/reports/`，本机仅回收文本到 `downloaded_reports/`。
+
+描述符缓存另做64-bit word RAM实验：同512-entry容量，7203→8514 LUT，30→33.5 BRAM tiles，setup+3.250→+2.856ns；减少至64-entry时8842 LUT/5.5 tiles/+3.148ns。集成2048/1728 context回归虽通过，但额外的独立动态写入网络增加LUT，同容量版本还增加BRAM，故该初版不合入；正在隔离共享字插入通路的候选收益。不可只报告64-entry BRAM节省而遗漏LUT和命中延时退化。
