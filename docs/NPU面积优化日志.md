@@ -2667,3 +2667,19 @@ K4864/N16的完整MQR4三个阶段4,631→4,685cycles（+1.17%）；MQR1 grouped
 两路MQR1每group增加4cycle：K4864为3699→3851（+4.11%），K256为207→215；峰值算术未裁剪，不能宣称全部任务无损。完整MQR4 K4864/N16仍4333 ACCUM＋119 REDUCE＋233 FINAL＝4685cycle，physical PE slot为9728/9880＝98.46%。Direct普通/间断panel/饱和、MQR4完整及K256/896/4864、Matrix fallback、MV正常及非法MUL/FMA/标量广播回归通过。功能边界及CModel/汇编器同步见功能日志。
 
 证据`.work/core_result_read_mux_20261008/{comparison.json,final_reports,final_production_match.json}`；生产RTL与最终OOC **31/31 SHA-256一致**。Complex仍46,107LUT，独立OOC预算和为 **95,842 LUT**，距70,000仍差25,842；不是同次全SoC报告，也未达到whole-token DDR90%或长对话速度验收。
+
+### 7.179  Matrix 完成写入旁路填充流水：面积优先选择（2026-10-08）
+
+将 Matrix 成功写响应的地址、数据及 byte mask 捕获到一级寄存器，再更新可选的 Matrix→Vector bypass cache。准入时若遇到 clear、外部写或新 Matrix/Vector 写覆盖则丢弃旧填充；待插入的同 beat 数据阻止 Vector 提前命中旧缓存。Matrix response 不经该寄存器，原始请求、完成顺序、反压和四物理 PE 保留。metadata 满时仅靠占用数提供 credit，删除满队列响应组合回馈。
+
+相同31源通用配置、Vivado2024.2、threads=2、xc7a200tfbg484-3，综合前8.333ns/0.235ns约束、synth后opt_design：
+
+| 版本 | LUT | FF | DSP | RAMB36 / RAMB18 | LUTRAM | setup WNS / TNS | hold WHS / THS |
+| --- | ---: | ---: | ---: | --- | ---: | --- | --- |
+| 基线 | 49,735 | 37,514 | 23 | 37 / 1 | 0 | +0.080 / 0 ns | −0.046 / −1.002 ns |
+| **寄存 fill，采用版** | **49,437** | **37,576** | 23 | 37 / 1 | 0 | **+0.025 / 0 ns** | −0.046 / −1.002 ns |
+| 再加两深请求 FIFO，暂不采用 | 50,757 | 37,711 | 23 | 37 / 1 | 0 | +0.226 / 0 ns | −0.046 / −1.002 ns |
+
+采用版净减298 LUT（0.60%），增加62 FF；完整 MV 以及 K256/896/4864 的 MQR4 context-memory 测试周期和数值与基线相同。depth2/8 的完成覆盖写、部分 byte 更新、错误响应、clear、L1/response反压、16拍有序读取均PASS。扩大入口 FIFO 虽将 K4864 context-memory 三阶段合计4880→4233周期（−13.26%），但较生产基线增加1022 LUT，当前面积优先不合入；不能把它的提速记到采用版。
+
+证据 `.work/core_result_read_mux_20261008/{fill_current_reports,fill_fifo_reports,fill_current_context_tests.exit,fill_memory_stream_tests.exit,fill_supply_tests.exit,fill_supply_stall_tests.exit}`。Matrix49,437+Complex46,107的独立OOC预算和为95,544 LUT，仍未达到70,000目标。OOC hold尚负，以上不是全SoC 100MHz部署通过；下一步以冻结的通用全SoC综合检查真实资源和时序。

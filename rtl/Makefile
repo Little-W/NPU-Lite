@@ -1042,3 +1042,16 @@ test: lint fixture-generator-test module-test system-test transformer-e2e \
 
 clean:
 	rm -rf $(BUILD_DIR) $(GEN_DIR) $(LOCAL_DEBUG_DIRS)
+
+# Ordered completion/cache snoop regression, including full-depth backpressure.
+.PHONY: mv-memory-path-test
+mv-memory-path-test:
+	@set -e; for depth in 2 8; do \
+	  mkdir -p $(BUILD_DIR)/mv_memory_path_d$$depth; \
+	  $(VERILATOR) --binary --timing --assert -Wno-fatal -O3 -CFLAGS -O3 -j 8 \
+	    --top-module tb_npu_mv_memory_path -GTAG_DEPTH=$$depth \
+	    --Mdir $(BUILD_DIR)/mv_memory_path_d$$depth \
+	    engines/context/npu_mv_bypass_cache.sv engines/context/npu_mv_memory_path.sv \
+	    engines/tb/tb_npu_mv_memory_path.sv; \
+	  $(BUILD_DIR)/mv_memory_path_d$$depth/Vtb_npu_mv_memory_path; \
+	done

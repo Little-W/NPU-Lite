@@ -6733,3 +6733,7 @@ Scalar fallback只在REQ消费cache hit；只有miss准入才进入RSP，期间�
 CModel `npu_vector_validate`和assembler `encode_vector_payload`同步该乘法宽度合同；汇编器拒绝INT4/INT32 MUL/FMA，保留INT4 RELU。新增独立dtype合同测试3项，既有assembler59项、model-compilation74项均在远端通过；CModel完整Vector acceptance及新增四组合拒绝/输出哨兵检查通过。测试显式从工程traditional路径加载assembler，避免远端根目录旧同名文件遮蔽新源码。
 
 全部编译、Verilator5.048（--assert、-O3、CFLAGS -O3、-j8）和Vivado在远端进行。最终Direct普通/间断panel/饱和、MQR4及长K、Matrix、MV、附加拒绝模式等11次RTL运行通过；`final_tests.exit`、`final_context_tests.exit`、`final_reject_modes_tests.exit`和`cmodel_vector/tests.exit`均为0。证据`.work/core_result_read_mux_20261008/`。CModel Vector数值/错误合同已同步，整体引擎计时器仍是粗粒度模型，不能用其估算冒充两路MQR1或Online的真实RTL周期。面积结果单独记录在面积日志7.178。
+
+### Matrix 完成写入旁路一级填充与覆盖保护（2026-10-08）
+
+Matrix→Vector bypass 的成功写响应经一级寄存后插入；同一拍及下一拍的 Matrix/Vector/外部覆盖写、clear、错误响应均不能发布旧数据。pending fill 为同 beat Vector read 增加 hazard，完成 metadata 在 response 反压时保持稳定。深度2/8独立测试及完整MV generic测试通过，K256/896/4864 MQR4集成记忆通路正常及停顿测试数值、周期保持一致。可复核命令：`make -C rtl mv-memory-path-test`；编译/运行在远端。扩大请求FIFO的吞吐候选仅保留实验，因为面积增加，未进入生产RTL。面积数字见面积日志7.179。

@@ -110,6 +110,18 @@ module npu_mv_memory_path #(
   logic matrix_request_accept;
   logic matrix_response_accept;
   logic matrix_cache_fill;
+  logic matrix_fill_valid_q;
+  logic [19:0] matrix_fill_addr_q;
+  logic [63:0] matrix_fill_data_q;
+  logic [7:0] matrix_fill_strb_q;
+  wire matrix_fill_clobbered =
+    bypass_clear_i || external_write_hazard_all_i ||
+    (matrix_request_accept && matrix_hold_write_q &&
+     matrix_hold_addr_q[19:3] == matrix_meta_addr_q[matrix_meta_head_q][19:3]) ||
+    (vector_write_accept &&
+     vector_hold_addr_q[19:3] == matrix_meta_addr_q[matrix_meta_head_q][19:3]) ||
+    (external_write_valid_i &&
+     external_write_addr_i[19:3] == matrix_meta_addr_q[matrix_meta_head_q][19:3]);
   logic vector_write_accept;
   logic vector_forward_response_accept;
   logic [TAG_COUNT_W-1:0] vector_forward_count_q;
@@ -173,6 +185,8 @@ module npu_mv_memory_path #(
 
   assign matrix_write_order_hazard =
     matrix_pending_write_hazard_i ||
+    (matrix_fill_valid_q &&
+     matrix_fill_addr_q[19:3] == vector_hold_addr_q[19:3]) ||
     (L1_PORTS == 2 && matrix_meta_write_hazard) ||
     (
       matrix_hold_valid_q &&
@@ -201,10 +215,10 @@ module npu_mv_memory_path #(
   ) u_bypass_cache (
     .clk_i(clk_i),
     .reset_n(reset_n),
-    .matrix_write_valid_i(matrix_cache_fill),
-    .matrix_write_addr_i(matrix_meta_addr_q[matrix_meta_head_q]),
-    .matrix_write_data_i(matrix_meta_data_q[matrix_meta_head_q]),
-    .matrix_write_strb_i(matrix_meta_strb_q[matrix_meta_head_q]),
+    .matrix_write_valid_i(matrix_fill_valid_q),
+    .matrix_write_addr_i(matrix_fill_addr_q),
+    .matrix_write_data_i(matrix_fill_data_q),
+    .matrix_write_strb_i(matrix_fill_strb_q),
     .matrix_request_write_valid_i(
       matrix_request_accept && matrix_hold_write_q
     ),
@@ -271,8 +285,7 @@ module npu_mv_memory_path #(
     end
   end
 
-    wire matrix_credit = matrix_meta_count_q < TAG_COUNT_W'(RESPONSE_TAG_DEPTH)
-                         || matrix_response_accept;
+    wire matrix_credit = matrix_meta_count_q < TAG_COUNT_W'(RESPONSE_TAG_DEPTH);
     wire vector_credit = vector_forward_count_q < TAG_COUNT_W'(RESPONSE_TAG_DEPTH)
                          || vector_forward_response_accept;
     assign l1_req_valid_o = {arb_vector_req_valid && vector_credit,
@@ -303,6 +316,23 @@ module npu_mv_memory_path #(
     matrix_meta_write_q[matrix_meta_head_q] &&
     matrix_meta_fill_q[matrix_meta_head_q] &&
     matrix_rsp_status_o == 3'd0;
+
+  // The snoop is a performance hint; memory responses remain direct.
+  // Capture a completed write before updating cache payload/byte validity.
+  // Conservatively drop a fill superseded on its admission edge. A pending
+  // fill blocks cache lookup for its beat until insertion, preventing stale
+  // data from the older entry. Later writes are handled by cache invalidation.
+  always_ff @(posedge clk_i or negedge reset_n) begin
+    if (!reset_n) matrix_fill_valid_q <= 1'b0;
+    else matrix_fill_valid_q <= matrix_cache_fill && !matrix_fill_clobbered;
+  end
+  always_ff @(posedge clk_i) begin
+    if (matrix_cache_fill && !matrix_fill_clobbered) begin
+      matrix_fill_addr_q <= matrix_meta_addr_q[matrix_meta_head_q];
+      matrix_fill_data_q <= matrix_meta_data_q[matrix_meta_head_q];
+      matrix_fill_strb_q <= matrix_meta_strb_q[matrix_meta_head_q];
+    end
+  end
 
   assign protocol_error_o =
     arb_protocol_error || local_protocol_error_q;
