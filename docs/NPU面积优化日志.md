@@ -2876,3 +2876,12 @@ L1普通写口把动态client mux改成grant one-hot masked-OR：**15372→17106
 含7.198/7.199的冻结源identity `2785a25c0dd3873b2cd35ae1c3de3e01f978b8c3a7de313c47e30243a4a09a0e` 已启动远端全SoC `.work/soc_fpga_100mhz_resultshare_20261009/launch.log`；联合Matrix功能回归PASS（78.69秒），联合OOC及全核结果尚未完成。旧AreaOptimized_medium全核源不含这些修改，已标记superseded并停止；仍CPU活跃，不以运行时间推断卡死或时序失败。
 
 额外使用7.196的原始post_synth checkpoint分别试`opt_design -directive ExploreArea/ExploreSequentialArea`，证据`.work/soc_netlist_area_20261009/`。AMD Vivado2024.2官方定义分别为逻辑面积重综合、顺序面积重综合；两版均保留原10ns约束并单独记录输入DCP SHA及源identity，不能包装为当前联合源的结果。[官方命令说明](https://docs.amd.com/r/2024.2-English/ug835-vivado-tcl-commands/opt_design)。最终是否采用取决于实际资源、全核setup/hold与完整功能，不预先声称可部署。
+
+
+### 7.201  联合 Matrix OOC 与最新全核实测（2026-10-09）
+
+7.198/7.199合并后的完整通用Matrix/Vector OOC为 **42337 LUT /37686 FF /71 DSP /29.5 BRAM tiles /0 LUTRAM**，相对48014基线实际净减 **5677 LUT（11.82%）**，不能把两个独立实验的下降直接相加。setup **+1.588ns /TNS0**，未布局hold−.011ns/THS−.171ns/16端点；完整PE、context、Direct、MQR4/K=4864回归PASS（78.69秒）。证据远端`.work/matrix_capture_group_combined_20261009/`，其对应全核仍在综合。
+
+另一个不含上述两项的全核冻结源 `5afb292dabdc519c6f64a78a9107633e5ca84985df5485974dfbdb8f59f3a0e2`（含BRAM映射、PE自动DSP和descriptor输出共享）已完成：**156521 LUT /108595 FF /165 DSP /351 BRAM tiles /4132 LUTRAM**，Matrix/Vector45162、Complex46218，合计91380；setup **−1.531ns /TNS−111.437ns /209失败端点**。这比7.196增加849 LUT，不能将各个OOC收益当成全核收益。仍超器件134600 LUT容量21921，也未达100k面积预算；综合门禁退出2，未进入布局布线。最差路径从Scheduler dispatch_decode_cmd寄存器经过共享inline decoder的profile范围算术进入cmd_admit_static_valid，共20级、11.181ns；CPU/SoC RTL保持冻结。证据远端`.work/soc_fpga_100mhz_bram_dsp_desc_20261009/reports/`。
+
+两项Complex实验判负：移除read请求的无效wdata置零网络，完整normal/+stall回归PASS，但 **45573→45775 LUT（+202）**；显式`synth_design -resource_sharing on`则保持45573 LUT、setup+2.157ns完全不变，未提供资源收益，不合入。MQR4把wide寄存器的两处写口归并成共享data/地址、每列独立FF写使能，功能回归PASS但联合MV **42337→42600 LUT（+263）**，也不合入。证据分别为`.work/complex_read_payload_20261009/`、`.work/complex_resource_share_20261009/`、`.work/matrix_mqr4_wide_write_20261009/`。所有结果均在相同100MHz/0.200ns综合前约束下测量。
