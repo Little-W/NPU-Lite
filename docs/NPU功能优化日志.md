@@ -6745,3 +6745,7 @@ Matrix→Vector bypass 的成功写响应经一级寄存后插入；同一拍及
 ### 2026-10-09：DMA 预取元数据分阶段计算
 
 当前 burst min、后继容量、预取 min 和尾片/重复标志各经寄存阶段；DDR→L1 每个流组增加三拍准备，实际 burst 数据流吞吐、请求长度和 region/page 限制保持。L1-copy 准入结果提前在既有准备状态锁存，短包与 L1-copy 没有新增周期。远端完整 DMA RTL 回归与 6,000 组预取边界 A/B 均通过；8 KiB/256-beat 单元搬运从 3167 到 3173 周期，全部字节和四次 AR 请求正确。没有指令 ABI 变更；周期估算器若以旧准备常数建模，应在后续整合时计入每个 DDR stream group 的三拍差额。面积/100 MHz OOC 结果详见面积日志 7.183；全 SoC 和长对话性能尚未验收。
+
+### MQR4 缓存描述符生成的四阶段算术流水（2026-10-09）
+
+MQR4_INLINE/CONTINUE先锁存命令，再分别计算base、尾列数、group/profile乘积，最后验证范围并组装已有描述符。保持外部ABI、静态模板及DDR请求数量；CFE在最后Scheduler admission前保持命令，abort可从新增阶段直接取消且不产生未拥有的MIF响应。缓存命令增加4个准备周期，外部描述符与动态A8内联保持原行为。远端2048/1728 context集成回归通过，包含MQR4三阶段、4KiB拆分、cache别名与reserved尾部拒绝。面积和100MHz OOC证据见面积日志7.187；尚未宣称全SoC布线通过。

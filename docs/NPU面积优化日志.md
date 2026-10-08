@@ -2752,3 +2752,17 @@ K4864/N16的完整MQR4三个阶段4,631→4,685cycles（+1.17%）；MQR1 grouped
 远端通用 Matrix/Vector 同源 A/B（Vivado 2024.2、A200-3、Default、threads=2、综合前 10 ns / 0.200 ns、synth+opt）：**49,404 → 49,039 LUT（−365）**，FF **37,576 → 37,716**，DSP 23、LUTRAM 0 不变；BRAM 从 **37 RAMB36+1 RAMB18（37.5 tiles）**降为 **21 RAMB36+17 RAMB18（29.5 tiles）**，释放 **8 tiles**；setup **+1.717 → +1.823 ns / TNS 0**。两版未布局 hold −0.011 ns / THS −0.171 ns / 16 端点，最终须全核布线验证。独立 PE leaf −122 LUT / −2 BRAM tile，不能将 leaf 与父模块收益重复相加。
 
 12,000 拍新旧逐位 miter、384 项独立全 48-bit seed/overflow/多位宽/SHIFT 检查、阵列与 Direct 完整回归、MQR4 执行及 K256/896/4864 的宽域一次 RNE 结果均 PASS。长 K=4864 仍有 608 个 PE issue，ACCUM/FINAL/output 为 4333/119/233 周期，没有因本项面积优化增加周期。证据 `.work/pe_public_width_20261009/`。Matrix49,039+Complex45,573的 100MHz OOC 预算和仍为 **94,612 LUT**，尚未达到 70,000 预算，也不表示全 SoC 可部署。
+
+### 7.186  DMA/Sequencer 流水化后的全 SoC 100MHz 复核（2026-10-09）
+
+冻结源 identity `a8fed817b70ea76efc45eaf5d5e0afe42236297e87a0b8865a3147060ff9f1f5`，仍为通用 NPU、1MiB L1、cache/pingpong 已关闭的 CPU/SoC 配置，A200-3、Default、2 threads、综合前 10ns/0.200ns。全核 **165,756 LUT**，较同配置前轮 171,174 减少 **5,418**；setup **−8.744 → −4.718 ns**。这是全核重新优化后的净变化，不能按各 OOC 收益简单相加。Matrix/Vector49,023、Complex49,126、DMA7,394、Sequencer1,807 LUT，二计算引擎合计98,149。该冻结源尚不含7.184/7.185的缓存/PE状态压缩。
+
+全核仍超过134,600 LUT器件容量 **31,156**，LUTRAM10,700、BRAM364.5 tiles仍与前轮相同，未进入布局布线。最差setup转为 descriptor loader 的 `base → columns → group words → profile multiply → byte length → boundary validation`（25级、14.367ns），其次为 Sequencer取指长度经MIF仲裁/ready传播到DMA（−2.432ns），CPU AXI→LSU路径也见−1.542ns。CPU/SoC RTL不改；先修NPU内部剩余组合链，再以资源可放下的全核做布局布线，不能用OOC正WNS替代100MHz部署结论。报告远端`.work/soc_fpga_100mhz_pipelined_20261009/reports/`，本机仅回收文本至`downloaded_reports/`。
+
+### 7.187  MQR4 cached descriptor 续块算术流水与共享乘法（2026-10-09）
+
+将 MQR4_INLINE/CONTINUE 的缓存描述符生成拆成 base、columns、group×words 和验证/组装四个寄存阶段，两种命令共用一个静态profile长度乘法器；仍复用原缓存描述符，不新增DDR访问、指令字段或运行时浮点计算。命令由CFE保持到Scheduler接收。普通外部描述符命中/未命中、DYNAMIC_A8_INLINE 和 abort drain 路径保持原调度。
+
+远端同源 loader OOC，A200-3/Default/threads2/综合前10ns/.200ns，DESC_CONTEXT_W=2048、DESC_CACHE_ENTRIES=512：**7,745 → 7,203 LUT（−542，7.00%）**，FF **4,369 → 4,413**，DSP **2 → 1**，30 BRAM tiles / 0 LUTRAM不变；setup **−4.505 → +3.250ns**、TNS −40.866→0，hold +0.074→+0.048ns均正。2048及1728 context的完整外部descriptor/Scheduler集成测试两版均PASS，覆盖4KiB拆burst、cache tag别名、MQR4继续/INLINE REDUCE/FINAL、DYNAMIC_A8及reserved tail拒绝。INLINE/CONTINUE每条增加4个准备周期，descriptor DDR请求仍为零；这不是token/s测量。证据`.work/desc_continuation_pipeline_20261009/`。
+
+同时排除了 PE context register-storage：相同48-bit状态的leaf从1356→3160 LUT（+1804），FF365→3821，虽然释放6 BRAM tiles且setup+2.921→+4.113ns，但面积退化，未采用。大存储继续按RAM组织，不将BRAM压力转成大量寄存器与选择器。

@@ -49,9 +49,13 @@ module npu_external_desc_loader #(
 );
   import npu_rtl_pkg::*;
 
-  typedef enum logic [2:0] {
+  typedef enum logic [3:0] {
     LOAD_IDLE,
     LOAD_CACHE_LOOKUP,
+    LOAD_MQR_BASE,
+    LOAD_MQR_COLUMNS,
+    LOAD_MQR_PRODUCT,
+    LOAD_MQR_OUTPUT,
     LOAD_REQUEST,
     LOAD_RESPONSE,
     LOAD_OUTPUT,
@@ -123,6 +127,22 @@ module npu_external_desc_loader #(
   logic [4:0] inline_group_words;
   logic [28:0] inline_profile_word_product;
   logic [31:0] inline_profile_bytes;
+  logic mqr_inline_q;
+  logic [31:0] mqr_base_q, mqr_columns_q;
+  logic [28:0] mqr_profile_product_q;
+  logic [24:0] mqr_group_count;
+  logic [4:0] mqr_group_words;
+  wire [7:0] mqr_version = mqr_inline_q
+    ? mqr4_template_descriptor_q[7:0] : descriptor_q[7:0];
+  wire [31:0] mqr_n = mqr_inline_q
+    ? mqr4_template_descriptor_q[16'h44*8 +: 32]
+    : descriptor_q[16'h44*8 +: 32];
+  wire [31:0] mqr_remaining = mqr_n - mqr_base_q;
+  assign mqr_group_count = mqr_inline_q
+    ? mqr4_template_descriptor_q[16'h48*8+7 +: 25]
+    : descriptor_q[16'h48*8+7 +: 25];
+  assign mqr_group_words = mqr_version == 8'd3
+    ? (mqr_columns_q[4:0] + 1'b1) >> 1 : mqr_columns_q[4:0];
   logic request_fire;
   logic response_fire;
   logic response_last;
@@ -170,16 +190,8 @@ module npu_external_desc_loader #(
     continuation_version = descriptor_q[7:0];
     continuation_n = descriptor_q[16'h44 * 8 +: 32];
     continuation_phase = descriptor_q[16'h58 * 8 +: 32];
-    continuation_base =
-      descriptor_q[16'h50 * 8 +: 32] +
-      descriptor_q[16'h54 * 8 +: 32];
-    continuation_columns = 32'd0;
-    if (continuation_n > continuation_base) begin
-      if ((continuation_n - continuation_base) > 32'd16)
-        continuation_columns = 32'd16;
-      else
-        continuation_columns = continuation_n - continuation_base;
-    end
+    continuation_base = mqr_base_q;
+    continuation_columns = mqr_columns_q;
     continuation_group_count = descriptor_q[16'h48 * 8 + 7 +: 25];
     if (continuation_version == 8'd3)
       continuation_group_words = (continuation_columns[4:0] + 1'b1) >> 1;
@@ -189,9 +201,7 @@ module npu_external_desc_loader #(
      * widened both operands to 32 bits before multiplication, obscuring this
      * bound from synthesis.  The 29-bit result preserves the low 32 bits
      * after the final <<3, including the descriptor ABI's wrap behavior. */
-    continuation_profile_word_product =
-      {4'd0, continuation_group_count} *
-      {24'd0, continuation_group_words};
+    continuation_profile_word_product = mqr_profile_product_q;
     continuation_profile_bytes =
       32'd64 + {continuation_profile_word_product, 3'b000};
     continuation_wide_bytes = continuation_columns *
@@ -258,9 +268,9 @@ module npu_external_desc_loader #(
      * the four tile-local addresses in the cmd128 payload.  timeout_class
      * (cmd[83:82]) is interpreted as the requested MQR4 phase only for this
      * opcode; scheduler timeout handling does not consume that field. */
-    inline_phase = cmd_i[83:82];
+    inline_phase = command_q[83:82];
     inline_descriptor = mqr4_template_descriptor_q;
-    inline_columns = mqr4_template_descriptor_q[16'h54 * 8 +: 32];
+    inline_columns = mqr_columns_q;
     inline_descriptor[16'h10 * 8 +: 64] = {44'd0, cmd_i[19:0]};
     inline_descriptor[16'h18 * 8 +: 64] = {44'd0, cmd_i[39:20]};
     inline_descriptor[16'h20 * 8 +: 64] = {44'd0, cmd_i[79:60]};
@@ -286,8 +296,7 @@ module npu_external_desc_loader #(
       inline_group_words = (inline_columns[4:0] + 1'b1) >> 1;
     else
       inline_group_words = inline_columns[4:0];
-    inline_profile_word_product =
-      {4'd0, inline_group_count} * {24'd0, inline_group_words};
+    inline_profile_word_product = mqr_profile_product_q;
     inline_profile_bytes =
       32'd64 + {inline_profile_word_product, 3'b000};
     inline_descriptor[16'h70 * 8 +: 64] = {32'd0, inline_profile_bytes};
@@ -455,6 +464,10 @@ module npu_external_desc_loader #(
       response_beats_q <= 6'd0;
       failed_q <= 1'b0;
       descriptor_q <= '0;
+      mqr_inline_q <= 1'b0;
+      mqr_base_q <= 32'd0;
+      mqr_columns_q <= 32'd0;
+      mqr_profile_product_q <= 29'd0;
       mqr4_cache_valid_q <= 1'b0;
       mqr4_template_descriptor_q <= '0;
       mqr4_template_valid_q <= 1'b0;
@@ -496,14 +509,12 @@ module npu_external_desc_loader #(
               state_q <= LOAD_OUTPUT;
             end else if (cmd_valid_i && command_is_inline) begin
               command_q <= cmd_i;
-              descriptor_q <= inline_descriptor;
-              failed_q <= !inline_valid;
-              state_q <= LOAD_OUTPUT;
+              mqr_inline_q <= 1'b1;
+              state_q <= LOAD_MQR_BASE;
             end else if (cmd_valid_i && command_is_continue) begin
               command_q <= cmd_i;
-              descriptor_q <= continuation_descriptor;
-              failed_q <= !continuation_valid;
-              state_q <= LOAD_OUTPUT;
+              mqr_inline_q <= 1'b0;
+              state_q <= LOAD_MQR_BASE;
             end else if (cmd_valid_i && command_is_external) begin
               command_q <= cmd_i;
               descriptor_base_q <= {8'd0, cmd_i[39:0]};
@@ -516,6 +527,32 @@ module npu_external_desc_loader #(
               state_q <= command_address_valid
                 ? LOAD_CACHE_LOOKUP : LOAD_OUTPUT;
             end
+          end
+          // Split cached-tile materialization into bounded arithmetic
+          // stages. CFE holds cmd_i until LOAD_OUTPUT admission; payload
+          // addresses remain stable and no descriptor DDR read is added.
+          LOAD_MQR_BASE: begin
+            mqr_base_q <= mqr_inline_q ? 32'd0 :
+              descriptor_q[16'h50*8 +: 32] + descriptor_q[16'h54*8 +: 32];
+            state_q <= LOAD_MQR_COLUMNS;
+          end
+          LOAD_MQR_COLUMNS: begin
+            mqr_columns_q <= mqr_inline_q
+              ? mqr4_template_descriptor_q[16'h54*8 +: 32]
+              : (mqr_n > mqr_base_q
+                  ? (mqr_remaining > 32'd16 ? 32'd16 : mqr_remaining)
+                  : 32'd0);
+            state_q <= LOAD_MQR_PRODUCT;
+          end
+          LOAD_MQR_PRODUCT: begin
+            mqr_profile_product_q <= {4'd0, mqr_group_count} *
+                                     {24'd0, mqr_group_words};
+            state_q <= LOAD_MQR_OUTPUT;
+          end
+          LOAD_MQR_OUTPUT: begin
+            descriptor_q <= mqr_inline_q ? inline_descriptor : continuation_descriptor;
+            failed_q <= mqr_inline_q ? !inline_valid : !continuation_valid;
+            state_q <= LOAD_OUTPUT;
           end
           LOAD_CACHE_LOOKUP: begin
             if (descriptor_cache_lookup_valid_q &&
