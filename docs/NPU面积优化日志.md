@@ -2860,3 +2860,10 @@ L1普通写口把动态client mux改成grant one-hot masked-OR：**15372→17106
 同源完整通用Matrix/Vector OOC，A200-3、Default、threads2、综合前10ns/.200ns：**48014→43497 LUT（−4517，9.41%）**，FF37717→37702，71DSP/29.5BRAM/0LUTRAM不变。setup **+1.823→+1.755ns**，TNS均0；未布局hold两版−.011ns/THS−.171ns/16端点不变，仍需全核布线核验，不能作为SoC部署通过。远端完整PE、array/context、Direct、MQR4和K=4864回归PASS（43.02秒）。初次OOC/编译因远端系统盘满退出，保存initial_storage_failure.json，释放可再生编译产物后重新运行，两次OOC均正常完成；不得将存储故障计为硬件失败。证据`.work/matrix_result_capture_share_20261009/{baseline_mv_ooc,candidate_mv_ooc,mv_tests.json}`。
 
 另试Complex mixed-FMA把异号的两个减法和同号加法写成显式major/minor、取反进位公共加法链。20000-cycle随机stall/特殊值miter及normal/+stall全Complex回归PASS，但同源Complex OOC **45573→45843 LUT（+270）**、setup+2.157→+1.842ns，故判负不合入。浮点表达式在Vivado中已能共享部分逻辑，手写加减复用不保证面积更优。证据`.work/complex_fma_shared_adder_20261009/`。
+
+
+### 7.199  AWQ group 边界判定寄存，移出 L1 ready 组合链（2026-10-09）
+
+7.196的全核关键路径从awq_group_index的加法/比较开始，继续经过panel ready和L1普通队列仲裁。下一group存在与否只在命令接收或group推进时改变，改为该两处登记1-bit谓词；group推进的比较使用7-bit扩展，避免计数回绕。不增加状态、流水拍或panel请求，不变更K/group上限、MQR1/MQR4语义和吞吐。
+
+独立同源通用Matrix/Vector OOC，以7.193的48014 LUT为基线、尚不含7.198的capture共享：**48014→46322 LUT（−1692）**、FF37717→37651，71DSP/29.5BRAM/0LUTRAM不变。setup **+1.823→+1.983ns**，TNS0；未布局hold−.011ns/THS−.171ns/16端点不变。远端PE/array/Direct/MQR4和K=4864完整回归PASS，93.63秒。本项与7.198独立测量，不能把−1692和−4517相加当作实际联合收益；合并后须再次OOC及全核综合。证据`.work/matrix_group_predicate_20261009/{candidate_mv_ooc,mv_tests.json}`。

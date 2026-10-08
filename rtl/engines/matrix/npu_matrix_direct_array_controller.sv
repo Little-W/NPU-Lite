@@ -160,6 +160,7 @@ module npu_matrix_direct_array_controller #(
   logic ultra_compact_requant_q;
   logic [5:0] awq_group_index_q;
   logic [5:0] awq_group_count_q;
+  logic awq_group_has_next_q;
   logic requant_enable_q;
   logic [19:0] requant_addr_q;
   logic [12:0] logical_k_q;
@@ -337,8 +338,9 @@ module npu_matrix_direct_array_controller #(
    * issues on the otherwise idle row lanes. */
   wire compact_row_requant = requant_enable_q &&
     topology_q == TOPOLOGY_1X16;
-  wire awq_group_intermediate = awq_grouped_requant_q &&
-    awq_group_index_q + 1'b1 < awq_group_count_q;
+  // This predicate changes only at command admission and group advance.
+  // Register it there instead of adding index arithmetic to L1 ready paths.
+  wire awq_group_intermediate = awq_group_has_next_q;
   wire [19:0] awq_profile_record_bytes = ultra_compact_requant_q ? 20'd64 :
     compact_requant_q ? 20'd128 : 20'd192;
   wire [1:0] quant_profile_prefetch_beats = compact_requant_q ? 2'd1 :
@@ -836,6 +838,7 @@ module npu_matrix_direct_array_controller #(
       ultra_compact_requant_q <= 1'b0;
       awq_group_index_q <= 6'd0;
       awq_group_count_q <= 6'd1;
+      awq_group_has_next_q <= 1'b0;
       requant_enable_q <= 1'b0;
       requant_addr_q <= 20'd0;
       logical_k_q <= 13'd0;
@@ -901,6 +904,8 @@ module npu_matrix_direct_array_controller #(
               compact_requant_q <= incoming_compact_requant;
               ultra_compact_requant_q <= incoming_ultra_compact_requant;
               awq_group_index_q <= 6'd0;
+              awq_group_has_next_q <= incoming_awq_grouped_requant &&
+                  incoming_k[12:7] > 6'd1;
               awq_group_count_q <= incoming_awq_grouped_requant
                 ? incoming_k[12:7] : 6'd1;
               requant_enable_q <= incoming_requant_enable;
@@ -1293,6 +1298,8 @@ module npu_matrix_direct_array_controller #(
           if (awq_group_intermediate) begin
             if (quant_chunk_q == quant_chunk_count_minus1) begin
               awq_group_index_q <= awq_group_index_q + 1'b1;
+              awq_group_has_next_q <=
+                  {1'b0,awq_group_index_q} + 7'd2 < {1'b0,awq_group_count_q};
               requant_addr_q <= requant_addr_q +
                 (ultra_compact_requant_q ? 20'd64 :
                  compact_requant_q ? 20'd128 : 20'd192);
