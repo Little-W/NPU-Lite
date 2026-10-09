@@ -3104,3 +3104,11 @@ bank parallel、通用/64B-aligned panel地址与随机回压回归PASS（37.14�
 当前通用Matrix/Vector的AreaOptimized_high隔离OOC为 **39089 LUT /36809 FF /71 DSP /29.5 BRAM /0 LUTRAM**，100MHz setup **+.892ns/TNS0**，未布局hold−.011ns/THS−.171ns/16端点；1257.57秒完成。该数字是综合策略实验，仍需与最新Default严格同源核对及整机验证，不能直接把差值当作RTL或整机收益。Complex的同策略OOC及整机AreaOptimized_medium还在运行，未将策略强制设为全核默认。证据`.work/compute_area_high_100mhz_20261009/`。
 
 QACT BRAM/MQR4固定宽写联合整机identity`3c6d1900e6258c82130eb68fcb482c30c6e53a477f2c72353083808bfcfed2d3`已完成：**144267 LUT /106110 FF /165 DSP /361.5 BRAM36等价 /3700 LUTRAM**，Matrix38659、Complex41913、合计80572；计算LUTRAM **32+446=478≤512**，该门禁首次通过。100MHz setup **−1.266ns/TNS−16.977ns/294端点**，未布局hold−.171ns/THS−2523.600ns/54726端点。新增4.5 BRAM在整机得到确认，器件只余3.5 BRAM36等价。其余器件LUT、100k全核、70k计算、全核LUTRAM2000和setup五项门禁仍失败，未P&R，不能宣称部署完成。证据`.work/soc_fpga_100mhz_qact_wide_joint_20261009/`。7.226的新L1 payload已冻结至`.work/soc_fpga_100mhz_l1_payload_joint_20261009/`，在相同配置下继续联合综合。
+
+### 7.228  MQR4 scale 乘法流水 payload 无复位（2026-10-09）
+
+仅改变PIPELINED=1内部magnitude、24-bit multiplier、两个56-bit limb product及88-bit合并乘积的保存方式：移至无reset同步过程，在start/stage-valid有效时覆盖。stage valid、错误/符号流水及所有公开result/status仍复位；PIPELINED=0兼容模式不变。算术、4-stage有效时序、每拍接收、95-bit结果及Q31码本合同不变，不截断数值精度。
+
+严格同源基线仅该文件与候选不同，其余源码SHA一致。通用Matrix/Vector、xc7a200tfbg484-3、10ns/.200ns、Default/maxThreads=2 OOC **41677→41569 LUT（−108） /37402→37320 FF（−82） /71 DSP /29.5 BRAM /0 LUTRAM**。setup **+2.048→+1.819ns/TNS0**，裕量略下降但仍为正；未布局hold−.011ns/THS−.171ns/16端点不变。基线608.93秒、候选538.30秒完成。
+
+完整PE seed、array context、Direct、MQR4、scale stream、accum pipeline及长K=4864回归PASS（87.00秒）；另以原RTL为golden，对PIPELINED=0/1进行100000-cycle随机miter，含reset/连续start/忙态start、signed64极值、非法multiplier及narrow错误，所有公开握手和有效结果逐拍一致（2.93秒）。作为正向面积优化合入主仓库，整机仍需核验；不能以该OOC的正setup替代全核或布局布线验收。原52501 LUT实验混入旧源的反例保留且作废，见7.224。证据`.work/matrix_scale_payload_pipeline_20261009/`。

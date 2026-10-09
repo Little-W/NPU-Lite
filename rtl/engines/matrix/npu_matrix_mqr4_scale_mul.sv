@@ -37,13 +37,23 @@ module npu_matrix_mqr4_scale_mul #(
 
   generate if (PIPELINED) begin : g_stream
     logic [2:0] negative_pipe_q, error_pipe_q;
+    // Valid and error state flush on reset. Payload is only consumed behind
+    // those valid bits; ordinary synchronous registers allow DSP packing.
+    always_ff @(posedge clk_i) begin
+      if (start_i) begin
+        magnitude_q <= start_magnitude;
+        multiplier_q <= multiplier_i[30:7];
+      end
+      if (stage0_valid_q) begin
+        low_product_q <= low_product_next;
+        high_product_q <= high_product_next;
+      end
+      if (stage1_valid_q) magnitude_product_q <= magnitude_product_next;
+    end
     always_ff @(posedge clk_i or negedge reset_n) begin
       if (!reset_n) begin
         stage0_valid_q <= 0; stage1_valid_q <= 0; stage2_valid_q <= 0;
         negative_pipe_q <= 0; error_pipe_q <= 0;
-        magnitude_q <= 0; multiplier_q <= 0;
-        low_product_q <= 0; high_product_q <= 0;
-        magnitude_product_q <= 0;
         result_valid_o <= 0; result_o <= 0; overflow_o <= 0;
       end else begin
         stage0_valid_q <= start_i;
@@ -51,19 +61,14 @@ module npu_matrix_mqr4_scale_mul #(
         stage2_valid_q <= stage1_valid_q;
         result_valid_o <= stage2_valid_q;
         if (start_i) begin
-          magnitude_q <= start_magnitude;
-          multiplier_q <= multiplier_i[30:7];
           negative_pipe_q[0] <= value_i[63];
           error_pipe_q[0] <= input_contract_error;
         end
         if (stage0_valid_q) begin
-          low_product_q <= low_product_next;
-          high_product_q <= high_product_next;
           negative_pipe_q[1] <= negative_pipe_q[0];
           error_pipe_q[1] <= error_pipe_q[0];
         end
         if (stage1_valid_q) begin
-          magnitude_product_q <= magnitude_product_next;
           negative_pipe_q[2] <= negative_pipe_q[1];
           error_pipe_q[2] <= error_pipe_q[1];
         end
