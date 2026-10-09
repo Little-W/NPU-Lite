@@ -452,6 +452,31 @@ module npu_mixed_fma_pipeline #(
       ? normalize_shift_input << normalize_shift_amount
       : shr_sticky54(normalize_shift_input, normalize_shift_amount);
 
+  wire subtract32 = ps32_4_q != cs32_4_q;
+  wire swap32 = palign32_4_q < calign32_4_q;
+  wire [53:0] add_left32 = swap32 ? calign32_4_q : palign32_4_q;
+  wire [53:0] add_right32 = swap32 ? palign32_4_q : calign32_4_q;
+  wire result_sign32 = subtract32 && swap32 ? cs32_4_q : ps32_4_q;
+  wire [3:0] subtract16, swap16, result_sign16;
+  wire [27:0] add_left16 [0:3], add_right16 [0:3], add_result16 [0:3];
+  for (genvar l = 0; l < 4; l++) begin : g_magnitude_add
+    assign subtract16[l] = ps16_4_q[l] != cs16_4_q[l];
+    assign swap16[l] = palign16_4_q[l] < calign16_4_q[l];
+    assign add_left16[l] = swap16[l] ? calign16_4_q[l] : palign16_4_q[l];
+    assign add_right16[l] = swap16[l] ? palign16_4_q[l] : calign16_4_q[l];
+    assign result_sign16[l] = subtract16[l] && swap16[l] ? cs16_4_q[l] : ps16_4_q[l];
+    if (l != 0) begin : g_independent
+      assign add_result16[l] = add_left16[l] +
+        (add_right16[l] ^ {28{subtract16[l]}}) + {{27{1'b0}}, subtract16[l]};
+    end
+  end
+  wire shared_subtract = fp16_4_q ? subtract16[0] : subtract32;
+  wire [53:0] shared_left = fp16_4_q ? {26'd0,add_left16[0]} : add_left32;
+  wire [53:0] shared_right = fp16_4_q ? {26'd0,add_right16[0]} : add_right32;
+  wire [53:0] add_result32 = shared_left +
+    (shared_right ^ {54{shared_subtract}}) + {{53{1'b0}},shared_subtract};
+  assign add_result16[0] = add_result32[27:0];
+
   always_ff @(posedge clk_i) begin : pipeline_regs
     integer lane;
     if (!reset_n) begin
@@ -899,30 +924,14 @@ module npu_mixed_fma_pipeline #(
       fp16_5_q <= fp16_4_q; tag5_q <= tag4_q;
       exp32_5_q <= common_exp32_4_q; special32_5_q <= special32_4_q;
       special_result32_5_q <= special_result32_4_q;
-      if (ps32_4_q == cs32_4_q) begin
-        sum32_5_q <= palign32_4_q + calign32_4_q;
-        sign32_5_q <= ps32_4_q;
-      end else if (palign32_4_q >= calign32_4_q) begin
-        sum32_5_q <= palign32_4_q - calign32_4_q;
-        sign32_5_q <= ps32_4_q;
-      end else begin
-        sum32_5_q <= calign32_4_q - palign32_4_q;
-        sign32_5_q <= cs32_4_q;
-      end
+      sum32_5_q <= add_result32;
+      sign32_5_q <= result_sign32;
       for (lane = 0; lane < 4; lane++) begin
         exp16_5_q[lane] <= common_exp16_4_q[lane];
         special16_5_q[lane] <= special16_4_q[lane];
         special_result16_5_q[lane] <= special_result16_4_q[lane];
-        if (ps16_4_q[lane] == cs16_4_q[lane]) begin
-          sum16_5_q[lane] <= palign16_4_q[lane] + calign16_4_q[lane];
-          sign16_5_q[lane] <= ps16_4_q[lane];
-        end else if (palign16_4_q[lane] >= calign16_4_q[lane]) begin
-          sum16_5_q[lane] <= palign16_4_q[lane] - calign16_4_q[lane];
-          sign16_5_q[lane] <= ps16_4_q[lane];
-        end else begin
-          sum16_5_q[lane] <= calign16_4_q[lane] - palign16_4_q[lane];
-          sign16_5_q[lane] <= cs16_4_q[lane];
-        end
+        sum16_5_q[lane] <= add_result16[lane];
+        sign16_5_q[lane] <= result_sign16[lane];
       end
     end
 

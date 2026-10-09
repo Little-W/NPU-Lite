@@ -3164,3 +3164,15 @@ Matrix A/B depth2 FIFO尝试只在push时shift两个payload、以count选择最�
 L1 round-robin binary指针改为已译码的thermometer tail mask，保持逐拍公平顺序与同bank同row冲突处理，100000-cycle miter及bank/generic/aligned panel测试PASS（15.59/29.11秒）；OOC候选 **15124 LUT /4145 FF /256 BRAM /0 LUTRAM /setup−.249ns/TNS−6.769ns**，对照生产14681/4045/+.031，面积和时序均退化，不采用。证据`.work/l1_rr_mask_20261009/`。
 
 Matrix AreaOptimized_high的已完成报告保留；其后Complex high及全SoC medium约两小时仍无完整报告，主动停止对应已核验PID进程组，释放资源供Default同源整机对照使用。取消原因是工作优先级和周转时间，不据此推断其WNS或面积。取消回执分别为`.work/compute_area_high_100mhz_20261009/cancel_status.json`与`.work/soc_fpga_100mhz_area_medium_current_20261009/cancel_status.json`，保留源码和日志。
+
+### 7.233  共享 FP32/FP16 幅值加减与最新整机差距（2026-10-09）
+
+mixed FMA 的符号相异路径原先分别计算 P−C 和 C−P，同号另算 P+C，再选择结果。本轮先比较幅值并选 major/minor，用 `major + (minor XOR subtract-mask) + subtract` 实现统一加减；FP32 的 54-bit 加减器与 FP16 lane0 的 28-bit 加减复用，其余三条 FP16 lane 各自保留。所有精度模式、特殊值、subnormal、RNE、INT32输入转换、tag、stall/clear/reset及原流水延迟不变，仍可每拍接收一项。没有删减通用指令或减少物理 FP16 lane。
+
+严格同源仅 `npu_mixed_fma_pipeline.sv` 不同。通用 Complex、xc7a200tfbg484-3、100MHz/10ns/.200ns、Default/maxThreads=2：**42484→41874 LUT（−610） /29239→29160 FF（−79） /79 DSP /20.5 BRAM /446 LUTRAM**，setup **+2.157ns/TNS0**、未布局hold **−.041ns/THS−.708ns/54端点**均不变。634.11秒完成。基线/候选完整normal和+stall回归PASS（50.13/62.17秒）；另运行200000-cycle原版/候选public-IO随机miter，包含交替FP32/4×FP16、随机原始浮点bit pattern、INT32与fraction转换、ready背压、clear和重复reset，157913项接收、156186项退休，握手及所有有效结果/tag逐拍一致（10.54秒含构建）。正向面积修改合入主仓库；证据 `.work/complex_shared_ordered_add_20261009/`。独立幅值加减、没有FP32/FP16 lane0共享的候选为42040 LUT，setup同为+2.157ns，因此选择共享版。以往旧源上的类似改写判负不作废；本轮以最新严格同源结果为准，不将层级重映射或OOC差值直接算成全核收益。
+
+7.231 Scheduler alias 加入7.232整机后的冻结identity为 `eb4dbb670aaa9fcc4bda93410543a657ce56eec3250509e5539c4e675fb4027b`。1636.78秒完成，全SoC **144292 LUT /104139 FF /165 DSP /361.5 BRAM /3700 LUTRAM**；Matrix38579、Complex41769、合计80348；L1 16399/256 BRAM/0 LUTRAM，Scheduler11343/2144 LUTRAM。100MHz setup **−.969ns**；最差路径是已有SoC AXI response计数到通用SoC DMA write队列，不修改CPU/SoC RTL。物理LUT溢出、100k全核、70k计算、2000全核LUTRAM、setup五项门禁失败，未进入P&R。证据 `.work/soc_fpga_100mhz_scheduler_alias_joint_20261009/reports/`。
+
+descriptor串行BRAM+alias实验整机identity `873d617dfd3771fdebe797417df510474d97933544eb06d83bad844afc5b7010`，1673.33秒完成：**143523 LUT /104066 FF /165 DSP /364.5 BRAM /2268 LUTRAM**；Matrix37533、Complex41926、合计79459，Scheduler10476/712 LUTRAM。setup **−.437ns**；仍有同样五项门禁失败且BRAM只余0.5个36K等价块。其额外descriptor串行延迟尚不能认定为性能正向，保留实验不合入。证据 `.work/soc_fpga_100mhz_desc64_hold_alias_joint_20261009/`。上述均为未布局综合结果，不能宣称100MHz FPGA部署通过。
+
+本轮其他隔离实验：MQR4 profile字段收紧为23-bit fraction/6-bit shift/4-bit signed zero-point，虽少251 FF，LUT为41629（比41569多60）、setup+1.830ns；Complex qparam固定选择为42601（+117）、setup+2.023ns；对Matrix/Complex强制resource_sharing=on则资源与时序完全不变。均不采用。Matrix result payload去reset、增加初始化mask为43877（+2308）、setup+1.900ns，功能通过但判负。RMS A8源平方及两类gamma乘法复用四个16×16乘法器为42451 LUT/71 DSP（−33 LUT/−8 DSP），但setup **−2.573ns/TNS−378.227ns/380端点**，normal/+stall功能通过仍因时序判负，不合入。对应证据为 `.work/matrix_profile_fields_20261009/`、`complex_qparam_select_20261009/`、`compute_matrix_resource_share_20261009/`、`compute_complex_resource_share_20261009/`、`matrix_tile_valid_payload_20261009/`、`complex_rms_mul_share_20261009/`。
