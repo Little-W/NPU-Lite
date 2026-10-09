@@ -1,4 +1,4 @@
-module tb_l1_bank_parallel;
+module tb_l1_bank_parallel #(parameter int unsigned BANKS=8);
   import npu_rtl_pkg::*;
   localparam int C = 5;
   localparam int BYTES = 4096;
@@ -24,7 +24,7 @@ module tb_l1_bank_parallel;
   int sent [C], received [C];
   int same_cycles, colored_cycles, rw_cycles, ww_cycles, alias_cycles;
   int random_seed = 32'h143829;
-  npu_l1buf #(.CLIENTS(C), .L1_BYTES(BYTES)) dut (
+  npu_l1buf #(.CLIENTS(C), .L1_BYTES(BYTES), .BANKS(BANKS)) dut (
     .clk_i(clk), .reset_n(reset_n),
     .req_valid_i(req_valid), .req_ready_o(req_ready), .req_write_i(req_write),
     .req_addr_i(req_addr), .req_wdata_i(req_wdata), .req_wstrb_i(req_wstrb),
@@ -41,7 +41,7 @@ module tb_l1_bank_parallel;
   );
 
 `ifndef L1_SERIAL_BASELINE
-  for (genvar b = 0; b < 16; b++) begin : g_check_bank
+  for (genvar b = 0; b < BANKS; b++) begin : g_check_bank
     always @(posedge clk or negedge reset_n)
       if (reset_n && dut.bank_read_enable[b] && dut.bank_write_enable[b]
           && dut.bank_read_row[b] == dut.bank_write_row[b])
@@ -195,7 +195,7 @@ module tb_l1_bank_parallel;
     repeat(3) @(negedge clk); reset_n=1;
     for(int w=0;w<BYTES/8;w++) write_word(w*8,64'h1357);
     stream("read_same_bank",0,128,2'b00,same_cycles);
-    stream("read_colored_banks",0,64,2'b00,colored_cycles);
+    stream("read_colored_banks",0,20'(BANKS*4),2'b00,colored_cycles);
     stream("read_write_distinct_rows",0,128,2'b10,rw_cycles);
     stream("write_same_bank",0,128,2'b11,ww_cycles);
     stream("read_write_alias",0,0,2'b10,alias_cycles);

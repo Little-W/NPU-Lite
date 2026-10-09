@@ -1,6 +1,6 @@
 `timescale 1ns/1ps
 
-module tb_npu_matrix_direct_l1;
+module tb_npu_matrix_direct_l1 #(parameter int unsigned BANKS=8);
   import npu_engine_pkg::*;
 
   localparam int unsigned CLIENTS = 2;
@@ -333,7 +333,7 @@ module tb_npu_matrix_direct_l1;
   npu_l1buf #(
     .CLIENTS(CLIENTS),
     .L1_BYTES(L1_BYTES),
-    .BANKS(16)
+    .BANKS(BANKS)
   ) u_l1 (
     .clk_i(clk),
     .reset_n(reset_n),
@@ -590,11 +590,17 @@ module tb_npu_matrix_direct_l1;
       $fatal(1, "logical issue span outside physical window");
     if (dut.u_datapath.compute_window_cycles_o < 64'(GROUPS * 4) ||
         dut.u_datapath.compute_window_cycles_o >
-          64'(GROUPS * 4 + (tail_rsp_delay_enabled ? 4 : 0)) ||
+          64'(GROUPS * 4 + (tail_rsp_delay_enabled ? 4 : 0) + 1) ||
         dut.u_datapath.active_step_cycles_o != 64'(GROUPS))
       $fatal(1, "compute counters window=%0d active=%0d min_window=%0d",
              dut.u_datapath.compute_window_cycles_o,
              dut.u_datapath.active_step_cycles_o, GROUPS * 4);
+    // The counter includes one final registered drain cycle in both geometries.
+    // Preserve the exact geometry-specific bound and independently require
+    // at least 95% physical PE utilization, including the delayed-tail case.
+    if (dut.u_datapath.active_pe_slots_o * 100 <
+        dut.u_datapath.available_pe_slots_o * 95)
+      $fatal(1, "physical PE utilization below 95 percent");
     if (dut.u_datapath.active_pe_slots_o != GROUPS * N_SIZE ||
         dut.u_datapath.available_pe_slots_o !=
           dut.u_datapath.compute_window_cycles_o * 4)

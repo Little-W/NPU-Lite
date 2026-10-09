@@ -1,4 +1,5 @@
 module tb_l1_panel_address #(
+  parameter int unsigned BANKS=8,
   parameter bit PANEL_BC_64B_ALIGNED = 1'b0
 );
   import npu_rtl_pkg::*;
@@ -19,7 +20,7 @@ module tb_l1_panel_address #(
   logic [2:0] normal_status;
   logic [1023:0] panel_wdata;
   logic [2047:0] panel_rdata;
-  npu_l1buf #(.CLIENTS(1), .PANEL_BC_64B_ALIGNED(PANEL_BC_64B_ALIGNED)) dut (
+  npu_l1buf #(.CLIENTS(1), .BANKS(BANKS), .PANEL_BC_64B_ALIGNED(PANEL_BC_64B_ALIGNED)) dut (
     .clk_i(clk), .reset_n(reset_n), .req_valid_i(normal_valid), .req_ready_o(normal_ready),
     .req_write_i(normal_write), .req_addr_i(normal_addr), .req_wdata_i(normal_wdata), .req_wstrb_i(8'hff),
     .rsp_valid_o(normal_rsp_valid), .rsp_ready_i(1'b1), .rsp_rdata_o(normal_rdata), .rsp_status_o(normal_status),

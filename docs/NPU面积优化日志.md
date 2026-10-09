@@ -3197,3 +3197,25 @@ PE seed、array context、Direct、MQR4执行/scale stream/accum pipeline和K=48
 完整任务normal测量：在线PV长128的INIT/UPDATE/FINAL仍为59792/60351/648周期；四行×256元素FP32仍3860周期，FP16为1190→1212（+1.85%），转换为3473→3720（+7.11%）。RMS A8 896元素仍1834周期，QADD/QMUL/REQUANT/Argmax/SiLU周期不变。依据面积优先、允许削减硬件的约束采用这一折中；它降低FP16峰值吞吐，不能由上述局部任务推断完整LLM没有性能损失。仍需联合整机资源/时序及实际模型测量。
 
 7.233仅FMA幅值共享加入整机的identity为 `a2323ded11e486be56fd760ae30acc054e800d3f4c108a7345ea040b505bc6d6`，1659.73秒完成：全核 **144331 LUT /104081 FF /165 DSP /361.5 BRAM /3700 LUTRAM**，比原144292增加39，不能将610 LUT的OOC节约算作全核收益。Matrix38524、Complex41558，合计80082；100MHz setup **−.952ns**，物理LUT、100k全核、70k计算、2000全核LUTRAM及setup五项门禁失败，没有进入P&R。证据 `.work/soc_fpga_100mhz_shared_fma_joint_20261009/`。
+
+### 7.236  共享运算联合整机与继续推进 100MHz 部署（2026-10-09）
+
+7.233共享幅值加减与7.234 MQR4互斥读取同时加入严格冻结的通用整机，source identity为`53b10b84fd92ef0b31e84af3a25247693981c9fc629dfbaf44a012192be0fcb8`。xc7a200tfbg484-3、10ns/.200ns、Default/maxThreads=2，完整ISA、1MiB L1、CPU cache/pingpong关闭；1764.43秒完成。全SoC **143701 LUT /104093 FF /165 DSP /361.5 BRAM /3700 LUTRAM**，比仅FMA版144331减少630；Matrix/Vector37985、Complex41518、合计79503；L1 16581 LUT/256 BRAM/0 LUTRAM。setup **−.950ns/TNS−102.536ns/179端点**，未布局hold **−.171ns/THS−2398.521ns/52365端点**。物理LUT、100k全核、70k计算、2000 LUTRAM及setup五项验收失败，未进入P&R。证据`.work/soc_fpga_100mhz_shared_reads_fma_joint_20261009/`。
+
+再加入7.235 FP16两lane折叠，identity为`a3047b10269602e0ac56253e3fe0d10511a0941da2603e623cc2c9515476fb66`，1587.42秒完成：全核 **142955 LUT /102479 FF /164 DSP /361.5 BRAM /3700 LUTRAM**，实际整机减少746 LUT；Matrix38044、Complex40523、合计78567。100MHz setup **−.969ns**，仍有上述五项失败，没有进入P&R。1MiB L1映射校验仍通过512个RAMB18等价块，没有LUTRAM或memory FF。证据`.work/soc_fpga_100mhz_fp16_pair_joint_20261009/`。这些结果证明OOC节约与整机收益不同，不能按子模块差值扣减整机预算，也不能宣称100MHz部署通过。
+
+同源Matrix/Vector只把综合策略从Default改为AreaOptimized_high，**41223→38471 LUT（−2752） /37317→36720 FF /71→74 DSP /29.5 BRAM /0 LUTRAM**，1105.53秒完成；setup **+2.038→+.224ns/TNS0**，未布局hold−.011ns不变。该策略明显压缩面积但减少时序余量，仅保留实验，不能据此修改整机正式策略。证据`.work/compute_matrix_current_high_20261009/`。Complex同策略尚未完成，不依据运行时长猜测面积或时序。
+
+MQR1按shift建立固定overflow表的候选为 **42385 LUT（比41569多816）**，完整七项Matrix测试通过仍因面积判负；scalar requant缩窄96-bit中间表示候选为 **41850 LUT（+281） /37229 FF /setup+2.038ns**，Verilator-only完整Matrix及fallback回归通过，面积判负。后一实验第一次调用的Make目标依赖远端没有安装的Icarus，保留环境失败记录后改为同源Verilator回归，没有跳过算术验证。固定行结果读取候选为 **41472 LUT（−97） /setup+1.324ns**，相比原+1.819ns减少余量，收益不足以采用。证据分别为`.work/matrix_mqr1_overflow_mux_20261009/`、`.work/matrix_scalar_requant96_20261009/`、`.work/matrix_tile_output_mux_20261009/`。
+
+### 7.237  1 MiB L1 的 8/16-bank 通用分片面板与预计算行地址（2026-10-10）
+
+本轮只修改 NPU 的 L1 与顶层默认 bank 数，CPU/SoC RTL 和 1 MiB 容量保持原配置。物理 bank 从默认 16 减为 8，每个 bank 仍为 64-bit 1R1W BRAM、独立字节写使能；保留显式 16-bank 配置。32×64-bit 面板 ABI、字节地址、数据类型、compact-A/B-only 和 C 读写语义不变。8-bank 下将 A/C 的 16 个逻辑 word 以及 INT4 B 的 16 个 word 分成两次 bank-width chunk，INT8 B 只需一次；在请求接收边界寄存两组行地址及 bank-wrap 偏移，仲裁只选择已寄存地址，避免每次 RAM issue 路径追加进位链。没有增加真多端口 RAM 或大 LUT RAM。
+
+同一 xc7a200tfbg484-3、10 ns/.200 ns uncertainty、1 MiB、6-client、完整面板接口下，原 16-bank L1 OOC 为 **14,681 LUT / 4,045 FF / 256 BRAM36 / 0 distributed RAM，WNS +0.031 ns**；8-bank 预计算行地址实现为 **9,215 LUT / 4,402 FF / 256 BRAM36 / 0 distributed RAM / 402 SRL，WNS +0.359 ns、TNS 0**。LUT 减少 **5,466（37.23%）**，FF 增加 357；402 SRL 不能计作 distributed RAM。OOC hold 仍为 −0.002 ns / THS −0.015 ns / 6 endpoints，不能据此宣布完整部署通过。
+
+远端 `-O3` Verilator 验证包含 8/16-bank 的 bank 并行、面板地址、aligned-profile 共六项，全部通过；8-bank 新旧实现及新实现显式 16-bank 与主仓库原 16-bank 各执行 **100,000-cycle 公共接口逐周期等价测试**，覆盖随机停顿、复位、普通/面板冲突、读写/字节 strobe 与别名地址，全部通过。真实 Matrix+L1 的 normal、tail-backpressure、compact-C K=1 在两种 bank 数下均通过。M=1/N=16/K=511 的 64-group 计算窗口两者均为 **257 cycles、PE 利用率 99.6%**；16-bank command=351 cycles，8-bank=367 cycles（+4.56%），compact-C K=1 为 58→60 cycles。该结果只证明此工况计算窗口没有退化，不代表所有形状吞吐不变：未复用 A 的完整 A+B 面板在 8-bank 下需要额外 chunk，bank 争用也会变化，编译器须以物理 bank 数评估分配成本。
+
+原联测 `GROUPS*4` 的上界少计一个末端寄存 drain cycle；原主仓库 L1 同样在严格旧断言下报告 257>256，且新旧 16-bank 公共接口逐周期等价。因此修正两种配置的窗口上界为 `GROUPS*4+1+tail_margin`，同时增加独立 **PE 利用率 ≥95%** 断言，没有放宽数值结果或隐藏性能差异。原失败日志保留在 `.work/l1_16_baseline_check_20261010/` 与 `.work/l1_eight_precomputed_rows_20261009/strict16_bound_*`。正向 OOC/功能证据在 `.work/l1_eight_precomputed_rows_20261009/`，16-bank 等价证据在 `.work/l1_16_precomputed_miter_20261010/`。整机 Default/AreaOptimized_high 使用冻结源代码并行验证中；OOC 收益不能直接相加或替代整体结果。
+
+反例：8-bank RAM issue 时递增行计数器的方案虽得到 WNS +0.552 ns，但随机等价测试在 cycle 41 失败，未合入；手工将 64-bit bank 切为多个 512-row BRAM 子块加 one-hot 读回合并虽通过定向与等价测试，OOC 却为 **19,667 LUT、WNS −0.147 ns**，明显差于上述预计算实现，也未合入。证据分别位于 `.work/l1_eight_row_pipeline_20261009/` 和 `.work/l1_eight_segmented_bram_20261009/`。

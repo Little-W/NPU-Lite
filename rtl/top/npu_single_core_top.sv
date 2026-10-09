@@ -6,7 +6,7 @@ module npu_single_core_top #(
     parameter int unsigned AXI_M_ID_W   = 8,
     parameter int unsigned AXI_M_ADDR_W = 40,
     parameter int unsigned L1_BYTES     = 1024 * 1024,
-    parameter int unsigned L1_BANKS     = 16,
+    parameter int unsigned L1_BANKS     = 8,
     parameter int unsigned TASK_SLOTS   = 8,
     parameter int unsigned EVENT_COUNT  = 255,
     parameter int unsigned BASE_MUL_ROWS = 16,
