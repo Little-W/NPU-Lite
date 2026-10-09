@@ -3080,3 +3080,11 @@ Complex QPARAM 16-word寄存器动态写入改为固定word使能，完整normal
 基线与候选完整normal/+stall测试均PASS（37.95/42.92秒）。缓存命中的256元素查表正常均为71周期，静态表路径均2926周期；全功能测试包含未命中建表、标量fallback、错误处理、Softmax、Norm与混合FMA。新增10000-cycle九读口随机对照覆盖row/byte写入、读写同址旧值、输出保持和回压，公共异步/同步测试及lint远端通过。面积与LUTRAM收益作为正向修改提交；新增4.5 BRAM必须在整机确认，不能从独立报告推算整机余量。证据`.work/complex_qact_bram_canonical_20261009/`，联合整机在`.work/soc_fpga_100mhz_qact_wide_joint_20261009/`。
 
 本轮同时发现远端项目根目录部分HDL落后于主仓库，已用压缩rsync直接同步225份必要源码（约3.94MB），未传模型或生成物。先前Matrix scale-payload实验混入旧PE等文件的52501 LUT结果作废并保留于`source_mismatch_run/`，不能归因于单项修改。新增`verify_source_pair.py`逐文件SHA-256比较、仅允许声明的精确修改路径，空输入、缺失文件和未声明差异均拒绝；其远端单元测试通过。既有全SoC冻结源经核对没有混入这些旧文件，其报告继续有效。
+
+### 7.225  Bounded progress 与 MIF credit 联合整机仍未闭合（2026-10-09）
+
+7.219与7.220联合冻结源identity为`8e0d60c8eec14ee616a340e556447983afb7f9d4fb920305e18f840ea4f02480`，同样使用xc7a200tfbg484-3、Default/maxThreads=2、综合前10ns/.200ns、完整通用ISA、1MiB L1、CPU cache/pingpong关闭；CPU/SoC RTL没有改变。远端重试2149.40秒完成，全核 **144617 LUT /106103 FF /165 DSP /357 BRAM36等价 /4132 LUTRAM**。相对7.218的144423 LUT增加194，不以Complex独立OOC节省推算整机收益。Matrix/Vector38520、Complex42737、合计81257；L1 16403，Scheduler11299（含2144 LUTRAM）。L1映射512个RAMB18等价、无LUTRAM/存储FF，容量映射正常。
+
+100MHz setup **−1.112ns/TNS−22.933ns/45端点**；未布局hold−.171ns/THS−2583.336ns/56035端点。最差路径现为L1 client2的request地址寄存器，经bank选择、panel/普通请求冲突及RR仲裁到reserved response计数：17级、数据路径10.762ns，其中逻辑2.698ns、估算路由8.064ns。此前descriptor响应credit链不再为最差路径，但这不能证明整机时序已经修复。
+
+整机LUT为器件容量的约107.44%，超过物理容量10017、全核100k预算44617、计算70k预算11257；整机与计算LUTRAM预算也均超标。六项验收失败，综合退出2，没有进入P&R，**100MHz FPGA部署尚未完成**。QACT同步BRAM/MQR4固定写入联合源、L1 selected-alias整机对照和AreaOptimized_medium同源整机对照继续在远端独立运行，不放宽资源/时序门禁。证据`.work/soc_fpga_100mhz_credit_progress_20261009/`，本机保存文本报告及源manifest。
