@@ -3051,3 +3051,22 @@ bank/generic/aligned panel功能与随机backpressure回归PASS。完整schedule
 4-task-slot源上仅把L1综合参数1MiB→512KiB，全SoC得到 **142128 LUT /103883 FF /165 DSP /261 BRAM36等价 /4132 LUTRAM**，setup−.704ns/TNS−7.102ns/35端点，未布局hold−.171ns/THS−2028.894ns。相对相同4-slot的144376只省2248 LUT，仍超器件容量7528；释放96 BRAM36等价没有消除现有LUTRAM。容量变化会要求重做模型内存规划、数据复用和DMA性能验证，且四槽本身已判负，因此本容量候选不采用，主设计继续1MiB。证据`.work/soc_fpga_100mhz_half_l1_experiment_20261009/`。
 
 保持16个1R1W bank、1MiB与compact-A布局的隔离候选，将64B-aligned B/C分支中A的16-word全barrel gather改为四个共享bank选择器、四拍写入既有gather寄存器。B/C整拍处理和任意对齐通用分支不变，不增加payload缓存或存储端口。相同PANEL_BC_64B_ALIGNED=1的OOC **15545→13200 LUT（−2345） /4044→4065 FF /256 BRAM /0 LUTRAM**，setup **+.004→−.049ns /TNS−.780ns /16端点**，未布局hold−.002ns不变。bank、generic/aligned panel地址与随机回压回归PASS，但增加A读取间隔；还没有整体Direct吞吐/全SoC实测，故仅保留实验，不合入生产RTL。证据`.work/l1_serial_a_gather_20261009/`。不能为了省面积把负时序或未知吞吐代价当作部署完成。
+
+
+### 7.222  MQR4 宽部分和固定列写入及 payload 无复位（2026-10-09）
+
+将 ACCUM commit 与 FINAL 低字读取两个互斥写入口先归并为一个 64-bit payload 和列号，再用16个固定列写使能保存宽部分和，取消数据阵列 reset。控制/valid/state仍复位；每个有效输出列在 first-group ACCUM 或 FINAL 低字读取后才会被消费，非法列不发射。未改变W4 code/zp、宽累加数值合同、一次RNE、ISA、阵列规模或流水拍数。
+
+同源通用 Matrix/Vector、xc7a200tfbg484-3、10ns/.200ns、Default/maxThreads=2 OOC **41780→41677 LUT（−103） /37418→37402 FF（−16） /71 DSP /29.5 BRAM /0 LUTRAM**。setup **+1.712→+2.048ns /TNS0**；未布局hold **−.011ns /THS−.171ns /16端点**与基线相同。PE seed、array context、Direct、MQR4和K=4864完整回归PASS；长K仍为4028任务周期、2470 PE窗口、608 issue，38 group间隔总和3995周期。
+
+首次候选带一个无效空else，清理后重新完整测试（36.84秒）及综合（632.84秒），上述结果来自最终干净源码。中途一次Vivado139退出发生于远端磁盘耗尽，失败记录单独保存；清理可重建缓存后重跑成功，不把该环境失败视为RTL时序问题。实现合入主仓库，证据`.work/matrix_wide_fixed_storage_20261009/`；OOC改善不能直接换算全SoC节省或替代布局布线验收。
+
+### 7.223  L1 alias 与 Complex QPARAM 固定写入反例（2026-10-09）
+
+在保持1MiB、16个1R1W bank和普通请求公平性的L1隔离实验中，用已选中的reader/writer索引查询行号相等表，OOC **15545→14331 LUT（−1214） /4044→4040 FF /256 BRAM /0 LUTRAM**，但100MHz setup **+.004→−.042ns /TNS−1.157ns /30端点**，因此不合入。直接比较选中请求行号的另一版为14420 LUT、4051 FF，setup−1.472ns/TNS−296.067ns/565端点，判负。三组bank、generic/aligned panel和随机回压测试均通过，只说明功能成立。证据`.work/l1_selected_alias_20261009/`、`.work/l1_selected_row_20261009/`。
+
+随后将每对client的四种队列slot行号关系在入队时缓存，尝试移除grant后的地址比较；100000-cycle原RTL逐拍miter通过（含并发入队、slot复用、普通/panel混合、回压及reset），但OOC **15612 LUT（相对15545增加67） /4125 FF /256 BRAM /0 LUTRAM**，setup−.371ns/TNS−9.400ns/68端点，同样判负。证据`.work/l1_slot_alias_predecode_20261009/`。行号预计算不保证工具能减少最终grant/panel冲突组合锥。
+
+Complex QPARAM 16-word寄存器动态写入改为固定word使能，完整normal/+stall回归PASS；相同冻结当前源码基线为42852 LUT/29153 FF，候选 **43331 LUT（+479） /29165 FF /79 DSP /16 BRAM /878 LUTRAM**，setup **+2.157→+1.872ns**，不合入。证据`.work/complex_qparam_fixed_20261009/`、同源baseline`.work/complex_qact_bram_current_20261009/baseline_ooc/`。该baseline与7.219源码仅增加说明注释的OOC有269 LUT差异，保留原始数字，不将跨次工具结果当作同源收益。
+
+远端磁盘耗尽同时影响L1、QACT、QPARAM和全SoC任务，失败报告/退出状态存入各实验`space_failure/`；仅清理已结束实验可重建的.Xil和Verilator obj缓存，释放约28.5 GiB，未删除源码、模型、报告或日志。清理清单为`.work/fpga_cleanup_20261009.json`和`.work/fpga_cleanup_old_20261009.json`。中止的旧源AreaOptimized_high任务不作为面积/时序结论，当前全SoC f67a8a5冻结源仍在重跑，资源门禁不放宽。

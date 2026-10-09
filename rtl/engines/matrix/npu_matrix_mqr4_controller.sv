@@ -783,7 +783,6 @@ module npu_matrix_mqr4_controller #(
       scale_threshold_q <= '0;
       for (integer lane=0; lane<16; lane=lane+1) begin
         partial_q[lane] <= '0;
-        wide_q[lane] <= '0;
         common_shift_q[lane] <= '0;
         output_code_q[lane] <= '0;
       end
@@ -1189,7 +1188,6 @@ module npu_matrix_mqr4_controller #(
             profile_error_q <= 1'b0;
           end
           if (acc_commit_valid) begin
-            wide_q[acc_commit_column] <= acc_commit_value;
             common_shift_q[acc_commit_column] <= acc_commit_shift;
             if (acc_commit_shift > tile_shift_q) tile_shift_q <= acc_commit_shift;
           end
@@ -1639,9 +1637,6 @@ module npu_matrix_mqr4_controller #(
               end else if (final_wide_high_invalid) begin
                 status_q <= NPU_STATUS_NUMERIC_EXCEPTION;
                 final_wide_error_q <= 1'b1;
-              end else if (desc_compact_wide || !final_wide_rsp_q[0]) begin
-                wide_q[final_wide_rsp_column][63:0] <=
-                  l1_rsp_rdata_i;
               end
             end
             if (final_wide_error_q || l1_rsp_status_i != 0 ||
@@ -1808,6 +1803,25 @@ module npu_matrix_mqr4_controller #(
         mul_multiplier[lane] = activation_multiplier_q;
       end
     end
+  end
+
+  // Both write sources are mutually exclusive command phases. Share one
+  // payload before fixed column enables instead of a variable array write.
+  // ACCUM initializes every live column before reuse; FINAL receives the
+  // low word before inspecting its high word. Invalid columns never issue.
+  wire wide_accum_write = state_q == ACC_PIPE && acc_commit_valid;
+  wire wide_memory_write = state_q == FIN_WIDE0 && final_wide_rsp_fire &&
+      !final_wide_error_q && l1_rsp_status_i == 0 &&
+      !final_wide_high_invalid && (desc_compact_wide || !final_wide_rsp_q[0]);
+  wire [3:0] wide_write_column = wide_accum_write
+      ? acc_commit_column : final_wide_rsp_column;
+  wire [63:0] wide_write_data = wide_accum_write
+      ? acc_commit_value : l1_rsp_rdata_i;
+  for (genvar column=0;column<16;column++) begin : g_wide_column_write
+    always_ff @(posedge clk_i)
+      if (reset_n && (wide_accum_write || wide_memory_write) &&
+          wide_write_column == 4'(column))
+        wide_q[column] <= wide_write_data;
   end
 
   always @* begin
