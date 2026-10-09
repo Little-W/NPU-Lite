@@ -3148,3 +3148,19 @@ Complex保留共享物理FMA、所有ISA及普通1R1W operand BRAM，仅把mixed
 join/fence原force双ACK断言在原版和候选均失败，诊断显示count/occupancy已释放，但绑死的AXI控制输入使内部force无法可靠覆盖真实控制过程。隔离bench改为真实AXI QUERY selector=4请求，将response-ready延迟到另一路direct ACK与新任务admission同一拍，再检查相同的两slot释放、rank和occupancy；原版与候选完整join/fence均PASS。第一次新bench把QUERY误写为op0，保留失败状态后改用package的NPU_CTL_QUERY=2；不是通过放松断言掩盖功能问题。原失败和诊断保留在`.work/scheduler_desc64_bram_20261009/`。
 
 Complex五处state寄存器显式sequential encoding的隔离实验 **42484→42477 LUT（−7） /29239→29222 FF /79 DSP /20.5 BRAM /446 LUTRAM**，setup同为 **+2.157ns**。但日志表明默认版本已经对两个实际识别FSM采用sequential，7 LUT不能证明结构性收益；其余三处并未被识别为可重编码FSM，因此不为这一微小映射差异给生产RTL增加无效属性。normal/+stall回归通过，证据`.work/complex_binary_fsm_20261009/`。
+
+### 7.232  DMA/scale 联合整机、descriptor BRAM 与浅 FIFO 反例（2026-10-09）
+
+7.228与7.230加入7.229整机冻结源，identity为`de0efb1946b587c8fc799edc20da05255df8ef6c2ba54bdfbf2f9a064405c7b0`，尚不含7.231的Scheduler alias。保持完整generic ISA、1MiB L1、CPU cache/pingpong关闭、xc7a200tfbg484-3、10ns/.200ns、Default/maxThreads=2。1737.39秒完成，全SoC **145056 LUT /106156 FF /165 DSP /361.5 BRAM36等价 /3700 LUTRAM**；Matrix/Vector39435、Complex41251、合计80686；L1 17037，Scheduler11167（2144 LUTRAM）。比7.229增加763 LUT，不能把OOC面积下降或某个子树下降称为全核收益。
+
+100MHz setup **−.116ns/TNS−3.331ns/34端点**，未布局hold **−.171ns/THS−2499.195ns/54667端点**。最差setup从DMA转为L1 client0 request slot地址到client5 request_count；DMA修改是时序正向，但全核仍未闭合。LUT占器件约107.77%，超物理上限10456；全核100k、计算70k、LUTRAM2000及setup门禁失败，综合退出2，未进入P&R。证据`.work/soc_fpga_100mhz_dma_boundary_joint_20261009/reports/`，已回传文本报告。生产Scheduler alias联合整机和以下descriptor BRAM隔离整机继续远端运行，不能用未完成结果宣称部署达标。
+
+通用descriptor存储实验均保留2048bit/任务、TASK_SLOTS=8及所有字段，将一个宽深度8 RAM改成32个64bit字/任务的标准1R1W BRAM。请求/回复带ready/done，descriptor编解码延后到32字写完和完整读完；inline不使用该RAM。初版额外捕获完整write payload，OOC **9146 LUT /16160 FF /3.5 BRAM /800 LUTRAM /setup+.160ns**；复用parent的admission payload并阻止inline覆盖正在写入的external descriptor后为 **8865 LUT /14097 FF /5 BRAM /656 LUTRAM /+.545ns**；再加入稳定reply alias为 **8913 LUT /12039 FF /5 BRAM /656 LUTRAM /+.545ns**。对照原宽存储为8276/12025/32.5/656/+.751，生产alias版为7536/9967/32.5/656/+.777。串行BRAM虽然节约独立BRAM，却增加外围LUT和descriptor延迟，暂不合入；需核验全核原宽RAM实际映射为1348 LUTRAM时是否获得净收益。
+
+上述BRAM写入/读取/clear/random槽重用1000组测试及inline、external loader集成、双Matrix、prefetch、1/3/5槽扫描均通过；hold+alias版使用真实AXI ACK的八项回归全部PASS（171.57秒）。证据`.work/scheduler_desc64_bram_20261009/`、`scheduler_desc64_hold_20261009/`、`scheduler_desc64_hold_alias_20261009/`。原force ACK断言失效已由真实QUERY selector=4请求替换；对仓库HEAD测试版本独立编译运行PASS（29.76秒），保留同拍双ACK释放、slot状态、rank及occupancy断言，没有降低测试要求。
+
+Matrix A/B depth2 FIFO尝试只在push时shift两个payload、以count选择最老数据；clear/full replacement/CUT_READY语义不变。独立随机queue测试和完整PE/Direct/MQR4回归通过，但同源generic OOC **41569→42738 LUT（+1169） /37320→37224 FF /71 DSP /29.5 BRAM /0 LUTRAM**，setup **+1.819→+2.080ns**，未布局hold−.011相同。存储没有按期望省下LUT，判负不合入。最初独立scoreboard未考虑CUT_READY满队列禁止同拍替换，修正golden ready规则后重新通过，原失败记录保留。证据`.work/matrix_shift_fifo_20261009/`。
+
+L1 round-robin binary指针改为已译码的thermometer tail mask，保持逐拍公平顺序与同bank同row冲突处理，100000-cycle miter及bank/generic/aligned panel测试PASS（15.59/29.11秒）；OOC候选 **15124 LUT /4145 FF /256 BRAM /0 LUTRAM /setup−.249ns/TNS−6.769ns**，对照生产14681/4045/+.031，面积和时序均退化，不采用。证据`.work/l1_rr_mask_20261009/`。
+
+Matrix AreaOptimized_high的已完成报告保留；其后Complex high及全SoC medium约两小时仍无完整报告，主动停止对应已核验PID进程组，释放资源供Default同源整机对照使用。取消原因是工作优先级和周转时间，不据此推断其WNS或面积。取消回执分别为`.work/compute_area_high_100mhz_20261009/cancel_status.json`与`.work/soc_fpga_100mhz_area_medium_current_20261009/cancel_status.json`，保留源码和日志。

@@ -27,6 +27,10 @@ module tb_scheduler_join_fence;
   logic [7:0]  matrix_done_status;
   logic        matrix_done_protocol_error;
 
+  logic axi_test_valid = 1'b0, axi_test_ready;
+  logic [63:0] axi_test_arg0 = '0, axi_test_arg1 = '0;
+  logic axi_test_rsp_valid, axi_test_rsp_ready = 1'b1;
+  logic [63:0] axi_test_rsp_data;
   logic        task_ack_valid;
   logic [11:0] task_ack_command_id;
   logic        task_ack_ready;
@@ -595,15 +599,15 @@ module tb_scheduler_join_fence;
     .completion_irq_success_o(),
     .completion_irq_error_o(),
 
-    .axi_ctl_valid_i(1'b0),
-    .axi_ctl_ready_o(),
-    .axi_ctl_op_i(2'd0),
-    .axi_ctl_arg0_i(64'd0),
-    .axi_ctl_arg1_i(64'd0),
+    .axi_ctl_valid_i(axi_test_valid),
+    .axi_ctl_ready_o(axi_test_ready),
+    .axi_ctl_op_i(NPU_CTL_QUERY),
+    .axi_ctl_arg0_i(axi_test_arg0),
+    .axi_ctl_arg1_i(axi_test_arg1),
     .axi_ctl_cancel_i(1'b0),
-    .axi_ctl_rsp_valid_o(),
-    .axi_ctl_rsp_ready_i(1'b1),
-    .axi_ctl_rsp_data_o(),
+    .axi_ctl_rsp_valid_o(axi_test_rsp_valid),
+    .axi_ctl_rsp_ready_i(axi_test_rsp_ready),
+    .axi_ctl_rsp_data_o(axi_test_rsp_data),
 
     .event_query_valid_i(1'b0),
     .event_query_ref_i(12'd0),
@@ -1308,6 +1312,21 @@ module tb_scheduler_join_fence;
       NPU_STATUS_SUCCESS
     );
     wait (!dut.task_notify_q[0] && !dut.task_notify_q[1]);
+    // Exercise the real QUERY/ACK interface. A constant-tied control input
+    // must not be replaced by forcing internal synthesized control registers.
+    @(negedge clk);
+    axi_test_arg0 = 64'd2;
+    axi_test_arg1 = 64'd4;
+    axi_test_rsp_ready = 1'b0;
+    axi_test_valid = 1'b1;
+    while (!axi_test_ready) @(negedge clk);
+    @(posedge clk); @(negedge clk);
+    axi_test_valid = 1'b0;
+    while (!axi_test_rsp_valid) @(negedge clk);
+    if (axi_test_rsp_data != 64'd0 || !dut.ctl_ack_release_q ||
+        dut.ctl_ack_slot_q != 4'd1)
+      $fatal(1,"real AXI ACK did not select completed task 2");
+
 
     @(negedge clk);
     cfe_cmd = make_command(
@@ -1326,18 +1345,15 @@ module tb_scheduler_join_fence;
 
     task_ack_command_id = 12'h001;
     task_ack_valid = 1'b1;
-    force dut.ctl_rsp_valid_q = 1'b1;
-    force dut.ctl_ack_release_q = 1'b1;
-    force dut.ctl_ack_slot_q = 4'd1;
+    axi_test_rsp_ready = 1'b1;
     #1;
     if (!task_ack_ready || !dut.cmd_accept ||
         (dut.task_release_count != 2'd2))
       $fatal(1, "dual release and admission were not aligned");
     @(posedge clk);
     @(negedge clk);
-    release dut.ctl_rsp_valid_q;
-    release dut.ctl_ack_release_q;
-    release dut.ctl_ack_slot_q;
+    axi_test_arg0 = 64'd0;
+    axi_test_arg1 = 64'd0;
     task_ack_valid = 1'b0;
     task_ack_command_id = 12'd0;
     if ((dut.task_state_q[0] != NPU_TASK_FREE) ||
