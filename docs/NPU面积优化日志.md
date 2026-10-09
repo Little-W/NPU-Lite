@@ -3088,3 +3088,11 @@ Complex QPARAM 16-word寄存器动态写入改为固定word使能，完整normal
 100MHz setup **−1.112ns/TNS−22.933ns/45端点**；未布局hold−.171ns/THS−2583.336ns/56035端点。最差路径现为L1 client2的request地址寄存器，经bank选择、panel/普通请求冲突及RR仲裁到reserved response计数：17级、数据路径10.762ns，其中逻辑2.698ns、估算路由8.064ns。此前descriptor响应credit链不再为最差路径，但这不能证明整机时序已经修复。
 
 整机LUT为器件容量的约107.44%，超过物理容量10017、全核100k预算44617、计算70k预算11257；整机与计算LUTRAM预算也均超标。六项验收失败，综合退出2，没有进入P&R，**100MHz FPGA部署尚未完成**。QACT同步BRAM/MQR4固定写入联合源、L1 selected-alias整机对照和AreaOptimized_medium同源整机对照继续在远端独立运行，不放宽资源/时序门禁。证据`.work/soc_fpga_100mhz_credit_progress_20261009/`，本机保存文本报告及源manifest。
+
+### 7.226  L1 普通请求队列 payload 固定写入且不复位（2026-10-09）
+
+仅修改普通口二项请求队列的地址、64-bit写数据及byte strobe保存方式。控制count/head/tail、bank hit、status与write标记仍复位；payload改为每slot固定写使能的同步寄存器，仅在有效入队时覆盖，不进行reset。所有payload消费由request/completion valid保护，复位后无有效请求时不依赖旧数据。容量、bank数量、1R1W BRAM、panel通路、公平仲裁、请求/响应credit与逐拍握手均不改变；不增加流水级、不改变吞吐。
+
+同源1MiB、16bank、PANEL_BC_64B_ALIGNED=1、xc7a200tfbg484-3、10ns/.200ns、Default/maxThreads=2 L1 OOC **15545→14681 LUT（−864，约5.56%） /4044→4045 FF（+1） /256 BRAM36 /0 DSP /0 LUTRAM**；报告的402 LUT-as-memory全部为SRL，没有新增分布式RAM。setup **+.004→+.031ns /TNS0**，未布局hold−.002ns/THS−.015ns/6端点相同。
+
+bank parallel、通用/64B-aligned panel地址与随机回压回归PASS（37.14秒）；100000-cycle基线/候选miter逐拍比对所有ready、valid、写挂起、idle及有效数据/status，包含并发入队、slot复用、普通/panel冲突、byte write、周期reset，PASS（18.46秒）。该改动作为面积和独立setup正向结果合入；独立+.031ns并不代表全SoC或P&R闭合，整机需重新冻结综合。证据`.work/l1_payload_noreset_20261009/`。

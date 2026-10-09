@@ -218,6 +218,18 @@ module npu_l1buf #(
       assign response_oldest[bit_idx] = shift_q[rsp_read_slot[client]];
     end
 
+    // Queue validity protects payload after reset. Fixed slot write enables
+    // avoid a dynamic write selector and do not alter admission or latency.
+    for (genvar slot=0;slot<2;slot++) begin : g_payload
+      always_ff @(posedge clk_i) begin
+        if (reset_n && request_push[client] && request_tail_q[client] == 1'(slot)) begin
+          request_addr_mem[client][slot] <= req_addr_i[client*21 +: 21];
+          request_wdata_mem[client][slot] <= req_wdata_i[client*64 +: 64];
+          request_wstrb_mem[client][slot] <= req_wstrb_i[client*8 +: 8];
+        end
+      end
+    end
+
     always_ff @(posedge clk_i or negedge reset_n) begin
       if (!reset_n) begin
         request_count_q[client] <= '0;
@@ -228,9 +240,6 @@ module npu_l1buf #(
           request_status_mem[client][slot] <= NPU_L1_OK;
           request_bank_mem[client][slot] <= '0;
           request_write_mem[client][slot] <= 1'b0;
-          request_addr_mem[client][slot] <= '0;
-          request_wdata_mem[client][slot] <= '0;
-          request_wstrb_mem[client][slot] <= '0;
         end
         completion_valid_q[client] <= 1'b0;
         completion_read_q[client] <= 1'b0;
@@ -244,9 +253,6 @@ module npu_l1buf #(
             request_bank_mem[client][request_tail_q[client]][bank] <=
                 BANK_W'(req_addr_i[client*21+3 +: 18] % BANKS) == BANK_W'(bank);
           request_write_mem[client][request_tail_q[client]] <= req_write_i[client];
-          request_addr_mem[client][request_tail_q[client]] <= req_addr_i[client*21 +: 21];
-          request_wdata_mem[client][request_tail_q[client]] <= req_wdata_i[client*64 +: 64];
-          request_wstrb_mem[client][request_tail_q[client]] <= req_wstrb_i[client*8 +: 8];
           request_tail_q[client] <= !request_tail_q[client];
         end
         // Make the exact next state explicit so the deep execute cone is not
