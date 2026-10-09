@@ -3124,3 +3124,15 @@ L1 selected-alias整机隔离对照identity`f58d9f2888d0eff51d7c96383a1d29b404ee
 在7.226的Main L1上同时采用selected-alias与2-bit计数器布尔真值表（取代加减和CE）后，100000-cycle逐拍miter及bank/generic/aligned panel回归PASS；但OOC **14681→14987 LUT（+306） /4045→4052 FF /256 BRAM /0 LUTRAM**，setup **+.031→−.583ns/TNS−12.771ns/58端点**。布尔写法没有得到预期的映射，明确判负，不合入。证据`.work/l1_boolean_counts_20261009/`。
 
 Complex保留共享物理FMA、所有ISA及普通1R1W operand BRAM，仅把mixed stream驻留槽4→2，严格同源OOC **42484→41367 LUT（−1117） /29239→28776 FF /79 DSP /20.5 BRAM /446 LUTRAM**，setup **+2.157→+2.144ns**。完整normal/+stall回归通过，但长流FP32 FMA **3860→7690周期**、FP16 **1190→2252周期**、转换 **3473→6865周期**，收益不足以补偿接近翻倍的任务耗时，因此不采用。证据`.work/complex_two_slot_bram_20261009/`。两个逻辑FMA入口本来就共享一个物理mixed FMA，不能误把逻辑端口当成两个可删除的浮点核。
+
+### 7.230  DMA 边界判断组合锥拆分与 L1 BRAM 排列反例（2026-10-09）
+
+针对7.229整机最差DMA路径，将任务恒定的源/目的region end在原有ST_CHECK拍保存，后续REGION_CHECK、PREP和burst stream读取已保存边界，不增加控制状态或搬运周期。元素末地址判断改为八字节边界分解：令地址为8a+l、终点为8e+r，条件等价于8(e−a)+r≥l+bytes。负的高位差不合法；高位差≥2必定容纳最多四字节元素；差为0/1时只比较低四位。避免dtype/byte-mode晚到后先进行全位宽地址加法，再进行全位宽终点比较。48-bit地址空间、终点钳位、零长度、错误/越界状态及普通/fast/indexed搬运语义不变。
+
+严格同源，仅DMA datapath改变。完整DMA OOC、xc7a200tfbg484-3、10ns/.200ns、Default/maxThreads=2：**7080→7174 LUT（+94） /4278→4375 FF（+97） /0 BRAM /0 DSP /44 LUTRAM**；setup **+.982→+1.267ns/TNS0**，未布局hold−.021ns/THS−1.676ns/108端点不变。该改动是时序修复，不能称为面积收益。拆开两项修改的隔离对照分别为：仅coarse compare **7411 LUT /4274 FF /+.564ns**；仅边界寄存 **7383 LUT /4374 FF /+.905ns**；联合版的映射反而最好，因此合入联合版并重新验证整机。
+
+原版与候选完整DMA回归PASS（24.59/25.37秒）；将原完整engine/datapath与候选接到同一memory响应和ready trace，逐拍比较全部公开握手、有效请求payload、done status/fault/progress及AXI错误，完整回归miter PASS（26.30秒）。64B aligned L1 copy仍为61周期，PACK/SPLIT仍67周期；8192B burst16/burst256仍为3959/3173周期。证据`.work/dma_registered_range_20261009/`及两个隔离版本目录；OOC正setup不代替整机setup或布局布线验收。
+
+保持1MiB/16个普通1R1W bank的L1几何实验：64-bit bank拆成八个独立byte-write RAM，容量/端口/时序行为不变，OOC **14681→14428 LUT（−253） /4045→4044 FF /256 BRAM /0 LUTRAM**，setup **+.031→−.251ns/TNS−2.374ns**；添加`ram_decomp="power"`则为 **17987 LUT（+3306） /4115 FF /256 BRAM /+.002ns**，均不采用。两版bank/generic/aligned panel回归及100000-cycle逐拍miter均PASS，仅代表功能成立。AMD UG901说明该属性改变BRAM排列以降低同时激活存储块的功耗，不能假设它同时降低面积或地址译码延时，参见[RAM_DECOMP官方文档](https://docs.amd.com/r/2024.2-English/ug901-vivado-synthesis/RAM_DECOMP)。证据`.work/l1_byte_bram_geometry_20261009/`、`.work/l1_power_bram_geometry_20261009/`。
+
+另外，panel/gather payload去reset的L1候选为 **14492 LUT /−.051ns/TNS−.846ns**，one-hot bank数据mux候选为 **15956 LUT /−.020ns/TNS−.083ns**。两者完整回归及100000-cycle miter通过，但setup均负，不合入；证据`.work/l1_panel_payload_20261009/`、`.work/l1_onehot_bank_data_20261009/`。继续保留7.226已验收的L1实现，不缩容量、不增加真多端口RAM。

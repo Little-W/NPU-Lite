@@ -267,12 +267,6 @@ module npu_dma_datapath (
   logic [48:0] gather_mul_sum;
   logic [20:0] gather_index_addr_wide;
 
-  wire [49:0] source_end_addr =
-    {1'b0, current_src_addr_q} +
-    {47'd0, dtype_storage_bytes(transfer_src_dtype)};
-  wire [49:0] destination_end_addr =
-    {1'b0, current_dst_addr_q} +
-    {47'd0, dtype_storage_bytes(transfer_dst_dtype)};
   wire [31:0] fast_remaining_elements =
     byte_mode
       ? ({16'd0, segment_bytes} - {16'd0, segment_byte_q})
@@ -297,12 +291,36 @@ module npu_dma_datapath (
     {2'b00, src_base[47:0]} + {1'b0, src_region_bytes[48:0]};
   wire [49:0] dst_region_sum =
     {2'b00, dst_base[47:0]} + {1'b0, dst_region_bytes[48:0]};
-  wire [48:0] src_region_end =
-    ((|src_region_bytes[63:49]) || (|src_region_sum[49:48]))
-      ? {1'b1, 48'd0} : src_region_sum[48:0];
-  wire [48:0] dst_region_end =
-    ((|dst_region_bytes[63:49]) || (|dst_region_sum[49:48]))
-      ? {1'b1, 48'd0} : dst_region_sum[48:0];
+  logic [48:0] src_region_end, dst_region_end;
+  // Region boundaries are task constants. ST_CHECK precedes every consumer,
+  // including REGION_CHECK, cursor initialization and the fast burst stream.
+  always_ff @(posedge clk_i) begin
+    if (state_i == ST_CHECK) begin
+      src_region_end <= ((|src_region_bytes[63:49]) || (|src_region_sum[49:48]))
+          ? {1'b1, 48'd0} : src_region_sum[48:0];
+      dst_region_end <= ((|dst_region_bytes[63:49]) || (|dst_region_sum[49:48]))
+          ? {1'b1, 48'd0} : dst_region_sum[48:0];
+    end
+  end
+
+  // An element occupies at most four bytes. Split the comparison at an
+  // eight-byte boundary: only the low four bits need the byte-count adder.
+  // A high-word gap >=2 always fits, gap 1 provides 8+end_low bytes, and
+  // gap 0 provides end_low bytes. A negative high gap never fits.
+  function automatic logic beat_within_end(
+    input logic [48:0] address,
+    input logic [48:0] region_end,
+    input logic [2:0] byte_count
+  );
+    logic [46:0] high_gap;
+    logic [3:0] low_end;
+    begin
+      high_gap = {1'b0, region_end[48:3]} - {1'b0, address[48:3]};
+      low_end = {1'b0, address[2:0]} + {1'b0, byte_count};
+      beat_within_end = !high_gap[46] && ((|high_gap[45:1]) ||
+          {high_gap[0], region_end[2:0]} >= low_end);
+    end
+  endfunction
   wire [45:0] fast_src_region_beats_left =
     46'((current_src_addr_q <= src_region_end
        ? src_region_end - current_src_addr_q : 49'd0) >> 3);
@@ -608,16 +626,14 @@ module npu_dma_datapath (
     src_region_bytes != 0 &&
     source_addr_fits_space &&
     current_src_addr_q >= {1'b0, src_base[47:0]} &&
-    !source_end_addr[49] &&
-    source_end_addr[48:0] <= src_region_end &&
-    source_end_addr >= {1'b0, current_src_addr_q};
+    beat_within_end(current_src_addr_q, src_region_end,
+                    dtype_storage_bytes(transfer_src_dtype));
   assign destination_in_range_o =
     dst_region_bytes != 0 &&
     destination_addr_fits_space &&
     current_dst_addr_q >= {1'b0, dst_base[47:0]} &&
-    !destination_end_addr[49] &&
-    destination_end_addr[48:0] <= dst_region_end &&
-    destination_end_addr >= {1'b0, current_dst_addr_q};
+    beat_within_end(current_dst_addr_q, dst_region_end,
+                    dtype_storage_bytes(transfer_dst_dtype));
   assign source_alignment_ok_o =
     !((transfer_src_dtype == NPU_DTYPE_INT32 &&
        current_src_addr_q[2:0] > 3'd4) ||
