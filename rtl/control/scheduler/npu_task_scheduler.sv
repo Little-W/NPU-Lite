@@ -335,7 +335,10 @@ module npu_task_scheduler #(
    * Engine queues consume the second register on the following cycle.
    */
   logic [127:0] dispatch_decode_cmd_q;
-  logic [2047:0] dispatch_external_desc_q;
+  // Descriptor RAM replies are held until the next decode selection.
+  // The compact engine descriptor is captured before decode_pending clears;
+  // another full-width dispatch payload register is unnecessary.
+  wire [2047:0] dispatch_external_desc_q = decode_pending_desc_flat_q;
   logic dispatch_decode_external_q;
   logic decode_build_phase_q;
   logic decode_desc_capture_phase_q;
@@ -2386,7 +2389,6 @@ module npu_task_scheduler #(
       decode_build_phase_q       <= 1'b0;
       decode_desc_capture_phase_q <= 1'b0;
       dispatch_decode_cmd_q      <= 128'd0;
-      dispatch_external_desc_q   <= 2048'd0;
       dispatch_decode_external_q <= 1'b0;
       decode_scan_active_q       <= 1'b0;
       decode_scan_slot_q         <= '0;
@@ -2873,7 +2875,6 @@ module npu_task_scheduler #(
           decode_desc_capture_phase_q <= 1'b0;
         end else if (!decode_build_phase_q) begin
           dispatch_decode_cmd_q <= decode_pending_cmd_q;
-          dispatch_external_desc_q <= decode_pending_desc_flat_q;
           dispatch_decode_external_q <=
             task_external_desc_q[decode_pending_slot_q];
           decode_build_phase_q  <= 1'b1;

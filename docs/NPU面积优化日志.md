@@ -3136,3 +3136,15 @@ Complex保留共享物理FMA、所有ISA及普通1R1W operand BRAM，仅把mixed
 保持1MiB/16个普通1R1W bank的L1几何实验：64-bit bank拆成八个独立byte-write RAM，容量/端口/时序行为不变，OOC **14681→14428 LUT（−253） /4045→4044 FF /256 BRAM /0 LUTRAM**，setup **+.031→−.251ns/TNS−2.374ns**；添加`ram_decomp="power"`则为 **17987 LUT（+3306） /4115 FF /256 BRAM /+.002ns**，均不采用。两版bank/generic/aligned panel回归及100000-cycle逐拍miter均PASS，仅代表功能成立。AMD UG901说明该属性改变BRAM排列以降低同时激活存储块的功耗，不能假设它同时降低面积或地址译码延时，参见[RAM_DECOMP官方文档](https://docs.amd.com/r/2024.2-English/ug901-vivado-synthesis/RAM_DECOMP)。证据`.work/l1_byte_bram_geometry_20261009/`、`.work/l1_power_bram_geometry_20261009/`。
 
 另外，panel/gather payload去reset的L1候选为 **14492 LUT /−.051ns/TNS−.846ns**，one-hot bank数据mux候选为 **15956 LUT /−.020ns/TNS−.083ns**。两者完整回归及100000-cycle miter通过，但setup均负，不合入；证据`.work/l1_panel_payload_20261009/`、`.work/l1_onehot_bank_data_20261009/`。继续保留7.226已验收的L1实现，不缩容量、不增加真多端口RAM。
+
+### 7.231  Scheduler 删除重复的完整 descriptor 派发寄存器（2026-10-09）
+
+原task descriptor同步存储的read_data已经保持到下一次task选择；decode_pending有效期间不会开始下一次读取，而各engine紧凑descriptor在decode_pending清除前已经捕获。因而直接使用该稳定RAM reply作为external decode输入，删除第二份2048-bit的dispatch_external_desc寄存器及reset/capture mux。保留原扫描、三阶段decode、任务槽数量、外部/inline指令、所有engine独立派发及任意长度descriptor，不改变任务延迟，也没有省略字段。只有一个parent RTL文件改变。
+
+严格同源actual Scheduler wrapper、TASK_SLOTS=8、完整通用ISA、xc7a200tfbg484-3、10ns/.200ns、Default/maxThreads=2：**8276→7536 LUT（−740） /12025→9967 FF（−2058） /8 DSP /32.5 BRAM /656 LUTRAM**；setup **+.751→+.777ns/TNS0**，未布局hold **+.055ns/THS0**不变。上述独立BRAM量与全SoC中的资源重映射不同，不能据此直接扣减全核面积或预算。
+
+基线与候选完整inline、join/fence、dispatch prefetch、双Matrix、external descriptor loader集成及1/3/5-task-slot扫描测试均PASS（141.04/171.39秒）。另把原parent作为gold接到相同输入：external集成逐拍比较13个已连接公开输出，inline集成比较54个公开输出，所有ready/valid与有效payload一致，分别PASS（16.94/22.48秒）；任务吞吐/延迟未改变。该正向面积修改合入主仓库，证据`.work/scheduler_desc_alias_20261009/`，下一轮整机重新冻结验证。
+
+join/fence原force双ACK断言在原版和候选均失败，诊断显示count/occupancy已释放，但绑死的AXI控制输入使内部force无法可靠覆盖真实控制过程。隔离bench改为真实AXI QUERY selector=4请求，将response-ready延迟到另一路direct ACK与新任务admission同一拍，再检查相同的两slot释放、rank和occupancy；原版与候选完整join/fence均PASS。第一次新bench把QUERY误写为op0，保留失败状态后改用package的NPU_CTL_QUERY=2；不是通过放松断言掩盖功能问题。原失败和诊断保留在`.work/scheduler_desc64_bram_20261009/`。
+
+Complex五处state寄存器显式sequential encoding的隔离实验 **42484→42477 LUT（−7） /29239→29222 FF /79 DSP /20.5 BRAM /446 LUTRAM**，setup同为 **+2.157ns**。但日志表明默认版本已经对两个实际识别FSM采用sequential，7 LUT不能证明结构性收益；其余三处并未被识别为可重编码FSM，因此不为这一微小映射差异给生产RTL增加无效属性。normal/+stall回归通过，证据`.work/complex_binary_fsm_20261009/`。
