@@ -3096,3 +3096,11 @@ Complex QPARAM 16-word寄存器动态写入改为固定word使能，完整normal
 同源1MiB、16bank、PANEL_BC_64B_ALIGNED=1、xc7a200tfbg484-3、10ns/.200ns、Default/maxThreads=2 L1 OOC **15545→14681 LUT（−864，约5.56%） /4044→4045 FF（+1） /256 BRAM36 /0 DSP /0 LUTRAM**；报告的402 LUT-as-memory全部为SRL，没有新增分布式RAM。setup **+.004→+.031ns /TNS0**，未布局hold−.002ns/THS−.015ns/6端点相同。
 
 bank parallel、通用/64B-aligned panel地址与随机回压回归PASS（37.14秒）；100000-cycle基线/候选miter逐拍比对所有ready、valid、写挂起、idle及有效数据/status，包含并发入队、slot复用、普通/panel冲突、byte write、周期reset，PASS（18.46秒）。该改动作为面积和独立setup正向结果合入；独立+.031ns并不代表全SoC或P&R闭合，整机需重新冻结综合。证据`.work/l1_payload_noreset_20261009/`。
+
+### 7.227  OOC 100MHz 约束统一与综合策略对照（2026-10-09）
+
+公共Matrix/Vector、Complex OOC入口原先固定8.333ns/.235ns，100MHz隔离实验需另外生成TCL，容易混淆口径。本轮改用公共`npu_ooc_config.tcl`，默认100MHz/10ns/.200ns，并支持`TARGET_CLK_MHZ`、`CLOCK_UNCERTAINTY_NS`及`SYNTH_DIRECTIVE`环境变量。实际配置写入configuration，XDC仍在synth_design前读取；旧位置参数保持兼容、通用ISA默认不裁剪。远端Tcl回归通过，验证默认/120MHz/AreaOptimized_high、非法数值/策略拒绝，并通过模拟Vivado命令检查两个生产入口真实使用正确XDC和directive。只修改综合脚本，未改CPU/SoC RTL。
+
+当前通用Matrix/Vector的AreaOptimized_high隔离OOC为 **39089 LUT /36809 FF /71 DSP /29.5 BRAM /0 LUTRAM**，100MHz setup **+.892ns/TNS0**，未布局hold−.011ns/THS−.171ns/16端点；1257.57秒完成。该数字是综合策略实验，仍需与最新Default严格同源核对及整机验证，不能直接把差值当作RTL或整机收益。Complex的同策略OOC及整机AreaOptimized_medium还在运行，未将策略强制设为全核默认。证据`.work/compute_area_high_100mhz_20261009/`。
+
+QACT BRAM/MQR4固定宽写联合整机identity`3c6d1900e6258c82130eb68fcb482c30c6e53a477f2c72353083808bfcfed2d3`已完成：**144267 LUT /106110 FF /165 DSP /361.5 BRAM36等价 /3700 LUTRAM**，Matrix38659、Complex41913、合计80572；计算LUTRAM **32+446=478≤512**，该门禁首次通过。100MHz setup **−1.266ns/TNS−16.977ns/294端点**，未布局hold−.171ns/THS−2523.600ns/54726端点。新增4.5 BRAM在整机得到确认，器件只余3.5 BRAM36等价。其余器件LUT、100k全核、70k计算、全核LUTRAM2000和setup五项门禁仍失败，未P&R，不能宣称部署完成。证据`.work/soc_fpga_100mhz_qact_wide_joint_20261009/`。7.226的新L1 payload已冻结至`.work/soc_fpga_100mhz_l1_payload_joint_20261009/`，在相同配置下继续联合综合。

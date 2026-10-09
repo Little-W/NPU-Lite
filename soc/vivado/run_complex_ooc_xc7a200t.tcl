@@ -7,6 +7,11 @@ set build_dir [file normalize [lindex $argv 0]]
 set jobs [lindex $argv 1]
 set profile [expr {$argc == 3 ? [lindex $argv 2] : "generic"}]
 set root [file normalize [file join [file dirname [info script]] ../..]]
+source [file join $root rtl/syn/vivado_100mhz/npu_ooc_config.tcl]
+set ooc_config [npu_ooc_config]
+set period_ns [dict get $ooc_config period_ns]
+set uncertainty_ns [dict get $ooc_config uncertainty_ns]
+set synth_directive [dict get $ooc_config directive]
 if {![string is integer -strict $jobs] || $jobs < 1} {
   error "JOBS must be a positive integer"
 }
@@ -52,7 +57,7 @@ set manifest [open [file join $build_dir source_sha256.txt] w]
 puts $manifest [exec sha256sum {*}$sources]
 close $manifest
 set config [open [file join $build_dir configuration.txt] w]
-puts $config "part=xc7a200tfbg484-3 clock_ns=8.333 uncertainty_ns=0.235 profile=$profile threads=$jobs"
+puts $config "part=xc7a200tfbg484-3 clock_ns=$period_ns uncertainty_ns=$uncertainty_ns directive=$synth_directive profile=$profile threads=$jobs"
 close $config
 
 create_project -in_memory -part xc7a200tfbg484-3
@@ -60,12 +65,12 @@ read_verilog -sv $sources
 # The clock must constrain synthesis, not just the subsequent timing report.
 set clock_xdc [file join $build_dir core_clock.xdc]
 set clock_file [open $clock_xdc w]
-puts $clock_file {create_clock -name core_clk -period 8.333 [get_ports clk_i]}
-puts $clock_file {set_clock_uncertainty 0.235 [get_clocks core_clk]}
+puts $clock_file [format {create_clock -name core_clk -period %s [get_ports clk_i]} $period_ns]
+puts $clock_file [format {set_clock_uncertainty %s [get_clocks core_clk]} $uncertainty_ns]
 close $clock_file
 read_xdc $clock_xdc
 set synth_args [list -top npu_complex_engine -part xc7a200tfbg484-3 \
-  -mode out_of_context -flatten_hierarchy rebuilt]
+  -mode out_of_context -flatten_hierarchy rebuilt -directive $synth_directive]
 if {$profile eq "qwen_base" || $profile eq "qwen"} {
   # The production Qwen command graph has no generic SUM opcodes.
   lappend synth_args -generic ENABLE_GENERIC_SUM_STREAMS=0

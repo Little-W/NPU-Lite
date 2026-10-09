@@ -114,3 +114,28 @@ tclsh soc/vivado/test_soc_fpga_acceptance.tcl
 It checks the 100 MHz constraint, complete generic feature expansion, duplicate
 parameter prevention, unchanged CPU options, all four resource overflow gates,
 and rejection of negative routed hold slack.
+
+NPU compute OOC uses the same 100 MHz / 0.200 ns default as the full-SoC
+flow. Override the clock and synthesis strategy explicitly when comparing
+experiments; each OOC records the actual values in `configuration.txt` and
+applies its clock XDC before synthesis. The default profiles keep the generic
+instruction set. Run these commands on the remote build machine:
+
+```sh
+TARGET_CLK_MHZ=100 SYNTH_DIRECTIVE=AreaOptimized_high \
+  /opt/Xilinx/Vivado/2024.2/bin/vivado -mode batch -source \
+  soc/vivado/run_matrix_vector_ooc_xc7a200t.tcl \
+  -tclargs .work/matrix_ooc_100mhz_area 2 1 1 0
+
+TARGET_CLK_MHZ=100 SYNTH_DIRECTIVE=Default \
+  /opt/Xilinx/Vivado/2024.2/bin/vivado -mode batch -source \
+  soc/vivado/run_complex_ooc_xc7a200t.tcl \
+  -tclargs .work/complex_ooc_100mhz 2 generic
+
+tclsh rtl/syn/vivado_100mhz/test_npu_ooc_config.tcl
+```
+
+`CLOCK_UNCERTAINTY_NS` is independently configurable. Invalid frequencies,
+uncertainties and synthesis directives fail before Vivado synthesis.
+OOC results remain intermediate evidence; full-SoC resource gates and routed
+setup/hold/DRC acceptance remain mandatory.

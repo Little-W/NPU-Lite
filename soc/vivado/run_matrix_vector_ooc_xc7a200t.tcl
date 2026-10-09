@@ -12,6 +12,11 @@ if {$argc >= 4} { set vector_enable [lindex $argv 3] }
 set w4a8_only 0
 if {$argc >= 5} { set w4a8_only [lindex $argv 4] }
 set root [file normalize [file join [file dirname [info script]] ../..]]
+source [file join $root rtl/syn/vivado_100mhz/npu_ooc_config.tcl]
+set ooc_config [npu_ooc_config]
+set period_ns [dict get $ooc_config period_ns]
+set uncertainty_ns [dict get $ooc_config uncertainty_ns]
+set synth_directive [dict get $ooc_config directive]
 if {![string is integer -strict $jobs] || $jobs < 1} {
   error "JOBS must be a positive integer"
 }
@@ -69,7 +74,7 @@ set source_manifest [open [file join $build_dir source_sha256.txt] w]
 puts $source_manifest [exec sha256sum {*}$sources]
 close $source_manifest
 set config_manifest [open [file join $build_dir configuration.txt] w]
-puts $config_manifest "part=xc7a200tfbg484-3 clock_ns=8.333 uncertainty_ns=0.235"
+puts $config_manifest "part=xc7a200tfbg484-3 clock_ns=$period_ns uncertainty_ns=$uncertainty_ns directive=$synth_directive"
 puts $config_manifest "scalar=$scalar_enable vector=$vector_enable w4a8_only=$w4a8_only threads=$jobs"
 close $config_manifest
 
@@ -79,12 +84,12 @@ read_verilog -sv $sources
 # optimization use the deployment frequency, not an unconstrained netlist.
 set clock_xdc [file join $build_dir core_clock.xdc]
 set clock_file [open $clock_xdc w]
-puts $clock_file {create_clock -name core_clk -period 8.333 [get_ports clk_i]}
-puts $clock_file {set_clock_uncertainty 0.235 [get_clocks core_clk]}
+puts $clock_file [format {create_clock -name core_clk -period %s [get_ports clk_i]} $period_ns]
+puts $clock_file [format {set_clock_uncertainty %s [get_clocks core_clk]} $uncertainty_ns]
 close $clock_file
 read_xdc $clock_xdc
 synth_design -top npu_matrix_vector_engine -part xc7a200tfbg484-3 \
-  -mode out_of_context -flatten_hierarchy rebuilt \
+  -mode out_of_context -flatten_hierarchy rebuilt -directive $synth_directive \
   -generic SCALAR_ENABLE=$scalar_enable \
   -generic VECTOR_ENABLE=$vector_enable \
   -generic MATRIX_W4A8_ONLY=$w4a8_only
