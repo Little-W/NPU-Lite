@@ -2938,3 +2938,21 @@ L1每bank 64-bit byte-enable RAM改为八个独立byte RAM，bank/address/aligne
 同源100MHz/.200ns L1 OOC **15372→14983 LUT（−389） /256 BRAM /0 LUTRAM**，另有402 SRL计入utilization的LUT-as-memory；setup **−.092→−.053ns**、失败端点21→16，但TNS−.745→−.844ns，仍需全核核验，不能称时序闭合。hold−.002ns/THS−.015ns/6端点不变。bank并发/同bank冲突/随机backpressure/非法地址、generic和64B-aligned panel地址完整回归PASS（27.77秒）。证据远端`.work/l1_predecoded_request_20261009/`。
 
 其他L1候选均不合入：ring-head改成固定head/tail虽回归PASS，面积仅 **15372→15331（−41）**，setup恶化到−.734ns/TNS−503.990ns；8192-row bank分成两个4096-row RAM后，完整bank 8192行与100000随机读写/byte-enable miter及panel回归PASS，但面积 **15617（+245）**、setup−.153ns/TNS−2.200ns。证据`.work/l1_head_tail_20261009/`及`.work/l1_bram_depth_partition_20261009/`。RAM写法需以综合与时序实测决定，不能仅因减少选择器推断收益。
+
+### 7.209  综合候选复核：无收益修改不合入（2026-10-09）
+
+以7.208的14983 LUT L1为基线，RR索引改成thermometer仲裁掩码虽bank/address回归PASS，却变成 **15124 LUT（+141）**、setup **−.249ns /TNS−6.769ns /35端点**，不采用。8192-row RAM采用RAM_DECOMP=power则 **18625 LUT（相对原15372增加3253）**，setup仅改善到−.032ns；同样不采用。证据`.work/l1_rr_mask_20261009/`、`.work/l1_byte_memory_mapping_20261009/`。
+
+QACT查表的9路同步BRAM候选保留完整256-entry、byte更新和row preload，并增加一拍vector响应流水。首版额外scalar WAIT状态 **45573→45977 LUT（+404）**，setup+2.157→+1.285ns。去掉WAIT、直接取operand响应时，曾误接metadata响应而非缓存后的operand，完整回归发现lookup错误；修正为datapath的实际source_response_element后，normal/+stall和随机9-port查表miter通过，但仍为 **45888 LUT（+315） /31489 FF /79 DSP /14.5 BRAM /446 LUTRAM**，setup+2.157ns不变，未布局hold−.041ns/THS−.708ns。功能修正不能掩盖面积增加；这些候选均不进入主RTL。证据`.work/complex_qact_{sync,response,operand}_bram_20261009/`。
+
+在7.206的45216 LUT基线上，再收窄FMA round阶段指数控制，200000-cycle随机miter和完整Complex回归PASS，但 **45643 LUT（+427）**，不采用。显式指定Complex controller/math_seq和Matrix Direct/MQR4 controller的sequential FSM encoding后，完整回归PASS，但各自OOC资源及时序与基线完全相同：Complex45216、Matrix41901 LUT；工具原来已采用相应编码，不能把增加属性当作优化成果。证据`.work/complex_fma_round_bounds_20261009/`、`.work/complex_dense_fsm_20261009/`、`.work/matrix_dense_fsm_20261009/`。
+
+### 7.210  全核层级归属与描述符存储实验（2026-10-09）
+
+7.205的重建层级网表中，L1 bank[0]含有来自Direct datapath的`accum_load_data_q`选择逻辑，查询可见LUT2/3/4/5/6、CARRY4以及16 RAMB36；这些逻辑的层级归属受flatten/rebuild影响，不能把bank的全部LUT解释成纯BRAM外置控制，也不能直接与独立bank/OOC差值相加。全核总LUT仍是面积验收依据。证据`.work/l1_netlist_mapping_20261009/counts.txt`。
+
+Scheduler描述符存储候选保持完整2048-bit descriptor，改为8×256-bit BRAM字、显式write/read ready和read done；普通inline命令不等待descriptor读取，外部descriptor在数据组装完成后才进入decode。独立测试覆盖所有task slot、随机payload、调用方立即改变输入、读写中途clear；external descriptor→scheduler→Matrix decode集成原版/候选PASS，现有inline/prefetch/双Matrix/1、3、5-slot测试亦通过。一个force双ACK的join/fence断言在原版和候选均失败，另两次集成工具失败分别因初版冻结清单漏loader以及重试脚本引号丢失，均保留失败日志，补齐源文件后集成通过；不能跳过或掩盖基线问题。
+
+同源100MHz/.200ns预约束的Scheduler OOC **8276→8354 LUT（+78） /12025→16143 FF /32.5→8 BRAM /656 LUTRAM /8 DSP**，setup **+.751→+.775ns /TNS0**、hold+.055ns不变。OOC原版宽descriptor实际映射28.5 BRAM，而7.205的全核因总体BRAM压力映射1348 LUTRAM（整个Scheduler共2144 LUTRAM），故本实验主要是限制BRAM需求、避免全核spill，尚不能宣称全核正向面积收益。候选仍只保存在隔离实验源中；主RTL不因OOC省BRAM而自动改动。证据`.work/scheduler_desc_chunk_bram_20261009/`。
+
+已冻结含7.206/7.208的304份源文件，identity `e21471b4be666a97e3e5c45e83438adcb644a735ed8632093d23844c2306364c`，在远端启动Default、threads2的100MHz通用全SoC综合，沿用1MiB L1、完整ISA、CPU cache/pingpong关闭及原资源门禁。路径`.work/soc_fpga_100mhz_joint_current_20261009/`。此前AreaOptimized_medium探索在同一综合阶段运行超过3小时，已取消并保留独立cancel_status，不能据此推断时序数值。当前完成的最新全核结果仍是7.205的149315 LUT、setup−.967ns，尚未部署通过。
