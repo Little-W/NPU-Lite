@@ -168,6 +168,23 @@ module npu_matrix_direct_array_datapath #(
     end
   endgenerate
 
+  // Four shared row selectors feed fixed columns. Disabled lanes are ignored
+  // by the array write mask; they do not need duplicate data gating.
+  wire [16*48-1:0] accum_load_row_values;
+  wire [3:0][63:0] accum_row_data;
+  for (genvar row_class=0;row_class<4;row_class++) begin : g_accum_load_row
+    wire [3:0] source_row = topology_i == TOPOLOGY_4X4 ?
+        {accum_load_row_group_q,2'(row_class)} :
+        topology_i == TOPOLOGY_2X8 ?
+          {1'b0,accum_load_row_group_q,1'(row_class/2)} :
+          {2'd0,accum_load_row_group_q};
+    assign accum_row_data[row_class] = accum_load_data_q[source_row*64 +: 64];
+    for (genvar col=0;col<4;col++) begin : g_column
+      wire [31:0] value = accum_row_data[row_class][(col%2)*32 +: 32];
+      assign accum_load_row_values[(row_class*4+col)*48 +: 48] =
+          {{16{value[31]}},value};
+    end
+  end
   logic [1:0] accum_load_last_a_group;
   logic [63:0] a_cache_read_data;
   logic a_cache_read_pending_q;
@@ -327,7 +344,9 @@ module npu_matrix_direct_array_datapath #(
     array_accum_control_context = 4'd0;
     array_accum_read_context = result_capture_tag_q[RESULT_CAPTURE_STAGES-2].context_id;
     array_accum_load_mask = 16'd0;
-    array_accum_load_data = '0;
+    array_accum_load_data = topology_i == TOPOLOGY_4X4 ||
+        topology_i == TOPOLOGY_2X8 || topology_i == TOPOLOGY_1X16
+        ? accum_load_row_values : '0;
 
     case (topology_i)
       TOPOLOGY_4X4: begin
@@ -340,24 +359,6 @@ module npu_matrix_direct_array_datapath #(
                 accum_load_row_group_q*4+local_row < logical_m_i &&
                 {1'b0, accum_load_pair_q, local_col[0]} < logical_n_i) begin
               array_accum_load_mask[local_row*4+local_col] = 1'b1;
-              if (local_col[0] == 1'b0)
-                array_accum_load_data[(local_row*4+local_col)*48 +: 48] = {
-                  {16{accum_load_data_q[
-                    (accum_load_row_group_q*4+local_row)*64+31
-                  ]}},
-                  accum_load_data_q[
-                    (accum_load_row_group_q*4+local_row)*64 +: 32
-                  ]
-                };
-              else
-                array_accum_load_data[(local_row*4+local_col)*48 +: 48] = {
-                  {16{accum_load_data_q[
-                    (accum_load_row_group_q*4+local_row)*64+63
-                  ]}},
-                  accum_load_data_q[
-                    (accum_load_row_group_q*4+local_row)*64+32 +: 32
-                  ]
-                };
             end
           end
         end
@@ -371,24 +372,6 @@ module npu_matrix_direct_array_datapath #(
                 accum_load_row_group_q*2+local_row < logical_m_i &&
                 {1'b0, accum_load_pair_q, local_col[0]} < logical_n_i) begin
               array_accum_load_mask[local_row*8+local_col] = 1'b1;
-              if (local_col[0] == 1'b0)
-                array_accum_load_data[(local_row*8+local_col)*48 +: 48] = {
-                  {16{accum_load_data_q[
-                    (accum_load_row_group_q*2+local_row)*64+31
-                  ]}},
-                  accum_load_data_q[
-                    (accum_load_row_group_q*2+local_row)*64 +: 32
-                  ]
-                };
-              else
-                array_accum_load_data[(local_row*8+local_col)*48 +: 48] = {
-                  {16{accum_load_data_q[
-                    (accum_load_row_group_q*2+local_row)*64+63
-                  ]}},
-                  accum_load_data_q[
-                    (accum_load_row_group_q*2+local_row)*64+32 +: 32
-                  ]
-                };
             end
           end
         end
@@ -400,16 +383,6 @@ module npu_matrix_direct_array_datapath #(
               {3'b000, accum_load_row_group_q} < logical_m_i &&
               local_col < logical_n_i) begin
             array_accum_load_mask[local_col] = 1'b1;
-            if (local_col[0] == 1'b0)
-              array_accum_load_data[local_col*48 +: 48] = {
-                {16{accum_load_data_q[accum_load_row_group_q*64+31]}},
-                accum_load_data_q[accum_load_row_group_q*64 +: 32]
-              };
-            else
-              array_accum_load_data[local_col*48 +: 48] = {
-                {16{accum_load_data_q[accum_load_row_group_q*64+63]}},
-                accum_load_data_q[accum_load_row_group_q*64+32 +: 32]
-              };
           end
         end
       end
@@ -677,18 +650,21 @@ module npu_matrix_direct_array_datapath #(
   end
 `endif
 
+  // Payload is valid only while accum_load_active_q is set.
+  always_ff @(posedge clk_i)
+    if (accum_load_valid_i && accum_load_ready_o)
+      accum_load_data_q <= accum_load_data_i;
+
   always_ff @(posedge clk_i or negedge reset_n) begin
     if (!reset_n) begin
       accum_load_active_q <= 1'b0;
       accum_load_row_group_q <= 2'd0;
       accum_load_pair_q <= 3'd0;
-      accum_load_data_q <= '0;
     end else begin
       if (accum_load_valid_i && accum_load_ready_o) begin
         accum_load_active_q <= 1'b1;
         accum_load_row_group_q <= 2'd0;
         accum_load_pair_q <= accum_load_pair_i;
-        accum_load_data_q <= accum_load_data_i;
       end else if (accum_load_active_q && array_accum_load_ready) begin
         if (accum_load_row_group_q == accum_load_last_a_group)
           accum_load_active_q <= 1'b0;

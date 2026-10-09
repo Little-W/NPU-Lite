@@ -2956,3 +2956,16 @@ Scheduler描述符存储候选保持完整2048-bit descriptor，改为8×256-bit
 同源100MHz/.200ns预约束的Scheduler OOC **8276→8354 LUT（+78） /12025→16143 FF /32.5→8 BRAM /656 LUTRAM /8 DSP**，setup **+.751→+.775ns /TNS0**、hold+.055ns不变。OOC原版宽descriptor实际映射28.5 BRAM，而7.205的全核因总体BRAM压力映射1348 LUTRAM（整个Scheduler共2144 LUTRAM），故本实验主要是限制BRAM需求、避免全核spill，尚不能宣称全核正向面积收益。候选仍只保存在隔离实验源中；主RTL不因OOC省BRAM而自动改动。证据`.work/scheduler_desc_chunk_bram_20261009/`。
 
 已冻结含7.206/7.208的304份源文件，identity `e21471b4be666a97e3e5c45e83438adcb644a735ed8632093d23844c2306364c`，在远端启动Default、threads2的100MHz通用全SoC综合，沿用1MiB L1、完整ISA、CPU cache/pingpong关闭及原资源门禁。路径`.work/soc_fpga_100mhz_joint_current_20261009/`。此前AreaOptimized_medium探索在同一综合阶段运行超过3小时，已取消并保留独立cancel_status，不能据此推断时序数值。当前完成的最新全核结果仍是7.205的149315 LUT、setup−.967ns，尚未部署通过。
+
+
+### 7.211  Complex 结果缓冲的固定 lane 写使能（2026-10-09）
+
+混合 FMA stream 保留四个 resident slot、两组64-bit结果、FP32/FP16/定点转换、stall/tag/clear和原流水拍数。将变量slot/变量part-select的结果写入拆成固定slot/word/16-bit lane使能，饱和与符号处理仍共用一个组合数据源；quant pack与FMA同拍时保持原quant写优先级。payload不新增reset，控制状态继续按原规则复位，不减少并行计算单元。
+
+以7.206的45216 LUT为基线，同源100MHz/.200ns完整Complex OOC **44680 LUT（−536） /31452 FF /79 DSP /10 BRAM /878 LUTRAM**；setup **+2.157ns /TNS0**、未布局hold **−.017ns /THS−.549ns /48端点**与原版一致。完整normal/+stall两版功能回归PASS（37.86秒），覆盖FMA、整数转换、定点输出、非线性与归约，打印的运算周期相同。证据远端`.work/complex_result_fixed_writes_20261009/`；不以OOC结果推算全核面积或宣称布局布线通过。
+
+### 7.212  Matrix 累加器初值共用行选择（2026-10-09）
+
+Direct datapath将4×4、2×8、1×16三种拓扑的累加器初值选择统一为四组64-bit行选择及固定列拆分，避免在每lane重复大MUX、符号扩展和mask数据门控。load mask、context映射及写握手保持不变；mask为0的数据允许非零，但阵列/PE写使能仍由mask屏蔽。1024-bit payload改为仅握手写入的无reset寄存器，active/control寄存器保持复位，未valid的数据不能进入PE。
+
+以7.202的41901 LUT为基线，同源100MHz/.200ns通用Matrix/Vector OOC **41780 LUT（−121） /37418 FF（−251） /71 DSP /29.5 BRAM /0 LUTRAM**；setup **+2.008→+1.712ns /TNS0**，仍有正裕量，未布局hold **−.011ns /THS−.171ns /16端点**不变。PE/array/context/Direct/MQR4及K=4864完整功能回归PASS（56.04秒），阵列规模与流水拍数不变。初版文本替换误删半个if/else而导致elaboration失败，修正后重新完整回归和综合，初次失败日志独立保留。证据远端`.work/matrix_accum_load_rows_20261009/`。本项须与其他已提交修改一起复核全SoC100MHz。

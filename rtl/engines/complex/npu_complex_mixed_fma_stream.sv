@@ -352,6 +352,39 @@ module npu_complex_mixed_fma_stream (
       !tag_m_valid && !request_queue_valid;
   wire unused_fifo_lookahead = tag_empty_after;
 
+  // Arithmetic data is shared across slots; fixed lane enables avoid
+  // read/modify/write muxes for the packed quantization output.
+  logic [31:0] quant_fixed_value;
+  logic quant_out_of_range;
+  always_comb begin
+    quant_fixed_value = 32'd0;
+    quant_out_of_range = fp16_q ? |quant_rounded_q[33:15] : |quant_rounded_q[33:31];
+    if (quant_pack_special_q == 2'd2 || quant_out_of_range)
+      quant_fixed_value = fp16_q ? (quant_pack_sign_q ? 32'h0000_8000 : 32'h0000_7fff)
+                                : (quant_pack_sign_q ? 32'h8000_0000 : 32'h7fff_ffff);
+    else if (quant_pack_special_q == 2'd0)
+      quant_fixed_value = quant_pack_sign_q ? (~quant_rounded_q[31:0])+1'b1 : quant_rounded_q[31:0];
+  end
+  wire capture_result = fma_output_valid && fma_rsp_accept && fma_tags_match && !error_q &&
+      fma_rsp_phase != SLOT_CONVERT_A && fma_rsp_phase != SLOT_CONVERT_B && fma_rsp_phase != SLOT_CONVERT_C;
+  wire [63:0] capture_result0 = fp16_q ? fma0_rsp_result_i :
+      {fma1_rsp_result_i[31:0],fma0_rsp_result_i[31:0]};
+  for (genvar slot=0;slot<4;slot++) begin : g_result_slot
+    for (genvar word=0;word<2;word++) begin : g_word
+      for (genvar lane=0;lane<4;lane++) begin : g_lane
+        wire quant_lane_match = fp16_q ? quant_pack_lane_q == 3'(word*4+lane) :
+            ((word == 0) && quant_pack_lane_q == 3'(lane/2));
+        always_ff @(posedge clk_i) if (reset_n && !task_start) begin
+          if (capture_result && fma_rsp_slot == 2'(slot))
+            slot_result_q[slot][word][lane*16 +: 16] <= word == 0 ?
+                capture_result0[lane*16 +: 16] : fma1_rsp_result_i[lane*16 +: 16];
+          if (quant_pack_valid_q && quant_pack_slot_q == 2'(slot) && quant_lane_match)
+            slot_result_q[slot][word][lane*16 +: 16] <= fp16_q ?
+                quant_fixed_value[15:0] : quant_fixed_value[(lane%2)*16 +: 16];
+        end
+      end
+    end
+  end
   integer slot_index;
   always_ff @(posedge clk_i) begin
     if (!reset_n) begin
@@ -552,18 +585,6 @@ module npu_complex_mixed_fma_stream (
                       ? (add_q ? SLOT_READY : SLOT_CONVERT_C)
                       : SLOT_READY);
             end else begin
-              if (fp16_q) begin
-                for (int lane = 0; lane < 4; lane++) begin
-                  slot_result_q[fma_rsp_slot][0][lane*16 +: 16] <=
-                      fma0_rsp_result_i[lane*16 +: 16];
-                  slot_result_q[fma_rsp_slot][1][lane*16 +: 16] <=
-                      fma1_rsp_result_i[lane*16 +: 16];
-                end
-              end else begin
-                slot_result_q[fma_rsp_slot][0] <= {
-                    fma1_rsp_result_i[31:0], fma0_rsp_result_i[31:0]};
-                slot_result_q[fma_rsp_slot][1] <= fma1_rsp_result_i;
-              end
               slot_state_q[fma_rsp_slot] <= output_fixed_q
                   ? SLOT_QUANT_PREP : SLOT_WRITE0;
               slot_quant_prep_pending_q[fma_rsp_slot] <= output_fixed_q;
@@ -685,39 +706,7 @@ module npu_complex_mixed_fma_stream (
               {33'd0, quant_increment_q};
         end
 
-        if (quant_pack_valid_q) begin : quant_saturate_stage
-          logic [31:0] fixed_value;
-          logic magnitude_out_of_range;
-          fixed_value = 32'd0;
-          // Both signed limits are powers of two apart.  Inspecting the bits
-          // above the positive magnitude range replaces two wide variable
-          // limit comparisons with one reduction tree shared by both signs.
-          magnitude_out_of_range = fp16_q
-              ? |quant_rounded_q[33:15] : |quant_rounded_q[33:31];
-          if (quant_pack_special_q == 2'd2 ||
-              magnitude_out_of_range) begin
-            if (fp16_q)
-              fixed_value = quant_pack_sign_q ? 32'h0000_8000 :
-                                                32'h0000_7fff;
-            else
-              fixed_value = quant_pack_sign_q ? 32'h8000_0000 :
-                                                32'h7fff_ffff;
-          end else if (quant_pack_special_q == 2'd0) begin
-            fixed_value = quant_pack_sign_q
-                ? (~quant_rounded_q[31:0]) + 1'b1
-                : quant_rounded_q[31:0];
-          end
-          if (fp16_q) begin
-            if (quant_pack_lane_q < 4)
-              slot_result_q[quant_pack_slot_q][0]
-                  [quant_pack_lane_q[1:0]*16 +: 16] <= fixed_value[15:0];
-            else
-              slot_result_q[quant_pack_slot_q][1]
-                  [quant_pack_lane_q[1:0]*16 +: 16] <= fixed_value[15:0];
-          end else begin
-            slot_result_q[quant_pack_slot_q][0]
-                [quant_pack_lane_q*32 +: 32] <= fixed_value;
-          end
+        if (quant_pack_valid_q) begin
           if ((fp16_q && quant_pack_lane_q == 3'd7) ||
               (!fp16_q && quant_pack_lane_q == 3'd1))
             slot_state_q[quant_pack_slot_q] <= SLOT_WRITE0;
