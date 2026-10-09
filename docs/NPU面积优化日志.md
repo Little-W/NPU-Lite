@@ -3031,3 +3031,9 @@ bank/generic/aligned panel功能与随机backpressure回归PASS。完整schedule
 补充澄清早期四槽双Matrix测试：原测试将ACK绑0，连续提交六项任务会保留已完成slot并耗尽四槽，不能仅据此判定四槽无法同时执行两任务。隔离测试在每批查询后握手ACK释放slot，并验证ACK后查询not-found，原8槽及4槽均PASS。初版测试未在改变ACK id后等待组合ready稳定，产生两版一致的ACK21超时；已保留初次失败日志，修正测试采样后通过。本澄清不替代上面的全核面积/时序判负，不据此采用四槽。
 
 全核证据远端`.work/soc_fpga_100mhz_operand_bram_joint_20261009/`与`.work/soc_fpga_100mhz_four_task_slots_20261009/`；ACK澄清证据`.work/scheduler_four_slot_ack_20261009/`。本机仅同步文本报告。当前目标仍是全SoC资源合规、100MHz正setup及布局布线setup/hold/DRC闭合，尚未达成。
+
+### 7.219  Complex进度计数器按指令内部上界收窄（2026-10-09）
+
+仅压缩七个模块的内部`progress_q`及其加法器，不改变任何数据算术位宽、resident slot、吞吐、ISA或64-bit软件结果。普通controller每条命令进度由row/column界限决定，分片归约另有跨slice计数，内部用16 bit；FP32/FP16 SUM、FP32 MAC、RoPE和mixed FMA的输入计数器为6-bit rows、9-bit length，即便按每行packed tail向512取整，上界63×512=32256，15 bit足够；RMS+A8的13-bit单行长度最多8191，按group取整最多8192，14 bit足够。所有公开done progress显式零扩展至64 bit，任务开始仍清零，错误不推进。
+
+同源完整Complex OOC：**43196→42583 LUT（−613） /29533→29192 FF（−341） /79 DSP /16 BRAM /878 LUTRAM**，100MHz/.200ns setup **+2.157ns /TNS0**，未布局hold−.017ns/THS−.549ns/48端点与基线相同。基线与候选完整normal/+stall回归均PASS，打印的计算周期相同。候选合入主仓库；不将上述OOC差值直接扣减全SoC资源，也不声称全核setup/hold通过。证据远端与本机文本`.work/complex_bounded_progress_20261009/`。

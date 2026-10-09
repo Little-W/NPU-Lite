@@ -95,7 +95,8 @@ module npu_complex_mixed_fma_stream (
   logic [7:0] blocks_per_row_q, alloc_block_q;
   logic [7:0] status_q;
   logic [47:0] fault_addr_q;
-  logic [63:0] progress_q;
+  // At most 63 rows of 511 elements (packed tails round up to 512).
+  logic [14:0] progress_q;
 
   logic [3:0] slot_state_q [0:3];
   logic slot_quant_prep_pending_q [0:3];
@@ -131,7 +132,7 @@ module npu_complex_mixed_fma_stream (
   assign done_valid_o = state_q == ST_DONE;
   assign done_status_o = status_q;
   assign done_fault_addr_o = fault_addr_q;
-  assign done_progress_o = progress_q;
+  assign done_progress_o = {{49{1'b0}}, progress_q};
 
   logic free_valid;
   logic [1:0] free_slot;
@@ -566,7 +567,7 @@ module npu_complex_mixed_fma_stream (
             error_q <= 1'b1; status_q <= memory_status_to_task(l1_rsp_status_i);
             fault_addr_q <= {28'd0, tag_addr};
           end else if (tag_write) begin
-            progress_q <= progress_q + {61'd0, tag_aux};
+            progress_q <= progress_q + {12'd0, tag_aux};
           end else begin
             slot_received_q[tag_slot] <= slot_received_q[tag_slot] + 1'b1;
             if (slot_received_q[tag_slot] + 1'b1 == reads_per_block_q)

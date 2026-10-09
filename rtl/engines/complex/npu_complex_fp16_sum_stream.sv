@@ -90,7 +90,8 @@ module npu_complex_fp16_sum_stream (
   logic [12:0] slice_elements_q;
   logic [7:0] status_q;
   logic [47:0] fault_addr_q;
-  logic [63:0] progress_q;
+  // At most 63 rows of 511 elements (packed tails round up to 512).
+  logic [14:0] progress_q;
 
   wire task_start = task_valid_i && task_ready_o;
   wire slice_sequence_valid =
@@ -111,7 +112,7 @@ module npu_complex_fp16_sum_stream (
   assign done_valid_o = state_q == ST_DONE;
   assign done_status_o = status_q;
   assign done_fault_addr_o = fault_addr_q;
-  assign done_progress_o = progress_q;
+  assign done_progress_o = {{49{1'b0}}, progress_q};
 
   assign l1_req_valid_o = state_q == ST_READ0_REQ ||
       state_q == ST_READ1_REQ || state_q == ST_WRITE_REQ;

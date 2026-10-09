@@ -144,7 +144,8 @@ module npu_complex_rms_a8_stream #(
   logic [3:0] output_bytes_q;
   logic [7:0] status_q;
   logic [47:0] fault_addr_q;
-  logic [63:0] progress_q;
+  // One row has at most 8191 elements; packed groups round up to 8192.
+  logic [13:0] progress_q;
   logic error_q;
 
   // The hot row loops are counter-driven request/response pipelines.  The
@@ -467,7 +468,7 @@ module npu_complex_rms_a8_stream #(
   assign done_valid_o = state_q == ST_DONE;
   assign done_status_o = status_q;
   assign done_fault_addr_o = fault_addr_q;
-  assign done_progress_o = progress_q;
+  assign done_progress_o = {{50{1'b0}}, progress_q};
 
   npu_sync_fifo #(.WIDTH(15), .DEPTH(32), .CUT_READY(1'b1))
       u_request_tag_fifo (
@@ -1065,7 +1066,7 @@ module npu_complex_rms_a8_stream #(
           // Consume one rounded four-lane group per cycle. Complete 8-byte
           // rows enter the output FIFO while newer groups are requantized.
           if (code_valid_q && code_stage_ready) begin
-            progress_q <= progress_q + {60'd0, code_lanes_q};
+            progress_q <= progress_q + {10'd0, code_lanes_q};
             if (code_complete_pack) begin
               output_pack_q <= 0; output_bytes_q <= 0;
               output_enqueue_q <= output_enqueue_q + 1'b1;

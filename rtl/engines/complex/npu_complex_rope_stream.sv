@@ -65,7 +65,8 @@ module npu_complex_rope_stream (
   logic        alloc_done_q;
   logic [12:0] total_blocks_q;
   logic [13:0] write_responses_q;
-  logic [63:0] progress_q;
+  // At most 63 rows of 511 elements (packed tails round up to 512).
+  logic [14:0] progress_q;
   logic [7:0]  status_q;
   logic [47:0] fault_addr_q;
   logic        error_q;
@@ -87,7 +88,7 @@ module npu_complex_rope_stream (
   assign done_valid_o = state_q == ST_DONE;
   assign done_status_o = status_q;
   assign done_fault_addr_o = fault_addr_q;
-  assign done_progress_o = progress_q;
+  assign done_progress_o = {{49{1'b0}}, progress_q};
 
   /* Allocate at most one ping-pong slot per cycle. */
   wire free_slot_valid = slot_state_q[0] == SLOT_FREE ||
@@ -316,7 +317,7 @@ module npu_complex_rope_stream (
         total_blocks_q <=
           13'(rows_i) * 13'(length_i[8:3]);
         write_responses_q <= 14'd0;
-        progress_q <= 64'd0;
+        progress_q <= '0;
         status_q <= NPU_STATUS_SUCCESS;
         fault_addr_q <= 48'd0;
         error_q <= 1'b0;
@@ -384,7 +385,7 @@ module npu_complex_rope_stream (
           end else if (l1_rsp_status_i == 0) begin
             if (tag_is_write) begin
               write_responses_q <= write_responses_q + 1'b1;
-              progress_q <= progress_q + 64'd4;
+              progress_q <= progress_q + 15'd4;
             end else begin
               slot_data_q[tag_slot][tag_stream] <= l1_rsp_rdata_i;
               slot_received_q[tag_slot][tag_stream] <= 1'b1;

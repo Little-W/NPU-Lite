@@ -302,7 +302,9 @@ module npu_complex_controller #(
   logic [19:0] rope_output1_addr_q;
   logic [7:0] status_q;
   logic [47:0] fault_addr_q;
-  logic [63:0] progress_q;
+  // Per-command progress is bounded by the row/element counters; sliced
+  // reduction state has its own counters. The public result stays 64-bit.
+  logic [15:0] progress_q;
   logic [3:0] qparam_index_q;
   logic [20:0] qparam_addr_q;
   logic signed [31:0] qparam_q [0:15];
@@ -1221,7 +1223,7 @@ module npu_complex_controller #(
     done_valid_o = (state_q == ST_DONE);
     done_status_o = status_q;
     done_fault_addr_o = fault_addr_q;
-    done_progress_o = progress_q;
+    done_progress_o = {{48{1'b0}}, progress_q};
 
     mem_req_valid_o = 1'b0;
     mem_req_write_o = 1'b0;
@@ -1481,7 +1483,7 @@ module npu_complex_controller #(
         ST_IDLE: begin
           status_d = NPU_STATUS_SUCCESS;
           fault_addr_d = 48'd0;
-          progress_d = 64'd0;
+          progress_d = '0;
           if (task_valid_i) begin
             desc_d = desc_i;
             opcode_d = opcode_i;
@@ -3398,7 +3400,7 @@ module npu_complex_controller #(
               begin status_d = memory_status_to_task(mem_rsp_status_i); fault_addr_d = {27'd0, current_dst_addr_q}; state_d = ST_DONE; end
             else begin
               progress_d = progress_q +
-                ((packed_int4_dst && col_q[0]) ? 2 : 1);
+                ((packed_int4_dst && col_q[0]) ? 16'd2 : 16'd1);
               if (phase_q == PH_STAT_OUT) begin
                 if (slice_mode) begin
                   slice_active_d = 1'b0;
@@ -3516,7 +3518,7 @@ module npu_complex_controller #(
       phase_q <= PH_ELEMENT;
       status_q <= NPU_STATUS_SUCCESS;
       fault_addr_q <= 48'd0;
-      progress_q <= 64'd0;
+      progress_q <= '0;
       qparam_index_q <= 4'd0;
       qparam_addr_q <= 21'd0;
       qfp32_recip_scale_q <= 32'h3f80_0000;

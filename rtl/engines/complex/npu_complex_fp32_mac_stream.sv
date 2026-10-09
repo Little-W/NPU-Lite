@@ -96,7 +96,8 @@ module npu_complex_fp32_mac_stream (
   logic [7:0] alloc_block_q;
   logic alloc_done_q;
   logic [12:0] total_blocks_q, write_responses_q;
-  logic [63:0] progress_q;
+  // At most 63 rows of 511 elements (packed tails round up to 512).
+  logic [14:0] progress_q;
   logic [7:0] status_q;
   logic [47:0] fault_addr_q;
   logic error_q;
@@ -122,7 +123,7 @@ module npu_complex_fp32_mac_stream (
   assign done_valid_o = state_q == ST_DONE;
   assign done_status_o = status_q;
   assign done_fault_addr_o = fault_addr_q;
-  assign done_progress_o = progress_q;
+  assign done_progress_o = {{49{1'b0}}, progress_q};
 
   logic free_slot_valid;
   logic [1:0] free_slot;
@@ -372,7 +373,7 @@ module npu_complex_fp32_mac_stream (
         alloc_done_q <= 1'b0;
         total_blocks_q <= 13'(rows_i) * 13'(input_blocks_per_row);
         write_responses_q <= 13'd0;
-        progress_q <= 64'd0;
+        progress_q <= '0;
         status_q <= desc_valid_i ? NPU_STATUS_SUCCESS : NPU_STATUS_BAD_DESC;
         fault_addr_q <= 48'd0;
         error_q <= 1'b0;
@@ -464,7 +465,7 @@ module npu_complex_fp32_mac_stream (
           end else if (l1_rsp_status_i == 0) begin
             if (tag_is_write) begin
               write_responses_q <= write_responses_q + 1'b1;
-              progress_q <= progress_q + {62'd0, tag_count};
+              progress_q <= progress_q + {13'd0, tag_count};
             end else begin
               slot_data_q[tag_slot][tag_stream] <=
                   tag_stream == 2'd3
