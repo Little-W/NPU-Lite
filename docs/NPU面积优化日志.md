@@ -3184,3 +3184,16 @@ ACCUM读取已有部分和、TILE_MAX/FINAL对齐、WIDE_LO写回以及FIN_WIDE0
 严格同源仅 `npu_matrix_mqr4_controller.sv` 不同。通用Matrix/Vector、xc7a200tfbg484-3、10ns/.200ns、Default/maxThreads=2 OOC **41569→41223 LUT（−346） /37320→37317 FF（−3） /71 DSP /29.5 BRAM /0 LUTRAM**；setup **+1.819→+2.038ns/TNS0**，未布局hold−.011ns/THS−.171ns/16端点不变，511.53秒完成。
 
 PE seed、array context、Direct、MQR4执行/scale stream/accum pipeline和K=4864长group七项回归全部PASS（85.69秒）。再复制原完整Matrix engine，仅令其引用原MQR4 controller，和候选连接相同L1/panel回复，逐拍比较24个已连接公开握手及有效payload；正常、L1背压、FINAL第0/3/15列故障五个场景全部PASS（27.71秒含构建）。部分和、归约、FINAL与故障drain周期均保持原合同，未用静态profile替代通用行为。该正向面积/时序修改合入主仓库，证据 `.work/matrix_mqr4_shared_wide_read_20261009/`。仍需全SoC联合综合和布局布线验收，不能把346 LUT直接从前一整机报告扣除。
+
+
+### 7.235  Complex FP16 两 lane 复用及完整任务代价（2026-10-09）
+
+在共享mixed FMA的word入口增加通用的两拍FP16组装流水：四个FP16元素按低/高32bit分别送入同一组两条物理lane，tag携带FP32/first-half/last-half标记；first-half暂存，last-half与之组装为原64bit结果。FP32仍每项一次运算、可每拍接收；FP16逻辑word启动间隔由1变2。只消费算术core的低32bit结果，使未使用的两条FP16 lane经综合裁剪。没有改变IEEE特殊值、subnormal、整数输入转换、RNE、结果格式或通用ISA，也没有为模型添加专用配置。输入和结果均服从ready/valid，clear同时清除未完成的半字事务。
+
+严格同源仅 `npu_complex_shared_fma_pipeline.sv` 不同，对照为7.233共享幅值加减版本。xc7a200tfbg484-3、generic完整Complex、10ns/.200ns、Default/maxThreads=2：**41874→40694 LUT（−1180，−2.82%） /29160→27541 FF（−1619） /79→78 DSP /20.5 BRAM /446 LUTRAM**，608.82秒完成。setup **+2.157→+2.147ns/TNS0**；未布局hold **−.041ns/THS−.708ns/54端点**不变。该结果是正向OOC面积折中，不能称为全SoC时序通过。
+
+基线/候选完整normal与+stall测试PASS（40.84/45.19秒）；200000-cycle随机事务序列对照PASS，112654项接收、111457项退休，覆盖交替FP32/FP16、原始浮点bit patterns、fixed integer转换、fraction、backpressure、clear/reset及输出保持。因折叠改变延迟与II，对照比较有序结果/tag及stall稳定性，不声称逐拍延迟相同。证据 `.work/complex_fp16_pair_fold_20261009/`。
+
+完整任务normal测量：在线PV长128的INIT/UPDATE/FINAL仍为59792/60351/648周期；四行×256元素FP32仍3860周期，FP16为1190→1212（+1.85%），转换为3473→3720（+7.11%）。RMS A8 896元素仍1834周期，QADD/QMUL/REQUANT/Argmax/SiLU周期不变。依据面积优先、允许削减硬件的约束采用这一折中；它降低FP16峰值吞吐，不能由上述局部任务推断完整LLM没有性能损失。仍需联合整机资源/时序及实际模型测量。
+
+7.233仅FMA幅值共享加入整机的identity为 `a2323ded11e486be56fd760ae30acc054e800d3f4c108a7345ea040b505bc6d6`，1659.73秒完成：全核 **144331 LUT /104081 FF /165 DSP /361.5 BRAM /3700 LUTRAM**，比原144292增加39，不能将610 LUT的OOC节约算作全核收益。Matrix38524、Complex41558，合计80082；100MHz setup **−.952ns**，物理LUT、100k全核、70k计算、2000全核LUTRAM及setup五项门禁失败，没有进入P&R。证据 `.work/soc_fpga_100mhz_shared_fma_joint_20261009/`。
