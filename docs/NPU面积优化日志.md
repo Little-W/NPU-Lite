@@ -2969,3 +2969,23 @@ Scheduler描述符存储候选保持完整2048-bit descriptor，改为8×256-bit
 Direct datapath将4×4、2×8、1×16三种拓扑的累加器初值选择统一为四组64-bit行选择及固定列拆分，避免在每lane重复大MUX、符号扩展和mask数据门控。load mask、context映射及写握手保持不变；mask为0的数据允许非零，但阵列/PE写使能仍由mask屏蔽。1024-bit payload改为仅握手写入的无reset寄存器，active/control寄存器保持复位，未valid的数据不能进入PE。
 
 以7.202的41901 LUT为基线，同源100MHz/.200ns通用Matrix/Vector OOC **41780 LUT（−121） /37418 FF（−251） /71 DSP /29.5 BRAM /0 LUTRAM**；setup **+2.008→+1.712ns /TNS0**，仍有正裕量，未布局hold **−.011ns /THS−.171ns /16端点**不变。PE/array/context/Direct/MQR4及K=4864完整功能回归PASS（56.04秒），阵列规模与流水拍数不变。初版文本替换误删半个if/else而导致elaboration失败，修正后重新完整回归和综合，初次失败日志独立保留。证据远端`.work/matrix_accum_load_rows_20261009/`。本项须与其他已提交修改一起复核全SoC100MHz。
+
+### 7.213  三组全 SoC 100MHz 实测：局部收益不能替代部署验收（2026-10-09）
+
+三组均为 xc7a200tfbg484-3、Default/maxThreads=2、综合前10ns/.200ns约束、完整通用ISA、1MiB L1、CPU cache/pingpong关闭；未修改CPU/SoC RTL。资源门禁均退出2，未进入布局布线。
+
+| 冻结源 | 全核 LUT | Matrix/Vector | Complex | 二者合计 | FF | DSP | BRAM36等价 | LUTRAM | setup WNS/TNS (ns) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| 含7.206/7.208，7.211前 | 148161 | 38105 | 45811 | 83916 | 108644 | 165 | 351 | 4132 | −.102 / −18.670 |
+| 上行加descriptor分块BRAM候选 | 146718 | 37746 | 45861 | 83607 | 110586 | 165 | 359 | 2528 | −1.258 / −398.179 |
+| 主仓库b63163e，含7.211/7.212 | 146975 | 38603 | 44807 | 83410 | 108421 | 165 | 351 | 4132 | −2.026 / −672.068 |
+
+对应源identity依次为 `e21471b4be666a97e3e5c45e83438adcb644a735ed8632093d23844c2306364c`、`c211a43a88b7b9c3d03cc01d6d6482a9f846239f0ea05908067c4d9457ff3de7`、`cf6d62d1ba7b9c2022d4dcc1854f3851340b924e68f409cef9ee88adac308e57`。第一组manifest的head/directive元数据沿用旧探索值，实际run.py命令为Default，冻结文件hash对应7.206/7.208；不把它解释为AreaOptimized_medium结果。远端证据目录依次为`.work/soc_fpga_100mhz_joint_current_20261009/`、`.work/soc_fpga_100mhz_desc_bram_20261009/`、`.work/soc_fpga_100mhz_fixed_writes_20261009/`；本机仅下载文本报告。
+
+主仓库版本相对第一组净减1186 LUT，但仍超过器件134600 LUT容量12375、Matrix+Complex的70k预算13410，也未达到100k全核预算和LUTRAM限制。综合后未布局hold分别为−.171ns，THS为−2684.340/−2275.525/−2586.960ns，不能声称hold闭合。描述符候选虽减少1443 LUT和1604 LUTRAM，却增加8 BRAM且setup恶化，仍不合入。
+
+最新主仓库最差路径从Matrix B双缓冲计数经Direct panel response ready，进入L1 bank RR/alias仲裁，最后到普通请求队列计数：19级、11.676ns，其中估计路由9.390ns。当前优先验证利用已有panel RAM输出保持能力切断组合回压；须同时检查真实Matrix流式功能、周期数和全核时序，不能仅凭独立OOC正裕量判断部署通过。
+
+### 7.214  Complex operand固定写使能实验判负（2026-10-09）
+
+在7.211的44680 LUT基线上，进一步将operand slot的L1/FMA变量写入口改为固定slot/word写使能，保留同拍FMA覆盖L1的原优先级及错误状态。normal/+stall基线与候选完整回归PASS，但OOC为45005 LUT（增加325）、31451 FF、79 DSP、10 BRAM、878 LUTRAM，setup+2.157ns与hold不变。修改不进入主RTL。证据远端`.work/complex_operand_fixed_writes_20261009/`。固定索引写法并不保证面积降低，必须以实测决定。
