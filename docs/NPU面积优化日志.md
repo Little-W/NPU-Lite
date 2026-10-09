@@ -3017,3 +3017,17 @@ bank/generic/aligned panel功能与随机backpressure回归PASS。完整schedule
 两版完整normal/+stall回归PASS，功能结果正确。四行×256元素长测试：FP32 FMA正常3860→3860、stall4130→4130；FP16 ADD正常1190→1190、stall1398→1398；混合定点转换正常3464→3473（+9，约0.26%）、stall3667→3668（+1）。因此只宣称FMA/ADD周期等价，转换写口冲突有已测的小幅代价；不把OOC setup正裕量解释成全SoC/布局布线时序通过。
 
 最终实现合入主仓库。证据远端`.work/complex_operand_bram_direct_20261009/`，首版`.work/complex_operand_bram_20261009/`；本机仅同步候选源、文本报告和功能日志。新增BRAM对全SoC余量及Scheduler自动映射的影响需要联合综合核验，禁止直接从全核LUT扣减1484后宣称已满足器件容量。
+
+### 7.218  Operand BRAM联合全SoC与四task-slot对照（2026-10-09）
+
+在7.216基础上合入7.217后，主仓库daf2fcf冻结304份源码，identity为`180d70f0417aa47979ebe52f1296c05e1d62c41d2efe3b15cf20862a299889d9`。xc7a200tfbg484-3、Default/maxThreads=2、综合前10ns/.200ns约束、完整通用ISA、1MiB L1及CPU cache/pingpong关闭，与前述全核保持同口径；未修改CPU/SoC RTL。
+
+全SoC **144423 LUT（相对146041减1618，仍比器件134600多9823） /106456 FF /165 DSP /357 BRAM36等价 /4132 LUTRAM**。Matrix/Vector38578、Complex42604，合计81182；L1BUF16424、Scheduler10674（其中2144 LUTRAM）。新增六个operand BRAM后实际为348 RAMB36+18 RAMB18，尚有8 BRAM36等价器件余量，但不能将此余量误认为布局布线已可通过。100MHz setup **−.243ns /TNS−6.904ns /60失败端点**，未布局hold−.171ns/THS−2698.430ns/55784端点。六项门禁失败：器件LUT、全核100k、计算70k、全核LUTRAM2000、计算LUTRAM512、setup；综合退出2，未进入布局布线。Complex的独立OOC节省在全核得到确认，但时序从−.116变为−.243ns，不能宣称时序改善或部署完成。
+
+最差setup路径变为L1 client1响应计数经响应SRL、external descriptor loader握手，到descriptor MIF arbiter的`responses_remaining_q[11]`。共17级、9.929ns，其中逻辑2.726ns、估算路由7.203ns。后续需将晚到的response-ready与响应credit算术解耦，并检查同拍read/write/request/response及错误释放语义，不能靠减少outstanding或插入无验证的轮询规避。
+
+另做隔离4-task-slot全核对照（仅NPU顶层TASK_SLOTS=8→4，不改主RTL），identity`0fd61281238713d79b3b50a0ac03fa0632293a07c1118c095bdce84bdb5a619c`。结果 **144376 LUT（仅减47） /105974 FF /165 DSP /357 BRAM /4132 LUTRAM**，setup **−.760ns /TNS−571.559ns /1092失败端点**，计算两单元合计81396；面积收益不足且时序明显恶化，判负，保留8槽。
+
+补充澄清早期四槽双Matrix测试：原测试将ACK绑0，连续提交六项任务会保留已完成slot并耗尽四槽，不能仅据此判定四槽无法同时执行两任务。隔离测试在每批查询后握手ACK释放slot，并验证ACK后查询not-found，原8槽及4槽均PASS。初版测试未在改变ACK id后等待组合ready稳定，产生两版一致的ACK21超时；已保留初次失败日志，修正测试采样后通过。本澄清不替代上面的全核面积/时序判负，不据此采用四槽。
+
+全核证据远端`.work/soc_fpga_100mhz_operand_bram_joint_20261009/`与`.work/soc_fpga_100mhz_four_task_slots_20261009/`；ACK澄清证据`.work/scheduler_four_slot_ack_20261009/`。本机仅同步文本报告。当前目标仍是全SoC资源合规、100MHz正setup及布局布线setup/hold/DRC闭合，尚未达成。
