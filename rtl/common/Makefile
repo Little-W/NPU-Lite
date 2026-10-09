@@ -2,8 +2,8 @@ VERILATOR ?= verilator
 PROJECT_ROOT := $(abspath ../..)
 OBJ_ROOT ?= $(PROJECT_ROOT)/.work/common_verilator
 
-.PHONY: test fifo lookup-table lint
-test: fifo lookup-table
+.PHONY: test fifo lookup-table lookup-table-sync lint
+test: fifo lookup-table lookup-table-sync
 
 fifo:
 	mkdir -p $(OBJ_ROOT)/fifo
@@ -29,3 +29,10 @@ lookup-table:
 		--top-module tb_npu_byte_lookup_table --Mdir $(OBJ_ROOT)/lookup-table \
 		npu_byte_lookup_table.sv tb/tb_npu_byte_lookup_table.sv
 	$(OBJ_ROOT)/lookup-table/Vtb_npu_byte_lookup_table
+
+lookup-table-sync:
+	mkdir -p $(OBJ_ROOT)/lookup-table-sync
+	$(VERILATOR) --binary --timing --assert -Wno-fatal --timescale 1ns/1ps \
+		--top-module tb_npu_byte_lookup_table_sync --Mdir $(OBJ_ROOT)/lookup-table-sync \
+		npu_byte_lookup_table.sv tb/tb_npu_byte_lookup_table_sync.sv
+	$(OBJ_ROOT)/lookup-table-sync/Vtb_npu_byte_lookup_table_sync

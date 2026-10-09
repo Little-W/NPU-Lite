@@ -80,6 +80,8 @@ module npu_complex_controller #(
   // no per-element controller state is involved on cache-hit tiles.
   output logic               qact_lut_cache_valid_o,
   output logic [19:0]        qact_lut_cache_params_addr_o,
+  input  logic [7:0]         qact_source_byte_i,
+  input  logic               qact_lut_read_valid_i,
   input  logic [7:0]         qact_lut_index0_i,
   input  logic [7:0]         qact_lut_index1_i,
   input  logic [7:0]         qact_lut_index2_i,
@@ -1192,8 +1194,13 @@ module npu_complex_controller #(
 
 
 
-  npu_byte_lookup_table #(.READ_PORTS(9)) u_qact_lookup_table (
+  npu_byte_lookup_table #(.READ_PORTS(9), .SYNC_READ(1)) u_qact_lookup_table (
     .clk_i(clk_i),
+    // The scalar source and its table value are captured on the same edge.
+    // This retains the existing SRC0_RSP -> COMPUTE latency.
+    .read_enable_i({((state_q == ST_SRC0_REQ || state_q == ST_SRC0_RSP) &&
+        mem_rsp_valid_i && mem_rsp_ready_o && mem_rsp_status_i == 0),
+        {8{qact_lut_read_valid_i}}}),
     .byte_write_i(qact_lut_store_d),
     .byte_addr_i(qact_lut_store_index_d),
     .byte_data_i(qact_lut_store_value_d),
@@ -1201,7 +1208,7 @@ module npu_complex_controller #(
         mem_rsp_ready_o && mem_rsp_status_i == 0),
     .row_addr_i(qact_lut_preload_word_q),
     .row_data_i(mem_rsp_element_i[31:0]),
-    .read_addr_i({qact_lut_lookup_index, qact_lut_index7_i,
+    .read_addr_i({(qact_source_byte_i ^ 8'h80), qact_lut_index7_i,
         qact_lut_index6_i, qact_lut_index5_i, qact_lut_index4_i,
         qact_lut_index3_i, qact_lut_index2_i, qact_lut_index1_i,
         qact_lut_index0_i}),

@@ -3067,6 +3067,16 @@ bank/generic/aligned panel功能与随机backpressure回归PASS。完整schedule
 
 随后将每对client的四种队列slot行号关系在入队时缓存，尝试移除grant后的地址比较；100000-cycle原RTL逐拍miter通过（含并发入队、slot复用、普通/panel混合、回压及reset），但OOC **15612 LUT（相对15545增加67） /4125 FF /256 BRAM /0 LUTRAM**，setup−.371ns/TNS−9.400ns/68端点，同样判负。证据`.work/l1_slot_alias_predecode_20261009/`。行号预计算不保证工具能减少最终grant/panel冲突组合锥。
 
-Complex QPARAM 16-word寄存器动态写入改为固定word使能，完整normal/+stall回归PASS；相同冻结当前源码基线为42852 LUT/29153 FF，候选 **43331 LUT（+479） /29165 FF /79 DSP /16 BRAM /878 LUTRAM**，setup **+2.157→+1.872ns**，不合入。证据`.work/complex_qparam_fixed_20261009/`、同源baseline`.work/complex_qact_bram_current_20261009/baseline_ooc/`。该baseline与7.219源码仅增加说明注释的OOC有269 LUT差异，保留原始数字，不将跨次工具结果当作同源收益。
+Complex QPARAM 16-word寄存器动态写入改为固定word使能，完整normal/+stall回归PASS；相同冻结当前源码基线为42852 LUT/29153 FF，候选 **43331 LUT（+479） /29165 FF /79 DSP /16 BRAM /878 LUTRAM**，setup **+2.157→+1.872ns**，不合入。证据`.work/complex_qparam_fixed_20261009/`、同源baseline`.work/complex_qact_bram_current_20261009/baseline_ooc/`。后续源码核对发现该实验的远端基线尚未同步主仓库的mixed-FMA bounded-shift实现，不能把其与7.219的269 LUT差异归因于说明注释。该候选与它自己的基线使用同一旧FMA，局部判负有效，但不代表最新主仓库版本；保留原始数字和源文件，禁止跨版本扣减面积。
 
 远端磁盘耗尽同时影响L1、QACT、QPARAM和全SoC任务，失败报告/退出状态存入各实验`space_failure/`；仅清理已结束实验可重建的.Xil和Verilator obj缓存，释放约28.5 GiB，未删除源码、模型、报告或日志。清理清单为`.work/fpga_cleanup_20261009.json`和`.work/fpga_cleanup_old_20261009.json`。中止的旧源AreaOptimized_high任务不作为面积/时序结论，当前全SoC f67a8a5冻结源仍在重跑，资源门禁不放宽。
+
+### 7.224  QACT 查表改为同步 1R1W BRAM（2026-10-09）
+
+保留通用查表的byte写入、32-bit row预装载、九路独立读取及read-first语义。Complex的八个向量读口和一个标量读口各使用一份普通单读单写BRAM；不使用真多端口RAM。同步输出以read-enable保持，向量流增加一个可回压的valid/index级，允许每拍接收一组八字节；标量在源数据响应握手时读取查表，与原SRC0_RSP→COMPUTE拍数匹配。控制/valid复位，RAM payload不复位。公共模块保留默认异步接口以兼容独立小表，生产Complex显式选用同步BRAM。
+
+针对最新主仓库bounded-FMA源进行严格同源对照：除了四个QACT实现文件外，其余HDL hash完全一致。xc7a200tfbg484-3、10ns/.200ns、Default/maxThreads=2完整Complex OOC **42583→42484 LUT（−99） /29192→29239 FF（+47） /79 DSP /16→20.5 BRAM36等价 /878→446 LUTRAM（−432）**。setup **+2.157ns/TNS0**不变；未布局hold **−.017→−.041ns /THS−.549→−.708ns /48→54端点**，需在布局布线阶段修复，不能称为全时序通过。
+
+基线与候选完整normal/+stall测试均PASS（37.95/42.92秒）。缓存命中的256元素查表正常均为71周期，静态表路径均2926周期；全功能测试包含未命中建表、标量fallback、错误处理、Softmax、Norm与混合FMA。新增10000-cycle九读口随机对照覆盖row/byte写入、读写同址旧值、输出保持和回压，公共异步/同步测试及lint远端通过。面积与LUTRAM收益作为正向修改提交；新增4.5 BRAM必须在整机确认，不能从独立报告推算整机余量。证据`.work/complex_qact_bram_canonical_20261009/`，联合整机在`.work/soc_fpga_100mhz_qact_wide_joint_20261009/`。
+
+本轮同时发现远端项目根目录部分HDL落后于主仓库，已用压缩rsync直接同步225份必要源码（约3.94MB），未传模型或生成物。先前Matrix scale-payload实验混入旧PE等文件的52501 LUT结果作废并保留于`source_mismatch_run/`，不能归因于单项修改。新增`verify_source_pair.py`逐文件SHA-256比较、仅允许声明的精确修改路径，空输入、缺失文件和未声明差异均拒绝；其远端单元测试通过。既有全SoC冻结源经核对没有混入这些旧文件，其报告继续有效。

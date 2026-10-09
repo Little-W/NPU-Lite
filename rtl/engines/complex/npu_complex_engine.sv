@@ -202,6 +202,7 @@ module npu_complex_engine #(
   logic [19:0]          unused_quant_stream_write_intent_addr;
   logic                 qact_lut_cache_valid;
   logic [19:0]          qact_lut_cache_params_addr;
+  logic                 qact_lut_read_valid;
   logic [7:0]           qact_lut_index0, qact_lut_index1;
   logic [7:0]           qact_lut_index2, qact_lut_index3;
   logic [7:0]           qact_lut_index4, qact_lut_index5;
@@ -557,7 +558,7 @@ module npu_complex_engine #(
   logic [67:0] slow_math_req_fifo_data;
   logic unused_slow_math_req_fifo_empty;
   logic [31:0] metadata_rsp_value;
-  wire [63:0] unused_source_response_element;
+  wire [63:0] source_response_element;
   wire unused_command_id = ^command_id_i;
   wire unused_desc_tail = ^desc_i[2047:1632];
   assign mem_rsp_element = {{32{metadata_rsp_value[31]}}, metadata_rsp_value};
@@ -2046,6 +2047,8 @@ module npu_complex_engine #(
     .rope_rsp_dst1_addr_i(rope_rsp_dst1_addr),
     .qact_lut_cache_valid_o(qact_lut_cache_valid),
     .qact_lut_cache_params_addr_o(qact_lut_cache_params_addr),
+    .qact_source_byte_i(source_response_element[7:0]),
+    .qact_lut_read_valid_i(qact_lut_read_valid),
     .qact_lut_index0_i(qact_lut_index0),
     .qact_lut_index1_i(qact_lut_index1),
     .qact_lut_index2_i(qact_lut_index2),
@@ -2131,7 +2134,7 @@ module npu_complex_engine #(
     .mem_rsp_valid_o(mem_rsp_valid),
     .mem_rsp_ready_i(mem_rsp_ready),
     .mem_rsp_status_o(mem_rsp_status),
-    .mem_rsp_element_o(unused_source_response_element),
+    .mem_rsp_element_o(source_response_element),
     .metadata_rsp_value_o(metadata_rsp_value),
     .mem_rsp_mask_nonzero_o(mem_rsp_mask_nonzero),
     .src0_value_o(src0_value),
@@ -2245,6 +2248,7 @@ module npu_complex_engine #(
     .done_progress_o(qact_stream_done_progress),
     .write_intent_o(unused_qact_stream_write_intent),
     .write_intent_addr_o(unused_qact_stream_write_intent_addr),
+    .lut_read_valid_o(qact_lut_read_valid),
     .lut_index0_o(qact_lut_index0), .lut_value0_i(qact_lut_value0),
     .lut_index1_o(qact_lut_index1), .lut_value1_i(qact_lut_value1),
     .lut_index2_o(qact_lut_index2), .lut_value2_i(qact_lut_value2),

@@ -27,6 +27,7 @@ module npu_complex_int8_lut_stream (
   output logic          write_intent_o,
   output logic [19:0]   write_intent_addr_o,
 
+  output logic          lut_read_valid_o,
   output logic [7:0]    lut_index0_o,
   output logic [7:0]    lut_index1_o,
   output logic [7:0]    lut_index2_o,
@@ -81,6 +82,9 @@ module npu_complex_int8_lut_stream (
   logic out_s_valid, out_s_ready, out_m_valid, out_m_ready;
   logic [69:0] out_s_data, out_m_data;
   logic unused_out_empty_after;
+  logic lookup_valid_q;
+  logic [5:0] lookup_index_q;
+  wire lookup_ready = !lookup_valid_q || out_s_ready;
   wire [5:0] out_index = out_m_data[69:64];
   wire [63:0] out_data = out_m_data[63:0];
 
@@ -107,9 +111,11 @@ module npu_complex_int8_lut_stream (
   // Once the first fault is observed, keep draining already issued tags but
   // discard later successful read returns.  This prevents an output FIFO
   // that will no longer be written back from blocking error completion.
-  assign out_s_valid = read_response && !error_q && l1_rsp_status_i == 0;
+  assign lut_read_valid_o = response_fire && !tag_is_write &&
+      !error_q && l1_rsp_status_i == 0;
+  assign out_s_valid = lookup_valid_q && !error_q;
   assign out_s_data = {
-    tag_index,
+    lookup_index_q,
     lut_value7_i, lut_value6_i, lut_value5_i, lut_value4_i,
     lut_value3_i, lut_value2_i, lut_value1_i, lut_value0_i
   };
@@ -147,7 +153,7 @@ module npu_complex_int8_lut_stream (
     // An unsuccessful read does not require output-FIFO space.  Successful
     // data is retired only when its transformed beat can be retained.
     l1_rsp_ready_o = state_q == ST_RUN && tag_m_valid &&
-        (error_q || tag_is_write || l1_rsp_status_i != 0 || out_s_ready);
+        (error_q || tag_is_write || l1_rsp_status_i != 0 || lookup_ready);
     tag_m_ready = response_fire;
   end
 
@@ -161,6 +167,8 @@ module npu_complex_int8_lut_stream (
 
   always_ff @(posedge clk_i or negedge reset_n) begin
     if (!reset_n) begin
+      lookup_valid_q <= 1'b0;
+      lookup_index_q <= '0;
       state_q <= ST_IDLE;
       src_base_q <= 20'd0;
       dst_base_q <= 20'd0;
@@ -174,6 +182,9 @@ module npu_complex_int8_lut_stream (
       error_q <= 1'b0;
       prefer_write_q <= 1'b0;
     end else begin
+      if (task_start || error_q) lookup_valid_q <= 1'b0;
+      else if (lookup_ready) lookup_valid_q <= lut_read_valid_o;
+      if (lut_read_valid_o) lookup_index_q <= tag_index;
       if (task_start) begin
         src_base_q <= src_base_i;
         dst_base_q <= dst_base_i;
@@ -209,13 +220,13 @@ module npu_complex_int8_lut_stream (
           else
             read_rsp_q <= read_rsp_q + 1'b1;
         end
-        if (error_q && !tag_m_valid) begin
+        if (error_q && !tag_m_valid && !lookup_valid_q) begin
           state_q <= ST_DONE;
         end else if (!error_q && read_issue_q == total_beats_q &&
                      read_rsp_q == total_beats_q &&
                      write_issue_q == total_beats_q &&
                      write_rsp_q == total_beats_q &&
-                     !tag_m_valid && !out_m_valid) begin
+                     !tag_m_valid && !out_m_valid && !lookup_valid_q) begin
           status_q <= NPU_STATUS_SUCCESS;
           state_q <= ST_DONE;
         end

@@ -12,7 +12,7 @@ module tb_npu_byte_lookup_table;
   logic [31:0] rng = 32'h782d83a1;
   integer comparisons = 0;
   npu_byte_lookup_table dut (
-    .clk_i(clk), .byte_write_i(byte_write), .byte_addr_i(byte_addr),
+    .clk_i(clk), .read_enable_i(9'h1ff), .byte_write_i(byte_write), .byte_addr_i(byte_addr),
     .byte_data_i(byte_data), .row_write_i(row_write), .row_addr_i(row_addr),
     .row_data_i(row_data), .read_addr_i(read_addr), .read_data_o(read_data)
   );
