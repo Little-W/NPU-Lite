@@ -3037,3 +3037,17 @@ bank/generic/aligned panel功能与随机backpressure回归PASS。完整schedule
 仅压缩七个模块的内部`progress_q`及其加法器，不改变任何数据算术位宽、resident slot、吞吐、ISA或64-bit软件结果。普通controller每条命令进度由row/column界限决定，分片归约另有跨slice计数，内部用16 bit；FP32/FP16 SUM、FP32 MAC、RoPE和mixed FMA的输入计数器为6-bit rows、9-bit length，即便按每行packed tail向512取整，上界63×512=32256，15 bit足够；RMS+A8的13-bit单行长度最多8191，按group取整最多8192，14 bit足够。所有公开done progress显式零扩展至64 bit，任务开始仍清零，错误不推进。
 
 同源完整Complex OOC：**43196→42583 LUT（−613） /29533→29192 FF（−341） /79 DSP /16 BRAM /878 LUTRAM**，100MHz/.200ns setup **+2.157ns /TNS0**，未布局hold−.017ns/THS−.549ns/48端点与基线相同。基线与候选完整normal/+stall回归均PASS，打印的计算周期相同。候选合入主仓库；不将上述OOC差值直接扣减全SoC资源，也不声称全核setup/hold通过。证据远端与本机文本`.work/complex_bounded_progress_20261009/`。
+
+### 7.220  MIF响应计数算术提前与100MHz关键路径修复候选（2026-10-09）
+
+针对7.218的late response-ready→响应credit carry链，显式提前计算push、push+pop、pop三个计数结果；握手只选择既有结果，不加入新请求周期、响应流水或复制计数状态。三个组合结果保留网边界，避免综合资源共享把晚到的握手重新移入carry chain。READ_OUTSTANDING=8、客户端公平性、DMA独立写回、错误状态/ADDR终止及同时接收新burst和退休旧response完全不变。
+
+同源100MHz/.200ns独立arbiter OOC **219→219 LUT /19→19 FF**，setup **+4.949→+5.464ns**，hold **+.123→+.208ns**。既有完整ownership/fairness/full-duplex测试PASS；另以原RTL为golden，对全部请求/响应输出及credit/owner内部状态进行200000-cycle随机miter，包含backpressure、最大burst长度、任意错误status与周期reset，逐拍一致。原始脚本在未打开design时直接create_clock导致两版一致的工具失败；保留初次日志，改为综合前read_xdc后重新综合通过，不能把脚本修复计作RTL收益。
+
+此项保持面积、改善独立时序后合入，用于下一轮冻结全SoC验证；上述OOC裕量不能证明7.218的整条跨模块路径已经通过。证据远端与本机文本`.work/mif_credit_precompute_20261009/`。
+
+### 7.221  L1容量与A gather隔离实验（2026-10-09）
+
+4-task-slot源上仅把L1综合参数1MiB→512KiB，全SoC得到 **142128 LUT /103883 FF /165 DSP /261 BRAM36等价 /4132 LUTRAM**，setup−.704ns/TNS−7.102ns/35端点，未布局hold−.171ns/THS−2028.894ns。相对相同4-slot的144376只省2248 LUT，仍超器件容量7528；释放96 BRAM36等价没有消除现有LUTRAM。容量变化会要求重做模型内存规划、数据复用和DMA性能验证，且四槽本身已判负，因此本容量候选不采用，主设计继续1MiB。证据`.work/soc_fpga_100mhz_half_l1_experiment_20261009/`。
+
+保持16个1R1W bank、1MiB与compact-A布局的隔离候选，将64B-aligned B/C分支中A的16-word全barrel gather改为四个共享bank选择器、四拍写入既有gather寄存器。B/C整拍处理和任意对齐通用分支不变，不增加payload缓存或存储端口。相同PANEL_BC_64B_ALIGNED=1的OOC **15545→13200 LUT（−2345） /4044→4065 FF /256 BRAM /0 LUTRAM**，setup **+.004→−.049ns /TNS−.780ns /16端点**，未布局hold−.002ns不变。bank、generic/aligned panel地址与随机回压回归PASS，但增加A读取间隔；还没有整体Direct吞吐/全SoC实测，故仅保留实验，不合入生产RTL。证据`.work/l1_serial_a_gather_20261009/`。不能为了省面积把负时序或未知吞吐代价当作部署完成。

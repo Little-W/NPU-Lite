@@ -72,6 +72,20 @@ module npu_mif_arbiter #(
   logic response_fire;
   logic response_is_last;
   logic [READ_COUNT_W-1:0] dma_read_count_q;
+  // Prepare every credit result before the response handshake arrives.
+  // Preserve these boundaries so resource sharing does not move the late
+  // response-ready signal into an arithmetic carry chain.
+  wire [RESPONSE_COUNT_W-1:0] request_beats = mif_req_write_o
+      ? RESPONSE_COUNT_W'(1)
+      : RESPONSE_COUNT_W'(mif_req_burst_len_o) + RESPONSE_COUNT_W'(1);
+  (* keep = "true" *) wire [RESPONSE_COUNT_W-1:0] credits_after_push =
+      responses_remaining_q + request_beats;
+  (* keep = "true" *) wire [RESPONSE_COUNT_W-1:0] credits_after_push_pop =
+      responses_remaining_q + (mif_req_write_o ? RESPONSE_COUNT_W'(0)
+          : RESPONSE_COUNT_W'(mif_req_burst_len_o));
+  (* keep = "true" *) wire [RESPONSE_COUNT_W-1:0] credits_after_pop =
+      responses_remaining_q - RESPONSE_COUNT_W'(1);
+
 `ifdef NPU_MIF_TELEMETRY
   /*
    * Simulation-only attribution for the single outstanding MIF transaction.
@@ -205,9 +219,7 @@ module npu_mif_arbiter #(
        * until the aggregate response stream drains: it can fill four AR
        * slots, while ownership still changes only at a clean stream boundary. */
       if (request_fire && response_fire && active_q) begin
-        responses_remaining_q <= responses_remaining_q +
-          (mif_req_write_o ? RESPONSE_COUNT_W'(0) :
-           RESPONSE_COUNT_W'(mif_req_burst_len_o));
+        responses_remaining_q <= credits_after_push_pop;
         if (!mif_req_write_o) begin
           if (response_is_last)
             dma_read_count_q <= READ_COUNT_W'(1);
@@ -219,18 +231,12 @@ module npu_mif_arbiter #(
           active_q <= 1'b1;
           owner_q <= grant_client1;
           last_owner_q <= grant_client1;
-          responses_remaining_q <= mif_req_write_o
-            ? RESPONSE_COUNT_W'(1)
-            : (RESPONSE_COUNT_W'(mif_req_burst_len_o) +
-               RESPONSE_COUNT_W'(1));
+          responses_remaining_q <= request_beats;
           dma_read_count_q <= mif_req_write_o
             ? '0 : READ_COUNT_W'(1);
         end else begin
           /* Only the active DMA read owner reaches this path. */
-          responses_remaining_q <= responses_remaining_q +
-            (mif_req_write_o ? RESPONSE_COUNT_W'(1) :
-             RESPONSE_COUNT_W'(mif_req_burst_len_o) +
-             RESPONSE_COUNT_W'(1));
+          responses_remaining_q <= credits_after_push;
           if (!mif_req_write_o)
             dma_read_count_q <= dma_read_count_q + 1'b1;
         end
@@ -240,7 +246,7 @@ module npu_mif_arbiter #(
           responses_remaining_q <= '0;
           dma_read_count_q <= '0;
         end else begin
-          responses_remaining_q <= responses_remaining_q - 1'b1;
+          responses_remaining_q <= credits_after_pop;
         end
       end
     end
