@@ -3112,3 +3112,15 @@ QACT BRAM/MQR4固定宽写联合整机identity`3c6d1900e6258c82130eb68fcb482c30c
 严格同源基线仅该文件与候选不同，其余源码SHA一致。通用Matrix/Vector、xc7a200tfbg484-3、10ns/.200ns、Default/maxThreads=2 OOC **41677→41569 LUT（−108） /37402→37320 FF（−82） /71 DSP /29.5 BRAM /0 LUTRAM**。setup **+2.048→+1.819ns/TNS0**，裕量略下降但仍为正；未布局hold−.011ns/THS−.171ns/16端点不变。基线608.93秒、候选538.30秒完成。
 
 完整PE seed、array context、Direct、MQR4、scale stream、accum pipeline及长K=4864回归PASS（87.00秒）；另以原RTL为golden，对PIPELINED=0/1进行100000-cycle随机miter，含reset/连续start/忙态start、signed64极值、非法multiplier及narrow错误，所有公开握手和有效结果逐拍一致（2.93秒）。作为正向面积优化合入主仓库，整机仍需核验；不能以该OOC的正setup替代全核或布局布线验收。原52501 LUT实验混入旧源的反例保留且作废，见7.224。证据`.work/matrix_scale_payload_pipeline_20261009/`。
+
+### 7.229  最新 L1 联合整机与吞吐/计数器反例（2026-10-09）
+
+7.226的无复位L1 request payload加入7.227的QACT/MQR4联合源，冻结identity为`04aa4a1cd7a984918d12ba2432b9aacbfacbc651b7eb10bd2c1f0c9a5b7a5d1e`；尚不含7.228的scale pipeline修改。xc7a200tfbg484-3、100MHz/10ns/.200ns、Default/maxThreads=2、完整通用ISA、1MiB/16bank、CPU cache/pingpong关闭，1694.47秒完成。全核 **144293 LUT /106108 FF /165 DSP /361.5 BRAM36等价 /3700 LUTRAM**，Matrix/Vector38630、Complex41926、合计80556；L1 16411，Scheduler11278（2144 LUTRAM）。计算LUTRAM仍为478，L1仍为256 BRAM且无LUTRAM或存储FF。
+
+相对同源前一版144267，全核增加26 LUT，不能把独立L1节省864直接换算成全核收益。100MHz setup为 **−.238ns/TNS−48.008ns/312端点**，未布局hold−.171ns/THS−2518.709ns/54631端点。最差路径转到DMA opcode→datapath地址边界判断→controller状态：30级（14 CARRY4），数据路径9.888ns，其中逻辑4.278、估算路由5.610ns。最差setup有所改善但负端点增加，且资源/预算仍失败，退出2，没有进入P&R。报告`.work/soc_fpga_100mhz_l1_payload_joint_20261009/reports/`；本机保存文本报告，部署未完成。
+
+L1 selected-alias整机隔离对照identity`f58d9f2888d0eff51d7c96383a1d29b404ee4e3b590c2cceedbd0d2e20a15be2`为 **143863 LUT /106132 FF /165 DSP /361.5 BRAM /3700 LUTRAM**，Matrix38565、Complex41929、L1 16034，setup−.151ns/TNS−4.616ns/34端点；最差仍为L1请求地址→响应credit/队列计数。它降低面积但未把OOC或整机setup转正，因此selected-alias没有合入。证据`.work/soc_fpga_100mhz_selected_alias_20261009/`。
+
+在7.226的Main L1上同时采用selected-alias与2-bit计数器布尔真值表（取代加减和CE）后，100000-cycle逐拍miter及bank/generic/aligned panel回归PASS；但OOC **14681→14987 LUT（+306） /4045→4052 FF /256 BRAM /0 LUTRAM**，setup **+.031→−.583ns/TNS−12.771ns/58端点**。布尔写法没有得到预期的映射，明确判负，不合入。证据`.work/l1_boolean_counts_20261009/`。
+
+Complex保留共享物理FMA、所有ISA及普通1R1W operand BRAM，仅把mixed stream驻留槽4→2，严格同源OOC **42484→41367 LUT（−1117） /29239→28776 FF /79 DSP /20.5 BRAM /446 LUTRAM**，setup **+2.157→+2.144ns**。完整normal/+stall回归通过，但长流FP32 FMA **3860→7690周期**、FP16 **1190→2252周期**、转换 **3473→6865周期**，收益不足以补偿接近翻倍的任务耗时，因此不采用。证据`.work/complex_two_slot_bram_20261009/`。两个逻辑FMA入口本来就共享一个物理mixed FMA，不能误把逻辑端口当成两个可删除的浮点核。
