@@ -361,8 +361,8 @@ module npu_matrix_mqr4_controller #(
   wire [3:0] wide_stream_column = desc_compact_wide
     ? wide_req_q[3:0] : wide_req_q[4:1];
   wire [63:0] wide_stream_data = !desc_compact_wide && wide_req_q[0]
-    ? {64{wide_q[wide_stream_column][63]}}
-    : wide_q[wide_stream_column][63:0];
+    ? {64{wide_read_data[63]}}
+    : wide_read_data;
   // Fetch the entire <=16-column result tile once before scalar normalization.
   // Reuse wide_q/common_shift_q; no extra data cache or per-column multiplier.
   wire [5:0] final_wide_beat_count = desc_compact_wide
@@ -373,7 +373,14 @@ module npu_matrix_mqr4_controller #(
     ({14'd0,final_wide_req_q}<<3);
   wire final_wide_high_invalid = !desc_compact_wide &&
     final_wide_rsp_q[0] && l1_rsp_rdata_i !=
-      {64{wide_q[final_wide_rsp_column][63]}};
+      {64{wide_read_data[63]}};
+  // The wide table is consumed by mutually exclusive ACCUM, tile/output
+  // normalization, writeback and incoming-high-word validation phases.
+  // Select its address once instead of creating four independent read muxes.
+  wire [3:0] wide_read_column = state_q == WIDE_LO
+    ? wide_stream_column : state_q == FIN_WIDE0
+    ? final_wide_rsp_column : scale_read_column;
+  wire signed [63:0] wide_read_data = wide_q[wide_read_column];
   wire [3:0] accum_shift_beat_count = desc_tile_cols > 8 ? 4'd2 : 4'd1;
   wire [3:0] accum_meta_beat_count = accum_shift_beat_count+4'd5;
   wire accum_meta_req_is_shift = accum_meta_req_q < accum_shift_beat_count;
@@ -545,7 +552,7 @@ module npu_matrix_mqr4_controller #(
     .weight_multiplier_i(weight_multiplier_q[scale_read_column]),
     .weight_shift_i(weight_shift_q[scale_read_column]),
     .common_shift_i(common_shift_q[scale_read_column]),
-    .wide_i(wide_q[scale_read_column]),
+    .wide_i(wide_read_data),
     .mul_start_o(acc_mul_start), .mul_ready_i(mul_ready[0]),
     .mul_valid_i(mul_valid[0]), .mul_overflow_i(mul_overflow[0]),
     .mul_value_o(acc_mul_value), .mul_multiplier_o(acc_mul_multiplier),
@@ -1853,8 +1860,8 @@ module npu_matrix_mqr4_controller #(
           scale_shift_amount[lane] = tile_align_amount_q[lane];
       end else if (state_q == FIN_ALIGN) begin
         scale_shift_operand[lane] = {
-          {16{wide_q[column_q+4'(lane)][63]}},
-          wide_q[column_q+4'(lane)]};
+          {16{wide_read_data[63]}},
+          wide_read_data};
         if (row_shift_q >= common_shift_q[column_q+4'(lane)] &&
             row_shift_q-common_shift_q[column_q+4'(lane)] <= 8'd15)
           scale_shift_amount[lane] = 4'(
@@ -1868,9 +1875,9 @@ module npu_matrix_mqr4_controller #(
   always @* begin
     for (integer lane=0; lane<SCALE_LANES; lane=lane+1)
       aligned_input_magnitude[lane] =
-        wide_q[column_q+4'(lane)][63]
-          ? (~wide_q[column_q+4'(lane)] + 1'b1)
-          : wide_q[column_q+4'(lane)];
+        wide_read_data[63]
+          ? (~wide_read_data + 1'b1)
+          : wide_read_data;
   end
 
   always @* begin

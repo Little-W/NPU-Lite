@@ -3176,3 +3176,11 @@ mixed FMA 的符号相异路径原先分别计算 P−C 和 C−P，同号另算
 descriptor串行BRAM+alias实验整机identity `873d617dfd3771fdebe797417df510474d97933544eb06d83bad844afc5b7010`，1673.33秒完成：**143523 LUT /104066 FF /165 DSP /364.5 BRAM /2268 LUTRAM**；Matrix37533、Complex41926、合计79459，Scheduler10476/712 LUTRAM。setup **−.437ns**；仍有同样五项门禁失败且BRAM只余0.5个36K等价块。其额外descriptor串行延迟尚不能认定为性能正向，保留实验不合入。证据 `.work/soc_fpga_100mhz_desc64_hold_alias_joint_20261009/`。上述均为未布局综合结果，不能宣称100MHz FPGA部署通过。
 
 本轮其他隔离实验：MQR4 profile字段收紧为23-bit fraction/6-bit shift/4-bit signed zero-point，虽少251 FF，LUT为41629（比41569多60）、setup+1.830ns；Complex qparam固定选择为42601（+117）、setup+2.023ns；对Matrix/Complex强制resource_sharing=on则资源与时序完全不变。均不采用。Matrix result payload去reset、增加初始化mask为43877（+2308）、setup+1.900ns，功能通过但判负。RMS A8源平方及两类gamma乘法复用四个16×16乘法器为42451 LUT/71 DSP（−33 LUT/−8 DSP），但setup **−2.573ns/TNS−378.227ns/380端点**，normal/+stall功能通过仍因时序判负，不合入。对应证据为 `.work/matrix_profile_fields_20261009/`、`complex_qparam_select_20261009/`、`compute_matrix_resource_share_20261009/`、`compute_complex_resource_share_20261009/`、`matrix_tile_valid_payload_20261009/`、`complex_rms_mul_share_20261009/`。
+
+### 7.234  MQR4 宽部分和表的互斥读取共用（2026-10-09）
+
+ACCUM读取已有部分和、TILE_MAX/FINAL对齐、WIDE_LO写回以及FIN_WIDE0高字符号检查处于互斥命令阶段。原RTL对同一个16×64-bit宽表分别按acc列、执行列、writeback列和incoming列建立组合读取。本轮先按状态选择唯一read-column，再由一个64-bit读取结果供给对应消费者；没有减少列数、截断64-bit部分和、改变存储格式或新增执行拍。writeback和高字校验仍使用各自的请求/回复计数，而非共用计数。
+
+严格同源仅 `npu_matrix_mqr4_controller.sv` 不同。通用Matrix/Vector、xc7a200tfbg484-3、10ns/.200ns、Default/maxThreads=2 OOC **41569→41223 LUT（−346） /37320→37317 FF（−3） /71 DSP /29.5 BRAM /0 LUTRAM**；setup **+1.819→+2.038ns/TNS0**，未布局hold−.011ns/THS−.171ns/16端点不变，511.53秒完成。
+
+PE seed、array context、Direct、MQR4执行/scale stream/accum pipeline和K=4864长group七项回归全部PASS（85.69秒）。再复制原完整Matrix engine，仅令其引用原MQR4 controller，和候选连接相同L1/panel回复，逐拍比较24个已连接公开握手及有效payload；正常、L1背压、FINAL第0/3/15列故障五个场景全部PASS（27.71秒含构建）。部分和、归约、FINAL与故障drain周期均保持原合同，未用静态profile替代通用行为。该正向面积/时序修改合入主仓库，证据 `.work/matrix_mqr4_shared_wide_read_20261009/`。仍需全SoC联合综合和布局布线验收，不能把346 LUT直接从前一整机报告扣除。
