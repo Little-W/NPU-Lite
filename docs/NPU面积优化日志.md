@@ -3007,3 +3007,13 @@ bank/generic/aligned panel功能与随机backpressure回归PASS。完整schedule
 独立L1 OOC **14983→15003 LUT（+20）**、256BRAM/0LUTRAM，setup−.053→−.162ns；全SoC同源实测则 **146975→146041 LUT（−934） /108368 FF /165 DSP /351 BRAM36等价 /4132 LUTRAM**，Matrix38512、Complex44347，合计82859。100MHz setup **−2.026→−.116ns /TNS−672.068→−3.580ns /失败端点1256→38**，最差路径变成L1 request地址经alias/grant到另一client request计数（14级、9.766ns）。未布局hold−.171ns/THS−2682.611ns/55975端点。资源门禁退出2、未布局布线，仍超134600 LUT器件容量11441及其他预算，不能宣称部署通过。
 
 本项作为面积和全核时序的正向中间修改合入；双阶段读取吞吐限制须继续在Direct工作负载中核验，不以旧stream测试的极小差值代替所有模型的性能验收。源identity `8531b5588e81bbe86f5f89d782589a2fa52431e59d18d56d136978406502a180`，远端`.work/soc_fpga_100mhz_panel_boundary_20261009/`、`.work/l1_panel_backpressure_boundary_20261009/`，本机同步文本报告及诊断日志。
+
+### 7.217  Complex operand以规范BRAM保存，RAM输出直接作为请求寄存器（2026-10-09）
+
+保持四个resident slot、全部FP16/FP32/定点输入输出和原有共享FMA。将4×6×64-bit operand寄存器阵列改为六个64-bit×4行的`npu_sync_sdp_ram`，每个bank只有一个同步读口和一个同步写口，不使用大LUTRAM。L1返回与输入转换返回共享写口：发生转换写入时仅暂停普通读响应，写完成响应仍可通过。RAM读输出和同步保留的phase/slot tag组成FMA请求，在原请求被接受时允许读取下一slot，避免再复制384-bit payload或增加一层固定流水延时。valid/reset/任务边界保护未初始化RAM，payload不复位。
+
+第一版加独立read-pending/request复制级，OOC **44680→43248 LUT（−1432）**，但正常长FP32 FMA3860→3988、定点转换3464→3602周期，未采用。最终直接使用RAM输出版OOC **43196 LUT（相对7.211减1484，约3.32%） /29533 FF（减1919） /79 DSP /16 BRAM36等价 /878 LUTRAM**。实际增加6个BRAM36，不能把六个64-bit bank误算成3个BRAM。100MHz/.200ns setup **+2.157ns /TNS0**及未布局hold−.017ns/THS−.549ns/48端点不变。
+
+两版完整normal/+stall回归PASS，功能结果正确。四行×256元素长测试：FP32 FMA正常3860→3860、stall4130→4130；FP16 ADD正常1190→1190、stall1398→1398；混合定点转换正常3464→3473（+9，约0.26%）、stall3667→3668（+1）。因此只宣称FMA/ADD周期等价，转换写口冲突有已测的小幅代价；不把OOC setup正裕量解释成全SoC/布局布线时序通过。
+
+最终实现合入主仓库。证据远端`.work/complex_operand_bram_direct_20261009/`，首版`.work/complex_operand_bram_20261009/`；本机仅同步候选源、文本报告和功能日志。新增BRAM对全SoC余量及Scheduler自动映射的影响需要联合综合核验，禁止直接从全核LUT扣减1484后宣称已满足器件容量。
