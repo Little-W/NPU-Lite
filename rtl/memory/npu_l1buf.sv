@@ -428,15 +428,15 @@ module npu_l1buf #(
   assign panel_last = panel_phase_q || panel_stage_b_only_q || panel_stage_write_q
       || panel_stage_dtype_q == NPU_DTYPE_INT32 || panel_request_status != NPU_L1_OK;
   /* The synchronous RAM outputs are the panel response register.  A final
-   * capture may be replaced by the next capture on the same edge that the
-   * consumer accepts it, so single-phase B-only requests sustain one group
-   * per cycle without a second 2048-bit response register.  A first A phase
+   * capture releases RAM outputs at its acceptance edge. Issue the next
+   * panel after that edge, cutting consumer ready from ordinary-bank grants.
+   * A/B groups still arrive once per four physical PE issue cycles. A first A phase
    * is consumed internally into panel_gather_q. */
   assign panel_capture_pop = panel_capture_valid_q &&
       (!panel_capture_last_q || panel_rsp_ready_i);
-  assign panel_capture_ready = !panel_capture_valid_q || panel_capture_pop;
+  assign panel_capture_ready = !panel_capture_valid_q;
   assign panel_capture_read_stall = panel_capture_valid_q &&
-      panel_capture_last_q && panel_capture_read_q && !panel_rsp_ready_i;
+      panel_capture_last_q && panel_capture_read_q;
   assign panel_request_execute = panel_stage_valid_q && panel_capture_ready;
   assign panel_stage_ready = !panel_stage_valid_q || (panel_request_execute && panel_last);
   assign panel_req_ready_o = panel_stage_ready;

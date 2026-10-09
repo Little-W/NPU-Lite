@@ -2989,3 +2989,21 @@ Direct datapath将4×4、2×8、1×16三种拓扑的累加器初值选择统一�
 ### 7.214  Complex operand固定写使能实验判负（2026-10-09）
 
 在7.211的44680 LUT基线上，进一步将operand slot的L1/FMA变量写入口改为固定slot/word写使能，保留同拍FMA覆盖L1的原优先级及错误状态。normal/+stall基线与候选完整回归PASS，但OOC为45005 LUT（增加325）、31451 FF、79 DSP、10 BRAM、878 LUTRAM，setup+2.157ns与hold不变。修改不进入主RTL。证据远端`.work/complex_operand_fixed_writes_20261009/`。固定索引写法并不保证面积降低，必须以实测决定。
+
+### 7.215  三项没有收益的候选不合入（2026-10-09）
+
+L1普通口bank payload从binary owner选择改成one-hot grant掩码归并，bank/address回归PASS，但OOC **14983→15365 LUT（+382）**，256 BRAM/0 LUTRAM不变，setup **−.053→−.607ns /TNS−241.713ns**；不采用。证据`.work/l1_onehot_bank_payload_20261009/`。
+
+Matrix MQR1输出从2 lane缩为1 lane，修正奇偶列选择后PE/array/context/Direct/MQR4/K=4864回归PASS；OOC **41780→41724 LUT（仅−56） /37418→36892 FF /71→67 DSP**，setup+1.991ns，但MQR1输出发射速率减半。面积节省过小，不采用。MQR4 K=4864的4028总周期、2470 PE窗口、608 issue保持原值不能证明MQR1吞吐等价。证据`.work/matrix_single_requant_lane_20261009/`。
+
+Complex L1请求payload改成精确保持原优先级的one-hot选择，normal/+stall完整回归PASS、运算周期相同，但OOC **44680→44843 LUT（+163） /31449 FF /79 DSP /10 BRAM /878 LUTRAM**，setup+2.157ns不变；不采用。证据`.work/complex_onehot_request_payload_20261009/`。减少表面上的优先MUX不等于减少综合后的LUT。
+
+### 7.216  L1 panel响应释放与下一次RAM读取分拍（2026-10-09）
+
+保持1MiB、16个1R1W bank、普通队列、全部panel格式及RAM输出作为响应缓冲。最后一个panel响应被接受后，下一次RAM读取在随后一拍发起；普通bank冲突保护仅依赖已寄存的capture状态，去掉Matrix panel ready穿过L1 grant/alias到普通请求队列的组合路径。不增加2048-bit缓冲，也不增加存储端口。代价是B-only请求最短间隔1→2拍，双阶段A/B请求2→4拍；不是零代价的时序修复。
+
+bank/generic/aligned panel功能与随机backpressure回归PASS。完整scheduler+Matrix+真实L1的12任务流式对照中，所有结果、prefetch和零dispatch-gap检查通过，窗口 **1029308→1029372周期（+64，约0.0062%）**，L1读74752/写1024不变。原版和候选均触发仓库现有1010000周期上限，原始失败日志保留；隔离诊断仅把这一个性能断言改成报表以收集其余指标，未修改主仓库测试门禁，不能宣称整个性能回归PASS。首次GCC15 O3编译大型生成函数超过40分钟后取消并保存状态；重新用output-split-cfuncs=500切分生成函数，仍用O3，构建及运行18–19秒完成。
+
+独立L1 OOC **14983→15003 LUT（+20）**、256BRAM/0LUTRAM，setup−.053→−.162ns；全SoC同源实测则 **146975→146041 LUT（−934） /108368 FF /165 DSP /351 BRAM36等价 /4132 LUTRAM**，Matrix38512、Complex44347，合计82859。100MHz setup **−2.026→−.116ns /TNS−672.068→−3.580ns /失败端点1256→38**，最差路径变成L1 request地址经alias/grant到另一client request计数（14级、9.766ns）。未布局hold−.171ns/THS−2682.611ns/55975端点。资源门禁退出2、未布局布线，仍超134600 LUT器件容量11441及其他预算，不能宣称部署通过。
+
+本项作为面积和全核时序的正向中间修改合入；双阶段读取吞吐限制须继续在Direct工作负载中核验，不以旧stream测试的极小差值代替所有模型的性能验收。源identity `8531b5588e81bbe86f5f89d782589a2fa52431e59d18d56d136978406502a180`，远端`.work/soc_fpga_100mhz_panel_boundary_20261009/`、`.work/l1_panel_backpressure_boundary_20261009/`，本机同步文本报告及诊断日志。
