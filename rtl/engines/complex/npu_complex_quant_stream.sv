@@ -277,13 +277,18 @@ module npu_complex_quant_stream (
     input logic signed [31:0] value,
     input logic [4:0] exponent
   );
-    logic signed [63:0] shifted;
+    logic signed [31:0] quotient;
+    logic [31:0] remainder_mask;
+    logic [31:0] remainder;
+    logic [31:0] threshold;
     logic increment;
     begin
-      shifted = $signed({value, 32'd0}) >>> exponent;
-      increment = shifted[31] && (!value[31] || |shifted[30:0]);
-      round_divide_by_pot = $signed(shifted[63:32]) +
-                            $signed({31'd0, increment});
+      quotient = value >>> exponent;
+      remainder_mask = (32'd1 << exponent) - 32'd1;
+      remainder = $unsigned(value) & remainder_mask;
+      threshold = (remainder_mask >> 1) + {31'd0, value[31]};
+      increment = remainder > threshold;
+      round_divide_by_pot = quotient + $signed({31'd0, increment});
     end
   endfunction
 

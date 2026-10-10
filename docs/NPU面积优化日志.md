@@ -3261,3 +3261,9 @@ SoC核心OOC流程在同一轮复核发现：Vivado 2024.2 对 `-mode out_of_con
 XC7A200T generic Complex、Vivado 2024.2、Default、10ns/.200ns、2线程的同源 OOC：HEAD 量化基线 **41,228 LUT /27,402 FF /78 DSP /16 RAMB36+9 RAMB18**；候选 **40,694 LUT /27,541 FF /78 DSP /16 RAMB36+9 RAMB18**，减少 **534 LUT（1.30%）**、增加139 FF。setup slack **+1.285→+2.147ns**，hold仍为−0.041ns。OOC Tcl 对两边都发出缺少 `HD.CLK_SRC` 的 warning，因此这些数值只作同条件 A/B，不构成SoC/板级100MHz闭合证明；完整 SoC 综合与部署目标继续单独验收。
 
 候选 SHA-256 `ab7c4dea6cb9ffedd626eadd7d61f6b8fe3a7e7d9bc650f6716ecf39ef0c6be5`，基线量化模块 SHA-256 `f8d73278b455f1370ac76bf76d0370bbb983a31e35499bb67eb679f64b814427`；其余 Complex OOC 源相同。远端日志为 `.work/logs/complex_q31_pipeline_worktree_20261010.log`、`.work/logs/complex_q31_pipeline_candidate_ooc_20261010.log` 和 `.work/logs/complex_q31_pipeline_baseline_ooc_20261010.log`；两套报告位于 `.work/complex_q31_pipeline_worktree_20261010/{candidate_ooc,baseline_ooc}/`。
+
+### 2026-10-10：Complex Q31 RNE 移除 64-bit 舍入桶形移位
+
+`npu_complex_quant_stream` 的 RNE 收尾只需 32-bit 商和丢弃位，原实现却把 `{value,32'b0}` 做 64-bit 算术右移。改为 32-bit arithmetic quotient，加上低位 remainder/threshold 判定，按原有负数和正数 tie 规则决定是否加一；输出逐项与旧式完全一致。RTL 直连函数对照覆盖所有 0–31 shift、半值上下邻点及 int32 正负边界，共 3,200 个定向情况和 20,000 个随机值；Complex 完整普通/+stall 回归也通过，量化算子任务周期保持不变。
+
+同源 XC7A200T generic Complex OOC（仅 `npu_complex_quant_stream.sv` 不同，Vivado 2024.2、Default、100MHz/10ns/.200ns、2线程）：旧式 **42,734 LUT /29,646 FF /79 DSP /20.5 BRAM36等价**，候选 **42,656 LUT /29,650 FF /79 DSP /20.5 BRAM36等价**，减少 **78 LUT（0.18%）**，FF增加4；setup WNS均+2.157ns、TNS0，未布局 hold均−0.041ns/54端点。收益小但为实测净LUT下降，保留该等价写法。普通/强回压日志及 RTL 定向测试位于远端 `.work/engine_verilator/complex-throughput/` 和 `.work/quant_round_20261010/rtl_equiv.log`；baseline/candidate OOC分别位于 `.work/quant_round_20261010/ooc/` 与 `candidate_ooc/`。baseline/candidate 量化模块 SHA-256 分别为 `ab7c4dea6cb9ffedd626eadd7d61f6b8fe3a7e7d9bc650f6716ecf39ef0c6be5` 与 `6cac23632f3c1c14f0a05e0f7b1886c512181fd97b9d9a69902a97b6735d6abc`。
