@@ -1,4 +1,4 @@
-module tb_l1_bank_parallel #(parameter int unsigned BANKS=8);
+module tb_l1_bank_parallel #(parameter int unsigned BANKS=4);
   import npu_rtl_pkg::*;
   localparam int C = 5;
   localparam int BYTES = 4096;

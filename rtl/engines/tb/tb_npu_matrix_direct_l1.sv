@@ -1,6 +1,6 @@
 `timescale 1ns/1ps
 
-module tb_npu_matrix_direct_l1 #(parameter int unsigned BANKS=8);
+module tb_npu_matrix_direct_l1 #(parameter int unsigned BANKS=4);
   import npu_engine_pkg::*;
 
   localparam int unsigned CLIENTS = 2;

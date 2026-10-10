@@ -36,7 +36,7 @@ endmodule
 module npu_l1buf #(
   parameter int unsigned CLIENTS   = 6,
   parameter int unsigned L1_BYTES  = 1024 * 1024,
-  parameter int unsigned BANKS     = 8,
+  parameter int unsigned BANKS     = 4,
   parameter int unsigned PANEL_LANES = 32,
   parameter bit PANEL_BC_64B_ALIGNED = 1'b0,
   localparam int unsigned CLIENT_W = (CLIENTS <= 1) ? 1 : $clog2(CLIENTS),
@@ -125,15 +125,17 @@ module npu_l1buf #(
   logic [7:0] bank_wstrb [BANKS];
   logic [63:0] bank_rdata [BANKS];
 
-  // A/C has sixteen logical words. B has sixteen packed-INT4 words,
-  // eight INT8 words or four INT16 words. Each phase uses physical-bank
-  // chunks; ordinary clients may use banks not reserved by that chunk.
+  // A/C uses all 16 banks.  B follows on the next cycle using sixteen banks
+  // for packed INT4, eight for INT8, or four for INT16. Ordinary clients may
+  // use every bank not reserved by the current panel phase.
   logic panel_stage_valid_q, panel_stage_write_q, panel_stage_b_only_q;
   // Logical panels keep sixteen A/C words and up to sixteen B words.
-  // Eight banks issue each logical half in two bank-width chunks.
-  logic [1:0] panel_chunk_q, panel_capture_chunk_q;
-  wire panel_phase_q = BANKS == 8 ? panel_chunk_q[1] : panel_chunk_q[0];
-  wire panel_second_chunk = BANKS == 8 && panel_chunk_q[0];
+  // Four/eight banks issue each logical half in four/two bank-width chunks.
+  localparam int HALF_CHUNKS = 16 / BANKS;
+  localparam int CHUNK_W = $clog2(2 * HALF_CHUNKS);
+  localparam int GATHER_BITS = (BANKS < 16 ? 32 - BANKS : 16) * 64;
+  logic [CHUNK_W-1:0] panel_chunk_q, panel_capture_chunk_q;
+  wire panel_phase_q = panel_chunk_q[CHUNK_W-1];
   logic [1:0] panel_stage_dtype_q;
   wire panel_input_narrow = panel_req_dtype_i == NPU_DTYPE_INT4 ||
                             panel_req_dtype_i == NPU_DTYPE_INT8;
@@ -161,7 +163,7 @@ module npu_l1buf #(
   logic panel_capture_phase_q, panel_capture_b_only_q, panel_capture_read_q;
   logic [PANEL_LANES-1:0] panel_capture_lanes_q;
   logic [2:0] panel_capture_status_q;
-  logic [(BANKS == 8 ? 24 : 16)*64-1:0] panel_gather_q;
+  logic [GATHER_BITS-1:0] panel_gather_q;
   logic [PANEL_LANES*64-1:0] panel_capture_data;
   logic panel_capture_pop, panel_capture_ready, panel_capture_read_stall;
 
@@ -354,46 +356,26 @@ module npu_l1buf #(
     always_ff @(posedge clk_i) begin
       if (panel_stage_ready && panel_req_valid_i)
         panel_b_bank_enable_q[bank] <= panel_input_int4 ||
-            (BANKS == 8 && panel_input_narrow) || input_b_lane <
+            (BANKS <= 8 && panel_input_narrow) || BANKS == 4 || input_b_lane <
               (panel_input_narrow ? BANK_W'(8) : BANK_W'(4));
     end
     assign panel_bank_enable[bank] = panel_request_status == NPU_L1_OK
         && (!(panel_phase_q || panel_stage_b_only_q) ||
             panel_b_bank_enable_q[bank]);
-    logic [ROW_W-1:0] main_row_q, b_row_q;
-    logic [ROW_W-1:0] main_next_row_q, b_next_row_q;
-    if (bank == BANKS - 1) begin : g_last_bank
+    logic [ROW_W-1:0] main_rows_q [HALF_CHUNKS], b_rows_q [HALF_CHUNKS];
+    for (genvar chunk = 0; chunk < HALF_CHUNKS; chunk++) begin : g_chunk_row
       always_ff @(posedge clk_i) begin
         if (panel_stage_ready && panel_req_valid_i) begin
-          main_row_q <= ROW_W'(panel_input_main_start >> (3 + BANK_W));
-          b_row_q <= ROW_W'(panel_input_b_start >> (3 + BANK_W));
-          if (BANKS == 8) begin
-            main_next_row_q <= ROW_W'(panel_input_main_start >> (3 + BANK_W)) + ROW_W'(1);
-            b_next_row_q <= ROW_W'(panel_input_b_start >> (3 + BANK_W)) + ROW_W'(1);
-          end
-        end
-      end
-    end else begin : g_wrap_bank
-      always_ff @(posedge clk_i) begin
-        if (panel_stage_ready && panel_req_valid_i) begin
-          main_row_q <= ROW_W'(panel_input_main_start >> (3 + BANK_W))
-              + ROW_W'(BANK_W'(bank) < panel_input_main_start[3 +: BANK_W]);
-          b_row_q <= ROW_W'(panel_input_b_start >> (3 + BANK_W))
-              + ROW_W'(BANK_W'(bank) < panel_input_b_start[3 +: BANK_W]);
-          if (BANKS == 8) begin
-            main_next_row_q <= ROW_W'(panel_input_main_start >> (3 + BANK_W))
-                + ROW_W'(BANK_W'(bank) < panel_input_main_start[3 +: BANK_W]) + ROW_W'(1);
-            b_next_row_q <= ROW_W'(panel_input_b_start >> (3 + BANK_W))
-                + ROW_W'(BANK_W'(bank) < panel_input_b_start[3 +: BANK_W]) + ROW_W'(1);
-          end
+          main_rows_q[chunk] <= ROW_W'(panel_input_main_start >> (3 + BANK_W))
+              + ROW_W'(BANK_W'(bank) < panel_input_main_start[3 +: BANK_W]) + ROW_W'(chunk);
+          b_rows_q[chunk] <= ROW_W'(panel_input_b_start >> (3 + BANK_W))
+              + ROW_W'(BANK_W'(bank) < panel_input_b_start[3 +: BANK_W]) + ROW_W'(chunk);
         end
       end
     end
-    // Capture both physical chunk rows once. Arbitration only selects a
-    // registered address, independent of RAM issue and response backpressure.
     assign panel_bank_row[bank] = panel_phase_q || panel_stage_b_only_q
-        ? (panel_second_chunk ? b_next_row_q : b_row_q)
-        : (panel_second_chunk ? main_next_row_q : main_row_q);
+        ? b_rows_q[int'(panel_chunk_q) % HALF_CHUNKS]
+        : main_rows_q[int'(panel_chunk_q) % HALF_CHUNKS];
     assign panel_bank_wdata[bank] = panel_rotated_write_data[bank];
   end
   // B/C starts are 64-byte aligned, so their bank index is only 0 or 8 and
@@ -431,9 +413,7 @@ module npu_l1buf #(
       logic [63:0] read_data [BANKS];
       for (genvar bank = 0; bank < BANKS; bank++) begin : g_word
         if (level == 0) begin : g_input
-          assign write_data[bank] = BANKS == 8 && panel_second_chunk
-              ? panel_stage_wdata_q[(bank+8)*64 +: 64]
-              : panel_stage_wdata_q[bank*64 +: 64];
+          assign write_data[bank] = panel_stage_wdata_q[((int'(panel_chunk_q) % HALF_CHUNKS)*BANKS+bank)*64 +: 64];
           assign read_data[bank] = bank_rdata[bank];
         end else begin : g_stage
           assign write_data[bank] = panel_main_start_bank_q[level-1]
@@ -452,29 +432,55 @@ module npu_l1buf #(
   end
 
   assign panel_last = panel_request_status != NPU_L1_OK ||
-      (BANKS == 8
-        ? ((panel_stage_write_q || panel_stage_dtype_q == NPU_DTYPE_INT32)
-             ? panel_chunk_q == 2'd1
-             : (panel_phase_q && (!panel_stage_int4 || panel_second_chunk)))
-        : (panel_phase_q || panel_stage_b_only_q || panel_stage_write_q ||
-           panel_stage_dtype_q == NPU_DTYPE_INT32));
-  /* The synchronous RAM outputs are the panel response register.  A final
-   * capture releases RAM outputs at its acceptance edge. Issue the next
-   * panel after that edge, cutting consumer ready from ordinary-bank grants.
-   * Eight-bank B-only groups can keep pace with four physical PE phases;
-   * full A+B panels need additional chunks. Intermediate read chunks are
-   * consumed into panel_gather_q without blocking on the final consumer. */
-  assign panel_capture_pop = panel_capture_valid_q &&
-      (!panel_capture_last_q || panel_rsp_ready_i);
-  assign panel_capture_ready = !panel_capture_valid_q;
-  assign panel_capture_read_stall = panel_capture_valid_q &&
-      panel_capture_last_q && panel_capture_read_q;
+      (BANKS == 16 ? (panel_phase_q || panel_stage_b_only_q ||
+        panel_stage_write_q || panel_stage_dtype_q == NPU_DTYPE_INT32) :
+      ((panel_stage_write_q || panel_stage_dtype_q == NPU_DTYPE_INT32)
+        ? panel_chunk_q == CHUNK_W'(HALF_CHUNKS-1)
+        : panel_chunk_q == CHUNK_W'(HALF_CHUNKS +
+            (panel_stage_int4 ? (16+BANKS-1)/BANKS :
+             panel_stage_narrow ? (8+BANKS-1)/BANKS : (4+BANKS-1)/BANKS)-1)));
+  // Four-bank panels reserve both ports of each participating bank during
+  // that chunk, cutting row-comparison feedback out of ordinary arbitration.
+  // Ordinary R/W clients still operate concurrently between panel chunks.
+  // A four-bank panel is pipelined at one RAM chunk per cycle. A separate
+  // final response register frees the RAM outputs before the consumer retires
+  // the whole panel. Response credit is registered; consumer ready never
+  // propagates into bank arbitration.
+  if (BANKS == 4) begin : g_elastic_panel_response
+    logic valid_q;
+    logic [PANEL_LANES*64-1:0] data_q;
+    logic [2:0] status_q;
+    wire push = panel_capture_valid_q && panel_capture_last_q && !valid_q;
+    wire pop = valid_q && panel_rsp_ready_i;
+    assign panel_capture_pop = panel_capture_valid_q && (!panel_capture_last_q || !valid_q);
+    assign panel_capture_ready = !panel_capture_valid_q || panel_capture_pop;
+    assign panel_rsp_valid_o = valid_q;
+    assign panel_rsp_rdata_o = data_q;
+    assign panel_rsp_status_o = status_q;
+    always_ff @(posedge clk_i or negedge reset_n) begin
+      if (!reset_n) valid_q <= 1'b0;
+      else begin
+        if (push) valid_q <= 1'b1;
+        else if (pop) valid_q <= 1'b0;
+      end
+    end
+    always_ff @(posedge clk_i) begin
+      if (push) begin
+        data_q <= panel_capture_data;
+        status_q <= panel_capture_status_q;
+      end
+    end
+  end else begin : g_held_ram_panel_response
+    assign panel_capture_pop = panel_capture_valid_q && (!panel_capture_last_q || panel_rsp_ready_i);
+    assign panel_capture_ready = !panel_capture_valid_q;
+    assign panel_rsp_valid_o = panel_capture_valid_q && panel_capture_last_q;
+    assign panel_rsp_rdata_o = panel_capture_data;
+    assign panel_rsp_status_o = panel_capture_status_q;
+  end
+  assign panel_capture_read_stall = panel_capture_valid_q && panel_capture_last_q && panel_capture_read_q;
   assign panel_request_execute = panel_stage_valid_q && panel_capture_ready;
   assign panel_stage_ready = !panel_stage_valid_q || (panel_request_execute && panel_last);
   assign panel_req_ready_o = panel_stage_ready;
-  assign panel_rsp_valid_o = panel_capture_valid_q && panel_capture_last_q;
-  assign panel_rsp_rdata_o = panel_capture_data;
-  assign panel_rsp_status_o = panel_capture_status_q;
 
   always_comb begin
     normal_bank_read = '0;
@@ -494,12 +500,12 @@ module npu_l1buf #(
               && request_bank_hit[client][bank]
               && !panel_capture_read_stall
               && !(panel_request_execute && panel_bank_enable[bank] &&
-                   (!panel_stage_write_q || panel_bank_row[bank] == request_row[client]));
+                   (BANKS == 4 || !panel_stage_write_q || panel_bank_row[bank] == request_row[client]));
           write_eligible[client] = request_valid_q[client] && request_write_q[client]
               && request_credit[client] && request_status[client] == NPU_L1_OK
               && request_bank_hit[client][bank]
               && !(panel_request_execute && panel_bank_enable[bank] &&
-                   (panel_stage_write_q || panel_bank_row[bank] == request_row[client]));
+                   (BANKS == 4 || panel_stage_write_q || panel_bank_row[bank] == request_row[client]));
           read_tail[client] = read_eligible[client] && CLIENT_W'(client) >= rr_read_q[bank];
           write_tail[client] = write_eligible[client] && CLIENT_W'(client) >= rr_write_q[bank];
         end
@@ -573,10 +579,10 @@ module npu_l1buf #(
   end
 
   always_comb begin
-    if (BANKS == 8)
+    if (BANKS < 16)
       panel_capture_data = panel_capture_read_q &&
-          (panel_capture_chunk_q != (panel_capture_b_only_q ? 2'd2 : 2'd0))
-          ? {{(PANEL_LANES-24)*64{1'b0}}, 1536'(panel_gather_q)} : '0;
+          (panel_capture_chunk_q != (panel_capture_b_only_q ? CHUNK_W'(HALF_CHUNKS) : CHUNK_W'(0)))
+          ? {{(PANEL_LANES*64-GATHER_BITS){1'b0}}, panel_gather_q} : '0;
     else
       panel_capture_data = panel_capture_phase_q && !panel_capture_b_only_q
           ? {{(PANEL_LANES-16)*64{1'b0}}, 1024'(panel_gather_q)} : '0;
@@ -595,8 +601,8 @@ module npu_l1buf #(
       panel_b_start_bank_q <= '0;
       panel_stage_status_q <= NPU_L1_OK;
       panel_stage_wdata_q <= '0;
-      panel_chunk_q <= 2'd0;
-      panel_capture_chunk_q <= 2'd0;
+      panel_chunk_q <= '0;
+      panel_capture_chunk_q <= '0;
       panel_capture_valid_q <= 1'b0;
       panel_capture_last_q <= 1'b0;
       panel_capture_phase_q <= 1'b0;
@@ -609,7 +615,7 @@ module npu_l1buf #(
     end else begin
       if (panel_stage_ready) begin
         panel_stage_valid_q <= panel_req_valid_i;
-        panel_chunk_q <= BANKS == 8 && panel_req_b_only_i ? 2'd2 : 2'd0;
+        panel_chunk_q <= BANKS < 16 && panel_req_b_only_i ? CHUNK_W'(HALF_CHUNKS) : CHUNK_W'(0);
         if (panel_req_valid_i) begin
           panel_stage_write_q <= panel_req_write_i;
           panel_stage_b_only_q <= panel_req_b_only_i;
@@ -619,7 +625,7 @@ module npu_l1buf #(
           panel_stage_status_q <= panel_input_status;
           panel_stage_wdata_q <= panel_req_wdata_i;
         end
-      end else if (panel_request_execute) panel_chunk_q <= panel_chunk_q + 2'd1;
+      end else if (panel_request_execute) panel_chunk_q <= panel_chunk_q + CHUNK_W'(1);
 
       case ({panel_request_execute, panel_capture_pop})
         2'b10: panel_capture_valid_q <= 1'b1;
@@ -636,8 +642,8 @@ module npu_l1buf #(
         panel_capture_status_q <= panel_request_status;
         panel_capture_start_bank_q <= panel_phase_start_bank;
         for (int lane = 0; lane < PANEL_LANES; lane++)
-          panel_capture_lanes_q[lane] <= BANKS == 8
-              ? (lane/8 == int'(panel_chunk_q) &&
+          panel_capture_lanes_q[lane] <= BANKS < 16
+              ? (lane/BANKS == int'(panel_chunk_q) &&
                  (!panel_phase_q || panel_stage_int4 ||
                   (panel_stage_narrow && lane < 24) || lane < 20))
               : ((panel_phase_q || panel_stage_b_only_q)
@@ -646,8 +652,8 @@ module npu_l1buf #(
                  : lane < 16);
       end
       if (panel_capture_pop) begin
-        if (BANKS == 8 && !panel_capture_last_q)
-          panel_gather_q <= 1536'(panel_capture_data);
+        if (BANKS < 16 && !panel_capture_last_q)
+          panel_gather_q <= GATHER_BITS'(panel_capture_data);
         else if (BANKS == 16 && !panel_capture_phase_q)
           panel_gather_q <= 1024'(panel_capture_data);
       end
@@ -656,14 +662,14 @@ module npu_l1buf #(
 
   always_comb begin
     l1_idle_o = !(|request_valid_q) && !(|completion_valid_q)
-        && !panel_stage_valid_q && !panel_capture_valid_q;
+        && !panel_stage_valid_q && !panel_capture_valid_q && !panel_rsp_valid_o;
     for (int client = 0; client < CLIENTS; client++)
       if (rsp_count_q[client] != 0) l1_idle_o = 1'b0;
   end
 
   initial begin
     if (CLIENTS < 1 || L1_BYTES < 128 || L1_BYTES > (1024 * 1024)
-        || L1_BYTES % (BANKS * 8) != 0 || (BANKS != 8 && BANKS != 16) || PANEL_LANES != 32)
-      $error("L1BUF requires 8 or 16 1R1W banks, 32 panel lanes and an integral bank depth");
+        || L1_BYTES % (BANKS * 8) != 0 || (BANKS != 4 && BANKS != 8 && BANKS != 16) || PANEL_LANES != 32)
+      $error("L1BUF requires 4, 8 or 16 1R1W banks, 32 panel lanes and an integral bank depth");
   end
 endmodule

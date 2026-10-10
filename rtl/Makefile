@@ -1055,3 +1055,17 @@ mv-memory-path-test:
 	    engines/tb/tb_npu_mv_memory_path.sv; \
 	  $(BUILD_DIR)/mv_memory_path_d$$depth/Vtb_npu_mv_memory_path; \
 	done
+
+# Sustained panel bursts, mixed-width reads and concurrent ordinary clients.
+# Split generated C++ so O3 compilation remains practical for the 16-bank case.
+.PHONY: l1-panel-burst-test
+l1-panel-burst-test:
+	@set -e; for banks in 4 8 16; do \
+		mkdir -p $(BUILD_DIR)/l1_panel_burst_$$banks; \
+		$(VERILATOR) --binary --timing --assert -Wno-fatal -O3 -CFLAGS -O3 -j 8 \
+			--output-split 10000 --output-split-cfuncs 5000 \
+			--top-module tb_l1_panel_burst -GBANKS=$$banks \
+			--Mdir $(BUILD_DIR)/l1_panel_burst_$$banks \
+			npu_rtl_pkg.sv memory/npu_l1buf.sv memory/tb_l1_panel_burst.sv; \
+		$(BUILD_DIR)/l1_panel_burst_$$banks/Vtb_l1_panel_burst; \
+	done

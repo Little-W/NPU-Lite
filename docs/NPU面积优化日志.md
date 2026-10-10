@@ -3219,3 +3219,17 @@ MQR1按shift建立固定overflow表的候选为 **42385 LUT（比41569多816）*
 原联测 `GROUPS*4` 的上界少计一个末端寄存 drain cycle；原主仓库 L1 同样在严格旧断言下报告 257>256，且新旧 16-bank 公共接口逐周期等价。因此修正两种配置的窗口上界为 `GROUPS*4+1+tail_margin`，同时增加独立 **PE 利用率 ≥95%** 断言，没有放宽数值结果或隐藏性能差异。原失败日志保留在 `.work/l1_16_baseline_check_20261010/` 与 `.work/l1_eight_precomputed_rows_20261009/strict16_bound_*`。正向 OOC/功能证据在 `.work/l1_eight_precomputed_rows_20261009/`，16-bank 等价证据在 `.work/l1_16_precomputed_miter_20261010/`。整机 Default/AreaOptimized_high 使用冻结源代码并行验证中；OOC 收益不能直接相加或替代整体结果。
 
 反例：8-bank RAM issue 时递增行计数器的方案虽得到 WNS +0.552 ns，但随机等价测试在 cycle 41 失败，未合入；手工将 64-bit bank 切为多个 512-row BRAM 子块加 one-hot 读回合并虽通过定向与等价测试，OOC 却为 **19,667 LUT、WNS −0.147 ns**，明显差于上述预计算实现，也未合入。证据分别位于 `.work/l1_eight_row_pipeline_20261009/` 和 `.work/l1_eight_segmented_bram_20261009/`。
+
+### 7.238  全 SoC 8-bank 实测与 4-bank 注册面板流水（2026-10-10）
+
+7.237 的 8-bank 冻结整机已完成，identity `ed24f66c5d3ceb19a562f9df77c06234990e654ddc6a1fc75becce0992a690a5`，1588.23秒：**136,223 LUT / 102,828 FF / 164 DSP / 361.5 BRAM / 3,700 distributed RAM LUT**。相对142,955减少 **6,732 LUT**；Matrix/Vector **37,928**、Complex **40,579**，合计 **78,507**，L1 **10,297 LUT / 256 BRAM / 0 distributed RAM**。100MHz setup **−0.969 ns**，五项验收门禁仍失败，未 P&R。相对 XC7A200T 的134,600物理LUT上限仍多1,623，不能宣称可部署。证据 `.work/soc_fpga_100mhz_l1_eight_joint_20261009/`。同一已综合16-bank FP16折叠整机 DCP 用 `opt_design ExploreWithRemap` 反而得到 **144,170 LUT（+1,215） / 4,034 distributed RAM**，判负不采用；没有修改RTL或时钟约束，证据 `.work/soc_fpga_100mhz_fp16_remap_20261010/`。
+
+在保留1 MiB容量、所有逻辑面板/字节地址/数据类型和4物理PE的前提下，进一步支持 **4/8/16 bank**，默认4 bank。4-bank 的A/C及packed-INT4 B各拆成4个 chunk、每 chunk 含4个64-bit word，行地址在请求捕获时预计算；当前chunk在寄存表中选择行。额外一个完整面板响应寄存器把完成响应从BRAM输出分离，内部非末端chunk可以连续issue，末端通过已登记的响应credit推进，不把下游ready组合反馈到bank仲裁。payload无复位，valid复位；普通响应与最终面板可以同时保持，backpressure不改变已输出数据。没有大LUTRAM，BRAM容量不变。
+
+4-bank 下为缩短行比较→RR→读写冲突→RAM enable的17级路径，在面板chunk issue时保留该bank的两个端口；普通客户端仍可在chunk间执行异行1R1W。**这是明确的面积/时序折中，不能称为所有访存并行能力不变**：该chunk内普通DMA写不能与面板读共享同bank的另一端口，跨单元重叠需借助已有队列/预取窗口。8/16-bank 配置保留原异行读写并行策略。仅加入末端响应寄存而保持同chunk opposite-port并行的候选虽为 **7,166 LUT**，却 **WNS −0.789 ns / TNS −92.104 ns /192端点**，未采用。
+
+选中4-bank实现的通用L1 OOC（同part、10ns/.200ns、threads=2）为 **7,253 LUT /6,653 FF /256 BRAM36 /0 distributed RAM /402 SRL**，setup **+1.094 ns /TNS0**，hold−0.002ns/THS−0.015ns/6端点。对上一8-bank OOC **9,215 LUT /4,402FF /+.359ns** 减少 **1,962 LUT（21.29%）**，FF增加2,251用于响应和分片地址寄存。对原16-bank OOC14681累计减少7428，不能用该OOC差值直接扣减整机面积。
+
+远端O3验证：4/8/16-bank 的bank随机读写、所有面板旋转/数据类型、aligned-profile共九项通过（52.49秒）；新增独立scoreboard对每种配置各执行 **1,000个连续混合宽度面板**，覆盖compact-A/B-only/INT32 C、长响应stall及并发普通读，所有有效word和顺序均通过（16.80秒）。4/8/16分别用6512/7970/5352 cycles；该固定随机负载只用于队列及地址完整性，不是模型性能结论。4-bank实际Matrix+L1的normal/tail/compact-C均通过：M=1/N=16/K=511 normal **371 command cycles /257 PE窗口cycles /99.6%利用率**，tail **372/258/99.2%**，compact-C K=1为62 cycles；对8-bank367/60分别增加4/2 cycles，物理PE数及峰值算力不变。显式16-bank与原主仓库L1的100000-cycle公共IO等价测试通过（17.79秒），16-bank完整Matrix联测另在构建中，不能把未完成构建当作已通过。burst测试先前把B-only错误地与INT32 C组合，导致不合法语义golden失败，保留原日志并修正输入合同；没有降低合法数据或背压检查。
+
+验证证据在 `.work/l1_four_final_20261010/`、`.work/l1_four_final_16miter_20261010/`。生产默认及定向测试切换为4 bank，保留8/16参数；编译器bank分配成本模型须显式使用 `l1_banks=4`，字节存储ABI保持。持久回归入口 `make -C rtl l1-panel-burst-test` 可用；新增测试target独立提交，未纳入工作区既有Makefile修改。冻结全SoC Default和仅加综合retiming选项的两组验证已并行启动，CPU/SoC RTL、cache/pingpong配置、100MHz约束、100k/70k/2000RAM门禁均不变；尚未有完整部署通过结果。

@@ -1,5 +1,5 @@
 module tb_l1_panel_address #(
-  parameter int unsigned BANKS=8,
+  parameter int unsigned BANKS=4,
   parameter bit PANEL_BC_64B_ALIGNED = 1'b0
 );
   import npu_rtl_pkg::*;
@@ -73,6 +73,7 @@ module tb_l1_panel_address #(
   task automatic check_panel_backpressure_holds_ram_output;
     logic [2047:0] held_panel_data;
     logic [2:0] held_status;
+    logic ordinary_completed;
     begin
       write_access = 0;
       b_only = 1;
@@ -88,6 +89,7 @@ module tb_l1_panel_address #(
       while (!rsp_valid) @(negedge clk);
       held_panel_data = panel_rdata;
       held_status = status;
+      ordinary_completed = 0;
 
       // Queue an ordinary read while the panel consumer is stalled.  The
       // request may enter its two-entry queue, but it must not overwrite the
@@ -103,8 +105,13 @@ module tb_l1_panel_address #(
         if (!rsp_valid || panel_rdata !== held_panel_data ||
             status !== held_status)
           $fatal(1, "panel response changed under backpressure");
-        if (normal_rsp_valid)
-          $fatal(1, "ordinary read overwrote a stalled panel response");
+        if (normal_rsp_valid) begin
+          if (BANKS != 4)
+            $fatal(1, "ordinary read overwrote a stalled panel response");
+          if (normal_status != NPU_L1_OK || normal_rdata !== pattern(20'h2000))
+            $fatal(1, "ordinary read corrupted the registered panel response");
+          ordinary_completed = 1;
+        end
         @(negedge clk);
       end
 
@@ -112,10 +119,11 @@ module tb_l1_panel_address #(
       @(posedge clk);
       @(negedge clk);
       rsp_ready = 0;
-      while (!normal_rsp_valid) @(negedge clk);
-      if (normal_status != NPU_L1_OK ||
-          normal_rdata !== pattern(20'h2000))
-        $fatal(1, "ordinary read did not resume after panel response");
+      if (!ordinary_completed) begin
+        while (!normal_rsp_valid) @(negedge clk);
+        if (normal_status != NPU_L1_OK || normal_rdata !== pattern(20'h2000))
+          $fatal(1, "ordinary read did not resume after panel response");
+      end
       b_only = 0;
     end
   endtask
@@ -186,7 +194,7 @@ module tb_l1_panel_address #(
       b_base = 20'h4000;
       dtype = NPU_DTYPE_INT16;
       check(NPU_L1_PROTOCOL_ERROR);
-      $display("PASS: aligned B/C half-swap, compact-A arbitrary rotation, W4A8/W4A4 and alignment faults");
+      $display("PASS: aligned B/C half-swap, compact-A arbitrary rotation, INT4/INT8 B storage and alignment faults");
     end else begin
     // A = 0x200000 used to wrap to zero in the 21-bit address expression,
     // while B = 0x80000 was legal: the complete high carry must be retained.
