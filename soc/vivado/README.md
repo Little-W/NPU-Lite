@@ -6,6 +6,22 @@ default.
 It excludes the behavioral DDR timing model, which is a simulation model, and
 keeps the external DDR master ports observable at the SoC boundary.
 
+`SOC_FPGA_SCOPE=soc_core` is the default: it synthesizes and implements the
+**complete CPU/NPU SoC core out of context**, preserving the logical external
+AXI interface without inserting FPGA pad buffers. The previous raw-boundary
+run exposed 421 ports to a package with 285 user I/Os and could not be placed.
+Use `SOC_FPGA_SCOPE=raw_boundary` only to reproduce that historical boundary
+report. Neither scope is a board bitstream acceptance: reports explicitly
+record `board_deployment_accepted=0`. The 100k/70k area, distributed-memory and
+setup/hold gates still apply; OOC does not waive any of them.
+
+For actual deployment, connect the SoC AXI to a real DDR controller inside a
+board shell and implement the shell with the correct pin, clock, CDC and MIG
+constraints. The checked-in `npu_xc7k325t_eth_ddr_top` and its constraints target
+XC7K325T; changing its part string is insufficient to deploy on XC7A200T.
+The SoC core report also excludes the shell/MIG resource cost, so spare LUT,
+BRAM and timing margin must be reserved for those components.
+
 Run from this directory with Vivado 2024.2:
 
 ```sh

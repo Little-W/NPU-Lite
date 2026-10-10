@@ -1,5 +1,21 @@
 # Shared target/configuration and device-fit checks for the SoC FPGA flow.
 # Frequency is applied before synthesis; no clock is relaxed after synthesis.
+proc soc_fpga_scope {} {
+  set scope soc_core
+  if {[info exists ::env(SOC_FPGA_SCOPE)]} { set scope $::env(SOC_FPGA_SCOPE) }
+  if {$scope ni {soc_core raw_boundary}} {
+    error "SOC_FPGA_SCOPE must be soc_core or raw_boundary"
+  }
+  return $scope
+}
+
+proc soc_fpga_synthesis_mode {} {
+  # AXI is an on-chip interface to the board DDR controller, not 421 pads.
+  # OOC retains every logical SoC port without inserting physical I/O buffers.
+  if {[soc_fpga_scope] eq "soc_core"} { return {-mode out_of_context} }
+  return {}
+}
+
 proc soc_fpga_period_ns {} {
   set frequency 100
   if {[info exists ::env(TARGET_CLK_MHZ)]} { set frequency $::env(TARGET_CLK_MHZ) }
@@ -46,6 +62,7 @@ proc soc_fpga_npu_generics {generics} {
 proc soc_fpga_write_configuration {build_dir period part jobs directive generics} {
   set fd [open [file join $build_dir configuration.txt] w]
   puts $fd "part=$part\nperiod_ns=$period\njobs=$jobs\nsynth_directive=$directive"
+  puts $fd "implementation_scope=[soc_fpga_scope]\nboard_deployment_accepted=0"
   foreach generic $generics { puts $fd $generic }
   close $fd
   puts "INFO: actual synthesis generics=$generics"

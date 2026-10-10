@@ -7,6 +7,8 @@ SYNTH_DIRECTIVE ?= Default
 TARGET_CLK_MHZ ?= 100
 # generic explicitly enables all supported NPU paths; top preserves RTL defaults.
 SOC_NPU_PROFILE ?= generic
+# Internal DDR AXI ports belong to the board shell, not FPGA pads.
+SOC_FPGA_SCOPE ?= soc_core
 MATRIX_SCALAR_ENABLE ?= 0
 # 0=generic legacy controller, 1=Qwen NORM-only controller, 2=stream-only
 # (select only when the exported program replaces final NORM with RMS_A8).
@@ -32,6 +34,7 @@ synth:
 	mkdir -p "$(BUILD_DIR)"
 	cd "$(BUILD_DIR)" && env XILINX_LOCAL_USER_DATA=no \
 	  TARGET_CLK_MHZ="$(TARGET_CLK_MHZ)" SOC_NPU_PROFILE="$(SOC_NPU_PROFILE)" \
+	  SOC_FPGA_SCOPE="$(SOC_FPGA_SCOPE)" \
 	  RDI_SESSION_INFO="$(BUILD_DIR)/vivado_session" \
 	  "$(VIVADO)" -mode batch -notrace -journal vivado.jou \
 	  -log vivado_internal.log -source "$(FLOW)" \

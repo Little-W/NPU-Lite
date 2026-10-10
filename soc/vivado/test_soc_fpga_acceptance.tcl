@@ -4,6 +4,14 @@ proc expect {condition message} {
   if {![uplevel 1 [list expr $condition]]} { error $message }
 }
 unset -nocomplain ::env(TARGET_CLK_MHZ)
+unset -nocomplain ::env(SOC_FPGA_SCOPE)
+expect {[soc_fpga_scope] eq "soc_core"} {default must implement the internal SoC core}
+expect {[soc_fpga_synthesis_mode] eq {-mode out_of_context}} {internal AXI ports must not become pads}
+set ::env(SOC_FPGA_SCOPE) raw_boundary
+expect {[soc_fpga_synthesis_mode] eq {}} {historical boundary synthesis mode changed}
+set ::env(SOC_FPGA_SCOPE) board
+expect {[catch {soc_fpga_scope}]} {unknown board scope accepted without a shell}
+unset ::env(SOC_FPGA_SCOPE)
 expect {[soc_fpga_period_ns] == 10.0} {default deployment target must be 100 MHz}
 set ::env(TARGET_CLK_MHZ) 100
 expect {[soc_fpga_period_ns] == 10.0} {100 MHz must be constrained to 10 ns}

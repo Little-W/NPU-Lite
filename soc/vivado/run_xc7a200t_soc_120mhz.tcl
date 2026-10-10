@@ -33,6 +33,7 @@ if {$argc >= 15} { set axi_pingpong_master_stages [lindex $argv 14] }
 if {$argc >= 16} { set axi_pingpong_slave_stages [lindex $argv 15] }
 source [file join [file dirname [info script]] soc_fpga_acceptance.tcl]
 set period_ns [soc_fpga_period_ns]
+set implementation_scope [soc_fpga_scope]
 set required_part xc7a200tfbg484-3
 set full_soc_lut_budget 100000
 set matrix_complex_lut_budget 70000
@@ -306,6 +307,7 @@ set synth_generics [soc_fpga_npu_generics [list ENABLE_EXTERNAL_DDR=1 ENABLE_DDR
     NPU_COMPLEX_RMS_A8_CACHE_DEPTH=$complex_rms_a8_cache_depth]]
 soc_fpga_write_configuration $build_dir $period_ns $part_name $jobs $synth_directive $synth_generics
 synth_design -top npu_rv64_soc_top -part $part_name \
+  {*}[soc_fpga_synthesis_mode] \
   -flatten_hierarchy rebuilt \
   -directive $synth_directive \
   -generic $synth_generics
@@ -332,6 +334,8 @@ if {[llength $setup_path] == 0} { error "no constrained setup path found after s
 set synth_wns [get_property SLACK [lindex $setup_path 0]]
 set summary [open [file join $build_dir summary.txt] w]
 puts $summary "top=npu_rv64_soc_top"
+puts $summary "implementation_scope=$implementation_scope"
+puts $summary "board_deployment_accepted=0"
 puts $summary "part=$part_name"
 puts $summary "target_period_ns=$period_ns"
 puts $summary "target_frequency_mhz=[expr {1000.0/$period_ns}]"
@@ -362,4 +366,5 @@ puts $summary "post_route_lut_count=[get_hierarchy_lut_count [file join $build_d
 close $summary
 soc_fpga_check_stage $build_dir post_route $npu_l1_bytes \
   $full_soc_lut_budget $matrix_complex_lut_budget $matrix_complex_lutram_budget $route_wns
-puts "INFO: SoC [expr {1000.0/$period_ns}] MHz synthesis and implementation passed; summary=[file join $build_dir summary.txt]"
+puts "INFO: SoC $implementation_scope [expr {1000.0/$period_ns}] MHz core implementation passed; summary=[file join $build_dir summary.txt]"
+puts "INFO: Board deployment still requires the real board shell, MIG, pin constraints and complete board timing/DRC signoff."
