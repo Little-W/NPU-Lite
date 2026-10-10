@@ -40,12 +40,16 @@ expect {[catch {soc_fpga_npu_generics $input}]} {invalid NPU profile accepted}
 set build [file normalize [file join [pwd] soc_fpga_acceptance_test_[pid]]]
 file mkdir $build
 proc read_xdc {path} { set ::constraint_path $path }
+proc get_sites {args} { return BUFGCTRL_X0Y0 }
+proc get_ports {args} { return clk_i }
+proc set_property {property value object} { set ::clock_source "$property=$value@$object" }
 soc_fpga_read_clock_constraint $build 10.0
 set fd [open $::constraint_path r]
 set xdc [read $fd]
 close $fd
 expect {[string first {-period 10.000000000} $xdc] >= 0} {100 MHz XDC missing}
 expect {[string first {set_clock_uncertainty 0.200} $xdc] >= 0} {uncertainty missing}
+expect {$::clock_source eq {HD.CLK_SRC=BUFGCTRL_X0Y0@clk_i}} {OOC clock source missing}
 
 # Primitive queries isolate the device-fit gate and exercise BRAM18 accounting.
 proc get_hierarchy_lut_count {args} { return $::test_luts }

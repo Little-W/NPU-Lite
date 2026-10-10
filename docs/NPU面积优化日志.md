@@ -3245,3 +3245,11 @@ MQR1按shift建立固定overflow表的候选为 **42385 LUT（比41569多816）*
 7.238 的显式16-bank完整Matrix+L1联测随后完成，normal/tail/compact全部PASS，normal351 command cycles、257 PE窗口cycles、99.6%利用率，compact58 cycles；不再处于构建中。Complex AreaOptimized_high与8-bank整机AreaOptimized_high在超过8小时后仍未给出完整报告，核验PID/进程组后停止并保存 `cancelled_no_result.json`。取消属于实验周转决策，不能据运行时长推断面积或时序。证据分别为 `.work/compute_complex_current_high_20261009/` 和 `.work/soc_fpga_100mhz_l1_eight_high_20261009/`。
 
 对应综合工具流程修正：`SOC_FPGA_SCOPE=soc_core` 默认对完整CPU/NPU核心使用 `synth_design -mode out_of_context`，保留外接DDR AXI逻辑端口但不插入pad buffers；`raw_boundary` 保留原模式用于历史对照。配置/summary明确记录 `board_deployment_accepted=0`，板级MIG成本、引脚与完整board timing/DRC不包含在核心报告中。原100k/70k/2000RAM/setup/hold门禁不变，CPU/SoC RTL没有修改；不得将新OOC模式称为板级部署通过。远端Tcl配置与资源门禁回归PASS，完整冻结核心重综合在 `.work/soc_fpga_100mhz_core_ooc_four_20261010/` 运行中，尚无该模式的完成结果。
+
+### 7.240  Complex 浮点位宽折叠与量化通路复用的吞吐门禁（2026-10-10）
+
+FP16/FP32 共用 FMA 时，若每个对外结果槽只有 32 bit，一个 64-bit 的四元素 FP16 结果必须拆成两个 32-bit 计算相位，再组装为原 64-bit 存储字；不能把“四个 FP16 lane”当成一个 32-bit 结果。生产的 `npu_complex_shared_fma_pipeline` 已按此组织：FP32 每项一拍，FP16 每个逻辑字两拍，first/last tag 和半字暂存保证顺序、反压及 clear 正确。对四行×256 元素任务，FP16 周期由 1,190 增至 1,212（+1.85%）；该同源折叠 OOC 已在7.235记录 **41,874→40,694 LUT（−1,180）**。因此后续编译默认优先沿用张量原生 FP16 dtype，FP32 保持显式精度路径；不通过隐式把 FP32 数据截成 FP16 来获得面积收益。
+
+本轮另做了更激进的量化算术复用候选：让 QADD/QMUL/REQUANT 退出双路 packed Q31 流，改走已有通用标量控制器。候选 Complex OOC 为 **37,505 LUT /24,963 FF /446 LUTRAM /20.5 BRAM36等价**，相对7.235生产折叠基线少约 **3,189 LUT**。完整 Complex normal 与 stall 回归通过；额外96组随机合法参数、共3,072个输出字的逐字 ABI 对照无差异。面积下降是真实的，但吞吐不满足模型任务：256元素 QADD INT8 **1,199→6,797 cycles**、QADD INT16 **1,999→6,861**、QMUL INT8 **559→5,000**、QMUL INT16 **975→5,064**、INT32→INT8 REQUANT **623→4,041**、INT16原位REQUANT **911→4,169**。已有完整 token opcode 账本中 REQUANT/QADD/QMUL 占 Complex 工作量 **91.68%**，故这项会把面积节省换成主路径严重降速，判负撤回，不设为默认；生产仍使用专用双 lane packed Q31 通路。候选和逐字比较证据在远端 `.work/complex_quant_reuse_20261010/`。
+
+SoC核心OOC流程在同一轮复核发现：Vivado 2024.2 对 `-mode out_of_context` 顶层时钟报告要求输入端口设置 `HD.CLK_SRC`，否则无法生成有效 setup 报告。接受脚本已为 `soc_core` scope 加上 A200 对应 `BUFGCTRL_X0Y0` 时钟源，并扩展 Tcl 回归；这只修正综合流程约束，不改 CPU/SoC RTL 或时钟周期。Tcl回归通过，generic NPU、100 MHz、2线程整机重综合已在远端启动，日志 `.work/logs/soc_fpga_100mhz_complex_current_generic_20261010.log`；完成前不声称100 MHz可部署。

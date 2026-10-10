@@ -34,6 +34,13 @@ proc soc_fpga_read_clock_constraint {build_dir period_ns} {
   puts $fd {set_clock_uncertainty 0.200 [get_clocks core_clk]}
   close $fd
   read_xdc $path
+  if {[soc_fpga_scope] eq "soc_core"} {
+    # OOC timing needs the clock-buffer source site for clock delay/skew.
+    if {[llength [get_sites -quiet BUFGCTRL_X0Y0]] != 1} {
+      error "OOC clock source site BUFGCTRL_X0Y0 is missing on the selected part"
+    }
+    set_property HD.CLK_SRC BUFGCTRL_X0Y0 [get_ports clk_i]
+  }
 }
 
 proc soc_fpga_npu_generics {generics} {
