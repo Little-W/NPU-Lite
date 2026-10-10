@@ -3275,3 +3275,10 @@ XC7A200T generic Complex、Vivado 2024.2、Default、10ns/.200ns、2线程的同
 远端 `mixed-fma-pipeline`、`complex-shared-fma-stream` 普通/+stall、完整 `complex-throughput` 普通/+stall 回归全部通过。四行×256项 FP16 Mixed FMA 为 **1081→1049 cycles**（普通）、**1106→1058 cycles**（强回压）；连续共享核的 eligible/issue/result 计数相等，保持逐拍计算输出。
 
 同源 XC7A200T generic Complex OOC（Vivado 2024.2、Default、100MHz、2线程，唯一源差异为 `npu_mixed_fma_pipeline.sv`）：**42656→42630 LUT（−26）**、**29650→29560 FF（−90）**，DSP79、BRAM36等价20.5不变；setup WNS均 **+2.157ns**，hold均 **−0.041ns/54端点**。这是独立 OOC 的小幅面积下降，不代表 SoC 或板级时序验收。基线/候选FMA源SHA-256为 `6c00c37ecdccf06c7dda4e80e012cfe6a8b9c32d30d229c21cf4fc5d86fe891e` / `3a816cecf45853e43083c137873cad24cabda33087dd4ca1d5fa785ff794cd5b`。报告、源清单与测试日志位于远端 `.work/complex_fma_layout_20261010/{current_ooc,candidate_ooc,round_stage.log,shared_stream_new.log,throughput_new.log}`。
+### 2026-10-10：Complex 混合 FMA 响应 tag FIFO 缩深
+
+Mixed-FMA 读、写客户端分别最多承受 L1 已准入但尚未退休的五个事务：三个 L1 response credit 加两个排队请求。将两条 25-bit response-tag FIFO 从深度16缩到8，保留可覆盖五项的余量；请求 FIFO、读写并行接口、FMA 数量和数据格式不变。普通与强回压下 standalone Mixed-FMA 流、完整 Complex engine 回归均通过；FP32/FP16/fixed 长流周期不变，读写同拍握手仍有1320拍（强回压901拍）。
+
+严格同源 XC7A200T generic Complex OOC（Vivado 2024.2、Default、100MHz/10ns/.200ns、2线程，仅该 Mixed-FMA RTL 文件不同）显示深度16基线 **42,630 LUT /29,560 FF**，深度8候选 **42,269 LUT /29,171 FF**：减少 **361 LUT、389 FF**，DSP79与 BRAM16+9 不变。setup WNS 均 **+2.157ns、TNS 0**；未布局 hold WHS 均 **−0.041ns**，THS −0.708→−0.688ns、失败端点54→46。因而保留深度8配置；这只是 Complex OOC 收益，不代表 SoC 全局面积或布局布线时序通过。
+
+OOC 其他输入 SHA-256 清单逐项相同。候选 `npu_complex_mixed_fma_stream.sv` SHA-256 为 `b54fe831f2a9115b5e1b3ece0f14058bf3656853c156859d59a50113a3fd5fd2`；报告与基线、候选源清单保存在远端 `.work/complex_tag_fifo_20261010/{baseline_ooc,candidate_fifo8_ooc}/`。矩阵 M=1/N=16/K=1024 的 Verilator PE steady utilization 为99.9%，当前没有删减矩阵 PE 的证据；Complex 算术核在有效输入窗口 issue/eligible/result 相等，任务级输出间隔仍受 L1 供数节奏影响。

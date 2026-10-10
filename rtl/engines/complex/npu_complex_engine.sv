@@ -48,7 +48,18 @@ module npu_complex_engine #(
   input  logic          l1_rsp_valid_i,
   output logic          l1_rsp_ready_o,
   input  logic [63:0]   l1_rsp_rdata_i,
-  input  logic [2:0]    l1_rsp_status_i
+  input  logic [2:0]    l1_rsp_status_i,
+
+  // Mixed FMA can issue one L1 read and one L1 write in the same cycle.
+  // Other Complex operators continue to use the original unified port.
+  output logic          l1_write_req_valid_o,
+  input  logic          l1_write_req_ready_i,
+  output logic [19:0]   l1_write_req_addr_o,
+  output logic [63:0]   l1_write_req_wdata_o,
+  output logic [7:0]    l1_write_req_wstrb_o,
+  input  logic          l1_write_rsp_valid_i,
+  output logic          l1_write_rsp_ready_o,
+  input  logic [2:0]    l1_write_rsp_status_i
 );
 
   import npu_engine_pkg::*;
@@ -299,6 +310,12 @@ module npu_complex_engine #(
   logic                 mixed_l1_rsp_valid, mixed_l1_rsp_ready;
   logic [63:0]          mixed_l1_rsp_rdata;
   logic [2:0]           mixed_l1_rsp_status;
+  logic                 mixed_l1_write_req_valid, mixed_l1_write_req_ready;
+  logic [19:0]          mixed_l1_write_req_addr;
+  logic [63:0]          mixed_l1_write_req_wdata;
+  logic [7:0]           mixed_l1_write_req_wstrb;
+  logic                 mixed_l1_write_rsp_valid, mixed_l1_write_rsp_ready;
+  logic [2:0]           mixed_l1_write_rsp_status;
   logic                 unused_mixed_write_intent;
   logic [19:0]          unused_mixed_write_intent_addr;
   logic                 mixed_fma0_req_valid, mixed_fma0_req_ready;
@@ -503,7 +520,7 @@ module npu_complex_engine #(
   logic                 route_pending_q, validate_pending_q, launch_q;
   logic [7:0]           opcode_route_q;
   logic [7:0]           launch_quant_opcode_q;
-  logic [1631:0]        desc_route_q;
+  logic [2047:0]        desc_route_q;
   logic                 launch_desc_valid_q;
   logic                 launch_mac_i32_q, launch_mac_row_scale_q;
   logic                 launch_mac_dst_zero_q;
@@ -560,7 +577,6 @@ module npu_complex_engine #(
   logic [31:0] metadata_rsp_value;
   wire [63:0] source_response_element;
   wire unused_command_id = ^command_id_i;
-  wire unused_desc_tail = ^desc_i[2047:1632];
   assign mem_rsp_element = {{32{metadata_rsp_value[31]}}, metadata_rsp_value};
 
   wire [63:0] route_src0_base = desc_route_q[64 +: 64];
@@ -1280,7 +1296,7 @@ module npu_complex_engine #(
         task_active_q <= 1'b1;
         route_pending_q <= 1'b1;
         opcode_route_q <= opcode_i;
-        desc_route_q <= desc_i[1631:0];
+        desc_route_q <= desc_i;
       end else begin
         route_pending_q <= 1'b0;
       end
@@ -1429,8 +1445,15 @@ module npu_complex_engine #(
   // A write becomes externally visible only after entering the registered L1
   // request boundary.  Advertise that retained FIFO head as the hazard intent;
   // a source-side request waiting to enter the FIFO cannot yet modify L1.
-  assign write_intent_o = l1_req_valid_o && l1_req_write_o;
-  assign write_intent_addr_o = l1_req_addr_o;
+  assign l1_write_req_valid_o = mixed_selected_q && mixed_l1_write_req_valid;
+  assign l1_write_req_addr_o = mixed_l1_write_req_addr;
+  assign l1_write_req_wdata_o = mixed_l1_write_req_wdata;
+  assign l1_write_req_wstrb_o = mixed_l1_write_req_wstrb;
+  assign l1_write_rsp_ready_o = mixed_selected_q && mixed_l1_write_rsp_ready;
+  assign write_intent_o = l1_write_req_valid_o ||
+      (l1_req_valid_o && l1_req_write_o);
+  assign write_intent_addr_o = l1_write_req_valid_o
+      ? l1_write_req_addr_o : l1_req_addr_o;
 
   // RoPE, cached activation, tiled-C ARGMAX and packed integer post-ops
   // share one stream slot.
@@ -1575,6 +1598,11 @@ module npu_complex_engine #(
   assign sum_l1_rsp_status = l1_rsp_status_i;
   assign mac_l1_rsp_status = l1_rsp_status_i;
   assign mixed_l1_rsp_status = l1_rsp_status_i;
+  assign mixed_l1_write_req_ready = mixed_selected_q &&
+      l1_write_req_ready_i;
+  assign mixed_l1_write_rsp_valid = mixed_selected_q &&
+      l1_write_rsp_valid_i;
+  assign mixed_l1_write_rsp_status = l1_write_rsp_status_i;
   assign dynamic_l1_rsp_status = l1_rsp_status_i;
   assign online_l1_rsp_status = l1_rsp_status_i;
   assign l1_rsp_ready_o = dynamic_selected_q
@@ -1999,7 +2027,7 @@ module npu_complex_engine #(
     .task_ready_o(controller_task_ready),
     .opcode_i(ENABLE_QWEN_NORM_ONLY_CONTROLLER &&
         !ENABLE_LEGACY_SLOW_CONTROLLER ? NPU_COMPLEX_NORM : opcode_route_q),
-    .desc_i(desc_route_q),
+    .desc_i(desc_route_q[1631:0]),
     .done_valid_o(controller_done_valid),
     .done_ready_i(task_active_q && !stream_selected_q && done_ready_i),
     .done_status_o(controller_done_status),
@@ -2464,6 +2492,14 @@ module npu_complex_engine #(
     .l1_req_wdata_o(mixed_l1_req_wdata), .l1_req_wstrb_o(mixed_l1_req_wstrb),
     .l1_rsp_valid_i(mixed_l1_rsp_valid), .l1_rsp_ready_o(mixed_l1_rsp_ready),
     .l1_rsp_rdata_i(mixed_l1_rsp_rdata), .l1_rsp_status_i(mixed_l1_rsp_status),
+    .l1_write_req_valid_o(mixed_l1_write_req_valid),
+    .l1_write_req_ready_i(mixed_l1_write_req_ready),
+    .l1_write_req_addr_o(mixed_l1_write_req_addr),
+    .l1_write_req_wdata_o(mixed_l1_write_req_wdata),
+    .l1_write_req_wstrb_o(mixed_l1_write_req_wstrb),
+    .l1_write_rsp_valid_i(mixed_l1_write_rsp_valid),
+    .l1_write_rsp_ready_o(mixed_l1_write_rsp_ready),
+    .l1_write_rsp_status_i(mixed_l1_write_rsp_status),
     .fma0_req_valid_o(mixed_fma0_req_valid),
     .fma0_req_ready_i(mixed_fma0_req_ready),
     .fma0_req_a_o(mixed_fma0_req_a), .fma0_req_b_o(mixed_fma0_req_b),
@@ -2501,6 +2537,11 @@ module npu_complex_engine #(
     assign mixed_l1_req_wdata = 64'd0;
     assign mixed_l1_req_wstrb = 8'd0;
     assign mixed_l1_rsp_ready = 1'b0;
+    assign mixed_l1_write_req_valid = 1'b0;
+    assign mixed_l1_write_req_addr = 20'd0;
+    assign mixed_l1_write_req_wdata = 64'd0;
+    assign mixed_l1_write_req_wstrb = 8'd0;
+    assign mixed_l1_write_rsp_ready = 1'b0;
     assign mixed_fma0_req_valid = 1'b0;
     assign mixed_fma0_req_ready = 1'b0;
     assign mixed_fma0_req_a = 64'd0;

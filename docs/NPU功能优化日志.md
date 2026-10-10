@@ -6758,3 +6758,10 @@ Sequencer新增FETCH_PLAN，锁存batch长度与buffer预约后进入FETCH_REQUE
 ### Descriptor缓存的原生字RAM与失败miss恢复（2026-10-09）
 
 外部descriptor loader将静态payload缓存改为64-bit同步RAM，DDR miss填充与cache replay使用同一字插入通路；Cache miss覆盖payload前无效化旧tag，错误/abort不发布新valid。通用默认512entry保持，A200综合使用64entry以减少物理RAM需求。Scheduler上下文仍完整2048bit，缓存hit组装增加33cycle（1728bit为28cycle），INLINE/CONTINUE无DDR访问合同不变。远端集成回归包含部分成功后SLVERR的同set替换与旧tag恢复，两种context宽度均PASS；不构成长对话或token/s验收。面积、BRAM和时序证据见面积日志7.190。
+### 2026-10-10：Complex 混合 FMA 输出流水与 tag 缓冲复核
+
+共享算术管线在输入有效时保持 II=1：本轮 FP32、FP16 与 fixed stream 的核心计数均满足 `core_issues=core_results=core_eligible`（分别512、128、512项），没有算术内部气泡；FP16 一个 64-bit beat 输出四个 16-bit lane。独立读写 L1 客户端在无回压测试中同时握手1320拍，强回压时901拍。完整任务分别为 FP32 3085、FP16 918、fixed 2908 cycles，输出最大间隔15、10、20拍，说明供数和结果窗口仍带来端到端间隔，不能把核心II=1解释为整任务每拍有输出。
+
+两条 25-bit 响应 tag FIFO 从16项收缩为8项。L1 每客户端最多接受两个排队请求，另有三个 RAM/响应 credit，未退休 tag 的最大数为5；深度8保留余量。普通、强回压独立 stream 和完整 Complex engine 回归均通过，周期与深度16版本相同。OOC 的面积数据记在《NPU面积优化日志》同日条目。
+
+Matrix Direct Array 的 W4A8 M=1/N=16/K=1024 回归 PE steady utilization 为99.9%，长K4864窗口已测98.46%；没有证据支持因当前访存问题削减物理PE。短小或不规则 tile 的利用率会受形状、尾块和启动排空影响，需按具体模型调度测量，不能用峰值计算量替代。

@@ -23,6 +23,12 @@ module tb_npu_complex_engine;
   logic l1_rsp_ready;
   logic [63:0] l1_rsp_rdata;
   logic [2:0] l1_rsp_status;
+  logic l1_write_req_valid, l1_write_req_ready;
+  logic [19:0] l1_write_req_addr;
+  logic [63:0] l1_write_req_wdata;
+  logic [7:0] l1_write_req_wstrb;
+  logic l1_write_rsp_valid, l1_write_rsp_ready;
+  logic [2:0] l1_write_rsp_status;
   logic signed [7:0] expected_byte;
   integer round_index;
   integer hold_index;
@@ -86,48 +92,31 @@ module tb_npu_complex_engine;
     .l1_rsp_valid_i(l1_rsp_valid),
     .l1_rsp_ready_o(l1_rsp_ready),
     .l1_rsp_rdata_i(l1_rsp_rdata),
-    .l1_rsp_status_i(l1_rsp_status)
+    .l1_rsp_status_i(l1_rsp_status),
+    .l1_write_req_valid_o(l1_write_req_valid),
+    .l1_write_req_ready_i(l1_write_req_ready),
+    .l1_write_req_addr_o(l1_write_req_addr),
+    .l1_write_req_wdata_o(l1_write_req_wdata),
+    .l1_write_req_wstrb_o(l1_write_req_wstrb),
+    .l1_write_rsp_valid_i(l1_write_rsp_valid),
+    .l1_write_rsp_ready_o(l1_write_rsp_ready),
+    .l1_write_rsp_status_i(l1_write_rsp_status)
   );
-
-`ifdef COMPLEX_PIPELINED_TEST
-  npu_pipelined_memory_model #(
-    .ADDR_W(20),
-    .MEM_BYTES(1048576), .QUEUE_DEPTH(16), .RESPONSE_LATENCY(1)
+  npu_pipelined_dual_memory_model #(
+    .ADDR_W(20), .MEM_BYTES(1048576), .QUEUE_DEPTH(16)
   ) l1 (
-    .stall_mode_i($test$plusargs("stall")),
-    .clk_i(clk),
-    .reset_n(reset_n),
-    .req_valid_i(l1_req_valid),
-    .req_ready_o(l1_req_ready),
-    .req_write_i(l1_req_write),
-    .req_addr_i(l1_req_addr),
-    .req_wdata_i(l1_req_wdata),
-    .req_wstrb_i(l1_req_wstrb),
-    .rsp_valid_o(l1_rsp_valid),
-    .rsp_ready_i(l1_rsp_ready),
-    .rsp_rdata_o(l1_rsp_rdata),
-    .rsp_status_o(l1_rsp_status)
+    .stall_mode_i($test$plusargs("stall")), .clk_i(clk), .reset_n(reset_n),
+    .read_req_valid_i(l1_req_valid), .read_req_ready_o(l1_req_ready),
+    .read_req_addr_i(l1_req_addr), .read_req_write_i(l1_req_write),
+    .read_req_data_i(l1_req_wdata), .read_req_strb_i(l1_req_wstrb),
+    .read_rsp_valid_o(l1_rsp_valid),
+    .read_rsp_ready_i(l1_rsp_ready), .read_rsp_data_o(l1_rsp_rdata),
+    .read_rsp_status_o(l1_rsp_status),
+    .write_req_valid_i(l1_write_req_valid), .write_req_ready_o(l1_write_req_ready),
+    .write_req_addr_i(l1_write_req_addr), .write_req_data_i(l1_write_req_wdata),
+    .write_req_strb_i(l1_write_req_wstrb), .write_rsp_valid_o(l1_write_rsp_valid),
+    .write_rsp_ready_i(l1_write_rsp_ready), .write_rsp_status_o(l1_write_rsp_status)
   );
-`else
-  npu_single_beat_memory_model #(
-    .ADDR_W(20),
-    .MEM_BYTES(1048576)
-  ) l1 (
-    .clk_i(clk),
-    .reset_n(reset_n),
-    .req_valid_i(l1_req_valid),
-    .req_ready_o(l1_req_ready),
-    .req_write_i(l1_req_write),
-    .req_addr_i(l1_req_addr),
-    .req_wdata_i(l1_req_wdata),
-    .req_wstrb_i(l1_req_wstrb),
-    .req_burst_len_i(8'd0),
-    .rsp_valid_o(l1_rsp_valid),
-    .rsp_ready_i(l1_rsp_ready),
-    .rsp_rdata_o(l1_rsp_rdata),
-    .rsp_status_o(l1_rsp_status)
-  );
-`endif
 
   // Integer ABI golden values from integer_requant.reference_qrequant.
   // Covers INT32 limits, negative ties, and every supported right shift.
