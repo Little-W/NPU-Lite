@@ -3267,3 +3267,11 @@ XC7A200T generic Complex、Vivado 2024.2、Default、10ns/.200ns、2线程的同
 `npu_complex_quant_stream` 的 RNE 收尾只需 32-bit 商和丢弃位，原实现却把 `{value,32'b0}` 做 64-bit 算术右移。改为 32-bit arithmetic quotient，加上低位 remainder/threshold 判定，按原有负数和正数 tie 规则决定是否加一；输出逐项与旧式完全一致。RTL 直连函数对照覆盖所有 0–31 shift、半值上下邻点及 int32 正负边界，共 3,200 个定向情况和 20,000 个随机值；Complex 完整普通/+stall 回归也通过，量化算子任务周期保持不变。
 
 同源 XC7A200T generic Complex OOC（仅 `npu_complex_quant_stream.sv` 不同，Vivado 2024.2、Default、100MHz/10ns/.200ns、2线程）：旧式 **42,734 LUT /29,646 FF /79 DSP /20.5 BRAM36等价**，候选 **42,656 LUT /29,650 FF /79 DSP /20.5 BRAM36等价**，减少 **78 LUT（0.18%）**，FF增加4；setup WNS均+2.157ns、TNS0，未布局 hold均−0.041ns/54端点。收益小但为实测净LUT下降，保留该等价写法。普通/强回压日志及 RTL 定向测试位于远端 `.work/engine_verilator/complex-throughput/` 和 `.work/quant_round_20261010/rtl_equiv.log`；baseline/candidate OOC分别位于 `.work/quant_round_20261010/ooc/` 与 `candidate_ooc/`。baseline/candidate 量化模块 SHA-256 分别为 `ab7c4dea6cb9ffedd626eadd7d61f6b8fe3a7e7d9bc650f6716ecf39ef0c6be5` 与 `6cac23632f3c1c14f0a05e0f7b1886c512181fd97b9d9a69902a97b6735d6abc`。
+
+### 2026-10-10：移除共享 FMA 的冗余末级结果寄存器
+
+共享 FMA 的舍入结果 `result7_q/tag7_q` 已经是同步寄存值，原设计又复制到 `result8_q/tag8_q` 后才对外握手。将 ready/valid 输出级前移到舍入寄存器，删除重复的64-bit结果、tag和valid寄存器；FMA算术、FP32低32-bit格式、FP16四lane打包、clear及反压语义保持不变，流水仍为 II=1。
+
+远端 `mixed-fma-pipeline`、`complex-shared-fma-stream` 普通/+stall、完整 `complex-throughput` 普通/+stall 回归全部通过。四行×256项 FP16 Mixed FMA 为 **1081→1049 cycles**（普通）、**1106→1058 cycles**（强回压）；连续共享核的 eligible/issue/result 计数相等，保持逐拍计算输出。
+
+同源 XC7A200T generic Complex OOC（Vivado 2024.2、Default、100MHz、2线程，唯一源差异为 `npu_mixed_fma_pipeline.sv`）：**42656→42630 LUT（−26）**、**29650→29560 FF（−90）**，DSP79、BRAM36等价20.5不变；setup WNS均 **+2.157ns**，hold均 **−0.041ns/54端点**。这是独立 OOC 的小幅面积下降，不代表 SoC 或板级时序验收。基线/候选FMA源SHA-256为 `6c00c37ecdccf06c7dda4e80e012cfe6a8b9c32d30d229c21cf4fc5d86fe891e` / `3a816cecf45853e43083c137873cad24cabda33087dd4ca1d5fa785ff794cd5b`。报告、源清单与测试日志位于远端 `.work/complex_fma_layout_20261010/{current_ooc,candidate_ooc,round_stage.log,shared_stream_new.log,throughput_new.log}`。

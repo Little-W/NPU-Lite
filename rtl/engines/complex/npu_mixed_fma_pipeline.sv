@@ -238,14 +238,14 @@ module npu_mixed_fma_pipeline #(
     end
   endfunction
 
-  logic v0_q, vi_q, vx_q, vc_q, v1_q, v2_q, v3_q, ve_q, v4_q, v5_q, vl_q, v6_q, vd_q, vp_q, v7_q, v8_q;
+  logic v0_q, vi_q, vx_q, vc_q, v1_q, v2_q, v3_q, ve_q, v4_q, v5_q, vl_q, v6_q, vd_q, vp_q, v7_q;
 
   // A single clock enable stalls the complete pipeline when its output is
   // blocked.  This retains one-result-per-cycle throughput while avoiding a
   // combinational ready chain across every arithmetic stage.
-  wire advance = !v8_q || m_ready_i;
+  wire advance = !v7_q || m_ready_i;
   assign s_ready_o = advance;
-  assign m_valid_o = v8_q;
+  assign m_valid_o = v7_q;
 
   logic fp16_0_q, a_i32_0_q;
   logic [4:0] a_fraction_bits_0_q;
@@ -421,13 +421,10 @@ module npu_mixed_fma_pipeline #(
   logic [15:0] special_result16_p_q [0:3];
   logic [TAG_WIDTH-1:0] tagp_q;
 
-  logic fp16_7_q;
   logic [63:0] result7_q;
   logic [TAG_WIDTH-1:0] tag7_q;
-  logic [63:0] result8_q;
-  logic [TAG_WIDTH-1:0] tag8_q;
-  assign m_result_o = result8_q;
-  assign m_tag_o = tag8_q;
+  assign m_result_o = result7_q;
+  assign m_tag_o = tag7_q;
 
   /*
    * FP32 and FP16 execution are mutually exclusive.  Reuse the wider sticky
@@ -484,16 +481,15 @@ module npu_mixed_fma_pipeline #(
       v1_q <= 1'b0; v2_q <= 1'b0;
       v3_q <= 1'b0; ve_q <= 1'b0; v4_q <= 1'b0; v5_q <= 1'b0;
       vl_q <= 1'b0; v6_q <= 1'b0; vd_q <= 1'b0; vp_q <= 1'b0;
-      v7_q <= 1'b0; v8_q <= 1'b0;
+      v7_q <= 1'b0;
     end else if (clear_i) begin
       v0_q <= 1'b0; vi_q <= 1'b0; vx_q <= 1'b0; vc_q <= 1'b0;
       v1_q <= 1'b0; v2_q <= 1'b0;
       v3_q <= 1'b0; ve_q <= 1'b0; v4_q <= 1'b0; v5_q <= 1'b0;
       vl_q <= 1'b0; v6_q <= 1'b0; vd_q <= 1'b0; vp_q <= 1'b0;
-      v7_q <= 1'b0; v8_q <= 1'b0;
+      v7_q <= 1'b0;
     end else begin
       if (advance) begin
-        v8_q <= v7_q;
         v7_q <= vp_q;
         vp_q <= vd_q;
         vd_q <= v6_q;
@@ -1069,7 +1065,7 @@ module npu_mixed_fma_pipeline #(
       logic [24:0] rounded32;
       logic inc32, sub32;
       integer e32;
-      fp16_7_q <= fp16_p_q; tag7_q <= tagp_q;
+      tag7_q <= tagp_q;
       result7_q <= 64'd0;
       if (!fp16_p_q && special32_p_q)
         result7_q[31:0] <= special_result32_p_q;
@@ -1134,11 +1130,6 @@ module npu_mixed_fma_pipeline #(
                 {sign16_p_q[lane], 5'(lane_exp + 15), mant[9:0]};
         end
       end
-    end
-
-    if (advance && v7_q) begin
-      result8_q <= fp16_7_q ? result7_q : {32'd0, result7_q[31:0]};
-      tag8_q <= tag7_q;
     end
   end
 endmodule
