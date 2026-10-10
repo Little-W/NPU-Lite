@@ -134,7 +134,7 @@ module npu_complex_fp32_sum_stream (
   wire tag_is_write = tag_m_data[20];
   wire [19:0] tag_addr = tag_m_data[19:0];
 
-  npu_sync_fifo #(.WIDTH(21), .DEPTH(16)) u_request_tag_fifo (
+  npu_sync_fifo #(.WIDTH(21), .DEPTH(8)) u_request_tag_fifo (
     .clk_i(clk_i),
     .reset_n(reset_n),
     .clear_i(task_start),

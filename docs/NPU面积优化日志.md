@@ -3282,3 +3282,19 @@ Mixed-FMA 读、写客户端分别最多承受 L1 已准入但尚未退休的五
 严格同源 XC7A200T generic Complex OOC（Vivado 2024.2、Default、100MHz/10ns/.200ns、2线程，仅该 Mixed-FMA RTL 文件不同）显示深度16基线 **42,630 LUT /29,560 FF**，深度8候选 **42,269 LUT /29,171 FF**：减少 **361 LUT、389 FF**，DSP79与 BRAM16+9 不变。setup WNS 均 **+2.157ns、TNS 0**；未布局 hold WHS 均 **−0.041ns**，THS −0.708→−0.688ns、失败端点54→46。因而保留深度8配置；这只是 Complex OOC 收益，不代表 SoC 全局面积或布局布线时序通过。
 
 OOC 其他输入 SHA-256 清单逐项相同。候选 `npu_complex_mixed_fma_stream.sv` SHA-256 为 `b54fe831f2a9115b5e1b3ece0f14058bf3656853c156859d59a50113a3fd5fd2`；报告与基线、候选源清单保存在远端 `.work/complex_tag_fifo_20261010/{baseline_ooc,candidate_fifo8_ooc}/`。矩阵 M=1/N=16/K=1024 的 Verilator PE steady utilization 为99.9%，当前没有删减矩阵 PE 的证据；Complex 算术核在有效输入窗口 issue/eligible/result 相等，任务级输出间隔仍受 L1 供数节奏影响。
+
+### 2026-10-10：Matrix requant overflow 检测候选判负
+
+尝试复用已经计算出的 arithmetic-shift quotient 来判断 INT35 饱和溢出，以删除每 lane 的 64-bit sign-mismatch prefix 和可变前缀索引。400 个 random symmetric-A8 向量逐项等价，Direct Array 长 K、grouped W4A8 及边界回归也通过。但同一 Vivado 2024.2、XC7A200T、100MHz、2-lane/W4A8 参数 OOC 显示基线 **791 LUT / 1,499 FF / 6 DSP**，候选 **869 LUT / 1,499 FF / 6 DSP**，增加 **78 LUT**；两者 WNS +4.858ns、WHS +0.071ns。因为高位 quotient 检查要求综合保留额外 barrel-shift 输出，面积变差，候选已撤回，不进入生产 RTL。
+
+复现文件与报告位于 `.work/throughput_review_20261010/requant_ooc/`，Verilator 回归位于 `.work/throughput_review_20261010/`。这说明 RTL 表达式行数变少并不保证 LUT 下降；本轮没有新的正向 Matrix 面积结果，也不支持削减当前计算窗口利用率超过95%的 PE。
+
+### 2026-10-10：Complex 双结果 FIFO 缩为单项候选判负
+
+为减少两路宽 FMA 结果缓冲的冗余，尝试将 `u_fma0_result_fifo`、`u_fma1_result_fifo` 从深度2改为深度1，并保留 `CUT_READY` 的寄存边界。完整 Complex `complex-throughput` 普通及 `+stall` 回归通过；FP32/FP16/fixed 长流周期分别保持 **3600/1049/3329**（普通）和 **3604/1058/3358**（强回压），没有观察到任务周期或结果差异。该回归覆盖有回压情形，但不构成任意持续 L1 停顿下的 buffer 深度充分性证明。
+
+同源远端 XC7A200T generic Complex OOC（Vivado 2024.2、Default、100MHz/10ns/.200ns、2线程，仅顶层 FIFO 深度不同）：深度2基线 **42,630 LUT /29,560 FF /79 DSP**，深度1候选 **42,703 LUT /29,402 FF /79 DSP**。候选减少158 FF，却增加73 LUT；setup WNS 从 **+2.157ns** 降至 **+2.147ns**，hold WHS 均为 **−0.041ns**，hold 失败端点从54增至99、THS 从−0.708ns恶化至−1.104ns。因此撤回候选，保留两项缓冲以维持面积和时序表现。源、报告及日志位于 `.work/complex_result_fifo_depth1_20261010/` 和 `.work/logs/complex_result_fifo_depth1_{baseline,candidate}_20261010.log`。本次不产生生产 RTL 面积收益，也没有理由削减当前算术 lane；继续优化应针对算术与控制逻辑本身，而非破坏稳态输出和回压边界。
+
+### 2026-10-11：FP32_SUM 请求标签 FIFO 小幅缩深
+
+将 FP32_SUM 请求标签 FIFO 深度从16减到8。完整 Complex 普通/强回压回归通过，三条 FP32/FP16/fixed 测试流的任务周期保持不变（3600/1049/3329 与 3604/1058/3358）。严格同源 XC7A200T generic Complex OOC（Vivado 2024.2、Default、100MHz/10ns/.200ns、2线程，仅 `npu_complex_fp32_sum_stream.sv` 不同）由 **42,630 LUT /29,560 FF /79 DSP** 降至 **42,622 LUT /29,557 FF /79 DSP**，减少8 LUT和3 FF；setup WNS均为+2.157ns、TNS为0，未布局 hold 均为−0.041ns。收益很小，不改变总面积判断，也不代表 SoC/板级时序验收。基线和候选报告位于远端 `.work/complex_sum_tag_depth8_20261011/{baseline,candidate}/`。
