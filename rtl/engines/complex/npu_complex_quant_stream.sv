@@ -58,6 +58,7 @@ module npu_complex_quant_stream (
   state_t state_q;
 
   logic [7:0] opcode_q;
+  logic qadd_active_q;
   logic [1:0] src0_dtype_q, src1_dtype_q, dst_dtype_q;
   logic [19:0] src0_base_q, src1_base_q, dst_base_q, qparams_base_q;
   logic [8:0] length_q, block_base_q;
@@ -78,7 +79,7 @@ module npu_complex_quant_stream (
   logic error_q;
 
   wire task_start = task_valid_i && task_ready_o;
-  wire qadd_mode = opcode_q == NPU_COMPLEX_ADD_RESCALE;
+  wire qadd_mode = qadd_active_q;
   wire qmul_mode = opcode_q == NPU_COMPLEX_MUL_RESCALE;
   wire requant_mode = opcode_q == NPU_COMPLEX_REQUANTIZE;
   wire [3:0] block_elements = dst_dtype_q == NPU_DTYPE_INT8 ? 4'd8 : 4'd4;
@@ -208,15 +209,13 @@ module npu_complex_quant_stream (
         case (issue_phase)
           2'd0: begin
             q31_req_value[lane] =
-                ($signed(issue_src0[lane]) + $signed(qparam_q[1])) <<<
-                qparam_q[10][4:0];
+                $signed(issue_src0[lane]) + $signed(qparam_q[1]);
             q31_req_multiplier[lane] = $signed(qparam_q[4]);
             q31_req_shift[lane] = $signed(qparam_q[7][5:0]);
                    end
           2'd1: begin
             q31_req_value[lane] =
-                ($signed(issue_src1[lane]) + $signed(qparam_q[2])) <<<
-                qparam_q[10][4:0];
+                $signed(issue_src1[lane]) + $signed(qparam_q[2]);
             q31_req_multiplier[lane] = $signed(qparam_q[5]);
             q31_req_shift[lane] = $signed(qparam_q[8][5:0]);
           end
@@ -243,14 +242,21 @@ module npu_complex_quant_stream (
                        compute_issue_q < total_compute_ops &&
                        qadd_issue_dependency_ready;
   logic [4:0] q31_req_tag [0:1];
-  logic q31_input_valid_q, q31_s0_valid_q, q31_s1_valid_q;
+  logic q31_input_valid_q, q31_mul_valid_q, q31_s0_valid_q;
+  logic q31_s1_valid_q;
   logic q31_s2_valid_q, q31_rsp_valid_q;
   logic signed [31:0] q31_input_value_q [0:1];
+  logic [4:0] q31_input_left_shift_q [0:1];
   logic signed [31:0] q31_input_center0_q [0:1];
   logic signed [31:0] q31_input_center1_q [0:1];
   logic signed [31:0] q31_input_multiplier_q [0:1];
   logic signed [5:0] q31_input_shift_q [0:1];
   logic [4:0] q31_input_tag_q [0:1];
+  logic signed [31:0] q31_mul_value_q [0:1];
+  logic signed [31:0] q31_mul_multiplier_q [0:1];
+  logic signed [5:0] q31_mul_shift_q [0:1];
+  logic [4:0] q31_mul_tag_q [0:1];
+  logic signed [31:0] q31_mul_product_q [0:1];
   logic q31_s1_saturate_q [0:1];
   logic signed [31:0] q31_s0_value_q [0:1];
   logic signed [31:0] q31_s0_multiplier_q [0:1];
@@ -283,7 +289,7 @@ module npu_complex_quant_stream (
 
   logic signed [31:0] q31_high_next [0:1];
   logic signed [31:0] q31_input_product [0:1];
-  logic signed [31:0] q31_input_value_next [0:1];
+  logic signed [31:0] q31_mul_value_next [0:1];
   always_comb begin
     for (int lane = 0; lane < 2; lane++) begin
       q31_req_tag[lane] = {issue_phase, issue_element[lane]};
@@ -294,13 +300,13 @@ module npu_complex_quant_stream (
       q31_input_product[lane] =
           q31_input_center0_q[lane] * q31_input_center1_q[lane];
       if (qmul_mode) begin
-        q31_input_value_next[lane] = q31_input_shift_q[lane] > 0
-            ? q31_input_product[lane] <<< q31_input_shift_q[lane][4:0]
-            : q31_input_product[lane];
+        q31_mul_value_next[lane] = q31_mul_shift_q[lane] > 0
+            ? q31_mul_product_q[lane] <<< q31_mul_shift_q[lane][4:0]
+            : q31_mul_product_q[lane];
       end else begin
-        q31_input_value_next[lane] = q31_input_shift_q[lane] > 0
-            ? q31_input_value_q[lane] <<< q31_input_shift_q[lane][4:0]
-            : q31_input_value_q[lane];
+        q31_mul_value_next[lane] = q31_mul_shift_q[lane] > 0
+            ? q31_mul_value_q[lane] <<< q31_mul_shift_q[lane][4:0]
+            : q31_mul_value_q[lane];
       end
     end
   end
@@ -308,17 +314,24 @@ module npu_complex_quant_stream (
   always_ff @(posedge clk_i or negedge reset_n) begin
     if (!reset_n) begin
       q31_input_valid_q <= 1'b0;
+      q31_mul_valid_q <= 1'b0;
       q31_s0_valid_q <= 1'b0;
       q31_s1_valid_q <= 1'b0;
       q31_s2_valid_q <= 1'b0;
       q31_rsp_valid_q <= 1'b0;
       for (int lane = 0; lane < 2; lane++) begin
         q31_input_value_q[lane] <= 32'sd0;
+        q31_input_left_shift_q[lane] <= 5'd0;
         q31_input_center0_q[lane] <= 32'sd0;
         q31_input_center1_q[lane] <= 32'sd0;
         q31_input_multiplier_q[lane] <= 32'sd0;
         q31_input_shift_q[lane] <= 6'sd0;
         q31_input_tag_q[lane] <= 5'd0;
+        q31_mul_value_q[lane] <= 32'sd0;
+        q31_mul_multiplier_q[lane] <= 32'sd0;
+        q31_mul_shift_q[lane] <= 6'sd0;
+        q31_mul_tag_q[lane] <= 5'd0;
+        q31_mul_product_q[lane] <= 32'sd0;
         q31_s1_saturate_q[lane] <= 1'b0;
         q31_s0_value_q[lane] <= 32'sd0;
         q31_s0_multiplier_q[lane] <= 32'sd0;
@@ -335,19 +348,24 @@ module npu_complex_quant_stream (
       end
     end else if (state_q != ST_COMPUTE) begin
       q31_input_valid_q <= 1'b0;
+      q31_mul_valid_q <= 1'b0;
       q31_s0_valid_q <= 1'b0;
       q31_s1_valid_q <= 1'b0;
       q31_s2_valid_q <= 1'b0;
       q31_rsp_valid_q <= 1'b0;
     end else begin
       q31_input_valid_q <= q31_req_valid;
-      q31_s0_valid_q <= q31_input_valid_q;
+      q31_mul_valid_q <= q31_input_valid_q;
+      q31_s0_valid_q <= q31_mul_valid_q;
       q31_s1_valid_q <= q31_s0_valid_q;
       q31_s2_valid_q <= q31_s1_valid_q;
       q31_rsp_valid_q <= q31_s2_valid_q;
       for (int lane = 0; lane < 2; lane++) begin
         if (q31_req_valid) begin
           q31_input_value_q[lane] <= q31_req_value[lane];
+          q31_input_left_shift_q[lane] <=
+              qadd_mode && issue_phase != 2'd2
+                  ? qparam_q[10][4:0] : 5'd0;
           q31_input_center0_q[lane] <=
               $signed(issue_src0[lane]) + $signed(qparam_q[1]);
           q31_input_center1_q[lane] <=
@@ -357,11 +375,20 @@ module npu_complex_quant_stream (
           q31_input_tag_q[lane] <= q31_req_tag[lane];
         end
         if (q31_input_valid_q) begin
-          q31_s0_value_q[lane] <= q31_input_value_next[lane];
-          q31_s0_multiplier_q[lane] <= q31_input_multiplier_q[lane];
-          q31_s0_exponent_q[lane] <= q31_input_shift_q[lane] > 0
-              ? 5'd0 : 5'(-q31_input_shift_q[lane]);
-          q31_s0_tag_q[lane] <= q31_input_tag_q[lane];
+          q31_mul_product_q[lane] <= q31_input_product[lane];
+          q31_mul_value_q[lane] <= q31_input_left_shift_q[lane] != 0
+              ? q31_input_value_q[lane] <<< q31_input_left_shift_q[lane]
+              : q31_input_value_q[lane];
+          q31_mul_multiplier_q[lane] <= q31_input_multiplier_q[lane];
+          q31_mul_shift_q[lane] <= q31_input_shift_q[lane];
+          q31_mul_tag_q[lane] <= q31_input_tag_q[lane];
+        end
+        if (q31_mul_valid_q) begin
+          q31_s0_value_q[lane] <= q31_mul_value_next[lane];
+          q31_s0_multiplier_q[lane] <= q31_mul_multiplier_q[lane];
+          q31_s0_exponent_q[lane] <= q31_mul_shift_q[lane] > 0
+              ? 5'd0 : 5'(-q31_mul_shift_q[lane]);
+          q31_s0_tag_q[lane] <= q31_mul_tag_q[lane];
         end
         if (q31_s0_valid_q) begin
           q31_product_q[lane] <=
@@ -558,6 +585,7 @@ module npu_complex_quant_stream (
     if (!reset_n) begin
       state_q <= ST_IDLE;
       opcode_q <= 8'd0;
+      qadd_active_q <= 1'b0;
       src0_dtype_q <= NPU_DTYPE_INT8;
       src1_dtype_q <= NPU_DTYPE_INT8;
       dst_dtype_q <= NPU_DTYPE_INT8;
@@ -591,6 +619,7 @@ module npu_complex_quant_stream (
     end else begin
       if (task_start) begin
         opcode_q <= opcode_i;
+        qadd_active_q <= opcode_i == NPU_COMPLEX_ADD_RESCALE;
         src0_dtype_q <= src0_dtype_i;
         src1_dtype_q <= src1_dtype_i;
         dst_dtype_q <= dst_dtype_i;

@@ -3253,3 +3253,11 @@ FP16/FP32 共用 FMA 时，若每个对外结果槽只有 32 bit，一个 64-bit
 本轮另做了更激进的量化算术复用候选：让 QADD/QMUL/REQUANT 退出双路 packed Q31 流，改走已有通用标量控制器。候选 Complex OOC 为 **37,505 LUT /24,963 FF /446 LUTRAM /20.5 BRAM36等价**，相对7.235生产折叠基线少约 **3,189 LUT**。完整 Complex normal 与 stall 回归通过；额外96组随机合法参数、共3,072个输出字的逐字 ABI 对照无差异。面积下降是真实的，但吞吐不满足模型任务：256元素 QADD INT8 **1,199→6,797 cycles**、QADD INT16 **1,999→6,861**、QMUL INT8 **559→5,000**、QMUL INT16 **975→5,064**、INT32→INT8 REQUANT **623→4,041**、INT16原位REQUANT **911→4,169**。已有完整 token opcode 账本中 REQUANT/QADD/QMUL 占 Complex 工作量 **91.68%**，故这项会把面积节省换成主路径严重降速，判负撤回，不设为默认；生产仍使用专用双 lane packed Q31 通路。候选和逐字比较证据在远端 `.work/complex_quant_reuse_20261010/`。
 
 SoC核心OOC流程在同一轮复核发现：Vivado 2024.2 对 `-mode out_of_context` 顶层时钟报告要求输入端口设置 `HD.CLK_SRC`，否则无法生成有效 setup 报告。接受脚本已为 `soc_core` scope 加上 A200 对应 `BUFGCTRL_X0Y0` 时钟源，并扩展 Tcl 回归；这只修正综合流程约束，不改 CPU/SoC RTL 或时钟周期。Tcl回归通过，generic NPU、100 MHz、2线程整机重综合已在远端启动，日志 `.work/logs/soc_fpga_100mhz_complex_current_generic_20261010.log`；完成前不声称100 MHz可部署。
+
+### 2026-10-10：Complex Q31 预移位与乘法分拍
+
+将 QADD 的输入左移从乘法器输入组合路径移到前一拍寄存，再把 Q31 乘积与 QADD/QMUL 的值、multiplier、shift 和 tag 一起送入后续阶段。该修改只增加流水寄存，不改变两lane每拍接收能力、scale/round/saturate 顺序或外部请求 ABI。远端 `complex-throughput` normal 与 `+stall` 全部通过；QADD、QMUL、REQUANT 数值检查通过，FP32/FP16/fixed mixed 长任务仍分别为 3860/1212/3720 cycles（normal）和 4130/1402/3899 cycles（强回压），与基线完全一致。
+
+XC7A200T generic Complex、Vivado 2024.2、Default、10ns/.200ns、2线程的同源 OOC：HEAD 量化基线 **41,228 LUT /27,402 FF /78 DSP /16 RAMB36+9 RAMB18**；候选 **40,694 LUT /27,541 FF /78 DSP /16 RAMB36+9 RAMB18**，减少 **534 LUT（1.30%）**、增加139 FF。setup slack **+1.285→+2.147ns**，hold仍为−0.041ns。OOC Tcl 对两边都发出缺少 `HD.CLK_SRC` 的 warning，因此这些数值只作同条件 A/B，不构成SoC/板级100MHz闭合证明；完整 SoC 综合与部署目标继续单独验收。
+
+候选 SHA-256 `ab7c4dea6cb9ffedd626eadd7d61f6b8fe3a7e7d9bc650f6716ecf39ef0c6be5`，基线量化模块 SHA-256 `f8d73278b455f1370ac76bf76d0370bbb983a31e35499bb67eb679f64b814427`；其余 Complex OOC 源相同。远端日志为 `.work/logs/complex_q31_pipeline_worktree_20261010.log`、`.work/logs/complex_q31_pipeline_candidate_ooc_20261010.log` 和 `.work/logs/complex_q31_pipeline_baseline_ooc_20261010.log`；两套报告位于 `.work/complex_q31_pipeline_worktree_20261010/{candidate_ooc,baseline_ooc}/`。
