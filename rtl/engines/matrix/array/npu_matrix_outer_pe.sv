@@ -87,13 +87,18 @@ module npu_matrix_outer_pe #(
   logic product_valid_q;
 
   // 每组只有两个真实叶产品；公共流水载荷为四组 signed 17-bit 部分和。
-  logic signed [16:0] group_term_comb [0:3][0:1];
-  logic signed [16:0] group_sum_comb [0:3];
+  npu_matrix_pair_partial_t group_term_comb [0:3][0:1];
+  npu_matrix_pair_partial_t group_sum_comb [0:3];
   logic signed [17:0] int8_lane_sum_comb [0:1];
   logic signed [18:0] int8_combined_contribution;
   logic signed [17:0] int16_cross_sum_comb;
   logic signed [31:0] int16_product_comb;
-  npu_matrix_accum_add_word_t contribution_comb;
+  // 各 dtype 共用一个贡献端口；位宽由累加组织决定，不随运行时精度切换。
+  // 正式通用阵列直接使用 48 bit，避免先扩到 64 bit 再截回 48 bit。
+  // W4A8 独立组织暂存两条 24-bit lane，折叠后再扩展到实际状态位宽。
+  localparam int unsigned CONTRIBUTION_BITS = W4A8_ONLY ? 48 : ACCUM_STATE_BITS;
+  typedef logic [CONTRIBUTION_BITS-1:0] contribution_word_t;
+  contribution_word_t contribution_comb;
   logic signed [24:0] w4a8_folded_contribution;
 
   // 64 个逻辑上下文组织为四个 16-entry bank，较小配置使用单个 bank。
@@ -291,14 +296,14 @@ module npu_matrix_outer_pe #(
     end
   end
 
-  /* Pack the per-cycle contribution into two signed accumulator lanes. */
+  // 通用模式输出一个 dot contribution；仅 W4A8-only 保留两条紧排的 24-bit lane。
   always @* begin
     int8_lane_sum_comb[0] = 18'sd0;
     int8_lane_sum_comb[1] = 18'sd0;
     int8_combined_contribution = 19'sd0;
     int16_cross_sum_comb = 18'sd0;
     int16_product_comb = 32'sd0;
-    contribution_comb = 64'd0;
+    contribution_comb = '0;
 
     case (product_tree_dtype)
       NPU_DTYPE_INT8: begin
@@ -318,11 +323,11 @@ module npu_matrix_outer_pe #(
             {{6{int8_lane_sum_comb[1][17]}}, int8_lane_sum_comb[1]};
         end else begin
           contribution_comb =
-            {{45{int8_combined_contribution[18]}},
+            {{(CONTRIBUTION_BITS-19){int8_combined_contribution[18]}},
              int8_combined_contribution};
         end
       end
-      NPU_DTYPE_INT4: contribution_comb = 64'd0;
+      NPU_DTYPE_INT4: contribution_comb = '0;
       default: begin
         int16_cross_sum_comb =
           $signed({group_sum_comb[1][16], group_sum_comb[1]}) +
@@ -334,7 +339,7 @@ module npu_matrix_outer_pe #(
           ($signed({{17{group_sum_comb[3][16]}},
                     group_sum_comb[3]}) <<< 16));
         contribution_comb =
-          {{32{int16_product_comb[31]}}, int16_product_comb};
+          {{(CONTRIBUTION_BITS-32){int16_product_comb[31]}}, int16_product_comb};
       end
     endcase
   end

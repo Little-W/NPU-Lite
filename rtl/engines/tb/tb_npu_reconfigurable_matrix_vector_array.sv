@@ -531,6 +531,7 @@ module tb_npu_reconfigurable_matrix_vector_array;
     if ($bits(dut.g_pe[0].u_pe.operand_a_i) != 64 ||
         $bits(dut.g_pe[0].u_pe.operand_b_i) != 32 ||
         $bits(dut.g_pe[0].u_pe.group_pair01_q) != 68 ||
+        $bits(dut.g_pe[0].u_pe.contribution_comb) != 48 ||
         $bits(dut.g_pe[0].u_pe.active_contribution) != 48 ||
         $bits(dut.g_pe[0].u_pe.lane_accum_sum) != 48 ||
         $bits(dut.g_pe[0].u_pe.accum_o) != 48 ||

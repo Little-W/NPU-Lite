@@ -62,7 +62,9 @@ module npu_matrix_w4a8_lane_width_check #(
   initial begin
     done_o = 0;
     if ($bits(dut.operand_a_i) + $bits(dut.operand_b_i) != 96 ||
-        $bits(dut.accum_o) != 48 || $bits(dut.accum_load_value_i) != 48)
+        $bits(dut.accum_o) != 48 || $bits(dut.accum_load_value_i) != 48 ||
+        $bits(dut.contribution_comb) !=
+          ((W4_ONLY || (PRODUCT_PIPE && CONTEXTS == 64)) ? 48 : 64))
       $fatal(1, "W4A8 configuration changed the shared port capacity");
     repeat (3) @(negedge clk_i); reset_n = 1;
     @(negedge clk_i); clear = 1;

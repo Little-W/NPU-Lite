@@ -7127,3 +7127,20 @@ mixed FMA 或既有 legacy 路径执行，独立 `npu_complex_fp32_add_stream` �
 48-bit 累加读出、饱和语义和通用精度不变。单阶段独占字段候选则把 Complex 的 46 项
 字段直接接入唯一写入阶段；离线逐项检查了非所属状态的保持默认值。两者均需等待
 完整回归与 OOC 门禁，不能把候选设计描述当作功能或资源已经通过的证据。
+
+
+### 2026-10-11：Matrix 共享贡献载荷直接匹配累加状态
+
+正式通用阵列原来将每拍贡献扩成 64 bit，再截回实际 48-bit 累加边界。现按实例的
+累加组织定义私有 contribution 宽度，正式阵列直接采用 48 bit；独立通用寄存器 PE 的
+64-bit 配置保留，W4A8-only 的两条 signed 24-bit lane 仍紧排为 48 bit。
+模式切换不改变公共 A 64/B 32-bit 数据端口、八叶 96-bit 产品、68-bit pair 流水或
+四个公共 48-bit bank 结果。两项组合 pair 信号统一使用 package 的 signed 17-bit 类型。
+没有改变指令、内存布局、流水级、MAC 数和握手时序。
+
+远端九目标回归及独立 -O3 十二配置端口断言全部退出 0；含 9,384 次读出、56,400 次
+乘法、160,064 次 pair 对照、30,000 次填充位检查、384 次 full48 seed/overflow 和
+400,000 拍多精度 PE 流水。实际 array 实例新增 contribution=48-bit 断言。
+同条件 125 MHz OOC 资源与 setup/hold 指标均复现生产基线，因此采用代码结构整理，
+不声明面积收益；hold 尚未通过。设计推导见《Matrix多位宽共享端口与数值边界审查》
+第 13 节，源码与日志见 `.work/matrix_contribution_width_20261011/`。

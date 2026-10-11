@@ -369,3 +369,53 @@ $$
 改进，但不宣称额外 LUT 收益，也不宣称 hold 或全 SoC 部署已经通过。
 综合源码 SHA 保留在各 OOC 目录；合入 RTL 仅在已测试候选基础上修正一条已失效的
 “统一函数扩展”中文注释，不改变冻结候选的算术、寄存或握手逻辑。
+
+
+## 13. 正式阵列贡献载荷直接匹配 48-bit 累加边界
+
+数据端口总宽应按相同物理边界核对；符号模式、valid、context 等控制信号另计。
+PE A/B 数据入口固定 64+32=96 bit；八个 4×8 叶的数据入口为 8×(4+8)=96 bit，
+八个原始完整乘积也是 8×12=96 bit。不同精度改变切片复用、广播与位权，不新增数据端口。
+
+此次发现正式通用阵列的 per-cycle contribution 原来固定为 64 bit，之后只取低 48 bit
+进入 48-bit 累加状态。候选把 contribution 的定宽直接绑定到当前实例的累加组织。
+这是生成时的私有表示选择，不是按每条指令的 dtype 切换端口宽度。
+
+| 固定边界 | 正式通用阵列 | 独立通用寄存器 PE | W4A8-only |
+| --- | --- | --- | --- |
+| PE A/B 数据输入 | 96 bit | 96 bit | 96 bit |
+| 八叶原始乘积 | 96 bit | 96 bit | 96 bit |
+| 四组 pair partial | 68 bit | 68 bit | 68 bit |
+| 每拍 contribution | 48 bit | 64 bit | 两条 signed 24-bit lane，紧排为 48 bit |
+| 私有累加状态 | 48 bit | 64 bit，另存 seed | 非 compact 两条 24-bit lane；compact 折叠为 33 bit |
+| 每个公共结果端口 | signed 48 bit | signed 48 bit | signed 48 bit |
+
+正式通用阵列的低精度 dot contribution 为 signed 19 bit，INT16 单乘积为 signed 32 bit。
+二者均能无损符号扩展到 48 bit。因此令 c 为本拍贡献，
+
+$$
+\operatorname{sext}_{64}(c)[47:0]=\operatorname{sext}_{48}(c),\qquad
+R'=(R+c)\bmod 2^{48}
+$$
+
+在原来的 seed、wrap、shift 合同下保持不变。W4A8-only 的两条 lane 必须先分别解释符号
+再折叠，不能把紧排的 48 bit 误读为一个 signed 48-bit 数。原 64-bit 分段加法器的模块合同
+仍保留，用于对应独立配置；不将它误记成正式 Direct 的实际累加位宽。
+
+两项 17-bit pair 组合信号同时改用 `npu_matrix_pair_partial_t`，保证组合生产端与寄存消费端
+使用同一 signed 类型。没有新增流水级、变更 RAM 字格式、指令 ABI、MAC 数或任务等待拍。
+隔离候选位于 `.work/matrix_contribution_width_20261011/`，全部编译/仿真/综合在远端执行。
+
+九个远端回归目标退出 0：十二配置数值检查、叶/pair/填充位合同、多精度 lane 格式、
+400,000 拍 PE 流水、W4A8 seed、full48 seed/overflow、array context、Matrix 与 Direct Array。
+另以 `-O3` 单独运行十二配置的 contribution 位宽断言，退出 0。
+数值证据为 9,384 次十二配置读出、56,400 次乘法、160,064 次 pair partial、30,000 次
+填充位独立性和 384 次 full48 seed/overflow 检查。公开四个 48-bit bank 读出是不同
+上下文，不是为了凑宽而复制同一个结果。综合与正式采用状态另以实际最终报告补充。
+
+最终同条件通用 125 MHz Default OOC 已完成：**43,603 LUT / 37,222 FF / 0 LUTRAM /
+29.5 BRAM tiles / 71 DSP**，与生产基线相同；setup **WNS +0.039 ns / TNS 0**，
+hold **WHS −0.011 ns / THS −0.171 ns / 16 个失败端点**，也保持原值。采用本项为
+经过数值和综合复核的位宽/结构整理，不声明新增 LUT 收益或全部时序约束通过。
+合入代码与冻结候选除中文注释、测试诊断文字外的表达式等价检查另存
+`adopted_source_equivalence.json`；实际 OOC 源码 SHA 和配置由综合脚本保存。

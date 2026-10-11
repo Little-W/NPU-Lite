@@ -14,6 +14,7 @@ package npu_engine_pkg;
   typedef logic [11:0] npu_matrix_cell_product_t;
   // 合并两个叶产品后统一保存 signed 17 bit；INT16 的低 byte 无符号积需容纳 65025。
   typedef logic signed [16:0] npu_matrix_pair_partial_t;
+  // 独立 64-bit 分段加法器的载荷；正式 Direct 的折叠累加状态和贡献均为 48 bit。
   typedef logic [63:0] npu_matrix_accum_add_word_t;
   typedef logic signed [47:0] npu_matrix_accum_result_t;
   // 十六条逻辑 lane 的输入面板和结果载荷均固定，精度切换只改变有效切片。
