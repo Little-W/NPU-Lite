@@ -3391,3 +3391,17 @@ burst 边界计算前移/分级，并保持连续 beat 窗口；没有通过改 
 长组 K=4864、回压与最终响应错误排空已通过。正向代码已提交主仓库 `cffa11c`；本节补记综合证据。
 日志：`.work/group_control_mux_ab_20261011/{baseline,candidate}/`。OOC 缺少板级 I/O 约束且 hold 未过，
 只能证明面积下降和 setup 方向改善，不能宣称 70k 目标、全 SoC 100 MHz 或 FPGA 部署完成。
+
+
+### 2026-10-11 Complex 单阶段返回直连反例
+
+对标量 Complex 控制器的 46 个单阶段拥有字段，尝试直接使用对应阶段的保持/更新返回，删除父层
+第二次 case 选择。全部 64 状态编码×32 组随机记录的新旧组合对照通过，并检查了 LUT 写入副作用；
+普通任务、回压 continuous-stream 和 norm input-cache 完整远端回归退出 0。
+
+但冻结控制器 OOC 判负：`INPUT_STABLE_FOR_TASK=1`、其余 generic 功能全部保留，相同 100 MHz/.2 ns、
+Default/threads2 下，**12,258→12,519 LUT (+261)**、3,362→3,368 FF；setup +2.637→+2.653 ns，
+hold 同为 +.054 ns。该 standalone controller 范围含完整通用输入，不等于整引擎 hierarchy 的 controller
+数字，更不能据 0.016 ns 的变化宣称改善足以抵消面积增长。已恢复生产控制器，不合入候选代码。
+证据 `.work/complex_control_mux_ab_20261011/`，baseline/candidate/equivalence/regression 均退出 0。
+这也表明描述语法简化的效果依赖综合边界；Matrix 的 -1,537 LUT 不能直接推广到另一个控制器。
