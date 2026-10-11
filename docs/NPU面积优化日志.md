@@ -3785,3 +3785,52 @@ Complex 三项均为 446 LUTRAM、20.5 BRAM tiles、79 DSP；hold 均 −0.041/�
 `.work/complex_control_onehot_20261011/`、`.work/complex_control_onehot_bitdecode_20261011/`、
 `.work/complex_dead_add_delete_only_20261011/`。后续改用紧凑执行阶段编码、单阶段独占字段
 直接连接，以及按拓扑成组读出 PE 上下文；新候选资源报告尚未完成，不能记为面积正向。
+
+
+### 2026-10-11：紧凑阶段编码与单阶段字段直连的最终资源复核
+
+冻结通用 OOC，XC7A200T-3、125 MHz、uncertainty 0.200 ns、Default、2 threads。
+Matrix 生产基线为 43,603 LUT / 37,222 FF / setup WNS +0.039 ns；Complex 生产基线
+为 46,974 LUT / 29,497 FF / setup WNS −0.170 ns。全部候选功能回归退出 0，
+下表为已完成的综合报告，不能把功能通过解释为面积或时序通过。
+
+| 候选 | LUT / FF | setup WNS / TNS（ns）/ 失败端点 | 对生产基线的 LUT 变化 |
+| --- | --- | --- | --- |
+| Matrix GROUP_REQUANT：7-bit 状态按四个执行阶段重排，以高两位选择子步骤 | 43,989 / 37,239 | −0.459 / −6.596 / 37 | +386 |
+| Complex legacy：7-bit 状态按五个执行阶段重排，以高三位选择子步骤 | 47,811 / 29,539 | −0.533 / −35.421 / 129 | +837 |
+| Complex legacy：46 项仅由单一阶段写入的字段直接连接该阶段，移除外层状态 mux | 47,560 / 29,506 | −1.127 / −58.194 / 83 | +586 |
+
+三项均未减少面积，也未改善 setup，因此不合入。Matrix hold 保持 −0.011 / −0.171 ns、
+16 个失败端点；Complex hold 保持 −0.041 / −0.159 ns、6 个失败端点。阶段编码并未天然
+实现共享 mux：综合展开后的状态条件、字段保持与控制扇出仍需要实际网表判断。
+单写入字段的保持默认值正确也不能证明连线形式更省 LUT。
+
+实际源码 SHA、配置和报告分别位于 `.work/matrix_group_phase_encoding_20261011/`、
+`.work/complex_control_phase_encoding_20261011/`、`.work/complex_control_unique_fields_20261011/`。
+生产 Matrix+Complex 仍为 90,577 LUT，尚未达到 70,000 LUT 目标。
+
+
+### 2026-10-11：拓扑成组结果读出的面积与时序边界
+
+在 PE BRAM 上下文替代重复 result_tile 的候选中，结果读出改为 4×4 一拍捕获四行、
+2×8 一拍捕获两行，并修正尾尺寸 seed 的上下文步长。候选保留通用精度、四物理 PE、
+96-bit PE 输入和 48-bit 结果端口；包含四阶段的 GROUP_REQUANT 紧凑编码。
+远端 125 MHz Default OOC 得到 **40,911 LUT / 30,108 FF / 0 LUTRAM / 29.5 BRAM tiles /
+71 DSP**，相对生产 **43,603 LUT / 37,222 FF** 减少 **2,692 LUT / 7,114 FF**。
+然而 setup WNS **−1.171 ns**、TNS **−28.739 ns**、32 个失败端点；hold 仍
+−0.011 / −0.171 ns、16 个失败端点。故只记录为面积下降的隔离候选，不能作为合入后的
+正向里程碑，也不能宣称达到 125 MHz 或全 SoC 时序。
+
+成组读出相对逐行候选少 96 拍，但仍比生产增加尾段准备时间：M=N=16,K=5 的 INT8
+从生产 146 拍变为 195 拍；K=1024 从 16,402 变为 16,451 拍（+0.30%）。
+W4A8 M=1,K=1024 为 662→663 拍；AWQ K=4864 分组任务为 3,851→3,889 拍。
+不能把长期 compute-window 的高 PE 利用率当作小 K 任务吞吐不变。
+
+仅修正 seed 步长的候选为 **43,451 LUT / 37,209 FF**，setup **−0.197 / −2.252 ns**、
+15 个失败端点，hold 同生产。虽然数值回归通过，整体 setup 仍不满足 OOC 目标。
+该候选的最差路径在 Direct 控制→GROUP_REQUANT 的请求/下一状态链，15 级 LUT、
+76.1% 为估计布线延时；不能未经网表检查就把时序下降归因于 seed 地址乘法。
+
+证据：`.work/matrix_context_reuse_phase_groupread_20261011/`（含三方 `cycle_comparison.json`）
+与 `.work/matrix_context_seed_stride_20261011/`，包括实际源文件 SHA、配置和最终报告。
+生产未采用上述候选，后续需切断控制与请求组合长链后重新判断。
