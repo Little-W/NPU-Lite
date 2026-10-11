@@ -7176,3 +7176,24 @@ stream 永远不能接收任务；FP32 ADD 指令仍由共享 mixed FMA 或兼�
 这项清理不计入面积优化收益。此前相同“只删除不可达实例、保留客户端布局”的 125 MHz
 OOC 为 46,977 LUT，较冻结基线 46,974 多 3 LUT，setup WNS 仍为 -0.170 ns；因此没有
 把源码行数下降或不可达实例数量当作 LUT 降幅，也没有宣称整体时序通过。
+
+
+### 2026-10-11：Direct 重量化生产端/控制器/消费端总位宽统一
+
+将实际只产生 `ROW_REQUANT_LANES×32` bit 的 Direct 重量化响应，从历史固定 1024-bit
+公共载荷改为实际 lane 总宽，三处连接声明同步。正式两 lane 为 64 bit，各输出 dtype
+使用同一端口容量；打包端按固定行切片连接有效 lane，其他行明确为零。面板布局、L1
+地址/strobe、指令 ABI、PE 数、流水级和握手时机均保持原合同。避免将紧排 lane 总线
+当作一个 signed 大整数扩展，否则负值可能被错误复制到未产生结果的行。
+
+远端 -O3 检查通过：2/4/8/16/32-lane 打包 helper 的 87,040 次独立逐位对照；完整
+Matrix、Direct；同一重量化算术 bench 的 Verilator generic/symmetric 检查。
+19 个 Direct 用例周期和 PE 遥测逐项等于冻结基线，Icarus 算术 bench 的工具内部
+断言日志保留，未记成通过。复现 `make -C rtl/engines matrix-quant-output-width`。
+
+125 MHz Default OOC 采用写法为 43,686 LUT /37,195 FF /71 DSP /0 LUTRAM /
+29.5 BRAM tiles，setup +0.047 ns、TNS 0；hold 仍为 −0.011 ns、16 端点。
+相对已验收基线增加 83 LUT、减少 27 FF，属于接口一致性整理，不能宣称面积优化收益。
+保留原表达式的补零视图候选为 43,734 LUT，未采用。设计和数值解释见
+《Matrix多位宽共享端口与数值边界审查》第 15 节，源快照与证据位于
+`.work/matrix_requant_result_width_20261011/` 及其 `_flat_` 对照目录。

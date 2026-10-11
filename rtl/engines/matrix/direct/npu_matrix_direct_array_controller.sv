@@ -313,7 +313,8 @@ module npu_matrix_direct_array_controller #(
   logic [1:0] requant_output_dtype;
   logic requant_params_valid;
   logic quant_output_valid;
-  logic signed [1023:0] quant_result;
+  // 与重量化生产端、打包消费端使用相同的固定 lane 总宽。
+  logic signed [ROW_REQUANT_LANES*32-1:0] quant_result;
   logic [2:0] quant_pairs_per_chunk_minus1;
   logic [2:0] quant_chunk_count_minus1;
   logic [2:0] quant_output_pair;

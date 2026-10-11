@@ -26,7 +26,8 @@ module npu_matrix_direct_requant_issue #(
   output logic [1:0] output_dtype_o,
   output logic params_valid_o,
   output logic output_valid_o,
-  output logic signed [1023:0] result_o,
+  // 所有输出 dtype 共用实际 lane 总宽；窄整数只改变末端打包切片。
+  output logic signed [ROW_REQUANT_LANES*32-1:0] result_o,
   output logic [2:0] pairs_per_chunk_minus1_o,
   output logic [2:0] chunk_count_minus1_o,
   output logic [2:0] output_pair_o
@@ -247,8 +248,7 @@ module npu_matrix_direct_requant_issue #(
       .activation_min_i(requant_activation_min),
       .activation_max_i(requant_activation_max),
       .valid_o(output_valid_o),
-      .result_o(result_o[ROW_REQUANT_LANES*32-1:0])
+      .result_o(result_o)
     );
-    assign result_o[1023:ROW_REQUANT_LANES*32] = '0;
   end
 endmodule

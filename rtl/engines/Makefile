@@ -147,7 +147,7 @@ COMPLEX_SRCS := \
 
 .PHONY: all test lint dma dma-engine dma-stream dma-stream-prefetch matrix matrix-direct-array matrix-requant matrix-group-requant-scale matrix-group-requant-scale-align matrix-group-requant-exec matrix-group-requant-final-stream matrix-group-requant-profile matrix-group-requant-group-pipeline matrix-group-requant-accum-pipeline matrix-group-requant-scale-stream matrix-group-requant-long-group matrix-group-requant-supply-profile matrix-pe-seed-accum matrix-group-requant-desc \
 	matrix-cache-credit matrix-array-context matrix-direct-array-verilator \
-	outer-pe-packed outer-pe-w4a8-compact matrix-w4a8-lane-width matrix-width-contract matrix-segmented-adder vector vector-fast vector-serial complex \
+	outer-pe-packed outer-pe-w4a8-compact matrix-w4a8-lane-width matrix-width-contract matrix-quant-output-width matrix-segmented-adder vector vector-fast vector-serial complex \
 	complex-input-cache complex-rope-pipeline complex-rope-stream fp32-add-pipeline \
 	fp32-mul-pipeline mixed-fma-pipeline complex-fp32-mac-stream \
 	complex-online-softmax-pv complex-mixed-fma-stream complex-shared-fma-stream complex-throughput complex-scalar-add-equivalence dma-axis-rx-stream eth-udp-parser \
@@ -156,7 +156,7 @@ COMPLEX_SRCS := \
 
 all: test
 
-test: dma matrix matrix-array-context matrix-direct-array matrix-cache-credit matrix-requant matrix-group-requant-scale matrix-group-requant-scale-align matrix-group-requant-exec matrix-group-requant-group-pipeline matrix-group-requant-accum-pipeline matrix-group-requant-scale-stream matrix-group-requant-long-group matrix-group-requant-supply-profile matrix-pe-seed-accum matrix-group-requant-desc outer-pe-packed matrix-w4a8-lane-width matrix-width-contract matrix-segmented-adder \
+test: dma matrix matrix-array-context matrix-direct-array matrix-cache-credit matrix-requant matrix-group-requant-scale matrix-group-requant-scale-align matrix-group-requant-exec matrix-group-requant-group-pipeline matrix-group-requant-accum-pipeline matrix-group-requant-scale-stream matrix-group-requant-long-group matrix-group-requant-supply-profile matrix-pe-seed-accum matrix-group-requant-desc outer-pe-packed matrix-w4a8-lane-width matrix-width-contract matrix-quant-output-width matrix-segmented-adder \
 	vector vector-serial complex complex-input-cache complex-rope-pipeline \
 	complex-rope-stream fp32-add-pipeline fp32-mul-pipeline mixed-fma-pipeline \
 	complex-fp32-mac-stream complex-mixed-fma-stream complex-shared-fma-stream complex-throughput complex-scalar-add-equivalence eth-udp-parser mv-infra
@@ -531,6 +531,14 @@ matrix-width-contract:
 		matrix/array/npu_matrix_segmented_adder64.sv \
 		matrix/array/npu_matrix_outer_pe.sv tb/tb_npu_matrix_width_contract.sv
 	$(OBJ_ROOT)/matrix-width-contract/Vtb_npu_matrix_width_contract
+
+matrix-quant-output-width:
+	mkdir -p $(OBJ_ROOT)/matrix-quant-output-width
+	$(VERILATOR) $(VFLAGS) --top-module tb_npu_matrix_quant_output_width \
+		--Mdir $(OBJ_ROOT)/matrix-quant-output-width \
+		$(PKG) matrix/direct/npu_matrix_direct_quant_output_pack.sv \
+		tb/tb_npu_matrix_quant_output_width.sv
+	$(OBJ_ROOT)/matrix-quant-output-width/Vtb_npu_matrix_quant_output_width
 
 matrix-w4a8-lane-width:
 	mkdir -p $(OBJ_ROOT)/matrix-w4a8-lane-width

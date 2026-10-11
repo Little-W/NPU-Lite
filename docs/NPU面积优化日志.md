@@ -3906,3 +3906,16 @@ Complex 写使能 v1 曾测到 46,805 LUT，但完整 engine 的 FP32_REQUANTIZE
 `.work/complex_field_write_enable_v2_20261011/`、
 `.work/complex_parameter_bank_20261011/`，保留冻结源码、退出状态、SHA、层级资源和关键路径。
 正式 RTL 未合入以上候选，不把它们的改动或总量累加成全核收益。
+
+
+### 2026-10-11：Direct 响应端口整理的实际资源成本
+
+两 lane 重量化响应端口由固定 1024 bit 改为实际 64 bit，各输出精度共享这个定宽。
+125 MHz Default generic Matrix/Vector OOC 中，按行固定切片为 **43,686 LUT /37,195 FF**，
+保留原打包式的零填充视图为 **43,734 LUT /37,195 FF**；两者 setup 均 **+0.047 ns /TNS 0**。
+相对已验收 43,603 LUT /37,222 FF 基线，前者增加 83 LUT（0.19%）、减少 27 FF，
+后者增加 131 LUT；均不能登记为正向面积优化。按本轮公共端口一致性要求采用较小的前者，
+功能和数值合同详见功能日志与《Matrix多位宽共享端口与数值边界审查》第 15 节。
+两候选仍为 **0 LUTRAM /29.5 BRAM tiles /71 DSP**，hold **−0.011 ns /−0.171 ns /16**，
+不得称为全部时序通过。87,040 组打包对照和整机回归完成，19 项 Direct 周期/PE 遥测保持
+原值。冻结报告在 `.work/matrix_requant_result_width_20261011/` 及 `_flat_` 对照目录。
