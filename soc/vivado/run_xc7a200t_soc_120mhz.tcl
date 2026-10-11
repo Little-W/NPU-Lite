@@ -271,6 +271,17 @@ set sources [lsort -unique $sources]
 foreach f $sources {
   if {![file exists $f]} { error "filelist source does not exist: $f" }
 }
+# 冻结本次读取的 RTL/头文件和流程脚本身份，防止后台同步后误用旧报告。
+set manifest_sources $sources
+foreach dir $incdirs {
+  foreach header [glob -nocomplain -directory $dir *.vh *.svh] {
+    lappend manifest_sources $header
+  }
+}
+lappend manifest_sources [info script] [file join [file dirname [info script]] soc_fpga_acceptance.tcl]
+set source_manifest [open [file join $build_dir source_sha256.txt] w]
+puts $source_manifest [exec sha256sum {*}[lsort -unique $manifest_sources]]
+close $source_manifest
 puts "INFO: target=$part_name frequency_mhz=[expr {1000.0/$period_ns}] jobs=$jobs synth_directive=$synth_directive"
 puts "INFO: ENABLE_ICACHE=$enable_icache ICACHE_ENTRIES=$icache_entries ENABLE_DCACHE=$enable_dcache DCACHE_ENTRIES=$dcache_entries AXI_PINGPONG_MASTER_STAGES=$axi_pingpong_master_stages AXI_PINGPONG_SLAVE_STAGES=$axi_pingpong_slave_stages NPU_L1_BYTES=$npu_l1_bytes NPU_DESC_CACHE_ENTRIES=$npu_desc_cache_entries"
 puts "INFO: NPU_DESC_CONTEXT_W=$npu_desc_context_w"

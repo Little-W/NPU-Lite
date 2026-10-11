@@ -40,16 +40,20 @@ expect {[catch {soc_fpga_npu_generics $input}]} {invalid NPU profile accepted}
 set build [file normalize [file join [pwd] soc_fpga_acceptance_test_[pid]]]
 file mkdir $build
 proc read_xdc {path} { set ::constraint_path $path }
-proc get_sites {args} { return BUFGCTRL_X0Y0 }
-proc get_ports {args} { return clk_i }
-proc set_property {property value object} { set ::clock_source "$property=$value@$object" }
+proc get_sites {args} { error "no open design before synthesis" }
+proc get_ports {args} { error "no open design before synthesis" }
+proc set_property {args} { error "no open design before synthesis" }
 soc_fpga_read_clock_constraint $build 10.0
 set fd [open $::constraint_path r]
 set xdc [read $fd]
 close $fd
 expect {[string first {-period 10.000000000} $xdc] >= 0} {100 MHz XDC missing}
 expect {[string first {set_clock_uncertainty 0.200} $xdc] >= 0} {uncertainty missing}
-expect {$::clock_source eq {HD.CLK_SRC=BUFGCTRL_X0Y0@clk_i}} {OOC clock source missing}
+foreach direction {input output} {
+  expect {[string first "set_${direction}_delay -clock core_clk -max 1.000" $xdc] >= 0} "maximum $direction interface delay missing"
+  expect {[string first "set_${direction}_delay -clock core_clk -min 0.000" $xdc] >= 0} "minimum $direction interface delay missing"
+}
+expect {[string first {set_property HD.CLK_SRC BUFGCTRL_X0Y0 [get_ports clk_i]} $xdc] >= 0} {deferred OOC clock source missing}
 
 # Primitive queries isolate the device-fit gate and exercise BRAM18 accounting.
 proc get_hierarchy_lut_count {args} { return $::test_luts }

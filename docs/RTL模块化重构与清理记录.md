@@ -1038,3 +1038,13 @@ make -B -C rtl/engines complex-throughput complex-input-cache \
 跨工具检查额外修正 scale-align 的组合返回记录旧值依赖、关闭 mixed FP16 分支的多驱动，
 以及 Vivado 通配包导入冲突；均保留原数值合同与流水握手。远端证据位于
 `.work/organized_rtl_validation_20261011/`。严格 group 间隔目标仍保留独立门禁，未宣称吞吐达标。
+
+
+### 2026-10-11 生产源清理与回归补充
+
+`npu_fp32_mul_pipeline` 没有生产实例，只由数学参考测试调用；移至
+`rtl/engines/tb/reference/`，同时修改两个 Makefile 的测试源路径。生产 FP32 乘法继续由共享 FMA
+通路承担，不保留旧生产路径副本。当前生产模块审计为 **146 个模块，超过 1000 行为 0**。
+
+远端 `reference_test.exit_status=0` 与 `math_reference.exit_status=0` 证明乘法参考及数学基准通过，
+日志位于 `.work/area_acceptance_20261011_aad3585/`。该迁移仅清理生产源组织，不宣称减少综合 LUT。

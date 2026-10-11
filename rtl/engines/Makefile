@@ -165,7 +165,7 @@ fp32-mul-pipeline:
 	mkdir -p $(OBJ_ROOT)
 	$(VERILATOR) $(VFLAGS) --top-module tb_npu_fp32_mul_pipeline \
 		--Mdir $(OBJ_ROOT)/fp32-mul-pipeline \
-		$(PKG) complex/arithmetic/npu_fp32_mul_pipeline.sv \
+		$(PKG) tb/reference/npu_fp32_mul_pipeline.sv \
 		tb/tb_npu_fp32_mul_pipeline.sv
 	$(OBJ_ROOT)/fp32-mul-pipeline/Vtb_npu_fp32_mul_pipeline
 

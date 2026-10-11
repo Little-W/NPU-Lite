@@ -1,3 +1,4 @@
+// 仅供数学参考与差分测试；生产 Complex 复用 FMA，故不实例化此独立乘法器。
 /* IEEE-754 binary32 multiplier with one accepted operation per cycle.
  *
  * The eight elastic stages capture the request, prepare optional signed INT32

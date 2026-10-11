@@ -4,7 +4,7 @@
 
 ## 记录规则
 
-验收器件为 `xc7a200tfbg484-3`；时钟周期 10 ns，clock uncertainty 0.2 ns，I/O delay 1 ns。本阶段面积目标为 Matrix/Vector + Complex 的 Slice LUT 合计 ≤80,000，并以 SoC 层级报告最终验收。面积正向修改必须在同一顶层、约束、工具版本和参数下做冻结 A/B 综合；只有 LUT 净减且 WNS、吞吐约束不退化，才可作为正向优化提交。
+验收器件为 `xc7a200tfbg484-3`；时钟周期 10 ns，clock uncertainty 0.2 ns，I/O delay 1 ns。本阶段面积目标为 Matrix/Vector + Complex 的 Slice LUT 合计 ≤70,000，并以 SoC 层级报告最终验收。面积正向修改必须在同一顶层、约束、工具版本和参数下做冻结 A/B 综合；只有 LUT 净减且 WNS、吞吐约束不退化，才可作为正向优化提交。
 
 记录必须包含综合范围、LUT/FF/BRAM/DSP、WNS（必要时 TNS/失败端点）、报告目录和已知局限。OOC 只能作为模块决策证据，不能代替全核 100 MHz 验收。功能回归是面积改动的前置门禁，其完整内容不在本文件重复。
 
@@ -3298,3 +3298,29 @@ OOC 其他输入 SHA-256 清单逐项相同。候选 `npu_complex_mixed_fma_stre
 ### 2026-10-11：FP32_SUM 请求标签 FIFO 小幅缩深
 
 将 FP32_SUM 请求标签 FIFO 深度从16减到8。完整 Complex 普通/强回压回归通过，三条 FP32/FP16/fixed 测试流的任务周期保持不变（3600/1049/3329 与 3604/1058/3358）。严格同源 XC7A200T generic Complex OOC（Vivado 2024.2、Default、100MHz/10ns/.200ns、2线程，仅 `npu_complex_fp32_sum_stream.sv` 不同）由 **42,630 LUT /29,560 FF /79 DSP** 降至 **42,622 LUT /29,557 FF /79 DSP**，减少8 LUT和3 FF；setup WNS均为+2.157ns、TNS为0，未布局 hold 均为−0.041ns。收益很小，不改变总面积判断，也不代表 SoC/板级时序验收。基线和候选报告位于远端 `.work/complex_sum_tag_depth8_20261011/{baseline,candidate}/`。
+
+
+### 2026-10-11 重构后通用配置 OOC 与全 SoC 验收流程
+
+当前 Matrix/Vector + Complex 上限恢复为 **70,000 Slice LUT**；历史 80,000 预算仅保留为当时的过程记录。
+全 SoC <100,000 LUT、100 MHz、0.2 ns clock uncertainty 和 1 ns I/O delay 的门禁不放宽。
+本轮远端 Vivado 2024.2、xc7a200tfbg484-3、Default、2 线程、10 ns 时钟下的 post-opt OOC：
+
+| 边界 | Slice LUT | LUTRAM | FF | RAMB36 / RAMB18 | DSP | WNS / WHS (ns) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Matrix/Vector，scalar/vector 全启用、非 W4A8-only | 45,240 | 0 | 37,331 | 21 / 17 | 71 | +1.776 / -0.011 |
+| Complex，通用 SUM/STAT/mixed/legacy 全启用 | 46,726 | 446 | 29,496 | 16 / 9 | 79 | +1.986 / -0.041 |
+
+两份独立 OOC 的估算合计为 91,966 LUT，较 70,000 上限超出 21,966。该估算不能代替 SoC 父层面积；
+两份报告都未配置接口 delay，Complex 未配置 HD.CLK_SRC，且存在 hold 失败，所以不能宣称时序通过。
+Complex 层级热点为 legacy 13,710（29.34%）、arithmetic fabric 6,876（14.72%）、task router
+5,917（12.66%）；面积候选应先处理这些控制/复用热点，不能把重构本身记为净 LUT 收益。
+
+报告目录：`.work/area_acceptance_20261011_aad3585/matrix_generic/`、
+`.work/organized_rtl_validation_20261011/complex_ooc/`；均包含 configuration/source SHA-256、
+utilization、hierarchy、timing 和 checkpoint。全 SoC 正式运行目录为
+`.work/area_acceptance_20261011_aad3585/soc_iofit/`，其 CPU cache/pingpong 关闭，L1=1 MiB，NPU 通用配置。
+
+全 SoC 脚本的时钟源 get_ports/get_sites 查询原来发生在 design 建立前，导致 No open design。
+改为 XDC 中延后求值，并增加全部同步接口 max=1 ns/min=0 ns delay；远端 Tcl 门禁单测通过。
+增加源文件/头文件/流程脚本 hash 清单，防止后台同步后误认旧报告。此项是验收完整性修复，非面积优化。

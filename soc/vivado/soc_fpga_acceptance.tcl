@@ -32,15 +32,19 @@ proc soc_fpga_read_clock_constraint {build_dir period_ns} {
   set fd [open $path w]
   puts $fd [format {create_clock -name core_clk -period %.9f [get_ports clk_i]} $period_ns]
   puts $fd {set_clock_uncertainty 0.200 [get_clocks core_clk]}
+  # 内部 SoC shell 的同步接口也必须纳入时序，不能只检查寄存器之间路径。
+  # 1 ns 最大接口延迟、0 ns 最小延迟；板级 MIG/引脚约束仍由实际板卡 shell 提供。
+  puts $fd {set_input_delay -clock core_clk -max 1.000 [get_ports -filter {DIRECTION == IN && NAME != clk_i}]}
+  puts $fd {set_input_delay -clock core_clk -min 0.000 [get_ports -filter {DIRECTION == IN && NAME != clk_i}]}
+  puts $fd {set_output_delay -clock core_clk -max 1.000 [get_ports -filter {DIRECTION == OUT}]}
+  puts $fd {set_output_delay -clock core_clk -min 0.000 [get_ports -filter {DIRECTION == OUT}]}
+  if {[soc_fpga_scope] eq "soc_core"} {
+    # 约束文件在综合建立端口后求值；此时尚无 design，不能直接查询 get_ports/get_sites。
+    # 固定 OOC 时钟源保留路由时钟延迟/偏斜建模，不能用删除约束绕过时序检查。
+    puts $fd {set_property HD.CLK_SRC BUFGCTRL_X0Y0 [get_ports clk_i]}
+  }
   close $fd
   read_xdc $path
-  if {[soc_fpga_scope] eq "soc_core"} {
-    # OOC timing needs the clock-buffer source site for clock delay/skew.
-    if {[llength [get_sites -quiet BUFGCTRL_X0Y0]] != 1} {
-      error "OOC clock source site BUFGCTRL_X0Y0 is missing on the selected part"
-    }
-    set_property HD.CLK_SRC BUFGCTRL_X0Y0 [get_ports clk_i]
-  }
 }
 
 proc soc_fpga_npu_generics {generics} {
