@@ -109,6 +109,7 @@ module npu_task_scheduler_lifecycle #(
   logic [11:0] decode_pending_command_id_q ;
   logic [3:0] decode_pending_engine_q ;
   logic [7:0] decode_pending_opcode_q ;
+  logic decode_candidate_capture;
   logic  decode_pending_task_valid ;
   logic  decode_pending_valid_q ;
   logic  decode_scan_active_q ;
@@ -228,6 +229,23 @@ module npu_task_scheduler_lifecycle #(
   assign vector_task_fire=req_i.vector_task_fire;
   assign wait_eval_dependency_failed_q=req_i.wait_eval_dependency_failed_q;
   assign wait_eval_dependency_success_q=req_i.wait_eval_dependency_success_q;
+  // 候选 payload 只在扫描完成且任务仍可派发时写入，valid 负责复位/abort 失效。
+  // 将无复位的数据寄存器与异步复位控制分离，避免综合生成混合 set/reset 优先级。
+  // reset_n 门控保留原过程在复位期间不更新 payload 的行为，不增加流水延迟。
+  assign decode_candidate_capture = !decode_pending_valid_q && !abort_i &&
+    decode_scan_winner_live_valid &&
+    ((!decode_scan_active_q && (TASK_SLOTS == 1)) ||
+     (decode_scan_active_q &&
+      (decode_scan_slot_q == TASK_IDX_W'(TASK_SLOTS - 1))));
+  always_ff @(posedge clk_i) begin
+    if (reset_n && decode_candidate_capture) begin
+      decode_pending_engine_q <= decode_scan_winner_engine;
+      decode_pending_slot_q <= decode_scan_winner_slot;
+      decode_pending_opcode_q <= task_opcode_q[decode_scan_winner_slot];
+      decode_pending_command_id_q <= task_command_id_q[decode_scan_winner_slot];
+    end
+  end
+
   always_ff @(posedge clk_i or negedge reset_n) begin
     if (!reset_n) begin
       dma_active_q               <= 1'b0;
@@ -548,12 +566,6 @@ module npu_task_scheduler_lifecycle #(
           if (TASK_SLOTS == 1) begin
             if (decode_scan_winner_live_valid) begin
               decode_pending_valid_q      <= 1'b1;
-              decode_pending_engine_q     <= decode_scan_winner_engine;
-              decode_pending_slot_q       <= decode_scan_winner_slot;
-              decode_pending_opcode_q     <=
-                task_opcode_q[decode_scan_winner_slot];
-              decode_pending_command_id_q <=
-                task_command_id_q[decode_scan_winner_slot];
             end
             decode_scan_mask_q       <= decode_eligible_mask;
             decode_scan_slot_q       <= '0;
@@ -571,12 +583,6 @@ module npu_task_scheduler_lifecycle #(
                      TASK_IDX_W'(TASK_SLOTS - 1)) begin
           if (decode_scan_winner_live_valid) begin
             decode_pending_valid_q      <= 1'b1;
-            decode_pending_engine_q     <= decode_scan_winner_engine;
-            decode_pending_slot_q       <= decode_scan_winner_slot;
-            decode_pending_opcode_q     <=
-              task_opcode_q[decode_scan_winner_slot];
-            decode_pending_command_id_q <=
-              task_command_id_q[decode_scan_winner_slot];
           end
           decode_scan_active_q     <= 1'b0;
           decode_scan_slot_q       <= '0;

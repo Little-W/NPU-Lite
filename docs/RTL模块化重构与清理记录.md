@@ -1048,3 +1048,17 @@ make -B -C rtl/engines complex-throughput complex-input-cache \
 
 远端 `reference_test.exit_status=0` 与 `math_reference.exit_status=0` 证明乘法参考及数学基准通过，
 日志位于 `.work/area_acceptance_20261011_aad3585/`。该迁移仅清理生产源组织，不宣称减少综合 LUT。
+
+
+### 2026-10-11 Scheduler 无复位 payload 与异步控制分离
+
+生命周期模块的扫描候选 payload 原来与异步复位控制混写在一个过程，却没有对应的 reset 分支。
+现统一 `decode_candidate_capture` 条件，将 engine/slot/opcode/command-id 移入纯时钟数据过程，
+保留 `reset_n`、abort、单槽/末槽扫描和 live-valid 门控；valid 与扫描状态仍异步复位。
+只合并两处相同的候选写入，不新增流水拍、不改变派发/完成优先级。补充中文说明有效位与载荷的关系。
+
+父层 descriptor RAM 返回总线改为先声明再连接派发别名，消除 used-before-declaration 告警。
+远端 control-test 全部通过（含 slot=1/3/5、预取回压/abort、双 Matrix 完成、FENCE/QUERY/ACK 和 inline 指令）；
+改后的全 RTL lint 也通过。证据在 `.work/area_acceptance_20261011_aad3585/scheduler_payload/`。
+冻结 Scheduler OOC 中原版出现四个 decode_pending Set/reset 同优先级告警，候选对应告警消失；
+dispatch_frontend 等其他已有告警仍单独保留，不宣称整个工程已经无告警，也不以此宣称 LUT 净收益。

@@ -312,6 +312,8 @@ module npu_task_scheduler #(
   // Descriptor RAM replies are held until the next decode selection.
   // The compact engine descriptor is captured before decode_pending clears;
   // another full-width dispatch payload register is unnecessary.
+  // 同步 descriptor RAM 返回总线先声明，再供派发别名连接，避免工具推断隐式网络。
+  logic [2047:0] decode_pending_desc_flat_q;
   wire [2047:0] dispatch_external_desc_q = decode_pending_desc_flat_q;
 
   /* verilator lint_off UNUSEDSIGNAL */
@@ -384,7 +386,6 @@ module npu_task_scheduler #(
   logic [TASK_IDX_W-1:0] decode_pending_slot_q;
 
   logic [127:0] decode_pending_cmd_q;
-  logic [2047:0] decode_pending_desc_flat_q;
 
   logic [TASK_IDX_W-1:0] decode_scan_slot_q;
   logic [TASK_SLOTS-1:0] decode_scan_mask_q;

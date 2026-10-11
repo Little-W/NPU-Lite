@@ -6906,3 +6906,14 @@ Complex 普通/回压、MQR4 逐寄存器和 Scheduler 派发的 shadow 对照�
 
 完整修改、源文件列表修复、复现命令和日志见 [RTL模块化重构与清理记录](RTL模块化重构与清理记录.md)。
 MQR4 历史严格 group 间隔目标仍未达到，本次不将功能回归通过计作性能、LUT 或 FPGA 时序验收。
+
+
+### 2026-10-11 Scheduler 扫描候选寄存器的复位描述修正
+
+将 `npu_task_scheduler_lifecycle` 的 engine/slot/opcode/command-id 候选载荷从异步复位控制过程移入
+纯时钟存储过程，统一有效写入条件，并保留 reset/abort 禁止写入及原派发周期。控制有效位继续独立复位。
+同时将 descriptor RAM 返回总线声明提前，避免工具在别名连接时推断隐式网络。
+
+远端 control-test 与全 RTL lint 已通过，日志与终止状态见
+`.work/area_acceptance_20261011_aad3585/scheduler_payload/`；冻结 OOC 对照确认四个 decode_pending
+set/reset 同优先级告警已消除。此项为综合描述和结构整理，面积/时序收益必须另看完成后的报告。
