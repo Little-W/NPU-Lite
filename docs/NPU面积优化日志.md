@@ -3496,3 +3496,34 @@ stream-prefetch 回归及生产模块行数检查均退出 0：147 个模块，�
 
 同步排除了远端源目录中三个已在主工程删除的旧根级 RTL 副本，归档于
 `.work/stale_rtl_cleanup_20261011/`，避免旧模块被递归源文件采集重新加入。模型包与运行资料未删除。
+
+
+### 2026-10-11 125 MHz 通用基线与两项 Complex 反例
+
+正式约束为 OOC 125 MHz（8 ns）、0.200 ns uncertainty；全 SoC 仍为 100 MHz。
+以下完整通用模块使用 XC7A200T FBG484-3、Default、threads=2，未启用裁剪功能的 compact profile。
+
+| 完整通用 OOC | LUT（含 LUTRAM） | FF | LUTRAM | BRAM36/18 | DSP | Setup WNS/ns | Hold WHS/ns |
+| --- | ---: | ---: | ---: | --- | ---: | ---: | ---: |
+| Matrix/Vector | 43,769 | 37,316 | 0 | 21/17 | 71 | +0.034 | -0.011 |
+| Complex | 46,974 | 29,497 | 446 | 16/9 | 79 | -0.170 | -0.041 |
+
+合计 **90,743 LUT**，超过 70,000 目标 **20,743 LUT**。Matrix setup TNS=0，但
+hold TNS=-0.171 ns、16 个失败端点；Complex setup TNS=-3.116 ns、39 个失败端点，
+hold TNS=-0.159 ns、6 个失败端点。故不能宣称 OOC 时序或 FPGA 部署已经通过。
+证据 `.work/ooc_125mhz_20261011/{matrix_vector,complex}/`，两项综合退出均为 0；
+综合正常结束与约束全部通过是不同结论。面积优先 directive 的独立对照尚在运行，
+不得把待完成结果替代此基线。
+
+继续验证了两项冻结的 150 MHz Complex 写法候选，均判负，不合入生产 RTL：
+
+| 候选/范围 | LUT 基线→候选 | FF 基线→候选 | WNS/ns 基线→候选 | 结论 |
+| --- | --- | --- | --- | --- |
+| Task router 24 个任务载荷去复位，完整通用 Complex | 47,176→47,176 | 29,497→29,501 | -1.503→-1.503 | 面积无收益，失败端点增加 |
+| 15 个任务模式标志在接受时捕获，独立 controller | 12,300→12,910 | 3,362→3,394 | -1.145→-1.804 | +610 LUT，setup 退化 |
+
+两者均保持原接受/验证周期和运算功能，并通过普通任务、回压、吞吐及输入缓存回归。
+去复位并未减少映射逻辑；模式快照虽截断 opcode 解码的组合关系，却新增了状态和选择网络。
+第二项独立 controller OOC 与完整 Complex 的层级占用不可直接相加或替换。
+证据分别为 `.work/complex_router_payload_ab_20261011/`、
+`.work/complex_task_mode_ab_20261011/`；报告频率仍为其冻结的 150 MHz，不能充当 125 MHz 验收。
