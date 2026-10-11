@@ -3919,3 +3919,35 @@ Complex 写使能 v1 曾测到 46,805 LUT，但完整 engine 的 FP32_REQUANTIZE
 两候选仍为 **0 LUTRAM /29.5 BRAM tiles /71 DSP**，hold **−0.011 ns /−0.171 ns /16**，
 不得称为全部时序通过。87,040 组打包对照和整机回归完成，19 项 Direct 周期/PE 遥测保持
 原值。冻结报告在 `.work/matrix_requant_result_width_20261011/` 及 `_flat_` 对照目录。
+
+
+### 2026-10-11：Complex 完成响应优先掩码候选判负
+
+使用当前生产源码冻结基线，仅修改 `npu_complex_task_router`，把 ready/done/status/
+fault/progress 的多层条件选择改为一次优先译码和完整 122-bit 响应的掩码合并。
+保留动态 A8→online PV→mixed→MAC→SUM→FP32→stream→legacy 的原有优先级，
+包含多个 owner 标志同时置位的情况；没有增加寄存级、修改指令或裁剪通用功能。
+58 份实际综合源码的 SHA 对照确认，基线与候选只有 task router 不同。
+
+远端 XC7A200T-3、125 MHz/8 ns、uncertainty=0.200 ns、Default、2 线程的
+完整 Complex OOC 均实际完成：
+
+| 配置 | LUT | FF | setup WNS / TNS / 失败端点 | hold WHS / THS / 失败端点 |
+| --- | ---: | ---: | --- | --- |
+| 同源冻结生产基线 | 46,977 | 29,497 | −0.170 / −3.116 ns / 39 | −0.041 / −0.159 ns / 6 |
+| 完成响应优先掩码 | 47,391 | 29,496 | −0.383 / −6.767 ns / 19 | −0.041 / −0.159 ns / 6 |
+
+二者均为 446 LUTRAM、20.5 BRAM tiles、79 DSP。候选增加 **414 LUT**、减少 1 FF，
+setup 恶化 0.213 ns，故不合入 RTL。候选的 task-router 层级计数虽然从 6,054 降至
+5,723 LUT，但 rebuilt 层级和跨模块优化改变了其他逻辑的归属及映射；局部数值下降
+不能替代完整引擎的面积结果，也不能将它登记为面积里程碑。
+
+旧/新完整响应的时钟对照通过 65,536 组随机任务；另穷举 4,096 种内部标志组合、
+每组四份随机响应，共 16,384 次优先级对照。基线和候选的完整 Complex、带回压吞吐、
+共享 FMA stream 三项回归均退出 0，16 条周期及 PE/L1 遥测逐项相同。
+最差 setup 路径仍为任务 opcode 寄存器到 legacy 量化乘法 DSP 输入；本候选未解决
+这条控制译码路径。证据保存在 `.work/complex_completion_onehot_20261011/`，
+包括冻结源码、SHA、完整报告、退出状态和 `cycle_comparison.json`。
+
+当前生产 Matrix/Vector 为 43,686 LUT，Complex 为 46,977 LUT，独立 OOC 合计
+90,663 LUT，尚未达到 70,000 LUT 目标；两项不能当作全 SoC 综合面积。
