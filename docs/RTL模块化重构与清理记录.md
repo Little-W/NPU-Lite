@@ -1062,3 +1062,11 @@ make -B -C rtl/engines complex-throughput complex-input-cache \
 改后的全 RTL lint 也通过。证据在 `.work/area_acceptance_20261011_aad3585/scheduler_payload/`。
 冻结 Scheduler OOC 中原版出现四个 decode_pending Set/reset 同优先级告警，候选对应告警消失；
 dispatch_frontend 等其他已有告警仍单独保留，不宣称整个工程已经无告警，也不以此宣称 LUT 净收益。
+
+
+### 2026-10-11 DMA 准备流水的载荷与控制分离
+
+DMA datapath 将行范围载荷放入独立时钟过程，在已有 `ST_FAST_LIMITS` 捕获，在下一选择阶段使用；
+控制状态、握手和游标推进均不改变。中文注释明确快照生命周期和无复位载荷的有效条件。
+远端 `dma`、`dma-stream-prefetch` 完整回归通过；非空非注释行数为 985，保持 1000 行限制。
+冻结 OOC 同时获得 -164 LUT 与 setup +2.623 ns 的改善，但 setup/hold 仍失败，详见面积优化日志。

@@ -3405,3 +3405,28 @@ hold 同为 +.054 ns。该 standalone controller 范围含完整通用输入，�
 数字，更不能据 0.016 ns 的变化宣称改善足以抵消面积增长。已恢复生产控制器，不合入候选代码。
 证据 `.work/complex_control_mux_ab_20261011/`，baseline/candidate/equivalence/regression 均退出 0。
 这也表明描述语法简化的效果依赖综合边界；Matrix 的 -1,537 LUT 不能直接推广到另一个控制器。
+
+
+### 2026-10-11 DMA 行范围快照：减少 LUT 并截断 burst 选择长链
+
+在既有 `ST_FAST_LIMITS` 准备拍捕获行 beat 数、尾部不足一拍标志与游标在行内标志，
+后续 burst 选择和三重预取判断共享该快照。不新增状态或等待拍，地址游标在准备窗口保持稳定；
+载荷不复位，使用阶段由原有状态顺序保证。生产 DMA datapath 为 985 个非空非注释行。
+
+冻结通用 DMA Engine OOC、XC7A200T-3、10 ns/.2 ns uncertainty、Default/threads2 对照：
+
+| 项目 | 基线 | 行范围快照 | 变化 |
+| --- | ---: | ---: | ---: |
+| LUT | 7,666 | 7,502 | **-164** |
+| FF | 4,346 | 4,380 | +34 |
+| LUTRAM | 44 | 44 | 0 |
+| BRAM / DSP | 0 / 0 | 0 / 0 | 0 |
+| Setup WNS/ns | -3.747 | -1.124 | **+2.623** |
+| Setup 失败端点 | 29 | 11 | -18 |
+| Hold WHS/ns | -0.021 | -0.021 | 仍失败 |
+
+远端 DMA Engine、DMA→L1 系统、AXI-Stream RX 及 stream-prefetch 边界回归全部退出 0。
+证据 `.work/dma_row_snapshot_ab_20261011/`，包含冻结源码、SHA、综合与回归日志。
+候选剩余最差路径为 `src_region_end_reg[1]` 到 `fast_burst_row_has_more_q`，数据延迟 10.883 ns，
+需要继续分级区域余量计算。该修改是正向面积与 setup 改善，**不是时序通过或 FPGA 部署完成**；
+OOC 也不能代替全 SoC 的正式验收。

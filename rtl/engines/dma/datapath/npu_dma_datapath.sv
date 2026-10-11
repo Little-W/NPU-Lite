@@ -320,9 +320,22 @@ module npu_dma_datapath (
     dst_space == 0 ? (current_dst_addr_q[48:21] == 0)
                    : (current_dst_addr_q[48] == 0);
 
+  // FAST_LIMITS 与 FAST_SELECT 原本相邻；在既有准备拍锁存行范围，
+  // 切断 shape 选择/32 位减法/元素换算到 burst min tree 的长链。
+  // 游标在整个预取准备窗口保持不变，无新增 FSM 拍；载荷仅在下一阶段使用。
+  logic [31:0] fast_row_beats_snapshot_q;
+  logic fast_row_partial_snapshot_q, fast_inner_in_row_snapshot_q;
+  always_ff @(posedge clk_i) begin
+    if (state_i == ST_FAST_LIMITS) begin
+      fast_row_beats_snapshot_q <= fast_row_beats;
+      fast_row_partial_snapshot_q <= fast_row_partial;
+      fast_inner_in_row_snapshot_q <= fast_inner_index_in_row;
+    end
+  end
+
   npu_dma_fast_burst_window u_fast_burst_window (
     .burst_limit_i(fast_burst_limit_q),
-    .row_beats_i(fast_row_beats),
+    .row_beats_i(fast_row_beats_snapshot_q),
     .src_region_beats_left_i(fast_src_region_beats_left),
     .dst_region_beats_left_i(fast_dst_region_beats_left),
     .page_beats_left_i(fast_page_beats_left),
@@ -729,10 +742,10 @@ module npu_dma_datapath (
         ST_FAST_SELECT: begin
           fast_selected_limit_q <= fast_selected_limit;
           fast_burst_row_has_more_q <=
-            fast_inner_index_in_row &&
-            (fast_row_beats > {23'd0, fast_selected_limit} ||
-             (fast_row_beats == {23'd0, fast_selected_limit} &&
-              fast_row_partial));
+            fast_inner_in_row_snapshot_q &&
+            (fast_row_beats_snapshot_q > {23'd0, fast_selected_limit} ||
+             (fast_row_beats_snapshot_q == {23'd0, fast_selected_limit} &&
+              fast_row_partial_snapshot_q));
           fast_beat_q <= fast_selected_limit != 0;
           if (fast_selected_limit != 0)
             fast_beats_remaining_q <= fast_selected_limit;
@@ -752,20 +765,20 @@ module npu_dma_datapath (
           fast_prefetch_repeat_q <= fast_prefetch_repeat_ok;
           fast_prefetch_triple_q <= fast_prefetch_triple_ok;
           fast_after_prefetch_row_has_more_q <=
-            fast_inner_index_in_row &&
+            fast_inner_in_row_snapshot_q &&
             (fast_prefetch_row_beats_q > fast_prefetch_limit_beats ||
              (fast_prefetch_row_beats_q == fast_prefetch_limit_beats &&
-              fast_row_partial));
+              fast_row_partial_snapshot_q));
           fast_after_two_prefetch_row_has_more_q <=
-            fast_inner_index_in_row &&
+            fast_inner_in_row_snapshot_q &&
             (fast_prefetch_row_beats_q > fast_prefetch_two_beats ||
              (fast_prefetch_row_beats_q == fast_prefetch_two_beats &&
-              fast_row_partial));
+              fast_row_partial_snapshot_q));
           fast_after_three_prefetch_row_has_more_q <=
-            fast_inner_index_in_row &&
+            fast_inner_in_row_snapshot_q &&
             (fast_prefetch_row_beats_q > fast_prefetch_three_limit ||
              (fast_prefetch_row_beats_q == fast_prefetch_three_limit &&
-              fast_row_partial));
+              fast_row_partial_snapshot_q));
         end
 
         ST_READ_RSP: begin
