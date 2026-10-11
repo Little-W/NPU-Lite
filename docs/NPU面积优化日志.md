@@ -3761,3 +3761,27 @@ case/条件判定，避免完整 52/49-bit 等值比较。候选仍须独立完�
 已完成报告、真实源码 SHA、配置、功能日志和退出状态分别保存在
 `.work/complex_dead_add_path_20261011/` 与 `.work/matrix_group_onehot_20261011/`。
 功能/逐拍一致性证据另记《NPU功能优化日志》，此处只记录资源、时序与取舍。
+
+
+### 2026-10-11：状态逐位译码与仅删除不可达实例的最终复核
+
+同条件远端 OOC：XC7A200T-3、125 MHz（8 ns）、uncertainty 0.200 ns、Default、
+每个 Vivado 2 threads。以下报告和退出状态均已完成；不是全 SoC 部署验收。
+
+| 候选 | LUT / FF | setup WNS / TNS / 失败端点 | 比较基线与结论 |
+| --- | --- | --- | --- |
+| Matrix 52-bit one-hot 配合逐位 case/条件 | 44,266 / 37,311 | −1.586 / −31.217 / 61 | 对生产 43,603 LUT 增 663；不采用 |
+| Complex 49-bit one-hot、完整 enum case | 50,641 / 29,523 | −1.106 / −19.503 / 63 | 对相同死字段清理基线 47,425 LUT 增 3,216；不采用 |
+| Complex 49-bit one-hot、逐位 case/条件 | 48,205 / 29,540 | −0.402 / −5.156 / 53 | 对相同清理基线增 780；不采用 |
+| Complex 仅删除不可达 ADD 实例，保留内部字段/编号布局 | 46,977 / 29,497 | −0.170 / −3.116 / 39 | 对生产 46,974 LUT 增 3；无面积收益，暂不合入 |
+
+Complex 三项均为 446 LUTRAM、20.5 BRAM tiles、79 DSP；hold 均 −0.041/−0.159 ns、
+6 个失败端点。Matrix 保持 0 LUTRAM、29.5 BRAM tiles、71 DSP，hold −0.011/−0.171 ns、
+16 个失败端点。逐位译码虽然优于直接进行宽 enum 比较，仍未优于原来的紧凑编码。
+仅删不可达实例基本复现原硬件，进一步证明该实例此前已被综合常量消除；不将删行数
+当作 LUT 收益。通用功能回归均退出 0，量化和矩阵并行度未削减。
+
+证据分别位于 `.work/matrix_group_onehot_bitdecode_20261011/`、
+`.work/complex_control_onehot_20261011/`、`.work/complex_control_onehot_bitdecode_20261011/`、
+`.work/complex_dead_add_delete_only_20261011/`。后续改用紧凑执行阶段编码、单阶段独占字段
+直接连接，以及按拓扑成组读出 PE 上下文；新候选资源报告尚未完成，不能记为面积正向。

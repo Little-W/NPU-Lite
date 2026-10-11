@@ -7107,3 +7107,23 @@ mixed FMA 或既有 legacy 路径执行，独立 `npu_complex_fp32_add_stream` �
 `.work/matrix_group_onehot_bitdecode_20261011/`、`.work/complex_control_onehot_20261011/`、
 `.work/complex_control_onehot_bitdecode_20261011/`。当前生产 147 个 RTL 模块的非空非注释
 代码行数均不超过 1,000；本轮未修改 CPU、SoC、编译器或量化行为。
+
+
+### 2026-10-11：结果上下文复用前的尾尺寸 C seed 缺陷定位
+
+远端冻结生产 Direct RTL 新增五个带非零 C seed 的尾尺寸检查。原代码以固定四个 N 组
+计算 4×4 的 seed context，而计算调度以 `ceil(N/4)` 紧排。`M=7,N=11,K=9,C=37`
+在第 4 行第 0 列得到 49，golden 为 86；原 RTL bench 明确报错，make 退出 2。
+这是一份 seed 落入错误上下文，不是量化舍入或端口总宽不足。
+
+隔离修正候选的 4×4 seed context 改为 `row_group*ceil(N/4)+column_group`，
+2×8 同步改为 `row_group*ceil(N/8)+column_group`；使用常量切片/加法表达，避免通用乘法。
+五例覆盖 INT8/INT16、正负 seed、N 的一/二/三组和 2×8 尾列，均通过，make 退出 0。
+证据为 `.work/matrix_context_seed_stride_20261011/{baseline_test,candidate_test}.log/.exit`。
+完整 Matrix/Direct/array-context 回归和 125 MHz OOC 仍在执行；当前生产 RTL 尚未采用。
+
+下一结果缓存候选按上下文返回的物理拓扑成组捕获：4×4 一拍四行、2×8 一拍两行，
+不再逐行重复读取同一个 PE context。仍保留首行快照和当前列对，公开 96-bit PE 输入、
+48-bit 累加读出、饱和语义和通用精度不变。单阶段独占字段候选则把 Complex 的 46 项
+字段直接接入唯一写入阶段；离线逐项检查了非所属状态的保持默认值。两者均需等待
+完整回归与 OOC 门禁，不能把候选设计描述当作功能或资源已经通过的证据。
