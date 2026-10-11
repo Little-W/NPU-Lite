@@ -46,7 +46,7 @@ $$a=\sum_{i=0}^{3}2^{4i}a_i,\quad b=b_0+2^8b_1,\quad ab=\sum_{i=0}^{3}\sum_{j=0}
 | `npu_matrix_cell_operand4_t` / `npu_matrix_cell_operand8_t` | 4 / 8 bit | 叶乘法器固定输入；符号位解释单独控制 |
 | `npu_matrix_cell_product_t` | 12 bit/叶，八叶共 96 bit | 原始 4×8 部分积；另携带符号和模式信息 |
 | `npu_matrix_pair_partial_t` | signed 17 bit/对，四对共 68 bit | 各精度共用的部分积合并边界 |
-| `npu_matrix_accum_add_word_t` | 64 bit | 共享加法器载荷；两条 32-bit lane 或一条 64-bit lane |
+| `npu_matrix_accum_add_word_t` | 64 bit | standalone PE/分段加法器合同；正式通用阵列的折叠累加状态和加法均为 48 bit |
 | `npu_matrix_accum_result_t` | signed 48 bit | PE seed、load、shift 和结果的共同外部合同 |
 | `npu_matrix_logical_accums_t` | 16×48=768 bit | 十六逻辑 lane 的 load/read 接口 |
 
@@ -96,7 +96,7 @@ $$-2^{95}<xm<2^{95}.$$
 
 叶乘法器输入、输出和 PE 的 pair partial 已使用同一 package 的定宽类型。PE 中 compact 与 generic 两个分支原本拥有完全相同的读出语句，现合并为一段共享读出逻辑，仅由既有扩展函数处理内部存储位宽。另删除了两个分支取值相同的 A-byte 索引表达式。没有改变握手、流水级、模式或数值合同；这次清理没有新增综合面积结论。
 
-新增 `matrix-width-contract` 检查真实模块端口的 `$bits`：每侧 PE 输入 64 bit、八叶原始输出 96 bit、四对合并载荷 68 bit、单上下文结果 48 bit、逻辑阵列结果 768 bit。它穷举 16,384 组叶 signed/unsigned 组合，并用完整有符号乘法作为独立参考，在真实 PE 组合归约边界比较 40,016 组 W4A8/W8A8/W6A8/W16A16 输入，包括极值和随机值。总共 56,400 个数值检查通过。
+新增 `matrix-width-contract` 检查真实模块端口的 `$bits`：最初 A/B 各为 64 bit（第 8 节已将 B 收紧为 32 bit）、八叶原始输出 96 bit、四对合并载荷 68 bit、单上下文结果 48 bit、逻辑阵列结果 768 bit。它穷举 16,384 组叶 signed/unsigned 组合，并用完整有符号乘法作为独立参考，在真实 PE 组合归约边界比较 40,016 组 W4A8/W8A8/W6A8/W16A16 输入，包括极值和随机值。总共 56,400 个数值检查通过。
 
 共享 64-bit 加法器的旧测试仍要求已经取消的四条 INT16 lane（INT4 dtype），现改为当前合同：INT8 dtype 的两条独立 32-bit lane，INT16 dtype 的一条 64-bit lane。`matrix-segmented-adder` 覆盖 200,000 组随机输入和进位边界，确保 lane 隔离与连接行为。
 
@@ -188,3 +188,45 @@ nibble、权重拆成两个 byte，并在八叶之间广播。较高精度模式
 37,220→37,222；setup WNS **+0.023→+0.039 ns**，TNS 均 0。hold WHS 均 -0.011 ns，
 仍有 16 个失败端点。七项功能回归退出 0；宽度合同检查含 56,400 个完整乘法样本与
 160,064 个独立 pair partial 样本。位宽统一在本项得到面积正向证据，但尚不是全 SoC 验收。
+
+
+## 9. 实际集成边界与 B 缓冲候选
+
+重新核对正式 `npu_reconfigurable_matrix_vector_array` 的实例参数，四个 PE 均为
+`PIPELINED_PRODUCT=1`、`ACCUM_CONTEXTS=64`。在通用精度配置中实际采用
+`FOLDED_GENERIC_SEED`：seed 与 dot contribution 在同一 48-bit 状态中相加，各支持精度
+共享一条 48-bit 加法通路，load、shift 和四个上下文读出端口均为 signed 48 bit。
+第 3/6/7 节所述 64-bit 分段加法器是 standalone/其他参数配置的模块合同，不能据此把正式
+Direct 阵列描述为“每拍两条独立 32-bit 累加 lane”。新增阵列回归直接检查集成实例的
+48-bit `active_contribution/lane_accum_sum/accum_o` 与 68-bit pair 流水载荷。
+
+“拼接前后端口总宽统一”约束的是同一个物理边界在各精度下的容量；固定切片、广播、符号
+扩展和进位连接解释该容量。它不要求把输入、原始乘积、按位权归约后的部分和、带 seed 的
+累加状态强制变为同宽。特别是四个 8×8 完整产品只有 64 个有效产品位，一个 16×16 完整
+产品只有 32 个有效产品位，但它们仍使用八个相同的 4×8 叶；其原始部分积总宽始终为 96 bit。
+不能直接串接产品代替 `p0+(p1<<4)`，也不能为填满出口而改变 dot 的输出元素数量。
+
+进一步发现 B 双缓冲的外部 16×64-bit 面板槽只有各槽低 32 bit 被 PE 消费。因此实验在 FIFO
+入口固定打包为 16×32 bit，出口按槽选择同一个 32-bit B 操作数。A 缓冲保持 16×64 bit；
+两侧独立 FIFO 的深度、握手、清空和四 phase 消费时机不变。外部面板端口、指令寻址、编译器
+存储 ABI 仍保持原来的 64-bit 槽。这使内部面板载荷从 2048 bit 收紧为 1536 bit，深度为二的
+总数据存储声明从 4096 bit 收紧为 3072 bit；声明减少 1024 bit 不等于综合一定减少 1024 FF。
+
+冻结 A/B 对照位于 `.work/matrix_packed_weight_buffer_20261011/`。远端原 Matrix、Direct
+Array、阵列上下文和 PE 端口合同回归均通过，Direct 各用例的周期与遥测一致。扩展回归覆盖
+四种拓扑下的 W4A8/W6A8，以及逐元素 W8A8/W16A16；每个 B 槽的高半槽填有非零数据，golden
+直接计算完整有符号 dot，避免重复实现 DUT 的部分积拼接。125 MHz 通用 OOC 的结果为 **43,603→43,450 LUT（−153）、37,222→37,141 FF（−81）**，
+LUTRAM 均为 0、BRAM 均为 29.5 tiles、DSP 均为 71。但 setup WNS **+0.039→−0.197 ns**，
+候选 TNS −2.252 ns、15 个失败端点，hold WHS 均 −0.011 ns/16 个失败端点。
+因此候选判负，不合入正式 RTL；生产继续使用已验证的 96-bit PE 输入与原 B 面板缓冲。
+
+层级报告还显示，两者 B FIFO 均为 1029 FF，工具已删除旧高半槽的存储；变化主要是该 FIFO
+选择逻辑 **599→327 LUT**，整机其他逻辑优化抵消了部分节省。这再次说明声明减掉 1024 bit
+不能直接宣称少 1024 FF。候选最差 setup 路径从 Direct 控制器状态经过预取/配置组合逻辑到
+Group Requant 控制状态，具有 15 级逻辑，并非 4×8 乘法精度不足造成。后续若重做该候选，
+必须同时切断此类跨控制通路的长路径，并重新验证，不能单凭缓冲容量更紧凑而宣称可部署。
+
+在不减少 W4A8 八项并行度的前提下，每 PE 的共享操作数数据载荷至少需要 64-bit 激活和
+32-bit 权重，即 96 bit；W8A8、W16A16 的有效独立输入量分别为 64 bit、32 bit，但仍沿用
+同一个 96-bit 端口。较宽运算中部分切片广播给多个叶，不是额外读取独立数据。接口位宽表中
+应将这些独立操作数位、叶广播连线以及符号/模式控制位分开统计，避免将广播误认为带宽增加。

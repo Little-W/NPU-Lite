@@ -3655,3 +3655,21 @@ setup WNS **+0.023→+0.039 ns**，TNS 均 0；hold WHS/THS 均 -0.011/-0.171 ns
 200,000 分段加法随机样本、400,000 拍 PE 流水、compact seed、完整 seed/shift/overflow、
 array context 和 Matrix 引擎。当前 Matrix 43,603 与 Complex 46,974 的独立 OOC 合计为
 90,577 LUT，比 70,000 上限仍高 20,577；该合计不是新全 SoC 报告。
+
+
+### 2026-10-11：Matrix B 缓冲定宽打包节省 LUT 但 setup 判负
+
+按全部支持精度的真实消费者，将外部 16×64-bit B 面板低半槽固定打包为内部 16×32-bit
+FIFO 载荷；保留两项深度、握手、清空及四 phase 调度，A/B 指令和存储 ABI 不变。冻结通用
+Matrix/Vector Default OOC，XC7A200T-3、125 MHz/8 ns、uncertainty 0.200 ns、2 线程：
+**43,603→43,450 LUT（−153）、37,222→37,141 FF（−81）**；LUTRAM 0、BRAM 29.5 tiles、
+DSP 71 均不变。setup WNS **+0.039→−0.197 ns**，TNS 0→−2.252 ns，失败端点 0→15；
+hold WHS 均 −0.011 ns，THS −0.171 ns/16 个失败端点。候选判负，不改生产数据通路。
+
+层级对照中 B FIFO 的 FF 均为 1029，旧无消费者高半槽已被工具删去；该模块选择逻辑
+599→327 LUT，不能把声明省下的 1024 bit 当成 1024 FF 面积收益。候选最差 setup 是
+Direct 控制状态→预取/配置→Group Requant 控制状态的 15 级组合路径，不是 B 数据错误。
+远端 Matrix、Direct、阵列上下文、PE 端口及扩展多精度阵列回归全部通过；19 个 Direct
+用例周期和遥测一致。保存回归覆盖，固定打包候选留作反例。证据、源码 SHA、时序路径和
+退出状态在 `.work/matrix_packed_weight_buffer_20261011/`。功能核验另记《NPU功能优化日志》，
+正式生产仍为 **43,603 LUT、setup WNS +0.039 ns** 的已测版本；hold/全 SoC 验收未完成。

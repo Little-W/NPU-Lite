@@ -6,12 +6,14 @@ module tb_npu_reconfigurable_matrix_vector_array;
   localparam logic [1:0] TOPOLOGY_4X4  = 2'd0;
   localparam logic [1:0] TOPOLOGY_2X8  = 2'd1;
   localparam logic [1:0] TOPOLOGY_1X16 = 2'd2;
+  localparam logic [1:0] TOPOLOGY_ELEMENTWISE = 2'd3;
 
   logic clk;
   logic reset_n;
   logic config_valid;
   logic [1:0] topology;
   logic [1:0] dtype;
+  logic w4a8, w6a8;
   logic operand_clear;
   logic a_valid;
   logic a_ready;
@@ -50,8 +52,8 @@ module tb_npu_reconfigurable_matrix_vector_array;
     .config_valid_i(config_valid),
     .topology_i(topology),
     .dtype_i(dtype),
-    .w4a8_i(1'b0),
-    .w6a8_i(1'b0),
+    .w4a8_i(w4a8),
+    .w6a8_i(w6a8),
     .operand_clear_i(operand_clear),
     .a_valid_i(a_valid),
     .a_ready_o(a_ready),
@@ -99,9 +101,14 @@ module tb_npu_reconfigurable_matrix_vector_array;
         // verify that an unsupported dtype cannot accumulate a product.
         NPU_DTYPE_INT4: total = 0;
         NPU_DTYPE_INT8: begin
-          for (integer lane = 0; lane < 4; lane++) begin
+          for (integer lane = 0; lane < (w4a8 ? 8 : 4); lane++) begin
             av = $signed({{24{a[lane*8+7]}}, a[lane*8 +: 8]});
-            bv = $signed({{24{b[lane*8+7]}}, b[lane*8 +: 8]});
+            if (w4a8)
+              bv = int'($signed(b[lane*4 +: 4]));
+            else if (w6a8)
+              bv = int'($signed(b[lane*8 +: 6]));
+            else
+              bv = int'($signed(b[lane*8 +: 8]));
             total += av * bv;
           end
         end
@@ -137,6 +144,8 @@ module tb_npu_reconfigurable_matrix_vector_array;
       @(negedge clk);
       topology = TOPOLOGY_4X4;
       dtype = selected_dtype;
+      w4a8 = 1'b0;
+      w6a8 = 1'b0;
       config_valid = 1'b1;
       accum_clear = 1'b1;
       operand_clear = 1'b1;
@@ -272,6 +281,10 @@ module tb_npu_reconfigurable_matrix_vector_array;
             a_index = a_group[2:0] * 2 + pe / 8;
             b_index = b_group[0] * 8 + pe % 8;
           end
+          TOPOLOGY_ELEMENTWISE: begin
+            a_index = pe;
+            b_index = pe;
+          end
           default: begin
             a_index = a_group;
             b_index = pe;
@@ -302,12 +315,16 @@ module tb_npu_reconfigurable_matrix_vector_array;
 
   task automatic run_mode(
     input logic [1:0] selected_topology,
-    input logic [1:0] selected_dtype
+    input logic [1:0] selected_dtype,
+    input logic selected_w4a8 = 1'b0,
+    input logic selected_w6a8 = 1'b0
   );
     begin
       @(negedge clk);
       topology = selected_topology;
       dtype = selected_dtype;
+      w4a8 = selected_w4a8;
+      w6a8 = selected_w6a8;
       config_valid = 1'b1;
       accum_control_context = 4'd0;
       accum_read_context = 4'd0;
@@ -386,6 +403,8 @@ module tb_npu_reconfigurable_matrix_vector_array;
       @(negedge clk);
       topology = TOPOLOGY_4X4;
       dtype = NPU_DTYPE_INT8;
+      w4a8 = 1'b0;
+      w6a8 = 1'b0;
       config_valid = 1'b1;
       accum_clear = 1'b1;
       operand_clear = 1'b1;
@@ -487,6 +506,8 @@ module tb_npu_reconfigurable_matrix_vector_array;
     config_valid = 1'b0;
     topology = TOPOLOGY_4X4;
     dtype = NPU_DTYPE_INT4;
+    w4a8 = 1'b0;
+    w6a8 = 1'b0;
     operand_clear = 1'b0;
     a_valid = 1'b0;
     b_valid = 1'b0;
@@ -505,6 +526,16 @@ module tb_npu_reconfigurable_matrix_vector_array;
     a_advance = 1'b1;
     b_advance = 1'b1;
     pe_enable = 16'hffff;
+    // 检查真实集成实例，不用 standalone PE 的 64-bit 默认加法器
+    // 代替 Direct 阵列已折叠的 48-bit 累加状态和读出端口。
+    if ($bits(dut.g_pe[0].u_pe.operand_a_i) != 64 ||
+        $bits(dut.g_pe[0].u_pe.operand_b_i) != 32 ||
+        $bits(dut.g_pe[0].u_pe.group_pair01_q) != 68 ||
+        $bits(dut.g_pe[0].u_pe.active_contribution) != 48 ||
+        $bits(dut.g_pe[0].u_pe.lane_accum_sum) != 48 ||
+        $bits(dut.g_pe[0].u_pe.accum_o) != 48 ||
+        $bits(dut.accums_o) != 768)
+      $fatal(1, "Integrated Matrix shared-width contract changed");
     repeat (4) @(posedge clk);
     reset_n = 1'b1;
 
@@ -517,6 +548,15 @@ module tb_npu_reconfigurable_matrix_vector_array;
     run_mode(TOPOLOGY_1X16, NPU_DTYPE_INT4);
     run_mode(TOPOLOGY_1X16, NPU_DTYPE_INT8);
     run_mode(TOPOLOGY_1X16, NPU_DTYPE_INT16);
+
+    // 不同精度复用固定 A/B 端口，尤其检查各 B 槽高 32 bit
+    // 已填非零数据时，八 nibble 与四 byte 的数学结果仍正确。
+    for (integer topo = 0; topo < 4; topo++) begin
+      run_mode(2'(topo), NPU_DTYPE_INT8, 1'b1, 1'b0);
+      run_mode(2'(topo), NPU_DTYPE_INT8, 1'b0, 1'b1);
+    end
+    run_mode(TOPOLOGY_ELEMENTWISE, NPU_DTYPE_INT8);
+    run_mode(TOPOLOGY_ELEMENTWISE, NPU_DTYPE_INT16);
 
     run_full_tile_contexts(NPU_DTYPE_INT4);
     run_full_tile_contexts(NPU_DTYPE_INT8);
