@@ -241,6 +241,7 @@ module npu_dma_datapath (
   logic signed [31:0] clipped_source_value;
   logic [7:0] fast_elements;
   logic [NPU_DMA_FAST_BEAT_COUNT_W-1:0] fast_selected_limit;
+  logic fast_selected_nonzero;
   logic [9:0] fast_prefetch_row_beats;
   logic [9:0] fast_prefetch_src_region_beats_left;
   logic [9:0] fast_prefetch_dst_region_beats_left;
@@ -289,12 +290,13 @@ module npu_dma_datapath (
     end
   end
 
+  // 50 位差值最高位为借位，精确覆盖两个 49 位无符号端点。
+  wire [49:0] fast_src_region_delta = {1'b0, src_region_end} - {1'b0, current_src_addr_q};
+  wire [49:0] fast_dst_region_delta = {1'b0, dst_region_end} - {1'b0, current_dst_addr_q};
   wire [45:0] fast_src_region_beats_left =
-    46'((current_src_addr_q <= src_region_end
-       ? src_region_end - current_src_addr_q : 49'd0) >> 3);
+    fast_src_region_delta[49] ? 46'd0 : fast_src_region_delta[48:3];
   wire [45:0] fast_dst_region_beats_left =
-    46'((current_dst_addr_q <= dst_region_end
-       ? dst_region_end - current_dst_addr_q : 49'd0) >> 3);
+    fast_dst_region_delta[49] ? 46'd0 : fast_dst_region_delta[48:3];
   wire [31:0] fast_row_beats =
     transfer_src_dtype == NPU_DTYPE_INT8
       ? (fast_remaining_elements >> 3)
@@ -320,25 +322,21 @@ module npu_dma_datapath (
     dst_space == 0 ? (current_dst_addr_q[48:21] == 0)
                    : (current_dst_addr_q[48] == 0);
 
-  // FAST_LIMITS 与 FAST_SELECT 原本相邻；在既有准备拍锁存行范围，
-  // 切断 shape 选择/32 位减法/元素换算到 burst min tree 的长链。
-  // 游标在整个预取准备窗口保持不变，无新增 FSM 拍；载荷仅在下一阶段使用。
-  logic [31:0] fast_row_beats_snapshot_q;
-  logic fast_row_partial_snapshot_q, fast_inner_in_row_snapshot_q;
-  always_ff @(posedge clk_i) begin
-    if (state_i == ST_FAST_LIMITS) begin
-      fast_row_beats_snapshot_q <= fast_row_beats;
-      fast_row_partial_snapshot_q <= fast_row_partial;
-      fast_inner_in_row_snapshot_q <= fast_inner_index_in_row;
-    end
-  end
+  // 使用 package 记录传递行范围、区域压缩余量和已裁剪的 256-beat 边界。
+  npu_dma_address_pkg::npu_dma_fast_bounds_t fast_bounds_q;
+  npu_dma_fast_bounds u_fast_bounds (
+    .clk_i, .capture_i(state_i == ST_FAST_LIMITS),
+    .row_beats_i(fast_row_beats), .row_partial_i(fast_row_partial),
+    .inner_in_row_i(fast_inner_index_in_row),
+    .src_region_beats_i(fast_src_region_beats_left),
+    .dst_region_beats_i(fast_dst_region_beats_left),
+    .page_beats_i(fast_page_beats_left),
+    .page_active_i(src_space == 1 && dst_space == 0), .bounds_o(fast_bounds_q)
+  );
 
   npu_dma_fast_burst_window u_fast_burst_window (
     .burst_limit_i(fast_burst_limit_q),
-    .row_beats_i(fast_row_beats_snapshot_q),
-    .src_region_beats_left_i(fast_src_region_beats_left),
-    .dst_region_beats_left_i(fast_dst_region_beats_left),
-    .page_beats_left_i(fast_page_beats_left),
+    .bounds_i(fast_bounds_q),
     .page_boundary_active_i(src_space == 1 && dst_space == 0),
     .selected_limit_q_i(fast_selected_limit_q),
     .prefetch_row_beats_q_i(fast_prefetch_row_beats_q),
@@ -350,6 +348,7 @@ module npu_dma_datapath (
     .two_bursts_beats_i(fast_prefetch_two_beats),
     .three_bursts_beats_i(fast_prefetch_three_beats),
     .selected_limit_o(fast_selected_limit),
+    .selected_limit_nonzero_o(fast_selected_nonzero),
     .prefetch_row_beats_o(fast_prefetch_row_beats),
     .prefetch_src_region_beats_left_o(fast_prefetch_src_region_beats_left),
     .prefetch_dst_region_beats_left_o(fast_prefetch_dst_region_beats_left),
@@ -742,12 +741,12 @@ module npu_dma_datapath (
         ST_FAST_SELECT: begin
           fast_selected_limit_q <= fast_selected_limit;
           fast_burst_row_has_more_q <=
-            fast_inner_in_row_snapshot_q &&
-            (fast_row_beats_snapshot_q > {23'd0, fast_selected_limit} ||
-             (fast_row_beats_snapshot_q == {23'd0, fast_selected_limit} &&
-              fast_row_partial_snapshot_q));
-          fast_beat_q <= fast_selected_limit != 0;
-          if (fast_selected_limit != 0)
+            fast_bounds_q.inner_in_row &&
+            (fast_bounds_q.row_beats > {23'd0, fast_selected_limit} ||
+             (fast_bounds_q.row_beats == {23'd0, fast_selected_limit} &&
+              fast_bounds_q.row_partial));
+          fast_beat_q <= fast_selected_nonzero;
+          if (fast_selected_nonzero)
             fast_beats_remaining_q <= fast_selected_limit;
         end
 
@@ -765,20 +764,20 @@ module npu_dma_datapath (
           fast_prefetch_repeat_q <= fast_prefetch_repeat_ok;
           fast_prefetch_triple_q <= fast_prefetch_triple_ok;
           fast_after_prefetch_row_has_more_q <=
-            fast_inner_in_row_snapshot_q &&
+            fast_bounds_q.inner_in_row &&
             (fast_prefetch_row_beats_q > fast_prefetch_limit_beats ||
              (fast_prefetch_row_beats_q == fast_prefetch_limit_beats &&
-              fast_row_partial_snapshot_q));
+              fast_bounds_q.row_partial));
           fast_after_two_prefetch_row_has_more_q <=
-            fast_inner_in_row_snapshot_q &&
+            fast_bounds_q.inner_in_row &&
             (fast_prefetch_row_beats_q > fast_prefetch_two_beats ||
              (fast_prefetch_row_beats_q == fast_prefetch_two_beats &&
-              fast_row_partial_snapshot_q));
+              fast_bounds_q.row_partial));
           fast_after_three_prefetch_row_has_more_q <=
-            fast_inner_in_row_snapshot_q &&
+            fast_bounds_q.inner_in_row &&
             (fast_prefetch_row_beats_q > fast_prefetch_three_limit ||
              (fast_prefetch_row_beats_q == fast_prefetch_three_limit &&
-              fast_row_partial_snapshot_q));
+              fast_bounds_q.row_partial));
         end
 
         ST_READ_RSP: begin

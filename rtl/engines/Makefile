@@ -18,6 +18,7 @@ DMA_SRCS := \
 	dma/datapath/npu_dma_address_pkg.sv \
 	../common/npu_sync_sdp_ram.sv \
 	../common/npu_sync_fifo.sv \
+	dma/datapath/npu_dma_fast_bounds.sv \
 	dma/datapath/npu_dma_fast_burst_window.sv \
 	dma/datapath/npu_dma_cursor_advance.sv \
 	dma/datapath/npu_dma_datapath.sv \

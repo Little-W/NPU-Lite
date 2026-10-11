@@ -107,6 +107,7 @@ rtl/engines/complex/arithmetic/npu_complex_math_seq.sv
 rtl/engines/dma/datapath/npu_dma_address_pkg.sv
 rtl/engines/dma/datapath/npu_dma_l1_copy_pipeline.sv
 rtl/engines/dma/control/npu_dma_controller.sv
+rtl/engines/dma/datapath/npu_dma_fast_bounds.sv
 rtl/engines/dma/datapath/npu_dma_fast_burst_window.sv
 rtl/engines/dma/datapath/npu_dma_cursor_advance.sv
 rtl/engines/dma/datapath/npu_dma_datapath.sv

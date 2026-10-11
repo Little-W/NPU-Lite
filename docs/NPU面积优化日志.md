@@ -3463,3 +3463,36 @@ controller OOC 包含完整独立端口，与整引擎吸收后的 controller �
 功能等价并不等于面积正向；拒绝用重命名、层级吸收或语法精简代替整个模块面积比较。
 证据 `.work/complex_control_onehot_ab_20261011/`、
 `.work/complex_control_write_ab_20261011/`、`.work/group_control_onehot_ab_20261011/`。
+
+
+### 2026-10-11 125 MHz DMA 安全边界流水面积优化
+
+OOC 正式目标为 125 MHz（8 ns），全 SoC 保持 100 MHz。通用 DMA Engine 的冻结对照
+使用 XC7A200T FBG484-3、Default、0.200 ns uncertainty、Vivado threads=2；不删减搬运类型。
+
+在已有 `FAST_LIMITS` 准备拍捕获行、区域与页面范围，用 `npu_dma_fast_bounds_t` 打包。
+源/目标的 49-bit 端点差值扩展为 50-bit，以借位代替独立比较再相减；仅将用于 burst 选择的
+余量饱和至 256 beat，区域预取信息另保留 1024-beat 标志和低 10 bit。下一拍只做 9-bit
+最小值选择，并行零检测独立生成使能。保留原非 DDR→L1 路径的首 burst 一拍限制，
+保留三次预取的边界语义；没有新增 DMA 状态、额外搬运等待拍、大 LUTRAM 或 DSP。
+
+| 通用 DMA OOC，125 MHz | 基线 | 安全边界流水 | 变化 |
+| --- | ---: | ---: | ---: |
+| LUT（含 LUTRAM） | 7,460 | 7,374 | **-86** |
+| FF | 4,369 | 4,428 | +59 |
+| LUTRAM | 44 | 44 | 0 |
+| BRAM / DSP | 0 / 0 | 0 / 0 | 0 |
+| Setup WNS/ns | -2.983 | -0.536 | **+2.447** |
+| Setup TNS/ns | -55.063 | -0.536 | 改善 |
+| Setup 失败端点 | 30 | 1 | -29 |
+| Hold WHS/ns | -0.021 | -0.021 | 尚未通过 |
+
+原始边界模型与新窗口的 12,000 组随机/极值对照全部通过，覆盖行、区域、4 KiB 页、
+零长度窗口和三次预取许可。主工程接入后，远端 DMA Engine、DMA→L1、AXI-Stream RX、
+stream-prefetch 回归及生产模块行数检查均退出 0：147 个模块，超限为 0。
+证据为 `.work/dma_bounds_nonzero_ab_20261011/` 与
+`.work/dma_bounds_125_ab_20261011/production/`；125 MHz 面积/时序报告位于后者父目录
+`baseline/`、`candidate/`。本项是面积和 setup 正向改动，**不是时序通过或 FPGA 部署完成**。
+
+同步排除了远端源目录中三个已在主工程删除的旧根级 RTL 副本，归档于
+`.work/stale_rtl_cleanup_20261011/`，避免旧模块被递归源文件采集重新加入。模型包与运行资料未删除。

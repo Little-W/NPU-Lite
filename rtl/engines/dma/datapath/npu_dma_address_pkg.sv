@@ -15,4 +15,12 @@ package npu_dma_address_pkg;
           {high_gap[0], region_end[2:0]} >= low_end);
     end
   endfunction
+  // 同一准备拍捕获的安全 burst 边界；区域压缩保留至少 1024 beat 标志。
+  typedef struct packed {
+    logic [31:0] row_beats;
+    logic row_partial, inner_in_row;
+    logic [10:0] src_region_beats, dst_region_beats;
+    logic [9:0] page_beats;
+    logic [8:0] row_limit, src_limit, dst_limit, page_limit;
+  } npu_dma_fast_bounds_t;
 endpackage

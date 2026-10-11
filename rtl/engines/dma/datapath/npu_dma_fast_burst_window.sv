@@ -2,10 +2,7 @@
 // 组合计算仅根据行、源/目标 region、4 KiB page 和预取余量选择安全窗口。
 module npu_dma_fast_burst_window (
   input  logic [8:0]  burst_limit_i,
-  input  logic [31:0] row_beats_i,
-  input  logic [45:0] src_region_beats_left_i,
-  input  logic [45:0] dst_region_beats_left_i,
-  input  logic [9:0]  page_beats_left_i,
+  input npu_dma_address_pkg::npu_dma_fast_bounds_t bounds_i,
   input  logic        page_boundary_active_i,
   input  logic [8:0]  selected_limit_q_i,
   input  logic [9:0]  prefetch_row_beats_q_i,
@@ -17,6 +14,7 @@ module npu_dma_fast_burst_window (
   input  logic [9:0]  two_bursts_beats_i,
   input  logic [9:0]  three_bursts_beats_i,
   output logic [8:0]  selected_limit_o,
+  output logic        selected_limit_nonzero_o,
   output logic [9:0]  prefetch_row_beats_o,
   output logic [9:0]  prefetch_src_region_beats_left_o,
   output logic [9:0]  prefetch_dst_region_beats_left_o,
@@ -41,29 +39,10 @@ module npu_dma_fast_burst_window (
   logic [8:0] row_limit, src_region_limit, dst_region_limit, page_limit;
 
   always_comb begin
-    if (row_beats_i >= MAX_BURST_BEATS)
-      row_limit = MAX_BURST_BEATS;
-    else
-      row_limit = {1'b0, row_beats_i[7:0]};
-
-    if (src_region_beats_left_i[45:8] != 0)
-      src_region_limit = MAX_BURST_BEATS;
-    else
-      src_region_limit = {1'b0, src_region_beats_left_i[7:0]};
-
-    if (dst_region_beats_left_i[45:8] != 0)
-      dst_region_limit = MAX_BURST_BEATS;
-    else
-      dst_region_limit = {1'b0, dst_region_beats_left_i[7:0]};
-
-    if (page_boundary_active_i) begin
-      if (page_beats_left_i[9:8] != 0)
-        page_limit = MAX_BURST_BEATS;
-      else
-        page_limit = {1'b0, page_beats_left_i[7:0]};
-    end else begin
-      page_limit = 9'd1;
-    end
+    row_limit = bounds_i.row_limit;
+    src_region_limit = bounds_i.src_limit;
+    dst_region_limit = bounds_i.dst_limit;
+    page_limit = bounds_i.page_limit;
 
     min_row_src = row_limit < src_region_limit
       ? row_limit : src_region_limit;
@@ -74,12 +53,17 @@ module npu_dma_fast_burst_window (
     selected_limit_o = burst_limit_i < min_boundaries
       ? burst_limit_i : min_boundaries;
 
+    // min 非零等价于五个候选均非零；并行零检测避开三级比较选择链的使能反馈。
+    selected_limit_nonzero_o = (burst_limit_i != 0) &&
+      (row_limit != 0) && (src_region_limit != 0) &&
+      (dst_region_limit != 0) && (page_limit != 0);
+
     // 每次只需保留最多三条 256-beat burst 的预取范围，超出部分饱和。
-    if (|row_beats_i[31:11]) begin
+    if (|bounds_i.row_beats[31:11]) begin
       row_beats_after_burst = 11'd1023;
       prefetch_row_beats_o = 10'd1023;
-    end else if (row_beats_i[10:0] > {2'b0, selected_limit_q_i}) begin
-      row_beats_after_burst = row_beats_i[10:0] - {2'b0, selected_limit_q_i};
+    end else if (bounds_i.row_beats[10:0] > {2'b0, selected_limit_q_i}) begin
+      row_beats_after_burst = bounds_i.row_beats[10:0] - {2'b0, selected_limit_q_i};
       if (row_beats_after_burst[10])
         prefetch_row_beats_o = 10'd1023;
       else
@@ -89,19 +73,19 @@ module npu_dma_fast_burst_window (
       prefetch_row_beats_o = 10'd0;
     end
 
-    if (|src_region_beats_left_i[45:10])
+    if (|bounds_i.src_region_beats[10])
       prefetch_src_region_beats_left_o = 10'd1023;
-    else if (src_region_beats_left_i[9:0] > {1'b0, selected_limit_q_i})
+    else if (bounds_i.src_region_beats[9:0] > {1'b0, selected_limit_q_i})
       prefetch_src_region_beats_left_o =
-        src_region_beats_left_i[9:0] - {1'b0, selected_limit_q_i};
+        bounds_i.src_region_beats[9:0] - {1'b0, selected_limit_q_i};
     else
       prefetch_src_region_beats_left_o = 10'd0;
 
-    if (|dst_region_beats_left_i[45:10])
+    if (|bounds_i.dst_region_beats[10])
       prefetch_dst_region_beats_left_o = 10'd1023;
-    else if (dst_region_beats_left_i[9:0] > {1'b0, selected_limit_q_i})
+    else if (bounds_i.dst_region_beats[9:0] > {1'b0, selected_limit_q_i})
       prefetch_dst_region_beats_left_o =
-        dst_region_beats_left_i[9:0] - {1'b0, selected_limit_q_i};
+        bounds_i.dst_region_beats[9:0] - {1'b0, selected_limit_q_i};
     else
       prefetch_dst_region_beats_left_o = 10'd0;
 

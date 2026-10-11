@@ -38,6 +38,11 @@ rtl_snapshot/control/system/npu_wdt.sv
 
 rtl_snapshot/common/npu_sync_sdp_ram.sv
 rtl_snapshot/common/npu_sync_fifo.sv
+rtl_snapshot/engines/dma/datapath/npu_dma_address_pkg.sv
+rtl_snapshot/engines/dma/datapath/npu_dma_fast_bounds.sv
+rtl_snapshot/engines/dma/datapath/npu_dma_fast_burst_window.sv
+rtl_snapshot/engines/dma/datapath/npu_dma_cursor_advance.sv
+rtl_snapshot/engines/dma/datapath/npu_dma_l1_copy_pipeline.sv
 rtl_snapshot/engines/dma/datapath/npu_dma_datapath.sv
 rtl_snapshot/engines/dma/streams/npu_dma_system_to_l1_stream.sv
 rtl_snapshot/engines/dma/control/npu_dma_controller.sv
