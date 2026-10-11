@@ -1,7 +1,7 @@
-# NPU 模块 OOC 按 150 MHz 留出集成余量；全 SoC 的 100 MHz 配置独立维护。
+# NPU 模块 OOC 按 125 MHz 留出集成余量；全 SoC 的 100 MHz 配置独立维护。
 # 综合前约束与报告时钟必须相同，不能在综合后放宽时钟冒充通过。
 proc npu_ooc_config {} {
-  set frequency_mhz 150
+  set frequency_mhz 125
   set uncertainty_ns 0.200
   set directive Default
   if {[info exists ::env(TARGET_CLK_MHZ)]} {

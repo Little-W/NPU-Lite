@@ -131,24 +131,24 @@ It checks the 100 MHz constraint, complete generic feature expansion, duplicate
 parameter prevention, unchanged CPU options, all four resource overflow gates,
 and rejection of negative routed hold slack.
 
-NPU module OOC defaults to **150 MHz (6.666667 ns)** with 0.200 ns uncertainty;
+NPU module OOC defaults to **125 MHz (8 ns)** with 0.200 ns uncertainty;
 the full-SoC flow independently defaults to **100 MHz (10 ns)**. Historical
-100 MHz module OOC reports are comparison evidence, not current OOC timing
+100/150 MHz module OOC reports are comparison evidence, not current OOC timing
 acceptance. Override the clock and synthesis strategy explicitly when comparing
 experiments; each OOC records the actual values in `configuration.txt` and
 applies its clock XDC before synthesis. The default profiles keep the generic
 instruction set. Run these commands on the remote build machine:
 
 ```sh
-TARGET_CLK_MHZ=150 SYNTH_DIRECTIVE=AreaOptimized_high \
+TARGET_CLK_MHZ=125 SYNTH_DIRECTIVE=AreaOptimized_high \
   /opt/Xilinx/Vivado/2024.2/bin/vivado -mode batch -source \
   soc/vivado/run_matrix_vector_ooc_xc7a200t.tcl \
-  -tclargs .work/matrix_ooc_150mhz_area 2 1 1 0
+  -tclargs .work/matrix_ooc_125mhz_area 2 1 1 0
 
-TARGET_CLK_MHZ=150 SYNTH_DIRECTIVE=Default \
+TARGET_CLK_MHZ=125 SYNTH_DIRECTIVE=Default \
   /opt/Xilinx/Vivado/2024.2/bin/vivado -mode batch -source \
   soc/vivado/run_complex_ooc_xc7a200t.tcl \
-  -tclargs .work/complex_ooc_150mhz 2 generic
+  -tclargs .work/complex_ooc_125mhz 2 generic
 
 tclsh rtl/syn/vivado_100mhz/test_npu_ooc_config.tcl
 ```
