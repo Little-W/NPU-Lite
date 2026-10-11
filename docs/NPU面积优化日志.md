@@ -3868,3 +3868,41 @@ Complex 并行合并通过 32,768 组、全部 64 个状态编码（含非法编
 `.work/complex_parallel_control_merge_20261011/`、`.work/complex_dynamic_scale_limb_20261011/`。
 每项均保存源码 SHA、功能退出状态及实际最终 OOC 报告。上述数字是三个独立候选，不能将
 其资源变化相加作为生产 Matrix+Complex 的综合结果；生产仍未达到 70,000 LUT 目标。
+
+
+### 2026-10-11：上下文读出预解码与 Complex 写使能/参数组候选判负
+
+均在远端以 XC7A200T-3、125 MHz/8 ns、uncertainty 0.200 ns、Default、2 线程，
+保留通用指令能力运行。以下是实际完成的引擎 OOC，不将声明位数或函数减少当作面积收益：
+
+| 候选 | LUT | FF | setup WNS / TNS / 失败端点 | 结论 |
+| --- | ---: | ---: | --- | --- |
+| Matrix task-context 流长度预解码 | 41,404 | 30,265 | −0.131 / −1.095 ns / 10 | 未达到 125 MHz setup 门禁 |
+| 上述 Matrix + 独立高字符号校验 | 41,873 | 30,299 | −0.541 / −7.372 ns / 21 | 面积和时序均差于前一候选，不采用 |
+| Complex 字段写使能 v2 | 47,044 | 29,505 | −0.158 / −3.161 ns / 49 | LUT 高于当前清理基线，未通过 setup，不采用 |
+| Complex 独立参数寄存器组 | 47,166 | 29,495 | −0.169 / −2.260 ns / 25 | LUT 高于当前清理基线，不采用 |
+
+Matrix 两项仍为 0 LUTRAM、29.5 BRAM tiles、71 DSP，hold 均为
+−0.011 ns / −0.171 ns / 16 端点；Complex 两项仍为 446 LUTRAM、20.5 BRAM tiles、
+79 DSP，hold 均为 −0.041 ns / −0.159 ns / 6 端点。当前已验收 Matrix 为 43,603 LUT、
+setup +0.039 ns；不能用未通过时序的较小候选替代它。Complex 清理基线的同配置独立
+测量为 46,977 LUT、setup −0.170 ns，也仍未达标。
+
+Matrix 预解码的 8,192 种 version/cols 流长度对照和完整回归通过，符号校验候选的六项
+Matrix 回归与五项尾尺寸 seed 测试退出 0。它们仍继承结果读出复用候选的周期变化：
+INT8 M16/N16/K5 为 195 周期，对生产 146 增加 49；K1024 为 16,451，对生产 16,402
+也增加 49。不能以较长 K 的比例较小声称所有性能不变。
+
+Complex 写使能 v1 曾测到 46,805 LUT，但完整 engine 的 FP32_REQUANTIZE 检查失败；
+根因是参数、FP lane sum 和 LUT key 三组数组写入未受写使能保护。这是功能无效的结果，
+不能登记为正向面积优化。v2 修正三组数组，并增加真实时钟寄存器提交对照：
+32,768 次、全部 64 个状态编码、所有控制字段与 payload 比较通过；完整 Complex、
+带回压吞吐和共享 FMA 三项退出 0。其最终面积仍为负向。参数寄存器组候选的
+32,768 次实际 admission-step 写入/保持/错误响应对照及相同三项整机回归通过，
+但移除 512-bit next-state 反馈表示并没有降低综合 LUT。
+
+证据分别在 `.work/matrix_context_readout_counts_20261011/`、
+`.work/matrix_context_readout_sign_20261011/`、
+`.work/complex_field_write_enable_v2_20261011/`、
+`.work/complex_parameter_bank_20261011/`，保留冻结源码、退出状态、SHA、层级资源和关键路径。
+正式 RTL 未合入以上候选，不把它们的改动或总量累加成全核收益。
