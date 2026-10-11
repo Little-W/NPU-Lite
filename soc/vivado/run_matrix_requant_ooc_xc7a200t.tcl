@@ -7,7 +7,7 @@ set jobs [lindex $argv 1]
 set assume_zero [lindex $argv 2]
 set assume_q31 [expr {$argc == 4 ? [lindex $argv 3] : 0}]
 set root [file normalize [file join [file dirname [info script]] ../..]]
-if {![file exists [file join $root rtl/engines/matrix/npu_matrix_requant_pipeline.sv]]} {
+if {![file exists [file join $root rtl/engines/matrix/direct/npu_matrix_requant_pipeline.sv]]} {
   set root [pwd]
 }
 if {![string is integer -strict $jobs] || $jobs < 1} {
@@ -22,7 +22,7 @@ if {$assume_q31 ni {0 1}} {
 set_param general.maxThreads $jobs
 file mkdir $build_dir
 create_project -in_memory -part xc7a200tfbg484-3
-read_verilog -sv $root/rtl/engines/matrix/npu_matrix_requant_pipeline.sv
+read_verilog -sv $root/rtl/engines/matrix/direct/npu_matrix_requant_pipeline.sv
 synth_design -top npu_matrix_requant_pipeline -part xc7a200tfbg484-3 \
   -mode out_of_context -flatten_hierarchy rebuilt \
   -generic LANES=16 -generic ACTIVATION_SUM_BITS=21 \

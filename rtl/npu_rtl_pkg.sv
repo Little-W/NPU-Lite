@@ -113,14 +113,14 @@ package npu_rtl_pkg;
   localparam logic [7:0] NPU_CONTEXT_META_LOOP_BEGIN_MARKER = 8'h03;
   localparam logic [7:0] NPU_CONTEXT_META_LOOP_END_MARKER = 8'h04;
   /* A continuation command reuses the most recently materialized tiled
-   * MQR4 descriptor and replaces only the four tile-local L1 addresses.
-   * It remains a Matrix MQR4 operation after frontend expansion. */
-  localparam logic [5:0] NPU_CMD_FIELD_MQR4_CONTINUE = 6'd54;
+   * GROUP_REQUANT descriptor and replaces only the four tile-local L1 addresses.
+   * It remains a Matrix GROUP_REQUANT operation after frontend expansion. */
+  localparam logic [5:0] NPU_CMD_FIELD_GROUP_REQUANT_CONTINUE = 6'd54;
   /* Inline first-tile/phase command.  Unlike CONTINUE, this command uses
-   * the cached MQR4 template with an explicitly selected phase and starts
+   * the cached GROUP_REQUANT template with an explicitly selected phase and starts
    * from tile column zero.  The payload remains the four 20-bit L1
    * addresses; timeout_class carries the phase for this Matrix-only ABI. */
-  localparam logic [5:0] NPU_CMD_FIELD_MQR4_INLINE = 6'd55;
+  localparam logic [5:0] NPU_CMD_FIELD_GROUP_REQUANT_INLINE = 6'd55;
   /* Compact per-token A8 producer.  The 80-bit payload carries three L1
    * addresses, length and source dtype; the M4TS state still carries the
    * runtime-generated scale and reciprocal. */
@@ -140,7 +140,7 @@ package npu_rtl_pkg;
   localparam logic [7:0] NPU_OPCODE_GEMM_ZERO_LOCAL  = 8'h44;
   localparam logic [7:0] NPU_OPCODE_GEMM_ACCUM_HOLD  = 8'h45;
   localparam logic [7:0] NPU_OPCODE_DIRECT_GEMM      = 8'h46;
-  localparam logic [7:0] NPU_OPCODE_MQR4_GEMM        = 8'h47;
+  localparam logic [7:0] NPU_OPCODE_GROUP_REQUANT_GEMM        = 8'h47;
   localparam logic [7:0] NPU_OPCODE_VADD_I           = 8'h60;
   localparam logic [7:0] NPU_OPCODE_VSUB_I           = 8'h61;
   localparam logic [7:0] NPU_OPCODE_VMUL_I           = 8'h62;
@@ -179,8 +179,8 @@ package npu_rtl_pkg;
     input logic [5:0] opcode_field
   );
     return opcode_field <= 6'd52 ||
-           opcode_field == NPU_CMD_FIELD_MQR4_CONTINUE ||
-           opcode_field == NPU_CMD_FIELD_MQR4_INLINE ||
+           opcode_field == NPU_CMD_FIELD_GROUP_REQUANT_CONTINUE ||
+           opcode_field == NPU_CMD_FIELD_GROUP_REQUANT_INLINE ||
            opcode_field == NPU_CMD_FIELD_DYNAMIC_A8_INLINE;
   endfunction
 
@@ -191,8 +191,8 @@ package npu_rtl_pkg;
       return 4'hf;
     if ((opcode_field >= 6'd33 && opcode_field <= 6'd35) ||
         opcode_field == 6'd48 ||
-        opcode_field == NPU_CMD_FIELD_MQR4_CONTINUE ||
-        opcode_field == NPU_CMD_FIELD_MQR4_INLINE)
+        opcode_field == NPU_CMD_FIELD_GROUP_REQUANT_CONTINUE ||
+        opcode_field == NPU_CMD_FIELD_GROUP_REQUANT_INLINE)
       return NPU_ENGINE_MATRIX;
     if (opcode_field == NPU_CMD_FIELD_DYNAMIC_A8_INLINE)
       return NPU_ENGINE_COMPLEX;
@@ -241,14 +241,14 @@ package npu_rtl_pkg;
       6'd33: return NPU_OPCODE_GEMM_ZERO_LOCAL;
       6'd34: return NPU_OPCODE_GEMM_ACCUM_HOLD;
       6'd35: return NPU_OPCODE_DIRECT_GEMM;
-      6'd48: return NPU_OPCODE_MQR4_GEMM;
+      6'd48: return NPU_OPCODE_GROUP_REQUANT_GEMM;
       6'd49: return NPU_OPCODE_ONLINE_SOFTMAX_PV_I;
       6'd50: return NPU_OPCODE_DYNAMIC_A8_I;
       NPU_CMD_FIELD_DYNAMIC_A8_INLINE: return NPU_OPCODE_DYNAMIC_A8_I;
       6'd51: return NPU_OPCODE_FP32_MUL_SCALE_I;
       6'd52: return NPU_OPCODE_EVENT_REARM_RANGE;
-      NPU_CMD_FIELD_MQR4_CONTINUE: return NPU_OPCODE_MQR4_GEMM;
-      NPU_CMD_FIELD_MQR4_INLINE: return NPU_OPCODE_MQR4_GEMM;
+      NPU_CMD_FIELD_GROUP_REQUANT_CONTINUE: return NPU_OPCODE_GROUP_REQUANT_GEMM;
+      NPU_CMD_FIELD_GROUP_REQUANT_INLINE: return NPU_OPCODE_GROUP_REQUANT_GEMM;
       6'd36: return NPU_OPCODE_VMUL_RESCALE_I;
       6'd37: return NPU_OPCODE_REQUANTIZE_I;
       6'd38: return NPU_OPCODE_FP32_ADD_I;
@@ -391,7 +391,7 @@ package npu_rtl_pkg;
             NPU_OPCODE_GEMM_ZERO_LOCAL,
             NPU_OPCODE_GEMM_ACCUM_HOLD,
             NPU_OPCODE_DIRECT_GEMM,
-            NPU_OPCODE_MQR4_GEMM
+            NPU_OPCODE_GROUP_REQUANT_GEMM
           };
         end
         NPU_ENGINE_VECTOR: begin

@@ -794,29 +794,21 @@ module npu_complex_engine #(
     assign mixed_l1_write_req_wstrb = 8'd0;
     assign mixed_l1_write_rsp_ready = 1'b0;
     assign mixed_fma0_req_valid = 1'b0;
-    assign arithmetic_fabric_rsp.mixed_fma0_req_ready = 1'b0;
     assign mixed_fma0_req_a = 64'd0;
     assign mixed_fma0_req_b = 64'd0;
     assign mixed_fma0_req_c = 64'd0;
     assign mixed_fma0_req_a_i32 = 1'b0;
     assign mixed_fma0_req_fraction_bits = 5'd0;
     assign mixed_fma0_req_tag = 23'd0;
-    assign arithmetic_fabric_rsp.mixed_fma0_rsp_valid = 1'b0;
     assign mixed_fma0_rsp_ready = 1'b0;
-    assign arithmetic_fabric_rsp.mixed_fma0_rsp_result = 64'd0;
-    assign arithmetic_fabric_rsp.mixed_fma0_rsp_tag = 23'd0;
     assign mixed_fma1_req_valid = 1'b0;
-    assign arithmetic_fabric_rsp.mixed_fma1_req_ready = 1'b0;
     assign mixed_fma1_req_a = 64'd0;
     assign mixed_fma1_req_b = 64'd0;
     assign mixed_fma1_req_c = 64'd0;
     assign mixed_fma1_req_a_i32 = 1'b0;
     assign mixed_fma1_req_fraction_bits = 5'd0;
     assign mixed_fma1_req_tag = 23'd0;
-    assign arithmetic_fabric_rsp.mixed_fma1_rsp_valid = 1'b0;
     assign mixed_fma1_rsp_ready = 1'b0;
-    assign arithmetic_fabric_rsp.mixed_fma1_rsp_result = 64'd0;
-    assign arithmetic_fabric_rsp.mixed_fma1_rsp_tag = 23'd0;
   end
   endgenerate
 

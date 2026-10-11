@@ -97,7 +97,7 @@ module npu_matrix_engine #(
     PATH_IDLE,
     PATH_SCALAR,
     PATH_OUTER,
-    PATH_MQR4,
+    PATH_GROUP_REQUANT,
     PATH_REJECT
   } path_t;
 
@@ -158,30 +158,30 @@ module npu_matrix_engine #(
   logic [16*48-1:0] multi_dtype_outer_array_uop_rsp_low;
   logic [16*48-1:0] multi_dtype_outer_array_uop_rsp_high;
   logic [16*32-1:0] multi_dtype_outer_direct_result;
-  logic mqr4_task_valid;
-  logic mqr4_task_ready;
-  logic mqr4_task_supported;
-  logic mqr4_done_valid;
-  logic [7:0] mqr4_done_status;
-  logic [47:0] mqr4_done_fault_addr;
-  logic [63:0] mqr4_done_progress;
-  logic mqr4_direct_task_valid;
-  logic [2047:0] mqr4_direct_desc;
-  logic mqr4_direct_done_ready;
-  logic mqr4_l1_req_valid;
-  logic mqr4_l1_req_write;
-  logic [19:0] mqr4_l1_req_addr;
-  logic [63:0] mqr4_l1_req_wdata;
-  logic [7:0] mqr4_l1_req_wstrb;
-  logic mqr4_l1_rsp_ready;
-  /* Ordinary L1 is shared while a tiled MQR4 group is in flight: Direct uses
-   * it for compact-A fill and compact-C stores, while the MQR4 controller can
+  logic group_requant_task_valid;
+  logic group_requant_task_ready;
+  logic group_requant_task_supported;
+  logic group_requant_done_valid;
+  logic [7:0] group_requant_done_status;
+  logic [47:0] group_requant_done_fault_addr;
+  logic [63:0] group_requant_done_progress;
+  logic group_requant_direct_task_valid;
+  logic [2047:0] group_requant_direct_desc;
+  logic group_requant_direct_done_ready;
+  logic group_requant_l1_req_valid;
+  logic group_requant_l1_req_write;
+  logic [19:0] group_requant_l1_req_addr;
+  logic [63:0] group_requant_l1_req_wdata;
+  logic [7:0] group_requant_l1_req_wstrb;
+  logic group_requant_l1_rsp_ready;
+  /* Ordinary L1 is shared while a tiled GROUP_REQUANT group is in flight: Direct uses
+   * it for compact-A fill and compact-C stores, while the GROUP_REQUANT controller can
    * fetch the current group's profile/activation context during panel-only
    * dot-product cycles.  Accepted responses remain ordered, so a small owner
    * FIFO is sufficient to route them without duplicating either client. */
-  logic [31:0] mqr4_l1_owner_q;
-  logic [4:0] mqr4_l1_owner_wr_q, mqr4_l1_owner_rd_q;
-  logic [5:0] mqr4_l1_owner_count_q;
+  logic [31:0] group_requant_l1_owner_q;
+  logic [4:0] group_requant_l1_owner_wr_q, group_requant_l1_owner_rd_q;
+  logic [5:0] group_requant_l1_owner_count_q;
   logic [16*32-1:0] scalar_array_uop_row_operands;
   logic [16*32-1:0] scalar_array_uop_col_operands;
   logic [16*32-1:0] shared_array_uop_row_operands;
@@ -288,34 +288,34 @@ module npu_matrix_engine #(
     shared_pe_req_group_enable_i == 4'b0001 &&
     shared_pe_element_count != 5'd0;
 
-  wire choose_mqr4 = opcode_i == NPU_MATRIX_MQR4_GEMM;
+  wire choose_group_requant = opcode_i == NPU_MATRIX_GROUP_REQUANT_GEMM;
   wire choose_outer =
     multi_dtype_outer_task_supported &&
     multi_dtype_outer_direct_array_candidate;
   wire idle_path = active_path_q == PATH_IDLE && !shared_pe_busy_q;
-  /* MQR4 is descriptor-only and must take an independent route before the
+  /* GROUP_REQUANT is descriptor-only and must take an independent route before the
    * existing Direct candidate selection.  In particular it must never enter
    * the MQR3/per-group-requant controller. */
-  wire accept_mqr4 = idle_path && choose_mqr4;
+  wire accept_group_requant = idle_path && choose_group_requant;
   wire accept_scalar =
-    idle_path && !choose_mqr4 && !choose_outer && SCALAR_ENABLE;
-  wire accept_outer = idle_path && !choose_mqr4 && choose_outer;
+    idle_path && !choose_group_requant && !choose_outer && SCALAR_ENABLE;
+  wire accept_outer = idle_path && !choose_group_requant && choose_outer;
   wire accept_reject =
-    idle_path && !choose_mqr4 && !choose_outer && !SCALAR_ENABLE;
+    idle_path && !choose_group_requant && !choose_outer && !SCALAR_ENABLE;
   wire task_fire = task_valid_i && task_ready_o;
-  wire mqr4_l1_owner_full = mqr4_l1_owner_count_q == 6'd32;
-  wire mqr4_l1_owner_empty = mqr4_l1_owner_count_q == 0;
-  wire mqr4_l1_head_direct =
-    mqr4_l1_owner_q[mqr4_l1_owner_rd_q];
+  wire group_requant_l1_owner_full = group_requant_l1_owner_count_q == 6'd32;
+  wire group_requant_l1_owner_empty = group_requant_l1_owner_count_q == 0;
+  wire group_requant_l1_head_direct =
+    group_requant_l1_owner_q[group_requant_l1_owner_rd_q];
   /* Direct has priority during its short compact-A and compact-C bursts.
    * The controller receives every otherwise-idle request slot. */
-  wire mqr4_l1_direct_grant = active_path_q == PATH_MQR4 &&
+  wire group_requant_l1_direct_grant = active_path_q == PATH_GROUP_REQUANT &&
     multi_dtype_outer_l1_req_valid;
-  wire mqr4_l1_ctrl_grant = active_path_q == PATH_MQR4 &&
-    !multi_dtype_outer_l1_req_valid && mqr4_l1_req_valid;
-  wire mqr4_l1_push = active_path_q == PATH_MQR4 &&
+  wire group_requant_l1_ctrl_grant = active_path_q == PATH_GROUP_REQUANT &&
+    !multi_dtype_outer_l1_req_valid && group_requant_l1_req_valid;
+  wire group_requant_l1_push = active_path_q == PATH_GROUP_REQUANT &&
     l1_req_valid_o && l1_req_ready_i;
-  wire mqr4_l1_pop = active_path_q == PATH_MQR4 &&
+  wire group_requant_l1_pop = active_path_q == PATH_GROUP_REQUANT &&
     l1_rsp_valid_i && l1_rsp_ready_o;
   assign shared_pe_req_ready_o =
     active_path_q == PATH_IDLE && !shared_pe_busy_q &&
@@ -336,7 +336,7 @@ module npu_matrix_engine #(
   assign shared_pe_rsp_elements_o = shared_pe_rsp_elements_q;
   assign matrix_pe_issue_o =
     (active_path_q == PATH_OUTER && multi_dtype_outer_array_issue) ||
-    (active_path_q == PATH_MQR4 && multi_dtype_outer_array_issue) ||
+    (active_path_q == PATH_GROUP_REQUANT && multi_dtype_outer_array_issue) ||
     (active_path_q == PATH_SCALAR && scalar_pe_req_valid &&
      multi_dtype_outer_array_uop_ready);
 
@@ -349,7 +349,7 @@ module npu_matrix_engine #(
   };
   wire unused_outer_panel_inputs = ^{
     LOCAL_PSUM_ENABLE,
-    mqr4_task_supported,
+    group_requant_task_supported,
     multi_dtype_outer_task_valid,
     unused_scalar_request_fields,
     scalar_array_narrow_pair,
@@ -369,11 +369,11 @@ module npu_matrix_engine #(
 
   assign scalar_task_valid = task_valid_i && accept_scalar;
   assign multi_dtype_outer_task_valid =
-    active_path_q == PATH_MQR4 ? mqr4_direct_task_valid :
+    active_path_q == PATH_GROUP_REQUANT ? group_requant_direct_task_valid :
     task_valid_i && accept_outer;
-  assign mqr4_task_valid = task_valid_i && accept_mqr4;
+  assign group_requant_task_valid = task_valid_i && accept_group_requant;
   assign task_ready_o =
-    accept_mqr4 ? mqr4_task_ready :
+    accept_group_requant ? group_requant_task_ready :
     accept_outer ? multi_dtype_outer_task_ready :
     accept_scalar ? scalar_task_ready :
     accept_reject;
@@ -471,39 +471,39 @@ module npu_matrix_engine #(
     end
   endgenerate
 
-  npu_matrix_mqr4_controller #(
+  npu_matrix_group_requant_controller #(
     .DIRECT_RESULT_BYPASS(1'b1)
-  ) u_mqr4_controller (
+  ) u_group_requant_controller (
     .clk_i(clk_i),
     .reset_n(reset_n),
-    .task_valid_i(mqr4_task_valid),
-    .task_ready_o(mqr4_task_ready),
+    .task_valid_i(group_requant_task_valid),
+    .task_ready_o(group_requant_task_ready),
     .opcode_i(opcode_i),
     .desc_i(desc_i),
-    .task_supported_o(mqr4_task_supported),
-    .direct_task_valid_o(mqr4_direct_task_valid),
+    .task_supported_o(group_requant_task_supported),
+    .direct_task_valid_o(group_requant_direct_task_valid),
     .direct_task_ready_i(multi_dtype_outer_task_ready),
-    .direct_desc_o(mqr4_direct_desc),
+    .direct_desc_o(group_requant_direct_desc),
     .direct_done_valid_i(multi_dtype_outer_done_valid),
-    .direct_done_ready_o(mqr4_direct_done_ready),
+    .direct_done_ready_o(group_requant_direct_done_ready),
     .direct_done_status_i(multi_dtype_outer_done_status),
     .direct_done_fault_addr_i(multi_dtype_outer_done_fault_addr),
     .direct_result_i(multi_dtype_outer_direct_result),
-    .done_valid_o(mqr4_done_valid),
-    .done_ready_i(done_ready_i && active_path_q == PATH_MQR4),
-    .done_status_o(mqr4_done_status),
-    .done_fault_addr_o(mqr4_done_fault_addr),
-    .done_progress_o(mqr4_done_progress),
-    .l1_req_valid_o(mqr4_l1_req_valid),
-    .l1_req_ready_i(l1_req_ready_i && !mqr4_l1_owner_full &&
-                    mqr4_l1_ctrl_grant),
-    .l1_req_write_o(mqr4_l1_req_write),
-    .l1_req_addr_o(mqr4_l1_req_addr),
-    .l1_req_wdata_o(mqr4_l1_req_wdata),
-    .l1_req_wstrb_o(mqr4_l1_req_wstrb),
-    .l1_rsp_valid_i(l1_rsp_valid_i && active_path_q == PATH_MQR4 &&
-                    !mqr4_l1_owner_empty && !mqr4_l1_head_direct),
-    .l1_rsp_ready_o(mqr4_l1_rsp_ready),
+    .done_valid_o(group_requant_done_valid),
+    .done_ready_i(done_ready_i && active_path_q == PATH_GROUP_REQUANT),
+    .done_status_o(group_requant_done_status),
+    .done_fault_addr_o(group_requant_done_fault_addr),
+    .done_progress_o(group_requant_done_progress),
+    .l1_req_valid_o(group_requant_l1_req_valid),
+    .l1_req_ready_i(l1_req_ready_i && !group_requant_l1_owner_full &&
+                    group_requant_l1_ctrl_grant),
+    .l1_req_write_o(group_requant_l1_req_write),
+    .l1_req_addr_o(group_requant_l1_req_addr),
+    .l1_req_wdata_o(group_requant_l1_req_wdata),
+    .l1_req_wstrb_o(group_requant_l1_req_wstrb),
+    .l1_rsp_valid_i(l1_rsp_valid_i && active_path_q == PATH_GROUP_REQUANT &&
+                    !group_requant_l1_owner_empty && !group_requant_l1_head_direct),
+    .l1_rsp_ready_o(group_requant_l1_rsp_ready),
     .l1_rsp_rdata_i(l1_rsp_rdata_i),
     .l1_rsp_status_i(l1_rsp_status_i)
   );
@@ -518,11 +518,11 @@ module npu_matrix_engine #(
         .reset_n(reset_n),
         .task_valid_i(multi_dtype_outer_task_valid),
         .task_ready_o(multi_dtype_outer_task_ready),
-        .opcode_i(active_path_q == PATH_MQR4
+        .opcode_i(active_path_q == PATH_GROUP_REQUANT
           ? NPU_MATRIX_DIRECT_GEMM : opcode_i),
         .command_id_i(command_id_i),
-        .desc_i(active_path_q == PATH_MQR4 ? mqr4_direct_desc : desc_i),
-        .result_only_i(active_path_q == PATH_MQR4),
+        .desc_i(active_path_q == PATH_GROUP_REQUANT ? group_requant_direct_desc : desc_i),
+        .result_only_i(active_path_q == PATH_GROUP_REQUANT),
         .task_supported_o(multi_dtype_outer_task_supported),
         .direct_array_candidate_o(
           multi_dtype_outer_direct_array_candidate
@@ -572,8 +572,8 @@ module npu_matrix_engine #(
         .array_uop_rsp_low_o(multi_dtype_outer_array_uop_rsp_low),
         .array_uop_rsp_high_o(multi_dtype_outer_array_uop_rsp_high),
         .done_valid_o(multi_dtype_outer_done_valid),
-        .done_ready_i(active_path_q == PATH_MQR4
-          ? mqr4_direct_done_ready
+        .done_ready_i(active_path_q == PATH_GROUP_REQUANT
+          ? group_requant_direct_done_ready
           : (done_ready_i && active_path_q == PATH_OUTER)),
         .done_status_o(multi_dtype_outer_done_status),
         .done_fault_addr_o(multi_dtype_outer_done_fault_addr),
@@ -581,8 +581,8 @@ module npu_matrix_engine #(
         .l1_req_valid_o(multi_dtype_outer_l1_req_valid),
         .l1_req_ready_i(
           (active_path_q == PATH_OUTER && l1_req_ready_i) ||
-          (active_path_q == PATH_MQR4 && l1_req_ready_i &&
-           !mqr4_l1_owner_full && mqr4_l1_direct_grant)
+          (active_path_q == PATH_GROUP_REQUANT && l1_req_ready_i &&
+           !group_requant_l1_owner_full && group_requant_l1_direct_grant)
         ),
         .l1_req_write_o(multi_dtype_outer_l1_req_write),
         .l1_req_addr_o(multi_dtype_outer_l1_req_addr),
@@ -590,8 +590,8 @@ module npu_matrix_engine #(
         .l1_req_wstrb_o(multi_dtype_outer_l1_req_wstrb),
         .l1_rsp_valid_i(
           (active_path_q == PATH_OUTER && l1_rsp_valid_i) ||
-          (active_path_q == PATH_MQR4 && l1_rsp_valid_i &&
-           !mqr4_l1_owner_empty && mqr4_l1_head_direct)
+          (active_path_q == PATH_GROUP_REQUANT && l1_rsp_valid_i &&
+           !group_requant_l1_owner_empty && group_requant_l1_head_direct)
         ),
         .l1_rsp_ready_o(multi_dtype_outer_l1_rsp_ready),
         .l1_rsp_rdata_i(l1_rsp_rdata_i),
@@ -599,7 +599,7 @@ module npu_matrix_engine #(
         .panel_req_valid_o(multi_dtype_outer_panel_req_valid),
         .panel_req_ready_i(
           panel_req_ready_i &&
-          (active_path_q == PATH_OUTER || active_path_q == PATH_MQR4)
+          (active_path_q == PATH_OUTER || active_path_q == PATH_GROUP_REQUANT)
         ),
         .panel_req_write_o(multi_dtype_outer_panel_req_write),
         .panel_req_b_only_o(multi_dtype_outer_panel_req_b_only),
@@ -613,7 +613,7 @@ module npu_matrix_engine #(
         .panel_req_wdata_o(multi_dtype_outer_panel_req_wdata),
         .panel_rsp_valid_i(
           panel_rsp_valid_i &&
-          (active_path_q == PATH_OUTER || active_path_q == PATH_MQR4)
+          (active_path_q == PATH_OUTER || active_path_q == PATH_GROUP_REQUANT)
         ),
         .panel_rsp_ready_o(multi_dtype_outer_panel_rsp_ready),
         .panel_rsp_rdata_i(panel_rsp_rdata_i),
@@ -697,31 +697,31 @@ module npu_matrix_engine #(
         l1_rsp_ready_o = scalar_l1_rsp_ready;
       end
 
-      PATH_MQR4: begin
-        done_valid_o = mqr4_done_valid;
-        done_status_o = mqr4_done_status;
-        done_fault_addr_o = mqr4_done_fault_addr;
-        done_progress_o = mqr4_done_progress;
-        if (mqr4_l1_direct_grant) begin
+      PATH_GROUP_REQUANT: begin
+        done_valid_o = group_requant_done_valid;
+        done_status_o = group_requant_done_status;
+        done_fault_addr_o = group_requant_done_fault_addr;
+        done_progress_o = group_requant_done_progress;
+        if (group_requant_l1_direct_grant) begin
           l1_req_valid_o = multi_dtype_outer_l1_req_valid;
           l1_req_write_o = multi_dtype_outer_l1_req_write;
           l1_req_addr_o = multi_dtype_outer_l1_req_addr;
           l1_req_wdata_o = multi_dtype_outer_l1_req_wdata;
           l1_req_wstrb_o = multi_dtype_outer_l1_req_wstrb;
           l1_rsp_ready_o = multi_dtype_outer_l1_rsp_ready;
-        end else if (mqr4_l1_ctrl_grant) begin
-          l1_req_valid_o = mqr4_l1_req_valid;
-          l1_req_write_o = mqr4_l1_req_write;
-          l1_req_addr_o = mqr4_l1_req_addr;
-          l1_req_wdata_o = mqr4_l1_req_wdata;
-          l1_req_wstrb_o = mqr4_l1_req_wstrb;
-          l1_rsp_ready_o = mqr4_l1_rsp_ready;
+        end else if (group_requant_l1_ctrl_grant) begin
+          l1_req_valid_o = group_requant_l1_req_valid;
+          l1_req_write_o = group_requant_l1_req_write;
+          l1_req_addr_o = group_requant_l1_req_addr;
+          l1_req_wdata_o = group_requant_l1_req_wdata;
+          l1_req_wstrb_o = group_requant_l1_req_wstrb;
+          l1_rsp_ready_o = group_requant_l1_rsp_ready;
         end
-        l1_req_valid_o = (mqr4_l1_direct_grant || mqr4_l1_ctrl_grant) &&
-                         !mqr4_l1_owner_full;
-        if (!mqr4_l1_owner_empty)
-          l1_rsp_ready_o = mqr4_l1_head_direct
-            ? multi_dtype_outer_l1_rsp_ready : mqr4_l1_rsp_ready;
+        l1_req_valid_o = (group_requant_l1_direct_grant || group_requant_l1_ctrl_grant) &&
+                         !group_requant_l1_owner_full;
+        if (!group_requant_l1_owner_empty)
+          l1_rsp_ready_o = group_requant_l1_head_direct
+            ? multi_dtype_outer_l1_rsp_ready : group_requant_l1_rsp_ready;
         panel_req_valid_o = multi_dtype_outer_panel_req_valid;
         panel_req_write_o = multi_dtype_outer_panel_req_write;
         panel_req_b_only_o = multi_dtype_outer_panel_req_b_only;
@@ -771,16 +771,16 @@ module npu_matrix_engine #(
 `ifndef SYNTHESIS
   // Simulation-only route coverage; no software-visible counter exists.
   logic [31:0] multi_dtype_outer_task_count_q;
-  logic [31:0] mqr4_task_count_q;
+  logic [31:0] group_requant_task_count_q;
   always_ff @(posedge clk_i or negedge reset_n) begin
     if (!reset_n) begin
       multi_dtype_outer_task_count_q <= '0;
-      mqr4_task_count_q <= '0;
+      group_requant_task_count_q <= '0;
     end else begin
       if (task_fire && choose_outer)
         multi_dtype_outer_task_count_q <= multi_dtype_outer_task_count_q + 1'b1;
-      if (task_fire && choose_mqr4)
-        mqr4_task_count_q <= mqr4_task_count_q + 1'b1;
+      if (task_fire && choose_group_requant)
+        group_requant_task_count_q <= group_requant_task_count_q + 1'b1;
     end
   end
 `endif
@@ -797,20 +797,20 @@ module npu_matrix_engine #(
       shared_pe_element_count_q <= 5'd0;
       shared_pe_response_pending_q <= 1'b0;
       shared_pe_rsp_elements_q <= '0;
-      mqr4_l1_owner_q <= '0;
-      mqr4_l1_owner_wr_q <= '0;
-      mqr4_l1_owner_rd_q <= '0;
-      mqr4_l1_owner_count_q <= '0;
+      group_requant_l1_owner_q <= '0;
+      group_requant_l1_owner_wr_q <= '0;
+      group_requant_l1_owner_rd_q <= '0;
+      group_requant_l1_owner_count_q <= '0;
     end else begin
-      if (mqr4_l1_push) begin
-        mqr4_l1_owner_q[mqr4_l1_owner_wr_q] <= mqr4_l1_direct_grant;
-        mqr4_l1_owner_wr_q <= mqr4_l1_owner_wr_q + 1'b1;
+      if (group_requant_l1_push) begin
+        group_requant_l1_owner_q[group_requant_l1_owner_wr_q] <= group_requant_l1_direct_grant;
+        group_requant_l1_owner_wr_q <= group_requant_l1_owner_wr_q + 1'b1;
       end
-      if (mqr4_l1_pop)
-        mqr4_l1_owner_rd_q <= mqr4_l1_owner_rd_q + 1'b1;
-      case ({mqr4_l1_push,mqr4_l1_pop})
-        2'b10: mqr4_l1_owner_count_q <= mqr4_l1_owner_count_q + 1'b1;
-        2'b01: mqr4_l1_owner_count_q <= mqr4_l1_owner_count_q - 1'b1;
+      if (group_requant_l1_pop)
+        group_requant_l1_owner_rd_q <= group_requant_l1_owner_rd_q + 1'b1;
+      case ({group_requant_l1_push,group_requant_l1_pop})
+        2'b10: group_requant_l1_owner_count_q <= group_requant_l1_owner_count_q + 1'b1;
+        2'b01: group_requant_l1_owner_count_q <= group_requant_l1_owner_count_q - 1'b1;
         default: begin end
       endcase
       if (shared_pe_accept) begin
@@ -831,8 +831,8 @@ module npu_matrix_engine #(
         shared_pe_response_pending_q <= 1'b0;
       end
       if (task_fire) begin
-        if (choose_mqr4)
-          active_path_q <= PATH_MQR4;
+        if (choose_group_requant)
+          active_path_q <= PATH_GROUP_REQUANT;
         else if (choose_outer)
           active_path_q <= PATH_OUTER;
         else if (SCALAR_ENABLE)
@@ -844,8 +844,8 @@ module npu_matrix_engine #(
          scalar_done_valid && done_ready_i) ||
         (active_path_q == PATH_OUTER &&
          multi_dtype_outer_done_valid && done_ready_i) ||
-        (active_path_q == PATH_MQR4 &&
-         mqr4_done_valid && done_ready_i) ||
+        (active_path_q == PATH_GROUP_REQUANT &&
+         group_requant_done_valid && done_ready_i) ||
         (active_path_q == PATH_REJECT && done_ready_i)
       ) begin
         active_path_q <= PATH_IDLE;

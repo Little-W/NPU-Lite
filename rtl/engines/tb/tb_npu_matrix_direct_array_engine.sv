@@ -1255,7 +1255,7 @@ module tb_npu_matrix_direct_array_engine #(
                      label, row, col, read_s32(address), expected);
           end
       end
-      // MQR4 receives the original low INT32 partial, while the normal
+      // GROUP_REQUANT receives the original low INT32 partial, while the normal
       // output saturates. Verify both contracts independently, including
       // overflow; a compressed result tile must not saturate this raw port.
       if (!q4_block_partials && !q6_block_partials) begin

@@ -782,19 +782,19 @@ int main(int argc, char **argv)
     std::string previous_profile_line;
     AcceptanceSnapshot full_phase_previous;
     AcceptanceSnapshot full_turn_begin;
-    std::array<std::uint64_t, 53> mqr4_state_cycles{};
-    std::array<std::uint64_t, 4> mqr4_phase_cycles{};
+    std::array<std::uint64_t, 53> group_requant_state_cycles{};
+    std::array<std::uint64_t, 4> group_requant_phase_cycles{};
     std::array<std::uint64_t, 256> complex_opcode_cycles{};
     std::uint64_t npu_irq_high_cycles = 0;
     std::uint64_t plic_irq_high_cycles = 0;
     std::uint64_t external_trap_cycles = 0;
     std::array<std::uint64_t, 8> mif_no_request_engine_mask_cycles{};
     std::uint64_t last_mif_no_request_cycles = 0;
-    const auto mqr4_state_range_cycles = [&](unsigned int first,
+    const auto group_requant_state_range_cycles = [&](unsigned int first,
                                               unsigned int last) {
         std::uint64_t total = 0;
         for (unsigned int state = first; state <= last; ++state)
-            total += mqr4_state_cycles[state];
+            total += group_requant_state_cycles[state];
         return total;
     };
     bool full_turn_started = false;
@@ -1018,11 +1018,11 @@ int main(int argc, char **argv)
 #endif
         top.eval();
         advance_half_cycle();
-        if (top.npu_mqr4_state_o != 0U && top.npu_mqr4_state_o != 52U) {
-            if (top.npu_mqr4_state_o < mqr4_state_cycles.size())
-                ++mqr4_state_cycles[top.npu_mqr4_state_o];
-            if (top.npu_mqr4_phase_o < mqr4_phase_cycles.size())
-                ++mqr4_phase_cycles[top.npu_mqr4_phase_o];
+        if (top.npu_group_requant_state_o != 0U && top.npu_group_requant_state_o != 52U) {
+            if (top.npu_group_requant_state_o < group_requant_state_cycles.size())
+                ++group_requant_state_cycles[top.npu_group_requant_state_o];
+            if (top.npu_group_requant_phase_o < group_requant_phase_cycles.size())
+                ++group_requant_phase_cycles[top.npu_group_requant_phase_o];
         }
         if (top.npu_complex_active_o)
             ++complex_opcode_cycles[top.npu_complex_opcode_o];
@@ -1514,24 +1514,24 @@ int main(int argc, char **argv)
                       << "/" << unsigned(top.npu_task_ack_ready_o)
                       << " ack_id=" << top.npu_task_ack_id_o
                       << " completion_id=" << top.npu_completion_id_o
-                      << " mqr4_state=" << unsigned(top.npu_mqr4_state_o)
-                      << " mqr4_phase=" << unsigned(top.npu_mqr4_phase_o)
-                      << " mqr4_accum_cycles=" << mqr4_phase_cycles[1]
-                      << " mqr4_reduce_cycles=" << mqr4_phase_cycles[2]
-                      << " mqr4_final_cycles=" << mqr4_phase_cycles[3]
-                      << " mqr4_profile_cycles="
-                      << (mqr4_state_cycles[5] + mqr4_state_cycles[7] +
-                          mqr4_state_cycles[8])
-                      << " mqr4_activation_cycles="
-                      << (mqr4_state_cycles[9] + mqr4_state_cycles[15])
-                      << " mqr4_direct_wait_cycles=" << mqr4_state_cycles[11]
-                      << " mqr4_accum_epilogue_cycles="
-                      << (mqr4_state_cycles[14] +
-                          mqr4_state_range_cycles(16, 24))
-                      << " mqr4_reduce_datapath_cycles="
-                      << mqr4_state_range_cycles(25, 39)
-                      << " mqr4_final_datapath_cycles="
-                      << mqr4_state_range_cycles(40, 51)
+                      << " group_requant_state=" << unsigned(top.npu_group_requant_state_o)
+                      << " group_requant_phase=" << unsigned(top.npu_group_requant_phase_o)
+                      << " group_requant_accum_cycles=" << group_requant_phase_cycles[1]
+                      << " group_requant_reduce_cycles=" << group_requant_phase_cycles[2]
+                      << " group_requant_final_cycles=" << group_requant_phase_cycles[3]
+                      << " group_requant_profile_cycles="
+                      << (group_requant_state_cycles[5] + group_requant_state_cycles[7] +
+                          group_requant_state_cycles[8])
+                      << " group_requant_activation_cycles="
+                      << (group_requant_state_cycles[9] + group_requant_state_cycles[15])
+                      << " group_requant_direct_wait_cycles=" << group_requant_state_cycles[11]
+                      << " group_requant_accum_epilogue_cycles="
+                      << (group_requant_state_cycles[14] +
+                          group_requant_state_range_cycles(16, 24))
+                      << " group_requant_reduce_datapath_cycles="
+                      << group_requant_state_range_cycles(25, 39)
+                      << " group_requant_final_datapath_cycles="
+                      << group_requant_state_range_cycles(40, 51)
                       << " npu_irq=" << unsigned(top.npu_irq_signal_o)
                       << " plic_irq=" << unsigned(top.plic_irq_valid_o)
                       << " npu_irq_mask=" << unsigned(top.npu_irq_mask_o)
@@ -1560,26 +1560,26 @@ int main(int argc, char **argv)
                       << " host_token_per_s="
                       << (wall_seconds == 0.0 ? 0.0 : tokens / wall_seconds)
 #endif
-                      << " mqr4_accum_cycles=" << mqr4_phase_cycles[1]
-                      << " mqr4_reduce_cycles=" << mqr4_phase_cycles[2]
-                      << " mqr4_final_cycles=" << mqr4_phase_cycles[3]
-                      << " mqr4_profile_cycles="
-                      << (mqr4_state_cycles[5] + mqr4_state_cycles[7] +
-                          mqr4_state_cycles[8])
-                      << " mqr4_activation_cycles="
-                      << (mqr4_state_cycles[9] + mqr4_state_cycles[15])
-                      << " mqr4_direct_wait_cycles=" << mqr4_state_cycles[11]
-                      << " mqr4_accum_epilogue_cycles="
-                      << (mqr4_state_cycles[14] +
-                          mqr4_state_range_cycles(16, 24))
-                      << " mqr4_reduce_datapath_cycles="
-                      << mqr4_state_range_cycles(25, 39)
-                      << " mqr4_final_datapath_cycles="
-                      << mqr4_state_range_cycles(40, 51)
-                      << " mqr4_scale_mul_cycles="
-                      << (mqr4_state_cycles[17] + mqr4_state_cycles[18] +
-                          mqr4_state_cycles[30] + mqr4_state_cycles[31] +
-                          mqr4_state_cycles[44] + mqr4_state_cycles[45])
+                      << " group_requant_accum_cycles=" << group_requant_phase_cycles[1]
+                      << " group_requant_reduce_cycles=" << group_requant_phase_cycles[2]
+                      << " group_requant_final_cycles=" << group_requant_phase_cycles[3]
+                      << " group_requant_profile_cycles="
+                      << (group_requant_state_cycles[5] + group_requant_state_cycles[7] +
+                          group_requant_state_cycles[8])
+                      << " group_requant_activation_cycles="
+                      << (group_requant_state_cycles[9] + group_requant_state_cycles[15])
+                      << " group_requant_direct_wait_cycles=" << group_requant_state_cycles[11]
+                      << " group_requant_accum_epilogue_cycles="
+                      << (group_requant_state_cycles[14] +
+                          group_requant_state_range_cycles(16, 24))
+                      << " group_requant_reduce_datapath_cycles="
+                      << group_requant_state_range_cycles(25, 39)
+                      << " group_requant_final_datapath_cycles="
+                      << group_requant_state_range_cycles(40, 51)
+                      << " group_requant_scale_mul_cycles="
+                      << (group_requant_state_cycles[17] + group_requant_state_cycles[18] +
+                          group_requant_state_cycles[30] + group_requant_state_cycles[31] +
+                          group_requant_state_cycles[44] + group_requant_state_cycles[45])
                       << " dma_active_cycles="
                       << top.npu_dma_active_cycle_count_o
                       << " matrix_active_cycles="

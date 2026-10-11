@@ -1559,8 +1559,8 @@ module tb_npu_matrix_engine;
     end
   endtask
 
-  task automatic run_mqr4_phase_dispatch_case;
-    integer before_mqr4_count;
+  task automatic run_group_requant_phase_dispatch_case;
+    integer before_group_requant_count;
     logic [2047:0] saved_desc;
     logic [7:0] saved_opcode;
     logic [11:0] saved_command_id;
@@ -1569,7 +1569,7 @@ module tb_npu_matrix_engine;
       saved_opcode = opcode;
       saved_command_id = command_id;
       desc = '0;
-      opcode = NPU_MATRIX_MQR4_GEMM;
+      opcode = NPU_MATRIX_GROUP_REQUANT_GEMM;
       put8('h00, 8'd2);
       put8('h01, 8'd2);
       put16('h02, 16'd256);
@@ -1603,23 +1603,23 @@ module tb_npu_matrix_engine;
 
       #1;
       if (task_outer_supported)
-        $fatal(1, "MQR4 incorrectly advertised as a Direct-array candidate");
-      before_mqr4_count = dut.mqr4_task_count_q;
+        $fatal(1, "GROUP_REQUANT incorrectly advertised as a Direct-array candidate");
+      before_group_requant_count = dut.group_requant_task_count_q;
       /* Executable ACCUM/REDUCE/FINAL coverage lives in the dedicated
-       * MQR4 engine test, which supplies the required state/profile memory
+       * GROUP_REQUANT engine test, which supplies the required state/profile memory
        * and panel service.  This general routing test keeps a malformed
        * phase check so the opcode cannot fall through to Direct GEMM. */
       put32('h58, 32'd4);
       submit_and_expect(NPU_STATUS_BAD_DESC);
-      if (dut.mqr4_task_count_q != before_mqr4_count + 1)
-        $fatal(1, "bad MQR4 descriptor bypassed dedicated route");
+      if (dut.group_requant_task_count_q != before_group_requant_count + 1)
+        $fatal(1, "bad GROUP_REQUANT descriptor bypassed dedicated route");
       @(posedge clk);
       #1;
       if (dut.active_path_q != 3'd0)
-        $fatal(1, "MQR4 route did not return to idle path=%0d ctrl=%0d done=%0b ready=%0b",
-               dut.active_path_q, dut.u_mqr4_controller.state_q,
-               dut.mqr4_done_valid, done_ready);
-      $display("MQR4 dedicated route rejection PASS");
+        $fatal(1, "GROUP_REQUANT route did not return to idle path=%0d ctrl=%0d done=%0b ready=%0b",
+               dut.active_path_q, dut.u_group_requant_controller.state_q,
+               dut.group_requant_done_valid, done_ready);
+      $display("GROUP_REQUANT dedicated route rejection PASS");
       desc = saved_desc;
       opcode = saved_opcode;
       command_id = saved_command_id;
@@ -1733,7 +1733,7 @@ module tb_npu_matrix_engine;
     if (task_outer_supported)
       $fatal(1, "ordinary GEMM incorrectly advertised the 0x46 route");
 
-    run_mqr4_phase_dispatch_case();
+    run_group_requant_phase_dispatch_case();
     run_inline_direct_w4a4_rejection_case();
     run_inline_zero_case();
 

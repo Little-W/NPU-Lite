@@ -130,7 +130,7 @@ module tb_npu_matrix_direct_cache_credit;
     .array_uop_rsp_high_o(array_uop_rsp_high),
     .output_low_o(output_low),
     .output_high_o(output_high),
-    .mqr4_partial_o(),
+    .group_requant_partial_o(),
     .compute_pipeline_pending_o(compute_pipeline_pending),
     .compute_window_cycles_o(compute_window_cycles),
     .active_step_cycles_o(active_step_cycles),

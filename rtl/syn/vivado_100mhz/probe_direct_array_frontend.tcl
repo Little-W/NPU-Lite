@@ -6,7 +6,7 @@ if {[llength $argv] < 1 || [llength $argv] > 2} {
 set out [file normalize [lindex $argv 0]]
 file mkdir $out
 set_param general.maxThreads 1
-set datapath_source $root/rtl/engines/matrix/npu_matrix_direct_array_datapath.sv
+set datapath_source $root/rtl/engines/matrix/direct/npu_matrix_direct_array_datapath.sv
 if {[llength $argv] == 2} {
     set datapath_source [file normalize [lindex $argv 1]]
 }

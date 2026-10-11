@@ -134,15 +134,15 @@ module npu_inline_desc_decode (
     desc_flat_o[511:480] = {22'd0, cmd_i[121:112]};
 
     unique case (command_opcode)
-      /* MQR4 needs FP32 source, generated A8 codes, a profile and 128-bit
+      /* GROUP_REQUANT needs FP32 source, generated A8 codes, a profile and 128-bit
        * wide scratch bindings.  Those six memory regions cannot be encoded
        * in cmd128, so opcode 48 is intentionally accepted only through the
        * descriptor submission path.  Keep this explicit rather than relying
        * on the default branch: npu_cmd_opcode_valid() recognizes 48 so the
        * scheduler can carry its external descriptor. */
-      6'd48, 6'd50, NPU_CMD_FIELD_MQR4_CONTINUE,
-      NPU_CMD_FIELD_MQR4_INLINE: begin
-        /* MQR4 and Dynamic-A8 require external descriptors: the former has
+      6'd48, 6'd50, NPU_CMD_FIELD_GROUP_REQUANT_CONTINUE,
+      NPU_CMD_FIELD_GROUP_REQUANT_INLINE: begin
+        /* GROUP_REQUANT and Dynamic-A8 require external descriptors: the former has
          * six regions and Dynamic-A8 has src/clip/A8/state bindings.  The
          * inline form is materialized by the frontend loader from its
          * cached template, so it must not fall through as a normal command. */

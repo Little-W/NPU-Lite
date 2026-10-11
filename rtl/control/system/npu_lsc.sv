@@ -261,8 +261,8 @@ module npu_lsc #(
       unique case (reg_req_addr_i)
         16'h0000: csr_read_data = 64'h0000_0001_0001_0001;
         /*
-         * Base ISA plus external 256-byte descriptor fetch, MQR4 v2 and
-         * Dynamic-A8 and cached MQR4_INLINE.  Software must check these bits
+         * Base ISA plus external 256-byte descriptor fetch, GROUP_REQUANT v2 and
+         * Dynamic-A8 and cached GROUP_REQUANT_INLINE.  Software must check these bits
          * before submitting descriptor-only fields 48/50 or field 55.
          */
         16'h0008: csr_read_data = 64'h0000_0000_0000_1fe7;

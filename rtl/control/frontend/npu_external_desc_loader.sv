@@ -15,7 +15,7 @@ module npu_external_desc_loader #(
    * Internal task contexts only carry defined descriptor bytes.  The
    * software-visible external record remains 256 bytes; bytes above this
    * width are streamed and checked where the opcode ABI reserves them.
-   * 1728 bits covers the current MQR4 summary fields through byte 0xd7.
+   * 1728 bits covers the current GROUP_REQUANT summary fields through byte 0xd7.
    */
   parameter int unsigned DESC_CONTEXT_W = 2048
 ) (
@@ -76,7 +76,7 @@ module npu_external_desc_loader #(
   logic [47:0] request_addr;
   logic failed_q;
   localparam int unsigned DESC_CONTEXT_BEATS = DESC_CONTEXT_W / 64;
-  localparam int unsigned MQR4_DEFINED_BEATS = 27;
+  localparam int unsigned GROUP_REQUANT_DEFINED_BEATS = 27;
   logic [DESC_CONTEXT_W-1:0] descriptor_q;
   localparam int unsigned DESC_CACHE_INDEX_W = $clog2(DESC_CACHE_ENTRIES);
   logic [DESC_CACHE_ENTRIES-1:0] descriptor_cache_valid_q;
@@ -112,9 +112,9 @@ module npu_external_desc_loader #(
       ? cache_word_response_q[4:0] : beat_index_q[4:0];
   wire [63:0] descriptor_word_data = state_q == LOAD_CACHE_READ
       ? descriptor_cache_word : mif_rsp_rdata_i;
-  logic          mqr4_cache_valid_q;
-  logic [DESC_CONTEXT_W-1:0] mqr4_template_descriptor_q;
-  logic          mqr4_template_valid_q;
+  logic          group_requant_cache_valid_q;
+  logic [DESC_CONTEXT_W-1:0] group_requant_template_descriptor_q;
+  logic          group_requant_template_valid_q;
   logic [DESC_CONTEXT_W-1:0] continuation_descriptor;
   logic command_is_external;
   logic command_is_continue;
@@ -154,13 +154,13 @@ module npu_external_desc_loader #(
   logic [24:0] mqr_group_count;
   logic [4:0] mqr_group_words;
   wire [7:0] mqr_version = mqr_inline_q
-    ? mqr4_template_descriptor_q[7:0] : descriptor_q[7:0];
+    ? group_requant_template_descriptor_q[7:0] : descriptor_q[7:0];
   wire [31:0] mqr_n = mqr_inline_q
-    ? mqr4_template_descriptor_q[16'h44*8 +: 32]
+    ? group_requant_template_descriptor_q[16'h44*8 +: 32]
     : descriptor_q[16'h44*8 +: 32];
   wire [31:0] mqr_remaining = mqr_n - mqr_base_q;
   assign mqr_group_count = mqr_inline_q
-    ? mqr4_template_descriptor_q[16'h48*8+7 +: 25]
+    ? group_requant_template_descriptor_q[16'h48*8+7 +: 25]
     : descriptor_q[16'h48*8+7 +: 25];
   assign mqr_group_words = mqr_version == 8'd3
     ? (mqr_columns_q[4:0] + 1'b1) >> 1 : mqr_columns_q[4:0];
@@ -170,14 +170,14 @@ module npu_external_desc_loader #(
   logic output_fire;
 
   /* Opcode 49 is the compact inline ONLINE_SOFTMAX_PV command.  Only
-   * descriptor-only MQR4/DYNAMIC commands enter this loader; treating 49 as
+   * descriptor-only GROUP_REQUANT/DYNAMIC commands enter this loader; treating 49 as
    * external would reject its score/value AREFs before the shared decoder. */
   assign command_is_external = cmd_i[127:122] == 6'd48 ||
                                cmd_i[127:122] == 6'd50;
   assign command_is_continue =
-    cmd_i[127:122] == NPU_CMD_FIELD_MQR4_CONTINUE;
+    cmd_i[127:122] == NPU_CMD_FIELD_GROUP_REQUANT_CONTINUE;
   assign command_is_inline =
-    cmd_i[127:122] == NPU_CMD_FIELD_MQR4_INLINE;
+    cmd_i[127:122] == NPU_CMD_FIELD_GROUP_REQUANT_INLINE;
   assign command_is_dynamic_inline =
     cmd_i[127:122] == NPU_CMD_FIELD_DYNAMIC_A8_INLINE;
   assign command_needs_materialize =
@@ -199,7 +199,7 @@ module npu_external_desc_loader #(
   assign descriptor_cache_index = cmd_i[8 +: DESC_CACHE_INDEX_W];
 
   /*
-   * MQR4 tiled descriptors differ only in tile-local L1 addresses, tile
+   * GROUP_REQUANT tiled descriptors differ only in tile-local L1 addresses, tile
    * index and tail widths.  Keep the last materialized descriptor in the
    * frontend and rebuild the next tile without another 256-byte DDR read.
    * Payload layout is four byte addresses:
@@ -229,7 +229,7 @@ module npu_external_desc_loader #(
     continuation_shift_addr =
       descriptor_q[16'h90 * 8 +: 32] +
       descriptor_q[16'h54 * 8 +: 32];
-    inline_shift_addr = mqr4_template_descriptor_q[16'h90 * 8 +: 32];
+    inline_shift_addr = group_requant_template_descriptor_q[16'h90 * 8 +: 32];
     continuation_weight_addr = {12'd0, cmd_i[19:0]};
     continuation_profile_addr = {12'd0, cmd_i[39:20]};
     continuation_wide_addr = {12'd0, cmd_i[59:40]};
@@ -260,7 +260,7 @@ module npu_external_desc_loader #(
       {32'd0, continuation_shift_addr};
     continuation_descriptor[16'ha8 * 8 +: 32] = continuation_columns;
 
-    continuation_valid = mqr4_cache_valid_q &&
+    continuation_valid = group_requant_cache_valid_q &&
       (continuation_version == 8'd2 || continuation_version == 8'd3) &&
       (continuation_phase == 32'd1 || continuation_phase == 32'd3) &&
       !descriptor_q[16'h5c * 8 + 1] &&
@@ -279,13 +279,13 @@ module npu_external_desc_loader #(
         32'h0010_0000 &&
       continuation_shift_addr + continuation_columns <= 32'h0010_0000;
 
-    /* MQR4_INLINE is the compressed first-tile/phase form.  It reuses the
+    /* GROUP_REQUANT_INLINE is the compressed first-tile/phase form.  It reuses the
      * cached ACCUM template, keeps all invariant fields, and supplies only
      * the four tile-local addresses in the cmd128 payload.  timeout_class
-     * (cmd[83:82]) is interpreted as the requested MQR4 phase only for this
+     * (cmd[83:82]) is interpreted as the requested GROUP_REQUANT phase only for this
      * opcode; scheduler timeout handling does not consume that field. */
     inline_phase = command_phase_q;
-    inline_descriptor = mqr4_template_descriptor_q;
+    inline_descriptor = group_requant_template_descriptor_q;
     inline_columns = mqr_columns_q;
     inline_descriptor[16'h10 * 8 +: 64] = {44'd0, cmd_i[19:0]};
     inline_descriptor[16'h18 * 8 +: 64] = {44'd0, cmd_i[39:20]};
@@ -303,7 +303,7 @@ module npu_external_desc_loader #(
       ? 32'd3
       : {
           30'd0,
-          inline_columns == mqr4_template_descriptor_q[16'h44 * 8 +: 32],
+          inline_columns == group_requant_template_descriptor_q[16'h44 * 8 +: 32],
           1'b1
         };
     inline_profile_word_product = mqr_profile_product_q;
@@ -314,20 +314,20 @@ module npu_external_desc_loader #(
       {32'd0, inline_columns << 1};
     inline_descriptor[16'h88 * 8 +: 64] =
       {32'd0, inline_columns *
-        (mqr4_template_descriptor_q[7:0] == 8'd3 ? 32'd8 : 32'd16)};
-    inline_valid = mqr4_template_valid_q &&
-        (mqr4_template_descriptor_q[7:0] == 8'd2 ||
-         mqr4_template_descriptor_q[7:0] == 8'd3) &&
-      mqr4_template_descriptor_q[16'h50 * 8 +: 32] == 32'd0 &&
+        (group_requant_template_descriptor_q[7:0] == 8'd3 ? 32'd8 : 32'd16)};
+    inline_valid = group_requant_template_valid_q &&
+        (group_requant_template_descriptor_q[7:0] == 8'd2 ||
+         group_requant_template_descriptor_q[7:0] == 8'd3) &&
+      group_requant_template_descriptor_q[16'h50 * 8 +: 32] == 32'd0 &&
       inline_columns != 0 && inline_columns <= 32'd16 &&
-      inline_columns <= mqr4_template_descriptor_q[16'h44 * 8 +: 32] &&
+      inline_columns <= group_requant_template_descriptor_q[16'h44 * 8 +: 32] &&
       (inline_phase == 2'd1 || inline_phase == 2'd2 || inline_phase == 2'd3) &&
       continuation_weight_addr != 0 &&
       continuation_profile_addr != 0 &&
       continuation_wide_addr != 0 &&
       continuation_output_addr != 0 &&
       continuation_weight_addr +
-        mqr4_template_descriptor_q[16'h68 * 8 +: 32] <= 32'h0010_0000 &&
+        group_requant_template_descriptor_q[16'h68 * 8 +: 32] <= 32'h0010_0000 &&
       continuation_profile_addr +
         inline_descriptor[16'h70 * 8 +: 32] <= 32'h0010_0000 &&
       continuation_wide_addr +
@@ -337,7 +337,7 @@ module npu_external_desc_loader #(
       inline_shift_addr + inline_columns <= 32'h0010_0000;
 
     /* DYNAMIC_A8_INLINE uses the same 80-bit payload convention as the
-     * cached MQR4 tile form:
+     * cached GROUP_REQUANT tile form:
      *   [19:0] source, [39:20] M4TS state, [59:40] packed A8 destination,
      *   [72:60] element count, [74:73] source dtype (INT8 or INT32),
      *   [79:75] reserved.  The scale is deliberately absent; Complex
@@ -479,9 +479,9 @@ module npu_external_desc_loader #(
       mqr_base_q <= 32'd0;
       mqr_columns_q <= 32'd0;
       mqr_profile_product_q <= 29'd0;
-      mqr4_cache_valid_q <= 1'b0;
-      mqr4_template_descriptor_q <= '0;
-      mqr4_template_valid_q <= 1'b0;
+      group_requant_cache_valid_q <= 1'b0;
+      group_requant_template_descriptor_q <= '0;
+      group_requant_template_valid_q <= 1'b0;
       /* The valid vector is the only reset state required for the static
        * descriptor store.  Tags/opcodes/payloads are don't-care while their
        * entry is invalid; leaving those RAM words unreset avoids a reset
@@ -494,8 +494,8 @@ module npu_external_desc_loader #(
     end else begin
       if (abort_i) begin
         failed_q <= 1'b1;
-        mqr4_cache_valid_q <= 1'b0;
-        mqr4_template_valid_q <= 1'b0;
+        group_requant_cache_valid_q <= 1'b0;
+        group_requant_template_valid_q <= 1'b0;
         descriptor_cache_valid_q <= '0;
         if (state_q == LOAD_RESPONSE ||
             state_q == LOAD_ABORT_DRAIN) begin
@@ -551,8 +551,8 @@ module npu_external_desc_loader #(
               response_beats_q <= 6'd0;
               descriptor_q <= '0;
               failed_q <= !command_address_valid;
-              mqr4_cache_valid_q <= 1'b0;
-              mqr4_template_valid_q <= 1'b0;
+              group_requant_cache_valid_q <= 1'b0;
+              group_requant_template_valid_q <= 1'b0;
               state_q <= command_address_valid
                 ? LOAD_CACHE_LOOKUP : LOAD_OUTPUT;
             end
@@ -567,7 +567,7 @@ module npu_external_desc_loader #(
           end
           LOAD_MQR_COLUMNS: begin
             mqr_columns_q <= mqr_inline_q
-              ? mqr4_template_descriptor_q[16'h54*8 +: 32]
+              ? group_requant_template_descriptor_q[16'h54*8 +: 32]
               : (mqr_n > mqr_base_q
                   ? (mqr_remaining > 32'd16 ? 32'd16 : mqr_remaining)
                   : 32'd0);
@@ -618,9 +618,9 @@ module npu_external_desc_loader #(
             if (response_fire) begin
               if (mif_rsp_status_i == NPU_MEM_OK) begin
                 if (command_opcode_q == 6'd48 &&
-                    beat_index_q >= 6'(MQR4_DEFINED_BEATS) &&
+                    beat_index_q >= 6'(GROUP_REQUANT_DEFINED_BEATS) &&
                     mif_rsp_rdata_i != 64'd0) begin
-                  /* MQR4 ABI requires all bytes above the defined 216-byte
+                  /* GROUP_REQUANT ABI requires all bytes above the defined 216-byte
                    * context to be zero, whether those beats are stored or
                    * streamed only for validation. */
                   failed_q <= 1'b1;
@@ -648,17 +648,17 @@ module npu_external_desc_loader #(
                   command_address_q[8 +: DESC_CACHE_INDEX_W]] <= 1'b1;
               end
               if ((command_opcode_q == 6'd48 ||
-                   command_opcode_q == NPU_CMD_FIELD_MQR4_CONTINUE ||
-                   command_opcode_q == NPU_CMD_FIELD_MQR4_INLINE) &&
+                   command_opcode_q == NPU_CMD_FIELD_GROUP_REQUANT_CONTINUE ||
+                   command_opcode_q == NPU_CMD_FIELD_GROUP_REQUANT_INLINE) &&
                   !failed_q &&
                   (descriptor_q[7:0] == 8'd2 ||
                    descriptor_q[7:0] == 8'd3)) begin
-                mqr4_cache_valid_q <= 1'b1;
+                group_requant_cache_valid_q <= 1'b1;
               end else if (command_opcode_q == 6'd48 ||
                            command_opcode_q ==
-                             NPU_CMD_FIELD_MQR4_CONTINUE ||
-                           command_opcode_q == NPU_CMD_FIELD_MQR4_INLINE) begin
-                mqr4_cache_valid_q <= 1'b0;
+                             NPU_CMD_FIELD_GROUP_REQUANT_CONTINUE ||
+                           command_opcode_q == NPU_CMD_FIELD_GROUP_REQUANT_INLINE) begin
+                group_requant_cache_valid_q <= 1'b0;
               end
               if (command_opcode_q == 6'd48 && !failed_q &&
                   (descriptor_q[7:0] == 8'd2 ||
@@ -666,8 +666,8 @@ module npu_external_desc_loader #(
                   descriptor_q[16'h58 * 8 +: 32] == 32'd1 &&
                   descriptor_q[16'h50 * 8 +: 32] == 32'd0 &&
                   descriptor_q[16'h5c * 8 + 1] == 1'b0) begin
-                mqr4_template_descriptor_q <= descriptor_q;
-                mqr4_template_valid_q <= 1'b1;
+                group_requant_template_descriptor_q <= descriptor_q;
+                group_requant_template_valid_q <= 1'b1;
               end
               state_q <= LOAD_IDLE;
             end

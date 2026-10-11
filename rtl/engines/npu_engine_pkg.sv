@@ -93,7 +93,7 @@ package npu_engine_pkg;
   /* Descriptor-only W4A8 token-dynamic wide-accumulation path.  It shares
    * the Direct array/PE datapath; its descriptor carries the additional
    * source, scale and wide-scratch bindings that do not fit cmd128. */
-  localparam logic [7:0] NPU_MATRIX_MQR4_GEMM = 8'h47;
+  localparam logic [7:0] NPU_MATRIX_GROUP_REQUANT_GEMM = 8'h47;
 
   localparam logic [7:0] NPU_VECTOR_ADD    = 8'h60;
   localparam logic [7:0] NPU_VECTOR_SUB    = 8'h61;
@@ -124,7 +124,7 @@ package npu_engine_pkg;
   localparam logic [7:0] NPU_COMPLEX_FP32_REDUCE_MAC = 8'h8e;
   localparam logic [7:0] NPU_COMPLEX_MIXED_FMA = 8'h8f;
   localparam logic [7:0] NPU_COMPLEX_ONLINE_SOFTMAX_PV = 8'h90;
-  /* Dynamic per-token A8 preparation for descriptor MQR4.  The Complex
+  /* Dynamic per-token A8 preparation for descriptor GROUP_REQUANT.  The Complex
    * engine owns FP32 absmax/clip/RNE; Matrix consumes the A8/state record. */
   localparam logic [7:0] NPU_COMPLEX_DYNAMIC_A8 = 8'h91;
   /* Bias-free Matrix epilogue: dst = FP32(src0_i32) * src1 * row_scale.

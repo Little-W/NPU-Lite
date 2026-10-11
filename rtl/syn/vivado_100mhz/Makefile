@@ -16,7 +16,7 @@ JOBS ?= 1
 VIVADO_SESSION_INFO ?= $(PROJECT_ROOT)/.work/vivado_session:$(notdir $(BUILD_DIR))
 
 .PHONY: syn synth-only resume-route timing-dedup timing-dedup-synth \
-	mqr4-final-rne-ooc mqr4-final-rne-ooc-ab clean
+	group-requant-final-rne-ooc group-requant-final-rne-ooc-ab clean
 
 syn:
 	mkdir -p "$(BUILD_DIR)"
@@ -76,29 +76,29 @@ timing-dedup:
 		"$(BUILD_DIR)/timing_paths_setup_post_route.rpt" \
 		"$(BUILD_DIR)/timing_paths_hold_post_route.rpt"
 
-# Isolated MQR4 final-RNE measurement. The A/B target freezes the committed
+# Isolated GROUP_REQUANT final-RNE measurement. The A/B target freezes the committed
 # source as baseline and the current worktree source as candidate, and runs
 # both with identical part, clock and synthesis settings.
-RNE_SOURCE ?= $(PROJECT_ROOT)/rtl/engines/matrix/npu_matrix_mqr4_final_rne.sv
-RNE_BASELINE_SOURCE := $(BUILD_DIR)/mqr4_final_rne_baseline.sv
-RNE_CANDIDATE_SOURCE := $(BUILD_DIR)/mqr4_final_rne_candidate.sv
+RNE_SOURCE ?= $(PROJECT_ROOT)/rtl/engines/matrix/group_requant/datapath/npu_matrix_group_requant_final_rne.sv
+RNE_BASELINE_SOURCE := $(BUILD_DIR)/group_requant_final_rne_baseline.sv
+RNE_CANDIDATE_SOURCE := $(BUILD_DIR)/group_requant_final_rne_candidate.sv
 RNE_BASELINE_BUILD := $(BUILD_DIR)/baseline
 RNE_CANDIDATE_BUILD := $(BUILD_DIR)/candidate
 
-mqr4-final-rne-ooc:
+group-requant-final-rne-ooc:
 	mkdir -p "$(BUILD_DIR)"
 	"$(VIVADO)" -mode batch -notrace \
-		-source "$(abspath mqr4_final_rne_ooc.tcl)" \
+		-source "$(abspath matrix_group_requant_final_rne_ooc.tcl)" \
 		-tclargs "$(RNE_SOURCE)" "$(BUILD_DIR)" "$(PART)" "$(PERIOD_NS)" "$(JOBS)" \
 		2>&1 | tee "$(BUILD_DIR)/vivado.log"
 
-mqr4-final-rne-ooc-ab:
+group-requant-final-rne-ooc-ab:
 	mkdir -p "$(BUILD_DIR)"
-	git -C "$(PROJECT_ROOT)" show HEAD:rtl/engines/matrix/npu_matrix_mqr4_final_rne.sv > "$(RNE_BASELINE_SOURCE)"
+	git -C "$(PROJECT_ROOT)" show HEAD:rtl/engines/matrix/group_requant/datapath/npu_matrix_group_requant_final_rne.sv > "$(RNE_BASELINE_SOURCE)"
 	cp "$(RNE_SOURCE)" "$(RNE_CANDIDATE_SOURCE)"
-	$(MAKE) --no-print-directory mqr4-final-rne-ooc \
+	$(MAKE) --no-print-directory group-requant-final-rne-ooc \
 		BUILD_DIR="$(RNE_BASELINE_BUILD)" RNE_SOURCE="$(RNE_BASELINE_SOURCE)"
-	$(MAKE) --no-print-directory mqr4-final-rne-ooc \
+	$(MAKE) --no-print-directory group-requant-final-rne-ooc \
 		BUILD_DIR="$(RNE_CANDIDATE_BUILD)" RNE_SOURCE="$(RNE_CANDIDATE_SOURCE)"
 
 clean:

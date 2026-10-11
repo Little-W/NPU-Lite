@@ -512,8 +512,8 @@ module tb_inline_scheduler_smoke;
     #1;
     if (decode_valid ||
         npu_cmd_engine_from_opcode(6'd48) != NPU_ENGINE_MATRIX ||
-        npu_cmd_expanded_opcode(6'd48) != NPU_OPCODE_MQR4_GEMM) begin
-      $fatal(1, "MQR4 opcode map or descriptor-only inline rejection failed");
+        npu_cmd_expanded_opcode(6'd48) != NPU_OPCODE_GROUP_REQUANT_GEMM) begin
+      $fatal(1, "GROUP_REQUANT opcode map or descriptor-only inline rejection failed");
     end
 
     submit(make_command(

@@ -15,10 +15,10 @@ set sources [list \
     $root/rtl/common/npu_sync_sdp_ram.sv \
     $root/rtl/common/npu_sync_fifo.sv \
     $root/rtl/engines/npu_engine_pkg.sv \
-    $root/rtl/engines/matrix/npu_matrix_base_mul4x8.sv \
-    $root/rtl/engines/matrix/npu_matrix_segmented_adder64.sv \
-    $root/rtl/engines/matrix/npu_matrix_outer_pe.sv \
-    $root/rtl/engines/matrix/npu_reconfigurable_matrix_vector_array.sv \
+    $root/rtl/engines/matrix/array/npu_matrix_base_mul4x8.sv \
+    $root/rtl/engines/matrix/array/npu_matrix_segmented_adder64.sv \
+    $root/rtl/engines/matrix/array/npu_matrix_outer_pe.sv \
+    $root/rtl/engines/matrix/array/npu_reconfigurable_matrix_vector_array.sv \
     $script_dir/reconfigurable_matrix_vector_array_probe.sv]
 
 set snapshots {}

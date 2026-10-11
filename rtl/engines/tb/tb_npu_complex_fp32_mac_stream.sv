@@ -211,7 +211,7 @@ module tb_npu_complex_fp32_mac_stream;
     end
   endtask
 
-  task automatic run_mqr4_bias_case;
+  task automatic run_group_requant_bias_case;
     logic [31:0] code_value, bias_value, expected_value;
     begin
       wait (task_ready);
@@ -227,7 +227,7 @@ module tb_npu_complex_fp32_mac_stream;
       length = 9'd5;
       rows = 6'd1;
       request_count = 0;
-      put32('h700, 32'h3e80_0000); // MQR4 dynamic output scale = 0.25
+      put32('h700, 32'h3e80_0000); // GROUP_REQUANT dynamic output scale = 0.25
       for (index = 0; index < 5; index++) begin
         case (index)
           0: begin code_value = 32'hffff_8000; bias_value = 32'h3f80_0000;
@@ -253,11 +253,11 @@ module tb_npu_complex_fp32_mac_stream;
       wait (done_valid);
       if (done_status != NPU_STATUS_SUCCESS || done_fault_addr != 0 ||
           done_progress != 64'd5)
-        $fatal(1, "MQR4 bias completion mismatch status=%0d progress=%0d",
+        $fatal(1, "GROUP_REQUANT bias completion mismatch status=%0d progress=%0d",
                done_status, done_progress);
       for (index = 0; index < 5; index++) begin
         if (get32('h500 + index * 4) !== expected[index])
-          $fatal(1, "MQR4 bias result index=%0d got=%08x expected=%08x",
+          $fatal(1, "GROUP_REQUANT bias result index=%0d got=%08x expected=%08x",
                  index, get32('h500 + index * 4), expected[index]);
       end
       @(posedge clk);
@@ -353,7 +353,7 @@ module tb_npu_complex_fp32_mac_stream;
     run_case(1'b0, 1'b0);
     run_case(1'b1, 1'b0);
     run_case(1'b1, 1'b1);
-    run_mqr4_bias_case();
+    run_group_requant_bias_case();
     run_reduce_case();
     $display("tb_npu_complex_fp32_mac_stream PASS cycles=%0d", cycle_count);
 

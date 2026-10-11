@@ -143,21 +143,21 @@ module tb_npu_rv64_soc_lfm2_static #(
 
 `ifdef NPU_MIF_TELEMETRY
     assign npu_mif_ar_accept_count_o =
-        u_dut.u_npu.u_axi_mif_master.mif_telemetry_ar_accept_count_q;
+        u_dut.u_npu.u_mif_system_path.u_axi_mif_master.mif_telemetry_ar_accept_count_q;
     assign npu_mif_r_beat_count_o =
-        u_dut.u_npu.u_axi_mif_master.mif_telemetry_r_beat_count_q;
+        u_dut.u_npu.u_mif_system_path.u_axi_mif_master.mif_telemetry_r_beat_count_q;
     assign npu_mif_ar_stall_cycle_count_o =
-        u_dut.u_npu.u_axi_mif_master.mif_telemetry_ar_stall_cycle_count_q;
+        u_dut.u_npu.u_mif_system_path.u_axi_mif_master.mif_telemetry_ar_stall_cycle_count_q;
     assign npu_mif_first_r_wait_cycle_count_o =
-        u_dut.u_npu.u_axi_mif_master.mif_telemetry_first_r_wait_cycle_count_q;
+        u_dut.u_npu.u_mif_system_path.u_axi_mif_master.mif_telemetry_first_r_wait_cycle_count_q;
     assign npu_mif_r_gap_cycle_count_o =
-        u_dut.u_npu.u_axi_mif_master.mif_telemetry_r_gap_cycle_count_q;
+        u_dut.u_npu.u_mif_system_path.u_axi_mif_master.mif_telemetry_r_gap_cycle_count_q;
     assign npu_mif_r_backpressure_cycle_count_o =
-        u_dut.u_npu.u_axi_mif_master.mif_telemetry_r_backpressure_cycle_count_q;
+        u_dut.u_npu.u_mif_system_path.u_axi_mif_master.mif_telemetry_r_backpressure_cycle_count_q;
     assign npu_mif_active_cycle_count_o =
-        u_dut.u_npu.u_axi_mif_master.mif_telemetry_active_cycle_count_q;
+        u_dut.u_npu.u_mif_system_path.u_axi_mif_master.mif_telemetry_active_cycle_count_q;
     assign npu_mif_inter_request_idle_cycle_count_o =
-        u_dut.u_npu.u_axi_mif_master.mif_telemetry_inter_request_idle_cycle_count_q;
+        u_dut.u_npu.u_mif_system_path.u_axi_mif_master.mif_telemetry_inter_request_idle_cycle_count_q;
     assign npu_mif_dma_request_count_o =
         u_dut.u_npu.u_mif_arbiter.mif_telemetry_client0_request_count_q;
     assign npu_mif_program_request_count_o =

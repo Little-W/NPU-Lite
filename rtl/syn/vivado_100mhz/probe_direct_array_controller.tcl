@@ -6,21 +6,21 @@ if {[llength $argv] < 1 || [llength $argv] > 2} {
 set out [file normalize [lindex $argv 0]]
 file mkdir $out
 set_param general.maxThreads 1
-set controller_source $root/rtl/engines/matrix/npu_matrix_direct_array_controller.sv
+set controller_source $root/rtl/engines/matrix/direct/npu_matrix_direct_array_controller.sv
 if {[llength $argv] == 2} {
     set controller_source [file normalize [lindex $argv 1]]
 }
 set sources [list \
     $root/rtl/engines/npu_engine_pkg.sv \
-    $root/rtl/engines/matrix/npu_matrix_requant_pipeline.sv \
-    $root/rtl/engines/matrix/npu_matrix_direct_array_pkg.sv \
-    $root/rtl/engines/matrix/npu_matrix_direct_command_geometry.sv \
-    $root/rtl/engines/matrix/npu_matrix_direct_command_config.sv \
-    $root/rtl/engines/matrix/npu_matrix_direct_requant_issue.sv \
-    $root/rtl/engines/matrix/npu_matrix_direct_l1_interface.sv \
-    $root/rtl/engines/matrix/npu_matrix_direct_array_status.sv \
-    $root/rtl/engines/matrix/npu_matrix_direct_quant_output_pack.sv \
-    $root/rtl/engines/matrix/npu_matrix_direct_profile_store.sv \
+    $root/rtl/engines/matrix/direct/npu_matrix_requant_pipeline.sv \
+    $root/rtl/engines/matrix/direct/npu_matrix_direct_array_pkg.sv \
+    $root/rtl/engines/matrix/direct/npu_matrix_direct_command_geometry.sv \
+    $root/rtl/engines/matrix/direct/npu_matrix_direct_command_config.sv \
+    $root/rtl/engines/matrix/direct/npu_matrix_direct_requant_issue.sv \
+    $root/rtl/engines/matrix/direct/npu_matrix_direct_l1_interface.sv \
+    $root/rtl/engines/matrix/direct/npu_matrix_direct_array_status.sv \
+    $root/rtl/engines/matrix/direct/npu_matrix_direct_quant_output_pack.sv \
+    $root/rtl/engines/matrix/direct/npu_matrix_direct_profile_store.sv \
     $controller_source]
 set snapshots {}
 set manifest [open $out/source_sha256.txt w]

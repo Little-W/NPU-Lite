@@ -112,8 +112,8 @@ module tb_npu_rv64_soc_chat #(
     output logic        npu_task_ack_ready_o,
     output logic [11:0] npu_task_ack_id_o,
     output logic [11:0] npu_completion_id_o,
-    output logic [6:0]  npu_mqr4_state_o,
-    output logic [1:0]  npu_mqr4_phase_o,
+    output logic [6:0]  npu_group_requant_state_o,
+    output logic [1:0]  npu_group_requant_phase_o,
     output logic        npu_dma_active_o,
     output logic        npu_matrix_active_o,
     output logic        npu_complex_active_o,
@@ -125,7 +125,7 @@ module tb_npu_rv64_soc_chat #(
     logic first_task_error_seen_q;
     logic npu_core_idle;
 `ifdef NPU_SOC_QWEN25_MQR4_SMOKE
-    logic [7:0] mqr4_previous_status_q;
+    logic [7:0] group_requant_previous_status_q;
 `endif
 
     npu_rv64_soc_top #(
@@ -141,7 +141,7 @@ module tb_npu_rv64_soc_chat #(
         .INIT_ITCM(1'b1),
         .ITCM_INIT_FILE(
 `ifdef NPU_SOC_QWEN25_MQR4_SMOKE
-            "soc/sw/apps/qwen25_mqr4_smoke/build/qwen25_mqr4_smoke_itcm.mem"),
+            "soc/sw/apps/qwen25_group_requant_smoke/build/qwen25_group_requant_smoke_itcm.mem"),
 `elsif NPU_SOC_QWEN25_STAGED
             "soc/sw/apps/qwen25_staged_token/build/qwen25_staged_token_itcm.mem"),
 `elsif NPU_SOC_QWEN25_INTERACTIVE
@@ -156,7 +156,7 @@ module tb_npu_rv64_soc_chat #(
         .INIT_DTCM(1'b1),
         .DTCM_INIT_FILE(
 `ifdef NPU_SOC_QWEN25_MQR4_SMOKE
-            "soc/sw/apps/qwen25_mqr4_smoke/build/qwen25_mqr4_smoke_dtcm.mem")
+            "soc/sw/apps/qwen25_group_requant_smoke/build/qwen25_group_requant_smoke_dtcm.mem")
 `elsif NPU_SOC_QWEN25_STAGED
             "soc/sw/apps/qwen25_staged_token/build/qwen25_staged_token_dtcm.mem")
 `elsif NPU_SOC_QWEN25_INTERACTIVE
@@ -193,47 +193,47 @@ module tb_npu_rv64_soc_chat #(
     assign npu_axi_awlen_o = u_dut.dma_awlen;
 `ifdef NPU_MIF_TELEMETRY
     assign npu_mif_ar_accept_count_o =
-        u_dut.u_npu.u_axi_mif_master.mif_telemetry_ar_accept_count_q;
+        u_dut.u_npu.u_mif_system_path.u_axi_mif_master.mif_telemetry_ar_accept_count_q;
     assign npu_mif_r_beat_count_o =
-        u_dut.u_npu.u_axi_mif_master.mif_telemetry_r_beat_count_q;
+        u_dut.u_npu.u_mif_system_path.u_axi_mif_master.mif_telemetry_r_beat_count_q;
     assign npu_mif_ar_stall_cycle_count_o =
-        u_dut.u_npu.u_axi_mif_master.mif_telemetry_ar_stall_cycle_count_q;
+        u_dut.u_npu.u_mif_system_path.u_axi_mif_master.mif_telemetry_ar_stall_cycle_count_q;
     assign npu_mif_first_r_wait_cycle_count_o =
-        u_dut.u_npu.u_axi_mif_master.mif_telemetry_first_r_wait_cycle_count_q;
+        u_dut.u_npu.u_mif_system_path.u_axi_mif_master.mif_telemetry_first_r_wait_cycle_count_q;
     assign npu_mif_r_gap_cycle_count_o =
-        u_dut.u_npu.u_axi_mif_master.mif_telemetry_r_gap_cycle_count_q;
+        u_dut.u_npu.u_mif_system_path.u_axi_mif_master.mif_telemetry_r_gap_cycle_count_q;
     assign npu_mif_r_backpressure_cycle_count_o =
-        u_dut.u_npu.u_axi_mif_master.mif_telemetry_r_backpressure_cycle_count_q;
+        u_dut.u_npu.u_mif_system_path.u_axi_mif_master.mif_telemetry_r_backpressure_cycle_count_q;
     assign npu_mif_active_cycle_count_o =
-        u_dut.u_npu.u_axi_mif_master.mif_telemetry_active_cycle_count_q;
+        u_dut.u_npu.u_mif_system_path.u_axi_mif_master.mif_telemetry_active_cycle_count_q;
     assign npu_mif_inter_request_idle_cycle_count_o =
-        u_dut.u_npu.u_axi_mif_master.mif_telemetry_inter_request_idle_cycle_count_q;
+        u_dut.u_npu.u_mif_system_path.u_axi_mif_master.mif_telemetry_inter_request_idle_cycle_count_q;
     assign npu_mif_dma_request_count_o =
-        u_dut.u_npu.u_control_mif_arbiter.mif_telemetry_client0_request_count_q;
+        u_dut.u_npu.u_mif_system_path.u_request_arbiter.u_control_mif_arbiter.mif_telemetry_client0_request_count_q;
     assign npu_mif_program_request_count_o =
-        u_dut.u_npu.u_control_mif_arbiter.mif_telemetry_client1_request_count_q;
+        u_dut.u_npu.u_mif_system_path.u_request_arbiter.u_control_mif_arbiter.mif_telemetry_client1_request_count_q;
     assign npu_mif_dma_owner_active_cycle_count_o =
-        u_dut.u_npu.u_control_mif_arbiter.mif_telemetry_owner0_active_cycle_count_q;
+        u_dut.u_npu.u_mif_system_path.u_request_arbiter.u_control_mif_arbiter.mif_telemetry_owner0_active_cycle_count_q;
     assign npu_mif_program_owner_active_cycle_count_o =
-        u_dut.u_npu.u_control_mif_arbiter.mif_telemetry_owner1_active_cycle_count_q;
+        u_dut.u_npu.u_mif_system_path.u_request_arbiter.u_control_mif_arbiter.mif_telemetry_owner1_active_cycle_count_q;
     assign npu_mif_dma_wait_cycle_count_o =
-        u_dut.u_npu.u_control_mif_arbiter.mif_telemetry_client0_wait_cycle_count_q;
+        u_dut.u_npu.u_mif_system_path.u_request_arbiter.u_control_mif_arbiter.mif_telemetry_client0_wait_cycle_count_q;
     assign npu_mif_program_wait_cycle_count_o =
-        u_dut.u_npu.u_control_mif_arbiter.mif_telemetry_client1_wait_cycle_count_q;
+        u_dut.u_npu.u_mif_system_path.u_request_arbiter.u_control_mif_arbiter.mif_telemetry_client1_wait_cycle_count_q;
     assign npu_mif_dma_valid_idle_cycle_count_o =
-        u_dut.u_npu.u_control_mif_arbiter.mif_telemetry_dma_valid_idle_cycle_count_q;
+        u_dut.u_npu.u_mif_system_path.u_request_arbiter.u_control_mif_arbiter.mif_telemetry_dma_valid_idle_cycle_count_q;
     assign npu_mif_program_valid_idle_cycle_count_o =
-        u_dut.u_npu.u_control_mif_arbiter.mif_telemetry_program_valid_idle_cycle_count_q;
+        u_dut.u_npu.u_mif_system_path.u_request_arbiter.u_control_mif_arbiter.mif_telemetry_program_valid_idle_cycle_count_q;
     assign npu_mif_no_request_idle_cycle_count_o =
-        u_dut.u_npu.u_control_mif_arbiter.mif_telemetry_no_request_idle_cycle_count_q;
+        u_dut.u_npu.u_mif_system_path.u_request_arbiter.u_control_mif_arbiter.mif_telemetry_no_request_idle_cycle_count_q;
     assign npu_program_rsp_ready_o =
         u_dut.u_npu.program_mem_rsp_ready;
     assign npu_program_rsp_valid_o =
         u_dut.u_npu.program_mem_rsp_valid;
     assign npu_control_rsp_ready_o =
-        u_dut.u_npu.control_mif_rsp_ready;
+        u_dut.u_npu.u_mif_system_path.u_request_arbiter.control_rsp_ready;
     assign npu_control_rsp_valid_o =
-        u_dut.u_npu.control_mif_rsp_valid;
+        u_dut.u_npu.u_mif_system_path.u_request_arbiter.control_rsp_valid;
     assign npu_descriptor_rsp_ready_o =
         u_dut.u_npu.descriptor_mem_rsp_ready;
     assign npu_descriptor_rsp_valid_o =
@@ -251,24 +251,24 @@ module tb_npu_rv64_soc_chat #(
     assign npu_program_fetch_beats_remaining_o =
         {1'd0, u_dut.u_npu.u_program_sequencer.fetch_beats_remaining_q};
     assign npu_program_mif_responses_remaining_o =
-        u_dut.u_npu.u_control_mif_arbiter.responses_remaining_q;
+        u_dut.u_npu.u_mif_system_path.u_request_arbiter.u_control_mif_arbiter.responses_remaining_q;
     assign npu_control_mif_responses_remaining_o =
-        u_dut.u_npu.u_descriptor_mif_arbiter.responses_remaining_q;
+        u_dut.u_npu.u_mif_system_path.u_request_arbiter.u_descriptor_mif_arbiter.responses_remaining_q;
     assign npu_descriptor_mif_responses_remaining_o = 12'd0;
     assign npu_control_mif_state_o =
-        {2'd0, u_dut.u_npu.u_control_mif_arbiter.owner_q,
-         u_dut.u_npu.u_control_mif_arbiter.active_q};
+        {2'd0, u_dut.u_npu.u_mif_system_path.u_request_arbiter.u_control_mif_arbiter.owner_q,
+         u_dut.u_npu.u_mif_system_path.u_request_arbiter.u_control_mif_arbiter.active_q};
     assign npu_descriptor_mif_state_o =
-        {2'd0, u_dut.u_npu.u_descriptor_mif_arbiter.owner_q,
-         u_dut.u_npu.u_descriptor_mif_arbiter.active_q};
+        {2'd0, u_dut.u_npu.u_mif_system_path.u_request_arbiter.u_descriptor_mif_arbiter.owner_q,
+         u_dut.u_npu.u_mif_system_path.u_request_arbiter.u_descriptor_mif_arbiter.active_q};
     assign npu_mif_response_count_o =
-        u_dut.u_npu.u_axi_mif_master.read_rsp_count_q;
+        u_dut.u_npu.u_mif_system_path.u_axi_mif_master.read_rsp_count_q;
     assign npu_axi_read_beats_remaining_o =
-        u_dut.u_npu.u_axi_mif_master.read_beats_remaining_q;
+        u_dut.u_npu.u_mif_system_path.u_axi_mif_master.read_beats_remaining_q;
     assign npu_axi_read_count_o =
-        u_dut.u_npu.u_axi_mif_master.read_count_q;
+        u_dut.u_npu.u_mif_system_path.u_axi_mif_master.read_count_q;
     assign npu_axi_read_issued_o =
-        u_dut.u_npu.u_axi_mif_master.read_issued_q;
+        u_dut.u_npu.u_mif_system_path.u_axi_mif_master.read_issued_q;
 `else
     assign npu_mif_ar_accept_count_o = 64'd0;
     assign npu_mif_r_beat_count_o = 64'd0;
@@ -351,22 +351,22 @@ module tb_npu_rv64_soc_chat #(
     assign npu_task_ack_ready_o = u_dut.u_npu.task_ack_ready;
     assign npu_task_ack_id_o = u_dut.u_npu.program_task_ack_command_id;
     assign npu_completion_id_o = u_dut.u_npu.completion_command_id;
-    assign npu_mqr4_state_o =
-        u_dut.u_npu.u_matrix_vector_engine.u_matrix_engine.u_mqr4_controller.state_q;
-    assign npu_mqr4_phase_o =
-        u_dut.u_npu.u_matrix_vector_engine.u_matrix_engine.u_mqr4_controller.desc_phase;
+    assign npu_group_requant_state_o =
+        u_dut.u_npu.u_engine_cluster.u_matrix_vector_engine.u_matrix_engine.u_group_requant_controller.control_q.state_q;
+    assign npu_group_requant_phase_o =
+        u_dut.u_npu.u_engine_cluster.u_matrix_vector_engine.u_matrix_engine.u_group_requant_controller.desc_phase;
     assign npu_complex_active_o = complex_active_q;
     assign npu_dma_active_o = dma_active_q ||
         (u_dut.u_npu.dma_task_valid && u_dut.u_npu.dma_task_ready);
     assign npu_matrix_active_o = matrix_active_q ||
         (u_dut.u_npu.matrix_task_valid && u_dut.u_npu.matrix_task_ready);
     assign npu_complex_opcode_o =
-        u_dut.u_npu.u_complex_engine.opcode_route_q;
+        u_dut.u_npu.u_engine_cluster.u_complex_engine.task_router_rsp.opcode_route_q;
     always_ff @(posedge clk_i or negedge reset_n_i) begin
         if (!reset_n_i) begin
             first_task_error_seen_q <= 1'b0;
 `ifdef NPU_SOC_QWEN25_MQR4_SMOKE
-            mqr4_previous_status_q <= npu_rtl_pkg::NPU_STATUS_SUCCESS;
+            group_requant_previous_status_q <= npu_rtl_pkg::NPU_STATUS_SUCCESS;
 `endif
             npu_command_accept_count_o <= 64'd0;
             npu_dma_done_count_o <= 64'd0;
@@ -402,23 +402,23 @@ module tb_npu_rv64_soc_chat #(
             complex_active_q <= 1'b0;
         end else begin
 `ifdef NPU_SOC_QWEN25_MQR4_SMOKE
-            if (u_dut.u_npu.u_matrix_vector_engine.u_matrix_engine.
-                    u_mqr4_controller.state_q == 0)
-                mqr4_previous_status_q <= npu_rtl_pkg::NPU_STATUS_SUCCESS;
+            if (u_dut.u_npu.u_engine_cluster.u_matrix_vector_engine.u_matrix_engine.
+                    u_group_requant_controller.control_q.state_q == 0)
+                group_requant_previous_status_q <= npu_rtl_pkg::NPU_STATUS_SUCCESS;
             else begin
-                if (mqr4_previous_status_q ==
+                if (group_requant_previous_status_q ==
                         npu_rtl_pkg::NPU_STATUS_SUCCESS &&
-                    u_dut.u_npu.u_matrix_vector_engine.u_matrix_engine.
-                        u_mqr4_controller.status_q !=
+                    u_dut.u_npu.u_engine_cluster.u_matrix_vector_engine.u_matrix_engine.
+                        u_group_requant_controller.control_q.status_q !=
                             npu_rtl_pkg::NPU_STATUS_SUCCESS)
-                    $display("SOC_QWEN25_MQR4_ENGINE_ERROR state=%0d phase=%0d",
-                             u_dut.u_npu.u_matrix_vector_engine.u_matrix_engine.
-                                 u_mqr4_controller.state_q,
-                             u_dut.u_npu.u_matrix_vector_engine.u_matrix_engine.
-                                 u_mqr4_controller.desc_phase);
-                mqr4_previous_status_q <=
-                    u_dut.u_npu.u_matrix_vector_engine.u_matrix_engine.
-                        u_mqr4_controller.status_q;
+                    $display("SOC_QWEN25_GROUP_REQUANT_ENGINE_ERROR state=%0d phase=%0d",
+                             u_dut.u_npu.u_engine_cluster.u_matrix_vector_engine.u_matrix_engine.
+                                 u_group_requant_controller.control_q.state_q,
+                             u_dut.u_npu.u_engine_cluster.u_matrix_vector_engine.u_matrix_engine.
+                                 u_group_requant_controller.desc_phase);
+                group_requant_previous_status_q <=
+                    u_dut.u_npu.u_engine_cluster.u_matrix_vector_engine.u_matrix_engine.
+                        u_group_requant_controller.control_q.status_q;
             end
 `endif
             if (u_dut.u_npu.cmd_accepted)
@@ -458,7 +458,7 @@ module tb_npu_rv64_soc_chat #(
                          u_dut.u_npu.completion_opcode,
                          u_dut.u_npu.completion_status,
                          u_dut.u_npu.completion_fault_addr,
-                         u_dut.u_npu.completion_progress);
+                         u_dut.u_npu.u_task_scheduler.completion_progress_o);
             end
 
             if (dma_active_q ||
@@ -484,7 +484,7 @@ module tb_npu_rv64_soc_chat #(
                  u_dut.u_npu.complex_task_ready)) begin
                 npu_complex_active_cycle_count_o <=
                     npu_complex_active_cycle_count_o + 1'b1;
-                case (u_dut.u_npu.u_complex_engine.opcode_route_q)
+                case (u_dut.u_npu.u_engine_cluster.u_complex_engine.task_router_rsp.opcode_route_q)
                     npu_rtl_pkg::NPU_OPCODE_REQUANTIZE_I:
                         npu_complex_requant_cycle_count_o <=
                             npu_complex_requant_cycle_count_o + 1'b1;
@@ -550,15 +550,15 @@ module tb_npu_rv64_soc_chat #(
             if (u_dut.dma_wvalid && u_dut.dma_wready)
                 npu_axi_write_beat_count_o <=
                     npu_axi_write_beat_count_o + 1'b1;
-            if (u_dut.u_npu.u_matrix_vector_engine.matrix_pe_issue)
+            if (u_dut.u_npu.u_engine_cluster.u_matrix_vector_engine.matrix_pe_issue)
                 npu_matrix_pe_issue_count_o <=
                     npu_matrix_pe_issue_count_o + 1'b1;
-            if (u_dut.u_npu.mv_panel_req_valid &&
-                !u_dut.u_npu.mv_panel_req_ready)
+            if (u_dut.u_npu.u_engine_cluster.mv_panel_req_valid &&
+                !u_dut.u_npu.u_engine_cluster.mv_panel_req_ready)
                 npu_matrix_panel_stall_cycle_count_o <=
                     npu_matrix_panel_stall_cycle_count_o + 1'b1;
-            case (u_dut.u_npu.mv_l1_req_valid &
-                  ~u_dut.u_npu.mv_l1_req_ready)
+            case (u_dut.u_npu.u_engine_cluster.mv_l1_req_valid &
+                  ~u_dut.u_npu.u_engine_cluster.mv_l1_req_ready)
                 2'b01, 2'b10:
                     npu_matrix_l1_stall_count_o <=
                         npu_matrix_l1_stall_count_o + 64'd1;
@@ -569,12 +569,12 @@ module tb_npu_rv64_soc_chat #(
                     npu_matrix_l1_stall_count_o <=
                         npu_matrix_l1_stall_count_o;
             endcase
-            if (u_dut.u_npu.complex_l1_req_valid &&
-                !u_dut.u_npu.complex_l1_req_ready)
+            if (u_dut.u_npu.u_engine_cluster.complex_l1_req_valid &&
+                !u_dut.u_npu.u_engine_cluster.complex_l1_req_ready)
                 npu_complex_l1_stall_count_o <=
                     npu_complex_l1_stall_count_o + 1'b1;
-            if (u_dut.u_npu.dma_l1_req_valid &&
-                !u_dut.u_npu.dma_l1_req_ready)
+            if (u_dut.u_npu.u_engine_cluster.dma_l1_req_valid &&
+                !u_dut.u_npu.u_engine_cluster.dma_l1_req_ready)
                 npu_dma_l1_stall_count_o <=
                     npu_dma_l1_stall_count_o + 1'b1;
         end

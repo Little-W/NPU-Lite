@@ -20,13 +20,13 @@ in `cmd[39:0]`; `cmd[79:40]` is zero. The frontend fetches the complete
 | `frontend/npu_inline_desc_decode.sv` | Checks the inline payload and expands it into the internal engine request structure |
 | `frontend/npu_inline_complex_desc_decode.sv` | Expands Complex-family inline commands into their engine descriptor and validates Complex-specific fields |
 | `frontend/npu_external_desc_loader.sv` | Fetches descriptor-only 256-byte records through MIF, splitting bursts at 4 KiB boundaries |
-| `scheduler/npu_event_table_sync.sv` | Implements the five-read-port Event Table as replicated synchronous memories with one common write |
-| `scheduler/npu_task_cmd_sync_mem.sv` | Stores accepted 128-bit command payloads for the task table |
-| `scheduler/npu_task_desc_sync_mem.sv` | Stores the complete 2048-bit record for each accepted external-descriptor task |
-| `scheduler/npu_scheduler_status_ram.sv` | Stores one engine bank's compact four-bit terminal-status shadow for FENCE scanning |
-| `scheduler/npu_scheduler_result_ram.sv` | Stores one engine bank's terminal result payload in three asynchronous-read replicas |
-| `scheduler/npu_scheduler_result_store.sv` | Combines four engine-local result banks and four compact FENCE-status banks |
-| `scheduler/npu_task_scheduler_dispatch_scan.sv` | Selects and revalidates the oldest ready task before command-memory fetch |
+| `scheduler/storage/npu_event_table_sync.sv` | Implements the five-read-port Event Table as replicated synchronous memories with one common write |
+| `scheduler/storage/npu_task_cmd_sync_mem.sv` | Stores accepted 128-bit command payloads for the task table |
+| `scheduler/storage/npu_task_desc_sync_mem.sv` | Stores the complete 2048-bit record for each accepted external-descriptor task |
+| `scheduler/storage/npu_scheduler_status_ram.sv` | Stores one engine bank's compact four-bit terminal-status shadow for FENCE scanning |
+| `scheduler/storage/npu_scheduler_result_ram.sv` | Stores one engine bank's terminal result payload in three asynchronous-read replicas |
+| `scheduler/storage/npu_scheduler_result_store.sv` | Combines four engine-local result banks and four compact FENCE-status banks |
+| `scheduler/dispatch/npu_task_scheduler_dispatch_scan.sv` | Selects and revalidates the oldest ready task before command-memory fetch |
 | `scheduler/npu_task_scheduler.sv` | Resolves dependencies, dispatches ready tasks, and records terminal results |
 | `system/npu_lsc.sv` | Implements 64-bit control registers, first-fault state, interrupt state, reset drain control, and exported configuration |
 | `system/npu_crg.sv` | Synchronizes reset release, qualifies local clock enables, and acknowledges an idle DVFS request |
@@ -105,14 +105,14 @@ program sequencer; values 57 through 63 are illegal.
 | 45 | DMA | SCATTER_ND |
 | 46 | Control | SET_KV_WINDOW |
 | 47 | Complex | MIXED_FMA |
-| 48 | Matrix | MQR4_GEMM v2, external 256-byte descriptor |
+| 48 | Matrix | GROUP_REQUANT_GEMM v2, external 256-byte descriptor |
 | 49 | Complex | ONLINE_SOFTMAX_PV, external 256-byte descriptor |
 | 50 | Complex | DYNAMIC_A8, external 256-byte descriptor |
 | 51 | Complex | FP32_MUL_SCALE |
 | 52 | Control | EVENT_REARM_RANGE |
 | 53 | Program sequencer | CONTEXT_GUARD; never enters the scheduler |
-| 54 | Matrix | MQR4_CONTINUE; rebuild the next v2/v3 tile from the cached descriptor and four L1 addresses |
-| 55 | Matrix | MQR4_INLINE; rebuild REDUCE/FINAL tile0 from the cached ACCUM template and four L1 addresses |
+| 54 | Matrix | GROUP_REQUANT_CONTINUE; rebuild the next v2/v3 tile from the cached descriptor and four L1 addresses |
+| 55 | Matrix | GROUP_REQUANT_INLINE; rebuild REDUCE/FINAL tile0 from the cached ACCUM template and four L1 addresses |
 | 56 | Complex | DYNAMIC_A8_INLINE; build the compact per-token A8 descriptor from three L1 addresses, length, and source dtype |
 
 GATHER_ND and SCATTER_ND are enabled and expand their shared indexed-record
@@ -301,7 +301,7 @@ distinct memory status values.
 
 ## Implemented limits
 
-- The RTL capability register advertises `DMA_GATHER_ND`, `DMA_SCATTER_ND`, `VROPE_I`, `I2F_I`, and `MQR4_INLINE` (bit 11).
+- The RTL capability register advertises `DMA_GATHER_ND`, `DMA_SCATTER_ND`, `VROPE_I`, `I2F_I`, and `GROUP_REQUANT_INLINE` (bit 11).
 - Instruction shape fields limit Matrix `M`, `N`, `K`, and BMM batch values to 1 through
   64 per instruction. The compiler splits larger work.
 - Vector length is 1 through 32 and rows are 1 through 32 per instruction.

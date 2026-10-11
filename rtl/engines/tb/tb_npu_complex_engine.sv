@@ -2328,7 +2328,7 @@ module tb_npu_complex_engine;
     done_ready = 1'b1;
     do @(posedge clk); while (!task_ready);
 
-    // Descriptor-only MQR4 DYNAMIC_A8.  absmax=127 and clip=1 make the
+    // Descriptor-only GROUP_REQUANT DYNAMIC_A8.  absmax=127 and clip=1 make the
     // binary32 scale and reciprocal exactly 1, so the full two-pass stream,
     // shared FP lanes, RNE, packing and M4TS publication have exact goldens.
     l1_put32('h20000, 32'h42fe_0000); l1_put32('h20004, 32'hc2fe_0000);

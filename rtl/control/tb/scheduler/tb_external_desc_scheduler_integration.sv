@@ -4,7 +4,7 @@
  * External-descriptor integration smoke.  This models the SoC DDR-facing MIF
  * at the loader boundary, then verifies that opcode 48/50 descriptors arrive
  * intact at the scheduler's Matrix/Complex dispatch ports.  The Matrix copy
- * is also checked by the real MQR4 v2 descriptor decoder.
+ * is also checked by the real GROUP_REQUANT v2 descriptor decoder.
  */
 module tb_external_desc_scheduler_integration #(
   parameter int unsigned DESC_CONTEXT_W = 2048
@@ -70,7 +70,7 @@ module tb_external_desc_scheduler_integration #(
   logic task_query_found;
   logic [7:0] task_query_status;
 
-  logic mqr4_decode_valid;
+  logic group_requant_decode_valid;
 
   always #5 clk = ~clk;
 
@@ -164,7 +164,7 @@ module tb_external_desc_scheduler_integration #(
     logic [127:0] result;
     begin
       result = 128'd0;
-      result[127:122] = NPU_CMD_FIELD_MQR4_CONTINUE;
+      result[127:122] = NPU_CMD_FIELD_GROUP_REQUANT_CONTINUE;
       result[121:112] = command_id;
       result[111:88] = 24'hff_ffff;
       result[81:80] = NPU_DTYPE_INT32;
@@ -201,7 +201,7 @@ module tb_external_desc_scheduler_integration #(
     end
   endfunction
 
-  task automatic initialize_mqr4_descriptor(input logic [7:0] version);
+  task automatic initialize_group_requant_descriptor(input logic [7:0] version);
     begin
       ddr_descriptor = 2048'd0;
       ddr_descriptor[7:0] = version;
@@ -345,8 +345,8 @@ module tb_external_desc_scheduler_integration #(
   );
 
   /* Check the exact scheduler output against the Matrix engine's v2 decoder. */
-  npu_matrix_mqr4_desc_decode mqr4_decode (
-    .desc_i(matrix_seen_desc_q), .valid_o(mqr4_decode_valid), .v2_o(),
+  npu_matrix_group_requant_desc_decode group_requant_decode (
+    .desc_i(matrix_seen_desc_q), .valid_o(group_requant_decode_valid), .v2_o(),
     .compact_wide_o(),
     .phase_o(), .first_o(), .last_o(), .rows_o(), .n_o(), .k_o(),
     .tile_base_o(), .tile_cols_o(), .total_tiles_o(), .source_addr_o(),
@@ -445,7 +445,7 @@ module tb_external_desc_scheduler_integration #(
     reset_n = 1'b1;
     wait (scheduler.event_table_init_done);
 
-    initialize_mqr4_descriptor(8'd2);
+    initialize_group_requant_descriptor(8'd2);
     $display("EXTERNAL_DESC_TEST opcode48 begin");
     submit(external_command(6'd48, 10'h048, descriptor_base[39:0]));
     $display("EXTERNAL_DESC_TEST opcode48 admitted requests=%0d", request_count_q);
@@ -453,7 +453,7 @@ module tb_external_desc_scheduler_integration #(
     @(negedge clk);
     $display("opcode48 check opcode=%02x id=%03x exact=%0b decode=%0b",
              matrix_task_opcode, matrix_task_command_id,
-             matrix_seen_desc_q == ddr_descriptor, mqr4_decode_valid);
+             matrix_seen_desc_q == ddr_descriptor, group_requant_decode_valid);
     for (int unsigned beat = 0; beat < 32; beat++) begin
       if (matrix_seen_desc_q[beat*64 +: 64] !=
           ddr_descriptor[beat*64 +: 64])
@@ -461,9 +461,9 @@ module tb_external_desc_scheduler_integration #(
                  beat, matrix_seen_desc_q[beat*64 +: 64],
                  ddr_descriptor[beat*64 +: 64]);
     end
-    if (matrix_task_opcode != NPU_OPCODE_MQR4_GEMM ||
+    if (matrix_task_opcode != NPU_OPCODE_GROUP_REQUANT_GEMM ||
         matrix_task_command_id != 12'h048 ||
-        matrix_seen_desc_q != ddr_descriptor || !mqr4_decode_valid)
+        matrix_seen_desc_q != ddr_descriptor || !group_requant_decode_valid)
       $fatal(1, "opcode48 descriptor did not reach Matrix v2 decoder intact");
     if (request_count_q != 2 || request_addr_q[0] != 48'h0fc0 ||
         request_len_q[0] != 8'd7 || request_addr_q[1] != 48'h1000 ||
@@ -478,7 +478,7 @@ module tb_external_desc_scheduler_integration #(
      * the same pointer would violate the static-descriptor ABI. */
     /* Same direct-mapped cache index as 0x0fc0, with a different full tag. */
     descriptor_base = 48'h0000_0000_4fc0;
-    initialize_mqr4_descriptor(8'd3);
+    initialize_group_requant_descriptor(8'd3);
     ddr_descriptor[16'h44*8 +: 32] = 32'd32;
     ddr_descriptor[16'h5c*8 +: 32] = 32'd1;
     ddr_descriptor[16'hc4*8 +: 32] = 32'd2;
@@ -487,9 +487,9 @@ module tb_external_desc_scheduler_integration #(
     submit(external_command(6'd48, 10'h04a, descriptor_base[39:0]));
     wait (matrix_seen_q);
     @(negedge clk);
-    if (matrix_task_opcode != NPU_OPCODE_MQR4_GEMM ||
+    if (matrix_task_opcode != NPU_OPCODE_GROUP_REQUANT_GEMM ||
         matrix_task_command_id != 12'h04a ||
-        matrix_seen_desc_q != ddr_descriptor || !mqr4_decode_valid)
+        matrix_seen_desc_q != ddr_descriptor || !group_requant_decode_valid)
       $fatal(1, "opcode48 compact-wide descriptor did not reach Matrix intact");
     complete_matrix(12'h04a);
 
@@ -514,9 +514,9 @@ module tb_external_desc_scheduler_integration #(
     ));
     wait (matrix_seen_q);
     @(negedge clk);
-    if (matrix_task_opcode != NPU_OPCODE_MQR4_GEMM ||
+    if (matrix_task_opcode != NPU_OPCODE_GROUP_REQUANT_GEMM ||
         matrix_task_command_id != 12'h04b ||
-        matrix_seen_desc_q != expected_continue || !mqr4_decode_valid)
+        matrix_seen_desc_q != expected_continue || !group_requant_decode_valid)
       $fatal(1, "opcode54 continuation descriptor reconstruction failed");
     if (request_count_q != request_count_before)
       $fatal(1, "opcode54 continuation generated descriptor MIF traffic");
@@ -543,16 +543,16 @@ module tb_external_desc_scheduler_integration #(
     inline_command = continuation_command(
       10'h04c, 20'h18000, 20'h19000, 20'h17000, 20'h16000
     );
-    inline_command[127:122] = NPU_CMD_FIELD_MQR4_INLINE;
+    inline_command[127:122] = NPU_CMD_FIELD_GROUP_REQUANT_INLINE;
     inline_command[83:82] = 2'd2; /* REDUCE */
     matrix_seen_q = 1'b0;
     request_count_before = request_count_q;
     submit(inline_command);
     wait (matrix_seen_q);
     @(negedge clk);
-    if (matrix_task_opcode != NPU_OPCODE_MQR4_GEMM ||
+    if (matrix_task_opcode != NPU_OPCODE_GROUP_REQUANT_GEMM ||
         matrix_task_command_id != 12'h04c ||
-        matrix_seen_desc_q != expected_inline || !mqr4_decode_valid)
+        matrix_seen_desc_q != expected_inline || !group_requant_decode_valid)
       $fatal(1, "opcode55 inline REDUCE descriptor reconstruction failed");
     if (request_count_q != request_count_before)
       $fatal(1, "opcode55 inline REDUCE generated descriptor MIF traffic");
@@ -568,20 +568,20 @@ module tb_external_desc_scheduler_integration #(
     submit(inline_command);
     wait (matrix_seen_q);
     @(negedge clk);
-    if (matrix_task_opcode != NPU_OPCODE_MQR4_GEMM ||
+    if (matrix_task_opcode != NPU_OPCODE_GROUP_REQUANT_GEMM ||
         matrix_task_command_id != 12'h04d ||
-        matrix_seen_desc_q != expected_inline || !mqr4_decode_valid)
+        matrix_seen_desc_q != expected_inline || !group_requant_decode_valid)
       $fatal(1, "opcode55 inline FINAL descriptor reconstruction failed");
     if (request_count_q != request_count_before)
       $fatal(1, "opcode55 inline FINAL generated descriptor MIF traffic");
     complete_matrix(12'h04d);
 
-    /* A 256-byte-aligned MQR4 record is retained across commands.  This is
+    /* A 256-byte-aligned GROUP_REQUANT record is retained across commands.  This is
      * the same pattern used when the reusable Q25FUL2 token graph is replayed
      * for the next token. */
     wait (loader_idle);
     descriptor_base = 48'h0000_0000_3000;
-    initialize_mqr4_descriptor(8'd2);
+    initialize_group_requant_descriptor(8'd2);
     matrix_seen_q = 1'b0;
     submit(external_command(6'd48, 10'h04e, descriptor_base[39:0]));
     wait (matrix_seen_q);
@@ -592,7 +592,7 @@ module tb_external_desc_scheduler_integration #(
     submit(external_command(6'd48, 10'h04f, descriptor_base[39:0]));
     wait (matrix_seen_q);
     if (request_count_q != request_count_before)
-      $fatal(1, "cached MQR4 descriptor generated MIF traffic");
+      $fatal(1, "cached GROUP_REQUANT descriptor generated MIF traffic");
     complete_matrix(12'h04f);
 
     wait (loader_idle);
@@ -681,17 +681,17 @@ module tb_external_desc_scheduler_integration #(
     complete_complex(12'h054);
 
     /* A narrow Qwen context may discard the final five beats only because
-     * the MQR4 ABI reserves them as zero. Check the physical DDR tail even
+     * the GROUP_REQUANT ABI reserves them as zero. Check the physical DDR tail even
      * though those bits are no longer stored in the 1728-bit context. */
     wait (loader_idle);
     descriptor_base = 48'h0000_0000_2380;
-    initialize_mqr4_descriptor(8'd2);
+    initialize_group_requant_descriptor(8'd2);
     ddr_descriptor[16'hd8*8 +: 64] = 64'h1;
     matrix_count_before = matrix_seen_count_q;
     submit(external_command(6'd48, 10'h049, descriptor_base[39:0]));
     expect_bad_desc(12'h049);
     if (matrix_seen_count_q != matrix_count_before)
-      $fatal(1, "nonzero MQR4 reserved tail reached Matrix dispatch");
+      $fatal(1, "nonzero GROUP_REQUANT reserved tail reached Matrix dispatch");
 
     /* A MIF address failure invalidates the descriptor atomically. */
     wait (loader_idle);

@@ -28,11 +28,11 @@ make syn
 
 运行前先执行 `make clean`，不要复用旧的 `build/` 报告。脚本每次都会重新读取 RTL 和 XDC 并执行综合，不提供从旧综合检查点继续验收的入口。若源文件发生变化，必须重新执行完整流程，最终结论以最新的 `summary.txt` 和详细时序报告为准。
 
-MQR4 final-RNE 子模块的同参数 OOC A/B 可单独运行：
+GROUP_REQUANT final-RNE 子模块的同参数 OOC A/B 可单独运行：
 
 ```sh
-make mqr4-final-rne-ooc-ab \
-  BUILD_DIR="/media/proj_tmp/Transformer_NPU/.work/mqr4_final_rne_ab" \
+make group_requant-final-rne-ooc-ab \
+  BUILD_DIR="/media/proj_tmp/Transformer_NPU/.work/group_requant_final_rne_ab" \
   PART=xc7a200tfbg484-3 PERIOD_NS=10.000 JOBS=2
 ```
 

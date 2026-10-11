@@ -1,5 +1,28 @@
 # NPU 功能优化日志
 
+## 2026-10-11：矩阵分组缩放重量化命名与 RTL 目录整理
+
+- 原 MQR4 硬件模块统一改为 `npu_matrix_group_requant_*`，中文名称为“矩阵分组缩放重量化”。
+  module/package/类型/实例、测试目标及 SoC 观测接口同步修改，未添加旧名 wrapper。
+  既有二进制 opcode、魔数和软件 ABI 保持兼容；重命名不要求重新导出模型。
+- Matrix 按 array/direct/group_requant/scalar 分层；group_requant 再分 control/datapath/descriptor。
+  Complex 按 control/descriptor/arithmetic/streams/memory 分层；Scheduler 按
+  admission/dispatch/lifecycle/storage 分层；DMA 与顶层互连同步整理。
+  详细目录及复现命令见 [RTL目录组织与命名规范](RTL目录组织与命名规范.md)。
+- 构建清单统一登记新路径和 package 顺序；修复 SoC chat/观测平台对拆分前内部层级的引用。
+  `module-line-audit` 为 **147 个模块、0 个超限**，限制为每模块 1,000 行非注释代码。
+- 远端 Verilator 5.048 复核发现：旧命名基线和新命名版本都存在 scale-align 返回记录跨两个
+  组合过程的旧值依赖，导致 tile maximum 为零。合并为单组合过程，保持组合延迟/位宽和协议，
+  v2/v3/v4 ACCUM→REDUCE→FINAL、K=256/896/4864 的宽累加与一次 RNE 断言已通过。
+- Complex 禁用 mixed FP16 分支不再驱动算术 fabric 已拥有的响应记录；只将请求端置零。
+  同时去除无关 math package 通配导入，消除 Vivado 的 ST_IDLE/state_t 命名冲突；FIFO payload
+  在实例前声明，避免隐式 wire。未通过屏蔽工具警告替代修复。
+- 远端 control-test/engine-test/system-test、Complex 普通及回压流、input-cache 与 SoC 集成 lint
+  已通过；SoC chat 的 full/interactive/smoke 三种配置 lint 也均通过。验证证据根目录为
+  `.work/organized_rtl_validation_20261011/`，工具运行于
+  `ua437-tcp-relay`。功能通过不等同于严格吞吐、完整模型语义或全 SoC FPGA 部署验收。
+
+
 ## 2026-10-06：最终 RMSNorm 融合静态输出 A8 scale
 
 - `RMS_A8` 增加 M4TS `flags=2` 的静态输出 scale 模式：Complex stream 从 QNorm 参数读取

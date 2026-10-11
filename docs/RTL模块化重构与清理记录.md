@@ -1020,11 +1020,21 @@ make -C rtl module-line-audit lint
 make -C soc filelist-check
 make -B -C rtl control-test engine-test system-test
 make -B -C rtl/engines complex-throughput complex-input-cache \
-  matrix-mqr4-exec matrix-mqr4-group-pipeline matrix-mqr4-profile matrix-mqr4-long-group
+  matrix-group-requant-exec matrix-group-requant-group-pipeline matrix-group-requant-profile matrix-group-requant-long-group
 ```
 
 严格吞吐目标可单独执行（当前预期报告 group=2 间隔 92 拍超出 76 拍目标）：
 
 ```bash
-.work/engine_verilator/matrix-mqr4-group-pipeline/Vtb_npu_matrix_mqr4_group_pipeline +strict-performance
+.work/engine_verilator/matrix-group-requant-group-pipeline/Vtb_npu_matrix_group_requant_group_pipeline +strict-performance
 ```
+
+### 2026-10-11 目录收尾与工具交叉验证
+
+现用层级与命名以 [RTL目录组织与命名规范](RTL目录组织与命名规范.md) 为准；上文旧名是历史
+过程记录。生产模块总数 147，超限 0。新命名下远端 Verilator 5.048 已通过控制/引擎/系统
+回归、Complex 连续流及回压、矩阵分组缩放重量化 v2/v3/v4 和 K=4864 长组。
+
+跨工具检查额外修正 scale-align 的组合返回记录旧值依赖、关闭 mixed FP16 分支的多驱动，
+以及 Vivado 通配包导入冲突；均保留原数值合同与流水握手。远端证据位于
+`.work/organized_rtl_validation_20261011/`。严格 group 间隔目标仍保留独立门禁，未宣称吞吐达标。

@@ -92,24 +92,29 @@ LOCAL_DEBUG_DIRS := \
 PKG_SRCS := \
 	npu_rtl_pkg.sv \
 	engines/npu_engine_pkg.sv \
-	engines/matrix/npu_matrix_mqr4_control_pkg.sv \
-	engines/complex/npu_complex_math_seq_pkg.sv \
-	engines/complex/npu_complex_controller_pkg.sv \
-	engines/complex/npu_complex_desc_decode_pkg.sv \
-	engines/complex/npu_complex_validation_pkg.sv \
-	engines/complex/npu_complex_control_step_pkg.sv \
-	engines/complex/npu_complex_qparam_validation_pkg.sv \
-	engines/complex/npu_complex_route_decode_pkg.sv \
-	engines/complex/npu_complex_mem_request_pkg.sv \
-	engines/complex/npu_complex_l1_route_pkg.sv \
+	engines/matrix/group_requant/datapath/npu_matrix_group_requant_scale_align_pkg.sv \
+	engines/matrix/group_requant/datapath/npu_matrix_group_requant_store_pack_pkg.sv \
+	engines/matrix/group_requant/descriptor/npu_matrix_group_requant_address_pkg.sv \
+	engines/matrix/group_requant/descriptor/npu_matrix_group_requant_context_pkg.sv \
+	engines/matrix/group_requant/control/npu_matrix_group_requant_control_pkg.sv \
+	engines/complex/arithmetic/npu_complex_math_seq_pkg.sv \
+	engines/complex/control/npu_complex_controller_pkg.sv \
+	engines/complex/descriptor/npu_complex_desc_decode_pkg.sv \
+	engines/complex/descriptor/npu_complex_validation_pkg.sv \
+	engines/complex/control/npu_complex_control_step_pkg.sv \
+	engines/complex/descriptor/npu_complex_qparam_validation_pkg.sv \
+	engines/complex/control/npu_complex_route_decode_pkg.sv \
+	engines/complex/memory/npu_complex_mem_request_pkg.sv \
+	engines/complex/memory/npu_complex_l1_route_pkg.sv \
 	engines/complex/npu_complex_engine_partition_pkg.sv \
-	engines/complex/npu_complex_rms_a8_pkg.sv \
-	engines/complex/npu_mixed_fma_helpers_pkg.sv \
-	engines/dma/npu_dma_address_pkg.sv \
+	engines/complex/streams/npu_complex_rms_a8_pkg.sv \
+	engines/complex/arithmetic/npu_mixed_fma_helpers_pkg.sv \
+	engines/complex/arithmetic/npu_complex_fma_lane_pkg.sv \
+	engines/dma/datapath/npu_dma_address_pkg.sv \
 	engines/vector/npu_vector_controller_pkg.sv \
-	engines/matrix/npu_matrix_direct_array_pkg.sv \
-	engines/matrix/npu_matrix_scalar_pkg.sv \
-	top/npu_write_event_pkg.sv
+	engines/matrix/direct/npu_matrix_direct_array_pkg.sv \
+	engines/matrix/scalar/npu_matrix_scalar_pkg.sv \
+	top/interconnect/npu_write_event_pkg.sv
 
 # All engine packages precede wildcard module sources; some modules declare
 # package enums in their port-adjacent state declarations during parsing.
@@ -127,23 +132,23 @@ CONTROL_SCHEDULER_SRCS := \
 	control/frontend/npu_inline_complex_desc_decode.sv \
 	control/frontend/npu_inline_desc_decode.sv \
 	control/frontend/npu_external_desc_loader.sv \
-	control/scheduler/npu_event_table_sync.sv \
-	control/scheduler/npu_task_cmd_sync_mem.sv \
-	control/scheduler/npu_task_desc_sync_mem.sv \
-	control/scheduler/npu_scheduler_status_ram.sv \
-	control/scheduler/npu_scheduler_result_ram.sv \
-	control/scheduler/npu_scheduler_result_store.sv \
-	control/scheduler/npu_task_result_readback.sv \
-	control/scheduler/npu_task_engine_completion.sv \
-	control/scheduler/npu_task_scheduler_oldest_scan.sv \
-	control/scheduler/npu_task_scheduler_dispatch_scan.sv \
-	control/scheduler/npu_task_fence_scan.sv \
-	control/scheduler/npu_task_event_admission_check.sv \
-	control/scheduler/npu_task_event_write_arbiter.sv \
-	control/scheduler/npu_task_scheduler_control_transaction.sv \
-	control/scheduler/npu_task_scheduler_event_admission.sv \
-	control/scheduler/npu_task_scheduler_dispatch_frontend.sv \
-	control/scheduler/npu_task_scheduler_lifecycle.sv \
+	control/scheduler/storage/npu_event_table_sync.sv \
+	control/scheduler/storage/npu_task_cmd_sync_mem.sv \
+	control/scheduler/storage/npu_task_desc_sync_mem.sv \
+	control/scheduler/storage/npu_scheduler_status_ram.sv \
+	control/scheduler/storage/npu_scheduler_result_ram.sv \
+	control/scheduler/storage/npu_scheduler_result_store.sv \
+	control/scheduler/lifecycle/npu_task_result_readback.sv \
+	control/scheduler/lifecycle/npu_task_engine_completion.sv \
+	control/scheduler/dispatch/npu_task_scheduler_oldest_scan.sv \
+	control/scheduler/dispatch/npu_task_scheduler_dispatch_scan.sv \
+	control/scheduler/lifecycle/npu_task_fence_scan.sv \
+	control/scheduler/admission/npu_task_event_admission_check.sv \
+	control/scheduler/admission/npu_task_event_write_arbiter.sv \
+	control/scheduler/lifecycle/npu_task_scheduler_control_transaction.sv \
+	control/scheduler/admission/npu_task_scheduler_event_admission.sv \
+	control/scheduler/dispatch/npu_task_scheduler_dispatch_frontend.sv \
+	control/scheduler/lifecycle/npu_task_scheduler_lifecycle.sv \
 	control/scheduler/npu_task_scheduler.sv
 CONTROL_SYSTEM_SRCS := \
 	control/system/npu_lsc.sv \
@@ -155,13 +160,16 @@ COMMON_SRCS := $(wildcard common/*.sv)
 MEMORY_SRCS  := $(filter-out memory/tb_%.sv,$(wildcard memory/*.sv))
 # Keep the source tree grouped by function.  The complete design and all
 # top-level checks use these canonical subdirectories directly.
+# Recursive discovery retains the new responsibility directories. Packages stay
+# in the explicit dependency order above; benches are not production sources.
+rwildcard = $(foreach d,$(wildcard $1*),$(call rwildcard,$d/,$2) $(filter $(subst *,%,$2),$d))
 ENGINE_SRCS  := \
-	$(filter-out $(ENGINE_PKG_SRCS),$(wildcard engines/complex/*.sv)) \
-	$(filter-out $(ENGINE_PKG_SRCS),$(wildcard engines/dma/*.sv)) \
-	$(filter-out $(ENGINE_PKG_SRCS),$(wildcard engines/matrix/*.sv)) \
-	$(wildcard engines/context/*.sv) \
-	$(filter-out $(ENGINE_PKG_SRCS),$(wildcard engines/vector/*.sv))
-TOP_SRCS     := $(filter-out top/npu_write_event_pkg.sv,$(wildcard top/*.sv))
+	$(filter-out $(ENGINE_PKG_SRCS),$(call rwildcard,engines/complex/,*.sv)) \
+	$(filter-out $(ENGINE_PKG_SRCS),$(call rwildcard,engines/dma/,*.sv)) \
+	$(filter-out $(ENGINE_PKG_SRCS),$(call rwildcard,engines/matrix/,*.sv)) \
+	$(call rwildcard,engines/context/,*.sv) \
+	$(filter-out $(ENGINE_PKG_SRCS),$(call rwildcard,engines/vector/,*.sv))
+TOP_SRCS     := $(filter-out top/tb/%.sv top/interconnect/npu_write_event_pkg.sv,$(call rwildcard,top/,*.sv))
 
 RTL_SRCS := $(PKG_SRCS) \
 	$(COMMON_SRCS) $(CONTROL_SRCS) $(MEMORY_SRCS) $(ENGINE_SRCS) $(TOP_SRCS)
@@ -387,7 +395,7 @@ external-desc-integration-test:
 		--Mdir $(BUILD_DIR)/control_external_desc_integration \
 		npu_rtl_pkg.sv common/npu_sync_sdp_ram.sv \
 		$(CONTROL_SCHEDULER_SRCS) \
-		engines/matrix/npu_matrix_mqr4_desc_decode.sv \
+		engines/matrix/group_requant/descriptor/npu_matrix_group_requant_desc_decode.sv \
 		control/tb/scheduler/tb_external_desc_scheduler_integration.sv
 	$(BUILD_DIR)/control_external_desc_integration/Vtb_external_desc_scheduler_integration
 
@@ -399,7 +407,7 @@ external-desc-context-narrow-test:
 		--Mdir $(BUILD_DIR)/control_external_desc_context_narrow \
 		npu_rtl_pkg.sv common/npu_sync_sdp_ram.sv \
 		$(CONTROL_SCHEDULER_SRCS) \
-		engines/matrix/npu_matrix_mqr4_desc_decode.sv \
+		engines/matrix/group_requant/descriptor/npu_matrix_group_requant_desc_decode.sv \
 		control/tb/scheduler/tb_external_desc_scheduler_integration.sv
 	$(BUILD_DIR)/control_external_desc_context_narrow/Vtb_external_desc_scheduler_integration
 
@@ -447,9 +455,9 @@ scheduler-result-store-test:
 		--top-module tb_scheduler_result_store \
 		--Mdir $(BUILD_DIR)/control_scheduler_result_store \
 		npu_rtl_pkg.sv \
-		control/scheduler/npu_scheduler_status_ram.sv \
-		control/scheduler/npu_scheduler_result_ram.sv \
-		control/scheduler/npu_scheduler_result_store.sv \
+		control/scheduler/storage/npu_scheduler_status_ram.sv \
+		control/scheduler/storage/npu_scheduler_result_ram.sv \
+		control/scheduler/storage/npu_scheduler_result_store.sv \
 		control/tb/scheduler/tb_scheduler_result_store.sv
 	$(BUILD_DIR)/control_scheduler_result_store/Vtb_scheduler_result_store
 
@@ -503,7 +511,7 @@ mif-request-arbiter-wrapper-test:
 		--top-module tb_npu_mif_request_arbiter \
 		--Mdir $(BUILD_DIR)/mif_request_arbiter \
 		npu_rtl_pkg.sv memory/npu_mif_arbiter.sv \
-		top/npu_mif_request_arbiter.sv \
+		top/interconnect/npu_mif_request_arbiter.sv \
 		top/tb/tb_npu_mif_request_arbiter.sv
 	$(BUILD_DIR)/mif_request_arbiter/Vtb_npu_mif_request_arbiter
 
@@ -563,11 +571,11 @@ math-reference-test:
 		--Mdir $(GEN_DIR)/math_reference \
 		-o Vtb_npu_math_reference \
 		engines/npu_engine_pkg.sv \
-		engines/complex/npu_fp32_add_pipeline.sv \
-		engines/complex/npu_fp32_mul_pipeline.sv \
-		engines/complex/npu_complex_math_seq_pkg.sv \
-		engines/complex/npu_complex_i32_to_fp32_seq.sv \
-		engines/complex/npu_complex_math_seq.sv \
+		engines/complex/arithmetic/npu_fp32_add_pipeline.sv \
+		engines/complex/arithmetic/npu_fp32_mul_pipeline.sv \
+		engines/complex/arithmetic/npu_complex_math_seq_pkg.sv \
+		engines/complex/arithmetic/npu_complex_i32_to_fp32_seq.sv \
+		engines/complex/arithmetic/npu_complex_math_seq.sv \
 		tb/tb_npu_math_reference.sv
 	mkdir -p $(BUILD_DIR)/math_reference
 	cp -a $(GEN_DIR)/math_reference/. $(BUILD_DIR)/math_reference/
@@ -582,8 +590,8 @@ frontend-test:
 		--top-module tb_npu_axi_slave_frontend \
 		-Mdir $(GEN_DIR)/module_frontend \
 		-o Vtb_npu_axi_slave_frontend \
-		top/npu_axi_slave_sync_ram.sv \
-		top/npu_axi_slave_frontend.sv \
+		top/axi/npu_axi_slave_sync_ram.sv \
+		top/axi/npu_axi_slave_frontend.sv \
 		tb/tb_npu_axi_slave_frontend.sv
 	mkdir -p $(BUILD_DIR)/module_frontend
 	cp -a $(GEN_DIR)/module_frontend/. $(BUILD_DIR)/module_frontend/
@@ -623,22 +631,22 @@ direct-array-test:
 		engines/npu_engine_pkg.sv \
 		common/npu_sync_sdp_ram.sv \
 		common/npu_sync_fifo.sv \
-		engines/matrix/npu_matrix_base_mul4x8.sv \
-		engines/matrix/npu_matrix_segmented_adder64.sv \
-		engines/matrix/npu_matrix_outer_pe.sv \
-		engines/matrix/npu_reconfigurable_matrix_vector_array.sv \
-		engines/matrix/npu_matrix_direct_array_datapath.sv \
-		engines/matrix/npu_matrix_requant_pipeline.sv \
-		engines/matrix/npu_matrix_direct_array_pkg.sv \
-		engines/matrix/npu_matrix_direct_command_geometry.sv \
-		engines/matrix/npu_matrix_direct_command_config.sv \
-		engines/matrix/npu_matrix_direct_requant_issue.sv \
-		engines/matrix/npu_matrix_direct_l1_interface.sv \
-		engines/matrix/npu_matrix_direct_array_status.sv \
-		engines/matrix/npu_matrix_direct_quant_output_pack.sv \
-		engines/matrix/npu_matrix_direct_profile_store.sv \
-		engines/matrix/npu_matrix_direct_array_controller.sv \
-		engines/matrix/npu_matrix_direct_array_engine.sv \
+		engines/matrix/array/npu_matrix_base_mul4x8.sv \
+		engines/matrix/array/npu_matrix_segmented_adder64.sv \
+		engines/matrix/array/npu_matrix_outer_pe.sv \
+		engines/matrix/array/npu_reconfigurable_matrix_vector_array.sv \
+		engines/matrix/direct/npu_matrix_direct_array_datapath.sv \
+		engines/matrix/direct/npu_matrix_requant_pipeline.sv \
+		engines/matrix/direct/npu_matrix_direct_array_pkg.sv \
+		engines/matrix/direct/npu_matrix_direct_command_geometry.sv \
+		engines/matrix/direct/npu_matrix_direct_command_config.sv \
+		engines/matrix/direct/npu_matrix_direct_requant_issue.sv \
+		engines/matrix/direct/npu_matrix_direct_l1_interface.sv \
+		engines/matrix/direct/npu_matrix_direct_array_status.sv \
+		engines/matrix/direct/npu_matrix_direct_quant_output_pack.sv \
+		engines/matrix/direct/npu_matrix_direct_profile_store.sv \
+		engines/matrix/direct/npu_matrix_direct_array_controller.sv \
+		engines/matrix/direct/npu_matrix_direct_array_engine.sv \
 		engines/tb/npu_pipelined_memory_model.sv \
 		engines/tb/tb_npu_matrix_direct_array_engine.sv
 	mkdir -p $(BUILD_DIR)/direct_array
@@ -663,22 +671,22 @@ direct-l1-test:
 		common/npu_sync_sdp_ram.sv \
 		common/npu_sync_fifo.sv \
 		memory/npu_l1buf.sv \
-		engines/matrix/npu_matrix_base_mul4x8.sv \
-		engines/matrix/npu_matrix_segmented_adder64.sv \
-		engines/matrix/npu_matrix_outer_pe.sv \
-		engines/matrix/npu_reconfigurable_matrix_vector_array.sv \
-		engines/matrix/npu_matrix_direct_array_datapath.sv \
-		engines/matrix/npu_matrix_requant_pipeline.sv \
-		engines/matrix/npu_matrix_direct_array_pkg.sv \
-		engines/matrix/npu_matrix_direct_command_geometry.sv \
-		engines/matrix/npu_matrix_direct_command_config.sv \
-		engines/matrix/npu_matrix_direct_requant_issue.sv \
-		engines/matrix/npu_matrix_direct_l1_interface.sv \
-		engines/matrix/npu_matrix_direct_array_status.sv \
-		engines/matrix/npu_matrix_direct_quant_output_pack.sv \
-		engines/matrix/npu_matrix_direct_profile_store.sv \
-		engines/matrix/npu_matrix_direct_array_controller.sv \
-		engines/matrix/npu_matrix_direct_array_engine.sv \
+		engines/matrix/array/npu_matrix_base_mul4x8.sv \
+		engines/matrix/array/npu_matrix_segmented_adder64.sv \
+		engines/matrix/array/npu_matrix_outer_pe.sv \
+		engines/matrix/array/npu_reconfigurable_matrix_vector_array.sv \
+		engines/matrix/direct/npu_matrix_direct_array_datapath.sv \
+		engines/matrix/direct/npu_matrix_requant_pipeline.sv \
+		engines/matrix/direct/npu_matrix_direct_array_pkg.sv \
+		engines/matrix/direct/npu_matrix_direct_command_geometry.sv \
+		engines/matrix/direct/npu_matrix_direct_command_config.sv \
+		engines/matrix/direct/npu_matrix_direct_requant_issue.sv \
+		engines/matrix/direct/npu_matrix_direct_l1_interface.sv \
+		engines/matrix/direct/npu_matrix_direct_array_status.sv \
+		engines/matrix/direct/npu_matrix_direct_quant_output_pack.sv \
+		engines/matrix/direct/npu_matrix_direct_profile_store.sv \
+		engines/matrix/direct/npu_matrix_direct_array_controller.sv \
+		engines/matrix/direct/npu_matrix_direct_array_engine.sv \
 		engines/tb/tb_npu_matrix_direct_l1.sv
 	$(BUILD_DIR)/direct_l1/Vtb_npu_matrix_direct_l1
 	$(BUILD_DIR)/direct_l1/Vtb_npu_matrix_direct_l1 +tail_rsp_delay
@@ -698,50 +706,50 @@ matrix-stream-test:
 		common/npu_sync_sdp_ram.sv \
 		common/npu_sync_fifo.sv \
 		memory/npu_l1buf.sv \
-		engines/matrix/npu_matrix_scalar_local_psum_ram.sv \
-		engines/matrix/npu_matrix_scalar_datapath.sv \
-		engines/matrix/npu_matrix_scalar_pkg.sv \
-		engines/matrix/npu_matrix_scalar_validate.sv \
-		engines/matrix/npu_matrix_scalar_l1_issue.sv \
-		engines/matrix/npu_matrix_scalar_engine.sv \
-		engines/matrix/npu_matrix_segmented_adder64.sv \
-		engines/matrix/npu_matrix_outer_pe.sv \
-		engines/matrix/npu_reconfigurable_matrix_vector_array.sv \
-		engines/matrix/npu_matrix_direct_array_datapath.sv \
-		engines/matrix/npu_matrix_requant_pipeline.sv \
-		engines/matrix/npu_matrix_direct_array_pkg.sv \
-		engines/matrix/npu_matrix_direct_command_geometry.sv \
-		engines/matrix/npu_matrix_direct_command_config.sv \
-		engines/matrix/npu_matrix_direct_requant_issue.sv \
-		engines/matrix/npu_matrix_direct_l1_interface.sv \
-		engines/matrix/npu_matrix_direct_array_status.sv \
-		engines/matrix/npu_matrix_direct_quant_output_pack.sv \
-		engines/matrix/npu_matrix_direct_profile_store.sv \
-		engines/matrix/npu_matrix_direct_array_controller.sv \
-		engines/matrix/npu_matrix_direct_array_engine.sv \
-		engines/matrix/npu_matrix_base_mul4x8.sv \
-		engines/matrix/npu_matrix_mqr4_desc_decode.sv \
-		engines/matrix/npu_matrix_mqr4_scale_align_pkg.sv \
-		engines/matrix/npu_matrix_mqr4_store_pack_pkg.sv \
-		engines/matrix/npu_matrix_mqr4_l1_port.sv \
-		engines/matrix/npu_matrix_mqr4_direct_desc.sv \
-		engines/matrix/npu_matrix_mqr4_scale_mul.sv \
-		engines/matrix/npu_matrix_mqr4_final_rne.sv \
-		engines/matrix/npu_matrix_mqr4_accum_pipeline.sv \
-		engines/matrix/npu_matrix_mqr4_scale_align.sv \
-		engines/matrix/npu_matrix_mqr4_store_pack.sv \
-		engines/matrix/npu_matrix_mqr4_profile_decode.sv \
-		engines/matrix/npu_matrix_mqr4_context_pkg.sv \
-		engines/matrix/npu_matrix_mqr4_address_pkg.sv \
-		engines/matrix/npu_matrix_mqr4_address.sv \
-		engines/matrix/npu_matrix_mqr4_context.sv \
-		engines/matrix/npu_matrix_mqr4_control_pkg.sv \
-		engines/matrix/npu_matrix_mqr4_setup_step.sv \
-		engines/matrix/npu_matrix_mqr4_accum_step.sv \
-		engines/matrix/npu_matrix_mqr4_reduce_step.sv \
-		engines/matrix/npu_matrix_mqr4_final_step.sv \
-		engines/matrix/npu_matrix_mqr4_control_registers.sv \
-		engines/matrix/npu_matrix_mqr4_controller.sv \
+		engines/matrix/scalar/npu_matrix_scalar_local_psum_ram.sv \
+		engines/matrix/scalar/npu_matrix_scalar_datapath.sv \
+		engines/matrix/scalar/npu_matrix_scalar_pkg.sv \
+		engines/matrix/scalar/npu_matrix_scalar_validate.sv \
+		engines/matrix/scalar/npu_matrix_scalar_l1_issue.sv \
+		engines/matrix/scalar/npu_matrix_scalar_engine.sv \
+		engines/matrix/array/npu_matrix_segmented_adder64.sv \
+		engines/matrix/array/npu_matrix_outer_pe.sv \
+		engines/matrix/array/npu_reconfigurable_matrix_vector_array.sv \
+		engines/matrix/direct/npu_matrix_direct_array_datapath.sv \
+		engines/matrix/direct/npu_matrix_requant_pipeline.sv \
+		engines/matrix/direct/npu_matrix_direct_array_pkg.sv \
+		engines/matrix/direct/npu_matrix_direct_command_geometry.sv \
+		engines/matrix/direct/npu_matrix_direct_command_config.sv \
+		engines/matrix/direct/npu_matrix_direct_requant_issue.sv \
+		engines/matrix/direct/npu_matrix_direct_l1_interface.sv \
+		engines/matrix/direct/npu_matrix_direct_array_status.sv \
+		engines/matrix/direct/npu_matrix_direct_quant_output_pack.sv \
+		engines/matrix/direct/npu_matrix_direct_profile_store.sv \
+		engines/matrix/direct/npu_matrix_direct_array_controller.sv \
+		engines/matrix/direct/npu_matrix_direct_array_engine.sv \
+		engines/matrix/array/npu_matrix_base_mul4x8.sv \
+		engines/matrix/group_requant/descriptor/npu_matrix_group_requant_desc_decode.sv \
+		engines/matrix/group_requant/datapath/npu_matrix_group_requant_scale_align_pkg.sv \
+		engines/matrix/group_requant/datapath/npu_matrix_group_requant_store_pack_pkg.sv \
+		engines/matrix/group_requant/datapath/npu_matrix_group_requant_l1_port.sv \
+		engines/matrix/group_requant/descriptor/npu_matrix_group_requant_direct_desc.sv \
+		engines/matrix/group_requant/datapath/npu_matrix_group_requant_scale_mul.sv \
+		engines/matrix/group_requant/datapath/npu_matrix_group_requant_final_rne.sv \
+		engines/matrix/group_requant/datapath/npu_matrix_group_requant_accum_pipeline.sv \
+		engines/matrix/group_requant/datapath/npu_matrix_group_requant_scale_align.sv \
+		engines/matrix/group_requant/datapath/npu_matrix_group_requant_store_pack.sv \
+		engines/matrix/group_requant/descriptor/npu_matrix_group_requant_profile_decode.sv \
+		engines/matrix/group_requant/descriptor/npu_matrix_group_requant_context_pkg.sv \
+		engines/matrix/group_requant/descriptor/npu_matrix_group_requant_address_pkg.sv \
+		engines/matrix/group_requant/descriptor/npu_matrix_group_requant_address.sv \
+		engines/matrix/group_requant/descriptor/npu_matrix_group_requant_context.sv \
+		engines/matrix/group_requant/control/npu_matrix_group_requant_control_pkg.sv \
+		engines/matrix/group_requant/control/npu_matrix_group_requant_setup_step.sv \
+		engines/matrix/group_requant/control/npu_matrix_group_requant_accum_step.sv \
+		engines/matrix/group_requant/control/npu_matrix_group_requant_reduce_step.sv \
+		engines/matrix/group_requant/control/npu_matrix_group_requant_final_step.sv \
+		engines/matrix/group_requant/control/npu_matrix_group_requant_control_registers.sv \
+		engines/matrix/group_requant/control/npu_matrix_group_requant_controller.sv \
 		engines/matrix/npu_matrix_engine.sv \
 		tb/tb_npu_matrix_stream.sv
 	mkdir -p $(BUILD_DIR)/matrix_stream
