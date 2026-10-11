@@ -3834,3 +3834,37 @@ W4A8 M=1,K=1024 为 662→663 拍；AWQ K=4864 分组任务为 3,851→3,889 拍
 证据：`.work/matrix_context_reuse_phase_groupread_20261011/`（含三方 `cycle_comparison.json`）
 与 `.work/matrix_context_seed_stride_20261011/`，包括实际源文件 SHA、配置和最终报告。
 生产未采用上述候选，后续需切断控制与请求组合长链后重新判断。
+
+
+### 2026-10-11：结果上下文复用、并行控制合并及 A8 乘法位宽的复核
+
+本组三项在远端执行冻结通用 OOC：XC7A200T-3、125 MHz、uncertainty 0.200 ns、
+Default、2 threads。Matrix 基线为 43,603 LUT / 37,222 FF、setup WNS +0.039 ns；
+Complex 比较基线为 46,974 LUT / 29,497 FF、setup WNS −0.170 ns。
+报告来自候选的实际最终 utilization/timing 文件，不以代码行数推断资源收益。
+
+| 隔离候选 | LUT / FF / DSP | 相对基线 LUT | setup WNS / TNS / 失败端点 | hold WHS / THS / 失败端点 |
+| --- | --- | --- | --- | --- |
+| Matrix：恢复原状态编码、成组读出 PE 上下文、GROUP_REQUANT 的 Direct L1 请求加入两项 CUT_READY FIFO | 41,221 / 30,247 / 71 | −2,382 | −0.066 / −0.066 / 1 | −0.011 / −0.171 / 16 |
+| Complex：104 项控制字段按五阶段真实拥有者作并行掩码合并，保留原保持默认值 | 48,186 / 29,504 / 79 | +1,212 | +0.067 / 0 / 0 | −0.041 / −0.159 / 6 |
+| Complex：动态 A8 的 INT8×Q31 路径显式改为 8×24 有效乘法，补回系数低七个零后执行原 RNE | 47,063 / 29,448 / 71 | +89 | −0.170 / −3.116 / 39 | −0.041 / −0.159 / 6 |
+
+Matrix 候选通过六项完整回归与五项 ragged C-seed 用例；不改变乘法叶数和各精度数值合同。
+面积下降依靠删除重复的 256×34-bit result_tile，复用 PE 上下文和按拓扑成组读出。
+FIFO 切断了原 Direct 控制→Group 控制的 ready 组合链；剩余最差路径为静态
+`desc_tile_cols`→流长度/请求有效条件→Group 下一状态，11 级 LUT，估计布线占 80.665%。
+因此尚不合入，后续把任务内不变的流长度在 descriptor 捕获拍预解码并重新综合。
+该结果不能替代小 K 的性能比较，也不能宣称所有 setup/hold 或全 SoC 时序通过。
+
+Complex 并行合并通过 32,768 组、全部 64 个状态编码（含非法编码）的旧/新完整下一状态
+对照及三项完整回归。虽然 setup 由负转正，LUT 增加 1,212，故不作为面积里程碑合入。
+下一项候选将字段保持放到寄存器写使能边界，移除合并数据端口中的保持反馈选择。
+
+动态 A8 候选依据实际 scale 生成合同保留全部精度；32 组 mantissa、256 个 INT8 编码、
+256 个 shift 共 2,097,152 项实际函数 RNE 对照及三项完整回归通过。DSP 减少 8、FF 减少
+49，但 LUT 增加 89、setup 不变，因此不以缩短乘法声明等同于 LUT 优化，也暂不合入。
+
+证据分别在 `.work/matrix_context_readout_request_cut_20261011/`、
+`.work/complex_parallel_control_merge_20261011/`、`.work/complex_dynamic_scale_limb_20261011/`。
+每项均保存源码 SHA、功能退出状态及实际最终 OOC 报告。上述数字是三个独立候选，不能将
+其资源变化相加作为生产 Matrix+Complex 的综合结果；生产仍未达到 70,000 LUT 目标。
