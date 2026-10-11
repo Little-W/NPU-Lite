@@ -8,10 +8,11 @@ module tb_npu_matrix_width_contract;
   logic leaf_a_signed, leaf_b_signed;
   logic [1:0] dtype;
   logic w4a8, w6a8;
-  npu_matrix_pe_operand_t operand_a, operand_b;
+  npu_matrix_pe_operand_t operand_a;
+  npu_matrix_pe_weight_operand_t operand_b;
   integer signed reference_a, reference_b, reference_product;
   longint signed reference_dot, observed_dot;
-  integer checks, pair_checks;
+  integer checks, pair_checks, padding_checks;
   integer signed pair_a, pair_b;
   longint signed expected_pair;
 
@@ -29,7 +30,7 @@ module tb_npu_matrix_width_contract;
     .accum_read_fourth_context_i(1'b0), .accum_load_value_i(48'sd0),
     .output_shift_i(1'b0), .output_shift_value_i(48'sd0),
     .step_valid_i(1'b0), .dtype_i(dtype), .w4a8_i(w4a8), .w6a8_i(w6a8),
-    .operand_a_i(operand_a), .operand_b_i(operand_b[31:0]),
+    .operand_a_i(operand_a), .operand_b_i(operand_b),
     .accum_o(), .accum_alt_o(), .accum_third_o(), .accum_fourth_o(),
     .pipeline_pending_o()
   );
@@ -91,9 +92,64 @@ module tb_npu_matrix_width_contract;
     end
   endtask
 
+  // 高精度模式复用原端口，但只消费其中的有效元素；改变填充位不得
+  // 改变任何叶输入、符号解释、pair partial 或最终 contribution。
+  // 此检查用两次实际 DUT 求值，不复制其部分积拼接算法。
+  task automatic check_unused_payload;
+    npu_matrix_pe_operand_t saved_a;
+    npu_matrix_pe_weight_operand_t saved_b;
+    npu_matrix_cell_operand4_t saved_leaf_a [0:7];
+    npu_matrix_cell_operand8_t saved_leaf_b [0:7];
+    logic saved_a_signed [0:7], saved_b_signed [0:7];
+    npu_matrix_pair_partial_t saved_pair [0:3];
+    npu_matrix_accum_add_word_t saved_contribution;
+    begin
+      #1;
+      saved_a = operand_a;
+      saved_b = operand_b;
+      saved_contribution = dut.contribution_comb;
+      for (integer cell_index = 0; cell_index < 8; cell_index++) begin
+        saved_leaf_a[cell_index] = dut.mul_a[cell_index];
+        saved_leaf_b[cell_index] = dut.mul_b[cell_index];
+        saved_a_signed[cell_index] = dut.mul_a_signed[cell_index];
+        saved_b_signed[cell_index] = dut.mul_b_signed[cell_index];
+      end
+      for (integer pair_index = 0; pair_index < 4; pair_index++)
+        saved_pair[pair_index] = dut.group_sum_comb[pair_index];
+
+      if (dtype == NPU_DTYPE_INT16) begin
+        operand_a[63:16] = ~operand_a[63:16];
+        operand_b[31:16] = ~operand_b[31:16];
+      end else begin
+        operand_a[63:32] = ~operand_a[63:32];
+        if (w6a8)
+          for (integer byte_index = 0; byte_index < 4; byte_index++)
+            operand_b[byte_index*8+6 +: 2] =
+              ~operand_b[byte_index*8+6 +: 2];
+      end
+      #1;
+      if (dut.contribution_comb !== saved_contribution)
+        $fatal(1, "Unused input bits changed Matrix contribution");
+      for (integer cell_index = 0; cell_index < 8; cell_index++) begin
+        if (dut.mul_a[cell_index] !== saved_leaf_a[cell_index] ||
+            dut.mul_b[cell_index] !== saved_leaf_b[cell_index] ||
+            dut.mul_a_signed[cell_index] !== saved_a_signed[cell_index] ||
+            dut.mul_b_signed[cell_index] !== saved_b_signed[cell_index])
+          $fatal(1, "Unused input bits changed shared leaf %0d", cell_index);
+      end
+      for (integer pair_index = 0; pair_index < 4; pair_index++)
+        if (dut.group_sum_comb[pair_index] !== saved_pair[pair_index])
+          $fatal(1, "Unused input bits changed pair partial %0d", pair_index);
+      padding_checks++;
+      operand_a = saved_a;
+      operand_b = saved_b;
+    end
+  endtask
+
   initial begin
     checks = 0;
     pair_checks = 0;
+    padding_checks = 0;
     dtype = NPU_DTYPE_INT8;
     w4a8 = 0;
     w6a8 = 0;
@@ -147,24 +203,26 @@ module tb_npu_matrix_width_contract;
       w4a8 = mode == 0;
       w6a8 = mode == 2;
       operand_a = 64'h8080_8080_8080_8000;
-      operand_b = 64'hffff_ffff_ffff_8000;
+      operand_b = 32'hffff_8000;
       check_composition();
       operand_a = 64'hffff_ffff_ffff_ffff;
-      operand_b = 64'hffff_ffff_ffff_ffff;
+      operand_b = 32'hffff_ffff;
       check_composition();
       operand_a = 64'h8000_8000_8000_8000;
-      operand_b = operand_a;
+      operand_b = operand_a[31:0];
       check_composition();
       operand_a = 64'h7fff_7fff_7fff_7fff;
-      operand_b = operand_a;
+      operand_b = operand_a[31:0];
       check_composition();
       for (integer trial = 0; trial < 10000; trial++) begin
         operand_a = {$urandom, $urandom};
-        operand_b = {$urandom, $urandom};
+        operand_b = $urandom;
         check_composition();
+        if (!w4a8) check_unused_payload();
       end
     end
-    $display("TB_NPU_MATRIX_WIDTH_CONTRACT_PASS checks=%0d pair_checks=%0d", checks, pair_checks);
+    $display("TB_NPU_MATRIX_WIDTH_CONTRACT_PASS checks=%0d pair_checks=%0d padding_checks=%0d",
+             checks, pair_checks, padding_checks);
     $finish;
   end
 endmodule
