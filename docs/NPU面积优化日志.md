@@ -4108,3 +4108,15 @@ setup TNS/hold THS 均为 0。相对已提交基线，采用版本增加 301 LUT
 仍通用，未删除指令或修改 CPU/SoC 配置。证据位于
 `.work/complex_fp16_native_product_20261012/candidate/` 和
 `.work/complex_fp16_native_fifo_20261012/candidate/`。
+
+
+### 2026-10-12：Complex 复用 descriptor 功能视图判负
+
+保持 `74abea0` 的通用配置、125 MHz/0.200 ns uncertainty/Default、xc7a200tfbg484-3
+不变，仅删除 5-bit 功能快照并复用 descriptor 低位视图。OOC 为 46,317 LUT、
+28,262 FF、398 LUTRAM、20.5 BRAM tiles、76 DSP；相对采用版本增加 120 LUT，
+只减少 6 FF。setup −0.555 ns/TNS −4.113 ns/18 失败端点；hold +0.010 ns/THS 0。
+功能和 78 条引擎周期记录均通过，不代表综合可采用。候选判负，主线继续保持
+46,197 LUT/28,268 FF、setup +0.120 ns、hold +0.010 ns 的已验收版本。
+不将寄存器数量下降等同于面积优化，后续裁剪必须同时满足 LUT 和时序门禁。
+报告及冻结源清单在 `.work/complex_fp16_descriptor_view_20261012/candidate/`。

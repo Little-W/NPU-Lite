@@ -7306,3 +7306,19 @@ cache 检查 3,873 次、功能检查 6,675 次通过，78 条引擎周期记录
 `production_test.log`、`production_metrics.json`、`production_identity.json`
 及 `candidate/` 的配置、资源与时序报告；独立数值对照在同日
 `complex_fp16_native_product_20261012/reference_{1,2}_test.log`。
+
+
+### 2026-10-12：重复功能寄存器删除的时序反例
+
+在 `74abea0` 的六驻留块、单 FP16 lane、完整尾数共享及浅 FIFO 寄存器存储合同下，
+尝试删除 5-bit 执行功能寄存器，改用已有 descriptor 快照的低 5 位。外部 32-bit
+校验和计算数值未变。远端完整引擎正常/回压、非法高位别名及共享流回归通过，
+78 条引擎周期记录与生产版本逐条相同，cache/功能检查分别为 3,873/6,675 次。
+
+但 125 MHz 通用 OOC 从 46,197 增至 46,317 LUT，FF 仅减少 6 个，setup WNS
+从 +0.120 降为 −0.555 ns、TNS −4.113 ns、18 个失败端点；hold 仍为 +0.010 ns。
+最坏路径是 `qhigh_q[22]→qoutput_q[31]`，21 级逻辑、9 个 CARRY4，数据路径
+8.314 ns，其中逻辑 3.480 ns、布线估算 4.834 ns。不能把它误报为 descriptor
+输入直接成为最坏路径；这里只证明删除寄存器改变了综合映射，并使量化输出链退化。
+因此候选判负，正式设计保留轻量功能快照，不更改已验收流水。证据位于
+`.work/complex_fp16_descriptor_view_20261012/`；面积记录见面积日志同日补记。
