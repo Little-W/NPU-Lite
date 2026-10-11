@@ -3324,3 +3324,20 @@ utilization、hierarchy、timing 和 checkpoint。全 SoC 正式运行目录为
 全 SoC 脚本的时钟源 get_ports/get_sites 查询原来发生在 design 建立前，导致 No open design。
 改为 XDC 中延后求值，并增加全部同步接口 max=1 ns/min=0 ns delay；远端 Tcl 门禁单测通过。
 增加源文件/头文件/流程脚本 hash 清单，防止后台同步后误认旧报告。此项是验收完整性修复，非面积优化。
+
+
+### 2026-10-11 Complex 字节跨度接线候选判负
+
+将 route decode 内三处 `length×dtype_bytes`（字节宽度只为 1/2/4）改成 case/接线选择，
+在完整冻结三文件源、Vivado 2024.2、XC7A200T-3、10 ns、0.2 ns uncertainty、I/O max=1 ns/min=0 ns
+的叶模块 OOC 中比较：原版 2,593 LUT、268 FF、4 DSP；候选 2,585 LUT、268 FF、4 DSP。
+WNS 为 +1.170→+1.081 ns，WHS 均为 -0.329 ns，hold 失败端点 425→426。
+
+4096 组随机 descriptor、全部 dtype/长度组合、capture/保持状态的逐拍冻结参考等价测试通过。
+但仅净减 8 LUT，时序没有改善，故撤回候选，不把底层化写法本身当作面积收益。完整证据在
+`.work/route_decode_shift_ab_20261011/{baseline,candidate}/` 和 `equivalence.log`。
+
+进一步层级定位发现 Matrix 分组重量化 `u_control_registers` 为 9,337 LUT、3,122 FF；
+Complex legacy `u_control_registers` 为 9,398 LUT、2,847 FF。综合器会把 next-state 选择和计算锥归入
+寄存器层，不能把这些 LUT 全部解释成寄存器存储成本。网表原始名称归类存于
+`.work/control_cone_audit_20261011/`，只用于选热点，不替代模块层级资源计数或等价验证。
