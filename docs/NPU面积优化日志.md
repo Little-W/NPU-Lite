@@ -3620,3 +3620,19 @@ DSP/BRAM/LUTRAM 均不变，分别为 Complex 79 DSP、20.5 BRAM tile、446 LUTR
 Matrix 71 DSP、29.5 BRAM tile、0 LUTRAM。源文件 SHA、配置和完整报告分别位于
 `.work/complex_quant_shift_ab_20261011/` 与 `.work/matrix_scratch_elision_ab_20261011/`。
 生产 RTL 保持原逻辑；单纯提取共享运算或删除源代码分支并不保证工具映射面积更小。
+
+
+### 2026-10-11：Dynamic A8 的 M24 精确乘积收紧——LUT 判负
+
+核查 Dynamic A8 的 Q31 系数生成：最高符号位为零、低七位恒零，有效系数为 24 bit。
+候选保留状态/ABI 的 32-bit 系数，只把八 lane 的绝对值乘积从 9×32 改为 9×24，并将
+每 lane 40-bit 产品寄存改为 32 bit；进入原 RNE 单元前补回低七个零和顶部零，保持数值、
+握手和延迟。真实 baseline/candidate stream 内部函数 362,144 组对照退出 0，覆盖全部
+INT8 值、全部 256 个 shift 编码、系数边界和随机归一化系数。
+
+通用 Complex Default OOC、XC7A200T-3、125 MHz、uncertainty 0.200 ns、threads=2：
+LUT **46,974→47,063（增加 89）**，FF 29,497→29,448，DSP 79→71；LUTRAM 均为 446，
+setup WNS/TNS 均为 -0.170/-3.116 ns，hold WHS/THS 均为 -0.041/-0.159 ns。
+虽然减少八个 DSP 与 49 FF，但增加 LUT，当前 LUT 优先目标下判负，未修改生产 Dynamic A8。
+此次结果也说明代数上减少乘积声明位数不保证 FPGA LUT 收益。证据、源码 SHA 与配置在
+`.work/dynamic_a8_m24_ab_20261011/{baseline,candidate}/`；OOC 退出 0 不等于时序通过。
