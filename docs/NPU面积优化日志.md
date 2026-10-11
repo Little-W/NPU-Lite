@@ -3430,3 +3430,36 @@ hold 同为 +.054 ns。该 standalone controller 范围含完整通用输入，�
 候选剩余最差路径为 `src_region_end_reg[1]` 到 `fast_burst_row_has_more_q`，数据延迟 10.883 ns，
 需要继续分级区域余量计算。该修改是正向面积与 setup 改善，**不是时序通过或 FPGA 部署完成**；
 OOC 也不能代替全 SoC 的正式验收。
+
+
+### 2026-10-11 150 MHz 通用 OOC 基线与控制合并反例
+
+本组已启动实验维持 150 MHz（6.666667 ns）/0.200 ns、XC7A200T-3、Default、threads2；
+最新验收目标已调整为 OOC 125 MHz / 全 SoC 100 MHz，不能混用以下数字。
+
+| 完整通用模块 | LUT（含 LUTRAM） | FF | LUTRAM | BRAM36/18 | DSP | WNS/ns | WHS/ns |
+| --- | ---: | ---: | ---: | --- | ---: | ---: | ---: |
+| Matrix/Vector | 43,898 | 37,316 | 0 | 21/17 | 71 | -1.299 | -0.011 |
+| Complex | 47,176 | 29,497 | 446 | 16/9 | 79 | -1.503 | -0.041 |
+
+二者独立 OOC LUT 合计 **91,074**，超过 70,000 目标 21,074；并非全 SoC 集成面积或部署验收。
+Matrix 主路径是 Direct 配置到 L1 请求/Group Requant 状态反馈的跨层组合链；Complex 主路径是
+opcode 到标量量化乘法的操作数更新链。层级资源报告经 rebuilt 可能吸收父层逻辑，不能将
+`u_command_config` 等名字下面的全部 LUT 都归因于该小模块的源码。
+证据 `.work/ooc_150mhz_20261011/{matrix_baseline,complex_generic}/`。
+
+三种保持原时序行为的控制描述候选均判负，不合入：
+
+| 冻结 A/B 范围 | 基线 LUT → 候选 LUT | WNS/ns（基线 → 候选） | 结论 |
+| --- | --- | --- | --- |
+| Matrix/Vector 共享 one-hot 合并，150 MHz | 43,898 → 44,605 | -1.299 → -2.135 | 面积与 setup 均退化 |
+| Complex controller 共享 one-hot 合并，150 MHz | 12,300 → 12,737 | -1.145 → -1.070 | +437 LUT；TNS/失败端点退化 |
+| Complex controller 显式字段写入使能，150 MHz | 12,300 → 12,484 | -1.145 → -1.614 | +184 LUT 且 setup 退化 |
+
+两个 Complex controller 范围均为 `INPUT_STABLE_FOR_TASK=1`、其他通用功能保留；
+controller OOC 包含完整独立端口，与整引擎吸收后的 controller 层级数字不同。
+共享 one-hot 和显式写入使能都通过原版五阶段对照（全部 64 状态编码、2048 组随机记录，
+含 LUT 写入副作用）及完整 Complex 普通任务、回压、吞吐、input-cache 回归。
+功能等价并不等于面积正向；拒绝用重命名、层级吸收或语法精简代替整个模块面积比较。
+证据 `.work/complex_control_onehot_ab_20261011/`、
+`.work/complex_control_write_ab_20261011/`、`.work/group_control_onehot_ab_20261011/`。
