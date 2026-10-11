@@ -41,7 +41,7 @@ module npu_reconfigurable_matrix_vector_array #(
   input  logic [3:0]        accum_control_context_i,
   input  logic [3:0]        accum_read_context_i,
   input  logic [15:0]       accum_load_mask_i,
-  input  logic [16*48-1:0]  accum_load_data_i,
+  input  npu_engine_pkg::npu_matrix_logical_accums_t accum_load_data_i,
   input  logic              step_valid_i,
   output logic              step_ready_o,
   input  logic [3:0]        step_context_i,
@@ -51,7 +51,7 @@ module npu_reconfigurable_matrix_vector_array #(
   input  logic              b_advance_i,
   input  logic [15:0]       pe_enable_i,
 
-  output logic [16*48-1:0]  accums_o,
+  output npu_engine_pkg::npu_matrix_logical_accums_t accums_o,
   output logic              physical_step_active_o,
   output logic [4:0]        physical_active_pe_count_o,
   output logic              pipeline_pending_o,

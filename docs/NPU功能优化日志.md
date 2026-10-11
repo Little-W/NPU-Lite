@@ -6934,3 +6934,22 @@ FINAL 响应故障位置 0/3/15。日志位于 `.work/group_control_mux_ab_20261
 
 通用 Matrix/Vector OOC 基线/候选已冻结源文件并启动独立对照；面积和时序收益须等待对应报告，
 不能把控制描述精简或上述功能通过等同于 LUT 收敛、严格吞吐目标或 FPGA 部署验收。
+
+### 2026-10-11 Matrix 多位宽共享端口合同整理
+
+PE 单侧输入 64 bit、4×8 叶产品 12 bit、共享加法器载荷 64 bit、对外累加值 signed 48 bit，
+以及十六逻辑 lane 的 768-bit load/read 向量，统一由 `npu_engine_pkg` 的定宽类型表达。
+类型沿用原 flat-vector 位宽和 signed 属性，模式只改变切片、符号、广播和部分积位权；
+不添加流水级或改变并行度。修正 Matrix engine 将十六逻辑 lane 误称为十六物理 PE 的注释，
+以及 Direct 重量化将通用叶默认 32 lane 与实际实例两条 lane 混用的注释。
+
+模块拆分后 Matrix TB 的失败诊断仍引用旧 `state_q` 路径，改为 `control_q.state_q`。
+同时将收紧后的 scalar 产品高/低 limb 显式拼为 96 bit，消除该处新增的隐式 128→96
+截断报警；公开 product 仍符号扩展为 128 bit，完整负 shift 行为不变。
+
+远端 outer-pe-packed 400,000 拍、W4A8 compact seed/context、array context、Matrix、
+Group Requant exec 和 Matrix/Vector 集成回归退出 0；显式 limb 拼接后另一次 Matrix 回归
+退出 0，actual datapath 8,192 组新旧逐级数值对照也退出 0，覆盖所有 signed shift 编码、
+四种 round mode 与 INT64/UINT32 边界。证据 `.work/matrix_port_contract_20261011/`。
+面积证明单独记录于面积日志；统一接口定义不等于 PE 或 DDR 利用率目标已经通过。
+详细设计、公式和接口表见 [Matrix多位宽共享端口与数值边界审查](Matrix多位宽共享端口与数值边界审查.md)。

@@ -14,19 +14,19 @@ module npu_matrix_outer_pe #(
   input  logic [ACCUM_CONTEXT_W-1:0] accum_read_alt_context_i,
   input  logic [ACCUM_CONTEXT_W-1:0] accum_read_third_context_i,
   input  logic [ACCUM_CONTEXT_W-1:0] accum_read_fourth_context_i,
-  input  logic signed [47:0] accum_load_value_i,
+  input  npu_engine_pkg::npu_matrix_accum_result_t accum_load_value_i,
   input  logic         output_shift_i,
-  input  logic signed [47:0] output_shift_value_i,
+  input  npu_engine_pkg::npu_matrix_accum_result_t output_shift_value_i,
   input  logic         step_valid_i,
   input  logic [1:0]   dtype_i,
   input  logic         w4a8_i,
   input  logic         w6a8_i,
-  input  logic [63:0]  operand_a_i,
-  input  logic [63:0]  operand_b_i,
-  output logic signed [47:0] accum_o,
-  output logic signed [47:0] accum_alt_o,
-  output logic signed [47:0] accum_third_o,
-  output logic signed [47:0] accum_fourth_o,
+  input  npu_engine_pkg::npu_matrix_pe_operand_t operand_a_i,
+  input  npu_engine_pkg::npu_matrix_pe_operand_t operand_b_i,
+  output npu_engine_pkg::npu_matrix_accum_result_t accum_o,
+  output npu_engine_pkg::npu_matrix_accum_result_t accum_alt_o,
+  output npu_engine_pkg::npu_matrix_accum_result_t accum_third_o,
+  output npu_engine_pkg::npu_matrix_accum_result_t accum_fourth_o,
   output logic signed [23:0] int8_accum_o,
   output logic signed [47:0] int16_accum_o,
   output logic               pipeline_pending_o
@@ -78,9 +78,9 @@ module npu_matrix_outer_pe #(
   logic [7:0] mul_b [0:7];
   logic       mul_a_signed [0:7];
   logic       mul_b_signed [0:7];
-  logic [11:0] product_comb [0:7];
-  logic [11:0] product_q [0:7];
-  logic [11:0] active_product [0:7];
+  npu_matrix_cell_product_t product_comb [0:NPU_MATRIX_PE_CELL_COUNT-1];
+  npu_matrix_cell_product_t product_q [0:NPU_MATRIX_PE_CELL_COUNT-1];
+  npu_matrix_cell_product_t active_product [0:NPU_MATRIX_PE_CELL_COUNT-1];
   logic       product_signed [0:7];
   logic       product_signed_q [0:7];
   logic       active_product_signed [0:7];
@@ -101,7 +101,7 @@ module npu_matrix_outer_pe #(
   logic signed [18:0] int8_combined_contribution;
   logic signed [17:0] int16_cross_sum_comb;
   logic signed [31:0] int16_product_comb;
-  logic [63:0] contribution_comb;
+  npu_matrix_accum_add_word_t contribution_comb;
   logic signed [24:0] w4a8_folded_contribution;
 
   /* Keep the 64 logical accumulation contexts explicitly grouped as four

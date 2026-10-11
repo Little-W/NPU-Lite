@@ -312,9 +312,9 @@ module npu_matrix_scalar_datapath (
             $unsigned(requant_entry_q[31:0]);
           requant_mul_phase_d = 1'b1;
         end else begin
+          // 高 limb 的额外符号位冗余；显式拼接完整 96 位，避免隐式截断报警。
           requant_product_d = {
-            {31{requant_product_high[64]}},
-            requant_product_high,
+            requant_product_high[63:0],
             requant_low_product_q[31:0]
           };
           requant_mul_phase_d = 1'b0;

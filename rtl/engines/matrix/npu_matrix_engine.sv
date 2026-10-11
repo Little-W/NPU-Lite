@@ -25,9 +25,8 @@ module npu_matrix_engine #(
   output logic [63:0]   matrix_active_pe_slots_o,
   output logic [63:0]   matrix_available_pe_slots_o,
 
-  /* Shared Vector elementwise client.  MUL/FMA reuse the Direct array's
-   * sixteen physical PEs; the Vector engine keeps its lightweight ALU for
-   * add/compare/max/select operations. */
+  /* 向量 MUL/FMA 复用 Direct 的四个物理 PE，按四个 phase 覆盖十六条逻辑 lane。
+   * Vector 的轻量 ALU 负责 add/compare/max/select；逻辑 lane 数不等于物理 PE 数。 */
   input  logic          shared_pe_req_valid_i,
   output logic          shared_pe_req_ready_o,
   input  logic [10:0]   shared_pe_req_local_tag_i,

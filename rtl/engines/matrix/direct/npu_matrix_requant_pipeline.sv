@@ -1,8 +1,9 @@
 /*
  * Fully pipelined Matrix affine epilogue.
  *
- * One lane accepts one INT32 accumulator every cycle.  LANES defaults to the
- * Direct array's output-pair bandwidth: two columns for each of sixteen rows.
+ * 一条 lane 每拍接收一个 INT32 累加结果。通用叶模块默认 LANES=32；
+ * 当前 Direct 集成由 requant_issue 显式配置两条 lane，匹配其逐行列对写出带宽。
+ * 十六行的逻辑结果总线宽度不代表每拍同时提交十六行。
  * The zero-point correction implements
  *   dot(a-za,b-zb) = dot(a,b) - zb*sum(a) - za*sum(b) + K*za*zb.
  * The following stages multiply by a positive fixed-point coefficient,

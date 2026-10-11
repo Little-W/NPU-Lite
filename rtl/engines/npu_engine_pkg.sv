@@ -1,12 +1,22 @@
 package npu_engine_pkg;
 
+  // Matrix 物理边界保持定宽；dtype 只控制切片、符号和部分积的位权。
+  // 八个 4×8 叶单元共享 A/B 端口，原始部分积总宽固定为 8×12=96 bit。
+  // 拼成四个 8×8 或一个 16×16 后需要合并部分积，不能将部分积当独立 MAC。
+  localparam int unsigned NPU_MATRIX_PE_CELL_COUNT = 8;
+  typedef logic [63:0] npu_matrix_pe_operand_t;
+  typedef logic [11:0] npu_matrix_cell_product_t;
+  typedef logic [63:0] npu_matrix_accum_add_word_t;
+  typedef logic signed [47:0] npu_matrix_accum_result_t;
+  typedef logic [16*48-1:0] npu_matrix_logical_accums_t;
+
   // Physical Matrix step after the operand mux. Context travels with both
   // operands so a queued final phase cannot read the following panel head.
   typedef struct packed {
     logic enable;
     logic [5:0] context_id;
-    logic [63:0] a;
-    logic [63:0] b;
+    npu_matrix_pe_operand_t a;
+    npu_matrix_pe_operand_t b;
   } npu_matrix_operand_step_t;
 
   // SoC engine-cluster 统一任务通道：请求和完成数据成组跨层传递，握手 ready 独立于载荷。

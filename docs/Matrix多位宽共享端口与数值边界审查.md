@@ -1,0 +1,90 @@
+# Matrix 多位宽共享端口与数值边界审查
+
+日期：2026-10-11。范围为当前四物理 PE 的通用 Matrix/Vector 实现；OOC 目标 125 MHz，全 SoC 目标 100 MHz。
+
+## 1. 统一端口的含义
+
+相同物理计算网络在不同精度下必须保持相同的接口容量、握手和流水线边界，模式改变数据切片、符号解释、部分积位权和有效元素数量。不能为每个模式另建一套完整乘法器或输出网络。
+
+这个要求不意味着输入、乘积、累加器三者必须有相同位数。乘法需要容纳完整乘积，累加还需要进位空间。例如八个 4×8 单元的原始部分积为 96 bit；拼接得到四个 8×8 完整乘积只需 64 bit，一个 16×16 完整乘积只需 32 bit。统一物理接口时，较窄模式应使用同一最大宽度接口的明确切片和扩展规则，不能截掉较宽模式需要的高位来凑齐宽度。
+
+还要区分“物理叶端口总宽”和“唯一输入数据量”：拼成较宽乘法器时，多个叶单元会复用同一个输入切片。重复广播连线不会增加独立的外存读取需求。
+
+## 2. 当前乘法网络
+
+每个 PE 含八个 4×8 乘法叶；四个物理 PE 在四个 phase 中覆盖十六条逻辑 lane。现有接口和调度保持不变。
+
+| 模式 | 每 PE 的数学运算/拍 | 每 PE 有效 A/B 输入 | 每 PE 原始叶乘积总宽 | 四 PE 峰值 |
+| --- | --- | --- | --- | --- |
+| W4A8 | 八个 INT8×INT4 | A 64 bit，B 32 bit | 8×12=96 bit | 32 MAC/cycle |
+| W8A8 | 四个 INT8×INT8 | A 32 bit，B 32 bit | 8×12=96 bit | 16 MAC/cycle |
+| W6A8 | 四个 INT8×INT6，权重先符号扩展为 INT8 | A 32 bit，B 四个 byte 槽 | 8×12=96 bit | 16 MAC/cycle |
+| W16A16 | 一个 INT16×INT16 | A 16 bit，B 16 bit | 8×12=96 bit | 4 MAC/cycle |
+
+所有模式的 PE A/B 外部端口都固定为各 64 bit。W4A8 中叶单元的 4-bit 输入是权重，8-bit 输入是激活；W8A8/W16A16 中按激活 nibble 和权重 byte 构造部分积。因此叶端口名与模型的 A/B 语义不能直接等同。
+
+对有符号 INT8，令低 nibble 为无符号 $a_0$，高 nibble 为有符号 $a_1$，则
+
+$$a=a_0+2^4a_1,\qquad ab=a_0b+2^4a_1b.$$
+
+INT16 则使用三个无符号低 nibble 和一个有符号高 nibble，以及无符号低 byte、有符号高 byte：
+
+$$a=\sum_{i=0}^{3}2^{4i}a_i,\quad b=b_0+2^8b_1,\quad ab=\sum_{i=0}^{3}\sum_{j=0}^{1}2^{4i+8j}a_i b_j.$$
+
+这样八个相同的 4×8 叶即可完成一个 INT16 乘法。低切片必须零扩展，高符号切片必须符号扩展；不能将所有 nibble 都解释为有符号 INT4。
+
+当前 PE 把这些乘积归约成该输出上下文的贡献，并不是每个乘法叶独立输出一个矩阵结果。八个 MAC/拍也不等于八个独立输出元素/拍。端口宽度相同本身不能证明带宽或 PE 利用率达到目标。
+
+## 3. 已统一的物理边界
+
+在 `npu_engine_pkg.sv` 定义并应用明确的定宽类型：
+
+| 边界 | 定宽 | 语义 |
+| --- | --- | --- |
+| `npu_matrix_pe_operand_t` | 64 bit | PE 的单侧输入；模式选择有效切片 |
+| `npu_matrix_cell_product_t` | 12 bit/叶，八叶共 96 bit | 原始 4×8 部分积；另携带符号和模式信息 |
+| `npu_matrix_accum_add_word_t` | 64 bit | 共享加法器载荷；两条 32-bit lane 或一条 64-bit lane |
+| `npu_matrix_accum_result_t` | signed 48 bit | PE seed、load、shift 和结果的共同外部合同 |
+| `npu_matrix_logical_accums_t` | 16×48=768 bit | 十六逻辑 lane 的 load/read 接口 |
+
+这些类型与原有 flat vector 完全同宽，不新增流水级、数据存储或有效吞吐量。叶乘法器的原始组合输出总宽始终为 96 bit，不能随 dtype 单独缩放接口。
+
+还需要区别组合叶输出与真正的寄存边界。Direct 使用的 `PAIR_REDUCE_PIPE` 先合并同组两个叶产品，再保存四个 signed 17-bit group partial，共 68 bit；W4A8 合并相邻 dot 项，W8A8/W16A16 则包含高 nibble 的位权。W16A16 的无符号低 byte×低 byte 最大为 65025，需要 17-bit 有符号载荷。因此这里采用所有模式相同的 4×17-bit 边界是合理的，不能把它误写成八个 12-bit 产品寄存器，也不能只为低精度把公共边界压到 13 bit。原始部分积与合并后的部分和不是同一种数据格式。
+
+通用 Direct 的上下文累加状态保留 48 bit；W4A8-only 内部可压缩为 33 bit，但对外仍符号扩展到 48 bit。Direct 结果暂存的 34-bit 编码保存 INT32 低位和两个饱和方向标志，普通输出进行 INT32 饱和，group partial 取原始低 INT32；它不是所有 48-bit 结果的无损编码。Vector 结果仍使用 PE 的完整 48-bit 读出路径。
+
+位宽判断还必须包含 K 和已有部分和。若只考虑有符号乘积，且 $K\le8191$，保守的 dot 绝对值上界分别为
+
+$$|P_{W4A8}|\le8191\cdot1024<2^{23},\quad
+|P_{W8A8}|\le8191\cdot16384<2^{27},\quad
+|P_{W16A16}|\le8191\cdot2^{30}<2^{43}.$$
+
+因而 dot 本身分别需要 signed 24/28/44 bit；加上 INT32 C seed 后，W4A8 需要额外进位空间，不能直接使用 16-bit 累加器。跨任务部分和的 seed 范围、wrap/saturate 语义仍须另外遵守原合同，不能用一个 tile 的 K 上界证明任意次数的累加都不会溢出。
+
+## 4. 输出与重量化匹配
+
+Direct 数组公开完整逻辑结果向量，但写出按行和列对进行。当前 Direct 重量化实例显式使用两条 INT32 lane，而通用 `npu_matrix_requant_pipeline` 叶的默认参数是 32 lane。此前模块注释把默认叶参数与实际集成混在一起，本次已改正。两条 lane 能匹配当前每次提交的一对列，不意味着能在任意小 K 场景覆盖所有 PE 的持续计算；还要检查结果准备、写回和下一 tile 是否重叠。
+
+分组重量化另有自己的数值边界：INT64×31-bit 正系数的完整乘积为 signed 95 bit；现有系数合同要求低七位为零，实际乘法使用两条 32×24 limb，并在合并后补回七个零。95-bit 产品、80-bit 对齐载荷、64-bit 宽累加状态是不同功能边界，不能只为端口“整齐”强制同宽或直接截断。它的当前 issue 是每三拍一列；16 列需要 48 个 issue 周期，最终排空和写回另计。
+
+后续吞吐验收应比较同一 tile/group 的生产与消费时间，覆盖小 K、正常 K、不同精度和 DDR 回压。不能把“乘法器数×位宽”直接作为重量化 lane 数，也不能把一个逻辑向量端口当成一拍的实际结果带宽。
+
+## 5. 本轮经过证明的位宽收紧
+
+通用 scalar 重量化原来把 INT64×UINT32 的乘积及右移中间状态均保存为 128 bit。设
+
+$$-2^{63}\le x\le2^{63}-1,\quad0\le m\le2^{32}-1,$$
+
+则
+
+$$-2^{95}<xm<2^{95}.$$
+
+因此完整有符号乘积可由 96 bit 表示，绝对值和正右移后的商、舍入绝对值也可由 96 bit 保存。乘积、绝对值、商、舍入绝对值四处收紧；左移结果仍为 128 bit，保持负 shift 的原截断合同，公开的 128-bit product 端口仍从 96-bit 完整乘积符号扩展。
+
+远端 8,192 组新旧数值对照覆盖 signed shift 的全部 256 种编码、四种 round mode、INT64 最值、UINT32 最值与随机值，并比较 product、移位结果、epilogue 输出、写数据和 strobe；全部通过。基线与候选 Matrix 完整回归均通过。
+
+同一通用 Matrix/Vector Default OOC（125 MHz、uncertainty=0.200 ns、XC7A200T-3、threads=2）得到 **43,769→43,671 LUT，37,316→37,222 FF**。Setup WNS 保持 **+0.034 ns**，hold WHS 保持 **-0.011 ns**；仍存在 hold 失败，不能宣称全部时序约束通过。实验目录为 `.work/matrix_scalar_width_ab_20261011/`。
+
+本轮统一 package 类型后的完整通用 OOC 复核已完成，仍为 **43,671 LUT、37,222 FF、0 LUTRAM、setup WNS +0.034 ns、hold WHS -0.011 ns**。多模式 PE 400,000 拍、W4A8 compact seed、array context、Matrix、Group Requant exec、Matrix/Vector 六项回归均通过。证据写入 `.work/matrix_port_contract_20261011/`；类型整理本身没有额外面积收益。
+
+该 OOC 源码快照先于高/低 limb 的显式拼接书写清理；原来隐式截取低 96 bit 的表达式已改为显式拼出相同 96 bit，消除该处 WIDTHTRUNC 报警。清理后另一次完整 Matrix 回归和上述 8,192 组 actual-datapath 对照均通过。报告保留实际综合时的源码 SHA，不能把综合退出 0 等同于 hold 时序或全 SoC 部署通过。

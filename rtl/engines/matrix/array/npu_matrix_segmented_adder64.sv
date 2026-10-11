@@ -1,8 +1,8 @@
 module npu_matrix_segmented_adder64 (
   input  logic [1:0]  dtype_i,
-  input  logic [63:0] a_i,
-  input  logic [63:0] b_i,
-  output logic [63:0] sum_o
+  input  npu_engine_pkg::npu_matrix_accum_add_word_t a_i,
+  input  npu_engine_pkg::npu_matrix_accum_add_word_t b_i,
+  output npu_engine_pkg::npu_matrix_accum_add_word_t sum_o
 );
 
   import npu_engine_pkg::*;

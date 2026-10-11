@@ -1617,7 +1617,7 @@ module tb_npu_matrix_engine;
       #1;
       if (dut.active_path_q != 3'd0)
         $fatal(1, "GROUP_REQUANT route did not return to idle path=%0d ctrl=%0d done=%0b ready=%0b",
-               dut.active_path_q, dut.u_group_requant_controller.state_q,
+               dut.active_path_q, dut.u_group_requant_controller.control_q.state_q,
                dut.group_requant_done_valid, done_ready);
       $display("GROUP_REQUANT dedicated route rejection PASS");
       desc = saved_desc;

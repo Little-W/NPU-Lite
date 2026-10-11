@@ -3590,3 +3590,9 @@ FF 29,497→28,893，LUTRAM 446→150；setup WNS **-0.170→-1.970 ns**、
 TNS -3.116→-215.607 ns、失败端点 39→555。Hold 转正 +0.010 ns，仍不能补偿 setup 失败。
 它与 Matrix 的 area directive 一样仅记录工具权衡，默认 directive 不变。
 证据 `.work/ooc_125mhz_20261011/complex_area/`，综合退出 0。
+
+统一 Matrix 定宽 package 接口后的完整通用生产路径另作同条件 OOC 复核，
+仍为 43,671 LUT、37,222 FF、0 LUTRAM、setup WNS +0.034 ns、hold WHS -0.011 ns，
+退出 0。类型整理没有额外面积收益；hold 失败仍存在。证据
+`.work/matrix_port_contract_20261011/`，保留实际源码快照 SHA。报告快照先于后续
+相同低 96 bit 的显式 limb 拼接书写清理，后者的数值对照和 Matrix 回归均通过。
