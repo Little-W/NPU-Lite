@@ -3341,3 +3341,17 @@ WNS 为 +1.170→+1.081 ns，WHS 均为 -0.329 ns，hold 失败端点 425→426�
 Complex legacy `u_control_registers` 为 9,398 LUT、2,847 FF。综合器会把 next-state 选择和计算锥归入
 寄存器层，不能把这些 LUT 全部解释成寄存器存储成本。网表原始名称归类存于
 `.work/control_cone_audit_20261011/`，只用于选热点，不替代模块层级资源计数或等价验证。
+
+
+### 2026-10-11 Scheduler payload 修正的冻结 OOC 结果
+
+同一 TASK_SLOTS=8、实际集成 wrapper、Vivado 2024.2、XC7A200T-3、2 线程和 10 ns OOC 下，
+生命周期候选 payload 的无复位时钟过程拆分已完成综合 A/B：原版 8,609 LUT / 9,969 FF，
+候选 8,606 LUT / 9,971 FF；两者均为 656 LUTRAM、30 RAMB36、5 RAMB18、8 DSP。
+WNS -0.048→-0.050 ns，WHS 均 +0.055 ns。该探针时钟在 synth 后添加，仅用于结构比较，
+不能代替正式时钟预约束的 SoC 验收。
+
+四个 decode_pending set/reset 同优先级告警消失；control-test 和 RTL lint 完整通过。
+因此保留的是综合描述修正，不把净减 3 LUT 记为正向面积/时序优化。独立 Scheduler 的 setup
+仍失败，后续需按其关键路径修正。报告与冻结源位于 `.work/scheduler_payload_ab_20261011/`。
+Matrix/Vector + Complex 的 70,000 LUT 上限尚未达到，全 SoC 验收也尚未完成。
