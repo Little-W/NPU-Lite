@@ -3596,3 +3596,27 @@ TNS -3.116→-215.607 ns、失败端点 39→555。Hold 转正 +0.010 ns，仍�
 退出 0。类型整理没有额外面积收益；hold 失败仍存在。证据
 `.work/matrix_port_contract_20261011/`，保留实际源码快照 SHA。报告快照先于后续
 相同低 96 bit 的显式 limb 拼接书写清理，后者的数值对照和 Matrix 回归均通过。
+
+
+### 2026-10-11 量化左移复用与 Direct scratch 裁剪的判负对照
+
+两组实验均在远端冻结源码，使用 XC7A200T FBG484-3、125 MHz、uncertainty=0.200 ns、
+Default directive、Vivado threads=2；四次综合退出均为 0。面积以完整引擎 OOC 的 Slice LUTs
+为准，不把寄存器扇入统计的 LUT primitive 数当作物理 Slice LUT 数。
+
+| 候选 | 基线→候选 LUT | 基线→候选 FF | Setup WNS / TNS（ns） | 结论 |
+| --- | --- | --- | --- | --- |
+| Complex QADD 与 QMUL/QREQUANT 共用一条 32-bit 左移通路 | 46,974→46,707 | 29,497→29,500 | -0.170/-3.116 → -0.208/-5.141 | 面积下降 267，但 setup 已失败且更差，不合入 |
+| Matrix `DIRECT_RESULT_BYPASS=1` 时屏蔽不可达的 L1 scratch 分支 | 43,669→43,763 | 37,222→37,191 | +0.034/0 → -0.153/-0.717 | 面积增加 94，setup 由正转负，不合入 |
+
+Complex 候选的新旧实际 compute-step 模块在全部 64 种状态编码、每状态 256 组随机记录
+共 16,384 组响应对照中一致。Matrix 候选在 bypass=0 保留 scratch 兼容，bypass=1 仅裁剪
+正常状态转移不可达的 scratch；128 种状态编码、64 组随机记录共 8,192 组对照通过，
+对 bypass=1 的 scratch 本身不声称等价。该 helper 对照不是完整形式化证明或全引擎功能验收。
+Matrix 对照的首次编译遗漏 scale-align package，补齐依赖后重新运行退出 0；原失败记录保留。
+
+Complex hold WHS/THS 均保持 -0.041/-0.159 ns；Matrix 均保持 -0.011/-0.171 ns。
+DSP/BRAM/LUTRAM 均不变，分别为 Complex 79 DSP、20.5 BRAM tile、446 LUTRAM，
+Matrix 71 DSP、29.5 BRAM tile、0 LUTRAM。源文件 SHA、配置和完整报告分别位于
+`.work/complex_quant_shift_ab_20261011/` 与 `.work/matrix_scratch_elision_ab_20261011/`。
+生产 RTL 保持原逻辑；单纯提取共享运算或删除源代码分支并不保证工具映射面积更小。
