@@ -2923,6 +2923,7 @@ module tb_npu_complex_engine;
 `ifdef COMPLEX_PIPELINED_TEST
     check_long_mixed();
 `endif
+    `include "npu_complex_function_contract_cases.svh"
     $display("tb_npu_complex_engine PASS");
     $finish;
   end

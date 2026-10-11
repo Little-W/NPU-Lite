@@ -175,20 +175,32 @@ module npu_complex_controller #(
     .clk_i(clk_i), .reset_n(reset_n), .capture_i(task_valid_i && task_ready_o),
     .opcode_i(opcode_i), .zero_point_enable_i(desc_i[448+15]), .modes_o(task_modes)
   );
+  // 准入时预解码统计/归约功能；避免32-bit function比较接在宽累加与饱和前。
+  // CHECK 仍验证外部完整32-bit编码（合法值<=26），非法高位不得进入COMPUTE。
+  // 原CHECK阶段隔离接收与消费，执行快照不增加执行延迟。
+  logic [4:0] compute_function_q;
+  always_ff @(posedge clk_i or negedge reset_n) begin
+    if (!reset_n) compute_function_q <= '0;
+    else if (task_valid_i && task_ready_o)
+      compute_function_q <= desc_i[16'h4c*8 +:5];
+  end
   wire qadd_mode = task_modes.qadd;
   wire qmul_mode = task_modes.qmul;
   wire qrequant_mode = task_modes.qrequant;
   wire qact_mode = task_modes.qact;
   wire qact_lut_params = qact_mode &&
                          control_q.qparam_q[0] == QACT_LUT_PARAMS_MAGIC;
-  wire qact_lut_cache_key_matches =
-    control_q.qact_lut_cache_key_q[0] == $signed(control_q.qparam_q[0]) &&
-    control_q.qact_lut_cache_key_q[1] == $signed(control_q.qparam_q[1]) &&
-    control_q.qact_lut_cache_key_q[2] == $signed(control_q.qparam_q[2]) &&
-    control_q.qact_lut_cache_key_q[3] == $signed(control_q.qparam_q[3]) &&
-    control_q.qact_lut_cache_key_q[4] == $signed(control_q.qparam_q[4]) &&
-    control_q.qact_lut_cache_key_q[5] == $signed(control_q.qparam_q[5]) &&
-    control_q.qact_lut_cache_key_q[6] == $signed(control_q.qparam_q[6]);
+  // 参数装载/缓存发布后至少经过 ROW_INIT 才使用匹配值；这里不增加执行拍。
+  // 每词比较先寄存，避免七个32-bit key 的组合归约进入量化乘法器控制端。
+  logic [6:0] qact_key_word_match_q;
+  for (genvar word=0;word<7;word++) begin : g_qact_key_snapshot
+    always_ff @(posedge clk_i or negedge reset_n) begin
+      if (!reset_n) qact_key_word_match_q[word] <= 1'b0;
+      else qact_key_word_match_q[word] <=
+          control_q.qact_lut_cache_key_q[word] == control_q.qparam_q[word];
+    end
+  end
+  wire qact_lut_cache_key_matches = &qact_key_word_match_q;
   wire qact_lut_lookup_active = qact_lut_params &&
                                 control_q.qact_lut_cache_valid_q &&
                                 qact_lut_cache_key_matches &&
@@ -720,6 +732,7 @@ module npu_complex_controller #(
   for (genvar index=0; index<=15; index++) begin : g_compute_qparam_q
     assign compute_step_req.qparam_q[index] = $signed(control_q.qparam_q[index]);
   end
+  assign compute_step_req.function_code = compute_function_q;
   assign compute_step_req.active_columns = active_columns; assign compute_step_req.col_q = control_q.col_q; assign compute_step_req.current_dst_addr_q = control_q.current_dst_addr_q;
   assign compute_step_req.desc_fields = desc_fields; assign compute_step_req.fp_row_max_q = control_q.fp_row_max_q; assign compute_step_req.fp_src0_q = control_q.fp_src0_q;
   assign compute_step_req.fp_src1_q = control_q.fp_src1_q; assign compute_step_req.fp_src2_q = control_q.fp_src2_q; assign compute_step_req.fp_tmp0_q = control_q.fp_tmp0_q;

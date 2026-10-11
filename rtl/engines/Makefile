@@ -194,6 +194,8 @@ complex-shared-fma-stream:
 		tb/npu_pipelined_memory_model.sv tb/tb_npu_complex_mixed_fma_stream.sv
 	$(OBJ_ROOT)/complex-shared-fma-stream/Vtb_npu_complex_mixed_fma_stream
 	$(OBJ_ROOT)/complex-shared-fma-stream/Vtb_npu_complex_mixed_fma_stream +stall
+	$(OBJ_ROOT)/complex-shared-fma-stream/Vtb_npu_complex_mixed_fma_stream +add
+	$(OBJ_ROOT)/complex-shared-fma-stream/Vtb_npu_complex_mixed_fma_stream +add +stall
 
 complex-scalar-add-equivalence:
 	mkdir -p $(OBJ_ROOT)
@@ -209,6 +211,7 @@ complex-throughput:
 	$(VERILATOR) $(VFLAGS) --assert -O3 -CFLAGS -O3 -j 8 -Itb \
 		+define+COMPLEX_PIPELINED_TEST --top-module tb_npu_complex_engine \
 		--Mdir $(OBJ_ROOT)/complex-throughput $(COMPLEX_SRCS) \
+		tb/npu_complex_control_snapshot_monitor.sv \
 		$(MEM) tb/npu_pipelined_memory_model.sv tb/tb_npu_complex_engine.sv
 	$(OBJ_ROOT)/complex-throughput/Vtb_npu_complex_engine
 	$(OBJ_ROOT)/complex-throughput/Vtb_npu_complex_engine +stall
@@ -686,9 +689,9 @@ complex-fp32-sum-stream:
 
 complex:
 	mkdir -p $(OBJ_ROOT)
-	$(VERILATOR) $(VFLAGS) --top-module tb_npu_complex_engine \
+	$(VERILATOR) $(VFLAGS) --assert -Itb --top-module tb_npu_complex_engine \
 		--Mdir $(OBJ_ROOT)/complex \
-		$(COMPLEX_SRCS) \
+		$(COMPLEX_SRCS) tb/npu_complex_control_snapshot_monitor.sv \
 		$(MEM) tb/npu_pipelined_memory_model.sv tb/tb_npu_complex_engine.sv
 	$(OBJ_ROOT)/complex/Vtb_npu_complex_engine
 

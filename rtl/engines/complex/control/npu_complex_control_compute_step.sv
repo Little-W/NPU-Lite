@@ -76,14 +76,14 @@ module npu_complex_control_compute_step (
             end
             rsp_o.state_d = ST_QPREP;
           end else if (req_i.phase_q == PH_STAT_ACC) begin
-            if (req_i.desc_fields.function_mode == 9) begin
+            if ((req_i.function_code == 5'd9)) begin
               rsp_o.qleft_d = req_i.stat_square_operand;
               rsp_o.qright_d = req_i.stat_square_operand;
               rsp_o.state_d = ST_STAT_SQUARE;
             end else begin
-              if (req_i.desc_fields.function_mode == 7)
+              if ((req_i.function_code == 5'd7))
                 next_stat = req_i.stat_sum_q + req_i.src0_stat_value;
-              else if (req_i.desc_fields.function_mode == 20 && req_i.internal_fp32_enable)
+              else if ((req_i.function_code == 5'd20) && req_i.internal_fp32_enable)
                 next_stat = req_i.stat_max_q;
               else
                 next_stat =
@@ -91,10 +91,10 @@ module npu_complex_control_compute_step (
                    (req_i.slice_mode && req_i.slice_total_count_q == 0 && req_i.col_q == 0) ||
                    req_i.src0_stat_value > req_i.stat_max_q) ?
                   req_i.src0_stat_value : req_i.stat_max_q;
-              if (req_i.desc_fields.function_mode == 7)
+              if ((req_i.function_code == 5'd7))
                 rsp_o.stat_sum_d = next_stat;
               else begin
-                if (req_i.desc_fields.function_mode == 20 && req_i.internal_fp32_enable) begin
+                if ((req_i.function_code == 5'd20) && req_i.internal_fp32_enable) begin
                   if (fp32_is_nan(req_i.src0_value_q[31:0]) ||
                       fp32_is_inf(req_i.src0_value_q[31:0])) begin
                     rsp_o.status_d = NPU_STATUS_NUMERIC_EXCEPTION;
@@ -112,7 +112,7 @@ module npu_complex_control_compute_step (
                   end
                 end else
                   rsp_o.stat_max_d = next_stat;
-                if (req_i.desc_fields.function_mode == 20 &&
+                if ((req_i.function_code == 5'd20) &&
                     !req_i.internal_fp32_enable &&
                     ((!req_i.slice_mode && req_i.col_q == 0) ||
                      (req_i.slice_mode && req_i.slice_total_count_q == 0 && req_i.col_q == 0) ||
@@ -147,7 +147,7 @@ module npu_complex_control_compute_step (
             if (req_i.phase_q == PH_NORM_ACC) begin
               if (req_i.layer_norm_mode && req_i.desc_fields.stats_mode == 1)
                 begin rsp_o.math_action_d = MA_WELFORD_DELTA; rsp_o.state_d = ST_MATH_REQ; end
-              else if (req_i.desc_fields.function_mode == 6)
+              else if ((req_i.function_code == 5'd6))
                 begin rsp_o.math_action_d = MA_NORM_SQUARE; rsp_o.state_d = ST_MATH_REQ; end
               else
                 begin rsp_o.math_action_d = MA_LANE_ADD; rsp_o.state_d = ST_MATH_REQ; end
@@ -163,24 +163,24 @@ module npu_complex_control_compute_step (
         end
 
         ST_STAT_FINISH: begin
-          next_stat = req_i.desc_fields.function_mode == 7 ? req_i.stat_sum_q :
-              req_i.desc_fields.function_mode == 9 ? req_i.stat_sumsq_q : req_i.stat_max_q;
-          output_overflow = req_i.desc_fields.function_mode == 20 ? 1'b0 :
-              req_i.desc_fields.function_mode == 9 ? req_i.stat_sumsq_overflow_q :
+          next_stat = (req_i.function_code == 5'd7) ? req_i.stat_sum_q :
+              (req_i.function_code == 5'd9) ? req_i.stat_sumsq_q : req_i.stat_max_q;
+          output_overflow = (req_i.function_code == 5'd20) ? 1'b0 :
+              (req_i.function_code == 5'd9) ? req_i.stat_sumsq_overflow_q :
               next_stat < dtype_min(NPU_DTYPE_INT32) ||
               next_stat > dtype_max(NPU_DTYPE_INT32);
           if (output_overflow &&
-              (req_i.desc_fields.function_mode == 9
+              ((req_i.function_code == 5'd9)
                  ? req_i.stat_square_overflow_mode_q : req_i.desc_fields.overflow_mode) == 1)
             begin rsp_o.status_d = NPU_STATUS_NUMERIC_EXCEPTION; rsp_o.fault_addr_d = {27'd0, req_i.stat_dst_addr_q}; rsp_o.state_d = ST_DONE; end
           else begin
-            if (req_i.desc_fields.function_mode == 20)
+            if ((req_i.function_code == 5'd20))
               rsp_o.result_d = {32'd0, req_i.stat_argmax_index_q};
-            else if (req_i.desc_fields.function_mode == 9 && output_overflow &&
+            else if ((req_i.function_code == 5'd9) && output_overflow &&
                      req_i.stat_square_overflow_mode_q != 2)
               rsp_o.result_d = dtype_max(NPU_DTYPE_INT32);
             else
-              rsp_o.result_d = (req_i.desc_fields.function_mode == 9
+              rsp_o.result_d = ((req_i.function_code == 5'd9)
                   ? req_i.stat_square_overflow_mode_q : req_i.desc_fields.overflow_mode) == 2 ?
                 wrap_to_dtype(next_stat[31:0], NPU_DTYPE_INT32) :
                 clip_to_dtype(next_stat, NPU_DTYPE_INT32);

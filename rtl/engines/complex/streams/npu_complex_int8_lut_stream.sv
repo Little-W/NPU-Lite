@@ -125,7 +125,9 @@ module npu_complex_int8_lut_stream (
     .empty_after_o(unused_tag_empty_after)
   );
 
-  npu_sync_fifo #(.WIDTH(70), .DEPTH(8), .CUT_READY(1'b1)) u_output_fifo (
+  // 小深度响应队列使用寄存器存储，避免 LUTRAM 数据口的短保持路径。
+  npu_sync_fifo #(.WIDTH(70), .DEPTH(8), .CUT_READY(1'b1),
+                  .REGISTER_STORAGE(1'b1)) u_output_fifo (
     .clk_i(clk_i), .reset_n(reset_n), .clear_i(task_start),
     .s_valid_i(out_s_valid), .s_ready_o(out_s_ready), .s_data_i(out_s_data),
     .m_valid_o(out_m_valid), .m_ready_i(out_m_ready), .m_data_o(out_m_data),

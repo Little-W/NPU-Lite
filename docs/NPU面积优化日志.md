@@ -4068,3 +4068,43 @@ lane 的 unpack/对齐/规格化/舍入结构，同时保留 FP32 四块乘法�
 证据分别为 `.work/complex_mode_fp16_response_slot_20261011/` 和
 `.work/complex_fp16_single_20261012/`。更多驻留块的后续功能实验发现 length=511
 分块加法溢出，必须先修复再评估，不把尚未验收的候选登记为生产面积或性能。
+
+
+### 2026-10-12：Complex 位宽匹配、控制快照和尾数乘法共享对照
+
+所有数字均为 xc7a200tfbg484-3、125 MHz/8 ns、0.200 ns uncertainty、Default
+通用 Complex OOC，功能开关未按模型裁剪。已提交比较基线为 45,896 LUT、
+27,929 FF、20.5 BRAM tiles、78 DSP、446 LUTRAM；setup +0.013 ns、TNS 0。
+
+| 独立候选 | LUT | FF | setup WNS/ns | 结论 |
+| --- | ---: | ---: | ---: | --- |
+| 8-slot scalar | 46,309 | 28,142 | −0.352 | 6 slots 更小且足够供数 |
+| 8-slot credit-cut | 46,323 | 28,142 | −0.100 | QACT 组合比较仍为关键路径 |
+| 6-slot credit-cut | 45,592 | 27,743 | −0.100 | 时序不满足 |
+| 6-slot KEEP multiply inputs | 46,798 | 27,777 | −0.569 | 面积与时序都退化 |
+| QACT match snapshot | 45,619 | 27,750 | −0.122 | 宽功能比较进入统计链 |
+| 4 independent function flags | 46,423 | 27,782 | +0.061 | 较主线 +527 LUT |
+| 3-bit semantic function enum | 46,401 | 27,780 | −0.010 | 面积和 setup 均未通过 |
+| 5-bit admitted function snapshot | 46,093 | 27,784 | +0.120 | 较主线 +197 LUT |
+
+五块驻留的定点用例 4×255 元素为 4,096 次微操作/4,346 周期（94.25%），
+未通过流水门禁，未运行 OOC；六块候选保留。增大缓冲、修改寄存边界及功能预解码
+不必然减少 LUT，失败版本只留证据，不替换正式模块。功能和利用率解释另记《NPU功能优化日志》。
+
+| 尾数/响应队列候选 | LUT | FF | LUTRAM | DSP | setup WNS/ns | hold WHS/ns |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 单尾数完整乘积，保持旧输出 FIFO | 46,106 | 27,849 | 446 | 76 | +0.120 | −0.041 |
+| 单尾数完整乘积，浅输出 FIFO 寄存器存储（采用） | 46,197 | 28,268 | 398 | 76 | +0.120 | +0.010 |
+
+两者 BRAM 均为 20.5 tiles。完整乘积相对 5-bit 快照分块乘法候选减少 2 DSP、
+但增加 13 LUT/65 FF；它简化共享结构，不应声称降低 LUT。浅响应队列的寄存器
+存储再增加 91 LUT/419 FF，减少 48 LUTRAM，并消除原 6 个 hold 违例；最终
+setup TNS/hold THS 均为 0。相对已提交基线，采用版本增加 301 LUT/339 FF
+（LUT +0.66%），减少 48 LUTRAM/2 DSP。
+
+本轮按流水利用率和完整 OOC 时序采用，明确计入面积成本；不能将 46,197 LUT
+记作 35,000 LUT 目标已达成。Matrix 保持 43,686 LUT，两计算引擎合计 89,883 LUT，
+尚不满足此前 80,000 LUT 预算；这里不是全 SoC 资源或实现报告。所有功能开关
+仍通用，未删除指令或修改 CPU/SoC 配置。证据位于
+`.work/complex_fp16_native_product_20261012/candidate/` 和
+`.work/complex_fp16_native_fifo_20261012/candidate/`。

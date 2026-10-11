@@ -2,9 +2,12 @@
  *
  * C is the in-place destination: D = A*B+C.  FP32 blocks contain two lanes
  * in one 64-bit beat.  FP16 blocks contain eight lanes in two consecutive
- * beats and drive both four-lane mixed FMA units together.
+ * beats and drive two logical request clients of the shared arithmetic pipeline.
  */
-module npu_complex_mixed_fma_stream (
+module npu_complex_mixed_fma_stream #(
+  parameter int unsigned RESIDENT_SLOTS = 6,
+  localparam int unsigned SLOT_BITS = $clog2(RESIDENT_SLOTS)
+) (
   input  logic          clk_i,
   input  logic          reset_n,
   input  logic          task_valid_i,
@@ -100,26 +103,27 @@ module npu_complex_mixed_fma_stream (
   logic [5:0] rows_q, alloc_row_q;
   logic [8:0] length_q;
   logic [2:0] reads_per_block_q;
-  logic [7:0] blocks_per_row_q, alloc_block_q;
+  logic [8:0] blocks_per_row_q;
+  logic [7:0] alloc_block_q;
   logic [7:0] status_q;
   logic [47:0] fault_addr_q;
   // At most 63 rows of 511 elements (packed tails round up to 512).
   logic [14:0] progress_q;
 
-  logic [3:0] slot_state_q [0:3];
-  logic slot_quant_prep_pending_q [0:3];
-  logic [2:0] slot_issue_q [0:3], slot_received_q [0:3];
+  logic [3:0] slot_state_q [0:RESIDENT_SLOTS-1];
+  logic slot_quant_prep_pending_q [0:RESIDENT_SLOTS-1];
+  logic [2:0] slot_issue_q [0:RESIDENT_SLOTS-1], slot_received_q [0:RESIDENT_SLOTS-1];
   wire [63:0] operand_read_data [0:5];
-  logic [63:0] slot_result_q [0:3][0:1];
+  logic [63:0] slot_result_q [0:RESIDENT_SLOTS-1][0:1];
   // Fixed-point output conversion is one four-stage lane pipeline shared by
   // every FP16/FP32 lane and every resident slot.  Raw floating-point FMA
   // traffic bypasses it, while conversion traffic trades a few cycles for a
   // single shifter, rounding adder and saturator instead of eight copies.
   logic quant_source_active_q;
-  logic [1:0] quant_source_slot_q;
+  logic [SLOT_BITS-1:0] quant_source_slot_q;
   logic [2:0] quant_source_lane_q;
   logic quant_shift_valid_q, quant_round_valid_q, quant_pack_valid_q;
-  logic [1:0] quant_shift_slot_q, quant_round_slot_q, quant_pack_slot_q;
+  logic [SLOT_BITS-1:0] quant_shift_slot_q, quant_round_slot_q, quant_pack_slot_q;
   logic [2:0] quant_shift_lane_q, quant_round_lane_q, quant_pack_lane_q;
   logic [23:0] quant_sig_q;
   logic signed [8:0] quant_shift_q;
@@ -132,8 +136,8 @@ module npu_complex_mixed_fma_stream (
   logic [33:0] quant_rounded_q;
   logic quant_pack_sign_q;
   logic [1:0] quant_pack_special_q;
-  logic [19:0] slot_read_addr_q [0:3], slot_src1_q [0:3], slot_dst_q [0:3];
-  logic [3:0] slot_count_q [0:3];
+  logic [19:0] slot_read_addr_q [0:RESIDENT_SLOTS-1], slot_src1_q [0:RESIDENT_SLOTS-1], slot_dst_q [0:RESIDENT_SLOTS-1];
+  logic [3:0] slot_count_q [0:RESIDENT_SLOTS-1];
 
   wire task_start = task_valid_i && task_ready_o;
   assign task_ready_o = state_q == ST_IDLE;
@@ -143,31 +147,31 @@ module npu_complex_mixed_fma_stream (
   assign done_progress_o = {{49{1'b0}}, progress_q};
 
   logic free_valid;
-  logic [1:0] free_slot;
+  logic [SLOT_BITS-1:0] free_slot;
   always_comb begin
     free_valid = 1'b0;
-    free_slot = 2'd0;
-    for (int unsigned slot = 0; slot < 4; slot++)
+    free_slot = '0;
+    for (int unsigned slot = 0; slot < RESIDENT_SLOTS; slot++)
       if (!free_valid && slot_state_q[slot] == SLOT_FREE) begin
         free_valid = 1'b1;
-        free_slot = 2'(slot);
+        free_slot = SLOT_BITS'(slot);
       end
   end
   wire allocate_slot = state_q == ST_RUN && !error_q &&
       !alloc_done_q && free_valid;
 
   logic read_valid;
-  logic [1:0] read_slot;
+  logic [SLOT_BITS-1:0] read_slot;
   logic [2:0] read_stream;
   logic [19:0] read_addr;
   always_comb begin
-    read_valid = 1'b0; read_slot = 2'd0; read_stream = 3'd0;
+    read_valid = 1'b0; read_slot = '0; read_stream = 3'd0;
     read_addr = 20'd0;
-    for (int unsigned slot = 0; slot < 4; slot++) begin
+    for (int unsigned slot = 0; slot < RESIDENT_SLOTS; slot++) begin
       if (!read_valid && slot_state_q[slot] == SLOT_FILL &&
           slot_issue_q[slot] < reads_per_block_q) begin
         read_valid = 1'b1;
-        read_slot = 2'(slot);
+        read_slot = SLOT_BITS'(slot);
         read_stream = slot_issue_q[slot];
         read_addr = slot_read_addr_q[slot];
       end
@@ -175,14 +179,14 @@ module npu_complex_mixed_fma_stream (
   end
 
   logic write_valid;
-  logic [1:0] write_slot;
+  logic [SLOT_BITS-1:0] write_slot;
   always_comb begin
-    write_valid = 1'b0; write_slot = 2'd0;
-    for (int unsigned slot = 0; slot < 4; slot++)
+    write_valid = 1'b0; write_slot = '0;
+    for (int unsigned slot = 0; slot < RESIDENT_SLOTS; slot++)
       if (!write_valid && (slot_state_q[slot] == SLOT_WRITE0 ||
                            slot_state_q[slot] == SLOT_WRITE1)) begin
         write_valid = 1'b1;
-        write_slot = 2'(slot);
+        write_slot = SLOT_BITS'(slot);
       end
   end
   wire write_second = slot_state_q[write_slot] == SLOT_WRITE1;
@@ -209,17 +213,17 @@ module npu_complex_mixed_fma_stream (
   end
 
   logic read_req_queue_ready, read_req_queue_valid;
-  logic [24:0] read_req_queue_data;
-  logic [24:0] read_tag_s_data, read_tag_m_data;
+  logic [22+SLOT_BITS:0] read_req_queue_data;
+  logic [22+SLOT_BITS:0] read_tag_s_data, read_tag_m_data;
   logic read_tag_s_ready, read_tag_m_valid;
   logic write_req_queue_ready, write_req_queue_valid;
-  logic [96:0] write_req_queue_data;
-  logic [24:0] write_tag_s_data, write_tag_m_data;
+  logic [94+SLOT_BITS:0] write_req_queue_data;
+  logic [22:0] write_tag_s_data, write_tag_m_data;
   logic write_tag_s_ready, write_tag_m_valid;
-  wire [19:0] read_tag_addr = read_tag_m_data[24:5];
-  wire [1:0] read_tag_slot = read_tag_m_data[4:3];
+  wire [19:0] read_tag_addr = read_tag_m_data[22+SLOT_BITS:SLOT_BITS+3];
+  wire [SLOT_BITS-1:0] read_tag_slot = read_tag_m_data[SLOT_BITS+2:3];
   wire [2:0] read_tag_stream = read_tag_m_data[2:0];
-  wire [19:0] write_tag_addr = write_tag_m_data[24:5];
+  wire [19:0] write_tag_addr = write_tag_m_data[22:3];
   wire [2:0] write_tag_count = write_tag_m_data[2:0];
   wire read_req_issue = state_q == ST_RUN && !error_q && read_valid;
   wire write_req_issue = state_q == ST_RUN && !error_q && write_valid;
@@ -233,7 +237,7 @@ module npu_complex_mixed_fma_stream (
   // Request payload queues preserve address/data under L1 backpressure. Read
   // and write metadata retire independently, so a response on either client
   // never blocks the other direction.
-  npu_sync_fifo #(.WIDTH(25), .DEPTH(2), .CUT_READY(1'b1)) u_read_req_fifo (
+  npu_sync_fifo #(.WIDTH(23+SLOT_BITS), .DEPTH(2), .CUT_READY(1'b1)) u_read_req_fifo (
     .clk_i(clk_i), .reset_n(reset_n), .clear_i(task_start),
     .s_valid_i(read_req_issue), .s_ready_o(read_req_queue_ready),
     .s_data_i({read_addr, read_slot, read_stream}),
@@ -241,7 +245,7 @@ module npu_complex_mixed_fma_stream (
     .m_ready_i(l1_req_ready_i && read_tag_s_ready),
     .m_data_o(read_req_queue_data), .empty_after_o()
   );
-  npu_sync_fifo #(.WIDTH(97), .DEPTH(2), .CUT_READY(1'b1)) u_write_req_fifo (
+  npu_sync_fifo #(.WIDTH(95+SLOT_BITS), .DEPTH(2), .CUT_READY(1'b1)) u_write_req_fifo (
     .clk_i(clk_i), .reset_n(reset_n), .clear_i(task_start),
     .s_valid_i(write_req_issue), .s_ready_o(write_req_queue_ready),
     .s_data_i({slot_dst_q[write_slot], slot_result_q[write_slot][write_second],
@@ -250,14 +254,14 @@ module npu_complex_mixed_fma_stream (
     .m_ready_i(l1_write_req_ready_i && write_tag_s_ready),
     .m_data_o(write_req_queue_data), .empty_after_o()
   );
-  assign l1_req_addr_o = read_req_queue_data[24:5];
+  assign l1_req_addr_o = read_req_queue_data[22+SLOT_BITS:SLOT_BITS+3];
   assign l1_req_valid_o = read_req_queue_valid && read_tag_s_ready;
   assign l1_req_write_o = 1'b0;
   assign l1_req_wdata_o = 64'd0;
   assign l1_req_wstrb_o = 8'd0;
-  assign l1_write_req_addr_o = write_req_queue_data[96:77];
-  assign l1_write_req_wdata_o = write_req_queue_data[76:13];
-  assign l1_write_req_wstrb_o = write_req_queue_data[12:5];
+  assign l1_write_req_addr_o = write_req_queue_data[94+SLOT_BITS:75+SLOT_BITS];
+  assign l1_write_req_wdata_o = write_req_queue_data[74+SLOT_BITS:11+SLOT_BITS];
+  assign l1_write_req_wstrb_o = write_req_queue_data[10+SLOT_BITS:3+SLOT_BITS];
   assign l1_write_req_valid_o = write_req_queue_valid && write_tag_s_ready;
   assign write_intent_o = l1_write_req_valid_o;
   assign write_intent_addr_o = l1_write_req_addr_o;
@@ -265,18 +269,19 @@ module npu_complex_mixed_fma_stream (
   assign l1_rsp_ready_o = read_tag_m_valid && !convert_operand;
   assign l1_write_rsp_ready_o = write_tag_m_valid;
   assign read_tag_s_data = read_req_queue_data;
-  assign write_tag_s_data = {write_req_queue_data[96:77],
-                             write_req_queue_data[4:0]};
+  assign write_tag_s_data = {write_req_queue_data[94+SLOT_BITS:75+SLOT_BITS],
+                             write_req_queue_data[2:0]};
   // One L1 client can have three reserved responses plus two queued requests.
   // Eight tags cover that five-request maximum with power-of-two headroom.
-  npu_sync_fifo #(.WIDTH(25), .DEPTH(8), .REGISTER_STORAGE(1'b1)) u_read_tag_fifo (
+  // 读响应可能与转换写 RAM 冲突；独立 credit 阻断响应到新请求的组合反馈。
+  npu_sync_fifo #(.WIDTH(23+SLOT_BITS), .DEPTH(8), .REGISTER_STORAGE(1'b1), .CUT_READY(1'b1)) u_read_tag_fifo (
     .clk_i(clk_i), .reset_n(reset_n), .clear_i(task_start),
     .s_valid_i(read_req_fire), .s_ready_o(read_tag_s_ready),
     .s_data_i(read_tag_s_data), .m_valid_o(read_tag_m_valid),
     .m_ready_i(read_response_fire), .m_data_o(read_tag_m_data),
     .empty_after_o()
   );
-  npu_sync_fifo #(.WIDTH(25), .DEPTH(8), .REGISTER_STORAGE(1'b1)) u_write_tag_fifo (
+  npu_sync_fifo #(.WIDTH(23), .DEPTH(8), .REGISTER_STORAGE(1'b1)) u_write_tag_fifo (
     .clk_i(clk_i), .reset_n(reset_n), .clear_i(task_start),
     .s_valid_i(write_req_fire), .s_ready_o(write_tag_s_ready),
     .s_data_i(write_tag_s_data), .m_valid_o(write_tag_m_valid),
@@ -285,22 +290,22 @@ module npu_complex_mixed_fma_stream (
   );
 
   logic compute_valid;
-  logic [1:0] compute_slot;
+  logic [SLOT_BITS-1:0] compute_slot;
   // compute_request_q 锁存当前发射项；request_tag_q 标识 slot 和 A/B/C 转换阶段。
   logic compute_request_q;
   logic [22:0] request_tag_q;
   always_comb begin
-    compute_valid = 1'b0; compute_slot = 2'd0;
-    for (int unsigned slot = 0; slot < 4; slot++)
-      if (!compute_valid && !(compute_request_q && request_tag_q[1:0] == 2'(slot)) && (slot_state_q[slot] == SLOT_CONVERT_A ||
+    compute_valid = 1'b0; compute_slot = '0;
+    for (int unsigned slot = 0; slot < RESIDENT_SLOTS; slot++)
+      if (!compute_valid && !(compute_request_q && request_tag_q[SLOT_BITS-1:0] == SLOT_BITS'(slot)) && (slot_state_q[slot] == SLOT_CONVERT_A ||
           slot_state_q[slot] == SLOT_CONVERT_B ||
           slot_state_q[slot] == SLOT_CONVERT_C ||
           slot_state_q[slot] == SLOT_READY)) begin
         compute_valid = 1'b1;
-        compute_slot = 2'(slot);
+        compute_slot = SLOT_BITS'(slot);
       end
   end
-  wire [3:0] compute_phase = request_tag_q[5:2];
+  wire [3:0] compute_phase = request_tag_q[SLOT_BITS+3:SLOT_BITS];
   wire conversion_phase = compute_phase == SLOT_CONVERT_A ||
       compute_phase == SLOT_CONVERT_B || compute_phase == SLOT_CONVERT_C;
   logic [2:0] conversion_data_base;
@@ -354,7 +359,7 @@ module npu_complex_mixed_fma_stream (
   assign request_fraction_bits_q = input_fraction_bits_q;
   wire compute_capture = state_q == ST_RUN && !error_q &&
       compute_valid && (!compute_request_q || fma_pair_ready);
-  // Both physical units carry one logical SIMD block, so commit them atomically.
+  // Both logical clients carry one packed block, so commit them atomically.
   assign fma0_req_valid_o = compute_request_q && state_q == ST_RUN &&
       !error_q && fma_pair_ready;
   assign fma1_req_valid_o = fma0_req_valid_o;
@@ -373,37 +378,40 @@ module npu_complex_mixed_fma_stream (
   wire fma_input_fire = fma0_req_valid_o;
   wire fma_output_valid = fma0_rsp_valid_i && fma1_rsp_valid_i;
   wire fma_tags_match = fma0_rsp_tag_i == fma1_rsp_tag_i;
-  wire [1:0] fma_rsp_slot = fma0_rsp_tag_i[1:0];
-  wire [3:0] fma_rsp_phase = fma0_rsp_tag_i[5:2];
+  wire [SLOT_BITS-1:0] fma_rsp_slot = fma0_rsp_tag_i[SLOT_BITS-1:0];
+  wire [3:0] fma_rsp_phase = fma0_rsp_tag_i[SLOT_BITS+3:SLOT_BITS];
   wire fma_rsp_accept = fma_output_valid &&
       (error_q || !fma_tags_match || slot_state_q[fma_rsp_slot] == SLOT_COMPUTE);
   assign fma0_rsp_ready_o = fma_rsp_accept;
   assign fma1_rsp_ready_o = fma_rsp_accept;
 
   logic quant_prep_valid;
-  logic [1:0] quant_prep_slot;
+  logic [SLOT_BITS-1:0] quant_prep_slot;
   always_comb begin
     quant_prep_valid = 1'b0;
-    quant_prep_slot = 2'd0;
-    for (int unsigned slot = 0; slot < 4; slot++) begin
+    quant_prep_slot = '0;
+    for (int unsigned slot = 0; slot < RESIDENT_SLOTS; slot++) begin
       if (!quant_prep_valid && slot_quant_prep_pending_q[slot]) begin
         quant_prep_valid = 1'b1;
-        quant_prep_slot = 2'(slot);
+        quant_prep_slot = SLOT_BITS'(slot);
       end
     end
   end
   wire quant_issue_valid = state_q == ST_RUN && !error_q &&
       (quant_source_active_q || quant_prep_valid);
-  wire [1:0] quant_issue_slot = quant_source_active_q
+  wire [SLOT_BITS-1:0] quant_issue_slot = quant_source_active_q
       ? quant_source_slot_q : quant_prep_slot;
   wire [2:0] quant_issue_lane = quant_source_active_q
       ? quant_source_lane_q : 3'd0;
   wire quant_issue_last = fp16_q
       ? quant_issue_lane == 3'd7 : quant_issue_lane == 3'd1;
 
-  wire all_slots_free = slot_state_q[0] == SLOT_FREE &&
-      slot_state_q[1] == SLOT_FREE && slot_state_q[2] == SLOT_FREE &&
-      slot_state_q[3] == SLOT_FREE;
+  logic all_slots_free;
+  always_comb begin
+    all_slots_free=1'b1;
+    for(int unsigned slot=0;slot<RESIDENT_SLOTS;slot++)
+      all_slots_free &= slot_state_q[slot]==SLOT_FREE;
+  end
   // A write releases its slot after the request FIFO captures the payload.
   // Separate response-tag queues retain ownership until each L1 client retires.
   // A separate rows*length counter would duplicate progress_q and its multiplier.
@@ -428,16 +436,16 @@ module npu_complex_mixed_fma_stream (
       fma_rsp_phase != SLOT_CONVERT_A && fma_rsp_phase != SLOT_CONVERT_B && fma_rsp_phase != SLOT_CONVERT_C;
   wire [63:0] capture_result0 = fp16_q ? fma0_rsp_result_i :
       {fma1_rsp_result_i[31:0],fma0_rsp_result_i[31:0]};
-  for (genvar slot=0;slot<4;slot++) begin : g_result_slot
+  for (genvar slot=0;slot<RESIDENT_SLOTS;slot++) begin : g_result_slot
     for (genvar word=0;word<2;word++) begin : g_word
       for (genvar lane=0;lane<4;lane++) begin : g_lane
         wire quant_lane_match = fp16_q ? quant_pack_lane_q == 3'(word*4+lane) :
             ((word == 0) && quant_pack_lane_q == 3'(lane/2));
         always_ff @(posedge clk_i) if (reset_n && !task_start) begin
-          if (capture_result && fma_rsp_slot == 2'(slot))
+          if (capture_result && fma_rsp_slot == SLOT_BITS'(slot))
             slot_result_q[slot][word][lane*16 +: 16] <= word == 0 ?
                 capture_result0[lane*16 +: 16] : fma1_rsp_result_i[lane*16 +: 16];
-          if (quant_pack_valid_q && quant_pack_slot_q == 2'(slot) && quant_lane_match)
+          if (quant_pack_valid_q && quant_pack_slot_q == SLOT_BITS'(slot) && quant_lane_match)
             slot_result_q[slot][word][lane*16 +: 16] <= fp16_q ?
                 quant_fixed_value[15:0] : quant_fixed_value[(lane%2)*16 +: 16];
         end
@@ -463,7 +471,7 @@ module npu_complex_mixed_fma_stream (
     wire input_word = capture_operand && read_tag_stream == 3'(word);
     wire [63:0] converted_data = converted_base == 3'(word) ?
         converted_first : fma1_rsp_result_i;
-    npu_sync_sdp_ram #(.WIDTH(64), .DEPTH(4), .BLOCK_RAM(1'b1)) u_payload (
+    npu_sync_sdp_ram #(.WIDTH(64), .DEPTH(RESIDENT_SLOTS), .BLOCK_RAM(1'b1)) u_payload (
       .clk_i(clk_i), .write_valid_i(reset_n && !task_start && (converted_word || input_word)),
       .write_addr_i(converted_word ? fma_rsp_slot : read_tag_slot),
       .write_data_i(converted_word ? converted_data : l1_rsp_rdata_i),
@@ -486,14 +494,14 @@ module npu_complex_mixed_fma_stream (
       blocks_per_row_q <= 0; alloc_block_q <= 0;
       compute_request_q <= 1'b0;
       quant_source_active_q <= 1'b0;
-      quant_source_slot_q <= 2'd0;
+      quant_source_slot_q <= '0;
       quant_source_lane_q <= 3'd0;
       quant_shift_valid_q <= 1'b0;
       quant_round_valid_q <= 1'b0;
       quant_pack_valid_q <= 1'b0;
       request_tag_q <= 23'd0;
       status_q <= NPU_STATUS_SUCCESS; fault_addr_q <= 0; progress_q <= 0;
-      for (slot_index = 0; slot_index < 4; slot_index++) begin
+      for (slot_index = 0; slot_index < RESIDENT_SLOTS; slot_index++) begin
         slot_state_q[slot_index] <= SLOT_FREE;
         slot_quant_prep_pending_q[slot_index] <= 1'b0;
         slot_issue_q[slot_index] <= 0;
@@ -518,8 +526,8 @@ module npu_complex_mixed_fma_stream (
             add_i ? (fp16_i ? 3'd4 : 3'd2) :
                     (fp16_i ? 3'd6 : 3'd3);
         blocks_per_row_q <= fp16_i
-            ? 8'((length_i + 9'd7) >> 3)
-            : 8'((length_i + 9'd1) >> 1);
+            ? 9'(({1'b0,length_i} + 10'd7) >> 3)
+            : 9'(({1'b0,length_i} + 10'd1) >> 1);
         progress_q <= 0;
         compute_request_q <= 1'b0;
         quant_source_active_q <= 1'b0;
@@ -528,7 +536,7 @@ module npu_complex_mixed_fma_stream (
         quant_pack_valid_q <= 1'b0;
         status_q <= desc_valid_i ? NPU_STATUS_SUCCESS : NPU_STATUS_BAD_DESC;
         fault_addr_q <= 0;
-        for (slot_index = 0; slot_index < 4; slot_index++) begin
+        for (slot_index = 0; slot_index < RESIDENT_SLOTS; slot_index++) begin
           slot_state_q[slot_index] <= SLOT_FREE;
           slot_quant_prep_pending_q[slot_index] <= 1'b0;
           slot_issue_q[slot_index] <= 0;
@@ -556,7 +564,7 @@ module npu_complex_mixed_fma_stream (
           slot_count_q[free_slot] <= fp16_q
               ? (remaining > 8 ? 4'd8 : remaining[3:0])
               : (remaining > 2 ? 4'd2 : remaining[3:0]);
-          if (alloc_block_q + 1'b1 == blocks_per_row_q) begin
+          if ({1'b0,alloc_block_q} + 9'd1 == blocks_per_row_q) begin
             alloc_block_q <= 0;
             if (alloc_row_q + 1'b1 == rows_q) alloc_done_q <= 1'b1;
             else begin
@@ -570,8 +578,8 @@ module npu_complex_mixed_fma_stream (
         if (read_req_admit) begin
           // Advance only the accepted read stream; write scheduling no longer
           // consumes a cycle from this path.
-          for (slot_index = 0; slot_index < 4; slot_index++) begin
-            if (read_slot == 2'(slot_index)) begin
+          for (slot_index = 0; slot_index < RESIDENT_SLOTS; slot_index++) begin
+            if (read_slot == SLOT_BITS'(slot_index)) begin
               slot_issue_q[slot_index] <= slot_issue_q[slot_index] + 1'b1;
               if (slot_issue_q[slot_index] + 1'b1 < reads_per_block_q) begin
                 if (fp16_q && !slot_issue_q[slot_index][0])
@@ -607,13 +615,13 @@ module npu_complex_mixed_fma_stream (
         if (write_response_fire && l1_write_rsp_status_i == 0)
           progress_q <= progress_q + {12'd0, write_tag_count};
         if (fma_input_fire) begin
-          slot_state_q[request_tag_q[1:0]] <= SLOT_COMPUTE;
+          slot_state_q[request_tag_q[SLOT_BITS-1:0]] <= SLOT_COMPUTE;
           compute_request_q <= 1'b0;
         end
         // The synchronous RAM outputs are the payload register. Keep them
         // stable until both FMA requests are accepted, then replace in place.
         if (compute_capture) begin
-          request_tag_q <= {17'd0, slot_state_q[compute_slot], compute_slot};
+          request_tag_q <= {{(19-SLOT_BITS){1'b0}}, slot_state_q[compute_slot], compute_slot};
           compute_request_q <= 1'b1;
         end
         if (fma_output_valid && fma_rsp_accept) begin

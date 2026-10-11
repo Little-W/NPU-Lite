@@ -278,6 +278,8 @@ package npu_complex_control_step_pkg;
 
   // 整数运算、量化乘移流水和统计归约：输入为同一拍状态快照，输出仅包含该阶段可能更新的字段。
   typedef struct packed {
+    // 所有已准入功能号≤26，完整32-bit合法性检查仍在准入路径。
+    logic [4:0] function_code;
     logic [8:0] active_columns;
     logic [8:0] col_q;
     logic [20:0] current_dst_addr_q;

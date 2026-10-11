@@ -4,7 +4,7 @@ module tb_npu_complex_mixed_fma_stream #(parameter bit SHARE_FMA = 1'b0);
   logic clk=0, reset_n=0;
   always #5 clk=~clk;
   logic task_valid=0,task_ready,done_valid;
-  logic fp16=0,fixed_mode=0;
+  logic fp16=0,fixed_mode=0,add_mode=0;
   logic [8:0] length=256;
   logic [19:0] row_stride=1024, src0_base=20'h1000;
   logic [7:0] done_status;
@@ -31,7 +31,7 @@ module tb_npu_complex_mixed_fma_stream #(parameter bit SHARE_FMA = 1'b0);
 
   npu_complex_mixed_fma_stream dut (
     .clk_i(clk),.reset_n(reset_n),.task_valid_i(task_valid),.task_ready_o(task_ready),
-    .desc_valid_i(1'b1),.fp16_i(fp16),.add_i(1'b0),.convert_only_i(1'b0),
+    .desc_valid_i(1'b1),.fp16_i(fp16),.add_i(add_mode),.convert_only_i(1'b0),
     .f2i_only_i(1'b0),.input_fixed_i(fixed_mode),.output_fixed_i(fixed_mode),
     .input_fraction_bits_i(5'd4),.output_fraction_bits_i(5'd4),
     .src0_base_i(src0_base),.src1_base_i(20'h3000),.dst_base_i(20'h5000),
@@ -172,7 +172,7 @@ module tb_npu_complex_mixed_fma_stream #(parameter bit SHARE_FMA = 1'b0);
         if({1'b0,req_addr}+21'd7 >= 21'd32768) begin
           rsp_rdata<=64'd0; rsp_status<=3'd1;
         end else begin
-          for(integer b=0;b<8;b++) rsp_rdata[b*8+:8]<=l1_mem[req_addr+b];
+          for(integer b=0;b<8;b++) rsp_rdata[b*8+:8]<=l1_mem[int'(req_addr)+b];
           rsp_status<=3'd0;
         end
         rsp_valid<=1'b1;
@@ -182,7 +182,7 @@ module tb_npu_complex_mixed_fma_stream #(parameter bit SHARE_FMA = 1'b0);
           write_rsp_status<=3'd1;
         else begin
           for(integer b=0;b<8;b++) if(write_req_wstrb[b])
-            l1_mem[write_req_addr+b]<=write_req_wdata[b*8+:8];
+            l1_mem[int'(write_req_addr)+b]<=write_req_wdata[b*8+:8];
           write_rsp_status<=3'd0;
         end
         write_rsp_valid<=1'b1;
@@ -204,13 +204,14 @@ module tb_npu_complex_mixed_fma_stream #(parameter bit SHARE_FMA = 1'b0);
     integer first_core_issue,last_core_issue;
     begin
       @(negedge clk);fp16=kind!=0;fixed_mode=kind==2;
-      bytes=kind==0?4:2;row_stride=20'(bytes*256);
+      bytes=kind==0?4:2;row_stride=20'(bytes*512);
       length=9'(n);
       for(integer r=0;r<4;r++)
-        for(integer lane=0;lane<256;lane++) begin
+        for(integer lane=0;lane<512;lane++) begin
           put('h1000+r*int'(row_stride)+lane*bytes,kind==0?32'h3f800000:kind==1?32'h3c00:32'd16,bytes);
           put('h3000+r*int'(row_stride)+lane*bytes,kind==0?32'h40000000:kind==1?32'h4000:32'd32,bytes);
-          put('h5000+r*int'(row_stride)+lane*bytes,kind==0?32'h40400000:kind==1?32'h4200:32'd48,bytes);
+          put('h5000+r*int'(row_stride)+lane*bytes,add_mode ? (kind==0?32'h41100000:kind==1?32'h4880:32'd144) :
+              (kind==0?32'h40400000:kind==1?32'h4200:32'd48),bytes);
         end
       task_valid=1;@(negedge clk);task_valid=0;
       cycles=0;requests=0;fma_issues=0;fma_results=0;core_issues=0;core_results=0;
@@ -242,24 +243,31 @@ module tb_npu_complex_mixed_fma_stream #(parameter bit SHARE_FMA = 1'b0);
       if(!done_valid || done_status!=NPU_STATUS_SUCCESS || done_fault!=0 || done_progress!=64'(4*n))
         $fatal(1,"mixed stream status=%h progress=%0d cycles=%0d",done_status,done_progress,cycles);
       for(integer r=0;r<4;r++)
-        for(integer lane=0;lane<256;lane++)
+        for(integer lane=0;lane<512;lane++)
           if(get('h5000+r*int'(row_stride)+lane*bytes,bytes) !=
-             (lane<n ? (kind==0?32'h40a00000:kind==1?32'h4500:32'd80)
-                     : (kind==0?32'h40400000:kind==1?32'h4200:32'd48)))
+             (lane<n ? (add_mode ? (kind==0?32'h40400000:kind==1?32'h4200:32'd48) :
+              (kind==0?32'h40a00000:kind==1?32'h4500:32'd80))
+              : (add_mode ? (kind==0?32'h41100000:kind==1?32'h4880:32'd144) :
+              (kind==0?32'h40400000:kind==1?32'h4200:32'd48))))
             $fatal(1,"mixed stream kind=%0d n=%0d row=%0d lane=%0d",kind,n,r,lane);
       $display("MIXED_STREAM kind=%0d length=%0d rows=4 cycles=%0d requests=%0d fma_issues=%0d fma_results=%0d core_issues=%0d core_results=%0d core_eligible=%0d max_output_gap=%0d stall=%0d",kind,n,cycles,requests,fma_issues,fma_results,core_issues,core_results,core_eligible,max_output_gap,stall_mode);
       if(core_issues!=core_results)$fatal(1,"physical issue/result accounting mismatch");
-      $display("MIXED_PHYSICAL_UTIL kind=%0d length=%0d stall=%0d issues=%0d results=%0d issue_span=%0d task_cycles=%0d issue_span_pct=%0d task_pct=%0d",
+      if(SHARE_FMA && kind!=0 && n>=255 && core_issues*100<cycles*95)
+        $fatal(1,"physical arithmetic task utilization below 95%%");
+      if(SHARE_FMA && kind==1 && n>=255 && 4*n*100<cycles*95)
+        $fatal(1,"unpadded FP16 useful lane utilization below 95%%");
+      $display("MIXED_PHYSICAL_UTIL kind=%0d length=%0d stall=%0d issues=%0d results=%0d issue_span=%0d task_cycles=%0d issue_span_pct=%0d task_pct=%0d useful_elements=%0d useful_task_basis_points=%0d",
         kind,n,stall_mode,core_issues,core_results,last_core_issue-first_core_issue+1,
-        cycles,core_issues*100/(last_core_issue-first_core_issue+1),core_issues*100/cycles);
+        cycles,core_issues*100/(last_core_issue-first_core_issue+1),core_issues*100/cycles,
+        4*n,4*n*10000/cycles);
       @(negedge clk);
     end
   endtask
-  task automatic run_fault;
+  task automatic run_fault(input integer kind);
     integer cycles;
     begin
-      @(negedge clk); fp16=0; fixed_mode=0; length=256; row_stride=1024;
-      src0_base=20'h7ff8;
+      @(negedge clk); fp16=kind!=0; fixed_mode=kind==2; length=256; row_stride=1024;
+      src0_base=kind==0 ? 20'h7ff8 : 20'h7ff0;
       task_valid=1; @(negedge clk); task_valid=0;
       cycles=0;
       while(!done_valid && cycles<30000) begin @(posedge clk); cycles++; end
@@ -273,14 +281,21 @@ module tb_npu_complex_mixed_fma_stream #(parameter bit SHARE_FMA = 1'b0);
   endtask
   initial begin
     stall_mode=$test$plusargs("stall");
+    add_mode=$test$plusargs("add");
+    $display("MIXED_STREAM_OPERATION add=%0d shared=%0d",add_mode,SHARE_FMA);
     simultaneous_l1_ops=0;
     repeat(4) @(posedge clk);@(negedge clk);reset_n=1;
-    for(integer kind=0;kind<3;kind++) begin run(kind,256);run(kind,255);end
+    for(integer kind=0;kind<3;kind++) begin
+      run(kind,1);run(kind,7);run(kind,8);run(kind,9);
+      run(kind,15);run(kind,16);run(kind,31);run(kind,63);
+      run(kind,255);run(kind,256);run(kind,511);
+    end
     if(simultaneous_l1_ops==0)
       $fatal(1,"split L1 read/write clients never overlapped");
     $display("MIXED_STREAM_L1_OVERLAP simultaneous_read_write_cycles=%0d",
       simultaneous_l1_ops);
-    run_fault(); run(0,256);
+    for(integer kind=0;kind<3;kind++)begin run_fault(kind);run(kind,63);end
+    run(0,256);
     if(stall_mode && blocked_cycles==0) $fatal(1,"stall was not exercised");
     $display("MIXED_STREAM_BACKPRESSURE blocked_cycles=%0d",blocked_cycles);
     $display("tb_npu_complex_mixed_fma_stream PASS");$finish;

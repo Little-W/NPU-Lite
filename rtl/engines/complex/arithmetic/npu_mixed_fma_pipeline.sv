@@ -2,9 +2,10 @@
  * Reconfigurable IEEE-754 fused multiply-add pipeline.
  *
  * FP32 mode consumes the low binary32 word and computes one A*B+C result.
- * FP16 mode treats each 64-bit operand as four packed binary16 lanes.  Four
- * physical 12x12 multiplier tiles are either combined into a 24x24 FP32
- * product or kept independent as four 11x11 FP16 products.  ADD and MUL are
+ * FP16 mode computes FP16_LANES packed binary16 elements. For one lane,
+ * FP16/FP32 share a single complete significand product. Multi-lane layouts
+ * retain four 12x12 tiles for FP32 reconstruction or independent FP16 products.
+ * ADD and MUL are
  * represented by exact FMA operands (B=1 or C=0), so users share this unit
  * instead of instantiating separate floating-point add and multiply blocks.
  *
@@ -13,7 +14,9 @@
  * once after the fused operation.
  */
 module npu_mixed_fma_pipeline #(
-  parameter int unsigned TAG_WIDTH = 54
+  parameter int unsigned TAG_WIDTH = 54,
+  // 按端口容量裁剪 FP16 lane；单 lane 共用完整尾数乘积，多 lane 保留分块。
+  parameter int unsigned FP16_LANES = 4
 ) (
   input  logic                 clk_i,
   input  logic                 reset_n,
@@ -33,6 +36,8 @@ module npu_mixed_fma_pipeline #(
   output logic [TAG_WIDTH-1:0] m_tag_o
 );
 
+  // 内部载荷只覆盖实际 lane；FP32 至少32 bit，外部逻辑字接口保持64 bit。
+  localparam int OPERAND_BITS = FP16_LANES <= 2 ? 32 : 64;
   localparam int FP32_TOP = 52;
   localparam int FP16_TOP = 26;
 
@@ -52,17 +57,17 @@ module npu_mixed_fma_pipeline #(
 
   logic fp16_0_q, a_i32_0_q;
   logic [4:0] a_fraction_bits_0_q;
-  logic [63:0] a0_q, b0_q, c0_q;
+  logic [OPERAND_BITS-1:0] a0_q, b0_q, c0_q;
   logic [TAG_WIDTH-1:0] tag0_q;
 
   logic fp16_i_q, a_i32_i_q, ai_sign_q;
   logic [4:0] ai_msb_q;
   logic [31:0] ai_mag_q;
-  logic ai16_sign_q [0:3];
-  logic [3:0] ai16_msb_q [0:3];
-  logic [15:0] ai16_mag_q [0:3];
+  logic ai16_sign_q [0:FP16_LANES-1];
+  logic [3:0] ai16_msb_q [0:FP16_LANES-1];
+  logic [15:0] ai16_mag_q [0:FP16_LANES-1];
   logic [4:0] a_fraction_bits_i_q;
-  logic [63:0] ai_raw_q, bi_q, ci_q;
+  logic [OPERAND_BITS-1:0] ai_raw_q, bi_q, ci_q;
   logic [TAG_WIDTH-1:0] tagi_q;
 
   // The fixed-to-float frontend has an explicit normalize/round boundary.
@@ -72,18 +77,18 @@ module npu_mixed_fma_pipeline #(
   logic [23:0] ai_mant_x_q;
   logic [31:0] ai_remainder_x_q, ai_halfway_x_q;
   logic [7:0] ai_exponent_x_q;
-  logic ai16_sign_x_q [0:3], ai16_zero_x_q [0:3];
-  logic ai16_subnormal_x_q [0:3];
-  logic signed [7:0] ai16_exponent_x_q [0:3];
-  logic [15:0] ai16_work_x_q [0:3];
-  logic [15:0] ai16_remainder_x_q [0:3], ai16_halfway_x_q [0:3];
-  logic [63:0] ai_raw_x_q, bi_x_q, ci_x_q;
+  logic ai16_sign_x_q [0:FP16_LANES-1], ai16_zero_x_q [0:FP16_LANES-1];
+  logic ai16_subnormal_x_q [0:FP16_LANES-1];
+  logic signed [7:0] ai16_exponent_x_q [0:FP16_LANES-1];
+  logic [15:0] ai16_work_x_q [0:FP16_LANES-1];
+  logic [15:0] ai16_remainder_x_q [0:FP16_LANES-1], ai16_halfway_x_q [0:FP16_LANES-1];
+  logic [OPERAND_BITS-1:0] ai_raw_x_q, bi_x_q, ci_x_q;
   logic [TAG_WIDTH-1:0] tagx_q;
 
   // INT32 conversion is isolated from unpack/normalization so the conversion,
   // LZC and multiplier input mux are never placed in one timing stage.
   logic fp16_c_q;
-  logic [63:0] ac_q, bc_q, cc_q;
+  logic [OPERAND_BITS-1:0] ac_q, bc_q, cc_q;
   logic [TAG_WIDTH-1:0] tagc_q;
 
   logic fp16_1_q;
@@ -93,28 +98,33 @@ module npu_mixed_fma_pipeline #(
   logic as32_1_q, bs32_1_q, cs32_1_q;
   logic special32_1_q;
   logic [31:0] special_result32_1_q;
-  logic signed [7:0] ae16_1_q [0:3], be16_1_q [0:3], ce16_1_q [0:3];
-  logic [10:0] cm16_1_q [0:3];
-  logic as16_1_q [0:3], bs16_1_q [0:3], cs16_1_q [0:3];
-  logic special16_1_q [0:3];
-  logic [15:0] special_result16_1_q [0:3];
+  logic signed [7:0] ae16_1_q [0:FP16_LANES-1], be16_1_q [0:FP16_LANES-1], ce16_1_q [0:FP16_LANES-1];
+  logic [10:0] cm16_1_q [0:FP16_LANES-1];
+  logic as16_1_q [0:FP16_LANES-1], bs16_1_q [0:FP16_LANES-1], cs16_1_q [0:FP16_LANES-1];
+  logic special16_1_q [0:FP16_LANES-1];
+  logic [15:0] special_result16_1_q [0:FP16_LANES-1];
   logic [TAG_WIDTH-1:0] tag1_q;
 
   logic fp16_2_q;
-  // Preserve the four registered tile outputs as the sole multiplier results.
-  // Without this boundary Vivado may duplicate a cross term into a fifth DSP
-  // while absorbing the FP32 reconstruction adder.
+  // 多 lane 保留四个注册乘积，避免重建交叉项时复制乘法器。
+  // 单 lane 使用下面的完整乘积寄存边界；两种配置都不增加流水级。
   logic [23:0] tile_product2_q [0:3];
+  // 单 FP16 lane 与 FP32 共用一个尾数乘积，避免四个分块乘积再拼接。
+  // FP16 的高 12 位清零；多 FP16 lane 配置仍保留四个独立分块。
+  wire [23:0] scalar_a = {fp16_1_q ? 12'd0 : tile_a1_q[2], tile_a1_q[0]};
+  wire [23:0] scalar_b = {fp16_1_q ? 12'd0 : tile_b1_q[1], tile_b1_q[0]};
+  wire [47:0] scalar_product = scalar_a * scalar_b;
+  logic [47:0] scalar_product2_q;
   logic signed [9:0] ae32_2_q, be32_2_q, ce32_2_q;
   logic [23:0] cm32_2_q;
   logic as32_2_q, bs32_2_q, cs32_2_q;
   logic special32_2_q;
   logic [31:0] special_result32_2_q;
-  logic signed [7:0] ae16_2_q [0:3], be16_2_q [0:3], ce16_2_q [0:3];
-  logic [10:0] cm16_2_q [0:3];
-  logic as16_2_q [0:3], bs16_2_q [0:3], cs16_2_q [0:3];
-  logic special16_2_q [0:3];
-  logic [15:0] special_result16_2_q [0:3];
+  logic signed [7:0] ae16_2_q [0:FP16_LANES-1], be16_2_q [0:FP16_LANES-1], ce16_2_q [0:FP16_LANES-1];
+  logic [10:0] cm16_2_q [0:FP16_LANES-1];
+  logic as16_2_q [0:FP16_LANES-1], bs16_2_q [0:FP16_LANES-1], cs16_2_q [0:FP16_LANES-1];
+  logic special16_2_q [0:FP16_LANES-1];
+  logic [15:0] special_result16_2_q [0:FP16_LANES-1];
   logic [TAG_WIDTH-1:0] tag2_q;
 
   logic fp16_3_q;
@@ -126,10 +136,10 @@ module npu_mixed_fma_pipeline #(
   logic signed [9:0] pe32_3_q, ce32_3_q;
   logic ps32_3_q, cs32_3_q, special32_3_q;
   logic [31:0] special_result32_3_q;
-  logic [27:0] pmag16_3_q [0:3], cmag16_3_q [0:3];
-  logic signed [7:0] pe16_3_q [0:3], ce16_3_q [0:3];
-  logic ps16_3_q [0:3], cs16_3_q [0:3], special16_3_q [0:3];
-  logic [15:0] special_result16_3_q [0:3];
+  logic [27:0] pmag16_3_q [0:FP16_LANES-1], cmag16_3_q [0:FP16_LANES-1];
+  logic signed [7:0] pe16_3_q [0:FP16_LANES-1], ce16_3_q [0:FP16_LANES-1];
+  logic ps16_3_q [0:FP16_LANES-1], cs16_3_q [0:FP16_LANES-1], special16_3_q [0:FP16_LANES-1];
+  logic [15:0] special_result16_3_q [0:FP16_LANES-1];
   logic [TAG_WIDTH-1:0] tag3_q;
 
   logic fp16_e_q;
@@ -142,11 +152,11 @@ module npu_mixed_fma_pipeline #(
   logic signed [9:0] common_exp32_e_q;
   logic ps32_e_q, cs32_e_q, special32_e_q;
   logic [31:0] special_result32_e_q;
-  logic [27:0] pmag16_e_q [0:3], cmag16_e_q [0:3];
-  logic [4:0] pshift16_e_q [0:3];
-  logic signed [7:0] common_exp16_e_q [0:3];
-  logic ps16_e_q [0:3], cs16_e_q [0:3], special16_e_q [0:3];
-  logic [15:0] special_result16_e_q [0:3];
+  logic [27:0] pmag16_e_q [0:FP16_LANES-1], cmag16_e_q [0:FP16_LANES-1];
+  logic [4:0] pshift16_e_q [0:FP16_LANES-1];
+  logic signed [7:0] common_exp16_e_q [0:FP16_LANES-1];
+  logic ps16_e_q [0:FP16_LANES-1], cs16_e_q [0:FP16_LANES-1], special16_e_q [0:FP16_LANES-1];
+  logic [15:0] special_result16_e_q [0:FP16_LANES-1];
   logic [TAG_WIDTH-1:0] tage_q;
 
   logic fp16_4_q;
@@ -154,10 +164,10 @@ module npu_mixed_fma_pipeline #(
   logic signed [9:0] common_exp32_4_q;
   logic ps32_4_q, cs32_4_q, special32_4_q;
   logic [31:0] special_result32_4_q;
-  logic [27:0] palign16_4_q [0:3], calign16_4_q [0:3];
-  logic signed [7:0] common_exp16_4_q [0:3];
-  logic ps16_4_q [0:3], cs16_4_q [0:3], special16_4_q [0:3];
-  logic [15:0] special_result16_4_q [0:3];
+  logic [27:0] palign16_4_q [0:FP16_LANES-1], calign16_4_q [0:FP16_LANES-1];
+  logic signed [7:0] common_exp16_4_q [0:FP16_LANES-1];
+  logic ps16_4_q [0:FP16_LANES-1], cs16_4_q [0:FP16_LANES-1], special16_4_q [0:FP16_LANES-1];
+  logic [15:0] special_result16_4_q [0:FP16_LANES-1];
   logic [TAG_WIDTH-1:0] tag4_q;
 
   logic fp16_5_q;
@@ -165,10 +175,10 @@ module npu_mixed_fma_pipeline #(
   logic signed [9:0] exp32_5_q;
   logic sign32_5_q, special32_5_q;
   logic [31:0] special_result32_5_q;
-  logic [27:0] sum16_5_q [0:3];
-  logic signed [7:0] exp16_5_q [0:3];
-  logic sign16_5_q [0:3], special16_5_q [0:3];
-  logic [15:0] special_result16_5_q [0:3];
+  logic [27:0] sum16_5_q [0:FP16_LANES-1];
+  logic signed [7:0] exp16_5_q [0:FP16_LANES-1];
+  logic sign16_5_q [0:FP16_LANES-1], special16_5_q [0:FP16_LANES-1];
+  logic [15:0] special_result16_5_q [0:FP16_LANES-1];
   logic [TAG_WIDTH-1:0] tag5_q;
 
   logic fp16_l_q;
@@ -177,11 +187,11 @@ module npu_mixed_fma_pipeline #(
   logic signed [9:0] exp32_l_q;
   logic sign32_l_q, special32_l_q;
   logic [31:0] special_result32_l_q;
-  logic [27:0] sum16_l_q [0:3];
-  logic [4:0] lead16_l_q [0:3];
-  logic signed [7:0] exp16_l_q [0:3];
-  logic sign16_l_q [0:3], special16_l_q [0:3];
-  logic [15:0] special_result16_l_q [0:3];
+  logic [27:0] sum16_l_q [0:FP16_LANES-1];
+  logic [4:0] lead16_l_q [0:FP16_LANES-1];
+  logic signed [7:0] exp16_l_q [0:FP16_LANES-1];
+  logic sign16_l_q [0:FP16_LANES-1], special16_l_q [0:FP16_LANES-1];
+  logic [15:0] special_result16_l_q [0:FP16_LANES-1];
   logic [TAG_WIDTH-1:0] tagl_q;
 
   logic fp16_6_q;
@@ -191,13 +201,13 @@ module npu_mixed_fma_pipeline #(
   logic signed [9:0] exp32_6_q;
   logic sign32_6_q, sub32_6_q, zero32_6_q, special32_6_q;
   logic [31:0] special_result32_6_q;
-  logic [27:0] norm16_6_q [0:3];
-  logic shift_left16_6_q [0:3];
-  logic [4:0] final_shift16_6_q [0:3];
-  logic signed [7:0] exp16_6_q [0:3];
-  logic sign16_6_q [0:3], sub16_6_q [0:3];
-  logic zero16_6_q [0:3], special16_6_q [0:3];
-  logic [15:0] special_result16_6_q [0:3];
+  logic [27:0] norm16_6_q [0:FP16_LANES-1];
+  logic shift_left16_6_q [0:FP16_LANES-1];
+  logic [4:0] final_shift16_6_q [0:FP16_LANES-1];
+  logic signed [7:0] exp16_6_q [0:FP16_LANES-1];
+  logic sign16_6_q [0:FP16_LANES-1], sub16_6_q [0:FP16_LANES-1];
+  logic zero16_6_q [0:FP16_LANES-1], special16_6_q [0:FP16_LANES-1];
+  logic [15:0] special_result16_6_q [0:FP16_LANES-1];
   logic [TAG_WIDTH-1:0] tag6_q;
 
   logic fp16_d_q;
@@ -205,11 +215,11 @@ module npu_mixed_fma_pipeline #(
   logic signed [9:0] exp32_d_q;
   logic sign32_d_q, sub32_d_q, zero32_d_q, special32_d_q;
   logic [31:0] special_result32_d_q;
-  logic [27:0] norm16_d_q [0:3];
-  logic signed [7:0] exp16_d_q [0:3];
-  logic sign16_d_q [0:3], sub16_d_q [0:3], zero16_d_q [0:3];
-  logic special16_d_q [0:3];
-  logic [15:0] special_result16_d_q [0:3];
+  logic [27:0] norm16_d_q [0:FP16_LANES-1];
+  logic signed [7:0] exp16_d_q [0:FP16_LANES-1];
+  logic sign16_d_q [0:FP16_LANES-1], sub16_d_q [0:FP16_LANES-1], zero16_d_q [0:FP16_LANES-1];
+  logic special16_d_q [0:FP16_LANES-1];
+  logic [15:0] special_result16_d_q [0:FP16_LANES-1];
   logic [TAG_WIDTH-1:0] tagd_q;
 
   logic fp16_p_q;
@@ -217,11 +227,11 @@ module npu_mixed_fma_pipeline #(
   logic signed [9:0] exp32_p_q;
   logic sign32_p_q, sub32_p_q, zero32_p_q, special32_p_q;
   logic [31:0] special_result32_p_q;
-  logic [27:0] work16_p_q [0:3];
-  logic signed [7:0] exp16_p_q [0:3];
-  logic sign16_p_q [0:3], sub16_p_q [0:3], zero16_p_q [0:3];
-  logic special16_p_q [0:3];
-  logic [15:0] special_result16_p_q [0:3];
+  logic [27:0] work16_p_q [0:FP16_LANES-1];
+  logic signed [7:0] exp16_p_q [0:FP16_LANES-1];
+  logic sign16_p_q [0:FP16_LANES-1], sub16_p_q [0:FP16_LANES-1], zero16_p_q [0:FP16_LANES-1];
+  logic special16_p_q [0:FP16_LANES-1];
+  logic [15:0] special_result16_p_q [0:FP16_LANES-1];
   logic [TAG_WIDTH-1:0] tagp_q;
 
   logic [63:0] result7_q;
@@ -257,9 +267,9 @@ module npu_mixed_fma_pipeline #(
   wire [53:0] add_left32 = swap32 ? calign32_4_q : palign32_4_q;
   wire [53:0] add_right32 = swap32 ? palign32_4_q : calign32_4_q;
   wire result_sign32 = subtract32 && swap32 ? cs32_4_q : ps32_4_q;
-  wire [3:0] subtract16, swap16, result_sign16;
-  wire [27:0] add_left16 [0:3], add_right16 [0:3], add_result16 [0:3];
-  for (genvar l = 0; l < 4; l++) begin : g_magnitude_add
+  wire [FP16_LANES-1:0] subtract16, swap16, result_sign16;
+  wire [27:0] add_left16 [0:FP16_LANES-1], add_right16 [0:FP16_LANES-1], add_result16 [0:FP16_LANES-1];
+  for (genvar l = 0; l < FP16_LANES; l++) begin : g_magnitude_add
     assign subtract16[l] = ps16_4_q[l] != cs16_4_q[l];
     assign swap16[l] = palign16_4_q[l] < calign16_4_q[l];
     assign add_left16[l] = swap16[l] ? calign16_4_q[l] : palign16_4_q[l];
@@ -315,9 +325,9 @@ module npu_mixed_fma_pipeline #(
       fp16_0_q <= s_fp16_i;
       a_i32_0_q <= s_a_i32_i;
       a_fraction_bits_0_q <= s_a_fraction_bits_i;
-      a0_q <= s_a_i;
-      b0_q <= s_b_i;
-      c0_q <= s_c_i;
+      a0_q <= OPERAND_BITS'(s_a_i);
+      b0_q <= OPERAND_BITS'(s_b_i);
+      c0_q <= OPERAND_BITS'(s_c_i);
       tag0_q <= s_tag_i;
     end
 
@@ -333,7 +343,7 @@ module npu_mixed_fma_pipeline #(
       ai_sign_q <= a0_q[31];
       ai_msb_q <= msb_index;
       ai_mag_q <= magnitude;
-      for (lane = 0; lane < 4; lane++) begin
+      for (lane = 0; lane < FP16_LANES; lane++) begin
         logic [15:0] lane_value, lane_magnitude;
         logic [3:0] lane_msb;
         lane_value = a0_q[lane*16 +: 16];
@@ -374,7 +384,7 @@ module npu_mixed_fma_pipeline #(
           ai_halfway_x_q <= 32'd1 << (shift_amount - 1);
         end
       end
-      for (lane = 0; lane < 4; lane++) begin
+      for (lane = 0; lane < FP16_LANES; lane++) begin
         logic signed [5:0] exponent, lane_shift;
         logic [3:0] left_shift;
         logic [15:0] lane_mask;
@@ -427,10 +437,10 @@ module npu_mixed_fma_pipeline #(
       else
         converted32 = {ai_sign_x_q, ai_exponent_x_q, rounded32[22:0]};
       fp16_c_q <= fp16_x_q;
-      ac_q <= {ai_raw_x_q[63:32], a_i32_x_q
-          ? converted32 : ai_raw_x_q[31:0]};
+      ac_q <= ai_raw_x_q;
+      ac_q[31:0] <= a_i32_x_q ? converted32 : ai_raw_x_q[31:0];
       if (fp16_x_q && a_i32_x_q)
-        for (lane = 0; lane < 4; lane++) begin
+        for (lane = 0; lane < FP16_LANES; lane++) begin
           logic [16:0] rounded16;
           logic signed [8:0] rounded_exponent;
           rounded16 = {1'b0, ai16_work_x_q[lane]} +
@@ -519,7 +529,7 @@ module npu_mixed_fma_pipeline #(
         special_result32_1_q <= 32'd0;
       end
 
-      for (lane = 0; lane < 4; lane++) begin : unpack_fp16
+      for (lane = 0; lane < FP16_LANES; lane++) begin : unpack_fp16
         logic [15:0] av, bv, cv;
         logic [10:0] am, bm, cm;
         logic [3:0] az, bz, cz;
@@ -570,8 +580,15 @@ module npu_mixed_fma_pipeline #(
 
     if (advance && v1_q) begin
       fp16_2_q <= fp16_1_q; tag2_q <= tag1_q;
-      for (lane = 0; lane < 4; lane++) begin
-        tile_product2_q[lane] <= tile_a1_q[lane] * tile_b1_q[lane];
+      if (FP16_LANES == 1) begin
+        scalar_product2_q <= scalar_product;
+        tile_product2_q[0] <= scalar_product[23:0];
+        for (lane = 1; lane < 4; lane++) tile_product2_q[lane] <= 24'd0;
+      end else begin
+        for (lane = 0; lane < 4; lane++)
+          tile_product2_q[lane] <= tile_a1_q[lane] * tile_b1_q[lane];
+      end
+      for (lane = 0; lane < FP16_LANES; lane++) begin
         ae16_2_q[lane] <= ae16_1_q[lane]; be16_2_q[lane] <= be16_1_q[lane];
         ce16_2_q[lane] <= ce16_1_q[lane]; cm16_2_q[lane] <= cm16_1_q[lane];
         as16_2_q[lane] <= as16_1_q[lane]; bs16_2_q[lane] <= bs16_1_q[lane];
@@ -589,9 +606,10 @@ module npu_mixed_fma_pipeline #(
       logic [24:0] cross32;
       fp16_3_q <= fp16_2_q; tag3_q <= tag2_q;
       cross32 = {1'b0, tile_product2_q[1]} + {1'b0, tile_product2_q[2]};
-      product32 = {24'd0, tile_product2_q[0]} +
-                  ({23'd0, cross32} << 12) +
-                  ({24'd0, tile_product2_q[3]} << 24);
+      if (FP16_LANES == 1) product32 = scalar_product2_q;
+      else product32 = {24'd0, tile_product2_q[0]} +
+                       ({23'd0, cross32} << 12) +
+                       ({24'd0, tile_product2_q[3]} << 24);
       ps32_3_q <= as32_2_q ^ bs32_2_q; cs32_3_q <= cs32_2_q;
       if (product32 == 0) begin
         pmag32_3_q <= 54'd0; pe32_3_q <= ce32_2_q;
@@ -605,7 +623,7 @@ module npu_mixed_fma_pipeline #(
       cmag32_3_q <= cm32_2_q == 0 ? 54'd0 : {1'b0, cm32_2_q, 29'd0};
       ce32_3_q <= ce32_2_q; special32_3_q <= special32_2_q;
       special_result32_3_q <= special_result32_2_q;
-      for (lane = 0; lane < 4; lane++) begin
+      for (lane = 0; lane < FP16_LANES; lane++) begin
         ps16_3_q[lane] <= as16_2_q[lane] ^ bs16_2_q[lane];
         cs16_3_q[lane] <= cs16_2_q[lane]; ce16_3_q[lane] <= ce16_2_q[lane];
         if (tile_product2_q[lane][21:0] == 0) begin
@@ -660,7 +678,7 @@ module npu_mixed_fma_pipeline #(
         pshift32_e_q <= delta32 >= 10'sd54 ? 6'd54 : 6'(delta32);
         common_exp32_e_q <= ce32_3_q;
       end
-      for (lane = 0; lane < 4; lane++) begin : align_fp16
+      for (lane = 0; lane < FP16_LANES; lane++) begin : align_fp16
         logic signed [8:0] delta16;
         special16_e_q[lane] <= special16_3_q[lane];
         special_result16_e_q[lane] <= special_result16_3_q[lane];
@@ -707,7 +725,7 @@ module npu_mixed_fma_pipeline #(
       calign32_4_q <= align_shift_shared;
       common_exp32_4_q <= common_exp32_e_q;
       calign16_4_q[0] <= align_shift_shared[27:0];
-      for (lane = 0; lane < 4; lane++) begin
+      for (lane = 0; lane < FP16_LANES; lane++) begin
         ps16_4_q[lane] <= ps16_e_q[lane]; cs16_4_q[lane] <= cs16_e_q[lane];
         special16_4_q[lane] <= special16_e_q[lane];
         special_result16_4_q[lane] <= special_result16_e_q[lane];
@@ -725,7 +743,7 @@ module npu_mixed_fma_pipeline #(
       special_result32_5_q <= special_result32_4_q;
       sum32_5_q <= add_result32;
       sign32_5_q <= result_sign32;
-      for (lane = 0; lane < 4; lane++) begin
+      for (lane = 0; lane < FP16_LANES; lane++) begin
         exp16_5_q[lane] <= common_exp16_4_q[lane];
         special16_5_q[lane] <= special16_4_q[lane];
         special_result16_5_q[lane] <= special_result16_4_q[lane];
@@ -743,7 +761,7 @@ module npu_mixed_fma_pipeline #(
       sign32_l_q <= sign32_5_q;
       special32_l_q <= special32_5_q;
       special_result32_l_q <= special_result32_5_q;
-      for (lane = 0; lane < 4; lane++) begin
+      for (lane = 0; lane < FP16_LANES; lane++) begin
         sum16_l_q[lane] <= sum16_5_q[lane];
         lead16_l_q[lane] <= leading28(sum16_5_q[lane]);
         exp16_l_q[lane] <= exp16_5_q[lane];
@@ -785,7 +803,7 @@ module npu_mixed_fma_pipeline #(
             ? -10'sd126 : normalized_exp32;
         sub32_6_q <= normalized_exp32 < -10'sd126;
       end
-      for (lane = 0; lane < 4; lane++) begin : normalize_fp16
+      for (lane = 0; lane < FP16_LANES; lane++) begin : normalize_fp16
         logic signed [5:0] normalize_left16;
         logic signed [7:0] normalized_exp16, final_shift16;
         sign16_6_q[lane] <= sign16_l_q[lane];
@@ -830,7 +848,7 @@ module npu_mixed_fma_pipeline #(
       exp32_d_q <= exp32_6_q;
       sub32_d_q <= sub32_6_q;
       norm16_d_q[0] <= normalize_shift_shared[27:0];
-      for (lane = 0; lane < 4; lane++) begin
+      for (lane = 0; lane < FP16_LANES; lane++) begin
         sign16_d_q[lane] <= sign16_6_q[lane];
         zero16_d_q[lane] <= zero16_6_q[lane];
         special16_d_q[lane] <= special16_6_q[lane];
@@ -852,7 +870,7 @@ module npu_mixed_fma_pipeline #(
       work32_p_q <= norm32_d_q;
       exp32_p_q <= exp32_d_q;
       sub32_p_q <= sub32_d_q;
-      for (lane = 0; lane < 4; lane++) begin
+      for (lane = 0; lane < FP16_LANES; lane++) begin
         sign16_p_q[lane] <= sign16_d_q[lane];
         zero16_p_q[lane] <= zero16_d_q[lane];
         special16_p_q[lane] <= special16_d_q[lane];
@@ -898,7 +916,7 @@ module npu_mixed_fma_pipeline #(
         else
           result7_q[31:0] <= {sign32_p_q, 8'(e32 + 127), mant32[22:0]};
       end
-      if (fp16_p_q) for (lane = 0; lane < 4; lane++) begin : round_fp16
+      if (fp16_p_q) for (lane = 0; lane < FP16_LANES; lane++) begin : round_fp16
         logic [10:0] mant;
         logic [11:0] rounded;
         logic inc, sub;
