@@ -13,9 +13,11 @@ module npu_matrix_base_mul4x8 #(
   output npu_engine_pkg::npu_matrix_cell_product_t product_o
 );
 
-  logic signed [4:0] a_extended;
-  logic signed [8:0] b_extended;
-  logic signed [11:0] full_product;
+  // 独立符号控制需要多一位扩展；完整乘积仍为原始数据宽度之和。
+  // 扩展后的乘法高位仅为符号扩展或恒零，不能增加公共产品载荷。
+  logic signed [$bits(npu_engine_pkg::npu_matrix_cell_operand4_t):0] a_extended;
+  logic signed [$bits(npu_engine_pkg::npu_matrix_cell_operand8_t):0] b_extended;
+  logic signed [$bits(npu_engine_pkg::npu_matrix_cell_product_t)-1:0] full_product;
 
   generate
     if (A_SIGN_MODE == 1) begin : g_a_signed
@@ -40,7 +42,8 @@ module npu_matrix_base_mul4x8 #(
       // Keep a normal multiply expression for ASIC synthesis.  On the
       // FPGA Matrix path, use the available DSP48s to trade
       // them for LUTs without changing the arithmetic or cycle boundary.
-      (* use_dsp = "yes" *) logic signed [11:0] dsp_product;
+      (* use_dsp = "yes" *) logic signed
+        [$bits(npu_engine_pkg::npu_matrix_cell_product_t)-1:0] dsp_product;
       assign dsp_product = a_extended * b_extended;
       assign full_product = dsp_product;
     end else begin : g_lut

@@ -9,9 +9,14 @@ package npu_engine_pkg;
   // A 在 W4A8 下含八个激活 byte；B 在所有模式下最多含 32-bit 权重。
   // 同一 PE 的输入端口容量固定为 64+32=96 bit，等于八叶的 8×(4+8)。
   // 较高精度通过切片广播复用叶，独立有效输入量不必占满整个端口。
-  typedef logic [63:0] npu_matrix_pe_operand_t;
-  typedef logic [31:0] npu_matrix_pe_weight_operand_t;
-  typedef logic [11:0] npu_matrix_cell_product_t;
+  // 公共数据载荷由叶宽推导；控制位不计入数据端口总宽。
+  // 精度拼接只重新解释这些切片，不能另增一套较宽输入端口。
+  typedef logic [NPU_MATRIX_PE_CELL_COUNT*$bits(npu_matrix_cell_operand8_t)-1:0]
+    npu_matrix_pe_operand_t;
+  typedef logic [NPU_MATRIX_PE_CELL_COUNT*$bits(npu_matrix_cell_operand4_t)-1:0]
+    npu_matrix_pe_weight_operand_t;
+  typedef logic [$bits(npu_matrix_cell_operand4_t)+$bits(npu_matrix_cell_operand8_t)-1:0]
+    npu_matrix_cell_product_t;
   // 合并两个叶产品后统一保存 signed 17 bit；INT16 的低 byte 无符号积需容纳 65025。
   typedef logic signed [16:0] npu_matrix_pair_partial_t;
   // 独立 64-bit 分段加法器的载荷；正式 Direct 的折叠累加状态和贡献均为 48 bit。

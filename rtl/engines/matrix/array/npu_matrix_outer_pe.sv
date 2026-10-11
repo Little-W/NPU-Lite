@@ -176,8 +176,8 @@ module npu_matrix_outer_pe #(
     localparam integer I16_A_NIBBLE = (GROUP/2)*2 + HALF;
     wire [3:0] int16_activation = operand_a_i[I16_A_NIBBLE*4 +: 4];
     wire [7:0] int16_weight = operand_b_i[(GROUP%2)*8 +: 8];
-    logic [3:0] selected_a;
-    logic [7:0] selected_b;
+    npu_matrix_cell_operand4_t selected_a;
+    npu_matrix_cell_operand8_t selected_b;
     logic selected_a_signed;
     logic selected_b_signed;
     always @* begin
