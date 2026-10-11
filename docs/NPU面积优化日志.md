@@ -3636,3 +3636,22 @@ setup WNS/TNS 均为 -0.170/-3.116 ns，hold WHS/THS 均为 -0.041/-0.159 ns。
 虽然减少八个 DSP 与 49 FF，但增加 LUT，当前 LUT 优先目标下判负，未修改生产 Dynamic A8。
 此次结果也说明代数上减少乘积声明位数不保证 FPGA LUT 收益。证据、源码 SHA 与配置在
 `.work/dynamic_a8_m24_ab_20261011/{baseline,candidate}/`；OOC 退出 0 不等于时序通过。
+
+
+### 2026-10-11：Matrix PE 的共享输入总宽统一——125 MHz 面积正向
+
+提交 `323afa4` 删除所有支持模式均未消费的 PE 权重 B 高 32 bit，A64＋B32 与八个 4×8
+叶的输入总宽同为 96 bit，原始叶产品也固定 96 bit；物理步载荷从 135 bit 缩到 103 bit。
+指令、面板槽布局、物理 PE 数量、流水延迟和计算吞吐不变。
+
+冻结完整通用 Matrix/Vector OOC（scalar/vector 启用、全部精度、Default、XC7A200T-3、
+125 MHz、uncertainty=0.200 ns、threads=2）得到 **43,771→43,603 LUT（-168）**，
+FF 37,220→37,222，DSP 均 71，LUTRAM 均 0，BRAM 均 21 RAMB36＋17 RAMB18。
+setup WNS **+0.023→+0.039 ns**，TNS 均 0；hold WHS/THS 均 -0.011/-0.171 ns，
+仍有 16 个失败端点。不能把这项正向结果声明为整体时序或 FPGA 部署验收通过。
+
+新旧综合源码 SHA、配置、报告与退出 0 保存在 `.work/matrix_weight_bus_20261011/`。
+候选七项功能回归通过，含 56,400 个叶/完整乘积检查、160,064 个独立逐组部分积检查、
+200,000 分段加法随机样本、400,000 拍 PE 流水、compact seed、完整 seed/shift/overflow、
+array context 和 Matrix 引擎。当前 Matrix 43,603 与 Complex 46,974 的独立 OOC 合计为
+90,577 LUT，比 70,000 上限仍高 20,577；该合计不是新全 SoC 报告。
