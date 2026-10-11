@@ -3734,3 +3734,30 @@ Complex BRAM 保持 20.5 tiles，DSP 79→78。主功能、正常/回压吞吐�
 本轮另外合入的 PE 私有读出位宽整理已做同配置 OOC，基线/候选均为 43,603 LUT、
 37,222 FF、setup WNS +0.039 ns、hold WHS −0.011 ns；没有额外面积收益，
 改动原理与功能回归仅记入功能日志和 `Matrix多位宽共享端口与数值边界审查.md` 第 12 节。
+
+
+### 2026-10-11：Complex 不可达 ADD 通路清理与 Matrix one-hot 编码的面积反例
+
+继续采用通用 XC7A200T-3、125 MHz（8 ns）、uncertainty 0.200 ns、Default、每个 Vivado
+进程 2 threads 的冻结 OOC；Matrix 的 Scalar/Vector 均启用，不改变 CPU/SoC 参数或
+针对 Qwen 剪裁功能。两项基线复现此前结果。
+
+| 范围/候选 | LUT：基线→候选 | FF：基线→候选 | setup WNS/TNS：基线→候选（ns） | setup 失败端点 | hold WHS/THS（ns） |
+| --- | --- | --- | --- | --- | --- |
+| Complex：删除不可达独立 FP32 ADD stream、移除内部死字段、L1 客户 10→9 | 46,974→47,425（+451） | 29,497→29,498 | −0.170/−3.116→−0.121/−2.156 | 39→18 | 两者 −0.041/−0.159，6 个端点 |
+| Matrix/Vector：GROUP_REQUANT 内部状态 7-bit binary→52-bit one-hot，保留原完整 enum 比较/case | 43,603→45,647（+2,044） | 37,222→37,316 | +0.039/0→−2.027/−108.346 | 0→147 | 两者 −0.011/−0.171，16 个端点 |
+
+Complex 的 LUTRAM 均为 446，BRAM tiles 均为 20.5，DSP 均为 79；Matrix 的 LUTRAM
+均为 0，BRAM tiles 均为 29.5，DSP 均为 71。两项综合退出 0 不代表时序通过。
+不可达 ADD 原本已被常量折叠，不能把删除的 RTL 行数直接算作资源节省；本次清理也改变
+内部 mux/打包边界，实际综合映射消耗更多 LUT。只增加状态编码位数、继续执行完整向量
+比较，同样不能保证控制译码更简洁。两项均判负，不合入生产 RTL。
+
+后续隔离候选分别检查：保持既有内部位布局只删除不可达实例；one-hot 编码配合逐状态位
+case/条件判定，避免完整 52/49-bit 等值比较。候选仍须独立完成功能、资源与时序门禁，
+不能将正在运行的综合算作面积正向结果。生产 Matrix+Complex 仍为 90,577 LUT，比
+70,000 目标多 20,577；Complex setup 和两者 hold 仍未通过。
+
+已完成报告、真实源码 SHA、配置、功能日志和退出状态分别保存在
+`.work/complex_dead_add_path_20261011/` 与 `.work/matrix_group_onehot_20261011/`。
+功能/逐拍一致性证据另记《NPU功能优化日志》，此处只记录资源、时序与取舍。

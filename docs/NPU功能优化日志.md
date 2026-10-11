@@ -7083,3 +7083,27 @@ B 缓冲 16×64→16×32 的固定打包实验虽功能等价且减少 LUT，却
 细节与推导：`docs/Matrix多位宽共享端口与数值边界审查.md` 第 12 节。
 证据：`.work/matrix_private_width_normalize_20261011/`，包括基线与候选失败的
 Icarus 内部断言日志，以及替代的相同 bench Verilator 成功日志。
+
+
+### 2026-10-11：Complex 不可达通路与控制编码候选的功能门禁
+
+生产 router 的 `fp32_selected_q` 在 reset、validate、done 三处均只赋 0；FP32 ADD 已通过
+mixed FMA 或既有 legacy 路径执行，独立 `npu_complex_fp32_add_stream` 永远不会接收任务。
+隔离清理候选删除该实例、内部 ADD 死字段和 L1 客户编号槽，保留所有可调度的指令。
+远端冻结基线/候选的 `complex`、`complex-throughput`（普通及 +stall）、
+`complex-shared-fma-stream` 全部退出 0；83 条结果与任务计时记录完全一致。
+九客户 mux 与原十客户 mux 另外完成 100,000 拍逐拍 miter，覆盖所有选择位组合、请求与
+响应回压、在途 FIFO clear/reset、请求载荷及各客户 ready/valid 重编号，比较全部通过。
+证据：`.work/complex_dead_add_path_20261011/`，含 `cycle_comparison.json`。
+
+内部控制编码另做两类隔离试验：GROUP_REQUANT 的 52 个状态、Complex legacy 的 49 个
+状态显式 one-hot 编码；随后分别改为按独立状态位执行 case/条件选择。两类均不改变公开
+指令、描述符格式、操作数位权、任务步骤或增加执行等待拍。远端 Matrix 六目标
+（group exec/group pipeline/long group/accum pipeline/Matrix/Direct Array）和 Complex
+三目标（含普通及反压）在编码版、逐位译码版均退出 0。综合结果必须另行判断，功能通过
+不能替代面积与时序验收；上述代码仍为隔离候选，生产未采用。
+
+候选及真实源文件：`.work/matrix_group_onehot_20261011/`、
+`.work/matrix_group_onehot_bitdecode_20261011/`、`.work/complex_control_onehot_20261011/`、
+`.work/complex_control_onehot_bitdecode_20261011/`。当前生产 147 个 RTL 模块的非空非注释
+代码行数均不超过 1,000；本轮未修改 CPU、SoC、编译器或量化行为。
