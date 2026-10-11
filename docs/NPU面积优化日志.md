@@ -3355,3 +3355,39 @@ WNS -0.048→-0.050 ns，WHS 均 +0.055 ns。该探针时钟在 synth 后添加�
 因此保留的是综合描述修正，不把净减 3 LUT 记为正向面积/时序优化。独立 Scheduler 的 setup
 仍失败，后续需按其关键路径修正。报告与冻结源位于 `.work/scheduler_payload_ab_20261011/`。
 Matrix/Vector + Complex 的 70,000 LUT 上限尚未达到，全 SoC 验收也尚未完成。
+
+
+### 2026-10-11 全 SoC 通用基线与分组重量化控制精简的正向结果
+
+全 SoC 新增完整 I/O delay 与时钟源约束的基线综合已结束，退出 2 是验收拒绝而非综合工具崩溃。
+XC7A200T FBG484-3、100 MHz、全部通用 NPU 功能启用、L1=1 MiB、CPU cache/pingpong 关闭，
+资源和 setup 均未通过：全 SoC **146,259 LUT**（器件 134,600），Matrix/Vector **41,574**、
+Complex **48,054**，两者合计 **89,628**，比 70,000 预算超出 **19,628 LUT**。
+整体 3,700 LUTRAM，其中 Scheduler descriptor RAM 为 1,348，是分布式存储的首要治理项；
+BRAM 为 348 RAMB36+27 RAMB18，即 361.5/365 个 Block RAM Tile，不能简单强制宽浅 RAM 全部映射
+BRAM，否则会转为 BRAM 溢出。DMA 为 7,491 LUT，L1 fabric 为 8,807，Scheduler 为 11,280。
+
+全 SoC setup WNS **-3.870 ns**；最差路径由 DMA descriptor bit514 到
+`fast_burst_row_has_more_q`，数据延迟 13.563 ns（逻辑 5.192、估算路由 8.371）。下一步需要把
+burst 边界计算前移/分级，并保持连续 beat 窗口；没有通过改 CPU 设计或假定 OOC WNS 为全局时序。
+证据：`.work/area_acceptance_20261011_aad3585/soc_iofit/`，该基线在两项控制器优化前冻结，
+不能代替当前 HEAD 的整核验收，也不是含板级 DDR IP/引脚的布局布线验收。
+
+对 `cffa11c` 的 68 个单阶段字段直接转发改动，冻结的新旧 Matrix/Vector 通用 OOC 对照已完成：
+
+| 项目 | 基线 | 简化控制候选 | 变化 |
+| --- | ---: | ---: | ---: |
+| LUT | 45,240 | 43,703 | **-1,537 (-3.40%)** |
+| FF | 37,331 | 37,316 | -15 |
+| LUTRAM | 0 | 0 | 0 |
+| Block RAM Tile | 29.5 | 29.5 | 0 |
+| DSP | 71 | 71 | 0 |
+| Setup WNS/ns | +1.776 | +2.034 | +0.258 |
+| Hold WHS/ns | -0.011 | -0.011 | 仍有 16 个失败端点 |
+
+控制寄存器层级 LUT 从 9,337 降到 7,508；分组重量化 controller 总体从 12,498 降到 10,938。
+使用相同工具、part、Default directive、10 ns/.2 ns uncertainty、2 线程及 scalar/vector/full dtype
+配置；全部源文件 SHA 在对应报告保存。没有更改乘法器数、数值合同或流水拍，完整 v2/v3/v4、
+长组 K=4864、回压与最终响应错误排空已通过。正向代码已提交主仓库 `cffa11c`；本节补记综合证据。
+日志：`.work/group_control_mux_ab_20261011/{baseline,candidate}/`。OOC 缺少板级 I/O 约束且 hold 未过，
+只能证明面积下降和 setup 方向改善，不能宣称 70k 目标、全 SoC 100 MHz 或 FPGA 部署完成。
