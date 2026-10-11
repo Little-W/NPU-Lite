@@ -1,5 +1,5 @@
-if {[llength $argv] < 3 || [llength $argv] > 4} {
-  error "usage: probe_external_desc_loader.tcl REPO_ROOT RTL_SOURCE BUILD_DIR ?DESC_CONTEXT_W?"
+if {[llength $argv] < 3 || [llength $argv] > 5} {
+  error "usage: probe_external_desc_loader.tcl REPO_ROOT RTL_SOURCE BUILD_DIR ?DESC_CONTEXT_W? ?DESC_CACHE_ENTRIES?"
 }
 set root [file normalize [lindex $argv 0]]
 set source [file normalize [lindex $argv 1]]
@@ -8,8 +8,16 @@ set context_w 2048
 if {[llength $argv] == 4} {
   set context_w [lindex $argv 3]
 }
+set cache_entries 512
+if {[llength $argv] == 5} {
+  set context_w [lindex $argv 3]
+  set cache_entries [lindex $argv 4]
+}
 if {$context_w < 1728 || $context_w > 2048 || ($context_w % 64) != 0} {
   error "DESC_CONTEXT_W must be a 64-bit multiple from 1728 through 2048"
+}
+if {$cache_entries < 64 || ($cache_entries & ($cache_entries - 1)) != 0} {
+  error "DESC_CACHE_ENTRIES must be a power of two at least 64"
 }
 file mkdir $out
 
@@ -35,7 +43,7 @@ puts $clock_file {set_clock_uncertainty 0.2 [get_clocks core_clk]}
 close $clock_file
 read_xdc $clock_xdc
 synth_design -top npu_external_desc_loader \
-  -generic DESC_CONTEXT_W=$context_w \
+  -generic [list DESC_CONTEXT_W=$context_w DESC_CACHE_ENTRIES=$cache_entries] \
   -part xc7a200tfbg484-3 -mode out_of_context \
   -flatten_hierarchy rebuilt
 set_property HD.CLK_SRC BUFGCTRL_X0Y0 [get_ports clk_i]

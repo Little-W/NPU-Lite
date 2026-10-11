@@ -7,7 +7,7 @@ module tb_npu_complex_input_cache;
   logic [2:0] kind, status;
   logic [19:0] address;
   logic signed [31:0] value;
-  logic signed [63:0] element;
+  logic signed [7:0] element;
   logic l1_valid, l1_ready, l1_write, l1_rsp_valid, l1_rsp_ready;
   logic [19:0] l1_address;
   logic [63:0] l1_wdata, l1_rdata;
@@ -73,13 +73,25 @@ module tb_npu_complex_input_cache;
     @(negedge clk_i); req_valid = 0;
     while (!rsp_valid) @(negedge clk_i);
     repeat (stall_cycles) begin
-      if (!rsp_valid || status != expected_status || (!wr && expected_status == 0 && element != 64'(data)))
+      if (!rsp_valid || status != expected_status)
         $fatal(1, "cache response changed under backpressure");
       @(negedge clk_i);
     end
-    if (status != expected_status || (!wr && expected_status == 0 && element != 64'(data)))
-      $fatal(1, "cache data/status mismatch: value=%h expected=%h status=%d", element, data, status);
+    if (status != expected_status)
+      $fatal(1, "cache status mismatch: status=%d expected=%d", status, expected_status);
     rsp_ready = 1;
+    @(posedge clk_i); #1;
+    if (!wr && expected_status == 0) begin
+      case (stream_kind)
+        3'd2: if (unused_src0 != data)
+          $fatal(1, "SRC0 cache data mismatch: value=%h expected=%h", unused_src0, data);
+        3'd3: if (unused_src1 != data)
+          $fatal(1, "SRC1 cache data mismatch: value=%h expected=%h", unused_src1, data);
+        3'd4: if (unused_src2 != data)
+          $fatal(1, "SRC2 cache data mismatch: value=%h expected=%h", unused_src2, data);
+        default: begin end
+      endcase
+    end
     @(negedge clk_i); rsp_ready = 0;
   endtask
   task automatic next_task;
@@ -93,10 +105,15 @@ module tb_npu_complex_input_cache;
     repeat (3) @(negedge clk_i); reset_n = 1;
     next_task();
     access(0, 2, 0, 1, 0); access(0, 2, 2, 2, 0, 5);
-    // A ready consumer may take a cache hit on the request edge itself.
+    // A cache hit is captured as a pending response on the request edge;
+    // the consumer observes it on the following cycle, matching L1 misses.
     @(negedge clk_i); req_valid = 1; req_write = 0; kind = 2; address = 4; rsp_ready = 1;
+    #1;
+    if (!req_ready) $fatal(1, "input hit request was not accepted");
     @(posedge clk_i);
-    if (!req_ready || !rsp_valid || element != 3) $fatal(1, "input hit was not forwarded");
+    #1;
+    if (!rsp_valid || element != 3) $fatal(1, "input hit was not forwarded");
+    @(posedge clk_i);
     #1;
     if (unused_src0 != 3) $fatal(1, "forwarded input did not reach its source register");
     @(negedge clk_i); req_valid = 0; rsp_ready = 0;

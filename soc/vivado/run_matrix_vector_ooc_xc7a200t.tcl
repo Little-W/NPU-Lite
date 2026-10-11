@@ -35,29 +35,59 @@ file mkdir $build_dir
 set sources [list \
   $root/rtl/npu_rtl_pkg.sv \
   $root/rtl/engines/npu_engine_pkg.sv \
+  $root/rtl/control/frontend/npu_inline_desc_decode_pkg.sv \
+  $root/rtl/control/frontend/npu_inline_complex_desc_decode.sv \
   $root/rtl/control/frontend/npu_inline_desc_decode.sv \
   $root/rtl/common/npu_sync_sdp_ram.sv \
   $root/rtl/common/npu_sync_fifo.sv \
   $root/rtl/engines/matrix/npu_matrix_mqr4_desc_decode.sv \
+  $root/rtl/engines/matrix/npu_matrix_mqr4_scale_align_pkg.sv \
+  $root/rtl/engines/matrix/npu_matrix_mqr4_store_pack_pkg.sv \
+  $root/rtl/engines/matrix/npu_matrix_mqr4_l1_port.sv \
+  $root/rtl/engines/matrix/npu_matrix_mqr4_direct_desc.sv \
   $root/rtl/engines/matrix/npu_matrix_mqr4_scale_mul.sv \
   $root/rtl/engines/matrix/npu_matrix_mqr4_accum_pipeline.sv \
+  $root/rtl/engines/matrix/npu_matrix_mqr4_scale_align.sv \
+  $root/rtl/engines/matrix/npu_matrix_mqr4_store_pack.sv \
+  $root/rtl/engines/matrix/npu_matrix_mqr4_profile_decode.sv \
+  $root/rtl/engines/matrix/npu_matrix_mqr4_context_pkg.sv \
+  $root/rtl/engines/matrix/npu_matrix_mqr4_address_pkg.sv \
+  $root/rtl/engines/matrix/npu_matrix_mqr4_address.sv \
+  $root/rtl/engines/matrix/npu_matrix_mqr4_context.sv \
+  $root/rtl/engines/matrix/npu_matrix_mqr4_control_pkg.sv \
+  $root/rtl/engines/matrix/npu_matrix_mqr4_setup_step.sv \
+  $root/rtl/engines/matrix/npu_matrix_mqr4_accum_step.sv \
+  $root/rtl/engines/matrix/npu_matrix_mqr4_reduce_step.sv \
+  $root/rtl/engines/matrix/npu_matrix_mqr4_final_step.sv \
+  $root/rtl/engines/matrix/npu_matrix_mqr4_control_registers.sv \
   $root/rtl/engines/matrix/npu_matrix_mqr4_controller.sv \
-  $root/rtl/engines/matrix/npu_matrix_mqr4_summary_reduce.sv \
   $root/rtl/engines/matrix/npu_matrix_mqr4_final_rne.sv \
   $root/rtl/engines/matrix/npu_matrix_base_mul4x8.sv \
   $root/rtl/engines/matrix/npu_matrix_scalar_local_psum_ram.sv \
   $root/rtl/engines/matrix/npu_matrix_scalar_datapath.sv \
+  $root/rtl/engines/matrix/npu_matrix_scalar_pkg.sv \
+  $root/rtl/engines/matrix/npu_matrix_scalar_validate.sv \
+  $root/rtl/engines/matrix/npu_matrix_scalar_l1_issue.sv \
   $root/rtl/engines/matrix/npu_matrix_scalar_engine.sv \
   $root/rtl/engines/matrix/npu_matrix_segmented_adder64.sv \
   $root/rtl/engines/matrix/npu_matrix_outer_pe.sv \
   $root/rtl/engines/matrix/npu_reconfigurable_matrix_vector_array.sv \
   $root/rtl/engines/matrix/npu_matrix_direct_array_datapath.sv \
   $root/rtl/engines/matrix/npu_matrix_requant_pipeline.sv \
+  $root/rtl/engines/matrix/npu_matrix_direct_array_pkg.sv \
+  $root/rtl/engines/matrix/npu_matrix_direct_command_geometry.sv \
+  $root/rtl/engines/matrix/npu_matrix_direct_command_config.sv \
+  $root/rtl/engines/matrix/npu_matrix_direct_requant_issue.sv \
+  $root/rtl/engines/matrix/npu_matrix_direct_l1_interface.sv \
+  $root/rtl/engines/matrix/npu_matrix_direct_array_status.sv \
+  $root/rtl/engines/matrix/npu_matrix_direct_quant_output_pack.sv \
+  $root/rtl/engines/matrix/npu_matrix_direct_profile_store.sv \
   $root/rtl/engines/matrix/npu_matrix_direct_array_controller.sv \
   $root/rtl/engines/matrix/npu_matrix_direct_array_engine.sv \
   $root/rtl/engines/matrix/npu_matrix_engine.sv \
   $root/rtl/engines/vector/npu_vector_exec_pipeline.sv \
   $root/rtl/engines/vector/npu_vector_datapath.sv \
+  $root/rtl/engines/vector/npu_vector_controller_pkg.sv \
   $root/rtl/engines/vector/npu_vector_controller.sv \
   $root/rtl/engines/vector/npu_vector_engine.sv \
   $root/rtl/engines/context/npu_mv_l1_request_fifo.sv \

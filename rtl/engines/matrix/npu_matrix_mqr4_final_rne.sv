@@ -12,7 +12,6 @@ module npu_matrix_mqr4_final_rne (
   output logic               ready_o,
   output logic               result_valid_o,
   output logic signed [15:0] code_o,
-  output logic               saturated_o,
   output logic               overflow_o
 );
   logic [1:0] stage_q;
@@ -152,7 +151,6 @@ module npu_matrix_mqr4_final_rne (
       sticky_q <= 0;
       result_valid_o <= 0;
       code_o <= 0;
-      saturated_o <= 0;
       overflow_o <= 0;
     end else begin
       if (result_valid_o)
@@ -174,7 +172,6 @@ module npu_matrix_mqr4_final_rne (
         result_valid_o <= 1'b1;
         stage_q <= 0;
         overflow_o <= 1'b0;
-        saturated_o <= result_saturated;
         if (result_saturated)
           code_o <= sign_q ? -16'sd32768 : 16'sd32767;
         else if (sign_q)

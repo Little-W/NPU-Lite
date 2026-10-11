@@ -504,7 +504,11 @@ module tb_npu_engines;
         .l1_rsp_valid_i(complex_l1_rsp_valid),
         .l1_rsp_ready_o(complex_l1_rsp_ready),
         .l1_rsp_rdata_i(complex_l1_rsp_rdata),
-        .l1_rsp_status_i(complex_l1_rsp_status)
+        .l1_rsp_status_i(complex_l1_rsp_status),
+        .l1_write_req_valid_o(), .l1_write_req_ready_i(1'b0),
+        .l1_write_req_addr_o(), .l1_write_req_wdata_o(),
+        .l1_write_req_wstrb_o(), .l1_write_rsp_valid_i(1'b0),
+        .l1_write_rsp_ready_o(), .l1_write_rsp_status_i(3'd0)
     );
 
     always #5 clk_i = ~clk_i;

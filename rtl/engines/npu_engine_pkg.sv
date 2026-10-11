@@ -9,12 +9,21 @@ package npu_engine_pkg;
     logic [63:0] b;
   } npu_matrix_operand_step_t;
 
+  // SoC engine-cluster 统一任务通道：请求和完成数据成组跨层传递，握手 ready 独立于载荷。
   typedef struct packed {
-    logic [3:0] context_id;
-    logic [3:0] a_group;
-    logic [1:0] b_group;
-  } npu_matrix_result_capture_t;
+    logic valid;
+    logic [7:0] opcode;
+    logic [11:0] command_id;
+    logic [2047:0] descriptor;
+  } npu_engine_task_req_t;
 
+  typedef struct packed {
+    logic valid;
+    logic [11:0] command_id;
+    logic [7:0] status;
+    logic [47:0] fault_addr;
+    logic [63:0] progress;
+  } npu_engine_task_done_t;
 
   localparam logic [7:0] NPU_STATUS_SUCCESS           = 8'h00;
   localparam logic [7:0] NPU_STATUS_ILLEGAL_OPCODE    = 8'h01;

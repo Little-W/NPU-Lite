@@ -1,5 +1,5 @@
 if {$argc < 2 || $argc > 3} {
-  puts stderr "usage: run_complex_ooc_xc7a200t.tcl BUILD_DIR JOBS ?generic|qwen_base|qwen|qwen_stream?"
+  puts stderr "usage: run_complex_ooc_xc7a200t.tcl BUILD_DIR JOBS ?generic|qwen_base|qwen|qwen_stream|fpga_compact?"
   exit 2
 }
 
@@ -15,8 +15,8 @@ set synth_directive [dict get $ooc_config directive]
 if {![string is integer -strict $jobs] || $jobs < 1} {
   error "JOBS must be a positive integer"
 }
-if {$profile ni {generic qwen_base qwen qwen_stream qwen_stream_nomixed qwen_soc qwen_soc_nomixed}} {
-  error "PROFILE must be generic, qwen_base, qwen, qwen_stream, qwen_stream_nomixed, qwen_soc, or qwen_soc_nomixed"
+if {$profile ni {generic qwen_base qwen qwen_stream qwen_stream_nomixed qwen_soc qwen_soc_nomixed fpga_compact}} {
+  error "PROFILE must be generic, qwen_base, qwen, qwen_stream, qwen_stream_nomixed, qwen_soc, qwen_soc_nomixed, or fpga_compact"
 }
 set_param general.maxThreads $jobs
 file mkdir $build_dir
@@ -26,11 +26,26 @@ set sources [list \
   $root/rtl/common/npu_sync_sdp_ram.sv \
   $root/rtl/common/npu_byte_lookup_table.sv \
   $root/rtl/common/npu_sync_fifo.sv \
+  $root/rtl/engines/complex/npu_complex_math_seq_pkg.sv \
+  $root/rtl/engines/complex/npu_complex_controller_pkg.sv \
+  $root/rtl/engines/complex/npu_complex_desc_decode_pkg.sv \
+  $root/rtl/engines/complex/npu_complex_validation_pkg.sv \
+  $root/rtl/engines/complex/npu_complex_qparam_validation_pkg.sv \
+  $root/rtl/engines/complex/npu_complex_route_decode_pkg.sv \
+  $root/rtl/engines/complex/npu_complex_mem_request_pkg.sv \
+  $root/rtl/engines/complex/npu_complex_l1_route_pkg.sv \
+  $root/rtl/engines/complex/npu_complex_math_request_decode.sv \
+  $root/rtl/engines/complex/npu_complex_desc_decode.sv \
+  $root/rtl/engines/complex/npu_complex_mem_request_encode.sv \
+  $root/rtl/engines/complex/npu_complex_i32_to_fp32_seq.sv \
   $root/rtl/engines/complex/npu_complex_math_seq.sv \
   $root/rtl/engines/complex/npu_complex_datapath.sv \
+  $root/rtl/engines/complex/npu_mixed_fma_helpers_pkg.sv \
   $root/rtl/engines/complex/npu_mixed_fma_pipeline.sv \
   $root/rtl/engines/complex/npu_fp32_add_pipeline.sv \
   $root/rtl/engines/complex/npu_complex_shared_fma_pipeline.sv \
+  $root/rtl/engines/complex/npu_complex_fma_lane_pkg.sv \
+  $root/rtl/engines/complex/npu_complex_fma_pair_pipeline.sv \
   $root/rtl/engines/complex/npu_complex_fma_pair_share.sv \
   $root/rtl/engines/complex/npu_complex_fp32_add_stream.sv \
   $root/rtl/engines/complex/npu_complex_fp32_mac_stream.sv \
@@ -38,6 +53,7 @@ set sources [list \
   $root/rtl/engines/complex/npu_complex_fp16_sum_stream.sv \
   $root/rtl/engines/complex/npu_complex_mixed_fma_stream.sv \
   $root/rtl/engines/complex/npu_complex_dynamic_a8_stream.sv \
+  $root/rtl/engines/complex/npu_complex_rms_a8_pkg.sv \
   $root/rtl/engines/complex/npu_complex_rms_a8_stream.sv \
   $root/rtl/engines/complex/npu_complex_rope_pipeline.sv \
   $root/rtl/engines/complex/npu_complex_rope_stream.sv \
@@ -45,7 +61,25 @@ set sources [list \
   $root/rtl/engines/complex/npu_complex_int8_argmax_stream.sv \
   $root/rtl/engines/complex/npu_complex_quant_stream.sv \
   $root/rtl/engines/complex/npu_complex_online_softmax_pv.sv \
+  $root/rtl/engines/complex/npu_complex_fp32_to_int_pipeline.sv \
+  $root/rtl/engines/complex/npu_complex_stream_l1_router.sv \
+  $root/rtl/engines/complex/npu_complex_l1_request_mux.sv \
+  $root/rtl/engines/complex/npu_complex_descriptor_validation.sv \
+  $root/rtl/engines/complex/npu_complex_qparam_validation.sv \
+  $root/rtl/engines/complex/npu_complex_route_decode.sv \
+  $root/rtl/engines/complex/npu_complex_control_step_pkg.sv \
+  $root/rtl/engines/complex/npu_complex_control_admission_step.sv \
+  $root/rtl/engines/complex/npu_complex_control_load_step.sv \
+  $root/rtl/engines/complex/npu_complex_control_compute_step.sv \
+  $root/rtl/engines/complex/npu_complex_control_math_step.sv \
+  $root/rtl/engines/complex/npu_complex_control_retire_step.sv \
+  $root/rtl/engines/complex/npu_complex_control_registers.sv \
   $root/rtl/engines/complex/npu_complex_controller.sv \
+  $root/rtl/engines/complex/npu_complex_engine_partition_pkg.sv \
+  $root/rtl/engines/complex/npu_complex_arithmetic_fabric.sv \
+  $root/rtl/engines/complex/npu_complex_legacy_path.sv \
+  $root/rtl/engines/complex/npu_complex_task_router.sv \
+  $root/rtl/engines/complex/npu_complex_l1_fabric.sv \
   $root/rtl/engines/complex/npu_complex_engine.sv]
 foreach source $sources {
   if {![file exists $source]} { error "missing source $source" }
@@ -98,6 +132,19 @@ if {$profile eq "qwen_soc" || $profile eq "qwen_soc_nomixed"} {
   if {$profile eq "qwen_soc_nomixed"} {
     lappend synth_args -generic ENABLE_MIXED_FMA_STREAM=0
   }
+}
+if {$profile eq "fpga_compact"} {
+  # Match the current SoC top-level parameter defaults without tying the
+  # reusable engine RTL to one model: compact FPGA images disable optional
+  # SUM/STAT, FP16 mixed arithmetic, mixed-FMA stream, and the legacy scalar
+  # controller while retaining the generic NORM fallback and 2048-beat cache.
+  lappend synth_args -generic ENABLE_GENERIC_SUM_STREAMS=0
+  lappend synth_args -generic ENABLE_GENERIC_SOFTMAX_STAT=0
+  lappend synth_args -generic ENABLE_FP16_MIXED_PIPELINE=0
+  lappend synth_args -generic ENABLE_MIXED_FMA_STREAM=0
+  lappend synth_args -generic ENABLE_LEGACY_SLOW_CONTROLLER=0
+  lappend synth_args -generic ENABLE_QWEN_NORM_ONLY_CONTROLLER=1
+  lappend synth_args -generic RMS_A8_CACHE_DEPTH=2048
 }
 eval synth_design $synth_args
 opt_design

@@ -67,40 +67,16 @@ module npu_program_sequencer #(
   input  logic        task_ack_ready_i
 );
   import npu_rtl_pkg::*;
+  import npu_program_sequencer_pkg::*;
 
-  typedef enum logic [3:0] {
-    SEQ_IDLE,
-    SEQ_WAIT_COMMAND,
-    SEQ_LOAD_COMMAND,
-    SEQ_SEND_LOW,
-    SEQ_SEND_HIGH,
-    SEQ_WAIT_RESPONSE,
-    SEQ_WAIT_SLOT,
-    SEQ_WAIT_BARRIER_BEFORE,
-    SEQ_WAIT_BARRIER_AFTER,
-    SEQ_SKIP_COMMANDS,
-    SEQ_FAST_SKIP_WAIT,
-    SEQ_WAIT_LOOP_DRAIN,
-    SEQ_WAIT_DRAIN,
-    SEQ_PATCH_POSITION,
-    SEQ_PATCH_DELTA,
-    SEQ_PATCH_APPLY
-  } sequencer_state_e;
-
-  typedef enum logic [2:0] {
-    FETCH_IDLE,
-    FETCH_PLAN,
-    FETCH_REQUEST,
-    FETCH_BURST,
-    FETCH_ABORT_DRAIN
-  } fetch_state_e;
-
+  // state_q 跟踪当前 cmd128 的执行阶段；fetch_state_q 管理独立的 MIF 预取。
   sequencer_state_e state_q;
   fetch_state_e fetch_state_q;
   logic busy_q;
   logic done_q;
   logic error_q;
   logic [7:0] error_status_q;
+  // cursor_q 是下一条 cmd128 的 DDR 地址；program_base_q 用于循环跳转基址重算。
   logic [47:0] cursor_q;
   logic [47:0] program_base_q;
   logic [31:0] total_count_q;
@@ -108,6 +84,7 @@ module npu_program_sequencer #(
   logic [31:0] submitted_count_q;
   logic [31:0] completed_count_q;
   logic [31:0] processed_count_q;
+  // outstanding_q 统计已提交但尚未完成的任务，阻止屏障越过未完成计算。
   logic [15:0] skip_remaining_q;
   logic [31:0] fast_skip_target_q;
   logic [OUTSTANDING_W-1:0] outstanding_q;
@@ -122,6 +99,7 @@ module npu_program_sequencer #(
   logic [PREFETCH_BEAT_W-1:0] fetch_beats_remaining_q;
   logic [PREFETCH_BEAT_W-1:0] fetch_beat_index_q;
   logic [31:0] fetch_base_index_q;
+  // 低/高半指令分拍发送，响应握手完成后才允许装入下一条命令。
   logic [63:0] command_low_q;
   logic [63:0] command_high_q;
   logic barrier_command_q;
@@ -164,6 +142,7 @@ module npu_program_sequencer #(
   logic loaded_command_is_loop_begin;
   logic loaded_command_is_loop_end;
   logic [31:0] loaded_command_index;
+  // 以下字段是当前缓冲命令解码出的 guard/patch/loop 参数，不跨命令保留。
   logic loaded_guard_valid;
   logic loaded_guard_take;
   logic [15:0] loaded_guard_skip_count;

@@ -1,0 +1,48 @@
+/* 两条共享 Complex FMA 流水及各自的两项深度响应 FIFO。 */
+module npu_complex_fma_pair_pipeline #(
+  parameter bit ENABLE_FP16 = 1'b1
+) (
+  input  logic clk_i,
+  input  logic reset_n,
+  input  logic clear_i,
+  input  logic fp16_i,
+  input  npu_complex_fma_lane_pkg::npu_complex_fma_lane_req_t req_i [2],
+  output logic [1:0] req_ready_o,
+  output npu_complex_fma_lane_pkg::npu_complex_fma_lane_rsp_t rsp_o [2],
+  input  logic [1:0] rsp_ready_i
+);
+  import npu_complex_fma_lane_pkg::*;
+  logic [1:0] pipe_valid, pipe_ready;
+  logic [1:0][63:0] pipe_result;
+  logic [1:0][22:0] pipe_tag;
+  logic [1:0] fifo_valid;
+  logic [1:0][86:0] fifo_data;
+
+  // 请求按 lane 独立握手；返回 FIFO 吸收客户端短暂回压，tag 保持与结果对应。
+  npu_complex_shared_fma_pipeline u_shared_fma (
+    .clk_i(clk_i), .reset_n(reset_n), .clear_i(clear_i), .fp16_i(ENABLE_FP16 && fp16_i),
+    .s_valid_i({req_i[1].valid,req_i[0].valid}),
+    .s_ready_o(req_ready_o),
+    .s_a_i({req_i[1].a,req_i[0].a}),
+    .s_b_i({req_i[1].b,req_i[0].b}),
+    .s_c_i({req_i[1].c,req_i[0].c}),
+    .s_a_i32_i({req_i[1].a_i32,req_i[0].a_i32}),
+    .s_fraction_i({req_i[1].fraction_bits,req_i[0].fraction_bits}),
+    .s_tag_i({req_i[1].tag,req_i[0].tag}),
+    .m_valid_o(pipe_valid), .m_ready_i(pipe_ready),
+    .m_result_o(pipe_result), .m_tag_o(pipe_tag)
+  );
+
+  for (genvar lane=0; lane<2; lane++) begin : g_response_cut
+    npu_sync_fifo #(.WIDTH(87), .DEPTH(2), .CUT_READY(1'b1),
+                    .CIRCULAR_DEPTH2(1'b1)) u_result_fifo (
+      .clk_i(clk_i), .reset_n(reset_n), .clear_i(clear_i),
+      .s_valid_i(pipe_valid[lane]), .s_ready_o(pipe_ready[lane]),
+      .s_data_i({pipe_tag[lane],pipe_result[lane]}),
+      .m_valid_o(fifo_valid[lane]), .m_ready_i(rsp_ready_i[lane]),
+      .m_data_o(fifo_data[lane]), .empty_after_o()
+    );
+    assign {rsp_o[lane].tag,rsp_o[lane].result} = fifo_data[lane];
+    assign rsp_o[lane].valid = fifo_valid[lane];
+  end
+endmodule

@@ -261,6 +261,7 @@ module npu_complex_mixed_fma_stream (
   assign l1_write_req_valid_o = write_req_queue_valid && write_tag_s_ready;
   assign write_intent_o = l1_write_req_valid_o;
   assign write_intent_addr_o = l1_write_req_addr_o;
+  wire convert_operand;
   assign l1_rsp_ready_o = read_tag_m_valid && !convert_operand;
   assign l1_write_rsp_ready_o = write_tag_m_valid;
   assign read_tag_s_data = read_req_queue_data;
@@ -285,6 +286,9 @@ module npu_complex_mixed_fma_stream (
 
   logic compute_valid;
   logic [1:0] compute_slot;
+  // compute_request_q 锁存当前发射项；request_tag_q 标识 slot 和 A/B/C 转换阶段。
+  logic compute_request_q;
+  logic [22:0] request_tag_q;
   always_comb begin
     compute_valid = 1'b0; compute_slot = 2'd0;
     for (int unsigned slot = 0; slot < 4; slot++)
@@ -317,13 +321,11 @@ module npu_complex_mixed_fma_stream (
   wire [63:0] fma_one = fp16_q ? 64'h3c00_3c00_3c00_3c00 :
                                 64'h0000_0000_3f80_0000;
   wire fma_pair_ready = fma0_req_ready_i && fma1_req_ready_i;
-  logic compute_request_q;
   wire [63:0] request_a0, request_a1;
   wire [63:0] request_b0, request_b1;
   wire [63:0] request_c0, request_c1;
   wire request_a_i32_q;
   wire [4:0] request_fraction_bits_q;
-  logic [22:0] request_tag_q;
   assign request_a0 = request_converts_a ? convert_a0 :
               (fp16_q ? operand_read_data[0] :
               {32'd0, operand_read_data[0][31:0]});
@@ -446,7 +448,7 @@ module npu_complex_mixed_fma_stream (
   // share each 1R1W bank; a conversion return briefly holds an ordinary read
   // response so no bank requires two physical writes in the same cycle.
   wire capture_operand = read_response_fire && l1_rsp_status_i == 0;
-  wire convert_operand = fma_output_valid && fma_rsp_accept &&
+  assign convert_operand = fma_output_valid && fma_rsp_accept &&
       fma_tags_match && !error_q &&
       (fma_rsp_phase == SLOT_CONVERT_A || fma_rsp_phase == SLOT_CONVERT_B ||
        fma_rsp_phase == SLOT_CONVERT_C);

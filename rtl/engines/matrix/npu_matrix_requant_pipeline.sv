@@ -146,8 +146,6 @@ module npu_matrix_requant_pipeline #(
     logic [2:0] round_byte_bit;
     logic [5:0] round_lsb_index;
     logic [3:0] round_partial_shift;
-    logic guard_bit;
-    logic sticky_bit;
     logic increment;
     logic guard_product_next;
     logic sticky_product_next;
@@ -230,7 +228,7 @@ module npu_matrix_requant_pipeline #(
       quotient_overflow_next = (shift_product_q[lane] < 6'd29) &&
         product_sign_mismatch_prefix[overflow_check_index];
       guard_product_next = 1'b0;
-      byte_any = 8'd0;
+      byte_any = 7'd0;
       byte_prefix = 8'd0;
       for (integer byte_index = 0; byte_index < 7; byte_index++) begin
         byte_any[byte_index] = |product_q[lane][byte_index*8 +: 8];

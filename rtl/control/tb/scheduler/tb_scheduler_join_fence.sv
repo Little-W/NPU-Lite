@@ -26,6 +26,9 @@ module tb_scheduler_join_fence;
   logic [11:0] matrix_done_command_id;
   logic [7:0]  matrix_done_status;
   logic        matrix_done_protocol_error;
+  logic        complex_task_valid;
+  logic [11:0] complex_task_command_id;
+  logic        complex_done_ready;
 
   logic axi_test_valid = 1'b0, axi_test_ready;
   logic [63:0] axi_test_arg0 = '0, axi_test_arg1 = '0;
@@ -52,6 +55,8 @@ module tb_scheduler_join_fence;
   logic [11:0] dma_dispatch_id_q;
   logic        matrix_dispatch_seen_q;
   logic [11:0] matrix_dispatch_id_q;
+  logic        complex_dispatch_seen_q;
+  logic [11:0] complex_dispatch_id_q;
 
   logic       completion_seen_q [0:15];
   logic [3:0] completion_engine_q [0:15];
@@ -164,7 +169,7 @@ module tb_scheduler_join_fence;
           dut.task_state_q[1],
           dut.task_state_q[2],
           dut.task_state_q[3],
-          dut.dma_active_q
+          dut.lifecycle_rsp.dma_active_q
         );
     end
   endtask
@@ -175,14 +180,14 @@ module tb_scheduler_join_fence;
     int unsigned cycles;
     begin
       cycles = 0;
-      while (!(dut.dma_dispatch_valid_q &&
-               (dut.dma_dispatch_command_id_q == expected_command_id)) &&
+      while (!(dut.lifecycle_rsp.dma_dispatch_valid_q &&
+               (dut.lifecycle_rsp.dma_dispatch_command_id_q == expected_command_id)) &&
              (cycles < 256)) begin
         @(negedge clk);
         cycles++;
       end
-      if (!dut.dma_dispatch_valid_q ||
-          (dut.dma_dispatch_command_id_q != expected_command_id))
+      if (!dut.lifecycle_rsp.dma_dispatch_valid_q ||
+          (dut.lifecycle_rsp.dma_dispatch_command_id_q != expected_command_id))
         $fatal(1, "DMA command %0d was not prefetched",
                expected_command_id);
     end
@@ -244,7 +249,7 @@ module tb_scheduler_join_fence;
       @(negedge clk);
       cfe_cmd_valid = 1'b0;
       cfe_cmd       = 128'd0;
-      while (dut.cmd_admit_valid_q) @(negedge clk);
+      while (dut.dispatch_frontend_rsp.cmd_admit_valid_q) @(negedge clk);
     end
   endtask
 
@@ -264,6 +269,25 @@ module tb_scheduler_join_fence;
         $fatal(1, "producer command IDs changed at dispatch");
       if (!(dma_done_ready && matrix_done_ready))
         $fatal(1, "producer engines were not both active");
+    end
+  endtask
+
+  task automatic wait_for_matrix_complex_pair;
+    int unsigned cycles;
+    begin
+      cycles = 0;
+      while (!(matrix_dispatch_seen_q && complex_dispatch_seen_q) &&
+             (cycles < 256)) begin
+        @(negedge clk);
+        cycles++;
+      end
+      if (!(matrix_dispatch_seen_q && complex_dispatch_seen_q))
+        $fatal(1, "Matrix and Complex tasks did not both dispatch");
+      if ((matrix_dispatch_id_q != 12'h001) ||
+          (complex_dispatch_id_q != 12'h002))
+        $fatal(1, "Matrix/Complex command IDs changed at dispatch");
+      if (!(matrix_done_ready && complex_done_ready))
+        $fatal(1, "Matrix and Complex were not both active");
     end
   endtask
 
@@ -428,6 +452,8 @@ module tb_scheduler_join_fence;
       dma_dispatch_id_q      <= 12'd0;
       matrix_dispatch_seen_q <= 1'b0;
       matrix_dispatch_id_q   <= 12'd0;
+      complex_dispatch_seen_q <= 1'b0;
+      complex_dispatch_id_q   <= 12'd0;
       for (int unsigned command_id = 0;
            command_id < 16; command_id++) begin
         dma_fire_cycle_q[command_id]       <= 0;
@@ -454,6 +480,10 @@ module tb_scheduler_join_fence;
           $fatal(1, "task after ordered command dispatched too early");
         matrix_dispatch_seen_q <= 1'b1;
         matrix_dispatch_id_q   <= matrix_task_command_id;
+      end
+      if (complex_task_valid) begin
+        complex_dispatch_seen_q <= 1'b1;
+        complex_dispatch_id_q   <= complex_task_command_id;
       end
       if (completion_valid) begin
         if (completion_command_id[11:4] != 8'd0)
@@ -485,9 +515,9 @@ module tb_scheduler_join_fence;
         );
       if (task_occupancy !==
           (16'(resident_count) +
-           {15'd0, dut.cmd_admit_valid_q}))
+           {15'd0, dut.dispatch_frontend_rsp.cmd_admit_valid_q}))
         $fatal(1, "reported task occupancy differs from resident table");
-      if (dut.free_found &&
+      if (dut.event_admission_rsp.free_found &&
           dut.ctl_fence_target_q[dut.free_slot])
         $fatal(1, "FENCE-protected free slot was selected for admission");
 
@@ -576,13 +606,13 @@ module tb_scheduler_join_fence;
     .vector_done_fault_addr_i(48'd0),
     .vector_done_progress_i(64'd0),
 
-    .complex_task_valid_o(),
+    .complex_task_valid_o(complex_task_valid),
     .complex_task_ready_i(1'b1),
     .complex_task_opcode_o(),
-    .complex_task_command_id_o(),
+    .complex_task_command_id_o(complex_task_command_id),
     .complex_task_desc_flat_o(),
     .complex_done_valid_i(1'b0),
-    .complex_done_ready_o(),
+    .complex_done_ready_o(complex_done_ready),
     .complex_done_command_id_i(12'd0),
     .complex_done_status_i(NPU_STATUS_SUCCESS),
     .complex_done_fault_addr_i(48'd0),
@@ -662,6 +692,21 @@ module tb_scheduler_join_fence;
     task_query_command_id  = 12'd0;
 
     apply_reset();
+    submit_command(make_command(
+      6'd12, 10'h001, NPU_DTYPE_INT8, matrix_payload(),
+      8'hff, 8'hff, 8'hff
+    ));
+    submit_command(make_command(
+      6'd38, 10'h002, NPU_DTYPE_INT32, 80'd0,
+      8'hff, 8'hff, 8'hff
+    ));
+    wait_for_matrix_complex_pair();
+    $display(
+      "PASS: Matrix and Complex dispatch overlap command_ids=%03h,%03h",
+      matrix_dispatch_id_q, complex_dispatch_id_q
+    );
+
+    apply_reset();
     start_join(1'b1);
     complete_dma(12'h001, NPU_STATUS_SUCCESS);
     wait_for_event(1, NPU_EVENT_SUCCESS);
@@ -718,24 +763,24 @@ module tb_scheduler_join_fence;
     wait_for_engine_pair();
 
     cycles = 0;
-    while ((dut.select_scan_slot_q != 4'd4) && (cycles < 256)) begin
+    while ((dut.u_dispatch_frontend.select_scan_slot_q != 4'd4) && (cycles < 256)) begin
       @(negedge clk);
       cycles++;
     end
-    if (dut.select_scan_slot_q != 4'd4)
+    if (dut.u_dispatch_frontend.select_scan_slot_q != 4'd4)
       $fatal(1, "shared selection scan did not reach slot 4");
     complete_matrix(12'h002, NPU_STATUS_SUCCESS);
 
     cycles = 0;
-    while (!((dut.select_scan_slot_q == 4'd4) &&
-             dut.completion_scan_mask_q[1] &&
-             dut.event_publish_scan_mask_q[1]) &&
+    while (!((dut.u_dispatch_frontend.select_scan_slot_q == 4'd4) &&
+             dut.u_dispatch_frontend.completion_scan_mask_q[1] &&
+             dut.u_dispatch_frontend.event_publish_scan_mask_q[1]) &&
            (cycles < 256)) begin
       @(negedge clk);
       cycles++;
     end
-    if (!dut.completion_scan_mask_q[1] ||
-        !dut.event_publish_scan_mask_q[1])
+    if (!dut.u_dispatch_frontend.completion_scan_mask_q[1] ||
+        !dut.u_dispatch_frontend.event_publish_scan_mask_q[1])
       $fatal(1, "later task was not present in the scan snapshot");
     complete_dma(12'h001, NPU_STATUS_SUCCESS);
 
@@ -769,11 +814,11 @@ module tb_scheduler_join_fence;
     ));
 
     cycles = 0;
-    while ((dut.select_scan_slot_q != 4'd4) && (cycles < 256)) begin
+    while ((dut.u_dispatch_frontend.select_scan_slot_q != 4'd4) && (cycles < 256)) begin
       @(negedge clk);
       cycles++;
     end
-    if (dut.select_scan_slot_q != 4'd4)
+    if (dut.u_dispatch_frontend.select_scan_slot_q != 4'd4)
       $fatal(1, "shared Control scan did not reach slot 4");
     submit_command(make_command(
       6'd0, 10'h003, NPU_DTYPE_INT8, 80'd0,
@@ -781,13 +826,13 @@ module tb_scheduler_join_fence;
     ));
 
     cycles = 0;
-    while (!((dut.select_scan_slot_q == 4'd4) &&
-             dut.control_scan_mask_q[2]) &&
+    while (!((dut.u_dispatch_frontend.select_scan_slot_q == 4'd4) &&
+             dut.u_dispatch_frontend.control_scan_mask_q[2]) &&
            (cycles < 256)) begin
       @(negedge clk);
       cycles++;
     end
-    if (!dut.control_scan_mask_q[2])
+    if (!dut.u_dispatch_frontend.control_scan_mask_q[2])
       $fatal(1, "later Control task was not in the scan snapshot");
     if ((dut.task_state_q[2] != NPU_TASK_WAIT_EVENT) &&
         (dut.task_state_q[2] != NPU_TASK_READY))
@@ -994,21 +1039,21 @@ module tb_scheduler_join_fence;
       );
     complete_matrix(12'h002, NPU_STATUS_SUCCESS);
     cycles = 0;
-    while (!(dut.event_publish_pending_valid_q &&
+    while (!(dut.lifecycle_rsp.event_publish_pending_valid_q &&
              (dut.event_publish_pending_slot_q == 4'd1)) &&
            (cycles < 256)) begin
       @(negedge clk);
       cycles++;
     end
-    if (!dut.event_publish_pending_valid_q)
+    if (!dut.lifecycle_rsp.event_publish_pending_valid_q)
       $fatal(1, "second producer Event was not selected for publication");
     if (dut.wait_scan_slot_q != 4'd0)
       $fatal(1, "Event publication did not align with slot-0 scan");
     @(posedge clk);
     @(negedge clk);
-    if (!(dut.wait_eval_valid_q &&
-          (dut.wait_eval_slot_q == 4'd0) &&
-          dut.wait_eval_dependency_success_q))
+    if (!(dut.u_lifecycle.wait_eval_valid_q &&
+          (dut.u_lifecycle.wait_eval_slot_q == 4'd0) &&
+          dut.event_admission_rsp.wait_eval_dependency_success_q))
       $fatal(1, "slot scanner did not forward Event publication");
     @(posedge clk);
     @(negedge clk);
@@ -1039,13 +1084,13 @@ module tb_scheduler_join_fence;
       $fatal(1, "slot-15 Event waiter was not admitted");
     complete_dma(12'h000, NPU_STATUS_SUCCESS);
     cycles = 0;
-    while (!(dut.event_publish_pending_valid_q &&
+    while (!(dut.lifecycle_rsp.event_publish_pending_valid_q &&
              (dut.event_publish_pending_slot_q == 4'd0)) &&
            (cycles < 256)) begin
       @(negedge clk);
       cycles++;
     end
-    if (!dut.event_publish_pending_valid_q)
+    if (!dut.lifecycle_rsp.event_publish_pending_valid_q)
       $fatal(1, "producer Event was not selected for publication");
     if (dut.wait_scan_slot_q != 4'd0)
       $fatal(1, "producer publication did not start at scan slot 0");
@@ -1054,9 +1099,9 @@ module tb_scheduler_join_fence;
     if (dut.event_state_q[1] != NPU_EVENT_SUCCESS)
       $fatal(1, "producer Event was not published");
     cycles = 0;
-    while (!(dut.wait_eval_valid_q &&
-             (dut.wait_eval_slot_q == 4'd15) &&
-             dut.wait_eval_dependency_success_q) &&
+    while (!(dut.u_lifecycle.wait_eval_valid_q &&
+             (dut.u_lifecycle.wait_eval_slot_q == 4'd15) &&
+             dut.event_admission_rsp.wait_eval_dependency_success_q) &&
            (cycles < 32)) begin
       @(posedge clk);
       @(negedge clk);
@@ -1085,13 +1130,13 @@ module tb_scheduler_join_fence;
       $fatal(1, "WAIT_EVENT task was reported quiescent");
     complete_dma(12'h001, NPU_STATUS_BUS_SLVERR);
     cycles = 0;
-    while (!(dut.event_publish_pending_valid_q &&
+    while (!(dut.lifecycle_rsp.event_publish_pending_valid_q &&
              (dut.event_publish_pending_slot_q == 4'd0)) &&
            (cycles < 256)) begin
       @(negedge clk);
       cycles++;
     end
-    if (!dut.event_publish_pending_valid_q)
+    if (!dut.lifecycle_rsp.event_publish_pending_valid_q)
       $fatal(1, "failed producer Event did not reach publication");
     if ((dut.task_state_q[1] != NPU_TASK_WAIT_EVENT) ||
         scheduler_quiescent)
@@ -1106,7 +1151,7 @@ module tb_scheduler_join_fence;
       cycles++;
     end
     if ((dut.task_state_q[1] != NPU_TASK_ERROR) ||
-        (dut.task_status_q[1] != NPU_STATUS_DEPENDENCY_FAILED))
+        (dut.u_lifecycle.task_status_q[1] != NPU_STATUS_DEPENDENCY_FAILED))
       $fatal(1, "ordinary waiter did not classify one ERROR as failure");
     task_query_command_id = 12'h002;
     task_query_valid = 1'b1;
@@ -1170,16 +1215,16 @@ module tb_scheduler_join_fence;
         (dut.task_state_q[1] != NPU_TASK_WAIT_EVENT))
       $fatal(1, "old waiter was not admitted into slot 1");
     cycles = 0;
-    while (!(dut.wait_eval_valid_q &&
-             (dut.wait_eval_slot_q == 4'd1) &&
-             dut.wait_eval_dependency_success_q) &&
+    while (!(dut.u_lifecycle.wait_eval_valid_q &&
+             (dut.u_lifecycle.wait_eval_slot_q == 4'd1) &&
+             dut.event_admission_rsp.wait_eval_dependency_success_q) &&
            (cycles < 32)) begin
       @(negedge clk);
       cycles++;
     end
-    if (!dut.wait_eval_valid_q)
+    if (!dut.u_lifecycle.wait_eval_valid_q)
       $fatal(1, "old waiter scan result was not registered");
-    stale_wait_command_id = dut.wait_eval_command_id_q;
+    stale_wait_command_id = dut.u_lifecycle.wait_eval_command_id_q;
     if (stale_wait_command_id != dut.task_command_id_q[1])
       $fatal(1, "registered old waiter command ID did not match slot 1");
 
@@ -1198,32 +1243,32 @@ module tb_scheduler_join_fence;
     ));
     if ((dut.task_command_id_q[1] != 12'h004) ||
         (dut.task_state_q[1] != NPU_TASK_WAIT_EVENT) ||
-        (dut.task_status_q[1] != NPU_STATUS_SUCCESS))
+        (dut.u_lifecycle.task_status_q[1] != NPU_STATUS_SUCCESS))
       $fatal(1, "new waiter did not reuse slot 1 in WAIT_EVENT");
     reused_slot_command_id = dut.task_command_id_q[1];
     if (reused_slot_command_id == stale_wait_command_id)
       $fatal(1, "reused slot did not receive a new command ID");
 
     @(negedge clk);
-    force dut.wait_eval_valid_q = 1'b1;
-    force dut.wait_eval_slot_q = 4'd1;
-    force dut.wait_eval_command_id_q = stale_wait_command_id;
-    force dut.wait_eval_dependency_success_q = 1'b1;
-    force dut.wait_eval_dependency_failed_q = 1'b0;
+    force dut.u_lifecycle.wait_eval_valid_q = 1'b1;
+    force dut.u_lifecycle.wait_eval_slot_q = 4'd1;
+    force dut.u_lifecycle.wait_eval_command_id_q = stale_wait_command_id;
+    force dut.event_admission_rsp.wait_eval_dependency_success_q = 1'b1;
+    force dut.event_admission_rsp.wait_eval_dependency_failed_q = 1'b0;
     @(posedge clk);
     @(negedge clk);
     if ((dut.task_state_q[1] != NPU_TASK_WAIT_EVENT) ||
-        (dut.task_status_q[1] != NPU_STATUS_SUCCESS) ||
+        (dut.u_lifecycle.task_status_q[1] != NPU_STATUS_SUCCESS) ||
         (dut.task_command_id_q[1] != reused_slot_command_id))
       $fatal(
         1,
         "stale wait result changed reused slot state/status/command ID"
       );
-    release dut.wait_eval_valid_q;
-    release dut.wait_eval_slot_q;
-    release dut.wait_eval_command_id_q;
-    release dut.wait_eval_dependency_success_q;
-    release dut.wait_eval_dependency_failed_q;
+    release dut.u_lifecycle.wait_eval_valid_q;
+    release dut.u_lifecycle.wait_eval_slot_q;
+    release dut.u_lifecycle.wait_eval_command_id_q;
+    release dut.event_admission_rsp.wait_eval_dependency_success_q;
+    release dut.event_admission_rsp.wait_eval_dependency_failed_q;
 
     complete_matrix(12'h002, NPU_STATUS_SUCCESS);
     wait_for_event(2, NPU_EVENT_SUCCESS);
@@ -1323,7 +1368,7 @@ module tb_scheduler_join_fence;
     @(posedge clk); @(negedge clk);
     axi_test_valid = 1'b0;
     while (!axi_test_rsp_valid) @(negedge clk);
-    if (axi_test_rsp_data != 64'd0 || !dut.ctl_ack_release_q ||
+    if (axi_test_rsp_data != 64'd0 || !dut.control_transaction_rsp.ctl_ack_release_q ||
         dut.ctl_ack_slot_q != 4'd1)
       $fatal(1,"real AXI ACK did not select completed task 2");
 
@@ -1339,7 +1384,7 @@ module tb_scheduler_join_fence;
     @(negedge clk);
     cfe_cmd_valid = 1'b0;
     cfe_cmd = 128'd0;
-    if (!dut.cmd_admit_valid_q ||
+    if (!dut.dispatch_frontend_rsp.cmd_admit_valid_q ||
         (dut.cmd_admit_slot_q != 4'd2))
       $fatal(1, "replacement task was not staged in free slot 2");
 
@@ -1347,7 +1392,7 @@ module tb_scheduler_join_fence;
     task_ack_valid = 1'b1;
     axi_test_rsp_ready = 1'b1;
     #1;
-    if (!task_ack_ready || !dut.cmd_accept ||
+    if (!task_ack_ready || !dut.dispatch_frontend_rsp.cmd_accept ||
         (dut.task_release_count != 2'd2))
       $fatal(1, "dual release and admission were not aligned");
     @(posedge clk);
@@ -1426,21 +1471,21 @@ module tb_scheduler_join_fence;
       8'h01, 8'hff, 8'hff
     ));
     cycles = 0;
-    while (!(dut.wait_eval_valid_q &&
-             (dut.wait_eval_slot_q == 4'd0) &&
-             dut.wait_eval_dependency_success_q) &&
+    while (!(dut.u_lifecycle.wait_eval_valid_q &&
+             (dut.u_lifecycle.wait_eval_slot_q == 4'd0) &&
+             dut.event_admission_rsp.wait_eval_dependency_success_q) &&
            (cycles < 32)) begin
       @(negedge clk);
       cycles++;
     end
-    if (!dut.wait_eval_valid_q)
+    if (!dut.u_lifecycle.wait_eval_valid_q)
       $fatal(1, "wait result was not registered before abort");
     abort = 1'b1;
     @(posedge clk);
     @(negedge clk);
     if ((dut.task_state_q[0] != NPU_TASK_ERROR) ||
-        (dut.task_status_q[0] != NPU_STATUS_ABORTED) ||
-        dut.wait_eval_valid_q ||
+        (dut.u_lifecycle.task_status_q[0] != NPU_STATUS_ABORTED) ||
+        dut.u_lifecycle.wait_eval_valid_q ||
         (dut.task_table_count_q != 5'd1) ||
         (task_occupancy != 16'd1))
       $fatal(1, "abort did not override a registered wait result");

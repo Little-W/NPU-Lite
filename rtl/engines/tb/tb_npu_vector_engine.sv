@@ -1116,18 +1116,14 @@ module tb_npu_vector_engine #(
       32'd16, 32'd0, 32'sd0, 32'sd0
     );
     pe_request_before = pe_request_count;
-    submit_and_expect(NPU_STATUS_SUCCESS);
-    if (pe_request_count - pe_request_before !=
-        (FAST_MUL_ENABLE ? 1 : 16))
-      $fatal(1, "packed INT4 MUL request count mismatch");
-    for (integer lane = 0; lane < 16; lane++) begin
-      if (read_s32('h1340 + lane * 4) !=
-          (lane - 8) * ((lane % 5) - 2))
-        $fatal(1, "packed INT4 MUL lane %0d mismatch", lane);
-    end
+    l1_request_before = l1_request_count;
+    // W4A4 已从当前乘法合同移除；向量入口必须显式拒绝而不触发 PE。
+    submit_and_expect(NPU_STATUS_DTYPE_UNSUPPORTED);
+    if (pe_request_count != pe_request_before ||
+        l1_request_count != l1_request_before)
+      $fatal(1, "unsupported W4A4 MUL issued memory or PE traffic");
 
-    // Seventeen elements force one full 64-bit packed beat plus one odd tail.
-    // The high padding nibble in each source tail must not become an output.
+    // 奇数 W4A4 也必须在访存前拒绝，不能把填充半字节当作有效输入。
     for (integer byte_index = 0; byte_index < 16; byte_index++) begin
       l1.mem['h1500 + byte_index] = 8'd0;
       l1.mem['h1520 + byte_index] = 8'd0;
@@ -1145,16 +1141,11 @@ module tb_npu_vector_engine #(
       32'd17, 32'd0, 32'sd0, 32'sd0
     );
     pe_request_before = pe_request_count;
-    submit_and_expect(NPU_STATUS_SUCCESS);
-    if (done_progress != 17 ||
-        pe_request_count - pe_request_before !=
-        (FAST_MUL_ENABLE ? 2 : 17))
-      $fatal(1, "packed INT4 partial-beat accounting mismatch");
-    for (integer lane = 0; lane < 17; lane++) begin
-      if (read_s32('h1540 + lane * 4) !=
-          ((lane % 8) - 4) * ((lane % 3) - 1))
-        $fatal(1, "packed INT4 partial-beat lane %0d mismatch", lane);
-    end
+    l1_request_before = l1_request_count;
+    submit_and_expect(NPU_STATUS_DTYPE_UNSUPPORTED);
+    if (pe_request_count != pe_request_before ||
+        l1_request_count != l1_request_before)
+      $fatal(1, "odd unsupported W4A4 MUL issued memory or PE traffic");
 
     for (integer lane = 0; lane < 8; lane++) begin
       l1.mem['h880 + lane] = 8'(lane + 1);

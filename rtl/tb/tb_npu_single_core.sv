@@ -551,24 +551,24 @@ module tb_npu_single_core;
                     perf_dma_l1_wait_cycles_q <=
                         perf_dma_l1_wait_cycles_q + 1'b1;
                 if (
-                    dut.u_matrix_vector_engine.matrix_l1_req_valid
+                    dut.u_engine_cluster.u_matrix_vector_engine.matrix_l1_req_valid
                 )
                     perf_matrix_l1_request_cycles_q <=
                         perf_matrix_l1_request_cycles_q + 1'b1;
                 if (
-                    dut.u_matrix_vector_engine.matrix_l1_req_valid &&
-                    !dut.u_matrix_vector_engine.matrix_l1_req_ready
+                    dut.u_engine_cluster.u_matrix_vector_engine.matrix_l1_req_valid &&
+                    !dut.u_engine_cluster.u_matrix_vector_engine.matrix_l1_req_ready
                 )
                     perf_matrix_l1_wait_cycles_q <=
                         perf_matrix_l1_wait_cycles_q + 1'b1;
                 if (
-                    dut.u_matrix_vector_engine.vector_l1_req_valid
+                    dut.u_engine_cluster.u_matrix_vector_engine.vector_l1_req_valid
                 )
                     perf_vector_l1_request_cycles_q <=
                         perf_vector_l1_request_cycles_q + 1'b1;
                 if (
-                    dut.u_matrix_vector_engine.vector_l1_req_valid &&
-                    !dut.u_matrix_vector_engine.vector_l1_req_ready
+                    dut.u_engine_cluster.u_matrix_vector_engine.vector_l1_req_valid &&
+                    !dut.u_engine_cluster.u_matrix_vector_engine.vector_l1_req_ready
                 )
                     perf_vector_l1_wait_cycles_q <=
                         perf_vector_l1_wait_cycles_q + 1'b1;
@@ -579,42 +579,42 @@ module tb_npu_single_core;
                     perf_complex_l1_wait_cycles_q <=
                         perf_complex_l1_wait_cycles_q + 1'b1;
 
-                if (dut.u_matrix_vector_engine.u_matrix_engine
+                if (dut.u_engine_cluster.u_matrix_vector_engine.u_matrix_engine
                     .active_path_q == 3'd2)
                     perf_matrix_scalar_cycles_q <=
                         perf_matrix_scalar_cycles_q + 1'b1;
                 if (dut.u_task_scheduler.dma_active_q)
                     perf_dma_state_cycles_q[
-                        dut.u_dma_engine.u_controller.state_q
+                        dut.u_engine_cluster.u_dma_engine.u_controller.state_q
                     ] <=
                         perf_dma_state_cycles_q[
-                            dut.u_dma_engine.u_controller.state_q
+                            dut.u_engine_cluster.u_dma_engine.u_controller.state_q
                         ] + 1'b1;
                 if (dut.u_task_scheduler.complex_active_q)
                     perf_complex_state_cycles_q[
-                        dut.u_complex_engine.u_controller.state_q
+                        dut.u_engine_cluster.u_complex_engine.u_controller.state_q
                     ] <= perf_complex_state_cycles_q[
-                        dut.u_complex_engine.u_controller.state_q
+                        dut.u_engine_cluster.u_complex_engine.u_controller.state_q
                     ] + 1'b1;
-                if (dut.u_matrix_vector_engine.u_matrix_engine
+                if (dut.u_engine_cluster.u_matrix_vector_engine.u_matrix_engine
                     .active_path_q == 3'd2) begin
                     perf_matrix_outer_cycles_q <=
                         perf_matrix_outer_cycles_q + 1'b1;
                     perf_outer_state_cycles_q[
-                        5'(dut.u_matrix_vector_engine.u_matrix_engine
+                        5'(dut.u_engine_cluster.u_matrix_vector_engine.u_matrix_engine
                             .g_outer_engine
                             .u_multi_dtype_outer_engine
                             .u_controller.state_q)
                     ] <= perf_outer_state_cycles_q[
-                        5'(dut.u_matrix_vector_engine.u_matrix_engine
+                        5'(dut.u_engine_cluster.u_matrix_vector_engine.u_matrix_engine
                             .g_outer_engine
                             .u_multi_dtype_outer_engine
                             .u_controller.state_q)
                     ] + 1'b1;
-                    if (dut.u_matrix_vector_engine.u_matrix_engine
+                    if (dut.u_engine_cluster.u_matrix_vector_engine.u_matrix_engine
                         .g_outer_engine
                         .u_multi_dtype_outer_engine.compute_step &&
-                        dut.u_matrix_vector_engine.u_matrix_engine
+                        dut.u_engine_cluster.u_matrix_vector_engine.u_matrix_engine
                         .g_outer_engine
                         .u_multi_dtype_outer_engine.compute_step_ready)
                         perf_outer_mac_cycles_q <=
@@ -622,12 +622,12 @@ module tb_npu_single_core;
                     perf_direct_array_task_cycles_q <=
                         perf_direct_array_task_cycles_q + 1'b1;
                 end
-                if (dut.u_matrix_vector_engine.u_matrix_engine
+                if (dut.u_engine_cluster.u_matrix_vector_engine.u_matrix_engine
                     .g_outer_engine.u_multi_dtype_outer_engine
                     .compute_step) begin
                     perf_direct_array_available_pe_slots_q <=
                         perf_direct_array_available_pe_slots_q + 64'd16;
-                    if (dut.u_matrix_vector_engine.u_matrix_engine
+                    if (dut.u_engine_cluster.u_matrix_vector_engine.u_matrix_engine
                         .g_outer_engine.u_multi_dtype_outer_engine
                         .compute_step_ready) begin
                         perf_direct_array_compute_cycles_q <=
@@ -637,18 +637,18 @@ module tb_npu_single_core;
                     end
                 end
                 if (dut.matrix_task_valid && dut.matrix_task_ready &&
-                    dut.u_matrix_vector_engine.u_matrix_engine
+                    dut.u_engine_cluster.u_matrix_vector_engine.u_matrix_engine
                     .multi_dtype_outer_direct_array_candidate)
                     perf_direct_array_dispatches_q <=
                         perf_direct_array_dispatches_q + 1'b1;
-                if (dut.u_matrix_vector_engine.u_matrix_engine
+                if (dut.u_engine_cluster.u_matrix_vector_engine.u_matrix_engine
                     .active_path_q == 3'd1)
                     perf_scalar_state_cycles_q[
-                        5'(dut.u_matrix_vector_engine
+                        5'(dut.u_engine_cluster.u_matrix_vector_engine
                             .u_matrix_engine.g_scalar_engine
                             .u_scalar_engine.state_q)
                     ] <= perf_scalar_state_cycles_q[
-                        5'(dut.u_matrix_vector_engine
+                        5'(dut.u_engine_cluster.u_matrix_vector_engine
                             .u_matrix_engine.g_scalar_engine
                             .u_scalar_engine.state_q)
                     ] + 1'b1;
@@ -673,36 +673,36 @@ module tb_npu_single_core;
                         request_max = dut.dma_l1_req_addr;
                 end
                 if (
-                    dut.u_matrix_vector_engine.matrix_l1_req_valid
+                    dut.u_engine_cluster.u_matrix_vector_engine.matrix_l1_req_valid
                 ) begin
                     if (
                         {1'b0,
-                         dut.u_matrix_vector_engine.matrix_l1_req_addr} +
+                         dut.u_engine_cluster.u_matrix_vector_engine.matrix_l1_req_addr} +
                         21'd7 >=
                         21'(TB_L1_BYTES))
                         $fatal(1, "Matrix L1 request exceeds 32 KiB");
                     if (
-                        dut.u_matrix_vector_engine.matrix_l1_req_addr >
+                        dut.u_engine_cluster.u_matrix_vector_engine.matrix_l1_req_addr >
                         request_max
                     )
                         request_max =
-                            dut.u_matrix_vector_engine.matrix_l1_req_addr;
+                            dut.u_engine_cluster.u_matrix_vector_engine.matrix_l1_req_addr;
                 end
                 if (
-                    dut.u_matrix_vector_engine.vector_l1_req_valid
+                    dut.u_engine_cluster.u_matrix_vector_engine.vector_l1_req_valid
                 ) begin
                     if (
                         {1'b0,
-                         dut.u_matrix_vector_engine.vector_l1_req_addr} +
+                         dut.u_engine_cluster.u_matrix_vector_engine.vector_l1_req_addr} +
                         21'd7 >=
                         21'(TB_L1_BYTES))
                         $fatal(1, "Vector L1 request exceeds 32 KiB");
                     if (
-                        dut.u_matrix_vector_engine.vector_l1_req_addr >
+                        dut.u_engine_cluster.u_matrix_vector_engine.vector_l1_req_addr >
                         request_max
                     )
                         request_max =
-                            dut.u_matrix_vector_engine.vector_l1_req_addr;
+                            dut.u_engine_cluster.u_matrix_vector_engine.vector_l1_req_addr;
                 end
                 if (dut.complex_l1_req_valid) begin
                     if ({1'b0, dut.complex_l1_req_addr} + 21'd7 >=
@@ -785,26 +785,26 @@ module tb_npu_single_core;
 `endif
         end else begin
             if (
-                dut.u_matrix_vector_engine.matrix_l1_req_valid &&
-                dut.u_matrix_vector_engine.matrix_l1_req_ready
+                dut.u_engine_cluster.u_matrix_vector_engine.matrix_l1_req_valid &&
+                dut.u_engine_cluster.u_matrix_vector_engine.matrix_l1_req_ready
             ) begin
                 matrix_l1_handshakes_q <= matrix_l1_handshakes_q + 1'b1;
                 if (
-                    dut.u_matrix_vector_engine
+                    dut.u_engine_cluster.u_matrix_vector_engine
                         .matrix_active_command_id_q == 12'h106
                 )
                     matrix_int16_valid_l1_handshakes_q <=
                         matrix_int16_valid_l1_handshakes_q + 1'b1;
                 if (
-                    dut.u_matrix_vector_engine
+                    dut.u_engine_cluster.u_matrix_vector_engine
                         .matrix_active_command_id_q == 12'h107
                 )
                     matrix_int16_invalid_l1_handshakes_q <=
                         matrix_int16_invalid_l1_handshakes_q + 1'b1;
             end
             if (
-                dut.u_matrix_vector_engine.vector_l1_req_valid &&
-                dut.u_matrix_vector_engine.vector_l1_req_ready
+                dut.u_engine_cluster.u_matrix_vector_engine.vector_l1_req_valid &&
+                dut.u_engine_cluster.u_matrix_vector_engine.vector_l1_req_ready
             ) begin
                 vector_l1_handshakes_q <= vector_l1_handshakes_q + 1'b1;
             end
@@ -2782,7 +2782,7 @@ module tb_npu_single_core;
             dut.program_error_status, dut.program_submitted_count,
             dut.program_completed_count,
             dut.u_program_sequencer.outstanding_q,
-            dut.task_occupancy, dut.u_axi_mif_master.state_q
+            dut.task_occupancy, dut.u_mif_system_path.u_axi_mif_master.state_q
         );
         check(dut.program_done && !dut.program_busy && !dut.program_error,
               "static program did not finish successfully");

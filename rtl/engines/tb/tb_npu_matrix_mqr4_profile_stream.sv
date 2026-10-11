@@ -22,7 +22,6 @@ module tb_npu_matrix_mqr4_profile_stream;
   logic [2047:0] desc;
   logic direct_valid, direct_ready, direct_done_valid, direct_done_ready;
   logic [2047:0] direct_desc;
-  logic direct_active;
   logic done_valid;
   logic [7:0] done_status;
   logic [47:0] done_fault;
@@ -40,13 +39,13 @@ module tb_npu_matrix_mqr4_profile_stream;
   npu_matrix_mqr4_controller dut (
     .clk_i(clk), .reset_n(reset_n),
     .task_valid_i(task_valid), .task_ready_o(task_ready),
-    .opcode_i(NPU_MATRIX_MQR4_GEMM), .command_id_i(12'h321),
+    .opcode_i(NPU_MATRIX_MQR4_GEMM),
     .desc_i(desc), .task_supported_o(),
     .direct_task_valid_o(direct_valid), .direct_task_ready_i(direct_ready),
     .direct_desc_o(direct_desc), .direct_done_valid_i(direct_done_valid),
     .direct_done_ready_o(direct_done_ready),
     .direct_done_status_i(NPU_STATUS_SUCCESS),
-    .direct_done_fault_addr_i(48'd0), .direct_active_o(direct_active),
+    .direct_done_fault_addr_i(48'd0),
     .direct_result_i('0),
     .done_valid_o(done_valid), .done_ready_i(1'b1),
     .done_status_o(done_status), .done_fault_addr_o(done_fault),
@@ -173,7 +172,7 @@ module tb_npu_matrix_mqr4_profile_stream;
     end
     if (timeout == 200)
       $fatal(1,"profile stream did not advance to activation reads count=%0d state=%0d status=%0d",
-             profile_req_count,dut.state_q,done_status);
+             profile_req_count,dut.control_q.state_q,done_status);
     if (profile_req_count != 8)
       $fatal(1,"profile request count=%0d expected=8",profile_req_count);
     for (integer column=0; column<16; column++) begin
@@ -203,7 +202,7 @@ module tb_npu_matrix_mqr4_profile_stream;
     end
     if (!done_valid || done_status != NPU_STATUS_BAD_DESC)
       $fatal(1,"bad profile did not fail closed status=%0d state=%0d",
-             done_status,dut.state_q);
+             done_status,dut.control_q.state_q);
     if (profile_req_count != 3 || rsp_valid)
       $fatal(1,"bad profile drain count=%0d rsp_valid=%0b expected=3/0",
              profile_req_count,rsp_valid);

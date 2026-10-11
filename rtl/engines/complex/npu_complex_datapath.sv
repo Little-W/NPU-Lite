@@ -15,7 +15,8 @@ module npu_complex_datapath (
   output logic                 mem_rsp_valid_o,
   input  logic                 mem_rsp_ready_i,
   output logic [2:0]           mem_rsp_status_o,
-  output logic signed [63:0]   mem_rsp_element_o,
+  // 该输出只供引擎侧 INT8 SiLU 查表旁路使用；标量操作数在本模块内保留 32 位。
+  output logic signed [7:0]    mem_rsp_element_o,
   output logic [31:0]          metadata_rsp_value_o,
   output logic                 mem_rsp_mask_nonzero_o,
 
@@ -79,6 +80,7 @@ module npu_complex_datapath (
   logic pending_cacheable_q;
   logic [16:0] pending_word_q;
   logic [63:0] memory_response_data;
+  logic signed [63:0] loaded_element;
   wire cache_hit = |cache_hit_bits;
   wire response_hit = pending_hit_q;
   wire [2:0] response_kind = pending_kind_q;
@@ -126,9 +128,10 @@ module npu_complex_datapath (
   wire [63:0] unused_metadata_word = l1_rsp_rdata_i >> {pending_lane_q, 3'b000};
   assign metadata_rsp_value_o = unused_metadata_word[31:0];
 
-  assign mem_rsp_element_o = load_element(
+  assign loaded_element = load_element(
     memory_response_data, response_lane, response_dtype
   );
+  assign mem_rsp_element_o = loaded_element[7:0];
   assign mem_rsp_mask_nonzero_o =
     unused_metadata_word[7:0] != 0;
 
@@ -174,11 +177,11 @@ module npu_complex_datapath (
             MEM_REQ_MASK:
               mask_value_o <= mem_rsp_mask_nonzero_o;
             MEM_REQ_SRC0:
-              src0_value_o <= mem_rsp_element_o[31:0];
+              src0_value_o <= loaded_element[31:0];
             MEM_REQ_SRC1:
-              src1_value_o <= mem_rsp_element_o[31:0];
+              src1_value_o <= loaded_element[31:0];
             MEM_REQ_SRC2:
-              src2_value_o <= mem_rsp_element_o[31:0];
+              src2_value_o <= loaded_element[31:0];
             default: begin end
           endcase
         end

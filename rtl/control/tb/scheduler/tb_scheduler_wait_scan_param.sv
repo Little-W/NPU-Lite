@@ -70,7 +70,7 @@ module tb_scheduler_wait_scan_param #(
       @(negedge clk);
       cfe_cmd_valid = 1'b0;
       cfe_cmd = 128'd0;
-      while (dut.cmd_admit_valid_q) @(negedge clk);
+      while (dut.dispatch_frontend_rsp.cmd_admit_valid_q) @(negedge clk);
     end
   endtask
 

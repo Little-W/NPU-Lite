@@ -92,6 +92,8 @@ module npu_reconfigurable_matrix_vector_array #(
   npu_matrix_operand_step_t [3:0] operand_step_q;
   logic operand_pipe_valid;
   logic operand_pipe_ready;
+  wire step_accept = step_valid_i && step_ready_o;
+  wire load_accept = accum_load_valid_i && accum_load_ready_o;
   wire physical_issue = step_accept || (step_phase_q != 2'd0);
 
   // One complete four-PE step per cycle. This standard register FIFO cuts
@@ -106,9 +108,6 @@ module npu_reconfigurable_matrix_vector_array #(
     .s_data_i(operand_step_d), .m_valid_o(operand_pipe_valid),
     .m_ready_i(1'b1), .m_data_o(operand_step_q), .empty_after_o()
   );
-  wire step_accept = step_valid_i && step_ready_o;
-  wire load_accept = accum_load_valid_i && accum_load_ready_o;
-
   always_ff @(posedge clk_i or negedge reset_n) begin
     if (!reset_n) begin
       topology_q <= TOPOLOGY_4X4;

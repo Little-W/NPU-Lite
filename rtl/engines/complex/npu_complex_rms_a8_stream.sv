@@ -36,9 +36,6 @@ module npu_complex_rms_a8_stream #(
   output logic [47:0]   done_fault_addr_o,
   output logic [63:0]   done_progress_o,
 
-  output logic          write_intent_o,
-  output logic [19:0]   write_intent_addr_o,
-
   output logic          l1_req_valid_o,
   input  logic          l1_req_ready_i,
   output logic          l1_req_write_o,
@@ -49,28 +46,6 @@ module npu_complex_rms_a8_stream #(
   output logic          l1_rsp_ready_o,
   input  logic [63:0]   l1_rsp_rdata_i,
   input  logic [2:0]    l1_rsp_status_i,
-
-  output logic          fma0_req_valid_o,
-  input  logic          fma0_req_ready_i,
-  output logic [31:0]   fma0_req_a_o,
-  output logic [31:0]   fma0_req_b_o,
-  output logic [31:0]   fma0_req_c_o,
-  output logic [22:0]   fma0_req_tag_o,
-  input  logic          fma0_rsp_valid_i,
-  output logic          fma0_rsp_ready_o,
-  input  logic [31:0]   fma0_rsp_result_i,
-  input  logic [22:0]   fma0_rsp_tag_i,
-
-  output logic          fma1_req_valid_o,
-  input  logic          fma1_req_ready_i,
-  output logic [31:0]   fma1_req_a_o,
-  output logic [31:0]   fma1_req_b_o,
-  output logic [31:0]   fma1_req_c_o,
-  output logic [22:0]   fma1_req_tag_o,
-  input  logic          fma1_rsp_valid_i,
-  output logic          fma1_rsp_ready_o,
-  input  logic [31:0]   fma1_rsp_result_i,
-  input  logic [22:0]   fma1_rsp_tag_i,
 
   output logic          math_req_valid_o,
   input  logic          math_req_ready_i,
@@ -89,31 +64,7 @@ module npu_complex_rms_a8_stream #(
   localparam logic [31:0] QNORM_MAGIC = 32'h314d_4e51;
   localparam logic [31:0] SCALE_FLOOR = 32'h3380_0000;
   localparam logic [31:0] ONE_OVER_127 = 32'h3c01_0204;
-  localparam logic [3:0] MATH_RSQRT = 4'd5;
-  localparam logic [3:0] MATH_MUL = 4'd6;
-  localparam logic [3:0] MATH_DIV = 4'd7;
-  localparam logic [3:0] MATH_ADD = 4'd8;
-  localparam logic [3:0] MATH_RECIP = 4'd10;
-  localparam logic [1:0] FP_ALU_SUB = 2'd1;
-  localparam logic [1:0] FP_ALU_MUL = 2'd2;
-
-  typedef enum logic [5:0] {
-    ST_IDLE,
-    ST_STATE0_REQ, ST_STATE0_RSP,
-    ST_STATE1_REQ, ST_STATE1_RSP,
-    ST_STATE2_REQ, ST_STATE2_RSP,
-    ST_QPARAM_REQ, ST_QPARAM_RSP,
-    ST_CLEAR_READY_REQ, ST_CLEAR_READY_RSP,
-    ST_PASS1,
-    ST_MATH_REQ, ST_MATH_RSP,
-    ST_INT_TO_FP32_CAPTURE,
-    ST_INT_TO_FP32_LEADING,
-    ST_INT_TO_FP32_ROUND,
-    ST_INT_TO_FP32_PACK,
-    ST_PASS2,
-    ST_META_REQ, ST_META_RSP,
-    ST_DONE
-  } state_t;
+  import npu_complex_rms_a8_pkg::*;
 
   state_t state_q;
   logic [19:0] src_base_q, gamma_base_q, state_base_q;
@@ -148,17 +99,14 @@ module npu_complex_rms_a8_stream #(
   logic [13:0] progress_q;
   logic error_q;
 
-  // The hot row loops are counter-driven request/response pipelines.  The
-  // controller state only marks row-level protocol boundaries; it does not
-  // serialize every L1 request or arithmetic lane.
+  // 行内热点循环由计数器和请求/响应流水驱动；状态机仅标记行级协议边界，
+  // 不会把每次 L1 访问或每条算术 lane 串行化。
   logic [13:0] pass_issue_q;
   logic [12:0] pass1_reduce_q;
   logic [12:0] pass2_pair_rsp_q;
-  // Pass 1 already fetches every source/gamma beat. Keep those beats in
-  // RAM-inferable arrays so pass 2 does not re-arbitrate the same L1 lines.
-  // 4864 INT16 elements is the architectural maximum (1216 beats).
-  // The state machine never reads beyond group_count_q. A deployment-selected
-  // depth must be a power of two and large enough for the descriptor length.
+  // Pass 1 已读取全部 source/gamma beat；缓存到可推断 RAM 的数组，避免 Pass 2
+  // 再次仲裁读取相同 L1 行。4864 个 INT16 是当前架构上限（1216 beat）。
+  // 状态机按 group_count_q 限制读地址；部署选择的深度必须是 2 的幂，且覆盖描述符长度。
   localparam int unsigned CACHE_ADDR_W = $clog2(CACHE_DEPTH);
   localparam logic [13:0] CACHE_ELEMENTS = CACHE_DEPTH * 4;
   logic [12:0] pass2_cache_issue_q;
@@ -203,51 +151,7 @@ module npu_complex_rms_a8_stream #(
   logic [3:0] math_operation;
   logic [31:0] math_operand0, math_operand1, math_result;
 
-  function automatic logic fp32_positive_finite(input logic [31:0] value);
-    return !value[31] && value[30:0] != 0 && value[30:23] != 8'hff;
-  endfunction
 
-  function automatic logic [31:0] uint64_to_fp32(input logic [63:0] value);
-    integer bit_index;
-    integer leading;
-    integer shift;
-    logic found;
-    logic [22:0] shifted_fraction;
-    logic [63:0] remainder;
-    logic [63:0] halfway;
-    logic [22:0] rounded_fraction;
-    logic round_up;
-    logic [7:0] exponent;
-    begin
-      leading = 0;
-      found = 1'b0;
-      for (bit_index = 63; bit_index >= 0; bit_index = bit_index - 1) begin
-        if (!found && value[bit_index]) begin
-          leading = bit_index;
-          found = 1'b1;
-        end
-      end
-      if (!found) begin
-        uint64_to_fp32 = 32'd0;
-      end else if (leading <= 23) begin
-        shifted_fraction = 23'(value << (23 - leading));
-        uint64_to_fp32 = {1'b0, 8'(127 + leading), shifted_fraction};
-      end else begin
-        shift = leading - 23;
-        shifted_fraction = 23'(value >> shift);
-        remainder = value & ((64'd1 << shift) - 1'b1);
-        halfway = 64'd1 << (shift - 1);
-        round_up = remainder > halfway ||
-                   (remainder == halfway && shifted_fraction[0]);
-        rounded_fraction = shifted_fraction + {22'd0, round_up};
-        exponent = 8'(127 + leading);
-        if (round_up && shifted_fraction == 23'h7f_ffff)
-          uint64_to_fp32 = {1'b0, exponent + 1'b1, 23'd0};
-        else
-          uint64_to_fp32 = {1'b0, exponent, rounded_fraction};
-      end
-    end
-  endfunction
 
   logic [5:0] int_to_fp32_leading_comb;
   logic [5:0] int_to_fp32_shift_comb;
@@ -280,22 +184,8 @@ module npu_complex_rms_a8_stream #(
     end
   end
 
-  function automatic logic q31_valid(input logic [31:0] value);
-    integer fixed_shift;
-    begin
-      fixed_shift = 157 - integer'(value[30:23]);
-      q31_valid = fp32_positive_finite(value) &&
-                  fixed_shift >= 1 && fixed_shift <= 63;
-    end
-  endfunction
 
-  function automatic logic [31:0] q31_multiplier(input logic [22:0] fraction);
-    return {1'b0, 1'b1, fraction, 7'd0};
-  endfunction
 
-  function automatic logic [7:0] q31_shift(input logic [7:0] exponent);
-    return 8'(157 - integer'(exponent));
-  endfunction
 
   logic [32:0] pair_sumsq;
   logic [31:0] source_square_q [0:3];
@@ -535,19 +425,6 @@ module npu_complex_rms_a8_stream #(
   assign math_operand0_o = math_operand0;
   assign math_operand1_o = math_operand1;
   assign math_result = math_result_i;
-  assign fma0_req_valid_o = 1'b0;
-  assign fma0_req_a_o = 32'd0;
-  assign fma0_req_b_o = 32'd0;
-  assign fma0_req_c_o = 32'd0;
-  assign fma0_req_tag_o = 23'd0;
-  assign fma0_rsp_ready_o = 1'b0;
-  assign fma1_req_valid_o = 1'b0;
-  assign fma1_req_a_o = 32'd0;
-  assign fma1_req_b_o = 32'd0;
-  assign fma1_req_c_o = 32'd0;
-  assign fma1_req_tag_o = 23'd0;
-  assign fma1_rsp_ready_o = 1'b1;
-
   wire [13:0] pass_item_count = {group_count_q, 1'b0};
   wire [10:0] output_beat_count = {1'b0, length_q[12:3]} +
       {10'd0, |length_q[2:0]};
@@ -634,8 +511,6 @@ module npu_complex_rms_a8_stream #(
     endcase
   end
 
-  assign write_intent_o = l1_req_valid_o && l1_req_write_o;
-  assign write_intent_addr_o = l1_req_addr_o;
   wire l1_request_fire = l1_req_valid_o && l1_req_ready_i;
   wire l1_response_fire = l1_rsp_valid_i && l1_rsp_ready_o;
 
@@ -1162,6 +1037,4 @@ module npu_complex_rms_a8_stream #(
       $error("RMS_A8 CACHE_DEPTH must be a power of two in [2, 2048]");
   end
 
-  wire unused_fma_inputs = ^{fma0_rsp_tag_i, fma1_req_ready_i,
-      fma1_rsp_valid_i, fma1_rsp_result_i, fma1_rsp_tag_i};
 endmodule

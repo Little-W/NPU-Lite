@@ -13,13 +13,28 @@ file mkdir $out
 set_param general.maxThreads 2
 set sources [list \
   $root/rtl/npu_rtl_pkg.sv \
+  $root/rtl/control/frontend/npu_inline_desc_decode_pkg.sv \
+  $root/rtl/control/frontend/npu_inline_complex_desc_decode.sv \
   $root/rtl/control/frontend/npu_inline_desc_decode.sv \
+  $root/rtl/control/scheduler/npu_task_scheduler_pkg.sv \
+  $root/rtl/control/scheduler/npu_task_scheduler_partition_pkg.sv \
+  $root/rtl/control/scheduler/npu_task_engine_completion.sv \
   $root/rtl/control/scheduler/npu_event_table_sync.sv \
   $root/rtl/control/scheduler/npu_task_cmd_sync_mem.sv \
   $root/rtl/control/scheduler/npu_task_desc_sync_mem.sv \
   $root/rtl/control/scheduler/npu_scheduler_status_ram.sv \
   $root/rtl/control/scheduler/npu_scheduler_result_ram.sv \
   $root/rtl/control/scheduler/npu_scheduler_result_store.sv \
+  $root/rtl/control/scheduler/npu_task_result_readback.sv \
+  $root/rtl/control/scheduler/npu_task_scheduler_oldest_scan.sv \
+  $root/rtl/control/scheduler/npu_task_scheduler_dispatch_scan.sv \
+  $root/rtl/control/scheduler/npu_task_fence_scan.sv \
+  $root/rtl/control/scheduler/npu_task_event_admission_check.sv \
+  $root/rtl/control/scheduler/npu_task_event_write_arbiter.sv \
+    $root/rtl/control/scheduler/npu_task_scheduler_control_transaction.sv \
+  $root/rtl/control/scheduler/npu_task_scheduler_event_admission.sv \
+  $root/rtl/control/scheduler/npu_task_scheduler_dispatch_frontend.sv \
+  $root/rtl/control/scheduler/npu_task_scheduler_lifecycle.sv \
   $root/rtl/control/scheduler/npu_task_scheduler.sv \
   $harness]
 set snapshots {}

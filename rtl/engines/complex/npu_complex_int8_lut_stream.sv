@@ -96,8 +96,6 @@ module npu_complex_int8_lut_stream (
       (prefer_write_q || !read_candidate);
   wire request_fire = l1_req_valid_o && l1_req_ready_i;
   wire response_fire = l1_rsp_valid_i && l1_rsp_ready_o && tag_m_valid;
-  wire read_response = state_q == ST_RUN && tag_m_valid && !tag_is_write &&
-      l1_rsp_valid_i;
 
   assign lut_index0_o = l1_rsp_rdata_i[7:0] ^ 8'h80;
   assign lut_index1_o = l1_rsp_rdata_i[15:8] ^ 8'h80;

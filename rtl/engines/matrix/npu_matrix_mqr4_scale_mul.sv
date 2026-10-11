@@ -13,7 +13,6 @@ module npu_matrix_mqr4_scale_mul #(
   output logic signed [94:0] result_o, output logic overflow_o
 );
   logic stage0_valid_q, stage1_valid_q, stage2_valid_q;
-  logic narrow_q, negative_q;
   logic [63:0] magnitude_q;
   logic [23:0] multiplier_q;
   logic [55:0] low_product_q, high_product_q;
@@ -81,12 +80,13 @@ module npu_matrix_mqr4_scale_mul #(
       end
     end
   end else begin : g_single
+  logic negative_q;
+
   always_ff @(posedge clk_i or negedge reset_n) begin
     if (!reset_n) begin
       stage0_valid_q <= 1'b0;
       stage1_valid_q <= 1'b0;
       stage2_valid_q <= 1'b0;
-      narrow_q <= 1'b0;
       negative_q <= 1'b0;
       magnitude_q <= 64'd0;
       multiplier_q <= 24'd0;
@@ -111,7 +111,6 @@ module npu_matrix_mqr4_scale_mul #(
           magnitude_q <= start_magnitude;
           multiplier_q <= multiplier_i[30:7];
           negative_q <= value_i[63];
-          narrow_q <= narrow_i;
           overflow_o <= 1'b0;
         end
       end

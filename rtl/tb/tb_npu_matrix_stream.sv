@@ -859,7 +859,7 @@ module tb_npu_matrix_stream;
             MATRIX_M * MATRIX_N
           );
         if (done_count + 1 < TOTAL_TASKS) begin
-          if (u_scheduler.matrix_dispatch_valid_q)
+          if (u_scheduler.lifecycle_rsp.matrix_dispatch_valid_q)
             matrix_prefetch_hit_count <=
               matrix_prefetch_hit_count + 1;
           gap_tracking_q <= 1'b1;
@@ -896,18 +896,18 @@ module tb_npu_matrix_stream;
         gap_tracking_q &&
         !(matrix_task_valid && matrix_task_ready)
       ) begin
-        if (u_scheduler.decode_scan_active_q)
+        if (u_scheduler.lifecycle_rsp.decode_scan_active_q)
           gap_decode_scan_q <= gap_decode_scan_q + 1;
-        if (u_scheduler.decode_pending_valid_q)
+        if (u_scheduler.lifecycle_rsp.decode_pending_valid_q)
           gap_decode_pending_q <= gap_decode_pending_q + 1;
-        if (u_scheduler.matrix_dispatch_valid_q)
+        if (u_scheduler.lifecycle_rsp.matrix_dispatch_valid_q)
           gap_dispatch_buffer_q <= gap_dispatch_buffer_q + 1;
         if (u_scheduler.matrix_active_q)
           gap_scheduler_active_q <= gap_scheduler_active_q + 1;
         if (
-          !u_scheduler.decode_scan_active_q &&
-          !u_scheduler.decode_pending_valid_q &&
-          !u_scheduler.matrix_dispatch_valid_q &&
+          !u_scheduler.lifecycle_rsp.decode_scan_active_q &&
+          !u_scheduler.lifecycle_rsp.decode_pending_valid_q &&
+          !u_scheduler.lifecycle_rsp.matrix_dispatch_valid_q &&
           !u_scheduler.matrix_active_q
         )
           gap_other_q <= gap_other_q + 1;
@@ -922,7 +922,7 @@ module tb_npu_matrix_stream;
         )
           matrix_idle_pending_cycles <=
             matrix_idle_pending_cycles + 1;
-        if (u_scheduler.decode_scan_active_q)
+        if (u_scheduler.lifecycle_rsp.decode_scan_active_q)
           scheduler_decode_cycles <= scheduler_decode_cycles + 1;
       end
 

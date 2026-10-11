@@ -149,7 +149,7 @@ module tb_npu_matrix_mqr4_long_group #(parameter bit W4A8_PROFILE = 1'b0);
   ) dut (
     .clk_i(clk), .reset_n(reset_n),
     .task_valid_i(task_valid), .task_ready_o(task_ready),
-    .opcode_i(opcode), .command_id_i(command_id), .desc_i(desc),
+    .opcode_i(opcode), .desc_i(desc),
     .task_outer_supported_o(), .local_psum_valid_o(),
     .matrix_pe_issue_o(matrix_pe_issue), .matrix_compute_window_cycles_o(perf_window),
     .matrix_active_step_cycles_o(perf_steps), .matrix_active_pe_slots_o(perf_active_slots),
@@ -487,21 +487,21 @@ module tb_npu_matrix_mqr4_long_group #(parameter bit W4A8_PROFILE = 1'b0);
       while (!done_valid && timeout < 100000) begin
         @(posedge clk); timeout++;
       end
-      if (!done_valid) $fatal(1,"MQR4 task timeout state=%0d",dut.u_mqr4_controller.state_q);
+      if (!done_valid) $fatal(1,"MQR4 task timeout state=%0d",dut.u_mqr4_controller.control_q.state_q);
       if (done_status != NPU_STATUS_SUCCESS)
         $fatal(1,"MQR4 status=%0d fault=%h state=%0d valid=%0d rows=%0d row=%0d n=%0d k=%0d tiles=%0d cols=%0d phase=%0d first/last=%0d/%0d accum/reduce/final=%0d/%0d/%0d counts=%0d/%0d prog=%0d statecnt=%0d stateflags=%h bytes(src/act/wide/shift/state/sum/scale/out)=%0d/%0d/%0d/%0d/%0d/%0d/%0d/%0d",
-               done_status,done_fault_addr,dut.u_mqr4_controller.state_q,
+               done_status,done_fault_addr,dut.u_mqr4_controller.control_q.state_q,
                dut.u_mqr4_controller.desc_valid,dut.u_mqr4_controller.desc_rows,
-               dut.u_mqr4_controller.batch_row_q,
+               dut.u_mqr4_controller.control_q.batch_row_q,
                dut.u_mqr4_controller.desc_n,dut.u_mqr4_controller.desc_k,
                dut.u_mqr4_controller.desc_total_tiles,
                dut.u_mqr4_controller.desc_tile_cols,
                dut.u_mqr4_controller.desc_phase,dut.u_mqr4_controller.desc_first,
-               dut.u_mqr4_controller.desc_last,dut.u_mqr4_controller.accum_count_q,
-               dut.u_mqr4_controller.reduce_count_q,dut.u_mqr4_controller.final_count_q,
-               dut.u_mqr4_controller.state_rsp_q,dut.u_mqr4_controller.state_req_q,
-               dut.u_mqr4_controller.progress_q,dut.u_mqr4_controller.state_total_q,
-               dut.u_mqr4_controller.state_flags_q,
+               dut.u_mqr4_controller.desc_last,dut.u_mqr4_controller.control_q.accum_count_q,
+               dut.u_mqr4_controller.control_q.reduce_count_q,dut.u_mqr4_controller.control_q.final_count_q,
+               dut.u_mqr4_controller.control_q.state_rsp_q,dut.u_mqr4_controller.control_q.state_req_q,
+               dut.u_mqr4_controller.control_q.progress_q,dut.u_mqr4_controller.control_q.state_total_q,
+               dut.u_mqr4_controller.control_q.state_flags_q,
                desc['h60*8+:64],desc['h80*8+:64],
                desc['h88*8+:64],desc['ha8*8+:32],desc['hc0*8+:32],
                desc['hd0*8+:32],desc['hb0*8+:32],desc['h78*8+:64]);
@@ -534,7 +534,7 @@ module tb_npu_matrix_mqr4_long_group #(parameter bit W4A8_PROFILE = 1'b0);
       end
       if (!done_valid || done_status != expected_status)
         $fatal(1,"MQR4 status=%0d expected=%0d state=%0d",
-               done_status,expected_status,dut.u_mqr4_controller.state_q);
+               done_status,expected_status,dut.u_mqr4_controller.control_q.state_q);
       @(posedge clk);
     end
   endtask

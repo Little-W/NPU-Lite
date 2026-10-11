@@ -81,7 +81,7 @@ module tb_npu_matrix_mqr4_engine #(parameter bit W4A8_PROFILE = 1'b0);
   ) dut (
     .clk_i(clk), .reset_n(reset_n),
     .task_valid_i(task_valid), .task_ready_o(task_ready),
-    .opcode_i(opcode), .command_id_i(command_id), .desc_i(desc),
+    .opcode_i(opcode), .desc_i(desc),
     .task_outer_supported_o(), .local_psum_valid_o(),
     .matrix_pe_issue_o(matrix_pe_issue), .matrix_compute_window_cycles_o(),
     .matrix_active_step_cycles_o(), .matrix_active_pe_slots_o(),
@@ -143,7 +143,7 @@ module tb_npu_matrix_mqr4_engine #(parameter bit W4A8_PROFILE = 1'b0);
   assign l1_rsp_status = inject_fault && !fault_seen &&
       desc['h58*8 +: 32] == 3 &&
       dut.u_mqr4_controller.sel_final_wide &&
-      dut.u_mqr4_controller.final_wide_rsp_q == 6'(fault_index)
+      dut.u_mqr4_controller.control_q.final_wide_rsp_q == 6'(fault_index)
       ? 3'd2 : model_status;
   always @(posedge clk) begin
     if (!reset_n) begin
@@ -454,21 +454,21 @@ module tb_npu_matrix_mqr4_engine #(parameter bit W4A8_PROFILE = 1'b0);
       while (!done_valid && timeout < 100000) begin
         @(posedge clk); timeout++;
       end
-      if (!done_valid) $fatal(1,"MQR4 task timeout state=%0d",dut.u_mqr4_controller.state_q);
+      if (!done_valid) $fatal(1,"MQR4 task timeout state=%0d",dut.u_mqr4_controller.control_q.state_q);
       if (done_status != NPU_STATUS_SUCCESS)
         $fatal(1,"MQR4 status=%0d fault=%h state=%0d valid=%0d rows=%0d row=%0d n=%0d k=%0d tiles=%0d cols=%0d phase=%0d first/last=%0d/%0d accum/reduce/final=%0d/%0d/%0d counts=%0d/%0d prog=%0d statecnt=%0d stateflags=%h bytes(src/act/wide/shift/state/sum/scale/out)=%0d/%0d/%0d/%0d/%0d/%0d/%0d/%0d",
-               done_status,done_fault_addr,dut.u_mqr4_controller.state_q,
+               done_status,done_fault_addr,dut.u_mqr4_controller.control_q.state_q,
                dut.u_mqr4_controller.desc_valid,dut.u_mqr4_controller.desc_rows,
-               dut.u_mqr4_controller.batch_row_q,
+               dut.u_mqr4_controller.control_q.batch_row_q,
                dut.u_mqr4_controller.desc_n,dut.u_mqr4_controller.desc_k,
                dut.u_mqr4_controller.desc_total_tiles,
                dut.u_mqr4_controller.desc_tile_cols,
                dut.u_mqr4_controller.desc_phase,dut.u_mqr4_controller.desc_first,
-               dut.u_mqr4_controller.desc_last,dut.u_mqr4_controller.accum_count_q,
-               dut.u_mqr4_controller.reduce_count_q,dut.u_mqr4_controller.final_count_q,
-               dut.u_mqr4_controller.state_rsp_q,dut.u_mqr4_controller.state_req_q,
-               dut.u_mqr4_controller.progress_q,dut.u_mqr4_controller.state_total_q,
-               dut.u_mqr4_controller.state_flags_q,
+               dut.u_mqr4_controller.desc_last,dut.u_mqr4_controller.control_q.accum_count_q,
+               dut.u_mqr4_controller.control_q.reduce_count_q,dut.u_mqr4_controller.control_q.final_count_q,
+               dut.u_mqr4_controller.control_q.state_rsp_q,dut.u_mqr4_controller.control_q.state_req_q,
+               dut.u_mqr4_controller.control_q.progress_q,dut.u_mqr4_controller.control_q.state_total_q,
+               dut.u_mqr4_controller.control_q.state_flags_q,
                desc['h60*8+:64],desc['h80*8+:64],
                desc['h88*8+:64],desc['ha8*8+:32],desc['hc0*8+:32],
                desc['hd0*8+:32],desc['hb0*8+:32],desc['h78*8+:64]);
@@ -502,7 +502,7 @@ module tb_npu_matrix_mqr4_engine #(parameter bit W4A8_PROFILE = 1'b0);
       observed_fault = done_fault_addr;
       if (!done_valid || done_status != expected_status)
         $fatal(1,"MQR4 status=%0d expected=%0d state=%0d",
-               done_status,expected_status,dut.u_mqr4_controller.state_q);
+               done_status,expected_status,dut.u_mqr4_controller.control_q.state_q);
       @(posedge clk);
     end
   endtask
@@ -592,11 +592,11 @@ module tb_npu_matrix_mqr4_engine #(parameter bit W4A8_PROFILE = 1'b0);
                   expected_dot[column];
     if (maximum != 48000 || expected_shift != 61)
       $fatal(1,"reference maximum/shift got max=%0d shift=%0d global=%h s0=%h/%h s1=%h/%h scaled=%h threshold=%h",
-             maximum,expected_shift,dut.u_mqr4_controller.global_max_q,
+             maximum,expected_shift,dut.u_mqr4_controller.control_q.global_max_q,
              read_u64(SUMMARY_BASE+16),read_u64(SUMMARY_BASE+24),
              read_u64(SUMMARY_BASE+48),read_u64(SUMMARY_BASE+56),
-             dut.u_mqr4_controller.scaled_max_q,
-             dut.u_mqr4_controller.scale_threshold_q);
+             dut.u_mqr4_controller.control_q.scaled_max_q,
+             dut.u_mqr4_controller.control_q.scale_threshold_q);
 
     make_desc(3,0,16,1,WIDE0_BASE,SHIFT0_BASE);
     if (inject_fault) begin

@@ -98,6 +98,7 @@ module npu_complex_online_softmax_pv #(
   logic value_prefetch_q;
   logic math_inflight_q;
   logic [1:0] value_stage_q;
+  wire response_fire = l1_rsp_valid_i && l1_rsp_ready_o;
   wire value_response_event = value_prefetch_q &&
       value_stage_q == VALUE_RSP && response_fire;
   wire value_commit_event = value_prefetch_q && value_stage_q == VALUE_COMMIT;
@@ -109,7 +110,8 @@ module npu_complex_online_softmax_pv #(
   logic       int16_mode_q;
   logic [3:0] score_exponent_q;
   logic [5:0] value_exponent_q;
-  logic [7:0] length_q, valid_length_q, index_q;
+  // 实际参与归约的元素数，尾部 padding 不进入 Softmax/PV。
+  logic [7:0] valid_length_q, index_q;
   logic [5:0] lane_q;
   logic [19:0] src0_base_q, src1_base_q, dst_base_q;
   logic [31:0] running_max_q, running_sum_q, merged_max_q, chunk_max_q;
@@ -134,7 +136,8 @@ module npu_complex_online_softmax_pv #(
   logic [3:0][3:0] lane_num_bank_read_addr;
   logic lane_num_bank_read_valid;
   logic [5:0] lane_num_read_index;
-  logic [5:0] lane_num_output_index_q;
+  // 四个 bank 轮转写回，只需保存 bank 编号。
+  logic [1:0] lane_num_output_index_q;
   logic [3:0] lane_num_bank_valid_q;
   /* Four banks hold one 64-element value row and are overwritten in place
    * with the PV products. The synchronous RAMs let four lanes read/write one
@@ -167,10 +170,8 @@ module npu_complex_online_softmax_pv #(
   logic [3:0] math_operation;
   logic [31:0] math_operand0, math_operand1;
   wire math_rsp_valid = math_rsp_valid_i;
-  wire math_rsp_ready = math_rsp_ready_o;
   wire [31:0] math_rsp_result = math_result_i;
   logic [3:0] vec_fma_s_ready, vec_fma_m_valid;
-  logic [3:0] vec_fma_m_ready;
   logic [63:0] vec_fma_m_result [0:3];
   logic [5:0] vec_fma_m_tag [0:3];
 
@@ -258,7 +259,6 @@ module npu_complex_online_softmax_pv #(
 
   wire task_start = task_valid_i && task_ready_o;
   wire request_fire = l1_req_valid_o && l1_req_ready_i;
-  wire response_fire = l1_rsp_valid_i && l1_rsp_ready_o;
   wire score_read_kind = read_kind_q == RD_SCORE ||
                          read_kind_q == RD_LANE_SCORE ||
                          read_kind_q == RD_SUM_SCORE;
@@ -275,10 +275,6 @@ module npu_complex_online_softmax_pv #(
           {2'd0,score_exponent_q},1'b0)
       : (cache_score_byte_offset[2]
           ? score_cache_word_q[63:32] : score_cache_word_q[31:0]);
-  wire [31:0] cached_num_value = read_addr[2]
-      ? num_cache_word_q[63:32] : num_cache_word_q[31:0];
-  wire read_response_event = (state_q == ST_READ_RSP &&
-      (cache_response_q || response_fire)) || value_response_event;
   wire [19:0] read_addr =
       (read_kind_q == RD_SCORE || read_kind_q == RD_LANE_SCORE ||
        read_kind_q == RD_SUM_SCORE)
@@ -297,6 +293,10 @@ module npu_complex_online_softmax_pv #(
         ? num_read_addr_q :
        (read_kind_q == RD_MAX ? dst_base_q + 20'd8 :
        read_kind_q == RD_SUM ? dst_base_q + 20'd12 : dst_base_q);
+  wire [31:0] cached_num_value = read_addr[2]
+      ? num_cache_word_q[63:32] : num_cache_word_q[31:0];
+  wire read_response_event = (state_q == ST_READ_RSP &&
+      (cache_response_q || response_fire)) || value_response_event;
   wire num_cache_hit = num_cache_valid_q && num_read_kind &&
       num_cache_beat_q == read_addr[19:3];
   wire request_cache_hit = score_cache_hit || num_cache_hit;
@@ -526,12 +526,11 @@ module npu_complex_online_softmax_pv #(
           .s_a_i32_i(1'b0), .s_a_fraction_bits_i(5'd0),
           .s_tag_i(vector_base_q),
           .m_valid_o(vec_fma_m_valid[vec_lane]),
-          .m_ready_i(vec_fma_m_ready[vec_lane]),
+          .m_ready_i(1'b1),
           .m_result_o(vec_fma_m_result[vec_lane]),
           .m_tag_o(vec_fma_m_tag[vec_lane])
         );
       end
-      assign vec_fma_m_ready[vec_lane] = 1'b1;
     end
   endgenerate
 
@@ -543,7 +542,7 @@ module npu_complex_online_softmax_pv #(
       math_inflight_q <= 1'b0;
       write_kind_q <= WR_MAGIC; mode_q <= 0; int16_mode_q <= 1'b0;
       score_exponent_q <= 4'd0; value_exponent_q <= 6'd0;
-      length_q <= 0; valid_length_q <= 0; index_q <= 0;
+      valid_length_q <= 0; index_q <= 0;
       lane_q <= 0; src0_base_q <= 0; src1_base_q <= 0; dst_base_q <= 0;
       vector_base_q <= 0;
       running_max_q <= 32'hff80_0000; running_sum_q <= 0; merged_max_q <= 32'hff80_0000;
@@ -568,7 +567,7 @@ module npu_complex_online_softmax_pv #(
       status_q <= NPU_STATUS_SUCCESS; fault_addr_q <= 0; progress_q <= 0;
       lane_num_valid_q <= 64'd0;
       lane_num_bank_valid_q <= 4'd0;
-      lane_num_output_index_q <= 6'd0;
+      lane_num_output_index_q <= 2'd0;
       vector_issue_count_q <= 0;
       vector_base_q <= 0;
     end else begin
@@ -582,7 +581,7 @@ module npu_complex_online_softmax_pv #(
         status_q <= (desc_valid_i && length_i != 0 && length_i <= 8'd128 &&
                      valid_length_i != 0 && valid_length_i <= length_i &&
                      stats_mode_i <= 2) ? NPU_STATUS_SUCCESS : NPU_STATUS_BAD_DESC;
-        mode_q <= stats_mode_i; length_q <= length_i;
+        mode_q <= stats_mode_i;
         valid_length_q <= valid_length_i; src0_base_q <= src0_base_i;
         src1_base_q <= src1_base_i; dst_base_q <= dst_base_i;
         int16_mode_q <= int16_mode_i;
@@ -632,7 +631,7 @@ module npu_complex_online_softmax_pv #(
           score_max_int16_q <= response_score_i16;
         end
         if (lane_num_bank_read_valid) begin
-          lane_num_output_index_q <= lane_num_read_index;
+          lane_num_output_index_q <= lane_num_read_index[1:0];
           for (init_lane = 0; init_lane < 4; init_lane = init_lane + 1)
             lane_num_bank_valid_q[init_lane] <=
                 lane_num_valid_q[{lane_num_read_index[5:2], 2'(init_lane)}];

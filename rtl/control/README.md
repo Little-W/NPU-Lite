@@ -18,6 +18,7 @@ in `cmd[39:0]`; `cmd[79:40]` is zero. The frontend fetches the complete
 | `frontend/npu_cmd_fifo_payload_ram.sv` | Stores assembled 128-bit commands in two synchronous payload banks |
 | `frontend/npu_cmd_frontend.sv` | Reassembles two 64-bit beats into one instruction, checks the header and duplicate command IDs, and manages the command FIFO |
 | `frontend/npu_inline_desc_decode.sv` | Checks the inline payload and expands it into the internal engine request structure |
+| `frontend/npu_inline_complex_desc_decode.sv` | Expands Complex-family inline commands into their engine descriptor and validates Complex-specific fields |
 | `frontend/npu_external_desc_loader.sv` | Fetches descriptor-only 256-byte records through MIF, splitting bursts at 4 KiB boundaries |
 | `scheduler/npu_event_table_sync.sv` | Implements the five-read-port Event Table as replicated synchronous memories with one common write |
 | `scheduler/npu_task_cmd_sync_mem.sv` | Stores accepted 128-bit command payloads for the task table |
@@ -25,6 +26,7 @@ in `cmd[39:0]`; `cmd[79:40]` is zero. The frontend fetches the complete
 | `scheduler/npu_scheduler_status_ram.sv` | Stores one engine bank's compact four-bit terminal-status shadow for FENCE scanning |
 | `scheduler/npu_scheduler_result_ram.sv` | Stores one engine bank's terminal result payload in three asynchronous-read replicas |
 | `scheduler/npu_scheduler_result_store.sv` | Combines four engine-local result banks and four compact FENCE-status banks |
+| `scheduler/npu_task_scheduler_dispatch_scan.sv` | Selects and revalidates the oldest ready task before command-memory fetch |
 | `scheduler/npu_task_scheduler.sv` | Resolves dependencies, dispatches ready tasks, and records terminal results |
 | `system/npu_lsc.sv` | Implements 64-bit control registers, first-fault state, interrupt state, reset drain control, and exported configuration |
 | `system/npu_crg.sv` | Synchronizes reset release, qualifies local clock enables, and acknowledges an idle DVFS request |

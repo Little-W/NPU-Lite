@@ -157,12 +157,7 @@ module npu_single_core_top #(
 
     import npu_rtl_pkg::*;
 
-    localparam int unsigned L1_CLIENTS = 7;
-
     logic crg_core_reset_n;
-    logic crg_noc_reset_n;
-    logic core_clk_gated;
-    logic noc_clk_gated;
     logic internal_soft_reset_pulse;
     logic internal_soft_reset_done_q;
     logic functional_reset_n;
@@ -285,103 +280,9 @@ module npu_single_core_top #(
     logic [3:0] eng_abort;
     logic [3:0] engine_quiescent;
 
-    logic dma_l1_req_valid;
-    logic dma_l1_req_ready;
-    logic dma_l1_req_write;
-    logic [20:0] dma_l1_req_addr;
-    logic [63:0] dma_l1_req_wdata;
-    logic [7:0] dma_l1_req_wstrb;
-    logic dma_l1_rsp_valid;
-    logic dma_l1_rsp_ready;
-    logic [63:0] dma_l1_rsp_rdata;
-    logic [2:0] dma_l1_rsp_status;
-    logic dma_copy_l1_req_valid;
-    logic dma_copy_l1_req_ready;
-    logic [20:0] dma_copy_l1_req_addr;
-    logic [63:0] dma_copy_l1_req_wdata;
-    logic [7:0] dma_copy_l1_req_wstrb;
-    logic dma_copy_l1_rsp_valid;
-    logic dma_copy_l1_rsp_ready;
-    logic [2:0] dma_copy_l1_rsp_status;
-
-    logic [1:0] mv_l1_req_valid;
-    logic [1:0] mv_l1_req_ready;
-    logic [1:0] mv_l1_req_write;
-    logic [39:0] mv_l1_req_addr;
-    logic [127:0] mv_l1_req_wdata;
-    logic [15:0] mv_l1_req_wstrb;
-    logic [1:0] mv_l1_rsp_valid;
-    logic [1:0] mv_l1_rsp_ready;
-    logic [127:0] mv_l1_rsp_rdata;
-    logic [5:0] mv_l1_rsp_status;
-    logic mv_panel_req_valid;
-    logic mv_panel_req_ready;
-    logic mv_panel_req_write;
-    logic mv_panel_req_b_only;
-    logic mv_panel_req_compact_a;
-    logic [1:0] mv_panel_req_dtype;
-    logic [19:0] mv_panel_req_a_base;
-    logic [19:0] mv_panel_req_b_base;
-    logic [19:0] mv_panel_req_c_base;
-    logic [14:0] mv_panel_req_group;
-    logic [2:0] mv_panel_req_pair;
-    logic [16*64-1:0] mv_panel_req_wdata;
-    logic mv_panel_rsp_valid;
-    logic mv_panel_rsp_ready;
-    logic [32*64-1:0] mv_panel_rsp_rdata;
-    logic [2:0] mv_panel_rsp_status;
-    logic [31:0] mv_bypass_hit_count;
-    logic [31:0] mv_vector_l1_count;
-    logic [2:0] mv_l1_outstanding;
-    logic [1:0] mv_bypass_occupancy;
-    logic mv_protocol_error;
-    logic mv_external_write_valid_q;
-    logic [19:0] mv_external_write_addr_q;
-    logic [7:0] mv_external_write_wstrb_q;
-    logic mv_external_write_hazard_valid;
-    logic [19:0] mv_external_write_hazard_addr;
-    logic mv_external_write_hazard_all;
-    logic [31:0] mv_matrix_pe_grant_count;
-    logic [31:0] mv_vector_pe_grant_count;
-    logic [31:0] mv_matrix_pe_wait_cycle_count;
-    logic [31:0] mv_vector_pe_wait_cycle_count;
-    logic [31:0] mv_pe_conflict_cycle_count;
-    logic [31:0] mv_pe_idle_cycle_count;
-
-    logic complex_l1_req_valid;
-    logic complex_l1_req_ready;
-    logic complex_l1_req_write;
-    logic [19:0] complex_l1_req_addr;
-    logic [63:0] complex_l1_req_wdata;
-    logic [7:0] complex_l1_req_wstrb;
-    logic complex_l1_rsp_valid;
-    logic complex_l1_rsp_ready;
-    logic [63:0] complex_l1_rsp_rdata;
-    logic [2:0] complex_l1_rsp_status;
-    logic complex_l1_write_req_valid;
-    logic complex_l1_write_req_ready;
-    logic [19:0] complex_l1_write_req_addr;
-    logic [63:0] complex_l1_write_req_wdata;
-    logic [7:0] complex_l1_write_req_wstrb;
-    logic complex_l1_write_rsp_valid;
-    logic complex_l1_write_rsp_ready;
-    logic [2:0] complex_l1_write_rsp_status;
-
-    logic [L1_CLIENTS-1:0] unused_l1_write_pending;
-    logic panel_write_pending;
-    logic complex_write_intent;
-    logic [19:0] complex_write_intent_addr;
-    logic [L1_CLIENTS-1:0] l1_req_valid;
-    logic [L1_CLIENTS-1:0] l1_req_ready;
-    logic [L1_CLIENTS-1:0] l1_req_write;
-    logic [L1_CLIENTS*21-1:0] l1_req_addr;
-    logic [L1_CLIENTS*64-1:0] l1_req_wdata;
-    logic [L1_CLIENTS*8-1:0] l1_req_wstrb;
-    logic [L1_CLIENTS-1:0] l1_rsp_valid;
-    logic [L1_CLIENTS-1:0] l1_rsp_ready;
-    logic [L1_CLIENTS*64-1:0] l1_rsp_rdata;
-    logic [L1_CLIENTS*3-1:0] l1_rsp_status;
     logic l1_idle;
+    logic l1_any_req_fire;
+    logic mv_protocol_error;
 
     logic dma_mem_req_valid;
     logic dma_mem_req_ready;
@@ -442,41 +343,8 @@ module npu_single_core_top #(
     logic [63:0] descriptor_mem_rsp_rdata;
     logic [2:0] descriptor_mem_rsp_status;
 
-    logic control_mif_req_valid;
-    logic control_mif_req_ready;
-    logic control_mif_req_write;
-    logic [47:0] control_mif_req_addr;
-    logic [63:0] control_mif_req_wdata;
-    logic [7:0] control_mif_req_wstrb;
-    logic [7:0] control_mif_req_burst_len;
-    logic control_mif_rsp_valid;
-    logic control_mif_rsp_ready;
-    logic [63:0] control_mif_rsp_rdata;
-    logic [2:0] control_mif_rsp_status;
-
-    logic mif_req_valid;
-    logic mif_req_ready;
-    logic mif_req_write;
-    logic [47:0] mif_req_addr;
-    logic [63:0] mif_req_wdata;
-    logic [7:0] mif_req_wstrb;
-    logic [7:0] mif_req_burst_len;
-    logic mif_master_req_valid;
-    logic mif_master_req_ready;
-    logic mif_master_req_write;
-    logic [47:0] mif_master_req_addr;
-    logic [63:0] mif_master_req_wdata;
-    logic [7:0] mif_master_req_wstrb;
-    logic [7:0] mif_master_req_burst_len;
-    logic [128:0] mif_req_payload;
-    logic [128:0] mif_master_req_payload;
-    logic unused_mif_req_empty;
-    logic mif_rsp_valid;
-    logic mif_rsp_ready;
-    logic [63:0] mif_rsp_rdata;
-    logic [2:0] mif_rsp_status;
-
     logic mif_idle;
+    logic mif_fabric_activity;
     logic mif_error_valid;
     logic [47:0] mif_error_addr;
     logic [2:0] mif_error_status;
@@ -491,7 +359,6 @@ module npu_single_core_top #(
     logic [7:0] completion_opcode;
     logic [7:0] completion_status;
     logic [47:0] completion_fault_addr;
-    logic [63:0] completion_progress;
     logic completion_irq_success;
     logic completion_irq_error;
     logic lsc_completion_ready;
@@ -505,10 +372,6 @@ module npu_single_core_top #(
     logic ctl_rsp_valid;
     logic ctl_rsp_ready;
     logic [63:0] ctl_rsp_data;
-    logic event_query_found;
-    logic [2:0] event_query_state;
-    logic [11:0] event_query_producer;
-
     logic task_query_valid;
     logic [11:0] task_query_command_id;
     logic task_query_found;
@@ -532,10 +395,7 @@ module npu_single_core_top #(
     logic [47:0] m_axi_addr_base;
     logic [47:0] m_axi_addr_limit;
     logic [19:0] param_l1_base;
-    logic [19:0] param_l1_limit;
-    logic param_lock;
     logic l1_host_access_enable;
-    logic single_step_pulse;
     logic wdt_enable;
     logic [31:0] wdt_timeout_cycles;
     logic wdt_kick;
@@ -545,7 +405,6 @@ module npu_single_core_top #(
     logic [7:0] interface_error_status;
     logic [47:0] interface_error_addr;
     logic scheduler_matrix_done_protocol_error;
-    logic unused_config;
 
     assign functional_reset_n = crg_core_reset_n &&
                                 !internal_soft_reset_pulse;
@@ -561,42 +420,9 @@ module npu_single_core_top #(
     assign core_progress =
         cmd_accepted ||
         (completion_valid && completion_ready) ||
-        (mif_req_valid && mif_req_ready) ||
-        (mif_rsp_valid && mif_rsp_ready) ||
-        (mv_panel_req_valid && mv_panel_req_ready) ||
-        (|(l1_req_valid & l1_req_ready));
-
-    always_comb begin
-        logic [3:0] write_candidates;
-        write_candidates = {
-            complex_write_intent,
-            dma_copy_l1_req_valid && !dma_copy_l1_req_addr[20],
-            dma_l1_req_valid && dma_l1_req_write && !dma_l1_req_addr[20],
-            fe_l1_req_valid && fe_l1_req_write
-        };
-        mv_external_write_hazard_valid = 1'b0;
-        mv_external_write_hazard_addr = 20'd0;
-        mv_external_write_hazard_all =
-            (write_candidates[0] && write_candidates[1]) ||
-            (write_candidates[0] && write_candidates[2]) ||
-            (write_candidates[0] && write_candidates[3]) ||
-            (write_candidates[1] && write_candidates[2]) ||
-            (write_candidates[1] && write_candidates[3]) ||
-            (write_candidates[2] && write_candidates[3]);
-        if (write_candidates[3]) begin
-            mv_external_write_hazard_valid = 1'b1;
-            mv_external_write_hazard_addr = complex_write_intent_addr;
-        end else if (write_candidates[2]) begin
-            mv_external_write_hazard_valid = 1'b1;
-            mv_external_write_hazard_addr = dma_copy_l1_req_addr[19:0];
-        end else if (write_candidates[1]) begin
-            mv_external_write_hazard_valid = 1'b1;
-            mv_external_write_hazard_addr = dma_l1_req_addr[19:0];
-        end else if (write_candidates[0]) begin
-            mv_external_write_hazard_valid = 1'b1;
-            mv_external_write_hazard_addr = fe_l1_req_addr;
-        end
-    end
+        mif_fabric_activity ||
+        panel_request_fire ||
+        l1_any_req_fire;
 
     always_comb begin
         interface_error_valid = 1'b0;
@@ -623,110 +449,20 @@ module npu_single_core_top #(
         end
     end
 
-    assign unused_config = ^{
-        core_clk_gated,
-        noc_clk_gated,
-        crg_noc_reset_n,
-        input_base,
-        weight_base,
-        work_base,
-        output_base,
-        kv_base,
-        param_l1_base,
-        param_l1_limit,
-        param_lock,
-        single_step_pulse,
-        task_occupancy,
-        task_query_valid,
-        task_query_command_id,
-        task_query_found,
-        task_query_state,
-        task_query_status,
-        task_query_fault_addr,
-        task_query_progress,
-        task_query_user_tag,
-        task_query_signal_event,
-        task_query_error_info,
-        task_query_done_flags,
-        event_query_found,
-        event_query_state,
-        event_query_producer,
-        task_ack_valid,
-        task_ack_command_id,
-        task_ack_ready,
-        completion_progress,
-        mv_bypass_hit_count,
-        mv_vector_l1_count,
-        mv_l1_outstanding,
-        mv_bypass_occupancy,
-        mv_matrix_pe_grant_count,
-        mv_vector_pe_grant_count,
-        mv_matrix_pe_wait_cycle_count,
-        mv_vector_pe_wait_cycle_count,
-        mv_pe_conflict_cycle_count,
-        mv_pe_idle_cycle_count
-    };
-
     always_ff @(posedge core_clk_i) begin
         if (!crg_core_reset_n) begin
             internal_soft_reset_done_q <= 1'b0;
             dma_active_id_q <= 12'd0;
             vector_active_id_q <= 12'd0;
             complex_active_id_q <= 12'd0;
-            mv_external_write_valid_q <= 1'b0;
-            mv_external_write_addr_q <= 20'd0;
-            mv_external_write_wstrb_q <= 8'd0;
         end else begin
             internal_soft_reset_done_q <= internal_soft_reset_pulse;
-            mv_external_write_valid_q <= 1'b0;
-            if (dma_task_valid && dma_task_ready) begin
+            if (dma_task_valid && dma_task_ready)
                 dma_active_id_q <= dma_task_command_id;
-            end
-            if (vector_task_valid && vector_task_ready) begin
+            if (vector_task_valid && vector_task_ready)
                 vector_active_id_q <= vector_task_command_id;
-            end
-            if (complex_task_valid && complex_task_ready) begin
+            if (complex_task_valid && complex_task_ready)
                 complex_active_id_q <= complex_task_command_id;
-            end
-            if (
-                fe_l1_req_valid &&
-                fe_l1_req_ready &&
-                fe_l1_req_write
-            ) begin
-                mv_external_write_valid_q <= 1'b1;
-                mv_external_write_addr_q <= fe_l1_req_addr;
-                mv_external_write_wstrb_q <= fe_l1_req_wstrb;
-            end else if (
-                dma_copy_l1_req_valid &&
-                dma_copy_l1_req_ready
-            ) begin
-                mv_external_write_valid_q <= 1'b1;
-                mv_external_write_addr_q <= dma_copy_l1_req_addr[19:0];
-                mv_external_write_wstrb_q <= dma_copy_l1_req_wstrb;
-            end else if (
-                dma_l1_req_valid &&
-                dma_l1_req_ready &&
-                dma_l1_req_write && !dma_l1_req_addr[20]
-            ) begin
-                mv_external_write_valid_q <= 1'b1;
-                mv_external_write_addr_q <= dma_l1_req_addr[19:0];
-                mv_external_write_wstrb_q <= dma_l1_req_wstrb;
-            end else if (
-                complex_l1_write_req_valid &&
-                complex_l1_write_req_ready
-            ) begin
-                mv_external_write_valid_q <= 1'b1;
-                mv_external_write_addr_q <= complex_l1_write_req_addr;
-                mv_external_write_wstrb_q <= complex_l1_write_req_wstrb;
-            end else if (
-                complex_l1_req_valid &&
-                complex_l1_req_ready &&
-                complex_l1_req_write
-            ) begin
-                mv_external_write_valid_q <= 1'b1;
-                mv_external_write_addr_q <= complex_l1_req_addr;
-                mv_external_write_wstrb_q <= complex_l1_req_wstrb;
-            end
         end
     end
 
@@ -741,10 +477,10 @@ module npu_single_core_top #(
         .module_clk_en_i(module_clk_enable),
         .module_idle_i(module_idle),
         .module_clk_active_o(module_clk_active_o),
-        .core_clk_gated_o(core_clk_gated),
-        .noc_clk_gated_o(noc_clk_gated),
+        .core_clk_gated_o(),
+        .noc_clk_gated_o(),
         .core_reset_n_o(crg_core_reset_n),
-        .noc_reset_n_o(crg_noc_reset_n)
+        .noc_reset_n_o()
     );
 
     npu_axi_slave_frontend #(
@@ -976,7 +712,7 @@ module npu_single_core_top #(
         .completion_opcode_o(completion_opcode),
         .completion_status_o(completion_status),
         .completion_fault_addr_o(completion_fault_addr),
-        .completion_progress_o(completion_progress),
+        .completion_progress_o(),
         .completion_irq_success_o(completion_irq_success),
         .completion_irq_error_o(completion_irq_error),
         .axi_ctl_valid_i(ctl_req_valid),
@@ -990,20 +726,20 @@ module npu_single_core_top #(
         .axi_ctl_rsp_data_o(ctl_rsp_data),
         .event_query_valid_i(1'b0),
         .event_query_ref_i(12'd0),
-        .event_query_found_o(event_query_found),
-        .event_query_state_o(event_query_state),
-        .event_query_producer_command_id_o(event_query_producer),
-        .task_query_valid_i(task_query_valid),
-        .task_query_command_id_i(task_query_command_id),
-        .task_query_found_o(task_query_found),
-        .task_query_state_o(task_query_state),
-        .task_query_status_o(task_query_status),
-        .task_query_fault_addr_o(task_query_fault_addr),
-        .task_query_progress_o(task_query_progress),
-        .task_query_user_tag_o(task_query_user_tag),
-        .task_query_signal_event_o(task_query_signal_event),
-        .task_query_error_info_o(task_query_error_info),
-        .task_query_done_flags_o(task_query_done_flags),
+        .event_query_found_o(),
+        .event_query_state_o(),
+        .event_query_producer_command_id_o(),
+        .task_query_valid_i(1'b0),
+        .task_query_command_id_i(12'd0),
+        .task_query_found_o(),
+        .task_query_state_o(),
+        .task_query_status_o(),
+        .task_query_fault_addr_o(),
+        .task_query_progress_o(),
+        .task_query_user_tag_o(),
+        .task_query_signal_event_o(),
+        .task_query_error_info_o(),
+        .task_query_done_flags_o(),
         .task_ack_valid_i(task_ack_valid),
         .task_ack_command_id_i(task_ack_command_id),
         .task_ack_ready_o(task_ack_ready),
@@ -1016,8 +752,6 @@ module npu_single_core_top #(
         .task_occupancy_o(task_occupancy)
     );
 
-    assign task_query_valid = 1'b0;
-    assign task_query_command_id = 12'd0;
     assign task_ack_valid = program_task_ack_valid;
     assign task_ack_command_id = program_task_ack_command_id;
 
@@ -1122,7 +856,7 @@ module npu_single_core_top #(
         .cfe_quiesce_o(cfe_quiesce),
         .ts_quiesce_o(ts_quiesce),
         .eng_abort_o(eng_abort),
-        .single_step_pulse_o(single_step_pulse),
+        .single_step_pulse_o(),
         .internal_soft_reset_pulse_o(internal_soft_reset_pulse),
         .core_idle_o(core_idle_o),
         .program_start_pulse_o(program_start_pulse),
@@ -1159,8 +893,8 @@ module npu_single_core_top #(
         .m_axi_addr_base_o(m_axi_addr_base),
         .m_axi_addr_limit_o(m_axi_addr_limit),
         .param_l1_base_o(param_l1_base),
-        .param_l1_limit_o(param_l1_limit),
-        .param_lock_o(param_lock),
+        .param_l1_limit_o(),
+        .param_lock_o(),
         .l1_host_access_enable_o(l1_host_access_enable),
         .module_clk_enable_o(module_clk_enable)
     );
@@ -1179,507 +913,138 @@ module npu_single_core_top #(
         .wdt_reset_req_o(wdt_reset_req_o)
     );
 
-    npu_dma_engine u_dma_engine (
-        .clk_i(core_clk_i),
-        .reset_n(functional_reset_n),
-        .task_valid_i(dma_task_valid),
-        .task_ready_o(dma_task_ready),
-        .opcode_i(dma_task_opcode),
-        .command_id_i(dma_task_command_id),
-        .desc_i(dma_task_desc),
-        .done_valid_o(dma_done_valid),
-        .done_ready_i(dma_done_ready),
-        .done_status_o(dma_done_status),
-        .done_fault_addr_o(dma_done_fault_addr),
-        .done_progress_o(dma_done_progress),
-        .l1_req_valid_o(dma_l1_req_valid),
-        .l1_req_ready_i(dma_l1_req_ready),
-        .l1_req_write_o(dma_l1_req_write),
-        .l1_req_addr_o(dma_l1_req_addr),
-        .l1_req_wdata_o(dma_l1_req_wdata),
-        .l1_req_wstrb_o(dma_l1_req_wstrb),
-        .l1_rsp_valid_i(dma_l1_rsp_valid),
-        .l1_rsp_ready_o(dma_l1_rsp_ready),
-        .l1_rsp_rdata_i(dma_l1_rsp_rdata),
-        .l1_rsp_status_i(dma_l1_rsp_status),
-        .l1_copy_write_req_valid_o(dma_copy_l1_req_valid),
-        .l1_copy_write_req_ready_i(dma_copy_l1_req_ready),
-        .l1_copy_write_req_addr_o(dma_copy_l1_req_addr),
-        .l1_copy_write_req_data_o(dma_copy_l1_req_wdata),
-        .l1_copy_write_req_strb_o(dma_copy_l1_req_wstrb),
-        .l1_copy_write_rsp_valid_i(dma_copy_l1_rsp_valid),
-        .l1_copy_write_rsp_ready_o(dma_copy_l1_rsp_ready),
-        .l1_copy_write_rsp_status_i(dma_copy_l1_rsp_status),
-        .mif_req_valid_o(dma_mem_req_valid),
-        .mif_req_ready_i(dma_mem_req_ready),
-        .mif_req_write_o(dma_mem_req_write),
-        .mif_req_addr_o(dma_mem_req_addr),
-        .mif_req_wdata_o(dma_mem_req_wdata),
-        .mif_req_wstrb_o(dma_mem_req_wstrb),
-        .mif_req_burst_len_o(dma_mem_req_burst_len),
-        .mif_rsp_valid_i(dma_mem_rsp_valid),
-        .mif_rsp_ready_o(dma_mem_rsp_ready),
-        .mif_rsp_rdata_i(dma_mem_rsp_rdata),
-        .mif_rsp_status_i(dma_mem_rsp_status),
-        .s_axis_eth_rx_tdata_i(s_axis_eth_rx_tdata_i),
-        .s_axis_eth_rx_tkeep_i(s_axis_eth_rx_tkeep_i),
-        .s_axis_eth_rx_tlast_i(s_axis_eth_rx_tlast_i),
-        .s_axis_eth_rx_tvalid_i(s_axis_eth_rx_tvalid_i),
-        .s_axis_eth_rx_tready_o(s_axis_eth_rx_tready_o),
-        .external_axis_start_i(external_axis_dma_start_i),
-        .external_axis_dst_addr_i(external_axis_dma_dst_addr_i),
-        .external_axis_byte_count_i(external_axis_dma_byte_count_i),
-        .external_axis_ready_o(external_axis_dma_ready_o),
-        .external_axis_active_o(external_axis_dma_active_o),
-        .external_axis_done_o(external_axis_dma_done_o),
-        .external_axis_protocol_error_o(external_axis_dma_protocol_error_o),
-        .external_axis_bus_error_o(external_axis_dma_bus_error_o),
-        .external_axis_bus_error_status_o(external_axis_dma_bus_error_status_o),
-        .external_axis_fault_addr_o(external_axis_dma_fault_addr_o)
-    );
+    // DMA、Matrix/Vector、Complex 与多客户端 L1 互连组成一个计算集群。
+    npu_engine_pkg::npu_engine_task_req_t [3:0] engine_task_req;
+    npu_engine_pkg::npu_engine_task_done_t [3:0] engine_task_done;
+    logic [3:0] engine_task_ready, engine_done_ready;
+    logic panel_request_fire;
 
-    npu_matrix_vector_engine #(
-        .RESPONSE_TAG_DEPTH(2),
-        .BYPASS_ENTRIES(2),
-        .SCALAR_ENABLE(MATRIX_SCALAR_ENABLE),
+    assign engine_task_req[0] = {dma_task_valid, dma_task_opcode,
+                                 dma_task_command_id, dma_task_desc};
+    assign engine_task_req[1] = {matrix_task_valid, matrix_task_opcode,
+                                 matrix_task_command_id, matrix_task_desc};
+    assign engine_task_req[2] = {vector_task_valid, vector_task_opcode,
+                                 vector_task_command_id, vector_task_desc};
+    assign engine_task_req[3] = {complex_task_valid, complex_task_opcode,
+                                 complex_task_command_id, complex_task_desc};
+    assign {complex_task_ready, vector_task_ready, matrix_task_ready, dma_task_ready} =
+           engine_task_ready;
+    assign engine_done_ready = {complex_done_ready, vector_done_ready,
+                                matrix_done_ready, dma_done_ready};
+
+    assign dma_done_valid = engine_task_done[0].valid;
+    assign dma_done_status = engine_task_done[0].status;
+    assign dma_done_fault_addr = engine_task_done[0].fault_addr;
+    assign dma_done_progress = engine_task_done[0].progress;
+    assign matrix_done_valid = engine_task_done[1].valid;
+    assign matrix_done_command_id = engine_task_done[1].command_id;
+    assign matrix_done_status = engine_task_done[1].status;
+    assign matrix_done_fault_addr = engine_task_done[1].fault_addr;
+    assign matrix_done_progress = engine_task_done[1].progress;
+    assign vector_done_valid = engine_task_done[2].valid;
+    assign vector_done_status = engine_task_done[2].status;
+    assign vector_done_fault_addr = engine_task_done[2].fault_addr;
+    assign vector_done_progress = engine_task_done[2].progress;
+    assign complex_done_valid = engine_task_done[3].valid;
+    assign complex_done_status = engine_task_done[3].status;
+    assign complex_done_fault_addr = engine_task_done[3].fault_addr;
+    assign complex_done_progress = engine_task_done[3].progress;
+
+    npu_single_core_engines #(
+        .L1_BYTES(L1_BYTES), .L1_BANKS(L1_BANKS),
+        .BASE_MUL_ROWS(BASE_MUL_ROWS), .BASE_MUL_COLS(BASE_MUL_COLS),
+        .MATRIX_SCALAR_ENABLE(MATRIX_SCALAR_ENABLE),
         .MATRIX_W4A8_ONLY(MATRIX_W4A8_ONLY),
         .MATRIX_MQR1_REQUANT_ENABLE(MATRIX_MQR1_REQUANT_ENABLE),
         .VECTOR_ENABLE(VECTOR_ENABLE),
-        .BASE_MUL_ROWS(BASE_MUL_ROWS),
-        .BASE_MUL_COLS(BASE_MUL_COLS)
-    ) u_matrix_vector_engine (
-        .clk_i(core_clk_i),
-        .reset_n(functional_reset_n),
-        .matrix_task_valid_i(matrix_task_valid),
-        .matrix_task_ready_o(matrix_task_ready),
-        .matrix_opcode_i(matrix_task_opcode),
-        .matrix_command_id_i(matrix_task_command_id),
-        .matrix_desc_i(matrix_task_desc),
-        .matrix_done_valid_o(matrix_done_valid),
-        .matrix_done_ready_i(matrix_done_ready),
-        .matrix_done_command_id_o(matrix_done_command_id),
-        .matrix_done_status_o(matrix_done_status),
-        .matrix_done_fault_addr_o(matrix_done_fault_addr),
-        .matrix_done_progress_o(matrix_done_progress),
-        .vector_task_valid_i(vector_task_valid),
-        .vector_task_ready_o(vector_task_ready),
-        .vector_opcode_i(vector_task_opcode),
-        .vector_command_id_i(vector_task_command_id),
-        .vector_desc_i(vector_task_desc),
-        .vector_done_valid_o(vector_done_valid),
-        .vector_done_ready_i(vector_done_ready),
-        .vector_done_status_o(vector_done_status),
-        .vector_done_fault_addr_o(vector_done_fault_addr),
-        .vector_done_progress_o(vector_done_progress),
-        .l1_req_valid_o(mv_l1_req_valid),
-        .l1_req_ready_i(mv_l1_req_ready),
-        .l1_req_write_o(mv_l1_req_write),
-        .l1_req_addr_o(mv_l1_req_addr),
-        .l1_req_wdata_o(mv_l1_req_wdata),
-        .l1_req_wstrb_o(mv_l1_req_wstrb),
-        .l1_rsp_valid_i(mv_l1_rsp_valid),
-        .l1_rsp_ready_o(mv_l1_rsp_ready),
-        .l1_rsp_rdata_i(mv_l1_rsp_rdata),
-        .l1_rsp_status_i(mv_l1_rsp_status),
-        .panel_req_valid_o(mv_panel_req_valid),
-        .panel_req_ready_i(mv_panel_req_ready),
-        .panel_req_write_o(mv_panel_req_write),
-        .panel_req_b_only_o(mv_panel_req_b_only),
-        .panel_req_compact_a_o(mv_panel_req_compact_a),
-        .panel_req_dtype_o(mv_panel_req_dtype),
-        .panel_req_a_base_o(mv_panel_req_a_base),
-        .panel_req_b_base_o(mv_panel_req_b_base),
-        .panel_req_c_base_o(mv_panel_req_c_base),
-        .panel_req_group_o(mv_panel_req_group),
-        .panel_req_pair_o(mv_panel_req_pair),
-        .panel_req_wdata_o(mv_panel_req_wdata),
-        .panel_rsp_valid_i(mv_panel_rsp_valid),
-        .panel_rsp_ready_o(mv_panel_rsp_ready),
-        .panel_rsp_rdata_i(mv_panel_rsp_rdata),
-        .panel_rsp_status_i(mv_panel_rsp_status),
-        .protocol_error_clear_i(interface_error_clear),
-        .bypass_clear_i(1'b0),
-        .external_write_valid_i(mv_external_write_valid_q),
-        .external_write_addr_i(mv_external_write_addr_q),
-        .external_write_byte_mask_i(mv_external_write_wstrb_q),
-        .external_write_hazard_valid_i(
-            mv_external_write_hazard_valid
-        ),
-        .external_write_hazard_addr_i(
-            mv_external_write_hazard_addr
-        ),
-        .external_write_hazard_all_i(
-            mv_external_write_hazard_all
-        ),
-        .bypass_hit_count_o(mv_bypass_hit_count),
-        .vector_l1_count_o(mv_vector_l1_count),
-        .l1_outstanding_o(mv_l1_outstanding),
-        .bypass_occupancy_o(mv_bypass_occupancy),
-        .protocol_error_o(mv_protocol_error),
-        .matrix_pe_grant_count_o(mv_matrix_pe_grant_count),
+        .COMPLEX_GENERIC_SUM_STREAMS(COMPLEX_GENERIC_SUM_STREAMS),
+        .COMPLEX_GENERIC_SOFTMAX_STAT(COMPLEX_GENERIC_SOFTMAX_STAT),
+        .COMPLEX_FP16_MIXED_PIPELINE(COMPLEX_FP16_MIXED_PIPELINE),
+        .COMPLEX_MIXED_FMA_STREAM(COMPLEX_MIXED_FMA_STREAM),
+        .COMPLEX_LEGACY_SLOW_CONTROLLER(COMPLEX_LEGACY_SLOW_CONTROLLER),
+        .COMPLEX_QWEN_NORM_ONLY_CONTROLLER(COMPLEX_QWEN_NORM_ONLY_CONTROLLER),
+        .COMPLEX_RMS_A8_CACHE_DEPTH(COMPLEX_RMS_A8_CACHE_DEPTH)
+    ) u_engine_cluster (
+        .clk_i(core_clk_i), .reset_n(functional_reset_n),
+        .hazard_reset_n_i(crg_core_reset_n),
+        .interface_error_clear_i(interface_error_clear),
+        .engine_task_i(engine_task_req), .engine_task_ready_o(engine_task_ready),
+        .engine_done_o(engine_task_done), .engine_done_ready_i(engine_done_ready),
+        .fe_req_valid_i(fe_l1_req_valid), .fe_req_ready_o(fe_l1_req_ready),
+        .fe_req_write_i(fe_l1_req_write), .fe_req_addr_i(fe_l1_req_addr),
+        .fe_req_wdata_i(fe_l1_req_wdata), .fe_req_wstrb_i(fe_l1_req_wstrb),
+        .fe_rsp_valid_o(fe_l1_rsp_valid), .fe_rsp_ready_i(fe_l1_rsp_ready),
+        .fe_rsp_rdata_o(fe_l1_rsp_rdata), .fe_rsp_status_o(fe_l1_rsp_status),
+        .dma_mem_req_valid_o(dma_mem_req_valid), .dma_mem_req_ready_i(dma_mem_req_ready),
+        .dma_mem_req_write_o(dma_mem_req_write), .dma_mem_req_addr_o(dma_mem_req_addr),
+        .dma_mem_req_wdata_o(dma_mem_req_wdata), .dma_mem_req_wstrb_o(dma_mem_req_wstrb),
+        .dma_mem_req_burst_len_o(dma_mem_req_burst_len),
+        .dma_mem_rsp_valid_i(dma_mem_rsp_valid), .dma_mem_rsp_ready_o(dma_mem_rsp_ready),
+        .dma_mem_rsp_rdata_i(dma_mem_rsp_rdata), .dma_mem_rsp_status_i(dma_mem_rsp_status),
+        .l1_idle_o(l1_idle), .l1_request_fire_o(l1_any_req_fire),
+        .panel_request_fire_o(panel_request_fire),
+        .matrix_vector_protocol_error_o(mv_protocol_error),
         .matrix_compute_window_cycles_o(matrix_compute_window_cycles_o),
         .matrix_active_step_cycles_o(matrix_active_step_cycles_o),
         .matrix_active_pe_slots_o(matrix_active_pe_slots_o),
         .matrix_available_pe_slots_o(matrix_available_pe_slots_o),
-        .vector_pe_grant_count_o(mv_vector_pe_grant_count),
-        .matrix_pe_wait_cycle_count_o(
-            mv_matrix_pe_wait_cycle_count
-        ),
-        .vector_pe_wait_cycle_count_o(
-            mv_vector_pe_wait_cycle_count
-        ),
-        .pe_conflict_cycle_count_o(
-            mv_pe_conflict_cycle_count
-        ),
-        .pe_idle_cycle_count_o(mv_pe_idle_cycle_count)
+        .eth_rx_tdata_i(s_axis_eth_rx_tdata_i), .eth_rx_tkeep_i(s_axis_eth_rx_tkeep_i),
+        .eth_rx_tlast_i(s_axis_eth_rx_tlast_i), .eth_rx_tvalid_i(s_axis_eth_rx_tvalid_i),
+        .eth_rx_tready_o(s_axis_eth_rx_tready_o),
+        .external_dma_start_i(external_axis_dma_start_i),
+        .external_dma_dst_addr_i(external_axis_dma_dst_addr_i),
+        .external_dma_byte_count_i(external_axis_dma_byte_count_i),
+        .external_dma_ready_o(external_axis_dma_ready_o),
+        .external_dma_active_o(external_axis_dma_active_o),
+        .external_dma_done_o(external_axis_dma_done_o),
+        .external_dma_protocol_error_o(external_axis_dma_protocol_error_o),
+        .external_dma_bus_error_o(external_axis_dma_bus_error_o),
+        .external_dma_bus_error_status_o(external_axis_dma_bus_error_status_o),
+        .external_dma_fault_addr_o(external_axis_dma_fault_addr_o)
     );
 
-    npu_complex_engine #(
-        .ENABLE_GENERIC_SUM_STREAMS(COMPLEX_GENERIC_SUM_STREAMS),
-        .ENABLE_GENERIC_SOFTMAX_STAT(COMPLEX_GENERIC_SOFTMAX_STAT),
-        .ENABLE_FP16_MIXED_PIPELINE(COMPLEX_FP16_MIXED_PIPELINE),
-        .ENABLE_MIXED_FMA_STREAM(COMPLEX_MIXED_FMA_STREAM),
-        .ENABLE_LEGACY_SLOW_CONTROLLER(COMPLEX_LEGACY_SLOW_CONTROLLER),
-        .ENABLE_QWEN_NORM_ONLY_CONTROLLER(
-            COMPLEX_QWEN_NORM_ONLY_CONTROLLER),
-        .RMS_A8_CACHE_DEPTH(COMPLEX_RMS_A8_CACHE_DEPTH)
-    ) u_complex_engine (
-        .write_intent_o(complex_write_intent),
-        .write_intent_addr_o(complex_write_intent_addr),
-        .external_write_hazard_i((|unused_l1_write_pending[3:0]) || unused_l1_write_pending[5] || panel_write_pending
-            || (fe_l1_req_valid && fe_l1_req_write)
-            || dma_copy_l1_req_valid
-            || (dma_l1_req_valid && dma_l1_req_write)
-            || (|(mv_l1_req_valid & mv_l1_req_write))),
-        .clk_i(core_clk_i),
-        .reset_n(functional_reset_n),
-        .task_valid_i(complex_task_valid),
-        .task_ready_o(complex_task_ready),
-        .opcode_i(complex_task_opcode),
-        .command_id_i(complex_task_command_id),
-        .desc_i(complex_task_desc),
-        .done_valid_o(complex_done_valid),
-        .done_ready_i(complex_done_ready),
-        .done_status_o(complex_done_status),
-        .done_fault_addr_o(complex_done_fault_addr),
-        .done_progress_o(complex_done_progress),
-        .l1_req_valid_o(complex_l1_req_valid),
-        .l1_req_ready_i(complex_l1_req_ready),
-        .l1_req_write_o(complex_l1_req_write),
-        .l1_req_addr_o(complex_l1_req_addr),
-        .l1_req_wdata_o(complex_l1_req_wdata),
-        .l1_req_wstrb_o(complex_l1_req_wstrb),
-        .l1_rsp_valid_i(complex_l1_rsp_valid),
-        .l1_rsp_ready_o(complex_l1_rsp_ready),
-        .l1_rsp_rdata_i(complex_l1_rsp_rdata),
-        .l1_rsp_status_i(complex_l1_rsp_status),
-        .l1_write_req_valid_o(complex_l1_write_req_valid),
-        .l1_write_req_ready_i(complex_l1_write_req_ready),
-        .l1_write_req_addr_o(complex_l1_write_req_addr),
-        .l1_write_req_wdata_o(complex_l1_write_req_wdata),
-        .l1_write_req_wstrb_o(complex_l1_write_req_wstrb),
-        .l1_write_rsp_valid_i(complex_l1_write_rsp_valid),
-        .l1_write_rsp_ready_o(complex_l1_write_rsp_ready),
-        .l1_write_rsp_status_i(complex_l1_write_rsp_status)
-    );
-
-    assign l1_req_valid = {
-        complex_l1_write_req_valid,
-        dma_copy_l1_req_valid,
-        complex_l1_req_valid,
-        mv_l1_req_valid,
-        dma_l1_req_valid,
-        fe_l1_req_valid
-    };
-    assign l1_req_write = {
-        1'b1,
-        1'b1,
-        complex_l1_req_write,
-        mv_l1_req_write,
-        dma_l1_req_write,
-        fe_l1_req_write
-    };
-    assign l1_req_addr = {
-        1'b0, complex_l1_write_req_addr,
-        dma_copy_l1_req_addr,
-        1'b0, complex_l1_req_addr,
-        1'b0, mv_l1_req_addr[39:20],
-        1'b0, mv_l1_req_addr[19:0],
-        dma_l1_req_addr,
-        1'b0, fe_l1_req_addr
-    };
-    assign l1_req_wdata = {
-        complex_l1_write_req_wdata,
-        dma_copy_l1_req_wdata,
-        complex_l1_req_wdata,
-        mv_l1_req_wdata,
-        dma_l1_req_wdata,
-        fe_l1_req_wdata
-    };
-    assign l1_req_wstrb = {
-        complex_l1_write_req_wstrb,
-        dma_copy_l1_req_wstrb,
-        complex_l1_req_wstrb,
-        mv_l1_req_wstrb,
-        dma_l1_req_wstrb,
-        fe_l1_req_wstrb
-    };
-    assign l1_rsp_ready = {
-        complex_l1_write_rsp_ready,
-        dma_copy_l1_rsp_ready,
-        complex_l1_rsp_ready,
-        mv_l1_rsp_ready,
-        dma_l1_rsp_ready,
-        fe_l1_rsp_ready
-    };
-
-    assign fe_l1_req_ready = l1_req_ready[0];
-    assign dma_l1_req_ready = l1_req_ready[1];
-    assign mv_l1_req_ready = l1_req_ready[2 +: 2];
-    assign complex_l1_req_ready = l1_req_ready[4];
-    assign dma_copy_l1_req_ready = l1_req_ready[5];
-    assign complex_l1_write_req_ready = l1_req_ready[6];
-
-    assign fe_l1_rsp_valid = l1_rsp_valid[0];
-    assign dma_l1_rsp_valid = l1_rsp_valid[1];
-    assign mv_l1_rsp_valid = l1_rsp_valid[2 +: 2];
-    assign complex_l1_rsp_valid = l1_rsp_valid[4];
-    assign dma_copy_l1_rsp_valid = l1_rsp_valid[5];
-    assign complex_l1_write_rsp_valid = l1_rsp_valid[6];
-
-    assign fe_l1_rsp_rdata = l1_rsp_rdata[0*64 +: 64];
-    assign dma_l1_rsp_rdata = l1_rsp_rdata[1*64 +: 64];
-    assign mv_l1_rsp_rdata = l1_rsp_rdata[2*64 +: 128];
-    assign complex_l1_rsp_rdata = l1_rsp_rdata[4*64 +: 64];
-
-    assign fe_l1_rsp_status = l1_rsp_status[0*3 +: 3];
-    assign dma_l1_rsp_status = l1_rsp_status[1*3 +: 3];
-    assign mv_l1_rsp_status = l1_rsp_status[2*3 +: 6];
-    assign complex_l1_rsp_status = l1_rsp_status[4*3 +: 3];
-    assign dma_copy_l1_rsp_status = l1_rsp_status[5*3 +: 3];
-    assign complex_l1_write_rsp_status = l1_rsp_status[6*3 +: 3];
-
-    npu_l1buf #(
-        .CLIENTS(L1_CLIENTS),
-        .L1_BYTES(L1_BYTES),
-        .BANKS(L1_BANKS),
-        .PANEL_BC_64B_ALIGNED(MATRIX_W4A8_ONLY)
-    ) u_l1buf (
-        .clk_i(core_clk_i),
-        .reset_n(functional_reset_n),
-        .req_valid_i(l1_req_valid),
-        .req_ready_o(l1_req_ready),
-        .req_write_i(l1_req_write),
-        .req_addr_i(l1_req_addr),
-        .req_wdata_i(l1_req_wdata),
-        .req_wstrb_i(l1_req_wstrb),
-        .rsp_valid_o(l1_rsp_valid),
-        .rsp_ready_i(l1_rsp_ready),
-        .rsp_rdata_o(l1_rsp_rdata),
-        .rsp_status_o(l1_rsp_status),
-        .panel_req_valid_i(mv_panel_req_valid),
-        .panel_req_ready_o(mv_panel_req_ready),
-        .panel_req_write_i(mv_panel_req_write),
-        .panel_req_b_only_i(mv_panel_req_b_only),
-        .panel_req_compact_a_i(mv_panel_req_compact_a),
-        .panel_req_dtype_i(mv_panel_req_dtype),
-        .panel_req_a_base_i(mv_panel_req_a_base),
-        .panel_req_b_base_i(mv_panel_req_b_base),
-        .panel_req_c_base_i(mv_panel_req_c_base),
-        .panel_req_group_i(mv_panel_req_group),
-        .panel_req_pair_i(mv_panel_req_pair),
-        .panel_req_wdata_i(mv_panel_req_wdata),
-        .panel_rsp_valid_o(mv_panel_rsp_valid),
-        .panel_rsp_ready_i(mv_panel_rsp_ready),
-        .panel_rsp_rdata_o(mv_panel_rsp_rdata),
-        .panel_rsp_status_o(mv_panel_rsp_status),
-        .write_pending_o(unused_l1_write_pending),
-        .panel_write_pending_o(panel_write_pending),
-        .l1_idle_o(l1_idle)
-    );
-
-    npu_mif_arbiter #(
+    npu_mif_system_path #(
+        .AXI_ADDR_W(AXI_M_ADDR_W), .AXI_ID_W(AXI_M_ID_W),
         .READ_OUTSTANDING(MIF_READ_OUTSTANDING),
-        // Keep the command/program fetch responsive, while allowing the
-        // data-DMA stream to fill four read bursts before yielding the MIF.
-        // This matches the AXI master's eight-entry read ring and removes a
-        // scheduler-imposed gap without changing ownership or response order.
-        .DMA_WINDOW_WHILE_CLIENT1_WAITS(
-            MIF_DMA_WINDOW_WHILE_PROGRAM_WAITS)
-    ) u_control_mif_arbiter (
-        .clk_i(core_clk_i),
-        .reset_n(functional_reset_n),
-        .client0_req_valid_i(dma_mem_req_valid),
-        .client0_req_ready_o(dma_mem_req_ready),
-        .client0_req_write_i(dma_mem_req_write),
-        .client0_req_addr_i(dma_mem_req_addr),
-        .client0_req_wdata_i(dma_mem_req_wdata),
-        .client0_req_wstrb_i(dma_mem_req_wstrb),
-        .client0_req_burst_len_i(dma_mem_req_burst_len),
-        .client0_rsp_valid_o(dma_mem_rsp_valid),
-        .client0_rsp_ready_i(dma_mem_rsp_ready),
-        .client0_rsp_rdata_o(dma_mem_rsp_rdata),
-        .client0_rsp_status_o(dma_mem_rsp_status),
-        .client1_req_valid_i(program_mem_req_valid),
-        .client1_req_ready_o(program_mem_req_ready),
-        .client1_req_write_i(program_mem_req_write),
-        .client1_req_addr_i(program_mem_req_addr),
-        .client1_req_wdata_i(program_mem_req_wdata),
-        .client1_req_wstrb_i(program_mem_req_wstrb),
-        .client1_req_burst_len_i(program_mem_req_burst_len),
-        .client1_rsp_valid_o(program_mem_rsp_valid),
-        .client1_rsp_ready_i(program_mem_rsp_ready),
-        .client1_rsp_rdata_o(program_mem_rsp_rdata),
-        .client1_rsp_status_o(program_mem_rsp_status),
-        .mif_req_valid_o(control_mif_req_valid),
-        .mif_req_ready_i(control_mif_req_ready),
-        .mif_req_write_o(control_mif_req_write),
-        .mif_req_addr_o(control_mif_req_addr),
-        .mif_req_wdata_o(control_mif_req_wdata),
-        .mif_req_wstrb_o(control_mif_req_wstrb),
-        .mif_req_burst_len_o(control_mif_req_burst_len),
-        .mif_rsp_valid_i(control_mif_rsp_valid),
-        .mif_rsp_ready_o(control_mif_rsp_ready),
-        .mif_rsp_rdata_i(control_mif_rsp_rdata),
-        .mif_rsp_status_i(control_mif_rsp_status)
-    );
-
-    /* Descriptor reads are independent of data DMA and static-program
-     * prefetch.  A second two-client arbiter adds the loader without
-     * changing ownership rules inside either existing requester. */
-    npu_mif_arbiter u_descriptor_mif_arbiter (
-        .clk_i(core_clk_i),
-        .reset_n(functional_reset_n),
-        .client0_req_valid_i(control_mif_req_valid),
-        .client0_req_ready_o(control_mif_req_ready),
-        .client0_req_write_i(control_mif_req_write),
-        .client0_req_addr_i(control_mif_req_addr),
-        .client0_req_wdata_i(control_mif_req_wdata),
-        .client0_req_wstrb_i(control_mif_req_wstrb),
-        .client0_req_burst_len_i(control_mif_req_burst_len),
-        .client0_rsp_valid_o(control_mif_rsp_valid),
-        .client0_rsp_ready_i(control_mif_rsp_ready),
-        .client0_rsp_rdata_o(control_mif_rsp_rdata),
-        .client0_rsp_status_o(control_mif_rsp_status),
-        .client1_req_valid_i(descriptor_mem_req_valid),
-        .client1_req_ready_o(descriptor_mem_req_ready),
-        .client1_req_write_i(descriptor_mem_req_write),
-        .client1_req_addr_i(descriptor_mem_req_addr),
-        .client1_req_wdata_i(descriptor_mem_req_wdata),
-        .client1_req_wstrb_i(descriptor_mem_req_wstrb),
-        .client1_req_burst_len_i(descriptor_mem_req_burst_len),
-        .client1_rsp_valid_o(descriptor_mem_rsp_valid),
-        .client1_rsp_ready_i(descriptor_mem_rsp_ready),
-        .client1_rsp_rdata_o(descriptor_mem_rsp_rdata),
-        .client1_rsp_status_o(descriptor_mem_rsp_status),
-        .mif_req_valid_o(mif_req_valid),
-        .mif_req_ready_i(mif_req_ready),
-        .mif_req_write_o(mif_req_write),
-        .mif_req_addr_o(mif_req_addr),
-        .mif_req_wdata_o(mif_req_wdata),
-        .mif_req_wstrb_o(mif_req_wstrb),
-        .mif_req_burst_len_o(mif_req_burst_len),
-        .mif_rsp_valid_i(mif_rsp_valid),
-        .mif_rsp_ready_o(mif_rsp_ready),
-        .mif_rsp_rdata_i(mif_rsp_rdata),
-        .mif_rsp_status_i(mif_rsp_status)
-    );
-
-    // The MIF arbiter tree selects data, program, and descriptor requests.
-    // Register the selected request before address validation
-    // and AXI issue, rather than extending that mux and its ready path into
-    // the MIF master's address registers.  Two slots allow replacement when
-    // an issue and an acceptance coincide; CUT_READY keeps the master-ready
-    // cone out of the program and DMA request generators.
-    assign mif_req_payload = {
-        mif_req_write, mif_req_addr, mif_req_wdata, mif_req_wstrb,
-        mif_req_burst_len
-    };
-
-    npu_sync_fifo #(
-        .WIDTH(129),
-        .DEPTH(2),
-        .CUT_READY(1'b1)
-    ) u_mif_request_fifo (
-        .clk_i(core_clk_i),
-        .reset_n(functional_reset_n),
-        .clear_i(1'b0),
-        .s_valid_i(mif_req_valid),
-        .s_ready_o(mif_req_ready),
-        .s_data_i(mif_req_payload),
-        .m_valid_o(mif_master_req_valid),
-        .m_ready_i(mif_master_req_ready),
-        .m_data_o(mif_master_req_payload),
-        .empty_after_o(unused_mif_req_empty)
-    );
-
-    assign {
-        mif_master_req_write, mif_master_req_addr, mif_master_req_wdata,
-        mif_master_req_wstrb, mif_master_req_burst_len
-    } = mif_master_req_payload;
-
-    npu_axi_mif_master #(
-        .AXI_ADDR_W(AXI_M_ADDR_W),
-        .AXI_ID_W(AXI_M_ID_W),
-        .READ_OUTSTANDING(MIF_READ_OUTSTANDING)
-    ) u_axi_mif_master (
-        .clk_i(core_clk_i),
-        .reset_n(functional_reset_n),
-        .req_valid_i(mif_master_req_valid),
-        .req_ready_o(mif_master_req_ready),
-        .req_write_i(mif_master_req_write),
-        .req_addr_i(mif_master_req_addr),
-        .req_wdata_i(mif_master_req_wdata),
-        .req_wstrb_i(mif_master_req_wstrb),
-        .req_burst_len_i(mif_master_req_burst_len),
-        .rsp_valid_o(mif_rsp_valid),
-        .rsp_ready_i(mif_rsp_ready),
-        .rsp_rdata_o(mif_rsp_rdata),
-        .rsp_status_o(mif_rsp_status),
-        .addr_base_i(m_axi_addr_base),
-        .addr_limit_i(m_axi_addr_limit),
-        .m_axi_awid_o(m_axi_awid_o),
-        .m_axi_awaddr_o(m_axi_awaddr_o),
-        .m_axi_awlen_o(m_axi_awlen_o),
-        .m_axi_awsize_o(m_axi_awsize_o),
-        .m_axi_awburst_o(m_axi_awburst_o),
-        .m_axi_awlock_o(m_axi_awlock_o),
-        .m_axi_awcache_o(m_axi_awcache_o),
-        .m_axi_awprot_o(m_axi_awprot_o),
-        .m_axi_awqos_o(m_axi_awqos_o),
-        .m_axi_awvalid_o(m_axi_awvalid_o),
-        .m_axi_awready_i(m_axi_awready_i),
-        .m_axi_wdata_o(m_axi_wdata_o),
-        .m_axi_wstrb_o(m_axi_wstrb_o),
-        .m_axi_wlast_o(m_axi_wlast_o),
-        .m_axi_wvalid_o(m_axi_wvalid_o),
-        .m_axi_wready_i(m_axi_wready_i),
-        .m_axi_bid_i(m_axi_bid_i),
-        .m_axi_bresp_i(m_axi_bresp_i),
-        .m_axi_bvalid_i(m_axi_bvalid_i),
-        .m_axi_bready_o(m_axi_bready_o),
-        .m_axi_arid_o(m_axi_arid_o),
-        .m_axi_araddr_o(m_axi_araddr_o),
-        .m_axi_arlen_o(m_axi_arlen_o),
-        .m_axi_arsize_o(m_axi_arsize_o),
-        .m_axi_arburst_o(m_axi_arburst_o),
-        .m_axi_arlock_o(m_axi_arlock_o),
-        .m_axi_arcache_o(m_axi_arcache_o),
-        .m_axi_arprot_o(m_axi_arprot_o),
-        .m_axi_arqos_o(m_axi_arqos_o),
-        .m_axi_arvalid_o(m_axi_arvalid_o),
-        .m_axi_arready_i(m_axi_arready_i),
-        .m_axi_rid_i(m_axi_rid_i),
-        .m_axi_rdata_i(m_axi_rdata_i),
-        .m_axi_rresp_i(m_axi_rresp_i),
-        .m_axi_rlast_i(m_axi_rlast_i),
-        .m_axi_rvalid_i(m_axi_rvalid_i),
-        .m_axi_rready_o(m_axi_rready_o),
+        .DMA_WINDOW_WHILE_PROGRAM_WAITS(MIF_DMA_WINDOW_WHILE_PROGRAM_WAITS)
+    ) u_mif_system_path (
+        .clk_i(core_clk_i), .reset_n(functional_reset_n),
         .error_clear_i(interface_error_clear),
-        .error_valid_o(mif_error_valid),
-        .error_addr_o(mif_error_addr),
+        .req_valid_i({descriptor_mem_req_valid, program_mem_req_valid, dma_mem_req_valid}),
+        .req_ready_o({descriptor_mem_req_ready, program_mem_req_ready, dma_mem_req_ready}),
+        .req_write_i({descriptor_mem_req_write, program_mem_req_write, dma_mem_req_write}),
+        .req_addr_i({descriptor_mem_req_addr, program_mem_req_addr, dma_mem_req_addr}),
+        .req_wdata_i({descriptor_mem_req_wdata, program_mem_req_wdata, dma_mem_req_wdata}),
+        .req_wstrb_i({descriptor_mem_req_wstrb, program_mem_req_wstrb, dma_mem_req_wstrb}),
+        .req_burst_len_i({descriptor_mem_req_burst_len, program_mem_req_burst_len,
+                          dma_mem_req_burst_len}),
+        .rsp_valid_o({descriptor_mem_rsp_valid, program_mem_rsp_valid, dma_mem_rsp_valid}),
+        .rsp_ready_i({descriptor_mem_rsp_ready, program_mem_rsp_ready, dma_mem_rsp_ready}),
+        .rsp_rdata_o({descriptor_mem_rsp_rdata, program_mem_rsp_rdata, dma_mem_rsp_rdata}),
+        .rsp_status_o({descriptor_mem_rsp_status, program_mem_rsp_status, dma_mem_rsp_status}),
+        .addr_base_i(m_axi_addr_base), .addr_limit_i(m_axi_addr_limit),
+        .activity_o(mif_fabric_activity), .idle_o(mif_idle),
+        .error_valid_o(mif_error_valid), .error_addr_o(mif_error_addr),
         .error_status_o(mif_error_status),
-        .mif_idle_o(mif_idle)
+        .m_axi_awid_o(m_axi_awid_o), .m_axi_awaddr_o(m_axi_awaddr_o),
+        .m_axi_awlen_o(m_axi_awlen_o), .m_axi_awsize_o(m_axi_awsize_o),
+        .m_axi_awburst_o(m_axi_awburst_o), .m_axi_awlock_o(m_axi_awlock_o),
+        .m_axi_awcache_o(m_axi_awcache_o), .m_axi_awprot_o(m_axi_awprot_o),
+        .m_axi_awqos_o(m_axi_awqos_o), .m_axi_awvalid_o(m_axi_awvalid_o),
+        .m_axi_awready_i(m_axi_awready_i), .m_axi_wdata_o(m_axi_wdata_o),
+        .m_axi_wstrb_o(m_axi_wstrb_o), .m_axi_wlast_o(m_axi_wlast_o),
+        .m_axi_wvalid_o(m_axi_wvalid_o), .m_axi_wready_i(m_axi_wready_i),
+        .m_axi_bid_i(m_axi_bid_i), .m_axi_bresp_i(m_axi_bresp_i),
+        .m_axi_bvalid_i(m_axi_bvalid_i), .m_axi_bready_o(m_axi_bready_o),
+        .m_axi_arid_o(m_axi_arid_o), .m_axi_araddr_o(m_axi_araddr_o),
+        .m_axi_arlen_o(m_axi_arlen_o), .m_axi_arsize_o(m_axi_arsize_o),
+        .m_axi_arburst_o(m_axi_arburst_o), .m_axi_arlock_o(m_axi_arlock_o),
+        .m_axi_arcache_o(m_axi_arcache_o), .m_axi_arprot_o(m_axi_arprot_o),
+        .m_axi_arqos_o(m_axi_arqos_o), .m_axi_arvalid_o(m_axi_arvalid_o),
+        .m_axi_arready_i(m_axi_arready_i), .m_axi_rid_i(m_axi_rid_i),
+        .m_axi_rdata_i(m_axi_rdata_i), .m_axi_rresp_i(m_axi_rresp_i),
+        .m_axi_rlast_i(m_axi_rlast_i), .m_axi_rvalid_i(m_axi_rvalid_i),
+        .m_axi_rready_o(m_axi_rready_o)
     );
 
 endmodule

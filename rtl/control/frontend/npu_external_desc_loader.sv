@@ -64,7 +64,10 @@ module npu_external_desc_loader #(
   } load_state_e;
 
   load_state_e state_q;
-  logic [127:0] command_q;
+  // 只保留 admission 之后继续使用的命令字段；其余 cmd128 位在此模块不再读取。
+  logic [39:0] command_address_q;
+  logic [5:0] command_opcode_q;
+  logic [1:0] command_phase_q;
   logic [47:0] descriptor_base_q;
   logic [5:0] beat_index_q;
   logic [5:0] response_beats_q;
@@ -98,9 +101,9 @@ module npu_external_desc_loader #(
   npu_sync_sdp_ram #(.WIDTH(64), .DEPTH(DESC_CACHE_ENTRIES*32),
                     .BLOCK_RAM(1'b1)) u_descriptor_payload_ram (
     .clk_i(clk_i), .write_valid_i(cache_word_write),
-    .write_addr_i({command_q[8 +: DESC_CACHE_INDEX_W], beat_index_q[4:0]}),
+    .write_addr_i({command_address_q[8 +: DESC_CACHE_INDEX_W], beat_index_q[4:0]}),
     .write_data_i(mif_rsp_rdata_i), .read_valid_i(cache_word_read),
-    .read_addr_i({command_q[8 +: DESC_CACHE_INDEX_W], cache_word_issue_q[4:0]}),
+    .read_addr_i({command_address_q[8 +: DESC_CACHE_INDEX_W], cache_word_issue_q[4:0]}),
     .read_data_o(descriptor_cache_word)
   );
   wire descriptor_word_update = cache_word_write ||
@@ -133,8 +136,6 @@ module npu_external_desc_loader #(
   logic [31:0] continuation_n;
   logic [31:0] continuation_base;
   logic [31:0] continuation_columns;
-  logic [24:0] continuation_group_count;
-  logic [4:0] continuation_group_words;
   logic [28:0] continuation_profile_word_product;
   logic [31:0] continuation_profile_bytes;
   logic [31:0] continuation_wide_bytes;
@@ -145,8 +146,6 @@ module npu_external_desc_loader #(
   logic [31:0] continuation_profile_addr;
   logic [31:0] continuation_wide_addr;
   logic [31:0] continuation_output_addr;
-  logic [24:0] inline_group_count;
-  logic [4:0] inline_group_words;
   logic [28:0] inline_profile_word_product;
   logic [31:0] inline_profile_bytes;
   logic mqr_inline_q;
@@ -214,11 +213,6 @@ module npu_external_desc_loader #(
     continuation_phase = descriptor_q[16'h58 * 8 +: 32];
     continuation_base = mqr_base_q;
     continuation_columns = mqr_columns_q;
-    continuation_group_count = descriptor_q[16'h48 * 8 + 7 +: 25];
-    if (continuation_version == 8'd3)
-      continuation_group_words = (continuation_columns[4:0] + 1'b1) >> 1;
-    else
-      continuation_group_words = continuation_columns[4:0];
     /* Only 25 x 5 useful operand bits participate.  The legacy expression
      * widened both operands to 32 bits before multiplication, obscuring this
      * bound from synthesis.  The 29-bit result preserves the low 32 bits
@@ -290,7 +284,7 @@ module npu_external_desc_loader #(
      * the four tile-local addresses in the cmd128 payload.  timeout_class
      * (cmd[83:82]) is interpreted as the requested MQR4 phase only for this
      * opcode; scheduler timeout handling does not consume that field. */
-    inline_phase = command_q[83:82];
+    inline_phase = command_phase_q;
     inline_descriptor = mqr4_template_descriptor_q;
     inline_columns = mqr_columns_q;
     inline_descriptor[16'h10 * 8 +: 64] = {44'd0, cmd_i[19:0]};
@@ -312,12 +306,6 @@ module npu_external_desc_loader #(
           inline_columns == mqr4_template_descriptor_q[16'h44 * 8 +: 32],
           1'b1
         };
-    inline_group_count =
-      mqr4_template_descriptor_q[16'h48 * 8 + 7 +: 25];
-    if (mqr4_template_descriptor_q[7:0] == 8'd3)
-      inline_group_words = (inline_columns[4:0] + 1'b1) >> 1;
-    else
-      inline_group_words = inline_columns[4:0];
     inline_profile_word_product = mqr_profile_product_q;
     inline_profile_bytes =
       32'd64 + {inline_profile_word_product, 3'b000};
@@ -430,7 +418,7 @@ module npu_external_desc_loader #(
       cmd_ready_o = cmd_ready_i;
       cmd_valid_o = cmd_valid_i;
       // CFE holds the source command until cmd_ready_o handshakes. It is
-      // identical to command_q here; avoiding this phase-controlled mux
+      // identical to the captured command phase; avoiding this phase mux
       // keeps state_q out of the Scheduler inline-address arithmetic cone.
       desc_present_o = 1'b1;
       desc_valid_o = !failed_q;
@@ -467,20 +455,21 @@ module npu_external_desc_loader #(
           descriptor_cache_opcode_q[descriptor_cache_index];
     end
     if (state_q == LOAD_OUTPUT && output_fire &&
-        (command_q[127:122] == 6'd48 ||
-         command_q[127:122] == 6'd50) && !failed_q &&
-        command_q[5:0] == 6'd0) begin
+        (command_opcode_q == 6'd48 || command_opcode_q == 6'd50) &&
+        !failed_q && command_address_q[5:0] == 6'd0) begin
       descriptor_cache_tag_q[
-          command_q[8 +: DESC_CACHE_INDEX_W]] <= command_q[39:0];
+          command_address_q[8 +: DESC_CACHE_INDEX_W]] <= command_address_q;
       descriptor_cache_opcode_q[
-          command_q[8 +: DESC_CACHE_INDEX_W]] <= command_q[127:122];
+          command_address_q[8 +: DESC_CACHE_INDEX_W]] <= command_opcode_q;
     end
   end
 
   always_ff @(posedge clk_i or negedge reset_n) begin
     if (!reset_n) begin
       state_q <= LOAD_IDLE;
-      command_q <= 128'd0;
+      command_address_q <= 40'd0;
+      command_opcode_q <= 6'd0;
+      command_phase_q <= 2'd0;
       descriptor_base_q <= 48'd0;
       beat_index_q <= 6'd0;
       response_beats_q <= 6'd0;
@@ -535,20 +524,28 @@ module npu_external_desc_loader #(
         unique case (state_q)
           LOAD_IDLE: begin
             if (cmd_valid_i && command_is_dynamic_inline) begin
-              command_q <= cmd_i;
+              command_address_q <= cmd_i[39:0];
+              command_opcode_q <= cmd_i[127:122];
+              command_phase_q <= cmd_i[83:82];
               descriptor_q <= dynamic_a8_inline_descriptor;
               failed_q <= !dynamic_a8_inline_valid;
               state_q <= LOAD_OUTPUT;
             end else if (cmd_valid_i && command_is_inline) begin
-              command_q <= cmd_i;
+              command_address_q <= cmd_i[39:0];
+              command_opcode_q <= cmd_i[127:122];
+              command_phase_q <= cmd_i[83:82];
               mqr_inline_q <= 1'b1;
               state_q <= LOAD_MQR_BASE;
             end else if (cmd_valid_i && command_is_continue) begin
-              command_q <= cmd_i;
+              command_address_q <= cmd_i[39:0];
+              command_opcode_q <= cmd_i[127:122];
+              command_phase_q <= cmd_i[83:82];
               mqr_inline_q <= 1'b0;
               state_q <= LOAD_MQR_BASE;
             end else if (cmd_valid_i && command_is_external) begin
-              command_q <= cmd_i;
+              command_address_q <= cmd_i[39:0];
+              command_opcode_q <= cmd_i[127:122];
+              command_phase_q <= cmd_i[83:82];
               descriptor_base_q <= {8'd0, cmd_i[39:0]};
               beat_index_q <= 6'd0;
               response_beats_q <= 6'd0;
@@ -588,15 +585,16 @@ module npu_external_desc_loader #(
           end
           LOAD_CACHE_LOOKUP: begin
             if (descriptor_cache_lookup_valid_q &&
-                descriptor_cache_tag_read_q == command_q[39:0] &&
-                descriptor_cache_opcode_read_q == command_q[127:122]) begin
+                descriptor_cache_tag_read_q == command_address_q &&
+                descriptor_cache_opcode_read_q == command_opcode_q) begin
               cache_word_issue_q <= 6'd0;
               cache_word_response_q <= 6'd0;
               cache_word_pending_q <= 1'b0;
               failed_q <= 1'b0;
               state_q <= LOAD_CACHE_READ;
             end else begin
-              descriptor_cache_valid_q[command_q[8 +: DESC_CACHE_INDEX_W]] <= 1'b0;
+              descriptor_cache_valid_q[
+                  command_address_q[8 +: DESC_CACHE_INDEX_W]] <= 1'b0;
               state_q <= LOAD_REQUEST;
             end
           end
@@ -619,7 +617,7 @@ module npu_external_desc_loader #(
           LOAD_RESPONSE: begin
             if (response_fire) begin
               if (mif_rsp_status_i == NPU_MEM_OK) begin
-                if (command_q[127:122] == 6'd48 &&
+                if (command_opcode_q == 6'd48 &&
                     beat_index_q >= 6'(MQR4_DEFINED_BEATS) &&
                     mif_rsp_rdata_i != 64'd0) begin
                   /* MQR4 ABI requires all bytes above the defined 216-byte
@@ -643,26 +641,26 @@ module npu_external_desc_loader #(
           end
           LOAD_OUTPUT: begin
             if (output_fire) begin
-              if ((command_q[127:122] == 6'd48 ||
-                   command_q[127:122] == 6'd50) && !failed_q &&
-                  command_q[5:0] == 6'd0) begin
+              if ((command_opcode_q == 6'd48 ||
+                   command_opcode_q == 6'd50) && !failed_q &&
+                  command_address_q[5:0] == 6'd0) begin
                 descriptor_cache_valid_q[
-                  command_q[8 +: DESC_CACHE_INDEX_W]] <= 1'b1;
+                  command_address_q[8 +: DESC_CACHE_INDEX_W]] <= 1'b1;
               end
-              if ((command_q[127:122] == 6'd48 ||
-                   command_q[127:122] == NPU_CMD_FIELD_MQR4_CONTINUE ||
-                   command_q[127:122] == NPU_CMD_FIELD_MQR4_INLINE) &&
+              if ((command_opcode_q == 6'd48 ||
+                   command_opcode_q == NPU_CMD_FIELD_MQR4_CONTINUE ||
+                   command_opcode_q == NPU_CMD_FIELD_MQR4_INLINE) &&
                   !failed_q &&
                   (descriptor_q[7:0] == 8'd2 ||
                    descriptor_q[7:0] == 8'd3)) begin
                 mqr4_cache_valid_q <= 1'b1;
-              end else if (command_q[127:122] == 6'd48 ||
-                           command_q[127:122] ==
+              end else if (command_opcode_q == 6'd48 ||
+                           command_opcode_q ==
                              NPU_CMD_FIELD_MQR4_CONTINUE ||
-                           command_q[127:122] == NPU_CMD_FIELD_MQR4_INLINE) begin
+                           command_opcode_q == NPU_CMD_FIELD_MQR4_INLINE) begin
                 mqr4_cache_valid_q <= 1'b0;
               end
-              if (command_q[127:122] == 6'd48 && !failed_q &&
+              if (command_opcode_q == 6'd48 && !failed_q &&
                   (descriptor_q[7:0] == 8'd2 ||
                    descriptor_q[7:0] == 8'd3) &&
                   descriptor_q[16'h58 * 8 +: 32] == 32'd1 &&

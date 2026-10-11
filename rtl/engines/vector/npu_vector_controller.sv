@@ -82,42 +82,9 @@ module npu_vector_controller #(
 );
 
   import npu_engine_pkg::*;
+  import npu_vector_controller_pkg::*;
 
-  typedef enum logic [4:0] {
-    ST_IDLE,
-    ST_CHECK,
-    ST_MASK_REQ,
-    ST_MASK_RSP,
-    ST_SRC0_REQ,
-    ST_SRC0_RSP,
-    ST_SRC1_REQ,
-    ST_SRC1_RSP,
-    ST_SRC2_REQ,
-    ST_SRC2_RSP,
-    ST_KEEP_REQ,
-    ST_KEEP_RSP,
-    ST_EXEC,
-    ST_MUL,
-    ST_MUL_POST,
-    ST_FAST_PAIR_REQ,
-    ST_FAST_PAIR_RSP,
-    ST_FAST_SRC1_REQ_UNUSED,
-    ST_FAST_SRC1_RSP_UNUSED,
-    ST_FAST_MUL_REQ,
-    ST_FAST_MUL_WAIT,
-    ST_FAST_WRITE_PREP,
-    ST_FAST_WRITE_REQ,
-    ST_FAST_WRITE_RSP,
-    ST_WRITE_REQ,
-    ST_WRITE_RSP,
-    ST_DONE,
-    ST_ADDR_CHECK,
-    ST_FAST_ADDR_CHECK,
-    ST_FAST_WRITE_CHECK,
-    ST_MUL_PREP,
-    ST_EXEC_PIPE_WAIT
-  } state_t;
-
+  // 主控制状态只负责命令校验、逐元素执行和收尾；访存地址由独立组合通路推进。
   state_t state_q;
   logic [7:0] opcode_q;
   logic descriptor_bad_q;
@@ -172,25 +139,11 @@ module npu_vector_controller #(
   logic [1:0] fast_mul_group_q;
   logic [31:0] fast_row_element_count_q;
   logic fast_current_row_last_q;
-  logic [1:0] fast_write_action_q;
+  fast_write_action_t fast_write_action_q;
   logic [1:0] fast_write_progress_q;
   logic fast_write_addr_valid_q;
   logic fast_src0_rsp_done_q;
   logic fast_src1_rsp_done_q;
-
-  localparam logic [1:0] FAST_WRITE_NEXT_PAIR = 2'd0;
-  localparam logic [1:0] FAST_WRITE_NEXT_BEAT = 2'd1;
-  localparam logic [1:0] FAST_WRITE_NEXT_ROW = 2'd2;
-  localparam logic [1:0] FAST_WRITE_DONE = 2'd3;
-  localparam logic [3:0] CAPTURE_NONE      = 4'd0;
-  localparam logic [3:0] CAPTURE_MASK      = 4'd1;
-  localparam logic [3:0] CAPTURE_SRC0      = 4'd2;
-  localparam logic [3:0] CAPTURE_SRC1      = 4'd3;
-  localparam logic [3:0] CAPTURE_SRC2      = 4'd4;
-  localparam logic [3:0] CAPTURE_KEEP      = 4'd5;
-  localparam logic [1:0] PE_ISSUE_NONE     = 2'd0;
-  localparam logic [1:0] PE_ISSUE_SCALAR   = 2'd1;
-  localparam logic [1:0] PE_ISSUE_FAST     = 2'd2;
 
   wire [7:0] numeric_cfg = numeric_cfg_q;
   wire [1:0] src0_dtype = numeric_cfg[1:0];
@@ -234,28 +187,8 @@ module npu_vector_controller #(
   always_ff @(posedge clk_i) begin
     if (state_q == ST_IDLE && task_valid_i) begin
       opcode_q <= opcode_i;
-      descriptor_bad_q <=
-        desc_i[31:0] != {16'd192, 8'h03, 8'h01} ||
-        |desc_i[16'h38 * 8 + 8 +: 2] ||
-        |desc_i[479:465] ||
-        |desc_i[16'h4c * 8 + 31 -: 28] ||
-        |desc_i[16'h78 * 8 + 7 -: 2] ||
-        |desc_i[16'h79 * 8 + 7 -: 5] ||
-        desc_i[16'h79 * 8 +: 3] > 3'd5 ||
-        |desc_i[16'h7a * 8 + 7 -: 6] ||
-        desc_i[16'h7a * 8 +: 2] > 2'd2 ||
-        |desc_i[16'h7b * 8 + 7 -: 7] ||
-        |desc_i[16'h7c * 8 +: 32];
-      base_high_error_q <=
-        |desc_i[127:84] ||
-        |desc_i[319:276] ||
-        (opcode_uses_src1(opcode_i) &&
-         !desc_i[16'h4c * 8 + 2] &&
-         |desc_i[191:148]) ||
-        (opcode_uses_src2(opcode_i) &&
-         !desc_i[16'h4c * 8 + 3] &&
-         |desc_i[255:212]) ||
-        (desc_i[16'h4c * 8] && |desc_i[383:340]);
+      descriptor_bad_q <= descriptor_bad(desc_i);
+      base_high_error_q <= descriptor_base_high_error(opcode_i, desc_i);
       numeric_cfg_q <= desc_i[448 +: 8];
       rows_q <= desc_i[16'h40 * 8 +: 32];
       length_q <= desc_i[16'h44 * 8 +: 32];
@@ -280,45 +213,11 @@ module npu_vector_controller #(
     end
   end
 
-  function automatic logic mul_dtype_pair_supported(
-    input logic [1:0] dtype_a,
-    input logic [1:0] dtype_b
-  );
-    return
-      (dtype_a == NPU_DTYPE_INT16 &&
-       dtype_b == NPU_DTYPE_INT16) ||
-      (dtype_a == NPU_DTYPE_INT8 &&
-       dtype_b == NPU_DTYPE_INT8);
-  endfunction
-
-  logic [4:0] fast_elements_per_beat;
-  logic [31:0] fast_expected_elem_stride;
-  logic [63:0] fast_src_row_bytes;
-
-  always_comb begin
-    case (src0_dtype)
-      NPU_DTYPE_INT4: begin
-        fast_elements_per_beat = 5'd16;
-        fast_expected_elem_stride = 32'd1;
-        fast_src_row_bytes = ({32'd0, length} + 64'd1) >> 1;
-      end
-      NPU_DTYPE_INT8: begin
-        fast_elements_per_beat = 5'd8;
-        fast_expected_elem_stride = 32'd1;
-        fast_src_row_bytes = {32'd0, length};
-      end
-      NPU_DTYPE_INT16: begin
-        fast_elements_per_beat = 5'd4;
-        fast_expected_elem_stride = 32'd2;
-        fast_src_row_bytes = {31'd0, length, 1'b0};
-      end
-      default: begin
-        fast_elements_per_beat = 5'd0;
-        fast_expected_elem_stride = 32'd0;
-        fast_src_row_bytes = 64'd0;
-      end
-    endcase
-  end
+  fast_format_t fast_format_cfg;
+  always_comb fast_format_cfg = fast_format(src0_dtype, length);
+  wire [4:0] fast_elements_per_beat = fast_format_cfg.elements_per_beat;
+  wire [31:0] fast_expected_elem_stride = fast_format_cfg.expected_element_stride;
+  wire [63:0] fast_src_row_bytes = fast_format_cfg.source_row_bytes;
 
   wire [63:0] fast_dst_row_bytes =
     {30'd0, length, 2'b00};
@@ -330,6 +229,7 @@ module npu_vector_controller #(
      (src0_row_stride[2:0] == 3'd0) &&
      (src1_row_stride[2:0] == 3'd0) &&
      (dst_row_stride[2:0] == 3'd0));
+  // 仅对连续、对齐且无广播/掩码的 MUL 走整拍并行路径；其余命令保留通用步进。
   wire fast_path_eligible =
     FAST_MUL_ENABLE &&
     (opcode_q == NPU_VECTOR_MUL) &&
@@ -419,6 +319,7 @@ module npu_vector_controller #(
   wire [32:0] next_mask_col_addr =
     element_mask_addr_q + {1'b0, mask_elem_stride};
 
+  // 行尾切换时以行基址和行跨度推进，否则按当前元素或整拍宽度推进。
   wire address_step_row = fast_path_active_q ?
     (fast_write_action_q == FAST_WRITE_NEXT_ROW) :
     write_last_col_q;
@@ -468,36 +369,6 @@ module npu_vector_controller #(
      src2_dtype == NPU_DTYPE_INT4 && src2_col_advance &&
      src2_elem_stride == 0) ||
     (dst_dtype == NPU_DTYPE_INT4 && dst_elem_stride == 0);
-
-  function automatic logic opcode_uses_src1(input logic [7:0] opcode);
-    case (opcode)
-      NPU_VECTOR_ADD,
-      NPU_VECTOR_SUB,
-      NPU_VECTOR_MUL,
-      NPU_VECTOR_MAX,
-      NPU_VECTOR_MIN,
-      NPU_VECTOR_CMP,
-      NPU_VECTOR_SELECT,
-      NPU_VECTOR_FMA: return 1'b1;
-      default: return 1'b0;
-    endcase
-  endfunction
-
-  function automatic logic opcode_uses_src2(input logic [7:0] opcode);
-    return opcode == NPU_VECTOR_FMA;
-  endfunction
-
-  function automatic logic opcode_known(input logic [7:0] opcode);
-    return opcode >= NPU_VECTOR_ADD && opcode <= NPU_VECTOR_RELU;
-  endfunction
-
-  function automatic logic element_crosses_beat(
-    input logic [2:0] byte_lane,
-    input logic [1:0] dtype
-  );
-    return ((dtype == NPU_DTYPE_INT32) && (byte_lane > 3'd4)) ||
-           ((dtype == NPU_DTYPE_INT16) && (byte_lane > 3'd6));
-  endfunction
 
   task automatic fail_task(
     input logic [7:0] fail_status,
@@ -752,7 +623,7 @@ module npu_vector_controller #(
                     (src0_dtype == NPU_DTYPE_INT32) ||
                     (src1_dtype == NPU_DTYPE_INT32) ||
                     (!src1_from_scalar0 &&
-                     !mul_dtype_pair_supported(
+                     !npu_engine_pkg::mul_dtype_pair_supported(
                        src0_dtype, src1_dtype
                      )) ||
                     dst_dtype != NPU_DTYPE_INT32 ||

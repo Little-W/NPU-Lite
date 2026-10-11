@@ -559,8 +559,8 @@ module tb_scheduler_ctl_smoke;
       @(negedge clk);
       if (!u_scheduler.event_table_init_done
           && (cfe_cmd_ready || ctl_ready || event_query_found
-              || u_scheduler.cmd_admit_valid_q
-              || u_scheduler.ctl_active_q)) begin
+              || u_scheduler.dispatch_frontend_rsp.cmd_admit_valid_q
+              || u_scheduler.control_transaction_rsp.ctl_active_q)) begin
         $fatal(1, "request was accepted during Event initialization");
       end
     end
@@ -970,7 +970,7 @@ module tb_scheduler_ctl_smoke;
     @(negedge clk);
     if ((u_scheduler.task_state_q[fence_ack_slot] != NPU_TASK_FREE) ||
         !u_scheduler.ctl_fence_target_q[fence_ack_slot] ||
-        !u_scheduler.free_found ||
+        !u_scheduler.event_admission_rsp.free_found ||
         (u_scheduler.free_slot == fence_ack_slot)) begin
       $fatal(
         1,
@@ -1007,7 +1007,7 @@ module tb_scheduler_ctl_smoke;
       @(negedge clk);
       if (ctl_ready || !ctl_rsp_valid
           || (ctl_rsp_data != held_response)
-          || u_scheduler.ctl_active_q) begin
+          || u_scheduler.control_transaction_rsp.ctl_active_q) begin
         $fatal(1, "stalled QUERY response was overwritten");
       end
     end
@@ -1030,12 +1030,12 @@ module tb_scheduler_ctl_smoke;
       6'd5, 10'h007, NPU_DTYPE_INT8, payload, 8'hff));
     wait ((dma_accepted_command_id_q == 12'h007) && dma_done_ready);
     start_ctl(NPU_CTL_FENCE, 64'h1, 64'd100);
-    wait (u_scheduler.ctl_active_q);
+    wait (u_scheduler.control_transaction_rsp.ctl_active_q);
     repeat (3) @(posedge clk);
     @(negedge clk);
     reset_n = 1'b0;
     #1;
-    if (u_scheduler.ctl_active_q || ctl_rsp_valid
+    if (u_scheduler.control_transaction_rsp.ctl_active_q || ctl_rsp_valid
         || (u_scheduler.ctl_fence_target_q != '0)
         || (u_scheduler.ctl_fence_scan_slot_q != '0)) begin
       $fatal(1, "reset did not clear the FENCE scan state");
@@ -1063,7 +1063,7 @@ module tb_scheduler_ctl_smoke;
     while (!cfe_cmd_ready) @(negedge clk);
     @(posedge clk);
     @(negedge clk);
-    if (!u_scheduler.cmd_admit_valid_q) begin
+    if (!u_scheduler.dispatch_frontend_rsp.cmd_admit_valid_q) begin
       $fatal(1, "command was not captured by the admission stage");
     end
     cfe_cmd_valid = 1'b0;
@@ -1074,7 +1074,7 @@ module tb_scheduler_ctl_smoke;
     end
     @(posedge clk);
     @(negedge clk);
-    if (u_scheduler.cmd_admit_valid_q || (task_occupancy != 16'd0)
+    if (u_scheduler.dispatch_frontend_rsp.cmd_admit_valid_q || (task_occupancy != 16'd0)
         || !scheduler_idle) begin
       $fatal(1, "abort did not discard a pending admitted command");
     end
@@ -1088,26 +1088,26 @@ module tb_scheduler_ctl_smoke;
       $fatal(1, "zero-cycle FENCE did not time out a live task");
     end
     start_ctl(NPU_CTL_FENCE, 64'h1, 64'd100);
-    wait (u_scheduler.ctl_active_q);
+    wait (u_scheduler.control_transaction_rsp.ctl_active_q);
     @(negedge clk);
     ctl_cancel = 1'b1;
     @(posedge clk);
     @(negedge clk);
     ctl_cancel = 1'b0;
     repeat (2) @(posedge clk);
-    if (u_scheduler.ctl_active_q || ctl_rsp_valid
+    if (u_scheduler.control_transaction_rsp.ctl_active_q || ctl_rsp_valid
         || (u_scheduler.ctl_fence_target_q != '0)) begin
       $fatal(1, "FENCE cancel did not clear the active scan");
     end
 
     start_ctl(NPU_CTL_FENCE, 64'h1, 64'd100);
-    wait (u_scheduler.ctl_active_q);
+    wait (u_scheduler.control_transaction_rsp.ctl_active_q);
     @(negedge clk);
     abort = 1'b1;
     @(posedge clk);
     @(negedge clk);
     abort = 1'b0;
-    if (u_scheduler.ctl_active_q || ctl_rsp_valid) begin
+    if (u_scheduler.control_transaction_rsp.ctl_active_q || ctl_rsp_valid) begin
       $fatal(1, "abort did not cancel the active FENCE request");
     end
     ctl_request(NPU_CTL_FENCE, 64'h1, 64'd100, response);

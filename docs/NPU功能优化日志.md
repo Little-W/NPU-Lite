@@ -1,5 +1,20 @@
 # NPU 功能优化日志
 
+## 2026-10-06：最终 RMSNorm 融合静态输出 A8 scale
+
+- `RMS_A8` 增加 M4TS `flags=2` 的静态输出 scale 模式：Complex stream 从 QNorm 参数读取
+  编译期确定的输出 scale，归一化后直接写出 INT8 LM-head 输入。动态 A8 的 `flags=0`
+  合同保持不变；静态 scale 需满足硬件 Q31 范围检查。
+- Qwen2.5 full-token 导出器在 MQR4 完整链接下将最终分片 `NORM + REQUANTIZE` 尾段替换为
+  一条 `RMS_A8`（8 条 NORM 与 4 条 REQUANTIZE 合并为 1 条），减少尾段 command/window
+  占用；把 256-byte Complex descriptor 放入现有参数映像并加入外部描述符重定位范围。没有
+  真实 MQR4 物理参数区的合成测试链接仍保留原尾段，避免改变旧 package ABI。
+- `COMPLEX_QWEN_PROFILE=2` 为 SoC 综合新增 stream-only 选项，可移除 legacy/NORM-only 慢控制器；
+  `0/1` 原配置和 Makefile 默认值保持兼容。此模式只适用于最终输出已改成 `RMS_A8` 的程序。
+- CModel 44 项测试、Complex RTL 测试及编译器/重定位/最终 token 定向测试通过。完整 Qwen
+  package、逐位对照旧 `NORM + REQUANTIZE`、SoC 32K 语义尚待回归；stream-only 面积和 120 MHz
+  顶层时序也仍待远端综合，当前不得视作部署验收完成。
+
 ## 2026-09-22：Q25FUL2 RMS_A8 描述符重放缓存
 
 - 32K Q25FUL2 每个 token 都会重复使用相同的 `DYNAMIC_A8` RMSNorm 描述符。原先
@@ -6462,6 +6477,67 @@ commit 状态，非最终 MAC 迭代继续发起下一组取数。这样保留 P
 GEMM_ACCUM）全部完成，task gaps=0、L1 request wait=0。该合成 testbench 的窗口统计为 963,764 cycles、
 shared-MAC 请求 65,536 cycles；测试没有 DDR timing，不能据此代表 Qwen SoC 吞吐或 95% PE 利用率。
 
+### Qwen2.5 reusable-context 的 GATHER token-index 地址修复（2026-10-02）
+
+32K SoC reusable-context 在第二个输入位置触发 `GATHER_ND` 外存越界。检查确认动态 token index 与复用激活区可能发生生命周期/地址别名；编译器将 4-byte `full_token_index` 放到 1 MiB L1 的末尾保留槽 `0xFFFF0`，并增加构图测试确保它不与声明的 L1 tensor 重叠。远端 v32 SoC DDR timing 双输入回归到达 `INPUT_READY index=0/1`，生成两步并以 `VERILATOR_SOC_QWEN25_CHAT_PASS` 结束，未复现 MIF fault；聚焦构图单测通过。
+
+该回归输出 token ID `14, 16`，没有同 Python/AWQ oracle 比对，故只确认连续位置的 GATHER 与程序完成，不证明回答语义正确。每步约 62.6M SoC cycles（约 1.60 token/s@100MHz），也未达到完整模型目标；计数和性能边界见《SoC吞吐木桶效应分析》2026-10-02 条目。
+### 2026-10-03：ONLINE_SOFTMAX_PV 向量流水与访存复用验证
+
+针对 SoC 32K 三轮仿真中 `ONLINE_SOFTMAX_PV` 占 Complex active cycles 约 52.8% 的遥测，
+当前工作树中的候选按 score-major 顺序处理：每个 score 的指数复用到 64 个 value lane，
+L1 返回的 64-bit beat 以小缓存复用；numerator 更新每次并行处理 4 lanes，并复用同一组
+流水 FMA。PE/矩阵吞吐合同不变。
+
+`make -C rtl/engines complex-online-softmax-pv OBJ_ROOT=.work/goal_complex_softmax/current`
+通过完整 Verilator 回归，覆盖 FP32、INT16、尾块、128 项 chunk、64 lane gather/store 和非
+64-bit 对齐 numerator。128 项 FP32 INIT 为 139,850 cycles / 4,291 L1 requests，UPDATE 为
+141,681 cycles / 4,326 requests，FINAL 为 1,866 cycles / 98 requests；数值检查通过。当前
+两项主要局限是 INIT/UPDATE 每项仍有约 4.3K 个 L1 请求，且四 lane 向量计算仍逐组串行等待乘/加
+流水，故此模块回归不能证明 Complex 已达 95% 全局利用率，也未证明 SoC token/s 有提升。
+
+从 HEAD 取出的旧标量 RTL 在两项长度为 2 的初始化上分别为 53,222 cycles / 327 requests，
+但其完整结果门禁输出 1.5，而该测试向量的正确 softmax 加权结果约为 1.731；基线功能失败，
+故该数字只能说明结构/访存模式不同，不能作为等价功能的加速比。后续需要先建立数值等价的
+标量参考，再做同源、同输入的 cycle/read A/B；若要继续降耗，重点是把连续 4-lane 运算改为
+跨 score 的流水调度，并降低初始化时 state/score/value 访问中的 L1 往返次数。
+
+### 2026-10-03：ONLINE_SOFTMAX_PV 四 lane 连续发射与 RAM 暂存
+
+后续候选为 64-lane PV value/product 设置 4 个 16×32-bit 同步 RAM bank。模块先按 score 读取
+value row，再以 4 条 shared-FMA pipeline 连续发射 16 组乘法，随后读取暂存 product 并连续
+发射 16 组 numerator 加法；FMA 返回的 6-bit tag 将结果写回正确 lane。每周期仍只发一个 L1
+请求，RAM 使 4-lane gather/store 不再由 64×32-bit 多端口寄存器阵列实现。
+
+Fresh Verilator `complex-online-softmax-pv` 回归通过 FP32/INT16、尾块、128 项 chunk、FINAL
+归一化及非 64-bit 对齐 numerator。固定 128 项 FP32 输入时，INIT 为 **78,666 cycles / 4,291
+L1 requests**，UPDATE 为 **80,497 cycles / 4,326 requests**，FINAL 为 1,866 cycles / 98
+requests。相同工作树前序标量四 lane 等待实现对应 INIT/UPDATE 为 139,850/141,681 cycles，
+L1 请求数相同，周期下降约 43.7%/43.2%。短 2 项用例仍约 1.4K/3.3K cycles，收益集中在长块；
+该模块级改善不能直接外推为整机 token/s。
+
+完整 `make -C rtl/engines complex OBJ_ROOT=.work/complex_engine_integrated_fresh` 回归通过。
+回归同时修正了 ONLINE_SOFTMAX_PV 路由用例的输入初始化：原用 `put32` 写 descriptor 向量，
+并未写入 L1 memory；改为 `l1_put32` 后，[0,1] scores 与 [1,2] value rows 的完整 INIT→FINAL
+路径通过约 1.731 的数值范围检查。当前结果证明 RTL 路由和功能回归通过，不代表 SoC 性能已达
+目标；同步 RAM 的 FPGA 映射、面积/时序，以及 DDR SoC 的完整对话 cycle/token/s 仍待独立验证。
+
+### 2026-10-04：Matrix 禁用 W4A4、统一 4×8 乘法叶；Complex 浮点复用结构核查
+
+Direct/Scalar Matrix 的 W4A4 执行组合已关闭：Direct decoder 仅接受 INT8/INT16 activation dtype，packed INT4 仅作为 W4A8 的权重格式；PE 的物理乘法叶改为 8 个有符号 4×8 单元。W4A8 每 PE/cycle 形成 8 个 MAC，INT8/W6A8 形成 4 个，INT16 形成 1 个，四个 PE 合计分别为 32/16/4 MAC/cycle。Matrix 输出 INT4 requant 仍保留，它是输出格式，不代表恢复 W4A4 乘法。
+
+`make -C rtl/engines matrix-direct-array outer-pe-packed` 覆盖 W4A8、W6A8、INT8、INT16 与 M=1/长 K；随机 PE 测试运行 400,000 cycles。Scheduler smoke 检查 INT4 Direct descriptor 被拒绝；编译器单测确认 INT4×INT4 MatMul 编译失败并给出 W4A8 提示。测试通过。量化/Direct 指令 ABI 未增加字段。
+
+Complex 结构检查确认当前 RTL 已将任务 FSM 放在 `npu_complex_controller`、微操作数据通路放在 `npu_complex_datapath`/`npu_complex_math_seq`，并有两条 `npu_mixed_fma_pipeline` 共享通道覆盖 FP16/FP32 FMA、FP32 ALU 与部分量化流。FP32 add/sum stream 仍各自保留满足流式吞吐的加法 lane；本轮没有把它们强行并入共享 FMA，因为这会改变并发吞吐合同。完整 `make -C rtl/engines complex complex-online-softmax-pv` 功能回归通过，包含 FP32/INT16 在线 Softmax-PV 数值检查；本轮 Complex RTL 未改动。
+
+### 2026-10-04：TRANSPOSE_2D 连续二维 stride lowering 修复
+
+Attention lowering 会为连续二维张量给出 `[row_bytes, 0]` 的 stride 数组，而 assembler 的 `TRANSPOSE_2D` 编码只接受硬件字段表示的源行 stride；此前直接把数组交给整数解析，导致 Attention 编译和两阶段装配测试失败。Assembler 现在检查二维 stride 的末轴为零、验证目标转置输出为连续行布局，并将源行宽等于紧凑行宽的情况编码为硬件已有的连续布局值 0；非连续源行仍受 16-byte stride 单位限制。远端 `test_direct_outer_schedule` 与 `test_model_compilation` 共 77 项全部通过。
+
+### 2026-10-06：DMA PACK/SPLIT 同空间读改写状态捕获修复
+
+为缩短 `npu_dma_datapath` 中按描述符比较 `src_space == dst_space` 的读响应控制路径，该比较结果被寄存为 `same_space_q`。回归发现 PACK/SPLIT 会跳过普通 shape 初始化分支，旧代码只在 `shape_start_i` 时锁存，导致字节模式同空间传输没有捕获 RMW 原数据。现将属性锁存移至所有 descriptor 的 `ST_CHECK` 周期。远端 Verilator 5.048 `make -C rtl/engines dma-engine` 通过，覆盖 aligned/unaligned PACK、SPLIT 和 8 KiB 快速 burst；其中 256-beat burst 相比 16-beat 少 744 cycles。超时诊断也改为读取 FIFO 的 ready/valid 接口，避免依赖 FIFO 内部 generate 分支名。
+
 
 ### 2026-10-07：通用计算/访存预算与分块缓冲生命周期分析器
 
@@ -6758,6 +6834,37 @@ Sequencer新增FETCH_PLAN，锁存batch长度与buffer预约后进入FETCH_REQUE
 ### Descriptor缓存的原生字RAM与失败miss恢复（2026-10-09）
 
 外部descriptor loader将静态payload缓存改为64-bit同步RAM，DDR miss填充与cache replay使用同一字插入通路；Cache miss覆盖payload前无效化旧tag，错误/abort不发布新valid。通用默认512entry保持，A200综合使用64entry以减少物理RAM需求。Scheduler上下文仍完整2048bit，缓存hit组装增加33cycle（1728bit为28cycle），INLINE/CONTINUE无DDR访问合同不变。远端集成回归包含部分成功后SLVERR的同set替换与旧tag恢复，两种context宽度均PASS；不构成长对话或token/s验收。面积、BRAM和时序证据见面积日志7.190。
+
+### 2026-10-10：Direct Array 位宽告警清理与吞吐复核
+
+Direct Array 的 requant 常量、响应分组比较及不同拓扑的 PE 分组索引改为显式窄位宽，修正 requant 的 7-bit 归约标志初始化；测试台的 PE 计数期望也显式限制在 32-bit 运算后再扩展。远端 `make -C rtl/engines matrix-direct-array-verilator` 通过，RTL 的 `WIDTH`/`WIDTHEXPAND`/`WIDTHTRUNC` 告警已清除。剩余 lint 提示为测试台复位信号同步/异步混用及未使用诊断信号，不涉及综合行为。grouped W4A8 K=4864 窗口 2470 cycles，物理 PE 槽为 9728/9880（98.46%）；故当前证据不支持削减矩阵 PE。完整任务 3851 cycles 明显长于计算窗口，DMA供数和 requant/累加排空仍需单独优化，不能把窗口利用率当成整任务吞吐率。
+### 2026-10-10：Complex 描述符捕获宽度与 OOC 回归
+
+Complex 顶层描述符接口为2048 bit，但内部路由寄存器此前只有1632 bit，Vivado OOC 在字段选择处无法解析 part-select。现将路由寄存器改为2048 bit完整捕获；旧标量控制器仍只接收低1632 bit，并在端口连接处显式切片。远端 XC7A200T 100MHz OOC 综合通过；完整 `complex-throughput` 普通与 `+stall` 回归通过，FP32/FP16/fixed 长流分别为3860/1212/3720及4130/1402/3899周期。修正不改变矩阵或 Complex 算术吞吐，额外高位未引入可见功能变化。报告与回归位于 `.work/complex_result_fifo_storage_20261010/`。
+### 2026-10-10：Complex 共享 FMA 活跃窗口与输出间隔复核
+
+远端 `complex-shared-fma-stream` 普通与强回压均通过。无回压时 FP32、两相 FP16、fixed 三种路径的核心计数分别为 `core_issues/core_eligible/core_results=1024/1024/1024`、`512/512/512`、`2048/2048/2048`，即进入算术工作窗口后核心 II=1、没有内部气泡。对应完整流任务为3728、1219、3684周期，外层结果最大间隔分别20、18、27周期；强回压时分别19、21、24周期。该结果说明算术流水本身持续工作时达到100%，但端到端任务并非每拍都有外部结果，间隔位于流控/存储接口范围，不能简单归咎于 PE 数量或宣称 DDR 已饱和。完整计数日志：`.work/complex_result_fifo_storage_20261010/shared_stream.log`。
+
+### 2026-10-10：Complex Mixed-FMA 分离 L1 读写请求
+
+Mixed-FMA 流原先通过一个 L1 请求客户端交替发读、写请求，读响应与写响应标签也共用一条队列。现在将该流拆为只读客户端和独立写客户端，各自保留小型请求队列及响应 tag；Complex 以两个 L1 client 接入现有多 bank L1BUF。FP32、FP16 和定点数据通路/FMA 数量不变，FMA 对的成对准入和结果顺序保持原合同。
+
+远端 Verilator 5.048 `-O3 --assert` 的共享 FMA 流普通及背压回归通过。FP32、FP16、定点三种模式的算术流水分别达到 `1024/1024`、`512/512`、`2048/2048` 次 issue/eligible/result；测试中读写同拍握手分别出现1202和1128周期。完整 Complex engine 普通/背压回归通过，长流周期为 `3728/3774`、`1145/1179`、`3716/3747`。L1 bank 并行回归也通过：同 bank 读为259周期，bank coloring 后131周期；不同 row 的读写并发131周期，alias 读写安全串行为259周期。
+
+顶层 SoC Verilator lint-elaboration 通过。完整 SoC DDR 对话 token/s、DDR 实际带宽率和此改动的 LUT/时序代价尚未测量；因此本条只确认请求重叠和功能，不据此宣称达到整机利用率目标。`make -C rtl lint` 的 RAM 属性预检查仍会因既有 `npu_byte_lookup_table.sv` distributed RAM 条目失败；绕过该独立预检查后，`npu_single_core_top` lint/elaboration 通过，且报告大量既有宽度/未使用信号告警。回归目录位于远端 `.work/engine_verilator/complex-shared-fma-stream/` 与 `complex-throughput/`。
+
+### 2026-10-10：Complex FP16 共享 FMA 保持 64-bit packed beat
+
+共享 FMA 原先在 64-bit FP16 输入外包一层 word adapter，把四个 16-bit lane 拆成两个 32-bit 请求；内部 `npu_mixed_fma_pipeline` 本身已经具有四 lane FP16 datapath 和 64-bit packed result。现移除这层拆分/重组状态，直接传递完整 64-bit beat，并保留 owner tag、双请求队列及两路结果归属。FP32 仍是一拍一个 32-bit 结果，FP16 变为一拍四个 16-bit 结果。
+
+远端 Verilator 5.048 回归中，FP16 stream 长度 256 的任务从此前 1110 周期降为 **1046**，完整 Complex engine 长流从 **1145 降为 1081 周期**（约 5.6%）；强回压下分别为 1054 和 1106 周期，数值、尾块、fault drain、请求稳定性均通过。FP16 shared-FMA 核的 eligible/issue/result 均为 **256/256/256**，即算术工作窗口 II=1；L1 读写同时握手 1260 拍（强回压 1118 拍）。完整任务的外部结果最大间隔仍为 12–14 拍，说明消除 adapter 提高了单拍有效吞吐，但读取/写出供数和窗口调度仍会产生任务级空拍。
+
+Matrix 的 `K=4864` MQR4 长组回归为 38 组、每组 106 周期，其中 Direct PE 窗口 65 周期、每组 16 次 panel read；窗口内 active/available PE slots 为 **9728/9880（98.46%）**。完整子任务 PE 窗口占比约 61.3%（2470/4028 周期），单拍响应的测试模型报告每组15拍 L1 response wait。切换同一测试的 queued/pipelined L1 service（queue depth 16、response latency 2）后，每组降到92周期、完整 38 组从4028降到3496周期（约 **13.2%**），A-cache load state 从32拍降到18拍，L1 wait降到0；PE 窗口仍为2470周期，98.46%槽利用不变。该 A/B 将窗口外一部分空拍定位到 L1 response service，并表明当前计算窗口仍不应削减 PE。它只是模块级合成 memory contract，不代表 SoC DDR 已达90%带宽或全 SoC PE 利用率95%。
+
+Complex generic XC7A200T OOC（Vivado 2024.2、Default、100MHz/10ns/.200ns、2线程）已完成：**42,734 LUT / 29,646 FF / 16 RAMB36 + 9 RAMB18 / 446 LUT-as-Memory / 79 DSP**，setup WNS **+2.157ns、TNS 0**；未布局 hold WHS **−0.041ns、54 个失败端点**。这只证明综合 setup 满足 100MHz；未通过 hold，也不是布局布线或整 SoC 结果。报告在远端 `.work/complex_fp16_packed_ooc_20261010/`。
+
+同一其余 RTL、同配置的窄 A/B 已完成，仅将 `npu_complex_shared_fma_pipeline.sv` 恢复为双拍 FP16 word adapter：adapter 版 **40,959 LUT / 28,046 FF / 78 DSP / 20.5 BRAM36等价**，直接 packed 版 **42,734 LUT / 29,646 FF / 79 DSP / 20.5 BRAM36等价**。直接 packed 每拍提供4个FP16结果，相比adapter串行两组lane，完整FP16任务从1145降至1081周期（−5.6%），但代价为 **+1,775 LUT（+4.33%）、+1,600 FF、+1 DSP**。两版 setup WNS 均为 **+2.157ns**、TNS均为0；未布局 hold均为−0.041ns/54端点。OOC 日志分别在远端 `.work/complex_fp16_packed_baseline_20261010/ooc/` 与 `.work/complex_fp16_packed_ooc_20261010/`。因此packed路径解决了FP16四lane结果宽度和稳态吞吐问题，但不是面积优化；保留它是以约5.6%任务周期换4.33% Complex OOC LUT，后续应优先压缩FP16算术/舍入通路，再用相同吞吐回归复测面积。
+
 ### 2026-10-10：Complex 混合 FMA 输出流水与 tag 缓冲复核
 
 共享算术管线在输入有效时保持 II=1：本轮 FP32、FP16 与 fixed stream 的核心计数均满足 `core_issues=core_results=core_eligible`（分别512、128、512项），没有算术内部气泡；FP16 一个 64-bit beat 输出四个 16-bit lane。独立读写 L1 客户端在无回压测试中同时握手1320拍，强回压时901拍。完整任务分别为 FP32 3085、FP16 918、fixed 2908 cycles，输出最大间隔15、10、20拍，说明供数和结果窗口仍带来端到端间隔，不能把核心II=1解释为整任务每拍有输出。
@@ -6765,3 +6872,14 @@ Sequencer新增FETCH_PLAN，锁存batch长度与buffer预约后进入FETCH_REQUE
 两条 25-bit 响应 tag FIFO 从16项收缩为8项。L1 每客户端最多接受两个排队请求，另有三个 RAM/响应 credit，未退休 tag 的最大数为5；深度8保留余量。普通、强回压独立 stream 和完整 Complex engine 回归均通过，周期与深度16版本相同。OOC 的面积数据记在《NPU面积优化日志》同日条目。
 
 Matrix Direct Array 的 W4A8 M=1/N=16/K=1024 回归 PE steady utilization 为99.9%，长K4864窗口已测98.46%；没有证据支持因当前访存问题削减物理PE。短小或不规则 tile 的利用率会受形状、尾块和启动排空影响，需按具体模型调度测量，不能用峰值计算量替代。
+
+
+### 2026-10-11 RTL 模块重构与功能验收
+
+Complex controller/engine、MQR4 controller 和 task scheduler 已按职责拆分，相关接口通过 package
+记录成组传递，保留原握手、流水级、错误排空与同拍更新优先级。147 个模块均不超过 1,000 个非注释行。
+Complex 普通/回压、MQR4 逐寄存器和 Scheduler 派发的 shadow 对照通过；控制层、长 group MQR4、
+流式 Complex、多引擎及完整 NPU 系统回归均通过，系统 20 条命令全部完成且软复位保留任务检查通过。
+
+完整修改、源文件列表修复、复现命令和日志见 [RTL模块化重构与清理记录](RTL模块化重构与清理记录.md)。
+MQR4 历史严格 group 间隔目标仍未达到，本次不将功能回归通过计作性能、LUT 或 FPGA 时序验收。

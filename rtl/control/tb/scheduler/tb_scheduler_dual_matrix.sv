@@ -73,7 +73,7 @@ module tb_scheduler_dual_matrix #(
       @(negedge clk);
       cfe_cmd_valid = 1'b0;
       cfe_cmd = 128'd0;
-      while (dut.cmd_admit_valid_q) @(negedge clk);
+      while (dut.dispatch_frontend_rsp.cmd_admit_valid_q) @(negedge clk);
     end
   endtask
 
@@ -92,8 +92,8 @@ module tb_scheduler_dual_matrix #(
           target,
           accepted_count_q,
           dut.matrix_active_valid_q,
-          dut.matrix_dispatch_valid_q,
-          dut.decode_pending_valid_q,
+          dut.lifecycle_rsp.matrix_dispatch_valid_q,
+          dut.lifecycle_rsp.decode_pending_valid_q,
           dut.task_state_q[0],
           dut.task_state_q[1],
           dut.task_state_q[2]
@@ -353,11 +353,11 @@ module tb_scheduler_dual_matrix #(
     matrix_task_ready = 1'b0;
     submit_matrix(10'h022);
     cycles = 0;
-    while (!dut.matrix_dispatch_valid_q && (cycles < 1024)) begin
+    while (!dut.lifecycle_rsp.matrix_dispatch_valid_q && (cycles < 1024)) begin
       @(negedge clk);
       cycles++;
     end
-    if (!dut.matrix_dispatch_valid_q)
+    if (!dut.lifecycle_rsp.matrix_dispatch_valid_q)
       $fatal(1, "second Matrix instruction was not held for acceptance");
 
     @(negedge clk);
@@ -421,18 +421,18 @@ module tb_scheduler_dual_matrix #(
     matrix_task_ready = 1'b0;
     submit_matrix(10'h032);
     cycles = 0;
-    while (!dut.matrix_dispatch_valid_q && (cycles < 1024)) begin
+    while (!dut.lifecycle_rsp.matrix_dispatch_valid_q && (cycles < 1024)) begin
       @(negedge clk);
       cycles++;
     end
-    if (!dut.matrix_dispatch_valid_q || engine_quiescent[1])
+    if (!dut.lifecycle_rsp.matrix_dispatch_valid_q || engine_quiescent[1])
       $fatal(1, "Matrix active/staged reset fixture is incorrect");
     @(negedge clk);
     abort = 1'b1;
     @(posedge clk);
     @(negedge clk);
     if ((dut.matrix_active_valid_q != 2'b00) ||
-        dut.matrix_dispatch_valid_q ||
+        dut.lifecycle_rsp.matrix_dispatch_valid_q ||
         !engine_quiescent[1])
       $fatal(1, "Matrix abort did not release active/staged state");
     abort = 1'b0;

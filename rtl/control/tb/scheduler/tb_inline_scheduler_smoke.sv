@@ -314,7 +314,7 @@ module tb_inline_scheduler_smoke;
       @(negedge clk);
       cfe_cmd_valid = 1'b0;
       cfe_cmd = 128'd0;
-      while (dut.cmd_admit_valid_q) @(negedge clk);
+      while (dut.dispatch_frontend_rsp.cmd_admit_valid_q) @(negedge clk);
     end
   endtask
 
@@ -1202,6 +1202,16 @@ module tb_inline_scheduler_smoke;
       $fatal(1, "direct Matrix instruction expansion is incorrect");
     end
 
+    decode_cmd = make_command(
+      6'd35, 10'h002, NPU_DTYPE_INT4, payload_for_opcode(6'd35)
+    );
+    #1;
+    if (decode_valid)
+      $fatal(1, "Direct Matrix accepted the disabled W4A4 mode");
+
+    decode_cmd = make_command(
+      6'd35, 10'h002, NPU_DTYPE_INT8, payload_for_opcode(6'd35)
+    );
     decode_cmd[11:6] = 6'd3;
     #1;
     if (!decode_valid ||
@@ -1607,16 +1617,16 @@ module tb_inline_scheduler_smoke;
     );
     event_command[111:104] = 8'h08;
     scan_wait_cycles = 0;
-    while (!dut.control_exec_task_valid &&
+    while (!dut.dispatch_frontend_rsp.control_exec_task_valid &&
            (scan_wait_cycles < 256)) begin
       @(negedge clk);
       scan_wait_cycles++;
     end
-    if (!dut.control_exec_task_valid)
+    if (!dut.dispatch_frontend_rsp.control_exec_task_valid)
       $fatal(1, "Control execution did not select EVENT_REARM within 256 cycles");
     if ((dut.task_opcode_q[dut.control_exec_slot_q] !=
          NPU_OPCODE_EVENT_REARM) ||
-        (dut.control_rearm_current_ref != 12'h008)) begin
+        (dut.u_event_admission.control_rearm_current_ref != 12'h008)) begin
       $fatal(1, "Control execution selected the wrong EVENT_REARM task");
     end
     cfe_cmd = event_command;
@@ -1624,11 +1634,11 @@ module tb_inline_scheduler_smoke;
     if (cfe_cmd_ready)
       $fatal(1, "CFE admission was not paused for Control execution");
     @(posedge clk);
-    if (dut.cmd_capture ||
-        !dut.control_exec_task_valid ||
+    if (dut.dispatch_frontend_rsp.cmd_capture ||
+        !dut.dispatch_frontend_rsp.control_exec_task_valid ||
         (dut.task_opcode_q[dut.control_exec_slot_q] !=
          NPU_OPCODE_EVENT_REARM) ||
-        (dut.control_rearm_current_ref != 12'h008)) begin
+        (dut.u_event_admission.control_rearm_current_ref != 12'h008)) begin
       $fatal(
         1,
         "CFE accepted a waiter while EVENT_REARM executed"
@@ -1637,7 +1647,7 @@ module tb_inline_scheduler_smoke;
     @(negedge clk);
     scan_wait_cycles = 0;
     while (!cfe_cmd_ready && (scan_wait_cycles < 16)) begin
-      if (dut.cmd_capture)
+      if (dut.dispatch_frontend_rsp.cmd_capture)
         $fatal(1, "CFE accepted a waiter before EVENT_REARM completed");
       @(posedge clk);
       @(negedge clk);
@@ -1651,9 +1661,9 @@ module tb_inline_scheduler_smoke;
     end
     @(posedge clk);
     @(negedge clk);
-    if (!dut.cmd_admit_valid_q ||
-        dut.cmd_accept_static_valid ||
-        (dut.cmd_admit_wait0_resolved != 12'h108)) begin
+    if (!dut.dispatch_frontend_rsp.cmd_admit_valid_q ||
+        dut.event_admission_rsp.cmd_accept_static_valid ||
+        (dut.event_admission_rsp.cmd_admit_wait0_resolved != 12'h108)) begin
       $fatal(
         1,
         "resumed waiter was not checked against Event generation 1"
@@ -1661,7 +1671,7 @@ module tb_inline_scheduler_smoke;
     end
     cfe_cmd_valid = 1'b0;
     cfe_cmd = 128'd0;
-    while (dut.cmd_admit_valid_q) @(negedge clk);
+    while (dut.dispatch_frontend_rsp.cmd_admit_valid_q) @(negedge clk);
 
     wait (completion_valid && completion_command_id == 12'h00c);
     if ((completion_engine != NPU_ENGINE_CONTROL) ||

@@ -168,7 +168,6 @@ module npu_matrix_engine #(
   logic mqr4_direct_task_valid;
   logic [2047:0] mqr4_direct_desc;
   logic mqr4_direct_done_ready;
-  logic mqr4_direct_active;
   logic mqr4_l1_req_valid;
   logic mqr4_l1_req_write;
   logic [19:0] mqr4_l1_req_addr;
@@ -480,7 +479,6 @@ module npu_matrix_engine #(
     .task_valid_i(mqr4_task_valid),
     .task_ready_o(mqr4_task_ready),
     .opcode_i(opcode_i),
-    .command_id_i(command_id_i),
     .desc_i(desc_i),
     .task_supported_o(mqr4_task_supported),
     .direct_task_valid_o(mqr4_direct_task_valid),
@@ -491,7 +489,6 @@ module npu_matrix_engine #(
     .direct_done_status_i(multi_dtype_outer_done_status),
     .direct_done_fault_addr_i(multi_dtype_outer_done_fault_addr),
     .direct_result_i(multi_dtype_outer_direct_result),
-    .direct_active_o(mqr4_direct_active),
     .done_valid_o(mqr4_done_valid),
     .done_ready_i(done_ready_i && active_path_q == PATH_MQR4),
     .done_status_o(mqr4_done_status),

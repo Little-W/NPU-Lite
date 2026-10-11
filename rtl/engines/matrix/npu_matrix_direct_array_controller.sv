@@ -109,35 +109,9 @@ module npu_matrix_direct_array_controller #(
 );
 
   import npu_engine_pkg::*;
+  import npu_matrix_direct_array_pkg::*;
 
-  typedef enum logic [4:0] {
-    ST_IDLE,
-    ST_VALIDATE,
-    ST_VALIDATE_AWQ,
-    ST_PARAM_REQ0,
-    ST_PARAM_WAIT0,
-    ST_PARAM_REQ1,
-    ST_PARAM_WAIT1,
-    ST_PARAM_CHECK,
-    ST_TILE_SETUP,
-    ST_ACCUM_LOAD,
-    ST_A_CACHE_REQ,
-    ST_PANEL_PRIME,
-    ST_PANEL_WAIT,
-    ST_COMPUTE,
-    ST_COMPUTE_DRAIN,
-    ST_OUT_PREP,
-    ST_OUT_STORE,
-    ST_OUT_WAIT,
-    ST_QUANT_ISSUE,
-    ST_QUANT_DRAIN,
-    ST_QUANT_STORE,
-    ST_QUANT_WAIT,
-    ST_BLOCK_CLEAR,
-    ST_DONE
-  } state_t;
-
-  state_t state_q;
+  direct_state_t state_q;
   logic result_only_q;
   logic incoming_base_valid_q;
   logic [7:0] status_q;
@@ -170,6 +144,8 @@ module npu_matrix_direct_array_controller #(
   logic signed [31:0] prior_result_q [0:15];
   logic [2:0] quant_issue_pair_q;
   localparam int unsigned ROW_REQUANT_BEATS = 16 / ROW_REQUANT_LANES;
+  localparam logic [3:0] ROW_REQUANT_LAST_SLICE =
+    4'(ROW_REQUANT_BEATS - 1);
   logic [3:0] quant_issue_slice_q;
   logic [3:0] quant_response_count_q;
   logic [2:0] quant_chunk_q;
@@ -204,117 +180,100 @@ module npu_matrix_direct_array_controller #(
   logic [9:0] a_cache_response_count_q;
   logic [6:0] partial_block_q;
 
-  localparam logic [1:0] TOPOLOGY_4X4 = 2'd0;
-  localparam logic [1:0] TOPOLOGY_2X8 = 2'd1;
   localparam logic [1:0] TOPOLOGY_1X16 = 2'd2;
 
-  wire [31:0] incoming_m = desc_i[16'h40 * 8 +: 32];
-  wire [31:0] incoming_n = desc_i[16'h44 * 8 +: 32];
-  wire [31:0] incoming_k = desc_i[16'h48 * 8 +: 32];
-  wire [1:0] incoming_a_dtype = desc_i[448 +: 2];
-  wire [1:0] incoming_b_dtype = desc_i[450 +: 2];
-  wire incoming_w4a8 = incoming_a_dtype == NPU_DTYPE_INT8 &&
-                       incoming_b_dtype == NPU_DTYPE_INT4;
-  wire incoming_accumulate_c = desc_i[16'h5c * 8 + 6];
-  wire incoming_compact_a = desc_i[16'h5c * 8 + 8];
-  wire incoming_compact_c = desc_i[16'h5c * 8 + 9];
-  wire incoming_q4_block_partials = desc_i[16'h5c * 8 + 10];
-  wire incoming_q6_block_partials = desc_i[16'h5c * 8 + 11];
-  wire incoming_awq_grouped_requant = desc_i[16'h5c * 8 + 12];
-  wire incoming_compact_requant = desc_i[16'h5c * 8 + 13];
-  wire incoming_ultra_compact_requant = desc_i[16'h5c * 8 + 14];
-  wire incoming_requant_enable = desc_i[16'h5c * 8 + 5];
-  wire [19:0] incoming_requant_addr = desc_i[384 +: 20];
-  wire incoming_w6a8 = incoming_a_dtype == NPU_DTYPE_INT8 &&
-                       incoming_b_dtype == NPU_DTYPE_INT8 &&
-                       incoming_q6_block_partials;
+  wire [4:0] incoming_m;
+  wire [4:0] incoming_n;
+  wire [12:0] incoming_k;
+  wire [1:0] incoming_a_dtype;
+  wire incoming_w4a8;
+  wire incoming_w6a8;
+  wire incoming_accumulate_c;
+  wire incoming_compact_a;
+  wire incoming_compact_c;
+  wire incoming_q4_block_partials;
+  wire incoming_q6_block_partials;
+  wire incoming_awq_grouped_requant;
+  wire incoming_compact_requant;
+  wire incoming_ultra_compact_requant;
+  wire incoming_requant_enable;
+  wire [19:0] incoming_requant_addr;
   logic [14:0] incoming_group_count;
   logic [1:0] incoming_topology;
   logic [3:0] incoming_last_a_group;
   logic [1:0] incoming_last_b_group;
+  logic incoming_direct_opcode;
+  logic incoming_base_valid;
 
-  function automatic logic signed [31:0] sum_int8_word(
-    input logic [63:0] value
+  /* 将 Direct 命令形状/量化模式校验隔离为纯组合子模块。 */
+  npu_matrix_direct_command_geometry #(
+    .MQR1_REQUANT_ENABLE(MQR1_REQUANT_ENABLE)
+  ) u_command_geometry (
+    .opcode_i(opcode_i),
+    .matrix_m_i(desc_i[16'h40 * 8 +: 32]), .matrix_n_i(desc_i[16'h44 * 8 +: 32]),
+    .matrix_k_i(desc_i[16'h48 * 8 +: 32]),
+    .dtype_a_i(desc_i[448 +: 2]), .dtype_b_i(desc_i[450 +: 2]),
+    .accumulate_c_i(desc_i[16'h5c * 8 + 6]), .compact_a_i(desc_i[16'h5c * 8 + 8]),
+    .compact_c_i(desc_i[16'h5c * 8 + 9]), .q4_block_partials_i(desc_i[16'h5c * 8 + 10]),
+    .q6_block_partials_i(desc_i[16'h5c * 8 + 11]), .awq_grouped_requant_i(desc_i[16'h5c * 8 + 12]),
+    .compact_requant_i(desc_i[16'h5c * 8 + 13]), .ultra_compact_requant_i(desc_i[16'h5c * 8 + 14]),
+    .requant_enable_i(desc_i[16'h5c * 8 + 5]), .requant_addr_i(desc_i[384 +: 20]),
+    .matrix_m_o(incoming_m), .matrix_n_o(incoming_n),
+    .matrix_k_o(incoming_k), .dtype_a_o(incoming_a_dtype),
+    .w4a8_o(incoming_w4a8),
+    .w6a8_o(incoming_w6a8), .accumulate_c_o(incoming_accumulate_c),
+    .compact_a_o(incoming_compact_a), .compact_c_o(incoming_compact_c),
+    .q4_block_partials_o(incoming_q4_block_partials),
+    .q6_block_partials_o(incoming_q6_block_partials),
+    .awq_grouped_requant_o(incoming_awq_grouped_requant),
+    .compact_requant_o(incoming_compact_requant),
+    .ultra_compact_requant_o(incoming_ultra_compact_requant),
+    .requant_enable_o(incoming_requant_enable),
+    .requant_addr_o(incoming_requant_addr),
+    .direct_opcode_o(incoming_direct_opcode), .base_valid_o(incoming_base_valid),
+    .group_count_o(incoming_group_count), .topology_o(incoming_topology),
+    .last_a_group_o(incoming_last_a_group),
+    .last_b_group_o(incoming_last_b_group)
   );
-    logic signed [31:0] total;
-    begin
-      total = 32'sd0;
-      for (integer byte_index = 0; byte_index < 8; byte_index++)
-        total = total +
-          {{24{value[byte_index*8+7]}}, value[byte_index*8 +: 8]};
-      return total;
-    end
-  endfunction
-  always @* begin
-    case (incoming_a_dtype)
-      NPU_DTYPE_INT8:
-        incoming_group_count = incoming_w4a8
-          ? 15'((incoming_k + 32'd7) >> 3)
-          : 15'((incoming_k + 32'd3) >> 2);
-      default:
-        incoming_group_count = incoming_k[14:0];
-    endcase
-    if (incoming_m == 32'd1) begin
-      incoming_topology = TOPOLOGY_1X16;
-      incoming_last_a_group = 4'd0;
-      incoming_last_b_group = 2'd0;
-    end else if (incoming_m == 32'd2) begin
-      incoming_topology = TOPOLOGY_2X8;
-      incoming_last_a_group = 4'd0;
-      incoming_last_b_group = 2'((incoming_n - 1'b1) >> 3);
-    end else begin
-      incoming_topology = TOPOLOGY_4X4;
-      incoming_last_a_group = 4'((incoming_m - 1'b1) >> 2);
-      incoming_last_b_group = 2'((incoming_n - 1'b1) >> 2);
-    end
-  end
-  /*
-   * All Matrix tasks originate in npu_inline_desc_decode.  Its DIRECT_GEMM
-   * branch checks opcode, data types, dimensions, alignment, reserved bits
-   * and address references before a task reaches the scheduler.  Repeating
-   * that complete check against a 2048-bit dispatch descriptor here made a
-   * large combinational cone that is not on the execution data path.  This
-   * controller therefore uses the decoder's valid-task contract and only
-   * classifies the already-decoded direct opcode.
-   */
-  wire incoming_direct_opcode = opcode_i == NPU_MATRIX_DIRECT_GEMM;
-  wire incoming_same_dtype = incoming_a_dtype == incoming_b_dtype &&
-    (incoming_a_dtype == NPU_DTYPE_INT8 ||
-     incoming_a_dtype == NPU_DTYPE_INT16);
-  wire incoming_dtype_supported = incoming_same_dtype || incoming_w4a8 ||
-    incoming_w6a8;
-  wire incoming_k_supported = incoming_w4a8 ? incoming_k <= 32'd4864
-    : (incoming_w6a8 ? incoming_k <= 32'd2048 : 1'b1);
-  wire incoming_awq_grouped_shape_valid =
-    !incoming_awq_grouped_requant ||
-    (incoming_w4a8 && incoming_m == 32'd1 && incoming_compact_c &&
-     incoming_requant_enable && !incoming_q4_block_partials &&
-     !incoming_q6_block_partials && incoming_k >= 32'd256 &&
-     incoming_k <= 32'd4864 && incoming_k[6:0] == 7'd0);
-  wire incoming_dimensions_supported =
-    incoming_m >= 32'd1 && incoming_m <= 32'd16 &&
-    incoming_n >= 32'd1 && incoming_n <= 32'd16 && incoming_k != 32'd0;
-  wire incoming_base_valid = incoming_direct_opcode &&
-    incoming_dtype_supported && incoming_dimensions_supported &&
-    incoming_k_supported &&
-    (!incoming_requant_enable || MQR1_REQUANT_ENABLE) &&
-    incoming_awq_grouped_shape_valid &&
-    (!incoming_compact_c || incoming_m == 32'd1) &&
-    (!incoming_q4_block_partials ||
-     (incoming_w4a8 && incoming_m == 32'd1 && incoming_compact_c &&
-      !incoming_accumulate_c)) &&
-    (!incoming_q6_block_partials ||
-     (incoming_w6a8 && !incoming_w4a8 && incoming_m == 32'd1 &&
-      incoming_compact_c && !incoming_accumulate_c &&
-      !incoming_q4_block_partials)) &&
-    (!incoming_requant_enable ||
-     (incoming_w4a8 && incoming_m == 32'd1 &&
-      incoming_compact_c &&
-      !incoming_q4_block_partials && !incoming_q6_block_partials &&
-      incoming_requant_addr[2:0] == 3'd0)) &&
-    (!incoming_compact_requant ||
-     (incoming_w4a8 && incoming_requant_enable)) &&
-    (!incoming_ultra_compact_requant || incoming_compact_requant);
+
+  /* 将已校验命令锁存，与事务状态机的数据寄存/使能逻辑分离。 */
+  npu_matrix_direct_command_config u_command_config (
+    .clk_i(clk_i), .reset_n(reset_n),
+    .capture_i(state_q == npu_matrix_direct_array_pkg::ST_IDLE && task_valid_i),
+    .c_tile_base_i(desc_i[256 +: 20]),
+    .base_valid_i(incoming_base_valid),
+    .matrix_m_i(incoming_m), .matrix_n_i(incoming_n),
+    .matrix_k_i(incoming_k), .dtype_a_i(incoming_a_dtype),
+    .w4a8_i(incoming_w4a8), .w6a8_i(incoming_w6a8),
+    .topology_i(incoming_topology),
+    .last_a_group_i(incoming_last_a_group),
+    .last_b_group_i(incoming_last_b_group),
+    .compact_a_i(incoming_compact_a), .compact_c_i(incoming_compact_c),
+    .q4_block_partials_i(incoming_q4_block_partials),
+    .q6_block_partials_i(incoming_q6_block_partials),
+    .awq_grouped_requant_i(incoming_awq_grouped_requant),
+    .compact_requant_i(incoming_compact_requant),
+    .ultra_compact_requant_i(incoming_ultra_compact_requant),
+    .requant_enable_i(incoming_requant_enable),
+    .group_count_i(incoming_group_count), .result_only_i(result_only_i),
+    .base_valid_o(incoming_base_valid_q), .dtype_o(dtype_q),
+    .w4a8_o(w4a8_q), .w6a8_o(w6a8_q), .topology_o(topology_q),
+    .logical_m_o(logical_m_q), .logical_n_o(logical_n_q),
+    .compact_a_o(compact_a_q),
+    .compact_c_o(compact_c_q),
+    .q4_block_partials_o(q4_block_partials_q),
+    .q6_block_partials_o(q6_block_partials_q),
+    .awq_grouped_requant_o(awq_grouped_requant_q),
+    .compact_requant_o(compact_requant_q),
+    .ultra_compact_requant_o(ultra_compact_requant_q),
+    .awq_group_count_o(awq_group_count_q),
+    .requant_enable_o(requant_enable_q),
+    .logical_k_o(logical_k_q),
+    .compact_a_group_bytes_o(compact_a_group_bytes_q),
+    .group_count_o(group_count_q), .last_a_group_o(last_a_group_q),
+    .last_b_group_o(last_b_group_q), .result_only_o(result_only_q),
+    .c_tile_base_o(c_tile_base_q)
+  );
 
   /* The AWQ profile range check is deliberately performed from registered
    * fields in its own validation cycle.  The three legal strides are powers
@@ -346,242 +305,77 @@ module npu_matrix_direct_array_controller #(
   wire [1:0] quant_profile_prefetch_beats = compact_requant_q ? 2'd1 :
     2'd2;
   wire quant_profile_prefetch_active = awq_group_intermediate &&
-    state_q == ST_QUANT_DRAIN;
+    state_q == npu_matrix_direct_array_pkg::ST_QUANT_DRAIN;
   wire quant_profile_prefetch_complete =
     quant_profile_prefetch_request_count_q >= quant_profile_prefetch_beats &&
     quant_profile_prefetch_response_count_q >= quant_profile_prefetch_beats;
   wire panel_response_error = panel_rsp_status_i != 3'd0;
-  wire [1:0] requant_output_dtype = compact_requant_q
-    ? requant_entry_q[0][39:38] : requant_header_q[33:32];
-  wire requant_per_output = compact_requant_q ? 1'b1 : requant_header_q[34];
-  wire signed [31:0] requant_input_zero_point = compact_requant_q
-    ? 32'sd0 : requant_header_q[95:64];
-  wire signed [31:0] requant_output_zero_point = compact_requant_q
-    ? 32'sd0 : requant_header_q[127:96];
-  wire signed [31:0] requant_activation_min = compact_requant_q
-    ? (requant_output_dtype == NPU_DTYPE_INT4 ? -32'sd8 :
-       requant_output_dtype == NPU_DTYPE_INT8 ? -32'sd128 :
-       requant_output_dtype == NPU_DTYPE_INT16 ? -32'sd32768 :
-       32'sh8000_0000)
-    : requant_header_q[159:128];
-  wire signed [31:0] requant_activation_max = compact_requant_q
-    ? (requant_output_dtype == NPU_DTYPE_INT4 ? 32'sd7 :
-       requant_output_dtype == NPU_DTYPE_INT8 ? 32'sd127 :
-       requant_output_dtype == NPU_DTYPE_INT16 ? 32'sd32767 :
-       32'sh7fff_ffff)
-    : requant_header_q[191:160];
-  wire [31:0] requant_group_size = compact_requant_q
-    ? {19'd0, logical_k_q} : requant_header_q[223:192];
-  wire [31:0] requant_entry_count = compact_requant_q
-    ? 32'd16 : requant_header_q[255:224];
+  logic [1:0] requant_output_dtype;
   logic requant_params_valid;
-  logic signed [32*32-1:0] quant_accumulator;
-  logic signed [32*32-1:0] quant_activation_sum;
-  logic signed [32*16-1:0] quant_weight_sum;
-  logic signed [32*8-1:0] quant_weight_zero_point;
-  logic signed [32*32-1:0] quant_prior_result;
-  logic [32*32-1:0] quant_multiplier;
-  logic [32*6-1:0] quant_shift;
-  logic quant_input_valid;
   logic quant_output_valid;
-  logic signed [32*32-1:0] quant_result;
+  logic signed [1023:0] quant_result;
   logic [2:0] quant_pairs_per_chunk_minus1;
   logic [2:0] quant_chunk_count_minus1;
   logic [2:0] quant_output_pair;
+  logic [1023:0] quant_chunk_data_packed;
 
-  always @* begin
-    requant_params_valid =
-      (compact_requant_q ||
-       (requant_header_q[31:0] == 32'h3152_514d &&
-        requant_header_q[63:35] == 29'd0 &&
-        requant_header_q[511:288] == 224'd0 &&
-        requant_header_q[287:256] == 32'd64)) &&
-      requant_group_size == {19'd0, logical_k_q} &&
-      ((requant_entry_count == 32'd1 && !requant_per_output) ||
-       (requant_entry_count == 32'd16 && requant_per_output)) &&
-      requant_input_zero_point[31:8] ==
-        {24{requant_input_zero_point[7]}} &&
-      (!W4A8_ONLY || requant_input_zero_point == 32'sd0) &&
-      $signed(requant_activation_min) <= $signed(requant_activation_max);
-    unique case (requant_output_dtype)
-      NPU_DTYPE_INT4:
-        if ($signed(requant_output_zero_point) < -32'sd8 ||
-            $signed(requant_output_zero_point) > 32'sd7 ||
-            $signed(requant_activation_min) < -32'sd8 ||
-            $signed(requant_activation_max) > 32'sd7)
-          requant_params_valid = 1'b0;
-      NPU_DTYPE_INT8:
-        if ($signed(requant_output_zero_point) < -32'sd128 ||
-            $signed(requant_output_zero_point) > 32'sd127 ||
-            $signed(requant_activation_min) < -32'sd128 ||
-            $signed(requant_activation_max) > 32'sd127)
-          requant_params_valid = 1'b0;
-      NPU_DTYPE_INT16:
-        if ($signed(requant_output_zero_point) < -32'sd32768 ||
-            $signed(requant_output_zero_point) > 32'sd32767 ||
-            $signed(requant_activation_min) < -32'sd32768 ||
-            $signed(requant_activation_max) > 32'sd32767)
-          requant_params_valid = 1'b0;
-      NPU_DTYPE_INT32: begin end
-      default: requant_params_valid = 1'b0;
-    endcase
-    for (integer entry_index = 0; entry_index < 16; entry_index++) begin
-      if (entry_index < requant_entry_count &&
-          (requant_entry_q[entry_index][31:0] == 32'd0 ||
-           requant_entry_q[entry_index][31] ||
-           requant_entry_q[entry_index][37:32] == 6'd0 ||
-           (compact_requant_q
-             ? ((!ultra_compact_requant_q &&
-                 requant_entry_q[entry_index][47:44] != 4'ha) ||
-                requant_entry_q[entry_index][39:38] != requant_output_dtype)
-             : (requant_entry_q[entry_index][39:38] != 2'd0 ||
-                requant_entry_q[entry_index][47:44] !=
-                  {4{requant_entry_q[entry_index][43]}}))))
-        requant_params_valid = 1'b0;
-    end
-  end
+  // requant_header_q / requant_entry_q 的唯一写入者是 profile_store；
+  // 请求计数与状态机只负责决定何时接收配置响应，不再直接清零或装载缓存。
+  npu_matrix_direct_profile_store u_profile_store (
+    .clk_i(clk_i), .reset_n(reset_n),
+    .clear_i(state_q == npu_matrix_direct_array_pkg::ST_IDLE && task_valid_i),
+    .param0_valid_i(state_q == npu_matrix_direct_array_pkg::ST_PARAM_WAIT0 && panel_rsp_valid_i &&
+      panel_rsp_ready_o && !panel_response_error),
+    .param1_valid_i(state_q == npu_matrix_direct_array_pkg::ST_PARAM_WAIT1 && panel_rsp_valid_i &&
+      panel_rsp_ready_o && !panel_response_error),
+    .prefetch_valid_i(quant_profile_prefetch_active && panel_rsp_valid_i &&
+      panel_rsp_ready_o && !panel_response_error),
+    .compact_i(compact_requant_q),
+    .ultra_compact_i(ultra_compact_requant_q),
+    .prefetch_response_count_i(quant_profile_prefetch_response_count_q),
+    .panel_data_i(panel_rsp_rdata_i),
+    .header_o(requant_header_q), .entry_o(requant_entry_q)
+  );
 
-  always @* begin
-    quant_accumulator = '0;
-    quant_activation_sum = '0;
-    quant_weight_sum = '0;
-    quant_weight_zero_point = '0;
-    quant_prior_result = '0;
-    quant_multiplier = '0;
-    quant_shift = '0;
-    for (integer lane = 0; lane < 32; lane++) begin
-      if (compact_row_requant) begin
-        if (lane < ROW_REQUANT_LANES) begin
-          quant_accumulator[lane*32 +: 32] = lane[0]
-            ? output_high_i[((lane + quant_issue_slice_q*ROW_REQUANT_LANES)/2)*32 +: 32]
-            : output_low_i[((lane + quant_issue_slice_q*ROW_REQUANT_LANES)/2)*32 +: 32];
-          quant_activation_sum[lane*32 +: 32] = activation_sum_q[0];
-          quant_prior_result[lane*32 +: 32] =
-            prior_result_q[lane + quant_issue_slice_q*ROW_REQUANT_LANES];
-          if (requant_per_output) begin
-            quant_multiplier[lane*32 +: 32] =
-              requant_entry_q[lane + quant_issue_slice_q*ROW_REQUANT_LANES][31:0];
-            quant_shift[lane*6 +: 6] =
-              requant_entry_q[lane + quant_issue_slice_q*ROW_REQUANT_LANES][37:32];
-            quant_weight_zero_point[lane*8 +: 8] = compact_requant_q
-              ? {{4{requant_entry_q[lane + quant_issue_slice_q*ROW_REQUANT_LANES][43]}},
-                 requant_entry_q[lane + quant_issue_slice_q*ROW_REQUANT_LANES][43:40]}
-              : requant_entry_q[lane + quant_issue_slice_q*ROW_REQUANT_LANES][47:40];
-            quant_weight_sum[lane*16 +: 16] =
-              requant_entry_q[lane + quant_issue_slice_q*ROW_REQUANT_LANES][63:48];
-          end else begin
-            quant_multiplier[lane*32 +: 32] = requant_entry_q[0][31:0];
-            quant_shift[lane*6 +: 6] = requant_entry_q[0][37:32];
-            quant_weight_zero_point[lane*8 +: 8] = compact_requant_q
-              ? {{4{requant_entry_q[0][43]}}, requant_entry_q[0][43:40]}
-              : requant_entry_q[0][47:40];
-            quant_weight_sum[lane*16 +: 16] = requant_entry_q[0][63:48];
-          end
-        end
-      end else begin
-        quant_accumulator[lane*32 +: 32] = lane[0]
-          ? output_high_i[(lane/2)*32 +: 32]
-          : output_low_i[(lane/2)*32 +: 32];
-        quant_activation_sum[lane*32 +: 32] =
-          activation_sum_q[lane/2];
-        quant_prior_result[lane*32 +: 32] = lane/2 == 0
-          ? prior_result_q[quant_issue_pair_q*2 + {2'd0, lane[0]}] : 32'd0;
-        if (requant_per_output) begin
-          quant_multiplier[lane*32 +: 32] =
-            requant_entry_q[quant_issue_pair_q*2 + {2'd0, lane[0]}][31:0];
-          quant_shift[lane*6 +: 6] =
-            requant_entry_q[quant_issue_pair_q*2 + {2'd0, lane[0]}][37:32];
-          quant_weight_zero_point[lane*8 +: 8] = compact_requant_q
-            ? {{4{requant_entry_q[quant_issue_pair_q*2 +
-                  {2'd0, lane[0]}][43]}},
-               requant_entry_q[quant_issue_pair_q*2 +
-                  {2'd0, lane[0]}][43:40]}
-            : requant_entry_q[quant_issue_pair_q*2 +
-                  {2'd0, lane[0]}][47:40];
-          quant_weight_sum[lane*16 +: 16] =
-            requant_entry_q[quant_issue_pair_q*2 + {2'd0, lane[0]}][63:48];
-        end else begin
-          quant_multiplier[lane*32 +: 32] = requant_entry_q[0][31:0];
-          quant_shift[lane*6 +: 6] = requant_entry_q[0][37:32];
-          quant_weight_zero_point[lane*8 +: 8] = compact_requant_q
-            ? {{4{requant_entry_q[0][43]}}, requant_entry_q[0][43:40]}
-            : requant_entry_q[0][47:40];
-          quant_weight_sum[lane*16 +: 16] = requant_entry_q[0][63:48];
-        end
-      end
-    end
-    unique case (requant_output_dtype)
-      NPU_DTYPE_INT4: begin
-        quant_pairs_per_chunk_minus1 = 3'd7;
-        quant_chunk_count_minus1 = 3'd0;
-        quant_output_pair = quant_response_count_q[2:0];
-      end
-      NPU_DTYPE_INT8: begin
-        quant_pairs_per_chunk_minus1 = 3'd3;
-        quant_chunk_count_minus1 = 3'd1;
-        quant_output_pair = {quant_chunk_q[0], 2'b00} +
-          quant_response_count_q[2:0];
-      end
-      NPU_DTYPE_INT16: begin
-        quant_pairs_per_chunk_minus1 = 3'd1;
-        quant_chunk_count_minus1 = 3'd3;
-        quant_output_pair = {quant_chunk_q[1:0], 1'b0} +
-          quant_response_count_q[2:0];
-      end
-      default: begin
-        quant_pairs_per_chunk_minus1 = 3'd0;
-        quant_chunk_count_minus1 = 3'd7;
-        quant_output_pair = quant_chunk_q;
-      end
-    endcase
-    /* Intermediate AWQ groups never write a packed output chunk.  They only
-     * feed the sixteen column partials back into prior_result_q.  Treat all
-     * eight output pairs as one internal chunk so the fully pipelined MQR1
-     * datapath accepts one pair per cycle, then drains once.  The ordinary
-     * dtype-dependent chunking remains unchanged for the final L1 write. */
-    if (awq_group_intermediate) begin
-      quant_pairs_per_chunk_minus1 = 3'd7;
-      quant_chunk_count_minus1 = 3'd0;
-      quant_output_pair = quant_response_count_q[2:0];
-    end
-    if (compact_row_requant) begin
-      quant_pairs_per_chunk_minus1 = 3'd0;
-      quant_output_pair = 3'd0;
-    end
-  end
-
-  assign quant_input_valid = state_q == ST_QUANT_ISSUE;
-
-  /* Requant descriptors accepted by incoming_base_valid are M=1 compact-C
-   * rows. Their complete output vector is exactly 16 columns. */
-  if (!MQR1_REQUANT_ENABLE) begin : g_no_mqr1_requant
-    assign quant_output_valid = 1'b0;
-    assign quant_result = '0;
-  end else begin : g_requant_result_zero_extend
-    npu_matrix_requant_pipeline #(
-      .LANES(ROW_REQUANT_LANES), .ACTIVATION_SUM_BITS(21),
-      .ASSUME_ZERO_INPUT_ZERO_POINT(W4A8_ONLY),
-      .ASSUME_Q31_LOW7_ZERO(1'b1)
-    ) u_requant_pipeline (
-      .clk_i(clk_i), .reset_n(reset_n), .flush_i(state_q == ST_IDLE),
-      .valid_i(quant_input_valid),
-      .accumulator_i(quant_accumulator[ROW_REQUANT_LANES*32-1:0]),
-      .activation_sum_i(quant_activation_sum[ROW_REQUANT_LANES*32-1:0]),
-      .weight_sum_i(quant_weight_sum[ROW_REQUANT_LANES*16-1:0]),
-      .weight_zero_point_i(quant_weight_zero_point[ROW_REQUANT_LANES*8-1:0]),
-      .prior_result_i(quant_prior_result[ROW_REQUANT_LANES*32-1:0]),
-      .multiplier_i(quant_multiplier[ROW_REQUANT_LANES*32-1:0]),
-      .shift_i(quant_shift[ROW_REQUANT_LANES*6-1:0]),
-      .input_zero_point_i(requant_input_zero_point),
-      .group_size_i(logical_k_q),
-      .output_zero_point_i(requant_output_zero_point),
-      .activation_min_i(requant_activation_min),
-      .activation_max_i(requant_activation_max),
-      .valid_o(quant_output_valid),
-      .result_o(quant_result[ROW_REQUANT_LANES*32-1:0])
-    );
-    assign quant_result[32*32-1:ROW_REQUANT_LANES*32] = '0;
-  end
+  npu_matrix_direct_requant_issue #(
+    .ROW_REQUANT_LANES(ROW_REQUANT_LANES),
+    .W4A8_ONLY(W4A8_ONLY),
+    .MQR1_REQUANT_ENABLE(MQR1_REQUANT_ENABLE)
+  ) u_requant_issue (
+    .clk_i(clk_i), .reset_n(reset_n),
+    .issue_i(state_q == npu_matrix_direct_array_pkg::ST_QUANT_ISSUE),
+    .flush_i(state_q == npu_matrix_direct_array_pkg::ST_IDLE),
+    .compact_row_i(compact_row_requant),
+    .compact_requant_i(compact_requant_q),
+    .ultra_compact_requant_i(ultra_compact_requant_q),
+    .awq_group_intermediate_i(awq_group_intermediate),
+    .requant_header_i(requant_header_q),
+    .requant_entry_i(requant_entry_q),
+    .logical_k_i(logical_k_q),
+    .activation_sum_i(activation_sum_q),
+    .prior_result_i(prior_result_q),
+    .output_low_i(output_low_i), .output_high_i(output_high_i),
+    .issue_slice_i(quant_issue_slice_q),
+    .issue_pair_i(quant_issue_pair_q),
+    .response_count_i(quant_response_count_q[2:0]),
+    .chunk_i(quant_chunk_q),
+    .output_dtype_o(requant_output_dtype),
+    .params_valid_o(requant_params_valid),
+    .output_valid_o(quant_output_valid), .result_o(quant_result),
+    .pairs_per_chunk_minus1_o(quant_pairs_per_chunk_minus1),
+    .chunk_count_minus1_o(quant_chunk_count_minus1),
+    .output_pair_o(quant_output_pair)
+  );
+  npu_matrix_direct_quant_output_pack #(
+    .ROW_REQUANT_LANES(ROW_REQUANT_LANES)
+  ) u_quant_output_pack (
+    .chunk_data_i(quant_chunk_data_q), .quant_result_i(quant_result),
+    .compact_row_i(compact_row_requant),
+    .output_dtype_i(requant_output_dtype),
+    .output_pair_i(quant_output_pair), .logical_n_i(logical_n_q),
+    .response_count_i(quant_response_count_q),
+    .chunk_data_o(quant_chunk_data_packed)
+  );
   wire use_a_cache = topology_q == TOPOLOGY_1X16 &&
                      (w4a8_q || w6a8_q);
   wire a_cache_quant_prefetch_active = quant_profile_prefetch_active &&
@@ -592,257 +386,128 @@ module npu_matrix_direct_array_controller #(
    * A-cache safety proof: actual B-only admission below also reserves the
    * datapath-owned cached-A ingress credit. */
   wire a_cache_panel_credit = request_group_q < compute_group_q + 15'd3 ||
-      (state_q == ST_COMPUTE && compute_step_ready_i &&
+      (state_q == npu_matrix_direct_array_pkg::ST_COMPUTE && compute_step_ready_i &&
        compute_last_context_o &&
        request_group_q == compute_group_q + 15'd3);
 
-  /* Keep the opcode routed to this controller so malformed Direct commands
-   * complete with BAD_DESC instead of falling through to another engine. */
-  assign task_supported_o = incoming_direct_opcode;
-  assign task_ready_o = state_q == ST_IDLE;
-  assign done_valid_o = state_q == ST_DONE;
-  assign done_status_o = status_q;
-  assign done_fault_addr_o = fault_addr_q;
-  assign done_progress_o = progress_q;
-  assign dtype_o = dtype_q;
-  assign w4a8_o = w4a8_q;
-  assign w6a8_o = w6a8_q;
-  assign topology_o = topology_q;
-  assign logical_m_o = logical_m_q;
-  assign logical_n_o = logical_n_q;
-  assign compact_a_o = compact_a_q;
-  assign use_a_cache_o = use_a_cache;
-  assign accum_clear_o = state_q == ST_TILE_SETUP;
-  assign accum_restart_o = state_q == ST_BLOCK_CLEAR;
-  assign accum_load_valid_o = !requant_enable_q &&
-    state_q == ST_ACCUM_LOAD &&
-    (compact_c_q
-      ? (l1_rsp_valid_i && l1_rsp_ready_o && l1_rsp_status_i == 3'd0)
-      : (panel_rsp_valid_i && panel_rsp_ready_o && !panel_response_error));
-  assign accum_load_pair_o = accum_response_count_q[2:0];
-  always @* begin
-    accum_load_data_o = panel_rsp_rdata_i[16*64-1:0];
-    if (compact_c_q) begin
-      accum_load_data_o = '0;
-      accum_load_data_o[63:0] = l1_rsp_rdata_i;
-    end
-  end
-  assign compute_step_o = state_q == ST_COMPUTE;
-  assign compute_context_o = spatial_context_q;
-  assign compute_a_group_o = spatial_a_group_q;
-  assign compute_b_group_o = spatial_b_group_q;
-  assign compute_last_context_o =
-    spatial_a_group_q == last_a_group_q &&
-    spatial_b_group_q == last_b_group_q;
-  assign compute_capture_result_o = state_q == ST_COMPUTE &&
-    (compute_group_q + 1'b1 >= group_count_q ||
-     ((q4_block_partials_q || q6_block_partials_q) &&
-      compute_group_q[1:0] == 2'd3));
-  /*
-   * Output selection is performed at the PE-array result interface.  The
-   * accumulator registers are not moved while result pairs are written,
-   * keeping the multiply-accumulate registers and their input routing local
-   * to each PE.  Accumulation has already drained in ST_OUT_STORE.
-   */
-  assign output_shift_o = 1'b0;
-  assign output_prepare_o = state_q == ST_OUT_PREP;
-  /* L1 captures panel write data on the request handshake.  Hold the PE
-   * selector at the current pair while back-pressured and drive that capture
-   * boundary directly, avoiding a duplicate 1024-bit holding register. */
-  assign output_pair_select_o = state_q == ST_QUANT_ISSUE
-    ? quant_issue_pair_q : output_pair_q;
-  assign output_compact_row_o = compact_row_requant &&
-    (state_q == ST_QUANT_ISSUE || state_q == ST_QUANT_DRAIN);
-  assign operand_panel_data_o = panel_rsp_rdata_i;
+  npu_matrix_direct_array_status u_status_outputs (
+    .state_i(state_q), .direct_opcode_i(incoming_direct_opcode),
+    .status_i(status_q), .fault_addr_i(fault_addr_q), .progress_i(progress_q),
+    .dtype_i(dtype_q), .w4a8_i(w4a8_q), .w6a8_i(w6a8_q),
+    .topology_i(topology_q), .logical_m_i(logical_m_q),
+    .logical_n_i(logical_n_q), .compact_a_i(compact_a_q),
+    .use_a_cache_i(use_a_cache), .requant_enable_i(requant_enable_q),
+    .compact_c_i(compact_c_q),
+    .accum_response_count_i(accum_response_count_q[2:0]),
+    .panel_rsp_data_i(panel_rsp_rdata_i),
+    .panel_rsp_valid_i(panel_rsp_valid_i),
+    .panel_rsp_status_i(panel_rsp_status_i),
+    .panel_rsp_ready_i(panel_rsp_ready_o),
+    .l1_rsp_valid_i(l1_rsp_valid_i), .l1_rsp_status_i(l1_rsp_status_i),
+    .l1_rsp_ready_i(l1_rsp_ready_o), .l1_rsp_data_i(l1_rsp_rdata_i),
+    .spatial_context_i(spatial_context_q),
+    .spatial_a_group_i(spatial_a_group_q),
+    .spatial_b_group_i(spatial_b_group_q),
+    .last_a_group_i(last_a_group_q), .last_b_group_i(last_b_group_q),
+    .compute_group_i(compute_group_q), .group_count_i(group_count_q),
+    .q4_block_partials_i(q4_block_partials_q),
+    .q6_block_partials_i(q6_block_partials_q),
+    .quant_issue_pair_i(quant_issue_pair_q), .output_pair_i(output_pair_q),
+    .compact_row_requant_i(compact_row_requant),
+    .task_supported_o(task_supported_o), .task_ready_o(task_ready_o),
+    .done_valid_o(done_valid_o), .done_status_o(done_status_o),
+    .done_fault_addr_o(done_fault_addr_o), .done_progress_o(done_progress_o),
+    .dtype_o(dtype_o), .w4a8_o(w4a8_o), .w6a8_o(w6a8_o),
+    .topology_o(topology_o), .logical_m_o(logical_m_o),
+    .logical_n_o(logical_n_o), .compact_a_o(compact_a_o),
+    .use_a_cache_o(use_a_cache_o), .accum_clear_o(accum_clear_o),
+    .accum_restart_o(accum_restart_o),
+    .accum_load_valid_o(accum_load_valid_o),
+    .accum_load_pair_o(accum_load_pair_o),
+    .accum_load_data_o(accum_load_data_o), .compute_step_o(compute_step_o),
+    .compute_context_o(compute_context_o),
+    .compute_a_group_o(compute_a_group_o),
+    .compute_b_group_o(compute_b_group_o),
+    .compute_last_context_o(compute_last_context_o),
+    .compute_capture_result_o(compute_capture_result_o),
+    .output_shift_o(output_shift_o), .output_prepare_o(output_prepare_o),
+    .output_pair_select_o(output_pair_select_o),
+    .output_compact_row_o(output_compact_row_o),
+    .operand_panel_data_o(operand_panel_data_o)
+  );
 
-  for (genvar row = 0; row < 16; row++) begin : g_output_wdata
-    assign panel_req_wdata_o[row*64 +: 64] = {
-        output_high_i[row*32 +: 32],
-        output_low_i[row*32 +: 32]
-      };
-  end
+  logic a_cache_profile_prefetch;
+  logic a_cache_load_active;
+  logic [19:0] a_cache_load_base;
 
-  always @* begin
-    panel_req_valid_o = 1'b0;
-    panel_req_write_o = 1'b0;
-    panel_req_b_only_o = 1'b0;
-    panel_req_compact_a_o = compact_a_q;
-    panel_req_dtype_o = dtype_q;
-    panel_req_a_base_o = compact_a_q ? a_panel_addr_q : a_tile_base_q;
-    panel_req_b_base_o = b_tile_base_q[19:0];
-    panel_req_c_base_o = c_tile_base_q[19:0];
-    panel_req_group_o = request_group_q;
-    panel_req_pair_o = output_pair_q;
-    panel_rsp_ready_o = 1'b0;
-    operand_load_valid_o = 1'b0;
-
-    if (state_q == ST_PARAM_REQ0 || state_q == ST_PARAM_REQ1) begin
-      panel_req_valid_o = 1'b1;
-      panel_req_dtype_o = NPU_DTYPE_INT32;
-      panel_req_c_base_o = requant_addr_q;
-      panel_req_pair_o = state_q == ST_PARAM_REQ0 ? 3'd0 : 3'd1;
-    end
-    if (state_q == ST_PARAM_WAIT0 || state_q == ST_PARAM_WAIT1)
-      panel_rsp_ready_o = 1'b1;
-
-    /* The last epilogue result is still moving through registered stages in
-     * ST_QUANT_DRAIN, so the current profile is no longer read by the
-     * requant datapath.  Fetch the following group's static record on the
-     * independent panel path.  This is deliberately limited to an
-     * intermediate AWQ group: no speculative read crosses a command or
-     * group boundary. */
-    if (quant_profile_prefetch_active) begin
-      panel_rsp_ready_o = 1'b1;
-      if (quant_profile_prefetch_request_count_q <
-          quant_profile_prefetch_beats) begin
-        panel_req_valid_o = 1'b1;
-        panel_req_dtype_o = NPU_DTYPE_INT32;
-        panel_req_c_base_o = requant_addr_q + awq_profile_record_bytes;
-        panel_req_pair_o = {2'd0,
-                            quant_profile_prefetch_request_count_q[0]};
-      end
-    end
-
-    if (state_q == ST_TILE_SETUP && accumulate_c_q && !compact_c_q) begin
-      panel_req_valid_o = 1'b1;
-      panel_req_dtype_o = NPU_DTYPE_INT32;
-      panel_req_pair_o = 3'd0;
-    /* A compact-C continuation uses the scalar L1 port during TILE_SETUP.
-     * It must not also launch the first operand panel: that panel response
-     * has no consumer in ST_ACCUM_LOAD and can hold the shared panel channel
-     * indefinitely.  PANEL_PRIME issues it after all eight C words have
-     * reached the accumulator contexts. */
-    end else if ((state_q == ST_TILE_SETUP && !accumulate_c_q &&
-                  !use_a_cache) ||
-        state_q == ST_PANEL_PRIME ||
-        ((state_q == ST_PANEL_WAIT || state_q == ST_COMPUTE) &&
-         request_more_panel && (!use_a_cache || a_cache_panel_credit))) begin
-      panel_req_valid_o = 1'b1;
-      panel_req_b_only_o = use_a_cache;
-    end
-
-    if (state_q == ST_ACCUM_LOAD && !compact_c_q) begin
-      if (accum_request_count_q < 4'd8) begin
-        panel_req_valid_o = 1'b1;
-        panel_req_dtype_o = NPU_DTYPE_INT32;
-        panel_req_pair_o = accum_request_count_q[2:0];
-      end
-      panel_rsp_ready_o = accum_load_ready_i;
-    end
-
-    if (state_q == ST_PANEL_WAIT || state_q == ST_COMPUTE ||
-        state_q == ST_COMPUTE_DRAIN) begin
-      panel_rsp_ready_o = operand_load_ready_i;
-      operand_load_valid_o = panel_rsp_valid_i && panel_rsp_ready_o &&
-                             !panel_response_error;
-    end
-
-    if (state_q == ST_OUT_STORE && !compact_c_q) begin
-      panel_req_valid_o = 1'b1;
-      panel_req_write_o = 1'b1;
-      panel_rsp_ready_o = panel_rsp_valid_i;
-    end else if (state_q == ST_OUT_WAIT && !compact_c_q) begin
-      panel_rsp_ready_o = panel_rsp_valid_i;
-    end
-
-    /* A B-only request and its cached-A read form one ordered pair.  Do not
-     * accept the B half unless the synchronous A-cache path has reserved a
-     * place for its response.  The prior request_group/compute_group distance
-   * estimate could overrun the cached-A ingress when L1 accepted several
-   * B-only requests before a PE step consumed an A root. */
-    if (panel_req_b_only_o && !a_cache_read_ready_i)
-      panel_req_valid_o = 1'b0;
-  end
-
-  wire compact_c_load_request = compact_c_q &&
-    ((state_q == ST_TILE_SETUP && accumulate_c_q) ||
-     (state_q == ST_ACCUM_LOAD && accum_request_count_q < 4'd8));
-  wire compact_c_store_request = compact_c_q &&
-    state_q == ST_OUT_STORE && !requant_enable_q;
-  wire quant_c_store_request = requant_enable_q &&
-    state_q == ST_QUANT_STORE && !awq_group_intermediate;
-  /* Profile panels use the 1024-bit panel path, while the compact decode-A
-   * roots use the independent scalar L1 port.  For grouped MQR4, start
-   * filling the A cache as soon as the profile header is fetched instead of
-   * serializing all sixteen reads after ST_TILE_SETUP.  The counters remain
-   * owned by the ordinary ST_A_CACHE_REQ drain state, so no response may be
-   * reused across an AWQ group boundary. */
-  wire a_cache_profile_prefetch = use_a_cache && awq_grouped_requant_q &&
-    (state_q == ST_PARAM_REQ0 || state_q == ST_PARAM_WAIT0 ||
-     state_q == ST_PARAM_REQ1 || state_q == ST_PARAM_WAIT1 ||
-     state_q == ST_PARAM_CHECK || a_cache_quant_prefetch_active);
-  wire a_cache_load_active = state_q == ST_A_CACHE_REQ ||
-    a_cache_profile_prefetch;
-  wire [19:0] a_cache_load_base = a_cache_quant_prefetch_active
-    ? a_tile_base_q + 20'd128 : a_tile_base_q;
-  assign l1_req_valid_o =
-    (a_cache_load_active &&
-     {5'd0, a_cache_request_count_q} < group_count_q) ||
-    compact_c_load_request || compact_c_store_request ||
-    quant_c_store_request;
-  assign l1_req_write_o = compact_c_store_request || quant_c_store_request;
-  assign l1_req_addr_o = quant_c_store_request
-    ? c_tile_base_q + {14'd0, quant_chunk_q, 3'd0}
-    : a_cache_load_active
-    ? a_cache_load_base +
-      (compact_a_q
-        ? {7'd0, a_cache_request_count_q, 3'd0}
-        : {3'd0, a_cache_request_count_q, 7'd0})
-    : c_tile_base_q +
-      ((q4_block_partials_q || q6_block_partials_q)
-        ? {7'd0, partial_block_q, 6'd0} : 20'd0) +
-      (compact_c_store_request
-        ? {14'd0, output_pair_q, 3'd0}
-        : {13'd0, accum_request_count_q, 3'd0});
-  assign l1_req_wdata_o = quant_c_store_request
-    ? quant_chunk_data_q[63:0]
-    : {output_high_i[31:0], output_low_i[31:0]};
-  assign l1_req_wstrb_o = compact_c_store_request || quant_c_store_request
-    ? 8'hff : 8'd0;
-  assign l1_rsp_ready_o =
-    a_cache_load_active ||
-    (compact_c_q && state_q == ST_ACCUM_LOAD &&
-     (requant_enable_q || accum_load_ready_i)) ||
-    (compact_c_q &&
-     (state_q == ST_OUT_STORE || state_q == ST_OUT_WAIT)) ||
-    state_q == ST_QUANT_WAIT;
-  assign a_cache_write_valid_o = a_cache_load_active &&
-    l1_rsp_valid_i && l1_rsp_ready_o && l1_rsp_status_i == 3'd0;
-  assign a_cache_write_index_o = a_cache_response_count_q[8:0];
-  assign a_cache_write_data_o = l1_rsp_rdata_i;
-  assign a_cache_read_valid_o = panel_req_valid_o && panel_req_ready_i &&
-    panel_req_b_only_o && !panel_req_write_o;
-  assign a_cache_read_index_o = request_group_q[8:0];
+  npu_matrix_direct_l1_interface u_l1_interface (
+    .state_i(state_q),
+    .compact_a_i(compact_a_q), .compact_c_i(compact_c_q),
+    .accumulate_c_i(accumulate_c_q), .requant_enable_i(requant_enable_q),
+    .awq_grouped_requant_i(awq_grouped_requant_q),
+    .awq_group_intermediate_i(awq_group_intermediate),
+    .use_a_cache_i(use_a_cache), .request_more_panel_i(request_more_panel),
+    .a_cache_panel_credit_i(a_cache_panel_credit),
+    .quant_profile_prefetch_active_i(quant_profile_prefetch_active),
+    .a_cache_quant_prefetch_active_i(a_cache_quant_prefetch_active),
+    .dtype_i(dtype_q), .a_panel_addr_i(a_panel_addr_q),
+    .a_tile_base_i(a_tile_base_q), .b_tile_base_i(b_tile_base_q),
+    .c_tile_base_i(c_tile_base_q), .requant_addr_i(requant_addr_q),
+    .awq_profile_record_bytes_i(awq_profile_record_bytes),
+    .group_count_i(group_count_q), .request_group_i(request_group_q),
+    .output_pair_i(output_pair_q), .accum_request_count_i(accum_request_count_q),
+    .a_cache_request_count_i(a_cache_request_count_q),
+    .a_cache_response_count_i(a_cache_response_count_q[8:0]),
+    .quant_profile_prefetch_request_count_i(quant_profile_prefetch_request_count_q),
+    .quant_profile_prefetch_beats_i(quant_profile_prefetch_beats),
+    .quant_chunk_i(quant_chunk_q), .partial_block_i(partial_block_q),
+    .q4_block_partials_i(q4_block_partials_q),
+    .q6_block_partials_i(q6_block_partials_q),
+    .quant_chunk_data_i(quant_chunk_data_q[63:0]),
+    .output_low_i(output_low_i), .output_high_i(output_high_i),
+    .panel_req_ready_i(panel_req_ready_i),
+    .a_cache_read_ready_i(a_cache_read_ready_i),
+    .panel_rsp_valid_i(panel_rsp_valid_i), .panel_rsp_status_i(panel_rsp_status_i),
+    .operand_load_ready_i(operand_load_ready_i),
+    .accum_load_ready_i(accum_load_ready_i),
+    .l1_rsp_valid_i(l1_rsp_valid_i), .l1_rsp_status_i(l1_rsp_status_i),
+    .l1_rsp_rdata_i(l1_rsp_rdata_i),
+    .output_word_i({output_high_i[31:0], output_low_i[31:0]}),
+    .panel_req_valid_o(panel_req_valid_o), .panel_req_write_o(panel_req_write_o),
+    .panel_req_b_only_o(panel_req_b_only_o),
+    .panel_req_compact_a_o(panel_req_compact_a_o),
+    .panel_req_dtype_o(panel_req_dtype_o),
+    .panel_req_a_base_o(panel_req_a_base_o), .panel_req_b_base_o(panel_req_b_base_o),
+    .panel_req_c_base_o(panel_req_c_base_o), .panel_req_group_o(panel_req_group_o),
+    .panel_req_pair_o(panel_req_pair_o), .panel_req_wdata_o(panel_req_wdata_o),
+    .panel_rsp_ready_o(panel_rsp_ready_o),
+    .operand_load_valid_o(operand_load_valid_o),
+    .l1_req_valid_o(l1_req_valid_o), .l1_req_write_o(l1_req_write_o),
+    .l1_req_addr_o(l1_req_addr_o), .l1_req_wdata_o(l1_req_wdata_o),
+    .l1_req_wstrb_o(l1_req_wstrb_o), .l1_rsp_ready_o(l1_rsp_ready_o),
+    .a_cache_write_valid_o(a_cache_write_valid_o),
+    .a_cache_write_index_o(a_cache_write_index_o),
+    .a_cache_write_data_o(a_cache_write_data_o),
+    .a_cache_read_valid_o(a_cache_read_valid_o),
+    .a_cache_read_index_o(a_cache_read_index_o),
+    .a_cache_profile_prefetch_o(a_cache_profile_prefetch),
+    .a_cache_load_active_o(a_cache_load_active),
+    .a_cache_load_base_o(a_cache_load_base)
+  );
 
   always_ff @(posedge clk_i or negedge reset_n) begin
     if (!reset_n) begin
-      state_q <= ST_IDLE;
-      result_only_q <= 1'b0;
-      incoming_base_valid_q <= 1'b0;
+      state_q <= npu_matrix_direct_array_pkg::ST_IDLE;
       status_q <= NPU_STATUS_SUCCESS;
       fault_addr_q <= 48'd0;
       progress_q <= 64'd0;
-      dtype_q <= NPU_DTYPE_INT8;
-      w4a8_q <= 1'b0;
-      w6a8_q <= 1'b0;
-      topology_q <= TOPOLOGY_4X4;
-      logical_m_q <= 5'd16;
-      logical_n_q <= 5'd16;
       accumulate_c_q <= 1'b0;
-      compact_a_q <= 1'b0;
-      compact_c_q <= 1'b0;
-      q4_block_partials_q <= 1'b0;
-      q6_block_partials_q <= 1'b0;
-      awq_grouped_requant_q <= 1'b0;
-      compact_requant_q <= 1'b0;
-      ultra_compact_requant_q <= 1'b0;
       awq_group_index_q <= 6'd0;
-      awq_group_count_q <= 6'd1;
       awq_group_has_next_q <= 1'b0;
-      requant_enable_q <= 1'b0;
       requant_addr_q <= 20'd0;
-      logical_k_q <= 13'd0;
-      requant_header_q <= '0;
+      a_tile_base_q <= 20'd0;
+      a_panel_addr_q <= 20'd0;
+      b_tile_base_q <= 20'd0;
       quant_issue_pair_q <= 3'd0;
       quant_issue_slice_q <= 4'd0;
       quant_response_count_q <= 4'd0;
@@ -851,19 +516,11 @@ module npu_matrix_direct_array_controller #(
       quant_profile_prefetch_response_count_q <= 2'd0;
       quant_results_complete_q <= 1'b0;
       quant_chunk_data_q <= '0;
-      compact_a_group_bytes_q <= 8'd128;
-      group_count_q <= 15'd0;
       request_group_q <= 15'd0;
       compute_group_q <= 15'd0;
       spatial_context_q <= 4'd0;
       spatial_a_group_q <= 4'd0;
       spatial_b_group_q <= 2'd0;
-      last_a_group_q <= 4'd3;
-      last_b_group_q <= 2'd3;
-      a_tile_base_q <= 20'd0;
-      a_panel_addr_q <= 20'd0;
-      b_tile_base_q <= 20'd0;
-      c_tile_base_q <= 20'd0;
       output_pair_q <= 3'd0;
       output_response_count_q <= 4'd0;
       accum_request_count_q <= 4'd0;
@@ -872,13 +529,12 @@ module npu_matrix_direct_array_controller #(
       a_cache_response_count_q <= 10'd0;
       partial_block_q <= 7'd0;
       for (integer entry_index = 0; entry_index < 16; entry_index++) begin
-        requant_entry_q[entry_index] <= 64'd0;
         activation_sum_q[entry_index] <= 32'sd0;
         prior_result_q[entry_index] <= 32'sd0;
       end
     end else begin
       case (state_q)
-        ST_IDLE: begin
+        npu_matrix_direct_array_pkg::ST_IDLE: begin
           status_q <= NPU_STATUS_SUCCESS;
           fault_addr_q <= 48'd0;
           progress_q <= 64'd0;
@@ -886,53 +542,20 @@ module npu_matrix_direct_array_controller #(
               /* Capture first, validate on the following cycle.  This keeps
                * descriptor arithmetic out of every state/data register CE
                * cone while preserving fail-closed standalone behavior. */
-              incoming_base_valid_q <= incoming_base_valid;
-              dtype_q <= incoming_a_dtype;
-              w4a8_q <= incoming_w4a8;
-              w6a8_q <= incoming_w6a8;
-              topology_q <= incoming_topology;
-              logical_m_q <= incoming_m[4:0];
-              logical_n_q <= incoming_n[4:0];
-              last_a_group_q <= incoming_last_a_group;
-              last_b_group_q <= incoming_last_b_group;
               accumulate_c_q <= incoming_accumulate_c;
-              compact_a_q <= incoming_compact_a;
-              compact_c_q <= incoming_compact_c;
-              q4_block_partials_q <= incoming_q4_block_partials;
-              q6_block_partials_q <= incoming_q6_block_partials;
-              awq_grouped_requant_q <= incoming_awq_grouped_requant;
-              compact_requant_q <= incoming_compact_requant;
-              ultra_compact_requant_q <= incoming_ultra_compact_requant;
               awq_group_index_q <= 6'd0;
               awq_group_has_next_q <= incoming_awq_grouped_requant &&
-                  incoming_k[12:7] > 6'd1;
-              awq_group_count_q <= incoming_awq_grouped_requant
-                ? incoming_k[12:7] : 6'd1;
-              requant_enable_q <= incoming_requant_enable;
+                incoming_k[12:7] > 6'd1;
               requant_addr_q <= incoming_requant_addr;
-              logical_k_q <= incoming_awq_grouped_requant
-                ? 13'd128 : incoming_k[12:0];
-              requant_header_q <= '0;
-              quant_chunk_data_q <= '0;
-              for (integer entry_index = 0; entry_index < 16;
-                   entry_index++) begin
-                requant_entry_q[entry_index] <= 64'd0;
-                activation_sum_q[entry_index] <= 32'sd0;
-                prior_result_q[entry_index] <= 32'sd0;
-              end
-              if (incoming_a_dtype == NPU_DTYPE_INT8)
-                compact_a_group_bytes_q <= incoming_w4a8
-                  ? {incoming_m[4:0], 3'b000}
-                  : {(incoming_m[4:0] + 1'b1) >> 1, 3'b000};
-              else
-                compact_a_group_bytes_q <=
-                  {(incoming_m[4:0] + 5'd3) >> 2, 3'b000};
-              group_count_q <= incoming_awq_grouped_requant
-                ? 15'd16 : incoming_group_count[14:0];
               a_tile_base_q <= desc_i[64 +: 20];
               a_panel_addr_q <= desc_i[64 +: 20];
               b_tile_base_q <= desc_i[128 +: 20];
-              c_tile_base_q <= desc_i[256 +: 20];
+              quant_chunk_data_q <= '0;
+              for (integer entry_index = 0; entry_index < 16;
+                   entry_index++) begin
+                activation_sum_q[entry_index] <= 32'sd0;
+                prior_result_q[entry_index] <= 32'sd0;
+              end
               request_group_q <= 15'd0;
               compute_group_q <= 15'd0;
               spatial_context_q <= 4'd0;
@@ -943,103 +566,75 @@ module npu_matrix_direct_array_controller #(
               a_cache_request_count_q <= 10'd0;
               a_cache_response_count_q <= 10'd0;
               partial_block_q <= 7'd0;
-              result_only_q <= result_only_i;
-              state_q <= ST_VALIDATE;
+              state_q <= npu_matrix_direct_array_pkg::ST_VALIDATE;
           end
         end
-        ST_VALIDATE: begin
+        npu_matrix_direct_array_pkg::ST_VALIDATE: begin
           if (!incoming_base_valid_q) begin
             status_q <= NPU_STATUS_BAD_DESC;
-            state_q <= ST_DONE;
+            state_q <= npu_matrix_direct_array_pkg::ST_DONE;
           end else if (awq_grouped_requant_q)
-            state_q <= ST_VALIDATE_AWQ;
+            state_q <= npu_matrix_direct_array_pkg::ST_VALIDATE_AWQ;
           else if (requant_enable_q)
-            state_q <= ST_PARAM_REQ0;
+            state_q <= npu_matrix_direct_array_pkg::ST_PARAM_REQ0;
           else
-            state_q <= ST_TILE_SETUP;
+            state_q <= npu_matrix_direct_array_pkg::ST_TILE_SETUP;
         end
-        ST_VALIDATE_AWQ: begin
+        npu_matrix_direct_array_pkg::ST_VALIDATE_AWQ: begin
           if (!awq_profile_range_valid) begin
             status_q <= NPU_STATUS_BAD_DESC;
-            state_q <= ST_DONE;
+            state_q <= npu_matrix_direct_array_pkg::ST_DONE;
           end else if (requant_enable_q)
-            state_q <= ST_PARAM_REQ0;
+            state_q <= npu_matrix_direct_array_pkg::ST_PARAM_REQ0;
           else
-            state_q <= ST_TILE_SETUP;
+            state_q <= npu_matrix_direct_array_pkg::ST_TILE_SETUP;
         end
-        ST_PARAM_REQ0: begin
+        npu_matrix_direct_array_pkg::ST_PARAM_REQ0: begin
           if (panel_req_valid_o && panel_req_ready_i)
-            state_q <= ST_PARAM_WAIT0;
+            state_q <= npu_matrix_direct_array_pkg::ST_PARAM_WAIT0;
         end
-        ST_PARAM_WAIT0: begin
+        npu_matrix_direct_array_pkg::ST_PARAM_WAIT0: begin
           if (panel_rsp_valid_i && panel_rsp_ready_o) begin
             if (panel_response_error) begin
               status_q <= NPU_STATUS_BUS_SLVERR;
               fault_addr_q <= {28'd0, requant_addr_q};
-              state_q <= ST_DONE;
+              state_q <= npu_matrix_direct_array_pkg::ST_DONE;
             end else begin
               if (compact_requant_q) begin
-                for (integer entry_index = 0; entry_index < 16;
-                     entry_index++) begin
-                  if (ultra_compact_requant_q)
-                    requant_entry_q[entry_index] <= {
-                      16'd0,
-                      4'd0,
-                      panel_rsp_rdata_i[entry_index*32+26 +: 4],
-                      panel_rsp_rdata_i[entry_index*32+30 +: 2],
-                      (6'd23 + {2'd0,
-                        panel_rsp_rdata_i[entry_index*32+22 +: 4]}),
-                      1'b0,
-                      panel_rsp_rdata_i[entry_index*32 +: 22],
-                      9'd0
-                    };
-                  else
-                    requant_entry_q[entry_index] <=
-                      panel_rsp_rdata_i[entry_index*64 +: 64];
-                end
-                state_q <= ST_PARAM_CHECK;
+                state_q <= npu_matrix_direct_array_pkg::ST_PARAM_CHECK;
               end else begin
-                requant_header_q <= panel_rsp_rdata_i[511:0];
-                for (integer entry_index = 0; entry_index < 8;
-                     entry_index++)
-                  requant_entry_q[entry_index] <=
-                    panel_rsp_rdata_i[(8+entry_index)*64 +: 64];
-                state_q <= ST_PARAM_REQ1;
+                state_q <= npu_matrix_direct_array_pkg::ST_PARAM_REQ1;
               end
             end
           end
         end
-        ST_PARAM_REQ1: begin
+        npu_matrix_direct_array_pkg::ST_PARAM_REQ1: begin
           if (panel_req_valid_o && panel_req_ready_i)
-            state_q <= ST_PARAM_WAIT1;
+            state_q <= npu_matrix_direct_array_pkg::ST_PARAM_WAIT1;
         end
-        ST_PARAM_WAIT1: begin
+        npu_matrix_direct_array_pkg::ST_PARAM_WAIT1: begin
           if (panel_rsp_valid_i && panel_rsp_ready_o) begin
             if (panel_response_error) begin
               status_q <= NPU_STATUS_BUS_SLVERR;
               fault_addr_q <= {27'd0, ({1'b0, requant_addr_q} + 21'd128)};
-              state_q <= ST_DONE;
+              state_q <= npu_matrix_direct_array_pkg::ST_DONE;
             end else begin
-              for (integer entry_index = 0; entry_index < 8;
-                   entry_index++)
-                requant_entry_q[8+entry_index] <=
-                  panel_rsp_rdata_i[entry_index*64 +: 64];
-              state_q <= ST_PARAM_CHECK;
+              state_q <= npu_matrix_direct_array_pkg::ST_PARAM_CHECK;
             end
           end
         end
-        ST_PARAM_CHECK: begin
+        npu_matrix_direct_array_pkg::ST_PARAM_CHECK: begin
           if (!requant_params_valid ||
               (awq_group_intermediate &&
                requant_output_dtype != NPU_DTYPE_INT32)) begin
             status_q <= NPU_STATUS_BAD_DESC;
             fault_addr_q <= {28'd0, requant_addr_q};
-            state_q <= ST_DONE;
+            state_q <= npu_matrix_direct_array_pkg::ST_DONE;
           end else begin
-            state_q <= ST_TILE_SETUP;
+            state_q <= npu_matrix_direct_array_pkg::ST_TILE_SETUP;
           end
         end
-        ST_TILE_SETUP: begin
+        npu_matrix_direct_array_pkg::ST_TILE_SETUP: begin
           compute_group_q <= 15'd0;
           spatial_context_q <= 4'd0;
           spatial_a_group_q <= 4'd0;
@@ -1052,13 +647,13 @@ module npu_matrix_direct_array_controller #(
           if (accumulate_c_q) begin
             if (compact_c_q ? l1_req_ready_i : panel_req_ready_i) begin
               accum_request_count_q <= 4'd1;
-              state_q <= ST_ACCUM_LOAD;
+              state_q <= npu_matrix_direct_array_pkg::ST_ACCUM_LOAD;
             end
           end else if (use_a_cache) begin
             if (awq_grouped_requant_q &&
                 {5'd0, a_cache_response_count_q} >= group_count_q) begin
               request_group_q <= 15'd0;
-              state_q <= ST_PANEL_PRIME;
+              state_q <= npu_matrix_direct_array_pkg::ST_PANEL_PRIME;
             end else begin
               /* Non-grouped Direct commands retain their original serialized
                * cache fill.  Grouped MQR4 preserves any profile-overlapped
@@ -1067,14 +662,14 @@ module npu_matrix_direct_array_controller #(
                 a_cache_request_count_q <= 10'd0;
                 a_cache_response_count_q <= 10'd0;
               end
-              state_q <= ST_A_CACHE_REQ;
+              state_q <= npu_matrix_direct_array_pkg::ST_A_CACHE_REQ;
             end
           end else if (panel_req_ready_i) begin
             request_group_q <= 15'd1;
-            state_q <= ST_PANEL_WAIT;
+            state_q <= npu_matrix_direct_array_pkg::ST_PANEL_WAIT;
           end
         end
-        ST_ACCUM_LOAD: begin
+        npu_matrix_direct_array_pkg::ST_ACCUM_LOAD: begin
           if ((compact_c_q && l1_req_valid_o && l1_req_ready_i) ||
               (!compact_c_q && panel_req_valid_o && panel_req_ready_i))
             accum_request_count_q <= accum_request_count_q + 1'b1;
@@ -1084,23 +679,23 @@ module npu_matrix_direct_array_controller #(
                             : panel_response_error) begin
               status_q <= NPU_STATUS_BUS_SLVERR;
               fault_addr_q <= {28'd0, c_tile_base_q[19:0]};
-              state_q <= ST_DONE;
+              state_q <= npu_matrix_direct_array_pkg::ST_DONE;
             end else if (accum_response_count_q == 4'd7) begin
               accum_response_count_q <= 4'd8;
               request_group_q <= 15'd0;
               if (use_a_cache) begin
                 a_cache_request_count_q <= 10'd0;
                 a_cache_response_count_q <= 10'd0;
-                state_q <= ST_A_CACHE_REQ;
+                state_q <= npu_matrix_direct_array_pkg::ST_A_CACHE_REQ;
               end else begin
-                state_q <= ST_PANEL_PRIME;
+                state_q <= npu_matrix_direct_array_pkg::ST_PANEL_PRIME;
               end
             end else begin
               accum_response_count_q <= accum_response_count_q + 1'b1;
             end
           end
         end
-        ST_A_CACHE_REQ: begin
+        npu_matrix_direct_array_pkg::ST_A_CACHE_REQ: begin
           if (l1_req_valid_o && l1_req_ready_i)
             a_cache_request_count_q <= a_cache_request_count_q + 1'b1;
           if (l1_rsp_valid_i && l1_rsp_ready_o) begin
@@ -1111,47 +706,47 @@ module npu_matrix_direct_array_controller #(
                  (compact_a_q
                    ? {8'd0, a_cache_response_count_q, 3'd0}
                    : {4'd0, a_cache_response_count_q, 7'd0}))};
-              state_q <= ST_DONE;
+              state_q <= npu_matrix_direct_array_pkg::ST_DONE;
             end else if ({5'd0, a_cache_response_count_q} + 1'b1 >=
                          group_count_q) begin
               a_cache_request_count_q <= 10'd0;
               a_cache_response_count_q <= 10'd0;
               request_group_q <= 15'd0;
-              state_q <= ST_PANEL_PRIME;
+              state_q <= npu_matrix_direct_array_pkg::ST_PANEL_PRIME;
             end else begin
               a_cache_response_count_q <= a_cache_response_count_q + 1'b1;
             end
           end
         end
-        ST_PANEL_PRIME: begin
+        npu_matrix_direct_array_pkg::ST_PANEL_PRIME: begin
           if (panel_req_valid_o && panel_req_ready_i) begin
             request_group_q <= 15'd1;
-            state_q <= ST_PANEL_WAIT;
+            state_q <= npu_matrix_direct_array_pkg::ST_PANEL_WAIT;
           end
         end
-        ST_PANEL_WAIT: begin
+        npu_matrix_direct_array_pkg::ST_PANEL_WAIT: begin
           if (panel_req_valid_o && panel_req_ready_i)
             request_group_q <= request_group_q + 1'b1;
           if (panel_rsp_valid_i && panel_rsp_ready_o) begin
             if (panel_response_error) begin
               status_q <= NPU_STATUS_BUS_SLVERR;
               fault_addr_q <= {28'd0, a_tile_base_q[19:0]};
-              state_q <= ST_DONE;
+              state_q <= npu_matrix_direct_array_pkg::ST_DONE;
             end else begin
               spatial_context_q <= 4'd0;
               spatial_a_group_q <= 4'd0;
               spatial_b_group_q <= 2'd0;
-              state_q <= ST_COMPUTE;
+              state_q <= npu_matrix_direct_array_pkg::ST_COMPUTE;
             end
           end
         end
-        ST_COMPUTE: begin
+        npu_matrix_direct_array_pkg::ST_COMPUTE: begin
           if (panel_req_valid_o && panel_req_ready_i)
             request_group_q <= request_group_q + 1'b1;
           if (panel_rsp_valid_i && panel_rsp_ready_o && panel_response_error) begin
             status_q <= NPU_STATUS_BUS_SLVERR;
             fault_addr_q <= {28'd0, a_tile_base_q[19:0]};
-            state_q <= ST_DONE;
+            state_q <= npu_matrix_direct_array_pkg::ST_DONE;
           end else if (compute_step_ready_i) begin
             if (compute_last_context_o) begin
               spatial_context_q <= 4'd0;
@@ -1161,7 +756,7 @@ module npu_matrix_direct_array_controller #(
               if (compute_group_q + 1'b1 >= group_count_q ||
                   ((q4_block_partials_q || q6_block_partials_q) &&
                    compute_group_q[1:0] == 2'd3))
-                state_q <= ST_COMPUTE_DRAIN;
+                state_q <= npu_matrix_direct_array_pkg::ST_COMPUTE_DRAIN;
             end else begin
               spatial_context_q <= spatial_context_q + 1'b1;
               if (spatial_b_group_q == last_b_group_q) begin
@@ -1173,18 +768,18 @@ module npu_matrix_direct_array_controller #(
             end
           end
         end
-        ST_COMPUTE_DRAIN: begin
+        npu_matrix_direct_array_pkg::ST_COMPUTE_DRAIN: begin
           if (panel_rsp_valid_i && panel_rsp_ready_o &&
               panel_response_error) begin
             status_q <= NPU_STATUS_BUS_SLVERR;
             fault_addr_q <= {28'd0, a_tile_base_q[19:0]};
-            state_q <= ST_DONE;
+            state_q <= npu_matrix_direct_array_pkg::ST_DONE;
           end else if (!compute_pipeline_pending_i) begin
             output_pair_q <= 3'd0;
-            state_q <= ST_OUT_PREP;
+            state_q <= npu_matrix_direct_array_pkg::ST_OUT_PREP;
           end
         end
-        ST_OUT_PREP: begin
+        npu_matrix_direct_array_pkg::ST_OUT_PREP: begin
           if (output_prepare_done_i) begin
             output_response_count_q <= 4'd0;
             output_pair_q <= 3'd0;
@@ -1202,21 +797,21 @@ module npu_matrix_direct_array_controller #(
               // The parent captures the registered raw result at DONE.
               // All operand/capture responses have drained before this point.
               progress_q <= logical_m_q * logical_n_q;
-              state_q <= ST_DONE;
+              state_q <= npu_matrix_direct_array_pkg::ST_DONE;
             end else if (requant_enable_q)
-              state_q <= ST_QUANT_ISSUE;
+              state_q <= npu_matrix_direct_array_pkg::ST_QUANT_ISSUE;
             else
-              state_q <= ST_OUT_STORE;
+              state_q <= npu_matrix_direct_array_pkg::ST_OUT_STORE;
           end
         end
-        ST_OUT_STORE: begin
+        npu_matrix_direct_array_pkg::ST_OUT_STORE: begin
           if (((compact_c_q && l1_rsp_valid_i && l1_rsp_ready_o) &&
                l1_rsp_status_i != 3'd0) ||
               ((!compact_c_q && panel_rsp_valid_i && panel_rsp_ready_o) &&
                panel_response_error)) begin
             status_q <= NPU_STATUS_BUS_SLVERR;
             fault_addr_q <= {28'd0, c_tile_base_q[19:0]};
-            state_q <= ST_DONE;
+            state_q <= npu_matrix_direct_array_pkg::ST_DONE;
           end else begin
             if ((compact_c_q && l1_rsp_valid_i && l1_rsp_ready_o) ||
                 (!compact_c_q && panel_rsp_valid_i && panel_rsp_ready_o))
@@ -1224,40 +819,41 @@ module npu_matrix_direct_array_controller #(
             if ((compact_c_q && l1_req_valid_o && l1_req_ready_i) ||
                 (!compact_c_q && panel_req_valid_o && panel_req_ready_i)) begin
               if (output_pair_q == 3'd7)
-                state_q <= ST_OUT_WAIT;
+                state_q <= npu_matrix_direct_array_pkg::ST_OUT_WAIT;
               else
                 output_pair_q <= output_pair_q + 1'b1;
             end
           end
         end
-        ST_OUT_WAIT: begin
+        npu_matrix_direct_array_pkg::ST_OUT_WAIT: begin
           if ((compact_c_q && l1_rsp_valid_i && l1_rsp_ready_o) ||
               (!compact_c_q && panel_rsp_valid_i && panel_rsp_ready_o)) begin
             if (compact_c_q ? l1_rsp_status_i != 3'd0
                             : panel_response_error) begin
               status_q <= NPU_STATUS_BUS_SLVERR;
               fault_addr_q <= {28'd0, c_tile_base_q[19:0]};
-              state_q <= ST_DONE;
+              state_q <= npu_matrix_direct_array_pkg::ST_DONE;
             end else if (output_response_count_q == 4'd7) begin
               if (q4_block_partials_q || q6_block_partials_q) begin
                 progress_q <= progress_q + {59'd0, logical_n_q};
                 if (compute_group_q < group_count_q) begin
                   partial_block_q <= partial_block_q + 1'b1;
-                  state_q <= ST_BLOCK_CLEAR;
+                  state_q <= npu_matrix_direct_array_pkg::ST_BLOCK_CLEAR;
                 end else begin
-                  state_q <= ST_DONE;
+                  state_q <= npu_matrix_direct_array_pkg::ST_DONE;
                 end
               end else begin
                 progress_q <= logical_m_q * logical_n_q;
-                state_q <= ST_DONE;
+                state_q <= npu_matrix_direct_array_pkg::ST_DONE;
               end
             end else begin
               output_response_count_q <= output_response_count_q + 1'b1;
             end
           end
         end
-        ST_QUANT_ISSUE: begin
-          if (compact_row_requant && quant_issue_slice_q < ROW_REQUANT_BEATS-1) begin
+        npu_matrix_direct_array_pkg::ST_QUANT_ISSUE: begin
+          if (compact_row_requant &&
+              quant_issue_slice_q < ROW_REQUANT_LAST_SLICE) begin
             /* Feed the next disjoint column slice; every profile field is
              * registered by the epilogue before speculative profile refill. */
             quant_issue_slice_q <= quant_issue_slice_q + 1'b1;
@@ -1278,23 +874,23 @@ module npu_matrix_direct_array_controller #(
                    entry_index++)
                 activation_sum_q[entry_index] <= 32'sd0;
             end
-            state_q <= ST_QUANT_DRAIN;
+            state_q <= npu_matrix_direct_array_pkg::ST_QUANT_DRAIN;
           end else
             quant_issue_pair_q <= quant_issue_pair_q + 1'b1;
         end
-        ST_QUANT_DRAIN: begin
+        npu_matrix_direct_array_pkg::ST_QUANT_DRAIN: begin
           /* A speculative profile response can legitimately arrive later
            * than the six-stage quant pipeline.  Keep the drain state alive
            * after the final result until every requested beat is accepted;
            * this prevents a late response being mistaken for a normal
-           * ST_PARAM_WAIT response. */
+           * npu_matrix_direct_array_pkg::ST_PARAM_WAIT response. */
           if (quant_results_complete_q &&
               (!awq_group_intermediate ||
                (quant_profile_prefetch_complete &&
                 a_cache_quant_prefetch_complete)))
-            state_q <= ST_QUANT_STORE;
+            state_q <= npu_matrix_direct_array_pkg::ST_QUANT_STORE;
         end
-        ST_QUANT_STORE: begin
+        npu_matrix_direct_array_pkg::ST_QUANT_STORE: begin
           if (awq_group_intermediate) begin
             if (quant_chunk_q == quant_chunk_count_minus1) begin
               awq_group_index_q <= awq_group_index_q + 1'b1;
@@ -1320,14 +916,11 @@ module npu_matrix_direct_array_controller #(
                   activation_sum_q[entry_index] <= 32'sd0;
               end
               if (quant_profile_prefetch_complete) begin
-                /* ST_PARAM_CHECK validates the profile captured while the
+                /* npu_matrix_direct_array_pkg::ST_PARAM_CHECK validates the profile captured while the
                  * old epilogue drained.  Keep its entries intact. */
-                state_q <= ST_PARAM_CHECK;
+                state_q <= npu_matrix_direct_array_pkg::ST_PARAM_CHECK;
               end else begin
-                for (integer entry_index = 0; entry_index < 16;
-                     entry_index++)
-                  requant_entry_q[entry_index] <= 64'd0;
-                state_q <= ST_PARAM_REQ0;
+                state_q <= npu_matrix_direct_array_pkg::ST_PARAM_REQ0;
               end
             end else begin
               quant_chunk_q <= quant_chunk_q + 1'b1;
@@ -1343,27 +936,27 @@ module npu_matrix_direct_array_controller #(
                 default:
                   quant_issue_pair_q <= quant_chunk_q + 1'b1;
               endcase
-              state_q <= ST_QUANT_ISSUE;
+              state_q <= npu_matrix_direct_array_pkg::ST_QUANT_ISSUE;
             end
           end else if (l1_req_valid_o && l1_req_ready_i)
-            state_q <= ST_QUANT_WAIT;
+            state_q <= npu_matrix_direct_array_pkg::ST_QUANT_WAIT;
         end
-        ST_QUANT_WAIT: begin
+        npu_matrix_direct_array_pkg::ST_QUANT_WAIT: begin
           if (l1_rsp_valid_i && l1_rsp_ready_o) begin
             if (l1_rsp_status_i != 3'd0) begin
               status_q <= NPU_STATUS_BUS_SLVERR;
               fault_addr_q <= {27'd0,
                 ({1'b0, c_tile_base_q} +
                  {15'd0, quant_chunk_q, 3'd0})};
-              state_q <= ST_DONE;
+              state_q <= npu_matrix_direct_array_pkg::ST_DONE;
             end else if (quant_chunk_q == quant_chunk_count_minus1) begin
               progress_q <= logical_m_q * logical_n_q;
-              state_q <= ST_DONE;
+              state_q <= npu_matrix_direct_array_pkg::ST_DONE;
             end else begin
               quant_chunk_q <= quant_chunk_q + 1'b1;
               if (compact_row_requant) begin
                 quant_chunk_data_q <= quant_chunk_data_q >> 64;
-                state_q <= ST_QUANT_STORE;
+                state_q <= npu_matrix_direct_array_pkg::ST_QUANT_STORE;
               end else begin
                 quant_response_count_q <= 4'd0;
                 quant_chunk_data_q <= '0;
@@ -1377,19 +970,19 @@ module npu_matrix_direct_array_controller #(
                   default:
                     quant_issue_pair_q <= quant_chunk_q + 1'b1;
                 endcase
-                state_q <= ST_QUANT_ISSUE;
+                state_q <= npu_matrix_direct_array_pkg::ST_QUANT_ISSUE;
               end
             end
           end
         end
-        ST_BLOCK_CLEAR: begin
-          state_q <= ST_COMPUTE;
+        npu_matrix_direct_array_pkg::ST_BLOCK_CLEAR: begin
+          state_q <= npu_matrix_direct_array_pkg::ST_COMPUTE;
         end
-        ST_DONE: begin
+        npu_matrix_direct_array_pkg::ST_DONE: begin
           if (done_ready_i)
-            state_q <= ST_IDLE;
+            state_q <= npu_matrix_direct_array_pkg::ST_IDLE;
         end
-        default: state_q <= ST_IDLE;
+        default: state_q <= npu_matrix_direct_array_pkg::ST_IDLE;
       endcase
       if (a_cache_profile_prefetch && l1_req_valid_o && l1_req_ready_i)
         a_cache_request_count_q <= a_cache_request_count_q + 1'b1;
@@ -1401,7 +994,7 @@ module npu_matrix_direct_array_controller #(
              (compact_a_q
                ? {8'd0, a_cache_response_count_q, 3'd0}
                : {4'd0, a_cache_response_count_q, 7'd0}))};
-          state_q <= ST_DONE;
+          state_q <= npu_matrix_direct_array_pkg::ST_DONE;
         end else begin
           a_cache_response_count_q <= a_cache_response_count_q + 1'b1;
         end
@@ -1420,39 +1013,8 @@ module npu_matrix_direct_array_controller #(
              {2'b0, awq_profile_record_bytes} +
              (quant_profile_prefetch_response_count_q[0]
                ? 22'd128 : 22'd0))};
-          state_q <= ST_DONE;
+          state_q <= npu_matrix_direct_array_pkg::ST_DONE;
         end else begin
-          if (compact_requant_q) begin
-            for (integer entry_index = 0; entry_index < 16;
-                 entry_index++) begin
-              if (ultra_compact_requant_q)
-                requant_entry_q[entry_index] <= {
-                  16'd0,
-                  4'd0,
-                  panel_rsp_rdata_i[entry_index*32+26 +: 4],
-                  panel_rsp_rdata_i[entry_index*32+30 +: 2],
-                  (6'd23 + {2'd0,
-                    panel_rsp_rdata_i[entry_index*32+22 +: 4]}),
-                  1'b0,
-                  panel_rsp_rdata_i[entry_index*32 +: 22],
-                  9'd0
-                };
-              else
-                requant_entry_q[entry_index] <=
-                  panel_rsp_rdata_i[entry_index*64 +: 64];
-            end
-          end else if (quant_profile_prefetch_response_count_q == 2'd0) begin
-            requant_header_q <= panel_rsp_rdata_i[511:0];
-            for (integer entry_index = 0; entry_index < 8;
-                 entry_index++)
-              requant_entry_q[entry_index] <=
-                panel_rsp_rdata_i[(8+entry_index)*64 +: 64];
-          end else begin
-            for (integer entry_index = 0; entry_index < 8;
-                 entry_index++)
-              requant_entry_q[8+entry_index] <=
-                panel_rsp_rdata_i[entry_index*64 +: 64];
-          end
           quant_profile_prefetch_response_count_q <=
             quant_profile_prefetch_response_count_q + 1'b1;
         end
@@ -1468,7 +1030,7 @@ module npu_matrix_direct_array_controller #(
           l1_rsp_valid_i && l1_rsp_ready_o && l1_rsp_status_i == 3'd0)
         activation_sum_q[0] <= activation_sum_q[0] +
           sum_int8_word(l1_rsp_rdata_i);
-      if (requant_enable_q && state_q == ST_ACCUM_LOAD &&
+      if (requant_enable_q && state_q == npu_matrix_direct_array_pkg::ST_ACCUM_LOAD &&
           l1_rsp_valid_i && l1_rsp_ready_o && l1_rsp_status_i == 3'd0) begin
         prior_result_q[accum_response_count_q*2] <= l1_rsp_rdata_i[31:0];
         prior_result_q[accum_response_count_q*2+1] <= l1_rsp_rdata_i[63:32];
@@ -1478,7 +1040,7 @@ module npu_matrix_direct_array_controller #(
             panel_rsp_ready_o && panel_response_error)) begin
         if (awq_group_intermediate && compact_row_requant) begin
           for (integer column = 0; column < 16; column++) begin
-            if (quant_response_count_q == column / ROW_REQUANT_LANES)
+            if (quant_response_count_q == 4'(column / ROW_REQUANT_LANES))
               prior_result_q[column] <=
                 quant_result[(column % ROW_REQUANT_LANES)*32 +: 32];
           end
@@ -1486,76 +1048,14 @@ module npu_matrix_direct_array_controller #(
           prior_result_q[quant_output_pair*2] <= quant_result[31:0];
           prior_result_q[quant_output_pair*2+1] <= quant_result[63:32];
         end
-        if (compact_row_requant) begin
-          /* Decode the slice once per stationary destination.  Fixed part
-           * selects avoid a sixteen-column variable write crossbar. */
-          for (integer column = 0; column < 16; column++) begin
-            if (column < logical_n_q &&
-                quant_response_count_q == column / ROW_REQUANT_LANES) begin
-              unique case (requant_output_dtype)
-                NPU_DTYPE_INT4:
-                  quant_chunk_data_q[column*4 +: 4] <=
-                    quant_result[(column % ROW_REQUANT_LANES)*32 +: 4];
-                NPU_DTYPE_INT8:
-                  quant_chunk_data_q[column*8 +: 8] <=
-                    quant_result[(column % ROW_REQUANT_LANES)*32 +: 8];
-                NPU_DTYPE_INT16:
-                  quant_chunk_data_q[column*16 +: 16] <=
-                    quant_result[(column % ROW_REQUANT_LANES)*32 +: 16];
-                default:
-                  quant_chunk_data_q[column*32 +: 32] <=
-                    quant_result[(column % ROW_REQUANT_LANES)*32 +: 32];
-              endcase
-            end
-          end
-        end else begin
-          /* Results arrive in increasing output-pair order.  Insert the new
-           * pair at the high end while shifting older pairs down, so the
-           * first pair settles in the low bits after the final pair.  This
-           * replaces a 1024-bit variable part-select write network indexed by
-           * quant_response_count_q with fixed-width shifts. */
-          for (integer row = 0; row < 16; row++) begin
-            if (requant_output_dtype == NPU_DTYPE_INT4) begin
-              quant_chunk_data_q[row*64 +: 64] <= {
-                ({quant_output_pair, 1'b0} + 1'b1 < logical_n_q
-                  ? quant_result[(row*2+1)*32 +: 4] : 4'd0),
-                ({1'b0, quant_output_pair, 1'b0} < logical_n_q
-                  ? quant_result[(row*2)*32 +: 4] : 4'd0),
-                quant_chunk_data_q[row*64+8 +: 56]
-              };
-            end else if (requant_output_dtype == NPU_DTYPE_INT8) begin
-              quant_chunk_data_q[row*64 +: 64] <= {
-                ({quant_output_pair, 1'b0} + 1'b1 < logical_n_q
-                  ? quant_result[(row*2+1)*32 +: 8] : 8'd0),
-                ({1'b0, quant_output_pair, 1'b0} < logical_n_q
-                  ? quant_result[(row*2)*32 +: 8] : 8'd0),
-                quant_chunk_data_q[row*64+16 +: 48]
-              };
-            end else if (requant_output_dtype == NPU_DTYPE_INT16) begin
-              quant_chunk_data_q[row*64 +: 64] <= {
-                ({quant_output_pair, 1'b0} + 1'b1 < logical_n_q
-                  ? quant_result[(row*2+1)*32 +: 16] : 16'd0),
-                ({1'b0, quant_output_pair, 1'b0} < logical_n_q
-                  ? quant_result[(row*2)*32 +: 16] : 16'd0),
-                quant_chunk_data_q[row*64+32 +: 32]
-              };
-            end else begin
-              quant_chunk_data_q[row*64 +: 64] <= {
-                ({quant_output_pair, 1'b0} + 1'b1 < logical_n_q
-                  ? quant_result[(row*2+1)*32 +: 32] : 32'd0),
-                ({1'b0, quant_output_pair, 1'b0} < logical_n_q
-                  ? quant_result[(row*2)*32 +: 32] : 32'd0)
-              };
-            end
-          end
-        end
+        quant_chunk_data_q <= quant_chunk_data_packed;
         if ((compact_row_requant &&
-             quant_response_count_q == ROW_REQUANT_BEATS-1) ||
+             quant_response_count_q == ROW_REQUANT_LAST_SLICE) ||
             (!compact_row_requant &&
              quant_response_count_q == {1'b0, quant_pairs_per_chunk_minus1})) begin
           quant_results_complete_q <= 1'b1;
           if (!awq_group_intermediate)
-            state_q <= ST_QUANT_STORE;
+            state_q <= npu_matrix_direct_array_pkg::ST_QUANT_STORE;
         end else
           quant_response_count_q <= quant_response_count_q + 1'b1;
       end
@@ -1574,10 +1074,10 @@ module npu_matrix_direct_array_controller #(
    * has no panel response consumer. */
   always @(posedge clk_i) begin
     if (compact_c_q && accumulate_c_q &&
-        (state_q == ST_TILE_SETUP || state_q == ST_ACCUM_LOAD) &&
+        (state_q == npu_matrix_direct_array_pkg::ST_TILE_SETUP || state_q == npu_matrix_direct_array_pkg::ST_ACCUM_LOAD) &&
         panel_req_valid_o)
       $fatal(1, "Direct compact-C continuation issued an operand panel before C load completed");
-    if (compact_c_q && accumulate_c_q && state_q == ST_PANEL_PRIME &&
+    if (compact_c_q && accumulate_c_q && state_q == npu_matrix_direct_array_pkg::ST_PANEL_PRIME &&
         accum_response_count_q != 4'd8)
       $fatal(1, "Direct compact-C continuation primed operands before all C words arrived");
     if (a_cache_profile_prefetch &&

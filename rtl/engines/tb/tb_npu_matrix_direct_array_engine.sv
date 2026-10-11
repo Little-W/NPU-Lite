@@ -430,10 +430,12 @@ module tb_npu_matrix_direct_array_engine #(
     integer timeout;
     integer expected;
     integer expected_partial;
+    integer group_count;
     bit checked_intermediate;
     integer state_before [0:31];
     begin
       checked_intermediate = 1'b0;
+      group_count = k_size / 128;
       for (integer state_index = 0; state_index < 32; state_index++)
         state_before[state_index] = state_cycle_count[state_index];
       for (integer index = 0; index < MEM_BYTES; index++)
@@ -531,12 +533,12 @@ module tb_npu_matrix_direct_array_engine #(
                  dut.u_controller.requant_header_q[31:0],
                  dut.u_controller.requant_header_q[63:35],
                  dut.u_controller.requant_header_q[287:256],
-                 dut.u_controller.requant_group_size,
-                 dut.u_controller.requant_entry_count,
-                 dut.u_controller.requant_output_dtype,
-                 dut.u_controller.requant_per_output,
-                 $signed(dut.u_controller.requant_activation_min),
-                 $signed(dut.u_controller.requant_activation_max),
+                 dut.u_controller.u_requant_issue.requant_group_size,
+                 dut.u_controller.u_requant_issue.requant_entry_count,
+                 dut.u_controller.u_requant_issue.requant_output_dtype,
+                 dut.u_controller.u_requant_issue.requant_per_output,
+                 $signed(dut.u_controller.u_requant_issue.requant_activation_min),
+                 $signed(dut.u_controller.u_requant_issue.requant_activation_max),
                  dut.u_controller.requant_entry_q[15]);
         for (integer debug_entry = 0; debug_entry < 16; debug_entry++)
           if (dut.u_controller.requant_entry_q[debug_entry][31:0] == 0 ||
@@ -599,11 +601,11 @@ module tb_npu_matrix_direct_array_engine #(
                label);
       if (done_progress != 64'd16)
         $fatal(1, "grouped W4A8 requant progress=%0d", done_progress);
-      if (active_step_cycles != 64'((k_size / 128) * 16) ||
-          active_pe_slots != 64'((k_size / 128) * 256) ||
+      if (active_step_cycles != (64'(group_count) * 64'd16) ||
+          active_pe_slots != (64'(group_count) * 64'd256) ||
           (!panel_gaps &&
-           (compute_window_cycles != 64'((k_size / 128) * 65) ||
-            available_pe_slots != 64'((k_size / 128) * 260))) ||
+           (compute_window_cycles != (64'(group_count) * 64'd65) ||
+            available_pe_slots != (64'(group_count) * 64'd260))) ||
           (panel_gaps && available_pe_slots < active_pe_slots))
         $fatal(1,
                "grouped W4A8 %s PE counters window=%0d step=%0d active=%0d available=%0d",

@@ -15,8 +15,11 @@ export OBJCACHE :=
 PKG := npu_engine_pkg.sv
 MEM := tb/npu_single_beat_memory_model.sv
 DMA_SRCS := \
+	dma/npu_dma_address_pkg.sv \
 	../common/npu_sync_sdp_ram.sv \
 	../common/npu_sync_fifo.sv \
+	dma/npu_dma_fast_burst_window.sv \
+	dma/npu_dma_cursor_advance.sv \
 	dma/npu_dma_datapath.sv \
 	dma/npu_dma_axis_rx_stream.sv \
 	dma/npu_dma_system_to_l1_stream.sv \
@@ -26,25 +29,54 @@ DMA_SRCS := \
 MATRIX_SRCS := \
 	../common/npu_sync_sdp_ram.sv \
 	../common/npu_sync_fifo.sv \
+	matrix/npu_matrix_mqr4_scale_align_pkg.sv \
+	matrix/npu_matrix_mqr4_store_pack_pkg.sv \
 	matrix/npu_matrix_mqr4_desc_decode.sv \
+	matrix/npu_matrix_mqr4_l1_port.sv \
+	matrix/npu_matrix_mqr4_direct_desc.sv \
 	matrix/npu_matrix_mqr4_scale_mul.sv \
 	matrix/npu_matrix_mqr4_accum_pipeline.sv \
+	matrix/npu_matrix_mqr4_scale_align.sv \
+	matrix/npu_matrix_mqr4_store_pack.sv \
+	matrix/npu_matrix_mqr4_profile_decode.sv \
+	matrix/npu_matrix_mqr4_context_pkg.sv \
+	matrix/npu_matrix_mqr4_address_pkg.sv \
+	matrix/npu_matrix_mqr4_address.sv \
+	matrix/npu_matrix_mqr4_context.sv \
+	matrix/npu_matrix_mqr4_control_pkg.sv \
+	matrix/npu_matrix_mqr4_setup_step.sv \
+	matrix/npu_matrix_mqr4_accum_step.sv \
+	matrix/npu_matrix_mqr4_reduce_step.sv \
+	matrix/npu_matrix_mqr4_final_step.sv \
+	matrix/npu_matrix_mqr4_control_registers.sv \
 	matrix/npu_matrix_mqr4_controller.sv \
-	matrix/npu_matrix_mqr4_summary_reduce.sv matrix/npu_matrix_mqr4_final_rne.sv \
+	matrix/npu_matrix_mqr4_final_rne.sv \
 	matrix/npu_matrix_base_mul4x8.sv \
+	matrix/npu_matrix_scalar_pkg.sv \
 	matrix/npu_matrix_scalar_local_psum_ram.sv \
 	matrix/npu_matrix_scalar_datapath.sv \
+	matrix/npu_matrix_scalar_validate.sv \
+	matrix/npu_matrix_scalar_l1_issue.sv \
 	matrix/npu_matrix_scalar_engine.sv \
 	matrix/npu_matrix_segmented_adder64.sv \
 	matrix/npu_matrix_outer_pe.sv \
 	matrix/npu_reconfigurable_matrix_vector_array.sv \
 	matrix/npu_matrix_direct_array_datapath.sv \
 	matrix/npu_matrix_requant_pipeline.sv \
+	matrix/npu_matrix_direct_array_pkg.sv \
+	matrix/npu_matrix_direct_command_geometry.sv \
+	matrix/npu_matrix_direct_command_config.sv \
+	matrix/npu_matrix_direct_requant_issue.sv \
+	matrix/npu_matrix_direct_l1_interface.sv \
+	matrix/npu_matrix_direct_array_status.sv \
+	matrix/npu_matrix_direct_quant_output_pack.sv \
+	matrix/npu_matrix_direct_profile_store.sv \
 	matrix/npu_matrix_direct_array_controller.sv \
 	matrix/npu_matrix_direct_array_engine.sv \
 	matrix/npu_matrix_engine.sv
 MV_ENGINE_SRCS := \
 	$(MATRIX_SRCS) \
+	vector/npu_vector_controller_pkg.sv \
 	vector/npu_vector_exec_pipeline.sv \
 	vector/npu_vector_datapath.sv \
 	vector/npu_vector_controller.sv \
@@ -56,11 +88,23 @@ MV_ENGINE_SRCS := \
 
 COMPLEX_SRCS := \
 	$(PKG) ../common/npu_sync_sdp_ram.sv ../common/npu_sync_fifo.sv \
+	complex/npu_complex_math_seq_pkg.sv \
+	complex/npu_complex_controller_pkg.sv \
+	complex/npu_complex_desc_decode_pkg.sv \
+	complex/npu_complex_validation_pkg.sv \
+	complex/npu_complex_qparam_validation_pkg.sv \
+	complex/npu_complex_route_decode_pkg.sv \
+	complex/npu_complex_mem_request_pkg.sv \
+	complex/npu_complex_l1_route_pkg.sv \
+	complex/npu_complex_i32_to_fp32_seq.sv \
 	complex/npu_complex_math_seq.sv \
 	complex/npu_complex_datapath.sv \
+	complex/npu_mixed_fma_helpers_pkg.sv \
 	complex/npu_mixed_fma_pipeline.sv \
 	complex/npu_fp32_add_pipeline.sv \
 	complex/npu_complex_shared_fma_pipeline.sv \
+	complex/npu_complex_fma_lane_pkg.sv \
+	complex/npu_complex_fma_pair_pipeline.sv \
 	complex/npu_complex_fma_pair_share.sv \
 	complex/npu_complex_fp32_add_stream.sv \
 	complex/npu_complex_fp32_mac_stream.sv \
@@ -68,6 +112,7 @@ COMPLEX_SRCS := \
 	complex/npu_complex_fp16_sum_stream.sv \
 	complex/npu_complex_mixed_fma_stream.sv \
 	complex/npu_complex_dynamic_a8_stream.sv \
+	complex/npu_complex_rms_a8_pkg.sv \
 	complex/npu_complex_rms_a8_stream.sv \
 	complex/npu_complex_rope_pipeline.sv \
 	complex/npu_complex_rope_stream.sv \
@@ -75,12 +120,33 @@ COMPLEX_SRCS := \
 	complex/npu_complex_int8_argmax_stream.sv \
 	complex/npu_complex_quant_stream.sv \
 	complex/npu_complex_online_softmax_pv.sv \
+	complex/npu_complex_math_request_decode.sv \
+	complex/npu_complex_desc_decode.sv \
 	../common/npu_byte_lookup_table.sv \
+	complex/npu_complex_fp32_to_int_pipeline.sv \
+	complex/npu_complex_stream_l1_router.sv \
+	complex/npu_complex_l1_request_mux.sv \
+	complex/npu_complex_mem_request_encode.sv \
+	complex/npu_complex_descriptor_validation.sv \
+	complex/npu_complex_qparam_validation.sv \
+		complex/npu_complex_route_decode.sv \
+	complex/npu_complex_control_step_pkg.sv \
+	complex/npu_complex_control_admission_step.sv \
+	complex/npu_complex_control_load_step.sv \
+	complex/npu_complex_control_compute_step.sv \
+	complex/npu_complex_control_math_step.sv \
+	complex/npu_complex_control_retire_step.sv \
+	complex/npu_complex_control_registers.sv \
 	complex/npu_complex_controller.sv \
+	complex/npu_complex_engine_partition_pkg.sv \
+	complex/npu_complex_arithmetic_fabric.sv \
+	complex/npu_complex_legacy_path.sv \
+	complex/npu_complex_task_router.sv \
+	complex/npu_complex_l1_fabric.sv \
 	complex/npu_complex_engine.sv
 
-.PHONY: all test lint dma dma-engine dma-stream dma-stream-prefetch matrix matrix-direct-array matrix-requant matrix-mqr4-wide matrix-mqr4-scale matrix-mqr4-exec matrix-mqr4-final-stream matrix-mqr4-profile matrix-mqr4-group-pipeline matrix-mqr4-accum-pipeline matrix-mqr4-scale-stream matrix-mqr4-long-group matrix-mqr4-supply-profile matrix-pe-seed-accum matrix-mqr4-desc \
-	matrix-cache-credit matrix-array-context matrix-direct-array-verilator base-mul \
+.PHONY: all test lint dma dma-engine dma-stream dma-stream-prefetch matrix matrix-direct-array matrix-requant matrix-mqr4-scale matrix-mqr4-scale-align matrix-mqr4-exec matrix-mqr4-final-stream matrix-mqr4-profile matrix-mqr4-group-pipeline matrix-mqr4-accum-pipeline matrix-mqr4-scale-stream matrix-mqr4-long-group matrix-mqr4-supply-profile matrix-pe-seed-accum matrix-mqr4-desc \
+	matrix-cache-credit matrix-array-context matrix-direct-array-verilator \
 	outer-pe-packed outer-pe-w4a8-compact vector vector-fast vector-serial complex \
 	complex-input-cache complex-rope-pipeline complex-rope-stream fp32-add-pipeline \
 	fp32-mul-pipeline mixed-fma-pipeline complex-fp32-add-stream complex-fp32-mac-stream \
@@ -90,7 +156,7 @@ COMPLEX_SRCS := \
 
 all: test
 
-test: dma matrix matrix-array-context matrix-direct-array matrix-cache-credit matrix-requant matrix-mqr4-wide matrix-mqr4-scale matrix-mqr4-exec matrix-mqr4-group-pipeline matrix-mqr4-accum-pipeline matrix-mqr4-scale-stream matrix-mqr4-long-group matrix-mqr4-supply-profile matrix-pe-seed-accum matrix-mqr4-desc base-mul outer-pe-packed \
+test: dma matrix matrix-array-context matrix-direct-array matrix-cache-credit matrix-requant matrix-mqr4-scale matrix-mqr4-scale-align matrix-mqr4-exec matrix-mqr4-group-pipeline matrix-mqr4-accum-pipeline matrix-mqr4-scale-stream matrix-mqr4-long-group matrix-mqr4-supply-profile matrix-pe-seed-accum matrix-mqr4-desc outer-pe-packed \
 	vector vector-serial complex complex-input-cache complex-rope-pipeline \
 	complex-rope-stream fp32-add-pipeline fp32-mul-pipeline mixed-fma-pipeline \
 	complex-fp32-add-stream complex-fp32-mac-stream complex-mixed-fma-stream complex-shared-fma-stream complex-throughput complex-scalar-add-equivalence eth-udp-parser mv-infra
@@ -108,7 +174,7 @@ complex-mixed-fma-stream:
 	$(VERILATOR) $(VFLAGS) --assert -O3 -CFLAGS -O3 -j 8 \
 		--top-module tb_npu_complex_mixed_fma_stream \
 		--Mdir $(OBJ_ROOT)/complex-mixed-fma-stream \
-		$(PKG) ../common/npu_sync_sdp_ram.sv ../common/npu_sync_fifo.sv \
+		$(PKG) complex/npu_mixed_fma_helpers_pkg.sv ../common/npu_sync_sdp_ram.sv ../common/npu_sync_fifo.sv \
 		complex/npu_mixed_fma_pipeline.sv complex/npu_complex_shared_fma_pipeline.sv \
 		complex/npu_complex_mixed_fma_stream.sv \
 		tb/npu_pipelined_memory_model.sv tb/tb_npu_complex_mixed_fma_stream.sv
@@ -120,7 +186,7 @@ complex-shared-fma-stream:
 	$(VERILATOR) $(VFLAGS) --assert -O3 -CFLAGS -O3 -j 8 \
 		--top-module tb_npu_complex_mixed_fma_stream -GSHARE_FMA=1 \
 		--Mdir $(OBJ_ROOT)/complex-shared-fma-stream \
-		$(PKG) ../common/npu_sync_sdp_ram.sv ../common/npu_sync_fifo.sv \
+		$(PKG) complex/npu_mixed_fma_helpers_pkg.sv ../common/npu_sync_sdp_ram.sv ../common/npu_sync_fifo.sv \
 		complex/npu_mixed_fma_pipeline.sv complex/npu_complex_shared_fma_pipeline.sv \
 		complex/npu_complex_mixed_fma_stream.sv \
 		tb/npu_pipelined_memory_model.sv tb/tb_npu_complex_mixed_fma_stream.sv
@@ -132,7 +198,7 @@ complex-scalar-add-equivalence:
 	$(VERILATOR) $(VFLAGS) --assert -O3 -CFLAGS -O3 -j 8 \
 		--top-module tb_npu_complex_scalar_add_equivalence \
 		--Mdir $(OBJ_ROOT)/complex-scalar-add-equivalence \
-		$(PKG) complex/npu_fp32_add_pipeline.sv complex/npu_mixed_fma_pipeline.sv \
+		$(PKG) complex/npu_mixed_fma_helpers_pkg.sv complex/npu_fp32_add_pipeline.sv complex/npu_mixed_fma_pipeline.sv \
 		tb/tb_npu_complex_scalar_add_equivalence.sv
 	$(OBJ_ROOT)/complex-scalar-add-equivalence/Vtb_npu_complex_scalar_add_equivalence
 
@@ -149,10 +215,10 @@ mixed-fma-pipeline:
 	mkdir -p $(OBJ_ROOT)
 	$(VERILATOR) $(VFLAGS) --top-module tb_npu_mixed_fma_pipeline \
 		--Mdir $(OBJ_ROOT)/mixed-fma-pipeline \
+		complex/npu_mixed_fma_helpers_pkg.sv \
 		complex/npu_mixed_fma_pipeline.sv \
 		complex/npu_complex_fma_pair_share.sv \
 		tb/tb_npu_mixed_fma_pipeline.sv
-		tb/tb_npu_complex_fma_pair_share.sv
 	$(OBJ_ROOT)/mixed-fma-pipeline/Vtb_npu_mixed_fma_pipeline
 
 dma: dma-engine dma-stream dma-axis-rx-stream
@@ -201,6 +267,8 @@ matrix:
 	$(VERILATOR) $(VFLAGS) --top-module tb_npu_matrix_engine \
 		--Mdir $(OBJ_ROOT)/matrix \
 		../npu_rtl_pkg.sv $(PKG) \
+		../control/frontend/npu_inline_desc_decode_pkg.sv \
+		../control/frontend/npu_inline_complex_desc_decode.sv \
 		../control/frontend/npu_inline_desc_decode.sv \
 		$(MATRIX_SRCS) \
 		$(MEM) tb/tb_npu_matrix_engine.sv
@@ -230,6 +298,14 @@ matrix-direct-array:
 		matrix/npu_reconfigurable_matrix_vector_array.sv \
 		matrix/npu_matrix_direct_array_datapath.sv \
 		matrix/npu_matrix_requant_pipeline.sv \
+		matrix/npu_matrix_direct_array_pkg.sv \
+		matrix/npu_matrix_direct_command_geometry.sv \
+		matrix/npu_matrix_direct_command_config.sv \
+		matrix/npu_matrix_direct_requant_issue.sv \
+		matrix/npu_matrix_direct_l1_interface.sv \
+		matrix/npu_matrix_direct_array_status.sv \
+		matrix/npu_matrix_direct_quant_output_pack.sv \
+		matrix/npu_matrix_direct_profile_store.sv \
 		matrix/npu_matrix_direct_array_controller.sv \
 		matrix/npu_matrix_direct_array_engine.sv \
 		tb/npu_pipelined_memory_model.sv \
@@ -249,6 +325,14 @@ matrix-direct-array-verilator:
 		matrix/npu_matrix_base_mul4x8.sv matrix/npu_matrix_segmented_adder64.sv \
 		matrix/npu_matrix_outer_pe.sv matrix/npu_reconfigurable_matrix_vector_array.sv \
 		matrix/npu_matrix_direct_array_datapath.sv matrix/npu_matrix_requant_pipeline.sv \
+		matrix/npu_matrix_direct_array_pkg.sv \
+		matrix/npu_matrix_direct_command_geometry.sv \
+		matrix/npu_matrix_direct_command_config.sv \
+		matrix/npu_matrix_direct_requant_issue.sv \
+		matrix/npu_matrix_direct_l1_interface.sv \
+		matrix/npu_matrix_direct_array_status.sv \
+		matrix/npu_matrix_direct_quant_output_pack.sv \
+		matrix/npu_matrix_direct_profile_store.sv \
 		matrix/npu_matrix_direct_array_controller.sv matrix/npu_matrix_direct_array_engine.sv \
 		tb/npu_pipelined_memory_model.sv tb/tb_npu_matrix_direct_array_engine.sv
 	$(OBJ_ROOT)/matrix-direct-array-verilator/Vtb_npu_matrix_direct_array_engine \
@@ -291,14 +375,6 @@ matrix-requant-zero-a:
 		tb/tb_npu_matrix_requant_zero_a_equiv.sv
 	$(OBJ_ROOT)/matrix-requant-zero-a/Vtb_npu_matrix_requant_zero_a_equiv
 
-matrix-mqr4-wide:
-	mkdir -p $(OBJ_ROOT)/matrix-mqr4-wide
-	iverilog -g2012 -s tb_npu_matrix_mqr4_wide_reduce \
-		-o $(OBJ_ROOT)/matrix-mqr4-wide/tb_npu_matrix_mqr4_wide_reduce.vvp \
-		matrix/npu_matrix_mqr4_summary_reduce.sv matrix/npu_matrix_mqr4_final_rne.sv \
-		tb/tb_npu_matrix_mqr4_wide_reduce.sv
-	vvp $(OBJ_ROOT)/matrix-mqr4-wide/tb_npu_matrix_mqr4_wide_reduce.vvp
-
 matrix-mqr4-scale:
 	mkdir -p $(OBJ_ROOT)/matrix-mqr4-scale
 	iverilog -g2012 -s tb_npu_matrix_mqr4_scale_mul \
@@ -307,11 +383,22 @@ matrix-mqr4-scale:
 		tb/tb_npu_matrix_mqr4_scale_mul.sv
 	vvp $(OBJ_ROOT)/matrix-mqr4-scale/tb_npu_matrix_mqr4_scale_mul.vvp
 
+matrix-mqr4-scale-align:
+	mkdir -p $(OBJ_ROOT)/matrix-mqr4-scale-align
+	$(VERILATOR) $(VFLAGS) --top-module tb_npu_matrix_mqr4_scale_align \
+		--Mdir $(OBJ_ROOT)/matrix-mqr4-scale-align \
+		matrix/npu_matrix_mqr4_scale_align_pkg.sv \
+		matrix/npu_matrix_mqr4_scale_align.sv \
+		tb/tb_npu_matrix_mqr4_scale_align.sv
+	$(OBJ_ROOT)/matrix-mqr4-scale-align/Vtb_npu_matrix_mqr4_scale_align
+
 matrix-mqr4-exec:
 	mkdir -p $(OBJ_ROOT)/matrix-mqr4-exec
 	$(VERILATOR) $(VFLAGS) --top-module tb_npu_matrix_mqr4_engine \
 		--Mdir $(OBJ_ROOT)/matrix-mqr4-exec \
 		../npu_rtl_pkg.sv $(PKG) \
+		../control/frontend/npu_inline_desc_decode_pkg.sv \
+		../control/frontend/npu_inline_complex_desc_decode.sv \
 		../control/frontend/npu_inline_desc_decode.sv \
 		$(MATRIX_SRCS) tb/npu_pipelined_memory_model.sv tb/tb_npu_matrix_mqr4_engine.sv
 	$(OBJ_ROOT)/matrix-mqr4-exec/Vtb_npu_matrix_mqr4_engine
@@ -327,12 +414,29 @@ matrix-mqr4-profile:
 	$(VERILATOR) $(VFLAGS) --top-module tb_npu_matrix_mqr4_profile_stream \
 		--Mdir $(OBJ_ROOT)/matrix-mqr4-profile \
 		../npu_rtl_pkg.sv $(PKG) \
+		matrix/npu_matrix_mqr4_scale_align_pkg.sv \
+		matrix/npu_matrix_mqr4_store_pack_pkg.sv \
 		matrix/npu_matrix_mqr4_desc_decode.sv \
+		matrix/npu_matrix_mqr4_l1_port.sv \
+		matrix/npu_matrix_mqr4_direct_desc.sv \
 		matrix/npu_matrix_mqr4_scale_mul.sv \
 		matrix/npu_matrix_mqr4_final_rne.sv \
 		../common/npu_sync_sdp_ram.sv \
 		../common/npu_sync_fifo.sv \
 		matrix/npu_matrix_mqr4_accum_pipeline.sv \
+		matrix/npu_matrix_mqr4_scale_align.sv \
+		matrix/npu_matrix_mqr4_store_pack.sv \
+		matrix/npu_matrix_mqr4_profile_decode.sv \
+		matrix/npu_matrix_mqr4_context_pkg.sv \
+		matrix/npu_matrix_mqr4_address_pkg.sv \
+		matrix/npu_matrix_mqr4_address.sv \
+		matrix/npu_matrix_mqr4_context.sv \
+		matrix/npu_matrix_mqr4_control_pkg.sv \
+		matrix/npu_matrix_mqr4_setup_step.sv \
+		matrix/npu_matrix_mqr4_accum_step.sv \
+		matrix/npu_matrix_mqr4_reduce_step.sv \
+		matrix/npu_matrix_mqr4_final_step.sv \
+		matrix/npu_matrix_mqr4_control_registers.sv \
 		matrix/npu_matrix_mqr4_controller.sv \
 		tb/tb_npu_matrix_mqr4_profile_stream.sv
 	$(OBJ_ROOT)/matrix-mqr4-profile/Vtb_npu_matrix_mqr4_profile_stream
@@ -342,12 +446,29 @@ matrix-mqr4-group-pipeline:
 	$(VERILATOR) $(VFLAGS) --top-module tb_npu_matrix_mqr4_group_pipeline \
 		--Mdir $(OBJ_ROOT)/matrix-mqr4-group-pipeline \
 		../npu_rtl_pkg.sv $(PKG) \
+		matrix/npu_matrix_mqr4_scale_align_pkg.sv \
+		matrix/npu_matrix_mqr4_store_pack_pkg.sv \
 		matrix/npu_matrix_mqr4_desc_decode.sv \
+		matrix/npu_matrix_mqr4_l1_port.sv \
+		matrix/npu_matrix_mqr4_direct_desc.sv \
 		matrix/npu_matrix_mqr4_scale_mul.sv \
 		matrix/npu_matrix_mqr4_final_rne.sv \
 		../common/npu_sync_sdp_ram.sv \
 		../common/npu_sync_fifo.sv \
 		matrix/npu_matrix_mqr4_accum_pipeline.sv \
+		matrix/npu_matrix_mqr4_scale_align.sv \
+		matrix/npu_matrix_mqr4_store_pack.sv \
+		matrix/npu_matrix_mqr4_profile_decode.sv \
+		matrix/npu_matrix_mqr4_context_pkg.sv \
+		matrix/npu_matrix_mqr4_address_pkg.sv \
+		matrix/npu_matrix_mqr4_address.sv \
+		matrix/npu_matrix_mqr4_context.sv \
+		matrix/npu_matrix_mqr4_control_pkg.sv \
+		matrix/npu_matrix_mqr4_setup_step.sv \
+		matrix/npu_matrix_mqr4_accum_step.sv \
+		matrix/npu_matrix_mqr4_reduce_step.sv \
+		matrix/npu_matrix_mqr4_final_step.sv \
+		matrix/npu_matrix_mqr4_control_registers.sv \
 		matrix/npu_matrix_mqr4_controller.sv \
 		tb/tb_npu_matrix_mqr4_group_pipeline.sv
 	$(OBJ_ROOT)/matrix-mqr4-group-pipeline/Vtb_npu_matrix_mqr4_group_pipeline
@@ -371,7 +492,9 @@ matrix-mqr4-long-group:
 	mkdir -p $(OBJ_ROOT)/matrix-mqr4-long-group
 	$(VERILATOR) $(VFLAGS) --top-module tb_npu_matrix_mqr4_long_group \
 		--Mdir $(OBJ_ROOT)/matrix-mqr4-long-group \
-		../npu_rtl_pkg.sv $(PKG) ../control/frontend/npu_inline_desc_decode.sv \
+		../npu_rtl_pkg.sv $(PKG) ../control/frontend/npu_inline_desc_decode_pkg.sv \
+		../control/frontend/npu_inline_complex_desc_decode.sv \
+		../control/frontend/npu_inline_desc_decode.sv \
 		$(MATRIX_SRCS) $(MEM) tb/tb_npu_matrix_mqr4_long_group.sv
 	$(OBJ_ROOT)/matrix-mqr4-long-group/Vtb_npu_matrix_mqr4_long_group +K=256
 	$(OBJ_ROOT)/matrix-mqr4-long-group/Vtb_npu_matrix_mqr4_long_group +K=896
@@ -384,7 +507,9 @@ matrix-mqr4-supply-profile: matrix-mqr4-long-group
 	$(VERILATOR) $(VFLAGS) -O3 -CFLAGS "-O3" -j 8 +define+MQR4_PIPELINED_L1_TEST \
 		--top-module tb_npu_matrix_mqr4_long_group \
 		--Mdir $(OBJ_ROOT)/matrix-mqr4-supply-profile \
-		../npu_rtl_pkg.sv $(PKG) ../control/frontend/npu_inline_desc_decode.sv \
+		../npu_rtl_pkg.sv $(PKG) ../control/frontend/npu_inline_desc_decode_pkg.sv \
+		../control/frontend/npu_inline_complex_desc_decode.sv \
+		../control/frontend/npu_inline_desc_decode.sv \
 		$(MATRIX_SRCS) $(MEM) tb/npu_pipelined_memory_model.sv \
 		tb/tb_npu_matrix_mqr4_long_group.sv
 	$(OBJ_ROOT)/matrix-mqr4-supply-profile/Vtb_npu_matrix_mqr4_long_group +K=4864
@@ -418,21 +543,14 @@ outer-pe-w4a8-compact:
 		tb/tb_npu_matrix_outer_pe_w4a8_seed.sv
 	$(OBJ_ROOT)/outer-pe-w4a8-compact/Vtb_npu_matrix_outer_pe_w4a8_seed
 
-base-mul:
-	mkdir -p $(OBJ_ROOT)/base-mul
-	$(VERILATOR) $(VFLAGS) --top-module tb_npu_matrix_base_mul \
-		--Mdir $(OBJ_ROOT)/base-mul \
-		matrix/npu_matrix_base_mul4.sv \
-		tb/tb_npu_matrix_base_mul.sv
-	$(OBJ_ROOT)/base-mul/Vtb_npu_matrix_base_mul
-
 vector:
 	mkdir -p $(OBJ_ROOT)
 	$(VERILATOR) $(VFLAGS) --top-module tb_npu_vector_engine \
 		--Mdir $(OBJ_ROOT)/vector \
-		$(PKG) matrix/npu_matrix_base_mul4.sv \
+		$(PKG) \
 		tb/tb_npu_vector_packed_mul_model.sv \
 		tb/tb_npu_vector_pe_model.sv \
+		vector/npu_vector_controller_pkg.sv \
 		vector/npu_vector_exec_pipeline.sv \
 		vector/npu_vector_datapath.sv \
 		vector/npu_vector_controller.sv \
@@ -447,9 +565,10 @@ vector-serial:
 	$(VERILATOR) $(VFLAGS) --top-module tb_npu_vector_engine \
 		-GFAST_MUL_ENABLE=0 \
 		--Mdir $(OBJ_ROOT)/vector-serial \
-		$(PKG) matrix/npu_matrix_base_mul4.sv \
+		$(PKG) \
 		tb/tb_npu_vector_packed_mul_model.sv \
 		tb/tb_npu_vector_pe_model.sv \
+		vector/npu_vector_controller_pkg.sv \
 		vector/npu_vector_exec_pipeline.sv \
 		vector/npu_vector_datapath.sv \
 		vector/npu_vector_controller.sv \
@@ -461,7 +580,7 @@ complex-input-cache:
 	mkdir -p $(OBJ_ROOT)
 	$(VERILATOR) $(VFLAGS) --assert --top-module tb_npu_complex_input_cache \
 		--Mdir $(OBJ_ROOT)/complex-input-cache \
-		$(PKG) complex/npu_complex_math_seq.sv \
+		$(PKG) complex/npu_complex_math_seq_pkg.sv complex/npu_complex_i32_to_fp32_seq.sv complex/npu_complex_math_seq.sv \
 		complex/npu_complex_datapath.sv tb/tb_npu_complex_input_cache.sv
 	$(OBJ_ROOT)/complex-input-cache/Vtb_npu_complex_input_cache
 
@@ -508,6 +627,7 @@ complex-fp32-mac-stream:
 	$(VERILATOR) $(VFLAGS) --top-module tb_npu_complex_fp32_mac_stream \
 		--Mdir $(OBJ_ROOT)/complex-fp32-mac-stream \
 		$(PKG) ../common/npu_sync_sdp_ram.sv ../common/npu_sync_fifo.sv \
+		complex/npu_mixed_fma_helpers_pkg.sv \
 		complex/npu_mixed_fma_pipeline.sv \
 		complex/npu_complex_fma_pair_share.sv \
 		complex/npu_complex_fp32_mac_stream.sv \
@@ -519,7 +639,8 @@ complex-online-softmax-pv:
 	mkdir -p $(OBJ_ROOT)
 	$(VERILATOR) $(VFLAGS) --top-module tb_npu_complex_online_softmax_pv \
 		--Mdir $(OBJ_ROOT)/complex-online-softmax-pv \
-		$(PKG) ../common/npu_sync_sdp_ram.sv complex/npu_complex_math_seq.sv \
+		$(PKG) ../common/npu_sync_sdp_ram.sv complex/npu_complex_math_seq_pkg.sv complex/npu_complex_i32_to_fp32_seq.sv complex/npu_complex_math_seq.sv \
+		complex/npu_mixed_fma_helpers_pkg.sv \
 		complex/npu_mixed_fma_pipeline.sv \
 		complex/npu_complex_fma_pair_share.sv \
 		complex/npu_complex_online_softmax_pv.sv \
@@ -543,7 +664,7 @@ complex:
 	$(VERILATOR) $(VFLAGS) --top-module tb_npu_complex_engine \
 		--Mdir $(OBJ_ROOT)/complex \
 		$(COMPLEX_SRCS) \
-		$(MEM) tb/tb_npu_complex_engine.sv
+		$(MEM) tb/npu_pipelined_memory_model.sv tb/tb_npu_complex_engine.sv
 	$(OBJ_ROOT)/complex/Vtb_npu_complex_engine
 
 mv-infra: mv-bypass-cache mv-l1-request-fifo mv-engine
@@ -592,6 +713,7 @@ lint: mv-infra-lint
 		--top-module npu_matrix_engine $(PKG) $(MATRIX_SRCS)
 	$(VERILATOR) --lint-only -Wall --Wno-fatal --Wno-UNUSEDPARAM \
 		--top-module npu_vector_engine $(PKG) \
+		vector/npu_vector_controller_pkg.sv \
 		vector/npu_vector_exec_pipeline.sv vector/npu_vector_datapath.sv \
 		vector/npu_vector_controller.sv vector/npu_vector_engine.sv
 	$(VERILATOR) --lint-only -Wall --Wno-fatal --Wno-UNUSEDPARAM \

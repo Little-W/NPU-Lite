@@ -67,10 +67,10 @@ module tb_scheduler_dispatch_prefetch;
 
   always @(negedge clk) begin
     if (engine_quiescent !== {
-      !(dut.complex_active_q || dut.complex_dispatch_valid_q),
-      !(dut.vector_active_q || dut.vector_dispatch_valid_q),
-      !(dut.matrix_active_q || dut.matrix_dispatch_valid_q),
-      !(dut.dma_active_q || dut.dma_dispatch_valid_q)
+      !(dut.lifecycle_rsp.complex_active_q || dut.lifecycle_rsp.complex_dispatch_valid_q),
+      !(dut.lifecycle_rsp.vector_active_q || dut.lifecycle_rsp.vector_dispatch_valid_q),
+      !(dut.matrix_active_q || dut.lifecycle_rsp.matrix_dispatch_valid_q),
+      !(dut.lifecycle_rsp.dma_active_q || dut.lifecycle_rsp.dma_dispatch_valid_q)
     }) begin
       $fatal(1, "engine quiescent status did not match scheduler state");
     end
@@ -179,7 +179,7 @@ module tb_scheduler_dispatch_prefetch;
       @(negedge clk);
       cfe_cmd_valid = 1'b0;
       cfe_cmd = 128'd0;
-      while (dut.cmd_admit_valid_q) @(negedge clk);
+      while (dut.dispatch_frontend_rsp.cmd_admit_valid_q) @(negedge clk);
     end
   endtask
 
@@ -548,7 +548,7 @@ module tb_scheduler_dispatch_prefetch;
     abort = 1'b1;
     @(posedge clk);
     @(negedge clk);
-    if (dut.dma_dispatch_valid_q || engine_quiescent[0])
+    if (dut.lifecycle_rsp.dma_dispatch_valid_q || engine_quiescent[0])
       $fatal(1, "DMA abort released active work before completion");
     abort = 1'b0;
     pulse_dma_done(12'h031);

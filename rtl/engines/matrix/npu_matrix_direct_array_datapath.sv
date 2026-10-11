@@ -151,7 +151,10 @@ module npu_matrix_direct_array_datapath #(
   // Four physical phases, the operand register and the BRAM result boundary.
   localparam int unsigned RESULT_CAPTURE_STAGES = 6;
   logic [RESULT_CAPTURE_STAGES-1:0] result_capture_valid_q;
-  npu_matrix_result_capture_t result_capture_tag_q [0:RESULT_CAPTURE_STAGES-1];
+  // Tag 位段为 {context_id[3:0], a_group[3:0], b_group[1:0]}。
+  logic [9:0] result_capture_tag_q [0:RESULT_CAPTURE_STAGES-1];
+  wire [9:0] result_capture_tag_last =
+      result_capture_tag_q[RESULT_CAPTURE_STAGES-1];
   logic signed [RESULT_BITS-1:0] result_tile_q [0:255];
   wire [16*RESULT_BITS-1:0] captured_result;
   generate
@@ -342,7 +345,8 @@ module npu_matrix_direct_array_datapath #(
     array_pe_enable = 16'd0;
     array_accum_load_valid = accum_load_active_q;
     array_accum_control_context = 4'd0;
-    array_accum_read_context = result_capture_tag_q[RESULT_CAPTURE_STAGES-2].context_id;
+    array_accum_read_context =
+        result_capture_tag_q[RESULT_CAPTURE_STAGES-2][9:6];
     array_accum_load_mask = 16'd0;
     array_accum_load_data = topology_i == TOPOLOGY_4X4 ||
         topology_i == TOPOLOGY_2X8 || topology_i == TOPOLOGY_1X16
@@ -717,13 +721,13 @@ module npu_matrix_direct_array_datapath #(
     for (genvar r = 0; r < 16; r++) begin : g_result_row
       for (genvar c = 0; c < 16; c++) begin : g_result_col
         wire write_4x4 = topology_i == TOPOLOGY_4X4 &&
-          result_capture_tag_q[RESULT_CAPTURE_STAGES-1].a_group == (r / 4) &&
-          result_capture_tag_q[RESULT_CAPTURE_STAGES-1].b_group == (c / 4);
+          result_capture_tag_last[5:2] == 4'(r / 4) &&
+          result_capture_tag_last[1:0] == 2'(c / 4);
         wire write_2x8 = topology_i == TOPOLOGY_2X8 &&
-          result_capture_tag_q[RESULT_CAPTURE_STAGES-1].a_group == (r / 2) &&
-          result_capture_tag_q[RESULT_CAPTURE_STAGES-1].b_group == (c / 8);
+          result_capture_tag_last[5:2] == 4'(r / 2) &&
+          result_capture_tag_last[1:0] == 2'(c / 8);
         wire write_1x16 = topology_i == TOPOLOGY_1X16 &&
-          result_capture_tag_q[RESULT_CAPTURE_STAGES-1].a_group == r;
+          result_capture_tag_last[5:2] == 4'(r);
         always_ff @(posedge clk_i or negedge reset_n) begin
           if (!reset_n)
             result_tile_q[r*16+c] <= '0;
