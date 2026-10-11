@@ -1070,3 +1070,16 @@ DMA datapath 将行范围载荷放入独立时钟过程，在已有 `ST_FAST_LIM
 控制状态、握手和游标推进均不改变。中文注释明确快照生命周期和无复位载荷的有效条件。
 远端 `dma`、`dma-stream-prefetch` 完整回归通过；非空非注释行数为 985，保持 1000 行限制。
 冻结 OOC 同时获得 -164 LUT 与 setup +2.623 ns 的改善，但 setup/hold 仍失败，详见面积优化日志。
+
+
+### 2026-10-11 验收时钟分级：模块 OOC 150 MHz，全 SoC 100 MHz
+
+按最新要求，Matrix/Complex 模块 OOC 默认改为 **150 MHz / 6.666667 ns**，
+全 SoC 仍为 **100 MHz / 10 ns**。保留共同 0.200 ns uncertainty 和综合前 XDC；
+显式 100/120 MHz 覆盖仅用于历史对照，不替代 150 MHz 模块时序验收。
+历史目录 `rtl/syn/vivado_100mhz` 名称保留以免破坏既有脚本引用，实际频率以配置和 XDC 为准。
+
+远端 Tcl 配置测试退出 0，检查默认频率、100 MHz 历史覆盖、Matrix/Complex 综合前约束与 directive；
+独立全 SoC 验收配置测试也退出 0，确认默认仍为 100 MHz。日志在
+`.work/ooc_150mhz_20261011/{config_test,soc_config_test}.log`。新的 150 MHz 综合单独启动，
+此前 100 MHz 面积 A/B 继续保存为历史结构比较，不宣称当前模块时序已通过。
