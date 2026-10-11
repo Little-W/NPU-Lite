@@ -7068,3 +7068,18 @@ B 缓冲 16×64→16×32 的固定打包实验虽功能等价且减少 LUT，却
 `expanded_baseline.log/.exit` 与 `expanded.log/.exit`，两者退出 0。
 候选四个私有读出按实际存储字宽连接，在公共 48-bit 边界才处理符号扩展与截取；
 候选仍须等待 125 MHz OOC 结果，不因功能 PASS 宣称面积或 FPGA 时序已经达标。
+
+
+### 2026-10-11：Matrix 私有读出按存储字宽连接
+
+删除 PE 内先扩成 64 bit、再裁回 48 bit 的函数转换。四个私有读出按
+`ACCUM_STATE_BITS` 同宽连接 RAM/寄存器；公共结果固定为 signed 48 bit。
+仅非 compact W4A8 配置独立合并两条 24-bit lane；折叠/通用状态直接在公共出口
+扩展或截取，移除重复 dtype case 和无消费者的 lane 拆分描述。
+输入 96 bit、八叶产品 96 bit、pair 流水 68 bit、结果 48 bit、流水与握手均不变。
+远端十二配置 9,384 次检查、八项 Verilator 回归退出 0；19 个 Direct Array 用例
+周期/遥测不变。125 MHz OOC 基线/候选均为 43,603 LUT、37,222 FF、setup WNS
++0.039 ns；hold 仍为 −0.011 ns/16 个失败端点。此项是结构清理，没有新增面积收益。
+细节与推导：`docs/Matrix多位宽共享端口与数值边界审查.md` 第 12 节。
+证据：`.work/matrix_private_width_normalize_20261011/`，包括基线与候选失败的
+Icarus 内部断言日志，以及替代的相同 bench Verilator 成功日志。

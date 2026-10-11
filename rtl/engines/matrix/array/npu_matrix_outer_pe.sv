@@ -60,14 +60,8 @@ module npu_matrix_outer_pe #(
   localparam int unsigned CONTEXT_WORD_BITS = ACCUM_STATE_BITS +
                                               CONTEXT_SEED_BITS;
 
-  function automatic logic [63:0] expand_accumulator_lanes(
-    input logic [ACCUM_STATE_BITS-1:0] value
-  );
-    if (COMPACT_W4A8_CONTEXTS)
-      expand_accumulator_lanes = {{(64-ACCUM_STATE_BITS){value[ACCUM_STATE_BITS-1]}}, value};
-    else
-      expand_accumulator_lanes = {{(64-ACCUM_STATE_BITS){1'b0}}, value};
-  endfunction
+  // 私有读出严格匹配存储字宽；仅在公共 48-bit 出口做符号扩展或截取。
+  typedef logic [ACCUM_STATE_BITS-1:0] accum_state_word_t;
 
   /* The minimum supported multiply is W4A8. INT4 x INT4 commands are
    * rejected by the descriptor decoder; the PE accepts only INT8-based
@@ -124,10 +118,10 @@ module npu_matrix_outer_pe #(
   logic [ACCUM_CONTEXT_BANK_W-1:0] active_context_bank;
   logic [ACCUM_CONTEXT_SLOT_W-1:0] active_context_slot;
   logic [ACCUM_STATE_BITS-1:0] active_lane_accum;
-  logic [63:0] read_lane_accum;
-  logic [63:0] read_alt_lane_accum;
-  logic [63:0] read_third_lane_accum;
-  logic [63:0] read_fourth_lane_accum;
+  accum_state_word_t read_lane_accum;
+  accum_state_word_t read_alt_lane_accum;
+  accum_state_word_t read_third_lane_accum;
+  accum_state_word_t read_fourth_lane_accum;
   logic signed [47:0] read_seed;
   logic signed [47:0] read_alt_seed;
   logic signed [47:0] read_third_seed;
@@ -539,15 +533,11 @@ module npu_matrix_outer_pe #(
           else
             bank_a_selected_data[bank] = '0;
         end
-        // 不同内部存储位宽复用同一读出通路；扩展规则由统一函数处理。
-        read_lane_accum = expand_accumulator_lanes(
-          bank_a_selected_data[0][ACCUM_STATE_BITS-1:0]);
-        read_alt_lane_accum = expand_accumulator_lanes(
-          bank_a_selected_data[1][ACCUM_STATE_BITS-1:0]);
-        read_third_lane_accum = expand_accumulator_lanes(
-          bank_a_selected_data[2][ACCUM_STATE_BITS-1:0]);
-        read_fourth_lane_accum = expand_accumulator_lanes(
-          bank_a_selected_data[3][ACCUM_STATE_BITS-1:0]);
+        // 同宽连接实际存储字；仅在公共结果边界进行符号扩展或截取。
+        read_lane_accum = bank_a_selected_data[0][ACCUM_STATE_BITS-1:0];
+        read_alt_lane_accum = bank_a_selected_data[1][ACCUM_STATE_BITS-1:0];
+        read_third_lane_accum = bank_a_selected_data[2][ACCUM_STATE_BITS-1:0];
+        read_fourth_lane_accum = bank_a_selected_data[3][ACCUM_STATE_BITS-1:0];
         read_seed = bank_a_seed[0];
         read_alt_seed = bank_a_seed[1];
         read_third_seed = bank_a_seed[2];
@@ -566,14 +556,10 @@ module npu_matrix_outer_pe #(
         active_context_bank][active_context_slot];
       assign active_seed = seed_q[
         active_context_bank][active_context_slot];
-      assign read_lane_accum = expand_accumulator_lanes(
-        lane_accum_q[accum_read_context_i[5:4]][accum_read_context_i[3:0]]);
-      assign read_alt_lane_accum = expand_accumulator_lanes(
-        lane_accum_q[accum_read_alt_context_i[5:4]][accum_read_alt_context_i[3:0]]);
-      assign read_third_lane_accum = expand_accumulator_lanes(
-        lane_accum_q[accum_read_third_context_i[5:4]][accum_read_third_context_i[3:0]]);
-      assign read_fourth_lane_accum = expand_accumulator_lanes(
-        lane_accum_q[accum_read_fourth_context_i[5:4]][accum_read_fourth_context_i[3:0]]);
+      assign read_lane_accum = lane_accum_q[accum_read_context_i[5:4]][accum_read_context_i[3:0]];
+      assign read_alt_lane_accum = lane_accum_q[accum_read_alt_context_i[5:4]][accum_read_alt_context_i[3:0]];
+      assign read_third_lane_accum = lane_accum_q[accum_read_third_context_i[5:4]][accum_read_third_context_i[3:0]];
+      assign read_fourth_lane_accum = lane_accum_q[accum_read_fourth_context_i[5:4]][accum_read_fourth_context_i[3:0]];
       assign read_seed = seed_q[
         accum_read_context_i[5:4]][accum_read_context_i[3:0]];
       assign read_alt_seed = seed_q[
@@ -588,14 +574,10 @@ module npu_matrix_outer_pe #(
       assign active_context_bank = '0;
       assign active_context_slot = active_context;
       assign active_lane_accum = lane_accum_q[0][active_context];
-      assign read_lane_accum = expand_accumulator_lanes(
-        lane_accum_q[0][accum_read_context_i]);
-      assign read_alt_lane_accum = expand_accumulator_lanes(
-        lane_accum_q[0][accum_read_alt_context_i]);
-      assign read_third_lane_accum = expand_accumulator_lanes(
-        lane_accum_q[0][accum_read_third_context_i]);
-      assign read_fourth_lane_accum = expand_accumulator_lanes(
-        lane_accum_q[0][accum_read_fourth_context_i]);
+      assign read_lane_accum = lane_accum_q[0][accum_read_context_i];
+      assign read_alt_lane_accum = lane_accum_q[0][accum_read_alt_context_i];
+      assign read_third_lane_accum = lane_accum_q[0][accum_read_third_context_i];
+      assign read_fourth_lane_accum = lane_accum_q[0][accum_read_fourth_context_i];
       assign read_seed = seed_q[0][accum_read_context_i];
       assign read_alt_seed = seed_q[0][accum_read_alt_context_i];
       assign read_third_seed = seed_q[0][accum_read_third_context_i];
@@ -626,76 +608,49 @@ module npu_matrix_outer_pe #(
     end
   endgenerate
 
-  // 在公共 48-bit 结果边界合并私有累加 lane，再加入旧 C seed。
-  // 通用寄存器配置每 lane 为 32 bit，W4A8-only 为 24 bit；
-  // 读取切片必须与存储位宽一致，不能将两个 24-bit lane 按 32-bit 切开。
-  // compact/folded 配置直接读折叠状态，不消费下面的 lane 合并值。
+  // 私有 W4A8 寄存器配置包含两条 24-bit lane，必须独立符号扩展后相加。
+  // 其余配置保存已归约的完整状态，不再产生无消费者的 32-bit lane 拆分。
+  generate
+    if (W4A8_ONLY && !COMPACT_W4A8_CONTEXTS) begin : g_private_lane_readout
+      always @* begin
+        int8_total =
+          33'($signed(read_lane_accum[ACCUM_LANE_BITS-1:0])) +
+          33'($signed(read_lane_accum[2*ACCUM_LANE_BITS-1:ACCUM_LANE_BITS]));
+        alt_int8_total =
+          33'($signed(read_alt_lane_accum[ACCUM_LANE_BITS-1:0])) +
+          33'($signed(read_alt_lane_accum[2*ACCUM_LANE_BITS-1:ACCUM_LANE_BITS]));
+        third_int8_total =
+          33'($signed(read_third_lane_accum[ACCUM_LANE_BITS-1:0])) +
+          33'($signed(read_third_lane_accum[2*ACCUM_LANE_BITS-1:ACCUM_LANE_BITS]));
+        fourth_int8_total =
+          33'($signed(read_fourth_lane_accum[ACCUM_LANE_BITS-1:0])) +
+          33'($signed(read_fourth_lane_accum[2*ACCUM_LANE_BITS-1:ACCUM_LANE_BITS]));
+      end
+    end else begin : g_folded_lane_readout
+      assign int8_total = 33'sd0;
+      assign alt_int8_total = 33'sd0;
+      assign third_int8_total = 33'sd0;
+      assign fourth_int8_total = 33'sd0;
+    end
+  endgenerate
+
+  // 33/48-bit 折叠状态直接符号扩展到公共 48 bit；64-bit 状态保留低 48 bit。
+  // 公共结果采用 modulo 2^48，seed 的加入及流水级均与原合同相同。
   always @* begin
-
-    int8_total =
-      $signed({{(33-ACCUM_LANE_BITS){read_lane_accum[ACCUM_LANE_BITS-1]}},
-               read_lane_accum[ACCUM_LANE_BITS-1:0]}) +
-      $signed({{(33-ACCUM_LANE_BITS){read_lane_accum[2*ACCUM_LANE_BITS-1]}},
-               read_lane_accum[2*ACCUM_LANE_BITS-1:ACCUM_LANE_BITS]});
-    alt_int8_total =
-      $signed({{(33-ACCUM_LANE_BITS){read_alt_lane_accum[ACCUM_LANE_BITS-1]}},
-               read_alt_lane_accum[ACCUM_LANE_BITS-1:0]}) +
-      $signed({{(33-ACCUM_LANE_BITS){read_alt_lane_accum[2*ACCUM_LANE_BITS-1]}},
-               read_alt_lane_accum[2*ACCUM_LANE_BITS-1:ACCUM_LANE_BITS]});
-    third_int8_total =
-      $signed({{(33-ACCUM_LANE_BITS){read_third_lane_accum[ACCUM_LANE_BITS-1]}},
-               read_third_lane_accum[ACCUM_LANE_BITS-1:0]}) +
-      $signed({{(33-ACCUM_LANE_BITS){read_third_lane_accum[2*ACCUM_LANE_BITS-1]}},
-               read_third_lane_accum[2*ACCUM_LANE_BITS-1:ACCUM_LANE_BITS]});
-    fourth_int8_total =
-      $signed({{(33-ACCUM_LANE_BITS){read_fourth_lane_accum[ACCUM_LANE_BITS-1]}},
-               read_fourth_lane_accum[ACCUM_LANE_BITS-1:0]}) +
-      $signed({{(33-ACCUM_LANE_BITS){read_fourth_lane_accum[2*ACCUM_LANE_BITS-1]}},
-               read_fourth_lane_accum[2*ACCUM_LANE_BITS-1:ACCUM_LANE_BITS]});
-
-    normalized_value = read_seed;
-    alt_normalized_value = read_alt_seed;
-    third_normalized_value = read_third_seed;
-    fourth_normalized_value = read_fourth_seed;
-    case (decoded_dtype)
-      NPU_DTYPE_INT8: begin
-        if (COMPACT_W4A8_CONTEXTS) begin
-          normalized_value = read_lane_accum[47:0];
-          alt_normalized_value = read_alt_lane_accum[47:0];
-          third_normalized_value = read_third_lane_accum[47:0];
-          fourth_normalized_value = read_fourth_lane_accum[47:0];
-        end else if (W4A8_ONLY) begin
-          normalized_value = read_seed +
-            {{15{int8_total[32]}}, int8_total};
-          alt_normalized_value = read_alt_seed +
-            {{15{alt_int8_total[32]}}, alt_int8_total};
-          third_normalized_value = read_third_seed +
-            {{15{third_int8_total[32]}}, third_int8_total};
-          fourth_normalized_value = read_fourth_seed +
-            {{15{fourth_int8_total[32]}}, fourth_int8_total};
-        end else begin
-          normalized_value = read_seed + read_lane_accum[47:0];
-          alt_normalized_value = read_alt_seed + read_alt_lane_accum[47:0];
-          third_normalized_value = read_third_seed +
-            read_third_lane_accum[47:0];
-          fourth_normalized_value = read_fourth_seed +
-            read_fourth_lane_accum[47:0];
-        end
-      end
-      default: begin
-        normalized_value = read_seed + read_lane_accum[47:0];
-        alt_normalized_value = read_alt_seed + read_alt_lane_accum[47:0];
-        third_normalized_value = read_third_seed +
-          read_third_lane_accum[47:0];
-        fourth_normalized_value = read_fourth_seed +
-          read_fourth_lane_accum[47:0];
-      end
-    endcase
-
-    accum_o = normalized_value[47:0];
-    accum_alt_o = alt_normalized_value[47:0];
-    accum_third_o = third_normalized_value[47:0];
-    accum_fourth_o = fourth_normalized_value[47:0];
+    normalized_value = read_seed + 48'($signed(read_lane_accum));
+    alt_normalized_value = read_alt_seed + 48'($signed(read_alt_lane_accum));
+    third_normalized_value = read_third_seed + 48'($signed(read_third_lane_accum));
+    fourth_normalized_value = read_fourth_seed + 48'($signed(read_fourth_lane_accum));
+    if (W4A8_ONLY && !COMPACT_W4A8_CONTEXTS) begin
+      normalized_value = read_seed + 48'($signed(int8_total));
+      alt_normalized_value = read_alt_seed + 48'($signed(alt_int8_total));
+      third_normalized_value = read_third_seed + 48'($signed(third_int8_total));
+      fourth_normalized_value = read_fourth_seed + 48'($signed(fourth_int8_total));
+    end
+    accum_o = normalized_value;
+    accum_alt_o = alt_normalized_value;
+    accum_third_o = third_normalized_value;
+    accum_fourth_o = fourth_normalized_value;
   end
 
   generate

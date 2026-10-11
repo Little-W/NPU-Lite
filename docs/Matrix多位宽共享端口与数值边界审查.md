@@ -317,3 +317,55 @@ make -C rtl/engines -j 2 VERILATOR='verilator -j 8' \
   matrix-w4a8-lane-width matrix-width-contract outer-pe-w4a8-compact \
   matrix-pe-seed-accum outer-pe-packed matrix-array-context matrix
 ```
+
+
+## 12. 私有存储宽度直接连接公共结果边界
+
+本轮将“跨精度端口容量固定”与“私有存储格式”分离到 RTL 的实际信号类型中。原 PE 的
+四个私有读出信号全部为 64 bit，先经 `expand_accumulator_lanes` 扩宽，再在公共出口裁回
+48 bit；compact W4A8 的 33-bit 状态和正式通用阵列的 48-bit 状态都经过这层转换。
+现在四个读出使用同一个局部 `accum_state_word_t`，位宽直接取 `ACCUM_STATE_BITS`，
+连接对应 RAM/寄存器存储字，不经过固定 64-bit 中间层。公共四个结果端口仍各为 signed
+48 bit；A 64 bit、B 32 bit、八叶产品 96 bit、pair 流水 68 bit 均保持原值。
+
+公共读出仅在必要的位置处理符号和进位：
+
+| 内部组织 | 私有读出 | 公共 48-bit 结果 |
+| --- | --- | --- |
+| compact W4A8 | signed 33-bit 折叠状态 | 符号扩展至 48 bit |
+| 正式通用 Direct | signed 48-bit 折叠状态 | 直接读出 |
+| 非 compact W4A8 | 两条紧排的 signed 24-bit lane | 独立扩展、求和，再加 INT32 seed |
+| 通用寄存器配置 | 64-bit 已归约状态，另存 seed | 保留状态低 48 bit，加 48-bit seed，按原合同 wrap |
+
+只有第三种组织实例化 lane 合并表达式，其他组织不再写出无消费者的两条 32-bit lane
+拆分。原来按 dtype 重复的归一化 case 合并为公共读出表达式；函数扩展层删除。
+该整理不改变乘法叶数量、存储深度、公共端口容量、BRAM bank 分配、流水级、valid 时机
+或指令 ABI。
+
+对于通用寄存器配置，令内部状态为 S、seed 为 C，公共输出合同为
+
+$$
+R=(C+S)\bmod 2^{48}.
+$$
+
+因此先取 S 的低 48 bit 后再相加，与完整相加后取低 48 bit 等价；不能据此推导出
+所有算子都可以提前截断或饱和。compact W4A8 则必须对 33-bit 状态符号扩展，不能零扩展；
+紧排 lane 必须分别解释符号，不能将整个 48-bit 字当作一个累加数。
+
+数值验收新增通用/仅 W4A8、1/4/64 上下文、组合/流水乘积的 12 种配置。golden 直接
+使用完整有符号乘法和 48-bit wrap，不复制 DUT 的 nibble 部分积与 lane 拼接。
+覆盖 W4A8/W8A8/W6A8/W16A16、INT32/full48 seed、正负边界、shift、clear、四个读出口，
+共 9,384 次读出检查。实验与源码快照位于 `.work/matrix_private_width_normalize_20261011/`。
+
+远端生产基线与候选的十二配置检查均退出 0；候选八项 Verilator 回归命令退出 0，
+包括完整 Matrix 与 Direct Array。19 个 Direct Array 用例的周期和 PE 遥测与冻结基线
+逐项相同。Icarus 的 Direct Array 测试在两端均触发 `vvp_cmp_ge recv_real` 内部断言，
+两者均退出 2；这不是 DUT 数值检查失败，相关日志完整保留，最终使用 Verilator 运行
+相同 Direct Array bench 校验，未把 Icarus 失败记为通过。
+
+同一冻结 125 MHz Default OOC 对照已完成：两者均为 **43,603 LUT、37,222 FF、0 LUTRAM、
+29.5 BRAM tiles、71 DSP**；setup WNS 均 **+0.039 ns、TNS 0**，hold WHS 均
+**−0.011 ns、THS −0.171 ns、16 个失败端点**。因此采用该整理作为已验收的位宽/代码结构
+改进，但不宣称额外 LUT 收益，也不宣称 hold 或全 SoC 部署已经通过。
+综合源码 SHA 保留在各 OOC 目录；合入 RTL 仅在已测试候选基础上修正一条已失效的
+“统一函数扩展”中文注释，不改变冻结候选的算术、寄存或握手逻辑。
