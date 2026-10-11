@@ -7055,3 +7055,16 @@ B 缓冲 16×64→16×32 的固定打包实验虽功能等价且减少 LUT，却
 `.work/matrix_w4a8_lane_width_20261011/`。设计说明见
 [Matrix 多位宽共享端口与数值边界审查](Matrix多位宽共享端口与数值边界审查.md#11-私有累加-lane-与公共端口的实际匹配缺陷)。
 本项记录功能修复，不宣称新增综合面积收益。
+
+
+### 2026-10-11：跨精度私有累加格式验收扩展
+
+`matrix-w4a8-lane-width` 从六种仅 W4A8 配置扩展到十二种配置：通用/仅 W4A8、
+1/4/64 个上下文、组合/流水乘积。通用配置轮换 W4A8、W8A8、W6A8、W16A16，
+用完整有符号乘法直接计算 dot，独立按 modulo 2^48 验证结果；增加 full48 seed、
+跨正负边界 wrap 和 full48 shift。公共 A/B/seed/结果容量检查保持原值。
+冻结生产 RTL 和读出宽度精简候选均通过 9,384 次读出检查；不复制 nibble 部分积算法。
+证据目录：`.work/matrix_private_width_normalize_20261011/` 的
+`expanded_baseline.log/.exit` 与 `expanded.log/.exit`，两者退出 0。
+候选四个私有读出按实际存储字宽连接，在公共 48-bit 边界才处理符号扩展与截取；
+候选仍须等待 125 MHz OOC 结果，不因功能 PASS 宣称面积或 FPGA 时序已经达标。
