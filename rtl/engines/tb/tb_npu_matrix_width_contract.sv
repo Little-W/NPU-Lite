@@ -29,7 +29,7 @@ module tb_npu_matrix_width_contract;
     .step_valid_i(1'b0), .dtype_i(dtype), .w4a8_i(w4a8), .w6a8_i(w6a8),
     .operand_a_i(operand_a), .operand_b_i(operand_b),
     .accum_o(), .accum_alt_o(), .accum_third_o(), .accum_fourth_o(),
-    .int8_accum_o(), .int16_accum_o(), .pipeline_pending_o()
+    .pipeline_pending_o()
   );
 
   task automatic check_composition;
@@ -77,9 +77,16 @@ module tb_npu_matrix_width_contract;
     // 不要求不同算术阶段的容量互相相等。
     if ($bits(dut.operand_a_i) != 64 || $bits(dut.operand_b_i) != 64 ||
         $bits(leaf.a_i) + $bits(leaf.b_i) != 12 ||
+        $bits(dut.mul_a) + $bits(dut.mul_b) != 96 ||
         $bits(leaf.product_o) * NPU_MATRIX_PE_CELL_COUNT != 96 ||
-        $bits(dut.group_pair01_q[0]) * 4 != 68 ||
-        $bits(dut.accum_o) != 48 || $bits(npu_matrix_logical_accums_t) != 768)
+        $bits(dut.product_comb) != 96 || $bits(dut.product_q) != 96 ||
+        $bits(dut.group_pair01_q) != 68 ||
+        $bits(dut.contribution_comb) != 64 ||
+        $bits(npu_matrix_accum_add_word_t) != 64 ||
+        $bits(dut.accum_o) != 48 || $bits(dut.accum_alt_o) != 48 ||
+        $bits(dut.accum_third_o) != 48 || $bits(dut.accum_fourth_o) != 48 ||
+        $bits(npu_matrix_root_operands_t) != 1024 ||
+        $bits(npu_matrix_logical_accums_t) != 768)
       $fatal(1, "Matrix fixed-width port contract changed");
 
     // 穷举四种 signed/unsigned 组合，尤其检查低切片的无符号高位。

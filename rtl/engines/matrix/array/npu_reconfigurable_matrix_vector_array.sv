@@ -32,8 +32,8 @@ module npu_reconfigurable_matrix_vector_array #(
   input  logic              b_valid_i,
   output logic              b_ready_o,
   output logic              b_empty_after_o,
-  input  logic [16*64-1:0]  a_root_operands_i,
-  input  logic [16*64-1:0]  b_root_operands_i,
+  input  npu_engine_pkg::npu_matrix_root_operands_t a_root_operands_i,
+  input  npu_engine_pkg::npu_matrix_root_operands_t b_root_operands_i,
 
   input  logic              accum_clear_i,
   input  logic              accum_load_valid_i,
@@ -69,8 +69,8 @@ module npu_reconfigurable_matrix_vector_array #(
   logic [1:0] dtype_q;
   logic w4a8_q;
   logic w6a8_q;
-  logic [16*64-1:0] a_buffer_head;
-  logic [16*64-1:0] b_buffer_head;
+  npu_matrix_root_operands_t a_buffer_head;
+  npu_matrix_root_operands_t b_buffer_head;
   logic a_buffer_valid;
   logic b_buffer_valid;
 
@@ -85,7 +85,7 @@ module npu_reconfigurable_matrix_vector_array #(
   logic [1:0] load_phase_q;
   logic [3:0] load_context_q;
   logic [15:0] load_mask_q;
-  logic [16*48-1:0] load_data_q;
+  npu_matrix_logical_accums_t load_data_q;
 
   logic [3:0] pe_pipeline_pending;
   npu_matrix_operand_step_t [3:0] operand_step_d;
@@ -123,7 +123,7 @@ module npu_reconfigurable_matrix_vector_array #(
   end
 
   npu_sync_fifo #(
-    .WIDTH(16*64),
+    .WIDTH($bits(npu_matrix_root_operands_t)),
     .DEPTH(2),
     .CIRCULAR_DEPTH2(1'b1)
   ) u_a_double_buffer (
@@ -140,7 +140,7 @@ module npu_reconfigurable_matrix_vector_array #(
   );
 
   npu_sync_fifo #(
-    .WIDTH(16*64),
+    .WIDTH($bits(npu_matrix_root_operands_t)),
     .DEPTH(2),
     .CIRCULAR_DEPTH2(1'b1)
   ) u_b_double_buffer (
@@ -222,8 +222,6 @@ module npu_reconfigurable_matrix_vector_array #(
     logic signed [47:0] accum_phase1;
     logic signed [47:0] accum_phase2;
     logic signed [47:0] accum_phase3;
-    logic signed [23:0] unused_int8_accum;
-    logic signed [47:0] unused_int16_accum;
     logic [63:0] operand_a;
     logic [63:0] operand_b;
     logic [5:0] control_context;
@@ -310,8 +308,6 @@ module npu_reconfigurable_matrix_vector_array #(
       .accum_alt_o(accum_phase1),
       .accum_third_o(accum_phase2),
       .accum_fourth_o(accum_phase3),
-      .int8_accum_o(unused_int8_accum),
-      .int16_accum_o(unused_int16_accum),
       .pipeline_pending_o(pe_pipeline_pending[pe])
     );
 

@@ -27,8 +27,6 @@ module npu_matrix_outer_pe #(
   output npu_engine_pkg::npu_matrix_accum_result_t accum_alt_o,
   output npu_engine_pkg::npu_matrix_accum_result_t accum_third_o,
   output npu_engine_pkg::npu_matrix_accum_result_t accum_fourth_o,
-  output logic signed [23:0] int8_accum_o,
-  output logic signed [47:0] int16_accum_o,
   output logic               pipeline_pending_o
 );
 
@@ -92,10 +90,10 @@ module npu_matrix_outer_pe #(
   logic [1:0] term_dtype;
   logic       term_w4a8;
   npu_matrix_pair_partial_t group_pair01_q [0:3];
-  npu_matrix_pair_partial_t group_pair23_q [0:3];
   logic product_valid_q;
 
-  logic signed [16:0] group_term_comb [0:3][0:3];
+  // 每组只有两个真实叶产品；公共流水载荷为四组 signed 17-bit 部分和。
+  logic signed [16:0] group_term_comb [0:3][0:1];
   logic signed [16:0] group_sum_comb [0:3];
   logic signed [17:0] int8_lane_sum_comb [0:1];
   logic signed [18:0] int8_combined_contribution;
@@ -255,7 +253,7 @@ module npu_matrix_outer_pe #(
    * products. */
   always @* begin
     for (integer group = 0; group < 4; group++) begin
-      for (integer digit = 0; digit < 4; digit++)
+      for (integer digit = 0; digit < 2; digit++)
         group_term_comb[group][digit] = 17'sd0;
       group_sum_comb[group] = 17'sd0;
     end
@@ -292,11 +290,10 @@ module npu_matrix_outer_pe #(
             $signed({1'b0, active_product[group*2+1], 4'd0});
       end
       if (PAIR_REDUCE_PIPE)
-        group_sum_comb[group] = group_pair01_q[group] + group_pair23_q[group];
+        group_sum_comb[group] = group_pair01_q[group];
       else
         group_sum_comb[group] =
-          (group_term_comb[group][0] + group_term_comb[group][1]) +
-          (group_term_comb[group][2] + group_term_comb[group][3]);
+          group_term_comb[group][0] + group_term_comb[group][1];
     end
   end
 
@@ -689,8 +686,6 @@ module npu_matrix_outer_pe #(
     accum_alt_o = alt_normalized_value[47:0];
     accum_third_o = third_normalized_value[47:0];
     accum_fourth_o = fourth_normalized_value[47:0];
-    int8_accum_o = normalized_value[23:0];
-    int16_accum_o = normalized_value[47:0];
   end
 
   generate
@@ -723,8 +718,6 @@ module npu_matrix_outer_pe #(
           for (integer group = 0; group < 4; group++) begin
             group_pair01_q[group] <= group_term_comb[group][0] +
               group_term_comb[group][1];
-            group_pair23_q[group] <= group_term_comb[group][2] +
-              group_term_comb[group][3];
           end
         end
       end

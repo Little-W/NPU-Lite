@@ -20,8 +20,6 @@ module tb_npu_matrix_outer_pe_packed;
   logic [63:0] operand_b;
   logic signed [47:0] accum;
   logic signed [47:0] unused_alt_accum;
-  logic signed [23:0] int8_accum;
-  logic signed [47:0] int16_accum;
   logic pipeline_pending;
 
   longint signed expected_accum;
@@ -54,8 +52,6 @@ module tb_npu_matrix_outer_pe_packed;
     .accum_alt_o(unused_alt_accum),
     .accum_third_o(),
     .accum_fourth_o(),
-    .int8_accum_o(int8_accum),
-    .int16_accum_o(int16_accum),
     .pipeline_pending_o(pipeline_pending)
   );
 
@@ -190,8 +186,6 @@ module tb_npu_matrix_outer_pe_packed;
       if ($signed({{16{accum[47]}}, accum}) !== expected_accum)
         $fatal(1, "accum mismatch cycle=%0d dtype=%0d w4a8=%0b w6a8=%0b got=%0d expected=%0d",
                cycle, dtype, w4a8, w6a8, $signed(accum), expected_accum);
-      if (int8_accum !== accum[23:0] || int16_accum !== accum)
-        $fatal(1, "compatibility result ports mismatch cycle=%0d", cycle);
     end
 
     @(negedge clk);

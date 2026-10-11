@@ -7,8 +7,6 @@ module npu_outer_pe_probe (
   output logic [47:0] accum_o,
   output logic pending_o
 );
-  wire [23:0] unused_int8_accum;
-  wire [47:0] unused_int16_accum;
   wire [47:0] unused_alt_accum;
   npu_matrix_outer_pe #(.PIPELINED_PRODUCT(1'b1)) u_pe (
     .clk_i(clk_i), .reset_n(reset_n), .accum_clear_i(clear_i),
@@ -22,7 +20,6 @@ module npu_outer_pe_probe (
     .dtype_i(dtype_i), .w4a8_i(1'b0), .w6a8_i(1'b0),
     .operand_a_i(operand_a_i), .operand_b_i(operand_b_i),
     .accum_o(accum_o), .accum_alt_o(unused_alt_accum),
-    .accum_third_o(), .accum_fourth_o(),
-    .int8_accum_o(unused_int8_accum), .int16_accum_o(unused_int16_accum), .pipeline_pending_o(pending_o)
+    .accum_third_o(), .accum_fourth_o(), .pipeline_pending_o(pending_o)
   );
 endmodule

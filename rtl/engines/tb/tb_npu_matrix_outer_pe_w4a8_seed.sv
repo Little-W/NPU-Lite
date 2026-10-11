@@ -19,8 +19,6 @@ module tb_npu_matrix_outer_pe_w4a8_seed;
   logic signed [47:0] result1;
   logic signed [47:0] result2;
   logic signed [47:0] result3;
-  logic signed [23:0] unused_int8_result;
-  logic signed [47:0] unused_int16_result;
   logic pipeline_pending;
   integer cycle;
   integer context_bank;
@@ -52,8 +50,6 @@ module tb_npu_matrix_outer_pe_w4a8_seed;
     .accum_alt_o(result1),
     .accum_third_o(result2),
     .accum_fourth_o(result3),
-    .int8_accum_o(unused_int8_result),
-    .int16_accum_o(unused_int16_result),
     .pipeline_pending_o(pipeline_pending)
   );
 

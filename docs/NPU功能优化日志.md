@@ -6967,3 +6967,20 @@ Group Requant exec 和 Matrix/Vector 集成回归退出 0；显式 limb 拼接�
 400,000 拍 PE 流水、compact seed 与 array context。日志和源码 SHA：
 `.work/matrix_width_contract_20261011/`。设计细节与复现命令见
 [Matrix多位宽共享端口与数值边界审查](Matrix多位宽共享端口与数值边界审查.md#6-端口与拼接的可执行检查)。
+
+
+### 2026-10-11：Matrix 固定载荷贯通与遗留精度出口清理
+
+正式 PE 阵列未使用 `int8_accum_o`（24 bit）和 `int16_accum_o`（48 bit），二者只是
+`accum_o` 的切片/别名。删除两个冗余出口、所有实例连接及重复切片检查，各模式统一使用
+signed 48-bit 累加结果。四个结果出口对应不同上下文；没有为各精度建立独立输出通路。
+
+逻辑输入面板与 A/B FIFO 统一为 package 的 16×64-bit 类型，FIFO 宽度由 `$bits` 派生；
+结果暂存沿用 16×48-bit 公共类型。归约中两项始终为零的叶项及对应零值寄存器描述删除，
+八个真实 4×8 叶与四组 17-bit 流水部分和保持不变。共享加法器仍为 64 bit。
+芯片级接口、指令和流水拍数不变；清理源代码不等于已经取得 LUT 收益。
+
+远端七项回归退出 0，覆盖 56,400 次叶/多精度拼接对照、200,000 组随机分段加法、
+400,000 拍 PE 流水、compact seed、384 组 full48 seed/overflow/shift、array context
+及完整 Matrix。源码 SHA、日志和退出状态位于 `.work/matrix_shared_bus_cleanup_20261011/`。
+详细位宽与拼接规则见 [Matrix多位宽共享端口与数值边界审查](Matrix多位宽共享端口与数值边界审查.md#7-共享物理载荷与冗余出口清理)。

@@ -12,6 +12,8 @@ package npu_engine_pkg;
   typedef logic signed [16:0] npu_matrix_pair_partial_t;
   typedef logic [63:0] npu_matrix_accum_add_word_t;
   typedef logic signed [47:0] npu_matrix_accum_result_t;
+  // 十六条逻辑 lane 的输入面板和结果载荷均固定，精度切换只改变有效切片。
+  typedef logic [16*64-1:0] npu_matrix_root_operands_t;
   typedef logic [16*48-1:0] npu_matrix_logical_accums_t;
 
   // Physical Matrix step after the operand mux. Context travels with both

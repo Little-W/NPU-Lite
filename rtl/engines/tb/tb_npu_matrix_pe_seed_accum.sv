@@ -25,7 +25,7 @@ module tb_npu_matrix_pe_seed_accum;
     .step_valid_i(step), .dtype_i(dtype), .w4a8_i(w4), .w6a8_i(w6),
     .operand_a_i(a), .operand_b_i(b), .accum_o(results[47:0]),
     .accum_alt_o(results[95:48]), .accum_third_o(results[143:96]),
-    .accum_fourth_o(results[191:144]), .int8_accum_o(), .int16_accum_o(),
+    .accum_fourth_o(results[191:144]),
     .pipeline_pending_o(pending)
   );
   task automatic check_all;
