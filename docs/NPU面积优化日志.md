@@ -3527,3 +3527,25 @@ hold TNS=-0.159 ns、6 个失败端点。故不能宣称 OOC 时序或 FPGA 部�
 第二项独立 controller OOC 与完整 Complex 的层级占用不可直接相加或替换。
 证据分别为 `.work/complex_router_payload_ab_20261011/`、
 `.work/complex_task_mode_ab_20261011/`；报告频率仍为其冻结的 150 MHz，不能充当 125 MHz 验收。
+
+
+### 2026-10-11 Matrix 输出读出网络与面积优先综合对照
+
+125 MHz / 0.200 ns、XC7A200T-3、threads=2 下，固定每行八对结果槽位的候选
+保留通用与 W4A8-only 饱和、紧凑输出布局、原始 group partial 输出，不新增寄存级或减少 PE。
+32,000 组已知值读出对照通过，覆盖两种结果位宽、全部 pair 和 compact 选择；
+远端 Direct Array、Matrix/Vector、Group Requant 执行回归退出 0。
+初次执行脚本有一个不存在的 make target，退出 2；改正 target 后回归退出 0，
+该错误是运行脚本错误，不能混作 RTL 回归结果。测试并未证明所有 X/Z 输入的四态等价。
+
+完整通用 Matrix/Vector 的 Default OOC 为 **43,769→44,050 LUT（+281）**，
+37,316→37,314 FF；setup WNS **+0.034→-0.153 ns**，候选 setup TNS=-2.041 ns、
+15 个失败端点，hold WHS 均为 -0.011 ns。因此判负，不合入生产 datapath。
+证据 `.work/matrix_result_read_ab_20261011/`，候选综合退出 0，
+有效回归状态保存在 `regression_corrected.exit_status`。
+
+同一生产源码改用 `AreaOptimized_high`，完整通用 Matrix/Vector 降至 **41,813 LUT**
+（比 Default 少 1,956，约 4.47%），FF=36,785，LUTRAM=0；但 setup WNS=-1.270 ns、
+TNS=-44.838 ns、126 个失败端点，hold 仍为 -0.011 ns。该结果仅用于观察工具的面积/时序
+权衡，默认 directive 不变，不能以该面积宣称时序合格。证据
+`.work/ooc_125mhz_20261011/matrix_vector_area/`；Complex 的相同 directive 对照尚未结束。
