@@ -3673,3 +3673,37 @@ Direct 控制状态→预取/配置→Group Requant 控制状态的 15 级组合
 用例周期和遥测一致。保存回归覆盖，固定打包候选留作反例。证据、源码 SHA、时序路径和
 退出状态在 `.work/matrix_packed_weight_buffer_20261011/`。功能核验另记《NPU功能优化日志》，
 正式生产仍为 **43,603 LUT、setup WNS +0.039 ns** 的已测版本；hold/全 SoC 验收未完成。
+
+
+### 2026-10-11：Profile 头压缩、预取阈值与 Complex 小缓冲候选判负
+
+本组冻结对照统一使用通用精度/完整指令，XC7A200T-3、Default、125 MHz/8 ns、
+uncertainty=0.200 ns、Vivado 2 线程。以下候选均未合入生产 RTL：
+
+| 候选 | LUT 基线→候选 | FF 基线→候选 | setup WNS 基线→候选 | 结论 |
+| --- | --- | --- | --- | --- |
+| Matrix profile 头仅保存有效字段/非法位摘要 | 43,603→43,415 | 37,222→36,860 | +0.039→−0.068 ns | 减 188 LUT，但 16 个 setup 失败端点 |
+| 上项加预存 `compute_group+3` 的预取阈值 | 43,603→43,364 | 37,222→37,159 | +0.039→−0.787 ns | 减 239 LUT，但 TNS −19.337 ns/30 个失败端点 |
+| Complex FMA 结果 FIFO 深度 2→1 | 46,974→47,377 | 29,497→29,333 | −0.170→−0.398 ns | LUT 增 403，setup/hold 更差 |
+| Complex FP16 四 lane→两 lane，并保留现有量化操作数寄存边界 | 46,974→45,503 | 29,497→27,913 | −0.170→−0.248 ns | 减 1,471 LUT，但最差 setup 恶化 |
+
+Matrix 两项 LUTRAM 均 0，BRAM 29.5 tiles、DSP 71；hold WHS −0.011 ns/16 个
+失败端点不变。头压缩的实际 valid/invalid header 对照含 8,707 次检查，完整 Direct
+数值/周期回归通过；预取阈值版本完整 Direct 回归也通过。故拒绝原因是时序，而不是
+因字段变短就默认减少面积。头压缩候选的最差路径为 compute group→加 3 的预取窗口
+比较→B-only 请求/ready→Direct 状态 CE；预存阈值并未令整体最差路径收敛。证据位于
+`.work/matrix_profile_header_decode_ab_20261011/` 与
+`.work/matrix_profile_prefetch_window_ab_20261011/`。
+
+Complex FIFO 候选的正常/回压/共享 FMA 功能均通过，周期不变，但 depth=1 引入的
+组合 ready 使时序与 LUT 同时变差。其 hold WHS/THS 从 −0.041/−0.159 ns、6 个失败
+端点变为 −0.041/−0.553 ns、51 个失败端点。证据在
+`.work/complex_result_fifo_depth1_ab_20261011/`。
+
+FP16 折叠加操作数边界候选的正常/回压/共享 FMA 均通过；FP32 长用例周期 3,600 不变，
+FP16 长用例 1,049→1,113，fixed 长用例 3,329→3,587，需明确计入吞吐取舍。BRAM
+20.5 tiles、LUTRAM 446、hold WHS −0.041 ns/6 个失败端点不变，DSP 79→78。
+最差 setup 转为 qleft 操作数寄存器→32×32 产品→qhigh/stat square 寄存器，包含
+11 级 CARRY4 与 2 个 DSP；保存输入寄存边界仍不足以分开乘法及后级进位链。证据在
+`.work/complex_fold_operand_boundary_ab_20261011/`。后续候选将检查乘法输出流水和模式
+预译码，但在新 OOC 与功能数据到齐前不宣称正向。
