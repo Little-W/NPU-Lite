@@ -3549,3 +3549,20 @@ hold TNS=-0.159 ns、6 个失败端点。故不能宣称 OOC 时序或 FPGA 部�
 TNS=-44.838 ns、126 个失败端点，hold 仍为 -0.011 ns。该结果仅用于观察工具的面积/时序
 权衡，默认 directive 不变，不能以该面积宣称时序合格。证据
 `.work/ooc_125mhz_20261011/matrix_vector_area/`；Complex 的相同 directive 对照尚未结束。
+
+
+### 2026-10-11 Direct profile 固定槽位写入反例
+
+针对层级报告约 2,488 LUT 的 profile 节点，先隔离实际
+`npu_matrix_direct_profile_store` 做独立 A/B，避免将父层吸收的逻辑归因于存储模块。
+候选先解码普通首拍/次拍、compact、ultra-compact 三类互斥写入，
+按固定 entry 槽位生成掩码合并数据与写使能；保留复位、任务 clear、参数预取、
+param0 优先于 param1 的语义及原更新周期，不增加 RAM 或改变 profile ABI。
+
+远端 8,192 拍新旧对照覆盖全部控制组合和随机 panel 数据，退出 0。
+XC7A200T-3、Default、threads=2、8 ns 时钟约束的独立叶模块综合均退出 0，
+实际叶模块 **1,318→1,321 LUT（+3）**，FF 均为 1,536，判负，不合入。
+该叶模块仅有输入→寄存器和寄存器→输出路径，未约束输入/输出外部延迟，
+WNS/WHS 报告为 NA，不能据此宣称 125 MHz 时序通过。
+证据 `.work/matrix_profile_write_ab_20261011/`。此反例再次表明小模块层级吸收数字
+与独立综合面积不能混用，也不能假定显式 one-hot/掩码写法一定省 LUT。
