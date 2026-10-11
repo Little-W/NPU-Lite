@@ -3,6 +3,7 @@ rtl_snapshot/npu_rtl_pkg.sv
 rtl_snapshot/engines/npu_engine_pkg.sv
 rtl_snapshot/engines/complex/arithmetic/npu_complex_math_seq_pkg.sv
 rtl_snapshot/engines/complex/control/npu_complex_controller_pkg.sv
+rtl_snapshot/engines/complex/control/npu_complex_task_mode_registers.sv
 rtl_snapshot/engines/complex/descriptor/npu_complex_desc_decode_pkg.sv
 rtl_snapshot/engines/complex/descriptor/npu_complex_validation_pkg.sv
 rtl_snapshot/engines/complex/descriptor/npu_complex_qparam_validation_pkg.sv

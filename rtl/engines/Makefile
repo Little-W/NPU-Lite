@@ -91,6 +91,7 @@ COMPLEX_SRCS := \
 	$(PKG) ../common/npu_sync_sdp_ram.sv ../common/npu_sync_fifo.sv \
 	complex/arithmetic/npu_complex_math_seq_pkg.sv \
 	complex/control/npu_complex_controller_pkg.sv \
+	complex/control/npu_complex_task_mode_registers.sv \
 	complex/descriptor/npu_complex_desc_decode_pkg.sv \
 	complex/descriptor/npu_complex_validation_pkg.sv \
 	complex/descriptor/npu_complex_qparam_validation_pkg.sv \
@@ -150,7 +151,7 @@ COMPLEX_SRCS := \
 	outer-pe-packed outer-pe-w4a8-compact matrix-w4a8-lane-width matrix-width-contract matrix-quant-output-width matrix-segmented-adder vector vector-fast vector-serial complex \
 	complex-input-cache complex-rope-pipeline complex-rope-stream fp32-add-pipeline \
 	fp32-mul-pipeline mixed-fma-pipeline complex-fp32-mac-stream \
-	complex-online-softmax-pv complex-mixed-fma-stream complex-shared-fma-stream complex-throughput complex-scalar-add-equivalence dma-axis-rx-stream eth-udp-parser \
+	complex-online-softmax-pv complex-mixed-fma-stream complex-shared-fma-stream complex-throughput complex-scalar-add-equivalence complex-task-modes dma-axis-rx-stream eth-udp-parser \
 	mv-infra mv-bypass-cache matrix-direct-array-w4a8-profile \
 	mv-l1-request-fifo mv-engine mv-infra-lint clean
 
@@ -764,3 +765,13 @@ complex-fma-pair-share:
 		complex/arithmetic/npu_complex_fma_pair_share.sv tb/tb_npu_complex_fma_pair_share.sv
 	$(OBJ_ROOT)/complex_fma_pair_share/Vtb_npu_complex_fma_pair_share
 	$(OBJ_ROOT)/complex_fma_pair_share/Vtb_npu_complex_fma_pair_share +steady
+
+# 通用任务模式捕获/保持门禁：全 opcode、量化配置位和两种 generic 参数。
+complex-task-modes:
+	mkdir -p $(OBJ_ROOT)/complex-task-modes
+	$(VERILATOR) $(VFLAGS) --top-module tb_npu_complex_task_mode_registers \
+		--Mdir $(OBJ_ROOT)/complex-task-modes $(PKG) \
+		complex/control/npu_complex_controller_pkg.sv \
+		complex/control/npu_complex_task_mode_registers.sv \
+		tb/tb_npu_complex_task_mode_registers.sv
+	$(OBJ_ROOT)/complex-task-modes/Vtb_npu_complex_task_mode_registers

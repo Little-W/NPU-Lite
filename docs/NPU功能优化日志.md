@@ -7197,3 +7197,23 @@ Matrix、Direct；同一重量化算术 bench 的 Verilator generic/symmetric �
 保留原表达式的补零视图候选为 43,734 LUT，未采用。设计和数值解释见
 《Matrix多位宽共享端口与数值边界审查》第 15 节，源快照与证据位于
 `.work/matrix_requant_result_width_20261011/` 及其 `_flat_` 对照目录。
+
+
+### 2026-10-11：Complex 通用任务模式快照与 125 MHz setup 修复
+
+新增 `complex_task_modes_t` 和 25 行的模式寄存器子模块。九个模式位仅在任务准入拍
+从当前输入 opcode/numeric_cfg 捕获，执行期保持；不能从前一任务的 opcode_storage
+采样。复位清零，原 ST_IDLE→CHECK 次序、INPUT_STABLE_FOR_TASK 两种接口合同、
+全部通用量化/归约能力不变。控制与数据状态仍使用原 package，未修改 CPU/SoC 配置、
+指令 ABI、数据格式或内存布局。
+
+远端完整 Complex、带回压吞吐、共享 FMA stream 回归完成，32 条周期及遥测按用例
+与冻结基线相同。新增 `make -C rtl/engines complex-task-modes`，覆盖全部 opcode、
+量化标志、generic 开关、执行期输入变化、保持和异步复位，共 1,025 次；构建目标
+自行创建输出目录。59 份生产源码与实际回归/OOC 的 SHA 一致。当前 SoC NPU 源码
+清单中 143 个模块均不超过 1000 个非空非注释行，新增子模块与关键信号含中文说明。
+
+125 MHz Default generic OOC setup 为 +0.013 ns、TNS 0；hold 仍为 −0.041 ns/6 端点。
+采用该时序修复的 LUT 从 46,977 增至 47,338，面积成本另记面积日志；不能称为
+完整时序或全 SoC 部署通过。冻结源码、配置、报告与用例对照在
+`.work/complex_task_mode_capture_20261011/`。

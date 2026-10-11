@@ -3951,3 +3951,34 @@ setup 恶化 0.213 ns，故不合入 RTL。候选的 task-router 层级计数虽
 
 当前生产 Matrix/Vector 为 43,686 LUT，Complex 为 46,977 LUT，独立 OOC 合计
 90,663 LUT，尚未达到 70,000 LUT 目标；两项不能当作全 SoC 综合面积。
+
+
+### 2026-10-11：Complex 任务模式捕获修复 125 MHz setup，面积成本明确登记
+
+通用 legacy controller 原来从任务 opcode 和 descriptor 配置反复组合译码九种模式，
+最差 setup 路径由任务 opcode 寄存器到 Q31/STAT 共用乘法 DSP 输入。本轮用独立
+`npu_complex_task_mode_registers` 在既有 `task_valid && task_ready` 准入拍捕获
+ADD/MUL/REQUANT/ACT/NORM/FP32_REQUANT/SOFTMAX/STAT 模式，原 CHECK 阶段
+直接使用稳定快照；没有新增任务周期，也不剪裁任何通用指令。
+
+同源冻结基线和候选在远端完成 XC7A200T-3、125 MHz/8 ns、uncertainty=0.200 ns、
+Default、2 threads 的完整 Complex OOC：
+
+| 配置 | LUT | FF | setup WNS / TNS / 失败端点 | hold WHS / THS / 失败端点 |
+| --- | ---: | ---: | --- | --- |
+| 捕获前 | 46,977 | 29,497 | −0.170 / −3.116 ns / 39 | −0.041 / −0.159 ns / 6 |
+| 任务模式捕获（采用） | 47,338 | 29,519 | +0.013 / 0 ns / 0 | −0.041 / −0.159 ns / 6 |
+
+二者均为 446 LUTRAM、20.5 BRAM tiles、79 DSP。本次增加 **361 LUT（0.77%）和
+22 FF**，只登记为 setup 修复，不能宣称正向面积压缩。最差 setup 改为 `qstep_q`
+到同一乘法 DSP 输入，数据路径 6.300 ns；裕量仍很小，hold 未通过。
+
+全部 256 个 opcode、两种量化标志和 generic-softmax/stat 开关的捕获、保持、异步复位
+检查共 1,025 次通过；完整 Complex、回压吞吐、共享 FMA stream 三项回归退出 0。
+32 条周期及遥测按完整用例和出现次数与同源基线一致；make -j2 的两种 bench 输出
+交错次序不同，不能用未经分组的日志行序误判周期变化。59 份生产源码均与综合、
+完整回归的冻结快照逐份 SHA 一致。证据为 `.work/complex_task_mode_capture_20261011/`。
+
+采用后生产 Matrix/Vector 为 43,686 LUT、Complex 为 47,338 LUT，独立 OOC 合计
+**91,024 LUT**，距离 70,000 目标仍多 **21,024 LUT**。这是面积工作的未完成状态，
+也不是全 SoC 实现或板级部署结果。后续继续针对量化舍入宽度和控制选择网络压缩。

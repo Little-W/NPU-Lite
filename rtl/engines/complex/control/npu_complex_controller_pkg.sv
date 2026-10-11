@@ -265,4 +265,9 @@ package npu_complex_controller_pkg;
            phase == PH_NORM_OUT || phase == PH_STAT_OUT;
   endfunction
 
+  // 命令级模式在任务接受拍锁存；执行时不重复解码 opcode。
+  typedef struct packed {
+    logic qadd, qmul, qrequant, qact, qnorm, qfp32_requant;
+    logic generic_softmax, generic_stat, qsoftmax;
+  } complex_task_modes_t;
 endpackage

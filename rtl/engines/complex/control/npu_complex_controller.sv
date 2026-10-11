@@ -168,14 +168,17 @@ module npu_complex_controller #(
   wire matrix_compact_a = desc_fields.numeric_cfg[17];
   wire matrix_tiled_c_input = matrix_compact_a &&
     opcode_q == NPU_COMPLEX_ARGMAX;
-  wire qadd_mode = opcode_q == NPU_COMPLEX_ADD_RESCALE &&
-                   zero_point_enable;
-  wire qmul_mode = opcode_q == NPU_COMPLEX_MUL_RESCALE &&
-                   zero_point_enable;
-  wire qrequant_mode = opcode_q == NPU_COMPLEX_REQUANTIZE &&
-                       zero_point_enable;
-  wire qact_mode = opcode_q == NPU_COMPLEX_ACT &&
-                   zero_point_enable;
+  complex_task_modes_t task_modes;
+  npu_complex_task_mode_registers #(
+    .ENABLE_GENERIC_SOFTMAX_STAT(ENABLE_GENERIC_SOFTMAX_STAT)
+  ) u_task_modes (
+    .clk_i(clk_i), .reset_n(reset_n), .capture_i(task_valid_i && task_ready_o),
+    .opcode_i(opcode_i), .zero_point_enable_i(desc_i[448+15]), .modes_o(task_modes)
+  );
+  wire qadd_mode = task_modes.qadd;
+  wire qmul_mode = task_modes.qmul;
+  wire qrequant_mode = task_modes.qrequant;
+  wire qact_mode = task_modes.qact;
   wire qact_lut_params = qact_mode &&
                          control_q.qparam_q[0] == QACT_LUT_PARAMS_MAGIC;
   wire qact_lut_cache_key_matches =
@@ -204,14 +207,10 @@ module npu_complex_controller #(
   assign qact_lut_value5_o = qact_lut_read_data[40 +: 8];
   assign qact_lut_value6_o = qact_lut_read_data[48 +: 8];
   assign qact_lut_value7_o = qact_lut_read_data[56 +: 8];
-  wire generic_softmax_mode = ENABLE_GENERIC_SOFTMAX_STAT &&
-      opcode_q == NPU_COMPLEX_SOFTMAX;
-  wire generic_stat_mode = ENABLE_GENERIC_SOFTMAX_STAT &&
-      opcode_q == NPU_COMPLEX_STAT;
-  wire qsoftmax_mode = generic_softmax_mode &&
-                       zero_point_enable;
-  wire qnorm_mode = opcode_q == NPU_COMPLEX_NORM &&
-                    zero_point_enable;
+  wire generic_softmax_mode = task_modes.generic_softmax;
+  wire generic_stat_mode = task_modes.generic_stat;
+  wire qsoftmax_mode = task_modes.qsoftmax;
+  wire qnorm_mode = task_modes.qnorm;
   // 下列描述符字段被 raw-FP32 NORM 合法性检查复用，提前声明以保持工具解析顺序清晰。
 
   /* The raw normalization ABI deliberately uses the existing NORM opcode:
@@ -228,8 +227,7 @@ module npu_complex_controller #(
       desc_fields.src1_scale_bits == 32'h3f80_0000 &&
       desc_fields.dst_scale_bits == 32'h3f80_0000 &&
       (desc_fields.function_mode != 5 || desc_fields.src2_scale_bits == 32'h3f80_0000);
-  wire qfp32_requant_mode =
-    opcode_q == NPU_COMPLEX_FP32_REQUANTIZE && zero_point_enable;
+  wire qfp32_requant_mode = task_modes.qfp32_requant;
   wire packed_int4_dst =
     dst_dtype == NPU_DTYPE_INT4 &&
     (qrequant_mode || qfp32_requant_mode);

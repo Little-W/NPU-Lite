@@ -28,6 +28,7 @@ set sources [list \
   $root/rtl/common/npu_sync_fifo.sv \
   $root/rtl/engines/complex/arithmetic/npu_complex_math_seq_pkg.sv \
   $root/rtl/engines/complex/control/npu_complex_controller_pkg.sv \
+  $root/rtl/engines/complex/control/npu_complex_task_mode_registers.sv \
   $root/rtl/engines/complex/descriptor/npu_complex_desc_decode_pkg.sv \
   $root/rtl/engines/complex/descriptor/npu_complex_validation_pkg.sv \
   $root/rtl/engines/complex/descriptor/npu_complex_qparam_validation_pkg.sv \
