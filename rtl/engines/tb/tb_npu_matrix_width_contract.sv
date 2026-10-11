@@ -11,7 +11,9 @@ module tb_npu_matrix_width_contract;
   npu_matrix_pe_operand_t operand_a, operand_b;
   integer signed reference_a, reference_b, reference_product;
   longint signed reference_dot, observed_dot;
-  integer checks;
+  integer checks, pair_checks;
+  integer signed pair_a, pair_b;
+  longint signed expected_pair;
 
   npu_matrix_base_mul4x8 leaf (
     .a_i(leaf_a), .b_i(leaf_b),
@@ -27,7 +29,7 @@ module tb_npu_matrix_width_contract;
     .accum_read_fourth_context_i(1'b0), .accum_load_value_i(48'sd0),
     .output_shift_i(1'b0), .output_shift_value_i(48'sd0),
     .step_valid_i(1'b0), .dtype_i(dtype), .w4a8_i(w4a8), .w6a8_i(w6a8),
-    .operand_a_i(operand_a), .operand_b_i(operand_b),
+    .operand_a_i(operand_a), .operand_b_i(operand_b[31:0]),
     .accum_o(), .accum_alt_o(), .accum_third_o(), .accum_fourth_o(),
     .pipeline_pending_o()
   );
@@ -59,11 +61,39 @@ module tb_npu_matrix_width_contract;
         $fatal(1, "mode=%0d w4=%0d w6=%0d a=%h b=%h got=%0d expected=%0d",
                dtype, w4a8, w6a8, operand_a, operand_b, observed_dot, reference_dot);
       checks++;
+      // 每对部分积也必须匹配完整乘法的数学值，防止最终 dot 中
+      // 两处错误偶然抵消；不复用 DUT 的 nibble 分解算法。
+      for (integer group_index = 0; group_index < 4; group_index++) begin
+        expected_pair = 0;
+        if (dtype == NPU_DTYPE_INT16) begin
+          pair_a = group_index < 2 ? int'(operand_a[7:0])
+                                 : int'($signed(operand_a[15:8]));
+          pair_b = group_index % 2 == 0 ? int'(operand_b[7:0])
+                                       : int'($signed(operand_b[15:8]));
+          expected_pair = longint'(pair_a) * longint'(pair_b);
+        end else if (w4a8) begin
+          for (integer term_index = 0; term_index < 2; term_index++) begin
+            pair_a = int'($signed(operand_a[(group_index*2+term_index)*8 +: 8]));
+            pair_b = int'($signed(operand_b[(group_index*2+term_index)*4 +: 4]));
+            expected_pair += longint'(pair_a) * longint'(pair_b);
+          end
+        end else begin
+          pair_a = int'($signed(operand_a[group_index*8 +: 8]));
+          pair_b = w6a8 ? int'($signed(operand_b[group_index*8 +: 6]))
+                        : int'($signed(operand_b[group_index*8 +: 8]));
+          expected_pair = longint'(pair_a) * longint'(pair_b);
+        end
+        if (longint'($signed(dut.group_sum_comb[group_index])) !== expected_pair)
+          $fatal(1, "mode=%0d pair=%0d expected=%0d got=%0d",
+            dtype, group_index, expected_pair, $signed(dut.group_sum_comb[group_index]));
+        pair_checks++;
+      end
     end
   endtask
 
   initial begin
     checks = 0;
+    pair_checks = 0;
     dtype = NPU_DTYPE_INT8;
     w4a8 = 0;
     w6a8 = 0;
@@ -75,7 +105,10 @@ module tb_npu_matrix_width_contract;
     leaf_b_signed = 0;
     // 模式复用同一个端口；输入、原始产品、合并部分和各自固定容量，
     // 不要求不同算术阶段的容量互相相等。
-    if ($bits(dut.operand_a_i) != 64 || $bits(dut.operand_b_i) != 64 ||
+    if ($bits(dut.operand_a_i) != 64 || $bits(dut.operand_b_i) != 32 ||
+        $bits(dut.operand_a_i) + $bits(dut.operand_b_i) !=
+          NPU_MATRIX_PE_CELL_COUNT * ($bits(leaf.a_i) + $bits(leaf.b_i)) ||
+        $bits(npu_matrix_operand_step_t) != 103 ||
         $bits(leaf.a_i) + $bits(leaf.b_i) != 12 ||
         $bits(dut.mul_a) + $bits(dut.mul_b) != 96 ||
         $bits(leaf.product_o) * NPU_MATRIX_PE_CELL_COUNT != 96 ||
@@ -131,7 +164,7 @@ module tb_npu_matrix_width_contract;
         check_composition();
       end
     end
-    $display("TB_NPU_MATRIX_WIDTH_CONTRACT_PASS checks=%0d", checks);
+    $display("TB_NPU_MATRIX_WIDTH_CONTRACT_PASS checks=%0d pair_checks=%0d", checks, pair_checks);
     $finish;
   end
 endmodule

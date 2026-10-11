@@ -222,8 +222,8 @@ module npu_reconfigurable_matrix_vector_array #(
     logic signed [47:0] accum_phase1;
     logic signed [47:0] accum_phase2;
     logic signed [47:0] accum_phase3;
-    logic [63:0] operand_a;
-    logic [63:0] operand_b;
+    npu_matrix_pe_operand_t operand_a;
+    npu_matrix_pe_weight_operand_t operand_b;
     logic [5:0] control_context;
     logic pe_load;
     logic pe_step;
@@ -259,7 +259,9 @@ module npu_reconfigurable_matrix_vector_array #(
         end
       endcase
       operand_a = a_buffer_head[a_index*64 +: 64];
-      operand_b = b_buffer_head[b_index*64 +: 64];
+      // 面板槽仍为 64 bit；进入物理 PE 的权重只需低 32 bit。
+      // 槽布局由既有指令/编译器合同确定，不能在这里改变面板步长。
+      operand_b = b_buffer_head[b_index*64 +: 32];
 
       pe_step = (step_phase_q != 2'd0)
         ? pe_enable_q[step_phase_q*4+pe]

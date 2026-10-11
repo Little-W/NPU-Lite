@@ -47,7 +47,7 @@ module tb_npu_matrix_outer_pe_packed;
     .w4a8_i(w4a8),
     .w6a8_i(w6a8),
     .operand_a_i(operand_a),
-    .operand_b_i(operand_b),
+    .operand_b_i(operand_b[31:0]),
     .accum_o(accum),
     .accum_alt_o(unused_alt_accum),
     .accum_third_o(),

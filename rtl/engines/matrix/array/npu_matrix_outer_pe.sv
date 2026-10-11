@@ -22,7 +22,7 @@ module npu_matrix_outer_pe #(
   input  logic         w4a8_i,
   input  logic         w6a8_i,
   input  npu_engine_pkg::npu_matrix_pe_operand_t operand_a_i,
-  input  npu_engine_pkg::npu_matrix_pe_operand_t operand_b_i,
+  input  npu_engine_pkg::npu_matrix_pe_weight_operand_t operand_b_i,
   output npu_engine_pkg::npu_matrix_accum_result_t accum_o,
   output npu_engine_pkg::npu_matrix_accum_result_t accum_alt_o,
   output npu_engine_pkg::npu_matrix_accum_result_t accum_third_o,

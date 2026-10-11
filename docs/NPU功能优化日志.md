@@ -6984,3 +6984,19 @@ signed 48-bit 累加结果。四个结果出口对应不同上下文；没有为
 400,000 拍 PE 流水、compact seed、384 组 full48 seed/overflow/shift、array context
 及完整 Matrix。源码 SHA、日志和退出状态位于 `.work/matrix_shared_bus_cleanup_20261011/`。
 详细位宽与拼接规则见 [Matrix多位宽共享端口与数值边界审查](Matrix多位宽共享端口与数值边界审查.md#7-共享物理载荷与冗余出口清理)。
+
+
+### 2026-10-11：Matrix 共享 PE 输入载荷收紧为 96 bit
+
+逐模式检查叶消费者后，将 PE 的 B 入口从 64 bit 收紧到 32 bit：W4A8 为八个 nibble，
+W8A8/W6A8 为四个 byte，W16A16 为低 16 bit，原高 32 bit 在全部支持模式下均未使用。
+A 仍为 64 bit，A/B 合计 96 bit，与八个 4×8 叶的输入总宽一致。新增 package 的定宽权重
+类型并应用到物理步 FIFO，单 PE 载荷从 135 bit 变为 103 bit（操作数 96＋控制 7）；
+四 PE 从 540 bit 变为 412 bit。上游面板槽、指令/编译器 ABI、流水延迟和吞吐不变。
+
+远端七项回归退出 0：56,400 个叶/完整乘积检查，160,064 个逐组部分积检查，200,000 组
+分段加法，400,000 拍 PE 流水，compact seed，384 组完整 48-bit seed/shift/overflow，
+array context 和 Matrix 引擎。部分积 golden 直接使用完整乘法，避免最终归约中错误抵消。
+日志与源码 SHA：`.work/matrix_weight_bus_20261011/`。详细固定端口与数值边界合同见
+`docs/Matrix多位宽共享端口与数值边界审查.md` 第 8 节。通用 125 MHz OOC A/B 尚在运行；
+本条是功能/接口清理记录，不将声明位数减少当作已证实的 LUT 或时序收益。

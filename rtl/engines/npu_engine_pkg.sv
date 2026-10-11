@@ -6,7 +6,10 @@ package npu_engine_pkg;
   localparam int unsigned NPU_MATRIX_PE_CELL_COUNT = 8;
   typedef logic [3:0] npu_matrix_cell_operand4_t;
   typedef logic [7:0] npu_matrix_cell_operand8_t;
+  // A 在 W4A8 下含八个激活 byte；B 在所有模式下最多含 32-bit 权重。
+  // 同一 PE 的有效输入载荷固定为 64+32=96 bit，等于八叶的 8×(4+8)。
   typedef logic [63:0] npu_matrix_pe_operand_t;
+  typedef logic [31:0] npu_matrix_pe_weight_operand_t;
   typedef logic [11:0] npu_matrix_cell_product_t;
   // 合并两个叶产品后统一保存 signed 17 bit；INT16 的低 byte 无符号积需容纳 65025。
   typedef logic signed [16:0] npu_matrix_pair_partial_t;
@@ -22,7 +25,7 @@ package npu_engine_pkg;
     logic enable;
     logic [5:0] context_id;
     npu_matrix_pe_operand_t a;
-    npu_matrix_pe_operand_t b;
+    npu_matrix_pe_weight_operand_t b;
   } npu_matrix_operand_step_t;
 
   // SoC engine-cluster 统一任务通道：请求和完成数据成组跨层传递，握手 ready 独立于载荷。

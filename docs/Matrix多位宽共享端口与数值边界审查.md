@@ -21,7 +21,7 @@
 | W6A8 | 四个 INT8×INT6，权重先符号扩展为 INT8 | A 32 bit，B 四个 byte 槽 | 8×12=96 bit | 16 MAC/cycle |
 | W16A16 | 一个 INT16×INT16 | A 16 bit，B 16 bit | 8×12=96 bit | 4 MAC/cycle |
 
-所有模式的 PE A/B 外部端口都固定为各 64 bit。W4A8 中叶单元的 4-bit 输入是权重，8-bit 输入是激活；W8A8/W16A16 中按激活 nibble 和权重 byte 构造部分积。因此叶端口名与模型的 A/B 语义不能直接等同。
+所有模式的 PE 内部入口固定为 A 64 bit、B 32 bit；上游面板槽仍各为 64 bit，保持既有面板布局。W4A8 中叶单元的 4-bit 输入是权重，8-bit 输入是激活；W8A8/W16A16 中按激活 nibble 和权重 byte 构造部分积。因此叶端口名与模型的 A/B 语义不能直接等同。
 
 对有符号 INT8，令低 nibble 为无符号 $a_0$，高 nibble 为有符号 $a_1$，则
 
@@ -41,7 +41,8 @@ $$a=\sum_{i=0}^{3}2^{4i}a_i,\quad b=b_0+2^8b_1,\quad ab=\sum_{i=0}^{3}\sum_{j=0}
 
 | 边界 | 定宽 | 语义 |
 | --- | --- | --- |
-| `npu_matrix_pe_operand_t` | 64 bit | PE 的单侧输入；模式选择有效切片 |
+| `npu_matrix_pe_operand_t` | 64 bit | PE 激活 A 输入；模式选择有效切片 |
+| `npu_matrix_pe_weight_operand_t` | 32 bit | PE 权重 B 输入；各模式共享，去掉无消费者的高 32 bit |
 | `npu_matrix_cell_operand4_t` / `npu_matrix_cell_operand8_t` | 4 / 8 bit | 叶乘法器固定输入；符号位解释单独控制 |
 | `npu_matrix_cell_product_t` | 12 bit/叶，八叶共 96 bit | 原始 4×8 部分积；另携带符号和模式信息 |
 | `npu_matrix_pair_partial_t` | signed 17 bit/对，四对共 68 bit | 各精度共用的部分积合并边界 |
@@ -148,3 +149,36 @@ make -C rtl/engines -j 2 VERILATOR='verilator -j 8' \
 48-bit seed/overflow/shift 数值检查、array context 和完整 Matrix 引擎。日志、退出状态与
 源码 SHA 位于 `.work/matrix_shared_bus_cleanup_20261011/`。本项不沿用旧 OOC 报告声称
 新的面积或时序收益。
+
+
+## 8. 以真实消费者收紧 PE 输入总宽
+
+再次沿各模式的叶输入索引检查，PE 的 B 在 W4A8 中只消费 `B[31:0]` 的八个 nibble，
+W8A8/W6A8 只消费同一区间的四个 byte，W16A16 只消费 `B[15:0]`。原 B 64-bit 端口的
+高 32 bit 在全部支持模式下均无消费者。现在新增 `npu_matrix_pe_weight_operand_t`，将物理
+PE 的 B 和 `npu_matrix_operand_step_t.b` 统一为 32 bit；A 保持 64 bit。
+
+因此共享输入和原始乘积的载荷容量现在为：
+
+$$
+W_{\text{PE input}}=64+32=96
+=8(4+8)=W_{\text{leaf inputs}},\qquad
+W_{\text{leaf products}}=8\cdot12=96.
+$$
+
+模式不再改变端口总宽，变化的是广播和解释规则：W4A8 消费八个激活 byte 与八个权重 nibble；
+W8A8 把每个激活拆成两个 nibble、同一权重 byte 广播给两个叶；W16A16 把激活拆成四个
+nibble、权重拆成两个 byte，并在八叶之间广播。较高精度模式的独立输入信息量会下降，不能把
+重复广播的数据当作新增外存带宽，也不能为了填满端口而擅自增加独立输出的语义。
+
+每个物理步的 FIFO 载荷由 135 bit 降为 103 bit，即 96-bit 操作数加 enable/context 的 7 bit；
+四 PE 的总载荷由 540 bit 降为 412 bit。上游面板槽与寻址步长仍为 64 bit，数组从原 B 槽取
+低 32 bit 后入 FIFO。指令、面板存储 ABI、编译器布局、物理步数、握手和算术延迟均保持不变。
+原始产品 96 bit、pair 部分和 68 bit、共享加法载荷 64 bit、单上下文结果 48 bit 仍各自固定。
+这些是不同数值阶段，位权归约与累加所需位数不同；“统一端口”不允许截掉进位或符号来强制
+不同阶段同宽。
+
+测试同时约束 PE A/B 总宽等于八叶输入总宽，并增加真实四组 pair partial 与独立完整乘法的
+逐组对照，避免只比较最终 dot 时两处错误偶然抵消。功能证据及通用 125 MHz OOC A/B 源码
+快照存放于 `.work/matrix_weight_bus_20261011/`。该清理是否减少 LUT/FF 以新 OOC 为准；
+不能把删除的声明位数当成综合面积收益。

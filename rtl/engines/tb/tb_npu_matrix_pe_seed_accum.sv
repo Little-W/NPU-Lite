@@ -23,7 +23,7 @@ module tb_npu_matrix_pe_seed_accum;
     .accum_read_fourth_context_i({2'd3,read_context[3:0]}),
     .accum_load_value_i(seed), .output_shift_i(shift), .output_shift_value_i(shift_value),
     .step_valid_i(step), .dtype_i(dtype), .w4a8_i(w4), .w6a8_i(w6),
-    .operand_a_i(a), .operand_b_i(b), .accum_o(results[47:0]),
+    .operand_a_i(a), .operand_b_i(b[31:0]), .accum_o(results[47:0]),
     .accum_alt_o(results[95:48]), .accum_third_o(results[143:96]),
     .accum_fourth_o(results[191:144]),
     .pipeline_pending_o(pending)
