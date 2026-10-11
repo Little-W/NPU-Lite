@@ -6917,3 +6917,20 @@ MQR4 历史严格 group 间隔目标仍未达到，本次不将功能回归通�
 远端 control-test 与全 RTL lint 已通过，日志与终止状态见
 `.work/area_acceptance_20261011_aad3585/scheduler_payload/`；冻结 OOC 对照确认四个 decode_pending
 set/reset 同优先级告警已消除。此项为综合描述和结构整理，面积/时序收益必须另看完成后的报告。
+
+
+### 2026-10-11 分组缩放重量化阶段接口精简
+
+`npu_matrix_group_requant_controller` 的 setup/accum/reduce/final 子模块在非所属状态下均返回
+`control_base` 的原字段。父模块对 68 个仅由一个阶段更新的字段直接连接对应返回记录，删除第二次
+状态选择；28 个多阶段共享字段继续由原阶段 case 仲裁。并行 Direct/profile 捕获仍先生成
+`control_base`，保持优先级；无新增寄存器拍，也不修改数值格式。
+
+远端 Verilator 5.048 对所有 128 种状态编码、每状态 8 组随机载荷做新旧合并逻辑对照，包含
+无效状态回到 IDLE 的行为；实际 setup/accum/reduce/final 子模块参与计算，结果全部一致。
+完整矩阵功能回归通过：v2/v3/v4、compact profile、组流水重叠、K=256/896/4864、L1 回压及
+FINAL 响应故障位置 0/3/15。日志位于 `.work/group_control_mux_ab_20261011/`，
+`equivalence.exit_status=0`、`regression.exit_status=0`。该检查不是形式化穷举输入证明。
+
+通用 Matrix/Vector OOC 基线/候选已冻结源文件并启动独立对照；面积和时序收益须等待对应报告，
+不能把控制描述精简或上述功能通过等同于 LUT 收敛、严格吞吐目标或 FPGA 部署验收。

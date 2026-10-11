@@ -78,7 +78,7 @@ make -C rtl control-test engine-test system-test
 
 远端 `ua437-tcp-relay`、Verilator 5.048 下，目录整理后的以下检查通过：
 
-- 147 个生产模块的行数审计，超限 0；RTL lint、SoC filelist 和 integration lint。
+- 146 个生产模块的行数审计，超限 0（仅测试使用的 FP32 乘法参考已迁至 `tb/reference/`）；RTL lint、SoC filelist 和 integration lint。
 - Control/Engine/System 回归；Complex 普通与回压连续流、input-cache。
 - 矩阵分组缩放重量化 scale-align、v2/v3/v4 完整执行、compact profile、K=256/896/4864、
   Direct/scale 窗口重叠、错误排空与分批行状态；另注入 FINAL 第 0/3/15 个响应故障。
