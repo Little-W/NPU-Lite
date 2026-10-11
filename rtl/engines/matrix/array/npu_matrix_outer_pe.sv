@@ -74,8 +74,8 @@ module npu_matrix_outer_pe #(
   /* The minimum supported multiply is W4A8. INT4 x INT4 commands are
    * rejected by the descriptor decoder; the PE accepts only INT8-based
    * W4A8/W8A8/W6A8 and INT16 arithmetic modes. */
-  logic [3:0] mul_a [0:7];
-  logic [7:0] mul_b [0:7];
+  npu_matrix_cell_operand4_t mul_a [0:NPU_MATRIX_PE_CELL_COUNT-1];
+  npu_matrix_cell_operand8_t mul_b [0:NPU_MATRIX_PE_CELL_COUNT-1];
   logic       mul_a_signed [0:7];
   logic       mul_b_signed [0:7];
   npu_matrix_cell_product_t product_comb [0:NPU_MATRIX_PE_CELL_COUNT-1];
@@ -91,8 +91,8 @@ module npu_matrix_outer_pe #(
   logic       product_tree_w4a8;
   logic [1:0] term_dtype;
   logic       term_w4a8;
-  logic signed [16:0] group_pair01_q [0:3];
-  logic signed [16:0] group_pair23_q [0:3];
+  npu_matrix_pair_partial_t group_pair01_q [0:3];
+  npu_matrix_pair_partial_t group_pair23_q [0:3];
   logic product_valid_q;
 
   logic signed [16:0] group_term_comb [0:3][0:3];
@@ -168,8 +168,7 @@ module npu_matrix_outer_pe #(
   for (genvar mul_idx = 0; mul_idx < 8; mul_idx++) begin : g_mul4x8
     localparam integer GROUP = mul_idx / 2;
     localparam integer HALF = mul_idx % 2;
-    localparam integer W4A8_A_BYTE = (GROUP < 2)
-      ? (GROUP*2 + HALF) : (GROUP*2 + HALF);
+    localparam integer W4A8_A_BYTE = GROUP*2 + HALF;
     localparam integer W4A8_B_NIBBLE = GROUP*2 + HALF;
     wire [3:0] w4a8_weight = operand_b_i[W4A8_B_NIBBLE*4 +: 4];
     wire [7:0] w4a8_activation = operand_a_i[W4A8_A_BYTE*8 +: 8];
@@ -543,41 +542,23 @@ module npu_matrix_outer_pe #(
           else
             bank_a_selected_data[bank] = '0;
         end
-        if (COMPACT_W4A8_CONTEXTS) begin
-          read_lane_accum = expand_accumulator_lanes(
-            bank_a_selected_data[0][ACCUM_STATE_BITS-1:0]);
-          read_alt_lane_accum = expand_accumulator_lanes(
-            bank_a_selected_data[1][ACCUM_STATE_BITS-1:0]);
-          read_third_lane_accum = expand_accumulator_lanes(
-            bank_a_selected_data[2][ACCUM_STATE_BITS-1:0]);
-          read_fourth_lane_accum = expand_accumulator_lanes(
-            bank_a_selected_data[3][ACCUM_STATE_BITS-1:0]);
-          read_seed = bank_a_seed[0];
-          read_alt_seed = bank_a_seed[1];
-          read_third_seed = bank_a_seed[2];
-          read_fourth_seed = bank_a_seed[3];
-          active_lane_accum = bank_b_valid_q[active_context_bank]
-            ? bank_b_data_q[active_context_bank][ACCUM_STATE_BITS-1:0] : '0;
-          active_seed = bank_b_valid_q[active_context_bank]
-            ? bank_b_seed[active_context_bank] : 48'sd0;
-        end else begin
-          read_lane_accum = expand_accumulator_lanes(
-            bank_a_selected_data[0][ACCUM_STATE_BITS-1:0]);
-          read_alt_lane_accum = expand_accumulator_lanes(
-            bank_a_selected_data[1][ACCUM_STATE_BITS-1:0]);
-          read_third_lane_accum = expand_accumulator_lanes(
-            bank_a_selected_data[2][ACCUM_STATE_BITS-1:0]);
-          read_fourth_lane_accum = expand_accumulator_lanes(
-            bank_a_selected_data[3][ACCUM_STATE_BITS-1:0]);
-          read_seed = bank_a_seed[0];
-          read_alt_seed = bank_a_seed[1];
-          read_third_seed = bank_a_seed[2];
-          read_fourth_seed = bank_a_seed[3];
-          active_lane_accum = bank_b_valid_q[active_context_bank]
-            ? bank_b_data_q[active_context_bank][ACCUM_STATE_BITS-1:0] : '0;
-          active_seed = bank_b_valid_q[active_context_bank]
-            ? bank_b_seed[active_context_bank] : 48'sd0;
-        end
+        // 不同内部存储位宽复用同一读出通路；扩展规则由统一函数处理。
+        read_lane_accum = expand_accumulator_lanes(
+          bank_a_selected_data[0][ACCUM_STATE_BITS-1:0]);
+        read_alt_lane_accum = expand_accumulator_lanes(
+          bank_a_selected_data[1][ACCUM_STATE_BITS-1:0]);
+        read_third_lane_accum = expand_accumulator_lanes(
+          bank_a_selected_data[2][ACCUM_STATE_BITS-1:0]);
+        read_fourth_lane_accum = expand_accumulator_lanes(
+          bank_a_selected_data[3][ACCUM_STATE_BITS-1:0]);
+        read_seed = bank_a_seed[0];
+        read_alt_seed = bank_a_seed[1];
+        read_third_seed = bank_a_seed[2];
+        read_fourth_seed = bank_a_seed[3];
+        active_lane_accum = bank_b_valid_q[active_context_bank]
+          ? bank_b_data_q[active_context_bank][ACCUM_STATE_BITS-1:0] : '0;
+        active_seed = bank_b_valid_q[active_context_bank]
+          ? bank_b_seed[active_context_bank] : 48'sd0;
       end
     end else if (ACCUM_CONTEXTS == 64) begin : g_phase_banked_accum_reads
       assign write_context_bank = accum_control_context_i[5:4];

@@ -6953,3 +6953,17 @@ Group Requant exec 和 Matrix/Vector 集成回归退出 0；显式 limb 拼接�
 四种 round mode 与 INT64/UINT32 边界。证据 `.work/matrix_port_contract_20261011/`。
 面积证明单独记录于面积日志；统一接口定义不等于 PE 或 DDR 利用率目标已经通过。
 详细设计、公式和接口表见 [Matrix多位宽共享端口与数值边界审查](Matrix多位宽共享端口与数值边界审查.md)。
+
+### 2026-10-11：Matrix 叶端口与合并载荷统一、拼接合同验收
+
+在 `npu_engine_pkg` 补充固定 4/8-bit 叶输入、12-bit 叶输出及 signed 17-bit pair partial 类型，
+应用于乘法叶与 PE。compact/generic 两段完全相同的累加器读出代码合并，删除等值索引分支。
+模式、握手、流水级、数值位权及公开端口宽度均不变；本项不宣称新增 LUT 收益。
+
+新增 `matrix-width-contract`：检查真实端口位宽，穷举 16,384 组叶符号组合，并以完整乘法
+参考核验 40,016 组多精度 PE 拼接结果。共享加法器测试删除已取消的 INT4 模式期望，
+恢复为两条 INT32 lane/一条 INT64 lane 的当前合同，并加入 `matrix-segmented-adder` make 入口。
+最终远端五项回归均退出 0，包含上述 56,400 个数值检查、200,000 组随机加法器输入、
+400,000 拍 PE 流水、compact seed 与 array context。日志和源码 SHA：
+`.work/matrix_width_contract_20261011/`。设计细节与复现命令见
+[Matrix多位宽共享端口与数值边界审查](Matrix多位宽共享端口与数值边界审查.md#6-端口与拼接的可执行检查)。

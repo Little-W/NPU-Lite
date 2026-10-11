@@ -4,8 +4,12 @@ package npu_engine_pkg;
   // 八个 4×8 叶单元共享 A/B 端口，原始部分积总宽固定为 8×12=96 bit。
   // 拼成四个 8×8 或一个 16×16 后需要合并部分积，不能将部分积当独立 MAC。
   localparam int unsigned NPU_MATRIX_PE_CELL_COUNT = 8;
+  typedef logic [3:0] npu_matrix_cell_operand4_t;
+  typedef logic [7:0] npu_matrix_cell_operand8_t;
   typedef logic [63:0] npu_matrix_pe_operand_t;
   typedef logic [11:0] npu_matrix_cell_product_t;
+  // 合并两个叶产品后统一保存 signed 17 bit；INT16 的低 byte 无符号积需容纳 65025。
+  typedef logic signed [16:0] npu_matrix_pair_partial_t;
   typedef logic [63:0] npu_matrix_accum_add_word_t;
   typedef logic signed [47:0] npu_matrix_accum_result_t;
   typedef logic [16*48-1:0] npu_matrix_logical_accums_t;

@@ -4,13 +4,13 @@ module npu_matrix_base_mul4x8 #(
   parameter integer B_SIGN_MODE = -1,
   parameter bit FPGA_DSP_ENABLE = 1'b0
 ) (
-  input  logic [3:0] a_i,
-  input  logic [7:0] b_i,
+  input  npu_engine_pkg::npu_matrix_cell_operand4_t a_i,
+  input  npu_engine_pkg::npu_matrix_cell_operand8_t b_i,
   /* verilator lint_off UNUSEDSIGNAL */
   input  logic       a_signed_i,
   input  logic       b_signed_i,
   /* verilator lint_on UNUSEDSIGNAL */
-  output logic [11:0] product_o
+  output npu_engine_pkg::npu_matrix_cell_product_t product_o
 );
 
   logic signed [4:0] a_extended;

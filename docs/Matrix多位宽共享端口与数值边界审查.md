@@ -42,7 +42,9 @@ $$a=\sum_{i=0}^{3}2^{4i}a_i,\quad b=b_0+2^8b_1,\quad ab=\sum_{i=0}^{3}\sum_{j=0}
 | 边界 | 定宽 | 语义 |
 | --- | --- | --- |
 | `npu_matrix_pe_operand_t` | 64 bit | PE 的单侧输入；模式选择有效切片 |
+| `npu_matrix_cell_operand4_t` / `npu_matrix_cell_operand8_t` | 4 / 8 bit | 叶乘法器固定输入；符号位解释单独控制 |
 | `npu_matrix_cell_product_t` | 12 bit/叶，八叶共 96 bit | 原始 4×8 部分积；另携带符号和模式信息 |
+| `npu_matrix_pair_partial_t` | signed 17 bit/对，四对共 68 bit | 各精度共用的部分积合并边界 |
 | `npu_matrix_accum_add_word_t` | 64 bit | 共享加法器载荷；两条 32-bit lane 或一条 64-bit lane |
 | `npu_matrix_accum_result_t` | signed 48 bit | PE seed、load、shift 和结果的共同外部合同 |
 | `npu_matrix_logical_accums_t` | 16×48=768 bit | 十六逻辑 lane 的 load/read 接口 |
@@ -88,3 +90,21 @@ $$-2^{95}<xm<2^{95}.$$
 本轮统一 package 类型后的完整通用 OOC 复核已完成，仍为 **43,671 LUT、37,222 FF、0 LUTRAM、setup WNS +0.034 ns、hold WHS -0.011 ns**。多模式 PE 400,000 拍、W4A8 compact seed、array context、Matrix、Group Requant exec、Matrix/Vector 六项回归均通过。证据写入 `.work/matrix_port_contract_20261011/`；类型整理本身没有额外面积收益。
 
 该 OOC 源码快照先于高/低 limb 的显式拼接书写清理；原来隐式截取低 96 bit 的表达式已改为显式拼出相同 96 bit，消除该处 WIDTHTRUNC 报警。清理后另一次完整 Matrix 回归和上述 8,192 组 actual-datapath 对照均通过。报告保留实际综合时的源码 SHA，不能把综合退出 0 等同于 hold 时序或全 SoC 部署通过。
+
+## 6. 端口与拼接的可执行检查
+
+叶乘法器输入、输出和 PE 的 pair partial 已使用同一 package 的定宽类型。PE 中 compact 与 generic 两个分支原本拥有完全相同的读出语句，现合并为一段共享读出逻辑，仅由既有扩展函数处理内部存储位宽。另删除了两个分支取值相同的 A-byte 索引表达式。没有改变握手、流水级、模式或数值合同；这次清理没有新增综合面积结论。
+
+新增 `matrix-width-contract` 检查真实模块端口的 `$bits`：每侧 PE 输入 64 bit、八叶原始输出 96 bit、四对合并载荷 68 bit、单上下文结果 48 bit、逻辑阵列结果 768 bit。它穷举 16,384 组叶 signed/unsigned 组合，并用完整有符号乘法作为独立参考，在真实 PE 组合归约边界比较 40,016 组 W4A8/W8A8/W6A8/W16A16 输入，包括极值和随机值。总共 56,400 个数值检查通过。
+
+共享 64-bit 加法器的旧测试仍要求已经取消的四条 INT16 lane（INT4 dtype），现改为当前合同：INT8 dtype 的两条独立 32-bit lane，INT16 dtype 的一条 64-bit lane。`matrix-segmented-adder` 覆盖 200,000 组随机输入和进位边界，确保 lane 隔离与连接行为。
+
+远端最终源码的上述两项检查、400,000 拍 PE 流水回归、W4A8 compact seed 回归和 array-context 回归均退出 0。日志及实际源码 SHA 位于 `.work/matrix_width_contract_20261011/`。复现命令：
+
+```bash
+make -C rtl/engines -j 2 VERILATOR='verilator -j 8' \
+  matrix-width-contract matrix-segmented-adder \
+  outer-pe-packed outer-pe-w4a8-compact matrix-array-context
+```
+
+统一端口是指**同一物理边界在各模式下容量固定**。叶输入总宽为 $8(4+8)=96$ bit，叶完整产品总宽为 $8\times12=96$ bit；拼接时重复广播较宽操作数的切片，合并时按位权相加。它不要求 PE 输入、部分积、部分和以及带 seed 的最终累加器都使用同一位数，也不要求每个模式都从外存读取相同数量的独立元素。

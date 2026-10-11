@@ -1,0 +1,130 @@
+`timescale 1ns/1ps
+module tb_npu_matrix_width_contract;
+  import npu_engine_pkg::*;
+
+  npu_matrix_cell_operand4_t leaf_a;
+  npu_matrix_cell_operand8_t leaf_b;
+  npu_matrix_cell_product_t leaf_product;
+  logic leaf_a_signed, leaf_b_signed;
+  logic [1:0] dtype;
+  logic w4a8, w6a8;
+  npu_matrix_pe_operand_t operand_a, operand_b;
+  integer signed reference_a, reference_b, reference_product;
+  longint signed reference_dot, observed_dot;
+  integer checks;
+
+  npu_matrix_base_mul4x8 leaf (
+    .a_i(leaf_a), .b_i(leaf_b),
+    .a_signed_i(leaf_a_signed), .b_signed_i(leaf_b_signed),
+    .product_o(leaf_product)
+  );
+
+  npu_matrix_outer_pe dut (
+    .clk_i(1'b0), .reset_n(1'b0),
+    .accum_clear_i(1'b0), .accum_load_i(1'b0),
+    .accum_control_context_i(1'b0), .accum_read_context_i(1'b0),
+    .accum_read_alt_context_i(1'b0), .accum_read_third_context_i(1'b0),
+    .accum_read_fourth_context_i(1'b0), .accum_load_value_i(48'sd0),
+    .output_shift_i(1'b0), .output_shift_value_i(48'sd0),
+    .step_valid_i(1'b0), .dtype_i(dtype), .w4a8_i(w4a8), .w6a8_i(w6a8),
+    .operand_a_i(operand_a), .operand_b_i(operand_b),
+    .accum_o(), .accum_alt_o(), .accum_third_o(), .accum_fourth_o(),
+    .int8_accum_o(), .int16_accum_o(), .pipeline_pending_o()
+  );
+
+  task automatic check_composition;
+    begin
+      #1;
+      reference_dot = 0;
+      if (dtype == NPU_DTYPE_INT16) begin
+        reference_a = int'($signed(operand_a[15:0]));
+        reference_b = int'($signed(operand_b[15:0]));
+        reference_dot = longint'(reference_a) * longint'(reference_b);
+      end else begin
+        for (integer lane = 0; lane < (w4a8 ? 8 : 4); lane++) begin
+          reference_a = int'($signed(operand_a[lane*8 +: 8]));
+          if (w4a8)
+            reference_b = int'($signed(operand_b[lane*4 +: 4]));
+          else if (w6a8)
+            reference_b = int'($signed(operand_b[lane*8 +: 6]));
+          else
+            reference_b = int'($signed(operand_b[lane*8 +: 8]));
+          reference_dot += longint'(reference_a) * longint'(reference_b);
+        end
+      end
+      // 对照真实 PE 的组合归约边界；golden 直接做完整有符号乘法，
+      // 不复制 DUT 的 nibble 分解、部分积位权和符号扩展算法。
+      observed_dot = $signed(dut.contribution_comb);
+      if (observed_dot !== reference_dot)
+        $fatal(1, "mode=%0d w4=%0d w6=%0d a=%h b=%h got=%0d expected=%0d",
+               dtype, w4a8, w6a8, operand_a, operand_b, observed_dot, reference_dot);
+      checks++;
+    end
+  endtask
+
+  initial begin
+    checks = 0;
+    dtype = NPU_DTYPE_INT8;
+    w4a8 = 0;
+    w6a8 = 0;
+    operand_a = 0;
+    operand_b = 0;
+    leaf_a = 0;
+    leaf_b = 0;
+    leaf_a_signed = 0;
+    leaf_b_signed = 0;
+    // 模式复用同一个端口；输入、原始产品、合并部分和各自固定容量，
+    // 不要求不同算术阶段的容量互相相等。
+    if ($bits(dut.operand_a_i) != 64 || $bits(dut.operand_b_i) != 64 ||
+        $bits(leaf.a_i) + $bits(leaf.b_i) != 12 ||
+        $bits(leaf.product_o) * NPU_MATRIX_PE_CELL_COUNT != 96 ||
+        $bits(dut.group_pair01_q[0]) * 4 != 68 ||
+        $bits(dut.accum_o) != 48 || $bits(npu_matrix_logical_accums_t) != 768)
+      $fatal(1, "Matrix fixed-width port contract changed");
+
+    // 穷举四种 signed/unsigned 组合，尤其检查低切片的无符号高位。
+    for (integer signs = 0; signs < 4; signs++) begin
+      leaf_a_signed = signs[0];
+      leaf_b_signed = signs[1];
+      for (integer av = 0; av < 16; av++) begin
+        for (integer bv = 0; bv < 256; bv++) begin
+          leaf_a = 4'(av);
+          leaf_b = 8'(bv);
+          reference_a = leaf_a_signed && av >= 8 ? av - 16 : av;
+          reference_b = leaf_b_signed && bv >= 128 ? bv - 256 : bv;
+          reference_product = reference_a * reference_b;
+          #1;
+          if (leaf_product !== reference_product[11:0])
+            $fatal(1, "leaf signs=%0d a=%0d b=%0d got=%h expected=%h",
+                   signs, av, bv, leaf_product, reference_product[11:0]);
+          checks++;
+        end
+      end
+    end
+
+    for (integer mode = 0; mode < 4; mode++) begin
+      dtype = mode == 3 ? NPU_DTYPE_INT16 : NPU_DTYPE_INT8;
+      w4a8 = mode == 0;
+      w6a8 = mode == 2;
+      operand_a = 64'h8080_8080_8080_8000;
+      operand_b = 64'hffff_ffff_ffff_8000;
+      check_composition();
+      operand_a = 64'hffff_ffff_ffff_ffff;
+      operand_b = 64'hffff_ffff_ffff_ffff;
+      check_composition();
+      operand_a = 64'h8000_8000_8000_8000;
+      operand_b = operand_a;
+      check_composition();
+      operand_a = 64'h7fff_7fff_7fff_7fff;
+      operand_b = operand_a;
+      check_composition();
+      for (integer trial = 0; trial < 10000; trial++) begin
+        operand_a = {$urandom, $urandom};
+        operand_b = {$urandom, $urandom};
+        check_composition();
+      end
+    end
+    $display("TB_NPU_MATRIX_WIDTH_CONTRACT_PASS checks=%0d", checks);
+    $finish;
+  end
+endmodule
