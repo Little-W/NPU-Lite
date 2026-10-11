@@ -3566,3 +3566,27 @@ XC7A200T-3、Default、threads=2、8 ns 时钟约束的独立叶模块综合均�
 WNS/WHS 报告为 NA，不能据此宣称 125 MHz 时序通过。
 证据 `.work/matrix_profile_write_ab_20261011/`。此反例再次表明小模块层级吸收数字
 与独立综合面积不能混用，也不能假定显式 one-hot/掩码写法一定省 LUT。
+
+### 2026-10-11 Scalar 重量化完整乘积位宽收紧
+
+数学范围证明 INT64×UINT32 的完整乘积落在 (-2^95,2^95)，将通用 scalar datapath 的
+product、magnitude、右移 quotient、rounded magnitude 四处由 128 bit 收紧为 96 bit。
+保留原 128-bit 左移/溢出判断，以及公开 128-bit product 的符号扩展；不减少 PE、不改变
+全部 256 种 signed shift 编码和四种 rounding mode，不裁剪通用算子。
+
+远端实际新旧 datapath 的 8,192 组逐级结果对照通过，覆盖 INT64/UINT32 最值与随机输入，
+同时比较 product、shifted、最终输出、写数据和 strobe。基线/候选的完整 Matrix 回归均退出 0。
+此前回归因模块拆分后 TB 的诊断层级路径过时而编译失败；修正该单行诊断后，两个版本均通过，
+没有用候选通过来掩盖基线失败。
+
+完整通用 Matrix/Vector、Default、XC7A200T FBG484-3、125 MHz、uncertainty=0.200 ns、
+threads=2，**43,769→43,671 LUT（-98），37,316→37,222 FF（-94）**；DSP、BRAM 与 LUTRAM
+不变。Setup WNS **+0.034→+0.034 ns**，TNS 均为 0；hold WHS 均为 -0.011 ns、
+THS 均为 -0.171 ns、16 个失败端点。该项面积正向，纳入生产 RTL，但不是整体时序验收通过。
+证据 `.work/matrix_scalar_width_ab_20261011/`；源文件 SHA、配置、完整报告与退出状态均保留。
+
+同一 125 MHz Complex 的 AreaOptimized_high 对照随后完成：**46,974→42,800 LUT**，
+FF 29,497→28,893，LUTRAM 446→150；setup WNS **-0.170→-1.970 ns**、
+TNS -3.116→-215.607 ns、失败端点 39→555。Hold 转正 +0.010 ns，仍不能补偿 setup 失败。
+它与 Matrix 的 area directive 一样仅记录工具权衡，默认 directive 不变。
+证据 `.work/ooc_125mhz_20261011/complex_area/`，综合退出 0。

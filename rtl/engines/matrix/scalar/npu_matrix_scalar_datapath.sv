@@ -84,16 +84,19 @@ module npu_matrix_scalar_datapath (
   logic signed [64:0] requant_high_product_q;
   logic [63:0] requant_low_product_q;
   logic requant_mul_phase_q;
-  logic signed [127:0] requant_product_q;
+  // INT64 × UINT32 的完整有符号乘积位于 [-2^95, 2^95)，96 位足够。
+  // 右移前绝对值、右移商和舍入后绝对值同样不超过该范围；
+  // 左移与最终溢出判断仍保留 128 位，保持 signed shift=-128..127 的截断语义。
+  logic signed [95:0] requant_product_q;
   logic requant_negative_q;
   logic signed [7:0] requant_shift_q;
   logic [1:0] requant_round_q;
-  logic [127:0] requant_magnitude_q;
-  logic [127:0] requant_quotient_q;
+  logic [95:0] requant_magnitude_q;
+  logic [95:0] requant_quotient_q;
   logic requant_guard_q;
   logic requant_sticky_q;
   logic requant_increment_q;
-  logic [127:0] requant_rounded_magnitude_q;
+  logic [95:0] requant_rounded_magnitude_q;
   logic signed [127:0] requant_shifted_q;
   logic signed [63:0] requant_narrow_q;
   logic [39:0] requant_entry_q;
@@ -144,7 +147,8 @@ module npu_matrix_scalar_datapath (
   wire [7:0] requant_shift_amount = requant_shift_q[7] ?
     (~$unsigned(requant_shift_q) + 8'd1) : $unsigned(requant_shift_q);
   wire [127:0] requant_shift_operand = requant_shift_q <= 0 ?
-    reverse_bits($unsigned(requant_product_q)) : requant_magnitude_q;
+    reverse_bits({{32{requant_product_q[95]}}, requant_product_q}) :
+    {32'd0, requant_magnitude_q};
   wire [129:0] requant_shift_jam =
     shift_right_jam(requant_shift_operand, requant_shift_amount[6:0]);
   wire [127:0] requant_shift_left_result = requant_shift_amount[7] ?
@@ -195,7 +199,7 @@ module npu_matrix_scalar_datapath (
   assign requant_mul_phase_o = requant_mul_phase_q;
   assign requant_shift_positive_o = requant_shift_q > 0;
   assign epilogue_clip_overflow_o = epilogue_clip_overflow;
-  assign requant_product_o = requant_product_q;
+  assign requant_product_o = {{32{requant_product_q[95]}}, requant_product_q};
   assign epilogue_value_o = epilogue_value_q;
 
   logic signed [$bits(requant_high_product_q)-1:0] requant_high_product_d;
@@ -329,7 +333,7 @@ module npu_matrix_scalar_datapath (
         if (requant_shift_q <= 0)
           requant_shifted_d = $signed(requant_shift_left_result);
         else begin
-          requant_quotient_d = requant_shift_jam[129:2];
+          requant_quotient_d = requant_shift_jam[97:2];
           requant_guard_d = requant_shift_jam[1];
           requant_sticky_d = requant_shift_jam[0];
         end
@@ -352,12 +356,12 @@ module npu_matrix_scalar_datapath (
 
       if (requant_increment_i)
         requant_rounded_magnitude_d =
-          requant_quotient_q + {{127{1'b0}}, requant_increment_q};
+          requant_quotient_q + {{95{1'b0}}, requant_increment_q};
 
       if (requant_sign_i)
         requant_shifted_d = requant_negative_q ?
-          -$signed(requant_rounded_magnitude_q) :
-          $signed(requant_rounded_magnitude_q);
+          -$signed({32'd0, requant_rounded_magnitude_q}) :
+          $signed({32'd0, requant_rounded_magnitude_q});
 
       if (requant_narrow_i) begin
         if (requant_shifted_q[127:64] !=
