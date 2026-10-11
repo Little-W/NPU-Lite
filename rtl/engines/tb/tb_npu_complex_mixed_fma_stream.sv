@@ -87,11 +87,11 @@ module tb_npu_complex_mixed_fma_stream #(parameter bit SHARE_FMA = 1'b0);
     .m_valid_o(pipe_valid),.m_ready_i(pipe_ready),
     .m_result_o(pipe_result),.m_tag_o(pipe_tag)
   );
-  assign fma_core_eligible=shared_fma.u_fma.s_valid_i;
-  assign fma_core_issue=shared_fma.u_fma.s_valid_i &&
-      shared_fma.u_fma.advance;
-  assign fma_core_result=shared_fma.u_fma.m_valid_o &&
-      shared_fma.u_fma.m_ready_i;
+  assign fma_core_eligible=shared_fma.u_fma.u_arithmetic.s_valid_i;
+  assign fma_core_issue=shared_fma.u_fma.u_arithmetic.s_valid_i &&
+      shared_fma.u_fma.u_arithmetic.s_ready_o;
+  assign fma_core_result=shared_fma.u_fma.u_arithmetic.m_valid_o &&
+      shared_fma.u_fma.u_arithmetic.m_ready_i;
   for(genvar i=0;i<2;i++) begin : g_result
     npu_sync_fifo #(.WIDTH(87),.DEPTH(2),.CUT_READY(1'b1),.CIRCULAR_DEPTH2(1'b1)) fifo (
       .clk_i(clk),.reset_n(reset_n),.clear_i(task_ready),
@@ -201,6 +201,7 @@ module tb_npu_complex_mixed_fma_stream #(parameter bit SHARE_FMA = 1'b0);
   task automatic run(input integer kind,input integer n);
     integer bytes,cycles,requests,fma_issues,fma_results,core_issues,core_results;
     integer core_eligible,output_gap,max_output_gap,last_output_cycle;
+    integer first_core_issue,last_core_issue;
     begin
       @(negedge clk);fp16=kind!=0;fixed_mode=kind==2;
       bytes=kind==0?4:2;row_stride=20'(bytes*256);
@@ -213,6 +214,7 @@ module tb_npu_complex_mixed_fma_stream #(parameter bit SHARE_FMA = 1'b0);
         end
       task_valid=1;@(negedge clk);task_valid=0;
       cycles=0;requests=0;fma_issues=0;fma_results=0;core_issues=0;core_results=0;
+      first_core_issue=-1;last_core_issue=-1;
       core_eligible=0;output_gap=0;max_output_gap=0;last_output_cycle=-1;
       while(!done_valid && cycles<30000) begin
         @(posedge clk);cycles++;
@@ -221,8 +223,11 @@ module tb_npu_complex_mixed_fma_stream #(parameter bit SHARE_FMA = 1'b0);
         if(|(fv&fr)) fma_issues++;
         if(fma_core_eligible) begin
           core_eligible++;
-          if(fma_core_issue)
+          if(fma_core_issue) begin
             core_issues++;
+            if(first_core_issue<0)first_core_issue=cycles;
+            last_core_issue=cycles;
+          end
         end
         if(fma_core_result) core_results++;
         if(|(mv&mr)) begin
@@ -243,6 +248,10 @@ module tb_npu_complex_mixed_fma_stream #(parameter bit SHARE_FMA = 1'b0);
                      : (kind==0?32'h40400000:kind==1?32'h4200:32'd48)))
             $fatal(1,"mixed stream kind=%0d n=%0d row=%0d lane=%0d",kind,n,r,lane);
       $display("MIXED_STREAM kind=%0d length=%0d rows=4 cycles=%0d requests=%0d fma_issues=%0d fma_results=%0d core_issues=%0d core_results=%0d core_eligible=%0d max_output_gap=%0d stall=%0d",kind,n,cycles,requests,fma_issues,fma_results,core_issues,core_results,core_eligible,max_output_gap,stall_mode);
+      if(core_issues!=core_results)$fatal(1,"physical issue/result accounting mismatch");
+      $display("MIXED_PHYSICAL_UTIL kind=%0d length=%0d stall=%0d issues=%0d results=%0d issue_span=%0d task_cycles=%0d issue_span_pct=%0d task_pct=%0d",
+        kind,n,stall_mode,core_issues,core_results,last_core_issue-first_core_issue+1,
+        cycles,core_issues*100/(last_core_issue-first_core_issue+1),core_issues*100/cycles);
       @(negedge clk);
     end
   endtask

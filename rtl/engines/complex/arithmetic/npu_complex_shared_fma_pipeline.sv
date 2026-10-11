@@ -64,7 +64,7 @@ module npu_complex_shared_fma_pipeline (
   assign m_valid_o[1]=response_valid && response_tag[23];
   assign m_result_o={result,result};
   assign m_tag_o={response_tag[22:0],response_tag[22:0]};
-  npu_mixed_fma_pipeline #(.TAG_WIDTH(24)) u_fma (
+  npu_mixed_fma_word_pipeline #(.TAG_WIDTH(24)) u_fma (
     .clk_i(clk_i),.reset_n(reset_n),.clear_i(clear_i),
     .s_valid_i(request_valid),.s_ready_o(request_ready),
     .s_fp16_i(selected_head.fp16),

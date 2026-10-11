@@ -79,6 +79,7 @@ rtl/engines/complex/control/npu_complex_controller.sv
 rtl/engines/complex/arithmetic/npu_complex_datapath.sv
 rtl/engines/complex/arithmetic/npu_mixed_fma_helpers_pkg.sv
 rtl/engines/complex/arithmetic/npu_mixed_fma_pipeline.sv
+rtl/engines/complex/arithmetic/npu_mixed_fma_word_pipeline.sv
 rtl/engines/complex/arithmetic/npu_fp32_add_pipeline.sv
 rtl/engines/complex/arithmetic/npu_complex_shared_fma_pipeline.sv
 rtl/engines/complex/arithmetic/npu_complex_fma_lane_pkg.sv

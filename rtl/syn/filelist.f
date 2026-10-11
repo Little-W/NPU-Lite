@@ -101,6 +101,7 @@ rtl_snapshot/engines/complex/descriptor/npu_complex_qparam_validation.sv
 rtl_snapshot/engines/complex/control/npu_complex_route_decode.sv
 rtl_snapshot/engines/complex/arithmetic/npu_complex_datapath.sv
 rtl_snapshot/engines/complex/arithmetic/npu_mixed_fma_pipeline.sv
+rtl_snapshot/engines/complex/arithmetic/npu_mixed_fma_word_pipeline.sv
 rtl_snapshot/engines/complex/arithmetic/npu_fp32_add_pipeline.sv
 rtl_snapshot/engines/complex/arithmetic/npu_complex_shared_fma_pipeline.sv
 rtl_snapshot/engines/complex/arithmetic/npu_complex_fma_lane_pkg.sv

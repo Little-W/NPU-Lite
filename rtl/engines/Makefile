@@ -103,6 +103,7 @@ COMPLEX_SRCS := \
 	complex/arithmetic/npu_complex_datapath.sv \
 	complex/arithmetic/npu_mixed_fma_helpers_pkg.sv \
 	complex/arithmetic/npu_mixed_fma_pipeline.sv \
+	complex/arithmetic/npu_mixed_fma_word_pipeline.sv \
 	complex/arithmetic/npu_fp32_add_pipeline.sv \
 	complex/arithmetic/npu_complex_shared_fma_pipeline.sv \
 	complex/arithmetic/npu_complex_fma_lane_pkg.sv \
@@ -151,7 +152,7 @@ COMPLEX_SRCS := \
 	outer-pe-packed outer-pe-w4a8-compact matrix-w4a8-lane-width matrix-width-contract matrix-quant-output-width matrix-segmented-adder vector vector-fast vector-serial complex \
 	complex-input-cache complex-rope-pipeline complex-rope-stream fp32-add-pipeline \
 	fp32-mul-pipeline mixed-fma-pipeline complex-fp32-mac-stream \
-	complex-online-softmax-pv complex-mixed-fma-stream complex-shared-fma-stream complex-throughput complex-scalar-add-equivalence complex-task-modes dma-axis-rx-stream eth-udp-parser \
+	complex-online-softmax-pv complex-mixed-fma-stream complex-shared-fma-stream complex-throughput complex-scalar-add-equivalence complex-task-modes mixed-fma-word-pipeline dma-axis-rx-stream eth-udp-parser \
 	mv-infra mv-bypass-cache matrix-direct-array-w4a8-profile \
 	mv-l1-request-fifo mv-engine mv-infra-lint clean
 
@@ -176,7 +177,7 @@ complex-mixed-fma-stream:
 		--top-module tb_npu_complex_mixed_fma_stream \
 		--Mdir $(OBJ_ROOT)/complex-mixed-fma-stream \
 		$(PKG) complex/arithmetic/npu_mixed_fma_helpers_pkg.sv ../common/npu_sync_sdp_ram.sv ../common/npu_sync_fifo.sv \
-		complex/arithmetic/npu_mixed_fma_pipeline.sv complex/arithmetic/npu_complex_shared_fma_pipeline.sv \
+		complex/arithmetic/npu_mixed_fma_pipeline.sv complex/arithmetic/npu_mixed_fma_word_pipeline.sv complex/arithmetic/npu_complex_shared_fma_pipeline.sv \
 		complex/streams/npu_complex_mixed_fma_stream.sv \
 		tb/npu_pipelined_memory_model.sv tb/tb_npu_complex_mixed_fma_stream.sv
 	$(OBJ_ROOT)/complex-mixed-fma-stream/Vtb_npu_complex_mixed_fma_stream
@@ -188,7 +189,7 @@ complex-shared-fma-stream:
 		--top-module tb_npu_complex_mixed_fma_stream -GSHARE_FMA=1 \
 		--Mdir $(OBJ_ROOT)/complex-shared-fma-stream \
 		$(PKG) complex/arithmetic/npu_mixed_fma_helpers_pkg.sv ../common/npu_sync_sdp_ram.sv ../common/npu_sync_fifo.sv \
-		complex/arithmetic/npu_mixed_fma_pipeline.sv complex/arithmetic/npu_complex_shared_fma_pipeline.sv \
+		complex/arithmetic/npu_mixed_fma_pipeline.sv complex/arithmetic/npu_mixed_fma_word_pipeline.sv complex/arithmetic/npu_complex_shared_fma_pipeline.sv \
 		complex/streams/npu_complex_mixed_fma_stream.sv \
 		tb/npu_pipelined_memory_model.sv tb/tb_npu_complex_mixed_fma_stream.sv
 	$(OBJ_ROOT)/complex-shared-fma-stream/Vtb_npu_complex_mixed_fma_stream
@@ -775,3 +776,15 @@ complex-task-modes:
 		complex/control/npu_complex_task_mode_registers.sv \
 		tb/tb_npu_complex_task_mode_registers.sv
 	$(OBJ_ROOT)/complex-task-modes/Vtb_npu_complex_task_mode_registers
+
+# 固定 64-bit 字接口、物理分片流水和旧四 lane 数值合同的实际对照。
+mixed-fma-word-pipeline:
+	mkdir -p $(OBJ_ROOT)
+	$(VERILATOR) $(VFLAGS) --assert -O3 -CFLAGS -O3 -j 8 \
+		--top-module tb_npu_mixed_fma_word_pipeline \
+		--Mdir $(OBJ_ROOT)/mixed-fma-word-pipeline \
+		complex/arithmetic/npu_mixed_fma_helpers_pkg.sv \
+		complex/arithmetic/npu_mixed_fma_pipeline.sv \
+		complex/arithmetic/npu_mixed_fma_word_pipeline.sv \
+		tb/tb_npu_mixed_fma_word_pipeline.sv
+	$(OBJ_ROOT)/mixed-fma-word-pipeline/Vtb_npu_mixed_fma_word_pipeline
