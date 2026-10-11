@@ -102,9 +102,9 @@ module npu_matrix_outer_pe #(
   npu_matrix_accum_add_word_t contribution_comb;
   logic signed [24:0] w4a8_folded_contribution;
 
-  /* Keep the 64 logical accumulation contexts explicitly grouped as four
-   * 16-entry banks. Each independent read port still selects any legal
-   * context. Smaller standalone PE configurations remain a single bank. */
+  // 64 个逻辑上下文组织为四个 16-entry bank，较小配置使用单个 bank。
+  // 64-context 流水 BRAM 版四个读出口分别固定对应 bank 0/1/2/3，
+  // 各读地址低四位选择该 bank 的 slot；寄存器版则使用完整 context 地址。
   localparam int unsigned ACCUM_CONTEXTS_PER_BANK =
     (ACCUM_CONTEXTS == 64) ? 16 : ACCUM_CONTEXTS;
   localparam int unsigned ACCUM_CONTEXT_BANKS =
@@ -626,22 +626,32 @@ module npu_matrix_outer_pe #(
     end
   endgenerate
 
-  /* Normalize the private segmented state only at the result boundary, then
-   * add the independent old-C seed. */
+  // 在公共 48-bit 结果边界合并私有累加 lane，再加入旧 C seed。
+  // 通用寄存器配置每 lane 为 32 bit，W4A8-only 为 24 bit；
+  // 读取切片必须与存储位宽一致，不能将两个 24-bit lane 按 32-bit 切开。
+  // compact/folded 配置直接读折叠状态，不消费下面的 lane 合并值。
   always @* begin
 
     int8_total =
-      $signed({read_lane_accum[31], read_lane_accum[31:0]}) +
-      $signed({read_lane_accum[63], read_lane_accum[63:32]});
+      $signed({{(33-ACCUM_LANE_BITS){read_lane_accum[ACCUM_LANE_BITS-1]}},
+               read_lane_accum[ACCUM_LANE_BITS-1:0]}) +
+      $signed({{(33-ACCUM_LANE_BITS){read_lane_accum[2*ACCUM_LANE_BITS-1]}},
+               read_lane_accum[2*ACCUM_LANE_BITS-1:ACCUM_LANE_BITS]});
     alt_int8_total =
-      $signed({read_alt_lane_accum[31], read_alt_lane_accum[31:0]}) +
-      $signed({read_alt_lane_accum[63], read_alt_lane_accum[63:32]});
+      $signed({{(33-ACCUM_LANE_BITS){read_alt_lane_accum[ACCUM_LANE_BITS-1]}},
+               read_alt_lane_accum[ACCUM_LANE_BITS-1:0]}) +
+      $signed({{(33-ACCUM_LANE_BITS){read_alt_lane_accum[2*ACCUM_LANE_BITS-1]}},
+               read_alt_lane_accum[2*ACCUM_LANE_BITS-1:ACCUM_LANE_BITS]});
     third_int8_total =
-      $signed({read_third_lane_accum[31], read_third_lane_accum[31:0]}) +
-      $signed({read_third_lane_accum[63], read_third_lane_accum[63:32]});
+      $signed({{(33-ACCUM_LANE_BITS){read_third_lane_accum[ACCUM_LANE_BITS-1]}},
+               read_third_lane_accum[ACCUM_LANE_BITS-1:0]}) +
+      $signed({{(33-ACCUM_LANE_BITS){read_third_lane_accum[2*ACCUM_LANE_BITS-1]}},
+               read_third_lane_accum[2*ACCUM_LANE_BITS-1:ACCUM_LANE_BITS]});
     fourth_int8_total =
-      $signed({read_fourth_lane_accum[31], read_fourth_lane_accum[31:0]}) +
-      $signed({read_fourth_lane_accum[63], read_fourth_lane_accum[63:32]});
+      $signed({{(33-ACCUM_LANE_BITS){read_fourth_lane_accum[ACCUM_LANE_BITS-1]}},
+               read_fourth_lane_accum[ACCUM_LANE_BITS-1:0]}) +
+      $signed({{(33-ACCUM_LANE_BITS){read_fourth_lane_accum[2*ACCUM_LANE_BITS-1]}},
+               read_fourth_lane_accum[2*ACCUM_LANE_BITS-1:ACCUM_LANE_BITS]});
 
     normalized_value = read_seed;
     alt_normalized_value = read_alt_seed;
@@ -726,7 +736,7 @@ module npu_matrix_outer_pe #(
         if (!reset_n) begin
           for (integer bank = 0; bank < ACCUM_CONTEXT_BANKS; bank++)
             for (integer ctx = 0; ctx < ACCUM_CONTEXTS_PER_BANK; ctx++) begin
-              lane_accum_q[bank][ctx] <= 64'd0;
+              lane_accum_q[bank][ctx] <= '0;
               seed_q[bank][ctx] <= 48'sd0;
             end
           product_dtype_q <= NPU_DTYPE_INT8;
@@ -736,17 +746,17 @@ module npu_matrix_outer_pe #(
         end else if (accum_clear_i) begin
           for (integer bank = 0; bank < ACCUM_CONTEXT_BANKS; bank++)
             for (integer ctx = 0; ctx < ACCUM_CONTEXTS_PER_BANK; ctx++) begin
-              lane_accum_q[bank][ctx] <= 64'd0;
+              lane_accum_q[bank][ctx] <= '0;
               seed_q[bank][ctx] <= 48'sd0;
             end
           product_valid_q <= 1'b0;
         end else if (accum_load_i) begin
-          lane_accum_q[write_context_bank][write_context_slot] <= 64'd0;
+          lane_accum_q[write_context_bank][write_context_slot] <= '0;
           seed_q[write_context_bank][write_context_slot] <=
             accum_load_value_i[SEED_BITS-1:0];
           product_valid_q <= 1'b0;
         end else if (output_shift_i) begin
-          lane_accum_q[write_context_bank][write_context_slot] <= 64'd0;
+          lane_accum_q[write_context_bank][write_context_slot] <= '0;
           seed_q[write_context_bank][write_context_slot] <=
             output_shift_value_i[SEED_BITS-1:0];
           product_valid_q <= 1'b0;

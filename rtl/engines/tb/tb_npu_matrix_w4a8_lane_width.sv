@@ -1,0 +1,137 @@
+`timescale 1ns/1ps
+
+// 用完整 INT8×INT4 dot 验证私有累加 lane 到公共 48-bit 结果的转换，
+// 不在 golden 中复制 DUT 的分片乘法、lane 打包或符号扩展。
+module npu_matrix_w4a8_lane_width_check #(
+  parameter int CONTEXTS = 1,
+  parameter bit PRODUCT_PIPE = 0
+) (
+  input logic clk_i,
+  output logic done_o
+);
+  import npu_engine_pkg::*;
+  localparam int CONTEXT_W = CONTEXTS <= 1 ? 1 : $clog2(CONTEXTS);
+  logic reset_n = 0, clear = 0, load = 0, shift = 0, step = 0;
+  logic [CONTEXT_W-1:0] control_context = '0, read_context = '0;
+  npu_matrix_pe_operand_t a = '0;
+  npu_matrix_pe_weight_operand_t b = '0;
+  npu_matrix_accum_result_t seed = '0, shifted_seed = '0;
+  wire signed [47:0] result, result_alt, result_third, result_fourth;
+  wire [191:0] bank_results = {result_fourth, result_third, result_alt, result};
+  wire pending;
+  longint signed expected [0:CONTEXTS-1];
+  longint signed dot;
+  integer checks = 0;
+
+  npu_matrix_outer_pe #(
+    .W4A8_ONLY(1), .PIPELINED_PRODUCT(PRODUCT_PIPE), .ACCUM_CONTEXTS(CONTEXTS)
+  ) dut (
+    .clk_i(clk_i), .reset_n(reset_n), .accum_clear_i(clear), .accum_load_i(load),
+    .accum_control_context_i(control_context), .accum_read_context_i(read_context),
+    .accum_read_alt_context_i(read_context), .accum_read_third_context_i(read_context),
+    .accum_read_fourth_context_i(read_context), .accum_load_value_i(seed),
+    .output_shift_i(shift), .output_shift_value_i(shifted_seed), .step_valid_i(step),
+    .dtype_i(NPU_DTYPE_INT8), .w4a8_i(1'b1), .w6a8_i(1'b0),
+    .operand_a_i(a), .operand_b_i(b), .accum_o(result), .accum_alt_o(result_alt),
+    .accum_third_o(result_third), .accum_fourth_o(result_fourth),
+    .pipeline_pending_o(pending)
+  );
+
+  task automatic check_context(input integer ctx);
+    @(negedge clk_i); read_context = CONTEXT_W'(ctx);
+    // 覆盖 BRAM 的同步读口和最后写入旁路；寄存器版也使用同一读出合同。
+    repeat (3) @(negedge clk_i);
+    if (CONTEXTS == 64 && PRODUCT_PIPE) begin
+      // BRAM 配置的四个读出口分别固定对应四个 bank，地址选择各 bank 的 slot。
+      for (integer bank = 0; bank < 4; bank++)
+        if (bank_results[bank*48 +: 48] !== expected[bank*16 + ctx%16][47:0])
+          $fatal(1, "W4A8 bank read bank=%0d slot=%0d expected=%0d got=%0d",
+                 bank, ctx%16, expected[bank*16 + ctx%16],
+                 $signed(bank_results[bank*48 +: 48]));
+    end else if (result !== expected[ctx][47:0] ||
+                 result_alt !== result || result_third !== result || result_fourth !== result)
+      $fatal(1, "W4A8 lane width contexts=%0d pipe=%0d ctx=%0d expected=%0d got=%0d",
+             CONTEXTS, PRODUCT_PIPE, ctx, expected[ctx], result);
+    if (pending) $fatal(1, "W4A8 product pipeline did not drain");
+    checks++;
+  endtask
+
+  initial begin
+    done_o = 0;
+    if ($bits(dut.operand_a_i) + $bits(dut.operand_b_i) != 96 ||
+        $bits(dut.accum_o) != 48 || $bits(dut.accum_load_value_i) != 48)
+      $fatal(1, "W4A8 configuration changed the shared port capacity");
+    repeat (3) @(negedge clk_i); reset_n = 1;
+    @(negedge clk_i); clear = 1;
+    @(negedge clk_i); clear = 0;
+    for (integer ctx = 0; ctx < CONTEXTS; ctx++) begin
+      @(negedge clk_i); control_context = CONTEXT_W'(ctx); load = 1;
+      // W4A8-only 的 C seed 合同为符号扩展的 INT32，包含两个边界。
+      case (ctx % 4)
+        0: seed = 0;
+        1: seed = -48'sd2147483648;
+        2: seed = 48'sd2147483647;
+        3: seed = -48'sd1234567;
+      endcase
+      expected[ctx] = $signed(seed);
+    end
+    @(negedge clk_i); load = 0;
+    for (integer round_index = 0; round_index < 32; round_index++) begin
+      for (integer ctx = 0; ctx < CONTEXTS; ctx++) begin
+        @(negedge clk_i); control_context = CONTEXT_W'(ctx);
+        case (round_index)
+          0: begin a = 64'h0101010101010101; b = 32'h11111111; end
+          1: begin a = 64'h8080808080808080; b = 32'h88888888; end
+          2: begin a = 64'h8080808080808080; b = 32'h77777777; end
+          3: begin a = 64'hffffffffffffffff; b = 32'h11111111; end
+          4: begin a = 64'h7f7f7f7f80808080; b = 32'h88888888; end
+          default: begin a = {$urandom, $urandom}; b = $urandom; end
+        endcase
+        dot = 0;
+        for (integer lane = 0; lane < 8; lane++)
+          dot += longint'($signed(a[lane*8 +: 8])) *
+                 longint'($signed(b[lane*4 +: 4]));
+        expected[ctx] += dot;
+        step = 1;
+        @(negedge clk_i); step = 0;
+        repeat (3) @(negedge clk_i);
+        check_context(ctx);
+      end
+    end
+    for (integer ctx = 0; ctx < CONTEXTS; ctx++) begin
+      @(negedge clk_i); control_context = CONTEXT_W'(ctx); shift = 1;
+      shifted_seed = 48'($signed(32'($urandom)));
+      expected[ctx] = $signed(shifted_seed);
+    end
+    @(negedge clk_i); shift = 0;
+    for (integer ctx = 0; ctx < CONTEXTS; ctx++) check_context(ctx);
+    @(negedge clk_i); clear = 1;
+    @(negedge clk_i); clear = 0;
+    for (integer ctx = 0; ctx < CONTEXTS; ctx++) expected[ctx] = 0;
+    for (integer ctx = 0; ctx < CONTEXTS; ctx++) check_context(ctx);
+    $display("W4A8_LANE_WIDTH_PASS contexts=%0d pipe=%0d checks=%0d",
+             CONTEXTS, PRODUCT_PIPE, checks);
+    done_o = 1;
+  end
+endmodule
+
+module tb_npu_matrix_w4a8_lane_width;
+  logic clk = 0;
+  wire [5:0] done;
+  always #5 clk = ~clk;
+  for (genvar cfg = 0; cfg < 6; cfg++) begin : g_config
+    localparam int CTX = cfg/2 == 0 ? 1 : cfg/2 == 1 ? 4 : 64;
+    npu_matrix_w4a8_lane_width_check #(
+      .CONTEXTS(CTX), .PRODUCT_PIPE(cfg % 2 != 0)
+    ) check_width (.clk_i(clk), .done_o(done[cfg]));
+  end
+  initial begin
+    wait (&done);
+    $display("TB_NPU_MATRIX_W4A8_LANE_WIDTH_PASS configurations=6 checks=4692");
+    $finish;
+  end
+  initial begin
+    #1000000;
+    $fatal(1, "W4A8 lane width test timeout");
+  end
+endmodule

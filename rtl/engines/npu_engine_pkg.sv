@@ -7,7 +7,8 @@ package npu_engine_pkg;
   typedef logic [3:0] npu_matrix_cell_operand4_t;
   typedef logic [7:0] npu_matrix_cell_operand8_t;
   // A 在 W4A8 下含八个激活 byte；B 在所有模式下最多含 32-bit 权重。
-  // 同一 PE 的有效输入载荷固定为 64+32=96 bit，等于八叶的 8×(4+8)。
+  // 同一 PE 的输入端口容量固定为 64+32=96 bit，等于八叶的 8×(4+8)。
+  // 较高精度通过切片广播复用叶，独立有效输入量不必占满整个端口。
   typedef logic [63:0] npu_matrix_pe_operand_t;
   typedef logic [31:0] npu_matrix_pe_weight_operand_t;
   typedef logic [11:0] npu_matrix_cell_product_t;

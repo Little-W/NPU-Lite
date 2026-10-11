@@ -262,3 +262,58 @@ W16A16 的 A 高 48 bit 与 B 高 16 bit。两次实际 DUT 求值的八叶输�
 `.work/matrix_precision_payload_invariance_20261011/`。这是端口与数值合同验收，未新增
 生产算术电路，也未新增 LUT、时序或持续吞吐结论。后续面积改动仍必须通过完整 OOC，
 不能因切片数更整齐而忽略进位、符号解释或时序失败。
+
+
+## 11. 私有累加 lane 与公共端口的实际匹配缺陷
+
+本轮进一步检查参数化 PE 的读出路径，发现此前端口容量检查没有覆盖的一处数值缺陷：
+`W4A8_ONLY=1` 且不满足 `ACCUM_CONTEXTS=64 && PIPELINED_PRODUCT=1` 时，内部将两个
+signed 24-bit lane 紧排为 48 bit，但归一化逻辑仍按 `[31:0]` 和 `[63:32]` 两个 signed
+32-bit lane 拆分。公共输出端口虽然同为 48 bit，内部格式解释却不一致。
+
+远端冻结旧 RTL 的实际测试中，A 为八个 byte `1`、B 为八个 nibble `1`、seed 为 0：
+
+$$
+P=\sum_{i=0}^{7}1\times1=8,\qquad
+L_0=L_1=4,\qquad S=L_0+(L_1\ll24)=\texttt{0x04000004}.
+$$
+
+旧逻辑把低 32 bit 整体当作一个 lane，输出 **67,108,868** 而不是 **8**。这不是舍入误差，
+而是 lane 边界读错；正式通用 Direct 的 48-bit folded 状态没有采用该错误分支。
+
+修正后，读出切片直接取内部 `ACCUM_LANE_BITS`，对每条 lane 独立符号扩展后相加：
+
+$$
+P=\operatorname{sext}_{33}(S[b-1:0])+
+  \operatorname{sext}_{33}(S[2b-1:b]),\qquad
+b=\begin{cases}24,&\text{W4A8-only 非 compact},\\32,&\text{通用寄存器配置}.\end{cases}
+$$
+
+最后按原合同与 seed 相加，经公共 signed 48-bit 端口读出。compact/folded 配置继续直接
+读取折叠状态。reset/clear/load/shift 对私有状态的清零改为 `'0`，避免对 48-bit 状态使用
+固定 64-bit 常量。修改不增加乘法器、流水级或输出端口，也不调整指令及面板 ABI。
+
+新增 `matrix-w4a8-lane-width` 验收覆盖 1、4、64 个上下文与组合/流水产品的六种配置，
+golden 直接使用完整 INT8×INT4 dot 和 INT32 seed；覆盖正负极值、随机输入、seed/shift、
+clear、四个读出口和固定 96-bit 输入/48-bit 输出容量。64-context 流水版的四个出口分别
+对应四个 BRAM bank，同一 slot 的四个结果分别核对，不把它们误当成四份重复输出。
+实际测试及源码快照保存在 `.work/matrix_w4a8_lane_width_20261011/`。
+
+物理端口约束保持为：**各模式共享同一个输入容量、同一个部分和容量和同一个结果容量**。
+每 PE 的输入为 96 bit，八叶原始产品为 96 bit，pair 流水为 68 bit，公共单上下文结果为
+48 bit；这些阶段各自跨精度固定，但不同阶段之间允许按正确位权归约或增加累加进位位。
+较高精度完整产品的有效位数减少，不能为填满端口而复制独立输出或增加无用结果存储。
+
+远端最终验收七项均退出 0：六配置 lane 读出共 4,692 次检查；位宽合同含 56,400 个
+完整乘法检查、160,064 个 pair partial 检查和 30,000 个填充位独立性检查；另外通过
+W4A8 compact seed、384 次 full48 seed/overflow/shift、400,000 拍多精度 PE、完整阵列
+上下文及 Matrix 引擎回归。此次为数值一致性修复，无新增 OOC 面积或时序结论。
+
+复现命令（在远端仓库根目录执行）：
+
+```bash
+make -C rtl/engines -j 2 VERILATOR='verilator -j 8' \
+  OBJ_ROOT=/tmp/matrix_lane_width_test TEMP_ROOT=/tmp/matrix_lane_width_tmp \
+  matrix-w4a8-lane-width matrix-width-contract outer-pe-w4a8-compact \
+  matrix-pe-seed-accum outer-pe-packed matrix-array-context matrix
+```
