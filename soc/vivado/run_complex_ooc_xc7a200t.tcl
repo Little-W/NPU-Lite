@@ -47,7 +47,6 @@ set sources [list \
   $root/rtl/engines/complex/arithmetic/npu_complex_fma_lane_pkg.sv \
   $root/rtl/engines/complex/arithmetic/npu_complex_fma_pair_pipeline.sv \
   $root/rtl/engines/complex/arithmetic/npu_complex_fma_pair_share.sv \
-  $root/rtl/engines/complex/streams/npu_complex_fp32_add_stream.sv \
   $root/rtl/engines/complex/streams/npu_complex_fp32_mac_stream.sv \
   $root/rtl/engines/complex/streams/npu_complex_fp32_sum_stream.sv \
   $root/rtl/engines/complex/streams/npu_complex_fp16_sum_stream.sv \

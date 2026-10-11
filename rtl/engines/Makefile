@@ -107,7 +107,6 @@ COMPLEX_SRCS := \
 	complex/arithmetic/npu_complex_fma_lane_pkg.sv \
 	complex/arithmetic/npu_complex_fma_pair_pipeline.sv \
 	complex/arithmetic/npu_complex_fma_pair_share.sv \
-	complex/streams/npu_complex_fp32_add_stream.sv \
 	complex/streams/npu_complex_fp32_mac_stream.sv \
 	complex/streams/npu_complex_fp32_sum_stream.sv \
 	complex/streams/npu_complex_fp16_sum_stream.sv \
@@ -150,7 +149,7 @@ COMPLEX_SRCS := \
 	matrix-cache-credit matrix-array-context matrix-direct-array-verilator \
 	outer-pe-packed outer-pe-w4a8-compact matrix-w4a8-lane-width matrix-width-contract matrix-segmented-adder vector vector-fast vector-serial complex \
 	complex-input-cache complex-rope-pipeline complex-rope-stream fp32-add-pipeline \
-	fp32-mul-pipeline mixed-fma-pipeline complex-fp32-add-stream complex-fp32-mac-stream \
+	fp32-mul-pipeline mixed-fma-pipeline complex-fp32-mac-stream \
 	complex-online-softmax-pv complex-mixed-fma-stream complex-shared-fma-stream complex-throughput complex-scalar-add-equivalence dma-axis-rx-stream eth-udp-parser \
 	mv-infra mv-bypass-cache matrix-direct-array-w4a8-profile \
 	mv-l1-request-fifo mv-engine mv-infra-lint clean
@@ -160,7 +159,7 @@ all: test
 test: dma matrix matrix-array-context matrix-direct-array matrix-cache-credit matrix-requant matrix-group-requant-scale matrix-group-requant-scale-align matrix-group-requant-exec matrix-group-requant-group-pipeline matrix-group-requant-accum-pipeline matrix-group-requant-scale-stream matrix-group-requant-long-group matrix-group-requant-supply-profile matrix-pe-seed-accum matrix-group-requant-desc outer-pe-packed matrix-w4a8-lane-width matrix-width-contract matrix-segmented-adder \
 	vector vector-serial complex complex-input-cache complex-rope-pipeline \
 	complex-rope-stream fp32-add-pipeline fp32-mul-pipeline mixed-fma-pipeline \
-	complex-fp32-add-stream complex-fp32-mac-stream complex-mixed-fma-stream complex-shared-fma-stream complex-throughput complex-scalar-add-equivalence eth-udp-parser mv-infra
+	complex-fp32-mac-stream complex-mixed-fma-stream complex-shared-fma-stream complex-throughput complex-scalar-add-equivalence eth-udp-parser mv-infra
 
 fp32-mul-pipeline:
 	mkdir -p $(OBJ_ROOT)
@@ -637,17 +636,6 @@ fp32-add-pipeline:
 		$(PKG) complex/arithmetic/npu_fp32_add_pipeline.sv \
 		tb/tb_npu_fp32_add_pipeline.sv
 	$(OBJ_ROOT)/fp32-add-pipeline/Vtb_npu_fp32_add_pipeline
-
-complex-fp32-add-stream:
-	mkdir -p $(OBJ_ROOT)
-	$(VERILATOR) $(VFLAGS) --top-module tb_npu_complex_fp32_add_stream \
-		--Mdir $(OBJ_ROOT)/complex-fp32-add-stream \
-		$(PKG) ../common/npu_sync_sdp_ram.sv ../common/npu_sync_fifo.sv \
-		complex/arithmetic/npu_fp32_add_pipeline.sv \
-		complex/streams/npu_complex_fp32_add_stream.sv \
-		tb/npu_pipelined_memory_model.sv \
-		tb/tb_npu_complex_fp32_add_stream.sv
-	$(OBJ_ROOT)/complex-fp32-add-stream/Vtb_npu_complex_fp32_add_stream
 
 complex-fp32-mac-stream:
 	mkdir -p $(OBJ_ROOT)

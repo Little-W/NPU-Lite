@@ -83,7 +83,6 @@ rtl/engines/complex/arithmetic/npu_complex_shared_fma_pipeline.sv
 rtl/engines/complex/arithmetic/npu_complex_fma_lane_pkg.sv
 rtl/engines/complex/arithmetic/npu_complex_fma_pair_pipeline.sv
 rtl/engines/complex/arithmetic/npu_complex_fma_pair_share.sv
-rtl/engines/complex/streams/npu_complex_fp32_add_stream.sv
 rtl/engines/complex/streams/npu_complex_fp32_mac_stream.sv
 rtl/engines/complex/streams/npu_complex_fp32_sum_stream.sv
 rtl/engines/complex/streams/npu_complex_fp16_sum_stream.sv

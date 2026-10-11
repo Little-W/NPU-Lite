@@ -7158,3 +7158,21 @@ PE 公共 A/B 数据入口和单叶产品定宽现在从 package 的 4-bit、8-b
 9,384 次 PE 读出、200,000 组分段加法和实际阵列上下文。三文件展开新声明后的表达式
 等价检查通过。证据在 `.work/matrix_shared_width_derivation_20261011/`；详细设计见
 《Matrix多位宽共享端口与数值边界审查》第 14 节。这是功能/结构整理，无新增面积收益声明。
+
+
+### 2026-10-11：移除 Complex 不可达的独立 FP32 ADD stream
+
+重新检查生产 `npu_complex_task_router`，`fp32_selected_q` 的三处写入均为零，独立 ADD
+stream 永远不能接收任务；FP32 ADD 指令仍由共享 mixed FMA 或兼容控制器处理。因此移除
+该实例、`npu_complex_fp32_add_stream.sv` 及只测试这个过时实现的专用 bench。RTL/SoC
+源清单、Complex OOC 脚本和 engines Makefile 同步清理，生产树已无该模块/bench 引用。
+保留既有内部路由载荷布局，将未使用客户端口固定为空闲值，避免同时改变仲裁和指令接口。
+
+远端最终清理快照以 -O3 执行 `complex`、`complex-throughput`（含 L1 回压）、
+`complex-shared-fma-stream`（含回压），make 退出 0；真实 engine bench 仍校验 FP32 ADD
+数值及其他 Complex 指令。证据为 `.work/complex_unused_add_retire_20261011/`。
+清理后生产 RTL 的有效模块计数为 146，全部不超过 1000 个非注释有效行。
+
+这项清理不计入面积优化收益。此前相同“只删除不可达实例、保留客户端布局”的 125 MHz
+OOC 为 46,977 LUT，较冻结基线 46,974 多 3 LUT，setup WNS 仍为 -0.170 ns；因此没有
+把源码行数下降或不可达实例数量当作 LUT 降幅，也没有宣称整体时序通过。

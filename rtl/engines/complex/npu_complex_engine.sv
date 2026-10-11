@@ -613,54 +613,31 @@ module npu_complex_engine #(
     .l1_rsp_status_i(l1_fabric_rsp.stream_l1_rsp_status)
   );
 
-  npu_complex_fp32_add_stream u_fp32_add_stream (
-    .clk_i(clk_i),
-    .reset_n(reset_n),
-    .task_valid_i(task_router_rsp.fp32_task_valid),
-    .task_ready_o(fp32_task_ready),
-    .desc_valid_i(task_router_rsp.launch_desc_valid_q),
-    .src0_base_i(task_router_rsp.launch_src0_base_q),
-    .src1_base_i(task_router_rsp.launch_src1_base_q),
-    .dst_base_i(task_router_rsp.launch_dst_base_q),
-    .row_stride_i(task_router_rsp.launch_row_stride_q),
-    .length_i(task_router_rsp.launch_length_q),
-    .rows_i(task_router_rsp.launch_rows_q),
-    .done_valid_o(fp32_done_valid),
-    .done_ready_i(task_router_rsp.task_active_q && task_router_rsp.fp32_selected_q && done_ready_i),
-    .done_status_o(fp32_done_status),
-    .done_fault_addr_o(fp32_done_fault_addr),
-    .done_progress_o(fp32_done_progress),
-    .write_intent_o(unused_fp32_write_intent),
-    .write_intent_addr_o(unused_fp32_write_intent_addr),
-    .l1_req_valid_o(fp32_l1_req_valid),
-    .l1_req_ready_i(l1_fabric_rsp.fp32_l1_req_ready),
-    .l1_req_write_o(fp32_l1_req_write),
-    .l1_req_addr_o(fp32_l1_req_addr),
-    .l1_req_wdata_o(fp32_l1_req_wdata),
-    .l1_req_wstrb_o(fp32_l1_req_wstrb),
-    .l1_rsp_valid_i(l1_fabric_rsp.fp32_l1_rsp_valid),
-    .l1_rsp_ready_o(fp32_l1_rsp_ready),
-    .l1_rsp_rdata_i(l1_fabric_rsp.fp32_l1_rsp_rdata),
-    .l1_rsp_status_i(l1_fabric_rsp.fp32_l1_rsp_status),
-    .add0_req_valid_o(fp32_add0_req_valid),
-    .add0_req_ready_i(arithmetic_fabric_rsp.fp32_add0_req_ready),
-    .add0_req_lhs_o(fp32_add0_req_lhs),
-    .add0_req_rhs_o(fp32_add0_req_rhs),
-    .add0_req_tag_o(fp32_add0_req_tag),
-    .add0_rsp_valid_i(arithmetic_fabric_rsp.fp32_add0_rsp_valid),
-    .add0_rsp_ready_o(fp32_add0_rsp_ready),
-    .add0_rsp_result_i(arithmetic_fabric_rsp.fp32_add0_rsp_result),
-    .add0_rsp_tag_i(arithmetic_fabric_rsp.fp32_add0_rsp_tag),
-    .add1_req_valid_o(fp32_add1_req_valid),
-    .add1_req_ready_i(arithmetic_fabric_rsp.fp32_add1_req_ready),
-    .add1_req_lhs_o(fp32_add1_req_lhs),
-    .add1_req_rhs_o(fp32_add1_req_rhs),
-    .add1_req_tag_o(fp32_add1_req_tag),
-    .add1_rsp_valid_i(arithmetic_fabric_rsp.fp32_add1_rsp_valid),
-    .add1_rsp_ready_o(fp32_add1_rsp_ready),
-    .add1_rsp_result_i(arithmetic_fabric_rsp.fp32_add1_rsp_result),
-    .add1_rsp_tag_i(arithmetic_fabric_rsp.fp32_add1_rsp_tag)
-  );
+  // 独立 ADD stream 永远未被选中，FP32 ADD 已由 mixed FMA 处理。
+  // 保留内部路由位布局；未使用客户端口固定为空闲值，不实例化重复算术通路。
+  assign fp32_task_ready = 1'b1;
+  assign fp32_done_valid = '0;
+  assign fp32_done_status = '0;
+  assign fp32_done_fault_addr = '0;
+  assign fp32_done_progress = '0;
+  assign unused_fp32_write_intent = '0;
+  assign unused_fp32_write_intent_addr = '0;
+  assign fp32_l1_req_valid = '0;
+  assign fp32_l1_req_write = '0;
+  assign fp32_l1_req_addr = '0;
+  assign fp32_l1_req_wdata = '0;
+  assign fp32_l1_req_wstrb = '0;
+  assign fp32_l1_rsp_ready = '0;
+  assign fp32_add0_req_valid = '0;
+  assign fp32_add0_req_lhs = '0;
+  assign fp32_add0_req_rhs = '0;
+  assign fp32_add0_req_tag = '0;
+  assign fp32_add0_rsp_ready = '0;
+  assign fp32_add1_req_valid = '0;
+  assign fp32_add1_req_lhs = '0;
+  assign fp32_add1_req_rhs = '0;
+  assign fp32_add1_req_tag = '0;
+  assign fp32_add1_rsp_ready = '0;
 
   npu_complex_fp32_mac_stream u_fp32_mac_stream (
     .clk_i(clk_i),
