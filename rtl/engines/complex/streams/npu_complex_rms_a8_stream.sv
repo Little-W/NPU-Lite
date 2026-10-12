@@ -123,10 +123,10 @@ module npu_complex_rms_a8_stream #(
   logic [30:0] p1_reduce_maximum_q;
   logic [30:0] p0_reduce_maximum;
 
-  logic p2_product_valid_q;
-  logic [12:0] p2_product_group_q;
-  logic [3:0] p2_product_lanes_q;
-  logic signed [31:0] p2_product_q [0:3];
+  wire p2_product_valid_q;
+  wire [12:0] p2_product_group_q;
+  wire [3:0] p2_product_lanes_q;
+  wire signed [31:0] p2_product_q [0:3];
 
   logic tag_s_valid, tag_s_ready, tag_m_valid, tag_m_ready;
   logic [14:0] tag_s_data, tag_m_data;
@@ -200,18 +200,19 @@ module npu_complex_rms_a8_stream #(
   // 三个互斥阶段共用四条 INT16 乘法 lane：读 source 时求平方，
   // 读 gamma 时求归一化乘积，Pass 2 则处理缓存；每拍均可接收下一组。
   logic [63:0] multiply_source, multiply_gamma;
-  logic [63:0] multiply_source_q, multiply_gamma_q;
+  wire pass2_multiply = state_q == ST_PASS2;
   logic multiply_valid_q;
   multiply_tag_t multiply_tag_q;
+  logic signed [31:0] multiply_product_q [0:3];
   wire multiply_ready = !multiply_valid_q || !multiply_tag_q.cache || p2_codes_ready;
   wire multiply_input_valid = pass2_multiply ? cache_read_valid_q :
       (state_q == ST_PASS1 && l1_response_fire && tag_m_valid && l1_rsp_status_i == 0);
-  // 操作数寄存切断 RAM→选择→乘法→abs 的长路径；载荷不复位，有效位控制消费。
+  // 四条乘法 lane 的输出共用现有 Pass 2 载荷寄存，不再增加独立操作数寄存组。
+  // product→abs/max 与 product→scale 分属后级，RAM 路径不会再穿过绝对值进位链。
   always_ff @(posedge clk_i) begin
-    if (multiply_ready && multiply_input_valid) begin
-      multiply_source_q <= multiply_source;
-      multiply_gamma_q <= multiply_gamma;
-    end
+    if (multiply_ready && multiply_input_valid)
+      for (integer lane = 0; lane < 4; lane++)
+        multiply_product_q[lane] <= shared_product[lane];
   end
   always_ff @(posedge clk_i or negedge reset_n) begin
     if (!reset_n) begin
@@ -229,14 +230,20 @@ module npu_complex_rms_a8_stream #(
       end
     end
   end
-  wire pass2_multiply = state_q == ST_PASS2;
+  assign p2_product_valid_q = multiply_valid_q && multiply_tag_q.cache;
+  assign p2_product_group_q = multiply_tag_q.group_index;
+  assign p2_product_lanes_q = multiply_tag_q.lanes;
+  for (genvar lane = 0; lane < 4; lane++) begin : g_product_view
+    assign p2_product_q[lane] = multiply_product_q[lane];
+  end
+
   assign multiply_source = pass2_multiply ? source_cache_read_q :
       (tag_is_gamma ? source_beat_q : l1_rsp_rdata_i);
   assign multiply_gamma = pass2_multiply ? gamma_cache_read_q : l1_rsp_rdata_i;
   wire signed [31:0] shared_product [0:3];
   for (genvar lane = 0; lane < 4; lane++) begin : g_shared_product
-    assign shared_product[lane] = $signed(multiply_source_q[lane*16 +: 16]) *
-                                  $signed(multiply_gamma_q[lane*16 +: 16]);
+    assign shared_product[lane] = $signed(multiply_source[lane*16 +: 16]) *
+                                  $signed(multiply_gamma[lane*16 +: 16]);
   end
 
   integer pair_lane;
@@ -250,7 +257,7 @@ module npu_complex_rms_a8_stream #(
     for (pair_lane = 0; pair_lane < 4; pair_lane = pair_lane + 1) begin
       if (pair_lane < multiply_tag_q.lanes) begin
         pair_product_lane[pair_lane] =
-            shared_product[pair_lane];
+            multiply_product_q[pair_lane];
         pair_magnitude_lane[pair_lane] = pair_product_lane[pair_lane][31]
             ? 31'((~pair_product_lane[pair_lane]) + 1'b1)
             : pair_product_lane[pair_lane][30:0];
@@ -623,8 +630,7 @@ module npu_complex_rms_a8_stream #(
       pass2_write_rsp_q <= 0;
       output_enqueue_q <= 0;
       p1_reduce_valid_q <= 1'b0; p1_reduce_sumsq_q <= 0;
-      p1_reduce_maximum_q <= 0; p2_product_valid_q <= 1'b0;
-      p2_product_group_q <= 0; p2_product_lanes_q <= 0;
+      p1_reduce_maximum_q <= 0;
       scale_product_valid_q <= 1'b0; scale_product_group_q <= 0;
       scale_product_lanes_q <= 0; scale_product_shift_q <= 0;
       quotient_valid_q <= 1'b0; quotient_group_q <= 0;
@@ -634,7 +640,6 @@ module npu_complex_rms_a8_stream #(
       for (reset_lane = 0; reset_lane < 4; reset_lane = reset_lane + 1)
         begin
           source_square_q[reset_lane] <= 0;
-          p2_product_q[reset_lane] <= 0;
           scale_product_q[reset_lane] <= 0;
           quotient_low_q[reset_lane] <= 0;
           quotient_high_nonzero_q[reset_lane] <= 1'b0;
@@ -668,7 +673,6 @@ module npu_complex_rms_a8_stream #(
         p0_reduce_magnitude_q[reset_lane] <= '0;
         source_square_q[reset_lane] <= '0;
       end
-      p2_product_valid_q <= 1'b0;
         scale_product_valid_q <= 1'b0; quotient_valid_q <= 1'b0;
         code_valid_q <= 1'b0;
         progress_q <= 0; fault_addr_q <= 0;
@@ -759,7 +763,7 @@ module npu_complex_rms_a8_stream #(
                 p0_reduce_magnitude_q[lane] <= pair_magnitude_lane[lane];
             end else begin
               for (integer lane = 0; lane < 4; lane++)
-                source_square_q[lane] <= shared_product[lane];
+                source_square_q[lane] <= multiply_product_q[lane];
             end
           end
           p1_reduce_valid_q <= p0_reduce_valid_q;
@@ -796,7 +800,6 @@ module npu_complex_rms_a8_stream #(
                 pass2_cache_issue_q <= 0;
                 cache_read_valid_q <= 1'b0;
                 pass2_write_rsp_q <= 0; output_enqueue_q <= 0;
-                p2_product_valid_q <= 1'b0;
                 state_q <= ST_PASS2;
               end else begin
               math_step_q <= 0; state_q <= ST_INT_TO_FP32_CAPTURE;
@@ -844,8 +847,7 @@ module npu_complex_rms_a8_stream #(
               pass_issue_q <= 0;
               pass2_cache_issue_q <= 0;
               cache_read_valid_q <= 1'b0;
-              pass2_write_rsp_q <= 0; output_enqueue_q <= 0;
-              p2_product_valid_q <= 1'b0; state_q <= ST_PASS2;
+              pass2_write_rsp_q <= 0; output_enqueue_q <= 0; state_q <= ST_PASS2;
             end
           end else if (math_step_q == 4'd11) begin
             if (math_result[30:0] < SCALE_FLOOR[30:0]) begin
@@ -855,8 +857,7 @@ module npu_complex_rms_a8_stream #(
               pass_issue_q <= 0;
               pass2_cache_issue_q <= 0;
               cache_read_valid_q <= 1'b0;
-              pass2_write_rsp_q <= 0; output_enqueue_q <= 0;
-              p2_product_valid_q <= 1'b0; state_q <= ST_PASS2;
+              pass2_write_rsp_q <= 0; output_enqueue_q <= 0; state_q <= ST_PASS2;
             end else if (!q31_valid(math_result)) begin
               status_q <= NPU_STATUS_NUMERIC_EXCEPTION; state_q <= ST_DONE;
             end else begin
@@ -866,8 +867,7 @@ module npu_complex_rms_a8_stream #(
               pass_issue_q <= 0;
               pass2_cache_issue_q <= 0;
               cache_read_valid_q <= 1'b0;
-              pass2_write_rsp_q <= 0; output_enqueue_q <= 0;
-              p2_product_valid_q <= 1'b0; state_q <= ST_PASS2;
+              pass2_write_rsp_q <= 0; output_enqueue_q <= 0; state_q <= ST_PASS2;
             end
           end else begin
             if (math_step_q == 0) clipped_max_q <= math_result;
@@ -972,23 +972,9 @@ module npu_complex_rms_a8_stream #(
             end
           end
 
-          if (p2_product_valid_q && p2_codes_ready) begin
-            p2_product_valid_q <= 1'b0;
-          end
-
-          // Pass 1 populated both local beat arrays.  Generate the next
-          // four products directly from them while the write FIFO drains;
-          // this removes the second source/gamma read pass from L1/DDR.
+          // 当前缓存响应可同拍替换已消费的共享乘法输出级。
           if (cache_read_valid_q && multiply_ready)
             cache_read_valid_q <= 1'b0;
-          if (multiply_valid_q && multiply_tag_q.cache && p2_codes_ready) begin
-            p2_product_valid_q <= 1'b1;
-            p2_product_group_q <= multiply_tag_q.group_index;
-            p2_product_lanes_q <= multiply_tag_q.lanes;
-            for (product_lane = 0; product_lane < 4; product_lane++)
-              if (product_lane < multiply_tag_q.lanes)
-                p2_product_q[product_lane] <= shared_product[product_lane];
-          end
           if (cache_read_req) begin
             cache_read_valid_q <= 1'b1;
             cache_read_group_q <= pass2_cache_issue_q;
@@ -1009,13 +995,13 @@ module npu_complex_rms_a8_stream #(
           end
 
           if (error_q && !tag_m_valid && !out_m_valid &&
-              !multiply_valid_q && !cache_read_valid_q && !p2_product_valid_q && !scale_product_valid_q &&
+              !cache_read_valid_q && !p2_product_valid_q && !scale_product_valid_q &&
               !quotient_valid_q && !code_valid_q) state_q <= ST_DONE;
           else if (!error_q && pass2_cache_issue_q == group_count_q &&
               pass2_write_rsp_q == output_beat_count &&
               !tag_m_valid && !out_m_valid && !p2_product_valid_q &&
               !scale_product_valid_q && !quotient_valid_q && !code_valid_q &&
-              !cache_read_valid_q && !multiply_valid_q &&
+              !cache_read_valid_q &&
               output_bytes_q == 0) begin
             meta_index_q <= 0; state_q <= ST_META_REQ;
           end

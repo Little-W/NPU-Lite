@@ -4227,3 +4227,27 @@ maxThreads=2；TNS/THS 均为 0。净减 208 LUT、8 DSP，增加 18 FF，无 BR
 `.work/complex_rms_shared_20261012/`、`.work/complex_rms_shared_jam_20261012/`、
 `.work/complex_rms_cache_only_20261012/`。Matrix/Vector 保持 43,686 LUT，两引擎
 合计 88,854 LUT，距 70,000 LUT 目标仍差 18,854；全 SoC 部署尚未完成验收。
+
+### 2026-10-12：共享乘法输出复用现有载荷寄存，再减 63 LUT/145 FF
+
+在 `ea9355b` 已通过的四 lane 互斥乘法与缓存连续读基础上，将流水切断点从
+新增操作数寄存组移到乘法输出，直接复用原 Pass 2 乘积载荷寄存。首遍平方和
+gamma 乘积也消费该输出；abs/max 和缩放乘法分别在后级执行。阶段、group 与
+有效 lane 数由 package 打包标签同步携带。没有额外操作数寄存组或第二套乘积
+寄存，不引入 DSP 专用模块、属性或 wrapper。
+
+同一通用 125 MHz/0.200 ns/Default/xc7a200tfbg484-3 OOC：45,105 LUT、
+28,151 FF、68 DSP、20.5 BRAM、398 LUTRAM，setup +0.075 ns/TNS 0，
+hold +0.010 ns/THS 0。较操作数寄存版本再减 63 LUT、145 FF；较本轮起点
+45,376 LUT/28,278 FF/76 DSP 累计减 271 LUT、127 FF、8 DSP。BRAM 与
+LUTRAM 均未增长，原负 setup 路径已被寄存器切断，采用。
+
+896 元素正常任务 1,576 周期（起点 1,798），反压场景 1,643 周期（起点
+1,866）；7 元素正常任务 910 周期，与起点相同。稳定段 224 组/224 拍；
+包含同步缓存读与填充/排空的量化段 229 拍，896/(4×229)=97.817% 有效
+lane 利用率。该口径不包含首遍归约、标量数学及状态发布，不能宣称全任务
+或所有 Complex 算子都达到 95%。功能、尾部和发布顺序回归通过，61 个生产
+源码与冻结源一致。证据：`.work/complex_rms_product_pipeline_20261012/`。
+
+Matrix/Vector 保持 43,686 LUT；两引擎累计 88,791 LUT，距 70,000 目标
+尚差 18,791 LUT，全 SoC 资源与布局布线时序仍须继续验收。
