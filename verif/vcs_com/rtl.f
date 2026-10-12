@@ -93,6 +93,7 @@
 /home/etc/FPGA/Transformer_NPU/rtl/engines/complex/npu_complex_engine.sv
 /home/etc/FPGA/Transformer_NPU/rtl/common/npu_sync_sdp_ram.sv
 /home/etc/FPGA/Transformer_NPU/rtl/common/npu_sync_fifo.sv
+/home/etc/FPGA/Transformer_NPU/rtl/common/npu_unsigned_round_shift.sv
 /home/etc/FPGA/Transformer_NPU/rtl/engines/dma/datapath/npu_dma_address_pkg.sv
 /home/etc/FPGA/Transformer_NPU/rtl/engines/dma/datapath/npu_dma_fast_burst_window.sv
 /home/etc/FPGA/Transformer_NPU/rtl/engines/dma/datapath/npu_dma_cursor_advance.sv

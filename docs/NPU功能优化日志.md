@@ -7354,3 +7354,28 @@ ADD/FMA 流水任务、12 条故障排空、独立流水及 word golden 回归�
 OOC 仍为 45,376 LUT/28,278 FF、setup +0.098/hold +0.010 ns，与 CE 版本
 逐项相同；属于源码清理，不虚构面积收益。所有生产模块仍符合 1000 行限制。
 删除清单与报告：`.work/complex_unused_outputs_20261012/`。
+
+### 2026-10-12：RMSNorm/A8 缓存流水连续供数及互斥阶段复用
+
+RMSNorm→Dynamic A8 首遍只从 L1 读取 source/gamma，第二遍只使用标准 BRAM 行缓存，
+删除旧的第二遍 L1 读计算分支及无消费计数器。四条 INT16 乘法 lane 共用平方、首遍
+乘积和缓存乘积；新增可反压操作数流水与 package 内打包的阶段/group/lane 标签，
+切断缓存 RAM→乘法→abs 的长路径。缓存可同拍消费旧响应并发起下一读，不再隔拍请求。
+归约、缩放乘法、RNE 和输出打包保持独立流水边界，四个 A8 code/拍，两个组拼成一拍
+64-bit L1 写载荷。通用算子、量化数值合同、有效长度与发布顺序均保持兼容。
+
+新增通用 `npu_unsigned_round_shift`：固定级距移位时共用 guard/sticky 归约网络，
+不再每条 lane 独立生成逐 bit 动态比较链。输入为无符号 magnitude，符号在调用方保留；
+超范围 shift 全部辅助输出置零，明确不同于一般无限 sticky 的 shift-jam 合同。
+
+常规 Complex 回归加入 `npu_complex_rms_pipeline_monitor`，检查访问阶段互斥、第二遍
+不存在首遍读响应、缓存稳定段利用率及长行完整量化段利用率；单独记录外部反压。
+896 元素完整量化段 230 拍，有效 lane 利用率 97.391%，正常任务总周期 1,577；
+7 元素完整量化段只有 21.875%，不将长行指标外推到短行。总任务还包含首遍归约、
+标量数学和状态发布，不宣称所有 Complex 指令已达到 95%。参数 ABI 无变化。
+
+远端 `complex`、`complex-throughput`（含 stall）、共享 FMA 正常/ADD/stall 回归通过；
+舍入组件全输入 SAT 等价证明与 229,696 组 RTL 数值检查通过。61 个冻结生产模块与
+主工程逐字节一致；所有生产模块仍符合 1000 行代码限制。测试命令：
+`make -C rtl/engines complex complex-throughput`、`make -C rtl/common round-shift`。
+证据：`.work/complex_rms_operand_pipeline_20261012/`，资源结果另记面积日志。

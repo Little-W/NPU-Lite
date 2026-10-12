@@ -1,5 +1,13 @@
 // RMSNorm + Dynamic A8 子引擎共享的状态、常量与定点辅助函数。
 package npu_complex_rms_a8_pkg;
+  // 共享乘法输入级的归属与尾部信息，随有效载荷同拍登记。
+  typedef struct packed {
+    logic cache;
+    logic gamma;
+    logic [12:0] group_index;
+    logic [3:0] lanes;
+  } multiply_tag_t;
+
   localparam logic [3:0] MATH_RSQRT = 4'd5;
   localparam logic [3:0] MATH_MUL = 4'd6;
   localparam logic [3:0] MATH_DIV = 4'd7;

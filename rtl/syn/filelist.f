@@ -39,6 +39,7 @@ rtl_snapshot/control/system/npu_wdt.sv
 
 rtl_snapshot/common/npu_sync_sdp_ram.sv
 rtl_snapshot/common/npu_sync_fifo.sv
+rtl_snapshot/common/npu_unsigned_round_shift.sv
 rtl_snapshot/engines/dma/datapath/npu_dma_address_pkg.sv
 rtl_snapshot/engines/dma/datapath/npu_dma_fast_bounds.sv
 rtl_snapshot/engines/dma/datapath/npu_dma_fast_burst_window.sv
@@ -112,6 +113,7 @@ rtl_snapshot/engines/complex/streams/npu_complex_fp32_sum_stream.sv
 rtl_snapshot/engines/complex/streams/npu_complex_fp16_sum_stream.sv
 rtl_snapshot/engines/complex/streams/npu_complex_mixed_fma_stream.sv
 rtl_snapshot/engines/complex/streams/npu_complex_dynamic_a8_stream.sv
+rtl_snapshot/engines/complex/streams/npu_complex_rms_a8_pkg.sv
 rtl_snapshot/engines/complex/streams/npu_complex_rms_a8_stream.sv
 rtl_snapshot/engines/complex/arithmetic/npu_complex_rope_pipeline.sv
 rtl_snapshot/engines/complex/streams/npu_complex_rope_stream.sv

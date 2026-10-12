@@ -103,12 +103,11 @@ module npu_complex_rms_a8_stream #(
   // 不会把每次 L1 访问或每条算术 lane 串行化。
   logic [13:0] pass_issue_q;
   logic [12:0] pass1_reduce_q;
-  logic [12:0] pass2_pair_rsp_q;
   // Pass 1 已读取全部 source/gamma beat；缓存到可推断 RAM 的数组，避免 Pass 2
-  // 再次仲裁读取相同 L1 行。4864 个 INT16 是当前架构上限（1216 beat）。
+  // 再次仲裁读取相同 L1 行。13-bit length 最多为 8191 个 INT16（2048 beat）。
   // 状态机按 group_count_q 限制读地址；部署选择的深度必须是 2 的幂，且覆盖描述符长度。
   localparam int unsigned CACHE_ADDR_W = $clog2(CACHE_DEPTH);
-  localparam logic [13:0] CACHE_ELEMENTS = CACHE_DEPTH * 4;
+  localparam logic [13:0] CACHE_ELEMENTS = 14'(CACHE_DEPTH * 4);
   logic [12:0] pass2_cache_issue_q;
   logic cache_read_valid_q;
   logic [12:0] cache_read_group_q;
@@ -116,7 +115,6 @@ module npu_complex_rms_a8_stream #(
   logic [63:0] source_cache_read_q, gamma_cache_read_q;
   logic [10:0] pass2_write_rsp_q;
   logic [9:0] output_enqueue_q;
-  logic prefer_write_q;
 
   logic p0_reduce_valid_q, p1_reduce_valid_q;
   logic [32:0] p0_reduce_sumsq_q;
@@ -199,6 +197,48 @@ module npu_complex_rms_a8_stream #(
   wire [3:0] cache_valid_lanes =
       pass2_cache_issue_q + 1'b1 == group_count_q && |length_q[1:0]
           ? {2'd0, length_q[1:0]} : 4'd4;
+  // 三个互斥阶段共用四条 INT16 乘法 lane：读 source 时求平方，
+  // 读 gamma 时求归一化乘积，Pass 2 则处理缓存；每拍均可接收下一组。
+  logic [63:0] multiply_source, multiply_gamma;
+  logic [63:0] multiply_source_q, multiply_gamma_q;
+  logic multiply_valid_q;
+  multiply_tag_t multiply_tag_q;
+  wire multiply_ready = !multiply_valid_q || !multiply_tag_q.cache || p2_codes_ready;
+  wire multiply_input_valid = pass2_multiply ? cache_read_valid_q :
+      (state_q == ST_PASS1 && l1_response_fire && tag_m_valid && l1_rsp_status_i == 0);
+  // 操作数寄存切断 RAM→选择→乘法→abs 的长路径；载荷不复位，有效位控制消费。
+  always_ff @(posedge clk_i) begin
+    if (multiply_ready && multiply_input_valid) begin
+      multiply_source_q <= multiply_source;
+      multiply_gamma_q <= multiply_gamma;
+    end
+  end
+  always_ff @(posedge clk_i or negedge reset_n) begin
+    if (!reset_n) begin
+      multiply_valid_q <= 1'b0;
+      multiply_tag_q <= '0;
+    end else if (task_start) begin
+      multiply_valid_q <= 1'b0;
+    end else if (multiply_ready) begin
+      multiply_valid_q <= multiply_input_valid;
+      if (multiply_input_valid) begin
+        multiply_tag_q.cache <= pass2_multiply;
+        multiply_tag_q.gamma <= tag_is_gamma;
+        multiply_tag_q.group_index <= pass2_multiply ? cache_read_group_q : tag_index;
+        multiply_tag_q.lanes <= pass2_multiply ? cache_read_lanes_q : response_valid_lanes;
+      end
+    end
+  end
+  wire pass2_multiply = state_q == ST_PASS2;
+  assign multiply_source = pass2_multiply ? source_cache_read_q :
+      (tag_is_gamma ? source_beat_q : l1_rsp_rdata_i);
+  assign multiply_gamma = pass2_multiply ? gamma_cache_read_q : l1_rsp_rdata_i;
+  wire signed [31:0] shared_product [0:3];
+  for (genvar lane = 0; lane < 4; lane++) begin : g_shared_product
+    assign shared_product[lane] = $signed(multiply_source_q[lane*16 +: 16]) *
+                                  $signed(multiply_gamma_q[lane*16 +: 16]);
+  end
+
   integer pair_lane;
   integer reset_lane;
   integer product_lane;
@@ -208,10 +248,9 @@ module npu_complex_rms_a8_stream #(
     pair_sumsq_23 = 32'd0;
     pair_sumsq_total = 33'd0;
     for (pair_lane = 0; pair_lane < 4; pair_lane = pair_lane + 1) begin
-      if (pair_lane < response_valid_lanes) begin
+      if (pair_lane < multiply_tag_q.lanes) begin
         pair_product_lane[pair_lane] =
-            $signed(source_beat_q[pair_lane*16 +: 16]) *
-            $signed(l1_rsp_rdata_i[pair_lane*16 +: 16]);
+            shared_product[pair_lane];
         pair_magnitude_lane[pair_lane] = pair_product_lane[pair_lane][31]
             ? 31'((~pair_product_lane[pair_lane]) + 1'b1)
             : pair_product_lane[pair_lane][30:0];
@@ -220,10 +259,10 @@ module npu_complex_rms_a8_stream #(
         pair_magnitude_lane[pair_lane] = 31'd0;
       end
     end
-    pair_sumsq_01 = (response_valid_lanes > 0 ? source_square_q[0] : 32'd0) +
-                    (response_valid_lanes > 1 ? source_square_q[1] : 32'd0);
-    pair_sumsq_23 = (response_valid_lanes > 2 ? source_square_q[2] : 32'd0) +
-                    (response_valid_lanes > 3 ? source_square_q[3] : 32'd0);
+    pair_sumsq_01 = (multiply_tag_q.lanes > 0 ? source_square_q[0] : 32'd0) +
+                    (multiply_tag_q.lanes > 1 ? source_square_q[1] : 32'd0);
+    pair_sumsq_23 = (multiply_tag_q.lanes > 2 ? source_square_q[2] : 32'd0) +
+                    (multiply_tag_q.lanes > 3 ? source_square_q[3] : 32'd0);
     pair_sumsq_total = {1'b0, pair_sumsq_01} + {1'b0, pair_sumsq_23};
     pair_sumsq = pair_sumsq_total;
   end
@@ -269,20 +308,28 @@ module npu_complex_rms_a8_stream #(
   wire quotient_stage_ready = !quotient_valid_q || code_stage_ready;
   wire scale_product_ready = !scale_product_valid_q || quotient_stage_ready;
   wire p2_codes_ready = !p2_product_valid_q || scale_product_ready;
+  // 同拍消费当前 RAM 响应并发起下一次同步读，消除隔拍读取气泡。
   wire cache_read_req = state_q == ST_PASS2 && !error_q &&
-      pass2_cache_issue_q < group_count_q && !cache_read_valid_q &&
-      p2_codes_ready;
+      pass2_cache_issue_q < group_count_q &&
+      (!cache_read_valid_q || multiply_ready) && multiply_ready;
   logic signed [56:0] scale_product_next [0:3];
   logic [7:0] scale_product_shift_next;
   logic signed [56:0] quotient_magnitude [0:3];
-  logic [56:0] quotient_shifted [0:3];
   logic quotient_guard_next [0:3];
   logic quotient_sticky_next [0:3];
   logic quotient_high_nonzero_next [0:3];
   logic [6:0] quotient_low_next [0:3];
   logic [7:0] code_next [0:3];
+  // 逐级固定移位同时归约被丢弃的低位；guard/sticky 共用同一移位网络。
+  for (genvar lane = 0; lane < 4; lane++) begin : g_round_shift
+    npu_unsigned_round_shift #(.WIDTH(57), .KEPT_BITS(7)) u_shift (
+      .magnitude_i(quotient_magnitude[lane]), .shift_i(scale_product_shift_q),
+      .quotient_o(quotient_low_next[lane]),
+      .upper_nonzero_o(quotient_high_nonzero_next[lane]),
+      .guard_o(quotient_guard_next[lane]), .sticky_o(quotient_sticky_next[lane])
+    );
+  end
   integer requant_lane;
-  integer sticky_bit;
   always_comb begin
     scale_product_shift_next = code_shift_q > 7
         ? code_shift_q - 8'd7 : 8'd0;
@@ -293,24 +340,6 @@ module npu_complex_rms_a8_stream #(
           $signed({32'd0, code_multiplier_q});
       quotient_magnitude[requant_lane] = scale_product_q[requant_lane][56]
           ? -scale_product_q[requant_lane] : scale_product_q[requant_lane];
-      quotient_shifted[requant_lane] = scale_product_shift_q >= 57
-          ? 57'd0
-          : quotient_magnitude[requant_lane] >> scale_product_shift_q;
-      quotient_guard_next[requant_lane] = 1'b0;
-      quotient_sticky_next[requant_lane] = 1'b0;
-      if (scale_product_shift_q != 0 && scale_product_shift_q <= 57) begin
-        quotient_guard_next[requant_lane] =
-            quotient_magnitude[requant_lane]
-                [6'(scale_product_shift_q - 8'd1)];
-        for (sticky_bit = 0; sticky_bit < 57; sticky_bit++)
-          if (sticky_bit < int'(scale_product_shift_q) - 1)
-            quotient_sticky_next[requant_lane] =
-                quotient_sticky_next[requant_lane] |
-                quotient_magnitude[requant_lane][sticky_bit];
-      end
-      quotient_low_next[requant_lane] = quotient_shifted[requant_lane][6:0];
-      quotient_high_nonzero_next[requant_lane] =
-          |quotient_shifted[requant_lane][56:7];
       if (quotient_negative_q[requant_lane]) begin
         if (quotient_high_nonzero_q[requant_lane] ||
             quotient_low_q[requant_lane] +
@@ -431,8 +460,8 @@ module npu_complex_rms_a8_stream #(
   wire pass_read_candidate = !error_q && state_q == ST_PASS1 &&
       pass_issue_q < pass_item_count;
   wire pass_write_candidate = state_q == ST_PASS2 && out_m_valid;
-  wire choose_pass_write = pass_write_candidate &&
-      (!pass_read_candidate || prefer_write_q);
+  // 两遍访问阶段互斥：首遍只读，第二遍只写；不需要读写轮转寄存器。
+  wire choose_pass_write = pass_write_candidate;
   wire issue_gamma = pass_issue_q[0];
   wire [12:0] issue_group = pass_issue_q[13:1];
 
@@ -478,9 +507,7 @@ module npu_complex_rms_a8_stream #(
             ? {1'b1, 1'b0, {3'd0, out_index}}
             : {1'b0, issue_gamma, issue_group};
         out_m_ready = tag_s_valid && choose_pass_write;
-        l1_rsp_ready_o = tag_m_valid &&
-            (tag_is_write || l1_rsp_status_i != 0 ||
-             state_q == ST_PASS1 || !tag_is_gamma || p2_codes_ready);
+        l1_rsp_ready_o = tag_m_valid;
         tag_m_ready = l1_rsp_valid_i && l1_rsp_ready_o;
       end
       ST_META_REQ: begin
@@ -590,11 +617,11 @@ module npu_complex_rms_a8_stream #(
       qparam_index_q <= 0; math_step_q <= 0; meta_index_q <= 0;
       output_pack_q <= 0; output_bytes_q <= 0;
       pass_issue_q <= 0; pass1_reduce_q <= 0;
-      pass2_pair_rsp_q <= 0; pass2_cache_issue_q <= 0;
+      pass2_cache_issue_q <= 0;
       cache_read_valid_q <= 1'b0; cache_read_group_q <= 0;
       cache_read_lanes_q <= 0;
       pass2_write_rsp_q <= 0;
-      output_enqueue_q <= 0; prefer_write_q <= 1'b0;
+      output_enqueue_q <= 0;
       p1_reduce_valid_q <= 1'b0; p1_reduce_sumsq_q <= 0;
       p1_reduce_maximum_q <= 0; p2_product_valid_q <= 1'b0;
       p2_product_group_q <= 0; p2_product_lanes_q <= 0;
@@ -631,10 +658,10 @@ module npu_complex_rms_a8_stream #(
         qparam_index_q <= 0; math_step_q <= 0; meta_index_q <= 0;
         output_pack_q <= 0; output_bytes_q <= 0;
         pass_issue_q <= 0; pass1_reduce_q <= 0;
-        pass2_pair_rsp_q <= 0; pass2_cache_issue_q <= 0;
+        pass2_cache_issue_q <= 0;
         cache_read_valid_q <= 1'b0;
         pass2_write_rsp_q <= 0;
-        output_enqueue_q <= 0; prefer_write_q <= 1'b0;
+        output_enqueue_q <= 0;
       p0_reduce_valid_q <= 1'b0; p1_reduce_valid_q <= 1'b0;
       p0_reduce_sumsq_q <= '0;
       for (reset_lane = 0; reset_lane < 4; reset_lane = reset_lane + 1) begin
@@ -645,10 +672,10 @@ module npu_complex_rms_a8_stream #(
         scale_product_valid_q <= 1'b0; quotient_valid_q <= 1'b0;
         code_valid_q <= 1'b0;
         progress_q <= 0; fault_addr_q <= 0;
-        error_q <= !(desc_valid_i && length_i <= CACHE_ELEMENTS);
-        status_q <= (desc_valid_i && length_i <= CACHE_ELEMENTS)
+        error_q <= !(desc_valid_i && {1'b0, length_i} <= CACHE_ELEMENTS);
+        status_q <= (desc_valid_i && {1'b0, length_i} <= CACHE_ELEMENTS)
             ? NPU_STATUS_SUCCESS : NPU_STATUS_BAD_DESC;
-        state_q <= (desc_valid_i && length_i <= CACHE_ELEMENTS)
+        state_q <= (desc_valid_i && {1'b0, length_i} <= CACHE_ELEMENTS)
             ? ST_STATE0_REQ : ST_DONE;
       end else case (state_q)
         ST_IDLE: begin end
@@ -724,7 +751,17 @@ module npu_complex_rms_a8_stream #(
 
           /* Stage 0 carries products and sumsq; stage 1 reduces max. Both
            * stages accept one gamma response every cycle. */
-          p0_reduce_valid_q <= 1'b0;
+          p0_reduce_valid_q <= multiply_valid_q && multiply_tag_q.gamma;
+          if (multiply_valid_q) begin
+            if (multiply_tag_q.gamma) begin
+              p0_reduce_sumsq_q <= pair_sumsq;
+              for (integer lane = 0; lane < 4; lane++)
+                p0_reduce_magnitude_q[lane] <= pair_magnitude_lane[lane];
+            end else begin
+              for (integer lane = 0; lane < 4; lane++)
+                source_square_q[lane] <= shared_product[lane];
+            end
+          end
           p1_reduce_valid_q <= p0_reduce_valid_q;
           if (p0_reduce_valid_q) begin
             p1_reduce_sumsq_q <= p0_reduce_sumsq_q;
@@ -755,7 +792,7 @@ module npu_complex_rms_a8_stream #(
                   scale_shift_q <= 8'd54;
                 end
                 code_multiplier_q <= 0; code_shift_q <= 0;
-                pass_issue_q <= 0; pass2_pair_rsp_q <= 0;
+                pass_issue_q <= 0;
                 pass2_cache_issue_q <= 0;
                 cache_read_valid_q <= 1'b0;
                 pass2_write_rsp_q <= 0; output_enqueue_q <= 0;
@@ -774,23 +811,12 @@ module npu_complex_rms_a8_stream #(
               fault_addr_q <= {28'd0,
                   (tag_is_gamma ? gamma_base_q : src_base_q) +
                   {4'd0, tag_index, 3'b000}};
-            end else if (l1_rsp_status_i == 0) begin
-              if (tag_is_gamma) begin
-                p0_reduce_valid_q <= 1'b1;
-                p0_reduce_sumsq_q <= pair_sumsq;
-                for (integer lane = 0; lane < 4; lane = lane + 1)
-                  p0_reduce_magnitude_q[lane] <= pair_magnitude_lane[lane];
-              end else begin
-                source_beat_q <= l1_rsp_rdata_i;
-                for (integer lane = 0; lane < 4; lane = lane + 1)
-                  source_square_q[lane] <=
-                      $signed(l1_rsp_rdata_i[lane*16 +: 16]) *
-                      $signed(l1_rsp_rdata_i[lane*16 +: 16]);
-              end
+            end else if (l1_rsp_status_i == 0 && !tag_is_gamma) begin
+              source_beat_q <= l1_rsp_rdata_i;
             end
           end
           if (error_q && !tag_m_valid && !p0_reduce_valid_q &&
-              !p1_reduce_valid_q)
+              !p1_reduce_valid_q && !multiply_valid_q)
             state_q <= ST_DONE;
         end
         ST_MATH_REQ: if (math_req_valid && math_req_ready) state_q <= ST_MATH_RSP;
@@ -815,7 +841,7 @@ module npu_complex_rms_a8_stream #(
               activation_scale_q <= output_scale_q;
               scale_multiplier_q <= q31_multiplier(output_scale_q[22:0]);
               scale_shift_q <= q31_shift(output_scale_q[30:23]);
-              pass_issue_q <= 0; pass2_pair_rsp_q <= 0;
+              pass_issue_q <= 0;
               pass2_cache_issue_q <= 0;
               cache_read_valid_q <= 1'b0;
               pass2_write_rsp_q <= 0; output_enqueue_q <= 0;
@@ -826,7 +852,7 @@ module npu_complex_rms_a8_stream #(
               activation_scale_q <= SCALE_FLOOR;
               scale_multiplier_q <= 32'h4000_0000;
               scale_shift_q <= 8'd54;
-              pass_issue_q <= 0; pass2_pair_rsp_q <= 0;
+              pass_issue_q <= 0;
               pass2_cache_issue_q <= 0;
               cache_read_valid_q <= 1'b0;
               pass2_write_rsp_q <= 0; output_enqueue_q <= 0;
@@ -837,7 +863,7 @@ module npu_complex_rms_a8_stream #(
               activation_scale_q <= math_result;
               scale_multiplier_q <= q31_multiplier(math_result[22:0]);
               scale_shift_q <= q31_shift(math_result[30:23]);
-              pass_issue_q <= 0; pass2_pair_rsp_q <= 0;
+              pass_issue_q <= 0;
               pass2_cache_issue_q <= 0;
               cache_read_valid_q <= 1'b0;
               pass2_write_rsp_q <= 0; output_enqueue_q <= 0;
@@ -890,11 +916,6 @@ module npu_complex_rms_a8_stream #(
           state_q <= ST_MATH_REQ;
         end
         ST_PASS2: begin
-          if (l1_request_fire) begin
-            prefer_write_q <= ~prefer_write_q;
-            if (!choose_pass_write) pass_issue_q <= pass_issue_q + 1'b1;
-          end
-
           // Elastic stages keep the four lane products, scale multiply,
           // quotient/round bits, and packed output on separate cycle paths.
           if (code_stage_ready) begin
@@ -958,17 +979,15 @@ module npu_complex_rms_a8_stream #(
           // Pass 1 populated both local beat arrays.  Generate the next
           // four products directly from them while the write FIFO drains;
           // this removes the second source/gamma read pass from L1/DDR.
-          if (cache_read_valid_q && p2_codes_ready) begin
+          if (cache_read_valid_q && multiply_ready)
             cache_read_valid_q <= 1'b0;
+          if (multiply_valid_q && multiply_tag_q.cache && p2_codes_ready) begin
             p2_product_valid_q <= 1'b1;
-            p2_product_group_q <= cache_read_group_q;
-            p2_product_lanes_q <= cache_read_lanes_q;
-            for (product_lane = 0; product_lane < 4;
-                 product_lane = product_lane + 1)
-              if (product_lane < cache_read_lanes_q)
-                p2_product_q[product_lane] <=
-                    $signed(source_cache_read_q[product_lane*16 +: 16]) *
-                    $signed(gamma_cache_read_q[product_lane*16 +: 16]);
+            p2_product_group_q <= multiply_tag_q.group_index;
+            p2_product_lanes_q <= multiply_tag_q.lanes;
+            for (product_lane = 0; product_lane < 4; product_lane++)
+              if (product_lane < multiply_tag_q.lanes)
+                p2_product_q[product_lane] <= shared_product[product_lane];
           end
           if (cache_read_req) begin
             cache_read_valid_q <= 1'b1;
@@ -977,40 +996,26 @@ module npu_complex_rms_a8_stream #(
             pass2_cache_issue_q <= pass2_cache_issue_q + 1'b1;
           end
 
+          // 首遍归约排空后才进入 Pass 2；这里只有输出写回响应。
+          // source/gamma 均由行缓存提供，删除已不可达的第二遍 L1 读计算支路。
           if (l1_response_fire && tag_m_valid) begin
             if (l1_rsp_status_i != 0 && !error_q) begin
               error_q <= 1'b1;
               status_q <= memory_status_to_task(l1_rsp_status_i);
-              fault_addr_q <= {28'd0, tag_is_write
-                  ? dst_base_q + {7'd0, tag_index[9:0], 3'b000}
-                  : (tag_is_gamma ? gamma_base_q : src_base_q) +
-                    {4'd0, tag_index, 3'b000}};
+              fault_addr_q <= {28'd0,
+                  dst_base_q + {7'd0, tag_index[9:0], 3'b000}};
             end
-            if (tag_is_write) begin
-              pass2_write_rsp_q <= pass2_write_rsp_q + 1'b1;
-            end else if (l1_rsp_status_i == 0) begin
-              if (tag_is_gamma) begin
-                pass2_pair_rsp_q <= pass2_pair_rsp_q + 1'b1;
-                p2_product_valid_q <= 1'b1;
-                p2_product_group_q <= tag_index;
-                p2_product_lanes_q <= response_valid_lanes;
-                for (product_lane = 0; product_lane < 4;
-                     product_lane = product_lane + 1)
-                  p2_product_q[product_lane] <=
-                      $signed(source_beat_q[product_lane*16 +: 16]) *
-                      $signed(l1_rsp_rdata_i[product_lane*16 +: 16]);
-              end else source_beat_q <= l1_rsp_rdata_i;
-            end
+            pass2_write_rsp_q <= pass2_write_rsp_q + 1'b1;
           end
 
           if (error_q && !tag_m_valid && !out_m_valid &&
-              !p2_product_valid_q && !scale_product_valid_q &&
+              !multiply_valid_q && !cache_read_valid_q && !p2_product_valid_q && !scale_product_valid_q &&
               !quotient_valid_q && !code_valid_q) state_q <= ST_DONE;
           else if (!error_q && pass2_cache_issue_q == group_count_q &&
               pass2_write_rsp_q == output_beat_count &&
               !tag_m_valid && !out_m_valid && !p2_product_valid_q &&
               !scale_product_valid_q && !quotient_valid_q && !code_valid_q &&
-              !cache_read_valid_q &&
+              !cache_read_valid_q && !multiply_valid_q &&
               output_bytes_q == 0) begin
             meta_index_q <= 0; state_q <= ST_META_REQ;
           end

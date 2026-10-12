@@ -2,8 +2,8 @@ VERILATOR ?= verilator
 PROJECT_ROOT := $(abspath ../..)
 OBJ_ROOT ?= $(PROJECT_ROOT)/.work/common_verilator
 
-.PHONY: test fifo lookup-table lookup-table-sync lint
-test: fifo lookup-table lookup-table-sync
+.PHONY: test fifo lookup-table lookup-table-sync round-shift lint
+test: fifo lookup-table lookup-table-sync round-shift
 
 fifo:
 	mkdir -p $(OBJ_ROOT)/fifo
@@ -36,3 +36,11 @@ lookup-table-sync:
 		--top-module tb_npu_byte_lookup_table_sync --Mdir $(OBJ_ROOT)/lookup-table-sync \
 		npu_byte_lookup_table.sv tb/tb_npu_byte_lookup_table_sync.sv
 	$(OBJ_ROOT)/lookup-table-sync/Vtb_npu_byte_lookup_table_sync
+
+# 检查舍入辅助位与标量参考的数值一致性，包括全部 shift 编码。
+round-shift:
+	mkdir -p $(OBJ_ROOT)/round-shift
+	$(VERILATOR) --binary --timing --assert -Wall --timescale 1ns/1ps \
+		--top-module tb_npu_unsigned_round_shift --Mdir $(OBJ_ROOT)/round-shift \
+		npu_unsigned_round_shift.sv tb/tb_npu_unsigned_round_shift.sv
+	$(OBJ_ROOT)/round-shift/Vtb_npu_unsigned_round_shift

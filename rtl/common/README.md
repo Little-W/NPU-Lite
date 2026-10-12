@@ -27,3 +27,11 @@ npu_sync_fifo #(.WIDTH(64), .DEPTH(8)) u_read_fifo (...);
 `npu_byte_lookup_table` 是小容量256字节映射表，`READ_PORTS` 默认9（八向量读、一个标量读）。索引低2位选择byte bank，高6位选择64行；四bank各只有一个同步写端口，可每拍写一个byte或预加载一个32-bit word。两种写请求同时出现时word预加载优先；读为组合读，写入在时钟沿提交，不复位载荷，调用者用cache-valid管理可见性。它不适合作为大容量数据RAM；浅表的多读端口会复制少量LUTRAM，最终资源必须检查综合报告。
 
 运行 `make -C rtl/common lookup-table` 检查所有索引、九并行读、随机byte/word覆盖和写优先级；`make -C rtl/common lint` 同时检查1/9读端口实例。Complex的静态和运行时生成INT8激活表复用此模块，数值和流水延迟不变。
+
+
+`npu_unsigned_round_shift` 提供可复用的组合右移网络，参数 `WIDTH` 为 2–255，
+`KEPT_BITS` 为 1–WIDTH−1。输出截取低位商、上部非零标志及 RNE 的 guard/sticky；
+逐级固定移位时合并被丢弃位，避免另建逐位动态比较链。`shift=0` 不舍入，
+`shift>WIDTH` 将全部辅助输出置零；这是调用方合同，不是一般 shift-jam 的超范围 sticky 规则。
+模块不含寄存器，调用方负责放置流水边界。Complex RMSNorm→A8 的四条缩放 lane 使用此组件。
+运行 `make -C rtl/common round-shift` 检查边界、所有移位编码及随机数值。
