@@ -4174,3 +4174,22 @@ setup +0.098/TNS 0、hold +0.010/THS 0。清理不增加资源，功能及周期
 复核通过，采用；没有将已被综合工具裁剪的无用网记作 LUT 优化收益。
 报告在 `.work/complex_unused_outputs_20261012/candidate/`。
 两引擎合计仍为 89,062 LUT，70,000 LUT 目标尚未完成。
+
+
+### 2026-10-12：符号扩展判界的整数饱和写法判负
+
+将 clip_to_dtype 的两个 64-bit 大小比较改为高位是否等于目标符号位的检查，
+边界仍为 INT4/8/16/32 的标准有符号范围。Yosys SAT 对所有确定值 64-bit
+输入及四种 dtype 的数学关系证明通过，实际 package 的 924,332 个边界、
+区间枚举和随机用例通过，Matrix 与 Complex 功能回归也通过。
+
+但同一 125 MHz/0.200 ns/Default、xc7a200tfbg484-3 通用 OOC，Complex 为
+45,445 LUT/28,278 FF/76 DSP，较 45,376 LUT 主线增加 69 LUT；setup
++0.157/TNS 0、hold +0.010/THS 0。Matrix/Vector 为 43,764 LUT/37,195 FF/
+71 DSP，较 43,686 LUT 主线增加 78 LUT；setup +0.047/TNS 0、hold
+−0.011/16 端点。两者面积均退化，不采用；不能把数学表达式更简单当作
+FPGA LUT 一定减少。主线仍合计 89,062 LUT，70,000 LUT 目标保持未完成。
+
+证明、实际 helper 用例、完整功能日志、冻结源清单及报告位于
+`.work/complex_clip_sign_fit_20261012/` 和
+`.work/matrix_clip_sign_fit_20261012/`。
