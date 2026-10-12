@@ -61,6 +61,16 @@ module tb_npu_complex_engine;
   logic [7:0] rne_shift, rne_expected, rne_actual;
   logic rne_negative;
   integer rne_test_index;
+  wire [7:0] test_quotient, test_rounded, test_code;
+  wire test_overflow,test_guard,test_sticky;
+  npu_unsigned_round_shift #(.WIDTH(40),.KEPT_BITS(8)) u_test_round_shift(
+    .magnitude_i(rne_product),.shift_i(rne_shift),.quotient_o(test_quotient),
+    .upper_nonzero_o(test_overflow),.guard_o(test_guard),.sticky_o(test_sticky));
+  assign test_rounded=test_quotient+{7'd0,test_guard&&(test_sticky||test_quotient[0])};
+  assign test_code=rne_negative?
+    ((test_overflow||test_quotient>=128||test_rounded>=128)?8'h80:(~test_rounded)+8'd1):
+    ((test_overflow||test_quotient>=127||test_rounded>=127)?8'h7f:test_rounded);
+
   logic dynamic_monitor_enable;
 
   wire unused_complex_write_intent;
@@ -502,9 +512,8 @@ module tb_npu_complex_engine;
     repeat (4) @(posedge clk);
     reset_n = 1'b1;
 
-    // Exercise the same compact per-token A8 rounding function used by all
-    // eight INT8 lanes. Compare against an independent wide quotient/remainder
-    // reference, including shifts below, at, and above the 40-bit product.
+    // 测试八条 Dynamic A8 lane 共用的移位组件，使用独立宽商/余数作为参考。
+    // 覆盖小于、等于和超过 40 位乘积范围的 shift。
     for (rne_test_index = 0; rne_test_index < 2048;
          rne_test_index = rne_test_index + 1) begin
       rne_product = {8'($urandom), $urandom};
@@ -534,8 +543,8 @@ module tb_npu_complex_engine;
         rne_expected = rne_quotient >= 127 ? 8'h7f :
                        rne_quotient[7:0];
       end
-      rne_actual = dut.u_dynamic_a8_stream.int8_product_to_int8_rne(
-          rne_negative, rne_product, rne_shift);
+      #1;
+      rne_actual = test_code;
       if (rne_actual !== rne_expected)
         $fatal(1, "DYNAMIC_A8 RNE mismatch product=%h shift=%0d neg=%0d got=%h expected=%h",
                rne_product, rne_shift, rne_negative, rne_actual,

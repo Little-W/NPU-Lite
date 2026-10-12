@@ -233,7 +233,8 @@ module npu_complex_quant_stream (
         // QMul's centered operands are captured before multiplication below.
         // Keeping the product out of this decode/unpack cone avoids chaining
         // a variable-width input mux and a 32x32 product in one cycle.
-        q31_req_value[lane] = 32'sd0;
+        // QMUL 第一中心值与其他操作的输入互斥，共用 input_value 寄存级。
+        q31_req_value[lane] = $signed(issue_src0[lane]) + $signed(qparam_q[1]);
         q31_req_multiplier[lane] = $signed(qparam_q[4]);
         q31_req_shift[lane] = $signed(qparam_q[5][5:0]);
       end
@@ -251,7 +252,6 @@ module npu_complex_quant_stream (
   logic [4:0] q31_input_left_shift_q [0:1];
   // 路由和 qparams 校验限制 QMUL 为 INT8/INT16：INT8 中心值范围 [-256,255]，
   // INT16 的零点必须为零。17 位精确覆盖两者，低 32 位乘积合同保持不变。
-  logic signed [16:0] q31_input_center0_q [0:1];
   logic signed [16:0] q31_input_center1_q [0:1];
   logic signed [31:0] q31_input_multiplier_q [0:1];
   logic signed [5:0] q31_input_shift_q [0:1];
@@ -306,7 +306,7 @@ module npu_complex_quant_stream (
           : $signed(q31_product_q[lane][62:31]) +
             $signed({31'd0, q31_product_q[lane][30]});
       q31_input_product[lane] =
-          q31_input_center0_q[lane] * q31_input_center1_q[lane];
+          $signed(q31_input_value_q[lane][16:0]) * q31_input_center1_q[lane];
       q31_mul_value_next[lane] = q31_mul_shift_q[lane] > 0
           ? q31_mul_value_q[lane] <<< q31_mul_shift_q[lane][4:0]
           : q31_mul_value_q[lane];
@@ -324,7 +324,6 @@ module npu_complex_quant_stream (
       for (int lane = 0; lane < 2; lane++) begin
         q31_input_value_q[lane] <= 32'sd0;
         q31_input_left_shift_q[lane] <= 5'd0;
-        q31_input_center0_q[lane] <= 17'sd0;
         q31_input_center1_q[lane] <= 17'sd0;
         q31_input_multiplier_q[lane] <= 32'sd0;
         q31_input_shift_q[lane] <= 6'sd0;
@@ -367,8 +366,6 @@ module npu_complex_quant_stream (
           q31_input_left_shift_q[lane] <=
               qadd_mode && issue_phase != 2'd2
                   ? qparam_q[10][4:0] : 5'd0;
-          q31_input_center0_q[lane] <=
-              17'($signed(issue_src0[lane]) + $signed(qparam_q[1]));
           q31_input_center1_q[lane] <=
               17'($signed(issue_src1[lane]) + $signed(qparam_q[2]));
           q31_input_multiplier_q[lane] <= q31_req_multiplier[lane];
