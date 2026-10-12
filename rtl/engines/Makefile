@@ -213,7 +213,7 @@ complex-throughput:
 	$(VERILATOR) $(VFLAGS) --assert -O3 -CFLAGS -O3 -j 8 -Itb \
 		+define+COMPLEX_PIPELINED_TEST --top-module tb_npu_complex_engine \
 		--Mdir $(OBJ_ROOT)/complex-throughput $(COMPLEX_SRCS) \
-		tb/npu_complex_control_snapshot_monitor.sv tb/npu_complex_rms_pipeline_monitor.sv \
+		tb/npu_complex_control_snapshot_monitor.sv tb/npu_complex_rms_pipeline_monitor.sv tb/npu_complex_quant_pipeline_monitor.sv \
 		$(MEM) tb/npu_pipelined_memory_model.sv tb/tb_npu_complex_engine.sv
 	$(OBJ_ROOT)/complex-throughput/Vtb_npu_complex_engine
 	$(OBJ_ROOT)/complex-throughput/Vtb_npu_complex_engine +stall
@@ -693,7 +693,7 @@ complex:
 	mkdir -p $(OBJ_ROOT)
 	$(VERILATOR) $(VFLAGS) --assert -Itb --top-module tb_npu_complex_engine \
 		--Mdir $(OBJ_ROOT)/complex \
-		$(COMPLEX_SRCS) tb/npu_complex_control_snapshot_monitor.sv tb/npu_complex_rms_pipeline_monitor.sv \
+		$(COMPLEX_SRCS) tb/npu_complex_control_snapshot_monitor.sv tb/npu_complex_rms_pipeline_monitor.sv tb/npu_complex_quant_pipeline_monitor.sv \
 		$(MEM) tb/npu_pipelined_memory_model.sv tb/tb_npu_complex_engine.sv
 	$(OBJ_ROOT)/complex/Vtb_npu_complex_engine
 

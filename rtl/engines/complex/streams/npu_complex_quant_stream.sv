@@ -110,9 +110,9 @@ module npu_complex_quant_stream (
       ? block_elements_compute * 3 : block_elements_compute;
   wire qadd_issue_dependency_ready = !qadd_mode ? 1'b1 :
       compute_issue_q < block_elements_compute ? 1'b1 :
+      // 两个输入的缩放相互独立，可连续发射；仅最终求和需要等待二者完成。
       compute_issue_q < (block_elements_compute << 1)
-        ? compute_rsp_q >= block_elements_compute
-        : compute_rsp_q >= (block_elements_compute << 1);
+        ? 1'b1 : compute_rsp_q >= (block_elements_compute << 1);
 
   function automatic logic [2:0] dtype_bytes_local(input logic [1:0] dtype);
     begin
@@ -247,8 +247,10 @@ module npu_complex_quant_stream (
   logic q31_s2_valid_q, q31_rsp_valid_q;
   logic signed [31:0] q31_input_value_q [0:1];
   logic [4:0] q31_input_left_shift_q [0:1];
-  logic signed [31:0] q31_input_center0_q [0:1];
-  logic signed [31:0] q31_input_center1_q [0:1];
+  // 路由和 qparams 校验限制 QMUL 为 INT8/INT16：INT8 中心值范围 [-256,255]，
+  // INT16 的零点必须为零。17 位精确覆盖两者，低 32 位乘积合同保持不变。
+  logic signed [16:0] q31_input_center0_q [0:1];
+  logic signed [16:0] q31_input_center1_q [0:1];
   logic signed [31:0] q31_input_multiplier_q [0:1];
   logic signed [5:0] q31_input_shift_q [0:1];
   logic [4:0] q31_input_tag_q [0:1];
@@ -256,7 +258,6 @@ module npu_complex_quant_stream (
   logic signed [31:0] q31_mul_multiplier_q [0:1];
   logic signed [5:0] q31_mul_shift_q [0:1];
   logic [4:0] q31_mul_tag_q [0:1];
-  logic signed [31:0] q31_mul_product_q [0:1];
   logic q31_s1_saturate_q [0:1];
   logic signed [31:0] q31_s0_value_q [0:1];
   logic signed [31:0] q31_s0_multiplier_q [0:1];
@@ -304,15 +305,9 @@ module npu_complex_quant_stream (
             $signed({31'd0, q31_product_q[lane][30]});
       q31_input_product[lane] =
           q31_input_center0_q[lane] * q31_input_center1_q[lane];
-      if (qmul_mode) begin
-        q31_mul_value_next[lane] = q31_mul_shift_q[lane] > 0
-            ? q31_mul_product_q[lane] <<< q31_mul_shift_q[lane][4:0]
-            : q31_mul_product_q[lane];
-      end else begin
-        q31_mul_value_next[lane] = q31_mul_shift_q[lane] > 0
-            ? q31_mul_value_q[lane] <<< q31_mul_shift_q[lane][4:0]
-            : q31_mul_value_q[lane];
-      end
+      q31_mul_value_next[lane] = q31_mul_shift_q[lane] > 0
+          ? q31_mul_value_q[lane] <<< q31_mul_shift_q[lane][4:0]
+          : q31_mul_value_q[lane];
     end
   end
 
@@ -327,8 +322,8 @@ module npu_complex_quant_stream (
       for (int lane = 0; lane < 2; lane++) begin
         q31_input_value_q[lane] <= 32'sd0;
         q31_input_left_shift_q[lane] <= 5'd0;
-        q31_input_center0_q[lane] <= 32'sd0;
-        q31_input_center1_q[lane] <= 32'sd0;
+        q31_input_center0_q[lane] <= 17'sd0;
+        q31_input_center1_q[lane] <= 17'sd0;
         q31_input_multiplier_q[lane] <= 32'sd0;
         q31_input_shift_q[lane] <= 6'sd0;
         q31_input_tag_q[lane] <= 5'd0;
@@ -336,7 +331,6 @@ module npu_complex_quant_stream (
         q31_mul_multiplier_q[lane] <= 32'sd0;
         q31_mul_shift_q[lane] <= 6'sd0;
         q31_mul_tag_q[lane] <= 5'd0;
-        q31_mul_product_q[lane] <= 32'sd0;
         q31_s1_saturate_q[lane] <= 1'b0;
         q31_s0_value_q[lane] <= 32'sd0;
         q31_s0_multiplier_q[lane] <= 32'sd0;
@@ -372,18 +366,19 @@ module npu_complex_quant_stream (
               qadd_mode && issue_phase != 2'd2
                   ? qparam_q[10][4:0] : 5'd0;
           q31_input_center0_q[lane] <=
-              $signed(issue_src0[lane]) + $signed(qparam_q[1]);
+              17'($signed(issue_src0[lane]) + $signed(qparam_q[1]));
           q31_input_center1_q[lane] <=
-              $signed(issue_src1[lane]) + $signed(qparam_q[2]);
+              17'($signed(issue_src1[lane]) + $signed(qparam_q[2]));
           q31_input_multiplier_q[lane] <= q31_req_multiplier[lane];
           q31_input_shift_q[lane] <= q31_req_shift[lane];
           q31_input_tag_q[lane] <= q31_req_tag[lane];
         end
         if (q31_input_valid_q) begin
-          q31_mul_product_q[lane] <= q31_input_product[lane];
-          q31_mul_value_q[lane] <= q31_input_left_shift_q[lane] != 0
-              ? q31_input_value_q[lane] <<< q31_input_left_shift_q[lane]
-              : q31_input_value_q[lane];
+          // QMUL 乘积与 QADD/REQUANT 输入在同一指令内互斥，共用一个载荷寄存级。
+          q31_mul_value_q[lane] <= qmul_mode ? q31_input_product[lane] :
+              (q31_input_left_shift_q[lane] != 0
+                ? q31_input_value_q[lane] <<< q31_input_left_shift_q[lane]
+                : q31_input_value_q[lane]);
           q31_mul_multiplier_q[lane] <= q31_input_multiplier_q[lane];
           q31_mul_shift_q[lane] <= q31_input_shift_q[lane];
           q31_mul_tag_q[lane] <= q31_input_tag_q[lane];
