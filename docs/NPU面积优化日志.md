@@ -4141,3 +4141,17 @@ Matrix 保持 43,686 LUT，两引擎目前合计 **89,062 LUT**，距 70,000 LUT
 配置、完整资源/时序报告和源码身份在
 `.work/complex_register_ce_20261012/candidate/`；反例在
 `.work/complex_qparam_mux_20261012/candidate/`。
+
+
+### 2026-10-12：Complex 显式单热状态编码面积判负
+
+保留 49 个执行状态及全部转换，将内部 state_t 改为 49-bit 单热编码，阶段分支
+用对应状态位直接选择；指令 ABI 和运算顺序不变。远端完整 Complex、正常/回压、
+非法高位别名和共享流水回归通过，78 条引擎周期记录与 46,197 LUT 基线相同。
+
+同一 xc7a200tfbg484-3、125 MHz/0.200 ns/Default 通用 OOC 为 46,710 LUT、
+28,293 FF、398 LUTRAM、20.5 BRAM tiles、76 DSP，setup +0.157 ns/TNS 0、
+hold +0.010 ns/THS 0。相对实验共同基线增加 513 LUT、25 FF，面积优先而拒绝
+合入。不能因为 packed 状态没有被自动识别为 FSM，就预设单热编码必然更省面积。
+采用版本仍为阶段写使能的 45,376 LUT；源码和报告位于
+`.work/complex_onehot_state_20261012/`。
