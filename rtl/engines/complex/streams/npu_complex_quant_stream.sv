@@ -110,9 +110,11 @@ module npu_complex_quant_stream (
       ? block_elements_compute * 3 : block_elements_compute;
   wire qadd_issue_dependency_ready = !qadd_mode ? 1'b1 :
       compute_issue_q < block_elements_compute ? 1'b1 :
-      // 两个输入的缩放相互独立，可连续发射；仅最终求和需要等待二者完成。
+      // 两个输入的缩放相互独立，可连续发射；最终求和仅等待本对元素的两个结果。
+      // 返回顺序与发射顺序一致，故计数阈值精确标记第二输入该对元素已提交。
       compute_issue_q < (block_elements_compute << 1)
-        ? 1'b1 : compute_rsp_q >= (block_elements_compute << 1);
+        ? 1'b1 : compute_rsp_q >=
+          (compute_issue_q - block_elements_compute + 6'd2);
 
   function automatic logic [2:0] dtype_bytes_local(input logic [1:0] dtype);
     begin
