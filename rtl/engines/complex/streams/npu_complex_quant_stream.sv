@@ -65,8 +65,6 @@ module npu_complex_quant_stream (
   logic [31:0] qparam_q [0:15];
   logic [63:0] src0_word_q [0:3];
   logic [63:0] src1_word_q [0:3];
-  logic signed [31:0] scaled0_q [0:7];
-  logic signed [31:0] scaled1_q [0:7];
   logic signed [31:0] output_q [0:7];
 
   logic [3:0] qparam_issue_q, qparam_rsp_q;
@@ -113,8 +111,7 @@ module npu_complex_quant_stream (
       // 两个输入的缩放相互独立，可连续发射；最终求和仅等待本对元素的两个结果。
       // 返回顺序与发射顺序一致，故计数阈值精确标记第二输入该对元素已提交。
       compute_issue_q < (block_elements_compute << 1)
-        ? 1'b1 : compute_rsp_q >=
-          (compute_issue_q - block_elements_compute + 6'd2);
+        ? 1'b1 : scaled_read_ready_q && compute_rsp_q >= (compute_issue_q-block_elements_compute+6'd2);
 
   function automatic logic [2:0] dtype_bytes_local(input logic [1:0] dtype);
     begin
@@ -192,6 +189,28 @@ module npu_complex_quant_stream (
     end
   end
 
+  // 每个源的两条邻接INT32结果打包成64位，单1R1W BRAM即可供两lane求和。
+  wire [1:0] scaled_read_pair = issue_phase==2 && q31_req_valid
+      ? (issue_element[0][2:1]+2'd1) : issue_phase==2 ? issue_element[0][2:1] : 2'd0;
+  wire [63:0] scaled_read0,scaled_read1;
+  logic scaled_read_ready_q;
+  wire [5:0] prefetched_element = {3'd0,issue_element[0]} +
+      (issue_phase==2 && q31_req_valid ? 6'd2 : 6'd0);
+  // 只把已在前一拍提交的字作为同步RAM预取有效；同址写/读不依赖新数据旁路。
+  always_ff @(posedge clk_i or negedge reset_n)begin
+    if(!reset_n)scaled_read_ready_q<=0;
+    else scaled_read_ready_q<=state_q==ST_COMPUTE && qadd_mode && issue_phase==2 &&
+      compute_rsp_q>=block_elements_compute+prefetched_element+6'd2;
+  end
+
+  npu_sync_sdp_ram #(.WIDTH(64),.DEPTH(4),.BLOCK_RAM(1'b1)) u_scaled0(
+    .clk_i(clk_i),.write_valid_i(q31_rsp_valid_q && q31_rsp_tag_q[0][4:3]==0),
+    .write_addr_i(q31_rsp_tag_q[0][2:1]),.write_data_i({q31_rsp_result_q[1],q31_rsp_result_q[0]}),
+    .read_valid_i(state_q==ST_COMPUTE),.read_addr_i(scaled_read_pair),.read_data_o(scaled_read0));
+  npu_sync_sdp_ram #(.WIDTH(64),.DEPTH(4),.BLOCK_RAM(1'b1)) u_scaled1(
+    .clk_i(clk_i),.write_valid_i(q31_rsp_valid_q && q31_rsp_tag_q[0][4:3]==1),
+    .write_addr_i(q31_rsp_tag_q[0][2:1]),.write_data_i({q31_rsp_result_q[1],q31_rsp_result_q[0]}),
+    .read_valid_i(state_q==ST_COMPUTE),.read_addr_i(scaled_read_pair),.read_data_o(scaled_read1));
   logic signed [31:0] issue_src0 [0:1];
   logic signed [31:0] issue_src1 [0:1];
   logic signed [31:0] q31_req_value [0:1];
@@ -223,8 +242,8 @@ module npu_complex_quant_stream (
           end
           default: begin
             q31_req_value[lane] =
-                $signed(scaled0_q[issue_element[lane]]) +
-                $signed(scaled1_q[issue_element[lane]]);
+                $signed(scaled_read0[lane*32 +: 32]) +
+                $signed(scaled_read1[lane*32 +: 32]);
             q31_req_multiplier[lane] = $signed(qparam_q[6]);
             q31_req_shift[lane] = $signed(qparam_q[9][5:0]);
           end
@@ -611,8 +630,6 @@ module npu_complex_quant_stream (
         src1_word_q[index] <= 64'd0;
       end
       for (int index = 0; index < 8; index++) begin
-        scaled0_q[index] <= 32'sd0;
-        scaled1_q[index] <= 32'sd0;
         output_q[index] <= 32'sd0;
       end
     end else begin
@@ -717,10 +734,7 @@ module npu_complex_quant_stream (
               compute_rsp_q <= compute_rsp_q + 6'd2;
               for (int lane = 0; lane < 2; lane++) begin
                 case (q31_rsp_tag_q[lane][4:3])
-                  2'd0: scaled0_q[q31_rsp_tag_q[lane][2:0]] <=
-                            q31_rsp_result_q[lane];
-                  2'd1: scaled1_q[q31_rsp_tag_q[lane][2:0]] <=
-                            q31_rsp_result_q[lane];
+                  2'd0, 2'd1: begin end // 已由打包RAM接收
                   default: output_q[q31_rsp_tag_q[lane][2:0]] <=
                                q31_clamped[lane];
                 endcase
