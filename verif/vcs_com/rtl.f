@@ -77,6 +77,7 @@
 /home/etc/FPGA/Transformer_NPU/rtl/engines/complex/descriptor/npu_complex_descriptor_validation.sv
 /home/etc/FPGA/Transformer_NPU/rtl/engines/complex/descriptor/npu_complex_qparam_validation.sv
 /home/etc/FPGA/Transformer_NPU/rtl/engines/complex/control/npu_complex_route_decode.sv
+/home/etc/FPGA/Transformer_NPU/rtl/engines/complex/control/npu_complex_register_write_pkg.sv
 /home/etc/FPGA/Transformer_NPU/rtl/engines/complex/control/npu_complex_control_step_pkg.sv
 /home/etc/FPGA/Transformer_NPU/rtl/engines/complex/control/npu_complex_control_admission_step.sv
 /home/etc/FPGA/Transformer_NPU/rtl/engines/complex/control/npu_complex_control_load_step.sv

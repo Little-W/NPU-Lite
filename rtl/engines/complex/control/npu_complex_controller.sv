@@ -808,8 +808,10 @@ module npu_complex_controller #(
   assign retire_step_req.valid_length_row_addr_q = control_q.valid_length_row_addr_q; assign retire_step_req.valid_seen_q = control_q.valid_seen_q;
   npu_complex_control_retire_step u_retire_step (.req_i(retire_step_req), .rsp_o(retire_step_rsp));
 
-  // 写使能由当前执行阶段译码；未写字段的 D 不参与更新，避免重复反馈选择。
+  npu_complex_register_write_pkg::complex_register_write_t write_mask;
+  // 写使能由各阶段的真实写事件生成；未写字段的 D 不参与更新，避免重复反馈选择。
   always_comb begin
+    write_mask = '0;
     control_d.math_action_q = math_action_t'('x);
     control_d.qfp32_recip_scale_q = 'x;
     control_d.state_q = control_q.state_q;
@@ -925,6 +927,7 @@ module npu_complex_controller #(
     control_d.f2i_dst_addr_q = 'x;
     case (control_q.state_q)
       ST_IDLE, ST_CHECK, ST_CHECK_FUNCTION, ST_CHECK_MISC, ST_CHECK_ADDR, ST_CHECK_MODE, ST_CHECK_SLICE, ST_QPARAM_REQ, ST_QPARAM_RSP, ST_QPARAM_CHECK, ST_QPARAM_CHECK_ACT, ST_QPARAM_ACT_CACHE, ST_QACT_LUT_PRELOAD, ST_QPARAM_CHECK_ADD, ST_QPARAM_CHECK_NORM, ST_ROW_INIT: begin
+        write_mask = admission_step_rsp.write_mask;
         for (int index=0; index<=3; index++) control_d.fp_lane_sum_q[index] = admission_step_rsp.fp_lane_sum_d[index];
         for (int index=0; index<=6; index++) control_d.qact_lut_cache_key_q[index] = admission_step_rsp.qact_lut_cache_key_d[index];
         for (int index=0; index<=15; index++) control_d.qparam_q[index] = admission_step_rsp.qparam_d[index];
@@ -952,6 +955,7 @@ module npu_complex_controller #(
         control_d.valid_seen_q = admission_step_rsp.valid_seen_d;
       end
       ST_VLEN_CHECK, ST_VLEN_REQ, ST_VLEN_RSP, ST_ELEMENT_BEGIN, ST_ADDR_PREP, ST_MASK_REQ, ST_MASK_RSP, ST_SRC0_REQ, ST_SRC0_RSP, ST_SRC1_REQ, ST_SRC1_RSP, ST_SRC2_REQ, ST_SRC2_RSP, ST_ROPE_CAPTURE, ST_ROPE_ENQUEUE, ST_ROPE_RESULT: begin
+        write_mask = load_step_rsp.write_mask;
         control_d.col_q = load_step_rsp.col_d; control_d.current_dst_addr_q = load_step_rsp.current_dst_addr_d; control_d.derived_mask_valid_q = load_step_rsp.derived_mask_valid_d;
         control_d.dst_row_addr_q = load_step_rsp.dst_row_addr_d; control_d.fault_addr_q = load_step_rsp.fault_addr_d; control_d.mask_addr_q = load_step_rsp.mask_addr_d;
         control_d.qleft_q = load_step_rsp.qleft_d; control_d.qright_q = load_step_rsp.qright_d; control_d.result_q = load_step_rsp.result_d;
@@ -964,6 +968,7 @@ module npu_complex_controller #(
         control_d.state_q = load_step_rsp.state_d; control_d.status_q = load_step_rsp.status_d;
       end
       ST_COMPUTE, ST_STAT_FINISH, ST_QPREP, ST_QMULT, ST_QHIGH_INCREMENT, ST_QROUND, ST_QCLAMP, ST_STAT_SQUARE, ST_STAT_ACCUM: begin
+        write_mask = compute_step_rsp.write_mask;
         control_d.current_dst_addr_q = compute_step_rsp.current_dst_addr_d; control_d.fault_addr_q = compute_step_rsp.fault_addr_d; control_d.fp_row_max_q = compute_step_rsp.fp_row_max_d;
         control_d.fp_src0_q = compute_step_rsp.fp_src0_d; control_d.fp_src1_q = compute_step_rsp.fp_src1_d; control_d.fp_src2_q = compute_step_rsp.fp_src2_d;
         control_d.fp_tmp0_q = compute_step_rsp.fp_tmp0_d; control_d.math_action_q = compute_step_rsp.math_action_d; control_d.math_force_zero_q = compute_step_rsp.math_force_zero_d;
@@ -978,6 +983,7 @@ module npu_complex_controller #(
         control_d.state_q = compute_step_rsp.state_d; control_d.status_q = compute_step_rsp.status_d;
       end
       ST_MATH_REQ, ST_MATH_RSP, ST_F2I_WAIT, ST_QACT_LUT_STORE: begin
+        write_mask = math_step_rsp.write_mask;
         for (int index=0; index<=3; index++) control_d.fp_lane_sum_q[index] = math_step_rsp.fp_lane_sum_d[index];
         for (int index=0; index<=6; index++) control_d.qact_lut_cache_key_q[index] = math_step_rsp.qact_lut_cache_key_d[index];
         control_d.col_q = math_step_rsp.col_d; control_d.f2i_dst_addr_q = math_step_rsp.f2i_dst_addr_d; control_d.f2i_dst_dtype_q = math_step_rsp.f2i_dst_dtype_d;
@@ -995,6 +1001,7 @@ module npu_complex_controller #(
         control_d.valid_seen_q = math_step_rsp.valid_seen_d;
       end
       ST_ADVANCE, ST_WRITE_REQ, ST_WRITE_RSP, ST_DONE: begin
+        write_mask = retire_step_rsp.write_mask;
         for (int index=0; index<=3; index++) control_d.fp_lane_sum_q[index] = retire_step_rsp.fp_lane_sum_d[index];
         control_d.causal_query_position_q = retire_step_rsp.causal_query_position_d; control_d.col_q = retire_step_rsp.col_d; control_d.current_dst_addr_q = retire_step_rsp.current_dst_addr_d;
         control_d.dst_row_addr_q = retire_step_rsp.dst_row_addr_d; control_d.fault_addr_q = retire_step_rsp.fault_addr_d; control_d.fp_row_sum_q = retire_step_rsp.fp_row_sum_d;
@@ -1013,7 +1020,7 @@ module npu_complex_controller #(
 
   // 五个组合阶段共享一个状态快照；所有更新在此寄存器边界同时提交。
   npu_complex_control_registers u_control_registers (
-    .clk_i, .reset_n, .next_i(control_d), .state_o(control_q)
+    .clk_i, .reset_n, .next_i(control_d), .write_i(write_mask), .state_o(control_q)
   );
 
 endmodule

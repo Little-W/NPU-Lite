@@ -69,6 +69,7 @@ rtl/engines/complex/memory/npu_complex_l1_request_mux.sv
 rtl/engines/complex/descriptor/npu_complex_descriptor_validation.sv
 rtl/engines/complex/descriptor/npu_complex_qparam_validation.sv
 rtl/engines/complex/control/npu_complex_route_decode.sv
+rtl/engines/complex/control/npu_complex_register_write_pkg.sv
 rtl/engines/complex/control/npu_complex_control_step_pkg.sv
 rtl/engines/complex/control/npu_complex_control_admission_step.sv
 rtl/engines/complex/control/npu_complex_control_load_step.sv

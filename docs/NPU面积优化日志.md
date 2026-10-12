@@ -4251,3 +4251,46 @@ lane 利用率。该口径不包含首遍归约、标量数学及状态发布，
 
 Matrix/Vector 保持 43,686 LUT；两引擎累计 88,791 LUT，距 70,000 目标
 尚差 18,791 LUT，全 SoC 资源与布局布线时序仍须继续验收。
+
+### 2026-10-12：Complex 逐字段写事件，净减 3,646 LUT
+
+面积分析不能把寄存器层级内的 LUT 全部认作存储：Vivado 重建层级会把上游
+选择/算术逻辑归到寄存器的输入锥。此前 Complex 控制寄存器及其输入锥为
+9,253 LUT。按 admission/load/compute/math/retire 大阶段 CE 更新时，阶段内部
+仍有大量宽数据保持选择；本轮改成显式、逐字段真实写事件。
+
+新增 `npu_complex_register_write_pkg`，99 个目标字段形成 123-bit 掩码，qparam
+16 个 word、LUT cache key 七个 word 和 FP lane sum 四个 word 分别使能。五个
+阶段在执行对应赋值时同时置写事件；未写字段的 D 可不关心，寄存器保持。
+state/status/fault/descriptor/opcode 的原提交合同不变；无新增状态、指令或周期。
+
+| 同条件通用 Complex OOC | LUT | FF | setup WNS | hold WHS | 结论 |
+| --- | ---: | ---: | ---: | ---: | --- |
+| 本轮主线起点 `52f33f6` | 45,105 | 28,151 | +0.075 ns | +0.010 ns | 基线 |
+| 精细 CE、阶段输出仍默认反馈旧值 | 44,762 | 28,087 | +0.019 ns | +0.010 ns | 可用但收益有限 |
+| 精细 CE、未写字段 D 不关心 | 41,264 | 28,053 | +0.075 ns | −0.017 ns | hold 未通过，不采用 |
+| 仅平方和保留阶段反馈，其余精细 CE | 41,459 | 28,043 | +0.075 ns | +0.010 ns | 采用 |
+
+条件均为 Vivado 2024.2、xc7a200tfbg484-3、125 MHz、0.200 ns uncertainty、
+Default、maxThreads=2。采用版 TNS/THS=0，DSP=68、BRAM=20.5、LUTRAM=398，
+这些资源不增加。净减 3,646 LUT（8.08%）、108 FF，全部通用算子和 PE 保留。
+控制寄存器层级及输入锥从 9,253 降至 6,141 LUT，兼容路径从 13,707 降至
+10,423 LUT；不要把这种层级归属变化当作各模块可独立相加的收益。
+
+min-path DCP 报告证明原 48 个 hold 违规均是 stat_sumsq 的快速 carry 反馈。
+仅对该 64-bit 平方和恢复 admission/compute 阶段保持选择，增加 195 LUT，
+换回正 hold；没有加 false path、缩小统计位宽、插入指令延迟或牺牲 setup。
+
+完整功能、反压、非法编码、共享 FMA 回归通过，72 条周期指标与起点完全
+相同；896 元素量化段仍为 229 拍、97.817%。独立旧阶段对照覆盖五阶段、
+64 个状态编码及 256 组随机请求，共 81,920 请求、3,866,624 次字段检查；
+该测试进入主工程 `complex-field-write-contract`。62 个生产源与冻结源逐字节
+一致。一次主工程测试因新 make 目标未同步而失败，补齐后完整命令重新通过，
+失败日志保留，未将首次失败当作功能通过。
+
+证据：`.work/complex_field_write_holdfix_20261012/`；两个对照分别为
+`.work/complex_field_write_hold_20261012/`、`.work/complex_field_write_x_20261012/`。
+Matrix/Vector 保持 43,686 LUT，两引擎合计 85,145 LUT，仍差 15,145 LUT，
+70,000 LUT 和全 SoC FPGA 部署验收均未完成。下一大项是审查 Matrix 的
+256×34-bit 结果 FF 暂存与其读写选择；是否转为标准 BRAM 须先验证输出握手、
+全部拓扑、Padding/旧值合同与整体 BRAM 预算，不以估计值替代综合证据。

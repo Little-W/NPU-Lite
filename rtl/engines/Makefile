@@ -133,6 +133,7 @@ COMPLEX_SRCS := \
 	complex/descriptor/npu_complex_descriptor_validation.sv \
 	complex/descriptor/npu_complex_qparam_validation.sv \
 		complex/control/npu_complex_route_decode.sv \
+	complex/control/npu_complex_register_write_pkg.sv \
 	complex/control/npu_complex_control_step_pkg.sv \
 	complex/control/npu_complex_control_admission_step.sv \
 	complex/control/npu_complex_control_load_step.sv \
@@ -792,3 +793,16 @@ mixed-fma-word-pipeline:
 		complex/arithmetic/npu_mixed_fma_word_pipeline.sv \
 		tb/tb_npu_mixed_fma_word_pipeline.sv
 	$(OBJ_ROOT)/mixed-fma-word-pipeline/Vtb_npu_mixed_fma_word_pipeline
+
+.PHONY: complex-field-write-contract
+complex-field-write-contract:
+	mkdir -p $(OBJ_ROOT)
+	$(VERILATOR) $(VFLAGS) --assert --top-module tb_npu_complex_field_write_contract \
+		--Mdir $(OBJ_ROOT)/complex-field-write-contract $(COMPLEX_SRCS) \
+		tb/reference/npu_complex_control_admission_step_reference.sv \
+		tb/reference/npu_complex_control_load_step_reference.sv \
+		tb/reference/npu_complex_control_compute_step_reference.sv \
+		tb/reference/npu_complex_control_math_step_reference.sv \
+		tb/reference/npu_complex_control_retire_step_reference.sv \
+		tb/tb_npu_complex_field_write_contract.sv
+	$(OBJ_ROOT)/complex-field-write-contract/Vtb_npu_complex_field_write_contract

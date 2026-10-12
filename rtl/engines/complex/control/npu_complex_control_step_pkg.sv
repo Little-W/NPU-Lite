@@ -1,5 +1,6 @@
 package npu_complex_control_step_pkg;
   import npu_complex_controller_pkg::*;
+  import npu_complex_register_write_pkg::*;
 
   // 寄存器写入阶段；与父控制器的五个互斥更新分支一一对应。
   typedef struct packed {
@@ -113,6 +114,7 @@ package npu_complex_control_step_pkg;
     npu_complex_validation_pkg::npu_complex_validation_rsp_t  validation_rsp;
   } complex_admission_step_req_t;
   typedef struct packed {
+    complex_register_write_t write_mask;
     logic [31:0] causal_query_position_d;
     logic [8:0] col_d;
     logic [20:0] current_valid_length_addr_d;
@@ -250,6 +252,7 @@ package npu_complex_control_step_pkg;
     state_t  state_q;
   } complex_load_step_req_t;
   typedef struct packed {
+    complex_register_write_t write_mask;
     logic [8:0] col_d;
     logic [20:0] current_dst_addr_d;
     logic  derived_mask_valid_d;
@@ -344,6 +347,7 @@ package npu_complex_control_step_pkg;
     state_t  state_q;
   } complex_compute_step_req_t;
   typedef struct packed {
+    complex_register_write_t write_mask;
     logic [20:0] current_dst_addr_d;
     logic [47:0] fault_addr_d;
     logic [31:0] fp_row_max_d;
@@ -437,6 +441,7 @@ package npu_complex_control_step_pkg;
     logic  valid_seen_q;
   } complex_math_step_req_t;
   typedef struct packed {
+    complex_register_write_t write_mask;
     logic [8:0] col_d;
     logic [20:0] f2i_dst_addr_d;
     logic [1:0] f2i_dst_dtype_d;
@@ -533,6 +538,7 @@ package npu_complex_control_step_pkg;
     logic  valid_seen_q;
   } complex_retire_step_req_t;
   typedef struct packed {
+    complex_register_write_t write_mask;
     logic [31:0] causal_query_position_d;
     logic [8:0] col_d;
     logic [20:0] current_dst_addr_d;
