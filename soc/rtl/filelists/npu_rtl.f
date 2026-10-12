@@ -129,6 +129,7 @@ rtl/engines/matrix/direct/npu_matrix_direct_array_status.sv
 rtl/engines/matrix/direct/npu_matrix_direct_quant_output_pack.sv
 rtl/engines/matrix/direct/npu_matrix_direct_profile_store.sv
 rtl/engines/matrix/direct/npu_matrix_direct_array_controller.sv
+rtl/engines/matrix/direct/npu_matrix_result_tile_store.sv
 rtl/engines/matrix/direct/npu_matrix_direct_array_datapath.sv
 rtl/engines/matrix/direct/npu_matrix_requant_pipeline.sv
 rtl/engines/matrix/direct/npu_matrix_direct_array_engine.sv
@@ -153,10 +154,12 @@ rtl/engines/matrix/group_requant/control/npu_matrix_group_requant_accum_step.sv
 rtl/engines/matrix/group_requant/control/npu_matrix_group_requant_reduce_step.sv
 rtl/engines/matrix/group_requant/control/npu_matrix_group_requant_final_step.sv
 rtl/engines/matrix/group_requant/control/npu_matrix_group_requant_control_registers.sv
+rtl/engines/matrix/group_requant/datapath/npu_matrix_group_requant_high_word_check.sv
 rtl/engines/matrix/group_requant/control/npu_matrix_group_requant_controller.sv
 rtl/engines/matrix/npu_matrix_engine.sv
 rtl/engines/matrix/array/npu_matrix_outer_pe.sv
 rtl/engines/matrix/array/npu_reconfigurable_matrix_vector_array.sv
+rtl/common/npu_carry_save_adder.sv
 rtl/engines/matrix/scalar/npu_matrix_scalar_datapath.sv
 rtl/engines/matrix/scalar/npu_matrix_scalar_pkg.sv
 rtl/engines/matrix/scalar/npu_matrix_scalar_validate.sv

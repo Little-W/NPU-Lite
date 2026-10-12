@@ -99,10 +99,11 @@ module npu_matrix_group_requant_final_step #(parameter bit DIRECT_RESULT_BYPASS 
                   req_i.final_wide_req_q+{5'd0,req_i.final_wide_req_fire})
                 rsp_o.state_q = DONE;
             end else if (req_i.final_wide_rsp_q+1'b1 >= req_i.final_wide_beat_count) begin
-              rsp_o.state_q = FIN_ALIGN;
+              rsp_o.state_q = FIN_ALIGN_PREP;
             end
           end
         end
+        FIN_ALIGN_PREP: rsp_o.state_q = FIN_ALIGN;
         FIN_ALIGN: begin
           for (integer lane=0; lane<SCALE_LANES; lane=lane+1)
             if ({27'd0,req_i.column_q} + 32'(lane) < req_i.desc_tile_cols) begin
@@ -139,7 +140,7 @@ module npu_matrix_group_requant_final_step #(parameter bit DIRECT_RESULT_BYPASS 
             end else begin
               rsp_o.column_q = req_i.column_q+SCALE_LANE_COUNT;
               // All shifts and wide values are resident for this tile.
-              rsp_o.state_q = FIN_ALIGN;
+              rsp_o.state_q = FIN_ALIGN_PREP;
             end
           end
         end

@@ -37,6 +37,8 @@ module npu_matrix_direct_array_datapath #(
   input  logic [4:0]    logical_m_i,
   input  logic [4:0]    logical_n_i,
   input  logic          compact_a_i,
+  input logic output_packet_consume_i,
+  input logic compact_c_i, // 当前命令的 C 存储布局，不等同于量化阶段的输出视图。
   input  logic          a_cache_write_valid_i,
   input  logic [8:0]    a_cache_write_index_i,
   input  logic [63:0]   a_cache_write_data_i,
@@ -155,7 +157,8 @@ module npu_matrix_direct_array_datapath #(
   logic [9:0] result_capture_tag_q [0:RESULT_CAPTURE_STAGES-1];
   wire [9:0] result_capture_tag_last =
       result_capture_tag_q[RESULT_CAPTURE_STAGES-1];
-  logic signed [RESULT_BITS-1:0] result_tile_q [0:255];
+  logic result_store_pending, result_store_prepared;
+  logic output_compute_drained_q;
   wire [16*RESULT_BITS-1:0] captured_result;
   generate
     for (genvar lane = 0; lane < 16; lane++) begin : g_capture_encode
@@ -466,9 +469,18 @@ module npu_matrix_direct_array_datapath #(
     uop_state_q == UOP_IDLE && !accum_load_active_q;
   assign compute_step_ready_o =
     uop_state_q == UOP_IDLE && !accum_load_active_q && array_step_ready;
-  assign output_prepare_done_o = output_prepare_i &&
-    !(|result_capture_valid_q) && !array_pipeline_pending;
-  assign compute_pipeline_pending_o = array_pipeline_pending;
+  // 最后一拍 capture 与结果寄存在同沿完成；登记排空条件，切断 PE pending
+  // 经 L1 仲裁一直延伸到 GROUP_REQUANT 状态寄存器的组合控制路径。
+  always_ff @(posedge clk_i or negedge reset_n)begin
+    if(!reset_n)output_compute_drained_q<=1'b0;
+    else if(accum_clear_i || direct_step_accept)output_compute_drained_q<=1'b0;
+    else output_compute_drained_q<=!array_pipeline_pending &&
+      !(|result_capture_valid_q[RESULT_CAPTURE_STAGES-2:0]);
+  end
+  assign output_prepare_done_o = output_prepare_i && output_compute_drained_q &&
+      (compact_c_i || result_store_prepared);
+  // compact-C 只消费已在 capture 沿登记的 row0；RAM 快照可与写回并行排空。
+  assign compute_pipeline_pending_o = array_pipeline_pending || (result_store_pending && !compact_c_i);
   assign array_uop_ready_o =
     uop_state_q == UOP_IDLE && uop_request_supported &&
     !accum_clear_i && !accum_load_active_q && !output_prepare_i &&
@@ -507,57 +519,19 @@ module npu_matrix_direct_array_datapath #(
     end
   end
 
-  generate
-    if (W4A8_ONLY) begin : g_w4a8_result_output
-      always @* begin
-        output_low_o = '0;
-        output_high_o = '0;
-        group_requant_partial_o = '0;
-        for (integer row = 0; row < 16; row++) begin
-          integer result_index;
-          result_index = output_compact_row_i
-            ? row*2 : row*16+output_pair_select_i*2;
-          if (result_tile_q[result_index][32] == result_tile_q[result_index][31])
-            output_low_o[row*32 +: 32] = result_tile_q[result_index][31:0];
-          else if (result_tile_q[result_index][32])
-            output_low_o[row*32 +: 32] = 32'h8000_0000;
-          else
-            output_low_o[row*32 +: 32] = 32'h7fff_ffff;
-          if (result_tile_q[result_index+1][32] == result_tile_q[result_index+1][31])
-            output_high_o[row*32 +: 32] = result_tile_q[result_index+1][31:0];
-          else if (result_tile_q[result_index+1][32])
-            output_high_o[row*32 +: 32] = 32'h8000_0000;
-          else
-            output_high_o[row*32 +: 32] = 32'h7fff_ffff;
-          group_requant_partial_o[row*32 +: 32] = result_tile_q[row];
-        end
-      end
-    end else begin : g_wide_result_output
-      always @* begin
-        output_low_o = '0;
-        output_high_o = '0;
-        group_requant_partial_o = '0;
-        for (integer row = 0; row < 16; row++) begin
-          integer result_index;
-          result_index = output_compact_row_i
-            ? row*2 : row*16+output_pair_select_i*2;
-          if (result_tile_q[result_index][33])
-            output_low_o[row*32 +: 32] = 32'h7fff_ffff;
-          else if (result_tile_q[result_index][32])
-            output_low_o[row*32 +: 32] = 32'h8000_0000;
-          else
-            output_low_o[row*32 +: 32] = result_tile_q[result_index][31:0];
-          if (result_tile_q[result_index+1][33])
-            output_high_o[row*32 +: 32] = 32'h7fff_ffff;
-          else if (result_tile_q[result_index+1][32])
-            output_high_o[row*32 +: 32] = 32'h8000_0000;
-          else
-            output_high_o[row*32 +: 32] = result_tile_q[result_index+1][31:0];
-          group_requant_partial_o[row*32 +: 32] = result_tile_q[row][31:0];
-        end
-      end
-    end
-  endgenerate
+  // 结果 bank 为单写单读 BRAM；首两行实时旁路用于 compact RQ 与 raw partial。
+  npu_matrix_result_tile_store #(.RESULT_BITS(RESULT_BITS)) u_result_store (
+    .clk_i(clk_i),.reset_n(reset_n),.invalidate_output_i(accum_clear_i),
+    .capture_valid_i(result_capture_valid_q[RESULT_CAPTURE_STAGES-1]),
+    .topology_i(topology_i),.capture_a_group_i(result_capture_tag_last[5:2]),
+    .capture_b_group_i(result_capture_tag_last[1:0]),.capture_data_i(captured_result),
+    .capture_pending_o(result_store_pending),
+    .consume_i(output_packet_consume_i),
+    .prepare_i(output_prepare_i && !compact_c_i && !(|result_capture_valid_q) && !array_pipeline_pending),
+    .pair_i(output_pair_select_i),.compact_i(output_compact_row_i),
+    .prepared_o(result_store_prepared),.low_o(output_low_o),.high_o(output_high_o),
+    .raw_partial_o(group_requant_partial_o)
+  );
 
   npu_reconfigurable_matrix_vector_array #(
     .W4A8_ONLY(W4A8_ONLY)
@@ -699,45 +673,6 @@ module npu_matrix_direct_array_datapath #(
           result_capture_tag_q[stage] <= result_capture_tag_q[stage-1];
     end
   end
-
-  // Select the result source once for each repeating row/column class.
-  // Tile location only determines the register write enable.
-  wire [RESULT_BITS-1:0] capture_class_data [0:3][0:15];
-  for (genvar row_class = 0; row_class < 4; row_class++) begin : g_capture_class
-    for (genvar column = 0; column < 16; column++) begin : g_column
-      assign capture_class_data[row_class][column] =
-          topology_i == TOPOLOGY_4X4
-          ? captured_result[(row_class*4+column%4)*RESULT_BITS +: RESULT_BITS]
-          : topology_i == TOPOLOGY_2X8
-          ? captured_result[((row_class%2)*8+column%8)*RESULT_BITS +: RESULT_BITS]
-          : captured_result[column*RESULT_BITS +: RESULT_BITS];
-    end
-  end
-
-  // Each tile slot has a fixed source lane in each topology. Decode the
-  // destination group once per slot rather than describing sixteen writes
-  // through independent variable indices into the full tile register array.
-  generate
-    for (genvar r = 0; r < 16; r++) begin : g_result_row
-      for (genvar c = 0; c < 16; c++) begin : g_result_col
-        wire write_4x4 = topology_i == TOPOLOGY_4X4 &&
-          result_capture_tag_last[5:2] == 4'(r / 4) &&
-          result_capture_tag_last[1:0] == 2'(c / 4);
-        wire write_2x8 = topology_i == TOPOLOGY_2X8 &&
-          result_capture_tag_last[5:2] == 4'(r / 2) &&
-          result_capture_tag_last[1:0] == 2'(c / 8);
-        wire write_1x16 = topology_i == TOPOLOGY_1X16 &&
-          result_capture_tag_last[5:2] == 4'(r);
-        always_ff @(posedge clk_i or negedge reset_n) begin
-          if (!reset_n)
-            result_tile_q[r*16+c] <= '0;
-          else if (result_capture_valid_q[RESULT_CAPTURE_STAGES-1] &&
-                       (write_4x4 || write_2x8 || write_1x16))
-            result_tile_q[r*16+c] <= capture_class_data[r%4][c];
-        end
-      end
-    end
-  endgenerate
 
   always_ff @(posedge clk_i or negedge reset_n) begin
     if (!reset_n) begin

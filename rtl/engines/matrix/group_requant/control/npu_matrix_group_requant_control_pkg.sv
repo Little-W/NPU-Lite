@@ -23,7 +23,7 @@ package npu_matrix_group_requant_control_pkg;
     FIN_MUL_REQ, FIN_MUL_WAIT, FIN_RNE_REQ, FIN_RNE_WAIT,
     FIN_STORE_PREP, FIN_STORE,
     FIN_COUNT_WR, FIN_FINISH,
-    DONE
+    DONE, FIN_ALIGN_PREP
   } state_t;
   // GROUP_REQUANT 任务生命周期的唯一寄存器快照，数组按原列/lane索引方向打包。
   typedef struct packed {
@@ -424,7 +424,7 @@ package npu_matrix_group_requant_control_pkg;
     logic [0:SCALE_LANES-1] [3:0] tile_align_amount_q;
     logic [0:SCALE_LANES-1] [63:0] tile_align_operand_q;
   } group_requant_reduce_step_rsp_t;
-  // 最终公共指数对齐、RNE、饱和与结果写回；原状态转移不增加拍数。
+  // 最终公共指数对齐、RNE、饱和与结果写回；FINAL 对齐先登记配置再执行宽移位。
   typedef struct packed {
     logic [7:0] activation_shift_q;
     logic  batch_row_last;

@@ -44,6 +44,8 @@ module npu_matrix_direct_l1_interface (
   input  logic [2:0] l1_rsp_status_i,
   input  logic [63:0] l1_rsp_rdata_i,
   input  logic [63:0] output_word_i,
+  // 只门控新的结果请求；已接受的写响应保持独立接收。
+  input logic output_data_ready_i,
   output logic panel_req_valid_o,
   output logic panel_req_write_o,
   output logic panel_req_b_only_o,
@@ -80,7 +82,7 @@ module npu_matrix_direct_l1_interface (
     ((state_i == ST_TILE_SETUP && accumulate_c_i) ||
      (state_i == ST_ACCUM_LOAD && accum_request_count_i < 4'd8));
   wire compact_c_store_request = compact_c_i &&
-    state_i == ST_OUT_STORE && !requant_enable_i;
+    state_i == ST_OUT_STORE && !requant_enable_i && output_data_ready_i;
   wire quant_c_store_request = requant_enable_i &&
     state_i == ST_QUANT_STORE && !awq_group_intermediate_i;
   wire a_cache_quant_prefetch_active = a_cache_quant_prefetch_active_i;
@@ -162,7 +164,7 @@ module npu_matrix_direct_l1_interface (
                              !panel_response_error;
     end
     if (state_i == ST_OUT_STORE && !compact_c_i) begin
-      panel_req_valid_o = 1'b1;
+      panel_req_valid_o = output_data_ready_i;
       panel_req_write_o = 1'b1;
       panel_rsp_ready_o = panel_rsp_valid_i;
     end else if (state_i == ST_OUT_WAIT && !compact_c_i) begin

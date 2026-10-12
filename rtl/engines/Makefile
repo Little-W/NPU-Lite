@@ -50,19 +50,22 @@ MATRIX_SRCS := \
 	matrix/group_requant/control/npu_matrix_group_requant_reduce_step.sv \
 	matrix/group_requant/control/npu_matrix_group_requant_final_step.sv \
 	matrix/group_requant/control/npu_matrix_group_requant_control_registers.sv \
-	matrix/group_requant/control/npu_matrix_group_requant_controller.sv \
+	matrix/group_requant/datapath/npu_matrix_group_requant_high_word_check.sv \
+  matrix/group_requant/control/npu_matrix_group_requant_controller.sv \
 	matrix/group_requant/datapath/npu_matrix_group_requant_final_rne.sv \
 	matrix/array/npu_matrix_base_mul4x8.sv \
 	matrix/scalar/npu_matrix_scalar_pkg.sv \
 	matrix/scalar/npu_matrix_scalar_local_psum_ram.sv \
-	matrix/scalar/npu_matrix_scalar_datapath.sv \
+	../common/npu_carry_save_adder.sv \
+  matrix/scalar/npu_matrix_scalar_datapath.sv \
 	matrix/scalar/npu_matrix_scalar_validate.sv \
 	matrix/scalar/npu_matrix_scalar_l1_issue.sv \
 	matrix/scalar/npu_matrix_scalar_engine.sv \
 	matrix/array/npu_matrix_segmented_adder64.sv \
 	matrix/array/npu_matrix_outer_pe.sv \
 	matrix/array/npu_reconfigurable_matrix_vector_array.sv \
-	matrix/direct/npu_matrix_direct_array_datapath.sv \
+	matrix/direct/npu_matrix_result_tile_store.sv \
+  matrix/direct/npu_matrix_direct_array_datapath.sv \
 	matrix/direct/npu_matrix_requant_pipeline.sv \
 	matrix/direct/npu_matrix_direct_array_pkg.sv \
 	matrix/direct/npu_matrix_direct_command_geometry.sv \
@@ -303,7 +306,8 @@ matrix-direct-array:
 		matrix/array/npu_matrix_segmented_adder64.sv \
 		matrix/array/npu_matrix_outer_pe.sv \
 		matrix/array/npu_reconfigurable_matrix_vector_array.sv \
-		matrix/direct/npu_matrix_direct_array_datapath.sv \
+		matrix/direct/npu_matrix_result_tile_store.sv \
+  matrix/direct/npu_matrix_direct_array_datapath.sv \
 		matrix/direct/npu_matrix_requant_pipeline.sv \
 		matrix/direct/npu_matrix_direct_array_pkg.sv \
 		matrix/direct/npu_matrix_direct_command_geometry.sv \
@@ -331,7 +335,8 @@ matrix-direct-array-verilator:
 		$(PKG) ../common/npu_sync_sdp_ram.sv ../common/npu_sync_fifo.sv \
 		matrix/array/npu_matrix_base_mul4x8.sv matrix/array/npu_matrix_segmented_adder64.sv \
 		matrix/array/npu_matrix_outer_pe.sv matrix/array/npu_reconfigurable_matrix_vector_array.sv \
-		matrix/direct/npu_matrix_direct_array_datapath.sv matrix/direct/npu_matrix_requant_pipeline.sv \
+		matrix/direct/npu_matrix_result_tile_store.sv \
+  matrix/direct/npu_matrix_direct_array_datapath.sv matrix/direct/npu_matrix_requant_pipeline.sv \
 		matrix/direct/npu_matrix_direct_array_pkg.sv \
 		matrix/direct/npu_matrix_direct_command_geometry.sv \
 		matrix/direct/npu_matrix_direct_command_config.sv \
@@ -362,7 +367,8 @@ matrix-cache-credit:
 		matrix/array/npu_matrix_segmented_adder64.sv \
 		matrix/array/npu_matrix_outer_pe.sv \
 		matrix/array/npu_reconfigurable_matrix_vector_array.sv \
-		matrix/direct/npu_matrix_direct_array_datapath.sv \
+		matrix/direct/npu_matrix_result_tile_store.sv \
+  matrix/direct/npu_matrix_direct_array_datapath.sv \
 		tb/tb_npu_matrix_direct_cache_credit.sv
 	vvp $(OBJ_ROOT)/matrix-cache-credit/tb_npu_matrix_direct_cache_credit.vvp
 
@@ -444,7 +450,8 @@ matrix-group-requant-profile:
 		matrix/group_requant/control/npu_matrix_group_requant_reduce_step.sv \
 		matrix/group_requant/control/npu_matrix_group_requant_final_step.sv \
 		matrix/group_requant/control/npu_matrix_group_requant_control_registers.sv \
-		matrix/group_requant/control/npu_matrix_group_requant_controller.sv \
+		matrix/group_requant/datapath/npu_matrix_group_requant_high_word_check.sv \
+  matrix/group_requant/control/npu_matrix_group_requant_controller.sv \
 		tb/tb_npu_matrix_group_requant_profile_stream.sv
 	$(OBJ_ROOT)/matrix-group-requant-profile/Vtb_npu_matrix_group_requant_profile_stream
 
@@ -476,7 +483,8 @@ matrix-group-requant-group-pipeline:
 		matrix/group_requant/control/npu_matrix_group_requant_reduce_step.sv \
 		matrix/group_requant/control/npu_matrix_group_requant_final_step.sv \
 		matrix/group_requant/control/npu_matrix_group_requant_control_registers.sv \
-		matrix/group_requant/control/npu_matrix_group_requant_controller.sv \
+		matrix/group_requant/datapath/npu_matrix_group_requant_high_word_check.sv \
+  matrix/group_requant/control/npu_matrix_group_requant_controller.sv \
 		tb/tb_npu_matrix_group_requant_group_pipeline.sv
 	$(OBJ_ROOT)/matrix-group-requant-group-pipeline/Vtb_npu_matrix_group_requant_group_pipeline
 
@@ -806,3 +814,14 @@ complex-field-write-contract:
 		tb/reference/npu_complex_control_retire_step_reference.sv \
 		tb/tb_npu_complex_field_write_contract.sv
 	$(OBJ_ROOT)/complex-field-write-contract/Vtb_npu_complex_field_write_contract
+
+
+.PHONY: matrix-result-tile-store
+matrix-result-tile-store:
+	mkdir -p $(OBJ_ROOT)/matrix-result-tile-store
+	@set -e; for bits in 33 34; do \
+	  $(VERILATOR) $(VFLAGS) --assert --top-module tb_matrix_result_tile_store -GBITS=$$bits \
+	    --Mdir $(OBJ_ROOT)/matrix-result-tile-store/bits$$bits \
+	    ../common/npu_sync_sdp_ram.sv matrix/direct/npu_matrix_result_tile_store.sv tb/tb_npu_matrix_result_tile_store.sv; \
+	  $(OBJ_ROOT)/matrix-result-tile-store/bits$$bits/Vtb_matrix_result_tile_store; \
+	done

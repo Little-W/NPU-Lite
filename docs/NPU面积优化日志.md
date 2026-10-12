@@ -4430,3 +4430,35 @@ QADD INT8/INT16 256元素预计回到1007/1615拍，后续预取候选必须实�
 下一阶段要扩展为整行连续phase调度，消除每个输出beat重复填充/排空，才可能让通用
 量化计算段达到95%，当前不宣称已经完成。所有冻结生产模块仍≤1000有效代码行。
 证据目录分别以 `.work/matrix_*_20261012/`、`.work/complex_*_20261012/` 保存。
+
+
+### 2026-10-12：Matrix 结果BRAM、carry-save与包握手流水组合采用
+
+通用Matrix/Vector（Scalar/Vector开启，W4A8_ONLY=0）125MHz OOC：
+**42,159 LUT /31,175 FF /71 DSP /37.5 BRAM36等效 /0 LUTRAM**。
+相对43,686 LUT/37,195 FF生产基线减少 **1,527 LUT、6,020 FF**，增加8 BRAM36；
+setup **+0.160/TNS0**、hold **+0.048/THS0 ns**，不使用false path或放宽约束。
+
+16bank标准1R1W BRAM替换256×34位大FF结果表；首两行小旁路保留raw/compact实时结果，
+合法/非法组号、三种拓扑、跨任务旧值保持和全局复位遵循原合同。新增结果包valid/consume
+接口，包被panel FIFO接受时清除valid，并与列对推进同沿；删除组合pair匹配导致的
+Direct state→结果prepared→panel仲裁→Group state长ready反馈。整个有效包在反压时保持。
+
+兼容累加器四种加数按原优先级选择，carry-save两向量保存同一个64位和；只在消费结果
+时传播进位，修复了反馈短carry hold路径。上字校验登记低字符号；FINAL复用已有对齐
+寄存字段，先登记指数差再宽移位，每输出列增加一拍准备。保持64位模加、符号扩展、
+舍入和数值异常合同，未减少物理PE或裁剪通用操作。
+
+代价与边界：普通整tile结果准备约增加49拍，FINAL每列增加一拍；长K1024计算的
+实测steady PE利用率仍为99.9%，不把这项结果推广至所有短矩阵。M1/native块部分和
+保持原周期，例如W6 K2048为4741拍。BRAM增长仍需后续全SoC预算核验。
+
+实际生产 `matrix matrix-direct-array-verilator matrix-result-tile-store`、Group FINAL
+正常/反压与故障列0/3/15、Vector及共享阵列并行回归退出0；冻结源还覆盖profile/group
+pipeline和W4A8 profile。33/34位标准结果包scoreboard各190080检查通过，包含consume
+清valid及反压保持。carry-save全输入64位SAT等价通过。全部源列表接入三个新标准子模块；
+65个冻结源与生产源码一致，仅一个package注释更新，去注释后代码完全一致。
+158个生产RTL模块最多999有效代码行。证据：`.work/matrix_packet_ready_20261012/`。
+
+本里程碑与已提交Complex 41,202 LUT合计 **83,361 LUT**，距70,000目标仍差13,361。
+尚未完成全SoC100MHz部署及Complex全部计算段95%验收。

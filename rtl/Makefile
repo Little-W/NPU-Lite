@@ -635,7 +635,8 @@ direct-array-test:
 		engines/matrix/array/npu_matrix_segmented_adder64.sv \
 		engines/matrix/array/npu_matrix_outer_pe.sv \
 		engines/matrix/array/npu_reconfigurable_matrix_vector_array.sv \
-		engines/matrix/direct/npu_matrix_direct_array_datapath.sv \
+		engines/matrix/direct/npu_matrix_result_tile_store.sv \
+  engines/matrix/direct/npu_matrix_direct_array_datapath.sv \
 		engines/matrix/direct/npu_matrix_requant_pipeline.sv \
 		engines/matrix/direct/npu_matrix_direct_array_pkg.sv \
 		engines/matrix/direct/npu_matrix_direct_command_geometry.sv \
@@ -675,7 +676,8 @@ direct-l1-test:
 		engines/matrix/array/npu_matrix_segmented_adder64.sv \
 		engines/matrix/array/npu_matrix_outer_pe.sv \
 		engines/matrix/array/npu_reconfigurable_matrix_vector_array.sv \
-		engines/matrix/direct/npu_matrix_direct_array_datapath.sv \
+		engines/matrix/direct/npu_matrix_result_tile_store.sv \
+  engines/matrix/direct/npu_matrix_direct_array_datapath.sv \
 		engines/matrix/direct/npu_matrix_requant_pipeline.sv \
 		engines/matrix/direct/npu_matrix_direct_array_pkg.sv \
 		engines/matrix/direct/npu_matrix_direct_command_geometry.sv \
@@ -707,7 +709,8 @@ matrix-stream-test:
 		common/npu_sync_fifo.sv \
 		memory/npu_l1buf.sv \
 		engines/matrix/scalar/npu_matrix_scalar_local_psum_ram.sv \
-		engines/matrix/scalar/npu_matrix_scalar_datapath.sv \
+		common/npu_carry_save_adder.sv \
+  engines/matrix/scalar/npu_matrix_scalar_datapath.sv \
 		engines/matrix/scalar/npu_matrix_scalar_pkg.sv \
 		engines/matrix/scalar/npu_matrix_scalar_validate.sv \
 		engines/matrix/scalar/npu_matrix_scalar_l1_issue.sv \
@@ -715,7 +718,8 @@ matrix-stream-test:
 		engines/matrix/array/npu_matrix_segmented_adder64.sv \
 		engines/matrix/array/npu_matrix_outer_pe.sv \
 		engines/matrix/array/npu_reconfigurable_matrix_vector_array.sv \
-		engines/matrix/direct/npu_matrix_direct_array_datapath.sv \
+		engines/matrix/direct/npu_matrix_result_tile_store.sv \
+  engines/matrix/direct/npu_matrix_direct_array_datapath.sv \
 		engines/matrix/direct/npu_matrix_requant_pipeline.sv \
 		engines/matrix/direct/npu_matrix_direct_array_pkg.sv \
 		engines/matrix/direct/npu_matrix_direct_command_geometry.sv \
@@ -749,7 +753,8 @@ matrix-stream-test:
 		engines/matrix/group_requant/control/npu_matrix_group_requant_reduce_step.sv \
 		engines/matrix/group_requant/control/npu_matrix_group_requant_final_step.sv \
 		engines/matrix/group_requant/control/npu_matrix_group_requant_control_registers.sv \
-		engines/matrix/group_requant/control/npu_matrix_group_requant_controller.sv \
+		engines/matrix/group_requant/datapath/npu_matrix_group_requant_high_word_check.sv \
+  engines/matrix/group_requant/control/npu_matrix_group_requant_controller.sv \
 		engines/matrix/npu_matrix_engine.sv \
 		tb/tb_npu_matrix_stream.sv
 	mkdir -p $(BUILD_DIR)/matrix_stream

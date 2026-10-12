@@ -89,6 +89,8 @@ module npu_matrix_direct_array_controller #(
   output logic [4:0]    logical_m_o,
   output logic [4:0]    logical_n_o,
   output logic          compact_a_o,
+  output logic compact_c_o,
+  output logic output_packet_consume_o,
   output logic          operand_load_valid_o,
   input  logic          operand_load_ready_i,
   output logic [32*64-1:0] operand_panel_data_o,
@@ -127,6 +129,8 @@ module npu_matrix_direct_array_controller #(
   logic accumulate_c_q;
   logic compact_a_q;
   logic compact_c_q;
+  assign compact_c_o=compact_c_q;
+  assign output_packet_consume_o = state_q==npu_matrix_direct_array_pkg::ST_OUT_STORE && !compact_c_q && panel_req_valid_o && panel_req_ready_i;
   logic q4_block_partials_q;
   logic q6_block_partials_q;
   logic awq_grouped_requant_q;
@@ -465,6 +469,7 @@ module npu_matrix_direct_array_controller #(
     .q4_block_partials_i(q4_block_partials_q),
     .q6_block_partials_i(q6_block_partials_q),
     .quant_chunk_data_i(quant_chunk_data_q[63:0]),
+    .output_data_ready_i(output_prepare_done_i),
     .output_low_i(output_low_i), .output_high_i(output_high_i),
     .panel_req_ready_i(panel_req_ready_i),
     .a_cache_read_ready_i(a_cache_read_ready_i),

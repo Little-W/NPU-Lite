@@ -238,9 +238,10 @@ module npu_matrix_group_requant_controller #(
   wire [5:0] final_wide_beat_count = address_rsp.final_wide_beat_count;
   wire [3:0] final_wide_rsp_column = address_rsp.final_wide_rsp_column;
   wire [19:0] final_wide_stream_addr = address_rsp.final_wide_stream_addr;
-  wire final_wide_high_invalid = !desc_compact_wide &&
-    control_q.final_wide_rsp_q[0] && l1_rsp_rdata_i !=
-      {64{wide_read_data[63]}};
+  wire final_wide_high_invalid;
+  npu_matrix_group_requant_high_word_check u_high_word_check(
+    .clk_i(clk_i), .low_capture_i(final_wide_rsp_fire && !desc_compact_wide && !control_q.final_wide_rsp_q[0] && l1_rsp_status_i==0),
+    .high_check_i(!desc_compact_wide && control_q.final_wide_rsp_q[0]), .response_i(l1_rsp_rdata_i), .invalid_o(final_wide_high_invalid));
   // The wide table is consumed by mutually exclusive ACCUM, tile/output
   // normalization, writeback and incoming-high-word validation phases.
   // Select its address once instead of creating four independent read muxes.
@@ -387,14 +388,14 @@ module npu_matrix_group_requant_controller #(
     scale_align_req.tile_operand = control_q.tile_align_operand_q[0];
     scale_align_req.tile_amount = control_q.tile_align_amount_q[0];
     scale_align_req.tile_range_error = control_q.tile_align_range_error_q[0];
-    scale_align_req.wide_data = wide_read_data;
+    scale_align_req.wide_data = control_q.state_q==FIN_ALIGN ? control_q.final_aligned_q[0] : wide_read_data;
     scale_align_req.common_shift = control_q.common_shift_q[control_q.column_q[3:0]];
     scale_align_req.row_shift = control_q.row_shift_q;
     scale_align_req.output_shift = control_q.output_shift_q;
     scale_align_req.global_shift = control_q.global_shift_q;
     scale_align_req.activation_shift = control_q.activation_shift_q;
   end
-  npu_matrix_group_requant_scale_align u_scale_align (
+  npu_matrix_group_requant_scale_align #(.PREPARED_FINAL(1'b1)) u_scale_align (
     .req_i(scale_align_req), .rsp_o(scale_align_rsp)
   );
 
@@ -756,6 +757,15 @@ module npu_matrix_group_requant_controller #(
   // 并行响应捕获先计算 base；阶段状态机在同拍覆盖自身更新，保持原优先级。
   always_comb begin
     control_base = control_q;
+    // FINAL 与 tile/RED 互斥，复用已有对齐载荷和小移位配置寄存器。
+    // 将列选择/指数差与80位移位检查分开，末端每列增加一拍准备。
+    if(control_q.state_q == FIN_ALIGN_PREP)begin
+      control_base.final_aligned_q[0] = wide_read_data;
+      control_base.tile_align_amount_q[0] = 4'(control_q.row_shift_q-control_q.common_shift_q[control_q.column_q[3:0]]);
+      control_base.tile_align_range_error_q[0] = control_q.row_shift_q<control_q.common_shift_q[control_q.column_q[3:0]] ||
+        control_q.row_shift_q-control_q.common_shift_q[control_q.column_q[3:0]]>8'd15;
+    end
+
       /* RED2's shift inputs are captured into the existing TILE_MAX operand
        * registers. Alignment retires during the next memory request, cutting
        * the state/column-select -> shift -> overflow path without another
@@ -969,7 +979,7 @@ module npu_matrix_group_requant_controller #(
         control_d.tile_align_amount_q = reduce_rsp.tile_align_amount_q;
         control_d.tile_align_operand_q = reduce_rsp.tile_align_operand_q;
       end
-      FIN_CHECK, FIN_SHIFT, FIN_WIDE0, FIN_ALIGN, FIN_MUL_REQ, FIN_MUL_WAIT, FIN_RNE_REQ, FIN_RNE_WAIT, FIN_STORE_PREP, FIN_STORE, FIN_COUNT_WR, FIN_FINISH, DONE: begin
+      FIN_ALIGN_PREP, FIN_CHECK, FIN_SHIFT, FIN_WIDE0, FIN_ALIGN, FIN_MUL_REQ, FIN_MUL_WAIT, FIN_RNE_REQ, FIN_RNE_WAIT, FIN_STORE_PREP, FIN_STORE, FIN_COUNT_WR, FIN_FINISH, DONE: begin
         control_d.activation_sum_cache_valid_q = final_rsp.activation_sum_cache_valid_q;
         control_d.batch_row_q = final_rsp.batch_row_q;
         control_d.beat_q = final_rsp.beat_q;

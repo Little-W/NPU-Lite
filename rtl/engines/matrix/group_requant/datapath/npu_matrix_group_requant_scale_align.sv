@@ -1,4 +1,4 @@
-module npu_matrix_group_requant_scale_align (
+module npu_matrix_group_requant_scale_align #(parameter bit PREPARED_FINAL=1'b0) (
   input  npu_matrix_group_requant_scale_align_pkg::npu_matrix_group_requant_scale_align_req_t req_i,
   output npu_matrix_group_requant_scale_align_pkg::npu_matrix_group_requant_scale_align_rsp_t rsp_o
 );
@@ -20,7 +20,8 @@ module npu_matrix_group_requant_scale_align (
       shift_amount = req_i.tile_amount;
     end else if (req_i.final_align) begin
       shift_operand = {{16{req_i.wide_data[63]}}, req_i.wide_data};
-      if (req_i.row_shift >= req_i.common_shift &&
+      if (PREPARED_FINAL) shift_amount = req_i.tile_range_error ? 4'd0 : req_i.tile_amount;
+      else if (req_i.row_shift >= req_i.common_shift &&
           req_i.row_shift - req_i.common_shift <= 8'd15)
         shift_amount = 4'(req_i.row_shift - req_i.common_shift);
     end
@@ -33,12 +34,17 @@ module npu_matrix_group_requant_scale_align (
     rsp_o.tile_overflow = req_i.tile_range_error ||
       (req_i.tile_amount != 0 && rsp_o.shifted[79:64] != 0);
 
+    if (PREPARED_FINAL)
+      rsp_o.final_overflow = req_i.tile_range_error ||
+          rsp_o.shifted[79:64] != {16{rsp_o.shifted[63]}};
+    else begin
     rsp_o.final_overflow = req_i.common_shift > req_i.row_shift;
     if (!rsp_o.final_overflow) begin
       if (req_i.row_shift - req_i.common_shift > 8'd15)
         rsp_o.final_overflow = 1'b1;
       else if (rsp_o.shifted[79:64] != {16{rsp_o.shifted[63]}})
         rsp_o.final_overflow = 1'b1;
+    end
     end
     rsp_o.final_value = rsp_o.shifted[63:0];
 

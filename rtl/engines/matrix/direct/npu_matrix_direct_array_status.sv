@@ -110,7 +110,7 @@ module npu_matrix_direct_array_status (
      ((q4_block_partials_i || q6_block_partials_i) &&
       compute_group_i[1:0] == 2'd3));
   assign output_shift_o = 1'b0;
-  assign output_prepare_o = state_i == ST_OUT_PREP;
+  assign output_prepare_o = state_i == ST_OUT_PREP || state_i == ST_OUT_STORE;
   assign output_pair_select_o = state_i == ST_QUANT_ISSUE
     ? quant_issue_pair_i : output_pair_i;
   assign output_compact_row_o = compact_row_requant_i &&

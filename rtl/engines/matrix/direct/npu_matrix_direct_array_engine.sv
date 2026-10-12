@@ -97,6 +97,8 @@ module npu_matrix_direct_array_engine #(
   logic [4:0] logical_m;
   logic [4:0] logical_n;
   logic compact_a;
+  logic compact_c;
+  logic output_packet_consume;
   logic a_cache_write_valid;
   logic [8:0] a_cache_write_index;
   logic [63:0] a_cache_write_data;
@@ -285,7 +287,7 @@ module npu_matrix_direct_array_engine #(
     .topology_o(topology),
     .logical_m_o(logical_m),
     .logical_n_o(logical_n),
-    .compact_a_o(compact_a),
+    .compact_a_o(compact_a), .compact_c_o(compact_c), .output_packet_consume_o(output_packet_consume),
     .output_pair_select_o(output_pair_select),
     .output_compact_row_o(output_compact_row),
     .output_prepare_o(output_prepare),
@@ -377,7 +379,7 @@ module npu_matrix_direct_array_engine #(
     .topology_i(topology),
     .logical_m_i(logical_m),
     .logical_n_i(logical_n),
-    .compact_a_i(compact_a),
+    .compact_a_i(compact_a), .compact_c_i(compact_c), .output_packet_consume_i(output_packet_consume),
     .a_cache_write_valid_i(a_cache_write_valid),
     .a_cache_write_index_i(a_cache_write_index),
     .a_cache_write_data_i(a_cache_write_data),

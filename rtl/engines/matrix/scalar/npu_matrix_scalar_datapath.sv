@@ -75,7 +75,9 @@ module npu_matrix_scalar_datapath (
 
   logic signed [15:0] a_value_q;
   logic signed [15:0] b_value_q;
-  logic signed [63:0] accum_q;
+  // 内部用 carry-save 保存同一个 64 位部分和；只在输出/溢出判定时传播进位。
+  logic [63:0] accum_sum_q,accum_carry_q;
+  wire signed [63:0] accum_q=accum_sum_q+accum_carry_q;
   logic signed [31:0] pe_mac_result_q;
   logic pe_mac_commit_q;
   logic signed [31:0] result_q;
@@ -205,7 +207,21 @@ module npu_matrix_scalar_datapath (
   logic signed [$bits(requant_high_product_q)-1:0] requant_high_product_d;
   logic [$bits(requant_low_product_q)-1:0] requant_low_product_d;
   logic [$bits(requant_mul_phase_q)-1:0] requant_mul_phase_d;
-  logic signed [$bits(accum_q)-1:0] accum_d;
+  // 四类累加互斥复用同一加法器；按原覆盖顺序，bias > src2 > local > PE。
+  logic signed [31:0] shared_addend;
+  wire accumulate = pe_mac_commit_q || local_psum_use_i || add_src2_i || add_bias_i;
+  always_comb begin
+    shared_addend = pe_mac_result_q;
+    if(local_psum_use_i) shared_addend = local_psum_read_q;
+    if(add_src2_i) shared_addend = 32'(load_element(l1_rdata_i,src2_byte_offset_i,NPU_DTYPE_INT32));
+    if(add_bias_i) shared_addend = 32'(load_element(l1_rdata_i,bias_byte_offset_i,NPU_DTYPE_INT32));
+  end
+  wire [63:0] next_sum,next_carry;
+  npu_carry_save_adder #(.WIDTH(64)) u_accumulator_compressor(
+    .a_i(accum_sum_q),.b_i(accum_carry_q),
+    .c_i({{32{shared_addend[31]}},shared_addend}),
+    .sum_o(next_sum),.carry_o(next_carry));
+
   logic [$bits(rmw_beat_q)-1:0] rmw_beat_d;
   logic signed [$bits(a_value_q)-1:0] a_value_d;
   logic signed [$bits(b_value_q)-1:0] b_value_d;
@@ -234,7 +250,6 @@ module npu_matrix_scalar_datapath (
     requant_high_product_d = requant_high_product_q;
     requant_low_product_d = requant_low_product_q;
     requant_mul_phase_d = requant_mul_phase_q;
-    accum_d = accum_q;
     rmw_beat_d = rmw_beat_q;
     a_value_d = a_value_q;
     b_value_d = b_value_q;
@@ -256,12 +271,9 @@ module npu_matrix_scalar_datapath (
     result_d = result_q;
     epilogue_value = '0;
       if (start_output_i) begin
-        accum_d = 64'sd0;
         rmw_beat_d = 64'd0;
       end
 
-      if (pe_mac_commit_q)
-        accum_d = accum_q + {{32{pe_mac_result_q[31]}}, pe_mac_result_q};
 
       if (capture_a_i)
         a_value_d = 16'(load_element(
@@ -272,20 +284,6 @@ module npu_matrix_scalar_datapath (
         b_value_d = 16'(load_element(
           l1_rdata_i, b_byte_offset_i, b_dtype_i
         ));
-
-      if (local_psum_use_i)
-        accum_d = accum_q + {{32{local_psum_read_q[31]}},
-                              local_psum_read_q};
-
-      if (add_src2_i)
-        accum_d = accum_q + load_element(
-          l1_rdata_i, src2_byte_offset_i, NPU_DTYPE_INT32
-        );
-
-      if (add_bias_i)
-        accum_d = accum_q + load_element(
-          l1_rdata_i, bias_byte_offset_i, NPU_DTYPE_INT32
-        );
 
       if (capture_requant_i)
         requant_entry_d = requant_entry_i;
@@ -406,7 +404,9 @@ module npu_matrix_scalar_datapath (
   end
 
   always_ff @(posedge clk_i) begin
-      accum_q <= accum_d;
+      // 保持原同时请求优先级：实际累加覆盖 start_output 的清零。
+      if(accumulate)begin accum_sum_q<=next_sum;accum_carry_q<=next_carry;end
+      else if(start_output_i)begin accum_sum_q<='0;accum_carry_q<='0;end
       rmw_beat_q <= rmw_beat_d;
       a_value_q <= a_value_d;
       b_value_q <= b_value_d;
