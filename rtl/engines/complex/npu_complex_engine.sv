@@ -30,6 +30,7 @@ module npu_complex_engine #(
   input  logic          task_valid_i,
   output logic          task_ready_o,
   input  logic [7:0]    opcode_i,
+  // 命令 ID 由外层调度上下文跟踪；保留公共接口，单任务引擎不另存 ID。
   input  logic [11:0]   command_id_i,
   input  logic [2047:0] desc_i,
 
@@ -65,8 +66,6 @@ module npu_complex_engine #(
   import npu_engine_pkg::*;
   import npu_complex_engine_partition_pkg::*;
 
-  logic                 unused_stream_write_intent;
-  logic [19:0]          unused_stream_write_intent_addr;
   logic                 rope_stream_task_ready, rope_stream_done_valid;
   logic [7:0]           rope_stream_done_status;
   logic [47:0]          rope_stream_done_fault_addr;
@@ -87,8 +86,7 @@ module npu_complex_engine #(
   logic [63:0]          qact_stream_l1_req_wdata;
   logic [7:0]           qact_stream_l1_req_wstrb;
   logic qact_stream_l1_rsp_ready;
-  logic                 unused_qact_stream_write_intent;
-  logic [19:0]          unused_qact_stream_write_intent_addr;
+
   logic                 argmax_stream_task_ready, argmax_stream_done_valid;
   logic [7:0]           argmax_stream_done_status;
   logic [47:0]          argmax_stream_done_fault_addr;
@@ -101,8 +99,7 @@ module npu_complex_engine #(
   logic [7:0]           argmax_stream_l1_req_wstrb;
 
   logic                 argmax_stream_l1_rsp_ready;
-  logic                 unused_argmax_stream_write_intent;
-  logic [19:0]          unused_argmax_stream_write_intent_addr;
+
   logic                 quant_stream_task_ready, quant_stream_done_valid;
   logic [7:0]           quant_stream_done_status;
   logic [47:0]          quant_stream_done_fault_addr;
@@ -115,8 +112,7 @@ module npu_complex_engine #(
   logic [7:0]           quant_stream_l1_req_wstrb;
 
   logic                 quant_stream_l1_rsp_ready;
-  logic                 unused_quant_stream_write_intent;
-  logic [19:0]          unused_quant_stream_write_intent_addr;
+
 
   logic                 qact_lut_read_valid;
   logic [7:0]           qact_lut_index0, qact_lut_index1;
@@ -138,8 +134,6 @@ module npu_complex_engine #(
 
   logic                 fp32_l1_rsp_ready;
 
-  logic                 unused_fp32_write_intent;
-  logic [19:0]          unused_fp32_write_intent_addr;
 
   logic                 sum_task_ready;
   logic                 sum_done_valid;
@@ -155,8 +149,6 @@ module npu_complex_engine #(
 
   logic                 sum_l1_rsp_ready;
 
-  logic                 unused_sum_write_intent;
-  logic [19:0]          unused_sum_write_intent_addr;
   logic                 hsum_task_ready, hsum_done_valid;
   logic [7:0]           hsum_done_status;
   logic [47:0]          hsum_done_fault_addr;
@@ -167,8 +159,7 @@ module npu_complex_engine #(
   logic [63:0]          hsum_l1_req_wdata;
   logic [7:0]           hsum_l1_req_wstrb;
   logic hsum_l1_rsp_ready;
-  logic                 unused_hsum_write_intent;
-  logic [19:0]          unused_hsum_write_intent_addr;
+
   logic hsum_fma0_req_valid;
   logic hsum_fma1_req_valid;
   logic [63:0]          hsum_fma0_req_a, hsum_fma0_req_b, hsum_fma0_req_c;
@@ -191,8 +182,6 @@ module npu_complex_engine #(
 
   logic                 mac_l1_rsp_ready;
 
-  logic                 unused_mac_write_intent;
-  logic [19:0]          unused_mac_write_intent_addr;
 
   logic                 mixed_task_ready, mixed_done_valid;
   logic [7:0]           mixed_done_status;
@@ -211,8 +200,6 @@ module npu_complex_engine #(
   logic [7:0]           mixed_l1_write_req_wstrb;
   logic mixed_l1_write_rsp_ready;
 
-  logic                 unused_mixed_write_intent;
-  logic [19:0]          unused_mixed_write_intent_addr;
   logic mixed_fma0_req_valid;
   logic mixed_fma1_req_valid;
   logic [63:0]          mixed_fma0_req_a, mixed_fma0_req_b, mixed_fma0_req_c;
@@ -235,8 +222,6 @@ module npu_complex_engine #(
   logic [7:0]           dynamic_l1_req_wstrb;
   logic dynamic_l1_rsp_ready;
 
-  logic                 unused_dynamic_write_intent;
-  logic [19:0]          unused_dynamic_write_intent_addr;
   logic                 online_task_ready, online_done_valid;
   logic [3:0] online_fma_req_valid;
   logic [255:0]         online_fma_req_a, online_fma_req_b, online_fma_req_c;
@@ -263,8 +248,6 @@ module npu_complex_engine #(
   logic [7:0]           online_l1_req_wstrb;
   logic online_l1_rsp_ready;
 
-  logic                 unused_online_write_intent;
-  logic [19:0]          unused_online_write_intent_addr;
   logic dynamic_fma0_req_valid;
   logic dynamic_fma1_req_valid;
   logic [31:0]          dynamic_fma0_req_a, dynamic_fma0_req_b;
@@ -494,8 +477,8 @@ module npu_complex_engine #(
     .done_status_o(rope_stream_done_status),
     .done_fault_addr_o(rope_stream_done_fault_addr),
     .done_progress_o(rope_stream_done_progress),
-    .write_intent_o(unused_stream_write_intent),
-    .write_intent_addr_o(unused_stream_write_intent_addr),
+    .write_intent_o(),
+    .write_intent_addr_o(),
     .l1_req_valid_o(rope_stream_l1_req_valid),
     .l1_req_ready_i(l1_fabric_rsp.rope_stream_l1_req_ready),
     .l1_req_write_o(rope_stream_l1_req_write),
@@ -525,8 +508,8 @@ module npu_complex_engine #(
     .done_status_o(qact_stream_done_status),
     .done_fault_addr_o(qact_stream_done_fault_addr),
     .done_progress_o(qact_stream_done_progress),
-    .write_intent_o(unused_qact_stream_write_intent),
-    .write_intent_addr_o(unused_qact_stream_write_intent_addr),
+    .write_intent_o(),
+    .write_intent_addr_o(),
     .lut_read_valid_o(qact_lut_read_valid),
     .lut_index0_o(qact_lut_index0), .lut_value0_i(legacy_path_rsp.qact_lut_value0),
     .lut_index1_o(qact_lut_index1), .lut_value1_i(legacy_path_rsp.qact_lut_value1),
@@ -564,8 +547,8 @@ module npu_complex_engine #(
     .done_status_o(argmax_stream_done_status),
     .done_fault_addr_o(argmax_stream_done_fault_addr),
     .done_progress_o(argmax_stream_done_progress),
-    .write_intent_o(unused_argmax_stream_write_intent),
-    .write_intent_addr_o(unused_argmax_stream_write_intent_addr),
+    .write_intent_o(),
+    .write_intent_addr_o(),
     .l1_req_valid_o(argmax_stream_l1_req_valid),
     .l1_req_ready_i(l1_fabric_rsp.argmax_stream_l1_req_ready),
     .l1_req_write_o(argmax_stream_l1_req_write),
@@ -599,8 +582,8 @@ module npu_complex_engine #(
     .done_status_o(quant_stream_done_status),
     .done_fault_addr_o(quant_stream_done_fault_addr),
     .done_progress_o(quant_stream_done_progress),
-    .write_intent_o(unused_quant_stream_write_intent),
-    .write_intent_addr_o(unused_quant_stream_write_intent_addr),
+    .write_intent_o(),
+    .write_intent_addr_o(),
     .l1_req_valid_o(quant_stream_l1_req_valid),
     .l1_req_ready_i(l1_fabric_rsp.quant_stream_l1_req_ready),
     .l1_req_write_o(quant_stream_l1_req_write),
@@ -620,8 +603,7 @@ module npu_complex_engine #(
   assign fp32_done_status = '0;
   assign fp32_done_fault_addr = '0;
   assign fp32_done_progress = '0;
-  assign unused_fp32_write_intent = '0;
-  assign unused_fp32_write_intent_addr = '0;
+
   assign fp32_l1_req_valid = '0;
   assign fp32_l1_req_write = '0;
   assign fp32_l1_req_addr = '0;
@@ -662,8 +644,8 @@ module npu_complex_engine #(
     .done_status_o(mac_done_status),
     .done_fault_addr_o(mac_done_fault_addr),
     .done_progress_o(mac_done_progress),
-    .write_intent_o(unused_mac_write_intent),
-    .write_intent_addr_o(unused_mac_write_intent_addr),
+    .write_intent_o(),
+    .write_intent_addr_o(),
     .l1_req_valid_o(mac_l1_req_valid),
     .l1_req_ready_i(l1_fabric_rsp.mac_l1_req_ready),
     .l1_req_write_o(mac_l1_req_write),
@@ -713,8 +695,8 @@ module npu_complex_engine #(
     .done_status_o(mixed_done_status),
     .done_fault_addr_o(mixed_done_fault_addr),
     .done_progress_o(mixed_done_progress),
-    .write_intent_o(unused_mixed_write_intent),
-    .write_intent_addr_o(unused_mixed_write_intent_addr),
+    .write_intent_o(),
+    .write_intent_addr_o(),
     .l1_req_valid_o(mixed_l1_req_valid), .l1_req_ready_i(l1_fabric_rsp.mixed_l1_req_ready),
     .l1_req_write_o(mixed_l1_req_write), .l1_req_addr_o(mixed_l1_req_addr),
     .l1_req_wdata_o(mixed_l1_req_wdata), .l1_req_wstrb_o(mixed_l1_req_wstrb),
@@ -757,8 +739,7 @@ module npu_complex_engine #(
     assign mixed_done_status = NPU_STATUS_ILLEGAL_OPCODE;
     assign mixed_done_fault_addr = 48'd0;
     assign mixed_done_progress = 64'd0;
-    assign unused_mixed_write_intent = 1'b0;
-    assign unused_mixed_write_intent_addr = 20'd0;
+
     assign mixed_l1_req_valid = 1'b0;
     assign mixed_l1_req_write = 1'b0;
     assign mixed_l1_req_addr = 20'd0;
@@ -829,8 +810,8 @@ module npu_complex_engine #(
     .done_status_o(online_done_status),
     .done_fault_addr_o(online_done_fault_addr),
     .done_progress_o(online_done_progress),
-    .write_intent_o(unused_online_write_intent),
-    .write_intent_addr_o(unused_online_write_intent_addr),
+    .write_intent_o(),
+    .write_intent_addr_o(),
     .l1_req_valid_o(online_l1_req_valid),
     .l1_req_ready_i(l1_fabric_rsp.online_l1_req_ready),
     .l1_req_write_o(online_l1_req_write),
@@ -856,8 +837,8 @@ module npu_complex_engine #(
     .done_status_o(dynamic_done_status),
     .done_fault_addr_o(dynamic_done_fault_addr),
     .done_progress_o(dynamic_done_progress),
-    .write_intent_o(unused_dynamic_write_intent),
-    .write_intent_addr_o(unused_dynamic_write_intent_addr),
+    .write_intent_o(),
+    .write_intent_addr_o(),
     .l1_req_valid_o(dynamic_l1_req_valid),
     .l1_req_ready_i(l1_fabric_rsp.dynamic_l1_req_ready),
     .l1_req_write_o(dynamic_l1_req_write),
@@ -954,8 +935,8 @@ module npu_complex_engine #(
     .done_status_o(sum_done_status),
     .done_fault_addr_o(sum_done_fault_addr),
     .done_progress_o(sum_done_progress),
-    .write_intent_o(unused_sum_write_intent),
-    .write_intent_addr_o(unused_sum_write_intent_addr),
+    .write_intent_o(),
+    .write_intent_addr_o(),
     .l1_req_valid_o(sum_l1_req_valid),
     .l1_req_ready_i(l1_fabric_rsp.sum_l1_req_ready),
     .l1_req_write_o(sum_l1_req_write),
@@ -999,8 +980,8 @@ module npu_complex_engine #(
     .done_status_o(hsum_done_status),
     .done_fault_addr_o(hsum_done_fault_addr),
     .done_progress_o(hsum_done_progress),
-    .write_intent_o(unused_hsum_write_intent),
-    .write_intent_addr_o(unused_hsum_write_intent_addr),
+    .write_intent_o(),
+    .write_intent_addr_o(),
     .l1_req_valid_o(hsum_l1_req_valid), .l1_req_ready_i(l1_fabric_rsp.hsum_l1_req_ready),
     .l1_req_write_o(hsum_l1_req_write), .l1_req_addr_o(hsum_l1_req_addr),
     .l1_req_wdata_o(hsum_l1_req_wdata), .l1_req_wstrb_o(hsum_l1_req_wstrb),

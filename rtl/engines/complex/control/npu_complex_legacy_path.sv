@@ -125,9 +125,7 @@ module npu_complex_legacy_path #(
   logic signed [31:0] src2_value ;
   logic  stream_selected_q ;
   logic  task_active_q ;
-  logic  unused_slow_math_req_fifo_empty ;
-  logic  unused_slow_mem_req_fifo_empty ;
-  logic [19:0] unused_slow_write_intent_addr ;
+
   assign controller_task_valid = req_i.controller_task_valid;
   assign datapath_math_operand0 = req_i.datapath_math_operand0;
   assign datapath_math_operand1 = req_i.datapath_math_operand1;
@@ -188,7 +186,7 @@ module npu_complex_legacy_path #(
     .mem_req_kind_o(ctl_mem_req_kind),
     .mem_req_addr_o(ctl_mem_req_addr),
     .input_word_o(ctl_input_word),
-    .write_intent_addr_o(unused_slow_write_intent_addr),
+    .write_intent_addr_o(),
     .mem_req_dtype_o(ctl_mem_req_dtype),
     .mem_req_value_o(ctl_mem_req_value),
     .mem_rsp_valid_i(mem_rsp_valid),
@@ -255,7 +253,7 @@ module npu_complex_legacy_path #(
                ctl_input_word, ctl_mem_req_dtype, ctl_mem_req_value}),
     .m_valid_o(mem_req_valid), .m_ready_i(mem_req_ready),
     .m_data_o(slow_mem_req_fifo_data),
-    .empty_after_o(unused_slow_mem_req_fifo_empty)
+    .empty_after_o()
   );
   assign {mem_req_write, mem_req_kind, mem_req_addr, input_word,
           mem_req_dtype, mem_req_value} = slow_mem_req_fifo_data;
@@ -270,7 +268,7 @@ module npu_complex_legacy_path #(
     .s_data_i({ctl_math_operation, ctl_math_operand0, ctl_math_operand1}),
     .m_valid_o(math_req_valid), .m_ready_i(math_req_ready),
     .m_data_o(slow_math_req_fifo_data),
-    .empty_after_o(unused_slow_math_req_fifo_empty)
+    .empty_after_o()
   );
   assign {math_operation, math_operand0, math_operand1} =
     slow_math_req_fifo_data;

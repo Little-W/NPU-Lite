@@ -4155,3 +4155,22 @@ hold +0.010 ns/THS 0。相对实验共同基线增加 513 LUT、25 FF，面积�
 合入。不能因为 packed 状态没有被自动识别为 FSM，就预设单热编码必然更省面积。
 采用版本仍为阶段写使能的 45,376 LUT；源码和报告位于
 `.work/complex_onehot_state_20261012/`。
+
+
+### 2026-10-12：Matrix 三数组阶段 CE 判负及 Complex 空连接复核
+
+Matrix 实验仅门控 partial、output_code、common_shift 数组，保留 Direct/profile
+并行响应的逐拍提交。功能与 Direct 多位宽回归通过，但同一 125 MHz Default
+通用 Matrix/Vector OOC 为 44,442 LUT/37,238 FF/71 DSP，较 43,686 LUT 基线
+增加 756 LUT、43 FF；setup −1.143 ns、TNS −26.598 ns/33 端点，hold
+−0.011 ns/16 端点。最坏路径为 GROUP_REQUANT state_q[2]→state_q[3]，
+23 级逻辑（包括 6 个 CARRY4）。判负，不合入；不能把 Complex 的 CE 收益
+直接外推到含并行回包的 Matrix 控制器。源码与报告在
+`.work/matrix_array_ce_20261012/`。
+
+Complex 删除 25 个未消费输出网并改为空连接，125 MHz 通用 OOC 与采用的
+CE 版本完全相同：45,376 LUT/28,278 FF/398 LUTRAM/20.5 BRAM/76 DSP、
+setup +0.098/TNS 0、hold +0.010/THS 0。清理不增加资源，功能及周期
+复核通过，采用；没有将已被综合工具裁剪的无用网记作 LUT 优化收益。
+报告在 `.work/complex_unused_outputs_20261012/candidate/`。
+两引擎合计仍为 89,062 LUT，70,000 LUT 目标尚未完成。
