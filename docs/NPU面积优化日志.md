@@ -4120,3 +4120,24 @@ setup TNS/hold THS 均为 0。相对已提交基线，采用版本增加 301 LUT
 46,197 LUT/28,268 FF、setup +0.120 ns、hold +0.010 ns 的已验收版本。
 不将寄存器数量下降等同于面积优化，后续裁剪必须同时满足 LUT 和时序门禁。
 报告及冻结源清单在 `.work/complex_fp16_descriptor_view_20261012/candidate/`。
+
+
+### 2026-10-12：Complex 按字段阶段 CE，净减 821 LUT
+
+xc7a200tfbg484-3、125 MHz/8 ns、0.200 ns uncertainty、Default generic OOC，
+功能配置与 `74abea0` 完全相同：45,376 LUT、28,278 FF、398 LUTRAM、
+20.5 BRAM tiles、76 DSP。相对 46,197 LUT 基线净减 **821 LUT（1.78%）**，
+FF 增加 10；setup +0.098 ns/TNS 0、hold +0.010 ns/THS 0。
+兼容路径从 14,588 降至 13,703 LUT，控制寄存器层级从 10,304 降至 9,253 LUT；
+层级数字反映重建后的输入逻辑归属，不能直接当成文件本身的门数。
+没有削减 PE、指令或精度，生产功能与周期回归通过，采用并提交。
+
+独立的显式 QPARAM 数据选择候选虽然功能及周期通过，资源却为 46,744 LUT、
+28,267 FF、398 LUTRAM、20.5 BRAM、76 DSP，setup +0.157/hold +0.010 ns；
+较原基线增加 547 LUT，面积优先而判负，不合入。
+
+Matrix 保持 43,686 LUT，两引擎目前合计 **89,062 LUT**，距 70,000 LUT
+仍有 19,062 LUT 缺口，尚未达到目标或证明 FPGA 全 SoC 部署通过。
+配置、完整资源/时序报告和源码身份在
+`.work/complex_register_ce_20261012/candidate/`；反例在
+`.work/complex_qparam_mux_20261012/candidate/`。

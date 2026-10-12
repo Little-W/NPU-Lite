@@ -1,5 +1,10 @@
 package npu_complex_control_step_pkg;
   import npu_complex_controller_pkg::*;
+
+  // 寄存器写入阶段；与父控制器的五个互斥更新分支一一对应。
+  typedef struct packed {
+    logic admission, load, compute, math, retire;
+  } complex_control_write_phase_t;
   import npu_complex_validation_pkg::*;
   import npu_complex_desc_decode_pkg::*;
 
