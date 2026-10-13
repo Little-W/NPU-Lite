@@ -1,0 +1,65 @@
+{
+  "checks": {
+    "all_turns_stop": true,
+    "turn1_acknowledges_memory": true,
+    "turn2_recalls_exact_fact": true,
+    "turn3_preserves_name_and_fact": true
+  },
+  "format": "transformer_npu.qwen25_cpu_multiturn_precision.v1",
+  "package": "/media/proj_tmp/Transformer_NPU/.work/qwen2_5_0_5b_int4/qwen25_mqr4_v23_native_awq_perchannel_head.npu",
+  "package_sha256": "9d65443bf3b8764b73a84cb60b3c936029f52a732734e1cc96479b09fa74b634",
+  "passed": true,
+  "reference_kind": "quantized",
+  "sampling": {
+    "repetition_penalty": 1.1,
+    "seed": 42,
+    "temperature": 0.7,
+    "top_k": 20,
+    "top_p": 0.8
+  },
+  "turns": [
+    {
+      "decoded_text": "已记住。",
+      "generated_token_ids": [
+        36667,
+        105712,
+        1773,
+        151645
+      ],
+      "prompt": "请记住数字314159，并只回答“已记住”。",
+      "terminated": true
+    },
+    {
+      "decoded_text": "314159",
+      "generated_token_ids": [
+        18,
+        16,
+        19,
+        16,
+        20,
+        24,
+        151645
+      ],
+      "prompt": "刚才的数字是什么？只回答数字。",
+      "terminated": true
+    },
+    {
+      "decoded_text": "Qwen 314159",
+      "generated_token_ids": [
+        48,
+        16948,
+        220,
+        18,
+        16,
+        19,
+        16,
+        20,
+        24,
+        151645
+      ],
+      "prompt": "请把名称Qwen和第二轮回答的数字原样写在同一句，格式为“Qwen 数字”。",
+      "terminated": true
+    }
+  ],
+  "wall_seconds": 9.566719426074997
+}

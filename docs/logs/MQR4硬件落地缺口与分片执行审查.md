@@ -14,11 +14,11 @@ MQR4 目前处于**指令编号、v2 描述符检查和宽定点归约原语已�
 | 项目 | 代码证据 | 验证范围 | 结论 |
 | --- | --- | --- | --- |
 | 外部 opcode 48 | `rtl/npu_rtl_pkg.sv`：`6'd48 → NPU_OPCODE_MQR4_GEMM (8'h47)` | inline scheduler smoke | opcode 可被识别为 Matrix；128-bit inline 描述符显式拒绝，符合 descriptor-only 约束。 |
-| v2 描述符边界检查 | `rtl/engines/matrix/npu_matrix_mqr4_desc_decode.sv` | `make -C rtl/engines matrix-mqr4-desc` | 检查 phase、tile 不超过 16 列、64 B state、32 B summary 和 Matrix 边界全 L1。 |
-| 宽域摘要归约和最终 RNE | `rtl/engines/matrix/npu_matrix_mqr4_wide_reduce.sv` | `make -C rtl/engines matrix-mqr4-wide` | `summary_reduce`、`final_rne` 单元级数值行为通过。 |
+| v2 描述符边界检查 | `rtl/engines/matrix/group_requant/descriptor/npu_matrix_group_requant_desc_decode.sv` | `make -C rtl/engines matrix-mqr4-desc` | 检查 phase、tile 不超过 16 列、64 B state、32 B summary 和 Matrix 边界全 L1。 |
+| 宽域摘要归约和最终 RNE | 历史 `summary_reduce` 原语与 `npu_matrix_mqr4_final_rne` | 历史 `make -C rtl/engines matrix-mqr4-wide` | 独立 reducer 没有生产实例，已按孤儿模块清理要求删除；`final_rne` 保留。 |
 | 单体 CModel golden | `cmodel/src/npu_matrix.c:npu_matrix_mqr4_wide_dynamic_execute`、`cmodel/tests/test_matrix_mqr4.c` | CModel API fixture | 模拟了 FP32 source 的 absmax、A8 量化、W4 group 累加、128 bit 宽累加和一次 RNE；它不是 RTL task 时序模型。 |
 
-上述两条 RTL make 命令在本审查工作树中重新运行均通过。它们只编译 decoder 与独立 reduce/final 原语，未编译 `npu_matrix_engine` 或 SoC。
+上述 RTL make 命令是此前针对 decoder 和独立 reduce/final 原语的局部检查，没有编译 `npu_matrix_engine` 或 SoC。独立 summary reducer 后续已因无生产实例删除；Matrix 功能验证应使用当前的 `make -C rtl/engines matrix`。
 
 ## 四阶段实际可执行性
 
@@ -26,7 +26,7 @@ MQR4 目前处于**指令编号、v2 描述符检查和宽定点归约原语已�
 | --- | --- | --- | --- | --- |
 | PREP | 对完整 token row 求 clip 后 absmax，得到一次 `activation_scale`；生成 A8 与每列/group 的 common shift，并累积全 N `row_shift` | v2 descriptor 字段、CModel 的 `fmax/fabs/nearbyint` 参考实现 | Matrix RTL 没有接收 0x47 的 controller；没有 FP32 扫描、clip、RNE A8、FP64 scale state | `PATH_MQR4` 的 task 接收；全 K 扫描/量化流水；64 B state 的 `activation_scale`、`prepared_tiles`、`global_row_shift` 读写；tile 顺序和 first/last 检查。 |
 | ACCUM | 复用 8 PE 计算 W4×A8 group partial，按 common exponent 对齐到 signed 128-bit raw，写 tile raw 和 max summary | Direct array 的 W4A8 PE/面板读写；宽累加算术原语 | Direct controller 只接受 `NPU_MATRIX_DIRECT_GEMM`；没有 MQR4 profile/zero point/scale reader、Q31 multiplier/shift、128-bit scratch writer或 phase loop | MQR4 controller 把 0x47 路由至现有 array；按 N=16 tile、K=128 group 驱动 PE；从 staged profile 生成/读取 multiplier；写 common shift、raw 和 32 B summary。 |
-| REDUCE | 仅由 NPU 归约所有 tile summary，得到全 row `global_max128`、`output_shift`、`output_scale` | `npu_matrix_mqr4_summary_reduce` 已实现 | 原语未在任何执行模块实例化；没有 summary L1 扫描、state 更新和 done/event 协议 | Matrix phase controller 顺序读 summary，驱动 reduce 原语并写 64 B state。禁止 CPU 参与数值归约。 |
+| REDUCE | 仅由 NPU 归约所有 tile summary，得到全 row `global_max128`、`output_shift`、`output_scale` | controller 有 RED 状态与内部归约寄存器 | 独立 summary reducer 无生产实例，现已删除；全 row summary L1 扫描、state 更新和 done/event 协议仍未闭环 | Matrix phase controller 顺序读 summary，完成全 row reduce 后写 64 B state。禁止 CPU 参与数值归约。 |
 | FINAL | 读 raw + shift，以全 row exponent 和 output scale 对齐，一次 nearest-even rounding、饱和，写 INT16 | `npu_matrix_mqr4_final_rne` | 原语未接 Matrix 输出写通路；无 wide/shift 读通路、tile 进度和 output writer | Matrix phase controller 对每个 tile 流式读取 scratch，驱动 FINAL 并写 INT16；维护 `finalized_tiles`。 |
 
 ### 路由证据
@@ -37,7 +37,7 @@ MQR4 目前处于**指令编号、v2 描述符检查和宽定点归约原语已�
 wire incoming_direct_opcode = opcode_i == NPU_MATRIX_DIRECT_GEMM;
 ```
 
-并在第 501 行只以该信号驱动 `task_supported_o`。`npu_matrix_direct_array_engine.sv` 只是将该控制器的 `task_supported_o` 传为 candidate；`npu_matrix_engine.sv` 当前只在 Scalar 与现有 Outer/Direct path 间选择。全 RTL 除 MQR4 decoder、reduce 原语和其测试外，没有 `npu_matrix_mqr4_desc_decode`、`npu_matrix_mqr4_summary_reduce` 或 `npu_matrix_mqr4_final_rne` 的实例。因此 opcode 0x47 虽已分派到 Matrix engine，当前不会启动 MQR4 运算。
+并在第 501 行只以该信号驱动 `task_supported_o`。`npu_matrix_direct_array_engine.sv` 只是将该控制器的 `task_supported_o` 传为 candidate；`npu_matrix_engine.sv` 当前只在 Scalar 与现有 Outer/Direct path 间选择。虽然 `npu_matrix_mqr4_controller` 定义了 RED/FINAL 状态，但它没有形成从 opcode 0x47 到 MQR4 子引擎的完整执行通路；独立 reducer 已因没有生产实例而删除。因此 opcode 0x47 当前不会启动完整 MQR4 运算。
 
 ## L1 和 DDR：LM-head 不能作为单个驻留任务
 

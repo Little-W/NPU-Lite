@@ -22,7 +22,7 @@ Argmax 已能在同一参考模型中产生合法 token；它**不**证明 RTL S
 T17 仍是固定 position 的结构/性能门禁，KV backing store 为确定性零初始化测试
 状态，不能将其解释为已完成的长上下文对话质量验证。4K context 的组件级预算、
 输入模型统计和长期部署前提见
-[LFM2.5-350M 100 MHz 下 2 token/s 精确性能预算](LFM2.5-350M_2token性能预算.md)。
+[LFM2.5-350M 100 MHz 下 2 token/s 精确性能预算](../LFM2.5-350M_2token性能预算.md)。
 
 ## 2. 证据层级与当前部署状态
 

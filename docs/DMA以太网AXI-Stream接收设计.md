@@ -64,7 +64,7 @@ vivado -mode batch \
 ## UDP 传输协议与上位机
 
 Vivado Ethernet MAC、UDP 解包器和 AXIS FIFO 把每个 UDP datagram 变成一个 64-bit AXIS
-payload。`rtl/engines/dma/npu_eth_dma_axis_frontend.sv` 消费 16-byte 小端 header：
+payload。`rtl/engines/dma/streams/npu_eth_dma_axis_frontend.sv` 消费 16-byte 小端 header：
 
 ```text
 offset  size  value

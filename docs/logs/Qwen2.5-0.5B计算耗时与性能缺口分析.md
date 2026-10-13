@@ -1030,3 +1030,30 @@ KV ring 的区间并集与传输量完全相同，说明该 32K 图没有重复�
 这一区分了“最大上下文配置为 32K”和“实际每个 token 已经读取 32K 历史”。因此
 3 轮累计 1,024 token 的目标仍有机会通过 DMA/计算重叠达到 1.9 token/s；若验收要求
 在历史已经填满 32K 后仍保持 1.9 token/s，则必须先落地 INT8 KV 或增加 DDR 有效吞吐。
+
+### 2026-10-02：当前编译器图的 32K CModel 门禁与周期对照
+
+从当前工作树重新导出 Q25FUL2 32K 图（容量 32,768，单一可复用位置程序；408 个上下文补丁、
+24 个上下文循环、672 个 online Softmax/PV 命令），并以同一个 30-token ChatML“你好”序列执行
+8-token CModel decode。生成序列 `108386, 0, 104139, 26232, 99663, 26939, 87026, 11319` 与
+门禁期望逐 token 相同；晋级记录中的最后 position 为 37,943,906 cycles，即按 100 MHz 折算
+2.6355 token/s。当前 Q25FUL2 SHA-256：
+`8f7537cc00751fda55d3dc80c70edc9022826a05fb6ca2847f0476c0ba0a5442`。
+
+与 2026-09-29 v31 CModel 日志中同一 ChatML 末 position 的 38,416,766 cycles、79,103 commands
+对照，当前图为 37,943,906 cycles、75,983 commands：周期减少 472,860（约 1.23%），命令减少
+3,120（约 3.94%）。这证明当前两批次预取图在 CModel 的固定序列数值门禁下保持结果并减少少量
+调度周期，但结果仍只是 CModel 的一次 8-token 检查；它不是 DDR SoC token/s，也不证明官方
+release sampling 或三轮长对话语义通过。
+
+当前 SoC Verilator 已使用独立对象目录 `.work/soc_qwen25_latest_obj` 以 `-O3`、2 个运行时线程
+构建成功。结构预检显示新包尚未置 `release_sampling_executable`，故完整 release 32K 门禁仍为
+未通过。为取得非 release 的集成诊断，另以这个数值已验证的包启动了真实 32K UART 三轮会话，
+每轮上限 341 token；进程与结果仍在运行中，不能把它记作 release 验收。
+
+复现日志在远端：当前 CModel 数值序列为
+`.work/qwen2_5_0_5b_int4/qwen25_static_full_q25ful2_32k/dialogue-validation.log`，晋级报告在
+`.work/qwen2_5_0_5b_int4/qwen25_static_full_q25ful2_32k/q25ful2-multitoken-proof.json`；SoC UART
+文本、逐周期遥测和 stderr 分别写入 `.work/logs/qwen25_soc_latest_compiler_3turn_1023_20261002.stdout`、
+`.work/logs/qwen25_soc_latest_compiler_3turn_1023_20261002.sim.log`、
+`.work/logs/qwen25_soc_latest_compiler_3turn_1023_20261002.stderr`。

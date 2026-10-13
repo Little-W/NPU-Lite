@@ -2,31 +2,17 @@
 
 ## 目标
 
-本设计针对真实输入前缀的 SoC prefill。首阶段吞吐目标按 100 MHz 等效周期计为至少 1.5 token/s，即平均每个 prefill token 不超过 66,666,667 个 NPU/SoC 周期；最终必须以开启 DDR timing 的 SoC 对真实 ChatML 前缀测量。固定前缀 KV、position-0 单 token 和 CModel 估算均不能作为 prefill 验收。
+本设计针对真实输入前缀的 SoC prefill。当前验收目标按 100 MHz 等效周期计为至少 **2 token/s**，即平均每个完整输出 token 不超过 **50,000,000 个 SoC 周期**；计时必须覆盖生成完整文字所需的推理工作，并在开启 DDR timing 的 SoC 仿真中测量。固定前缀 KV、position-0 单 token 和 CModel 估算均不能作为验收。硬件修改还必须保持 `xc7a200tfbg484-3` 上 **120 MHz FPGA 综合/实现时序为正**；算子局部仿真收益不能代替整机频率与性能验收。
+
+此前文中 1.5 token/s 门槛及其历史测量仅代表旧阶段目标，不再作为当前验收标准。新的周期门槛以完整输出 token 为单位，prefill position/s 只作为诊断指标，不能与 token/s 混用。
 
 ## 当前执行合同与限制
 
-当前 Q25FUL2 position 程序在每个位置执行整条 decoder 图。Qwen2.5 静态 full-token 生成器为每个 Linear 构造 tile-local MQR4 v3 图，MQR4 描述符的 `rows` 固定为 1；`npu_matrix_mqr4_desc_decode.sv` 的有效条件要求 `rows_o == 1`，RTL controller 丢弃该字段，激活和 wide-state 地址也只按单行计算。CModel validation 同样要求 `rows == 1`。这不是只放开一个字段就能启用的功能：activation scale/state、wide accumulators、common shifts、output scale 与 summaries 当前均为单行布局。
+当前 Q25FUL2 position 程序在每个位置执行整条 decoder 图，因此真实 prefill 仍是 position-major。MQR4 v4 的 2–4 行执行原语已经落到 RTL、CModel、assembler 和通用编译器 lowering：描述符校验行数及每个 row-local state/accumulator 区间，controller 对每行保留独立量化与累加状态，并可复用已驻留的 weight/profile panel。通用 `build_mqr4_v2_tiled_document(..., batch_rows=2..4)` 已能生成该图。
+
+这一能力尚未接入 Qwen2.5 完整导出程序：该导出器仍以 `rows=1` 生成每位置程序，SoC 驱动也逐个 prompt token 调用它。因此 MQR4 batch 原语的回归通过不等于端到端 prefill 已获得权重复用或吞吐提升。2-row CModel fixture 与 RTL controller test 均证明结果逐行匹配独立 M=1；当前缺的是 layer-major prefill 编译图、跨层 row buffer 生命周期、因果 attention/KV 提交和 SoC batch 调用协议。
 
 编译器已实现每 Linear 内的权重面板双缓冲、普通投影连续面板 batching、Linear 间首面板预取、SwiGLU 期间 down-projection 预取，以及 Matrix/Complex/DMA 事件依赖。它们改善单行图的重叠，但 position 循环仍会再次遍历各 Linear，并重新搬运其权重面板。不能把已有的 tile DMA overlap 等同于 prompt token 间权重复用。
-
-## 观测到的 SoC 窗口
-
-远端 2026-09-29 带 DDR timing 的真实“你好”输入仿真，在 `sim_cycles=100,000,000` 的遥测窗口累计：
-
-| 指标 | 周期/计数 | 解释 |
-| --- | ---: | --- |
-| MIF 有效 | 37,603,103 cycles | 总窗口的 37.6% |
-| MIF 无请求空闲 | 62,212,443 cycles | 主要空洞来自没有可发请求，不是 AR 通道容量不足 |
-| DMA 活跃 | 73,064,440 cycles | 与 Matrix 重叠 35,101,362 cycles |
-| Matrix 活跃 | 41,678,534 cycles | 矩阵计算窗口 7,656,512 cycles |
-| Matrix PE slots | 30,626,048 / 30,626,048 | 在测得的计算窗口中现有 PE 已满载 |
-| MQR4 ACCUM / profile / FINAL | 28,471,350 / 5,297,568 / 3,989,617 cycles | profile 与 MQR4 收尾也不可忽略 |
-| Matrix L1 stalls | 0 cycles | 该窗口没有 Matrix 侧 L1 反压 |
-
-来源：远端 `.work/logs/qwen25_soc_nihao_mif_idle_20260929.sim.log`。这是运行中的 100M-cycle 遥测快照，不是完整 prefill/token 验收；仿真器墙钟耗时也不能当作硬件 token/s。窗口中同时可见较高的 DMA/L1 stall，因此后续比较必须使用同一 package、输入、DDR 模型和遥测边界。
-
-该数据不支持“先加 PE”的结论：PE 在计算窗口已满载，而 MIF 多数时间没有请求。首要工作是提高可并行的请求密度和减少每个 prompt token 重复取权重；之后再依据相同遥测判断计算是否变成瓶颈。
 
 ## 推荐的数据流重排
 
@@ -42,7 +28,7 @@
 
 ## 硬件与 ABI 变更边界
 
-需要定义新的多行 MQR4 描述符版本，保留 v3 的 M=1 ABI。新版本至少显式描述 `rows`、row stride 或明确规定连续紧密布局、每行 A8 scale/state 地址、wide/shift/output 行步长、row summary/output-scale 大小，以及 batch 的首末标志。descriptor validator 必须做 64-bit 长度乘法和 L1 range 检查，拒绝超出最大批行数的 descriptor。
+已有的多行 MQR4 描述符 v4 保留 v3 的 M=1 ABI，显式提供 `rows` 并规定对齐的 row stride；RTL/CModel validator 做 64-bit 长度与 L1 range 检查，当前最大行数为 4。后续扩展应继续沿用该 v4 合同，不另造一套 MQR4 格式；需要补齐的是 Qwen batch graph 的完整 row buffer、跨 chunk mask/KV 语义以及 SoC 的可变尾批执行。
 
 MQR4 Matrix 路径应按 `tile -> group -> row` 或能复用权重 panel 的等价顺序运行。每行拥有独立的 activation zero-point correction、wide accumulator 与最终 RNE；profile/weight 每个 tile 从 L1 装载一次后，连续服务 batch 的所有行。不得把不同 token 行的 scale、shift 或舍入结果混合。ACCUM、REDUCE、FINAL 各阶段都必须对相同行数合同工作。
 
@@ -62,6 +48,8 @@ CModel 必须用相同 descriptor、L1 访问和舍入顺序建模，作为 RTL 
 2. 加入 synthesizable RTL 的 batch row sequencer；保持乘法/累加 datapath 与现有 PE 数不变，先用行时分方式验证权重只读一次，再测其吞吐及 BRAM/LUT/时序。
 3. 加入 Complex 批行算子及 layer-major Qwen prefill 图，使用 2 行、4 行做同一输入的 SoC DDR timing A/B 测量。
 4. 通过完整 ChatML “你好”首 token、多个真实 prompt、KV 跨 chunk 和语义检查后，才扩展长对话并调整批大小。
-5. 达到 prefill 至少 1.5 token/s 后，再对完整首 token与 decode 长上下文分别计时；以 SoC 总周期和输出完整文字时间为准。
+5. 以真实 ChatML 输入在 DDR timing SoC 上完成完整对话，达到 100 MHz 等效至少 2 token/s；另在 `xc7a200tfbg484-3` 上完成 120 MHz 综合/实现并确认 WNS 为正。首 token、prefill position 和稳态 decode 分别计时，最终 token/s 以完整输出文字时间为准。
 
-当前 RTL 仍是 v3 M=1；这份设计记录定义后续实施合同，不表示多行 MQR4、真实 prefill 加速或 1.5 token/s 已经实现。
+当前 MQR4 v4 通过的是局部 2-row 回归；Qwen2.5 仍走 M=1 position 程序。真实 prefill 的 batch 编译、DDR timing SoC 数值验收和当前 2 token/s 目标均未完成。本设计记录区分了已验证的矩阵原语和仍待实现的整模型数据流。
+
+实验与实施记录见 [Qwen2.5真实Prefill流水与性能优化设计实验与验证记录.md](logs/Qwen2.5真实Prefill流水与性能优化设计实验与验证记录.md)。

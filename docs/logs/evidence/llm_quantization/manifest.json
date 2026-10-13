@@ -1,0 +1,67 @@
+[
+  {
+    "name": "qwen25_v7_nihao_teacher30_comparison_20260911.json",
+    "source": ".work/logs/qwen25_v7_nihao_teacher30_comparison_20260911.json",
+    "bytes": 9524,
+    "sha256": "d5cf84005441735f164313f38558ddb9f4d7de6981946738b2bfb81482feb9e2"
+  },
+  {
+    "name": "qwen25_v20_matrix_abi_check_20260914.json",
+    "source": ".work/logs/qwen25_v20_matrix_abi_check_20260914.json",
+    "missing": true
+  },
+  {
+    "name": "qwen25_cpu_mqr4_v23_native_perchannel_head_fact_gate_20260914.json",
+    "source": ".work/logs/qwen25_cpu_mqr4_v23_native_perchannel_head_fact_gate_20260914.json",
+    "bytes": 1542,
+    "sha256": "fd24514c22053da06b31bc58e9fe92a73908293831e4f65784db16af1baeb561"
+  },
+  {
+    "name": "qwen25_cpu_mqr4_v23_native_perchannel_head_open_three_turn_1023_remote_20260914.log",
+    "source": ".work/logs/qwen25_cpu_mqr4_v23_native_perchannel_head_open_three_turn_1023_remote_20260914.log",
+    "bytes": 3571,
+    "sha256": "3e89ae5ea063b3be59d1522856890d50cf11ee0948639da089ae92280a74c81f"
+  },
+  {
+    "name": "qwen25_cpu_v25_open_three_turn_remote_32t_20260914.log",
+    "source": ".work/logs/qwen25_cpu_v25_open_three_turn_remote_32t_20260914.log",
+    "bytes": 3346,
+    "sha256": "4477902912a4160a311d85763c93f41705b604a2fd43943f341305a444774ec0"
+  },
+  {
+    "name": "qwen25_cpu_v26_nihao_confirm_20260914.log",
+    "source": ".work/logs/qwen25_cpu_v26_nihao_confirm_20260914.log",
+    "bytes": 2711,
+    "sha256": "745a5a786e79fbf2f3d52663afcf72fbcda4d1e7260f7968ceba8802e312f906"
+  },
+  {
+    "name": "qwen25_cpu_v25_32k_semantic_gate_remote_20260918.log",
+    "source": ".work/logs/qwen25_cpu_v25_32k_semantic_gate_remote_20260918.log",
+    "bytes": 1139,
+    "sha256": "2e05d53c10fe19fda4126101d6c5e91181aa6375de13f47dce023841fac9d2c4"
+  },
+  {
+    "name": "qwen25_cpu_float_32k_semantic_gate_remote_20260918.log",
+    "source": ".work/logs/qwen25_cpu_float_32k_semantic_gate_remote_20260918.log",
+    "bytes": 1274,
+    "sha256": "a25922db53a6c5a14ef4b0f4d4a4ca3344be125e3536a3eea1d134a02b07aca2"
+  },
+  {
+    "name": "qwen25_static_prompt_v34_fresh_cmodel_20260914.log",
+    "source": ".work/logs/qwen25_static_prompt_v34_fresh_cmodel_20260914.log",
+    "bytes": 7932,
+    "sha256": "6e4fe66c1e6ffc3af145b5d4ad2edadc9aa23408633a42a19f0cf1eaf4354840"
+  },
+  {
+    "name": "qwen25_soc_v26_l1fix_numeric_background_20260914_1819.log",
+    "source": ".work/logs/qwen25_soc_v26_l1fix_numeric_background_20260914_1819.log",
+    "bytes": 12056,
+    "sha256": "cccb3058723d142ccd5d4182b7da671a504776d379fcefc1abc2e20fa6c42fbe"
+  },
+  {
+    "name": "qwen25_python_awq_cpu_exact_open_three_turn_1023_remote_20260914_fixed.log",
+    "source": ".work/logs/qwen25_python_awq_cpu_exact_open_three_turn_1023_remote_20260914_fixed.log",
+    "bytes": 4383,
+    "sha256": "7ca8effb17bfa63a509e29442a9ae4355a59428fb5123c604b5f4ecf57cda969"
+  }
+]

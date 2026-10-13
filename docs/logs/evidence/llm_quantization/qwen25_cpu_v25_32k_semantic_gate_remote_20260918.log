@@ -1,0 +1,27 @@
+Qwen25-v25-32K-semantic INT4 终端对话已就绪（CPU synchronized NPU quant graph + shared CModel kernels，本机 Runtime）。
+输入 /help 查看命令。
+你> Qwen> QWEN_CHAT_TOKEN_TRACE index=0 token_id=36667
+已QWEN_CHAT_TOKEN_TRACE index=1 token_id=105712
+记住QWEN_CHAT_TOKEN_TRACE index=2 token_id=1773
+。QWEN_CHAT_TOKEN_TRACE index=3 token_id=151645
+
+你> Qwen> QWEN_CHAT_TOKEN_TRACE index=0 token_id=18
+3QWEN_CHAT_TOKEN_TRACE index=1 token_id=16
+1QWEN_CHAT_TOKEN_TRACE index=2 token_id=19
+4QWEN_CHAT_TOKEN_TRACE index=3 token_id=16
+1QWEN_CHAT_TOKEN_TRACE index=4 token_id=20
+5QWEN_CHAT_TOKEN_TRACE index=5 token_id=24
+9QWEN_CHAT_TOKEN_TRACE index=6 token_id=151645
+
+你> Qwen> QWEN_CHAT_TOKEN_TRACE index=0 token_id=48
+QQWEN_CHAT_TOKEN_TRACE index=1 token_id=16948
+wenQWEN_CHAT_TOKEN_TRACE index=2 token_id=220
+ QWEN_CHAT_TOKEN_TRACE index=3 token_id=18
+3QWEN_CHAT_TOKEN_TRACE index=4 token_id=16
+1QWEN_CHAT_TOKEN_TRACE index=5 token_id=19
+4QWEN_CHAT_TOKEN_TRACE index=6 token_id=16
+1QWEN_CHAT_TOKEN_TRACE index=7 token_id=20
+5QWEN_CHAT_TOKEN_TRACE index=8 token_id=24
+9QWEN_CHAT_TOKEN_TRACE index=9 token_id=151645
+
+你> 

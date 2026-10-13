@@ -1,0 +1,22 @@
+mkdir -p "/media/proj_tmp/Transformer_NPU/.work/qwen2_5_0_5b_int4/"
+cc -std=c11 -O3 -fPIC -shared -fopenmp \
+	-march=native \
+	-DTEST_SYSTEM_MEMORY_BYTES='(32u * 1024u * 1024u)' \
+	-Wall -Wextra -Werror -Wpedantic \
+	-Idriver/include -Idriver/src -Icmodel/include -Icmodel/src \
+	-Icmodel/examples/common compiler/tests/tvm_mixed_host_cmodel_platform.c cmodel/examples/common/cmodel_driver_backend.c driver/src/npu_direct_panel.c driver/src/npu_driver_command.c driver/src/npu_driver_device.c driver/src/npu_driver_memory.c driver/src/npu_driver_runtime.c driver/src/npu_packed_int4.c driver/src/npu_tvm_runtime.c cmodel/src/npu_axi_mem_target_cycle.c cmodel/src/npu_bus_replay_cycle.c cmodel/src/npu_bus_trace.c cmodel/src/npu_capability_internal.c cmodel/src/npu_cfe_cycle.c cmodel/src/npu_complex.c cmodel/src/npu_control_cycle.c cmodel/src/npu_core.c cmodel/src/npu_core_top_cycle.c cmodel/src/npu_dma.c cmodel/src/npu_engine_cycle.c cmodel/src/npu_engine_data_cycle.c cmodel/src/npu_frontend.c cmodel/src/npu_gc_axi_cycle.c cmodel/src/npu_inline.c cmodel/src/npu_integer.c cmodel/src/npu_issue_adapter_cycle.c cmodel/src/npu_l1_cycle.c cmodel/src/npu_l1_diag_bridge.c cmodel/src/npu_lsc_cycle.c cmodel/src/npu_math.c cmodel/src/npu_matrix.c cmodel/src/npu_matrix_dispatch.c cmodel/src/npu_mif_cdc_cycle.c cmodel/src/npu_mif_cycle.c cmodel/src/npu_mv_pe_cycle.c cmodel/src/npu_single_core_cycle.c cmodel/src/npu_sys_slave_cycle.c cmodel/src/npu_ts_cycle.c cmodel/src/npu_vector.c cmodel/src/npu_wire.c -lm -o "/media/proj_tmp/Transformer_NPU/.work/qwen2_5_0_5b_int4/libqwen25_cmodel.so"
+mkdir -p "/media/proj_tmp/Transformer_NPU/.work/qwen2_5_0_5b_int4/"
+c++ -std=c++17 -O3 -fopenmp -Wall -Wextra -Werror -Wpedantic -march=native \
+	-DQWEN3_CMODEL_PLATFORM -DQWEN25_REQUIRE_AWQ \
+	-Idriver/include -Icmodel/include -Icompiler/examples/qwen3_int8 \
+	compiler/examples/qwen3_int8/chat.cpp \
+	compiler/examples/qwen3_int8/qwen3_chat_runtime.cpp \
+	-L"/media/proj_tmp/Transformer_NPU/.work/qwen2_5_0_5b_int4/" -lqwen25_cmodel \
+	-Wl,-rpath,'$ORIGIN' -lpcre2-8 -licuuc -ldl -o "/media/proj_tmp/Transformer_NPU/.work/qwen2_5_0_5b_int4/qwen25_chat"
+"/media/proj_tmp/Transformer_NPU/.work/qwen2_5_0_5b_int4/qwen25_chat" --package "/media/proj_tmp/Transformer_NPU/.work/qwen2_5_0_5b_int4/qwen25_mqr4_v26_nihao_scale_correction.npu" --backend cpu \
+	--model-label Qwen2.5-0.5B-Instruct --require-awq \
+	--do-sample --temperature 0.7 --top-p 0.8 --top-k 20 --repetition-penalty 1.1 --seed 42 --max-new-tokens 1 --max-context-tokens 64
+Qwen2.5-0.5B-Instruct INT4 终端对话已就绪（CPU synchronized NPU quant graph + shared CModel kernels，本机 Runtime）。
+输入 /help 查看命令。
+你> Qwen> 你好
+你> 

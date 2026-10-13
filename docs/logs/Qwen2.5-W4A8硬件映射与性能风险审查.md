@@ -13,17 +13,17 @@
 
 | CPU/导出合同 | RTL 证据 | 结论 |
 | --- | --- | --- |
-| W4 affine group-128 权重、A8 激活、M=1 decode | [`npu_matrix_direct_array_controller.sv`](../rtl/engines/matrix/npu_matrix_direct_array_controller.sv) 的 `incoming_w4a8`、`incoming_awq_grouped_valid`：要求 A=INT8、B=INT4，M=1、K 为 128 的倍数、`256<=K<=4864` | 基础 GEMM 形状覆盖 Qwen 的 128-group AWQ，down projection 的 K=4864 也在范围内。 |
-| W4 zero-point 校正和每输出列 multiplier/shift | 同文件的 `activation_sum_q`、`weight_sum`、`weight_zero_point`，以及 [`npu_matrix_requant_pipeline.sv`](../rtl/engines/matrix/npu_matrix_requant_pipeline.sv) 的 affine 校正 | 能表示 affine AWQ 的单 group 乘加及静态 Q31 型缩放，不必把 W4 code 或 zero point 改为软件格式。 |
+| W4 affine group-128 权重、A8 激活、M=1 decode | [`npu_matrix_direct_array_controller.sv`](../../rtl/engines/matrix/direct/npu_matrix_direct_array_controller.sv) 的 `incoming_w4a8`、`incoming_awq_grouped_valid`：要求 A=INT8、B=INT4，M=1、K 为 128 的倍数、`256<=K<=4864` | 基础 GEMM 形状覆盖 Qwen 的 128-group AWQ，down projection 的 K=4864 也在范围内。 |
+| W4 zero-point 校正和每输出列 multiplier/shift | 同文件的 `activation_sum_q`、`weight_sum`、`weight_zero_point`，以及 [`npu_matrix_requant_pipeline.sv`](../../rtl/engines/matrix/direct/npu_matrix_requant_pipeline.sv) 的 affine 校正 | 能表示 affine AWQ 的单 group 乘加及静态 Q31 型缩放，不必把 W4 code 或 zero point 改为软件格式。 |
 | INT4/INT8/INT16 结果类型和流水 requant | `npu_matrix_requant_pipeline.sv` 的 32 lane 输入/输出；controller 的 compact output packing | 常规 Linear 末端量化可由 Matrix 完成，且不必转给 Complex。 |
-| RMSNorm、SiLU/SwiGLU、RoPE、Softmax、残差/乘法、统计/分片、FP32 ADD/SUM/MAC | [`npu_engine_pkg.sv`](../rtl/engines/npu_engine_pkg.sv) 的 Complex opcode；[`npu_complex_engine.sv`](../rtl/engines/complex/npu_complex_engine.sv) 的 `FP32_ADD/SUM/MAC` 路由 | 算子级能力已存在，适合成为静态指令图节点。是否达到吞吐仍需逐任务 CModel 周期测量。 |
+| RMSNorm、SiLU/SwiGLU、RoPE、Softmax、残差/乘法、统计/分片、FP32 ADD/SUM/MAC | [`npu_engine_pkg.sv`](../../rtl/engines/npu_engine_pkg.sv) 的 Complex opcode；[`npu_complex_engine.sv`](../../rtl/engines/complex/npu_complex_engine.sv) 的 `FP32_ADD/SUM/MAC` 路由 | 算子级能力已存在，适合成为静态指令图节点。是否达到吞吐仍需逐任务 CModel 周期测量。 |
 | RoPE 连续数据流 | `npu_complex_engine.sv` 的 `stream_eligible` RoPE 分支 | Qwen 头维度和行数满足描述符约束时可走流式实现；其他布局会退回慢速控制器。 |
 
 ## CPU 合同与现有 RTL 的不一致
 
 ### 1. 宽 group 累加尚未硬件化（最高优先级）
 
-CPU 的 [`qwen3_chat_runtime.cpp`](../compiler/examples/qwen3_int8/qwen3_chat_runtime.cpp) `execute_quantized_awq()` 为每一个输出元素收集所有 group 的 Q31 multiplier/shift，采用 `WideInteger` 对齐相加，最后只做一次 RNE；启用动态输出时再保留每列宽累加器，扫描该 token row 的最大绝对值并生成 2 的幂 INT16 scale。这正是 v11/v17 输出重构依赖的数值合同。
+CPU 的 [`qwen3_chat_runtime.cpp`](../../compiler/examples/qwen3_int8/qwen3_chat_runtime.cpp) `execute_quantized_awq()` 为每一个输出元素收集所有 group 的 Q31 multiplier/shift，采用 `WideInteger` 对齐相加，最后只做一次 RNE；启用动态输出时再保留每列宽累加器，扫描该 token row 的最大绝对值并生成 2 的幂 INT16 scale。这正是 v11/v17 输出重构依赖的数值合同。
 
 现有 RTL 的 AWQ group 继续路径不同：
 
@@ -37,7 +37,7 @@ CPU 的 [`qwen3_chat_runtime.cpp`](../compiler/examples/qwen3_int8/qwen3_chat_ru
 
 ### 2. per-token dynamic A8 输入量化尚未进入 Matrix 数据路径
 
-CPU `execute_quantized_awq()` 对每一 token row 遍历整行求 `absmax`，应用 profile 的 `activation_clipping_ratio`，再量化为 `[-128,127]`；这是 W4A8 的运行时操作，不是校准时操作。导出器会写出每 Linear 的 `weight:clip` tensor（[`export_awq_cpu_package.py`](../compiler/examples/qwen3_int8/export_awq_cpu_package.py)），但 Matrix controller 没有对应的 absmax、LZC/scale 生成或输入量化阶段。
+CPU `execute_quantized_awq()` 对每一 token row 遍历整行求 `absmax`，应用 profile 的 `activation_clipping_ratio`，再量化为 `[-128,127]`；这是 W4A8 的运行时操作，不是校准时操作。导出器会写出每 Linear 的 `weight:clip` tensor（[`export_awq_cpu_package.py`](../../compiler/examples/qwen3_int8/export_awq_cpu_package.py)），但 Matrix controller 没有对应的 absmax、LZC/scale 生成或输入量化阶段。
 
 Complex controller 具备带 clip 参数的逐元素 quant/requant 控制，但当前包只生成 host template，未导出“absmax -> scale -> Matrix panel”的静态依赖图。若由 CPU 对每个 Linear 写入 A8 panel，会造成额外读取、写入、同步和指令数，且不可能和目标 Matrix DMA 重叠。
 
@@ -86,44 +86,4 @@ CPU `attention()` 中以嵌套循环完成 QK dot、causal mask、softmax、PV �
 
 本审查不对当前设计能否达到 2.7 token/s 作数值断言，因为现有证据尚未覆盖完整同构 CModel 图和 DDR 条件下的引擎周期。
 
-## 2026-09-12：Complex SIMD 的 CModel 同步复核
-
-最新 mixed-FMA 合并已经同步了 **功能语义**。主仓库
-`cmodel/src/npu_complex.c` 与 mixed-FMA 来源仓库对应文件的 SHA-256 均为
-`fcefe4a0efd0b0bda726574f055dc28f4760d6d94280de5344e0e2dcd6a523c4`；CModel、
-inline decoder、driver 和 assembler 都识别 `MIXED_FMA`、FP32/FP16
-`ADD/SUM/MAC`、I2F/F2I 等格式。现有 CModel 优化构建的 44 项回归全部通过，
-其中包括 `matrix_mqr4`、`complex`、`inline` 和 `wire_e2e`。因此新指令的解码与
-数值参考不是当前缺口。
-
-但是 **周期模型和尚未更新的 Qwen 静态图没有同步 SIMD 实际路由**：
-
-1. `cmodel/src/npu_core.c:npu_complex_timing()` 仍把所有 Complex 函数统一按
-   `ceil(elements / 4)` 计组，只对函数增加一个固定 latency。它没有复现 RTL 的
-   descriptor eligibility、FP16×8/FP32×2 lane 数、QLT1 首次建表/命中状态，也没有
-   区分 generic controller 和各 stream controller。
-2. RTL 仅在描述符满足严格格式、步长、地址和不重叠条件时，把 RoPE、FP32
-   ADD/SUM/MAC、MIXED_FMA/I2F 分流到专用 stream；普通 ACT、Softmax、Norm 和
-   Requant 仍会进入兼容 controller。
-3. 对 256 元素 INT8 SiLU，CModel 当前公式给出 `97` 周期。现有 RTL 回归的同一
-   任务实测为：QAT1 legacy `122136` 周期，QLT1 首次建表 `122927` 周期，QLT1
-   缓存命中 `1604` 周期。即使采用 QLT1 命中，当前 CModel 也仍乐观约 16.5 倍；
-   legacy 路径则相差约 1259 倍。
-4. 已生成的旧静态 Qwen position-0 图没有 opcode 47 `MIXED_FMA`。它仍大量使用
-   ACT、Softmax、Norm、RoPE、ADD/MUL_RESCALE 和 standalone Requant；因此不能因
-   RTL 已加入 mixed-FMA SIMD 就假定模型自动获得相应吞吐。
-
-这会直接污染 token/s 判断。旧静态 CModel position 0 的 Complex active 约为
-`0.354 Mcycle`，同一代 RTL SoC 数值回归在失败点累计约 `23.679 Mcycle`；虽然后者
-还包含实际握手和任务等待，约 67 倍的差距已经足以否定现有 CModel Complex 周期作为
-SoC 性能代理。后续验收必须先按 RTL route 重写周期模型，并让编译器显式生成满足
-stream eligibility 的描述符；QLT1、Norm、Softmax 和 Requant 还要分别给出命中率、
-切片长度与周期证据。
-
-另一个独立的 P0 缺口是 MQR4：当前 v20 CModel 通过 C++ runtime 直接调用
-`npu_matrix_mqr4_wide_dynamic_execute()`，并没有对应的 cmd128、driver 提交和 RTL
-执行状态。因此这个入口可以做 CPU/CModel 数值对照，却不是 RTL 同构 CModel。现有
-Direct MQR3 会在每个 AWQ group 后舍入并回写 32-bit 结果，Complex SIMD 也不能保留
-PE 内部 partial 并等价完成 64--72 bit common-exponent 累加。完整 CModel/SoC 对话
-必须在 MQR4 Direct profile mode 和上述 Complex 周期合同接通后重跑，旧 v7/MQR3
-结果只保留为结构及性能基线。
+实验与实施记录见 [Qwen2.5-W4A8硬件映射与性能风险审查实验与验证记录.md](../logs/Qwen2.5-W4A8硬件映射与性能风险审查实验与验证记录.md)。

@@ -8,7 +8,7 @@
 - Matrix 按 array/direct/group_requant/scalar 分层；group_requant 再分 control/datapath/descriptor。
   Complex 按 control/descriptor/arithmetic/streams/memory 分层；Scheduler 按
   admission/dispatch/lifecycle/storage 分层；DMA 与顶层互连同步整理。
-  详细目录及复现命令见 [RTL目录组织与命名规范](RTL目录组织与命名规范.md)。
+  详细目录及复现命令见 [RTL目录组织与命名规范](../RTL目录组织与命名规范.md)。
 - 构建清单统一登记新路径和 package 顺序；修复 SoC chat/观测平台对拆分前内部层级的引用。
   `module-line-audit` 为 **147 个模块、0 个超限**，限制为每模块 1,000 行非注释代码。
 - 远端 Verilator 5.048 复核发现：旧命名基线和新命名版本都存在 scale-align 返回记录跨两个
@@ -483,7 +483,7 @@ python3 soc/tools/lfm2_static_decode_ddr_image.py verify \
   80,521,233/29,854,848/90,828,435 cycle，读/写流量为 265,200,864/6,144 byte；四个 engine active
   周期之和等于并集且 `matrix_two_inflight=0`，说明当前 ordered 图没有任务级跨引擎重叠。上述 token/s
   不含真实 DDR 时延、带宽和板级时序，不能称为板级性能。详见
-  [LFM2.5-350M SoC首Token仿真性能分析](LFM2.5-350M%20SoC首Token仿真性能分析.md)。
+  [LFM2.5-350M SoC首Token仿真性能分析](<LFM2.5-350M SoC首Token仿真性能分析.md>)。
 
 ### LFM 静态 linear backbone 镜像 golden 修正
 
@@ -1156,7 +1156,7 @@ python3 soc/tools/lfm2_static_decode_ddr_image.py verify \
 - 完整 30-token prompt 的 Linear 下限为 1,094,803,140 cycle，最终输出 102056“如果你”，
   未匹配官方 108386“你好”。该次 prompt 测试发生在计数修正前，完整非 Linear 周期需
   重测；正确性修复先定位逐位置、逐层和逐 Head 的 KV/Attention 首个超差点。
-- 新增 `docs/Qwen2.5-0.5B计算耗时与性能缺口分析.md`，记录 CModel、staged SoC 的实测
+- 新增 `docs/logs/Qwen2.5-0.5B计算耗时与性能缺口分析.md`，记录 CModel、staged SoC 的实测
   周期、占比、2.7/2.1 token/s 差距，以及 8-PE、1536 KiB L1 和减少 30% DMA 的计算
   收益与实施条件。
 
@@ -1525,12 +1525,12 @@ python3 soc/tools/lfm2_static_decode_ddr_image.py verify \
   tie 前仍以 Python trace 严格校验，分支后要求正常 stop 和语义/乱码检查。既有 CPU trace
   因达到 341-token 上限而未正常 stop，仍不能替代最终 SoC 会话证据。
 - 详细 prompt、package/log SHA-256、分歧位置和逐层定位计划见
-  `docs/Qwen2.5三轮长对话量化精度核验.md`。当前 Q25FUL1 仍在 layer-0 attention QK 前
+  `docs/logs/Qwen2.5三轮长对话量化精度核验.md`。当前 Q25FUL1 仍在 layer-0 attention QK 前
   fail-closed，因此该 CPU/Python 结果不构成 CModel 或 SoC 完整三轮已运行的声明。
 
 ## 2026-09-10：建立 LLM 量化推理统一记录
 
-- 新建 `docs/LLM量化推理优化.md`，统一记录 W4A8 发布基线、W4A4 使用条件、AWQ 仿射参数
+- 新建 `docs/logs/LLM量化推理优化.md`，统一记录 W4A8 发布基线、W4A4 使用条件、AWQ 仿射参数
   处理、三轮长对话门槛、首个分歧点检查项和跨模型实验计划。Qwen2.5、Qwen3 的专项记录继续
   保留原始数据，新文档作为 Qwen3.5 与后续模型共用的结论入口。
 - 当前设计继续保留 4×4 叶乘法器。它同时服务 W4A4、W4A8、INT8 和 INT16；只有 4×8
@@ -2040,7 +2040,7 @@ python3 soc/tools/lfm2_static_decode_ddr_image.py verify \
 - 上述任务实际在第 46 个生成 token 输出 `<|im_end|>`，稳态 decode 为 **1.9927
   token/s@100 MHz**。回答虽然编码合法且正常停止，但内容把“你好”误解成“Q 系列访谈数字
   拼图”请求并重复短语，人工语义判定为失败；该结果已转存到
-  `docs/LLM量化推理优化.md`，不登记为功能通过。
+  `docs/logs/LLM量化推理优化.md`，不登记为功能通过。
 - 修复 CModel 与 CPU 的伪随机数实现差异：CModel 现在复现 libstdc++
   `std::mt19937_64`，并按 CPU sampler 的 float32 温度、惩罚和 double 权重次序计算。seed 42
   首个 64-bit 输出固定为 `13930160852258120406`，相应 `[0,1)` 样本为
@@ -2340,7 +2340,7 @@ python3 soc/tools/lfm2_static_decode_ddr_image.py verify \
   文本存在不自然的加号分词，因此仍需开放式长对话质量测试。
 - 校准器 12 项单元测试通过，覆盖逐通道统计的维度、跨观测 elementwise 合并、binary32
   scale 和非 Linear 边界不扩张。profile 算法调研、公式、硬件约束和下一步搜索流程记录在
-  `docs/LLM量化推理优化.md`。
+  `docs/logs/LLM量化推理优化.md`。
 - 真实 Qwen2.5 AWQ 校准生成 336 个 Linear 边界的逐通道统计并通过 SHA 校验。layer 21、3、
   2 的 down-proj output 最大/中位 channel amax 分别达到 867.32、649.77、371.48；layer 21
   和 2 down-proj input 达到 344.82、277.64。该数据确认全张量 absolute-max profile 会让
@@ -4150,7 +4150,7 @@ DDR 时序 SoC 的对齐窗口中，旧图在约 400 万周期达到
 
 `NORM` 已成为新的 Complex 主瓶颈。后续采用 FP16 逐元素、FP32/宽归约和
 RMSNorm+A8 融合，设计和当前硬件匹配审查见
-[`Complex算子融合与FP16流水优化设计.md`](Complex算子融合与FP16流水优化设计.md)。
+[`Complex算子融合与FP16流水优化设计.md`](../Complex算子融合与FP16流水优化设计.md)。
 
 ## 2026-09-13：Complex FP16 融合报告审查与供数边界
 
@@ -4170,7 +4170,7 @@ Matrix FINAL 所需的 scale metadata。与此同时明确了 per-token absmax �
 内部 RAM 和 Matrix→Complex producer bypass 的顺序解除供数限制。v4 实测推导
 当前 49 次 Norm 约占 21.4M cycles/token；首个融合目标小于 4,000 周期/次，
 预计回收约 21.2M cycles/token。完整论证和 2.1 token/s 剩余缺口记录在
-[`Complex算子融合与FP16流水优化设计.md`](Complex算子融合与FP16流水优化设计.md)。
+[`Complex算子融合与FP16流水优化设计.md`](../Complex算子融合与FP16流水优化设计.md)。
 
 ## 2026-09-13：RMSNorm+A8 统一描述符与 CModel 数值合同
 
@@ -4619,7 +4619,7 @@ RTL 仅增加一个 `ST_QACT_LUT_PRELOAD` 配置阶段。最初实现把响应�
   后缀，下一 token 补齐字符后立即发送，避免错误替换字符和“已输出前缀变化”异常。远端
   output-reconstruction、worker 和 frontend 合计 **28 项**回归通过。
 - 本轮 3×341-token MQR4 v20 开放对话出现伪造术语和模板复写，语义判负；该负向结果记录在
-  `docs/LLM量化推理优化.md`，不作为功能里程碑，也不进入 SoC 长对话验收。
+  `docs/logs/LLM量化推理优化.md`，不作为功能里程碑，也不进入 SoC 长对话验收。
 
 ## 2026-09-14：Complex 串行后处理的 RTL 实测与 CModel 计时校准
 
@@ -6952,7 +6952,7 @@ Group Requant exec 和 Matrix/Vector 集成回归退出 0；显式 limb 拼接�
 退出 0，actual datapath 8,192 组新旧逐级数值对照也退出 0，覆盖所有 signed shift 编码、
 四种 round mode 与 INT64/UINT32 边界。证据 `.work/matrix_port_contract_20261011/`。
 面积证明单独记录于面积日志；统一接口定义不等于 PE 或 DDR 利用率目标已经通过。
-详细设计、公式和接口表见 [Matrix多位宽共享端口与数值边界审查](Matrix多位宽共享端口与数值边界审查.md)。
+详细设计、公式和接口表见 [Matrix多位宽共享端口与数值边界审查](../Matrix多位宽共享端口与数值边界审查.md)。
 
 ### 2026-10-11：Matrix 叶端口与合并载荷统一、拼接合同验收
 
@@ -6966,7 +6966,7 @@ Group Requant exec 和 Matrix/Vector 集成回归退出 0；显式 limb 拼接�
 最终远端五项回归均退出 0，包含上述 56,400 个数值检查、200,000 组随机加法器输入、
 400,000 拍 PE 流水、compact seed 与 array context。日志和源码 SHA：
 `.work/matrix_width_contract_20261011/`。设计细节与复现命令见
-[Matrix多位宽共享端口与数值边界审查](Matrix多位宽共享端口与数值边界审查.md#6-端口与拼接的可执行检查)。
+[Matrix多位宽共享端口与数值边界审查](../Matrix多位宽共享端口与数值边界审查.md#6-端口与拼接的可执行检查)。
 
 
 ### 2026-10-11：Matrix 固定载荷贯通与遗留精度出口清理
@@ -6983,7 +6983,7 @@ signed 48-bit 累加结果。四个结果出口对应不同上下文；没有为
 远端七项回归退出 0，覆盖 56,400 次叶/多精度拼接对照、200,000 组随机分段加法、
 400,000 拍 PE 流水、compact seed、384 组 full48 seed/overflow/shift、array context
 及完整 Matrix。源码 SHA、日志和退出状态位于 `.work/matrix_shared_bus_cleanup_20261011/`。
-详细位宽与拼接规则见 [Matrix多位宽共享端口与数值边界审查](Matrix多位宽共享端口与数值边界审查.md#7-共享物理载荷与冗余出口清理)。
+详细位宽与拼接规则见 [Matrix多位宽共享端口与数值边界审查](../Matrix多位宽共享端口与数值边界审查.md#7-共享物理载荷与冗余出口清理)。
 
 
 ### 2026-10-11：Matrix 共享 PE 输入载荷收紧为 96 bit
@@ -7053,7 +7053,7 @@ B 缓冲 16×64→16×32 的固定打包实验虽功能等价且减少 LUT，却
 读端口。远端另外通过位宽合同、compact seed、full48 seed、400,000 拍多精度 PE、
 阵列上下文及完整 Matrix 引擎回归，共七项退出 0。日志与源码摘要位于
 `.work/matrix_w4a8_lane_width_20261011/`。设计说明见
-[Matrix 多位宽共享端口与数值边界审查](Matrix多位宽共享端口与数值边界审查.md#11-私有累加-lane-与公共端口的实际匹配缺陷)。
+[Matrix 多位宽共享端口与数值边界审查](../Matrix多位宽共享端口与数值边界审查.md#11-私有累加-lane-与公共端口的实际匹配缺陷)。
 本项记录功能修复，不宣称新增综合面积收益。
 
 
@@ -7500,3 +7500,10 @@ ready寄存检查数据已经提交，保证同步读和旧数据碰撞语义。
 通用量化仍按小beat调度，完整计算段尚未达到95%；下一轮将扩展行窗口并连续推进
 独立输入及final phase，消除小块反复填充/排空。不宣称本次已完成全部Complex流水化。
 证据：`.work/complex_scaled_ram_prefetch_20261012/`；62个生产源与冻结源相同。
+
+
+## 2026-10-13：设计文档与实验日志分离
+
+27篇历史日志、实验记录和阶段审查迁入 docs/logs；8篇混合文档的历史全文独立归档，另拆分设计内的实验或验证章节。docs主目录保留架构、数值、接口与运行说明，迁移索引见 docs/logs/README.md。历史原文、失败实验和工作区已有追加内容保留，Markdown引用与图像路径同步更新。
+
+《LLM量化推理精度优化方法》按方法报告重写，补齐W4 affine零点校正、token A8、公共指数与动态INT16、位宽和误差上界、ridge解、block与logits目标推导；以原始论文对照AWQ、SmoothQuant、QQQ、QServe、OmniQuant及I-LLM。三张图由随文CSV和Matplotlib脚本生成，10份现有原始文本/JSON证据保留SHA-256。明确bias在归一化后、组合尺度与静态因子分解不自动逐位等价、32K配置不等于占满32K，以及单位置周期不能代替完整对话吞吐。本次未运行新的量化或SoC实验。

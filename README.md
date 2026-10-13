@@ -4,8 +4,10 @@
 
 ## 文档
 
+- [文档分类与实验日志目录](docs/README.md)
+
 - [模型编译与部署](docs/模型编译与部署.md)
-- [NPU 指令与硬件架构设计 Spec](docs/NPU%20指令与硬件架构设计%20Spec.md)
+- [NPU 指令与硬件架构设计 Spec](<docs/NPU 指令与硬件架构设计 Spec.md>)
 - [模型编译器与软件驱动设计](docs/模型编译器与软件驱动设计.md)
 - [面向 Transformer、LSTM、GRU 和 RNN 加速的 NPU 设计目标](docs/面向Transformer和LSTM加速的NPU设计目标.md)
 

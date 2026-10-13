@@ -41,7 +41,7 @@ L1 bank 1R1W write port ──► registered L1 completion response
 | 边界 | 当前具体实现 | 是否可稳态每拍推进 | 结论 |
 | --- | --- | --- | --- |
 | AXI R→MIF | [`npu_axi_mif_master.sv`](../rtl/memory/npu_axi_mif_master.sv) 的 `read_rsp_count_q` 为两项；`m_axi_rready_o` 在队列可接收或同拍 `read_rsp_pop` 时置位 | 可以，条件是下游持续弹出 | AXI 输入先进入寄存器队列，避免 AXI R 输入直接穿过 L1 仲裁和 DMA cursor 组合路径。 |
-| MIF→DMA stream | [`npu_dma_system_to_l1_stream.sv`](../rtl/engines/dma/npu_dma_system_to_l1_stream.sv) 的 `mif_rsp_ready_o = active_q && ((fifo_count_q < 2) || l1_req_fire)` | 可以 | FIFO 满时自动向 R-channel 回压；同时 push/pop 的数据移位逻辑保持顺序。 |
+| MIF→DMA stream | [`npu_dma_system_to_l1_stream.sv`](../rtl/engines/dma/streams/npu_dma_system_to_l1_stream.sv) 的 `mif_rsp_ready_o = active_q && ((fifo_count_q < 2) || l1_req_fire)` | 可以 | FIFO 满时自动向 R-channel 回压；同时 push/pop 的数据移位逻辑保持顺序。 |
 | stream FIFO→L1 request | `l1_req_valid_o = active_q && fifo_count_q != 0`，`l1_req_fire` 与 R push 可同拍发生 | 可以，条件是 `l1_req_ready_i` 连续有效 | 每拍可接受一个 64-bit 写请求；L1 实际 bank commit 在请求队列之后。 |
 | L1 request→L1 写完成响应 | `write_issued_q` 与 `write_completed_q` 独立；后续 L1 write 不等待前一项 completion | 可以有多个在途 L1 写 | completion 只用于错误/尾部完成，不是每个 beat 的写发射条件。 |
 | 当前 burst→下一 burst | controller 的 `ST_STREAM_WAIT` 等 `stream_done_i`；stream 的 `transfer_finished` 还要求全部 L1 completion | 不可以 | 这是当前固定的 inter-burst 串行依赖。 |
@@ -55,7 +55,7 @@ L1 bank 1R1W write port ──► registered L1 completion response
 - `npu_mif_arbiter` 只有一组 `active_q`、`owner_q` 和 `responses_remaining_q`。DMA 与 program sequencer 不能并发占用一笔读 burst。
 - `npu_dma_controller` 从 `ST_READ_REQ` 进入 `ST_STREAM_WAIT` 后不再提交下一读请求，直到 `stream_done_i`。
 - SoC 的 [`npu_axi_master_boundary.sv`](../soc/rtl/alkaid/fabric/npu_axi_master_boundary.sv) 保存单个 `read_id_q`，外部 `ARID` 固定为 0；[`axi_interconnect.sv`](../soc/rtl/alkaid/fabric/axi_interconnect.sv) 用 `m2_ddr_r_active_q` 限制 NPU M2 的单笔 DDR read；[`ddr_sim_axi_controller.sv`](../soc/rtl/alkaid/memory/ddr_sim_axi_controller.sv) 也只接受一笔读 burst。
-- `max_outstanding` 在 [`npu_dma_controller.sv`](../rtl/engines/dma/npu_dma_controller.sv) 中现仅校验范围 `1..16`，没有 credit counter、AR queue 或 response context。因此不能通过修改 descriptor 值获得并发读。
+- `max_outstanding` 在 [`npu_dma_controller.sv`](../rtl/engines/dma/control/npu_dma_controller.sv) 中现仅校验范围 `1..16`，没有 credit counter、AR queue 或 response context。因此不能通过修改 descriptor 值获得并发读。
 
 ## 3. L1BUF、buffer credit 与 bank 冲突
 

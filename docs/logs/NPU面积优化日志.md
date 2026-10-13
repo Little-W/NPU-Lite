@@ -110,7 +110,7 @@ FMA 算术”列为未做事项，也不减少两 lane 吞吐；待层级报告�
 | A/B 双缓冲阵列 | 17,660 → 18,182 LUT（+522），FF +1,284，WNS +1.555 不变。 | 功能/吞吐隔离增加面积，不记正向面积收益。 |
 | Scheduler Vector 重解码 | 8,189 → 8,405 LUT（+216），FF -368，WNS +0.141。 | 组合重解码成本高于宽寄存器，淘汰。 |
 | Complex 宽端口/低精度流水功能扩展 | 当时未形成同口径 Vivado A/B。 | 不得写入面积收益或时序通过结论。 |
-| 2026-09-29 SoC A200 120 MHz（Vivado 2024.2，完整 `npu_rv64_soc_top`） | 349,033 LUT（器件上限 134,600）；306,328 Logic LUT、23,644 LUTRAM；363 RAMB36 + 4 RAMB18；WNS -15.049 ns、TNS -151,225.172 ns、154,079 个 setup 失败端点。层级：Matrix/Vector 164,867 LUT、Complex 69,728 LUT、L1BUF 40,483 LUT。 | 失败，不可作为 A200 实现；综合 gate 在布线前拒绝。报告目录：`.work/vivado_soc_xc7a200t_120mhz_ramv2/`；详细审查见 [XC7A200T SoC 120 MHz 综合审查](XC7A200T%20SoC%20120MHz%E7%BB%BC%E5%90%88%E5%AE%A1%E6%9F%A5.md)。 |
+| 2026-09-29 SoC A200 120 MHz（Vivado 2024.2，完整 `npu_rv64_soc_top`） | 349,033 LUT（器件上限 134,600）；306,328 Logic LUT、23,644 LUTRAM；363 RAMB36 + 4 RAMB18；WNS -15.049 ns、TNS -151,225.172 ns、154,079 个 setup 失败端点。层级：Matrix/Vector 164,867 LUT、Complex 69,728 LUT、L1BUF 40,483 LUT。 | 失败，不可作为 A200 实现；综合 gate 在布线前拒绝。报告目录：`.work/vivado_soc_xc7a200t_120mhz_ramv2/`；详细审查见 [XC7A200T SoC 120 MHz 综合审查](<XC7A200T SoC 120MHz综合审查.md>)。 |
 | unsigned-product + signed-correction leaf | `npu_matrix_outer_pe` OOC：10,708 → 10,782 LUT（+74，+0.69%）；FF 均 7,306、0 BRAM、0 DSP；WNS 均 +0.885 ns。 | 同一 PE、segmented adder 与约束，只替换 `npu_matrix_base_mul4.sv`。无符号 4×4 乘积后加高半字节符号修正会增加 LUT，时序不变，候选淘汰。快照 `.work/ooc_matrix_outer_pe_base_signedcorr_20260930/`、`.work/ooc_matrix_outer_pe_candidate_signedcorr_20260930/`；不进入生产 RTL。 |
 | MQR4 scale-multiplier limb candidate | OOC：642 → 643 LUT（+1）；FF 447 → 448；DSP 均为 2。 | 把 Q31 的 24-bit significand 分成 8-bit limb、时分复用乘法器未减少 LUT，且没有减少 DSP；不能作为面积收益。报告 `.work/ooc_mqr4_scale_mul_current_20260930/utilization.rpt`、`.work/ooc_mqr4_scale_mul_shift_candidate_20260930/utilization.rpt`。后续若保留，只能基于可验证的时序收益，而非面积理由。 |
 
@@ -3246,6 +3246,12 @@ MQR1按shift建立固定overflow表的候选为 **42385 LUT（比41569多816）*
 
 对应综合工具流程修正：`SOC_FPGA_SCOPE=soc_core` 默认对完整CPU/NPU核心使用 `synth_design -mode out_of_context`，保留外接DDR AXI逻辑端口但不插入pad buffers；`raw_boundary` 保留原模式用于历史对照。配置/summary明确记录 `board_deployment_accepted=0`，板级MIG成本、引脚与完整board timing/DRC不包含在核心报告中。原100k/70k/2000RAM/setup/hold门禁不变，CPU/SoC RTL没有修改；不得将新OOC模式称为板级部署通过。远端Tcl配置与资源门禁回归PASS，完整冻结核心重综合在 `.work/soc_fpga_100mhz_core_ooc_four_20261010/` 运行中，尚无该模式的完成结果。
 
+### 2026-10-10：四路 FP16 直通候选判负
+
+尝试绕过 `npu_mixed_fma_word_pipeline`，让共享 FMA 核一次接收并输出完整 64-bit、4×FP16 向量。远端连续流回归通过；FP16 256-word 局部任务由 1,219 降到 1,180 cycles（−3.2%），固定转换流由 3,684 降到 3,437（−6.7%），FP32不变。完整 Complex 4×256 FP16任务只由 1,212 降到 1,190 cycles（−1.8%）；强回压由1,402降到1,398拍（−0.3%）。
+
+XC7A200T OOC 的直通候选为 **41,874 LUT /29,160 FF /79 DSP /16 RAMB36+9 RAMB18**，100MHz setup WNS **+2.157ns**；生产两相位折叠基线为 **40,694 LUT /27,541 FF /79 DSP /16 RAMB36+9 RAMB18**，WNS **+2.147ns**。直通方案增加 **1,180 LUT、1,619 FF**，setup仅改善0.010ns，而完整引擎仅有1.8%无回压收益、强回压下只有0.3%，因此撤回生产RTL候选。测试bench保留核心 issue/result/available-slot 及输出间隔计数，用来区分核心能力与外层L1节拍；报告、源哈希和日志位于远端 `.work/complex_fp16_parallel_20261010/ooc/` 与 `.work/complex_fp16_parallel_20261010/`。
+
 ### 7.240  Complex 浮点位宽折叠与量化通路复用的吞吐门禁（2026-10-10）
 
 FP16/FP32 共用 FMA 时，若每个对外结果槽只有 32 bit，一个 64-bit 的四元素 FP16 结果必须拆成两个 32-bit 计算相位，再组装为原 64-bit 存储字；不能把“四个 FP16 lane”当成一个 32-bit 结果。生产的 `npu_complex_shared_fma_pipeline` 已按此组织：FP32 每项一拍，FP16 每个逻辑字两拍，first/last tag 和半字暂存保证顺序、反压及 clear 正确。对四行×256 元素任务，FP16 周期由 1,190 增至 1,212（+1.85%）；该同源折叠 OOC 已在7.235记录 **41,874→40,694 LUT（−1,180）**。因此后续编译默认优先沿用张量原生 FP16 dtype，FP32 保持显式精度路径；不通过隐式把 FP32 数据截成 FP16 来获得面积收益。
@@ -3253,6 +3259,27 @@ FP16/FP32 共用 FMA 时，若每个对外结果槽只有 32 bit，一个 64-bit
 本轮另做了更激进的量化算术复用候选：让 QADD/QMUL/REQUANT 退出双路 packed Q31 流，改走已有通用标量控制器。候选 Complex OOC 为 **37,505 LUT /24,963 FF /446 LUTRAM /20.5 BRAM36等价**，相对7.235生产折叠基线少约 **3,189 LUT**。完整 Complex normal 与 stall 回归通过；额外96组随机合法参数、共3,072个输出字的逐字 ABI 对照无差异。面积下降是真实的，但吞吐不满足模型任务：256元素 QADD INT8 **1,199→6,797 cycles**、QADD INT16 **1,999→6,861**、QMUL INT8 **559→5,000**、QMUL INT16 **975→5,064**、INT32→INT8 REQUANT **623→4,041**、INT16原位REQUANT **911→4,169**。已有完整 token opcode 账本中 REQUANT/QADD/QMUL 占 Complex 工作量 **91.68%**，故这项会把面积节省换成主路径严重降速，判负撤回，不设为默认；生产仍使用专用双 lane packed Q31 通路。候选和逐字比较证据在远端 `.work/complex_quant_reuse_20261010/`。
 
 SoC核心OOC流程在同一轮复核发现：Vivado 2024.2 对 `-mode out_of_context` 顶层时钟报告要求输入端口设置 `HD.CLK_SRC`，否则无法生成有效 setup 报告。接受脚本已为 `soc_core` scope 加上 A200 对应 `BUFGCTRL_X0Y0` 时钟源，并扩展 Tcl 回归；这只修正综合流程约束，不改 CPU/SoC RTL 或时钟周期。Tcl回归通过，generic NPU、100 MHz、2线程整机重综合已在远端启动，日志 `.work/logs/soc_fpga_100mhz_complex_current_generic_20261010.log`；完成前不声称100 MHz可部署。
+### 2026-10-10：Complex读优先候选判负
+
+为压缩混合FMA流控制，试过移除读写轮转状态并固定读优先。连续FP32/FP16任务周期各下降约3.35%，但同源Complex OOC LUT由40,694增至40,777（+83），FF由27,541增至27,548（+7），setup WNS仅改善0.010ns；固定转换任务基本持平。正常与强制回压功能回归通过，但面积目标优先，因此候选撤回，生产RTL保持原实现，不作为正向面积优化提交。
+
+连续流测试bench保留FMA输入接受/结果退休/输出间隔遥测，以区分算术核忙碌与访存供数空窗。它只增加验证可观测性，不改变硬件。对比日志和OOC结果在 `.work/complex_read_priority_20261010/`；Complex总体吞吐与Matrix PE利用率结论见《SoC吞吐木桶效应分析》7.241。
+
+### 2026-10-10：Complex 源请求状态合并候选判负
+
+为精简 Complex 控制器，尝试将三个源操作数各自的 REQ/RSP 状态合并为共享请求/响应状态，并用 2-bit 源索引选择地址、dtype、故障地址及后续阶段。候选只放在 `.work/complex_src_req_merge_20261010/`，生产 RTL 未修改。完整 `complex-throughput` 普通与 `+stall` 回归均通过，覆盖 mixed-FMA 长流和现有运算用例；这不等于真实 L1/DDR 下输出无间隙。
+
+远端 xc7a200tfbg484-3、generic Complex、100MHz/10ns/.200ns、Default/maxThreads=2 OOC 综合完成（约 9 分 50 秒）：候选为 **40,923 LUT /27,565 FF /78 DSP /20.5 BRAM36等价**，基线7.235为 **40,694 LUT /27,541 FF /78 DSP /20.5 BRAM36等价**。全模块增加 **229 LUT、24 FF**；控制器层级从 **8,173 增至8,323 LUT**，共享状态没有减少控制面积，新增索引和地址选择抵消了状态数量下降。setup WNS 从 **+2.147 降至+1.833ns**，TNS仍为0；hold仍为−0.041ns/THS−0.708ns/54端点。候选因此撤回，不合入主 RTL。完整 OOC、source identity 与回归证据在 `.work/complex_src_req_merge_20261010/`，远端综合日志为 `.work/complex_src_req_merge_20261010/current_ooc.log`。
+
+硬件裁剪决策仍以活动窗口为准：现有 M=1、N=16、K=511 矩阵窗口 PE 利用率为99.6%，尾块99.2%；整 token DDR/MIF 请求间空档主要来自没有可发请求，当前证据不能判定 Matrix PE 过量，也不能用删 PE 替代预取和流水调度。算术流水持续接收/退休与外部 L1 每拍都有结果是两个不同指标；后者受结果队列、仲裁和下游 ready 约束，需在同一完整 SoC DDR 仿真窗口统计 output-valid gap、DDR beat、PE available slots 与 overlap 后再做硬件裁剪。
+
+### 2026-10-10：Complex 共享 FMA 请求队列缩深候选判负
+
+尝试将 `npu_complex_shared_fma_pipeline` 两路宽请求队列从每路2项缩为1项，单项含FP16/转换标志、tag及三个64-bit操作数。目的是减少暂存寄存器，同时保留共享FMA一拍接收一个请求的稳态吞吐。远端 `complex-shared-fma-stream`、完整 `complex-throughput` 普通/+stall 回归均通过；FP32、FP16及转换长流的总任务周期和逐项输出与2项基线完全一致，FP16 4×256为1212拍（普通）、1402拍（强回压），FMA核心有效输入均可连续发射。
+
+同源 XC7A200T generic Complex OOC（Vivado 2024.2、Default、100MHz/10ns/.200ns、2 threads）显示：基线 **40,694 LUT /27,541 FF /78 DSP /20.5 BRAM36等价**，候选 **40,894 LUT /27,101 FF /78 DSP /20.5 BRAM36等价**。候选减少440 FF，但增加200 LUT；setup WNS +2.147→+2.157ns，hold最差仍−0.041ns、失败端点54→6、THS −0.708→−0.159ns。因为LUT增加，面积优先目标下撤回候选，生产RTL保持2项队列。候选源SHA-256为`ad5b5c284c80c223eb1774ff8eab43d133a030e333f7987f26ab2b441cb6050b`，基线为`673e46f7d85dbcfe60d08b5b4723db6a42c7582a6a233c1a5c17b0d00d557f79`；回归、A/B OOC与报告保存在远端`.work/complex_req_fifo_depth1_20261010/`及`.work/logs/complex_fma_fifo_depth{1,2}_engine_20261010.log`。
+
+### 2026-10-10：Complex 双请求 FIFO 合并候选因组合环判负
 
 ### 2026-10-10：Complex Q31 预移位与乘法分拍
 
@@ -3261,6 +3288,26 @@ SoC核心OOC流程在同一轮复核发现：Vivado 2024.2 对 `-mode out_of_con
 XC7A200T generic Complex、Vivado 2024.2、Default、10ns/.200ns、2线程的同源 OOC：HEAD 量化基线 **41,228 LUT /27,402 FF /78 DSP /16 RAMB36+9 RAMB18**；候选 **40,694 LUT /27,541 FF /78 DSP /16 RAMB36+9 RAMB18**，减少 **534 LUT（1.30%）**、增加139 FF。setup slack **+1.285→+2.147ns**，hold仍为−0.041ns。OOC Tcl 对两边都发出缺少 `HD.CLK_SRC` 的 warning，因此这些数值只作同条件 A/B，不构成SoC/板级100MHz闭合证明；完整 SoC 综合与部署目标继续单独验收。
 
 候选 SHA-256 `ab7c4dea6cb9ffedd626eadd7d61f6b8fe3a7e7d9bc650f6716ecf39ef0c6be5`，基线量化模块 SHA-256 `f8d73278b455f1370ac76bf76d0370bbb983a31e35499bb67eb679f64b814427`；其余 Complex OOC 源相同。远端日志为 `.work/logs/complex_q31_pipeline_worktree_20261010.log`、`.work/logs/complex_q31_pipeline_candidate_ooc_20261010.log` 和 `.work/logs/complex_q31_pipeline_baseline_ooc_20261010.log`；两套报告位于 `.work/complex_q31_pipeline_worktree_20261010/{candidate_ooc,baseline_ooc}/`。
+进一步试验将两路各2项请求FIFO改为单个2项FIFO，并把owner位与请求一起入队，以减少重复队列存储。该输入仲裁根据两路 `valid` 组合选择owner，再把共享 FIFO 的 `ready` 单路返回；在完整 Complex 请求生成链上，这构成 `valid → grant/ready → 请求生成 → valid` 组合环。远端 Verilator 报告 `UNOPTFLAT`，`complex-shared-fma-stream` 在30,000周期内进度为0，`complex-throughput` 也发生完成超时。候选没有进入综合；生产源已恢复到基线 SHA-256 `673e46f7d85dbcfe60d08b5b4723db6a42c7582a6a233c1a5c17b0d00d557f79` 并同步远端。日志 `.work/logs/complex_central_request_fifo_tests_20261010.log`。要继续合并队列，必须先增加不依赖同周期valid的寄存仲裁边界，并验证持续单路请求与双路竞争都能保持一拍一接受；当前候选不满足功能和时序前提。
+### 2026-10-10：Complex 结果 FIFO 存储结构候选判负
+
+对两路 87-bit FMA 结果队列比较 `npu_sync_fifo.CIRCULAR_DEPTH2=1` 与默认的 shift-head
+实现。两种结构均保持每拍可接收/退休的 ready-valid 合同；远端完整 `complex-throughput`
+普通与 `+stall` 回归通过，FP32/FP16/fixed 长流周期不变（普通 3860/1212/3720，回压
+4130/1402/3899）。同一修正后的 Complex 源、XC7A200T、100MHz、2线程 OOC 显示 circular
+基线为 **40,844 LUT / 27,551 FF**，shift-head 候选为 **41,150 LUT / 27,543 FF**，增加
+**306 LUT**；setup WNS 均为 **+2.147ns**。候选 hold 失败端点从6增至51，因此保留 circular
+实现。完整报告在 `.work/complex_result_fifo_storage_20261010/{baseline_ooc,candidate_ooc}/`，
+测试日志为 `.work/complex_result_fifo_storage_20261010/{baseline_verilator,candidate_verilator}.log`。
+
+同次 OOC 暴露并修正了 Complex 顶层描述符捕获宽度：顶层接口为2048 bit，但内部只保存
+`desc_i[1631:0]`，字段解码仍访问高位，导致 Vivado 报 `part-select width could not be resolved`
+而无法综合。此次将顶层路由寄存器完整捕获2048 bit，并显式向旧标量控制器传递其1632-bit
+子字段。该功能修正不计作面积收益；完整 OOC 与普通/+stall 功能回归使用修正后的同一版本。
+
+### 2026-10-10：FP16 四lane单拍输出的面积/吞吐 A/B
+
+为匹配FP16数据宽度，移除共享FMA前的word adapter，让本来具备四lane FP16运算的核心直接接收/输出64-bit beat。严格同源XC7A200T generic OOC（仅共享FMA模块不同，Vivado 2024.2、Default、100MHz/10ns/.200ns、2线程）测得adapter基线 **40,959 LUT /28,046 FF /78 DSP /20.5 BRAM36等价**，packed候选 **42,734 LUT /29,646 FF /79 DSP /20.5 BRAM36等价**：增加 **1,775 LUT（4.33%）、1,600 FF及1 DSP**。setup WNS相同为+2.157ns、TNS0；hold相同为−0.041ns/54端点。与此同时FP16长流由1145周期降至1081（约5.6%）。该改动满足每拍四个FP16结果的吞吐合同，但面积为负向，不能登记为面积优化收益；当前先保留以满足用户指定的数据位宽匹配/FP16吞吐，后续面积工作应针对四lane共享乘加、规格化与舍入网络继续压缩，并在维持每拍四结果下做等功能A/B。完整报告及RTL哈希在远端 `.work/complex_fp16_packed_{baseline,ooc}_20261010/`；packed源SHA-256为 `310d0d939a8bafe488e6df2290220d0653ce71cc30c72506c257a8d67d02182d`，adapter基线为 `673e46f7d85dbcfe60d08b5b4723db6a42c7582a6a233c1a5c17b0d00d557f79`。
 
 ### 2026-10-10：Complex Q31 RNE 移除 64-bit 舍入桶形移位
 
