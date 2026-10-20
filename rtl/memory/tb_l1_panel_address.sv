@@ -20,6 +20,7 @@ module tb_l1_panel_address #(
   logic [2:0] normal_status;
   logic [1023:0] panel_wdata;
   logic [2047:0] panel_rdata;
+  logic [2047:0] completed_panel_data;
   npu_l1buf #(.CLIENTS(1), .BANKS(BANKS), .PANEL_BC_64B_ALIGNED(PANEL_BC_64B_ALIGNED)) dut (
     .clk_i(clk), .reset_n(reset_n), .req_valid_i(normal_valid), .req_ready_o(normal_ready),
     .req_write_i(normal_write), .req_addr_i(normal_addr), .req_wdata_i(normal_wdata), .req_wstrb_i(8'hff),
@@ -49,6 +50,8 @@ module tb_l1_panel_address #(
     end
     if (!rsp_valid || status != expected)
       $fatal(1, "panel address status %0d expected %0d", status, expected);
+    // ready/valid 只保证握手前载荷有效；握手后不得继续检查已失效的返回口。
+    completed_panel_data = panel_rdata;
     rsp_ready = 1;
     @(negedge clk);
     rsp_ready = 0;
@@ -150,11 +153,11 @@ module tb_l1_panel_address #(
           compact_a = 0;
           check(NPU_L1_OK);
           for (int lane = 0; lane < 16; lane++)
-            if (panel_rdata[lane*64 +: 64] !==
+            if (completed_panel_data[lane*64 +: 64] !==
                 pattern(a_base + 21'd128 + 21'(lane*8)))
               $fatal(1, "aligned A rotation mismatch half=%0d lane=%0d", start_half, lane);
           for (int lane = 0; lane < 8; lane++)
-            if (panel_rdata[(lane+16)*64 +: 64] !==
+            if (completed_panel_data[(lane+16)*64 +: 64] !==
                 pattern(b_base + (mode == 0 ? 21'd128 : 21'd64) + 21'(lane*8)))
               $fatal(1, "aligned B rotation mismatch half=%0d mode=%0d lane=%0d",
                      start_half, mode, lane);
@@ -179,7 +182,7 @@ module tb_l1_panel_address #(
         a_base = 21'h2000 + 21'(start_bank*8);
         check(NPU_L1_OK);
         for (int lane = 0; lane < 16; lane++)
-          if (panel_rdata[lane*64 +: 64] !== pattern(a_base + 21'(lane*8)))
+          if (completed_panel_data[lane*64 +: 64] !== pattern(a_base + 21'(lane*8)))
             $fatal(1, "compact-A arbitrary-bank rotation mismatch bank=%0d lane=%0d",
                    start_bank, lane);
       end
@@ -232,10 +235,10 @@ module tb_l1_panel_address #(
         group_index = 15'd1;
         check(NPU_L1_OK);
         for (int lane = 0; lane < 16; lane++)
-          if (panel_rdata[lane*64 +: 64] !== pattern(a_base + 21'd128 + 21'(lane*8)))
+          if (completed_panel_data[lane*64 +: 64] !== pattern(a_base + 21'd128 + 21'(lane*8)))
             $fatal(1, "A bank rotation mismatch bank=%0d lane=%0d", start_bank, lane);
         for (int lane = 0; lane < 8; lane++)
-          if (panel_rdata[(lane+16)*64 +: 64] !==
+          if (completed_panel_data[(lane+16)*64 +: 64] !==
               ((mode < 2 || lane < 4)
                   ? pattern(b_base +
                       (mode == 0 ? 21'd128 :
@@ -252,7 +255,7 @@ module tb_l1_panel_address #(
         normal_access(0, c_base + 21'(lane*8), pattern(c_base + 21'(lane*8)));
       write_access = 0;
       check(NPU_L1_OK);
-      if (panel_rdata[1023:0] !== panel_wdata || panel_rdata[2047:1024] !== 0)
+      if (completed_panel_data[1023:0] !== panel_wdata || completed_panel_data[2047:1024] !== 0)
         $fatal(1, "C bank rotation mismatch bank=%0d", start_bank);
     end
     $display("PASS: panel bounds, all 16 bank rotations, byte-aligned INT4/INT8/INT16 AB and INT32 C read/write");
