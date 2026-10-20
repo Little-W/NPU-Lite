@@ -1,5 +1,6 @@
 # Shared target/configuration and device-fit checks for the SoC FPGA flow.
 # Frequency is applied before synthesis; no clock is relaxed after synthesis.
+source [file join [file dirname [info script]] fpga_target.tcl]
 proc soc_fpga_scope {} {
   set scope soc_core
   if {[info exists ::env(SOC_FPGA_SCOPE)]} { set scope $::env(SOC_FPGA_SCOPE) }
@@ -41,7 +42,8 @@ proc soc_fpga_read_clock_constraint {build_dir period_ns} {
   if {[soc_fpga_scope] eq "soc_core"} {
     # 约束文件在综合建立端口后求值；此时尚无 design，不能直接查询 get_ports/get_sites。
     # 固定 OOC 时钟源保留路由时钟延迟/偏斜建模，不能用删除约束绕过时序检查。
-    puts $fd {set_property HD.CLK_SRC BUFGCTRL_X0Y0 [get_ports clk_i]}
+    set part [get_property PART [current_project]]
+    puts $fd [format {set_property HD.CLK_SRC %s [get_ports clk_i]} [npu_fpga_clock_source $part]]
   }
   close $fd
   read_xdc $path
@@ -87,15 +89,18 @@ proc soc_fpga_resource_check {build_dir stage} {
   set bram18 [llength [get_cells -quiet -hierarchical -filter {REF_NAME =~ RAMB18*}]]
   set bram18_equivalent [expr {2 * $bram36 + $bram18}]
   set fd [open [file join $build_dir resources_${stage}.txt] w]
+  set part [get_property PART [current_project]]
+  set limits [npu_fpga_resource_limits $part]
   set failures {}
-  foreach {name count limit} [list LUT $lut 134600 FF $ff 269200 DSP $dsp 740 BRAM18_EQUIVALENT $bram18_equivalent 730] {
+  foreach {name count} [list LUT $lut FF $ff DSP $dsp BRAM18_EQUIVALENT $bram18_equivalent] {
+    set limit [dict get $limits $name]
     puts $fd "$name=$count limit=$limit"
     puts "INFO: $stage resource $name=$count / $limit"
     if {$count > $limit} { lappend failures "$name=$count > $limit" }
   }
   puts $fd "RAMB36=$bram36 RAMB18=$bram18"
   close $fd
-  if {[llength $failures]} { error "$stage XC7A200T resource overflow: [join $failures {; }]" }
+  if {[llength $failures]} { error "$stage $part resource overflow: [join $failures {; }]" }
 }
 
 proc soc_fpga_route_timing_check {build_dir} {

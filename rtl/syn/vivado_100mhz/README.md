@@ -1,7 +1,9 @@
 # NPU 单核 Vivado 时序检查
 
 该目录使用 Vivado 2024.2 对 `npu_single_core_top` 执行综合、布局和布线。
-目标器件是 `xc7a200tfbg484-3`，两个时钟均按 100 MHz 约束。
+默认目标器件是 `xcvu13p-fhgb2104-2-i`（`XCVU13P-2FHGB2104I`），两个时钟均按 100 MHz 约束。
+器件默认值统一读取 `soc/vivado/fpga_target.part`；可用 `PART=...` 显式复现历史器件。
+UltraScale+ 的 OOC 时钟源使用 `BUFGCE_X0Y0`。远端 Vivado 必须安装对应器件支持，缺失时立即报错，不能回退到 Artix-7。
 
 运行方式：
 
@@ -33,7 +35,7 @@ GROUP_REQUANT final-RNE 子模块的同参数 OOC A/B 可单独运行：
 ```sh
 make group_requant-final-rne-ooc-ab \
   BUILD_DIR="/media/proj_tmp/Transformer_NPU/.work/group_requant_final_rne_ab" \
-  PART=xc7a200tfbg484-3 PERIOD_NS=10.000 JOBS=2
+  PART=xcvu13p-fhgb2104-2-i PERIOD_NS=10.000 JOBS=2
 ```
 
 该目标将 `HEAD` 中的 RTL 与当前工作树 RTL 各自冻结到独立目录，并记录 source SHA-256、LUT/FF、时序摘要和综合检查点。它只用于筛查候选，不替代 Matrix engine 或 SoC 层级的面积、时序与吞吐验收。按项目约定，应在远端执行该目标；本机不启动 Vivado。

@@ -1,11 +1,12 @@
 source [file join [file dirname [info script]] npu_ooc_config.tcl]
-foreach name {TARGET_CLK_MHZ CLOCK_UNCERTAINTY_NS SYNTH_DIRECTIVE} {
+foreach name {TARGET_CLK_MHZ CLOCK_UNCERTAINTY_NS SYNTH_DIRECTIVE PART} {
   unset -nocomplain ::env($name)
 }
 proc require {expression label} {
   if {![uplevel 1 [list expr $expression]]} { error $label }
 }
 set config [npu_ooc_config]
+require {[dict get $config part] eq "xcvu13p-fhgb2104-2-i"} "default FPGA part"
 require {[dict get $config frequency_mhz] == 125} "default must be 125MHz"
 require {abs([dict get $config period_ns] - 1000.0/125) < .000001} "125MHz period"
 require {[dict get $config uncertainty_ns] == .2} "default uncertainty"
@@ -36,6 +37,7 @@ puts "PASS: NPU OOC clock and synthesis directive configuration"
 foreach command {set_param create_project read_verilog opt_design report_utilization report_timing_summary report_timing write_checkpoint close_project} {
   proc $command {args} {}
 }
+proc get_parts {args} { return [lindex $args end] }
 proc read_xdc {path} { set ::recorded_xdc [read [set fd [open $path]]]; close $fd }
 proc synth_design {args} { set ::recorded_synth $args }
 proc exit {args} {}
@@ -49,6 +51,8 @@ foreach kind {matrix_vector complex} {
   source [file join $repo soc vivado run_${kind}_ooc_xc7a200t.tcl]
   require {[string match {*-period 8.000000*} $::recorded_xdc]} "wrong default OOC synthesis period"
   require {[string match {*set_clock_uncertainty 0.200*} $::recorded_xdc]} "wrong synthesis uncertainty"
+  set part_index [lsearch -exact $::recorded_synth -part]
+  require {$part_index >= 0 && [lindex $::recorded_synth [expr {$part_index+1}]] eq "xcvu13p-fhgb2104-2-i"} "wrong OOC device"
   set index [lsearch -exact $::recorded_synth -directive]
   require {$index >= 0 && [lindex $::recorded_synth [expr {$index+1}]] eq "AreaOptimized_high"} "directive missing from synth_design"
 }

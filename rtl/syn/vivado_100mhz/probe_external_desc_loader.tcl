@@ -1,3 +1,6 @@
+source [file join [file dirname [info script]] ../../../soc/vivado/fpga_target.tcl]
+set part_name [npu_fpga_part]
+npu_fpga_require_part $part_name
 if {[llength $argv] < 3 || [llength $argv] > 5} {
   error "usage: probe_external_desc_loader.tcl REPO_ROOT RTL_SOURCE BUILD_DIR ?DESC_CONTEXT_W? ?DESC_CACHE_ENTRIES?"
 }
@@ -34,7 +37,7 @@ puts $manifest [exec sha256sum $rtl_snapshot]
 puts $manifest [exec sha256sum $ram_snapshot]
 close $manifest
 
-create_project -in_memory -part xc7a200tfbg484-3
+create_project -in_memory -part $part_name
 read_verilog -sv [list $pkg_snapshot $ram_snapshot $rtl_snapshot]
 set clock_xdc $out/core_clock.xdc
 set clock_file [open $clock_xdc w]
@@ -44,9 +47,9 @@ close $clock_file
 read_xdc $clock_xdc
 synth_design -top npu_external_desc_loader \
   -generic [list DESC_CONTEXT_W=$context_w DESC_CACHE_ENTRIES=$cache_entries] \
-  -part xc7a200tfbg484-3 -mode out_of_context \
+  -part $part_name -mode out_of_context \
   -flatten_hierarchy rebuilt
-set_property HD.CLK_SRC BUFGCTRL_X0Y0 [get_ports clk_i]
+set_property HD.CLK_SRC [npu_fpga_clock_source $part_name] [get_ports clk_i]
 set data_inputs [get_ports -quiet -filter {
   DIRECTION == IN && NAME != clk_i && NAME != reset_n
 }]

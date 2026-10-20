@@ -14,6 +14,8 @@ if {$argc >= 5} { set w4a8_only [lindex $argv 4] }
 set root [file normalize [file join [file dirname [info script]] ../..]]
 source [file join $root rtl/syn/vivado_100mhz/npu_ooc_config.tcl]
 set ooc_config [npu_ooc_config]
+set part_name [dict get $ooc_config part]
+npu_fpga_require_part $part_name
 set period_ns [dict get $ooc_config period_ns]
 set uncertainty_ns [dict get $ooc_config uncertainty_ns]
 set synth_directive [dict get $ooc_config directive]
@@ -107,11 +109,11 @@ set source_manifest [open [file join $build_dir source_sha256.txt] w]
 puts $source_manifest [exec sha256sum {*}$sources]
 close $source_manifest
 set config_manifest [open [file join $build_dir configuration.txt] w]
-puts $config_manifest "part=xc7a200tfbg484-3 clock_ns=$period_ns uncertainty_ns=$uncertainty_ns directive=$synth_directive"
+puts $config_manifest "part=$part_name clock_ns=$period_ns uncertainty_ns=$uncertainty_ns directive=$synth_directive"
 puts $config_manifest "scalar=$scalar_enable vector=$vector_enable w4a8_only=$w4a8_only threads=$jobs"
 close $config_manifest
 
-create_project -in_memory -part xc7a200tfbg484-3
+create_project -in_memory -part $part_name
 read_verilog -sv $sources
 # Apply the target clock before synthesis so arithmetic sharing and timing
 # optimization use the deployment frequency, not an unconstrained netlist.
@@ -121,7 +123,7 @@ puts $clock_file [format {create_clock -name core_clk -period %s [get_ports clk_
 puts $clock_file [format {set_clock_uncertainty %s [get_clocks core_clk]} $uncertainty_ns]
 close $clock_file
 read_xdc $clock_xdc
-synth_design -top npu_matrix_vector_engine -part xc7a200tfbg484-3 \
+synth_design -top npu_matrix_vector_engine -part $part_name \
   -mode out_of_context -flatten_hierarchy rebuilt -directive $synth_directive \
   -generic SCALAR_ENABLE=$scalar_enable \
   -generic VECTOR_ENABLE=$vector_enable \

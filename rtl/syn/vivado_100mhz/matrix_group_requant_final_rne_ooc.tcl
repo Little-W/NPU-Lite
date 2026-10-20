@@ -8,9 +8,8 @@ set build_dir [file normalize [lindex $argv 1]]
 set part_name [lindex $argv 2]
 set period_ns [lindex $argv 3]
 set jobs [lindex $argv 4]
-if {$part_name ne "xc7a200tfbg484-3"} {
-  error "unsupported OOC part '$part_name'"
-}
+source [file join [file dirname [info script]] ../../../soc/vivado/fpga_target.tcl]
+npu_fpga_require_part $part_name
 if {![string is double -strict $period_ns] || $period_ns <= 0} {
   error "PERIOD_NS must be positive"
 }

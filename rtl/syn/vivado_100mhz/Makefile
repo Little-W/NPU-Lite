@@ -1,16 +1,16 @@
 SHELL := /bin/bash
 .SHELLFLAGS := -o pipefail -c
 
-VIVADO ?= /home/yusen/opt/Xilinx/Vivado/2024.2/bin/vivado
+VIVADO ?= vivado
 PYTHON ?= python3
 PROJECT_ROOT := $(abspath ../../..)
-BUILD_DIR ?= $(PROJECT_ROOT)/.work/vivado_100mhz
+BUILD_DIR ?= $(PROJECT_ROOT)/.work/vivado_$(PART)_100mhz
 TEMP_ROOT := $(PROJECT_ROOT)/.work/tmp
 $(shell mkdir -p "$(TEMP_ROOT)")
 export TMPDIR := $(TEMP_ROOT)
 export TMP := $(TEMP_ROOT)
 export TEMP := $(TEMP_ROOT)
-PART ?= xc7a200tfbg484-3
+PART ?= $(strip $(shell cat "$(PROJECT_ROOT)/soc/vivado/fpga_target.part"))
 PERIOD_NS ?= 10.000
 JOBS ?= 1
 VIVADO_SESSION_INFO ?= $(PROJECT_ROOT)/.work/vivado_session:$(notdir $(BUILD_DIR))

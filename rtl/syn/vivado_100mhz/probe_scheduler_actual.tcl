@@ -1,3 +1,6 @@
+source [file join [file dirname [info script]] ../../../soc/vivado/fpga_target.tcl]
+set part_name [npu_fpga_part]
+npu_fpga_require_part $part_name
 if {[llength $argv] < 2 || [llength $argv] > 3} {
   error "usage: probe_scheduler_actual.tcl REPO_ROOT BUILD_DIR ?TASK_SLOTS?"
 }
@@ -46,14 +49,14 @@ foreach source $sources {
   lappend snapshots $snapshot
 }
 close $manifest
-create_project -in_memory -part xc7a200tfbg484-3
+create_project -in_memory -part $part_name
 read_verilog -sv $snapshots
 synth_design -top npu_task_scheduler_actual_wrapper \
   -generic TASK_SLOTS=$task_slots \
-  -part xc7a200tfbg484-3 -mode out_of_context \
+  -part $part_name -mode out_of_context \
   -flatten_hierarchy rebuilt
 create_clock -name core_clk -period 10 [get_ports clk_i]
-set_property HD.CLK_SRC BUFGCTRL_X0Y0 [get_ports clk_i]
+set_property HD.CLK_SRC [npu_fpga_clock_source $part_name] [get_ports clk_i]
 set_clock_uncertainty 0.2 [get_clocks core_clk]
 set data_inputs [get_ports -quiet -filter {
   DIRECTION == IN && NAME != clk_i && NAME != reset_n

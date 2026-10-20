@@ -1,3 +1,4 @@
+source [file join [file dirname [info script]] ../../../soc/vivado/fpga_target.tcl]
 if {$argc != 5} {
   puts stderr \
     "usage: run_vivado_synth_only.tcl RTL_ROOT XDC BUILD_DIR PART PERIOD_NS"
@@ -8,6 +9,7 @@ set rtl_root [file normalize [lindex $argv 0]]
 set xdc_file [file normalize [lindex $argv 1]]
 set build_dir [file normalize [lindex $argv 2]]
 set part_name [lindex $argv 3]
+npu_fpga_require_part $part_name
 set period_ns [lindex $argv 4]
 if {[expr {abs(double($period_ns) - 10.0) > 1.0e-9}]} {
   puts stderr "ERROR: this flow is constrained to a 10.000 ns period"

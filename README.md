@@ -44,5 +44,5 @@ make -C rtl/syn/vivado_100mhz syn
 
 ```bash
 make -C rtl/syn/vivado_100mhz syn \
-  PART=xc7a200tfbg484-3 PERIOD_NS=10.000 JOBS=1
+  PART=xcvu13p-fhgb2104-2-i PERIOD_NS=10.000 JOBS=1
 ```

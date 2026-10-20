@@ -34,13 +34,11 @@ if {$argc >= 16} { set axi_pingpong_slave_stages [lindex $argv 15] }
 source [file join [file dirname [info script]] soc_fpga_acceptance.tcl]
 set period_ns [soc_fpga_period_ns]
 set implementation_scope [soc_fpga_scope]
-set required_part xc7a200tfbg484-3
+source [file join [file dirname [info script]] fpga_target.tcl]
+npu_fpga_require_part $part_name
 set full_soc_lut_budget 100000
 set matrix_complex_lut_budget 70000
 set matrix_complex_lutram_budget 512
-if {$part_name ne $required_part} {
-  error "this acceptance flow targets $required_part, got $part_name"
-}
 if {![string is integer -strict $jobs] || $jobs < 1} {
   error "JOBS must be a positive integer"
 }

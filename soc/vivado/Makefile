@@ -1,7 +1,7 @@
 SHELL := /bin/bash
 .SHELLFLAGS := -o pipefail -c
 VIVADO ?= vivado
-PART ?= xc7a200tfbg484-3
+PART ?= $(strip $(shell cat "$(abspath ../..)/soc/vivado/fpga_target.part"))
 JOBS ?= 2
 SYNTH_DIRECTIVE ?= Default
 TARGET_CLK_MHZ ?= 100
@@ -26,7 +26,7 @@ NPU_DESC_CACHE_ENTRIES ?= 64
 NPU_DESC_CONTEXT_W ?= 1728
 NPU_MATRIX_MQR1_REQUANT_ENABLE ?= 1
 ROOT := $(abspath ../..)
-BUILD_DIR ?= $(ROOT)/.work/vivado_soc_xc7a200t_$(TARGET_CLK_MHZ)mhz
+BUILD_DIR ?= $(ROOT)/.work/vivado_soc_$(PART)_$(TARGET_CLK_MHZ)mhz
 FLOW := $(abspath run_xc7a200t_soc_120mhz.tcl)
 
 .PHONY: synth clean

@@ -1,5 +1,6 @@
 # NPU 模块 OOC 按 125 MHz 留出集成余量；全 SoC 的 100 MHz 配置独立维护。
 # 综合前约束与报告时钟必须相同，不能在综合后放宽时钟冒充通过。
+source [file join [file dirname [info script]] ../../../soc/vivado/fpga_target.tcl]
 proc npu_ooc_config {} {
   set frequency_mhz 125
   set uncertainty_ns 0.200
@@ -25,7 +26,7 @@ proc npu_ooc_config {} {
   }} {
     error "unsupported SYNTH_DIRECTIVE '$directive'"
   }
-  return [dict create frequency_mhz $frequency_mhz \
+  return [dict create part [npu_fpga_part] frequency_mhz $frequency_mhz \
     period_ns [format %.6f [expr {1000.0 / $frequency_mhz}]] \
     uncertainty_ns $uncertainty_ns directive $directive]
 }

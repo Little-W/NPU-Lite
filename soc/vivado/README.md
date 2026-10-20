@@ -1,7 +1,7 @@
-# XC7A200T full-SoC Vivado acceptance
+# XCVU13P full-SoC Vivado acceptance
 
 This flow synthesizes the complete `npu_rv64_soc_top` CPU/NPU integration for
-`xc7a200tfbg484-3`, using the external-DDR AXI interface and a 1 MiB NPU L1 by
+`xcvu13p-fhgb2104-2-i` (`XCVU13P-2FHGB2104I`), using the external-DDR AXI interface and a 1 MiB NPU L1 by
 default.
 It excludes the behavioral DDR timing model, which is a simulation model, and
 keeps the external DDR master ports observable at the SoC boundary.
@@ -15,10 +15,18 @@ report. Neither scope is a board bitstream acceptance: reports explicitly
 record `board_deployment_accepted=0`. The 100k/70k area, distributed-memory and
 setup/hold gates still apply; OOC does not waive any of them.
 
+The common default part is stored in `fpga_target.part`. SoC, NPU and component
+OOC flows read it; set `PART=...` explicitly to reproduce a historical device.
+The historical `xc7a200t` script names remain compatible entry points and do not
+select the device. Device support must be installed in the remote Vivado first;
+a missing part is a hard preflight error, without falling back to another FPGA.
+UltraScale+ OOC clocks use `BUFGCE_X0Y0`, while explicit 7 Series runs retain
+`BUFGCTRL_X0Y0`.
+
 For actual deployment, connect the SoC AXI to a real DDR controller inside a
 board shell and implement the shell with the correct pin, clock, CDC and MIG
 constraints. The checked-in `npu_xc7k325t_eth_ddr_top` and its constraints target
-XC7K325T; changing its part string is insufficient to deploy on XC7A200T.
+XC7K325T; changing its part string is insufficient to deploy on XCVU13P.
 The SoC core report also excludes the shell/MIG resource cost, so spare LUT,
 BRAM and timing margin must be reserved for those components.
 
@@ -28,13 +36,13 @@ Run from this directory with Vivado 2024.2:
 make synth TARGET_CLK_MHZ=100 JOBS=2 \
   VIVADO=/opt/Xilinx/Vivado/2024.2/bin/vivado \
   SOC_NPU_PROFILE=generic \
-  BUILD_DIR="$PWD/../../.work/vivado_soc_xc7a200t_100mhz"
+  BUILD_DIR="$PWD/../../.work/vivado_soc_xcvu13p-fhgb2104-2-i_100mhz"
 ```
 
 Execute builds on `ua437-tcp-relay`. `TARGET_CLK_MHZ` defaults to 100 for the
 current deployment target and generates a 10 ns clock **before** synthesis.
 Use `TARGET_CLK_MHZ=120` explicitly for historical comparisons. The default
-build directory includes the selected frequency to keep reports distinct.
+build directory includes the selected part and frequency to keep reports distinct.
 `JOBS` defaults to 2, matching the established Vivado thread setting.
 
 `SOC_NPU_PROFILE=generic` is the default acceptance configuration. It explicitly
@@ -64,7 +72,7 @@ remains 1 MiB. The memory-mapping gate scales with the selected capacity and
 requires all L1 storage to map to RAMB36/RAMB18, with no L1 LUTRAM or storage FFs.
 
 `NPU_DESC_CACHE_ENTRIES` selects the power-of-two external descriptor cache
-capacity (A200 flow default 64; generic RTL default 512). Full pointer/opcode
+capacity (current flow default 64; generic RTL default 512). Full pointer/opcode
 tags protect correctness when descriptors alias the direct-mapped index; aliasing
 causes a refetch without changing instruction support. Payloads use a 64-bit
 block RAM word port. A hit assembles the descriptor without DDR traffic, at the
@@ -74,8 +82,9 @@ and throughput still require measurement before deployment performance signoff.
 
 The flow reads `soc/rtl/filelists/integration_rtl.f` recursively. It synthesizes,
 optimizes and writes hierarchical utilization, min/max timing, memory primitive
-inventories and checkpoints. Hard device limits are 134,600 LUT, 269,200 FF,
-740 DSP and 365 BRAM36-equivalent tiles; the design area objective is 100,000 LUT.
+inventories and checkpoints. Hard device limits are queried from the selected Vivado part (`LUT_ELEMENTS`,
+`FLIPFLOPS`, `DSP`, `BLOCK_RAMS`), rather than copied from the previous Artix-7
+part; the design area objective remains 100,000 LUT.
 BRAM18 counts as half a tile. Both area objectives and memory gates must pass
 before placement, physical optimization and routing. Routed setup **and hold**
 slack must be nonnegative; the routed DRC report is also saved. A positive OOC
@@ -117,7 +126,7 @@ current design already meets it. The 70,000-LUT cap is the current NPU compute-e
 
 This is a generic device timing/resource acceptance flow. Board-specific pin
 locations, I/O standards, external DDR PHY/MIG and board clock-generation
-constraints must be added from the actual XC7A200T board before bitstream
+constraints must be added from the actual XCVU13P board before bitstream
 release. A passing generic flow does not replace board-level pin and DDR
 interface signoff.
 
@@ -157,3 +166,15 @@ tclsh rtl/syn/vivado_100mhz/test_npu_ooc_config.tcl
 uncertainties and synthesis directives fail before Vivado synthesis.
 OOC results remain intermediate evidence; full-SoC resource gates and routed
 setup/hold/DRC acceptance remain mandatory.
+
+Before starting a remote synthesis, validate the target configuration:
+
+```sh
+tclsh soc/vivado/test_fpga_target.tcl
+tclsh soc/vivado/test_soc_fpga_acceptance.tcl
+tclsh rtl/syn/vivado_100mhz/test_npu_ooc_config.tcl
+```
+
+These commands run from the repository root on the remote machine. They test
+configuration contracts, not actual VU13P synthesis or routed timing. Historical
+Artix-7 resource and timing reports remain attributed to their original device.

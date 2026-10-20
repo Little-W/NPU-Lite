@@ -19,13 +19,8 @@ if {$argc == 5} {
     exit 2
   }
 }
-set required_part xc7a200tfbg484-3
-
-if {$part_name ne $required_part} {
-  puts stderr \
-    "ERROR: this acceptance flow is fixed to part $required_part"
-  exit 2
-}
+source [file join [file dirname [info script]] ../../../soc/vivado/fpga_target.tcl]
+npu_fpga_require_part $part_name
 if {[expr {abs(double($period_ns) - 10.0) > 1.0e-9}]} {
   puts stderr "ERROR: this acceptance flow is fixed to a 10.000 ns period"
   exit 2
@@ -59,9 +54,8 @@ proc unique_normalized_files {file_list} {
 }
 
 proc assert_clock_source_constraints {} {
-  foreach {port_name site_name} {
-    core_clk_i BUFGCTRL_X0Y0
-  } {
+  global part_name
+  foreach {port_name site_name} [list core_clk_i [npu_fpga_clock_source $part_name]] {
     set clock_port [get_ports -quiet $port_name]
     if {[llength $clock_port] != 1} {
       error "clock-source check failed: expected one port named $port_name"
