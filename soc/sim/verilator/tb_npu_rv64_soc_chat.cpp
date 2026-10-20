@@ -1,5 +1,6 @@
 #include "Vtb_npu_rv64_soc_chat.h"
 #include "verilated.h"
+#include "npu_soc_sim_clock.h"
 
 #include <chrono>
 #include <array>
@@ -973,10 +974,7 @@ int main(int argc, char **argv)
                   << '\n' << std::flush;
     };
     const auto advance_half_cycle = [&]() {
-        for (unsigned int ns = 0; ns < 5; ++ns) {
-            context.timeInc(1000);
-            top.eval();
-        }
+        npu_soc_sim::advance_half_cycle(context, top);
     };
     const auto emit_text_events = [&](unsigned int turn) {
         for (auto &event : full_text_events) {

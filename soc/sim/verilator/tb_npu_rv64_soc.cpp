@@ -1,5 +1,6 @@
 #include "Vtb_npu_rv64_soc.h"
 #include "verilated.h"
+#include "npu_soc_sim_clock.h"
 
 #include <cstdint>
 #include <cstdlib>
@@ -96,13 +97,7 @@ int main(int argc, char **argv)
     UartDecoder uart;
     const std::uint64_t max_cycles = max_cycles_from_environment();
     const auto advance_half_cycle = [&]() {
-        // RTL time precision is 1 ps and several copied Alkaid flops model a
-        // 1 ns clock-to-Q delay.  Visit every 1 ns timing slot during the
-        // 5 ns half period so delayed assignments cannot be skipped.
-        for (unsigned int ns = 0; ns < 5; ++ns) {
-            context.timeInc(1000);
-            top.eval();
-        }
+        npu_soc_sim::advance_half_cycle(context, top);
     };
 
     top.clk_i = 0;
@@ -141,8 +136,18 @@ int main(int argc, char **argv)
                 top.final();
                 return 1;
             }
+            if (top.ddr_model_enabled_o &&
+                (!top.npu_ddr_read_count_o || !top.npu_ddr_write_count_o)) {
+                std::cerr << "VERILATOR_SOC_SMOKE_DDR_NOT_EXERCISED\n";
+                top.final();
+                return 1;
+            }
             std::cout << "VERILATOR_SOC_SMOKE_PASS cycles=" << cycle
-                      << " accepted=8 dma_done=4 matrix_done=1\n";
+                      << " accepted=8 dma_done=4 matrix_done=1"
+                      << " ddr_timing=" << unsigned(top.ddr_model_enabled_o)
+                      << " ddr_read_transactions=" << top.npu_ddr_read_count_o
+                      << " ddr_write_transactions=" << top.npu_ddr_write_count_o
+                      << " clock_hz=" << npu_soc_sim::clock_hz << '\n';
             top.final();
             return 0;
         }

@@ -233,3 +233,11 @@ grant counts and results.
 Compiler-generated use of the general DMA, physical external-memory-controller
 integration, RT-Thread Nano, and full Qwen layer execution remain future
 milestones.
+
+### VU13P 扩容后的 200 MHz 功能入口
+
+```bash
+make -C soc sim-smoke-ddr CROSS_COMPILE=/usr/bin/riscv64-unknown-elf-
+```
+
+该入口把生成程序工作区置于高地址 DDR，并要求 NPU 确实读写该区域。DDR 的行等待和拍间隔均启用，全部 256 个 W4A8 输出逐项比较。`sim-smoke` 保留片内工作区的快速检查；两者默认以 200 MHz 推进模拟时钟，前者的通过不表示 FPGA 布线时序或整模型速度通过。

@@ -1,3 +1,4 @@
+.DEFAULT_GOAL := all
 PROJECT_ROOT := $(abspath ../../../..)
 BUILD_DIR := $(CURDIR)/build
 TOOLCHAIN_ROOT ?= /media/proj_tmp/alkaid_simulator/deps/software-level/bin/gcc_open
@@ -7,6 +8,7 @@ OBJCOPY := $(CROSS_COMPILE)objcopy
 OBJDUMP := $(CROSS_COMPILE)objdump
 READELF := $(CROSS_COMPILE)readelf
 PYTHON ?= python3
+SMOKE_DDR_WORKSPACE ?= 0
 GENERATED_DIR := $(CURDIR)/generated
 GENERATED_SOURCES := \
 	$(GENERATED_DIR)/tvm_static_model_generated.c \
@@ -23,7 +25,7 @@ DTCM_IMAGE := $(TARGET)_dtcm.mem
 ARCH := rv64im_zicsr
 ABI := lp64
 CFLAGS := -march=$(ARCH) -mabi=$(ABI) -mcmodel=medany -msmall-data-limit=0 \
-	-O2 -g -std=c11 -ffreestanding -fno-builtin -fno-common \
+	-O2 -g -std=c11 -DNPU_SMOKE_DDR_WORKSPACE=$(SMOKE_DDR_WORKSPACE) -ffreestanding -fno-builtin -fno-common \
 	-ffunction-sections -fdata-sections -Wall -Wextra -Werror \
 	-I$(PROJECT_ROOT)/driver/include \
 	-I$(PROJECT_ROOT)/soc/sw/bsp/include \
@@ -48,6 +50,15 @@ SOURCES := \
 	$(PROJECT_ROOT)/driver/src/npu_packed_int4.c
 OBJECTS := $(addprefix $(BUILD_DIR)/,$(notdir $(SOURCES:.c=.o)))
 OBJECTS := $(OBJECTS:.S=.o)
+
+.PHONY: FORCE
+FORCE:
+
+$(BUILD_DIR)/config.txt: FORCE | $(BUILD_DIR)
+	@printf '%s\n' '$(CFLAGS)' > $@.tmp
+	@if test -r $@ && cmp -s $@.tmp $@; then rm -f $@.tmp; else mv -f $@.tmp $@; fi
+
+$(OBJECTS): $(BUILD_DIR)/config.txt
 
 .PHONY: all clean check-toolchain generated-check generate layout-check
 all: generated-check $(ITCM_IMAGE) $(DTCM_IMAGE) layout-check

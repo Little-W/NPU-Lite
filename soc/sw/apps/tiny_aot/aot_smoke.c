@@ -13,6 +13,9 @@
 #define UART_LCR_OFFSET 12u
 #define UART_LSR_OFFSET 20u
 #define NPU_DMA_ARENA_BYTES (32u * 1024u)
+#ifndef NPU_SMOKE_DDR_WORKSPACE
+#define NPU_SMOKE_DDR_WORKSPACE 0
+#endif
 
 extern unsigned char __npu_dma_start[];
 extern unsigned char __npu_dma_end[];
@@ -128,6 +131,9 @@ int main(void)
     npu_driver_t driver;
     npu_static_aot_tensor_t inputs[TVM_STATIC_MODEL_INPUT_COUNT];
     npu_static_aot_tensor_t outputs[TVM_STATIC_MODEL_OUTPUT_COUNT];
+    void *workspace = NPU_SMOKE_DDR_WORKSPACE
+        ? (void *)(uintptr_t)UINT64_C(0x1000010000)
+        : (void *)npu_dma_arena;
     unsigned int row;
     unsigned int column;
     unsigned int inner;
@@ -170,7 +176,7 @@ int main(void)
     npu_soc_platform_init(&platform, &driver, UINT32_C(1000000));
     if (npu_soc_generated_model_bind(
             &platform, &driver, &generated_platform,
-            npu_dma_arena) != NPU_DRV_OK) {
+            workspace) != NPU_DRV_OK) {
         fail(0x02u);
     }
     inputs[0].data = model_input;
@@ -181,7 +187,7 @@ int main(void)
         &generated_platform,
         inputs, TVM_STATIC_MODEL_INPUT_COUNT,
         outputs, TVM_STATIC_MODEL_OUTPUT_COUNT,
-        npu_dma_arena, sizeof(npu_dma_arena));
+        workspace, sizeof(npu_dma_arena));
     if (status != 0) {
         fail(0x10u + ((unsigned int)(-status) & 15u));
     }

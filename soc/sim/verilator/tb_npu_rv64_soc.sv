@@ -1,9 +1,12 @@
 `timescale 1ns/1ps
 
-module tb_npu_rv64_soc (
+module tb_npu_rv64_soc #(parameter bit ENABLE_DDR_MODEL=1'b0) (
     input  logic clk_i,
     input  logic reset_n_i,
     output logic uart0_txd_o,
+    output logic ddr_model_enabled_o,
+    output logic [31:0] npu_ddr_read_count_o,
+    output logic [31:0] npu_ddr_write_count_o,
     output logic npu_accept_new_cmd_o,
     output logic npu_core_idle_o,
     output logic npu_wdt_reset_req_o,
@@ -31,7 +34,7 @@ module tb_npu_rv64_soc (
 );
     npu_rv64_soc_top #(
         .ENABLE_NPU_AXI(1'b1),
-        .ENABLE_DDR_SIM(1'b0),
+        .ENABLE_DDR_SIM(ENABLE_DDR_MODEL),
         .INIT_ITCM(1'b1),
         .ITCM_INIT_FILE(
             "soc/sw/apps/tiny_aot/build/npu_soc_smoke_itcm.mem"),
@@ -49,6 +52,8 @@ module tb_npu_rv64_soc (
         .npu_wdt_reset_req_o(npu_wdt_reset_req_o),
         .npu_irq_o(npu_irq_o)
     );
+
+    assign ddr_model_enabled_o = ENABLE_DDR_MODEL;
 
     assign cpu_if_pc_o = u_dut.u_soc.u_core.u_ifu.u_ifu_ifetch.pc_o;
     assign cpu_dispatch_pc_o = u_dut.u_soc.u_core.u_dispatch.pipe_inst_addr_o;
@@ -75,10 +80,18 @@ module tb_npu_rv64_soc (
 
     always_ff @(posedge clk_i or negedge reset_n_i) begin
         if (!reset_n_i) begin
+            npu_ddr_read_count_o <= 0;
+            npu_ddr_write_count_o <= 0;
             npu_command_accept_count_o <= 8'd0;
             npu_dma_done_count_o <= 8'd0;
             npu_matrix_done_count_o <= 8'd0;
         end else begin
+            if (u_dut.u_npu.m_axi_arvalid_o && u_dut.u_npu.m_axi_arready_i &&
+                u_dut.u_npu.m_axi_araddr_o >= 64'h10_00000000)
+                npu_ddr_read_count_o <= npu_ddr_read_count_o + 1'b1;
+            if (u_dut.u_npu.m_axi_awvalid_o && u_dut.u_npu.m_axi_awready_i &&
+                u_dut.u_npu.m_axi_awaddr_o >= 64'h10_00000000)
+                npu_ddr_write_count_o <= npu_ddr_write_count_o + 1'b1;
             if (u_dut.u_npu.cmd_accepted)
                 npu_command_accept_count_o <=
                     npu_command_accept_count_o + 1'b1;

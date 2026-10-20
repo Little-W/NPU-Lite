@@ -14,7 +14,8 @@ VERILATOR_OPT_FLAGS ?= -O3 --output-split 20000 \
 VERILATOR_ARCH_FLAGS ?= -march=native -mtune=native
 VERILATOR_CFLAGS ?= -O3 $(VERILATOR_ARCH_FLAGS) -flto=auto \
 	-fuse-linker-plugin -DNDEBUG \
-	-DNPU_SOC_VERILATOR_THREADS=$(VERILATOR_THREADS)
+	-DNPU_SOC_VERILATOR_THREADS=$(VERILATOR_THREADS) \
+	-DNPU_SOC_SIM_CLOCK_HZ=$(PIPELINE_TARGET_CLK_MHZ)000000ULL
 VERILATOR_LDFLAGS ?= -O3 $(VERILATOR_ARCH_FLAGS) -flto=auto \
 	-fuse-linker-plugin
 VERILATOR_MAKE_FLAGS ?= OPT_FAST=-O3 OPT_GLOBAL=-O3
@@ -45,6 +46,7 @@ PDRAM_OBJ := $(PROJECT_ROOT)/.work/soc_pdram_obj_make
 PDRAM_TB := soc/sim/verilator/tb_pdram_axi_controller.sv
 DDR_READ_QUEUE_OBJ := $(PROJECT_ROOT)/.work/soc_ddr_read_queue_obj_make
 DDR_READ_QUEUE_TB := soc/sim/verilator/tb_ddr_sim_axi_read_queue.sv
+SOC_SMOKE_DDR_SIM ?= 0
 SOC_SMOKE_OBJ := $(PROJECT_ROOT)/.work/soc_npu_smoke_obj
 SOC_SMOKE_TB := soc/sim/verilator/tb_npu_rv64_soc.sv
 SOC_SMOKE_CPP := soc/sim/verilator/tb_npu_rv64_soc.cpp
@@ -248,11 +250,12 @@ npu-header-check:
 		-fsyntax-only -x c /dev/null
 
 smoke-software:
-	$(MAKE) -C $(PROJECT_ROOT)/$(SOC_SMOKE_APP) all
+	$(MAKE) -C $(PROJECT_ROOT)/$(SOC_SMOKE_APP) all \
+		SMOKE_DDR_WORKSPACE=$(SOC_SMOKE_DDR_SIM)
 
 lint-smoke: smoke-software
 	cd $(PROJECT_ROOT) && $(VERILATOR) $(LINT_COMMON) $(ALKAID_DEFINES) \
-		--top-module tb_npu_rv64_soc -f $(INTEGRATION_FILELIST) \
+		--top-module tb_npu_rv64_soc -GENABLE_DDR_MODEL=$(SOC_SMOKE_DDR_SIM) -f $(INTEGRATION_FILELIST) \
 		$(SOC_SMOKE_TB)
 
 sim-smoke: smoke-software
@@ -263,11 +266,15 @@ sim-smoke: smoke-software
 		-Wno-UNUSEDSIGNAL -Wno-UNUSEDPARAM -Wno-PINCONNECTEMPTY \
 		--error-limit 50 $(ALKAID_DEFINES) \
 		-j $(VERILATOR_BUILD_JOBS) --threads $(VERILATOR_THREADS) \
-		--top-module tb_npu_rv64_soc --Mdir $(SOC_SMOKE_OBJ) \
+		--top-module tb_npu_rv64_soc -GENABLE_DDR_MODEL=$(SOC_SMOKE_DDR_SIM) --Mdir $(SOC_SMOKE_OBJ) \
 		-f $(INTEGRATION_FILELIST) $(SOC_SMOKE_TB) $(SOC_SMOKE_CPP) \
 		-CFLAGS "$(VERILATOR_CFLAGS)" -LDFLAGS "$(VERILATOR_LDFLAGS)" \
 		-MAKEFLAGS "$(VERILATOR_MAKE_FLAGS)"
 	cd $(PROJECT_ROOT) && $(SOC_SMOKE_OBJ)/Vtb_npu_rv64_soc
+
+.PHONY: sim-smoke-ddr
+sim-smoke-ddr:
+	$(MAKE) sim-smoke SOC_SMOKE_DDR_SIM=1 SOC_SMOKE_OBJ="$(SOC_SMOKE_OBJ)_ddr"
 
 llm-software:
 	$(MAKE) -C $(PROJECT_ROOT)/$(SOC_LLM_APP) all
