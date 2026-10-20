@@ -65,6 +65,8 @@ OOC 检查同时统计 L1 的 RAMB36、RAMB18、LUT RAM 和以存储数组命名
 
 CModel 默认容量和物理 PE 数与 RTL 一致。4/8/16 的选择只改变实际阵列配置对应的发射阶段数。Group requant 的缩放 lane 数为一，按每拍接收一列组织流水，不能随 PE 数增大而在 CModel 中自动加速。最终量化的周期也不能使用矩阵乘法的 PE 数计算。
 
+上述一致性检查覆盖算子和矩阵量化部件。当前 CPU/CModel 的 v26 hardware-float 包保留 FP32 QK、残差、Norm、SwiGLU 和 FP32 KV；已有 SoC 静态导出器仍包含整数 QK、固定激活量化与 INT16 中间结果。两种整模型程序尚未统一，不能直接把旧 SoC 包作为 v26 整模型数值一致的证据。本轮已通过的 SoC 小模型只证明 W4A8 调度、搬运和结果返回正确。
+
 CPU 的宿主执行耗时、CModel 的周期估计和 RTL 的实际周期分别记录。CModel 的粗粒度引擎调度模型不是完整 RTL 的逐拍替代品；它不能单独证明 200 MHz 或 10 tokens/s。
 
 ## 5 1.5 TOPS 所需的下一阶段结构
@@ -97,7 +99,28 @@ $$
 
 必须确定板卡实际 DDR 通道数、数据宽度和速率，再选择 MIF、DMA 与 L1 接口。只拓宽 AXI 外端、保留 DMA 内部单个 64-bit/拍输出，仍会受内部 1.6 GB/s 限制。多通道读取、宽 DMA 与分 bank 写入需要贯穿数据通路。
 
-## 7 验收条件
+## 7 Complex 算力条件
+
+当前 `npu_complex_shared_fma_pipeline` 的两个请求入口共享一个物理混合 FMA。`npu_complex_fma_pair_share` 的四个请求也经过该共享通路；端口数量不能代表四个物理 FP32 MAC。当前 `FP16_ELEMENTS=1`，一个含四个 FP16 元素的公共字分四个阶段处理，也不能把 64-bit 返回字当作每拍完成四个 FP16。
+
+对 Qwen2.5 的 24 层、14 个 query head、head dimension 64，完整 FP32 QK 与 PV 每 token 的最低乘加量为
+
+$$
+N_{\mathrm{attn}}(L)=2\times24\times14\times64\times L.
+$$
+
+GQA 的两个 KV head 降低 K/V 存储量，但每个 query head 仍需计算自己的 QK/PV，不能用 KV head 数代替式中的 14。若整数 QK 由 Matrix 计算，Complex 的 PV 乘加下界为上式的一半。
+
+| 历史长度 | 完整 FP32 QK/PV MAC/token | 单物理 FP32 FMA、200 MHz 的乐观上限 | 10 tokens/s 所需最少 FP32 MAC/cycle |
+| --- | ---: | ---: | ---: |
+| 1024 | 44,040,192 | 4.54 tokens/s | 3 |
+| 32768 | 1,409,286,144 | 0.142 tokens/s | 71 |
+
+该表忽略 EXP、归约、归一化、供数和调度停顿，只是理想上界；并非实际推理性能。旧整数 QK 程序的 PV 理想上限分别约为 9.08 与 0.284 tokens/s，同样不能直接达到 10。
+
+因此，仅扩大整数 Matrix 不足以满足完整模型目标。1K 历史下的后续候选至少需要四条独立 FP32 FMA 流水及匹配的 128-bit Complex 读取或多 bank 独立读接口。32K 实际历史下则需要更大规模的 Attention 计算和缓存组织，或独立验证 FP16 乘法、FP32 累加与 KV 压缩。增加 lane 时必须同时扩展操作数读取和归约，不能只扩大逻辑请求端口。这些修改尚未实现。
+
+## 8 验收条件
 
 功能检查包括高低半区无别名、末地址和越界、面板请求、连续 PE 发射、回压、结果退休，以及 CPU/CModel/RTL 数值对照。模型检查使用完整真实前缀和持久 KV，不预加载固定 prompt 的 KV。
 

@@ -149,3 +149,12 @@ CPU/CModel 开放三轮现已全部运行完成：实际 KV 最大均为 503，�
 ```
 
 报告完成后保存到同目录的 `release_ooc_0864702/`；进程状态为 `process_status.txt`，真正的时序结果以 `summary.txt` 中 `post_route_timing_check` 及完整 setup/hold 报告为准。此处记录的是启动状态，尚非 200 MHz 通过结论。旧的 `final_ooc/` 和 `ii1_ooc/` 已终止，不能继续引用它们作为当前版本验收。
+
+
+### 10 tokens/s 的第二个硬件限制
+
+进一步检查实际 RTL，两个 FMA 请求入口最终共享一个物理 FMA；FP16 公共字的四个元素也在当前配置中分四次发射。与本地 Qwen2.5 config 的 24 层、14 个 query head、64 head dimension 结合，得到 1K 历史下完整 FP32 QK/PV 至少 44,040,192 MAC/token。200 MHz 单 FMA 的理想上限只有 4.54 tokens/s；旧整数 QK 程序仅计算 PV 也最多约 9.08 tokens/s。以上均未计 EXP、供数和停顿。
+
+容量工具增加独立的 Attention 下界，显式区分 `fp32-qk` 和 `matrix-qk`，查询 head 与 KV head 分开。`reference_capacity.json` 与 `legacy_attention_capacity.json` 保留计算结果。它们是分析结果，不是模型运行记录。
+
+同时确认现有 SoC 静态导出器还没有采用 CPU/CModel v26 的全部 FP32 算子和 KV 表示。基础算子核验和小模型通过不能替代最新整模型程序的一致性验收。后续必须同步该导出程序，并扩大 Complex 实际算力和输入带宽；当前 1.5 TOPS、10 tokens/s 和完整新程序的 SoC 验收均未完成。

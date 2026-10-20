@@ -51,14 +51,20 @@ def main() -> None:
     parser.add_argument("--efficiency",type=float,default=.9)
     parser.add_argument("--layers",type=int,default=24)
     parser.add_argument("--kv-heads",type=int,default=2)
+    parser.add_argument("--attention-heads",type=int,default=14)
     parser.add_argument("--head-dim",type=int,default=64)
+    parser.add_argument("--fp32-fma-per-cycle",type=int,default=1,
+                        help="physical shared FMA throughput, not logical request ports")
+    parser.add_argument("--attention-mode",choices=("fp32-qk", "matrix-qk"),
+                        default="fp32-qk", help="hardware-float reference or legacy integer QK")
     parser.add_argument("--kv-bits",type=int,choices=(8,16,32),default=32)
     parser.add_argument("--context",type=int,nargs="+",default=[1024,32768])
     args = parser.parse_args()
     if any(not math.isfinite(v) or v <= 0 for v in
            (args.clock_mhz,args.target_tops,args.target_tokens_per_second,args.efficiency)) or args.efficiency > 1:
         parser.error("frequencies, targets and efficiency must be finite and positive; efficiency <= 1")
-    if min(args.physical_pes,args.macs_per_pe,args.axi_bits,args.layers,args.kv_heads,args.head_dim,*args.context) < 1 or args.axi_bits%8:
+    if min(args.physical_pes,args.macs_per_pe,args.axi_bits,args.layers,args.kv_heads,
+           args.attention_heads,args.fp32_fma_per_cycle,args.head_dim,*args.context) < 1 or args.axi_bits%8:
         parser.error("geometry must be positive and AXI width byte aligned")
     hz = args.clock_mhz*1e6
     macs = args.physical_pes*args.macs_per_pe
@@ -71,6 +77,21 @@ def main() -> None:
                   capacity_target_met=peak>=args.target_tops,
                   ddr_axi_bits=args.axi_bits, efficiency=args.efficiency,
                   actual_inference_test=False, timing_closure_verified=False)
+    # GQA reduces K/V storage heads, not the number of query-head dot products.
+    # QK and PV each require Hq*D*L MACs/layer. Legacy integer QK uses Matrix;
+    # its Complex floor includes PV alone. EXP/SUM/normalization and all stalls
+    # are omitted, so these are optimistic compute ceilings.
+    fp32_passes = 2 if args.attention_mode == "fp32-qk" else 1
+    result["attention_arithmetic_lower_bound"] = [
+        dict(context=context, dataflow=args.attention_mode,
+             query_heads=args.attention_heads,
+             physical_fp32_mac_per_cycle=args.fp32_fma_per_cycle,
+             fp32_mac_per_token=(mac_count := args.layers*args.attention_heads*
+                                args.head_dim*context*fp32_passes),
+             optimistic_tokens_per_second=hz*args.fp32_fma_per_cycle/mac_count,
+             minimum_fp32_mac_per_cycle_for_target=math.ceil(
+                 mac_count*args.target_tokens_per_second/hz))
+        for context in args.context]
     if args.package:
         payload = weight_payload(args.package)
         result["model"] = payload
