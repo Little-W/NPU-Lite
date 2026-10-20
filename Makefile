@@ -67,6 +67,9 @@ QWEN3_CHAT_C_SOURCES := \
 	cmodel/examples/common/cmodel_driver_backend.c \
 	$(sort $(wildcard driver/src/*.c)) \
 	$(sort $(wildcard cmodel/src/*.c))
+QWEN3_CHAT_C_HEADERS := $(sort $(wildcard \
+	driver/include/*.h driver/src/*.h cmodel/include/*.h cmodel/src/*.h \
+	cmodel/examples/common/*.h))
 
 # Qwen2.5-0.5B-Instruct uses the same native package ABI as Qwen3, but has a
 # Qwen2 decoder profile (896-wide GQA and no per-head Q/K RMSNorm).  Keep its
@@ -245,7 +248,7 @@ qwen3-deploy-package:
 			--model "$(QWEN3_MODEL)" --output "$(QWEN3_PACKAGE)" \
 			--linear-bits "$(QWEN3_LINEAR_BITS)" $(QWEN3_DEPLOY_ARGS)
 
-$(QWEN3_CHAT_CMODEL_LIB): Makefile $(QWEN3_CHAT_C_SOURCES)
+$(QWEN3_CHAT_CMODEL_LIB): Makefile $(QWEN3_CHAT_C_SOURCES) $(QWEN3_CHAT_C_HEADERS)
 	mkdir -p "$(dir $(QWEN3_CHAT_BIN))"
 	$(QWEN3_CHAT_CC) -std=c11 -O3 -fPIC -shared \
 		-DTEST_SYSTEM_MEMORY_BYTES='(32u * 1024u * 1024u)' \
@@ -453,7 +456,7 @@ qwen25-native-ir:
 		--qwen-config "$(QWEN25_AWQ_CHECKPOINT)/config.json" --require-awq --max-context 64 \
 		--output "$(QWEN25_CHAT_DIR)/qwen25_decode_ir.json"
 
-$(QWEN25_CHAT_CMODEL_LIB): Makefile $(QWEN3_CHAT_C_SOURCES)
+$(QWEN25_CHAT_CMODEL_LIB): Makefile $(QWEN3_CHAT_C_SOURCES) $(QWEN3_CHAT_C_HEADERS)
 	mkdir -p "$(dir $(QWEN25_CHAT_BIN))"
 	$(QWEN25_CHAT_CC) -std=c11 -O3 -fPIC -shared -fopenmp \
 		$(QWEN25_CHAT_ARCH_FLAGS) \
