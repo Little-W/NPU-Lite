@@ -12,7 +12,7 @@ AXI interface without inserting FPGA pad buffers. The previous raw-boundary
 run exposed 421 ports to a package with 285 user I/Os and could not be placed.
 Use `SOC_FPGA_SCOPE=raw_boundary` only to reproduce that historical boundary
 report. Neither scope is a board bitstream acceptance: reports explicitly
-record `board_deployment_accepted=0`. The 100k/70k area, distributed-memory and
+record `board_deployment_accepted=0`. The device-specific area, distributed-memory and
 setup/hold gates still apply; OOC does not waive any of them.
 
 The common default part is stored in `fpga_target.part`. SoC, NPU and component
@@ -40,7 +40,7 @@ make synth TARGET_CLK_MHZ=200 JOBS=2 \
 ```
 
 Execute builds on `ua437-tcp-relay`. `TARGET_CLK_MHZ` defaults to 200 for the
-current deployment target and generates a 10 ns clock **before** synthesis.
+current deployment target and generates a 5 ns clock **before** synthesis.
 Use `TARGET_CLK_MHZ=120` explicitly for historical comparisons. The default
 build directory includes the selected part and frequency to keep reports distinct.
 `JOBS` defaults to 2, matching the established Vivado thread setting.
@@ -68,7 +68,7 @@ build directory for each pair and compare both FPGA resource reports and the sam
 SoC workload before changing a deployment configuration.
 
 `NPU_L1_BYTES` selects a power-of-two L1 capacity of at least 64 KiB; the default
-remains 1 MiB. The memory-mapping gate scales with the selected capacity and
+is 2 MiB in both Make and direct Tcl entry points. The memory gate scales with the selected capacity and
 requires all L1 storage to map to RAMB36/RAMB18, with no L1 LUTRAM or storage FFs.
 
 `NPU_DESC_CACHE_ENTRIES` selects the power-of-two external descriptor cache
@@ -84,7 +84,10 @@ The flow reads `soc/rtl/filelists/integration_rtl.f` recursively. It synthesizes
 optimizes and writes hierarchical utilization, min/max timing, memory primitive
 inventories and checkpoints. Hard device limits are queried from the selected Vivado part (`LUT_ELEMENTS`,
 `FLIPFLOPS`, `DSP`, `BLOCK_RAMS`), rather than copied from the previous Artix-7
-part; the design area objective remains 100,000 LUT.
+part. VU13P design budgets reserve 20% of device LUTs for the board shell:
+full SoC is limited to 80% (1,382,400 LUT), with Matrix/Vector plus Complex
+limited to 70% (1,209,600 LUT). These are capacity budgets, not measured use.
+Explicit historical 7 Series runs retain the 100,000/70,000 LUT objectives.
 BRAM18 counts as half a tile. Both area objectives and memory gates must pass
 before placement, physical optimization and routing. Routed setup **and hold**
 slack must be nonnegative; the routed DRC report is also saved. A positive OOC
@@ -118,11 +121,11 @@ unconstrained until their board frequencies and interface delays are supplied;
 review the unconstrained-path report before treating this as board timing signoff.
 
 The post-synthesis hierarchical utilization report also gates the combined
-`u_matrix_vector_engine` and `u_complex_engine` Slice LUT count at 70,000. The
+`u_matrix_vector_engine` and `u_complex_engine` Slice LUT count. The
 gate reads each engine's parent hierarchy row (which includes its descendants)
-and stops before placement when the combined cap is exceeded; child rows are
-not added again. This is the current area objective, not evidence that the
-current design already meets it. The 70,000-LUT cap is the current NPU compute-engine objective.
+and stops before placement when the device-specific combined cap is exceeded;
+child rows are not added again. VU13P uses the 70% compute budget above;
+the historical 70,000-LUT value applies to explicit 7 Series runs.
 
 This is a generic device timing/resource acceptance flow. Board-specific pin
 locations, I/O standards, external DDR PHY/MIG and board clock-generation
@@ -140,8 +143,9 @@ It checks the 100 MHz constraint, complete generic feature expansion, duplicate
 parameter prevention, unchanged CPU options, all four resource overflow gates,
 and rejection of negative routed hold slack.
 
-NPU module OOC defaults to **125 MHz (8 ns)** with 0.200 ns uncertainty;
-the full-SoC flow independently defaults to **100 MHz (10 ns)**. Historical
+NPU module OOC and full-SoC flows default to **200 MHz (5 ns)** with 0.200 ns uncertainty.
+The canonical full-NPU flow remains in `rtl/syn/vivado_100mhz` for compatibility;
+its directory name does not set the period. Historical
 100/150 MHz module OOC reports are comparison evidence, not current OOC timing
 acceptance. Override the clock and synthesis strategy explicitly when comparing
 experiments; each OOC records the actual values in `configuration.txt` and
@@ -152,12 +156,12 @@ instruction set. Run these commands on the remote build machine:
 TARGET_CLK_MHZ=200 SYNTH_DIRECTIVE=AreaOptimized_high \
   /opt/Xilinx/Vivado/2024.2/bin/vivado -mode batch -source \
   soc/vivado/run_matrix_vector_ooc_xc7a200t.tcl \
-  -tclargs .work/matrix_ooc_125mhz_area 2 1 1 0
+  -tclargs .work/matrix_ooc_200mhz_area 2 1 1 0
 
 TARGET_CLK_MHZ=200 SYNTH_DIRECTIVE=Default \
   /opt/Xilinx/Vivado/2024.2/bin/vivado -mode batch -source \
   soc/vivado/run_complex_ooc_xc7a200t.tcl \
-  -tclargs .work/complex_ooc_125mhz 2 generic
+  -tclargs .work/complex_ooc_200mhz 2 generic
 
 tclsh rtl/syn/vivado_100mhz/test_npu_ooc_config.tcl
 ```

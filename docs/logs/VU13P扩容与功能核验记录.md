@@ -181,3 +181,9 @@ $$
 新增 `tb_npu_matrix_scale_validation.sv`，独立参考保留原 32-bit 公式。远端验证 65,536 个完整 shift 二元组合、262,144 个随机配置及 768 个指数字段/符号/尾数检查，共 328,448 项全部通过；同时比较 FINAL/REDUCE 的错误状态与诊断事件。记录为 `scale_validation.log`。整引擎回归与该修改后的 OOC 另行记录，不能引用旧 RTL 的物理结果作为此修改通过证据。
 
 随后隔离候选的完整 `numeric-integration-test` 通过，包括 v2/v3 宽整数存取、最终 RNE、合法饱和计数、范围错误与 profile 错误分类、L1 回压。日志为 `narrow_group_integration.log`。
+
+### SoC 综合入口的扩容配置
+
+发现直接调用 SoC Tcl 时仍默认 1 MiB，且沿用 Artix-7 的全核 100k、计算引擎 70k LUT 预算。直接 Tcl 容量同步为 2 MiB。VU13P 的设计预算改为查询实际器件容量后，全 SoC 使用 80%、Matrix/Vector 加 Complex 使用 70%；当前器件分别为 1,382,400 与 1,209,600 LUT，为 DDR 和板级逻辑保留余量。该预算不是实际资源统计，更不代表可以忽略时序和存储组织。历史 7 Series 显式运行仍使用 100k/70k；物理资源上限、L1 全 BRAM、计算引擎与全核 LUT RAM 检查均保留。
+
+远端 `test_fpga_target.tcl`、`test_soc_fpga_acceptance.tcl`、`test_npu_ooc_config.tcl` 全部通过。同步修正文档的 200 MHz/5 ns、2 MiB 和实际脚本路径，避免把历史目录名误认为当前周期。

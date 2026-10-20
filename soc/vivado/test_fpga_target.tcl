@@ -25,6 +25,12 @@ require {[dict get $limits LUT] == 101} "device LUT capacity ignored"
 require {[dict get $limits FF] == 202} "device FF capacity ignored"
 require {[dict get $limits DSP] == 303} "device DSP capacity ignored"
 require {[dict get $limits BRAM18_EQUIVALENT] == 808} "BRAM18 equivalent capacity wrong"
+set budgets [npu_fpga_lut_budgets xcvu13p-fhgb2104-2-i]
+require {[dict get $budgets SOC] == 80} "VU13P SoC budget must follow queried capacity"
+require {[dict get $budgets COMPUTE] == 70} "VU13P compute budget must follow queried capacity"
+set budgets [npu_fpga_lut_budgets xc7a200tfbg484-3]
+require {[dict get $budgets SOC] == 100000} "historical SoC budget changed"
+require {[dict get $budgets COMPUTE] == 70000} "historical compute budget changed"
 dict set ::mock_properties LUT_ELEMENTS invalid
 require {[catch {npu_fpga_resource_limits xcvu13p-fhgb2104-2-i}]} "invalid property accepted"
 set ::part_available 0

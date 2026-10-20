@@ -39,3 +39,13 @@ proc npu_fpga_resource_limits {part} {
   dict set result BRAM18_EQUIVALENT [expr {2 * [dict get $result BRAM36]}]
   return $result
 }
+
+# VU13P 扩容不再沿用 Artix-7 的 100k/70k 设计预算；仍保留物理容量硬检查。
+# 全 SoC 留出 20% LUT 给板级 DDR/时钟等逻辑，计算引擎再留 10% 给其余 SoC。
+proc npu_fpga_lut_budgets {part} {
+  if {[string match xcvu13p-* $part]} {
+    set capacity [dict get [npu_fpga_resource_limits $part] LUT]
+    return [dict create SOC [expr {$capacity*8/10}] COMPUTE [expr {$capacity*7/10}]]
+  }
+  return [dict create SOC 100000 COMPUTE 70000]
+}

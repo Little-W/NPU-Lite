@@ -13,7 +13,7 @@ set complex_qwen_profile 1
 if {$argc >= 6} { set complex_qwen_profile [lindex $argv 5] }
 set icache_entries 2048
 set dcache_entries 4096
-set npu_l1_bytes 1048576
+set npu_l1_bytes 2097152
 set npu_desc_cache_entries 512
 set matrix_mqr1_requant_enable 1
 set npu_desc_context_w 1728
@@ -36,8 +36,9 @@ set period_ns [soc_fpga_period_ns]
 set implementation_scope [soc_fpga_scope]
 source [file join [file dirname [info script]] fpga_target.tcl]
 npu_fpga_require_part $part_name
-set full_soc_lut_budget 100000
-set matrix_complex_lut_budget 70000
+set lut_budgets [npu_fpga_lut_budgets $part_name]
+set full_soc_lut_budget [dict get $lut_budgets SOC]
+set matrix_complex_lut_budget [dict get $lut_budgets COMPUTE]
 set matrix_complex_lutram_budget 512
 if {![string is integer -strict $jobs] || $jobs < 1} {
   error "JOBS must be a positive integer"
