@@ -395,6 +395,13 @@ if {$physical_region ne ""} {
   puts "INFO: placement region=$physical_region; clocks and timing exceptions unchanged"
 }
 place_design
+# 保留真实放置后的检查点与短路径报告，避免每次诊断都重复综合/布局，
+# 也避免只看综合估计而漏掉 BRAM 深度与跨区域布线造成的延迟。
+write_checkpoint -force [file join $build_dir post_place.dcp]
+report_timing_summary -delay_type min_max -no_detailed_paths -report_unconstrained \
+  -file [file join $build_dir timing_summary_post_place.rpt]
+report_timing -delay_type max -max_paths 32 -nworst 1 -path_type full \
+  -file [file join $build_dir timing_paths_setup_post_place.rpt]
 phys_opt_design
 route_design
 write_checkpoint -force [file join $build_dir post_route.dcp]
