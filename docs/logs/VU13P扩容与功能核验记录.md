@@ -132,3 +132,20 @@ TVM 通用 MatMul 输入验证原先要求两端 dtype 相同，补充 INT8 acti
 器件检查确认存在 SLR0..SLR3。旧诊断检查点的单 SLR 容量报告显示，SLR0 提供 432,000 LUT、672 个 BRAM tile 和 3072 个 DSP；当前基础设计约占 33.1% LUT、87.1% BRAM tile，资源上可装入单 SLR。该报告不是新版本的最终资源值。
 
 完整 OOC 增加可选的 `NPU_OOC_SLR=SLR0`。不设置时仍可使用全部器件；设置后仅限制放置区域，不增加 false path、不放宽时钟，也不修改 RAM 或 PE 的计算规则。下一个修复后 OOC 将尝试此配置，检查是否能减少跨 SLR 的长连线；只有实际布线结果能决定该实验是否成立。
+
+
+### 修复版系统回归与当前 OOC
+
+修复后的独立 NPU `system-test` 完成，输出 `TB_SYSTEM_PASS static_commands=20 system_reads=42 system_writes=1 matrix_l1=37 vector_l1=60`；软复位保留待完成任务检查也通过。日志为 `system_final.log`。
+
+CPU/CModel 开放三轮现已全部运行完成：实际 KV 最大均为 503，三轮回答文字逐轮完全一致，均自然停止。但第三轮拒绝提供要求的总结和五条建议，质量结果仍为失败。两端一致性检查通过与问答质量失败同时记录。
+
+另外关闭原始汇编入口残留的 INT4 activation 接受条件，避免手写 Direct 指令绕过模型编译器产生 RTL 不支持的计算模式。INT4 weight、INT4 存储与转换仍保留。四项新目标检查及 58 项汇编检查，共 62 项，在隔离候选通过。
+
+当前完整 OOC 使用 RTL 提交 `bfaba61`，流程提交 `0864702`，5 ns、两线程、SLR0。实际后台日志为：
+
+```text
+/media/proj_tmp/Transformer_NPU/.work/logs/vu13p_200mhz_20261021/release_ooc_0864702.log
+```
+
+报告完成后保存到同目录的 `release_ooc_0864702/`；进程状态为 `process_status.txt`，真正的时序结果以 `summary.txt` 中 `post_route_timing_check` 及完整 setup/hold 报告为准。此处记录的是启动状态，尚非 200 MHz 通过结论。旧的 `final_ooc/` 和 `ii1_ooc/` 已终止，不能继续引用它们作为当前版本验收。

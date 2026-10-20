@@ -44,6 +44,18 @@ class Vu13pTargetTests(unittest.TestCase):
         with self.assertRaises(compiler.ModelCompileError):
             compiler.validate_target(compiler.TargetConfig(l1_bytes=4 << 20))
 
+    def test_raw_assembler_rejects_int4_activation(self) -> None:
+        # Bypass the model compiler: even hand-authored commands must not
+        # advertise an arithmetic mode absent from RTL and CModel.
+        common = {
+            'src0': {'addr': 0, 'space': 'l1', 'dtype': 'int4'},
+            'src1': {'addr': 0x100, 'space': 'l1', 'dtype': 'int4'},
+            'dst': {'addr': 0x200, 'space': 'l1', 'dtype': 'int32'},
+        }
+        with self.assertRaisesRegex(compiler.npu_assembler.CompileError, 'input A'):
+            compiler.npu_assembler.encode_matrix_payload(
+                'DIRECT_GEMM', common, {'m': 1, 'n': 16, 'k': 16}, {}, 'raw')
+
 
 if __name__ == '__main__':
     unittest.main()
