@@ -2295,6 +2295,15 @@ def encode_complex_payload(
         function = enum_value(
             ACT_FUNCTION_CODES, fields.get("function"), f"{location}.function"
         )
+        raw_fp32 = fields.get("raw_fp32", False)
+        if not isinstance(raw_fp32, bool):
+            raise fail(f"{location}.raw_fp32", "must be true or false")
+        if raw_fp32 and (function != ACT_FUNCTION_CODES["silu"] or
+                         source_dtype != "int32" or destination_dtype != "int32" or
+                         common.get("quant_params") is not None or
+                         float(fields.get("src0_scale", 1.0)) != 1.0 or
+                         float(fields.get("dst_scale", 1.0)) != 1.0):
+            raise fail(location, "raw_fp32 ACT requires SiLU, INT32 containers and unit scales")
         stream_cached_silu = function == ACT_FUNCTION_CODES["silu_stream"]
         encoded_function = (
             ACT_FUNCTION_CODES["silu"] if stream_cached_silu else function
@@ -2351,6 +2360,7 @@ def encode_complex_payload(
                 | (destination_exp << 9)
                 | (DTYPE_CODES[destination_dtype] << 7)
                 | (CLIP_PROFILES[clip_pair] << 5)
+                | (2 if raw_fp32 else 0)
             )
     elif opcode_name == "SOFTMAX":
         qparams_value = common.get("quant_params")

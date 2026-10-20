@@ -58,9 +58,8 @@ module npu_rv64_soc_top #(
     // epilogues alongside its MQR4 graph, so retain this datapath by default.
     // It may be disabled only for packages proven to contain no such command.
     parameter bit NPU_MATRIX_MQR1_REQUANT_ENABLE = 1'b1,
-    // The production Qwen instruction profile has no FP32_SUM opcode.
-    // Enable this only for SoC images that require the generic reduction API.
-    parameter bit NPU_COMPLEX_GENERIC_SUM_STREAMS = 1'b0,
+    // 高精度参考使用 FP32_SUM 的配对/八路交错归约，不能裁掉该通路。
+    parameter bit NPU_COMPLEX_GENERIC_SUM_STREAMS = 1'b1,
     // The production Qwen graph uses ONLINE_SOFTMAX_PV and has no legacy
     // generic SOFTMAX/STAT commands. Keep the latter selectable for other
     // images while pruning their controller decode by default on FPGA.
@@ -72,11 +71,10 @@ module npu_rv64_soc_top #(
     // The shipped Qwen instruction graph does not issue MIXED_FMA. Keep the
     // stream available to general SoC images, but omit it in the Qwen profile.
     parameter bit NPU_COMPLEX_MIXED_FMA_STREAM = 1'b0,
-    // The default FPGA image targets the Qwen command graph: retain the
-    // generic NORM fallback, while rejecting scalar fallback opcodes that
-    // must use the pipelined stream datapaths. Other images can override both.
-    parameter bit NPU_COMPLEX_LEGACY_SLOW_CONTROLLER = 1'b0,
-    parameter bit NPU_COMPLEX_QWEN_NORM_ONLY_CONTROLLER = 1'b1,
+    // FP32 分片 RMSNorm 与 raw SiLU 使用共享数学 sequencer。
+    // 默认保留通用精度合同；裁剪配置必须由部署包证明这些指令不可达。
+    parameter bit NPU_COMPLEX_LEGACY_SLOW_CONTROLLER = 1'b1,
+    parameter bit NPU_COMPLEX_QWEN_NORM_ONLY_CONTROLLER = 1'b0,
     parameter int unsigned NPU_COMPLEX_RMS_A8_CACHE_DEPTH = 2048,
     parameter int unsigned NPU_DESC_CACHE_ENTRIES = 512,
     // Current SoC command profile uses only the defined first 216 descriptor

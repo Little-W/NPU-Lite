@@ -17,6 +17,7 @@
 #undef _Static_assert
 #endif
 #include "qwen3_chat_runtime.hpp"
+#include "qwen_hardware_float_ops.hpp"
 
 #include <unicode/errorcode.h>
 #include <unicode/normalizer2.h>
@@ -1577,6 +1578,15 @@ public:
 
   bool mqr4_cmodel() const { return mqr4_cmodel_; }
 
+  bool hardware_float_reference() const {
+    return quantized_cpu_reference() &&
+        package_.has_tensor("rope.coefficients.fp32", kFloat32);
+  }
+  HardwareFloatOps &hardware_float_ops() {
+    if (!hardware_float_ops_) hardware_float_ops_ = std::make_unique<HardwareFloatOps>();
+    return *hardware_float_ops_;
+  }
+
   void quantize_static(std::vector<float> &values, float scale,
                        int bits) const {
     if (!std::isfinite(scale) || scale <= 0.0F ||
@@ -2483,8 +2493,14 @@ private:
 
   static std::int64_t round_shift_nearest_even_wide(WideInteger value,
                                                      int shift) {
-    if (shift <= 0 || shift > 63) {
+    if (shift < 0 || shift > 126) {
       fail("wide fixed-point rounding shift is outside contract");
+    }
+    if (shift == 0) {
+      if (value < std::numeric_limits<std::int64_t>::min() ||
+          value > std::numeric_limits<std::int64_t>::max())
+        fail("wide fixed-point output exceeds INT64");
+      return static_cast<std::int64_t>(value);
     }
     const bool negative = value < 0;
     const WideUnsigned magnitude = negative
@@ -2615,6 +2631,13 @@ private:
         quantized_linear_contract(weight_name);
     const float input_scale = contract.input_scale;
     const float output_scale = contract.output_scale;
+    // 最新硬件合同：静态 W-scale 保持 FP32 的全部有效位，先合并
+    // group，再应用一次 token scale；不能动态重编码 A-scale×W-scale。
+    const bool split_scale = contract.dynamic_activation_scale &&
+        contract.matrix_common_shift_accumulation &&
+        contract.dynamic_output_scale &&
+        !contract.group_dynamic_activation_scale &&
+        !contract.fp32_group_accumulation;
     std::vector<std::int8_t> activation(source.size());
     if (contract.dynamic_activation_scale &&
         contract.group_dynamic_activation_scale) {
@@ -2624,10 +2647,13 @@ private:
         contract.group_dynamic_activation_scale ? group_count : 1U;
     std::vector<double> activation_scales(
         rows * activation_scale_groups, input_scale);
+    std::vector<float> activation_inverses(rows);
     for (std::size_t row = 0; row < rows; ++row) {
       if (contract.dynamic_activation_scale) {
         double maximum = 0.0;
         for (std::size_t item = 0; item < inner; ++item) {
+          if (!std::isfinite(source[row * inner + item]))
+            fail("non-finite Dynamic A8 input");
           maximum = std::max(
               maximum,
               std::fabs(static_cast<double>(source[row * inner + item])));
@@ -2635,6 +2661,18 @@ private:
         activation_scales[row * activation_scale_groups] = std::max(
             maximum * contract.activation_clipping_ratio / 127.0,
             std::ldexp(1.0, -24));
+        // DYNAMIC_A8 在状态 RAM 发布 binary32 scale；编码和 M/E 都
+        // 必须使用该舍入后的值，而不是宿主 double 临时值。
+        if (split_scale) {
+          volatile float clipped = static_cast<float>(maximum) *
+              contract.activation_clipping_ratio;
+          volatile float scaled = clipped * 0x1.020408p-7F;
+          const bool floored = scaled < 0x1p-24F;
+          const float published = floored ? 0x1p-24F : scaled;
+          activation_scales[row] = published;
+          activation_inverses[row] = floored
+              ? 0x1p24F : npu_reciprocal_approx(published);
+        }
       }
       if (contract.group_dynamic_activation_scale) {
         for (std::size_t group = 0; group < group_count; ++group) {
@@ -2656,10 +2694,12 @@ private:
         const double activation_scale = activation_scales[
             row * activation_scale_groups +
             (contract.group_dynamic_activation_scale ? group : 0U)];
+        volatile float scaled = split_scale
+            ? source[row * inner + item] * activation_inverses[row] : 0.0F;
         activation[row * inner + item] = static_cast<std::int8_t>(std::max(
-            -128.0, std::min(127.0,
-                std::nearbyint(
-                    static_cast<double>(source[row * inner + item]) /
+            -128.0, std::min(127.0, std::nearbyint(split_scale
+                ? static_cast<double>(scaled)
+                : static_cast<double>(source[row * inner + item]) /
                     activation_scale))));
       }
     }
@@ -2717,15 +2757,15 @@ private:
         fixed_points.reserve(group_count);
         for (std::size_t group = 0; group < group_count; ++group) {
           const auto fixed = matrix_fixed_point(
-              activation_scales[
+              (split_scale ? 1.0 : activation_scales[
                   row * activation_scale_groups +
-                  (contract.group_dynamic_activation_scale ? group : 0U)] *
+                  (contract.group_dynamic_activation_scale ? group : 0U)]) *
               weight_scales[group * columns + column] /
               (contract.dynamic_output_scale ? 1.0 : output_scale));
           common_shift = std::max(common_shift, fixed.second);
           fixed_points.push_back(fixed);
         }
-        if (contract.matrix_common_shift_accumulation) {
+        if (contract.matrix_common_shift_accumulation && !split_scale) {
           common_shift = std::numeric_limits<int>::max();
           for (const auto &fixed : fixed_points) {
             common_shift = std::min(common_shift, fixed.second);
@@ -2748,6 +2788,7 @@ private:
                 static_cast<std::int32_t>(rounded), common_shift};
           }
         }
+        if (split_scale) common_shift = 0;
         wide_accumulator = static_cast<WideInteger>(prior) *
             (static_cast<WideInteger>(1U) << common_shift);
       }
@@ -2780,9 +2821,31 @@ private:
                   weight_scales[group * columns + column] /
                   (contract.dynamic_output_scale ? 1.0 : output_scale));
         if (contract.single_round_group_accumulation) {
+          if (split_scale) {
+            const int next_shift = group == 0U ? fixed.second
+                : std::max(common_shift, fixed.second);
+            const int prior_alignment = group == 0U ? 0 : next_shift - common_shift;
+            const int product_alignment = next_shift - fixed.second;
+            if (prior_alignment > 15 || product_alignment > 15)
+              fail("Matrix group alignment exceeds RTL shift window");
+            const WideInteger prior_aligned = wide_accumulator *
+                (static_cast<WideInteger>(1U) << prior_alignment);
+            const WideInteger term = static_cast<WideInteger>(accumulator) *
+                fixed.first * (static_cast<WideInteger>(1U) << product_alignment);
+            const auto within_i64 = [](WideInteger v) {
+              return v >= std::numeric_limits<std::int64_t>::min() &&
+                     v <= std::numeric_limits<std::int64_t>::max();
+            };
+            if (!within_i64(prior_aligned) || !within_i64(term) ||
+                !within_i64(prior_aligned + term))
+              fail("Matrix group accumulation exceeds RTL signed64 range");
+            wide_accumulator = prior_aligned + term;
+            common_shift = next_shift;
+            continue;
+          }
           const WideInteger product = static_cast<WideInteger>(accumulator) *
               static_cast<WideInteger>(fixed.first);
-          if (contract.matrix_common_shift_accumulation) {
+          if (contract.matrix_common_shift_accumulation && !split_scale) {
             wide_accumulator += product;
           } else {
             const int alignment_shift = common_shift - fixed.second;
@@ -2822,25 +2885,38 @@ private:
           row_shift = std::max(
               row_shift, dynamic_output_shifts[row * columns + column]);
         }
+        const auto token_fixed = split_scale
+            ? matrix_fixed_point(activation_scales[row])
+            : std::make_pair(std::int32_t{1}, 0);
         WideUnsigned maximum = 0;
         for (std::size_t column = 0; column < columns; ++column) {
           const std::size_t output = row * columns + column;
-          const WideInteger aligned = dynamic_output_accumulators[output] *
-              (static_cast<WideInteger>(1U) <<
-               (row_shift - dynamic_output_shifts[output]));
+          const int alignment = row_shift - dynamic_output_shifts[output];
+          if (split_scale && alignment > 15)
+            fail("Matrix row alignment exceeds RTL shift window");
+          const WideInteger raw_aligned = dynamic_output_accumulators[output] *
+              (static_cast<WideInteger>(1U) << alignment);
+          if (split_scale &&
+              (raw_aligned < std::numeric_limits<std::int64_t>::min() ||
+               raw_aligned > std::numeric_limits<std::int64_t>::max()))
+            fail("Matrix row alignment exceeds RTL signed64 range");
+          const WideInteger aligned = raw_aligned * token_fixed.first;
           const WideUnsigned magnitude = aligned < 0
               ? static_cast<WideUnsigned>(-(aligned + 1)) + 1U
               : static_cast<WideUnsigned>(aligned);
           maximum = std::max(maximum, magnitude);
           dynamic_output_accumulators[output] = aligned;
         }
-        int output_shift = 1;
-        while (output_shift < 63 &&
+        row_shift += token_fixed.second;
+        int output_shift = split_scale ? 0 : 1;
+        const int maximum_output_shift = split_scale ? 114 : 63;
+        while (output_shift < maximum_output_shift &&
                maximum >
                    (static_cast<WideUnsigned>(32767U) << output_shift)) {
           ++output_shift;
         }
-        if (output_shift == 63 &&
+        if (output_shift == maximum_output_shift &&
+            maximum_output_shift == 63 &&
             maximum > (static_cast<WideUnsigned>(32767U) << output_shift)) {
           fail("Dynamic Matrix output exceeds INT16 normalization range");
         }
@@ -2860,7 +2936,9 @@ private:
             const TensorView &bias = package_.tensor(bias_name, kFloat16);
             bias_value = float16_to_float(bias.data + column * 2U);
           }
-          result[output] = scaled + bias_value;
+          result[output] = split_scale
+              ? std::fma(static_cast<float>(code), dynamic_scale, bias_value)
+              : scaled + bias_value;
         }
       }
     }
@@ -4461,6 +4539,7 @@ private:
   std::unordered_map<std::string, std::vector<float>> cpu_biases_;
   std::unordered_map<std::string, Mqr4Artifact> mqr4_artifacts_;
   std::unique_ptr<RtlSimPlatform> rtl_platform_;
+  std::unique_ptr<HardwareFloatOps> hardware_float_ops_;
   bool use_npu_ = false;
   bool use_shared_integer_kernels_ = false;
   bool owns_platform_ = false;
@@ -4601,7 +4680,11 @@ public:
                           : package_.quant_layer(layer, 1U),
             group_dynamic ? 16 : 8);
       } else if (fp32_block_ops) {
-        rms_norm_in_place(
+        if (linear_.hardware_float_reference())
+          linear_.hardware_float_ops().rms_norm(normalized, rows,
+              config.hidden_size, norm_weight(prefix + ".input_layernorm.weight"),
+              config.epsilon);
+        else rms_norm_in_place(
             normalized, rows, config.hidden_size,
             norm_weight(prefix + ".input_layernorm.weight"), config.epsilon);
       } else {
@@ -4632,7 +4715,9 @@ public:
             "QWEN_NPU_QUANT_ATTENTION_RESIDUAL_DUMP", values, rows,
             config.hidden_size, layer, package_.quant_layer(layer, 11U), 16);
       } else if (fp32_block_ops) {
-        add_in_place(values, attention_result);
+        if (linear_.hardware_float_reference())
+          linear_.hardware_float_ops().residual(values, attention_result);
+        else add_in_place(values, attention_result);
       } else {
         linear_.residual(values, attention_result, config.hidden_size);
       }
@@ -4664,7 +4749,11 @@ public:
                           : package_.quant_layer(layer, 12U),
             group_dynamic ? 16 : 8);
       } else if (fp32_block_ops) {
-        rms_norm_in_place(
+        if (linear_.hardware_float_reference())
+          linear_.hardware_float_ops().rms_norm(normalized, rows,
+              config.hidden_size, norm_weight(prefix + ".post_attention_layernorm.weight"),
+              config.epsilon);
+        else rms_norm_in_place(
             normalized, rows, config.hidden_size,
             norm_weight(prefix + ".post_attention_layernorm.weight"),
             config.epsilon);
@@ -4698,7 +4787,9 @@ public:
             "QWEN_NPU_QUANT_LAYER_DUMP", values, rows, config.hidden_size,
             layer, package_.quant_layer(layer, 20U), 16);
       } else if (fp32_block_ops) {
-        add_in_place(values, feed_forward_result);
+        if (linear_.hardware_float_reference())
+          linear_.hardware_float_ops().residual(values, feed_forward_result);
+        else add_in_place(values, feed_forward_result);
       } else {
         linear_.residual(values, feed_forward_result, config.hidden_size);
       }
@@ -4774,7 +4865,10 @@ public:
           group_dynamic ? norm_int16_scale : package_.quant_global(2U),
           group_dynamic ? 16 : 8);
     } else if (fp32_block_ops) {
-      rms_norm_in_place(
+      if (linear_.hardware_float_reference())
+        linear_.hardware_float_ops().rms_norm(values, rows,
+            config.hidden_size, norm_weight("model.norm.weight"), config.epsilon);
+      else rms_norm_in_place(
           values, rows, config.hidden_size, norm_weight("model.norm.weight"),
           config.epsilon);
     } else {
@@ -4980,7 +5074,10 @@ private:
             position_)) {
       return;
     }
-    if (force_fp32) {
+    if (force_fp32 && linear_.hardware_float_reference()) {
+      linear_.hardware_float_ops().rms_norm(
+          values, rows * heads, dimension, norm, config.epsilon);
+    } else if (force_fp32) {
       rms_norm_in_place(
           values, rows * heads, dimension, norm, config.epsilon);
     } else {
@@ -4995,6 +5092,21 @@ private:
     const std::size_t dimension = config.head_dim;
     if (!force_fp32 &&
         linear_.rope(values, rows, heads, dimension, position_)) {
+      return;
+    }
+    if (force_fp32 && linear_.hardware_float_reference()) {
+      const auto &table = package_.tensor("rope.coefficients.fp32", kFloat32);
+      if (table.rank != 2U || table.shape[1] != dimension ||
+          position_ + rows > table.shape[0]) fail("static FP32 RoPE table capacity exceeded");
+      for (std::size_t row = 0; row < rows; ++row) {
+        const auto *coefficients = reinterpret_cast<const float *>(table.data) +
+            (position_ + row) * dimension;
+        for (std::size_t head = 0; head < heads; ++head) {
+          float *vector = values.data() + (row * heads + head) * dimension;
+          linear_.hardware_float_ops().rope_pair(vector, vector + dimension / 2U,
+              coefficients, coefficients + dimension / 2U, dimension / 2U);
+        }
+      }
       return;
     }
     for (std::size_t row = 0; row < rows; ++row) {
@@ -5104,6 +5216,8 @@ private:
                 q, k, dimension, package_.quant_layer(layer, 5U),
                 package_.quant_layer(layer, 6U),
                 package_.quant_layer(layer, 7U));
+          } else if (linear_.hardware_float_reference()) {
+            scores[token] = linear_.hardware_float_ops().dot(q, k, dimension, factor);
           } else {
             float dot = 0.0F;
             for (std::size_t item = 0; item < dimension; ++item) {
@@ -5111,6 +5225,14 @@ private:
             }
             scores[token] = dot * factor;
           }
+        }
+        if (linear_.hardware_float_reference()) {
+          if (dimension != 64U) fail("hardware online PV requires head_dim=64");
+          float *destination = context.data() +
+              (row * config.head_count + head) * dimension;
+          linear_.hardware_float_ops().softmax_pv(destination, scores, cache.value,
+              visible, config.kv_head_count * dimension, kv_head * dimension);
+          continue;
         }
         if (linear_.quantized_cpu_reference() && !fp32_attention) {
           linear_.quantize_static(scores, package_.quant_layer(layer, 7U), 16);
@@ -5204,7 +5326,9 @@ private:
           package_.quant_layer(layer, 14U), 16);
       const bool float_swiglu =
           package_.quant_layer_flag(layer, kQuantFlagFp32SwiGlu);
-      if (float_swiglu) {
+      if (float_swiglu && linear_.hardware_float_reference()) {
+        linear_.hardware_float_ops().swiglu(gate, up);
+      } else if (float_swiglu) {
         for (std::size_t index = 0; index < gate.size(); ++index) {
           const float x = gate[index];
           gate[index] =
@@ -5315,8 +5439,19 @@ public:
     if (options_.max_context_tokens == 0) {
       fail("context limit must be positive");
     }
+    if (linear_.hardware_float_reference() && options_.max_context_tokens >
+        package_.tensor("rope.coefficients.fp32", kFloat32).shape[0])
+      fail("requested context exceeds compiled FP32 RoPE table capacity");
     if (options_.require_awq && !package_.config().awq_cpu_reference) {
       fail("Qwen2.5 chat requires an AWQ-derived package; dense/W4A4 fallback is disabled");
+    }
+    if (options_.require_awq && !options_.require_awq_float_reference &&
+        package_.config().quantized_cpu_reference &&
+        !linear_.hardware_float_reference()) {
+      const char *legacy = std::getenv("QWEN_ALLOW_LEGACY_NUMERICS");
+      if (legacy == nullptr || std::string(legacy) != "1")
+        fail("legacy quantized package uses Host FP32 block numerics; "
+             "export the hardware FP32 RoPE/Complex package before CPU/CModel validation");
     }
     if (options_.require_awq_float_reference && options_.backend != "cpu") {
       fail("AWQ floating reference packages require the CPU backend");
@@ -5342,6 +5477,10 @@ public:
   }
 
   std::string backend_name() const override {
+    if (linear_.hardware_float_reference())
+      return linear_.mqr4_cmodel()
+          ? "CModel W4A8 + RTL Complex descriptor numerics + static FP32 RoPE"
+          : "CPU W4A8 reference + RTL Complex descriptor numerics + static FP32 RoPE";
     if (linear_.mqr4_cmodel()) {
       return "MQR4 compact-v3 DYNAMIC_A8 + tiled ACCUM/REDUCE/FINAL + FP32_MAC Linear (interleaved DMA; three-engine epilogue wave)";
     }
@@ -5622,7 +5761,10 @@ public:
             << " local_slot_utilization=" << std::fixed
             << std::setprecision(4) << local_slot_utilization << "%"
             << " global_slot_utilization=" << global_slot_utilization
-            << "%" << std::defaultfloat << '\n' << std::flush;
+            << "%" << std::defaultfloat
+            << " profile_scope=matrix_dma_only complex_cycles_modeled=0"
+            << " hardware_complex=" << (linear_.hardware_float_reference() ? 1 : 0)
+            << '\n' << std::flush;
       }
       return rendered;
     } catch (...) {

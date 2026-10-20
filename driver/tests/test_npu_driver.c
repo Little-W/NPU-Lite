@@ -386,6 +386,13 @@ static int test_references_and_payload(void)
               NPU_DRV_DTYPE_INT8,
               1u,
               &payload) == NPU_DRV_EINVAL);
+    CHECK(npu_drv_complex_fp32_silu_payload_encode(
+              0x100u, 0x120u, 1u, 7u, &payload) == NPU_DRV_OK);
+    CHECK(payload.hi == 0x100u);
+    CHECK(((payload.lo >> 32u) & 0xffffu) == 0x120u);
+    CHECK((payload.lo & UINT64_C(0x7ffff)) == UINT64_C(0x60102));
+    CHECK(npu_drv_complex_fp32_silu_payload_encode(
+              0u, 0u, 0u, 7u, &payload) == NPU_DRV_EINVAL);
     CHECK(npu_drv_complex_qactivation_payload_encode(
               0x100u,
               0x120u,

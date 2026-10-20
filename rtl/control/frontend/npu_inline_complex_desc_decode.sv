@@ -1,5 +1,5 @@
 // Complex opcode 的 inline descriptor 展开器。输入仍是静态 cmd128；本模块只生成
-// Complex 的 2 KiB descriptor 与合法性结果，不触碰调度、访存或执行状态。
+// Complex 的 256 B descriptor 与合法性结果，不触碰调度、访存或执行状态。
 module npu_inline_complex_desc_decode (
   // 编译器生成的 128-bit inline 指令，payload 的解释由 opcode 决定。
   input  logic [127:0] cmd_i,
@@ -130,7 +130,15 @@ module npu_inline_complex_desc_decode (
                   desc_flat_o[16'h98 * 8 +: 32] = 32'h4000_0000;
                 end
               endcase
-              valid_o = valid_o && (payload[4:0] == 5'd0) &&
+              desc_flat_o[16'haf * 8 +: 8] = {7'd0, payload[1]};
+              if (payload[1]) begin
+                desc_flat_o[16'h94 * 8 +: 32] = 32'hff7f_ffff;
+                desc_flat_o[16'h98 * 8 +: 32] = 32'h7f7f_ffff;
+              end
+              valid_o = valid_o && (payload[4:2] == 3'd0) &&
+                        (!payload[1] ||
+                         (function_mode == 3 && src_dtype == NPU_DTYPE_INT32 &&
+                          dst_dtype == NPU_DTYPE_INT32 && payload[16:9] == 0)) &&
                         (payload[63:48] == 16'd0) &&
                         npu_dtype_valid(src_dtype) &&
                         npu_dtype_valid(dst_dtype);

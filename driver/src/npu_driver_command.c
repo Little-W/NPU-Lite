@@ -366,6 +366,23 @@ int npu_drv_complex_qactivation_payload_encode(
     return NPU_DRV_OK;
 }
 
+int npu_drv_complex_fp32_silu_payload_encode(
+    uint16_t source_ref,
+    uint16_t destination_ref,
+    uint8_t rows,
+    uint16_t length,
+    npu_drv_payload80_t *payload)
+{
+    int status = npu_drv_complex_qactivation_payload_encode(
+        source_ref, destination_ref, 0u, rows, length,
+        NPU_DRV_ACT_SILU, payload);
+    if (status != NPU_DRV_OK) return status;
+    payload->lo &= ~UINT64_C(0x7ffff);
+    payload->lo |= (UINT64_C(3) << 17u) |
+                   ((uint64_t)NPU_DRV_DTYPE_INT32 << 7u) | UINT64_C(2);
+    return NPU_DRV_OK;
+}
+
 int npu_drv_complex_rope_payload_encode(
     uint16_t source_ref,
     uint16_t coefficient_ref,

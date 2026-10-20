@@ -21,3 +21,5 @@
 [日志目录索引](logs/README.md)列出整篇迁移和设计章节拆分的位置；保留完整历史，不以较新的概述覆盖失败数据。主要记录为 [面积日志](logs/NPU面积优化日志.md)、[功能日志](logs/NPU功能优化日志.md)、[量化实验](logs/LLM量化推理优化.md) 和 [DMA专项记录](logs/DMA访存专项优化记录.md)。
 
 量化方法报告的图表数据与脚本保存在 [_assets/llm_quantization_method](_assets/llm_quantization_method/README.md)，原始测量文本和校验值保存在 [量化报告证据索引](logs/LLM量化报告证据索引.md)。历史SoC/OOC/CPU数据只适用于所列配置，不能代替最新源码的完整验收。
+
+- [CPU、CModel 与 RTL 的硬件数值合同](CPU与CModel硬件数值合同.md)：动态 A8、静态 W 因子、全行 RMSNorm、FP32 SiLU 与 32K RoPE 表的精确执行规则。

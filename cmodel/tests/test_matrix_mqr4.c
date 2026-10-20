@@ -1583,6 +1583,32 @@ int test_matrix_mqr4(void)
         return line;
     }
 
+    /* 最大幅值在前列，但后列的 scale 更小（指数更大）。若扫描最大值
+     * 时逐列提升公共指数，前列没有重对齐，归一化会错误并饱和。 */
+    mqr4_test_build_n17_dense_fixture();
+    {
+        uint32_t group;
+        uint32_t column;
+        uint32_t inner;
+        for (group = 0u; group < 2u; group++) {
+            for (column = 0u; column < MQR4_V2_N; column++) {
+                uint64_t entry = MQR4_PROFILE_DDR +
+                    NPU_MATRIX_MQR4_HEADER_BYTES +
+                    ((uint64_t)group * MQR4_V2_N + column) *
+                        NPU_MATRIX_MQR4_ENTRY_BYTES;
+                mqr4_test_put_u32(mqr4_test_ddr, entry,
+                    column == 0u ? UINT32_C(0x3f800000)
+                                 : UINT32_C(0x3f000000));
+                for (inner = 0u; inner < NPU_MATRIX_MQR4_GROUP_SIZE; inner++)
+                    mqr4_test_pack_weight_n(
+                        MQR4_V2_N, group, inner, column,
+                        column == 0u ? 7 : 0);
+            }
+        }
+    }
+    line = mqr4_test_tiled_n17_matches_monolithic(0u, 1u);
+    if (line != 0) return line;
+
     desc = mqr4_test_desc();
     mqr4_test_put_u32(
         mqr4_test_ddr, MQR4_PROFILE_DDR, UINT32_C(0x3152514d));

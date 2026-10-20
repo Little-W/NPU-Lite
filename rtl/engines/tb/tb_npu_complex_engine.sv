@@ -2976,6 +2976,7 @@ module tb_npu_complex_engine #(parameter bit FP16_FMA_ENABLED=1'b1);
     check_long_mixed();
 `endif
     `include "npu_complex_function_contract_cases.svh"
+    `include "tb_npu_hardware_float_reference_cases.svh"
     $display("tb_npu_complex_engine PASS");
     $finish;
   end

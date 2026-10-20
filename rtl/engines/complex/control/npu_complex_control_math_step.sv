@@ -132,6 +132,11 @@ module npu_complex_control_math_step (
               MA_ACT_VALUE,
               MA_ADD_VALUE,
               MA_SOFT_VALUE:
+                if (req_i.raw_fp32_norm && req_i.opcode_q == NPU_COMPLEX_ACT) begin
+                  rsp_o.result_d = {32'd0, req_i.math_rsp_result};
+                  rsp_o.write_mask.result_q = 1'b1;
+                  rsp_o.state_d = ST_WRITE_REQ;
+                end else
                 begin begin rsp_o.math_force_zero_d = (req_i.math_rsp_result) == 0; rsp_o.write_mask.math_force_zero_q = 1'b1; end begin rsp_o.math_action_d = MA_F2I; rsp_o.write_mask.math_action_q = 1'b1; end rsp_o.state_d = ST_MATH_REQ; end
 
               MA_NORM_VALUE:

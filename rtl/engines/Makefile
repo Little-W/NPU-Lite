@@ -8,6 +8,7 @@ export TMP := $(TEMP_ROOT)
 export TEMP := $(TEMP_ROOT)
 VFLAGS := --binary --timing -Wall --Wno-fatal --Wno-UNUSEDPARAM \
 	--timescale 1ns/1ps
+COMPLEX_PLUSARGS ?=
 DIRECT_ARRAY_PLUSARGS ?=
 MATRIX_DIRECT_ARRAY_W4A8_PROFILE ?= 0
 export OBJCACHE :=
@@ -28,6 +29,7 @@ DMA_SRCS := \
 	dma/control/npu_dma_controller.sv \
 	dma/npu_dma_engine.sv
 MATRIX_SRCS := \
+	matrix/group_requant/control/npu_matrix_group_requant_numeric_events.sv \
 	../common/npu_sync_sdp_ram.sv \
 	../common/npu_sync_fifo.sv \
 	matrix/group_requant/datapath/npu_matrix_group_requant_scale_align_pkg.sv \
@@ -91,6 +93,7 @@ MV_ENGINE_SRCS := \
 	context/npu_matrix_vector_engine.sv
 
 COMPLEX_SRCS := \
+	../npu_rtl_pkg.sv \
 	../common/npu_unsigned_round_shift.sv \
 	$(PKG) ../common/npu_sync_sdp_ram.sv ../common/npu_sync_fifo.sv \
 	complex/arithmetic/npu_complex_math_seq_pkg.sv \
@@ -704,9 +707,9 @@ complex:
 	mkdir -p $(OBJ_ROOT)
 	$(VERILATOR) $(VFLAGS) --assert -Itb --top-module tb_npu_complex_engine \
 		--Mdir $(OBJ_ROOT)/complex \
-		$(COMPLEX_SRCS) tb/npu_complex_control_snapshot_monitor.sv tb/npu_complex_rms_pipeline_monitor.sv tb/npu_complex_quant_pipeline_monitor.sv \
+		$(COMPLEX_SRCS) ../control/system/npu_numeric_monitor.sv tb/npu_complex_control_snapshot_monitor.sv tb/npu_complex_rms_pipeline_monitor.sv tb/npu_complex_quant_pipeline_monitor.sv \
 		$(MEM) tb/npu_pipelined_memory_model.sv tb/tb_npu_complex_engine.sv
-	$(OBJ_ROOT)/complex/Vtb_npu_complex_engine
+	$(OBJ_ROOT)/complex/Vtb_npu_complex_engine $(COMPLEX_PLUSARGS)
 
 mv-infra: mv-bypass-cache mv-l1-request-fifo mv-engine
 

@@ -837,7 +837,7 @@ def export(args: argparse.Namespace) -> None:
     mqr4_enabled = QUANT_PROFILE_FLAGS[args.quant_profile] == MQR4_QUANT_FLAGS
     tensor_count = (
         3
-        + int(mqr4_enabled)
+        + 2 * int(mqr4_enabled)
         + int(smooth_tensor is not None)
         + sum(1 for _ in norm_names(config))
         + 3 * len(all_linear_names)
@@ -935,6 +935,14 @@ def export(args: argparse.Namespace) -> None:
                 writer, records, "rope.coefficients", TENSOR_INT16,
                 tuple(int(item) for item in rope.shape), rope.tobytes(),
             )
+            if mqr4_enabled:
+                from compiler.examples.qwen3_int8.prepare_hardware_float_package import rope_fp32_coefficients
+                rope32 = rope_fp32_coefficients(
+                    getattr(args, "max_context_tokens", 32768),
+                    config.head_dim, config.rope_theta,
+                )
+                _write_tensor(writer, records, "rope.coefficients.fp32", TENSOR_FLOAT32,
+                              tuple(int(item) for item in rope32.shape), rope32.tobytes())
             for name in norm_names(config):
                 value = tensor(name)
                 factors = norm_smooth.get(name)
@@ -1131,6 +1139,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--calibration", type=Path, required=True)
     parser.add_argument("--composition", type=Path, required=True)
     parser.add_argument("--vocab-chunk", type=int, default=4096)
+    parser.add_argument("--max-context-tokens", type=int, default=32768)
     parser.add_argument(
         "--lm-head-scale-columns",
         type=int,
@@ -1165,6 +1174,8 @@ def parse_args() -> argparse.Namespace:
         help="optional fixed-code output-aware AWQ group-scale NPZ profile",
     )
     args = parser.parse_args()
+    if not 1 <= args.max_context_tokens <= 32768:
+        parser.error("--max-context-tokens must be in 1..32768")
     if args.vocab_chunk < 8 or args.vocab_chunk > 4096 or args.vocab_chunk % 8:
         parser.error("--vocab-chunk must be a multiple of 8 in 8..4096")
     if args.lm_head_scale_columns <= 0:

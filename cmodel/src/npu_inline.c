@@ -1548,8 +1548,18 @@ static npu_status_t npu_inline_decode_complex(
                 desc->input_clip_min = -2.0f;
                 desc->input_clip_max = 2.0f;
             }
-            if ((meta_bits & 0x1fu) != 0u) {
+            desc->fp32_src0_i32 = (uint8_t)((meta_bits >> 1u) & 1u);
+            if ((meta_bits & 0x1du) != 0u ||
+                (desc->fp32_src0_i32 != 0u &&
+                 (desc->function != NPU_FUNC_SILU ||
+                  desc->src0.dtype != NPU_DTYPE_INT32 ||
+                  destination_dtype != NPU_DTYPE_INT32 ||
+                  desc->src0_scale != 1.0f || desc->dst_scale != 1.0f))) {
                 return NPU_STATUS_BAD_DESC;
+            }
+            if (desc->fp32_src0_i32 != 0u) {
+                desc->input_clip_min = -0x1.fffffep127f;
+                desc->input_clip_max = 0x1.fffffep127f;
             }
         }
     } else if (cmd->opcode == NPU_COMPLEX_SOFTMAX) {

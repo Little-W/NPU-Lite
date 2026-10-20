@@ -44,6 +44,19 @@ class OutputReconstructionTests(unittest.TestCase):
         self.assertLess(abs(float(result[0, 0]) - 446.0 * 0.5 * 2.0 / 127.0), 2.0e-3)
         self.assertGreater(trace.output_scales[0], 0.0)
 
+    def test_token_scale_does_not_reencode_static_weight_exponents(self) -> None:
+        source = np.asarray([[1.0, -2.0], [2.0, -4.0]], dtype=np.float32)
+        result, trace = token_dynamic_w4a8_matrix(
+            source, np.asarray([[10], [5]], dtype=np.uint8),
+            np.asarray([[7]], dtype=np.uint8),
+            np.asarray([[0.5]], dtype=np.float32), group_size=2,
+        )
+        # 同一个静态 W profile 复用于不同 token；扩大激活仅改变 token
+        # scale 与最终输出尺度，不能重新量化每个 A-scale×W-scale。
+        np.testing.assert_array_equal(trace.common_shifts, [[31], [31]])
+        np.testing.assert_array_equal(trace.activation_codes[0], trace.activation_codes[1])
+        np.testing.assert_array_equal(result[1], result[0] * np.float32(2.0))
+
     def test_token_dynamic_matrix_adds_bias_after_output_normalization(self) -> None:
         source = np.asarray([[1.0, -2.0]], dtype=np.float32)
         codes = np.asarray([[10], [5]], dtype=np.uint8)

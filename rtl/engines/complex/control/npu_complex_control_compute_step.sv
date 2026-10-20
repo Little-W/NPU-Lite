@@ -135,6 +135,17 @@ module npu_complex_control_compute_step (
               end else
                 rsp_o.state_d = ST_ADVANCE;
             end
+          end else if (req_i.raw_fp32_norm && req_i.function_code == 5'd3) begin
+            // 原始 FP32 SiLU 跳过 I2F；沿用共享 ACT recipe 和输入限幅。
+            rsp_o.fp_src0_d = req_i.src0_value_q[31:0];
+            rsp_o.write_mask.fp_src0_q = 1'b1;
+            rsp_o.math_action_d = MA_ACT_VALUE;
+            rsp_o.write_mask.math_action_q = 1'b1;
+            rsp_o.state_d = ST_MATH_REQ;
+            if (req_i.src0_value_q[30:23] == 8'hff) begin
+              rsp_o.status_d = NPU_STATUS_NUMERIC_EXCEPTION;
+              rsp_o.state_d = ST_DONE;
+            end
           end else if (req_i.raw_fp32_norm) begin
             /* Values arrive as binary32 payloads, so bypass the I2F stage.
              * The following reduction/rsqrt/FMA actions are unchanged and

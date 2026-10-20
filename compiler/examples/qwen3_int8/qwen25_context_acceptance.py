@@ -15,6 +15,7 @@ import os
 from pathlib import Path
 import re
 import subprocess
+import struct
 import time
 
 
@@ -33,6 +34,7 @@ SAMPLING = [
 ]
 FORBIDDEN_ENV = (
     "QWEN_CHAT_TEACHER_FORCE_IDS", "QWEN_NPU_QUANT_PROMPT_PREFIX_TOKENS",
+    "QWEN_ALLOW_LEGACY_NUMERICS",
 )
 
 
@@ -71,6 +73,23 @@ def main() -> int:
     for path in (args.chat, args.package):
         if not path.is_file():
             parser.error(f"missing input: {path}")
+    hardware_numerics = False
+    compiled_rope_capacity = None
+    if args.reference_kind == "quantized":
+        with args.package.open("rb") as stream:
+            header = stream.read(192)
+            if len(header) != 192 or header[:8] != b"QNPUAOT\0":
+                parser.error("invalid quantized package header")
+            stream.seek(struct.unpack_from("<Q", header, 112)[0])
+            for _ in range(struct.unpack_from("<I", header, 96)[0]):
+                record = stream.read(112)
+                if len(record) != 112:
+                    parser.error("truncated package tensor table")
+                if record[:72].split(b"\0")[0] == b"rope.coefficients.fp32":
+                    hardware_numerics = True
+                    compiled_rope_capacity = struct.unpack_from("<I", record, 80)[0]
+        if not hardware_numerics or compiled_rope_capacity < args.max_context_tokens:
+            parser.error("export the RTL numerical package with sufficient FP32 RoPE capacity first")
     if any(os.environ.get(name) for name in FORBIDDEN_ENV):
         parser.error("unset forced-token/prompt-truncation environment variables")
     if args.case == "memory":
@@ -96,12 +115,14 @@ def main() -> int:
                        QWEN_NPU_PREFILL_PROGRESS="1", QWEN_MQR4_TOKEN_PROFILE="1")
     # Diagnostic dumps can materially alter runtime and may silently fill disk.
     for name in tuple(environment):
-        if name.endswith("_DUMP") or name in ("QWEN_CHAT_LOGITS_TOPK", "QWEN_CHAT_TOKEN_TRACE"):
+        if name.endswith("_DUMP") or name in ("QWEN_CHAT_LOGITS_TOPK", "QWEN_CHAT_TOKEN_TRACE", "QWEN_CPU_DIAGNOSTIC_HASH", "QWEN_CPU_DIAGNOSTIC_DIR"):
             environment.pop(name)
     report = {
         "format": "transformer_npu.qwen25_context_acceptance.v1",
         "state": "starting", "backend": args.backend, "case": args.case,
         "reference_kind": args.reference_kind,
+        "hardware_numerics": hardware_numerics,
+        "compiled_rope_capacity": compiled_rope_capacity,
         "command": command, "package_sha256": sha256(args.package),
         "executable_sha256": sha256(args.chat),
         "maximum_context_tokens": args.max_context_tokens,

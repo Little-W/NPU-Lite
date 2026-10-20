@@ -682,6 +682,14 @@ int npu_drv_complex_requantize_layout_payload_encode(
     npu_drv_dtype_t destination_dtype,
     uint8_t matrix_compact_a,
     npu_drv_payload80_t *payload);
+/* FP32 SiLU: INT32 容器保存 IEEE binary32，payload bit 1 标记 raw，
+ * 不进行整数 I2F/F2I，也不改变原有定点/QLT1 ACT 编码。 */
+int npu_drv_complex_fp32_silu_payload_encode(
+    uint16_t source_ref,
+    uint16_t destination_ref,
+    uint8_t rows,
+    uint16_t length,
+    npu_drv_payload80_t *payload);
 int npu_drv_complex_qactivation_payload_encode(
     uint16_t source_ref,
     uint16_t destination_ref,

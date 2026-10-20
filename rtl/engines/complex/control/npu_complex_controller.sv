@@ -230,13 +230,15 @@ module npu_complex_controller #(
    * one.  It lets an GROUP_REQUANT FP32 epilogue remain in the shared Complex math
    * pipeline instead of being rounded into the legacy fixed-point path. */
   wire raw_fp32_norm = ENABLE_RAW_FP32_NORM &&
-      opcode_q == NPU_COMPLEX_NORM && !qnorm_mode &&
-      desc_q[16'haf * 8] &&
-      src0_dtype == NPU_DTYPE_INT32 && src1_dtype == NPU_DTYPE_INT32 &&
+      ((opcode_q == NPU_COMPLEX_NORM && !qnorm_mode) ||
+       (opcode_q == NPU_COMPLEX_ACT && !qact_mode &&
+        desc_fields.function_mode == 3)) && desc_q[16'haf * 8] &&
+      src0_dtype == NPU_DTYPE_INT32 &&
+      (opcode_q == NPU_COMPLEX_ACT || src1_dtype == NPU_DTYPE_INT32) &&
       dst_dtype == NPU_DTYPE_INT32 &&
       (desc_fields.function_mode != 5 || src2_dtype == NPU_DTYPE_INT32) &&
       desc_fields.src0_scale_bits == 32'h3f80_0000 &&
-      desc_fields.src1_scale_bits == 32'h3f80_0000 &&
+      (opcode_q == NPU_COMPLEX_ACT || desc_fields.src1_scale_bits == 32'h3f80_0000) &&
       desc_fields.dst_scale_bits == 32'h3f80_0000 &&
       (desc_fields.function_mode != 5 || desc_fields.src2_scale_bits == 32'h3f80_0000);
   wire qfp32_requant_mode = task_modes.qfp32_requant;
@@ -486,7 +488,10 @@ module npu_complex_controller #(
     math_decode_request.row_sumsq = control_q.fp_row_sumsq_q;
     math_decode_request.lane_sum = {control_q.fp_lane_sum_q[3], control_q.fp_lane_sum_q[2],
                                     control_q.fp_lane_sum_q[1], control_q.fp_lane_sum_q[0]};
-    math_decode_request.math_result = math_rsp_result;
+    // raw SiLU 无 I2F 返回值，以已锁存的 FP32 输入进入原 ACT recipe。
+    math_decode_request.math_result = raw_fp32_norm &&
+        opcode_q == NPU_COMPLEX_ACT && control_q.math_action_q == MA_ACT_VALUE
+        ? control_q.fp_src0_q : math_rsp_result;
     math_decode_request.active_clip_min = active_input_clip_min_bits;
     math_decode_request.active_clip_max = active_input_clip_max_bits;
     math_decode_request.input_clip_min = desc_fields.input_clip_min_bits;

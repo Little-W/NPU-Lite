@@ -1,0 +1,227 @@
+#ifndef QWEN_HARDWARE_FLOAT_OPS_HPP
+#define QWEN_HARDWARE_FLOAT_OPS_HPP
+
+// CPU 与 CModel 共用硬件算子程序；每一步均执行实际 Complex descriptor。
+// 此功能模型不计算总线/流水周期，不能据此宣称 SoC 达到 token/s 目标。
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstdint>
+#include <cstring>
+#include <memory>
+#include <stdexcept>
+#include <string>
+#include <vector>
+
+namespace qwen3 {
+class HardwareFloatOps {
+ public:
+  HardwareFloatOps() : model_(std::make_unique<npu_model_t>()), l1_(1U << 20U) {
+    npu_config_t config;
+    npu_config_reference(&config);
+    config.l1_bytes = l1_.size();
+    if (npu_model_init(model_.get(), &config, l1_.data(), l1_.size(),
+                       ddr_, sizeof(ddr_)) != NPU_STATUS_SUCCESS)
+      throw std::runtime_error("cannot initialize hardware floating reference");
+  }
+
+  void rms_norm(std::vector<float> &values, std::size_t rows, std::size_t width,
+                const std::vector<float> &gamma, float epsilon) {
+    if (width == 0U || width > 4096U || gamma.size() != width ||
+        values.size() != rows * width)
+      throw std::runtime_error("hardware RMSNorm dimensions");
+    put(B, gamma.data(), width);
+    for (std::size_t row = 0U; row < rows; ++row) {
+      put(A, values.data() + row * width, width);
+      const bool sliced = width > 256U;
+      for (unsigned pass = 0U; pass < (sliced ? 2U : 1U); ++pass) {
+        for (std::size_t start = 0U; start < width; start += 256U) {
+          const auto count = std::min<std::size_t>(256U, width - start);
+          auto d = base(NPU_FUNC_RMSNORM, count);
+          d.src0 = tensor(A + start * 4U, count);
+          d.src1 = tensor(B + start * 4U, count);
+          d.dst = tensor(C + start * 4U, count);
+          d.fp32_src0_i32 = 1U;
+          d.scale_mode = NPU_SCALE_PER_TENSOR;
+          d.src0_scale = d.src1_scale = d.dst_scale = 1.0F;
+          d.epsilon = epsilon;
+          if (sliced) {
+            const bool last = start + count == width;
+            d.slice_role = pass == 0U
+                ? (last ? NPU_COMPLEX_SLICE_REDUCE0_FINAL
+                        : NPU_COMPLEX_SLICE_REDUCE0_PARTIAL)
+                : (last ? NPU_COMPLEX_SLICE_OUTPUT_FINAL
+                        : NPU_COMPLEX_SLICE_OUTPUT_PARTIAL);
+          }
+          run(NPU_COMPLEX_NORM, d);
+        }
+      }
+      get(C, values.data() + row * width, width);
+    }
+  }
+
+  void residual(std::vector<float> &values, const std::vector<float> &other) {
+    if (values.size() != other.size())
+      throw std::runtime_error("hardware residual dimensions");
+    for (std::size_t start = 0U; start < values.size(); start += 256U) {
+      const auto count = std::min<std::size_t>(256U, values.size() - start);
+      put(A, values.data() + start, count);
+      put(B, other.data() + start, count);
+      auto d = base(NPU_FUNC_FP32_ADD, count);
+      d.src0 = tensor(A, count); d.src1 = tensor(B, count); d.dst = tensor(C, count);
+      run(NPU_COMPLEX_FP32_ADD, d);
+      get(C, values.data() + start, count);
+    }
+  }
+
+  // 用于独立核对 CPU 的快速 A8 实现与实际 DYNAMIC_A8 指令。
+  std::vector<std::int8_t> dynamic_a8(const std::vector<float> &source,
+                                    float clipping,
+                                    std::array<std::uint32_t, 16> &state) {
+    if (source.empty() || source.size() > 4864U)
+      throw std::runtime_error("hardware A8 dimensions");
+    state.fill(0U);
+    state[0] = NPU_MATRIX_MQR4_STATE_MAGIC;
+    state[1] = NPU_MATRIX_MQR4_DESC_VERSION_TILED;
+    state[3] = 1U;
+    std::memcpy(&state[5], &clipping, sizeof(clipping));
+    std::memcpy(l1_.data() + STATE, state.data(), 64U);
+    put(A, source.data(), source.size());
+    auto d = base(NPU_FUNC_DYNAMIC_A8, source.size());
+    d.src0 = tensor(A, source.size());
+    d.src1 = tensor(STATE, 16U);
+    d.src1.dtype = NPU_DTYPE_INT8; d.src1.elem_stride_bytes = 1U;
+    d.dst = tensor(C, source.size());
+    d.dst.dtype = NPU_DTYPE_INT8; d.dst.elem_stride_bytes = 1U;
+    d.dst.region_bytes = d.dst.row_stride_bytes = source.size();
+    run(NPU_COMPLEX_DYNAMIC_A8, d);
+    std::memcpy(state.data(), l1_.data() + STATE, 64U);
+    std::vector<std::int8_t> codes(source.size());
+    std::memcpy(codes.data(), l1_.data() + C, codes.size());
+    return codes;
+  }
+
+  void swiglu(std::vector<float> &gate, const std::vector<float> &up) {
+    if (gate.size() != up.size()) throw std::runtime_error("hardware SwiGLU dimensions");
+    for (std::size_t start = 0U; start < gate.size(); start += 256U) {
+      const auto count = std::min<std::size_t>(256U, gate.size() - start);
+      put(A, gate.data() + start, count);
+      auto d = base(NPU_FUNC_SILU, count);
+      d.src0 = tensor(A, count); d.dst = tensor(C, count);
+      d.fp32_src0_i32 = 1U;
+      d.scale_mode = NPU_SCALE_PER_TENSOR;
+      d.src0_scale = d.dst_scale = 1.0F;
+      d.input_clip_min = -0x1.fffffep127F; d.input_clip_max = 0x1.fffffep127F;
+      run(NPU_COMPLEX_ACT, d);
+      std::vector<float> silu(count);
+      get(C, silu.data(), count);
+      multiply(silu.data(), up.data() + start, gate.data() + start, count);
+    }
+  }
+
+  // 高精度 RoPE 由 FP32 MAC 组成，系数属于静态模型数据。此函数只接收
+  // 系数，不在硬件数值路径内调用 sin/cos。保留 Q1.15 ROPE 指令供定点模型。
+  void rope_pair(float *first, float *second, const float *cosine,
+                 const float *sine, std::size_t count) {
+    std::vector<float> p0(count), p1(count), old_first(first, first + count);
+    multiply(second, sine, p0.data(), count);
+    multiply(first, sine, p1.data(), count);
+    for (float &v : p0) v = -v;
+    mac(old_first.data(), cosine, p0.data(), first, count);
+    mac(second, cosine, p1.data(), second, count);
+  }
+
+  float dot(const float *q, const float *k, std::size_t count, float factor) {
+    if (count == 0U || count > 256U) throw std::runtime_error("hardware QK width");
+    std::vector<float> product(count);
+    multiply(q, k, product.data(), count);
+    put(A, product.data(), count);
+    auto d = base(NPU_FUNC_FP32_SUM, count);
+    d.src0 = tensor(A, count); d.dst = tensor(C, 1U);
+    run(NPU_COMPLEX_FP32_SUM, d);
+    float sum = 0.0F, result = 0.0F;
+    get(C, &sum, 1U);
+    multiply(&sum, &factor, &result, 1U);
+    return result;
+  }
+
+  void softmax_pv(float *output, const std::vector<float> &scores,
+                  const std::vector<float> &values, std::size_t visible,
+                  std::size_t value_stride, std::size_t head_offset) {
+    if (visible == 0U || visible > scores.size() ||
+        values.size() < visible * value_stride || head_offset + 64U > value_stride)
+      throw std::runtime_error("hardware online Softmax/PV dimensions");
+    npu_complex_desc_t last{};
+    for (std::size_t start = 0U; start < visible; start += 128U) {
+      const auto count = std::min<std::size_t>(128U, visible - start);
+      put(A, scores.data() + start, count);
+      for (std::size_t row = 0U; row < count; ++row)
+        put(B + row * 256U,
+            values.data() + (start + row) * value_stride + head_offset, 64U);
+      auto d = base(NPU_FUNC_ONLINE_SOFTMAX_PV, count);
+      d.src0 = tensor(A, count);
+      d.src1 = tensor(B, count * 64U); d.src1.row_stride_bytes = 256U;
+      d.dst = tensor(STATE, NPU_ONLINE_SOFTMAX_PV_STATE_BYTES / 4U);
+      d.dst.row_stride_bytes = 4U;
+      d.stats_mode = start == 0U ? NPU_ONLINE_SOFTMAX_PV_INIT_UPDATE
+                               : NPU_ONLINE_SOFTMAX_PV_UPDATE;
+      run(NPU_COMPLEX_ONLINE_SOFTMAX_PV, d);
+      last = d;
+    }
+    last.stats_mode = NPU_ONLINE_SOFTMAX_PV_FINAL;
+    run(NPU_COMPLEX_ONLINE_SOFTMAX_PV, last);
+    get(STATE + NPU_ONLINE_SOFTMAX_PV_STATE_NUMERATOR_OFFSET, output, 64U);
+  }
+
+ private:
+  static constexpr std::size_t A = 0x1000U, B = 0x10000U, C = 0x30000U,
+                               STATE = 0x40000U;
+  std::unique_ptr<npu_model_t> model_;
+  std::vector<std::uint8_t> l1_;
+  std::uint8_t ddr_[8]{};
+
+  static npu_tensor_t tensor(std::size_t address, std::size_t count) {
+    npu_tensor_t t{};
+    t.space = NPU_SPACE_L1; t.dtype = NPU_DTYPE_INT32; t.addr = address;
+    t.region_bytes = ((count + 1U) / 2U) * 8U;
+    t.row_stride_bytes = static_cast<std::uint32_t>(t.region_bytes);
+    t.elem_stride_bytes = 4U;
+    return t;
+  }
+  static npu_complex_desc_t base(npu_function_t function, std::size_t count) {
+    npu_complex_desc_t d{};
+    d.rows = 1U; d.length = d.valid_length = static_cast<std::uint32_t>(count);
+    d.function = function; d.round_mode = NPU_ROUND_NEAREST_EVEN;
+    d.overflow_mode = NPU_OVERFLOW_SATURATE;
+    return d;
+  }
+  void put(std::size_t address, const float *source, std::size_t count) {
+    if (address + count * 4U > l1_.size()) throw std::runtime_error("hardware scratch bounds");
+    std::memcpy(l1_.data() + address, source, count * 4U);
+  }
+  void get(std::size_t address, float *destination, std::size_t count) const {
+    std::memcpy(destination, l1_.data() + address, count * 4U);
+  }
+  void run(std::uint8_t opcode, const npu_complex_desc_t &desc) {
+    std::uint64_t progress = 0U;
+    const auto status = npu_complex_execute(model_.get(), opcode, &desc, &progress);
+    if (status != NPU_STATUS_SUCCESS)
+      throw std::runtime_error("hardware floating opcode=" + std::to_string(opcode) +
+          " function=" + std::to_string(desc.function) +
+          " status=" + std::to_string(status));
+  }
+  void multiply(const float *a, const float *b, float *output, std::size_t count) {
+    std::vector<float> zeros(count, 0.0F);
+    mac(a, b, zeros.data(), output, count);
+  }
+  void mac(const float *a, const float *b, const float *c,
+           float *output, std::size_t count) {
+    put(A, a, count); put(B, b, count); put(C, c, count);
+    auto d = base(NPU_FUNC_FP32_MAC, count);
+    d.src0 = tensor(A, count); d.src1 = tensor(B, count); d.dst = tensor(C, count);
+    run(NPU_COMPLEX_FP32_MAC, d);
+    get(C, output, count);
+  }
+};
+}  // namespace qwen3
+#endif

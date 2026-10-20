@@ -2655,10 +2655,9 @@ static npu_status_t npu_matrix_mqr4_direct_fixed_entry(
 }
 
 /* Compact-wide descriptors store one signed 64-bit accumulator per output
- * lane.  Keep the hot path in the same width whenever the intermediate
- * products fit; the legacy 128-bit implementation remains the exact
- * overflow fallback.  The helpers avoid signed left-shift UB while retaining
- * the MQR4 numeric-exception contract. */
+ * lane. Keep the functional model in that same checked width. Host 128-bit
+ * temporaries must not conceal an overflow that the RTL reports. These
+ * helpers also avoid undefined signed left shifts. */
 static npu_status_t npu_matrix_mqr4_shift_left_i64(
     int64_t value, uint32_t shift, int64_t *result)
 {
@@ -2698,14 +2697,38 @@ static npu_status_t npu_matrix_mqr4_add_i64(
     return NPU_STATUS_SUCCESS;
 }
 
+/* 与 RTL ACCUM 相同：按 group 顺序提升公共指数，每次移位和相加均
+ * 检查 signed64，禁止由宿主 128b 中间值掩盖硬件已经发生的溢出。 */
+static npu_status_t npu_matrix_mqr4_accum_step_i64(
+    int32_t partial, const npu_matrix_mqr4_fixed_entry_t *entry,
+    uint8_t first, int64_t *accumulator, uint8_t *common_shift)
+{
+    uint8_t next = first != 0u || entry->shift > *common_shift
+        ? entry->shift : *common_shift;
+    uint8_t old_shift = first != 0u ? 0u : (uint8_t)(next - *common_shift);
+    uint8_t product_shift = next - entry->shift;
+    int64_t existing;
+    int64_t product = (int64_t)partial * entry->multiplier;
+    npu_status_t status;
+    if (old_shift > 15u || product_shift > 15u)
+        return NPU_STATUS_NUMERIC_EXCEPTION;
+    status = npu_matrix_mqr4_shift_left_i64(*accumulator, old_shift, &existing);
+    if (status != NPU_STATUS_SUCCESS) return status;
+    status = npu_matrix_mqr4_shift_left_i64(product, product_shift, &product);
+    if (status != NPU_STATUS_SUCCESS) return status;
+    status = npu_matrix_mqr4_add_i64(existing, product, accumulator);
+    if (status != NPU_STATUS_SUCCESS) return status;
+    *common_shift = next;
+    return NPU_STATUS_SUCCESS;
+}
+
 static npu_status_t npu_matrix_mqr4_tiled_accum_direct_compact64(
     npu_model_t *model, const npu_matrix_mqr4_desc_t *desc,
     const npu_matrix_mqr4_fixed_format_t *format,
     const uint8_t *weights, const uint8_t *profile,
     const uint8_t *activations,
     uint32_t group_count, uint32_t tile_index,
-    npu_matrix_mqr4_uwide_t *tile_max_out, uint8_t *tile_shift_out,
-    uint8_t *fallback_out)
+    npu_matrix_mqr4_uwide_t *tile_max_out, uint8_t *tile_shift_out)
 {
     int64_t accumulators[16] = {0};
     uint8_t shifts[16] = {0};
@@ -2718,23 +2741,10 @@ static npu_status_t npu_matrix_mqr4_tiled_accum_direct_compact64(
     if (format == (const npu_matrix_mqr4_fixed_format_t *)0 ||
         format->version != NPU_MATRIX_MQR4_COMPACT_PROFILE_VERSION ||
         desc->descriptor_version !=
-            NPU_MATRIX_MQR4_DESC_VERSION_COMPACT_WIDE ||
-        fallback_out == (uint8_t *)0) {
+            NPU_MATRIX_MQR4_DESC_VERSION_COMPACT_WIDE) {
         return NPU_STATUS_BAD_DESC;
     }
-    *fallback_out = 0u;
 
-    for (group = 0u; group < group_count; group++) {
-        for (lane = 0u; lane < desc->tile_columns; lane++) {
-            npu_matrix_mqr4_fixed_entry_t entry;
-
-            status = npu_matrix_mqr4_direct_fixed_entry(
-                profile, desc->profile_region_bytes, format,
-                desc->tile_columns, group, lane, &entry);
-            if (status != NPU_STATUS_SUCCESS) return status;
-            if (entry.shift > shifts[lane]) shifts[lane] = entry.shift;
-        }
-    }
     for (group = 0u; group < group_count; group++) {
         npu_matrix_mqr4_fixed_entry_t entries[16];
         int32_t partials[16] = {0};
@@ -2752,38 +2762,24 @@ static npu_status_t npu_matrix_mqr4_tiled_accum_direct_compact64(
             activations + group * NPU_MATRIX_MQR4_GROUP_SIZE,
             panel, zero_points, desc->tile_columns, partials);
         for (lane = 0u; lane < desc->tile_columns; lane++) {
-            int64_t product = (int64_t)partials[lane] *
-                (int64_t)entries[lane].multiplier;
-            int64_t shifted;
-
-            status = npu_matrix_mqr4_shift_left_i64(
-                product, shifts[lane] - entries[lane].shift, &shifted);
-            if (status == NPU_STATUS_NUMERIC_EXCEPTION) {
-                *fallback_out = 1u;
-                return NPU_STATUS_SUCCESS;
-            }
-            if (status != NPU_STATUS_SUCCESS) return status;
-            status = npu_matrix_mqr4_add_i64(
-                accumulators[lane], shifted, &accumulators[lane]);
-            if (status == NPU_STATUS_NUMERIC_EXCEPTION) {
-                *fallback_out = 1u;
-                return NPU_STATUS_SUCCESS;
-            }
+            status = npu_matrix_mqr4_accum_step_i64(
+                partials[lane], &entries[lane], (uint8_t)(group == 0u),
+                &accumulators[lane], &shifts[lane]);
             if (status != NPU_STATUS_SUCCESS) return status;
         }
     }
 
+    /* 先确定整个 tile 的公共指数，再比较幅值；逐 lane 更新指数会
+     * 让先前 lane 的最大值仍停留在旧指数域，低估 row absmax。 */
+    for (lane = 0u; lane < desc->tile_columns; lane++) {
+        if (shifts[lane] > tile_shift) tile_shift = shifts[lane];
+    }
     for (lane = 0u; lane < desc->tile_columns; lane++) {
         int64_t aligned;
         uint64_t magnitude;
 
-        if (shifts[lane] > tile_shift) tile_shift = shifts[lane];
         status = npu_matrix_mqr4_shift_left_i64(
             accumulators[lane], tile_shift - shifts[lane], &aligned);
-        if (status == NPU_STATUS_NUMERIC_EXCEPTION) {
-            *fallback_out = 1u;
-            return NPU_STATUS_SUCCESS;
-        }
         if (status != NPU_STATUS_SUCCESS) return status;
         magnitude = aligned < 0
             ? (uint64_t)(-(aligned + 1)) + 1u
@@ -2860,16 +2856,6 @@ static npu_status_t npu_matrix_mqr4_tiled_accum_direct(
     npu_status_t status;
 
     for (group = 0u; group < group_count; group++) {
-        for (lane = 0u; lane < desc->tile_columns; lane++) {
-            npu_matrix_mqr4_fixed_entry_t entry;
-            status = npu_matrix_mqr4_direct_fixed_entry(
-                profile, desc->profile_region_bytes, format,
-                desc->tile_columns, group, lane, &entry);
-            if (status != NPU_STATUS_SUCCESS) return status;
-            if (entry.shift > shifts[lane]) shifts[lane] = entry.shift;
-        }
-    }
-    for (group = 0u; group < group_count; group++) {
         npu_matrix_mqr4_fixed_entry_t entries[16];
         int32_t partials[16] = {0};
         int8_t zero_points[16];
@@ -2886,15 +2872,12 @@ static npu_status_t npu_matrix_mqr4_tiled_accum_direct(
             activations + group * NPU_MATRIX_MQR4_GROUP_SIZE,
             panel, zero_points, desc->tile_columns, partials);
         for (lane = 0u; lane < desc->tile_columns; lane++) {
-            npu_matrix_mqr4_wide_t product =
-                (npu_matrix_mqr4_wide_t)partials[lane] *
-                entries[lane].multiplier;
-            status = npu_matrix_mqr4_shift_left(
-                product, shifts[lane] - entries[lane].shift, &product);
+            int64_t accumulator = (int64_t)accumulators[lane];
+            status = npu_matrix_mqr4_accum_step_i64(
+                partials[lane], &entries[lane], (uint8_t)(group == 0u),
+                &accumulator, &shifts[lane]);
             if (status != NPU_STATUS_SUCCESS) return status;
-            status = npu_matrix_mqr4_add(
-                accumulators[lane], product, &accumulators[lane]);
-            if (status != NPU_STATUS_SUCCESS) return status;
+            accumulators[lane] = accumulator;
         }
     }
     for (lane = 0u; lane < desc->tile_columns; lane++) {
@@ -2912,6 +2895,9 @@ static npu_status_t npu_matrix_mqr4_tiled_accum_direct(
         status = npu_matrix_mqr4_shift_left(
             accumulators[lane], tile_shift - shifts[lane], &aligned);
         if (status != NPU_STATUS_SUCCESS) return status;
+        if (aligned < (npu_matrix_mqr4_wide_t)INT64_MIN ||
+            aligned > (npu_matrix_mqr4_wide_t)INT64_MAX)
+            return NPU_STATUS_NUMERIC_EXCEPTION;
         if (npu_matrix_mqr4_magnitude(aligned) > tile_max) {
             tile_max = npu_matrix_mqr4_magnitude(aligned);
         }
@@ -3021,15 +3007,9 @@ static npu_status_t npu_matrix_mqr4_tiled_accum(
                 desc->descriptor_version ==
                     NPU_MATRIX_MQR4_DESC_VERSION_COMPACT_WIDE &&
                 model->internal_bus_trace == (void *)0) {
-                uint8_t fallback;
-
-                status = npu_matrix_mqr4_tiled_accum_direct_compact64(
+                return npu_matrix_mqr4_tiled_accum_direct_compact64(
                     model, desc, &format, weights, profile, activations,
-                    group_count, tile_index, tile_max_out, tile_shift_out,
-                    &fallback);
-                if (status != NPU_STATUS_SUCCESS || fallback == 0u) {
-                    return status;
-                }
+                    group_count, tile_index, tile_max_out, tile_shift_out);
             }
             return npu_matrix_mqr4_tiled_accum_direct(
                 model, desc, &format, weights, profile, activations,
@@ -3043,17 +3023,8 @@ static npu_status_t npu_matrix_mqr4_tiled_accum(
         npu_matrix_mqr4_wide_t weight_accumulator = 0;
         for (group = 0u; group < group_count; group++) {
             npu_matrix_mqr4_fixed_entry_t entry;
-            status = npu_matrix_mqr4_read_fixed_entry(
-                model, desc, &format, group, column, &entry);
-            if (status != NPU_STATUS_SUCCESS) return status;
-            if (entry.shift > weight_common_shift) {
-                weight_common_shift = entry.shift;
-            }
-        }
-        for (group = 0u; group < group_count; group++) {
-            npu_matrix_mqr4_fixed_entry_t entry;
             int32_t partial = 0;
-            npu_matrix_mqr4_wide_t product;
+            int64_t accumulator;
             status = npu_matrix_mqr4_read_fixed_entry(
                 model, desc, &format, group, column, &entry);
             if (status != NPU_STATUS_SUCCESS) return status;
@@ -3075,13 +3046,12 @@ static npu_status_t npu_matrix_mqr4_tiled_accum(
                 if (status != NPU_STATUS_SUCCESS) return status;
                 partial += activation * (weight - entry.zero_point);
             }
-            product = (npu_matrix_mqr4_wide_t)partial * entry.multiplier;
-            status = npu_matrix_mqr4_shift_left(
-                product, weight_common_shift - entry.shift, &product);
+            accumulator = (int64_t)weight_accumulator;
+            status = npu_matrix_mqr4_accum_step_i64(
+                partial, &entry, (uint8_t)(group == 0u),
+                &accumulator, &weight_common_shift);
             if (status != NPU_STATUS_SUCCESS) return status;
-            status = npu_matrix_mqr4_add(
-                weight_accumulator, product, &weight_accumulator);
-            if (status != NPU_STATUS_SUCCESS) return status;
+            weight_accumulator = accumulator;
         }
         status = npu_memory_write_u8(
             model, NPU_SPACE_L1, desc->common_shifts.addr + local_column,
@@ -3108,6 +3078,9 @@ static npu_status_t npu_matrix_mqr4_tiled_accum(
         if (status != NPU_STATUS_SUCCESS) return status;
         status = npu_matrix_mqr4_shift_left(raw, tile_shift - shift, &aligned);
         if (status != NPU_STATUS_SUCCESS) return status;
+        if (aligned < (npu_matrix_mqr4_wide_t)INT64_MIN ||
+            aligned > (npu_matrix_mqr4_wide_t)INT64_MAX)
+            return NPU_STATUS_NUMERIC_EXCEPTION;
         if (npu_matrix_mqr4_magnitude(aligned) > tile_max) {
             tile_max = npu_matrix_mqr4_magnitude(aligned);
         }

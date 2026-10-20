@@ -1,6 +1,6 @@
 """Bit-level numerical contract for the token-dynamic W4A8 Matrix path.
 
-This mirrors the dynamic-output Matrix branch used by the v20 CPU/CModel
+This mirrors the static-W/token-A split-scale Matrix branch used by the CPU/CModel
 runtime in ``qwen3_chat_runtime.cpp``: dynamic per-token A8, AWQ affine W4
 centering, Q31 multiplier formation, common-exponent wide accumulation,
 dynamic INT16 output normalization, and FP32 bias addition after that
@@ -44,8 +44,10 @@ def _round_nearest_even(value: float) -> int:
 def _round_shift_nearest_even(value: int, shift: int) -> int:
     """Match C++ ``round_shift_nearest_even_wide`` for signed integers."""
 
-    if shift <= 0 or shift > 63:
+    if shift < 0 or shift > 126:
         raise MatrixAbiContractError("wide fixed-point rounding shift is outside contract")
+    if shift == 0:
+        return value
     negative = value < 0
     magnitude = -value if negative else value
     quotient, remainder = divmod(magnitude, 1 << shift)
@@ -70,6 +72,19 @@ def _matrix_fixed_point(value: float) -> tuple[int, int]:
     if shift < 1 or shift > 63:
         raise MatrixAbiContractError("Matrix requantization multiplier is outside hardware range")
     return multiplier, shift
+
+
+def _rtl_reciprocal(value: np.float32) -> np.float32:
+    significand, exponent = math.frexp(float(value))
+    mantissa = np.float32(significand * 2.0)
+    exponent -= 1
+    seed_a = np.float32(float.fromhex("0x1.69696ap+0"))
+    seed_b = np.float32(float.fromhex("0x1.e1e1e2p-2"))
+    y = np.float32(seed_a - np.float32(seed_b * mantissa))
+    for _ in range(3):
+        product = np.float32(mantissa * y)
+        y = np.float32(y * np.float32(np.float32(2.0) - product))
+    return np.float32(math.ldexp(float(y), -exponent))
 
 
 def token_dynamic_w4a8_matrix(
@@ -130,15 +145,15 @@ def token_dynamic_w4a8_matrix(
     ].astype(np.int64)
 
     for row in range(rows):
-        activation_scale = max(
-            float(np.max(np.abs(source[row]).astype(np.float64)))
-            * float(clipping_ratio) / 127.0,
-            MINIMUM_A8_SCALE,
-        )
+        clipped = np.float32(np.max(np.abs(source[row])) * np.float32(clipping_ratio))
+        scaled = np.float32(clipped * np.float32(float.fromhex("0x1.020408p-7")))
+        floored = scaled < MINIMUM_A8_SCALE
+        published = np.float32(MINIMUM_A8_SCALE) if floored else scaled
+        activation_scale = float(published)
         activation_scales[row] = activation_scale
-        activation = np.clip(
-            np.rint(source[row].astype(np.float64) / activation_scale), -128.0, 127.0
-        ).astype(np.int8)
+        inverse = np.float32(2.0**24) if floored else _rtl_reciprocal(published)
+        activation = np.clip(np.rint(np.asarray(source[row] * inverse, dtype=np.float32)),
+                             -128.0, 127.0).astype(np.int8)
         activation_codes[row] = activation
         partials = np.empty((groups, columns), dtype=np.int64)
         for group in range(groups):
@@ -149,11 +164,11 @@ def token_dynamic_w4a8_matrix(
         fixed: list[list[tuple[int, int]]] = []
         for group in range(groups):
             fixed.append([
-                _matrix_fixed_point(activation_scale * float(scales[group, column]))
+                _matrix_fixed_point(float(scales[group, column]))
                 for column in range(columns)
             ])
         shifts = np.asarray(
-            [min(fixed[group][column][1] for group in range(groups))
+            [max(fixed[group][column][1] for group in range(groups))
              for column in range(columns)],
             dtype=np.int16,
         )
@@ -163,15 +178,10 @@ def token_dynamic_w4a8_matrix(
             common_shift = int(shifts[column])
             accumulator = 0
             for group in range(groups):
-                multiplier = _round_nearest_even(
-                    math.ldexp(
-                        activation_scale * float(scales[group, column]),
-                        common_shift,
-                    )
+                multiplier, weight_shift = fixed[group][column]
+                accumulator += (int(partials[group, column]) * multiplier) << (
+                    common_shift - weight_shift
                 )
-                if multiplier < 1 or multiplier > 2147483647:
-                    raise MatrixAbiContractError("common-shift multiplier is outside signed31")
-                accumulator += int(partials[group, column]) * multiplier
             accumulators.append(accumulator)
 
         row_shift = int(np.max(shifts))
@@ -179,17 +189,18 @@ def token_dynamic_w4a8_matrix(
             accumulator << (row_shift - int(shifts[column]))
             for column, accumulator in enumerate(accumulators)
         ]
+        token_multiplier, token_shift = _matrix_fixed_point(activation_scale)
+        aligned = [value * token_multiplier for value in aligned]
+        row_shift += token_shift
         maximum = max((abs(value) for value in aligned), default=0)
-        output_shift = 1
-        while output_shift < 63 and maximum > (32767 << output_shift):
+        output_shift = 0
+        while output_shift < 114 and maximum > (32767 << output_shift):
             output_shift += 1
-        if output_shift == 63 and maximum > (32767 << output_shift):
-            raise MatrixAbiContractError("dynamic Matrix output exceeds INT16 normalization range")
         dynamic_scale = np.float32(math.ldexp(1.0, output_shift - row_shift))
         output_scales[row] = dynamic_scale
         for column, accumulator in enumerate(aligned):
             code = max(-32768, min(32767, _round_shift_nearest_even(accumulator, output_shift)))
-            # v20 keeps bias outside Matrix's dynamic INT16 normalization.
+            # Bias stays outside Matrix's dynamic INT16 normalization.
             # Including it in the wide accumulator changes the selected output
             # scale and is observably different for Q/K/V projections.
             output[row, column] = (

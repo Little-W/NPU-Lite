@@ -97,7 +97,13 @@ module npu_complex_descriptor_validation #(
                    req_i.desc.src2_zero_point != 0 || req_i.desc.dst_zero_point != 0)
             begin rsp_o.fail = 1'b1; rsp_o.status = NPU_STATUS_BAD_DESC; rsp_o.fault_addr = 48'd0; end
           else if (req_i.raw_fp32_norm_flag != 0 &&
-                   (req_i.opcode != NPU_COMPLEX_NORM ||
+                   ((req_i.opcode != NPU_COMPLEX_NORM &&
+                     !(req_i.opcode == NPU_COMPLEX_ACT &&
+                       req_i.desc.function_mode == 3 &&
+                       src0_dtype == NPU_DTYPE_INT32 &&
+                       dst_dtype == NPU_DTYPE_INT32 && !zero_point_enable &&
+                       req_i.desc.src0_scale_bits == 32'h3f80_0000 &&
+                       req_i.desc.dst_scale_bits == 32'h3f80_0000)) ||
                     req_i.raw_fp32_norm_flag != 1))
             begin rsp_o.fail = 1'b1; rsp_o.status = NPU_STATUS_BAD_DESC; rsp_o.fault_addr = 48'd0; end
         end

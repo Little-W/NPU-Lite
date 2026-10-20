@@ -1831,6 +1831,17 @@ static npu_status_t npu_complex_validate(const npu_model_t *model,
     if (desc->function == NPU_FUNC_ROPE) {
         return npu_complex_rope_validate(desc);
     }
+    if (desc->function == NPU_FUNC_SILU && desc->fp32_src0_i32 != 0u) {
+        if (desc->fp32_src0_i32 != 1u ||
+            desc->src0.dtype != NPU_DTYPE_INT32 ||
+            desc->dst.dtype != NPU_DTYPE_INT32 ||
+            desc->src0_scale != 1.0f || desc->dst_scale != 1.0f ||
+            desc->src0_zero_point != 0 || desc->dst_zero_point != 0 ||
+            desc->quantized_activation != 0u ||
+            desc->scale_mode != NPU_SCALE_PER_TENSOR ||
+            desc->slice_role != NPU_COMPLEX_SLICE_SINGLE)
+            return NPU_STATUS_BAD_DESC;
+    }
     if (desc->function == NPU_FUNC_FP32_ADD) {
         return npu_complex_fp32_add_validate(desc);
     }
@@ -1857,12 +1868,13 @@ static npu_status_t npu_complex_validate(const npu_model_t *model,
     if (desc->function == NPU_FUNC_FP32_REQUANTIZE) {
         return npu_complex_fp32_requant_validate(model, desc);
     }
-    /* NORM uses fp32_src0_i32 as the explicit raw-binary32 container
-     * marker.  Other legacy Complex functions must not silently inherit the
-     * FP32_MAC interpretation of this field. */
+    /* NORM and raw SiLU use fp32_src0_i32 as a binary32-container marker.
+     * Other legacy functions must not inherit FP32_MAC's distinct meaning
+     * (convert a numerical INT32 operand to float). */
     if ((desc->fp32_src0_i32 != 0u &&
          desc->function != NPU_FUNC_LAYERNORM &&
-         desc->function != NPU_FUNC_RMSNORM) ||
+         desc->function != NPU_FUNC_RMSNORM &&
+         desc->function != NPU_FUNC_SILU) ||
         desc->fp32_row_scale_enable != 0u) {
         return NPU_STATUS_BAD_DESC;
     }
@@ -2462,9 +2474,20 @@ static npu_status_t npu_complex_activation_rows(
             if (status != NPU_STATUS_SUCCESS) {
                 return status;
             }
+            if (desc->fp32_src0_i32 != 0u) {
+                npu_complex_float_bits_t bits;
+                int32_t raw = 0;
+                status = npu_tensor_read(model, &desc->src0, 0u,
+                                         row, element, &raw);
+                bits.bits = (uint32_t)raw;
+                x = bits.value;
+                if (status == NPU_STATUS_SUCCESS && !isfinite(x))
+                    status = NPU_STATUS_NUMERIC_EXCEPTION;
+            } else {
             status = npu_complex_i2f(model, &desc->src0, row, element,
                                      src_scale,
                                      desc->src0_zero_point, &x);
+            }
             if (status != NPU_STATUS_SUCCESS) {
                 return status;
             }
@@ -2489,12 +2512,19 @@ static npu_status_t npu_complex_activation_rows(
                     NPU_ENGINE_DATA_CME_FP_INF |
                         NPU_ENGINE_DATA_CME_OUTPUT_RANGE);
             }
+            if (desc->fp32_src0_i32 != 0u) {
+                npu_complex_float_bits_t bits;
+                bits.value = y;
+                status = npu_tensor_write(model, &desc->dst, 0u,
+                                          row, element, (int32_t)bits.bits);
+            } else {
             status = npu_complex_f2i(model, &desc->dst, row, element,
                                      y, dst_scale,
                                      desc->dst_zero_point,
                                      desc->round_mode,
                                      desc->overflow_mode,
                                      desc->strict_numeric);
+            }
             if (status != NPU_STATUS_SUCCESS) {
                 return status;
             }
@@ -4020,8 +4050,20 @@ static npu_status_t npu_complex_dynamic_a8(
             }
             maximum = fmax(maximum, fabs((double)source.value));
         }
-        activation_scale.value = (float)fmax(
-            maximum * (double)clipping.value / 127.0, ldexp(1.0, -24));
+        /* RTL 的 scalar math 为两个独立 binary32 MUL，再执行
+         * RECIP；不能用 double 除以 127 来跳过中间舍入。 */
+        maximum_fp32.value = (float)maximum;
+        clipped_maximum = npu_fp32_mul_saturating(
+            model, maximum_fp32.value, clipping.value);
+        activation_scale.value = npu_fp32_mul_saturating(
+            model, clipped_maximum, 0x1.020408p-7f);
+        if (activation_scale.value < 0x1p-24f) {
+            activation_scale.value = 0x1p-24f;
+            code_inverse = 0x1p24f;
+        } else {
+            code_inverse = npu_complex_reciprocal(
+                model, activation_scale.value);
+        }
     }
     status = npu_complex_positive_fixed_point(
         activation_scale.value, &multiplier, &shift);
@@ -4044,7 +4086,8 @@ static npu_status_t npu_complex_dynamic_a8(
                 model, NPU_SPACE_L1,
                 desc->src0.addr + (uint64_t)index * 4u, &source.bits);
             if (status != NPU_STATUS_SUCCESS) return status;
-            quantized = nearbyint((double)source.value / activation_scale.value);
+            quantized = nearbyint((double)npu_fp32_mul_saturating(
+                model, source.value, code_inverse));
             code = quantized < -128.0 ? -128
                 : quantized > 127.0 ? 127 : (int32_t)quantized;
         }
@@ -5544,6 +5587,13 @@ npu_status_t npu_complex_execute(npu_model_t *model,
                 return status;
             }
             return npu_complex_norm(model, &effective_desc, progress);
+        }
+        /* Raw FP32 RMSNorm 同样遵循全局分片协议；不能退回每片独立
+         * 归一化。quantized_norm 分支已在解码参数后执行同一状态机。 */
+        if (desc->slice_role != NPU_COMPLEX_SLICE_SINGLE) {
+            status = npu_complex_norm_slice(model, opcode, desc, progress);
+            if (status != NPU_STATUS_SUCCESS) model->cme_slice_active = 0u;
+            return status;
         }
         return npu_complex_norm(model, desc, progress);
     }

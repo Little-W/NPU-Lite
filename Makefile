@@ -19,6 +19,7 @@ export TEMP := $(TEMP_ROOT)
 	qwen3-rtl-sim-benchmark \
 	qwen3-chat-python-build qwen3-chat-python qwen3-chat-force \
 	qwen25-int4-test qwen25-deploy-package qwen25-cpu-chat-build qwen25-cpu-chat \
+	qwen25-hardware-numerics-test qwen25-backend-parity \
 	qwen25-cpu-float-package qwen25-cpu-float-chat \
 	qwen25-cpu-float-multiturn-gate qwen25-cpu-quant-multiturn-gate \
 	qwen25-cmodel-chat qwen25-cmodel-static-chat qwen25-cmodel-composition-diagnostic \
@@ -93,6 +94,8 @@ QWEN25_CHANNEL_SMOOTH_PROFILE ?= $(PROJECT_ROOT)/.work/qwen2_5_0_5b_int4/qwen25_
 QWEN25_ENABLE_CHANNEL_SMOOTH ?= 0
 QWEN25_ACTIVE_CHANNEL_SMOOTH_PROFILE = $(if $(filter 1,$(QWEN25_ENABLE_CHANNEL_SMOOTH)),$(QWEN25_CHANNEL_SMOOTH_PROFILE))
 QWEN25_OUTPUT_RECONSTRUCTION_PROFILE ?=
+QWEN25_VALIDATION_PYTHON ?= python3
+QWEN25_EXPORT_CONTEXT_TOKENS ?= 32768
 QWEN25_LM_HEAD_SCALE_COLUMNS ?= 1
 QWEN25_CHANNEL_SMOOTH_ALPHA ?= 0.5
 QWEN25_CHANNEL_SMOOTH_MAX_FACTOR ?= 8.0
@@ -102,7 +105,7 @@ QWEN25_NPU_COMPOSITION ?= $(PROJECT_ROOT)/.work/qwen2_5_0_5b_int4/qwen25_awq_w4a
 # per-vocabulary scale-only correction while preserving W4 codes/zero-points.
 QWEN25_LM_HEAD_SCALE_CORRECTION ?= $(PROJECT_ROOT)/.work/qwen2_5_0_5b_int4/nihao_lm_head_scale_correction.npz
 QWEN25_ACTIVE_LM_HEAD_SCALE_CORRECTION = $(if $(wildcard $(QWEN25_LM_HEAD_SCALE_CORRECTION)),--lm-head-scale-correction "$(QWEN25_LM_HEAD_SCALE_CORRECTION)",)
-QWEN25_PACKAGE ?= $(PROJECT_ROOT)/.work/qwen2_5_0_5b_int4/qwen25_mqr4_v25_perchannel_head_release.npu
+QWEN25_PACKAGE ?= $(PROJECT_ROOT)/.work/qwen2_5_0_5b_int4/qwen25_v26_hardware_float_32k.npu
 QWEN25_MQR4_PACKAGE ?= $(QWEN25_PACKAGE)
 QWEN25_MQR4_QUANT_PROFILE ?= llm-w4a8-token-dynamic-mqr4-v20
 QWEN25_FLOAT_CPU_PACKAGE ?= $(PROJECT_ROOT)/.work/qwen2_5_0_5b_int4/qwen25_awq_float_cpu_reference.npu
@@ -119,14 +122,14 @@ QWEN25_SOC_CHAT_ARGS ?= --max-new-tokens 512 --max-context-tokens $(QWEN25_SOC_C
 QWEN25_SOC_CHAT_LOG ?= $(PROJECT_ROOT)/.work/logs/qwen25_soc_chat_interactive.log
 QWEN35_MODEL ?= $(PROJECT_ROOT)/.work/models/qwen3_5_0_8b
 QWEN35_PLAN_DIR ?= $(PROJECT_ROOT)/.work/qwen3_5_0_8b_int4
-QWEN25_CHAT_ARGS ?= --max-new-tokens 1 --max-context-tokens 64
+QWEN25_CHAT_ARGS ?= --max-new-tokens 512 --max-context-tokens 32768
 QWEN25_FLOAT_CHAT_ARGS ?= --max-new-tokens 1 --max-context-tokens 64
 # The checkpoint's generation_config.json uses these values.  Keep them in a
 # separate variable so callers that only replace length/context arguments do
 # not accidentally fall back to greedy decoding and enter repetition loops.
 QWEN25_SAMPLING_ARGS ?= --do-sample --temperature 0.7 --top-p 0.8 --top-k 20 --repetition-penalty 1.1 --seed 42
 QWEN25_CMODEL_FIRST_TOKEN_ARGS ?=
-QWEN25_CMODEL_CHAT_ARGS ?= --max-new-tokens 2 --max-context-tokens 1129
+QWEN25_CMODEL_CHAT_ARGS ?= $(QWEN25_CHAT_ARGS)
 QWEN25_CMODEL_THREADS ?= 12
 QWEN25_CPU_THREADS ?= 32
 QWEN25_CMODEL_PROMPT ?= 你好
@@ -260,6 +263,7 @@ $(QWEN3_CHAT_BIN): qwen3-chat-force Makefile \
 		compiler/examples/qwen3_int8/chat.cpp \
 		compiler/examples/qwen3_int8/qwen3_chat_runtime.cpp \
 		compiler/examples/qwen3_int8/qwen3_chat_runtime.hpp \
+		compiler/examples/qwen3_int8/qwen_hardware_float_ops.hpp \
 		$(QWEN3_CHAT_CMODEL_LIB)
 	mkdir -p "$(dir $(QWEN3_CHAT_BIN))"
 	$(QWEN3_CHAT_CXX) $(QWEN3_CHAT_CXXFLAGS) $(QWEN3_CHAT_ARCH_FLAGS) \
@@ -414,6 +418,7 @@ $(QWEN25_PACKAGE): compiler/examples/qwen3_int8/export_awq_cpu_package.py \
 			--composition "$(QWEN25_NPU_COMPOSITION)" \
 			--tokenizer "$(QWEN25_TOKENIZER)" \
 			--quant-profile "$(QWEN25_QUANT_PROFILE)" \
+			--max-context-tokens "$(QWEN25_EXPORT_CONTEXT_TOKENS)" \
 			--lm-head-scale-columns "$(QWEN25_LM_HEAD_SCALE_COLUMNS)" \
 			$(if $(strip $(QWEN25_LM_HEAD_SCALE_CORRECTION)),--lm-head-scale-correction "$(QWEN25_LM_HEAD_SCALE_CORRECTION)") \
 			$(if $(strip $(QWEN25_ACTIVE_CHANNEL_SMOOTH_PROFILE)),--channel-smooth-profile "$(QWEN25_ACTIVE_CHANNEL_SMOOTH_PROFILE)") \
@@ -468,6 +473,7 @@ $(QWEN25_CHAT_CMODEL_LIB): Makefile $(QWEN3_CHAT_C_SOURCES) $(QWEN3_CHAT_C_HEADE
 $(QWEN25_CHAT_BIN): Makefile compiler/examples/qwen3_int8/chat.cpp \
 		compiler/examples/qwen3_int8/qwen3_chat_runtime.cpp \
 		compiler/examples/qwen3_int8/qwen3_chat_runtime.hpp \
+		compiler/examples/qwen3_int8/qwen_hardware_float_ops.hpp \
 		$(QWEN25_CHAT_CMODEL_LIB)
 	mkdir -p "$(dir $(QWEN25_CHAT_BIN))"
 	$(QWEN25_CHAT_CXX) $(QWEN25_CHAT_CXXFLAGS) $(QWEN25_CHAT_ARCH_FLAGS) \
@@ -479,6 +485,25 @@ $(QWEN25_CHAT_BIN): Makefile compiler/examples/qwen3_int8/chat.cpp \
 		-Wl,-rpath,'$$ORIGIN' -lpcre2-8 -licuuc -ldl -o "$@"
 
 qwen25-cpu-chat-build: $(QWEN25_CHAT_BIN)
+
+$(QWEN25_CHAT_DIR)/qwen25_hardware_float_test: \
+		compiler/tests/qwen_hardware_float_ops_test.cpp \
+		compiler/examples/qwen3_int8/qwen_hardware_float_ops.hpp \
+		$(QWEN25_CHAT_CMODEL_LIB)
+	$(QWEN25_CHAT_CXX) $(QWEN25_CHAT_CXXFLAGS) $(QWEN25_CHAT_ARCH_FLAGS) \
+		-Idriver/include -Icmodel/include -Icmodel/src -Icompiler/examples/qwen3_int8 \
+		compiler/tests/qwen_hardware_float_ops_test.cpp \
+		-L"$(dir $(QWEN25_CHAT_CMODEL_LIB))" -lqwen25_cmodel \
+		-Wl,-rpath,'$$ORIGIN' -o "$@"
+
+qwen25-hardware-numerics-test: $(QWEN25_CHAT_DIR)/qwen25_hardware_float_test
+	"$<" "$(QWEN25_CHAT_DIR)/hardware_float_reference.mem"
+
+qwen25-backend-parity: qwen25-cpu-chat-build
+	$(QWEN25_VALIDATION_PYTHON) compiler/examples/qwen3_int8/qwen25_backend_parity.py \
+		--chat "$(QWEN25_CHAT_BIN)" --package "$(QWEN25_PACKAGE)" \
+		--output-dir "$(QWEN25_PRECISION_LOG_DIR)/qwen25_backend_parity" \
+		--max-new-tokens 32 --threads "$(QWEN25_CMODEL_THREADS)"
 
 qwen25-quant-cpu-first-token: $(QWEN25_CHAT_BIN) $(QWEN25_PACKAGE) \
 		compiler/examples/qwen3_int8/qwen25_quant_cpu_first_token.py \
@@ -541,10 +566,10 @@ qwen25-cpu-open-three-turn: qwen25-cpu-chat-build
 	OMP_NUM_THREADS="$(QWEN25_CPU_THREADS)" OMP_DYNAMIC=FALSE \
 	"$(QWEN25_CHAT_BIN)" --package "$(QWEN25_PACKAGE)" --backend cpu \
 		--model-label Qwen2.5-0.5B-Instruct-open-three-turn --require-awq \
-		$(QWEN25_SAMPLING_ARGS) --max-new-tokens 341 --max-context-tokens 4096 \
+		$(QWEN25_SAMPLING_ARGS) --max-new-tokens 341 --max-context-tokens 32768 \
 		< "$(QWEN25_CPU_OPEN_THREE_TURN_FILE)"
 
-qwen25-cmodel-chat: $(QWEN25_CHAT_BIN) $(QWEN25_MQR4_PACKAGE)
+qwen25-cmodel-chat: qwen25-cpu-chat-build
 	@test -f "$(QWEN25_MQR4_PACKAGE)" || \
 		{ echo "missing MQR4 package: $(QWEN25_MQR4_PACKAGE)" >&2; exit 1; }
 	OMP_NUM_THREADS="$(QWEN25_CMODEL_THREADS)" OMP_DYNAMIC=FALSE \
