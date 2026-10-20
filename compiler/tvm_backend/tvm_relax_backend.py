@@ -1250,10 +1250,13 @@ def _validate_node(
             )
         if left.shape[-1] != right.shape[0]:
             raise _error(location, "MatMul K dimensions do not match")
-        if left.dtype != right.dtype or left.dtype not in SUPPORTED_DATA_DTYPES:
+        same_integer_type = left.dtype == right.dtype and left.dtype in ("int8", "int16")
+        w4a8 = left.dtype == "int8" and right.dtype == "int4"
+        if not (same_integer_type or w4a8):
             raise _error(
                 location,
-                "MatMul inputs must share the int4, int8 or int16 dtype",
+                "MatMul activations must use int8 or int16; supported pairs are "
+                "int8/int4, int8/int8 and int16/int16",
             )
         if right.name not in constants:
             raise _error(

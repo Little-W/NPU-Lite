@@ -24,6 +24,19 @@ package npu_engine_pkg;
   typedef logic signed [47:0] npu_matrix_accum_result_t;
   // 十六条逻辑 lane 的输入面板和结果载荷均固定，精度切换只改变有效切片。
   typedef logic [16*64-1:0] npu_matrix_root_operands_t;
+
+  // L1 面板请求的完整流水载荷；地址扩容时由 $bits 推导 FIFO 宽度。
+  // write/b_only/compact_a 不能因地址字段变长而从载荷最高位被截断。
+  typedef struct packed {
+    logic write;
+    logic b_only;
+    logic compact_a;
+    logic [1:0] dtype;
+    logic [20:0] a_base, b_base, c_base;
+    logic [14:0] group_index;
+    logic [2:0] pair_index;
+    logic [16*64-1:0] wdata;
+  } npu_matrix_panel_request_t;
   typedef logic [16*48-1:0] npu_matrix_logical_accums_t;
 
   // Physical Matrix step after the operand mux. Context travels with both

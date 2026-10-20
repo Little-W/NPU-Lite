@@ -1,7 +1,7 @@
 {
   "attrs": {
     "Codegen": "transformer_npu",
-    "global_symbol": "soc_int4_matmul"
+    "global_symbol": "soc_w4a8_matmul"
   },
   "codegen": "transformer_npu",
   "constants": [
@@ -272,10 +272,10 @@
       ]
     }
   ],
-  "global_symbol": "soc_int4_matmul",
+  "global_symbol": "soc_w4a8_matmul",
   "inputs": [
     {
-      "dtype": "int4",
+      "dtype": "int8",
       "name": "input",
       "shape": [
         16,

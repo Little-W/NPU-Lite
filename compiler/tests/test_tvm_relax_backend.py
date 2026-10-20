@@ -503,7 +503,9 @@ class TvmRelaxBackendTests(unittest.TestCase):
             outputs=outputs,
         )
 
-        result = tvm_relax_backend.compile_relax_function(description)
+        result = tvm_relax_backend.compile_relax_function(
+            description, npu_model_compiler.TargetConfig(l1_bytes=1024 * 1024)
+        )
         self.assertEqual(
             result.runtime["memory_schedule"]["mode"],
             "working_set_streaming",
@@ -559,12 +561,13 @@ class TvmRelaxBackendTests(unittest.TestCase):
         ]
         self.assertEqual(
             [operation.engine for operation in pipeline],
-            ["matrix", "complex", "matrix", "complex"],
+            ["matrix", "complex"] * 4,
         )
-        first_matrix, first_complex, second_matrix, second_complex = pipeline
-        self.assertIn(first_matrix.signal_event, first_complex.wait_events)
-        self.assertNotIn(second_matrix.signal_event, first_complex.wait_events)
-        self.assertIn(second_matrix.signal_event, second_complex.wait_events)
+        for index in range(0, len(pipeline), 2):
+            matrix, complex_op = pipeline[index:index + 2]
+            self.assertIn(matrix.signal_event, complex_op.wait_events)
+            if index + 2 < len(pipeline):
+                self.assertNotIn(pipeline[index + 2].signal_event, complex_op.wait_events)
         self.assertEqual(
             result.runtime["instruction_schedule"]["policy"],
             "dependency_ready_engine_interleave",
@@ -572,7 +575,7 @@ class TvmRelaxBackendTests(unittest.TestCase):
         self.assertEqual(
             result.runtime["instruction_schedule"]
             ["matrix_complex_dependency_edges"],
-            2,
+            4,
         )
 
     def test_int4_external_tensor_is_rejected(self) -> None:
@@ -583,6 +586,26 @@ class TvmRelaxBackendTests(unittest.TestCase):
             tvm_relax_backend.compile_relax_function(
                 matmul_add_relu_description("int4")
             )
+
+    def test_w4a8_matmul_reaches_direct_hardware(self) -> None:
+        description = external_function(
+            inputs=[tensor("x", [16, 16], "int8")],
+            constants=[{**tensor("w", [16, 16], "int4"),
+                        "data": [i % 15 - 7 for i in range(256)]}],
+            nodes=[{"name": "projection", "op": "relax.matmul",
+                    "inputs": ["x", "w"],
+                    "outputs": [tensor("y", [16, 16], "int32")],
+                    "attrs": {"out_dtype": "int32"}}],
+            outputs=["y"],
+        )
+        result = tvm_relax_backend.compile_relax_function(description)
+        matrices = [task for task in result.tasks if task.opcode == "DIRECT_GEMM"]
+        self.assertTrue(matrices)
+        self.assertTrue(all(task.planning["w4a8"] for task in matrices))
+        self.assertTrue(all(panel["b_int4"] for panel in result.runtime["direct_panels"]))
+        description["inputs"][0]["dtype"] = "int16"
+        with self.assertRaisesRegex(tvm_relax_backend.RelaxBackendError, "supported pairs"):
+            tvm_relax_backend.compile_relax_function(description)
 
     def test_rank3_matmul_is_flattened_for_existing_compiler(self) -> None:
         description = external_function(

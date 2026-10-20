@@ -122,8 +122,10 @@ int main(int argc, char **argv)
             uart.observe(cycle, top.uart0_txd_o != 0);
         }
         if (uart.passed()) {
-            if (top.npu_command_accept_count_o != 4 ||
-                top.npu_dma_done_count_o != 3 ||
+            // Four model commands, one DMA fence and three event-rearm
+            // commands belong to the generated persistent-session entry.
+            if (top.npu_command_accept_count_o != 8 ||
+                top.npu_dma_done_count_o != 4 ||
                 top.npu_matrix_done_count_o != 1) {
                 std::cerr << "\nVERILATOR_SOC_SMOKE_PROTOCOL_FAIL"
                           << " accepted="
@@ -140,7 +142,7 @@ int main(int argc, char **argv)
                 return 1;
             }
             std::cout << "VERILATOR_SOC_SMOKE_PASS cycles=" << cycle
-                      << " accepted=4 dma_done=3 matrix_done=1\n";
+                      << " accepted=8 dma_done=4 matrix_done=1\n";
             top.final();
             return 0;
         }

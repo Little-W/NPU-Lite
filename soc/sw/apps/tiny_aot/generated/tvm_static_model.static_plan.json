@@ -4,7 +4,7 @@
   "model_name": "tvm_static_model",
   "steps": [
     {
-      "generated_symbol": "tvm_soc_int4_matmul_6b8e054a1d77_generated_entry",
+      "generated_symbol": "tvm_soc_w4a8_matmul_cb714aab6bc3_generated_entry",
       "inputs": [
         "input"
       ],
@@ -14,13 +14,13 @@
       "outputs": [
         "projected"
       ],
-      "symbol": "tvm_soc_int4_matmul_6b8e054a1d77_entry"
+      "symbol": "tvm_soc_w4a8_matmul_cb714aab6bc3_entry"
     }
   ],
   "tensors": [
     {
-      "bytes": 128,
-      "dtype": "int4",
+      "bytes": 256,
+      "dtype": "int8",
       "id": "input",
       "index": 0,
       "name": "input",

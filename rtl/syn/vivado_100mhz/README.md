@@ -39,3 +39,8 @@ make group_requant-final-rne-ooc-ab \
 ```
 
 该目标将 `HEAD` 中的 RTL 与当前工作树 RTL 各自冻结到独立目录，并记录 source SHA-256、LUT/FF、时序摘要和综合检查点。它只用于筛查候选，不替代 Matrix engine 或 SoC 层级的面积、时序与吞吐验收。按项目约定，应在远端执行该目标；本机不启动 Vivado。
+
+
+完整 OOC 的 `summary.txt` 记录 `post_route_timing_check`。布线后 setup/hold
+slack 必须非负、失败端点数必须为零；缺失或非数字 slack 也会报错并以状态 2
+退出。只完成综合、只生成报告、或进程退出状态为零都不能单独作为时序通过证据。

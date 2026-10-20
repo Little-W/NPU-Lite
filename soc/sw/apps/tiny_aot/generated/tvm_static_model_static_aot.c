@@ -15,7 +15,7 @@ enum {
     NPU_STATIC_AOT_NPU_FAILURE = -5
 };
 
-extern int32_t tvm_soc_int4_matmul_6b8e054a1d77_entry(
+extern int32_t tvm_soc_w4a8_matmul_cb714aab6bc3_entry(
     DLTensor *const *inputs,
     int32_t num_inputs,
     DLTensor *const *outputs,
@@ -41,7 +41,7 @@ int32_t tvm_static_model_run(
         output_count != 1u) {
         return NPU_STATIC_AOT_INVALID_ARGUMENT;
     }
-    if (inputs[0u].data == NULL || inputs[0u].bytes < 128u) {
+    if (inputs[0u].data == NULL || inputs[0u].bytes < 256u) {
         return NPU_STATIC_AOT_INVALID_TENSOR;
     }
     if (outputs[0u].data == NULL || outputs[0u].bytes < 1024u) {
@@ -57,7 +57,7 @@ int32_t tvm_static_model_run(
         inputs[0u].data,
         {kDLCPU, 0},
         2,
-        {0u, 4u, 1u},
+        {0u, 8u, 1u},
         tvm_static_model_shape_input,
         NULL,
         0u,
@@ -73,7 +73,7 @@ int32_t tvm_static_model_run(
     };
     DLTensor *step_0_inputs[1u] = {&step_0_input_0};
     DLTensor *step_0_outputs[1u] = {&step_0_output_0};
-    if (tvm_soc_int4_matmul_6b8e054a1d77_entry(
+    if (tvm_soc_w4a8_matmul_cb714aab6bc3_entry(
             step_0_inputs, 1,
             step_0_outputs, 1) != 0) {
         return NPU_STATIC_AOT_NPU_FAILURE;

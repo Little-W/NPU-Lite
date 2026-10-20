@@ -1,25 +1,25 @@
 {
   "artifact_version": 4,
   "artifacts": {
-    "tvm_soc_int4_matmul_6b8e054a1d77.generated_entry.c": {
-      "bytes": 13972,
-      "sha256": "07d850cfb85fca3d2f9ac25cb6ed806a2ed71d2a3abecaf14f90dfad1ba51380"
+    "tvm_soc_w4a8_matmul_cb714aab6bc3.generated_entry.c": {
+      "bytes": 34848,
+      "sha256": "eab7abac72e85df144774a24e643221567b65635f8d7c10ca2f14a47bd24fb92"
     },
-    "tvm_soc_int4_matmul_6b8e054a1d77.relax.json": {
+    "tvm_soc_w4a8_matmul_cb714aab6bc3.relax.json": {
       "bytes": 3813,
-      "sha256": "da89fb0af3483f18c5becc26780bbcc92d5fc3f84ee5292bf2fdecc525506128"
+      "sha256": "50907ed78a2731c62b2a4ef0f572e4ac38406c21b4d0c6aebea348917c271207"
     },
-    "tvm_soc_int4_matmul_6b8e054a1d77.tvm_entry.c": {
-      "bytes": 5492,
-      "sha256": "f13908c6027fec7d1b58d96d33e3fd9d3e2ab02de6ed9ae792c63cb957870fe3"
+    "tvm_soc_w4a8_matmul_cb714aab6bc3.tvm_entry.c": {
+      "bytes": 5491,
+      "sha256": "6f8b848e2a9c77b091defbddb5c2a7a73834c71f21c8a9ee3973f868f8ca45d3"
     },
-    "tvm_soc_int4_matmul_6b8e054a1d77_model.c": {
+    "tvm_soc_w4a8_matmul_cb714aab6bc3_model.c": {
       "bytes": 6681,
-      "sha256": "49cf286e4ea51934831fb2ed3cb21f2974ef610c9b9e6189a982ad3b3583d295"
+      "sha256": "55b74e58fa4e39b06e5053ce747d311f75a7fac589cc6087686530c5c95d7cf8"
     },
-    "tvm_soc_int4_matmul_6b8e054a1d77_model.h": {
-      "bytes": 9289,
-      "sha256": "d670f72a1e9da23352ee28cc22a445bf46a2cd1c068571e1b8807244646205f4"
+    "tvm_soc_w4a8_matmul_cb714aab6bc3_model.h": {
+      "bytes": 9357,
+      "sha256": "cda2997e7d55cb269ac1d4861d1fda2cab0ffcbf5852b74f10b6121e7b2350b9"
     }
   },
   "axi_addr_bits": 40,
@@ -51,7 +51,7 @@
   "ddr_region_capacity_bytes": 32768,
   "ddr_regions": {
     "input": {
-      "bytes": 128,
+      "bytes": 256,
       "selector": 1
     },
     "kv": {
@@ -67,12 +67,21 @@
       "selector": 2
     },
     "work": {
-      "bytes": 1152,
+      "bytes": 1280,
       "selector": 3
     }
   },
   "deployment_format": "c-model-package-v2",
   "external_descriptor_bytes": 0,
+  "generated_entry": {
+    "deinit_symbol": "tvm_soc_w4a8_matmul_cb714aab6bc3_generated_entry_deinit",
+    "init_symbol": "tvm_soc_w4a8_matmul_cb714aab6bc3_generated_entry_init",
+    "persistent_session": true,
+    "replay_rearm_event_count": 3,
+    "run_token_symbol": "tvm_soc_w4a8_matmul_cb714aab6bc3_generated_entry_run_token",
+    "symbol": "tvm_soc_w4a8_matmul_cb714aab6bc3_generated_entry",
+    "workspace_bytes": 3328
+  },
   "high_level_operators": [
     {
       "inputs": [
@@ -86,7 +95,7 @@
       "type": "MatMul"
     }
   ],
-  "l1_allocation_end": 5440,
+  "l1_allocation_end": 5568,
   "l1_bank_statistics": {
     "bank_coloring": true,
     "bank_coloring_method": "independent_reader_base_phase",
@@ -95,13 +104,13 @@
     "compiler_selects_bank": false,
     "read_ports_per_bank": 1,
     "word_bytes": 8,
-    "words_per_bank": 8192,
+    "words_per_bank": 16384,
     "write_ports_per_bank": 1
   },
   "l1_banks": 16,
   "l1_base": 4096,
-  "l1_bytes": 1048576,
-  "l1_headroom_bytes": 1043136,
+  "l1_bytes": 2097152,
+  "l1_headroom_bytes": 2091584,
   "lowered_operations": [
     {
       "command_id": 0,
@@ -111,7 +120,7 @@
       "opcode": "COPY_1D",
       "planning": {
         "constant_bytes": 128,
-        "constant_layout": "direct_panel_b",
+        "constant_layout": "direct_panel_b_w4a8",
         "constant_name": "__direct_projected_b",
         "constant_offset": 0,
         "prefetch_first_compute_use": 0,
@@ -140,15 +149,19 @@
       "planning": {
         "accumulate_c": false,
         "admission_pipeline_group": "direct:projected:0:0",
-        "base_multiplier_count": 256,
-        "base_multipliers_per_pe": 16,
+        "base_multiplier_a_bits": 4,
+        "base_multiplier_b_bits": 8,
+        "base_multiplier_count": 128,
+        "base_multipliers_per_pe": 8,
         "compact_a": true,
-        "dtype": "int4",
+        "compact_c": false,
+        "dtype": "int8",
         "element_method": "direct_outer_product_array",
-        "int4_multipliers_per_pe": 16,
         "k": 16,
         "k_start": 0,
         "logical_m": 16,
+        "logical_macs_per_cycle": 128,
+        "logical_macs_per_pe_cycle": 8,
         "logical_n": 16,
         "m": 16,
         "matrix_shape": [
@@ -166,6 +179,8 @@
           0
         ],
         "topology": "4x4",
+        "w4a8": true,
+        "weight_dtype": "int4",
         "weight_reuse_scope": "complete_logical_m_n_tile"
       }
     },
@@ -180,7 +195,7 @@
   "memory_schedule": {
     "mode": "resident"
   },
-  "model_name": "soc_int4_matmul",
+  "model_name": "soc_w4a8_matmul",
   "pipeline": [
     "high-level-model",
     "low-level-json-ir",
@@ -189,8 +204,8 @@
     "c-model-package"
   ],
   "relocatable_global_addresses": true,
-  "source": "tvm_soc_int4_matmul_6b8e054a1d77.relax.json",
-  "source_sha256": "da89fb0af3483f18c5becc26780bbcc92d5fc3f84ee5292bf2fdecc525506128",
+  "source": "tvm_soc_w4a8_matmul_cb714aab6bc3.relax.json",
+  "source_sha256": "50907ed78a2731c62b2a4ef0f572e4ac38406c21b4d0c6aebea348917c271207",
   "target_config": {
     "arithmetic_group_columns": 4,
     "arithmetic_group_count": 16,
@@ -202,10 +217,10 @@
     "kt": 16,
     "l1_banks": 16,
     "l1_base": 4096,
-    "l1_bytes": 1048576,
+    "l1_bytes": 2097152,
     "mt": 8,
     "nt": 8,
-    "outer_base_multiplier_count": 256,
+    "outer_base_multiplier_count": 128,
     "outer_pe_count": 16,
     "task_entries": 8
   },

@@ -32,6 +32,22 @@ set ::env(SYNTH_DIRECTIVE) invalid
 require {[catch {npu_ooc_config}]} "accepted invalid directive"
 puts "PASS: NPU OOC clock and synthesis directive configuration"
 
+set good [dict create worst_slack .001 total_negative_slack 0 failing_endpoints 0]
+npu_ooc_assert_timing [dict create setup $good hold $good]
+foreach field {worst_slack total_negative_slack failing_endpoints} bad {-0.001 -1 1} {
+  foreach kind {setup hold} {
+    set metrics [dict create setup $good hold $good]
+    dict set metrics $kind $field $bad
+    require {[catch {npu_ooc_assert_timing $metrics}]} "accepted $kind $field failure"
+  }
+}
+foreach bad {NA NaN Inf invalid} {
+  set metrics [dict create setup $good hold $good]
+  dict set metrics setup worst_slack $bad
+  require {[catch {npu_ooc_assert_timing $metrics}]} "accepted invalid slack $bad"
+}
+puts "PASS: NPU OOC requires nonnegative setup/hold and zero failing endpoints"
+
 # Parse the production scripts with Vivado commands recorded instead of run.
 # This verifies both scripts use the same pre-synthesis XDC and directive.
 foreach command {set_param create_project read_verilog opt_design report_utilization report_timing_summary report_timing write_checkpoint close_project} {

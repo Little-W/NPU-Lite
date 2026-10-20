@@ -13,24 +13,28 @@
   "files": {
     "tvm_static_model.static_plan.json": {
       "bytes": 920,
-      "sha256": "796d2b3abc5503edf033af235cc34001b5b70ff9d7a64ff2792aa0de16fc7261"
+      "sha256": "ab1a72f7a1a7be5da4645d07e74ff0d92a748959159a8a7282cb7d4dadd399df"
     },
     "tvm_static_model_generated.c": {
-      "bytes": 2505,
-      "sha256": "a905b2c5083f079f7b297b84e1db0f78ab8c7e227c4b88772fc3c2bb1b4fff79"
+      "bytes": 5457,
+      "sha256": "348cf2c623e873d9ffa98d27ab271052f4bd5ca0695bff69a7ed3a2eb5d9f766"
     },
     "tvm_static_model_static_aot.c": {
       "bytes": 2278,
-      "sha256": "d6212106a4e0399c6960118a9035755c5a0a99ae009f6fad129c26ccc52b5b4f"
+      "sha256": "b5b38b572f14c70c9fb43aff273805100836299f9c49ba9466ce719465d06cfa"
     },
     "tvm_static_model_static_aot.h": {
-      "bytes": 1061,
-      "sha256": "3b7176b3f6512fe9b943da9fe90030efed220d0214f3f0320bd1ccc7acbe3572"
+      "bytes": 1753,
+      "sha256": "8bf27b51b2f975ffbeea9a2c8eb4b57d11c14c3f8cd7a3d131e800ce7ef63185"
     }
   },
   "format_version": 1,
+  "generated_deinit_symbol": "tvm_static_model_run_generated_deinit",
   "generated_entry_symbol": "tvm_static_model_run_generated",
+  "generated_init_symbol": "tvm_static_model_run_generated_init",
   "generated_npu_workspace_bytes": 3328,
+  "generated_persistent_session": true,
+  "generated_run_token_symbol": "tvm_static_model_run_generated_run_token",
   "input_count": 1,
   "model_name": "tvm_static_model",
   "output_count": 1,

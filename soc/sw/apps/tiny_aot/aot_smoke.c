@@ -19,7 +19,7 @@ extern unsigned char __npu_dma_end[];
 
 static uint8_t npu_dma_arena[NPU_DMA_ARENA_BYTES]
     __attribute__((section(".npu_dma.runtime"), aligned(256)));
-static uint8_t model_input[16][8];
+static int8_t model_input[16][16];
 static int32_t model_output[16][16];
 static uint8_t soc_dma_source[48] __attribute__((aligned(8)));
 static uint8_t soc_dma_destination[48] __attribute__((aligned(8)));
@@ -81,6 +81,13 @@ static void uart_hex_nibble(unsigned int value)
     uart_putc((char)(value < 10u ? '0' + value : 'A' + value - 10u));
 }
 
+static void uart_hex32(uint32_t value)
+{
+    for (int shift = 28; shift >= 0; shift -= 4) {
+        uart_hex_nibble((value >> shift) & 15u);
+    }
+}
+
 static void fail(unsigned int code)
 {
     uart_puts("SOC_NPU_SMOKE_FAIL:");
@@ -111,10 +118,7 @@ static int8_t model_weight(unsigned int inner, unsigned int column)
 
 static int8_t model_input_value(unsigned int row, unsigned int inner)
 {
-    uint8_t packed = model_input[row][inner / 2u];
-    uint8_t nibble = (uint8_t)((packed >> (4u * (inner & 1u))) & 0x0fu);
-
-    return (int8_t)((nibble & 8u) != 0u ? nibble | 0xf0u : nibble);
+    return model_input[row][inner];
 }
 
 int main(void)
@@ -157,10 +161,8 @@ int main(void)
     uart_puts("SOC_GENERAL_DMA_PASS\n");
     for (row = 0u; row < 16u; row++) {
         for (inner = 0u; inner < 16u; inner++) {
-            int8_t value =
-                (int8_t)((int)((row + inner) % 15u) - 7);
-            model_input[row][inner / 2u] |=
-                (uint8_t)(value & 0x0f) << (4u * (inner & 1u));
+            model_input[row][inner] =
+                (int8_t)((int)((row + inner * 13u) % 255u) - 127);
         }
     }
     memset(model_output, 0xa5, sizeof(model_output));
@@ -192,6 +194,11 @@ int main(void)
                             (int32_t)model_weight(inner, column);
             }
             if (model_output[row][column] != expected) {
+                uart_puts("SOC_NPU_MISMATCH row="); uart_hex32(row);
+                uart_puts(" col="); uart_hex32(column);
+                uart_puts(" actual="); uart_hex32((uint32_t)model_output[row][column]);
+                uart_puts(" expected="); uart_hex32((uint32_t)expected);
+                uart_putc('\n');
                 fail(0x30u);
             }
         }

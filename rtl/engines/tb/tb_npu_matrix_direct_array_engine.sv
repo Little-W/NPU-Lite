@@ -1424,6 +1424,13 @@ module tb_npu_matrix_direct_array_engine #(
       $finish;
     end
 
+    if ($test$plusargs("only_w4a8_base")) begin
+      run_case(npu_engine_pkg::NPU_DTYPE_INT8, 16, 16, 16, 0, 1'b1, 1'b0,
+               "w4a8_m16_n16_k16", 1'b1);
+      $display("TB_NPU_MATRIX_W4A8_BASE_PASS");
+      $finish;
+    end
+
     @(negedge clk);
     array_uop_valid = 1'b1;
     array_uop_mode = 2'd1;

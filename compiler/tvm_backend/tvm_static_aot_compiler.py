@@ -1170,6 +1170,7 @@ int32_t {plan.entry_symbol}_generated_run_token(
     platform = session->npu.platform;
     workspace_bytes_base = (uint8_t *)session->workspace;
     (void)platform;
+    (void)workspace_bytes_base;
 {validation_source}
 {execution_source}
     return NPU_STATIC_AOT_OK;

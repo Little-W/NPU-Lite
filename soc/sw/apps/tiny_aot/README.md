@@ -1,7 +1,7 @@
 # rv64_npu_tiny_aot application
 
 The bare-metal program links a deterministic static-AOT package emitted through
-the TVM external-codegen backend.  It executes a packed `16x16x16` INT4 Direct
+the TVM external-codegen backend. It executes a `16x16x16` W4A8 Direct
 MatMul, then compares all 256 INT32 outputs on the RV64 CPU before emitting
 `SOC_NPU_AOT_PASS` and `SOC_NPU_SMOKE_PASS`.
 
@@ -20,6 +20,10 @@ C package after compiler changes with:
 make -C soc/sw/apps/tiny_aot generate
 ```
 
-`generate_model.py` builds a serialized INT4 Relax external-function
+`generate_model.py` builds a serialized Relax external function with INT8
+activations and packed INT4 weights. It uses the full signed activation range,
+including values outside INT4. The simulator requires eight accepted commands:
+four model commands, one DMA fence and three event-rearm commands.
+It constructs the external-function
 description, invokes the same backend used by Qwen templates, and emits the
 straight-line static scheduler plus the NPU model sources under `generated/`.

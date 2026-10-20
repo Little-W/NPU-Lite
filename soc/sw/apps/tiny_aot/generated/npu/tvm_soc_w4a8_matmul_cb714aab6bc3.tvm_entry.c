@@ -1,4 +1,4 @@
-#include "tvm_soc_int4_matmul_6b8e054a1d77_model.h"
+#include "tvm_soc_w4a8_matmul_cb714aab6bc3_model.h"
 #include <npu_tvm_runtime.h>
 
 #include <stddef.h>
@@ -42,7 +42,7 @@ typedef struct {
     uint8_t packed_c_base_select;
     uint8_t output_dtype;
     uint8_t compact_a;
-    uint8_t reserved;
+    uint8_t b_int4;
     uint32_t source_region_offset;
     uint32_t source_bytes;
     uint32_t destination_region_offset;
@@ -106,52 +106,52 @@ NPU_TVM_EXTERN_C int32_t npu_tvm_runtime_invoke(
 #endif
 
 NPU_TVM_STATIC_ASSERT(
-    sizeof(tvm_soc_int4_matmul_6b8e054a1d77_model_cmd128_t) == 16u,
+    sizeof(tvm_soc_w4a8_matmul_cb714aab6bc3_model_cmd128_t) == 16u,
     "generated NPU instruction storage must use 16 bytes");
 
 static const npu_tvm_runtime_binding_t
-tvm_soc_int4_matmul_6b8e054a1d77_runtime_inputs[1] = {
-    {"input", 1u, 0u, 2u, 0u, UINT32_C(0x0), 128u, {16u, 16u, 0u, 0u, 0u}},
+tvm_soc_w4a8_matmul_cb714aab6bc3_runtime_inputs[1] = {
+    {"input", 1u, 1u, 2u, 0u, UINT32_C(0x0), 256u, {16u, 16u, 0u, 0u, 0u}},
 };
 
 static const npu_tvm_runtime_binding_t
-tvm_soc_int4_matmul_6b8e054a1d77_runtime_outputs[1] = {
+tvm_soc_w4a8_matmul_cb714aab6bc3_runtime_outputs[1] = {
     {"projected", 4u, 2u, 2u, 0u, UINT32_C(0x0), 1024u, {16u, 16u, 0u, 0u, 0u}},
 };
 
 static const npu_tvm_runtime_direct_panel_t
-tvm_soc_int4_matmul_6b8e054a1d77_runtime_direct_panels[1] = {
-    {16u, 16u, 16u, 0u, 1u, 4u, 3u, 3u, 2u, 1u, 0u, UINT32_C(0x0), 128u, UINT32_C(0x0), 1024u, UINT32_C(0x0), 128u, UINT32_C(0x80), 1024u},
+tvm_soc_w4a8_matmul_cb714aab6bc3_runtime_direct_panels[1] = {
+    {16u, 16u, 16u, 1u, 1u, 4u, 3u, 3u, 2u, 1u, 1u, UINT32_C(0x0), 256u, UINT32_C(0x0), 1024u, UINT32_C(0x0), 256u, UINT32_C(0x100), 1024u},
 };
 
 static const npu_tvm_runtime_batch_t
-tvm_soc_int4_matmul_6b8e054a1d77_runtime_batches[1] = {
+tvm_soc_w4a8_matmul_cb714aab6bc3_runtime_batches[1] = {
     {0u, 4u, 0u, 0u, 1u, 0u, 0u},
 };
 
-static const npu_tvm_runtime_model_t tvm_soc_int4_matmul_6b8e054a1d77_runtime_view = {
+static const npu_tvm_runtime_model_t tvm_soc_w4a8_matmul_cb714aab6bc3_runtime_view = {
     NPU_TVM_RUNTIME_ABI_VERSION,
-    "soc_int4_matmul",
-    (const uint8_t *)(const void *)tvm_soc_int4_matmul_6b8e054a1d77_model_commands,
+    "soc_w4a8_matmul",
+    (const uint8_t *)(const void *)tvm_soc_w4a8_matmul_cb714aab6bc3_model_commands,
     4u,
-    tvm_soc_int4_matmul_6b8e054a1d77_model_batch_command_ids,
+    tvm_soc_w4a8_matmul_cb714aab6bc3_model_batch_command_ids,
     4u,
-    tvm_soc_int4_matmul_6b8e054a1d77_model_weights,
+    tvm_soc_w4a8_matmul_cb714aab6bc3_model_weights,
     192u,
     2u,
     {0u, 0u, 0u},
     UINT32_C(0x0),
-    {0u, 128u, 192u, 1152u, 1024u, 0u},
-    tvm_soc_int4_matmul_6b8e054a1d77_runtime_inputs,
+    {0u, 256u, 192u, 1280u, 1024u, 0u},
+    tvm_soc_w4a8_matmul_cb714aab6bc3_runtime_inputs,
     1u,
-    tvm_soc_int4_matmul_6b8e054a1d77_runtime_outputs,
+    tvm_soc_w4a8_matmul_cb714aab6bc3_runtime_outputs,
     1u,
-    tvm_soc_int4_matmul_6b8e054a1d77_runtime_direct_panels,
+    tvm_soc_w4a8_matmul_cb714aab6bc3_runtime_direct_panels,
     1u,
-    tvm_soc_int4_matmul_6b8e054a1d77_runtime_batches,
+    tvm_soc_w4a8_matmul_cb714aab6bc3_runtime_batches,
     1u,
     4096u,
-    1048576u,
+    2097152u,
     16u,
     32768u,
     8u,
@@ -163,21 +163,21 @@ static const npu_tvm_runtime_model_t tvm_soc_int4_matmul_6b8e054a1d77_runtime_vi
     0u,
 };
 
-NPU_TVM_EXTERN_C int32_t tvm_soc_int4_matmul_6b8e054a1d77_entry(
+NPU_TVM_EXTERN_C int32_t tvm_soc_w4a8_matmul_cb714aab6bc3_entry(
     DLTensor *const *inputs,
     int32_t num_inputs,
     DLTensor *const *outputs,
     int32_t num_outputs)
 {
     return npu_tvm_runtime_invoke(
-        &tvm_soc_int4_matmul_6b8e054a1d77_runtime_view,
+        &tvm_soc_w4a8_matmul_cb714aab6bc3_runtime_view,
         inputs,
         num_inputs,
         outputs,
         num_outputs);
 }
 
-NPU_TVM_EXTERN_C int32_t tvm_soc_int4_matmul_6b8e054a1d77_entry_with_weights(
+NPU_TVM_EXTERN_C int32_t tvm_soc_w4a8_matmul_cb714aab6bc3_entry_with_weights(
     DLTensor *const *inputs,
     int32_t num_inputs,
     DLTensor *const *outputs,
@@ -185,7 +185,7 @@ NPU_TVM_EXTERN_C int32_t tvm_soc_int4_matmul_6b8e054a1d77_entry_with_weights(
     const uint8_t *weights,
     uint32_t weight_bytes)
 {
-    npu_tvm_runtime_model_t model = tvm_soc_int4_matmul_6b8e054a1d77_runtime_view;
+    npu_tvm_runtime_model_t model = tvm_soc_w4a8_matmul_cb714aab6bc3_runtime_view;
 
     if (weights == NULL || weight_bytes != model.weight_bytes) {
         return -1;

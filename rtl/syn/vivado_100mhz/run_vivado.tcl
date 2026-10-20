@@ -19,7 +19,7 @@ if {$argc == 5} {
     exit 2
   }
 }
-source [file join [file dirname [info script]] ../../../soc/vivado/fpga_target.tcl]
+source [file join [file dirname [info script]] npu_ooc_config.tcl]
 npu_fpga_require_part $part_name
 if {![string is double -strict $period_ns] || !($period_ns >= 1.0 && $period_ns <= 1000.0)} {
   puts stderr "ERROR: PERIOD_NS must be finite and in 1..1000 ns"
@@ -423,7 +423,17 @@ foreach count_name {
     "post_route_${count_name}_primitive_count=[llength [dict get $final_counts $count_name]]"
 }
 puts $final_summary "l1_mapping_check=PASS"
+set timing_status PASS
+set timing_reason ""
+if {[catch {npu_ooc_assert_timing $post_route_metrics} timing_reason]} {
+  set timing_status FAIL
+}
+puts $final_summary "post_route_timing_check=$timing_status"
 close $final_summary
 
 puts "INFO: reports=$build_dir"
+if {$timing_status ne "PASS"} {
+  puts stderr "ERROR: $timing_reason"
+  exit 2
+}
 exit

@@ -588,8 +588,6 @@ module npu_matrix_outer_pe #(
       assign read_third_seed = seed_q[0][accum_read_third_context_i];
       assign read_fourth_seed = seed_q[0][accum_read_fourth_context_i];
       assign active_seed = seed_q[active_context_bank][active_context_slot];
-      assign active_lane_accum = lane_accum_q[
-        active_context_bank][active_context_slot];
     end
   endgenerate
 

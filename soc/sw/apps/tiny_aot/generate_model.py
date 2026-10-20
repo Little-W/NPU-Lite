@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Generate a deterministic packed-INT4 NPU static-AOT package."""
+"""Generate a deterministic W4A8 NPU static-AOT package."""
 
 from __future__ import annotations
 
@@ -27,14 +27,14 @@ def weight(inner: int, column: int) -> int:
 
 
 def description() -> dict[str, object]:
-    symbol = "soc_int4_matmul"
+    symbol = "soc_w4a8_matmul"
     return {
         "schema_version": 1,
         "codegen": "transformer_npu",
         "attrs": {"Codegen": "transformer_npu", "global_symbol": symbol},
         "global_symbol": symbol,
         "inputs": [
-            {"name": "input", "shape": [ROWS, INNER], "dtype": "int4"}
+            {"name": "input", "shape": [ROWS, INNER], "dtype": "int8"}
         ],
         "constants": [
             {
@@ -93,7 +93,7 @@ def generate(output: Path) -> None:
             {
                 "id": "input",
                 "shape": [ROWS, INNER],
-                "dtype": "int4",
+                "dtype": "int8",
                 "storage": "input",
                 "index": 0,
             },

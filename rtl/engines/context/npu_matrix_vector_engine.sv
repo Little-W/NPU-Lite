@@ -198,7 +198,7 @@ module npu_matrix_vector_engine #(
   // complete request before it enters that distributed network.  The two
   // entries preserve one-request-per-cycle throughput while CUT_READY avoids
   // exposing the L1 ready cone back into the matrix controller.
-  localparam int unsigned PANEL_REQ_W = 1107;
+  localparam int unsigned PANEL_REQ_W = $bits(npu_engine_pkg::npu_matrix_panel_request_t);
   logic raw_panel_req_valid;
   logic raw_panel_req_ready;
   logic raw_panel_req_write;

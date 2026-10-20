@@ -110,3 +110,18 @@ CPU/CModel 对照为 `candidate_backend_parity/parity.json`；事实与开放会
 SoC chat 前端增加 `--clock-mhz`，默认 200，用于将实测周期换算为时间；旧 100 MHz 测试可显式设为 100。该参数不会修改仿真逻辑或证明 FPGA 时序通过，也不改变历史日志的单位。
 
 开放会话的 CPU 结果已完成：第三轮拒绝总结前两轮，并未给出要求的五条 NPU 建议，故语言质量检查不通过。其最大实际 KV 长度为 503。CModel 使用相同数值实现，当前已观察到相同的拒答前缀；两端输出相同不能证明原有量化方案的开放问答质量合格。本轮不以更换器件或扩大 L1 为理由宣布该问题已经修复。
+
+
+### SoC 集成发现的面板请求截断
+
+增加真实 RV64 小模型检查后，W4A8 独立引擎的数值回归通过，但 SoC 返回全零。分层检查证实 DMA 发出的权重、激活和 L1 实际写入正确，而矩阵发出的 C 写入没有到达存储器。
+
+根因为 `npu_matrix_vector_engine` 内面板请求 FIFO 的载荷仍固定为 1107 bit。三个地址从 20 bit 增为 21 bit 后，实际载荷为 1110 bit，最高三位 write、b_only、compact_a 被截断：写回变成读请求，compact-A 第二个分组也取错地址。新增 `npu_matrix_panel_request_t`，用 `$bits` 推导 FIFO 宽度，消除该硬编码。该问题说明仅验证 Direct 和 L1 两个独立模块不足以确认跨模块的数据通路正确。
+
+修复后的带诊断输出 SoC 测试，RV64 已完成全部 256 个 INT32 结果比较并输出 `SOC_NPU_AOT_PASS`。随后更新旧测试夹具的命令计数：当前持久会话入口包含四条模型命令、一条 DMA fence 和三条事件重置命令，共八条接收、四次 DMA 完成和一次 Matrix 完成，不能继续要求旧入口的四条接收和三次 DMA 完成。无诊断输出的最终 `soc_smoke_final.log` 已通过，周期 275,059，接收 8 条命令、DMA 完成 4 次、Matrix 完成 1 次；该小模型测试没有启用 DDR 时序，不能作为整模型速度验收。
+
+TVM 通用 MatMul 输入验证原先要求两端 dtype 相同，补充 INT8 activation × INT4 constant weight；INT4 activation 和 INT16×INT4 仍明确拒绝。旧 W4A4 小模型重新生成成 W4A8，RV64 输入覆盖完整 INT8 范围；未借助不受支持的乘法模式验收。生成的 C 入口同步修复无中间 tensor 时的 unused-variable 编译失败。39 项 Relax 后端检查通过；静态 AOT 的 15 项检查中 12 项通过，3 项因远端未安装 TVM 而跳过。
+
+另删除 PE 寄存器上下文中同一信号的重复连续赋值，避免 Icarus 报多驱动。Icarus 运行还触发其内部 `recv_real` 断言；这不是功能通过记录，正式数值回归使用 Verilator。
+
+面板 FIFO 截断修复之前的两个完整 OOC 已主动终止，不作当前版本的时序验收。后续必须基于修复后的源码重新执行完整 OOC；上面的资源和负 WNS 数值仅保留为诊断历史。

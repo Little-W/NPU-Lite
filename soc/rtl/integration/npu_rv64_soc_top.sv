@@ -42,8 +42,7 @@ module npu_rv64_soc_top #(
     parameter string ITCM_INIT_FILE = "main_itcm.mem",
     parameter bit INIT_DTCM = 1'b0,
     parameter string DTCM_INIT_FILE = "main_dtcm.mem",
-    // 1 MiB keeps all 16 L1 banks inside RAMB36 depth granularity on
-    // XC7K325T; larger values spill complete banks into LUTRAM.
+    // VU13P：2 MiB、16 bank，512 个 RAMB36；存储数组不使用 LUTRAM。
     parameter int unsigned NPU_L1_BYTES = 2 * 1024 * 1024,
     // Expose the NPU MIF read ring at the SoC boundary.  The default keeps
     // the legacy eight-burst implementation; DDR-tuned simulations may

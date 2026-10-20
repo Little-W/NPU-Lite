@@ -30,3 +30,20 @@ proc npu_ooc_config {} {
     period_ns [format %.6f [expr {1000.0 / $frequency_mhz}]] \
     uncertainty_ns $uncertainty_ns directive $directive]
 }
+
+# 布线后的 setup/hold 必须全部通过；缺失路径或报告不能视为零违例。
+proc npu_ooc_assert_timing {metrics} {
+  foreach kind {setup hold} {
+    set check [dict get $metrics $kind]
+    foreach field {worst_slack total_negative_slack} {
+      set value [dict get $check $field]
+      if {![string is double -strict $value] || !($value >= 0 && $value <= 1000000)} {
+        error "OOC $kind timing failed: $field=$value"
+      }
+    }
+    set count [dict get $check failing_endpoints]
+    if {![string is integer -strict $count] || $count != 0} {
+      error "OOC $kind timing failed: failing_endpoints=$count"
+    }
+  }
+}
