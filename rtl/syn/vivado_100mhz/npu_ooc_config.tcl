@@ -56,3 +56,41 @@ proc npu_ooc_slr {} {
   }
   return $slr
 }
+
+# 可选的 OOC 端口物理上下文。保持时钟和 IO 延迟预算不变，仅使模块端口
+# 在选定 SLR 的可布线站点内取得物理位置，避免虚拟输入零布线无法修 hold。
+proc npu_ooc_apply_port_context {excluded_ports} {
+  if {![info exists ::env(NPU_OOC_PARTPIN_SLR)] || $::env(NPU_OOC_PARTPIN_SLR) eq ""} {
+    return ""
+  }
+  set slr $::env(NPU_OOC_PARTPIN_SLR)
+  if {![regexp {^SLR[0-3]$} $slr]} {
+    error "NPU_OOC_PARTPIN_SLR must be empty or SLR0..SLR3"
+  }
+  if {[llength [get_slrs -quiet $slr]] != 1} {error "missing port context SLR $slr"}
+  set sites [get_sites -quiet -of_objects [get_slrs $slr] -filter {SITE_TYPE =~ SLICE*}]
+  set xmin 100000
+  set xmax 0
+  set ymin 100000
+  set ymax 0
+  set found 0
+  foreach site $sites {
+    if {[regexp {SLICE_X([0-9]+)Y([0-9]+)} $site _ x y]} {
+      set xmin [expr {min($xmin,$x)}]
+      set xmax [expr {max($xmax,$x)}]
+      set ymin [expr {min($ymin,$y)}]
+      set ymax [expr {max($ymax,$y)}]
+      set found 1
+    }
+  }
+  if {!$found} {error "no SLICE sites in port context $slr"}
+  set range "SLICE_X${xmin}Y${ymin}:SLICE_X${xmax}Y${ymax}"
+  set ports [list]
+  foreach port [get_ports] {
+    if {[get_property NAME $port] ni $excluded_ports} {lappend ports $port}
+  }
+  if {![llength $ports]} {error "empty OOC port context"}
+  set_property HD.PARTPIN_RANGE $range $ports
+  puts "INFO: OOC port context=$slr range=$range ports=[llength $ports]"
+  return $range
+}

@@ -1,4 +1,5 @@
-// 固定 64-bit 公共字，按小算术载荷分片处理并保持标签与顺序。
+// 固定 64-bit 公共字：四 lane 可每拍处理整字；小配置按片段复用。
+// 所有配置保持 FP32 低 32 bit、输出标签、回压与 clear 的共同规则。
 module npu_mixed_fma_word_pipeline #(
   parameter int unsigned TAG_WIDTH=24,
   parameter int unsigned FP16_ELEMENTS=1
@@ -13,7 +14,12 @@ module npu_mixed_fma_word_pipeline #(
   localparam int GROUP_BITS=16*FP16_ELEMENTS,GROUPS=4/FP16_ELEMENTS;
   logic pending_q;
   logic [1:0] pending_phase_q;
-  logic [63-GROUP_BITS:0] remaining_a_q,remaining_b_q,remaining_c_q,prefix_result_q;
+  logic [63:0] remaining_a_q,remaining_b_q,remaining_c_q,prefix_result_q;
+  logic [63:0] assembled_result;
+  initial begin
+    if (FP16_ELEMENTS != 1 && FP16_ELEMENTS != 2 && FP16_ELEMENTS != 4)
+      $fatal(1,"FP16_ELEMENTS must be 1, 2 or 4");
+  end
   logic pending_i32_q;
   logic [4:0] pending_fraction_q;
   logic [TAG_WIDTH-1:0] pending_tag_q;
@@ -26,25 +32,29 @@ module npu_mixed_fma_word_pipeline #(
   wire core_response_ready=!final_group || m_ready_i;
   wire input_fire=s_valid_i && s_ready_o;
   wire pending_fire=pending_q && core_ready && !clear_i;
-  wire advance=u_arithmetic.advance;
   assign s_ready_o=!pending_q && core_ready && !clear_i;
   assign m_valid_o=core_valid && final_group && !clear_i;
   assign m_tag_o=core_tag[TAG_WIDTH-1:0];
-  assign m_result_o=core_fp16 ? {core_result[GROUP_BITS-1:0],prefix_result_q}
-    : {32'd0,core_result[31:0]};
+  // 最后一组覆盖当前字的最高片段；四 lane 配置一次覆盖全部 64 bit。
+  // 不使用 [63:64] 这样的空切片，也不依赖上一条指令留下的高位。
+  always_comb begin
+    assembled_result=prefix_result_q;
+    assembled_result[integer'(core_phase)*GROUP_BITS+:GROUP_BITS]=core_result[GROUP_BITS-1:0];
+  end
+  assign m_result_o=core_fp16 ? assembled_result : {32'd0,core_result[31:0]};
   always_ff @(posedge clk_i or negedge reset_n) begin
     if(!reset_n)begin pending_q<=0;pending_phase_q<=0;end
     else if(clear_i)begin pending_q<=0;pending_phase_q<=0;end
     else if(pending_fire)begin
       if(pending_phase_q==2'(GROUPS-1))pending_q<=0;
       else pending_phase_q<=pending_phase_q+1'b1;
-    end else if(input_fire && s_fp16_i)begin pending_q<=1;pending_phase_q<=1;end
+    end else if(input_fire && s_fp16_i && GROUPS > 1)begin pending_q<=1;pending_phase_q<=1;end
   end
   // payload 不作异步复位：pending/valid 的清除即可保证旧载荷不可见。
   always_ff @(posedge clk_i)begin
     if(input_fire && s_fp16_i)begin
-      remaining_a_q<=s_a_i[63:GROUP_BITS];remaining_b_q<=s_b_i[63:GROUP_BITS];
-      remaining_c_q<=s_c_i[63:GROUP_BITS];pending_i32_q<=s_a_i32_i;
+      remaining_a_q<=s_a_i>>GROUP_BITS;remaining_b_q<=s_b_i>>GROUP_BITS;
+      remaining_c_q<=s_c_i>>GROUP_BITS;pending_i32_q<=s_a_i32_i;
       pending_fraction_q<=s_a_fraction_bits_i;pending_tag_q<=s_tag_i;
     end else if(pending_fire)begin
       remaining_a_q<=remaining_a_q>>GROUP_BITS;remaining_b_q<=remaining_b_q>>GROUP_BITS;

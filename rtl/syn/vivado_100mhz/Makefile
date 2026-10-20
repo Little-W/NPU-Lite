@@ -106,3 +106,14 @@ clean:
 	rm -rf .Xil
 	rm -f vivado.jou vivado.log vivado_*.backup.jou \
 		vivado_*.backup.log vivado_pid*.str
+
+# 独立算术组件的功能规模可选；其结果不能替代完整 NPU 的 OOC。
+MIXED_FMA_FP16_ELEMENTS ?= 4
+MIXED_FMA_WORD_BUILD_DIR ?= $(BUILD_DIR)/mixed_fma_word_$(MIXED_FMA_FP16_ELEMENTS)
+.PHONY: mixed-fma-word-ooc
+mixed-fma-word-ooc:
+	mkdir -p "$(MIXED_FMA_WORD_BUILD_DIR)"
+	cd "$(MIXED_FMA_WORD_BUILD_DIR)" && \
+	"$(VIVADO)" -mode batch -notrace -nojournal -log vivado.log \
+		-source "$(abspath mixed_fma_word_ooc.tcl)" \
+		-tclargs "." "$(PART)" "$(PERIOD_NS)" "$(MIXED_FMA_FP16_ELEMENTS)" "$(JOBS)"

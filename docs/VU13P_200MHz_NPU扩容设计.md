@@ -107,7 +107,7 @@ $$
 
 ## 7 Complex 算力条件
 
-当前 `npu_complex_shared_fma_pipeline` 的两个请求入口共享一个物理混合 FMA。`npu_complex_fma_pair_share` 的四个请求也经过该共享通路；端口数量不能代表四个物理 FP32 MAC。当前 `FP16_ELEMENTS=1`，一个含四个 FP16 元素的公共字分四个阶段处理，也不能把 64-bit 返回字当作每拍完成四个 FP16。
+当前 `npu_complex_shared_fma_pipeline` 的两个请求入口共享一个物理混合 FMA。`npu_complex_fma_pair_share` 的四个请求也经过该共享通路；端口数量不能代表四个物理 FP32 MAC。当前正式配置 `FP16_ELEMENTS=1`，一个含四个 FP16 元素的公共字分四个阶段处理，也不能把 64-bit 返回字当作每拍完成四个 FP16。公共字组件已支持并核对 1/2/4 条 FP16 物理通路；四路组件在连续供数时每拍接受完整 64-bit 字，但尚未用于扩大正式 Complex 的默认配置。
 
 对 Qwen2.5 的 24 层、14 个 query head、head dimension 64，完整 FP32 QK 与 PV 每 token 的最低乘加量为
 

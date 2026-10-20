@@ -1,6 +1,6 @@
 `timescale 1ns/1ps
 // 对照完整四 lane 算术流水，检查复用后的数值、标签、回压和实际物理 II。
-module tb_npu_mixed_fma_word_pipeline;
+module tb_npu_mixed_fma_word_pipeline #(parameter int unsigned FP16_ELEMENTS=1);
   localparam int TAG_WIDTH=16, COUNT=2048;
   logic clk=0,reset_n=0,clear=0;
   always #5 clk=~clk;
@@ -14,9 +14,9 @@ module tb_npu_mixed_fma_word_pipeline;
   logic [63:0] held_result;
   logic [15:0] held_tag;
   logic blocked;
-  integer accepted,returned,cycles,first_issue,last_issue,physical_issues;
+  integer accepted,returned,cycles,first_issue,last_issue,physical_issues,expected_physical_issues;
   integer total_checks=0;
-  npu_mixed_fma_word_pipeline #(.TAG_WIDTH(TAG_WIDTH)) dut (
+  npu_mixed_fma_word_pipeline #(.TAG_WIDTH(TAG_WIDTH),.FP16_ELEMENTS(FP16_ELEMENTS)) dut (
     .clk_i(clk),.reset_n(reset_n),.clear_i(clear),.s_valid_i(valid),.s_ready_o(ready),
     .s_fp16_i(fp16),.s_a_i(a),.s_b_i(b),.s_c_i(c),.s_a_i32_i(i32),
     .s_a_fraction_bits_i(fraction),.s_tag_i(tag),.m_valid_o(result_valid),
@@ -40,7 +40,7 @@ module tb_npu_mixed_fma_word_pipeline;
   task automatic run(input integer mode,input bit stalls);
     @(negedge clk);clear=1;valid=0;output_ready=1;
     @(negedge clk);clear=0;accepted=0;returned=0;cycles=0;
-    first_issue=-1;last_issue=-1;physical_issues=0;blocked=0;
+    first_issue=-1;last_issue=-1;physical_issues=0;expected_physical_issues=0;blocked=0;
     for(integer n=0;n<COUNT;n++) expected_valid[n]=0;
     prepare(0,mode);valid=1;
     while(returned<COUNT && cycles<50000) begin
@@ -62,6 +62,7 @@ module tb_npu_mixed_fma_word_pipeline;
       if(valid && ready) begin
         if(!gold_ready)$fatal(1,"golden backpressure");
         accepted++;
+        expected_physical_issues+=fp16 ? 4/FP16_ELEMENTS : 1;
       end
       @(negedge clk);
       output_ready=!stalls || cycles%13>=4;
@@ -69,10 +70,14 @@ module tb_npu_mixed_fma_word_pipeline;
       else valid=0;
     end
     if(returned!=COUNT)$fatal(1,"timeout returned=%0d",returned);
+    if(physical_issues!=expected_physical_issues)
+      $fatal(1,"physical issue count=%0d expected=%0d",physical_issues,expected_physical_issues);
+    if(!stalls && mode==1 && last_issue-first_issue+1!=COUNT*(4/FP16_ELEMENTS))
+      $fatal(1,"FP16 word issue rate does not match physical lanes");
     if(!stalls && mode==1 && physical_issues*100 < (last_issue-first_issue+1)*95)
       $fatal(1,"physical pipeline utilization below 95%%");
-    $display("WORD_PIPELINE mode=%0d stall=%0d logical=%0d physical=%0d issue_span=%0d cycles=%0d utilization_pct=%0d",
-      mode,stalls,returned,physical_issues,last_issue-first_issue+1,cycles,
+    $display("WORD_PIPELINE fp16_lanes=%0d mode=%0d stall=%0d logical=%0d physical=%0d issue_span=%0d cycles=%0d utilization_pct=%0d",
+      FP16_ELEMENTS,mode,stalls,returned,physical_issues,last_issue-first_issue+1,cycles,
       physical_issues*100/(last_issue-first_issue+1));
   endtask
   initial begin

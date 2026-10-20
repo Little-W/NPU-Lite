@@ -813,15 +813,19 @@ complex-task-modes:
 
 # 固定 64-bit 字接口、物理分片流水和旧四 lane 数值合同的实际对照。
 mixed-fma-word-pipeline:
-	mkdir -p $(OBJ_ROOT)
-	$(VERILATOR) $(VFLAGS) --assert -O3 -CFLAGS -O3 -j 8 \
-		--top-module tb_npu_mixed_fma_word_pipeline \
-		--Mdir $(OBJ_ROOT)/mixed-fma-word-pipeline \
-		complex/arithmetic/npu_mixed_fma_helpers_pkg.sv \
-		complex/arithmetic/npu_mixed_fma_pipeline.sv \
-		complex/arithmetic/npu_mixed_fma_word_pipeline.sv \
-		tb/tb_npu_mixed_fma_word_pipeline.sv
-	$(OBJ_ROOT)/mixed-fma-word-pipeline/Vtb_npu_mixed_fma_word_pipeline
+	@set -e; for lanes in 1 2 4; do \
+		mkdir -p $(OBJ_ROOT)/mixed-fma-word-pipeline_$$lanes; \
+		$(VERILATOR) $(VFLAGS) --assert -O3 -CFLAGS -O3 -j 8 \
+			--output-split 10000 --output-split-cfuncs 5000 \
+			--top-module tb_npu_mixed_fma_word_pipeline -GFP16_ELEMENTS=$$lanes \
+			--Mdir $(OBJ_ROOT)/mixed-fma-word-pipeline_$$lanes \
+			-MAKEFLAGS "OBJCACHE= VK_PCH_I_FAST= VK_PCH_I_SLOW=" \
+			complex/arithmetic/npu_mixed_fma_helpers_pkg.sv \
+			complex/arithmetic/npu_mixed_fma_pipeline.sv \
+			complex/arithmetic/npu_mixed_fma_word_pipeline.sv \
+			tb/tb_npu_mixed_fma_word_pipeline.sv; \
+		$(OBJ_ROOT)/mixed-fma-word-pipeline_$$lanes/Vtb_npu_mixed_fma_word_pipeline; \
+	done
 
 .PHONY: complex-field-write-contract
 complex-field-write-contract:

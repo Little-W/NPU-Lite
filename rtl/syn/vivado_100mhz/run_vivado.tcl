@@ -394,6 +394,7 @@ if {$physical_region ne ""} {
     -file [file join $build_dir physical_region_utilization.rpt]
   puts "INFO: placement region=$physical_region; clocks and timing exceptions unchanged"
 }
+set port_context [npu_ooc_apply_port_context {core_clk_i noc_clk_i reset_n}]
 place_design
 # 保留真实放置后的检查点与短路径报告，避免每次诊断都重复综合/布局，
 # 也避免只看综合估计而漏掉 BRAM 深度与跨区域布线造成的延迟。
@@ -421,6 +422,7 @@ puts $final_summary "target_period_ns=$period_ns"
 puts $final_summary "target_frequency_mhz=[expr {1000.0 / $period_ns}]"
 puts $final_summary "jobs=$jobs"
 puts $final_summary "physical_region=$physical_region"
+puts $final_summary "port_context=$port_context"
 foreach stage_name {post_synth post_route} stage_metrics \
     [list $post_synth_metrics $post_route_metrics] {
   set setup_metrics [dict get $stage_metrics setup]

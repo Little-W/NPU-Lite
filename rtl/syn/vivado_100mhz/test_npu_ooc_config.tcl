@@ -59,6 +59,15 @@ foreach value {SLR4 SLR-1 0 all} {
 }
 unset ::env(NPU_OOC_SLR)
 
+unset -nocomplain ::env(NPU_OOC_PARTPIN_SLR)
+require {[npu_ooc_apply_port_context {clk_i reset_n}] eq ""} "default port context must be unchanged"
+foreach value {SLR4 SLR-1 all {SLR0;exit}} {
+  set ::env(NPU_OOC_PARTPIN_SLR) $value
+  require {[catch {npu_ooc_apply_port_context {clk_i reset_n}}]} "invalid port context accepted"
+}
+unset ::env(NPU_OOC_PARTPIN_SLR)
+puts "PASS: OOC port context is optional and rejects invalid regions"
+
 # Parse the production scripts with Vivado commands recorded instead of run.
 # This verifies both scripts use the same pre-synthesis XDC and directive.
 foreach command {set_param create_project read_verilog opt_design report_utilization report_timing_summary report_timing write_checkpoint close_project} {
