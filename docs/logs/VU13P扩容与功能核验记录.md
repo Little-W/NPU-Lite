@@ -182,6 +182,8 @@ $$
 
 随后隔离候选的完整 `numeric-integration-test` 通过，包括 v2/v3 宽整数存取、最终 RNE、合法饱和计数、范围错误与 profile 错误分类、L1 回压。日志为 `narrow_group_integration.log`。
 
+注意随机 FP32 位模式绝大多数是非法缩放因子，不能据此声称覆盖合法配置。测试进一步穷举全部合法 `activation_shift+row_shift<=126` 与 `output_shift=0..126`，新增 1,032,256 个有效配置；总计 1,360,704 项全部通过，日志为 `scale_validation_exhaustive.log`。该扩展只增加测试，不修改 OOC 正在使用的 RTL。
+
 ### SoC 综合入口的扩容配置
 
 发现直接调用 SoC Tcl 时仍默认 1 MiB，且沿用 Artix-7 的全核 100k、计算引擎 70k LUT 预算。直接 Tcl 容量同步为 2 MiB。VU13P 的设计预算改为查询实际器件容量后，全 SoC 使用 80%、Matrix/Vector 加 Complex 使用 70%；当前器件分别为 1,382,400 与 1,209,600 LUT，为 DDR 和板级逻辑保留余量。该预算不是实际资源统计，更不代表可以忽略时序和存储组织。历史 7 Series 显式运行仍使用 100k/70k；物理资源上限、L1 全 BRAM、计算引擎与全核 LUT RAM 检查均保留。

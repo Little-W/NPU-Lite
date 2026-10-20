@@ -71,6 +71,12 @@ module tb_npu_matrix_scale_validation;
     for (int a=0; a<256; a++)
       for (int r=0; r<256; r++)
         check(a,r,126,32'((253-a-r)&255)<<23);
+    // 随机 FP32 位模式几乎都是非法 scale，不能代替合法配置的全面检查。
+    // 穷举合法 a+r<=126 和全部 output shift，指数始终处于 1..253。
+    for (int a=0; a<=126; a++)
+      for (int r=0; r<=126-a; r++)
+        for (int o=0; o<=126; o++)
+          check(a,r,o,32'(127+o-a-r)<<23);
     // 符号、非 2 次幂、次正规数、无穷和 NaN 必须保持旧拒绝行为。
     for (int sample=0; sample<262144; sample++) begin
       int unsigned a,r,o,scale_bits;
