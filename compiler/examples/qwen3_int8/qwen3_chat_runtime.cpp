@@ -99,7 +99,7 @@ __extension__ typedef unsigned __int128 WideUnsigned;
 constexpr std::size_t kTemplateHeaderBytes = 128;
 constexpr std::size_t kAlignment = 64;
 constexpr float kNegativeInfinity = -std::numeric_limits<float>::infinity();
-constexpr double kRtlClockHz = 100000000.0;
+constexpr double kRtlClockHz = 200000000.0;
 constexpr double kTargetCpuSlowdown = 500.0;
 constexpr std::string_view kQwen25DefaultSystemPrompt =
     "You are Qwen, created by Alibaba Cloud. You are a helpful assistant.";
@@ -5698,7 +5698,7 @@ public:
         const double global_slot_utilization =
             program_cycles == 0U ? 0.0 :
             100.0 * static_cast<double>(active_pe_slots) /
-                (static_cast<double>(program_cycles) * 4.0);
+                (static_cast<double>(program_cycles) * NPU_REF_MATRIX_PHYSICAL_PES);
         std::cerr
             << "QWEN_MQR4_TOKEN_PROFILE program_cycles=" << program_cycles
             << " dma_active="

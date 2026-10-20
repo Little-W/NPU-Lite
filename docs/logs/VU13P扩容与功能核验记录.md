@@ -187,3 +187,9 @@ $$
 发现直接调用 SoC Tcl 时仍默认 1 MiB，且沿用 Artix-7 的全核 100k、计算引擎 70k LUT 预算。直接 Tcl 容量同步为 2 MiB。VU13P 的设计预算改为查询实际器件容量后，全 SoC 使用 80%、Matrix/Vector 加 Complex 使用 70%；当前器件分别为 1,382,400 与 1,209,600 LUT，为 DDR 和板级逻辑保留余量。该预算不是实际资源统计，更不代表可以忽略时序和存储组织。历史 7 Series 显式运行仍使用 100k/70k；物理资源上限、L1 全 BRAM、计算引擎与全核 LUT RAM 检查均保留。
 
 远端 `test_fpga_target.tcl`、`test_soc_fpga_acceptance.tcl`、`test_npu_ooc_config.tcl` 全部通过。同步修正文档的 200 MHz/5 ns、2 MiB 和实际脚本路径，避免把历史目录名误认为当前周期。
+
+### 软件频率及利用率统计同步
+
+SoC Make 与 CPU 目标频率配置改为 200 MHz；仅修改配置值，没有改变 CPU/cache 的结构。BSP 默认 `SYSTEM_CLOCK` 改为 200 MHz，MHz 宏由该值推导，UART 分频因此使用同一频率。SoC 整轮统计工具默认改为 200 MHz，历史报告可用 `--clock-hz 100000000` 重算。CPU 参考的 RTL 周期换算同步为 200 MHz；Matrix 全程利用率分母不再硬编码旧四 PE，而读取公共 CModel 的物理 PE 常量。
+
+远端 27 项前端/整轮统计回归通过；隔离 C++ 后端以 `-O3 -Wall -Wextra -Werror -Wpedantic` 编译成功，RV64 裸机小模型重新构建成功。频率统计设置本身不构成时序通过或速度达标证据。

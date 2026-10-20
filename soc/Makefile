@@ -2,7 +2,7 @@ PROJECT_ROOT := $(abspath ..)
 VERILATOR ?= verilator
 PYTHON ?= python3
 CC ?= cc
-PIPELINE_TARGET_CLK_MHZ ?= 100
+PIPELINE_TARGET_CLK_MHZ ?= 200
 VERILATOR_BUILD_JOBS ?= 32
 VERILATOR_THREADS ?= 2
 # Optional Verilator top-module parameter overrides for controlled SoC

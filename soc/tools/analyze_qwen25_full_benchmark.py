@@ -10,7 +10,7 @@ from collections.abc import Sequence
 from pathlib import Path
 
 
-CLOCK_HZ = 100_000_000
+CLOCK_HZ = 200_000_000
 _FIELD = re.compile(r"([A-Za-z_][A-Za-z0-9_]*)=([^\s]+)")
 
 
