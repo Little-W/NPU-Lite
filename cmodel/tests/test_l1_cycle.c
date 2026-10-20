@@ -56,6 +56,16 @@ static void l1_test_inputs_default(npu_l1_cycle_inputs_t *inputs)
     }
 }
 
+/* 旧两级返回基础上的新增寄存级；不跳过最终数据或握手检查。 */
+static void l1_test_pipeline_extension(npu_l1_cycle_inputs_t *inputs,
+                                       npu_l1_cycle_outputs_t *outputs)
+{
+    uint32_t delay;
+    for (delay = 2u; delay < NPU_L1_CYCLE_READ_LATENCY; delay++) {
+        npu_l1_cycle_step(&l1_test_controller, inputs, outputs);
+    }
+}
+
 static void l1_test_put_word(uint32_t addr, uint64_t value)
 {
     uint32_t byte;
@@ -109,6 +119,7 @@ static int l1_test_single_write(uint32_t port,
 
     l1_test_inputs_default(&inputs);
     npu_l1_cycle_step(&l1_test_controller, &inputs, &outputs);
+    l1_test_pipeline_extension(&inputs, &outputs);
     L1_TEST_CHECK(outputs.write[port].rsp_valid != 0u);
     L1_TEST_CHECK(outputs.write[port].rsp_tag == tag);
     L1_TEST_CHECK(outputs.write[port].rsp_status ==
@@ -142,6 +153,7 @@ static int l1_test_single_read(uint32_t port,
 
     l1_test_inputs_default(&inputs);
     npu_l1_cycle_step(&l1_test_controller, &inputs, &outputs);
+    l1_test_pipeline_extension(&inputs, &outputs);
     L1_TEST_CHECK(outputs.read[port].rsp_valid != 0u);
     L1_TEST_CHECK(outputs.read[port].rsp_data == expected_data);
     L1_TEST_CHECK(outputs.read[port].rsp_tag == tag);
@@ -290,6 +302,7 @@ static int l1_test_signal_reset_and_write_idle(void)
     l1_test_inputs_default(&inputs);
     inputs.write[NPU_L1_WR_DMA].rsp_ready = 0u;
     npu_l1_cycle_step(&l1_test_controller, &inputs, &outputs);
+    l1_test_pipeline_extension(&inputs, &outputs);
     L1_TEST_CHECK(outputs.write[NPU_L1_WR_DMA].rsp_valid != 0u);
     L1_TEST_CHECK(outputs.write_idle == 0u);
 
@@ -343,6 +356,7 @@ static int l1_test_read_latency_and_stall(void)
     l1_test_inputs_default(&inputs);
     inputs.read[NPU_L1_RD_ME_A].rsp_ready = 0u;
     npu_l1_cycle_step(&l1_test_controller, &inputs, &outputs);
+    l1_test_pipeline_extension(&inputs, &outputs);
     L1_TEST_CHECK(outputs.read[NPU_L1_RD_ME_A].rsp_valid != 0u);
     L1_TEST_CHECK(outputs.read[NPU_L1_RD_ME_A].rsp_data ==
                   UINT64_C(0x0123456789abcdef));
@@ -455,6 +469,7 @@ static int l1_test_parallel_banks_and_priority(void)
     npu_l1_cycle_step(&l1_test_controller, &inputs, &outputs);
     l1_test_inputs_default(&inputs);
     npu_l1_cycle_step(&l1_test_controller, &inputs, &outputs);
+    l1_test_pipeline_extension(&inputs, &outputs);
     L1_TEST_CHECK(outputs.read[NPU_L1_RD_ME_A].rsp_valid != 0u);
     L1_TEST_CHECK(outputs.read[NPU_L1_RD_ME_A].rsp_data ==
                   new_value);
@@ -737,6 +752,7 @@ static int l1_test_parameter_protection_and_response_hold(void)
     l1_test_inputs_default(&inputs);
     inputs.write[NPU_L1_WR_DMA].rsp_ready = 0u;
     npu_l1_cycle_step(&l1_test_controller, &inputs, &outputs);
+    l1_test_pipeline_extension(&inputs, &outputs);
     L1_TEST_CHECK(outputs.write[NPU_L1_WR_DMA].rsp_valid != 0u);
     L1_TEST_CHECK(outputs.write[NPU_L1_WR_DMA].rsp_status ==
                   NPU_L1_STATUS_ADDR_FAULT);
@@ -829,6 +845,7 @@ static int l1_test_write_protocol_and_strobes(void)
     L1_TEST_CHECK(outputs.write[NPU_L1_WR_IVE_DST].rsp_valid == 0u);
     l1_test_inputs_default(&inputs);
     npu_l1_cycle_step(&l1_test_controller, &inputs, &outputs);
+    l1_test_pipeline_extension(&inputs, &outputs);
     L1_TEST_CHECK(outputs.write[NPU_L1_WR_IVE_DST].rsp_valid != 0u);
     L1_TEST_CHECK(outputs.write[NPU_L1_WR_IVE_DST].rsp_status ==
                   NPU_L1_STATUS_OK);
@@ -853,6 +870,7 @@ static int l1_test_write_protocol_and_strobes(void)
     npu_l1_cycle_step(&l1_test_controller, &inputs, &outputs);
     l1_test_inputs_default(&inputs);
     npu_l1_cycle_step(&l1_test_controller, &inputs, &outputs);
+    l1_test_pipeline_extension(&inputs, &outputs);
     L1_TEST_CHECK(outputs.write[NPU_L1_WR_IVE_DST].rsp_valid != 0u);
     L1_TEST_CHECK(outputs.write[NPU_L1_WR_IVE_DST].rsp_status ==
                   NPU_L1_STATUS_PORT_PROTOCOL_ERROR);
@@ -877,6 +895,7 @@ static int l1_test_write_protocol_and_strobes(void)
     npu_l1_cycle_step(&l1_test_controller, &inputs, &outputs);
     l1_test_inputs_default(&inputs);
     npu_l1_cycle_step(&l1_test_controller, &inputs, &outputs);
+    l1_test_pipeline_extension(&inputs, &outputs);
     L1_TEST_CHECK(outputs.write[NPU_L1_WR_IVE_DST].rsp_valid != 0u);
     L1_TEST_CHECK(outputs.write[NPU_L1_WR_IVE_DST].rsp_status ==
                   NPU_L1_STATUS_PORT_PROTOCOL_ERROR);
@@ -1008,6 +1027,7 @@ static int l1_test_ecc_injection_and_reset(void)
     L1_TEST_CHECK(outputs.ecc_uncorrectable_pulse == 0u);
     l1_test_inputs_default(&inputs);
     npu_l1_cycle_step(&l1_test_controller, &inputs, &outputs);
+    l1_test_pipeline_extension(&inputs, &outputs);
     L1_TEST_CHECK(outputs.read[NPU_L1_RD_CME_SRC0].rsp_valid != 0u);
     L1_TEST_CHECK(outputs.read[NPU_L1_RD_CME_SRC0].rsp_data ==
                   value0);
@@ -1031,6 +1051,7 @@ static int l1_test_ecc_injection_and_reset(void)
     l1_test_inputs_default(&inputs);
     inputs.read[NPU_L1_RD_CME_SRC0].rsp_ready = 0u;
     npu_l1_cycle_step(&l1_test_controller, &inputs, &outputs);
+    l1_test_pipeline_extension(&inputs, &outputs);
     L1_TEST_CHECK(outputs.read[NPU_L1_RD_CME_SRC0].rsp_valid != 0u);
     L1_TEST_CHECK(outputs.read[NPU_L1_RD_CME_SRC0].rsp_status ==
                   NPU_L1_STATUS_ECC_UNCORRECTABLE);
@@ -1102,6 +1123,7 @@ static int l1_test_ecc_injection_and_reset(void)
     npu_l1_cycle_step(&l1_test_controller, &inputs, &outputs);
     l1_test_inputs_default(&inputs);
     npu_l1_cycle_step(&l1_test_controller, &inputs, &outputs);
+    l1_test_pipeline_extension(&inputs, &outputs);
     L1_TEST_CHECK(outputs.read[NPU_L1_RD_CME_SRC0].rsp_valid != 0u);
     L1_TEST_CHECK(outputs.read[NPU_L1_RD_CME_SRC0].rsp_status ==
                   NPU_L1_STATUS_OK);
@@ -1144,6 +1166,7 @@ static int l1_test_multiple_ecc_events(void)
     l1_test_inputs_default(&inputs);
     npu_l1_cycle_step(
         &l1_test_controller, &inputs, &outputs);
+    l1_test_pipeline_extension(&inputs, &outputs);
     L1_TEST_CHECK(
         outputs.read[NPU_L1_RD_ME_A].rsp_valid != 0u);
     L1_TEST_CHECK(
@@ -1279,6 +1302,7 @@ static int l1_test_bad_read_request(void)
     npu_l1_cycle_step(&l1_test_controller, &inputs, &outputs);
     l1_test_inputs_default(&inputs);
     npu_l1_cycle_step(&l1_test_controller, &inputs, &outputs);
+    l1_test_pipeline_extension(&inputs, &outputs);
     L1_TEST_CHECK(outputs.read[NPU_L1_RD_DEBUG].rsp_valid != 0u);
     L1_TEST_CHECK(outputs.read[NPU_L1_RD_DEBUG].rsp_status ==
                   NPU_L1_STATUS_PORT_PROTOCOL_ERROR);

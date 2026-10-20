@@ -226,16 +226,18 @@ static uint8_t npu_l1_pipe_can_accept(
     const npu_l1_cycle_inputs_t *inputs,
     uint32_t port)
 {
-    const npu_l1_cycle_read_pipe_t *stage0 =
-        &controller->read_pipe[port][0];
-    const npu_l1_cycle_read_pipe_t *stage1 =
-        &controller->read_pipe[port][1];
-    uint8_t stage0_will_be_free =
-        stage0->valid == 0u ||
-        (stage0->valid != 0u &&
-         inputs->read[port].rsp_ready != 0u);
+    uint32_t stage;
 
-    return stage1->valid == 0u || stage0_will_be_free != 0u;
+    /* 任一空级或输出握手都能逐级腾出末级，保持每拍接收一项。 */
+    if (inputs->read[port].rsp_ready != 0u) {
+        return 1u;
+    }
+    for (stage = 0u; stage < NPU_L1_CYCLE_READ_LATENCY; stage++) {
+        if (controller->read_pipe[port][stage].valid == 0u) {
+            return 1u;
+        }
+    }
+    return 0u;
 }
 
 static uint8_t npu_l1_read_request_slot_free(
@@ -307,7 +309,7 @@ static void npu_l1_finish_write(
 {
     state->active = 0u;
     state->wait_cycles = 0u;
-    state->completion_pending = 1u;
+    state->completion_pending = NPU_L1_CYCLE_READ_LATENCY - 1u;
     state->completion_tag = state->tag;
     state->completion_status = status;
 }
@@ -740,8 +742,6 @@ void npu_l1_cycle_step(npu_l1_cycle_t *controller,
             &controller->read_state[port];
         npu_l1_cycle_read_pipe_t *stage0 =
             &controller->read_pipe[port][0];
-        npu_l1_cycle_read_pipe_t *stage1 =
-            &controller->read_pipe[port][1];
         uint8_t response_handshake =
             stage0->valid != 0u &&
             inputs->read[port].rsp_ready != 0u;
@@ -788,12 +788,18 @@ void npu_l1_cycle_step(npu_l1_cycle_t *controller,
                 controller, port, &new_read_payload[port]);
         }
 
-        if (stage0->valid == 0u && stage1->valid != 0u) {
-            *stage0 = *stage1;
-            stage1->valid = 0u;
+        /* 从出口向入口移动，每个数据每拍最多跨过一个寄存级。 */
+        for (index = 0u; index + 1u < NPU_L1_CYCLE_READ_LATENCY; index++) {
+            npu_l1_cycle_read_pipe_t *dst = &controller->read_pipe[port][index];
+            npu_l1_cycle_read_pipe_t *src = &controller->read_pipe[port][index + 1u];
+            if (dst->valid == 0u && src->valid != 0u) {
+                *dst = *src;
+                src->valid = 0u;
+            }
         }
         if (new_read_payload[port].valid != 0u) {
-            *stage1 = new_read_payload[port];
+            controller->read_pipe[port][NPU_L1_CYCLE_READ_LATENCY - 1u] =
+                new_read_payload[port];
         }
 
         if (read_candidate[port] < 0 &&
@@ -812,7 +818,8 @@ void npu_l1_cycle_step(npu_l1_cycle_t *controller,
     /*
      * Retire an existing response and move a completion that was already
      * pending at cycle start. A completion created below is therefore
-     * visible exactly two cycles after its final data handshake.
+     * visible three cycles after its final data handshake, matching the
+     * registered RAM return and completion tag.
      */
     for (port = 0u; port < NPU_L1_WRITE_PORT_COUNT; port++) {
         npu_l1_cycle_write_state_t *state =
@@ -822,8 +829,10 @@ void npu_l1_cycle_step(npu_l1_cycle_t *controller,
             inputs->write[port].rsp_ready != 0u) {
             state->response_valid = 0u;
         }
-        if (completion_before[port] != 0u &&
-            state->response_valid == 0u) {
+        if (completion_before[port] > 1u) {
+            state->completion_pending--;
+        } else if (completion_before[port] == 1u &&
+                   state->response_valid == 0u) {
             state->response_valid = 1u;
             state->response_tag = state->completion_tag;
             state->response_status = state->completion_status;

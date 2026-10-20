@@ -1,9 +1,13 @@
 `timescale 1ns/1ps
 
-module tb_npu_matrix_direct_l1 #(parameter int unsigned BANKS=4);
+module tb_npu_matrix_direct_l1 #(
+  parameter int unsigned BANKS=4,
+  parameter int unsigned PHYSICAL_PE_COUNT=4
+);
   import npu_engine_pkg::*;
 
   localparam int unsigned CLIENTS = 2;
+  localparam int unsigned PHASES = 16 / PHYSICAL_PE_COUNT;
   localparam int unsigned L1_BYTES = 64 * 1024;
   localparam int unsigned A_BASE = 'h1000;
   localparam int unsigned B_BASE = 'h4000;
@@ -30,7 +34,7 @@ module tb_npu_matrix_direct_l1 #(parameter int unsigned BANKS=4);
   logic direct_req_valid;
   logic direct_req_ready;
   logic direct_req_write;
-  logic [19:0] direct_req_addr;
+  logic [20:0] direct_req_addr;
   logic [63:0] direct_req_wdata;
   logic [7:0] direct_req_wstrb;
   logic direct_rsp_valid;
@@ -41,7 +45,7 @@ module tb_npu_matrix_direct_l1 #(parameter int unsigned BANKS=4);
   logic bfm_req_valid;
   logic bfm_req_ready;
   logic bfm_req_write;
-  logic [19:0] bfm_req_addr;
+  logic [20:0] bfm_req_addr;
   logic [63:0] bfm_req_wdata;
   logic [7:0] bfm_req_wstrb;
   logic bfm_rsp_valid;
@@ -65,9 +69,9 @@ module tb_npu_matrix_direct_l1 #(parameter int unsigned BANKS=4);
   logic panel_req_b_only;
   logic panel_req_compact_a;
   logic [1:0] panel_req_dtype;
-  logic [19:0] panel_req_a_base;
-  logic [19:0] panel_req_b_base;
-  logic [19:0] panel_req_c_base;
+  logic [20:0] panel_req_a_base;
+  logic [20:0] panel_req_b_base;
+  logic [20:0] panel_req_c_base;
   logic [14:0] panel_req_group;
   logic [2:0] panel_req_pair;
   logic [16*64-1:0] panel_req_wdata;
@@ -152,7 +156,7 @@ module tb_npu_matrix_direct_l1 #(parameter int unsigned BANKS=4);
 
   task automatic l1_access(
     input logic write_access,
-    input logic [19:0] address,
+    input logic [20:0] address,
     input logic [63:0] write_data,
     output logic [63:0] read_data
   );
@@ -175,7 +179,7 @@ module tb_npu_matrix_direct_l1 #(parameter int unsigned BANKS=4);
   endtask
 
   task automatic l1_write_word(
-    input logic [19:0] address,
+    input logic [20:0] address,
     input logic [63:0] data
   );
     logic [63:0] unused_read_data;
@@ -183,7 +187,7 @@ module tb_npu_matrix_direct_l1 #(parameter int unsigned BANKS=4);
   endtask
 
   task automatic l1_read_word(
-    input logic [19:0] address,
+    input logic [20:0] address,
     output logic [63:0] data
   );
     l1_access(1'b0, address, 64'd0, data);
@@ -213,7 +217,7 @@ module tb_npu_matrix_direct_l1 #(parameter int unsigned BANKS=4);
         a_word = '0;
         if (word == 0)
           a_word[7:0] = 8'(a_value_k1);
-        l1_write_word(20'(A_BASE + word * 8), a_word);
+        l1_write_word(21'(A_BASE + word * 8), a_word);
       end
       for (integer word = 0; word < 8; word++) begin
         b_word = '0;
@@ -223,7 +227,7 @@ module tb_npu_matrix_direct_l1 #(parameter int unsigned BANKS=4);
             b_word[byte_lane*8 +: 8] = 8'(b_value_k1);
           end
         end
-        l1_write_word(20'(B_BASE + word * 8), b_word);
+        l1_write_word(21'(B_BASE + word * 8), b_word);
       end
       for (integer pair = 0; pair < 8; pair++) begin
         c_word = '0;
@@ -231,7 +235,7 @@ module tb_npu_matrix_direct_l1 #(parameter int unsigned BANKS=4);
           seed = 101 + pair * 2 + lane;
           c_word[lane*32 +: 32] = 32'(seed);
         end
-        l1_write_word(20'(C_BASE + pair * 8), c_word);
+        l1_write_word(21'(C_BASE + pair * 8), c_word);
       end
 
       desc = '0;
@@ -296,7 +300,7 @@ module tb_npu_matrix_direct_l1 #(parameter int unsigned BANKS=4);
                issue_count - issues_before);
 
       for (integer pair = 0; pair < 8; pair++) begin
-        l1_read_word(20'(C_BASE + pair * 8), read_data);
+        l1_read_word(21'(C_BASE + pair * 8), read_data);
         for (integer lane = 0; lane < 2; lane++) begin
           seed = 101 + pair * 2 + lane;
           b_value_k1 = ((pair * 2 + lane) * 3 + 1) % 9 - 4;
@@ -314,7 +318,7 @@ module tb_npu_matrix_direct_l1 #(parameter int unsigned BANKS=4);
 
   assign l1_req_valid = {direct_req_valid, bfm_req_valid};
   assign l1_req_write = {direct_req_write, bfm_req_write};
-  assign l1_req_addr = {{1'b0, direct_req_addr}, {1'b0, bfm_req_addr}};
+  assign l1_req_addr = {direct_req_addr, bfm_req_addr};
   assign l1_req_wdata = {direct_req_wdata, bfm_req_wdata};
   assign l1_req_wstrb = {direct_req_wstrb, bfm_req_wstrb};
   assign l1_rsp_ready = {direct_rsp_ready, 1'b1};
@@ -368,7 +372,7 @@ module tb_npu_matrix_direct_l1 #(parameter int unsigned BANKS=4);
     .panel_write_pending_o()
   );
 
-  npu_matrix_direct_array_engine dut (
+  npu_matrix_direct_array_engine #(.PHYSICAL_PE_COUNT(PHYSICAL_PE_COUNT)) dut (
     .result_only_i(1'b0),
     .clk_i(clk),
     .reset_n(reset_n),
@@ -519,10 +523,10 @@ module tb_npu_matrix_direct_l1 #(parameter int unsigned BANKS=4);
     end
 
     for (integer group_index = 0; group_index < GROUPS; group_index++) begin
-      l1_write_word(20'(A_BASE + group_index * 128),
+      l1_write_word(21'(A_BASE + group_index * 128),
                     packed_a_word(group_index));
       for (integer k_lane = 0; k_lane < 8; k_lane++)
-        l1_write_word(20'(B_BASE + group_index * 64 + k_lane * 8),
+        l1_write_word(21'(B_BASE + group_index * 64 + k_lane * 8),
                       packed_b_word(group_index, k_lane));
     end
 
@@ -581,20 +585,20 @@ module tb_npu_matrix_direct_l1 #(parameter int unsigned BANKS=4);
              GROUPS);
     if (issue_count != GROUPS)
       $fatal(1, "array issues=%0d expected=%0d", issue_count, GROUPS);
-    // Four physical PEs perform 8x16 W4A8 products in four cycles.
+    // 每个逻辑步的物理阶段数由本测试显式选择的 PE 数确定。
     // Command-FIFO issue distance is not physical PE utilization: use the
     // independent MAC/slot bound and allow only bounded tail-response delay.
     if (last_issue_cycle - first_issue_cycle + 1 < GROUPS ||
         last_issue_cycle - first_issue_cycle + 1 >
           dut.u_datapath.compute_window_cycles_o)
       $fatal(1, "logical issue span outside physical window");
-    if (dut.u_datapath.compute_window_cycles_o < 64'(GROUPS * 4) ||
+    if (dut.u_datapath.compute_window_cycles_o < 64'(GROUPS * PHASES) ||
         dut.u_datapath.compute_window_cycles_o >
-          64'(GROUPS * 4 + (tail_rsp_delay_enabled ? 4 : 0) + 1) ||
+          64'(GROUPS * PHASES + (tail_rsp_delay_enabled ? 4 : 0) + 1) ||
         dut.u_datapath.active_step_cycles_o != 64'(GROUPS))
       $fatal(1, "compute counters window=%0d active=%0d min_window=%0d",
              dut.u_datapath.compute_window_cycles_o,
-             dut.u_datapath.active_step_cycles_o, GROUPS * 4);
+             dut.u_datapath.active_step_cycles_o, GROUPS * PHASES);
     // The counter includes one final registered drain cycle in both geometries.
     // Preserve the exact geometry-specific bound and independently require
     // at least 95% physical PE utilization, including the delayed-tail case.
@@ -603,14 +607,14 @@ module tb_npu_matrix_direct_l1 #(parameter int unsigned BANKS=4);
       $fatal(1, "physical PE utilization below 95 percent");
     if (dut.u_datapath.active_pe_slots_o != GROUPS * N_SIZE ||
         dut.u_datapath.available_pe_slots_o !=
-          dut.u_datapath.compute_window_cycles_o * 4)
+          dut.u_datapath.compute_window_cycles_o * PHYSICAL_PE_COUNT)
       $fatal(1, "PE slots active=%0d available=%0d window=%0d",
              dut.u_datapath.active_pe_slots_o,
              dut.u_datapath.available_pe_slots_o,
              dut.u_datapath.compute_window_cycles_o);
 
     for (integer col = 0; col < N_SIZE; col += 2) begin
-      l1_read_word(20'(C_BASE + (col / 2) * 128), read_data);
+      l1_read_word(21'(C_BASE + (col / 2) * 128), read_data);
       for (integer pair_lane = 0; pair_lane < 2; pair_lane++) begin
         expected = 0;
         for (integer k = 0; k < K_SIZE; k++)

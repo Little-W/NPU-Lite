@@ -13,7 +13,7 @@ extern "C" {
 #define NPU_L1_CYCLE_WORDS \
     (NPU_L1_CYCLE_BYTES / NPU_L1_CYCLE_WORD_BYTES)
 #define NPU_L1_CYCLE_BANKS 16u
-#define NPU_L1_CYCLE_READ_LATENCY 2u
+#define NPU_L1_CYCLE_READ_LATENCY 3u
 #define NPU_L1_CYCLE_STARVE_LIMIT 64u
 #define NPU_L1_CYCLE_MAX_BEATS 256u
 #define NPU_L1_CYCLE_TAG_MASK 0x0fffu
@@ -176,6 +176,7 @@ typedef struct {
     uint32_t base_addr;
     uint32_t wait_cycles;
 
+    /* 完成寄存级的剩余拍数；非零时写端口仍忙。 */
     uint8_t completion_pending;
     uint16_t completion_tag;
     uint8_t completion_status;

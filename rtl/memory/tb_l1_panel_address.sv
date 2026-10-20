@@ -43,7 +43,7 @@ module tb_l1_panel_address #(
     end while (!ready);
     @(negedge clk);
     valid = 0;
-    for (int cycle = 0; cycle < 12 && !rsp_valid; cycle++) begin
+    for (int cycle = 0; cycle < 32 && !rsp_valid; cycle++) begin
       if (expected != NPU_L1_OK && (|dut.bank_read_enable || |dut.bank_write_enable))
         $fatal(1, "invalid panel touched a RAM bank");
       @(negedge clk);
@@ -73,7 +73,7 @@ module tb_l1_panel_address #(
     @(negedge clk);
   endtask
 
-  task automatic check_panel_backpressure_holds_ram_output;
+  task automatic check_panel_backpressure_allows_ordinary_read;
     logic [2047:0] held_panel_data;
     logic [2:0] held_status;
     logic ordinary_completed;
@@ -94,9 +94,8 @@ module tb_l1_panel_address #(
       held_status = status;
       ordinary_completed = 0;
 
-      // Queue an ordinary read while the panel consumer is stalled.  The
-      // request may enter its two-entry queue, but it must not overwrite the
-      // BRAM output registers that currently carry the panel response.
+      // 面板等待下游时，普通读仍须完成；返回 FIFO 保留面板数据，
+      // 不能依赖暂停整个 BRAM 读口来维持已发出的面板。
       normal_valid = 1;
       normal_write = 0;
       normal_addr = 21'h2000;
@@ -104,13 +103,11 @@ module tb_l1_panel_address #(
       do @(posedge clk); while (!normal_ready);
       @(negedge clk);
       normal_valid = 0;
-      repeat (3) begin
+      repeat (12) begin
         if (!rsp_valid || panel_rdata !== held_panel_data ||
             status !== held_status)
           $fatal(1, "panel response changed under backpressure");
         if (normal_rsp_valid) begin
-          if (BANKS != 4)
-            $fatal(1, "ordinary read overwrote a stalled panel response");
           if (normal_status != NPU_L1_OK || normal_rdata !== pattern(21'h2000))
             $fatal(1, "ordinary read corrupted the registered panel response");
           ordinary_completed = 1;
@@ -118,6 +115,8 @@ module tb_l1_panel_address #(
         @(negedge clk);
       end
 
+      if (!ordinary_completed)
+        $fatal(1, "ordinary read did not overlap buffered panel response");
       rsp_ready = 1;
       @(posedge clk);
       @(negedge clk);
@@ -221,7 +220,7 @@ module tb_l1_panel_address #(
       normal_access(1, 21'h2000 + 21'(word_index*8), pattern(21'h2000 + 21'(word_index*8)));
       normal_access(1, 21'h4000 + 21'(word_index*8), pattern(21'h4000 + 21'(word_index*8)));
     end
-    check_panel_backpressure_holds_ram_output();
+    check_panel_backpressure_allows_ordinary_read();
     for (int start_bank = 0; start_bank < 16; start_bank++) begin
       for (int mode = 0; mode < 3; mode++) begin
         write_access = 0;
