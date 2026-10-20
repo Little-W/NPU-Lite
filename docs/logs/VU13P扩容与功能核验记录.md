@@ -195,3 +195,7 @@ $$
 SoC Make 与 CPU 目标频率配置改为 200 MHz；仅修改配置值，没有改变 CPU/cache 的结构。BSP 默认 `SYSTEM_CLOCK` 改为 200 MHz，MHz 宏由该值推导，UART 分频因此使用同一频率。SoC 整轮统计工具默认改为 200 MHz，历史报告可用 `--clock-hz 100000000` 重算。CPU 参考的 RTL 周期换算同步为 200 MHz；Matrix 全程利用率分母不再硬编码旧四 PE，而读取公共 CModel 的物理 PE 常量。
 
 远端 27 项前端/整轮统计回归通过；隔离 C++ 后端以 `-O3 -Wall -Wextra -Werror -Wpedantic` 编译成功，RV64 裸机小模型重新构建成功。频率统计设置本身不构成时序通过或速度达标证据。
+
+使用窄指数校验 RTL 和最新频率配置，重新构建整个 Verilator SoC 后，小模型再次通过：`cycles=275059 accepted=8 dma_done=4 matrix_done=1`，256 个 W4A8 输出均正确。日志为 `clock200_soc_smoke.log`；此测试仍没有启用 DDR 时序，不将它计为整模型速度结果。
+
+窄指数版本的完整 OOC 已在远端以两线程、5 ns、全器件可放置配置运行，日志为 `narrow_ooc_53edc10.log`，最终报告目录为 `narrow_ooc_53edc10/`。另外两个 `bfaba61` RTL 的 SLR0/不限区域运行保留为物理放置对照；它们不能替代窄指数版本的最终验收。
