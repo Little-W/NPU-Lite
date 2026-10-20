@@ -2389,6 +2389,12 @@ static npu_status_t npu_matrix_mqr4_read_fixed_format(
     return NPU_STATUS_BAD_DESC;
 }
 
+/* Exact hardware contract: positive normalized Q31 with 24 significant bits. */
+static int npu_matrix_mqr4_multiplier_valid(uint32_t multiplier)
+{
+    return (multiplier & UINT32_C(0xc000007f)) == UINT32_C(0x40000000);
+}
+
 static npu_status_t npu_matrix_mqr4_read_fixed_entry(
     const npu_model_t *model, const npu_matrix_mqr4_desc_t *desc,
     const npu_matrix_mqr4_fixed_format_t *format,
@@ -2456,15 +2462,26 @@ static npu_status_t npu_matrix_mqr4_read_fixed_entry(
             ? (int8_t)(-1 - (int32_t)(0xffu - raw_zero))
             : (int8_t)raw_zero;
     }
-    if (entry->multiplier <= 0 || entry->shift == 0u || entry->shift > 63u ||
+    if (!npu_matrix_mqr4_multiplier_valid((uint32_t)entry->multiplier) || entry->shift == 0u || entry->shift > 63u ||
         entry->zero_point < -8 || entry->zero_point > 7) {
         return NPU_STATUS_BAD_DESC;
     }
     return NPU_STATUS_SUCCESS;
 }
 
+static void npu_matrix_numeric_event(npu_model_t *model, uint8_t category)
+{
+    npu_numeric_event_t event = {0};
+    event.engine = NPU_ENGINE_MATRIX;
+    event.command_id = model->numeric_command_id;
+    event.saturations = category == NPU_NUMERIC_SATURATION;
+    event.overflow = category == NPU_NUMERIC_OVERFLOW;
+    event.invalid_scale = category == NPU_NUMERIC_INVALID_SCALE;
+    npu_numeric_record(&model->numeric, &event);
+}
+
 static npu_status_t npu_matrix_mqr4_tiled_validate(
-    const npu_model_t *model, const npu_matrix_mqr4_desc_t *desc)
+    npu_model_t *model, const npu_matrix_mqr4_desc_t *desc)
 {
     uint32_t word[16];
     uint32_t group_count;
@@ -2574,7 +2591,11 @@ static npu_status_t npu_matrix_mqr4_tiled_validate(
         status = npu_matrix_mqr4_read_fixed_entry(
             model, desc, &format, index / desc->tile_columns,
             desc->tile_column_base + index % desc->tile_columns, &entry);
-        if (status != NPU_STATUS_SUCCESS) return status;
+        if (status != NPU_STATUS_SUCCESS) {
+            if (status == NPU_STATUS_BAD_DESC)
+                npu_matrix_numeric_event(model, NPU_NUMERIC_INVALID_SCALE);
+            return status;
+        }
     }
     return npu_matrix_mqr4_state_check(model, desc);
 }
@@ -2624,7 +2645,7 @@ static npu_status_t npu_matrix_mqr4_direct_fixed_entry(
             ? (int8_t)(-1 - (int32_t)(0xffu - raw_zero))
             : (int8_t)raw_zero;
     }
-    if (entry->multiplier <= 0 || entry->shift == 0u ||
+    if (!npu_matrix_mqr4_multiplier_valid((uint32_t)entry->multiplier) || entry->shift == 0u ||
         entry->shift > 63u || entry->zero_point < -8 ||
         entry->zero_point > 7) {
         return NPU_STATUS_BAD_DESC;
@@ -3229,9 +3250,11 @@ static npu_status_t npu_matrix_mqr4_tiled_reduce(
     activation_multiplier = npu_matrix_u32_as_i32(activation_multiplier_raw);
     status = npu_memory_read_u8(
         model, NPU_SPACE_L1, desc->state.addr + 28u, &activation_shift);
-    if (status != NPU_STATUS_SUCCESS || activation_multiplier <= 0 ||
+    if (status != NPU_STATUS_SUCCESS) return status;
+    if (!npu_matrix_mqr4_multiplier_valid(activation_multiplier_raw) ||
         activation_shift == 0u || activation_shift > 63u ||
         (uint32_t)row_shift + activation_shift > 126u) {
+        npu_matrix_numeric_event(model, NPU_NUMERIC_INVALID_SCALE);
         return NPU_STATUS_BAD_DESC;
     }
     if (maximum > (((npu_matrix_mqr4_uwide_t)1u << 127u) - 1u)) {
@@ -3304,6 +3327,7 @@ static npu_status_t npu_matrix_mqr4_tiled_final(
     uint8_t row_shift;
     uint8_t output_shift;
     uint8_t activation_shift;
+    int16_t output_codes[16];
     npu_status_t status;
 
     status = npu_matrix_mqr4_state_u32(
@@ -3336,10 +3360,12 @@ static npu_status_t npu_matrix_mqr4_tiled_final(
     activation_multiplier = npu_matrix_u32_as_i32(activation_multiplier_raw);
     status = npu_memory_read_u8(
         model, NPU_SPACE_L1, desc->state.addr + 28u, &activation_shift);
-    if (status != NPU_STATUS_SUCCESS || activation_multiplier <= 0 ||
+    if (status != NPU_STATUS_SUCCESS) return status;
+    if (!npu_matrix_mqr4_multiplier_valid(activation_multiplier_raw) ||
         activation_shift == 0u || activation_shift > 63u ||
         output_shift > 126u ||
         (uint32_t)row_shift + activation_shift > 126u) {
+        npu_matrix_numeric_event(model, NPU_NUMERIC_INVALID_SCALE);
         return NPU_STATUS_BAD_DESC;
     }
     status = npu_matrix_mqr4_read_float(
@@ -3349,6 +3375,7 @@ static npu_status_t npu_matrix_mqr4_tiled_final(
         *output_scale_out != (float)ldexp(
             1.0, (int)output_shift -
                  ((int)row_shift + (int)activation_shift))) {
+        npu_matrix_numeric_event(model, NPU_NUMERIC_INVALID_SCALE);
         return NPU_STATUS_BAD_DESC;
     }
     for (column = desc->tile_column_base;
@@ -3366,21 +3393,34 @@ static npu_status_t npu_matrix_mqr4_tiled_final(
             model, NPU_SPACE_L1,
             desc->common_shifts.addr + local_column,
             &common_shift);
-        if (status != NPU_STATUS_SUCCESS || common_shift > row_shift) {
-            return NPU_STATUS_BAD_DESC;
-        }
+        if (status != NPU_STATUS_SUCCESS) return status;
+        /* Match the signed64 accumulator and <=15-bit left alignment in RTL. */
+        if (common_shift > row_shift || (uint32_t)row_shift - common_shift > 15u ||
+            raw < (npu_matrix_mqr4_wide_t)INT64_MIN ||
+            raw > (npu_matrix_mqr4_wide_t)INT64_MAX)
+            return NPU_STATUS_NUMERIC_EXCEPTION;
         status = npu_matrix_mqr4_shift_left(
             raw, row_shift - common_shift, &aligned);
         if (status != NPU_STATUS_SUCCESS) return status;
+        if (aligned < (npu_matrix_mqr4_wide_t)INT64_MIN ||
+            aligned > (npu_matrix_mqr4_wide_t)INT64_MAX)
+            return NPU_STATUS_NUMERIC_EXCEPTION;
         status = npu_matrix_mqr4_mul_positive(
             aligned, (uint32_t)activation_multiplier, &aligned);
         if (status != NPU_STATUS_SUCCESS) return status;
         rounded = npu_matrix_mqr4_round_shift(aligned, output_shift);
         code = rounded < -32768 ? -32768
             : rounded > 32767 ? 32767 : (int32_t)rounded;
-        status = npu_memory_write_i16(
-            model, desc->output.space,
-            desc->output.addr + (uint64_t)local_column * 2u, code);
+        output_codes[local_column] = (int16_t)code;
+        if (rounded < -32768 || rounded > 32767) {
+            npu_matrix_numeric_event(model, NPU_NUMERIC_SATURATION);
+            model->perf.int_saturate_count++;
+        }
+    }
+    /* RTL computes all tile codes before its first output store. */
+    for (column = 0u; column < desc->tile_columns; column++) {
+        status = npu_memory_write_i16(model, desc->output.space,
+            desc->output.addr + (uint64_t)column * 2u, output_codes[column]);
         if (status != NPU_STATUS_SUCCESS) return status;
         (*progress)++;
     }
@@ -3429,7 +3469,11 @@ npu_status_t npu_matrix_mqr4_tiled_execute(
         status = npu_matrix_mqr4_tiled_final(
             model, desc, &row_shift, &output_shift, &output_scale, progress);
     }
-    if (status != NPU_STATUS_SUCCESS) return status;
+    if (status != NPU_STATUS_SUCCESS) {
+        if (status == NPU_STATUS_NUMERIC_EXCEPTION)
+            npu_matrix_numeric_event(model, NPU_NUMERIC_OVERFLOW);
+        return status;
+    }
     trace->activation_scale = activation_scale;
     trace->output_scale = output_scale;
     trace->row_shift = row_shift;

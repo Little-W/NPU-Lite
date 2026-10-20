@@ -1300,6 +1300,7 @@ static void single_build_perf(
 static void single_capture_functional_perf(
     npu_single_core_cycle_t *top)
 {
+    uint32_t category;
     const npu_perf_t *now = &top->functional_model->perf;
     const npu_perf_t *before = &top->last_functional_perf;
 
@@ -1316,6 +1317,25 @@ static void single_capture_functional_perf(
             before->all_mask_row_count;
     }
     top->last_functional_perf = *now;
+    for (category = 0u; category < 3u; category++) {
+        npu_numeric_state_t *numeric = &top->functional_model->numeric;
+        uint64_t delta = numeric->emitted[category] -
+            top->last_functional_numeric.emitted[category];
+        npu_numeric_event_t *event = &top->pending_numeric[category];
+        if (delta != 0u) {
+            uint16_t identity = numeric->pending_count[category] != 0u
+                ? numeric->pending_first_command[category] : numeric->last_command[category];
+            event->engine = (uint8_t)(identity >> 12u);
+            event->command_id = identity & 4095u;
+            if (category == 0u)
+                event->saturations = delta > UINT32_MAX ? UINT32_MAX : (uint32_t)delta;
+            else if (category == 1u)
+                event->overflow = delta > UINT32_MAX ? UINT32_MAX : (uint32_t)delta;
+            else event->invalid_scale = delta > UINT32_MAX ? UINT32_MAX : (uint32_t)delta;
+        }
+        numeric->pending_count[category] = 0u;
+    }
+    top->last_functional_numeric = top->functional_model->numeric;
 }
 
 static void single_set_mif_task_identity(
@@ -1375,6 +1395,9 @@ static void single_build_lsc_inputs(
 
     (void)memset(inputs, 0, sizeof(*inputs));
     inputs->reset_n = reset_n;
+    inputs->numeric_event = top->pending_numeric[0];
+    inputs->numeric_overflow_event = top->pending_numeric[1];
+    inputs->numeric_scale_event = top->pending_numeric[2];
     inputs->reg_req_valid = system->reg_req_valid_o;
     inputs->reg_req_write = system->reg_req_write_o;
     inputs->reg_req_space = system->reg_req_space_o;
@@ -2200,6 +2223,9 @@ npu_status_t npu_single_core_cycle_init(
         }
     }
     top->last_functional_perf = functional_model->perf;
+    top->last_functional_numeric = functional_model->numeric;
+    (void)memset(functional_model->numeric.pending_count, 0,
+                 sizeof(functional_model->numeric.pending_count));
     top->initialized = 1u;
     return NPU_STATUS_SUCCESS;
 }
@@ -2283,6 +2309,10 @@ void npu_single_core_cycle_reset(
                  sizeof(top->last_engine_confirmed));
     top->last_functional_perf =
         top->functional_model->perf;
+    top->last_functional_numeric = top->functional_model->numeric;
+    (void)memset(top->functional_model->numeric.pending_count, 0,
+                 sizeof(top->functional_model->numeric.pending_count));
+    (void)memset(top->pending_numeric, 0, sizeof(top->pending_numeric));
     top->pending_int_saturate_count = 0u;
     top->pending_all_mask_row_count = 0u;
     top->core_cycle = 0u;
@@ -2382,6 +2412,8 @@ void npu_single_core_cycle_core_tick(
         npu_model_reset(top->functional_model);
         top->last_functional_perf =
             top->functional_model->perf;
+        top->last_functional_numeric = top->functional_model->numeric;
+        (void)memset(top->pending_numeric, 0, sizeof(top->pending_numeric));
         top->pending_int_saturate_count = 0u;
         top->pending_all_mask_row_count = 0u;
         top->last_wdt_timeout_level = 0u;
@@ -2786,6 +2818,7 @@ void npu_single_core_cycle_core_tick(
         &top->lsc, &lsc_inputs, &ignored_lsc);
     top->pending_int_saturate_count = 0u;
     top->pending_all_mask_row_count = 0u;
+    (void)memset(top->pending_numeric, 0, sizeof(top->pending_numeric));
     single_capture_functional_perf(top);
     npu_gc_axi_cycle_step(
         &top->gc_axi, &gc_axi_inputs, &ignored_gc_axi);

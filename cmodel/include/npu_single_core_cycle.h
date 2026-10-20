@@ -205,6 +205,8 @@ typedef struct {
     npu_mif_cycle_outputs_t last_mif;
     npu_lsc_cycle_outputs_t last_lsc;
     npu_perf_t last_functional_perf;
+    npu_numeric_state_t last_functional_numeric;
+    npu_numeric_event_t pending_numeric[3];
     uint64_t pending_int_saturate_count;
     uint64_t pending_all_mask_row_count;
 

@@ -325,6 +325,61 @@ static int lsc_test_external_errors(void)
     return 0;
 }
 
+static int lsc_test_numeric(void)
+{
+    npu_lsc_cycle_config_t config;
+    npu_lsc_cycle_t model;
+    npu_lsc_cycle_inputs_t inputs = {0};
+    npu_lsc_cycle_outputs_t outputs = {0};
+    uint64_t value;
+    npu_lsc_cycle_config_reference(&config);
+    npu_lsc_cycle_init(&model, &config);
+    inputs.reset_n = 1u;
+    lsc_set_idle(&inputs, 1u);
+    inputs.numeric_event.engine = 2u;
+    inputs.numeric_event.command_id = 0x123u;
+    inputs.numeric_event.saturations = 3u;
+    npu_lsc_cycle_step(&model, &inputs, &outputs);
+    (void)memset(&inputs.numeric_event, 0, sizeof(inputs.numeric_event));
+    TEST_CHECK(lsc_read(&model, &inputs, &outputs, 0u,
+        NPU_LSC_REG_NUMERIC_SAT_COUNT, &value) == NPU_LSC_REG_OKAY);
+    TEST_CHECK(value == 3u);
+    TEST_CHECK(model.numeric.status == NPU_NUMERIC_SATURATION);
+    TEST_CHECK(model.numeric.first_command[0] == 0x2123u);
+    TEST_CHECK(lsc_write(&model, &inputs, &outputs, 0u,
+        NPU_LSC_REG_NUMERIC_STATUS, 7u, 2u) == NPU_LSC_REG_OKAY);
+    TEST_CHECK(model.numeric.status == 1u); /* wrong byte strobe */
+    TEST_CHECK(lsc_write(&model, &inputs, &outputs, 0u,
+        NPU_LSC_REG_NUMERIC_SAT_COUNT, 0u, 0xffu) == NPU_LSC_REG_SLVERR);
+    inputs.numeric_event.engine = 2u;
+    inputs.numeric_event.command_id = 0x456u;
+    inputs.numeric_event.saturations = 2u;
+    inputs.numeric_event.overflow = 1u;
+    inputs.numeric_event.invalid_scale = 1u;
+    inputs.reg_req_valid = 1u;
+    inputs.reg_req_write = 1u;
+    inputs.reg_req_addr = NPU_LSC_REG_NUMERIC_STATUS;
+    inputs.reg_req_wdata = 1u;
+    inputs.reg_req_wstrb = 1u;
+    npu_lsc_cycle_step(&model, &inputs, &outputs);
+    (void)memset(&inputs.numeric_event, 0, sizeof(inputs.numeric_event));
+    lsc_clear_response(&model, &inputs, &outputs);
+    TEST_CHECK(model.numeric.status == 7u);
+    TEST_CHECK(model.numeric.count[0] == 2u);
+    TEST_CHECK(model.numeric.first_command[0] == 0x2456u);
+    TEST_CHECK(model.numeric.count[1] == 1u && model.numeric.count[2] == 1u);
+    model.numeric.count[0] = UINT32_MAX - 1u;
+    inputs.numeric_event.saturations = 5u;
+    npu_lsc_cycle_step(&model, &inputs, &outputs);
+    (void)memset(&inputs.numeric_event, 0, sizeof(inputs.numeric_event));
+    TEST_CHECK(model.numeric.count[0] == UINT32_MAX);
+    TEST_CHECK(lsc_write(&model, &inputs, &outputs, 0u,
+        NPU_LSC_REG_NUMERIC_STATUS, 7u, 1u) == NPU_LSC_REG_OKAY);
+    TEST_CHECK(model.numeric.status == 0u);
+    TEST_CHECK(model.numeric.count[0] == 0u && model.numeric.first_command[0] == 0u);
+    return 0;
+}
+
 int test_lsc_cycle(void)
 {
     npu_lsc_cycle_config_t config;
@@ -824,6 +879,7 @@ int test_lsc_cycle(void)
     TEST_CHECK(outputs.irq_error == 1u);
 
     TEST_CHECK(lsc_test_external_errors() == 0);
+    TEST_CHECK(lsc_test_numeric() == 0);
 
     return 0;
 }

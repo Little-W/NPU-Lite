@@ -769,6 +769,61 @@ static int mqr4_test_tiled_n17_matches_monolithic(
     TEST_CHECK(mqr4_test_get_u32(
                    mqr4_test_l1, MQR4_V2_STATE_L1 + 56u) == 2u);
     TEST_CHECK(mqr4_test_l1[MQR4_V2_STATE_L1 + 29u] != 0u);
+    {
+        uint64_t previous_saturation = mqr4_test_model.perf.int_saturate_count;
+        uint8_t saved_output_shift = mqr4_test_l1[MQR4_V2_STATE_L1 + 30u];
+        uint32_t saved_output_scale = mqr4_test_get_u32(
+            mqr4_test_l1, MQR4_V2_STATE_L1 + 60u);
+        uint8_t row_shift = mqr4_test_l1[MQR4_V2_STATE_L1 + 29u];
+        uint8_t activation_shift = mqr4_test_l1[MQR4_V2_STATE_L1 + 28u];
+        mqr4_test_float_bits_t scale;
+        /* Force a legal FINAL output narrowing; internal arithmetic still fits. */
+        scale.value = ldexpf(1.0f, 1 - (int)row_shift - (int)activation_shift);
+        mqr4_test_l1[MQR4_V2_STATE_L1 + 30u] = 1u;
+        mqr4_test_put_u32(mqr4_test_l1, MQR4_V2_STATE_L1 + 60u, scale.bits);
+        mqr4_test_l1[MQR4_V2_SHIFT_L1] = row_shift;
+        npu_numeric_clear(&mqr4_test_model.numeric, 7u);
+        mqr4_test_model.numeric_command_id = 0x55u;
+        for (column = 0u; column < 2u; column++) {
+            mqr4_test_put_u32(mqr4_test_l1, MQR4_V2_STATE_L1 + 56u, 1u);
+            mqr4_test_put_u64(mqr4_test_l1, MQR4_V2_WIDE_L1,
+                column == 0u ? UINT64_C(2147483647) : UINT64_C(0xffffffff80000000));
+            if (compact == 0u)
+                mqr4_test_put_u64(mqr4_test_l1, MQR4_V2_WIDE_L1 + 8u,
+                    column == 0u ? 0u : UINT64_MAX);
+            TEST_CHECK_STATUS(npu_matrix_mqr4_tiled_execute(
+                &mqr4_test_model, &tiled, &trace, &progress), NPU_STATUS_SUCCESS);
+            TEST_CHECK(progress == 1u);
+            TEST_CHECK(mqr4_test_get_i16(mqr4_test_l1, MQR4_V2_OUTPUT_L1) ==
+                (column == 0u ? 32767 : -32768));
+        }
+        TEST_CHECK(mqr4_test_model.numeric.status == NPU_NUMERIC_SATURATION);
+        TEST_CHECK(mqr4_test_model.numeric.count[0] == 2u);
+        TEST_CHECK(mqr4_test_model.numeric.first_command[0] == 0x2055u);
+        TEST_CHECK(mqr4_test_model.perf.int_saturate_count == previous_saturation + 2u);
+        /* Even the 128-bit compatibility image must obey RTL's signed64 domain. */
+        mqr4_test_put_u32(mqr4_test_l1, MQR4_V2_STATE_L1 + 56u, 1u);
+        mqr4_test_put_u64(mqr4_test_l1, MQR4_V2_WIDE_L1, INT64_MAX);
+        if (compact == 0u) mqr4_test_put_u64(mqr4_test_l1, MQR4_V2_WIDE_L1 + 8u, 0u);
+        mqr4_test_l1[MQR4_V2_SHIFT_L1] = (uint8_t)(row_shift - 1u);
+        TEST_CHECK_STATUS(npu_matrix_mqr4_tiled_execute(
+            &mqr4_test_model, &tiled, &trace, &progress), NPU_STATUS_NUMERIC_EXCEPTION);
+        TEST_CHECK(mqr4_test_model.numeric.count[1] == 1u);
+        TEST_CHECK(mqr4_test_model.numeric.first_command[1] == 0x2055u);
+        mqr4_test_stage_fixed_tile(1u, 1u, compact);
+        tiled.phase = NPU_MATRIX_MQR4_PHASE_ACCUM;
+        tiled.profile_region_bytes = 80u;
+        mqr4_test_put_u32(mqr4_test_l1, MQR4_V2_PROFILE_L1 + 64u,
+            mqr4_test_get_u32(mqr4_test_l1, MQR4_V2_PROFILE_L1 + 64u) |
+                (compact != 0u ? (1u << 23u) : 1u));
+        TEST_CHECK_STATUS(npu_matrix_mqr4_tiled_execute(
+            &mqr4_test_model, &tiled, &trace, &progress), NPU_STATUS_BAD_DESC);
+        TEST_CHECK(mqr4_test_model.numeric.count[2] == 1u);
+        TEST_CHECK(mqr4_test_model.numeric.first_command[2] == 0x2055u);
+        mqr4_test_model.numeric_command_id = 0u;
+        mqr4_test_l1[MQR4_V2_STATE_L1 + 30u] = saved_output_shift;
+        mqr4_test_put_u32(mqr4_test_l1, MQR4_V2_STATE_L1 + 60u, saved_output_scale);
+    }
     return 0;
 }
 

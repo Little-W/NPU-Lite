@@ -101,6 +101,7 @@ PKG_SRCS := \
 	engines/complex/control/npu_complex_controller_pkg.sv \
 	engines/complex/descriptor/npu_complex_desc_decode_pkg.sv \
 	engines/complex/descriptor/npu_complex_validation_pkg.sv \
+	engines/complex/control/npu_complex_register_write_pkg.sv \
 	engines/complex/control/npu_complex_control_step_pkg.sv \
 	engines/complex/descriptor/npu_complex_qparam_validation_pkg.sv \
 	engines/complex/control/npu_complex_route_decode_pkg.sv \
@@ -152,6 +153,7 @@ CONTROL_SCHEDULER_SRCS := \
 	control/scheduler/npu_task_scheduler.sv
 CONTROL_SYSTEM_SRCS := \
 	control/system/npu_lsc.sv \
+	control/system/npu_numeric_monitor.sv \
 	control/system/npu_crg.sv \
 	control/system/npu_wdt.sv
 CONTROL_SRCS := $(CONTROL_CMD_FRONTEND_SRCS) \
@@ -754,6 +756,7 @@ matrix-stream-test:
 		engines/matrix/group_requant/control/npu_matrix_group_requant_final_step.sv \
 		engines/matrix/group_requant/control/npu_matrix_group_requant_control_registers.sv \
 		engines/matrix/group_requant/datapath/npu_matrix_group_requant_high_word_check.sv \
+  engines/matrix/group_requant/control/npu_matrix_group_requant_numeric_events.sv \
   engines/matrix/group_requant/control/npu_matrix_group_requant_controller.sv \
 		engines/matrix/npu_matrix_engine.sv \
 		tb/tb_npu_matrix_stream.sv
@@ -1135,3 +1138,21 @@ l1-panel-burst-test:
 			npu_rtl_pkg.sv memory/npu_l1buf.sv memory/tb_l1_panel_burst.sv; \
 		$(BUILD_DIR)/l1_panel_burst_$$banks/Vtb_l1_panel_burst; \
 	done
+
+.PHONY: numeric-precision-test
+numeric-precision-test:
+	mkdir -p $(BUILD_DIR)/numeric_precision
+	$(VERILATOR) --binary $(VERILATOR_SIM) --top-module tb_npu_numeric_precision \
+		--Mdir $(BUILD_DIR)/numeric_precision -j 8 \
+		npu_rtl_pkg.sv control/system/npu_numeric_monitor.sv \
+		engines/matrix/group_requant/datapath/npu_matrix_group_requant_final_rne.sv \
+		engines/tb/tb_npu_numeric_precision.sv
+	$(BUILD_DIR)/numeric_precision/Vtb_npu_numeric_precision
+
+.PHONY: numeric-integration-test
+numeric-integration-test:
+	mkdir -p $(BUILD_DIR)/numeric_group
+	$(VERILATOR) --binary $(VERILATOR_SIM) --top-module tb_npu_matrix_group_requant_engine \
+		--Mdir $(BUILD_DIR)/numeric_group -j 8 $(RTL_SRCS) \
+		engines/tb/npu_pipelined_memory_model.sv engines/tb/tb_npu_matrix_group_requant_engine.sv
+	$(BUILD_DIR)/numeric_group/Vtb_npu_matrix_group_requant_engine +l1_stalls

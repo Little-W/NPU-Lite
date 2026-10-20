@@ -202,6 +202,16 @@ static uint64_t npu_lsc_read_register(
         return model->timeout_cycles[(uint32_t)index];
     }
     switch (address) {
+    case NPU_LSC_REG_NUMERIC_STATUS:
+        return model->numeric.status;
+    case NPU_LSC_REG_NUMERIC_SAT_COUNT:
+    case NPU_LSC_REG_NUMERIC_OVERFLOW_COUNT:
+    case NPU_LSC_REG_NUMERIC_SCALE_COUNT:
+        return model->numeric.count[(address - NPU_LSC_REG_NUMERIC_SAT_COUNT) / 8u];
+    case NPU_LSC_REG_NUMERIC_SAT_COMMAND:
+    case NPU_LSC_REG_NUMERIC_OVERFLOW_COMMAND:
+    case NPU_LSC_REG_NUMERIC_SCALE_COMMAND:
+        return model->numeric.first_command[(address - NPU_LSC_REG_NUMERIC_SAT_COMMAND) / 8u];
     case NPU_LSC_REG_NPU_VERSION:
         return npu_lsc_version_value(model);
     case NPU_LSC_REG_ISA_FEATURE:
@@ -439,6 +449,17 @@ static uint8_t npu_lsc_write_register(
         return NPU_LSC_REG_OKAY;
     }
     switch (address) {
+    case NPU_LSC_REG_NUMERIC_STATUS:
+        npu_numeric_clear(&model->numeric,
+            (uint8_t)(data & npu_lsc_strobe_mask(strobe) & 7u));
+        return NPU_LSC_REG_OKAY;
+    case NPU_LSC_REG_NUMERIC_SAT_COUNT:
+    case NPU_LSC_REG_NUMERIC_OVERFLOW_COUNT:
+    case NPU_LSC_REG_NUMERIC_SCALE_COUNT:
+    case NPU_LSC_REG_NUMERIC_SAT_COMMAND:
+    case NPU_LSC_REG_NUMERIC_OVERFLOW_COMMAND:
+    case NPU_LSC_REG_NUMERIC_SCALE_COMMAND:
+        return NPU_LSC_REG_SLVERR;
     case NPU_LSC_REG_CORE_CONTROL:
         return npu_lsc_write_core_control(model, data, strobe,
                                           core_idle);
@@ -998,6 +1019,10 @@ void npu_lsc_cycle_step(npu_lsc_cycle_t *model,
         model, inputs,
         (uint8_t)(external_clear_visible != 0u ||
                   model->external_error_clear_pulse != 0u));
+    /* New events win over a W1C accepted during this cycle, as in RTL. */
+    npu_numeric_record(&model->numeric, &inputs->numeric_event);
+    npu_numeric_record(&model->numeric, &inputs->numeric_overflow_event);
+    npu_numeric_record(&model->numeric, &inputs->numeric_scale_event);
     npu_lsc_process_perf(model, inputs);
     npu_lsc_soft_reset_state(model, inputs);
     npu_lsc_power_state(model, inputs);

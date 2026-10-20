@@ -1,6 +1,7 @@
 module tb_lsc_crg_wdt_smoke;
   import npu_rtl_pkg::*;
 
+  npu_numeric_event_t numeric_event;
   logic clk;
   logic noc_clk;
   logic reset_n;
@@ -93,6 +94,7 @@ module tb_lsc_crg_wdt_smoke;
   always #7 noc_clk = ~noc_clk;
 
   npu_lsc u_lsc (
+    .numeric_event_i(numeric_event),
     .clk_i(clk),
     .reset_n(sync_reset_n),
     .reg_req_valid_i(reg_req_valid),
@@ -243,6 +245,7 @@ module tb_lsc_crg_wdt_smoke;
     logic [63:0] read_data;
     logic [1:0] response_status;
 
+    numeric_event            = '0;
     clk                      = 1'b0;
     noc_clk                  = 1'b0;
     reset_n                  = 1'b0;
@@ -283,6 +286,12 @@ module tb_lsc_crg_wdt_smoke;
     reset_n = 1'b1;
     sync_reset_n = 1'b1;
     repeat (4) @(posedge clk);
+
+    @(negedge clk);
+    numeric_event.engine = 2;
+    numeric_event.command_id = 12'h123;
+    numeric_event.saturations = 3;
+    @(negedge clk); numeric_event = '0;
 
     if (!core_reset_n || !noc_reset_n
         || (module_clk_active != 8'd0)) begin
@@ -537,6 +546,17 @@ module tb_lsc_crg_wdt_smoke;
     if (accept_new_cmd) begin
       $fatal(1, "controlled reset did not return LSC to stopped state");
     end
+
+    csr_access(1'b0, 16'h0388, 0, read_data, response_status);
+    if (read_data != 3 || response_status != 0)
+      $fatal(1,"numeric saturation count lost across controlled reset");
+    csr_access(1'b0, 16'h03a0, 0, read_data, response_status);
+    if (read_data != 16'h2123) $fatal(1,"numeric first command incorrect");
+    csr_access(1'b1, 16'h0380, 1, read_data, response_status);
+    csr_access(1'b0, 16'h0380, 0, read_data, response_status);
+    if (read_data != 0) $fatal(1,"numeric CSR W1C failed");
+    csr_access(1'b0, 16'h0388, 0, read_data, response_status);
+    if (read_data != 0) $fatal(1,"numeric CSR count W1C failed");
 
     $display(
       "PASS: LSC registers/fault/reset, CRG and WDT signature=%0b",

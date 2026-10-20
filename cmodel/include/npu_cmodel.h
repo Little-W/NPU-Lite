@@ -3,6 +3,7 @@
 
 #include <stddef.h>
 #include <stdint.h>
+#include "npu_numeric.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -900,6 +901,8 @@ typedef struct {
     npu_task_slot_t tasks[NPU_MAX_TASKS];
     npu_event_entry_t events[NPU_EVENT_NUM];
     npu_perf_t perf;
+    npu_numeric_state_t numeric;
+    uint16_t numeric_command_id;
     npu_cfe_model_t cfe;
     uint8_t descriptor_diagnostic_mode;
     uint8_t mqr4_validation_cache_enabled;

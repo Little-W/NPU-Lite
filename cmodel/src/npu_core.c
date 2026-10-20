@@ -218,6 +218,8 @@ void npu_model_reset(npu_model_t *model)
     model->mqr4_continue_cache_valid = 0u;
     model->mqr4_template_cache_valid = 0u;
     model->cycle = 0u;
+    (void)memset(&model->numeric, 0, sizeof(model->numeric));
+    model->numeric_command_id = 0u;
     model->next_submit_seq = 0u;
     model->weight_window = 0u;
     model->gaddr_base[2] = model->weight_base_root;
@@ -2126,6 +2128,7 @@ npu_status_t npu_execute_task(npu_model_t *model,
         model->matrix_execution_context;
     npu_fault_capture_t capture;
     void *previous_capture;
+    uint16_t previous_numeric_command = model->numeric_command_id;
     uint64_t progress = 0u;
     npu_status_t status;
 
@@ -2134,6 +2137,7 @@ npu_status_t npu_execute_task(npu_model_t *model,
     capture.addr = 0u;
     previous_capture = model->internal_fault_capture;
     model->internal_fault_capture = &capture;
+    model->numeric_command_id = slot->request.cmd.command_id;
     if (engine == NPU_ENGINE_CONTROL) {
         status = npu_control_execute(model, slot);
     } else if (engine == NPU_ENGINE_DMA) {
@@ -2172,6 +2176,7 @@ npu_status_t npu_execute_task(npu_model_t *model,
     } else {
         status = NPU_STATUS_ILLEGAL_OPCODE;
     }
+    model->numeric_command_id = previous_numeric_command;
     model->matrix_execution_context =
         previous_matrix_context;
     model->internal_fault_capture = previous_capture;

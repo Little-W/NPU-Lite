@@ -62,6 +62,7 @@ module npu_single_core_engines #(
   output logic [63:0] matrix_active_step_cycles_o,
   output logic [63:0] matrix_active_pe_slots_o,
   output logic [63:0] matrix_available_pe_slots_o,
+  output npu_rtl_pkg::npu_numeric_event_t numeric_event_o,
 
   // Ethernet DMA 旁带接口直通 DMA 引擎。
   input  logic [63:0] eth_rx_tdata_i,
@@ -269,6 +270,7 @@ module npu_single_core_engines #(
     .matrix_active_step_cycles_o(matrix_active_step_cycles_o),
     .matrix_active_pe_slots_o(matrix_active_pe_slots_o),
     .matrix_available_pe_slots_o(matrix_available_pe_slots_o),
+    .numeric_event_o(numeric_event_o),
     .vector_pe_grant_count_o(), .matrix_pe_wait_cycle_count_o(),
     .vector_pe_wait_cycle_count_o(), .pe_conflict_cycle_count_o(),
     .pe_idle_cycle_count_o()

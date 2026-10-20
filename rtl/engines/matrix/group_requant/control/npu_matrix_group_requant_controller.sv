@@ -18,6 +18,7 @@ module npu_matrix_group_requant_controller #(
   output logic [7:0] done_status_o,
   output logic [47:0] done_fault_addr_o,
   output logic [63:0] done_progress_o,
+  output npu_rtl_pkg::npu_numeric_event_t numeric_event_o,
   output logic l1_req_valid_o, input logic l1_req_ready_i,
   output logic l1_req_write_o, output logic [19:0] l1_req_addr_o,
   output logic [63:0] l1_req_wdata_o, output logic [7:0] l1_req_wstrb_o,
@@ -120,6 +121,7 @@ module npu_matrix_group_requant_controller #(
 
   logic signed [15:0] final_code [0:SCALE_LANES-1];
   logic [SCALE_LANES-1:0] final_round_overflow;
+  logic [SCALE_LANES-1:0] final_saturated;
   logic [SCALE_LANES-1:0] rne_start, rne_ready, rne_valid;
   logic rne_issue_ready, rne_response_valid;
   logic [63:0] store_data;
@@ -349,6 +351,7 @@ module npu_matrix_group_requant_controller #(
         .ready_o(rne_ready[scale_lane]),
         .result_valid_o(rne_valid[scale_lane]),
         .code_o(final_code[scale_lane]),
+        .saturated_o(final_saturated[scale_lane]),
         .overflow_o(final_round_overflow[scale_lane])
       );
     end
@@ -423,6 +426,23 @@ module npu_matrix_group_requant_controller #(
   assign task_ready_o = control_q.state_q == IDLE;
   assign done_valid_o = control_q.state_q == DONE;
   assign done_status_o = control_q.status_q;
+
+  // 数值诊断只观察退休/首次错误，不反馈任务握手或控制状态。
+  npu_matrix_group_requant_numeric_events #(.LANES(SCALE_LANES)) u_numeric_events (
+    .status_i(control_q.status_q), .next_status_i(control_d.status_q),
+    .final_valid_i(control_q.state_q == FIN_RNE_WAIT && rne_response_valid),
+    .active_i(mul_lane_active), .saturated_i(final_saturated),
+    .profile_invalid_i(profile_rsp_fire && l1_rsp_status_i == 0 &&
+      !control_q.profile_error_q && profile_entry_invalid),
+    .dynamic_invalid_i(state_rsp_fire && l1_rsp_status_i == 0 &&
+      !control_q.state_error_q && control_q.state_rsp_q == 2 &&
+      desc_phase != 2'd1 && state_header_invalid),
+    .reduce_check_i(control_q.state_q == RED_CHECK),
+    .final_check_i(control_q.state_q == FIN_CHECK),
+    .activation_shift_i(control_q.activation_shift_q), .row_shift_i(control_q.row_shift_q),
+    .output_shift_i(control_q.output_shift_q), .output_scale_i(control_q.output_scale_bits_q),
+    .event_o(numeric_event_o)
+  );
   assign done_fault_addr_o = control_q.fault_q;
   assign done_progress_o = control_q.progress_q;
   /* Profile entries are an ordered 64-bit stream.  The ordinary L1 port can

@@ -815,9 +815,11 @@ module npu_single_core_top #(
         .task_ack_ready_i(task_ack_ready)
     );
 
+    npu_rtl_pkg::npu_numeric_event_t numeric_event;
     npu_lsc #(
         .L1_BYTES(L1_BYTES)
     ) u_lsc (
+        .numeric_event_i(numeric_event),
         .clk_i(core_clk_i),
         .reset_n(crg_core_reset_n),
         .reg_req_valid_i(reg_req_valid),
@@ -970,6 +972,7 @@ module npu_single_core_top #(
         .interface_error_clear_i(interface_error_clear),
         .engine_task_i(engine_task_req), .engine_task_ready_o(engine_task_ready),
         .engine_done_o(engine_task_done), .engine_done_ready_i(engine_done_ready),
+        .numeric_event_o(numeric_event),
         .fe_req_valid_i(fe_l1_req_valid), .fe_req_ready_o(fe_l1_req_ready),
         .fe_req_write_i(fe_l1_req_write), .fe_req_addr_i(fe_l1_req_addr),
         .fe_req_wdata_i(fe_l1_req_wdata), .fe_req_wstrb_i(fe_l1_req_wstrb),

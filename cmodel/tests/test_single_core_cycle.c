@@ -2009,6 +2009,19 @@ static int single_test_functional_perf_bridge(
     TEST_CHECK(env->top.lsc.perf_counter[13] == 0u);
     TEST_CHECK(env->top.lsc.perf_counter[14] == 0u);
 
+    {
+        npu_numeric_event_t event = {0};
+        event.engine = NPU_ENGINE_MATRIX;
+        event.command_id = 0x123u;
+        event.saturations = 3u;
+        event.overflow = 1u;
+        event.invalid_scale = 1u;
+        npu_numeric_record(&env->functional.numeric, &event);
+        event.command_id = 0x456u;
+        event.saturations = 0u;
+        event.invalid_scale = 0u;
+        npu_numeric_record(&env->functional.numeric, &event);
+    }
     env->functional.perf.int_saturate_count++;
     env->functional.perf.all_mask_row_count += 2u;
     single_test_core_inputs(env, &inputs);
@@ -2019,11 +2032,23 @@ static int single_test_functional_perf_bridge(
     TEST_CHECK(env->top.pending_all_mask_row_count == 2u);
 
     single_test_core_tick(env, &inputs, &outputs);
+    TEST_CHECK(env->top.lsc.numeric.status == 7u);
+    TEST_CHECK(env->top.lsc.numeric.count[0] == 3u);
+    TEST_CHECK(env->top.lsc.numeric.count[1] == 2u);
+    TEST_CHECK(env->top.lsc.numeric.count[2] == 1u);
+    TEST_CHECK(env->top.lsc.numeric.first_command[0] == 0x2123u);
+    TEST_CHECK(env->top.lsc.numeric.first_command[1] == 0x2123u);
     TEST_CHECK(env->top.lsc.perf_counter[13] == 1u);
     TEST_CHECK(env->top.lsc.perf_counter[14] == 2u);
     TEST_CHECK(env->top.pending_int_saturate_count == 0u);
     TEST_CHECK(env->top.pending_all_mask_row_count == 0u);
 
+    SINGLE_TEST_CALL(single_test_system_read(
+        env, NPU_LSC_REG_NUMERIC_SAT_COUNT, 0x20u, 3u));
+    SINGLE_TEST_CALL(single_test_system_write_core_only(
+        env, NPU_LSC_REG_NUMERIC_STATUS, 7u, 0x21u));
+    SINGLE_TEST_CALL(single_test_system_read(
+        env, NPU_LSC_REG_NUMERIC_STATUS, 0x22u, 0u));
     SINGLE_TEST_CALL(single_test_system_write_core_only(
         env, NPU_SYS_SLAVE_DEBUG_BASE +
                  NPU_LSC_REG_PERF_CONTROL,

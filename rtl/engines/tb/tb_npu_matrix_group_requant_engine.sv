@@ -34,6 +34,15 @@ module tb_npu_matrix_group_requant_engine #(parameter bit W4A8_PROFILE = 1'b0);
   localparam integer SHIFT1_BASE = 'hda0;
 
   logic clk, reset_n;
+  npu_rtl_pkg::npu_numeric_event_t numeric_event;
+  logic [2:0] numeric_status, numeric_clear = 0;
+  logic [2:0][31:0] numeric_count;
+  logic [2:0][15:0] numeric_first;
+  npu_numeric_monitor u_numeric_monitor (
+    .clk_i(clk), .reset_n, .event_i(numeric_event), .clear_i(numeric_clear),
+    .status_o(numeric_status), .count_o(numeric_count),
+    .first_command_o(numeric_first)
+  );
   logic task_valid, task_ready;
   logic [7:0] opcode;
   logic [11:0] command_id;
@@ -81,7 +90,8 @@ module tb_npu_matrix_group_requant_engine #(parameter bit W4A8_PROFILE = 1'b0);
   ) dut (
     .clk_i(clk), .reset_n(reset_n),
     .task_valid_i(task_valid), .task_ready_o(task_ready),
-    .opcode_i(opcode), .desc_i(desc),
+    .opcode_i(opcode), .desc_i(desc), .command_id_i(12'h055),
+    .numeric_event_o(numeric_event),
     .task_outer_supported_o(), .local_psum_valid_o(),
     .matrix_pe_issue_o(matrix_pe_issue), .matrix_compute_window_cycles_o(),
     .matrix_active_step_cycles_o(), .matrix_active_pe_slots_o(),
@@ -787,6 +797,45 @@ module tb_npu_matrix_group_requant_engine #(parameter bit W4A8_PROFILE = 1'b0);
       $fatal(1,"legacy v2 FINAL tail got=%0d expected=%0d",
              read_s16(SCRATCH_BASE),expected);
     $display("PASS: GROUP_REQUANT v2 legacy-wide streaming write and readback");
+    // Real FINAL tasks: saturation must remain a successful task and preserve producer ID.
+    @(negedge clk); numeric_clear=7;
+    @(negedge clk); numeric_clear=0;
+    for (integer sign_test=0; sign_test<2; sign_test++) begin
+      integer output_exponent;
+      write_u32(STATE_BASE+56,1);
+      l1.mem[STATE_BASE+30]=1;
+      output_exponent = 1-integer'(l1.mem[STATE_BASE+29])-integer'(l1.mem[STATE_BASE+28]);
+      write_u32(STATE_BASE+60,32'(127+output_exponent)<<23);
+      l1.mem[SHIFT1_BASE]=l1.mem[STATE_BASE+29];
+      write_u64(WIDE1_BASE,sign_test==0 ? 64'h0000_0000_7fff_ffff : 64'hffff_ffff_8000_0000);
+      write_u64(WIDE1_BASE+8,sign_test==0 ? 64'd0 : 64'hffff_ffff_ffff_ffff);
+      submit_success(1);
+      if (read_s16(SCRATCH_BASE) !== (sign_test==0 ? 32767 : -32768))
+        $fatal(1,"FINAL did not saturate expected sign");
+    end
+    repeat(8) @(negedge clk);
+    if (numeric_status != 1 || numeric_count[0] != 2 || numeric_first[0] != 16'h2055)
+      $fatal(1,"FINAL diagnostics count/status/producer incorrect: %h %0d %h",
+             numeric_status,numeric_count[0],numeric_first[0]);
+    $display("PASS: real GROUP_REQUANT FINAL reports two legal saturations once each");
+    write_u32(STATE_BASE+56,1);
+    write_u64(WIDE1_BASE,0);
+    write_u64(WIDE1_BASE+8,1); // legacy high word is not a sign extension
+    submit_status(NPU_STATUS_NUMERIC_EXCEPTION);
+    repeat(8) @(negedge clk);
+    if (numeric_status != 3 || numeric_count[1] != 1 || numeric_first[1] != 16'h2055)
+      $fatal(1,"internal range error was not reported once");
+    load_tile(16,1);
+    write_u32(STATE_BASE+48,1);
+    make_desc(1,16,1,2,WIDE1_BASE,SHIFT1_BASE);
+    write_u32(PROFILE_BASE+64,read_u32(PROFILE_BASE+64) | 1);
+    submit_status(NPU_STATUS_BAD_DESC);
+    repeat(12) @(negedge clk);
+    if (numeric_status != 7 || numeric_count[0] != 2 ||
+        numeric_count[1] != 1 || numeric_count[2] != 1 || numeric_first[2] != 16'h2055)
+      $fatal(1,"invalid scale was not distinguished from overflow: status=%h counts=%0d/%0d/%0d id=%h",
+             numeric_status,numeric_count[0],numeric_count[1],numeric_count[2],numeric_first[2]);
+    $display("PASS: real GROUP_REQUANT range and profile errors remain separate sticky categories");
     $finish;
   end
 

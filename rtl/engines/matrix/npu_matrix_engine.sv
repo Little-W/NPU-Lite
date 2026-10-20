@@ -24,6 +24,7 @@ module npu_matrix_engine #(
   output logic [63:0]   matrix_active_step_cycles_o,
   output logic [63:0]   matrix_active_pe_slots_o,
   output logic [63:0]   matrix_available_pe_slots_o,
+  output npu_rtl_pkg::npu_numeric_event_t numeric_event_o,
 
   /* 向量 MUL/FMA 复用 Direct 的四个物理 PE，按四个 phase 覆盖十六条逻辑 lane。
    * Vector 的轻量 ALU 负责 add/compare/max/select；逻辑 lane 数不等于物理 PE 数。 */
@@ -470,6 +471,18 @@ module npu_matrix_engine #(
     end
   endgenerate
 
+  npu_rtl_pkg::npu_numeric_event_t group_numeric_event;
+  logic [11:0] numeric_command_q;
+  always_ff @(posedge clk_i or negedge reset_n) begin
+    if (!reset_n) numeric_command_q <= 0;
+    else if (task_valid_i && task_ready_o) numeric_command_q <= command_id_i;
+  end
+  always_comb begin
+    numeric_event_o = group_numeric_event;
+    numeric_event_o.engine = 4'd2;
+    numeric_event_o.command_id = numeric_command_q;
+  end
+
   npu_matrix_group_requant_controller #(
     .DIRECT_RESULT_BYPASS(1'b1)
   ) u_group_requant_controller (
@@ -493,6 +506,7 @@ module npu_matrix_engine #(
     .done_status_o(group_requant_done_status),
     .done_fault_addr_o(group_requant_done_fault_addr),
     .done_progress_o(group_requant_done_progress),
+    .numeric_event_o(group_numeric_event),
     .l1_req_valid_o(group_requant_l1_req_valid),
     .l1_req_ready_i(l1_req_ready_i && !group_requant_l1_owner_full &&
                     group_requant_l1_ctrl_grant),

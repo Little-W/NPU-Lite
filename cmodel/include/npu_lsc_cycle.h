@@ -2,6 +2,7 @@
 #define NPU_LSC_CYCLE_H
 
 #include <stdint.h>
+#include "npu_numeric.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -42,6 +43,13 @@ extern "C" {
 #define NPU_LSC_REG_PERF_BASE UINT16_C(0x0100)
 #define NPU_LSC_REG_PERF_CONTROL UINT16_C(0x0180)
 #define NPU_LSC_REG_TIMEOUT_BASE UINT16_C(0x0200)
+#define NPU_LSC_REG_NUMERIC_STATUS UINT16_C(0x0380)
+#define NPU_LSC_REG_NUMERIC_SAT_COUNT UINT16_C(0x0388)
+#define NPU_LSC_REG_NUMERIC_OVERFLOW_COUNT UINT16_C(0x0390)
+#define NPU_LSC_REG_NUMERIC_SCALE_COUNT UINT16_C(0x0398)
+#define NPU_LSC_REG_NUMERIC_SAT_COMMAND UINT16_C(0x03a0)
+#define NPU_LSC_REG_NUMERIC_OVERFLOW_COMMAND UINT16_C(0x03a8)
+#define NPU_LSC_REG_NUMERIC_SCALE_COMMAND UINT16_C(0x03b0)
 
 #define NPU_LSC_BUS_DATA_BITS_SHIFT 0u
 #define NPU_LSC_BUS_GADDR_BITS_SHIFT 8u
@@ -237,6 +245,10 @@ typedef struct {
 
     uint8_t wdt_timeout;
     uint64_t perf_increment[NPU_LSC_PERF_COUNTER_COUNT];
+    npu_numeric_event_t numeric_event;
+    /* Independent producer identities when functional work retires in one host step. */
+    npu_numeric_event_t numeric_overflow_event;
+    npu_numeric_event_t numeric_scale_event;
 } npu_lsc_cycle_inputs_t;
 
 typedef struct {
@@ -322,6 +334,7 @@ typedef struct {
     uint64_t reset_reason;
 
     uint64_t perf_counter[NPU_LSC_PERF_COUNTER_COUNT];
+    npu_numeric_state_t numeric;
     uint8_t perf_frozen;
     uint32_t timeout_cycles[NPU_LSC_TIMEOUT_CLASS_COUNT];
 } npu_lsc_cycle_t;

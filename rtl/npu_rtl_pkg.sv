@@ -11,6 +11,16 @@ package npu_rtl_pkg;
   localparam int unsigned NPU_DESC_MAX_BYTES = NPU_DESC_W / 8;
   /* verilator lint_on UNUSEDPARAM */
 
+  // 数值诊断旁带：仅在结果退休或错误首次确认时报告，不参与运算握手。
+  // 饱和是合法的窄化结果；overflow/invalid_scale 是两类独立的异常。
+  typedef struct packed {
+    logic [3:0] engine;
+    logic [11:0] command_id;
+    logic [4:0] saturations;
+    logic overflow;
+    logic invalid_scale;
+  } npu_numeric_event_t;
+
   typedef enum logic [1:0] {
     NPU_DTYPE_INT4  = 2'd0,
     NPU_DTYPE_INT8  = 2'd1,

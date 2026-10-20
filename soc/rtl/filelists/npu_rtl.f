@@ -44,6 +44,7 @@ rtl/control/scheduler/dispatch/npu_task_scheduler_dispatch_frontend.sv
 rtl/control/scheduler/lifecycle/npu_task_scheduler_lifecycle.sv
 rtl/control/scheduler/npu_task_scheduler.sv
 rtl/control/system/npu_lsc.sv
+rtl/control/system/npu_numeric_monitor.sv
 rtl/control/system/npu_crg.sv
 rtl/control/system/npu_wdt.sv
 rtl/memory/npu_axi_mif_master.sv
@@ -155,6 +156,7 @@ rtl/engines/matrix/group_requant/control/npu_matrix_group_requant_reduce_step.sv
 rtl/engines/matrix/group_requant/control/npu_matrix_group_requant_final_step.sv
 rtl/engines/matrix/group_requant/control/npu_matrix_group_requant_control_registers.sv
 rtl/engines/matrix/group_requant/datapath/npu_matrix_group_requant_high_word_check.sv
+rtl/engines/matrix/group_requant/control/npu_matrix_group_requant_numeric_events.sv
 rtl/engines/matrix/group_requant/control/npu_matrix_group_requant_controller.sv
 rtl/engines/matrix/npu_matrix_engine.sv
 rtl/engines/matrix/array/npu_matrix_outer_pe.sv

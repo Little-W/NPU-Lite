@@ -34,6 +34,7 @@ rtl_snapshot/control/scheduler/dispatch/npu_task_scheduler_dispatch_frontend.sv
 rtl_snapshot/control/scheduler/lifecycle/npu_task_scheduler_lifecycle.sv
 rtl_snapshot/control/scheduler/npu_task_scheduler.sv
 rtl_snapshot/control/system/npu_lsc.sv
+rtl_snapshot/control/system/npu_numeric_monitor.sv
 rtl_snapshot/control/system/npu_crg.sv
 rtl_snapshot/control/system/npu_wdt.sv
 
@@ -86,6 +87,7 @@ rtl_snapshot/engines/matrix/group_requant/control/npu_matrix_group_requant_reduc
 rtl_snapshot/engines/matrix/group_requant/control/npu_matrix_group_requant_final_step.sv
 rtl_snapshot/engines/matrix/group_requant/control/npu_matrix_group_requant_control_registers.sv
 rtl_snapshot/engines/matrix/group_requant/datapath/npu_matrix_group_requant_high_word_check.sv
+rtl_snapshot/engines/matrix/group_requant/control/npu_matrix_group_requant_numeric_events.sv
 rtl_snapshot/engines/matrix/group_requant/control/npu_matrix_group_requant_controller.sv
 rtl_snapshot/engines/matrix/npu_matrix_engine.sv
 rtl_snapshot/engines/context/npu_mv_l1_request_fifo.sv

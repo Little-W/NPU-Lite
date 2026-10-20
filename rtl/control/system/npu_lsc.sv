@@ -3,6 +3,7 @@ module npu_lsc #(
 ) (
   input  logic        clk_i,
   input  logic        reset_n,
+  input  npu_rtl_pkg::npu_numeric_event_t numeric_event_i,
 
   input  logic        reg_req_valid_i,
   output logic        reg_req_ready_o,
@@ -255,6 +256,19 @@ module npu_lsc #(
     && (program_addr_q >= m_axi_addr_base_q)
     && (program_last_beat_addr[47:0] <= m_axi_addr_limit_q);
 
+  logic [2:0] numeric_status, numeric_clear;
+  logic [2:0][31:0] numeric_count;
+  logic [2:0][15:0] numeric_first_command;
+  // 诊断保持到软件主动清除，软件复位计算流水不会清除 LSC 中的记录。
+  assign numeric_clear = {3{reg_req_valid_i && reg_req_ready_o &&
+    reg_req_write_i && !reg_req_space_i && reg_req_addr_i == 16'h0380 &&
+    reg_req_wstrb_i[0]}} & reg_req_wdata_i[2:0];
+  npu_numeric_monitor u_numeric_monitor (
+    .clk_i, .reset_n, .event_i(numeric_event_i), .clear_i(numeric_clear),
+    .status_o(numeric_status), .count_o(numeric_count),
+    .first_command_o(numeric_first_command)
+  );
+
   always_comb begin
     csr_read_data = 64'd0;
     if (!reg_req_space_i) begin
@@ -323,6 +337,13 @@ module npu_lsc #(
         16'h0330: csr_read_data = {
           program_valid_tokens_q, program_position_q
         };
+        16'h0380: csr_read_data = {61'd0,numeric_status};
+        16'h0388: csr_read_data = {32'd0,numeric_count[0]};
+        16'h0390: csr_read_data = {32'd0,numeric_count[1]};
+        16'h0398: csr_read_data = {32'd0,numeric_count[2]};
+        16'h03a0: csr_read_data = {48'd0,numeric_first_command[0]};
+        16'h03a8: csr_read_data = {48'd0,numeric_first_command[1]};
+        16'h03b0: csr_read_data = {48'd0,numeric_first_command[2]};
         default:  csr_read_data = 64'd0;
       endcase
     end
@@ -403,7 +424,9 @@ module npu_lsc #(
           unique case (reg_req_addr_i)
             16'h0000, 16'h0008, 16'h0010, 16'h0018,
             16'h0020, 16'h0028, 16'h0030, 16'h0048,
-            16'h00b0, 16'h00b8, 16'h00c0, 16'h00e8: begin
+            16'h00b0, 16'h00b8, 16'h00c0, 16'h00e8,
+            16'h0388, 16'h0390, 16'h0398,
+            16'h03a0, 16'h03a8, 16'h03b0: begin
               rsp_status_q <= 2'b10;
             end
 
