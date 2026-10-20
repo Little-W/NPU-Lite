@@ -30,7 +30,7 @@ module npu_complex_engine #(
   input  logic          task_valid_i,
   output logic          task_ready_o,
   input  logic [7:0]    opcode_i,
-  // 命令 ID 由外层调度上下文跟踪；保留公共接口，单任务引擎不另存 ID。
+  // 任务握手时锁定命令 ID，用于数值诊断生产者身份。
   input  logic [11:0]   command_id_i,
   input  logic [2047:0] desc_i,
 
@@ -39,6 +39,7 @@ module npu_complex_engine #(
   output logic [7:0]    done_status_o,
   output logic [47:0]   done_fault_addr_o,
   output logic [63:0]   done_progress_o,
+  output npu_rtl_pkg::npu_numeric_event_t numeric_event_o,
 
   output logic          l1_req_valid_o,
   input  logic          l1_req_ready_i,
@@ -71,6 +72,12 @@ module npu_complex_engine #(
   logic [47:0]          rope_stream_done_fault_addr;
   logic [63:0]          rope_stream_done_progress;
   logic rope_stream_l1_req_valid;
+  logic [1:0] rope_stream_saturations;
+  logic [11:0] numeric_command_q;
+  always_ff @(posedge clk_i or negedge reset_n) begin
+    if(!reset_n) numeric_command_q<=0;
+    else if(task_valid_i&&task_ready_o) numeric_command_q<=command_id_i;
+  end
   logic                 rope_stream_l1_req_write;
   logic [19:0]          rope_stream_l1_req_addr;
   logic [63:0]          rope_stream_l1_req_wdata;
@@ -452,6 +459,14 @@ module npu_complex_engine #(
   assign legacy_path_req.slow_l1_rsp_status = l1_fabric_rsp.slow_l1_rsp_status; assign legacy_path_req.slow_l1_rsp_valid = l1_fabric_rsp.slow_l1_rsp_valid; assign legacy_path_req.slow_task_start = task_router_rsp.slow_task_start;
   assign legacy_path_req.stream_selected_q = task_router_rsp.stream_selected_q; assign legacy_path_req.task_active_q = task_router_rsp.task_active_q;
 
+  always_comb begin
+    numeric_event_o='0;
+    numeric_event_o.engine=4'd4;
+    numeric_event_o.command_id=numeric_command_q;
+    numeric_event_o.saturations={3'd0,rope_stream_saturations}+
+        {3'd0,legacy_path_rsp.rope_saturations};
+  end
+
   npu_complex_legacy_path #(
     .ENABLE_LEGACY_SLOW_CONTROLLER(ENABLE_LEGACY_SLOW_CONTROLLER),
     .ENABLE_QWEN_NORM_ONLY_CONTROLLER(ENABLE_QWEN_NORM_ONLY_CONTROLLER),
@@ -477,6 +492,7 @@ module npu_complex_engine #(
     .done_status_o(rope_stream_done_status),
     .done_fault_addr_o(rope_stream_done_fault_addr),
     .done_progress_o(rope_stream_done_progress),
+    .numeric_saturations_o(rope_stream_saturations),
     .write_intent_o(),
     .write_intent_addr_o(),
     .l1_req_valid_o(rope_stream_l1_req_valid),

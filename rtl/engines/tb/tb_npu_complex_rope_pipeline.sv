@@ -5,6 +5,7 @@ module tb_npu_complex_rope_pipeline;
   logic signed [15:0] x0, x1, cos_value, sin_value, y0, y1;
   logic [19:0] dst0_addr, dst1_addr, rsp_dst0_addr, rsp_dst1_addr;
   integer output_count;
+  logic [1:0] saturated;
 
   always #5 clk = ~clk;
 
@@ -15,13 +16,13 @@ module tb_npu_complex_rope_pipeline;
     .s_cos_i(cos_value), .s_sin_i(sin_value),
     .s_dst0_addr_i(dst0_addr), .s_dst1_addr_i(dst1_addr),
     .m_valid_o(m_valid), .m_ready_i(m_ready),
-    .m_y0_o(y0), .m_y1_o(y1),
+    .m_y0_o(y0), .m_y1_o(y1), .m_saturated_o(saturated),
     .m_dst0_addr_o(rsp_dst0_addr), .m_dst1_addr_o(rsp_dst1_addr)
   );
 
   always @(posedge clk) begin
     if (m_valid && m_ready) begin
-      if (y0 !== 16'(output_count * 1000 + 1000) ||
+      if (saturated != 0 || y0 !== 16'(output_count * 1000 + 1000) ||
           y1 !== -16'(output_count * 500 + 500) ||
           rsp_dst0_addr !== 20'(20'h100 + 2 * output_count) ||
           rsp_dst1_addr !== 20'(20'h200 + 2 * output_count))

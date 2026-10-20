@@ -72,12 +72,22 @@ module tb_npu_complex_engine #(parameter bit FP16_FMA_ENABLED=1'b1);
     ((test_overflow||test_quotient>=127||test_rounded>=127)?8'h7f:test_rounded);
 
   logic dynamic_monitor_enable;
+  npu_rtl_pkg::npu_numeric_event_t numeric_event;
+  logic [2:0] numeric_clear=0,numeric_status;
+  logic [2:0][31:0] numeric_count;
+  logic [2:0][15:0] numeric_first;
+  npu_numeric_monitor u_numeric_monitor (
+    .clk_i(clk),.reset_n,.event_i(numeric_event),.secondary_event_i('0),
+    .clear_i(numeric_clear),.status_o(numeric_status),.count_o(numeric_count),
+    .first_command_o(numeric_first)
+  );
 
   wire unused_complex_write_intent;
   wire [19:0] unused_complex_write_intent_addr;
   // Exercise the Qwen stream-only cache allocation: K=896 still fits in the
   // 256-beat source/gamma windows (1024 INT16 elements).
   npu_complex_engine #(.RMS_A8_CACHE_DEPTH(256),.ENABLE_FP16_MIXED_PIPELINE(FP16_FMA_ENABLED)) dut (
+    .numeric_event_o(numeric_event),
     .write_intent_o(unused_complex_write_intent),
     .write_intent_addr_o(unused_complex_write_intent_addr),
     .external_write_hazard_i(1'b0),
@@ -499,6 +509,7 @@ module tb_npu_complex_engine #(parameter bit FP16_FMA_ENABLED=1'b1);
 `ifdef COMPLEX_PIPELINED_TEST
   `include "tb_npu_complex_engine_stream_cases.svh"
   `include "tb_npu_complex_fp16_wide_sum_cases.svh"
+  `include "tb_npu_rope_numeric_cases.svh"
 `endif
 
   initial begin
@@ -514,6 +525,10 @@ module tb_npu_complex_engine #(parameter bit FP16_FMA_ENABLED=1'b1);
     reset_n = 1'b1;
 
 `ifdef COMPLEX_PIPELINED_TEST
+    if($test$plusargs("rope_numeric_only")) begin
+      check_rope_numeric_events();
+      $finish;
+    end
     if($test$plusargs("wide_only")) begin
       check_fp16_wide_sum();
       $display("FP16_WIDE_SUM_INTEGER_ONLY_PASS fp16_fma_enabled=%0d",FP16_FMA_ENABLED);
@@ -1283,6 +1298,7 @@ module tb_npu_complex_engine #(parameter bit FP16_FMA_ENABLED=1'b1);
 `ifdef COMPLEX_PIPELINED_TEST
     check_long_online_pv();
     check_fp16_wide_sum();
+    check_rope_numeric_events();
 `endif
 
 

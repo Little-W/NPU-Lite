@@ -1,7 +1,7 @@
 module tb_lsc_crg_wdt_smoke;
   import npu_rtl_pkg::*;
 
-  npu_numeric_event_t numeric_event;
+  npu_numeric_event_t numeric_event, numeric_secondary_event;
   logic clk;
   logic noc_clk;
   logic reset_n;
@@ -95,6 +95,7 @@ module tb_lsc_crg_wdt_smoke;
 
   npu_lsc u_lsc (
     .numeric_event_i(numeric_event),
+    .numeric_secondary_event_i(numeric_secondary_event),
     .clk_i(clk),
     .reset_n(sync_reset_n),
     .reg_req_valid_i(reg_req_valid),
@@ -246,6 +247,7 @@ module tb_lsc_crg_wdt_smoke;
     logic [1:0] response_status;
 
     numeric_event            = '0;
+    numeric_secondary_event  = '0;
     clk                      = 1'b0;
     noc_clk                  = 1'b0;
     reset_n                  = 1'b0;
@@ -557,6 +559,19 @@ module tb_lsc_crg_wdt_smoke;
     if (read_data != 0) $fatal(1,"numeric CSR W1C failed");
     csr_access(1'b0, 16'h0388, 0, read_data, response_status);
     if (read_data != 0) $fatal(1,"numeric CSR count W1C failed");
+
+    @(negedge clk);
+    numeric_event.engine=2;numeric_event.command_id=12'h111;numeric_event.saturations=16;
+    numeric_secondary_event.engine=4;numeric_secondary_event.command_id=12'h222;
+    numeric_secondary_event.saturations=2;numeric_secondary_event.invalid_scale=1;
+    @(negedge clk);numeric_event='0;numeric_secondary_event='0;
+    csr_access(1'b0,16'h0388,0,read_data,response_status);
+    if(response_status!=0||read_data!=18) $fatal(1,"LSC dropped simultaneous engine events");
+    csr_access(1'b0,16'h03a0,0,read_data,response_status);
+    if(read_data!=16'h2111) $fatal(1,"LSC tie producer priority");
+    csr_access(1'b0,16'h03b0,0,read_data,response_status);
+    if(read_data!=16'h4222) $fatal(1,"LSC secondary category producer");
+    csr_access(1'b1,16'h0380,7,read_data,response_status);
 
     $display(
       "PASS: LSC registers/fault/reset, CRG and WDT signature=%0b",

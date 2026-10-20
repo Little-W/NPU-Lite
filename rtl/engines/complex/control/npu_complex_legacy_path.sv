@@ -112,6 +112,7 @@ module npu_complex_legacy_path #(
   logic signed [15:0] rope_x1 ;
   logic signed [15:0] rope_y0 ;
   logic signed [15:0] rope_y1 ;
+  logic [1:0] rope_saturated;
   logic  slow_l1_req_ready ;
   logic [63:0] slow_l1_rsp_rdata ;
   logic [2:0] slow_l1_rsp_status ;
@@ -273,6 +274,9 @@ module npu_complex_legacy_path #(
   assign {math_operation, math_operand0, math_operand1} =
     slow_math_req_fifo_data;
 
+  assign rsp_o.rope_saturations = rope_rsp_valid && rope_rsp_ready
+      ? {1'b0,rope_saturated[0]} + {1'b0,rope_saturated[1]} : 2'd0;
+
   npu_complex_rope_pipeline u_rope_pipeline (
     .clk_i(clk_i),
     .reset_n(reset_n),
@@ -289,6 +293,7 @@ module npu_complex_legacy_path #(
     .m_ready_i(rope_rsp_ready),
     .m_y0_o(rope_y0),
     .m_y1_o(rope_y1),
+    .m_saturated_o(rope_saturated),
     .m_dst0_addr_o(rope_rsp_dst0_addr),
     .m_dst1_addr_o(rope_rsp_dst1_addr)
   );

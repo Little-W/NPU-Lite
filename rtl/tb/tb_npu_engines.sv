@@ -479,6 +479,7 @@ module tb_npu_engines;
     wire unused_complex_write_intent;
   wire [19:0] unused_complex_write_intent_addr;
   npu_complex_engine u_complex (
+    .numeric_event_o(),
     .write_intent_o(unused_complex_write_intent),
     .write_intent_addr_o(unused_complex_write_intent_addr),
         .external_write_hazard_i((|unused_l1_write_pending[3:0]) || unused_l1_write_pending[5] || panel_write_pending

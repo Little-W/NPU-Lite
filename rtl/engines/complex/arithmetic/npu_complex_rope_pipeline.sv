@@ -1,5 +1,5 @@
 /*
- * Elastic four-stage Qwen split-half RoPE pipeline.
+ * Elastic four-stage split-half RoPE pipeline.
  *
  * Stage 0 evaluates the four signed INT16 products, stage 1 performs the
  * butterfly, stage 2 takes the absolute value and splits quotient/remainder,
@@ -26,6 +26,8 @@ module npu_complex_rope_pipeline (
   input  logic               m_ready_i,
   output logic signed [15:0] m_y0_o,
   output logic signed [15:0] m_y1_o,
+  // 与结果同拍保持；每位表示对应分量在 RNE 后发生 INT16 饱和。
+  output logic [1:0]         m_saturated_o,
   output logic [19:0]        m_dst0_addr_o,
   output logic [19:0]        m_dst1_addr_o
 );
@@ -54,6 +56,7 @@ module npu_complex_rope_pipeline (
   logic stage3_valid_q;
   logic signed [15:0] stage3_y0_q;
   logic signed [15:0] stage3_y1_q;
+  logic [1:0] stage3_saturated_q;
   logic [19:0] stage3_dst0_addr_q;
   logic [19:0] stage3_dst1_addr_q;
 
@@ -68,7 +71,7 @@ module npu_complex_rope_pipeline (
     {stage0_x1_cos_q[31], stage0_x1_cos_q} +
     {stage0_x0_sin_q[31], stage0_x0_sin_q};
 
-  function automatic logic signed [15:0] round_sat_q15_parts(
+  function automatic logic [16:0] round_sat_q15_parts(
     input logic sign,
     input logic [17:0] quotient,
     input logic [14:0] remainder
@@ -82,11 +85,11 @@ module npu_complex_rope_pipeline (
         ? -$signed({1'b0, quotient} + {18'd0, increment})
         :  $signed({1'b0, quotient} + {18'd0, increment});
       if (rounded > 19'sd32767)
-        round_sat_q15_parts = 16'sh7fff;
+        round_sat_q15_parts = {1'b1,16'h7fff};
       else if (rounded < -19'sd32768)
-        round_sat_q15_parts = -16'sd32768;
+        round_sat_q15_parts = {1'b1,16'h8000};
       else
-        round_sat_q15_parts = rounded[15:0];
+        round_sat_q15_parts = {1'b0,rounded[15:0]};
     end
   endfunction
 
@@ -94,6 +97,7 @@ module npu_complex_rope_pipeline (
   assign m_valid_o = stage3_valid_q;
   assign m_y0_o = stage3_y0_q;
   assign m_y1_o = stage3_y1_q;
+  assign m_saturated_o = stage3_valid_q ? stage3_saturated_q : 2'd0;
   assign m_dst0_addr_o = stage3_dst0_addr_q;
   assign m_dst1_addr_o = stage3_dst1_addr_q;
 
@@ -154,9 +158,9 @@ module npu_complex_rope_pipeline (
         stage2_dst1_addr_q <= stage1_dst1_addr_q;
       end
       if (stage3_ready && stage2_valid_q) begin
-        stage3_y0_q <= round_sat_q15_parts(
+        {stage3_saturated_q[0],stage3_y0_q} <= round_sat_q15_parts(
             stage2_sign0_q, stage2_quotient0_q, stage2_remainder0_q);
-        stage3_y1_q <= round_sat_q15_parts(
+        {stage3_saturated_q[1],stage3_y1_q} <= round_sat_q15_parts(
             stage2_sign1_q, stage2_quotient1_q, stage2_remainder1_q);
         stage3_dst0_addr_q <= stage2_dst0_addr_q;
         stage3_dst1_addr_q <= stage2_dst1_addr_q;

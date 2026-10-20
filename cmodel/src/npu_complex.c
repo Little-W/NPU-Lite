@@ -4443,13 +4443,14 @@ static int32_t npu_complex_rope_round_q15(int64_t value)
 static int32_t npu_complex_rope_saturate(npu_model_t *model,
                                          int32_t value)
 {
-    if (value < INT16_MIN) {
+    if (value < INT16_MIN || value > INT16_MAX) {
+        npu_numeric_event_t event = {0};
         model->perf.int_saturate_count++;
-        return INT16_MIN;
-    }
-    if (value > INT16_MAX) {
-        model->perf.int_saturate_count++;
-        return INT16_MAX;
+        event.engine = (uint8_t)NPU_ENGINE_COMPLEX;
+        event.command_id = model->numeric_command_id;
+        event.saturations = 1u;
+        npu_numeric_record(&model->numeric, &event);
+        return value < INT16_MIN ? INT16_MIN : INT16_MAX;
     }
     return value;
 }

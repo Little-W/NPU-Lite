@@ -6,7 +6,7 @@ module tb_npu_numeric_precision;
   logic signed [94:0] raw;
   logic [7:0] shift;
   logic signed [15:0] code;
-  npu_numeric_event_t event_data;
+  npu_numeric_event_t event_data,secondary_event;
   logic [2:0] clear, status;
   logic [2:0][31:0] count;
   logic [2:0][15:0] first_command;
@@ -17,7 +17,7 @@ module tb_npu_numeric_precision;
     .code_o(code), .saturated_o(saturated), .overflow_o(overflow)
   );
   npu_numeric_monitor u_monitor (
-    .clk_i(clk), .reset_n, .event_i(event_data), .clear_i(clear),
+    .clk_i(clk), .reset_n, .event_i(event_data), .secondary_event_i(secondary_event), .clear_i(clear),
     .status_o(status), .count_o(count), .first_command_o(first_command)
   );
 
@@ -55,7 +55,7 @@ module tb_npu_numeric_precision;
   endtask
 
   initial begin
-    event_data='0; clear=0; raw=0; shift=0;
+    event_data='0; secondary_event='0; clear=0; raw=0; shift=0;
     repeat(3) @(negedge clk);
     reset_n=1;
     check_round(95'sd32767,0);
@@ -96,7 +96,26 @@ module tb_npu_numeric_precision;
     @(negedge clk); clear=0;
     if (status!=0 || count!='0 || first_command!='0)
       $fatal(1,"diagnostics W1C failed");
-    $display("PASS numeric precision: 2823 RNE vectors, sticky categories, set-dominant W1C");
+    event_data.engine=2;event_data.command_id=12'h123;event_data.saturations=31;event_data.overflow=1;
+    secondary_event.engine=4;secondary_event.command_id=12'h456;
+    secondary_event.saturations=2;secondary_event.invalid_scale=1;
+    @(negedge clk);event_data='0;secondary_event='0;
+    if(count[0]!=33||count[1]!=1||count[2]!=1||first_command[0]!=16'h2123||
+        first_command[1]!=16'h2123||first_command[2]!=16'h4456)
+      $fatal(1,"coincident Matrix/Complex events lost or identities mixed");
+    clear=7;secondary_event.engine=4;secondary_event.command_id=12'h789;
+    secondary_event.saturations=2;secondary_event.overflow=1;
+    @(negedge clk);clear=0;secondary_event='0;
+    if(status!=3||count[0]!=2||count[1]!=1||first_command[0]!=16'h4789||first_command[1]!=16'h4789)
+      $fatal(1,"secondary event lost on W1C");
+    // Capture the carry-out from a near-full counter; force affects the test only.
+    force u_monitor.count_o[0]=32'hffff_fffe;
+    event_data.saturations=3;secondary_event.saturations=2;
+    @(negedge clk);release u_monitor.count_o[0];
+    @(negedge clk);event_data='0;secondary_event='0;
+    if(count[0]!=32'hffff_ffff) $fatal(1,"dual-source saturation counter wrapped: %h",count[0]);
+    clear=7;@(negedge clk);clear=0;
+    $display("PASS numeric precision: 2823 RNE vectors, sticky categories, dual-source counts, set-dominant W1C");
     $finish;
   end
   initial begin

@@ -26,6 +26,7 @@ module npu_complex_rope_stream (
   output logic [7:0]    done_status_o,
   output logic [47:0]   done_fault_addr_o,
   output logic [63:0]   done_progress_o,
+  output logic [1:0]    numeric_saturations_o,
 
   output logic          write_intent_o,
   output logic [19:0]   write_intent_addr_o,
@@ -204,6 +205,7 @@ module npu_complex_rope_stream (
   /* Arithmetic stream and four-lane result packer. */
   logic rope_s_valid, rope_s_ready;
   logic rope_m_valid, rope_m_ready;
+  logic [1:0] rope_saturated;
   logic signed [15:0] rope_y0, rope_y1;
   logic [19:0] rope_m_dst0, rope_m_dst1;
   wire [1:0] result_lane = rope_m_dst0[2:1];
@@ -255,12 +257,16 @@ module npu_complex_rope_stream (
     .m_ready_i(rope_m_ready),
     .m_y0_o(rope_y0),
     .m_y1_o(rope_y1),
+    .m_saturated_o(rope_saturated),
     .m_dst0_addr_o(rope_m_dst0),
     .m_dst1_addr_o(rope_m_dst1)
   );
 
   wire rope_input_fire = rope_s_valid && rope_s_ready;
   wire rope_output_fire = rope_m_valid && rope_m_ready;
+  // 包含打包缓冲中的有效 pair；被错误排空丢弃的结果不计数，反压不重计。
+  assign numeric_saturations_o = rope_output_fire && !error_q && rope_result_tag_valid
+      ? {1'b0,rope_saturated[0]} + {1'b0,rope_saturated[1]} : 2'd0;
   wire all_slots_idle = slot_state_q[0] == SLOT_FREE &&
                         slot_state_q[1] == SLOT_FREE;
   wire success_complete = alloc_done_q && all_slots_idle &&

@@ -4,6 +4,7 @@ module npu_lsc #(
   input  logic        clk_i,
   input  logic        reset_n,
   input  npu_rtl_pkg::npu_numeric_event_t numeric_event_i,
+  input  npu_rtl_pkg::npu_numeric_event_t numeric_secondary_event_i,
 
   input  logic        reg_req_valid_i,
   output logic        reg_req_ready_o,
@@ -264,7 +265,7 @@ module npu_lsc #(
     reg_req_write_i && !reg_req_space_i && reg_req_addr_i == 16'h0380 &&
     reg_req_wstrb_i[0]}} & reg_req_wdata_i[2:0];
   npu_numeric_monitor u_numeric_monitor (
-    .clk_i, .reset_n, .event_i(numeric_event_i), .clear_i(numeric_clear),
+    .clk_i, .reset_n, .event_i(numeric_event_i), .secondary_event_i(numeric_secondary_event_i), .clear_i(numeric_clear),
     .status_o(numeric_status), .count_o(numeric_count),
     .first_command_o(numeric_first_command)
   );

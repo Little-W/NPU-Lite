@@ -269,6 +269,8 @@ package npu_complex_engine_partition_pkg;
     logic [7:0] qact_lut_value5;
     logic [7:0] qact_lut_value6;
     logic [7:0] qact_lut_value7;
+    // 标量 RoPE 当拍退休的饱和分量数，不随 DONE 保持而重复累计。
+    logic [1:0] rope_saturations;
   } complex_legacy_path_rsp_t;
   // 任务快照、route/validate/launch 流水、执行所有权与完成选择：请求/返回字段按所有权打包。
   typedef struct packed {

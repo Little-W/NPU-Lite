@@ -81,6 +81,7 @@ int main(void)
         {"math_accuracy", test_math_accuracy},
         {"online_pv_fma", test_online_pv_fma},
         {"fp16_wide_sum", test_fp16_wide_sum},
+        {"rope_numeric", test_rope_numeric},
         {"complex", test_complex},
         {"complex_acceptance", test_complex_acceptance},
         {"scheduler", test_scheduler},

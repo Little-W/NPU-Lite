@@ -63,6 +63,7 @@ module npu_single_core_engines #(
   output logic [63:0] matrix_active_pe_slots_o,
   output logic [63:0] matrix_available_pe_slots_o,
   output npu_rtl_pkg::npu_numeric_event_t numeric_event_o,
+  output npu_rtl_pkg::npu_numeric_event_t complex_numeric_event_o,
 
   // Ethernet DMA 旁带接口直通 DMA 引擎。
   input  logic [63:0] eth_rx_tdata_i,
@@ -286,6 +287,7 @@ module npu_single_core_engines #(
     .ENABLE_QWEN_NORM_ONLY_CONTROLLER(COMPLEX_QWEN_NORM_ONLY_CONTROLLER),
     .RMS_A8_CACHE_DEPTH(COMPLEX_RMS_A8_CACHE_DEPTH)
   ) u_complex_engine (
+    .numeric_event_o(complex_numeric_event_o),
     .write_intent_o(complex_write_intent), .write_intent_addr_o(complex_write_intent_addr),
     .external_write_hazard_i((|l1_write_pending[3:0]) || l1_write_pending[5] ||
       panel_write_pending || (fe_req_valid_i && fe_req_write_i) ||

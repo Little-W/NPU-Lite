@@ -1206,3 +1206,19 @@ fp16-wide-sum-integer-engine-test:
 		engines/tb/npu_pipelined_memory_model.sv engines/tb/tb_npu_complex_engine.sv
 	$(BUILD_DIR)/fp16_wide_sum_integer_engine/Vtb_npu_complex_engine +wide_only
 	$(BUILD_DIR)/fp16_wide_sum_integer_engine/Vtb_npu_complex_engine +wide_only +stall
+
+.PHONY: rope-numeric-test
+rope-numeric-test:
+	mkdir -p $(BUILD_DIR)/rope_numeric
+	$(VERILATOR) --binary $(VERILATOR_SIM) --top-module tb_npu_rope_numeric \
+		--Mdir $(BUILD_DIR)/rope_numeric -j 8 \
+		engines/complex/arithmetic/npu_complex_rope_pipeline.sv engines/tb/tb_npu_rope_numeric.sv
+	$(BUILD_DIR)/rope_numeric/Vtb_npu_rope_numeric
+
+.PHONY: numeric-lsc-test
+numeric-lsc-test:
+	mkdir -p $(BUILD_DIR)/numeric_lsc
+	$(VERILATOR) --binary $(VERILATOR_SIM) --top-module tb_lsc_crg_wdt_smoke \
+		--Mdir $(BUILD_DIR)/numeric_lsc -j 8 npu_rtl_pkg.sv \
+		$(CONTROL_SYSTEM_SRCS) control/tb/system/tb_lsc_crg_wdt_smoke.sv
+	$(BUILD_DIR)/numeric_lsc/Vtb_lsc_crg_wdt_smoke

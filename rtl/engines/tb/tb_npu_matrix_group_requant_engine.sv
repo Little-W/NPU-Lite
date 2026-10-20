@@ -39,7 +39,7 @@ module tb_npu_matrix_group_requant_engine #(parameter bit W4A8_PROFILE = 1'b0);
   logic [2:0][31:0] numeric_count;
   logic [2:0][15:0] numeric_first;
   npu_numeric_monitor u_numeric_monitor (
-    .clk_i(clk), .reset_n, .event_i(numeric_event), .clear_i(numeric_clear),
+    .clk_i(clk), .reset_n, .event_i(numeric_event), .secondary_event_i('0), .clear_i(numeric_clear),
     .status_o(numeric_status), .count_o(numeric_count),
     .first_command_o(numeric_first)
   );

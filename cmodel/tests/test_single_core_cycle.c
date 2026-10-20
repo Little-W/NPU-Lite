@@ -2072,6 +2072,29 @@ static int single_test_functional_perf_bridge(
     single_test_core_tick(env, &inputs, &outputs);
     TEST_CHECK(env->top.lsc.perf_counter[13] == 1u);
     TEST_CHECK(env->top.lsc.perf_counter[14] == 2u);
+    { /* Actual RoPE execution must reach the same software-cleared LSC CSR. */
+        npu_complex_desc_t rope = {0};
+        uint64_t progress = 0u;
+        rope.rows=1u;rope.length=2u;rope.valid_length=2u;rope.function=NPU_FUNC_ROPE;
+        rope.round_mode=NPU_ROUND_NEAREST_EVEN;rope.overflow_mode=NPU_OVERFLOW_SATURATE;
+        rope.src0=(npu_tensor_t){NPU_SPACE_L1,NPU_DTYPE_INT16,SINGLE_TEST_SRC0,4u,4u,2u,0u};
+        rope.src1=(npu_tensor_t){NPU_SPACE_L1,NPU_DTYPE_INT16,SINGLE_TEST_SRC1,4u,4u,2u,0u};
+        rope.dst=(npu_tensor_t){NPU_SPACE_L1,NPU_DTYPE_INT16,SINGLE_TEST_DST,4u,4u,2u,0u};
+        single_test_put_u16(env->l1,SINGLE_TEST_SRC0,0x8000u);
+        single_test_put_u16(env->l1,SINGLE_TEST_SRC0+2u,1u);
+        single_test_put_u16(env->l1,SINGLE_TEST_SRC1,0x8000u);
+        single_test_put_u16(env->l1,SINGLE_TEST_SRC1+2u,0x4000u);
+        env->functional.numeric_command_id=0xabcu;
+        TEST_CHECK_STATUS(npu_complex_execute(&env->functional,NPU_COMPLEX_ROPE,&rope,&progress),NPU_STATUS_SUCCESS);
+        TEST_CHECK(progress==2u);
+        single_test_core_inputs(env,&inputs);
+        single_test_core_tick(env,&inputs,&outputs);
+        single_test_core_tick(env,&inputs,&outputs);
+        SINGLE_TEST_CALL(single_test_system_read(env,NPU_LSC_REG_NUMERIC_SAT_COUNT,0x23u,1u));
+        SINGLE_TEST_CALL(single_test_system_read(env,NPU_LSC_REG_NUMERIC_SAT_COMMAND,0x24u,0x4abcu));
+        SINGLE_TEST_CALL(single_test_system_write_core_only(env,NPU_LSC_REG_NUMERIC_STATUS,1u,0x25u));
+        SINGLE_TEST_CALL(single_test_system_read(env,NPU_LSC_REG_NUMERIC_STATUS,0x26u,0u));
+    }
     return 0;
 }
 
