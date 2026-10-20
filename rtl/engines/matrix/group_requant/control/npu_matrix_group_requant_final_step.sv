@@ -6,6 +6,10 @@ module npu_matrix_group_requant_final_step #(parameter bit DIRECT_RESULT_BYPASS 
 );
   import npu_engine_pkg::*;
   import npu_matrix_group_requant_control_pkg::*;
+  // 与诊断事件使用相同的无符号指数恒等式；只缩短校验运算，不改变数值规则。
+  wire [8:0] shift_sum = {1'b0,req_i.activation_shift_q}+{1'b0,req_i.row_shift_q};
+  wire [9:0] scale_exponent_sum = {2'd0,req_i.output_scale_bits_q[30:23]}+{1'b0,shift_sum};
+  wire [8:0] output_exponent_sum = {1'b0,req_i.output_shift_q}+9'd127;
   always_comb begin
     rsp_o.activation_sum_cache_valid_q = base_i.activation_sum_cache_valid_q;
     rsp_o.batch_row_q = base_i.batch_row_q;
@@ -38,14 +42,12 @@ module npu_matrix_group_requant_final_step #(parameter bit DIRECT_RESULT_BYPASS 
               req_i.final_count_q != req_i.tile_index ||
               req_i.desc_first != (req_i.tile_index == 0) ||
               req_i.output_shift_q > 126 ||
-              req_i.activation_shift_q+req_i.row_shift_q > 126 ||
+              shift_sum > 9'd126 ||
               req_i.output_scale_bits_q[31] ||
               req_i.output_scale_bits_q[30:23] == 0 ||
               req_i.output_scale_bits_q[30:23] == 8'hff ||
               req_i.output_scale_bits_q[22:0] != 0 ||
-              integer'(req_i.output_scale_bits_q[30:23])-127 !=
-                integer'(req_i.output_shift_q)-integer'(req_i.row_shift_q)-
-                integer'(req_i.activation_shift_q)) begin
+              scale_exponent_sum != {1'b0,output_exponent_sum}) begin
             rsp_o.status_q = NPU_STATUS_BAD_DESC; rsp_o.state_q = DONE;
           end else begin
             rsp_o.column_q = 0;

@@ -6,6 +6,8 @@ module npu_matrix_group_requant_reduce_step #(parameter bit DIRECT_RESULT_BYPASS
 );
   import npu_engine_pkg::*;
   import npu_matrix_group_requant_control_pkg::*;
+  // 保留完整的 9-bit 加法结果，校验无需生成通用 32-bit 算术。
+  wire [8:0] shift_sum = {1'b0,req_i.activation_shift_q}+{1'b0,req_i.row_shift_q};
   always_comb begin
     rsp_o.activation_sum_cache_valid_q = base_i.activation_sum_cache_valid_q;
     rsp_o.batch_row_q = base_i.batch_row_q;
@@ -40,7 +42,7 @@ module npu_matrix_group_requant_reduce_step #(parameter bit DIRECT_RESULT_BYPASS
     case (req_i.state_q)
         RED_CHECK: begin
           if (req_i.accum_count_q != req_i.desc_total_tiles || !req_i.desc_first || !req_i.desc_last ||
-              req_i.activation_shift_q+req_i.row_shift_q > 126) begin
+              shift_sum > 9'd126) begin
             rsp_o.status_q = NPU_STATUS_BAD_DESC;
             rsp_o.state_q = DONE;
           end else begin

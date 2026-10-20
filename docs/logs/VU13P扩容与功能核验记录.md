@@ -158,3 +158,26 @@ CPU/CModel 开放三轮现已全部运行完成：实际 KV 最大均为 503，�
 容量工具增加独立的 Attention 下界，显式区分 `fp32-qk` 和 `matrix-qk`，查询 head 与 KV head 分开。`reference_capacity.json` 与 `legacy_attention_capacity.json` 保留计算结果。它们是分析结果，不是模型运行记录。
 
 同时确认现有 SoC 静态导出器还没有采用 CPU/CModel v26 的全部 FP32 算子和 KV 表示。基础算子核验和小模型通过不能替代最新整模型程序的一致性验收。后续必须同步该导出程序，并扩大 Complex 实际算力和输入带宽；当前 1.5 TOPS、10 tokens/s 和完整新程序的 SoC 验收均未完成。
+
+
+### 正确版本的综合后报告及指数校验简化
+
+`bfaba61` RTL 的优化后综合报告为 144,843 LUT（8.38%）、108,202 FF、570 RAMB36、30 RAMB18。L1 单独为 512 RAMB36，LUT RAM 与存储数组 FF 均为零。5 ns 下估计 WNS 为 −0.488 ns、TNS 为 −222.649 ns，789 个 setup 端点不满足要求；这些仍是布局前数据，不能作为最终时序结果。该结果与此前含错误面板 FIFO 的报告分别保留。
+
+最差 setup 路径从 group-requant 的 `row_shift_q` 经过 FINAL 参数校验、状态选择、数值诊断，再到 LSC 的饱和计数器，合计 25 级逻辑。检查发现指数关系使用了通用 32-bit 有符号连减：
+
+$$
+e-127=o-r-a.
+$$
+
+对三个无符号 8-bit shift 与 8-bit FP32 指数字段，可严格等价改写为
+
+$$
+e+(r+a)=o+127.
+$$
+
+`r+a` 最大 510，保留 9 bit；左侧最大 765，使用 10 bit；右侧最大 382，使用 9 bit。FINAL 校验、REDUCE 范围校验和数值诊断同步使用显式位宽，避免有符号长减法串联。没有增加计算延迟、没有修改 Q31 参数、指数合法范围、RNE 或饱和规则，CPU/CModel 的数值公式无需改变。
+
+新增 `tb_npu_matrix_scale_validation.sv`，独立参考保留原 32-bit 公式。远端验证 65,536 个完整 shift 二元组合、262,144 个随机配置及 768 个指数字段/符号/尾数检查，共 328,448 项全部通过；同时比较 FINAL/REDUCE 的错误状态与诊断事件。记录为 `scale_validation.log`。整引擎回归与该修改后的 OOC 另行记录，不能引用旧 RTL 的物理结果作为此修改通过证据。
+
+随后隔离候选的完整 `numeric-integration-test` 通过，包括 v2/v3 宽整数存取、最终 RNE、合法饱和计数、范围错误与 profile 错误分类、L1 回压。日志为 `narrow_group_integration.log`。
