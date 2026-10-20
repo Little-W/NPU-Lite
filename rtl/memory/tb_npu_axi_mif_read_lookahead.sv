@@ -269,7 +269,7 @@ module tb_npu_axi_mif_read_lookahead;
       if (rsp_valid && rsp_ready) begin
         if (rsp_status != NPU_MEM_OK)
           $fatal(1, "unexpected MIF response status %0d", rsp_status);
-        if (!write_phase && !overlap_phase) begin
+        if (!write_phase && read_rsp_count < TOTAL_BEATS) begin
           if (rsp_rdata !=
               64'h5100_0000_0000_0000 + 64'(read_rsp_count))
             $fatal(1, "read response order mismatch index=%0d data=%x",
@@ -319,8 +319,8 @@ module tb_npu_axi_mif_read_lookahead;
     issue_request(1'b0, FIRST_ADDR, FIRST_LEN, 64'd0, 8'd0);
     wait (ar_accept_count == 1);
 
-    /* A write accepted while the first read burst is outstanding must drive
-     * AW/W in parallel and return its B response without disturbing R order. */
+    /* AW/W overlap the first read. AXI B may return early, but the untagged
+     * MIF response must wait until all accepted R beats have retired. */
     overlap_phase = 1'b1;
     issue_request(1'b1, 48'h0000_0000_1080, 8'd0,
                   64'h0123_4567_89ab_cdef, 8'hff);
@@ -330,11 +330,11 @@ module tb_npu_axi_mif_read_lookahead;
     do @(posedge clk); while (!axi_bready);
     @(negedge clk);
     axi_bvalid = 1'b0;
-    wait (write_rsp_count == 1);
+    repeat (3) begin
+      @(posedge clk);
+      if (rsp_valid) $fatal(1, "write response bypassed outstanding read data");
+    end
     overlap_phase = 1'b0;
-    aw_accept_count = 0;
-    w_accept_count = 0;
-    write_rsp_count = 0;
     issue_request(1'b0, SECOND_ADDR, SECOND_LEN, 64'd0, 8'd0);
     wait (ar_accept_count == 2);
     issue_request(1'b0, THIRD_ADDR, THIRD_LEN, 64'd0, 8'd0);
@@ -426,8 +426,13 @@ module tb_npu_axi_mif_read_lookahead;
                      beat == NINTH_BEATS - 1);
     end
     wait (read_rsp_count == TOTAL_BEATS);
+    wait (write_rsp_count == 1);
     wait (mif_idle);
 
+    @(negedge clk);
+    aw_accept_count = 0;
+    w_accept_count = 0;
+    write_rsp_count = 0;
     write_phase = 1'b1;
     issue_request(1'b1, 48'h0000_0000_1080, 8'd0,
                   64'h0123_4567_89ab_cdef, 8'hff);

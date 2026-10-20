@@ -83,6 +83,34 @@ module npu_mif_system_path #(
   logic [7:0] master_req_wstrb, master_req_burst_len;
   logic [128:0] req_payload, master_req_payload;
   logic unused_req_empty;
+  typedef struct packed {
+    logic write;
+    logic [47:0] addr;
+    logic [63:0] data;
+    logic [7:0] strobe, burst_len;
+  } request_t;
+  logic [2:0] ingress_valid, ingress_ready;
+  request_t ingress_head [3];
+  logic arbiter_activity, master_idle;
+
+  // 每个请求源先进入独立的寄存 FIFO。上游 ready 仅由本队列占用决定，
+  // 不再穿过两级仲裁与 DMA 的地址/长度选择逻辑；正常流量仍支持每拍一项。
+  // FIFO 按拍保序，突发长度与数据一同保存，不改变后续响应的归属。
+  for (genvar client=0; client<3; client++) begin : g_ingress_cut
+    npu_sync_fifo #(.WIDTH($bits(request_t)), .DEPTH(2), .CUT_READY(1'b1)) u_fifo (
+      .clk_i, .reset_n, .clear_i(1'b0),
+      .s_valid_i(req_valid_i[client]), .s_ready_o(req_ready_o[client]),
+      .s_data_i({req_write_i[client],req_addr_i[client*48+:48],
+                 req_wdata_i[client*64+:64],req_wstrb_i[client*8+:8],
+                 req_burst_len_i[client*8+:8]}),
+      .m_valid_o(ingress_valid[client]), .m_ready_i(ingress_ready[client]),
+      .m_data_o(ingress_head[client]), .empty_after_o()
+    );
+  end
+  // activity 是有进展的握手脉冲；不能把阻塞中的非空队列误报为持续进展。
+  assign activity_o = arbiter_activity || (|(req_valid_i & req_ready_o));
+  // 入口和出口队列未排空时，不得向软复位/排空控制报告空闲。
+  assign idle_o = master_idle && !(|ingress_valid) && !master_req_valid;
 
   // 索引 0/1/2 分别表示 DMA、程序流和 descriptor 请求源。
   npu_mif_request_arbiter #(
@@ -90,22 +118,22 @@ module npu_mif_system_path #(
     .DMA_WINDOW_WHILE_PROGRAM_WAITS(DMA_WINDOW_WHILE_PROGRAM_WAITS)
   ) u_request_arbiter (
     .clk_i(clk_i), .reset_n(reset_n),
-    .dma_req_valid_i(req_valid_i[0]), .dma_req_ready_o(req_ready_o[0]),
-    .dma_req_write_i(req_write_i[0]), .dma_req_addr_i(req_addr_i[0*48 +: 48]),
-    .dma_req_wdata_i(req_wdata_i[0*64 +: 64]), .dma_req_wstrb_i(req_wstrb_i[0*8 +: 8]),
-    .dma_req_burst_len_i(req_burst_len_i[0*8 +: 8]),
+    .dma_req_valid_i(ingress_valid[0]), .dma_req_ready_o(ingress_ready[0]),
+    .dma_req_write_i(ingress_head[0].write), .dma_req_addr_i(ingress_head[0].addr),
+    .dma_req_wdata_i(ingress_head[0].data), .dma_req_wstrb_i(ingress_head[0].strobe),
+    .dma_req_burst_len_i(ingress_head[0].burst_len),
     .dma_rsp_valid_o(rsp_valid_o[0]), .dma_rsp_ready_i(rsp_ready_i[0]),
     .dma_rsp_rdata_o(rsp_rdata_o[0*64 +: 64]), .dma_rsp_status_o(rsp_status_o[0*3 +: 3]),
-    .program_req_valid_i(req_valid_i[1]), .program_req_ready_o(req_ready_o[1]),
-    .program_req_write_i(req_write_i[1]), .program_req_addr_i(req_addr_i[1*48 +: 48]),
-    .program_req_wdata_i(req_wdata_i[1*64 +: 64]), .program_req_wstrb_i(req_wstrb_i[1*8 +: 8]),
-    .program_req_burst_len_i(req_burst_len_i[1*8 +: 8]),
+    .program_req_valid_i(ingress_valid[1]), .program_req_ready_o(ingress_ready[1]),
+    .program_req_write_i(ingress_head[1].write), .program_req_addr_i(ingress_head[1].addr),
+    .program_req_wdata_i(ingress_head[1].data), .program_req_wstrb_i(ingress_head[1].strobe),
+    .program_req_burst_len_i(ingress_head[1].burst_len),
     .program_rsp_valid_o(rsp_valid_o[1]), .program_rsp_ready_i(rsp_ready_i[1]),
     .program_rsp_rdata_o(rsp_rdata_o[1*64 +: 64]), .program_rsp_status_o(rsp_status_o[1*3 +: 3]),
-    .descriptor_req_valid_i(req_valid_i[2]), .descriptor_req_ready_o(req_ready_o[2]),
-    .descriptor_req_write_i(req_write_i[2]), .descriptor_req_addr_i(req_addr_i[2*48 +: 48]),
-    .descriptor_req_wdata_i(req_wdata_i[2*64 +: 64]), .descriptor_req_wstrb_i(req_wstrb_i[2*8 +: 8]),
-    .descriptor_req_burst_len_i(req_burst_len_i[2*8 +: 8]),
+    .descriptor_req_valid_i(ingress_valid[2]), .descriptor_req_ready_o(ingress_ready[2]),
+    .descriptor_req_write_i(ingress_head[2].write), .descriptor_req_addr_i(ingress_head[2].addr),
+    .descriptor_req_wdata_i(ingress_head[2].data), .descriptor_req_wstrb_i(ingress_head[2].strobe),
+    .descriptor_req_burst_len_i(ingress_head[2].burst_len),
     .descriptor_rsp_valid_o(rsp_valid_o[2]), .descriptor_rsp_ready_i(rsp_ready_i[2]),
     .descriptor_rsp_rdata_o(rsp_rdata_o[2*64 +: 64]), .descriptor_rsp_status_o(rsp_status_o[2*3 +: 3]),
     .mif_req_valid_o(mif_req_valid), .mif_req_ready_i(mif_req_ready),
@@ -114,7 +142,7 @@ module npu_mif_system_path #(
     .mif_req_burst_len_o(mif_req_burst_len),
     .mif_rsp_valid_i(mif_rsp_valid), .mif_rsp_ready_o(mif_rsp_ready),
     .mif_rsp_rdata_i(mif_rsp_rdata), .mif_rsp_status_i(mif_rsp_status),
-    .activity_o(activity_o)
+    .activity_o(arbiter_activity)
   );
 
   // 两项 FIFO 在仲裁器与 AXI master 之间隔离 ready 组合路径。
@@ -161,6 +189,6 @@ module npu_mif_system_path #(
     .m_axi_rlast_i(m_axi_rlast_i), .m_axi_rvalid_i(m_axi_rvalid_i),
     .m_axi_rready_o(m_axi_rready_o), .error_clear_i(error_clear_i),
     .error_valid_o(error_valid_o), .error_addr_o(error_addr_o),
-    .error_status_o(error_status_o), .mif_idle_o(idle_o)
+    .error_status_o(error_status_o), .mif_idle_o(master_idle)
   );
 endmodule

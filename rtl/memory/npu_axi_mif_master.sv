@@ -206,12 +206,18 @@ module npu_axi_mif_master #(
     else
       incoming_read_status = axi_resp_status(m_axi_rresp_i);
   end
-  assign rsp_valid_o = read_rsp_valid || write_response_pending_q ||
+  // MIF 返回口没有 read/write 标签。不能在 AXI R 的空拍先返回 B，
+  // 否则 DMA 会把写确认当成下一拍读数据；必须排空整个已接收读窗口。
+  wire read_stream_empty = read_count_q == 0 && read_issued_q == 0 &&
+    read_beats_remaining_q == 0 && read_rsp_count_q == 0;
+  wire write_rsp_valid = write_response_pending_q &&
+    (!mif_read_state || read_stream_empty);
+  assign rsp_valid_o = read_rsp_valid || write_rsp_valid ||
                        state_q == MIF_INTERNAL_RESP;
   assign rsp_rdata_o = read_rsp_valid ? read_rsp_data0_q :
-                       write_response_pending_q ? 64'd0 : rsp_rdata_q;
+                       write_rsp_valid ? 64'd0 : rsp_rdata_q;
   assign rsp_status_o = read_rsp_valid ? read_rsp_status0_q :
-                        write_response_pending_q ? write_response_status_q :
+                        write_rsp_valid ? write_response_status_q :
                         rsp_status_q;
 
   assign m_axi_awid_o    = '0;
@@ -386,7 +392,7 @@ module npu_axi_mif_master #(
       /* The shared response port gives read beats priority.  Once the read
        * queue drains, retire the overlapped write response before admitting a
        * new request. */
-      if (write_response_pending_q && !read_rsp_valid && rsp_ready_i)
+      if (write_rsp_valid && !read_rsp_valid && rsp_ready_i)
         write_response_pending_q <= 1'b0;
 
       /* Capture a write accepted during a read window and drive its AW/W
@@ -568,9 +574,10 @@ module npu_axi_mif_master #(
 
           if (read_count_q == 0 && read_issued_q == 0 &&
               read_beats_remaining_q == 0 && !write_active_q &&
-              !write_response_pending_q &&
+              !write_response_pending_q && !read_req_accept && !write_req_accept &&
               (read_rsp_count_q == 0 ||
                (read_rsp_count_q == 1 && read_rsp_pop))) begin
+            // 同拍新请求已登记时必须保持读窗口状态，不能覆盖刚接收的事务。
             state_q <= MIF_IDLE;
           end
         end

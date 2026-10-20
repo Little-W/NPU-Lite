@@ -480,7 +480,7 @@ scheduler-dual-matrix-test:
 		$(VERILATOR_MAKE_FLAGS)
 	$(BUILD_DIR)/control_scheduler_dual_matrix/Vtb_scheduler_dual_matrix
 
-memory-test: mif-arbiter-test mif-request-arbiter-wrapper-test mif-read-lookahead-test
+memory-test: mif-arbiter-test mif-request-arbiter-wrapper-test mif-read-lookahead-test mif-system-path-test
 	mkdir -p $(GEN_DIR)/memory_smoke
 	$(VERILATOR) --cc --exe --main $(VERILATOR_SIM) $(MIF_TELEMETRY_DEFINE) \
 		--top-module tb_memory_smoke \
@@ -525,6 +525,19 @@ mif-read-lookahead-test:
 		npu_rtl_pkg.sv memory/npu_axi_mif_master.sv \
 		memory/tb_npu_axi_mif_read_lookahead.sv
 	$(BUILD_DIR)/mif_read_lookahead/Vtb_npu_axi_mif_read_lookahead
+
+.PHONY: mif-system-path-test
+mif-system-path-test:
+	mkdir -p $(BUILD_DIR)/mif_system_path
+	$(VERILATOR) --binary -j 2 $(VERILATOR_SIM) \
+		--top-module tb_npu_mif_system_path \
+		--Mdir $(BUILD_DIR)/mif_system_path \
+		npu_rtl_pkg.sv common/npu_sync_sdp_ram.sv common/npu_sync_fifo.sv \
+		memory/npu_mif_arbiter.sv memory/npu_axi_mif_master.sv \
+		top/interconnect/npu_mif_request_arbiter.sv \
+		top/interconnect/npu_mif_system_path.sv \
+		tb/tb_axi_memory_model.sv top/tb/tb_npu_mif_system_path.sv
+	$(BUILD_DIR)/mif_system_path/Vtb_npu_mif_system_path
 
 l1-bank-test: l1-panel-address-test l1-panel-address-aligned-test
 	mkdir -p $(BUILD_DIR)/l1_bank_parallel
