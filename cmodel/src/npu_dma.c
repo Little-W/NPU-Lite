@@ -1,6 +1,7 @@
 #include "npu_internal.h"
 
 #include <limits.h>
+#include <string.h>
 
 static int npu_dma_dtype_pair_valid(const npu_dma_desc_t *desc)
 {
@@ -221,6 +222,55 @@ static npu_status_t npu_dma_copy_elements(npu_model_t *model,
         more = npu_dma_advance_index(desc, index);
     }
     return NPU_STATUS_SUCCESS;
+}
+
+/* 验证完成后的纯字节搬运：只加速功能仿真，不改变 DMA 调度或周期。
+ * 带总线追踪、类型转换、跨步及物理别名的请求仍逐元素执行。 */
+static int npu_dma_copy_contiguous(npu_model_t *model,
+                                    const npu_dma_desc_t *desc,
+                                    uint64_t bytes,
+                                    uint64_t *progress)
+{
+    uint8_t *source;
+    uint8_t *destination;
+    uintptr_t source_address;
+    uintptr_t destination_address;
+
+    if (desc->rank != 1u ||
+        desc->convert_mode != NPU_DMA_CONVERT_NONE ||
+        desc->src_dtype != desc->dst_dtype ||
+        model->internal_bus_trace != (void *)0 || bytes > SIZE_MAX) {
+        return 0;
+    }
+    if (bytes == 0u) {
+        return 1;
+    }
+    if (desc->src_space == NPU_SPACE_L1) {
+        source = model->l1 + (size_t)desc->src_addr;
+    } else if (desc->src_space == NPU_SPACE_DDR) {
+        source = model->ddr + (size_t)desc->src_addr;
+    } else {
+        return 0;
+    }
+    if (desc->dst_space == NPU_SPACE_L1) {
+        destination = model->l1 + (size_t)desc->dst_addr;
+    } else if (desc->dst_space == NPU_SPACE_DDR) {
+        destination = model->ddr + (size_t)desc->dst_addr;
+    } else {
+        return 0;
+    }
+    /* 不假定 L1、DDR 的宿主缓冲区一定独立，保留旧的前向复制语义。 */
+    source_address = (uintptr_t)source;
+    destination_address = (uintptr_t)destination;
+    if ((source_address <= destination_address &&
+         destination_address - source_address < bytes) ||
+        (destination_address < source_address &&
+         source_address - destination_address < bytes)) {
+        return 0;
+    }
+    (void)memcpy(destination, source, (size_t)bytes);
+    *progress = bytes;
+    return 1;
 }
 
 static int32_t npu_dma_fill_value(const npu_dma_desc_t *desc)
@@ -833,7 +883,11 @@ npu_status_t npu_dma_execute(npu_model_t *model,
     } else if (opcode == NPU_DMA_SPLIT) {
         status = npu_dma_segment_copy(model, desc, 1, progress);
     } else {
-        status = npu_dma_copy_elements(model, desc, progress);
+        if (npu_dma_copy_contiguous(model, desc, src_payload, progress)) {
+            status = NPU_STATUS_SUCCESS;
+        } else {
+            status = npu_dma_copy_elements(model, desc, progress);
+        }
     }
     if (status != NPU_STATUS_SUCCESS) {
         return status;

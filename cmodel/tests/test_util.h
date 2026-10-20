@@ -32,6 +32,7 @@ int test_int16(void);
 int test_dtype_regression(void);
 int test_matrix(void);
 int test_matrix_mqr4(void);
+int test_host_packed_w4_mac(void);
 int test_matrix_tiles(void);
 int test_matrix_acceptance(void);
 int test_matrix_pipeline(void);

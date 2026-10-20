@@ -1,4 +1,5 @@
 #include "test_util.h"
+#include "npu_bus_trace.h"
 
 #include <limits.h>
 #include <string.h>
@@ -1376,6 +1377,81 @@ static int dma_accept_reserved_convert_error(void)
     return 0;
 }
 
+static uint8_t dma_accept_trace_port(const void *context,
+                                      npu_space_t space,
+                                      uint64_t address)
+{
+    (void)context;
+    (void)space;
+    (void)address;
+    return 0u;
+}
+
+static int dma_accept_fast_copy_guards(void)
+{
+    npu_dma_desc_t desc = {0};
+    npu_bus_trace_entry_t reads[4];
+    npu_bus_trace_entry_t writes[4];
+    uint32_t read_hash[8];
+    uint32_t write_hash[8];
+    npu_bus_trace_t trace;
+    uint64_t progress = 0u;
+    uint32_t i;
+
+    desc.rank = 1u;
+    desc.shape[0] = 8u;
+    desc.src_space = NPU_SPACE_DDR;
+    desc.dst_space = NPU_SPACE_L1;
+    desc.src_dtype = NPU_DTYPE_INT8;
+    desc.dst_dtype = NPU_DTYPE_INT8;
+    desc.convert_mode = NPU_DMA_CONVERT_NONE;
+    desc.src_addr = DMA_ACCEPT_SRC_ADDR;
+    desc.dst_addr = DMA_ACCEPT_DST_ADDR;
+    desc.src_region_bytes = 8u;
+    desc.dst_region_bytes = 8u;
+    desc.burst_beats = NPU_REF_DMA_MAX_BURST_BEATS;
+    desc.max_outstanding = NPU_REF_DMA_OUTSTANDING;
+    for (i = 0u; i < 8u; i++) {
+        dma_accept_ddr[DMA_ACCEPT_SRC_ADDR + i] = (uint8_t)(i + 1u);
+        dma_accept_l1[DMA_ACCEPT_DST_ADDR + i] = 0xa5u;
+    }
+    TEST_CHECK(npu_bus_trace_begin(
+        &trace, reads, 4u, read_hash, 8u, writes, 4u, write_hash, 8u,
+        1u, dma_accept_trace_port, (const void *)0));
+    dma_accept_model.internal_bus_trace = &trace;
+    TEST_CHECK_STATUS(npu_dma_execute(
+        &dma_accept_model, NPU_DMA_COPY_1D, &desc, &progress),
+        NPU_STATUS_SUCCESS);
+    TEST_CHECK(progress == 8u);
+    TEST_CHECK(trace.read_count == 1u && trace.write_count == 1u);
+    TEST_CHECK(writes[0].data == UINT64_C(0x0807060504030201));
+    TEST_CHECK(writes[0].strb == 0xffu);
+    /* 追踪模式只更新写覆盖层，不能被 memcpy 绕过。 */
+    for (i = 0u; i < 8u; i++) {
+        TEST_CHECK(dma_accept_l1[DMA_ACCEPT_DST_ADDR + i] == 0xa5u);
+    }
+    dma_accept_model.internal_bus_trace = (void *)0;
+    npu_bus_trace_end(&trace);
+
+    /* 不同逻辑空间也可能共用宿主数组，保留旧的前向逐字节别名语义。 */
+    dma_accept_config.l1_bytes = 64u;
+    TEST_CHECK_STATUS(npu_model_init(
+        &dma_accept_model, &dma_accept_config,
+        dma_accept_ddr + 1u, 64u, dma_accept_ddr, sizeof(dma_accept_ddr)),
+        NPU_STATUS_SUCCESS);
+    for (i = 0u; i < 16u; i++) dma_accept_ddr[i] = (uint8_t)(0x31u + i);
+    desc.src_addr = 0u;
+    desc.dst_addr = 0u;
+    TEST_CHECK_STATUS(npu_dma_execute(
+        &dma_accept_model, NPU_DMA_COPY_1D, &desc, &progress),
+        NPU_STATUS_SUCCESS);
+    TEST_CHECK(progress == 8u);
+    for (i = 0u; i < 9u; i++) TEST_CHECK(dma_accept_ddr[i] == 0x31u);
+    TEST_CHECK(dma_accept_ddr[9] == 0x3au);
+    TEST_CHECK(dma_accept_init());
+    return 0;
+}
+
 int test_dma_acceptance(void)
 {
     int line;
@@ -1415,6 +1491,10 @@ int test_dma_acceptance(void)
         return line;
     }
     line = dma_accept_reserved_convert_error();
+    if (line != 0) {
+        return line;
+    }
+    line = dma_accept_fast_copy_guards();
     if (line != 0) {
         return line;
     }

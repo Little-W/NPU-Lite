@@ -1,4 +1,5 @@
 #include "npu_internal.h"
+#include "npu_host_packed_w4_mac.h"
 
 #include <limits.h>
 #include <math.h>
@@ -2711,7 +2712,6 @@ static npu_status_t npu_matrix_mqr4_tiled_accum_direct_compact64(
     uint8_t tile_shift = 0u;
     npu_matrix_mqr4_uwide_t tile_max = 0u;
     uint32_t group;
-    uint32_t inner;
     uint32_t lane;
     npu_status_t status;
 
@@ -2738,6 +2738,7 @@ static npu_status_t npu_matrix_mqr4_tiled_accum_direct_compact64(
     for (group = 0u; group < group_count; group++) {
         npu_matrix_mqr4_fixed_entry_t entries[16];
         int32_t partials[16] = {0};
+        int8_t zero_points[16];
         const uint8_t *panel = weights + (size_t)group * 1024u;
 
         for (lane = 0u; lane < desc->tile_columns; lane++) {
@@ -2745,27 +2746,11 @@ static npu_status_t npu_matrix_mqr4_tiled_accum_direct_compact64(
                 profile, desc->profile_region_bytes, format,
                 desc->tile_columns, group, lane, &entries[lane]);
             if (status != NPU_STATUS_SUCCESS) return status;
+            zero_points[lane] = (int8_t)entries[lane].zero_point;
         }
-        for (inner = 0u; inner < NPU_MATRIX_MQR4_GROUP_SIZE; inner++) {
-            uint8_t activation_raw =
-                activations[group * NPU_MATRIX_MQR4_GROUP_SIZE + inner];
-            int32_t activation = (activation_raw & 0x80u) != 0u
-                ? -1 - (int32_t)(0xffu - activation_raw)
-                : (int32_t)activation_raw;
-            const uint8_t *weight_row = panel +
-                (size_t)(inner / 8u) * 64u +
-                (size_t)(inner % 8u) * 8u;
-
-            for (lane = 0u; lane < desc->tile_columns; lane++) {
-                uint8_t packed = weight_row[lane / 2u];
-                uint8_t nibble = (lane & 1u) != 0u
-                    ? packed >> 4u : packed & 0x0fu;
-                int32_t weight = (nibble & 8u) != 0u
-                    ? (int32_t)nibble - 16 : (int32_t)nibble;
-                partials[lane] += activation *
-                    (weight - entries[lane].zero_point);
-            }
-        }
+        npu_host_packed_w4_mac(
+            activations + group * NPU_MATRIX_MQR4_GROUP_SIZE,
+            panel, zero_points, desc->tile_columns, partials);
         for (lane = 0u; lane < desc->tile_columns; lane++) {
             int64_t product = (int64_t)partials[lane] *
                 (int64_t)entries[lane].multiplier;
@@ -2871,7 +2856,6 @@ static npu_status_t npu_matrix_mqr4_tiled_accum_direct(
     uint8_t tile_shift = 0u;
     npu_matrix_mqr4_uwide_t tile_max = 0u;
     uint32_t group;
-    uint32_t inner;
     uint32_t lane;
     npu_status_t status;
 
@@ -2888,6 +2872,7 @@ static npu_status_t npu_matrix_mqr4_tiled_accum_direct(
     for (group = 0u; group < group_count; group++) {
         npu_matrix_mqr4_fixed_entry_t entries[16];
         int32_t partials[16] = {0};
+        int8_t zero_points[16];
         const uint8_t *panel = weights + (size_t)group * 1024u;
 
         for (lane = 0u; lane < desc->tile_columns; lane++) {
@@ -2895,27 +2880,11 @@ static npu_status_t npu_matrix_mqr4_tiled_accum_direct(
                 profile, desc->profile_region_bytes, format,
                 desc->tile_columns, group, lane, &entries[lane]);
             if (status != NPU_STATUS_SUCCESS) return status;
+            zero_points[lane] = (int8_t)entries[lane].zero_point;
         }
-        for (inner = 0u; inner < NPU_MATRIX_MQR4_GROUP_SIZE; inner++) {
-            uint8_t activation_raw =
-                activations[group * NPU_MATRIX_MQR4_GROUP_SIZE + inner];
-            int32_t activation = (activation_raw & 0x80u) != 0u
-                ? -1 - (int32_t)(0xffu - activation_raw)
-                : (int32_t)activation_raw;
-            const uint8_t *weight_row = panel +
-                (size_t)(inner / 8u) * 64u +
-                (size_t)(inner % 8u) * 8u;
-
-            for (lane = 0u; lane < desc->tile_columns; lane++) {
-                uint8_t packed = weight_row[lane / 2u];
-                uint8_t nibble = (lane & 1u) != 0u
-                    ? packed >> 4u : packed & 0x0fu;
-                int32_t weight = (nibble & 8u) != 0u
-                    ? (int32_t)nibble - 16 : (int32_t)nibble;
-                partials[lane] += activation *
-                    (weight - entries[lane].zero_point);
-            }
-        }
+        npu_host_packed_w4_mac(
+            activations + group * NPU_MATRIX_MQR4_GROUP_SIZE,
+            panel, zero_points, desc->tile_columns, partials);
         for (lane = 0u; lane < desc->tile_columns; lane++) {
             npu_matrix_mqr4_wide_t product =
                 (npu_matrix_mqr4_wide_t)partials[lane] *

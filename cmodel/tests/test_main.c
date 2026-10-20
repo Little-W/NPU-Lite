@@ -69,6 +69,7 @@ int main(void)
         {"dtype_regression", test_dtype_regression},
         {"matrix", test_matrix},
         {"matrix_mqr4", test_matrix_mqr4},
+        {"host_packed_w4_mac", test_host_packed_w4_mac},
         {"matrix_tiles", test_matrix_tiles},
         {"matrix_acceptance", test_matrix_acceptance},
         {"matrix_pipeline", test_matrix_pipeline},
