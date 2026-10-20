@@ -184,6 +184,61 @@ def _synthetic_layer0_mqr4_link(composition: dict) -> dict:
 
 
 class Qwen25StaticFullTokenTests(unittest.TestCase):
+    def test_qk_rope_scales_reach_parameter_image_and_fixed_history(self) -> None:
+        from unittest import mock
+        from compiler.traditional import integer_requant
+
+        composition, _loaded = _fixture()
+        for linear in composition["linears"]:
+            linear["output_scale"] = 0.01
+        checkpoint_handle = mock.MagicMock()
+        checkpoint_handle.__enter__.return_value.get_tensor.return_value = np.ones(
+            vertical.QWEN25_HIDDEN, dtype=np.float32
+        )
+        plan = integer_requant.prepare_q15_rope_input_parameters(0.01, 0.01)
+        qk_params = integer_requant.prepare_qrequant_parameters(
+            plan.output_scale**2 / vertical.QWEN25_HEAD_DIM**0.5,
+            0.01, 0, "int16"
+        ).pack()
+        with tempfile.TemporaryDirectory() as tmp:
+            checkpoint = Path(tmp)
+            (checkpoint / "config.json").write_text(
+                '{"rms_norm_eps":1e-6,"rope_theta":1000000}'
+            )
+            with mock.patch.object(full_token, "safe_open", return_value=checkpoint_handle), \
+                    mock.patch.object(full_token, "_calibration_scale", return_value=0.01):
+                for position in (0, 127):
+                    image, layouts, _final = full_token._build_static_parameter_image(
+                        checkpoint, _calibration(), composition, logical_base=4096,
+                        position=position, kv_capacity=32768,
+                    )
+                    for layout in layouts:
+                        offset = layout["qk_requant"] - 4096
+                        self.assertEqual(image[offset:offset+128], plan.requant.pack()*2)
+                        offset = layout["attention"] - 4096
+                        self.assertEqual(image[offset:offset+64], qk_params)
+                        self.assertEqual(layout["query_post_rope_scale"], plan.output_scale)
+                        self.assertEqual(layout["key_post_rope_scale"], plan.output_scale)
+                        self.assertEqual(layout["rope_input_limit"], 23169)
+
+        document = {"tensors": {}, "operations": [{"name": "full.layer0.q_rope.head0"}]}
+        full_token._bind_qk_requant(document, 4096)
+        self.assertEqual(document["operations"][-1]["name"], "full.layer0.q_rope.head0")
+        conversions = [op for op in document["operations"] if op.get("opcode") == "REQUANTIZE"]
+        self.assertEqual(len(conversions), 5)
+        self.assertTrue(all(op["fields"]["common"]["src0"] == op["fields"]["common"]["dst"]
+                            for op in conversions))
+
+    def test_q15_coefficient_table_bound_covers_full_32k_context(self) -> None:
+        # The one layer-wide KV scale covers every position, including tail
+        # chunks. Do not silently assume the first-position identity table.
+        maximum_gain = 0
+        for position in range(32768):
+            codes = struct.unpack("<64h", vertical._rope_coefficient_record(position, 1000000.0))
+            maximum_gain = max(maximum_gain, max(abs(codes[i])+abs(codes[i+32]) for i in range(32)))
+        self.assertLessEqual(maximum_gain, 46342)
+        self.assertLessEqual(maximum_gain*23169, 1073725439)
+
     def test_layer_namespace_copies_q_panel_producer_before_attention_loop(self) -> None:
         template = {
             "tensors": {},

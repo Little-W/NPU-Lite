@@ -14,6 +14,44 @@ import integer_requant
 
 
 class IntegerRequantTests(unittest.TestCase):
+    def test_q15_rope_headroom_covers_every_int16_input(self) -> None:
+        plan = integer_requant.prepare_q15_rope_input_parameters(0.01, 0.01)
+        self.assertEqual(plan.input_limit, 23169)
+        self.assertEqual(plan.requant.output_multiplier, 23169 << 16)
+        self.assertEqual(plan.requant.output_shift, 0)
+        self.assertEqual(plan.requant.activation_min, -32768)
+        self.assertEqual(plan.requant.activation_max, 32767)
+        codes = [integer_requant.reference_qrequant(value, plan.requant)
+                 for value in range(-32768, 32768)]
+        self.assertEqual(codes, sorted(codes))
+        self.assertGreaterEqual(min(codes), -23169)
+        self.assertLessEqual(max(codes), 23169)
+        # A real Q15 rotation can saturate without headroom. Even the worst
+        # protected signs fit before output clamping, not just after it.
+        for cosine, sine in ((23171, 23170), (23171, -23170),
+                             (-32768, 0), (0, -32768)):
+            for left in (min(codes), max(codes)):
+                for right in (min(codes), max(codes)):
+                    for value in (left*cosine-right*sine, right*cosine+left*sine):
+                        self.assertLessEqual(abs(value), 1073725439)
+        self.assertGreater(32767*23170-(-32768)*23170, 1073725439)
+
+    def test_q15_rope_arbitrary_coefficients_and_coarser_scale(self) -> None:
+        plan = integer_requant.prepare_q15_rope_input_parameters(
+            0.125, 0.125, coefficient_l1_bound=65536
+        )
+        self.assertEqual(plan.input_limit, 16383)
+        for value in range(-32768, 32768):
+            self.assertLessEqual(abs(integer_requant.reference_qrequant(value, plan.requant)), 16383)
+        coarser = integer_requant.prepare_q15_rope_input_parameters(0.01, 0.25)
+        self.assertEqual(coarser.output_scale, 0.25)
+        for bound in (0, 65537, True):
+            with self.assertRaises(integer_requant.IntegerRequantError):
+                integer_requant.prepare_q15_rope_input_parameters(1, 1, coefficient_l1_bound=bound)
+        for scale in (0, -1, float("inf"), float("nan")):
+            with self.assertRaises(integer_requant.IntegerRequantError):
+                integer_requant.prepare_q15_rope_input_parameters(scale, 1)
+
     def test_int8_add_parameters_match_reference_scaling(self) -> None:
         params = integer_requant.prepare_qadd_parameters(
             0.5,

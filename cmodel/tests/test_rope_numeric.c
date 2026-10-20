@@ -78,6 +78,26 @@ int test_rope_numeric(void)
     put16(0u,-32768);put16(2u,1);put16(0x100u,-32768);put16(0x102u,16384);
     TEST_CHECK_STATUS(npu_complex_execute(&model,NPU_COMPLEX_ROPE,&desc,&progress),NPU_STATUS_SUCCESS);
     TEST_CHECK(model.numeric.count[0]==1u&&model.numeric.first_command[0]==0x47b4u);
+    { /* Compiled unit-circle headroom, in-place REQUANT -> real RoPE. */
+        const npu_qrequant_params_t params={
+            .magic=NPU_QREQUANT_PARAMS_MAGIC,
+            .output_multiplier=23169*65536,.output_shift=0,
+            .activation_min=-32768,.activation_max=32767
+        };
+        npu_complex_desc_t requant=desc;
+        requant.function=NPU_FUNC_REQUANTIZE;requant.src1=(npu_tensor_t){0};
+        requant.quantized_requant=1u;
+        requant.dst=requant.src0;requant.quant_params_addr=0x300u;
+        memcpy(l1+0x300u,&params,sizeof(params));
+        put16(0u,32767);put16(2u,-32768);
+        put16(0x100u,23170);put16(0x102u,23170);
+        npu_numeric_clear(&model.numeric,NPU_NUMERIC_SATURATION);
+        TEST_CHECK_STATUS(npu_complex_execute(&model,NPU_COMPLEX_REQUANTIZE,&requant,&progress),NPU_STATUS_SUCCESS);
+        TEST_CHECK(get16(0u)==23168&&get16(2u)==-23169);
+        TEST_CHECK_STATUS(npu_complex_execute(&model,NPU_COMPLEX_ROPE,&desc,&progress),NPU_STATUS_SUCCESS);
+        TEST_CHECK(model.numeric.status==0u&&model.numeric.count[0]==0u);
+        TEST_CHECK(get16(0x200u)==32765&&get16(0x202u)==-1);
+    }
     return 0;
 }
 #ifdef NPU_ROPE_NUMERIC_STANDALONE

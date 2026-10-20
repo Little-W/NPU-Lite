@@ -659,16 +659,16 @@ def _build_static_parameter_image(
             q_raw = float(linears[linear_base]["output_scale"])
             k_raw = float(linears[linear_base + 1]["output_scale"])
             v_raw = float(linears[linear_base + 2]["output_scale"])
-            # QREQUANT currently implements multipliers below one.  When the
-            # measured static scale is marginally finer than the composition
-            # output scale, choose the next coarser representable scale.  It
-            # still covers the calibrated range and avoids runtime scaling.
-            q_scale = max(
-                static_attention["query_post_rope"], q_raw * 1.000001
+            # Q/K are requantized before RoPE. Reserve range for the actual
+            # Q15 butterfly, then use the same fixed scales for KV and QK at
+            # every position. Reusing the existing records adds no commands.
+            q_rope = integer_requant.prepare_q15_rope_input_parameters(
+                q_raw, static_attention["query_post_rope"]
             )
-            k_scale = max(
-                static_attention["key_post_rope"], k_raw * 1.000001
+            k_rope = integer_requant.prepare_q15_rope_input_parameters(
+                k_raw, static_attention["key_post_rope"]
             )
+            q_scale, k_scale = q_rope.output_scale, k_rope.output_scale
             score_scale = static_attention["qk_score"]
             online_score_scale = math.ldexp(
                 1, max(-8, min(7, int(round(math.log2(score_scale)))))
@@ -714,16 +714,8 @@ def _build_static_parameter_image(
                     residual_scale, 0, "int16",
                 ).pack()
             )
-            payload.extend(
-                integer_requant.prepare_qrequant_parameters(
-                    q_raw, q_scale, 0, "int16", input_dtype="int16"
-                ).pack()
-            )
-            payload.extend(
-                integer_requant.prepare_qrequant_parameters(
-                    k_raw, k_scale, 0, "int16", input_dtype="int16"
-                ).pack()
-            )
+            payload.extend(q_rope.requant.pack())
+            payload.extend(k_rope.requant.pack())
             align64()
             ffn_offset = logical_base + len(payload)
             post_norm_scale = _calibration_scale(
@@ -808,6 +800,8 @@ def _build_static_parameter_image(
                     "ffn": ffn_offset,
                     "query_post_rope_scale": q_scale,
                     "key_post_rope_scale": k_scale,
+                    "rope_input_limit": q_rope.input_limit,
+                    "rope_coefficient_l1_bound": q_rope.coefficient_l1_bound,
                 }
             )
         align64()

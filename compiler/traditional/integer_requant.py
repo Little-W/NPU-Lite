@@ -606,6 +606,55 @@ def prepare_qrequant_parameters(
     )
 
 
+@dataclass(frozen=True)
+class Q15RoPEInputParameters:
+    """Static input rescale and a proven bound for a Q1.15 rotation.
+
+    The caller must use ``output_scale`` for both the rotated codes and every
+    consumer (KV, QK, etc.). This is range protection, not an activation clip.
+    """
+
+    output_scale: float
+    input_limit: int
+    coefficient_l1_bound: int
+    requant: QRequantParameters
+
+
+def prepare_q15_rope_input_parameters(
+    input_scale: float,
+    preferred_output_scale: float,
+    *,
+    coefficient_l1_bound: int = 46342,
+) -> Q15RoPEInputParameters:
+    """Reserve rotation headroom using the existing INT16 requantizer.
+
+    ``coefficient_l1_bound`` must bound |cos_code|+|sin_code| for every
+    position using this scale: 46342 safely covers rounded unit-circle Q15
+    tables; 65536 covers arbitrary signed16 coefficients. The upper RNE tie
+    (32767.5 -> 32768) is excluded. Check the *encoded* multiplier, because
+    a real-valued scale inequality alone does not prove runtime behavior.
+    """
+
+    source = _positive_finite(input_scale, "input_scale")
+    preferred = _positive_finite(preferred_output_scale, "preferred_output_scale")
+    gain = _integer(coefficient_l1_bound, "coefficient_l1_bound", 1, 65536)
+    limit = min(32767, ((32767 << 15) + (1 << 14) - 1) // gain)
+    scale = _positive_finite(
+        max(preferred, source * (32768.0 / limit)), "rope_output_scale"
+    )
+    for _ in range(8):
+        params = prepare_qrequant_parameters(
+            source, scale, 0, "int16", input_dtype="int16"
+        )
+        # Positive multipliers are monotone over the complete INT16 domain.
+        # Do not clamp to +/-limit: scaling must prevent that loss itself.
+        endpoints = [reference_qrequant(value, params) for value in (-32768, 32767)]
+        if max(abs(value) for value in endpoints) <= limit:
+            return Q15RoPEInputParameters(scale, limit, gain, params)
+        scale = _positive_finite(scale * (1.0 + 2.0**-20), "rope_output_scale")
+    raise IntegerRequantError("cannot encode a range-safe Q15 RoPE input scale")
+
+
 def prepare_qfp32_requant_parameters(
     output_scale: float,
     output_zero_point: int,
