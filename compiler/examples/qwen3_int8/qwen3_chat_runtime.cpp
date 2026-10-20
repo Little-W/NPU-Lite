@@ -5440,9 +5440,11 @@ public:
       generated.reserve(options_.max_new_tokens);
       const std::vector<std::uint32_t> teacher_force_ids =
           requested_teacher_force_ids();
-      const std::size_t generation_limit = teacher_force_ids.empty()
+      const std::size_t requested_generation = teacher_force_ids.empty()
           ? options_.max_new_tokens
           : std::min(options_.max_new_tokens, teacher_force_ids.size());
+      const std::size_t generation_limit = detail::context_generation_budget(
+          options_.max_context_tokens, prompt.size(), requested_generation);
       std::size_t generated_tokens = 0;
       auto token_wall_start = wall_start;
       const std::uint32_t think_start = package_.config().has_thinking_tokens
@@ -5726,7 +5728,8 @@ private:
   std::vector<std::uint32_t> trimmed_prompt() {
     for (;;) {
       std::vector<std::uint32_t> result = prompt_tokens();
-      if (result.size() <= options_.max_context_tokens) {
+      // 为至少一个响应 token 留出空间，生成循环继续遵守同一总容量。
+      if (result.size() < options_.max_context_tokens) {
         return result;
       }
       const std::size_t first_turn =

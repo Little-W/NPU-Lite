@@ -5,6 +5,13 @@
 
 int main()
 {
+    if (qwen3::detail::context_generation_budget(32768U, 32767U, 512U) != 1U ||
+        qwen3::detail::context_generation_budget(32768U, 32768U, 512U) != 0U ||
+        qwen3::detail::context_generation_budget(32768U, 32769U, 512U) != 0U ||
+        qwen3::detail::context_generation_budget(32768U, 30000U, 512U) != 512U ||
+        qwen3::detail::context_generation_budget(0U, 0U, 1U) != 0U) {
+        return 1;
+    }
     const std::vector<std::uint32_t> empty;
     const std::vector<std::uint32_t> prefix{1U, 2U};
     const std::vector<std::uint32_t> prompt{1U, 2U, 3U};

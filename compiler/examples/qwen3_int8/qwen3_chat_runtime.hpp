@@ -63,6 +63,14 @@ inline bool cached_tokens_are_prefix(
          std::equal(cached.begin(), cached.end(), prompt.begin());
 }
 
+// 上下文容量包含输入和新生成的 token；先比较再相减，避免无符号下溢。
+inline std::size_t context_generation_budget(std::size_t capacity,
+                                             std::size_t prompt_tokens,
+                                             std::size_t requested_tokens) {
+  return prompt_tokens >= capacity ? 0U :
+      std::min(requested_tokens, capacity - prompt_tokens);
+}
+
 inline bool generation_token_is_terminal(std::uint32_t token,
                                          std::uint32_t stop0,
                                          std::uint32_t stop1,
