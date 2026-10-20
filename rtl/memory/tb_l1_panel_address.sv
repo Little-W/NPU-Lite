@@ -11,7 +11,7 @@ module tb_l1_panel_address #(
   always #5 clk = ~clk;
   logic valid, ready, write_access, b_only, compact_a, rsp_valid, rsp_ready;
   logic [1:0] dtype;
-  logic [19:0] a_base, b_base, c_base;
+  logic [20:0] a_base, b_base, c_base;
   logic [14:0] group_index;
   logic [2:0] status;
   logic normal_valid, normal_ready, normal_write, normal_rsp_valid;
@@ -54,14 +54,14 @@ module tb_l1_panel_address #(
     rsp_ready = 0;
   endtask
 
-  function automatic logic [63:0] pattern(input logic [19:0] address);
-    return 64'hbade_cafe_abc0_0000 ^ {44'd0, address};
+  function automatic logic [63:0] pattern(input logic [20:0] address);
+    return 64'hbade_cafe_abc0_0000 ^ {43'd0, address};
   endfunction
 
-  task automatic normal_access(input logic wr, input logic [19:0] address,
+  task automatic normal_access(input logic wr, input logic [20:0] address,
                                input logic [63:0] data);
     @(negedge clk);
-    normal_valid = 1; normal_write = wr; normal_addr = {1'b0, address}; normal_wdata = data;
+    normal_valid = 1; normal_write = wr; normal_addr = address; normal_wdata = data;
     do @(posedge clk); while (!normal_ready);
     @(negedge clk); normal_valid = 0;
     while (!normal_rsp_valid) @(negedge clk);
@@ -78,7 +78,7 @@ module tb_l1_panel_address #(
       write_access = 0;
       b_only = 1;
       dtype = NPU_DTYPE_INT4;
-      b_base = 20'h4000;
+      b_base = 21'h4000;
       group_index = 15'd1;
       rsp_ready = 0;
       @(negedge clk);
@@ -108,7 +108,7 @@ module tb_l1_panel_address #(
         if (normal_rsp_valid) begin
           if (BANKS != 4)
             $fatal(1, "ordinary read overwrote a stalled panel response");
-          if (normal_status != NPU_L1_OK || normal_rdata !== pattern(20'h2000))
+          if (normal_status != NPU_L1_OK || normal_rdata !== pattern(21'h2000))
             $fatal(1, "ordinary read corrupted the registered panel response");
           ordinary_completed = 1;
         end
@@ -121,7 +121,7 @@ module tb_l1_panel_address #(
       rsp_ready = 0;
       if (!ordinary_completed) begin
         while (!normal_rsp_valid) @(negedge clk);
-        if (normal_status != NPU_L1_OK || normal_rdata !== pattern(20'h2000))
+        if (normal_status != NPU_L1_OK || normal_rdata !== pattern(21'h2000))
           $fatal(1, "ordinary read did not resume after panel response");
       end
       b_only = 0;
@@ -137,12 +137,12 @@ module tb_l1_panel_address #(
     if (PANEL_BC_64B_ALIGNED) begin
       // Warm two 64-byte-aligned windows used by both legal start banks.
       for (int word_index = 0; word_index < 64; word_index++) begin
-        normal_access(1, 20'h2000 + 20'(word_index*8), pattern(20'h2000 + 20'(word_index*8)));
-        normal_access(1, 20'h4000 + 20'(word_index*8), pattern(20'h4000 + 20'(word_index*8)));
+        normal_access(1, 21'h2000 + 21'(word_index*8), pattern(21'h2000 + 21'(word_index*8)));
+        normal_access(1, 21'h4000 + 21'(word_index*8), pattern(21'h4000 + 21'(word_index*8)));
       end
       for (int start_half = 0; start_half < 2; start_half++) begin
-        a_base = 20'h2000 + 20'(start_half*64);
-        b_base = 20'h4000 + 20'(start_half*64);
+        a_base = 21'h2000 + 21'(start_half*64);
+        b_base = 21'h4000 + 21'(start_half*64);
         group_index = 15'd1;
         for (int mode = 0; mode < 2; mode++) begin
           dtype = mode == 0 ? NPU_DTYPE_INT4 : NPU_DTYPE_INT8;
@@ -151,47 +151,47 @@ module tb_l1_panel_address #(
           check(NPU_L1_OK);
           for (int lane = 0; lane < 16; lane++)
             if (panel_rdata[lane*64 +: 64] !==
-                pattern(a_base + 20'd128 + 20'(lane*8)))
+                pattern(a_base + 21'd128 + 21'(lane*8)))
               $fatal(1, "aligned A rotation mismatch half=%0d lane=%0d", start_half, lane);
           for (int lane = 0; lane < 8; lane++)
             if (panel_rdata[(lane+16)*64 +: 64] !==
-                pattern(b_base + (mode == 0 ? 20'd128 : 20'd64) + 20'(lane*8)))
+                pattern(b_base + (mode == 0 ? 21'd128 : 21'd64) + 21'(lane*8)))
               $fatal(1, "aligned B rotation mismatch half=%0d mode=%0d lane=%0d",
                      start_half, mode, lane);
         end
         write_access = 1;
         dtype = NPU_DTYPE_INT32;
-        c_base = 20'h6000 + 20'(start_half*64);
+        c_base = 21'h6000 + 21'(start_half*64);
         for (int lane = 0; lane < 16; lane++)
-          panel_wdata[lane*64 +: 64] = pattern(c_base + 20'(lane*8));
+          panel_wdata[lane*64 +: 64] = pattern(c_base + 21'(lane*8));
         check(NPU_L1_OK);
         for (int lane = 0; lane < 16; lane++)
-          normal_access(0, c_base + 20'(lane*8), pattern(c_base + 20'(lane*8)));
+          normal_access(0, c_base + 21'(lane*8), pattern(c_base + 21'(lane*8)));
       end
       // Compact-A M=1 advances in 8-byte groups and must retain arbitrary
       // bank rotation while its paired W4A8 B panel remains aligned.
       compact_a = 1;
-      b_base = 20'h4000;
+      b_base = 21'h4000;
       group_index = 15'd1;
       dtype = NPU_DTYPE_INT8;
       write_access = 0;
       for (int start_bank = 0; start_bank < 16; start_bank++) begin
-        a_base = 20'h2000 + 20'(start_bank*8);
+        a_base = 21'h2000 + 21'(start_bank*8);
         check(NPU_L1_OK);
         for (int lane = 0; lane < 16; lane++)
-          if (panel_rdata[lane*64 +: 64] !== pattern(a_base + 20'(lane*8)))
+          if (panel_rdata[lane*64 +: 64] !== pattern(a_base + 21'(lane*8)))
             $fatal(1, "compact-A arbitrary-bank rotation mismatch bank=%0d lane=%0d",
                    start_bank, lane);
       end
       compact_a = 0;
-      a_base = 20'h2000;
-      b_base = 20'h4008;
+      a_base = 21'h2000;
+      b_base = 21'h4008;
       dtype = NPU_DTYPE_INT8;
       write_access = 0;
       check(NPU_L1_PROTOCOL_ERROR);
-      a_base = 20'h2000;
+      a_base = 21'h2000;
       group_index = 15'd1;
-      b_base = 20'h4000;
+      b_base = 21'h4000;
       dtype = NPU_DTYPE_INT16;
       check(NPU_L1_PROTOCOL_ERROR);
       $display("PASS: aligned B/C half-swap, compact-A arbitrary rotation, INT4/INT8 B storage and alignment faults");
@@ -202,21 +202,21 @@ module tb_l1_panel_address #(
     check(NPU_L1_ADDR_FAULT);
     group_index = 15'd32767;
     check(NPU_L1_ADDR_FAULT);
-    group_index = 15'd0; a_base = 20'hfff88;
+    group_index = 15'd0; a_base = 21'h1fff88;
     check(NPU_L1_ADDR_FAULT);
-    a_base = 20'hfff80;
+    a_base = 21'h1fff80;
     check(NPU_L1_OK);
-    a_base = 20'h00001;
+    a_base = 21'h00001;
     check(NPU_L1_PROTOCOL_ERROR);
-    write_access = 1; c_base = 20'hfff80;
+    write_access = 1; c_base = 21'h1fff80;
     check(NPU_L1_OK);
-    c_base = 20'hfff88;
+    c_base = 21'h1fff88;
     check(NPU_L1_ADDR_FAULT);
     // Every start bank, all AB widths and a nonzero group exercise bank
     // wrap and row carry. Address-derived words detect lane permutations.
     for (int word_index = 0; word_index < 64; word_index++) begin
-      normal_access(1, 20'h2000 + 20'(word_index*8), pattern(20'h2000 + 20'(word_index*8)));
-      normal_access(1, 20'h4000 + 20'(word_index*8), pattern(20'h4000 + 20'(word_index*8)));
+      normal_access(1, 21'h2000 + 21'(word_index*8), pattern(21'h2000 + 21'(word_index*8)));
+      normal_access(1, 21'h4000 + 21'(word_index*8), pattern(21'h4000 + 21'(word_index*8)));
     end
     check_panel_backpressure_holds_ram_output();
     for (int start_bank = 0; start_bank < 16; start_bank++) begin
@@ -227,29 +227,29 @@ module tb_l1_panel_address #(
           1: dtype = NPU_DTYPE_INT8;
           default: dtype = NPU_DTYPE_INT16;
         endcase
-        a_base = 20'h2000 + 20'(start_bank*8);
-        b_base = 20'h4000 + 20'(((start_bank*7)%16)*8);
+        a_base = 21'h2000 + 21'(start_bank*8);
+        b_base = 21'h4000 + 21'(((start_bank*7)%16)*8);
         group_index = 15'd1;
         check(NPU_L1_OK);
         for (int lane = 0; lane < 16; lane++)
-          if (panel_rdata[lane*64 +: 64] !== pattern(a_base + 20'd128 + 20'(lane*8)))
+          if (panel_rdata[lane*64 +: 64] !== pattern(a_base + 21'd128 + 21'(lane*8)))
             $fatal(1, "A bank rotation mismatch bank=%0d lane=%0d", start_bank, lane);
         for (int lane = 0; lane < 8; lane++)
           if (panel_rdata[(lane+16)*64 +: 64] !==
               ((mode < 2 || lane < 4)
                   ? pattern(b_base +
-                      (mode == 0 ? 20'd128 :
-                       (mode == 1 ? 20'd64 : 20'd32)) +
-                      20'(lane*8))
+                      (mode == 0 ? 21'd128 :
+                       (mode == 1 ? 21'd64 : 21'd32)) +
+                      21'(lane*8))
                   : 64'd0))
             $fatal(1, "B bank rotation mismatch bank=%0d lane=%0d mode=%0d", start_bank, lane, mode);
       end
       write_access = 1; dtype = NPU_DTYPE_INT32;
-      c_base = 20'h6000 + 20'(start_bank*8);
-      for (int lane = 0; lane < 16; lane++) panel_wdata[lane*64 +: 64] = pattern(c_base + 20'(lane*8));
+      c_base = 21'h6000 + 21'(start_bank*8);
+      for (int lane = 0; lane < 16; lane++) panel_wdata[lane*64 +: 64] = pattern(c_base + 21'(lane*8));
       check(NPU_L1_OK);
       for (int lane = 0; lane < 16; lane++)
-        normal_access(0, c_base + 20'(lane*8), pattern(c_base + 20'(lane*8)));
+        normal_access(0, c_base + 21'(lane*8), pattern(c_base + 21'(lane*8)));
       write_access = 0;
       check(NPU_L1_OK);
       if (panel_rdata[1023:0] !== panel_wdata || panel_rdata[2047:1024] !== 0)
