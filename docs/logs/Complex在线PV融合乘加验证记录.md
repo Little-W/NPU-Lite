@@ -7,7 +7,8 @@
 - `npu_complex_online_softmax_pv.sv` 对每个有效 score 使用 `n=FMA(p,V,n)`，取消舍入后乘积
   回写和第二轮 ADD 遍历。V bank 与分子 bank 同步预取，直接写分子 bank；保留旧最大值
   变化时的状态重缩放、FP32 分母及 FINAL 乘倒数。
-- 沿用四逻辑 lane 到两物理 FMA 的共享路径；不增加 RAM 或浮点运算实例。
+- 沿用四逻辑 lane 到两逻辑请求入口的 pair-share；正式 fabric 再共享一条物理 word FMA，
+  不增加 RAM 或浮点运算实例。leaf 对照另有两条独立物理 FMA，不能与正式 fabric 混用资源口径。
 - CModel 用 `fmaf` 实现相同更新，NaN 规范化，Inf 不再在中间乘积阶段被有限饱和值替代。
   CPU 浮点 attention 也显式使用 `std::fma`。该行变更不证明 CPU 完整 attention 的分片、
   指数近似与在线 RTL 相同；严格 INT16 context 分支没有改成浮点。

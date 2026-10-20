@@ -556,6 +556,14 @@ static int test_references_and_payload(void)
     CHECK(((payload.lo >> 19u) & 0xffu) == 0xffu);
     CHECK(((payload.lo >> 14u) & 0x7u) ==
           NPU_DRV_COMPLEX_SLICE_REDUCE0_PARTIAL);
+    CHECK(npu_drv_complex_fp16_wide_sum_payload_encode(
+              0x100u, 0x120u, 1u, 256u,
+              NPU_DRV_COMPLEX_SLICE_REDUCE0_FINAL, &payload) == NPU_DRV_OK);
+    CHECK(((payload.lo >> 13u) & 1u) == 1u);
+    CHECK(((payload.lo >> 14u) & 7u) == NPU_DRV_COMPLEX_SLICE_REDUCE0_FINAL);
+    CHECK(npu_drv_complex_fp16_wide_sum_payload_encode(
+              0x100u, 0x120u, 2u, 256u,
+              NPU_DRV_COMPLEX_SLICE_REDUCE0_PARTIAL, &payload) == NPU_DRV_EINVAL);
     CHECK(npu_drv_complex_fp32_sum_payload_encode(
               0x100u,
               0x120u,

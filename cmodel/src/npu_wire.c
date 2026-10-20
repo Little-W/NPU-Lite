@@ -2883,7 +2883,6 @@ static npu_status_t npu_wire_decode_complex(
     if (((cmd->opcode == NPU_COMPLEX_I2F ||
           cmd->opcode == NPU_COMPLEX_MIXED_FMA ||
           cmd->opcode == NPU_COMPLEX_FP32_ADD ||
-          cmd->opcode == NPU_COMPLEX_FP32_SUM ||
           cmd->opcode == NPU_COMPLEX_FP32_MAC ||
          cmd->opcode == NPU_COMPLEX_FP32_MUL_SCALE ||
           cmd->opcode == NPU_COMPLEX_FP32_REDUCE_MAC ||
@@ -3071,13 +3070,23 @@ static npu_status_t npu_wire_decode_complex(
             return NPU_STATUS_BAD_DESC;
         }
     } else if (cmd->opcode == NPU_COMPLEX_FP32_SUM) {
-        uint32_t padded_row = ((desc->length + 1u) / 2u) * 8u;
+        /* Raw SUM containers use bit16=0, matching the RTL inline expander
+         * and sum route; this is not the generic I2F/FP32/F2I path. */
+        if (common->internal_fp32_enable != 0u || common->saturate_enable == 0u ||
+            common->scale_mode != 0u || overflow_mode != NPU_OVERFLOW_SATURATE)
+            return NPU_STATUS_BAD_DESC;
+        uint32_t padded_row = common->src0_dtype == NPU_DTYPE_INT16
+            ? ((desc->length + 7u) / 8u) * 16u
+            : ((desc->length + 1u) / 2u) * 8u;
         if (desc->rows > 32u || desc->length > 256u ||
             (pair_mode != 0u && desc->rows != 1u) ||
-            common->src0_dtype != NPU_DTYPE_INT32 ||
+            (common->src0_dtype != NPU_DTYPE_INT32 &&
+             common->src0_dtype != NPU_DTYPE_INT16) ||
             common->src1_dtype != NPU_DTYPE_RESERVED ||
             common->src2_dtype != NPU_DTYPE_RESERVED ||
-            common->dst_dtype != NPU_DTYPE_INT32 ||
+            (common->dst_dtype != common->src0_dtype &&
+             !(common->src0_dtype == NPU_DTYPE_INT16 &&
+               common->dst_dtype == NPU_DTYPE_INT32)) ||
             common->src1_addr != 0u || common->src2_addr != 0u ||
             src1_row != 0u || src2_row != 0u ||
             src0_row != padded_row || dst_row != 8u ||
@@ -3346,6 +3355,13 @@ static npu_status_t npu_wire_decode_complex(
                          NPU_DTYPE_INT32, valid_length_addr,
                          limit - valid_length_addr,
                          valid_length_stride, 4u, 0u);
+
+    if (cmd->opcode == NPU_COMPLEX_FP32_SUM) {
+        /* Materialize the natural raw-container stride, as inline decode
+         * does, for the strict functional SUM validator. */
+        desc->src0.elem_stride_bytes = npu_wire_dtype_bytes(common->src0_dtype);
+        desc->dst.elem_stride_bytes = npu_wire_dtype_bytes(common->dst_dtype);
+    }
 
     status = npu_wire_validate_tensor(&desc->src0, 1u,
                                       desc->rows, desc->length,

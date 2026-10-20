@@ -1174,3 +1174,35 @@ online-pv-engine-test:
 		engines/tb/npu_pipelined_memory_model.sv engines/tb/tb_npu_complex_engine.sv
 	$(BUILD_DIR)/online_pv_engine/Vtb_npu_complex_engine
 	$(BUILD_DIR)/online_pv_engine/Vtb_npu_complex_engine +stall
+
+.PHONY: fp16-wide-sum-test
+fp16-wide-sum-test:
+	mkdir -p $(BUILD_DIR)/fp16_wide_sum
+	$(VERILATOR) --binary $(VERILATOR_SIM) --top-module tb_npu_fp16_wide_sum \
+		--Mdir $(BUILD_DIR)/fp16_wide_sum -j 8 common/npu_unsigned_round_shift.sv \
+		engines/complex/arithmetic/npu_fp16_wide_sum_datapath.sv engines/tb/tb_npu_fp16_wide_sum.sv
+	$(BUILD_DIR)/fp16_wide_sum/Vtb_npu_fp16_wide_sum
+	mkdir -p $(BUILD_DIR)/fp16_wide_sum_stream
+	$(VERILATOR) --binary $(VERILATOR_SIM) --top-module tb_npu_fp16_wide_sum_stream \
+		--Mdir $(BUILD_DIR)/fp16_wide_sum_stream -j 8 $(RTL_SRCS) \
+		engines/tb/npu_pipelined_memory_model.sv engines/tb/tb_npu_fp16_wide_sum_stream.sv
+	$(BUILD_DIR)/fp16_wide_sum_stream/Vtb_npu_fp16_wide_sum_stream
+	$(BUILD_DIR)/fp16_wide_sum_stream/Vtb_npu_fp16_wide_sum_stream +stall
+
+.PHONY: fp16-wide-sum-inline-test fp16-wide-sum-integer-engine-test
+fp16-wide-sum-inline-test:
+	mkdir -p $(BUILD_DIR)/fp16_wide_sum_inline
+	$(VERILATOR) --binary $(VERILATOR_SIM) --top-module tb_npu_fp16_wide_sum_inline \
+		--Mdir $(BUILD_DIR)/fp16_wide_sum_inline -j 8 npu_rtl_pkg.sv \
+		control/frontend/npu_inline_desc_decode_pkg.sv control/frontend/npu_inline_complex_desc_decode.sv \
+		engines/tb/tb_npu_fp16_wide_sum_inline.sv
+	$(BUILD_DIR)/fp16_wide_sum_inline/Vtb_npu_fp16_wide_sum_inline
+
+fp16-wide-sum-integer-engine-test:
+	mkdir -p $(BUILD_DIR)/fp16_wide_sum_integer_engine
+	$(VERILATOR) --binary $(VERILATOR_SIM) --top-module tb_npu_complex_engine \
+		-GFP16_FMA_ENABLED=0 -DCOMPLEX_PIPELINED_TEST -Iengines/tb \
+		--Mdir $(BUILD_DIR)/fp16_wide_sum_integer_engine -j 8 $(RTL_SRCS) \
+		engines/tb/npu_pipelined_memory_model.sv engines/tb/tb_npu_complex_engine.sv
+	$(BUILD_DIR)/fp16_wide_sum_integer_engine/Vtb_npu_complex_engine +wide_only
+	$(BUILD_DIR)/fp16_wide_sum_integer_engine/Vtb_npu_complex_engine +wide_only +stall

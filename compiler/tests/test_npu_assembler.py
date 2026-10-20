@@ -1253,6 +1253,18 @@ class AssemblerTests(unittest.TestCase):
         _low, high = struct.unpack("<QQ", operations[0].command)
         self.assertEqual((high >> 16) & 0x3, 3)
 
+        document["tensors"]["sum"]["dtype"] = "int32"
+        operations, _commands = npu_assembler.compile_document(document)
+        self.assertEqual((operations[0].payload >> 13) & 1, 1)
+        _low, high = struct.unpack("<QQ", operations[0].command)
+        self.assertEqual((high >> 16) & 3, 3)  # FP16 input determines the command header.
+        self.assertEqual((operations[0].payload >> 14) & 7, 0)
+
+        document["tensors"]["x"]["dtype"] = "int32"
+        document["tensors"]["sum"]["dtype"] = "int16"
+        with self.assertRaisesRegex(npu_assembler.CompileError, "wide reduction"):
+            npu_assembler.compile_document(document)
+
     def test_mixed_fma_encodes_fp16_and_fp32_modes(self) -> None:
         for dtype, dtype_code in (("int16", 3), ("int32", 2)):
             document = {

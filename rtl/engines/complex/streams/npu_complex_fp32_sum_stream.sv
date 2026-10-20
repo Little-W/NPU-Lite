@@ -11,6 +11,7 @@
 module npu_complex_fp32_sum_stream (
   input  logic          clk_i,
   input  logic          reset_n,
+  input  logic          clear_i,
 
   input  logic          task_valid_i,
   output logic          task_ready_o,
@@ -137,7 +138,7 @@ module npu_complex_fp32_sum_stream (
   npu_sync_fifo #(.WIDTH(21), .DEPTH(8)) u_request_tag_fifo (
     .clk_i(clk_i),
     .reset_n(reset_n),
-    .clear_i(task_start),
+    .clear_i(clear_i || task_start),
     .s_valid_i(tag_s_valid),
     .s_ready_o(tag_s_ready),
     .s_data_i(tag_s_data),
@@ -254,6 +255,14 @@ module npu_complex_fp32_sum_stream (
         accum_q[lane] <= 32'd0;
         work_q[lane] <= 32'd0;
       end
+    end else if (clear_i) begin
+      // 仅在已完成 PARTIAL 后清除跨格式旧事务，此时无在途 L1/FMA 请求。
+      state_q <= ST_IDLE;
+      slice_active_q <= 1'b0;
+      slice_sum_q <= '0;
+      slice_elements_q <= '0;
+      pair_inflight_q <= '0;
+      accum_inflight_q <= '0;
     end else begin
       if (task_start) begin
         state_q <= desc_valid_i && slice_sequence_valid ? ST_SCAN : ST_DONE;

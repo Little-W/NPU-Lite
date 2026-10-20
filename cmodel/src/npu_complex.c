@@ -1321,11 +1321,12 @@ static npu_status_t npu_complex_fp32_sum_validate(
     }
     if (desc->src0.space != NPU_SPACE_L1 ||
         desc->dst.space != NPU_SPACE_L1 ||
-        desc->dst.dtype != desc->src0.dtype ||
+        (desc->dst.dtype != desc->src0.dtype &&
+         !(desc->src0.dtype == NPU_DTYPE_INT16 && desc->dst.dtype == NPU_DTYPE_INT32)) ||
         desc->src0.row_stride_bytes != padded_row_bytes ||
         desc->dst.row_stride_bytes != 8u ||
         desc->src0.elem_stride_bytes != element_bytes ||
-        desc->dst.elem_stride_bytes != element_bytes) {
+        desc->dst.elem_stride_bytes != (desc->dst.dtype == NPU_DTYPE_INT32 ? 4u : 2u)) {
         return NPU_STATUS_BAD_DESC;
     }
     if (desc->round_mode != NPU_ROUND_NEAREST_EVEN ||
@@ -3039,6 +3040,8 @@ static void npu_complex_slice_reset(npu_model_t *model,
     model->cme_slice_integer = 0;
     model->cme_slice_sumsq = 0u;
     model->cme_slice_fp32_sum_bits = 0u;
+    model->cme_slice_sum_wide = 0u;
+    model->cme_slice_fp16_special = 0u;
     model->cme_slice_argmax_index = 0u;
     model->cme_slice_argmax_value_bits = 0u;
     model->cme_slice_total_count = 0u;
@@ -5014,6 +5017,47 @@ static npu_status_t npu_complex_fp32_mac(
     return NPU_STATUS_SUCCESS;
 }
 
+/* Finite binary16 values are exact signed integers in units of 2^-24.
+ * The 4096-element limit bounds the signed sum to 53 bits. */
+static int64_t npu_fp16_exact_integer(uint16_t bits, uint8_t *special)
+{
+    uint32_t exponent = (bits >> 10u) & 31u;
+    uint64_t magnitude;
+    if (exponent == 31u) {
+        *special |= (bits & 1023u) != 0u ? 1u : (bits & 32768u) != 0u ? 4u : 2u;
+        return 0;
+    }
+    magnitude = exponent == 0u ? bits & 1023u :
+        (uint64_t)(1024u | (bits & 1023u)) << (exponent - 1u);
+    return (bits & 32768u) != 0u ? -(int64_t)magnitude : (int64_t)magnitude;
+}
+
+static uint32_t npu_fp16_exact_sum_to_fp32(int64_t sum, uint8_t special)
+{
+    uint64_t magnitude = sum < 0 ? (uint64_t)(-sum) : (uint64_t)sum;
+    uint64_t mantissa;
+    uint32_t leading = 0u;
+    uint32_t exponent;
+    if ((special & 1u) != 0u || (special & 6u) == 6u) return UINT32_C(0x7fc00000);
+    if ((special & 2u) != 0u) return UINT32_C(0x7f800000);
+    if ((special & 4u) != 0u) return UINT32_C(0xff800000);
+    if (magnitude == 0u) return 0u;
+    while ((magnitude >> leading) > 1u) leading++;
+    exponent = leading + 103u;
+    if (leading <= 23u) mantissa = magnitude << (23u - leading);
+    else {
+        uint32_t shift = leading - 23u;
+        uint64_t divisor = UINT64_C(1) << shift;
+        uint64_t remainder = magnitude % divisor;
+        mantissa = magnitude / divisor;
+        if (remainder > divisor / 2u ||
+            (remainder == divisor / 2u && (mantissa & 1u) != 0u)) mantissa++;
+        if (mantissa == (UINT64_C(1) << 24u)) { mantissa >>= 1u; exponent++; }
+    }
+    return (sum < 0 ? UINT32_C(0x80000000) : 0u) |
+        (exponent << 23u) | ((uint32_t)mantissa & UINT32_C(0x7fffff));
+}
+
 static npu_status_t npu_complex_fp32_sum(
     npu_model_t *model,
     uint8_t opcode,
@@ -5032,6 +5076,10 @@ static npu_status_t npu_complex_fp32_sum(
     uint32_t pair;
     uint32_t sum;
     int32_t value;
+    int64_t wide_sum = 0;
+    uint8_t wide_special = 0u;
+    const uint8_t wide_mode = desc->src0.dtype == NPU_DTYPE_INT16 &&
+        desc->dst.dtype == NPU_DTYPE_INT32;
     npu_status_t status;
 
     if (desc->slice_role == NPU_COMPLEX_SLICE_SINGLE &&
@@ -5047,7 +5095,8 @@ static npu_status_t npu_complex_fp32_sum(
         model->cme_slice_active != 0u &&
         (model->cme_slice_opcode != opcode ||
          model->cme_slice_function != (uint8_t)desc->function ||
-         model->cme_slice_dtype != (uint8_t)desc->src0.dtype)) {
+         model->cme_slice_dtype != (uint8_t)desc->src0.dtype ||
+         model->cme_slice_sum_wide != wide_mode)) {
         model->cme_slice_active = 0u;
         return NPU_STATUS_BAD_DESC;
     }
@@ -5059,7 +5108,18 @@ static npu_status_t npu_complex_fp32_sum(
     }
 
     for (row = 0u; row < desc->rows; row++) {
-        if (desc->src0.dtype == NPU_DTYPE_INT16) {
+        if (wide_mode != 0u) {
+            wide_sum = desc->slice_role != NPU_COMPLEX_SLICE_SINGLE && model->cme_slice_active != 0u
+                ? model->cme_slice_integer : 0;
+            wide_special = desc->slice_role != NPU_COMPLEX_SLICE_SINGLE && model->cme_slice_active != 0u
+                ? model->cme_slice_fp16_special : 0u;
+            for (lane = 0u; lane < desc->length; lane++) {
+                status = npu_tensor_read(model, &desc->src0, 0u, row, lane, &value);
+                if (status != NPU_STATUS_SUCCESS) return status;
+                wide_sum += npu_fp16_exact_integer((uint16_t)value, &wide_special);
+            }
+            sum = npu_fp16_exact_sum_to_fp32(wide_sum, wide_special);
+        } else if (desc->src0.dtype == NPU_DTYPE_INT16) {
             sum = 0u;
             for (beat = 0u; beat < (desc->length + 7u) / 8u; beat++) {
                 for (lane = 0u; lane < 4u; lane++) {
@@ -5126,25 +5186,30 @@ static npu_status_t npu_complex_fp32_sum(
         }
 
         if (desc->slice_role == NPU_COMPLEX_SLICE_REDUCE0_PARTIAL) {
-            if (model->cme_slice_active != 0u) {
+            if (model->cme_slice_active != 0u && wide_mode == 0u) {
                 sum = desc->src0.dtype == NPU_DTYPE_INT16
                     ? npu_complex_fp16_add_bits(
                         (uint16_t)model->cme_slice_fp32_sum_bits,
                         (uint16_t)sum)
                     : npu_complex_fp32_add_bits(
                         model->cme_slice_fp32_sum_bits, sum);
-            } else {
+            } else if (model->cme_slice_active == 0u) {
                 model->cme_slice_active = 1u;
                 model->cme_slice_opcode = opcode;
                 model->cme_slice_function = (uint8_t)desc->function;
                 model->cme_slice_dtype = (uint8_t)desc->src0.dtype;
+                model->cme_slice_sum_wide = wide_mode;
                 model->cme_slice_total_count = 0u;
             }
             model->cme_slice_fp32_sum_bits = sum;
+            if (wide_mode != 0u) {
+                model->cme_slice_integer = wide_sum;
+                model->cme_slice_fp16_special = wide_special;
+            }
             model->cme_slice_total_count += desc->length;
             return NPU_STATUS_SUCCESS;
         }
-        if (desc->slice_role == NPU_COMPLEX_SLICE_REDUCE0_FINAL) {
+        if (desc->slice_role == NPU_COMPLEX_SLICE_REDUCE0_FINAL && wide_mode == 0u) {
             sum = desc->src0.dtype == NPU_DTYPE_INT16
                 ? npu_complex_fp16_add_bits(
                     (uint16_t)model->cme_slice_fp32_sum_bits,
@@ -5320,6 +5385,16 @@ npu_status_t npu_complex_execute(npu_model_t *model,
     (void)npu_model_trace_set_read_capture(
         model, read_capture);
     if (status != NPU_STATUS_SUCCESS) {
+        /* Match the wide stream's abort: a failed memory scan invalidates
+         * the exact cross-slice subtotal before any later FINAL can use it. */
+        if (desc->function == NPU_FUNC_FP32_SUM &&
+            ((desc->src0.dtype == NPU_DTYPE_INT16 && desc->dst.dtype == NPU_DTYPE_INT32) ||
+             (model->cme_slice_active != 0u && model->cme_slice_sum_wide != 0u))) {
+            model->cme_slice_active = 0u;
+            model->cme_slice_total_count = 0u;
+            model->cme_slice_integer = 0;
+            model->cme_slice_fp16_special = 0u;
+        }
         return status;
     }
     if (desc->function == NPU_FUNC_ONLINE_SOFTMAX_PV) {

@@ -1,4 +1,4 @@
-/* 两条共享 Complex FMA 流水及各自的两项深度响应 FIFO。 */
+/* 两个逻辑请求入口共享一条物理 Complex FMA，各自使用两项响应 FIFO。 */
 module npu_complex_fma_pair_pipeline #(
   parameter bit ENABLE_FP16 = 1'b1
 ) (

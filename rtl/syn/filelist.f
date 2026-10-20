@@ -116,6 +116,9 @@ rtl_snapshot/engines/complex/arithmetic/npu_complex_fma_pair_share.sv
 rtl_snapshot/engines/complex/streams/npu_complex_fp32_mac_stream.sv
 rtl_snapshot/engines/complex/streams/npu_complex_fp32_sum_stream.sv
 rtl_snapshot/engines/complex/streams/npu_complex_fp16_sum_stream.sv
+rtl_snapshot/engines/complex/streams/npu_complex_fp16_narrow_sum_stream.sv
+rtl_snapshot/engines/complex/streams/npu_complex_fp16_wide_sum_stream.sv
+rtl_snapshot/engines/complex/arithmetic/npu_fp16_wide_sum_datapath.sv
 rtl_snapshot/engines/complex/streams/npu_complex_mixed_fma_stream.sv
 rtl_snapshot/engines/complex/streams/npu_complex_dynamic_a8_stream.sv
 rtl_snapshot/engines/complex/streams/npu_complex_rms_a8_pkg.sv

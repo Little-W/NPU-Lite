@@ -116,6 +116,9 @@ COMPLEX_SRCS := \
 	complex/streams/npu_complex_fp32_mac_stream.sv \
 	complex/streams/npu_complex_fp32_sum_stream.sv \
 	complex/streams/npu_complex_fp16_sum_stream.sv \
+	complex/streams/npu_complex_fp16_narrow_sum_stream.sv \
+	complex/streams/npu_complex_fp16_wide_sum_stream.sv \
+	complex/arithmetic/npu_fp16_wide_sum_datapath.sv \
 	complex/streams/npu_complex_mixed_fma_stream.sv \
 	complex/streams/npu_complex_dynamic_a8_stream.sv \
 	complex/streams/npu_complex_rms_a8_pkg.sv \

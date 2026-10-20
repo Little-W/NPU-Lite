@@ -1,4 +1,4 @@
-module tb_npu_complex_engine;
+module tb_npu_complex_engine #(parameter bit FP16_FMA_ENABLED=1'b1);
   import npu_engine_pkg::*;
 
   logic clk;
@@ -77,7 +77,7 @@ module tb_npu_complex_engine;
   wire [19:0] unused_complex_write_intent_addr;
   // Exercise the Qwen stream-only cache allocation: K=896 still fits in the
   // 256-beat source/gamma windows (1024 INT16 elements).
-  npu_complex_engine #(.RMS_A8_CACHE_DEPTH(256)) dut (
+  npu_complex_engine #(.RMS_A8_CACHE_DEPTH(256),.ENABLE_FP16_MIXED_PIPELINE(FP16_FMA_ENABLED)) dut (
     .write_intent_o(unused_complex_write_intent),
     .write_intent_addr_o(unused_complex_write_intent_addr),
     .external_write_hazard_i(1'b0),
@@ -498,6 +498,7 @@ module tb_npu_complex_engine;
 
 `ifdef COMPLEX_PIPELINED_TEST
   `include "tb_npu_complex_engine_stream_cases.svh"
+  `include "tb_npu_complex_fp16_wide_sum_cases.svh"
 `endif
 
   initial begin
@@ -511,6 +512,14 @@ module tb_npu_complex_engine;
     dynamic_monitor_enable = 1'b0;
     repeat (4) @(posedge clk);
     reset_n = 1'b1;
+
+`ifdef COMPLEX_PIPELINED_TEST
+    if($test$plusargs("wide_only")) begin
+      check_fp16_wide_sum();
+      $display("FP16_WIDE_SUM_INTEGER_ONLY_PASS fp16_fma_enabled=%0d",FP16_FMA_ENABLED);
+      $finish;
+    end
+`endif
 
     // 测试八条 Dynamic A8 lane 共用的移位组件，使用独立宽商/余数作为参考。
     // 覆盖小于、等于和超过 40 位乘积范围的 shift。
@@ -1273,6 +1282,7 @@ module tb_npu_complex_engine;
     $display("ONLINE_PV_SHARED_FABRIC_FMA_CANCELLATION_PASS");
 `ifdef COMPLEX_PIPELINED_TEST
     check_long_online_pv();
+    check_fp16_wide_sum();
 `endif
 
 

@@ -458,7 +458,8 @@ module npu_complex_task_router #(
             route_decode.mac_opcode ? route_decode.routed_mac_desc_valid :
             route_decode.sum_opcode ? route_decode.routed_sum_desc_valid : route_decode.routed_fp32_desc_valid;
         if (!ENABLE_FP16_MIXED_PIPELINE && route_decode.route_mixed_fp16 &&
-            (route_decode.mixed_opcode || route_decode.mac_opcode || route_decode.sum_opcode))
+            (route_decode.mixed_opcode || route_decode.mac_opcode ||
+             (route_decode.sum_opcode && route_decode.route_dst_dtype != NPU_DTYPE_INT32)))
           launch_desc_valid_q <= 1'b0;
         launch_mac_i32_q <= route_decode.route_fp32_mac_i32;
         launch_mac_row_scale_q <= route_decode.route_fp32_mac_row_scale;

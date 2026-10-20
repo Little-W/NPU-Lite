@@ -608,6 +608,17 @@ int npu_drv_complex_fp32_sum_payload_encode(
     return NPU_DRV_OK;
 }
 
+int npu_drv_complex_fp16_wide_sum_payload_encode(
+    uint16_t source_ref, uint16_t destination_ref,
+    uint8_t rows, uint16_t length,
+    npu_drv_complex_slice_role_t slice_role, npu_drv_payload80_t *payload)
+{
+    int status = npu_drv_complex_fp32_sum_payload_encode(
+        source_ref, destination_ref, rows, length, slice_role, payload);
+    if (status != NPU_DRV_OK) return status;
+    return npu_drv_payload_field_set(payload, 13u, 1u, 1u);
+}
+
 int npu_drv_complex_argmax_payload_encode(
     uint16_t source_ref,
     uint16_t destination_ref,

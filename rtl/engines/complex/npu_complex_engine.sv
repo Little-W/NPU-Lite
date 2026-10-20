@@ -916,12 +916,37 @@ module npu_complex_engine #(
     .math_result_i(arithmetic_fabric_rsp.rms_math_result)
   );
 
+  // 三种 SUM 格式共享事务身份；错误续片必须丢弃另一子通路的旧统计。
+  // 不改变归约算术或 L1 吞吐，仅在命令启动/完成处维护模式。
+  logic sum_slice_active_q;
+  logic [1:0] sum_slice_mode_q;
+  logic [2:0] sum_slice_role_q;
+  wire [1:0] sum_launch_mode = task_router_rsp.launch_src0_dtype_q == NPU_DTYPE_INT16
+      ? (task_router_rsp.launch_dst_dtype_q == NPU_DTYPE_INT32 ? 2'd2 : 2'd1) : 2'd0;
+  wire sum_launch = (task_router_rsp.sum_task_valid && sum_task_ready) ||
+      (task_router_rsp.hsum_task_valid && hsum_task_ready);
+  wire sum_slice_reject = sum_launch && sum_slice_active_q &&
+      sum_slice_mode_q != sum_launch_mode;
+  always_ff @(posedge clk_i or negedge reset_n) begin
+    if (!reset_n) begin sum_slice_active_q<=0;sum_slice_mode_q<=0;sum_slice_role_q<=0;end
+    else begin
+      if(sum_launch) begin
+        sum_slice_mode_q<=sum_launch_mode;
+        sum_slice_role_q<=task_router_rsp.launch_slice_role_q;
+        if(sum_slice_reject) sum_slice_active_q<=0;
+      end
+      if(done_valid_o&&done_ready_i&&task_router_rsp.sum_selected_q)
+        sum_slice_active_q<=done_status_o==NPU_STATUS_SUCCESS&&sum_slice_role_q==3'd1;
+    end
+  end
+
   npu_complex_fp32_sum_stream u_fp32_sum_stream (
+    .clear_i(sum_slice_reject && sum_launch_mode != 0),
     .clk_i(clk_i),
     .reset_n(reset_n),
     .task_valid_i(task_router_rsp.sum_task_valid),
     .task_ready_o(sum_task_ready),
-    .desc_valid_i(task_router_rsp.launch_desc_valid_q),
+    .desc_valid_i(task_router_rsp.launch_desc_valid_q && !sum_slice_reject),
     .src_base_i(task_router_rsp.launch_src0_base_q),
     .dst_base_i(task_router_rsp.launch_dst_base_q),
     .src_row_stride_i(task_router_rsp.launch_row_stride_q),
@@ -968,9 +993,11 @@ module npu_complex_engine #(
   );
 
   npu_complex_fp16_sum_stream u_fp16_sum_stream (
+    .clear_i(sum_slice_reject && sum_launch_mode == 0),
     .clk_i(clk_i), .reset_n(reset_n),
+    .wide_accum_i(task_router_rsp.launch_dst_dtype_q == NPU_DTYPE_INT32),
     .task_valid_i(task_router_rsp.hsum_task_valid), .task_ready_o(hsum_task_ready),
-    .desc_valid_i(task_router_rsp.launch_desc_valid_q),
+    .desc_valid_i(task_router_rsp.launch_desc_valid_q && !sum_slice_reject),
     .src_base_i(task_router_rsp.launch_src0_base_q), .dst_base_i(task_router_rsp.launch_dst_base_q),
     .src_row_stride_i(task_router_rsp.launch_row_stride_q), .dst_row_stride_i(20'd8),
     .length_i(task_router_rsp.launch_length_q), .rows_i(task_router_rsp.launch_rows_q),

@@ -941,6 +941,8 @@ typedef struct {
     int64_t cme_slice_integer;
     uint64_t cme_slice_sumsq;
     uint32_t cme_slice_fp32_sum_bits;
+    uint8_t cme_slice_sum_wide;
+    uint8_t cme_slice_fp16_special;
     uint32_t cme_slice_argmax_index;
     uint32_t cme_slice_argmax_value_bits;
     uint64_t cme_slice_qparams_addr;

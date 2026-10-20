@@ -1,15 +1,9 @@
-/*
- * Packed-binary16 row reduction using the two shared mixed-FMA units.
- *
- * Eight input lanes are read per block.  The first registered reduction
- * level uses both four-lane FMA units, and the following registered levels
- * reduce the four pair sums to one binary16 value.  Only one feedback update
- * is live at a time, so the long arithmetic pipeline never forms a same-cycle
- * combinational loop.
- */
+// FP16 SUM 兼容入口：同宽输出保留旧规则，FP32 输出选择精确宽归约。
 module npu_complex_fp16_sum_stream (
   input  logic          clk_i,
   input  logic          reset_n,
+  input  logic          clear_i,
+  input  logic          wide_accum_i,
   input  logic          task_valid_i,
   output logic          task_ready_o,
   input  logic          desc_valid_i,
@@ -58,284 +52,169 @@ module npu_complex_fp16_sum_stream (
   input  logic [63:0]   fma1_rsp_result_i,
   input  logic [22:0]   fma1_rsp_tag_i
 );
-  import npu_engine_pkg::*;
 
-  localparam logic [2:0] SLICE_SINGLE  = 3'd0;
-  localparam logic [2:0] SLICE_PARTIAL = 3'd1;
-  localparam logic [2:0] SLICE_FINAL   = 3'd2;
-  localparam logic [2:0] TAG_PAIR      = 3'd1;
-  localparam logic [2:0] TAG_HALF      = 3'd2;
-  localparam logic [2:0] TAG_BLOCK     = 3'd3;
-  localparam logic [2:0] TAG_ACCUM     = 3'd4;
-  localparam logic [2:0] TAG_MERGE     = 3'd5;
-
-  typedef enum logic [4:0] {
-    ST_IDLE, ST_READ0_REQ, ST_READ0_WAIT, ST_READ1_REQ, ST_READ1_WAIT,
-    ST_PAIR_REQ, ST_PAIR_WAIT, ST_HALF_REQ, ST_HALF_WAIT,
-    ST_BLOCK_REQ, ST_BLOCK_WAIT, ST_ACCUM_REQ, ST_ACCUM_WAIT,
-    ST_MERGE_REQ, ST_MERGE_WAIT, ST_WRITE_REQ, ST_WRITE_WAIT, ST_DONE
-  } state_t;
-
-  state_t state_q;
-  logic [19:0] src_row_q, dst_row_q, src_stride_q, dst_stride_q;
-  logic [8:0] length_q;
-  logic [5:0] rows_q, row_q;
-  logic [5:0] blocks_q, block_q;
-  logic [2:0] slice_role_q;
-  logic [63:0] beat0_q, beat1_q;
-  logic [15:0] pair_q [0:3];
-  logic [15:0] half0_q, half1_q, block_sum_q, row_sum_q;
-  logic slice_active_q;
-  logic [15:0] slice_sum_q;
-  logic [12:0] slice_elements_q;
-  logic [7:0] status_q;
-  logic [47:0] fault_addr_q;
-  // At most 63 rows of 511 elements (packed tails round up to 512).
-  logic [14:0] progress_q;
-
-  wire task_start = task_valid_i && task_ready_o;
-  wire slice_sequence_valid =
-      (slice_role_i == SLICE_SINGLE && !slice_active_q) ||
-      (slice_role_i == SLICE_PARTIAL && rows_i == 1 &&
-       {1'b0, slice_elements_q} + {5'd0, length_i} <= 14'd4096) ||
-      (slice_role_i == SLICE_FINAL && rows_i == 1 && slice_active_q &&
-       {1'b0, slice_elements_q} + {5'd0, length_i} <= 14'd4096);
-  wire [8:0] block_base_element = {block_q, 3'b000};
-  wire last_block = block_q + 1'b1 == blocks_q;
-  wire fma_pair_ready = fma0_req_ready_i && fma1_req_ready_i;
-  wire fma_pair_valid = fma0_rsp_valid_i && fma1_rsp_valid_i;
-  wire fma_tags_match = fma0_rsp_tag_i == fma1_rsp_tag_i;
-  wire unused_fma0_rsp_high = ^fma0_rsp_result_i[63:32];
-  wire unused_fma1_rsp_high = ^fma1_rsp_result_i[63:32];
-
-  assign task_ready_o = state_q == ST_IDLE;
-  assign done_valid_o = state_q == ST_DONE;
-  assign done_status_o = status_q;
-  assign done_fault_addr_o = fault_addr_q;
-  assign done_progress_o = {{49{1'b0}}, progress_q};
-
-  assign l1_req_valid_o = state_q == ST_READ0_REQ ||
-      state_q == ST_READ1_REQ || state_q == ST_WRITE_REQ;
-  assign l1_req_write_o = state_q == ST_WRITE_REQ;
-  assign l1_req_addr_o = state_q == ST_WRITE_REQ ? dst_row_q :
-      src_row_q + {10'd0, block_q, 4'b0000} +
-      ((state_q == ST_READ1_REQ || state_q == ST_READ1_WAIT)
-          ? 20'd8 : 20'd0);
-  assign l1_req_wdata_o = {48'd0, row_sum_q};
-  assign l1_req_wstrb_o = state_q == ST_WRITE_REQ ? 8'h03 : 8'd0;
-  assign write_intent_o = l1_req_valid_o && l1_req_write_o;
-  assign write_intent_addr_o = l1_req_addr_o;
-  assign l1_rsp_ready_o = state_q == ST_READ0_WAIT ||
-      state_q == ST_READ1_WAIT || state_q == ST_WRITE_WAIT;
-
-  always_comb begin
-    fma0_req_valid_o = 1'b0;
-    fma1_req_valid_o = 1'b0;
-    fma0_req_a_o = 64'd0;
-    fma1_req_a_o = 64'd0;
-    fma0_req_b_o = 64'h3c00_3c00_3c00_3c00;
-    fma1_req_b_o = 64'h3c00_3c00_3c00_3c00;
-    fma0_req_c_o = 64'd0;
-    fma1_req_c_o = 64'd0;
-    fma0_req_tag_o = 23'd0;
-    fma1_req_tag_o = 23'd0;
-    case (state_q)
-      ST_PAIR_REQ: begin
-        fma0_req_valid_o = fma_pair_ready;
-        fma1_req_valid_o = fma_pair_ready;
-        if (block_base_element < length_q)
-          fma0_req_a_o[15:0] = beat0_q[15:0];
-        if (block_base_element + 9'd1 < length_q)
-          fma0_req_c_o[15:0] = beat0_q[31:16];
-        if (block_base_element + 9'd2 < length_q)
-          fma0_req_a_o[31:16] = beat0_q[47:32];
-        if (block_base_element + 9'd3 < length_q)
-          fma0_req_c_o[31:16] = beat0_q[63:48];
-        if (block_base_element + 9'd4 < length_q)
-          fma1_req_a_o[15:0] = beat1_q[15:0];
-        if (block_base_element + 9'd5 < length_q)
-          fma1_req_c_o[15:0] = beat1_q[31:16];
-        if (block_base_element + 9'd6 < length_q)
-          fma1_req_a_o[31:16] = beat1_q[47:32];
-        if (block_base_element + 9'd7 < length_q)
-          fma1_req_c_o[31:16] = beat1_q[63:48];
-        fma0_req_tag_o = {20'd0, TAG_PAIR};
-        fma1_req_tag_o = {20'd0, TAG_PAIR};
-      end
-      ST_HALF_REQ: begin
-        fma0_req_valid_o = fma_pair_ready;
-        fma1_req_valid_o = fma_pair_ready;
-        fma0_req_a_o[15:0] = pair_q[0];
-        fma0_req_c_o[15:0] = pair_q[1];
-        fma1_req_a_o[15:0] = pair_q[2];
-        fma1_req_c_o[15:0] = pair_q[3];
-        fma0_req_tag_o = {20'd0, TAG_HALF};
-        fma1_req_tag_o = {20'd0, TAG_HALF};
-      end
-      ST_BLOCK_REQ: begin
-        fma0_req_valid_o = fma0_req_ready_i;
-        fma0_req_a_o[15:0] = half0_q;
-        fma0_req_c_o[15:0] = half1_q;
-        fma0_req_tag_o = {20'd0, TAG_BLOCK};
-      end
-      ST_ACCUM_REQ: begin
-        fma0_req_valid_o = fma0_req_ready_i;
-        fma0_req_a_o[15:0] = block_sum_q;
-        fma0_req_c_o[15:0] = row_sum_q;
-        fma0_req_tag_o = {20'd0, TAG_ACCUM};
-      end
-      ST_MERGE_REQ: begin
-        fma0_req_valid_o = fma0_req_ready_i;
-        fma0_req_a_o[15:0] = row_sum_q;
-        fma0_req_c_o[15:0] = slice_sum_q;
-        fma0_req_tag_o = {20'd0, TAG_MERGE};
-      end
-      default: begin end
-    endcase
-  end
-
-  assign fma0_rsp_ready_o = state_q == ST_PAIR_WAIT ? fma_pair_valid :
-      state_q == ST_HALF_WAIT ? fma_pair_valid :
-      state_q == ST_BLOCK_WAIT || state_q == ST_ACCUM_WAIT ||
-      state_q == ST_MERGE_WAIT;
-  assign fma1_rsp_ready_o = (state_q == ST_PAIR_WAIT ||
-      state_q == ST_HALF_WAIT) && fma_pair_valid;
-
+  // busy/width 在任务握手时锁定；跨片事务期间禁止切换数值模式。
+  // fault 由包装层返回格式错误，同时清除两条子通路的旧统计。
+  logic busy_q,wide_q,fault_q,slice_active_q,slice_wide_q;
+  logic [2:0] role_q;
+  wire selected=busy_q?wide_q:wide_accum_i;
+  wire mismatch=task_valid_i&&task_ready_o&&slice_active_q&&(wide_accum_i!=slice_wide_q);
+  wire  narrow_task_ready_o,wide_task_ready_o;
+  wire  narrow_done_valid_o,wide_done_valid_o;
+  wire [7:0] narrow_done_status_o,wide_done_status_o;
+  wire [47:0] narrow_done_fault_addr_o,wide_done_fault_addr_o;
+  wire [63:0] narrow_done_progress_o,wide_done_progress_o;
+  wire  narrow_write_intent_o,wide_write_intent_o;
+  wire [19:0] narrow_write_intent_addr_o,wide_write_intent_addr_o;
+  wire  narrow_l1_req_valid_o,wide_l1_req_valid_o;
+  wire  narrow_l1_req_write_o,wide_l1_req_write_o;
+  wire [19:0] narrow_l1_req_addr_o,wide_l1_req_addr_o;
+  wire [63:0] narrow_l1_req_wdata_o,wide_l1_req_wdata_o;
+  wire [7:0] narrow_l1_req_wstrb_o,wide_l1_req_wstrb_o;
+  wire  narrow_l1_rsp_ready_o,wide_l1_rsp_ready_o;
+  wire  narrow_fma0_req_valid_o,wide_fma0_req_valid_o;
+  wire [63:0] narrow_fma0_req_a_o,wide_fma0_req_a_o;
+  wire [63:0] narrow_fma0_req_b_o,wide_fma0_req_b_o;
+  wire [63:0] narrow_fma0_req_c_o,wide_fma0_req_c_o;
+  wire [22:0] narrow_fma0_req_tag_o,wide_fma0_req_tag_o;
+  wire  narrow_fma0_rsp_ready_o,wide_fma0_rsp_ready_o;
+  wire  narrow_fma1_req_valid_o,wide_fma1_req_valid_o;
+  wire [63:0] narrow_fma1_req_a_o,wide_fma1_req_a_o;
+  wire [63:0] narrow_fma1_req_b_o,wide_fma1_req_b_o;
+  wire [63:0] narrow_fma1_req_c_o,wide_fma1_req_c_o;
+  wire [22:0] narrow_fma1_req_tag_o,wide_fma1_req_tag_o;
+  wire  narrow_fma1_rsp_ready_o,wide_fma1_rsp_ready_o;
+  assign task_ready_o=!busy_q&&(selected?wide_task_ready_o:narrow_task_ready_o);
+  assign done_valid_o=busy_q&&(fault_q||(selected?wide_done_valid_o:narrow_done_valid_o));
+  assign done_status_o=fault_q?npu_engine_pkg::NPU_STATUS_BAD_DESC:(selected?wide_done_status_o:narrow_done_status_o);
+  assign done_fault_addr_o=fault_q?'0:(selected?wide_done_fault_addr_o:narrow_done_fault_addr_o);
+  assign done_progress_o=fault_q?'0:(selected?wide_done_progress_o:narrow_done_progress_o);
+  assign write_intent_o=fault_q?'0:(selected?wide_write_intent_o:narrow_write_intent_o);
+  assign write_intent_addr_o=fault_q?'0:(selected?wide_write_intent_addr_o:narrow_write_intent_addr_o);
+  assign l1_req_valid_o=fault_q?'0:(selected?wide_l1_req_valid_o:narrow_l1_req_valid_o);
+  assign l1_req_write_o=fault_q?'0:(selected?wide_l1_req_write_o:narrow_l1_req_write_o);
+  assign l1_req_addr_o=fault_q?'0:(selected?wide_l1_req_addr_o:narrow_l1_req_addr_o);
+  assign l1_req_wdata_o=fault_q?'0:(selected?wide_l1_req_wdata_o:narrow_l1_req_wdata_o);
+  assign l1_req_wstrb_o=fault_q?'0:(selected?wide_l1_req_wstrb_o:narrow_l1_req_wstrb_o);
+  assign l1_rsp_ready_o=fault_q?'0:(selected?wide_l1_rsp_ready_o:narrow_l1_rsp_ready_o);
+  assign fma0_req_valid_o=fault_q?'0:(selected?wide_fma0_req_valid_o:narrow_fma0_req_valid_o);
+  assign fma0_req_a_o=fault_q?'0:(selected?wide_fma0_req_a_o:narrow_fma0_req_a_o);
+  assign fma0_req_b_o=fault_q?'0:(selected?wide_fma0_req_b_o:narrow_fma0_req_b_o);
+  assign fma0_req_c_o=fault_q?'0:(selected?wide_fma0_req_c_o:narrow_fma0_req_c_o);
+  assign fma0_req_tag_o=fault_q?'0:(selected?wide_fma0_req_tag_o:narrow_fma0_req_tag_o);
+  assign fma0_rsp_ready_o=fault_q?'0:(selected?wide_fma0_rsp_ready_o:narrow_fma0_rsp_ready_o);
+  assign fma1_req_valid_o=fault_q?'0:(selected?wide_fma1_req_valid_o:narrow_fma1_req_valid_o);
+  assign fma1_req_a_o=fault_q?'0:(selected?wide_fma1_req_a_o:narrow_fma1_req_a_o);
+  assign fma1_req_b_o=fault_q?'0:(selected?wide_fma1_req_b_o:narrow_fma1_req_b_o);
+  assign fma1_req_c_o=fault_q?'0:(selected?wide_fma1_req_c_o:narrow_fma1_req_c_o);
+  assign fma1_req_tag_o=fault_q?'0:(selected?wide_fma1_req_tag_o:narrow_fma1_req_tag_o);
+  assign fma1_rsp_ready_o=fault_q?'0:(selected?wide_fma1_rsp_ready_o:narrow_fma1_rsp_ready_o);
   always_ff @(posedge clk_i or negedge reset_n) begin
-    if (!reset_n) begin
-      state_q <= ST_IDLE;
-      src_row_q <= 0; dst_row_q <= 0; src_stride_q <= 0; dst_stride_q <= 0;
-      length_q <= 0; rows_q <= 0; row_q <= 0; blocks_q <= 0; block_q <= 0;
-      slice_role_q <= SLICE_SINGLE;
-      beat0_q <= 0; beat1_q <= 0;
-      for (int lane = 0; lane < 4; lane++) pair_q[lane] <= 0;
-      half0_q <= 0; half1_q <= 0; block_sum_q <= 0; row_sum_q <= 0;
-      slice_active_q <= 1'b0; slice_sum_q <= 0; slice_elements_q <= 0;
-      status_q <= NPU_STATUS_SUCCESS; fault_addr_q <= 0; progress_q <= 0;
-    end else begin
-      if (task_start) begin
-        state_q <= desc_valid_i && slice_sequence_valid
-            ? ST_READ0_REQ : ST_DONE;
-        src_row_q <= src_base_i; dst_row_q <= dst_base_i;
-        src_stride_q <= src_row_stride_i; dst_stride_q <= dst_row_stride_i;
-        length_q <= length_i; rows_q <= rows_i; row_q <= 0;
-        blocks_q <= 6'((length_i + 9'd7) >> 3); block_q <= 0;
-        slice_role_q <= slice_role_i; row_sum_q <= 0;
-        status_q <= desc_valid_i && slice_sequence_valid
-            ? NPU_STATUS_SUCCESS : NPU_STATUS_BAD_DESC;
-        fault_addr_q <= 0; progress_q <= 0;
-        if (!desc_valid_i || !slice_sequence_valid) begin
-          slice_active_q <= 1'b0;
-          slice_sum_q <= 0;
-          slice_elements_q <= 0;
-        end
-      end else begin
-        case (state_q)
-          ST_IDLE: begin end
-          ST_READ0_REQ:
-            if (l1_req_valid_o && l1_req_ready_i) state_q <= ST_READ0_WAIT;
-          ST_READ0_WAIT:
-            if (l1_rsp_valid_i && l1_rsp_ready_o) begin
-              if (l1_rsp_status_i != 0) begin
-                status_q <= memory_status_to_task(l1_rsp_status_i);
-                fault_addr_q <= {28'd0, l1_req_addr_o}; state_q <= ST_DONE;
-              end else begin beat0_q <= l1_rsp_rdata_i; state_q <= ST_READ1_REQ; end
-            end
-          ST_READ1_REQ:
-            if (l1_req_valid_o && l1_req_ready_i) state_q <= ST_READ1_WAIT;
-          ST_READ1_WAIT:
-            if (l1_rsp_valid_i && l1_rsp_ready_o) begin
-              if (l1_rsp_status_i != 0) begin
-                status_q <= memory_status_to_task(l1_rsp_status_i);
-                fault_addr_q <= {28'd0, l1_req_addr_o}; state_q <= ST_DONE;
-              end else begin beat1_q <= l1_rsp_rdata_i; state_q <= ST_PAIR_REQ; end
-            end
-          ST_PAIR_REQ:
-            if (fma0_req_valid_o) state_q <= ST_PAIR_WAIT;
-          ST_PAIR_WAIT:
-            if (fma_pair_valid && fma0_rsp_ready_o) begin
-              if (!fma_tags_match) begin
-                status_q <= NPU_STATUS_BAD_DESC; state_q <= ST_DONE;
-              end else begin
-                pair_q[0] <= fma0_rsp_result_i[15:0];
-                pair_q[1] <= fma0_rsp_result_i[31:16];
-                pair_q[2] <= fma1_rsp_result_i[15:0];
-                pair_q[3] <= fma1_rsp_result_i[31:16];
-                state_q <= ST_HALF_REQ;
-              end
-            end
-          ST_HALF_REQ:
-            if (fma0_req_valid_o) state_q <= ST_HALF_WAIT;
-          ST_HALF_WAIT:
-            if (fma_pair_valid && fma0_rsp_ready_o) begin
-              if (!fma_tags_match) begin
-                status_q <= NPU_STATUS_BAD_DESC; state_q <= ST_DONE;
-              end else begin
-                half0_q <= fma0_rsp_result_i[15:0];
-                half1_q <= fma1_rsp_result_i[15:0];
-                state_q <= ST_BLOCK_REQ;
-              end
-            end
-          ST_BLOCK_REQ:
-            if (fma0_req_valid_o) state_q <= ST_BLOCK_WAIT;
-          ST_BLOCK_WAIT:
-            if (fma0_rsp_valid_i && fma0_rsp_ready_o) begin
-              block_sum_q <= fma0_rsp_result_i[15:0];
-              state_q <= ST_ACCUM_REQ;
-            end
-          ST_ACCUM_REQ:
-            if (fma0_req_valid_o) state_q <= ST_ACCUM_WAIT;
-          ST_ACCUM_WAIT:
-            if (fma0_rsp_valid_i && fma0_rsp_ready_o) begin
-              row_sum_q <= fma0_rsp_result_i[15:0];
-              if (!last_block) begin
-                block_q <= block_q + 1'b1;
-                state_q <= ST_READ0_REQ;
-              end else if (slice_role_q != SLICE_SINGLE && slice_active_q)
-                state_q <= ST_MERGE_REQ;
-              else if (slice_role_q == SLICE_PARTIAL) begin
-                slice_active_q <= 1'b1;
-                slice_sum_q <= fma0_rsp_result_i[15:0];
-                slice_elements_q <= slice_elements_q + {4'd0, length_q};
-                state_q <= ST_DONE;
-              end else state_q <= ST_WRITE_REQ;
-            end
-          ST_MERGE_REQ:
-            if (fma0_req_valid_o) state_q <= ST_MERGE_WAIT;
-          ST_MERGE_WAIT:
-            if (fma0_rsp_valid_i && fma0_rsp_ready_o) begin
-              row_sum_q <= fma0_rsp_result_i[15:0];
-              if (slice_role_q == SLICE_PARTIAL) begin
-                slice_sum_q <= fma0_rsp_result_i[15:0];
-                slice_elements_q <= slice_elements_q + {4'd0, length_q};
-                state_q <= ST_DONE;
-              end else state_q <= ST_WRITE_REQ;
-            end
-          ST_WRITE_REQ:
-            if (l1_req_valid_o && l1_req_ready_i) state_q <= ST_WRITE_WAIT;
-          ST_WRITE_WAIT:
-            if (l1_rsp_valid_i && l1_rsp_ready_o) begin
-              if (l1_rsp_status_i != 0) begin
-                status_q <= memory_status_to_task(l1_rsp_status_i);
-                fault_addr_q <= {28'd0, dst_row_q}; state_q <= ST_DONE;
-              end else begin
-                progress_q <= progress_q + 1'b1;
-                if (slice_role_q == SLICE_FINAL) begin
-                  slice_active_q <= 1'b0; slice_sum_q <= 0;
-                  slice_elements_q <= 0; state_q <= ST_DONE;
-                end else if (row_q + 1'b1 == rows_q) state_q <= ST_DONE;
-                else begin
-                  row_q <= row_q + 1'b1; block_q <= 0; row_sum_q <= 0;
-                  src_row_q <= src_row_q + src_stride_q;
-                  dst_row_q <= dst_row_q + dst_stride_q;
-                  state_q <= ST_READ0_REQ;
-                end
-              end
-            end
-          ST_DONE: if (done_ready_i) state_q <= ST_IDLE;
-          default: state_q <= ST_DONE;
-        endcase
+    if(!reset_n) begin busy_q<=0;wide_q<=0;fault_q<=0;slice_active_q<=0;slice_wide_q<=0;role_q<=0;end
+    else if(clear_i) begin busy_q<=0;fault_q<=0;slice_active_q<=0;end
+    else begin
+      if(task_valid_i&&task_ready_o) begin busy_q<=1;wide_q<=wide_accum_i;fault_q<=mismatch;role_q<=slice_role_i;end
+      if(done_valid_o&&done_ready_i) begin
+        busy_q<=0;fault_q<=0;
+        if(done_status_o==npu_engine_pkg::NPU_STATUS_SUCCESS&&role_q==1) begin slice_active_q<=1;slice_wide_q<=wide_q;end
+        else slice_active_q<=0;
       end
     end
   end
+  npu_complex_fp16_narrow_sum_stream u_narrow (
+    .clear_i(clear_i||mismatch),
+    .clk_i(clk_i),
+    .reset_n(reset_n),
+    .task_valid_i(task_valid_i&&!busy_q&&!mismatch&&!selected),
+    .task_ready_o(narrow_task_ready_o),
+    .desc_valid_i(desc_valid_i),
+    .src_base_i(src_base_i),
+    .dst_base_i(dst_base_i),
+    .src_row_stride_i(src_row_stride_i),
+    .dst_row_stride_i(dst_row_stride_i),
+    .length_i(length_i),
+    .rows_i(rows_i),
+    .slice_role_i(slice_role_i),
+    .done_valid_o(narrow_done_valid_o),
+    .done_ready_i(done_ready_i&&busy_q&&!fault_q&&!selected),
+    .done_status_o(narrow_done_status_o),
+    .done_fault_addr_o(narrow_done_fault_addr_o),
+    .done_progress_o(narrow_done_progress_o),
+    .write_intent_o(narrow_write_intent_o),
+    .write_intent_addr_o(narrow_write_intent_addr_o),
+    .l1_req_valid_o(narrow_l1_req_valid_o),
+    .l1_req_ready_i(l1_req_ready_i&&!fault_q&&!selected),
+    .l1_req_write_o(narrow_l1_req_write_o),
+    .l1_req_addr_o(narrow_l1_req_addr_o),
+    .l1_req_wdata_o(narrow_l1_req_wdata_o),
+    .l1_req_wstrb_o(narrow_l1_req_wstrb_o),
+    .l1_rsp_valid_i(l1_rsp_valid_i&&!fault_q&&!selected),
+    .l1_rsp_ready_o(narrow_l1_rsp_ready_o),
+    .l1_rsp_rdata_i(l1_rsp_rdata_i),
+    .l1_rsp_status_i(l1_rsp_status_i),
+    .fma0_req_valid_o(narrow_fma0_req_valid_o),
+    .fma0_req_ready_i(fma0_req_ready_i),
+    .fma0_req_a_o(narrow_fma0_req_a_o),
+    .fma0_req_b_o(narrow_fma0_req_b_o),
+    .fma0_req_c_o(narrow_fma0_req_c_o),
+    .fma0_req_tag_o(narrow_fma0_req_tag_o),
+    .fma0_rsp_valid_i(fma0_rsp_valid_i&&!fault_q&&!selected),
+    .fma0_rsp_ready_o(narrow_fma0_rsp_ready_o),
+    .fma0_rsp_result_i(fma0_rsp_result_i),
+    .fma0_rsp_tag_i(fma0_rsp_tag_i),
+    .fma1_req_valid_o(narrow_fma1_req_valid_o),
+    .fma1_req_ready_i(fma1_req_ready_i),
+    .fma1_req_a_o(narrow_fma1_req_a_o),
+    .fma1_req_b_o(narrow_fma1_req_b_o),
+    .fma1_req_c_o(narrow_fma1_req_c_o),
+    .fma1_req_tag_o(narrow_fma1_req_tag_o),
+    .fma1_rsp_valid_i(fma1_rsp_valid_i&&!fault_q&&!selected),
+    .fma1_rsp_ready_o(narrow_fma1_rsp_ready_o),
+    .fma1_rsp_result_i(fma1_rsp_result_i),
+    .fma1_rsp_tag_i(fma1_rsp_tag_i)
+  );
+  npu_complex_fp16_wide_sum_stream u_wide (
+    .clear_i(clear_i||mismatch),
+    .clk_i(clk_i),
+    .reset_n(reset_n),
+    .task_valid_i(task_valid_i&&!busy_q&&!mismatch&&selected),
+    .task_ready_o(wide_task_ready_o),
+    .desc_valid_i(desc_valid_i),
+    .src_base_i(src_base_i),
+    .dst_base_i(dst_base_i),
+    .src_row_stride_i(src_row_stride_i),
+    .dst_row_stride_i(dst_row_stride_i),
+    .length_i(length_i),
+    .rows_i(rows_i),
+    .slice_role_i(slice_role_i),
+    .done_valid_o(wide_done_valid_o),
+    .done_ready_i(done_ready_i&&busy_q&&!fault_q&&selected),
+    .done_status_o(wide_done_status_o),
+    .done_fault_addr_o(wide_done_fault_addr_o),
+    .done_progress_o(wide_done_progress_o),
+    .write_intent_o(wide_write_intent_o),
+    .write_intent_addr_o(wide_write_intent_addr_o),
+    .l1_req_valid_o(wide_l1_req_valid_o),
+    .l1_req_ready_i(l1_req_ready_i&&!fault_q&&selected),
+    .l1_req_write_o(wide_l1_req_write_o),
+    .l1_req_addr_o(wide_l1_req_addr_o),
+    .l1_req_wdata_o(wide_l1_req_wdata_o),
+    .l1_req_wstrb_o(wide_l1_req_wstrb_o),
+    .l1_rsp_valid_i(l1_rsp_valid_i&&!fault_q&&selected),
+    .l1_rsp_ready_o(wide_l1_rsp_ready_o),
+    .l1_rsp_rdata_i(l1_rsp_rdata_i),
+    .l1_rsp_status_i(l1_rsp_status_i)
+  );
+  assign wide_fma0_req_valid_o='0;
+  assign wide_fma0_req_a_o='0;
+  assign wide_fma0_req_b_o='0;
+  assign wide_fma0_req_c_o='0;
+  assign wide_fma0_req_tag_o='0;
+  assign wide_fma0_rsp_ready_o='0;
+  assign wide_fma1_req_valid_o='0;
+  assign wide_fma1_req_a_o='0;
+  assign wide_fma1_req_b_o='0;
+  assign wide_fma1_req_c_o='0;
+  assign wide_fma1_req_tag_o='0;
+  assign wide_fma1_rsp_ready_o='0;
 endmodule

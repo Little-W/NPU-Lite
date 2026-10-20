@@ -1050,7 +1050,7 @@ GEMM 的 A、B 和 C 使用 `LREF14`；bias 使用 `LREF12`。在 GEMM 中，bia
 | `36` | `0x87` | `COMPLEX_MUL_RESCALE` | CME | 有效 | `src0`、第二输入、`dst`、rows、length、整数定点参数引用 | 按 scale 和 zero point 执行逐元素乘法、定点重量化和限幅；输入与输出均为相同的 INT8 或 INT16 数据格式。 |
 | `37` | `0x88` | `COMPLEX_REQUANTIZE` | CME | 有效 | INT8/INT16/INT32 `src0`、`dst`、rows、length、目标 dtype、整数定点参数引用 | 按 Q31 乘数、移位和输出 zero point 重量化为 INT4、INT8 或 INT16，并执行目标限幅；INT4 逐行成对打包。 |
 | `38` | `0x89` | `COMPLEX_FP32_ADD` | CME | 有效 | 同格式 `src0`、`src1`、`dst`、rows、length | 兼容名称；INT32 选择两路 binary32，INT16 选择八路 binary16，均通过 mixed FMA 执行 `src0×1+src1`。 |
-| `39` | `0x8a` | `COMPLEX_FP32_SUM` | CME | 有效 | binary32/binary16 `src0`、同格式标量 `dst`、rows、length、分片角色 | INT32 以两路输入归约，INT16 以八路二叉树归约；长行可由分片指令保留部分和。 |
+| `39` | `0x8a` | `COMPLEX_FP32_SUM` | CME | 有效 | binary32/binary16 `src0`、标量 `dst`、rows、length、分片角色及 wide 标志 | 同宽输出保留原规则；INT16 头且 payload bit13=1 时，FP16 输入采用 signed53 精确跨片归约，FINAL 一次 RNE 输出 FP32，不占用共享 FMA。 |
 | `40` | `0x8b` | `COMPLEX_FP32_MAC` | CME | 有效 | 同格式 `src0/src1/dst`，或 FP32 扩展 scale 参数 | 普通形式在 INT32/INT16 下分别执行两路/八路 fused MAC；`src0_i32`、row-scale、广播和 reduce 扩展保持 FP32。 |
 | `41` | `0x8c` | `COMPLEX_FP32_REQUANTIZE` | CME | 有效 | raw binary32 `src0`、INT4/INT8/INT16 `dst`、rows、length、64-byte 编译期量化参数记录 | 逐元素执行最近偶数舍入的 `clamp(round(src0/output_scale)+zero_point)`，把 FP32 累加结果留在 L1BUF 内并直接转换为后继定点算子的输入。 |
 | `42` | `0x8d` | `COMPLEX_ARGMAX` | CME | 有效 | INT8/INT16/INT32 `src0`，或 INT32 容器中的 raw binary32；INT32 `dst`、rows、length、分片角色 | 单条指令逐行返回首个最大值的列索引；多条 `REDUCE0_PARTIAL/FINAL` 指令可对一行连续分片归约并返回全局索引。 |
@@ -1384,7 +1384,7 @@ CME 公共 payload：
 | `COMPLEX_MUL_RESCALE` | `[18:3] qparams` 的 `LREF16`，`[2:1] src1_broadcast`，`[0]=1` |
 | `COMPLEX_REQUANTIZE` | `[18:3] qparams` 的 `LREF16`，`[2:1] dst_dtype`，`[0]=1` |
 | `COMPLEX_FP32_ADD` | `[18:0]=0`；`aux` 字段作为第二个输入 `src1` |
-| `COMPLEX_FP32_SUM` | `[18:17]=0`，`[16:14] slice_role`，`[13:0]=0`；`aux=0` |
+| `COMPLEX_FP32_SUM` | `[18:17]=0`，`[16:14] slice_role`，`[13] wide_accumulate`，`[12:0]=0`；`aux=0`。wide 仅允许 INT16 头，输出展开为 INT32/binary32；零保留同宽规则。 |
 | `COMPLEX_FP32_MAC` | `[18:3] row_scale_lref16`、`[2] src1_feature_broadcast`、`[1] row_scale_enable`、`[0] src0_i32`；`aux` 字段作为 binary32 weight-scale 输入 `src1` |
 | `COMPLEX_FP32_REDUCE_MAC` | `[18:1]=0`、`[0]=1`，固定把 `src0` 解释为 signed INT32；`aux` 字段作为逐行 binary32 block-scale 输入 `src1` |
 
@@ -1409,6 +1409,8 @@ STAT 的 `stat_mode` 为 0、1、2 时分别计算 SUM、MAX、SUMSQ，编码 3 
 | 4 | `REDUCE1_FINAL` | 完成第二归约并形成全局倒数或倒平方根，转入输出 |
 | 5 | `OUTPUT_PARTIAL` | 使用已保存的全局参数输出当前分片，后面还有输出分片 |
 | 6 | `OUTPUT_FINAL` | 输出最后一片并释放分片事务 |
+
+FP16 宽归约的数值规则、输入/输出容器、特殊值和 PARTIAL/FINAL 状态定义见 [FP16宽归约数值与指令设计](FP16宽归约数值与指令设计.md)。该模式按四个 FP16/beat 持续读取，使用 signed53 保存有限值精确和；通用 SUM 启用时，即使裁剪 FP16 FMA 仍可执行。外部 descriptor 使用 src0=INT16、dst=INT32 选择它；不改变 `0xac` 的 slice_role 格式。
 
 分片指令的 `length` 表示当前片元素数，仍为 1～256。Softmax、Norm、STAT 和 FP32_SUM 的同一事务累计元素数最多 4096；ARGMAX 使用独立的 32-bit 累计索引，实际可处理范围由 L1BUF 输入区和编译器张量上限约束。分片模式固定 `rows=1`，只开放给无 mask 的数值参数 Softmax、数值参数 Norm、STAT、FP32_SUM 和 ARGMAX。Softmax 的顺序为一组 `REDUCE0_*` 求全局最大值、一组 `REDUCE1_*` 求全局指数和、再用一组 `OUTPUT_*` 重放输入并输出。LayerNorm 用两组归约分别求均值和方差；RMSNorm 不允许 `REDUCE1_*`；STAT、FP32_SUM 和 ARGMAX 只允许 `REDUCE0_PARTIAL/FINAL`，且只在 FINAL 写结果。操作码、函数、四路 dtype、ARGMAX 输入模式和参数记录地址在事务内必须一致；阶段乱序、累计数不相等、输出不足或越界均返回 `BAD_DESC` 或 `BAD_SHAPE` 并丢弃暂存状态。
 

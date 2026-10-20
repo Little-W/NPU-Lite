@@ -2688,12 +2688,13 @@ def encode_complex_payload(
         aux_ref = encode_lref(src1, 4, 16, f"{location}.src1")
         meta = 0
     elif opcode_name == "FP32_SUM":
+        wide_sum = source_dtype == "int16" and destination_dtype == "int32"
         if source_dtype not in ("int16", "int32") or (
-            destination_dtype != source_dtype
+            destination_dtype != source_dtype and not wide_sum
         ):
             raise fail(
                 location,
-                "FP32_SUM requires matching INT16/binary16 or INT32/binary32 containers",
+                "FP32_SUM requires matching containers or INT16/binary16 to INT32/binary32 wide reduction",
             )
         if (
             common.get("src1") is not None
@@ -2715,7 +2716,7 @@ def encode_complex_payload(
                 f"{location}.p1_meta",
                 "FP32_SUM metadata is derived from slice_role",
             )
-        meta = slice_role << 14
+        meta = (slice_role << 14) | (int(wide_sum) << 13)
     elif opcode_name == "FP32_REDUCE_MAC":
         if slice_role != COMPLEX_SLICE_ROLE_CODES["single"]:
             raise fail(location, "FP32_REDUCE_MAC does not retain slice state")

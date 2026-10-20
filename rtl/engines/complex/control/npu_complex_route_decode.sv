@@ -398,7 +398,8 @@ module npu_complex_route_decode (
       route_dst_base[2:0] == 0;
   wire sum_format =
       (route_numeric_cfg == 32'h0000_1082 ||
-       route_numeric_cfg == 32'h0000_10c3) && route_function == 32'd17 &&
+       route_numeric_cfg == 32'h0000_10c3 ||
+       route_numeric_cfg == 32'h0000_1083) && route_function == 32'd17 &&
       route_src0_stride == {12'd0, route_mixed_stride} &&
       route_src1_stride == 0 && route_dst_stride == 32'd8 &&
       route_slice_role <= 3'd2 &&

@@ -18,7 +18,7 @@ $$
 
 $$
 s_A=rac{c\max_k|p_k|}{127},\qquad
-q^A_i=\operatorname{RNE}\!\left(rac{127p_i}{\max_k|p_k|}ight).
+q^A_i=\operatorname{RNE}\!\left(\frac{127p_i}{\max_k|p_k|}\right).
 $$
 
 公共正因子 c 可从码值计算中消去，但仍需发布真实 s_A 供后续 Matrix 缩放使用。epsilon、gamma 符号、零行、最小尺度和饱和规则不能随融合省略；非公共尺度输入不直接满足此推导。
@@ -58,13 +58,21 @@ FINAL 将 FP32 分子乘以同一 FP32 分母倒数，再按现有指令合同�
 
 V 与分子分别保存在四个同步单读单写 RAM bank；两组 bank 同步预取，同时提供 FMA 的 A、C。
 结果直接回到分子 bank，不把已舍入的 $p_i v_{i,j}$ 写入 V bank，也不再执行第二次向量遍历。
-四条逻辑 FP32 lane 通过既有 pair-share 使用两条物理 FMA 流水，不新增算术单元。输入与返回
+四条逻辑 FP32 lane 通过既有 pair-share 使用两个逻辑请求入口，再由共享 word FMA 仲裁到
+一条物理算术流水，不新增算术单元。输入与返回
 按原子四 lane 组握手；所有返回写回后才允许下一 score 或标量数学阶段使用状态。
 
 CPU 浮点 attention 的乘加和 CModel online PV 同步使用 fused 语义。不同后端是否以相同
 分片、指数近似和归约顺序执行，仍需单独证明；修改一条乘加并不意味着完整 attention
 已经逐位相同。定向核验、共享仲裁与反压回归及同平台周期对照见
 [在线 PV 融合乘加验证记录](logs/Complex在线PV融合乘加验证记录.md)。
+
+### 4.2 FP16 输入的精确宽归约
+
+通用 SUM 可以显式选择 FP16 输入、FP32 输出，以 signed53 精确累计现有 4096 元素上限内的
+有限值；跨片保留整数和，最终只执行一次 FP32 RNE。每拍读取四个 FP16，不占用共享 FMA。
+同宽 FP16 SUM 保留旧规则；宽模式独立于 FP16 FMA 是否启用。详细位宽证明和指令定义见
+[FP16宽归约数值与指令设计](FP16宽归约数值与指令设计.md)。
 
 ## 5. 带宽、缓存与吞吐
 

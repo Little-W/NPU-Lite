@@ -55,6 +55,9 @@ set sources [list \
   $root/rtl/engines/complex/streams/npu_complex_fp32_mac_stream.sv \
   $root/rtl/engines/complex/streams/npu_complex_fp32_sum_stream.sv \
   $root/rtl/engines/complex/streams/npu_complex_fp16_sum_stream.sv \
+  $root/rtl/engines/complex/streams/npu_complex_fp16_narrow_sum_stream.sv \
+  $root/rtl/engines/complex/streams/npu_complex_fp16_wide_sum_stream.sv \
+  $root/rtl/engines/complex/arithmetic/npu_fp16_wide_sum_datapath.sv \
   $root/rtl/engines/complex/streams/npu_complex_mixed_fma_stream.sv \
   $root/rtl/engines/complex/streams/npu_complex_dynamic_a8_stream.sv \
   $root/rtl/engines/complex/streams/npu_complex_rms_a8_pkg.sv \

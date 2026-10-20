@@ -797,6 +797,13 @@ class EndToEndCompilerTests(unittest.TestCase):
         self.assertIn(reductions[1].signal_event, reductions[2].wait_events)
         self.assertEqual(result.tensors["y"].shape, (1, 1))
 
+        document["inputs"][0]["dtype"] = "int16"
+        wide_result = compiler.compile_model_document(document, compiler.TargetConfig())
+        wide_reductions = [op for op in wide_result.assembled_operations if op.engine_opcode == 0x8A]
+        self.assertEqual(wide_result.tensors["y"].dtype, "int32")
+        self.assertEqual([((op.payload >> 13) & 1) for op in wide_reductions], [1, 1, 1])
+        self.assertEqual([((op.payload >> 14) & 7) for op in wide_reductions], [1, 1, 2])
+
         document["inputs"][0]["shape"] = [2, 16]
         with self.assertRaisesRegex(
             compiler.ModelCompileError, "FP32Sum supports one row"

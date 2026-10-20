@@ -29,7 +29,7 @@ module tb_npu_complex_fp32_sum_stream;
   integer cycle_count, read_count, read_streak, max_read_streak;
 
   npu_complex_fp32_sum_stream dut (
-    .clk_i(clk), .reset_n(reset_n),
+    .clk_i(clk), .reset_n(reset_n), .clear_i(1'b0),
     .task_valid_i(task_valid), .task_ready_o(task_ready),
     .desc_valid_i(desc_valid),
     .src_base_i(src_base), .dst_base_i(dst_base),

@@ -425,11 +425,12 @@ module npu_inline_complex_desc_decode (
             src_dtype = header_dtype;
             src1_dtype = NPU_DTYPE_RESERVED;
             src2_dtype = NPU_DTYPE_RESERVED;
-            dst_dtype = header_dtype;
+            // bit 13 选择 FP16 输入、精确宽归约、FP32 输出；旧码零保持同宽行为。
+            dst_dtype = payload[13] ? NPU_DTYPE_INT32 : header_dtype;
             numeric_cfg[1:0] = header_dtype;
             numeric_cfg[3:2] = NPU_DTYPE_RESERVED;
             numeric_cfg[5:4] = NPU_DTYPE_RESERVED;
-            numeric_cfg[7:6] = header_dtype;
+            numeric_cfg[7:6] = dst_dtype;
             numeric_cfg[12] = 1'b1;
             // Raw FP32 input rows are padded to complete 64-bit beats.  One
             // 32-bit sum is written into an eight-byte destination row.
@@ -445,7 +446,8 @@ module npu_inline_complex_desc_decode (
                        header_dtype == NPU_DTYPE_INT32) &&
                       (payload[63:48] == 16'd0) &&
                       (payload[18:17] == 2'd0) &&
-                      (payload[13:0] == 14'd0) &&
+                      (payload[12:0] == 13'd0) &&
+                      (!payload[13] || header_dtype == NPU_DTYPE_INT16) &&
                       (payload[16:14] <= 3'd2) &&
                       (payload[16:14] == 0 || rows == 1);
           end

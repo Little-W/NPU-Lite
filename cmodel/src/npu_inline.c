@@ -1889,7 +1889,8 @@ static npu_status_t npu_inline_decode_complex(
         if ((source_dtype != NPU_DTYPE_INT16 &&
              source_dtype != NPU_DTYPE_INT32) || aux_ref != 0u ||
             (meta_bits & 0x60000u) != 0u ||
-            (meta_bits & 0x3fffu) != 0u ||
+            (meta_bits & 0x1fffu) != 0u ||
+            ((meta_bits & 0x2000u) != 0u && source_dtype != NPU_DTYPE_INT16) ||
             desc->slice_role > NPU_COMPLEX_SLICE_REDUCE0_FINAL ||
             (desc->slice_role != NPU_COMPLEX_SLICE_SINGLE &&
              desc->rows != 1u)) {
@@ -1897,7 +1898,8 @@ static npu_status_t npu_inline_decode_complex(
         }
         desc->function = NPU_FUNC_FP32_SUM;
         desc->scale_mode = NPU_SCALE_NONE;
-        destination_dtype = source_dtype;
+        destination_dtype = (meta_bits & 0x2000u) != 0u
+            ? NPU_DTYPE_INT32 : source_dtype;
     } else if (cmd->opcode == NPU_COMPLEX_FP32_MAC ||
                cmd->opcode == NPU_COMPLEX_FP32_MUL_SCALE) {
         const uint32_t row_scale_ref = (meta_bits >> 3u) & 0xffffu;
@@ -2086,6 +2088,7 @@ static npu_status_t npu_inline_decode_complex(
                   (cmd->opcode != NPU_COMPLEX_ARGMAX ||
                    desc->fp32_argmax_input != 0u) &&
                   cmd->opcode != NPU_COMPLEX_ROPE &&
+                  cmd->opcode != NPU_COMPLEX_FP32_SUM &&
                   desc->quantized_add == 0u &&
                   desc->quantized_mul == 0u &&
                   desc->quantized_requant == 0u);

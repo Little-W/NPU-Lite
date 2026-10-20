@@ -894,10 +894,10 @@ def infer_graph(
             require_count(operator, 1)
             source = inputs[0]
             width = source.shape[-1]
-            if source.dtype != "int32":
+            if source.dtype not in ("int16", "int32"):
                 raise fail(
                     location,
-                    "FP32Sum uses INT32 tensors as raw binary32 containers",
+                    "FP32Sum uses raw INT16/binary16 or INT32/binary32 input and binary32 output",
                 )
             if normalize_axis(
                 operator.attributes.get("axis", -1),
