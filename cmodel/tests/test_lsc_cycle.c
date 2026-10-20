@@ -468,7 +468,7 @@ int test_lsc_cycle(void)
          NPU_LSC_FIELD_U8_MASK) == 16u);
     TEST_CHECK(
         ((value >> NPU_LSC_L1_READ_LATENCY_SHIFT) &
-         NPU_LSC_FIELD_U8_MASK) == 3u);
+         NPU_LSC_FIELD_U8_MASK) == 4u);
 
     TEST_CHECK(lsc_read(
                    &model, &inputs, &outputs, 0u,

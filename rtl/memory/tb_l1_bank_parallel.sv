@@ -157,23 +157,28 @@ module tb_l1_bank_parallel #(parameter int unsigned BANKS=4);
   endtask
 
   task automatic queued_write_hazard;
-    int responses;
+    int responses,requests;
+    // 填满实际返回容量，再让读占请求头、写占请求尾；不能写死旧三项容量。
+    requests=$bits(dut.g_client[0].g_response_shift[0].shift_q)+2;
     // Exhaust response credits, then place a write behind a blocked read.
     // Neither the upstream request nor the FIFO head identifies that write.
     @(negedge clk); rsp_ready = '0; req_addr = '0; req_write = '0;
-    for (int request = 0; request < 5; request++) begin
-      req_valid = 1; req_write[0] = request == 4;
+    for (int request = 0; request < requests; request++) begin
+      req_valid = 1; req_write[0] = request == requests-1;
       req_wdata[63:0] = 64'h2468; req_wstrb = '1;
       do @(posedge clk); while (!req_ready[0]);
       @(negedge clk); req_valid = '0;
       if (request == 2) repeat (6) @(negedge clk);
     end
+    if (dut.request_count_q[0]!=2 || dut.request_write_q[0] ||
+        !dut.request_write_mem[0][!dut.request_head_q[0]])
+      $fatal(1,"hazard test did not queue a write behind a read");
     repeat (6) begin
       @(negedge clk);
       if (!write_pending[0]) $fatal(1, "queued write behind read lost hazard");
     end
     rsp_ready = '1; responses = 0;
-    while (responses < 5) begin
+    while (responses < requests) begin
       @(posedge clk);
       if (rsp_valid[0]) responses++;
       @(negedge clk);

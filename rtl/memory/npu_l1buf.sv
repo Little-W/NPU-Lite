@@ -89,8 +89,8 @@ module npu_l1buf #(
 );
   import npu_rtl_pkg::*;
 
-  // Two request slots decouple upstream ready from bank arbitration. Four
-  // response credits cover both RAM stages, capture and response consumption;
+  // Two request slots decouple upstream ready from bank arbitration. Five
+  // response credits cover bank command, both RAM stages and response consumption;
   // registered credits sustain one issue per cycle without a combinational
   // path from downstream response-ready back through the bank grant logic.
   logic [CLIENTS-1:0] request_valid_q, request_execute;
@@ -114,18 +114,18 @@ module npu_l1buf #(
   logic [2:0] request_status [CLIENTS];
   logic [CLIENTS-1:0] request_credit;
   logic [CLIENTS-1:0] completion_valid_q, completion_read_q;
-  logic [CLIENTS-1:0] completion_issue_valid_q;
+  logic [CLIENTS-1:0] completion_issue_valid_q, completion_banked_valid_q;
   typedef struct packed {
     logic read;
     logic [BANK_W-1:0] bank;
     logic [2:0] status;
   } ordinary_tag_t;
-  ordinary_tag_t completion_issue_tag_q [CLIENTS];
+  ordinary_tag_t completion_issue_tag_q [CLIENTS], completion_banked_tag_q [CLIENTS];
   logic [BANK_W-1:0] completion_bank_q [CLIENTS];
   logic [2:0] completion_status_q [CLIENTS];
   logic [2:0] rsp_count_q [CLIENTS];
   logic [CLIENTS-1:0] rsp_pop;
-  logic [1:0] rsp_read_slot [CLIENTS];
+  logic [2:0] rsp_read_slot [CLIENTS];
 
   logic [CLIENT_W-1:0] rr_read_q [BANKS], rr_write_q [BANKS];
   logic [BANKS-1:0] conflict_write_q, normal_alias_conflict;
@@ -138,6 +138,14 @@ module npu_l1buf #(
   logic [63:0] bank_wdata [BANKS];
   logic [7:0] bank_wstrb [BANKS];
   logic [63:0] bank_rdata [BANKS];
+  // 仲裁结果先保存到每 bank 的命令寄存器，再驱动固定位置的 BRAM。
+  typedef struct packed {
+    logic [ROW_W-1:0] read_row, write_row;
+    logic [63:0] wdata;
+    logic [7:0] wstrb;
+  } bank_command_t;
+  bank_command_t bank_command_q [BANKS];
+  logic [BANKS-1:0] bank_read_enable_q, bank_write_enable_q;
 
   // A/C uses all 16 banks.  B follows on the next cycle using sixteen banks
   // for packed INT4, eight for INT8, or four for INT16. Ordinary clients may
@@ -194,8 +202,8 @@ module npu_l1buf #(
     panel_tag_t tag;
     logic [BANKS*64-1:0] data;
   } panel_return_t;
-  panel_tag_t panel_issue_q [2];
-  logic [1:0] panel_issue_valid_q;
+  panel_tag_t panel_issue_q [3];
+  logic [2:0] panel_issue_valid_q;
   logic [3:0] panel_reserved_q, panel_reserved_writes_q;
   logic [BANKS*64-1:0] bank_return_payload;
   logic [63:0] panel_return_data [BANKS];
@@ -208,8 +216,8 @@ module npu_l1buf #(
   npu_sync_fifo #(.WIDTH($bits(panel_return_t)),.DEPTH(8),
     .REGISTER_STORAGE(1'b1),.CUT_READY(1'b1)) u_panel_return_fifo (
     .clk_i,.reset_n,.clear_i(1'b0),
-    .s_valid_i(panel_issue_valid_q[1]),.s_ready_o(panel_return_ready),
-    .s_data_i({panel_issue_q[1],bank_return_payload}),
+    .s_valid_i(panel_issue_valid_q[2]),.s_ready_o(panel_return_ready),
+    .s_data_i({panel_issue_q[2],bank_return_payload}),
     .m_valid_o(panel_capture_valid_q),.m_ready_i(panel_capture_pop),
     .m_data_o(panel_return_head),.empty_after_o()
   );
@@ -228,7 +236,7 @@ module npu_l1buf #(
       panel_reserved_q <= 0;
       panel_reserved_writes_q <= 0;
     end else begin
-      panel_issue_valid_q <= {panel_issue_valid_q[0],panel_request_execute};
+      panel_issue_valid_q <= {panel_issue_valid_q[1:0],panel_request_execute};
       case({panel_request_execute,panel_capture_pop})
         2'b10: panel_reserved_q <= panel_reserved_q+1'b1;
         2'b01: panel_reserved_q <= panel_reserved_q-1'b1;
@@ -243,6 +251,7 @@ module npu_l1buf #(
     end
   end
   always_ff @(posedge clk_i) begin
+    panel_issue_q[2] <= panel_issue_q[1];
     panel_issue_q[1] <= panel_issue_q[0];
     panel_issue_q[0].last <= panel_last;
     panel_issue_q[0].chunk <= panel_chunk_q;
@@ -262,7 +271,7 @@ module npu_l1buf #(
                 (panel_stage_narrow && lane < 24) || lane < 20)) : lane < 16);
   end
 `ifndef SYNTHESIS
-  always_ff @(posedge clk_i) if(reset_n && panel_issue_valid_q[1])
+  always_ff @(posedge clk_i) if(reset_n && panel_issue_valid_q[2])
     assert(panel_return_ready) else $fatal(1,"L1 panel return credit overflow");
 `endif
 
@@ -277,7 +286,8 @@ module npu_l1buf #(
     assign write_pending_o[client] = (request_count_q[client] != 0 && request_write_q[client])
         || (request_count_q[client] == 2 && request_write_mem[client][!request_head_q[client]])
         || (completion_valid_q[client] && !completion_read_q[client])
-        || (completion_issue_valid_q[client] && !completion_issue_tag_q[client].read);
+        || (completion_issue_valid_q[client] && !completion_issue_tag_q[client].read)
+        || (completion_banked_valid_q[client] && !completion_banked_tag_q[client].read);
     assign request_valid_q[client] = request_count_q[client] != 0;
     assign request_write_q[client] = request_write_mem[client][request_head_q[client]];
     assign request_addr_q[client] = request_addr_mem[client][request_head_q[client]];
@@ -294,7 +304,7 @@ module npu_l1buf #(
     assign rsp_read_slot[client] = rsp_count_q[client] - 1'b1;
     assign rsp_valid_o[client] = rsp_count_q[client] != 0;
     assign rsp_pop[client] = rsp_valid_o[client] && rsp_ready_i[client];
-    assign request_credit[client] = reserved_count_q[client] != 3'd4;
+    assign request_credit[client] = reserved_count_q[client] != 3'd5;
     assign req_ready_o[client] = request_count_q[client] != 2'd2;
     assign request_push[client] = req_valid_i[client] && req_ready_o[client];
     for (genvar other = 0; other < CLIENTS; other++) begin : g_row_compare
@@ -317,10 +327,10 @@ module npu_l1buf #(
     assign rsp_rdata_o[client*64 +: 64] = response_oldest[63:0];
     assign rsp_status_o[client*3 +: 3] = response_oldest[66:64];
     for (genvar bit_idx = 0; bit_idx < 67; bit_idx++) begin : g_response_shift
-      (* shreg_extract = "yes" *) logic [3:0] shift_q;
+      (* shreg_extract = "yes" *) logic [4:0] shift_q;
       always_ff @(posedge clk_i)
         if (completion_valid_q[client])
-          shift_q <= {shift_q[2:0], response_insert[bit_idx]};
+          shift_q <= {shift_q[3:0], response_insert[bit_idx]};
       assign response_oldest[bit_idx] = shift_q[rsp_read_slot[client]];
     end
 
@@ -349,6 +359,7 @@ module npu_l1buf #(
         end
         completion_valid_q[client] <= 1'b0;
         completion_issue_valid_q[client] <= 1'b0;
+        completion_banked_valid_q[client] <= 1'b0;
         completion_read_q[client] <= 1'b0;
         completion_bank_q[client] <= '0;
         completion_status_q[client] <= NPU_L1_OK;
@@ -375,9 +386,11 @@ module npu_l1buf #(
           2'b01: reserved_count_q[client] <= reserved_count_q[client] - 1'b1;
           default: begin end
         endcase
-        completion_issue_valid_q[client] <= request_execute[client];
+        completion_banked_valid_q[client] <= request_execute[client];
+        completion_issue_valid_q[client] <= completion_banked_valid_q[client];
+        completion_issue_tag_q[client] <= completion_banked_tag_q[client];
         completion_valid_q[client] <= completion_issue_valid_q[client];
-        completion_issue_tag_q[client] <= {
+        completion_banked_tag_q[client] <= {
           !request_write_q[client] && request_status[client] == NPU_L1_OK,
           request_bank[client],request_status[client]};
         completion_read_q[client] <= completion_issue_tag_q[client].read;
@@ -657,10 +670,25 @@ module npu_l1buf #(
     assign bank_wdata[bank] = panel_write ? panel_bank_wdata[bank]
         : request_wdata_q[normal_write_client[bank]];
     assign bank_wstrb[bank] = panel_write ? 8'hff : request_wstrb_q[normal_write_client[bank]];
+    always_ff @(posedge clk_i or negedge reset_n) begin
+      if(!reset_n) begin
+        bank_read_enable_q[bank] <= 1'b0;
+        bank_write_enable_q[bank] <= 1'b0;
+      end else begin
+        bank_read_enable_q[bank] <= bank_read_enable[bank];
+        bank_write_enable_q[bank] <= bank_write_enable[bank];
+      end
+    end
+    always_ff @(posedge clk_i) begin
+      bank_command_q[bank].read_row <= bank_read_row[bank];
+      bank_command_q[bank].write_row <= bank_write_row[bank];
+      bank_command_q[bank].wdata <= bank_wdata[bank];
+      bank_command_q[bank].wstrb <= bank_wstrb[bank];
+    end
     npu_l1buf_bank #(.ROWS(ROWS)) u_bank (
-      .clk_i(clk_i), .read_enable_i(bank_read_enable[bank]), .read_row_i(bank_read_row[bank]),
-      .rdata_o(bank_rdata[bank]), .write_enable_i(bank_write_enable[bank]),
-      .write_row_i(bank_write_row[bank]), .wdata_i(bank_wdata[bank]), .wstrb_i(bank_wstrb[bank])
+      .clk_i(clk_i), .read_enable_i(bank_read_enable_q[bank]), .read_row_i(bank_command_q[bank].read_row),
+      .rdata_o(bank_rdata[bank]), .write_enable_i(bank_write_enable_q[bank]),
+      .write_row_i(bank_command_q[bank].write_row), .wdata_i(bank_command_q[bank].wdata), .wstrb_i(bank_command_q[bank].wstrb)
     );
     always_ff @(posedge clk_i or negedge reset_n) begin
       if (!reset_n) begin
@@ -729,7 +757,7 @@ module npu_l1buf #(
   end
 
   always_comb begin
-    l1_idle_o = !(|request_valid_q) && !(|completion_valid_q) && !(|completion_issue_valid_q)
+    l1_idle_o = !(|request_valid_q) && !(|completion_valid_q) && !(|completion_issue_valid_q) && !(|completion_banked_valid_q)
         && !panel_stage_valid_q && panel_reserved_q == 0 && !panel_rsp_valid_o;
     for (int client = 0; client < CLIENTS; client++)
       if (rsp_count_q[client] != 0) l1_idle_o = 1'b0;

@@ -16,7 +16,7 @@ extern "C" {
 #define NPU_REF_BUS_BYTES 8u
 #define NPU_REF_L1_BYTES (2u * 1024u * 1024u)
 #define NPU_REF_L1_BANKS 16u
-#define NPU_REF_L1_RD_LATENCY 3u
+#define NPU_REF_L1_RD_LATENCY 4u
 #define NPU_REF_MATRIX_PHYSICAL_PES 16u
 /* GROUP_REQUANT RTL: one pipelined scale lane, one column per clock. */
 #define NPU_REF_MATRIX_SCALE_LANES 1u

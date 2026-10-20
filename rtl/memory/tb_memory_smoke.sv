@@ -632,7 +632,8 @@ module tb_memory_smoke;
       panel_req_valid = 1'b0;
       panel_rsp_ready = 1'b0;
       response_wait_cycles = 0;
-      while (!panel_rsp_valid && response_wait_cycles < 4) begin
+      // 允许 bank 命令、BRAM 读出与面板组装逐级推进；数值仍在 valid 期间核对。
+      while (!panel_rsp_valid && response_wait_cycles < 16) begin
         @(posedge clk);
         @(negedge clk);
         response_wait_cycles++;
@@ -640,6 +641,8 @@ module tb_memory_smoke;
       if (!panel_rsp_valid) begin
         $fatal(1, "L1 panel response was not produced");
       end
+      $display("L1_PANEL_RESPONSE write=%0d dtype=%0d wait_cycles=%0d",
+               write_access, access_dtype, response_wait_cycles);
       if (panel_rsp_status !== '0) begin
         $fatal(1, "L1 panel response reports an unexpected error");
       end
@@ -706,7 +709,8 @@ module tb_memory_smoke;
       panel_req_valid = 1'b0;
       panel_rsp_ready = 1'b0;
       response_wait_cycles = 0;
-      while (!panel_rsp_valid && response_wait_cycles < 4) begin
+      // 允许 bank 命令、BRAM 读出与面板组装逐级推进；数值仍在 valid 期间核对。
+      while (!panel_rsp_valid && response_wait_cycles < 16) begin
         @(posedge clk);
         @(negedge clk);
         response_wait_cycles++;
