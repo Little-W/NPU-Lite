@@ -44,3 +44,7 @@ make group_requant-final-rne-ooc-ab \
 完整 OOC 的 `summary.txt` 记录 `post_route_timing_check`。布线后 setup/hold
 slack 必须非负、失败端点数必须为零；缺失或非数字 slack 也会报错并以状态 2
 退出。只完成综合、只生成报告、或进程退出状态为零都不能单独作为时序通过证据。
+
+VU13P 可设置 `NPU_OOC_SLR=SLR0` 将当前 NPU 的放置限制在一个 SLR 内，减少跨 SLR
+连线。默认不限制区域；单 SLR 配置必须检查 `physical_region_utilization.rpt`，不适合
+资源超过该区域容量的大阵列。区域约束不改变 5 ns 时钟、I/O 延迟或异步 FIFO 要求。

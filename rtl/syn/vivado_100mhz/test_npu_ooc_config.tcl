@@ -47,6 +47,17 @@ foreach bad {NA NaN Inf invalid} {
   require {[catch {npu_ooc_assert_timing $metrics}]} "accepted invalid slack $bad"
 }
 puts "PASS: NPU OOC requires nonnegative setup/hold and zero failing endpoints"
+unset -nocomplain ::env(NPU_OOC_SLR)
+require {[npu_ooc_slr] eq ""} "default region must be unrestricted"
+foreach value {SLR0 SLR1 SLR2 SLR3} {
+  set ::env(NPU_OOC_SLR) $value
+  require {[npu_ooc_slr] eq $value} "valid SLR rejected"
+}
+foreach value {SLR4 SLR-1 0 all} {
+  set ::env(NPU_OOC_SLR) $value
+  require {[catch {npu_ooc_slr}]} "invalid SLR accepted"
+}
+unset ::env(NPU_OOC_SLR)
 
 # Parse the production scripts with Vivado commands recorded instead of run.
 # This verifies both scripts use the same pre-synthesis XDC and directive.

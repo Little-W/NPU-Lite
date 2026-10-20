@@ -382,6 +382,18 @@ if {$run_mode eq "post_synth_resume"} {
   }
 }
 
+set physical_region [npu_ooc_slr]
+if {$physical_region ne ""} {
+  if {[llength [get_slrs -quiet $physical_region]] != 1} {
+    error "physical region $physical_region is not available on $part_name"
+  }
+  create_pblock npu_core_region
+  resize_pblock [get_pblocks npu_core_region] -add $physical_region
+  add_cells_to_pblock [get_pblocks npu_core_region] [get_cells]
+  report_utilization -pblocks [get_pblocks npu_core_region] \
+    -file [file join $build_dir physical_region_utilization.rpt]
+  puts "INFO: placement region=$physical_region; clocks and timing exceptions unchanged"
+}
 place_design
 phys_opt_design
 route_design
@@ -401,6 +413,7 @@ puts $final_summary "part=$part_name"
 puts $final_summary "target_period_ns=$period_ns"
 puts $final_summary "target_frequency_mhz=[expr {1000.0 / $period_ns}]"
 puts $final_summary "jobs=$jobs"
+puts $final_summary "physical_region=$physical_region"
 foreach stage_name {post_synth post_route} stage_metrics \
     [list $post_synth_metrics $post_route_metrics] {
   set setup_metrics [dict get $stage_metrics setup]

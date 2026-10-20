@@ -47,3 +47,12 @@ proc npu_ooc_assert_timing {metrics} {
     }
   }
 }
+
+proc npu_ooc_slr {} {
+  if {![info exists ::env(NPU_OOC_SLR)] || $::env(NPU_OOC_SLR) eq ""} { return "" }
+  set slr $::env(NPU_OOC_SLR)
+  if {![regexp {^SLR[0-3]$} $slr]} {
+    error "NPU_OOC_SLR must be empty or SLR0..SLR3"
+  }
+  return $slr
+}
