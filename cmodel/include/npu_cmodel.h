@@ -20,7 +20,7 @@ extern "C" {
 #define NPU_REF_MATRIX_PHYSICAL_PES 16u
 /* GROUP_REQUANT RTL: one pipelined scale lane, one column per three clocks. */
 #define NPU_REF_MATRIX_SCALE_LANES 1u
-#define NPU_REF_MATRIX_SCALE_COLUMN_II 3u
+#define NPU_REF_MATRIX_SCALE_COLUMN_II 1u
 #define NPU_REF_MATRIX_SCALE_DRAIN_CYCLES 9u
 #define NPU_REF_MT 8u
 #define NPU_REF_KT 16u

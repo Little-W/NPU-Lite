@@ -1914,7 +1914,7 @@ static uint64_t npu_complex_timing(const npu_model_t *model,
 uint64_t npu_estimate_task_cycles(const npu_model_t *model,
                                   const npu_task_request_t *request)
 {
-    /* GROUP_REQUANT 的单 lane 流水每三拍发射一列，尾段包括乘法与提交。
+    /* GROUP_REQUANT 的单 lane 流水每拍发射一列，尾段包括乘法与提交。
      * PE 数只影响 dot 发射，不能虚增缩放与 FINAL 的物理 lane 数。 */
     const uint64_t mqr4_narrow_scale_cycles = NPU_REF_MATRIX_SCALE_COLUMN_II;
     const uint64_t mqr4_wide_scale_cycles = 10u;

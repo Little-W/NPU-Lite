@@ -1011,7 +1011,7 @@ static int mqr4_test_static_descriptor(void)
     request.desc.matrix_mqr4.tile_columns = QWEN25_MQR4_FIXTURE_N;
     request.desc.matrix_mqr4.total_tiles = 1u;
     request.desc.matrix_mqr4.phase = NPU_MATRIX_MQR4_PHASE_ACCUM;
-    TEST_CHECK(npu_estimate_task_cycles(&mqr4_test_model, &request) == 99u);
+    TEST_CHECK(npu_estimate_task_cycles(&mqr4_test_model, &request) == 91u);
     request.desc.matrix_mqr4.phase = NPU_MATRIX_MQR4_PHASE_REDUCE;
     TEST_CHECK(npu_estimate_task_cycles(&mqr4_test_model, &request) == 56u);
     request.desc.matrix_mqr4.phase = NPU_MATRIX_MQR4_PHASE_FINAL;
@@ -1020,7 +1020,7 @@ static int mqr4_test_static_descriptor(void)
         uint64_t physical_batches = (tile_columns + 3u) / 4u;
         uint64_t scale_batches = tile_columns;
         uint64_t dot_cycles = 16u * physical_batches;
-        uint64_t scale_cycles = 3u * scale_batches + 9u;
+        uint64_t scale_cycles = scale_batches + 9u;
         request.desc.matrix_mqr4.tile_columns = tile_columns;
         request.desc.matrix_mqr4.phase = NPU_MATRIX_MQR4_PHASE_ACCUM;
         TEST_CHECK(npu_estimate_task_cycles(&mqr4_test_model, &request) ==

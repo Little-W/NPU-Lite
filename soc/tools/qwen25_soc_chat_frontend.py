@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
 import re
 import struct
@@ -513,6 +514,7 @@ def _run_turn(
     delta: Sequence[int],
     max_new_tokens: int,
     tokenizer: Any,
+    clock_mhz: float = 200.0,
 ) -> tuple[list[int], str, dict[str, int]]:
     _send(process, build_turn_command(delta, max_new_tokens))
     decoder = IncrementalDecoder(tokenizer)
@@ -536,15 +538,19 @@ def _run_turn(
     print()
     wall_cycles = summary.get("wall_cycles", 0)
     token_count = summary.get("generated_tokens", len(generated))
-    token_per_second = (
-        token_count * 100_000_000.0 / wall_cycles if wall_cycles else 0.0
-    )
-    print(
-        f"[SoC] {wall_cycles} cycles, {wall_cycles / 100_000_000.0:.6f} s "
-        f"@100 MHz, {token_per_second:.6f} token/s, "
-        f"context={summary.get('retained_context', 0)}"
-    )
+    print(format_turn_performance(wall_cycles, token_count,
+                                summary.get("retained_context", 0), clock_mhz))
     return generated, decoder.text, summary
+
+
+def format_turn_performance(cycles: int, tokens: int, context: int,
+                            clock_mhz: float) -> str:
+    if not math.isfinite(clock_mhz) or not 0 < clock_mhz <= 1000:
+        raise SocChatError("--clock-mhz must be finite and in (0,1000]")
+    clock_hz = clock_mhz * 1_000_000.0
+    rate = tokens * clock_hz / cycles if cycles else 0.0
+    return (f"[SoC] {cycles} cycles, {cycles / clock_hz:.6f} s "
+            f"@{clock_mhz:g} MHz, {rate:.6f} token/s, context={context}")
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -565,11 +571,14 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--max-cycles", type=int, default=1_000_000_000_000)
     parser.add_argument("--progress-cycles", type=int, default=10_000_000)
+    parser.add_argument("--clock-mhz", type=float, default=200.0,
+                        help="cycle-to-time conversion; does not prove FPGA timing closure")
     return parser
 
 
 def main(argv: Sequence[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
+    format_turn_performance(0, 0, 0, args.clock_mhz)
     if not 1 <= args.max_new_tokens <= 4096:
         raise SocChatError("--max-new-tokens must be in 1..4096")
     if not 1 <= args.max_context_tokens <= HARDWARE_CONTEXT_MAX_TOKENS:
@@ -661,7 +670,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                     print(f"上下文将超过 SoC position/KV 容量 {capacity}，请使用 /clear。")
                     continue
                 generated, answer, _summary = _run_turn(
-                    process, log, delta, turn_max_new_tokens, tokenizer
+                    process, log, delta, turn_max_new_tokens, tokenizer, args.clock_mhz
                 )
                 state.finish_turn(generated, answer)
                 _wait_ready(process, log)

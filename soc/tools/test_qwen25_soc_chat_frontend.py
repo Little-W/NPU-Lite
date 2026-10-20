@@ -17,6 +17,7 @@ from soc.tools.qwen25_soc_chat_frontend import (
     parse_chat_token_line,
     turn_generation_limit,
     validate_requested_context,
+    format_turn_performance,
 )
 
 
@@ -83,6 +84,16 @@ class ConversationStateTest(unittest.TestCase):
             ["--simulator", "sim", "--package", "model", "--tokenizer", "tok"]
         )
         self.assertEqual(parsed.max_context_tokens, 32768)
+        self.assertEqual(parsed.clock_mhz, 200.0)
+
+    def test_turn_cycles_use_selected_target_clock(self):
+        self.assertIn("1.000000 s @200 MHz, 10.000000 token/s",
+                      format_turn_performance(200_000_000, 10, 1024, 200))
+        self.assertIn("2.000000 s @100 MHz, 5.000000 token/s",
+                      format_turn_performance(200_000_000, 10, 1024, 100))
+        for clock in (0, -1, float("nan"), float("inf"), 1001):
+            with self.assertRaises(SocChatError):
+                format_turn_performance(0, 0, 0, clock)
 
     def test_next_turn_starts_at_unconsumed_terminal_token(self):
         tokenizer = _Tokenizer([[1, 2, 3], [1, 2, 3, 40, 41, 4, 5]])

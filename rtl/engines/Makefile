@@ -505,9 +505,17 @@ matrix-group-requant-accum-pipeline:
 	mkdir -p $(OBJ_ROOT)/matrix-group-requant-accum-pipeline
 	$(VERILATOR) $(VFLAGS) --top-module tb_npu_matrix_group_requant_accum_pipeline \
 		--Mdir $(OBJ_ROOT)/matrix-group-requant-accum-pipeline \
-		../common/npu_sync_fifo.sv matrix/group_requant/datapath/npu_matrix_group_requant_scale_mul.sv \
+		../common/npu_sync_sdp_ram.sv ../common/npu_sync_fifo.sv matrix/group_requant/datapath/npu_matrix_group_requant_scale_mul.sv \
 		matrix/group_requant/datapath/npu_matrix_group_requant_accum_pipeline.sv tb/tb_npu_matrix_group_requant_accum_pipeline.sv
 	$(OBJ_ROOT)/matrix-group-requant-accum-pipeline/Vtb_npu_matrix_group_requant_accum_pipeline
+	mkdir -p $(OBJ_ROOT)/matrix-group-requant-accum-backpressure
+	$(VERILATOR) $(VFLAGS) --top-module tb_npu_group_requant_accum_pipeline \
+		--Mdir $(OBJ_ROOT)/matrix-group-requant-accum-backpressure \
+		../common/npu_sync_sdp_ram.sv ../common/npu_sync_fifo.sv \
+		matrix/group_requant/datapath/npu_matrix_group_requant_scale_mul.sv \
+		matrix/group_requant/datapath/npu_matrix_group_requant_accum_pipeline.sv \
+		tb/tb_npu_group_requant_accum_pipeline.sv
+	$(OBJ_ROOT)/matrix-group-requant-accum-backpressure/Vtb_npu_group_requant_accum_pipeline
 
 matrix-group-requant-scale-stream:
 	mkdir -p $(OBJ_ROOT)/matrix-group-requant-scale-stream
