@@ -4,12 +4,15 @@
  * Focused regression for cached-A ingress credit.
  *
  * A cached-A B-only request causes a synchronous RAM read, whose root enters
- * the array A FIFO on the following edge.  This test fills both FIFO entries
- * while no PE step is allowed, verifies that a fourth request is refused,
- * then issues it on the same edge as a real A pop.  The distinct A/B pairs
- * must accumulate in order at one PE step per cycle.
+ * the array A FIFO on the following edge.  This test fills all FIFO and staging slots, blocks an extra request,
+ * then checks ordered recovery under independent A/B/compute stalls.
  */
-module tb_npu_matrix_direct_cache_credit;
+module tb_npu_matrix_direct_cache_credit #(
+  parameter int unsigned PHYSICAL_PE_COUNT=4,
+  parameter int unsigned OPERAND_FIFO_DEPTH=2
+);
+  localparam int ROOTS=OPERAND_FIFO_DEPTH+8;
+  localparam int CREDITS=OPERAND_FIFO_DEPTH+1;
   import npu_engine_pkg::*;
 
   logic clk;
@@ -75,7 +78,9 @@ module tb_npu_matrix_direct_cache_credit;
   logic saw_full_stall;
   logic saw_full_pop_replace;
 
-  npu_matrix_direct_array_datapath dut (
+  npu_matrix_direct_array_datapath #(
+    .PHYSICAL_PE_COUNT(PHYSICAL_PE_COUNT), .OPERAND_FIFO_DEPTH(OPERAND_FIFO_DEPTH)
+  ) dut (
     .clk_i(clk),
     .reset_n(reset_n),
     .perf_clear_i(accum_clear),
@@ -207,15 +212,22 @@ module tb_npu_matrix_direct_cache_credit;
         cache_read_accept_count <= cache_read_accept_count + 1;
       if (dut.a_cache_array_pop)
         cache_pop_count <= cache_pop_count + 1;
-      if (dut.a_cache_reservation_count_q == 3 &&
+      if (dut.a_cache_reservation_count_q == CREDITS &&
           !dut.a_cache_array_pop && !a_cache_read_ready)
         saw_full_stall <= 1'b1;
-      if (dut.a_cache_reservation_count_q == 2 &&
+      if (dut.a_cache_reservation_count_q == CREDITS-1 &&
           a_cache_read_valid && a_cache_read_ready)
         saw_full_pop_replace <= 1'b1;
     end
   end
 
+  function automatic integer a_scalar(input integer index);
+    return (index*5)%13-6;
+  endfunction
+  function automatic integer b_scalar_value(input integer index);
+    return (index*3)%11-5;
+  endfunction
+  integer next_a,next_b,steps,timeout_cycles,expected;
   initial begin
     clk = 1'b0;
     reset_n = 1'b0;
@@ -269,84 +281,48 @@ module tb_npu_matrix_direct_cache_credit;
     @(negedge clk);
     accum_clear = 1'b0;
 
-    write_cached_a(9'd0, 8'sd1);
-    write_cached_a(9'd1, 8'sd2);
-    write_cached_a(9'd2, 8'sd4);
-    write_cached_a(9'd3, 8'sd8);
 
-    /* Issue three cache reads without a PE step.  The first two B roots can
-     * fill the independent B FIFO; B2/B3 are inserted with later pops. */
-    drive_cycle(1'b1, 9'd0, 1'b1, 8'sd3, 1'b0);
-    drive_cycle(1'b1, 9'd1, 1'b1, 8'sd5, 1'b0);
-    drive_cycle(1'b1, 9'd2, 1'b0, 8'sd0, 1'b0);
-
-    /* The third response is staged while the two array FIFO entries remain
-     * full.  A fourth B-only request must be held until a real array pop. */
-    @(negedge clk);
-    a_cache_read_valid = 1'b0;
-    operand_load_valid = 1'b0;
-    operand_panel_data = '0;
-    compute_step = 1'b0;
-    #1;
-    if (dut.a_cache_reservation_count_q != 3 || a_cache_read_ready)
-      $fatal(1, "full cached-A ingress did not block the fourth read count=%0d ready=%0b",
-             dut.a_cache_reservation_count_q, a_cache_read_ready);
-    @(posedge clk);
-
-    /* A four-PE logical step consumes its FIFO heads only in physical phase
-     * three.  The ready path is registered by design, so the fourth request
-     * is accepted on the following phase-zero edge together with A1/B1. */
-    drive_cycle(1'b0, 9'd0, 1'b0, 8'sd0, 1'b1);
-    drive_cycle(1'b0, 9'd0, 1'b0, 8'sd0, 1'b0);
-    drive_cycle(1'b0, 9'd0, 1'b0, 8'sd0, 1'b0);
-    drive_cycle(1'b0, 9'd0, 1'b0, 8'sd0, 1'b0);
-
-    drive_cycle(1'b1, 9'd3, 1'b1, 8'sd7, 1'b1);
-    drive_cycle(1'b0, 9'd0, 1'b0, 8'sd0, 1'b0);
-    drive_cycle(1'b0, 9'd0, 1'b0, 8'sd0, 1'b0);
-    drive_cycle(1'b0, 9'd0, 1'b0, 8'sd0, 1'b0);
-
-    drive_cycle(1'b0, 9'd0, 1'b1, 8'sd11, 1'b1);
-    drive_cycle(1'b0, 9'd0, 1'b0, 8'sd0, 1'b0);
-    drive_cycle(1'b0, 9'd0, 1'b0, 8'sd0, 1'b0);
-    drive_cycle(1'b0, 9'd0, 1'b0, 8'sd0, 1'b0);
-
-    drive_cycle(1'b0, 9'd0, 1'b0, 8'sd0, 1'b1);
-    drive_cycle(1'b0, 9'd0, 1'b0, 8'sd0, 1'b0);
-    drive_cycle(1'b0, 9'd0, 1'b0, 8'sd0, 1'b0);
-    drive_cycle(1'b0, 9'd0, 1'b0, 8'sd0, 1'b0);
-
-    @(negedge clk);
-    a_cache_read_valid = 1'b0;
-    operand_load_valid = 1'b0;
-    operand_panel_data = '0;
-    compute_step = 1'b0;
-    repeat (3) @(posedge clk);
-
-    if (!saw_full_stall)
-      $fatal(1, "cache-credit regression never observed full FIFO stall");
-    if (!saw_full_pop_replace)
-      $fatal(1, "cache-credit regression never observed pop/issue replacement");
-    if (cache_read_accept_count != 4 || cache_pop_count != 4)
-      $fatal(1, "cached-A ordering count reads=%0d pops=%0d expected=4",
-             cache_read_accept_count, cache_pop_count);
-    if (dut.a_cache_reservation_count_q != 0)
-      $fatal(1, "cached-A reservation did not drain count=%0d",
-             dut.a_cache_reservation_count_q);
-    for (integer pe = 0; pe < 16; pe++) begin
-      if ($signed(dut.u_array.accums_o[pe*48 +: 48]) != 48'sd129)
-        $fatal(1, "cached-A root/B ordering PE=%0d got=%0d expected=129",
-               pe, $signed(dut.u_array.accums_o[pe*48 +: 48]));
+    expected=0;
+    for(integer index=0;index<ROOTS;index++)begin
+      write_cached_a(9'(index),8'(a_scalar(index)));
+      expected+=a_scalar(index)*b_scalar_value(index);
     end
-    if (active_step_cycles != 64'd4 || compute_window_cycles != 64'd16 ||
-        active_pe_slots != 64'd64 || available_pe_slots != 64'd64)
-      $fatal(1, "cached-A PE accounting window=%0d active=%0d slots=%0d/%0d",
-             compute_window_cycles, active_step_cycles,
-             active_pe_slots, available_pe_slots);
-
-    $display("DIRECT_ARRAY_CACHE_CREDIT_PASS reads=%0d pops=%0d result=%0d",
-             cache_read_accept_count, cache_pop_count,
-             $signed(dut.u_array.accums_o[47:0]));
+    // 先耗尽真实容量，最后一个 A 保存在同步返回暂存槽。
+    for(integer index=0;index<CREDITS;index++)
+      drive_cycle(1'b1,9'(index),index<OPERAND_FIFO_DEPTH,
+                  8'(b_scalar_value(index)),1'b0);
+    drive_cycle(1'b0,9'd0,1'b0,8'd0,1'b0);
+    @(negedge clk);
+    if(dut.a_cache_reservation_count_q!=CREDITS || a_cache_read_ready)
+      $fatal(1,"full cache credits did not block issue count=%0d",dut.a_cache_reservation_count_q);
+    next_a=CREDITS;next_b=OPERAND_FIFO_DEPTH;steps=0;
+    // 分别停顿缓存读取、B 返回与计算，核对恢复后每项仍按顺序配对。
+    for(timeout_cycles=0;timeout_cycles<5000 && cache_pop_count<ROOTS;timeout_cycles++)begin
+      @(negedge clk);
+      a_cache_read_valid=next_a<ROOTS && a_cache_read_ready && timeout_cycles%5!=1;
+      a_cache_read_index=9'(next_a);
+      operand_load_valid=next_b<ROOTS && operand_load_ready && timeout_cycles%7!=2;
+      set_b_panel(8'(b_scalar_value(next_b)));
+      compute_step=steps<ROOTS && timeout_cycles%11!=3;
+      @(posedge clk);
+      if(a_cache_read_valid && a_cache_read_ready)next_a++;
+      if(operand_load_valid && operand_load_ready)next_b++;
+      if(compute_step && compute_step_ready)steps++;
+    end
+    @(negedge clk);a_cache_read_valid=0;operand_load_valid=0;compute_step=0;
+    repeat(8)@(negedge clk);
+    if(!saw_full_stall || !saw_full_pop_replace)
+      $fatal(1,"full/stalled credit coverage missing");
+    if(cache_read_accept_count!=ROOTS || cache_pop_count!=ROOTS || steps!=ROOTS ||
+       dut.a_cache_reservation_count_q!=0)
+      $fatal(1,"cached-A counts reads=%0d pops=%0d steps=%0d expected=%0d",cache_read_accept_count,cache_pop_count,steps,ROOTS);
+    for(integer pe=0;pe<16;pe++)
+      if($signed(dut.u_array.accums_o[pe*48+:48])!=48'(expected))
+        $fatal(1,"cache/B ordering pe=%0d got=%0d expected=%0d",pe,$signed(dut.u_array.accums_o[pe*48+:48]),expected);
+    if(active_step_cycles!=ROOTS || active_pe_slots!=ROOTS*16 ||
+       available_pe_slots!=compute_window_cycles*PHYSICAL_PE_COUNT)
+      $fatal(1,"cache PE accounting mismatch");
+    $display("DIRECT_ARRAY_CACHE_CREDIT_PASS pe=%0d depth=%0d reads=%0d pops=%0d result=%0d",PHYSICAL_PE_COUNT,OPERAND_FIFO_DEPTH,cache_read_accept_count,cache_pop_count,expected);
     $finish;
   end
 endmodule

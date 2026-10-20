@@ -1,7 +1,7 @@
 /*
  * Matrix/Vector 的十六条逻辑 lane，物理 PE 数可为 4/8/16。
  * 每个逻辑步分为 16/PHYSICAL_PE_COUNT 拍，phase p 计算相应连续 lane。
- * A/B 各用独立双入口 FIFO，仅在最后一个物理 phase 弹出；不得提前切换面板。
+ * A/B 各用独立可配置深度的寄存 FIFO，仅在最后一个物理 phase 弹出；不得提前切换面板。
  * 每 PE 复用八个 4×8 乘法单元：每拍 8 W4A8、4 W8A8/W6A8 或 1 W16A16 MAC。
  * 十六 PE 因而为 128 W4A8 MAC/拍，不能将逻辑 tile 数冒充物理并行度。
  * W4A4 不属于执行模式。四/八 PE 的 BRAM context 轮转及十六 PE 的寄存器
@@ -9,7 +9,8 @@
  */
 module npu_reconfigurable_matrix_vector_array #(
   parameter bit W4A8_ONLY = 1'b0,
-  parameter int unsigned PHYSICAL_PE_COUNT = 16
+  parameter int unsigned PHYSICAL_PE_COUNT = 16,
+  parameter int unsigned OPERAND_FIFO_DEPTH = PHYSICAL_PE_COUNT == 16 ? 8 : 2
 ) (
   input  logic              clk_i,
   input  logic              reset_n,
@@ -56,9 +57,16 @@ module npu_reconfigurable_matrix_vector_array #(
 
   import npu_engine_pkg::*;
   localparam int unsigned PHASES = 16 / PHYSICAL_PE_COUNT;
+  localparam int unsigned PE_CONTEXTS = PHYSICAL_PE_COUNT == 16 ? 16 : 64;
+  localparam int unsigned PE_CONTEXT_W = $clog2(PE_CONTEXTS);
   initial begin
     if (PHYSICAL_PE_COUNT != 4 && PHYSICAL_PE_COUNT != 8 && PHYSICAL_PE_COUNT != 16)
       $fatal(1, "PHYSICAL_PE_COUNT must be 4, 8 or 16");
+  end
+
+  initial begin
+    if (OPERAND_FIFO_DEPTH < 2 || OPERAND_FIFO_DEPTH > 16)
+      $fatal(1,"OPERAND_FIFO_DEPTH must be in 2..16");
   end
 
   localparam logic [1:0] TOPOLOGY_4X4 = 2'd0;
@@ -124,9 +132,11 @@ module npu_reconfigurable_matrix_vector_array #(
 
   npu_sync_fifo #(
     .WIDTH($bits(npu_matrix_root_operands_t)),
-    .DEPTH(2),
-    .CIRCULAR_DEPTH2(1'b1)
-  ) u_a_double_buffer (
+    .DEPTH(OPERAND_FIFO_DEPTH),
+    .CIRCULAR_DEPTH2(OPERAND_FIFO_DEPTH == 2),
+    .CUT_READY(OPERAND_FIFO_DEPTH > 2),
+    .REGISTER_STORAGE(1'b1)
+  ) u_a_operand_fifo (
     .clk_i(clk_i),
     .reset_n(reset_n),
     .clear_i(operand_clear_i),
@@ -141,9 +151,11 @@ module npu_reconfigurable_matrix_vector_array #(
 
   npu_sync_fifo #(
     .WIDTH($bits(npu_matrix_root_operands_t)),
-    .DEPTH(2),
-    .CIRCULAR_DEPTH2(1'b1)
-  ) u_b_double_buffer (
+    .DEPTH(OPERAND_FIFO_DEPTH),
+    .CIRCULAR_DEPTH2(OPERAND_FIFO_DEPTH == 2),
+    .CUT_READY(OPERAND_FIFO_DEPTH > 2),
+    .REGISTER_STORAGE(1'b1)
+  ) u_b_operand_fifo (
     .clk_i(clk_i),
     .reset_n(reset_n),
     .clear_i(operand_clear_i),
@@ -287,18 +299,18 @@ module npu_reconfigurable_matrix_vector_array #(
       // II=1 时不能让同一个 RAM 端口同时承担旧值读取与结果写回。
       // 十六 PE 使用每 PE 仅 16 个寄存器 context，消除同 context 连拍 RAW；
       // 四/八 PE 仍利用轮转 phase 的 BRAM context。公开结果均为 modulo 2^48。
-      .ACCUM_CONTEXTS(PHYSICAL_PE_COUNT == 16 ? 16 : 64),
+      .ACCUM_CONTEXTS(PE_CONTEXTS),
       .W4A8_ONLY(W4A8_ONLY)
     ) u_pe (
       .clk_i(clk_i),
       .reset_n(reset_n),
       .accum_clear_i(accum_clear_i),
       .accum_load_i(pe_load),
-      .accum_control_context_i(pe_load ? control_context : operand_step_q[pe].context_id),
-      .accum_read_context_i({2'd0, accum_read_context_i}),
-      .accum_read_alt_context_i({2'd1, accum_read_context_i}),
-      .accum_read_third_context_i({2'd2, accum_read_context_i}),
-      .accum_read_fourth_context_i({2'd3, accum_read_context_i}),
+      .accum_control_context_i(PE_CONTEXT_W'(pe_load ? control_context : operand_step_q[pe].context_id)),
+      .accum_read_context_i(PE_CONTEXT_W'({2'd0, accum_read_context_i})),
+      .accum_read_alt_context_i(PE_CONTEXT_W'({2'd1, accum_read_context_i})),
+      .accum_read_third_context_i(PE_CONTEXT_W'({2'd2, accum_read_context_i})),
+      .accum_read_fourth_context_i(PE_CONTEXT_W'({2'd3, accum_read_context_i})),
       .accum_load_value_i((load_phase_q != 2'd0)
         ? load_data_q[(load_phase_q*PHYSICAL_PE_COUNT+pe)*48 +: 48]
         : accum_load_data_i[pe*48 +: 48]),

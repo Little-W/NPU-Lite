@@ -818,8 +818,8 @@ void npu_l1_cycle_step(npu_l1_cycle_t *controller,
     /*
      * Retire an existing response and move a completion that was already
      * pending at cycle start. A completion created below is therefore
-     * visible three cycles after its final data handshake, matching the
-     * registered RAM return and completion tag.
+     * visible after the configured completion pipeline, matching the
+     * bank command, registered RAM return and completion tag.
      */
     for (port = 0u; port < NPU_L1_WRITE_PORT_COUNT; port++) {
         npu_l1_cycle_write_state_t *state =

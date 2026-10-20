@@ -13,6 +13,7 @@
  * writing one 64-bit word for every output row in parallel.
  */
 module npu_matrix_direct_array_controller #(
+  parameter int unsigned OPERAND_FIFO_DEPTH=8,
   parameter bit W4A8_ONLY = 1'b0,
   parameter bit HALF_ROW_REQUANT = 1'b1,
   /* Physical epilogue width is independent of the sixteen logical outputs.
@@ -390,10 +391,10 @@ module npu_matrix_direct_array_controller #(
   /* Limit B-panel distance for latency hiding.  It is deliberately not the
    * A-cache safety proof: actual B-only admission below also reserves the
    * datapath-owned cached-A ingress credit. */
-  wire a_cache_panel_credit = request_group_q < compute_group_q + 15'd3 ||
+  wire a_cache_panel_credit = request_group_q < compute_group_q + 15'(OPERAND_FIFO_DEPTH+1) ||
       (state_q == npu_matrix_direct_array_pkg::ST_COMPUTE && compute_step_ready_i &&
        compute_last_context_o &&
-       request_group_q == compute_group_q + 15'd3);
+       request_group_q == compute_group_q + 15'(OPERAND_FIFO_DEPTH+1));
 
   npu_matrix_direct_array_status u_status_outputs (
     .state_i(state_q), .direct_opcode_i(incoming_direct_opcode),

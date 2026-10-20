@@ -369,9 +369,12 @@ matrix-direct-array-w4a8-profile:
 		OBJ_ROOT=$(OBJ_ROOT)/w4a8-profile
 
 matrix-cache-credit:
-	mkdir -p $(OBJ_ROOT)/matrix-cache-credit
+	@set -e; mkdir -p $(OBJ_ROOT)/matrix-cache-credit; \
+	for pe in 4 16; do for depth in 2 8; do \
 	iverilog -g2012 -s tb_npu_matrix_direct_cache_credit \
-		-o $(OBJ_ROOT)/matrix-cache-credit/tb_npu_matrix_direct_cache_credit.vvp \
+		-Ptb_npu_matrix_direct_cache_credit.PHYSICAL_PE_COUNT=$$pe \
+		-Ptb_npu_matrix_direct_cache_credit.OPERAND_FIFO_DEPTH=$$depth \
+		-o $(OBJ_ROOT)/matrix-cache-credit/credit_$${pe}_$${depth}.vvp \
 		$(PKG) \
 		../common/npu_sync_sdp_ram.sv \
 		../common/npu_sync_fifo.sv \
@@ -381,8 +384,9 @@ matrix-cache-credit:
 		matrix/array/npu_reconfigurable_matrix_vector_array.sv \
 		matrix/direct/npu_matrix_result_tile_store.sv \
   matrix/direct/npu_matrix_direct_array_datapath.sv \
-		tb/tb_npu_matrix_direct_cache_credit.sv
-	vvp $(OBJ_ROOT)/matrix-cache-credit/tb_npu_matrix_direct_cache_credit.vvp
+		tb/tb_npu_matrix_direct_cache_credit.sv; \
+	vvp $(OBJ_ROOT)/matrix-cache-credit/credit_$${pe}_$${depth}.vvp; \
+	done; done
 
 matrix-requant:
 	mkdir -p $(OBJ_ROOT)/matrix-requant

@@ -1,9 +1,10 @@
 /*
- * Direct-array Matrix engine.  Matrix instructions outside the complete,
- * aligned GEMM subset are selected by npu_matrix_engine's Scalar path.
+ * Direct-array Matrix engine. Descriptor validation selects supported
+ * general GEMM layouts; all matrix multiplication uses the shared PE array.
  */
 module npu_matrix_direct_array_engine #(
   parameter int unsigned PHYSICAL_PE_COUNT = 16,
+  parameter int unsigned OPERAND_FIFO_DEPTH = PHYSICAL_PE_COUNT == 16 ? 8 : 2,
   parameter bit W4A8_ONLY = 1'b0,
   parameter bit MQR1_REQUANT_ENABLE = 1'b1
 ) (
@@ -227,7 +228,8 @@ module npu_matrix_direct_array_engine #(
 
   npu_matrix_direct_array_controller #(
     .W4A8_ONLY(W4A8_ONLY),
-    .MQR1_REQUANT_ENABLE(MQR1_REQUANT_ENABLE)
+    .MQR1_REQUANT_ENABLE(MQR1_REQUANT_ENABLE),
+    .OPERAND_FIFO_DEPTH(OPERAND_FIFO_DEPTH)
   ) u_controller (
     .clk_i(clk_i),
     .reset_n(reset_n),
@@ -351,6 +353,7 @@ module npu_matrix_direct_array_engine #(
   /* verilator lint_off PINCONNECTEMPTY */
   npu_matrix_direct_array_datapath #(
     .PHYSICAL_PE_COUNT(PHYSICAL_PE_COUNT),
+    .OPERAND_FIFO_DEPTH(OPERAND_FIFO_DEPTH),
     .W4A8_ONLY(W4A8_ONLY)
   ) u_datapath (
     .clk_i(clk_i),

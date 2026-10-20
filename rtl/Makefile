@@ -674,6 +674,8 @@ direct-array-test:
 	$(BUILD_DIR)/direct_array/Vtb_npu_matrix_direct_array_engine
 	$(BUILD_DIR)/direct_array/Vtb_npu_matrix_direct_array_engine +panel_gaps
 
+DIRECT_L1_PHYSICAL_PE_COUNT ?= 4
+DIRECT_L1_BANKS ?= 4
 .PHONY: direct-l1-test
 direct-l1-test:
 	mkdir -p $(BUILD_DIR)/direct_l1
@@ -681,6 +683,7 @@ direct-l1-test:
 		-Wno-UNUSEDSIGNAL -Wno-UNUSEDPARAM -Wno-PINCONNECTEMPTY \
 		--output-split 10000 --output-split-cfuncs 5000 \
 		--top-module tb_npu_matrix_direct_l1 \
+		-GPHYSICAL_PE_COUNT=$(DIRECT_L1_PHYSICAL_PE_COUNT) -GBANKS=$(DIRECT_L1_BANKS) \
 		--Mdir $(BUILD_DIR)/direct_l1 \
 		-o Vtb_npu_matrix_direct_l1 \
 		npu_rtl_pkg.sv \

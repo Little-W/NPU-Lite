@@ -2,7 +2,8 @@
 
 module tb_npu_matrix_direct_l1 #(
   parameter int unsigned BANKS=4,
-  parameter int unsigned PHYSICAL_PE_COUNT=4
+  parameter int unsigned PHYSICAL_PE_COUNT=4,
+  parameter int unsigned K_SIZE=1023
 );
   import npu_engine_pkg::*;
 
@@ -10,11 +11,10 @@ module tb_npu_matrix_direct_l1 #(
   localparam int unsigned PHASES = 16 / PHYSICAL_PE_COUNT;
   localparam int unsigned L1_BYTES = 64 * 1024;
   localparam int unsigned A_BASE = 'h1000;
-  localparam int unsigned B_BASE = 'h4000;
-  localparam int unsigned C_BASE = 'h6000;
+  localparam int unsigned B_BASE = 'h6000;
+  localparam int unsigned C_BASE = 'hc000;
   localparam int unsigned M_SIZE = 1;
   localparam int unsigned N_SIZE = 16;
-  localparam int unsigned K_SIZE = 511;
   localparam int unsigned GROUPS = (K_SIZE + 7) / 8;
 
   logic clk;
@@ -633,7 +633,7 @@ module tb_npu_matrix_direct_l1 #(
                last_issue_cycle - first_issue_cycle + 1,
                direct_a_read_count, b_only_request_count,
                (dut.u_datapath.active_pe_slots_o * 1000) /
-                 (4 * completion_cycles),
+                 (PHYSICAL_PE_COUNT * completion_cycles),
                dut.u_datapath.compute_window_cycles_o,
                (dut.u_datapath.active_pe_slots_o * 1000) /
                  dut.u_datapath.available_pe_slots_o);
@@ -644,7 +644,7 @@ module tb_npu_matrix_direct_l1 #(
                last_issue_cycle - first_issue_cycle + 1,
                direct_a_read_count, b_only_request_count,
                (dut.u_datapath.active_pe_slots_o * 1000) /
-                 (4 * completion_cycles),
+                 (PHYSICAL_PE_COUNT * completion_cycles),
                dut.u_datapath.compute_window_cycles_o,
                (dut.u_datapath.active_pe_slots_o * 1000) /
                  dut.u_datapath.available_pe_slots_o);

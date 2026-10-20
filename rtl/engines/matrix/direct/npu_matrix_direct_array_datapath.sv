@@ -8,6 +8,7 @@
  */
 module npu_matrix_direct_array_datapath #(
   parameter int unsigned PHYSICAL_PE_COUNT = 16,
+  parameter int unsigned OPERAND_FIFO_DEPTH = PHYSICAL_PE_COUNT == 16 ? 8 : 2,
   parameter bit W4A8_ONLY = 1'b0
 ) (
   input  logic          clk_i,
@@ -195,7 +196,8 @@ module npu_matrix_direct_array_datapath #(
   logic a_cache_read_pending_q;
   logic a_cache_response_valid_q;
   logic [63:0] a_cache_response_data_q;
-  logic [1:0] a_cache_reservation_count_q;
+  localparam int CACHE_CREDIT_W=$clog2(OPERAND_FIFO_DEPTH+2);
+  logic [CACHE_CREDIT_W-1:0] a_cache_reservation_count_q;
   logic a_cache_array_pop;
   logic a_cache_ingress_push;
 
@@ -489,22 +491,12 @@ module npu_matrix_direct_array_datapath #(
     !compute_step_i && !operand_load_valid_i;
   assign array_uop_rsp_valid_o = uop_state_q == UOP_RESPONSE;
 
-  /* The A-root cache is synchronous.  Track every cache read from issue
-   * through its eventual A-FIFO pop.  A 64-bit response staging slot absorbs
-   * the one cache return that can arrive while the two-entry array FIFO is
-   * full.  The reservation therefore covers exactly three roots: the two
-   * FIFO entries plus that staged/in-flight response.  This restores the
-   * three-group prefetch needed to hide L1 response latency without relying
-   * on controller request distance as a safety proof. */
+  /* 同步 A 缓存的信用覆盖 FIFO 与一个返回暂存槽。信用从 RAM 发射起
+   * 保留到真实 PE 弹出为止，不用控制器请求距离代替存储安全检查。 */
   assign a_cache_ingress_push = use_a_cache_i && array_a_valid &&
     array_a_ready;
-  /* Do not spend a pop credit combinationally.  The array FIFO's ready path
-   * is intentionally cut, so a root popped this edge may not free its input
-   * slot until the following edge.  Issuing a replacement read at count=3
-   * could therefore return while the single response staging slot is still
-   * occupied.  The registered count observes the pop one cycle later and
-   * reopens issue without risking a second staging entry. */
-  assign a_cache_read_ready_o = a_cache_reservation_count_q < 2'd3;
+  // 不组合使用当拍 pop 信用，避免 FIFO 满转空时返回覆盖暂存槽。
+  assign a_cache_read_ready_o = a_cache_reservation_count_q < CACHE_CREDIT_W'(OPERAND_FIFO_DEPTH+1);
 
   always @* begin
     array_uop_rsp_low_o = '0;
@@ -537,6 +529,7 @@ module npu_matrix_direct_array_datapath #(
 
   npu_reconfigurable_matrix_vector_array #(
     .PHYSICAL_PE_COUNT(PHYSICAL_PE_COUNT),
+    .OPERAND_FIFO_DEPTH(OPERAND_FIFO_DEPTH),
     .W4A8_ONLY(W4A8_ONLY)
   ) u_array (
     .clk_i(clk_i),
@@ -586,11 +579,11 @@ module npu_matrix_direct_array_datapath #(
       a_cache_read_pending_q <= 1'b0;
       a_cache_response_valid_q <= 1'b0;
       a_cache_response_data_q <= 64'd0;
-      a_cache_reservation_count_q <= 2'd0;
+      a_cache_reservation_count_q <= '0;
     end else if (accum_clear_i) begin
       a_cache_read_pending_q <= 1'b0;
       a_cache_response_valid_q <= 1'b0;
-      a_cache_reservation_count_q <= 2'd0;
+      a_cache_reservation_count_q <= '0;
     end else begin
       a_cache_read_pending_q <= a_cache_read_valid_i;
       case ({a_cache_read_valid_i, a_cache_array_pop})
@@ -603,7 +596,7 @@ module npu_matrix_direct_array_datapath #(
 
       /* A staged root has priority at the array ingress.  If it drains on
        * the same edge that the synchronous cache returns another root, that
-       * response replaces it in the staging slot.  With the three-credit
+       * response replaces it in the staging slot.  With the FIFO-plus-one credit
        * contract, a pending response can never need a second staging slot. */
       if (a_cache_response_valid_q) begin
         if (a_cache_ingress_push) begin
