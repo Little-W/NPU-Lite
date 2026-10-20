@@ -5145,7 +5145,7 @@ private:
             const float *v = cache.value.data() +
                              (token * config.kv_head_count + kv_head) * dimension;
             for (std::size_t item = 0; item < dimension; ++item) {
-              destination[item] += probability * v[item];
+              destination[item] = std::fma(probability, v[item], destination[item]);
             }
           }
         }

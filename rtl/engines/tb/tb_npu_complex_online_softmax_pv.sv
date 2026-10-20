@@ -1,4 +1,4 @@
-module tb_npu_complex_online_softmax_pv;
+module tb_npu_complex_online_softmax_pv #(parameter bit SHARED_FMA = 1'b0);
   import npu_engine_pkg::*;
   // Literal independent IEEE-754 oracles, not DUT conversion helpers.
   localparam logic signed [15:0] INTAKE_CODES [0:7] = '{16'h0000,16'h0001,16'hffff,16'h7fff,16'h8000,16'h000f,16'hff01,16'h1000};
@@ -79,12 +79,18 @@ module tb_npu_complex_online_softmax_pv;
     end
   end
   integer index;
+  integer vector_fma_ops=0, cancellation_ops;
+  always @(posedge clk) if(reset_n && dut.vec_fma_issue && dut.vec_fma_all_ready)
+    vector_fma_ops <= vector_fma_ops+4;
   integer launch_cycles;
   integer launch_reads;
   integer launch_math_cycles;
   integer launch_read_cycles;
 
-  npu_complex_online_softmax_pv dut (
+  logic [3:0] ext_req_ready, ext_rsp_valid;
+  npu_complex_online_softmax_pv #(
+    .EXTERNAL_FMA_MASK(SHARED_FMA ? 4'b1111 : 4'b0000)
+  ) dut (
     .clk_i(clk), .reset_n(reset_n),
     .task_valid_i(task_valid), .task_ready_o(task_ready),
     .desc_valid_i(desc_valid), .src0_base_i(src0_base),
@@ -94,13 +100,13 @@ module tb_npu_complex_online_softmax_pv;
     .int16_mode_i(int16_mode), .score_exponent_i(score_exponent),
     .value_exponent_i(value_exponent),
     .fma_req_valid_o(unused_ext_fma_req_valid),
-    .fma_req_ready_i(4'b0),
+    .fma_req_ready_i(ext_req_ready),
     .fma_req_a_o(unused_ext_fma_req_a),
     .fma_req_b_o(unused_ext_fma_req_b),
     .fma_req_c_o(unused_ext_fma_req_c),
     .fma_req_tag_o(unused_ext_fma_req_tag),
-    .fma_rsp_valid_i(4'b0), .fma_rsp_ready_o(unused_ext_fma_rsp_ready),
-    .fma_rsp_result_i(256'b0), .fma_rsp_tag_i(24'b0),
+    .fma_rsp_valid_i(ext_rsp_valid), .fma_rsp_ready_o(unused_ext_fma_rsp_ready),
+    .fma_rsp_result_i(unused_ext_fma_rsp_result), .fma_rsp_tag_i(unused_ext_fma_rsp_tag),
     .math_req_valid_o(math_req_valid), .math_req_ready_i(math_req_ready),
     .math_operation_o(math_operation), .math_operand0_o(math_operand0),
     .math_operand1_o(math_operand1), .math_rsp_valid_i(math_rsp_valid),
@@ -115,6 +121,44 @@ module tb_npu_complex_online_softmax_pv;
     .l1_rsp_valid_i(rsp_valid), .l1_rsp_ready_o(rsp_ready),
     .l1_rsp_rdata_i(rsp_rdata), .l1_rsp_status_i(rsp_status)
   );
+
+  // Production-like four logical lanes on two physical FMA pipelines.
+  // The scalar recipe remains separate in this leaf test; full-fabric timing is separate.
+  generate if (SHARED_FMA) begin : g_shared_vector_fma
+    logic [1:0] p_valid, p_ready, r_valid, r_ready, physical_ready;
+    logic [127:0] p_a, p_b, p_c, r_result;
+    logic [45:0] p_tag, r_tag;
+    logic [7:0] phase_q=0;
+    always @(posedge clk) if(!reset_n) phase_q<=0; else phase_q<=phase_q+1'b1;
+    wire permit_issue = !memory_stall_mode || (phase_q[2:0] != 3 && phase_q[2:0] != 4);
+    assign p_ready = physical_ready & {2{permit_issue}};
+    npu_complex_fma_pair_share u_share (
+      .clk_i(clk), .reset_n, .clear_i(!task_valid && task_ready),
+      .s_valid_i(unused_ext_fma_req_valid), .s_ready_o(ext_req_ready),
+      .s_a_i(unused_ext_fma_req_a), .s_b_i(unused_ext_fma_req_b),
+      .s_c_i(unused_ext_fma_req_c), .s_tag_i(unused_ext_fma_req_tag),
+      .m_valid_o(ext_rsp_valid), .m_ready_i(unused_ext_fma_rsp_ready),
+      .m_result_o(unused_ext_fma_rsp_result), .m_tag_o(unused_ext_fma_rsp_tag),
+      .p_valid_o(p_valid), .p_ready_i(p_ready),
+      .p_a_o(p_a), .p_b_o(p_b), .p_c_o(p_c), .p_tag_o(p_tag),
+      .r_valid_i(r_valid), .r_ready_o(r_ready), .r_result_i(r_result), .r_tag_i(r_tag)
+    );
+    for(genvar lane=0;lane<2;lane++) begin : g_physical
+      npu_mixed_fma_pipeline #(.TAG_WIDTH(23)) u_fma (
+        .clk_i(clk), .reset_n, .clear_i(!task_valid && task_ready),
+        .s_valid_i(p_valid[lane]), .s_ready_o(physical_ready[lane]), .s_fp16_i(1'b0),
+        .s_a_i(p_a[lane*64+:64]), .s_b_i(p_b[lane*64+:64]), .s_c_i(p_c[lane*64+:64]),
+        .s_a_i32_i(1'b0), .s_a_fraction_bits_i(5'd0), .s_tag_i(p_tag[lane*23+:23]),
+        .m_valid_o(r_valid[lane]), .m_ready_i(r_ready[lane]),
+        .m_result_o(r_result[lane*64+:64]), .m_tag_o(r_tag[lane*23+:23])
+      );
+    end
+  end else begin : g_private_vector_fma
+    assign ext_req_ready='0;
+    assign ext_rsp_valid='0;
+    assign unused_ext_fma_rsp_result='0;
+    assign unused_ext_fma_rsp_tag='0;
+  end endgenerate
 
   npu_complex_math_seq shared_math_seq (
     .clk_i(clk), .reset_n(reset_n),
@@ -458,6 +502,28 @@ module tb_npu_complex_online_softmax_pv;
       if(get32('h8010+index*4)!=32'h3f800000)
         $fatal(1,"post fault recovery lane=%0d",index);
     $display("ONLINE_PREFETCH_FAULT_DRAIN_RECOVERY_PASS");
+
+    // Independent libm fmaf oracle: exp(-0.25)=0x3f475f7d in the math recipe.
+    // A separate rounded MUL followed by ADD gives zero; a true FMA preserves the residual.
+    reset_online_state();
+    int16_mode=0; src0_base=20'he000; src1_base=20'he100; dst_base=20'he900;
+    length=1; valid_length=1;
+    put32('he000,32'hbe80_0000);
+    put32('he900,32'h4f53_5056); put32('he908,32'd0); put32('he90c,32'h3f80_0000);
+    for(index=0;index<64;index++) begin
+      put32('he100+index*4,32'h3f80_0001);
+      put32('he910+index*4,32'hbf47_5f7f);
+    end
+    cancellation_ops=vector_fma_ops;
+    launch(2'd1);
+    if(dut.weight_q != 32'h3f47_5f7d)
+      $fatal(1,"EXP numerical contract mismatch: %h",dut.weight_q);
+    for(index=0;index<64;index++)
+      if(get32('he910+index*4) != 32'hb2e2_820c)
+        $fatal(1,"PV did not preserve fused cancellation lane=%0d result=%h",index,get32('he910+index*4));
+    if(vector_fma_ops-cancellation_ops != 128)
+      $fatal(1,"PV retained redundant vector traversal: %0d",vector_fma_ops-cancellation_ops);
+    $display("ONLINE_PV_FUSED_CANCELLATION_PASS shared=%0d vector_ops=%0d",SHARED_FMA,vector_fma_ops-cancellation_ops);
 
     if(memory_stall_mode && blocked_cycles == 0)
       $fatal(1, "memory backpressure was not exercised");

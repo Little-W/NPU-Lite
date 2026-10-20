@@ -1254,6 +1254,23 @@ module tb_npu_complex_engine;
                pv_lane,l1_get32('h8010+pv_lane*4),expected_lane,error_lane);
     end
     $display("ONLINE_PV_ALL64_RISING_MAX_PASS");
+
+    // Production router + shared scalar/vector FMA must retain the residual
+    // of a cancelling product. Separate MUL/ADD would produce exact zero.
+    l1_put32('h500, 32'hbe80_0000);
+    l1_put32('h8008, 32'd0);
+    l1_put32('h800c, 32'h3f80_0000);
+    for (integer pv_lane=0; pv_lane<64; pv_lane++) begin
+      l1_put32('h600+pv_lane*4, 32'h3f80_0001);
+      l1_put32('h8010+pv_lane*4, 32'hbf47_5f7f);
+    end
+    put8('h9f, 8'd1);
+    submit_and_expect(NPU_STATUS_SUCCESS);
+    for (integer pv_lane=0; pv_lane<64; pv_lane++)
+      if (l1_get32('h8010+pv_lane*4) !== 32'hb2e2_820c)
+        $fatal(1,"shared PV FMA cancellation lane=%0d result=%h",
+               pv_lane,l1_get32('h8010+pv_lane*4));
+    $display("ONLINE_PV_SHARED_FABRIC_FMA_CANCELLATION_PASS");
 `ifdef COMPLEX_PIPELINED_TEST
     check_long_online_pv();
 `endif

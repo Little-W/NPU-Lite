@@ -54,6 +54,7 @@ int test_issue_adapter_cycle(void);
 int test_l1_cycle(void);
 int test_l1_diag_bridge(void);
 int test_lsc_cycle(void);
+int test_online_pv_fma(void);
 int test_gc_axi_cycle(void);
 int test_axi_mem_target_cycle(void);
 int test_mif_cycle(void);

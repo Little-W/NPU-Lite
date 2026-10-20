@@ -732,6 +732,22 @@ static float npu_fp32_mul_saturating(
     return npu_float_saturate_infinity(model, result);
 }
 
+/* Match the shared IEEE-754 FMA: no separately rounded/saturated product. */
+static float npu_fp32_fma_ieee(const npu_model_t *model,
+                              float left, float right, float accumulator)
+{
+    npu_complex_float_bits_t result;
+    result.value = fmaf(left, right, accumulator);
+    if (npu_float_is_nan(result.value)) {
+        npu_engine_data_record_cme_numeric(model, NPU_ENGINE_DATA_CME_FP_NAN);
+        result.bits = UINT32_C(0x7fc00000);
+    } else if (npu_float_is_infinite(result.value)) {
+        npu_engine_data_record_cme_numeric(model,
+            NPU_ENGINE_DATA_CME_FP_INF | NPU_ENGINE_DATA_CME_OUTPUT_RANGE);
+    }
+    return result.value;
+}
+
 static float npu_fp32_add_saturating(
     const npu_model_t *model,
     float left,
@@ -1619,9 +1635,8 @@ static npu_status_t npu_complex_online_softmax_pv(
     float numerator;
     npu_status_t status;
 
-    /* Keep the legacy raw-binary32 path bit-exact.  The compact path stores
-     * signed INT16 scores/values; converting them here mirrors the hardware
-     * contract and applies the power-of-two scale before any FP32 reduction. */
+    /* Both raw FP32 and compact INT16 values use the same fused PV update.
+     * INT16 conversion applies the power-of-two scale before FP32 reduction. */
     #define ONLINE_READ_FP32(_tensor, _row, _element, _scale, _raw_mode, _out) \
         do { \
             status = npu_tensor_read(model, (_tensor), 0u, (_row), \
@@ -1725,9 +1740,8 @@ static npu_status_t npu_complex_online_softmax_pv(
             ONLINE_READ_FP32(&desc->src1, index, lane, desc->src1_scale,
                              desc->online_int16 == 0u, value_value);
             bits.value = value_value;
-            numerator = npu_fp32_add_saturating(
-                model, numerator,
-                npu_fp32_mul_saturating(model, weight, bits.value));
+            numerator = npu_fp32_fma_ieee(
+                model, weight, bits.value, numerator);
         }
         bits.value = numerator;
         status = npu_memory_write_i32(

@@ -79,6 +79,7 @@ int main(void)
         {"vector_acceptance", test_vector_acceptance},
         {"math", test_math},
         {"math_accuracy", test_math_accuracy},
+        {"online_pv_fma", test_online_pv_fma},
         {"complex", test_complex},
         {"complex_acceptance", test_complex_acceptance},
         {"scheduler", test_scheduler},

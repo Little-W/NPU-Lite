@@ -1156,3 +1156,21 @@ numeric-integration-test:
 		--Mdir $(BUILD_DIR)/numeric_group -j 8 $(RTL_SRCS) \
 		engines/tb/npu_pipelined_memory_model.sv engines/tb/tb_npu_matrix_group_requant_engine.sv
 	$(BUILD_DIR)/numeric_group/Vtb_npu_matrix_group_requant_engine +l1_stalls
+
+.PHONY: online-pv-fma-test
+online-pv-fma-test:
+	mkdir -p $(BUILD_DIR)/online_pv_fma
+	$(VERILATOR) --binary $(VERILATOR_SIM) --top-module tb_npu_complex_online_softmax_pv \
+		-GSHARED_FMA=1 --Mdir $(BUILD_DIR)/online_pv_fma -j 8 $(RTL_SRCS) \
+		engines/tb/npu_pipelined_memory_model.sv engines/tb/tb_npu_complex_online_softmax_pv.sv
+	$(BUILD_DIR)/online_pv_fma/Vtb_npu_complex_online_softmax_pv
+	$(BUILD_DIR)/online_pv_fma/Vtb_npu_complex_online_softmax_pv +stall
+
+.PHONY: online-pv-engine-test
+online-pv-engine-test:
+	mkdir -p $(BUILD_DIR)/online_pv_engine
+	$(VERILATOR) --binary $(VERILATOR_SIM) --top-module tb_npu_complex_engine \
+		-DCOMPLEX_PIPELINED_TEST -Iengines/tb --Mdir $(BUILD_DIR)/online_pv_engine -j 8 $(RTL_SRCS) \
+		engines/tb/npu_pipelined_memory_model.sv engines/tb/tb_npu_complex_engine.sv
+	$(BUILD_DIR)/online_pv_engine/Vtb_npu_complex_engine
+	$(BUILD_DIR)/online_pv_engine/Vtb_npu_complex_engine +stall
