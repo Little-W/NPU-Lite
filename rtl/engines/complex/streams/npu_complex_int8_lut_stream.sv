@@ -14,8 +14,8 @@ module npu_complex_int8_lut_stream (
   input  logic          task_valid_i,
   output logic          task_ready_o,
   input  logic          desc_valid_i,
-  input  logic [19:0]   src_base_i,
-  input  logic [19:0]   dst_base_i,
+  input  logic [20:0]   src_base_i,
+  input  logic [20:0]   dst_base_i,
   input  logic [8:0]    length_i,
 
   output logic          done_valid_o,
@@ -25,7 +25,7 @@ module npu_complex_int8_lut_stream (
   output logic [63:0]   done_progress_o,
 
   output logic          write_intent_o,
-  output logic [19:0]   write_intent_addr_o,
+  output logic [20:0]   write_intent_addr_o,
 
   output logic          lut_read_valid_o,
   output logic [7:0]    lut_index0_o,
@@ -48,7 +48,7 @@ module npu_complex_int8_lut_stream (
   output logic          l1_req_valid_o,
   input  logic          l1_req_ready_i,
   output logic          l1_req_write_o,
-  output logic [19:0]   l1_req_addr_o,
+  output logic [20:0]   l1_req_addr_o,
   output logic [63:0]   l1_req_wdata_o,
   output logic [7:0]    l1_req_wstrb_o,
   input  logic          l1_rsp_valid_i,
@@ -61,7 +61,7 @@ module npu_complex_int8_lut_stream (
   typedef enum logic [1:0] {ST_IDLE, ST_RUN, ST_DONE} state_t;
   state_t state_q;
 
-  logic [19:0] src_base_q, dst_base_q;
+  logic [20:0] src_base_q, dst_base_q;
   // A 9-bit element count can require 64 beats.  Beat addresses need six
   // bits, while the issued/retired counts need seven bits to represent the
   // terminal value 64 without wrapping to zero.

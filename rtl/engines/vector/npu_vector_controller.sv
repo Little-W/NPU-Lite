@@ -19,15 +19,15 @@ module npu_vector_controller #(
   output logic          l1_req_valid_o,
   input  logic          l1_req_ready_i,
   output logic          l1_req_write_o,
-  output logic [19:0]   l1_req_addr_o,
+  output logic [20:0]   l1_req_addr_o,
   input  logic          l1_rsp_valid_i,
   output logic          l1_rsp_ready_o,
   input  logic [2:0]    l1_rsp_status_i,
 
   output logic          fast_pair_req_valid_o,
   input  logic          fast_pair_req_ready_i,
-  output logic [19:0]   fast_pair_src0_addr_o,
-  output logic [19:0]   fast_pair_src1_addr_o,
+  output logic [20:0]   fast_pair_src0_addr_o,
+  output logic [20:0]   fast_pair_src1_addr_o,
   input  logic          fast_pair_src0_rsp_valid_i,
   output logic          fast_pair_src0_rsp_ready_o,
   input  logic [2:0]    fast_pair_src0_rsp_status_i,
@@ -396,8 +396,8 @@ module npu_vector_controller #(
     fast_pair_req_valid_o =
       state_q == ST_FAST_PAIR_REQ && fast_path_active_q &&
       fast_src0_addr_valid_q && fast_src1_addr_valid_q;
-    fast_pair_src0_addr_o = element_src0_addr_q[19:0];
-    fast_pair_src1_addr_o = element_src1_addr_q[19:0];
+    fast_pair_src0_addr_o = element_src0_addr_q[20:0];
+    fast_pair_src1_addr_o = element_src1_addr_q[20:0];
     fast_pair_src0_rsp_ready_o =
       state_q == ST_FAST_PAIR_RSP && !fast_src0_rsp_done_q;
     fast_pair_src1_rsp_ready_o =
@@ -445,29 +445,29 @@ module npu_vector_controller #(
     case (state_q)
       ST_MASK_REQ: begin
         l1_req_valid_o = element_mask_addr_valid_q;
-        l1_req_addr_o = {element_mask_addr_q[19:3], 3'b000};
+        l1_req_addr_o = {element_mask_addr_q[20:3], 3'b000};
       end
       ST_SRC0_REQ: begin
         l1_req_valid_o = element_src0_addr_valid_q;
-        l1_req_addr_o = {element_src0_addr_q[19:3], 3'b000};
+        l1_req_addr_o = {element_src0_addr_q[20:3], 3'b000};
       end
       ST_SRC1_REQ: begin
         l1_req_valid_o = element_src1_addr_valid_q;
-        l1_req_addr_o = {element_src1_addr_q[19:3], 3'b000};
+        l1_req_addr_o = {element_src1_addr_q[20:3], 3'b000};
       end
       ST_SRC2_REQ: begin
         l1_req_valid_o = element_src2_addr_valid_q;
-        l1_req_addr_o = {element_src2_addr_q[19:3], 3'b000};
+        l1_req_addr_o = {element_src2_addr_q[20:3], 3'b000};
       end
       ST_FAST_WRITE_REQ: begin
         l1_req_valid_o =
           fast_path_active_q && fast_write_addr_valid_q;
         l1_req_write_o = 1'b1;
-        l1_req_addr_o = fast_dst_write_addr[19:0];
+        l1_req_addr_o = fast_dst_write_addr[20:0];
       end
       ST_KEEP_REQ: begin
         l1_req_valid_o = element_dst_addr_valid_q;
-        l1_req_addr_o = {element_dst_addr_q[19:3], 3'b000};
+        l1_req_addr_o = {element_dst_addr_q[20:3], 3'b000};
       end
       ST_WRITE_REQ: begin
         if (int4_defer_low_write) begin
@@ -475,7 +475,7 @@ module npu_vector_controller #(
         end else begin
           l1_req_valid_o = element_dst_addr_valid_q;
           l1_req_write_o = 1'b1;
-          l1_req_addr_o = {element_dst_addr_q[19:3], 3'b000};
+          l1_req_addr_o = {element_dst_addr_q[20:3], 3'b000};
         end
       end
       ST_MASK_RSP,
@@ -563,16 +563,16 @@ module npu_vector_controller #(
           progress_q <= 64'd0;
           fast_path_active_q <= 1'b0;
           if (task_valid_i) begin
-            element_src0_row_base_q <= {13'd0, desc_i[64 +: 20]};
-            element_src1_row_base_q <= {13'd0, desc_i[128 +: 20]};
-            element_src2_row_base_q <= {13'd0, desc_i[192 +: 20]};
-            element_dst_row_base_q <= {13'd0, desc_i[256 +: 20]};
-            element_mask_row_base_q <= {13'd0, desc_i[320 +: 20]};
-            element_src0_addr_q <= {13'd0, desc_i[64 +: 20]};
-            element_src1_addr_q <= {13'd0, desc_i[128 +: 20]};
-            element_src2_addr_q <= {13'd0, desc_i[192 +: 20]};
-            element_dst_addr_q <= {13'd0, desc_i[256 +: 20]};
-            element_mask_addr_q <= {13'd0, desc_i[320 +: 20]};
+            element_src0_row_base_q <= {13'd0, desc_i[64 +: 21]};
+            element_src1_row_base_q <= {13'd0, desc_i[128 +: 21]};
+            element_src2_row_base_q <= {13'd0, desc_i[192 +: 21]};
+            element_dst_row_base_q <= {13'd0, desc_i[256 +: 21]};
+            element_mask_row_base_q <= {13'd0, desc_i[320 +: 21]};
+            element_src0_addr_q <= {13'd0, desc_i[64 +: 21]};
+            element_src1_addr_q <= {13'd0, desc_i[128 +: 21]};
+            element_src2_addr_q <= {13'd0, desc_i[192 +: 21]};
+            element_dst_addr_q <= {13'd0, desc_i[256 +: 21]};
+            element_mask_addr_q <= {13'd0, desc_i[320 +: 21]};
             state_q <= ST_CHECK;
           end
         end

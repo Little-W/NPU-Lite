@@ -128,8 +128,8 @@ module npu_complex_control_retire_step (
         end
 
         ST_WRITE_REQ:
-          if (req_i.current_dst_addr_q[20])
-            begin rsp_o.status_d = NPU_STATUS_ADDR_FAULT; rsp_o.fault_addr_d = {27'd0, req_i.current_dst_addr_q}; rsp_o.state_d = ST_DONE; end
+          if (req_i.current_dst_addr_q[21])
+            begin rsp_o.status_d = NPU_STATUS_ADDR_FAULT; rsp_o.fault_addr_d = {26'd0, req_i.current_dst_addr_q}; rsp_o.state_d = ST_DONE; end
           else if (req_i.packed_int4_defer_write) begin
             begin rsp_o.int4_low_result_d = req_i.result_q[3:0]; rsp_o.write_mask.int4_low_result_q = 1'b1; end
             rsp_o.state_d = ST_ADVANCE;
@@ -140,7 +140,7 @@ module npu_complex_control_retire_step (
         ST_WRITE_RSP:
           if (req_i.mem_rsp_valid_i) begin
             if (req_i.mem_rsp_status_i != 0)
-              begin rsp_o.status_d = memory_status_to_task(req_i.mem_rsp_status_i); rsp_o.fault_addr_d = {27'd0, req_i.current_dst_addr_q}; rsp_o.state_d = ST_DONE; end
+              begin rsp_o.status_d = memory_status_to_task(req_i.mem_rsp_status_i); rsp_o.fault_addr_d = {26'd0, req_i.current_dst_addr_q}; rsp_o.state_d = ST_DONE; end
             else begin
               begin rsp_o.progress_d = req_i.progress_q +
                 ((req_i.packed_int4_dst && req_i.col_q[0]) ? 16'd2 : 16'd1); rsp_o.write_mask.progress_q = 1'b1; end

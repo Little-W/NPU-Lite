@@ -4,7 +4,8 @@ module npu_axi_slave_frontend #(
     parameter int unsigned AXI_ID_W      = 8,
     parameter int unsigned AXI_ADDR_W    = 24,
     parameter int unsigned INGRESS_DEPTH = 16,
-    parameter int unsigned RSP_DEPTH     = 8
+    parameter int unsigned RSP_DEPTH     = 8,
+    parameter int unsigned L1_BYTES = 2 * 1024 * 1024
 ) (
     input  logic                      clk_i,
     input  logic                      reset_n,
@@ -75,7 +76,7 @@ module npu_axi_slave_frontend #(
     output logic                      l1_req_valid_o,
     input  logic                      l1_req_ready_i,
     output logic                      l1_req_write_o,
-    output logic [19:0]               l1_req_addr_o,
+    output logic [20:0]               l1_req_addr_o,
     output logic [63:0]               l1_req_wdata_o,
     output logic [7:0]                l1_req_wstrb_o,
     input  logic                      l1_rsp_valid_i,
@@ -114,7 +115,7 @@ module npu_axi_slave_frontend #(
     localparam logic [AXI_ADDR_W-1:0] CTL_RESULT_ADDR = AXI_ADDR_W'(24'h020040);
     localparam logic [AXI_ADDR_W-1:0] CTL_CANCEL_ADDR = AXI_ADDR_W'(24'h020048);
     localparam logic [AXI_ADDR_W-1:0] L1_BASE_ADDR  = AXI_ADDR_W'(24'h100000);
-    localparam logic [AXI_ADDR_W-1:0] L1_LAST_ADDR  = AXI_ADDR_W'(24'h1fffff);
+    localparam logic [AXI_ADDR_W-1:0] L1_LAST_ADDR  = L1_BASE_ADDR + AXI_ADDR_W'(L1_BYTES-1);
 
     localparam logic [1:0] AXI_RESP_OKAY   = 2'b00;
     localparam logic [1:0] AXI_RESP_SLVERR = 2'b10;
@@ -495,8 +496,8 @@ module npu_axi_slave_frontend #(
         ((rd_state_q == RD_REQ) && (rd_target_q == TARGET_L1) && !rd_req_sent_q);
     assign l1_req_write_o = (wr_state_q == WR_REQ);
     assign l1_req_addr_o =
-        20'(((wr_state_q == WR_REQ) ? wr_req_addr_q : rd_addr_q)
-            - L1_BASE_ADDR) & 20'hffff8;
+        21'(((wr_state_q == WR_REQ) ? wr_req_addr_q : rd_addr_q)
+            - L1_BASE_ADDR) & 21'h1ffff8;
     assign l1_req_wdata_o = wr_req_data_q;
     assign l1_req_wstrb_o = wr_req_strb_q;
     assign l1_rsp_ready_o =

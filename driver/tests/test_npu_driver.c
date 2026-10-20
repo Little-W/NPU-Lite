@@ -1305,6 +1305,13 @@ static int test_mqr4_descriptor(void)
     CHECK(dynamic_descriptor.bytes[0x38] == 0x45u);
     CHECK(dynamic_descriptor.bytes[0x50] == 0u &&
           dynamic_descriptor.bytes[0x51] == 1u);
+    /* 外部描述符携带完整 21-bit 地址；20-bit 紧凑指令不得静默截断。 */
+    dynamic_fields.source_addr += UINT64_C(0x100000);
+    dynamic_fields.state_addr += UINT64_C(0x100000);
+    dynamic_fields.destination_addr += UINT64_C(0x100000);
+    CHECK(npu_drv_dynamic_a8_descriptor_encode(
+              &dynamic_fields, &dynamic_descriptor) == NPU_DRV_OK);
+    CHECK(dynamic_descriptor.bytes[0x0a] == 0x10u);
     dynamic_fields.source_dtype = NPU_DRV_DTYPE_INT4;
     CHECK(npu_drv_dynamic_a8_descriptor_encode(
               &dynamic_fields, &dynamic_descriptor) == NPU_DRV_EINVAL);
@@ -1331,6 +1338,14 @@ static int test_mqr4_descriptor(void)
     CHECK(rms_descriptor.bytes[0x58] == 64u);
     CHECK(rms_descriptor.bytes[0x5c] == 0x80u &&
           rms_descriptor.bytes[0x5d] == 0x03u);
+    rms_fields.source_addr += UINT64_C(0x100000);
+    rms_fields.gamma_addr += UINT64_C(0x100000);
+    rms_fields.state_addr += UINT64_C(0x100000);
+    rms_fields.quant_params_addr += UINT64_C(0x100000);
+    rms_fields.destination_addr += UINT64_C(0x100000);
+    CHECK(npu_drv_rms_a8_descriptor_encode(
+              &rms_fields, &rms_descriptor) == NPU_DRV_OK);
+    CHECK(rms_descriptor.bytes[0x0a] == 0x10u);
     rms_fields.quant_params_addr++;
     CHECK(npu_drv_rms_a8_descriptor_encode(
               &rms_fields, &rms_descriptor) == NPU_DRV_EINVAL);
@@ -1475,11 +1490,11 @@ static int test_driver(void)
     CHECK(npu_drv_set_base(
               &driver,
               NPU_DRV_REG_PARAM_L1_LIMIT,
-              UINT64_C(0x000000000017fff8)) == NPU_DRV_OK);
+              UINT64_C(0x0000000000200000)) == NPU_DRV_OK);
     CHECK(npu_drv_set_base(
               &driver,
               NPU_DRV_REG_PARAM_L1_LIMIT,
-              UINT64_C(0x0000000000180000)) == NPU_DRV_ERANGE);
+              UINT64_C(0x0000000000200008)) == NPU_DRV_ERANGE);
     (void)memset(&address_config, 0, sizeof(address_config));
     address_config.gaddr_bases[1] = UINT64_C(0x00100000);
     address_config.gaddr_bases[2] = UINT64_C(0x00110000);

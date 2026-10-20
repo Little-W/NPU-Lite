@@ -5,7 +5,7 @@ module npu_matrix_direct_command_config (
   /* 仅在空闲态接收新命令时锁存一次配置。 */
   input  logic capture_i,
   /* C tile 的 L1 基地址。 */
-  input  logic [19:0] c_tile_base_i,
+  input  logic [20:0] c_tile_base_i,
   /* 几何校验结果和已解码的尺寸/量化模式。 */
   input  logic base_valid_i,
   input  logic [4:0] matrix_m_i,
@@ -50,7 +50,7 @@ module npu_matrix_direct_command_config (
   output logic [3:0] last_a_group_o,
   output logic [1:0] last_b_group_o,
   output logic result_only_o,
-  output logic [19:0] c_tile_base_o
+  output logic [20:0] c_tile_base_o
 );
 
   import npu_engine_pkg::*;

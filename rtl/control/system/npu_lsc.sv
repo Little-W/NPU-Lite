@@ -1,5 +1,5 @@
 module npu_lsc #(
-  parameter int unsigned L1_BYTES = 1024 * 1024
+  parameter int unsigned L1_BYTES = 2 * 1024 * 1024
 ) (
   input  logic        clk_i,
   input  logic        reset_n,
@@ -85,8 +85,8 @@ module npu_lsc #(
   output logic [47:0] kv_base_o,
   output logic [47:0] m_axi_addr_base_o,
   output logic [47:0] m_axi_addr_limit_o,
-  output logic [19:0] param_l1_base_o,
-  output logic [19:0] param_l1_limit_o,
+  output logic [20:0] param_l1_base_o,
+  output logic [21:0] param_l1_limit_o,
   output logic        param_lock_o,
   output logic        l1_host_access_enable_o,
   output logic [7:0]  module_clk_enable_o
@@ -122,8 +122,8 @@ module npu_lsc #(
   logic [47:0] kv_base_q;
   logic [47:0] m_axi_addr_base_q;
   logic [47:0] m_axi_addr_limit_q;
-  logic [19:0] param_l1_base_q;
-  logic [19:0] param_l1_limit_q;
+  logic [20:0] param_l1_base_q;
+  logic [21:0] param_l1_limit_q;
   logic param_lock_q;
   logic l1_host_access_enable_q;
   logic [7:0] module_clk_enable_q;
@@ -318,8 +318,8 @@ module npu_lsc #(
         16'h00c0: csr_read_data = fault_valid_q
                                  ? {44'd0, fault_opcode_q, fault_engine_q,
                                     fault_status_q} : 64'd0;
-        16'h00d0: csr_read_data = {44'd0, param_l1_base_q};
-        16'h00d8: csr_read_data = {44'd0, param_l1_limit_q};
+        16'h00d0: csr_read_data = {43'd0, param_l1_base_q};
+        16'h00d8: csr_read_data = {42'd0, param_l1_limit_q};
         16'h00e0: csr_read_data = {63'd0, param_lock_q};
         16'h00e8: csr_read_data = {61'd0, reset_reason_q};
         16'h00f0: csr_read_data = {63'd0, l1_host_access_enable_q};
@@ -541,21 +541,22 @@ module npu_lsc #(
               end
             end
             16'h00d0: begin
-              if (!config_idle || (|reg_req_wdata_i[63:20])
+              if (!config_idle || (|reg_req_wdata_i[63:21])
                   || (|reg_req_wdata_i[2:0])
-                  || (reg_req_wdata_i[19:0] > param_l1_limit_q)) begin
+                  || (reg_req_wdata_i[20:0] > param_l1_limit_q)) begin
                 rsp_status_q <= 2'b10;
               end else begin
-                param_l1_base_q <= reg_req_wdata_i[19:0];
+                param_l1_base_q <= reg_req_wdata_i[20:0];
               end
             end
             16'h00d8: begin
-              if (!config_idle || (|reg_req_wdata_i[63:20])
+              if (!config_idle || (|reg_req_wdata_i[63:22])
                   || (|reg_req_wdata_i[2:0])
-                  || (reg_req_wdata_i[19:0] < param_l1_base_q)) begin
+                  || (reg_req_wdata_i[21:0] < param_l1_base_q)
+                  || (reg_req_wdata_i[21:0] > L1_BYTES)) begin
                 rsp_status_q <= 2'b10;
               end else begin
-                param_l1_limit_q <= reg_req_wdata_i[19:0];
+                param_l1_limit_q <= reg_req_wdata_i[21:0];
               end
             end
             16'h00e0: begin

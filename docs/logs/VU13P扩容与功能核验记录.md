@@ -1,0 +1,99 @@
+# VU13P 扩容与功能核验记录
+
+## 2026-10-21：200 MHz 与 2 MiB 基础扩容
+
+### 任务状态
+
+目标为 XCVU13P-2FHGB2104I、200 MHz、2 MiB L1、W4A8 1.5 TOPS 和 10 tokens/s。**本阶段只完成基础扩容和功能修复；1.5 TOPS、10 tokens/s 与正时序尚未验收完成。** 当前默认十六 PE 为 128 W4A8 MAC/cycle，200 MHz 理论峰值 0.0512 TOPS。所需后续结构见 [扩容设计](../VU13P_200MHz_NPU扩容设计.md)，不能把该结构的预算数值视为已实现硬件。
+
+### 源码修改
+
+- Direct Array 支持 4/8/16 个物理 PE，默认十六；参数贯穿 Matrix、Matrix/Vector、NPU 与 SoC。4/8 PE 使用原 BRAM 上下文，16 PE 使用十六上下文寄存结构，避免每拍更新时的 BRAM 读写冲突。
+- 对齐 P=16 的结果读取上下文和退休标签；结果 BRAM 前增加十六项同步 FIFO，修复连续完成覆盖未排空结果的问题。
+- L1 实际容量改为 2 MiB，顶层十六 bank；普通、DMA、面板、Matrix、Complex、Vector 和 CPU 窗口统一 21-bit 地址。参数区排他上限与溢出中间值为 22 bit。
+- Complex 三输入 word tag 扩展为 54 bit；修复请求 FIFO 截断写标志、地址 tag 截断、bit20 溢出标志混用、RoPE/FP32 MAC 返回地址标签宽度等问题。FP32 MAC 仍使用 23-bit 返回标签，通过压缩元素数标志容纳高地址位。
+- 高半区 group-requant 测试发现请求选择器仍使用 20-bit 掩码；修复为 21 bit。DMA 写入事件不再过滤合法的地址 bit20，保证高半区缓存失效通知正确产生。
+- AREF 支持 2 MiB；完整动态 A8、RMS-A8 和 group-requant 描述符允许高地址。原有紧凑 LREF 和 INLINE 字段保留原宽度，明确拒绝不能表达的地址。**通用编译器尚未为所有紧凑 Direct 操作自动生成高地址外部描述符。**
+- 编译器、CPU 和 CModel 默认容量与物理 PE 数同步。CModel 不再执行 RTL 已禁用的 INT4 激活乘法；保留 INT4 权重。旧成功断言改为验证拒绝执行、进度为零且输出没有部分写入。
+- 审查发现实际 group-requant 只有一个 scale lane，ACCUM 按每三拍一列组织流水。纠正旧的四 lane 周期假设，区分 dot PE 数和 scale lane 数；Engine Data 的实际访存重放不再重复扣除 compact-wide 访存周期。周期模型仍为粗粒度估计，不能替代 RTL 整模型周期测量。
+
+### 已取得的功能证据
+
+以下测试均在 `ua437-tcp-relay` 执行；本机只编辑与管理 Git。
+
+| 测试 | 结果及覆盖 |
+| --- | --- |
+| PE array，P=4/8/16 | 三种配置均通过；连续同上下文、多上下文、输入回压、种子与类型组合 |
+| Direct engine 低半区 | 完整数值回归通过 |
+| Direct engine 高半区 | `L1_BASE_OFFSET=1048576`，完整数值回归通过；包括 grouped requant |
+| L1 2 MiB | `0`、`0x100000`、`0x1ffff8` 无别名，未对齐错误正确；`0x180000` 面板读取通过 |
+| Complex 低/高半区 | 完整回归通过；896 维 RMSNorm、SiLU、动态 A8 与 CModel fixture 逐 bit 一致 |
+| CPU/CModel 硬件数值 helper | RMS896、SiLU、FP32 SUM/QK、Softmax/PV、RoPE、A8 与高 1 MiB 重复检查通过 |
+| CModel 全回归 | 当前工作树 49/49；隔离提交候选 48/48，额外一项属于未合入的独立任务 |
+| 驱动回归 | 驱动、TVM runtime、Direct panel、packed INT4 通过 |
+| 编译器候选回归 | 3 项新目标检查、4 项 Direct 调度、73 项模型编译、58 项汇编检查通过 |
+| CPU/CModel 真实“你好” | 最大上下文设置 32768，生成 32 token；24,981 条检查点哈希、32 条 top-k、32 条采样 token 全部一致 |
+| 三轮事实记忆 | CPU/CModel 均输出“已记住。”、`314159。`、`Qwen 314159。`，自然停止；实际 KV 最大 119 |
+
+Matrix 测量例：P=16，M=1、N=16、K=1024，计算窗口 129 拍，活跃槽 2048、可用槽 2064，稳态 PE 时间利用率 99.2%；完整任务 278 拍。该利用率只适用于计算窗口，不能表示整条指令或整个 token 的利用率。
+
+CPU/CModel 数值对照使用真实完整 ChatML 前缀，没有 teacher forcing、固定 prompt KV 或截短输入。模型包为 `qwen25_v26_hardware_float_32k.npu`，SHA-256：
+
+`785777b41cb537b397d2c331e2bee86d4f83aa1208a305be6f7fb421e694f760`
+
+32K 是当前测试的容量设置；这些样本不等于填满 32K 的实际历史测试。开放三轮测试使用原有三个中文长问题、每轮上限 341、总上限 1023。运行完成与回答质量分别检查，不能只凭进程退出成功判定回答正确。原始输出保留在下述日志目录。
+
+### OOC 环境和首轮诊断
+
+远端 Vivado 2024.2 最初没有 VU13P 器件数据。检查本机已有安装后，仅补充该器件及必需共享数据；rsync 未覆盖已有安装文件，没有修改许可。实际传输压缩后约 760 MB；随后 `get_parts` 返回精确器件，综合正常取得 Synthesis 许可。
+
+首轮综合完成，0 个综合错误、0 个综合 critical warning；后续约束检查发现 XDC 中调用工程自定义 proc 被 Vivado 拒绝，`HD.CLK_SRC` 为空。该轮不作为时序通过结果。修复方式是在生成 XDC 时先解析为 `BUFGCE_X0Y0` 字面值；检查点恢复也明确验证器件、周期和时钟源。
+
+从首轮优化后检查点补设时钟源，只用于定位问题，得到：
+
+| 项目 | 首轮诊断结果 |
+| --- | ---: |
+| LUT | 142,834 / 1,728,000，8.27% |
+| FF | 104,293 |
+| 全 NPU RAMB36 / RAMB18 | 570 / 31 |
+| DSP | 210 |
+| L1 RAMB36 | 512 |
+| L1 LUT RAM | 0 |
+| Matrix | 50,651 LUT |
+| Complex | 40,747 LUT |
+| L1 控制与接口 | 19,318 LUT |
+| DMA | 7,576 LUT |
+| 5 ns 综合后估计 WNS | **−0.639 ns，未通过** |
+
+最差路径从 DMA controller 的 `desc_q[528]` 到 DMA datapath 的 `current_dst_addr_q[0].CE`，21 级 LUT，估计数据路径 5.343 ns。该报告尚未布局布线，并且早于最终高地址修复，不能作为当前提交的最终资源或时序验收。
+
+最终源文件已冻结为独立提交候选，在远端启动完整 NPU OOC，执行综合、布局、物理优化与布线。最终报告未生成前不报告 200 MHz 通过。
+
+### 证据位置
+
+远端长期记录目录：
+
+```text
+/media/proj_tmp/Transformer_NPU/.work/logs/vu13p_200mhz_20261021/
+```
+
+CPU/CModel 对照为 `candidate_backend_parity/parity.json`；事实与开放会话为 `cpu_memory.stdout`、`cmodel_memory.stdout`、`cpu_open.stdout`、`cmodel_open.stdout`，对应 JSON 保留配置、实际 KV 长度与退出状态。
+
+远端临时构建及详细回归日志：
+
+```text
+/tmp/npu_vu13p_200mhz_20261021/
+```
+
+其中 `final_ooc.log` 与 `final_ooc/` 为最终候选 OOC；`baseline_*rpt` 仅为上述失败基线。`complex21.log`、`direct_high.log`、`group_high.log`、`l1_2m.log`、`candidate_compiler.log`、`candidate_cmodel.log`、`candidate_driver.log` 为功能证据。`cmodel_scale1.log` 和 `geometry_scale1.log` 记录修正单 scale lane 后的回归。
+
+### 性能预算及未完成项
+
+`soc/tools/npu_target_budget.py` 是解析包体与计算上界的工具，不执行推理。当前包包含 206 个 Direct W4 张量：W4 code 246,980,608 byte，scale/zero/clip 19,295,360 byte。忽略其他流量后，每 token 至少读取 266,275,968 byte 权重及 profile。
+
+| 上下文 | FP32 KV 历史读取量 | 64-bit/200 MHz、90% 有效带宽的乐观上限 | 10 tokens/s 所需有效带宽下界 |
+| --- | ---: | ---: | ---: |
+| 1024 | 25,165,824 byte | 4.94 tokens/s | 2.91 GB/s |
+| 32768 | 805,306,368 byte | 1.34 tokens/s | 10.72 GB/s |
+
+尚需实现 4096 MAC/cycle 阵列、相应输入与后处理宽度、完整高地址紧凑指令替代导出、板级 DDR 宽接口及 SoC 整模型测试。只有实际完整回答 UART 完成时间达到要求，才可报告 10 tokens/s；当前没有这项实测结果。

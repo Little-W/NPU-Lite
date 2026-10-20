@@ -1,4 +1,5 @@
 module npu_matrix_vector_engine #(
+  parameter int unsigned PHYSICAL_PE_COUNT = 16,
   parameter int unsigned RESPONSE_TAG_DEPTH = 2,
   parameter int unsigned L1_PORTS = 2,
   parameter int unsigned BYPASS_ENTRIES = 8,
@@ -46,7 +47,7 @@ module npu_matrix_vector_engine #(
   output logic [L1_PORTS*1-1:0] l1_req_valid_o,
   input  logic [L1_PORTS*1-1:0] l1_req_ready_i,
   output logic [L1_PORTS*1-1:0] l1_req_write_o,
-  output logic [L1_PORTS*20-1:0] l1_req_addr_o,
+  output logic [L1_PORTS*21-1:0] l1_req_addr_o,
   output logic [L1_PORTS*64-1:0] l1_req_wdata_o,
   output logic [L1_PORTS*8-1:0] l1_req_wstrb_o,
   input  logic [L1_PORTS*1-1:0] l1_rsp_valid_i,
@@ -60,9 +61,9 @@ module npu_matrix_vector_engine #(
   output logic                       panel_req_b_only_o,
   output logic                       panel_req_compact_a_o,
   output logic [1:0]                 panel_req_dtype_o,
-  output logic [19:0]                panel_req_a_base_o,
-  output logic [19:0]                panel_req_b_base_o,
-  output logic [19:0]                panel_req_c_base_o,
+  output logic [20:0]                panel_req_a_base_o,
+  output logic [20:0]                panel_req_b_base_o,
+  output logic [20:0]                panel_req_c_base_o,
   output logic [14:0]                panel_req_group_o,
   output logic [2:0]                 panel_req_pair_o,
   output logic [16*64-1:0]           panel_req_wdata_o,
@@ -74,10 +75,10 @@ module npu_matrix_vector_engine #(
   input  logic                       protocol_error_clear_i,
   input  logic                       bypass_clear_i,
   input  logic                       external_write_valid_i,
-  input  logic [19:0]                external_write_addr_i,
+  input  logic [20:0]                external_write_addr_i,
   input  logic [7:0]                 external_write_byte_mask_i,
   input  logic                       external_write_hazard_valid_i,
-  input  logic [19:0]                external_write_hazard_addr_i,
+  input  logic [20:0]                external_write_hazard_addr_i,
   input  logic                       external_write_hazard_all_i,
 
   output logic [31:0]                bypass_hit_count_o,
@@ -104,7 +105,7 @@ module npu_matrix_vector_engine #(
   logic matrix_l1_req_valid;
   logic matrix_l1_req_ready;
   logic matrix_l1_req_write;
-  logic [19:0] matrix_l1_req_addr;
+  logic [20:0] matrix_l1_req_addr;
   logic [63:0] matrix_l1_req_wdata;
   logic [7:0] matrix_l1_req_wstrb;
   logic matrix_l1_rsp_valid;
@@ -115,7 +116,7 @@ module npu_matrix_vector_engine #(
   logic vector_l1_req_valid;
   logic vector_l1_req_ready;
   logic vector_l1_req_write;
-  logic [19:0] vector_l1_req_addr;
+  logic [20:0] vector_l1_req_addr;
   logic [63:0] vector_l1_req_wdata;
   logic [7:0] vector_l1_req_wstrb;
   logic vector_l1_rsp_valid;
@@ -124,8 +125,8 @@ module npu_matrix_vector_engine #(
   logic [2:0] vector_l1_rsp_status;
   logic vector_fast_pair_req_valid;
   logic vector_fast_pair_req_ready;
-  logic [19:0] vector_fast_pair_src0_addr;
-  logic [19:0] vector_fast_pair_src1_addr;
+  logic [20:0] vector_fast_pair_src0_addr;
+  logic [20:0] vector_fast_pair_src1_addr;
   logic vector_fast_pair_src0_rsp_valid;
   logic vector_fast_pair_src0_rsp_ready;
   logic [63:0] vector_fast_pair_src0_rsp_rdata;
@@ -187,7 +188,7 @@ module npu_matrix_vector_engine #(
   logic [L1_PORTS*1-1:0] mv_l1_req_valid;
   logic [L1_PORTS*1-1:0] mv_l1_req_ready;
   logic [L1_PORTS*1-1:0] mv_l1_req_write;
-  logic [L1_PORTS*20-1:0] mv_l1_req_addr;
+  logic [L1_PORTS*21-1:0] mv_l1_req_addr;
   logic [L1_PORTS*64-1:0] mv_l1_req_wdata;
   logic [L1_PORTS*8-1:0] mv_l1_req_wstrb;
   logic output_fifo_pending_write_hazard;
@@ -204,9 +205,9 @@ module npu_matrix_vector_engine #(
   logic raw_panel_req_b_only;
   logic raw_panel_req_compact_a;
   logic [1:0] raw_panel_req_dtype;
-  logic [19:0] raw_panel_req_a_base;
-  logic [19:0] raw_panel_req_b_base;
-  logic [19:0] raw_panel_req_c_base;
+  logic [20:0] raw_panel_req_a_base;
+  logic [20:0] raw_panel_req_b_base;
+  logic [20:0] raw_panel_req_c_base;
   logic [14:0] raw_panel_req_group;
   logic [2:0] raw_panel_req_pair;
   logic [16*64-1:0] raw_panel_req_wdata;
@@ -238,6 +239,7 @@ module npu_matrix_vector_engine #(
   assign vector_task_ready_o = vector_engine_task_ready;
 
   npu_matrix_engine #(
+    .PHYSICAL_PE_COUNT(PHYSICAL_PE_COUNT),
     .OUTER_ENABLE(1'b1),
     .SCALAR_ENABLE(SCALAR_ENABLE),
     .W4A8_ONLY(MATRIX_W4A8_ONLY),
@@ -602,13 +604,13 @@ module npu_matrix_vector_engine #(
     .s_valid_i(mv_l1_req_valid[port_index*1 +: 1]),
     .s_ready_o(mv_l1_req_ready[port_index*1 +: 1]),
     .s_write_i(mv_l1_req_write[port_index*1 +: 1]),
-    .s_addr_i(mv_l1_req_addr[port_index*20 +: 20]),
+    .s_addr_i(mv_l1_req_addr[port_index*21 +: 21]),
     .s_wdata_i(mv_l1_req_wdata[port_index*64 +: 64]),
     .s_wstrb_i(mv_l1_req_wstrb[port_index*8 +: 8]),
     .m_valid_o(l1_req_valid_o[port_index*1 +: 1]),
     .m_ready_i(l1_req_ready_i[port_index*1 +: 1]),
     .m_write_o(l1_req_write_o[port_index*1 +: 1]),
-    .m_addr_o(l1_req_addr_o[port_index*20 +: 20]),
+    .m_addr_o(l1_req_addr_o[port_index*21 +: 21]),
     .m_wdata_o(l1_req_wdata_o[port_index*64 +: 64]),
     .m_wstrb_o(l1_req_wstrb_o[port_index*8 +: 8]),
     .pending_write_query_valid_i(vector_l1_req_valid),

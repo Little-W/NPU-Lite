@@ -1,8 +1,8 @@
 // 根据当前 GROUP_REQUANT tile 生成 Direct GEMM 子任务 descriptor。
 module npu_matrix_group_requant_direct_desc (
-  input  logic [19:0] activation_addr_i,
-  input  logic [19:0] weights_addr_i,
-  input  logic [19:0] output_addr_i,
+  input  logic [20:0] activation_addr_i,
+  input  logic [20:0] weights_addr_i,
+  input  logic [20:0] output_addr_i,
   input  logic [5:0]  group_i,
   input  logic [4:0]  tile_columns_i,
   input  logic        double_scratch_i,

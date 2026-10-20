@@ -193,7 +193,7 @@ module npu_matrix_group_requant_reduce_step #(parameter bit DIRECT_RESULT_BYPASS
           rsp_o.state_q = MEM_REQ;
         end
         RED_OUTPUT_SCALE: begin
-          rsp_o.mem_addr_q = {req_i.output_scale_addr[19:3],3'd0};
+          rsp_o.mem_addr_q = {req_i.output_scale_addr[20:3],3'd0};
           rsp_o.mem_wdata_q = 64'(req_i.output_scale_bits_q) <<
                          (req_i.output_scale_addr[2:0]*8);
           rsp_o.mem_wstrb_q = 8'h0f << req_i.output_scale_addr[2:0];

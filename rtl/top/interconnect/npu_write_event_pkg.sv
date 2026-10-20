@@ -2,7 +2,7 @@
 package npu_write_event_pkg;
   typedef struct packed {
     logic        valid;
-    logic [19:0] addr;
+    logic [20:0] addr;
     logic [7:0]  strb;
   } npu_write_event_t;
 endpackage

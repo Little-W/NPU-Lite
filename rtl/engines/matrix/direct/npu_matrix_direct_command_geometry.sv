@@ -17,7 +17,7 @@ module npu_matrix_direct_command_geometry #(
   input  logic         compact_requant_i,
   input  logic         ultra_compact_requant_i,
   input  logic         requant_enable_i,
-  input  logic [19:0]  requant_addr_i,
+  input  logic [20:0]  requant_addr_i,
   output logic [4:0]   matrix_m_o,
   output logic [4:0]   matrix_n_o,
   output logic [12:0]  matrix_k_o,
@@ -33,7 +33,7 @@ module npu_matrix_direct_command_geometry #(
   output logic         compact_requant_o,
   output logic         ultra_compact_requant_o,
   output logic         requant_enable_o,
-  output logic [19:0]  requant_addr_o,
+  output logic [20:0]  requant_addr_o,
   output logic         direct_opcode_o,
   output logic         base_valid_o,
   output logic [14:0]  group_count_o,
@@ -61,7 +61,7 @@ module npu_matrix_direct_command_geometry #(
   wire compact_requant = compact_requant_i;
   wire ultra_compact_requant = ultra_compact_requant_i;
   wire requant_enable = requant_enable_i;
-  wire [19:0] requant_addr = requant_addr_i;
+  wire [20:0] requant_addr = requant_addr_i;
   wire w4a8 = dtype_a == NPU_DTYPE_INT8 && dtype_b == NPU_DTYPE_INT4;
   wire w6a8 = dtype_a == NPU_DTYPE_INT8 && dtype_b == NPU_DTYPE_INT8 &&
               q6_block_partials;

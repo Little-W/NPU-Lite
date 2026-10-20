@@ -30,7 +30,7 @@ extern "C" {
     (UINT64_C(1) << 19u)
 #define NPU_SYS_SLAVE_L1_BASE 0x00100000u
 #define NPU_SYS_SLAVE_L1_WINDOW_BYTES 0x00f00000u
-#define NPU_SYS_SLAVE_DEFAULT_L1_BYTES (1024u * 1024u)
+#define NPU_SYS_SLAVE_DEFAULT_L1_BYTES (2u * 1024u * 1024u)
 #define NPU_SYS_SLAVE_WORD_BYTES 8u
 #define NPU_SYS_SLAVE_MAX_BEATS 256u
 
@@ -273,7 +273,7 @@ typedef struct {
 
 /*
  * l1_bytes must be nonzero, 8-byte aligned and no larger than the
- * 0xF00000-byte diagnostic window. The reference value is 1 MiB.
+ * 0xF00000-byte diagnostic window. The reference value is 2 MiB.
  */
 int npu_sys_slave_cycle_init(npu_sys_slave_cycle_t *adapter,
                              uint32_t l1_bytes);

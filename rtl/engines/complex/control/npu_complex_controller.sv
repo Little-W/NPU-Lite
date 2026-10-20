@@ -35,9 +35,9 @@ module npu_complex_controller #(
   input  logic          mem_req_ready_i,
   output logic          mem_req_write_o,
   output logic [2:0]    mem_req_kind_o,
-  output logic [19:0]   mem_req_addr_o,
-  output logic [50:0]   input_word_o,
-  output logic [19:0]   write_intent_addr_o,
+  output logic [20:0]   mem_req_addr_o,
+  output logic [53:0]   input_word_o,
+  output logic [20:0]   write_intent_addr_o,
   output logic [1:0]    mem_req_dtype_o,
   output logic signed [31:0] mem_req_value_o,
   input  logic          mem_rsp_valid_i,
@@ -66,20 +66,20 @@ module npu_complex_controller #(
   output logic signed [15:0] rope_x1_o,
   output logic signed [15:0] rope_cos_o,
   output logic signed [15:0] rope_sin_o,
-  output logic [19:0]        rope_dst0_addr_o,
-  output logic [19:0]        rope_dst1_addr_o,
+  output logic [20:0]        rope_dst0_addr_o,
+  output logic [20:0]        rope_dst1_addr_o,
   input  logic               rope_rsp_valid_i,
   output logic               rope_rsp_ready_o,
   input  logic signed [15:0] rope_y0_i,
   input  logic signed [15:0] rope_y1_i,
-  input  logic [19:0]        rope_rsp_dst0_addr_i,
-  input  logic [19:0]        rope_rsp_dst1_addr_i,
+  input  logic [20:0]        rope_rsp_dst0_addr_i,
+  input  logic [20:0]        rope_rsp_dst1_addr_i,
 
   // The compatible controller builds the quantized SiLU table once.  A
   // separate beat-stream datapath consumes eight independent lookup ports;
   // no per-element controller state is involved on cache-hit tiles.
   output logic               qact_lut_cache_valid_o,
-  output logic [19:0]        qact_lut_cache_params_addr_o,
+  output logic [20:0]        qact_lut_cache_params_addr_o,
   input  logic [7:0]         qact_source_byte_i,
   input  logic               qact_lut_read_valid_i,
   input  logic [7:0]         qact_lut_index0_i,
@@ -352,53 +352,53 @@ module npu_complex_controller #(
     (control_q.row_q + 1'b1 == desc_fields.rows[5:0]) ? desc_fields.valid_length[8:0] : desc_fields.length[8:0];
   wire packed_int4_defer_write =
     packed_int4_dst && !control_q.col_q[0] && control_q.col_q + 1 < active_columns;
-  wire [20:0] src0_addr = matrix_tiled_c_input
+  wire [21:0] src0_addr = matrix_tiled_c_input
     ? control_q.src0_row_addr_q + {11'd0, control_q.col_q[7:4], 6'd0} +
       {17'd0, control_q.col_q[3:0]}
     : element_addr(control_q.src0_row_addr_q, {11'd0, control_q.col_q}, src0_dtype);
   wire norm_parameter_phase =
     opcode_q == NPU_COMPLEX_NORM && control_q.phase_q == PH_NORM_OUT;
-  wire [20:0] src1_addr = element_addr(
+  wire [21:0] src1_addr = element_addr(
     norm_parameter_phase ?
-    {1'b0, desc_fields.src1_base[19:0]} : control_q.src1_row_addr_q,
+    {1'b0, desc_fields.src1_base[20:0]} : control_q.src1_row_addr_q,
     (qadd_mode || qmul_mode) &&
     (desc_fields.src1_broadcast == 1 || desc_fields.src1_broadcast == 2) ?
       20'd0 : {11'd0, control_q.col_q},
     src1_dtype
   );
-  wire [20:0] src2_addr = element_addr(
+  wire [21:0] src2_addr = element_addr(
     norm_parameter_phase ?
-    {1'b0, desc_fields.src2_base[19:0]} : control_q.src2_row_addr_q,
+    {1'b0, desc_fields.src2_base[20:0]} : control_q.src2_row_addr_q,
     {11'd0, control_q.col_q}, src2_dtype
   );
-  wire [20:0] normal_dst_addr = packed_int4_dst
+  wire [21:0] normal_dst_addr = packed_int4_dst
     ? control_q.dst_row_addr_q + {12'd0, control_q.col_q[8:1]}
     : matrix_compact_a_dst
       ? control_q.dst_row_addr_q + {11'd0, control_q.col_q[8:2], 3'b000} +
         {19'd0, control_q.col_q[1:0]}
     : element_addr(control_q.dst_row_addr_q, {11'd0, control_q.col_q}, dst_dtype);
-  wire [20:0] current_dst_addr =
+  wire [21:0] current_dst_addr =
     control_q.phase_q == PH_STAT_OUT ?
     control_q.stat_dst_addr_q : normal_dst_addr;
-  wire [20:0] mask_addr =
+  wire [21:0] mask_addr =
     control_q.mask_row_addr_q + {11'd0, control_q.col_q};
   wire [19:0] rope_half = desc_fields.length[20:1];
-  wire [20:0] rope_src0_first_addr = element_addr(
+  wire [21:0] rope_src0_first_addr = element_addr(
     control_q.src0_row_addr_q, {11'd0, control_q.col_q}, NPU_DTYPE_INT16
   );
-  wire [20:0] rope_src0_second_addr = element_addr(
+  wire [21:0] rope_src0_second_addr = element_addr(
     control_q.src0_row_addr_q, {11'd0, control_q.col_q} + rope_half, NPU_DTYPE_INT16
   );
-  wire [20:0] rope_cos_addr = element_addr(
+  wire [21:0] rope_cos_addr = element_addr(
     control_q.src1_row_addr_q, {11'd0, control_q.col_q}, NPU_DTYPE_INT16
   );
-  wire [20:0] rope_sin_addr = element_addr(
+  wire [21:0] rope_sin_addr = element_addr(
     control_q.src1_row_addr_q, {11'd0, control_q.col_q} + rope_half, NPU_DTYPE_INT16
   );
-  wire [20:0] rope_dst_first_addr = element_addr(
+  wire [21:0] rope_dst_first_addr = element_addr(
     control_q.dst_row_addr_q, {11'd0, control_q.col_q}, NPU_DTYPE_INT16
   );
-  wire [20:0] rope_dst_second_addr = element_addr(
+  wire [21:0] rope_dst_second_addr = element_addr(
     control_q.dst_row_addr_q, {11'd0, control_q.col_q} + rope_half, NPU_DTYPE_INT16
   );
 
@@ -527,8 +527,8 @@ module npu_complex_controller #(
   assign rope_x1_o = control_q.rope_x1_q[15:0];
   assign rope_cos_o = control_q.rope_cos_q[15:0];
   assign rope_sin_o = control_q.rope_sin_q[15:0];
-  assign rope_dst0_addr_o = rope_dst_first_addr[19:0];
-  assign rope_dst1_addr_o = rope_dst_second_addr[19:0];
+  assign rope_dst0_addr_o = rope_dst_first_addr[20:0];
+  assign rope_dst1_addr_o = rope_dst_second_addr[20:0];
   assign rope_rsp_ready_o = control_q.state_q == ST_ROPE_RESULT &&
                             rope_rsp_valid_i;
 
@@ -593,8 +593,8 @@ module npu_complex_controller #(
     .read_data_o(qact_lut_read_data)
   );
 
-  assign input_word_o = {control_q.src2_addr_q[19:3], control_q.src1_addr_q[19:3], control_q.src0_addr_q[19:3]};
-  assign write_intent_addr_o = control_q.current_dst_addr_q[19:0];
+  assign input_word_o = {control_q.src2_addr_q[20:3], control_q.src1_addr_q[20:3], control_q.src0_addr_q[20:3]};
+  assign write_intent_addr_o = control_q.current_dst_addr_q[20:0];
 
   npu_complex_mem_request_pkg::npu_complex_mem_request_inputs_t mem_request_input;
   npu_complex_mem_request_pkg::npu_complex_mem_request_t mem_request_output;
@@ -603,21 +603,21 @@ module npu_complex_controller #(
     mem_request_input.qparam_req = control_q.state_q == ST_QPARAM_REQ;
     mem_request_input.lut_preload = control_q.state_q == ST_QACT_LUT_PRELOAD;
     mem_request_input.lut_preload_outstanding = control_q.qact_lut_preload_outstanding_q;
-    mem_request_input.qparam_addr = control_q.qparam_addr_q[19:0];
-    mem_request_input.lut_table_addr = control_q.qparam_q[7][19:0];
+    mem_request_input.qparam_addr = control_q.qparam_addr_q[20:0];
+    mem_request_input.lut_table_addr = control_q.qparam_q[7][20:0];
     mem_request_input.lut_word = control_q.qact_lut_preload_word_q;
     mem_request_input.vlen_req = control_q.state_q == ST_VLEN_REQ;
-    mem_request_input.vlen_addr = control_q.current_valid_length_addr_q[19:0];
+    mem_request_input.vlen_addr = control_q.current_valid_length_addr_q[20:0];
     mem_request_input.mask_req = control_q.state_q == ST_MASK_REQ;
-    mem_request_input.mask_addr = control_q.mask_addr_q[19:0];
+    mem_request_input.mask_addr = control_q.mask_addr_q[20:0];
     mem_request_input.src0_req = control_q.state_q == ST_SRC0_REQ;
-    mem_request_input.src0_addr = control_q.src0_addr_q[19:0];
+    mem_request_input.src0_addr = control_q.src0_addr_q[20:0];
     mem_request_input.src0_dtype = src0_dtype;
     mem_request_input.src1_req = control_q.state_q == ST_SRC1_REQ;
-    mem_request_input.src1_addr = control_q.src1_addr_q[19:0];
+    mem_request_input.src1_addr = control_q.src1_addr_q[20:0];
     mem_request_input.src1_dtype = src1_dtype;
     mem_request_input.src2_req = control_q.state_q == ST_SRC2_REQ;
-    mem_request_input.src2_addr = control_q.src2_addr_q[19:0];
+    mem_request_input.src2_addr = control_q.src2_addr_q[20:0];
     mem_request_input.src2_dtype = src2_dtype;
     mem_request_input.write_req = control_q.state_q == ST_WRITE_REQ;
     mem_request_input.dst_addr = control_q.current_dst_addr_q;

@@ -26,9 +26,9 @@ module npu_complex_dynamic_a8_stream (
   output logic          task_ready_o,
   input  logic          desc_valid_i,
   input  logic          source_int8_i,
-  input  logic [19:0]   src_base_i,
-  input  logic [19:0]   state_base_i,
-  input  logic [19:0]   dst_base_i,
+  input  logic [20:0]   src_base_i,
+  input  logic [20:0]   state_base_i,
+  input  logic [20:0]   dst_base_i,
   input  logic [12:0]   length_i,
 
   output logic          done_valid_o,
@@ -38,12 +38,12 @@ module npu_complex_dynamic_a8_stream (
   output logic [63:0]   done_progress_o,
 
   output logic          write_intent_o,
-  output logic [19:0]   write_intent_addr_o,
+  output logic [20:0]   write_intent_addr_o,
 
   output logic          l1_req_valid_o,
   input  logic          l1_req_ready_i,
   output logic          l1_req_write_o,
-  output logic [19:0]   l1_req_addr_o,
+  output logic [20:0]   l1_req_addr_o,
   output logic [63:0]   l1_req_wdata_o,
   output logic [7:0]    l1_req_wstrb_o,
   input  logic          l1_rsp_valid_i,
@@ -109,7 +109,7 @@ module npu_complex_dynamic_a8_stream (
   } state_t;
 
   state_t state_q;
-  logic [19:0] src_base_q, state_base_q, dst_base_q;
+  logic [20:0] src_base_q, state_base_q, dst_base_q;
   logic [12:0] length_q;
   logic [12:0] source_beats_q;
   logic [12:0] source_last_beat_q;

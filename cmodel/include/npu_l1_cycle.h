@@ -8,7 +8,7 @@
 extern "C" {
 #endif
 
-#define NPU_L1_CYCLE_BYTES (1024u * 1024u)
+#define NPU_L1_CYCLE_BYTES (2u * 1024u * 1024u)
 #define NPU_L1_CYCLE_WORD_BYTES 8u
 #define NPU_L1_CYCLE_WORDS \
     (NPU_L1_CYCLE_BYTES / NPU_L1_CYCLE_WORD_BYTES)
@@ -221,7 +221,7 @@ typedef struct {
 } npu_l1_cycle_t;
 
 /*
- * The caller owns the 1 MiB data array and one status byte per 64-bit word.
+ * The caller owns the 2 MiB data array and one status byte per 64-bit word.
  * No heap allocation is performed by this model.
  */
 int npu_l1_cycle_init(npu_l1_cycle_t *controller,

@@ -14,12 +14,12 @@ module npu_complex_fp32_mac_stream (
   input  logic          task_valid_i,
   output logic          task_ready_o,
   input  logic          desc_valid_i,
-  input  logic [19:0]   src0_base_i,
-  input  logic [19:0]   src1_base_i,
-  input  logic [19:0]   row_scale_base_i,
-  input  logic [19:0]   dst_base_i,
-  input  logic [19:0]   row_stride_i,
-  input  logic [19:0]   src1_row_stride_i,
+  input  logic [20:0]   src0_base_i,
+  input  logic [20:0]   src1_base_i,
+  input  logic [20:0]   row_scale_base_i,
+  input  logic [20:0]   dst_base_i,
+  input  logic [20:0]   row_stride_i,
+  input  logic [20:0]   src1_row_stride_i,
   input  logic [8:0]    length_i,
   input  logic [5:0]    rows_i,
   input  logic          src0_i32_i,
@@ -34,12 +34,12 @@ module npu_complex_fp32_mac_stream (
   output logic [63:0]   done_progress_o,
 
   output logic          write_intent_o,
-  output logic [19:0]   write_intent_addr_o,
+  output logic [20:0]   write_intent_addr_o,
 
   output logic          l1_req_valid_o,
   input  logic          l1_req_ready_i,
   output logic          l1_req_write_o,
-  output logic [19:0]   l1_req_addr_o,
+  output logic [20:0]   l1_req_addr_o,
   output logic [63:0]   l1_req_wdata_o,
   output logic [7:0]    l1_req_wstrb_o,
   input  logic          l1_rsp_valid_i,
@@ -86,9 +86,9 @@ module npu_complex_fp32_mac_stream (
   } state_t;
 
   state_t state_q;
-  logic [19:0] src0_row_base_q, src1_row_base_q;
-  logic [19:0] row_scale_row_base_q, dst_row_base_q;
-  logic [19:0] row_stride_q, src1_row_stride_q;
+  logic [20:0] src0_row_base_q, src1_row_base_q;
+  logic [20:0] row_scale_row_base_q, dst_row_base_q;
+  logic [20:0] row_stride_q, src1_row_stride_q;
   logic length_odd_q;
   logic [5:0] rows_q;
   logic [7:0] blocks_per_row_q;
@@ -111,9 +111,9 @@ module npu_complex_fp32_mac_stream (
   logic [2:0] slot_issue_q [0:3];
   logic [3:0] slot_received_q [0:3];
   logic [63:0] slot_data_q [0:3][0:3];
-  logic [19:0] slot_addr_q [0:3][0:3];
+  logic [20:0] slot_addr_q [0:3][0:3];
   logic [63:0] slot_product_q [0:3];
-  logic [19:0] slot_dst_q [0:3];
+  logic [20:0] slot_dst_q [0:3];
   logic [1:0] slot_count_q [0:3];
 
   wire task_start = task_valid_i && task_ready_o;
@@ -143,7 +143,7 @@ module npu_complex_fp32_mac_stream (
   logic read_valid;
   logic [1:0] read_slot;
   logic [1:0] read_stream;
-  logic [19:0] read_addr;
+  logic [20:0] read_addr;
   always_comb begin
     read_valid = 1'b0;
     read_slot = 2'd0;
@@ -162,14 +162,14 @@ module npu_complex_fp32_mac_stream (
   end
 
   logic out_s_valid, out_s_ready, out_m_valid, out_m_ready;
-  logic [93:0] out_s_data, out_m_data;
+  logic [94:0] out_s_data, out_m_data;
   logic out_empty_after;
   wire [63:0] out_data = out_m_data[63:0];
   wire [7:0] out_strb = out_m_data[71:64];
-  wire [19:0] out_addr = out_m_data[91:72];
-  wire [1:0] out_count = out_m_data[93:92];
+  wire [20:0] out_addr = out_m_data[92:72];
+  wire [1:0] out_count = out_m_data[94:93];
 
-  npu_sync_fifo #(.WIDTH(94), .DEPTH(4)) u_output_fifo (
+  npu_sync_fifo #(.WIDTH(95), .DEPTH(4)) u_output_fifo (
     .clk_i(clk_i),
     .reset_n(reset_n),
     .clear_i(task_start),
@@ -183,15 +183,15 @@ module npu_complex_fp32_mac_stream (
   );
 
   logic tag_s_valid, tag_s_ready, tag_m_valid, tag_m_ready;
-  logic [26:0] tag_s_data, tag_m_data;
+  logic [27:0] tag_s_data, tag_m_data;
   logic tag_empty_after;
-  wire [19:0] tag_addr = tag_m_data[26:7];
+  wire [20:0] tag_addr = tag_m_data[27:7];
   wire tag_is_write = tag_m_data[6];
   wire [1:0] tag_count = tag_m_data[5:4];
   wire [1:0] tag_slot = tag_m_data[3:2];
   wire [1:0] tag_stream = tag_m_data[1:0];
 
-  npu_sync_fifo #(.WIDTH(27), .DEPTH(8)) u_request_tag_fifo (
+  npu_sync_fifo #(.WIDTH(28), .DEPTH(8)) u_request_tag_fifo (
     .clk_i(clk_i),
     .reset_n(reset_n),
     .clear_i(task_start),
@@ -259,7 +259,7 @@ module npu_complex_fp32_mac_stream (
   assign fma0_req_valid_o = fma_source_valid && fma_pair_ready;
   assign fma1_req_valid_o = fma_source_valid && fma_pair_ready;
   wire [21:0] common_s_tag = {
-    slot_count_q[ready_slot], slot_dst_q[ready_slot]
+    (slot_count_q[ready_slot] == 2), slot_dst_q[ready_slot]
   };
   wire [22:0] final_tag = {1'b1, common_s_tag};
   assign fma0_req_a_o = ready_slot_is_second
@@ -293,9 +293,9 @@ module npu_complex_fp32_mac_stream (
   assign out_s_valid = fma_output_valid && fma_output_final &&
                        fma_tags_match && !error_q;
   assign out_s_data = {
-    fma0_rsp_tag_i[21:20],
-    fma0_rsp_tag_i[19:0],
-    fma0_rsp_tag_i[21:20] == 2'd2 ? 8'hff : 8'h0f,
+    fma0_rsp_tag_i[21] ? 2'd2 : 2'd1,
+    fma0_rsp_tag_i[20:0],
+    fma0_rsp_tag_i[21] ? 8'hff : 8'h0f,
     fma1_rsp_result_i,
     fma0_rsp_result_i
   };
@@ -502,7 +502,7 @@ module npu_complex_fp32_mac_stream (
             !fma_tags_match && !error_q) begin
           error_q <= 1'b1;
           status_q <= NPU_STATUS_BAD_DESC;
-          fault_addr_q <= {28'd0, fma0_rsp_tag_i[19:0]};
+          fault_addr_q <= {28'd0, fma0_rsp_tag_i[20:0]};
         end
 
         // Once every accepted L1 request has returned, an error may complete

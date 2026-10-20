@@ -1,6 +1,6 @@
 `timescale 1ns/1ps
 
-module tb_npu_reconfigurable_matrix_vector_array;
+module tb_npu_reconfigurable_matrix_vector_array #(parameter int PHYSICAL_PE_COUNT = 16);
   import npu_engine_pkg::*;
 
   localparam logic [1:0] TOPOLOGY_4X4  = 2'd0;
@@ -46,7 +46,7 @@ module tb_npu_reconfigurable_matrix_vector_array;
   longint signed expected [0:15];
   longint signed expected_context [0:15][0:15];
 
-  npu_reconfigurable_matrix_vector_array dut (
+  npu_reconfigurable_matrix_vector_array #(.PHYSICAL_PE_COUNT(PHYSICAL_PE_COUNT)) dut (
     .clk_i(clk),
     .reset_n(reset_n),
     .config_valid_i(config_valid),
@@ -531,9 +531,9 @@ module tb_npu_reconfigurable_matrix_vector_array;
     if ($bits(dut.g_pe[0].u_pe.operand_a_i) != 64 ||
         $bits(dut.g_pe[0].u_pe.operand_b_i) != 32 ||
         $bits(dut.g_pe[0].u_pe.group_pair01_q) != 68 ||
-        $bits(dut.g_pe[0].u_pe.contribution_comb) != 48 ||
-        $bits(dut.g_pe[0].u_pe.active_contribution) != 48 ||
-        $bits(dut.g_pe[0].u_pe.lane_accum_sum) != 48 ||
+        $bits(dut.g_pe[0].u_pe.contribution_comb) != (PHYSICAL_PE_COUNT == 16 ? 64 : 48) ||
+        $bits(dut.g_pe[0].u_pe.active_contribution) != (PHYSICAL_PE_COUNT == 16 ? 64 : 48) ||
+        $bits(dut.g_pe[0].u_pe.lane_accum_sum) != (PHYSICAL_PE_COUNT == 16 ? 64 : 48) ||
         $bits(dut.g_pe[0].u_pe.accum_o) != 48 ||
         $bits(dut.accums_o) != 768)
       $fatal(1, "Integrated Matrix shared-width contract changed");

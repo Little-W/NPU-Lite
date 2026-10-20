@@ -19,7 +19,7 @@ module npu_vector_engine #(
   output logic          l1_req_valid_o,
   input  logic          l1_req_ready_i,
   output logic          l1_req_write_o,
-  output logic [19:0]   l1_req_addr_o,
+  output logic [20:0]   l1_req_addr_o,
   output logic [63:0]   l1_req_wdata_o,
   output logic [7:0]    l1_req_wstrb_o,
   input  logic          l1_rsp_valid_i,
@@ -29,8 +29,8 @@ module npu_vector_engine #(
 
   output logic          fast_pair_req_valid_o,
   input  logic          fast_pair_req_ready_i,
-  output logic [19:0]   fast_pair_src0_addr_o,
-  output logic [19:0]   fast_pair_src1_addr_o,
+  output logic [20:0]   fast_pair_src0_addr_o,
+  output logic [20:0]   fast_pair_src1_addr_o,
   input  logic          fast_pair_src0_rsp_valid_i,
   output logic          fast_pair_src0_rsp_ready_o,
   input  logic [63:0]   fast_pair_src0_rsp_rdata_i,
@@ -65,7 +65,7 @@ module npu_vector_engine #(
 
   logic          ctrl_l1_req_valid;
   logic          ctrl_l1_req_write;
-  logic [19:0]   ctrl_l1_req_addr;
+  logic [20:0]   ctrl_l1_req_addr;
   logic          ctrl_l1_rsp_ready;
   logic [3:0]    dp_l1_capture_select;
   logic          dp_l1_capture_valid;

@@ -110,7 +110,7 @@ module npu_complex_control_math_step (
                     begin begin rsp_o.math_action_d = MA_SRC1_I2F; rsp_o.write_mask.math_action_q = 1'b1; end rsp_o.state_d = ST_MATH_REQ; end
 
                   default:
-                    begin rsp_o.status_d = NPU_STATUS_BAD_DESC; rsp_o.fault_addr_d = {27'd0, req_i.current_dst_addr_q}; rsp_o.state_d = ST_DONE; end
+                    begin rsp_o.status_d = NPU_STATUS_BAD_DESC; rsp_o.fault_addr_d = {26'd0, req_i.current_dst_addr_q}; rsp_o.state_d = ST_DONE; end
                 endcase
               end
 
@@ -327,7 +327,7 @@ module npu_complex_control_math_step (
               end
 
               default:
-                begin rsp_o.status_d = NPU_STATUS_BAD_DESC; rsp_o.fault_addr_d = {27'd0, req_i.current_dst_addr_q}; rsp_o.state_d = ST_DONE; end
+                begin rsp_o.status_d = NPU_STATUS_BAD_DESC; rsp_o.fault_addr_d = {26'd0, req_i.current_dst_addr_q}; rsp_o.state_d = ST_DONE; end
             endcase
           end
 
@@ -390,13 +390,13 @@ module npu_complex_control_math_step (
                 (output_overflow || req_i.f2i_exceptional) &&
                 req_i.f2i_overflow_mode_q == 1) begin
               rsp_o.status_d = NPU_STATUS_NUMERIC_EXCEPTION;
-              rsp_o.fault_addr_d = {27'd0, req_i.f2i_dst_addr_q};
+              rsp_o.fault_addr_d = {26'd0, req_i.f2i_dst_addr_q};
               rsp_o.state_d = ST_DONE;
             end else if (crosses_beat(
                        req_i.f2i_dst_addr_q[2:0], req_i.f2i_dst_dtype_q
                      )) begin
               rsp_o.status_d = NPU_STATUS_ADDR_FAULT;
-              rsp_o.fault_addr_d = {27'd0, req_i.f2i_dst_addr_q};
+              rsp_o.fault_addr_d = {26'd0, req_i.f2i_dst_addr_q};
               rsp_o.state_d = ST_DONE;
             end else begin
               rsp_o.state_d = ST_WRITE_REQ;
@@ -408,7 +408,7 @@ module npu_complex_control_math_step (
           if (req_i.qact_lut_build_index_q == 8'hff) begin
             begin rsp_o.qact_lut_build_active_d = 1'b0; rsp_o.write_mask.qact_lut_build_active_q = 1'b1; end
             begin rsp_o.qact_lut_cache_valid_d = 1'b1; rsp_o.write_mask.qact_lut_cache_valid_q = 1'b1; end
-            begin rsp_o.qact_lut_cache_params_addr_d = req_i.desc_fields.qparams_base[19:0]; rsp_o.write_mask.qact_lut_cache_params_addr_q = 1'b1; end
+            begin rsp_o.qact_lut_cache_params_addr_d = req_i.desc_fields.qparams_base[20:0]; rsp_o.write_mask.qact_lut_cache_params_addr_q = 1'b1; end
             for (int index = 0; index < 7; index++)
               begin rsp_o.qact_lut_cache_key_d[index] = $signed(req_i.qparam_q[index]); rsp_o.write_mask.qact_lut_cache_key_q[index] = 1'b1; end
             rsp_o.state_d = ST_ROW_INIT;

@@ -294,7 +294,7 @@ typedef struct {
 } npu_single_core_cycle_t;
 
 /*
- * The functional model and L1 controller must use the same 1 MiB byte array.
+ * The functional model and L1 controller must use the same 2 MiB byte array.
  * The caller also owns the ECC array and all four trace workspaces.
  * mif_soc_config supplies the system physical address range. LSC can
  * subsequently update that range while the core is idle.

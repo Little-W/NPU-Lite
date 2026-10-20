@@ -157,7 +157,10 @@ int npu_drv_set_base(npu_driver_t *driver,
             return NPU_DRV_ERANGE;
         }
     } else if (npu_drv_l1_address_register(register_offset)) {
-        if (address > NPU_DRV_L1_ADDR_MAX) {
+        /* LIMIT 为排他上限，可等于物理容量；BASE 必须是有效字节地址。 */
+        const uint64_t maximum = register_offset == NPU_DRV_REG_PARAM_L1_LIMIT
+            ? NPU_DRV_L1BUF_BYTES : NPU_DRV_L1_ADDR_MAX;
+        if (address > maximum) {
             return NPU_DRV_ERANGE;
         }
     } else {

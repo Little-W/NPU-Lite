@@ -51,7 +51,7 @@ module npu_matrix_group_requant_final_step #(parameter bit DIRECT_RESULT_BYPASS 
             rsp_o.column_q = 0;
             rsp_o.shift_second_q = 1'b0;
             rsp_o.mem_write_q = 0;
-            rsp_o.mem_addr_q = {req_i.shift_addr[19:3],3'd0};
+            rsp_o.mem_addr_q = {req_i.shift_addr[20:3],3'd0};
             rsp_o.mem_resume_q = FIN_SHIFT;
             rsp_o.state_q = MEM_REQ;
           end

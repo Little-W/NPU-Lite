@@ -13,11 +13,11 @@ module npu_matrix_direct_l1_interface (
   input  logic quant_profile_prefetch_active_i,
   input  logic a_cache_quant_prefetch_active_i,
   input  logic [1:0] dtype_i,
-  input  logic [19:0] a_panel_addr_i,
-  input  logic [19:0] a_tile_base_i,
-  input  logic [19:0] b_tile_base_i,
-  input  logic [19:0] c_tile_base_i,
-  input  logic [19:0] requant_addr_i,
+  input  logic [20:0] a_panel_addr_i,
+  input  logic [20:0] a_tile_base_i,
+  input  logic [20:0] b_tile_base_i,
+  input  logic [20:0] c_tile_base_i,
+  input  logic [20:0] requant_addr_i,
   input  logic [19:0] awq_profile_record_bytes_i,
   input  logic [14:0] group_count_i,
   input  logic [14:0] request_group_i,
@@ -51,9 +51,9 @@ module npu_matrix_direct_l1_interface (
   output logic panel_req_b_only_o,
   output logic panel_req_compact_a_o,
   output logic [1:0] panel_req_dtype_o,
-  output logic [19:0] panel_req_a_base_o,
-  output logic [19:0] panel_req_b_base_o,
-  output logic [19:0] panel_req_c_base_o,
+  output logic [20:0] panel_req_a_base_o,
+  output logic [20:0] panel_req_b_base_o,
+  output logic [20:0] panel_req_c_base_o,
   output logic [14:0] panel_req_group_o,
   output logic [2:0] panel_req_pair_o,
   output logic [1023:0] panel_req_wdata_o,
@@ -61,7 +61,7 @@ module npu_matrix_direct_l1_interface (
   output logic operand_load_valid_o,
   output logic l1_req_valid_o,
   output logic l1_req_write_o,
-  output logic [19:0] l1_req_addr_o,
+  output logic [20:0] l1_req_addr_o,
   output logic [63:0] l1_req_wdata_o,
   output logic [7:0] l1_req_wstrb_o,
   output logic l1_rsp_ready_o,
@@ -72,7 +72,7 @@ module npu_matrix_direct_l1_interface (
   output logic [8:0] a_cache_read_index_o,
   output logic a_cache_profile_prefetch_o,
   output logic a_cache_load_active_o,
-  output logic [19:0] a_cache_load_base_o
+  output logic [20:0] a_cache_load_base_o
 );
   import npu_engine_pkg::*;
   import npu_matrix_direct_array_pkg::*;

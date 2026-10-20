@@ -14,10 +14,10 @@ module npu_complex_rope_stream (
 
   input  logic          task_valid_i,
   output logic          task_ready_o,
-  input  logic [19:0]   src0_base_i,
-  input  logic [19:0]   src1_base_i,
-  input  logic [19:0]   dst_base_i,
-  input  logic [19:0]   row_stride_i,
+  input  logic [20:0]   src0_base_i,
+  input  logic [20:0]   src1_base_i,
+  input  logic [20:0]   dst_base_i,
+  input  logic [20:0]   row_stride_i,
   input  logic [8:0]    length_i,
   input  logic [5:0]    rows_i,
 
@@ -29,12 +29,12 @@ module npu_complex_rope_stream (
   output logic [1:0]    numeric_saturations_o,
 
   output logic          write_intent_o,
-  output logic [19:0]   write_intent_addr_o,
+  output logic [20:0]   write_intent_addr_o,
 
   output logic          l1_req_valid_o,
   input  logic          l1_req_ready_i,
   output logic          l1_req_write_o,
-  output logic [19:0]   l1_req_addr_o,
+  output logic [20:0]   l1_req_addr_o,
   output logic [63:0]   l1_req_wdata_o,
   output logic [7:0]    l1_req_wstrb_o,
   input  logic          l1_rsp_valid_i,
@@ -56,8 +56,8 @@ module npu_complex_rope_stream (
   } state_t;
 
   state_t state_q;
-  logic [19:0] src0_row_base_q, src1_row_base_q, dst_row_base_q;
-  logic [19:0] row_stride_q;
+  logic [20:0] src0_row_base_q, src1_row_base_q, dst_row_base_q;
+  logic [20:0] row_stride_q;
   logic [8:0]  length_q;
   logic [5:0]  rows_q;
   logic [5:0]  blocks_per_row_q;
@@ -76,9 +76,9 @@ module npu_complex_rope_stream (
   logic [2:0] slot_issue_q [0:1];
   logic [3:0] slot_received_q [0:1];
   logic [63:0] slot_data_q [0:1][0:3];
-  logic [19:0] slot_addr_q [0:1][0:3];
-  logic [19:0] slot_dst0_q [0:1];
-  logic [19:0] slot_dst1_q [0:1];
+  logic [20:0] slot_addr_q [0:1][0:3];
+  logic [20:0] slot_dst0_q [0:1];
+  logic [20:0] slot_dst1_q [0:1];
 
   logic compute_active_q;
   logic compute_slot_q;
@@ -102,7 +102,7 @@ module npu_complex_rope_stream (
   logic read_valid;
   logic read_slot;
   logic [1:0] read_stream;
-  logic [19:0] read_addr;
+  logic [20:0] read_addr;
   always_comb begin
     read_valid = 1'b0;
     read_slot = 1'b0;
@@ -124,15 +124,15 @@ module npu_complex_rope_stream (
 
   /* Completed four-pair blocks wait here as two packed writes. */
   logic out_s_valid, out_s_ready, out_m_valid, out_m_ready;
-  logic [167:0] out_s_data, out_m_data;
+  logic [169:0] out_s_data, out_m_data;
   logic out_empty_after;
   wire [63:0] out_data0 = out_m_data[63:0];
   wire [63:0] out_data1 = out_m_data[127:64];
-  wire [19:0] out_addr0 = out_m_data[147:128];
-  wire [19:0] out_addr1 = out_m_data[167:148];
+  wire [20:0] out_addr0 = out_m_data[148:128];
+  wire [20:0] out_addr1 = out_m_data[169:149];
   logic out_write_second_q;
 
-  npu_sync_fifo #(.WIDTH(168), .DEPTH(4), .REGISTER_STORAGE(1'b1))
+  npu_sync_fifo #(.WIDTH(170), .DEPTH(4), .REGISTER_STORAGE(1'b1))
   u_output_fifo (
     .clk_i(clk_i),
     .reset_n(reset_n),
@@ -148,14 +148,14 @@ module npu_complex_rope_stream (
 
   /* One tag follows every accepted L1 request until its ordered response. */
   logic tag_s_valid, tag_s_ready, tag_m_valid, tag_m_ready;
-  logic [23:0] tag_s_data, tag_m_data;
+  logic [24:0] tag_s_data, tag_m_data;
   logic tag_empty_after;
   wire tag_is_write = tag_m_data[3];
   wire tag_slot = tag_m_data[2];
   wire [1:0] tag_stream = tag_m_data[1:0];
-  wire [19:0] tag_addr = tag_m_data[23:4];
+  wire [20:0] tag_addr = tag_m_data[24:4];
 
-  npu_sync_fifo #(.WIDTH(24), .DEPTH(4)) u_request_tag_fifo (
+  npu_sync_fifo #(.WIDTH(25), .DEPTH(4)) u_request_tag_fifo (
     .clk_i(clk_i),
     .reset_n(reset_n),
     .clear_i(task_start),
@@ -207,7 +207,7 @@ module npu_complex_rope_stream (
   logic rope_m_valid, rope_m_ready;
   logic [1:0] rope_saturated;
   logic signed [15:0] rope_y0, rope_y1;
-  logic [19:0] rope_m_dst0, rope_m_dst1;
+  logic [20:0] rope_m_dst0, rope_m_dst1;
   wire [1:0] result_lane = rope_m_dst0[2:1];
   wire rope_result_tag_valid = !rope_m_dst0[0] &&
       rope_m_dst1[2:0] == rope_m_dst0[2:0];
@@ -219,9 +219,9 @@ module npu_complex_rope_stream (
   wire [63:0] compute_x1 = slot_data_q[compute_slot_q][1];
   wire [63:0] compute_cos = slot_data_q[compute_slot_q][2];
   wire [63:0] compute_sin = slot_data_q[compute_slot_q][3];
-  wire [19:0] compute_dst0 = slot_dst0_q[compute_slot_q] +
+  wire [20:0] compute_dst0 = slot_dst0_q[compute_slot_q] +
                              {17'd0, compute_lane_q, 1'b0};
-  wire [19:0] compute_dst1 = slot_dst1_q[compute_slot_q] +
+  wire [20:0] compute_dst1 = slot_dst1_q[compute_slot_q] +
                              {17'd0, compute_lane_q, 1'b0};
 
   always_comb begin
@@ -233,8 +233,8 @@ module npu_complex_rope_stream (
   assign out_s_valid = rope_m_valid && !error_q &&
       rope_result_tag_valid && result_lane == 2'd3;
   assign out_s_data = {
-    {rope_m_dst1[19:3], 3'b000},
-    {rope_m_dst0[19:3], 3'b000},
+    {rope_m_dst1[20:3], 3'b000},
+    {rope_m_dst0[20:3], 3'b000},
     pack1_next,
     pack0_next
   };

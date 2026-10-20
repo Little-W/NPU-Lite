@@ -7,7 +7,7 @@ module npu_inline_desc_decode (
   input  logic [47:0]   work_base_i,
   input  logic [47:0]   output_base_i,
   input  logic [47:0]   kv_base_i,
-  input  logic [19:0]   param_l1_base_i,
+  input  logic [20:0]   param_l1_base_i,
   output logic           valid_o,
   output logic [3:0]     engine_o,
   output logic [7:0]     opcode_o,
@@ -74,7 +74,7 @@ module npu_inline_desc_decode (
   wire [31:0] direct_k = predecode.direct_k;
   wire [31:0] direct_group_count = predecode.direct_group_count;
   wire [9:0] direct_requant_profile = predecode.direct_requant_profile;
-  wire [20:0] direct_requant_addr = predecode.direct_requant_addr;
+  wire [21:0] direct_requant_addr = predecode.direct_requant_addr;
   wire [8:0] gather_block_count = predecode.gather_block_count;
   wire [12:0] gather_block_bytes = predecode.gather_block_bytes;
   wire [20:0] gather_total_bytes = predecode.gather_total_bytes;
@@ -557,10 +557,10 @@ module npu_inline_desc_decode (
           (!payload[5] || src_dtype == NPU_DTYPE_INT8) &&
           (!direct_compact_requant || payload[2]) &&
           (direct_requant_profile == 10'd0 ||
-           (!direct_requant_addr[20] &&
-            direct_requant_addr[19:0] <=
-              (direct_ultra_compact_requant ? 20'hfffc0 :
-               direct_compact_requant ? 20'hfff80 : 20'hfff40))) &&
+           (!direct_requant_addr[21] &&
+            direct_requant_addr[20:0] <=
+              (direct_ultra_compact_requant ? 21'h1fffc0 :
+               direct_compact_requant ? 21'h1fff80 : 21'h1fff40))) &&
           (!payload[2] || direct_m == 32'd1) &&
           (!payload[4] ||
            (payload[3] && payload[2] && direct_m == 32'd1 &&
@@ -580,7 +580,7 @@ module npu_inline_desc_decode (
         desc_flat_o[128 +: 64] = lref14_addr(payload[65:52]);
         desc_flat_o[256 +: 64] = lref14_addr(payload[51:38]);
         desc_flat_o[384 +: 64] = direct_requant_profile == 10'd0
-          ? 64'd0 : {44'd0, direct_requant_addr[19:0]};
+          ? 64'd0 : {44'd0, direct_requant_addr[20:0]};
         desc_flat_o[448 +: 32] = numeric_cfg;
         desc_flat_o[16'h40 * 8 +: 32] = direct_m;
         desc_flat_o[16'h44 * 8 +: 32] = direct_n;

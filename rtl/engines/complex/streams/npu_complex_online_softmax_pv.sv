@@ -19,9 +19,9 @@ module npu_complex_online_softmax_pv #(
   input  logic          task_valid_i,
   output logic          task_ready_o,
   input  logic          desc_valid_i,
-  input  logic [19:0]   src0_base_i,
-  input  logic [19:0]   src1_base_i,
-  input  logic [19:0]   dst_base_i,
+  input  logic [20:0]   src0_base_i,
+  input  logic [20:0]   src1_base_i,
+  input  logic [20:0]   dst_base_i,
   input  logic [7:0]    length_i,
   input  logic [7:0]    valid_length_i,
   input  logic [1:0]    stats_mode_i,
@@ -52,11 +52,11 @@ module npu_complex_online_softmax_pv #(
   output logic [47:0]   done_fault_addr_o,
   output logic [63:0]   done_progress_o,
   output logic          write_intent_o,
-  output logic [19:0]   write_intent_addr_o,
+  output logic [20:0]   write_intent_addr_o,
   output logic          l1_req_valid_o,
   input  logic          l1_req_ready_i,
   output logic          l1_req_write_o,
-  output logic [19:0]   l1_req_addr_o,
+  output logic [20:0]   l1_req_addr_o,
   output logic [63:0]   l1_req_wdata_o,
   output logic [7:0]    l1_req_wstrb_o,
   input  logic          l1_rsp_valid_i,
@@ -115,7 +115,7 @@ module npu_complex_online_softmax_pv #(
   // 实际参与归约的元素数，尾部 padding 不进入 Softmax/PV。
   logic [7:0] valid_length_q, index_q;
   logic [5:0] lane_q;
-  logic [19:0] src0_base_q, src1_base_q, dst_base_q;
+  logic [20:0] src0_base_q, src1_base_q, dst_base_q;
   logic [31:0] running_max_q, running_sum_q, merged_max_q, chunk_max_q;
   logic signed [15:0] chunk_max_i16_q;
   logic [31:0] chunk_max_value_q;
@@ -156,17 +156,17 @@ module npu_complex_online_softmax_pv #(
   logic [7:0] score_cache_base_q;
   logic num_cache_valid_q;
   logic [63:0] num_cache_word_q;
-  logic [16:0] num_cache_beat_q;
+  logic [17:0] num_cache_beat_q;
   // A numerator walk starts at state+16 and advances four bytes per retired
   // element. Keeping its physical address registered removes two base/offset
   // adders from cache-hit -> request-valid -> L1 queue feedback.
-  logic [19:0] num_read_addr_q;
+  logic [20:0] num_read_addr_q;
   logic [31:0] cache_response_value_q;
   logic [7:0] status_q;
   logic [47:0] fault_addr_q;
   logic [63:0] progress_q;
   logic [31:0] write_value_q;
-  logic [19:0] write_addr_q;
+  logic [20:0] write_addr_q;
 
   logic [3:0] math_operation;
   logic [31:0] math_operand0, math_operand1;
@@ -272,7 +272,7 @@ module npu_complex_online_softmax_pv #(
           {2'd0,score_exponent_q},1'b0)
       : (cache_score_byte_offset[2]
           ? score_cache_word_q[63:32] : score_cache_word_q[31:0]);
-  wire [19:0] read_addr =
+  wire [20:0] read_addr =
       (read_kind_q == RD_SCORE || read_kind_q == RD_LANE_SCORE ||
        read_kind_q == RD_SUM_SCORE)
         ? (int16_mode_q
@@ -295,7 +295,7 @@ module npu_complex_online_softmax_pv #(
   wire read_response_event = (state_q == ST_READ_RSP &&
       (cache_response_q || response_fire)) || value_response_event;
   wire num_cache_hit = num_cache_valid_q && num_read_kind &&
-      num_cache_beat_q == read_addr[19:3];
+      num_cache_beat_q == read_addr[20:3];
   wire request_cache_hit = score_cache_hit || num_cache_hit;
   wire [31:0] response_raw_value = response_byte_offset_q[2] ? l1_rsp_rdata_i[63:32] :
                                                          l1_rsp_rdata_i[31:0];
@@ -447,8 +447,8 @@ module npu_complex_online_softmax_pv #(
                           state_q == ST_WRITE_REQ ||
                           (value_prefetch_q && value_stage_q == VALUE_REQ);
   assign l1_req_write_o = state_q == ST_WRITE_REQ;
-  assign l1_req_addr_o = state_q == ST_WRITE_REQ ? {write_addr_q[19:3], 3'b000} :
-                         {read_addr[19:3], 3'b000};
+  assign l1_req_addr_o = state_q == ST_WRITE_REQ ? {write_addr_q[20:3], 3'b000} :
+                         {read_addr[20:3], 3'b000};
   assign l1_req_wdata_o = write_addr_q[2] ? {write_value_q, 32'd0} :
                                                    {32'd0, write_value_q};
   assign l1_req_wstrb_o = state_q == ST_WRITE_REQ
@@ -681,7 +681,7 @@ module npu_complex_online_softmax_pv #(
             end
             if (num_read_kind) begin
               num_cache_word_q <= l1_rsp_rdata_i;
-              num_cache_beat_q <= read_addr[19:3];
+              num_cache_beat_q <= read_addr[20:3];
               num_cache_valid_q <= 1'b1;
             end
           end

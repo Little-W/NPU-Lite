@@ -1,7 +1,7 @@
 # XCVU13P full-SoC Vivado acceptance
 
 This flow synthesizes the complete `npu_rv64_soc_top` CPU/NPU integration for
-`xcvu13p-fhgb2104-2-i` (`XCVU13P-2FHGB2104I`), using the external-DDR AXI interface and a 1 MiB NPU L1 by
+`xcvu13p-fhgb2104-2-i` (`XCVU13P-2FHGB2104I`), using the external-DDR AXI interface and a 2 MiB NPU L1 by
 default.
 It excludes the behavioral DDR timing model, which is a simulation model, and
 keeps the external DDR master ports observable at the SoC boundary.
@@ -33,13 +33,13 @@ BRAM and timing margin must be reserved for those components.
 Run from this directory with Vivado 2024.2:
 
 ```sh
-make synth TARGET_CLK_MHZ=100 JOBS=2 \
+make synth TARGET_CLK_MHZ=200 JOBS=2 \
   VIVADO=/opt/Xilinx/Vivado/2024.2/bin/vivado \
   SOC_NPU_PROFILE=generic \
-  BUILD_DIR="$PWD/../../.work/vivado_soc_xcvu13p-fhgb2104-2-i_100mhz"
+  BUILD_DIR="$PWD/../../.work/vivado_soc_xcvu13p-fhgb2104-2-i_200mhz"
 ```
 
-Execute builds on `ua437-tcp-relay`. `TARGET_CLK_MHZ` defaults to 100 for the
+Execute builds on `ua437-tcp-relay`. `TARGET_CLK_MHZ` defaults to 200 for the
 current deployment target and generates a 10 ns clock **before** synthesis.
 Use `TARGET_CLK_MHZ=120` explicitly for historical comparisons. The default
 build directory includes the selected part and frequency to keep reports distinct.
@@ -149,12 +149,12 @@ applies its clock XDC before synthesis. The default profiles keep the generic
 instruction set. Run these commands on the remote build machine:
 
 ```sh
-TARGET_CLK_MHZ=125 SYNTH_DIRECTIVE=AreaOptimized_high \
+TARGET_CLK_MHZ=200 SYNTH_DIRECTIVE=AreaOptimized_high \
   /opt/Xilinx/Vivado/2024.2/bin/vivado -mode batch -source \
   soc/vivado/run_matrix_vector_ooc_xc7a200t.tcl \
   -tclargs .work/matrix_ooc_125mhz_area 2 1 1 0
 
-TARGET_CLK_MHZ=125 SYNTH_DIRECTIVE=Default \
+TARGET_CLK_MHZ=200 SYNTH_DIRECTIVE=Default \
   /opt/Xilinx/Vivado/2024.2/bin/vivado -mode batch -source \
   soc/vivado/run_complex_ooc_xc7a200t.tcl \
   -tclargs .work/complex_ooc_125mhz 2 generic

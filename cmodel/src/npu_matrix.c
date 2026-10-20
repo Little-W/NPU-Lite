@@ -3456,9 +3456,7 @@ static npu_status_t npu_matrix_validate(const npu_model_t *model,
            desc->a.dtype == NPU_DTYPE_INT8 &&
            desc->b.dtype == NPU_DTYPE_INT4)) ||
         !((desc->a.dtype == NPU_DTYPE_INT8) ||
-          (desc->a.dtype == NPU_DTYPE_INT16) ||
-          (opcode == NPU_MATRIX_DIRECT_GEMM &&
-           desc->a.dtype == NPU_DTYPE_INT4))) {
+          (desc->a.dtype == NPU_DTYPE_INT16))) {
         return NPU_STATUS_DTYPE_UNSUPPORTED;
     }
     if (opcode == NPU_MATRIX_DIRECT_GEMM) {

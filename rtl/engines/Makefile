@@ -8,6 +8,8 @@ export TMP := $(TEMP_ROOT)
 export TEMP := $(TEMP_ROOT)
 VFLAGS := --binary --timing -Wall --Wno-fatal --Wno-UNUSEDPARAM \
 	--timescale 1ns/1ps
+MATRIX_PHYSICAL_PE_COUNT ?= 16
+MATRIX_L1_BASE_OFFSET ?= 0
 COMPLEX_PLUSARGS ?=
 DIRECT_ARRAY_PLUSARGS ?=
 MATRIX_DIRECT_ARRAY_W4A8_PROFILE ?= 0
@@ -293,6 +295,7 @@ matrix:
 matrix-array-context:
 	mkdir -p $(OBJ_ROOT)/matrix-array-context
 	$(VERILATOR) $(VFLAGS) --assert --top-module tb_npu_reconfigurable_matrix_vector_array \
+		-GPHYSICAL_PE_COUNT=$(MATRIX_PHYSICAL_PE_COUNT) \
 		--Mdir $(OBJ_ROOT)/matrix-array-context \
 		$(PKG) ../common/npu_sync_sdp_ram.sv ../common/npu_sync_fifo.sv \
 		matrix/array/npu_matrix_base_mul4x8.sv matrix/array/npu_matrix_segmented_adder64.sv \
@@ -304,6 +307,7 @@ matrix-direct-array:
 	mkdir -p $(OBJ_ROOT)/matrix-direct-array
 	iverilog -g2012 -s tb_npu_matrix_direct_array_engine \
 		-Ptb_npu_matrix_direct_array_engine.W4A8_PROFILE=$(MATRIX_DIRECT_ARRAY_W4A8_PROFILE) \
+		-Ptb_npu_matrix_direct_array_engine.PHYSICAL_PE_COUNT=$(MATRIX_PHYSICAL_PE_COUNT) \
 		-o $(OBJ_ROOT)/matrix-direct-array/tb_npu_matrix_direct_array_engine.vvp \
 		$(PKG) \
 		../common/npu_sync_sdp_ram.sv \
@@ -337,6 +341,8 @@ matrix-direct-array-verilator:
 	$(VERILATOR) $(VFLAGS) --assert -CFLAGS "-O3" \
 		--top-module tb_npu_matrix_direct_array_engine \
 		-GW4A8_PROFILE=$(MATRIX_DIRECT_ARRAY_W4A8_PROFILE) \
+		-GPHYSICAL_PE_COUNT=$(MATRIX_PHYSICAL_PE_COUNT) \
+		-GL1_BASE_OFFSET=$(MATRIX_L1_BASE_OFFSET) \
 		--Mdir $(OBJ_ROOT)/matrix-direct-array-verilator \
 		$(PKG) ../common/npu_sync_sdp_ram.sv ../common/npu_sync_fifo.sv \
 		matrix/array/npu_matrix_base_mul4x8.sv matrix/array/npu_matrix_segmented_adder64.sv \
@@ -414,12 +420,13 @@ matrix-group-requant-scale-align:
 matrix-group-requant-exec:
 	mkdir -p $(OBJ_ROOT)/matrix-group-requant-exec
 	$(VERILATOR) $(VFLAGS) --top-module tb_npu_matrix_group_requant_engine \
+		-GL1_BASE_OFFSET=$(MATRIX_L1_BASE_OFFSET) \
 		--Mdir $(OBJ_ROOT)/matrix-group-requant-exec \
 		../npu_rtl_pkg.sv $(PKG) \
 		../control/frontend/npu_inline_desc_decode_pkg.sv \
 		../control/frontend/npu_inline_complex_desc_decode.sv \
 		../control/frontend/npu_inline_desc_decode.sv \
-		$(MATRIX_SRCS) tb/npu_pipelined_memory_model.sv tb/tb_npu_matrix_group_requant_engine.sv
+		$(MATRIX_SRCS) ../control/system/npu_numeric_monitor.sv tb/npu_pipelined_memory_model.sv tb/tb_npu_matrix_group_requant_engine.sv
 	$(OBJ_ROOT)/matrix-group-requant-exec/Vtb_npu_matrix_group_requant_engine
 
 matrix-group-requant-final-stream: matrix-group-requant-exec

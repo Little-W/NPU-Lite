@@ -249,7 +249,7 @@ def _mqr4_artifact_contract(group_size: int) -> bytes:
         MQR4_ARTIFACT_BYTES,
         MQR4_REQUIRED_FLAGS,
         group_size,
-        1 << 20,
+        2 << 20,
         1,  # IEEE-754 binary32 source words.
         1,  # Direct signed W4 panels.
         1,  # Dynamic INT16 output plus binary32 scale.

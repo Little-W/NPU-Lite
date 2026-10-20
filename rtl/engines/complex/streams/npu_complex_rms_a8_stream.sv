@@ -23,11 +23,11 @@ module npu_complex_rms_a8_stream #(
   input  logic          task_valid_i,
   output logic          task_ready_o,
   input  logic          desc_valid_i,
-  input  logic [19:0]   src_base_i,
-  input  logic [19:0]   gamma_base_i,
-  input  logic [19:0]   state_base_i,
-  input  logic [19:0]   qparams_base_i,
-  input  logic [19:0]   dst_base_i,
+  input  logic [20:0]   src_base_i,
+  input  logic [20:0]   gamma_base_i,
+  input  logic [20:0]   state_base_i,
+  input  logic [20:0]   qparams_base_i,
+  input  logic [20:0]   dst_base_i,
   input  logic [12:0]   length_i,
 
   output logic          done_valid_o,
@@ -39,7 +39,7 @@ module npu_complex_rms_a8_stream #(
   output logic          l1_req_valid_o,
   input  logic          l1_req_ready_i,
   output logic          l1_req_write_o,
-  output logic [19:0]   l1_req_addr_o,
+  output logic [20:0]   l1_req_addr_o,
   output logic [63:0]   l1_req_wdata_o,
   output logic [7:0]    l1_req_wstrb_o,
   input  logic          l1_rsp_valid_i,
@@ -67,8 +67,8 @@ module npu_complex_rms_a8_stream #(
   import npu_complex_rms_a8_pkg::*;
 
   state_t state_q;
-  logic [19:0] src_base_q, gamma_base_q, state_base_q;
-  logic [19:0] qparams_base_q, dst_base_q;
+  logic [20:0] src_base_q, gamma_base_q, state_base_q;
+  logic [20:0] qparams_base_q, dst_base_q;
   logic [12:0] length_q, group_count_q;
   logic [31:0] flags_q, total_tiles_q, clipping_q;
   logic [31:0] input_scale_q, gamma_scale_q, epsilon_q, output_scale_q;
@@ -596,7 +596,7 @@ module npu_complex_rms_a8_stream #(
     endcase
   end
 
-  task automatic fail_memory(input logic [19:0] address);
+  task automatic fail_memory(input logic [20:0] address);
     begin
       status_q <= memory_status_to_task(l1_rsp_status_i);
       fault_addr_q <= {28'd0, address};

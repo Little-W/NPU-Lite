@@ -113,23 +113,23 @@ module npu_complex_descriptor_validation #(
                    !(req_i.opcode == NPU_COMPLEX_NORM &&
                      layer_norm_mode))
             begin rsp_o.fail = 1'b1; rsp_o.status = NPU_STATUS_BAD_DESC; rsp_o.fault_addr = 48'd0; end
-          else if (req_i.desc.src0_base[63:20] != 0 || req_i.desc.dst_base[63:20] != 0 ||
+          else if (req_i.desc.src0_base[63:21] != 0 || req_i.desc.dst_base[63:21] != 0 ||
                    ((req_i.opcode == NPU_COMPLEX_ADD_RESCALE ||
                      req_i.opcode == NPU_COMPLEX_MUL_RESCALE ||
                      req_i.opcode == NPU_COMPLEX_NORM ||
                      req_i.opcode == NPU_COMPLEX_ROPE) &&
-                    req_i.desc.src1_base[63:20] != 0) ||
+                    req_i.desc.src1_base[63:21] != 0) ||
                    (req_i.opcode == NPU_COMPLEX_NORM &&
-                    layer_norm_mode && req_i.desc.src2_base[63:20] != 0) ||
-                   (req_i.desc.mask_mode == 1 && req_i.desc.mask_base[63:20] != 0) ||
+                    layer_norm_mode && req_i.desc.src2_base[63:21] != 0) ||
+                   (req_i.desc.mask_mode == 1 && req_i.desc.mask_base[63:21] != 0) ||
                    (req_i.desc.mask_mode == 3 &&
-                    req_i.desc.valid_length_base[63:20] != 0) ||
-                   (qparam_mode && req_i.desc.qparams_base[63:20] != 0) ||
+                    req_i.desc.valid_length_base[63:21] != 0) ||
+                   (qparam_mode && req_i.desc.qparams_base[63:21] != 0) ||
                    req_i.desc.aux0_addr_high != 0 || req_i.desc.aux1_addr_high != 0)
             begin rsp_o.fail = 1'b1; rsp_o.status = NPU_STATUS_ADDR_FAULT; rsp_o.fault_addr = 48'd0; end
           else if (qparam_mode &&
                    (req_i.desc.qparams_base[5:0] != 0 ||
-                    req_i.desc.qparams_base[19:0] > 20'hfffc0))
+                    req_i.desc.qparams_base[20:0] > 21'h1fffc0))
             begin rsp_o.fail = 1'b1; rsp_o.status = NPU_STATUS_ADDR_FAULT; rsp_o.fault_addr = req_i.desc.qparams_base[47:0]; end
           else if ((!qparam_mode && req_i.desc.qparams_base != 0) ||
                    (!qadd_mode && !qmul_mode && req_i.desc.src1_broadcast != 0))
@@ -146,10 +146,10 @@ module npu_complex_descriptor_validation #(
                     req_i.desc.src2_row_stride_high) ||
                    (generic_softmax_mode &&
                     req_i.desc.mask_mode == 1 &&
-                    |req_i.desc.mask_row_stride[31:20]) ||
+                    |req_i.desc.mask_row_stride[31:21]) ||
                    (generic_softmax_mode &&
                     req_i.desc.mask_mode == 3 &&
-                    |req_i.desc.valid_length_stride[31:20]))
+                    |req_i.desc.valid_length_stride[31:21]))
             begin rsp_o.fail = 1'b1; rsp_o.status = NPU_STATUS_ADDR_FAULT; rsp_o.fault_addr = 48'd0; end
           else if (!length_fits_l1(req_i.desc.length, src0_dtype) ||
                    !length_fits_l1(req_i.desc.length, dst_dtype) ||

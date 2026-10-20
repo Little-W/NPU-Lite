@@ -17,6 +17,22 @@ module npu_matrix_result_tile_store #(
   output logic prepared_o,
   output logic [511:0] low_o,high_o,raw_partial_o
 );
+  // 16-PE 阵列可逐拍退休。16 项 BRAM FIFO 吸收最多一整行 tile 的突发，
+  // 后端仍以每 bank 单写口排空 1×16 的四相写入，避免覆盖尚未写完的载荷。
+  localparam int CAPTURE_W=8+16*RESULT_BITS;
+  logic capture_ready, queued_valid, queued_ready;
+  logic [CAPTURE_W-1:0] queued_payload;
+  wire queued_take=queued_valid && queued_ready;
+  wire [1:0] queued_topology=queued_payload[CAPTURE_W-1-:2];
+  wire [3:0] queued_a=queued_payload[CAPTURE_W-3-:4];
+  wire [1:0] queued_b=queued_payload[16*RESULT_BITS+:2];
+  npu_sync_fifo #(.WIDTH(CAPTURE_W),.DEPTH(16)) u_capture_fifo (
+    .clk_i(clk_i),.reset_n(reset_n),.clear_i(invalidate_output_i),
+    .s_valid_i(capture_valid_i),.s_ready_o(capture_ready),
+    .s_data_i({topology_i,capture_a_group_i,capture_b_group_i,capture_data_i}),
+    .m_valid_o(queued_valid),.m_ready_i(queued_ready),.m_data_o(queued_payload),
+    .empty_after_o()
+  );
   logic write_active_q;
   logic [1:0] write_phase_q,write_last_q,write_topology_q;
   logic [3:0] write_a_q;
@@ -36,7 +52,8 @@ module npu_matrix_result_tile_store #(
   wire write_last = write_phase_q == write_last_q;
   wire read_request = read_active_q && read_issue_q < 3'd4 && !invalidate_output_i;
   wire [3:0] read_address = {read_issue_q[1:0],pair_q[2:1]};
-  assign capture_pending_o = write_active_q;
+  assign capture_pending_o = write_active_q || queued_valid;
+  assign queued_ready = !write_active_q || write_last;
   assign prepared_o = prepared_q;
 
   // 首两行的少量旁路寄存保留实时 raw/compact 输出，不为量化重排增加准备周期。
@@ -110,7 +127,8 @@ module npu_matrix_result_tile_store #(
     end
   end
 
-  always_ff @(posedge clk_i)if(capture_valid_i)write_payload_q<=capture_data_i;
+  always_ff @(posedge clk_i)if(queued_take)
+    write_payload_q<=queued_payload[0+:16*RESULT_BITS];
   always_ff @(posedge clk_i or negedge reset_n)begin
     if(!reset_n)begin
       write_active_q<=0;write_phase_q<=0;write_last_q<=0;
@@ -121,10 +139,12 @@ module npu_matrix_result_tile_store #(
         if(write_last)write_active_q<=0;
         else write_phase_q<=write_phase_q+1'b1;
       end
+      if(queued_take)begin
+        write_active_q<=queued_topology!=2'd3;write_phase_q<=0;
+        write_last_q<=queued_topology==2'd2 ? 2'd3 : queued_topology==2'd1 ? 2'd1 : 2'd0;
+        write_topology_q<=queued_topology;write_a_q<=queued_a;write_b_q<=queued_b;
+      end
       if(capture_valid_i)begin
-        write_active_q<=topology_i!=2'd3;write_phase_q<=0;
-        write_last_q<=topology_i==2'd2 ? 2'd3 : topology_i==2'd1 ? 2'd1 : 2'd0;
-        write_topology_q<=topology_i;write_a_q<=capture_a_group_i;write_b_q<=capture_b_group_i;
         for(integer row=0;row<2;row++)begin
           for(integer col=0;col<16;col++)begin
             if(topology_i==2'd0 && capture_a_group_i==0 && 2'(col/4)==capture_b_group_i)
@@ -164,15 +184,15 @@ module npu_matrix_result_tile_store #(
       if(read_pending_q)begin
         if(read_tag_q==2'd3)begin read_active_q<=0;prepared_q<=1;end
       end
-      if(prepare_i && !read_active_q && !write_active_q && !prepared_q)begin
+      if(prepare_i && !read_active_q && !capture_pending_o && !prepared_q)begin
         read_active_q<=1;prepared_q<=0;read_issue_q<=0;pair_q<=pair_i;
       end
     end
   end
 `ifndef SYNTHESIS
   always @(posedge clk_i)if(reset_n)begin
-    if(capture_valid_i && write_active_q && !write_last)
-      $fatal(1,"result BRAM capture overwrote pending payload");
+    if(capture_valid_i && !capture_ready)
+      $fatal(1,"result capture FIFO overflow");
     if(capture_valid_i && read_active_q && !invalidate_output_i)
       $fatal(1,"result BRAM capture overlapped prepared output read");
   end

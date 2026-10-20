@@ -608,10 +608,10 @@ def encode_aref(
     address = tensor_addr(tensor, location)
     space = str(tensor.get("space", "l1")).lower()
     if space == "l1":
-        if address > 0x0FFFFF:
+        if address > 0x1FFFFF:
             raise fail(
                 f"{location}.addr",
-                "L1 AREF uses a byte address within 1024 KiB",
+                "L1 AREF uses a byte address within 2048 KiB",
             )
         return address
     if space != "ddr":
@@ -1113,13 +1113,52 @@ def encode_dma_payload(
         # row stride is encoded in 16-byte units; zero preserves the legacy
         # contiguous-row ABI.  This lets a transpose consume strided L1 data
         # directly, without an intermediate PACK command.
+        source_row_bytes = columns * (DTYPE_BITS[source_dtype] // 8)
+        source_stride = fields.get("src_stride_bytes", 0)
+        if source_stride is None:
+            source_stride = 0
+        if isinstance(source_stride, list):
+            if len(source_stride) != 2 or source_stride[1] != 0:
+                raise fail(
+                    f"{location}.src_stride_bytes",
+                    "rank-2 stride must be [row_bytes, 0]",
+                )
+            source_stride = parse_int(
+                source_stride[0],
+                f"{location}.src_stride_bytes[0]",
+                0,
+                0xFFFFFFFF,
+            )
+            # A row stride equal to the packed row width is the legacy
+            # contiguous layout and is encoded as zero in TRANSPOSE_2D.
+            if source_stride == source_row_bytes:
+                source_stride = 0
         src_stride_bytes = parse_int(
-            fields.get("src_stride_bytes", 0),
+            source_stride,
             f"{location}.src_stride_bytes",
             0,
             63 * 16,
         )
-        source_row_bytes = columns * (DTYPE_BITS[source_dtype] // 8)
+        destination_stride = fields.get("dst_stride_bytes")
+        if destination_stride is not None:
+            destination_row_bytes = rows * (DTYPE_BITS[destination_dtype] // 8)
+            if isinstance(destination_stride, list):
+                if len(destination_stride) != 2 or destination_stride[1] != 0:
+                    raise fail(
+                        f"{location}.dst_stride_bytes",
+                        "rank-2 stride must be [row_bytes, 0]",
+                    )
+                destination_stride = destination_stride[0]
+            if parse_int(
+                destination_stride,
+                f"{location}.dst_stride_bytes",
+                0,
+                0xFFFFFFFF,
+            ) != destination_row_bytes:
+                raise fail(
+                    f"{location}.dst_stride_bytes",
+                    "TRANSPOSE_2D writes contiguous transposed rows only",
+                )
         if src_stride_bytes != 0:
             if src_stride_bytes % 16:
                 raise fail(
@@ -1267,7 +1306,7 @@ def encode_mqr4_descriptor(
             raise fail(f"{location}.{role}.dtype", f"must use {dtype}")
     if str(roles["source"].get("space", "l1")).lower() != "l1" or \
             str(roles["activation_codes"].get("space", "l1")).lower() != "l1":
-        raise fail(location, "source and activation_codes must reside in the 1 MiB L1")
+        raise fail(location, "source and activation_codes must reside in the 2 MiB L1")
     n = parse_int(fields.get("n"), f"{location}.n", 1, 1 << 20)
     k = parse_int(fields.get("k"), f"{location}.k", 256, 4864)
     if k % 128:
@@ -1309,26 +1348,26 @@ def encode_mqr4_descriptor(
             )
         if any(str(tensor.get("space", "l1")).lower() != "l1"
                for tensor in roles.values() if tensor):
-            raise fail(location, "descriptor v2 requires every Matrix operand in the 1 MiB L1")
+            raise fail(location, "descriptor v2 requires every Matrix operand in the 2 MiB L1")
         for role, tensor in roles.items():
             if not tensor:
                 continue
             address = tensor_addr(tensor, f"{location}.{role}")
             size = parse_int(
                 tensor["region_bytes"], f"{location}.{role}.region_bytes",
-                1, 1 << 20,
+                1, 1 << 21,
             )
-            if address == 0 or address + size > (1 << 20):
+            if address == 0 or address + size > (1 << 21):
                 raise fail(
                     f"{location}.{role}.addr",
-                    "operand region must fit in the 1 MiB L1",
+                    "operand region must fit in the 2 MiB L1",
                 )
         first = fields.get("first_tile", False)
         last = fields.get("last_tile", False)
         if not isinstance(first, bool) or not isinstance(last, bool):
             raise fail(location, "first_tile and last_tile must be true or false")
         total_tiles = parse_int(
-            fields.get("total_tiles"), f"{location}.total_tiles", 1, (1 << 20)
+            fields.get("total_tiles"), f"{location}.total_tiles", 1, (1 << 21)
         )
         if total_tiles != (n + 15) // 16:
             raise fail(f"{location}.total_tiles", "must equal ceil(N/16)")
@@ -1373,7 +1412,7 @@ def encode_mqr4_descriptor(
         for role, minimum in minimums.items():
             actual = parse_int(
                 roles[role]["region_bytes"],
-                f"{location}.{role}.region_bytes", 1, 1 << 20,
+                f"{location}.{role}.region_bytes", 1, 1 << 21,
             )
             if actual < minimum:
                 raise fail(
@@ -2035,7 +2074,7 @@ def encode_dynamic_a8_descriptor(
         if tensor_dtype(tensor, dtype, f"{location}.{name}") != dtype:
             raise fail(f"{location}.{name}.dtype", f"must use {dtype}")
         if str(tensor.get("space", "l1")).lower() != "l1":
-            raise fail(f"{location}.{name}.space", "must reside in the 1 MiB L1")
+            raise fail(f"{location}.{name}.space", "must reside in the 2 MiB L1")
     length = parse_int(fields.get("length"), f"{location}.length", 1, 4864)
     rows = parse_int(fields.get("rows", 1), f"{location}.rows", 1, 1)
     del rows
@@ -2044,14 +2083,14 @@ def encode_dynamic_a8_descriptor(
     destination_addr = tensor_addr(destination, f"{location}.dst")
     source_bytes = parse_int(
         source.get("region_bytes"), f"{location}.src0.region_bytes",
-        length * (1 if source_dtype == "int8" else 4), (1 << 20),
+        length * (1 if source_dtype == "int8" else 4), (1 << 21),
     )
     state_bytes = parse_int(
-        state.get("region_bytes"), f"{location}.src1.region_bytes", 64, (1 << 20),
+        state.get("region_bytes"), f"{location}.src1.region_bytes", 64, (1 << 21),
     )
     destination_bytes = parse_int(
         destination.get("region_bytes"), f"{location}.dst.region_bytes",
-        length, (1 << 20),
+        length, (1 << 21),
     )
     source_span = length * (1 if source_dtype == "int8" else 4)
     if source_bytes < source_span or state_bytes < 64 or destination_bytes < length:
@@ -2063,8 +2102,8 @@ def encode_dynamic_a8_descriptor(
         ("src1", state_addr, 64),
         ("dst", destination_addr, length),
     ):
-        if address == 0 or address + size > (1 << 20):
-            raise fail(f"{location}.{name}.addr", "operand must fit in the 1 MiB L1")
+        if address == 0 or address + size > (1 << 21):
+            raise fail(f"{location}.{name}.addr", "operand must fit in the 2 MiB L1")
     descriptor_addr = parse_int(
         fields.get("descriptor_addr"), f"{location}.descriptor_addr",
         0, AXI_ADDR_LIMIT - 256,
@@ -2188,7 +2227,7 @@ def encode_rms_a8_descriptor(
         if tensor_dtype(tensor, dtype, f"{location}.{name}") != dtype:
             raise fail(f"{location}.{name}.dtype", f"must use {dtype}")
         if str(tensor.get("space", "l1")).lower() != "l1":
-            raise fail(f"{location}.{name}.space", "must reside in the 1 MiB L1")
+            raise fail(f"{location}.{name}.space", "must reside in the 2 MiB L1")
 
     length = parse_int(fields.get("length"), f"{location}.length", 1, 4864)
     rows = parse_int(fields.get("rows", 1), f"{location}.rows", 1, 1)
@@ -2210,12 +2249,12 @@ def encode_rms_a8_descriptor(
     for name, tensor, address, span in regions:
         region_bytes = parse_int(
             tensor.get("region_bytes"), f"{location}.{name}.region_bytes",
-            span, (1 << 20),
+            span, (1 << 21),
         )
         if region_bytes < span:
             raise fail(f"{location}.{name}.region_bytes", "is smaller than the operand")
-        if address == 0 or address + span > (1 << 20):
-            raise fail(f"{location}.{name}.addr", "operand must fit in the 1 MiB L1")
+        if address == 0 or address + span > (1 << 21):
+            raise fail(f"{location}.{name}.addr", "operand must fit in the 2 MiB L1")
     if state_addr % 64:
         raise fail(f"{location}.src2.addr", "M4TS state must be 64-byte aligned")
     if qparams_addr % 64:

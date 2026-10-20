@@ -23,3 +23,5 @@
 量化方法报告的图表数据与脚本保存在 [_assets/llm_quantization_method](_assets/llm_quantization_method/README.md)，原始测量文本和校验值保存在 [量化报告证据索引](logs/LLM量化报告证据索引.md)。历史SoC/OOC/CPU数据只适用于所列配置，不能代替最新源码的完整验收。
 
 - [CPU、CModel 与 RTL 的硬件数值合同](CPU与CModel硬件数值合同.md)：动态 A8、静态 W 因子、全行 RMSNorm、FP32 SiLU 与 32K RoPE 表的精确执行规则。
+
+- [VU13P 200 MHz NPU 扩容设计](VU13P_200MHz_NPU扩容设计.md)：2 MiB L1、可配置 PE、指令地址能力与 1.5 TOPS / 10 tokens/s 的后续结构要求。

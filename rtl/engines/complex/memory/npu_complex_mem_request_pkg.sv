@@ -6,27 +6,27 @@ package npu_complex_mem_request_pkg;
     logic lut_preload;
     logic lut_preload_outstanding;
     // 参数表首地址、SiLU LUT 基址及当前 32-bit LUT word 序号。
-    logic [19:0] qparam_addr;
-    logic [19:0] lut_table_addr;
+    logic [20:0] qparam_addr;
+    logic [20:0] lut_table_addr;
     logic [5:0] lut_word;
     // 普通标量访存地址与元素类型，由 controller 的地址游标提供。
     logic vlen_req;
-    logic [19:0] vlen_addr;
+    logic [20:0] vlen_addr;
     logic mask_req;
-    logic [19:0] mask_addr;
+    logic [20:0] mask_addr;
     // 源操作数请求携带各自 dtype，目标请求携带打包后的 lane 数据。
     logic src0_req;
-    logic [19:0] src0_addr;
+    logic [20:0] src0_addr;
     logic [1:0] src0_dtype;
     logic src1_req;
-    logic [19:0] src1_addr;
+    logic [20:0] src1_addr;
     logic [1:0] src1_dtype;
     logic src2_req;
-    logic [19:0] src2_addr;
+    logic [20:0] src2_addr;
     logic [1:0] src2_dtype;
-    // dst_addr[20] 表示 INT4 半字配对缓存状态；defer 时本拍不写 L1。
+    // dst_addr[21] 表示 INT4 半字配对缓存状态；defer 时本拍不写 L1。
     logic write_req;
-    logic [20:0] dst_addr;
+    logic [21:0] dst_addr;
     logic packed_int4_defer;
     logic packed_int4_dst;
     logic [1:0] dst_dtype;
@@ -43,7 +43,7 @@ package npu_complex_mem_request_pkg;
     logic valid;
     logic write;
     logic [2:0] kind;
-    logic [19:0] addr;
+    logic [20:0] addr;
     logic [1:0] dtype;
     logic signed [31:0] value;
     logic response_ready;

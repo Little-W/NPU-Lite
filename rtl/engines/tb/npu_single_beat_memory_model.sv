@@ -1,5 +1,5 @@
 module npu_single_beat_memory_model #(
-  parameter integer ADDR_W = 20,
+  parameter integer ADDR_W = 21,
   parameter integer MEM_BYTES = 4096,
   // Extra cycles from a request/response handshake to RVALID.  Defaults
   // preserve the original immediate-next-cycle model; DMA tests can model a

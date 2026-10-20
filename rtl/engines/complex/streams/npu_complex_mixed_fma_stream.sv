@@ -21,10 +21,10 @@ module npu_complex_mixed_fma_stream #(
   input  logic          output_fixed_i,
   input  logic [4:0]    input_fraction_bits_i,
   input  logic [4:0]    output_fraction_bits_i,
-  input  logic [19:0]   src0_base_i,
-  input  logic [19:0]   src1_base_i,
-  input  logic [19:0]   dst_base_i,
-  input  logic [19:0]   row_stride_i,
+  input  logic [20:0]   src0_base_i,
+  input  logic [20:0]   src1_base_i,
+  input  logic [20:0]   dst_base_i,
+  input  logic [20:0]   row_stride_i,
   input  logic [8:0]    length_i,
   input  logic [5:0]    rows_i,
   output logic          done_valid_o,
@@ -33,11 +33,11 @@ module npu_complex_mixed_fma_stream #(
   output logic [47:0]   done_fault_addr_o,
   output logic [63:0]   done_progress_o,
   output logic          write_intent_o,
-  output logic [19:0]   write_intent_addr_o,
+  output logic [20:0]   write_intent_addr_o,
   output logic          l1_req_valid_o,
   input  logic          l1_req_ready_i,
   output logic          l1_req_write_o,
-  output logic [19:0]   l1_req_addr_o,
+  output logic [20:0]   l1_req_addr_o,
   output logic [63:0]   l1_req_wdata_o,
   output logic [7:0]    l1_req_wstrb_o,
   input  logic          l1_rsp_valid_i,
@@ -46,7 +46,7 @@ module npu_complex_mixed_fma_stream #(
   input  logic [2:0]    l1_rsp_status_i,
   output logic          l1_write_req_valid_o,
   input  logic          l1_write_req_ready_i,
-  output logic [19:0]   l1_write_req_addr_o,
+  output logic [20:0]   l1_write_req_addr_o,
   output logic [63:0]   l1_write_req_wdata_o,
   output logic [7:0]    l1_write_req_wstrb_o,
   input  logic          l1_write_rsp_valid_i,
@@ -136,7 +136,7 @@ module npu_complex_mixed_fma_stream #(
   logic [33:0] quant_rounded_q;
   logic quant_pack_sign_q;
   logic [1:0] quant_pack_special_q;
-  logic [19:0] slot_read_addr_q [0:RESIDENT_SLOTS-1], slot_src1_q [0:RESIDENT_SLOTS-1], slot_dst_q [0:RESIDENT_SLOTS-1];
+  logic [20:0] slot_read_addr_q [0:RESIDENT_SLOTS-1], slot_src1_q [0:RESIDENT_SLOTS-1], slot_dst_q [0:RESIDENT_SLOTS-1];
   logic [3:0] slot_count_q [0:RESIDENT_SLOTS-1];
 
   wire task_start = task_valid_i && task_ready_o;
@@ -163,7 +163,7 @@ module npu_complex_mixed_fma_stream #(
   logic read_valid;
   logic [SLOT_BITS-1:0] read_slot;
   logic [2:0] read_stream;
-  logic [19:0] read_addr;
+  logic [20:0] read_addr;
   always_comb begin
     read_valid = 1'b0; read_slot = '0; read_stream = 3'd0;
     read_addr = 20'd0;
@@ -213,17 +213,17 @@ module npu_complex_mixed_fma_stream #(
   end
 
   logic read_req_queue_ready, read_req_queue_valid;
-  logic [22+SLOT_BITS:0] read_req_queue_data;
-  logic [22+SLOT_BITS:0] read_tag_s_data, read_tag_m_data;
+  logic [23+SLOT_BITS:0] read_req_queue_data;
+  logic [23+SLOT_BITS:0] read_tag_s_data, read_tag_m_data;
   logic read_tag_s_ready, read_tag_m_valid;
   logic write_req_queue_ready, write_req_queue_valid;
-  logic [94+SLOT_BITS:0] write_req_queue_data;
-  logic [22:0] write_tag_s_data, write_tag_m_data;
+  logic [95+SLOT_BITS:0] write_req_queue_data;
+  logic [23:0] write_tag_s_data, write_tag_m_data;
   logic write_tag_s_ready, write_tag_m_valid;
-  wire [19:0] read_tag_addr = read_tag_m_data[22+SLOT_BITS:SLOT_BITS+3];
+  wire [20:0] read_tag_addr = read_tag_m_data[23+SLOT_BITS:SLOT_BITS+3];
   wire [SLOT_BITS-1:0] read_tag_slot = read_tag_m_data[SLOT_BITS+2:3];
   wire [2:0] read_tag_stream = read_tag_m_data[2:0];
-  wire [19:0] write_tag_addr = write_tag_m_data[22:3];
+  wire [20:0] write_tag_addr = write_tag_m_data[23:3];
   wire [2:0] write_tag_count = write_tag_m_data[2:0];
   wire read_req_issue = state_q == ST_RUN && !error_q && read_valid;
   wire write_req_issue = state_q == ST_RUN && !error_q && write_valid;
@@ -237,7 +237,7 @@ module npu_complex_mixed_fma_stream #(
   // Request payload queues preserve address/data under L1 backpressure. Read
   // and write metadata retire independently, so a response on either client
   // never blocks the other direction.
-  npu_sync_fifo #(.WIDTH(23+SLOT_BITS), .DEPTH(2), .CUT_READY(1'b1)) u_read_req_fifo (
+  npu_sync_fifo #(.WIDTH(24+SLOT_BITS), .DEPTH(2), .CUT_READY(1'b1)) u_read_req_fifo (
     .clk_i(clk_i), .reset_n(reset_n), .clear_i(task_start),
     .s_valid_i(read_req_issue), .s_ready_o(read_req_queue_ready),
     .s_data_i({read_addr, read_slot, read_stream}),
@@ -245,7 +245,7 @@ module npu_complex_mixed_fma_stream #(
     .m_ready_i(l1_req_ready_i && read_tag_s_ready),
     .m_data_o(read_req_queue_data), .empty_after_o()
   );
-  npu_sync_fifo #(.WIDTH(95+SLOT_BITS), .DEPTH(2), .CUT_READY(1'b1)) u_write_req_fifo (
+  npu_sync_fifo #(.WIDTH(96+SLOT_BITS), .DEPTH(2), .CUT_READY(1'b1)) u_write_req_fifo (
     .clk_i(clk_i), .reset_n(reset_n), .clear_i(task_start),
     .s_valid_i(write_req_issue), .s_ready_o(write_req_queue_ready),
     .s_data_i({slot_dst_q[write_slot], slot_result_q[write_slot][write_second],
@@ -254,12 +254,12 @@ module npu_complex_mixed_fma_stream #(
     .m_ready_i(l1_write_req_ready_i && write_tag_s_ready),
     .m_data_o(write_req_queue_data), .empty_after_o()
   );
-  assign l1_req_addr_o = read_req_queue_data[22+SLOT_BITS:SLOT_BITS+3];
+  assign l1_req_addr_o = read_req_queue_data[23+SLOT_BITS:SLOT_BITS+3];
   assign l1_req_valid_o = read_req_queue_valid && read_tag_s_ready;
   assign l1_req_write_o = 1'b0;
   assign l1_req_wdata_o = 64'd0;
   assign l1_req_wstrb_o = 8'd0;
-  assign l1_write_req_addr_o = write_req_queue_data[94+SLOT_BITS:75+SLOT_BITS];
+  assign l1_write_req_addr_o = write_req_queue_data[95+SLOT_BITS:75+SLOT_BITS];
   assign l1_write_req_wdata_o = write_req_queue_data[74+SLOT_BITS:11+SLOT_BITS];
   assign l1_write_req_wstrb_o = write_req_queue_data[10+SLOT_BITS:3+SLOT_BITS];
   assign l1_write_req_valid_o = write_req_queue_valid && write_tag_s_ready;
@@ -269,19 +269,19 @@ module npu_complex_mixed_fma_stream #(
   assign l1_rsp_ready_o = read_tag_m_valid && !convert_operand;
   assign l1_write_rsp_ready_o = write_tag_m_valid;
   assign read_tag_s_data = read_req_queue_data;
-  assign write_tag_s_data = {write_req_queue_data[94+SLOT_BITS:75+SLOT_BITS],
+  assign write_tag_s_data = {write_req_queue_data[95+SLOT_BITS:75+SLOT_BITS],
                              write_req_queue_data[2:0]};
   // One L1 client can have three reserved responses plus two queued requests.
   // Eight tags cover that five-request maximum with power-of-two headroom.
   // 读响应可能与转换写 RAM 冲突；独立 credit 阻断响应到新请求的组合反馈。
-  npu_sync_fifo #(.WIDTH(23+SLOT_BITS), .DEPTH(8), .REGISTER_STORAGE(1'b1), .CUT_READY(1'b1)) u_read_tag_fifo (
+  npu_sync_fifo #(.WIDTH(24+SLOT_BITS), .DEPTH(8), .REGISTER_STORAGE(1'b1), .CUT_READY(1'b1)) u_read_tag_fifo (
     .clk_i(clk_i), .reset_n(reset_n), .clear_i(task_start),
     .s_valid_i(read_req_fire), .s_ready_o(read_tag_s_ready),
     .s_data_i(read_tag_s_data), .m_valid_o(read_tag_m_valid),
     .m_ready_i(read_response_fire), .m_data_o(read_tag_m_data),
     .empty_after_o()
   );
-  npu_sync_fifo #(.WIDTH(23), .DEPTH(8), .REGISTER_STORAGE(1'b1)) u_write_tag_fifo (
+  npu_sync_fifo #(.WIDTH(24), .DEPTH(8), .REGISTER_STORAGE(1'b1)) u_write_tag_fifo (
     .clk_i(clk_i), .reset_n(reset_n), .clear_i(task_start),
     .s_valid_i(write_req_fire), .s_ready_o(write_tag_s_ready),
     .s_data_i(write_tag_s_data), .m_valid_o(write_tag_m_valid),

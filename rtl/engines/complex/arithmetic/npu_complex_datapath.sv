@@ -8,8 +8,8 @@ module npu_complex_datapath (
   output logic                 mem_req_ready_o,
   input  logic                 mem_req_write_i,
   input  logic [2:0]           mem_req_kind_i,
-  input  logic [19:0]          mem_req_addr_i,
-  input  logic [50:0]          input_word_i,
+  input  logic [20:0]          mem_req_addr_i,
+  input  logic [53:0]          input_word_i,
   input  logic [1:0]           mem_req_dtype_i,
   input  logic signed [31:0]   mem_req_value_i,
   output logic                 mem_rsp_valid_o,
@@ -46,7 +46,7 @@ module npu_complex_datapath (
   output logic                 l1_req_valid_o,
   input  logic                 l1_req_ready_i,
   output logic                 l1_req_write_o,
-  output logic [19:0]          l1_req_addr_o,
+  output logic [20:0]          l1_req_addr_o,
   output logic [63:0]          l1_req_wdata_o,
   output logic [7:0]           l1_req_wstrb_o,
   input  logic                 l1_rsp_valid_i,
@@ -74,11 +74,11 @@ module npu_complex_datapath (
   // a read crossing an external write cannot refill a stale beat. Accepted
   // hits retain their original data until the consumer takes the response.
   logic [2:0] cache_valid_q, cache_hit_bits;
-  logic [16:0] cache_word_q [3];
+  logic [17:0] cache_word_q [3];
   logic [63:0] cache_data_q [3];
   logic pending_hit_q, pending_write_q;
   logic pending_cacheable_q;
-  logic [16:0] pending_word_q;
+  logic [17:0] pending_word_q;
   logic [63:0] memory_response_data;
   logic signed [63:0] loaded_element;
   wire cache_hit = |cache_hit_bits;
@@ -93,7 +93,7 @@ module npu_complex_datapath (
     assign cache_hit_bits[slot] = cache_valid_q[slot] && !mem_req_write_i
         && !external_write_hazard_i && !task_start_i
         && mem_req_kind_i == 3'(slot + 2)
-        && input_word_i[slot*17 +: 17] == cache_word_q[slot];
+        && input_word_i[slot*18 +: 18] == cache_word_q[slot];
     always_ff @(posedge clk_i) begin
       if (memory_response_accept && !response_hit && !pending_write_q
           && pending_cacheable_q && !external_write_hazard_i && !task_start_i
@@ -104,7 +104,7 @@ module npu_complex_datapath (
     end
   end
   always_ff @(posedge clk_i)
-    if (memory_request_accept) pending_word_q <= mem_req_addr_i[19:3];
+    if (memory_request_accept) pending_word_q <= mem_req_addr_i[20:3];
 
   assign mem_req_ready_o = !pending_valid_q && (cache_hit || l1_req_ready_i);
   // Cache hits are returned from the registered pending record on the next
@@ -137,7 +137,7 @@ module npu_complex_datapath (
 
   assign l1_req_valid_o = mem_req_valid_i && !pending_valid_q && !cache_hit;
   assign l1_req_write_o = mem_req_write_i;
-  assign l1_req_addr_o = {mem_req_addr_i[19:3], 3'b000};
+  assign l1_req_addr_o = {mem_req_addr_i[20:3], 3'b000};
   assign l1_req_wdata_o = mem_req_write_i ? store_element_data(
     64'd0, mem_req_value_i, mem_req_addr_i[2:0], mem_req_dtype_i
   ) : 64'd0;
@@ -192,7 +192,7 @@ module npu_complex_datapath (
             && mem_rsp_status_o == 0 && pending_kind_q == 3'(slot + 2))
           cache_valid_q[slot] <= 1'b1;
         if (memory_request_accept && mem_req_write_i
-            && mem_req_addr_i[19:3] == cache_word_q[slot])
+            && mem_req_addr_i[20:3] == cache_word_q[slot])
           cache_valid_q[slot] <= 1'b0;
       end
       if (task_start_i || external_write_hazard_i) begin

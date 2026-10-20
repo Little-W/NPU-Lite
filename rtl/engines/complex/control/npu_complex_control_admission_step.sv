@@ -145,14 +145,14 @@ module npu_complex_control_admission_step (
           // the row/address register enable cones.
           begin rsp_o.row_d = '0; rsp_o.write_mask.row_q = 1'b1; end
           begin rsp_o.col_d = '0; rsp_o.write_mask.col_q = 1'b1; end
-          begin rsp_o.src0_row_addr_d = {1'b0, req_i.desc_fields.src0_base[19:0]}; rsp_o.write_mask.src0_row_addr_q = 1'b1; end
-          begin rsp_o.src1_row_addr_d = {1'b0, req_i.desc_fields.src1_base[19:0]}; rsp_o.write_mask.src1_row_addr_q = 1'b1; end
-          begin rsp_o.src2_row_addr_d = {1'b0, req_i.desc_fields.src2_base[19:0]}; rsp_o.write_mask.src2_row_addr_q = 1'b1; end
-          begin rsp_o.dst_row_addr_d = {1'b0, req_i.desc_fields.dst_base[19:0]}; rsp_o.write_mask.dst_row_addr_q = 1'b1; end
-          begin rsp_o.mask_row_addr_d = {1'b0, req_i.desc_fields.mask_base[19:0]}; rsp_o.write_mask.mask_row_addr_q = 1'b1; end
-          begin rsp_o.valid_length_row_addr_d = {1'b0, req_i.desc_fields.valid_length_base[19:0]}; rsp_o.write_mask.valid_length_row_addr_q = 1'b1; end
+          begin rsp_o.src0_row_addr_d = {1'b0, req_i.desc_fields.src0_base[20:0]}; rsp_o.write_mask.src0_row_addr_q = 1'b1; end
+          begin rsp_o.src1_row_addr_d = {1'b0, req_i.desc_fields.src1_base[20:0]}; rsp_o.write_mask.src1_row_addr_q = 1'b1; end
+          begin rsp_o.src2_row_addr_d = {1'b0, req_i.desc_fields.src2_base[20:0]}; rsp_o.write_mask.src2_row_addr_q = 1'b1; end
+          begin rsp_o.dst_row_addr_d = {1'b0, req_i.desc_fields.dst_base[20:0]}; rsp_o.write_mask.dst_row_addr_q = 1'b1; end
+          begin rsp_o.mask_row_addr_d = {1'b0, req_i.desc_fields.mask_base[20:0]}; rsp_o.write_mask.mask_row_addr_q = 1'b1; end
+          begin rsp_o.valid_length_row_addr_d = {1'b0, req_i.desc_fields.valid_length_base[20:0]}; rsp_o.write_mask.valid_length_row_addr_q = 1'b1; end
           begin rsp_o.causal_query_position_d = req_i.desc_fields.query_position_base; rsp_o.write_mask.causal_query_position_q = 1'b1; end
-          begin rsp_o.stat_dst_addr_d = {1'b0, req_i.desc_fields.dst_base[19:0]}; rsp_o.write_mask.stat_dst_addr_q = 1'b1; end
+          begin rsp_o.stat_dst_addr_d = {1'b0, req_i.desc_fields.dst_base[20:0]}; rsp_o.write_mask.stat_dst_addr_q = 1'b1; end
           if (req_i.desc_q[16'hac * 8 + 3 +: 5] != 0 ||
                    req_i.desc_fields.slice_role > SLICE_OUTPUT_FINAL ||
                    (req_i.slice_mode && req_i.desc_fields.rows != 1) ||
@@ -181,7 +181,7 @@ module npu_complex_control_admission_step (
                        {req_i.src0_dtype, req_i.src1_dtype, req_i.src2_dtype, req_i.dst_dtype} ||
                      req_i.slice_argmax_fp32_q != req_i.internal_fp32_enable ||
                      req_i.slice_argmax_tiled_c_q != req_i.matrix_tiled_c_input ||
-                     req_i.slice_qparams_addr_q != req_i.desc_fields.qparams_base[19:0] ||
+                     req_i.slice_qparams_addr_q != req_i.desc_fields.qparams_base[20:0] ||
                      req_i.slice_role_phase != req_i.slice_phase_q)) ||
                    (req_i.slice_mode && !req_i.slice_active_q &&
                     req_i.slice_role_phase != SLICE_PHASE_REDUCE0))
@@ -228,7 +228,7 @@ module npu_complex_control_admission_step (
                 {req_i.src0_dtype, req_i.src1_dtype, req_i.src2_dtype, req_i.dst_dtype}; rsp_o.write_mask.slice_dtype_tuple_q = 1'b1; end
               begin rsp_o.slice_argmax_fp32_d = req_i.internal_fp32_enable; rsp_o.write_mask.slice_argmax_fp32_q = 1'b1; end
               begin rsp_o.slice_argmax_tiled_c_d = req_i.matrix_tiled_c_input; rsp_o.write_mask.slice_argmax_tiled_c_q = 1'b1; end
-              begin rsp_o.slice_qparams_addr_d = req_i.desc_fields.qparams_base[19:0]; rsp_o.write_mask.slice_qparams_addr_q = 1'b1; end
+              begin rsp_o.slice_qparams_addr_d = req_i.desc_fields.qparams_base[20:0]; rsp_o.write_mask.slice_qparams_addr_q = 1'b1; end
               begin rsp_o.slice_phase_d = SLICE_PHASE_REDUCE0; rsp_o.write_mask.slice_phase_q = 1'b1; end
               begin rsp_o.slice_total_count_d = 32'd0; rsp_o.write_mask.slice_total_count_q = 1'b1; end
               begin rsp_o.slice_phase_count_d = 32'd0; rsp_o.write_mask.slice_phase_count_q = 1'b1; end
@@ -237,19 +237,19 @@ module npu_complex_control_admission_step (
             end
             if (req_i.qparam_mode) begin
               begin rsp_o.qparam_index_d = 0; rsp_o.write_mask.qparam_index_q = 1'b1; end
-              begin rsp_o.qparam_addr_d = {1'b0, req_i.desc_fields.qparams_base[19:0]}; rsp_o.write_mask.qparam_addr_q = 1'b1; end
+              begin rsp_o.qparam_addr_d = {1'b0, req_i.desc_fields.qparams_base[20:0]}; rsp_o.write_mask.qparam_addr_q = 1'b1; end
               rsp_o.state_d = ST_QPARAM_REQ;
             end else begin
               begin rsp_o.row_d = 0; rsp_o.write_mask.row_q = 1'b1; end
       begin rsp_o.col_d = 0; rsp_o.write_mask.col_q = 1'b1; end
-      begin rsp_o.src0_row_addr_d = {1'b0, req_i.desc_fields.src0_base[19:0]}; rsp_o.write_mask.src0_row_addr_q = 1'b1; end
-      begin rsp_o.src1_row_addr_d = {1'b0, req_i.desc_fields.src1_base[19:0]}; rsp_o.write_mask.src1_row_addr_q = 1'b1; end
-      begin rsp_o.src2_row_addr_d = {1'b0, req_i.desc_fields.src2_base[19:0]}; rsp_o.write_mask.src2_row_addr_q = 1'b1; end
-      begin rsp_o.dst_row_addr_d = {1'b0, req_i.desc_fields.dst_base[19:0]}; rsp_o.write_mask.dst_row_addr_q = 1'b1; end
-      begin rsp_o.mask_row_addr_d = {1'b0, req_i.desc_fields.mask_base[19:0]}; rsp_o.write_mask.mask_row_addr_q = 1'b1; end
-      begin rsp_o.valid_length_row_addr_d = {1'b0, req_i.desc_fields.valid_length_base[19:0]}; rsp_o.write_mask.valid_length_row_addr_q = 1'b1; end
+      begin rsp_o.src0_row_addr_d = {1'b0, req_i.desc_fields.src0_base[20:0]}; rsp_o.write_mask.src0_row_addr_q = 1'b1; end
+      begin rsp_o.src1_row_addr_d = {1'b0, req_i.desc_fields.src1_base[20:0]}; rsp_o.write_mask.src1_row_addr_q = 1'b1; end
+      begin rsp_o.src2_row_addr_d = {1'b0, req_i.desc_fields.src2_base[20:0]}; rsp_o.write_mask.src2_row_addr_q = 1'b1; end
+      begin rsp_o.dst_row_addr_d = {1'b0, req_i.desc_fields.dst_base[20:0]}; rsp_o.write_mask.dst_row_addr_q = 1'b1; end
+      begin rsp_o.mask_row_addr_d = {1'b0, req_i.desc_fields.mask_base[20:0]}; rsp_o.write_mask.mask_row_addr_q = 1'b1; end
+      begin rsp_o.valid_length_row_addr_d = {1'b0, req_i.desc_fields.valid_length_base[20:0]}; rsp_o.write_mask.valid_length_row_addr_q = 1'b1; end
       begin rsp_o.causal_query_position_d = req_i.desc_fields.query_position_base; rsp_o.write_mask.causal_query_position_q = 1'b1; end
-      begin rsp_o.stat_dst_addr_d = {1'b0, req_i.desc_fields.dst_base[19:0]}; rsp_o.write_mask.stat_dst_addr_q = 1'b1; end
+      begin rsp_o.stat_dst_addr_d = {1'b0, req_i.desc_fields.dst_base[20:0]}; rsp_o.write_mask.stat_dst_addr_q = 1'b1; end
       rsp_o.state_d = ST_ROW_INIT;
             end
           end
@@ -262,7 +262,7 @@ module npu_complex_control_admission_step (
         ST_QPARAM_RSP:
           if (req_i.mem_rsp_valid_i) begin
             if (req_i.mem_rsp_status_i != 0)
-              begin rsp_o.status_d = memory_status_to_task(req_i.mem_rsp_status_i); rsp_o.fault_addr_d = {27'd0, req_i.qparam_addr_q}; rsp_o.state_d = ST_DONE; end
+              begin rsp_o.status_d = memory_status_to_task(req_i.mem_rsp_status_i); rsp_o.fault_addr_d = {26'd0, req_i.qparam_addr_q}; rsp_o.state_d = ST_DONE; end
             else begin
               begin rsp_o.qparam_d[req_i.qparam_index_q] = req_i.mem_rsp_element_i[31:0]; rsp_o.write_mask.qparam_q[req_i.qparam_index_q] = 1'b1; end
               if (req_i.qparam_index_q == 15)
@@ -281,19 +281,19 @@ module npu_complex_control_admission_step (
           // tree away from their D/reset pins.
           begin rsp_o.row_d = '0; rsp_o.write_mask.row_q = 1'b1; end
           begin rsp_o.col_d = '0; rsp_o.write_mask.col_q = 1'b1; end
-          begin rsp_o.src0_row_addr_d = {1'b0, req_i.desc_fields.src0_base[19:0]}; rsp_o.write_mask.src0_row_addr_q = 1'b1; end
-          begin rsp_o.src1_row_addr_d = {1'b0, req_i.desc_fields.src1_base[19:0]}; rsp_o.write_mask.src1_row_addr_q = 1'b1; end
-          begin rsp_o.src2_row_addr_d = {1'b0, req_i.desc_fields.src2_base[19:0]}; rsp_o.write_mask.src2_row_addr_q = 1'b1; end
-          begin rsp_o.dst_row_addr_d = {1'b0, req_i.desc_fields.dst_base[19:0]}; rsp_o.write_mask.dst_row_addr_q = 1'b1; end
-          begin rsp_o.mask_row_addr_d = {1'b0, req_i.desc_fields.mask_base[19:0]}; rsp_o.write_mask.mask_row_addr_q = 1'b1; end
-          begin rsp_o.valid_length_row_addr_d = {1'b0, req_i.desc_fields.valid_length_base[19:0]}; rsp_o.write_mask.valid_length_row_addr_q = 1'b1; end
+          begin rsp_o.src0_row_addr_d = {1'b0, req_i.desc_fields.src0_base[20:0]}; rsp_o.write_mask.src0_row_addr_q = 1'b1; end
+          begin rsp_o.src1_row_addr_d = {1'b0, req_i.desc_fields.src1_base[20:0]}; rsp_o.write_mask.src1_row_addr_q = 1'b1; end
+          begin rsp_o.src2_row_addr_d = {1'b0, req_i.desc_fields.src2_base[20:0]}; rsp_o.write_mask.src2_row_addr_q = 1'b1; end
+          begin rsp_o.dst_row_addr_d = {1'b0, req_i.desc_fields.dst_base[20:0]}; rsp_o.write_mask.dst_row_addr_q = 1'b1; end
+          begin rsp_o.mask_row_addr_d = {1'b0, req_i.desc_fields.mask_base[20:0]}; rsp_o.write_mask.mask_row_addr_q = 1'b1; end
+          begin rsp_o.valid_length_row_addr_d = {1'b0, req_i.desc_fields.valid_length_base[20:0]}; rsp_o.write_mask.valid_length_row_addr_q = 1'b1; end
           begin rsp_o.causal_query_position_d = req_i.desc_fields.query_position_base; rsp_o.write_mask.causal_query_position_q = 1'b1; end
-          begin rsp_o.stat_dst_addr_d = {1'b0, req_i.desc_fields.dst_base[19:0]}; rsp_o.write_mask.stat_dst_addr_q = 1'b1; end
+          begin rsp_o.stat_dst_addr_d = {1'b0, req_i.desc_fields.dst_base[20:0]}; rsp_o.write_mask.stat_dst_addr_q = 1'b1; end
           // Every format error in this state reports the QPARAM record base.
           // Preloading it is harmless on the valid path and removes the
           // large validation predicate from all 48 fault-address data bits.
           rsp_o.status_d = NPU_STATUS_BAD_DESC;
-          rsp_o.fault_addr_d = {28'd0, req_i.desc_fields.qparams_base[19:0]};
+          rsp_o.fault_addr_d = {28'd0, req_i.desc_fields.qparams_base[20:0]};
           // Preload the first QACT micro-operation independently of the
           // parameter-validity decision.  On an invalid descriptor this
           // value is unobservable because the command goes directly to
@@ -314,7 +314,7 @@ module npu_complex_control_admission_step (
                    req_i.qsoftmax_mode) begin
             if (req_i.qparam_validation_fail) begin
               rsp_o.status_d = NPU_STATUS_BAD_DESC;
-              rsp_o.fault_addr_d = {28'd0, req_i.desc_fields.qparams_base[19:0]};
+              rsp_o.fault_addr_d = {28'd0, req_i.desc_fields.qparams_base[20:0]};
               rsp_o.state_d = ST_DONE;
             end else if (req_i.qfp32_requant_mode) begin
               begin rsp_o.math_force_zero_d = 1'b0; rsp_o.write_mask.math_force_zero_q = 1'b1; end
@@ -328,7 +328,7 @@ module npu_complex_control_admission_step (
 
         ST_QPARAM_CHECK_ACT: begin
           rsp_o.status_d = NPU_STATUS_BAD_DESC;
-          rsp_o.fault_addr_d = {28'd0, req_i.desc_fields.qparams_base[19:0]};
+          rsp_o.fault_addr_d = {28'd0, req_i.desc_fields.qparams_base[20:0]};
           if (req_i.qparam_validation_fail)
             rsp_o.state_d = ST_DONE;
           else
@@ -369,7 +369,7 @@ module npu_complex_control_admission_step (
               rsp_o.state_d = ST_DONE;
             end else if (req_i.qact_lut_preload_word_q == 6'd63) begin
               begin rsp_o.qact_lut_cache_valid_d = 1'b1; rsp_o.write_mask.qact_lut_cache_valid_q = 1'b1; end
-              begin rsp_o.qact_lut_cache_params_addr_d = req_i.desc_fields.qparams_base[19:0]; rsp_o.write_mask.qact_lut_cache_params_addr_q = 1'b1; end
+              begin rsp_o.qact_lut_cache_params_addr_d = req_i.desc_fields.qparams_base[20:0]; rsp_o.write_mask.qact_lut_cache_params_addr_q = 1'b1; end
               for (int index = 0; index < 7; index++)
                 begin rsp_o.qact_lut_cache_key_d[index] = $signed(req_i.qparam_q[index]); rsp_o.write_mask.qact_lut_cache_key_q[index] = 1'b1; end
               rsp_o.state_d = ST_ROW_INIT;
@@ -385,9 +385,9 @@ module npu_complex_control_admission_step (
         // cycle.
         ST_QPARAM_CHECK_ADD: begin
           rsp_o.status_d = NPU_STATUS_BAD_DESC;
-          rsp_o.fault_addr_d = {28'd0, req_i.desc_fields.qparams_base[19:0]};
+          rsp_o.fault_addr_d = {28'd0, req_i.desc_fields.qparams_base[20:0]};
           if (req_i.qparam_validation_fail)
-            begin rsp_o.status_d = NPU_STATUS_BAD_DESC; rsp_o.fault_addr_d = {28'd0, req_i.desc_fields.qparams_base[19:0]}; rsp_o.state_d = ST_DONE; end
+            begin rsp_o.status_d = NPU_STATUS_BAD_DESC; rsp_o.fault_addr_d = {28'd0, req_i.desc_fields.qparams_base[20:0]}; rsp_o.state_d = ST_DONE; end
           else
             rsp_o.state_d = ST_ROW_INIT;
         end
@@ -397,7 +397,7 @@ module npu_complex_control_admission_step (
         // from crossing the validators for every other quantized operation.
         ST_QPARAM_CHECK_NORM: begin
           rsp_o.status_d = NPU_STATUS_BAD_DESC;
-          rsp_o.fault_addr_d = {28'd0, req_i.desc_fields.qparams_base[19:0]};
+          rsp_o.fault_addr_d = {28'd0, req_i.desc_fields.qparams_base[20:0]};
           if (req_i.qparam_validation_fail)
             rsp_o.state_d = ST_DONE;
           else

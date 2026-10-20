@@ -20,7 +20,7 @@ module npu_matrix_group_requant_controller #(
   output logic [63:0] done_progress_o,
   output npu_rtl_pkg::npu_numeric_event_t numeric_event_o,
   output logic l1_req_valid_o, input logic l1_req_ready_i,
-  output logic l1_req_write_o, output logic [19:0] l1_req_addr_o,
+  output logic l1_req_write_o, output logic [20:0] l1_req_addr_o,
   output logic [63:0] l1_req_wdata_o, output logic [7:0] l1_req_wstrb_o,
   input logic l1_rsp_valid_i, output logic l1_rsp_ready_o,
   input logic [63:0] l1_rsp_rdata_i, input logic [2:0] l1_rsp_status_i
@@ -46,21 +46,21 @@ module npu_matrix_group_requant_controller #(
   wire [2:0] desc_rows = task_context.desc_rows;
   wire [19:0] desc_n = task_context.desc_n;
   wire [12:0] desc_k = task_context.desc_k;
-  wire [19:0] desc_tile_base = task_context.desc_tile_base;
+  wire [20:0] desc_tile_base = task_context.desc_tile_base;
   wire [4:0] desc_tile_cols = task_context.desc_tile_cols;
   wire [14:0] desc_total_tiles = task_context.desc_total_tiles;
-  wire [19:0] weights_addr_base = task_context.weights_addr_base;
-  wire [19:0] profile_addr_base = task_context.profile_addr_base;
-  wire [19:0] output_addr_base = task_context.output_addr_base;
-  wire [19:0] activation_addr_base = task_context.activation_addr_base;
-  wire [19:0] wide_addr_base = task_context.wide_addr_base;
-  wire [19:0] shift_addr_base = task_context.shift_addr_base;
-  wire [19:0] output_scale_addr_base = task_context.output_scale_addr_base;
-  wire [19:0] state_addr_base = task_context.state_addr_base;
-  wire [19:0] summary_addr_base = task_context.summary_addr_base;
-  logic [19:0] weights_addr, profile_addr, output_addr, activation_addr;
-  logic [19:0] wide_addr, shift_addr, output_scale_addr;
-  logic [19:0] state_addr, summary_addr;
+  wire [20:0] weights_addr_base = task_context.weights_addr_base;
+  wire [20:0] profile_addr_base = task_context.profile_addr_base;
+  wire [20:0] output_addr_base = task_context.output_addr_base;
+  wire [20:0] activation_addr_base = task_context.activation_addr_base;
+  wire [20:0] wide_addr_base = task_context.wide_addr_base;
+  wire [20:0] shift_addr_base = task_context.shift_addr_base;
+  wire [20:0] output_scale_addr_base = task_context.output_scale_addr_base;
+  wire [20:0] state_addr_base = task_context.state_addr_base;
+  wire [20:0] summary_addr_base = task_context.summary_addr_base;
+  logic [20:0] weights_addr, profile_addr, output_addr, activation_addr;
+  logic [20:0] wide_addr, shift_addr, output_scale_addr;
+  logic [20:0] state_addr, summary_addr;
   wire [63:0] profile_bytes = task_context.profile_bytes;
 
   // 三个计数分别跟踪部分和累加、分块归约和最终输出，互不复用以避免阶段交叠误判。
@@ -225,13 +225,13 @@ module npu_matrix_group_requant_controller #(
   npu_matrix_group_requant_address u_address_generator (
     .req_i(address_req), .rsp_o(address_rsp)
   );
-  wire [19:0] profile_stream_addr = address_rsp.profile_stream_addr;
-  wire [19:0] profile_header_stream_addr = address_rsp.profile_header_stream_addr;
-  wire [19:0] state_stream_addr = address_rsp.state_stream_addr;
-  wire [19:0] scratch_stream_addr = address_rsp.scratch_stream_addr;
-  wire [19:0] activation_stream_addr = address_rsp.activation_stream_addr;
+  wire [20:0] profile_stream_addr = address_rsp.profile_stream_addr;
+  wire [20:0] profile_header_stream_addr = address_rsp.profile_header_stream_addr;
+  wire [20:0] state_stream_addr = address_rsp.state_stream_addr;
+  wire [20:0] scratch_stream_addr = address_rsp.scratch_stream_addr;
+  wire [20:0] activation_stream_addr = address_rsp.activation_stream_addr;
   wire [5:0] wide_beat_count = address_rsp.wide_beat_count;
-  wire [19:0] wide_stream_addr = address_rsp.wide_stream_addr;
+  wire [20:0] wide_stream_addr = address_rsp.wide_stream_addr;
   wire [63:0] wide_stream_data = !desc_compact_wide && control_q.wide_req_q[0]
     ? {64{wide_read_data[63]}}
     : wide_read_data;
@@ -239,7 +239,7 @@ module npu_matrix_group_requant_controller #(
   // Reuse wide_q/control_q.common_shift_q; no extra data cache or per-column multiplier.
   wire [5:0] final_wide_beat_count = address_rsp.final_wide_beat_count;
   wire [3:0] final_wide_rsp_column = address_rsp.final_wide_rsp_column;
-  wire [19:0] final_wide_stream_addr = address_rsp.final_wide_stream_addr;
+  wire [20:0] final_wide_stream_addr = address_rsp.final_wide_stream_addr;
   wire final_wide_high_invalid;
   npu_matrix_group_requant_high_word_check u_high_word_check(
     .clk_i(clk_i), .low_capture_i(final_wide_rsp_fire && !desc_compact_wide && !control_q.final_wide_rsp_q[0] && l1_rsp_status_i==0),
@@ -250,8 +250,8 @@ module npu_matrix_group_requant_controller #(
   wire [3:0] wide_read_column = address_rsp.wide_read_column;
   wire signed [63:0] wide_read_data = wide_q[wide_read_column];
   wire [3:0] accum_meta_beat_count = address_rsp.accum_meta_beat_count;
-  wire [19:0] accum_meta_req_addr = address_rsp.accum_meta_req_addr;
-  wire [19:0] accum_meta_rsp_addr = address_rsp.accum_meta_rsp_addr;
+  wire [20:0] accum_meta_req_addr = address_rsp.accum_meta_req_addr;
+  wire [20:0] accum_meta_rsp_addr = address_rsp.accum_meta_rsp_addr;
   wire [63:0] accum_meta_req_data = address_rsp.accum_meta_req_data;
   wire [7:0] accum_meta_req_strobe = address_rsp.accum_meta_req_strobe;
   wire [30:0] decoded_profile_multiplier0, decoded_profile_multiplier1;

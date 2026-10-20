@@ -18,7 +18,7 @@ module npu_complex_l1_request_mux (
   input  logic                                              l1_req_ready_i,
   output logic                                              l1_req_valid_o,
   output logic                                              l1_req_write_o,
-  output logic [19:0]                                       l1_req_addr_o,
+  output logic [20:0]                                       l1_req_addr_o,
   output logic [63:0]                                       l1_req_wdata_o,
   output logic [7:0]                                        l1_req_wstrb_o,
   input  logic                                              l1_rsp_valid_i,
@@ -29,10 +29,11 @@ module npu_complex_l1_request_mux (
   // 客户编号：0 慢速控制器、1 流算子、2 FP32、3/4 FP32/FP16 SUM，
   // 5 MAC、6 混合 FMA、7/8 动态量化/RMS-A8、9 在线 Softmax。
   logic [9:0] owner;
-  logic [92:0] request_fifo_data;
+  localparam int REQUEST_W = $bits(npu_complex_l1_route_pkg::npu_complex_l1_request_t)-1;
+  logic [REQUEST_W-1:0] request_fifo_data;
   logic request_fifo_valid, request_fifo_ready;
-  // FIFO 队头保存完整 93-bit L1 请求，ready 回压期间字段保持稳定。
-  logic [92:0] request_fifo_payload;
+  // valid 独立握手；载荷宽度由 package 推导，不能截断扩容后的地址或写标志。
+  logic [REQUEST_W-1:0] request_fifo_payload;
 
   // 保持原有互斥任务仲裁优先级；选择与 FIFO 的登记边界均不增加周期。
   always_comb begin
@@ -76,7 +77,7 @@ module npu_complex_l1_request_mux (
   end
 
   // FIFO 保留外部请求的稳定性，并隔离算子发射逻辑与 L1 ready 路径。
-  npu_sync_fifo #(.WIDTH(93), .DEPTH(2), .CUT_READY(1'b1)) u_request_fifo (
+  npu_sync_fifo #(.WIDTH(REQUEST_W), .DEPTH(2), .CUT_READY(1'b1)) u_request_fifo (
     .clk_i,
     .reset_n,
     .clear_i(!task_active_i),

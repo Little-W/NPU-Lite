@@ -660,7 +660,9 @@ public:
         word(2U) != NPU_MQR4_ARTIFACT_BYTES ||
         word(3U) != NPU_MQR4_REQUIRED_FLAGS ||
         word(4U) != NPU_MATRIX_MQR4_GROUP_SIZE ||
-        word(5U) != NPU_REF_L1_BYTES ||
+        // A program compiled for a smaller L1 remains legal on a larger
+        // scratchpad. Reject capacity expansion beyond the real target.
+        word(5U) == 0U || word(5U) > NPU_REF_L1_BYTES ||
         word(6U) != NPU_MQR4_SOURCE_IEEE754_BINARY32 ||
         word(7U) != NPU_MQR4_WEIGHT_DIRECT_W4 ||
         word(8U) != NPU_MQR4_OUTPUT_DYNAMIC_INT16 ||
@@ -3280,7 +3282,7 @@ private:
             kMqr4ShiftL1 ||
         kMqr4ShiftL1 + columns > kMqr4OutputL1 ||
         kMqr4Fp32OutputL1Alt + 64U > NPU_REF_L1_BYTES) {
-      fail("MQR4 v2 tile working set exceeds the 1 MiB L1 layout");
+      fail("MQR4 v2 tile working set exceeds the target L1 layout");
     }
     if (!artifact.model_initialized) {
       artifact.l1.assign(NPU_REF_L1_BYTES, 0U);

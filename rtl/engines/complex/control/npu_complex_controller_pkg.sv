@@ -109,8 +109,8 @@ package npu_complex_controller_pkg;
   endfunction
 
   // 按当前元素类型将列索引转换为 L1 字节地址。
-  function automatic logic [20:0] element_addr(
-    input logic [20:0] row_base,
+  function automatic logic [21:0] element_addr(
+    input logic [21:0] row_base,
     input logic [19:0] col,
     input logic [1:0] dtype
   );

@@ -25,7 +25,7 @@ module npu_complex_engine #(
   input  logic          reset_n,
   input  logic          external_write_hazard_i,
   output logic          write_intent_o,
-  output logic [19:0]   write_intent_addr_o,
+  output logic [20:0]   write_intent_addr_o,
 
   input  logic          task_valid_i,
   output logic          task_ready_o,
@@ -44,7 +44,7 @@ module npu_complex_engine #(
   output logic          l1_req_valid_o,
   input  logic          l1_req_ready_i,
   output logic          l1_req_write_o,
-  output logic [19:0]   l1_req_addr_o,
+  output logic [20:0]   l1_req_addr_o,
   output logic [63:0]   l1_req_wdata_o,
   output logic [7:0]    l1_req_wstrb_o,
   input  logic          l1_rsp_valid_i,
@@ -56,7 +56,7 @@ module npu_complex_engine #(
   // Other Complex operators continue to use the original unified port.
   output logic          l1_write_req_valid_o,
   input  logic          l1_write_req_ready_i,
-  output logic [19:0]   l1_write_req_addr_o,
+  output logic [20:0]   l1_write_req_addr_o,
   output logic [63:0]   l1_write_req_wdata_o,
   output logic [7:0]    l1_write_req_wstrb_o,
   input  logic          l1_write_rsp_valid_i,
@@ -79,7 +79,7 @@ module npu_complex_engine #(
     else if(task_valid_i&&task_ready_o) numeric_command_q<=command_id_i;
   end
   logic                 rope_stream_l1_req_write;
-  logic [19:0]          rope_stream_l1_req_addr;
+  logic [20:0]          rope_stream_l1_req_addr;
   logic [63:0]          rope_stream_l1_req_wdata;
   logic [7:0]           rope_stream_l1_req_wstrb;
   logic rope_stream_l1_rsp_ready;
@@ -89,7 +89,7 @@ module npu_complex_engine #(
   logic [63:0]          qact_stream_done_progress;
   logic qact_stream_l1_req_valid;
   logic                 qact_stream_l1_req_write;
-  logic [19:0]          qact_stream_l1_req_addr;
+  logic [20:0]          qact_stream_l1_req_addr;
   logic [63:0]          qact_stream_l1_req_wdata;
   logic [7:0]           qact_stream_l1_req_wstrb;
   logic qact_stream_l1_rsp_ready;
@@ -101,7 +101,7 @@ module npu_complex_engine #(
   logic                 argmax_stream_l1_req_valid;
 
   logic                 argmax_stream_l1_req_write;
-  logic [19:0]          argmax_stream_l1_req_addr;
+  logic [20:0]          argmax_stream_l1_req_addr;
   logic [63:0]          argmax_stream_l1_req_wdata;
   logic [7:0]           argmax_stream_l1_req_wstrb;
 
@@ -114,7 +114,7 @@ module npu_complex_engine #(
   logic                 quant_stream_l1_req_valid;
 
   logic                 quant_stream_l1_req_write;
-  logic [19:0]          quant_stream_l1_req_addr;
+  logic [20:0]          quant_stream_l1_req_addr;
   logic [63:0]          quant_stream_l1_req_wdata;
   logic [7:0]           quant_stream_l1_req_wstrb;
 
@@ -135,7 +135,7 @@ module npu_complex_engine #(
   logic                 fp32_l1_req_valid;
 
   logic                 fp32_l1_req_write;
-  logic [19:0]          fp32_l1_req_addr;
+  logic [20:0]          fp32_l1_req_addr;
   logic [63:0]          fp32_l1_req_wdata;
   logic [7:0]           fp32_l1_req_wstrb;
 
@@ -150,7 +150,7 @@ module npu_complex_engine #(
   logic                 sum_l1_req_valid;
 
   logic                 sum_l1_req_write;
-  logic [19:0]          sum_l1_req_addr;
+  logic [20:0]          sum_l1_req_addr;
   logic [63:0]          sum_l1_req_wdata;
   logic [7:0]           sum_l1_req_wstrb;
 
@@ -162,7 +162,7 @@ module npu_complex_engine #(
   logic [63:0]          hsum_done_progress;
   logic hsum_l1_req_valid;
   logic                 hsum_l1_req_write;
-  logic [19:0]          hsum_l1_req_addr;
+  logic [20:0]          hsum_l1_req_addr;
   logic [63:0]          hsum_l1_req_wdata;
   logic [7:0]           hsum_l1_req_wstrb;
   logic hsum_l1_rsp_ready;
@@ -183,7 +183,7 @@ module npu_complex_engine #(
   logic                 mac_l1_req_valid;
 
   logic                 mac_l1_req_write;
-  logic [19:0]          mac_l1_req_addr;
+  logic [20:0]          mac_l1_req_addr;
   logic [63:0]          mac_l1_req_wdata;
   logic [7:0]           mac_l1_req_wstrb;
 
@@ -196,13 +196,13 @@ module npu_complex_engine #(
   logic [63:0]          mixed_done_progress;
   logic mixed_l1_req_valid;
   logic                 mixed_l1_req_write;
-  logic [19:0]          mixed_l1_req_addr;
+  logic [20:0]          mixed_l1_req_addr;
   logic [63:0]          mixed_l1_req_wdata;
   logic [7:0]           mixed_l1_req_wstrb;
   logic mixed_l1_rsp_ready;
 
   logic mixed_l1_write_req_valid;
-  logic [19:0]          mixed_l1_write_req_addr;
+  logic [20:0]          mixed_l1_write_req_addr;
   logic [63:0]          mixed_l1_write_req_wdata;
   logic [7:0]           mixed_l1_write_req_wstrb;
   logic mixed_l1_write_rsp_ready;
@@ -224,7 +224,7 @@ module npu_complex_engine #(
   logic [63:0]          dynamic_done_progress;
   logic dynamic_l1_req_valid;
   logic                 dynamic_l1_req_write;
-  logic [19:0]          dynamic_l1_req_addr;
+  logic [20:0]          dynamic_l1_req_addr;
   logic [63:0]          dynamic_l1_req_wdata;
   logic [7:0]           dynamic_l1_req_wstrb;
   logic dynamic_l1_rsp_ready;
@@ -250,7 +250,7 @@ module npu_complex_engine #(
   logic [63:0]          online_done_progress;
   logic online_l1_req_valid;
   logic                 online_l1_req_write;
-  logic [19:0]          online_l1_req_addr;
+  logic [20:0]          online_l1_req_addr;
   logic [63:0]          online_l1_req_wdata;
   logic [7:0]           online_l1_req_wstrb;
   logic online_l1_rsp_ready;
@@ -271,7 +271,7 @@ module npu_complex_engine #(
   logic [63:0]          rms_done_progress;
   logic rms_l1_req_valid;
   logic                 rms_l1_req_write;
-  logic [19:0]          rms_l1_req_addr;
+  logic [20:0]          rms_l1_req_addr;
   logic [63:0]          rms_l1_req_wdata;
   logic [7:0]           rms_l1_req_wstrb;
   logic rms_l1_rsp_ready;

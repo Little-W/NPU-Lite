@@ -4,7 +4,7 @@ VIVADO ?= vivado
 PART ?= $(strip $(shell cat "$(abspath ../..)/soc/vivado/fpga_target.part"))
 JOBS ?= 2
 SYNTH_DIRECTIVE ?= Default
-TARGET_CLK_MHZ ?= 100
+TARGET_CLK_MHZ ?= 200
 # generic explicitly enables all supported NPU paths; top preserves RTL defaults.
 SOC_NPU_PROFILE ?= generic
 # Internal DDR AXI ports belong to the board shell, not FPGA pads.
@@ -19,7 +19,7 @@ ENABLE_ICACHE ?= 0
 ENABLE_DCACHE ?= 0
 AXI_PINGPONG_MASTER_STAGES ?= 0
 AXI_PINGPONG_SLAVE_STAGES ?= 0
-NPU_L1_BYTES ?= 1048576
+NPU_L1_BYTES ?= 2097152
 # Capacity affects cache hit rate only; preserve the full descriptor ABI.
 # Word-organized replay RAM frees BRAM for NPU payload storage on A200.
 NPU_DESC_CACHE_ENTRIES ?= 64

@@ -4,15 +4,15 @@ SHELL := /bin/bash
 VIVADO ?= vivado
 PYTHON ?= python3
 PROJECT_ROOT := $(abspath ../../..)
-BUILD_DIR ?= $(PROJECT_ROOT)/.work/vivado_$(PART)_100mhz
+BUILD_DIR ?= $(PROJECT_ROOT)/.work/vivado_$(PART)_200mhz
 TEMP_ROOT := $(PROJECT_ROOT)/.work/tmp
 $(shell mkdir -p "$(TEMP_ROOT)")
 export TMPDIR := $(TEMP_ROOT)
 export TMP := $(TEMP_ROOT)
 export TEMP := $(TEMP_ROOT)
 PART ?= $(strip $(shell cat "$(PROJECT_ROOT)/soc/vivado/fpga_target.part"))
-PERIOD_NS ?= 10.000
-JOBS ?= 1
+PERIOD_NS ?= 5.000
+JOBS ?= 2
 VIVADO_SESSION_INFO ?= $(PROJECT_ROOT)/.work/vivado_session:$(notdir $(BUILD_DIR))
 
 .PHONY: syn synth-only resume-route timing-dedup timing-dedup-synth \

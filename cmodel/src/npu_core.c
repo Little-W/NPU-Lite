@@ -80,6 +80,7 @@ void npu_config_reference(npu_config_t *config)
     config->l1_bytes = NPU_REF_L1_BYTES;
     config->l1_banks = NPU_REF_L1_BANKS;
     config->l1_read_latency = NPU_REF_L1_RD_LATENCY;
+    config->matrix_physical_pes = NPU_REF_MATRIX_PHYSICAL_PES;
     config->mt = NPU_REF_MT;
     config->kt = NPU_REF_KT;
     config->nt = NPU_REF_NT;
@@ -108,6 +109,8 @@ static int npu_config_valid(const npu_config_t *config)
     return config != (const npu_config_t *)0 &&
            config->l1_bytes != 0u &&
            config->l1_banks != 0u &&
+           (config->matrix_physical_pes == 4u || config->matrix_physical_pes == 8u ||
+            config->matrix_physical_pes == 16u) &&
            config->l1_read_latency != 0u &&
            config->mt != 0u &&
            config->kt != 0u &&
@@ -1498,17 +1501,18 @@ static uint64_t npu_matrix_timing(const npu_model_t *model,
             spatial_contexts = npu_timing_mul_limit(
                 seed_row_groups, npu_ceil_div_u64(desc->n, 4u));
         }
-        /* Four physical PEs issue the sixteen logical lanes in four phases. */
+        /* 逻辑 lane 数不变，物理 phase 数与 RTL 的 PE 配置一致。 */
         physical_steps = npu_timing_mul_limit(
-            npu_timing_mul_limit(groups, spatial_contexts), 4u);
+            npu_timing_mul_limit(groups, spatial_contexts),
+            16u / model->config.matrix_physical_pes);
         per_tile = npu_timing_add_limit(physical_steps, 12u);
 
         if (desc->direct_accumulate_c != 0u) {
-            /* Every packed C pair is loaded across four PE phases. */
+            /* 种子加载与计算使用相同的物理 phase 数。 */
             seed_phases = npu_timing_mul_limit(
                 npu_timing_mul_limit(
                     npu_ceil_div_u64(desc->n, 2u), seed_row_groups),
-                4u);
+                16u / model->config.matrix_physical_pes);
             per_tile = npu_timing_add_limit(per_tile, seed_phases);
         }
         /* One Direct-controller terminal cycle and two path-select cycles. */
@@ -1910,13 +1914,12 @@ static uint64_t npu_complex_timing(const npu_model_t *model,
 uint64_t npu_estimate_task_cycles(const npu_model_t *model,
                                   const npu_task_request_t *request)
 {
-    /* Four scale lanes match the four physical Matrix PEs.  M24 is consumed
-     * by one shared 32x8 multiplier in three byte steps per 32-bit limb;
-     * combine/sign and controller launch/retire stages are included here. */
-    const uint64_t mqr4_narrow_scale_cycles = 9u;
+    /* GROUP_REQUANT 的单 lane 流水每三拍发射一列，尾段包括乘法与提交。
+     * PE 数只影响 dot 发射，不能虚增缩放与 FINAL 的物理 lane 数。 */
+    const uint64_t mqr4_narrow_scale_cycles = NPU_REF_MATRIX_SCALE_COLUMN_II;
     const uint64_t mqr4_wide_scale_cycles = 10u;
     const uint64_t mqr4_final_scale_cycles = 15u;
-    const uint64_t mqr4_scale_lanes = 4u;
+    const uint64_t mqr4_scale_lanes = NPU_REF_MATRIX_SCALE_LANES;
     uint64_t descriptor_cycles;
     uint64_t engine_cycles;
 
@@ -1947,7 +1950,7 @@ uint64_t npu_estimate_task_cycles(const npu_model_t *model,
                 npu_timing_mul_limit(
                     npu_ceil_div_u64(desc->k, 8u),
                     npu_ceil_div_u64(desc->n, 16u)),
-                4u);
+                16u / model->config.matrix_physical_pes);
             uint64_t activation_phase = npu_timing_add_limit(
                 npu_timing_mul_limit(
                     npu_ceil_div_u64(desc->k, 8u), 2u),
@@ -1966,16 +1969,18 @@ uint64_t npu_estimate_task_cycles(const npu_model_t *model,
                 desc->descriptor_version ==
                     NPU_MATRIX_MQR4_DESC_VERSION_COMPACT_WIDE) {
                 uint64_t physical_columns = npu_ceil_div_u64(
-                    desc->tile_columns, 4u);
+                    desc->tile_columns, mqr4_scale_lanes);
 
                 if (desc->phase == NPU_MATRIX_MQR4_PHASE_ACCUM) {
                     uint64_t dot_per_group = npu_timing_mul_limit(
                         npu_ceil_div_u64(NPU_MATRIX_MQR4_GROUP_SIZE, 8u),
-                        physical_columns);
-                    uint64_t scale_per_group = npu_timing_mul_limit(
                         npu_ceil_div_u64(desc->tile_columns,
-                                         mqr4_scale_lanes),
-                        mqr4_narrow_scale_cycles);
+                            model->config.matrix_physical_pes));
+                    uint64_t scale_per_group = npu_timing_add_limit(
+                        npu_timing_mul_limit(
+                            npu_ceil_div_u64(desc->tile_columns, mqr4_scale_lanes),
+                            mqr4_narrow_scale_cycles),
+                        NPU_REF_MATRIX_SCALE_DRAIN_CYCLES);
                     uint64_t steady_interval = dot_per_group > scale_per_group
                         ? dot_per_group : scale_per_group;
                     uint64_t pipeline_cycles = npu_timing_add_limit(
@@ -1988,13 +1993,6 @@ uint64_t npu_estimate_task_cycles(const npu_model_t *model,
                     }
                     engine_cycles = npu_timing_add_limit(
                         pipeline_cycles, 12u);
-                    if (desc->descriptor_version ==
-                            NPU_MATRIX_MQR4_DESC_VERSION_COMPACT_WIDE) {
-                        uint64_t saved_wide_cycles =
-                            npu_timing_mul_limit(desc->tile_columns, 3u);
-                        engine_cycles = engine_cycles > saved_wide_cycles
-                            ? engine_cycles - saved_wide_cycles : 1u;
-                    }
                 } else if (desc->phase == NPU_MATRIX_MQR4_PHASE_REDUCE) {
                     engine_cycles = npu_timing_add_limit(
                         npu_timing_add_limit(
@@ -2010,21 +2008,14 @@ uint64_t npu_estimate_task_cycles(const npu_model_t *model,
                                 mqr4_final_scale_cycles),
                             npu_timing_mul_limit(physical_columns, 6u)),
                         9u);
-                    if (desc->descriptor_version ==
-                            NPU_MATRIX_MQR4_DESC_VERSION_COMPACT_WIDE) {
-                        uint64_t saved_wide_cycles =
-                            npu_timing_mul_limit(desc->tile_columns, 3u);
-                        engine_cycles = engine_cycles > saved_wide_cycles
-                            ? engine_cycles - saved_wide_cycles : 1u;
-                    }
                 } else {
                     engine_cycles = 1u;
                 }
             } else {
             /*
-             * Match the four-PE Direct packed Matrix issue contract:
-             * sixteen logical columns are issued in four physical phases;
-             * W4A4/W4A8 consume sixteen/eight K activations per step.  Activation,
+             * Match the configured Direct packed Matrix issue contract:
+             * sixteen logical columns use 16 / physical_pes phases;
+             * W4A8 consumes eight K activations per step.  Activation,
              * profile-scale, wide-reduce and final-RNE controller work is
              * charged separately.  DMA staging is accounted by explicit
              * DMA commands and must not be folded into Matrix active time.

@@ -44,30 +44,29 @@ class DirectOuterScheduleTests(unittest.TestCase):
             ((0, 4096), (4096, 512)),
         )
 
-    def test_int4_weight_panel_uses_sixteen_k_lanes(self) -> None:
+    def test_w4a8_weight_panel_uses_eight_k_lanes(self) -> None:
         values = [
             ((row * 3 + column) & 15) - 8
             for row in range(17)
             for column in range(16)
         ]
-        packed = compiler.pack_direct_panel_b_values(values, 17, 16, "int4")
-        self.assertEqual(len(packed), 256)
+        packed = compiler.pack_direct_panel_b_values(values, 17, 16, "int4", "int8")
+        self.assertEqual(len(packed), 192)
         for row in range(17):
             for column in range(16):
-                offset = (row // 16) * 128 + column * 8 + (row % 16) // 2
-                shift = 4 * (row & 1)
+                offset = (row // 8) * 64 + (row % 8) * 8 + column // 2
+                shift = 4 * (column & 1)
                 self.assertEqual(
                     (packed[offset] >> shift) & 15,
                     values[row * 16 + column] & 15,
                 )
-        self.assertEqual(packed[128] >> 4, 0)
 
-    def test_int4_schedule_keeps_each_weight_tile_with_all_m_tiles(self) -> None:
-        m, k, n = 33, 600, 32
+    def test_w4a8_schedule_keeps_each_weight_tile_with_all_m_tiles(self) -> None:
+        m, k, n = 33, 4608, 32
         document = {
             "schema_version": 1,
-            "model": {"name": "int4_weight_reuse"},
-            "inputs": [{"name": "x", "shape": [m, k], "dtype": "int4"}],
+            "model": {"name": "w4a8_weight_reuse"},
+            "inputs": [{"name": "x", "shape": [m, k], "dtype": "int8"}],
             "constants": [{
                 "name": "weight",
                 "shape": [k, n],
@@ -108,26 +107,26 @@ class DirectOuterScheduleTests(unittest.TestCase):
                 (0, [0, 16], "4x4", 16, 16),
                 (0, [16, 16], "4x4", 16, 16),
                 (0, [32, 16], "1x16", 1, 16),
-                (384, [0, 0], "4x4", 16, 16),
-                (384, [16, 0], "4x4", 16, 16),
-                (384, [32, 0], "1x16", 1, 16),
-                (384, [0, 16], "4x4", 16, 16),
-                (384, [16, 16], "4x4", 16, 16),
-                (384, [32, 16], "1x16", 1, 16),
+                (4096, [0, 0], "4x4", 16, 16),
+                (4096, [16, 0], "4x4", 16, 16),
+                (4096, [32, 0], "1x16", 1, 16),
+                (4096, [0, 16], "4x4", 16, 16),
+                (4096, [16, 16], "4x4", 16, 16),
+                (4096, [32, 16], "1x16", 1, 16),
             ],
         )
         self.assertEqual(
             [operation["planning"]["k"] for operation in operations],
-            [384] * 6 + [216] * 6,
+            [4096] * 6 + [512] * 6,
         )
         self.assertTrue(all(
             task.descriptor["common"]["src0"]["addr"] % 64 == 0
             for task in result.tasks if task.opcode == "DIRECT_GEMM"
         ))
         self.assertTrue(all(
-            operation["planning"]["physical_pe_count"] == 4
-            and operation["planning"]["base_multiplier_count"] == 64
-            and operation["planning"]["logical_macs_per_cycle"] == 64
+            operation["planning"]["physical_pe_count"] == 16
+            and operation["planning"]["base_multiplier_count"] == 128
+            and operation["planning"]["logical_macs_per_cycle"] == 128
             for operation in operations
         ))
 

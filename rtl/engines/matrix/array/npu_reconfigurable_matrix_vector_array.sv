@@ -1,20 +1,15 @@
 /*
- * Four physical PEs implement the sixteen-lane logical Matrix/Vector array.
- *
- * Every logical step is issued in four physical phases. Phase p computes
- * logical lanes 4*p..4*p+3. Each PE keeps four banks of sixteen accumulator
- * contexts, so the external sixteen-lane result and command interface remain
- * unchanged while multiplier count is reduced to one quarter of that logical
- * interface.
- *
- * A and B use independent two-entry FIFOs. Their heads are removed only
- * after phase three, which keeps both operands stable throughout a logical
- * step even when the L1 ingress is arbitrated. The four PEs each reuse eight
- * 4x8 cells, giving 32 W4A8, 16 INT8/W6A8, or 4 INT16 MACs per physical cycle.
- * W4A4 is not an execution mode.
+ * Matrix/Vector 的十六条逻辑 lane，物理 PE 数可为 4/8/16。
+ * 每个逻辑步分为 16/PHYSICAL_PE_COUNT 拍，phase p 计算相应连续 lane。
+ * A/B 各用独立双入口 FIFO，仅在最后一个物理 phase 弹出；不得提前切换面板。
+ * 每 PE 复用八个 4×8 乘法单元：每拍 8 W4A8、4 W8A8/W6A8 或 1 W16A16 MAC。
+ * 十六 PE 因而为 128 W4A8 MAC/拍，不能将逻辑 tile 数冒充物理并行度。
+ * W4A4 不属于执行模式。四/八 PE 的 BRAM context 轮转及十六 PE 的寄存器
+ * context 均保留相同的公开 48-bit 累加结果，差异由数值回归逐项核验。
  */
 module npu_reconfigurable_matrix_vector_array #(
-  parameter bit W4A8_ONLY = 1'b0
+  parameter bit W4A8_ONLY = 1'b0,
+  parameter int unsigned PHYSICAL_PE_COUNT = 16
 ) (
   input  logic              clk_i,
   input  logic              reset_n,
@@ -60,6 +55,11 @@ module npu_reconfigurable_matrix_vector_array #(
 );
 
   import npu_engine_pkg::*;
+  localparam int unsigned PHASES = 16 / PHYSICAL_PE_COUNT;
+  initial begin
+    if (PHYSICAL_PE_COUNT != 4 && PHYSICAL_PE_COUNT != 8 && PHYSICAL_PE_COUNT != 16)
+      $fatal(1, "PHYSICAL_PE_COUNT must be 4, 8 or 16");
+  end
 
   localparam logic [1:0] TOPOLOGY_4X4 = 2'd0;
   localparam logic [1:0] TOPOLOGY_2X8 = 2'd1;
@@ -87,20 +87,20 @@ module npu_reconfigurable_matrix_vector_array #(
   logic [15:0] load_mask_q;
   npu_matrix_logical_accums_t load_data_q;
 
-  logic [3:0] pe_pipeline_pending;
-  npu_matrix_operand_step_t [3:0] operand_step_d;
-  npu_matrix_operand_step_t [3:0] operand_step_q;
+  logic [PHYSICAL_PE_COUNT-1:0] pe_pipeline_pending;
+  npu_matrix_operand_step_t [PHYSICAL_PE_COUNT-1:0] operand_step_d;
+  npu_matrix_operand_step_t [PHYSICAL_PE_COUNT-1:0] operand_step_q;
   logic operand_pipe_valid;
   logic operand_pipe_ready;
   wire step_accept = step_valid_i && step_ready_o;
   wire load_accept = accum_load_valid_i && accum_load_ready_o;
   wire physical_issue = step_accept || (step_phase_q != 2'd0);
 
-  // One complete four-PE step per cycle. This standard register FIFO cuts
+  // One physical-PE step per cycle. This standard register FIFO cuts
   // phase/topology/root selection from the multiply/reduction path. Its
   // unconditional consumer preserves II=1; it is not another panel cache.
   npu_sync_fifo #(
-    .WIDTH(4*$bits(npu_matrix_operand_step_t)), .DEPTH(1)
+    .WIDTH(PHYSICAL_PE_COUNT*$bits(npu_matrix_operand_step_t)), .DEPTH(1)
   ) u_operand_step_pipeline (
     .clk_i(clk_i), .reset_n(reset_n),
     .clear_i(operand_clear_i || accum_clear_i),
@@ -161,9 +161,11 @@ module npu_reconfigurable_matrix_vector_array #(
     (load_phase_q == 2'd0) &&
     !accum_load_valid_i;
   assign a_pop_o = a_buffer_valid &&
-    (step_phase_q == 2'd3) && a_advance_q;
+    physical_issue && (step_phase_q == 2'(PHASES-1)) &&
+    ((PHASES == 1) ? a_advance_i : a_advance_q);
   assign b_pop_o = b_buffer_valid &&
-    (step_phase_q == 2'd3) && b_advance_q;
+    physical_issue && (step_phase_q == 2'(PHASES-1)) &&
+    ((PHASES == 1) ? b_advance_i : b_advance_q);
   assign accum_load_ready_o = (step_phase_q == 2'd0) &&
     (load_phase_q == 2'd0) &&
     !step_valid_i && !operand_clear_i &&
@@ -187,13 +189,13 @@ module npu_reconfigurable_matrix_vector_array #(
       load_phase_q <= 2'd0;
     end else begin
       if (step_phase_q != 2'd0) begin
-        if (step_phase_q == 2'd3)
+        if (step_phase_q == 2'(PHASES-1))
           step_phase_q <= 2'd0;
         else
           step_phase_q <= step_phase_q + 2'd1;
       end
       else if (step_accept) begin
-        step_phase_q <= 2'd1;
+        step_phase_q <= (PHASES == 1) ? 2'd0 : 2'd1;
         step_context_q <= step_context_i;
         a_group_q <= a_group_i;
         b_group_q <= b_group_i;
@@ -203,13 +205,13 @@ module npu_reconfigurable_matrix_vector_array #(
       end
 
       if (load_phase_q != 2'd0) begin
-        if (load_phase_q == 2'd3)
+        if (load_phase_q == 2'(PHASES-1))
           load_phase_q <= 2'd0;
         else
           load_phase_q <= load_phase_q + 2'd1;
       end
       else if (load_accept) begin
-        load_phase_q <= 2'd1;
+        load_phase_q <= (PHASES == 1) ? 2'd0 : 2'd1;
         load_context_q <= accum_control_context_i;
         load_mask_q <= accum_load_mask_i;
         load_data_q <= accum_load_data_i;
@@ -217,7 +219,7 @@ module npu_reconfigurable_matrix_vector_array #(
     end
   end
 
-  for (genvar pe = 0; pe < 4; pe++) begin : g_pe
+  for (genvar pe = 0; pe < PHYSICAL_PE_COUNT; pe++) begin : g_pe
     logic signed [47:0] accum_phase0;
     logic signed [47:0] accum_phase1;
     logic signed [47:0] accum_phase2;
@@ -232,12 +234,11 @@ module npu_reconfigurable_matrix_vector_array #(
     logic [3:0] logical_pe;
     logic [3:0] a_index;
     logic [3:0] b_index;
-    localparam logic [1:0] PE_ID = 2'(pe);
 
     always @* begin
       active_a_group = (step_phase_q != 2'd0) ? a_group_q : a_group_i;
       active_b_group = (step_phase_q != 2'd0) ? b_group_q : b_group_i;
-      logical_pe = {step_phase_q, PE_ID};
+      logical_pe = 4'(step_phase_q*PHYSICAL_PE_COUNT + pe);
       a_index = active_a_group;
       b_index = logical_pe;
       case (topology_q)
@@ -264,10 +265,10 @@ module npu_reconfigurable_matrix_vector_array #(
       operand_b = b_buffer_head[b_index*64 +: 32];
 
       pe_step = (step_phase_q != 2'd0)
-        ? pe_enable_q[step_phase_q*4+pe]
+        ? pe_enable_q[step_phase_q*PHYSICAL_PE_COUNT+pe]
         : (step_accept && pe_enable_i[pe]);
       pe_load = (load_phase_q != 2'd0)
-        ? load_mask_q[load_phase_q*4+pe]
+        ? load_mask_q[load_phase_q*PHYSICAL_PE_COUNT+pe]
         : (load_accept && accum_load_mask_i[pe]);
       if (load_phase_q != 2'd0)
         control_context = {load_phase_q, load_context_q};
@@ -283,7 +284,10 @@ module npu_reconfigurable_matrix_vector_array #(
 
     npu_matrix_outer_pe #(
       .PIPELINED_PRODUCT(1'b1),
-      .ACCUM_CONTEXTS(64),
+      // II=1 时不能让同一个 RAM 端口同时承担旧值读取与结果写回。
+      // 十六 PE 使用每 PE 仅 16 个寄存器 context，消除同 context 连拍 RAW；
+      // 四/八 PE 仍利用轮转 phase 的 BRAM context。公开结果均为 modulo 2^48。
+      .ACCUM_CONTEXTS(PHYSICAL_PE_COUNT == 16 ? 16 : 64),
       .W4A8_ONLY(W4A8_ONLY)
     ) u_pe (
       .clk_i(clk_i),
@@ -296,7 +300,7 @@ module npu_reconfigurable_matrix_vector_array #(
       .accum_read_third_context_i({2'd2, accum_read_context_i}),
       .accum_read_fourth_context_i({2'd3, accum_read_context_i}),
       .accum_load_value_i((load_phase_q != 2'd0)
-        ? load_data_q[(load_phase_q*4+pe)*48 +: 48]
+        ? load_data_q[(load_phase_q*PHYSICAL_PE_COUNT+pe)*48 +: 48]
         : accum_load_data_i[pe*48 +: 48]),
       .output_shift_i(1'b0),
       .output_shift_value_i(48'sd0),
@@ -314,9 +318,11 @@ module npu_reconfigurable_matrix_vector_array #(
     );
 
     assign accums_o[pe*48 +: 48] = accum_phase0;
-    assign accums_o[(pe+4)*48 +: 48] = accum_phase1;
-    assign accums_o[(pe+8)*48 +: 48] = accum_phase2;
-    assign accums_o[(pe+12)*48 +: 48] = accum_phase3;
+    if (PHASES > 1) assign accums_o[(pe+PHYSICAL_PE_COUNT)*48 +: 48] = accum_phase1;
+    if (PHASES > 2) begin : g_four_phase_results
+      assign accums_o[(pe+2*PHYSICAL_PE_COUNT)*48 +: 48] = accum_phase2;
+      assign accums_o[(pe+3*PHYSICAL_PE_COUNT)*48 +: 48] = accum_phase3;
+    end
   end
 
   assign pipeline_pending_o = (step_phase_q != 2'd0) ||
@@ -326,7 +332,7 @@ module npu_reconfigurable_matrix_vector_array #(
 
   always @* begin
     physical_active_pe_count_o = 5'd0;
-    for (integer lane = 0; lane < 4; lane++) begin
+    for (integer lane = 0; lane < PHYSICAL_PE_COUNT; lane++) begin
       if (operand_pipe_valid)
         physical_active_pe_count_o = physical_active_pe_count_o +
           {4'd0, operand_step_q[lane].enable};

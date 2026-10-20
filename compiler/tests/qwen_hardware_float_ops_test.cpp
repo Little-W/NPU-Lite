@@ -99,6 +99,21 @@ int main(int argc, char **argv) {
         std::min(127.0F, std::nearbyint(product))));
     if (a8[i] != expected) return 8;
   }
+  // 同一算子程序放到高 1 MiB，检查容量增加没有改变数值或产生地址别名。
+  qwen3::HardwareFloatOps high_ops(1U << 20U);
+  auto high_norm = x;
+  high_ops.rms_norm(high_norm, 1U, x.size(), gamma, 1e-6F);
+  if (high_norm != actual) return 12;
+  auto high_gate = original;
+  high_ops.swiglu(high_gate, up);
+  if (high_gate != gate) return 13;
+  if (high_ops.dot(q.data(), k.data(), 64U, 0.125F) != 16.0F) return 14;
+  high_ops.softmax_pv(context, scores, values, 2U, 64U, 0U);
+  for (float value : context) if (value != 3.0F) return 15;
+  std::array<std::uint32_t, 16> high_state;
+  if (high_ops.dynamic_a8(x, 0.98F, high_state) != a8 || high_state != state) return 16;
+  high_ops.rope_pair(&first, &second, &cosine, &sine, 1U);
+  if (first != 2.0F || second != 3.0F) return 17;
   if (argc == 2) {
     std::ofstream file(argv[1]);
     if (!file) return 6;
@@ -116,6 +131,6 @@ int main(int argc, char **argv) {
                              << static_cast<unsigned>(static_cast<std::uint8_t>(code)) << '\n';
     for (auto word : state) file << std::hex << std::setw(8) << std::setfill('0') << word << '\n';
   }
-  std::cout << "HARDWARE_FLOAT_OPS_PASS RMS896 SiLU FP32_SUM_QK ONLINE_PV ROPE_FMA A8_896 INLINE_SILU\n";
+  std::cout << "HARDWARE_FLOAT_OPS_PASS RMS896 SiLU FP32_SUM_QK ONLINE_PV ROPE_FMA A8_896 INLINE_SILU L1_2M_HIGH\n";
   return 0;
 }

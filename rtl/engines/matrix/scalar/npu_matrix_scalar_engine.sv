@@ -39,7 +39,7 @@ module npu_matrix_scalar_engine (
   output logic          l1_req_valid_o,
   input  logic          l1_req_ready_i,
   output logic          l1_req_write_o,
-  output logic [19:0]   l1_req_addr_o,
+  output logic [20:0]   l1_req_addr_o,
   output logic [63:0]   l1_req_wdata_o,
   output logic [7:0]    l1_req_wstrb_o,
   input  logic          l1_rsp_valid_i,
@@ -223,22 +223,22 @@ module npu_matrix_scalar_engine (
   wire [63:0] b_col_delta =
     b_is_tiled ? b_tiled_col_delta : b_linear_col_delta;
   wire a_addr_valid =
-    a_addr_q[63:20] == 0 &&
+    a_addr_q[63:21] == 0 &&
     !scalar_crosses_beat(a_addr_q[2:0], a_dtype);
   wire b_addr_valid =
-    b_addr_q[63:20] == 0 &&
+    b_addr_q[63:21] == 0 &&
     !scalar_crosses_beat(b_addr_q[2:0], b_dtype);
   wire c_addr_valid =
-    c_addr_q[63:20] == 0 &&
+    c_addr_q[63:21] == 0 &&
     !scalar_crosses_beat(c_addr_q[2:0], c_dtype);
   wire src2_addr_valid =
-    src2_addr_q[63:20] == 0 &&
+    src2_addr_q[63:21] == 0 &&
     !scalar_crosses_beat(src2_addr_q[2:0], NPU_DTYPE_INT32);
   wire bias_addr_valid =
-    bias_addr_q[63:20] == 0 &&
+    bias_addr_q[63:21] == 0 &&
     !scalar_crosses_beat(bias_addr_q[2:0], NPU_DTYPE_INT32);
   wire requant_addr_valid =
-    requant_addr_q[47:20] == 0 &&
+    requant_addr_q[47:21] == 0 &&
     requant_addr_q[2:0] == 0;
   wire [63:0] a_beat_addr = {a_addr_q[63:3], 3'b000};
   wire [63:0] b_beat_addr = {b_addr_q[63:3], 3'b000};
@@ -400,12 +400,12 @@ module npu_matrix_scalar_engine (
     .requant_addr_valid_i(requant_addr_valid),
     .a_beat_cache_hit_i(a_beat_cache_hit),
     .b_beat_cache_hit_i(b_beat_cache_hit),
-    .a_addr_i(a_addr_q[19:3]),
-    .b_addr_i(b_addr_q[19:3]),
-    .c_addr_i(c_addr_q[19:3]),
-    .src2_addr_i(src2_addr_q[19:3]),
-    .bias_addr_i(bias_addr_q[19:3]),
-    .requant_addr_i(requant_addr_q[19:3]),
+    .a_addr_i(a_addr_q[20:3]),
+    .b_addr_i(b_addr_q[20:3]),
+    .c_addr_i(c_addr_q[20:3]),
+    .src2_addr_i(src2_addr_q[20:3]),
+    .bias_addr_i(bias_addr_q[20:3]),
+    .requant_addr_i(requant_addr_q[20:3]),
     .write_data_i(dp_write_wdata),
     .write_strobe_i(dp_write_wstrb),
     .l1_req_valid_o(l1_req_valid_o),

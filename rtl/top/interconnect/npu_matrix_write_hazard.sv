@@ -5,10 +5,10 @@ module npu_matrix_write_hazard (
   input  npu_write_event_pkg::npu_write_event_t [3:0] hazard_candidates_i,
   input  npu_write_event_pkg::npu_write_event_t [4:0] accepted_writes_i,
   output logic hazard_valid_o,
-  output logic [19:0] hazard_addr_o,
+  output logic [20:0] hazard_addr_o,
   output logic hazard_multiple_o,
   output logic recent_write_valid_o,
-  output logic [19:0] recent_write_addr_o,
+  output logic [20:0] recent_write_addr_o,
   output logic [7:0] recent_write_strb_o
 );
   import npu_write_event_pkg::*;

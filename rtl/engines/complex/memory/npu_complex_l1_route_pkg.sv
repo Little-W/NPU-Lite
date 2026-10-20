@@ -3,7 +3,7 @@ package npu_complex_l1_route_pkg;
   typedef struct packed {
     logic        valid;
     logic        write;
-    logic [19:0] address;
+    logic [20:0] address;
     logic [63:0] write_data;
     logic [7:0]  write_strobe;
   } npu_complex_l1_request_t;

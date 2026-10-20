@@ -16,7 +16,12 @@
 namespace qwen3 {
 class HardwareFloatOps {
  public:
-  HardwareFloatOps() : model_(std::make_unique<npu_model_t>()), l1_(1U << 20U) {
+  explicit HardwareFloatOps(std::size_t base_offset = 0U)
+      : A(0x1000U + base_offset), B(0x10000U + base_offset),
+        C(0x30000U + base_offset), STATE(0x40000U + base_offset),
+        model_(std::make_unique<npu_model_t>()), l1_(NPU_REF_L1_BYTES) {
+    if (base_offset > l1_.size() || STATE + 1024U > l1_.size())
+      throw std::runtime_error("hardware reference scratch base exceeds target L1");
     npu_config_t config;
     npu_config_reference(&config);
     config.l1_bytes = l1_.size();
@@ -174,8 +179,7 @@ class HardwareFloatOps {
   }
 
  private:
-  static constexpr std::size_t A = 0x1000U, B = 0x10000U, C = 0x30000U,
-                               STATE = 0x40000U;
+  const std::size_t A, B, C, STATE;
   std::unique_ptr<npu_model_t> model_;
   std::vector<std::uint8_t> l1_;
   std::uint8_t ddr_[8]{};

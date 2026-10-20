@@ -893,7 +893,7 @@ void npu_lsc_cycle_config_reference(npu_lsc_cycle_config_t *config)
         (UINT64_C(40) << NPU_LSC_BUS_PA_BITS_SHIFT) |
         (UINT64_C(8) << NPU_LSC_BUS_AXI_ID_BITS_SHIFT);
     config->l1_config =
-        (UINT64_C(1024 * 1024) <<
+        (UINT64_C(2 * 1024 * 1024) <<
          NPU_LSC_L1_BYTES_SHIFT) |
         (UINT64_C(16) << NPU_LSC_L1_BANKS_SHIFT) |
         (UINT64_C(2) <<
@@ -917,7 +917,7 @@ void npu_lsc_cycle_config_reference(npu_lsc_cycle_config_t *config)
          NPU_LSC_CME_APPROX_MASK_SHIFT) |
         (UINT64_C(4096) <<
          NPU_LSC_CME_SCRATCH_ELEMS_SHIFT);
-    config->l1_bytes = 1024u * 1024u;
+    config->l1_bytes = 2u * 1024u * 1024u;
     for (index = 0u; index < NPU_LSC_TIMEOUT_CLASS_COUNT; index++) {
         config->timeout_reset[index] = timeout_reset[index];
     }

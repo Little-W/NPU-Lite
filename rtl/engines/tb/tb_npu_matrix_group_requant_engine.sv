@@ -1,11 +1,14 @@
 `timescale 1ns/1ps
 
-/* End-to-end GROUP_REQUANT v2 execution test.  The Matrix wrapper owns four physical
- * PEs behind a sixteen-lane logical interface; GROUP_REQUANT must issue the existing
+/* End-to-end GROUP_REQUANT v2 execution test. The Matrix wrapper shares its configured
+ * physical PEs behind a sixteen-lane logical interface; GROUP_REQUANT must issue the existing
  * Direct W4A8 path rather than instantiate a second multiply array.
  * Six-cycle, multi-outstanding L1 validates whole-tile FINAL prefetch and drain;
  * +l1_stalls and +final_fault=0/3/15 exercise backpressure and error returns. */
-module tb_npu_matrix_group_requant_engine #(parameter bit W4A8_PROFILE = 1'b0);
+module tb_npu_matrix_group_requant_engine #(
+  parameter bit W4A8_PROFILE = 1'b0,
+  parameter integer L1_BASE_OFFSET = 0
+);
   logic stall_mode, inject_fault, fault_seen;
   integer fault_index, accepted_count, response_count, max_pending;
   logic [2:0] model_status;
@@ -14,24 +17,24 @@ module tb_npu_matrix_group_requant_engine #(parameter bit W4A8_PROFILE = 1'b0);
   integer cycle_count;
   import npu_engine_pkg::*;
 
-  localparam integer MEM_BYTES = 8192;
-  localparam integer ACT_BASE = 'h000;
-  localparam integer BATCH_ACT_BASE = 'h1000;
-  localparam integer WEIGHT_BASE = 'h100;
-  localparam integer PROFILE_BASE = 'ha00;
-  localparam integer SCRATCH_BASE = 'hb40;
-  localparam integer WIDE0_BASE = 'hb80;
-  localparam integer SHIFT0_BASE = 'hc80;
-  localparam integer STATE_BASE = 'hcc0;
-  localparam integer SUMMARY_BASE = 'hd00;
-  localparam integer BATCH_STATE_BASE = 'he00;
-  localparam integer BATCH_SUMMARY_BASE = 'hf00;
-  localparam integer BATCH_WIDE_BASE = 'h1800;
-  localparam integer BATCH_SHIFT_BASE = 'h1a00;
-  localparam integer BATCH_OUTPUT_BASE = 'h1b00;
-  localparam integer SCALE_BASE = 'hd40;
-  localparam integer WIDE1_BASE = 'hd80;
-  localparam integer SHIFT1_BASE = 'hda0;
+  localparam integer MEM_BYTES = L1_BASE_OFFSET + 8192;
+  localparam integer ACT_BASE = L1_BASE_OFFSET + 'h000;
+  localparam integer BATCH_ACT_BASE = L1_BASE_OFFSET + 'h1000;
+  localparam integer WEIGHT_BASE = L1_BASE_OFFSET + 'h100;
+  localparam integer PROFILE_BASE = L1_BASE_OFFSET + 'ha00;
+  localparam integer SCRATCH_BASE = L1_BASE_OFFSET + 'hb40;
+  localparam integer WIDE0_BASE = L1_BASE_OFFSET + 'hb80;
+  localparam integer SHIFT0_BASE = L1_BASE_OFFSET + 'hc80;
+  localparam integer STATE_BASE = L1_BASE_OFFSET + 'hcc0;
+  localparam integer SUMMARY_BASE = L1_BASE_OFFSET + 'hd00;
+  localparam integer BATCH_STATE_BASE = L1_BASE_OFFSET + 'he00;
+  localparam integer BATCH_SUMMARY_BASE = L1_BASE_OFFSET + 'hf00;
+  localparam integer BATCH_WIDE_BASE = L1_BASE_OFFSET + 'h1800;
+  localparam integer BATCH_SHIFT_BASE = L1_BASE_OFFSET + 'h1a00;
+  localparam integer BATCH_OUTPUT_BASE = L1_BASE_OFFSET + 'h1b00;
+  localparam integer SCALE_BASE = L1_BASE_OFFSET + 'hd40;
+  localparam integer WIDE1_BASE = L1_BASE_OFFSET + 'hd80;
+  localparam integer SHIFT1_BASE = L1_BASE_OFFSET + 'hda0;
 
   logic clk, reset_n;
   npu_rtl_pkg::npu_numeric_event_t numeric_event;
@@ -52,7 +55,7 @@ module tb_npu_matrix_group_requant_engine #(parameter bit W4A8_PROFILE = 1'b0);
   logic [47:0] done_fault_addr;
   logic [63:0] done_progress;
   logic l1_req_valid, l1_req_ready, l1_req_write;
-  logic [19:0] l1_req_addr;
+  logic [20:0] l1_req_addr;
   logic [63:0] l1_req_wdata;
   logic [7:0] l1_req_wstrb;
   logic l1_rsp_valid, l1_rsp_ready;
@@ -61,7 +64,7 @@ module tb_npu_matrix_group_requant_engine #(parameter bit W4A8_PROFILE = 1'b0);
   logic panel_req_valid, panel_req_ready, panel_req_write;
   logic panel_req_b_only, panel_req_compact_a;
   logic [1:0] panel_req_dtype;
-  logic [19:0] panel_req_a_base, panel_req_b_base, panel_req_c_base;
+  logic [20:0] panel_req_a_base, panel_req_b_base, panel_req_c_base;
   logic [14:0] panel_req_group;
   logic [2:0] panel_req_pair;
   logic [16*64-1:0] panel_req_wdata;
@@ -135,7 +138,7 @@ module tb_npu_matrix_group_requant_engine #(parameter bit W4A8_PROFILE = 1'b0);
   );
 
   npu_pipelined_memory_model #(
-    .ADDR_W(20), .MEM_BYTES(MEM_BYTES), .RESPONSE_LATENCY(6)
+    .ADDR_W(21), .MEM_BYTES(MEM_BYTES), .RESPONSE_LATENCY(6)
   ) l1 (
     .clk_i(clk), .reset_n(reset_n), .stall_mode_i(stall_mode),
     .req_valid_i(l1_req_valid), .req_ready_o(l1_req_ready),

@@ -5,7 +5,7 @@ package npu_inline_desc_decode_pkg;
   typedef struct packed {
     logic [31:0] direct_m, direct_n, direct_k, direct_group_count;
     logic [9:0] direct_requant_profile;
-    logic [20:0] direct_requant_addr;
+    logic [21:0] direct_requant_addr;
     logic [8:0] gather_block_count;
     logic [12:0] gather_block_bytes;
     logic [20:0] gather_total_bytes, gather_index_end, gather_dst_end;
@@ -25,7 +25,7 @@ package npu_inline_desc_decode_pkg;
   // 预先计算 descriptor 的矩阵尺寸、存储跨度及 profile 地址。
   function automatic npu_inline_predecode_t decode_inline_predecode(
     input logic [127:0] cmd,
-    input logic [19:0] param_l1_base
+    input logic [20:0] param_l1_base
   );
     npu_inline_predecode_t result;
     begin

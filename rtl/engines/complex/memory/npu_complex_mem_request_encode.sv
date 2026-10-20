@@ -60,10 +60,10 @@ module npu_complex_mem_request_encode (
       output_o.dtype = input_i.src2_dtype;
       output_o.response_ready = 1'b1;
     end else if (input_i.write_req) begin
-      output_o.valid = !input_i.dst_addr[20] && !input_i.packed_int4_defer;
+      output_o.valid = !input_i.dst_addr[21] && !input_i.packed_int4_defer;
       output_o.write = 1'b1;
       output_o.kind = MEM_REQ_WRITE;
-      output_o.addr = input_i.dst_addr[19:0];
+      output_o.addr = input_i.dst_addr[20:0];
       output_o.dtype = input_i.packed_int4_dst ? NPU_DTYPE_INT8 : input_i.dst_dtype;
       if (input_i.packed_int4_dst)
         output_o.value = input_i.col_lsb

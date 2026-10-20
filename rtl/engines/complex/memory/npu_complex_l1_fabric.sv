@@ -7,7 +7,7 @@ module npu_complex_l1_fabric (
 );
   import npu_engine_pkg::*;
   import npu_complex_engine_partition_pkg::*;
-  logic [19:0] argmax_stream_l1_req_addr ;
+  logic [20:0] argmax_stream_l1_req_addr ;
   logic  argmax_stream_l1_req_ready ;
   logic  argmax_stream_l1_req_valid ;
   logic [63:0] argmax_stream_l1_req_wdata ;
@@ -15,7 +15,7 @@ module npu_complex_l1_fabric (
   logic [7:0] argmax_stream_l1_req_wstrb ;
   logic  argmax_stream_l1_rsp_ready ;
   logic  argmax_stream_l1_rsp_valid ;
-  logic [19:0] dynamic_l1_req_addr ;
+  logic [20:0] dynamic_l1_req_addr ;
   logic  dynamic_l1_req_ready ;
   logic  dynamic_l1_req_valid ;
   logic [63:0] dynamic_l1_req_wdata ;
@@ -27,7 +27,7 @@ module npu_complex_l1_fabric (
   logic  dynamic_l1_rsp_valid ;
   logic  dynamic_rms_q ;
   logic  dynamic_selected_q ;
-  logic [19:0] fp32_l1_req_addr ;
+  logic [20:0] fp32_l1_req_addr ;
   logic  fp32_l1_req_ready ;
   logic  fp32_l1_req_valid ;
   logic [63:0] fp32_l1_req_wdata ;
@@ -38,7 +38,7 @@ module npu_complex_l1_fabric (
   logic [2:0] fp32_l1_rsp_status ;
   logic  fp32_l1_rsp_valid ;
   logic  fp32_selected_q ;
-  logic [19:0] hsum_l1_req_addr ;
+  logic [20:0] hsum_l1_req_addr ;
   logic  hsum_l1_req_ready ;
   logic  hsum_l1_req_valid ;
   logic [63:0] hsum_l1_req_wdata ;
@@ -50,7 +50,7 @@ module npu_complex_l1_fabric (
   logic [9:0] l1_client_req_ready ;
   logic [9:0] l1_client_rsp_ready ;
   logic [9:0] l1_client_rsp_valid ;
-  logic [19:0] l1_req_addr_o ;
+  logic [20:0] l1_req_addr_o ;
   logic  l1_req_ready_i ;
   logic  l1_req_valid_o ;
   logic [63:0] l1_req_wdata_o ;
@@ -60,7 +60,7 @@ module npu_complex_l1_fabric (
   logic  l1_rsp_ready_o ;
   logic [2:0] l1_rsp_status_i ;
   logic  l1_rsp_valid_i ;
-  logic [19:0] l1_write_req_addr_o ;
+  logic [20:0] l1_write_req_addr_o ;
   logic  l1_write_req_ready_i ;
   logic  l1_write_req_valid_o ;
   logic [63:0] l1_write_req_wdata_o ;
@@ -68,7 +68,7 @@ module npu_complex_l1_fabric (
   logic  l1_write_rsp_ready_o ;
   logic [2:0] l1_write_rsp_status_i ;
   logic  l1_write_rsp_valid_i ;
-  logic [19:0] mac_l1_req_addr ;
+  logic [20:0] mac_l1_req_addr ;
   logic  mac_l1_req_ready ;
   logic  mac_l1_req_valid ;
   logic [63:0] mac_l1_req_wdata ;
@@ -79,7 +79,7 @@ module npu_complex_l1_fabric (
   logic [2:0] mac_l1_rsp_status ;
   logic  mac_l1_rsp_valid ;
   logic  mac_selected_q ;
-  logic [19:0] mixed_l1_req_addr ;
+  logic [20:0] mixed_l1_req_addr ;
   logic  mixed_l1_req_ready ;
   logic  mixed_l1_req_valid ;
   logic [63:0] mixed_l1_req_wdata ;
@@ -89,7 +89,7 @@ module npu_complex_l1_fabric (
   logic  mixed_l1_rsp_ready ;
   logic [2:0] mixed_l1_rsp_status ;
   logic  mixed_l1_rsp_valid ;
-  logic [19:0] mixed_l1_write_req_addr ;
+  logic [20:0] mixed_l1_write_req_addr ;
   logic  mixed_l1_write_req_ready ;
   logic  mixed_l1_write_req_valid ;
   logic [63:0] mixed_l1_write_req_wdata ;
@@ -98,7 +98,7 @@ module npu_complex_l1_fabric (
   logic [2:0] mixed_l1_write_rsp_status ;
   logic  mixed_l1_write_rsp_valid ;
   logic  mixed_selected_q ;
-  logic [19:0] online_l1_req_addr ;
+  logic [20:0] online_l1_req_addr ;
   logic  online_l1_req_ready ;
   logic  online_l1_req_valid ;
   logic [63:0] online_l1_req_wdata ;
@@ -109,7 +109,7 @@ module npu_complex_l1_fabric (
   logic [2:0] online_l1_rsp_status ;
   logic  online_l1_rsp_valid ;
   logic  online_selected_q ;
-  logic [19:0] qact_stream_l1_req_addr ;
+  logic [20:0] qact_stream_l1_req_addr ;
   logic  qact_stream_l1_req_ready ;
   logic  qact_stream_l1_req_valid ;
   logic [63:0] qact_stream_l1_req_wdata ;
@@ -117,7 +117,7 @@ module npu_complex_l1_fabric (
   logic [7:0] qact_stream_l1_req_wstrb ;
   logic  qact_stream_l1_rsp_ready ;
   logic  qact_stream_l1_rsp_valid ;
-  logic [19:0] quant_stream_l1_req_addr ;
+  logic [20:0] quant_stream_l1_req_addr ;
   logic  quant_stream_l1_req_ready ;
   logic  quant_stream_l1_req_valid ;
   logic [63:0] quant_stream_l1_req_wdata ;
@@ -125,7 +125,7 @@ module npu_complex_l1_fabric (
   logic [7:0] quant_stream_l1_req_wstrb ;
   logic  quant_stream_l1_rsp_ready ;
   logic  quant_stream_l1_rsp_valid ;
-  logic [19:0] rms_l1_req_addr ;
+  logic [20:0] rms_l1_req_addr ;
   logic  rms_l1_req_ready ;
   logic  rms_l1_req_valid ;
   logic [63:0] rms_l1_req_wdata ;
@@ -133,7 +133,7 @@ module npu_complex_l1_fabric (
   logic [7:0] rms_l1_req_wstrb ;
   logic  rms_l1_rsp_ready ;
   logic  rms_l1_rsp_valid ;
-  logic [19:0] rope_stream_l1_req_addr ;
+  logic [20:0] rope_stream_l1_req_addr ;
   logic  rope_stream_l1_req_ready ;
   logic  rope_stream_l1_req_valid ;
   logic [63:0] rope_stream_l1_req_wdata ;
@@ -141,7 +141,7 @@ module npu_complex_l1_fabric (
   logic [7:0] rope_stream_l1_req_wstrb ;
   logic  rope_stream_l1_rsp_ready ;
   logic  rope_stream_l1_rsp_valid ;
-  logic [19:0] slow_l1_req_addr ;
+  logic [20:0] slow_l1_req_addr ;
   logic  slow_l1_req_ready ;
   logic  slow_l1_req_valid ;
   logic [63:0] slow_l1_req_wdata ;
@@ -162,7 +162,7 @@ module npu_complex_l1_fabric (
   logic  stream_quant_q ;
   logic  stream_selected_q ;
   logic  sum_fp16_q ;
-  logic [19:0] sum_l1_req_addr ;
+  logic [20:0] sum_l1_req_addr ;
   logic  sum_l1_req_ready ;
   logic  sum_l1_req_valid ;
   logic [63:0] sum_l1_req_wdata ;
@@ -174,7 +174,7 @@ module npu_complex_l1_fabric (
   logic  sum_l1_rsp_valid ;
   logic  sum_selected_q ;
   logic  task_active_q ;
-  logic [19:0] write_intent_addr_o ;
+  logic [20:0] write_intent_addr_o ;
   logic  write_intent_o ;
   assign argmax_stream_l1_req_addr = req_i.argmax_stream_l1_req_addr;
   assign argmax_stream_l1_req_valid = req_i.argmax_stream_l1_req_valid;

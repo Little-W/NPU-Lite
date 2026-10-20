@@ -19,17 +19,17 @@ module npu_matrix_group_requant_desc_decode (
   output logic [31:0]   tile_base_o,
   output logic [31:0]   tile_cols_o,
   output logic [31:0]   total_tiles_o,
-  output logic [19:0]   source_addr_o,
-  output logic [19:0]   weights_addr_o,
-  output logic [19:0]   profile_addr_o,
-  output logic [19:0]   output_addr_o,
-  output logic [19:0]   activation_addr_o,
-  output logic [19:0]   wide_addr_o,
-  output logic [19:0]   common_shift_addr_o,
-  output logic [19:0]   bias_addr_o,
-  output logic [19:0]   output_scale_addr_o,
-  output logic [19:0]   state_addr_o,
-  output logic [19:0]   summary_addr_o,
+  output logic [20:0]   source_addr_o,
+  output logic [20:0]   weights_addr_o,
+  output logic [20:0]   profile_addr_o,
+  output logic [20:0]   output_addr_o,
+  output logic [20:0]   activation_addr_o,
+  output logic [20:0]   wide_addr_o,
+  output logic [20:0]   common_shift_addr_o,
+  output logic [20:0]   bias_addr_o,
+  output logic [20:0]   output_scale_addr_o,
+  output logic [20:0]   state_addr_o,
+  output logic [20:0]   summary_addr_o,
   output logic [63:0]   source_bytes_o,
   output logic [63:0]   weights_bytes_o,
   output logic [63:0]   profile_bytes_o,
@@ -68,16 +68,16 @@ module npu_matrix_group_requant_desc_decode (
   logic [31:0] expected_tiles;
   logic [36:0] summary_min_bytes;
   logic batch_version;
-  logic [21:0] source_batch_min_bytes;
-  logic [21:0] activation_batch_min_bytes;
-  logic [21:0] shift_batch_min_bytes;
-  logic [21:0] wide_batch_min_bytes;
-  logic [21:0] state_batch_min_bytes;
-  logic [21:0] summary_batch_min_bytes;
+  logic [22:0] source_batch_min_bytes;
+  logic [22:0] activation_batch_min_bytes;
+  logic [22:0] shift_batch_min_bytes;
+  logic [22:0] wide_batch_min_bytes;
+  logic [22:0] state_batch_min_bytes;
+  logic [22:0] summary_batch_min_bytes;
   logic batch_regions_valid;
 
-  function automatic logic [21:0] rows_multiply(
-    input logic [19:0] value,
+  function automatic logic [22:0] rows_multiply(
+    input logic [20:0] value,
     input logic [31:0] rows
   );
     begin
@@ -85,7 +85,7 @@ module npu_matrix_group_requant_desc_decode (
         3'd2: rows_multiply = {1'b0, value, 1'b0};
         3'd3: rows_multiply = {1'b0, value, 1'b0} + {2'b0, value};
         3'd4: rows_multiply = {value, 2'b0};
-        default: rows_multiply = 22'd0;
+        default: rows_multiply = 23'd0;
       endcase
     end
   endfunction
@@ -94,16 +94,16 @@ module npu_matrix_group_requant_desc_decode (
     input logic [63:0] address,
     input logic [63:0] bytes
   );
-    logic [20:0] end_address;
+    logic [21:0] end_address;
     begin
       /* The Matrix-visible L1 address space is exactly 20 bits.  Reject
        * nonzero upper bits first, then do the bounds sum at 21 bits.  This is
        * equivalent to the former 65-bit add/compare without building a wide
        * carry chain for address bits that can never be valid. */
-      end_address = {1'b0, address[19:0]} + {1'b0, bytes[19:0]};
-      l1_range_valid = address[63:20] == 44'd0 &&
-        bytes[63:20] == 44'd0 && bytes[19:0] != 20'd0 &&
-        (!end_address[20] || end_address[19:0] == 20'd0);
+      end_address = {1'b0, address[20:0]} + {1'b0, bytes[20:0]};
+      l1_range_valid = address[63:21] == 44'd0 &&
+        bytes[63:21] == 44'd0 && bytes[20:0] != 21'd0 &&
+        (!end_address[21] || end_address[20:0] == 20'd0);
     end
   endfunction
 
@@ -121,17 +121,17 @@ module npu_matrix_group_requant_desc_decode (
     phase_flags = desc_i[32'h5c*8 +: 32];
     first_o = phase_flags[0];
     last_o = phase_flags[1];
-    source_addr_o = desc_i[32'h08*8 +: 20];
-    weights_addr_o = desc_i[32'h10*8 +: 20];
-    profile_addr_o = desc_i[32'h18*8 +: 20];
-    output_addr_o = desc_i[32'h20*8 +: 20];
-    activation_addr_o = desc_i[32'h28*8 +: 20];
-    wide_addr_o = desc_i[32'h30*8 +: 20];
-    common_shift_addr_o = desc_i[32'h90*8 +: 20];
-    bias_addr_o = desc_i[32'h98*8 +: 20];
-    output_scale_addr_o = desc_i[32'ha0*8 +: 20];
-    state_addr_o = desc_i[32'hb8*8 +: 20];
-    summary_addr_o = desc_i[32'hc8*8 +: 20];
+    source_addr_o = desc_i[32'h08*8 +: 21];
+    weights_addr_o = desc_i[32'h10*8 +: 21];
+    profile_addr_o = desc_i[32'h18*8 +: 21];
+    output_addr_o = desc_i[32'h20*8 +: 21];
+    activation_addr_o = desc_i[32'h28*8 +: 21];
+    wide_addr_o = desc_i[32'h30*8 +: 21];
+    common_shift_addr_o = desc_i[32'h90*8 +: 21];
+    bias_addr_o = desc_i[32'h98*8 +: 21];
+    output_scale_addr_o = desc_i[32'ha0*8 +: 21];
+    state_addr_o = desc_i[32'hb8*8 +: 21];
+    summary_addr_o = desc_i[32'hc8*8 +: 21];
     source_bytes_o = desc_i[32'h60*8 +: 64];
     weights_bytes_o = desc_i[32'h68*8 +: 64];
     profile_bytes_o = desc_i[32'h70*8 +: 64];
@@ -170,29 +170,29 @@ module npu_matrix_group_requant_desc_decode (
     wide_batch_min_bytes = rows_multiply({n_o[16:0],3'b000}, rows_o);
     state_batch_min_bytes = rows_multiply(20'd64, rows_o);
     summary_batch_min_bytes = rows_multiply(
-      summary_min_bytes[19:0], rows_o);
+      summary_min_bytes[20:0], rows_o);
     batch_regions_valid =
       (!batch_version && rows_o == 32'd1) ||
       (batch_version && rows_o >= 2 && rows_o <= 4 &&
        n_o[31:17] == 0 &&
-       source_bytes_o[63:20] == 0 &&
-       {2'd0,source_bytes_o[19:0]} >= source_batch_min_bytes &&
-       activation_bytes_o[63:20] == 0 &&
-       {2'd0,activation_bytes_o[19:0]} >= activation_batch_min_bytes &&
-       common_shift_bytes[31:20] == 0 &&
-       {2'd0,common_shift_bytes[19:0]} >= shift_batch_min_bytes &&
-       wide_bytes_o[63:20] == 0 &&
-       {2'd0,wide_bytes_o[19:0]} >= wide_batch_min_bytes &&
-       state_bytes_o[31:20] == 0 &&
-       {2'd0,state_bytes_o[19:0]} >= state_batch_min_bytes &&
-       summary_bytes_o[31:20] == 0 && summary_min_bytes[36:20] == 0 &&
-       {2'd0,summary_bytes_o[19:0]} >= summary_batch_min_bytes &&
-       output_scale_bytes[31:20] == 0 &&
-       {2'd0,output_scale_bytes[19:0]} >= {18'd0,rows_o[1:0],2'b00});
+       source_bytes_o[63:21] == 0 &&
+       {2'd0,source_bytes_o[20:0]} >= source_batch_min_bytes &&
+       activation_bytes_o[63:21] == 0 &&
+       {2'd0,activation_bytes_o[20:0]} >= activation_batch_min_bytes &&
+       common_shift_bytes[31:21] == 0 &&
+       {2'd0,common_shift_bytes[20:0]} >= shift_batch_min_bytes &&
+       wide_bytes_o[63:21] == 0 &&
+       {2'd0,wide_bytes_o[20:0]} >= wide_batch_min_bytes &&
+       state_bytes_o[31:21] == 0 &&
+       {2'd0,state_bytes_o[20:0]} >= state_batch_min_bytes &&
+       summary_bytes_o[31:21] == 0 && summary_min_bytes[36:21] == 0 &&
+       {2'd0,summary_bytes_o[20:0]} >= summary_batch_min_bytes &&
+       output_scale_bytes[31:21] == 0 &&
+       {2'd0,output_scale_bytes[20:0]} >= {18'd0,rows_o[1:0],2'b00});
     if (batch_version && phase_o == 2'd3)
       batch_regions_valid = batch_regions_valid &&
-        output_bytes_o[63:20] == 0 &&
-        {2'd0,output_bytes_o[19:0]} >= rows_multiply(
+        output_bytes_o[63:21] == 0 &&
+        {2'd0,output_bytes_o[20:0]} >= rows_multiply(
           {1'd0,((n_o[18:0]*19'd2+19'd7)&19'h7fff8)}, rows_o);
     v2_o = version == 8'd2;
     compact_wide_o = version == 8'd3 || version == 8'd4;

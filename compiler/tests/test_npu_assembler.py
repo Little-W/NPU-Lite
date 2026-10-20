@@ -499,21 +499,21 @@ class AssemblerTests(unittest.TestCase):
             "direct",
         )
         self.assertEqual((tail_payload >> 1) & 0x1, 1)
-    def test_l1_aref_accepts_1024_kib_and_rejects_the_next_byte(self) -> None:
+    def test_l1_aref_accepts_2048_kib_and_rejects_the_next_byte(self) -> None:
         target = {"axi_addr_bits": 40}
         self.assertEqual(
             npu_assembler.encode_aref(
-                {"addr": 0x0FFFFF, "space": "l1", "dtype": "int8"},
+                {"addr": 0x1FFFFF, "space": "l1", "dtype": "int8"},
                 target,
                 "tensor",
             ),
-            0x0FFFFF,
+            0x1FFFFF,
         )
         with self.assertRaisesRegex(
-            npu_assembler.CompileError, "byte address within 1024 KiB"
+            npu_assembler.CompileError, "byte address within 2048 KiB"
         ):
             npu_assembler.encode_aref(
-                {"addr": 0x100000, "space": "l1", "dtype": "int8"},
+                {"addr": 0x200000, "space": "l1", "dtype": "int8"},
                 target,
                 "tensor",
             )

@@ -16,7 +16,7 @@ module npu_mv_bypass_cache #(
    * one aligned 64-bit L1 beat.
    */
   input  logic                       matrix_write_valid_i,
-  input  logic [19:0]                matrix_write_addr_i,
+  input  logic [20:0]                matrix_write_addr_i,
   input  logic [63:0]                matrix_write_data_i,
   input  logic [7:0]                 matrix_write_strb_i,
 
@@ -26,11 +26,11 @@ module npu_mv_bypass_cache #(
    * the response fill so the newer request always wins.
    */
   input  logic                       matrix_request_write_valid_i,
-  input  logic [19:0]                matrix_request_write_addr_i,
+  input  logic [20:0]                matrix_request_write_addr_i,
   input  logic [7:0]                 matrix_request_write_byte_mask_i,
 
   input  logic                       lookup_valid_i,
-  input  logic [19:0]                lookup_addr_i,
+  input  logic [20:0]                lookup_addr_i,
   input  logic [7:0]                 lookup_byte_mask_i,
   input  logic                       lookup_consume_i,
   output logic                       lookup_hit_o,
@@ -39,10 +39,10 @@ module npu_mv_bypass_cache #(
 
   input  logic                       clear_i,
   input  logic                       external_write_valid_i,
-  input  logic [19:0]                external_write_addr_i,
+  input  logic [20:0]                external_write_addr_i,
   input  logic [7:0]                 external_write_byte_mask_i,
   input  logic                       vector_write_valid_i,
-  input  logic [19:0]                vector_write_addr_i,
+  input  logic [20:0]                vector_write_addr_i,
   input  logic [7:0]                 vector_write_byte_mask_i,
 
   output logic [OCCUPANCY_W-1:0]     occupancy_o
@@ -60,12 +60,12 @@ module npu_mv_bypass_cache #(
 
   logic [ENTRY_IDX_W-1:0] lookup_index;
 
-  wire [16:0] matrix_write_address_tag = matrix_write_addr_i[19:3];
-  wire [16:0] matrix_request_write_address_tag =
-    matrix_request_write_addr_i[19:3];
-  wire [16:0] lookup_address_tag = lookup_addr_i[19:3];
-  wire [16:0] external_write_address_tag = external_write_addr_i[19:3];
-  wire [16:0] vector_write_address_tag = vector_write_addr_i[19:3];
+  wire [17:0] matrix_write_address_tag = matrix_write_addr_i[20:3];
+  wire [17:0] matrix_request_write_address_tag =
+    matrix_request_write_addr_i[20:3];
+  wire [17:0] lookup_address_tag = lookup_addr_i[20:3];
+  wire [17:0] external_write_address_tag = external_write_addr_i[20:3];
+  wire [17:0] vector_write_address_tag = vector_write_addr_i[20:3];
   wire [ENTRY_TAG_W-1:0] matrix_write_tag =
     matrix_write_address_tag >> ENTRY_IDX_W;
   wire [ENTRY_TAG_W-1:0] matrix_request_write_tag =

@@ -231,7 +231,7 @@ module npu_inline_complex_desc_decode (
                         (!payload[18] ||
                          (payload[3:1] != 3'd3 &&
                           payload[3:1] != 3'd4)) &&
-                        (payload[18] || beta_addr[63:20] == 44'd0) &&
+                        (payload[18] || beta_addr[63:21] == 44'd0) &&
                         (src_dtype == NPU_DTYPE_INT8 ||
                          src_dtype == NPU_DTYPE_INT16);
             end else begin
@@ -271,7 +271,7 @@ module npu_inline_complex_desc_decode (
                            : (payload[1:0] == 2'd0 &&
                               npu_dtype_valid(src_dtype) &&
                               npu_dtype_valid(dst_dtype))) &&
-                        (payload[18] || beta_addr[63:20] == 44'd0);
+                        (payload[18] || beta_addr[63:21] == 44'd0);
             end
           end
 

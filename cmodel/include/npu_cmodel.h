@@ -14,9 +14,14 @@ extern "C" {
 
 #define NPU_REF_BUS_DATA_BITS 64u
 #define NPU_REF_BUS_BYTES 8u
-#define NPU_REF_L1_BYTES (1024u * 1024u)
+#define NPU_REF_L1_BYTES (2u * 1024u * 1024u)
 #define NPU_REF_L1_BANKS 16u
 #define NPU_REF_L1_RD_LATENCY 2u
+#define NPU_REF_MATRIX_PHYSICAL_PES 16u
+/* GROUP_REQUANT RTL: one pipelined scale lane, one column per three clocks. */
+#define NPU_REF_MATRIX_SCALE_LANES 1u
+#define NPU_REF_MATRIX_SCALE_COLUMN_II 3u
+#define NPU_REF_MATRIX_SCALE_DRAIN_CYCLES 9u
 #define NPU_REF_MT 8u
 #define NPU_REF_KT 16u
 #define NPU_REF_NT 8u
@@ -767,6 +772,7 @@ typedef struct {
     uint16_t ddr_read_latency;
     uint16_t ddr_write_latency;
     uint16_t cfe_beat_timeout;
+    uint8_t matrix_physical_pes; /* 与 RTL PHYSICAL_PE_COUNT 相同：4/8/16。 */
 } npu_config_t;
 
 typedef struct {

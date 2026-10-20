@@ -1,8 +1,8 @@
 // L1BUF 与七类客户端之间的固定路由边界。
 // 本模块只拼接/拆分请求总线并实例化存储器，不增加队列或改变握手时序。
 module npu_l1_client_fabric #(
-    parameter int unsigned L1_BYTES = 1024 * 1024,
-    parameter int unsigned L1_BANKS = 4,
+    parameter int unsigned L1_BYTES = 2 * 1024 * 1024,
+    parameter int unsigned L1_BANKS = 16,
     parameter bit MATRIX_W4A8_ONLY = 1'b0
 ) (
     input logic clk_i,
@@ -10,7 +10,7 @@ module npu_l1_client_fabric #(
     input logic fe_req_valid_i,
     output logic fe_req_ready_o,
     input logic fe_req_write_i,
-    input logic [19:0] fe_req_addr_i,
+    input logic [20:0] fe_req_addr_i,
     input logic [63:0] fe_req_wdata_i,
     input logic [7:0] fe_req_wstrb_i,
     output logic fe_rsp_valid_o,
@@ -30,7 +30,7 @@ module npu_l1_client_fabric #(
     input logic [1:0] mv_req_valid_i,
     output logic [1:0] mv_req_ready_o,
     input logic [1:0] mv_req_write_i,
-    input logic [39:0] mv_req_addr_i,
+    input logic [41:0] mv_req_addr_i,
     input logic [127:0] mv_req_wdata_i,
     input logic [15:0] mv_req_wstrb_i,
     output logic [1:0] mv_rsp_valid_o,
@@ -40,7 +40,7 @@ module npu_l1_client_fabric #(
     input logic complex_req_valid_i,
     output logic complex_req_ready_o,
     input logic complex_req_write_i,
-    input logic [19:0] complex_req_addr_i,
+    input logic [20:0] complex_req_addr_i,
     input logic [63:0] complex_req_wdata_i,
     input logic [7:0] complex_req_wstrb_i,
     output logic complex_rsp_valid_o,
@@ -57,7 +57,7 @@ module npu_l1_client_fabric #(
     output logic [2:0] dma_copy_rsp_status_o,
     input logic complex_write_req_valid_i,
     output logic complex_write_req_ready_o,
-    input logic [19:0] complex_write_req_addr_i,
+    input logic [20:0] complex_write_req_addr_i,
     input logic [63:0] complex_write_req_wdata_i,
     input logic [7:0] complex_write_req_wstrb_i,
     output logic complex_write_rsp_valid_o,
@@ -69,9 +69,9 @@ module npu_l1_client_fabric #(
     input logic panel_req_b_only_i,
     input logic panel_req_compact_a_i,
     input logic [1:0] panel_req_dtype_i,
-    input logic [19:0] panel_req_a_base_i,
-    input logic [19:0] panel_req_b_base_i,
-    input logic [19:0] panel_req_c_base_i,
+    input logic [20:0] panel_req_a_base_i,
+    input logic [20:0] panel_req_b_base_i,
+    input logic [20:0] panel_req_c_base_i,
     input logic [14:0] panel_req_group_i,
     input logic [2:0] panel_req_pair_i,
     input logic [16*64-1:0] panel_req_wdata_i,
@@ -97,13 +97,13 @@ module npu_l1_client_fabric #(
     assign req_write = {1'b1, 1'b1, complex_req_write_i, mv_req_write_i,
         dma_req_write_i, fe_req_write_i};
     assign req_addr = {
-        1'b0, complex_write_req_addr_i,
+        complex_write_req_addr_i,
         dma_copy_req_addr_i,
-        1'b0, complex_req_addr_i,
-        1'b0, mv_req_addr_i[39:20],
-        1'b0, mv_req_addr_i[19:0],
+        complex_req_addr_i,
+        mv_req_addr_i[41:21],
+        mv_req_addr_i[20:0],
         dma_req_addr_i,
-        1'b0, fe_req_addr_i
+        fe_req_addr_i
     };
     assign req_wdata = {complex_write_req_wdata_i, dma_copy_req_wdata_i,
         complex_req_wdata_i, mv_req_wdata_i, dma_req_wdata_i, fe_req_wdata_i};

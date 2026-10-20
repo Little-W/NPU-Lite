@@ -43,11 +43,11 @@ module npu_complex_control_load_step (
     current_valid = '0;
     case (req_i.state_q)
         ST_VLEN_CHECK:
-          if (req_i.current_valid_length_addr_q[20])
-            begin rsp_o.status_d = NPU_STATUS_ADDR_FAULT; rsp_o.fault_addr_d = {27'd0, req_i.current_valid_length_addr_q}; rsp_o.state_d = ST_DONE; end
+          if (req_i.current_valid_length_addr_q[21])
+            begin rsp_o.status_d = NPU_STATUS_ADDR_FAULT; rsp_o.fault_addr_d = {26'd0, req_i.current_valid_length_addr_q}; rsp_o.state_d = ST_DONE; end
           else if (crosses_beat(req_i.current_valid_length_addr_q[2:0],
                            NPU_DTYPE_INT32))
-            begin rsp_o.status_d = NPU_STATUS_ADDR_FAULT; rsp_o.fault_addr_d = {27'd0, req_i.current_valid_length_addr_q}; rsp_o.state_d = ST_DONE; end
+            begin rsp_o.status_d = NPU_STATUS_ADDR_FAULT; rsp_o.fault_addr_d = {26'd0, req_i.current_valid_length_addr_q}; rsp_o.state_d = ST_DONE; end
           else
             rsp_o.state_d = ST_VLEN_REQ;
 
@@ -58,13 +58,13 @@ module npu_complex_control_load_step (
         ST_VLEN_RSP:
           if (req_i.mem_rsp_valid_i) begin
             if (req_i.mem_rsp_status_i != 0)
-              begin rsp_o.status_d = memory_status_to_task(req_i.mem_rsp_status_i); rsp_o.fault_addr_d = {27'd0, req_i.current_valid_length_addr_q}; rsp_o.state_d = ST_DONE; end
+              begin rsp_o.status_d = memory_status_to_task(req_i.mem_rsp_status_i); rsp_o.fault_addr_d = {26'd0, req_i.current_valid_length_addr_q}; rsp_o.state_d = ST_DONE; end
             else begin
               valid_length_value = req_i.mem_rsp_element_i;
               begin rsp_o.row_key_length_d = valid_length_value[31:0]; rsp_o.write_mask.row_key_length_q = 1'b1; end
               if (valid_length_value < 0 ||
                   valid_length_value > {32'd0, req_i.desc_fields.length})
-                begin rsp_o.status_d = NPU_STATUS_BAD_SHAPE; rsp_o.fault_addr_d = {27'd0, req_i.current_valid_length_addr_q}; rsp_o.state_d = ST_DONE; end
+                begin rsp_o.status_d = NPU_STATUS_BAD_SHAPE; rsp_o.fault_addr_d = {26'd0, req_i.current_valid_length_addr_q}; rsp_o.state_d = ST_DONE; end
               else
                 rsp_o.state_d = ST_ELEMENT_BEGIN;
             end
@@ -91,8 +91,8 @@ module npu_complex_control_load_step (
         ST_ADDR_PREP: begin
           if (req_i.generic_softmax_mode &&
               req_i.desc_fields.mask_mode == 1) begin
-            if (req_i.mask_addr_q[20])
-              begin rsp_o.status_d = NPU_STATUS_ADDR_FAULT; rsp_o.fault_addr_d = {27'd0, req_i.mask_addr_q}; rsp_o.state_d = ST_DONE; end
+            if (req_i.mask_addr_q[21])
+              begin rsp_o.status_d = NPU_STATUS_ADDR_FAULT; rsp_o.fault_addr_d = {26'd0, req_i.mask_addr_q}; rsp_o.state_d = ST_DONE; end
             else
               rsp_o.state_d = ST_MASK_REQ;
           end
@@ -104,10 +104,10 @@ module npu_complex_control_load_step (
                 rsp_o.state_d = ST_WRITE_REQ;
               end else
                 rsp_o.state_d = ST_ADVANCE;
-            end else if (req_i.src0_addr_q[20])
-              begin rsp_o.status_d = NPU_STATUS_ADDR_FAULT; rsp_o.fault_addr_d = {27'd0, req_i.src0_addr_q}; rsp_o.state_d = ST_DONE; end
+            end else if (req_i.src0_addr_q[21])
+              begin rsp_o.status_d = NPU_STATUS_ADDR_FAULT; rsp_o.fault_addr_d = {26'd0, req_i.src0_addr_q}; rsp_o.state_d = ST_DONE; end
             else if (crosses_beat(req_i.src0_addr_q[2:0], req_i.src0_dtype))
-              begin rsp_o.status_d = NPU_STATUS_ADDR_FAULT; rsp_o.fault_addr_d = {27'd0, req_i.src0_addr_q}; rsp_o.state_d = ST_DONE; end
+              begin rsp_o.status_d = NPU_STATUS_ADDR_FAULT; rsp_o.fault_addr_d = {26'd0, req_i.src0_addr_q}; rsp_o.state_d = ST_DONE; end
             else if (req_i.norm_source_cache_mode)
               // The reduction slices already captured this source element.
               // Keep the output phase's gamma read and bypass only source0.
@@ -124,7 +124,7 @@ module npu_complex_control_load_step (
         ST_MASK_RSP:
           if (req_i.mem_rsp_valid_i) begin
             if (req_i.mem_rsp_status_i != 0)
-              begin rsp_o.status_d = memory_status_to_task(req_i.mem_rsp_status_i); rsp_o.fault_addr_d = {27'd0, req_i.mask_addr_q}; rsp_o.state_d = ST_DONE; end
+              begin rsp_o.status_d = memory_status_to_task(req_i.mem_rsp_status_i); rsp_o.fault_addr_d = {26'd0, req_i.mask_addr_q}; rsp_o.state_d = ST_DONE; end
             else begin
               if (!req_i.mem_rsp_mask_nonzero_i) begin
                 if (req_i.phase_q == PH_SOFT_OUT) begin
@@ -132,10 +132,10 @@ module npu_complex_control_load_step (
                   rsp_o.state_d = ST_WRITE_REQ;
                 end else
                   rsp_o.state_d = ST_ADVANCE;
-              end else if (req_i.src0_addr_q[20])
-                begin rsp_o.status_d = NPU_STATUS_ADDR_FAULT; rsp_o.fault_addr_d = {27'd0, req_i.src0_addr_q}; rsp_o.state_d = ST_DONE; end
+              end else if (req_i.src0_addr_q[21])
+                begin rsp_o.status_d = NPU_STATUS_ADDR_FAULT; rsp_o.fault_addr_d = {26'd0, req_i.src0_addr_q}; rsp_o.state_d = ST_DONE; end
               else if (crosses_beat(req_i.src0_addr_q[2:0], req_i.src0_dtype))
-                begin rsp_o.status_d = NPU_STATUS_ADDR_FAULT; rsp_o.fault_addr_d = {27'd0, req_i.src0_addr_q}; rsp_o.state_d = ST_DONE; end
+                begin rsp_o.status_d = NPU_STATUS_ADDR_FAULT; rsp_o.fault_addr_d = {26'd0, req_i.src0_addr_q}; rsp_o.state_d = ST_DONE; end
               else
                 rsp_o.state_d = ST_SRC0_REQ;
             end
@@ -148,18 +148,18 @@ module npu_complex_control_load_step (
             rsp_o.state_d = ST_SRC0_RSP;
           end else if (req_i.mem_rsp_valid_i) begin
             if (req_i.mem_rsp_status_i != 0)
-              begin rsp_o.status_d = memory_status_to_task(req_i.mem_rsp_status_i); rsp_o.fault_addr_d = {27'd0, req_i.src0_addr_q}; rsp_o.state_d = ST_DONE; end
+              begin rsp_o.status_d = memory_status_to_task(req_i.mem_rsp_status_i); rsp_o.fault_addr_d = {26'd0, req_i.src0_addr_q}; rsp_o.state_d = ST_DONE; end
             else begin
               if (req_i.opcode_q == NPU_COMPLEX_ROPE) begin
                 rsp_o.state_d = ST_ROPE_CAPTURE;
               end else if (req_i.opcode_q == NPU_COMPLEX_ADD_RESCALE ||
                   req_i.opcode_q == NPU_COMPLEX_MUL_RESCALE ||
                   req_i.phase_q == PH_NORM_OUT) begin
-                if (req_i.src1_addr_q[20])
-                  begin rsp_o.status_d = NPU_STATUS_ADDR_FAULT; rsp_o.fault_addr_d = {27'd0, req_i.src1_addr_q}; rsp_o.state_d = ST_DONE; end
+                if (req_i.src1_addr_q[21])
+                  begin rsp_o.status_d = NPU_STATUS_ADDR_FAULT; rsp_o.fault_addr_d = {26'd0, req_i.src1_addr_q}; rsp_o.state_d = ST_DONE; end
                 else if (crosses_beat(req_i.src1_addr_q[2:0],
                                       req_i.src1_dtype))
-                  begin rsp_o.status_d = NPU_STATUS_ADDR_FAULT; rsp_o.fault_addr_d = {27'd0, req_i.src1_addr_q}; rsp_o.state_d = ST_DONE; end
+                  begin rsp_o.status_d = NPU_STATUS_ADDR_FAULT; rsp_o.fault_addr_d = {26'd0, req_i.src1_addr_q}; rsp_o.state_d = ST_DONE; end
                 else
                   rsp_o.state_d = ST_SRC1_REQ;
               end else if (req_i.phase_q == PH_STAT_ACC &&
@@ -179,16 +179,16 @@ module npu_complex_control_load_step (
             rsp_o.state_d = ST_SRC1_RSP;
           end else if (req_i.mem_rsp_valid_i) begin
             if (req_i.mem_rsp_status_i != 0)
-              begin rsp_o.status_d = memory_status_to_task(req_i.mem_rsp_status_i); rsp_o.fault_addr_d = {27'd0, req_i.src1_addr_q}; rsp_o.state_d = ST_DONE; end
+              begin rsp_o.status_d = memory_status_to_task(req_i.mem_rsp_status_i); rsp_o.fault_addr_d = {26'd0, req_i.src1_addr_q}; rsp_o.state_d = ST_DONE; end
             else begin
               if (req_i.opcode_q == NPU_COMPLEX_ROPE) begin
                 rsp_o.state_d = ST_ROPE_CAPTURE;
               end else if (req_i.phase_q == PH_NORM_OUT && req_i.layer_norm_mode) begin
-                if (req_i.src2_addr_q[20])
-                  begin rsp_o.status_d = NPU_STATUS_ADDR_FAULT; rsp_o.fault_addr_d = {27'd0, req_i.src2_addr_q}; rsp_o.state_d = ST_DONE; end
+                if (req_i.src2_addr_q[21])
+                  begin rsp_o.status_d = NPU_STATUS_ADDR_FAULT; rsp_o.fault_addr_d = {26'd0, req_i.src2_addr_q}; rsp_o.state_d = ST_DONE; end
                 else if (crosses_beat(req_i.src2_addr_q[2:0],
                                       req_i.src2_dtype))
-                  begin rsp_o.status_d = NPU_STATUS_ADDR_FAULT; rsp_o.fault_addr_d = {27'd0, req_i.src2_addr_q}; rsp_o.state_d = ST_DONE; end
+                  begin rsp_o.status_d = NPU_STATUS_ADDR_FAULT; rsp_o.fault_addr_d = {26'd0, req_i.src2_addr_q}; rsp_o.state_d = ST_DONE; end
                 else
                   rsp_o.state_d = ST_SRC2_REQ;
               end else
@@ -203,7 +203,7 @@ module npu_complex_control_load_step (
             rsp_o.state_d = ST_SRC2_RSP;
           end else if (req_i.mem_rsp_valid_i) begin
             if (req_i.mem_rsp_status_i != 0)
-              begin rsp_o.status_d = memory_status_to_task(req_i.mem_rsp_status_i); rsp_o.fault_addr_d = {27'd0, req_i.src2_addr_q}; rsp_o.state_d = ST_DONE; end
+              begin rsp_o.status_d = memory_status_to_task(req_i.mem_rsp_status_i); rsp_o.fault_addr_d = {26'd0, req_i.src2_addr_q}; rsp_o.state_d = ST_DONE; end
             else begin
               rsp_o.state_d = ST_COMPUTE;
             end
@@ -215,11 +215,11 @@ module npu_complex_control_load_step (
               begin rsp_o.rope_x0_d = req_i.src0_value_q; rsp_o.write_mask.rope_x0_q = 1'b1; end
               begin rsp_o.src0_addr_d = req_i.rope_src0_second_addr; rsp_o.write_mask.src0_addr_q = 1'b1; end
               begin rsp_o.rope_read_step_d = 2'd1; rsp_o.write_mask.rope_read_step_q = 1'b1; end
-              if (req_i.rope_src0_second_addr[20] ||
+              if (req_i.rope_src0_second_addr[21] ||
                   crosses_beat(req_i.rope_src0_second_addr[2:0],
                                NPU_DTYPE_INT16)) begin
                 rsp_o.status_d = NPU_STATUS_ADDR_FAULT;
-                rsp_o.fault_addr_d = {27'd0, req_i.rope_src0_second_addr};
+                rsp_o.fault_addr_d = {26'd0, req_i.rope_src0_second_addr};
                 rsp_o.state_d = ST_DONE;
               end else
                 rsp_o.state_d = ST_SRC0_REQ;
@@ -228,10 +228,10 @@ module npu_complex_control_load_step (
               begin rsp_o.rope_x1_d = req_i.src0_value_q; rsp_o.write_mask.rope_x1_q = 1'b1; end
               begin rsp_o.src1_addr_d = req_i.rope_cos_addr; rsp_o.write_mask.src1_addr_q = 1'b1; end
               begin rsp_o.rope_read_step_d = 2'd2; rsp_o.write_mask.rope_read_step_q = 1'b1; end
-              if (req_i.rope_cos_addr[20] ||
+              if (req_i.rope_cos_addr[21] ||
                   crosses_beat(req_i.rope_cos_addr[2:0], NPU_DTYPE_INT16)) begin
                 rsp_o.status_d = NPU_STATUS_ADDR_FAULT;
-                rsp_o.fault_addr_d = {27'd0, req_i.rope_cos_addr};
+                rsp_o.fault_addr_d = {26'd0, req_i.rope_cos_addr};
                 rsp_o.state_d = ST_DONE;
               end else
                 rsp_o.state_d = ST_SRC1_REQ;
@@ -240,21 +240,21 @@ module npu_complex_control_load_step (
               begin rsp_o.rope_cos_d = req_i.src1_value_q; rsp_o.write_mask.rope_cos_q = 1'b1; end
               begin rsp_o.src1_addr_d = req_i.rope_sin_addr; rsp_o.write_mask.src1_addr_q = 1'b1; end
               begin rsp_o.rope_read_step_d = 2'd3; rsp_o.write_mask.rope_read_step_q = 1'b1; end
-              if (req_i.rope_sin_addr[20] ||
+              if (req_i.rope_sin_addr[21] ||
                   crosses_beat(req_i.rope_sin_addr[2:0], NPU_DTYPE_INT16)) begin
                 rsp_o.status_d = NPU_STATUS_ADDR_FAULT;
-                rsp_o.fault_addr_d = {27'd0, req_i.rope_sin_addr};
+                rsp_o.fault_addr_d = {26'd0, req_i.rope_sin_addr};
                 rsp_o.state_d = ST_DONE;
               end else
                 rsp_o.state_d = ST_SRC1_REQ;
             end
             default: begin
               begin rsp_o.rope_sin_d = req_i.src1_value_q; rsp_o.write_mask.rope_sin_q = 1'b1; end
-              if (req_i.rope_dst_first_addr[20] || req_i.rope_dst_second_addr[20]) begin
+              if (req_i.rope_dst_first_addr[21] || req_i.rope_dst_second_addr[21]) begin
                 rsp_o.status_d = NPU_STATUS_ADDR_FAULT;
-                rsp_o.fault_addr_d = req_i.rope_dst_first_addr[20]
-                  ? {27'd0, req_i.rope_dst_first_addr}
-                  : {27'd0, req_i.rope_dst_second_addr};
+                rsp_o.fault_addr_d = req_i.rope_dst_first_addr[21]
+                  ? {26'd0, req_i.rope_dst_first_addr}
+                  : {26'd0, req_i.rope_dst_second_addr};
                 rsp_o.state_d = ST_DONE;
               end else
                 rsp_o.state_d = ST_ROPE_ENQUEUE;

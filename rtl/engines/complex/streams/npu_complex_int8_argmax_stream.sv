@@ -15,8 +15,8 @@ module npu_complex_int8_argmax_stream (
   input  logic          task_valid_i,
   output logic          task_ready_o,
   input  logic          desc_valid_i,
-  input  logic [19:0]   src_base_i,
-  input  logic [19:0]   dst_base_i,
+  input  logic [20:0]   src_base_i,
+  input  logic [20:0]   dst_base_i,
   input  logic [8:0]    length_i,
   input  logic [2:0]    slice_role_i,
 
@@ -27,12 +27,12 @@ module npu_complex_int8_argmax_stream (
   output logic [63:0]   done_progress_o,
 
   output logic          write_intent_o,
-  output logic [19:0]   write_intent_addr_o,
+  output logic [20:0]   write_intent_addr_o,
 
   output logic          l1_req_valid_o,
   input  logic          l1_req_ready_i,
   output logic          l1_req_write_o,
-  output logic [19:0]   l1_req_addr_o,
+  output logic [20:0]   l1_req_addr_o,
   output logic [63:0]   l1_req_wdata_o,
   output logic [7:0]    l1_req_wstrb_o,
   input  logic          l1_rsp_valid_i,
@@ -51,7 +51,7 @@ module npu_complex_int8_argmax_stream (
   } state_t;
   state_t state_q;
 
-  logic [19:0] src_base_q, dst_base_q;
+  logic [20:0] src_base_q, dst_base_q;
   logic [8:0] length_q;
   logic [2:0] slice_role_q;
   logic [5:0] total_beats_q, read_issue_q, read_rsp_q;

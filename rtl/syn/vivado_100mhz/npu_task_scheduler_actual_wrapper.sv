@@ -23,7 +23,7 @@ module npu_task_scheduler_actual_wrapper #(
   input  logic [47:0]   work_base_i,
   input  logic [47:0]   output_base_i,
   input  logic [47:0]   kv_base_i,
-  input  logic [19:0]   param_l1_base_i,
+  input  logic [20:0]   param_l1_base_i,
   input  logic          cmd_id_lookup_valid_i,
   output logic          cmd_id_lookup_ready_o,
   input  logic [9:0]    cmd_id_lookup_id_i,

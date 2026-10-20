@@ -1,4 +1,5 @@
 module npu_matrix_engine #(
+  parameter int unsigned PHYSICAL_PE_COUNT = 16,
   parameter bit LOCAL_PSUM_ENABLE = 1'b1,
   parameter bit SCALAR_ENABLE = 1'b1,
   parameter bit OUTER_ENABLE = 1'b1,
@@ -26,7 +27,7 @@ module npu_matrix_engine #(
   output logic [63:0]   matrix_available_pe_slots_o,
   output npu_rtl_pkg::npu_numeric_event_t numeric_event_o,
 
-  /* 向量 MUL/FMA 复用 Direct 的四个物理 PE，按四个 phase 覆盖十六条逻辑 lane。
+  /* 向量 MUL/FMA 复用 Direct 的可配置物理 PE，按 16/P 个 phase 覆盖逻辑 lane。
    * Vector 的轻量 ALU 负责 add/compare/max/select；逻辑 lane 数不等于物理 PE 数。 */
   input  logic          shared_pe_req_valid_i,
   output logic          shared_pe_req_ready_o,
@@ -58,7 +59,7 @@ module npu_matrix_engine #(
   output logic          l1_req_valid_o,
   input  logic          l1_req_ready_i,
   output logic          l1_req_write_o,
-  output logic [19:0]   l1_req_addr_o,
+  output logic [20:0]   l1_req_addr_o,
   output logic [63:0]   l1_req_wdata_o,
   output logic [7:0]    l1_req_wstrb_o,
   input  logic          l1_rsp_valid_i,
@@ -72,9 +73,9 @@ module npu_matrix_engine #(
   output logic          panel_req_b_only_o,
   output logic          panel_req_compact_a_o,
   output logic [1:0]    panel_req_dtype_o,
-  output logic [19:0]   panel_req_a_base_o,
-  output logic [19:0]   panel_req_b_base_o,
-  output logic [19:0]   panel_req_c_base_o,
+  output logic [20:0]   panel_req_a_base_o,
+  output logic [20:0]   panel_req_b_base_o,
+  output logic [20:0]   panel_req_c_base_o,
   output logic [14:0]   panel_req_group_o,
   output logic [2:0]    panel_req_pair_o,
   output logic [16*64-1:0] panel_req_wdata_o,
@@ -112,7 +113,7 @@ module npu_matrix_engine #(
   logic [63:0] scalar_done_progress;
   logic scalar_l1_req_valid;
   logic scalar_l1_req_write;
-  logic [19:0] scalar_l1_req_addr;
+  logic [20:0] scalar_l1_req_addr;
   logic [63:0] scalar_l1_req_wdata;
   logic [7:0] scalar_l1_req_wstrb;
   logic scalar_l1_rsp_ready;
@@ -133,7 +134,7 @@ module npu_matrix_engine #(
   logic [63:0] multi_dtype_outer_done_progress;
   logic multi_dtype_outer_l1_req_valid;
   logic multi_dtype_outer_l1_req_write;
-  logic [19:0] multi_dtype_outer_l1_req_addr;
+  logic [20:0] multi_dtype_outer_l1_req_addr;
   logic [63:0] multi_dtype_outer_l1_req_wdata;
   logic [7:0] multi_dtype_outer_l1_req_wstrb;
   logic multi_dtype_outer_l1_rsp_ready;
@@ -142,9 +143,9 @@ module npu_matrix_engine #(
   logic multi_dtype_outer_panel_req_b_only;
   logic multi_dtype_outer_panel_req_compact_a;
   logic [1:0] multi_dtype_outer_panel_req_dtype;
-  logic [19:0] multi_dtype_outer_panel_req_a_base;
-  logic [19:0] multi_dtype_outer_panel_req_b_base;
-  logic [19:0] multi_dtype_outer_panel_req_c_base;
+  logic [20:0] multi_dtype_outer_panel_req_a_base;
+  logic [20:0] multi_dtype_outer_panel_req_b_base;
+  logic [20:0] multi_dtype_outer_panel_req_c_base;
   logic [14:0] multi_dtype_outer_panel_req_group;
   logic [2:0] multi_dtype_outer_panel_req_pair;
   logic [16*64-1:0] multi_dtype_outer_panel_req_wdata;
@@ -170,7 +171,7 @@ module npu_matrix_engine #(
   logic group_requant_direct_done_ready;
   logic group_requant_l1_req_valid;
   logic group_requant_l1_req_write;
-  logic [19:0] group_requant_l1_req_addr;
+  logic [20:0] group_requant_l1_req_addr;
   logic [63:0] group_requant_l1_req_wdata;
   logic [7:0] group_requant_l1_req_wstrb;
   logic group_requant_l1_rsp_ready;
@@ -524,6 +525,7 @@ module npu_matrix_engine #(
   generate
     if (OUTER_ENABLE) begin : g_outer_engine
       npu_matrix_direct_array_engine #(
+    .PHYSICAL_PE_COUNT(PHYSICAL_PE_COUNT),
         .W4A8_ONLY(W4A8_ONLY),
         .MQR1_REQUANT_ENABLE(MQR1_REQUANT_ENABLE)
       ) u_multi_dtype_outer_engine (

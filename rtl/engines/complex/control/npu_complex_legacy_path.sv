@@ -15,7 +15,7 @@ module npu_complex_legacy_path #(
   logic [63:0] controller_done_progress ;
   logic [7:0] controller_done_status ;
   logic  controller_done_valid ;
-  logic [19:0] controller_l1_req_addr ;
+  logic [20:0] controller_l1_req_addr ;
   logic  controller_l1_req_valid ;
   logic [63:0] controller_l1_req_wdata ;
   logic  controller_l1_req_write ;
@@ -23,13 +23,13 @@ module npu_complex_legacy_path #(
   logic  controller_l1_rsp_ready ;
   logic  controller_task_ready ;
   logic  controller_task_valid ;
-  logic [50:0] ctl_input_word ;
+  logic [53:0] ctl_input_word ;
   logic [31:0] ctl_math_operand0 ;
   logic [31:0] ctl_math_operand1 ;
   logic [3:0] ctl_math_operation ;
   logic  ctl_math_req_ready ;
   logic  ctl_math_req_valid ;
-  logic [19:0] ctl_mem_req_addr ;
+  logic [20:0] ctl_mem_req_addr ;
   logic [1:0] ctl_mem_req_dtype ;
   logic [2:0] ctl_mem_req_kind ;
   logic  ctl_mem_req_ready ;
@@ -55,7 +55,7 @@ module npu_complex_legacy_path #(
   logic  fp_alu_rsp_ready ;
   logic [31:0] fp_alu_rsp_result ;
   logic  fp_alu_rsp_valid ;
-  logic [50:0] input_word ;
+  logic [53:0] input_word ;
   logic  mask_value ;
   logic [31:0] math_operand0 ;
   logic [31:0] math_operand1 ;
@@ -65,7 +65,7 @@ module npu_complex_legacy_path #(
   logic  math_rsp_ready ;
   logic [31:0] math_rsp_result ;
   logic  math_rsp_valid ;
-  logic [19:0] mem_req_addr ;
+  logic [20:0] mem_req_addr ;
   logic [1:0] mem_req_dtype ;
   logic [2:0] mem_req_kind ;
   logic  mem_req_ready ;
@@ -79,7 +79,7 @@ module npu_complex_legacy_path #(
   logic  mem_rsp_valid ;
   logic [31:0] metadata_rsp_value ;
   logic [7:0] opcode_route_q ;
-  logic [19:0] qact_lut_cache_params_addr ;
+  logic [20:0] qact_lut_cache_params_addr ;
   logic  qact_lut_cache_valid ;
   logic [7:0] qact_lut_index0 ;
   logic [7:0] qact_lut_index1 ;
@@ -99,12 +99,12 @@ module npu_complex_legacy_path #(
   logic [7:0] qact_lut_value6 ;
   logic [7:0] qact_lut_value7 ;
   logic signed [15:0] rope_cos ;
-  logic [19:0] rope_dst0_addr ;
-  logic [19:0] rope_dst1_addr ;
+  logic [20:0] rope_dst0_addr ;
+  logic [20:0] rope_dst1_addr ;
   logic  rope_req_ready ;
   logic  rope_req_valid ;
-  logic [19:0] rope_rsp_dst0_addr ;
-  logic [19:0] rope_rsp_dst1_addr ;
+  logic [20:0] rope_rsp_dst0_addr ;
+  logic [20:0] rope_rsp_dst1_addr ;
   logic  rope_rsp_ready ;
   logic  rope_rsp_valid ;
   logic signed [15:0] rope_sin ;
@@ -118,7 +118,8 @@ module npu_complex_legacy_path #(
   logic [2:0] slow_l1_rsp_status ;
   logic  slow_l1_rsp_valid ;
   logic [67:0] slow_math_req_fifo_data ;
-  logic [108:0] slow_mem_req_fifo_data ;
+  localparam int SLOW_MEM_W = 1+3+21+54+2+32;
+  logic [SLOW_MEM_W-1:0] slow_mem_req_fifo_data ;
   logic  slow_task_start ;
   logic [7:0] source_response_element ;
   logic signed [31:0] src0_value ;
@@ -246,7 +247,7 @@ module npu_complex_legacy_path #(
   // Register legacy element requests before cache lookup. This isolates the
   // controller's descriptor/state decode from the datapath and external L1
   // arbitration while preserving its single-outstanding-request protocol.
-  npu_sync_fifo #(.WIDTH(109), .DEPTH(2), .CUT_READY(1'b1))
+  npu_sync_fifo #(.WIDTH(SLOW_MEM_W), .DEPTH(2), .CUT_READY(1'b1))
       u_slow_mem_request_fifo (
     .clk_i(clk_i), .reset_n(reset_n), .clear_i(slow_task_start),
     .s_valid_i(ctl_mem_req_valid), .s_ready_o(ctl_mem_req_ready),
@@ -366,7 +367,7 @@ module npu_complex_legacy_path #(
     assign ctl_mem_req_addr = 20'd0;
     assign ctl_mem_req_dtype = 2'd0;
     assign ctl_mem_req_value = 32'sd0;
-    assign ctl_input_word = 51'd0;
+    assign ctl_input_word = 54'd0;
     assign ctl_math_req_valid = 1'b0;
     assign ctl_math_operation = 4'd0;
     assign ctl_math_operand0 = 32'd0;

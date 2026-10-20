@@ -1,5 +1,5 @@
 module npu_pipelined_memory_model #(
-  parameter integer ADDR_W = 20,
+  parameter integer ADDR_W = 21,
   parameter integer MEM_BYTES = 4096,
   parameter integer QUEUE_DEPTH = 16,
   parameter integer RESPONSE_LATENCY = 2,
@@ -141,7 +141,7 @@ endmodule
 // Read and write requests are accepted independently and may handshake on the
 // same cycle. A read observes the value before a same-cycle write (read-first).
 module npu_pipelined_dual_memory_model #(
-  parameter integer ADDR_W = 20,
+  parameter integer ADDR_W = 21,
   parameter integer MEM_BYTES = 4096,
   parameter integer QUEUE_DEPTH = 16,
   localparam integer PTR_W = $clog2(QUEUE_DEPTH),

@@ -19,8 +19,8 @@ module npu_complex_rope_pipeline (
   input  logic signed [15:0] s_x1_i,
   input  logic signed [15:0] s_cos_i,
   input  logic signed [15:0] s_sin_i,
-  input  logic [19:0]        s_dst0_addr_i,
-  input  logic [19:0]        s_dst1_addr_i,
+  input  logic [20:0]        s_dst0_addr_i,
+  input  logic [20:0]        s_dst1_addr_i,
 
   output logic               m_valid_o,
   input  logic               m_ready_i,
@@ -28,8 +28,8 @@ module npu_complex_rope_pipeline (
   output logic signed [15:0] m_y1_o,
   // 与结果同拍保持；每位表示对应分量在 RNE 后发生 INT16 饱和。
   output logic [1:0]         m_saturated_o,
-  output logic [19:0]        m_dst0_addr_o,
-  output logic [19:0]        m_dst1_addr_o
+  output logic [20:0]        m_dst0_addr_o,
+  output logic [20:0]        m_dst1_addr_o
 );
 
   logic stage0_valid_q;
@@ -37,28 +37,28 @@ module npu_complex_rope_pipeline (
   logic signed [31:0] stage0_x1_sin_q;
   logic signed [31:0] stage0_x1_cos_q;
   logic signed [31:0] stage0_x0_sin_q;
-  logic [19:0] stage0_dst0_addr_q;
-  logic [19:0] stage0_dst1_addr_q;
+  logic [20:0] stage0_dst0_addr_q;
+  logic [20:0] stage0_dst1_addr_q;
 
   logic stage1_valid_q;
   logic signed [32:0] stage1_sum0_q;
   logic signed [32:0] stage1_sum1_q;
-  logic [19:0] stage1_dst0_addr_q;
-  logic [19:0] stage1_dst1_addr_q;
+  logic [20:0] stage1_dst0_addr_q;
+  logic [20:0] stage1_dst1_addr_q;
 
   logic stage2_valid_q;
   logic stage2_sign0_q, stage2_sign1_q;
   logic [17:0] stage2_quotient0_q, stage2_quotient1_q;
   logic [14:0] stage2_remainder0_q, stage2_remainder1_q;
-  logic [19:0] stage2_dst0_addr_q;
-  logic [19:0] stage2_dst1_addr_q;
+  logic [20:0] stage2_dst0_addr_q;
+  logic [20:0] stage2_dst1_addr_q;
 
   logic stage3_valid_q;
   logic signed [15:0] stage3_y0_q;
   logic signed [15:0] stage3_y1_q;
   logic [1:0] stage3_saturated_q;
-  logic [19:0] stage3_dst0_addr_q;
-  logic [19:0] stage3_dst1_addr_q;
+  logic [20:0] stage3_dst0_addr_q;
+  logic [20:0] stage3_dst1_addr_q;
 
   wire stage3_ready = !stage3_valid_q || m_ready_i;
   wire stage2_ready = !stage2_valid_q || stage3_ready;

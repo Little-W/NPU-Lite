@@ -364,16 +364,15 @@ static int inline_test_vector_and_header(npu_model_t *model,
     inline_l1[0x1403u] = 0x21u;
     inline_l1[0x1404u] = 0x43u;
     inline_l1[0x1405u] = 0x05u;
+    (void)memset(inline_l1 + 0x1500u, 0x5a, 40u);
     TEST_CHECK_STATUS(
         npu_vector_execute(
             model, request.cmd.opcode,
             &request.desc.vector, &progress),
-        NPU_STATUS_SUCCESS);
-    TEST_CHECK(progress == 10u);
-    TEST_CHECK(inline_l1[0x1500u] == 0xf8u);
-    TEST_CHECK(inline_l1[0x1504u] == 0xfeu);
-    TEST_CHECK(inline_l1[0x1510u] == 0x23u);
-    TEST_CHECK(inline_l1[0x1514u] == 0xf8u);
+        NPU_STATUS_DTYPE_UNSUPPORTED);
+    TEST_CHECK(progress == 0u);
+    for (index = 0u; index < 40u; index++)
+        TEST_CHECK(inline_l1[0x1500u + index] == 0x5au);
     return 0;
 }
 
@@ -1013,222 +1012,38 @@ static int inline_test_direct_matrix(npu_model_t *model,
     return 0;
 }
 
-static int inline_test_direct_matrix_int4_tail(
-    npu_model_t *model,
-    npu_wire_limits_t *limits)
+/* 保留旧指令编码的解码测试，但实际 4×8 RTL 不得执行 W4A4。 */
+static int inline_test_direct_matrix_int4_rejection(
+    npu_model_t *model, npu_wire_limits_t *limits)
 {
-    enum {
-        direct_m = 1u,
-        direct_n = 3u,
-        direct_k = 17u,
-        direct_a_addr = 0x30000u,
-        direct_b_addr = 0x31000u,
-        direct_c_addr = 0x32000u
-    };
-    uint8_t payload[10] = {0};
-    uint8_t wire[NPU_WIRE_CMD_BYTES];
-    npu_cmd_t cmd;
-    npu_task_request_t request;
-    npu_wire_meta_t meta;
-    uint64_t low;
-    uint64_t high;
-    uint64_t progress;
-    uint32_t col;
-    uint32_t k;
-
-    (void)memset(&inline_l1[direct_a_addr], 0, 256u);
-    (void)memset(&inline_l1[direct_b_addr], 0, 256u);
-    (void)memset(&inline_l1[direct_c_addr], 0, 1024u);
-    inline_payload_set(payload, 66u, 14u, direct_a_addr >> 6u);
-    inline_payload_set(payload, 52u, 14u, direct_b_addr >> 6u);
-    inline_payload_set(payload, 38u, 14u, direct_c_addr >> 6u);
-    inline_payload_set(payload, 32u, 6u, direct_m - 1u);
-    inline_payload_set(payload, 26u, 6u, direct_n - 1u);
-    inline_payload_set(payload, 12u, 14u, direct_k - 1u);
-    cmd = inline_command(
-        payload, 34u, NPU_ENGINE_MATRIX,
-        NPU_MATRIX_DIRECT_GEMM, NPU_DTYPE_INT4);
-    inline_wire(&cmd, wire, &low, &high);
-    TEST_CHECK_STATUS(
-        npu_wire_decode_task(
-            wire, sizeof(wire), (const uint8_t *)0, 0u,
-            limits, &request, &meta),
-        NPU_STATUS_SUCCESS);
-    TEST_CHECK(request.desc.matrix.m == direct_m);
-    TEST_CHECK(request.desc.matrix.n == direct_n);
-    TEST_CHECK(request.desc.matrix.k == direct_k);
-    TEST_CHECK(request.desc.matrix.a.dtype == NPU_DTYPE_INT4);
-
-    for (k = 0u; k < direct_k; k++) {
-        int32_t value = (int32_t)((k * 3u + 1u) % 15u) - 7;
-        uint32_t address = direct_a_addr + (k / 16u) * 128u +
-            (k % 16u) / 2u;
-        uint8_t nibble = (uint8_t)value & 0x0fu;
-
-        if ((k & 1u) == 0u) {
-            inline_l1[address] =
-                (uint8_t)((inline_l1[address] & 0xf0u) | nibble);
-        } else {
-            inline_l1[address] =
-                (uint8_t)((inline_l1[address] & 0x0fu) | (nibble << 4u));
-        }
-    }
-    for (k = 0u; k < direct_k; k++) {
-        for (col = 0u; col < direct_n; col++) {
-            int32_t value =
-                (int32_t)((k * 5u + col * 2u + 3u) % 15u) - 7;
-            uint32_t address = direct_b_addr + (k / 16u) * 128u +
-                col * 8u + (k % 16u) / 2u;
-            uint8_t nibble = (uint8_t)value & 0x0fu;
-
-            if ((k & 1u) == 0u) {
-                inline_l1[address] =
-                    (uint8_t)((inline_l1[address] & 0xf0u) | nibble);
-            } else {
-                inline_l1[address] =
-                    (uint8_t)((inline_l1[address] & 0x0fu) | (nibble << 4u));
-            }
-        }
-    }
-    TEST_CHECK_STATUS(
-        npu_matrix_execute(
-            model, request.cmd.opcode, &request.desc.matrix, &progress),
-        NPU_STATUS_SUCCESS);
-    TEST_CHECK(progress == (uint64_t)direct_m * direct_n);
-    for (col = 0u; col < direct_n; col++) {
-        int32_t expected = 0;
-        uint32_t address;
-        uint32_t raw;
-
-        for (k = 0u; k < direct_k; k++) {
-            int32_t a = (int32_t)((k * 3u + 1u) % 15u) - 7;
-            int32_t b =
-                (int32_t)((k * 5u + col * 2u + 3u) % 15u) - 7;
-            expected += a * b;
-        }
-        address = direct_c_addr + (col / 2u) * 128u +
-            (col % 2u) * 4u;
-        raw = (uint32_t)inline_l1[address] |
-            ((uint32_t)inline_l1[address + 1u] << 8u) |
-            ((uint32_t)inline_l1[address + 2u] << 16u) |
-            ((uint32_t)inline_l1[address + 3u] << 24u);
-        TEST_CHECK((int32_t)raw == expected);
-    }
-    return 0;
-}
-
-static int inline_test_direct_matrix_int4_compact_a(
-    npu_model_t *model,
-    npu_wire_limits_t *limits)
-{
-    enum {
-        direct_n = 3u,
-        direct_k = 32u,
-        direct_a_addr = 0x30000u,
-        direct_b_addr = 0x31000u,
-        direct_c_addr = 0x32000u
-    };
-    uint8_t payload[10] = {0};
-    uint8_t wire[NPU_WIRE_CMD_BYTES];
-    npu_cmd_t cmd;
-    npu_task_request_t request;
-    npu_wire_meta_t meta;
-    uint64_t low;
-    uint64_t high;
-    uint64_t progress;
-    uint32_t col;
-    uint32_t k;
-
-    (void)memset(&inline_l1[direct_a_addr], 0x11, direct_k / 2u);
-    (void)memset(&inline_l1[direct_b_addr], 0, 256u);
-    (void)memset(&inline_l1[direct_c_addr], 0, 64u);
-    inline_payload_set(payload, 66u, 14u, direct_a_addr >> 6u);
-    inline_payload_set(payload, 52u, 14u, direct_b_addr >> 6u);
-    inline_payload_set(payload, 38u, 14u, direct_c_addr >> 6u);
-    inline_payload_set(payload, 26u, 6u, direct_n - 1u);
-    inline_payload_set(payload, 12u, 14u, direct_k - 1u);
-    inline_payload_set(payload, 1u, 1u, 1u);
-    inline_payload_set(payload, 2u, 1u, 1u);
-    cmd = inline_command(
-        payload, 35u, NPU_ENGINE_MATRIX,
-        NPU_MATRIX_DIRECT_GEMM, NPU_DTYPE_INT4);
-    inline_wire(&cmd, wire, &low, &high);
-    TEST_CHECK_STATUS(
-        npu_wire_decode_task(
-            wire, sizeof(wire), (const uint8_t *)0, 0u,
-            limits, &request, &meta),
-        NPU_STATUS_SUCCESS);
-    TEST_CHECK(request.desc.matrix.direct_compact_a == 1u);
-    TEST_CHECK(request.desc.matrix.direct_compact_c == 1u);
-    TEST_CHECK(request.desc.matrix.a.region_bytes == direct_k / 2u);
-    TEST_CHECK(request.desc.matrix.c.region_bytes == 64u);
-
-    for (k = 0u; k < direct_k; k++) {
-        for (col = 0u; col < direct_n; col++) {
-            uint32_t address = direct_b_addr + (k / 16u) * 128u +
-                col * 8u + (k % 16u) / 2u;
-            if ((k & 1u) == 0u) {
-                inline_l1[address] =
-                    (uint8_t)((inline_l1[address] & 0xf0u) | 1u);
-            } else {
-                inline_l1[address] =
-                    (uint8_t)((inline_l1[address] & 0x0fu) | 0x10u);
-            }
-        }
-    }
-    TEST_CHECK_STATUS(
-        npu_matrix_execute(
-            model, request.cmd.opcode, &request.desc.matrix, &progress),
-        NPU_STATUS_SUCCESS);
-    TEST_CHECK(progress == direct_n);
-    for (col = 0u; col < direct_n; col++) {
-        uint32_t address = direct_c_addr + col * 4u;
-        uint32_t raw = (uint32_t)inline_l1[address] |
-            ((uint32_t)inline_l1[address + 1u] << 8u) |
-            ((uint32_t)inline_l1[address + 2u] << 16u) |
-            ((uint32_t)inline_l1[address + 3u] << 24u);
-        TEST_CHECK((int32_t)raw == (int32_t)direct_k);
-    }
-
-    /* The restored W4A4 path shares the Matrix MQR1 epilogue.  Use identity
-     * affine entries so the three packed INT8 outputs remain 32. */
-    {
-        uint32_t profile_addr = limits->param_l1_base + 1u * 64u;
-
-        (void)memset(&inline_l1[profile_addr], 0, 192u);
-        inline_store_u64(&inline_l1[profile_addr],
-                         UINT64_C(0x000000053152514d));
-        inline_store_u64(&inline_l1[profile_addr + 8u], 0u);
-        inline_store_u64(&inline_l1[profile_addr + 16u],
-                         UINT64_C(0x0000007ffffffF80));
-        inline_store_u64(&inline_l1[profile_addr + 24u],
-                         UINT64_C(0x0000001000000020));
-        inline_store_u64(&inline_l1[profile_addr + 32u], 64u);
-        for (col = 0u; col < 16u; col++) {
-            inline_store_u64(
-                &inline_l1[profile_addr + 64u + col * 8u],
-                UINT64_C(0x0020001e40000000));
-        }
-        inline_payload_set(payload, 6u, 6u, 1u);
-        cmd = inline_command(
-            payload, 35u, NPU_ENGINE_MATRIX,
-            NPU_MATRIX_DIRECT_GEMM, NPU_DTYPE_INT4);
+    uint32_t compact;
+    for (compact = 0u; compact < 2u; compact++) {
+        uint8_t payload[10] = {0};
+        uint8_t wire[NPU_WIRE_CMD_BYTES];
+        npu_task_request_t request;
+        npu_wire_meta_t meta;
+        npu_cmd_t cmd;
+        uint64_t low, high, progress = UINT64_MAX;
+        uint32_t byte;
+        inline_payload_set(payload, 66u, 14u, 0x1000u >> 6u);
+        inline_payload_set(payload, 52u, 14u, 0x2000u >> 6u);
+        inline_payload_set(payload, 38u, 14u, 0x3000u >> 6u);
+        inline_payload_set(payload, 26u, 6u, 4u);
+        inline_payload_set(payload, 12u, 14u, 16u);
+        inline_payload_set(payload, 1u, 1u, compact);
+        cmd = inline_command(payload, 34u, NPU_ENGINE_MATRIX,
+                             NPU_MATRIX_DIRECT_GEMM, NPU_DTYPE_INT4);
         inline_wire(&cmd, wire, &low, &high);
-        TEST_CHECK_STATUS(
-            npu_wire_decode_task(
-                wire, sizeof(wire), (const uint8_t *)0, 0u,
-                limits, &request, &meta),
-            NPU_STATUS_SUCCESS);
-        TEST_CHECK(request.desc.matrix.requant_enable == 1u);
-        TEST_CHECK_STATUS(
-            npu_matrix_execute(
-                model, request.cmd.opcode, &request.desc.matrix, &progress),
-            NPU_STATUS_SUCCESS);
-        TEST_CHECK(progress == direct_n);
-        for (col = 0u; col < direct_n; col++) {
-            TEST_CHECK((int8_t)inline_l1[direct_c_addr + col] ==
-                       (int32_t)direct_k);
-        }
+        TEST_CHECK_STATUS(npu_wire_decode_task(
+            wire, sizeof(wire), (const uint8_t *)0, 0u,
+            limits, &request, &meta), NPU_STATUS_SUCCESS);
+        (void)memset(inline_l1 + 0x3000u, 0x5a, 128u);
+        TEST_CHECK_STATUS(npu_matrix_execute(
+            model, request.cmd.opcode, &request.desc.matrix, &progress),
+            NPU_STATUS_DTYPE_UNSUPPORTED);
+        TEST_CHECK(progress == 0u);
+        for (byte = 0u; byte < 128u; byte++)
+            TEST_CHECK(inline_l1[0x3000u + byte] == 0x5au);
     }
     return 0;
 }
@@ -3822,14 +3637,8 @@ int test_inline(void)
     if (line != 0) {
         return line;
     }
-    line = inline_test_direct_matrix_int4_tail(&model, &limits);
-    if (line != 0) {
-        return line;
-    }
-    line = inline_test_direct_matrix_int4_compact_a(&model, &limits);
-    if (line != 0) {
-        return line;
-    }
+    line = inline_test_direct_matrix_int4_rejection(&model, &limits);
+    if (line != 0) return line;
     line = inline_test_direct_matrix_w4a8(&model, &limits);
     if (line != 0) {
         return line;

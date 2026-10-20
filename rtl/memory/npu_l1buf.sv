@@ -35,7 +35,7 @@ endmodule
 
 module npu_l1buf #(
   parameter int unsigned CLIENTS   = 6,
-  parameter int unsigned L1_BYTES  = 1024 * 1024,
+  parameter int unsigned L1_BYTES  = 2 * 1024 * 1024,
   parameter int unsigned BANKS     = 4,
   parameter int unsigned PANEL_LANES = 32,
   parameter bit PANEL_BC_64B_ALIGNED = 1'b0,
@@ -66,9 +66,9 @@ module npu_l1buf #(
   input  logic                     panel_req_b_only_i,
   input  logic                     panel_req_compact_a_i,
   input  logic [1:0]               panel_req_dtype_i,
-  input  logic [19:0]              panel_req_a_base_i,
-  input  logic [19:0]              panel_req_b_base_i,
-  input  logic [19:0]              panel_req_c_base_i,
+  input  logic [20:0]              panel_req_a_base_i,
+  input  logic [20:0]              panel_req_b_base_i,
+  input  logic [20:0]              panel_req_c_base_i,
   input  logic [14:0]              panel_req_group_i,
   input  logic [2:0]               panel_req_pair_i,
   input  logic [16*64-1:0]         panel_req_wdata_i,
@@ -668,7 +668,7 @@ module npu_l1buf #(
   end
 
   initial begin
-    if (CLIENTS < 1 || L1_BYTES < 128 || L1_BYTES > (1024 * 1024)
+    if (CLIENTS < 1 || L1_BYTES < 128 || L1_BYTES > (2 * 1024 * 1024)
         || L1_BYTES % (BANKS * 8) != 0 || (BANKS != 4 && BANKS != 8 && BANKS != 16) || PANEL_LANES != 32)
       $error("L1BUF requires 4, 8 or 16 1R1W banks, 32 panel lanes and an integral bank depth");
   end

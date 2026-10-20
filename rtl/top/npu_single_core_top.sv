@@ -1,12 +1,13 @@
 `timescale 1ns/1ps
 
 module npu_single_core_top #(
+  parameter int unsigned MATRIX_PHYSICAL_PE_COUNT = 16,
     parameter int unsigned AXI_S_ID_W   = 8,
     parameter int unsigned AXI_S_ADDR_W = 24,
     parameter int unsigned AXI_M_ID_W   = 8,
     parameter int unsigned AXI_M_ADDR_W = 40,
-    parameter int unsigned L1_BYTES     = 1024 * 1024,
-    parameter int unsigned L1_BANKS     = 4,
+    parameter int unsigned L1_BYTES     = 2 * 1024 * 1024,
+    parameter int unsigned L1_BANKS     = 16,
     parameter int unsigned TASK_SLOTS   = 8,
     parameter int unsigned EVENT_COUNT  = 255,
     parameter int unsigned BASE_MUL_ROWS = 16,
@@ -200,7 +201,7 @@ module npu_single_core_top #(
     logic fe_l1_req_valid;
     logic fe_l1_req_ready;
     logic fe_l1_req_write;
-    logic [19:0] fe_l1_req_addr;
+    logic [20:0] fe_l1_req_addr;
     logic [63:0] fe_l1_req_wdata;
     logic [7:0] fe_l1_req_wstrb;
     logic fe_l1_rsp_valid;
@@ -394,7 +395,7 @@ module npu_single_core_top #(
     logic [47:0] kv_base;
     logic [47:0] m_axi_addr_base;
     logic [47:0] m_axi_addr_limit;
-    logic [19:0] param_l1_base;
+    logic [20:0] param_l1_base;
     logic l1_host_access_enable;
     logic wdt_enable;
     logic [31:0] wdt_timeout_cycles;
@@ -484,6 +485,7 @@ module npu_single_core_top #(
     );
 
     npu_axi_slave_frontend #(
+        .L1_BYTES(L1_BYTES),
         .AXI_ID_W(AXI_S_ID_W),
         .AXI_ADDR_W(AXI_S_ADDR_W),
         .INGRESS_DEPTH(16),
@@ -954,6 +956,7 @@ module npu_single_core_top #(
     assign complex_done_progress = engine_task_done[3].progress;
 
     npu_single_core_engines #(
+    .MATRIX_PHYSICAL_PE_COUNT(MATRIX_PHYSICAL_PE_COUNT),
         .L1_BYTES(L1_BYTES), .L1_BANKS(L1_BANKS),
         .BASE_MUL_ROWS(BASE_MUL_ROWS), .BASE_MUL_COLS(BASE_MUL_COLS),
         .MATRIX_SCALAR_ENABLE(MATRIX_SCALAR_ENABLE),

@@ -11,25 +11,25 @@ module npu_mv_l1_request_fifo #(
   input  logic          s_valid_i,
   output logic          s_ready_o,
   input  logic          s_write_i,
-  input  logic [19:0]   s_addr_i,
+  input  logic [20:0]   s_addr_i,
   input  logic [63:0]   s_wdata_i,
   input  logic [7:0]    s_wstrb_i,
 
   output logic          m_valid_o,
   input  logic          m_ready_i,
   output logic          m_write_o,
-  output logic [19:0]   m_addr_o,
+  output logic [20:0]   m_addr_o,
   output logic [63:0]   m_wdata_o,
   output logic [7:0]    m_wstrb_o,
 
   input  logic          pending_write_query_valid_i,
-  input  logic [19:0]   pending_write_query_addr_i,
+  input  logic [20:0]   pending_write_query_addr_i,
   output logic          pending_write_hazard_o
 );
 
   logic entry_valid_q [0:DEPTH-1];
   logic write_q [0:DEPTH-1];
-  logic [19:0] addr_q [0:DEPTH-1];
+  logic [20:0] addr_q [0:DEPTH-1];
   logic [63:0] wdata_q [0:DEPTH-1];
   logic [7:0] wstrb_q [0:DEPTH-1];
   logic [PTR_W-1:0] head_q;
@@ -72,8 +72,8 @@ module npu_mv_l1_request_fifo #(
         pending_write_query_valid_i &&
         entry_valid_q[entry] &&
         write_q[entry] &&
-        addr_q[entry][19:3] ==
-          pending_write_query_addr_i[19:3]
+        addr_q[entry][20:3] ==
+          pending_write_query_addr_i[20:3]
       )
         pending_write_hazard_o = 1'b1;
     end

@@ -4,6 +4,7 @@
 // A write-only adapter preserves ordinary NPU transactions and converts the
 // command alias registers into the FIXED2 burst required by CMD_DATA.
 module npu_rv64_soc_top #(
+  parameter int unsigned NPU_MATRIX_PHYSICAL_PE_COUNT = 16,
     parameter int PIPELINE_STAGES = 5,
     parameter bit ENABLE_ZBA = 1'b1,
     parameter bit ENABLE_ZBB = 1'b1,
@@ -43,7 +44,7 @@ module npu_rv64_soc_top #(
     parameter string DTCM_INIT_FILE = "main_dtcm.mem",
     // 1 MiB keeps all 16 L1 banks inside RAMB36 depth granularity on
     // XC7K325T; larger values spill complete banks into LUTRAM.
-    parameter int unsigned NPU_L1_BYTES = 1024 * 1024,
+    parameter int unsigned NPU_L1_BYTES = 2 * 1024 * 1024,
     // Expose the NPU MIF read ring at the SoC boundary.  The default keeps
     // the legacy eight-burst implementation; DDR-tuned simulations may
     // increase it to hide longer first-beat latency.
@@ -525,6 +526,7 @@ module npu_rv64_soc_top #(
     );
 
     npu_single_core_top #(
+    .MATRIX_PHYSICAL_PE_COUNT(NPU_MATRIX_PHYSICAL_PE_COUNT),
         .L1_BYTES(NPU_L1_BYTES),
         .MATRIX_SCALAR_ENABLE(NPU_MATRIX_SCALAR_ENABLE),
         .MATRIX_W4A8_ONLY(NPU_MATRIX_W4A8_ONLY),

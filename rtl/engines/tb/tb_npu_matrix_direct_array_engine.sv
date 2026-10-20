@@ -1,16 +1,18 @@
 `timescale 1ns/1ps
 
 module tb_npu_matrix_direct_array_engine #(
-  parameter bit W4A8_PROFILE = 1'b0
+  parameter bit W4A8_PROFILE = 1'b0,
+  parameter int unsigned PHYSICAL_PE_COUNT = 16,
+  parameter int unsigned L1_BASE_OFFSET = 0
 );
   import npu_engine_pkg::*;
 
   /* Reserve independent A, B, and C panel regions. */
-  localparam integer MEM_BYTES = 262144;
-  localparam integer A_BASE = 0;
-  localparam integer B_BASE = 65536;
-  localparam integer C_BASE = 131072;
-  localparam integer PARAM_BASE = 196608;
+  localparam integer MEM_BYTES = L1_BASE_OFFSET + 262144;
+  localparam integer A_BASE = L1_BASE_OFFSET + 0;
+  localparam integer B_BASE = L1_BASE_OFFSET + 65536;
+  localparam integer C_BASE = L1_BASE_OFFSET + 131072;
+  localparam integer PARAM_BASE = L1_BASE_OFFSET + 196608;
 
   logic clk;
   logic reset_n;
@@ -29,7 +31,7 @@ module tb_npu_matrix_direct_array_engine #(
   logic l1_req_valid;
   logic l1_req_ready;
   logic l1_req_write;
-  logic [19:0] l1_req_addr;
+  logic [20:0] l1_req_addr;
   logic [63:0] l1_req_wdata;
   logic [7:0] l1_req_wstrb;
   logic l1_rsp_valid;
@@ -42,9 +44,9 @@ module tb_npu_matrix_direct_array_engine #(
   logic panel_req_b_only;
   logic panel_req_compact_a;
   logic [1:0] panel_req_dtype;
-  logic [19:0] panel_req_a_base;
-  logic [19:0] panel_req_b_base;
-  logic [19:0] panel_req_c_base;
+  logic [20:0] panel_req_a_base;
+  logic [20:0] panel_req_b_base;
+  logic [20:0] panel_req_c_base;
   logic [14:0] panel_req_group;
   logic [2:0] panel_req_pair;
   logic [16*64-1:0] panel_req_wdata;
@@ -73,7 +75,7 @@ module tb_npu_matrix_direct_array_engine #(
   logic [32*64-1:0] panel_data_q;
   logic [2:0] panel_status_q;
   logic panel_req_stalled_q;
-  logic [1106:0] panel_req_payload_q;
+  logic [1109:0] panel_req_payload_q;
   logic panel_rsp_stalled_q;
   logic [32*64+3-1:0] panel_rsp_payload_q;
   integer panel_req_backpressure_cycles;
@@ -115,7 +117,7 @@ module tb_npu_matrix_direct_array_engine #(
   logic [63:0] active_pe_slots;
   logic [63:0] available_pe_slots;
 
-  wire [1106:0] panel_req_payload = {
+  wire [1109:0] panel_req_payload = {
     panel_req_write,
     panel_req_b_only,
     panel_req_compact_a,
@@ -137,7 +139,8 @@ module tb_npu_matrix_direct_array_engine #(
     array_uop_rsp_high[16*48-1:3*48]
   };
 
-  npu_matrix_direct_array_engine #(.W4A8_ONLY(W4A8_PROFILE)) dut (
+  npu_matrix_direct_array_engine #(
+    .PHYSICAL_PE_COUNT(PHYSICAL_PE_COUNT),.W4A8_ONLY(W4A8_PROFILE)) dut (
     .clk_i(clk),
     .reset_n(reset_n),
     .task_valid_i(task_valid),
@@ -203,7 +206,7 @@ module tb_npu_matrix_direct_array_engine #(
   );
 
   npu_pipelined_memory_model #(
-    .ADDR_W(20),
+    .ADDR_W(21),
     .MEM_BYTES(MEM_BYTES),
     .QUEUE_DEPTH(16),
     .RESPONSE_LATENCY(2)
@@ -604,8 +607,8 @@ module tb_npu_matrix_direct_array_engine #(
       if (active_step_cycles != (64'(group_count) * 64'd16) ||
           active_pe_slots != (64'(group_count) * 64'd256) ||
           (!panel_gaps &&
-           (compute_window_cycles != (64'(group_count) * 64'd65) ||
-            available_pe_slots != (64'(group_count) * 64'd260))) ||
+           (compute_window_cycles != (64'(group_count) * 64'(16*(16/PHYSICAL_PE_COUNT)+1)) ||
+            available_pe_slots != (64'(group_count) * 64'((16*(16/PHYSICAL_PE_COUNT)+1)*PHYSICAL_PE_COUNT)))) ||
           (panel_gaps && available_pe_slots < active_pe_slots))
         $fatal(1,
                "grouped W4A8 %s PE counters window=%0d step=%0d active=%0d available=%0d",
@@ -1181,21 +1184,21 @@ module tb_npu_matrix_direct_array_engine #(
                expected_groups * expected_contexts);
       if (!panel_gaps &&
           (compute_window_cycles <
-             expected_groups * expected_contexts * 4 ||
+             expected_groups * expected_contexts * (16/PHYSICAL_PE_COUNT) ||
            compute_window_cycles >
-             expected_groups * expected_contexts * 5 + 1))
-        $fatal(1, "%s four-PE compute window=%0d outside [%0d,%0d]",
+             expected_groups * expected_contexts * (16/PHYSICAL_PE_COUNT+1) + 1))
+        $fatal(1, "%s configured-PE compute window=%0d outside [%0d,%0d]",
                label, compute_window_cycles,
-               expected_groups * expected_contexts * 4,
-               expected_groups * expected_contexts * 5 + 1);
+               expected_groups * expected_contexts * (16/PHYSICAL_PE_COUNT),
+               expected_groups * expected_contexts * (16/PHYSICAL_PE_COUNT+1) + 1);
       if (active_pe_slots !=
           expected_groups * m_size * n_size)
         $fatal(1, "%s active PE slots=%0d expected=%0d", label,
                active_pe_slots,
                expected_groups * m_size * n_size);
-      if (available_pe_slots != compute_window_cycles * 4)
+      if (available_pe_slots != compute_window_cycles * PHYSICAL_PE_COUNT)
         $fatal(1, "%s available PE slots=%0d window-derived=%0d", label,
-               available_pe_slots, compute_window_cycles * 4);
+               available_pe_slots, compute_window_cycles * PHYSICAL_PE_COUNT);
       if ((dtype == npu_engine_pkg::NPU_DTYPE_INT4 || b_int4 ||
            q6_block_partials) &&
           m_size == 1) begin
@@ -1277,7 +1280,7 @@ module tb_npu_matrix_direct_array_engine #(
       $display("DIRECT_ARRAY_PASS %s M=%0d N=%0d K=%0d cycles=%0d logical_steps=%0d physical_window=%0d active_slots=%0d available_slots=%0d pe_time_x1000=%0d pe_steady_x1000=%0d pe_space_x1000=%0d",
                label, m_size, n_size, k_size, timeout, compute_cycles,
                compute_window_cycles, active_pe_slots, available_pe_slots,
-               (active_pe_slots * 1000) / (64'(timeout) * 4),
+               (active_pe_slots * 1000) / (64'(timeout) * PHYSICAL_PE_COUNT),
                (active_pe_slots * 1000) / available_pe_slots,
                (m_size * n_size * 1000) /
                  (expected_contexts * 16));
@@ -1312,11 +1315,11 @@ module tb_npu_matrix_direct_array_engine #(
       end
       if (!array_uop_rsp_valid)
         $fatal(1, "array micro-op response timeout");
-      if (cycle_count - accept_cycle < 7 ||
+      if (cycle_count - accept_cycle < (PHYSICAL_PE_COUNT == 16 ? 5 : 7) ||
           cycle_count - accept_cycle > 8)
         $fatal(
           1,
-          "array micro-op latency=%0d expected 7..8 cycles",
+          "array micro-op latency=%0d outside configured 5/7..8 cycles",
           cycle_count - accept_cycle
         );
     end

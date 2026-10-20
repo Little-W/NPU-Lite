@@ -99,7 +99,7 @@ module npu_complex_control_compute_step (
                   if (fp32_is_nan(req_i.src0_value_q[31:0]) ||
                       fp32_is_inf(req_i.src0_value_q[31:0])) begin
                     rsp_o.status_d = NPU_STATUS_NUMERIC_EXCEPTION;
-                    rsp_o.fault_addr_d = {27'd0, req_i.src0_addr_q};
+                    rsp_o.fault_addr_d = {26'd0, req_i.src0_addr_q};
                     rsp_o.state_d = ST_DONE;
                   end else if ((!req_i.slice_mode && req_i.col_q == 0) ||
                                (req_i.slice_mode &&
@@ -184,7 +184,7 @@ module npu_complex_control_compute_step (
           if (output_overflow &&
               ((req_i.function_code == 5'd9)
                  ? req_i.stat_square_overflow_mode_q : req_i.desc_fields.overflow_mode) == 1)
-            begin rsp_o.status_d = NPU_STATUS_NUMERIC_EXCEPTION; rsp_o.fault_addr_d = {27'd0, req_i.stat_dst_addr_q}; rsp_o.state_d = ST_DONE; end
+            begin rsp_o.status_d = NPU_STATUS_NUMERIC_EXCEPTION; rsp_o.fault_addr_d = {26'd0, req_i.stat_dst_addr_q}; rsp_o.state_d = ST_DONE; end
           else begin
             if ((req_i.function_code == 5'd20))
               begin rsp_o.result_d = {32'd0, req_i.stat_argmax_index_q}; rsp_o.write_mask.result_q = 1'b1; end
@@ -199,7 +199,7 @@ module npu_complex_control_compute_step (
             begin rsp_o.phase_d = PH_STAT_OUT; rsp_o.write_mask.phase_q = 1'b1; end
             begin rsp_o.current_dst_addr_d = req_i.stat_dst_addr_q; rsp_o.write_mask.current_dst_addr_q = 1'b1; end
             if (crosses_beat(req_i.stat_dst_addr_q[2:0], NPU_DTYPE_INT32))
-              begin rsp_o.status_d = NPU_STATUS_ADDR_FAULT; rsp_o.fault_addr_d = {27'd0, req_i.stat_dst_addr_q}; rsp_o.state_d = ST_DONE; end
+              begin rsp_o.status_d = NPU_STATUS_ADDR_FAULT; rsp_o.fault_addr_d = {26'd0, req_i.stat_dst_addr_q}; rsp_o.state_d = ST_DONE; end
             else
               rsp_o.state_d = ST_WRITE_REQ;
           end

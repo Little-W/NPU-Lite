@@ -16,7 +16,7 @@ module tb_npu_complex_engine #(parameter bit FP16_FMA_ENABLED=1'b1);
   logic l1_req_valid;
   logic l1_req_ready;
   logic l1_req_write;
-  logic [19:0] l1_req_addr;
+  logic [20:0] l1_req_addr;
   logic [63:0] l1_req_wdata;
   logic [7:0] l1_req_wstrb;
   logic l1_rsp_valid;
@@ -24,7 +24,7 @@ module tb_npu_complex_engine #(parameter bit FP16_FMA_ENABLED=1'b1);
   logic [63:0] l1_rsp_rdata;
   logic [2:0] l1_rsp_status;
   logic l1_write_req_valid, l1_write_req_ready;
-  logic [19:0] l1_write_req_addr;
+  logic [20:0] l1_write_req_addr;
   logic [63:0] l1_write_req_wdata;
   logic [7:0] l1_write_req_wstrb;
   logic l1_write_rsp_valid, l1_write_rsp_ready;
@@ -83,7 +83,7 @@ module tb_npu_complex_engine #(parameter bit FP16_FMA_ENABLED=1'b1);
   );
 
   wire unused_complex_write_intent;
-  wire [19:0] unused_complex_write_intent_addr;
+  wire [20:0] unused_complex_write_intent_addr;
   // Exercise the Qwen stream-only cache allocation: K=896 still fits in the
   // 256-beat source/gamma windows (1024 INT16 elements).
   npu_complex_engine #(.RMS_A8_CACHE_DEPTH(256),.ENABLE_FP16_MIXED_PIPELINE(FP16_FMA_ENABLED)) dut (
@@ -123,7 +123,7 @@ module tb_npu_complex_engine #(parameter bit FP16_FMA_ENABLED=1'b1);
     .l1_write_rsp_status_i(l1_write_rsp_status)
   );
   npu_pipelined_dual_memory_model #(
-    .ADDR_W(20), .MEM_BYTES(1048576), .QUEUE_DEPTH(16)
+    .ADDR_W(21), .MEM_BYTES(2097152), .QUEUE_DEPTH(16)
   ) l1 (
     .stall_mode_i($test$plusargs("stall")), .clk_i(clk), .reset_n(reset_n),
     .read_req_valid_i(l1_req_valid), .read_req_ready_o(l1_req_ready),
@@ -600,7 +600,9 @@ module tb_npu_complex_engine #(parameter bit FP16_FMA_ENABLED=1'b1);
         $signed({l1.mem['h0c3], l1.mem['h0c2]}) != -4000 ||
         $signed({l1.mem['h0c5], l1.mem['h0c4]}) != 3000 ||
         $signed({l1.mem['h0c7], l1.mem['h0c6]}) != 2000)
-      $fatal(1, "complex RoPE Q1.15 result mismatch");
+      $fatal(1, "complex RoPE Q1.15 result mismatch got=%h %h %h %h progress=%0d",
+        {l1.mem['h0c1],l1.mem['h0c0]}, {l1.mem['h0c3],l1.mem['h0c2]},
+        {l1.mem['h0c5],l1.mem['h0c4]}, {l1.mem['h0c7],l1.mem['h0c6]}, done_progress);
 
     // Four pairs exceed the two elastic pipeline stages.  Identity
     // coefficients verify that the controller drains an old result and then
@@ -1685,10 +1687,10 @@ module tb_npu_complex_engine #(parameter bit FP16_FMA_ENABLED=1'b1);
         $signed(l1.mem['h291])
       );
 
-    l1.mem['hffff8] = 8'h00;
+    l1.mem['h1ffff8] = 8'h00;
     setup_fp_task(
       NPU_COMPLEX_ACT, 32'd0,
-      64'h000f_fff8, 64'd0, 64'd0,
+      64'h001f_fff8, 64'd0, 64'd0,
       64'h0000_02b0, 32'd1,
       32'h3f80_0000, 32'd0, 32'd0,
       32'h3e80_0000, 32'd0
@@ -1697,7 +1699,7 @@ module tb_npu_complex_engine #(parameter bit FP16_FMA_ENABLED=1'b1);
     put32('h50, 32'd8);
     put32('h5c, 32'd8);
     submit_and_expect_fault(
-      NPU_STATUS_ADDR_FAULT, 48'h0000_0010_0000
+      NPU_STATUS_ADDR_FAULT, 48'h0000_0020_0000
     );
     if (done_progress != 1)
       $fatal(1, "complex row overflow progress %0d expected 1",
@@ -1710,7 +1712,7 @@ module tb_npu_complex_engine #(parameter bit FP16_FMA_ENABLED=1'b1);
       32'h3e80_0000, 32'd0
     );
     put32('h40, 32'd2);
-    put32('h50, 32'h0010_0000);
+    put32('h50, 32'h0020_0000);
     submit_and_expect(NPU_STATUS_ADDR_FAULT);
     if (done_progress != 0)
       $fatal(1, "complex high stride changed progress");

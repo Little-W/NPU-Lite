@@ -7,8 +7,8 @@ proc require {expression label} {
 }
 set config [npu_ooc_config]
 require {[dict get $config part] eq "xcvu13p-fhgb2104-2-i"} "default FPGA part"
-require {[dict get $config frequency_mhz] == 125} "default must be 125MHz"
-require {abs([dict get $config period_ns] - 1000.0/125) < .000001} "125MHz period"
+require {[dict get $config frequency_mhz] == 200} "default must be 200MHz"
+require {abs([dict get $config period_ns] - 1000.0/200) < .000001} "200MHz period"
 require {[dict get $config uncertainty_ns] == .2} "default uncertainty"
 require {[dict get $config directive] eq "Default"} "default directive"
 set ::env(TARGET_CLK_MHZ) 100
@@ -49,7 +49,7 @@ foreach kind {matrix_vector complex} {
   set argc 2
   set argv [list [file join $temp $kind] 2]
   source [file join $repo soc vivado run_${kind}_ooc_xc7a200t.tcl]
-  require {[string match {*-period 8.000000*} $::recorded_xdc]} "wrong default OOC synthesis period"
+  require {[string match {*-period 5.000000*} $::recorded_xdc]} "wrong default OOC synthesis period"
   require {[string match {*set_clock_uncertainty 0.200*} $::recorded_xdc]} "wrong synthesis uncertainty"
   set part_index [lsearch -exact $::recorded_synth -part]
   require {$part_index >= 0 && [lindex $::recorded_synth [expr {$part_index+1}]] eq "xcvu13p-fhgb2104-2-i"} "wrong OOC device"

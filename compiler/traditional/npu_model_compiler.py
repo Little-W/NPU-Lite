@@ -107,7 +107,7 @@ class OperatorInfo:
 @dataclass(frozen=True)
 class TargetConfig:
     l1_base: int = 0x1000
-    l1_bytes: int = 1024 * 1024
+    l1_bytes: int = 2 * 1024 * 1024
     l1_banks: int = 16
     ddr_bytes: int = 2 * 1024 * 1024
     axi_addr_bits: int = npu_assembler.AXI_ADDR_BITS
@@ -116,6 +116,7 @@ class TargetConfig:
     nt: int = 8
     base_mul_rows: int = 16
     base_mul_cols: int = 16
+    matrix_physical_pes: int = 16
     task_entries: int = 8
     # Eligible static Matrix operators use the Direct Array automatically.
     # The option remains available as an explicit diagnostic/fallback switch.
@@ -139,15 +140,14 @@ class TargetConfig:
 
     @property
     def outer_pe_count(self) -> int:
-        # Matrix and Vector share four physical full-rate PEs.  A logical
-        # sixteen-lane Direct step is issued in four physical phases.
-        return 4
+        # 与 RTL PHYSICAL_PE_COUNT 一致，逻辑十六 lane 的 phase 数为 16/P。
+        return self.matrix_physical_pes
 
     @property
     def outer_base_multiplier_count(self) -> int:
-        # Each PE contains sixteen signed 4x4 leaves.  Those leaves compose
-        # 16/8/4/1 W4A4/W4A8/W8A8/W16A16 MACs per PE and cycle.
-        return self.outer_pe_count * 16
+        # Each PE contains eight shared 4x8 multiplier cells. They compose
+        # 8/4/1 W4A8/INT8-or-W6A8/INT16 MACs per PE and cycle.
+        return self.outer_pe_count * 8
 
     @property
     def l1_words_per_bank(self) -> int:
@@ -647,6 +647,11 @@ def infer_graph(
             left, right = inputs
             if len(left.shape) != 2 or len(right.shape) != 2:
                 raise fail(location, "MatMul currently requires two rank-2 tensors")
+            if left.dtype == "int4" and right.dtype == "int4":
+                raise fail(
+                    location,
+                    "W4A4 Matrix multiplication is disabled; use INT8 activations with INT4 weights",
+                )
             if left.shape[1] != right.shape[0]:
                 raise fail(location, "MatMul K dimensions do not match")
             if left.dtype != right.dtype and not (
@@ -1522,7 +1527,6 @@ def matrix_constant_requirements(
 
 DIRECT_PANEL_TILE = 16
 DIRECT_GEMM_MAX_K = 16384
-DIRECT_GEMM_INT4_MAX_K = 511
 DIRECT_GEMM_W4A8_MAX_K = 4096
 
 
@@ -1533,13 +1537,11 @@ def direct_panel_group_count(
 ) -> int:
     if dtype == "int8" and weight_dtype == "int4":
         return (k + 7) // 8
-    if dtype == "int4":
-        return (k + 15) // 16
     if dtype == "int8":
         return (k + 3) // 4
     if dtype == "int16":
         return k
-    raise ValueError("DIRECT_GEMM accepts INT4, INT8 or INT16 activations")
+    raise ValueError("DIRECT_GEMM accepts INT8 or INT16 activations")
 
 
 def direct_gemm_k_chunks(
@@ -1550,7 +1552,7 @@ def direct_gemm_k_chunks(
 ) -> tuple[tuple[int, int], ...]:
     """Return address-aligned K chunks accepted by one Direct instruction.
 
-    A compact W4A4 or W4A8 activation group occupies ``tile_m * 8`` bytes. If the
+    A compact W4A8 activation group occupies ``tile_m * 8`` bytes. If the
     logical M has a partial final tile, each noninitial K chunk must begin on
     a group whose byte offset remains 64-byte aligned for that shortest tile.
     """
@@ -1560,15 +1562,6 @@ def direct_gemm_k_chunks(
     if dtype == "int8" and weight_dtype == "int4":
         maximum = DIRECT_GEMM_W4A8_MAX_K
         alignment = 8
-        if compact_m is not None:
-            if compact_m < 1:
-                raise ValueError("compact Direct M must be positive")
-            tail_m = compact_m % DIRECT_PANEL_TILE or DIRECT_PANEL_TILE
-            group_alignment = 8 // math.gcd(tail_m, 8)
-            alignment *= group_alignment
-    elif dtype == "int4":
-        maximum = DIRECT_GEMM_INT4_MAX_K
-        alignment = 16
         if compact_m is not None:
             if compact_m < 1:
                 raise ValueError("compact Direct M must be positive")
@@ -1585,7 +1578,7 @@ def direct_gemm_k_chunks(
         maximum = DIRECT_GEMM_MAX_K
         alignment = 2
     else:
-        raise ValueError("DIRECT_GEMM accepts INT4, INT8 or INT16 activations")
+        raise ValueError("DIRECT_GEMM accepts INT8 or INT16 activations")
     result: list[tuple[int, int]] = []
     start = 0
     while k - start > maximum:
@@ -1602,8 +1595,8 @@ def direct_panel_a_bytes(
     dtype: str,
     weight_dtype: str | None = None,
 ) -> int:
-    if dtype not in ("int4", "int8", "int16"):
-        raise ValueError("Direct A uses INT4, INT8 or INT16 activations")
+    if dtype not in ("int8", "int16"):
+        raise ValueError("Direct A uses INT8 or INT16 activations")
     return (
         (m + DIRECT_PANEL_TILE - 1) // DIRECT_PANEL_TILE
     ) * direct_panel_group_count(k, dtype, weight_dtype) * 128
@@ -1616,7 +1609,7 @@ def direct_compact_a_group_bytes(
 ) -> int:
     """Bytes consumed by one compact A K-group for a Direct tile.
 
-    The L1 panel port is word addressed.  W4A4 and W4A8 store one activation
+    The L1 panel port is word addressed. W4A8 stores one activation
     root per row, while W8A8 and INT16 pack two or four row roots per word.
     A group remains 64-bit aligned so every tile and K slice can be addressed
     without nibble or byte addressing in the command format.
@@ -1624,13 +1617,12 @@ def direct_compact_a_group_bytes(
 
     if m < 1 or m > DIRECT_PANEL_TILE:
         raise ValueError("compact Direct A tile M must be in 1..16")
-    root_bytes = (
-        8
-        if dtype == "int8" and weight_dtype == "int4"
-        else {"int4": 8, "int8": 4, "int16": 2}.get(dtype)
-    )
+    root_bytes = 8 if dtype == "int8" and weight_dtype == "int4" else {
+        "int8": 4,
+        "int16": 2,
+    }.get(dtype)
     if root_bytes is None:
-        raise ValueError("compact Direct A accepts INT4, INT8 or INT16 activations")
+        raise ValueError("compact Direct A accepts INT8 or INT16 activations")
     return align_up(m * root_bytes, 8)
 
 
@@ -1889,7 +1881,7 @@ def direct_gemm_plans(
             or destination.kind != "output"
             or len(source.shape) != 2
             or len(weight.shape) != 2
-            or source.dtype not in ("int4", "int8", "int16")
+            or source.dtype not in ("int8", "int16")
             or (
                 weight.dtype != source.dtype
                 and not (source.dtype == "int8" and weight.dtype == "int4")
@@ -1985,6 +1977,8 @@ class AddressAllocator:
 
 
 def validate_target(target: TargetConfig) -> None:
+    if isinstance(target.matrix_physical_pes, bool) or target.matrix_physical_pes not in (4, 8, 16):
+        raise fail("target.matrix_physical_pes", "must be 4, 8 or 16")
     if target.axi_addr_bits != npu_assembler.AXI_ADDR_BITS:
         raise fail(
             "target.axi_addr_bits",
@@ -2004,12 +1998,12 @@ def validate_target(target: TargetConfig) -> None:
             raise fail(f"target.{name}", "must be nonnegative")
     if (
         target.l1_bytes < 8
-        or target.l1_bytes > (1024 * 1024)
+        or target.l1_bytes > (2 * 1024 * 1024)
         or target.l1_bytes % 8
     ):
         raise fail(
             "target.l1_bytes",
-            "must be a multiple of 8 in 8..1048576",
+            "must be a multiple of 8 in 8..2097152",
         )
     if target.l1_base >= target.l1_bytes:
         raise fail("target.l1_base", "must be below the L1 capacity")
@@ -2733,9 +2727,10 @@ def _matrix_parallel_planning(
             else "ordinary_gemm_uses_scalar_shared_mac"
         ),
         **array_planning,
-        "base_multiplier_bits": 4,
-        "base_multipliers_per_pe": 16,
-        "base_multiplier_count": 16,
+        "base_multiplier_a_bits": 4,
+        "base_multiplier_b_bits": 8,
+        "base_multipliers_per_pe": 8,
+        "base_multiplier_count": 8,
         "pe_count": 1,
         "partial_sum_bits": 64,
     }
@@ -2892,6 +2887,7 @@ def _direct_subregion_reference(
 def make_direct_matrix_tasks(
     plan: DirectGemmPlan,
     tensors: Mapping[str, TensorInfo],
+    target: TargetConfig,
 ) -> list[VirtualTask]:
     """Emit addressable K-block updates for one packed Direct Array plan."""
 
@@ -3025,9 +3021,7 @@ def make_direct_matrix_tasks(
             planning={
                 "element_method": "direct_outer_product_array",
                 "selection_reason": (
-                    "decode_m1_int4_uses_compact_a"
-                    if plan.compact_a and plan.m == 1 and plan.dtype == "int4"
-                    else "decode_m1_uses_compact_direct_array"
+                    "decode_m1_uses_compact_direct_array"
                     if plan.compact_a and plan.m == 1
                     else "aligned_integer_gemm_uses_compact_direct_array"
                     if plan.compact_a and plan.m % DIRECT_PANEL_TILE == 0
@@ -3043,11 +3037,12 @@ def make_direct_matrix_tasks(
                     )
                 ),
                 "topology": topology,
-                "physical_pe_count": 4,
-                "pe_count": 4,
-                "int4_multipliers_per_pe": 16,
-                "base_multipliers_per_pe": 16,
-                "base_multiplier_count": 64,
+                "physical_pe_count": target.outer_pe_count,
+                "pe_count": target.outer_pe_count,
+                "base_multiplier_a_bits": 4,
+                "base_multiplier_b_bits": 8,
+                "base_multipliers_per_pe": 8,
+                "base_multiplier_count": target.outer_base_multiplier_count,
                 "task_order": "k_block_n_tile_m_tile",
                 "weight_reuse_scope": "complete_logical_m_n_tile",
                 "matrix_shape": [plan.m, plan.k, plan.n],
@@ -3070,13 +3065,13 @@ def make_direct_matrix_tasks(
                 "w4a8": w4a8,
                 "logical_macs_per_pe_cycle": (
                     8 if w4a8 else {
-                        "int4": 16, "int8": 4, "int16": 1
+                        "int8": 4, "int16": 1
                     }[plan.dtype]
                 ),
                 "logical_macs_per_cycle": (
-                    32 if w4a8 else {
-                        "int4": 64, "int8": 16, "int16": 4
-                    }[plan.dtype]
+                    target.outer_pe_count * (8 if w4a8 else {
+                        "int8": 4, "int16": 1
+                    }[plan.dtype])
                 ),
                 "accumulate_c": accumulate_c,
                 "compact_a": plan.compact_a,
@@ -7181,7 +7176,7 @@ def lower_model_tasks(
             continue
         plan = selected_direct.get(operator.name)
         if plan is not None:
-            tasks.extend(make_direct_matrix_tasks(plan, tensors))
+            tasks.extend(make_direct_matrix_tasks(plan, tensors, target))
             for post_name in plan.post_op_names:
                 post_operator = next(
                     item for item in operators if item.name == post_name

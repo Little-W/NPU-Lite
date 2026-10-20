@@ -1404,15 +1404,14 @@ int test_vector(void)
     TEST_CHECK(test_l1[0x2905u] == 0x03u);
 
     desc.dst = test_tensor(NPU_DTYPE_INT32, 0x2a00u, 40u, 20u);
+    (void)memset(test_l1 + 0x2a00u, 0x5a, 40u);
+    /* RTL 最小乘法为 4×8；INT4 激活乘法必须拒绝且不得产生部分写入。 */
     TEST_CHECK_STATUS(npu_vector_execute(
                           &test_model, NPU_VECTOR_MUL, &desc, &progress),
-                      NPU_STATUS_SUCCESS);
-    TEST_CHECK(progress == 10u);
-    for (index = 0u; index < 10u; index++) {
-        TEST_CHECK(test_read_tensor(
-            &desc.dst, index / 5u, index % 5u,
-            (int32_t)(index % 5u) - 2));
-    }
+                      NPU_STATUS_DTYPE_UNSUPPORTED);
+    TEST_CHECK(progress == 0u);
+    for (index = 0u; index < 40u; index++)
+        TEST_CHECK(test_l1[0x2a00u + index] == 0x5au);
     return 0;
 }
 

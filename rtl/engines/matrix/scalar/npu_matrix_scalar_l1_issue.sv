@@ -21,7 +21,7 @@ module npu_matrix_scalar_l1_issue (
   input  logic [7:0]    write_strobe_i,
   output logic          l1_req_valid_o,
   output logic          l1_req_write_o,
-  output logic [19:0]   l1_req_addr_o,
+  output logic [20:0]   l1_req_addr_o,
   output logic [63:0]   l1_req_wdata_o,
   output logic [7:0]    l1_req_wstrb_o,
   output logic          l1_rsp_ready_o

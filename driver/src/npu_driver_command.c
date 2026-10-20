@@ -88,7 +88,8 @@ int npu_drv_aref_encode(uint8_t ddr_space,
     if (encoded == (uint32_t *)0 ||
         ddr_space > 1u ||
         byte_offset > UINT32_C(0x00ffffff) ||
-        (ddr_space == 0u && base_select != 0u) ||
+        (ddr_space == 0u && (base_select != 0u ||
+                              byte_offset > NPU_DRV_L1_ADDR_MAX)) ||
         (ddr_space != 0u && base_select >= 6u)) {
         return NPU_DRV_EINVAL;
     }
@@ -1216,6 +1217,7 @@ int npu_drv_cmd128_decode(const npu_drv_cmd128_t *command,
     return NPU_DRV_OK;
 }
 
+static int npu_drv_inline_l1_range(uint64_t address, uint64_t bytes);
 static int npu_drv_mqr4_l1_range(uint64_t address, uint64_t bytes);
 
 int npu_drv_external_desc_payload_encode(
@@ -1287,9 +1289,9 @@ int npu_drv_dynamic_a8_inline_payload_encode(
     }
     source_bytes = (uint32_t)length *
                    (source_dtype == NPU_DRV_DTYPE_INT8 ? 1u : 4u);
-    if (!npu_drv_mqr4_l1_range(source_l1_addr, source_bytes) ||
-        !npu_drv_mqr4_l1_range(state_l1_addr, NPU_DRV_MQR4_STATE_BYTES) ||
-        !npu_drv_mqr4_l1_range(destination_l1_addr, length)) {
+    if (!npu_drv_inline_l1_range(source_l1_addr, source_bytes) ||
+        !npu_drv_inline_l1_range(state_l1_addr, NPU_DRV_MQR4_STATE_BYTES) ||
+        !npu_drv_inline_l1_range(destination_l1_addr, length)) {
         return NPU_DRV_EINVAL;
     }
     memset(payload, 0, sizeof(*payload));
@@ -1454,6 +1456,12 @@ int npu_drv_m4ts_fixed_source_state_init(
 }
 
 static int npu_drv_mqr4_l1_range(uint64_t address, uint64_t bytes)
+{
+    return bytes != 0u && address < (UINT64_C(1) << 21u) &&
+           bytes <= (UINT64_C(1) << 21u) - address;
+}
+
+static int npu_drv_inline_l1_range(uint64_t address, uint64_t bytes)
 {
     return bytes != 0u && address < (UINT64_C(1) << 20u) &&
            bytes <= (UINT64_C(1) << 20u) - address;

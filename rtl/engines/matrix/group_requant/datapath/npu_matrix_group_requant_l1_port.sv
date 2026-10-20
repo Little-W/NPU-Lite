@@ -10,17 +10,17 @@ module npu_matrix_group_requant_l1_port (
   input  logic        sel_final_wide_i,
   input  logic        sel_shift_i,
   input  logic        state_mem_write_i,
-  input  logic [19:0] state_mem_addr_i,
+  input  logic [20:0] state_mem_addr_i,
   input  logic [63:0] state_mem_wdata_i,
   input  logic [7:0]  state_mem_wstrb_i,
-  input  logic [19:0] state_addr_i,
-  input  logic [19:0] profile_header_addr_i,
-  input  logic [19:0] profile_entry_addr_i,
-  input  logic [19:0] scratch_addr_i,
-  input  logic [19:0] activation_sum_addr_i,
-  input  logic [19:0] wide_addr_i,
-  input  logic [19:0] final_wide_addr_i,
-  input  logic [19:0] shift_addr_i,
+  input  logic [20:0] state_addr_i,
+  input  logic [20:0] profile_header_addr_i,
+  input  logic [20:0] profile_entry_addr_i,
+  input  logic [20:0] scratch_addr_i,
+  input  logic [20:0] activation_sum_addr_i,
+  input  logic [20:0] wide_addr_i,
+  input  logic [20:0] final_wide_addr_i,
+  input  logic [20:0] shift_addr_i,
   input  logic [63:0] wide_wdata_i,
   input  logic [63:0] shift_wdata_i,
   input  logic [7:0]  shift_wstrb_i,
@@ -33,7 +33,7 @@ module npu_matrix_group_requant_l1_port (
   input  logic        final_wide_rsp_ready_i,
   input  logic        shift_rsp_ready_i,
   output logic        req_write_o,
-  output logic [19:0] req_addr_o,
+  output logic [20:0] req_addr_o,
   output logic [63:0] req_wdata_o,
   output logic [7:0]  req_wstrb_o,
   output logic        rsp_ready_o
@@ -47,15 +47,15 @@ module npu_matrix_group_requant_l1_port (
     req_write_o = sel_wide_i || sel_shift_i ||
                   (sel_mem_default && state_mem_write_i);
     req_addr_o =
-        ({20{sel_state_i}}           & state_addr_i) |
-        ({20{sel_profile_header_i}}  & profile_header_addr_i) |
-        ({20{sel_profile_entry_i}}   & profile_entry_addr_i) |
-        ({20{sel_scratch_i}}         & scratch_addr_i) |
-        ({20{sel_activation_sum_i}}  & activation_sum_addr_i) |
-        ({20{sel_wide_i}}            & wide_addr_i) |
-        ({20{sel_final_wide_i}}      & final_wide_addr_i) |
-        ({20{sel_shift_i}}           & shift_addr_i) |
-        ({20{sel_mem_default}}       & state_mem_addr_i);
+        ({21{sel_state_i}}           & state_addr_i) |
+        ({21{sel_profile_header_i}}  & profile_header_addr_i) |
+        ({21{sel_profile_entry_i}}   & profile_entry_addr_i) |
+        ({21{sel_scratch_i}}         & scratch_addr_i) |
+        ({21{sel_activation_sum_i}}  & activation_sum_addr_i) |
+        ({21{sel_wide_i}}            & wide_addr_i) |
+        ({21{sel_final_wide_i}}      & final_wide_addr_i) |
+        ({21{sel_shift_i}}           & shift_addr_i) |
+        ({21{sel_mem_default}}       & state_mem_addr_i);
     req_wdata_o = ({64{sel_wide_i}} & wide_wdata_i) |
                   ({64{sel_shift_i}} & shift_wdata_i) |
                   ({64{sel_mem_default}} & state_mem_wdata_i);

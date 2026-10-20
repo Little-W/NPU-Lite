@@ -3,7 +3,7 @@ module npu_complex_route_decode (
   // capture 对应父模块已有 route_pending 脉冲；descriptor/opcode 在该拍锁存。
   input logic clk_i, input logic reset_n, input logic snapshot_capture_i,
   input logic [7:0] opcode_i, input logic [1631:0] desc_i,
-  input logic qact_lut_cache_valid_i, input logic [19:0] qact_lut_cache_params_addr_i,
+  input logic qact_lut_cache_valid_i, input logic [20:0] qact_lut_cache_params_addr_i,
   // 输出同时包含当前 descriptor 字段与上一拍捕获的范围/格式校验结果。
   output npu_complex_route_decode_pkg::npu_complex_route_decode_result_t result_o
 );
@@ -71,43 +71,43 @@ module npu_complex_route_decode (
   wire [31:0] route_dst_stride = desc_i[16'h5c * 8 +: 32];
   wire [24:0] route_tensor_bytes =
       25'(route_rows[5:0]) * 25'(route_src0_stride[19:0]);
-  wire [24:0] route_src0_end = {5'd0, route_src0_base[19:0]} +
+  wire [24:0] route_src0_end = {5'd0, route_src0_base[20:0]} +
                                route_tensor_bytes;
-  wire [24:0] route_src1_end = {5'd0, route_src1_base[19:0]} +
+  wire [24:0] route_src1_end = {5'd0, route_src1_base[20:0]} +
                                route_tensor_bytes;
-  wire [24:0] route_dst_end = {5'd0, route_dst_base[19:0]} +
+  wire [24:0] route_dst_end = {5'd0, route_dst_base[20:0]} +
                               route_tensor_bytes;
   wire [8:0] route_fp32_beats =
       {1'b0, route_length[8:1]} + {8'd0, route_length[0]};
-  wire [19:0] route_fp32_stride = {8'd0, route_fp32_beats, 3'b000};
+  wire [20:0] route_fp32_stride = {8'd0, route_fp32_beats, 3'b000};
   wire route_mixed_fp16 = route_numeric_cfg[1:0] == NPU_DTYPE_INT16;
   wire [8:0] route_fp16_blocks =
       (route_length[8:0] + 9'd7) >> 3;
-  wire [19:0] route_mixed_stride = route_mixed_fp16
+  wire [20:0] route_mixed_stride = route_mixed_fp16
       ? {7'd0, route_fp16_blocks, 4'b0000} : route_fp32_stride;
   wire reduce_mac_opcode = opcode_i == NPU_COMPLEX_FP32_REDUCE_MAC;
   wire mul_scale_opcode = opcode_i == NPU_COMPLEX_FP32_MUL_SCALE;
   wire mac_opcode = opcode_i == NPU_COMPLEX_FP32_MAC ||
       reduce_mac_opcode || mul_scale_opcode;
   wire mac_fp16_mode = mac_opcode && route_mixed_fp16;
-  wire [19:0] route_mac_stride =
+  wire [20:0] route_mac_stride =
       mac_fp16_mode ? route_mixed_stride :
       reduce_mac_opcode && route_fp32_stride < 20'd64
           ? 20'd64 : route_fp32_stride;
-  wire [24:0] route_mac_dst_end = {5'd0, route_dst_base[19:0]} +
+  wire [24:0] route_mac_dst_end = {5'd0, route_dst_base[20:0]} +
       (reduce_mac_opcode ? {5'd0, route_mac_stride} : route_tensor_bytes);
   wire route_dst_src0_safe = route_dst_base == route_src0_base ||
-      route_dst_end_q <= {5'd0, route_src0_base[19:0]} ||
-      route_src0_end_q <= {5'd0, route_dst_base[19:0]};
+      route_dst_end_q <= {5'd0, route_src0_base[20:0]} ||
+      route_src0_end_q <= {5'd0, route_dst_base[20:0]};
   wire route_dst_src1_safe =
-      route_dst_end_q <= {5'd0, route_src1_base[19:0]} ||
-      route_src1_end_q <= {5'd0, route_dst_base[19:0]};
+      route_dst_end_q <= {5'd0, route_src1_base[20:0]} ||
+      route_src1_end_q <= {5'd0, route_dst_base[20:0]};
   wire route_mac_dst_src0_safe =
-      route_mac_dst_end_q <= {5'd0, route_src0_base[19:0]} ||
-      route_src0_end_q <= {5'd0, route_dst_base[19:0]};
+      route_mac_dst_end_q <= {5'd0, route_src0_base[20:0]} ||
+      route_src0_end_q <= {5'd0, route_dst_base[20:0]};
   wire route_mac_dst_src1_safe =
-      route_mac_dst_end_q <= {5'd0, route_src1_base[19:0]} ||
-      route_src1_end_q <= {5'd0, route_dst_base[19:0]};
+      route_mac_dst_end_q <= {5'd0, route_src1_base[20:0]} ||
+      route_src1_end_q <= {5'd0, route_dst_base[20:0]};
   wire [2:0] route_slice_role = desc_i[16'hac * 8 +: 3];
   wire [18:0] route_complex_meta = desc_i[16'hac * 8 +: 19];
   wire route_fp32_mac_i32 = desc_i[16'hac * 8];
@@ -115,18 +115,18 @@ module npu_complex_route_decode (
   wire route_fp32_mac_src1_feature = desc_i[16'hac * 8 + 2];
   wire [24:0] route_row_scale_bytes =
       {15'd0, route_rows[5:0], 4'b0000};
-  wire [24:0] route_src2_end = {5'd0, route_src2_base[19:0]} +
+  wire [24:0] route_src2_end = {5'd0, route_src2_base[20:0]} +
                                route_row_scale_bytes;
   wire [24:0] route_sum_dst_bytes = {16'd0, route_rows[5:0], 3'b000};
   wire [24:0] route_sum_dst_end =
-      {5'd0, route_dst_base[19:0]} + route_sum_dst_bytes;
+      {5'd0, route_dst_base[20:0]} + route_sum_dst_bytes;
   wire [4:0] route_argmax_tiles =
       route_length[8:4] + {4'd0, |route_length[3:0]};
   wire [24:0] route_argmax_src_end =
-      {5'd0, route_src0_base[19:0]} +
+      {5'd0, route_src0_base[20:0]} +
       {14'd0, route_argmax_tiles, 6'b000000};
   wire [24:0] route_argmax_dst_end =
-      {5'd0, route_dst_base[19:0]} + 25'd4;
+      {5'd0, route_dst_base[20:0]} + 25'd4;
   wire [2:0] route_quant_src0_bytes = dtype_bytes(route_src0_dtype);
   wire [2:0] route_quant_src1_bytes = dtype_bytes(route_src1_dtype);
   wire [2:0] route_quant_dst_bytes = dtype_bytes(route_dst_dtype);
@@ -137,13 +137,13 @@ module npu_complex_route_decode (
   wire [24:0] route_quant_dst_size =
       25'(route_length[8:0]) * 25'(route_quant_dst_bytes);
   wire [24:0] route_quant_src0_end =
-      {5'd0, route_src0_base[19:0]} + route_quant_src0_size;
+      {5'd0, route_src0_base[20:0]} + route_quant_src0_size;
   wire [24:0] route_quant_src1_end =
-      {5'd0, route_src1_base[19:0]} + route_quant_src1_size;
+      {5'd0, route_src1_base[20:0]} + route_quant_src1_size;
   wire [24:0] route_quant_dst_end =
-      {5'd0, route_dst_base[19:0]} + route_quant_dst_size;
+      {5'd0, route_dst_base[20:0]} + route_quant_dst_size;
   wire [24:0] route_quant_qparams_end =
-      {5'd0, route_qparams_base[19:0]} + 25'd64;
+      {5'd0, route_qparams_base[20:0]} + 25'd64;
   wire dynamic_opcode = opcode_i == NPU_COMPLEX_DYNAMIC_A8;
   wire route_dynamic_source_int8 = route_numeric_cfg[1:0] == NPU_DTYPE_INT8;
   wire [12:0] route_dynamic_length = route_length[12:0];
@@ -156,29 +156,29 @@ module npu_complex_route_decode (
   wire [9:0] route_dynamic_dst_beats =
       route_dynamic_length[12:3] +
       {9'd0, |route_dynamic_length[2:0]};
-  wire [24:0] route_dynamic_src_end = {5'd0, route_src0_base[19:0]} +
+  wire [24:0] route_dynamic_src_end = {5'd0, route_src0_base[20:0]} +
       {9'd0, route_dynamic_src_beats, 3'b000};
-  wire [24:0] route_dynamic_dst_end = {5'd0, route_dst_base[19:0]} +
+  wire [24:0] route_dynamic_dst_end = {5'd0, route_dst_base[20:0]} +
       {12'd0, route_dynamic_dst_beats, 3'b000};
   wire rms_a8_function = route_function == 32'd25;
   wire [12:0] route_rms_src_beats =
       {2'd0, route_dynamic_length[12:2]} +
       {12'd0, |route_dynamic_length[1:0]};
-  wire [24:0] route_rms_src0_end = {5'd0, route_src0_base[19:0]} +
+  wire [24:0] route_rms_src0_end = {5'd0, route_src0_base[20:0]} +
       {9'd0, route_rms_src_beats, 3'b000};
-  wire [24:0] route_rms_src1_end = {5'd0, route_src1_base[19:0]} +
+  wire [24:0] route_rms_src1_end = {5'd0, route_src1_base[20:0]} +
       {9'd0, route_rms_src_beats, 3'b000};
   wire [24:0] route_rms_src0_data_end =
-      {5'd0, route_src0_base[19:0]} + {11'd0, route_dynamic_length, 1'b0};
+      {5'd0, route_src0_base[20:0]} + {11'd0, route_dynamic_length, 1'b0};
   wire [24:0] route_rms_src1_data_end =
-      {5'd0, route_src1_base[19:0]} + {11'd0, route_dynamic_length, 1'b0};
-  wire [24:0] route_rms_state_end = {5'd0, route_src2_base[19:0]} + 25'd64;
+      {5'd0, route_src1_base[20:0]} + {11'd0, route_dynamic_length, 1'b0};
+  wire [24:0] route_rms_state_end = {5'd0, route_src2_base[20:0]} + 25'd64;
   wire [24:0] route_rms_qparams_end =
-      {5'd0, route_aux0_base[19:0]} + 25'd64;
-  wire [24:0] route_rms_dst_end = {5'd0, route_dst_base[19:0]} +
+      {5'd0, route_aux0_base[20:0]} + 25'd64;
+  wire [24:0] route_rms_dst_end = {5'd0, route_dst_base[20:0]} +
       {12'd0, route_dynamic_dst_beats, 3'b000};
   wire [24:0] route_rms_dst_data_end =
-      {5'd0, route_dst_base[19:0]} + {12'd0, route_dynamic_length};
+      {5'd0, route_dst_base[20:0]} + {12'd0, route_dynamic_length};
 
   // The online attention reduction uses a distinct state record: scores are
   // packed FP32 values, V is a row-major 64-lane FP32 matrix, and dst points
@@ -207,15 +207,15 @@ module npu_complex_route_decode (
           ? ((({16'd0, route_length[8:0]} + 25'd7) >> 3) << 4)
           : ((({16'd0, route_length[8:0]} + 25'd1) >> 1) << 3);
   wire [24:0] route_online_src0_end =
-      {5'd0, route_src0_base[19:0]} + route_online_src0_span;
+      {5'd0, route_src0_base[20:0]} + route_online_src0_span;
   wire [24:0] route_online_src1_span =
       online_int16
           ? {9'd0, route_length[8:0], 7'd0}
           : {8'd0, route_length[8:0], 8'd0};
   wire [24:0] route_online_src1_end =
-      {5'd0, route_src1_base[19:0]} + route_online_src1_span;
+      {5'd0, route_src1_base[20:0]} + route_online_src1_span;
   wire [24:0] route_online_dst_end =
-      {5'd0, route_dst_base[19:0]} + 25'd320;
+      {5'd0, route_dst_base[20:0]} + 25'd320;
   wire route_online_reserved_zero =
       desc_i[340 +: 44] == 0 &&
       desc_i[16'h60 * 8 +: 63*8] == 0 &&
@@ -243,8 +243,8 @@ module npu_complex_route_decode (
       route_dst_stride == 32'd4 && route_online_stats_mode <= 2'd2 &&
       route_online_reserved_zero;
   wire online_address =
-      route_src0_base[63:20] == 0 && route_src1_base[63:20] == 0 &&
-      route_dst_base[63:20] == 0 && route_src2_base == 0 &&
+      route_src0_base[63:21] == 0 && route_src1_base[63:21] == 0 &&
+      route_dst_base[63:21] == 0 && route_src2_base == 0 &&
       route_aux0_base == 0 && route_src0_base[2:0] == 0 &&
       route_src1_base[7:0] == 0 && route_dst_base[5:0] == 0;
 
@@ -304,8 +304,8 @@ module npu_complex_route_decode (
       route_src1_stride == {22'd0, route_length[8:0], 1'b0} &&
       route_dst_stride == {22'd0, route_length[8:0], 1'b0};
   wire stream_address =
-      route_src0_base[63:20] == 0 && route_src1_base[63:20] == 0 &&
-      route_dst_base[63:20] == 0 && route_src2_base == 0 &&
+      route_src0_base[63:21] == 0 && route_src1_base[63:21] == 0 &&
+      route_dst_base[63:21] == 0 && route_src2_base == 0 &&
       route_src0_base[2:0] == 0 && route_src1_base[2:0] == 0 &&
       route_dst_base[2:0] == 0;
   // Function 26 tells the engine that an earlier function-3 tile using the
@@ -320,8 +320,8 @@ module npu_complex_route_decode (
       route_dst_stride == {23'd0, route_length[8:0]} &&
       route_src1_stride == 0 && route_src2_stride == 0;
   wire qact_stream_address =
-      route_src0_base[63:20] == 0 && route_dst_base[63:20] == 0 &&
-      route_qparams_base[63:20] == 0 && route_src1_base == 0 &&
+      route_src0_base[63:21] == 0 && route_dst_base[63:21] == 0 &&
+      route_qparams_base[63:21] == 0 && route_src1_base == 0 &&
       route_src2_base == 0 && route_src0_base[2:0] == 0 &&
       route_dst_base[2:0] == 0 && route_qparams_base[5:0] == 0;
   // The LM-head epilogue exposes sixteen packed INT8 columns in the first
@@ -335,7 +335,7 @@ module npu_complex_route_decode (
       route_src1_stride == 0 && route_src2_stride == 0 &&
       route_dst_stride == 32'd4 && route_slice_role <= 3'd2;
   wire argmax_stream_address =
-      route_src0_base[63:20] == 0 && route_dst_base[63:20] == 0 &&
+      route_src0_base[63:21] == 0 && route_dst_base[63:21] == 0 &&
       route_src1_base == 0 && route_src2_base == 0 &&
       route_aux0_base == 0 && route_src0_base[5:0] == 0 &&
       route_dst_base[1:0] == 0;
@@ -377,9 +377,9 @@ module npu_complex_route_decode (
       route_dst_stride[31:25] == 0 &&
       route_dst_stride[24:0] == route_quant_dst_size;
   wire quant_stream_address =
-      route_src0_base[63:20] == 0 && route_dst_base[63:20] == 0 &&
-      route_qparams_base[63:20] == 0 &&
-      (!quant_stream_binary || route_src1_base[63:20] == 0) &&
+      route_src0_base[63:21] == 0 && route_dst_base[63:21] == 0 &&
+      route_qparams_base[63:21] == 0 &&
+      (!quant_stream_binary || route_src1_base[63:21] == 0) &&
       (quant_stream_binary || route_src1_base == 0) &&
       route_src2_base == 0 && route_aux0_base == 0 &&
       route_src0_base[2:0] == 0 && route_dst_base[2:0] == 0 &&
@@ -392,8 +392,8 @@ module npu_complex_route_decode (
       route_src1_stride == {12'd0, route_mixed_stride} &&
       route_dst_stride == {12'd0, route_mixed_stride};
   wire fp32_address =
-      route_src0_base[63:20] == 0 && route_src1_base[63:20] == 0 &&
-      route_dst_base[63:20] == 0 && route_src2_base == 0 &&
+      route_src0_base[63:21] == 0 && route_src1_base[63:21] == 0 &&
+      route_dst_base[63:21] == 0 && route_src2_base == 0 &&
       route_src0_base[2:0] == 0 && route_src1_base[2:0] == 0 &&
       route_dst_base[2:0] == 0;
   wire sum_format =
@@ -405,7 +405,7 @@ module npu_complex_route_decode (
       route_slice_role <= 3'd2 &&
       (route_slice_role == 0 || route_rows == 1);
   wire sum_address =
-      route_src0_base[63:20] == 0 && route_dst_base[63:20] == 0 &&
+      route_src0_base[63:21] == 0 && route_dst_base[63:21] == 0 &&
       route_src1_base == 0 && route_src2_base == 0 &&
       route_src0_base[2:0] == 0 && route_dst_base[2:0] == 0;
   wire mac_format =
@@ -426,10 +426,10 @@ module npu_complex_route_decode (
       route_dst_stride == {12'd0, route_mac_stride} &&
       route_src2_stride == (route_fp32_mac_row_scale ? 32'd16 : 32'd0);
   wire mac_address =
-      route_src0_base[63:20] == 0 && route_src1_base[63:20] == 0 &&
-      route_dst_base[63:20] == 0 &&
+      route_src0_base[63:21] == 0 && route_src1_base[63:21] == 0 &&
+      route_dst_base[63:21] == 0 &&
       (route_fp32_mac_row_scale
-          ? route_src2_base[63:20] == 0 : route_src2_base == 0) &&
+          ? route_src2_base[63:21] == 0 : route_src2_base == 0) &&
       route_src0_base[2:0] == 0 && route_src1_base[2:0] == 0 &&
       route_dst_base[2:0] == 0 &&
       (!route_fp32_mac_row_scale || route_src2_base[3:0] == 0) &&
@@ -446,9 +446,9 @@ module npu_complex_route_decode (
       route_src1_stride == (i2f_opcode ? 32'd0 : {12'd0, route_mixed_stride}) &&
       route_dst_stride == {12'd0, route_mixed_stride};
   wire mixed_address = route_src2_base == 0 &&
-      route_src0_base[63:20] == 0 &&
-      (i2f_opcode ? route_src1_base == 0 : route_src1_base[63:20] == 0) &&
-      route_dst_base[63:20] == 0 &&
+      route_src0_base[63:21] == 0 &&
+      (i2f_opcode ? route_src1_base == 0 : route_src1_base[63:21] == 0) &&
+      route_dst_base[63:21] == 0 &&
       route_src0_base[2:0] == 0 &&
       (i2f_opcode || route_src1_base[2:0] == 0) &&
       route_dst_base[2:0] == 0 &&
@@ -464,18 +464,18 @@ module npu_complex_route_decode (
       route_src0_stride == {16'd0, route_dynamic_src_beats, 3'b000} &&
       route_src1_stride == 32'd64 && route_src2_stride == 0 &&
       route_dst_stride == {19'd0, route_dynamic_dst_beats, 3'b000};
-  wire plain_dynamic_address = route_src0_base[63:20] == 0 &&
-      route_src1_base[63:20] == 0 && route_src2_base == 0 &&
-      route_dst_base[63:20] == 0 && route_src0_base[2:0] == 0 &&
+  wire plain_dynamic_address = route_src0_base[63:21] == 0 &&
+      route_src1_base[63:21] == 0 && route_src2_base == 0 &&
+      route_dst_base[63:21] == 0 && route_src0_base[2:0] == 0 &&
       route_src1_base[5:0] == 0 && route_dst_base[2:0] == 0 &&
-      route_dynamic_src_end <= 25'h10_0000 &&
-      ({5'd0, route_src1_base[19:0]} + 25'd64) <= 25'h10_0000 &&
-      route_dynamic_dst_end <= 25'h10_0000 &&
-      (route_dynamic_dst_end <= {5'd0, route_src0_base[19:0]} ||
-       route_dynamic_src_end <= {5'd0, route_dst_base[19:0]}) &&
-      (route_dynamic_dst_end <= {5'd0, route_src1_base[19:0]} ||
-       ({5'd0, route_src1_base[19:0]} + 25'd64) <=
-        {5'd0, route_dst_base[19:0]});
+      route_dynamic_src_end <= 25'h20_0000 &&
+      ({5'd0, route_src1_base[20:0]} + 25'd64) <= 25'h20_0000 &&
+      route_dynamic_dst_end <= 25'h20_0000 &&
+      (route_dynamic_dst_end <= {5'd0, route_src0_base[20:0]} ||
+       route_dynamic_src_end <= {5'd0, route_dst_base[20:0]}) &&
+      (route_dynamic_dst_end <= {5'd0, route_src1_base[20:0]} ||
+       ({5'd0, route_src1_base[20:0]} + 25'd64) <=
+        {5'd0, route_dst_base[20:0]});
   wire rms_a8_format = dynamic_opcode && rms_a8_function &&
       desc_i[7:0] == 8'h01 && desc_i[15:8] == 8'h04 &&
       desc_i[31:16] == 16'd256 && desc_i[63:32] == 0 &&
@@ -487,72 +487,72 @@ module npu_complex_route_decode (
       route_src2_stride == 32'd64 &&
       route_dst_stride == {19'd0, route_dynamic_dst_beats, 3'b000};
   wire rms_a8_address =
-      route_src0_base[63:20] == 0 && route_src1_base[63:20] == 0 &&
-      route_src2_base[63:20] == 0 && route_aux0_base[63:20] == 0 &&
-      route_dst_base[63:20] == 0 &&
+      route_src0_base[63:21] == 0 && route_src1_base[63:21] == 0 &&
+      route_src2_base[63:21] == 0 && route_aux0_base[63:21] == 0 &&
+      route_dst_base[63:21] == 0 &&
       route_src0_base[2:0] == 0 && route_src1_base[2:0] == 0 &&
       route_src2_base[5:0] == 0 && route_aux0_base[5:0] == 0 &&
       route_dst_base[2:0] == 0 &&
-      route_rms_src0_end <= 25'h10_0000 &&
-      route_rms_src1_end <= 25'h10_0000 &&
-      route_rms_state_end <= 25'h10_0000 &&
-      route_rms_qparams_end <= 25'h10_0000 &&
-      route_rms_dst_end <= 25'h10_0000 &&
-      (route_rms_src0_data_end <= {5'd0, route_src1_base[19:0]} ||
-       route_rms_src1_data_end <= {5'd0, route_src0_base[19:0]}) &&
-      (route_rms_src0_data_end <= {5'd0, route_src2_base[19:0]} ||
-       route_rms_state_end <= {5'd0, route_src0_base[19:0]}) &&
-      (route_rms_src0_data_end <= {5'd0, route_aux0_base[19:0]} ||
-       route_rms_qparams_end <= {5'd0, route_src0_base[19:0]}) &&
-      (route_rms_src1_data_end <= {5'd0, route_src2_base[19:0]} ||
-       route_rms_state_end <= {5'd0, route_src1_base[19:0]}) &&
-      (route_rms_src1_data_end <= {5'd0, route_aux0_base[19:0]} ||
-       route_rms_qparams_end <= {5'd0, route_src1_base[19:0]}) &&
-      (route_rms_state_end <= {5'd0, route_aux0_base[19:0]} ||
-       route_rms_qparams_end <= {5'd0, route_src2_base[19:0]}) &&
-      (route_rms_dst_data_end <= {5'd0, route_src0_base[19:0]} ||
-       route_rms_src0_data_end <= {5'd0, route_dst_base[19:0]}) &&
-      (route_rms_dst_data_end <= {5'd0, route_src1_base[19:0]} ||
-       route_rms_src1_data_end <= {5'd0, route_dst_base[19:0]}) &&
-      (route_rms_dst_data_end <= {5'd0, route_src2_base[19:0]} ||
-       route_rms_state_end <= {5'd0, route_dst_base[19:0]}) &&
-      (route_rms_dst_data_end <= {5'd0, route_aux0_base[19:0]} ||
-       route_rms_qparams_end <= {5'd0, route_dst_base[19:0]});
+      route_rms_src0_end <= 25'h20_0000 &&
+      route_rms_src1_end <= 25'h20_0000 &&
+      route_rms_state_end <= 25'h20_0000 &&
+      route_rms_qparams_end <= 25'h20_0000 &&
+      route_rms_dst_end <= 25'h20_0000 &&
+      (route_rms_src0_data_end <= {5'd0, route_src1_base[20:0]} ||
+       route_rms_src1_data_end <= {5'd0, route_src0_base[20:0]}) &&
+      (route_rms_src0_data_end <= {5'd0, route_src2_base[20:0]} ||
+       route_rms_state_end <= {5'd0, route_src0_base[20:0]}) &&
+      (route_rms_src0_data_end <= {5'd0, route_aux0_base[20:0]} ||
+       route_rms_qparams_end <= {5'd0, route_src0_base[20:0]}) &&
+      (route_rms_src1_data_end <= {5'd0, route_src2_base[20:0]} ||
+       route_rms_state_end <= {5'd0, route_src1_base[20:0]}) &&
+      (route_rms_src1_data_end <= {5'd0, route_aux0_base[20:0]} ||
+       route_rms_qparams_end <= {5'd0, route_src1_base[20:0]}) &&
+      (route_rms_state_end <= {5'd0, route_aux0_base[20:0]} ||
+       route_rms_qparams_end <= {5'd0, route_src2_base[20:0]}) &&
+      (route_rms_dst_data_end <= {5'd0, route_src0_base[20:0]} ||
+       route_rms_src0_data_end <= {5'd0, route_dst_base[20:0]}) &&
+      (route_rms_dst_data_end <= {5'd0, route_src1_base[20:0]} ||
+       route_rms_src1_data_end <= {5'd0, route_dst_base[20:0]}) &&
+      (route_rms_dst_data_end <= {5'd0, route_src2_base[20:0]} ||
+       route_rms_state_end <= {5'd0, route_dst_base[20:0]}) &&
+      (route_rms_dst_data_end <= {5'd0, route_aux0_base[20:0]} ||
+       route_rms_qparams_end <= {5'd0, route_dst_base[20:0]});
   wire dynamic_format = rms_a8_function ? rms_a8_format : plain_dynamic_format;
   wire dynamic_address = rms_a8_function ? rms_a8_address : plain_dynamic_address;
   wire routed_rope_stream_eligible = route_common_desc_q && stream_format_q &&
       stream_address_q && route_src2_stride_zero_q &&
       route_reserved_common_q && route_reserved_full_tail_q &&
-      route_src0_end_q <= 25'h10_0000 &&
-      route_src1_end_q <= 25'h10_0000 && route_dst_end_q <= 25'h10_0000 &&
+      route_src0_end_q <= 25'h20_0000 &&
+      route_src1_end_q <= 25'h20_0000 && route_dst_end_q <= 25'h20_0000 &&
       route_dst_src0_safe && route_dst_src1_safe;
   wire routed_qact_stream_eligible = route_common_desc_q &&
       qact_stream_format_q && qact_stream_address_q &&
       route_reserved_qact_q &&
-      route_src0_end_q <= 25'h10_0000 && route_dst_end_q <= 25'h10_0000 &&
+      route_src0_end_q <= 25'h20_0000 && route_dst_end_q <= 25'h20_0000 &&
       route_dst_src0_safe && qact_lut_cache_valid_i &&
-      qact_lut_cache_params_addr_i == route_qparams_base[19:0];
+      qact_lut_cache_params_addr_i == route_qparams_base[20:0];
   wire routed_argmax_stream_eligible = route_common_desc_q &&
       argmax_stream_format_q && argmax_stream_address_q &&
       route_reserved_common_q && route_reserved_sum_mac_tail_q &&
-      route_argmax_src_end_q <= 25'h10_0000 &&
-      route_argmax_dst_end_q <= 25'h10_0000 &&
-      (route_argmax_dst_end_q <= {5'd0, route_src0_base[19:0]} ||
-       route_argmax_src_end_q <= {5'd0, route_dst_base[19:0]});
+      route_argmax_src_end_q <= 25'h20_0000 &&
+      route_argmax_dst_end_q <= 25'h20_0000 &&
+      (route_argmax_dst_end_q <= {5'd0, route_src0_base[20:0]} ||
+       route_argmax_src_end_q <= {5'd0, route_dst_base[20:0]});
   wire routed_quant_stream_eligible = route_common_desc_q &&
       quant_stream_format_q && quant_stream_address_q &&
       route_reserved_qact_q &&
-      route_quant_src0_end <= 25'h10_0000 &&
-      (!quant_stream_binary || route_quant_src1_end <= 25'h10_0000) &&
-      route_quant_dst_end <= 25'h10_0000 &&
-      route_quant_qparams_end <= 25'h10_0000 &&
-      (route_quant_dst_end <= {5'd0, route_src0_base[19:0]} ||
-       route_quant_src0_end <= {5'd0, route_dst_base[19:0]} ||
+      route_quant_src0_end <= 25'h20_0000 &&
+      (!quant_stream_binary || route_quant_src1_end <= 25'h20_0000) &&
+      route_quant_dst_end <= 25'h20_0000 &&
+      route_quant_qparams_end <= 25'h20_0000 &&
+      (route_quant_dst_end <= {5'd0, route_src0_base[20:0]} ||
+       route_quant_src0_end <= {5'd0, route_dst_base[20:0]} ||
        (!quant_stream_binary && route_dst_base == route_src0_base &&
         route_quant_dst_size == route_quant_src0_size)) &&
       (!quant_stream_binary ||
-       route_quant_dst_end <= {5'd0, route_src1_base[19:0]} ||
-       route_quant_src1_end <= {5'd0, route_dst_base[19:0]});
+       route_quant_dst_end <= {5'd0, route_src1_base[20:0]} ||
+       route_quant_src1_end <= {5'd0, route_dst_base[20:0]});
   wire routed_stream_eligible = routed_rope_stream_eligible ||
                                 routed_qact_stream_eligible ||
                                 routed_argmax_stream_eligible ||
@@ -560,44 +560,44 @@ module npu_complex_route_decode (
   wire routed_fp32_desc_valid = route_common_desc_q && fp32_format_q &&
       fp32_address_q && route_src2_stride_zero_q &&
       route_reserved_common_q && route_reserved_full_tail_q &&
-      route_src0_end_q <= 25'h10_0000 &&
-      route_src1_end_q <= 25'h10_0000 && route_dst_end_q <= 25'h10_0000 &&
+      route_src0_end_q <= 25'h20_0000 &&
+      route_src1_end_q <= 25'h20_0000 && route_dst_end_q <= 25'h20_0000 &&
       route_dst_src0_safe &&
       (route_dst_src1_safe || route_dst_base == route_src1_base);
   wire routed_sum_desc_valid = route_common_desc_q && sum_format_q &&
       sum_address_q && route_src2_stride_zero_q &&
       route_reserved_common_q && route_reserved_sum_mac_tail_q &&
-      route_src0_end_q <= 25'h10_0000 &&
-      route_sum_dst_end_q <= 25'h10_0000 &&
-      (route_sum_dst_end_q <= {5'd0, route_src0_base[19:0]} ||
-       route_src0_end_q <= {5'd0, route_dst_base[19:0]});
+      route_src0_end_q <= 25'h20_0000 &&
+      route_sum_dst_end_q <= 25'h20_0000 &&
+      (route_sum_dst_end_q <= {5'd0, route_src0_base[20:0]} ||
+       route_src0_end_q <= {5'd0, route_dst_base[20:0]});
   wire routed_mac_desc_valid = route_common_desc_q && mac_format_q &&
       mac_address_q && route_reserved_common_q &&
       route_reserved_sum_mac_tail_q &&
-      route_src0_end_q <= 25'h10_0000 &&
-      route_src1_end_q <= 25'h10_0000 &&
-      route_mac_dst_end_q <= 25'h10_0000 &&
-      (!route_fp32_mac_row_scale || route_src2_end_q <= 25'h10_0000) &&
+      route_src0_end_q <= 25'h20_0000 &&
+      route_src1_end_q <= 25'h20_0000 &&
+      route_mac_dst_end_q <= 25'h20_0000 &&
+      (!route_fp32_mac_row_scale || route_src2_end_q <= 25'h20_0000) &&
       route_mac_dst_src0_safe && route_mac_dst_src1_safe;
   wire routed_mixed_desc_valid = route_common_desc_q && mixed_format_q &&
       mixed_address_q && route_src2_stride_zero_q &&
       route_reserved_common_q && route_reserved_mixed_tail_q &&
-      route_src0_end_q <= 25'h10_0000 &&
-      (i2f_opcode || route_src1_end_q <= 25'h10_0000) &&
-      route_dst_end_q <= 25'h10_0000 &&
+      route_src0_end_q <= 25'h20_0000 &&
+      (i2f_opcode || route_src1_end_q <= 25'h20_0000) &&
+      route_dst_end_q <= 25'h20_0000 &&
       (i2f_opcode || (route_dst_src0_safe && route_dst_src1_safe));
   wire routed_dynamic_desc_valid = dynamic_format_q && dynamic_address_q &&
       route_reserved_common_q && route_reserved_full_tail_q;
   wire routed_online_desc_valid = online_format_q && online_address_q &&
-      route_online_src0_end_q <= 25'h10_0000 &&
-      route_online_src1_end_q <= 25'h10_0000 &&
-      route_online_dst_end_q <= 25'h10_0000 &&
-      (route_online_src0_end_q <= {5'd0, route_src1_base[19:0]} ||
-       route_online_src1_end_q <= {5'd0, route_src0_base[19:0]}) &&
-      (route_online_src0_end_q <= {5'd0, route_dst_base[19:0]} ||
-       route_online_dst_end_q <= {5'd0, route_src0_base[19:0]}) &&
-      (route_online_src1_end_q <= {5'd0, route_dst_base[19:0]} ||
-       route_online_dst_end_q <= {5'd0, route_src1_base[19:0]});
+      route_online_src0_end_q <= 25'h20_0000 &&
+      route_online_src1_end_q <= 25'h20_0000 &&
+      route_online_dst_end_q <= 25'h20_0000 &&
+      (route_online_src0_end_q <= {5'd0, route_src1_base[20:0]} ||
+       route_online_src1_end_q <= {5'd0, route_src0_base[20:0]}) &&
+      (route_online_src0_end_q <= {5'd0, route_dst_base[20:0]} ||
+       route_online_dst_end_q <= {5'd0, route_src0_base[20:0]}) &&
+      (route_online_src1_end_q <= {5'd0, route_dst_base[20:0]} ||
+       route_online_dst_end_q <= {5'd0, route_src1_base[20:0]});
 
 
   // Snapshot the first validation stage; the next cycle consumes it without changing route latency.

@@ -533,6 +533,7 @@ class TaskDependencyReductionTests(unittest.TestCase):
             ["load0", "matrix0", "load1", "matrix1", "store0"],
         )
 
+
     def test_wide_dependency_join_releases_events_during_admission(self) -> None:
         producers = [self.task(f"producer_{index}") for index in range(300)]
         consumer = self.task(
@@ -620,7 +621,8 @@ class EndToEndCompilerTests(unittest.TestCase):
         self,
     ) -> None:
         target = compiler.TargetConfig()
-        self.assertEqual(target.l1_bytes, 1024 * 1024)
+        self.assertEqual(target.l1_bytes, 2 * 1024 * 1024)
+        self.assertEqual(target.matrix_physical_pes, 16)
         self.assertEqual(target.l1_banks, 16)
         self.assertEqual(target.base_mul_rows, 16)
         self.assertEqual(target.base_mul_cols, 16)
@@ -665,7 +667,7 @@ class EndToEndCompilerTests(unittest.TestCase):
                 )
                 self.assertEqual(
                     planning["base_multiplier_count"],
-                    16,
+                    8,
                 )
 
                 low_operation = next(
@@ -993,7 +995,7 @@ class EndToEndCompilerTests(unittest.TestCase):
             operation["planning"]["w4a8"]
             and operation["planning"]["dtype"] == "int8"
             and operation["planning"]["weight_dtype"] == "int4"
-            and operation["planning"]["logical_macs_per_cycle"] == 32
+            and operation["planning"]["logical_macs_per_cycle"] == 128
             for operation in matrix_operations
         ))
         assembled = [
@@ -1010,6 +1012,27 @@ class EndToEndCompilerTests(unittest.TestCase):
         self.assertEqual(panel["weight_dtype"], "int4")
         self.assertTrue(panel["b_int4"])
         self.assertEqual(panel["packed_a_bytes"], m * k)
+
+    def test_w4a4_matmul_is_rejected(self) -> None:
+        document = {
+            "schema_version": 1,
+            "model": {"name": "disabled_w4a4"},
+            "inputs": [{"name": "x", "shape": [1, 4], "dtype": "int4"}],
+            "constants": [{
+                "name": "weight", "shape": [4, 2], "dtype": "int4",
+                "data": [1, -1, 2, -2, 3, -3, 4, -4],
+            }],
+            "operators": [{
+                "name": "projection", "type": "MatMul",
+                "inputs": ["x", "weight"], "outputs": ["y"],
+                "attributes": {"output_dtype": "int32"},
+            }],
+            "outputs": ["y"],
+        }
+        with self.assertRaisesRegex(
+            compiler.ModelCompileError, "W4A4 Matrix multiplication is disabled"
+        ):
+            compiler.compile_model_document(document, compiler.TargetConfig())
 
     def test_decode_m1_and_tail_columns_use_padded_direct_array(
         self,
@@ -1074,75 +1097,6 @@ class EndToEndCompilerTests(unittest.TestCase):
         self.assertEqual(panel["packed_a_bytes"], 40)
         self.assertTrue(panel["compact_a"])
         self.assertEqual(panel["packed_c_bytes"], 2048)
-
-    def test_decode_m1_int4_uses_device_only_compact_panels(self) -> None:
-        document = {
-            "schema_version": 1,
-            "model": {"name": "decode_m1_int4_compact_a"},
-            "inputs": [
-                {"name": "x", "shape": [1, 32], "dtype": "int4"}
-            ],
-            "constants": [
-                {
-                    "name": "weight",
-                    "shape": [32, 17],
-                    "dtype": "int4",
-                    "data": [1] * (32 * 17),
-                }
-            ],
-            "operators": [
-                {
-                    "name": "projection",
-                    "type": "MatMul",
-                    "inputs": ["x", "weight"],
-                    "outputs": ["y"],
-                    "attributes": {"output_dtype": "int32"},
-                }
-            ],
-            "outputs": ["y"],
-        }
-        result = compiler.compile_model_document(
-            document, compiler.TargetConfig()
-        )
-        matrix_operations = [
-            operation
-            for operation in result.runtime["operations"]
-            if operation["engine"] == "matrix"
-        ]
-        self.assertEqual(len(matrix_operations), 2)
-        self.assertTrue(all(
-            operation["planning"]["selection_reason"]
-            == "decode_m1_int4_uses_compact_a"
-            for operation in matrix_operations
-        ))
-        self.assertTrue(all(
-            operation["planning"]["compact_a"]
-            and operation["planning"]["compact_c"]
-            and operation["planning"]["logical_macs_per_cycle"] == 64
-            for operation in matrix_operations
-        ))
-        self.assertEqual(result.runtime["direct_panels"], [])
-        compact = result.tensors["__direct_projection_a"]
-        self.assertEqual(compact.layout, "direct_compact_a")
-        self.assertEqual(compact.storage_bytes, 16)
-        self.assertEqual(compact.ddr_region, result.tensors["x"].ddr_region)
-        self.assertEqual(compact.ddr_offset, result.tensors["x"].ddr_offset)
-        compact_c = result.tensors["__direct_projection_c"]
-        self.assertEqual(compact_c.layout, "direct_compact_c")
-        self.assertEqual(compact_c.storage_bytes, 128)
-        self.assertIsNone(compact_c.ddr_region)
-        self.assertIsNone(compact_c.ddr_offset)
-        self.assertIsNotNone(result.tensors["y"].l1_addr)
-        linearize = [
-            operation
-            for operation in result.runtime["operations"]
-            if operation["name"] == "__direct_linearize_projection_c"
-        ]
-        self.assertEqual(len(linearize), 1)
-        self.assertEqual(
-            linearize[0]["planning"]["layout_conversion"],
-            "direct_compact_c_to_linear",
-        )
 
     def test_direct_only_io_does_not_limit_qwen_column_reuse(self) -> None:
         document = {
@@ -1443,7 +1397,7 @@ class EndToEndCompilerTests(unittest.TestCase):
                 {"l1_bytes": 0x1018, "l1_banks": 2},
                 "l1_banks",
             ),
-            ({"l1_bytes": (1024 * 1024) + 8}, "l1_bytes"),
+            ({"l1_bytes": (2 * 1024 * 1024) + 8}, "l1_bytes"),
         ):
             with self.subTest(fields=fields):
                 with self.assertRaisesRegex(
@@ -3474,8 +3428,8 @@ class EndToEndCompilerTests(unittest.TestCase):
                 "arithmetic_group_rows": 4,
                 "arithmetic_group_columns": 2,
                 "arithmetic_group_count": 8,
-                "outer_pe_count": 4,
-                "outer_base_multiplier_count": 64,
+                "outer_pe_count": 16,
+                "outer_base_multiplier_count": 128,
                 "task_entries": 10,
             }
             for name, value in expected.items():
@@ -3521,8 +3475,8 @@ class EndToEndCompilerTests(unittest.TestCase):
                 "#define MODEL_MODEL_BASE_MUL_ROWS 16u",
                 "#define MODEL_MODEL_BASE_MUL_COLS 8u",
                 "#define MODEL_MODEL_ARITHMETIC_GROUP_COUNT 8u",
-                "#define MODEL_MODEL_OUTER_PE_COUNT 4u",
-                "#define MODEL_MODEL_OUTER_BASE_MULTIPLIER_COUNT 64u",
+                "#define MODEL_MODEL_OUTER_PE_COUNT 16u",
+                "#define MODEL_MODEL_OUTER_BASE_MULTIPLIER_COUNT 128u",
                 "#define MODEL_MODEL_TASK_ENTRIES 10u",
             ):
                 self.assertIn(text, header)
@@ -3539,10 +3493,10 @@ class EndToEndCompilerTests(unittest.TestCase):
             self.assertEqual(
                 manifest["target_config"]["arithmetic_group_count"], 8
             )
-            self.assertEqual(manifest["target_config"]["outer_pe_count"], 4)
+            self.assertEqual(manifest["target_config"]["outer_pe_count"], 16)
             self.assertEqual(
                 manifest["target_config"]["outer_base_multiplier_count"],
-                64,
+                128,
             )
             self.assertEqual(
                 manifest["target_config"]["ddr_bytes"], 0x300000

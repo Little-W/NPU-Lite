@@ -18,7 +18,7 @@ proc soc_fpga_synthesis_mode {} {
 }
 
 proc soc_fpga_period_ns {} {
-  set frequency 100
+  set frequency 200
   if {[info exists ::env(TARGET_CLK_MHZ)]} { set frequency $::env(TARGET_CLK_MHZ) }
   if {![string is double -strict $frequency] || !($frequency > 0 && $frequency <= 1000)} {
     error "TARGET_CLK_MHZ must be finite and in (0, 1000], got $frequency"

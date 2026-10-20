@@ -1,8 +1,9 @@
 // SoC 计算集群：封装 DMA、矩阵/向量、Complex 与共享 L1 客户端互连。
 // 任务请求/完成使用 package 载荷，避免顶层在各计算引擎间展开重复宽信号。
 module npu_single_core_engines #(
-  parameter int unsigned L1_BYTES = 1024 * 1024,
-  parameter int unsigned L1_BANKS = 4,
+  parameter int unsigned MATRIX_PHYSICAL_PE_COUNT = 16,
+  parameter int unsigned L1_BYTES = 2 * 1024 * 1024,
+  parameter int unsigned L1_BANKS = 16,
   parameter int unsigned BASE_MUL_ROWS = 16,
   parameter int unsigned BASE_MUL_COLS = 16,
   parameter bit MATRIX_SCALAR_ENABLE = 1'b1,
@@ -32,7 +33,7 @@ module npu_single_core_engines #(
   input  logic        fe_req_valid_i,
   output logic        fe_req_ready_o,
   input  logic        fe_req_write_i,
-  input  logic [19:0] fe_req_addr_i,
+  input  logic [20:0] fe_req_addr_i,
   input  logic [63:0] fe_req_wdata_i,
   input  logic [7:0]  fe_req_wstrb_i,
   output logic        fe_rsp_valid_o,
@@ -99,7 +100,7 @@ module npu_single_core_engines #(
   logic [2:0] dma_copy_l1_rsp_status;
 
   logic [1:0] mv_l1_req_valid, mv_l1_req_ready, mv_l1_req_write;
-  logic [39:0] mv_l1_req_addr;
+  logic [41:0] mv_l1_req_addr;
   logic [127:0] mv_l1_req_wdata;
   logic [15:0] mv_l1_req_wstrb;
   logic [1:0] mv_l1_rsp_valid, mv_l1_rsp_ready;
@@ -108,7 +109,7 @@ module npu_single_core_engines #(
   logic mv_panel_req_valid, mv_panel_req_ready, mv_panel_req_write;
   logic mv_panel_req_b_only, mv_panel_req_compact_a;
   logic [1:0] mv_panel_req_dtype;
-  logic [19:0] mv_panel_req_a_base, mv_panel_req_b_base, mv_panel_req_c_base;
+  logic [20:0] mv_panel_req_a_base, mv_panel_req_b_base, mv_panel_req_c_base;
   logic [14:0] mv_panel_req_group;
   logic [2:0] mv_panel_req_pair;
   logic [16*64-1:0] mv_panel_req_wdata;
@@ -118,14 +119,14 @@ module npu_single_core_engines #(
   logic mv_protocol_error;
 
   logic complex_l1_req_valid, complex_l1_req_ready, complex_l1_req_write;
-  logic [19:0] complex_l1_req_addr;
+  logic [20:0] complex_l1_req_addr;
   logic [63:0] complex_l1_req_wdata;
   logic [7:0] complex_l1_req_wstrb;
   logic complex_l1_rsp_valid, complex_l1_rsp_ready;
   logic [63:0] complex_l1_rsp_rdata;
   logic [2:0] complex_l1_rsp_status;
   logic complex_l1_write_req_valid, complex_l1_write_req_ready;
-  logic [19:0] complex_l1_write_req_addr;
+  logic [20:0] complex_l1_write_req_addr;
   logic [63:0] complex_l1_write_req_wdata;
   logic [7:0] complex_l1_write_req_wstrb;
   logic complex_l1_write_rsp_valid, complex_l1_write_rsp_ready;
@@ -134,11 +135,11 @@ module npu_single_core_engines #(
   logic [6:0] l1_write_pending;
   logic panel_write_pending;
   logic complex_write_intent;
-  logic [19:0] complex_write_intent_addr;
+  logic [20:0] complex_write_intent_addr;
   npu_write_event_pkg::npu_write_event_t [3:0] write_hazard_candidates;
   npu_write_event_pkg::npu_write_event_t [4:0] accepted_write_events;
   logic recent_write_valid, external_write_hazard_valid, external_write_hazard_all;
-  logic [19:0] recent_write_addr, external_write_hazard_addr;
+  logic [20:0] recent_write_addr, external_write_hazard_addr;
   logic [7:0] recent_write_wstrb;
 
   assign panel_request_fire_o = mv_panel_req_valid && mv_panel_req_ready;
@@ -147,8 +148,8 @@ module npu_single_core_engines #(
   // 写后读旁路跟踪集中在计算集群内，避免顶层交叉连接五类写入源。
   assign write_hazard_candidates = {
     {complex_write_intent, complex_write_intent_addr, 8'd0},
-    {dma_copy_l1_req_valid && !dma_copy_l1_req_addr[20], dma_copy_l1_req_addr[19:0], 8'd0},
-    {dma_l1_req_valid && dma_l1_req_write && !dma_l1_req_addr[20], dma_l1_req_addr[19:0], 8'd0},
+    {dma_copy_l1_req_valid, dma_copy_l1_req_addr[20:0], 8'd0},
+    {dma_l1_req_valid && dma_l1_req_write, dma_l1_req_addr[20:0], 8'd0},
     {fe_req_valid_i && fe_req_write_i, fe_req_addr_i, 8'd0}
   };
   assign accepted_write_events = {
@@ -156,10 +157,10 @@ module npu_single_core_engines #(
       complex_l1_req_addr, complex_l1_req_wstrb},
     {complex_l1_write_req_valid && complex_l1_write_req_ready,
       complex_l1_write_req_addr, complex_l1_write_req_wstrb},
-    {dma_l1_req_valid && dma_l1_req_ready && dma_l1_req_write && !dma_l1_req_addr[20],
-      dma_l1_req_addr[19:0], dma_l1_req_wstrb},
+    {dma_l1_req_valid && dma_l1_req_ready && dma_l1_req_write,
+      dma_l1_req_addr[20:0], dma_l1_req_wstrb},
     {dma_copy_l1_req_valid && dma_copy_l1_req_ready,
-      dma_copy_l1_req_addr[19:0], dma_copy_l1_req_wstrb},
+      dma_copy_l1_req_addr[20:0], dma_copy_l1_req_wstrb},
     {fe_req_valid_i && fe_req_ready_o && fe_req_write_i,
       fe_req_addr_i, fe_req_wstrb_i}
   };
@@ -217,6 +218,7 @@ module npu_single_core_engines #(
   );
 
   npu_matrix_vector_engine #(
+    .PHYSICAL_PE_COUNT(MATRIX_PHYSICAL_PE_COUNT),
     .RESPONSE_TAG_DEPTH(2), .BYPASS_ENTRIES(2),
     .SCALAR_ENABLE(MATRIX_SCALAR_ENABLE), .MATRIX_W4A8_ONLY(MATRIX_W4A8_ONLY),
     .MATRIX_MQR1_REQUANT_ENABLE(MATRIX_MQR1_REQUANT_ENABLE),

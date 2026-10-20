@@ -21,12 +21,12 @@ if {$argc == 5} {
 }
 source [file join [file dirname [info script]] ../../../soc/vivado/fpga_target.tcl]
 npu_fpga_require_part $part_name
-if {[expr {abs(double($period_ns) - 10.0) > 1.0e-9}]} {
-  puts stderr "ERROR: this acceptance flow is fixed to a 10.000 ns period"
+if {![string is double -strict $period_ns] || !($period_ns >= 1.0 && $period_ns <= 1000.0)} {
+  puts stderr "ERROR: PERIOD_NS must be finite and in 1..1000 ns"
   exit 2
 }
-if {![string is integer -strict $jobs] || ($jobs != 1)} {
-  puts stderr "ERROR: this acceptance flow requires JOBS=1"
+if {![string is integer -strict $jobs] || ($jobs < 1 || $jobs > 8)} {
+  puts stderr "ERROR: Vivado general.maxThreads requires JOBS in 1..8"
   exit 2
 }
 
@@ -36,7 +36,7 @@ set top_name npu_single_core_top
 set timing_path_count 200
 
 file mkdir $build_dir
-set_param general.maxThreads 1
+set_param general.maxThreads $jobs
 set_msg_config -id {Timing 38-242} -new_severity ERROR
 set_msg_config -id {Route 35-197} -new_severity ERROR
 
@@ -134,7 +134,7 @@ proc write_memory_primitive_report {report_path stage_name} {
       "${count_name}_primitive_count=[llength [dict get $counts $count_name]]"
   }
   puts $report_file \
-    "l1_mapping_expected=256_RAMB36_0_RAMB18_0_LUTRAM_0_memory_named_FF"
+    "l1_mapping_expected=512_RAMB36_0_RAMB18_0_LUTRAM_0_memory_named_FF"
 
   write_cell_list $report_file RAMB36 [dict get $counts all_ramb36]
   write_cell_list $report_file RAMB18 [dict get $counts all_ramb18]
@@ -156,7 +156,7 @@ proc assert_l1_mapping {stage_name} {
   set l1_memory_ff_count [llength [dict get $counts l1_memory_ff]]
 
   if {
-    ($l1_ramb36_count != 256) ||
+    ($l1_ramb36_count != 512) ||
     ($l1_ramb18_count != 0) ||
     ($l1_lutram_count != 0) ||
     ($l1_memory_ff_count != 0)
@@ -165,7 +165,7 @@ proc assert_l1_mapping {stage_name} {
       "L1 mapping check failed at $stage_name: RAMB36=$l1_ramb36_count RAMB18=$l1_ramb18_count LUTRAM=$l1_lutram_count memory_named_FF=$l1_memory_ff_count"
   }
   puts \
-    "INFO: L1 mapping check passed at $stage_name: 256 RAMB36, no RAMB18/LUTRAM/memory-named FF"
+    "INFO: L1 mapping check passed at $stage_name: 512 RAMB36, no RAMB18/LUTRAM/memory-named FF"
 }
 
 proc timing_violation_metrics {check_type} {
@@ -318,44 +318,32 @@ if {$run_mode eq "post_synth_resume"} {
       "ERROR: checkpoint part [get_property PART [current_design]] does not match $part_name"
     exit 2
   }
+  # 补充检查点中的 OOC 时钟源属性；器件必须已由上面的检查确认。
+  set_property HD.CLK_SRC [npu_fpga_clock_source $part_name] [get_ports core_clk_i]
   assert_clock_source_constraints
+  foreach clock_name {core_clk noc_clk} {
+    if {abs([get_property PERIOD [get_clocks $clock_name]] - double($period_ns)) > 1e-6} {
+      error "checkpoint clock period differs from the requested target"
+    }
+  }
   set post_synth_metrics [dict create \
     setup [timing_violation_metrics setup] \
     hold [timing_violation_metrics hold]]
 } else {
-  set rtl_candidates [list \
-    [file join $rtl_root npu_rtl_pkg.sv] \
-    [file join $rtl_root engines npu_engine_pkg.sv]]
-  # Keep package compilation explicit, then include every active RTL
-  # subdirectory.  Execution units are organized beneath engines/ by
-  # function, so a non-recursive engines/npu_*.sv search misses the design
-  # after a directory-only refactor.
-  foreach control_subdir {frontend scheduler system} {
-    foreach rtl_file [lsort [glob -nocomplain \
-        [file join $rtl_root control $control_subdir npu_*.sv]]] {
-      if {[file tail $rtl_file] ne "npu_engine_pkg.sv"} {
-        lappend rtl_candidates $rtl_file
-      }
-    }
+  # Canonical recursive source list, with package order preserved. The old
+  # shallow glob silently omitted modules after the directory refactor.
+  set source_manifest [file join $rtl_root ../soc/rtl/filelists/npu_rtl.f]
+  set source_fd [open $source_manifest r]
+  set rtl_candidates [list]
+  while {[gets $source_fd source_line] >= 0} {
+    set source_line [string trim $source_line]
+    if {$source_line eq "" || [string match {#*} $source_line]} { continue }
+    if {[string match {+incdir+*} $source_line]} { continue }
+    set source_path [file normalize [file join $rtl_root .. $source_line]]
+    if {![file isfile $source_path]} { error "missing canonical RTL source: $source_path" }
+    lappend rtl_candidates $source_path
   }
-  foreach rtl_file [lsort [glob -nocomplain \
-      [file join $rtl_root common npu_*.sv]]] {
-    lappend rtl_candidates $rtl_file
-  }
-  foreach rtl_file [lsort [glob -nocomplain \
-      [file join $rtl_root memory npu_*.sv]]] {
-    lappend rtl_candidates $rtl_file
-  }
-  foreach engine_subdir {complex context dma matrix vector} {
-    foreach rtl_file [lsort [glob -nocomplain \
-        [file join $rtl_root engines $engine_subdir npu_*.sv]]] {
-      lappend rtl_candidates $rtl_file
-    }
-  }
-  foreach rtl_file [lsort [glob -nocomplain \
-      [file join $rtl_root top npu_*.sv]]] {
-    lappend rtl_candidates $rtl_file
-  }
+  close $source_fd
   set rtl_files [unique_normalized_files $rtl_candidates]
 
   puts "INFO: part=$part_name period_ns=$period_ns jobs=$jobs"
@@ -363,7 +351,16 @@ if {$run_mode eq "post_synth_resume"} {
     "INFO: rtl_input_count=[llength $rtl_candidates] unique_rtl_file_count=[llength $rtl_files]"
   read_verilog -sv $rtl_files
 
-  set xdc_file [file join $script_dir npu_single_core_100mhz.xdc]
+  set template_fd [open [file join $script_dir npu_single_core_100mhz.xdc] r]
+  # XDC 只允许约束命令，不执行工程自定义 proc；提前将站点解析为字面值。
+  set target_xdc [string map [list {-period 10.000} [format {-period %.6f} $period_ns] \
+      {[npu_fpga_clock_source [get_property PART [current_design]]]} \
+      [npu_fpga_clock_source $part_name]] [read $template_fd]]
+  close $template_fd
+  set xdc_file [file join $build_dir npu_target_clock.xdc]
+  set target_fd [open $xdc_file w]
+  puts $target_fd $target_xdc
+  close $target_fd
   read_xdc [list $xdc_file]
 
   synth_design \

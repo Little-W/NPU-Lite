@@ -1245,19 +1245,19 @@ static void npu_engine_data_prepare_compute(
                 mqr4->descriptor_version ==
                     NPU_MATRIX_MQR4_DESC_VERSION_COMPACT_WIDE) {
                 physical_columns = npu_engine_data_ceil_div(
-                    mqr4->tile_columns, 4u);
+                    mqr4->tile_columns, NPU_REF_MATRIX_SCALE_LANES);
                 if (mqr4->phase == NPU_MATRIX_MQR4_PHASE_ACCUM) {
                     uint64_t group_count = npu_engine_data_ceil_div(
                         mqr4->k, NPU_MATRIX_MQR4_GROUP_SIZE);
                     uint64_t dot_per_group = npu_engine_data_mul_limit(
                         npu_engine_data_ceil_div(
                             NPU_MATRIX_MQR4_GROUP_SIZE, 8u),
-                        physical_columns);
-                    uint64_t scale_per_group =
-                        npu_engine_data_mul_limit(
-                            npu_engine_data_ceil_div(
-                                mqr4->tile_columns, 4u),
-                            16u);
+                        npu_engine_data_ceil_div(mqr4->tile_columns,
+                            model->engine.functional_model->config.matrix_physical_pes));
+                    uint64_t scale_per_group = npu_engine_data_add_limit(
+                        npu_engine_data_mul_limit(physical_columns,
+                            NPU_REF_MATRIX_SCALE_COLUMN_II),
+                        NPU_REF_MATRIX_SCALE_DRAIN_CYCLES);
                     uint64_t steady_interval = dot_per_group > scale_per_group
                         ? dot_per_group : scale_per_group;
 
@@ -1270,32 +1270,13 @@ static void npu_engine_data_prepare_compute(
                                 group_count - 1u, steady_interval));
                     }
                     groups = npu_engine_data_add_limit(groups, 12u);
-                    if (mqr4->descriptor_version ==
-                            NPU_MATRIX_MQR4_DESC_VERSION_COMPACT_WIDE) {
-                        uint64_t saved_wide_cycles =
-                            npu_engine_data_mul_limit(
-                                mqr4->tile_columns, 3u);
-                        groups = groups > saved_wide_cycles
-                            ? groups - saved_wide_cycles : 1u;
-                    }
                 } else if (mqr4->phase == NPU_MATRIX_MQR4_PHASE_REDUCE) {
                     groups = npu_engine_data_add_limit(
                         npu_engine_data_ceil_div(mqr4->total_tiles, 8u),
                         26u);
                 } else if (mqr4->phase == NPU_MATRIX_MQR4_PHASE_FINAL) {
                     groups = npu_engine_data_add_limit(
-                        npu_engine_data_mul_limit(physical_columns, 31u),
-                        npu_engine_data_add_limit(
-                            npu_engine_data_mul_limit(physical_columns, 6u),
-                            9u));
-                    if (mqr4->descriptor_version ==
-                            NPU_MATRIX_MQR4_DESC_VERSION_COMPACT_WIDE) {
-                        uint64_t saved_wide_cycles =
-                            npu_engine_data_mul_limit(
-                                mqr4->tile_columns, 3u);
-                        groups = groups > saved_wide_cycles
-                            ? groups - saved_wide_cycles : 1u;
-                    }
+                        npu_engine_data_mul_limit(physical_columns, 15u), 9u);
                 } else {
                     groups = 0u;
                 }

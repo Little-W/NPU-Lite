@@ -1,5 +1,5 @@
 /*
- * Datapath for a logical 16x16 Direct GEMM tile on four physical PEs.
+ * Datapath for Direct GEMM with 4/8/16 physical PEs.
  *
  * A complete A/B panel is buffered once.  The controller selects 1x16 for a
  * decode row, 2x8 for two rows, and 4x4 for larger tiles.  Up to sixteen
@@ -7,6 +7,7 @@
  * is reused across the complete logical MxN tile.
  */
 module npu_matrix_direct_array_datapath #(
+  parameter int unsigned PHYSICAL_PE_COUNT = 16,
   parameter bit W4A8_ONLY = 1'b0
 ) (
   input  logic          clk_i,
@@ -148,10 +149,8 @@ module npu_matrix_direct_array_datapath #(
   logic [2:0] accum_load_pair_q;
   logic [16*64-1:0] accum_load_data_q;
 
-  /* Four physical phases plus the PE product register must retire before
-   * the logical sixteen-lane result is sampled. */
-  // Four physical phases, the operand register and the BRAM result boundary.
-  localparam int unsigned RESULT_CAPTURE_STAGES = 6;
+  /* 全部物理 phase、输入寄存器与结果边界退休后，才可采样逻辑结果。 */
+  localparam int unsigned RESULT_CAPTURE_STAGES = 16/PHYSICAL_PE_COUNT + 2;
   logic [RESULT_CAPTURE_STAGES-1:0] result_capture_valid_q;
   // Tag 位段为 {context_id[3:0], a_group[3:0], b_group[1:0]}。
   logic [9:0] result_capture_tag_q [0:RESULT_CAPTURE_STAGES-1];
@@ -348,8 +347,11 @@ module npu_matrix_direct_array_datapath #(
     array_pe_enable = 16'd0;
     array_accum_load_valid = accum_load_active_q;
     array_accum_control_context = 4'd0;
-    array_accum_read_context =
-        result_capture_tag_q[RESULT_CAPTURE_STAGES-2][9:6];
+    // BRAM 读口需提前一拍发地址；十六 PE 的寄存器 context 为组合读，
+    // 必须使用最终 tag，不能误读连拍发射的下一个 context。
+    array_accum_read_context = PHYSICAL_PE_COUNT == 16
+        ? result_capture_tag_last[9:6]
+        : result_capture_tag_q[RESULT_CAPTURE_STAGES-2][9:6];
     array_accum_load_mask = 16'd0;
     array_accum_load_data = topology_i == TOPOLOGY_4X4 ||
         topology_i == TOPOLOGY_2X8 || topology_i == TOPOLOGY_1X16
@@ -534,6 +536,7 @@ module npu_matrix_direct_array_datapath #(
   );
 
   npu_reconfigurable_matrix_vector_array #(
+    .PHYSICAL_PE_COUNT(PHYSICAL_PE_COUNT),
     .W4A8_ONLY(W4A8_ONLY)
   ) u_array (
     .clk_i(clk_i),
@@ -731,7 +734,7 @@ module npu_matrix_direct_array_datapath #(
       available_pe_slots_o <= 64'd0;
     end else if (compute_step_i || array_physical_step_active) begin
       compute_window_cycles_o <= compute_window_cycles_o + 1'b1;
-      available_pe_slots_o <= available_pe_slots_o + 64'd4;
+      available_pe_slots_o <= available_pe_slots_o + 64'(PHYSICAL_PE_COUNT);
       if (direct_step_accept) begin
         active_step_cycles_o <= active_step_cycles_o + 1'b1;
       end

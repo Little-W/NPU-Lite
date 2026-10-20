@@ -18,7 +18,7 @@ module npu_mv_memory_path #(
   input  logic                       matrix_req_valid_i,
   output logic                       matrix_req_ready_o,
   input  logic                       matrix_req_write_i,
-  input  logic [19:0]                matrix_req_addr_i,
+  input  logic [20:0]                matrix_req_addr_i,
   input  logic [63:0]                matrix_req_wdata_i,
   input  logic [7:0]                 matrix_req_wstrb_i,
   input  logic                       matrix_pending_write_hazard_i,
@@ -30,7 +30,7 @@ module npu_mv_memory_path #(
   input  logic                       vector_req_valid_i,
   output logic                       vector_req_ready_o,
   input  logic                       vector_req_write_i,
-  input  logic [19:0]                vector_req_addr_i,
+  input  logic [20:0]                vector_req_addr_i,
   input  logic [63:0]                vector_req_wdata_i,
   input  logic [7:0]                 vector_req_wstrb_i,
   output logic                       vector_rsp_valid_o,
@@ -41,7 +41,7 @@ module npu_mv_memory_path #(
   output logic [L1_PORTS*1-1:0] l1_req_valid_o,
   input  logic [L1_PORTS*1-1:0] l1_req_ready_i,
   output logic [L1_PORTS*1-1:0] l1_req_write_o,
-  output logic [L1_PORTS*20-1:0] l1_req_addr_o,
+  output logic [L1_PORTS*21-1:0] l1_req_addr_o,
   output logic [L1_PORTS*64-1:0] l1_req_wdata_o,
   output logic [L1_PORTS*8-1:0] l1_req_wstrb_o,
   input  logic [L1_PORTS*1-1:0] l1_rsp_valid_i,
@@ -51,10 +51,10 @@ module npu_mv_memory_path #(
 
   input  logic                       bypass_clear_i,
   input  logic                       external_write_valid_i,
-  input  logic [19:0]                external_write_addr_i,
+  input  logic [20:0]                external_write_addr_i,
   input  logic [7:0]                 external_write_byte_mask_i,
   input  logic                       external_write_hazard_valid_i,
-  input  logic [19:0]                external_write_hazard_addr_i,
+  input  logic [20:0]                external_write_hazard_addr_i,
   input  logic                       external_write_hazard_all_i,
 
   output logic [31:0]                bypass_hit_count_o,
@@ -74,7 +74,7 @@ module npu_mv_memory_path #(
 
   logic matrix_hold_valid_q;
   logic matrix_hold_write_q;
-  logic [19:0] matrix_hold_addr_q;
+  logic [20:0] matrix_hold_addr_q;
   logic [63:0] matrix_hold_wdata_q;
   logic [7:0] matrix_hold_wstrb_q;
   logic matrix_path_req_ready;
@@ -82,7 +82,7 @@ module npu_mv_memory_path #(
 
   logic vector_hold_valid_q;
   logic vector_hold_write_q;
-  logic [19:0] vector_hold_addr_q;
+  logic [20:0] vector_hold_addr_q;
   logic [63:0] vector_hold_wdata_q;
   logic [7:0] vector_hold_wstrb_q;
   logic vector_hold_force_l1_q;
@@ -101,7 +101,7 @@ module npu_mv_memory_path #(
 
   logic matrix_meta_write_q [0:RESPONSE_TAG_DEPTH-1];
   logic matrix_meta_fill_q [0:RESPONSE_TAG_DEPTH-1];
-  logic [19:0] matrix_meta_addr_q [0:RESPONSE_TAG_DEPTH-1];
+  logic [20:0] matrix_meta_addr_q [0:RESPONSE_TAG_DEPTH-1];
   logic [63:0] matrix_meta_data_q [0:RESPONSE_TAG_DEPTH-1];
   logic [7:0] matrix_meta_strb_q [0:RESPONSE_TAG_DEPTH-1];
   logic [MATRIX_META_PTR_W-1:0] matrix_meta_head_q;
@@ -111,22 +111,22 @@ module npu_mv_memory_path #(
   logic matrix_response_accept;
   logic matrix_cache_fill;
   logic matrix_fill_valid_q;
-  logic [19:0] matrix_fill_addr_q;
+  logic [20:0] matrix_fill_addr_q;
   logic [63:0] matrix_fill_data_q;
   logic [7:0] matrix_fill_strb_q;
   wire matrix_fill_clobbered =
     bypass_clear_i || external_write_hazard_all_i ||
     (matrix_request_accept && matrix_hold_write_q &&
-     matrix_hold_addr_q[19:3] == matrix_meta_addr_q[matrix_meta_head_q][19:3]) ||
+     matrix_hold_addr_q[20:3] == matrix_meta_addr_q[matrix_meta_head_q][20:3]) ||
     (vector_write_accept &&
-     vector_hold_addr_q[19:3] == matrix_meta_addr_q[matrix_meta_head_q][19:3]) ||
+     vector_hold_addr_q[20:3] == matrix_meta_addr_q[matrix_meta_head_q][20:3]) ||
     (external_write_valid_i &&
-     external_write_addr_i[19:3] == matrix_meta_addr_q[matrix_meta_head_q][19:3]);
+     external_write_addr_i[20:3] == matrix_meta_addr_q[matrix_meta_head_q][20:3]);
   logic vector_write_accept;
   logic vector_forward_response_accept;
   logic [TAG_COUNT_W-1:0] vector_forward_count_q;
   logic vector_write_invalidate_q;
-  logic [19:0] vector_write_invalidate_addr_q;
+  logic [20:0] vector_write_invalidate_addr_q;
   logic [7:0] vector_write_invalidate_mask_q;
   logic bypass_read_allowed;
   logic local_protocol_error_q;
@@ -178,7 +178,7 @@ module npu_mv_memory_path #(
       index = int'(matrix_meta_head_q) + offset;
       if (index >= RESPONSE_TAG_DEPTH) index = index - RESPONSE_TAG_DEPTH;
       if (offset < int'(matrix_meta_count_q) && matrix_meta_write_q[index]
-          && matrix_meta_addr_q[index][19:3] == vector_hold_addr_q[19:3])
+          && matrix_meta_addr_q[index][20:3] == vector_hold_addr_q[20:3])
         matrix_meta_write_hazard = 1'b1;
     end
   end
@@ -186,12 +186,12 @@ module npu_mv_memory_path #(
   assign matrix_write_order_hazard =
     matrix_pending_write_hazard_i ||
     (matrix_fill_valid_q &&
-     matrix_fill_addr_q[19:3] == vector_hold_addr_q[19:3]) ||
+     matrix_fill_addr_q[20:3] == vector_hold_addr_q[20:3]) ||
     (L1_PORTS == 2 && matrix_meta_write_hazard) ||
     (
       matrix_hold_valid_q &&
       matrix_hold_write_q &&
-      matrix_hold_addr_q[19:3] == vector_hold_addr_q[19:3]
+      matrix_hold_addr_q[20:3] == vector_hold_addr_q[20:3]
     ) ||
     (
       matrix_input_accept &&
@@ -206,8 +206,8 @@ module npu_mv_memory_path #(
     !external_write_hazard_all_i &&
     !(
       external_write_hazard_valid_i &&
-      external_write_hazard_addr_i[19:3] ==
-        vector_hold_addr_q[19:3]
+      external_write_hazard_addr_i[20:3] ==
+        vector_hold_addr_q[20:3]
     );
 
   npu_mv_bypass_cache #(
@@ -394,8 +394,8 @@ module npu_mv_memory_path #(
           external_write_hazard_all_i ||
           (
             external_write_hazard_valid_i &&
-            external_write_hazard_addr_i[19:3] ==
-              vector_req_addr_i[19:3]
+            external_write_hazard_addr_i[20:3] ==
+              vector_req_addr_i[20:3]
           );
       end else if (vector_request_accept) begin
         vector_hold_valid_q <= 1'b0;
@@ -406,8 +406,8 @@ module npu_mv_memory_path #(
           external_write_hazard_all_i ||
           (
             external_write_hazard_valid_i &&
-            external_write_hazard_addr_i[19:3] ==
-              vector_hold_addr_q[19:3]
+            external_write_hazard_addr_i[20:3] ==
+              vector_hold_addr_q[20:3]
           )
         )
       ) begin
@@ -466,18 +466,18 @@ module npu_mv_memory_path #(
             (
               matrix_request_accept &&
               matrix_hold_write_q &&
-              matrix_meta_addr_q[invalidate_index][19:3] ==
-                matrix_hold_addr_q[19:3]
+              matrix_meta_addr_q[invalidate_index][20:3] ==
+                matrix_hold_addr_q[20:3]
             ) ||
             (
               vector_write_accept &&
-              matrix_meta_addr_q[invalidate_index][19:3] ==
-                vector_hold_addr_q[19:3]
+              matrix_meta_addr_q[invalidate_index][20:3] ==
+                vector_hold_addr_q[20:3]
             ) ||
             (
               external_write_valid_i &&
-              matrix_meta_addr_q[invalidate_index][19:3] ==
-                external_write_addr_i[19:3]
+              matrix_meta_addr_q[invalidate_index][20:3] ==
+                external_write_addr_i[20:3]
             )
           )
         )

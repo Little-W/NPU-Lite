@@ -3,6 +3,7 @@
  * aligned GEMM subset are selected by npu_matrix_engine's Scalar path.
  */
 module npu_matrix_direct_array_engine #(
+  parameter int unsigned PHYSICAL_PE_COUNT = 16,
   parameter bit W4A8_ONLY = 1'b0,
   parameter bit MQR1_REQUANT_ENABLE = 1'b1
 ) (
@@ -49,7 +50,7 @@ module npu_matrix_direct_array_engine #(
   output logic          l1_req_valid_o,
   input  logic          l1_req_ready_i,
   output logic          l1_req_write_o,
-  output logic [19:0]   l1_req_addr_o,
+  output logic [20:0]   l1_req_addr_o,
   output logic [63:0]   l1_req_wdata_o,
   output logic [7:0]    l1_req_wstrb_o,
   input  logic          l1_rsp_valid_i,
@@ -62,9 +63,9 @@ module npu_matrix_direct_array_engine #(
   output logic          panel_req_b_only_o,
   output logic          panel_req_compact_a_o,
   output logic [1:0]    panel_req_dtype_o,
-  output logic [19:0]   panel_req_a_base_o,
-  output logic [19:0]   panel_req_b_base_o,
-  output logic [19:0]   panel_req_c_base_o,
+  output logic [20:0]   panel_req_a_base_o,
+  output logic [20:0]   panel_req_b_base_o,
+  output logic [20:0]   panel_req_c_base_o,
   output logic [14:0]   panel_req_group_o,
   output logic [2:0]    panel_req_pair_o,
   output logic [16*64-1:0] panel_req_wdata_o,
@@ -133,9 +134,9 @@ module npu_matrix_direct_array_engine #(
   logic raw_panel_req_b_only;
   logic raw_panel_req_compact_a;
   logic [1:0] raw_panel_req_dtype;
-  logic [19:0] raw_panel_req_a_base;
-  logic [19:0] raw_panel_req_b_base;
-  logic [19:0] raw_panel_req_c_base;
+  logic [20:0] raw_panel_req_a_base;
+  logic [20:0] raw_panel_req_b_base;
+  logic [20:0] raw_panel_req_c_base;
   logic [14:0] raw_panel_req_group;
   logic [2:0] raw_panel_req_pair;
   logic [16*64-1:0] raw_panel_req_wdata;
@@ -143,9 +144,9 @@ module npu_matrix_direct_array_engine #(
   logic panel_read_hold_b_only_q;
   logic panel_read_hold_compact_a_q;
   logic [1:0] panel_read_hold_dtype_q;
-  logic [19:0] panel_read_hold_a_base_q;
-  logic [19:0] panel_read_hold_b_base_q;
-  logic [19:0] panel_read_hold_c_base_q;
+  logic [20:0] panel_read_hold_a_base_q;
+  logic [20:0] panel_read_hold_b_base_q;
+  logic [20:0] panel_read_hold_c_base_q;
   logic [14:0] panel_read_hold_group_q;
   logic [2:0] panel_read_hold_pair_q;
 
@@ -349,6 +350,7 @@ module npu_matrix_direct_array_engine #(
    * completion uses compute_pipeline_pending_o instead. */
   /* verilator lint_off PINCONNECTEMPTY */
   npu_matrix_direct_array_datapath #(
+    .PHYSICAL_PE_COUNT(PHYSICAL_PE_COUNT),
     .W4A8_ONLY(W4A8_ONLY)
   ) u_datapath (
     .clk_i(clk_i),
