@@ -410,8 +410,10 @@ module npu_wide_ddr_test_target #(
   endtask
   function automatic logic [DATA_W-1:0] memory_read(input logic [39:0] address);
     logic [MEM_DATA_W-1:0] value;
-    // 此测试固定系统宽度不小于 NPU 宽度。
-    value=model.memory_read(address);
-    memory_read=DATA_W'(value >> ((address%(MEM_DATA_W/8))*8));
+    // 按 byte 重新组成一个 NPU 字，覆盖系统宽度大于或小于 NPU 的情况。
+    for(integer byte_index=0;byte_index<DATA_W/8;byte_index++)begin
+      value=model.memory_read(address+40'(byte_index));
+      memory_read[byte_index*8+:8]=value[((address+40'(byte_index))%(MEM_DATA_W/8))*8+:8];
+    end
   endfunction
 endmodule

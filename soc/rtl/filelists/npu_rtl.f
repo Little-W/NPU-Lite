@@ -11,6 +11,7 @@
 +incdir+rtl/top
 
 rtl/npu_rtl_pkg.sv
+rtl/common/npu_memory_bus_pkg.sv
 rtl/engines/npu_engine_pkg.sv
 rtl/common/npu_sync_sdp_ram.sv
 rtl/common/npu_sync_fifo.sv
@@ -192,3 +193,12 @@ rtl/top/interconnect/npu_l1_client_fabric.sv
 rtl/top/npu_single_core_engines.sv
 rtl/top/npu_single_core_top.sv
 rtl/integration/npu_mig_axi64_bridge.sv
+
+rtl/common/npu_axi_pair_arbiter.sv
+rtl/common/npu_axi_region_router.sv
+rtl/memory/npu_mif_narrow_adapter.sv
+rtl/top/interconnect/npu_l1_wide_port.sv
+rtl/top/interconnect/npu_core_memory_path.sv
+rtl/engines/dma/descriptor/npu_dma_wide_decode.sv
+rtl/engines/dma/npu_dma_dispatch.sv
+rtl/engines/dma/streams/npu_dma_burst_copy.sv

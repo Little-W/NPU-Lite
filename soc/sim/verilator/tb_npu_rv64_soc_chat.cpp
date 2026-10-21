@@ -1110,7 +1110,7 @@ int main(int argc, char **argv)
             ++external_trap_cycles;
         if (top.npu_axi_ar_handshake_o) {
             const std::uint64_t bytes =
-                (std::uint64_t(top.npu_axi_arlen_o) + 1U) * 8U;
+                (std::uint64_t(top.npu_axi_arlen_o) + 1U) << top.npu_axi_arsize_o;
             const std::uint64_t kv_bytes = overlap_bytes(
                 top.npu_axi_araddr_o, bytes, package_kv_first, package_kv_stop);
             ddr_bursts.read_requests++;
@@ -1122,7 +1122,7 @@ int main(int argc, char **argv)
         }
         if (top.npu_axi_aw_handshake_o) {
             const std::uint64_t bytes =
-                (std::uint64_t(top.npu_axi_awlen_o) + 1U) * 8U;
+                (std::uint64_t(top.npu_axi_awlen_o) + 1U) << top.npu_axi_awsize_o;
             const std::uint64_t kv_bytes = overlap_bytes(
                 top.npu_axi_awaddr_o, bytes, package_kv_first, package_kv_stop);
             ddr_bursts.write_requests++;
@@ -1308,17 +1308,17 @@ int main(int argc, char **argv)
                     << " npu_axi_ar="
                     << delta(current.axi_read_requests,
                              profile_previous.axi_read_requests)
-                    << " npu_axi_read_bytes=" << npu_read_beats * 8U
+                    << " npu_axi_read_bytes=" << npu_read_beats * top.npu_axi_data_bytes_o
                     << " npu_axi_aw="
                     << delta(current.axi_write_requests,
                              profile_previous.axi_write_requests)
-                    << " npu_axi_write_bytes=" << npu_write_beats * 8U
+                    << " npu_axi_write_bytes=" << npu_write_beats * top.npu_axi_data_bytes_o
                     << " cpu_ddr_read_bytes="
-                    << (all_read_words >= npu_read_beats
-                            ? (all_read_words - npu_read_beats) * 8U : 0U)
+                    << (all_read_words >= npu_read_beats * (top.npu_axi_data_bytes_o/8U)
+                            ? (all_read_words - npu_read_beats * (top.npu_axi_data_bytes_o/8U)) * 8U : 0U)
                     << " cpu_ddr_write_bytes="
-                    << (all_write_words >= npu_write_beats
-                            ? (all_write_words - npu_write_beats) * 8U : 0U)
+                    << (all_write_words >= npu_write_beats * (top.npu_axi_data_bytes_o/8U)
+                            ? (all_write_words - npu_write_beats * (top.npu_axi_data_bytes_o/8U)) * 8U : 0U)
                     << " pe_issues="
                     << delta(current.pe_issues, profile_previous.pe_issues)
                     << " matrix_compute_window_cycles="

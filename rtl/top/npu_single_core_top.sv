@@ -6,6 +6,7 @@ module npu_single_core_top #(
     parameter int unsigned AXI_S_ADDR_W = 24,
     parameter int unsigned AXI_M_ID_W   = 8,
     parameter int unsigned AXI_M_ADDR_W = 40,
+    parameter int unsigned AXI_M_DATA_W = 64,
     parameter int unsigned L1_BYTES     = 2 * 1024 * 1024,
     parameter int unsigned L1_BANKS     = 16,
     parameter int unsigned TASK_SLOTS   = 8,
@@ -127,8 +128,8 @@ module npu_single_core_top #(
     output logic [3:0]                 m_axi_awqos_o,
     output logic                       m_axi_awvalid_o,
     input  logic                       m_axi_awready_i,
-    output logic [63:0]                m_axi_wdata_o,
-    output logic [7:0]                 m_axi_wstrb_o,
+    output logic [AXI_M_DATA_W-1:0]                m_axi_wdata_o,
+    output logic [AXI_M_DATA_W/8-1:0]                 m_axi_wstrb_o,
     output logic                       m_axi_wlast_o,
     output logic                       m_axi_wvalid_o,
     input  logic                       m_axi_wready_i,
@@ -149,7 +150,7 @@ module npu_single_core_top #(
     output logic                       m_axi_arvalid_o,
     input  logic                       m_axi_arready_i,
     input  logic [AXI_M_ID_W-1:0]      m_axi_rid_i,
-    input  logic [63:0]                m_axi_rdata_i,
+    input  logic [AXI_M_DATA_W-1:0]                m_axi_rdata_i,
     input  logic [1:0]                 m_axi_rresp_i,
     input  logic                       m_axi_rlast_i,
     input  logic                       m_axi_rvalid_i,
@@ -158,121 +159,82 @@ module npu_single_core_top #(
 
     import npu_rtl_pkg::*;
 
-    logic crg_core_reset_n;
-    logic internal_soft_reset_pulse;
-    logic internal_soft_reset_done_q;
-    logic functional_reset_n;
+    logic crg_core_reset_n, internal_soft_reset_pulse, internal_soft_reset_done_q, functional_reset_n;
     logic [7:0] module_clk_enable;
     logic [7:0] module_idle;
 
-    logic cmd_valid;
-    logic cmd_ready;
+    logic cmd_valid, cmd_ready;
     logic [63:0] cmd_data;
-    logic cmd_first;
-    logic cmd_last;
-    logic cmd_rsp_valid;
-    logic cmd_rsp_ready;
+    logic cmd_first, cmd_last, cmd_rsp_valid, cmd_rsp_ready;
     logic [63:0] cmd_rsp_data;
-    logic frontend_cmd_valid;
-    logic frontend_cmd_ready;
+    logic frontend_cmd_valid, frontend_cmd_ready;
     logic [63:0] frontend_cmd_data;
-    logic frontend_cmd_first;
-    logic frontend_cmd_last;
-    logic frontend_cmd_rsp_valid;
-    logic frontend_cmd_rsp_ready;
+    logic frontend_cmd_first, frontend_cmd_last, frontend_cmd_rsp_valid, frontend_cmd_rsp_ready;
     logic [63:0] frontend_cmd_rsp_data;
-    logic cmd_ingress_idle;
-    logic s_axi_idle;
-    logic protocol_error;
-    logic interface_error_clear;
+    logic cmd_ingress_idle, s_axi_idle, protocol_error, interface_error_clear;
 
-    logic reg_req_valid;
-    logic reg_req_ready;
-    logic reg_req_write;
-    logic reg_req_space;
+    logic reg_req_valid, reg_req_ready, reg_req_write, reg_req_space;
     logic [15:0] reg_req_addr;
     logic [63:0] reg_req_wdata;
     logic [7:0] reg_req_wstrb;
-    logic reg_rsp_valid;
-    logic reg_rsp_ready;
+    logic reg_rsp_valid, reg_rsp_ready;
     logic [63:0] reg_rsp_rdata;
     logic [1:0] reg_rsp_status;
 
-    logic fe_l1_req_valid;
-    logic fe_l1_req_ready;
-    logic fe_l1_req_write;
+    logic fe_l1_req_valid, fe_l1_req_ready, fe_l1_req_write;
     logic [20:0] fe_l1_req_addr;
     logic [63:0] fe_l1_req_wdata;
     logic [7:0] fe_l1_req_wstrb;
-    logic fe_l1_rsp_valid;
-    logic fe_l1_rsp_ready;
+    logic fe_l1_rsp_valid, fe_l1_rsp_ready;
     logic [63:0] fe_l1_rsp_rdata;
     logic [2:0] fe_l1_rsp_status;
 
-    logic cfe_ts_cmd_valid;
-    logic cfe_ts_cmd_ready;
+    logic cfe_ts_cmd_valid, cfe_ts_cmd_ready;
     logic [127:0] cfe_ts_cmd;
-    logic loaded_cmd_valid;
-    logic loaded_cmd_ready;
+    logic loaded_cmd_valid, loaded_cmd_ready;
     logic [127:0] loaded_cmd;
-    logic loaded_desc_present;
-    logic loaded_desc_valid;
+    logic loaded_desc_present, loaded_desc_valid;
     logic [2047:0] loaded_desc_flat;
-    logic descriptor_loader_idle;
-    logic lookup_valid;
-    logic lookup_ready;
+    logic descriptor_loader_idle, lookup_valid, lookup_ready;
     logic [9:0] lookup_id;
-    logic lookup_rsp_valid;
-    logic lookup_busy;
-    logic cfe_idle;
-    logic cfe_error;
-    logic cmd_accepted;
-    logic cfe_quiesce;
-    logic ts_quiesce;
+    logic lookup_rsp_valid, lookup_busy, cfe_idle, cfe_error;
+    logic cmd_accepted, cfe_quiesce, ts_quiesce;
 
-    logic dma_task_valid;
-    logic dma_task_ready;
+    logic dma_task_valid, dma_task_ready;
     logic [7:0] dma_task_opcode;
     logic [11:0] dma_task_command_id;
     logic [2047:0] dma_task_desc;
-    logic dma_done_valid;
-    logic dma_done_ready;
+    logic dma_done_valid, dma_done_ready;
     logic [7:0] dma_done_status;
     logic [47:0] dma_done_fault_addr;
     logic [63:0] dma_done_progress;
     logic [11:0] dma_active_id_q;
 
-    logic matrix_task_valid;
-    logic matrix_task_ready;
+    logic matrix_task_valid, matrix_task_ready;
     logic [7:0] matrix_task_opcode;
     logic [11:0] matrix_task_command_id;
     logic [2047:0] matrix_task_desc;
-    logic matrix_done_valid;
-    logic matrix_done_ready;
+    logic matrix_done_valid, matrix_done_ready;
     logic [11:0] matrix_done_command_id;
     logic [7:0] matrix_done_status;
     logic [47:0] matrix_done_fault_addr;
     logic [63:0] matrix_done_progress;
 
-    logic vector_task_valid;
-    logic vector_task_ready;
+    logic vector_task_valid, vector_task_ready;
     logic [7:0] vector_task_opcode;
     logic [11:0] vector_task_command_id;
     logic [2047:0] vector_task_desc;
-    logic vector_done_valid;
-    logic vector_done_ready;
+    logic vector_done_valid, vector_done_ready;
     logic [7:0] vector_done_status;
     logic [47:0] vector_done_fault_addr;
     logic [63:0] vector_done_progress;
     logic [11:0] vector_active_id_q;
 
-    logic complex_task_valid;
-    logic complex_task_ready;
+    logic complex_task_valid, complex_task_ready;
     logic [7:0] complex_task_opcode;
     logic [11:0] complex_task_command_id;
     logic [2047:0] complex_task_desc;
-    logic complex_done_valid;
-    logic complex_done_ready;
+    logic complex_done_valid, complex_done_ready;
     logic [7:0] complex_done_status;
     logic [47:0] complex_done_fault_addr;
     logic [63:0] complex_done_progress;
@@ -281,97 +243,75 @@ module npu_single_core_top #(
     logic [3:0] eng_abort;
     logic [3:0] engine_quiescent;
 
-    logic l1_idle;
-    logic l1_any_req_fire;
-    logic mv_protocol_error;
+    logic l1_idle, l1_any_req_fire, mv_protocol_error;
 
-    logic dma_mem_req_valid;
-    logic dma_mem_req_ready;
-    logic dma_mem_req_write;
+    logic dma_mem_req_valid, dma_mem_req_ready, dma_mem_req_write;
     logic [47:0] dma_mem_req_addr;
     logic [63:0] dma_mem_req_wdata;
     logic [7:0] dma_mem_req_wstrb;
     logic [7:0] dma_mem_req_burst_len;
-    logic dma_mem_rsp_valid;
-    logic dma_mem_rsp_ready;
+    logic dma_mem_rsp_valid, dma_mem_rsp_ready;
     logic [63:0] dma_mem_rsp_rdata;
     logic [2:0] dma_mem_rsp_status;
 
-    logic program_start_pulse;
-    logic program_clear_pulse;
+    logic program_start_pulse, program_clear_pulse;
     logic [47:0] program_addr;
     logic [31:0] program_command_count;
     logic [31:0] program_position;
     logic [31:0] program_valid_tokens;
-    logic program_busy;
-    logic program_done;
-    logic program_error;
+    logic program_busy, program_done, program_error;
     logic [7:0] program_error_status;
     logic [31:0] program_submitted_count;
     logic [31:0] program_completed_count;
-    logic program_cmd_valid;
-    logic program_cmd_ready;
+    logic program_cmd_valid, program_cmd_ready;
     logic [63:0] program_cmd_data;
-    logic program_cmd_first;
-    logic program_cmd_last;
-    logic program_cmd_rsp_valid;
-    logic program_cmd_rsp_ready;
+    logic program_cmd_first, program_cmd_last, program_cmd_rsp_valid, program_cmd_rsp_ready;
     logic [63:0] program_cmd_rsp_data;
-    logic program_completion_ready;
-    logic program_task_ack_valid;
+    logic program_completion_ready, program_task_ack_valid;
     logic [11:0] program_task_ack_command_id;
-    logic program_mem_req_valid;
-    logic program_mem_req_ready;
-    logic program_mem_req_write;
+    logic program_mem_req_valid, program_mem_req_ready, program_mem_req_write;
     logic [47:0] program_mem_req_addr;
-    logic [63:0] program_mem_req_wdata;
-    logic [7:0] program_mem_req_wstrb;
+    logic [AXI_M_DATA_W-1:0] program_mem_req_wdata;
+    logic [AXI_M_DATA_W/8-1:0] program_mem_req_wstrb;
     logic [7:0] program_mem_req_burst_len;
-    logic program_mem_rsp_valid;
-    logic program_mem_rsp_ready;
-    logic [63:0] program_mem_rsp_rdata;
+    logic program_mem_rsp_valid, program_mem_rsp_ready;
+    logic [AXI_M_DATA_W-1:0] program_mem_rsp_rdata;
     logic [2:0] program_mem_rsp_status;
 
-    logic descriptor_mem_req_valid;
-    logic descriptor_mem_req_ready;
-    logic descriptor_mem_req_write;
+    logic descriptor_mem_req_valid, descriptor_mem_req_ready, descriptor_mem_req_write;
     logic [47:0] descriptor_mem_req_addr;
     logic [63:0] descriptor_mem_req_wdata;
     logic [7:0] descriptor_mem_req_wstrb;
     logic [7:0] descriptor_mem_req_burst_len;
-    logic descriptor_mem_rsp_valid;
-    logic descriptor_mem_rsp_ready;
+    logic descriptor_mem_rsp_valid, descriptor_mem_rsp_ready;
     logic [63:0] descriptor_mem_rsp_rdata;
     logic [2:0] descriptor_mem_rsp_status;
 
     logic mif_idle;
-    logic mif_fabric_activity;
-    logic mif_error_valid;
+    localparam int NATIVE_ID_W=AXI_M_ID_W-1;
+    npu_memory_bus_pkg::npu_mif_source_t [2:0] memory_sources;
+    npu_memory_bus_pkg::npu_mif_return_t [2:0] memory_returns;
+    npu_memory_bus_pkg::npu_axi_request_t bulk_axi;
+    npu_memory_bus_pkg::npu_axi_response_t bulk_axi_response;
+    logic mif_fabric_activity, mif_error_valid;
     logic [47:0] mif_error_addr;
     logic [2:0] mif_error_status;
 
-    logic scheduler_idle;
-    logic scheduler_quiescent;
+    logic scheduler_idle, scheduler_quiescent;
     logic [15:0] task_occupancy;
-    logic completion_valid;
-    logic completion_ready;
+    logic completion_valid, completion_ready;
     logic [11:0] completion_command_id;
     logic [3:0] completion_engine;
     logic [7:0] completion_opcode;
     logic [7:0] completion_status;
     logic [47:0] completion_fault_addr;
-    logic completion_irq_success;
-    logic completion_irq_error;
-    logic lsc_completion_ready;
+    logic completion_irq_success, completion_irq_error, lsc_completion_ready;
 
-    logic ctl_req_valid;
-    logic ctl_req_ready;
+    logic ctl_req_valid, ctl_req_ready;
     logic [1:0] ctl_req_op;
     logic [63:0] ctl_req_arg0;
     logic [63:0] ctl_req_arg1;
-    logic ctl_cancel;
-    logic ctl_rsp_valid;
-    logic ctl_rsp_ready;
+    logic ctl_cancel, ctl_rsp_valid, ctl_rsp_ready;
     logic [63:0] ctl_rsp_data;
     logic task_query_valid;
     logic [11:0] task_query_command_id;
@@ -396,13 +336,9 @@ module npu_single_core_top #(
     logic [47:0] m_axi_addr_base;
     logic [47:0] m_axi_addr_limit;
     logic [20:0] param_l1_base;
-    logic l1_host_access_enable;
-    logic wdt_enable;
+    logic l1_host_access_enable, wdt_enable;
     logic [31:0] wdt_timeout_cycles;
-    logic wdt_kick;
-    logic wdt_timeout;
-    logic core_progress;
-    logic interface_error_valid;
+    logic wdt_kick, wdt_timeout, core_progress, interface_error_valid;
     logic [7:0] interface_error_status;
     logic [47:0] interface_error_addr;
     logic scheduler_matrix_done_protocol_error;
@@ -771,7 +707,7 @@ module npu_single_core_top #(
                                   ? program_cmd_rsp_ready : cmd_rsp_ready;
 
     npu_program_sequencer #(
-        .MAX_OUTSTANDING(TASK_SLOTS),
+        .MIF_DATA_W(AXI_M_DATA_W),        .MAX_OUTSTANDING(TASK_SLOTS),
         .CMD_FIFO_DEPTH(8)
     ) u_program_sequencer (
         .clk_i(core_clk_i),
@@ -895,8 +831,7 @@ module npu_single_core_top #(
         .work_base_o(work_base),
         .output_base_o(output_base),
         .kv_base_o(kv_base),
-        .m_axi_addr_base_o(m_axi_addr_base),
-        .m_axi_addr_limit_o(m_axi_addr_limit),
+        .m_axi_addr_base_o(m_axi_addr_base), .m_axi_addr_limit_o(m_axi_addr_limit),
         .param_l1_base_o(param_l1_base),
         .param_l1_limit_o(),
         .param_lock_o(),
@@ -957,6 +892,7 @@ module npu_single_core_top #(
 
     npu_single_core_engines #(
     .MATRIX_PHYSICAL_PE_COUNT(MATRIX_PHYSICAL_PE_COUNT),
+        .DATA_W(AXI_M_DATA_W),.AXI_ADDR_W(AXI_M_ADDR_W),.AXI_ID_W(NATIVE_ID_W),
         .L1_BYTES(L1_BYTES), .L1_BANKS(L1_BANKS),
         .BASE_MUL_ROWS(BASE_MUL_ROWS), .BASE_MUL_COLS(BASE_MUL_COLS),
         .MATRIX_SCALAR_ENABLE(MATRIX_SCALAR_ENABLE),
@@ -971,6 +907,26 @@ module npu_single_core_top #(
         .COMPLEX_QWEN_NORM_ONLY_CONTROLLER(COMPLEX_QWEN_NORM_ONLY_CONTROLLER),
         .COMPLEX_RMS_A8_CACHE_DEPTH(COMPLEX_RMS_A8_CACHE_DEPTH)
     ) u_engine_cluster (
+        .addr_base_i(m_axi_addr_base),.addr_limit_i(m_axi_addr_limit | 48'd7),
+        .m_axi_awid_o(bulk_axi.awid[0+:(NATIVE_ID_W)]), .m_axi_awaddr_o(bulk_axi.awaddr[0+:(AXI_M_ADDR_W)]),
+        .m_axi_awlen_o(bulk_axi.awlen[0+:(8)]), .m_axi_awsize_o(bulk_axi.awsize[0+:(3)]),
+        .m_axi_awburst_o(bulk_axi.awburst[0+:(2)]), .m_axi_awlock_o(bulk_axi.awlock[0+:(1)]),
+        .m_axi_awcache_o(bulk_axi.awcache[0+:(4)]), .m_axi_awprot_o(bulk_axi.awprot[0+:(3)]),
+        .m_axi_awqos_o(bulk_axi.awqos[0+:(4)]), .m_axi_awvalid_o(bulk_axi.awvalid[0+:(1)]),
+        .m_axi_awready_i(bulk_axi_response.awready[0+:(1)]), .m_axi_wdata_o(bulk_axi.wdata[0+:(AXI_M_DATA_W)]),
+        .m_axi_wstrb_o(bulk_axi.wstrb[0+:(AXI_M_DATA_W/8)]), .m_axi_wlast_o(bulk_axi.wlast[0+:(1)]),
+        .m_axi_wvalid_o(bulk_axi.wvalid[0+:(1)]), .m_axi_wready_i(bulk_axi_response.wready[0+:(1)]),
+        .m_axi_bid_i(bulk_axi_response.bid[0+:(NATIVE_ID_W)]), .m_axi_bresp_i(bulk_axi_response.bresp[0+:(2)]),
+        .m_axi_bvalid_i(bulk_axi_response.bvalid[0+:(1)]), .m_axi_bready_o(bulk_axi.bready[0+:(1)]),
+        .m_axi_arid_o(bulk_axi.arid[0+:(NATIVE_ID_W)]), .m_axi_araddr_o(bulk_axi.araddr[0+:(AXI_M_ADDR_W)]),
+        .m_axi_arlen_o(bulk_axi.arlen[0+:(8)]), .m_axi_arsize_o(bulk_axi.arsize[0+:(3)]),
+        .m_axi_arburst_o(bulk_axi.arburst[0+:(2)]), .m_axi_arlock_o(bulk_axi.arlock[0+:(1)]),
+        .m_axi_arcache_o(bulk_axi.arcache[0+:(4)]), .m_axi_arprot_o(bulk_axi.arprot[0+:(3)]),
+        .m_axi_arqos_o(bulk_axi.arqos[0+:(4)]), .m_axi_arvalid_o(bulk_axi.arvalid[0+:(1)]),
+        .m_axi_arready_i(bulk_axi_response.arready[0+:(1)]), .m_axi_rid_i(bulk_axi_response.rid[0+:(NATIVE_ID_W)]),
+        .m_axi_rdata_i(bulk_axi_response.rdata[0+:(AXI_M_DATA_W)]), .m_axi_rresp_i(bulk_axi_response.rresp[0+:(2)]),
+        .m_axi_rlast_i(bulk_axi_response.rlast[0+:(1)]), .m_axi_rvalid_i(bulk_axi_response.rvalid[0+:(1)]),
+        .m_axi_rready_o(bulk_axi.rready[0+:(1)]),
         .clk_i(core_clk_i), .reset_n(functional_reset_n),
         .hazard_reset_n_i(crg_core_reset_n),
         .interface_error_clear_i(interface_error_clear),
@@ -1011,48 +967,50 @@ module npu_single_core_top #(
         .external_dma_fault_addr_o(external_axis_dma_fault_addr_o)
     );
 
-    npu_mif_system_path #(
-        .AXI_ADDR_W(AXI_M_ADDR_W), .AXI_ID_W(AXI_M_ID_W),
-        .READ_OUTSTANDING(MIF_READ_OUTSTANDING),
-        .DMA_WINDOW_WHILE_PROGRAM_WAITS(MIF_DMA_WINDOW_WHILE_PROGRAM_WAITS)
-    ) u_mif_system_path (
-        .clk_i(core_clk_i), .reset_n(functional_reset_n),
-        .error_clear_i(interface_error_clear),
-        .req_valid_i({descriptor_mem_req_valid, program_mem_req_valid, dma_mem_req_valid}),
-        .req_ready_o({descriptor_mem_req_ready, program_mem_req_ready, dma_mem_req_ready}),
-        .req_write_i({descriptor_mem_req_write, program_mem_req_write, dma_mem_req_write}),
-        .req_addr_i({descriptor_mem_req_addr, program_mem_req_addr, dma_mem_req_addr}),
-        .req_wdata_i({descriptor_mem_req_wdata, program_mem_req_wdata, dma_mem_req_wdata}),
-        .req_wstrb_i({descriptor_mem_req_wstrb, program_mem_req_wstrb, dma_mem_req_wstrb}),
-        .req_burst_len_i({descriptor_mem_req_burst_len, program_mem_req_burst_len,
-                          dma_mem_req_burst_len}),
-        .rsp_valid_o({descriptor_mem_rsp_valid, program_mem_rsp_valid, dma_mem_rsp_valid}),
-        .rsp_ready_i({descriptor_mem_rsp_ready, program_mem_rsp_ready, dma_mem_rsp_ready}),
-        .rsp_rdata_o({descriptor_mem_rsp_rdata, program_mem_rsp_rdata, dma_mem_rsp_rdata}),
-        .rsp_status_o({descriptor_mem_rsp_status, program_mem_rsp_status, dma_mem_rsp_status}),
-        .addr_base_i(m_axi_addr_base), .addr_limit_i(m_axi_addr_limit),
-        .activity_o(mif_fabric_activity), .idle_o(mif_idle),
-        .error_valid_o(mif_error_valid), .error_addr_o(mif_error_addr),
-        .error_status_o(mif_error_status),
-        .m_axi_awid_o(m_axi_awid_o), .m_axi_awaddr_o(m_axi_awaddr_o),
-        .m_axi_awlen_o(m_axi_awlen_o), .m_axi_awsize_o(m_axi_awsize_o),
-        .m_axi_awburst_o(m_axi_awburst_o), .m_axi_awlock_o(m_axi_awlock_o),
-        .m_axi_awcache_o(m_axi_awcache_o), .m_axi_awprot_o(m_axi_awprot_o),
-        .m_axi_awqos_o(m_axi_awqos_o), .m_axi_awvalid_o(m_axi_awvalid_o),
-        .m_axi_awready_i(m_axi_awready_i), .m_axi_wdata_o(m_axi_wdata_o),
-        .m_axi_wstrb_o(m_axi_wstrb_o), .m_axi_wlast_o(m_axi_wlast_o),
-        .m_axi_wvalid_o(m_axi_wvalid_o), .m_axi_wready_i(m_axi_wready_i),
-        .m_axi_bid_i(m_axi_bid_i), .m_axi_bresp_i(m_axi_bresp_i),
-        .m_axi_bvalid_i(m_axi_bvalid_i), .m_axi_bready_o(m_axi_bready_o),
-        .m_axi_arid_o(m_axi_arid_o), .m_axi_araddr_o(m_axi_araddr_o),
-        .m_axi_arlen_o(m_axi_arlen_o), .m_axi_arsize_o(m_axi_arsize_o),
-        .m_axi_arburst_o(m_axi_arburst_o), .m_axi_arlock_o(m_axi_arlock_o),
-        .m_axi_arcache_o(m_axi_arcache_o), .m_axi_arprot_o(m_axi_arprot_o),
-        .m_axi_arqos_o(m_axi_arqos_o), .m_axi_arvalid_o(m_axi_arvalid_o),
-        .m_axi_arready_i(m_axi_arready_i), .m_axi_rid_i(m_axi_rid_i),
-        .m_axi_rdata_i(m_axi_rdata_i), .m_axi_rresp_i(m_axi_rresp_i),
-        .m_axi_rlast_i(m_axi_rlast_i), .m_axi_rvalid_i(m_axi_rvalid_i),
-        .m_axi_rready_o(m_axi_rready_o)
+    assign memory_sources[0]='{valid:dma_mem_req_valid,write:dma_mem_req_write,
+      rsp_ready:dma_mem_rsp_ready,addr:dma_mem_req_addr,data:256'(dma_mem_req_wdata),
+      strb:32'(dma_mem_req_wstrb),len:dma_mem_req_burst_len};
+    assign {dma_mem_req_ready,dma_mem_rsp_valid,dma_mem_rsp_status,dma_mem_rsp_rdata}=
+      {memory_returns[0].ready,memory_returns[0].valid,memory_returns[0].status,
+        memory_returns[0].data[0+:(64)]};
+    assign memory_sources[1]='{valid:program_mem_req_valid,write:program_mem_req_write,
+      rsp_ready:program_mem_rsp_ready,addr:program_mem_req_addr,data:256'(program_mem_req_wdata),
+      strb:32'(program_mem_req_wstrb),len:program_mem_req_burst_len};
+    assign {program_mem_req_ready,program_mem_rsp_valid,program_mem_rsp_status,program_mem_rsp_rdata}=
+      {memory_returns[1].ready,memory_returns[1].valid,memory_returns[1].status,
+        memory_returns[1].data[0+:(AXI_M_DATA_W)]};
+    assign memory_sources[2]='{valid:descriptor_mem_req_valid,write:descriptor_mem_req_write,
+      rsp_ready:descriptor_mem_rsp_ready,addr:descriptor_mem_req_addr,data:256'(descriptor_mem_req_wdata),
+      strb:32'(descriptor_mem_req_wstrb),len:descriptor_mem_req_burst_len};
+    assign {descriptor_mem_req_ready,descriptor_mem_rsp_valid,descriptor_mem_rsp_status,descriptor_mem_rsp_rdata}=
+      {memory_returns[2].ready,memory_returns[2].valid,memory_returns[2].status,
+        memory_returns[2].data[0+:(64)]};
+    npu_core_memory_path #(.AXI_M_DATA_W(AXI_M_DATA_W),.AXI_M_ADDR_W(AXI_M_ADDR_W),
+      .AXI_M_ID_W(AXI_M_ID_W),.MIF_READ_OUTSTANDING(MIF_READ_OUTSTANDING),
+      .MIF_DMA_WINDOW_WHILE_PROGRAM_WAITS(MIF_DMA_WINDOW_WHILE_PROGRAM_WAITS)) u_memory_path(
+      .core_clk_i,.functional_reset_n,.interface_error_clear,.m_axi_addr_base,.m_axi_addr_limit,
+      .sources_i(memory_sources),.sources_rsp_o(memory_returns),
+      .bulk_axi_i(bulk_axi),.bulk_axi_o(bulk_axi_response),
+      .mif_idle,.mif_fabric_activity,.mif_error_valid,.mif_error_addr,.mif_error_status,
+      .m_axi_awid_o, .m_axi_awaddr_o,
+      .m_axi_awlen_o, .m_axi_awsize_o,
+      .m_axi_awburst_o, .m_axi_awlock_o,
+      .m_axi_awcache_o, .m_axi_awprot_o,
+      .m_axi_awqos_o, .m_axi_awvalid_o,
+      .m_axi_awready_i, .m_axi_wdata_o,
+      .m_axi_wstrb_o, .m_axi_wlast_o,
+      .m_axi_wvalid_o, .m_axi_wready_i,
+      .m_axi_bid_i, .m_axi_bresp_i,
+      .m_axi_bvalid_i, .m_axi_bready_o,
+      .m_axi_arid_o, .m_axi_araddr_o,
+      .m_axi_arlen_o, .m_axi_arsize_o,
+      .m_axi_arburst_o, .m_axi_arlock_o,
+      .m_axi_arcache_o, .m_axi_arprot_o,
+      .m_axi_arqos_o, .m_axi_arvalid_o,
+      .m_axi_arready_i, .m_axi_rid_i,
+      .m_axi_rdata_i, .m_axi_rresp_i,
+      .m_axi_rlast_i, .m_axi_rvalid_i,
+      .m_axi_rready_o
     );
 
 endmodule

@@ -1,5 +1,6 @@
 # Package order matters for SystemVerilog analysis.
 rtl_snapshot/npu_rtl_pkg.sv
+rtl_snapshot/common/npu_memory_bus_pkg.sv
 rtl_snapshot/engines/npu_engine_pkg.sv
 rtl_snapshot/engines/complex/arithmetic/npu_complex_math_seq_pkg.sv
 rtl_snapshot/engines/complex/control/npu_complex_controller_pkg.sv
@@ -161,3 +162,13 @@ rtl_snapshot/top/npu_single_core_engines.sv
 # The synthesizable timing wrapper replaces the behavioral 1 MiB array.
 npu_l1buf_timing_wrapper.sv
 rtl_snapshot/top/npu_single_core_top.sv
+
+rtl_snapshot/common/npu_axi_pair_arbiter.sv
+rtl_snapshot/common/npu_axi_region_router.sv
+rtl_snapshot/memory/npu_mif_narrow_adapter.sv
+rtl_snapshot/top/interconnect/npu_l1_wide_port.sv
+rtl_snapshot/top/interconnect/npu_core_memory_path.sv
+rtl_snapshot/engines/dma/descriptor/npu_dma_wide_decode.sv
+rtl_snapshot/engines/dma/npu_dma_dispatch.sv
+rtl_snapshot/engines/dma/streams/npu_dma_burst_copy.sv
+rtl_snapshot/control/frontend/npu_program_command_store.sv

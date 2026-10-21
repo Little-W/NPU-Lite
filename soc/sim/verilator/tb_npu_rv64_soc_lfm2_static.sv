@@ -10,6 +10,7 @@
  * long-running validation target.
  */
 module tb_npu_rv64_soc_lfm2_static #(
+    parameter int NPU_AXI_DATA_WIDTH=256,SYSTEM_AXI_DATA_WIDTH=256,
     parameter string ITCM_INIT_FILE =
         "soc/sw/apps/lfm2_decode/build/lfm2_decode_itcm.mem",
     parameter string DTCM_INIT_FILE =
@@ -70,6 +71,7 @@ module tb_npu_rv64_soc_lfm2_static #(
     output logic [63:0] cpu_minstret_o
 );
     npu_rv64_soc_top #(
+        .NPU_AXI_DATA_WIDTH(NPU_AXI_DATA_WIDTH),.SYSTEM_AXI_DATA_WIDTH(SYSTEM_AXI_DATA_WIDTH),
         .ENABLE_NPU_AXI(1'b1),
         .ENABLE_DDR_SIM(1'b1),
         .DDR_SIM_ENABLE_TIMING(1'b1),
@@ -143,21 +145,21 @@ module tb_npu_rv64_soc_lfm2_static #(
 
 `ifdef NPU_MIF_TELEMETRY
     assign npu_mif_ar_accept_count_o =
-        u_dut.u_npu.u_mif_system_path.u_axi_mif_master.mif_telemetry_ar_accept_count_q;
+        u_dut.u_npu.u_memory_path.u_mif_system_path.u_axi_mif_master.mif_telemetry_ar_accept_count_q;
     assign npu_mif_r_beat_count_o =
-        u_dut.u_npu.u_mif_system_path.u_axi_mif_master.mif_telemetry_r_beat_count_q;
+        u_dut.u_npu.u_memory_path.u_mif_system_path.u_axi_mif_master.mif_telemetry_r_beat_count_q;
     assign npu_mif_ar_stall_cycle_count_o =
-        u_dut.u_npu.u_mif_system_path.u_axi_mif_master.mif_telemetry_ar_stall_cycle_count_q;
+        u_dut.u_npu.u_memory_path.u_mif_system_path.u_axi_mif_master.mif_telemetry_ar_stall_cycle_count_q;
     assign npu_mif_first_r_wait_cycle_count_o =
-        u_dut.u_npu.u_mif_system_path.u_axi_mif_master.mif_telemetry_first_r_wait_cycle_count_q;
+        u_dut.u_npu.u_memory_path.u_mif_system_path.u_axi_mif_master.mif_telemetry_first_r_wait_cycle_count_q;
     assign npu_mif_r_gap_cycle_count_o =
-        u_dut.u_npu.u_mif_system_path.u_axi_mif_master.mif_telemetry_r_gap_cycle_count_q;
+        u_dut.u_npu.u_memory_path.u_mif_system_path.u_axi_mif_master.mif_telemetry_r_gap_cycle_count_q;
     assign npu_mif_r_backpressure_cycle_count_o =
-        u_dut.u_npu.u_mif_system_path.u_axi_mif_master.mif_telemetry_r_backpressure_cycle_count_q;
+        u_dut.u_npu.u_memory_path.u_mif_system_path.u_axi_mif_master.mif_telemetry_r_backpressure_cycle_count_q;
     assign npu_mif_active_cycle_count_o =
-        u_dut.u_npu.u_mif_system_path.u_axi_mif_master.mif_telemetry_active_cycle_count_q;
+        u_dut.u_npu.u_memory_path.u_mif_system_path.u_axi_mif_master.mif_telemetry_active_cycle_count_q;
     assign npu_mif_inter_request_idle_cycle_count_o =
-        u_dut.u_npu.u_mif_system_path.u_axi_mif_master.mif_telemetry_inter_request_idle_cycle_count_q;
+        u_dut.u_npu.u_memory_path.u_mif_system_path.u_axi_mif_master.mif_telemetry_inter_request_idle_cycle_count_q;
     assign npu_mif_dma_request_count_o =
         u_dut.u_npu.u_mif_arbiter.mif_telemetry_client0_request_count_q;
     assign npu_mif_program_request_count_o =

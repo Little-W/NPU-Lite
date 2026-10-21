@@ -1,6 +1,6 @@
 `timescale 1ns/1ps
 
-module tb_npu_rv64_soc_llm (
+module tb_npu_rv64_soc_llm #(parameter int NPU_AXI_DATA_WIDTH=256,SYSTEM_AXI_DATA_WIDTH=256) (
     input  logic clk_i,
     input  logic reset_n_i,
     output logic uart0_txd_o,
@@ -11,6 +11,7 @@ module tb_npu_rv64_soc_llm (
     output logic [63:0] cpu_mcause_o
 );
     npu_rv64_soc_top #(
+        .NPU_AXI_DATA_WIDTH(NPU_AXI_DATA_WIDTH),.SYSTEM_AXI_DATA_WIDTH(SYSTEM_AXI_DATA_WIDTH),
         .ENABLE_NPU_AXI(1'b1),
         .ENABLE_DDR_SIM(1'b1),
         .DDR_SIM_ENABLE_TIMING(1'b1),

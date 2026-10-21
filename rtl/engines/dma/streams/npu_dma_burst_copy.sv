@@ -11,6 +11,7 @@ module npu_dma_burst_copy #(
   input logic src_l1_i,dst_l1_i,
   input logic [47:0] src_addr_i,dst_addr_i,
   input logic [31:0] byte_count_i,
+  input logic [8:0] max_burst_beats_i,input logic [4:0] max_outstanding_i,
   input logic [47:0] addr_base_i,addr_limit_i,
   output logic done_valid_o,input logic done_ready_i,
   output logic [7:0] done_status_o,
@@ -48,11 +49,14 @@ module npu_dma_burst_copy #(
   output logic m_axi_rready_o
 );
   import npu_rtl_pkg::*;
+  localparam int MAX_PENDING=READ_OUTSTANDING>8 ? 8 : READ_OUTSTANDING;
   logic active_q,done_q,src_l1_q,dst_l1_q;
   logic [47:0] src_q,dst_q,read_cursor_q,write_cursor_q;
   logic [31:0] bytes_q,total_q,read_left_q,aw_left_q;
   logic [31:0] read_issued_q,read_returned_q,written_q,write_acks_q;
-  logic [3:0] pending_b_q;
+  logic [3:0] pending_b_q,read_pending_q,outstanding_limit_q;
+  logic [8:0] burst_limit_q,read_beat_q,read_length;
+  logic read_length_ready,read_length_valid;
   logic [8:0] w_index_q;
   logic [7:0] status_q;
   logic [47:0] fault_q;
@@ -79,11 +83,16 @@ module npu_dma_burst_copy #(
   wire l1_write_fire=l1_write_req_valid_o && l1_write_req_ready_i;
   wire sink_fire=dst_l1_q ? l1_write_fire : w_fire;
   wire l1_ack=l1_write_rsp_valid_i && l1_write_rsp_ready_o;
+  wire read_finish=source_fire && !src_l1_q && read_length_valid && read_beat_q+1==read_length;
   wire [48:0] src_end={1'b0,src_addr_i}+49'(byte_count_i);
   wire [48:0] dst_end={1'b0,dst_addr_i}+49'(byte_count_i);
+  // DDR 读取以整拍发出，权限检查覆盖尾拍所有实际读取字节。
+  wire [48:0] physical_src_end={1'b0,src_addr_i}+
+    (((49'(byte_count_i)+49'(BYTES-1))>>SHIFT)<<SHIFT);
   wire source_fits=src_l1_i ? src_end<=49'(L1_BYTES) :
-    src_addr_i>=addr_base_i && src_end!=0 && src_end-1<=49'(addr_limit_i) &&
-    ((src_end-1)>>AXI_ADDR_W)==0;
+    src_addr_i>=addr_base_i && physical_src_end!=0 &&
+    physical_src_end-1<=49'(addr_limit_i) &&
+    ((physical_src_end-1)>>AXI_ADDR_W)==0;
   wire destination_fits=dst_l1_i ? dst_end<=49'(L1_BYTES) :
     dst_addr_i>=addr_base_i && dst_end!=0 && dst_end-1<=49'(addr_limit_i) &&
     ((dst_end-1)>>AXI_ADDR_W)==0;
@@ -95,10 +104,10 @@ module npu_dma_burst_copy #(
     (dst_l1_q ? write_acks_q==total_q : aw_left_q==0 && pending_b_q==0) && read_master_idle;
   logic [BYTES-1:0] tail_strobe;
   always_comb begin
-    read_burst=9'(read_left_q>256 ? 256 : read_left_q);
+    read_burst=read_left_q>32'(burst_limit_q) ? burst_limit_q : 9'(read_left_q);
     if(13'(read_burst)>((13'd4096-{1'b0,read_cursor_q[11:0]})>>SHIFT))
       read_burst=9'((13'd4096-{1'b0,read_cursor_q[11:0]})>>SHIFT);
-    write_burst=9'(aw_left_q>256 ? 256 : aw_left_q);
+    write_burst=aw_left_q>32'(burst_limit_q) ? burst_limit_q : 9'(aw_left_q);
     if(13'(write_burst)>((13'd4096-{1'b0,write_cursor_q[11:0]})>>SHIFT))
       write_burst=9'((13'd4096-{1'b0,write_cursor_q[11:0]})>>SHIFT);
     tail_strobe='1;
@@ -110,7 +119,8 @@ module npu_dma_burst_copy #(
   assign done_status_o=status_q;
   assign done_fault_addr_o=fault_q;
   assign done_progress_o=status_q==NPU_STATUS_SUCCESS ? {32'd0,bytes_q} : 64'd0;
-  assign read_req_valid=active_q && !src_l1_q && read_left_q!=0;
+  assign read_req_valid=active_q && !src_l1_q && read_left_q!=0 &&
+    read_length_ready && read_pending_q<outstanding_limit_q;
   assign read_ready=active_q && !src_l1_q && input_ready;
   assign l1_read_req_valid_o=active_q && src_l1_q && read_left_q!=0;
   assign l1_read_req_addr_o=read_cursor_q[20:0];
@@ -135,7 +145,7 @@ module npu_dma_burst_copy #(
   assign m_axi_awprot_o=0;
   assign m_axi_awqos_o=0;
   assign m_axi_awvalid_o=active_q && !dst_l1_q && aw_left_q!=0 &&
-    header_ready && b_addr_ready && pending_b_q<8;
+    header_ready && b_addr_ready && pending_b_q<outstanding_limit_q;
   assign m_axi_wdata_o=data_head;
   assign m_axi_wstrb_o=status_q==NPU_STATUS_SUCCESS ? tail_strobe : '0;
   assign m_axi_wlast_o=w_index_q+1==header_beats;
@@ -147,6 +157,11 @@ module npu_dma_burst_copy #(
   npu_sync_fifo #(.WIDTH(48),.DEPTH(8),.CUT_READY(1),.REGISTER_STORAGE(1)) u_write_response_addresses(
     .clk_i,.reset_n,.clear_i(accept),.s_valid_i(aw_fire),.s_ready_o(b_addr_ready),.s_data_i(write_cursor_q),
     .m_valid_o(b_addr_valid),.m_ready_i(b_fire),.m_data_o(b_addr),.empty_after_o());
+  // 返回拍按请求顺序退休，以每段最后一拍归还动态 outstanding 信用。
+  npu_sync_fifo #(.WIDTH(9),.DEPTH(8),.CUT_READY(1),.REGISTER_STORAGE(1)) u_read_lengths(
+    .clk_i,.reset_n,.clear_i(accept),.s_valid_i(read_request_fire),
+    .s_ready_o(read_length_ready),.s_data_i(read_burst),
+    .m_valid_o(read_length_valid),.m_ready_i(read_finish),.m_data_o(read_length),.empty_after_o());
   npu_axi_mif_master #(.AXI_ADDR_W(AXI_ADDR_W),.AXI_ID_W(AXI_ID_W),
     .DATA_W(DATA_W),.READ_OUTSTANDING(READ_OUTSTANDING)) u_read_master(
     .clk_i,.reset_n,.req_valid_i(read_req_valid),.req_ready_o(read_req_ready),
@@ -170,7 +185,8 @@ module npu_dma_burst_copy #(
       src_q<=0;dst_q<=0;read_cursor_q<=0;write_cursor_q<=0;
       bytes_q<=0;total_q<=0;read_left_q<=0;aw_left_q<=0;
       read_issued_q<=0;read_returned_q<=0;written_q<=0;write_acks_q<=0;
-      pending_b_q<=0;w_index_q<=0;status_q<=NPU_STATUS_SUCCESS;fault_q<=0;
+      pending_b_q<=0;read_pending_q<=0;read_beat_q<=0;outstanding_limit_q<=1;burst_limit_q<=1;
+      w_index_q<=0;status_q<=NPU_STATUS_SUCCESS;fault_q<=0;
     end else begin
       if(done_q && done_ready_i)done_q<=0;
       if(accept)begin
@@ -180,12 +196,18 @@ module npu_dma_burst_copy #(
         read_left_q<=32'((33'(byte_count_i)+33'(BYTES-1))>>SHIFT);
         aw_left_q<=32'((33'(byte_count_i)+33'(BYTES-1))>>SHIFT);
         read_issued_q<=0;read_returned_q<=0;written_q<=0;write_acks_q<=0;
-        pending_b_q<=0;w_index_q<=0;fault_q<=0;status_q<=NPU_STATUS_SUCCESS;
+        pending_b_q<=0;read_pending_q<=0;read_beat_q<=0;
+        outstanding_limit_q<=max_outstanding_i==0 ? 4'd1 :
+          max_outstanding_i>5'(MAX_PENDING) ? 4'(MAX_PENDING) : 4'(max_outstanding_i);
+        burst_limit_q<=max_burst_beats_i==0 ? 9'd1 :
+          max_burst_beats_i>256 ? 9'd256 : max_burst_beats_i;
+        w_index_q<=0;fault_q<=0;status_q<=NPU_STATUS_SUCCESS;
         if(byte_count_i==0 || bad_address || overlap)begin
           active_q<=0;done_q<=1;
           status_q<=byte_count_i==0 ? NPU_STATUS_BAD_SHAPE :
             overlap ? NPU_STATUS_ADDR_OVERLAP : NPU_STATUS_ADDR_FAULT;
-          fault_q<=bad_address ? src_addr_i : dst_addr_i;
+          fault_q<=bad_address && (!source_fits || src_end[48] ||
+            src_addr_i[SHIFT-1:0]!=0) ? src_addr_i : dst_addr_i;
         end else active_q<=1;
       end else if(active_q)begin
         if(read_request_fire || l1_read_fire)begin
@@ -198,6 +220,12 @@ module npu_dma_burst_copy #(
           write_cursor_q<=write_cursor_q+(48'(write_burst)<<SHIFT);
           aw_left_q<=aw_left_q-32'(write_burst);
         end
+        if(source_fire && !src_l1_q)read_beat_q<=read_finish ? 9'd0 : read_beat_q+1'b1;
+        case({read_request_fire,read_finish})
+          2'b10:read_pending_q<=read_pending_q+1'b1;
+          2'b01:read_pending_q<=read_pending_q-1'b1;
+          default:begin end
+        endcase
         case({aw_fire,b_fire})
           2'b10:pending_b_q<=pending_b_q+1'b1;
           2'b01:pending_b_q<=pending_b_q-1'b1;
@@ -208,12 +236,15 @@ module npu_dma_burst_copy #(
         if(l1_ack)write_acks_q<=write_acks_q+1'b1;
         if(status_q==NPU_STATUS_SUCCESS)begin
           if(source_fire && source_error)begin
-            status_q<=source_status==NPU_MEM_DECERR && !src_l1_q ?
-              NPU_STATUS_BUS_DECERR : NPU_STATUS_BUS_SLVERR;
+            status_q<=!src_l1_q ? npu_mem_to_task_status(source_status) :
+              source_status==NPU_L1_ECC_UNCORRECT ? NPU_STATUS_L1_ECC_UNCORRECTABLE :
+              source_status==NPU_L1_ADDR_FAULT ? NPU_STATUS_ADDR_FAULT : NPU_STATUS_BAD_DESC;
             fault_q<=src_q+(48'(read_returned_q)<<SHIFT);
           end else if((b_fire && (m_axi_bresp_i[1] || m_axi_bid_i!=0)) ||
                        (l1_ack && l1_write_rsp_status_i>=NPU_L1_ECC_UNCORRECT))begin
-            status_q<=b_fire && m_axi_bresp_i==2'b11 ? NPU_STATUS_BUS_DECERR : NPU_STATUS_BUS_SLVERR;
+            status_q<=b_fire ? (m_axi_bresp_i==2'b11 ? NPU_STATUS_BUS_DECERR : NPU_STATUS_BUS_SLVERR) :
+              l1_write_rsp_status_i==NPU_L1_ECC_UNCORRECT ? NPU_STATUS_L1_ECC_UNCORRECTABLE :
+              l1_write_rsp_status_i==NPU_L1_ADDR_FAULT ? NPU_STATUS_ADDR_FAULT : NPU_STATUS_BAD_DESC;
             fault_q<=dst_l1_q ? dst_q+(48'(write_acks_q)<<SHIFT) : b_addr;
           end
         end

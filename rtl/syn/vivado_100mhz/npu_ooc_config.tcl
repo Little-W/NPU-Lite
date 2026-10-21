@@ -94,3 +94,11 @@ proc npu_ooc_apply_port_context {excluded_ports} {
   puts "INFO: OOC port context=$slr range=$range ports=[llength $ports]"
   return $range
 }
+
+# 宽度为原生 DDR/MIF 拍宽，必须在综合前决定，不能仅修改报告标签。
+proc npu_ooc_axi_data_width {} {
+  set width 256
+  if {[info exists ::env(NPU_OOC_AXI_DATA_W)]} {set width $::env(NPU_OOC_AXI_DATA_W)}
+  if {$width ni {64 128 256}} {error "NPU_OOC_AXI_DATA_W must be 64, 128 or 256"}
+  return $width
+}

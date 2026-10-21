@@ -1,6 +1,15 @@
 `timescale 1ns/1ps
 
-module tb_npu_rv64_soc_chat_vcs;
+`ifndef NPU_SOC_AXI_DATA_WIDTH
+`define NPU_SOC_AXI_DATA_WIDTH 256
+`endif
+`ifndef NPU_SOC_SYSTEM_DATA_WIDTH
+`define NPU_SOC_SYSTEM_DATA_WIDTH 256
+`endif
+module tb_npu_rv64_soc_chat_vcs #(
+    parameter int NPU_AXI_DATA_WIDTH=`NPU_SOC_AXI_DATA_WIDTH,
+    parameter int SYSTEM_AXI_DATA_WIDTH=`NPU_SOC_SYSTEM_DATA_WIDTH
+);
     localparam longint unsigned DEFAULT_MAX_CYCLES = 64'd1000000000000;
     localparam longint unsigned DEFAULT_PROGRESS_CYCLES = 64'd1000000;
     localparam longint unsigned UART_BIT_CYCLES = 64'd8;
@@ -39,6 +48,7 @@ module tb_npu_rv64_soc_chat_vcs;
     int uart_status;
 
     npu_rv64_soc_top #(
+        .NPU_AXI_DATA_WIDTH(NPU_AXI_DATA_WIDTH),.SYSTEM_AXI_DATA_WIDTH(SYSTEM_AXI_DATA_WIDTH),
         .ENABLE_NPU_AXI(1'b1),
         .ENABLE_DDR_SIM(1'b1),
         .DDR_SIM_ENABLE_TIMING(1'b1),

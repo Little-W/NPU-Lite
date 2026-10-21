@@ -142,8 +142,14 @@ int main(int argc, char **argv)
                 top.final();
                 return 1;
             }
+            if(top.npu_native_dma_task_count_o<3) {
+                std::cerr << "VERILATOR_SOC_NATIVE_DMA_COVERAGE_FAIL tasks="
+                          << unsigned(top.npu_native_dma_task_count_o) << '\n';
+                top.final();return 1;
+            }
             std::cout << "VERILATOR_SOC_SMOKE_PASS cycles=" << cycle
                       << " accepted=8 dma_done=4 matrix_done=1"
+                      << " native_dma_tasks=" << unsigned(top.npu_native_dma_task_count_o)
                       << " ddr_timing=" << unsigned(top.ddr_model_enabled_o)
                       << " ddr_read_transactions=" << top.npu_ddr_read_count_o
                       << " ddr_write_transactions=" << top.npu_ddr_write_count_o

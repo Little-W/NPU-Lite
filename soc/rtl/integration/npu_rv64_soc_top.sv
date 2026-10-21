@@ -5,6 +5,8 @@
 // command alias registers into the FIXED2 burst required by CMD_DATA.
 module npu_rv64_soc_top #(
   parameter int unsigned NPU_MATRIX_PHYSICAL_PE_COUNT = 16,
+  parameter int unsigned NPU_AXI_DATA_WIDTH = 256,
+  parameter int unsigned SYSTEM_AXI_DATA_WIDTH = 256,
     parameter int PIPELINE_STAGES = 5,
     parameter bit ENABLE_ZBA = 1'b1,
     parameter bit ENABLE_ZBB = 1'b1,
@@ -35,9 +37,9 @@ module npu_rv64_soc_top #(
     parameter bit ENABLE_EXTERNAL_DDR = 1'b0,
     parameter bit ENABLE_DDR_SIM = 1'b0,
     parameter logic [63:0] DDR_BASE_ADDR = 64'h0000_0010_0000_0000,
-    parameter logic [63:0] DDR_SIZE_BYTES = 64'd2 * 1024 * 1024 * 1024,
+    parameter logic [63:0] DDR_SIZE_BYTES = 64'd16 * 1024 * 1024 * 1024,
     parameter bit DDR_SIM_ENABLE_TIMING = 1'b1,
-    parameter int unsigned DDR_SIM_T_CCD = 2,
+    parameter int unsigned DDR_SIM_T_CCD = 1,
     parameter bit INIT_ITCM = 1'b0,
     parameter string ITCM_INIT_FILE = "main_itcm.mem",
     parameter bit INIT_DTCM = 1'b0,
@@ -95,7 +97,7 @@ module npu_rv64_soc_top #(
     output logic        eth_rx_axis_tready_o,
 
     // Optional board-side DDR AXI4-Full slave, normally connected to MIG.
-    output logic [1:0]  ddr_axi_awid_o,
+    output logic [9-1:0]  ddr_axi_awid_o,
     output logic [63:0] ddr_axi_awaddr_o,
     output logic [7:0]  ddr_axi_awlen_o,
     output logic [2:0]  ddr_axi_awsize_o,
@@ -106,16 +108,16 @@ module npu_rv64_soc_top #(
     output logic [3:0]  ddr_axi_awqos_o,
     output logic        ddr_axi_awvalid_o,
     input  logic        ddr_axi_awready_i,
-    output logic [63:0] ddr_axi_wdata_o,
-    output logic [7:0]  ddr_axi_wstrb_o,
+    output logic [SYSTEM_AXI_DATA_WIDTH-1:0] ddr_axi_wdata_o,
+    output logic [SYSTEM_AXI_DATA_WIDTH/8-1:0]  ddr_axi_wstrb_o,
     output logic        ddr_axi_wlast_o,
     output logic        ddr_axi_wvalid_o,
     input  logic        ddr_axi_wready_i,
-    input  logic [1:0]  ddr_axi_bid_i,
+    input  logic [9-1:0]  ddr_axi_bid_i,
     input  logic [1:0]  ddr_axi_bresp_i,
     input  logic        ddr_axi_bvalid_i,
     output logic        ddr_axi_bready_o,
-    output logic [1:0]  ddr_axi_arid_o,
+    output logic [9-1:0]  ddr_axi_arid_o,
     output logic [63:0] ddr_axi_araddr_o,
     output logic [7:0]  ddr_axi_arlen_o,
     output logic [2:0]  ddr_axi_arsize_o,
@@ -126,8 +128,8 @@ module npu_rv64_soc_top #(
     output logic [3:0]  ddr_axi_arqos_o,
     output logic        ddr_axi_arvalid_o,
     input  logic        ddr_axi_arready_i,
-    input  logic [1:0]  ddr_axi_rid_i,
-    input  logic [63:0] ddr_axi_rdata_i,
+    input  logic [9-1:0]  ddr_axi_rid_i,
+    input  logic [SYSTEM_AXI_DATA_WIDTH-1:0] ddr_axi_rdata_i,
     input  logic [1:0]  ddr_axi_rresp_i,
     input  logic        ddr_axi_rlast_i,
     input  logic        ddr_axi_rvalid_i,
@@ -219,8 +221,8 @@ module npu_rv64_soc_top #(
     logic [3:0]  dma_awqos;
     logic        dma_awvalid;
     logic        dma_awready;
-    logic [63:0] dma_wdata;
-    logic [7:0]  dma_wstrb;
+    logic [NPU_AXI_DATA_WIDTH-1:0] dma_wdata;
+    logic [NPU_AXI_DATA_WIDTH/8-1:0]  dma_wstrb;
     logic        dma_wlast;
     logic        dma_wvalid;
     logic        dma_wready;
@@ -240,7 +242,7 @@ module npu_rv64_soc_top #(
     logic        dma_arvalid;
     logic        dma_arready;
     logic [7:0]  dma_rid;
-    logic [63:0] dma_rdata;
+    logic [NPU_AXI_DATA_WIDTH-1:0] dma_rdata;
     logic [1:0]  dma_rresp;
     logic        dma_rlast;
     logic        dma_rvalid;
@@ -268,6 +270,81 @@ module npu_rv64_soc_top #(
     logic        eth_dma_bus_error;
     logic [2:0]  eth_dma_bus_error_status;
     logic [47:0] eth_dma_fault_addr;
+
+    logic [2-1:0] cpu_ddr_awid;
+    logic [64-1:0] cpu_ddr_awaddr;
+    logic [8-1:0] cpu_ddr_awlen;
+    logic [3-1:0] cpu_ddr_awsize;
+    logic [2-1:0] cpu_ddr_awburst;
+    logic [1-1:0] cpu_ddr_awlock;
+    logic [4-1:0] cpu_ddr_awcache;
+    logic [3-1:0] cpu_ddr_awprot;
+    logic [4-1:0] cpu_ddr_awqos;
+    logic [1-1:0] cpu_ddr_awvalid;
+    logic [1-1:0] cpu_ddr_awready;
+    logic [64-1:0] cpu_ddr_wdata;
+    logic [64/8-1:0] cpu_ddr_wstrb;
+    logic [1-1:0] cpu_ddr_wlast;
+    logic [1-1:0] cpu_ddr_wvalid;
+    logic [1-1:0] cpu_ddr_wready;
+    logic [2-1:0] cpu_ddr_bid;
+    logic [2-1:0] cpu_ddr_bresp;
+    logic [1-1:0] cpu_ddr_bvalid;
+    logic [1-1:0] cpu_ddr_bready;
+    logic [2-1:0] cpu_ddr_arid;
+    logic [64-1:0] cpu_ddr_araddr;
+    logic [8-1:0] cpu_ddr_arlen;
+    logic [3-1:0] cpu_ddr_arsize;
+    logic [2-1:0] cpu_ddr_arburst;
+    logic [1-1:0] cpu_ddr_arlock;
+    logic [4-1:0] cpu_ddr_arcache;
+    logic [3-1:0] cpu_ddr_arprot;
+    logic [4-1:0] cpu_ddr_arqos;
+    logic [1-1:0] cpu_ddr_arvalid;
+    logic [1-1:0] cpu_ddr_arready;
+    logic [2-1:0] cpu_ddr_rid;
+    logic [64-1:0] cpu_ddr_rdata;
+    logic [2-1:0] cpu_ddr_rresp;
+    logic [1-1:0] cpu_ddr_rlast;
+    logic [1-1:0] cpu_ddr_rvalid;
+    logic [1-1:0] cpu_ddr_rready;
+    logic [8-1:0] compat_awid;
+    logic [64-1:0] compat_awaddr;
+    logic [8-1:0] compat_awlen;
+    logic [3-1:0] compat_awsize;
+    logic [2-1:0] compat_awburst;
+    logic [1-1:0] compat_awlock;
+    logic [4-1:0] compat_awcache;
+    logic [3-1:0] compat_awprot;
+    logic [4-1:0] compat_awqos;
+    logic [1-1:0] compat_awvalid;
+    logic [1-1:0] compat_awready;
+    logic [64-1:0] compat_wdata;
+    logic [64/8-1:0] compat_wstrb;
+    logic [1-1:0] compat_wlast;
+    logic [1-1:0] compat_wvalid;
+    logic [1-1:0] compat_wready;
+    logic [8-1:0] compat_bid;
+    logic [2-1:0] compat_bresp;
+    logic [1-1:0] compat_bvalid;
+    logic [1-1:0] compat_bready;
+    logic [8-1:0] compat_arid;
+    logic [64-1:0] compat_araddr;
+    logic [8-1:0] compat_arlen;
+    logic [3-1:0] compat_arsize;
+    logic [2-1:0] compat_arburst;
+    logic [1-1:0] compat_arlock;
+    logic [4-1:0] compat_arcache;
+    logic [3-1:0] compat_arprot;
+    logic [4-1:0] compat_arqos;
+    logic [1-1:0] compat_arvalid;
+    logic [1-1:0] compat_arready;
+    logic [8-1:0] compat_rid;
+    logic [64-1:0] compat_rdata;
+    logic [2-1:0] compat_rresp;
+    logic [1-1:0] compat_rlast;
+    logic [1-1:0] compat_rvalid;
+    logic [1-1:0] compat_rready;
 
     assign npu_irq_o = npu_irq_done || npu_irq_exception || npu_irq_error;
 
@@ -311,7 +388,7 @@ module npu_rv64_soc_top #(
         .AXI_PINGPONG_MASTER_STAGES(AXI_PINGPONG_MASTER_STAGES),
         .AXI_PINGPONG_SLAVE_STAGES(AXI_PINGPONG_SLAVE_STAGES),
         .ENABLE_NPU_AXI(ENABLE_NPU_AXI),
-        .ENABLE_DDR_SIM(ENABLE_DDR_SIM),
+        .ENABLE_DDR_SIM(1'b0),
         .DDR_SIM_BASE_ADDR(DDR_BASE_ADDR),
         .DDR_SIM_SIZE_BYTES(DDR_SIZE_BYTES),
         .DDR_SIM_ENABLE_TIMING(DDR_SIM_ENABLE_TIMING),
@@ -332,7 +409,7 @@ module npu_rv64_soc_top #(
         .DCACHE_PREFETCH(DCACHE_PREFETCH),
         .DTCM_REGISTER_RDATA(DTCM_REGISTER_RDATA),
         .ENABLE_SOC_DMA(ENABLE_SOC_DMA),
-        .ENABLE_EXTERNAL_DDR(ENABLE_EXTERNAL_DDR),
+        .ENABLE_EXTERNAL_DDR(ENABLE_DDR_SIM || ENABLE_EXTERNAL_DDR),
         .ENABLE_PERIP_TIMER(1'b0),
         .ENABLE_PERIP_SPI(1'b0),
         .ENABLE_PERIP_I2C0(1'b0),
@@ -345,81 +422,81 @@ module npu_rv64_soc_top #(
         .clk(clk_i),
         .rst_n(reset_n_i),
 
-        .DDR_AXI_AWID(ddr_axi_awid_o),
-        .DDR_AXI_AWADDR(ddr_axi_awaddr_o),
-        .DDR_AXI_AWLEN(ddr_axi_awlen_o),
-        .DDR_AXI_AWSIZE(ddr_axi_awsize_o),
-        .DDR_AXI_AWBURST(ddr_axi_awburst_o),
-        .DDR_AXI_AWLOCK(ddr_axi_awlock_o),
-        .DDR_AXI_AWCACHE(ddr_axi_awcache_o),
-        .DDR_AXI_AWPROT(ddr_axi_awprot_o),
-        .DDR_AXI_AWQOS(ddr_axi_awqos_o),
-        .DDR_AXI_AWVALID(ddr_axi_awvalid_o),
-        .DDR_AXI_AWREADY(ddr_axi_awready_i),
-        .DDR_AXI_WDATA(ddr_axi_wdata_o),
-        .DDR_AXI_WSTRB(ddr_axi_wstrb_o),
-        .DDR_AXI_WLAST(ddr_axi_wlast_o),
-        .DDR_AXI_WVALID(ddr_axi_wvalid_o),
-        .DDR_AXI_WREADY(ddr_axi_wready_i),
-        .DDR_AXI_BID(ddr_axi_bid_i),
-        .DDR_AXI_BRESP(ddr_axi_bresp_i),
-        .DDR_AXI_BVALID(ddr_axi_bvalid_i),
-        .DDR_AXI_BREADY(ddr_axi_bready_o),
-        .DDR_AXI_ARID(ddr_axi_arid_o),
-        .DDR_AXI_ARADDR(ddr_axi_araddr_o),
-        .DDR_AXI_ARLEN(ddr_axi_arlen_o),
-        .DDR_AXI_ARSIZE(ddr_axi_arsize_o),
-        .DDR_AXI_ARBURST(ddr_axi_arburst_o),
-        .DDR_AXI_ARLOCK(ddr_axi_arlock_o),
-        .DDR_AXI_ARCACHE(ddr_axi_arcache_o),
-        .DDR_AXI_ARPROT(ddr_axi_arprot_o),
-        .DDR_AXI_ARQOS(ddr_axi_arqos_o),
-        .DDR_AXI_ARVALID(ddr_axi_arvalid_o),
-        .DDR_AXI_ARREADY(ddr_axi_arready_i),
-        .DDR_AXI_RID(ddr_axi_rid_i),
-        .DDR_AXI_RDATA(ddr_axi_rdata_i),
-        .DDR_AXI_RRESP(ddr_axi_rresp_i),
-        .DDR_AXI_RLAST(ddr_axi_rlast_i),
-        .DDR_AXI_RVALID(ddr_axi_rvalid_i),
-        .DDR_AXI_RREADY(ddr_axi_rready_o),
+        .DDR_AXI_AWID(cpu_ddr_awid),
+        .DDR_AXI_AWADDR(cpu_ddr_awaddr),
+        .DDR_AXI_AWLEN(cpu_ddr_awlen),
+        .DDR_AXI_AWSIZE(cpu_ddr_awsize),
+        .DDR_AXI_AWBURST(cpu_ddr_awburst),
+        .DDR_AXI_AWLOCK(cpu_ddr_awlock),
+        .DDR_AXI_AWCACHE(cpu_ddr_awcache),
+        .DDR_AXI_AWPROT(cpu_ddr_awprot),
+        .DDR_AXI_AWQOS(cpu_ddr_awqos),
+        .DDR_AXI_AWVALID(cpu_ddr_awvalid),
+        .DDR_AXI_AWREADY(cpu_ddr_awready),
+        .DDR_AXI_WDATA(cpu_ddr_wdata),
+        .DDR_AXI_WSTRB(cpu_ddr_wstrb),
+        .DDR_AXI_WLAST(cpu_ddr_wlast),
+        .DDR_AXI_WVALID(cpu_ddr_wvalid),
+        .DDR_AXI_WREADY(cpu_ddr_wready),
+        .DDR_AXI_BID(cpu_ddr_bid),
+        .DDR_AXI_BRESP(cpu_ddr_bresp),
+        .DDR_AXI_BVALID(cpu_ddr_bvalid),
+        .DDR_AXI_BREADY(cpu_ddr_bready),
+        .DDR_AXI_ARID(cpu_ddr_arid),
+        .DDR_AXI_ARADDR(cpu_ddr_araddr),
+        .DDR_AXI_ARLEN(cpu_ddr_arlen),
+        .DDR_AXI_ARSIZE(cpu_ddr_arsize),
+        .DDR_AXI_ARBURST(cpu_ddr_arburst),
+        .DDR_AXI_ARLOCK(cpu_ddr_arlock),
+        .DDR_AXI_ARCACHE(cpu_ddr_arcache),
+        .DDR_AXI_ARPROT(cpu_ddr_arprot),
+        .DDR_AXI_ARQOS(cpu_ddr_arqos),
+        .DDR_AXI_ARVALID(cpu_ddr_arvalid),
+        .DDR_AXI_ARREADY(cpu_ddr_arready),
+        .DDR_AXI_RID(cpu_ddr_rid),
+        .DDR_AXI_RDATA(cpu_ddr_rdata),
+        .DDR_AXI_RRESP(cpu_ddr_rresp),
+        .DDR_AXI_RLAST(cpu_ddr_rlast),
+        .DDR_AXI_RVALID(cpu_ddr_rvalid),
+        .DDR_AXI_RREADY(cpu_ddr_rready),
 
-        .NPU_DMA_AXI_AWID(dma_awid),
-        .NPU_DMA_AXI_AWADDR({24'd0, dma_awaddr}),
-        .NPU_DMA_AXI_AWLEN(dma_awlen),
-        .NPU_DMA_AXI_AWSIZE(dma_awsize),
-        .NPU_DMA_AXI_AWBURST(dma_awburst),
-        .NPU_DMA_AXI_AWLOCK(dma_awlock),
-        .NPU_DMA_AXI_AWCACHE(dma_awcache),
-        .NPU_DMA_AXI_AWPROT(dma_awprot),
-        .NPU_DMA_AXI_AWQOS(dma_awqos),
-        .NPU_DMA_AXI_AWVALID(dma_awvalid),
-        .NPU_DMA_AXI_AWREADY(dma_awready),
-        .NPU_DMA_AXI_WDATA(dma_wdata),
-        .NPU_DMA_AXI_WSTRB(dma_wstrb),
-        .NPU_DMA_AXI_WLAST(dma_wlast),
-        .NPU_DMA_AXI_WVALID(dma_wvalid),
-        .NPU_DMA_AXI_WREADY(dma_wready),
-        .NPU_DMA_AXI_BID(dma_bid),
-        .NPU_DMA_AXI_BRESP(dma_bresp),
-        .NPU_DMA_AXI_BVALID(dma_bvalid),
-        .NPU_DMA_AXI_BREADY(dma_bready),
-        .NPU_DMA_AXI_ARID(dma_arid),
-        .NPU_DMA_AXI_ARADDR({24'd0, dma_araddr}),
-        .NPU_DMA_AXI_ARLEN(dma_arlen),
-        .NPU_DMA_AXI_ARSIZE(dma_arsize),
-        .NPU_DMA_AXI_ARBURST(dma_arburst),
-        .NPU_DMA_AXI_ARLOCK(dma_arlock),
-        .NPU_DMA_AXI_ARCACHE(dma_arcache),
-        .NPU_DMA_AXI_ARPROT(dma_arprot),
-        .NPU_DMA_AXI_ARQOS(dma_arqos),
-        .NPU_DMA_AXI_ARVALID(dma_arvalid),
-        .NPU_DMA_AXI_ARREADY(dma_arready),
-        .NPU_DMA_AXI_RID(dma_rid),
-        .NPU_DMA_AXI_RDATA(dma_rdata),
-        .NPU_DMA_AXI_RRESP(dma_rresp),
-        .NPU_DMA_AXI_RLAST(dma_rlast),
-        .NPU_DMA_AXI_RVALID(dma_rvalid),
-        .NPU_DMA_AXI_RREADY(dma_rready),
+        .NPU_DMA_AXI_AWID(compat_awid),
+        .NPU_DMA_AXI_AWADDR(compat_awaddr),
+        .NPU_DMA_AXI_AWLEN(compat_awlen),
+        .NPU_DMA_AXI_AWSIZE(compat_awsize),
+        .NPU_DMA_AXI_AWBURST(compat_awburst),
+        .NPU_DMA_AXI_AWLOCK(compat_awlock),
+        .NPU_DMA_AXI_AWCACHE(compat_awcache),
+        .NPU_DMA_AXI_AWPROT(compat_awprot),
+        .NPU_DMA_AXI_AWQOS(compat_awqos),
+        .NPU_DMA_AXI_AWVALID(compat_awvalid),
+        .NPU_DMA_AXI_AWREADY(compat_awready),
+        .NPU_DMA_AXI_WDATA(compat_wdata),
+        .NPU_DMA_AXI_WSTRB(compat_wstrb),
+        .NPU_DMA_AXI_WLAST(compat_wlast),
+        .NPU_DMA_AXI_WVALID(compat_wvalid),
+        .NPU_DMA_AXI_WREADY(compat_wready),
+        .NPU_DMA_AXI_BID(compat_bid),
+        .NPU_DMA_AXI_BRESP(compat_bresp),
+        .NPU_DMA_AXI_BVALID(compat_bvalid),
+        .NPU_DMA_AXI_BREADY(compat_bready),
+        .NPU_DMA_AXI_ARID(compat_arid),
+        .NPU_DMA_AXI_ARADDR(compat_araddr),
+        .NPU_DMA_AXI_ARLEN(compat_arlen),
+        .NPU_DMA_AXI_ARSIZE(compat_arsize),
+        .NPU_DMA_AXI_ARBURST(compat_arburst),
+        .NPU_DMA_AXI_ARLOCK(compat_arlock),
+        .NPU_DMA_AXI_ARCACHE(compat_arcache),
+        .NPU_DMA_AXI_ARPROT(compat_arprot),
+        .NPU_DMA_AXI_ARQOS(compat_arqos),
+        .NPU_DMA_AXI_ARVALID(compat_arvalid),
+        .NPU_DMA_AXI_ARREADY(compat_arready),
+        .NPU_DMA_AXI_RID(compat_rid),
+        .NPU_DMA_AXI_RDATA(compat_rdata),
+        .NPU_DMA_AXI_RRESP(compat_rresp),
+        .NPU_DMA_AXI_RLAST(compat_rlast),
+        .NPU_DMA_AXI_RVALID(compat_rvalid),
+        .NPU_DMA_AXI_RREADY(compat_rready),
 
         .NPU_CTRL_AXI_AWID(ctrl_awid),
         .NPU_CTRL_AXI_AWADDR(ctrl_awaddr),
@@ -520,6 +597,7 @@ module npu_rv64_soc_top #(
     );
 
     npu_single_core_top #(
+        .AXI_M_DATA_W(NPU_AXI_DATA_WIDTH),
     .MATRIX_PHYSICAL_PE_COUNT(NPU_MATRIX_PHYSICAL_PE_COUNT),
         .L1_BYTES(NPU_L1_BYTES),
         .MATRIX_SCALAR_ENABLE(NPU_MATRIX_SCALAR_ENABLE),
@@ -653,6 +731,162 @@ module npu_rv64_soc_top #(
         .m_axi_rlast_i(dma_rlast),
         .m_axi_rvalid_i(dma_rvalid),
         .m_axi_rready_o(dma_rready)
+    );
+
+    npu_soc_memory_fabric #(
+      .NPU_DATA_W(NPU_AXI_DATA_WIDTH),.SYSTEM_DATA_W(SYSTEM_AXI_DATA_WIDTH),
+      .ENABLE_DDR_SIM(ENABLE_DDR_SIM),.ENABLE_EXTERNAL_DDR(ENABLE_EXTERNAL_DDR),
+      .DDR_BASE_ADDR(DDR_BASE_ADDR),.DDR_SIZE_BYTES(DDR_SIZE_BYTES),
+      .DDR_SIM_ENABLE_TIMING(DDR_SIM_ENABLE_TIMING),.DDR_SIM_T_CCD(DDR_SIM_T_CCD)
+    ) u_memory_fabric(.clk_i,.reset_n(reset_n_i),
+      .npu_awid(dma_awid),
+      .npu_awaddr({24'd0, dma_awaddr}),
+      .npu_awlen(dma_awlen),
+      .npu_awsize(dma_awsize),
+      .npu_awburst(dma_awburst),
+      .npu_awlock(dma_awlock),
+      .npu_awcache(dma_awcache),
+      .npu_awprot(dma_awprot),
+      .npu_awqos(dma_awqos),
+      .npu_awvalid(dma_awvalid),
+      .npu_awready(dma_awready),
+      .npu_wdata(dma_wdata),
+      .npu_wstrb(dma_wstrb),
+      .npu_wlast(dma_wlast),
+      .npu_wvalid(dma_wvalid),
+      .npu_wready(dma_wready),
+      .npu_bid(dma_bid),
+      .npu_bresp(dma_bresp),
+      .npu_bvalid(dma_bvalid),
+      .npu_bready(dma_bready),
+      .npu_arid(dma_arid),
+      .npu_araddr({24'd0, dma_araddr}),
+      .npu_arlen(dma_arlen),
+      .npu_arsize(dma_arsize),
+      .npu_arburst(dma_arburst),
+      .npu_arlock(dma_arlock),
+      .npu_arcache(dma_arcache),
+      .npu_arprot(dma_arprot),
+      .npu_arqos(dma_arqos),
+      .npu_arvalid(dma_arvalid),
+      .npu_arready(dma_arready),
+      .npu_rid(dma_rid),
+      .npu_rdata(dma_rdata),
+      .npu_rresp(dma_rresp),
+      .npu_rlast(dma_rlast),
+      .npu_rvalid(dma_rvalid),
+      .npu_rready(dma_rready),
+      .cpu_awid(cpu_ddr_awid),
+      .cpu_awaddr(cpu_ddr_awaddr),
+      .cpu_awlen(cpu_ddr_awlen),
+      .cpu_awsize(cpu_ddr_awsize),
+      .cpu_awburst(cpu_ddr_awburst),
+      .cpu_awlock(cpu_ddr_awlock),
+      .cpu_awcache(cpu_ddr_awcache),
+      .cpu_awprot(cpu_ddr_awprot),
+      .cpu_awqos(cpu_ddr_awqos),
+      .cpu_awvalid(cpu_ddr_awvalid),
+      .cpu_awready(cpu_ddr_awready),
+      .cpu_wdata(cpu_ddr_wdata),
+      .cpu_wstrb(cpu_ddr_wstrb),
+      .cpu_wlast(cpu_ddr_wlast),
+      .cpu_wvalid(cpu_ddr_wvalid),
+      .cpu_wready(cpu_ddr_wready),
+      .cpu_bid(cpu_ddr_bid),
+      .cpu_bresp(cpu_ddr_bresp),
+      .cpu_bvalid(cpu_ddr_bvalid),
+      .cpu_bready(cpu_ddr_bready),
+      .cpu_arid(cpu_ddr_arid),
+      .cpu_araddr(cpu_ddr_araddr),
+      .cpu_arlen(cpu_ddr_arlen),
+      .cpu_arsize(cpu_ddr_arsize),
+      .cpu_arburst(cpu_ddr_arburst),
+      .cpu_arlock(cpu_ddr_arlock),
+      .cpu_arcache(cpu_ddr_arcache),
+      .cpu_arprot(cpu_ddr_arprot),
+      .cpu_arqos(cpu_ddr_arqos),
+      .cpu_arvalid(cpu_ddr_arvalid),
+      .cpu_arready(cpu_ddr_arready),
+      .cpu_rid(cpu_ddr_rid),
+      .cpu_rdata(cpu_ddr_rdata),
+      .cpu_rresp(cpu_ddr_rresp),
+      .cpu_rlast(cpu_ddr_rlast),
+      .cpu_rvalid(cpu_ddr_rvalid),
+      .cpu_rready(cpu_ddr_rready),
+      .compat_awid(compat_awid),
+      .compat_awaddr(compat_awaddr),
+      .compat_awlen(compat_awlen),
+      .compat_awsize(compat_awsize),
+      .compat_awburst(compat_awburst),
+      .compat_awlock(compat_awlock),
+      .compat_awcache(compat_awcache),
+      .compat_awprot(compat_awprot),
+      .compat_awqos(compat_awqos),
+      .compat_awvalid(compat_awvalid),
+      .compat_awready(compat_awready),
+      .compat_wdata(compat_wdata),
+      .compat_wstrb(compat_wstrb),
+      .compat_wlast(compat_wlast),
+      .compat_wvalid(compat_wvalid),
+      .compat_wready(compat_wready),
+      .compat_bid(compat_bid),
+      .compat_bresp(compat_bresp),
+      .compat_bvalid(compat_bvalid),
+      .compat_bready(compat_bready),
+      .compat_arid(compat_arid),
+      .compat_araddr(compat_araddr),
+      .compat_arlen(compat_arlen),
+      .compat_arsize(compat_arsize),
+      .compat_arburst(compat_arburst),
+      .compat_arlock(compat_arlock),
+      .compat_arcache(compat_arcache),
+      .compat_arprot(compat_arprot),
+      .compat_arqos(compat_arqos),
+      .compat_arvalid(compat_arvalid),
+      .compat_arready(compat_arready),
+      .compat_rid(compat_rid),
+      .compat_rdata(compat_rdata),
+      .compat_rresp(compat_rresp),
+      .compat_rlast(compat_rlast),
+      .compat_rvalid(compat_rvalid),
+      .compat_rready(compat_rready),
+      .ddr_awid(ddr_axi_awid_o),
+      .ddr_awaddr(ddr_axi_awaddr_o),
+      .ddr_awlen(ddr_axi_awlen_o),
+      .ddr_awsize(ddr_axi_awsize_o),
+      .ddr_awburst(ddr_axi_awburst_o),
+      .ddr_awlock(ddr_axi_awlock_o),
+      .ddr_awcache(ddr_axi_awcache_o),
+      .ddr_awprot(ddr_axi_awprot_o),
+      .ddr_awqos(ddr_axi_awqos_o),
+      .ddr_awvalid(ddr_axi_awvalid_o),
+      .ddr_awready(ddr_axi_awready_i),
+      .ddr_wdata(ddr_axi_wdata_o),
+      .ddr_wstrb(ddr_axi_wstrb_o),
+      .ddr_wlast(ddr_axi_wlast_o),
+      .ddr_wvalid(ddr_axi_wvalid_o),
+      .ddr_wready(ddr_axi_wready_i),
+      .ddr_bid(ddr_axi_bid_i),
+      .ddr_bresp(ddr_axi_bresp_i),
+      .ddr_bvalid(ddr_axi_bvalid_i),
+      .ddr_bready(ddr_axi_bready_o),
+      .ddr_arid(ddr_axi_arid_o),
+      .ddr_araddr(ddr_axi_araddr_o),
+      .ddr_arlen(ddr_axi_arlen_o),
+      .ddr_arsize(ddr_axi_arsize_o),
+      .ddr_arburst(ddr_axi_arburst_o),
+      .ddr_arlock(ddr_axi_arlock_o),
+      .ddr_arcache(ddr_axi_arcache_o),
+      .ddr_arprot(ddr_axi_arprot_o),
+      .ddr_arqos(ddr_axi_arqos_o),
+      .ddr_arvalid(ddr_axi_arvalid_o),
+      .ddr_arready(ddr_axi_arready_i),
+      .ddr_rid(ddr_axi_rid_i),
+      .ddr_rdata(ddr_axi_rdata_i),
+      .ddr_rresp(ddr_axi_rresp_i),
+      .ddr_rlast(ddr_axi_rlast_i),
+      .ddr_rvalid(ddr_axi_rvalid_i),
+      .ddr_rready(ddr_axi_rready_o)
     );
 
 endmodule

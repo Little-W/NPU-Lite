@@ -585,10 +585,10 @@ module tb_npu_single_core;
                         perf_matrix_scalar_cycles_q + 1'b1;
                 if (dut.u_task_scheduler.dma_active_q)
                     perf_dma_state_cycles_q[
-                        dut.u_engine_cluster.u_dma_engine.u_controller.state_q
+                        dut.u_engine_cluster.u_dma_engine.u_legacy.u_controller.state_q
                     ] <=
                         perf_dma_state_cycles_q[
-                            dut.u_engine_cluster.u_dma_engine.u_controller.state_q
+                            dut.u_engine_cluster.u_dma_engine.u_legacy.u_controller.state_q
                         ] + 1'b1;
                 if (dut.u_task_scheduler.complex_active_q)
                     perf_complex_state_cycles_q[
@@ -2782,7 +2782,7 @@ module tb_npu_single_core;
             dut.program_error_status, dut.program_submitted_count,
             dut.program_completed_count,
             dut.u_program_sequencer.outstanding_q,
-            dut.task_occupancy, dut.u_mif_system_path.u_axi_mif_master.state_q
+            dut.task_occupancy, dut.u_memory_path.u_mif_system_path.u_axi_mif_master.state_q
         );
         check(dut.program_done && !dut.program_busy && !dut.program_error,
               "static program did not finish successfully");

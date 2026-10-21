@@ -2,6 +2,7 @@
 // 任务请求/完成使用 package 载荷，避免顶层在各计算引擎间展开重复宽信号。
 module npu_single_core_engines #(
   parameter int unsigned MATRIX_PHYSICAL_PE_COUNT = 16,
+  parameter int DATA_W=64,AXI_ADDR_W=40,AXI_ID_W=7,
   parameter int unsigned L1_BYTES = 2 * 1024 * 1024,
   parameter int unsigned L1_BANKS = 16,
   parameter int unsigned BASE_MUL_ROWS = 16,
@@ -18,6 +19,44 @@ module npu_single_core_engines #(
   parameter bit COMPLEX_QWEN_NORM_ONLY_CONTROLLER = 1'b0,
   parameter int unsigned COMPLEX_RMS_A8_CACHE_DEPTH = 2048
 ) (
+  output logic [AXI_ID_W-1:0] m_axi_awid_o,
+  output logic [AXI_ADDR_W-1:0] m_axi_awaddr_o,
+  output logic [7:0] m_axi_awlen_o,
+  output logic [2:0] m_axi_awsize_o,
+  output logic [1:0] m_axi_awburst_o,
+  output logic  m_axi_awlock_o,
+  output logic [3:0] m_axi_awcache_o,
+  output logic [2:0] m_axi_awprot_o,
+  output logic [3:0] m_axi_awqos_o,
+  output logic  m_axi_awvalid_o,
+  input logic  m_axi_awready_i,
+  output logic [DATA_W-1:0] m_axi_wdata_o,
+  output logic [DATA_W/8-1:0] m_axi_wstrb_o,
+  output logic  m_axi_wlast_o,
+  output logic  m_axi_wvalid_o,
+  input logic  m_axi_wready_i,
+  input logic [AXI_ID_W-1:0] m_axi_bid_i,
+  input logic [1:0] m_axi_bresp_i,
+  input logic  m_axi_bvalid_i,
+  output logic  m_axi_bready_o,
+  output logic [AXI_ID_W-1:0] m_axi_arid_o,
+  output logic [AXI_ADDR_W-1:0] m_axi_araddr_o,
+  output logic [7:0] m_axi_arlen_o,
+  output logic [2:0] m_axi_arsize_o,
+  output logic [1:0] m_axi_arburst_o,
+  output logic  m_axi_arlock_o,
+  output logic [3:0] m_axi_arcache_o,
+  output logic [2:0] m_axi_arprot_o,
+  output logic [3:0] m_axi_arqos_o,
+  output logic  m_axi_arvalid_o,
+  input logic  m_axi_arready_i,
+  input logic [AXI_ID_W-1:0] m_axi_rid_i,
+  input logic [DATA_W-1:0] m_axi_rdata_i,
+  input logic [1:0] m_axi_rresp_i,
+  input logic  m_axi_rlast_i,
+  input logic  m_axi_rvalid_i,
+  output logic  m_axi_rready_o,
+  input logic [47:0] addr_base_i,addr_limit_i,
   input logic clk_i,
   input logic reset_n,
   input logic hazard_reset_n_i,
@@ -84,6 +123,19 @@ module npu_single_core_engines #(
   output logic [47:0] external_dma_fault_addr_o
 );
   import npu_engine_pkg::*;
+  logic wide_read_valid,wide_read_ready,wide_read_rsp_valid,wide_read_rsp_ready;
+  logic wide_write_valid,wide_write_ready,wide_write_rsp_valid,wide_write_rsp_ready;
+  logic [20:0] wide_read_addr,wide_write_addr;
+  logic [DATA_W-1:0] wide_read_rsp_data,wide_write_data;
+  logic [DATA_W/8-1:0] wide_write_strb;
+  logic [2:0] wide_read_rsp_status,wide_write_rsp_status;
+  logic wide_write_pending;
+  logic [11:0] dma_command_id_q;
+  always_ff @(posedge clk_i or negedge reset_n)
+    if(!reset_n)dma_command_id_q<=0;
+    else if(engine_task_i[0].valid && engine_task_ready_o[0])
+      dma_command_id_q<=engine_task_i[0].command_id;
+  assign engine_done_o[0].command_id=dma_command_id_q;
 
   logic dma_l1_req_valid, dma_l1_req_ready, dma_l1_req_write;
   logic [20:0] dma_l1_req_addr;
@@ -177,7 +229,62 @@ module npu_single_core_engines #(
     .recent_write_strb_o(recent_write_wstrb)
   );
 
-  npu_dma_engine u_dma_engine (
+  npu_dma_dispatch #(.DATA_W(DATA_W),.AXI_ADDR_W(AXI_ADDR_W),
+    .AXI_ID_W(AXI_ID_W),.L1_BYTES(L1_BYTES)) u_dma_engine (
+    .addr_base_i,.addr_limit_i,
+    .wide_read_valid_o(wide_read_valid),
+    .wide_read_ready_i(wide_read_ready),
+    .wide_read_addr_o(wide_read_addr),
+    .wide_read_rsp_valid_i(wide_read_rsp_valid),
+    .wide_read_rsp_ready_o(wide_read_rsp_ready),
+    .wide_read_rsp_data_i(wide_read_rsp_data),
+    .wide_read_rsp_status_i(wide_read_rsp_status),
+    .wide_write_valid_o(wide_write_valid),
+    .wide_write_ready_i(wide_write_ready),
+    .wide_write_addr_o(wide_write_addr),
+    .wide_write_data_o(wide_write_data),
+    .wide_write_strb_o(wide_write_strb),
+    .wide_write_rsp_valid_i(wide_write_rsp_valid),
+    .wide_write_rsp_ready_o(wide_write_rsp_ready),
+    .wide_write_rsp_status_i(wide_write_rsp_status),
+    .m_axi_awid_o,
+    .m_axi_awaddr_o,
+    .m_axi_awlen_o,
+    .m_axi_awsize_o,
+    .m_axi_awburst_o,
+    .m_axi_awlock_o,
+    .m_axi_awcache_o,
+    .m_axi_awprot_o,
+    .m_axi_awqos_o,
+    .m_axi_awvalid_o,
+    .m_axi_awready_i,
+    .m_axi_wdata_o,
+    .m_axi_wstrb_o,
+    .m_axi_wlast_o,
+    .m_axi_wvalid_o,
+    .m_axi_wready_i,
+    .m_axi_bid_i,
+    .m_axi_bresp_i,
+    .m_axi_bvalid_i,
+    .m_axi_bready_o,
+    .m_axi_arid_o,
+    .m_axi_araddr_o,
+    .m_axi_arlen_o,
+    .m_axi_arsize_o,
+    .m_axi_arburst_o,
+    .m_axi_arlock_o,
+    .m_axi_arcache_o,
+    .m_axi_arprot_o,
+    .m_axi_arqos_o,
+    .m_axi_arvalid_o,
+    .m_axi_arready_i,
+    .m_axi_rid_i,
+    .m_axi_rdata_i,
+    .m_axi_rresp_i,
+    .m_axi_rlast_i,
+    .m_axi_rvalid_i,
+    .m_axi_rready_o,
+
     .clk_i, .reset_n,
     .task_valid_i(engine_task_i[0].valid), .task_ready_o(engine_task_ready_o[0]),
     .opcode_i(engine_task_i[0].opcode), .command_id_i(engine_task_i[0].command_id),
@@ -263,9 +370,9 @@ module npu_single_core_engines #(
     .protocol_error_clear_i(interface_error_clear_i), .bypass_clear_i(1'b0),
     .external_write_valid_i(recent_write_valid), .external_write_addr_i(recent_write_addr),
     .external_write_byte_mask_i(recent_write_wstrb),
-    .external_write_hazard_valid_i(external_write_hazard_valid),
+    .external_write_hazard_valid_i(external_write_hazard_valid || wide_write_pending),
     .external_write_hazard_addr_i(external_write_hazard_addr),
-    .external_write_hazard_all_i(external_write_hazard_all),
+    .external_write_hazard_all_i(external_write_hazard_all || wide_write_pending),
     .bypass_hit_count_o(), .vector_l1_count_o(), .l1_outstanding_o(),
     .bypass_occupancy_o(), .protocol_error_o(mv_protocol_error),
     .matrix_pe_grant_count_o(),
@@ -291,7 +398,7 @@ module npu_single_core_engines #(
   ) u_complex_engine (
     .numeric_event_o(complex_numeric_event_o),
     .write_intent_o(complex_write_intent), .write_intent_addr_o(complex_write_intent_addr),
-    .external_write_hazard_i((|l1_write_pending[3:0]) || l1_write_pending[5] ||
+    .external_write_hazard_i(wide_write_pending || (|l1_write_pending[3:0]) || l1_write_pending[5] ||
       panel_write_pending || (fe_req_valid_i && fe_req_write_i) ||
       dma_copy_l1_req_valid || (dma_l1_req_valid && dma_l1_req_write) ||
       (|(mv_l1_req_valid & mv_l1_req_write))),
@@ -319,8 +426,25 @@ module npu_single_core_engines #(
 
   npu_l1_client_fabric #(
     .L1_BYTES(L1_BYTES), .L1_BANKS(L1_BANKS),
+    .NATIVE_DMA_ENABLE(1),.NATIVE_DATA_W(DATA_W),
     .MATRIX_W4A8_ONLY(MATRIX_W4A8_ONLY)
   ) u_l1_fabric (
+    .wide_read_valid_i(wide_read_valid),
+    .wide_read_ready_o(wide_read_ready),
+    .wide_read_addr_i(wide_read_addr),
+    .wide_read_rsp_valid_o(wide_read_rsp_valid),
+    .wide_read_rsp_ready_i(wide_read_rsp_ready),
+    .wide_read_rsp_data_o(wide_read_rsp_data),
+    .wide_read_rsp_status_o(wide_read_rsp_status),
+    .wide_write_valid_i(wide_write_valid),
+    .wide_write_ready_o(wide_write_ready),
+    .wide_write_addr_i(wide_write_addr),
+    .wide_write_data_i(wide_write_data),
+    .wide_write_strb_i(wide_write_strb),
+    .wide_write_rsp_valid_o(wide_write_rsp_valid),
+    .wide_write_rsp_ready_i(wide_write_rsp_ready),
+    .wide_write_rsp_status_o(wide_write_rsp_status),
+    .wide_write_pending_o(wide_write_pending),
     .clk_i, .reset_n,
     .fe_req_valid_i, .fe_req_ready_o, .fe_req_write_i, .fe_req_addr_i,
     .fe_req_wdata_i, .fe_req_wstrb_i,

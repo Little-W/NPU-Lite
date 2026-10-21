@@ -175,3 +175,58 @@ $$
 先固定并通过新的 tile 算术、部分和双缓冲及 十六列 group 缩放；再验证整行动态输出 scale；随后统一 CPU/CModel 的归约顺序和编译器命令，完成真实历史的模型输出对照。只有这些数值检查通过，才启用宽 DMA、分 bank 分配和跨单元重叠调度。每一阶段都保持真实物理 MAC、供数等待、输出等待与有效 byte 的独立计数，不用峰值倒算得到“实测”周期。
 
 上述 128 PE 的整核接入、L1 供数扩展、十六列缩放与 512-bit 搬运仍为待实现结构。本轮已经提交的是第 2～3 节的十六 PE、2 MiB L1、返回流水和前取窗口，以及独立可配置的 FP16 公共字组件；二者必须明确区分。
+
+## 10 可配置原生外存数据宽度
+
+### 10.1 参数与 CPU 边界
+
+`npu_single_core_top.AXI_M_DATA_W` 可选 64、128、256，通用独立核默认 64。SoC 通过 `NPU_AXI_DATA_WIDTH` 传入该参数，VU13P 默认 256；`SYSTEM_AXI_DATA_WIDTH` 独立确定 DDR 主干拍宽，默认 256。CPU 的 XLEN、数据缓存、片上存储器及 MMIO 均保持 64 bit。SoC 的原生 NPU DDR 访问经过宽仲裁器；只有片上兼容目标经过窄宽转换。CPU/通用 DMA 的 DDR 请求从 64 bit 转入宽主干。
+
+| NPU 拍宽 | 每拍 byte | ARSIZE/AWSIZE | WSTRB 位数 | 200 MHz 单方向原始带宽 | 每个指令返回拍可含 cmd128 数量 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 64 bit | 8 | 3 | 8 | 1.6 GB/s | 1/2 |
+| 128 bit | 16 | 4 | 16 | 3.2 GB/s | 1 |
+| 256 bit | 32 | 5 | 32 | 6.4 GB/s | 2 |
+
+地址仍以 byte 为单位，AxLEN 表示物理拍数减一。宽数据不得截成单个 64-bit 字进入 DMA 主数据流水。内部请求/响应使用 `npu_memory_bus_pkg` 成组表示，数据最大容量为 256 bit；配置较小时未使用高位补零，实际接口及有效 strobe 宽度由参数确定。外部 DDR ID 扩展为 9 bit，以保留 CPU/NPU 返回归属；板级 IP 不得直接截断该高位。
+
+### 10.2 DMA 与多 bank L1
+
+通用 COPY_1D 和连续内层的 COPY_ND 可以选择原生宽 DMA；采用相同 INT8/INT16/INT32 数据类型、无类型转换、原生拍对齐的起点。二维任务每行独立处理，行间 stride 必须满足原生对齐；尾部通过 WSTRB 保留邻接字节。选择条件同时检查描述符版本、数据类型、shape、stride、区域容量、保留位及重叠。未满足条件的任务仍交给通用 DMA 控制器，保留转换、索引、非对齐和其他指令功能。快速路径选择不增加模型专用规则。
+
+内层连续地址按 dtype 的 byte 大小推进；inline COPY 将该维 stride 留零，不能因此退回窄通路。
+
+每个宽 L1 拍展开为 1/2/4 个独立 64-bit bank 请求，各 lane 使用标准小 FIFO，并按同一组收齐响应。读与写分别拥有这些客户端，允许 DDR→DDR、L1→L1 及计算期间的预取与写回重叠。多个组可以同时在途；不能在每次收齐返回后才启动下一组。L1 仍为多 bank 1R1W BRAM，不使用真多端口 RAM。宽写尚未完成时，Matrix 与 Complex 的缓存失效条件包含全部宽写，不能只跟踪最低一个 64-bit 字。
+
+读窗口、数据 FIFO、AW 地址、W 数据及 B 确认独立推进。每个 burst 同时受任务的 burst 上限和 4 KiB 边界限制；outstanding 信用受任务配置与实际队列容量共同限制。完成结果为保持电平，直到上层接收；发生错误后排空已经发出的总线事务。物理读取尾拍的全部 byte 都参加权限检查，即使最后几个 byte 不属于有效 payload。
+
+### 10.3 描述符与指令读取
+
+程序指令仍为 cmd128。64 bit 两拍组装一条，128 bit 一拍一条，256 bit 一拍两条。双 bank 的标准同步 RAM 同时写入两条指令和各自序号，执行侧保序读取。宽 fetch 减少物理读拍，但 CPU 命令端口及现有调度发射协议仍为 64-bit 的低/高半握手，不能把输入带宽提升直接当作两条指令每拍执行。
+
+描述符及兼容访问仍可以按 64-bit 字消费，宽适配器将相邻字合并为原生读拍，再保序返回。程序与描述符的首尾物理读范围必须落在已授权区域内；程序按 16-byte 指令对齐，256-bit 首尾允许读取的存储区域需覆盖向 32 byte 对齐后的完整物理拍。编译器分配区应保留相应填充，不允许通过越权读取补齐尾拍。
+
+`M_AXI_ADDR_LIMIT` 的既有 CSR/驱动合同保持为“最后一个可访问 64-bit 字的首地址”，要求 8-byte 对齐。内部原生 master 则检查包含最后一个 byte 的物理范围，因此在 CSR 边界转换为 `limit | 7`。这使原有 `arena_base + arena_bytes - 8` 设置继续有效，而不是把它误当成最后一个允许 byte。没有改动 CPU 寄存器 ABI，也没有放宽到任意 32-byte 区域。
+
+### 10.4 配置和验证入口
+
+在工程根目录可使用：
+
+```bash
+make -C soc sim-smoke-ddr NPU_AXI_DATA_WIDTH=256 SYSTEM_AXI_DATA_WIDTH=256
+make -C soc sim-smoke-ddr NPU_AXI_DATA_WIDTH=128 SYSTEM_AXI_DATA_WIDTH=256
+make -C soc sim-smoke-ddr NPU_AXI_DATA_WIDTH=64 SYSTEM_AXI_DATA_WIDTH=256
+make -C rtl/memory native-width-test native-fetch-test BUILD_JOBS=32
+make -C rtl/memory native-dma-test native-ddr-fabric-test native-dma-dpi-test BUILD_JOBS=32
+make -C rtl/memory native-dma-dispatch-test BUILD_JOBS=32
+```
+
+上述构建与仿真按工作约定在远端执行。更改位宽会改变生成的仿真器，比较时必须采用不同构建目录，不能在旧进程运行期间覆盖其可执行文件。OOC 通过 `NPU_OOC_AXI_DATA_W=64/128/256` 在综合前选择原生端口宽度；默认 256，约束仍为 5 ns。
+
+DDR 仿真采用 16 GiB 总容量、两个独立 bank/row 状态集合及 256-byte 交错，仍只经一条系统 AXI 端口。它是协议和延时模型，不能代替实际板卡 DDR 控制器的带宽测量。统计请求 byte 使用 AxLEN 与 AxSIZE，统计物理占用 byte 使用实际数据宽度；不再统一乘以 8。`mif_*` 调试计数只描述指令、描述符和兼容子通路；整核访存使用 `npu_axi_*`，不能将控制子通路空闲直接当成整个 DDR 空闲。组件功能、SoC 数值、OOC 时序及整轮聊天速度需要分别验证，不能用一项代替其他项。
+
+### 10.5 软件与 CModel 的适用范围
+
+位宽改变不修改模型数值格式、byte 地址或 cmd128 编码；现有按 64-byte 或 256-byte 对齐的分配能够覆盖三种物理拍宽。动态参数和权重仍由编译器分配，硬件不会根据模型名称决定布局。需要在较窄系统端口上运行更宽 NPU 时，可以使用同一宽度边界，但持续吞吐上限取实际系统端口容量，不能继续使用 NPU 侧峰值。
+
+CPU 功能参考和 CModel 的数学计算不因外存拍宽改变。现有 CModel 中的 DMA 周期估算仍包含原 64-bit 外存参数，尚不能当作新宽总线的性能结果。它需要按原生 burst、实际 outstanding、L1 bank 竞争和 DMA/计算重叠重新核对；不能简单将估算周期除以四而报告模型速度。当前的宽总线能力通过 RTL 组件与真实 CPU 启动的 SoC 测试验证，整模型性能须另行测量。

@@ -435,3 +435,29 @@ DDR 模型增加可选双通道的独立 bank/row 计时，按 256-byte 区间�
 新增独立读写仲裁器与 SoC DDR 宽互连：CPU/通用 DMA 仍为 64 bit，NPU 端口可选 64/128/256 bit，DDR 侧为 256 bit。源编号附在 AXI ID 高位，R/B 按 ID 返回；AW 的接受顺序通过小 FIFO 保持 W 数据顺序，读地址与写地址分别仲裁。相同宽度直接连接，不增加串行宽度转换。异宽采用带 MIT 许可证的 verilog-axi 三个原始文件，固定上游提交 516bd5dadc3365b7f9e225d2af8fe0b8d804fe53。
 
 远端 native_ddr_fabric.log 三种 NPU 宽度均通过 CPU64_WIDE_FABRIC_PASS 与 DMA_NATIVE_WIDTH_ALL_PASS。CPU 同时完成 32 个读字、一个非 32-byte 对齐的 64-bit byte-strobe 写与读回；DMA 检查所有高位和非整拍尾部。256-bit DDR DPI 回归也通过。该结果仅证明独立互连组件，不代表真实 SoC 顶层已经接入或整体模型吞吐达标。
+
+### 原生宽 DMA 与 fetch 接入整核及 SoC
+
+`AXI_M_DATA_W` 在独立核支持 64/128/256；SoC 的 `NPU_AXI_DATA_WIDTH` 和 `SYSTEM_AXI_DATA_WIDTH` 分别控制 NPU 主端与 DDR 主干，默认均为 256。CPU、片上存储和 MMIO 保持 64 bit。原生 DDR 请求直接进入宽互连，片上目标经宽度转换后进入原 64-bit 互连。DDR 仿真移入 SoC 存储子模块，使用 16 GiB 总容量、双通道 bank/row 状态，AXI ID 保留到 9 bit。此前的 XC7K325 板级入口显式保持 64 bit，并同步保留 9-bit 返回 ID；本项没有完成该旧板卡的硬件部署验证。
+
+整核存储交互拆入 `npu_core_memory_path`，内部成组信号使用 `npu_memory_bus_pkg`。NPU 顶层为 956 行非空非注释代码，新存储子模块约 400 行，计算集群 466 行，SoC 存储子模块 614 行；不再在顶层展开全部兼容/原生仲裁。L1 在原七类客户端外，为宽 DMA 读、写各提供 1/2/4 个 bank 客户端；未完成的宽写同时进入 Matrix/Complex 缓存失效条件。DDR→DDR 没有 L1 请求时，其 AXI 握手也进入进展和看门狗统计，不能被误判为停止推进。
+
+COPY_1D 和连续内层的 COPY_ND 在满足描述符合同及原生对齐时进入宽 DMA；其他指令继续用原通用控制器。新增按任务 burst/outstanding 配置限流、三行 COPY_ND、错误排空和完成保持测试。尾拍权限检查覆盖实际读取的全部 byte；初始越界时报告正确的源或目的地址。宽写和读请求独立推进，没有因 B 确认而串行化全部搬运。
+
+两项整合问题由真实 SoC 核验发现。第一，旧 CSR 上限是最后一个 64-bit 字的首地址，原生 master 的 byte 检查必须在 CSR 边界用 `limit | 7` 转换；未改驱动和已导出程序。第二，inline COPY 的内层 stride 为零，表示固定连续内层，旧快速选择条件要求显式 dtype byte stride，导致全部退回旧路径。现接受零值和显式连续值，并要求 SoC smoke 统计实际选择的宽 DMA 任务数，不能只凭引脚位宽宣称已使用宽搬运。两份负向日志为 `native_soc_smoke_debug.log`、`native_soc_smoke_final.log`。
+
+远端最终 `native_soc_smoke_inline_retry.log` 按 256/128/64-bit NPU、固定 256-bit 系统依次通过：**305312 / 312161 / 305483** 周期，均为 8 条已接收命令、4 项 DMA 完成、1 项矩阵完成，且 **3 项 COPY 实际进入原生宽 DMA**。CPU 通用 DMA 和 256 个矩阵结果逐项核对通过，DDR timing 开启，仿真时钟为 200 MHz。这是小模型功能测试；CPU 准备和控制占比较大，不能把其周期变化当作大模型速度比例。
+
+`native_width_final_regression.log` 中三宽 MIF、三宽完整 fetch、三宽连续搬运、三宽 CPU64 并发互连、256-bit 真正 DPI 及三宽描述符入口全部通过；覆盖 burst=4/outstanding=1、非法描述符回退和错误后排空。零内层 stride 另经 `native_dma_dispatch_inline_retry.log` 的三宽测试通过。相同 1032 条指令的物理读拍仍为 **2064/1032/516**，256-bit 有 **516 次双指令同拍写入**。现有调度入口仍逐条执行。
+
+独立构建目录带 NPU/系统位宽后缀，避免不同配置并行构建覆盖正在运行的可执行文件。OOC 以 `NPU_OOC_AXI_DATA_W` 在综合前选择宽度，默认 256，仍为 5 ns；恢复检查点时检查实际端口位宽。配置 Tcl 检查通过。为使严格的 Verilator 支持 256→64 转换，第三方写适配器两个不会执行的 EXPAND 分支中的零次 replication 改为至少一次，实际执行分支不变，差异已在第三方说明中记录。
+
+远端本轮临时目录触及用户磁盘配额，造成部分 makefile 空文件及 Clang 输出失败。这不是 RTL 功能结论；仅删除本次已结束实验的 `.o/.a/.gch` 中间产物，保留源码、报告、模型和正在运行的真实前缀仿真，再用新目录重跑通过。
+
+旧 64-bit 源版本的整核 OOC 已得到布线结果：setup **−0.936 ns**、hold **−1.531 ns**，不能报告 200 MHz 通过。L1 仍为 512 RAMB36、无 L1 LUT RAM；整核其他存储有分布式 RAM。该结果不属于本次新宽接口版本。新版本需要独立 OOC；本节的功能通过不能替代物理时序或整模型 10 tokens/s 验收。
+
+宽 L1 返回增加严重度合并测试：同组第一条 lane 返回不可纠正 ECC、后续 lane 返回已纠正 ECC，结果必须保持失败，不能被后者覆盖。`native_dma_dispatch_ecc.log` 三宽均通过，任务返回 `L1_ECC_UNCORRECTABLE`。调试探针也改为读取新同步指令 RAM 的 `command_read_q`，不再引用已删除的旧数组；完整 chat 顶层 lint 通过。
+
+`native_ddr_cross_width_final.log` 完成 NPU 与系统拍宽各取 64/128/256 的 **九种组合**，每种均有 CPU64 并发核对及 `DMA_NATIVE_WIDTH_ALL_PASS`，包括系统窄于 NPU 的转换。系统较窄时吞吐受其实际容量限制，不要求 NPU 侧仍连续每拍接受宽数据；逐 byte 数值、尾部保留、错误和并发检查保持不变。
+
+为确认提交可以独立编译，从 Git 暂存区导出仅含必要 RTL/Tcl/仿真源码的冻结输入，压缩约 1.24 MB，保留 SHA-256。该输入的 SoC 顶层 lint 通过；另启动该冻结输入的 SoC smoke 和 256-bit、5 ns、VU13P 的 OOC，报告目录分别为 `/tmp/npu_axi_width_20261022/indexed_smoke256`、`/tmp/npu_axi_width_20261022/ooc256`，日志为 `native_indexed_smoke.log`、`native256_ooc.log`。生产源码仍直接同步到远端当前工程，没有新增工程内 remote_sync 副本。

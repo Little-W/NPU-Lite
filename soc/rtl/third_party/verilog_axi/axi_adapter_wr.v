@@ -355,7 +355,7 @@ always @* begin
         endcase
     end else if (EXPAND) begin
         // master output is wider; merge writes
-        m_axi_wdata_int = {(M_WORD_WIDTH/S_WORD_WIDTH){s_axi_wdata}};
+        m_axi_wdata_int = {(EXPAND ? M_WORD_WIDTH/S_WORD_WIDTH : 1){s_axi_wdata}};
         m_axi_wstrb_int = s_axi_wstrb;
         m_axi_wlast_int = s_axi_wlast;
         m_axi_wuser_int = s_axi_wuser;
@@ -413,7 +413,7 @@ always @* begin
                 s_axi_wready_next = m_axi_wready_int_early;
 
                 if (s_axi_wready && s_axi_wvalid) begin
-                    m_axi_wdata_int = {(M_WORD_WIDTH/S_WORD_WIDTH){s_axi_wdata}};
+                    m_axi_wdata_int = {(EXPAND ? M_WORD_WIDTH/S_WORD_WIDTH : 1){s_axi_wdata}};
                     m_axi_wstrb_int = s_axi_wstrb << (addr_reg[M_ADDR_BIT_OFFSET-1:S_ADDR_BIT_OFFSET] * S_STRB_WIDTH);
                     m_axi_wlast_int = s_axi_wlast;
                     m_axi_wuser_int = s_axi_wuser;

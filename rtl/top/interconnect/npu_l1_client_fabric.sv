@@ -3,8 +3,20 @@
 module npu_l1_client_fabric #(
     parameter int unsigned L1_BYTES = 2 * 1024 * 1024,
     parameter int unsigned L1_BANKS = 16,
-    parameter bit MATRIX_W4A8_ONLY = 1'b0
+    parameter bit MATRIX_W4A8_ONLY = 1'b0,
+    parameter bit NATIVE_DMA_ENABLE = 1'b0,
+    parameter int NATIVE_DATA_W = 64
 ) (
+  input logic wide_read_valid_i,output logic wide_read_ready_o,
+  input logic [20:0] wide_read_addr_i,
+  output logic wide_read_rsp_valid_o,input logic wide_read_rsp_ready_i,
+  output logic [NATIVE_DATA_W-1:0] wide_read_rsp_data_o,output logic [2:0] wide_read_rsp_status_o,
+  input logic wide_write_valid_i,output logic wide_write_ready_o,
+  input logic [20:0] wide_write_addr_i,input logic [NATIVE_DATA_W-1:0] wide_write_data_i,
+  input logic [NATIVE_DATA_W/8-1:0] wide_write_strb_i,
+  output logic wide_write_rsp_valid_o,input logic wide_write_rsp_ready_i,
+  output logic [2:0] wide_write_rsp_status_o,
+    output logic wide_write_pending_o,
     input logic clk_i,
     input logic reset_n,
     input logic fe_req_valid_i,
@@ -84,7 +96,11 @@ module npu_l1_client_fabric #(
     output logic l1_idle_o,
     output logic any_req_fire_o
 );
-    localparam int unsigned CLIENTS = 7;
+    localparam int unsigned LANES = NATIVE_DATA_W/64;
+    localparam int unsigned CLIENTS = 7 + (NATIVE_DMA_ENABLE ? 2*LANES : 0);
+    logic [CLIENTS-1:0] write_pending;
+    logic memory_idle;
+    logic [1:0] wide_idle;
     logic [CLIENTS-1:0] req_valid, req_ready, req_write, rsp_valid, rsp_ready;
     logic [CLIENTS*21-1:0] req_addr;
     logic [CLIENTS*64-1:0] req_wdata, rsp_rdata;
@@ -92,11 +108,11 @@ module npu_l1_client_fabric #(
     logic [CLIENTS*3-1:0] rsp_status;
 
     // 客户端编号固定为 FE、DMA、矩阵/向量双端口、Complex、DMA copy、Complex 写回。
-    assign req_valid = {complex_write_req_valid_i, dma_copy_req_valid_i,
+    assign req_valid[0+:7] = {complex_write_req_valid_i, dma_copy_req_valid_i,
         complex_req_valid_i, mv_req_valid_i, dma_req_valid_i, fe_req_valid_i};
-    assign req_write = {1'b1, 1'b1, complex_req_write_i, mv_req_write_i,
+    assign req_write[0+:7] = {1'b1, 1'b1, complex_req_write_i, mv_req_write_i,
         dma_req_write_i, fe_req_write_i};
-    assign req_addr = {
+    assign req_addr[0+:7*21] = {
         complex_write_req_addr_i,
         dma_copy_req_addr_i,
         complex_req_addr_i,
@@ -105,11 +121,11 @@ module npu_l1_client_fabric #(
         dma_req_addr_i,
         fe_req_addr_i
     };
-    assign req_wdata = {complex_write_req_wdata_i, dma_copy_req_wdata_i,
+    assign req_wdata[0+:7*64] = {complex_write_req_wdata_i, dma_copy_req_wdata_i,
         complex_req_wdata_i, mv_req_wdata_i, dma_req_wdata_i, fe_req_wdata_i};
-    assign req_wstrb = {complex_write_req_wstrb_i, dma_copy_req_wstrb_i,
+    assign req_wstrb[0+:7*8] = {complex_write_req_wstrb_i, dma_copy_req_wstrb_i,
         complex_req_wstrb_i, mv_req_wstrb_i, dma_req_wstrb_i, fe_req_wstrb_i};
-    assign rsp_ready = {complex_write_rsp_ready_i, dma_copy_rsp_ready_i,
+    assign rsp_ready[0+:7] = {complex_write_rsp_ready_i, dma_copy_rsp_ready_i,
         complex_rsp_ready_i, mv_rsp_ready_i, dma_rsp_ready_i, fe_rsp_ready_i};
 
     assign fe_req_ready_o = req_ready[0];
@@ -136,6 +152,70 @@ module npu_l1_client_fabric #(
     assign complex_write_rsp_status_o = rsp_status[6*3 +: 3];
     assign any_req_fire_o = |(req_valid & req_ready);
 
+    assign write_pending_o=write_pending[6:0];
+    assign l1_idle_o=memory_idle && (&wide_idle);
+    if(NATIVE_DMA_ENABLE)begin:g_native_dma
+      npu_l1_wide_port #(.DATA_W(NATIVE_DATA_W),.L1_BYTES(L1_BYTES)) u_read(
+        .clk_i(clk_i),
+        .reset_n(reset_n),
+        .req_valid_i(wide_read_valid_i),
+        .req_ready_o(wide_read_ready_o),
+        .req_write_i(1'b0),
+        .req_addr_i(wide_read_addr_i),
+        .req_wdata_i({NATIVE_DATA_W{1'b0}}),
+        .req_wstrb_i({(NATIVE_DATA_W/8){1'b0}}),
+        .rsp_valid_o(wide_read_rsp_valid_o),
+        .rsp_ready_i(wide_read_rsp_ready_i),
+        .rsp_rdata_o(wide_read_rsp_data_o),
+        .rsp_status_o(wide_read_rsp_status_o),
+        .idle_o(wide_idle[0]),
+        .lane_req_valid_o(req_valid[(7+0*LANES)*1 +: LANES]),
+        .lane_req_ready_i(req_ready[(7+0*LANES)*1 +: LANES]),
+        .lane_req_write_o(req_write[(7+0*LANES)*1 +: LANES]),
+        .lane_req_addr_o(req_addr[(7+0*LANES)*21 +: LANES*21]),
+        .lane_req_wdata_o(req_wdata[(7+0*LANES)*64 +: LANES*64]),
+        .lane_req_wstrb_o(req_wstrb[(7+0*LANES)*8 +: LANES*8]),
+        .lane_rsp_valid_i(rsp_valid[(7+0*LANES)*1 +: LANES]),
+        .lane_rsp_ready_o(rsp_ready[(7+0*LANES)*1 +: LANES]),
+        .lane_rsp_rdata_i(rsp_rdata[(7+0*LANES)*64 +: LANES*64]),
+        .lane_rsp_status_i(rsp_status[(7+0*LANES)*3 +: LANES*3])
+      );
+      npu_l1_wide_port #(.DATA_W(NATIVE_DATA_W),.L1_BYTES(L1_BYTES)) u_write(
+        .clk_i(clk_i),
+        .reset_n(reset_n),
+        .req_valid_i(wide_write_valid_i),
+        .req_ready_o(wide_write_ready_o),
+        .req_write_i(1'b1),
+        .req_addr_i(wide_write_addr_i),
+        .req_wdata_i(wide_write_data_i),
+        .req_wstrb_i(wide_write_strb_i),
+        .rsp_valid_o(wide_write_rsp_valid_o),
+        .rsp_ready_i(wide_write_rsp_ready_i),
+        .rsp_rdata_o(),
+        .rsp_status_o(wide_write_rsp_status_o),
+        .idle_o(wide_idle[1]),
+        .lane_req_valid_o(req_valid[(7+1*LANES)*1 +: LANES]),
+        .lane_req_ready_i(req_ready[(7+1*LANES)*1 +: LANES]),
+        .lane_req_write_o(req_write[(7+1*LANES)*1 +: LANES]),
+        .lane_req_addr_o(req_addr[(7+1*LANES)*21 +: LANES*21]),
+        .lane_req_wdata_o(req_wdata[(7+1*LANES)*64 +: LANES*64]),
+        .lane_req_wstrb_o(req_wstrb[(7+1*LANES)*8 +: LANES*8]),
+        .lane_rsp_valid_i(rsp_valid[(7+1*LANES)*1 +: LANES]),
+        .lane_rsp_ready_o(rsp_ready[(7+1*LANES)*1 +: LANES]),
+        .lane_rsp_rdata_i(rsp_rdata[(7+1*LANES)*64 +: LANES*64]),
+        .lane_rsp_status_i(rsp_status[(7+1*LANES)*3 +: LANES*3])
+      );
+      assign wide_write_pending_o=wide_write_valid_i || !wide_idle[1] ||
+        (|write_pending[7+LANES+:LANES]);
+    end else begin:g_no_native_dma
+      assign wide_idle=2'b11;
+      assign wide_write_pending_o=1'b0;
+      assign wide_read_ready_o=1'b0;assign wide_write_ready_o=1'b0;
+      assign wide_read_rsp_valid_o=1'b0;assign wide_write_rsp_valid_o=1'b0;
+      assign wide_read_rsp_data_o='0;
+      assign wide_read_rsp_status_o='0;assign wide_write_rsp_status_o='0;
+    end
+
     npu_l1buf #(
         .CLIENTS(CLIENTS), .L1_BYTES(L1_BYTES), .BANKS(L1_BANKS),
         .PANEL_BC_64B_ALIGNED(MATRIX_W4A8_ONLY)
@@ -151,7 +231,7 @@ module npu_l1_client_fabric #(
         .panel_req_a_base_i, .panel_req_b_base_i, .panel_req_c_base_i,
         .panel_req_group_i, .panel_req_pair_i, .panel_req_wdata_i,
         .panel_rsp_valid_o, .panel_rsp_ready_i, .panel_rsp_rdata_o,
-        .panel_rsp_status_o, .write_pending_o, .panel_write_pending_o,
-        .l1_idle_o
+        .panel_rsp_status_o, .write_pending_o(write_pending), .panel_write_pending_o,
+        .l1_idle_o(memory_idle)
     );
 endmodule

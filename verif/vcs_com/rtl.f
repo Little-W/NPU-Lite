@@ -1,6 +1,7 @@
 /home/etc/FPGA/Transformer_NPU/verif/hdl/npu_axi_cmd_fifo_slave.sv
 
 /home/etc/FPGA/Transformer_NPU/rtl/npu_rtl_pkg.sv
+/home/etc/FPGA/Transformer_NPU/rtl/common/npu_memory_bus_pkg.sv
 /home/etc/FPGA/Transformer_NPU/rtl/engines/npu_engine_pkg.sv
 
 /home/etc/FPGA/Transformer_NPU/rtl/control/frontend/npu_cmd_fifo_payload_ram.sv
@@ -170,3 +171,13 @@
 /home/etc/FPGA/Transformer_NPU/rtl/top/interconnect/npu_matrix_write_hazard.sv
 /home/etc/FPGA/Transformer_NPU/rtl/top/interconnect/npu_l1_client_fabric.sv
 /home/etc/FPGA/Transformer_NPU/rtl/top/npu_single_core_top.sv
+
+/home/etc/FPGA/Transformer_NPU/rtl/common/npu_axi_pair_arbiter.sv
+/home/etc/FPGA/Transformer_NPU/rtl/common/npu_axi_region_router.sv
+/home/etc/FPGA/Transformer_NPU/rtl/memory/npu_mif_narrow_adapter.sv
+/home/etc/FPGA/Transformer_NPU/rtl/top/interconnect/npu_l1_wide_port.sv
+/home/etc/FPGA/Transformer_NPU/rtl/top/interconnect/npu_core_memory_path.sv
+/home/etc/FPGA/Transformer_NPU/rtl/engines/dma/descriptor/npu_dma_wide_decode.sv
+/home/etc/FPGA/Transformer_NPU/rtl/engines/dma/npu_dma_dispatch.sv
+/home/etc/FPGA/Transformer_NPU/rtl/engines/dma/streams/npu_dma_burst_copy.sv
+/home/etc/FPGA/Transformer_NPU/rtl/control/frontend/npu_program_command_store.sv

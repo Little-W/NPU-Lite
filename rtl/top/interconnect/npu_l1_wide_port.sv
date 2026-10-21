@@ -31,7 +31,6 @@ module npu_l1_wide_port #(
     logic [7:0] strobe;
   } lane_request_t;
   logic [LANES-1:0] input_ready,output_valid;
-  logic [LANES-1:0] pending_request;
   logic [66:0] output_data[LANES];
   localparam int COUNT_W=$clog2(RESPONSE_DEPTH+16);
   logic [COUNT_W-1:0] outstanding_q;
@@ -68,7 +67,6 @@ module npu_l1_wide_port #(
     assign lane_req_addr_o[lane*21+:21]=head.addr;
     assign lane_req_wdata_o[lane*64+:64]=head.data;
     assign lane_req_wstrb_o[lane*8+:8]=head.strobe;
-    assign pending_request[lane]=lane_req_valid_o[lane];
     npu_sync_fifo #(.WIDTH(67),.DEPTH(RESPONSE_DEPTH),
       .CUT_READY(1),.REGISTER_STORAGE(1)) u_response(
       .clk_i,.reset_n,.clear_i(1'b0),
@@ -81,7 +79,7 @@ module npu_l1_wide_port #(
   always_comb begin
     rsp_status_o=NPU_L1_OK;
     for(integer lane=0;lane<LANES;lane++)
-      if(output_data[lane][66:64]!=NPU_L1_OK)
+      if(output_data[lane][66:64]>rsp_status_o)
         rsp_status_o=output_data[lane][66:64];
   end
 endmodule

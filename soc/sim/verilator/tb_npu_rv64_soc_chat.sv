@@ -1,6 +1,7 @@
 `timescale 1ns/1ps
 
 module tb_npu_rv64_soc_chat #(
+    parameter int NPU_AXI_DATA_WIDTH=256,SYSTEM_AXI_DATA_WIDTH=256,
     parameter int unsigned NPU_MIF_READ_OUTSTANDING = 8,
     parameter int unsigned NPU_MIF_DMA_WINDOW_WHILE_PROGRAM_WAITS = 4
 ) (
@@ -69,6 +70,8 @@ module tb_npu_rv64_soc_chat #(
     output logic        npu_axi_ar_handshake_o,
     output logic [63:0] npu_axi_araddr_o,
     output logic [7:0]  npu_axi_arlen_o,
+    output logic [2:0] npu_axi_arsize_o,npu_axi_awsize_o,
+    output logic [5:0] npu_axi_data_bytes_o,soc_ddr_data_bytes_o,
     output logic        npu_axi_aw_handshake_o,
     output logic [63:0] npu_axi_awaddr_o,
     output logic [7:0]  npu_axi_awlen_o,
@@ -129,6 +132,7 @@ module tb_npu_rv64_soc_chat #(
 `endif
 
     npu_rv64_soc_top #(
+        .NPU_AXI_DATA_WIDTH(NPU_AXI_DATA_WIDTH),.SYSTEM_AXI_DATA_WIDTH(SYSTEM_AXI_DATA_WIDTH),
         .ENABLE_NPU_AXI(1'b1),
         .ENABLE_DDR_SIM(1'b1),
         .DDR_SIM_ENABLE_TIMING(1'b1),
@@ -187,53 +191,57 @@ module tb_npu_rv64_soc_chat #(
     assign cpu_if_pc_o = u_dut.u_soc.u_core.u_ifu.u_ifu_ifetch.pc_o;
     assign npu_axi_ar_handshake_o = u_dut.dma_arvalid && u_dut.dma_arready;
     assign npu_axi_araddr_o = u_dut.dma_araddr;
+    assign npu_axi_data_bytes_o=6'(NPU_AXI_DATA_WIDTH/8);
+    assign soc_ddr_data_bytes_o=6'(SYSTEM_AXI_DATA_WIDTH/8);
+    assign npu_axi_arsize_o=u_dut.dma_arsize;
+    assign npu_axi_awsize_o=u_dut.dma_awsize;
     assign npu_axi_arlen_o = u_dut.dma_arlen;
     assign npu_axi_aw_handshake_o = u_dut.dma_awvalid && u_dut.dma_awready;
     assign npu_axi_awaddr_o = u_dut.dma_awaddr;
     assign npu_axi_awlen_o = u_dut.dma_awlen;
 `ifdef NPU_MIF_TELEMETRY
     assign npu_mif_ar_accept_count_o =
-        u_dut.u_npu.u_mif_system_path.u_axi_mif_master.mif_telemetry_ar_accept_count_q;
+        u_dut.u_npu.u_memory_path.u_mif_system_path.u_axi_mif_master.mif_telemetry_ar_accept_count_q;
     assign npu_mif_r_beat_count_o =
-        u_dut.u_npu.u_mif_system_path.u_axi_mif_master.mif_telemetry_r_beat_count_q;
+        u_dut.u_npu.u_memory_path.u_mif_system_path.u_axi_mif_master.mif_telemetry_r_beat_count_q;
     assign npu_mif_ar_stall_cycle_count_o =
-        u_dut.u_npu.u_mif_system_path.u_axi_mif_master.mif_telemetry_ar_stall_cycle_count_q;
+        u_dut.u_npu.u_memory_path.u_mif_system_path.u_axi_mif_master.mif_telemetry_ar_stall_cycle_count_q;
     assign npu_mif_first_r_wait_cycle_count_o =
-        u_dut.u_npu.u_mif_system_path.u_axi_mif_master.mif_telemetry_first_r_wait_cycle_count_q;
+        u_dut.u_npu.u_memory_path.u_mif_system_path.u_axi_mif_master.mif_telemetry_first_r_wait_cycle_count_q;
     assign npu_mif_r_gap_cycle_count_o =
-        u_dut.u_npu.u_mif_system_path.u_axi_mif_master.mif_telemetry_r_gap_cycle_count_q;
+        u_dut.u_npu.u_memory_path.u_mif_system_path.u_axi_mif_master.mif_telemetry_r_gap_cycle_count_q;
     assign npu_mif_r_backpressure_cycle_count_o =
-        u_dut.u_npu.u_mif_system_path.u_axi_mif_master.mif_telemetry_r_backpressure_cycle_count_q;
+        u_dut.u_npu.u_memory_path.u_mif_system_path.u_axi_mif_master.mif_telemetry_r_backpressure_cycle_count_q;
     assign npu_mif_active_cycle_count_o =
-        u_dut.u_npu.u_mif_system_path.u_axi_mif_master.mif_telemetry_active_cycle_count_q;
+        u_dut.u_npu.u_memory_path.u_mif_system_path.u_axi_mif_master.mif_telemetry_active_cycle_count_q;
     assign npu_mif_inter_request_idle_cycle_count_o =
-        u_dut.u_npu.u_mif_system_path.u_axi_mif_master.mif_telemetry_inter_request_idle_cycle_count_q;
+        u_dut.u_npu.u_memory_path.u_mif_system_path.u_axi_mif_master.mif_telemetry_inter_request_idle_cycle_count_q;
     assign npu_mif_dma_request_count_o =
-        u_dut.u_npu.u_mif_system_path.u_request_arbiter.u_control_mif_arbiter.mif_telemetry_client0_request_count_q;
+        u_dut.u_npu.u_memory_path.u_mif_system_path.u_request_arbiter.u_control_mif_arbiter.mif_telemetry_client0_request_count_q;
     assign npu_mif_program_request_count_o =
-        u_dut.u_npu.u_mif_system_path.u_request_arbiter.u_control_mif_arbiter.mif_telemetry_client1_request_count_q;
+        u_dut.u_npu.u_memory_path.u_mif_system_path.u_request_arbiter.u_control_mif_arbiter.mif_telemetry_client1_request_count_q;
     assign npu_mif_dma_owner_active_cycle_count_o =
-        u_dut.u_npu.u_mif_system_path.u_request_arbiter.u_control_mif_arbiter.mif_telemetry_owner0_active_cycle_count_q;
+        u_dut.u_npu.u_memory_path.u_mif_system_path.u_request_arbiter.u_control_mif_arbiter.mif_telemetry_owner0_active_cycle_count_q;
     assign npu_mif_program_owner_active_cycle_count_o =
-        u_dut.u_npu.u_mif_system_path.u_request_arbiter.u_control_mif_arbiter.mif_telemetry_owner1_active_cycle_count_q;
+        u_dut.u_npu.u_memory_path.u_mif_system_path.u_request_arbiter.u_control_mif_arbiter.mif_telemetry_owner1_active_cycle_count_q;
     assign npu_mif_dma_wait_cycle_count_o =
-        u_dut.u_npu.u_mif_system_path.u_request_arbiter.u_control_mif_arbiter.mif_telemetry_client0_wait_cycle_count_q;
+        u_dut.u_npu.u_memory_path.u_mif_system_path.u_request_arbiter.u_control_mif_arbiter.mif_telemetry_client0_wait_cycle_count_q;
     assign npu_mif_program_wait_cycle_count_o =
-        u_dut.u_npu.u_mif_system_path.u_request_arbiter.u_control_mif_arbiter.mif_telemetry_client1_wait_cycle_count_q;
+        u_dut.u_npu.u_memory_path.u_mif_system_path.u_request_arbiter.u_control_mif_arbiter.mif_telemetry_client1_wait_cycle_count_q;
     assign npu_mif_dma_valid_idle_cycle_count_o =
-        u_dut.u_npu.u_mif_system_path.u_request_arbiter.u_control_mif_arbiter.mif_telemetry_dma_valid_idle_cycle_count_q;
+        u_dut.u_npu.u_memory_path.u_mif_system_path.u_request_arbiter.u_control_mif_arbiter.mif_telemetry_dma_valid_idle_cycle_count_q;
     assign npu_mif_program_valid_idle_cycle_count_o =
-        u_dut.u_npu.u_mif_system_path.u_request_arbiter.u_control_mif_arbiter.mif_telemetry_program_valid_idle_cycle_count_q;
+        u_dut.u_npu.u_memory_path.u_mif_system_path.u_request_arbiter.u_control_mif_arbiter.mif_telemetry_program_valid_idle_cycle_count_q;
     assign npu_mif_no_request_idle_cycle_count_o =
-        u_dut.u_npu.u_mif_system_path.u_request_arbiter.u_control_mif_arbiter.mif_telemetry_no_request_idle_cycle_count_q;
+        u_dut.u_npu.u_memory_path.u_mif_system_path.u_request_arbiter.u_control_mif_arbiter.mif_telemetry_no_request_idle_cycle_count_q;
     assign npu_program_rsp_ready_o =
         u_dut.u_npu.program_mem_rsp_ready;
     assign npu_program_rsp_valid_o =
         u_dut.u_npu.program_mem_rsp_valid;
     assign npu_control_rsp_ready_o =
-        u_dut.u_npu.u_mif_system_path.u_request_arbiter.control_rsp_ready;
+        u_dut.u_npu.u_memory_path.u_mif_system_path.u_request_arbiter.control_rsp_ready;
     assign npu_control_rsp_valid_o =
-        u_dut.u_npu.u_mif_system_path.u_request_arbiter.control_rsp_valid;
+        u_dut.u_npu.u_memory_path.u_mif_system_path.u_request_arbiter.control_rsp_valid;
     assign npu_descriptor_rsp_ready_o =
         u_dut.u_npu.descriptor_mem_rsp_ready;
     assign npu_descriptor_rsp_valid_o =
@@ -251,24 +259,24 @@ module tb_npu_rv64_soc_chat #(
     assign npu_program_fetch_beats_remaining_o =
         {1'd0, u_dut.u_npu.u_program_sequencer.fetch_beats_remaining_q};
     assign npu_program_mif_responses_remaining_o =
-        u_dut.u_npu.u_mif_system_path.u_request_arbiter.u_control_mif_arbiter.responses_remaining_q;
+        u_dut.u_npu.u_memory_path.u_mif_system_path.u_request_arbiter.u_control_mif_arbiter.responses_remaining_q;
     assign npu_control_mif_responses_remaining_o =
-        u_dut.u_npu.u_mif_system_path.u_request_arbiter.u_descriptor_mif_arbiter.responses_remaining_q;
+        u_dut.u_npu.u_memory_path.u_mif_system_path.u_request_arbiter.u_descriptor_mif_arbiter.responses_remaining_q;
     assign npu_descriptor_mif_responses_remaining_o = 12'd0;
     assign npu_control_mif_state_o =
-        {2'd0, u_dut.u_npu.u_mif_system_path.u_request_arbiter.u_control_mif_arbiter.owner_q,
-         u_dut.u_npu.u_mif_system_path.u_request_arbiter.u_control_mif_arbiter.active_q};
+        {2'd0, u_dut.u_npu.u_memory_path.u_mif_system_path.u_request_arbiter.u_control_mif_arbiter.owner_q,
+         u_dut.u_npu.u_memory_path.u_mif_system_path.u_request_arbiter.u_control_mif_arbiter.active_q};
     assign npu_descriptor_mif_state_o =
-        {2'd0, u_dut.u_npu.u_mif_system_path.u_request_arbiter.u_descriptor_mif_arbiter.owner_q,
-         u_dut.u_npu.u_mif_system_path.u_request_arbiter.u_descriptor_mif_arbiter.active_q};
+        {2'd0, u_dut.u_npu.u_memory_path.u_mif_system_path.u_request_arbiter.u_descriptor_mif_arbiter.owner_q,
+         u_dut.u_npu.u_memory_path.u_mif_system_path.u_request_arbiter.u_descriptor_mif_arbiter.active_q};
     assign npu_mif_response_count_o =
-        u_dut.u_npu.u_mif_system_path.u_axi_mif_master.read_rsp_count_q;
+        u_dut.u_npu.u_memory_path.u_mif_system_path.u_axi_mif_master.read_rsp_count_q;
     assign npu_axi_read_beats_remaining_o =
-        u_dut.u_npu.u_mif_system_path.u_axi_mif_master.read_beats_remaining_q;
+        u_dut.u_npu.u_memory_path.u_mif_system_path.u_axi_mif_master.read_beats_remaining_q;
     assign npu_axi_read_count_o =
-        u_dut.u_npu.u_mif_system_path.u_axi_mif_master.read_count_q;
+        u_dut.u_npu.u_memory_path.u_mif_system_path.u_axi_mif_master.read_count_q;
     assign npu_axi_read_issued_o =
-        u_dut.u_npu.u_mif_system_path.u_axi_mif_master.read_issued_q;
+        u_dut.u_npu.u_memory_path.u_mif_system_path.u_axi_mif_master.read_issued_q;
 `else
     assign npu_mif_ar_accept_count_o = 64'd0;
     assign npu_mif_r_beat_count_o = 64'd0;
@@ -334,8 +342,7 @@ module tb_npu_rv64_soc_chat #(
     assign npu_program_loaded_guard_skip_o =
         u_dut.u_npu.u_program_sequencer.loaded_guard_skip_count;
     assign npu_program_loaded_guard_compare_o =
-        u_dut.u_npu.u_program_sequencer.command_buffer_q[
-            u_dut.u_npu.u_program_sequencer.buffer_read_ptr_q][31:0];
+        u_dut.u_npu.u_program_sequencer.command_read_q[31:0];
     assign npu_program_patch_pending_o =
         u_dut.u_npu.u_program_sequencer.patch_pending_q;
     assign npu_program_patch_target_o =

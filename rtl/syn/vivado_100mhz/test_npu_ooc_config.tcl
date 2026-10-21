@@ -1,5 +1,5 @@
 source [file join [file dirname [info script]] npu_ooc_config.tcl]
-foreach name {TARGET_CLK_MHZ CLOCK_UNCERTAINTY_NS SYNTH_DIRECTIVE PART} {
+foreach name {TARGET_CLK_MHZ CLOCK_UNCERTAINTY_NS SYNTH_DIRECTIVE PART NPU_OOC_AXI_DATA_W} {
   unset -nocomplain ::env($name)
 }
 proc require {expression label} {
@@ -31,6 +31,18 @@ unset ::env(CLOCK_UNCERTAINTY_NS)
 set ::env(SYNTH_DIRECTIVE) invalid
 require {[catch {npu_ooc_config}]} "accepted invalid directive"
 puts "PASS: NPU OOC clock and synthesis directive configuration"
+
+require {[npu_ooc_axi_data_width]==256} "default native AXI width"
+foreach width {64 128 256} {
+  set ::env(NPU_OOC_AXI_DATA_W) $width
+  require {[npu_ooc_axi_data_width]==$width} "native AXI width override"
+}
+foreach width {0 32 512 invalid {256;exit}} {
+  set ::env(NPU_OOC_AXI_DATA_W) $width
+  require {[catch {npu_ooc_axi_data_width}]} "invalid native AXI width accepted"
+}
+unset ::env(NPU_OOC_AXI_DATA_W)
+puts "PASS: NPU OOC native AXI width configuration"
 
 set good [dict create worst_slack .001 total_negative_slack 0 failing_endpoints 0]
 npu_ooc_assert_timing [dict create setup $good hold $good]

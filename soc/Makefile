@@ -3,6 +3,11 @@ VERILATOR ?= verilator
 PYTHON ?= python3
 CC ?= cc
 PIPELINE_TARGET_CLK_MHZ ?= 200
+NPU_AXI_DATA_WIDTH ?= 256
+SYSTEM_AXI_DATA_WIDTH ?= 256
+SOC_AXI_BUILD_TAG := npu$(NPU_AXI_DATA_WIDTH)_sys$(SYSTEM_AXI_DATA_WIDTH)
+SOC_AXI_TOP_PARAMS := -GNPU_AXI_DATA_WIDTH=$(NPU_AXI_DATA_WIDTH) \
+	-GSYSTEM_AXI_DATA_WIDTH=$(SYSTEM_AXI_DATA_WIDTH)
 VERILATOR_BUILD_JOBS ?= 32
 VERILATOR_THREADS ?= 2
 # Optional Verilator top-module parameter overrides for controlled SoC
@@ -47,33 +52,33 @@ PDRAM_TB := soc/sim/verilator/tb_pdram_axi_controller.sv
 DDR_READ_QUEUE_OBJ := $(PROJECT_ROOT)/.work/soc_ddr_read_queue_obj_make
 DDR_READ_QUEUE_TB := soc/sim/verilator/tb_ddr_sim_axi_read_queue.sv
 SOC_SMOKE_DDR_SIM ?= 0
-SOC_SMOKE_OBJ := $(PROJECT_ROOT)/.work/soc_npu_smoke_obj
+SOC_SMOKE_OBJ := $(PROJECT_ROOT)/.work/soc_npu_smoke_obj_$(SOC_AXI_BUILD_TAG)
 SOC_SMOKE_TB := soc/sim/verilator/tb_npu_rv64_soc.sv
 SOC_SMOKE_CPP := soc/sim/verilator/tb_npu_rv64_soc.cpp
 SOC_SMOKE_APP := soc/sw/apps/tiny_aot
-SOC_LLM_OBJ := $(PROJECT_ROOT)/.work/soc_npu_llm_obj
+SOC_LLM_OBJ := $(PROJECT_ROOT)/.work/soc_npu_llm_obj_$(SOC_AXI_BUILD_TAG)
 SOC_LLM_TB := soc/sim/verilator/tb_npu_rv64_soc_llm.sv
 SOC_LLM_CPP := soc/sim/verilator/tb_npu_rv64_soc_llm.cpp
 SOC_LLM_APP := soc/sw/apps/qwen3_checkpoint
-SOC_CHAT_OBJ := $(PROJECT_ROOT)/.work/soc_npu_chat_obj
-SOC_CHAT_PROFILE_OBJ := $(PROJECT_ROOT)/.work/soc_npu_chat_profile_obj
+SOC_CHAT_OBJ := $(PROJECT_ROOT)/.work/soc_npu_chat_obj_$(SOC_AXI_BUILD_TAG)
+SOC_CHAT_PROFILE_OBJ := $(PROJECT_ROOT)/.work/soc_npu_chat_profile_obj_$(SOC_AXI_BUILD_TAG)
 SOC_CHAT_TB := soc/sim/verilator/tb_npu_rv64_soc_chat.sv
 SOC_CHAT_CPP := soc/sim/verilator/tb_npu_rv64_soc_chat.cpp
 SOC_CHAT_APP := soc/sw/apps/qwen3_chat
-SOC_QWEN25_STAGED_OBJ := $(PROJECT_ROOT)/.work/soc_qwen25_staged_obj
+SOC_QWEN25_STAGED_OBJ := $(PROJECT_ROOT)/.work/soc_qwen25_staged_obj_$(SOC_AXI_BUILD_TAG)
 SOC_QWEN25_STAGED_APP := soc/sw/apps/qwen25_staged_token
 NPU_SOC_QWEN25_PACKAGE ?= $(PROJECT_ROOT)/.work/qwen2_5_0_5b_int4/qwen25_soc_staged_token_v7.bin
 QWEN25_STAGED_MAX_CYCLES ?= 50000000
 QWEN25_STAGED_PROGRESS_CYCLES ?= 1000000
-SOC_QWEN25_MQR4_OBJ := $(PROJECT_ROOT)/.work/soc_qwen25_mqr4_obj
+SOC_QWEN25_MQR4_OBJ := $(PROJECT_ROOT)/.work/soc_qwen25_mqr4_obj_$(SOC_AXI_BUILD_TAG)
 SOC_QWEN25_MQR4_APP := soc/sw/apps/qwen25_mqr4_smoke
 QWEN25_MQR4_FIXTURE_DIR := $(PROJECT_ROOT)/.work/qwen25_mqr4_soc_fixture
 NPU_SOC_QWEN25_MQR4_PACKAGE ?= $(QWEN25_MQR4_FIXTURE_DIR)/linear.q25m4s1
 QWEN25_MQR4_MAX_CYCLES ?= 20000000
 QWEN25_MQR4_PROGRESS_CYCLES ?= 1000000
-SOC_QWEN25_FULL_OBJ := $(PROJECT_ROOT)/.work/soc_qwen25_full_obj
-SOC_QWEN25_NUMERIC_OBJ := $(PROJECT_ROOT)/.work/soc_qwen25_numeric_obj
-SOC_QWEN25_INTERACTIVE_OBJ := $(PROJECT_ROOT)/.work/soc_qwen25_interactive_obj
+SOC_QWEN25_FULL_OBJ := $(PROJECT_ROOT)/.work/soc_qwen25_full_obj_$(SOC_AXI_BUILD_TAG)
+SOC_QWEN25_NUMERIC_OBJ := $(PROJECT_ROOT)/.work/soc_qwen25_numeric_obj_$(SOC_AXI_BUILD_TAG)
+SOC_QWEN25_INTERACTIVE_OBJ := $(PROJECT_ROOT)/.work/soc_qwen25_interactive_obj_$(SOC_AXI_BUILD_TAG)
 SOC_QWEN25_FULL_APP := soc/sw/apps/qwen25_static_full
 SOC_QWEN25_INTERACTIVE_APP_BUILD := \
 	$(PROJECT_ROOT)/soc/sw/apps/qwen25_static_full/build_interactive
@@ -92,14 +97,14 @@ QWEN25_32K_REPORT ?= $(PROJECT_ROOT)/.work/logs/qwen25_soc_32k_preflight.json
 NPU_SOC_QWEN25_NUMERIC_PACKAGE ?= $(PROJECT_ROOT)/.work/qwen2_5_0_5b_int4/qwen25_static_numeric_position0.bin
 QWEN25_NUMERIC_MAX_CYCLES ?= 150000000
 QWEN25_NUMERIC_PROGRESS_CYCLES ?= 1000000
-SOC_CHAT_VCS_DIR := $(PROJECT_ROOT)/.work/soc_npu_chat_vcs
+SOC_CHAT_VCS_DIR := $(PROJECT_ROOT)/.work/soc_npu_chat_vcs_$(SOC_AXI_BUILD_TAG)
 SOC_CHAT_VCS_SIMV := $(SOC_CHAT_VCS_DIR)/simv
-SOC_CHAT_VCS_FGP_DIR := $(PROJECT_ROOT)/.work/soc_npu_chat_vcs_fgp
+SOC_CHAT_VCS_FGP_DIR := $(PROJECT_ROOT)/.work/soc_npu_chat_vcs_fgp_$(SOC_AXI_BUILD_TAG)
 SOC_CHAT_VCS_FGP_SIMV := $(SOC_CHAT_VCS_FGP_DIR)/simv
 SOC_CHAT_VCS_TB := soc/sim/vcs/tb_npu_rv64_soc_chat_vcs.sv
 SOC_CHAT_VCS_DPI := soc/sim/vcs/npu_soc_qwen_ddr_dpi.cpp
 NPU_SOC_QWEN_PACKAGE ?= $(PROJECT_ROOT)/.work/qwen3_static_complex/qwen3_mixed_group32_complex.npu
-SOC_LFM2_STATIC_OBJ := $(PROJECT_ROOT)/.work/soc_lfm2_static_decode_obj
+SOC_LFM2_STATIC_OBJ := $(PROJECT_ROOT)/.work/soc_lfm2_static_decode_obj_$(SOC_AXI_BUILD_TAG)
 SOC_LFM2_STATIC_TB := soc/sim/verilator/tb_npu_rv64_soc_lfm2_static.sv
 SOC_LFM2_STATIC_CPP := soc/sim/verilator/tb_npu_rv64_soc_lfm2_static.cpp
 SOC_LFM2_STATIC_APP := soc/sw/apps/lfm2_decode
@@ -255,7 +260,7 @@ smoke-software:
 
 lint-smoke: smoke-software
 	cd $(PROJECT_ROOT) && $(VERILATOR) $(LINT_COMMON) $(ALKAID_DEFINES) \
-		--top-module tb_npu_rv64_soc -GENABLE_DDR_MODEL=$(SOC_SMOKE_DDR_SIM) -f $(INTEGRATION_FILELIST) \
+		--top-module tb_npu_rv64_soc $(SOC_AXI_TOP_PARAMS) -GENABLE_DDR_MODEL=$(SOC_SMOKE_DDR_SIM) -f $(INTEGRATION_FILELIST) \
 		$(SOC_SMOKE_TB)
 
 sim-smoke: smoke-software
@@ -266,7 +271,7 @@ sim-smoke: smoke-software
 		-Wno-UNUSEDSIGNAL -Wno-UNUSEDPARAM -Wno-PINCONNECTEMPTY \
 		--error-limit 50 $(ALKAID_DEFINES) \
 		-j $(VERILATOR_BUILD_JOBS) --threads $(VERILATOR_THREADS) \
-		--top-module tb_npu_rv64_soc -GENABLE_DDR_MODEL=$(SOC_SMOKE_DDR_SIM) --Mdir $(SOC_SMOKE_OBJ) \
+		--top-module tb_npu_rv64_soc $(SOC_AXI_TOP_PARAMS) -GENABLE_DDR_MODEL=$(SOC_SMOKE_DDR_SIM) --Mdir $(SOC_SMOKE_OBJ) \
 		-f $(INTEGRATION_FILELIST) $(SOC_SMOKE_TB) $(SOC_SMOKE_CPP) \
 		-CFLAGS "$(VERILATOR_CFLAGS)" -LDFLAGS "$(VERILATOR_LDFLAGS)" \
 		-MAKEFLAGS "$(VERILATOR_MAKE_FLAGS)"
@@ -281,7 +286,7 @@ llm-software:
 
 lint-llm: llm-software
 	cd $(PROJECT_ROOT) && $(VERILATOR) $(LINT_COMMON) $(ALKAID_DEFINES) \
-		-DNPU_SOC_DDR_DPI --top-module tb_npu_rv64_soc_llm \
+		-DNPU_SOC_DDR_DPI --top-module tb_npu_rv64_soc_llm $(SOC_AXI_TOP_PARAMS) \
 		-f $(INTEGRATION_FILELIST) $(SOC_LLM_TB)
 
 sim-llm-package: llm-software
@@ -293,7 +298,7 @@ sim-llm-package: llm-software
 		-Wno-UNUSEDSIGNAL -Wno-UNUSEDPARAM -Wno-PINCONNECTEMPTY \
 		--error-limit 50 $(ALKAID_DEFINES) -DNPU_SOC_DDR_DPI \
 		-j $(VERILATOR_BUILD_JOBS) --threads $(VERILATOR_THREADS) \
-		--top-module tb_npu_rv64_soc_llm --Mdir $(SOC_LLM_OBJ) \
+		--top-module tb_npu_rv64_soc_llm $(SOC_AXI_TOP_PARAMS) --Mdir $(SOC_LLM_OBJ) \
 		-f $(INTEGRATION_FILELIST) $(SOC_LLM_TB) $(SOC_LLM_CPP) \
 		-CFLAGS "$(VERILATOR_CFLAGS)" -LDFLAGS "$(VERILATOR_LDFLAGS)" \
 		-MAKEFLAGS "$(VERILATOR_MAKE_FLAGS)"
@@ -311,13 +316,13 @@ chat-profile-software:
 
 lint-chat: chat-software
 	cd $(PROJECT_ROOT) && $(VERILATOR) $(LINT_COMMON) $(ALKAID_DEFINES) \
-		-DNPU_SOC_DDR_DPI --top-module tb_npu_rv64_soc_chat \
+		-DNPU_SOC_DDR_DPI --top-module tb_npu_rv64_soc_chat $(SOC_AXI_TOP_PARAMS) \
 		-f $(INTEGRATION_FILELIST) $(SOC_CHAT_TB)
 
 lint-chat-profile: chat-profile-software
 	cd $(PROJECT_ROOT) && $(VERILATOR) $(LINT_COMMON) $(ALKAID_DEFINES) \
 		-DNPU_SOC_DDR_DPI -DNPU_SOC_QWEN_PROFILE \
-		--top-module tb_npu_rv64_soc_chat \
+		--top-module tb_npu_rv64_soc_chat $(SOC_AXI_TOP_PARAMS) \
 		-f $(INTEGRATION_FILELIST) $(SOC_CHAT_TB)
 
 sim-chat-build: chat-software
@@ -329,7 +334,7 @@ sim-chat-build: chat-software
 		-Wno-UNUSEDSIGNAL -Wno-UNUSEDPARAM -Wno-PINCONNECTEMPTY \
 		--error-limit 50 $(ALKAID_DEFINES) -DNPU_SOC_DDR_DPI \
 		-j $(VERILATOR_BUILD_JOBS) --threads $(VERILATOR_THREADS) \
-		--top-module tb_npu_rv64_soc_chat --Mdir $(SOC_CHAT_OBJ) \
+		--top-module tb_npu_rv64_soc_chat $(SOC_AXI_TOP_PARAMS) --Mdir $(SOC_CHAT_OBJ) \
 		-f $(INTEGRATION_FILELIST) $(SOC_CHAT_TB) $(SOC_CHAT_CPP) \
 		-CFLAGS "$(VERILATOR_CFLAGS)" -LDFLAGS "$(VERILATOR_LDFLAGS)" \
 		-MAKEFLAGS "$(VERILATOR_MAKE_FLAGS)"
@@ -348,7 +353,7 @@ sim-chat-profile-build: chat-profile-software
 		--error-limit 50 $(ALKAID_DEFINES) -DNPU_SOC_DDR_DPI \
 		-DNPU_SOC_QWEN_PROFILE \
 		-j $(VERILATOR_BUILD_JOBS) --threads $(VERILATOR_THREADS) \
-		--top-module tb_npu_rv64_soc_chat --Mdir $(SOC_CHAT_PROFILE_OBJ) \
+		--top-module tb_npu_rv64_soc_chat $(SOC_AXI_TOP_PARAMS) --Mdir $(SOC_CHAT_PROFILE_OBJ) \
 		-f $(INTEGRATION_FILELIST) $(SOC_CHAT_TB) $(SOC_CHAT_CPP) \
 		-CFLAGS "$(VERILATOR_CFLAGS)" -LDFLAGS "$(VERILATOR_LDFLAGS)" \
 		-MAKEFLAGS "$(VERILATOR_MAKE_FLAGS)"
@@ -363,7 +368,7 @@ qwen25-staged-software:
 lint-qwen25-staged: qwen25-staged-software
 	cd $(PROJECT_ROOT) && $(VERILATOR) $(LINT_COMMON) $(ALKAID_DEFINES) \
 		-DNPU_SOC_DDR_DPI -DNPU_SOC_QWEN25_STAGED \
-		--top-module tb_npu_rv64_soc_chat \
+		--top-module tb_npu_rv64_soc_chat $(SOC_AXI_TOP_PARAMS) \
 		-f $(INTEGRATION_FILELIST) $(SOC_CHAT_TB)
 
 sim-qwen25-staged-build: qwen25-staged-software
@@ -376,7 +381,7 @@ sim-qwen25-staged-build: qwen25-staged-software
 		--error-limit 50 $(ALKAID_DEFINES) -DNPU_SOC_DDR_DPI \
 		-DNPU_SOC_QWEN25_STAGED \
 		-j $(VERILATOR_BUILD_JOBS) --threads $(VERILATOR_THREADS) \
-		--top-module tb_npu_rv64_soc_chat --Mdir $(SOC_QWEN25_STAGED_OBJ) \
+		--top-module tb_npu_rv64_soc_chat $(SOC_AXI_TOP_PARAMS) --Mdir $(SOC_QWEN25_STAGED_OBJ) \
 		-f $(INTEGRATION_FILELIST) $(SOC_CHAT_TB) $(SOC_CHAT_CPP) \
 		-CFLAGS "$(VERILATOR_CFLAGS) -DNPU_SOC_QWEN25_STAGED" \
 		-LDFLAGS "$(VERILATOR_LDFLAGS)" \
@@ -411,7 +416,7 @@ qwen25-mqr4-software:
 lint-qwen25-mqr4: qwen25-mqr4-software
 	cd $(PROJECT_ROOT) && $(VERILATOR) $(LINT_COMMON) $(ALKAID_DEFINES) \
 		-DNPU_SOC_DDR_DPI -DNPU_SOC_QWEN25_MQR4_SMOKE \
-		--top-module tb_npu_rv64_soc_chat \
+		--top-module tb_npu_rv64_soc_chat $(SOC_AXI_TOP_PARAMS) \
 		-f $(INTEGRATION_FILELIST) $(SOC_CHAT_TB)
 
 sim-qwen25-mqr4-build: qwen25-mqr4-package qwen25-mqr4-software
@@ -424,7 +429,7 @@ sim-qwen25-mqr4-build: qwen25-mqr4-package qwen25-mqr4-software
 		--error-limit 50 $(ALKAID_DEFINES) -DNPU_SOC_DDR_DPI \
 		-DNPU_SOC_QWEN25_MQR4_SMOKE \
 		-j $(VERILATOR_BUILD_JOBS) --threads $(VERILATOR_THREADS) \
-		--top-module tb_npu_rv64_soc_chat --Mdir $(SOC_QWEN25_MQR4_OBJ) \
+		--top-module tb_npu_rv64_soc_chat $(SOC_AXI_TOP_PARAMS) --Mdir $(SOC_QWEN25_MQR4_OBJ) \
 		-f $(INTEGRATION_FILELIST) $(SOC_CHAT_TB) $(SOC_CHAT_CPP) \
 		-CFLAGS "$(VERILATOR_CFLAGS) -DNPU_SOC_QWEN25_MQR4_SMOKE" \
 		-LDFLAGS "$(VERILATOR_LDFLAGS)" \
@@ -473,7 +478,7 @@ qwen25-32k-check:
 lint-qwen25-full: qwen25-full-software
 	cd $(PROJECT_ROOT) && $(VERILATOR) $(LINT_COMMON) $(ALKAID_DEFINES) \
 		-DNPU_SOC_DDR_DPI -DNPU_SOC_QWEN25_FULL -DNPU_MIF_TELEMETRY \
-		--top-module tb_npu_rv64_soc_chat \
+		--top-module tb_npu_rv64_soc_chat $(SOC_AXI_TOP_PARAMS) \
 		-f $(INTEGRATION_FILELIST) $(SOC_CHAT_TB)
 
 sim-qwen25-full-build: qwen25-full-software qwen25-full-preflight
@@ -486,7 +491,7 @@ sim-qwen25-full-build: qwen25-full-software qwen25-full-preflight
 		-DNPU_MIF_TELEMETRY \
 		-DNPU_SOC_QWEN25_FULL \
 		-j $(VERILATOR_BUILD_JOBS) --threads $(VERILATOR_THREADS) \
-		--top-module tb_npu_rv64_soc_chat --Mdir $(SOC_QWEN25_FULL_OBJ) \
+		--top-module tb_npu_rv64_soc_chat $(SOC_AXI_TOP_PARAMS) --Mdir $(SOC_QWEN25_FULL_OBJ) \
 		-f $(INTEGRATION_FILELIST) $(SOC_CHAT_TB) $(SOC_CHAT_CPP) \
 		-CFLAGS "$(VERILATOR_CFLAGS) -DNPU_SOC_QWEN25_FULL" \
 		-LDFLAGS "$(VERILATOR_LDFLAGS)" \
@@ -502,7 +507,7 @@ sim-qwen25-full: sim-qwen25-full-build
 lint-qwen25-interactive: qwen25-interactive-software
 	cd $(PROJECT_ROOT) && $(VERILATOR) $(LINT_COMMON) $(ALKAID_DEFINES) \
 		-DNPU_SOC_DDR_DPI -DNPU_SOC_QWEN25_INTERACTIVE -DNPU_MIF_TELEMETRY \
-		--top-module tb_npu_rv64_soc_chat \
+		--top-module tb_npu_rv64_soc_chat $(SOC_AXI_TOP_PARAMS) \
 		-f $(INTEGRATION_FILELIST) $(SOC_CHAT_TB)
 
 sim-qwen25-interactive-build: qwen25-interactive-software
@@ -514,7 +519,7 @@ sim-qwen25-interactive-build: qwen25-interactive-software
 		--error-limit 50 $(ALKAID_DEFINES) -DNPU_SOC_DDR_DPI \
 		-DNPU_SOC_QWEN25_INTERACTIVE -DNPU_MIF_TELEMETRY \
 		-j $(VERILATOR_BUILD_JOBS) --threads $(VERILATOR_THREADS) \
-		--top-module tb_npu_rv64_soc_chat $(SOC_CHAT_TOP_PARAMS) \
+		--top-module tb_npu_rv64_soc_chat $(SOC_AXI_TOP_PARAMS) $(SOC_CHAT_TOP_PARAMS) \
 		--Mdir $(SOC_QWEN25_INTERACTIVE_OBJ) \
 		-f $(INTEGRATION_FILELIST) $(SOC_CHAT_TB) $(SOC_CHAT_CPP) \
 		-CFLAGS "$(VERILATOR_CFLAGS) -DNPU_SOC_QWEN25_INTERACTIVE" \
@@ -543,7 +548,7 @@ sim-qwen25-numeric-build: qwen25-full-software
 		-DNPU_MIF_TELEMETRY \
 		-DNPU_SOC_QWEN25_FULL \
 		-j $(VERILATOR_BUILD_JOBS) --threads $(VERILATOR_THREADS) \
-		--top-module tb_npu_rv64_soc_chat --Mdir $(SOC_QWEN25_NUMERIC_OBJ) \
+		--top-module tb_npu_rv64_soc_chat $(SOC_AXI_TOP_PARAMS) --Mdir $(SOC_QWEN25_NUMERIC_OBJ) \
 		-f $(INTEGRATION_FILELIST) $(SOC_CHAT_TB) $(SOC_CHAT_CPP) \
 		-CFLAGS "$(VERILATOR_CFLAGS) -DNPU_SOC_QWEN25_FULL" \
 		-LDFLAGS "$(VERILATOR_LDFLAGS)" \
@@ -583,7 +588,7 @@ lint-lfm2-static-smoke: lfm2-static-smoke-software lfm2-static-smoke-ddr-map
 	cd $(PROJECT_ROOT) && $(VERILATOR) $(LINT_COMMON) $(ALKAID_DEFINES) \
 		-DNPU_SOC_DDR_DPI $(LFM2_STATIC_TELEMETRY_DEFINE) \
 		$(LFM2_STATIC_VERILATOR_PARAMS) \
-		--top-module tb_npu_rv64_soc_lfm2_static \
+		--top-module tb_npu_rv64_soc_lfm2_static $(SOC_AXI_TOP_PARAMS) \
 		-f $(INTEGRATION_FILELIST) $(SOC_LFM2_STATIC_TB)
 
 sim-lfm2-static-smoke-build: lfm2-static-smoke-software lfm2-static-smoke-ddr-map
@@ -596,7 +601,7 @@ sim-lfm2-static-smoke-build: lfm2-static-smoke-software lfm2-static-smoke-ddr-ma
 		$(LFM2_STATIC_TELEMETRY_DEFINE) \
 		$(LFM2_STATIC_VERILATOR_PARAMS) \
 		-j $(VERILATOR_BUILD_JOBS) --threads $(VERILATOR_THREADS) \
-		--top-module tb_npu_rv64_soc_lfm2_static --Mdir $(SOC_LFM2_STATIC_OBJ) \
+		--top-module tb_npu_rv64_soc_lfm2_static $(SOC_AXI_TOP_PARAMS) --Mdir $(SOC_LFM2_STATIC_OBJ) \
 		-f $(INTEGRATION_FILELIST) $(SOC_LFM2_STATIC_TB) $(SOC_LFM2_STATIC_CPP) \
 		-CFLAGS "$(VERILATOR_CFLAGS)" -LDFLAGS "$(VERILATOR_LDFLAGS)" \
 		-MAKEFLAGS "$(VERILATOR_MAKE_FLAGS)"
@@ -625,6 +630,8 @@ sim-chat-vcs-build: chat-software
 		+vcs+initreg+random \
 		+define+XLEN=64 +define+ALKAID_RV64=1 \
 		+define+NPU_SOC_DDR_DPI \
+		+define+NPU_SOC_AXI_DATA_WIDTH=$(NPU_AXI_DATA_WIDTH) \
+		+define+NPU_SOC_SYSTEM_DATA_WIDTH=$(SYSTEM_AXI_DATA_WIDTH) \
 		-Mdir=$(SOC_CHAT_VCS_DIR)/csrc \
 		-top tb_npu_rv64_soc_chat_vcs \
 		-f $(INTEGRATION_FILELIST) $(SOC_CHAT_VCS_TB) \
@@ -652,6 +659,8 @@ sim-chat-vcs-fgp-build: chat-software
 		+vcs+initreg+random -fgp \
 		+define+XLEN=64 +define+ALKAID_RV64=1 \
 		+define+NPU_SOC_DDR_DPI \
+		+define+NPU_SOC_AXI_DATA_WIDTH=$(NPU_AXI_DATA_WIDTH) \
+		+define+NPU_SOC_SYSTEM_DATA_WIDTH=$(SYSTEM_AXI_DATA_WIDTH) \
 		-Mdir=$(SOC_CHAT_VCS_FGP_DIR)/csrc \
 		-top tb_npu_rv64_soc_chat_vcs \
 		-f $(INTEGRATION_FILELIST) $(SOC_CHAT_VCS_TB) \
@@ -678,4 +687,4 @@ lint-alkaid:
 
 lint-integration:
 	cd $(PROJECT_ROOT) && $(VERILATOR) $(LINT_COMMON) $(ALKAID_DEFINES) \
-		--top-module npu_rv64_soc_top -f $(INTEGRATION_FILELIST)
+		--top-module npu_rv64_soc_top $(SOC_AXI_TOP_PARAMS) -f $(INTEGRATION_FILELIST)

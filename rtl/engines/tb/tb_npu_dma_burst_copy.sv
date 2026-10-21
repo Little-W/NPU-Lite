@@ -1,5 +1,5 @@
 `timescale 1ns/1ps
-module tb_npu_dma_burst_copy #(parameter int DATA_W=256,parameter bit USE_SYSTEM_FABRIC=0);
+module tb_npu_dma_burst_copy #(parameter int DATA_W=256,parameter bit USE_SYSTEM_FABRIC=0,parameter int SYSTEM_DATA_W=256);
   import npu_rtl_pkg::*;
   localparam int BYTES=DATA_W/8,LANES=DATA_W/64,CLIENTS=2*LANES;
   localparam int TEST_BYTES=8205,ROUNDED=((TEST_BYTES+BYTES-1)/BYTES)*BYTES;
@@ -12,6 +12,7 @@ module tb_npu_dma_burst_copy #(parameter int DATA_W=256,parameter bit USE_SYSTEM
   logic task_valid=0,task_ready,src_l1,dst_l1,done_valid,done_ready=0;
   logic [47:0] src,dst,fault;
   logic [31:0] bytes;
+  logic [8:0] max_burst=256;logic [4:0] max_pending=8;
   logic [7:0] status;
   logic [63:0] progress;
   logic [1:0] wp_valid,wp_ready,wp_rsp_valid,wp_rsp_ready;
@@ -23,7 +24,17 @@ module tb_npu_dma_burst_copy #(parameter int DATA_W=256,parameter bit USE_SYSTEM
   logic [CLIENTS*21-1:0] lane_addr;
   logic [CLIENTS*64-1:0] lane_data,lane_rdata;
   logic [CLIENTS*8-1:0] lane_strb;
-  logic [CLIENTS*3-1:0] lane_status;
+  logic [CLIENTS*3-1:0] lane_status,lane_status_raw;
+  bit inject_l1_error=0,l1_error_injected=0;
+  always_comb begin
+    lane_status=lane_status_raw;
+    if(inject_l1_error && !l1_error_injected)begin
+      lane_status[0+:3]=NPU_L1_ECC_UNCORRECT;
+      if(LANES>1)lane_status[(LANES-1)*3+:3]=NPU_L1_ECC_CORRECTED;
+    end
+  end
+  always @(posedge clk) if(inject_l1_error && lane_rsp_valid[0] && lane_rsp_ready[0])
+    l1_error_injected<=1;
   logic [CLIENTS-1:0] lane_allow;
   logic awvalid,awready_raw,wvalid,wready_raw,wlast,bvalid,bready;
   logic arvalid,arready_raw,rvalid_raw,rready,rlast;
@@ -48,6 +59,7 @@ module tb_npu_dma_burst_copy #(parameter int DATA_W=256,parameter bit USE_SYSTEM
   npu_dma_burst_copy #(.DATA_W(DATA_W),.L1_BYTES(65536)) dut(
     .clk_i(clk),.reset_n,.task_valid_i(task_valid),.task_ready_o(task_ready),
     .src_l1_i(src_l1),.dst_l1_i(dst_l1),.src_addr_i(src),.dst_addr_i(dst),.byte_count_i(bytes),
+    .max_burst_beats_i(max_burst),.max_outstanding_i(max_pending),
     .addr_base_i(48'd0),.addr_limit_i(48'hffffffffff),
     .done_valid_o(done_valid),.done_ready_i(done_ready),.done_status_o(status),
     .done_fault_addr_o(fault),.done_progress_o(progress),
@@ -120,13 +132,13 @@ module tb_npu_dma_burst_copy #(parameter int DATA_W=256,parameter bit USE_SYSTEM
   npu_l1buf #(.CLIENTS(CLIENTS),.L1_BYTES(65536),.BANKS(16)) l1(
     .clk_i(clk),.reset_n,.req_valid_i(lane_valid & lane_allow),.req_ready_o(lane_ready),
     .req_write_i(lane_write),.req_addr_i(lane_addr),.req_wdata_i(lane_data),.req_wstrb_i(lane_strb),
-    .rsp_valid_o(lane_rsp_valid),.rsp_ready_i(lane_rsp_ready),.rsp_rdata_o(lane_rdata),.rsp_status_o(lane_status),
+    .rsp_valid_o(lane_rsp_valid),.rsp_ready_i(lane_rsp_ready),.rsp_rdata_o(lane_rdata),.rsp_status_o(lane_status_raw),
     .panel_req_valid_i(1'b0),.panel_req_ready_o(),.panel_req_write_i(1'b0),.panel_req_b_only_i(1'b0),
     .panel_req_compact_a_i(1'b0),.panel_req_dtype_i(2'd1),.panel_req_a_base_i('0),.panel_req_b_base_i('0),
     .panel_req_c_base_i('0),.panel_req_group_i('0),.panel_req_pair_i('0),.panel_req_wdata_i('0),
     .panel_rsp_valid_o(),.panel_rsp_ready_i(1'b1),.panel_rsp_rdata_o(),.panel_rsp_status_o(),
     .l1_idle_o(),.write_pending_o(),.panel_write_pending_o());
-  npu_wide_ddr_test_target #(.DATA_W(DATA_W),.USE_SYSTEM_FABRIC(USE_SYSTEM_FABRIC)) ddr(
+  npu_wide_ddr_test_target #(.DATA_W(DATA_W),.USE_SYSTEM_FABRIC(USE_SYSTEM_FABRIC),.SYSTEM_DATA_W(SYSTEM_DATA_W)) ddr(
     .clk,.reset_n,
     .s_axi_awid(awid),
     .s_axi_awaddr(awaddr),
@@ -190,6 +202,12 @@ module tb_npu_dma_burst_copy #(parameter int DATA_W=256,parameter bit USE_SYSTEM
       l1_run<=l1_run+1;if(l1_run+1>l1_peak)l1_peak<=l1_run+1;
     end else l1_run<=0;
   end
+  always @(posedge clk) if(reset_n)begin
+    if(arvalid && arready_raw && a_allow && {1'b0,arlen}+9'd1>max_burst)
+      $fatal(1,"read burst exceeds task configuration");
+    if(awvalid && awready_raw && a_allow && {1'b0,awlen}+9'd1>max_burst)
+      $fatal(1,"write burst exceeds task configuration");
+  end
   task automatic copy(input bit source_l1,destination_l1,input integer source,destination,length,
                       input logic [7:0] expected_status);
     integer start_cycle;
@@ -249,10 +267,17 @@ module tb_npu_dma_burst_copy #(parameter int DATA_W=256,parameter bit USE_SYSTEM
     copy(0,1,16384,65536-BYTES,BYTES*2,NPU_STATUS_ADDR_FAULT);
     copy(0,0,16384,16384+BYTES,4096,NPU_STATUS_ADDR_OVERLAP);
     copy(0,0,16384,32768,0,NPU_STATUS_BAD_SHAPE);
+    max_burst=4;max_pending=1;
+    copy(0,0,16384,49152,TEST_BYTES,0);check_ddr(49152,1);
+    max_burst=256;max_pending=8;
+    stalls=0;inject_l1_error=1;
+    copy(1,0,4096,49152,64,NPU_STATUS_L1_ECC_UNCORRECTABLE);
+    inject_l1_error=0;stalls=1;
     inject_error=1;
     copy(0,0,16384,49152,TEST_BYTES,NPU_STATUS_BUS_SLVERR);
     wait(ddr.cpu_done);
-    if(!error_injected || duplex==0 || l1_peak<16 || write_peak<16)
+    if(!error_injected || duplex==0 ||
+       ((!USE_SYSTEM_FABRIC || SYSTEM_DATA_W>=DATA_W) && (l1_peak<16 || write_peak<16)))
       $fatal(1,"missing parallel throughput or error coverage l1=%0d w=%0d duplex=%0d",l1_peak,write_peak,duplex);
     $display("DMA_NATIVE_WIDTH_ALL_PASS bits=%0d ar=%0d aw=%0d r_beats=%0d w_beats=%0d duplex=%0d l1_run=%0d write_run=%0d",DATA_W,ar_count,aw_count,r_beats,w_beats,duplex,l1_peak,write_peak);
     $finish;

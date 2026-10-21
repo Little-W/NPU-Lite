@@ -177,7 +177,7 @@ module npu_xc7k325t_eth_ddr_top (
     .m_axis_tkeep(soc_axis_keep), .m_axis_tlast(soc_axis_last)
   );
 
-  wire [1:0] ddr_awid, ddr_bid, ddr_arid, ddr_rid;
+  wire [8:0] ddr_awid, ddr_bid, ddr_arid, ddr_rid;
   wire [63:0] ddr_awaddr, ddr_wdata, ddr_araddr, ddr_rdata;
   wire [7:0] ddr_awlen, ddr_wstrb, ddr_arlen;
   wire [2:0] ddr_awsize, ddr_arsize;
@@ -189,7 +189,7 @@ module npu_xc7k325t_eth_ddr_top (
   wire [2:0] ddr_awprot, ddr_arprot;
 
   // AXI clock-converter master side (125 MHz SoC -> 200 MHz MIG UI).
-  wire [1:0] mig_awid, mig_bid, mig_arid, mig_rid;
+  wire [8:0] mig_awid, mig_bid, mig_arid, mig_rid;
   wire [63:0] mig_awaddr, mig_wdata, mig_araddr, mig_rdata;
   wire [7:0] mig_awlen, mig_wstrb, mig_arlen;
   wire [2:0] mig_awsize, mig_arsize;
@@ -246,6 +246,7 @@ module npu_xc7k325t_eth_ddr_top (
   );
 
   npu_rv64_soc_top #(
+    .NPU_AXI_DATA_WIDTH(64),.SYSTEM_AXI_DATA_WIDTH(64),
     .ENABLE_EXTERNAL_DDR(1'b1),
     .ENABLE_DDR_SIM(1'b0),
     // The NPU AXI master is 40 address bits wide.  Keep the board DDR window
@@ -282,7 +283,7 @@ module npu_xc7k325t_eth_ddr_top (
   );
 
   npu_mig_axi64_bridge #(
-    .AXI_ID_WIDTH(2), .DDR_BASE_ADDR(64'h0000_0080_0000_0000)
+    .AXI_ID_WIDTH(9), .DDR_BASE_ADDR(64'h0000_0080_0000_0000)
   ) u_axi_to_mig (
     .clk_i(ui_clk), .reset_n(mig_reset_n),
     .s_axi_awid_i(mig_awid), .s_axi_awaddr_i(mig_awaddr),

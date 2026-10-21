@@ -33,6 +33,7 @@ if {![string is integer -strict $jobs] || ($jobs < 1 || $jobs > 8)} {
 set script_dir [file dirname [file normalize [info script]]]
 set rtl_root [file normalize [file join $script_dir ../..]]
 set top_name npu_single_core_top
+set axi_data_width [npu_ooc_axi_data_width]
 set timing_path_count 200
 
 file mkdir $build_dir
@@ -262,6 +263,7 @@ proc write_stage_reports {
   set summary [open $summary_path w]
   puts $summary "stage=$stage_name"
   puts $summary "top=npu_single_core_top"
+  puts $summary "axi_data_width=[npu_ooc_axi_data_width]"
   puts $summary "part=$part_name"
   puts $summary "target_period_ns=$period_ns"
   puts $summary "target_frequency_mhz=[expr {1000.0 / $period_ns}]"
@@ -313,6 +315,10 @@ if {$run_mode eq "post_synth_resume"} {
 
   puts "INFO: resuming implementation from $post_synth_checkpoint"
   open_checkpoint $post_synth_checkpoint
+  set checkpoint_data_width [llength [get_ports -quiet {m_axi_rdata_i[*]}]]
+  if {$checkpoint_data_width != $axi_data_width} {
+    error "checkpoint AXI data width $checkpoint_data_width differs from requested $axi_data_width"
+  }
   if {[get_property PART [current_design]] ne $part_name} {
     puts stderr \
       "ERROR: checkpoint part [get_property PART [current_design]] does not match $part_name"
@@ -367,6 +373,7 @@ if {$run_mode eq "post_synth_resume"} {
     -top $top_name \
     -part $part_name \
     -flatten_hierarchy rebuilt \
+    -generic [list AXI_M_DATA_W=$axi_data_width] \
     -mode out_of_context
 
   opt_design
@@ -417,6 +424,7 @@ set post_route_metrics \
 set final_summary_path [file join $build_dir summary.txt]
 set final_summary [open $final_summary_path w]
 puts $final_summary "top=$top_name"
+puts $final_summary "axi_data_width=$axi_data_width"
 puts $final_summary "part=$part_name"
 puts $final_summary "target_period_ns=$period_ns"
 puts $final_summary "target_frequency_mhz=[expr {1000.0 / $period_ns}]"

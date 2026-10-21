@@ -91,6 +91,7 @@ LOCAL_DEBUG_DIRS := \
 
 PKG_SRCS := \
 	npu_rtl_pkg.sv \
+	common/npu_memory_bus_pkg.sv \
 	engines/npu_engine_pkg.sv \
 	engines/matrix/group_requant/datapath/npu_matrix_group_requant_scale_align_pkg.sv \
 	engines/matrix/group_requant/datapath/npu_matrix_group_requant_store_pack_pkg.sv \
@@ -125,7 +126,7 @@ CONTROL_CMD_FRONTEND_SRCS := \
 	control/frontend/npu_program_sequencer_pkg.sv \
 	control/frontend/npu_cmd_fifo_payload_ram.sv \
 	control/frontend/npu_cmd_frontend.sv \
-	control/frontend/npu_program_command_store.sv
+	control/frontend/npu_program_command_store.sv \
 	control/frontend/npu_program_sequencer.sv
 CONTROL_SCHEDULER_SRCS := \
 	control/scheduler/npu_task_scheduler_pkg.sv \
@@ -159,7 +160,7 @@ CONTROL_SYSTEM_SRCS := \
 	control/system/npu_wdt.sv
 CONTROL_SRCS := $(CONTROL_CMD_FRONTEND_SRCS) \
 	$(CONTROL_SCHEDULER_SRCS) $(CONTROL_SYSTEM_SRCS)
-COMMON_SRCS := $(wildcard common/*.sv)
+COMMON_SRCS := $(filter-out $(PKG_SRCS),$(wildcard common/*.sv))
 MEMORY_SRCS  := $(filter-out memory/tb_%.sv,$(wildcard memory/*.sv))
 # Keep the source tree grouped by function.  The complete design and all
 # top-level checks use these canonical subdirectories directly.

@@ -72,3 +72,25 @@ native-fetch-test:
 			$(PROJECT_ROOT)/rtl/control/tb/frontend/tb_program_sequencer.sv; \
 		$(OBJ_ROOT)/fetch_$$width/Vtb_program_sequencer; \
 	done
+
+.PHONY: native-dma-dispatch-test
+native-dma-dispatch-test:
+	mkdir -p $(OBJ_ROOT)
+	@set -e; for width in 64 128 256; do \
+		cd $(PROJECT_ROOT) && $(VERILATOR) $(filter-out --top-module tb_npu_dma_burst_copy,$(DMA_WIDTH_FLAGS)) \
+			--top-module tb_npu_dma_dispatch -GDATA_W=$$width -GUSE_SYSTEM_FABRIC=1 \
+			--Mdir $(OBJ_ROOT)/dispatch_$$width \
+			-f $(PROJECT_ROOT)/soc/rtl/filelists/integration_rtl.f \
+			$(PROJECT_ROOT)/rtl/engines/tb/npu_wide_ddr_test_target.sv \
+			$(PROJECT_ROOT)/rtl/engines/tb/tb_npu_dma_dispatch.sv; \
+		$(OBJ_ROOT)/dispatch_$$width/Vtb_npu_dma_dispatch; \
+	done
+
+.PHONY: native-ddr-cross-width-test
+native-ddr-cross-width-test:
+	mkdir -p $(OBJ_ROOT)
+	@set -e; for system in 64 128 256; do for width in 64 128 256; do \
+		$(VERILATOR) $(DMA_WIDTH_FLAGS) -GDATA_W=$$width -GUSE_SYSTEM_FABRIC=1 \
+			-GSYSTEM_DATA_W=$$system --Mdir $(OBJ_ROOT)/cross_$${width}_$${system} $(DMA_WIDTH_SRCS); \
+		$(OBJ_ROOT)/cross_$${width}_$${system}/Vtb_npu_dma_burst_copy; \
+	done; done
