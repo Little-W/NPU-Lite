@@ -16,7 +16,8 @@ module npu_sync_fifo #(
   parameter bit CUT_READY = 1'b0,
   // Store shallow payloads in registers instead of inferring a distributed
   // or block RAM. Useful when direct RAM-address paths need extra hold delay.
-  parameter bit REGISTER_STORAGE = 1'b0
+  parameter bit REGISTER_STORAGE = 1'b0,
+  parameter bit BLOCK_RAM = 1'b0
 ) (
   input  logic             clk_i,
   input  logic             reset_n,
@@ -210,7 +211,7 @@ module npu_sync_fifo #(
     // reads the next entry, so consecutive pops need no extra bubble.
     // Replacing the sole entry bypasses RAM; a full replacement writes the
     // old head slot and reads its successor, avoiding read/write aliasing.
-    npu_sync_sdp_ram #(.WIDTH(WIDTH), .DEPTH(DEPTH)) u_payload_ram (
+    npu_sync_sdp_ram #(.WIDTH(WIDTH), .DEPTH(DEPTH), .BLOCK_RAM(BLOCK_RAM)) u_payload_ram (
       .clk_i(clk_i),
       .write_valid_i(push && !clear_i),
       .write_addr_i(tail_q),

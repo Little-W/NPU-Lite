@@ -49,6 +49,8 @@ module ddr_sim_axi_controller #(
     parameter logic [63:0] MEMORY_BYTES = 64'd2 * 1024 * 1024 * 1024,
     parameter bit ENABLE_DDR_TIMING = 1'b1,
     parameter int unsigned BANK_COUNT = 8,
+    parameter int unsigned CHANNEL_COUNT = 1,
+    parameter int unsigned CHANNEL_INTERLEAVE_BYTES = 256,
     parameter int unsigned ROW_BYTES = 8192,
     parameter int unsigned DDR_T_RCD = 6,
     parameter int unsigned DDR_T_CL  = 6,
@@ -105,6 +107,9 @@ module ddr_sim_axi_controller #(
     localparam int unsigned BYTE_LANES = C_S_AXI_DATA_WIDTH / 8;
     localparam int unsigned BYTE_SHIFT = $clog2(BYTE_LANES);
     localparam int unsigned BANK_BITS = (BANK_COUNT <= 1) ? 1 : $clog2(BANK_COUNT);
+    localparam int unsigned TOTAL_BANKS = BANK_COUNT * CHANNEL_COUNT;
+    localparam int unsigned TOTAL_BANK_BITS = (TOTAL_BANKS <= 1) ? 1 : $clog2(TOTAL_BANKS);
+    localparam int unsigned CHANNEL_SHIFT = $clog2(CHANNEL_INTERLEAVE_BYTES);
     localparam int unsigned ROW_SHIFT = $clog2(ROW_BYTES);
     localparam logic [63:0] MAX_MEMORY_BYTES = 64'd16 * 1024 * 1024 * 1024;
 
@@ -126,8 +131,8 @@ module ddr_sim_axi_controller #(
     logic [C_S_AXI_DATA_WIDTH-1:0] sparse_mem [longint unsigned];
 `endif
 
-    reg [BANK_COUNT-1:0] bank_open_q;
-    reg [63:0] bank_row_q [0:BANK_COUNT-1];
+    reg [TOTAL_BANKS-1:0] bank_open_q;
+    reg [63:0] bank_row_q [0:TOTAL_BANKS-1];
 
     reg w_active_q;
     reg [C_S_AXI_ID_WIDTH-1:0] w_id_q;
@@ -223,14 +228,29 @@ module ddr_sim_axi_controller #(
         end
     endfunction
 
-    function automatic [BANK_BITS-1:0] address_bank(input [C_S_AXI_ADDR_WIDTH-1:0] addr);
+    // 两通道按固定大小交错；仅行/bank 计时使用通道内地址，存储仍按系统 byte 地址。
+    function automatic [63:0] channel_offset(input [C_S_AXI_ADDR_WIDTH-1:0] addr);
+        reg [63:0] offset;
+        begin
+            offset = address_offset(addr);
+            channel_offset = CHANNEL_COUNT == 2
+                ? ((offset >> (CHANNEL_SHIFT+1)) << CHANNEL_SHIFT)
+                    | (offset & (64'(CHANNEL_INTERLEAVE_BYTES)-1))
+                : offset;
+        end
+    endfunction
+
+    function automatic [TOTAL_BANK_BITS-1:0] address_bank(input [C_S_AXI_ADDR_WIDTH-1:0] addr);
         reg [63:0] offset;
         begin
             offset = address_offset(addr);
             // BANK_COUNT is constrained to a power of two, so truncating the
             // low BANK_BITS after the column field is exactly modulo-bank
             // selection and avoids a generic divider in the model shell.
-            address_bank = BANK_BITS'(offset >> ROW_SHIFT);
+            if (CHANNEL_COUNT == 2)
+                address_bank = TOTAL_BANK_BITS'(((offset >> CHANNEL_SHIFT) & 1) * BANK_COUNT
+                    + ((channel_offset(addr) >> ROW_SHIFT) & (BANK_COUNT-1)));
+            else address_bank = TOTAL_BANK_BITS'(offset >> ROW_SHIFT);
         end
     endfunction
 
@@ -238,12 +258,12 @@ module ddr_sim_axi_controller #(
         reg [63:0] offset;
         begin
             offset = address_offset(addr);
-            address_row = offset >> (ROW_SHIFT + BANK_BITS);
+            address_row = channel_offset(addr) >> (ROW_SHIFT + BANK_BITS);
         end
     endfunction
 
     function automatic [15:0] first_access_latency(input [C_S_AXI_ADDR_WIDTH-1:0] addr);
-        reg [BANK_BITS-1:0] bank;
+        reg [TOTAL_BANK_BITS-1:0] bank;
         reg [63:0] row;
         begin
             if (!ENABLE_DDR_TIMING) begin
@@ -300,8 +320,10 @@ module ddr_sim_axi_controller #(
             end else begin
 `ifndef SYNTHESIS
 `ifdef NPU_SOC_DDR_DPI
-                memory_read = npu_soc_ddr_read_word(
-                    address_offset(addr) & ~(64'(BYTE_LANES - 1)));
+                // DPI 存储字为 64 bit，宽 AXI 拍必须读取全部子字，不能隐式补零高位。
+                for (integer word_index=0; word_index<C_S_AXI_DATA_WIDTH/64; word_index++)
+                    memory_read[word_index*64 +: 64] = npu_soc_ddr_read_word(
+                        (address_offset(addr) & ~(64'(BYTE_LANES-1))) + 64'(word_index*8));
 `else
                 key = word_key(addr);
                 memory_read = sparse_mem.exists(key) ? sparse_mem[key] : '0;
@@ -348,6 +370,12 @@ module ddr_sim_axi_controller #(
 `endif
 
     initial begin
+        if (!(C_S_AXI_DATA_WIDTH==64 || C_S_AXI_DATA_WIDTH==128 || C_S_AXI_DATA_WIDTH==256))
+            $fatal(1,"DDR data width must be 64, 128 or 256");
+        if (!(CHANNEL_COUNT==1 || CHANNEL_COUNT==2) ||
+            CHANNEL_INTERLEAVE_BYTES<BYTE_LANES ||
+            (CHANNEL_INTERLEAVE_BYTES & (CHANNEL_INTERLEAVE_BYTES-1))!=0)
+            $fatal(1,"DDR channel configuration is invalid");
         if ((BANK_COUNT & (BANK_COUNT - 1)) != 0) begin
             $fatal(1, "ddr_sim_axi_controller: BANK_COUNT must be a power of two");
         end
@@ -365,7 +393,7 @@ module ddr_sim_axi_controller #(
     always @(posedge S_AXI_ACLK or negedge S_AXI_ARESETN) begin
         if (!S_AXI_ARESETN) begin
             bank_open_q <= '0;
-            for (bank_index = 0; bank_index < BANK_COUNT; bank_index = bank_index + 1) begin
+            for (bank_index = 0; bank_index < TOTAL_BANKS; bank_index = bank_index + 1) begin
                 bank_row_q[bank_index] <= '0;
             end
             w_active_q <= 1'b0;
@@ -478,10 +506,12 @@ module ddr_sim_axi_controller #(
                 if (address_in_range(w_addr_q)) begin
                     write_old_word = memory_read(w_addr_q);
 `ifdef NPU_SOC_DDR_DPI
-                    npu_soc_ddr_write_word(
-                        address_offset(w_addr_q) & ~(64'(BYTE_LANES - 1)),
-                        merge_wstrb(write_old_word, S_AXI_WDATA,
-                                    S_AXI_WSTRB));
+                    write_old_word = merge_wstrb(write_old_word, S_AXI_WDATA, S_AXI_WSTRB);
+                    for (integer word_index=0; word_index<C_S_AXI_DATA_WIDTH/64; word_index++)
+                        if (|S_AXI_WSTRB[word_index*8 +: 8])
+                            npu_soc_ddr_write_word(
+                                (address_offset(w_addr_q) & ~(64'(BYTE_LANES-1))) + 64'(word_index*8),
+                                write_old_word[word_index*64 +: 64]);
 `else
                     sparse_mem[word_key(w_addr_q)] = merge_wstrb(
                         write_old_word, S_AXI_WDATA, S_AXI_WSTRB);

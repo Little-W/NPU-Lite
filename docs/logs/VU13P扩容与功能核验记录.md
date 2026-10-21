@@ -417,3 +417,15 @@ hold 报告还显示 AXI W 数据直接到 ingress LUT RAM 的虚拟输入路径
 远端 `native_fetch_width.log` 三种配置均通过 1032 条命令与 ID 回绕、屏障、出错、abort、guard、位置 patch、32767/32768 长度循环等完整测试。相同 1032 条指令的实际返回拍为 **2064 / 1032 / 516**；256-bit 配置出现 **516 个双指令同拍写入周期**。此结果证明宽 fetch 的输入能力，不等于调度器已经每拍发射两条命令。公开入口 `make -C rtl/memory native-fetch-test BUILD_JOBS=32`。
 
 较快的返回暴露原有数值无关的控制死锁：fetch 故障恰好在 CMD_DATA 低半已发送、高半待发送时发生，旧 halted 门控会永久阻断高半和准入应答。现保留这两步的事务原子性，收齐高半及准入确认，再排空 completion/ack。新增专门的“低半已接收时 abort”测试，三种宽度均要求一条已接收任务正确完成和确认，再报告 ABORTED。没有采用轮询绕过或放宽错误检查。
+
+### 原生宽 DMA 与多 bank L1 组件
+
+新增通用 `npu_dma_burst_copy`，支持 DATA_W=64/128/256，DDR/L1 的连续区间搬运。读请求窗口、数据 FIFO、写地址/写数据、B 确认独立推进；DDR→DDR 时实测 R/W 同拍，未把写确认阻塞进读取状态机。AXI 写采用真正的 INCR burst，不是每 32 byte 等一次单拍 B。最后一拍用 byte strobe 保留邻接字节；非对齐起点和越界、重叠、零长度明确拒绝，待上层兼容路径处理非对齐起点。错误后仍排空已发出的事务，再报告失败。
+
+L1 的宽端口通过 `npu_l1_wide_port` 将一个原生拍分给 1/2/4 个并行 64-bit 客户端，各 lane 独立排队、按组收齐响应。多个组可以同时在途，不是收齐一次返回再发下一组。只复用现有多 bank 1R1W RAM，不增加真多端口存储。跨容量边界先让所有 lane 被拒绝，避免地址截断后写回 L1 头部。32 项 DMA 数据 FIFO 通过标准 FIFO 的 `BLOCK_RAM` 参数指定 BRAM；没有新增大 LUT RAM。
+
+远端 `native_dma_width_clang20.log` 三种配置全部为 `DMA_NATIVE_WIDTH_ALL_PASS`，覆盖真实 16-bank L1、双通道 DDR 时序、DDR↔L1、DDR↔DDR、L1↔L1、8205 byte 非整拍尾部、每 lane 独立停顿、返回错误、完成状态保持。256 bit 的 L1 连续写为 **257 拍**，DDR 连续写为 **128 拍**（一段 4 KiB burst），R/W 同拍共 391 次。无停顿 8205-byte DDR→L1 完成周期：64 bit 为 1055，256 bit 为 286，含测试中完成应答前的五拍等待；这是组件测试，不是整模型性能。
+
+DDR 模型增加可选双通道的独立 bank/row 计时，按 256-byte 区间交错；容量保持系统 byte 地址。发现旧 DPI 存储函数仅返回/写入 64 bit，宽拍会丢失高位。现逐 64-bit 子字读取、按 strobe 合并后写入所有有效子字。`native_dma_dpi256.log` 使用真正的 DPI 存储后也通过相同逐 byte 检查，验证高 192 bit 及尾部保留。双通道共享一条 256-bit AXI，模型不宣称能够同时从这条端口输出两拍。
+
+公开入口：`make -C rtl/memory native-dma-test native-dma-dpi-test BUILD_JOBS=32`，默认测试编译器为 Clang/C++20/O3，运行两线程。远端 GCC 15 在该大型生成函数上优化耗时异常，改用 Clang 后约数秒完成；这只改变宿主构建，不改变 RTL 时钟或周期。组件尚待接入计算集群、SoC 和编译器策略，不能把独立组件结果当成完整 SoC 已达宽总线吞吐。

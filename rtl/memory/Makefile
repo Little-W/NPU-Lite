@@ -2,6 +2,19 @@ PROJECT_ROOT := $(abspath ../..)
 OBJ_ROOT ?= $(PROJECT_ROOT)/.work/rtl_memory_width
 VERILATOR ?= verilator
 BUILD_JOBS ?= 2
+SIM_CXX ?= clang++
+SIM_COMPILER ?= clang
+DMA_WIDTH_SRCS := $(PROJECT_ROOT)/rtl/npu_rtl_pkg.sv \
+	$(PROJECT_ROOT)/rtl/common/npu_sync_sdp_ram.sv $(PROJECT_ROOT)/rtl/common/npu_sync_fifo.sv \
+	$(PROJECT_ROOT)/rtl/memory/npu_l1buf.sv $(PROJECT_ROOT)/rtl/memory/npu_axi_mif_master.sv \
+	$(PROJECT_ROOT)/rtl/top/interconnect/npu_l1_wide_port.sv \
+	$(PROJECT_ROOT)/rtl/engines/dma/streams/npu_dma_burst_copy.sv \
+	$(PROJECT_ROOT)/soc/rtl/alkaid/memory/ddr_sim_axi_controller.sv \
+	$(PROJECT_ROOT)/rtl/engines/tb/tb_npu_dma_burst_copy.sv
+DMA_WIDTH_FLAGS := --binary --compiler $(SIM_COMPILER) --timing --assert -Wno-fatal \
+	-O3 -CFLAGS "-O3 -std=c++20" -j $(BUILD_JOBS) --threads 2 \
+	--output-split 12000 --output-split-cfuncs 500 \
+	-MAKEFLAGS "CXX=$(SIM_CXX) LINK=$(SIM_CXX)" --top-module tb_npu_dma_burst_copy
 
 .PHONY: native-width-test native-fetch-test
 native-width-test:
@@ -13,6 +26,20 @@ native-width-test:
 			$(CURDIR)/npu_axi_mif_master.sv $(CURDIR)/tb_npu_axi_mif_width.sv; \
 		$(OBJ_ROOT)/mif_$$width/Vtb_npu_axi_mif_width; \
 	done
+
+.PHONY: native-dma-test native-dma-dpi-test
+native-dma-test:
+	@set -e; for width in 64 128 256; do \
+		$(VERILATOR) $(DMA_WIDTH_FLAGS) -GDATA_W=$$width \
+			--Mdir $(OBJ_ROOT)/dma_$$width $(DMA_WIDTH_SRCS); \
+		$(OBJ_ROOT)/dma_$$width/Vtb_npu_dma_burst_copy; \
+	done
+
+native-dma-dpi-test:
+	$(VERILATOR) $(DMA_WIDTH_FLAGS) -GDATA_W=256 -DNPU_SOC_DDR_DPI \
+		--Mdir $(OBJ_ROOT)/dma_dpi256 $(DMA_WIDTH_SRCS) \
+		$(PROJECT_ROOT)/rtl/engines/tb/npu_ddr_width_test_dpi.cpp
+	$(OBJ_ROOT)/dma_dpi256/Vtb_npu_dma_burst_copy
 
 native-fetch-test:
 	@set -e; for width in 64 128 256; do \
