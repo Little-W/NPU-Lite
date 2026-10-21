@@ -1,6 +1,7 @@
 `timescale 1ns/1ps
 
-module tb_program_sequencer;
+module tb_program_sequencer #(parameter int MIF_DATA_W=64);
+  localparam int MIF_BYTES=MIF_DATA_W/8;
   import npu_rtl_pkg::*;
 
   localparam int unsigned PROGRAM_COMMANDS = 1032;
@@ -29,12 +30,12 @@ module tb_program_sequencer;
   logic mif_req_ready;
   logic mif_req_write;
   logic [47:0] mif_req_addr;
-  logic [63:0] mif_req_wdata;
-  logic [7:0] mif_req_wstrb;
+  logic [MIF_DATA_W-1:0] mif_req_wdata;
+  logic [MIF_BYTES-1:0] mif_req_wstrb;
   logic [7:0] mif_req_burst_len;
   logic mif_rsp_valid;
   logic mif_rsp_ready;
-  logic [63:0] mif_rsp_rdata;
+  logic [MIF_DATA_W-1:0] mif_rsp_rdata;
   logic [2:0] mif_rsp_status;
 
   logic cmd_valid;
@@ -59,8 +60,9 @@ module tb_program_sequencer;
   logic [4:0] memory_beat_index_q;
   logic [4:0] memory_beats_remaining_q;
   logic [10:0] memory_base_command_q;
-  logic [10:0] memory_next_command;
+  logic [47:0] memory_base_addr_q;
   logic [31:0] memory_request_count_q;
+  logic [31:0] memory_read_beats_q,double_push_cycles_q;
   logic [10:0] memory_error_command;
   logic memory_error_enable;
 
@@ -87,8 +89,19 @@ module tb_program_sequencer;
   logic [63:0] patch_expected_low;
   logic [63:0] patch_expected_high;
 
-  assign memory_next_command = memory_base_command_q +
-    ((11'(memory_beat_index_q) + 11'd1) >> 1);
+  function automatic logic [MIF_DATA_W-1:0] memory_word(input logic [47:0] address);
+    integer index;
+    for(integer word_index=0;word_index<MIF_DATA_W/64;word_index++)begin
+      index=integer'((address+48'(word_index*8)-PROGRAM_BASE)>>4);
+      memory_word[word_index*64+:64]=command_memory[index][((address+48'(word_index*8))>>3 & 1)*64+:64];
+    end
+  endfunction
+  function automatic logic [2:0] memory_status(input logic [47:0] address);
+    memory_status=NPU_MEM_OK;
+    for(integer word_index=0;word_index<MIF_DATA_W/64;word_index++)
+      if(memory_error_enable && ((address+48'(word_index*8)-PROGRAM_BASE)>>4)==48'(memory_error_command))
+        memory_status=NPU_MEM_SLVERR;
+  endfunction
   assign expected_command_index =
     11'((program_addr - PROGRAM_BASE) >> 4) + 11'(dut.processed_count_q);
 
@@ -201,7 +214,7 @@ module tb_program_sequencer;
   endfunction
 
   npu_program_sequencer #(
-    .MAX_OUTSTANDING(WINDOW),
+    .MAX_OUTSTANDING(WINDOW), .MIF_DATA_W(MIF_DATA_W),
     .CMD_FIFO_DEPTH(8)
   ) dut (
     .clk_i(clk),
@@ -257,12 +270,17 @@ module tb_program_sequencer;
       memory_beat_index_q <= 5'd0;
       memory_beats_remaining_q <= 5'd0;
       memory_base_command_q <= 11'd0;
+      memory_base_addr_q <= 0;
       memory_request_count_q <= 32'd0;
+      memory_read_beats_q <= 0;
+      double_push_cycles_q <= 0;
       mif_rsp_valid <= 1'b0;
       mif_rsp_rdata <= 64'd0;
       mif_rsp_status <= NPU_MEM_OK;
     end else begin
+      if(dut.fetch_push_count==2)double_push_cycles_q<=double_push_cycles_q+1'b1;
       if (mif_rsp_valid && mif_rsp_ready) begin
+        memory_read_beats_q<=memory_read_beats_q+1'b1;
         if (memory_beats_remaining_q == 1) begin
           mif_rsp_valid <= 1'b0;
           memory_pending_q <= 1'b0;
@@ -271,40 +289,30 @@ module tb_program_sequencer;
         end else begin
           memory_beat_index_q <= memory_beat_index_q + 1'b1;
           memory_beats_remaining_q <= memory_beats_remaining_q - 1'b1;
-          if (!memory_beat_index_q[0]) begin
-            mif_rsp_rdata <= command_memory[memory_next_command][127:64];
-          end else begin
-            mif_rsp_rdata <= command_memory[memory_next_command][63:0];
-          end
-          mif_rsp_status <=
-            memory_error_enable &&
-            (memory_next_command == memory_error_command)
-              ? NPU_MEM_SLVERR : NPU_MEM_OK;
+          mif_rsp_rdata <= memory_word(memory_base_addr_q+48'((integer'(memory_beat_index_q)+1)*MIF_BYTES));
+          mif_rsp_status <= memory_status(memory_base_addr_q+48'((integer'(memory_beat_index_q)+1)*MIF_BYTES));
         end
       end
       if (mif_req_valid && mif_req_ready) begin
         if (mif_req_write || (mif_req_wdata != 0) ||
-            (mif_req_wstrb != 0) || !mif_req_burst_len[0] ||
+            (mif_req_wstrb != 0) || (MIF_DATA_W==64 && !mif_req_burst_len[0]) ||
             (mif_req_burst_len > 15) ||
             (mif_req_addr < PROGRAM_BASE) ||
-            (mif_req_addr[3:0] != 0) ||
+            ((mif_req_addr & 48'(MIF_BYTES-1)) != 0) ||
             ({1'b0, mif_req_addr[11:0]} +
-             ({5'd0, mif_req_burst_len} + 1'b1) * 8 > 4096)) begin
+             ({5'd0, mif_req_burst_len} + 1'b1) * MIF_BYTES > 4096)) begin
           $fatal(1, "invalid program MIF request");
         end
         memory_base_command_q <=
           11'((mif_req_addr - PROGRAM_BASE) >> 4);
+        memory_base_addr_q <= mif_req_addr;
         memory_request_count_q <= memory_request_count_q + 1'b1;
         memory_pending_q <= 1'b1;
         memory_beat_index_q <= 5'd0;
         memory_beats_remaining_q <= 5'(mif_req_burst_len + 1'b1);
         mif_rsp_valid <= 1'b1;
-        mif_rsp_rdata <=
-          command_memory[11'((mif_req_addr - PROGRAM_BASE) >> 4)][63:0];
-        mif_rsp_status <=
-          memory_error_enable &&
-          (11'((mif_req_addr - PROGRAM_BASE) >> 4) == memory_error_command)
-            ? NPU_MEM_SLVERR : NPU_MEM_OK;
+        mif_rsp_rdata <= memory_word(mif_req_addr);
+        mif_rsp_status <= memory_status(mif_req_addr);
       end
     end
   end
@@ -510,6 +518,11 @@ module tb_program_sequencer;
          ((PROGRAM_COMMANDS + 7) / 8))) begin
       $fatal(1, "successful program counters/status are incorrect");
     end
+    if(memory_read_beats_q != PROGRAM_COMMANDS*128/MIF_DATA_W ||
+       (MIF_DATA_W==256 && double_push_cycles_q==0))
+      $fatal(1,"fetch width not used");
+    $display("FETCH_NATIVE_WIDTH_PASS bits=%0d commands=%0d physical_beats=%0d dual_write_cycles=%0d",
+      MIF_DATA_W,PROGRAM_COMMANDS,memory_read_beats_q,double_push_cycles_q);
     @(negedge clk);
     clear = 1'b1;
     @(negedge clk);
@@ -553,6 +566,21 @@ module tb_program_sequencer;
         memory_pending_q) begin
       $fatal(1, "abort did not drain an in-flight MIF burst");
     end
+
+    pulse_reset();
+    release_completions=1;
+    fork
+      begin launch(PROGRAM_BASE,8);end
+      begin
+        wait(dut.state_q==npu_program_sequencer_pkg::SEQ_SEND_HIGH);
+        @(negedge clk);abort=1;
+        @(negedge clk);abort=0;
+      end
+    join
+    wait(done);
+    if(!error || error_status!=NPU_STATUS_ABORTED || submitted_count!=1 ||
+       completed_count!=1 || ack_count_q!=1 || response_pending_q || memory_pending_q)
+      $fatal(1,"abort stranded a partially submitted cmd128");
 
     pulse_reset();
     memory_error_enable = 1'b1;
@@ -802,7 +830,16 @@ module tb_program_sequencer;
 
   initial begin
     #1000000;
-    $fatal(1, "program sequencer test timeout");
+    $fatal(1, "program sequencer timeout width=%0d state=%0d fetch=%0d buffered=%0d fetched=%0d submitted=%0d remaining=%0d beat=%0d requests=%0d",
+      MIF_DATA_W,dut.state_q,dut.fetch_state_q,dut.buffer_count_q,dut.fetched_count_q,
+      submitted_count,dut.fetch_beats_remaining_q,dut.fetch_beat_index_q,memory_request_count_q);
   end
+
+  always @(posedge clk)if($test$plusargs("trace_fetch") && $time<4000 && reset_n)
+    if((mif_req_valid && mif_req_ready) || (mif_rsp_valid && mif_rsp_ready) || cmd_valid)
+      $display("FETCH_TRACE t=%0t state=%0d fetch=%0d request=%0d addr=%h len=%0d response=%0d data=%h push=%0d count=%0d issued=%0d command=%0d",
+        $time,dut.state_q,dut.fetch_state_q,mif_req_valid && mif_req_ready,mif_req_addr,mif_req_burst_len,
+        mif_rsp_valid && mif_rsp_ready,mif_rsp_rdata,dut.fetch_push_count,dut.buffer_count_q,
+        submitted_count,cmd_valid);
 
 endmodule

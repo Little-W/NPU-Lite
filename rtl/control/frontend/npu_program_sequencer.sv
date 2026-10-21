@@ -8,6 +8,9 @@
  */
 module npu_program_sequencer #(
   parameter int unsigned MAX_OUTSTANDING = 8,
+  parameter int unsigned MIF_DATA_W = 64,
+  localparam int unsigned MIF_BYTES=MIF_DATA_W/8,
+  localparam int unsigned MIF_SHIFT=$clog2(MIF_BYTES),
   parameter int unsigned CMD_FIFO_DEPTH = 8,
   parameter int unsigned PREFETCH_COMMANDS = 8,
   localparam int unsigned OUTSTANDING_W =
@@ -41,12 +44,12 @@ module npu_program_sequencer #(
   input  logic        mif_req_ready_i,
   output logic        mif_req_write_o,
   output logic [47:0] mif_req_addr_o,
-  output logic [63:0] mif_req_wdata_o,
-  output logic [7:0]  mif_req_wstrb_o,
+  output logic [MIF_DATA_W-1:0] mif_req_wdata_o,
+  output logic [MIF_BYTES-1:0] mif_req_wstrb_o,
   output logic [7:0]  mif_req_burst_len_o,
   input  logic        mif_rsp_valid_i,
   output logic        mif_rsp_ready_o,
-  input  logic [63:0] mif_rsp_rdata_i,
+  input  logic [MIF_DATA_W-1:0] mif_rsp_rdata_i,
   input  logic [2:0]  mif_rsp_status_i,
 
   output logic        cmd_valid_o,
@@ -89,8 +92,6 @@ module npu_program_sequencer #(
   logic [31:0] fast_skip_target_q;
   logic [OUTSTANDING_W-1:0] outstanding_q;
 
-  (* ram_style = "block" *) logic [127:0] command_buffer_q [0:BUFFER_COMMANDS-1];
-  (* ram_style = "block" *) logic [31:0] command_index_q [0:BUFFER_COMMANDS-1];
   logic [127:0] command_read_q;
   logic [31:0] command_index_read_q;
   logic [BUFFER_PTR_W-1:0] buffer_write_ptr_q;
@@ -175,6 +176,15 @@ module npu_program_sequencer #(
   logic loaded_meta_invalid;
   logic fetch_response_fire;
   logic fetch_push;
+  logic [1:0] fetch_push_count;
+  logic [255:0] fetch_commands;
+  logic [63:0] fetch_low_half_q;
+  logic fetch_leading_q;
+  logic [PREFETCH_COUNT_W-1:0] fetch_stored_q;
+  wire [PREFETCH_BEAT_W:0] planned_fetch_beats=
+    ( ( (PREFETCH_BEAT_W+5)'(fetch_command_count_q)<<4)
+      + (PREFETCH_BEAT_W+5)'(cursor_q & 48'(MIF_BYTES-1))
+      + (PREFETCH_BEAT_W+5)'(MIF_BYTES-1)) >> MIF_SHIFT;
   logic dispatch_pop;
   logic sequence_pop;
 
@@ -209,40 +219,47 @@ module npu_program_sequencer #(
   assign mif_req_valid_o = busy_q && !halted_q && !abort_i &&
                           (fetch_state_q == FETCH_REQUEST);
   assign mif_req_write_o = 1'b0;
-  assign mif_req_addr_o = cursor_q;
-  assign mif_req_wdata_o = 64'd0;
-  assign mif_req_wstrb_o = 8'd0;
+  assign mif_req_addr_o = cursor_q & ~48'(MIF_BYTES-1);
+  assign mif_req_wdata_o = '0;
+  assign mif_req_wstrb_o = '0;
   assign mif_req_burst_len_o =
-    ({4'd0, fetch_command_count_q} << 1) - 1'b1;
+    8'(planned_fetch_beats - 1'b1);
   assign mif_rsp_ready_o = busy_q &&
     ((fetch_state_q == FETCH_BURST) ||
      (fetch_state_q == FETCH_ABORT_DRAIN));
   assign fetch_response_fire = mif_rsp_valid_i && mif_rsp_ready_o;
-  assign fetch_push = fetch_response_fire &&
-    (fetch_state_q == FETCH_BURST) && fetch_beat_index_q[0] &&
-    (mif_rsp_status_i == NPU_MEM_OK) && !abort_i && !halted_q;
-
-  /* Fetch and dispatch use a synchronous 1R1W RAM ring. WAIT_COMMAND launches
-   * the head read; LOAD_COMMAND consumes the registered data one cycle later.
-   * buffer_count_q guarantees that only completely fetched entries are read,
-   * so the RAM contents do not need reset.
-  */
-  always_ff @(posedge clk_i) begin
-    if (fetch_response_fire && (fetch_state_q == FETCH_BURST) &&
-        (mif_rsp_status_i == NPU_MEM_OK) && !abort_i && !halted_q) begin
-      if (!fetch_beat_index_q[0]) begin
-        command_buffer_q[buffer_write_ptr_q][63:0] <= mif_rsp_rdata_i;
+  // 64 bit 两拍组一条，128 bit 一拍一条，256 bit 一拍最多两条。
+  // 首地址可以只按 cmd128 对齐；256-bit 首拍中较早的一条不进入指令队列。
+  always_comb begin
+    fetch_push_count=0;
+    fetch_commands='0;
+    if(fetch_response_fire && fetch_state_q==FETCH_BURST &&
+       mif_rsp_status_i==NPU_MEM_OK && !abort_i && !halted_q)begin
+      if(MIF_DATA_W==64)begin
+        if(fetch_beat_index_q[0])begin
+          fetch_commands[127:0]={64'(mif_rsp_rdata_i),fetch_low_half_q};
+          fetch_push_count=1;
+        end
       end else begin
-        command_buffer_q[buffer_write_ptr_q][127:64] <= mif_rsp_rdata_i;
-        command_index_q[buffer_write_ptr_q] <=
-          fetch_base_index_q + 32'(fetch_beat_index_q >> 1);
+        for(integer lane=0;lane<MIF_DATA_W/128;lane++)begin
+          if((integer'(fetch_beat_index_q)*(MIF_DATA_W/128)+lane)>=integer'(fetch_leading_q) &&
+             (integer'(fetch_beat_index_q)*(MIF_DATA_W/128)+lane)-integer'(fetch_leading_q)<integer'(fetch_command_count_q))begin
+            fetch_commands[fetch_push_count*128+:128]=128'(mif_rsp_rdata_i>>(lane*128));
+            fetch_push_count=fetch_push_count+1'b1;
+          end
+        end
       end
     end
-    if (state_q == SEQ_WAIT_COMMAND && !halted_q && buffer_count_q != 0) begin
-      command_read_q <= command_buffer_q[buffer_read_ptr_q];
-      command_index_read_q <= command_index_q[buffer_read_ptr_q];
-    end
   end
+  assign fetch_push=fetch_push_count!=0;
+  always_ff @(posedge clk_i)
+    if(MIF_DATA_W==64 && fetch_response_fire && fetch_state_q==FETCH_BURST &&
+       !fetch_beat_index_q[0])fetch_low_half_q<=64'(mif_rsp_rdata_i);
+  npu_program_command_store #(.COMMANDS(BUFFER_COMMANDS)) u_command_store(
+    .clk_i,.write_count_i(fetch_push_count),.write_slot_i(buffer_write_ptr_q),
+    .write_data_i(fetch_commands),.write_index_i(fetch_base_index_q+32'(fetch_stored_q)),
+    .read_valid_i(state_q==SEQ_WAIT_COMMAND && !halted_q && buffer_count_q!=0),
+    .read_slot_i(buffer_read_ptr_q),.read_data_o(command_read_q),.read_index_o(command_index_read_q));
 
   always_comb begin
     cmd_valid_o = 1'b0;
@@ -254,7 +271,7 @@ module npu_program_sequencer #(
       cmd_valid_o = 1'b1;
       cmd_data_o = command_low_q;
       cmd_first_o = 1'b1;
-    end else if (busy_q && !halted_q && !abort_i &&
+    end else if (busy_q && !abort_i &&
                  (state_q == SEQ_SEND_HIGH)) begin
       cmd_valid_o = 1'b1;
       cmd_data_o = command_high_q;
@@ -262,7 +279,9 @@ module npu_program_sequencer #(
     end
   end
 
-  assign cmd_rsp_ready_o = busy_q && !halted_q && !abort_i
+  // 低半指令已握手后，fetch 故障/abort 不能遗留半条 CMD_DATA 事务。
+  // 完成高半与准入应答，再按正常 completion/ack 规则排空已接收任务。
+  assign cmd_rsp_ready_o = busy_q && !abort_i
                          && (state_q == SEQ_WAIT_RESPONSE);
   assign command_response_fire = cmd_rsp_valid_i && cmd_rsp_ready_o;
   assign command_response_success = command_response_fire
@@ -502,6 +521,8 @@ module npu_program_sequencer #(
       fetch_beat_index_q <= '0;
       fetch_base_index_q <= '0;
       fetch_command_count_q <= '0;
+      fetch_stored_q <= '0;
+      fetch_leading_q <= 0;
       command_low_q <= 64'd0;
       command_high_q <= 64'd0;
       barrier_command_q <= 1'b0;
@@ -589,7 +610,8 @@ module npu_program_sequencer #(
         if (!error_q)
           error_status_q <= NPU_STATUS_ABORTED;
         halted_q <= 1'b1;
-        state_q <= SEQ_WAIT_DRAIN;
+        if(state_q!=SEQ_SEND_HIGH && state_q!=SEQ_WAIT_RESPONSE)
+          state_q <= SEQ_WAIT_DRAIN;
         if (fetch_state_q == FETCH_BURST) begin
           if (fetch_response_fire && (fetch_beats_remaining_q == 1)) begin
             fetch_beats_remaining_q <= '0;
@@ -606,11 +628,8 @@ module npu_program_sequencer #(
         outstanding_q <= outstanding_after_events[OUTSTANDING_W-1:0];
         ack_pending_q <= ack_pending_after_events;
 
-        unique case ({fetch_push, sequence_pop})
-          2'b10: buffer_count_q <= buffer_count_q + 1'b1;
-          2'b01: buffer_count_q <= buffer_count_q - 1'b1;
-          default: buffer_count_q <= buffer_count_q;
-        endcase
+        buffer_count_q <= buffer_count_q + BUFFER_COUNT_W'(fetch_push_count)
+                         - BUFFER_COUNT_W'(sequence_pop);
 
         if (completion_fire)
           ack_command_id_q <= completion_command_id_i;
@@ -659,7 +678,9 @@ module npu_program_sequencer #(
               fetch_state_q <= FETCH_BURST;
             end else if (mif_req_valid_o && mif_req_ready_i) begin
               fetch_beats_remaining_q <=
-                PREFETCH_BEAT_W'(fetch_command_count_q << 1);
+                PREFETCH_BEAT_W'(planned_fetch_beats);
+              fetch_leading_q <= MIF_DATA_W==256 && cursor_q[4];
+              fetch_stored_q <= '0;
               fetch_beat_index_q <= '0;
               /* Capture the physical command index represented by this
                * burst.  fetched_count_q may include responses from a burst
@@ -692,16 +713,13 @@ module npu_program_sequencer #(
                 fetch_state_q <= (fetch_beats_remaining_q == 1)
                   ? FETCH_IDLE : FETCH_ABORT_DRAIN;
               end else begin
-                if (fetch_beat_index_q[0]) begin
-                  /* Tag each ring slot at the moment its high beat arrives.
-                   * Counter differences are not sufficient when a fetch and
-                   * a scheduler response share a cycle; the tag remains the
-                   * authoritative absolute command index for guard jumps. */
-                  fetched_count_q <= fetched_count_q + 1'b1;
-                  if (buffer_write_ptr_q == BUFFER_PTR_W'(BUFFER_COMMANDS - 1))
-                    buffer_write_ptr_q <= '0;
+                if (fetch_push) begin
+                  fetched_count_q <= fetched_count_q + 32'(fetch_push_count);
+                  fetch_stored_q <= fetch_stored_q + PREFETCH_COUNT_W'(fetch_push_count);
+                  if ({1'b0,buffer_write_ptr_q}+BUFFER_COUNT_W'(fetch_push_count)>=BUFFER_COUNT_W'(BUFFER_COMMANDS))
+                    buffer_write_ptr_q <= BUFFER_PTR_W'({1'b0,buffer_write_ptr_q}+BUFFER_COUNT_W'(fetch_push_count)-BUFFER_COUNT_W'(BUFFER_COMMANDS));
                   else
-                    buffer_write_ptr_q <= buffer_write_ptr_q + 1'b1;
+                    buffer_write_ptr_q <= buffer_write_ptr_q + BUFFER_PTR_W'(fetch_push_count);
                 end
                 if (fetch_beats_remaining_q == 1)
                   fetch_state_q <= FETCH_IDLE;
@@ -938,7 +956,9 @@ module npu_program_sequencer #(
               state_q <= SEQ_SEND_LOW;
           end
           SEQ_SEND_LOW: begin
-            if (cmd_valid_o && cmd_ready_i)
+            if(halted_q)
+              state_q <= SEQ_WAIT_DRAIN;
+            else if (cmd_valid_o && cmd_ready_i)
               state_q <= SEQ_SEND_HIGH;
           end
           SEQ_SEND_HIGH: begin
@@ -962,7 +982,9 @@ module npu_program_sequencer #(
                   buffer_read_ptr_q <= '0;
                 else
                   buffer_read_ptr_q <= buffer_read_ptr_q + 1'b1;
-                if (barrier_command_q)
+                if (halted_q)
+                  state_q <= SEQ_WAIT_DRAIN;
+                else if (barrier_command_q)
                   state_q <= SEQ_WAIT_BARRIER_AFTER;
                 else if (processed_count_q + 1'b1 == total_count_q)
                   state_q <= SEQ_WAIT_DRAIN;
@@ -1077,6 +1099,8 @@ module npu_program_sequencer #(
   end
 
   initial begin
+    if (!(MIF_DATA_W==64 || MIF_DATA_W==128 || MIF_DATA_W==256))
+      $error("MIF_DATA_W must be 64, 128 or 256");
     if ((MAX_OUTSTANDING == 0) || (MAX_OUTSTANDING > 32))
       $error("MAX_OUTSTANDING must be in 1..32");
     if ((CMD_FIFO_DEPTH == 0) || (CMD_FIFO_DEPTH > 255))

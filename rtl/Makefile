@@ -125,6 +125,7 @@ CONTROL_CMD_FRONTEND_SRCS := \
 	control/frontend/npu_program_sequencer_pkg.sv \
 	control/frontend/npu_cmd_fifo_payload_ram.sv \
 	control/frontend/npu_cmd_frontend.sv \
+	control/frontend/npu_program_command_store.sv
 	control/frontend/npu_program_sequencer.sv
 CONTROL_SCHEDULER_SRCS := \
 	control/scheduler/npu_task_scheduler_pkg.sv \
@@ -383,8 +384,9 @@ program-sequencer-test:
 	$(VERILATOR) --binary -j 2 $(VERILATOR_SIM) \
 		--top-module tb_program_sequencer \
 		--Mdir $(BUILD_DIR)/control_program_sequencer \
-		npu_rtl_pkg.sv \
+		npu_rtl_pkg.sv common/npu_sync_sdp_ram.sv \
 		control/frontend/npu_program_sequencer_pkg.sv \
+		control/frontend/npu_program_command_store.sv \
 		control/frontend/npu_program_sequencer.sv \
 		control/tb/frontend/tb_program_sequencer.sv
 	$(BUILD_DIR)/control_program_sequencer/Vtb_program_sequencer

@@ -22,6 +22,7 @@ rtl/control/frontend/npu_inline_complex_desc_decode.sv
 rtl/control/frontend/npu_inline_desc_decode.sv
 rtl/control/frontend/npu_external_desc_loader.sv
 rtl/control/frontend/npu_program_sequencer_pkg.sv
+rtl/control/frontend/npu_program_command_store.sv
 rtl/control/frontend/npu_program_sequencer.sv
 rtl/control/scheduler/storage/npu_event_table_sync.sv
 rtl/control/scheduler/npu_task_scheduler_pkg.sv
