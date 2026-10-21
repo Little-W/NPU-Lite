@@ -397,3 +397,15 @@ hold 报告还显示 AXI W 数据直接到 ingress LUT RAM 的虚拟输入路径
 独立读取 post-synth DCP 的 `report_clocks` 只有 core_clk=5 ns；all_fanout 对 clear_i/reset_n/dtype_i[0] 分别找到 31188/27952/309128 个端点，但没有 C/CLK/CLKA/CLKB/WCLK/G 时钟引脚端点。不能因此把这些控制信号声明成时钟以消除工具报错。AMD [HD.CLK_SRC 约束说明](https://docs.amd.com/api/khub/documents/Z2EXIopH3XyqVKZTNw53kQ/content) 也明确要求该属性用于已经定义时钟的时钟端口。本轮继续使用原错误等级、5 ns 及 IO 预算。
 
 已增加可选 SLR 放置及 post-place DCP/报告保存，对同一综合 DCP 在 SLR0 单独比较。2 MiB 存储和新双 FMA 的整核 OOC 仍在远端执行；不同源版本与独立组件的结果分别保存，不混作完整 1024-MAC SoC 已验收。流式组件综合后为 70828 LUT、27036 FF、1536 DSP、无 LUT RAM；这些是资源数，不是时序通过结果。
+
+### 2026-10-21 宽总线目标与原生 MIF 拍宽核验
+
+用户确认双路 DDR4 各 8 GB，仿真系统数据总线采用 256 bit、200 MHz，CPU 保持 64 位；NPU MIF 与 DMA 要支持 64/128/256 bit 配置，宽总线同时服务指令 fetch。10 tokens/s 的目标按 32768 KV 容量、三轮约 1024 token 验收，不要求已填满 32K 历史时保持该速度。单条 256-bit 系统通路原始带宽为 6.4 GB/s，不能因有两个 DDR 通道就把同一系统端口计为 12.8 GB/s。
+
+第一步将 AXI MIF master、两级仲裁及请求/响应队列的数据宽度参数化。`DATA_W` 取 64/128/256；burst 长度计物理拍，地址仍为 byte 地址，ARSIZE/AWSIZE 分别为 3/4/5。4 KiB 检查使用足够的中间位宽，避免 256×32 byte 长度在旧 13-bit 表达式中回绕；范围检查包含最后一个 byte。未放宽地址权限或错误检查。
+
+远端 `native_mif_width.log` 中三种配置均完成 128 个原生读拍、高位数据核对、一个与读取重叠的写拍、返回强反压以及三项非法地址/跨页测试，均为 `MIF_NATIVE_WIDTH_PASS`。旧 64-bit lookahead 和三源 MIF 集成回归仍通过，后者为 360 读拍/16 写拍、读写并发与 reset 通过，记录 `mif_width_compatibility.log`。公开组件入口为 `make -C rtl/memory native-width-test BUILD_JOBS=32`。
+
+本项只证明原生 MIF 组件与旧配置兼容；此时 DMA 主流水、SoC fabric 与指令读取尚未全部接入宽配置，不能把默认整核称为 256-bit 已完成，更不能据此报告模型吞吐达标。
+
+另对 Verilator 精确事件推进与旧固定 500 ps 步进做了两份真实 SoC 的 200 万周期对照。100 万周期的全部进度字段一致，最终 timeout 的读拍、任务数和 PC 也一致；前百万周期 wall time 为 60.795/60.050 s，没有测得加速。该改动已撤回，运行中的真实前缀测试保持原时间推进。结果为 `clock_parity_2m.json`，不把该实验称为性能正向结果。

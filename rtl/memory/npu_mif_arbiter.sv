@@ -11,6 +11,7 @@
  */
 module npu_mif_arbiter #(
   parameter int unsigned READ_OUTSTANDING = 8,
+  parameter int unsigned DATA_W = 64,
   // Number of DMA read bursts allowed to remain in flight while the
   // lower-priority client has a request pending.  Keep the conservative
   // default for program/descriptor streams; the data-DMA instance can use a
@@ -28,36 +29,36 @@ module npu_mif_arbiter #(
   output logic        client0_req_ready_o,
   input  logic        client0_req_write_i,
   input  logic [47:0] client0_req_addr_i,
-  input  logic [63:0] client0_req_wdata_i,
-  input  logic [7:0]  client0_req_wstrb_i,
+  input  logic [DATA_W-1:0] client0_req_wdata_i,
+  input  logic [DATA_W/8-1:0]  client0_req_wstrb_i,
   input  logic [7:0]  client0_req_burst_len_i,
   output logic        client0_rsp_valid_o,
   input  logic        client0_rsp_ready_i,
-  output logic [63:0] client0_rsp_rdata_o,
+  output logic [DATA_W-1:0] client0_rsp_rdata_o,
   output logic [2:0]  client0_rsp_status_o,
 
   input  logic        client1_req_valid_i,
   output logic        client1_req_ready_o,
   input  logic        client1_req_write_i,
   input  logic [47:0] client1_req_addr_i,
-  input  logic [63:0] client1_req_wdata_i,
-  input  logic [7:0]  client1_req_wstrb_i,
+  input  logic [DATA_W-1:0] client1_req_wdata_i,
+  input  logic [DATA_W/8-1:0]  client1_req_wstrb_i,
   input  logic [7:0]  client1_req_burst_len_i,
   output logic        client1_rsp_valid_o,
   input  logic        client1_rsp_ready_i,
-  output logic [63:0] client1_rsp_rdata_o,
+  output logic [DATA_W-1:0] client1_rsp_rdata_o,
   output logic [2:0]  client1_rsp_status_o,
 
   output logic        mif_req_valid_o,
   input  logic        mif_req_ready_i,
   output logic        mif_req_write_o,
   output logic [47:0] mif_req_addr_o,
-  output logic [63:0] mif_req_wdata_o,
-  output logic [7:0]  mif_req_wstrb_o,
+  output logic [DATA_W-1:0] mif_req_wdata_o,
+  output logic [DATA_W/8-1:0]  mif_req_wstrb_o,
   output logic [7:0]  mif_req_burst_len_o,
   input  logic        mif_rsp_valid_i,
   output logic        mif_rsp_ready_o,
-  input  logic [63:0] mif_rsp_rdata_i,
+  input  logic [DATA_W-1:0] mif_rsp_rdata_i,
   input  logic [2:0]  mif_rsp_status_i
 );
   import npu_rtl_pkg::*;
