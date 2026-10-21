@@ -53,24 +53,19 @@ module npu_rv64_soc_top #(
     // the generic scalar GEMM fallback selectable for other models, but omit
     // it from the FPGA-oriented default to save fabric area.
     parameter bit NPU_MATRIX_SCALAR_ENABLE = 1'b0,
-    parameter bit NPU_MATRIX_W4A8_ONLY = 1'b1,
+    // Matrix 也承担通用 INT16 widening 等计算，不能只看主 GEMM 的 W4A8 精度。
+    parameter bit NPU_MATRIX_W4A8_ONLY = 1'b0,
     // The current Qwen image still has Direct GEMM commands with MQR1/MQR2/MQR3
     // epilogues alongside its MQR4 graph, so retain this datapath by default.
     // It may be disabled only for packages proven to contain no such command.
     parameter bit NPU_MATRIX_MQR1_REQUANT_ENABLE = 1'b1,
     // 高精度参考使用 FP32_SUM 的配对/八路交错归约，不能裁掉该通路。
     parameter bit NPU_COMPLEX_GENERIC_SUM_STREAMS = 1'b1,
-    // The production Qwen graph uses ONLINE_SOFTMAX_PV and has no legacy
-    // generic SOFTMAX/STAT commands. Keep the latter selectable for other
-    // images while pruning their controller decode by default on FPGA.
-    parameter bit NPU_COMPLEX_GENERIC_SOFTMAX_STAT = 1'b0,
-    // Qwen's command graph has no packed FP16 mixed-FMA operations. Keep the
-    // general Complex engine configurable, but prune this datapath by default
-    // in the FPGA-oriented SoC profile.
-    parameter bit NPU_COMPLEX_FP16_MIXED_PIPELINE = 1'b0,
-    // The shipped Qwen instruction graph does not issue MIXED_FMA. Keep the
-    // stream available to general SoC images, but omit it in the Qwen profile.
-    parameter bit NPU_COMPLEX_MIXED_FMA_STREAM = 1'b0,
+    // VU13P 默认保留通用 Complex 指令能力；不能根据某个模型的 opcode 名称裁剪。
+    parameter bit NPU_COMPLEX_GENERIC_SOFTMAX_STAT = 1'b1,
+    parameter bit NPU_COMPLEX_FP16_MIXED_PIPELINE = 1'b1,
+    // I2F/F2I 也复用 mixed stream；即使程序没有显式 MIXED_FMA，转换指令仍需要它。
+    parameter bit NPU_COMPLEX_MIXED_FMA_STREAM = 1'b1,
     // FP32 分片 RMSNorm 与 raw SiLU 使用共享数学 sequencer。
     // 默认保留通用精度合同；裁剪配置必须由部署包证明这些指令不可达。
     parameter bit NPU_COMPLEX_LEGACY_SLOW_CONTROLLER = 1'b1,

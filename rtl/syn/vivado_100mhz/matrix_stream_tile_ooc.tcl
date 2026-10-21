@@ -79,8 +79,24 @@ puts $fd [dict create part $part_name period_ns $period_ns \
 close $fd
 }
 report_utilization -file [file join $build_dir utilization_post_synth.rpt]
+# 可选限定一个 SLR，减少大器件上不必要的跨区域连线；不修改时钟和 IO 预算。
+set physical_region [npu_ooc_slr]
+if {$physical_region ne ""} {
+  if {[llength [get_slrs -quiet $physical_region]] != 1} {
+    error "missing physical region $physical_region"
+  }
+  create_pblock matrix_tile_region
+  resize_pblock [get_pblocks matrix_tile_region] -add $physical_region
+  add_cells_to_pblock [get_pblocks matrix_tile_region] [get_cells]
+  report_utilization -pblocks [get_pblocks matrix_tile_region] \
+    -file [file join $build_dir physical_region_utilization.rpt]
+}
 set port_context [npu_ooc_apply_port_context {clk_i reset_n}]
 place_design
+write_checkpoint -force [file join $build_dir post_place.dcp]
+report_timing_summary -delay_type min_max -report_unconstrained \
+  -file [file join $build_dir timing_summary_post_place.rpt]
+report_timing -max_paths 32 -file [file join $build_dir timing_paths_post_place.rpt]
 phys_opt_design
 route_design
 write_checkpoint -force [file join $build_dir post_route.dcp]
@@ -108,7 +124,7 @@ if {[catch {npu_ooc_assert_timing $metrics} reason]} {set status FAIL}
 set fd [open [file join $build_dir summary.txt] w]
 puts $fd "top=npu_matrix_stream_tile"
 puts $fd "part=$part_name period_ns=$period_ns rows=$rows columns=$columns"
-puts $fd "port_context=$port_context"
+puts $fd "physical_region=$physical_region port_context=$port_context"
 puts $fd "metrics=$metrics"
 puts $fd "timing_check=$status"
 puts $fd "reason=$reason"

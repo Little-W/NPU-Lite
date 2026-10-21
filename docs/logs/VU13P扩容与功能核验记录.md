@@ -379,3 +379,21 @@ hold 报告还显示 AXI W 数据直接到 ingress LUT RAM 的虚拟输入路径
 32K 诊断工具的 L1 容量改为公共 `NPU_REF_L1_BYTES`，避免仍固定 1 MiB；可选失败转储保存真实 L1，正常执行不产生额外转储。旧 v38 包在完整 30-token ChatML“你好”诊断开始后，于 command 64588、REQUANTIZE（字段 37）返回 BAD_DESC。转储显示该指令读取的 `0x12740` 量化表首字为 **0x5354344d（M4TS）**，并非 QRQ1：final RMSNorm 统计状态与后续重量化参数共用地址，不能通过放宽校验绕过。该包不是功能通过的聊天包。
 
 当前工作区已有融合 final RMS_A8 的导出实现及对应测试，直接输出 LM Head 所需 A8，去掉同一状态地址上的旧 REQUANTIZE。正基于当前工程源码重新导出 32768 容量通用包，并准备先做真实前缀诊断；未把既有工作区修改或新导出包直接当作数值验证通过。SoC chat 的最新双 FMA 仿真器已用远端 32 线程、O3 构建完成，运行使用两线程；包的数值检查仍是启动正式长聊天前的必要条件。
+
+### SoC 实际启动暴露的 NPU 功能裁剪配置
+
+最新 SoC chat 仿真器 O3、32 线程构建通过，运行两线程。使用新导出的 Q25FUL2（SHA-256 `e9f654e9c603ed578014ed69b02e82884ddc45395692fe0e04b964dbddbcc4a4`）、32768 KV 容量、真实 30-token ChatML“你好”前缀启动，DDR timing 开启，实际日志参数为 8 bank、8 KiB row、tRCD/tCL/tRP=6、tCCD=1。没有固定前缀 KV。该程序仍作为数值诊断运行，公开聊天入口的 manifest 检查没有改为允许结构包。
+
+初次运行在 I2F（0x85）id=120 返回 ILLEGAL_OPCODE。SoC 的旧面积裁剪关闭了 MIXED_FMA_STREAM，而 I2F/F2I 也依赖它；只检查程序是否显式包含 MIXED_FMA 的判断不成立。恢复 Complex 通用 Softmax/Stat、FP16 mixed 和 mixed stream 默认开关后越过该点；随后 Direct GEMM（0x46）id=291 返回 BAD_DESC，因为旧 W4A8-only 配置同样拒绝了 INT16 widening。现恢复通用 Matrix 位宽模式。CPU 结构、缓存、AXI 结构未改。
+
+两份失败证据为 `soc_disabled_mixed_stream_failure.log`、`soc_w4only_profile_failure.log`。通用配置重新构建并启动后尚未产生首 token，不能把“进程运行中”称为 SoC 数值通过或 10 tokens/s。诊断分别保存 simulator 原始日志、只含 SOC UART 行的 `.uart.stdout` 和解码聊天 `.chat.stdout`，路径前缀为 `soc_numeric_nihao`。
+
+相同新包的 CModel 已执行完整 30 个真实前缀位置及八个反馈生成位置，未再遇到旧 final-norm 的 BAD_DESC。生成 ID 为 `[108386,0,6567,60757,52801,30,220,14880]`，解码为“你好! 您好? 我”。首词正确，但八个 token 不能作为长对话验收，重复问候也需要后续质量核对。每位置粗粒度估计约 4147 万周期、DDR 读 265624640 byte；这不是 SoC 实测速度，更不是 10 tokens/s 的证据。旧 composition 的 LM Head 仍输出 INT8，另在远端按当前导出器默认 INT16 输出建立候选，不改变 W4 最小运算基元。
+
+### 流式 tile 的 OOC 时钟诊断仍未结束
+
+同步 payload 改写消除了 Synth 8-7137 多控制警告，但旧结论中将 HD.CLK_SRC 错误直接归因于 payload 的解释不成立：新版仍在 phys_opt_design 阶段对 clear/dtype/reset 报 Timing 38-242。新版非限定区域布局后估计 WNS −3.062 ns，尚无 route 验收。
+
+独立读取 post-synth DCP 的 `report_clocks` 只有 core_clk=5 ns；all_fanout 对 clear_i/reset_n/dtype_i[0] 分别找到 31188/27952/309128 个端点，但没有 C/CLK/CLKA/CLKB/WCLK/G 时钟引脚端点。不能因此把这些控制信号声明成时钟以消除工具报错。AMD [HD.CLK_SRC 约束说明](https://docs.amd.com/api/khub/documents/Z2EXIopH3XyqVKZTNw53kQ/content) 也明确要求该属性用于已经定义时钟的时钟端口。本轮继续使用原错误等级、5 ns 及 IO 预算。
+
+已增加可选 SLR 放置及 post-place DCP/报告保存，对同一综合 DCP 在 SLR0 单独比较。2 MiB 存储和新双 FMA 的整核 OOC 仍在远端执行；不同源版本与独立组件的结果分别保存，不混作完整 1024-MAC SoC 已验收。流式组件综合后为 70828 LUT、27036 FF、1536 DSP、无 LUT RAM；这些是资源数，不是时序通过结果。
