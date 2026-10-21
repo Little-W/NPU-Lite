@@ -9,10 +9,8 @@
 #include <stdlib.h>
 #include <string.h>
 
-/* The current NPU implementation exposes a 1 MiB L1BUF.  Keep the
- * position-zero performance harness on that physical limit: increasing this
- * allocation would hide an invalid compiler address layout. */
-#define L1_BYTES (1024u * 1024u)
+/* 与当前 RTL/CModel 公共配置使用相同物理容量，禁止诊断工具另设容量。 */
+#define L1_BYTES NPU_REF_L1_BYTES
 #define TOKEN_INDEX_L1 0x10000u
 #define LAYER_OUTPUT_L1 0xd7c00u
 #define ARGMAX_RESULT_L1 0xe0000u
@@ -657,6 +655,11 @@ static int run_streaming_range(npu_model_t *model, const uint8_t *commands,
                 }
                 if (status != NPU_STATUS_SUCCESS ||
                     result.status != NPU_STATUS_SUCCESS) {
+                    const char *failure_dump = getenv("QWEN25_CMODEL_FAILURE_L1_DUMP");
+                    if (failure_dump != NULL &&
+                        write_file(failure_dump, model->l1, model->config.l1_bytes) != 0) {
+                        fprintf(stderr, "cannot save failed-task L1 diagnostic\n");
+                    }
                     fprintf(stderr,
                             "task failed command=%u id=%u query=%u status=%u "
                             "fault=0x%" PRIx64 " error=0x%" PRIx32 "\n",

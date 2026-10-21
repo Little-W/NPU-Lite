@@ -884,12 +884,13 @@ matrix-stream-tile:
 	done
 
 # 两个完整 64-bit FMA 字并行；与旧单流水使用相同算子、数据和故障检查。
+COMPLEX_STREAM_SLOTS ?= 8
 .PHONY: complex-parallel-fma-stream
 complex-parallel-fma-stream:
 	mkdir -p $(OBJ_ROOT)
 	$(VERILATOR) $(VFLAGS) --assert -O3 -CFLAGS -O3 -j 8 \
 		--top-module tb_npu_complex_mixed_fma_stream -GSHARE_FMA=1 \
-		-GPHYSICAL_PIPELINES=2 -GFP16_ELEMENTS=4 \
+		-GPHYSICAL_PIPELINES=2 -GFP16_ELEMENTS=4 -GSTREAM_SLOTS=$(COMPLEX_STREAM_SLOTS) \
 		--Mdir $(OBJ_ROOT)/complex-parallel-fma-stream \
 		$(PKG) complex/arithmetic/npu_mixed_fma_helpers_pkg.sv ../common/npu_sync_sdp_ram.sv ../common/npu_sync_fifo.sv \
 		complex/arithmetic/npu_mixed_fma_pipeline.sv complex/arithmetic/npu_mixed_fma_word_pipeline.sv complex/arithmetic/npu_complex_shared_fma_pipeline.sv \
