@@ -1,6 +1,6 @@
 // Sustained stream contract: real mixed-FMA pipelines and beat/cycle L1.
 module tb_npu_complex_mixed_fma_stream #(parameter bit SHARE_FMA = 1'b0,
-  parameter int PHYSICAL_PIPELINES = 1, FP16_ELEMENTS = 1);
+  parameter int PHYSICAL_PIPELINES = 1, FP16_ELEMENTS = 1, STREAM_SLOTS = 8);
   import npu_engine_pkg::*;
   logic clk=0, reset_n=0;
   always #5 clk=~clk;
@@ -30,7 +30,7 @@ module tb_npu_complex_mixed_fma_stream #(parameter bit SHARE_FMA = 1'b0,
   logic [1:0][4:0] frac;
   logic [1:0][22:0] tag,result_tag;
 
-  npu_complex_mixed_fma_stream dut (
+  npu_complex_mixed_fma_stream #(.RESIDENT_SLOTS(STREAM_SLOTS)) dut (
     .clk_i(clk),.reset_n(reset_n),.task_valid_i(task_valid),.task_ready_o(task_ready),
     .desc_valid_i(1'b1),.fp16_i(fp16),.add_i(add_mode),.convert_only_i(1'b0),
     .f2i_only_i(1'b0),.input_fixed_i(fixed_mode),.output_fixed_i(fixed_mode),

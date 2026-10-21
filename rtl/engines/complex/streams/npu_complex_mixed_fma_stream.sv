@@ -5,7 +5,7 @@
  * beats and drive two logical request clients of the shared arithmetic pipeline.
  */
 module npu_complex_mixed_fma_stream #(
-  parameter int unsigned RESIDENT_SLOTS = 6,
+  parameter int unsigned RESIDENT_SLOTS = 8,
   localparam int unsigned SLOT_BITS = $clog2(RESIDENT_SLOTS)
 ) (
   input  logic          clk_i,
