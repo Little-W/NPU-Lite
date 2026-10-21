@@ -16,7 +16,7 @@ module npu_outer_pe_probe (
     .accum_read_third_context_i(1'b0),
     .accum_read_fourth_context_i(1'b0),
     .accum_load_value_i({{16{initial_i[31]}},initial_i}),
-    .output_shift_i(1'b0), .output_shift_value_i(48'd0), .step_valid_i(step_i),
+    .output_shift_i(1'b0), .output_shift_value_i(48'd0), .step_first_i(1'b0), .step_valid_i(step_i),
     .dtype_i(dtype_i), .w4a8_i(1'b0), .w6a8_i(1'b0),
     .operand_a_i(operand_a_i), .operand_b_i(operand_b_i),
     .accum_o(accum_o), .accum_alt_o(unused_alt_accum),

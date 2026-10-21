@@ -117,3 +117,15 @@ mixed-fma-word-ooc:
 	"$(VIVADO)" -mode batch -notrace -nojournal -log vivado.log \
 		-source "$(abspath mixed_fma_word_ooc.tcl)" \
 		-tclargs "." "$(PART)" "$(PERIOD_NS)" "$(MIXED_FMA_FP16_ELEMENTS)" "$(JOBS)"
+
+# 默认 8×16 个 PE；每个 PE 为八个 W4A8 MAC，不改变现有整核默认阵列。
+STREAM_TILE_ROWS ?= 8
+STREAM_TILE_COLUMNS ?= 16
+STREAM_TILE_BUILD_DIR ?= $(BUILD_DIR)/matrix_stream_tile_$(STREAM_TILE_ROWS)x$(STREAM_TILE_COLUMNS)
+.PHONY: matrix-stream-tile-ooc
+matrix-stream-tile-ooc:
+	mkdir -p "$(STREAM_TILE_BUILD_DIR)"
+	cd "$(STREAM_TILE_BUILD_DIR)" && \
+	"$(VIVADO)" -mode batch -notrace -nojournal -log vivado.log \
+		-source "$(abspath matrix_stream_tile_ooc.tcl)" \
+		-tclargs "." "$(PART)" "$(PERIOD_NS)" "$(STREAM_TILE_ROWS)" "$(STREAM_TILE_COLUMNS)" "$(JOBS)"

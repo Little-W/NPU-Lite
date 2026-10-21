@@ -40,7 +40,7 @@ module tb_npu_matrix_outer_pe_w4a8_seed;
     .accum_load_value_i(seed_in),
     .output_shift_i(output_shift),
     .output_shift_value_i(shift_in),
-    .step_valid_i(step_valid),
+    .step_first_i(1'b0), .step_valid_i(step_valid),
     .dtype_i(dtype),
     .w4a8_i(1'b0),
     .w6a8_i(1'b0),

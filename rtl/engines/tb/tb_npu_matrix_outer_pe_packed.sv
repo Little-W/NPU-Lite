@@ -42,7 +42,7 @@ module tb_npu_matrix_outer_pe_packed;
     .accum_load_value_i(accum_load_value),
     .output_shift_i(output_shift),
     .output_shift_value_i(output_shift_value),
-    .step_valid_i(step_valid),
+    .step_first_i(1'b0), .step_valid_i(step_valid),
     .dtype_i(dtype),
     .w4a8_i(w4a8),
     .w6a8_i(w6a8),

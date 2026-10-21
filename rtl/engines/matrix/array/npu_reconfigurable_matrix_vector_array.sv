@@ -316,7 +316,7 @@ module npu_reconfigurable_matrix_vector_array #(
         : accum_load_data_i[pe*48 +: 48]),
       .output_shift_i(1'b0),
       .output_shift_value_i(48'sd0),
-      .step_valid_i(operand_pipe_valid && operand_step_q[pe].enable),
+      .step_first_i(1'b0), .step_valid_i(operand_pipe_valid && operand_step_q[pe].enable),
       .dtype_i(dtype_q),
       .w4a8_i(w4a8_q),
       .w6a8_i(w6a8_q),

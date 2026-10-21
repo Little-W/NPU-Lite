@@ -854,3 +854,31 @@ matrix-result-tile-store:
 	    ../common/npu_sync_sdp_ram.sv matrix/direct/npu_matrix_result_tile_store.sv tb/tb_npu_matrix_result_tile_store.sv; \
 	  $(OBJ_ROOT)/matrix-result-tile-store/bits$$bits/Vtb_matrix_result_tile_store; \
 	done
+
+# 连续 group 计算组件；完整 NPU 接入与外存供数需要单独验证。
+STREAM_TILE_BUILD_JOBS ?= 8
+STREAM_TILE_SHAPES ?= "2 4" "8 16"
+.PHONY: matrix-stream-tile
+matrix-stream-tile:
+	$(MAKE) -C $(PROJECT_ROOT)/cmodel build/libnpu_cmodel.a
+	mkdir -p $(OBJ_ROOT)/matrix-stream-tile-reference
+	$(CC) -std=c11 -O3 -Wall -Wextra -Werror -I$(PROJECT_ROOT)/cmodel/include \
+		$(PROJECT_ROOT)/compiler/tests/matrix_stream_tile_cmodel_reference.c \
+		$(PROJECT_ROOT)/cmodel/build/libnpu_cmodel.a -lm \
+		-o $(OBJ_ROOT)/matrix-stream-tile-reference/runner
+	$(OBJ_ROOT)/matrix-stream-tile-reference/runner $(OBJ_ROOT)/matrix-stream-tile-reference/results.hex
+	@set -e; for shape in $(STREAM_TILE_SHAPES); do \
+		set -- $$shape; rows=$$1; columns=$$2; \
+		object_dir=$(OBJ_ROOT)/matrix-stream-tile_$${rows}_$${columns}; \
+		mkdir -p "$$object_dir"; \
+		$(VERILATOR) $(VFLAGS) --assert -O3 -CFLAGS -O3 -j $(STREAM_TILE_BUILD_JOBS) --threads 2 \
+			--output-split 10000 --output-split-cfuncs 5000 --unroll-count 16 --unroll-stmts 128 \
+			-MAKEFLAGS "OBJCACHE= VK_PCH_I_FAST= VK_PCH_I_SLOW=" \
+			--top-module tb_npu_matrix_stream_tile -GROWS=$$rows -GCOLUMNS=$$columns \
+			--Mdir "$$object_dir" $(PKG) \
+			../common/npu_sync_sdp_ram.sv ../common/npu_sync_fifo.sv \
+			matrix/array/npu_matrix_base_mul4x8.sv matrix/array/npu_matrix_segmented_adder64.sv \
+			matrix/array/npu_matrix_outer_pe.sv matrix/tiles/npu_matrix_stream_tile.sv \
+			tb/tb_npu_matrix_stream_tile.sv; \
+		"$$object_dir/Vtb_npu_matrix_stream_tile" +cmodel_reference=$(OBJ_ROOT)/matrix-stream-tile-reference/results.hex; \
+	done

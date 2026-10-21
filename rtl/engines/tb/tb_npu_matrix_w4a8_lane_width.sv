@@ -33,7 +33,7 @@ module npu_matrix_w4a8_lane_width_check #(
     .accum_control_context_i(control_context), .accum_read_context_i(read_context),
     .accum_read_alt_context_i(read_context), .accum_read_third_context_i(read_context),
     .accum_read_fourth_context_i(read_context), .accum_load_value_i(seed),
-    .output_shift_i(shift), .output_shift_value_i(shifted_seed), .step_valid_i(step),
+    .output_shift_i(shift), .output_shift_value_i(shifted_seed), .step_first_i(1'b0), .step_valid_i(step),
     .dtype_i(dtype), .w4a8_i(w4), .w6a8_i(w6),
     .operand_a_i(a), .operand_b_i(b), .accum_o(result), .accum_alt_o(result_alt),
     .accum_third_o(result_third), .accum_fourth_o(result_fourth),

@@ -29,7 +29,7 @@ module tb_npu_matrix_width_contract;
     .accum_read_alt_context_i(1'b0), .accum_read_third_context_i(1'b0),
     .accum_read_fourth_context_i(1'b0), .accum_load_value_i(48'sd0),
     .output_shift_i(1'b0), .output_shift_value_i(48'sd0),
-    .step_valid_i(1'b0), .dtype_i(dtype), .w4a8_i(w4a8), .w6a8_i(w6a8),
+    .step_first_i(1'b0), .step_valid_i(1'b0), .dtype_i(dtype), .w4a8_i(w4a8), .w6a8_i(w6a8),
     .operand_a_i(operand_a), .operand_b_i(operand_b),
     .accum_o(), .accum_alt_o(), .accum_third_o(), .accum_fourth_o(),
     .pipeline_pending_o()

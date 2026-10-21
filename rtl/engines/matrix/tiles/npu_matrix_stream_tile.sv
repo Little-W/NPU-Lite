@@ -1,0 +1,102 @@
+// 通用连续 group 部分和组件；尚未接入整核指令，不代表整核已有该峰值。
+module npu_matrix_stream_tile #(
+  parameter int unsigned ROWS=8,COLUMNS=16,TAG_WIDTH=16
+)(
+  input logic clk_i,reset_n,clear_i,
+  input logic [1:0] dtype_i,input logic w4a8_i,
+  input logic s_valid_i,output logic s_ready_o,
+  input logic s_first_i,s_last_i,input logic [TAG_WIDTH-1:0] s_tag_i,
+  input logic [ROWS*64-1:0] s_a_i,input logic [COLUMNS*32-1:0] s_b_i,
+  output logic m_valid_o,input logic m_ready_i,
+  output logic [COLUMNS*48-1:0] m_partial_o,
+  output logic [TAG_WIDTH-1:0] m_tag_o,output logic [$clog2(ROWS+1)-1:0] m_row_o,
+  output logic m_last_o,output logic physical_step_o
+);
+  // 指令期间 dtype/w4a8 保持不变；clear 丢弃输入、完成标记与上下文使用权。
+  // A 为每行八个 INT8，B 为每列八个 packed INT4，均复用较宽模式端口。
+  typedef struct packed {
+    logic first,last;
+    logic [TAG_WIDTH-1:0] tag;
+    logic [ROWS*64-1:0] a;
+    logic [COLUMNS*32-1:0] b;
+  } packet_t;
+  initial begin
+    if (ROWS < 1 || COLUMNS < 1 || TAG_WIDTH < 1)
+      $fatal(1,"stream tile dimensions and tag width must be positive");
+  end
+  packet_t input_head;
+  logic input_valid,input_ready;
+  logic [1:0] compute_context_q;
+  logic [3:0] context_busy_q;
+  logic group_open_q,end_valid_q;
+  logic [1:0] end_context_q,result_context;
+  (* ram_style="registers" *) logic [TAG_WIDTH-1:0] context_tag_q [4];
+  logic result_valid,result_ready,end_ready;
+  logic [$clog2(ROWS+1)-1:0] output_row_q;
+  logic [47:0] results [ROWS][COLUMNS];
+  wire fire=input_valid && input_ready;
+  wire retire=m_valid_o && m_ready_i && m_last_o;
+  assign input_ready=!clear_i && (!input_head.first || !context_busy_q[compute_context_q]);
+  assign physical_step_o=fire;
+  assign m_valid_o=result_valid && !clear_i;
+  assign m_tag_o=context_tag_q[result_context];
+  assign m_row_o=output_row_q;
+  assign m_last_o=output_row_q==ROWS-1;
+  assign result_ready=m_ready_i && m_last_o && !clear_i;
+  npu_sync_fifo #(.WIDTH($bits(packet_t)),.DEPTH(2),.CUT_READY(1),.REGISTER_STORAGE(1)) u_inputs(
+    .clk_i(clk_i),.reset_n(reset_n),.clear_i(clear_i),
+    .s_valid_i(s_valid_i),.s_ready_o(s_ready_o),
+    .s_data_i({s_first_i,s_last_i,s_tag_i,s_a_i,s_b_i}),
+    .m_valid_o(input_valid),.m_ready_i(input_ready),.m_data_o(input_head),.empty_after_o());
+  // 四个累加 context 的信用覆盖计算、最后产品寄存和逐行结果输出。
+  npu_sync_fifo #(.WIDTH(2),.DEPTH(4),.CUT_READY(1),.REGISTER_STORAGE(1)) u_results(
+    .clk_i(clk_i),.reset_n(reset_n),.clear_i(clear_i),
+    .s_valid_i(end_valid_q),.s_ready_o(end_ready),.s_data_i(end_context_q),
+    .m_valid_o(result_valid),.m_ready_i(result_ready),.m_data_o(result_context),.empty_after_o());
+  always_ff @(posedge clk_i or negedge reset_n)begin
+    if(!reset_n)begin
+      compute_context_q<=0;context_busy_q<=0;group_open_q<=0;
+      end_valid_q<=0;end_context_q<=0;output_row_q<=0;
+    end else if(clear_i)begin
+      compute_context_q<=0;context_busy_q<=0;group_open_q<=0;
+      end_valid_q<=0;end_context_q<=0;output_row_q<=0;
+    end else begin
+      end_valid_q<=fire && input_head.last;
+      if(fire && input_head.last)begin
+        end_context_q<=compute_context_q;
+        compute_context_q<=compute_context_q+1'b1;
+      end
+      if(retire)context_busy_q[result_context]<=0;
+      if(fire && input_head.first)context_busy_q[compute_context_q]<=1;
+      if(fire)group_open_q<=!input_head.last;
+      if(m_valid_o && m_ready_i)output_row_q<=m_last_o ? '0 : output_row_q+1'b1;
+    end
+  end
+  always_ff @(posedge clk_i)
+    if(fire && input_head.first)context_tag_q[compute_context_q]<=input_head.tag;
+  for(genvar row=0;row<ROWS;row++)begin:g_row
+    for(genvar column=0;column<COLUMNS;column++)begin:g_column
+      npu_matrix_outer_pe #(.PIPELINED_PRODUCT(1),.ACCUM_CONTEXTS(4),.STREAM_GROUP_INIT(1)) u_pe(
+        .clk_i(clk_i),.reset_n(reset_n),.accum_clear_i(clear_i),.accum_load_i(1'b0),
+        .accum_control_context_i(compute_context_q),.accum_read_context_i(result_context),
+        .accum_read_alt_context_i(2'd0),.accum_read_third_context_i(2'd0),.accum_read_fourth_context_i(2'd0),
+        .accum_load_value_i(48'd0),.output_shift_i(1'b0),.output_shift_value_i(48'd0),
+        .step_valid_i(fire),.step_first_i(input_head.first),.dtype_i(dtype_i),.w4a8_i(w4a8_i),.w6a8_i(1'b0),
+        .operand_a_i(input_head.a[row*64+:64]),.operand_b_i(input_head.b[column*32+:32]),
+        .accum_o(results[row][column]),.accum_alt_o(),.accum_third_o(),.accum_fourth_o(),.pipeline_pending_o());
+    end
+  end
+  always_comb begin
+    m_partial_o='0;
+    for(integer row=0;row<ROWS;row++)
+      if(output_row_q==row)
+        for(integer column=0;column<COLUMNS;column++)
+          m_partial_o[column*48+:48]=results[row][column];
+  end
+`ifndef SYNTHESIS
+  always_ff @(posedge clk_i)if(reset_n && !clear_i)begin
+    if(fire && input_head.first==group_open_q)$fatal(1,"invalid group boundary");
+    if(end_valid_q && !end_ready)$fatal(1,"context completion overflow");
+  end
+`endif
+endmodule

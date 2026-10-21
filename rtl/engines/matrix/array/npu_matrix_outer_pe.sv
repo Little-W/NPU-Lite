@@ -1,4 +1,5 @@
 module npu_matrix_outer_pe #(
+  parameter bit STREAM_GROUP_INIT = 1'b0,
   parameter bit PIPELINED_PRODUCT = 1'b0,
   parameter bit W4A8_ONLY = 1'b0,
   parameter int unsigned ACCUM_CONTEXTS = 1,
@@ -18,6 +19,8 @@ module npu_matrix_outer_pe #(
   input  logic         output_shift_i,
   input  npu_engine_pkg::npu_matrix_accum_result_t output_shift_value_i,
   input  logic         step_valid_i,
+  // 流式 group 首拍只初始化当前 context；传统调用方固定接零。
+  input  logic         step_first_i,
   input  logic [1:0]   dtype_i,
   input  logic         w4a8_i,
   input  logic         w6a8_i,
@@ -85,6 +88,13 @@ module npu_matrix_outer_pe #(
   logic       term_w4a8;
   npu_matrix_pair_partial_t group_pair01_q [0:3];
   logic product_valid_q;
+  logic product_first_q;
+  wire active_first = STREAM_GROUP_INIT &&
+      (PIPELINED_PRODUCT ? product_first_q : step_first_i);
+  initial begin
+    if(STREAM_GROUP_INIT && ACCUM_CONTEXTS==64)
+      $fatal(1,"stream group initialization requires register contexts");
+  end
 
   // 每组只有两个真实叶产品；公共流水载荷为四组 signed 17-bit 部分和。
   npu_matrix_pair_partial_t group_term_comb [0:3][0:1];
@@ -114,9 +124,9 @@ module npu_matrix_outer_pe #(
   localparam int unsigned ACCUM_CONTEXT_SLOT_W =
     (ACCUM_CONTEXTS_PER_BANK <= 1) ? 1 :
       $clog2(ACCUM_CONTEXTS_PER_BANK);
-  logic [ACCUM_STATE_BITS-1:0] lane_accum_q
+  (* ram_style = "registers" *) logic [ACCUM_STATE_BITS-1:0] lane_accum_q
     [0:ACCUM_CONTEXT_BANKS-1][0:ACCUM_CONTEXTS_PER_BANK-1];
-  logic signed [SEED_BITS-1:0] seed_q
+  (* ram_style = "registers" *) logic signed [SEED_BITS-1:0] seed_q
     [0:ACCUM_CONTEXT_BANKS-1][0:ACCUM_CONTEXTS_PER_BANK-1];
   logic [ACCUM_CONTEXT_BANK_W-1:0] write_context_bank;
   logic [ACCUM_CONTEXT_SLOT_W-1:0] write_context_slot;
@@ -664,14 +674,17 @@ module npu_matrix_outer_pe #(
           product_w4a8_q <= 1'b0;
           product_context_q <= '0;
           product_valid_q <= 1'b0;
+          product_first_q <= 1'b0;
         end else if (accum_clear_i || accum_load_i || output_shift_i) begin
           product_valid_q <= 1'b0;
+          product_first_q <= 1'b0;
         end else begin
           product_valid_q <= step_valid_i && dtype_supported;
           if (step_valid_i && dtype_supported) begin
             product_dtype_q <= decoded_dtype;
             product_w4a8_q <= w4a8_i;
             product_context_q <= accum_control_context_i;
+            product_first_q <= step_first_i;
           end
         end
       end
@@ -692,32 +705,44 @@ module npu_matrix_outer_pe #(
     end else begin : g_register_context_state
       always_ff @(posedge clk_i or negedge reset_n) begin
         if (!reset_n) begin
-          for (integer bank = 0; bank < ACCUM_CONTEXT_BANKS; bank++)
-            for (integer ctx = 0; ctx < ACCUM_CONTEXTS_PER_BANK; ctx++) begin
-              lane_accum_q[bank][ctx] <= '0;
-              seed_q[bank][ctx] <= 48'sd0;
-            end
+          // 流式组由首个有效乘积初始化；旧值在完成标签出现前不可见。
+          // 传统模式保留原有 clear/reset 行为，不改变 seed 指令合同。
+          if (!STREAM_GROUP_INIT) begin
+            for (integer bank = 0; bank < ACCUM_CONTEXT_BANKS; bank++)
+              for (integer ctx = 0; ctx < ACCUM_CONTEXTS_PER_BANK; ctx++) begin
+                lane_accum_q[bank][ctx] <= '0;
+                seed_q[bank][ctx] <= 48'sd0;
+              end
+          end
           product_dtype_q <= NPU_DTYPE_INT8;
           product_w4a8_q <= 1'b0;
           product_context_q <= '0;
           product_valid_q <= 1'b0;
+          product_first_q <= 1'b0;
         end else if (accum_clear_i) begin
-          for (integer bank = 0; bank < ACCUM_CONTEXT_BANKS; bank++)
-            for (integer ctx = 0; ctx < ACCUM_CONTEXTS_PER_BANK; ctx++) begin
-              lane_accum_q[bank][ctx] <= '0;
-              seed_q[bank][ctx] <= 48'sd0;
-            end
+          // 流式组由首个有效乘积初始化；旧值在完成标签出现前不可见。
+          // 传统模式保留原有 clear/reset 行为，不改变 seed 指令合同。
+          if (!STREAM_GROUP_INIT) begin
+            for (integer bank = 0; bank < ACCUM_CONTEXT_BANKS; bank++)
+              for (integer ctx = 0; ctx < ACCUM_CONTEXTS_PER_BANK; ctx++) begin
+                lane_accum_q[bank][ctx] <= '0;
+                seed_q[bank][ctx] <= 48'sd0;
+              end
+          end
           product_valid_q <= 1'b0;
+          product_first_q <= 1'b0;
         end else if (accum_load_i) begin
           lane_accum_q[write_context_bank][write_context_slot] <= '0;
           seed_q[write_context_bank][write_context_slot] <=
             accum_load_value_i[SEED_BITS-1:0];
           product_valid_q <= 1'b0;
+          product_first_q <= 1'b0;
         end else if (output_shift_i) begin
           lane_accum_q[write_context_bank][write_context_slot] <= '0;
           seed_q[write_context_bank][write_context_slot] <=
             output_shift_value_i[SEED_BITS-1:0];
           product_valid_q <= 1'b0;
+          product_first_q <= 1'b0;
         end else begin
           if (PIPELINED_PRODUCT) begin
             product_valid_q <= step_valid_i && dtype_supported;
@@ -729,13 +754,19 @@ module npu_matrix_outer_pe #(
               product_dtype_q <= decoded_dtype;
               product_w4a8_q <= w4a8_i;
               product_context_q <= accum_control_context_i;
+            product_first_q <= step_first_i;
             end
           end else begin
             product_valid_q <= 1'b0;
+            product_first_q <= 1'b0;
           end
 
-          if (accumulation_step)
-            lane_accum_q[active_context_bank][active_context_slot] <= lane_accum_sum;
+          if (accumulation_step) begin
+            lane_accum_q[active_context_bank][active_context_slot] <=
+                active_first ? active_contribution : lane_accum_sum;
+            if (active_first)
+              seed_q[active_context_bank][active_context_slot] <= '0;
+          end
         end
       end
     end
