@@ -429,3 +429,9 @@ L1 的宽端口通过 `npu_l1_wide_port` 将一个原生拍分给 1/2/4 个并�
 DDR 模型增加可选双通道的独立 bank/row 计时，按 256-byte 区间交错；容量保持系统 byte 地址。发现旧 DPI 存储函数仅返回/写入 64 bit，宽拍会丢失高位。现逐 64-bit 子字读取、按 strobe 合并后写入所有有效子字。`native_dma_dpi256.log` 使用真正的 DPI 存储后也通过相同逐 byte 检查，验证高 192 bit 及尾部保留。双通道共享一条 256-bit AXI，模型不宣称能够同时从这条端口输出两拍。
 
 公开入口：`make -C rtl/memory native-dma-test native-dma-dpi-test BUILD_JOBS=32`，默认测试编译器为 Clang/C++20/O3，运行两线程。远端 GCC 15 在该大型生成函数上优化耗时异常，改用 Clang 后约数秒完成；这只改变宿主构建，不改变 RTL 时钟或周期。组件尚待接入计算集群、SoC 和编译器策略，不能把独立组件结果当成完整 SoC 已达宽总线吞吐。
+
+### 2026-10-22 CPU 64-bit 与原生 NPU 宽 DDR 互连
+
+新增独立读写仲裁器与 SoC DDR 宽互连：CPU/通用 DMA 仍为 64 bit，NPU 端口可选 64/128/256 bit，DDR 侧为 256 bit。源编号附在 AXI ID 高位，R/B 按 ID 返回；AW 的接受顺序通过小 FIFO 保持 W 数据顺序，读地址与写地址分别仲裁。相同宽度直接连接，不增加串行宽度转换。异宽采用带 MIT 许可证的 verilog-axi 三个原始文件，固定上游提交 516bd5dadc3365b7f9e225d2af8fe0b8d804fe53。
+
+远端 native_ddr_fabric.log 三种 NPU 宽度均通过 CPU64_WIDE_FABRIC_PASS 与 DMA_NATIVE_WIDTH_ALL_PASS。CPU 同时完成 32 个读字、一个非 32-byte 对齐的 64-bit byte-strobe 写与读回；DMA 检查所有高位和非整拍尾部。256-bit DDR DPI 回归也通过。该结果仅证明独立互连组件，不代表真实 SoC 顶层已经接入或整体模型吞吐达标。

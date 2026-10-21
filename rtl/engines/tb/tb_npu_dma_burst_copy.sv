@@ -1,5 +1,5 @@
 `timescale 1ns/1ps
-module tb_npu_dma_burst_copy #(parameter int DATA_W=256);
+module tb_npu_dma_burst_copy #(parameter int DATA_W=256,parameter bit USE_SYSTEM_FABRIC=0);
   import npu_rtl_pkg::*;
   localparam int BYTES=DATA_W/8,LANES=DATA_W/64,CLIENTS=2*LANES;
   localparam int TEST_BYTES=8205,ROUNDED=((TEST_BYTES+BYTES-1)/BYTES)*BYTES;
@@ -126,46 +126,45 @@ module tb_npu_dma_burst_copy #(parameter int DATA_W=256);
     .panel_req_c_base_i('0),.panel_req_group_i('0),.panel_req_pair_i('0),.panel_req_wdata_i('0),
     .panel_rsp_valid_o(),.panel_rsp_ready_i(1'b1),.panel_rsp_rdata_o(),.panel_rsp_status_o(),
     .l1_idle_o(),.write_pending_o(),.panel_write_pending_o());
-  ddr_sim_axi_controller #(.C_S_AXI_DATA_WIDTH(DATA_W),.C_S_AXI_ID_WIDTH(8),.C_S_AXI_ADDR_WIDTH(40),
-    .BASE_ADDR(0),.MEMORY_BYTES(64'd16*1024*1024*1024),.CHANNEL_COUNT(2),.DDR_T_CCD(1)) ddr(
-    .S_AXI_ACLK(clk),.S_AXI_ARESETN(reset_n),
-    .S_AXI_AWID(awid),
-    .S_AXI_AWADDR(awaddr),
-    .S_AXI_AWLEN(awlen),
-    .S_AXI_AWSIZE(awsize),
-    .S_AXI_AWVALID(awvalid && a_allow),
-    .S_AXI_AWREADY(awready_raw),
-    .S_AXI_WDATA(wdata),
-    .S_AXI_WSTRB(wstrb),
-    .S_AXI_WLAST(wlast),
-    .S_AXI_WVALID(wvalid && w_allow),
-    .S_AXI_WREADY(wready_raw),
-    .S_AXI_BID(bid),
-    .S_AXI_BRESP(bresp),
-    .S_AXI_BVALID(bvalid),
-    .S_AXI_BREADY(bready),
-    .S_AXI_ARID(arid),
-    .S_AXI_ARADDR(araddr),
-    .S_AXI_ARLEN(arlen),
-    .S_AXI_ARSIZE(arsize),
-    .S_AXI_ARVALID(arvalid && a_allow),
-    .S_AXI_ARREADY(arready_raw),
-    .S_AXI_RID(rid),
-    .S_AXI_RDATA(rdata),
-    .S_AXI_RRESP(rresp),
-    .S_AXI_RLAST(rlast),
-    .S_AXI_RVALID(rvalid_raw),
-    .S_AXI_RREADY(rready && r_allow),
-    .S_AXI_AWBURST(2'b01),
-    .S_AXI_AWLOCK(1'b0),
-    .S_AXI_AWCACHE(4'b0011),
-    .S_AXI_AWPROT(3'd0),
-    .S_AXI_AWQOS(4'd0),
-    .S_AXI_ARBURST(2'b01),
-    .S_AXI_ARLOCK(1'b0),
-    .S_AXI_ARCACHE(4'b0011),
-    .S_AXI_ARPROT(3'd0),
-    .S_AXI_ARQOS(4'd0));
+  npu_wide_ddr_test_target #(.DATA_W(DATA_W),.USE_SYSTEM_FABRIC(USE_SYSTEM_FABRIC)) ddr(
+    .clk,.reset_n,
+    .s_axi_awid(awid),
+    .s_axi_awaddr(awaddr),
+    .s_axi_awlen(awlen),
+    .s_axi_awsize(awsize),
+    .s_axi_awburst(2'b01),
+    .s_axi_awlock(1'b0),
+    .s_axi_awcache(4'b0011),
+    .s_axi_awprot(3'd0),
+    .s_axi_awqos(4'd0),
+    .s_axi_awvalid(awvalid && a_allow),
+    .s_axi_awready(awready_raw),
+    .s_axi_wdata(wdata),
+    .s_axi_wstrb(wstrb),
+    .s_axi_wlast(wlast),
+    .s_axi_wvalid(wvalid && w_allow),
+    .s_axi_wready(wready_raw),
+    .s_axi_bid(bid),
+    .s_axi_bresp(bresp),
+    .s_axi_bvalid(bvalid),
+    .s_axi_bready(bready),
+    .s_axi_arid(arid),
+    .s_axi_araddr(araddr),
+    .s_axi_arlen(arlen),
+    .s_axi_arsize(arsize),
+    .s_axi_arburst(2'b01),
+    .s_axi_arlock(1'b0),
+    .s_axi_arcache(4'b0011),
+    .s_axi_arprot(3'd0),
+    .s_axi_arqos(4'd0),
+    .s_axi_arvalid(arvalid && a_allow),
+    .s_axi_arready(arready_raw),
+    .s_axi_rid(rid),
+    .s_axi_rdata(rdata),
+    .s_axi_rresp(rresp),
+    .s_axi_rlast(rlast),
+    .s_axi_rvalid(rvalid_raw),
+    .s_axi_rready(rready && r_allow));
   always @(posedge clk)if(reset_n)begin
     cycles<=cycles+1;
     if(arvalid && arready_raw && a_allow)begin
@@ -231,9 +230,9 @@ module tb_npu_dma_burst_copy #(parameter int DATA_W=256);
         npu_soc_ddr_write_word(64'(49152+offset+lane*8),64'ha5a5a5a5a5a5a5a5);
       end
 `else
-      ddr.sparse_mem[64'((16384+offset)/BYTES)]=pattern(offset);
-      ddr.sparse_mem[64'((32768+offset)/BYTES)]={BYTES{8'ha5}};
-      ddr.sparse_mem[64'((49152+offset)/BYTES)]={BYTES{8'ha5}};
+      ddr.seed(64'(16384+offset),pattern(offset));
+      ddr.seed(64'(32768+offset),{BYTES{8'ha5}});
+      ddr.seed(64'(49152+offset),{BYTES{8'ha5}});
 `endif
     end
     repeat(5)@(negedge clk);reset_n=1;
@@ -252,6 +251,7 @@ module tb_npu_dma_burst_copy #(parameter int DATA_W=256);
     copy(0,0,16384,32768,0,NPU_STATUS_BAD_SHAPE);
     inject_error=1;
     copy(0,0,16384,49152,TEST_BYTES,NPU_STATUS_BUS_SLVERR);
+    wait(ddr.cpu_done);
     if(!error_injected || duplex==0 || l1_peak<16 || write_peak<16)
       $fatal(1,"missing parallel throughput or error coverage l1=%0d w=%0d duplex=%0d",l1_peak,write_peak,duplex);
     $display("DMA_NATIVE_WIDTH_ALL_PASS bits=%0d ar=%0d aw=%0d r_beats=%0d w_beats=%0d duplex=%0d l1_run=%0d write_run=%0d",DATA_W,ar_count,aw_count,r_beats,w_beats,duplex,l1_peak,write_peak);

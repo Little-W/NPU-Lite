@@ -6,10 +6,17 @@ SIM_CXX ?= clang++
 SIM_COMPILER ?= clang
 DMA_WIDTH_SRCS := $(PROJECT_ROOT)/rtl/npu_rtl_pkg.sv \
 	$(PROJECT_ROOT)/rtl/common/npu_sync_sdp_ram.sv $(PROJECT_ROOT)/rtl/common/npu_sync_fifo.sv \
+	$(PROJECT_ROOT)/rtl/common/npu_axi_pair_arbiter.sv \
 	$(PROJECT_ROOT)/rtl/memory/npu_l1buf.sv $(PROJECT_ROOT)/rtl/memory/npu_axi_mif_master.sv \
 	$(PROJECT_ROOT)/rtl/top/interconnect/npu_l1_wide_port.sv \
 	$(PROJECT_ROOT)/rtl/engines/dma/streams/npu_dma_burst_copy.sv \
 	$(PROJECT_ROOT)/soc/rtl/alkaid/memory/ddr_sim_axi_controller.sv \
+	$(PROJECT_ROOT)/soc/rtl/third_party/verilog_axi/axi_adapter.v \
+	$(PROJECT_ROOT)/soc/rtl/third_party/verilog_axi/axi_adapter_rd.v \
+	$(PROJECT_ROOT)/soc/rtl/third_party/verilog_axi/axi_adapter_wr.v \
+	$(PROJECT_ROOT)/soc/rtl/alkaid/fabric/alkaid_axi_width_adapter.sv \
+	$(PROJECT_ROOT)/soc/rtl/alkaid/fabric/alkaid_ddr_wide_fabric.sv \
+	$(PROJECT_ROOT)/rtl/engines/tb/npu_wide_ddr_test_target.sv \
 	$(PROJECT_ROOT)/rtl/engines/tb/tb_npu_dma_burst_copy.sv
 DMA_WIDTH_FLAGS := --binary --compiler $(SIM_COMPILER) --timing --assert -Wno-fatal \
 	-O3 -CFLAGS "-O3 -std=c++20" -j $(BUILD_JOBS) --threads 2 \
@@ -18,6 +25,7 @@ DMA_WIDTH_FLAGS := --binary --compiler $(SIM_COMPILER) --timing --assert -Wno-fa
 
 .PHONY: native-width-test native-fetch-test
 native-width-test:
+	mkdir -p $(OBJ_ROOT)
 	@set -e; for width in 64 128 256; do \
 		$(VERILATOR) --binary --timing --assert -Wno-fatal -O3 -CFLAGS -O3 \
 			-j $(BUILD_JOBS) --threads 2 --top-module tb_npu_axi_mif_width \
@@ -27,21 +35,32 @@ native-width-test:
 		$(OBJ_ROOT)/mif_$$width/Vtb_npu_axi_mif_width; \
 	done
 
-.PHONY: native-dma-test native-dma-dpi-test
+.PHONY: native-dma-test native-dma-dpi-test native-ddr-fabric-test
 native-dma-test:
+	mkdir -p $(OBJ_ROOT)
 	@set -e; for width in 64 128 256; do \
 		$(VERILATOR) $(DMA_WIDTH_FLAGS) -GDATA_W=$$width \
 			--Mdir $(OBJ_ROOT)/dma_$$width $(DMA_WIDTH_SRCS); \
 		$(OBJ_ROOT)/dma_$$width/Vtb_npu_dma_burst_copy; \
 	done
 
+native-ddr-fabric-test:
+	mkdir -p $(OBJ_ROOT)
+	@set -e; for width in 64 128 256; do \
+		$(VERILATOR) $(DMA_WIDTH_FLAGS) -GDATA_W=$$width -GUSE_SYSTEM_FABRIC=1 \
+			--Mdir $(OBJ_ROOT)/fabric_$$width $(DMA_WIDTH_SRCS); \
+		$(OBJ_ROOT)/fabric_$$width/Vtb_npu_dma_burst_copy; \
+	done
+
 native-dma-dpi-test:
+	mkdir -p $(OBJ_ROOT)
 	$(VERILATOR) $(DMA_WIDTH_FLAGS) -GDATA_W=256 -DNPU_SOC_DDR_DPI \
 		--Mdir $(OBJ_ROOT)/dma_dpi256 $(DMA_WIDTH_SRCS) \
 		$(PROJECT_ROOT)/rtl/engines/tb/npu_ddr_width_test_dpi.cpp
 	$(OBJ_ROOT)/dma_dpi256/Vtb_npu_dma_burst_copy
 
 native-fetch-test:
+	mkdir -p $(OBJ_ROOT)
 	@set -e; for width in 64 128 256; do \
 		$(VERILATOR) --binary --timing --assert -Wno-fatal -O3 -CFLAGS -O3 \
 			-j $(BUILD_JOBS) --threads 2 --top-module tb_program_sequencer \
