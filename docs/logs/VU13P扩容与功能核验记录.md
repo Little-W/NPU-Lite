@@ -461,3 +461,7 @@ COPY_1D 和连续内层的 COPY_ND 在满足描述符合同及原生对齐时进
 `native_ddr_cross_width_final.log` 完成 NPU 与系统拍宽各取 64/128/256 的 **九种组合**，每种均有 CPU64 并发核对及 `DMA_NATIVE_WIDTH_ALL_PASS`，包括系统窄于 NPU 的转换。系统较窄时吞吐受其实际容量限制，不要求 NPU 侧仍连续每拍接受宽数据；逐 byte 数值、尾部保留、错误和并发检查保持不变。
 
 为确认提交可以独立编译，从 Git 暂存区导出仅含必要 RTL/Tcl/仿真源码的冻结输入，压缩约 1.24 MB，保留 SHA-256。该输入的 SoC 顶层 lint 通过；另启动该冻结输入的 SoC smoke 和 256-bit、5 ns、VU13P 的 OOC，报告目录分别为 `/tmp/npu_axi_width_20261022/indexed_smoke256`、`/tmp/npu_axi_width_20261022/ooc256`，日志为 `native_indexed_smoke.log`、`native256_ooc.log`。生产源码仍直接同步到远端当前工程，没有新增工程内 remote_sync 副本。
+
+提交 `a9429cf` 的冻结 RTL 单独通过 256-bit SoC smoke：**305312** 周期、3 项实际原生宽 COPY、CPU 通用 DMA 和全部 256 个矩阵结果正确，日志为 `native_indexed_smoke_retry.log`。首次冻结输入遗漏了 SoC 测试平台 `.sv`，仅构建脚本报缺文件；随后从同一 Git 提交补入该文件并记录单独 SHA-256，再完成核验，没有改动正在综合的生产 RTL。新 256-bit OOC 已进入综合阶段，`native256_ooc.log` 尚无最终时序结果。
+
+此版本仍为一个 DMA 任务上下文：单项 DDR→DDR 可以读写同拍，程序读取和 DMA 写回也可重叠；两项相反方向 COPY 同时提交尚未实现。宽总线组件通过不代表跨 DMA 任务的并行调度已经完成。CModel 的原 64-bit 周期估算也尚未据新 RTL 校准，不用它报告新版本模型速度。
