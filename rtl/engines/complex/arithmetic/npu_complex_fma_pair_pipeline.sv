@@ -1,6 +1,8 @@
-/* 两个逻辑请求入口共享一条物理 Complex FMA，各自使用两项响应 FIFO。 */
+/* 两条物理 Complex FMA 并行执行，各自使用两项响应 FIFO。 */
 module npu_complex_fma_pair_pipeline #(
-  parameter bit ENABLE_FP16 = 1'b1
+  parameter bit ENABLE_FP16 = 1'b1,
+  parameter int unsigned PHYSICAL_PIPELINES = 2,
+  parameter int unsigned FP16_ELEMENTS = 4
 ) (
   input  logic clk_i,
   input  logic reset_n,
@@ -19,7 +21,9 @@ module npu_complex_fma_pair_pipeline #(
   logic [1:0][86:0] fifo_data;
 
   // 请求按 lane 独立握手；返回 FIFO 吸收客户端短暂回压，tag 保持与结果对应。
-  npu_complex_shared_fma_pipeline u_shared_fma (
+  npu_complex_shared_fma_pipeline #(
+    .PHYSICAL_PIPELINES(PHYSICAL_PIPELINES), .FP16_ELEMENTS(FP16_ELEMENTS)
+  ) u_shared_fma (
     .clk_i(clk_i), .reset_n(reset_n), .clear_i(clear_i), .fp16_i(ENABLE_FP16 && fp16_i),
     .s_valid_i({req_i[1].valid,req_i[0].valid}),
     .s_ready_o(req_ready_o),

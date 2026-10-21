@@ -1,5 +1,6 @@
 // Sustained stream contract: real mixed-FMA pipelines and beat/cycle L1.
-module tb_npu_complex_mixed_fma_stream #(parameter bit SHARE_FMA = 1'b0);
+module tb_npu_complex_mixed_fma_stream #(parameter bit SHARE_FMA = 1'b0,
+  parameter int PHYSICAL_PIPELINES = 1, FP16_ELEMENTS = 1);
   import npu_engine_pkg::*;
   logic clk=0, reset_n=0;
   always #5 clk=~clk;
@@ -80,18 +81,26 @@ module tb_npu_complex_mixed_fma_stream #(parameter bit SHARE_FMA = 1'b0);
   logic [1:0] pipe_valid,pipe_ready;
   logic [1:0][63:0] pipe_result;
   logic [1:0][22:0] pipe_tag;
-  npu_complex_shared_fma_pipeline shared_fma (
+  npu_complex_shared_fma_pipeline #(
+    .PHYSICAL_PIPELINES(PHYSICAL_PIPELINES), .FP16_ELEMENTS(FP16_ELEMENTS)
+  ) shared_fma (
     .clk_i(clk),.reset_n(reset_n),.clear_i(task_ready),.fp16_i(fp16),
     .s_valid_i(fv),.s_ready_o(fr),.s_a_i(fa),.s_b_i(fb),.s_c_i(fc),
     .s_a_i32_i(ai32),.s_fraction_i(frac),.s_tag_i(tag),
     .m_valid_o(pipe_valid),.m_ready_i(pipe_ready),
     .m_result_o(pipe_result),.m_tag_o(pipe_tag)
   );
-  assign fma_core_eligible=shared_fma.u_fma.u_arithmetic.s_valid_i;
-  assign fma_core_issue=shared_fma.u_fma.u_arithmetic.s_valid_i &&
-      shared_fma.u_fma.u_arithmetic.s_ready_o;
-  assign fma_core_result=shared_fma.u_fma.u_arithmetic.m_valid_o &&
-      shared_fma.u_fma.u_arithmetic.m_ready_i;
+  if (PHYSICAL_PIPELINES == 1) begin : g_shared_monitor
+  assign fma_core_eligible=shared_fma.g_shared.u_fma.u_arithmetic.s_valid_i;
+  assign fma_core_issue=shared_fma.g_shared.u_fma.u_arithmetic.s_valid_i &&
+      shared_fma.g_shared.u_fma.u_arithmetic.s_ready_o;
+  assign fma_core_result=shared_fma.g_shared.u_fma.u_arithmetic.m_valid_o &&
+      shared_fma.g_shared.u_fma.u_arithmetic.m_ready_i;
+  end else begin : g_parallel_monitor
+    assign fma_core_eligible=|fv;
+    assign fma_core_issue=|(fv&fr);
+    assign fma_core_result=|(pipe_valid&pipe_ready);
+  end
   for(genvar i=0;i<2;i++) begin : g_result
     npu_sync_fifo #(.WIDTH(87),.DEPTH(2),.CUT_READY(1'b1),.CIRCULAR_DEPTH2(1'b1)) fifo (
       .clk_i(clk),.reset_n(reset_n),.clear_i(task_ready),
@@ -101,18 +110,20 @@ module tb_npu_complex_mixed_fma_stream #(parameter bit SHARE_FMA = 1'b0);
       .m_data_o({result_tag[i],result[i]}),.empty_after_o()
     );
   end
+  if (PHYSICAL_PIPELINES == 1) begin : g_shared_stability
   logic backend_blocked=0;
   logic [222:0] backend_packet;
   always @(posedge clk) begin
     if(!reset_n || task_ready) backend_blocked<=0;
     else begin
-      if(backend_blocked && (!shared_fma.request_valid ||
-        {shared_fma.selected,shared_fma.selected_head}!=backend_packet))
+      if(backend_blocked && (!shared_fma.g_shared.request_valid ||
+        {shared_fma.g_shared.selected,shared_fma.g_shared.selected_head}!=backend_packet))
         $fatal(1,"shared backend changed blocked packet");
-      backend_blocked<=shared_fma.request_valid && !shared_fma.request_ready;
-      if(shared_fma.request_valid && !shared_fma.request_ready)
-        backend_packet<={shared_fma.selected,shared_fma.selected_head};
+      backend_blocked<=shared_fma.g_shared.request_valid && !shared_fma.g_shared.request_ready;
+      if(shared_fma.g_shared.request_valid && !shared_fma.g_shared.request_ready)
+        backend_packet<={shared_fma.g_shared.selected,shared_fma.g_shared.selected_head};
     end
+  end
   end
   end else begin : g_independent_backends
   assign fma_core_eligible=|fv;
@@ -252,9 +263,9 @@ module tb_npu_complex_mixed_fma_stream #(parameter bit SHARE_FMA = 1'b0);
             $fatal(1,"mixed stream kind=%0d n=%0d row=%0d lane=%0d",kind,n,r,lane);
       $display("MIXED_STREAM kind=%0d length=%0d rows=4 cycles=%0d requests=%0d fma_issues=%0d fma_results=%0d core_issues=%0d core_results=%0d core_eligible=%0d max_output_gap=%0d stall=%0d",kind,n,cycles,requests,fma_issues,fma_results,core_issues,core_results,core_eligible,max_output_gap,stall_mode);
       if(core_issues!=core_results)$fatal(1,"physical issue/result accounting mismatch");
-      if(SHARE_FMA && kind!=0 && n>=255 && core_issues*100<cycles*95)
+      if(SHARE_FMA && PHYSICAL_PIPELINES==1 && FP16_ELEMENTS==1 && kind!=0 && n>=255 && core_issues*100<cycles*95)
         $fatal(1,"physical arithmetic task utilization below 95%%");
-      if(SHARE_FMA && kind==1 && n>=255 && 4*n*100<cycles*95)
+      if(SHARE_FMA && PHYSICAL_PIPELINES==1 && FP16_ELEMENTS==1 && kind==1 && n>=255 && 4*n*100<cycles*95)
         $fatal(1,"unpadded FP16 useful lane utilization below 95%%");
       $display("MIXED_PHYSICAL_UTIL kind=%0d length=%0d stall=%0d issues=%0d results=%0d issue_span=%0d task_cycles=%0d issue_span_pct=%0d task_pct=%0d useful_elements=%0d useful_task_basis_points=%0d",
         kind,n,stall_mode,core_issues,core_results,last_core_issue-first_core_issue+1,

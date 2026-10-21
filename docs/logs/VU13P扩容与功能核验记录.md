@@ -357,3 +357,15 @@ hold 报告还显示 AXI W 数据直接到 ingress LUT RAM 的虚拟输入路径
 远端 `vu13p_timing_20261021/` 中，`control_regression.log` 的 MIF 三源突发与读写并发通过；`frontend_final.log` 的完整 AXI 前端通过；`pe_regression.log` 的共享 PE 回归通过。DDR 时序开启、200 MHz RV64 小模型通过全部 256 个结果，完成 **312630 周期**，仍为 8 指令/4 DMA/1 Matrix，真实 DDR AR=3/AW=3456。相较旧版本 309148 周期增加约 1.13%，由新增事务边界寄存带来，不能宣称没有延迟成本。记录 `soc_ddr.log`。
 
 修正后的 tile 与整核分别重新执行实际 VU13P、5 ns、两线程 OOC，目录独立冻结。日志为 `tile_ooc.log`、`core_ooc.log`，仍需等待 setup/hold 完整结果；未增加时序例外、未放宽时钟，也未把虚拟输入 hold 问题视为自动通过。
+
+### Complex 两条物理 FMA 与完整 FP16 公共字
+
+为适应 VU13P 吞吐目标，正式 FMA pair 由两个请求口共享一条物理流水，改为两条独立流水；每条 FP16 公共字从四拍分片改为一拍处理四个 half。输入/输出位宽均为两组 64 bit，FP32 每拍最多两个结果、FP16 最多八个结果，保持每元素运算、RNE、格式、标签与 clear 行为。单条共享配置保留作为面积和吞吐对照。
+
+远端 `complex_engine.log` 的独立饱和供数与不对称回压完成 4096 项结果/tag 检查。无停顿时两个格式均为 1024 个请求/512 拍发射区间、527 总周期。长回压时一侧阻塞，另一侧仍单独退休 329 个结果，不存在跨端口队首阻塞。记录 `PARALLEL_FMA_ALL_PASS`。
+
+`complex_parallel.log` 同时比较旧单条/每字四拍与新双条/每字一拍。所有长度、尾部、普通/定点转换、ADD/FMA、读写同拍、错误排空及强回压通过。4 行×256 个 raw FP16 元素，旧单条 1057 周期、新双条 807 周期，减少约 23.65%；FP32 为 2329→2157 周期，减少约 7.38%。完整 Complex 的所有指令回归也通过，记录 `complex_full.log`。这些是组件测试的周期，不是完整模型速度。
+
+新路径的 raw FP16 完整任务仍明显受 L1 请求与结果服务限制；不得把 8 FP16/拍峰值报告为实际任务利用率 95%。现有普通读取端口每拍最多一个 64-bit 字，Online 又存在 score/PV 依赖；增加更多裸 FMA 不能自动解决这些限制。CPU/CModel 的每元素数学没有变化，但既有 CModel 粗粒度延迟公式尚不能替代新 RTL 的逐拍测量，10 tokens/s 必须用真实 SoC 对话重新测定。
+
+32K SoC 对话预检发现旧目录扫描未随 Complex 拆分更新，误报缺失 Online 实现。预检现递归检查 stream，并检查拆分的 controller package 和实际 descriptor validation 调用；移除校验模块时仍必须失败。远端六项测试通过。现有 v38 包在修正扫描后仍被拒绝，唯一阻塞是 `structural_compile_only=true / full_24_layer_cmodel_numeric_validation`；没有修改 manifest 绕过它，也没有启动无效长聊天并冒充验收。

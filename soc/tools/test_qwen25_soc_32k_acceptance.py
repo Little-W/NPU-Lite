@@ -82,6 +82,31 @@ class Qwen25Soc32KAcceptanceTest(unittest.TestCase):
             )
         return root
 
+    def test_split_controller_and_stream_directories(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            package = root / "q25ful2.bin"
+            _package(package, b"Q25FUL2\0", 2, 1, 32768, 14)
+            _runtime_manifest(package)
+            rtl = self._rtl(root / "rtl", complete=True)
+            complex_root = rtl / "engines" / "complex"
+            (complex_root / "control").mkdir()
+            (complex_root / "descriptor").mkdir()
+            (complex_root / "streams").mkdir()
+            old = complex_root / "npu_complex_controller.sv"
+            old.rename(complex_root / "control" / "npu_complex_controller_pkg.sv")
+            (complex_root / "control" / "npu_complex_controller.sv").write_text(
+                "module npu_complex_controller; npu_complex_descriptor_validation u_validation(); endmodule"
+            )
+            validation = complex_root / "descriptor" / "npu_complex_descriptor_validation.sv"
+            validation.write_text("opcode_known(req_i.opcode); function_matches(req_i.opcode);")
+            (complex_root / "npu_complex_online_softmax_pv.sv").rename(
+                complex_root / "streams" / "npu_complex_online_softmax_pv.sv"
+            )
+            self.assertTrue(check_32k(package, rtl, 32768)["ready"])
+            validation.unlink()
+            self.assertFalse(check_32k(package, rtl, 32768)["ready"])
+
     def test_missing_package_fails_closed(self) -> None:
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)

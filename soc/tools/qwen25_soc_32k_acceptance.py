@@ -262,21 +262,32 @@ def _runtime_manifest_info(package: Path) -> dict[str, Any]:
 
 def _rtl_info(rtl_root: Path) -> dict[str, Any]:
     complex_root = rtl_root / "engines" / "complex"
-    controller_path = complex_root / "npu_complex_controller.sv"
+    controller_path = complex_root / "control" / "npu_complex_controller.sv"
+    if not controller_path.is_file():
+        controller_path = complex_root / "npu_complex_controller.sv"
     engine_path = complex_root / "npu_complex_engine.sv"
     controller = controller_path.read_text(encoding="utf-8") if controller_path.is_file() else ""
     engine = engine_path.read_text(encoding="utf-8") if engine_path.is_file() else ""
-    sources = [path for path in complex_root.glob("*.sv") if path.is_file()]
+    package_path = complex_root / "control" / "npu_complex_controller_pkg.sv"
+    validation_path = complex_root / "descriptor" / "npu_complex_descriptor_validation.sv"
+    package = package_path.read_text(encoding="utf-8") if package_path.is_file() else ""
+    validation = validation_path.read_text(encoding="utf-8") if validation_path.is_file() else ""
+    sources = [path for path in complex_root.rglob("*.sv") if path.is_file()]
     source_text = "\n".join(path.read_text(encoding="utf-8") for path in sources)
 
-    # Require the opcode in both controller validation functions.  Looking at
-    # npu_engine_pkg alone is insufficient: that file already lists the
-    # opcode while the execution controller still rejects it.
-    controller_decoder = (
-        "NPU_COMPLEX_ONLINE_SOFTMAX_PV" in controller
-        and re.search(r"function\s+automatic\s+logic\s+function_matches", controller)
-        is not None
-        and "NPU_COMPLEX_ONLINE_SOFTMAX_PV:" in controller
+    # 兼容旧单文件和拆分后的实际校验模块；只有 package 常量存在并不足以通过。
+    decoder = package if package else controller
+    decoder_wired = not package or (
+        controller_path.is_file()
+        and "npu_complex_descriptor_validation" in source_text
+        and "opcode_known(req_i.opcode" in validation
+        and "function_matches(req_i.opcode" in validation
+    )
+    controller_decoder = bool(
+        decoder_wired
+        and "NPU_COMPLEX_ONLINE_SOFTMAX_PV" in decoder
+        and re.search(r"function\s+automatic\s+logic\s+function_matches", decoder)
+        and "NPU_COMPLEX_ONLINE_SOFTMAX_PV:" in decoder
     )
     engine_route = "online_softmax_pv" in engine.lower()
     implementation_module = re.search(
