@@ -343,3 +343,17 @@ DDR 时序开启的 200 MHz RV64 SoC 小模型再次通过全部 256 个输出�
 新增独立阵列 OOC 入口 `matrix-stream-tile-ooc`，使用实际 VU13P、5 ns、0.2 ns 不确定度、1 ns IO 预算及两线程；检查 setup 和 hold，保存配置、检查点摘要和资源报告。远端冻结源码运行记录为 `stream_tile_1024_ooc.log`，源文件摘要为 `stream_tile_1024_ooc_sources.sha256`。运行刚启动，尚无时序通过结论。
 
 当前组件输出为 raw partial；affine zero point、group profile、宽域合并、最终一次 RNE、整行动态输出 scale，以及 128 byte/拍供数和整核指令接入仍须完成。现有整核的单列重量化流水不匹配新阵列。CModel 参考证明数学结果，不代表其周期模型已实现新阵列，也不能代替完整模型对话验收。
+
+### 2026-10-21 布线结果复查及响应反压隔离
+
+旧窄指数版本布线 WNS −6.865 ns；只有 L1 输出寄存的版本为 −7.349 ns；L1 bank 命令寄存版本为 −2.265 ns；再加八项操作数 FIFO 的版本为 **−1.864 ns**，TNS −18019.624 ns、hold −1.402 ns，仍未达到 200 MHz。后一版本综合后 setup +0.121 ns，说明综合通过不能替代布线结果。所有版本 L1 均为 512 个 RAMB36，没有 L1 LUT RAM 或存储数组 FF。
+
+最新最差 setup 从 DMA 状态寄存器，经 DMA 响应 ready、两级外存仲裁、MIF 返回消费，到错误地址寄存器 CE，数据延迟 6.614 ns，其中布线 5.892 ns。新增三项独立响应 FIFO，每个客户端两项、67 bit、寄存存储、CUT_READY。响应归属确认后写入相应队列，客户端 ready 不再组合返回 MIF。idle 同时检查响应队列，排空前不能软复位；activity 包含真正的输出握手。
+
+hold 报告还显示 AXI W 数据直接到 ingress LUT RAM 的虚拟输入路径。AXI 从端增加两项 73-bit 标准寄存 FIFO，保存 WDATA/WSTRB/WLAST，随后由原事务状态机按序消费。没有更改 burst 检查、错误处理和命令提交条件。前端回归按新增一级输入寄存调整驱动时点，仍明确要求内部 cmd_commit 与 cmd_pop 在同一拍发生，并核对指针、剩余两字与两个命令响应；没有删除原覆盖场景。
+
+1024-MAC 独立组件此前未完成 route。其物理优化阶段因 clear/dtype/reset 被识别为缺少时钟源信息的输入而中止，综合同时报告 payload 寄存器 set/reset 冲突。流式 PE 现把产品、上下文及 seed 的同步写过程与异步复位的 valid/控制过程分开，group 首拍仍覆盖旧值。传统 PE 分支保持原行为。三种位宽的 CPU/CModel/RTL 对照、长输出停顿，以及传统 packed/seed/shift/位宽测试均通过。
+
+远端 `vu13p_timing_20261021/` 中，`control_regression.log` 的 MIF 三源突发与读写并发通过；`frontend_final.log` 的完整 AXI 前端通过；`pe_regression.log` 的共享 PE 回归通过。DDR 时序开启、200 MHz RV64 小模型通过全部 256 个结果，完成 **312630 周期**，仍为 8 指令/4 DMA/1 Matrix，真实 DDR AR=3/AW=3456。相较旧版本 309148 周期增加约 1.13%，由新增事务边界寄存带来，不能宣称没有延迟成本。记录 `soc_ddr.log`。
+
+修正后的 tile 与整核分别重新执行实际 VU13P、5 ns、两线程 OOC，目录独立冻结。日志为 `tile_ooc.log`、`core_ooc.log`，仍需等待 setup/hold 完整结果；未增加时序例外、未放宽时钟，也未把虚拟输入 hold 问题视为自动通过。

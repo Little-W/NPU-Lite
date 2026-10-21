@@ -702,6 +702,52 @@ module npu_matrix_outer_pe #(
           end
         end
       end
+    end else if (STREAM_GROUP_INIT) begin : g_stream_context_state
+      // 仅有效位异步复位；产品、累加值和 seed 都使用同步写使能。
+      // 未初始化数据由 group 首拍覆盖，禁止把 clear/dtype 推断为异步控制或时钟。
+      always_ff @(posedge clk_i or negedge reset_n) begin
+        if (!reset_n) begin
+          product_valid_q <= 1'b0;
+          product_first_q <= 1'b0;
+          product_dtype_q <= NPU_DTYPE_INT8;
+          product_w4a8_q <= 1'b0;
+          product_context_q <= '0;
+        end else if (accum_clear_i || accum_load_i || output_shift_i) begin
+          product_valid_q <= 1'b0;
+          product_first_q <= 1'b0;
+        end else begin
+          product_valid_q <= PIPELINED_PRODUCT && step_valid_i && dtype_supported;
+          if (PIPELINED_PRODUCT && step_valid_i && dtype_supported) begin
+            product_first_q <= step_first_i;
+            product_dtype_q <= decoded_dtype;
+            product_w4a8_q <= w4a8_i;
+            product_context_q <= accum_control_context_i;
+          end
+        end
+      end
+      always_ff @(posedge clk_i) begin
+        if (reset_n && !accum_clear_i) begin
+          if (accum_load_i || output_shift_i) begin
+            lane_accum_q[write_context_bank][write_context_slot] <= '0;
+            seed_q[write_context_bank][write_context_slot] <= accum_load_i
+              ? accum_load_value_i[SEED_BITS-1:0]
+              : output_shift_value_i[SEED_BITS-1:0];
+          end else begin
+            if (PIPELINED_PRODUCT && step_valid_i && dtype_supported) begin
+              for (integer index = 0; index < 8; index++) begin
+                product_q[index] <= product_comb[index];
+                product_signed_q[index] <= product_signed[index];
+              end
+            end
+            if (accumulation_step) begin
+              lane_accum_q[active_context_bank][active_context_slot] <=
+                active_first ? active_contribution : lane_accum_sum;
+              if (active_first)
+                seed_q[active_context_bank][active_context_slot] <= '0;
+            end
+          end
+        end
+      end
     end else begin : g_register_context_state
       always_ff @(posedge clk_i or negedge reset_n) begin
         if (!reset_n) begin

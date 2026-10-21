@@ -663,16 +663,21 @@ module tb_npu_axi_slave_frontend;
         ingress_wptr_before = dut.ingress_wptr_q;
         ingress_rptr_before = dut.ingress_rptr_q;
         cfe_enable = 1'b1;
-        do @(negedge clk_i); while (!(cmd_rsp_valid && cmd_rsp_ready));
+        do @(negedge clk_i); while (!(cmd_valid && cmd_last && cmd_ready));
         s_axi_wdata = 64'hb000_0000_0000_0000;
         s_axi_wstrb = 8'hff;
         s_axi_wlast = 1'b1;
         s_axi_wvalid = 1'b1;
         @(posedge clk_i);
         check(s_axi_wready,
-              "second command tail was not accepted with the first response");
+              "second command tail was not accepted by the input register FIFO");
         @(negedge clk_i);
         s_axi_wvalid = 1'b0;
+        // W 入口有一拍寄存；在内部提交拍检查真正的入队/出队重叠。
+        check(dut.cmd_commit_w && dut.cmd_pop_w,
+              "registered W tail did not overlap ingress commit/pop");
+        @(posedge clk_i);
+        @(negedge clk_i);
         check(s_axi_bvalid && (s_axi_bresp == AXI_OKAY) &&
               (s_axi_bid == 8'h91),
               "same-cycle ingress push/pop write response was incorrect");

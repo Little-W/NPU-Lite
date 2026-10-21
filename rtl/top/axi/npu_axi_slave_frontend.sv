@@ -105,6 +105,21 @@ module npu_axi_slave_frontend #(
     output logic                      s_axi_idle_o
 );
 
+    logic [63:0] write_data;
+    logic [7:0] write_strobe;
+    logic write_last, write_valid, write_ready, write_input_ready;
+    // AXI W 字先保存到标准寄存 FIFO，再写命令 RAM，消除虚拟输入直达 LUT RAM 的路径。
+    // 两项容量吸收返回反压；ready 不组合穿过内部消费端，每拍仍可接收一个字。
+    npu_sync_fifo #(.WIDTH(73), .DEPTH(2), .CUT_READY(1'b1),
+                    .REGISTER_STORAGE(1'b1)) u_write_input_fifo (
+      .clk_i, .reset_n, .clear_i(1'b0),
+      .s_valid_i(s_axi_wvalid_i && write_ready), .s_ready_o(write_input_ready),
+      .s_data_i({s_axi_wlast_i,s_axi_wstrb_i,s_axi_wdata_i}),
+      .m_valid_o(write_valid), .m_ready_i(write_ready),
+      .m_data_o({write_last,write_strobe,write_data}), .empty_after_o()
+    );
+    assign s_axi_wready_o = write_input_ready && write_ready;
+
     localparam logic [AXI_ADDR_W-1:0] CMD_DATA_ADDR = AXI_ADDR_W'(24'h020000);
     localparam logic [AXI_ADDR_W-1:0] CMD_RSP_ADDR  = AXI_ADDR_W'(24'h020008);
     localparam logic [AXI_ADDR_W-1:0] CMD_STAT_ADDR = AXI_ADDR_W'(24'h020010);
@@ -411,7 +426,7 @@ module npu_axi_slave_frontend #(
         !s_axi_bvalid_o &&
         !s_axi_awvalid_i;
 
-    assign s_axi_wready_o =
+    assign write_ready =
         (wr_state_q == WR_CMD) ||
         (wr_state_q == WR_DATA) ||
         (wr_state_q == WR_DROP);
@@ -420,14 +435,14 @@ module npu_axi_slave_frontend #(
 
     assign wr_last_expected_w = ((wr_index_q + 9'd1) == wr_beats_q);
     assign wr_current_error_w =
-        (s_axi_wlast_i != wr_last_expected_w) ||
-        ((wr_state_q == WR_CMD) && (s_axi_wstrb_i != 8'hff));
+        (write_last != wr_last_expected_w) ||
+        ((wr_state_q == WR_CMD) && (write_strobe != 8'hff));
     assign wr_complete_error_w = wr_error_q || wr_current_error_w;
 
     assign cmd_commit_w =
         (wr_state_q == WR_CMD) &&
-        s_axi_wvalid_i &&
-        s_axi_wready_o &&
+        write_valid &&
+        write_ready &&
         wr_last_expected_w &&
         !wr_complete_error_w;
 
@@ -457,7 +472,7 @@ module npu_axi_slave_frontend #(
         (wr_state_q == WR_IDLE) &&
         !s_axi_bvalid_o &&
         (rd_state_q == RD_IDLE) &&
-        !s_axi_rvalid_o;
+        !s_axi_rvalid_o && !write_valid;
 
     assign fifo_status_w = {
         44'd0,
@@ -531,7 +546,7 @@ module npu_axi_slave_frontend #(
     end
 
     assign ingress_wr_en_w =
-        (wr_state_q == WR_CMD) && s_axi_wvalid_i && s_axi_wready_o;
+        (wr_state_q == WR_CMD) && write_valid && write_ready;
     assign ingress_wr_addr_w =
         ingress_ptr_add(ingress_wptr_q, int'(wr_index_q));
 
@@ -542,7 +557,7 @@ module npu_axi_slave_frontend #(
         .clk_i(clk_i),
         .write_en_i(ingress_wr_en_w),
         .write_addr_i(ingress_wr_addr_w),
-        .write_data_i(s_axi_wdata_i),
+        .write_data_i(write_data),
         .read_en_i(ingress_rd_en_w),
         .read_addr_i(ingress_rd_addr_w),
         .read_data_o(ingress_rd_data_q)
@@ -663,7 +678,7 @@ module npu_axi_slave_frontend #(
                 end
             end
 
-            if (s_axi_wvalid_i && s_axi_wready_o) begin
+            if (write_valid && write_ready) begin
                 if (wr_state_q == WR_CMD) begin
                     /*
                      * Store each accepted beat behind the committed FIFO
@@ -688,20 +703,20 @@ module npu_axi_slave_frontend #(
                     if (wr_target_q == TARGET_CTL) begin
                         s_axi_bresp_o <= AXI_RESP_OKAY;
                         if (wr_complete_error_w ||
-                            (s_axi_wstrb_i != 8'hff)) begin
+                            (write_strobe != 8'hff)) begin
                             s_axi_bresp_o <= AXI_RESP_SLVERR;
                             protocol_error_o <= 1'b1;
                         end else begin
                             unique case (wr_addr_q)
-                                CTL_ARG0_ADDR: ctl_arg0_q <= s_axi_wdata_i;
-                                CTL_ARG1_ADDR: ctl_arg1_q <= s_axi_wdata_i;
+                                CTL_ARG0_ADDR: ctl_arg0_q <= write_data;
+                                CTL_ARG1_ADDR: ctl_arg1_q <= write_data;
                                 CTL_START_ADDR: begin
                                     if (ctl_busy_q ||
-                                        (s_axi_wdata_i[63:2] != 62'd0) ||
-                                        (s_axi_wdata_i[1:0] == 2'd0)) begin
+                                        (write_data[63:2] != 62'd0) ||
+                                        (write_data[1:0] == 2'd0)) begin
                                         s_axi_bresp_o <= AXI_RESP_SLVERR;
                                     end else begin
-                                        ctl_op_q <= s_axi_wdata_i[1:0];
+                                        ctl_op_q <= write_data[1:0];
                                         ctl_busy_q <= 1'b1;
                                         ctl_done_q <= 1'b0;
                                         ctl_status_q <= 8'd0;
@@ -709,7 +724,7 @@ module npu_axi_slave_frontend #(
                                     end
                                 end
                                 CTL_CANCEL_ADDR: begin
-                                    if ((s_axi_wdata_i != 64'd1) ||
+                                    if ((write_data != 64'd1) ||
                                         !ctl_busy_q ||
                                         (ctl_op_q == 2'd2)) begin
                                         s_axi_bresp_o <= AXI_RESP_SLVERR;
@@ -734,8 +749,8 @@ module npu_axi_slave_frontend #(
                         s_axi_bvalid_o <= 1'b1;
                         wr_state_q <= WR_IDLE;
                     end else begin
-                        wr_req_data_q <= s_axi_wdata_i;
-                        wr_req_strb_q <= s_axi_wstrb_i;
+                        wr_req_data_q <= write_data;
+                        wr_req_strb_q <= write_strobe;
                         wr_req_addr_q <= wr_addr_q;
                         wr_error_q <= wr_complete_error_w;
                         wr_req_sent_q <= 1'b0;

@@ -606,6 +606,7 @@ frontend-test:
 		--top-module tb_npu_axi_slave_frontend \
 		-Mdir $(GEN_DIR)/module_frontend \
 		-o Vtb_npu_axi_slave_frontend \
+		common/npu_sync_sdp_ram.sv common/npu_sync_fifo.sv \
 		top/axi/npu_axi_slave_sync_ram.sv \
 		top/axi/npu_axi_slave_frontend.sv \
 		tb/tb_npu_axi_slave_frontend.sv
