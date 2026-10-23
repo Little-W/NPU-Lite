@@ -158,42 +158,129 @@ module tb_l1_bank_parallel #(parameter int unsigned BANKS=4, CLIENTS=5);
     $display("L1_BANK_RANDOM requests=%0d cycles=%0d",C*N,cycle);
   endtask
 
+  // 空闲快照不得跨越新入队、RAM 访问或未消费的响应而误报。
+  task automatic idle_quiescence;
+    @(negedge clk);
+    repeat(4) @(negedge clk);
+    if(!idle) $fatal(1,"idle did not assert after reset drain");
+    rsp_ready='0; req_valid=1; req_write=1; req_addr='0;
+    req_wdata[63:0]=64'h1357; req_wstrb='1;
+    #1;
+    if(idle) $fatal(1,"new request did not immediately revoke idle");
+    do @(posedge clk); while(!req_ready[0]);
+    @(negedge clk); req_valid=0;
+    #1;
+    if(idle) $fatal(1,"old empty snapshot survived accepted request");
+    repeat(12) begin
+      @(negedge clk);
+      if(idle) $fatal(1,"idle asserted before blocked response was consumed");
+    end
+    if(!rsp_valid[0]) $fatal(1,"idle test write did not complete");
+    rsp_ready='1;
+    @(posedge clk);
+    repeat(4) @(negedge clk);
+    if(!idle) $fatal(1,"idle did not recover after response drain");
+    $display("PASS: conservative idle snapshot and immediate request revoke");
+  endtask
+
   task automatic queued_write_hazard;
-    int responses,requests;
-    // 填满实际返回容量，再让读占请求头、写占请求尾；不能写死旧三项容量。
-    requests=$bits(dut.g_client[0].g_response_shift[0].shift_q)+2;
-    // Exhaust response credits, then place a write behind a blocked read.
-    // Neither the upstream request nor the FIFO head identifies that write.
-    @(negedge clk); rsp_ready = '0; req_addr = '0; req_write = '0;
-    for (int request = 0; request < requests; request++) begin
-      req_valid = 1; req_write[0] = request == requests-1;
-      req_wdata[63:0] = 64'h2468; req_wstrb = '1;
-      do @(posedge clk); while (!req_ready[0]);
-      @(negedge clk); req_valid = '0;
-      if (request == 2) repeat (6) @(negedge clk);
-    end
-    if (dut.request_count_q[0]!=2 || dut.request_write_q[0] ||
-        !dut.request_write_mem[0][!dut.request_head_q[0]])
+    int responses [C];
+    int total;
+    // 其他客户端占用同一 bank 的轮转时隙，让本客户端的读和写同时排队。
+    // 不依赖内部响应 FIFO 深度或额度是在入队还是执行时分配。
+    // 先让最高编号客户端完成一次读，确保轮转从编号 0 开始。
+    @(negedge clk); rsp_ready='1; req_addr='0; req_write='0;
+    req_valid='0; req_valid[C-1]=1;
+    do @(posedge clk); while(!req_ready[C-1]);
+    @(negedge clk); req_valid='0;
+    do @(posedge clk); while(!rsp_valid[C-1]);
+    repeat(4) @(negedge clk);
+    @(negedge clk); rsp_ready='1; req_addr='0; req_write='0;
+    req_valid='1; req_wdata='0; req_wdata[63:0]=64'h2468; req_wstrb='1;
+    for(int c=0;c<C;c++) responses[c]=0;
+    @(posedge clk);
+    if(req_ready!='1) $fatal(1,"hazard competitors were not accepted");
+    @(negedge clk); req_valid='d1;
+    @(posedge clk);
+    if(!req_ready[0]) $fatal(1,"hazard read not accepted");
+    @(negedge clk); req_write[0]=1;
+    @(posedge clk);
+    if(!req_ready[0]) $fatal(1,"hazard tail write not accepted");
+    @(negedge clk); req_valid='0;
+    if(dut.request_write_q[0] || !dut.request_write_mem[0][!dut.request_head_q[0]])
       $fatal(1,"hazard test did not queue a write behind a read");
-    repeat (6) begin
-      @(negedge clk);
-      if (!write_pending[0]) $fatal(1, "queued write behind read lost hazard");
-    end
-    rsp_ready = '1; responses = 0;
-    while (responses < requests) begin
+    // 15 clients 时至少有 6 个竞争时隙，覆盖头读尚未发射的尾写。
+    total=0;
+    while(total<C+2) begin
+      if(dut.request_count_q[0]!=0 &&
+         (dut.request_write_mem[0][dut.request_head_q[0]] || dut.request_count_q[0]==2))
+        if(!write_pending[0]) $fatal(1,"queued write lost hazard");
       @(posedge clk);
-      if (rsp_valid[0]) responses++;
+      for(int c=0;c<C;c++) if(rsp_valid[c]) begin
+        if(rsp_status[c*3+:3]!=NPU_L1_OK) $fatal(1,"hazard response failed");
+        responses[c]++; total++;
+      end
       @(negedge clk);
     end
-    repeat (3) @(negedge clk);
-    if (!idle || (|write_pending)) $fatal(1, "write hazard did not drain");
-    req_valid = 1; req_write = 0;
-    do @(posedge clk); while (!req_ready[0]);
-    @(negedge clk); req_valid = 0;
-    do @(posedge clk); while (!rsp_valid[0]);
-    if (rsp_rdata[63:0] != 64'h2468) $fatal(1, "queued write did not commit");
+    for(int c=0;c<C;c++)
+      if(responses[c]!=(c==0 ? 3:1)) $fatal(1,"hazard response count mismatch");
+    repeat(4) @(negedge clk);
+    if(!idle || (|write_pending)) $fatal(1,"write hazard did not drain");
+    req_valid=1; req_write=0;
+    do @(posedge clk); while(!req_ready[0]);
+    @(negedge clk); req_valid=0;
+    do @(posedge clk); while(!rsp_valid[0]);
+    if(rsp_rdata[63:0]!=64'h2468) $fatal(1,"queued write did not commit");
     @(negedge clk);
     $display("PASS: L1 FIFO-tail and committed-write hazard lifetime");
+  endtask
+
+  // 以外部握手守恒关系复核全部额度，覆盖满/空与同拍入队消费。
+  integer inflight [C];
+  always @(posedge clk) begin
+    for(int c=0;c<C;c++) begin
+      if(!reset_n) inflight[c]=0;
+      else begin
+        if(inflight[c] != int'(dut.reserved_count_q[c]))
+          $fatal(1,"credit conservation mismatch client=%0d expected=%0d actual=%0d",
+                 c,inflight[c],dut.reserved_count_q[c]);
+        if(inflight[c] != int'(dut.request_count_q[c])+int'(dut.completion_banked_valid_q[c])+
+             int'(dut.completion_issue_valid_q[c])+int'(dut.completion_valid_q[c])+
+             int'(dut.response_stage_valid_q[c])+int'(dut.rsp_count_q[c]))
+          $fatal(1,"credit pipeline accounting mismatch client=%0d",c);
+        inflight[c] += int'(req_valid[c] && req_ready[c]) - int'(rsp_valid[c] && rsp_ready[c]);
+        if(inflight[c]<0 || inflight[c]>8) $fatal(1,"unbounded inflight requests client=%0d",c);
+      end
+    end
+  end
+
+  task automatic saturated_response;
+    int accepted, consumed, cycles;
+    @(negedge clk); rsp_ready='0; req_valid='d1; req_write='0; req_addr='0;
+    accepted=0;cycles=0;
+    while(accepted<8) begin
+      @(posedge clk); if(req_ready[0]) accepted++;
+      @(negedge clk); cycles++;
+      if(cycles>40) $fatal(1,"response reservation fill timeout");
+    end
+    req_valid='0;
+    repeat(20) begin
+      @(negedge clk);
+      if(req_ready[0] || !rsp_valid[0] || idle)
+        $fatal(1,"response saturation lost admission protection");
+    end
+    consumed=0; rsp_ready='1;
+    while(consumed<accepted) begin
+      @(posedge clk); if(rsp_valid[0]) begin
+        if(rsp_status[2:0]!=NPU_L1_OK || rsp_rdata[63:0]!=64'h2468)
+          $fatal(1,"response saturation data/status mismatch");
+        consumed++;
+      end
+      @(negedge clk);
+    end
+    repeat(4) @(negedge clk);
+    if(!idle || !req_ready[0]) $fatal(1,"response saturation did not drain");
+    $display("PASS: eight reserved responses survive prolonged backpressure");
   endtask
 
   initial begin
@@ -212,7 +299,9 @@ module tb_l1_bank_parallel #(parameter int unsigned BANKS=4, CLIENTS=5);
     if(ww_cycles<2*N || alias_cycles<2*N) $fatal(1,"conflicting requests were not serialized");
 `endif
     randomized();
+    idle_quiescence();
     queued_write_hazard();
+    saturated_response();
     $display("PASS: bank arbitration, 1R1W hazards, byte writes, ordered responses and backpressure");
     $finish;
   end

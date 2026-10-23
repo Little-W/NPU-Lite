@@ -89,14 +89,13 @@ module npu_l1buf #(
 );
   import npu_rtl_pkg::*;
 
-  // Two request slots decouple upstream ready from bank arbitration. Five
-  // response credits cover bank command, both RAM stages and response consumption;
-  // registered credits sustain one issue per cycle without a combinational
-  // path from downstream response-ready back through the bank grant logic.
+  // 请求入队时一次预留端到端响应额度，仲裁无需等待完成计数反馈。
+  // 两项请求队列与八项响应额度覆盖命令、BRAM、返回选择和响应背压；
+  // 额度仅由入口握手与响应消费更新，bank 仲裁不再位于额度计数的路径上。
   logic [CLIENTS-1:0] request_valid_q, request_execute;
   logic [CLIENTS-1:0] request_push, request_head_q, request_tail_q;
   logic [1:0] request_count_q [CLIENTS];
-  logic [2:0] reserved_count_q [CLIENTS];
+  logic [3:0] reserved_count_q [CLIENTS];
   logic request_write_mem [CLIENTS][2];
   logic [20:0] request_addr_mem [CLIENTS][2];
   logic [63:0] request_wdata_mem [CLIENTS][2];
@@ -114,6 +113,7 @@ module npu_l1buf #(
   logic [2:0] request_status [CLIENTS];
   logic [CLIENTS-1:0] request_credit;
   logic [CLIENTS-1:0] completion_valid_q, completion_read_q;
+  logic [CLIENTS-1:0] response_stage_valid_q;
   logic [CLIENTS-1:0] completion_issue_valid_q, completion_banked_valid_q;
   typedef struct packed {
     logic read;
@@ -121,13 +121,14 @@ module npu_l1buf #(
     logic [2:0] status;
   } ordinary_tag_t;
   ordinary_tag_t completion_issue_tag_q [CLIENTS], completion_banked_tag_q [CLIENTS];
+  ordinary_tag_t response_stage_tag_q [CLIENTS];
   logic [BANK_W-1:0] completion_bank_q [CLIENTS];
   logic [2:0] completion_status_q [CLIENTS];
-  logic [2:0] rsp_count_q [CLIENTS];
+  logic [3:0] rsp_count_q [CLIENTS];
   logic [CLIENTS-1:0] rsp_pop;
   logic [2:0] rsp_read_slot [CLIENTS];
 
-  logic [CLIENT_W-1:0] rr_read_q [BANKS], rr_write_q [BANKS];
+  logic [CLIENTS-1:0] rr_read_mask_q [BANKS], rr_write_mask_q [BANKS];
   logic [BANKS-1:0] conflict_write_q, normal_alias_conflict;
   logic [BANKS-1:0] normal_bank_read, normal_bank_write;
   logic [CLIENT_W-1:0] normal_read_client [BANKS], normal_write_client [BANKS];
@@ -288,7 +289,8 @@ module npu_l1buf #(
         || (request_count_q[client] == 2 && request_write_mem[client][!request_head_q[client]])
         || (completion_valid_q[client] && !completion_read_q[client])
         || (completion_issue_valid_q[client] && !completion_issue_tag_q[client].read)
-        || (completion_banked_valid_q[client] && !completion_banked_tag_q[client].read);
+        || (completion_banked_valid_q[client] && !completion_banked_tag_q[client].read)
+        || (response_stage_valid_q[client] && !response_stage_tag_q[client].read);
     assign request_valid_q[client] = request_count_q[client] != 0;
     assign request_write_q[client] = request_write_mem[client][request_head_q[client]];
     assign request_addr_q[client] = request_addr_mem[client][request_head_q[client]];
@@ -302,11 +304,13 @@ module npu_l1buf #(
         ? NPU_L1_PROTOCOL_ERROR
         : req_addr_i[client*21 +: 21] > 21'(L1_BYTES - 8)
           ? NPU_L1_ADDR_FAULT : NPU_L1_OK;
-    assign rsp_read_slot[client] = rsp_count_q[client] - 1'b1;
+    assign rsp_read_slot[client] = 3'(rsp_count_q[client] - 1'b1);
     assign rsp_valid_o[client] = rsp_count_q[client] != 0;
     assign rsp_pop[client] = rsp_valid_o[client] && rsp_ready_i[client];
-    assign request_credit[client] = reserved_count_q[client] != 3'd5;
-    assign req_ready_o[client] = request_count_q[client] != 2'd2;
+    // 入口最多接收八项未消费请求；已入队请求自带响应额度，允许立即仲裁。
+    assign request_credit[client] = 1'b1;
+    assign req_ready_o[client] = request_count_q[client] != 2'd2 &&
+        !reserved_count_q[client][3];
     assign request_push[client] = req_valid_i[client] && req_ready_o[client];
     for (genvar other = 0; other < CLIENTS; other++) begin : g_row_compare
       assign request_same_row[client][other] = request_row[client] == request_row[other];
@@ -322,16 +326,37 @@ module npu_l1buf #(
         || (request_valid_q[client] && request_credit[client]
             && request_status[client] != NPU_L1_OK);
 
+`ifndef SYNTHESIS
+    always_ff @(posedge clk_i) if(reset_n) begin
+      assert(reserved_count_q[client] <= 8 && rsp_count_q[client] <= 8 &&
+             rsp_count_q[client] <= reserved_count_q[client])
+        else $fatal(1,"L1 ingress credit overflow client=%0d",client);
+      if(request_execute[client]) assert(request_valid_q[client] && reserved_count_q[client] != 0)
+        else $fatal(1,"L1 grant without reservation client=%0d",client);
+    end
+`endif
+
     logic [66:0] response_insert, response_oldest;
-    assign response_insert = {completion_status_q[client], completion_read_q[client]
-        ? bank_rdata[completion_bank_q[client]] : 64'd0};
+    // 16:1 bank 选择拆成两级 4:1；中间寄存器靠近四个 bank 的返回端。
+    // 有效位与 status/read/bank 标签同时多走一拍，不增加 RAM 端口或改变访问顺序。
+    logic [63:0] return_group_q [BANKS/4];
+    for (genvar group=0;group<BANKS/4;group++) begin : g_return_group
+      always_ff @(posedge clk_i)
+        return_group_q[group] <= bank_rdata[group*4+int'(completion_bank_q[client][1:0])];
+    end
+    always_ff @(posedge clk_i)
+      response_stage_tag_q[client] <= {completion_read_q[client],
+          completion_bank_q[client],completion_status_q[client]};
+    assign response_insert = {response_stage_tag_q[client].status,
+        response_stage_tag_q[client].read
+        ? return_group_q[int'(response_stage_tag_q[client].bank)>>2] : 64'd0};
     assign rsp_rdata_o[client*64 +: 64] = response_oldest[63:0];
     assign rsp_status_o[client*3 +: 3] = response_oldest[66:64];
     for (genvar bit_idx = 0; bit_idx < 67; bit_idx++) begin : g_response_shift
-      (* shreg_extract = "yes" *) logic [4:0] shift_q;
+      (* shreg_extract = "yes" *) logic [7:0] shift_q;
       always_ff @(posedge clk_i)
-        if (completion_valid_q[client])
-          shift_q <= {shift_q[3:0], response_insert[bit_idx]};
+        if (response_stage_valid_q[client])
+          shift_q <= {shift_q[6:0], response_insert[bit_idx]};
       assign response_oldest[bit_idx] = shift_q[rsp_read_slot[client]];
     end
 
@@ -359,6 +384,7 @@ module npu_l1buf #(
           request_write_mem[client][slot] <= 1'b0;
         end
         completion_valid_q[client] <= 1'b0;
+        response_stage_valid_q[client] <= 1'b0;
         completion_issue_valid_q[client] <= 1'b0;
         completion_banked_valid_q[client] <= 1'b0;
         completion_read_q[client] <= 1'b0;
@@ -377,12 +403,13 @@ module npu_l1buf #(
         // Make the exact next state explicit so the deep execute cone is not
         // replicated onto the clock-enable pins of head and completion payload.
         request_head_q[client] <= request_head_q[client] ^ request_execute[client];
-        case ({request_push[client], request_execute[client]})
-          2'b10: request_count_q[client] <= request_count_q[client] + 1'b1;
-          2'b01: request_count_q[client] <= request_count_q[client] - 1'b1;
-          default: begin end
-        endcase
-        case ({request_execute[client], rsp_pop[client]})
+        // 不让迟到的 grant 同时驱动计数器 CE 和进位链。
+        request_count_q[client][0] <= request_count_q[client][0] ^
+            request_push[client] ^ request_execute[client];
+        request_count_q[client][1] <= request_count_q[client][1] ^
+            (request_push[client] && !request_execute[client] && request_count_q[client][0]) ^
+            (!request_push[client] && request_execute[client] && !request_count_q[client][0]);
+        case ({request_push[client], rsp_pop[client]})
           2'b10: reserved_count_q[client] <= reserved_count_q[client] + 1'b1;
           2'b01: reserved_count_q[client] <= reserved_count_q[client] - 1'b1;
           default: begin end
@@ -391,13 +418,14 @@ module npu_l1buf #(
         completion_issue_valid_q[client] <= completion_banked_valid_q[client];
         completion_issue_tag_q[client] <= completion_banked_tag_q[client];
         completion_valid_q[client] <= completion_issue_valid_q[client];
+        response_stage_valid_q[client] <= completion_valid_q[client];
         completion_banked_tag_q[client] <= {
           !request_write_q[client] && request_status[client] == NPU_L1_OK,
           request_bank[client],request_status[client]};
         completion_read_q[client] <= completion_issue_tag_q[client].read;
         completion_bank_q[client] <= completion_issue_tag_q[client].bank;
         completion_status_q[client] <= completion_issue_tag_q[client].status;
-        case ({completion_valid_q[client], rsp_pop[client]})
+        case ({response_stage_valid_q[client], rsp_pop[client]})
           2'b10: rsp_count_q[client] <= rsp_count_q[client] + 1'b1;
           2'b01: rsp_count_q[client] <= rsp_count_q[client] - 1'b1;
           default: begin end
@@ -629,16 +657,21 @@ module npu_l1buf #(
               && request_bank_hit[client][bank]
               && !(panel_request_execute && panel_bank_enable[bank] &&
                    (BANKS == 4 || panel_stage_write_q || panel_bank_row[bank] == request_row[client]));
-          read_tail[client] = read_eligible[client] && CLIENT_W'(client) >= rr_read_q[bank];
-          write_tail[client] = write_eligible[client] && CLIENT_W'(client) >= rr_write_q[bank];
+          read_tail[client] = read_eligible[client] && rr_read_mask_q[bank][client];
+          write_tail[client] = write_eligible[client] && rr_write_mask_q[bank][client];
         end
         read_candidates = |read_tail ? read_tail : read_eligible;
         write_candidates = |write_tail ? write_tail : write_eligible;
         normal_bank_read[bank] = |read_candidates;
         normal_bank_write[bank] = |write_candidates;
         // 最低有效候选成为 one-hot grant；编码为并行按位 OR，避免优先多路器链。
-        normal_read_grant[bank] = read_candidates & (~read_candidates + {{(CLIENTS-1){1'b0}},1'b1});
-        normal_write_grant[bank] = write_candidates & (~write_candidates + {{(CLIENTS-1){1'b0}},1'b1});
+        for (int client = 0; client < CLIENTS; client++) begin
+          // 固定掩码前缀归约代替补码加法，避免综合为逐位进位链。
+          normal_read_grant[bank][client] = read_candidates[client] &&
+              !(|(read_candidates & ((CLIENTS'(1) << client)-1'b1)));
+          normal_write_grant[bank][client] = write_candidates[client] &&
+              !(|(write_candidates & ((CLIENTS'(1) << client)-1'b1)));
+        end
         for (int client = 0; client < CLIENTS; client++) begin
           normal_read_client[bank] |= CLIENT_W'(client) & {CLIENT_W{normal_read_grant[bank][client]}};
           normal_write_client[bank] |= CLIENT_W'(client) & {CLIENT_W{normal_write_grant[bank][client]}};
@@ -699,16 +732,19 @@ module npu_l1buf #(
     );
     always_ff @(posedge clk_i or negedge reset_n) begin
       if (!reset_n) begin
-        rr_read_q[bank] <= '0;
-        rr_write_q[bank] <= '0;
+        rr_read_mask_q[bank] <= '1;
+        rr_write_mask_q[bank] <= '1;
         conflict_write_q[bank] <= 1'b0;
       end else begin
-        if (normal_bank_read[bank])
-          rr_read_q[bank] <= normal_read_client[bank] == CLIENT_W'(CLIENTS - 1)
-              ? '0 : normal_read_client[bank] + 1'b1;
-        if (normal_bank_write[bank])
-          rr_write_q[bank] <= normal_write_client[bank] == CLIENT_W'(CLIENTS - 1)
-              ? '0 : normal_write_client[bank] + 1'b1;
+        for (int client=0; client<CLIENTS; client++) begin
+          // one-hot grant 直接生成下一轮允许的编号区间，不再编码后比较。
+          if (normal_bank_read[bank])
+            rr_read_mask_q[bank][client] <= normal_read_grant[bank][CLIENTS-1] ||
+                (|(normal_read_grant[bank] & ((CLIENTS'(1)<<client)-1'b1)));
+          if (normal_bank_write[bank])
+            rr_write_mask_q[bank][client] <= normal_write_grant[bank][CLIENTS-1] ||
+                (|(normal_write_grant[bank] & ((CLIENTS'(1)<<client)-1'b1)));
+        end
         if (normal_alias_conflict[bank]) conflict_write_q[bank] <= !conflict_write_q[bank];
       end
     end
@@ -763,11 +799,19 @@ module npu_l1buf #(
     end
   end
 
+  // 空闲只允许保守地延后宣告。输入有效信号既阻止当前宣告，也进入下一拍
+  // 快照，避免同拍新请求入队后将旧 empty 状态误报为空闲。
+  logic queues_idle, idle_snapshot_q;
+  always_ff @(posedge clk_i or negedge reset_n) begin
+    if (!reset_n) idle_snapshot_q <= 1'b0;
+    else idle_snapshot_q <= queues_idle && !(|req_valid_i) && !panel_req_valid_i;
+  end
+  assign l1_idle_o = idle_snapshot_q && !(|req_valid_i) && !panel_req_valid_i;
   always_comb begin
-    l1_idle_o = !(|request_valid_q) && !(|completion_valid_q) && !(|completion_issue_valid_q) && !(|completion_banked_valid_q)
+    queues_idle = !(|request_valid_q) && !(|completion_valid_q) && !(|completion_issue_valid_q) && !(|completion_banked_valid_q) && !(|response_stage_valid_q)
         && !panel_stage_valid_q && panel_reserved_q == 0 && !panel_rsp_valid_o;
     for (int client = 0; client < CLIENTS; client++)
-      if (rsp_count_q[client] != 0) l1_idle_o = 1'b0;
+      if (rsp_count_q[client] != 0) queues_idle = 1'b0;
   end
 
   initial begin

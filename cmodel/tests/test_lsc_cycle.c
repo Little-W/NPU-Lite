@@ -1,4 +1,5 @@
 #include "npu_lsc_cycle.h"
+#include "npu_l1_cycle.h"
 #include "test_util.h"
 
 #include <string.h>
@@ -468,7 +469,7 @@ int test_lsc_cycle(void)
          NPU_LSC_FIELD_U8_MASK) == 16u);
     TEST_CHECK(
         ((value >> NPU_LSC_L1_READ_LATENCY_SHIFT) &
-         NPU_LSC_FIELD_U8_MASK) == 4u);
+         NPU_LSC_FIELD_U8_MASK) == NPU_L1_CYCLE_READ_LATENCY);
 
     TEST_CHECK(lsc_read(
                    &model, &inputs, &outputs, 0u,

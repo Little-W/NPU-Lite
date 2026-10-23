@@ -1,4 +1,5 @@
 #include "npu_lsc_cycle.h"
+#include "npu_l1_cycle.h"
 
 #include <stddef.h>
 #include <string.h>
@@ -896,7 +897,7 @@ void npu_lsc_cycle_config_reference(npu_lsc_cycle_config_t *config)
         (UINT64_C(2 * 1024 * 1024) <<
          NPU_LSC_L1_BYTES_SHIFT) |
         (UINT64_C(16) << NPU_LSC_L1_BANKS_SHIFT) |
-        (UINT64_C(4) <<
+        ((uint64_t)NPU_L1_CYCLE_READ_LATENCY <<
          NPU_LSC_L1_READ_LATENCY_SHIFT);
     config->matrix_config =
         (UINT64_C(8) << NPU_LSC_MATRIX_MT_SHIFT) |

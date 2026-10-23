@@ -1261,7 +1261,9 @@ static int mqr4_test_dynamic_a8_descriptor(void)
         NPU_STATUS_SUCCESS);
     TEST_CHECK(request.cmd.opcode == NPU_COMPLEX_DYNAMIC_A8);
     TEST_CHECK(request.desc.complex.function == NPU_FUNC_DYNAMIC_A8);
-    TEST_CHECK(npu_estimate_task_cycles(&mqr4_test_model, &request) == 339u);
+    /* 两遍 FP32 读取、packed A8 写回及固定控制开销；L1 返回拍数随硬件配置。 */
+    TEST_CHECK(npu_estimate_task_cycles(&mqr4_test_model, &request) ==
+               335u + mqr4_test_model.config.l1_read_latency);
     TEST_CHECK_STATUS(
         npu_complex_execute(&mqr4_test_model, request.cmd.opcode,
                             &request.desc.complex, &progress),
@@ -1364,7 +1366,7 @@ static int mqr4_test_dynamic_a8_descriptor(void)
                 NPU_STATUS_SUCCESS);
             TEST_CHECK(request.desc.complex.src0.dtype == NPU_DTYPE_INT8);
             TEST_CHECK(npu_estimate_task_cycles(&mqr4_test_model, &request) ==
-                       54u);
+                       50u + mqr4_test_model.config.l1_read_latency);
             progress = 0u;
             TEST_CHECK_STATUS(
                 npu_complex_execute(&mqr4_test_model, request.cmd.opcode,
