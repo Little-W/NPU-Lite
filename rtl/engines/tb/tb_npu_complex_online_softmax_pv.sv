@@ -1,6 +1,7 @@
 module tb_npu_complex_online_softmax_pv #(
   parameter bit SHARED_FMA = 1'b0,
-  parameter bit WEIGHT_STREAM = 1'b1
+  parameter bit WEIGHT_STREAM = 1'b1,
+  parameter bit ISOLATE_TASK_STALL_PHASE = 1'b0
 );
   import npu_engine_pkg::*;
   // Literal independent IEEE-754 oracles, not DUT conversion helpers.
@@ -152,7 +153,9 @@ module tb_npu_complex_online_softmax_pv #(
     logic [127:0] p_a, p_b, p_c, r_result;
     logic [45:0] p_tag, r_tag;
     logic [7:0] phase_q=0;
-    always @(posedge clk) if(!reset_n) phase_q<=0; else phase_q<=phase_q+1'b1;
+    always @(posedge clk)
+      if(!reset_n || (ISOLATE_TASK_STALL_PHASE && task_valid && task_ready))phase_q<=0;
+      else phase_q<=phase_q+1'b1;
     wire permit_issue = !memory_stall_mode || (phase_q[2:0] != 3 && phase_q[2:0] != 4);
     assign p_ready = physical_ready & {2{permit_issue}};
     npu_complex_fma_pair_share u_share (
@@ -215,7 +218,10 @@ module tb_npu_complex_online_softmax_pv #(
   npu_pipelined_memory_model #(
     .ADDR_W(20), .MEM_BYTES(65536), .QUEUE_DEPTH(16), .RESPONSE_LATENCY(2)
   ) l1 (
-    .clk_i(clk), .reset_n(reset_n), .stall_mode_i(memory_stall_mode),
+    // 性能A/B可让每项任务从同一反压相位开始；默认保留连续任务的全局反压覆盖。
+    .clk_i(clk), .reset_n(reset_n &&
+        !(ISOLATE_TASK_STALL_PHASE && task_valid && task_ready)),
+    .stall_mode_i(memory_stall_mode),
     .req_valid_i(req_valid), .req_ready_o(req_ready),
     .req_write_i(req_write), .req_addr_i(req_addr),
     .req_wdata_i(req_wdata), .req_wstrb_i(req_wstrb),
@@ -254,6 +260,8 @@ module tb_npu_complex_online_softmax_pv #(
     begin
       @(negedge clk);
       stats_mode = mode;
+      if(ISOLATE_TASK_STALL_PHASE && l1.count_q!=0)
+        $fatal(1,"cannot reset memory timing while responses remain");
       task_valid = 1'b1;
       @(negedge clk);
       task_valid = 1'b0;
@@ -462,6 +470,32 @@ module tb_npu_complex_online_softmax_pv #(
       if(fp32_is_nan(get32('hd010+lane*4)) || fp32_is_inf(get32('hd010+lane*4)))
         $fatal(1,"nonuniform PV output is not finite lane=%0d",lane);
     $display("ONLINE_PV_NONUNIFORM_CHUNKS_PASS");
+
+    // 覆盖短块路径选择的全部邻域；INIT/UPDATE为精确整数和，FINAL遵循近似倒数合同。
+    for(integer format_i=0;format_i<2;format_i++)begin
+      for(integer count=1;count<=8;count++)begin
+        logic [31:0] expected_final;
+        reset_online_state();int16_mode=1'(format_i);
+        src0_base=20'h1000;src1_base=20'h2000;dst_base=20'hd000;
+        score_exponent=0;value_exponent=0;length=8'(count);valid_length=length;
+        for(integer row=0;row<count;row++)begin
+          if(format_i)put16('h1000+row*2,16'd0);else put32('h1000+row*4,32'd0);
+          for(integer lane=0;lane<64;lane++)
+            if(format_i)put16('h2000+row*128+lane*2,16'd1);
+            else put32('h2000+row*256+lane*4,32'h3f800000);
+        end
+        launch(0);
+        if(get32('hd00c)!==fp32_from_int(64'($signed(count))))$fatal(1,"short INIT sum count=%0d",count);
+        launch(1);
+        if(get32('hd00c)!==fp32_from_int(64'($signed(count*2))))$fatal(1,"short UPDATE sum count=%0d",count);
+        expected_final=fp32_from_int(64'($signed(count*2)));
+        expected_final=fp32_mul(expected_final,fp32_reciprocal_approx(expected_final));
+        launch(2);
+        for(integer lane=0;lane<64;lane++)
+          if(get32('hd010+lane*4)!==expected_final)$fatal(1,"short FINAL lane=%0d count=%0d",lane,count);
+      end
+    end
+    $display("ONLINE_PV_SHORT_PATH_GRID_PASS");
 
     // A single score has exact unit probability. Alternate value lanes to
     // check every 4-lane gather/compute/store position independently.

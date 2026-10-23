@@ -203,3 +203,28 @@ NPU/系统AXI、DDR时序、32K容量、全零初始KV及相同三轮中文输�
 软件排查另确认：现有`emit_uart=0`只抑制输出，仍执行完整含LM-head的图。后续应
 由编译器导出经过依赖/FENCE校验的prefill入口，消除中间prompt token的无用投影；
 不能以隐藏输出或预加载固定KV替代真实prefill优化。
+
+### 短块门禁与完整Complex综合
+
+短任务对照指出原全格式批流的回退：无停顿FP32有效长度2，640→698拍；长度1，
+423→515拍。INT16长度2则640→570拍。首版按FP32长度4启用批流的候选在反压网格
+仍回退，已判负；最终按准入快照仅启用INT16且valid_length≥2，其余保留原EXP/V
+重叠。没有删除任何格式或指令，也没有改W4/A8量化方式。
+
+新增双格式长度1–8的INIT/UPDATE/FINAL数值检查。`complex_weight_short_full.log`
+保留默认连续反压，完整Complex正常/停顿及输入缓存通过。叶级A/B额外提供
+`ISOLATE_TASK_STALL_PHASE`：每项任务内存队列为空时重置测试反压计数，内存数据保留，
+FMA注入相位同步复位；生产RTL没有该参数。只重置内存相位的中间试验仍使FINAL出现
+2拍差异，追查为FMA测试相位未对齐，并未通过放宽性能阈值处理。
+
+最终`complex_weight_short_phase_matched_equivalence.log`正常/停顿各103任务，6714条
+提交写及103项完成记录一致，全部逐任务周期不增加，源SHA前后不变。最初比较脚本
+有括号语法错误，只修复检查器后读取已有原始记录，没有重启或修改仿真结果；随后的
+匹配相位试验从头重建。该服务模型门禁不是任意L1争用下的无回退证明。
+
+`complex_weight_generic_ooc_v2.log`已完成全通用配置综合，5ns/.2ns、VU13P、2线程，
+64108 LUT、46762 FF、76 DSP、23.5 BRAM36等效、348 LUT RAM。综合setup +0.797ns，
+hold -0.187ns，最差setup为Online状态反馈。层级只有一套EXP，10729 LUT/20 DSP；
+score/weight均为RAMB18各一块。源身份和报告在远端
+`/tmp/npu_goal_20261023/complex_weight_generic_ooc_v2/`。该冻结源对应`cdbbdc8`批流，
+不包含后续短块准入选择；仍需最新配置的物理验收，未把综合当作全SoC时序通过。

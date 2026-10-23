@@ -129,11 +129,13 @@ module npu_complex_online_softmax_pv #(
   logic [31:0] score_q, weight_q, recip_q;
   // 每chunk暂存最多128项score和权重，使用标准同步BRAM，不清空数据阵列。
   logic [7:0] weight_issue_q,weight_retire_q;
+  // 极短行的EXP启动无法摊薄；按数据宽度/有效长度选择执行路径，不改变数值合同。
+  logic weight_stream_q;
   logic [31:0] score_buffer_rdata,weight_buffer_rdata;
-  wire weight_pass=ENABLE_WEIGHT_STREAM && state_q==ST_WEIGHT_STREAM;
+  wire weight_pass=weight_stream_q && state_q==ST_WEIGHT_STREAM;
   wire weight_issue=weight_pass && math_req_valid_o && math_req_ready_i;
   wire weight_retire=weight_pass && math_rsp_valid_i && math_rsp_ready_o;
-  wire weight_read=ENABLE_WEIGHT_STREAM && state_q==ST_READ_REQ &&
+  wire weight_read=weight_stream_q && state_q==ST_READ_REQ &&
       read_kind_q==RD_LANE_SCORE;
   logic [31:0] old_scale_q;
   logic old_rescale_q;
@@ -570,6 +572,7 @@ module npu_complex_online_softmax_pv #(
       score_max_fp32_q <= 32'd0; score_max_int16_q <= -16'sd32768;
       score_q <= 0; weight_q <= 0;
       weight_issue_q<=0;weight_retire_q<=0;
+      weight_stream_q<=1'b0;
       old_scale_q <= 0;
       old_rescale_q <= 1'b0; final_scale_q <= 1'b0; recip_q <= 0;
       math_result_q <= 0; magic_response_q <= 0;
@@ -620,6 +623,8 @@ module npu_complex_online_softmax_pv #(
         old_rescale_q <= 1'b0; final_scale_q <= 1'b0;
         progress_q <= 0;
         weight_issue_q<=0;weight_retire_q<=0;
+        // FP32 V行的读取更长，现阶段保留可把V预取覆盖在标量EXP下的原路径。
+        weight_stream_q<=ENABLE_WEIGHT_STREAM && int16_mode_i && valid_length_i>=8'd2;
         read_kind_q <= stats_mode_i == 2 ? RD_MAGIC :
                        stats_mode_i == 1 ? RD_MAGIC : RD_SCORE;
         lane_num_valid_q <= 64'd0;
@@ -808,7 +813,7 @@ module npu_complex_online_softmax_pv #(
         if (state_q == ST_MERGE_MAX) begin
           merged_max_q <= fp32_less_than_local(running_max_q, chunk_max_value_q)
               ? chunk_max_value_q : running_max_q;
-          if(ENABLE_WEIGHT_STREAM) begin
+          if(weight_stream_q) begin
             weight_issue_q<=0;weight_retire_q<=0;state_q<=ST_WEIGHT_PRIME;
           end else if (mode_q == 0 || running_sum_q == 0) begin
             lane_q <= 0;
