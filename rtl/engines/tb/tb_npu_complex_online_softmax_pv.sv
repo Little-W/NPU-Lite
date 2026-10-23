@@ -5,6 +5,7 @@ module tb_npu_complex_online_softmax_pv #(
   parameter bit OVERLAP_PREPARE = 1'b1,
   parameter bit EARLY_VALUE = 1'b1,
   parameter bit PIPELINE_ROWS = 1'b1,
+  parameter bit CONTINUOUS_ROWS = 1'b1,
   parameter bit ISOLATE_TASK_STALL_PHASE = 1'b0
 );
   import npu_engine_pkg::*;
@@ -147,7 +148,7 @@ module tb_npu_complex_online_softmax_pv #(
   npu_complex_online_softmax_pv #(
     .EXTERNAL_FMA_MASK(SHARED_FMA ? 4'b1111 : 4'b0000),
     .ENABLE_WEIGHT_STREAM(WEIGHT_STREAM),.ENABLE_VALUE_STREAM(VALUE_STREAM),
-    .OVERLAP_VALUE_PREPARE(OVERLAP_PREPARE),.PREFETCH_VALUE_DURING_VECTOR(EARLY_VALUE),.PIPELINE_SCORE_ROWS(PIPELINE_ROWS)
+    .OVERLAP_VALUE_PREPARE(OVERLAP_PREPARE),.PREFETCH_VALUE_DURING_VECTOR(EARLY_VALUE),.PIPELINE_SCORE_ROWS(PIPELINE_ROWS),.CONTINUOUS_SCORE_ROWS(CONTINUOUS_ROWS)
   ) dut (
     .clk_i(clk), .reset_n(reset_n),
     .task_valid_i(task_valid), .task_ready_o(task_ready),
@@ -613,6 +614,32 @@ module tb_npu_complex_online_softmax_pv #(
     for(index=0;index<64;index++)
       if(get32('he910+index*4)!=(index[0]?32'hbf800000:32'h40000000))
         $fatal(1,"FP32 beat head/tail mismatch lane=%0d got=%h",index,get32('he910+index*4));
+
+    // 四行跨quad的头尾beat在连续换行中也必须正确；独立二进制有理数参考。
+    // V[row,lane]=(row+1)*(lane%8-4)/8，四个相同score平均后为5*(lane%8-4)/16。
+    for(intake_offset=0;intake_offset<4;intake_offset++)begin
+      reset_online_state();int16_mode=1;score_exponent=0;value_exponent=6'd61;
+      src0_base=20'he000;src1_base=20'he100+20'(intake_offset*2);dst_base=20'he900;
+      length=4;valid_length=4;
+      for(integer row=0;row<4;row++)begin
+        put16('he000+row*2,16'd0);
+        for(integer lane=0;lane<64;lane++)
+          put16('he100+intake_offset*2+row*128+lane*2,16'((row+1)*(lane%8-4)));
+      end
+      launch(2'd0);launch(2'd2);
+      for(integer lane=0;lane<64;lane++)begin
+        logic [31:0] expected;
+        case(lane%8)
+          0:expected=32'hbfa00000;1:expected=32'hbf700000;
+          2:expected=32'hbf200000;3:expected=32'hbea00000;
+          4:expected=32'h00000000;5:expected=32'h3ea00000;
+          6:expected=32'h3f200000;7:expected=32'h3f700000;
+        endcase
+        assert(get32('he910+lane*4)==expected)
+          else $fatal(1,"continuous unaligned row mismatch offset=%0d lane=%0d",intake_offset*2,lane);
+      end
+    end
+    $display("ONLINE_CONTINUOUS_UNALIGNED_ROWS_PASS");
 
     // A read fault while SUB/EXP is in flight must drain before completion.
     reset_online_state();
