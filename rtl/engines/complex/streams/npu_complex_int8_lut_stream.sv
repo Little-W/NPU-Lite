@@ -118,7 +118,8 @@ module npu_complex_int8_lut_stream (
     lut_value3_i, lut_value2_i, lut_value1_i, lut_value0_i
   };
 
-  npu_sync_fifo #(.WIDTH(7), .DEPTH(16), .CUT_READY(1'b1)) u_tag_fifo (
+  // 明确同步BRAM，避免LUTRAM到同slice读寄存器的过短保持路径；读延迟不变。
+  npu_sync_fifo #(.WIDTH(7), .DEPTH(16), .BLOCK_RAM(1'b1), .CUT_READY(1'b1)) u_tag_fifo (
     .clk_i(clk_i), .reset_n(reset_n), .clear_i(task_start),
     .s_valid_i(tag_s_valid), .s_ready_o(tag_s_ready), .s_data_i(tag_s_data),
     .m_valid_o(tag_m_valid), .m_ready_i(tag_m_ready), .m_data_o(tag_m_data),

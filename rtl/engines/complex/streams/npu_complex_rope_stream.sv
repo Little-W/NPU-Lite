@@ -132,6 +132,7 @@ module npu_complex_rope_stream (
   wire [20:0] out_addr1 = out_m_data[169:149];
   logic out_write_second_q;
 
+  // 明确同步BRAM，避免LUTRAM到同slice读寄存器的过短保持路径；读延迟不变。
   npu_sync_fifo #(.WIDTH(170), .DEPTH(4), .REGISTER_STORAGE(1'b1))
   u_output_fifo (
     .clk_i(clk_i),
@@ -155,7 +156,7 @@ module npu_complex_rope_stream (
   wire [1:0] tag_stream = tag_m_data[1:0];
   wire [20:0] tag_addr = tag_m_data[24:4];
 
-  npu_sync_fifo #(.WIDTH(25), .DEPTH(4)) u_request_tag_fifo (
+  npu_sync_fifo #(.WIDTH(25), .DEPTH(4), .BLOCK_RAM(1'b1)) u_request_tag_fifo (
     .clk_i(clk_i),
     .reset_n(reset_n),
     .clear_i(task_start),

@@ -10,6 +10,9 @@ set implement [expr {$argc == 4}]
 if {$implement && [lindex $argv 3] ne "impl"} {error "fourth argument must be impl"}
 set registered_context [expr {[info exists ::env(NPU_COMPLEX_REGISTERED_CONTEXT)] &&
   $::env(NPU_COMPLEX_REGISTERED_CONTEXT) eq "1"}]
+# 寄存父上下文做完整物理核验：保留真实IBUF/BUFG/OBUF，避免OOC虚拟时钟网
+# 本身留下无法完整布线的缺口。裸核仍使用OOC，不混用二者的面积/时序报告。
+set physical_parent [expr {$registered_context && $implement}]
 set root [file normalize [file join [file dirname [info script]] ../..]]
 source [file join $root rtl/syn/vivado_100mhz/npu_ooc_config.tcl]
 set ooc_config [npu_ooc_config]
@@ -132,6 +135,7 @@ set config [open [file join $build_dir configuration.txt] w]
 puts $config "part=$part_name clock_ns=$period_ns uncertainty_ns=$uncertainty_ns directive=$synth_directive profile=$profile threads=$jobs"
 puts $config "implementation=$implement"
 puts $config "registered_parent_context=$registered_context"
+puts $config "physical_parent_io_clock=$physical_parent"
 close $config
 
 create_project -in_memory -part $part_name
@@ -143,7 +147,11 @@ puts $clock_file [format {create_clock -name core_clk -period %s [get_ports clk_
 puts $clock_file [format {set_clock_uncertainty %s [get_clocks core_clk]} $uncertainty_ns]
 if {$implement} {
   # 物理核验在综合前建立完整预算，不与原clock-only综合报告混为同一配置。
-  puts $clock_file "set_property HD.CLK_SRC [npu_fpga_clock_source $part_name] \[get_ports clk_i\]"
+  if {!$physical_parent} {
+    puts $clock_file "set_property HD.CLK_SRC [npu_fpga_clock_source $part_name] \[get_ports clk_i\]"
+  } else {
+    puts $clock_file {set_property IOSTANDARD LVCMOS18 [get_ports]}
+  }
   puts $clock_file {set_false_path -from [get_ports reset_n]}
   # XDC仅写约束命令；条件在生成脚本中处理，不能把Tcl if写进XDC。
   if {!$registered_context} {
@@ -155,7 +163,8 @@ close $clock_file
 read_xdc $clock_xdc
 set top_name [expr {$registered_context ? "npu_complex_timing_context" : "npu_complex_engine"}]
 set synth_args [list -top $top_name -part $part_name \
-  -mode out_of_context -flatten_hierarchy rebuilt -directive $synth_directive]
+  -flatten_hierarchy rebuilt -directive $synth_directive]
+if {!$physical_parent} {lappend synth_args -mode out_of_context}
 if {$profile eq "qwen_base" || $profile eq "qwen"} {
   # The production Qwen command graph has no generic SUM opcodes.
   lappend synth_args -generic ENABLE_GENERIC_SUM_STREAMS=0
@@ -205,15 +214,21 @@ report_timing_summary -delay_type min_max -file $build_dir/timing.rpt
 report_timing -max_paths 20 -path_type full -file $build_dir/paths.rpt
 write_checkpoint -force $build_dir/design.dcp
 if {$implement} {
-  set_property HD.PARTITION 1 [current_design]
+  if {!$physical_parent} {set_property HD.PARTITION 1 [current_design]}
   set region [npu_ooc_slr]
   if {$region ne ""} {
     if {[llength [get_slrs -quiet $region]] != 1} {error "missing physical region $region"}
     create_pblock complex_region
     resize_pblock [get_pblocks complex_region] -add $region
-    add_cells_to_pblock [get_pblocks complex_region] [get_cells]
+    if {$physical_parent} {
+      # 仅限制计算核；IO与真实时钟缓冲由器件合法站点放置，不放入逻辑SLR边界。
+      add_cells_to_pblock [get_pblocks complex_region] [get_cells u_complex]
+    } else {
+      add_cells_to_pblock [get_pblocks complex_region] [get_cells]
+    }
   }
-  set port_context [npu_ooc_apply_port_context {clk_i reset_n}]
+  set port_context ""
+  if {!$physical_parent} {set port_context [npu_ooc_apply_port_context {clk_i reset_n}]}
   place_design
   write_checkpoint -force $build_dir/post_place.dcp
   phys_opt_design -directive ExploreWithHoldFix
@@ -247,7 +262,7 @@ if {$implement} {
     append reason " routing_errors=$route_errors explicit_gaps=$route_gaps"
   }
   set fd [open $build_dir/implementation_summary.txt w]
-  puts $fd "part=$part_name clock_ns=$period_ns profile=$profile region=$region port_context=$port_context registered_parent_context=$registered_context"
+  puts $fd "part=$part_name clock_ns=$period_ns profile=$profile region=$region port_context=$port_context registered_parent_context=$registered_context physical_parent_io_clock=$physical_parent"
   puts $fd "metrics=$metrics timing_check=$status reason=$reason"
   puts $fd "routing_errors=$route_errors explicit_gaps=$route_gaps"
   close $fd

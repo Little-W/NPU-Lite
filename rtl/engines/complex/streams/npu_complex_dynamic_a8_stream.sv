@@ -388,7 +388,8 @@ module npu_complex_dynamic_a8_stream (
   assign done_fault_addr_o = fault_addr_q;
   assign done_progress_o = progress_q;
 
-  npu_sync_fifo #(.WIDTH(14), .DEPTH(32), .CUT_READY(1'b1))
+  // 明确同步BRAM，避免LUTRAM到同slice读寄存器的过短保持路径；读延迟不变。
+  npu_sync_fifo #(.WIDTH(14), .DEPTH(32), .BLOCK_RAM(1'b1), .CUT_READY(1'b1))
       u_request_tag_fifo (
     .clk_i(clk_i), .reset_n(reset_n), .clear_i(task_start),
     .s_valid_i(tag_s_valid), .s_ready_o(tag_s_ready), .s_data_i(tag_s_data),
@@ -396,7 +397,7 @@ module npu_complex_dynamic_a8_stream (
     .empty_after_o(unused_tag_empty_after)
   );
 
-  npu_sync_fifo #(.WIDTH(82), .DEPTH(8), .CUT_READY(1'b1)) u_output_fifo (
+  npu_sync_fifo #(.WIDTH(82), .DEPTH(8), .BLOCK_RAM(1'b1), .CUT_READY(1'b1)) u_output_fifo (
     .clk_i(clk_i), .reset_n(reset_n), .clear_i(task_start),
     .s_valid_i(out_s_valid), .s_ready_o(out_s_ready), .s_data_i(out_s_data),
     .m_valid_o(out_m_valid), .m_ready_i(out_m_ready), .m_data_o(out_m_data),

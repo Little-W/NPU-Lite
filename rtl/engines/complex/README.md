@@ -24,8 +24,11 @@ FP32 ADD 复用 shared mixed FMA 或兼容控制器。独立 FP32 ADD stream 的
 只处理低 32 bit。底层按实际 FP16 lane 数裁剪对齐、规格化、转换和舍入链，内部
 原始操作数寄存器最小为 32 bit；单 lane 的 FP16/FP32 共用完整尾数乘积，
 多 lane 保留分块乘法，未增加乘积流水级。
-ADD/MUL/FMA 和输入转换共享同一算术流水。连续供数的物理 II=1；FP16 逻辑字
-II=4，不能将逻辑字接口误解为每拍产生四个 FP16 结果。
+ADD/MUL/FMA 和输入转换复用乘加流水。底层连续供数的物理 II=1；
+`FP16_ELEMENTS=1/2/4` 时，一个四元素 FP16 公共字分别需4/2/1拍。
+当前 arithmetic fabric 的 FMA pair 使用两条物理流水、每条四个 FP16 元素，
+峰值为2个 FP32 或8个 FP16 结果/拍；实际吞吐还受读口、依赖和反压限制。
+独立标量 ADD/SUB 负责 math recipe 及 Online 分母依赖，避免与 PV 发射争用。
 
 mixed stream 默认六个驻留块覆盖算术延迟，操作数存于同步 BRAM；读应答 tag FIFO
 隔离回压组合链，读写客户端独立排空。任务准入时寄存功能译码；QACT cache key
@@ -42,3 +45,11 @@ FP32 拼接所需的每块底层乘法器都被 FP16 使用。任意长期存储
 `mixed-fma-word-pipeline` 检查数值、模式交错、特殊值、转换、握手稳定和 clear；
 `complex` /`complex-throughput` 通过测试专用 bind monitor 校验任务功能及缓存
 匹配快照。该 monitor 不进入硬件综合源清单。
+
+
+同步载荷存储保持一拍读延迟、read-first 和无内容复位语义。动态 A8、RMS-A8、
+FP32 MAC/SUM、FP16 wide SUM、RoPE、INT8 LUT 的 RAM 型请求标签/输出 FIFO，
+以及 Online PV 的 V/分子 bank，明确请求 BRAM 映射；已有两项寄存器队列不改变。
+这避免浅 LUTRAM 与同 slice 输出 FF 的短保持路径，不新增算术级数，也不改变
+score 顺序、RNE 或覆盖信用。实际器件映射和 hold 余量仍以布局布线报告为准，
+不能把功能等价或 `ram_style` 属性当作时序通过证据。

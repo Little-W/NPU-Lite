@@ -63,7 +63,8 @@ module npu_complex_fp16_wide_sum_stream (
   always_comb begin
     for(int lane=0;lane<4;lane++) keep[lane]=element_base+9'(lane)<length_q;
   end
-  npu_sync_fifo #(.WIDTH(6),.DEPTH(8)) u_read_tags (
+  // 明确同步BRAM，避免LUTRAM到同slice读寄存器的过短保持路径；读延迟不变。
+  npu_sync_fifo #(.WIDTH(6),.DEPTH(8),.BLOCK_RAM(1'b1)) u_read_tags (
     .clk_i,.reset_n,.clear_i(clear_i||start||state_q==ROW_START),
     .s_valid_i(read_fire),.s_ready_o(tag_ready),.s_data_i(issued_q[5:0]),
     .m_valid_o(tag_valid),.m_ready_i(tag_pop),.m_data_o(tag_index),.empty_after_o(tag_empty_after)

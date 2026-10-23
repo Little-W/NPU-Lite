@@ -56,7 +56,8 @@ module npu_complex_pv_value_store (
   end
   for(genvar bank=0;bank<4;bank=bank+1)begin:g_bank
     wire scalar_write=scalar_write_valid_i && scalar_write_lane_i[1:0]==2'(bank);
-    npu_sync_sdp_ram #(.WIDTH(32),.DEPTH(16)) u_values(
+    // 不增加读级数或改变覆盖信用，只固定为同步BRAM载荷。
+    npu_sync_sdp_ram #(.WIDTH(32),.DEPTH(16),.BLOCK_RAM(1'b1)) u_values(
       .clk_i,.write_valid_i(!clear_i && (scalar_write || (pending_q && valid_q[bank]))),
       .write_addr_i(scalar_write ? scalar_write_lane_i[5:2] : lane_q[bank][5:2]),
       .write_data_i(scalar_write ? scalar_write_data_i :

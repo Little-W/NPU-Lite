@@ -182,3 +182,15 @@ tclsh rtl/syn/vivado_100mhz/test_npu_ooc_config.tcl
 These commands run from the repository root on the remote machine. They test
 configuration contracts, not actual VU13P synthesis or routed timing. Historical
 Artix-7 resource and timing reports remain attributed to their original device.
+
+
+Complex 的 `NPU_COMPLEX_REGISTERED_CONTEXT=1` 配合 `impl` 使用寄存器父模块进行
+物理核验。该模式使用普通综合，保留真实 IBUF、BUFG 和 OBUF，不再将父模块作为
+带虚拟时钟输入的 OOC 分区；裸核综合仍使用 out-of-context。指定 SLR 时仅约束
+`u_complex`，由器件合法 IO/时钟站点放置父模块端口与时钟缓冲。报告配置中的
+`physical_parent_io_clock=1` 区分这一模式。
+
+父上下文保持 5 ns 时钟、0.2 ns uncertainty、1 ns 输出预算和原有根 reset 例外，
+不增加核内 false path。完整通用核仍保留，不能用裁剪算子换取通过。它用于检查
+真实时钟上下文下的核内 setup/hold 和布线，不提供板卡引脚分配，不能代替完整
+SoC 的布线、板级 IO 和部署验收。

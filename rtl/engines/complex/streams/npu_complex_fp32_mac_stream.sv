@@ -169,7 +169,8 @@ module npu_complex_fp32_mac_stream (
   wire [20:0] out_addr = out_m_data[92:72];
   wire [1:0] out_count = out_m_data[94:93];
 
-  npu_sync_fifo #(.WIDTH(95), .DEPTH(4)) u_output_fifo (
+  // 明确同步BRAM，避免LUTRAM到同slice读寄存器的过短保持路径；读延迟不变。
+  npu_sync_fifo #(.WIDTH(95), .DEPTH(4), .BLOCK_RAM(1'b1)) u_output_fifo (
     .clk_i(clk_i),
     .reset_n(reset_n),
     .clear_i(task_start),
@@ -191,7 +192,7 @@ module npu_complex_fp32_mac_stream (
   wire [1:0] tag_slot = tag_m_data[3:2];
   wire [1:0] tag_stream = tag_m_data[1:0];
 
-  npu_sync_fifo #(.WIDTH(28), .DEPTH(8)) u_request_tag_fifo (
+  npu_sync_fifo #(.WIDTH(28), .DEPTH(8), .BLOCK_RAM(1'b1)) u_request_tag_fifo (
     .clk_i(clk_i),
     .reset_n(reset_n),
     .clear_i(task_start),

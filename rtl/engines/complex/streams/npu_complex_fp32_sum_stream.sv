@@ -135,7 +135,8 @@ module npu_complex_fp32_sum_stream (
   wire tag_is_write = tag_m_data[21];
   wire [20:0] tag_addr = tag_m_data[20:0];
 
-  npu_sync_fifo #(.WIDTH(22), .DEPTH(8)) u_request_tag_fifo (
+  // 明确同步BRAM，避免LUTRAM到同slice读寄存器的过短保持路径；读延迟不变。
+  npu_sync_fifo #(.WIDTH(22), .DEPTH(8), .BLOCK_RAM(1'b1)) u_request_tag_fifo (
     .clk_i(clk_i),
     .reset_n(reset_n),
     .clear_i(clear_i || task_start),

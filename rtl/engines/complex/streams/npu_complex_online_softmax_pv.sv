@@ -449,7 +449,8 @@ module npu_complex_online_softmax_pv #(
   for(genvar bank=0;bank<4;bank++)assign pv_bank_rdata[bank]=value_store_rdata[bank];
 
   for (genvar bank = 0; bank < 4; bank++) begin : g_lane_num_bank
-    npu_sync_sdp_ram #(.WIDTH(32), .DEPTH(16)) u_lane_num (
+    // 分子bank保持同步单拍读，使用BRAM消除LUTRAM读口短路径。
+    npu_sync_sdp_ram #(.WIDTH(32), .DEPTH(16), .BLOCK_RAM(1'b1)) u_lane_num (
       .clk_i(clk_i), .write_valid_i(lane_num_bank_write_valid[bank]),
       .write_addr_i(lane_num_bank_write_addr[bank]),
       .write_data_i(lane_num_bank_write_data[bank]),

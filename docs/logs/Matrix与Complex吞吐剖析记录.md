@@ -759,3 +759,55 @@ inline COPY当前默认max_outstanding=1：不能拿4项信用的成绩当作现
 FF，LUT RAM都40、DSP都0，5ns/.2ns/1ns IO下setup WNS +0.973/+0.848ns。
 最终边界保护源码已重跑综合，日志 `dma_convert_ooc_final2.log`；最终源码的综合
 及物理时序仍要另核验，不能用预备版的setup当作完成证据。
+
+## 2026-10-24：最终 DMA 综合、Complex hold 分类及真实时钟父上下文
+
+`4bf1788` 对应最终边界保护源码的 `dma_convert_ooc_final2.log` 已于03:13:33
+正常结束。两种配置均为VU13P、5ns/.2ns uncertainty/1ns IO、完整DMA引擎：
+
+| 配置 | LUT | FF | LUT RAM | DSP | 综合setup WNS |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 原逐元素转换 | 7553 | 4618 | 40 | 0 | +0.973ns |
+| 启用L1转换流水，含最终边界保护 | 8260 | 5187 | 40 | 0 | +0.848ns |
+
+最终面积增加707 LUT/569 FF，不是预备源码的826 LUT；无新增DSP或BRAM。这是
+综合结果，不是DMA布局布线后的hold通过结论。
+
+Complex连续行版本的 `complex_continuous_registered_impl.log` 于03:15:43结束：
+setup WNS +0.100ns/TNS 0，hold WHS -0.124ns/THS -112.5ns、1173端点，
+routing errors=0但explicit gaps=1，明确判FAIL。上一SUM/RAW版本setup +0.021ns，
+其余失败项相同。对上一post-route DCP逐端点审计，1173项中 **545项LUTRAM读口
+短路径、628项DSP内部寄存路径**；不能把全部违例归因于FIFO。最差RAMD32与读FF
+同slice，数据延迟约0.113ns；DSP存在A/B寄存级到M级、P级内部路径。
+唯一显式布线缺口属于OOC虚拟clk_i网，与reset无关；此前同步根reset仍是合法
+父上下文处理，但不能把它称作此次时钟缺口的修复。
+
+本轮分两类处理，保留5ns/.2ns/1ns预算及原有根reset例外，不新增false path：
+
+- 动态A8/RMS-A8、FP32 MAC/SUM、FP16 wide SUM、RoPE和INT8 LUT的RAM型tag/output
+  FIFO，以及Online的V/分子bank，显式选择公共同步BRAM分支。读延迟、read-first、
+  深度、valid/ready和RNE均不改变；已有两项/寄存器FIFO不变。
+- 寄存父上下文的impl改为普通综合，保留真实IO/BUFG；仅u_complex放入SLR约束。
+  裸核OOC不变，结果标签新增physical_parent_io_clock，禁止混用面积/时序报告。
+
+干净归档基线 `4bf1788`，仅叠加上述9个RTL文件和核验Tcl，归档SHA-256为
+`58fcc65bed990bc5e09bf3920dfd694be6402936a6d74ab824cacf1926949db6`。
+远端 `complex_bram_hold_functional.log` 完成value-store、完整Complex正常/反压、
+共享双FMA Online正常/反压及跨行/故障恢复、RoPE stream、FP32 MAC/SUM stream，
+终止标志 **COMPLEX_BRAM_HOLD_FUNCTIONAL_ALL_PASS**。它证明存储选择未破坏功能，
+不证明器件推断及hold已修复。
+
+新物理任务实际PID **3737088**，日志 `complex_bram_real_clock_impl.log`；正在
+综合完整通用核。另从连续行post-place DCP做DSP/BRAM寄存器重排与aggressive hold
+修复实验，实际PID **3737077**、日志 `complex_dsp_hold_physopt.log`，仅在物理
+优化阶段释放核根DONT_TOUCH，不改时序约束；实验尚未得到最终通过结论，不作为
+生产RTL修改依据。相关Vivado选项按安装版帮助及AMD UG835 2024.2核对。
+
+真实chat `soc_l1_convert_prefill_chat_20261024_0303` 保持运行，11M周期时错误0、
+处理23674条指令，仍是第0个真实ChatML输入位置，无回答token。对相近指令位置的
+观察：新版本10M周期处理21563条，旧连续PV版本12M周期处理21585条；仅可作为
+局部prefill进度改善证据，不能把它转换成实测生成token/s。三轮语义与10 token/s
+均未完成，32K指容量而非当前已有32K历史。没有重启旧仿真、没有装载固定KV。
+
+以上日志目录均为远端
+`/media/proj_tmp/Transformer_NPU/.work/logs/vu13p_timing_20261023/`。
