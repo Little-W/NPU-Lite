@@ -228,3 +228,16 @@ hold -0.187ns，最差setup为Online状态反馈。层级只有一套EXP，10729
 score/weight均为RAMB18各一块。源身份和报告在远端
 `/tmp/npu_goal_20261023/complex_weight_generic_ooc_v2/`。该冻结源对应`cdbbdc8`批流，
 不包含后续短块准入选择；仍需最新配置的物理验收，未把综合当作全SoC时序通过。
+
+短块准入修复提交`a8a03d0`。SoC后台任务仍是冻结的`cdbbdc8`完整批流，未替换运行中
+二进制；22M周期时host wall1541.648秒、程序错误0，尚在真实prefill且无回答token。
+因此组件周期收益不替代完整对话10 tokens/s证据。
+
+clear寄存私有候选已完成独立布线：10766 LUT、12043 FF、20 DSP、0 LUT RAM，
+setup +0.124ns；hold仍为49个失败端点、最差-1.351ns、TNS -32.19ns。路由错误0，
+但**时序检查仍为FAIL**，未因为setup转正而合入或宣布200MHz完成。其配置保持
+5ns/.2ns/1ns IO，无SLR或port context；不把原版综合与候选布线资源作面积A/B。
+
+追加`exp_registered_clear_partpin.log`从相同候选综合DCP继续，监督PID3627601，
+明确SLR0与分区端口物理范围，继承原时钟/IO预算且记录DCP SHA；只改变物理上下文，
+没有加时序例外。最终报告待查，不能与无物理范围结果混称同一配置。
