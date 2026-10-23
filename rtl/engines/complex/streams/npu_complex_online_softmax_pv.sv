@@ -293,10 +293,11 @@ module npu_complex_online_softmax_pv #(
                          read_kind_q == RD_LANE_SCORE ||
                          read_kind_q == RD_SUM_SCORE;
   wire num_read_kind = read_kind_q == RD_NUM || read_kind_q == RD_FINAL_NUM;
-  wire [7:0] score_cache_end_q = score_cache_base_q +
-      (int16_mode_q ? 8'd4 : 8'd2);
+  // 分数缓存始终覆盖一个对齐64-bit beat；按行内高位tag命中即可，
+  // 不再将index串入“base+元素数”及两个范围比较的控制关键路径。
   wire score_cache_hit = score_cache_valid_q && score_read_kind &&
-      index_q >= score_cache_base_q && index_q < score_cache_end_q;
+      (int16_mode_q ? index_q[7:2]==score_cache_base_q[7:2]
+                    : index_q[7:1]==score_cache_base_q[7:1]);
   wire [2:0] cache_score_byte_offset = int16_mode_q
       ? {index_q[1:0],1'b0} : {index_q[0],2'b00};
   wire [31:0] cached_score_value = int16_mode_q

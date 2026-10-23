@@ -1199,3 +1199,17 @@ ready/clear传播。父输出最差−1.006ns中包含2.964ns实际发送时钟�
 不能删除IO预算或把完整任务标记PASS。当前先针对score缓存范围加法/比较控制锥做等价精简，
 其功能和新的物理结果另行记录。审计日志 `complex_quad_setup_audit.log`；该任务的冻结
 源码不是当前最新连续PV实现，30项核内结果不直接外推到现版本。
+
+
+### Online score 缓存控制锥精简
+
+按真实物理报告的index→score RAM enable关键路径，将对齐score缓存的base+长度及双范围
+比较换成高位tag相等。INT16四score/beat、FP32两score/beat，合法索引0..127；12288组
+索引/对齐base穷举全部等价。新旧缓存valid、取数、尾部和故障语义不变，没有新增流水级。
+
+远端 `complex_pv_score_cache_tag.log` 以 `COMPLEX_PV_SCORE_CACHE_TAG_PASS` 结束，包含
+完整Complex正常/反压及四路Online全部数值、尾部、错误排空回归。276条
+`ONLINE_PV_RETIRE_DIGEST` 提交地址/数据/状态记录与V7逐字相同，机器记录为
+`complex_pv_score_cache_tag_comparison.json`。PV窗口仍2064拍，未用不同舍入换取收益。
+候选来源与SHA见 `.work/vu13p_goal_20261024/pv_score_cache_tag/manifest.json`；真实全核
+200MHz物理收益仍待取得，不能以删除加法/比较便宣称setup已经通过。
