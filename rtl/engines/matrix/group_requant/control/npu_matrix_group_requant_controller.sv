@@ -164,38 +164,41 @@ module npu_matrix_group_requant_controller #(
     control_q.pipe_direct_pending_q || control_q.pipe_direct_inflight_q
       ? control_q.direct_group_q : control_q.group_q;
 
-  wire profile_req_fire = profile_active && l1_req_valid_o &&
-                          l1_req_ready_i;
-  wire profile_rsp_fire = profile_active && l1_rsp_valid_i &&
-                          l1_rsp_ready_o;
-  wire profile_header_req_fire = control_q.state_q == PROF_HEAD && l1_req_valid_o &&
-                                 l1_req_ready_i;
-  wire profile_header_rsp_fire = control_q.state_q == PROF_HEAD && l1_rsp_valid_i &&
-                                 l1_rsp_ready_o;
-  wire state_req_fire = control_q.state_q == STATE0 && l1_req_valid_o &&
-                        l1_req_ready_i;
-  wire state_rsp_fire = control_q.state_q == STATE0 && l1_rsp_valid_i &&
-                        l1_rsp_ready_o;
-  wire scratch_req_fire = control_q.state_q == SCRATCH && l1_req_valid_o &&
-                          l1_req_ready_i;
-  wire scratch_rsp_fire = control_q.state_q == SCRATCH && l1_rsp_valid_i &&
-                          l1_rsp_ready_o;
-  wire activation_req_fire = control_q.state_q == ACT_SUM && l1_req_valid_o &&
-                             l1_req_ready_i;
-  wire activation_rsp_fire = control_q.state_q == ACT_SUM && l1_rsp_valid_i &&
-                             l1_rsp_ready_o;
-  wire wide_req_fire = control_q.state_q == WIDE_LO && l1_req_valid_o &&
-                       l1_req_ready_i;
-  wire wide_rsp_fire = control_q.state_q == WIDE_LO && l1_rsp_valid_i &&
-                       l1_rsp_ready_o;
-  wire final_wide_req_fire = control_q.state_q == FIN_WIDE0 && l1_req_valid_o &&
-                             l1_req_ready_i;
-  wire final_wide_rsp_fire = control_q.state_q == FIN_WIDE0 && l1_rsp_valid_i &&
-                             l1_rsp_ready_o;
-  wire accum_meta_req_fire = control_q.state_q == SHIFT_WR && l1_req_valid_o &&
-                             l1_req_ready_i;
-  wire accum_meta_rsp_fire = control_q.state_q == SHIFT_WR && l1_rsp_valid_i &&
-                             l1_rsp_ready_o;
+  // 每个互斥内存流使用自己的 valid 生成 fire，不能把其他状态的长度/错误
+  // 条件经全局 OR 反馈到本流计数器和 FSM。输出仍合并为一个 L1 请求端口。
+  wire state_req_valid = control_q.state_q == STATE0 && !control_q.state_error_q &&
+      control_q.state_req_q < 3'd5;
+  wire profile_header_req_valid = control_q.state_q == PROF_HEAD && !control_q.profile_header_error_q &&
+      control_q.profile_header_req_q < 4'd8;
+  wire profile_req_valid = profile_active && !control_q.profile_error_q &&
+      control_q.profile_req_q < control_q.profile_beat_count_q;
+  wire scratch_req_valid = control_q.state_q == SCRATCH && !control_q.scratch_error_q &&
+      control_q.scratch_req_q < 4'd8;
+  wire activation_req_valid = control_q.state_q == ACT_SUM && !control_q.activation_error_q &&
+      control_q.activation_req_q < 5'd16;
+  wire wide_req_valid = control_q.state_q == WIDE_LO && !control_q.wide_error_q &&
+      control_q.wide_req_q < wide_beat_count;
+  wire final_wide_req_valid = control_q.state_q == FIN_WIDE0 && !control_q.final_wide_error_q &&
+      control_q.final_wide_req_q < final_wide_beat_count;
+  wire accum_meta_req_valid = control_q.state_q == SHIFT_WR && !control_q.accum_meta_error_q &&
+      control_q.accum_meta_req_q < accum_meta_beat_count;
+
+  wire profile_req_fire = profile_req_valid && l1_req_ready_i;
+  wire profile_rsp_fire = profile_active && l1_rsp_valid_i;
+  wire profile_header_req_fire = profile_header_req_valid && l1_req_ready_i;
+  wire profile_header_rsp_fire = control_q.state_q == PROF_HEAD && l1_rsp_valid_i;
+  wire state_req_fire = state_req_valid && l1_req_ready_i;
+  wire state_rsp_fire = control_q.state_q == STATE0 && l1_rsp_valid_i;
+  wire scratch_req_fire = scratch_req_valid && l1_req_ready_i;
+  wire scratch_rsp_fire = control_q.state_q == SCRATCH && l1_rsp_valid_i;
+  wire activation_req_fire = activation_req_valid && l1_req_ready_i;
+  wire activation_rsp_fire = control_q.state_q == ACT_SUM && l1_rsp_valid_i;
+  wire wide_req_fire = wide_req_valid && l1_req_ready_i;
+  wire wide_rsp_fire = control_q.state_q == WIDE_LO && l1_rsp_valid_i;
+  wire final_wide_req_fire = final_wide_req_valid && l1_req_ready_i;
+  wire final_wide_rsp_fire = control_q.state_q == FIN_WIDE0 && l1_rsp_valid_i;
+  wire accum_meta_req_fire = accum_meta_req_valid && l1_req_ready_i;
+  wire accum_meta_rsp_fire = control_q.state_q == SHIFT_WR && l1_rsp_valid_i;
   /* Walk profile groups with a registered base.  Recomputing
    * (group * beats_per_group + request) * 8 on every request put a variable
    * multiplier and six carry blocks directly in the L1 address path. */
@@ -449,23 +452,18 @@ module npu_matrix_group_requant_controller #(
    * retain multiple accepted requests, so keep requests flowing while the
    * preceding responses fill the 16-entry register file.  All other controller
    * traffic keeps the conservative single-outstanding MEM_REQ/MEM_WAIT path. */
-  assign l1_req_valid_o = control_q.state_q == MEM_REQ ||
-                         (control_q.state_q == STATE0 && !control_q.state_error_q &&
-                           control_q.state_req_q < 3'd5) ||
-                         (control_q.state_q == PROF_HEAD && !control_q.profile_header_error_q &&
-                           control_q.profile_header_req_q < 4'd8) ||
-                         (profile_active && !control_q.profile_error_q &&
-                           control_q.profile_req_q < control_q.profile_beat_count_q) ||
-                         (control_q.state_q == SCRATCH && !control_q.scratch_error_q &&
-                           control_q.scratch_req_q < 4'd8) ||
-                         (control_q.state_q == ACT_SUM && !control_q.activation_error_q &&
-                           control_q.activation_req_q < 5'd16) ||
-                         (control_q.state_q == WIDE_LO && !control_q.wide_error_q &&
-                           control_q.wide_req_q < wide_beat_count) ||
-                         (control_q.state_q == FIN_WIDE0 && !control_q.final_wide_error_q &&
-                           control_q.final_wide_req_q < final_wide_beat_count) ||
-                         (control_q.state_q == SHIFT_WR && !control_q.accum_meta_error_q &&
-                           control_q.accum_meta_req_q < accum_meta_beat_count);
+  assign l1_req_valid_o = control_q.state_q == MEM_REQ || state_req_valid ||
+      profile_header_req_valid || profile_req_valid || scratch_req_valid ||
+      activation_req_valid || wide_req_valid || final_wide_req_valid || accum_meta_req_valid;
+`ifndef SYNTHESIS
+  // 预取 profile 只在 ACC_PIPE 生效，不与 scratch/wide/final 等流争用端口。
+  always_ff @(posedge clk_i) if (reset_n)
+    assert ($onehot0({control_q.state_q == MEM_REQ, control_q.state_q == STATE0,
+      control_q.state_q == PROF_HEAD, profile_active, control_q.state_q == SCRATCH,
+      control_q.state_q == ACT_SUM, control_q.state_q == WIDE_LO,
+      control_q.state_q == FIN_WIDE0, control_q.state_q == SHIFT_WR}))
+      else $fatal(1,"GROUP_REQUANT L1 owners overlap");
+`endif
   wire sel_state0 = control_q.state_q == STATE0;
   wire sel_prof_head = control_q.state_q == PROF_HEAD;
   wire sel_prof_entry = profile_active;

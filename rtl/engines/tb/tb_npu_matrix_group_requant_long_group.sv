@@ -1,9 +1,14 @@
 `timescale 1ns/1ps
 
-/* End-to-end compact GROUP_REQUANT v3 long-group regression.  The Matrix wrapper owns four physical
- * PEs behind a sixteen-lane logical interface; GROUP_REQUANT must issue the existing
+/* End-to-end compact GROUP_REQUANT v3 long-group regression. The physical PE count
+ * is explicit; GROUP_REQUANT must issue the existing
  * Direct W4A8 path rather than instantiate a second multiply array. */
-module tb_npu_matrix_group_requant_long_group #(parameter bit W4A8_PROFILE = 1'b0);
+module tb_npu_matrix_group_requant_long_group #(
+  parameter bit W4A8_PROFILE = 1'b0,
+  parameter int unsigned PHYSICAL_PE_COUNT = 16
+);
+  // 16 个逻辑步骤各消耗 16 个 PE 槽；窗口另含一次准入拍。
+  localparam int unsigned EXPECTED_WINDOW = 256 / PHYSICAL_PE_COUNT + 1;
   integer test_k, test_groups;
   logic [63:0] perf_window, perf_steps, perf_active_slots, perf_available_slots;
   longint sum_window=0,sum_steps=0,sum_active_slots=0,sum_available_slots=0;
@@ -143,7 +148,7 @@ module tb_npu_matrix_group_requant_long_group #(parameter bit W4A8_PROFILE = 1'b
 
   npu_matrix_engine #(
     .OUTER_ENABLE(1'b1), .SCALAR_ENABLE(1'b0),
-    .W4A8_ONLY(W4A8_PROFILE),
+    .W4A8_ONLY(W4A8_PROFILE), .PHYSICAL_PE_COUNT(PHYSICAL_PE_COUNT),
     .MQR1_REQUANT_ENABLE(!W4A8_PROFILE),
     .BASE_MUL_ROWS(8), .BASE_MUL_COLS(16)
   ) dut (
@@ -592,8 +597,8 @@ module tb_npu_matrix_group_requant_long_group #(parameter bit W4A8_PROFILE = 1'b
     end
     if (direct_task_count!=test_groups || pe_issue_count!=test_groups*16)
       $fatal(1,"long group PE count=%0d tasks=%0d",pe_issue_count,direct_task_count);
-    if (sum_window != test_groups*65 || sum_steps != test_groups*16 ||
-        sum_active_slots != test_groups*256 || sum_available_slots != test_groups*260)
+    if (sum_window != test_groups*EXPECTED_WINDOW || sum_steps != test_groups*16 ||
+        sum_active_slots != test_groups*256 || sum_available_slots != test_groups*EXPECTED_WINDOW*PHYSICAL_PE_COUNT)
       $fatal(1,"physical counters window=%0d steps=%0d active=%0d available=%0d",
           sum_window,sum_steps,sum_active_slots,sum_available_slots);
     $display("GROUP_REQUANT_PHYSICAL_WINDOW cycles=%0d logical_steps=%0d active_slots=%0d available_slots=%0d",sum_window,sum_steps,sum_active_slots,sum_available_slots);

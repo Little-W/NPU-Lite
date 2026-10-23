@@ -940,3 +940,40 @@ TNS=-7.783 ns、75 个失败端点，最差路径已转为 group-requant 的 til
 输入 tar SHA-256=`ef0afd04c1fbf50195178cbae1b888b69b632cf90a0540a3d56e4d34d2e6139c`。
 `indexed_descriptor_output_tests.log` 中四组 RAM 各 8000 次有效读、2048/1728-bit
 两类上下文的完整 descriptor→scheduler 集成，以及缓存首/中/尾取消恢复全部通过。
+
+### 分组重量化端口握手去交叉反馈（2026-10-23）
+
+`l1_prefix_idle_hold_aware` 综合后最差为 tile_cols→FSM、22 级逻辑。原因是九个互斥
+内存流的局部 fire 又使用全局 `l1_req_valid_o`，使不属于当前状态的 beat-count/error
+条件经过 OR 汇聚，返回其他流的计数器与状态机。改为各流局部 valid 与 ready 相与；
+外部请求仍由相同九项 OR 产生。应答 ready 在所属状态恒为真，因此应答 fire 也直接使用
+本流状态和 rsp_valid。增加仿真 onehot0 断言证明端口所有者不重叠，无新增执行拍。
+
+远端 `matrix_owner_fire_tests_final.log` 完整通过 v2/v3/v4、四行批次、反压、三个 FINAL
+故障位置、profile 错误排空、Direct/scale/context 重叠与 K=256/896/4864。最长 38 组
+精确宽部分和与一次 RNE 输出通过；流水供数 group 间隔 45–49 拍，尚不是模型性能结论。
+补齐两个独立回归目标遗漏的 numeric-events 源文件。旧 long-group 夹具写死四 PE 的
+65 拍窗口，与当前默认 16 PE 的 17 拍不符，现显式传 PE 参数并按 256/PE+1 验证窗口，
+活跃槽仍独立要求每组 256，不以控制状态时间代替真实 PE 工作。
+
+L1 返回试验把 ordinary bank 返回 16:1 选择分为两级 4:1，增加一拍和相应第六项
+响应信用，panel 延迟不变；再把固定 chunk 行相等比较前置，chunk 只选比较的一位结果。
+`l1_late_row_pipeline_tests.log` 的 15-client、4/8/16-bank 混合面板与长反压全部通过；
+`l1_late_row_dma_tests.log` 三种 64/128/256-bit DMA 逐 byte 校验通过，并保留读写同拍。
+返回流水独立综合 34639 LUT、21166 FF、512 RAMB36，WNS=+0.543 ns；晚选行比较版
+独立 OOC 与整核还在运行，暂不以该候选替换生产 L1。
+
+上述 Matrix 修改、descriptor 两拍缓存、raw-FP32 准入模式和私有 L1 返回/晚选行候选
+已冻结为 198 个输入文件，整核日志为 `l1_return_late_row_matrix_local_fire_ooc.log`，
+job JSON 与 source_hashes.json 保存 PID、命令、输出目录及逐文件 SHA-256。
+
+旧冻结版本 `ooc256_mv_fifo_l1_decode` 已完成布线并失败：setup=-28.427 ns、
+hold=-0.812 ns。最差 AXI rdata 输入→首 FF 为 0 级逻辑、34.123 ns 路由延迟；
+route-status 报告 1139 条 antenna/island，不能以综合 -0.102 ns 替代最终结论。
+另一个旧版本 `ooc256_l1_dma_register_complex_word16` 失败为 setup=-5.381 ns、
+hold=-1.423 ns。现保留失败报告，分别追踪 OOC 接口物理上下文及真正内部路径。
+
+Matrix 提交由暂存树 `6a919c9fc9c05289bd3d2b474c5797a4e97613cc` 独立导出
+（tar SHA-256=`3e19658121026a09aa94821ecb0f17026bb8424becd75dae8a692f0e681705cd`）。
+`indexed_matrix_local_fire_tests.log` 重编译并通过上述完整正常/反压/错误/长 K 与
+流水供数回归；不依赖工作区尚未提交的 INT16 argmax 源文件重命名。

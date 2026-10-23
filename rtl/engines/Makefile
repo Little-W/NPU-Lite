@@ -470,6 +470,7 @@ matrix-group-requant-profile:
 	$(VERILATOR) $(VFLAGS) --top-module tb_npu_matrix_group_requant_profile_stream \
 		--Mdir $(OBJ_ROOT)/matrix-group-requant-profile \
 		../npu_rtl_pkg.sv $(PKG) \
+		matrix/group_requant/control/npu_matrix_group_requant_numeric_events.sv \
 		matrix/group_requant/datapath/npu_matrix_group_requant_scale_align_pkg.sv \
 		matrix/group_requant/datapath/npu_matrix_group_requant_store_pack_pkg.sv \
 		matrix/group_requant/descriptor/npu_matrix_group_requant_desc_decode.sv \
@@ -503,6 +504,7 @@ matrix-group-requant-group-pipeline:
 	$(VERILATOR) $(VFLAGS) --top-module tb_npu_matrix_group_requant_group_pipeline \
 		--Mdir $(OBJ_ROOT)/matrix-group-requant-group-pipeline \
 		../npu_rtl_pkg.sv $(PKG) \
+		matrix/group_requant/control/npu_matrix_group_requant_numeric_events.sv \
 		matrix/group_requant/datapath/npu_matrix_group_requant_scale_align_pkg.sv \
 		matrix/group_requant/datapath/npu_matrix_group_requant_store_pack_pkg.sv \
 		matrix/group_requant/descriptor/npu_matrix_group_requant_desc_decode.sv \
