@@ -1124,3 +1124,44 @@ LSC CSR、周期模型默认值和功能配置的参考 L1 延迟同步为5。�
 原生 `read_checkpoint -cell` 复用及临时EDIF拼装试验未成功，不作为时序证据；当前整核
 结论仍只接受冻结源文件重新综合/布局/布线结果。接口约束保持5ns/.2ns/1ns，不用
 不完整片段DCP、忽略内部违例或缩减功能的报告替代验收。
+
+### 接受微小综合 setup 负裕量并进入实现与 SoC chat（2026-10-23）
+
+本轮两项冻结整核 OOC 的综合后结果分别为：BRAM 非级联候选 WNS=-0.102 ns、
+TNS=-0.262 ns、5个违例端点；URAM候选 WNS=-0.090 ns、TNS=-0.226 ns、3个端点。
+两者保持VU13P-2、5ns时钟、0.2ns uncertainty和1ns IO预算。按用户要求，不再为这类
+微小综合 setup 负裕量增加执行流水级，继续现有place/phys_opt/route。综合结果不等于
+最终布线时序通过；原始实现与接口物理恒等缓冲候选分别保留，后者不作为板级验收。
+
+BRAM候选最初被映射门禁误拦：Vivado推断的32个`memory_q_reg_mux_sel_b_pos_*`是
+16个bank的返回多路器地址FF，并非L1数据阵列退化为FF。新增分类子过程同时检查名称
+和D端所有起点，只有全部来自同bank `bank_command_q_reg*read_row*`的FF才归为
+地址选择寄存器。报告分别列出存储FF、地址FF及逐项D端来源。512 RAMB36、0 RAMB18、
+0 LUTRAM和0数据阵列FF的映射门禁仍保留，没有增加时序例外。
+
+远端`l1_address_register_audit_v2.log`在真实post_synth DCP上证明32个地址FF；负向
+控制在相同层级人为建立同名FDRE并通过`connect_net -hier`接到`m_axi_rdata_i[0]`，
+显式确认D端来源后检查分类器拒绝该数据FF。测试通过，未写回或改变原始DCP。
+第一次负向夹具未正确跨层级接线，因此只接受v2的已接线结果。
+
+另外两项小实验不进入主线：DMA宽描述符输入FF增加DONT_TOUCH后，独立综合WNS仍为
++1.221 ns且FF增加64，未证明系统收益，恢复原实现；普通MIF请求两项FIFO只保留在
+私有实验源，虽通过DMA/stream/AXIS/预取功能测试，独立WNS反而从+0.942降至+0.722 ns。
+不以这些局部改动继续追逐已接受的微小综合违例。
+
+远端SoC chat任务` soc_l1_ingress_chat_20261023_2026 `采用最新工作源码（基线755aa22，
+源文件SHA逐项记录，包括未提交的integer argmax相关改动），独立固件和仿真输出目录，
+不覆盖旧仿真。固件O3，Verilator O3、32线程编译、2线程执行；200MHz、256-bit NPU/系统
+AXI、DDR时序开启、32K持久KV容量、真实ChatML prefill。已验证包的initial KV全零，
+包SHA-256=`ba5dc1c8c9b718d33bc5ae4fe1ec4295ddd7002f56fc1885f7a8d9f29e7e3a0b`。
+输入为`compiler/tests/data/qwen25_open_three_turn_zh.txt`，三轮每轮最多341个生成token。
+
+日志位于远端`.work/logs/vu13p_timing_20261023/`：同名前缀的`.build.log`记录构建/启动，
+`.stdout`仅记录解码后的对话界面，`.stderr`分离Python/tokenizer警告，`.sim.log`保留
+UART记录和RTL进度/性能计数，`.manifest.json`记录源码、包和运行配置。启动时先做源码
+构建前后一致性检查。按200MHz将实际周期折算成时间，回合统计包含真实prefill和UART
+排空，不能把宿主机仿真运行速度当作硬件token/s。
+
+当前导出图明确标记`release_sampling_executable=false`：仍是NPU argmax诊断路径，
+不是官方temperature/top-k/top-p采样。新任务可作为RTL功能与吞吐测量，尚不能宣称
+三轮开放语义、实际32K历史推理或10 tokens/s目标已经通过。

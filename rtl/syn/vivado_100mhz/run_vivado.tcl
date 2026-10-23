@@ -20,6 +20,7 @@ if {$argc == 5} {
   }
 }
 source [file join [file dirname [info script]] npu_ooc_config.tcl]
+source [file join [file dirname [info script]] npu_ooc_memory_classify.tcl]
 npu_fpga_require_part $part_name
 if {![string is double -strict $period_ns] || !($period_ns >= 1.0 && $period_ns <= 1000.0)} {
   puts stderr "ERROR: PERIOD_NS must be finite and in 1..1000 ns"
@@ -108,8 +109,11 @@ proc memory_counts {} {
   set l1_ramb18 [get_memory_cells $l1_scope $ramb18_filter]
   set l1_lutram [get_memory_cells $l1_scope $lutram_filter]
   set l1_ff [get_memory_cells $l1_scope $ff_filter]
-  set l1_memory_ff [get_memory_cells \
-    "*u_l1buf/*memory_q*" $ff_filter]
+  set memory_ff_classes [npu_ooc_classify_l1_memory_ff [get_memory_cells \
+    "*u_l1buf/*memory_q*" $ff_filter]]
+  set l1_memory_ff [dict get $memory_ff_classes storage]
+  set l1_ram_select_ff [dict get $memory_ff_classes selectors]
+  set l1_ram_select_proof [dict get $memory_ff_classes proof]
 
   return [dict create \
     all_ramb36 $all_ramb36 \
@@ -119,7 +123,9 @@ proc memory_counts {} {
     l1_ramb18 $l1_ramb18 \
     l1_lutram $l1_lutram \
     l1_ff $l1_ff \
-    l1_memory_ff $l1_memory_ff]
+    l1_memory_ff $l1_memory_ff \
+    l1_ram_select_ff $l1_ram_select_ff \
+    l1_ram_select_proof $l1_ram_select_proof]
 }
 
 proc write_memory_primitive_report {report_path stage_name} {
@@ -129,7 +135,7 @@ proc write_memory_primitive_report {report_path stage_name} {
   puts $report_file "stage=$stage_name"
   foreach count_name {
     all_ramb36 all_ramb18 all_lutram
-    l1_ramb36 l1_ramb18 l1_lutram l1_ff l1_memory_ff
+    l1_ramb36 l1_ramb18 l1_lutram l1_ff l1_memory_ff l1_ram_select_ff
   } {
     puts $report_file \
       "${count_name}_primitive_count=[llength [dict get $counts $count_name]]"
@@ -146,6 +152,9 @@ proc write_memory_primitive_report {report_path stage_name} {
   write_cell_list $report_file L1_FF [dict get $counts l1_ff]
   write_cell_list \
     $report_file L1_MEMORY_NAMED_FF [dict get $counts l1_memory_ff]
+  write_cell_list $report_file L1_RAM_ADDRESS_FF [dict get $counts l1_ram_select_ff]
+  puts $report_file "\n\[L1_RAM_ADDRESS_FF_PROOF\]"
+  foreach proof [dict get $counts l1_ram_select_proof] {puts $report_file $proof}
   close $report_file
 }
 
@@ -295,7 +304,7 @@ proc write_stage_reports {
     "worst_hold_endpoint=[dict get $hold_metrics worst_endpoint]"
   foreach count_name {
     all_ramb36 all_ramb18 all_lutram
-    l1_ramb36 l1_ramb18 l1_lutram l1_ff l1_memory_ff
+    l1_ramb36 l1_ramb18 l1_lutram l1_ff l1_memory_ff l1_ram_select_ff
   } {
     puts $summary \
       "${count_name}_primitive_count=[llength [dict get $counts $count_name]]"
