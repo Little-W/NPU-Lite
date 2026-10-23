@@ -1302,3 +1302,24 @@ qparams故障、中/末输入故障、首/末输出故障及非法参数。正�
 另核对CPU等待方式：软件IRQ等待实际执行WFI，但当前CPU的idu_decode把WFI作为NOP。
 因此等待NPU时仍会退休软件循环指令，不能把高CPU退休数解释为模型大量回落CPU。
 本轮未修改CPU设计，也未通过跳过CPU执行或预填KV加速RTL验收。
+
+### 正式提交后的32K/DDR三轮整机核验
+
+正向实现与设计/面积/功能日志已提交 `4f828b3`。直接压缩同步当前工程的666个必要
+源文件到远端同路径，没有remote_sync副本或模型重传。新整机任务
+`soc_quant_row_prefill_chat_20261024_0730`，监督PID3838600，07:31:05完成127.755秒
+Verilator构建并实际进入仿真，模拟器PID3840522。manifest的sources_stable_through_build
+为true，源基线4f828b3；工作区已有typed-argmax集成仍按实际文件hash登记，不混称干净HEAD。
+32线程构建/2线程仿真、O3/clang、200MHz、NPU/系统AXI256、DDR时序、32K容量、零初始KV、
+真实ChatML、三轮每轮341生成token上限均保留。包SHA仍为9644e516…60ba1。
+
+远端 `.work/logs/vu13p_timing_20261023/soc_quant_row_prefill_chat_20261024_0730.stdout`
+已显示32K容量UART对话界面；同前缀.sim.log保存原始UART和性能计数，.build.log及
+.manifest.json保存构建与身份。新Q31完整Complex物理任务日志仍为
+`complex_quant_row_production_impl.log`，源为独立冻结的通用实现；此前物理/整机任务
+全部保留。尚无完整回答回合或token/s实测，release_acceptance仍为false。
+
+后续浮点后处理审查否定了一项不成立的推断：CModel的FP32_REQUANT循环会调用倒数函数，
+但RTL已在 `control_admission_step` 发出MA_QFP32_RECIP_SCALE、在math_step保存结果，
+逐元素MA_F2I只执行MATH_MUL。未增加重复的倒数缓存；实际待流化的是乘法/转换和访存
+服务，不能按参考软件的函数调用次数推断硬件算术占用。
