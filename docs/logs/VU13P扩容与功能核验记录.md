@@ -589,3 +589,18 @@ chat 测试平台增加可配置的独立启动镜像路径，默认路径不变
 584 RAMB36、32 RAMB18、5471 LUT RAM。报告在远端
 `/tmp/npu_goal_20261023/ooc256/summary_post_synth.txt`，完整日志
 `ooc256_synth.log`。这次仅运行到综合后，布线后 setup/hold 尚须继续验证。
+
+### 64/128/256-bit 参数入口与 fetch 再核验
+
+本次再次在远端执行 `make -C rtl/memory native-width-test native-fetch-test
+BUILD_JOBS=32`，三种宽度的 MIF 与指令读取均通过。日志为远端工程目录下
+`.work/logs/vu13p_timing_20261023/bus_width_fetch_recheck.log`。1032 条 cmd128 的
+物理读取拍数依次为 2064、1032、516；256-bit 配置记录 516 次双指令同拍缓存写入。
+读取测试同时覆盖 32767/32768 上下文循环、ID 回绕及错误/abort 排空。
+
+配置在 elaboration/综合前确定：独立核使用 `npu_single_core_top.AXI_M_DATA_W`，SoC
+使用 `NPU_AXI_DATA_WIDTH`，DDR 主干独立使用 `SYSTEM_AXI_DATA_WIDTH`；三者允许值均为
+64、128、256。SoC 的后两个参数默认 256，CPU 保持 64 bit。例如
+`make -C soc sim-smoke-ddr NPU_AXI_DATA_WIDTH=128 SYSTEM_AXI_DATA_WIDTH=256`
+选择 128-bit NPU 与 256-bit DDR。fetch 与 DMA 跟随 NPU 宽度，不需要另改指令编码；
+单条指令仍为 128 bit，调度入口仍逐条发射。宽 fetch 接收能力不代表双发射或整模型速度倍增。
