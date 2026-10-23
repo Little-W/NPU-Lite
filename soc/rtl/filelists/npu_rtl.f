@@ -114,6 +114,7 @@ rtl/engines/complex/streams/npu_complex_quant_stream.sv
 rtl/engines/complex/memory/npu_complex_l1_row_reader.sv
 rtl/engines/complex/arithmetic/npu_complex_scaled_i16_pkg.sv
 rtl/engines/complex/control/npu_complex_pv_sum_prepare.sv
+rtl/engines/complex/control/npu_complex_pv_numerator_bypass.sv
 rtl/engines/complex/memory/npu_complex_pv_value_store.sv
 rtl/engines/complex/memory/npu_complex_pv_value_frontend.sv
 rtl/engines/complex/streams/npu_complex_online_softmax_pv.sv

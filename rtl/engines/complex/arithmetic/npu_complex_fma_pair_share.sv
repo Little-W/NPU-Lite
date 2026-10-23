@@ -4,7 +4,8 @@
  * No arithmetic, opcode knowledge, RAM or task-specific constants live here.
  */
 module npu_complex_fma_pair_share #(
-  parameter int unsigned PHYSICAL_PIPELINES = 2
+  parameter int unsigned PHYSICAL_PIPELINES = 2,
+  parameter bit REGISTER_QUAD_REQUEST = 1'b0
 ) (
   input logic clk_i, reset_n, clear_i,
   input logic [3:0] s_valid_i,
@@ -47,6 +48,9 @@ module npu_complex_fma_pair_share #(
     assign m_tag_o={extra_tag,r_tag_i[23+:6],r_tag_i[0+:6]};
     assign r_ready_o={2{retire}};
     for(genvar lane=0;lane<2;lane++)begin:g_extra
+      wire raw_valid,raw_ready;
+      wire [63:0] raw_result;
+      wire [5:0] raw_tag;
       assign p_tag_o[23*lane+:23]={17'd0,tag_q[6*lane+:6]};
       npu_mixed_fma_pipeline #(.TAG_WIDTH(6),.FP16_LANES(1)) u_fma(
         .clk_i,.reset_n,.clear_i,
@@ -54,9 +58,15 @@ module npu_complex_fma_pair_share #(
         .s_a_i(a_q[128+64*lane+:64]),.s_b_i(b_q[128+64*lane+:64]),
         .s_c_i(c_q[128+64*lane+:64]),.s_a_i32_i(1'b0),.s_a_fraction_bits_i(5'd0),
         .s_tag_i(tag_q[12+6*lane+:6]),
-        .m_valid_o(extra_valid[lane]),.m_ready_i(retire),
-        .m_result_o(extra_result[64*lane+:64]),.m_tag_o(extra_tag[6*lane+:6]));
+        .m_valid_o(raw_valid),.m_ready_i(raw_ready),
+        .m_result_o(raw_result),.m_tag_o(raw_tag));
+      // 与外部pair的响应FIFO对齐，避免较早返回的两条流水每隔一段便整体冻结。
+      npu_sync_fifo #(.WIDTH(70),.DEPTH(2),.CUT_READY(1'b1),.CIRCULAR_DEPTH2(1'b1)) u_result_fifo(
+        .clk_i,.reset_n,.clear_i,.s_valid_i(raw_valid),.s_ready_o(raw_ready),
+        .s_data_i({raw_tag,raw_result}),.m_valid_o(extra_valid[lane]),.m_ready_i(retire),
+        .m_data_o({extra_tag[6*lane+:6],extra_result[64*lane+:64]}),.empty_after_o());
     end
+    if(REGISTER_QUAD_REQUEST)begin:g_request_cut
     always_ff @(posedge clk_i or negedge reset_n)begin
       if(!reset_n)request_valid_q<=1'b0;
       else if(clear_i)request_valid_q<=1'b0;
@@ -65,6 +75,11 @@ module npu_complex_fma_pair_share #(
     end
     always_ff @(posedge clk_i)if(accept)begin
       a_q<=s_a_i;b_q<=s_b_i;c_q<=s_c_i;tag_q<=s_tag_i;
+    end
+    end else begin:g_direct_request
+      // PV端已有同步RAM操作数保持；直连FMA输入寄存器，减少反馈环一拍。
+      assign request_valid_q=(&s_valid_i);
+      assign a_q=s_a_i;assign b_q=s_b_i;assign c_q=s_c_i;assign tag_q=s_tag_i;
     end
   end else begin:g_pair
   logic request_valid_q, request_second_q;

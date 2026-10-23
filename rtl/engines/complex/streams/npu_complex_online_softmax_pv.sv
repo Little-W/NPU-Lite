@@ -185,21 +185,23 @@ module npu_complex_online_softmax_pv #(
   // 同步RAM输出已经锁住的旧V槽可以复用，不必等FMA接收；反压期间读口保持。
   logic [4:0] value_read_quads_q;
   logic row_prepare_q;
+  wire numerator_operand_ready,numerator_bypass_valid;
+  wire [3:0][31:0] numerator_bypass_data;
   wire sum_active,sum_ready,sum_req,sum_rsp_ready,sum_update;
   wire [31:0] sum_weight,sum_operand,sum_rhs,sum_result;
   wire next_row_eligible=OVERLAP_VALUE_PREPARE && ENABLE_VALUE_STREAM && weight_stream_q &&
       !old_rescale_q && index_q+1'b1<valid_length_q;
   wire sum_start=PIPELINE_SCORE_ROWS && PREFETCH_VALUE_DURING_VECTOR && next_row_eligible &&
       (state_q==ST_VEC_MUL_PRIME || row_prepare_q);
-  wire vector_launch=state_q==ST_VALUE_WAIT && value_stage_q==VALUE_DONE &&
+  wire vector_launch=state_q==ST_VALUE_WAIT &&
+      (value_stage_q==VALUE_DONE || (value_stream_done && value_stream_status==0)) &&
       (!sum_active || sum_ready) &&
-      (PIPELINE_SCORE_ROWS ? !numerator_pending_q[0] : vector_pending_q==0);
-  // 仅完整V行成功接收、sum就绪且分子slot0已退休时直接换行。
+      (PIPELINE_SCORE_ROWS || vector_pending_q==0);
+  // 完整V行和sum就绪后预读下一行；旧分子未退休时由RAW旁路阻止实际发射。
   // reader DONE可能与末beat转换提交重叠，但有序行的slot0早已写入。
   wire row_handoff=CONTINUOUS_SCORE_ROWS && PIPELINE_SCORE_ROWS &&
       vec_issue_fire && vector_issue_count_q==15 && next_row_eligible && sum_ready &&
-      (value_stage_q==VALUE_DONE || (value_stream_done && value_stream_status==0)) &&
-      !numerator_pending_q[0];
+      (value_stage_q==VALUE_DONE || (value_stream_done && value_stream_status==0));
   npu_complex_pv_sum_prepare u_next_sum(
     .clk_i,.reset_n,.clear_i(task_start || vector_launch || row_handoff),.start_i(sum_start),
     .allow_request_i(state_q!=ST_IDLE && state_q!=ST_MATH_DRAIN && state_q!=ST_DONE),
@@ -234,9 +236,20 @@ module npu_complex_online_softmax_pv #(
 
   wire vec_fma_all_ready = &vec_fma_s_ready;
   wire vec_fma_all_valid = &vec_fma_m_valid;
-  wire vec_fma_issue = state_q == ST_VEC_MUL_ISSUE && vector_issue_count_q < 5'd16 && vector_operands_valid_q;
+  wire vec_fma_issue = state_q == ST_VEC_MUL_ISSUE && vector_issue_count_q < 5'd16 &&
+      vector_operands_valid_q && numerator_operand_ready;
   wire vec_issue_fire = vec_fma_issue && vec_fma_all_ready;
   wire vec_retire_fire = vec_fma_all_valid && vector_pending_q!=0;
+  wire next_row_advance=vec_issue_fire && vector_issue_count_q==15 && next_row_eligible;
+  wire [3:0][31:0] numerator_retire_data;
+  for(genvar n=0;n<4;n++)assign numerator_retire_data[n]=vec_fma_m_result[n][31:0];
+  npu_complex_pv_numerator_bypass u_numerator_bypass(
+    .clk_i,.reset_n,.clear_i(task_start),.read_i(pv_bank_read_valid),
+    .read_slot_i(pv_bank_read_addr[0]),.operand_valid_i(vector_operands_valid_q),
+    .operand_slot_i(vector_base_q[5:2]),.operand_pending_i(numerator_pending_q[vector_base_q[5:2]]),
+    .retire_i(vec_retire_fire),.retire_slot_i(vec_fma_m_tag[0][5:2]),
+    .retire_data_i(numerator_retire_data),.operand_ready_o(numerator_operand_ready),
+    .bypass_valid_o(numerator_bypass_valid),.bypass_data_o(numerator_bypass_data));
 
   function automatic signed [15:0] response_int16(
     input logic [63:0] word,
@@ -366,13 +379,11 @@ module npu_complex_online_softmax_pv #(
   wire [6:0] value_next_lane = {1'b0, lane_q} + {4'd0, value_intake_count};
   always_comb begin
     pv_bank_read_addr = '0;
-    // 同步RAM只在依赖已退休时读取；不能把同拍read-first写回当作新数据。
+    // V可先读；分子read-first的同拍写回由专用旁路修正，实际发射仍检查RAW。
     pv_bank_read_valid=(state_q==ST_VEC_MUL_PRIME ||
-        (state_q==ST_VEC_MUL_ISSUE && !vector_operands_valid_q)) &&
-        !numerator_pending_q[vector_base_q[5:2]];
+        (state_q==ST_VEC_MUL_ISSUE && !vector_operands_valid_q));
     for(integer bank=0;bank<4;bank++)pv_bank_read_addr[bank]=vector_base_q[5:2];
-    if(vec_issue_fire && vector_issue_count_q<15 &&
-        !numerator_pending_q[vector_base_q[5:2]+4'd1])begin
+    if(vec_issue_fire && vector_issue_count_q<15)begin
       pv_bank_read_valid=1;
       for(integer bank=0;bank<4;bank++)pv_bank_read_addr[bank]=vector_base_q[5:2]+4'd1;
     end
@@ -509,6 +520,7 @@ module npu_complex_online_softmax_pv #(
           {32'd0, old_rescale_q ? (final_scale_q ? recip_q : old_scale_q) : weight_q};
       assign fma_req_c_o[vec_lane*64 +: 64] =
           {32'd0, old_rescale_q ? 32'd0 :
+            numerator_bypass_valid ? numerator_bypass_data[vec_lane] :
             (lane_num_bank_valid_q[vec_lane] ?
               lane_num_bank_rdata[vec_lane] : 32'd0)};
       assign fma_req_tag_o[vec_lane*6 +: 6] = vector_base_q;
@@ -953,10 +965,11 @@ module npu_complex_online_softmax_pv #(
           for (init_lane = 0; init_lane < 4; init_lane = init_lane + 1)
             lane_num_valid_q[vec_fma_m_tag[init_lane] + 6'(init_lane)] <= 1'b1;
           if (vec_fma_m_tag[0] == 6'd60) begin
-            if(!next_value_prepared_q)begin vector_base_q<=0;vector_issue_count_q<=0;end
-            if(next_value_prepared_q)begin
+            if(!(next_value_prepared_q || next_row_advance))begin vector_base_q<=0;vector_issue_count_q<=0;end
+            if(next_value_prepared_q || next_row_advance)begin
               // 下一行的math/V准备可能仍在进行，不覆盖其控制状态。
-              next_value_prepared_q<=0;
+              // 老行退休和新行换行同拍时，新信用必须保留，不能由退休清零覆盖。
+              next_value_prepared_q<=next_row_advance;
             end else if (old_rescale_q) begin
               if (final_scale_q) begin
                 state_q <= ST_NUM_OUT_PRIME;
@@ -999,10 +1012,14 @@ module npu_complex_online_softmax_pv #(
   end
 `ifndef SYNTHESIS
   logic stalled_quad_q;
+  logic previous_row_overlap_q;
   logic [791:0] stalled_operands_q;
   always_ff @(posedge clk_i or negedge reset_n)
-    if(!reset_n)stalled_quad_q<=0;
+    if(!reset_n)begin stalled_quad_q<=0;previous_row_overlap_q<=0;end
     else begin
+      if(previous_row_overlap_q)assert(next_value_prepared_q)
+        else $fatal(1,"PV retirement erased a simultaneous next-row advance");
+      previous_row_overlap_q<=next_row_advance && vec_retire_fire && vec_fma_m_tag[0]==60;
       if(stalled_quad_q && vec_fma_issue)
         assert({fma_req_a_o,fma_req_b_o,fma_req_c_o,fma_req_tag_o}==stalled_operands_q)
           else $fatal(1,"PV held operands changed under FMA backpressure");
@@ -1013,7 +1030,8 @@ module npu_complex_online_softmax_pv #(
   always_ff @(posedge clk_i) if(reset_n)begin
     if(state_q==ST_IDLE || state_q==ST_DONE)assert(!math_req_valid_o)
       else $fatal(1,"PV emitted a math request outside an active task");
-    if(vec_issue_fire)assert(!numerator_pending_q[vector_base_q[5:2]])
+    if(vec_issue_fire)assert(!numerator_pending_q[vector_base_q[5:2]] ||
+        (vec_retire_fire && vec_fma_m_tag[0][5:2]==vector_base_q[5:2]))
       else $fatal(1,"PV numerator reissued before its previous writeback");
     if(vec_fma_all_valid)assert(vector_pending_q!=0 && numerator_pending_q[vec_fma_m_tag[0][5:2]])
       else $fatal(1,"PV response without an accepted vector transaction");

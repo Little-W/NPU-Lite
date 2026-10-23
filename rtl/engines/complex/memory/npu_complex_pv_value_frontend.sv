@@ -41,10 +41,14 @@ module npu_complex_pv_value_frontend (
   wire chunk_beat_ready=draining || (row_allowed && store_ready);
   wire chunk_start=chunk_mode && start_valid_i && !started_q;
   wire chunk_retire=chunk_beat && chunk_beat_ready;
+  // 最后一个beat接受当拍即可预读下一行的slot0；slot0早已提交，
+  // 当前beat只写slot15，后续计算走到它之前转换/写RAM已完成。
+  wire row_finishing=chunk_retire && !draining && chunk_index[6:3]==15 &&
+      incoming_row==requested_row_i;
   assign busy_o=chunk_mode && active_q;
   assign start_ready_o=chunk_mode ? (started_q || chunk_start_ready) : row_start_ready;
   assign row_done_o=chunk_mode ?
-      ((started_q && chunk_status==0 && completed_rows_q>requested_row_i) ||
+      ((started_q && chunk_status==0 && completed_rows_q>requested_row_i) || row_finishing ||
        (chunk_done && chunk_status!=0)) : row_done;
   assign status_o=chunk_mode ? chunk_status : row_status;
   assign fault_addr_o=chunk_mode ? chunk_fault : row_fault;

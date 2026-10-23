@@ -146,6 +146,7 @@ COMPLEX_SRCS := \
 	complex/memory/npu_complex_l1_row_reader.sv \
 	complex/arithmetic/npu_complex_scaled_i16_pkg.sv \
 	complex/control/npu_complex_pv_sum_prepare.sv \
+	complex/control/npu_complex_pv_numerator_bypass.sv \
 	complex/memory/npu_complex_pv_value_store.sv \
 	complex/memory/npu_complex_pv_value_frontend.sv \
 	complex/streams/npu_complex_online_softmax_pv.sv \
@@ -788,6 +789,14 @@ complex-pv-value-store:
 		tb/tb_npu_complex_pv_value_store.sv $(abspath tb/npu_pv_value_store_reference.cpp)
 	$(OBJ_ROOT)/complex-pv-value-store/Vtb_npu_complex_pv_value_store
 
+.PHONY: complex-pv-numerator-bypass
+complex-pv-numerator-bypass:
+	mkdir -p $(OBJ_ROOT)
+	$(VERILATOR) $(VFLAGS) --assert -O3 -j 32 --top-module tb_npu_complex_pv_numerator_bypass \
+		--Mdir $(OBJ_ROOT)/complex-pv-numerator-bypass \
+		complex/control/npu_complex_pv_numerator_bypass.sv tb/tb_npu_complex_pv_numerator_bypass.sv
+	$(OBJ_ROOT)/complex-pv-numerator-bypass/Vtb_npu_complex_pv_numerator_bypass
+
 complex-online-softmax-pv:
 	mkdir -p $(OBJ_ROOT)
 	$(VERILATOR) $(VFLAGS) --assert -O3 -j 32 $(ONLINE_PV_TEST_ARGS) --top-module tb_npu_complex_online_softmax_pv \
@@ -802,6 +811,7 @@ complex-online-softmax-pv:
 		complex/memory/npu_complex_l1_row_reader.sv \
 		complex/arithmetic/npu_complex_scaled_i16_pkg.sv \
 		complex/control/npu_complex_pv_sum_prepare.sv \
+		complex/control/npu_complex_pv_numerator_bypass.sv \
 		complex/memory/npu_complex_pv_value_store.sv \
 		complex/memory/npu_complex_pv_value_frontend.sv \
 		complex/streams/npu_complex_online_softmax_pv.sv \

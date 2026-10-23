@@ -96,6 +96,7 @@ set sources [list \
   $root/rtl/engines/complex/memory/npu_complex_l1_row_reader.sv \
   $root/rtl/engines/complex/arithmetic/npu_complex_scaled_i16_pkg.sv \
   $root/rtl/engines/complex/control/npu_complex_pv_sum_prepare.sv \
+  $root/rtl/engines/complex/control/npu_complex_pv_numerator_bypass.sv \
   $root/rtl/engines/complex/memory/npu_complex_pv_value_store.sv \
   $root/rtl/engines/complex/memory/npu_complex_pv_value_frontend.sv \
   $root/rtl/engines/complex/streams/npu_complex_online_softmax_pv.sv \

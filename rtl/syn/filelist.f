@@ -158,6 +158,7 @@ rtl_snapshot/engines/complex/control/npu_complex_task_router.sv
 rtl_snapshot/engines/complex/memory/npu_complex_l1_row_reader.sv
 rtl_snapshot/engines/complex/arithmetic/npu_complex_scaled_i16_pkg.sv
 rtl_snapshot/engines/complex/control/npu_complex_pv_sum_prepare.sv
+rtl_snapshot/engines/complex/control/npu_complex_pv_numerator_bypass.sv
 rtl_snapshot/engines/complex/memory/npu_complex_pv_value_store.sv
 rtl_snapshot/engines/complex/memory/npu_complex_pv_value_frontend.sv
 rtl_snapshot/engines/complex/memory/npu_complex_l1_fabric.sv
